@@ -1,9 +1,12 @@
-<?
+<?php
 
 /**
  *
  * Класс-контейнер событий модуля <b>subscribe</b>
  *
+ * В событиях OnStartSubscription*, OnBeforeSubscription* и OnBeforeSubscriptionDelete возврат false отменяет операцию. OnEventMessageDelete относится к модулю main; собственная отправка или регистрация в локальном subscribe не найдена.
+ *
+ * @link https://dev.1c-bitrix.ru/api_help/subscribe/events/index.php
  */
 class _CEventsSubscribe
 {
@@ -23,7 +26,10 @@ class _CEventsSubscribe
 	 * href="http://dev.1c-bitrix.ru/api_help/subscribe/classes/cpostinggeneral/cpostingfields.php">Поля CPosting.</a>
 	 * </li>            </ul>
 	 *
-	 * @return mixed
+	 * @return array|bool Возвращённое значение передаётся следующему обработчику.
+	 * После последнего обработчика массив используется для отправки, false
+	 * означает ошибку отправки, а другой результат учитывается как успешный выпуск
+	 * для этого адресата без вызова штатной отправки.
 	 *
 	 * <h4>Example</h4>
 	 * <pre bgcolor="#323232" style="padding:5px;">
@@ -67,15 +73,16 @@ class _CEventsSubscribe
 	}
 
 	/**
-	 * при удалении сообщения.
-	 * <i>Вызывается в методе:</i><br>
-	 * subscribe::UnInstallDB<br><br>
+	 * Событие main при удалении почтового шаблона. В локальном subscribe
+	 * точка отправки или регистрации не найдена.
+	 *
+	 * @param int $templateId Идентификатор шаблона.
 	 *
 	 *
 	 * @link http://dev.1c-bitrix.ru/api_help/subscribe/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnEventMessageDelete()
+	public static function OnEventMessageDelete($templateId)
 	{
 	}
 
@@ -88,7 +95,7 @@ class _CEventsSubscribe
 	 * @link http://dev.1c-bitrix.ru/api_help/subscribe/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnBeforeSubscriptionDelete()
+	public static function OnBeforeSubscriptionDelete($ID)
 	{
 	}
 
@@ -101,7 +108,7 @@ class _CEventsSubscribe
 	 * @link http://dev.1c-bitrix.ru/api_help/subscribe/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnAfterSubscriptionDelete()
+	public static function OnAfterSubscriptionDelete($ID)
 	{
 	}
 
@@ -114,7 +121,7 @@ class _CEventsSubscribe
 	 * @link http://dev.1c-bitrix.ru/api_help/subscribe/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnStartSubscriptionUpdate()
+	public static function OnStartSubscriptionUpdate(&$arFields, $SITE_ID)
 	{
 	}
 
@@ -127,7 +134,7 @@ class _CEventsSubscribe
 	 * @link http://dev.1c-bitrix.ru/api_help/subscribe/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnBeforeSubscriptionUpdate()
+	public static function OnBeforeSubscriptionUpdate(&$arFields, $SITE_ID)
 	{
 	}
 
@@ -140,7 +147,7 @@ class _CEventsSubscribe
 	 * @link http://dev.1c-bitrix.ru/api_help/subscribe/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnStartSubscriptionAdd()
+	public static function OnStartSubscriptionAdd(&$arFields, $SITE_ID)
 	{
 	}
 
@@ -153,11 +160,7 @@ class _CEventsSubscribe
 	 * @link http://dev.1c-bitrix.ru/api_help/subscribe/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnBeforeSubscriptionAdd()
+	public static function OnBeforeSubscriptionAdd(&$arFields, $SITE_ID)
 	{
 	}
-
-
 }
-
-?>
