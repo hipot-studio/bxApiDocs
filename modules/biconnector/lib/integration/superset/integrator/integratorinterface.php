@@ -140,6 +140,8 @@ interface IntegratorInterface
 	 */
 	public function clearPermissionCache(): IntegratorResponse;
 
+	public function clearTablesCache(array $tables): IntegratorResponse;
+
 	/**
 	 * Updates domain connection with new domain if domain was changed.
 	 *
@@ -204,6 +206,10 @@ interface IntegratorInterface
 	 * @param int $expSeconds Expiration seconds.
 	 * @param Dto\User|null $user Whose identity the guest token carries; the current user when omitted.
 	 *        A guest of a public link has no portal user, so the link passes its author here.
+	 * @param bool|null $dataExport Legacy compatibility parameter; it does not grant export.
+	 * @param array|null $exportContext Trusted employee identity or an explicit public scenario.
+	 * @param array|null $exportRights Chart data export rights of the employee, see ExportRightsService;
+	 *        null leaves them out of the token.
 	 * @return IntegratorResponse<Dto\DashboardEmbeddedCredentials>
 	 */
 	public function getDashboardEmbeddedCredentials(
@@ -211,6 +217,10 @@ interface IntegratorInterface
 		array $rlsRules = [],
 		int $expSeconds = 0,
 		?Dto\User $user = null,
+		?bool $dataExport = null,
+		?array $exportContext = null,
+		bool $companyStructureFullAccess = false,
+		?array $exportRights = null,
 	): IntegratorResponse;
 
 	/**
@@ -345,6 +355,7 @@ interface IntegratorInterface
 	 */
 	public function getDashboardOverview(
 		?User $user,
+		bool $companyStructureFullAccess,
 		int $dashboardId,
 		array $appliedFilters = [],
 		array $urlParams = [],
@@ -365,6 +376,7 @@ interface IntegratorInterface
 	 */
 	public function getFilterValues(
 		?User $user,
+		bool $companyStructureFullAccess,
 		int $dashboardId,
 		string $filterColumn,
 		array $appliedFilters = [],
@@ -567,9 +579,15 @@ interface IntegratorInterface
 	 *
 	 * @param int $id
 	 * @param array $fields
+	 * @param User|null $user Actor of a SQL update or column restore; required while table permissions are enabled.
 	 * @return IntegratorResponse
 	 */
-	public function updateDataset(int $id, array $fields): IntegratorResponse;
+	public function updateDataset(int $id, array $fields, ?User $user = null): IntegratorResponse;
+
+	/**
+	 * Read-only capabilities of the installed provider: supportsColumnRestore must be exactly true.
+	 */
+	public function getDatasetUpdateCapabilities(): IntegratorResponse;
 
 	/**
 	 * Deletes dataset
@@ -631,6 +649,7 @@ interface IntegratorInterface
 	 * @param int|null $page Zero-based page index (bounded mode).
 	 * @param User|null $user The person the list is built for, as in getDashboardOverview().
 	 * @param int|null $pageSize Page size; presence switches on bounded mode.
+	 * @param bool $useServiceAccount Trusted dependency scan after dataset ownership is checked; not a user list.
 	 * @return IntegratorResponse
 	 */
 	public function listCharts(
@@ -638,7 +657,9 @@ interface IntegratorInterface
 		array $ids = [],
 		?string $nameFilter = null,
 		?int $page = null,
-		?int $pageSize = null
+		?int $pageSize = null,
+		bool $useServiceAccount = false,
+		?int $datasetId = null,
 	): IntegratorResponse;
 
 	/**

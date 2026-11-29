@@ -805,7 +805,18 @@ final class FileUserType
 				$securityContext = $fileModel->getStorage()->getSecurityContext($userId);
 			}
 
-			if (!$fileModel->canRead($securityContext))
+			if (
+				!$fileModel->canRead($securityContext)
+				|| (
+					!$fileModel->canDownload($securityContext)
+					&& (new FileTransferToCollab(
+						(int)($userField['VALUE_ID'] ?? 0),
+						(string)$userField['ENTITY_ID'],
+						$fileModel,
+						$userId === false ? self::getActivityUserId() : (int)$userId,
+					))->isCopyForbiddenForActor()
+				)
+			)
 			{
 				$errors[] = [
 					"id" => $userField["FIELD_NAME"],

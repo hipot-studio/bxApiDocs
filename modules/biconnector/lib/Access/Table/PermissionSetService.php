@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Access\Table;
 
 use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
+use Bitrix\BIConnector\Access\Rls\RlsAccess;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Repository\SupersetUserRepository;
 use Bitrix\BIConnector\Superset\Logger\Logger;
@@ -39,11 +40,26 @@ final class PermissionSetService
 
 	private const LOGIN_LOG_LENGTH = 64;
 
+	private const FAILED_FINGERPRINT = 'failed';
+
 	private SupersetUserRepository $userRepository;
 
-	public function __construct(?SupersetUserRepository $userRepository = null)
+	/** @var \Closure(int): AccessController */
+	private \Closure $accessControllerFactory;
+
+	/**
+	 * @param SupersetUserRepository|null $userRepository
+	 * @param \Closure|null $accessControllerFactory fn(int $userId): AccessController
+	 */
+	public function __construct(
+		?SupersetUserRepository $userRepository = null,
+		?\Closure $accessControllerFactory = null,
+	)
 	{
 		$this->userRepository = $userRepository ?? new SupersetUserRepository();
+		$this->accessControllerFactory = $accessControllerFactory
+			?? static fn(int $userId): AccessController => new AccessController($userId)
+		;
 	}
 
 	/**
@@ -52,9 +68,10 @@ final class PermissionSetService
 	 * @param string|null $login Superset account login, as it arrives in the request body.
 	 * @param string|null $loginSign Signature of the login, see LoginSignature.
 	 * @param string $key BI key of the portal the request was let in with.
+	 * @param int $rowRulesVersion Row rules capability the consumer declared, 0 when none.
 	 * @return array Ready to be encoded as the endpoint answer.
 	 */
-	public function getResponse(?string $login, ?string $loginSign, string $key): array
+	public function getResponse(?string $login, ?string $loginSign, string $key, int $rowRulesVersion = 0): array
 	{
 		try
 		{
@@ -96,10 +113,10 @@ final class PermissionSetService
 					['login' => self::loginForLog($login)],
 				);
 
-				return $this->buildSet(self::emptySet());
+				return $this->buildSet(self::emptySet(), null, $rowRulesVersion);
 			}
 
-			return $this->buildSet($this->resolveSet($userId));
+			return $this->buildSet($this->resolveSet($userId), $userId, $rowRulesVersion);
 		}
 		catch (\Throwable $exception)
 		{
@@ -129,7 +146,7 @@ final class PermissionSetService
 	 */
 	private function resolveSet(int $userId): array
 	{
-		$controller = new AccessController($userId);
+		$controller = ($this->accessControllerFactory)($userId);
 
 		$set = [];
 		foreach (self::OPERATION_ACTIONS as $operation => $action)
@@ -170,13 +187,70 @@ final class PermissionSetService
 
 	/**
 	 * @param array<string, list<string>> $tables
+	 * @param int|null $userId Null for an unknown login: it has nothing to view.
+	 * @param int $rowRulesVersion
 	 * @return array
 	 */
-	private function buildSet(array $tables): array
+	private function buildSet(array $tables, ?int $userId, int $rowRulesVersion): array
 	{
+		if (!Feature::isRowRulesEnabled())
+		{
+			return [
+				'axis_enabled' => true,
+				'tables' => $tables,
+				'row_rules_enabled' => false,
+			];
+		}
+
+		$access = $userId !== null && $tables['view'] !== []
+			? ($this->accessControllerFactory)($userId)->getRlsAccess($tables['view'])
+			: []
+		;
+
+		$rowFingerprint = [];
+		foreach ($tables['view'] as $tableCode)
+		{
+			$item = $access[$tableCode] ?? null;
+			// a code the answer has lost is closed like a failure, never opened
+			$status = $item?->getStatus() ?? RlsAccess::FAILED;
+			if ($status === RlsAccess::RESTRICTED)
+			{
+				$rowFingerprint[$tableCode] = (string)$item->getRowFingerprint();
+			}
+			// only the known open statuses go without a fingerprint: anything else is closed like a failure
+			elseif ($status !== RlsAccess::UNRESTRICTED && $status !== RlsAccess::NO_ACCESS)
+			{
+				$rowFingerprint[$tableCode] = self::FAILED_FINGERPRINT;
+			}
+		}
+
+		if ($rowRulesVersion >= RlsProtocolRequest::VERSION)
+		{
+			ksort($rowFingerprint, SORT_STRING);
+
+			return [
+				'axis_enabled' => true,
+				'tables' => $tables,
+				'row_rules_enabled' => true,
+				// An object even when empty or keyed by digits: an array of such keys is encoded as a JSON list,
+				// and the plugin reads a list as a broken set.
+				'row_fp' => (object)$rowFingerprint,
+			];
+		}
+
+		// A plugin that cannot apply a condition must not see the table at all: otherwise it reads every row.
+		foreach ($tables as $operation => $tableCodes)
+		{
+			$tables[$operation] = array_values(array_filter(
+				$tableCodes,
+				static fn($tableCode): bool => !array_key_exists($tableCode, $rowFingerprint),
+			));
+		}
+
 		return [
 			'axis_enabled' => true,
 			'tables' => $tables,
+			'row_rules_enabled' => true,
 		];
 	}
 

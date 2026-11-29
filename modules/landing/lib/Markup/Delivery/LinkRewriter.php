@@ -21,8 +21,9 @@ use Bitrix\Main\ModuleManager;
  * On serve every reference becomes a signed link to the file controller: the entry - in the data
  * of the frame, css and js - in the answer of the controller. A published block gets links
  * without expiry, a draft one - links of the current window, issued only to a user who may view
- * the page. The result is cached by the block, the manifest version, the surface and the window,
- * so a stored text is read from the storage once per version.
+ * the page. The links of the editor view name their holder, and so do the links of a css or js
+ * requested by such a link. The result is cached by the block, the manifest version, the surface,
+ * the window and the holder, so a stored text is read from the storage once per version.
  *
  * A declared image without a file (a failed generation or download) is shown as a grey
  * placeholder of its aspect; the stored text keeps the token for the next regeneration.
@@ -41,6 +42,8 @@ class LinkRewriter
 {
 	private const CACHE_TABLE = 'landing_markup_delivery';
 	private const PUBLIC_CACHE_TTL = 2592000;
+	// a draft link of the editor view lives for years: its text is kept no longer than a draft link of the frame
+	private const DRAFT_CACHE_TTL = FileLinkSigner::DEFAULT_DRAFT_TTL;
 	private const FORM_ENTRY_CACHE_DIR = '/landing/markup_delivery/';
 	// without the tags of the CRM an entry with forms is kept no longer than the anti-cache window of a loader
 	private const UNTAGGED_FORM_ENTRY_TTL = 180;
@@ -92,14 +95,22 @@ class LinkRewriter
 	/**
 	 * Substitutes every reference of the text to a package file with a controller link.
 	 * @param int|null $expiresAt Expiry of draft links; ignored for a public surface.
+	 * @param int|null $userId The holder of the links of the editor view; null for links of anyone.
 	 */
-	public function rewrite(string $text, Manifest $manifest, int $blockId, bool $isPublic, ?int $expiresAt): string
+	public function rewrite(
+		string $text,
+		Manifest $manifest,
+		int $blockId,
+		bool $isPublic,
+		?int $expiresAt,
+		?int $userId = null
+	): string
 	{
 		$expiresAt = $isPublic ? null : $expiresAt;
 
 		if ($manifest->getVersion() < 2)
 		{
-			return $this->rewriteLegacy($text, $manifest, $blockId, $expiresAt);
+			return $this->rewriteLegacy($text, $manifest, $blockId, $expiresAt, $userId);
 		}
 
 		$urlByPath = [];
@@ -110,7 +121,7 @@ class LinkRewriter
 		}
 		foreach ($manifest->getAssets() as $asset)
 		{
-			$url = $this->signer->getUrl($blockId, (int)$asset['fileId'], $expiresAt);
+			$url = $this->signer->getUrl($blockId, (int)$asset['fileId'], $expiresAt, $userId);
 			if (isset($asset['token']))
 			{
 				$urlByToken[(string)$asset['token']] = $url;
@@ -122,6 +133,35 @@ class LinkRewriter
 		}
 
 		return $this->referenceMatcher->replace($text, $urlByPath, $urlByToken);
+	}
+
+	/**
+	 * Reverse side of rewrite() for a draft: the link of every asset to the references of the stored
+	 * text it stands for, in the order of the assets - bx-asset://<token> for an image asset, the
+	 * package path otherwise. One file under several paths gives one link with several references.
+	 * A declared image without a file has no link: its placeholder is not a link of the package.
+	 * A manifest of the first version has no map. Nothing is cached.
+	 * @param int|null $expiresAt Expiry the draft links were issued with by rewrite().
+	 * @param int|null $userId The holder the links were issued to by rewrite().
+	 * @return array<string, list<string>>
+	 */
+	public function getReverseMap(Manifest $manifest, int $blockId, ?int $expiresAt, ?int $userId = null): array
+	{
+		if ($manifest->getVersion() < 2)
+		{
+			return [];
+		}
+
+		$referencesByUrl = [];
+		foreach ($manifest->getAssets() as $asset)
+		{
+			$url = $this->signer->getUrl($blockId, (int)$asset['fileId'], $expiresAt, $userId);
+			$referencesByUrl[$url][] = isset($asset['token'])
+				? ReferenceMatcher::TOKEN_SCHEME . $asset['token']
+				: (string)$asset['path'];
+		}
+
+		return $referencesByUrl;
 	}
 
 	/**
@@ -143,16 +183,18 @@ class LinkRewriter
 	 * Text file of the block version with links of the surface the file is requested by.
 	 * Null when the file cannot be read.
 	 * @param int|null $expiresAt Expiry of the draft link the file is requested by.
+	 * @param int|null $userId The holder the link the file is requested by names; null for none.
 	 */
 	public function getFileText(
 		Manifest $manifest,
 		int $blockId,
 		int $fileId,
 		bool $isPublic,
-		?int $expiresAt = null
+		?int $expiresAt = null,
+		?int $userId = null
 	): ?string
 	{
-		return $this->getRewrittenFile($manifest, $blockId, $fileId, $isPublic, $expiresAt);
+		return $this->getRewrittenFile($manifest, $blockId, $fileId, $isPublic, $expiresAt, $userId);
 	}
 
 	private function getRewrittenFile(
@@ -160,7 +202,8 @@ class LinkRewriter
 		int $blockId,
 		int $fileId,
 		bool $isPublic,
-		?int $expiresAt = null
+		?int $expiresAt = null,
+		?int $userId = null
 	): ?string
 	{
 		if ($fileId <= 0)
@@ -169,18 +212,17 @@ class LinkRewriter
 		}
 
 		$expiresAt = $isPublic ? null : ($expiresAt ?? $this->signer->getDraftExpiresAt());
-		$ttl = $isPublic ? self::PUBLIC_CACHE_TTL : max(1, $expiresAt - time());
-		$cacheId = 'markup_file_' . md5(implode('|', [
-			$blockId,
-			$fileId,
-			md5($manifest->toJson()),
-			$isPublic ? 'public' : 'draft',
-			(int)$expiresAt,
-		]));
+		$ttl = $isPublic ? self::PUBLIC_CACHE_TTL : min(self::DRAFT_CACHE_TTL, max(1, $expiresAt - time()));
+		$cacheKey = [$blockId, $fileId, md5($manifest->toJson()), $isPublic ? 'public' : 'draft', (int)$expiresAt];
+		if ($userId !== null)
+		{
+			$cacheKey[] = 'u' . $userId;
+		}
+		$cacheId = 'markup_file_' . md5(implode('|', $cacheKey));
 
 		if ($fileId === $manifest->getEntryFileId() && $manifest->getForms())
 		{
-			return $this->getEntryWithForms($manifest, $blockId, $isPublic, $expiresAt, $ttl, $cacheId);
+			return $this->getEntryWithForms($manifest, $blockId, $isPublic, $expiresAt, $ttl, $cacheId, $userId);
 		}
 
 		$cache = Application::getInstance()->getManagedCache();
@@ -193,7 +235,7 @@ class LinkRewriter
 			}
 		}
 
-		$rewritten = $this->buildFile($manifest, $blockId, $fileId, $isPublic, $expiresAt);
+		$rewritten = $this->buildFile($manifest, $blockId, $fileId, $isPublic, $expiresAt, $userId);
 		if ($rewritten !== null)
 		{
 			$cache->setImmediate($cacheId, $rewritten);
@@ -208,7 +250,8 @@ class LinkRewriter
 		bool $isPublic,
 		?int $expiresAt,
 		int $ttl,
-		string $cacheId
+		string $cacheId,
+		?int $userId
 	): ?string
 	{
 		$isTaggable = $this->isFormCacheTaggable();
@@ -229,7 +272,7 @@ class LinkRewriter
 			}
 		}
 
-		$entry = $this->buildFile($manifest, $blockId, $manifest->getEntryFileId(), $isPublic, $expiresAt);
+		$entry = $this->buildFile($manifest, $blockId, $manifest->getEntryFileId(), $isPublic, $expiresAt, $userId);
 		if ($entry === null)
 		{
 			return null;
@@ -286,7 +329,8 @@ class LinkRewriter
 		int $blockId,
 		int $fileId,
 		bool $isPublic,
-		?int $expiresAt
+		?int $expiresAt,
+		?int $userId
 	): ?string
 	{
 		$content = ($this->readContent)($fileId);
@@ -295,7 +339,7 @@ class LinkRewriter
 			return null;
 		}
 
-		$rewritten = $this->rewrite($content, $manifest, $blockId, $isPublic, $expiresAt);
+		$rewritten = $this->rewrite($content, $manifest, $blockId, $isPublic, $expiresAt, $userId);
 		if ($fileId === $manifest->getEntryFileId())
 		{
 			$rewritten = $this->formEmbedRenderer->render($rewritten, $manifest, $isPublic);
@@ -304,7 +348,13 @@ class LinkRewriter
 		return $rewritten;
 	}
 
-	private function rewriteLegacy(string $text, Manifest $manifest, int $blockId, ?int $expiresAt): string
+	private function rewriteLegacy(
+		string $text,
+		Manifest $manifest,
+		int $blockId,
+		?int $expiresAt,
+		?int $userId
+	): string
 	{
 		$urlByAddress = [];
 		foreach ($manifest->getAssets() as $asset)
@@ -313,7 +363,7 @@ class LinkRewriter
 			$address = (string)\CFile::getPath($fileId);
 			if ($address !== '')
 			{
-				$urlByAddress[$address] = $this->signer->getUrl($blockId, $fileId, $expiresAt);
+				$urlByAddress[$address] = $this->signer->getUrl($blockId, $fileId, $expiresAt, $userId);
 			}
 		}
 

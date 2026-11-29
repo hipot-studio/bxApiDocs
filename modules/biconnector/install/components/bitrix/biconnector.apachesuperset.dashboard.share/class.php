@@ -5,8 +5,7 @@ if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
-use Bitrix\BIConnector\Access\AccessController;
-use Bitrix\BIConnector\Access\ActionDictionary;
+use Bitrix\BIConnector\Access\Model\DashboardAccessItem;
 use Bitrix\BIConnector\Integration\Superset\CultureFormatter;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
 use Bitrix\BIConnector\Internal\Services\Share\GuestAccessState;
@@ -52,18 +51,23 @@ final class BIConnectorSupersetDashboardPubComponent extends CBitrixComponent
 			return;
 		}
 
-		$creatorId = $share->getCreatedById();
-		if (!AccessController::getInstance($creatorId)->check(ActionDictionary::ACTION_BIC_DASHBOARD_SHARE))
-		{
-			$this->refuse('ERROR', GuestAccessState::LinkInvalid);
-
-			return;
-		}
-
 		$dashboard = SupersetDashboardTable::getById($share->getDashboardId())->fetchObject();
 		if (!$dashboard)
 		{
 			$this->refuse('NOT_FOUND', GuestAccessState::LinkInvalid);
+
+			return;
+		}
+
+		$dashboardAccessItem = DashboardAccessItem::createFromArray([
+			'ID' => $dashboard->getId(),
+			'TYPE' => $dashboard->getType(),
+			'STATUS' => $dashboard->getStatus(),
+		]);
+		$authorAccessService = ServiceLocator::getInstance()->get('biconnector.service.shareAuthorAccess');
+		if (!$authorAccessService->canStillShare((int)$share->getCreatedById(), $dashboardAccessItem))
+		{
+			$this->refuse('ERROR', GuestAccessState::LinkInvalid);
 
 			return;
 		}

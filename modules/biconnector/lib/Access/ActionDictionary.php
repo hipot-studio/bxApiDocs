@@ -15,6 +15,10 @@ final class ActionDictionary
 	public const ACTION_BIC_SECTION_EDIT_DASHBOARD_RIGHTS = 'bic_section_edit_dashboard_rights';
 	public const ACTION_BIC_SETTINGS_EDIT_ROW_RULES = 'bic_settings_edit_row_rules';
 	public const ACTION_BIC_EXTERNAL_DASHBOARD_CONFIG = 'bic_external_dashboard_config';
+	public const ACTION_BIC_EXTERNAL_DATA_ADD = 'bic_external_data_add';
+	public const ACTION_BIC_SETTINGS_EDIT_SOURCE_RIGHTS = 'bic_settings_edit_source_rights';
+	public const ACTION_BIC_SOURCE_USE = 'bic_source_use';
+	public const ACTION_BIC_SOURCE_MANAGE = 'bic_source_manage';
 	public const ACTION_BIC_DELETE_ALL_UNUSED_ELEMENTS = 'bic_delete_unused_elements';
 	public const ACTION_BIC_DASHBOARD_VIEW = 'bic_dashboard_view';
 	public const ACTION_BIC_DASHBOARD_EDIT = 'bic_dashboard_edit';
@@ -46,6 +50,8 @@ final class ActionDictionary
 			self::ACTION_BIC_SECTION_EDIT_DASHBOARD_RIGHTS => PermissionDictionary::BIC_SECTION_EDIT_DASHBOARD_RIGHTS,
 			self::ACTION_BIC_SETTINGS_EDIT_ROW_RULES => PermissionDictionary::BIC_SETTINGS_EDIT_ROW_RULES,
 			self::ACTION_BIC_EXTERNAL_DASHBOARD_CONFIG => PermissionDictionary::BIC_EXTERNAL_DASHBOARD_CONFIG,
+			self::ACTION_BIC_EXTERNAL_DATA_ADD => PermissionDictionary::BIC_EXTERNAL_DATA_ADD,
+			self::ACTION_BIC_SETTINGS_EDIT_SOURCE_RIGHTS => PermissionDictionary::BIC_SETTINGS_EDIT_SOURCE_RIGHTS,
 			self::ACTION_BIC_DELETE_ALL_UNUSED_ELEMENTS => PermissionDictionary::BIC_DELETE_ALL_UNUSED_ELEMENTS,
 			self::ACTION_BIC_DASHBOARD_VIEW => PermissionDictionary::BIC_DASHBOARD,
 			self::ACTION_BIC_DASHBOARD_EDIT => PermissionDictionary::BIC_DASHBOARD,

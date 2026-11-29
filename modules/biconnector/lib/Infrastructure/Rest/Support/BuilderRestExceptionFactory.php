@@ -6,9 +6,12 @@ use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderAccessDenied
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderEntityNotFoundException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderFeatureNotAvailableException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderInstanceOutdatedException;
+use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderProxyOutdatedException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderRequestValidationException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\DestructiveBudgetException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\DomainRuleException;
+use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\DashboardCreationFailedException;
+use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\ReadyDashboardGuard;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\GuideSectionNotFoundException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\GuideSectionUnavailableException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\LayoutOperationRefusedException;
@@ -57,21 +60,37 @@ final class BuilderRestExceptionFactory
 			},
 			FailureCode::InvalidArgument => array_key_exists('operation', $data)
 				? new LayoutOperationRefusedException($data)
-				: new BuilderRequestValidationException([new Error($error->getMessage())]),
+				: new BuilderRequestValidationException([self::validationItem($error->getMessage(), $data)]),
 			FailureCode::RateLimit => new RateLimitExceededException($data),
 			FailureCode::PublishedReport => new PublishedReportException($data),
 			FailureCode::NotCustom => new NotCustomReportException($data),
-			FailureCode::DomainRule => new DomainRuleException($data),
+			FailureCode::DomainRule => $error->getMessage() === ReadyDashboardGuard::CREATION_FAILED_MESSAGE
+				? new DashboardCreationFailedException()
+				: new DomainRuleException($data, operationMessage: $error->getMessage()),
 			FailureCode::VersionConflict => new VersionConflictException($data),
 			FailureCode::DestructiveBudget => new DestructiveBudgetException($data),
 			FailureCode::Unavailable => self::isGuideSection($data)
 				? new GuideSectionUnavailableException($data)
 				: new ReportUnavailableException($data),
-			FailureCode::FeatureDisabled => Refusal::isOutdatedInstance($result)
-				? new BuilderInstanceOutdatedException()
-				: new BuilderFeatureNotAvailableException(),
+			FailureCode::FeatureDisabled => match (true)
+			{
+				Refusal::isOutdatedProxy($result) => new BuilderProxyOutdatedException(),
+				Refusal::isOutdatedInstance($result) => new BuilderInstanceOutdatedException(),
+				default => new BuilderFeatureNotAvailableException(),
+			},
 			null => self::defect('Builder operation refused without a known failure code', $error),
 		};
+	}
+
+	/**
+	 * The item of the validation list: REST V3 answers the code of the error as its `field`, so a refusal that
+	 * names the path of the argument tells the client which one to fix.
+	 */
+	private static function validationItem(string $message, array $data): Error
+	{
+		$path = $data['argumentPath'] ?? null;
+
+		return is_string($path) && $path !== '' ? new Error($message, $path) : new Error($message);
 	}
 
 	/**

@@ -9,9 +9,11 @@ use Bitrix\Sign\Contract\Chat\GroupChatMessage;
 use Bitrix\Sign\Contract\Chat\Message\HasAnnulledCount;
 use Bitrix\Sign\Contract\Chat\Message\HasInitiator;
 use Bitrix\Sign\Contract\Chat\Message\HasMemberKey;
+use Bitrix\Sign\Contract\Chat\Message\HasReason;
 use Bitrix\Sign\Contract\Chat\Message\HasRecipient;
 use Bitrix\Sign\Contract\Chat\Message\HasUserMessage;
 use Bitrix\Sign\Contract\Chat\Message;
+use Bitrix\Sign\Item\Integration\Im\HandOut;
 use Bitrix\Sign\Item\Member;
 use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Service\Sign\DocumentService;
@@ -190,6 +192,75 @@ class ImService
 		return new Main\Result();
 	}
 
+	/**
+	 * The hand-out branch of sending, apart from `sendMessage()` on purpose: that one hands the card to
+	 * the `SignMessage` component of the `im` module, which renders it out of a map of kinds of its own
+	 * and would show nothing of a hand-out. Here the whole card is written by `sign`: the text of an
+	 * ordinary message and an attachment carrying the illustration - both are mechanisms of the
+	 * messenger core and are drawn by the web and the mobile client alike.
+	 */
+	public function sendHandOutCard(HandOut\Card $card): Main\Result
+	{
+		$result = new Main\Result();
+
+		if (!$this->isAvailable())
+		{
+			return $result->addError(new Main\Error('The IM module is not available.'));
+		}
+
+		if ($card->fromUserId < 1 || $card->toUserId < 1)
+		{
+			return $result->addError(new Main\Error('Hand-out card has no sender or no recipient.'));
+		}
+
+		$fields = [
+			'DIALOG_ID' => $card->toUserId,
+			'FROM_USER_ID' => $card->fromUserId,
+			'MESSAGE' => $card->text,
+		];
+
+		$attach = \CIMMessageParamAttach::GetAttachByJson($this->buildHandOutAttach($card));
+		if ($attach !== null)
+		{
+			$fields['ATTACH'] = $attach;
+		}
+
+		if (\CIMMessenger::Add($fields) === false)
+		{
+			return $result->addError(new Main\Error('Can\'t send the hand-out card to chat'));
+		}
+
+		return $result;
+	}
+
+	/**
+	 * The attachment carries the illustration and nothing else: the text of the card is the text of the
+	 * message, and a body repeated in a block below the picture is read twice in every client.
+	 *
+	 * @return array the attachment of a hand-out card in the form `CIMMessageParamAttach` reads back
+	 */
+	private function buildHandOutAttach(HandOut\Card $card): array
+	{
+		$blocks = [];
+
+		if ($card->illustration !== null)
+		{
+			$blocks[] = ['IMAGE' => [[
+				'LINK' => $card->illustration->url,
+				// without a size of its own the picture is stretched over the whole width of the attachment
+				'WIDTH' => $card->illustration->width,
+				'HEIGHT' => $card->illustration->height,
+			]]];
+		}
+
+		return [
+			// the heading stands for the card where only one line of it is shown - a push, a preview of
+			// the chat list
+			'DESCRIPTION' => $card->title,
+			'BLOCKS' => $blocks,
+		];
+	}
+
 	public function sendMessage(Message $message): Main\Result
 	{
 		if (!$this->isAvailable())
@@ -250,7 +321,7 @@ class ImService
 		{
 			$params['COMPONENT_PARAMS']['USER'] = $this->buildUserContext($member);
 		}
-		elseif ($message instanceof HasRecipient)
+		elseif ($message instanceof HasRecipient && $message->getRecipientUserId() > 0)
 		{
 			$params['COMPONENT_PARAMS']['USER'] = [
 				'ID' => $message->getRecipientUserId(),
@@ -270,6 +341,16 @@ class ImService
 			if ($userMessage !== '')
 			{
 				$params['COMPONENT_PARAMS']['USER_MESSAGE'] = $userMessage;
+			}
+		}
+
+		if ($message instanceof HasReason)
+		{
+			$reason = $this->messageTextSanitizer->toSafeBBCode($message->getReason());
+
+			if ($reason !== '')
+			{
+				$params['COMPONENT_PARAMS']['REASON'] = $reason;
 			}
 		}
 

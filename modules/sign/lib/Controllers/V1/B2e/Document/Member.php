@@ -3,6 +3,7 @@
 namespace Bitrix\Sign\Controllers\V1\B2e\Document;
 
 use Bitrix\Main;
+use Bitrix\Main\Engine\ActionFilter\Attribute\Rule\CloseSession;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Sign\Config\Storage;
@@ -10,6 +11,7 @@ use Bitrix\Sign\Engine\Controller;
 use Bitrix\Sign\Operation\B2e\MyDocuments\ProcessBulkAction;
 use Bitrix\Sign\Operation\SyncMemberStatus;
 use Bitrix\Sign\Result\Operation\MemberWebStatusResult;
+use Bitrix\Sign\Result\Service\B2e\MyDocuments\BulkDownloadResult;
 use Bitrix\Sign\Service;
 use Bitrix\Sign\Type\MyDocumentsGrid\BulkAction;
 
@@ -60,7 +62,8 @@ class Member extends Controller
 		$action = is_string($data['actionType'] ?? null)
 			? BulkAction::tryFrom($data['actionType'])
 			: null;
-		if ($action === null)
+		// DOWNLOAD belongs to the panel and downloadArchive; processBulk only approves/rejects.
+		if ($action === null || $action === BulkAction::DOWNLOAD)
 		{
 			return $this->addBulkActionError('Invalid action', 'INVALID_ACTION');
 		}
@@ -90,6 +93,68 @@ class Member extends Controller
 		}
 
 		return $result->getData();
+	}
+
+	/**
+	 * Downloads signed or print-version files for selected My Documents rows as one archive
+	 * (or a single attachment). Skipped rows travel with the file in X-Sign-Skipped-Count.
+	 *
+	 * @param list<mixed> $memberIds
+	 */
+	#[CloseSession]
+	public function downloadArchiveAction(
+		array $memberIds = [],
+		string $format = '',
+	): Main\Engine\Response\BFile|Main\Engine\Response\File|array
+	{
+		if (!Storage::instance()->isB2eAvailable())
+		{
+			return $this->addBulkActionError('B2E is unavailable', 'B2E_UNAVAILABLE');
+		}
+
+		if (!Storage::instance()->isB2eBulkActionAvailable())
+		{
+			return $this->addBulkActionError('Bulk action is unavailable', 'BULK_ACTION_UNAVAILABLE');
+		}
+
+		$currentUserId = (int)$this->getCurrentUser()?->getId();
+		if ($currentUserId < 1)
+		{
+			return $this->addBulkActionError('User not found', 'USER_NOT_FOUND');
+		}
+
+		$result = $this->container
+			->getMyDocumentsBulkDownloadService()
+			->download($memberIds, $format, $currentUserId)
+		;
+		if (!$result instanceof BulkDownloadResult)
+		{
+			$this->addErrorsFromResult($result);
+
+			return [];
+		}
+
+		$headerName = 'X-Sign-Skipped-Count';
+		if ($result->isArchive())
+		{
+			return (new Main\Engine\Response\File($result->archivePath, $result->fileName, 'application/zip'))
+				->showInline(false)
+				->addHeader($headerName, (string)$result->skippedCount)
+			;
+		}
+
+		$fileArray = \CFile::GetFileArray($result->fileId);
+		if (!is_array($fileArray))
+		{
+			$this->addError(new Main\Error('File not found', 'ARCHIVE_FILE_NOT_FOUND'));
+
+			return [];
+		}
+
+		return Main\Engine\Response\BFile::createByFileData($fileArray, $result->fileName)
+			->showInline(false)
+			->addHeader($headerName, (string)$result->skippedCount)
+		;
 	}
 
 	public function callStatusAction(int $memberId): array

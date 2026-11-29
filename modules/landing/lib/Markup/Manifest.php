@@ -374,11 +374,25 @@ class Manifest
 		return in_array($fileId, $this->getFileIds(), true);
 	}
 
-	public function findByHash(string $hash): ?array
+	/**
+	 * A file of the version with the given bytes; with $path the asset of that path goes first,
+	 * so a path keeps its own file while another path has equal bytes.
+	 */
+	public function findByHash(string $hash, ?string $path = null): ?array
 	{
 		if ($hash === '')
 		{
 			return null;
+		}
+		if ($path !== null)
+		{
+			foreach ($this->assets as $asset)
+			{
+				if ($asset['hash'] === $hash && $asset['path'] === $path)
+				{
+					return $asset;
+				}
+			}
 		}
 		if ($this->entry && $this->entry['hash'] === $hash)
 		{

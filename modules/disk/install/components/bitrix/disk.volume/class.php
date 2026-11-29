@@ -3160,6 +3160,38 @@ class CDiskVolumeComponent extends BaseComponent
 	}
 
 	/**
+	 * Repeats measurement of the saved row of the current user after its objects have been cleaned.
+	 *
+	 * @param int $filterId Saved filter row id.
+	 *
+	 * @return boolean
+	 */
+	public function repeatMeasure($filterId)
+	{
+		$row = VolumeTable::getList([
+			'select' => ['*'],
+			'filter' => [
+				'=ID' => (int)$filterId,
+				'=OWNER_ID' => $this->getUser()->getId(),
+			],
+		])->fetch();
+		if (!$row || empty($row['INDICATOR_TYPE']))
+		{
+			return false;
+		}
+
+		$indicator = $this->getIndicator($row['INDICATOR_TYPE']);
+		$indicator->restoreFilter($row);
+
+		// Runs inside the ajax response, so only the row itself is measured: Cleaner::repeatMeasure()
+		// also recounts the whole storage and its trashcan, which is the job of the background worker.
+		$indicator->resetMeasurementResult();
+		$indicator->measure([Volume\Base::DISK_FILE]);
+
+		return true;
+	}
+
+	/**
 	 * Is exists any worker.
 	 *
 	 * @return boolean

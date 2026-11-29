@@ -50,6 +50,7 @@ final class CreateDashboardTool extends BaseBiTool
 			BuilderArgumentContract::methodForTool($this->getName()),
 			'mcp',
 			['name' => 'Dashboard display name. Must be non-empty after trim; maximum 128 characters before trim.',
+				'description' => 'Optional dashboard description, as in "About the report". Maximum 2000 characters.',
 			],
 		);
 	}
@@ -67,6 +68,7 @@ final class CreateDashboardTool extends BaseBiTool
 		$result = ServiceLocator::getInstance()->get(CreateDashboardOperation::class)->execute(
 			(string)($args['name'] ?? ''),
 			new Actor($userId, Channel::Mcp),
+			description: isset($args['description']) ? (string)$args['description'] : null,
 		);
 		if (!$result->isSuccess())
 		{

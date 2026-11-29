@@ -7,8 +7,11 @@ namespace Bitrix\Disk\Internal\Service\Sync\Journal;
 use Bitrix\Disk\Access\AccessCodeEnum;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internals\ObjectTable;
+use Bitrix\Disk\Internals\SimpleRightTable;
 use Bitrix\Disk\Internals\TrackedObjectTable;
+use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\DB\SqlQueryException;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\UserAccessTable;
@@ -51,6 +54,12 @@ final class AudienceResolver
 	 */
 	private const IDS_PER_QUERY = 500;
 
+	/**
+	 * The longest list of codes of an object that statement carries beside the identifiers. A longer one
+	 * of the rights the module keeps is matched against the rows the rights are kept in.
+	 */
+	private const LISTED_CODES_LIMIT = 100;
+
 	public static function personalCodeOf(int $userId): string
 	{
 		return self::PERSONAL_CODE_PREFIX . $userId;
@@ -67,7 +76,9 @@ final class AudienceResolver
 	 */
 	public function forRealObject(int $realObjectId): array
 	{
-		return $this->forRightsCodes($realObjectId, $this->rightsCodesOf($realObjectId));
+		$rights = $this->currentRightsOf($realObjectId);
+
+		return $this->forCodes($realObjectId, $rights['codes'], $rights['kept']);
 	}
 
 	/**
@@ -83,9 +94,22 @@ final class AudienceResolver
 	 */
 	public function forRightsCodes(int $realObjectId, array $rightsCodes): array
 	{
+		return $this->forCodes($realObjectId, $rightsCodes, null);
+	}
+
+	/**
+	 * @param string[] $rightsCodes
+	 * @param array{checkpointObjectId: int, unkeptCodes: string[]}|null $kept {@see currentRightsOf()}
+	 * @return string[]
+	 * @throws ArgumentException
+	 * @throws ObjectPropertyException
+	 * @throws SystemException
+	 */
+	private function forCodes(int $realObjectId, array $rightsCodes, ?array $kept): array
+	{
 		return array_values(array_unique(array_merge(
 			$rightsCodes,
-			self::personalCodesOf($this->interactionOnlyUserIds($realObjectId, $rightsCodes)),
+			self::personalCodesOf($this->interactionOnlyUserIds($realObjectId, $rightsCodes, $kept)),
 		)));
 	}
 
@@ -141,7 +165,9 @@ final class AudienceResolver
 			return [];
 		}
 
-		return $this->interactionOnlyAmong($userIds, $this->rightsCodesOf($realObjectId));
+		$rights = $this->currentRightsOf($realObjectId);
+
+		return $this->interactionOnlyAmong($userIds, $rights['codes'], $rights['kept']);
 	}
 
 	/**
@@ -154,14 +180,46 @@ final class AudienceResolver
 	 */
 	public function rightsCodesOf(int $realObjectId): array
 	{
+		return $this->currentRightsOf($realObjectId)['codes'];
+	}
+
+	/**
+	 * The codes of the object as {@see rightsCodesOf()} returns them, and where the rights of the module keep
+	 * them: the simple rights of the checkpoint they were read from, which hold every code but the one CR is
+	 * unfolded into. The users are matched against that checkpoint rather than one looked up again.
+	 *
+	 * Codes the caller read itself are not known to be kept anywhere: those of an edit of rights were read
+	 * before it, and the rows they came from may be rewritten since.
+	 *
+	 * @return array{codes: string[], kept: array{checkpointObjectId: int, unkeptCodes: string[]}|null}
+	 * @throws ArgumentException
+	 * @throws ObjectPropertyException
+	 * @throws SystemException
+	 */
+	private function currentRightsOf(int $realObjectId): array
+	{
 		if ($realObjectId <= 0)
 		{
-			return [];
+			return ['codes' => [], 'kept' => null];
 		}
 
-		$codes = Driver::getInstance()->getRightsManager()->getSimpleRightAccessCodesForObject($realObjectId);
+		$rightsManager = Driver::getInstance()->getRightsManager();
+		$checkpointObjectId = $rightsManager->findNearestCheckpointObjectId($realObjectId);
+		if ($checkpointObjectId === null)
+		{
+			return ['codes' => [], 'kept' => null];
+		}
 
-		return $this->withCreatorUnfolded($codes, $realObjectId);
+		$simpleCodes = $rightsManager->getSimpleRightAccessCodesOfCheckpoint($checkpointObjectId);
+		$codes = $this->withCreatorUnfolded($simpleCodes, $realObjectId);
+
+		return [
+			'codes' => $codes,
+			'kept' => [
+				'checkpointObjectId' => $checkpointObjectId,
+				'unkeptCodes' => array_values(array_diff($codes, $simpleCodes)),
+			],
+		];
 	}
 
 	/**
@@ -196,7 +254,8 @@ final class AudienceResolver
 	 */
 	public function hasRightsAccess(int $realObjectId, int $userId): bool
 	{
-		$codes = $this->rightsCodesOf($realObjectId);
+		$rights = $this->currentRightsOf($realObjectId);
+		$codes = $rights['codes'];
 		if ($codes === [])
 		{
 			return false;
@@ -207,7 +266,7 @@ final class AudienceResolver
 			return true;
 		}
 
-		return isset($this->usersHoldingAnyOf([$userId], $codes)[$userId]);
+		return isset($this->usersHoldingAnyOf([$userId], $codes, $rights['kept'])[$userId]);
 	}
 
 	/**
@@ -242,19 +301,20 @@ final class AudienceResolver
 	 * sees hands out no personal code at all, so the set is left unread rather than read and dropped.
 	 *
 	 * @param string[] $rightsCodes
+	 * @param array{checkpointObjectId: int, unkeptCodes: string[]}|null $kept {@see currentRightsOf()}
 	 * @return int[]
 	 * @throws ArgumentException
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
 	 */
-	private function interactionOnlyUserIds(int $realObjectId, array $rightsCodes): array
+	private function interactionOnlyUserIds(int $realObjectId, array $rightsCodes, ?array $kept): array
 	{
 		if (in_array(AccessCodeEnum::AUTHORIZED_USER->value, $rightsCodes, true))
 		{
 			return [];
 		}
 
-		return $this->interactionOnlyAmong($this->interactionUserIds($realObjectId), $rightsCodes);
+		return $this->interactionOnlyAmong($this->interactionUserIds($realObjectId), $rightsCodes, $kept);
 	}
 
 	/**
@@ -265,12 +325,13 @@ final class AudienceResolver
 	 *
 	 * @param int[] $userIds
 	 * @param string[] $rightsCodes
+	 * @param array{checkpointObjectId: int, unkeptCodes: string[]}|null $kept {@see currentRightsOf()}
 	 * @return int[]
 	 * @throws ArgumentException
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
 	 */
-	private function interactionOnlyAmong(array $userIds, array $rightsCodes): array
+	private function interactionOnlyAmong(array $userIds, array $rightsCodes, ?array $kept): array
 	{
 		if (in_array(AccessCodeEnum::AUTHORIZED_USER->value, $rightsCodes, true))
 		{
@@ -279,7 +340,7 @@ final class AudienceResolver
 			return [];
 		}
 
-		$reachedByRights = $rightsCodes === [] ? [] : $this->usersHoldingAnyOf($userIds, $rightsCodes);
+		$reachedByRights = $rightsCodes === [] ? [] : $this->usersHoldingAnyOf($userIds, $rightsCodes, $kept);
 
 		return array_values(array_filter(
 			$userIds,
@@ -318,15 +379,30 @@ final class AudienceResolver
 	}
 
 	/**
+	 * Which of the users hold at least one of the codes.
+	 *
+	 * A short list of codes goes into the statement beside the identifiers. A long one - a large shared
+	 * folder carries thousands - would be repeated for every portion of the users, and its cost would grow
+	 * as the users times the codes. When the codes are the rights the module keeps, the statement matches
+	 * the codes of the users against those rows instead of carrying them. The database compares the codes
+	 * either way, by the collation of the columns, as the reader of the journal and the rights of the module
+	 * compare them, and gives back no more than the users found.
+	 *
 	 * @param int[] $userIds
 	 * @param string[] $codes
+	 * @param array{checkpointObjectId: int, unkeptCodes: string[]}|null $kept {@see currentRightsOf()}
 	 * @return array<int, true>
 	 * @throws ArgumentException
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
 	 */
-	private function usersHoldingAnyOf(array $userIds, array $codes): array
+	private function usersHoldingAnyOf(array $userIds, array $codes, ?array $kept): array
 	{
+		if ($kept !== null && count($codes) > self::LISTED_CODES_LIMIT)
+		{
+			return $this->usersHoldingSimpleRightsOf($userIds, $kept['checkpointObjectId'], $kept['unkeptCodes']);
+		}
+
 		$holding = [];
 		foreach (array_chunk($userIds, self::IDS_PER_QUERY) as $chunk)
 		{
@@ -339,6 +415,63 @@ final class AudienceResolver
 			;
 
 			foreach ($rows as $row)
+			{
+				$holding[(int)$row['USER_ID']] = true;
+			}
+		}
+
+		return $holding;
+	}
+
+	/**
+	 * Which of the users hold a code of the simple rights of the checkpoint or one of the codes the rights do
+	 * not keep.
+	 *
+	 * The rights are looked up for every code of the users, by the object and the code: the users of a
+	 * portion bound the work, and the codes of the object are never repeated.
+	 *
+	 * @param int[] $userIds
+	 * @param string[] $unkeptCodes
+	 * @return array<int, true>
+	 * @throws SqlQueryException
+	 */
+	private function usersHoldingSimpleRightsOf(array $userIds, int $checkpointObjectId, array $unkeptCodes): array
+	{
+		$connection = Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+		$tableUserAccess = $sqlHelper->quote(UserAccessTable::getTableName());
+		$tableSimpleRight = $sqlHelper->quote(SimpleRightTable::getTableName());
+
+		$unkept = '';
+		if ($unkeptCodes !== [])
+		{
+			$unkeptSql = implode(', ', array_map(
+				static fn (string $code): string => $sqlHelper->convertToDbString($code),
+				$unkeptCodes,
+			));
+			$unkept = "\n\t\tOR user_access.ACCESS_CODE IN ({$unkeptSql})";
+		}
+
+		$holding = [];
+		foreach (array_chunk($userIds, self::IDS_PER_QUERY) as $chunk)
+		{
+			$userIdsSql = implode(', ', array_map('intval', $chunk));
+			$sql = <<<SQL
+				SELECT DISTINCT user_access.USER_ID
+				FROM {$tableUserAccess} user_access
+				WHERE user_access.USER_ID IN ({$userIdsSql})
+					AND (
+						EXISTS (
+							SELECT 1
+							FROM {$tableSimpleRight} simple_right
+							WHERE simple_right.OBJECT_ID = {$checkpointObjectId}
+								AND simple_right.ACCESS_CODE = user_access.ACCESS_CODE
+						){$unkept}
+					)
+				SQL;
+
+			$rows = $connection->query($sql);
+			while ($row = $rows->fetch())
 			{
 				$holding[(int)$row['USER_ID']] = true;
 			}

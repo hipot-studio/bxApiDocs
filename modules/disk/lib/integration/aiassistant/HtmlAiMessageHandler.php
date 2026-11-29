@@ -31,12 +31,14 @@ final class HtmlAiMessageHandler
 
 	public function handle(array $fields): array|bool
 	{
-		if (($fields['PARAMS']['COPILOT_PAGE_CONTEXT']['custom']['disk']['file']['htmlEditor'] ?? false) !== true)
+		$fileContext = $fields['PARAMS']['COPILOT_PAGE_CONTEXT']['custom']['disk']['file'] ?? [];
+		$htmlEditor = $fileContext['htmlEditor'] ?? $fileContext['htmleditor'] ?? null;
+		if ($htmlEditor !== true && $htmlEditor !== 'Y')
 		{
 			return true;
 		}
 
-		$fileId = $fields['PARAMS']['COPILOT_PAGE_CONTEXT']['custom']['disk']['file']['objectId'] ?? null;
+		$fileId = $fileContext['objectId'] ?? $fileContext['objectid'] ?? null;
 		if (
 			(!is_int($fileId) && !is_string($fileId))
 			|| preg_match('/^[1-9][0-9]*$/D', (string)$fileId) !== 1
@@ -70,7 +72,23 @@ final class HtmlAiMessageHandler
 			{
 				return $this->veto(AiLockService::ERROR_INVALID_OPERATION);
 			}
-			$result = ($this->locks ?? new AiLockService())->lockForOperation((int)$fileId, $userId, $chatId, $operationId);
+			$attachedObjectId = $fileContext['attachedObjectId'] ?? $fileContext['attachedobjectid'] ?? null;
+			$uniqueCode = $fileContext['uniqueCode'] ?? $fileContext['uniquecode'] ?? null;
+			if (
+				($attachedObjectId !== null && (
+					(!is_int($attachedObjectId) && !is_string($attachedObjectId))
+					|| preg_match('/^[1-9][0-9]*$/D', (string)$attachedObjectId) !== 1
+					|| (string)(int)$attachedObjectId !== (string)$attachedObjectId
+				))
+				|| ($uniqueCode !== null && (!is_string($uniqueCode) || $uniqueCode === ''))
+			)
+			{
+				return $this->veto('access_denied');
+			}
+			$result = ($this->locks ?? new AiLockService())->lockForOperation(
+				(int)$fileId, $userId, $chatId, $operationId,
+				$attachedObjectId !== null ? (int)$attachedObjectId : null, $uniqueCode,
+			);
 
 			return $result->isSuccess() ? true : $this->veto((string)$result->getError()?->getCode());
 		}

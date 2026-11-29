@@ -235,6 +235,23 @@ class Settings extends \Bitrix\Landing\Hook\Page
 	}
 
 	/**
+	 * Returns true if the setting is shown in the store settings form of the site.
+	 * @param string $code Setting code.
+	 * @param mixed $value Saved value of the setting.
+	 * @return bool
+	 */
+	public static function isFormFieldShown(string $code, mixed $value): bool
+	{
+		// obsolete setting: shown only while it is on, so that a site can switch it off
+		if ($code === 'USE_PRICE_COUNT')
+		{
+			return $value === 'Y';
+		}
+
+		return true;
+	}
+
+	/**
 	 * Map of the field.
 	 * @return array
 	 */

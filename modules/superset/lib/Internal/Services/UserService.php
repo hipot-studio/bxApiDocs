@@ -8,6 +8,7 @@ use Bitrix\Main\Web\Uri;
 use Bitrix\Superset\Internal\Api\Dashboard;
 use Bitrix\Superset\Internal\Api\Security\Roles;
 use Bitrix\Superset\Internal\Api\Security\Users;
+use Bitrix\Superset\Internal\Entities\LegacyLoginMigrationOutcome;
 use Bitrix\Superset\Internal\Entities\User;
 use Bitrix\Superset\Internal\HttpStatus;
 use Bitrix\Superset\Internal\Dto;
@@ -190,23 +191,53 @@ final class UserService extends AbstractSupersetContext
 		return new Main\Result();
 	}
 
-	public function getLoginUrl(User $user): Main\Result
+	/**
+	 * @param array<int|string, bool>|null $dataExport Legacy compatibility parameter; it does not grant export.
+	 * @param array|null $exportRights Chart data export rights of the employee; null leaves them out of the JWT.
+	 */
+	/**
+	 * @param string|null $employeeLogin The login the portal derives for the employee; an account that keeps
+	 *        a login of the old format is moved to it before the sign-in, see LegacyLoginMigrationService.
+	 */
+	public function getLoginUrl(
+		User $user,
+		?array $dataExport = null,
+		?array $exportRights = null,
+		?string $employeeLogin = null,
+	): Main\Result
 	{
+		[$signInLogin, $migration] = $this->resolveSignInLogin($user, $employeeLogin);
+		$claims = [
+			'username' => $signInLogin,
+			'host' => $this->server->getHost(),
+		];
+
+		if ($exportRights !== null)
+		{
+			$rights = ExportRightsNormalizer::normalize($exportRights);
+			if ($rights === null)
+			{
+				return $this->createErrorResult('Invalid export rights', null, HttpStatus::BAD_REQUEST);
+			}
+			$claims['bx_export_rights'] = $rights;
+			// Superset counts the lifetime of the rights from here, so an old sign-in link brings none back
+			$claims['bx_export_rights_iat'] = time();
+		}
+
+
 		$editUrl = new Uri($this->connector->buildRequestUrl('/login/'));
 		$editUrl->addParams([
-			'token' => Jwt::encode(
-				[
-					'username' => $user->getLogin(),
-					'host' => $this->server->getHost(),
-				],
-				$this->server->getJwtSecret(),
-			),
+			'token' => Jwt::encode($claims, $this->server->getJwtSecret()),
 		]);
 
 		$result = new Main\Result();
 		$result->setData([
 			'url' => $editUrl->getLocator(),
 		]);
+		if ($migration?->isReportable())
+		{
+			$result->setData($result->getData() + ['legacyLoginMigration' => $migration->toArray()]);
+		}
 
 		return $result;
 	}
@@ -711,6 +742,46 @@ final class UserService extends AbstractSupersetContext
 		]);
 
 		return $result;
+	}
+
+	/**
+	 * The login the sign-in goes under: the local one, unless the account keeps a login of the old format and
+	 * Superset holds it, or now moves it, under the login of the employee. Only such an account costs a request
+	 * to Superset, and any failure leaves the local login.
+	 *
+	 * @return array{string, LegacyLoginMigrationOutcome|null} The login and the outcome of the move, if one ran.
+	 */
+	private function resolveSignInLogin(User $user, ?string $employeeLogin): array
+	{
+		$login = $user->getLogin();
+		if (
+			$employeeLogin === null
+			|| $employeeLogin === $login
+			|| !LegacyLoginMigrationService::isDerivedLogin($employeeLogin)
+			|| LegacyLoginMigrationService::isDerivedLogin($login)
+			|| $user->getExternalId() <= 0
+		)
+		{
+			return [$login, null];
+		}
+
+		$userResult = $this->getSupersetUserById($user->getExternalId());
+		$account = $userResult->isSuccess() ? ($userResult->getData()['user'] ?? null) : null;
+		if (!is_array($account))
+		{
+			return [$login, null];
+		}
+
+		$migration = (new LegacyLoginMigrationService($this->server, $this->connector))
+			->migrate($account, $employeeLogin)
+		;
+		if ($migration->account !== null)
+		{
+			return [(string)$migration->account['username'], $migration];
+		}
+
+		// Superset already holds the login of the employee, while the local record lags behind it
+		return [($account['username'] ?? null) === $employeeLogin ? $employeeLogin : $login, $migration];
 	}
 
 	private function getUsersApi(): Users

@@ -25,9 +25,10 @@ use Bitrix\Main\Loader;
  * that decision while rendering a page; on mobile the same decision is an answer to the client, so it
  * lives here and both the state action and the preparation action ask this service.
  *
- * The lookup is read-only apart from initializeOrCheckSupersetStatus(), which the web runs on the very
- * same path: it only refreshes a stale instance status. Installing a report and starting the instance
- * up belong to DashboardPreparationService.
+ * The lookup is read-only apart from two calls the web makes on the very same path:
+ * initializeOrCheckSupersetStatus() only refreshes a stale instance status, and the market gate may deliver
+ * the subscription expiration date to Superset. Installing a report and starting the instance up belong
+ * to DashboardPreparationService.
  */
 class DashboardViewStateService
 {
@@ -123,12 +124,28 @@ class DashboardViewStateService
 			);
 		}
 
+		// biconnector without the gate (not updated yet) leaves the state as it was.
+		if (
+			method_exists(MarketAccessManager::class, 'ensureExpirationDateDelivered')
+			&& !MarketAccessManager::getInstance()->ensureExpirationDateDelivered($dashboardType)
+		)
+		{
+			// The app polls the state while preparing, and every poll is a new attempt of the gate.
+			return DashboardViewState::preparing(
+				$supersetStatus,
+				$dashboardStatus,
+				$dashboardType,
+				needsInstall: false,
+				isFirstStartup: false,
+			);
+		}
+
 		return DashboardViewState::ready($supersetStatus, $dashboardStatus, $dashboardType);
 	}
 
 	/**
-	 * The only outbound call of the lookup - a stale ERROR or LOAD makes it ask the proxy - kept in one
-	 * place and substitutable for tests.
+	 * The outbound call of the lookup on a stale ERROR or LOAD, kept in one place and substitutable for tests.
+	 * The other one is the market gate, substitutable through the integrator.
 	 */
 	protected function refreshInstanceStatus(): void
 	{

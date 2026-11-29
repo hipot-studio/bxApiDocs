@@ -12,6 +12,7 @@ use Bitrix\Main\Config\ConfigurationException;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
+use Bitrix\Main\SystemException;
 use Closure;
 use Throwable;
 
@@ -27,14 +28,14 @@ final class ConfirmationService
 	}
 
 	/** Confirms the stored key and completes the first activation, if it is still pending. */
-	public function check(): Result
+	public function check(string $initiator = 'admin'): Result
 	{
 		$guard = $this->guard ?? new ConnectionGuard(configuration: $this->configuration);
 
-		return $guard->withLock(function () use ($guard): Result {
+		return $guard->withLock(function () use ($guard, $initiator): Result {
 			try
 			{
-				return $this->checkLocked($guard);
+				return $this->checkLocked($guard, $initiator);
 			}
 			catch (Throwable)
 			{
@@ -43,7 +44,7 @@ final class ConfirmationService
 		});
 	}
 
-	private function checkLocked(ConnectionGuard $guard): Result
+	private function checkLocked(ConnectionGuard $guard, string $initiator): Result
 	{
 		$box = $guard->checkBoxPortal();
 		if (!$box->isSuccess())
@@ -84,7 +85,7 @@ final class ConfirmationService
 
 		$keyId = $configuration->getKeyId();
 		$confirmation = (new RegistrationClient($registration['serverHost'], $this->httpClientFactory))
-			->confirm($registration['clientId'], $keyId);
+			->confirm($registration['clientId'], $keyId, $initiator);
 		if (!$confirmation->isSuccess())
 		{
 			return (new Result())->addErrors($confirmation->getErrors());
@@ -101,27 +102,64 @@ final class ConfirmationService
 
 		if ($probe['ok'] && !($managed['activated'] ?? false) && !Configuration::isCustomServerSaved())
 		{
-			$selection = (new ChangeDefaultViewerServiceCommand(OnlyOffice\OnlyOfficeHandler::getCode()))->run();
-			if (!$selection->isSuccess())
+			$activation = fn (): ?Result => $this->activate($configuration, $managed);
+			if ($initiator === 'agent')
 			{
-				return $this->activationFailed();
+				// The editor choice is saved without the connection lock. Under the selection lock an automatic attempt
+				// re-reads it and switches the portal in one step, so an administrator's other choice is never overridden.
+				try
+				{
+					$failure = CloudDocumentsSelection::withLock(static function () use ($activation): ?Result {
+						return CloudDocumentsSelection::isCloudDocuments(CloudDocumentsSelection::read())
+							? $activation()
+							: (new Result())->addError(new Error(
+								'The administrator selected another document editor.', 'vibeoffice_editor_changed',
+							));
+					}, 5);
+				}
+				catch (SystemException)
+				{
+					$failure = (new Result())->addError(new Error(
+						'The document editor selection is being changed. Try again.', 'vibeoffice_operation_in_progress',
+					));
+				}
 			}
-			Option::set('disk', 'documents_enabled', 'Y');
-			Configuration::resetEnabledDocuments();
-			Option::set('disk', 'disk_onlyoffice_server', $managed['documentServerHost']);
-			try
+			else
 			{
-				$configuration->enableOnPortal();
+				$failure = $activation();
 			}
-			catch (ConfigurationException)
+			if ($failure !== null)
 			{
-				return $this->activationFailed();
+				return $failure;
 			}
-			// Persist the completion marker last so an interrupted activation can be repeated.
-			$configuration->saveManagedState(['activated' => true]);
 		}
 
 		return (new Result())->setData(['probe' => $probe]);
+	}
+
+	/** Switches the portal to the cloud editor; returns the failure or null on success. */
+	private function activate(Vibeoffice\Configuration $configuration, array $managed): ?Result
+	{
+		$selection = (new ChangeDefaultViewerServiceCommand(OnlyOffice\OnlyOfficeHandler::getCode()))->run();
+		if (!$selection->isSuccess())
+		{
+			return $this->activationFailed();
+		}
+		Option::set('disk', 'documents_enabled', 'Y');
+		Configuration::resetEnabledDocuments();
+		Option::set('disk', 'disk_onlyoffice_server', $managed['documentServerHost']);
+		try
+		{
+			$configuration->enableOnPortal();
+		}
+		catch (ConfigurationException)
+		{
+			return $this->activationFailed();
+		}
+		// Persist the completion marker last so an interrupted activation can be repeated.
+		$configuration->saveManagedState(['activated' => true]);
+
+		return null;
 	}
 
 	private function activationFailed(): Result

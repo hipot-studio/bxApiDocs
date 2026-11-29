@@ -12,16 +12,17 @@ class ViewCellTemplate implements ActionCellTemplate
 
 	public function __construct(
 		private readonly ?DateTime $sendDate,
-		private readonly ?string $downloadFileLink,
-		private readonly ?string $textForActionColumn,
+		private readonly DownloadMenuTemplate $downloadMenu,
+		private readonly ?ViewButtonTemplate $viewButton = null,
 	)
 	{}
 
 	public function render(): string
 	{
-		$downloadFileLink = htmlspecialcharsbx($this->downloadFileLink);
 		$formattedDate = self::getFormattedDate($this->sendDate);
 		$message = Loc::getMessage('SIGN_MEMBER_ACTION_INVITE_WITH_YOU_MSGVER_1');
+		$viewButtonBlock = $this->viewButton?->render() ?? '';
+		$downloadBlock = $this->downloadMenu->render() ?? '';
 
 		return <<<HTML
 			<div class="sign-grid-action-signed-info">
@@ -31,13 +32,8 @@ class ViewCellTemplate implements ActionCellTemplate
 			<span class="sign-grid-action-date" title="$this->sendDate">
 				$formattedDate
 			</span>
-			<span>
-				<a class="sign-grid-download-link" href="$downloadFileLink">
-					<span class="sign-grid-download-link-text">
-						$this->textForActionColumn
-					</span>
-				</a>
-			</span>
+			$viewButtonBlock
+			$downloadBlock
 		</div>
 		HTML;
 	}

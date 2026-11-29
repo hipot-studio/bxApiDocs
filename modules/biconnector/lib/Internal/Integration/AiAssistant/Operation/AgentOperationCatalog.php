@@ -37,6 +37,12 @@ use Bitrix\BIConnector\Internal\Feature\FlagGate;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\GetDashboardLayoutTool;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\ApplyDashboardLayoutTool;
 
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\GetDashboardPlacementTool;
+
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\ListDashboardPlacementOptionsTool;
+
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\SetDashboardPlacementTool;
+
 Loc::loadMessages(__FILE__);
 
 /**
@@ -125,6 +131,16 @@ final class AgentOperationCatalog
 				ApplyDashboardLayoutTool::class => [
 					'title' => 'BIC_AI_OP_APPLY_DASHBOARD_LAYOUT',
 					'warning' => 'BIC_AI_OP_APPLY_DASHBOARD_LAYOUT_WARNING',
+				],
+			],
+		],
+		FlagGate::BUILDER_MCP_OPERATIONS => [
+			'bi_dashboards' => [
+				GetDashboardPlacementTool::class => ['title' => 'BIC_AI_OP_GET_DASHBOARD_PLACEMENT'],
+				ListDashboardPlacementOptionsTool::class => ['title' => 'BIC_AI_OP_LIST_DASHBOARD_PLACEMENT_OPTIONS'],
+				SetDashboardPlacementTool::class => [
+					'title' => 'BIC_AI_OP_SET_DASHBOARD_PLACEMENT',
+					'warning' => 'BIC_AI_OP_SET_DASHBOARD_PLACEMENT_WARNING',
 				],
 			],
 		],

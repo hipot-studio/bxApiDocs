@@ -1,6 +1,9 @@
 <?php
 
 namespace Bitrix\BIConnector\DataSourceConnector;
+
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsMasker;
+
 final class ConnectorDto
 {
 	public function __construct(
@@ -25,6 +28,18 @@ final class ConnectorDto
 		 * @var string[]
 		 */
 		public readonly array $usageStatFields = [],
+		/**
+		 * The condition on the rows in the shape of the filter of the client, for the query journal; null without one.
+		 *
+		 * @var list<array>|null
+		 */
+		public readonly ?array $rlsLogFilter = null,
+		/** Hides the condition on the rows in the SQL and the error texts; null without one. */
+		public readonly ?RlsMasker $rlsMasker = null,
+		/** The condition on the rows as a group of the filter of the source, for the connectors that send one. */
+		public readonly ?array $rlsFilter = null,
+		/** The condition on the rows leaves nothing to read, so the source is not asked at all. */
+		public readonly bool $rlsEmpty = false,
 	)
 	{
 	}

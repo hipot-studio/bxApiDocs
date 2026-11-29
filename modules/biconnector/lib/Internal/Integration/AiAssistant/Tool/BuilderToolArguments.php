@@ -21,6 +21,7 @@ final class BuilderToolArguments
 		'delete_chart',
 		'update_dataset',
 		'delete_dataset',
+		'set_dashboard_placement',
 	];
 
 	/**

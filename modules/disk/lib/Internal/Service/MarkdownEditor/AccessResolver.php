@@ -22,7 +22,7 @@ use Bitrix\Main\Result;
  * collab of the storage, as the html editor does. A guest edits by a live public link of the file itself with
  * the right to edit, its password passed in this session; a guest has no security context.
  */
-final class AccessResolver
+class AccessResolver
 {
 	public const ERROR_FEATURE_DISABLED = 'feature_disabled';
 	public const ERROR_ACCESS_DENIED = 'access_denied';

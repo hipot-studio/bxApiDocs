@@ -33,6 +33,21 @@ class FileTransferToCollab
 		;
 	}
 
+	/**
+	 * The copy in a collab is free to download for its members, so the actor must be able to download the source.
+	 */
+	public function isCopyForbiddenForActor(): bool
+	{
+		return $this->actorId > 0 && $this->isNeedTransfer() && !$this->canActorDownload();
+	}
+
+	protected function canActorDownload(): bool
+	{
+		$securityContext = $this->file->getRealObject()?->getStorage()?->getSecurityContext($this->actorId);
+
+		return $securityContext !== null && $this->file->canDownload($securityContext);
+	}
+
 	public function transferToFolderForUploadedFilesInCollab(): void
 	{
 		if ($this->transferToSpecificFolderInCollab(Folder::CODE_FOR_UPLOADED_FILES))
@@ -77,7 +92,7 @@ class FileTransferToCollab
 
 		if ($this->actorId > 0)
 		{
-			return $realFile->copyTo($folder, $this->actorId, true);
+			return $this->canActorDownload() ? $realFile->copyTo($folder, $this->actorId, true) : null;
 		}
 
 		return $realFile->copyToOnBehalfOfNoUser($folder, (int)$this->file->getCreatedBy(), true);

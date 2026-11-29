@@ -2,6 +2,10 @@
 
 namespace Bitrix\BIConnector\Integration\Superset\Model;
 
+use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
+use Bitrix\BIConnector\Access\Table\ExportRightsService;
+use Bitrix\BIConnector\Configuration\Feature;
+use Bitrix\BIConnector\Integration\Superset\Repository\SupersetUserRepository;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
 use Bitrix\BIConnector\ExternalSource\Type;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto;
@@ -9,6 +13,7 @@ use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorRespons
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Superset\Dashboard\EmbeddedFilter;
 use Bitrix\BIConnector\Public\Command\Share\DeleteSharesCommand;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 
@@ -389,10 +394,21 @@ final class Dashboard
 	 *
 	 * @param array $rlsRules Optional RLS rules for guest token
 	 *        Format: [['dataset' => datasetId, 'clause' => 'SQL WHERE clause'], ...]
+	 * @param int $expSeconds Guest token lifetime; zero keeps the default of Superset.
 	 * @param Dto\User|null $user Whose identity the guest token carries; the current user when omitted.
+	 * @param bool|null $dataExport Legacy compatibility parameter; it does not grant export.
+	 * @param array|null $exportContext Trusted employee identity or an explicit public scenario.
+	 * @param array|null $exportRights Chart data export rights of the employee, see ExportRightsService.
 	 * @return $this
 	 */
-	public function loadCredentials(array $rlsRules = [], int $expSeconds = 0, ?Dto\User $user = null): self
+	public function loadCredentials(
+		array $rlsRules = [],
+		int $expSeconds = 0,
+		?Dto\User $user = null,
+		?bool $dataExport = null,
+		?array $exportContext = null,
+		?array $exportRights = null,
+	): self
 	{
 		$integrator = IntegratorFactory::getInstance();
 		$credentialsResponse = $integrator->getDashboardEmbeddedCredentials(
@@ -400,6 +416,12 @@ final class Dashboard
 			$rlsRules,
 			$expSeconds,
 			$user,
+			dataExport: null,
+			exportContext: $exportContext,
+			companyStructureFullAccess: $user === null
+				&& CompanyStructureFullAccessPolicy::forUser((int)CurrentUser::get()->getId()),
+			// Superset takes the rights only next to the employee: without one they would fail the whole token
+			exportRights: ($exportContext['kind'] ?? null) === 'employee' ? $exportRights : null,
 		);
 
 		$credentials = $credentialsResponse->getData();
@@ -483,5 +505,35 @@ final class Dashboard
 		$cacheManager->set($cacheKey, $isUseExternalDatasets);
 
 		return $isUseExternalDatasets;
+	}
+
+	/**
+	 * The current employee as Superset knows them, while the chart data export is on.
+	 *
+	 * Without it Superset shows no export items, so the feature flag hides the export completely.
+	 */
+	public function getEmployeeExportContext(): ?array
+	{
+		if (!Feature::isChartDataExportEnabled())
+		{
+			return null;
+		}
+
+		$userId = (int)CurrentUser::get()->getId();
+		if ($userId <= 0)
+		{
+			return null;
+		}
+		$user = (new SupersetUserRepository())->getById($userId);
+
+		return $user && $user->active ? ['kind' => 'employee', 'login' => $user->userName] : null;
+	}
+
+	/**
+	 * Chart data export rights of the current employee; null when the export is off or they cannot be resolved.
+	 */
+	public function getEmployeeExportRights(): ?array
+	{
+		return (new ExportRightsService())->getForCurrentUser();
 	}
 }

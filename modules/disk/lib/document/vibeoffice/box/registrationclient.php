@@ -7,6 +7,8 @@ namespace Bitrix\Disk\Document\Vibeoffice\Box;
 use Bitrix\Disk\Document\OnlyOffice;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\SignatureStatus;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\SignatureV2;
+use Bitrix\Disk\Internal\Service\Environment;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\UrlManager;
 use Bitrix\Main\Error;
 use Bitrix\Main\ModuleManager;
@@ -22,10 +24,12 @@ use Throwable;
 final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 {
 	private const ERROR_CODES = [
-		'tariff_restriction', 'demo_restriction', 'domain_verification',
+		'tariff_restriction', 'demo_restriction', 'domain_verification', 'vibeoffice_not_admitted',
+		'vibeoffice_tariff_restriction', 'vibeoffice_domain_verification', 'vibeoffice_domain_confirmation_required',
 		'vibeoffice_restore_required', 'vibeoffice_unknown_key', 'vibeoffice_confirm_incomplete',
 		'vibeoffice_operation_in_progress', 'vibeoffice_platform_unavailable',
 		'vibeoffice_http_not_allowed', 'vibeoffice_protocol_unsupported',
+		'vibeoffice_retry_later', 'vibeoffice_cloud_zone_disabled', 'vibeoffice_cloud_environment_disabled',
 	];
 	private const PLATFORM_CODES = [
 		'unauthorized', 'rate_limited', 'internal', 'validation',
@@ -35,6 +39,7 @@ final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 		'http_status', 'egress_blocked', 'timeout', 'dns', 'tls', 'connect', 'probe_unknown',
 	];
 	private string $operation = 'connect';
+	private ?string $tempSecretStored = null;
 
 	public function __construct(string $serviceUrl, private readonly ?Closure $httpClientFactory = null)
 	{
@@ -42,21 +47,48 @@ final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 	}
 
 	/** Connects a box using the current readable key, if present. */
-	public function connect(string $languageId, ?string $keyId): Result
+	public function connect(string $languageId, ?string $keyId, string $initiator = 'admin', ?string $domain = null): Result
 	{
-		return $this->register('connect', $languageId, $keyId);
+		return $this->register('connect', $languageId, $keyId, $initiator, $domain);
 	}
 
 	/** Reissues credentials after an administrator requests recovery. */
-	public function restore(string $languageId): Result
+	public function restore(string $languageId, string $initiator = 'admin', ?string $domain = null): Result
 	{
-		return $this->register('restore', $languageId, null);
+		return $this->register('restore', $languageId, null, $initiator, $domain);
+	}
+
+	/** Registers a cloud portal without an existing key. */
+	public function cloudConnect(string $languageId, string $domain): Result
+	{
+		return $this->register('connect', $languageId, null, 'agent', $domain, true);
+	}
+
+	/** Reissues cloud credentials for the autoconnect agent. */
+	public function cloudRestore(string $languageId, string $domain): Result
+	{
+		return $this->register('restore', $languageId, null, 'agent', $domain, true);
 	}
 
 	/** Confirms the issued key and probes the portal webhook. */
-	public function confirm(string $clientId, string $keyId): Result
+	public function confirm(string $clientId, string $keyId, string $initiator = 'admin'): Result
 	{
-		return $this->request('confirm', 'confirmVibeoffice', ['clientId' => $clientId, 'keyId' => $keyId]);
+		return $this->request('confirm', 'confirmVibeoffice', ['clientId' => $clientId, 'keyId' => $keyId]
+			+ ($initiator === 'agent' ? ['vibeofficeInitiator' => 'agent', 'diskVersion' => ModuleManager::getVersion('disk')] : []));
+	}
+
+	public function connectionState(string $clientId, ?string $diskVersion = null): Result
+	{
+		return $this->request('connectionState', 'vibeofficeConnectionState', [
+			'clientId' => $clientId, 'diskVersion' => $diskVersion,
+		]);
+	}
+
+	public function reportAutoconnect(string $clientId, string $stage, string $code, int $attempts, ?string $diskVersion = null): Result
+	{
+		return $this->request('reportAutoconnect', 'vibeofficeAutoconnectReport', [
+			'clientId' => $clientId, 'stage' => $stage, 'code' => $code, 'attempts' => $attempts, 'diskVersion' => $diskVersion,
+		]);
 	}
 
 	/** Issues the next API key without replacing the webhook secret. */
@@ -93,7 +125,7 @@ final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 
 	public function getHttpClientParameters(): array
 	{
-		$timeout = in_array($this->operation, ['connect', 'restore'], true) ? 45 : 40;
+		$timeout = in_array($this->operation, ['connect', 'restore', 'cloudConnect', 'cloudRestore'], true) ? 45 : 40;
 
 		return [
 			'socketTimeout' => 10,
@@ -116,11 +148,12 @@ final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 		;
 		$httpClient->setLogger(new NullLogger());
 		$httpClient->setDebugLevel(0);
-		$httpClient->shouldFetchBody(static function (Response $response): bool {
+		$httpClient->shouldFetchBody(function (Response $response): bool {
 			$tempSecret = $response->getHeadersCollection()->get('X-Temp-Secret');
 			if ($tempSecret)
 			{
 				(new OnlyOffice\Configuration())->storeTempSecretForDomainVerification($tempSecret);
+				$this->tempSecretStored = (string)$tempSecret;
 			}
 
 			return true;
@@ -164,16 +197,39 @@ final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 			return $status === null ? $this->unavailable()
 				: (new Result())->setData(['webhookSignature' => $status]);
 		}
+		if ($this->operation === 'connectionState')
+		{
+			return $this->validConnectionState($data) ? (new Result())->setData($data) : $this->unavailable();
+		}
+		if ($this->operation === 'reportAutoconnect') { return new Result(); }
+		$cloud = in_array($this->operation, ['cloudConnect', 'cloudRestore'], true);
 		if (!array_key_exists('vibeoffice', $data))
 		{
+			if ($cloud)
+			{
+				return $this->unavailable();
+			}
+
 			return (new Result())->addError(new Error(
 				'The document service must support Vibeoffice.', 'vibeoffice_service_outdated',
 			));
 		}
-		$vibeoffice = $this->validateVibeoffice($data['vibeoffice']);
+		$vibeoffice = $this->validateVibeoffice($data['vibeoffice'], $cloud);
 		if ($vibeoffice === null)
 		{
 			return $this->unavailable();
+		}
+		if ($cloud)
+		{
+			if (!is_array($data['client'] ?? null) || !$this->isString($data['client']['clientId'] ?? null))
+			{
+				return $this->unavailable();
+			}
+
+			return (new Result())->setData([
+				'client' => ['clientId' => $data['client']['clientId']],
+				'vibeoffice' => $vibeoffice,
+			]);
 		}
 		$validated = [];
 		foreach (['client' => ['clientId', 'secretKey', 'serverHost'], 'documentServer' => ['host']] as $key => $fields)
@@ -200,10 +256,19 @@ final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 		return (new Result())->setData($validated);
 	}
 
-	private function register(string $mode, string $languageId, ?string $keyId): Result
+	public static function requestDomain(string $initiator = 'admin'): string
 	{
-		return $this->request($mode, 'registerClient', [
-			'domain' => UrlManager::getInstance()->getHostUrl(),
+		$domain = UrlManager::getInstance()->getHostUrl();
+		return $initiator === 'agent' ? preg_replace('~^http://~', 'https://', $domain) : $domain;
+	}
+
+	private function register(
+		string $mode, string $languageId, ?string $keyId, string $initiator = 'admin', ?string $domain = null,
+		bool $cloud = false,
+	): Result
+	{
+		$parameters = [
+			'domain' => $domain ?? self::requestDomain($initiator),
 			'languageId' => $languageId,
 			'type' => 'documents',
 			'vibeoffice' => 1,
@@ -212,12 +277,22 @@ final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 			'diskVersion' => ModuleManager::getVersion('disk'),
 			'webhookSignatureContract' => SignatureV2::CONTRACT_ID,
 			'webhookSignatureSupported' => [1, 2],
-		]);
+		] + ($initiator === 'agent' ? ['vibeofficeInitiator' => 'agent'] : []);
+		if ($cloud)
+		{
+			unset($parameters['keyId']);
+			$parameters['vibeofficeEnvironment'] = ServiceLocator::getInstance()
+				->get(Environment::class)->getPortalEnvironment()
+			;
+		}
+
+		return $this->request($cloud ? 'cloud' . ucfirst($mode) : $mode, 'registerClient', $parameters);
 	}
 
 	private function request(string $operation, string $action, array $parameters): Result
 	{
 		$this->operation = $operation;
+		$this->tempSecretStored = null;
 		try
 		{
 			return $this->performRequest('documentproxy.Registration.' . $action, $parameters);
@@ -226,9 +301,56 @@ final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 		{
 			return $this->unavailable();
 		}
+		finally
+		{
+			// The proxy verifies the domain several times inside this request, so the secret lives till its end.
+			if ($this->tempSecretStored !== null)
+			{
+				$ownSecret = $this->tempSecretStored;
+				$this->tempSecretStored = null;
+				try
+				{
+					(new OnlyOffice\Configuration())->resetTempSecretForDomainVerificationIfSame($ownSecret);
+				}
+				catch (\Throwable)
+				{
+					// A failing option write must not replace the registration result.
+				}
+			}
+		}
 	}
 
-	private function validateVibeoffice(mixed $value): ?array
+	private function validConnectionState(array $data): bool
+	{
+		if (!is_bool($data['admitted'] ?? null) || !is_bool($data['platformAvailable'] ?? null)
+			|| !array_key_exists('wave', $data) || ($data['wave'] !== null && (!is_int($data['wave']) || $data['wave'] < 0))
+			|| !in_array($data['hostState'] ?? null, ['none', 'issued', 'confirmed'], true)
+			|| !array_key_exists('keyId', $data) || ($data['keyId'] !== null && !$this->isString($data['keyId']))
+			|| !array_key_exists('pendingCredentials', $data) || !$this->validTime($data['serverTime'] ?? null)
+			|| (array_key_exists('domain', $data) && !$this->isString($data['domain'])))
+		{
+			return false;
+		}
+		$pending = $data['pendingCredentials'];
+		if ($pending === null) { return true; }
+		if (!is_array($pending) || !$this->isString($pending['serviceUrl'] ?? null)
+			|| !$this->isString($pending['keyId'] ?? null) || !$this->isString($pending['reason'] ?? null)
+			|| !$this->validTime($pending['issuedAt'] ?? null) || !$this->validTime($pending['expiresAt'] ?? null))
+		{
+			return false;
+		}
+		$uri = new Uri($pending['serviceUrl']);
+		return $uri->getScheme() === 'https' && $uri->getHost() !== '' && $uri->getUserInfo() === ''
+			&& $uri->getQuery() === '' && $uri->getFragment() === '';
+	}
+
+	private function validTime(mixed $value): bool
+	{
+		return is_string($value) && preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\z/D', $value) === 1
+			&& \DateTimeImmutable::createFromFormat(DATE_ATOM, $value) !== false;
+	}
+
+	private function validateVibeoffice(mixed $value, bool $requireSecrets = false): ?array
 	{
 		if (!is_array($value) || !is_string($value['hostId'] ?? null)
 			|| preg_match('/\A[a-z0-9][a-z0-9_-]{0,63}\z/D', $value['hostId']) !== 1
@@ -256,9 +378,9 @@ final class RegistrationClient extends OnlyOffice\Cloud\BaseSender
 		$result = array_intersect_key($value, array_flip($fields));
 		foreach (['apiSecret', 'webhookSecret'] as $key)
 		{
-			if (array_key_exists($key, $value))
+			if ($requireSecrets || array_key_exists($key, $value))
 			{
-				if (!is_string($value[$key]) || preg_match('/\A[A-Za-z0-9_-]{43}\z/D', $value[$key]) !== 1)
+				if (!is_string($value[$key] ?? null) || preg_match('/\A[A-Za-z0-9_-]{43}\z/D', $value[$key]) !== 1)
 				{
 					return null;
 				}

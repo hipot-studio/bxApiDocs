@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Document\Vibeoffice;
 
 use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryTable;
-use Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookProcessor;
 
 final class SavedDeliveryWaiter implements SavedDeliveryWaiterInterface
 {
@@ -56,10 +55,9 @@ final class SavedDeliveryWaiter implements SavedDeliveryWaiterInterface
 
 	private function wasSavedAfterBoundary(string $documentKey, int $processedDeliveryIdBoundary): bool
 	{
-		$query = DeliveryTable::query()
+		$query = DeliveryTable::queryCanonicalSaves()
 			->setSelect(['ID'])
 			->where('ID', '>', $processedDeliveryIdBoundary)
-			->where('EVENT', WebhookProcessor::EVENT_SAVED)
 			->where('STATUS', DeliveryTable::STATUS_DONE)
 		;
 		$row = (clone $query)

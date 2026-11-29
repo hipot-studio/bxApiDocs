@@ -361,8 +361,9 @@ final class SetContentOperation
 	 *  - a filter on ALL the old charts (as a set) follows the NEW full set: new charts in, removed ones out;
 	 *  - a filter narrowed by hand keeps its picks and only loses charts that are gone; it never gains new ones.
 	 *
-	 * Only `chartsInScope` is rewritten: NativeFilterBuilder always emits a global `scope`, and the Superset
-	 * frontend reads the restriction from `chartsInScope`. Entries of other types are left as they are.
+	 * `chartsInScope` is rewritten, and so is `scope.excluded` of the plain root scope NativeFilterBuilder writes:
+	 * the frontend reads the restriction from `chartsInScope`, the filter card and the overview from `scope`.
+	 * Entries of other types and scopes narrowed in the UI are left as they are.
 	 *
 	 * @param array $config Existing native_filter_configuration.
 	 * @param int[] $oldChartIds Chart IDs that were on the dashboard BEFORE the replace.
@@ -394,10 +395,30 @@ final class SetContentOperation
 					static fn (int $id): bool => isset($newFullLookup[$id]),
 				));
 			}
+			if (self::isPlainRootScope($entry['scope'] ?? null))
+			{
+				$entry['scope']['excluded'] = NativeFilterBuilder::excludedCharts($newFull, $entry['chartsInScope']);
+			}
 		}
 		unset($entry);
 
 		return $config;
+	}
+
+	/**
+	 * The scope NativeFilterBuilder writes: the root and the charts left out, nothing else. A scope a user narrowed
+	 * to tabs or layers in the UI is kept as it is.
+	 */
+	private static function isPlainRootScope(mixed $scope): bool
+	{
+		if (!is_array($scope))
+		{
+			return false;
+		}
+		$keys = array_keys($scope);
+		sort($keys);
+
+		return $keys === ['excluded', 'rootPath'] && $scope['rootPath'] === ['ROOT_ID'] && is_array($scope['excluded']);
 	}
 
 	/**

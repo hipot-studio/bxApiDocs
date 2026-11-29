@@ -9,6 +9,7 @@ use Bitrix\Disk\Document\Vibeoffice\Connection\PlatformSource;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Document\Vibeoffice\Logging\DatabaseErrorDiagnostic;
 use Bitrix\Disk\Document\Vibeoffice\Logging\LoggerProvider;
+use Bitrix\Disk\Document\Vibeoffice\Webhook\DepartingWindow;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\SignatureV2;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\SignaturePolicyRepository;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\SignaturePolicyUnavailable;
@@ -57,12 +58,13 @@ class WebhookSignatureCheck extends ActionFilter\Base
 	{
 		$request = Context::getCurrent()->getRequest();
 		VerifiedWebhookRequest::forget($request);
-		if ($this->secret === '')
+		$headers = $request->getHeaders()->toArray();
+		if ($this->secret === ''
+			&& !isset($headers[strtolower(DepartingWindow::KEY_ID_HEADER)], $headers[strtolower(DepartingWindow::PROOF_HEADER)]))
 		{
 			return $this->deny('Vibeoffice webhook is not configured (empty webhook secret).');
 		}
 
-		$headers = $request->getHeaders()->toArray();
 		try
 		{
 			$timestampValue = self::singleHeader($headers, self::HEADER_TIMESTAMP);
@@ -76,19 +78,20 @@ class WebhookSignatureCheck extends ActionFilter\Base
 			return $this->deny('Ambiguous webhook signature headers.');
 		}
 		$timestamp = (int)$timestampValue;
+		$now = $this->now();
 
 		if ($timestamp <= 0 || $signature === null)
 		{
 			return $this->deny('Missing webhook signature headers.');
 		}
 
-		if (abs(time() - $timestamp) > self::MAX_SKEW)
+		if (abs($now - $timestamp) > self::MAX_SKEW)
 		{
 			return $this->deny('Webhook timestamp is out of the allowed window.');
 		}
 
 		// Signature is computed over the RAW body BEFORE any parsing/re-encoding.
-		$rawBody = (string)(new JsonPayload())->getRaw();
+		$rawBody = $this->rawBody();
 
 		if (preg_match('/\Av2=[0-9a-f]{64}\z/D', $signature) === 1)
 		{
@@ -115,14 +118,9 @@ class WebhookSignatureCheck extends ActionFilter\Base
 		$signatureMatched = false;
 		try
 		{
-			$candidates = [PlatformSource::current($this->server, $this->secret)];
-			if ($this->previousSecret !== null && $this->previousSecret !== '')
-			{
-				$candidates[] = PlatformSource::current($this->server, $this->previousSecret);
-			}
-			$candidates = array_merge($candidates, $this->departingSources->active(time()));
+			$departing = $this->departingSources->read();
 			$repository = new SignaturePolicyRepository();
-			foreach ($candidates as $candidate)
+			foreach ($this->admissionCandidates($departing, $now) as $candidate)
 			{
 				if (!hash_equals($sign($candidate->webhookSecret()), $signature))
 				{
@@ -139,6 +137,34 @@ class WebhookSignatureCheck extends ActionFilter\Base
 					continue;
 				}
 			}
+			if (!$signatureMatched && $eventValue === 'document.saved' && $ack === 'saved-apply-v1')
+			{
+				try
+				{
+					$keyId = self::singleHeader($headers, DepartingWindow::KEY_ID_HEADER);
+					$proof = self::singleHeader($headers, DepartingWindow::PROOF_HEADER);
+				}
+				catch (\UnexpectedValueException)
+				{
+					return $this->deny('Ambiguous webhook confirmation header.');
+				}
+				$deliveryId = self::deliveryId($deliveryValue);
+				if ($keyId !== null && $proof !== null && $deliveryId !== null && (string)$timestamp === $timestampValue
+					&& DepartingWindow::confirm(
+						$request, $rawBody, $timestampValue, $signature, $keyId, $proof, $version,
+						$deliveryId, $sign, $departing, $now,
+					))
+				{
+					Context::getCurrent()->getResponse()->setStatus('410 Gone');
+					$this->addError(new Error('The departing webhook window is closed.', DepartingWindow::CLOSED));
+
+					return new EventResult(EventResult::ERROR, null, null, $this);
+				}
+			}
+		}
+		catch (SignatureVersionRejected)
+		{
+			return $this->deny('This webhook signature version is no longer accepted.');
 		}
 		catch (\Throwable $exception)
 		{
@@ -158,6 +184,11 @@ class WebhookSignatureCheck extends ActionFilter\Base
 		}
 		if ($sources === [])
 		{
+			if ($this->secret === '')
+			{
+				return $this->deny('Vibeoffice webhook is not configured (empty webhook secret).');
+			}
+
 			return $this->deny($signatureMatched
 				? 'This webhook signature version is no longer accepted.'
 				: 'Invalid webhook signature.'
@@ -168,6 +199,33 @@ class WebhookSignatureCheck extends ActionFilter\Base
 		));
 
 		return null;
+	}
+
+	protected function now(): int
+	{
+		return time();
+	}
+
+	/** @param list<PlatformSource> $departing */
+	private function admissionCandidates(array $departing, int $now): array
+	{
+		if ($this->secret === '')
+		{
+			return [];
+		}
+		$current = [PlatformSource::current($this->server, $this->secret)];
+		if ($this->previousSecret !== null && $this->previousSecret !== '')
+		{
+			$current[] = PlatformSource::current($this->server, $this->previousSecret);
+		}
+
+		return array_merge($current, array_filter($departing, static fn(PlatformSource $source): bool =>
+			$source->until > $now));
+	}
+
+	protected function rawBody(): string
+	{
+		return (string)(new JsonPayload())->getRaw();
 	}
 
 	private function logPolicyFailure(\Throwable $exception, int $version, ?int $deliveryId, ?string $event): void

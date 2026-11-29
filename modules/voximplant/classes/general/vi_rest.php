@@ -831,7 +831,7 @@ class CVoxImplantRestService extends IRestService
 				'ID' => $row['ID'],
 				'DEFAULT_LINE' => $row['UF_VI_BACKPHONE'],
 				'PHONE_ENABLED' => $row['UF_VI_PHONE'],
-				'SIP_SERVER' => str_replace('voximplant.com', 'bitrixphone.com', $account->GetCallServer()),
+				'SIP_SERVER' => CVoxImplantAccount::toPublicDomain($account->GetCallServer()),
 				'SIP_LOGIN' => 'phone'.$row['ID'],
 				'SIP_PASSWORD' => $row['UF_VI_PHONE_PASSWORD'],
 				'INNER_NUMBER' => $row['UF_PHONE_INNER'],

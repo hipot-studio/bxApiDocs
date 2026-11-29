@@ -21,6 +21,10 @@ interface ProtocolClientInterface
 	 */
 	public function open(string $docKey, array $body, ?float $deadline = null): Result;
 
+	public function getWebhookSignatureStatus(?float $deadline = null): Result;
+
+	public function resolveOpenOperation(string $docKey, array $body, ?float $deadline = null): Result;
+
 	/**
 	 * Creates or updates access grants for the document.
 	 * POST /v1/documents/{docKey}/grants

@@ -86,7 +86,9 @@ final class TerminalSessionFinalizer implements TerminalSessionFinalizerInterfac
 			{
 				$session = DocumentSession::buildFromArray($row);
 				$id = (int)$session->getId();
-				if (HostDocumentKey::resolve($session) !== $this->lockedHostDocKey || $registry->hasLiveSessions($id))
+				if (HostDocumentKey::resolve($session) !== $this->lockedHostDocKey
+					|| $registry->hasLiveSessions($id) || $registry->canContinueAddressedOpen($session)
+					|| OpenDebtCarrier::contextHasUnfinishedRecovery($row['CONTEXT'] ?? null))
 				{
 					continue;
 				}
@@ -218,7 +220,7 @@ final class TerminalSessionFinalizer implements TerminalSessionFinalizerInterfac
 			return $this->capacityReleaseStatus('preserved_reused', $sessionId);
 		}
 		// Cancellation can succeed without removing a lease completed by a concurrent open.
-		if ($registry->hasLiveSessions($sessionId))
+		if ($registry->hasLiveSessions($sessionId) || OpenDebtCarrier::contextHasUnfinishedRecovery($row['CONTEXT'] ?? null))
 		{
 			return $this->capacityReleaseStatus('preserved_live', $sessionId);
 		}
@@ -311,7 +313,11 @@ final class TerminalSessionFinalizer implements TerminalSessionFinalizerInterfac
 			{
 				$result = $this->withDocumentTransaction(
 					$hostDocKey,
-					fn(): Result => $this->finalizeSessions([(int)$session->getId()]),
+					function () use ($session): Result {
+						$cancel = (new SessionRegistry($this->repository))->cancelUnsentPendingOpens((int)$session->getId());
+
+						return $cancel->isSuccess() ? $this->finalizeSessions([(int)$session->getId()]) : $cancel;
+					},
 				);
 			}
 			finally
@@ -319,7 +325,8 @@ final class TerminalSessionFinalizer implements TerminalSessionFinalizerInterfac
 				$this->removeFinalizedLocalSessions = false;
 			}
 		}
-		elseif ((new SessionRegistry($this->repository))->hasLiveSessions((int)$session->getId()))
+		elseif ((new SessionRegistry($this->repository))->hasLiveSessions((int)$session->getId())
+			|| OpenDebtCarrier::hasUnfinishedRecovery((int)$session->getId()))
 		{
 			return new Result();
 		}
@@ -340,8 +347,65 @@ final class TerminalSessionFinalizer implements TerminalSessionFinalizerInterfac
 		return $result;
 	}
 
+	public function deactivateIdleViewSession(DocumentSession $session): Result
+	{
+		if (!$session->isView()
+			|| $session->getService() !== DocumentService::Vibeoffice || !$session->getId())
+		{
+			return new Result();
+		}
+
+		$hostDocKey = HostDocumentKey::resolve($session);
+		if ($this->repository->getByKey($hostDocKey))
+		{
+			return $this->withDocumentTransaction(
+				$hostDocKey,
+				function () use ($session): Result {
+					$cancel = (new SessionRegistry($this->repository))->cancelUnsentPendingOpens((int)$session->getId());
+
+					return $cancel->isSuccess() ? $this->finalizeSessions([(int)$session->getId()]) : $cancel;
+				},
+			);
+		}
+
+		return $this->finalize(
+			function () use ($session): Result {
+				$sessionId = (int)$session->getId();
+				$row = DocumentStateRepository::fetchForUpdate(
+					DocumentSessionTable::query()
+						->setSelect(['ID', 'STATUS', 'CONTEXT'])
+						->where('ID', $sessionId)
+						->where('SERVICE', DocumentService::Vibeoffice->value),
+				);
+				if (!$row || (int)$row['STATUS'] !== DocumentSessionTable::STATUS_ACTIVE)
+				{
+					return new Result();
+				}
+				if ((new SessionRegistry($this->repository))->hasLiveSessions($sessionId)
+					|| OpenDebtCarrier::contextHasUnfinishedRecovery($row['CONTEXT'] ?? null))
+				{
+					return new Result();
+				}
+
+				$update = DocumentSessionTable::update($sessionId, [
+					'STATUS' => DocumentSessionTable::STATUS_NON_ACTIVE,
+				]);
+
+				return $update->isSuccess() ? new Result() : (new Result())->addErrors($update->getErrors());
+			},
+		);
+	}
+
 	public function finalizeDocument(string $externalHash): Result
 	{
+		if ($this->repository->getByKey($externalHash) !== null)
+		{
+			return $this->withDocumentTransaction($externalHash, function () use ($externalHash): Result {
+				$terminal = (new SessionRegistry($this->repository))->recordLegacyTerminal($externalHash);
+
+				return $terminal->isSuccess() ? $this->finalizeSessions($terminal->getData()['sessionIds']) : $terminal;
+			});
+		}
 		return $this->finalize(
 			function () use ($externalHash): Result {
 				$rows = DocumentSessionTable::query()->setSelect(['*'])
@@ -526,7 +590,7 @@ final class TerminalSessionFinalizer implements TerminalSessionFinalizerInterfac
 			}
 
 			return DatabaseFailureResult::fromException(
-				$exception, new Error($exception->getMessage(), 'terminal_session_finalize_failed'),
+				$exception, new Error('Could not finalize the terminal session.', 'terminal_session_finalize_failed'),
 			);
 		}
 	}

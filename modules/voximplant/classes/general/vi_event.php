@@ -65,25 +65,15 @@ class CVoxImplantEvent
 		{
 			if ($arFields["UF_PHONE_INNER"] <> '')
 			{
-				$phoneInner = preg_replace("/\D/", "", $arFields["UF_PHONE_INNER"]);
-				$phoneLength = mb_strlen($phoneInner);
-				if ($phoneLength > 0 && $phoneLength < 5)
+				$innerPhone = static::checkInnerPhone((string)$arFields['UF_PHONE_INNER'], (int)($arFields['ID'] ?? 0));
+				if ($innerPhone['error'] !== null)
 				{
-					$existingEntity = CVoxImplantIncoming::getByInternalPhoneNumber($phoneInner);
-					if ($existingEntity && !($existingEntity['ENTITY_TYPE'] === 'user' && $existingEntity['ENTITY_ID'] == $arFields['ID']))
-					{
-						$APPLICATION->throwException(Loc::getMessage('ERROR_PHONE_INNER_IN_USAGE'));
-						$error = true;
-					}
-					else
-					{
-						$arFields["UF_PHONE_INNER"] = $phoneInner;
-					}
+					$APPLICATION->throwException($innerPhone['error']);
+					$error = true;
 				}
 				else
 				{
-					$APPLICATION->throwException(Loc::getMessage('ERROR_PHONE_INNER_2'));
-					$error = true;
+					$arFields["UF_PHONE_INNER"] = $innerPhone['number'];
 				}
 			}
 			$arCorrectPhones["UF_PHONE_INNER"] = '';
@@ -174,26 +164,16 @@ class CVoxImplantEvent
 			{
 				if ($arFields["UF_PHONE_INNER"] <> '')
 				{
-					$phoneInner = preg_replace("/\D/", "", $arFields["UF_PHONE_INNER"]);
-					$phoneLength = mb_strlen($phoneInner);
-					if ($phoneLength > 0 && $phoneLength < 5)
+					$innerPhone = static::checkInnerPhone((string)$arFields['UF_PHONE_INNER'], (int)$arFields['ID']);
+					if ($innerPhone['error'] !== null)
 					{
-						$existingEntity = CVoxImplantIncoming::getByInternalPhoneNumber($phoneInner);
-						if ($existingEntity && !($existingEntity['ENTITY_TYPE'] === 'user' && $existingEntity['ENTITY_ID'] == $arFields['ID']))
-						{
-							$APPLICATION->throwException(Loc::getMessage('ERROR_PHONE_INNER_IN_USAGE'));
-							$error = true;
-						}
-						else
-						{
-							$arFields["UF_PHONE_INNER"] = $phoneInner;
-							$arCorrectPhones["UF_PHONE_INNER"] = $phoneInner;
-						}
+						$APPLICATION->throwException($innerPhone['error']);
+						$error = true;
 					}
 					else
 					{
-						$APPLICATION->throwException(Loc::getMessage('ERROR_PHONE_INNER_2'));
-						$error = true;
+						$arFields["UF_PHONE_INNER"] = $innerPhone['number'];
+						$arCorrectPhones["UF_PHONE_INNER"] = $innerPhone['number'];
 					}
 				}
 				else
@@ -215,7 +195,7 @@ class CVoxImplantEvent
 				{
 					if (isset($arPhones[$mnemonic]))
 					{
-						if ($phone != $arPhones[$mnemonic]['PHONE_NUMBER'])
+						if ((string)$phone !== (string)$arPhones[$mnemonic]['PHONE_NUMBER'])
 						{
 							if ($phone == '')
 							{
@@ -283,6 +263,40 @@ class CVoxImplantEvent
 		}
 
 		return !$error;
+	}
+
+	/**
+	 * @return array{number: string, error: ?string}
+	 */
+	protected static function checkInnerPhone(string $rawValue, int $userId): array
+	{
+		if ($rawValue === '')
+		{
+			return ['number' => '', 'error' => null];
+		}
+
+		$number = VI\Phone\InnerNumber::normalize($rawValue);
+
+		if (!VI\Phone\InnerNumber::isValid($number))
+		{
+			return [
+				'number' => $number,
+				'error' => Loc::getMessage('ERROR_PHONE_INNER_3', ['#MAX_LENGTH#' => VI\Phone\InnerNumber::MAX_LENGTH]),
+			];
+		}
+
+		$owner = static::findInnerNumberOwner($number);
+		if ($owner && !($owner['ENTITY_TYPE'] === 'user' && (int)$owner['ENTITY_ID'] === $userId))
+		{
+			return ['number' => $number, 'error' => Loc::getMessage('ERROR_PHONE_INNER_IN_USAGE')];
+		}
+
+		return ['number' => $number, 'error' => null];
+	}
+
+	protected static function findInnerNumberOwner(string $number): ?array
+	{
+		return CVoxImplantIncoming::getByInternalPhoneNumber($number);
 	}
 
 	public static function OnAfterUserUpdate(&$fields)

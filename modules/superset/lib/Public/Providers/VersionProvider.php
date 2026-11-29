@@ -6,6 +6,7 @@ use Bitrix\Main\Application;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Superset\Internal\Api\Version;
+use Bitrix\Superset\Internal\Connector\SupersetInstance;
 use Bitrix\Superset\Internal\HttpStatus;
 use Bitrix\Superset\Public\Support\AbstractPublicEntryPoint;
 
@@ -34,9 +35,25 @@ class VersionProvider extends AbstractPublicEntryPoint
 		return $version;
 	}
 
-	private function fetchSupersetVersion(): Result
+	public function refreshSupersetVersion(?int $socketTimeout = null, ?int $streamTimeout = null): ?string
 	{
-		$api = new Version($this->connector);
+		$getVersionResult = $this->fetchSupersetVersion($this->resolveConnector($socketTimeout, $streamTimeout));
+		if (!$getVersionResult->isSuccess())
+		{
+			return null;
+		}
+
+		$version = $getVersionResult->getData()['version'];
+		$cacheManager = Application::getInstance()->getManagedCache();
+		$cacheManager->read(self::CACHE_TTL, self::CACHE_ID);
+		$cacheManager->set(self::CACHE_ID, $version);
+
+		return $version;
+	}
+
+	private function fetchSupersetVersion(?SupersetInstance $connector = null): Result
+	{
+		$api = new Version($connector ?? $this->connector);
 		$requestResult = $api->getVersion();
 
 		if ($requestResult->getHttpStatus() !== HttpStatus::OK)
@@ -57,6 +74,22 @@ class VersionProvider extends AbstractPublicEntryPoint
 		$result->setData(['version' => $version]);
 
 		return $result;
+	}
+
+	private function resolveConnector(?int $socketTimeout, ?int $streamTimeout): SupersetInstance
+	{
+		$options = [];
+		if ($socketTimeout !== null)
+		{
+			$options['socketTimeout'] = $socketTimeout;
+		}
+
+		if ($streamTimeout !== null)
+		{
+			$options['streamTimeout'] = $streamTimeout;
+		}
+
+		return $options === [] ? $this->connector : new SupersetInstance($this->server, $options);
 	}
 
 	public static function clearCache(): void

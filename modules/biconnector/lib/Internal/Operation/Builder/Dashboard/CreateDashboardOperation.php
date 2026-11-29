@@ -44,8 +44,44 @@ final class CreateDashboardOperation
 	 * @param string $title Trimmed by the operation; blank is refused.
 	 * @param bool $resumeNotInstalled Whether a retry finishes in Superset the dashboard an earlier attempt left
 	 * NOT_INSTALLED, instead of answering it as it is.
+	 * @param string|null $description Kept where the "About the report" form keeps it; null leaves none, as before.
 	 */
-	public function execute(string $title, Actor $actor, bool $resumeNotInstalled = false): Result
+	public function execute(
+		string $title,
+		Actor $actor,
+		bool $resumeNotInstalled = false,
+		?string $description = null,
+	): Result
+	{
+		$created = $this->create($title, $actor, $resumeNotInstalled);
+		$dashboardId = (int)($created->getData()['id'] ?? 0);
+		if (
+			$description === null || !$created->isSuccess() || $dashboardId <= 0
+			|| ($created->getData()['reused'] ?? false) === true
+		)
+		{
+			return $created;
+		}
+
+		$draft = (new DraftOnlyRule())->recheck($dashboardId, DraftPolicy::Enforce);
+		if (!$draft->isSuccess())
+		{
+			return $draft;
+		}
+
+		$written = DashboardDescription::write($dashboardId, $description);
+		if (!$written->isSuccess())
+		{
+			return Refusal::unavailableBi(
+				$written->getErrors(),
+				['stage' => 'create_dashboard.description', 'dashboard_id' => $dashboardId],
+			);
+		}
+
+		return $created->setData($created->getData() + ['description' => trim($description)]);
+	}
+
+	private function create(string $title, Actor $actor, bool $resumeNotInstalled): Result
 	{
 		$result = new Result();
 		$userId = $actor->userId;

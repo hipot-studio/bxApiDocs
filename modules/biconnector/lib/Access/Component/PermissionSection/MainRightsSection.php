@@ -78,9 +78,19 @@ final class MainRightsSection extends BaseSection
 			array_splice($permissionIds, 3, 0, [PermissionDictionary::BIC_SHARE_CONTROL]);
 		}
 
+		$isSourceAxisEnabled = Feature::isSourcePermissionsEnabled();
+		if ($isSourceAxisEnabled)
+		{
+			$permissionIds[] = PermissionDictionary::BIC_SETTINGS_EDIT_SOURCE_RIGHTS;
+		}
+
 		if (Feature::isExternalEntitiesEnabled())
 		{
-			$permissionIds[] = PermissionDictionary::BIC_EXTERNAL_DASHBOARD_CONFIG;
+			// the source axis takes over the right of the analyst workspace, see SourcePermissionsMigration
+			$permissionIds[] = $isSourceAxisEnabled
+				? PermissionDictionary::BIC_EXTERNAL_DATA_ADD
+				: PermissionDictionary::BIC_EXTERNAL_DASHBOARD_CONFIG
+			;
 			$permissionIds[] = PermissionDictionary::BIC_DELETE_ALL_UNUSED_ELEMENTS;
 		}
 

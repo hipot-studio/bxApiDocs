@@ -53,6 +53,11 @@ final class GetChartOperation
 		'row_limit',
 		'order_desc',
 		'orderby',
+		'x_axis_sort',
+		'x_axis_sort_asc',
+		'timeseries_limit_metric',
+		'x_axis_title',
+		'y_axis_title',
 	];
 
 	/** @var \Closure(int): AccessController */
@@ -146,7 +151,7 @@ final class GetChartOperation
 				$decoded = Json::decode($rawParams);
 
 				return is_array($decoded)
-					? array_intersect_key($decoded, array_flip(self::PARAMS_WHITELIST))
+					? self::filterParams($decoded)
 					: $decoded
 				;
 			}
@@ -158,7 +163,7 @@ final class GetChartOperation
 
 		if (is_array($rawParams))
 		{
-			return array_intersect_key($rawParams, array_flip(self::PARAMS_WHITELIST));
+			return self::filterParams($rawParams);
 		}
 
 		return null;
@@ -183,4 +188,23 @@ final class GetChartOperation
 
 		return $result;
 	}
+	private static function filterParams(array $params): array
+	{
+		$result = array_intersect_key($params, array_flip(self::PARAMS_WHITELIST));
+		foreach ([
+			'show_legend' => true,
+			'legendOrientation' => 'top',
+			'y_axis_format' => 'SMART_NUMBER',
+			'number_format' => 'SMART_NUMBER',
+		] as $key => $default)
+		{
+			if (array_key_exists($key, $params) && $params[$key] !== $default)
+			{
+				$result[$key] = $params[$key];
+			}
+		}
+
+		return $result;
+	}
+
 }

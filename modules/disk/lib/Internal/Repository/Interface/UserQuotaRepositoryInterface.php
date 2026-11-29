@@ -21,6 +21,15 @@ interface UserQuotaRepositoryInterface extends RepositoryInterface
 	public function findByUserId(int $userId): ?UserQuota;
 
 	/**
+	 * Returns the quota rows of the employees, keyed by the id of the employee. An employee without
+	 * a quota has no key in the answer.
+	 *
+	 * @param int[] $userIds
+	 * @return array<int, UserQuota>
+	 */
+	public function findByUserIds(array $userIds): array;
+
+	/**
 	 * Moves the stored used size by $deltaBytes with an expression on the database side and clamps
 	 * the result at zero.
 	 *

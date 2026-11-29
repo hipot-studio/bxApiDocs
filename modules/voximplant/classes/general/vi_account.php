@@ -86,7 +86,25 @@ class CVoxImplantAccount
 				}
 			}
 		}
-		return str_replace('voximplant.com', 'bitrixphone.com', $this->account_name);
+		return self::toPublicDomain($this->account_name);
+	}
+
+	/**
+	 * Voximplant domains are published under bitrixphone.com, except node-qualified ones
+	 * (e.g. "<account>.n2.voximplant.com"): Voximplant has no bitrixphone.com alias for them.
+	 *
+	 * @param string $domain
+	 * @return string
+	 */
+	public static function toPublicDomain($domain)
+	{
+		$domain = (string)$domain;
+		if (preg_match('/\.n\d+\.voximplant\.com$/', $domain))
+		{
+			return $domain;
+		}
+
+		return str_replace('voximplant.com', 'bitrixphone.com', $domain);
 	}
 
 	public function GetCallServer()

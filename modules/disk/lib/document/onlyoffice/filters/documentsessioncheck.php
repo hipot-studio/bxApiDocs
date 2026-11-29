@@ -78,6 +78,14 @@ class DocumentSessionCheck extends ActionFilter\Base
 
 			$documentSession = $argument;
 
+			// ended by a revoke of rights: only a repeated drop of the document server still needs it
+			if ($documentSession->isDropPending())
+			{
+				$this->addError(new Error('Invalid document session id.'));
+
+				return new EventResult(EventResult::ERROR, null, null, $this);
+			}
+
 			$currentUserId = $this->getAction()->getCurrentUser()->getId();
 			$currentUserId = $currentUserId? (int)$currentUserId : null;
 

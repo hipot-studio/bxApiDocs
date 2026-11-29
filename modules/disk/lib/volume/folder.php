@@ -498,6 +498,12 @@ class Folder extends Volume\Base implements Volume\IVolumeIndicatorLink, Volume\
 			$subWhereSql = "AND files.STORAGE_ID = {$storageId}";
 		}
 
+		// The aggregates grouped by the parent folder are joined to the measured folders only outside,
+		// so without this condition they are built for the whole storage. The path-based aggregates
+		// count the nested objects and keep the storage condition alone.
+		$folderIds = array_map('intval', (array)$folderId);
+		$parentWhereSql = $subWhereSql . ' AND files.PARENT_ID IN(' . implode(',', $folderIds) . ')';
+
 		$this->addFilter('FOLDER_ID', $folderId);
 
 		$select = [
@@ -526,16 +532,16 @@ class Folder extends Volume\Base implements Volume\IVolumeIndicatorLink, Volume\
 			]
 		);
 
-		$buildDiskSql($select, $from, $where, $columns, '', $subWhereSql);
+		$buildDiskSql($select, $from, $where, $columns, '', $parentWhereSql);
 
 		if (in_array(self::UNNECESSARY_VERSION, $collectData))
 		{
-			$buildUnnecessarySql($select, $from, $where, $columns, '', $subWhereSql);
+			$buildUnnecessarySql($select, $from, $where, $columns, '', $parentWhereSql);
 		}
 
 		if (in_array(self::PREVIEW_FILE, $collectData))
 		{
-			$buildPreviewSql($select, $from, $where, $columns, '', $subWhereSql);
+			$buildPreviewSql($select, $from, $where, $columns, '', $parentWhereSql);
 		}
 
 		if (in_array(self::ATTACHED_OBJECT, $collectData))

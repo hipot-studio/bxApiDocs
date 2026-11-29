@@ -43,7 +43,7 @@ trait DatasetWriteActions
 
 		$result = ServiceLocator::getInstance()->get(WriteDatasetOperations::class)->createFromSql(
 			$request->datasetName,
-			$this->getSqlBeforeProactiveFilter($request),
+			$this->getSqlBeforeProactiveFilter($request->sql),
 			$actor,
 		);
 
@@ -88,6 +88,7 @@ trait DatasetWriteActions
 		FailureCode::FeatureDisabled,
 		FailureCode::Unavailable,
 		FailureCode::InvalidArgument,
+		FailureCode::DomainRule,
 		FailureCode::RateLimit,
 	)]
 	public function updateAction(UpdateDatasetRequest $request): ArrayResponse
@@ -98,6 +99,8 @@ trait DatasetWriteActions
 			$request->datasetId,
 			$request->columns,
 			$actor,
+			$request->sql !== null ? $this->getSqlBeforeProactiveFilter($request->sql) : null,
+			$request->datasetName,
 		);
 
 		return new ArrayResponse($this->answer($result, $request->datasetId));
@@ -134,11 +137,11 @@ trait DatasetWriteActions
 	 * as create_dataset_from_sql takes it. An item of a batch is a request built in-process from values already
 	 * filtered, so it has nothing older to give and its own value is taken.
 	 */
-	private function getSqlBeforeProactiveFilter(CreateDatasetRequest $request): string
+	private function getSqlBeforeProactiveFilter(string $fallback): string
 	{
 		$httpRequest = $this->getRequest();
 		$sql = $httpRequest instanceof HttpRequest ? $httpRequest->getJsonList()->getRaw('sql') : null;
 
-		return is_string($sql) ? $sql : $request->sql;
+		return is_string($sql) ? $sql : $fallback;
 	}
 }

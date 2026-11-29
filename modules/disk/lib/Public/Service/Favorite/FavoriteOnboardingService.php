@@ -9,7 +9,7 @@ use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Main\Type\Date;
 
 /**
- * When to show the onboarding hint of the favorites: from the third day the user enters Disk on, once the user has
+ * When to show the onboarding hint of the favorites: from the third full open of the Disk page on, once the user has
  * a live file or folder of their own in their own drive, until the hint is completed. The state is personal and
  * kept in the user option of disk.
  */
@@ -20,7 +20,7 @@ final class FavoriteOnboardingService
 	private const DATE_FORMAT = 'Y-m-d';
 
 	/**
-	 * Counts at most one entry per date.
+	 * Counts every call as an entry, several a day included; the date is kept as the date of the last entry.
 	 */
 	public function registerEntry(int $userId, Date $today): void
 	{
@@ -30,14 +30,13 @@ final class FavoriteOnboardingService
 		}
 
 		$state = $this->read($userId);
-		$day = $today->format(self::DATE_FORMAT);
-		if ($state['completed'] || $state['lastEntryDate'] === $day)
+		if ($state['completed'])
 		{
 			return;
 		}
 
 		$state['entries']++;
-		$state['lastEntryDate'] = $day;
+		$state['lastEntryDate'] = $today->format(self::DATE_FORMAT);
 		$this->write($userId, $state);
 	}
 

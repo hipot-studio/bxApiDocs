@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool;
 
 use Bitrix\AiAssistant\Request\Dto\RequestSubjectDto;
+use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Internal\Feature\FlagGate;
@@ -81,7 +82,11 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 
 	protected function executeStructured(int $userId, ?RequestSubjectDto $subject, array $args): array
 	{
-		if (!(new FlagGate())->isEnabled(FlagGate::BUILDER_MCP_OPERATIONS, $userId))
+		// A digest run keeps the previous path: its time budget and failure journal live there only.
+		if (
+			!(new FlagGate())->isEnabled(FlagGate::BUILDER_MCP_OPERATIONS, $userId)
+			|| (new PinnedArgumentResolver())->findRunId($subject) !== null
+		)
 		{
 			return $this->legacyExecuteStructured($userId, $subject, $args);
 		}
@@ -175,6 +180,7 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 
 		$response = IntegratorFactory::getInstance()->getDashboardOverview(
 			self::findActAsUser($userId),
+			CompanyStructureFullAccessPolicy::forUser($userId),
 			$externalId,
 			$supersetFilters,
 			$urlParams,
@@ -226,13 +232,14 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 			$meta['charts_total'] = (int)($rawData['meta']['charts_total'] ?? 0);
 		}
 
+		$charts = self::markNoAccessCharts($rawData['charts'] ?? []);
 		$result = [
 			'dashboard' => [
 				'id' => $dashboardId,
 				'title' => (string)$dashboard->getTitle(),
 			],
 			'caller_filters' => $callerFiltersEcho,
-			'charts' => self::pickAllowedFields(self::markNoAccessCharts($rawData['charts'] ?? []), self::CHART_FIELDS),
+			'charts' => self::pickAllowedFields($charts, self::CHART_FIELDS),
 			'available_filters' => self::pickAllowedFields($rawData['available_filters'] ?? [], self::FILTER_FIELDS),
 		];
 		if (!empty($meta))
@@ -245,9 +252,25 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 			$result['filter_coverage'] = $rawData['filter_coverage'];
 		}
 
-		$pinnedArguments->completeRunCall($runId, $userId);
+		$pinnedArguments->completeRunCall($runId, $userId, self::hasChartStats($charts));
 
 		return $result;
+	}
+
+	/**
+	 * Numbers of at least one chart reached the model; a structure of the report alone is no data to summarize.
+	 */
+	private static function hasChartStats(array $charts): bool
+	{
+		foreach ($charts as $chart)
+		{
+			if (is_array($chart) && !empty($chart['stats']) && empty($chart['no_access']))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

@@ -7,6 +7,9 @@ use Bitrix\Main\Security\Sign\BadSignatureException;
 use Bitrix\Main\Security\Sign\Signer;
 use Bitrix\Main\Web\Json;
 
+/**
+ * @internal Signs the voted users popup context; the payload format is not a public contract.
+ */
 class VotedContextSigner
 {
 	public const SIGN_SALT = 'vote.voted.context';

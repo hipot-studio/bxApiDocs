@@ -4,11 +4,13 @@ namespace Bitrix\Sign\Service;
 
 use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Pull\Event;
 use Bitrix\Sign\Item;
 use Bitrix\Main;
 use Bitrix\Sign\Service\Sign\MemberService;
 use Bitrix\Sign\Service\Sign\UrlGeneratorService;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
 use Bitrix\Sign\Type\MemberStatus;
 use CPullWatch;
 
@@ -17,6 +19,7 @@ class PullService
 	private const FILTER_COUNTER_TAG = 'SIGN_CALLBACK_MEMBER_STATUS_CHANGED';
 	private const COMMAND_MEMBER_STATUS_CHANGED = 'memberStatusChanged';
 	private const MEMBER_INVITED_TO_SIGN = 'memberInvitedToSign';
+	public const COMMAND_PROCESSING_TASK_FAILED = 'processingTaskFailed';
 
 	private UrlGeneratorService $urlGeneratorService;
 	private readonly MemberService $memberService;
@@ -96,6 +99,44 @@ class PullService
 					'uid' => $member->uid,
 				],
 				'signingLink' => $this->urlGeneratorService->makeSigningUrl($member),
+			],
+		);
+	}
+
+	/**
+	 * The task of the processing was not created. The heading names the outcome of the document
+	 * and the description the action; the reason of the failure is shown only when the clerk can
+	 * act on it - the responsible of the template is one its editor may not put a task on.
+	 *
+	 * @param array<int> $userIds
+	 */
+	public function sendProcessingTaskFailed(
+		Item\Document $document,
+		array $userIds,
+		bool $isResponsibleNotAssignable = false,
+	): bool
+	{
+		$userIds = array_values(array_unique(array_filter(
+			array_map('intval', $userIds),
+			static fn(int $userId): bool => $userId > 0,
+		)));
+
+		return $this->sendEventToUsers(
+			$userIds,
+			self::COMMAND_PROCESSING_TASK_FAILED,
+			[
+				'documentId' => $document->id,
+				'documentUid' => $document->uid,
+				'title' => (string)Loc::getMessage(
+					$document->processingMethod === ProcessingMethod::REVIEW
+						? 'SIGN_SERVICE_PULL_PROCESSING_TASK_FAILED_TITLE_APPROVED'
+						: 'SIGN_SERVICE_PULL_PROCESSING_TASK_FAILED_TITLE_ACCEPTED'
+				),
+				'description' => (string)Loc::getMessage(
+					$isResponsibleNotAssignable
+						? 'SIGN_SERVICE_PULL_PROCESSING_TASK_FAILED_DESCRIPTION_NOT_ASSIGNABLE'
+						: 'SIGN_SERVICE_PULL_PROCESSING_TASK_FAILED_DESCRIPTION'
+				),
 			],
 		);
 	}

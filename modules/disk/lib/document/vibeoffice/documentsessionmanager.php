@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Document\Vibeoffice;
 
 use Bitrix\Disk\AttachedObject;
-use Bitrix\Disk\Document\DocumentEditorUser;
 use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\DocumentSessionContext;
@@ -22,7 +21,6 @@ use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
-use Bitrix\Main\UserTable;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\Result;
@@ -212,12 +210,11 @@ final class DocumentSessionManager extends SessionManager
 
 	public function requiresSharedAdmission(): bool
 	{
-		return $this->service === DocumentService::Vibeoffice && $this->isLiveEditCreation()
-			&& Feature::isSharedEditingEnabled();
+		return $this->service === DocumentService::Vibeoffice && $this->isLiveEditCreation();
 	}
 
 	/** The caller must enter before taking the legacy session lock. */
-	public function admitSharedEdit(OpeningBudget $budget): Result
+	public function admitSharedEdit(OpeningBudget $budget, ?string $pullRetryMark = null): Result
 	{
 		$this->refreshLiveFile();
 		if (!$this->requiresSharedAdmission() || $this->sessionContext === null)
@@ -241,11 +238,59 @@ final class DocumentSessionManager extends SessionManager
 			return $verified;
 		}
 		$access = $verified->getData();
+		$retry = $pullRetryMark === null ? null : (new PullRetryMark())->restoreAdmission(
+			$pullRetryMark, $this->sessionContext->getObjectId(), (int)CurrentUser::get()->getId(),
+		);
+		if ($retry !== null)
+		{
+			if ($retry['expired'])
+			{
+				return (new Result())->addError(new Error('Automatic editing retry expired.', PullRetryMark::ERROR_EXPIRED));
+			}
+
+			return $budget->remainingMs() > 0
+				? $this->resumeSharedEdit($retry['id'], $access, $retry['retiringOriginal'] ?? false)
+				: (new Result())->addError(new Error(
+					'Shared editing admission must be retried.', SessionRegistry::ERROR_CODE_BUSY,
+				));
+		}
 
 		return $this->stateRepository->admitSharedEdit(
 			$this->buildAdmissionFields(), $access,
 			static fn(File $file): Result => $checker->revalidate($file, $access), $budget,
 		);
+	}
+
+	private function resumeSharedEdit(int $admissionId, array $access, bool $retiringOriginal): Result
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$session = DocumentSession::loadById($admissionId);
+			$binding = $session === null ? null : SessionRegistry::findMatchingBinding($session);
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+		$storedAccess = $binding === null ? null : SharedSessionScope::access($binding);
+		if ($storedAccess === null || $storedAccess['actorUserId'] !== $access['actorUserId']
+			|| $storedAccess['contextHash'] !== $access['contextHash'])
+		{
+			return (new Result())->addError(new Error('The editing source is unavailable.', 'vibeoffice_access_denied'));
+		}
+		$checked = (new SessionRegistry($this->stateRepository))->validateSharedConfig($binding['OPEN_TOKEN'], $retiringOriginal);
+		if (!$checked->isSuccess())
+		{
+			return $checked;
+		}
+
+		return $checked->setData([
+			'session' => $session,
+			'openToken' => $binding['OPEN_TOKEN'],
+			'resumed' => true,
+		]);
 	}
 
 	public function prepareExternalHash(): string
@@ -294,6 +339,15 @@ final class DocumentSessionManager extends SessionManager
 	public function findOrCreateSession($exactUser = false, ?int $viewEditorMode = null): ?DocumentSession
 	{
 		return $this->selectSession($exactUser, $viewEditorMode);
+	}
+
+	public function persistInitialEditorMode(DocumentSession $session, int $mode): void
+	{
+		if ($this->sessionCreated && $mode === ConfigBuilder::VISUAL_MODE_COMPACT)
+		{
+			// Reusing a wrapper must preserve the input of its first OPEN.
+			$this->persistSessionMetadata($session, [self::CONTEXT_VO_EDITOR_MODE_KEY => $mode]);
+		}
 	}
 
 	private function selectSession(
@@ -370,6 +424,18 @@ final class DocumentSessionManager extends SessionManager
 		if ($file && !$this->stateRepository->isCurrentGeneration($session, $file))
 		{
 			return $this->addSession();
+		}
+
+		$registry = new SessionRegistry($this->stateRepository);
+		if ($registry->canContinueAddressedOpen($session))
+		{
+			if (
+				!$session->belongsToUser($this->getUserId())
+				|| $registry->isAddressedOpenOutsideReplayWindow($session)
+			)
+			{
+				return $this->addSession();
+			}
 		}
 
 		if ($session->isNonActive())
@@ -565,6 +631,29 @@ final class DocumentSessionManager extends SessionManager
 		return $session;
 	}
 
+	public function forkExpiredOpenSession(DocumentSession $blocked): ?DocumentSession
+	{
+		return $this->createPinnedSession(function () use ($blocked): ?DocumentSession {
+			$fork = $blocked->forkForUser((int)$blocked->getUserId(), $blocked->getContext());
+
+			return $fork && $this->carryEditorMode($blocked, $fork) ? $fork : null;
+		}, $blocked);
+	}
+
+	private function carryEditorMode(DocumentSession $source, DocumentSession $fork): bool
+	{
+		$mode = self::extractVoMetadata($source)[self::CONTEXT_VO_EDITOR_MODE_KEY] ?? null;
+		if ($mode === null)
+		{
+			return true;
+		}
+		$metadata = [self::CONTEXT_VO_EDITOR_MODE_KEY => $mode];
+
+		return $this->isLiveEditCreation($source)
+			? $this->mergeVoMetadataLocked($fork, static fn(array $vo): array => array_merge($vo, $metadata))
+			: $this->persistSessionMetadata($fork, $metadata);
+	}
+
 	public function getRestrictionOutcome(): ?string
 	{
 		return $this->restrictionOutcome;
@@ -682,13 +771,6 @@ final class DocumentSessionManager extends SessionManager
 		{
 			return null;
 		}
-		if ($this->legacyUnifiedLinkAccessService !== null
-			&& $this->shortLinkOpening === null && $this->sessionContext->getExternalLinkId() === null
-			&& $this->service === DocumentService::Vibeoffice && $this->isLiveEditCreation()
-			&& !Feature::isSharedEditingEnabled())
-		{
-			return $this->resolveLegacyUnifiedOwner($file, $inheritedOwnerId);
-		}
 		$checker = new SharedEditingAccess();
 		$verified = $checker->verify(
 			$this->sessionContext, $this->shortLinkOpening, $this->shortLinkAllowedMode,
@@ -700,51 +782,6 @@ final class DocumentSessionManager extends SessionManager
 		}
 
 		return $checker->resolveOwner($file, $verified->getData(), $inheritedOwnerId);
-	}
-
-	private function resolveLegacyUnifiedOwner(File $file, ?int $inheritedOwnerId): ?int
-	{
-		$file = File::loadById((int)$file->getRealObjectId());
-		$userId = (int)CurrentUser::get()->getId();
-		if (!$file || $file->isDeleted() || $userId <= 0 || (int)$this->getUserId() !== $userId
-			|| !UserTable::getById($userId)->fetch()
-			|| $this->sessionContext->getObjectId() !== (int)$file->getRealObjectId())
-		{
-			return null;
-		}
-		$attachedId = $this->sessionContext->getAttachedObjectId();
-		$attached = $attachedId !== null ? AttachedObject::loadById($attachedId) : null;
-		if ($attachedId !== null && (!$attached || $attached->isSpecificVersion()
-			|| (int)$attached->getFile()?->getRealObjectId() !== (int)$file->getRealObjectId()))
-		{
-			return null;
-		}
-		if (!$this->legacyUnifiedLinkAccessService->check($file, $attached, userId: $userId)->canEdit())
-		{
-			return null;
-		}
-
-		$session = DocumentSession::buildFromArray([
-			'OBJECT_ID' => (int)$file->getRealObjectId(), 'VERSION_ID' => null,
-			'USER_ID' => $userId, 'TYPE' => DocumentSession::TYPE_EDIT,
-			'CONTEXT' => $this->sessionContext->toJson(), 'SERVICE' => DocumentService::Vibeoffice->value,
-		]);
-		$opener = DocumentEditorUser::isCurrentUserDocumentEditor() ? null : $userId;
-		foreach (array_unique([$opener, $file->getCreatedBy(), $inheritedOwnerId]) as $id)
-		{
-			$id = (int)$id;
-			if ($id <= 0 || !UserTable::getById($id)->fetch())
-			{
-				continue;
-			}
-			$security = $file->getStorage()?->getProxyType()->getSecurityContextByUser($id);
-			if ($security && ($file->canRead($security) || $session->canRead($security)))
-			{
-				return $id;
-			}
-		}
-
-		return null;
 	}
 
 	private function isLiveEditCreation(?DocumentSession $source = null): bool
@@ -882,20 +919,8 @@ final class DocumentSessionManager extends SessionManager
 			{
 				$fork = $documentSession->cloneWithNewHash($userId, $documentSession->getContext());
 			}
-			$mode = self::extractVoMetadata($documentSession)[self::CONTEXT_VO_EDITOR_MODE_KEY] ?? null;
-			if ($fork && $mode !== null)
-			{
-				$metadata = [self::CONTEXT_VO_EDITOR_MODE_KEY => $mode];
-				$written = $this->isLiveEditCreation($documentSession)
-					? $this->mergeVoMetadataLocked($fork, static fn(array $vo): array => array_merge($vo, $metadata))
-					: $this->persistSessionMetadata($fork, $metadata);
-				if (!$written)
-				{
-					return null;
-				}
-			}
 
-			return $fork;
+			return $fork && $this->carryEditorMode($documentSession, $fork) ? $fork : null;
 		}, errorSource: $documentSession);
 	}
 

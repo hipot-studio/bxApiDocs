@@ -12,6 +12,7 @@ use Bitrix\Sign\Operation;
 use Bitrix\Sign\Service;
 use Bitrix\Sign\Type;
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 
 class SignedFile extends \Bitrix\Sign\Engine\Controller
 {
@@ -38,7 +39,8 @@ class SignedFile extends \Bitrix\Sign\Engine\Controller
 	#[Attribute\ActionAccess(
 		permission: ActionDictionary::ACTION_MY_SAFE_DOCUMENTS,
 		itemType: AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'documentUid'
+		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function loadAction(string $documentUid, ?string $memberUid = null): array
 	{

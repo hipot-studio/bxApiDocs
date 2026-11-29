@@ -37,9 +37,10 @@ use Bitrix\Socialnetwork\WorkgroupTable;
  */
 class AvailableStorageService
 {
-	private const GROUP_STORAGE_CACHE_VERSION = 'v5';
+	private const GROUP_STORAGE_CACHE_VERSION = 'v6';
 	private const GROUP_STORAGE_CACHE_TTL = 14400;
-	private const GROUP_STORAGE_MANAGED_CACHE_TTL = 31536000;
+	// Cached avatar URLs point to resize_cache objects, which clouds removes after 60 days without requests
+	private const GROUP_STORAGE_MANAGED_CACHE_TTL = 2592000;
 	private const GROUP_BATCH_SIZE = 300;
 
 	private array $groupTitles = [];

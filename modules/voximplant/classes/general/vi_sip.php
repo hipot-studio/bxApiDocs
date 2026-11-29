@@ -441,7 +441,7 @@ class CVoxImplantSip
 				$result = $ViHttp->GetSipParams($configId);
 				if ($result)
 				{
-					$row['INCOMING_SERVER'] = str_replace(Array('incoming.', '.voximplant.com'), Array('ip.', '.bitrixphone.com'), $result->server);
+					$row['INCOMING_SERVER'] = CVoxImplantAccount::toPublicDomain(str_replace('incoming.', 'ip.', $result->server));
 					$row['INCOMING_LOGIN'] = $result->user_name;
 					$row['INCOMING_PASSWORD'] = $result->user_password;
 
@@ -455,7 +455,7 @@ class CVoxImplantSip
 			}
 			else
 			{
-				$row['INCOMING_SERVER'] = str_replace(Array('incoming.', '.voximplant.com'), Array('ip.', '.bitrixphone.com'), $row['INCOMING_SERVER']);
+				$row['INCOMING_SERVER'] = CVoxImplantAccount::toPublicDomain(str_replace('incoming.', 'ip.', $row['INCOMING_SERVER']));
 			}
 			unset($row['REG_ID']);
 		}

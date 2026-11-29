@@ -28,6 +28,7 @@ final class DigestToolFailureJournal
 	private const CACHE_DIR = '/biconnector/digest_tool_failure/';
 	private const KEY_PREFIX = 'digest_tool_failure_';
 	private const ATTEMPT_KEY_PREFIX = 'digest_tool_attempt_';
+	private const READ_KEY_PREFIX = 'digest_tool_read_';
 
 	private const ENTRY_ATTEMPT = 'attempt';
 	private const ENTRY_REASON = 'reason';
@@ -95,12 +96,40 @@ final class DigestToolFailureJournal
 	}
 
 	/**
+	 * Notes that a tool of the attempt got the data of the report. The mark is an entry of its own, so that
+	 * clear() does not take it back, and it carries the attempt token: a call that outlives its attempt marks nothing.
+	 *
+	 * @param string $attempt The attempt the call belongs to, as getAttempt() gave it when the call started.
+	 */
+	public function markDataRead(string $runId, int $userId, string $attempt): void
+	{
+		if ($attempt === '' || $attempt !== $this->getAttempt($runId, $userId))
+		{
+			return;
+		}
+
+		$this->write(self::getReadKey($runId, $userId), $attempt);
+	}
+
+	/**
+	 * @return bool Whether a tool of the current attempt got the data of the report; a lost entry reads as no.
+	 */
+	public function hasDataRead(string $runId, int $userId): bool
+	{
+		$attempt = $this->getAttempt($runId, $userId);
+
+		return $attempt !== '' && $this->read(self::getReadKey($runId, $userId)) === $attempt;
+	}
+
+	/**
 	 * Starts the next attempt of the recipient. An entry speaks of one attempt: left in place, it would turn
 	 * a refusal of the model on the next attempt into one more report that did not answer in time.
 	 */
 	public function forget(string $runId, int $userId): void
 	{
-		Application::getInstance()->getCache()->clean(self::getKey($runId, $userId), self::CACHE_DIR);
+		$cache = Application::getInstance()->getCache();
+		$cache->clean(self::getKey($runId, $userId), self::CACHE_DIR);
+		$cache->clean(self::getReadKey($runId, $userId), self::CACHE_DIR);
 		$this->write(self::getAttemptKey($runId, $userId), bin2hex(random_bytes(8)));
 	}
 
@@ -164,5 +193,10 @@ final class DigestToolFailureJournal
 	private static function getAttemptKey(string $runId, int $userId): string
 	{
 		return self::ATTEMPT_KEY_PREFIX . $userId . '_' . $runId;
+	}
+
+	private static function getReadKey(string $runId, int $userId): string
+	{
+		return self::READ_KEY_PREFIX . $userId . '_' . $runId;
 	}
 }

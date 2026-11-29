@@ -15,6 +15,7 @@ class BuilderAccessDeniedException extends AccessDeniedException implements Buil
 	private const REASON_PHRASES = [
 		'no_bi_profile' => 'BICONNECTOR_REST_BUILDER_ACCESS_DENIED_NO_BI_PROFILE',
 		'chart_author_required' => 'BICONNECTOR_REST_BUILDER_ACCESS_DENIED_CHART_AUTHOR_REQUIRED',
+		'dataset_sql_source_access_denied' => 'BICONNECTOR_REST_BUILDER_ACCESS_DENIED_DATASET_SQL_SOURCE',
 	];
 	private readonly ?string $reason;
 

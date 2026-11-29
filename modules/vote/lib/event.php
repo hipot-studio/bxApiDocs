@@ -26,6 +26,7 @@ use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\TextField;
 use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\Text\Emoji;
 use Bitrix\Main\Type\Dictionary as EventResult;
 use Bitrix\Vote\Base\BaseObject;
 
@@ -392,14 +393,14 @@ SQL
 	 * @param int $eventId Event ID.
 	 * @return boolean
 	 */
-	public static function deleteEvent($eventId)
+	public static function deleteEvent($eventId, bool $updatePollCounter = true)
 	{
 		if (!is_integer($eventId))
 			throw new ArgumentTypeException("event ID");
 		else if ($eventId <= 0)
 			throw new ArgumentNullException("event ID");
 
-		self::setValid($eventId, "N");
+		self::setValid($eventId, "N", $updatePollCounter);
 		$connection = Application::getInstance()->getConnection();
 		$connection->queryExecute("DELETE FROM b_vote_event_answer WHERE EVENT_QUESTION_ID IN (SELECT VEQ.ID FROM b_vote_event_question VEQ WHERE VEQ.EVENT_ID={$eventId})");
 		$connection->queryExecute("DELETE FROM b_vote_event_question WHERE EVENT_ID={$eventId}");
@@ -411,7 +412,7 @@ SQL
 	 * @param string $valid Validation ("Y" || "N").
 	 * @return boolean
 	 */
-	public static function setValid($eventId, $valid)
+	public static function setValid($eventId, $valid, bool $updatePollCounter = true)
 	{
 		$valid = ($valid == "Y" ? "Y" : "N");
 		$eventId = intval($eventId);
@@ -435,7 +436,10 @@ SQL
 			$questions = array();
 			$answers = array();
 			EventTable::update($eventId, array("VALID" => $valid));
-			VoteTable::setCounter(array($res["V_VOTE_ID"]), ($valid == "Y"));
+			if ($updatePollCounter)
+			{
+				VoteTable::setCounter(array($res["V_VOTE_ID"]), ($valid == "Y"));
+			}
 			UserTable::setCounter(array($res["V_VOTE_USER_ID"]), ($valid == "Y"));
 			do
 			{
@@ -496,7 +500,9 @@ SQL
 						$message = trim($message);
 						if ($message <> '')
 						{
-							$data["MESSAGE"][$qId] = is_array($data["MESSAGE"][$qId]) ? $data["MESSAGE"][$qId] : [];
+							$data["MESSAGE"][$qId] = isset($data["MESSAGE"][$qId]) && is_array($data["MESSAGE"][$qId])
+								? $data["MESSAGE"][$qId]
+								: [];
 							$data["MESSAGE"][$qId][$answerId] = $message;
 						}
 					}
@@ -609,7 +615,29 @@ SQL
 		return $fields;
 	}
 
-	public function add(array $eventFields, array $ballot, $setCounter = true): ?EventResult
+	/**
+	 * @param array $eventFields
+	 * @param array $ballot
+	 * @param bool $setCounter
+	 * @param int $ownAnswerId Answer whose text is stored with emoji encoded; 0 keeps texts as they are.
+	 * @return EventResult|null
+	 */
+	public function add(array $eventFields, array $ballot, $setCounter = true, int $ownAnswerId = 0): ?EventResult
+	{
+		$prepared = $this->prepare($eventFields, $ballot, $ownAnswerId);
+
+		return $prepared === null
+			? null
+			: $this->persistLegacy($prepared['eventFields'], $prepared['answers'], (bool)$setCounter);
+	}
+
+	/**
+	 * @internal Validates and freezes the mutable callback payload without writing the ballot.
+	 *
+	 * @param bool $ordered Orders questions and answers by ID, as the shared write order of a lifecycle ballot needs;
+	 * a legacy ballot keeps the order of the request.
+	 */
+	public function prepare(array $eventFields, array $ballot, int $ownAnswerId = 0, bool $ordered = false): ?array
 	{
 		$this->errorCollection->clear();
 		$fields = $this->check($ballot);
@@ -617,65 +645,173 @@ SQL
 		{
 			return null;
 		}
-		$eventFields = array(
+		$eventFields = [
 			"VOTE_ID"			=> $this->vote->getId(),
 			"VOTE_USER_ID"		=> $eventFields["VOTE_USER_ID"],
 			"DATE_VOTE"			=> (array_key_exists("DATE_VOTE", $eventFields) ? $eventFields["DATE_VOTE"] : new \Bitrix\Main\Type\DateTime()),
 			"STAT_SESSION_ID"	=> $eventFields["STAT_SESSION_ID"],
 			"IP"				=> $eventFields["IP"],
 			"VALID"				=> $eventFields["VALID"] ?: "Y",
-			"VISIBLE" 			=> ($eventFields["VISIBLE"] ?: "Y")
-		);
+			"VISIBLE" 			=> ($eventFields["VISIBLE"] ?: "Y"),
+		];
 		if (array_key_exists("EXTRAS", $ballot) && is_array($ballot["EXTRAS"]) && array_key_exists("VISIBLE", $ballot["EXTRAS"]))
 			$eventFields["VISIBLE"] = ($ballot["EXTRAS"]["VISIBLE"] === "N" ? "N" : "Y");
 
 		// Compatibility
-		$sqlAnswers = array();
+		$sqlAnswers = [];
 		foreach ($fields as $questionId => $fieldsAnswer)
 		{
 			foreach ($fieldsAnswer as $answerId => $value)
 			{
-				$sqlAnswers[$questionId][$answerId] = array(
+				$sqlAnswers[$questionId][$answerId] = [
 					"ANSWER_ID" => $answerId,
-					"MESSAGE" => is_string($value)? mb_substr($value, 0, 2000) : "");
+					"MESSAGE" => is_string($value) ? mb_substr($value, 0, 2000) : ""];
 			}
 		}
 
 		/***************** Event onBeforeVoting ****************************/
 		foreach (GetModuleEvents("vote", "onBeforeVoting", true) as $event)
 		{
-			if (ExecuteModuleEventEx($event, array(&$eventFields, &$sqlAnswers)) === false)
+			if (ExecuteModuleEventEx($event, [&$eventFields, &$sqlAnswers]) === false)
 			{
-				$this->errorCollection->add(array(new Error("onBeforeVoting error", "VOTE_".$eventFields["VOTE_ID"])));
+				$this->errorCollection->add([new Error("onBeforeVoting error", "VOTE_" . $eventFields["VOTE_ID"])]);
+
 				return null;
 			}
 		}
 		/***************** /Event ******************************************/
+		if ($ownAnswerId > 0)
+		{
+			$sqlAnswers = $this->encodeOwnAnswerMessage($sqlAnswers, $ownAnswerId);
+		}
+		if ($ordered)
+		{
+			ksort($sqlAnswers, SORT_NUMERIC);
+			foreach ($sqlAnswers as &$answers)
+			{
+				ksort($answers, SORT_NUMERIC);
+			}
+			unset($answers);
+		}
+
+		return ['eventFields' => $eventFields, 'answers' => $sqlAnswers];
+	}
+
+	/** @internal Persists an already prepared callback payload without running callbacks again. */
+	public function persist(
+		array $eventFields,
+		array $sqlAnswers,
+		bool $setCounter = true,
+		bool $updatePollCounter = true,
+	): ?EventResult
+	{
+		if ($sqlAnswers === [])
+		{
+			return null;
+		}
+		$added = EventTable::add($eventFields);
+		if (!$added->isSuccess())
+		{
+			$this->errorCollection->add($added->getErrors());
+
+			return null;
+		}
+		$eventId = (int)$added->getId();
+		$ids = [];
+		$answerIds = [];
+		foreach ($sqlAnswers as $questionId => $answers)
+		{
+			$question = EventQuestionTable::add(['EVENT_ID' => $eventId, 'QUESTION_ID' => $questionId]);
+			if (!$question->isSuccess())
+			{
+				$this->errorCollection->add($question->getErrors());
+
+				return null;
+			}
+			$eventQuestionId = (int)$question->getId();
+			$ids[$questionId] = ['EVENT_ID' => $eventQuestionId, 'ANSWERS' => []];
+			foreach ($answers as $answerId => $answer)
+			{
+				$fields = [
+					'EVENT_QUESTION_ID' => $eventQuestionId,
+					'ANSWER_ID' => $answer['ANSWER_ID'],
+					'MESSAGE' => $answer['MESSAGE'],
+				];
+				$added = EventAnswerTable::add($fields);
+				if (!$added->isSuccess())
+				{
+					$this->errorCollection->add($added->getErrors());
+
+					return null;
+				}
+				$ids[$questionId]['ANSWERS'][$answerId] = ['EVENT_ID' => $added->getId()] + $fields;
+				$answerIds[] = (int)$answerId;
+			}
+		}
+		if ($setCounter)
+		{
+			if ($updatePollCounter)
+			{
+				VoteTable::setCounter([(int)$this->vote->getId()], true);
+			}
+			$questionIds = array_keys($ids);
+			sort($questionIds, SORT_NUMERIC);
+			sort($answerIds, SORT_NUMERIC);
+			foreach ($questionIds as $questionId)
+			{
+				QuestionTable::setCounter([(int)$questionId], true);
+			}
+			AnswerTable::setCounter($answerIds, true);
+		}
+
+		return new EventResult([
+			'EVENT_ID' => $eventId,
+			'VOTE_ID' => $eventFields['VOTE_ID'],
+			'VOTE_USER_ID' => $eventFields['VOTE_USER_ID'],
+			'DATE_VOTE' => $eventFields['DATE_VOTE'],
+			'STAT_SESSION_ID' => $eventFields['SESS_SESSION_ID'] ?? null,
+			'IP' => $eventFields['IP'],
+			'VISIBLE' => $eventFields['VISIBLE'],
+			'VALID' => $eventFields['VALID'],
+			'BALLOT' => $ids,
+		]);
+	}
+
+	private function persistLegacy(array $eventFields, array $sqlAnswers, bool $setCounter): ?EventResult
+	{
 		if (!empty($sqlAnswers) && ($eventId = EventTable::add($eventFields)->getId()) && $eventId > 0)
 		{
-			$ids = array();
-			$answerIdsForCounter = array();
+			$ids = [];
+			$answerIdsForCounter = [];
 			foreach ($sqlAnswers as $questionId => $fieldsAnswer)
 			{
-				if (($eventQId = EventQuestionTable::add(array("EVENT_ID" => $eventId, "QUESTION_ID" => $questionId))->getId()) && $eventQId > 0)
+				if (
+					(
+						$eventQId = EventQuestionTable::add([
+							"EVENT_ID" => $eventId,
+							"QUESTION_ID" => $questionId,
+						])->getId()
+					)
+					&& $eventQId > 0
+				)
 				{
 					$ids[$questionId] = [
 						"EVENT_ID" => $eventQId,
-						"ANSWERS" => []
+						"ANSWERS" => [],
 					];
 					foreach ($fieldsAnswer as $answerId => $res)
 					{
-						if (($eventAId = EventAnswerTable::add(array(
-								"EVENT_QUESTION_ID" => $eventQId,
-								"ANSWER_ID" => $res["ANSWER_ID"],
-								"MESSAGE" => $res["MESSAGE"]))->getId()
+						if (($eventAId = EventAnswerTable::add([
+							"EVENT_QUESTION_ID" => $eventQId,
+							"ANSWER_ID" => $res["ANSWER_ID"],
+							"MESSAGE" => $res["MESSAGE"]])->getId()
 							) && $eventAId > 0)
 						{
 							$ids[$questionId]["ANSWERS"][$answerId] = [
 								"EVENT_ID" => $eventAId,
 								"EVENT_QUESTION_ID" => $eventQId,
 								"ANSWER_ID" => $res["ANSWER_ID"],
-								"MESSAGE" => $res["MESSAGE"]
+								"MESSAGE" => $res["MESSAGE"],
 							];
 							$answerIdsForCounter[] = $answerId;
 						}
@@ -692,12 +828,12 @@ SQL
 			{
 				if ($setCounter)
 				{
-					VoteTable::setCounter(array($this->vote->getId()), true);
+					VoteTable::setCounter([$this->vote->getId()], true);
 					QuestionTable::setCounter(array_keys($ids), true);
 					AnswerTable::setCounter($answerIdsForCounter, true);
 				}
 
-				return new EventResult(array(
+				return new EventResult([
 					"EVENT_ID" => $eventId,
 					"VOTE_ID"			=> $eventFields["VOTE_ID"],
 					"VOTE_USER_ID"		=> $eventFields["VOTE_USER_ID"],
@@ -706,11 +842,26 @@ SQL
 					"IP"				=> $eventFields["IP"],
 					"VISIBLE"			=> $eventFields["VISIBLE"],
 					"VALID"				=> $eventFields["VALID"],
-					"BALLOT" => $ids
-				));
+					"BALLOT" => $ids,
+				]);
 			}
 			EventTable::delete($eventId);
 		}
+
 		return null;
+	}
+
+	private function encodeOwnAnswerMessage(array $sqlAnswers, int $ownAnswerId): array
+	{
+		foreach ($sqlAnswers as $questionId => $fieldsAnswer)
+		{
+			$message = is_array($fieldsAnswer) ? ($fieldsAnswer[$ownAnswerId]["MESSAGE"] ?? null) : null;
+			if (is_string($message))
+			{
+				$sqlAnswers[$questionId][$ownAnswerId]["MESSAGE"] = Emoji::encode($message);
+			}
+		}
+
+		return $sqlAnswers;
 	}
 }

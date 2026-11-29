@@ -101,11 +101,17 @@ final class DashboardAclBatch
 		$this->observeNext();
 	}
 
-	/** @param list<int> $ids At most one local chunk, in mapping order. */
-	public function loadRows(array $ids): void
+	/** @param list<int> $ids At most one local chunk; its rows are not loaded. */
+	public function useIds(array $ids): void
 	{
 		$this->discardRows();
 		$this->ids = $ids;
+	}
+
+	/** @param list<int> $ids At most one local chunk, in mapping order. */
+	public function loadRows(array $ids): void
+	{
+		$this->useIds($ids);
 		$rows = SupersetDashboardTable::query()
 			->setSelect(['ID', 'EXTERNAL_ID', 'TYPE', 'STATUS', 'APP_ID'])
 			->whereIn('ID', $ids)

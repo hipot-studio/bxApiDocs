@@ -6,6 +6,10 @@ use Bitrix\BIConnector\DataSourceConnector\Aggregation;
 use Bitrix\BIConnector\DataSourceConnector\ConnectorDataResult;
 use Bitrix\BIConnector\DataSourceConnector\ConnectorDto;
 use Bitrix\BIConnector\DataSourceConnector\FieldCollection;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsCompiledCondition;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsApplyException;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsLogFilter;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsScope;
 use Bitrix\BIConnector\DataSourceConnector\SqlTimeLimit;
 use Bitrix\BIConnector\DB\BiAggregationDialectInterface;
 use Bitrix\BIConnector\Manager;
@@ -62,6 +66,15 @@ abstract class Base
 	 * very same values to invert the very same decision.
 	 */
 	private array $dateFormats = [];
+
+	/** The condition on the rows as an SQL expression, set by applyRlsScope() of an SQL connector. */
+	protected ?RlsCompiledCondition $rlsCondition = null;
+
+	/** The condition on the rows as a group of the filter of the source, set by applyRlsScope(). */
+	protected ?array $rlsFilter = null;
+
+	/** The condition on the rows leaves nothing to read, set by applyRlsScope(). */
+	protected bool $rlsEmpty = false;
 
 	public function __construct(
 		protected string $name,
@@ -172,7 +185,11 @@ abstract class Base
 		// once to execute it. Recomputing would produce a second description snapshot, and the headers
 		// would then confirm something other than the body that was sent - the very failure those headers
 		// exist to rule out. The result is immutable, so returning the first one is the whole fix.
-		$cacheKey = md5(serialize([$parameters, $dateFormats]));
+		//
+		// The condition on the rows is a part of the key: an answer prepared under one set of rules must not
+		// be served under another one.
+		$scope = RlsScope::forTable($this->getName());
+		$cacheKey = md5(serialize([$parameters, $dateFormats, $scope->getCacheKey()]));
 		if (isset($this->formattedData[$cacheKey]))
 		{
 			return $this->formattedData[$cacheKey];
@@ -199,6 +216,10 @@ abstract class Base
 			'aggregationFingerprint' => $connectorData->aggregationFingerprint,
 			'whereFingerprint' => $connectorData->whereFingerprint,
 			'usageStatFields' => $connectorData->usageStatFields,
+			'rlsLogFilter' => $connectorData->rlsLogFilter,
+			'rlsMasker' => $connectorData->rlsMasker,
+			'rlsFilter' => $connectorData->rlsFilter,
+			'rlsEmpty' => $connectorData->rlsEmpty,
 		];
 	}
 
@@ -211,6 +232,14 @@ abstract class Base
 	public function getData(array $parameters, array $dateFormats = []): ConnectorDataResult
 	{
 		$result = new ConnectorDataResult();
+		$this->resetRlsState();
+
+		// Read before anything else: a table the rules cannot be applied to is not read at all.
+		$scope = RlsScope::forTable($this->getName());
+		if ($scope->isRefused())
+		{
+			return $this->refuseRows($result, (string)$scope->getReason());
+		}
 
 		$tableInfo = $this->rawInfo;
 		$tableFields = $tableInfo['FIELDS'] ?? [];
@@ -295,6 +324,24 @@ abstract class Base
 		// compilation above follows $canBeFiltered alone.
 		$filterAppliedAsAsked = $canBeFiltered && !$this->dateRangeNotApplied;
 
+		// Applied apart from the filter of the client, so nothing that drops or skips a rule of the client can
+		// drop the condition, and nothing reported about the filter of the client depends on it.
+		if ($scope->isRestricted())
+		{
+			try
+			{
+				$this->applyRlsScope($scope, $queryWhere);
+			}
+			catch (RlsApplyException $exception)
+			{
+				return $this->refuseRows($result, $exception->getReason());
+			}
+			catch (\Throwable)
+			{
+				return $this->refuseRows($result, RlsScope::REASON_COMPILE_FAILED);
+			}
+		}
+
 		// array_key_exists and not isset: a present `aggregation: null` is a value the schema forbids,
 		// so it must produce a protocol error instead of quietly falling through to the raw path.
 		if (array_key_exists('aggregation', $parameters))
@@ -305,6 +352,7 @@ abstract class Base
 				$strQueryWhere,
 				$sqlWhere,
 				$filterAppliedAsAsked,
+				$scope,
 			);
 		}
 
@@ -433,6 +481,7 @@ abstract class Base
 			$tableInfo,
 			($canBeFiltered && $sqlWhere) ? $sqlWhere : null,
 			$parameters,
+			$this->rlsCondition?->sql,
 		);
 
 		// A request that carries no filter has nothing left to apply, so it is confirmed rather than
@@ -449,6 +498,10 @@ abstract class Base
 			$filtersApplied,
 			$shadowFields,
 			whereFingerprint: $this->getAppliedWhereFingerprint(),
+			rlsLogFilter: $this->getRlsLogFilter($scope),
+			rlsMasker: $this->rlsCondition?->masker,
+			rlsFilter: $this->rlsFilter,
+			rlsEmpty: $this->rlsEmpty,
 		);
 
 		$result->setConnectorData($dto);
@@ -468,6 +521,76 @@ abstract class Base
 		$this->formattedData = [];
 		$this->appliedWhere = null;
 		$this->dateRangeNotApplied = false;
+		$this->resetRlsState();
+	}
+
+	/**
+	 * Applies the condition on the rows to the reading being prepared.
+	 *
+	 * Fills $rlsCondition, $rlsFilter or $rlsEmpty, whichever the connector uses. A connector that cannot
+	 * apply the condition refuses the reading: answering the rows without it would hand out what the rules hide.
+	 *
+	 * @param RlsScope $scope Restricted scope of the table.
+	 * @param \CBIConnectorSqlBuilder $builder Builder after the filter of the client has been compiled.
+	 *
+	 * @throws RlsApplyException
+	 */
+	protected function applyRlsScope(RlsScope $scope, \CBIConnectorSqlBuilder $builder): void
+	{
+		throw new RlsApplyException(RlsScope::REASON_CONNECTOR_UNSUPPORTED);
+	}
+
+	/**
+	 * The condition on the rows in the shape of the filter of the client, as the query journal records it.
+	 *
+	 * @return list<array>|null
+	 */
+	protected function getRlsLogFilter(RlsScope $scope): ?array
+	{
+		$predicate = $scope->isRestricted() ? $scope->getConditions() : null;
+
+		return $predicate === null ? null : RlsLogFilter::forBitrixFilter($predicate);
+	}
+
+	/**
+	 * The WHERE of the client joined with the condition on the rows.
+	 *
+	 * @param string|null $clientWhere Compiled filter of the client, empty or null when there is none.
+	 * @param string|null $rlsCondition Compiled condition on the rows, null when there is none.
+	 */
+	protected static function joinRlsCondition(?string $clientWhere, ?string $rlsCondition): string
+	{
+		$clientWhere = (string)$clientWhere;
+		if ($rlsCondition === null || $rlsCondition === '')
+		{
+			return $clientWhere;
+		}
+
+		if ($clientWhere === '')
+		{
+			return $rlsCondition;
+		}
+
+		return '(' . $clientWhere . ") AND\n" . $rlsCondition;
+	}
+
+	private function resetRlsState(): void
+	{
+		$this->rlsCondition = null;
+		$this->rlsFilter = null;
+		$this->rlsEmpty = false;
+	}
+
+	/**
+	 * Refuses the reading of the table: the answer carries no rows, only the code of the refusal.
+	 */
+	private function refuseRows(ConnectorDataResult $result, string $reason): ConnectorDataResult
+	{
+		$this->resetRlsState();
+		RlsScope::refuse($this->getName(), $reason);
+		$result->addError(new Error(RlsScope::ERROR_CODE));
+
+		return $result;
 	}
 
 	/**
@@ -579,7 +702,8 @@ abstract class Base
 		\CBIConnectorSqlBuilder $queryWhere,
 		string $strQueryWhere,
 		array $sqlWhere,
-		bool $canBeFiltered = true,
+		bool $canBeFiltered,
+		RlsScope $scope,
 	): ConnectorDataResult
 	{
 		$result = new ConnectorDataResult();
@@ -626,7 +750,13 @@ abstract class Base
 				$queryWhere->RegisterSelectedField($fieldName, $schema->getFieldInfo($fieldName));
 			}
 
-			$query = $this->buildAggregatedQuery($request, $schema, $strQueryWhere, $queryWhere->GetJoins());
+			// The condition on the rows goes below the group, so the aggregate is counted over the allowed rows only.
+			$query = $this->buildAggregatedQuery(
+				$request,
+				$schema,
+				self::joinRlsCondition($strQueryWhere, $this->rlsCondition?->sql),
+				$queryWhere->GetJoins(),
+			);
 
 			$responseSchema = [];
 			foreach ($request->getResponseAliases() as $alias)
@@ -647,6 +777,10 @@ abstract class Base
 				$request->getFingerprint(),
 				$this->getAppliedWhereFingerprint(),
 				$touchedFields,
+				$this->getRlsLogFilter($scope),
+				$this->rlsCondition?->masker,
+				$this->rlsFilter,
+				$this->rlsEmpty,
 			));
 		}
 		catch (Aggregation\AggregationException $exception)
@@ -716,6 +850,7 @@ abstract class Base
 		array $tableInfo,
 		?array $where = null,
 		?array $queryParameters = null,
+		?string $rlsCondition = null,
 	): string
 	{
 		return '';

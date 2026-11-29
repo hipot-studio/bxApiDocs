@@ -13,6 +13,7 @@ use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Grid;
 use Bitrix\Main\Grid\Column\Color;
 use Bitrix\Main\Grid\Export\ExcelExporter;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Context;
 use Bitrix\Main\ObjectPropertyException;
@@ -29,6 +30,7 @@ use Bitrix\Sign\Access\DocumentAnnulPermission;
 use Bitrix\Sign\Access\Permission\SignPermissionDictionary;
 use Bitrix\Sign\Access\Service\RolePermissionService;
 use Bitrix\Sign\Callback\Handler;
+use Bitrix\Sign\Config\Feature;
 use Bitrix\Sign\Config\Storage;
 use Bitrix\Sign\Connector\Crm\MyCompany;
 use Bitrix\Sign\Document\Entity\SmartB2e;
@@ -39,19 +41,25 @@ use Bitrix\Sign\Internal\Document\Folder\DocumentFolderRelationTable;
 use Bitrix\Sign\Item;
 use Bitrix\Sign\Item\B2e\AnnulmentTarget;
 use Bitrix\Sign\Item\MemberCollection;
+use Bitrix\Sign\Item\MyDocumentsGrid\RowFiles;
 use Bitrix\Sign\Repository\DocumentRepository;
 use Bitrix\Sign\Repository\MemberRepository;
 use Bitrix\Sign\Service\B2e\AnnulmentTargetService;
 use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Type;
 use Bitrix\Sign\Type\Document\Folder\EntityType as FolderEntityType;
-use Bitrix\Sign\Type\EntityFileCode;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
 use Bitrix\Sign\Type\Member\EntityType;
 use Bitrix\Sign\Type\Member\Role;
 use Bitrix\Sign\Type\MemberStatus;
 use Bitrix\Sign\Type\MySafeSortField;
 use Bitrix\Sign\Ui;
 use Bitrix\Sign\Util\Request\File;
+use Bitrix\Tasks\Access\ActionDictionary as TaskActionDictionary;
+use Bitrix\Tasks\Access\TaskAccessController;
+use Bitrix\Tasks\Internals\Task\Status as TaskStatus;
+use Bitrix\Tasks\Internals\TaskTable;
+use Bitrix\Tasks\Slider\Path\TaskPathMaker;
 
 Loc::loadMessages(__FILE__);
 
@@ -64,6 +72,15 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 	private const PERSONAL_TYPE = 'personal';
 	private const PERSONAL_DOCUMENT_GRID_ID = 'DOCUMENT_GRID_ID_PERSONAL';
 	private const PERSONAL_DOCUMENT_FILTER_ID = 'DOCUMENT_FILTER_ID_PERSONAL';
+
+	/**
+	 * Loaded by the card of the document; the core skips a name that is not registered yet.
+	 */
+	public const PROCESSING_TASK_NOTICE_EXTENSION = 'sign.v2.b2e.processing-task-notice';
+
+	public const PROCESSING_TASK_STATE_CREATED = 'created';
+	public const PROCESSING_TASK_STATE_DELETED = 'deleted';
+	public const PROCESSING_TASK_STATE_DISABLED = 'disabled';
 
 	private const DOCUMENT_TYPE = 'document';
 	private const DOCUMENT_DOCUMENT_GRID_ID = 'DOCUMENT_GRID_ID_DOCUMENT';
@@ -99,6 +116,8 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 
 	private const DEFAULT_GRID_ID = 'DEFAULT_GRID_ID';
 	private const DEFAULT_PAGE_SIZE = 10;
+	private const PAGE_SIZES = [10, 20, 50];
+	private const PAGE_SIZE_REQUEST_KEY_PREFIX = 'sign-document-list-page-size-';
 	private const DEFAULT_NAV_KEY = "sign-document-list-nav";
 	private const DEFAULT_FILTER_ID = 'DEFAULT_FILTER_ID';
 	private const DEFAULT_RESULT_FILE_DOWNLOAD_URL_TEMPLATE_HASH_KEY = 'MEMBER_HASH';
@@ -135,6 +154,8 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 	// business limit. The export never streams a partial file: a set larger than this is refused with
 	// a "refine the filter" message instead of being truncated.
 	private const SAFE_EXPORT_LIMIT = 10000;
+
+	private const REMINDER_MANUAL_COOLDOWN_SECONDS = 60;
 
 	private const ROLE_RELEVANCE = [
 		Role::REVIEWER => 100,
@@ -396,20 +417,27 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 		// Server-fed flag consumed by the safe grid template to show the "Create folder" button.
 		$this->arResult['CAN_CREATE_SAFE_FOLDER'] = $this->isSafeFolderGroupingAllowed()
 			&& $this->safeAccessService->hasAccessToCreate();
+		$this->arResult['SIGNING_PROTOCOL_PRINT_URL'] = null;
+		if (
+			$this->type === self::DOCUMENT_TYPE
+			&& $this->entityId > 0
+			&& Feature::instance()->isSigningProtocolEnabled()
+		)
+		{
+			$document = $this->documentRepository->getById($this->entityId);
+			$availabilityService = Container::instance()->getProtocolAvailabilityService();
+			if ($document !== null && $availabilityService->isOfferedForDocument($document))
+			{
+				$this->arResult['SIGNING_PROTOCOL_PRINT_URL'] =
+					\Bitrix\Sign\Ui\Protocol\ProtocolEntryPoint::getPrintUrl($this->entityId, SITE_ID)
+				;
+			}
+		}
 	}
 
 	private function prepareGridParams(): void
 	{
-		$this->arResult['GRID_ID'] = match ($this->type)
-		{
-			self::DOCUMENT_TYPE => self::DOCUMENT_DOCUMENT_GRID_ID,
-			self::PERSONAL_TYPE => self::PERSONAL_DOCUMENT_GRID_ID,
-			self::SAFE_TYPE => $this->isInsideSafeFolder()
-				? self::SAFE_FOLDER_DOCUMENT_GRID_ID
-				: self::SAFE_DOCUMENT_GRID_ID,
-			self::CURRENT_TYPE => self::CURRENT_DOCUMENT_GRID_ID,
-			default => self::DEFAULT_GRID_ID
-		};
+		$this->arResult['GRID_ID'] = $this->getGridId();
 		$this->arResult['COLUMNS'] = $this->getGridColumns();
 		$this->arResult['DOCUMENT_RESULT_FILE_DOWNLOAD_URL_TEMPLATE'] ??= self::DEFAULT_RESULT_FILE_DOWNLOAD_URL_TEMPLATE;
 		$this->arResult['DOCUMENT_RESULT_FILE_DOWNLOAD_URL_TEMPLATE_HASH_KEY'] ??=
@@ -428,6 +456,20 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 		$isSendManualReminderEnabled = $this->isSendManualReminderActionEnabled();
 		$this->arResult['IS_SEND_REMINDER_SINGLE_ACTIONS_ENABLED'] = $isSendManualReminderEnabled;
 		$this->arResult['IS_SEND_REMINDER_MASS_ACTIONS_ENABLED'] = $isSendManualReminderEnabled;
+	}
+
+	private function getGridId(): string
+	{
+		return match ($this->type)
+		{
+			self::DOCUMENT_TYPE => self::DOCUMENT_DOCUMENT_GRID_ID,
+			self::PERSONAL_TYPE => self::PERSONAL_DOCUMENT_GRID_ID,
+			self::SAFE_TYPE => $this->isInsideSafeFolder()
+				? self::SAFE_FOLDER_DOCUMENT_GRID_ID
+				: self::SAFE_DOCUMENT_GRID_ID,
+			self::CURRENT_TYPE => self::CURRENT_DOCUMENT_GRID_ID,
+			default => self::DEFAULT_GRID_ID
+		};
 	}
 
 	private function isExcelExportMode(): bool
@@ -1282,6 +1324,8 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 		if ($this->type === self::DOCUMENT_TYPE)
 		{
 			$this->arResult['DOCUMENT_UID'] = $this->getDocumentUidByEntityId();
+			$this->arResult['PROCESSING_TASK'] = $this->getProcessingTaskBlock($this->getDocument());
+			$this->arResult['PROCESSING_TASK_NOTICE'] = $this->getProcessingTaskNotice($this->getDocument());
 		}
 
 		$memberCollection = match ($this->type)
@@ -2015,6 +2059,139 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 		return $this->document;
 	}
 
+	/**
+	 * What the clerk is told of the task of the responsible. An enabled task without an id says
+	 * nothing: it is either not due yet or failed, and a failure lives in the history and in the
+	 * live notice, where the reason of the template would be a wrong explanation of it.
+	 *
+	 * @return array{STATE: string, TEXT?: string, TASK_ID?: int, TITLE?: string, URL?: string, STATUS?: string, HTML?: string}|null
+	 */
+	private function getProcessingTaskBlock(?Item\Document $document): ?array
+	{
+		if ($document === null || !$this->isProcessedWithoutCompanySignature($document))
+		{
+			return null;
+		}
+
+		if (!$document->taskEnabled)
+		{
+			return [
+				'STATE' => self::PROCESSING_TASK_STATE_DISABLED,
+				'TEXT' => (string)Loc::getMessage('SIGN_DOCUMENT_LIST_PROCESSING_TASK_DISABLED'),
+			];
+		}
+
+		$taskId = (int)($document->taskId ?? 0);
+		if ($taskId < 1 || !Loader::includeModule('tasks'))
+		{
+			return null;
+		}
+
+		$task = $this->findProcessingTask($taskId);
+		if ($task === null)
+		{
+			return [
+				'STATE' => self::PROCESSING_TASK_STATE_DELETED,
+				'TEXT' => (string)Loc::getMessage('SIGN_DOCUMENT_LIST_PROCESSING_TASK_DELETED'),
+			];
+		}
+
+		// The state is the one of the module of tasks, in its own words.
+		$status = (string)TaskStatus::getMessage((int)($task['STATUS'] ?? 0));
+
+		// the title is whatever the responsible made of it, so it is shown only to those who may read the task
+		if (!$this->canReadProcessingTask($taskId))
+		{
+			return [
+				'STATE' => self::PROCESSING_TASK_STATE_CREATED,
+				'TASK_ID' => $taskId,
+				'TITLE' => '',
+				'URL' => '',
+				'STATUS' => $status,
+				'HTML' => (string)Loc::getMessage(
+					'SIGN_DOCUMENT_LIST_PROCESSING_TASK_LINE_WITHOUT_TITLE',
+					['#STATUS#' => htmlspecialcharsbx($status)],
+				),
+			];
+		}
+
+		$title = (string)($task['TITLE'] ?? '');
+		$url = TaskPathMaker::getPath([
+			'task_id' => $taskId,
+			'group_id' => (int)($task['GROUP_ID'] ?? 0),
+			'user_id' => (int)CurrentUser::get()->getId(),
+		]);
+
+		return [
+			'STATE' => self::PROCESSING_TASK_STATE_CREATED,
+			'TASK_ID' => $taskId,
+			'TITLE' => $title,
+			'URL' => $url,
+			'STATUS' => $status,
+			'HTML' => (string)Loc::getMessage(
+				'SIGN_DOCUMENT_LIST_PROCESSING_TASK_LINE',
+				[
+					'#TASK#' => '<a href="' . htmlspecialcharsbx($url) . '">' . htmlspecialcharsbx($title) . '</a>',
+					'#STATUS#' => htmlspecialcharsbx($status),
+				],
+			),
+		];
+	}
+
+	protected function canReadProcessingTask(int $taskId): bool
+	{
+		return TaskAccessController::can(
+			(int)CurrentUser::get()->getId(),
+			TaskActionDictionary::ACTION_TASK_READ,
+			$taskId,
+		);
+	}
+
+	/**
+	 * The live notice of a task that failed to be created is mounted only where such a failure can
+	 * still happen: a task is asked for and none is written down yet.
+	 *
+	 * @return array{DOCUMENT_ID: int}|null
+	 */
+	private function getProcessingTaskNotice(?Item\Document $document): ?array
+	{
+		if (
+			$document === null
+			|| !$this->isProcessedWithoutCompanySignature($document)
+			|| !$document->taskEnabled
+			|| ($document->taskId ?? 0) > 0
+			|| $document->status === Type\DocumentStatus::STOPPED
+		)
+		{
+			return null;
+		}
+
+		return ['DOCUMENT_ID' => (int)$document->id];
+	}
+
+	private function isProcessedWithoutCompanySignature(Item\Document $document): bool
+	{
+		return $document->isInitiatedByEmployee()
+			&& in_array($document->processingMethod, [ProcessingMethod::REVIEW, ProcessingMethod::AUTO], true)
+		;
+	}
+
+	/**
+	 * @return array{TITLE: string, STATUS: int|string, GROUP_ID: int|string|null}|null null for a task that is gone
+	 */
+	protected function findProcessingTask(int $taskId): ?array
+	{
+		$task = TaskTable::query()
+			->setSelect(['ID', 'TITLE', 'STATUS', 'GROUP_ID'])
+			->where('ID', $taskId)
+			->where('ZOMBIE', false)
+			->setLimit(1)
+			->fetch()
+		;
+
+		return is_array($task) ? $task : null;
+	}
+
 	private function getDocumentsDataForGrid(
 		MemberCollection $memberCollection,
 		Item\DocumentCollection $documentCollection,
@@ -2024,6 +2201,19 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 		$result = [];
 
 		$documents = $documentCollection->getArrayByIds();
+
+		$protocolByDocumentId = [];
+		if (
+			!$isSafeExport
+			&& $this->type === self::SAFE_TYPE
+			&& Feature::instance()->isSigningProtocolEnabled()
+		)
+		{
+			$protocolByDocumentId = Container::instance()
+				->getProtocolAvailabilityService()
+				->listAvailabilityByDocuments($documentCollection)
+			;
+		}
 
 		$relationIdMap = [];
 		if (!$isSafeExport)
@@ -2074,6 +2264,19 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 		$isSafeSignedLabelEnabled = $this->type === self::SAFE_TYPE && $this->isAnnulMarkFeatureEnabled();
 
 		$isSendManualReminderEnabled = $this->isSendManualReminderActionEnabled();
+		$resultFileMemberIds = [];
+		foreach ($memberCollection as $member)
+		{
+			$document = $documents[$member->documentId];
+			if ($this->isResultFileInfoRequired($member, $document))
+			{
+				$resultFileMemberIds[] = $member->id;
+			}
+		}
+		$resultFilesByMemberId = Container::instance()
+			->getMyDocumentsGridSignedFileService()
+			->listByMemberIds($resultFileMemberIds)
+		;
 
 		/** @var Item\Member $member */
 		foreach ($memberCollection as $member)
@@ -2085,8 +2288,14 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 			// DTO-01: document rows are tagged so the grid can tell them apart from folder rows.
 			$memberData['rowType'] = 'document';
 			$memberData['ID'] = $member->id;
+			$memberData['DOCUMENT_ID'] = $member->documentId;
 			$memberData['relationId'] = $relationIdMap[$member->id] ?? null;
 			$memberData['DOCUMENT_UID'] = (string)$document->uid;
+			$protocol = $protocolByDocumentId[$member->documentId] ?? null;
+			if (is_array($protocol))
+			{
+				$memberData['SIGNING_PROTOCOL'] = $protocol;
+			}
 			// The single/mass annul actions address a member record, so a member uid is
 			// the only authoritative identifier for the annul endpoints; never fall
 			// back to the document uid here. Which member that is - the displayed one
@@ -2116,6 +2325,10 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 			;
 			$memberData['CAN_SEND_REMINDER'] = $canSendManualReminder;
 
+			$reminderManualDisableUntilTimestamp = ($member->reminderManual->lastSendDate?->getTimestamp() ?? 0) + self::REMINDER_MANUAL_COOLDOWN_SECONDS;
+
+			$memberData['REMINDER_MANUAL_DISABLED_UNTIL_TIMESTAMP'] = $reminderManualDisableUntilTimestamp;
+
 			$resultFileInfo = null;
 			$title = null;
 
@@ -2138,23 +2351,9 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 				$title = $this->getDocumentTitle($document);
 			}
 
-			if (
-				isset($this->arResult['COLUMNS']['download'])
-				|| ($this->type === self::SAFE_TYPE && isset($this->arResult['COLUMNS']['title']))
-				|| (
-					isset($this->arResult['COLUMNS']['action'])
-					&& (
-						$member->status === MemberStatus::DONE
-						|| (
-							$document->status === Type\DocumentStatus::STOPPED
-							&& $member->status === Type\MemberStatus::READY
-							&& $member->role === Role::ASSIGNEE
-						)
-					)
-				)
-			)
+			if ($this->isResultFileInfoRequired($member, $document))
 			{
-				$resultFileInfo = $this->getResultFileInfo($member, $title);
+				$resultFileInfo = $this->getResultFileInfo($resultFilesByMemberId[$member->id] ?? null, $title);
 			}
 
 			if (isset($this->arResult['COLUMNS']['title']))
@@ -2217,6 +2416,7 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 						'DATA' => [
 							'DOCUMENT_UID' => $document->uid,
 							'MEMBER_UID' => $member->uid,
+							'DISABLED_UNTIL_TIMESTAMP' => $reminderManualDisableUntilTimestamp,
 						],
 					];
 				}
@@ -2525,80 +2725,38 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 		];
 	}
 
-	private function getResultFileInfo(Item\Member $member, string $title): ?array
+	private function isResultFileInfoRequired(Item\Member $member, Item\Document $document): bool
 	{
-		$data = $this->getDownloadResultFileUrl(
-			\Bitrix\Sign\Type\EntityType::MEMBER,
-			$member->id,
-			EntityFileCode::SIGNED,
-		);
+		return isset($this->arResult['COLUMNS']['download'])
+			|| ($this->type === self::SAFE_TYPE && isset($this->arResult['COLUMNS']['title']))
+			|| (
+				isset($this->arResult['COLUMNS']['action'])
+				&& (
+					$member->status === MemberStatus::DONE
+					|| (
+						$document->status === Type\DocumentStatus::STOPPED
+						&& $member->status === Type\MemberStatus::READY
+						&& $member->role === Role::ASSIGNEE
+					)
+				)
+			)
+		;
+	}
 
-		$dataPrinted = $this->getDownloadResultFileUrl(
-			\Bitrix\Sign\Type\EntityType::MEMBER,
-			$member->id,
-			EntityFileCode::PRINT_VERSION,
-		);
-
-		if ($data === null)
+	private function getResultFileInfo(?RowFiles $files, string $title): ?array
+	{
+		if ($files?->signed === null)
 		{
 			return null;
 		}
-
-		$dataView = $this->getFileUrlForUiViewer(
-			$dataPrinted ?? $data
-		);
 
 		return [
-			'EXTENSION' => $data['ext'],
-			'DOWNLOAD_URL' => $data['url'],
-			'DOWNLOAD_URL_PRINTED' => $dataPrinted['url'] ?? null,
-			'VIEW_URL' => $dataView['url'] ?? null,
+			'EXTENSION' => $files->signed->ext,
+			'DOWNLOAD_URL' => $files->signed->url,
+			'DOWNLOAD_URL_PRINTED' => $files->printVersion?->url,
+			'VIEW_URL' => $files->viewUrl,
 			'TITLE' => $title,
 		];
-	}
-
-	private function getDownloadResultFileUrl(int $entityTypeId, int $entityId, int $fileCode): ?array
-	{
-		$operation = new Bitrix\Sign\Operation\GetSignedB2eFileUrl($entityTypeId, $entityId, $fileCode);
-		$result = $operation->launch();
-		if (!$result->isSuccess() || !$operation->ready)
-		{
-			return null;
-		}
-
-		$data = $result->getData();
-
-		if (!isset($data['url']))
-		{
-			return null;
-		}
-
-		return $data;
-	}
-
-	private function getFileUrlForUiViewer(array $data): ?array
-	{
-		if (!isset($data['url']) || !isset($data['ext']))
-		{
-			return null;
-		}
-
-		$operation = new Bitrix\Sign\Operation\GetSignedB2eFileUrlForUiViewer($data);
-		$result = $operation->launch();
-
-		if (!$result->isSuccess() || !$operation->ready)
-		{
-			return null;
-		}
-
-		$data = $result->getData();
-
-		if (!isset($data['url']))
-		{
-			return null;
-		}
-
-		return $data;
 	}
 
 	private function getDateSignWithInfo(?\Bitrix\Main\Type\DateTime $dateSign, Context\Culture $culture): ?array
@@ -2940,12 +3098,81 @@ class SignUserDocumentListComponent extends SignBaseComponent implements Control
 
 	private function prepareNavigationParams(): void
 	{
-		$this->arResult['PAGE_SIZE'] =
+		$this->arResult['PAGE_SIZE'] = $this->getConfiguredPageSize();
+		$this->arResult['SHOW_PAGESIZE'] = $this->isPageSizeSwitchAvailable();
+		$this->arResult['PAGE_SIZES'] = $this->getPageSizeVariants();
+		$this->arResult['DEFAULT_PAGE_SIZE'] = $this->arResult['PAGE_SIZE'];
+		$this->arResult['PAGE_SIZE_REQUEST_KEY'] = $this->getPageSizeRequestKey();
+		$this->arResult['NAVIGATION_KEY'] = $this->arParams['NAVIGATION_KEY'] ?? self::DEFAULT_NAV_KEY;
+	}
+
+	private function getConfiguredPageSize(): int
+	{
+		$defaultPageSize =
 			isset($this->arParams['PAGE_SIZE']) && (int)$this->arParams['PAGE_SIZE'] > 0
 				? (int)$this->arParams['PAGE_SIZE']
 				: self::DEFAULT_PAGE_SIZE
 		;
-		$this->arResult['NAVIGATION_KEY'] = $this->arParams['NAVIGATION_KEY'] ?? self::DEFAULT_NAV_KEY;
+		if (!$this->isPageSizeSwitchAvailable())
+		{
+			return $defaultPageSize;
+		}
+
+		$gridOptions = new Grid\Options($this->getGridId());
+		$currentOptions = $gridOptions->getCurrentOptions();
+		$requestPageSize = (int)Context::getCurrent()->getRequest()->get($this->getPageSizeRequestKey());
+		if (in_array($requestPageSize, self::PAGE_SIZES, true))
+		{
+			if ((int)($currentOptions['page_size'] ?? 0) !== $requestPageSize)
+			{
+				$gridOptions->setPageSize($requestPageSize);
+				$gridOptions->save();
+			}
+
+			return $requestPageSize;
+		}
+
+		if (
+			array_key_exists('page_size', $currentOptions)
+			&& !in_array((int)$currentOptions['page_size'], self::PAGE_SIZES, true)
+		)
+		{
+			$gridOptions->setPageSize(self::DEFAULT_PAGE_SIZE);
+			$gridOptions->save();
+
+			return self::DEFAULT_PAGE_SIZE;
+		}
+
+		if (array_key_exists('page_size', $currentOptions))
+		{
+			return (int)$currentOptions['page_size'];
+		}
+
+		return in_array($defaultPageSize, self::PAGE_SIZES, true)
+			? $defaultPageSize
+			: self::DEFAULT_PAGE_SIZE
+		;
+	}
+
+	private function isPageSizeSwitchAvailable(): bool
+	{
+		return in_array($this->type, [self::SAFE_TYPE, self::DOCUMENT_TYPE], true);
+	}
+
+	private function getPageSizeRequestKey(): string
+	{
+		return self::PAGE_SIZE_REQUEST_KEY_PREFIX . $this->getGridId();
+	}
+
+	/**
+	 * @return list<array{NAME: string, VALUE: string}>
+	 */
+	private function getPageSizeVariants(): array
+	{
+		return array_map(
+			static fn (int $pageSize): array => ['NAME' => (string)$pageSize, 'VALUE' => (string)$pageSize],
+			self::PAGE_SIZES,
+		);
 	}
 
 	private function getNavigation()

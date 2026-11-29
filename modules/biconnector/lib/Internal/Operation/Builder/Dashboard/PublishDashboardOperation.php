@@ -17,6 +17,14 @@ use Bitrix\Main\Result;
 
 final class PublishDashboardOperation
 {
+	public const NO_TIME_RANGE_MESSAGE = 'Dashboard has no `time_range` filter configured. Every dashboard '
+		. 'must have a date filter before it is published. Call '
+		. 'set_dashboard_content with a `filters` array containing at '
+		. 'least one `time_range` entry (use "Last quarter" as default '
+		. 'if the user did not specify a period), then retry '
+		. 'publish_dashboard.'
+	;
+
 	private readonly DashboardGuard $guard;
 
 	/** @param (\Closure(int): AccessController)|null $accessControllerFactory */
@@ -74,15 +82,7 @@ final class PublishDashboardOperation
 		);
 		if (!DashboardJsonMetadataReader::hasTimeRange($metadata))
 		{
-			return Refusal::error(
-				FailureCode::DomainRule,
-				'Dashboard has no `time_range` filter configured. Every dashboard '
-				. 'must have a date filter before it is published. Call '
-				. 'set_dashboard_content with a `filters` array containing at '
-				. 'least one `time_range` entry (use "Last quarter" as default '
-				. 'if the user did not specify a period), then retry '
-				. 'publish_dashboard.',
-			);
+			return Refusal::error(FailureCode::DomainRule, self::NO_TIME_RANGE_MESSAGE);
 		}
 
 		return $loaded;

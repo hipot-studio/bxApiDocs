@@ -8,6 +8,8 @@ final class HtmlCharset
 {
 	private const HEAD_BYTES = 65536;
 	private const PRESCAN_BYTES = 1024;
+	private const PRESCAN_WHITESPACE = "\x09\x0a\x0b\x0c\x0d \xa0";
+	private const ISO_2022_JP_ESCAPES = ['(B' => 0, '(J' => 1, '(I' => 2, '$@' => 2, '$B' => 2];
 	private const TABLES = [
 		'windows-1251' => 'ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏ' .
 			'ђ‘’“”•–—' . "\u{0098}" . '™љ›њќћџ' .
@@ -43,20 +45,29 @@ final class HtmlCharset
 		'shift-jis' => 'shift_jis', 'sjis' => 'shift_jis', 'ms_kanji' => 'shift_jis',
 		'windows-31j' => 'shift_jis', 'gbk' => 'gb2312', 'gb18030' => 'gb2312',
 	];
-	public static function decode(string $bytes): array
+	public static function decode(string $bytes, \Closure $parse): array
 	{
-		$charset = self::detect($bytes);
-		if ($charset === 'utf-16le' || $charset === 'utf-16be')
+		$charset = self::detect($bytes, $parse);
+		if (str_starts_with($bytes, "\xFF\xFE") || str_starts_with($bytes, "\xFE\xFF"))
 		{
 			return [
 				'text' => self::decodeUtf16($bytes, $charset === 'utf-16le'),
 				'charset' => $charset,
 				'multibyte' => false,
+				'masked' => false,
 			];
 		}
 		if ($charset === 'utf-8')
 		{
-			return ['text' => $bytes, 'charset' => $charset, 'multibyte' => false];
+			return ['text' => $bytes, 'charset' => $charset, 'multibyte' => false, 'masked' => false];
+		}
+		if ($charset === 'iso-2022-jp')
+		{
+			$text = self::decodeIso2022Jp($bytes);
+			if ($text !== null)
+			{
+				return ['text' => $text, 'charset' => $charset, 'multibyte' => true, 'masked' => true];
+			}
 		}
 		$known = $charset === 'iso-8859-1' || isset(self::TABLES[$charset]);
 
@@ -64,6 +75,7 @@ final class HtmlCharset
 			'text' => self::decodeSingleByte($bytes, $known ? $charset : null),
 			'charset' => $charset,
 			'multibyte' => !$known,
+			'masked' => false,
 		];
 	}
 
@@ -73,6 +85,10 @@ final class HtmlCharset
 		{
 			return null;
 		}
+		if ($identityFallback)
+		{
+			return self::encodeSingleByte($text, null);
+		}
 		$charset = self::canonical($charset);
 		if ($charset === 'utf-8')
 		{
@@ -81,10 +97,6 @@ final class HtmlCharset
 		if ($charset === 'utf-16le' || $charset === 'utf-16be')
 		{
 			return null;
-		}
-		if ($identityFallback)
-		{
-			return self::encodeSingleByte($text, null);
 		}
 		if ($charset === 'iso-8859-1' || isset(self::TABLES[$charset]))
 		{
@@ -99,27 +111,76 @@ final class HtmlCharset
 		return preg_match('/[^\x00-\x7F]/', $text) === 0;
 	}
 
-	public static function canEncodePayload(array $operations, string $charset): bool
+	public static function encodeChange(string $text, string $source, array $file, \Closure $parse): ?string
+	{
+		$bytes = $file['masked']
+			? self::encodeMaskedHtml($text)
+			: self::encode($text, $file['charset'], $file['multibyte'])
+		;
+		if ($bytes === null || (!$file['masked'] && self::isAscii($bytes)))
+		{
+			return $bytes;
+		}
+		$reread = self::decode($bytes, $parse);
+		if ($file['charset'] === 'utf-8' && self::isAscii($source)
+			&& $reread['charset'] !== $file['charset'] && !$reread['multibyte'])
+		{
+			$bytes = self::encode($text, $reread['charset']);
+			if ($bytes === null)
+			{
+				return null;
+			}
+			$reread = self::decode($bytes, $parse);
+		}
+
+		return $reread['text'] === $text ? $bytes : null;
+	}
+
+	public static function canEncodePayload(array $operations, string $source, array $elements): bool
 	{
 		foreach ($operations as $operation)
 		{
-			if (!is_array($operation))
-			{
-				continue;
-			}
+			$element = is_int($operation['id']) ? ($elements[$operation['id']] ?? null) : null;
 			foreach (['html', 'name', 'value'] as $field)
 			{
-				if (isset($operation[$field]) && is_string($operation[$field]))
+				$payload = $operation[$field] ?? null;
+				if (!is_string($payload))
 				{
-					if (self::encode($operation[$field], $charset) === null)
-					{
-						return false;
-					}
+					continue;
+				}
+				if ($operation['type'] === 'setInnerHTML' && $payload === $operation['html'] && $element !== null
+					&& !$element['isVoid'] && $element['closeStart'] >= $element['openEnd'])
+				{
+					$before = substr($source, $element['openEnd'], $element['closeStart'] - $element['openEnd']);
+					$payload = self::changedPart($before, $payload);
+				}
+				if (!self::isAscii($payload))
+				{
+					return false;
 				}
 			}
 		}
 
 		return true;
+	}
+
+	private static function changedPart(string $before, string $after): string
+	{
+		$start = 0;
+		$tail = 0;
+		$beforeLength = strlen($before);
+		$afterLength = strlen($after);
+		$limit = min($beforeLength, $afterLength);
+		while ($start < $limit && $before[$start] === $after[$start])
+		{
+			$start++;
+		}
+		while ($tail < $limit - $start && $before[$beforeLength - $tail - 1] === $after[$afterLength - $tail - 1])
+		{
+			$tail++;
+		}
+
+		return substr($after, $start, $afterLength - $start - $tail);
 	}
 
 	private static function canonical(string $charset): string
@@ -129,7 +190,7 @@ final class HtmlCharset
 		return self::ALIASES[$label] ?? $label;
 	}
 
-	private static function detect(string $bytes): string
+	private static function detect(string $bytes, \Closure $parse): string
 	{
 		if (str_starts_with($bytes, "\xFF\xFE"))
 		{
@@ -144,7 +205,7 @@ final class HtmlCharset
 		{
 			return 'utf-8';
 		}
-		$declared = self::metaCharset($bytes);
+		$declared = self::metaCharset($bytes, $parse);
 		if ($declared !== null && $declared !== 'utf-8')
 		{
 			return $declared;
@@ -199,6 +260,45 @@ final class HtmlCharset
 		}
 
 		return $text;
+	}
+
+	private static function decodeIso2022Jp(string $bytes): ?string
+	{
+		if (!self::isAscii($bytes))
+		{
+			return null;
+		}
+		$masked = $bytes;
+		$state = 0;
+		$length = strlen($bytes);
+		for ($index = 0; $index < $length; $index++)
+		{
+			$byte = $bytes[$index];
+			if ($byte === "\x1b")
+			{
+				$escape = substr($bytes, $index + 1, 2);
+				if (isset(self::ISO_2022_JP_ESCAPES[$escape]))
+				{
+					$state = self::ISO_2022_JP_ESCAPES[$escape];
+					$index += 2;
+				}
+
+				continue;
+			}
+			if ($state === 2 || ($state === 1 && ($byte === '\\' || $byte === '~')))
+			{
+				$masked[$index] = chr(ord($byte) | 0x80);
+			}
+		}
+
+		return self::decodeSingleByte($masked, null);
+	}
+
+	private static function encodeMaskedHtml(string $text): ?string
+	{
+		$bytes = self::encodeSingleByte($text, null);
+
+		return $bytes === null ? null : $bytes & str_repeat("\x7f", strlen($bytes));
 	}
 
 	private static function encodeSingleByte(string $text, ?string $charset): ?string
@@ -310,117 +410,92 @@ final class HtmlCharset
 		return $text;
 	}
 
-	private static function metaCharset(string $bytes): ?string
+	private static function metaCharset(string $bytes, \Closure $parse): ?string
 	{
 		$head = substr($bytes, 0, self::HEAD_BYTES);
-		$length = strlen($head);
-		for ($i = 0; $i < min($length, self::PRESCAN_BYTES); $i++)
+		if (stripos($head, '<meta') === false)
 		{
-			if ($head[$i] !== '<')
+			return null;
+		}
+		foreach ($parse($head, self::PRESCAN_BYTES) as $element)
+		{
+			if ($element['tag'] === 'meta' && $element['openTagComplete'])
 			{
-				continue;
-			}
-			if (substr($head, $i, 4) === '<!--')
-			{
-				$end = strpos($head, '-->', $i + 4);
-				$i = $end === false ? $length : $end + 2;
-				continue;
-			}
-			if (preg_match('/\G<([a-z][a-z0-9:-]*)(?=[\x09\x0A\x0C\x0D\x20\/>])/i', $head, $match, 0, $i) !== 1)
-			{
-				continue;
-			}
-			$tagName = strtolower($match[1]);
-			$end = self::tagEnd($head, $i + strlen($match[0]));
-			if ($end === null)
-			{
-				break;
-			}
-			if ($tagName === 'meta')
-			{
-				$tag = substr($head, $i + 5, $end - $i - 5);
-				$declared = self::charsetInMeta($tag);
+				$declared = self::charsetInMeta($element['attributes']);
 				if ($declared !== null)
 				{
 					return $declared;
 				}
 			}
-			elseif (in_array($tagName, [
-			'script', 'style', 'title', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript',
-			], true))
+		}
+
+		return null;
+	}
+
+	private static function charsetInMeta(array $parsedAttributes): ?string
+	{
+		$charset = null;
+		$needsPragma = null;
+		$hasPragma = false;
+		$seen = [];
+		foreach ($parsedAttributes as $attribute)
+		{
+			$name = $attribute['name'];
+			$value = strtolower($attribute['rawValue'] ?? '');
+			if (isset($seen[$name]) || ($name === 'charset' && trim($value, self::PRESCAN_WHITESPACE) === ''))
 			{
-				$close = stripos($head, '</' . $tagName, $end + 1);
-				if ($close === false)
-				{
-					break;
-				}
-				$i = $close - 1;
 				continue;
 			}
-			$i = $end;
-		}
-
-		return null;
-	}
-
-	private static function tagEnd(string $text, int $start): ?int
-	{
-		$quote = null;
-		$length = strlen($text);
-		for ($i = $start; $i < $length; $i++)
-		{
-			if ($quote !== null)
+			$seen[$name] = true;
+			if ($name === 'http-equiv')
 			{
-				if ($text[$i] === $quote)
+				$hasPragma = $value === 'content-type';
+			}
+			elseif ($name === 'content' && $charset === null)
+			{
+				$contentCharset = self::contentCharset($value);
+				if ($contentCharset !== null)
 				{
-					$quote = null;
+					$charset = self::charsetLabel($contentCharset);
+					$needsPragma = true;
 				}
 			}
-			elseif ($text[$i] === '"' || $text[$i] === "'")
+			elseif ($name === 'charset')
 			{
-				$quote = $text[$i];
-			}
-			elseif ($text[$i] === '>')
-			{
-				return $i;
+				$charset = self::charsetLabel($value);
+				$needsPragma = false;
 			}
 		}
-
-		return null;
-	}
-
-	private static function charsetInMeta(string $tag): ?string
-	{
-		preg_match_all(
-			'/([^\s=\/>]+)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]*)))?/',
-			$tag,
-			$matches,
-			PREG_SET_ORDER,
-		);
-		$attributes = [];
-		foreach ($matches as $match)
-		{
-			$name = strtolower($match[1]);
-			$value = strtolower($match[2] ?: ($match[3] ?: ($match[4] ?? '')));
-			if (!array_key_exists($name, $attributes) && ($name !== 'charset' || trim($value) !== ''))
-			{
-				$attributes[$name] = $value;
-			}
-		}
-		$value = $attributes['charset'] ?? null;
-		if ($value === null && ($attributes['http-equiv'] ?? null) === 'content-type')
-		{
-			if (preg_match('/charset\s*=\s*(?:["\']([^"\']+)["\']|([^;\s]+))/i', $attributes['content'] ?? '', $found) === 1)
-			{
-				$value = $found[1] ?: ($found[2] ?? null);
-			}
-		}
-		if ($value === null || preg_match('/^\s*([\w.:-]+)/', $value, $found) !== 1)
+		if ($charset === null || ($needsPragma && !$hasPragma))
 		{
 			return null;
 		}
-		$charset = self::canonical($found[1]);
 
 		return in_array($charset, ['latin9', 'koi8r'], true) ? null : $charset;
+	}
+
+	private static function charsetLabel(string $value): ?string
+	{
+		return preg_match('/^[' . self::PRESCAN_WHITESPACE . ']*([a-zA-Z0-9_.:-]+)/', $value, $label) === 1
+			? self::canonical($label[1]) : null;
+	}
+
+	private static function contentCharset(string $value): ?string
+	{
+		if (preg_match('/charset[\x09\x0a\x0c\x0d ]*=[\x09\x0a\x0c\x0d ]*/', $value, $token, PREG_OFFSET_CAPTURE) !== 1)
+		{
+			return null;
+		}
+		$offset = $token[0][1] + strlen($token[0][0]);
+		$quote = $value[$offset] ?? null;
+		if ($quote === '"' || $quote === "'")
+		{
+			$end = strpos($value, $quote, $offset + 1);
+
+			return $end === false ? null : substr($value, $offset + 1, $end - $offset - 1);
+		}
+		$length = strcspn($value, "\x09\x0a\x0c\x0d ;", $offset);
+
+		return $length === 0 ? null : substr($value, $offset, $length);
 	}
 }

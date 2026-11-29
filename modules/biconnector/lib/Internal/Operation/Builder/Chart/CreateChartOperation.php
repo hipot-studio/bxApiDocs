@@ -5,6 +5,7 @@ namespace Bitrix\BIConnector\Internal\Operation\Builder\Chart;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart\ChartParamsBuilder;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart\ChartQueryContextBuilder;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
 use Bitrix\BIConnector\Internal\Operation\Builder\Refusal;
@@ -77,6 +78,11 @@ final class CreateChartOperation
 		{
 			return $dataset;
 		}
+		$payload = ChartQueryContextBuilder::attach(
+			$payload,
+			trim((string)($config['temporalColumn'] ?? '')),
+			($dataset->getData()['temporalIsDttm'] ?? false) === true,
+		);
 
 		unset($payload['owners']);
 		$response = IntegratorFactory::getInstance()->createChart($payload, $identityResult->getData()['user']);

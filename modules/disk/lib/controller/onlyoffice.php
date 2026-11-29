@@ -139,8 +139,10 @@ final class OnlyOffice extends Engine\Controller
 				DocumentSession::class,
 				'documentSession',
 				function($className, $documentSessionHash) {
+					// a session waiting for its drop after a revoke of rights neither saves nor downloads the document
 					return DocumentSession::load([
 						'=EXTERNAL_HASH' => $documentSessionHash,
+						'!=STATUS' => DocumentSession::STATUS_DROP_PENDING,
 					]);
 				}
 			),
@@ -865,6 +867,7 @@ final class OnlyOffice extends Engine\Controller
 			'filter' => [
 				'=EXTERNAL_HASH' => $documentSessionHash,
 				'@USER_ID' => $userIds,
+				'!=STATUS' => DocumentSession::STATUS_DROP_PENDING,
 			]
 		]);
 
@@ -888,6 +891,7 @@ final class OnlyOffice extends Engine\Controller
 			$this->documentSessions = DocumentSession::getModelList([
 				'filter' => [
 					'=EXTERNAL_HASH' => $documentSessionHash,
+					'!=STATUS' => DocumentSession::STATUS_DROP_PENDING,
 				]
 			]);
 		}
@@ -1367,7 +1371,7 @@ final class OnlyOffice extends Engine\Controller
 		{
 			$attachedObject = null;
 		}
-		elseif ($attachedObject)
+		elseif ($attachedObject && $this->isSelectedContentCoveredByAttachedObject($attachedObject, $version))
 		{
 			$canRead = true;
 		}
@@ -1392,6 +1396,23 @@ final class OnlyOffice extends Engine\Controller
 		}
 
 		return $this->loadDocumentEditor($object, $version, $attachedObject, DocumentSession::TYPE_VIEW, $editorMode);
+	}
+
+	/**
+	 * The right to read an attachment reaches only the content the attachment holds, not any version passed with it.
+	 */
+	private function isSelectedContentCoveredByAttachedObject(
+		Disk\AttachedObject $attachedObject,
+		?Disk\Version $version,
+	): bool
+	{
+		if ($attachedObject->isSpecificVersion())
+		{
+			return $version === null
+				|| (int)$attachedObject->getVersionId() === (int)$version->getId();
+		}
+
+		return $version === null;
 	}
 
 	protected function loadDocumentEditor(

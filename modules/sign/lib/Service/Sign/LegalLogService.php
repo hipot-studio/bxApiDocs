@@ -43,6 +43,24 @@ class LegalLogService
 		$this->memberRepository = $memberRepository ?? Container::instance()->getMemberRepository();
 	}
 
+	/**
+	 * The pass runs in the background, so the record carries no user: nobody here initiated it.
+	 */
+	public function registerTemplateGoskeyConnectionReplaced(
+		Document $document,
+		string $fromCompanyUid,
+		string $toCompanyUid,
+		string $providerCode,
+	): void
+	{
+		$this->register(
+			LegalLogCode::TEMPLATE_GOSKEY_CONNECTION_REPLACED,
+			$document,
+			additionalInfo: "CompanyUid: {$fromCompanyUid} -> {$toCompanyUid}, provider: {$providerCode}",
+			substituteCurrentUser: false,
+		);
+	}
+
 	public function registerDocumentStart(Document $document): void
 	{
 		$additionalInfo ="CompanyUid: $document->companyUid";

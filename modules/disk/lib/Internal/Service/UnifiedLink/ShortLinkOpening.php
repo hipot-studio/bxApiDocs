@@ -197,6 +197,17 @@ final class ShortLinkOpening
 		return new self($externalLink, $file, $version);
 	}
 
+	public static function canRecoverEditSession(int $linkId, DocumentSession $session, int $userId): bool
+	{
+		$link = ExternalLink::loadById($linkId);
+		$code = $link?->getShortCode();
+		$opening = $code !== null ? self::resolve($code) : null;
+
+		return $opening !== null
+			&& (int)$opening->getExternalLink()->getId() === $linkId
+			&& $opening->revalidateForEditor($session, 'edit', false, $userId) !== null;
+	}
+
 	public function getExternalLink(): ExternalLink
 	{
 		return $this->externalLink;

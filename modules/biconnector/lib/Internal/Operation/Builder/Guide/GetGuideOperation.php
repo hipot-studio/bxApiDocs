@@ -4,13 +4,15 @@ namespace Bitrix\BIConnector\Internal\Operation\Builder\Guide;
 
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
 use Bitrix\Main\Error;
+use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\BIConnector\Internal\Feature\FlagGate;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\Main\Web\Json;
 
 /**
- * Reads the agent guide: the table of contents or one section. The flag and the access are the business
- * of the entry points.
+ * Reads the agent guide: the table of contents or one section. Entry points control access;
+ * the reader checks caller flags only to select optional guide parts.
  *
  * Data of the table of contents: `revision`, `language`, `rules`, `start`, `sections` (`id`, `title`, `bytes`).
  * Data of a section: `revision`, `language`, `id`, `title`, `text`, `next` (null after the last section).
@@ -34,10 +36,14 @@ final class GetGuideOperation
 	/**
 	 * @param string|null $section Id of the section; null is the table of contents.
 	 * @param string $language Language of the call; the guide answers in GuideCatalog::languageOf() of it.
+	 * @param int|null $userId Caller for feature checks; null uses the current user.
 	 */
-	public function execute(?string $section, string $language): Result
+	public function execute(?string $section, string $language, ?int $userId = null): Result
 	{
-		$sections = $this->catalog->sections();
+		$userId ??= (int)CurrentUser::get()->getId();
+		$gate = new FlagGate();
+		$includePlacement = $gate->isEnabled(FlagGate::BUILDER_AGENT_SKILL, $userId);
+		$sections = $this->catalog->sections($includePlacement);
 		$ids = array_column($sections, 'id');
 		if ($section !== null && !in_array($section, $ids, true))
 		{
@@ -50,7 +56,7 @@ final class GetGuideOperation
 			;
 		}
 
-		$guideLanguage = $this->catalog->languageOf($language);
+		$guideLanguage = $this->catalog->languageOf($language, $sections);
 		// Loc looks phrases up by the calling file; the guide reads the lang file of the catalog explicitly.
 		Loc::loadLanguageFile($this->catalog->getSourceFile(), $guideLanguage);
 		// Loc fills a key missing in the file with the default language, so presence is checked in the file itself.

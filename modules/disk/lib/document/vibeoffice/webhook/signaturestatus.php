@@ -10,13 +10,18 @@ final class SignatureStatus
 	private const FIELDS = [
 		'platform_instance_id', 'host_id', 'capability', 'rollout_authorized', 'transition_id',
 		'contract_id', 'send_min', 'epoch', 'phase', 'producer_fence_generation', 'old_active_attempts',
+		'openRecovery',
 	];
+
+	public static function isPlatformInstanceId(mixed $value): bool
+	{
+		return is_string($value) && preg_match(self::UUID, $value) === 1;
+	}
 
 	public static function validate(mixed $value): ?array
 	{
 		if (!is_array($value)
-			|| !is_string($value['platform_instance_id'] ?? null)
-			|| preg_match(self::UUID, $value['platform_instance_id']) !== 1
+			|| !self::isPlatformInstanceId($value['platform_instance_id'] ?? null)
 			|| !is_string($value['host_id'] ?? null)
 			|| preg_match('/\A[a-z0-9][a-z0-9_-]{0,63}\z/D', $value['host_id']) !== 1
 			|| ($value['capability'] ?? null) !== SignatureV2::CONTRACT_ID
@@ -43,6 +48,16 @@ final class SignatureStatus
 			|| ($value['rollout_authorized'] && $value['transition_id'] === ''))
 		{
 			return null;
+		}
+
+		if (array_key_exists('openRecovery', $value))
+		{
+			$recovery = $value['openRecovery'];
+			if (!is_array($recovery) || count($recovery) !== 2
+				|| ($recovery['protocol'] ?? null) !== 1 || !is_bool($recovery['enabled'] ?? null))
+			{
+				return null;
+			}
 		}
 
 		return array_intersect_key($value, array_flip(self::FIELDS));

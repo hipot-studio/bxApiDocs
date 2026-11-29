@@ -48,6 +48,9 @@ final class ChartParamsBuilder
 		'between' => 'TEMPORAL_RANGE',
 	];
 
+	/** Number formats of the BI service a chart may show its values with. */
+	public const NUMBER_FORMATS = ['SMART_NUMBER', ',d', ',.1f', ',.2f', '.1%', '.2%', '$,.2f', '.3s'];
+
 	public static function vizTypeAlias(string $storedType): ?string
 	{
 		$alias = array_search($storedType, self::VIZ_TYPE_MAP, true);
@@ -130,6 +133,7 @@ final class ChartParamsBuilder
 			$temporalColumn,
 			$refusal,
 		);
+		$params = self::applyPresentation($params, $vizTypeAlias, $dsl, $refusal);
 
 		$payload = [
 			'slice_name' => $name,
@@ -240,9 +244,14 @@ final class ChartParamsBuilder
 				// echarts_timeseries_scatter shares buildQuery/transformProps with
 				// bar/line (Regular Timeseries family); it only renders points and
 				// honours markerSize. See superset-frontend .../Timeseries/Regular/Scatter.
-				if ($vizTypeAlias === 'scatter')
+				if ($vizTypeAlias === 'scatter' || $vizTypeAlias === 'line')
 				{
 					$params['markerSize'] = 6;
+				}
+				// A line series of one point has no segment to draw: markers keep such a chart from looking empty.
+				if ($vizTypeAlias === 'line')
+				{
+					$params['markerEnabled'] = true;
 				}
 
 				return $params;
@@ -332,6 +341,128 @@ final class ChartParamsBuilder
 		}
 
 		throw $refusal('Unsupported vizType: ' . $vizTypeAlias);
+	}
+
+	/**
+	 * Sorting and appearance the caller asked for, on top of the defaults of the type: an omitted field keeps
+	 * the params as they were built. A field the type has no place for is refused, not dropped.
+	 */
+	private static function applyPresentation(array $params, string $vizTypeAlias, array $dsl, \Closure $refusal): array
+	{
+		$axes = in_array($vizTypeAlias, ['bar', 'line', 'scatter'], true);
+		$rawTable = $vizTypeAlias === 'table' && ($params['query_mode'] ?? null) === 'raw';
+
+		$direction = $dsl['sortDirection'] ?? null;
+		// A direction alone sorts by the metric, the sort a chart is read by.
+		$sortBy = $dsl['sortBy'] ?? ($direction !== null ? 'metric' : null);
+		if ($sortBy !== null)
+		{
+			if (!in_array($sortBy, ['metric', 'xAxis'], true))
+			{
+				throw $refusal('sortBy must be one of: "metric", "xAxis".');
+			}
+			if ($direction !== null && !in_array($direction, ['asc', 'desc'], true))
+			{
+				throw $refusal('sortDirection must be one of: "asc", "desc".');
+			}
+			$ascending = $direction === 'asc';
+			if ($axes)
+			{
+				if (!empty($params['groupby']))
+				{
+					throw $refusal('sortBy works for ' . $vizTypeAlias . ' charts without a second dimension: '
+						. 'the BI service does not sort series split by a dimension.');
+				}
+				$params['x_axis_sort'] = $sortBy === 'xAxis'
+					? (string)$params['x_axis']
+					: (string)($params['metrics'][0]['label'] ?? '');
+				$params['x_axis_sort_asc'] = $ascending;
+			}
+			elseif ($vizTypeAlias === 'pie')
+			{
+				if ($sortBy !== 'metric' || $ascending)
+				{
+					throw $refusal('A pie chart sorts its slices only by the metric, descending.');
+				}
+				$params['sort_by_metric'] = true;
+			}
+			elseif ($vizTypeAlias === 'table' && !$rawTable)
+			{
+				if ($sortBy !== 'metric')
+				{
+					throw $refusal('An aggregated table sorts only by a metric.');
+				}
+				$params['timeseries_limit_metric'] = $params['metrics'][0];
+				$params['order_desc'] = !$ascending;
+			}
+			else
+			{
+				throw $refusal('sortBy is not supported for ' . ($rawTable ? 'a table without metrics' : $vizTypeAlias)
+					. ' charts.');
+			}
+		}
+
+		foreach (['xAxisTitle' => 'x_axis_title', 'yAxisTitle' => 'y_axis_title'] as $field => $key)
+		{
+			if (!isset($dsl[$field]))
+			{
+				continue;
+			}
+			if (!$axes)
+			{
+				throw $refusal($field . ' is supported only for bar, line and scatter charts.');
+			}
+			$params[$key] = trim((string)$dsl[$field]);
+			$params[$key . '_margin'] = 30;
+			if ($key === 'y_axis_title')
+			{
+				$params['y_axis_title_position'] = 'Left';
+			}
+		}
+
+		$legend = $axes || $vizTypeAlias === 'pie';
+		if (isset($dsl['showLegend']))
+		{
+			if (!$legend)
+			{
+				throw $refusal('showLegend is supported only for bar, line, scatter and pie charts.');
+			}
+			$params['show_legend'] = (bool)$dsl['showLegend'];
+		}
+		if (isset($dsl['legendPosition']))
+		{
+			if (!$legend)
+			{
+				throw $refusal('legendPosition is supported only for bar, line, scatter and pie charts.');
+			}
+			if (!in_array($dsl['legendPosition'], ['top', 'bottom', 'left', 'right'], true))
+			{
+				throw $refusal('legendPosition must be one of: "top", "bottom", "left", "right".');
+			}
+			$params['legendOrientation'] = $dsl['legendPosition'];
+		}
+
+		if (isset($dsl['numberFormat']))
+		{
+			if (!in_array($dsl['numberFormat'], self::NUMBER_FORMATS, true))
+			{
+				throw $refusal('numberFormat must be one of: "' . implode('", "', self::NUMBER_FORMATS) . '".');
+			}
+			if ($axes || $vizTypeAlias === 'big_number')
+			{
+				$params['y_axis_format'] = $dsl['numberFormat'];
+			}
+			elseif ($vizTypeAlias === 'pie')
+			{
+				$params['number_format'] = $dsl['numberFormat'];
+			}
+			else
+			{
+				throw $refusal('numberFormat is supported only for bar, line, scatter, pie and big_number charts.');
+			}
+		}
+
+		return $params;
 	}
 
 	private static function normalizeMetrics(mixed $raw, \Closure $refusal): array

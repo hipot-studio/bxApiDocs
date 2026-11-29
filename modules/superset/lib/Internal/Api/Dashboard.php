@@ -295,6 +295,7 @@ class Dashboard
 		array $sort = [],
 		?int $limit = null,
 		int $offset = 0,
+		bool $companyStructureFullAccess = false,
 	): RequestResult
 	{
 		$url = self::DASHBOARD_API_LINK . "{$id}/overview";
@@ -329,6 +330,10 @@ class Dashboard
 				$body['offset'] = $offset;
 			}
 		}
+		if ($companyStructureFullAccess)
+		{
+			$body['companyStructureFullAccess'] = true;
+		}
 
 		return $this->connector->post($url, $body);
 	}
@@ -340,6 +345,7 @@ class Dashboard
 		array $urlParams = [],
 		?string $search = null,
 		?int $limit = null,
+		bool $companyStructureFullAccess = false,
 	): RequestResult
 	{
 		$url = self::DASHBOARD_API_LINK . "{$id}/filter_values";
@@ -360,6 +366,10 @@ class Dashboard
 		if ($limit !== null)
 		{
 			$body['limit'] = $limit;
+		}
+		if ($companyStructureFullAccess)
+		{
+			$body['companyStructureFullAccess'] = true;
 		}
 
 		return $this->connector->post($url, $body);

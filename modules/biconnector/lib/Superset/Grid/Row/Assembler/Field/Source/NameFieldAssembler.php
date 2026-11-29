@@ -10,6 +10,14 @@ class NameFieldAssembler extends DetailLinkFieldAssembler
 	{
 		$id = (int)($value['ID'] ?? 0);
 		$title = htmlspecialcharsbx((string)($value['TITLE'] ?? ''));
+
+		if (!($value['CAN_MANAGE'] ?? true))
+		{
+			return <<<HTML
+				<div class="source-title-wrapper">{$title}</div>
+			HTML;
+		}
+
 		// The module reaches the handler through the data attribute, never through the code.
 		$moduleId = htmlspecialcharsbx((string)($value['MODULE'] ?? ''));
 		$onclick = 'BX.BIConnector.ExternalSourceManager.Instance'

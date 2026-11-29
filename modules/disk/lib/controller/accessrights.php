@@ -276,15 +276,17 @@ final class AccessRights extends Engine\Controller
 			}
 		}
 
+		$disableReason = $this->checkManageExternalLink($realObject, $securityContext, $extLink);
+
 		return [
 			'enabled' => (bool)$extLink,
-			'link' => $extLink ? $extLink->generateUrl() : null,
+			'link' => $extLink !== null && $disableReason === null ? $extLink->generateUrl() : null,
 			'rights' => $extLink ? AccessRight::tryFromExternalLinkRights($extLink->getAccessRight())?->value : null,
 			'canDownloadWithReadAccess' => $extLink ? $extLink->isCanDownloadWithReadAccess() : null,
 			'canEditSettings' => $extLink ? $extLink->canEditSettings() : true,
 			'publicLinkTtl' => $ttl,
 			'password' => $extLink ? $extLink->hasPassword() : null,
-			'disableReason' => $this->checkManageExternalLink($realObject, $securityContext, $extLink),
+			'disableReason' => $disableReason,
 			'rightsList' => $rightsList,
 		];
 	}

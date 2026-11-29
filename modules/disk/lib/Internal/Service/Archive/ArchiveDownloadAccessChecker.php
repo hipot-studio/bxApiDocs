@@ -30,14 +30,44 @@ class ArchiveDownloadAccessChecker
 		bool $shouldPreloadSelectedObjects = true,
 	): bool
 	{
+		return $this->inspectObjects(
+			objects: $objects,
+			securityContextResolver: $securityContextResolver,
+			fileLimit: $fileLimit,
+			shouldCheckDescendants: $shouldCheckDescendants,
+			shouldUseRightsCheck: $shouldUseRightsCheck,
+			shouldFollowFolderLinks: $shouldFollowFolderLinks,
+			shouldPreloadSelectedObjects: $shouldPreloadSelectedObjects,
+		)->allowed;
+	}
+
+	/**
+	 * An object closed for download is left out of the archive with all its files instead of refusing the archive;
+	 * an unreadable descendant still refuses it.
+	 *
+	 * @param array<int, BaseObject> $objects
+	 * @param callable(BaseObject): ?SecurityContext $securityContextResolver
+	 */
+	public function inspectObjects(
+		array $objects,
+		callable $securityContextResolver,
+		?int $fileLimit = null,
+		bool $shouldCheckDescendants = true,
+		bool $shouldUseRightsCheck = true,
+		bool $shouldFollowFolderLinks = false,
+		bool $shouldPreloadSelectedObjects = true,
+	): ArchiveDownloadVerdict
+	{
 		$objectGroups = $this->groupObjectsBySecurityContext($objects, $securityContextResolver);
 		if ($objectGroups === null)
 		{
-			return false;
+			return new ArchiveDownloadVerdict(false);
 		}
 
 		$fileCount = 0;
 		$fileLimit ??= Archive::getMaxFilesInArchive();
+		$skippedFileCount = 0;
+		$hasForbidden = false;
 
 		foreach ($objectGroups as $objectGroup)
 		{
@@ -50,46 +80,74 @@ class ArchiveDownloadAccessChecker
 			}
 
 			$folders = [];
+			$forbiddenFolders = [];
 
 			foreach ($groupObjects as $object)
 			{
-				if (!$object->canDownload($securityContext))
-				{
-					return false;
-				}
+				$canDownload = $object->canDownload($securityContext);
 
 				if ($object instanceof File)
 				{
+					if (!$canDownload)
+					{
+						$hasForbidden = true;
+						$skippedFileCount++;
+
+						continue;
+					}
+
 					$fileCount++;
 					if ($fileCount > $fileLimit)
 					{
-						return false;
+						return new ArchiveDownloadVerdict(false, $skippedFileCount);
 					}
 				}
 
 				if ($object instanceof Folder)
 				{
-					$folders[] = $object;
+					if ($canDownload)
+					{
+						$folders[] = $object;
+					}
+					else
+					{
+						$hasForbidden = true;
+						$forbiddenFolders[] = $object;
+					}
 				}
 			}
 
-			if (
-				$shouldCheckDescendants
-				&& !$this->canDownloadFoldersDescendants(
+			if ($shouldCheckDescendants && !empty($forbiddenFolders))
+			{
+				$skippedFileCount += count($this->getDescendantFileIds(
+					$this->getFolderIds($forbiddenFolders, $shouldFollowFolderLinks),
+					$securityContext,
+					$shouldUseRightsCheck,
+				));
+			}
+
+			if ($shouldCheckDescendants)
+			{
+				$descendantsVerdict = $this->inspectFoldersDescendants(
 					folders: $folders,
 					securityContext: $securityContext,
 					fileCount: $fileCount,
 					fileLimit: $fileLimit,
 					shouldUseRightsCheck: $shouldUseRightsCheck,
 					shouldFollowFolderLinks: $shouldFollowFolderLinks,
-				)
-			)
-			{
-				return false;
+				);
+				$skippedFileCount += $descendantsVerdict->skippedFileCount;
+				$hasForbidden = $hasForbidden || $descendantsVerdict->skippedFileCount > 0;
+
+				// Nothing to download among these descendants is decided over the whole selection below.
+				if (!$descendantsVerdict->allowed && !$descendantsVerdict->isEverythingForbidden)
+				{
+					return new ArchiveDownloadVerdict(false, $skippedFileCount);
+				}
 			}
 		}
 
-		return true;
+		return $this->createVerdict($fileCount, $skippedFileCount, $hasForbidden);
 	}
 
 	/**
@@ -104,20 +162,88 @@ class ArchiveDownloadAccessChecker
 		bool $shouldFollowFolderLinks = false,
 	): bool
 	{
+		return $this->inspectFoldersDescendants(
+			folders: $folders,
+			securityContext: $securityContext,
+			fileCount: $fileCount,
+			fileLimit: $fileLimit,
+			shouldUseRightsCheck: $shouldUseRightsCheck,
+			shouldFollowFolderLinks: $shouldFollowFolderLinks,
+		)->allowed;
+	}
+
+	/**
+	 * @param array<int, Folder> $folders
+	 */
+	public function inspectFoldersDescendants(
+		array $folders,
+		SecurityContext $securityContext,
+		int &$fileCount = 0,
+		?int $fileLimit = null,
+		bool $shouldUseRightsCheck = true,
+		bool $shouldFollowFolderLinks = false,
+	): ArchiveDownloadVerdict
+	{
+		$scan = $this->scanFoldersDescendants(
+			folders: $folders,
+			securityContext: $securityContext,
+			fileCount: $fileCount,
+			fileLimit: $fileLimit ?? Archive::getMaxFilesInArchive(),
+			shouldUseRightsCheck: $shouldUseRightsCheck,
+			shouldFollowFolderLinks: $shouldFollowFolderLinks,
+		);
+
+		if (!$scan['allowed'])
+		{
+			return new ArchiveDownloadVerdict(false, $scan['skipped']);
+		}
+
+		return $this->createVerdict($fileCount, $scan['skipped'], $scan['hasForbidden']);
+	}
+
+	private function createVerdict(int $fileCount, int $skippedFileCount, bool $hasForbidden): ArchiveDownloadVerdict
+	{
+		if ($hasForbidden && $fileCount === 0)
+		{
+			return new ArchiveDownloadVerdict(false, $skippedFileCount, true);
+		}
+
+		return new ArchiveDownloadVerdict(true, $skippedFileCount);
+	}
+
+	/**
+	 * @param array<int, Folder> $folders
+	 * @return array{allowed: bool, skipped: int, hasForbidden: bool}
+	 */
+	private function scanFoldersDescendants(
+		array $folders,
+		SecurityContext $securityContext,
+		int &$fileCount,
+		int $fileLimit,
+		bool $shouldUseRightsCheck,
+		bool $shouldFollowFolderLinks,
+	): array
+	{
+		$state = [
+			'downloadableFileIds' => [],
+			'skippedFileIds' => [],
+			'forbiddenFolderIds' => [],
+		];
+
 		$folderIds = $this->getFolderIds($folders, $shouldFollowFolderLinks);
 		if (empty($folderIds))
 		{
-			return true;
+			return ['allowed' => true, 'skipped' => 0, 'hasForbidden' => false];
 		}
 
-		$fileLimit ??= Archive::getMaxFilesInArchive();
 		$folderIdMap = array_fill_keys($folderIds, true);
 		$pendingFolderIds = $folderIds;
 		$pendingFolderIdOffset = 0;
 		$processedObjectIds = [];
 		$batch = [];
+		$isAllowed = true;
 
-		while ($pendingFolderIdOffset < count($pendingFolderIds))
+		while ($isAllowed && $pendingFolderIdOffset < count($pendingFolderIds))
 		{
 			$currentFolderIds = array_slice($pendingFolderIds, $pendingFolderIdOffset, self::BATCH_SIZE);
 			$pendingFolderIdOffset += count($currentFolderIds);
@@ -133,15 +259,6 @@ class ArchiveDownloadAccessChecker
 				$processedObjectIds[$objectId] = true;
 				$objectType = (int)($row['TYPE'] ?? 0);
 
-				if ($objectType === ObjectTable::TYPE_FILE)
-				{
-					$fileCount++;
-					if ($fileCount > $fileLimit)
-					{
-						return false;
-					}
-				}
-
 				if ($shouldFollowFolderLinks && $objectType === ObjectTable::TYPE_FOLDER)
 				{
 					$realObjectId = (int)($row['REAL_OBJECT_ID'] ?? 0);
@@ -156,17 +273,88 @@ class ArchiveDownloadAccessChecker
 				$batch[] = $row;
 				if (count($batch) >= $this->getBatchSize())
 				{
-					if (!$this->canReadRows($batch, $securityContext))
-					{
-						return false;
-					}
-
+					$isAllowed = $this->scanRows(
+						rows: $batch,
+						securityContext: $securityContext,
+						shouldFollowFolderLinks: $shouldFollowFolderLinks,
+						state: $state,
+						fileCount: $fileCount,
+						fileLimit: $fileLimit,
+					);
 					$batch = [];
+
+					if (!$isAllowed)
+					{
+						break;
+					}
 				}
 			}
 		}
 
-		return empty($batch) || $this->canReadRows($batch, $securityContext);
+		if ($isAllowed && !empty($batch))
+		{
+			$isAllowed = $this->scanRows(
+				rows: $batch,
+				securityContext: $securityContext,
+				shouldFollowFolderLinks: $shouldFollowFolderLinks,
+				state: $state,
+				fileCount: $fileCount,
+				fileLimit: $fileLimit,
+			);
+		}
+
+		if ($isAllowed && !empty($state['forbiddenFolderIds']))
+		{
+			// A file inside a folder closed for download stays out of the archive whatever its own rights say.
+			$subtreeFileIds = $this->getDescendantFileIds(
+				array_keys($state['forbiddenFolderIds']),
+				$securityContext,
+				$shouldUseRightsCheck,
+			);
+			foreach ($subtreeFileIds as $fileId)
+			{
+				if (isset($state['downloadableFileIds'][$fileId]))
+				{
+					unset($state['downloadableFileIds'][$fileId]);
+					$fileCount--;
+				}
+				$state['skippedFileIds'][$fileId] = true;
+			}
+		}
+
+		return [
+			'allowed' => $isAllowed,
+			'skipped' => count($state['skippedFileIds']),
+			'hasForbidden' => !empty($state['skippedFileIds']),
+		];
+	}
+
+	/**
+	 * @param array<int, int> $folderIds
+	 * @return array<int, int>
+	 */
+	private function getDescendantFileIds(
+		array $folderIds,
+		SecurityContext $securityContext,
+		bool $shouldUseRightsCheck,
+	): array
+	{
+		if (empty($folderIds))
+		{
+			return [];
+		}
+
+		$fileIds = [];
+		foreach ($this->getDescendantRows($folderIds, $securityContext, $shouldUseRightsCheck) as $row)
+		{
+			$objectId = (int)($row['ID'] ?? 0);
+			if ($objectId > 0 && (int)($row['TYPE'] ?? 0) === ObjectTable::TYPE_FILE)
+			{
+				$fileIds[$objectId] = $objectId;
+			}
+		}
+
+		return array_values($fileIds);
 	}
 
 	/**
@@ -270,32 +458,78 @@ class ArchiveDownloadAccessChecker
 	}
 
 	/**
+	 * Keeps the read check: a guest may pass canDownload() by an external link yet never reads a descendant.
+	 *
 	 * @param array<int, array<string, mixed>> $rows
+	 * @param array<string, array<int, true>> $state downloadableFileIds, skippedFileIds, forbiddenFolderIds
 	 */
-	private function canReadRows(array $rows, SecurityContext $securityContext): bool
+	private function scanRows(
+		array $rows,
+		SecurityContext $securityContext,
+		bool $shouldFollowFolderLinks,
+		array &$state,
+		int &$fileCount,
+		int $fileLimit,
+	): bool
 	{
-		$objectIds = [];
+		$realObjectIds = [];
+		$objectTypes = [];
 
 		foreach ($rows as $row)
 		{
 			$objectId = (int)($row['ID'] ?? 0);
 			if ($objectId > 0)
 			{
-				$objectIds[] = $objectId;
+				$realObjectIds[$objectId] = $shouldFollowFolderLinks ? (int)($row['REAL_OBJECT_ID'] ?? 0) : $objectId;
+				$objectTypes[$objectId] = (int)($row['TYPE'] ?? 0);
 			}
 		}
 
-		$objectIds = array_values(array_unique($objectIds));
 		if ($securityContext instanceof DiskSecurityContext)
 		{
-			$securityContext->preloadOperationsForObjectIds($objectIds);
+			$securityContext->preloadOperationsForObjectIds(
+				array_values(array_unique([...array_keys($realObjectIds), ...array_filter($realObjectIds)])),
+			);
 		}
 
-		foreach ($objectIds as $objectId)
+		foreach ($realObjectIds as $objectId => $realObjectId)
 		{
 			if (!$securityContext->canRead($objectId))
 			{
 				return false;
+			}
+
+			// The rights on a link say nothing of its target, as long as the target itself is readable.
+			$isLinkTargetReadable
+				= $realObjectId > 0
+				&& $realObjectId !== $objectId
+				&& $securityContext->canRead($realObjectId)
+			;
+			$canDownload = $securityContext->canDownload($isLinkTargetReadable ? $realObjectId : $objectId);
+			$isFile = $objectTypes[$objectId] === ObjectTable::TYPE_FILE;
+
+			if (!$canDownload)
+			{
+				if ($isFile)
+				{
+					$state['skippedFileIds'][$objectId] = true;
+				}
+				else
+				{
+					$state['forbiddenFolderIds'][$realObjectId > 0 ? $realObjectId : $objectId] = true;
+				}
+
+				continue;
+			}
+
+			if ($isFile)
+			{
+				$state['downloadableFileIds'][$objectId] = true;
+				$fileCount++;
+				if ($fileCount > $fileLimit)
+				{
+					return false;
+				}
 			}
 		}
 

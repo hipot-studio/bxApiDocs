@@ -69,6 +69,23 @@ class CBIConnectorSqlBuilder extends CSQLWhere
 	}
 
 	/**
+	 * Counts a field as filtered so that GetJoins() emits the joins it needs.
+	 *
+	 * The kind of the join is chosen as GetQuery() chooses it, and a choice it has already made stays.
+	 * GetQuery() resets the counters, so a field has to be registered after it.
+	 */
+	public function RegisterFilterField(string $fieldName): void
+	{
+		$this->c_joins[$fieldName] = ($this->c_joins[$fieldName] ?? 0) + 1;
+
+		$field = $this->fields[$fieldName] ?? null;
+		if (isset($field['TABLE_ALIAS']))
+		{
+			$this->l_joins[$field['TABLE_ALIAS']] ??= isset($field['LEFT_JOIN']);
+		}
+	}
+
+	/**
 	 * The select expression of a field, exactly as the raw path builds it.
 	 *
 	 * The dialect is passed explicitly: on the aggregation path resolving the helper from the

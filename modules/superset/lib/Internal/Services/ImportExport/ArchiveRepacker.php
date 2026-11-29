@@ -12,6 +12,7 @@ use Bitrix\Main\Security\Random;
 use Bitrix\Main\Web\Json;
 use Bitrix\Superset\Internal\Api;
 use Bitrix\Superset\Internal\HttpStatus;
+use Bitrix\Superset\Internal\Services\FilterDatasetCatalog;
 use Bitrix\Superset\Internal\Support\InstanceUnavailableStatus;
 use Symfony\Component\Yaml\Exception\ParseException;
 use Symfony\Component\Yaml\Yaml;
@@ -684,10 +685,15 @@ final class ArchiveRepacker
 					{
 						$value->template_params = null;
 					}
-					file_put_contents(
+					$isSqlReplaced = $this->replaceCompanyStructureFilterSql($value);
+					$isWritten = file_put_contents(
 						$dataset->getPhysicalPath(),
 						Yaml::dump($value, flags: Yaml::DUMP_OBJECT_AS_MAP | Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE)
-					);
+					) !== false;
+					if ($isSqlReplaced && !$isWritten)
+					{
+						return $result->addError(new Error("Cannot write SQL of dataset '{$value->table_name}'"));
+					}
 				}
 			}
 		}
@@ -699,6 +705,22 @@ final class ArchiveRepacker
 		}
 
 		return $result;
+	}
+
+	private function replaceCompanyStructureFilterSql(object $dataset): bool
+	{
+		$tableName = $dataset->table_name ?? null;
+		if (
+			!in_array($tableName, FilterDatasetCatalog::COMPANY_STRUCTURE_FILTER_DATASETS, true)
+			|| ($dataset->schema ?? null) !== FilterDatasetCatalog::getSchema($tableName)
+		)
+		{
+			return false;
+		}
+
+		$dataset->sql = FilterDatasetCatalog::getSql($tableName);
+
+		return true;
 	}
 
 	private function extractSupersetEntity(array $entityFile): Result

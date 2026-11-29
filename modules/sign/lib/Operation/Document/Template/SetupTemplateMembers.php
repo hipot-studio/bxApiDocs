@@ -15,11 +15,15 @@ use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Service\Integration\HumanResources\StructureNodeService;
 use Bitrix\Sign\Service\Sign\MemberService;
 use Bitrix\Sign\Type\Document\InitiatedByType;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
 use Bitrix\Sign\Type\Member\EntityType;
 use Bitrix\Sign\Type\Member\Role;
 
 class SetupTemplateMembers implements Operation
 {
+	// The code doubles as the phrase code; the text names the role and the employee for a person only
+	public const ERROR_CODE_MEMBER_WITH_ROLE_NOT_FOUND = 'SIGN_B2E_SETUP_TEMPLATE_MEMBER_WITH_ROLE_NOT_FOUND';
+
 	private readonly MemberService $memberService;
 	private readonly MemberRepository $memberRepository;
 	private readonly DocumentRepository $documentRepository;
@@ -68,12 +72,13 @@ class SetupTemplateMembers implements Operation
 			}
 		}
 
-		$legacyPartyCount = $this->hasSetupSigners ? $this->countParties($members) : 0;
-
 		if ($this->representativeUserId !== null)
 		{
 			$document->representativeId = $this->representativeUserId;
 		}
+
+		$members = $this->applyProcessingMethod($document, $members);
+		$legacyPartyCount = $this->hasSetupSigners ? $this->countParties($members) : 0;
 
 		$partyPlanResult = Container::instance()
 			->getCompanyInitiatedPartyPlanService()
@@ -104,6 +109,60 @@ class SetupTemplateMembers implements Operation
 		$document->parties = $isCompositionPlanned ? $this->countParties($members) : $legacyPartyCount;
 
 		return $this->documentRepository->update($document);
+	}
+
+	/**
+	 * The member of the company side depends on how the company processes the document: the
+	 * representative reviews it in the party the assignee would have taken, or the document is
+	 * accepted without a company member at all. The template keeps the assignee it was set up
+	 * with, so only the document sent from it is composed anew.
+	 *
+	 * The representative is read from the document, so the structure role of the template is
+	 * already resolved to a user here.
+	 *
+	 * @see \Bitrix\Sign\Service\Sign\MemberService::getProcessingRepresentative() reads the member back
+	 */
+	private function applyProcessingMethod(Document $document, MemberCollection $members): MemberCollection
+	{
+		if (
+			$document->isTemplated()
+			|| !$document->isInitiatedByEmployee()
+			|| $document->processingMethod === ProcessingMethod::SIGN
+		)
+		{
+			return $members;
+		}
+
+		$result = new MemberCollection();
+		foreach ($members as $member)
+		{
+			if ($member === null)
+			{
+				continue;
+			}
+
+			if ($member->role !== Role::ASSIGNEE)
+			{
+				$result->add($member);
+
+				continue;
+			}
+
+			if ($document->processingMethod === ProcessingMethod::REVIEW)
+			{
+				$result->add(
+					new Member(
+						documentId: $document->id,
+						party: $member->party,
+						entityType: EntityType::USER,
+						entityId: (int)$document->representativeId,
+						role: Role::REVIEWER,
+					),
+				);
+			}
+		}
+
+		return $result;
 	}
 
 	private function countParties(MemberCollection $members): int
@@ -201,12 +260,13 @@ class SetupTemplateMembers implements Operation
 			$userName = $this->memberService->getUserRepresentedName($firstSignerMember->entityId);
 			return $result->addError(new Error(
 				Loc::getMessage(
-					'SIGN_B2E_SETUP_TEMPLATE_MEMBER_WITH_ROLE_NOT_FOUND',
+					self::ERROR_CODE_MEMBER_WITH_ROLE_NOT_FOUND,
 					[
 						'#ROLE#' => mb_strtolower((string)$this->structureNodeService->getRoleTitleById($roleId)),
 						'#NAME#' => trim($userName),
 					]
 				) ?? '',
+				self::ERROR_CODE_MEMBER_WITH_ROLE_NOT_FOUND,
 			));
 		}
 

@@ -99,6 +99,14 @@ final class OpenDebtCarrier
 		return self::filterProtected([$sessionId]) !== [];
 	}
 
+	public static function hasUnfinishedRecovery(int $sessionId): bool
+	{
+		$row = DocumentSessionTable::query()->setSelect(['CONTEXT'])
+			->where('ID', $sessionId)->where('SERVICE', DocumentService::Vibeoffice->value)->fetch();
+
+		return $row !== false && self::contextHasUnfinishedRecovery($row['CONTEXT'] ?? null);
+	}
+
 	/**
 	 * Whether a registry row with this token must be kept: the attempt state of the token is corrupt or still
 	 * in debt, or the carrier of a pending row is gone (an orphan is unknown). A carrier is deleted physically
@@ -163,6 +171,10 @@ final class OpenDebtCarrier
 
 	private static function voProtectsToken(array $vo, string $openToken): bool
 	{
+		if (!empty($vo[OpenAttemptState::SEALED_TOKENS_KEY][$openToken]))
+		{
+			return true;
+		}
 		$map = OpenAttemptState::readMap($vo);
 		if ($map === null)
 		{
@@ -181,6 +193,13 @@ final class OpenDebtCarrier
 		$vo = self::decodeVo($rawContext);
 
 		return $vo === null || OpenAttemptState::protectsCarrier($vo);
+	}
+
+	public static function contextHasUnfinishedRecovery(mixed $rawContext): bool
+	{
+		$vo = self::decodeVo($rawContext);
+
+		return $vo === null || OpenAttemptState::hasUnfinishedRecovery($vo);
 	}
 
 	/** The vo metadata of a raw CONTEXT; null when it cannot be read and so proves nothing. */

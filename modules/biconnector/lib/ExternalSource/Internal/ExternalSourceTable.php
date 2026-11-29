@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\BIConnector\ExternalSource\Internal;
 
+use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Superset\Error\UserFacingEntityError;
 use Bitrix\BIConnector\Superset\Error\UserFacingError;
 use Bitrix\Main\Localization\Loc;
@@ -199,7 +200,12 @@ class ExternalSourceTable extends DataManager
 		$relations = ExternalSourceDatasetRelationTable::getBySourceId($sourceId);
 		if ($relations)
 		{
-			$result->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_EXTERNAL_SOURCE_DELETE_RELATION_ERROR_MSGVER_2'), 409));
+			$customData = Feature::isSourcePermissionsEnabled() ? ['tableCount' => count($relations)] : null;
+			$result->addError(new UserFacingError(
+				Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_EXTERNAL_SOURCE_DELETE_RELATION_ERROR_MSGVER_2'),
+				409,
+				$customData,
+			));
 		}
 
 		return $result;

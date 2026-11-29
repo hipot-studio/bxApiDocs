@@ -80,6 +80,9 @@ final class ErrorHandler
 			'INCORRECT_TAX_ID', 'B2E_COMPANY_NAME_NOT_FOUND' => Loc::getMessage('SIGN_SERVICE_ERROR_INCORRECT_TAX_ID'),
 			// the service has no such route yet: its version is older than the portal one
 			'unknown_action' => Loc::getMessage('SIGN_SERVICE_ERROR_UNKNOWN_ACTION'),
+			// a refusal of the build the service calls terminal: the same document meets it again, so
+			// the message must not send the reader off to wait for a repeat
+			'FILLED_FILE_BUILD_FAILED' => Loc::getMessage('SIGN_SERVICE_ERROR_FILLED_FILE_BUILD_FAILED'),
 			'PROVIDER_ERROR' => $message, //bypass for rest
 			default => $this->getDefaultError($code),
 		};

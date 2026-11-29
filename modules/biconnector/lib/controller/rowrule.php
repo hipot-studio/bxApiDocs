@@ -81,7 +81,7 @@ class RowRule extends Controller
 	public function getAction(int $id): ?array
 	{
 		$result = $this->runResult(
-			fn(): Result => $this->createRuleProvider()->get($id),
+			fn(): Result => $this->createRuleProvider()->get($id, $this->getCurrentUserId()),
 			self::ERROR_LOAD_FAILED,
 			self::PHRASE_LOAD_FAILED,
 		);
@@ -97,20 +97,37 @@ class RowRule extends Controller
 		return $result?->getData()['rule'];
 	}
 
-	public function updateAction(int $id, array $fields): ?array
+	/**
+	 * @param int $id
+	 * @param array $fields The whole rule, as in `add`.
+	 * @param string $confirmToken Token of ROW_RULE_CONFIRM_REQUIRED for a used rule; empty - none.
+	 */
+	public function updateAction(int $id, array $fields, string $confirmToken = ''): ?array
 	{
-		$command = new UpdateRowRuleCommand($id, $fields, $this->getCurrentUserId());
+		$command = new UpdateRowRuleCommand(
+			$id,
+			$fields,
+			$this->getCurrentUserId(),
+			$confirmToken === '' ? null : $confirmToken,
+		);
 		$result = $this->runResult($command->run(...), self::ERROR_SAVE_FAILED, self::PHRASE_SAVE_FAILED);
 
 		return $result?->getData()['rule'];
 	}
 
 	/**
+	 * @param int $id
+	 * @param string $confirmToken Token of ROW_RULE_CONFIRM_REQUIRED for a used rule; empty - none.
+	 *
 	 * @return array{id: int}|null
 	 */
-	public function deleteAction(int $id): ?array
+	public function deleteAction(int $id, string $confirmToken = ''): ?array
 	{
-		$command = new DeleteRowRuleCommand($id);
+		$command = new DeleteRowRuleCommand(
+			$id,
+			$this->getCurrentUserId(),
+			$confirmToken === '' ? null : $confirmToken,
+		);
 		$result = $this->runResult($command->run(...), self::ERROR_DELETE_FAILED, self::PHRASE_DELETE_FAILED);
 
 		return $result !== null ? ['id' => (int)$result->getData()['id']] : null;

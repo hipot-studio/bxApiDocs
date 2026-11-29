@@ -7,6 +7,7 @@ namespace Bitrix\Disk;
 use Bitrix\Disk\Config\Feature\DockedUploaderFlag;
 use Bitrix\Disk\Config\Feature\DockedUploaderPortalFlag;
 use Bitrix\Disk\Config\Feature\AuditLog;
+use Bitrix\Disk\Config\Feature\BoardDiscussInChatFlag;
 use Bitrix\Disk\Config\Feature\BoardIndex;
 use Bitrix\Disk\Document\BitrixHandler;
 use Bitrix\Disk\Document\LocalDocumentController;
@@ -142,6 +143,11 @@ final class Configuration
 	public static function isBoardIndexEnabled(): bool
 	{
 		return Feature::isEnabled(BoardIndex::class);
+	}
+
+	public static function isBoardDiscussInChatEnabled(): bool
+	{
+		return Feature::isEnabled(BoardDiscussInChatFlag::class);
 	}
 
 	/**
@@ -751,6 +757,11 @@ final class Configuration
 		}
 
 		return $serversType;
+	}
+
+	public static function isEnabledVibeofficeAutomaticEditMode(): bool
+	{
+		return Option::get(Driver::INTERNAL_MODULE_ID, 'disk_vibeoffice_auto_edit_mode') === 'Y';
 	}
 
 	/**

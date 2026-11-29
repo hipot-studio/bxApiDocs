@@ -40,7 +40,7 @@ class ExternalSourceDataProvider extends DataProvider
 		$result[] =
 			$this->createColumn('CREATED_BY_ID')
 				->setType(Type::TEXT)
-				->setName(Loc::getMessage('BICONNECTOR_SUPERSET_EXTERNAL_SOURCE_GRID_COLUMN_TITLE_CREATED_BY'))
+				->setName(Loc::getMessage('BICONNECTOR_SUPERSET_EXTERNAL_SOURCE_GRID_COLUMN_TITLE_CREATED_BY_MSGVER_1'))
 				->setAlign('left')
 				->setDefault(true)
 		;

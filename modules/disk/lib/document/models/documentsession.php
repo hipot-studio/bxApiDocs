@@ -5,6 +5,7 @@ namespace Bitrix\Disk\Document\Models;
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Document\OnlyOffice\Bitrix24Scenario;
+use Bitrix\Disk\Document\Vibeoffice\SessionRegistry;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Service\Restrictions\EditingRestrictionResolver;
 use Bitrix\Disk\Internal\Service\Restrictions\FormatEditingRestriction;
@@ -37,6 +38,7 @@ final class DocumentSession extends Model
 	public const STATUS_ACTIVE = DocumentSessionTable::STATUS_ACTIVE;
 	public const STATUS_NON_ACTIVE = DocumentSessionTable::STATUS_NON_ACTIVE;
 	public const STATUS_BROKEN = DocumentSessionTable::STATUS_BROKEN;
+	public const STATUS_DROP_PENDING = DocumentSessionTable::STATUS_DROP_PENDING;
 
 	public const REF_USER = 'user';
 	public const REF_OWNER = 'owner';
@@ -407,24 +409,52 @@ final class DocumentSession extends Model
 		return $this->getStatus() === self::STATUS_NON_ACTIVE;
 	}
 
+	/**
+	 * The session is over for everyone but a repeated drop, see {@see DocumentSessionTable::STATUS_DROP_PENDING}.
+	 */
+	public function isDropPending(): bool
+	{
+		return $this->getStatus() === self::STATUS_DROP_PENDING;
+	}
+
 	public function setAsBroken(): bool
 	{
-		return $this->update([
-			'STATUS' => self::STATUS_BROKEN,
-		]);
+		return $this->updateStatusUnlessDropPending(self::STATUS_BROKEN);
 	}
 
 	public function setAsActive(): bool
 	{
-		return $this->update([
-			'STATUS' => self::STATUS_ACTIVE,
-		]);
+		return $this->updateStatusUnlessDropPending(self::STATUS_ACTIVE);
 	}
 
 	public function setAsNonActive(): bool
 	{
+		return $this->updateStatusUnlessDropPending(self::STATUS_NON_ACTIVE);
+	}
+
+	private function updateStatusUnlessDropPending(int $status): bool
+	{
+		if ($this->isDropPending())
+		{
+			return false;
+		}
+
+		if (!DocumentSessionTable::updateStatusUnlessDropPending((int)$this->getId(), $status))
+		{
+			return false;
+		}
+		$this->status = $status;
+
+		return true;
+	}
+
+	/**
+	 * Ends the session for everything but a repeated drop of it, once the document server did not take one.
+	 */
+	public function setAsDropPending(): bool
+	{
 		return $this->update([
-			'STATUS' => self::STATUS_NON_ACTIVE,
+			'STATUS' => self::STATUS_DROP_PENDING,
 		]);
 	}
 
@@ -463,15 +493,17 @@ final class DocumentSession extends Model
 		{
 			return self::add($fields, $this->errorCollection);
 		}
-		$result = (new \Bitrix\Disk\Document\Vibeoffice\DocumentStateRepository())->createLegacyLocalSession(
-			(int)$this->getObjectId(), fn() => self::add($fields, $this->errorCollection),
-		);
-		if (!$result->isSuccess())
-		{
-			$this->errorCollection->add($result->getErrors());
-			return null;
-		}
-		return $result->getData()['session'];
+		$this->addSharedEditingAdmissionError();
+
+		return null;
+	}
+
+	private function addSharedEditingAdmissionError(): void
+	{
+		$this->errorCollection->addOne(new DiskError(
+			'Shared editing admission must be retried.',
+			SessionRegistry::ERROR_CODE_BUSY,
+		));
 	}
 
 	public function createEditSession(): ?self
@@ -582,20 +614,14 @@ final class DocumentSession extends Model
 
 	public function transformToEdit(): bool
 	{
-		$mutation = fn(): bool => $this->update(['TYPE' => self::TYPE_EDIT]);
-		if ($this->getService() !== DocumentService::Vibeoffice || $this->isVersion())
+		if ($this->getServiceRaw() === DocumentService::Vibeoffice->value && !$this->isVersion())
 		{
-			return $mutation();
-		}
-		$result = (new \Bitrix\Disk\Document\Vibeoffice\DocumentStateRepository())->createLegacyLocalSession(
-			(int)$this->getObjectId(), fn(): ?self => $mutation() ? $this : null,
-		);
-		if (!$result->isSuccess())
-		{
-			$this->errorCollection->add($result->getErrors());
+			$this->addSharedEditingAdmissionError();
+
 			return false;
 		}
-		return true;
+
+		return $this->update(['TYPE' => self::TYPE_EDIT]);
 	}
 
 	public function canTransformToEdit(SecurityContext $securityContext): bool

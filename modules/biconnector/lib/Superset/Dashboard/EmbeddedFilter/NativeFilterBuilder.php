@@ -10,7 +10,7 @@ class NativeFilterBuilder
 	/** @var array<string, UrlFilter[]> */
 	private array $filters = [];
 
-	public function __construct(private readonly Dashboard $dashboard)
+	public function __construct(private readonly Dashboard $dashboard, private readonly bool $isPublicLink = false)
 	{
 		$this->initFilters();
 	}
@@ -49,7 +49,7 @@ class NativeFilterBuilder
 			DateTime::getFilterType() => new DateTime($this->dashboard, $filterId),
 			BPWorkflowTemplate::getFilterType() => new BPWorkflowTemplate($this->dashboard, $filterId),
 			TasksFlowsFlow::getFilterType() => new TasksFlowsFlow($this->dashboard, $filterId),
-			CurrentUser::getFilterType() => new CurrentUser($this->dashboard, $filterId),
+			CurrentUser::getFilterType() => new CurrentUser($this->dashboard, $filterId, $this->isPublicLink),
 			default => null,
 		};
 	}

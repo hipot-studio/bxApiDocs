@@ -17,6 +17,7 @@ enum FilterStatus: string
 	case MY_STOPPED = 'MYSTOPPED';
 	case STOPPED = 'STOPPED';
 	case ANNULLED = 'ANNULLED';
+	case HANDED_OUT = 'HANDEDOUT';
 	/**
 	 * @deprecated only used in mobile app
 	 */

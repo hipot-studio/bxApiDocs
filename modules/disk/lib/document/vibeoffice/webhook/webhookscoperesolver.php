@@ -11,10 +11,13 @@ use Bitrix\Disk\Document\Vibeoffice\DocumentSessionManager;
 use Bitrix\Disk\Document\Vibeoffice\DocumentStateRepository;
 use Bitrix\Disk\Document\Vibeoffice\HostDocumentKey;
 use Bitrix\Disk\Document\Vibeoffice\Models\PlatformSessionTable;
+use Bitrix\Disk\Document\Vibeoffice\SaveRecoveryReference;
 use Bitrix\Disk\Document\Vibeoffice\SessionRegistry;
 use Bitrix\Disk\Document\Vibeoffice\SharedSessionScope;
+use Bitrix\Disk\File;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
+use Bitrix\Main\UserTable;
 
 final class WebhookScopeResolver
 {
@@ -29,7 +32,8 @@ final class WebhookScopeResolver
 	{
 		$state = $this->repository->getByKey($hostDocKey);
 		$stable = HostDocumentKey::isStable($hostDocKey);
-		if (($state && (int)($state['EDIT_FENCE_STATE'] ?? 0) === 2)
+		if (($state && (int)($state['EDIT_FENCE_STATE'] ?? 0) === 2
+			&& SaveRecoveryReference::readCopyRecord($state) === null)
 			|| ($state && !in_array(SharedSessionScope::version($state), [0, 1], true))
 			|| ($stable && !$state) || ($state && $state['KEY_MODE'] !== (
 			$stable ? HostDocumentKey::MODE_STABLE : HostDocumentKey::MODE_LEGACY
@@ -162,6 +166,20 @@ final class WebhookScopeResolver
 		}
 
 		return $this->hasUnopenedOwner($state, $participant) ? $participant : null;
+	}
+
+	public function findReadableOriginatingOwner(array $state, File $file, string $editorKey, int $rev): ?int
+	{
+		$session = $this->findOriginatingEditSession($state, $editorKey, $rev);
+		$ownerId = $session?->getOwnerId();
+		if (!$ownerId || !UserTable::getById($ownerId)->fetch())
+		{
+			return null;
+		}
+
+		$context = $file->getStorage()->getProxyType()->getSecurityContextByUser($ownerId);
+
+		return $file->canRead($context) || $session->canRead($context) ? $ownerId : null;
 	}
 
 	private function hasUnopenedOwner(array $state, DocumentSession $participant): bool

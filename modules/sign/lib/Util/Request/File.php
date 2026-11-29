@@ -47,6 +47,7 @@ class File
 
 	public static function sanitizeFilename(string $filename): ?string
 	{
+		$filename = str_replace("\0", '', $filename);
 		$sanitizedName = \Bitrix\Main\IO\Path::replaceInvalidFilename($filename, fn() => '');
 		$sanitizedName = trim($sanitizedName, ". \t\n\r\0\x0B");
 

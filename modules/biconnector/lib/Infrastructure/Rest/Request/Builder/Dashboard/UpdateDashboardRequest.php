@@ -2,7 +2,6 @@
 
 namespace Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dashboard;
 
-use Bitrix\Main\Validation\Rule\Length;
 use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Rest\V3\Interaction\Request\Request;
 
@@ -15,7 +14,9 @@ final class UpdateDashboardRequest extends Request
 	#[PositiveNumber]
 	public int $dashboardId;
 
-	/** New title of the dashboard; blank is refused, and so is one longer than the column holds. */
-	#[Length(min: 1, max: 128)]
-	public string $name;
+	/** New title of the dashboard; omitted keeps the current one, blank is refused. */
+	public ?string $name = null;
+
+	/** New description, as in the "About the report" form; an empty string clears it, omitted keeps it. */
+	public ?string $description = null;
 }

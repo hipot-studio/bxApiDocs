@@ -44,7 +44,7 @@ class B2eSignedFile extends \Bitrix\Sign\Engine\Controller
 	 */
 	public function downloadAction(int $entityTypeId, int $entityId, string $sign, int $fileCode): Main\Engine\Response\BFile | array
 	{
-		if (!in_array($fileCode, EntityFileCode::getAll(), true))
+		if (!self::isDownloadableFileCode($fileCode))
 		{
 			return [];
 		}
@@ -117,6 +117,18 @@ class B2eSignedFile extends \Bitrix\Sign\Engine\Controller
 		;
 	}
 
+	/**
+	 * Which codes this surface serves. `EntityFileCode::ISSUED` is deliberately not among them: the
+	 * signature checked here carries no user at all, while a copy handed out to an employee is bound to
+	 * that employee. Such a file is served by `Document\IssuedFile`, whose signature does carry the
+	 * user. The code itself stays in `EntityFileCode::getAll()` - it is needed there by the cascade of
+	 * the files and by the validation of the viewer url below.
+	 */
+	private static function isDownloadableFileCode(int $fileCode): bool
+	{
+		return in_array($fileCode, EntityFileCode::getAll(), true) && $fileCode !== EntityFileCode::ISSUED;
+	}
+
 	public function getFileUrlForUiViewerAction(string $sign, string $url): ?array
 	{
 		if (!str_starts_with($url, self::AJAX_PATH))
@@ -153,6 +165,12 @@ class B2eSignedFile extends \Bitrix\Sign\Engine\Controller
 		];
 	}
 
+	/**
+	 * The set of codes here is wider than the one `isDownloadableFileCode()` serves, and deliberately so:
+	 * this checks the shape of an address and hands back one that is already signed, while the file
+	 * behind it is served by `downloadAction()` and refused there by its own code. Narrowing this to the
+	 * downloadable codes would make the viewer refuse an address the download refuses anyway.
+	 */
 	private function isValidDownloadUrl(string $url): bool
 	{
 		$uri = new Main\Web\Uri($url);

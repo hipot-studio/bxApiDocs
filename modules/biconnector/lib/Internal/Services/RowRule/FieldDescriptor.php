@@ -14,6 +14,7 @@ final class FieldDescriptor
 	 * @param string $kind '' for an ordinary field or one of the FieldKind kinds.
 	 * @param string|null $ownerField Employee field whose department a department field holds.
 	 * @param bool $isSupported Whether a rule may be set on the field.
+	 * @param string|null $collation Collation the description declares for the column, null when none.
 	 */
 	public function __construct(
 		public readonly string $code,
@@ -22,6 +23,7 @@ final class FieldDescriptor
 		public readonly string $kind,
 		public readonly ?string $ownerField,
 		public readonly bool $isSupported,
+		public readonly ?string $collation = null,
 	)
 	{
 	}

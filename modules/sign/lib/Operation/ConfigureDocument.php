@@ -32,10 +32,23 @@ use Bitrix\Sign\Type\DocumentScenario;
 use Bitrix\Sign\Type\DocumentStatus;
 use Bitrix\Sign\Type\FieldType;
 use Bitrix\Sign\Type\Member\ChannelType;
+use Bitrix\Sign\Service\Sign\Wizard\AcceptedDocumentGuard;
+use Bitrix\Sign\Service\Sign\Wizard\DocumentMutationContext;
 use Throwable;
 
 class ConfigureDocument implements Contract\Operation
 {
+	private const STATUS_EFFECT_BITS = [
+		'module_event' => 1,
+		'legal_log' => 2,
+		'hr_message' => 4,
+		'crm_status' => 8,
+		'invite_cards' => 16,
+		'pull' => 32,
+		'chat' => 64,
+		'analytics' => 128,
+		'crm_sending' => 256,
+	];
 	private const DEFAULT_DATE_FORMAT = 'Y-m-d';
 
 	private Factory\Api\Property\Request\Field\Fill\Value $fieldsFillRequestValueFactory;
@@ -55,6 +68,9 @@ class ConfigureDocument implements Contract\Operation
 	private readonly Service\Integration\HumanResources\HcmLinkFieldService $hcmLinkFieldService;
 	private Service\Placeholder\FieldAlias\FieldAliasService $fieldAliasService;
 	private bool $documentHasPlaceholders = false;
+	private ?DocumentMutationContext $currentMutationContext = null;
+	private ?Main\Result $requiredFieldsWriteResult = null;
+	private readonly Service\Placeholder\Restriction\RequiredFieldRegistrationCache $requiredFieldRegistrationCache;
 
 	public function __construct(
 		private readonly string $uid,
@@ -64,6 +80,9 @@ class ConfigureDocument implements Contract\Operation
 		?RequiredFieldRepository $requiredFieldRepository = null,
 		?Service\Cache\Memory\Sign\UserCache $userCache = null,
 		?Service\Integration\HumanResources\HcmLinkService $hcmLinkService = null,
+		?Service\Placeholder\Restriction\RequiredFieldRegistrationCache $requiredFieldRegistrationCache = null,
+		private readonly ?DocumentMutationContext $mutationContext = null,
+		private readonly ?AcceptedDocumentGuard $acceptedDocumentGuard = null,
 	) {
 		$container = Service\Container::instance();
 		$this->fieldsFillRequestValueFactory = new Factory\Api\Property\Request\Field\Fill\Value();
@@ -84,6 +103,9 @@ class ConfigureDocument implements Contract\Operation
 		$this->hcmLinkService = $hcmLinkService ?? $container->getHcmLinkService();
 		$this->hcmLinkFieldService = $container->getHcmLinkFieldService();
 		$this->fieldAliasService = $container->getFieldAliasService();
+		$this->currentMutationContext = $this->mutationContext;
+		$this->requiredFieldRegistrationCache = $requiredFieldRegistrationCache
+			?? new Service\Placeholder\Restriction\RequiredFieldRegistrationCache();
 	}
 
 	public function launch(): Main\Result
@@ -136,12 +158,22 @@ class ConfigureDocument implements Contract\Operation
 			->listByDocumentId($document->id)
 		;
 
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 		$validateHcmLinkSettingResult = $this->validateHcmLinkSetting($document);
 		if (!$validateHcmLinkSettingResult->isSuccess())
 		{
 			return $validateHcmLinkSettingResult;
 		}
 
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 		$validateHcmLinkResult = $this->fillAndValidateHcmLinkEmployees($document, $members);
 		if (!$validateHcmLinkResult->isSuccess())
 		{
@@ -154,8 +186,7 @@ class ConfigureDocument implements Contract\Operation
 		{
 			$memberChannelValue = $member->channelValue === ''
 				? null
-				: $member->channelValue
-			;
+				: $member->channelValue;
 
 			$channelType = $member->channelType;
 			// todo: remove it later
@@ -168,7 +199,8 @@ class ConfigureDocument implements Contract\Operation
 			{
 				$memberChannelValue = PhoneNumber\Parser::getInstance()
 					->parse($member->channelValue)
-					->format(PhoneNumber\Format::E164);
+					->format(PhoneNumber\Format::E164)
+				;
 			}
 
 			if (
@@ -181,8 +213,7 @@ class ConfigureDocument implements Contract\Operation
 					? Container::getInstance()
 						->getFactory(\CCrmOwnerType::Company)
 						->getItem($member->entityId)
-					: null
-				;
+					: null;
 
 				$owner = new Owner(
 					name: $document->initiator,
@@ -247,8 +278,35 @@ class ConfigureDocument implements Contract\Operation
 		{
 			return (new Main\Result())->addError(new Main\Error('Blocks doesnt loaded'));
 		}
-
-		$requiredFields = $this->createRequiredFields($document, $members);
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
+		$generation = null;
+		if (Type\DocumentScenario::isB2eScenarioByDocument($document)
+			&& $this->requiredFieldRegistrationCache->supportsGeneration())
+		{
+			try
+			{
+				$generation = $this->requiredFieldRegistrationCache->beginRefresh($document->id);
+			}
+			catch (Throwable)
+			{
+				$generation = null;
+			}
+			if ($generation === null)
+			{
+				return (new Main\Result())->addError(new Main\Error(
+					'Could not start required fields refresh', 'SIGN_REQUIRED_FIELDS_REFRESH_FAILED',
+				));
+			}
+		}
+		$requiredFields = $this->createRequiredFields($document, $members, $generation);
+		if ($this->requiredFieldsWriteResult !== null && !$this->requiredFieldsWriteResult->isSuccess())
+		{
+			return $this->requiredFieldsWriteResult;
+		}
 		
 		foreach ($requiredFields as $requiredField)
 		{
@@ -259,15 +317,292 @@ class ConfigureDocument implements Contract\Operation
 			}
 		}
 		
-		$requestBlocks = new BlockCollection();
 		$registeredFields = new Item\FieldCollection(...$requiredFields);
 		$requestFields = new FieldCollection(...array_map(
 			static fn ($field) => Item\Api\Property\Request\Signing\Configure\Field::createFromFieldItem($field),
 			$requiredFields->toArray(),
 		));
 
+		$requestBlocksResult = $this->createRequestBlocks($document, $members, $blocks, $requestFields, $registeredFields);
+		if (!$requestBlocksResult->isSuccess())
+		{
+			return $requestBlocksResult;
+		}
+		$requestBlocks = $requestBlocksResult->getData()['blocks'];
+
+		$this->appendFullNamePartFields($document, $members, $registeredFields, $requestFields);
+
+		$isB2eScenario = DocumentScenario::isB2eScenarioByDocument($document);
+		if ($isB2eScenario)
+		{
+			$result = $this->mutationContext === null
+				? $this->providerCodeService->loadByDocument($document)
+				: $this->providerCodeService->loadByDocumentForMutation($this->mutationContext, $document);
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
+			$document = $result->getData()['document'] ?? $document;
+		}
+
+		$culture = Main\Application::getInstance()->getContext()->getCulture();
+		$document->configuredDateFormat = $culture?->getDateFormat() ?? self::DEFAULT_DATE_FORMAT;
+		$resumingFill = $this->currentMutationContext?->kind === DocumentMutationContext::KIND_FILL;
+		if (!$resumingFill)
+		{
+			$stageResult = $this->advanceMutationStage(
+				DocumentMutationContext::KIND_CONFIGURE,
+				DocumentMutationContext::PHASE_EXTERNAL_PENDING,
+			);
+			if (!$stageResult->isSuccess())
+			{
+				return $stageResult;
+			}
+
+			try
+			{
+				$response = $this->apiDocumentSigningService->configure(new ConfigureRequest(
+				documentUid: $document->uid,
+				title: $this->documentService->getComposedTitleByDocument($document),
+				owner: $owner,
+				parties: $document->parties,
+				scenario: $document->scenario,
+				fields: $requestFields,
+				blocks: $requestBlocks,
+				members: $memberCollection,
+				langId: $document->langId,
+				companyUid: $document->companyUid,
+				nameFormat: $this->profileProvider->getNameFormat(),
+				regionDocumentType: $document->regionDocumentType,
+				externalId: $document->externalId,
+				titleWithoutNumber: $document->title,
+				scheme: $this->getDocumentScheme($document),
+				externalDateCreate: $document->externalDateCreate?->format(self::DEFAULT_DATE_FORMAT) ?? '',
+				dateFormat: $document->configuredDateFormat,
+				dateTimeFormat: $culture?->getDateTimeFormat(),
+				weekStart: $culture?->getWeekStart(),
+				signUntilTimestamp: $document->dateSignUntil?->getTimestamp(),
+				));
+			}
+			catch (\Throwable $exception)
+			{
+				$this->markMutationUnknown();
+
+				throw $exception;
+			}
+
+			if (!$response->isSuccess())
+			{
+				return (new Main\Result())
+					->addErrors($response->getErrors())
+					->setData(['mutationSafeAbort' => true])
+				;
+			}
+			$stageResult = $this->advanceMutationStage(
+				DocumentMutationContext::KIND_CONFIGURE,
+				DocumentMutationContext::PHASE_EXTERNAL_CONFIGURED,
+			);
+			if (!$stageResult->isSuccess())
+			{
+				$this->markMutationUnknown();
+
+				return $stageResult;
+			}
+			$stageResult = $this->advanceMutationStage(
+				DocumentMutationContext::KIND_FILL,
+				DocumentMutationContext::PHASE_FILL_PENDING,
+			);
+			if (!$stageResult->isSuccess())
+			{
+				return $stageResult;
+			}
+		}
+
+		if ($this->currentMutationContext?->phase !== DocumentMutationContext::PHASE_EXTERNAL_FILLED)
+		{
+			try
+			{
+				$result = $this->fillCommonFields($registeredFields, $document);
+			}
+			catch (\Throwable $exception)
+			{
+				$this->markMutationUnknown();
+
+				throw $exception;
+			}
+			if (!$result->isSuccess())
+			{
+				return (new Main\Result())
+					->addErrors($result->getErrors())
+					->setData(['mutationSafeAbort' => true])
+				;
+			}
+			$stageResult = $this->advanceMutationStage(
+				DocumentMutationContext::KIND_FILL,
+				DocumentMutationContext::PHASE_EXTERNAL_FILLED,
+			);
+			if (!$stageResult->isSuccess())
+			{
+				$this->markMutationUnknown();
+
+				return $stageResult;
+			}
+		}
+		if ($this->currentMutationContext?->phase !== DocumentMutationContext::PHASE_LOCAL_FIELDS_COMMITTED)
+		{
+			$stageResult = $this->advanceMutationStage(
+				DocumentMutationContext::KIND_FILL,
+				DocumentMutationContext::PHASE_LOCAL_FIELDS_COMMITTED,
+			);
+			if (!$stageResult->isSuccess())
+			{
+				return $stageResult;
+			}
+		}
+
+		$changeStatusResult = $this->currentMutationContext === null || $this->acceptedDocumentGuard === null
+			? (new ChangeDocumentStatus($document, Type\DocumentStatus::READY))->launch()
+			: $this->advanceMutationStage(
+				DocumentMutationContext::KIND_READY,
+				DocumentMutationContext::PHASE_LOCAL_STATUS_COMMITTED,
+				function() use ($document): Main\Result {
+					$current = Service\Container::instance()->getDocumentRepository()->getById((int)$document->id);
+					if ($current === null || $current->status !== DocumentStatus::UPLOADED)
+					{
+						return (new Main\Result())->addError(new Main\Error('Document changed before configure commit'));
+					}
+					$current->status = Type\DocumentStatus::READY;
+					$current->configuredDateFormat = $document->configuredDateFormat;
+					$current->dateStatusChanged = new Main\Type\DateTime();
+
+					return Service\Container::instance()->getDocumentRepository()->update($current);
+				},
+			);
+		if (!$changeStatusResult->isSuccess())
+		{
+			return $changeStatusResult;
+		}
+		if ($this->mutationContext === null)
+		{
+			//also saving $document->configuredDateFormat
+			Service\Container::instance()->getDocumentRepository()->update($document);
+		}
+		$statusEffectsResult = $this->mutationContext === null
+			? new Main\Result()
+			: (new ChangeDocumentStatus(
+					$document,
+					Type\DocumentStatus::READY,
+					persistedOldStatus: Type\DocumentStatus::UPLOADED,
+					effectRunner: fn(string $name, callable $callback): Main\Result => $this->runStatusEffect(
+						$name,
+						$callback,
+					),
+				))->launch();
+		if (!$statusEffectsResult->isSuccess())
+		{
+			return $statusEffectsResult;
+		}
+		$statusChangedEventResult = $this->mutationContext === null
+			? $this->sendStatusChangedEvent($document)
+			: $this->runStatusEffect(
+				'crm_sending',
+				fn(): Main\Result => $this->sendStatusChangedEvent($document),
+			);
+		if (!$statusChangedEventResult->isSuccess())
+		{
+			return $statusChangedEventResult;
+		}
+		$stageResult = $this->advanceMutationStage(
+			DocumentMutationContext::KIND_READY,
+			DocumentMutationContext::PHASE_STATUS_EFFECTS_DONE,
+		);
+		if (!$stageResult->isSuccess())
+		{
+			return $stageResult;
+		}
+
+		return (new Main\Result())->setData(['mutationContext' => $this->currentMutationContext]);
+	}
+
+	private function runStatusEffect(string $name, callable $callback): Main\Result
+	{
+		$effect = self::STATUS_EFFECT_BITS[$name] ?? null;
+		if ($effect === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Unknown status effect'));
+		}
+
+		return $this->runMutationEffect(
+			$effect,
+			$callback,
+			!in_array($name, ['crm_status', 'invite_cards', 'pull', 'analytics'], true),
+		);
+	}
+
+	private function runMutationEffect(int $effect, callable $callback, bool $reserveBefore = true): Main\Result
+	{
+		if ($this->currentMutationContext === null || $this->acceptedDocumentGuard === null)
+		{
+			$result = $callback();
+
+			return $result instanceof Main\Result ? $result : new Main\Result();
+		}
+		$mask = (int)($this->currentMutationContext->details['effectsMask'] ?? 0);
+		if (($mask & $effect) === $effect)
+		{
+			return new Main\Result();
+		}
+		if ($reserveBefore)
+		{
+			$reservation = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+				$this->currentMutationContext,
+				['effectsMask' => $mask | $effect],
+			);
+			if (!$reservation->isSuccess())
+			{
+				return $reservation;
+			}
+			$this->currentMutationContext = $reservation->getData()['context'];
+		}
+		$result = $callback();
+		$result = $result instanceof Main\Result ? $result : new Main\Result();
+		if (!$result->isSuccess() || $reserveBefore)
+		{
+			return $result;
+		}
+		$reservation = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+			$this->currentMutationContext,
+			['effectsMask' => $mask | $effect],
+		);
+		if ($reservation->isSuccess())
+		{
+			$this->currentMutationContext = $reservation->getData()['context'];
+		}
+
+		return $reservation;
+	}
+
+	private function createRequestBlocks(
+		Item\Document $document,
+		Item\MemberCollection $members,
+		Item\BlockCollection $blocks,
+		FieldCollection $requestFields,
+		Item\FieldCollection $registeredFields,
+	): Main\Result
+	{
+		$requestBlocks = new BlockCollection();
+		$isCompanySideAbsent = $this->isCompanySideAbsent($document, $members);
 		foreach ($blocks as $block)
 		{
+			if (
+				$isCompanySideAbsent
+				&& $block->role === Type\Member\Role::ASSIGNEE
+				&& $block->party !== 0
+			)
+			{
+				continue;
+			}
+
 			$memberWithBlockRole = $members->findFirstByRole($block->role);
 			$requestBlock = new Block(
 				party: $memberWithBlockRole?->party ?? 0,
@@ -301,67 +636,23 @@ class ConfigureDocument implements Contract\Operation
 			}
 		}
 
-		$this->appendFullNamePartFields($document, $members, $registeredFields, $requestFields);
+		return (new Main\Result())->setData(['blocks' => $requestBlocks]);
+	}
 
-		$isB2eScenario = DocumentScenario::isB2eScenarioByDocument($document);
-		if ($isB2eScenario)
-		{
-			$result = $this->providerCodeService->loadByDocument($document);
-			if (!$result->isSuccess())
-			{
-				return $result;
-			}
-		}
-
-		$culture = Main\Application::getInstance()->getContext()->getCulture();
-		$document->configuredDateFormat = $culture?->getDateFormat() ?? self::DEFAULT_DATE_FORMAT;
-
-		$response = $this->apiDocumentSigningService->configure(
-			new ConfigureRequest(
-				documentUid: $document->uid,
-				title: $this->documentService->getComposedTitleByDocument($document),
-				owner: $owner,
-				parties: $document->parties,
-				scenario: $document->scenario,
-				fields: $requestFields,
-				blocks: $requestBlocks,
-				members: $memberCollection,
-				langId: $document->langId,
-				companyUid: $document->companyUid,
-				nameFormat: $this->profileProvider->getNameFormat(),
-				regionDocumentType: $document->regionDocumentType,
-				externalId: $document->externalId,
-				titleWithoutNumber: $document->title,
-				scheme: $this->getDocumentScheme($document),
-				externalDateCreate: $document->externalDateCreate?->format(self::DEFAULT_DATE_FORMAT) ?? '',
-				dateFormat: $document->configuredDateFormat,
-				dateTimeFormat: $culture?->getDateTimeFormat(),
-				weekStart: $culture?->getWeekStart(),
-				signUntilTimestamp: $document->dateSignUntil?->getTimestamp(),
-			),
-		);
-
-		if (!$response->isSuccess())
-		{
-			return (new Main\Result())->addErrors($response->getErrors());
-		}
-
-		$result = $this->fillCommonFields($registeredFields, $document);
-		if (!$result->isSuccess())
-		{
-			return (new Main\Result())->addErrors($result->getErrors());
-		}
-
-		$changeStatusResult = (new ChangeDocumentStatus($document, Type\DocumentStatus::READY))->launch();
-		if (!$changeStatusResult->isSuccess())
-		{
-			return $changeStatusResult;
-		}
-		//also saving $document->configuredDateFormat
-		Service\Container::instance()->getDocumentRepository()->update($document);
-		$this->sendStatusChangedEvent($document);
-
-		return new Main\Result();
+	/**
+	 * A document of an employee processed without the signature of the company has no assignee,
+	 * so the blocks of the company side stay unfilled on the blank.
+	 */
+	private function isCompanySideAbsent(Item\Document $document, Item\MemberCollection $members): bool
+	{
+		return $document->isInitiatedByEmployee()
+			&& in_array(
+				$document->processingMethod,
+				[Type\Document\ProcessingMethod::REVIEW, Type\Document\ProcessingMethod::AUTO],
+				true,
+			)
+			&& $members->findFirstByRole(Type\Member\Role::ASSIGNEE) === null
+		;
 	}
 
 	private function createFields(Item\Block $block, ?Item\Member $member, Item\Document $document): Item\FieldCollection
@@ -461,11 +752,12 @@ class ConfigureDocument implements Contract\Operation
 	private function createRequiredFields(
 		Item\Document $document,
 		Item\MemberCollection $memberCollection,
+		?string $generation,
 	): Item\FieldCollection
 	{
 		if (in_array($document->scenario, DocumentScenario::getB2EScenarios(), true))
 		{
-			return $this->createB2eRequiredFields($document, $memberCollection);
+			return $this->createB2eRequiredFields($document, $memberCollection, $generation);
 		}
 
 		$result = new Item\FieldCollection();
@@ -500,7 +792,7 @@ class ConfigureDocument implements Contract\Operation
 	private function fillCommonFields(
 		Item\FieldCollection $registeredFields,
 		Item\Document $document,
-	): Item\Api\Document\Field\FillResponse
+	): Item\Api\Document\Field\FillResponse|Main\Result
 	{
 		$memberFieldsCollection = new Item\Api\Property\Request\Field\Fill\MemberFieldsCollection();
 		$generalFields = $registeredFields->filter(static fn(Item\Field $field) => $field->party === 0);
@@ -533,14 +825,24 @@ class ConfigureDocument implements Contract\Operation
 		$request = new Item\Api\Document\Field\FillRequest(
 			$document->uid, $memberFieldsCollection,
 		);
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 
 		return $apiDocumentFieldService->fill($request);
 	}
 
-	private function createB2eRequiredFields(Item\Document $document, Item\MemberCollection $memberCollection): Item\FieldCollection
+	private function createB2eRequiredFields(
+		Item\Document $document,
+		Item\MemberCollection $memberCollection,
+		?string $generation,
+	): Item\FieldCollection
 	{
 		$fieldsCollection = new Item\FieldCollection();
 
+		$origin = clone $document;
 		$apiResult = Service\Container::instance()
 			->getApiB2eProviderFieldsService()
 			->loadRequiredFields($document->companyUid ?? '')
@@ -552,7 +854,28 @@ class ConfigureDocument implements Contract\Operation
 		}
 
 		$requiredFields = $this->prepareRequiredFieldsForRepresentative($apiResult->collection, $memberCollection);
-		$this->requiredFieldRepository->replaceRequiredItemsCollectionForDocumentId($requiredFields, $document->id);
+		$write = function() use ($requiredFields, $document, $generation, $apiResult, $origin): Main\Result {
+			$replaceResult = $this->requiredFieldRepository
+				->replaceRequiredItemsCollectionForDocumentId($requiredFields, $document->id)
+			;
+			if ($generation !== null && $replaceResult->isSuccess() && $apiResult->isSuccess() && $apiResult->hasCompleteResponse())
+			{
+				$this->requiredFieldRegistrationCache->publish($origin, $apiResult->collection, $generation);
+			}
+
+			return $replaceResult;
+		};
+		$this->requiredFieldsWriteResult = $this->currentMutationContext !== null
+			&& $this->acceptedDocumentGuard !== null
+				? $this->acceptedDocumentGuard->withDocumentMutationContextLocks(
+					$this->currentMutationContext,
+					$write,
+				)
+				: $write();
+		if (!$this->requiredFieldsWriteResult->isSuccess())
+		{
+			return $fieldsCollection;
+		}
 
 		foreach ($requiredFields as $requiredField)
 		{
@@ -686,7 +1009,7 @@ class ConfigureDocument implements Contract\Operation
 		return $gender === Type\User\Gender::DEFAULT ? null : $gender->value;
 	}
 
-	private function sendStatusChangedEvent(Item\Document $document): void
+	private function sendStatusChangedEvent(Item\Document $document): Main\Result
 	{
 		$eventData = (new EventData())
 			->setEventType(EventData::TYPE_ON_SENDING)
@@ -700,6 +1023,8 @@ class ConfigureDocument implements Contract\Operation
 		catch (Main\ArgumentException|Main\ArgumentOutOfRangeException $e)
 		{
 		}
+
+		return new Main\Result();
 	}
 
 	private function getDocumentScheme(Item\Document $document): ?string
@@ -709,7 +1034,9 @@ class ConfigureDocument implements Contract\Operation
 			return null;
 		}
 
-		$result = $this->providerCodeService->loadByDocument($document);
+		$result = $this->mutationContext === null
+			? $this->providerCodeService->loadByDocument($document)
+			: $this->providerCodeService->loadByDocumentForMutation($this->mutationContext, $document);
 		if (!$result->isSuccess())
 		{
 			$this->logger->error(
@@ -725,9 +1052,66 @@ class ConfigureDocument implements Contract\Operation
 		return $document->scheme ?? Scheme::createDefaultSchemeByProviderCode($document->providerCode);
 	}
 
+	private function markMutationUnknown(): void
+	{
+		if ($this->currentMutationContext !== null && $this->acceptedDocumentGuard !== null)
+		{
+			$this->acceptedDocumentGuard->markDocumentMutationUnknown($this->currentMutationContext);
+		}
+	}
+
+	private function checkMutationLease(): Main\Result
+	{
+		if ($this->currentMutationContext === null || $this->acceptedDocumentGuard === null)
+		{
+			return new Main\Result();
+		}
+
+		return $this->acceptedDocumentGuard->withDocumentMutationContextLocks(
+			$this->currentMutationContext,
+			static fn(): Main\Result => new Main\Result(),
+		);
+	}
+
+	private function advanceMutationStage(
+		string $kind,
+		string $phase,
+		?callable $callback = null,
+	): Main\Result
+	{
+		if ($this->currentMutationContext === null || $this->acceptedDocumentGuard === null)
+		{
+			$result = $callback === null ? new Main\Result() : $callback();
+
+			return $result instanceof Main\Result ? $result : new Main\Result();
+		}
+
+		$result = $this->acceptedDocumentGuard->transitionDocumentMutationStage(
+			$this->currentMutationContext,
+			$kind,
+			$phase,
+			$callback,
+		);
+		if ($result->isSuccess() && ($result->getData()['context'] ?? null) instanceof DocumentMutationContext)
+		{
+			$this->currentMutationContext = $result->getData()['context'];
+		}
+
+		return $result;
+	}
+
 	private function fillAndValidateHcmLinkEmployees(Item\Document $document, Item\MemberCollection $members): Main\Result
 	{
-		if (!$document->hcmLinkCompanyId || !$this->hcmLinkService->isAvailable())
+		if (!$document->hcmLinkCompanyId)
+		{
+			return new Main\Result();
+		}
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
+		if (!$this->hcmLinkService->isAvailable())
 		{
 			return new Main\Result();
 		}
@@ -738,10 +1122,20 @@ class ConfigureDocument implements Contract\Operation
 			return new Main\Result();
 		}
 
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 		$this->hcmLinkService->fillOneLinkedMembersWithEmployeeId($document, $notFilled, $document->representativeId);
 
 		// The rule of who blocks the send is asked after the positions are filled: before that step the
 		// position is empty for everyone, the mapped members included.
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 		$blocking = $this->hcmLinkService->resolveBlockingMembers($document, $notFilled);
 		if (!$blocking->isEmpty())
 		{
@@ -750,61 +1144,102 @@ class ConfigureDocument implements Contract\Operation
 			));
 		}
 
-		foreach ($notFilled as $member)
-		{
-			$result = $this->memberRepository->update($member);
-			if (!$result->isSuccess())
+		$write = function() use ($notFilled): Main\Result {
+			foreach ($notFilled as $member)
 			{
-				return $result;
+				$result = $this->memberRepository->update($member);
+				if (!$result->isSuccess())
+				{
+					return $result;
+				}
 			}
-		}
 
-		return new Main\Result();
+			return new Main\Result();
+		};
+
+		return $this->currentMutationContext !== null && $this->acceptedDocumentGuard !== null
+			? $this->acceptedDocumentGuard->withDocumentMutationContextLocks(
+				$this->currentMutationContext,
+				$write,
+			)
+			: $write();
 	}
 
 	private function validateHcmLinkSetting(Item\Document $document): Main\Result
 	{
-		if (!$document->hcmLinkCompanyId || !$this->hcmLinkService->isAvailable())
+		if (!$document->hcmLinkCompanyId)
+		{
+			return new Main\Result();
+		}
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
+		if (!$this->hcmLinkService->isAvailable())
 		{
 			return new Main\Result();
 		}
 
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 		if (!$this->hcmLinkService->isCompanyExistWithId($document->hcmLinkCompanyId))
 		{
 			return (new Main\Result())->addError(new Main\Error('Company not found'));
 		}
 
-		if (
-			$document->externalDateCreateSourceType === Type\Document\ExternalDateCreateSourceType::HCMLINK
-			&& !$this->hcmLinkFieldService->isDateSettingFieldById($document->hcmLinkDateSettingId)
-		) {
-			return (new Main\Result())->addError(
-				new Main\Error(
-					Main\Localization\Loc::getMessage('SIGN_OPERATION_CONFIGURE_DOCUMENT_HCMLINK_SETTING_INVALID_DATE'),
-				),
-			);
+		if ($document->externalDateCreateSourceType === Type\Document\ExternalDateCreateSourceType::HCMLINK)
+		{
+			$lease = $this->checkMutationLease();
+			if (!$lease->isSuccess())
+			{
+				return $lease;
+			}
+			if (!$this->hcmLinkFieldService->isDateSettingFieldById($document->hcmLinkDateSettingId))
+			{
+				return (new Main\Result())->addError(
+					new Main\Error(
+						Main\Localization\Loc::getMessage('SIGN_OPERATION_CONFIGURE_DOCUMENT_HCMLINK_SETTING_INVALID_DATE'),
+					),
+				);
+			}
 		}
 
-		if (
-			$document->externalIdSourceType === Type\Document\ExternalIdSourceType::HCMLINK
-			&& !$this->hcmLinkFieldService->isExternalIdSettingFieldById($document->hcmLinkExternalIdSettingId)
-		) {
-			return (new Main\Result())->addError(
-				new Main\Error(
-					Main\Localization\Loc::getMessage('SIGN_OPERATION_CONFIGURE_DOCUMENT_HCMLINK_SETTING_INVALID_EXTERNAL_ID'),
-				),
-			);
+		if ($document->externalIdSourceType === Type\Document\ExternalIdSourceType::HCMLINK)
+		{
+			$lease = $this->checkMutationLease();
+			if (!$lease->isSuccess())
+			{
+				return $lease;
+			}
+			if (!$this->hcmLinkFieldService->isExternalIdSettingFieldById($document->hcmLinkExternalIdSettingId))
+			{
+				return (new Main\Result())->addError(
+					new Main\Error(
+						Main\Localization\Loc::getMessage('SIGN_OPERATION_CONFIGURE_DOCUMENT_HCMLINK_SETTING_INVALID_EXTERNAL_ID'),
+					),
+				);
+			}
 		}
 
-		if (
-			$document->hcmLinkDocumentTypeSettingId > 0
-			&& !$this->hcmLinkFieldService->isDocumentTypeSettingFieldById($document->hcmLinkDocumentTypeSettingId)
-		) {
-			return (new Main\Result())->addError(
-				new Main\Error(
-					Main\Localization\Loc::getMessage('SIGN_OPERATION_CONFIGURE_DOCUMENT_HCMLINK_SETTING_INVALID_DOCUMENT_TYPE'),
-				),
-			);
+		if ($document->hcmLinkDocumentTypeSettingId > 0)
+		{
+			$lease = $this->checkMutationLease();
+			if (!$lease->isSuccess())
+			{
+				return $lease;
+			}
+			if (!$this->hcmLinkFieldService->isDocumentTypeSettingFieldById($document->hcmLinkDocumentTypeSettingId))
+			{
+				return (new Main\Result())->addError(
+					new Main\Error(
+						Main\Localization\Loc::getMessage('SIGN_OPERATION_CONFIGURE_DOCUMENT_HCMLINK_SETTING_INVALID_DOCUMENT_TYPE'),
+					),
+				);
+			}
 		}
 
 		return new Main\Result();

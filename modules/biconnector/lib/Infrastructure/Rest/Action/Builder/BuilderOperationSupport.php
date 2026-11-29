@@ -85,6 +85,12 @@ trait BuilderOperationSupport
 		{
 			$refusal->setData(['reason' => $reason]);
 		}
+		// The argument a refusal names goes to `validation[].field`, so the client knows which one to fix.
+		$path = $result->getData()['argumentPath'] ?? null;
+		if (is_string($path) && $result->getErrors()[0]->getCode() === FailureCode::InvalidArgument->value)
+		{
+			$refusal->setData(['argumentPath' => $path]);
+		}
 
 		return $this->requireResultData($refusal, $entityId);
 	}

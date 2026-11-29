@@ -14,7 +14,7 @@ final class DatabaseErrorDiagnostic
 {
 	public const TABLES = [
 		'b_disk_vibeoffice_delivery', 'b_disk_vo_webhook_policy', 'b_disk_vo_document',
-		'b_disk_vo_saved_snapshot', 'b_disk_vo_session', 'b_disk_document_session',
+		'b_disk_vo_saved_snapshot', 'b_disk_vo_session', 'b_disk_document_session', 'b_disk_document_info',
 		'b_disk_object', 'b_disk_version', 'b_disk_object_lock', 'b_disk_object_path',
 		'b_disk_storage', 'b_disk_right', 'b_disk_simple_right', 'b_file', 'b_option', 'b_persistent_storage',
 	];

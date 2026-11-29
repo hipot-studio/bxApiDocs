@@ -340,7 +340,12 @@ class CVoxImplantHistory
 				if($call->getPrimaryEntityType() != '' && $call->getPrimaryEntityId() > 0)
 				{
 					$viMain = new CVoxImplantMain($arFields["PORTAL_USER_ID"]);
-					$dialogData = $viMain->GetDialogInfo($arFields['PHONE_NUMBER'], '', false);
+					$dialogData = $viMain->GetDialogInfo(
+						$arFields['PHONE_NUMBER'],
+						'',
+						false,
+						CVoxImplantMain::isExternalCallDirection($arFields['INCOMING'])
+					);
 					if(!$dialogData['UNIFIED'])
 					{
 						CVoxImplantMain::UpdateChatInfo(
@@ -859,7 +864,12 @@ class CVoxImplantHistory
 	public static function SendMessageToChat($userId, $phoneNumber, $incomingType, $message, $attach = null)
 	{
 		$ViMain = new CVoxImplantMain($userId);
-		$dialogInfo = $ViMain->GetDialogInfo($phoneNumber, "", false);
+		$dialogInfo = $ViMain->GetDialogInfo(
+			$phoneNumber,
+			"",
+			false,
+			CVoxImplantMain::isExternalCallDirection($incomingType)
+		);
 		$ViMain->SendChatMessage($dialogInfo['DIALOG_ID'], $incomingType, $message, $attach);
 
 		return true;

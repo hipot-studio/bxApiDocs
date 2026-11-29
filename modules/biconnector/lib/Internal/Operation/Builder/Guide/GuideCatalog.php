@@ -48,6 +48,7 @@ final class GuideCatalog
 		['id' => 'layout-read', 'parts' => 1],
 		['id' => 'layout-batch', 'parts' => 2],
 		['id' => 'layout-refusals', 'parts' => 1],
+		['id' => 'ref-placement', 'parts' => 2],
 	];
 
 	private const LANGUAGE_PATTERN = '/^[a-z]{2,3}$/';
@@ -69,9 +70,17 @@ final class GuideCatalog
 	/**
 	 * @return list<array{id: string, parts: int}> In the order of the table of contents; the first one is `start`.
 	 */
-	public function sections(): array
+	public function sections(bool $includePlacement = true): array
 	{
-		return $this->sections;
+		if ($includePlacement)
+		{
+			return $this->sections;
+		}
+
+		return array_values(array_filter(
+			$this->sections,
+			static fn(array $section): bool => $section['id'] !== 'ref-placement',
+		));
 	}
 
 	public function getSourceFile(): string
@@ -92,10 +101,10 @@ final class GuideCatalog
 	/**
 	 * @return list<string> Every phrase key of the guide: the rules, then titles and parts by section.
 	 */
-	public function keys(): array
+	public function keys(?array $sections = null): array
 	{
 		$keys = [self::RULES];
-		foreach ($this->sections as $section)
+		foreach ($sections ?? $this->sections() as $section)
 		{
 			$keys[] = self::phraseKey($section['id'], null);
 			for ($part = 1; $part <= $section['parts']; $part++)
@@ -112,7 +121,7 @@ final class GuideCatalog
 	 * a complete own file answers in itself, any other one in its default language. Loc would otherwise fill
 	 * the gaps of an incomplete file with the default language and serve a mix.
 	 */
-	public function languageOf(string $lang): string
+	public function languageOf(string $lang, ?array $sections = null): string
 	{
 		if (in_array($lang, self::SHIPPED_LANGUAGES, true))
 		{
@@ -120,7 +129,7 @@ final class GuideCatalog
 		}
 
 		$phrases = $this->ownPhrases($lang);
-		foreach ($this->keys() as $key)
+		foreach ($this->keys($sections) as $key)
 		{
 			if (trim($phrases[$key] ?? '') === '')
 			{

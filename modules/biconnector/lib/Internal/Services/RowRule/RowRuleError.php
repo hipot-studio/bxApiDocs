@@ -25,6 +25,10 @@ final class RowRuleError
 	public const TOO_LARGE = 'ROW_RULE_TOO_LARGE';
 	public const DESCRIPTION_TOO_LONG = 'ROW_RULE_DESCRIPTION_TOO_LONG';
 	public const DUPLICATE = 'ROW_RULE_DUPLICATE';
+	public const IN_USE = 'ROW_RULE_IN_USE';
+	public const IN_USE_LOCKED = 'ROW_RULE_IN_USE_LOCKED';
+	public const IN_USE_TOO_FEW_VALUES = 'ROW_RULE_IN_USE_TOO_FEW_VALUES';
+	public const CONFIRM_REQUIRED = 'ROW_RULE_CONFIRM_REQUIRED';
 
 	/** Code to phrase; validation reports the first error in this order. */
 	private const PHRASES = [
@@ -41,6 +45,10 @@ final class RowRuleError
 		self::TOO_LARGE => 'BICONNECTOR_ROW_RULE_ERROR_TOO_LARGE',
 		self::DESCRIPTION_TOO_LONG => 'BICONNECTOR_ROW_RULE_ERROR_DESCRIPTION_TOO_LONG',
 		self::DUPLICATE => 'BICONNECTOR_ROW_RULE_ERROR_DUPLICATE',
+		self::IN_USE => 'BICONNECTOR_ROW_RULE_ERROR_IN_USE',
+		self::IN_USE_LOCKED => 'BICONNECTOR_ROW_RULE_ERROR_IN_USE_LOCKED',
+		self::IN_USE_TOO_FEW_VALUES => 'BICONNECTOR_ROW_RULE_ERROR_IN_USE_TOO_FEW_VALUES',
+		self::CONFIRM_REQUIRED => 'BICONNECTOR_ROW_RULE_ERROR_CONFIRM_REQUIRED',
 	];
 
 	/** Codes whose phrase names the limit taken from `customData['limit']`. */

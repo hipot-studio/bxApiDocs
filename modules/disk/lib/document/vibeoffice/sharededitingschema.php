@@ -17,6 +17,7 @@ final class SharedEditingSchema
 	private const SESSION_LEGACY_FIELDS = [
 		'ID', 'HOST_DOC_KEY', 'API_SESSION_ID', 'DOCUMENT_SESSION_ID', 'OPEN_TOKEN', 'EDITOR_KEY', 'REV',
 		'STATUS', 'CREATE_TIME', 'UPDATE_TIME',
+		'FINAL_SAVE_DELIVERY_ID', 'FINAL_SAVE_SNAPSHOT_SEQ', 'FINAL_SAVE_EDITOR_KEY', 'SHORT_LINK_ID',
 	];
 	private const DOCUMENT_FIELDS = ['EDIT_SCOPE_VERSION', 'EDIT_FENCE_STATE', 'TERMINAL_PROOF'];
 	private const SESSION_FIELDS = [
@@ -44,6 +45,22 @@ final class SharedEditingSchema
 	private static ?\WeakMap $snapshots = null;
 	private static ?\WeakMap $sourceRevisionSnapshots = null;
 	private static ?\WeakMap $sharedDeliveryHistorySnapshots = null;
+
+	public static function hasSaveRecoveryPermit(): bool
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			return self::availableFields(
+				$pool->getConnection(), 'b_disk_vibeoffice_delivery', ['SAVE_RECOVERY_PERMIT'],
+			) !== [];
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
 
 	/** Separate from registry readiness: old revoke debt must remain processable during an upgrade. */
 	public static function hasSourceRevision(): bool

@@ -17,6 +17,8 @@ use Bitrix\Main\Security\Random;
  * nothing is downloaded or re-saved. The step owns releasing the files of the retired
  * version: delete() is the single point called on redo-branch eviction and retention.
  * Steps written before carry both manifests (manifestBefore) and are still executed.
+ * A step of a retouch series (retouchSeries mark) takes the next versions of the series in place,
+ * its undo or redo closes the series.
  */
 class UpdateMarkupPackageAction extends BaseAction
 {
@@ -24,28 +26,33 @@ class UpdateMarkupPackageAction extends BaseAction
 
 	private const ACTION = 'UPDATE_MARKUP_PACKAGE';
 
+	private const SERIES_KEY = 'retouchSeries';
+
 	/**
 	 * Params of the step for a new block version.
 	 * @param string $manifestBefore Manifest column value the version replaces, empty for the first version.
+	 * @param int|null $seriesWrittenAt Unix time of the write when the step opens a retouch series.
 	 * @return array{
 	 *     block: int,
 	 *     landing: int,
 	 *     manifestAfter: string,
 	 *     previousStepId: ?int,
 	 *     previousFileIds: int[],
-	 *     stepUid: string
+	 *     stepUid: string,
+	 *     retouchSeries?: array{writtenAt: int, closed: bool}
 	 * }
 	 */
 	public static function buildParams(
 		int $blockId,
 		int $landingId,
 		string $manifestBefore,
-		Manifest $manifestAfter
+		Manifest $manifestAfter,
+		?int $seriesWrittenAt = null
 	): array
 	{
 		$before = Manifest::fromJson($manifestBefore);
 
-		return [
+		$params = [
 			'block' => $blockId,
 			'landing' => $landingId,
 			'manifestAfter' => $manifestAfter->toJson(),
@@ -56,6 +63,54 @@ class UpdateMarkupPackageAction extends BaseAction
 			// the step identifies itself: delete() excludes its own row when collecting alive files
 			'stepUid' => Random::getString(12),
 		];
+		if ($seriesWrittenAt !== null)
+		{
+			$params[self::SERIES_KEY] = ['writtenAt' => $seriesWrittenAt, 'closed' => false];
+		}
+
+		return $params;
+	}
+
+	/**
+	 * Params of a series step that takes the next version: the step keeps the link to the version
+	 * before the series (previousStepId, previousFileIds) and its uid, so undo takes the whole series back.
+	 * @param array $params Params of the series step.
+	 * @param Manifest $manifestAfter The new version of the block.
+	 * @param int $writtenAt Unix time of the write.
+	 * @return array
+	 */
+	public static function extendSeries(array $params, Manifest $manifestAfter, int $writtenAt): array
+	{
+		$params['manifestAfter'] = $manifestAfter->toJson();
+		$params[self::SERIES_KEY] = ['writtenAt' => $writtenAt, 'closed' => false];
+
+		return $params;
+	}
+
+	/**
+	 * The series step took the next version (History::amendTop): the files of the version it held before
+	 * are released when neither the version of the series, nor the version before it, nor the current block
+	 * version, nor any other step of the landing references them.
+	 * @param array $previousParams Params the step held before the extension.
+	 * @return void
+	 */
+	public function onAmend(array $previousParams): void
+	{
+		$blockId = (int)($this->params['block'] ?? 0);
+		$landingId = (int)($this->params['landing'] ?? 0);
+		$replacedManifestJson = (string)($previousParams['manifestAfter'] ?? '');
+		if (!$blockId || !$landingId || $replacedManifestJson === ($this->params['manifestAfter'] ?? null))
+		{
+			return;
+		}
+
+		self::releaseFiles(
+			$blockId,
+			$landingId,
+			self::getManifestFileIds($replacedManifestJson),
+			(string)($this->params['stepUid'] ?? ''),
+			self::getStepFileIds($this->params),
+		);
 	}
 
 	protected function doExecute(bool $undo = true): bool
@@ -78,7 +133,14 @@ class UpdateMarkupPackageAction extends BaseAction
 			return false;
 		}
 
-		return $block->saveMarkupManifest($manifestJson !== '' ? $manifestJson : null);
+		if (!$block->saveMarkupManifest($manifestJson !== '' ? $manifestJson : null))
+		{
+			return false;
+		}
+
+		$this->closeSeries();
+
+		return true;
 	}
 
 	public static function enrichParams(array $params): array
@@ -99,31 +161,99 @@ class UpdateMarkupPackageAction extends BaseAction
 			return true;
 		}
 
-		$deadIds = self::getStepFileIds($this->params);
-		if (!$deadIds)
+		self::releaseFiles(
+			$blockId,
+			$landingId,
+			self::getStepFileIds($this->params),
+			(string)($this->params['stepUid'] ?? ''),
+		);
+
+		return true;
+	}
+
+	/**
+	 * Unbinds the given files from the block, except the kept ones and those the current block
+	 * version or any other markup step of the landing (all but the step with the given uid) references.
+	 * @param int[] $deadIds
+	 * @param int[] $keptIds
+	 */
+	private static function releaseFiles(
+		int $blockId,
+		int $landingId,
+		array $deadIds,
+		string $stepUid,
+		array $keptIds = []
+	): void
+	{
+		// only the candidates are kept: a reference found alive drops one, the history is not collected
+		$obsolete = array_fill_keys(array_diff($deadIds, $keptIds), true);
+		if (!$obsolete)
 		{
-			return true;
+			return;
 		}
 
-		$aliveIds = [];
 		$block = new Block($blockId);
 		if ($block->exist())
 		{
-			$aliveIds = self::getManifestFileIds((string)$block->getMarkupManifest());
+			$obsolete = array_diff_key(
+				$obsolete,
+				array_flip(self::getManifestFileIds((string)$block->getMarkupManifest()))
+			);
 		}
 
-		foreach (self::getOtherSteps($landingId, (string)($this->params['stepUid'] ?? '')) as $params)
+		foreach (self::getOtherSteps($landingId, $stepUid) as $params)
 		{
-			$aliveIds = array_merge($aliveIds, self::getStepFileIds($params));
+			if (!$obsolete)
+			{
+				break;
+			}
+			$obsolete = array_diff_key($obsolete, array_flip(self::getStepFileIds($params)));
 		}
 
-		$obsolete = array_diff($deadIds, array_unique($aliveIds));
 		if ($obsolete)
 		{
-			File::deleteFromBlock($blockId, array_values($obsolete));
+			File::deleteFromBlock($blockId, array_keys($obsolete));
+		}
+	}
+
+	/**
+	 * Undo or redo of a series step closes its series mark in the stored step: the series must not
+	 * be extended by a later write once its step was taken back or returned (redo puts it on top again).
+	 */
+	private function closeSeries(): void
+	{
+		$series = $this->params[self::SERIES_KEY] ?? null;
+		$stepUid = (string)($this->params['stepUid'] ?? '');
+		$landingId = (int)($this->params['landing'] ?? 0);
+		if (!is_array($series) || ($series['closed'] ?? null) !== false || $stepUid === '' || !$landingId)
+		{
+			return;
 		}
 
-		return true;
+		$res = HistoryTable::getList([
+			'select' => ['ID', 'ACTION_PARAMS'],
+			'filter' => [
+				'ENTITY_ID' => $landingId,
+				'=ENTITY_TYPE' => History::ENTITY_TYPE_LANDING,
+				'=ACTION' => self::ACTION,
+				// the serialized params carry the uid as it is: only the rows of the step are read
+				'%ACTION_PARAMS' => $stepUid,
+			],
+		]);
+		while ($row = $res->fetch())
+		{
+			$params = is_array($row['ACTION_PARAMS']) ? $row['ACTION_PARAMS'] : [];
+			if (($params['stepUid'] ?? '') !== $stepUid || !is_array($params[self::SERIES_KEY] ?? null))
+			{
+				continue;
+			}
+
+			$params[self::SERIES_KEY]['closed'] = true;
+			HistoryTable::update($row['ID'], ['ACTION_PARAMS' => $params]);
+			break;
+		}
+
+		$this->params[self::SERIES_KEY]['closed'] = true;
 	}
 
 	/**

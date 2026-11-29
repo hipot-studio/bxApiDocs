@@ -6,6 +6,7 @@ use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Error;
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\Result;
 use Bitrix\Sign\Helper\IterationHelper;
 use Bitrix\Sign\Internal\Document\TemplateFolder;
@@ -88,6 +89,29 @@ class TemplateFolderRepository
 		$models = TemplateFolderTable::query()
 			->setSelect(['*'])
 			->whereIn('ID', $ids)
+			->fetchCollection()
+		;
+
+		return $this->extractItemCollectionFromModelCollection($models);
+	}
+
+	/**
+	 * Active folders, oldest first. The filter carries the position and the permission rule of the caller;
+	 * it is joined to the condition of an active folder and can never widen it.
+	 */
+	public function listVisible(ConditionTree $filter, int $limit): Item\Document\TemplateFolderCollection
+	{
+		if ($limit < 1)
+		{
+			return new Item\Document\TemplateFolderCollection();
+		}
+
+		$models = TemplateFolderTable::query()
+			->setSelect(['*'])
+			->where('VISIBILITY', Type\Template\Visibility::VISIBLE->toInt())
+			->where($filter)
+			->addOrder('ID', 'ASC')
+			->setLimit($limit)
 			->fetchCollection()
 		;
 

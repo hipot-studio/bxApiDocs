@@ -30,15 +30,63 @@ use Bitrix\Main\Web\Uri;
  */
 final class WriteService
 {
-	private const MIME_TYPE = 'text/markdown';
+	/** The codes of the refusals a save answers as they are; any other code of a step is a technical failure. */
+	private const KNOWN_REFUSAL_CODES = [
+		AccessResolver::ERROR_ACCESS_DENIED,
+		AccessResolver::ERROR_FEATURE_DISABLED,
+		SessionService::ERROR_SESSION_BUSY,
+		SessionService::ERROR_CONTENT_CHANGED,
+		SessionService::ERROR_SESSION_EXPIRED,
+		ReadinessService::ERROR_TOO_LARGE,
+		ReadinessService::ERROR_ENCODING_UNSUPPORTED,
+		ReadinessService::ERROR_FILE_LOCKED,
+		ReadinessService::ERROR_FORMAT_RESTRICTED,
+		ReadinessService::ERROR_PERSONAL_QUOTA_EXCEEDED,
+	];
+
+	private const STAGE_ROOT_TRANSACTION_UNAVAILABLE = 'root_transaction_unavailable';
+	private const STAGE_ADD_VERSION = 'add_version';
+	private const STAGE_TOUCH_EMPTY = 'touch_empty';
+	private const STAGE_TOUCH_UNKNOWN_CODE = 'touch_unknown_code';
+	private const STAGE_TOUCH_FILE_NOT_LOADED = 'touch_file_not_loaded';
+	private const STAGE_RELOAD_WRITTEN_FILE = 'reload_written_file';
+	private const STAGE_REBASE_EMPTY = 'rebase_empty';
+	private const STAGE_REBASE_UNKNOWN_CODE = 'rebase_unknown_code';
+	private const STAGE_REBASE_NO_CONTEXT = 'rebase_no_context';
+	private const STAGE_TRANSACTION_FAILED = 'transaction_failed';
 
 	private readonly SessionService $sessions;
+	private readonly ?AuditTransaction $transaction;
+	private readonly AccessResolver $accessResolver;
 	private readonly ReadinessService $readiness;
+	private readonly \Closure $fileLoader;
+	private readonly ContentStager $stager;
+	private readonly WriteFailureLogger $logger;
 
-	public function __construct(?SessionService $sessions = null)
+	/**
+	 * @param AuditTransaction|null $transaction null - a transaction of its own for every write
+	 * @param callable(int, array): ?File|null $fileLoader loads the file by its id with the relations given
+	 */
+	public function __construct(
+		?SessionService $sessions = null,
+		?AuditTransaction $transaction = null,
+		?AccessResolver $accessResolver = null,
+		?ReadinessService $readiness = null,
+		?callable $fileLoader = null,
+		?ContentStager $stager = null,
+		?WriteFailureLogger $logger = null,
+	)
 	{
 		$this->sessions = $sessions ?? new SessionService();
-		$this->readiness = new ReadinessService($this->sessions);
+		$this->transaction = $transaction;
+		$this->accessResolver = $accessResolver ?? new AccessResolver();
+		$this->readiness = $readiness ?? new ReadinessService($this->sessions);
+		$this->fileLoader = $fileLoader !== null
+			? \Closure::fromCallable($fileLoader)
+			: static fn(int $id, array $with = []): ?File => File::loadById($id, $with)
+		;
+		$this->stager = $stager ?? new ContentStager();
+		$this->logger = $logger ?? new WriteFailureLogger();
 	}
 
 	/**
@@ -67,32 +115,39 @@ final class WriteService
 			return $this->refuse(ReadinessService::ERROR_ENCODING_UNSUPPORTED, $who);
 		}
 
-		$auditTransaction = new AuditTransaction(Application::getConnection());
-		if ($who->userId <= 0 || !$auditTransaction->canStartRootTransaction())
+		if ($who->userId <= 0)
 		{
 			return $this->refuse(AccessResolver::ERROR_ACCESS_DENIED, $who);
 		}
+		$auditTransaction = $this->transaction ?? new AuditTransaction(Application::getConnection());
+		if (!$auditTransaction->canStartRootTransaction())
+		{
+			return $this->failStage(self::STAGE_ROOT_TRANSACTION_UNAVAILABLE, $who);
+		}
 		$realObjectId = (int)$who->file->getRealObjectId();
 
-		$temporaryFile = null;
-		$stagedFileId = 0;
+		$prepared = $this->stager->prepare($bytes, $who->file);
+		if (!$prepared->isSuccess())
+		{
+			$error = $prepared->getErrors()[0] ?? null;
+
+			return $this->failStage(
+				$error !== null ? (string)$error->getCode() : ContentStager::STAGE_UPLOAD,
+				$who,
+				[],
+				$error?->getMessage(),
+			);
+		}
+		[
+			'temporaryFile' => $temporaryFile,
+			'stagedFileId' => $stagedFileId,
+			'stagedFileArray' => $stagedFileArray,
+		] = $prepared->getData();
+
 		$cleanupDelegated = false;
 		$written = null;
 		try
 		{
-			$temporaryFile = tempnam(sys_get_temp_dir(), 'disk-md-save-');
-			if (!is_string($temporaryFile) || file_put_contents($temporaryFile, $bytes) === false)
-			{
-				return $this->refuse(AccessResolver::ERROR_ACCESS_DENIED, $who);
-			}
-			$stagedFileId = $this->stage($temporaryFile, $who->file, strlen($bytes));
-			$stagedFileArray = $stagedFileId > 0 ? \CFile::getFileArray($stagedFileId) : false;
-			if (!$stagedFileArray)
-			{
-				return $this->refuse(AccessResolver::ERROR_ACCESS_DENIED, $who);
-			}
-			$stagedFileArray['FILE_SIZE'] = strlen($bytes);
-
 			$transactionResult = $auditTransaction->executeRoot(
 				function (AuditTransaction $transaction) use (
 					$who,
@@ -147,7 +202,13 @@ final class WriteService
 				throw $exception;
 			}
 
-			return $this->refuse(AccessResolver::ERROR_ACCESS_DENIED, $who);
+			// A step that failed under the lock has already put its own stage into the journal.
+			if ($result instanceof Result && $this->firstCode($result) === ReadinessService::ERROR_WRITE_FAILED)
+			{
+				return $this->refuse(ReadinessService::ERROR_WRITE_FAILED, $who);
+			}
+
+			return $this->failStage(self::STAGE_TRANSACTION_FAILED, $who);
 		}
 		finally
 		{
@@ -172,16 +233,21 @@ final class WriteService
 	): Result
 	{
 		$this->lockObject($realObjectId);
-		$lockedFile = File::loadById($realObjectId, ['STORAGE']);
+		$lockedFile = ($this->fileLoader)($realObjectId, ['STORAGE']);
 		if (!$lockedFile instanceof File || $lockedFile->isDeleted())
 		{
 			return $this->refuse(AccessResolver::ERROR_ACCESS_DENIED, $who);
 		}
 
-		$access = (new AccessResolver())->resolve($lockedFile, $who->userId, $who->uniqueCode, $who->externalLink);
+		$access = $this->accessResolver->resolve($lockedFile, $who->userId, $who->uniqueCode, $who->externalLink);
 		if (!$access->isSuccess())
 		{
-			return $this->refuse($this->firstCode($access), $who);
+			$code = $this->firstCode($access);
+
+			return $this->refuse(
+				in_array($code, self::KNOWN_REFUSAL_CODES, true) ? $code : AccessResolver::ERROR_ACCESS_DENIED,
+				$who,
+			);
 		}
 		/** @var EditorIdentity $lockedWho */
 		$lockedWho = $access->getData()['identity'];
@@ -211,15 +277,16 @@ final class WriteService
 			return $this->describeWriteError($lockedFile, $who);
 		}
 
-		$writtenFile = File::loadById($realObjectId);
+		// A refusal from here on rolls back the version written: the transaction fails with it.
+		$writtenFile = ($this->fileLoader)($realObjectId, []);
 		if (!$writtenFile instanceof File)
 		{
-			return $this->refuse(AccessResolver::ERROR_ACCESS_DENIED, $who);
+			return $this->failStage(self::STAGE_RELOAD_WRITTEN_FILE, $who);
 		}
 		$rebase = $this->sessions->rebase($session, (int)$writtenFile->getGlobalContentVersion());
 		if (!$rebase->isSuccess())
 		{
-			return $rebase;
+			return $this->describeRebaseRefusal($rebase, $who);
 		}
 
 		return (new Result())->setData([
@@ -247,30 +314,26 @@ final class WriteService
 		];
 	}
 
-	private function stage(string $path, File $file, int $size): int
-	{
-		$fileArray = \CFile::makeFileArray($path);
-		if (!is_array($fileArray))
-		{
-			return 0;
-		}
-		$fileArray['name'] = $file->getName();
-		$fileArray['type'] = self::MIME_TYPE;
-		$fileArray['size'] = $size;
-		// The clouds module takes the size of an empty upload from here.
-		$fileArray['file_size'] = $size;
-		$fileArray['MODULE_ID'] = Driver::INTERNAL_MODULE_ID;
-
-		return (int)\CFile::saveFile($fileArray, Driver::INTERNAL_MODULE_ID, true, true);
-	}
-
 	/**
 	 * An own session taken over by somebody else while it was out is, for the one who writes, a file changed
 	 * under them: one message (AC-033), the code still telling the lock is held.
 	 */
 	private function describeTouchRefusal(Result $touch, EditorIdentity $who): Result
 	{
-		$code = $this->firstCode($touch);
+		$codes = $this->errorCodes($touch->getErrors());
+		$code = $codes[0] ?? null;
+		if ($code === null)
+		{
+			return $this->failStage(self::STAGE_TOUCH_EMPTY, $who);
+		}
+		if ($code === SessionService::ERROR_TOUCH_FILE_NOT_LOADED)
+		{
+			return $this->failStage(self::STAGE_TOUCH_FILE_NOT_LOADED, $who);
+		}
+		if (!in_array($code, self::KNOWN_REFUSAL_CODES, true))
+		{
+			return $this->failStage(self::STAGE_TOUCH_UNKNOWN_CODE, $who, $codes);
+		}
 		if ($code !== SessionService::ERROR_SESSION_BUSY)
 		{
 			return $this->refuse($code, $who);
@@ -312,7 +375,40 @@ final class WriteService
 			return $this->refuse(ReadinessService::ERROR_FILE_LOCKED, $who);
 		}
 
-		return $this->refuse(AccessResolver::ERROR_ACCESS_DENIED, $who);
+		// The texts of the errors of File may carry names and values: only their codes go to the journal.
+		return $this->failStage(self::STAGE_ADD_VERSION, $who, $this->errorCodes($file->getErrors()));
+	}
+
+	/**
+	 * The texts of the errors of the ORM may carry names and values: neither the answer nor the journal gets them.
+	 */
+	private function describeRebaseRefusal(Result $rebase, EditorIdentity $who): Result
+	{
+		$codes = $this->errorCodes($rebase->getErrors());
+		$code = $codes[0] ?? null;
+		if ($code === null)
+		{
+			return $this->failStage(self::STAGE_REBASE_EMPTY, $who);
+		}
+		if ($code === SessionService::ERROR_REBASE_NO_CONTEXT)
+		{
+			return $this->failStage(self::STAGE_REBASE_NO_CONTEXT, $who);
+		}
+		if (!in_array($code, self::KNOWN_REFUSAL_CODES, true))
+		{
+			return $this->failStage(self::STAGE_REBASE_UNKNOWN_CODE, $who, $codes);
+		}
+
+		return $this->refuse($code, $who);
+	}
+
+	/**
+	 * @param Error[] $errors
+	 * @return string[]
+	 */
+	private function errorCodes(array $errors): array
+	{
+		return array_map(static fn(Error $error): string => (string)$error->getCode(), array_values($errors));
 	}
 
 	private function firstCode(Result $result): string
@@ -331,6 +427,24 @@ final class WriteService
 	private function sign(string $url, string $signature): string
 	{
 		return (string)(new Uri($url))->addParams(['_uls' => $signature]);
+	}
+
+	/**
+	 * A technical failure of the stage: its record goes to the journal, the editor gets write_failed.
+	 *
+	 * @param string[] $codes
+	 */
+	private function failStage(string $stage, EditorIdentity $who, array $codes = [], ?string $text = null): Result
+	{
+		$this->logger->log(
+			$stage,
+			(int)$who->file->getRealObjectId(),
+			$codes,
+			$text,
+			(string)$who->file->getName(),
+		);
+
+		return $this->refuse(ReadinessService::ERROR_WRITE_FAILED, $who);
 	}
 
 	private function refuse(string $code, EditorIdentity $who): Result

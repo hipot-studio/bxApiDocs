@@ -47,11 +47,25 @@ class ActionDictionary
 	public const ACTION_B2E_PROFILE_FIELDS_DELETE = 'ACTION_B2E_PROFILE_FIELDS_DELETE';
 	public const ACTION_B2E_MEMBER_DYNAMIC_FIELDS_DELETE = 'ACTION_B2E_MEMBER_DYNAMIC_FIELDS_DELETE';
 
+	/**
+	 * Handing documents out to a group of employees. Deliberately mapped onto the permission of
+	 * sending documents by a template to a group: the hand-out is the same act over the same
+	 * employees, only without the signing, so no permission of its own is introduced.
+	 */
+	public const ACTION_B2E_HAND_OUT_RUN = 'ACTION_B2E_HAND_OUT_RUN';
+
 	public const ACTION_B2E_SIGNERS_LIST_READ = 'ACTION_B2E_SIGNERS_LIST_READ';
 	public const ACTION_B2E_SIGNERS_LIST_EDIT = 'ACTION_B2E_SIGNERS_LIST_EDIT';
 	public const ACTION_B2E_SIGNERS_LIST_DELETE = 'ACTION_B2E_SIGNERS_LIST_DELETE';
 	public const ACTION_B2E_SIGNERS_LIST_ADD = 'ACTION_B2E_SIGNERS_LIST_ADD';
 	public const ACTION_B2E_SIGNERS_LIST_REFUSED_EDIT = 'ACTION_B2E_SIGNERS_LIST_REFUSED_EDIT';
+
+	/**
+	 * Reading the protocol of a document. No permission of its own: decided by B2E document read in BaseRule.
+	 */
+	public const ACTION_B2E_SIGNING_PROTOCOL_READ = 'ACTION_B2E_SIGNING_PROTOCOL_READ';
+
+	public const ACTION_B2E_HCM_LINK_MONITORING_READ = 'ACTION_B2E_HCM_LINK_MONITORING_READ';
 
 	public const PREFIX = "ACTION_";
 
@@ -134,11 +148,15 @@ class ActionDictionary
 			self::ACTION_B2E_PROFILE_FIELDS_DELETE => SignPermissionDictionary::SIGN_B2E_PROFILE_FIELDS_DELETE,
 			self::ACTION_B2E_MEMBER_DYNAMIC_FIELDS_DELETE => SignPermissionDictionary::SIGN_B2E_MEMBER_DYNAMIC_FIELDS_DELETE,
 
+			self::ACTION_B2E_HAND_OUT_RUN => PermissionDictionary::SIGN_CRM_SMART_B2E_DOC_ADD,
+
 			self::ACTION_B2E_SIGNERS_LIST_READ => SignPermissionDictionary::SIGN_B2E_SIGNERS_LIST_READ,
 			self::ACTION_B2E_SIGNERS_LIST_ADD => SignPermissionDictionary::SIGN_B2E_SIGNERS_LIST_ADD,
 			self::ACTION_B2E_SIGNERS_LIST_EDIT => SignPermissionDictionary::SIGN_B2E_SIGNERS_LIST_EDIT,
 			self::ACTION_B2E_SIGNERS_LIST_DELETE => SignPermissionDictionary::SIGN_B2E_SIGNERS_LIST_DELETE,
 			self::ACTION_B2E_SIGNERS_LIST_REFUSED_EDIT => SignPermissionDictionary::SIGN_B2E_SIGNERS_LIST_REFUSED,
+
+			self::ACTION_B2E_HCM_LINK_MONITORING_READ => SignPermissionDictionary::SIGN_B2E_HCM_LINK_MONITORING,
 		];
 	}
 
@@ -158,6 +176,7 @@ class ActionDictionary
 			self::ACTION_B2E_MEMBER_DYNAMIC_FIELDS_DELETE,
 			self::ACTION_ACCESS_RIGHTS,
 			self::ACTION_B2E_SIGNERS_LIST_REFUSED_EDIT,
+			self::ACTION_B2E_HCM_LINK_MONITORING_READ,
 		];
 	}
 }

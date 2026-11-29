@@ -1,5 +1,6 @@
 <?php
 
+use Bitrix\Disk\Configuration as DiskConfiguration;
 use Bitrix\Disk\Document\Flipchart\BoardService;
 use Bitrix\Disk\Document\Flipchart\Configuration;
 use Bitrix\Disk\Document\Flipchart\DualMode\ConfigurationException;
@@ -25,8 +26,10 @@ use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Engine\UrlManager;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\SystemException;
+use Bitrix\Main\Web\Uri;
 use Bitrix\Disk\Internals\DiskComponent;
 use Bitrix\Main\Context;
 
@@ -45,6 +48,9 @@ class CDiskFlipchartViewerComponent extends DiskComponent
 	const DEFAULT_DISPLAY_VARIANT = 'desktop';
 
 	const MOBILE_DISPLAY_VARIANT = 'mobile';
+
+	private const DEFAULT_CHAT_BASE_URL = '/online/';
+	private const CHAT_PAGE = 'online/';
 
 	private bool $isExternalLinkMode = false;
 	private bool $isViewMode = false;
@@ -217,6 +223,20 @@ class CDiskFlipchartViewerComponent extends DiskComponent
 			|| preg_match('/^~[a-zA-Z0-9_-]+$/D', $userId) === 1;
 	}
 
+	/**
+	 * A caller that knows the right to download passes EXPORT_AS_FILE. Without it a public link fails closed,
+	 * while an authorized opening keeps the export, as the editor always offered it.
+	 */
+	private static function resolveExportAsFile(array $params): bool
+	{
+		if (array_key_exists('EXPORT_AS_FILE', $params))
+		{
+			return (bool)$params['EXPORT_AS_FILE'];
+		}
+
+		return !(bool)($params['EXTERNAL_LINK_MODE'] ?? false);
+	}
+
 	private function getDisplayVariant()
 	{
 		$variant = $this->arParams['DISPLAY_VARIANT'] ?? $_GET['variant'] ?? null;
@@ -301,12 +321,15 @@ class CDiskFlipchartViewerComponent extends DiskComponent
 		$this->arResult['ACCESS_LEVEL'] = $this->isViewMode ? 'readonly' : 'editable';
 		$this->arResult['EDIT_BOARD'] = $this->isEditMode;
 		$this->arResult['SHOW_TEMPLATES_MODAL'] = (bool)($this->arParams['SHOW_TEMPLATES_MODAL'] ?? false);
+		$this->arResult['EXPORT_AS_FILE'] = self::resolveExportAsFile($this->arParams);
 		$this->arResult['LANGUAGE'] = $this->getLanguage();
 		$this->arResult['HEADER_LOGO_URL'] = $this->getHeaderLogoUrl();
 
 		// Task wiring is only for boards served by the new service - the vendor app has no task
 		// protocol, and emptying shareElementInBitrix there would strip its own create-task item.
 		$this->arResult['TASKS_ENABLED'] = Configuration::isTasksEnabled() && $profile === ServiceProfile::New;
+		$this->arResult['DISCUSS_IN_CHAT_ENABLED'] = DiskConfiguration::isBoardDiscussInChatEnabled();
+		$this->arResult['CHAT_BASE_URL'] = $this->getChatBaseUrl();
 
 		$this->arResult['ANNOTATIONS_ENABLED'] = Configuration::isAnnotationsEnabled();
 		$this->arResult['TAGS_ENABLED'] = Configuration::isTagsEnabled();
@@ -469,6 +492,82 @@ class CDiskFlipchartViewerComponent extends DiskComponent
 		}
 
 		return '';
+	}
+
+	/**
+	 * The messenger page the chat link of a shared element opens. An external account cannot read the messenger
+	 * of the portal, and the extranet redirect from there drops the dialog, so it gets the page of its own site.
+	 */
+	private function getChatBaseUrl(): string
+	{
+		// The same checks of the current account as the extranet redirect makes: an admin stays on the portal.
+		// IsExtranetUser() is deprecated, but its replacement needs a newer extranet module.
+		if (
+			empty($this->arResult['DISCUSS_IN_CHAT_ENABLED'])
+			|| !Loader::includeModule('extranet')
+			|| !\CExtranet::IsExtranetUser()
+			|| \CExtranet::IsIntranetUser()
+		)
+		{
+			return self::DEFAULT_CHAT_BASE_URL;
+		}
+
+		$siteId = \CExtranet::GetExtranetSiteID();
+		$site = $siteId ? \CSite::GetByID($siteId)->Fetch() : false;
+		if (!is_array($site) || ($site['ACTIVE'] ?? '') !== 'Y' || !self::isPlainSiteDir((string)($site['DIR'] ?? '')))
+		{
+			return self::DEFAULT_CHAT_BASE_URL;
+		}
+
+		$path = rtrim($site['DIR'], '/') . '/' . self::CHAT_PAGE;
+		$serverName = (string)($site['SERVER_NAME'] ?? '');
+		if ($serverName === '')
+		{
+			return $path;
+		}
+
+		$origin = self::getSiteOrigin($serverName);
+
+		return $origin ? $origin->setPath($path)->getLocator() : self::DEFAULT_CHAT_BASE_URL;
+	}
+
+	private static function isPlainSiteDir(string $dir): bool
+	{
+		// A browser reads a backslash as a slash and drops tabs and line breaks, which may turn the path into
+		// an address of another origin.
+		if (!preg_match('#^/(?!/)[^\\\\\x00-\x20\x7F]*\z#', $dir))
+		{
+			return false;
+		}
+
+		$uri = new Uri($dir);
+
+		return $uri->getPath() === $dir && !$uri->isPathTraversal();
+	}
+
+	private static function getSiteOrigin(string $serverName): ?Uri
+	{
+		if (preg_match('#[\\\\\x00-\x20\x7F]#', $serverName))
+		{
+			return null;
+		}
+
+		$origin = new Uri((\CMain::IsHTTPS() ? 'https' : 'http') . '://' . $serverName);
+		$host = $origin->convertToPunycode();
+		$port = (int)$origin->getPort();
+		if (
+			!is_string($host)
+			|| !preg_match('/^[a-z0-9.-]+\z/', $host)
+			|| $port < 1
+			|| $port > 65535
+			// Only a host and a port: no credentials, path, query or fragment.
+			|| $origin->getUserInfo() . $origin->getPath() . $origin->getQuery() . $origin->getFragment() !== ''
+		)
+		{
+			return null;
+		}
+
+		return $origin;
 	}
 
 	private function getCurrentUser(): User

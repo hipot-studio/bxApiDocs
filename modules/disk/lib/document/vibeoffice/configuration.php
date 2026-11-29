@@ -108,6 +108,7 @@ final class Configuration
 	/** Publishes credentials and supplied metadata together under the administrator operation lock. */
 	public function replaceManagedCredentials(
 		array $credentials, bool $keepPrevious, array $state = [], bool $preserveWebhookSecret = false,
+		?callable $onWrittenError = null,
 	): array
 	{
 		[$managed, $current] = $this->getPublicationSource();
@@ -136,7 +137,23 @@ final class Configuration
 			];
 		}
 		$managed['credentials'] = $replacement;
-		$this->storeManagedValues($managed);
+		try
+		{
+			$this->storeManagedValues($managed);
+		}
+		catch (\Throwable $exception)
+		{
+			if ($onWrittenError === null)
+			{
+				throw $exception;
+			}
+			[$stored] = $this->getPublicationSource(true);
+			if ($stored !== $managed)
+			{
+				throw $exception;
+			}
+			$onWrittenError($exception);
+		}
 
 		return $managed;
 	}
@@ -228,6 +245,15 @@ final class Configuration
 		return $this->getValue('key_id', 'disk_vibeoffice_key_id');
 	}
 
+	public function getConnectionIdentity(bool $lock = false): string
+	{
+		[, $credentials] = $this->getPublicationSource($lock);
+
+		return OpenRecoveryBinding::calculateConnectionIdentity(
+			(string)$credentials['server'], (string)$credentials['keyId'],
+		);
+	}
+
 	/**
 	 * Secret used to sign outgoing protocol-client requests.
 	 * Backend-only: never returned to the browser / document service.
@@ -308,6 +334,17 @@ final class Configuration
 			OpenRetryPolicy::DEFAULT_BUDGET_SEC,
 			self::MAX_OPEN_BUDGET_SEC,
 		);
+	}
+
+	/** Total opening budget approved in #262137; zero disables the deadline. */
+	public function getOpeningBudgetMs(): int
+	{
+		$value = $this->getValue('opening_budget_sec', 'disk_vibeoffice_opening_budget_sec');
+		$seconds = is_numeric($value) && (float)$value >= 0
+			? (int)min((float)$value, self::MAX_OPEN_BUDGET_SEC)
+			: self::MAX_OPEN_BUDGET_SEC;
+
+		return $seconds * 1000;
 	}
 
 	/**
@@ -470,7 +507,7 @@ final class Configuration
 		return $previous;
 	}
 
-	private function getPublicationSource(): array
+	private function getPublicationSource(bool $lock = false): array
 	{
 		$pool = Application::getInstance()->getConnectionPool();
 		$pool->useMasterOnly(true);
@@ -483,7 +520,9 @@ final class Configuration
 			}
 			$query = new SqlExpression('SELECT NAME, VALUE FROM b_option WHERE MODULE_ID = ?s AND NAME IN (?@)',
 				'disk', $names);
-			$values = array_column(Application::getConnection()->query($query->compile())->fetchAll(), 'VALUE', 'NAME');
+			$values = array_column(Application::getConnection()->query(
+				$query->compile() . ($lock ? ' FOR UPDATE' : ''),
+			)->fetchAll(), 'VALUE', 'NAME');
 			$site = Application::getInstance()->getContext()?->getSite();
 			if (is_string($site) && $site !== '')
 			{
@@ -494,11 +533,17 @@ final class Configuration
 				try
 				{
 					$values = array_replace($values, array_column(
-						Application::getConnection()->query($query->compile())->fetchAll(), 'VALUE', 'NAME',
+						Application::getConnection()->query(
+							$query->compile() . ($lock ? ' FOR UPDATE' : ''),
+						)->fetchAll(), 'VALUE', 'NAME',
 					));
 				}
-				catch (\Bitrix\Main\DB\SqlQueryException)
+				catch (\Bitrix\Main\DB\SqlQueryException $exception)
 				{
+					if ($lock)
+					{
+						throw $exception;
+					}
 				}
 			}
 			$managed = [];

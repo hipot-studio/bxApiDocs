@@ -2943,7 +2943,10 @@ class DiskMcpService
 						$errorCode = 'NAME_CONFLICT';
 					}
 				}
-				elseif (!$object->canRead($securityContext))
+				elseif (
+					!$object->canRead($securityContext)
+					|| ($operation === 'copy' && !$object->canDownload($securityContext))
+				)
 				{
 					$errorCode = 'ACCESS_DENIED';
 				}

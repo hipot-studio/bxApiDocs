@@ -37,7 +37,8 @@ final class HtmlAiTerminalHandler
 
 			$operationId = $message->getUuid();
 			$context = $message->getParams()->get(Params::COPILOT_PAGE_CONTEXT)->getValue();
-			$fileId = $context['custom']['disk']['file']['objectId'] ?? null;
+			$fileContext = $context['custom']['disk']['file'] ?? [];
+			$fileId = $fileContext['objectId'] ?? $fileContext['objectid'] ?? null;
 			if (
 				!is_string($operationId) || !AiLockService::isValidOperationId($operationId)
 				|| (!is_int($fileId) && !is_string($fileId))

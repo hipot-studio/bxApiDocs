@@ -20,11 +20,14 @@ use Bitrix\Sign\Result\Service\Integration\HumanResources\HcmLinkJobsCheckResult
 use Bitrix\Sign\Service\Api\Document\FieldService;
 use Bitrix\Sign\Service\Cache\Memory\Sign\UserCache;
 use Bitrix\Sign\Service\Container;
+use Bitrix\Sign\Service\HandOut\HandOutDocumentService;
 use Bitrix\Sign\Service\Integration\HumanResources\HcmLinkFieldService;
 use Bitrix\Sign\Service\Integration\HumanResources\HcmLinkService;
 use Bitrix\Sign\Service\Providers\ProfileProvider;
 use Bitrix\Sign\Service\Result\Sign\Block\B2eRequiredFieldsResult;
 use Bitrix\Sign\Service\Sign\MemberService;
+use Bitrix\Sign\Service\Sign\Wizard\AcceptedDocumentGuard;
+use Bitrix\Sign\Service\Sign\Wizard\DocumentMutationContext;
 use Bitrix\Sign\Type;
 use Bitrix\Main\Localization\Loc;
 
@@ -47,9 +50,15 @@ final class FillFields implements Contract\Operation
 	private readonly \Bitrix\Sign\Blanks\Block\Factory $blockFactory;
 	private readonly MemberService $memberService;
 	private readonly HcmLinkService $hcmLinkService;
+	private ?DocumentMutationContext $currentMutationContext;
+	private readonly ?\Closure $profileFieldUpdater;
+	private readonly HandOutDocumentService $handOutDocumentService;
 
 	public function __construct(
 		private readonly Item\Document $document,
+		private readonly ?DocumentMutationContext $mutationContext = null,
+		private readonly ?AcceptedDocumentGuard $acceptedDocumentGuard = null,
+		?callable $profileFieldUpdater = null,
 	)
 	{
 		$this->fieldFactory = new Factory\Field();
@@ -68,6 +77,11 @@ final class FillFields implements Contract\Operation
 		$this->blockFactory = new \Bitrix\Sign\Blanks\Block\Factory();
 		$this->memberService = Container::instance()->getMemberService();
 		$this->hcmLinkService = Container::instance()->getHcmLinkService();
+		$this->currentMutationContext = $this->mutationContext;
+		$this->profileFieldUpdater = $profileFieldUpdater === null
+			? null
+			: \Closure::fromCallable($profileFieldUpdater);
+		$this->handOutDocumentService = Container::instance()->getHandOutDocumentService();
 	}
 
 	public function launch(): FillFieldsResult|Main\Result
@@ -116,28 +130,55 @@ final class FillFields implements Contract\Operation
 		$this->hcmLinkValueReferenceMap = new Item\Field\HcmLink\HcmLinkFieldDelayedValueReferenceMap();
 		$this->hcmLinkValueReferenceMap->addByDocument($this->document);
 
+		$templateFilling = $this->findHandOutTemplateFilling($members);
+		if ($this->handOutDocumentService->isHandOutDocument($this->document))
+		{
+			$this->fieldValueFactory->setHandOutDocumentFields($templateFilling?->documentFields ?? []);
+		}
+		$companySideBlocks = $templateFilling === null || !$templateFilling->hasCompanySide
+			? new Item\BlockCollection()
+			: $blocks->filter(fn(Item\Block $block): bool => $this->handOutDocumentService->isCompanySideBlock($block))
+		;
+		$companySideFields = [];
+		$companySideValues = [];
+
 		foreach ($members as $member)
 		{
+			$document = $templateFilling === null
+				? $this->document
+				: $this->handOutDocumentService->makeRecipientDocument($templateFilling, (int)$member->entityId)
+			;
 			$roleBlocks = $blocks->filterByRole($member->role);
 
 			$requestFields = new Item\Api\Property\Request\Field\Fill\FieldCollection();
 			$hasFullNameField = false;
 			foreach ($roleBlocks as $block)
 			{
-				$fields = $this->fieldFactory->createByBlocks(new Item\BlockCollection($block), $member, $this->document);
+				$fields = $this->fieldFactory->createByBlocks(new Item\BlockCollection($block), $member, $document);
 				foreach ($fields as $field)
 				{
 					if ($field->type === Type\FieldType::FULL_NAME)
 					{
 						$hasFullNameField = true;
 					}
-					$this->addFieldValueToRequest($block, $field, $member, $requestFields);
+					$this->addFieldValueToRequest($block, $field, $member, $requestFields, $document);
 				}
 			}
 			$this->appendB2eRequiredFields($member, $requestFields);
 			if ($hasFullNameField)
 			{
-				$this->appendFullNamePartFields($member, $requestFields);
+				$this->appendFullNamePartFields($member, $requestFields, $document);
+			}
+			if ($templateFilling?->hasCompanySide)
+			{
+				$this->appendHandOutCompanySideFields(
+					$this->handOutDocumentService->makeCompanySideMember($member, $templateFilling),
+					$document,
+					$companySideBlocks,
+					$requestFields,
+					$companySideFields,
+					$companySideValues,
+				);
 			}
 
 			if (!$requestFields->isEmpty())
@@ -150,7 +191,14 @@ final class FillFields implements Contract\Operation
 
 		if (empty($membersFields->toArray()))
 		{
-			$this->memberRepository->markAsConfigured($members);
+			$result = $this->advanceMutationStage(
+				DocumentMutationContext::PHASE_LOCAL_FIELDS_COMMITTED,
+				fn(): Main\Result => $this->memberRepository->markAsConfigured($members),
+			);
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
 
 			return $this->makeResult($members->count());
 		}
@@ -166,21 +214,86 @@ final class FillFields implements Contract\Operation
 			return new FillFieldsResult(false);
 		}
 
-		$response = $this->apiDocumentFieldService->fill(
-			new Item\Api\Document\Field\FillRequest(
-				$this->document->uid,
-				$membersFields,
-			),
-		);
+		$check = $this->checkMutationLease();
+		if (!$check->isSuccess())
+		{
+			return $check;
+		}
+		try
+		{
+			$response = $this->apiDocumentFieldService->fill(
+				new Item\Api\Document\Field\FillRequest(
+					$this->document->uid,
+					$membersFields,
+				),
+			);
+		}
+		catch (\Throwable $exception)
+		{
+			if ($this->currentMutationContext !== null && $this->acceptedDocumentGuard !== null)
+			{
+				$this->acceptedDocumentGuard->markDocumentMutationUnknown($this->currentMutationContext);
+			}
+
+			throw $exception;
+		}
 
 		if (!$response->isSuccess())
 		{
 			return (new Main\Result())->addErrors($response->getErrors());
 		}
+		$result = $this->advanceMutationStage(DocumentMutationContext::PHASE_EXTERNAL_FILLED);
+		if (!$result->isSuccess())
+		{
+			return $this->keepUnknownMutation($result);
+		}
 
-		$this->memberRepository->markAsConfigured($members);
+		$result = $this->advanceMutationStage(
+			DocumentMutationContext::PHASE_LOCAL_FIELDS_COMMITTED,
+			fn(): Main\Result => $this->memberRepository->markAsConfigured($members),
+		);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
 
 		return $this->makeResult($members->count());
+	}
+
+	private function checkMutationLease(): Main\Result
+	{
+		if ($this->currentMutationContext === null || $this->acceptedDocumentGuard === null)
+		{
+			return new Main\Result();
+		}
+
+		return $this->acceptedDocumentGuard->withDocumentMutationContextLocks(
+			$this->currentMutationContext,
+			static fn(): Main\Result => new Main\Result(),
+		);
+	}
+
+	private function advanceMutationStage(string $phase, ?callable $callback = null): Main\Result
+	{
+		if ($this->currentMutationContext === null || $this->acceptedDocumentGuard === null)
+		{
+			$result = $callback === null ? new Main\Result() : $callback();
+
+			return $result instanceof Main\Result ? $result : new Main\Result();
+		}
+
+		$result = $this->acceptedDocumentGuard->transitionDocumentMutationStage(
+			$this->currentMutationContext,
+			DocumentMutationContext::KIND_FILL,
+			$phase,
+			$callback,
+		);
+		if ($result->isSuccess() && ($result->getData()['context'] ?? null) instanceof DocumentMutationContext)
+		{
+			$this->currentMutationContext = $result->getData()['context'];
+		}
+
+		return $result;
 	}
 
 	private function addFieldValueToRequest(
@@ -188,19 +301,34 @@ final class FillFields implements Contract\Operation
 		Item\Field $field,
 		Item\Member $member,
 		Item\Api\Property\Request\Field\Fill\FieldCollection $requestFields,
+		?Item\Document $document = null,
+		?array &$valueCache = null,
 	): void
 	{
 		if ($field->subfields !== null)
 		{
 			foreach ($field->subfields as $subfield)
 			{
-				$this->addFieldValueToRequest($block, $subfield, $member, $requestFields);
+				$this->addFieldValueToRequest($block, $subfield, $member, $requestFields, $document, $valueCache);
 			}
 
 			return;
 		}
 
-		$value = $this->loadFieldValue($block, $field, $member);
+		if ($valueCache === null)
+		{
+			$value = $this->loadFieldValue($block, $field, $member, $document);
+		}
+		else
+		{
+			// a value of the company side differs between recipients only by their representative
+			$cacheKey = $field->name . '|' . (int)$document?->representativeId;
+			if (!array_key_exists($cacheKey, $valueCache))
+			{
+				$valueCache[$cacheKey] = $this->loadFieldValue($block, $field, $member, $document);
+			}
+			$value = $valueCache[$cacheKey];
+		}
 		if ($value === null)
 		{
 			return;
@@ -232,11 +360,91 @@ final class FillFields implements Contract\Operation
 		);
 	}
 
-	private function loadFieldValue(Item\Block $block, Item\Field $field, Item\Member $member): ?Item\Field\Value
+	private function loadFieldValue(
+		Item\Block $block,
+		Item\Field $field,
+		Item\Member $member,
+		?Item\Document $document = null,
+	): ?Item\Field\Value
 	{
 		return $this->getFieldValueFromLocalFields($member, $field)
-			?? $this->fieldValueFactory->createByBlock($block, $field, $member, $this->document)
+			?? $this->fieldValueFactory->createByBlock($block, $field, $member, $document ?? $this->document)
 		;
+	}
+
+	/**
+	 * What the template of a hand-out document knows about the company side; null for any document but
+	 * a hand-out one.
+	 */
+	private function findHandOutTemplateFilling(Item\MemberCollection $members): ?Item\HandOut\TemplateFilling
+	{
+		if (!$this->handOutDocumentService->isHandOutDocument($this->document))
+		{
+			return null;
+		}
+
+		return $this->handOutDocumentService->findTemplateFilling(
+			$this->document,
+			array_map(static fn(Item\Member $member): int => (int)$member->entityId, $members->toArray()),
+		);
+	}
+
+	/**
+	 * The company side blocks of the copy of a hand-out recipient, filled with what the template knows
+	 * - its company, the representative of the recipient, the number and the date of the document -
+	 * under the member of the recipient (see Service\HandOut\HandOutDocumentService).
+	 *
+	 * The fields of these blocks are alike for every recipient of the portion - the company is one, and
+	 * the fields of a representative depend only on whether the recipient has one - so they are made
+	 * once and only the values are read per recipient: a block of requisites reads the requisites of
+	 * the company to make its fields.
+	 *
+	 * The values are kept for the portion the same way: the company is one, so a field of it reads the
+	 * same CRM element for every recipient, and a field of a representative is the same for everyone
+	 * the representative stands for.
+	 *
+	 * @param array<string, Item\FieldCollection> $companySideFields fields made so far in this portion
+	 * @param array<string, Item\Field\Value|null> $companySideValues values read so far in this portion
+	 */
+	private function appendHandOutCompanySideFields(
+		Item\Member $companySide,
+		Item\Document $document,
+		Item\BlockCollection $companySideBlocks,
+		Item\Api\Property\Request\Field\Fill\FieldCollection $requestFields,
+		array &$companySideFields,
+		array &$companySideValues,
+	): void
+	{
+		$hasFullNameField = false;
+		$isRepresented = $document->representativeId !== null;
+		foreach ($companySideBlocks as $index => $companySideBlock)
+		{
+			// the value of a requisite renames the block it is read for, and these blocks are read for
+			// every recipient of the portion, while the blocks of a recipient come fresh for each one
+			$block = clone $companySideBlock;
+			$fieldsKey = $index . ':' . (int)$isRepresented;
+			$fields = $companySideFields[$fieldsKey] ??= $this->fieldFactory->createByBlocks(
+				new Item\BlockCollection($block),
+				$companySide,
+				$document,
+			);
+			foreach ($fields as $field)
+			{
+				// the number and the date of the document are one field however many blocks show them
+				if (in_array($field->name, $requestFields->getNames(), true))
+				{
+					continue;
+				}
+
+				$hasFullNameField = $hasFullNameField || $field->type === Type\FieldType::FULL_NAME;
+				$this->addFieldValueToRequest($block, $field, $companySide, $requestFields, $document, $companySideValues);
+			}
+		}
+
+		if ($hasFullNameField)
+		{
+			$this->appendFullNamePartFields($companySide, $requestFields, $document);
+		}
 	}
 
 	private function checkAndSetTrusted(Item\Api\Property\Request\Field\Fill\MemberFields $memberFields): void
@@ -263,9 +471,8 @@ final class FillFields implements Contract\Operation
 			$result = $operation->launch();
 
 			$this->requiredFieldsCollection = $result instanceof B2eRequiredFieldsResult
-				? $result->collection :
-				new Item\B2e\RequiredFieldsCollection()
-			;
+				? $result->collection
+				: new Item\B2e\RequiredFieldsCollection();
 		}
 
 		return $this->requiredFieldsCollection;
@@ -281,7 +488,7 @@ final class FillFields implements Contract\Operation
 	private function releaseLock(): bool
 	{
 		return Main\Application::getConnection()
-		  ->unlock($this->getLockName())
+			->unlock($this->getLockName())
 		;
 	}
 
@@ -371,6 +578,11 @@ final class FillFields implements Contract\Operation
 			return new HcmLinkFieldLoadResult(true);
 		}
 
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 		$result = $this->hcmLinkService->isAllJobsDone($this->getMemberJobIds($members));
 		if (!$result instanceof HcmLinkJobsCheckResult)
 		{
@@ -425,14 +637,31 @@ final class FillFields implements Contract\Operation
 		{
 			$notRequestedEmployeeIds[] = $member->employeeId;
 		}
-		$result = $this->hcmLinkFieldService
-			->requestFieldValues(
-				$this->document->hcmLinkCompanyId,
-				$notRequestedEmployeeIds,
-				$fieldIds,
-				$signerMemberIdByEmployeeIdMap,
-			)
-		;
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
+		try
+		{
+			$result = $this->hcmLinkFieldService
+				->requestFieldValues(
+					$this->document->hcmLinkCompanyId,
+					$notRequestedEmployeeIds,
+					$fieldIds,
+					$signerMemberIdByEmployeeIdMap,
+				)
+			;
+		}
+		catch (\Throwable $exception)
+		{
+			if ($this->currentMutationContext !== null && $this->acceptedDocumentGuard !== null)
+			{
+				$this->acceptedDocumentGuard->markDocumentMutationUnknown($this->currentMutationContext);
+			}
+
+			throw $exception;
+		}
 
 		if (!$result instanceof HcmLinkFieldRequestResult)
 		{
@@ -440,18 +669,49 @@ final class FillFields implements Contract\Operation
 		}
 
 		$jobId = $result->jobId;
-
-		foreach ($notRequested as $member)
+		if ($this->currentMutationContext !== null && $this->acceptedDocumentGuard !== null)
 		{
-			$member->hcmLinkJobId = $jobId;
-			$updateResult = $this->memberRepository->update($member);
-			if (!$updateResult->isSuccess())
+			$detailsResult = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+				$this->currentMutationContext,
+				['hcmJobId' => $jobId],
+			);
+			if (!$detailsResult->isSuccess())
 			{
-				return $updateResult;
+				return $this->keepUnknownMutation($detailsResult);
 			}
+			$this->currentMutationContext = $detailsResult->getData()['context'];
 		}
 
-		return new Main\Result();
+		$write = function() use ($notRequested, $jobId): Main\Result {
+			foreach ($notRequested as $member)
+			{
+				$member->hcmLinkJobId = $jobId;
+				$updateResult = $this->memberRepository->update($member);
+				if (!$updateResult->isSuccess())
+				{
+					return $updateResult;
+				}
+			}
+
+			return new Main\Result();
+		};
+
+		$writeResult = $this->currentMutationContext !== null && $this->acceptedDocumentGuard !== null
+			? $this->acceptedDocumentGuard->withDocumentMutationContextLocks($this->currentMutationContext, $write)
+			: $write();
+
+		return $writeResult->isSuccess() ? $writeResult : $this->keepUnknownMutation($writeResult);
+	}
+
+	private function keepUnknownMutation(Main\Result $result): Main\Result
+	{
+		if ($this->currentMutationContext !== null && $this->acceptedDocumentGuard !== null)
+		{
+			$this->acceptedDocumentGuard->markDocumentMutationUnknown($this->currentMutationContext);
+			$result->setData(array_replace($result->getData(), ['mutationOutcomeUnknown' => true]));
+		}
+
+		return $result;
 	}
 
 	private function getMemberJobIds(Item\MemberCollection $members): array
@@ -471,6 +731,11 @@ final class FillFields implements Contract\Operation
 	private function fillDelayedValuesByReference(): Main\Result
 	{
 		// handling document fields
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 		$fieldValueResult = $this->hcmLinkFieldService->getFieldValue(
 			$this->hcmLinkValueReferenceMap->getSignerIds(),
 			$this->hcmLinkValueReferenceMap->getDocumentFieldIds(),
@@ -490,6 +755,11 @@ final class FillFields implements Contract\Operation
 		}
 
 		// handling employee fields
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 		$fieldValueResult = $this->hcmLinkFieldService->getFieldValue(
 			$this->hcmLinkValueReferenceMap->getEmployeeIds(),
 			$this->hcmLinkValueReferenceMap->getEmployeeFieldIds(),
@@ -552,6 +822,7 @@ final class FillFields implements Contract\Operation
 	private function appendFullNamePartFields(
 		Item\Member $member,
 		Item\Api\Property\Request\Field\Fill\FieldCollection $requestFields,
+		?Item\Document $document = null,
 	): void
 	{
 		if ($member->party === null || $member->role === null)
@@ -559,10 +830,11 @@ final class FillFields implements Contract\Operation
 			return;
 		}
 
+		$document ??= $this->document;
 		foreach (Factory\Field::FULL_NAME_PART_TYPES as $partType)
 		{
 			$block = $this->blockFactory->makeStubLegalReferenceBlock(
-				$this->document,
+				$document,
 				$partType,
 				$member->role,
 				$member->party,
@@ -572,12 +844,12 @@ final class FillFields implements Contract\Operation
 				continue;
 			}
 
-			$fields = $this->fieldFactory->createByBlocks(new Item\BlockCollection($block), $member, $this->document);
+			$fields = $this->fieldFactory->createByBlocks(new Item\BlockCollection($block), $member, $document);
 			foreach ($fields as $field)
 			{
 				if (!in_array($field->name, $requestFields->getNames(), true))
 				{
-					$this->addFieldValueToRequest($block, $field, $member, $requestFields);
+					$this->addFieldValueToRequest($block, $field, $member, $requestFields, $document);
 				}
 			}
 		}
@@ -646,8 +918,110 @@ final class FillFields implements Contract\Operation
 		{
 			return new Main\Result();
 		}
+		$lease = $this->checkMutationLease();
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 
-		return $this->profileProvider->updateFieldData($userId, $fieldName, $item->value);
+		return $this->updateProfileFieldWithFence($userId, $fieldName, $item->value);
+	}
+
+	private function updateProfileFieldWithFence(int $userId, string $fieldName, string $value): Main\Result
+	{
+		if ($this->currentMutationContext === null || $this->acceptedDocumentGuard === null)
+		{
+			return $this->profileFieldUpdater === null
+				? $this->profileProvider->updateFieldData($userId, $fieldName, $value)
+				: ($this->profileFieldUpdater)($userId, $fieldName, $value);
+		}
+
+		$profileEffectKey = hash('sha256', implode('|', [$userId, $fieldName]));
+		if (
+			($this->currentMutationContext->details['profileEffectKey'] ?? null) === $profileEffectKey
+			&& ($this->currentMutationContext->details['profileEffectState'] ?? null) === 'done'
+		)
+		{
+			return new Main\Result();
+		}
+		$profileLockId = $this->acceptedDocumentGuard->getProfileMutationLockId($userId);
+		$checkpoint = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+			$this->currentMutationContext,
+			[
+				'profileEffectKey' => $profileEffectKey,
+				'profileEffectState' => 'reserved',
+				'profileLockId' => $profileLockId,
+			],
+		);
+		if (!$checkpoint->isSuccess())
+		{
+			return $checkpoint;
+		}
+		$this->currentMutationContext = $checkpoint->getData()['context'];
+
+		$lockAcquired = false;
+		$result = $this->acceptedDocumentGuard->withProfileMutationLock(
+			$profileLockId,
+			function() use ($userId, $fieldName, $value, &$lockAcquired): Main\Result {
+				$lockAcquired = true;
+				$lease = $this->checkMutationLease();
+				if (!$lease->isSuccess())
+				{
+					return $lease;
+				}
+				$checkpoint = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+					$this->currentMutationContext,
+					['profileEffectState' => 'external_pending'],
+				);
+				if (!$checkpoint->isSuccess())
+				{
+					return $checkpoint;
+				}
+				$this->currentMutationContext = $checkpoint->getData()['context'];
+
+				try
+				{
+					$result = $this->profileFieldUpdater === null
+						? $this->profileProvider->updateFieldData($userId, $fieldName, $value)
+						: ($this->profileFieldUpdater)($userId, $fieldName, $value);
+				}
+				catch (\Throwable $exception)
+				{
+					$this->acceptedDocumentGuard->markDocumentMutationUnknown($this->currentMutationContext);
+
+					throw $exception;
+				}
+				if (!$result->isSuccess())
+				{
+					$this->acceptedDocumentGuard->markDocumentMutationUnknown($this->currentMutationContext);
+					$result->setData(array_replace((array)$result->getData(), ['mutationOutcomeUnknown' => true]));
+
+					return $result;
+				}
+				$lease = $this->checkMutationLease();
+				if (!$lease->isSuccess())
+				{
+					return $lease;
+				}
+				$checkpoint = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+					$this->currentMutationContext,
+					['profileEffectState' => 'done'],
+				);
+				if (!$checkpoint->isSuccess())
+				{
+					return $checkpoint;
+				}
+				$this->currentMutationContext = $checkpoint->getData()['context'];
+
+				return $result;
+			},
+		);
+		if (!$lockAcquired && !$result->isSuccess())
+		{
+			$result->setData(array_replace((array)$result->getData(), ['mutationSafeAbort' => true]));
+		}
+
+		return $result;
 	}
 
 	/**
@@ -694,7 +1068,7 @@ final class FillFields implements Contract\Operation
 		Item\Block $block,
 		Item\Field $field,
 		Item\Member $member,
-		Item\Api\Property\Request\Field\Fill\FieldCollection $requestFields
+		Item\Api\Property\Request\Field\Fill\FieldCollection $requestFields,
 	): void
 	{
 		$value = $this->loadFieldValue($block, $field, $member);

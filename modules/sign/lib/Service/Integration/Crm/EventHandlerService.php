@@ -85,12 +85,7 @@ class EventHandlerService
 		?int $initiatorUserId = null,
 	): void
 	{
-		$eventType = match ($document->status)
-		{
-			Sign\Type\DocumentStatus::STOPPED => EventData::TYPE_ON_STOPPED,
-			Sign\Type\DocumentStatus::DONE => EventData::TYPE_ON_DONE,
-			default => null,
-		};
+		$eventType = $this->getDocumentStatusEventType($document);
 
 		if (!isset($eventType))
 		{
@@ -102,6 +97,104 @@ class EventHandlerService
 			->setDocumentItem($document)
 			->addDataValue(EventData::DATA_KEY_INITIATOR, $initiatorUserId)
 		;
+
+		$this->createTimelineEvent($eventData);
+	}
+
+	private function getDocumentStatusEventType(Sign\Item\Document $document): ?string
+	{
+		return match ($document->status)
+		{
+			Sign\Type\DocumentStatus::STOPPED => $this->getStoppedDocumentEventType($document),
+			Sign\Type\DocumentStatus::DONE => $this->getDoneDocumentEventType($document),
+			default => null,
+		};
+	}
+
+	/**
+	 * An application the company accepted without signing it is not a signed
+	 * document, and the history is the only place that says so.
+	 */
+	private function getDoneDocumentEventType(Sign\Item\Document $document): string
+	{
+		if (!$this->isByEmployee($document))
+		{
+			return EventData::TYPE_ON_DONE;
+		}
+
+		return match ($document->processingMethod)
+		{
+			Sign\Type\Document\ProcessingMethod::AUTO => EventData::TYPE_ON_ACCEPTED_AUTOMATICALLY,
+			Sign\Type\Document\ProcessingMethod::REVIEW => EventData::TYPE_ON_APPROVED_BY_REPRESENTATIVE,
+			default => EventData::TYPE_ON_DONE,
+		};
+	}
+
+	/**
+	 * The reason is what tells the decision of the representative from every other way a
+	 * document ends up stopped - a deadline of the signing service, a refusal of the employee -
+	 * because the decision is the only thing that writes one.
+	 */
+	private function getStoppedDocumentEventType(Sign\Item\Document $document): string
+	{
+		$isCancelledByRepresentative = $this->isByEmployee($document)
+			&& $document->processingMethod === Sign\Type\Document\ProcessingMethod::REVIEW
+			&& ($document->cancelReason ?? '') !== ''
+		;
+
+		return $isCancelledByRepresentative
+			? EventData::TYPE_ON_CANCELED_BY_REPRESENTATIVE
+			: EventData::TYPE_ON_STOPPED
+		;
+	}
+
+	/**
+	 * The task of the processing is put once the document is already done, so what became of it is
+	 * an event of its own rather than part of the completion.
+	 *
+	 * The title is the one the task was given and travels with the event: read back at render time
+	 * it would rewrite the record on a rename and empty it on a deletion, while the history states
+	 * what happened then.
+	 */
+	public function handleProcessingTaskCreated(Sign\Item\Document $document, int $taskId, string $taskTitle): void
+	{
+		$eventData = new EventData();
+		$eventData
+			->setEventType(EventData::TYPE_ON_PROCESSING_TASK_CREATED)
+			->setDocumentItem($document)
+			->addDataValue(EventData::DATA_KEY_PROCESSING_TASK_ID, $taskId)
+			->addDataValue(EventData::DATA_KEY_PROCESSING_TASK_TITLE, $taskTitle)
+		;
+
+		$this->createProcessingTaskEvent($eventData);
+	}
+
+	/**
+	 * The document stays accepted whatever the task does, and the failure is written down
+	 * where the outcome of the application is read.
+	 */
+	public function handleProcessingTaskFailed(Sign\Item\Document $document): void
+	{
+		$eventData = new EventData();
+		$eventData
+			->setEventType(EventData::TYPE_ON_PROCESSING_TASK_FAILED)
+			->setDocumentItem($document)
+		;
+
+		$this->createProcessingTaskEvent($eventData);
+	}
+
+	/**
+	 * A document that is on no card of crm has no history to be written to: the task is put by the
+	 * change of the status, which knows nothing about where the document is shown.
+	 */
+	private function createProcessingTaskEvent(EventData $eventData): void
+	{
+		$document = $eventData->getDocumentItem();
+		if (($document->entityTypeId ?? 0) < 1 || ($document->entityId ?? 0) < 1)
+		{
+			return;
+		}
 
 		$this->createTimelineEvent($eventData);
 	}
@@ -301,6 +394,9 @@ class EventHandlerService
 			'initiatorUserId' => $eventData->getInitiatorUserId(),
 			'initiatedByType' => $document->initiatedByType->value,
 			'annulledMembersCount' => $eventData->getData()[EventData::DATA_KEY_ANNULLED_MEMBERS_COUNT] ?? null,
+			'cancelReason' => $this->resolveCancelReason($eventData),
+			'processingTaskId' => $eventData->getData()[EventData::DATA_KEY_PROCESSING_TASK_ID] ?? null,
+			'processingTaskTitle' => $eventData->getData()[EventData::DATA_KEY_PROCESSING_TASK_TITLE] ?? null,
 		]);
 
 		if ($member?->channelValue)
@@ -313,6 +409,23 @@ class EventHandlerService
 		}
 
 		return $documentData;
+	}
+
+	/**
+	 * The reason belongs to the record of the decision and to nothing else: carried by every event
+	 * of the same document, it would end up in the settings of records that say nothing about it.
+	 *
+	 * The text reaches crm as the representative typed it - trimming it or escaping it here would
+	 * store one text and show another.
+	 */
+	private function resolveCancelReason(EventData $eventData): ?string
+	{
+		if ($eventData->getEventType() !== EventData::TYPE_ON_CANCELED_BY_REPRESENTATIVE)
+		{
+			return null;
+		}
+
+		return $eventData->getDocumentItem()->cancelReason;
 	}
 
 	/**
@@ -540,6 +653,15 @@ class EventHandlerService
 			$member->status === Sign\Type\MemberStatus::DONE
 			&& $this->isDocumentMustBeStopped($member->documentId)
 			&& !$document?->isInitiatedByEmployee()
+		)
+		{
+			return null;
+		}
+
+		// the approval of the representative is the decision on the document, recorded by its end
+		if (
+			$member->status === Sign\Type\MemberStatus::DONE
+			&& Sign\Service\Sign\MemberService::isProcessingRepresentativeMember($document, $member)
 		)
 		{
 			return null;

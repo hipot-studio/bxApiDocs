@@ -15,24 +15,32 @@ use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteChatAvailabilityService
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteChatContextService;
 use Bitrix\Landing\Integration\AiAssistant\WidgetDataProvider;
 use Bitrix\Landing\Manager;
+use Bitrix\Landing\Markup\Editor\RetouchEditor;
+use Bitrix\Landing\Markup\Intake;
+use Bitrix\Landing\Markup\Manifest;
 use Bitrix\Landing\Markup\MarkupPage;
 use Bitrix\Landing\Site;
+use Bitrix\Landing\Block;
 use Bitrix\Landing\Landing;
 use Bitrix\Landing\Site\Type;
 use Bitrix\Landing\Syspage;
 use Bitrix\Landing\Hook;
 use Bitrix\Landing\Rights;
+use Bitrix\Landing\Subtype\CustomCode;
 use Bitrix\Landing\TemplateRef;
 use Bitrix\Landing\Source\Selector;
 use Bitrix\Landing\PublicAction\Demos;
 use Bitrix\Landing\Metrika;
 use Bitrix\Landing\Vibe\Vibe;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Event;
 use Bitrix\Main\EventManager;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ModuleManager;
 use Bitrix\Intranet;
+use Bitrix\Main\UI\Extension;
+use Bitrix\Main\Web\Json;
 use Bitrix\Main\Web\Uri;
 
 Loc::loadMessages(__FILE__);
@@ -48,6 +56,11 @@ class LandingViewComponent extends LandingBaseComponent
 	 */
 	private const METRIKA_ELEMENT_AUTO_PUBLICATION_ON = 'on';
 	private const METRIKA_ELEMENT_AUTO_PUBLICATION_OFF = 'off';
+	// the preview document reloaded with this parameter set to N shows the page without the retouch editor
+	private const MARKUP_EDITOR_PARAM = 'markup_editor';
+	private const MARKUP_AI_TURN_TIMEOUT_OPTION = 'markup_editor_ai_turn_timeout';
+	private const MARKUP_AI_TURN_DEFAULT_TIMEOUT_MINUTES = 65;
+	private const MARKUP_AI_TURN_ANSWER_ACTION = 'landing.markupeditor.getAnswerStatus';
 
 	/**
 	 * Total this type sites count.
@@ -68,6 +81,18 @@ class LandingViewComponent extends LandingBaseComponent
 	 * @var array<int, bool>
 	 */
 	private array $markupPageFlags = [];
+
+	/**
+	 * Retouch editor options by landing id, computed once per hit.
+	 * @var array<int, array{entry: string, landingId: int}|false>
+	 */
+	private array $markupEditorOptions = [];
+
+	/**
+	 * Carrier blocks of the retouch editor by landing id, read once per hit; null for a page without one.
+	 * @var array<int, Block|null>
+	 */
+	private array $markupEditorBlocks = [];
 
 	/**
 	 * Returns Landing preview url for device.
@@ -731,6 +756,7 @@ class LandingViewComponent extends LandingBaseComponent
 				$options['default_section'] = $this->getCurrentBlockSection($type);
 				$options['blockControlsEnabled'] = !Copilot\Manager::isAiSitesEnabled() || !$isAiSiteCreated;
 				$options['markupPage'] = $this->isMarkupPageLanding((int)$landing->getId());
+				$options['markupEditor'] = $this->getMarkupEditorOption((int)$landing->getId());
 				// the selected element change is a legacy tool: a legacy page of the selected legacy generation only
 				$options['aiSiteSelectedElementEditEnabled'] =
 					Copilot\Manager::isAiSiteSelectedElementEditEnabled()
@@ -1321,6 +1347,192 @@ class LandingViewComponent extends LandingBaseComponent
 		return $this->markupPageFlags[$landingId] ??= MarkupPage::isMarkupLanding($landingId);
 	}
 
+	/**
+	 * The retouch editor option of the page: the entry of the package and the id of the page when
+	 * the page is a custom one, the retouch editor is available and the user may edit the page;
+	 * false otherwise, so the editor keeps the frame of the custom page.
+	 * @return array{entry: string, landingId: int}|false
+	 */
+	protected function getMarkupEditorOption(int $landingId): array|false
+	{
+		return $this->markupEditorOptions[$landingId] ??= $this->resolveMarkupEditorOption($landingId);
+	}
+
+	protected function isMarkupEditorAvailable(): bool
+	{
+		return RetouchEditor::isAvailable();
+	}
+
+	protected function canEditLanding(int $landingId): bool
+	{
+		return Rights::hasAccessForLanding($landingId, Rights::ACCESS_TYPES['edit']);
+	}
+
+	/**
+	 * The editor extension reloads the preview document with markup_editor=N when it gave up the mount:
+	 * that render keeps the frame of the custom page. The parameter lives in the address of the reload only.
+	 */
+	protected function isMarkupEditorDeclined(): bool
+	{
+		return $this->request(self::MARKUP_EDITOR_PARAM) === 'N';
+	}
+
+	/**
+	 * The options of the turn controller of the retouch editor in the top window: the page, the deadline
+	 * of one turn of the agent and the action that reports the answer; false when the page has no
+	 * retouch editor.
+	 * @return array{landingId: int, timeoutMs: int, answerAction: string}|false
+	 */
+	protected function getMarkupAiTurnOptions(int $landingId): array|false
+	{
+		if ($this->getMarkupEditorOption($landingId) === false)
+		{
+			return false;
+		}
+
+		return [
+			'landingId' => $landingId,
+			'timeoutMs' => $this->getMarkupAiTurnTimeoutMinutes() * 60 * 1000,
+			'answerAction' => self::MARKUP_AI_TURN_ANSWER_ACTION,
+		];
+	}
+
+	/**
+	 * The deadline of one turn in minutes from the option of the module; a value that is not
+	 * a positive whole number gives the default.
+	 */
+	protected function getMarkupAiTurnTimeoutMinutes(): int
+	{
+		$value = trim((string)Option::get('landing', self::MARKUP_AI_TURN_TIMEOUT_OPTION));
+		if (preg_match('/^[0-9]+$/D', $value) !== 1 || (int)$value <= 0)
+		{
+			return self::MARKUP_AI_TURN_DEFAULT_TIMEOUT_MINUTES;
+		}
+
+		return (int)$value;
+	}
+
+	/**
+	 * The script of the top window that creates the turn controller of the retouch editor before the chat
+	 * panel is built; an empty string for a page without the retouch editor or without the expandable chat.
+	 * The creation is guarded, so the script does nothing until the controller extension is loaded.
+	 */
+	public function getMarkupAiTurnScript(bool $isAiAssistantChatExpandable): string
+	{
+		$options = $this->arResult['MARKUP_AI_TURN'] ?? false;
+		if (!$isAiAssistantChatExpandable || !is_array($options))
+		{
+			return '';
+		}
+
+		return 'if (BX.Landing.MarkupEditorAiTurn?.TurnController)' . "\n"
+			. '{' . "\n"
+			. "\t" . 'BX.Landing.MarkupEditorAiTurn.TurnController.create(' . Json::encode($options) . ');' . "\n"
+			. '}' . "\n"
+		;
+	}
+
+	/**
+	 * Hands the carrier of the page to the retouch editor in the preview document: the extension of
+	 * the editor is loaded and the carrier block is printed without the payload of its source, so the
+	 * sandbox frame of landing.customcode is not mounted. A page without the option is left as is.
+	 * @return bool Whether the page is shown in the retouch editor.
+	 */
+	public function prepareMarkupEditorView(): bool
+	{
+		$option = $this->arResult['MARKUP_EDITOR'] ?? false;
+		if (!is_array($option))
+		{
+			return false;
+		}
+
+		$block = $this->findMarkupEditorBlock((int)$option['landingId']);
+		if ($block === null)
+		{
+			return false;
+		}
+
+		Extension::load('landing.markup-editor');
+		CustomCode::setExternalMount((int)$block->getId());
+
+		return true;
+	}
+
+	/**
+	 * @return array{entry: string, landingId: int}|false
+	 */
+	private function resolveMarkupEditorOption(int $landingId): array|false
+	{
+		if (
+			$landingId <= 0
+			|| $this->isMarkupEditorDeclined()
+			|| !$this->isMarkupPageLanding($landingId)
+			|| !$this->isMarkupEditorAvailable()
+			|| !$this->canEditLanding($landingId)
+		)
+		{
+			return false;
+		}
+
+		$entryPath = $this->getMarkupEntryPath($landingId);
+		if ($entryPath === null)
+		{
+			return false;
+		}
+
+		return [
+			'entry' => $entryPath,
+			'landingId' => $landingId,
+		];
+	}
+
+	/**
+	 * The path of the entry of the stored package of the page. The draft of the page is read, as
+	 * the editor shows it; null for a carrier whose manifest is not saved yet.
+	 */
+	private function getMarkupEntryPath(int $landingId): ?string
+	{
+		$block = $this->findMarkupEditorBlock($landingId);
+		$manifest = $block ? Manifest::fromJson($block->getMarkupManifest()) : null;
+		// a manifest of the first version has no reverse map of links: the adapter refuses it
+		if ($manifest === null || $manifest->getVersion() < 2)
+		{
+			return null;
+		}
+		$entryPath = (string)($manifest->getEntry()['path'] ?? '');
+
+		return $entryPath !== '' ? $entryPath : null;
+	}
+
+	/**
+	 * The carrier block of the page as the editor works with it: the draft blocks, the way the edit mode
+	 * of the landing loads them; null for a page without one.
+	 */
+	private function findMarkupEditorBlock(int $landingId): ?Block
+	{
+		if (array_key_exists($landingId, $this->markupEditorBlocks))
+		{
+			return $this->markupEditorBlocks[$landingId];
+		}
+
+		$landing = $this->arResult['LANDING'] ?? null;
+		if (!$landing instanceof Landing || (int)$landing->getId() !== $landingId)
+		{
+			$editModeBefore = Landing::getEditMode();
+			Landing::setEditMode(true);
+			try
+			{
+				$landing = Landing::createInstance($landingId);
+			}
+			finally
+			{
+				Landing::setEditMode($editModeBefore);
+			}
+		}
+
+		return $this->markupEditorBlocks[$landingId] = $landing->exist() ? Intake::findCustomBlock($landing) : null;
+	}
+
 	protected function getAiSiteBindingService(): AiSiteBindingService
 	{
 		return new AiSiteBindingService();
@@ -1669,6 +1881,8 @@ class LandingViewComponent extends LandingBaseComponent
 					}
 				}
 				$this->arResult['IS_AREA'] = TemplateRef::landingIsArea($landing->getId());
+				$this->arResult['MARKUP_EDITOR'] = $this->getMarkupEditorOption((int)$landing->getId());
+				$this->arResult['MARKUP_AI_TURN'] = $this->getMarkupAiTurnOptions((int)$landing->getId());
 
 				$this->onLandingView();
 				$this->onEpilog();

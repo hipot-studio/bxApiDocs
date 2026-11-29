@@ -25,13 +25,14 @@ use Bitrix\Main\UserTable;
  * The order of the questions: the policy, the right, the format policy and the personal quota, the lock of the
  * object (while the portal uses such locks), the size, the encoding, and last the md sessions of the file.
  */
-final class ReadinessService
+class ReadinessService
 {
 	public const ERROR_TOO_LARGE = 'too_large';
 	public const ERROR_ENCODING_UNSUPPORTED = 'encoding_unsupported';
 	public const ERROR_FILE_LOCKED = 'file_locked';
 	public const ERROR_FORMAT_RESTRICTED = 'format_restricted';
 	public const ERROR_PERSONAL_QUOTA_EXCEEDED = 'personal_quota_exceeded';
+	public const ERROR_WRITE_FAILED = 'write_failed';
 
 	private const RESTRICTION_CODES = [
 		File::ERROR_FORMAT_RESTRICTED => self::ERROR_FORMAT_RESTRICTED,
@@ -101,6 +102,7 @@ final class ReadinessService
 			AccessResolver::ERROR_ACCESS_DENIED => $this->makeError($code, 'DISK_MARKDOWN_EDITOR_ERROR_ACCESS_DENIED'),
 			self::ERROR_FORMAT_RESTRICTED => new Error((new FormatEditingRestriction())->getHint(), $code),
 			self::ERROR_PERSONAL_QUOTA_EXCEEDED => new Error((new QuotaEditingRestriction())->getHint(), $code),
+			self::ERROR_WRITE_FAILED => $this->makeError($code, 'DISK_MARKDOWN_EDITOR_ERROR_WRITE_FAILED'),
 			default => $this->makeError($code, 'DISK_MARKDOWN_EDITOR_ERROR_FEATURE_DISABLED'),
 		};
 	}

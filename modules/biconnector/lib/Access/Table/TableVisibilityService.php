@@ -91,8 +91,10 @@ final class TableVisibilityService
 	/**
 	 * Returns the groups the user sees, or null when the axis is not applied.
 	 *
-	 * A group is seen by its own right of view, and by any visible table of it: a table opened by an
-	 * override of a role has to be reachable through every group it is bound to.
+	 * A group is seen by its own right of view. A group without it is seen only through a visible table
+	 * no viewable group holds: a table opened by an override of a role has to stay reachable, while a table
+	 * shared with a viewable group is reached there, the way a dashboard of several groups is shown only in
+	 * the groups the person may view.
 	 *
 	 * @return int[]|null
 	 *
@@ -203,8 +205,17 @@ final class TableVisibilityService
 			$groupIds[(int)$groupId] = (int)$groupId;
 		}
 
+		$canViewGroupTableCodes = array_fill_keys(
+			TableGroupMembershipService::getTableCodesByGroupIds(array_values($groupIds)),
+			true,
+		);
 		foreach ($allowedTableCodes as $tableCode)
 		{
+			if (isset($canViewGroupTableCodes[(string)$tableCode]))
+			{
+				continue;
+			}
+
 			foreach (TableGroupMembershipService::getGroupIdsByTableCode((string)$tableCode) as $groupId)
 			{
 				$groupIds[(int)$groupId] = (int)$groupId;

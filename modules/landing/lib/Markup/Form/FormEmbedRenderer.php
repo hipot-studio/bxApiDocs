@@ -31,12 +31,22 @@ use Bitrix\Main\Web\Json;
  *
  * The form id comes from the manifest, the security code and the loader address - from the CRM,
  * the same way the classic blocks get them (Subtype\Form::getFormById).
+ *
+ * The surface of the editor (Retouch) gets every insertion wrapped into a pair of comment markers,
+ * so a saved page is brought back to the entry by stripEditorInsertions(): the fragments between
+ * the markers and the service attribute of the hidden markers go away, nothing else is touched.
+ * The markers are plain comments: the validator of the editor rejects comments that start with
+ * `#`, `>` or `-`. The public surface and the cache of LinkRewriter never see the markers.
  */
 class FormEmbedRenderer
 {
 	public const ATTRIBUTE_OFF = 'data-bx-crm-form-off';
+	public const MARKER_OPEN = '<!--bx-markup-form-embed-->';
+	public const MARKER_CLOSE = '<!--/bx-markup-form-embed-->';
 
 	private const OFF_STYLE = '<style>[' . self::ATTRIBUTE_OFF . ']{display:none!important}</style>';
+	// an optional value of an attribute inside a tag: quoted either way or bare
+	private const ATTRIBUTE_VALUE_REGEX = '(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'>]+))?';
 	private const LINK_TAGS = ['a', 'area'];
 	private const LINK_TRIGGER_GUARD = '<script>document.addEventListener(\'click\',function(event){'
 		. 'var target=event.target;'
@@ -107,8 +117,10 @@ class FormEmbedRenderer
 
 	/**
 	 * Returns the entry document with the loaders of the bound forms and the unbound markers hidden.
+	 * For the editor every inserted fragment is wrapped into MARKER_OPEN / MARKER_CLOSE; the hiding
+	 * attribute goes in bare, a comment cannot sit inside a tag.
 	 */
-	public function render(string $entryHtml, Manifest $manifest, bool $isPublic): string
+	public function render(string $entryHtml, Manifest $manifest, bool $isPublic, bool $forEditor = false): string
 	{
 		$markers = $this->scanner->findMarkers($entryHtml);
 		if (!$markers)
@@ -168,10 +180,13 @@ class FormEmbedRenderer
 			if ($listenerKey !== null && !isset($builtListeners[$listenerKey]))
 			{
 				$builtListeners[$listenerKey] = true;
-				$listener = $this->buildDesignListener(
-					$instance['formId'],
-					$instanceIdsByListener[$listenerKey],
-					$instance['design'],
+				$listener = $this->mark(
+					$this->buildDesignListener(
+						$instance['formId'],
+						$instanceIdsByListener[$listenerKey],
+						$instance['design'],
+					),
+					$forEditor,
 				);
 			}
 
@@ -179,7 +194,7 @@ class FormEmbedRenderer
 			{
 				$insertions[$marker['tagEnd']][]
 					= $listener
-					. $this->buildLoader(self::LOADER_MODE_INLINE, $instance, $isPublic);
+					. $this->mark($this->buildLoader(self::LOADER_MODE_INLINE, $instance, $isPublic), $forEditor);
 			}
 			else
 			{
@@ -187,12 +202,12 @@ class FormEmbedRenderer
 				if (!$hasLinkGuard && $this->isLinkTag($entryHtml, $marker['tagStart']))
 				{
 					$hasLinkGuard = true;
-					$guard = self::LINK_TRIGGER_GUARD;
+					$guard = $this->mark(self::LINK_TRIGGER_GUARD, $forEditor);
 				}
 				$insertions[$marker['tagStart']][]
 					= $guard
 					. $listener
-					. $this->buildLoader(self::LOADER_MODE_CLICK, $instance, $isPublic);
+					. $this->mark($this->buildLoader(self::LOADER_MODE_CLICK, $instance, $isPublic), $forEditor);
 			}
 		}
 
@@ -201,7 +216,7 @@ class FormEmbedRenderer
 		{
 			$pageOffset = $headEnd ?? $firstBoundTagStart;
 			$insertions[$pageOffset] = array_merge(
-				[self::RESET_STYLE, self::SUBMIT_BRIDGE],
+				[$this->mark(self::RESET_STYLE, $forEditor), $this->mark(self::SUBMIT_BRIDGE, $forEditor)],
 				$insertions[$pageOffset] ?? [],
 			);
 		}
@@ -213,10 +228,48 @@ class FormEmbedRenderer
 				$insertions[$this->findTagNameEnd($entryHtml, $tagStart)][] = ' ' . self::ATTRIBUTE_OFF;
 			}
 			$styleOffset = $headEnd ?? min(array_keys($hiddenTags));
-			$insertions[$styleOffset] = array_merge([self::OFF_STYLE], $insertions[$styleOffset] ?? []);
+			$insertions[$styleOffset] = array_merge(
+				[$this->mark(self::OFF_STYLE, $forEditor)],
+				$insertions[$styleOffset] ?? [],
+			);
 		}
 
 		return $this->applyInsertions($entryHtml, $insertions);
+	}
+
+	/**
+	 * Takes the insertions of the editor surface out of the document: the fragments between the markers,
+	 * the markers themselves and the hiding attribute of the markers without a form. An attribute written
+	 * by the author is taken out too; the name inside a text or a longer attribute name is left alone.
+	 */
+	public static function stripEditorInsertions(string $html): string
+	{
+		// a document a pattern cannot process (the backtrack limit) is kept as it is, not emptied
+		if (str_contains($html, self::MARKER_OPEN))
+		{
+			$html = preg_replace(
+				'#' . preg_quote(self::MARKER_OPEN, '#') . '.*?' . preg_quote(self::MARKER_CLOSE, '#') . '#s',
+				'',
+				$html,
+			) ?? $html;
+		}
+		if (!str_contains($html, self::ATTRIBUTE_OFF))
+		{
+			return $html;
+		}
+
+		$attribute = '#\s+' . preg_quote(self::ATTRIBUTE_OFF, '#') . self::ATTRIBUTE_VALUE_REGEX . '(?=[\s/>])#';
+
+		return preg_replace_callback(
+			'#<[a-zA-Z][^\s/>]*(?:\s+[^\s=/>]+' . self::ATTRIBUTE_VALUE_REGEX . ')*\s*/?>#',
+			static fn(array $match): string => preg_replace($attribute, '', $match[0]) ?? $match[0],
+			$html,
+		) ?? $html;
+	}
+
+	private function mark(string $fragment, bool $forEditor): string
+	{
+		return $forEditor ? self::MARKER_OPEN . $fragment . self::MARKER_CLOSE : $fragment;
 	}
 
 	/**

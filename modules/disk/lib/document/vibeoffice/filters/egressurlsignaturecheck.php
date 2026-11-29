@@ -31,6 +31,7 @@ class EgressUrlSignatureCheck extends ActionFilter\Base
 	public const PARAM_EXPIRES = 'vo_exp';
 	public const PARAM_SIGNATURE = 'vo_sig';
 	public const PARAM_VERSION = 'versionId';
+	public const PARAM_SOURCE_VERSION = 'sourceVersion';
 
 	private string $secret;
 	private ?string $previousSecret;
@@ -59,6 +60,11 @@ class EgressUrlSignatureCheck extends ActionFilter\Base
 		$expires = (int)$request->getQuery(self::PARAM_EXPIRES);
 		$signature = (string)$request->getQuery(self::PARAM_SIGNATURE);
 		$versionId = (int)$request->getQuery(self::PARAM_VERSION);
+		$sourceVersion = $request->getQuery(self::PARAM_SOURCE_VERSION);
+		if ($sourceVersion !== null && (!is_string($sourceVersion) || preg_match('/^[a-f0-9]{64}$/D', $sourceVersion) !== 1))
+		{
+			return $this->deny('Invalid egress source version.');
+		}
 
 		if ($documentSessionHash === '' || $expires <= 0 || $signature === '')
 		{
@@ -70,13 +76,13 @@ class EgressUrlSignatureCheck extends ActionFilter\Base
 			return $this->deny('Egress signature is expired.');
 		}
 
-		$expected = self::sign($this->secret, $documentSessionHash, $expires, $versionId ?: null);
+		$expected = self::sign($this->secret, $documentSessionHash, $expires, $versionId ?: null, $sourceVersion);
 		if (!hash_equals($expected, $signature))
 		{
 			if (
 				$this->previousSecret === null
 				|| $this->previousSecret === ''
-				|| !hash_equals(self::sign($this->previousSecret, $documentSessionHash, $expires, $versionId ?: null), $signature)
+				|| !hash_equals(self::sign($this->previousSecret, $documentSessionHash, $expires, $versionId ?: null, $sourceVersion), $signature)
 			)
 			{
 				return $this->deny('Invalid egress signature.');
@@ -102,8 +108,10 @@ class EgressUrlSignatureCheck extends ActionFilter\Base
 	 *
 	 * versionId is bound into the signature so a source URL cannot be replayed to pull
 	 * an arbitrary version (and vice versa).
+	 * A current-file sourceVersion, when present, adds a fourth line and cannot be changed or removed.
 	 */
-	public static function sign(string $secret, string $documentSessionHash, int $expires, ?int $versionId = null): string
+	public static function sign(string $secret, string $documentSessionHash, int $expires, ?int $versionId = null,
+		?string $sourceVersion = null): string
 	{
 		if ($secret === '')
 		{
@@ -117,8 +125,22 @@ class EgressUrlSignatureCheck extends ActionFilter\Base
 			(string)$expires,
 			$versionId === null ? '' : (string)$versionId,
 		]);
+		if ($sourceVersion !== null)
+		{
+			$canonical .= "\n" . $sourceVersion;
+		}
 
 		return hash_hmac('sha256', $canonical, $secret);
+	}
+
+	public static function sourceVersion(int $fileId, int $contentVersion): string
+	{
+		return hash('sha256', $fileId . ':' . $contentVersion);
+	}
+
+	public static function versionSourceVersion(int $versionId, int $fileId): string
+	{
+		return hash('sha256', 'v:' . $versionId . ':' . $fileId);
 	}
 
 	/**
@@ -131,16 +153,22 @@ class EgressUrlSignatureCheck extends ActionFilter\Base
 		string $secret,
 		string $documentSessionHash,
 		int $ttlSeconds,
-		?int $versionId = null
+		?int $versionId = null,
+		?string $sourceVersion = null,
 	): string
 	{
 		$expires = time() + $ttlSeconds;
 
 		$uri = new Uri($absoluteUrl);
-		$uri->addParams([
+		$params = [
 			self::PARAM_EXPIRES => (string)$expires,
-			self::PARAM_SIGNATURE => self::sign($secret, $documentSessionHash, $expires, $versionId),
-		]);
+			self::PARAM_SIGNATURE => self::sign($secret, $documentSessionHash, $expires, $versionId, $sourceVersion),
+		];
+		if ($sourceVersion !== null)
+		{
+			$params[self::PARAM_SOURCE_VERSION] = $sourceVersion;
+		}
+		$uri->addParams($params);
 
 		return $uri->getUri();
 	}

@@ -301,7 +301,7 @@ class CVoxImplantUser
 		}
 
 		$result->setData(array(
-			'server' => str_replace('voximplant.com', 'bitrixphone.com', $viAccount->GetCallServer()),
+			'server' => CVoxImplantAccount::toPublicDomain($viAccount->GetCallServer()),
 			'login' => 'user'.$userId,
 			'password' => $arUser['UF_VI_PASSWORD']
 		));
@@ -402,7 +402,7 @@ class CVoxImplantUser
 		$viAccount = new CVoxImplantAccount();
 
 		return Array(
-			'call_server' => str_replace('voximplant.com', 'bitrixphone.com', $viAccount->GetCallServer()),
+			'call_server' => CVoxImplantAccount::toPublicDomain($viAccount->GetCallServer()),
 			'user_login' => 'user'.$userId,
 			'user_password' => $userPassword,
 			'user_backphone' => $userBackphone,
@@ -417,7 +417,7 @@ class CVoxImplantUser
 	public static function getRemoteServer($update = false)
 	{
 		$viAccount = new CVoxImplantAccount();
-		return str_replace('voximplant.com', 'bitrixphone.com', $viAccount->GetCallServer($update));
+		return CVoxImplantAccount::toPublicDomain($viAccount->GetCallServer($update));
 	}
 
 	public static function getRemoteLogin($userId)
@@ -728,17 +728,18 @@ class CVoxImplantUser
 	{
 		$result = array();
 
-		$cursor = \Bitrix\Main\UserTable::getList(array(
-			'select' => array('ID'),
-			'filter' => array(
-				'=UF_VI_BACKPHONE' => '',
-				'=IS_REAL_USER' => 'Y',
-				'=IS_ONLINE' => 'Y'
-			),
-			'order' => array(
-				'ID' => 'asc'
-			)
-		));
+		$onlineSince = \Bitrix\Main\Application::getConnection()->getSqlHelper()->addSecondsToDateTime(
+			-\Bitrix\Main\UserTable::getSecondsForLimitOnline()
+		);
+
+		$cursor = \Bitrix\Main\UserTable::query()
+			->setSelect(['ID'])
+			->setFilter(['=UF_VI_BACKPHONE' => ''])
+			->where('REAL_USER', 'expr', true)
+			->where('LAST_ACTIVITY_DATE', '>', new \Bitrix\Main\DB\SqlExpression($onlineSince))
+			->setOrder(['ID' => 'asc'])
+			->exec()
+		;
 
 		while($row = $cursor->fetch())
 		{

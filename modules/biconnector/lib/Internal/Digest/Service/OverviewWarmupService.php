@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\BIConnector\Internal\Digest\Service;
 
+use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
@@ -138,6 +139,7 @@ final class OverviewWarmupService
 
 		$response = $integrator->getDashboardOverview(
 			$user,
+			CompanyStructureFullAccessPolicy::forUser($userId),
 			$externalId,
 			$filters->convertToSupersetExtraFormData($resolveResult->getData()['filters']),
 			$urlParamsResult->getData()['urlParams'],

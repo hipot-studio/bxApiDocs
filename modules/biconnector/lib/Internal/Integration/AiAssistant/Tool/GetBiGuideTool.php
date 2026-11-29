@@ -78,6 +78,7 @@ final class GetBiGuideTool extends BaseBiTool
 		$result = (new GetGuideOperation())->execute(
 			is_string($section) ? $section : null,
 			Loc::getCurrentLang(),
+			$userId,
 		);
 		if (!$result->isSuccess())
 		{

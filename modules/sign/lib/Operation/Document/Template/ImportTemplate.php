@@ -75,7 +75,7 @@ class ImportTemplate implements Operation
 			$createdDocumentId = (int)($result->getData()['documentId'] ?? null);
 			if ($createdDocumentId)
 			{
-				$this->documentService->rollbackDocument($createdDocumentId);
+				$this->documentService->rollbackNewDocument($createdDocumentId);
 			}
 
 			return $result;
@@ -90,7 +90,7 @@ class ImportTemplate implements Operation
 		$result = $this->documentService->upload($document->uid);
 		if (!$result->isSuccess())
 		{
-			$this->documentService->rollbackDocument($document->id);
+			$this->documentService->rollbackNewDocument($document->id);
 		}
 
 		return $result;

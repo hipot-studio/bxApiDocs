@@ -43,14 +43,6 @@ final class PrepareDocumentSendRequest implements Contract\Operation
 	private ?HcmLinkCompany $hcmlinkCompany;
 	private ?MyCompany $myCompany;
 
-	private const ALLOWED_FILE_TYPES = [
-		'application/pdf',
-	];
-
-	private const ALLOWED_FILE_EXTENSIONS = [
-		'pdf',
-	];
-
 	public function __construct(
 		private readonly SignDocumentRequest $request,
 		private ?ProviderCodeService $apiProviderCodeService = null,
@@ -173,23 +165,10 @@ final class PrepareDocumentSendRequest implements Contract\Operation
 			return Result::createByErrorData(message: '[files] Signing multiple files is currently not supported.');
 		}
 
-		$file = $request->fields->getFiles()[0];
-		if (!in_array($file->getFileType(), self::ALLOWED_FILE_TYPES, true))
+		$validateFileResult = (new ValidateDocumentSendFile($request->fields->getFiles()[0]))->launch();
+		if (!$validateFileResult->isSuccess())
 		{
-			return Result::createByErrorData(message: "[files] The specified file type is not supported.");
-		}
-		if (!Path::validateFilename($file->getFileName()))
-		{
-			return Result::createByErrorData(message: "[files] Invalid file name.");
-		}
-
-		$fileExtension = Path::getExtension($file->getFileName());
-		if (empty($fileExtension))
-		{
-			return Result::createByErrorData(message: "[files] Invalid file name. File extension is not specified.");
-		} elseif (!in_array($fileExtension, self::ALLOWED_FILE_EXTENSIONS, true))
-		{
-			return Result::createByErrorData(message: "[files] The specified file extension is not supported.");
+			return $validateFileResult;
 		}
 
 		$validateRegionTypeResult = $this->validateRegionTypeCode($request->fields->getRegionDocumentType());

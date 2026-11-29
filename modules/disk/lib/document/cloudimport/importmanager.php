@@ -22,6 +22,13 @@ final class ImportManager implements IErrorable
 
 	const ERROR_REQUIRED_PARAMETER          = 'DISK_IMM_22001';
 	const ERROR_COULD_NOT_FIND_CLOUD_IMPORT = 'DISK_IMM_22003';
+	public const ERROR_GOOGLE_EXPORT_UNAVAILABLE = 'DISK_IMM_22004';
+
+	private const GOOGLE_EXPORT_MIME_TYPES = [
+		'application/vnd.google-apps.document',
+		'application/vnd.google-apps.spreadsheet',
+		'application/vnd.google-apps.presentation',
+	];
 
 	/** @var  ErrorCollection */
 	protected $errorCollection;
@@ -163,15 +170,17 @@ final class ImportManager implements IErrorable
 		$fileData->setMimeType($entry->getMimeType());
 		$fileData->setSrc($tmpFile);
 
+		if (
+			$this->documentHandler instanceof Document\GoogleHandler
+			&& in_array($entry->getMimeType(), self::GOOGLE_EXPORT_MIME_TYPES, true)
+		)
+		{
+			return $this->uploadGoogleExport($entry, $fileData);
+		}
+
 		$chunkSize = self::CHUNK_SIZE;
 		$downloadedContentSize = $entry->getDownloadedContentSize();
 		$contentSize = $entry->getContentSize();
-
-		// add 1024 as bugfix on same return google wrong size for empty doc file
-		if (($contentSize == 0 || $contentSize == 1024) && $this->documentHandler instanceof Document\GoogleHandler)
-		{
-			return $this->uploadEmptyFileFromGoogle($entry, $fileData);
-		}
 
 		if($contentSize - $downloadedContentSize < $chunkSize)
 		{
@@ -195,7 +204,6 @@ final class ImportManager implements IErrorable
 		$uploadFileManager = $this->uploadFileManager;
 		$uploadFileManager
 			->setFileSize($contentSize)
-			->setEntry($entry)
 			->setToken($token)
 			->setContentRange(array($startRange, $startRange + $chunkSize - 1))
 		;
@@ -213,47 +221,72 @@ final class ImportManager implements IErrorable
 		return $entry->increaseDownloadedContentSize($chunkSize);
 	}
 
-	/**
-	 * Fix for Google. It does not get in metadata real size of empty file.
-	 * @param Entry             $entry
-	 * @param Document\FileData $fileData
-	 * @return bool
-	 * @throws IO\FileNotFoundException
-	 * @throws \Bitrix\Main\SystemException
-	 */
-	protected function uploadEmptyFileFromGoogle(Entry $entry, Document\FileData $fileData)
+	private function uploadGoogleExport(Entry $entry, Document\FileData $fileData): bool
 	{
-		$tmpFile = $fileData->getSrc();
-
-		$downloadedContentSize = $entry->getDownloadedContentSize();
-		$startRange = $downloadedContentSize;
-
-		//fix for Google. It doesn't get in metadata real size of empty file.
-		if(!$this->documentHandler->downloadFile($fileData))
+		if ($entry->isDownloaded() && $entry->getTmpFile())
 		{
-			$this->errorCollection->add($this->documentHandler->getErrors());
-			return false;
+			return true;
 		}
-		$realFile = new IO\File($tmpFile);
-		$contentSize = $realFile->getSize();
-		$entry->setContentSize($contentSize);
-		$chunkSize = $contentSize - $downloadedContentSize;
 
-		$uploadFileManager = $this->uploadFileManager;
-		$uploadFileManager
-			->setFileSize($contentSize)
-			->setEntry($entry)
-			->setContentRange(array($startRange, $startRange + $chunkSize - 1))
-		;
-		$tmpFileArray = \CFile::makeFileArray($tmpFile);
-		if(!$uploadFileManager->upload($fileData->getId(), $tmpFileArray))
+		$file = new IO\File($fileData->getSrc());
+		try
 		{
-			$this->errorCollection->add($uploadFileManager->getErrors());
-			return false;
-		}
-		$entry->linkTmpFile(TmpFile::load(array('=TOKEN' => $uploadFileManager->getToken())));
+			if (!$this->documentHandler->downloadFile($fileData))
+			{
+				$this->errorCollection->add($this->documentHandler->getErrors());
 
-		return $entry->increaseDownloadedContentSize($chunkSize);
+				return false;
+			}
+
+			$contentSize = $file->isExists() ? $file->getSize() : 0;
+			if ($contentSize <= 0)
+			{
+				$this->errorCollection->addOne(new Error(
+					'Google export is empty',
+					self::ERROR_GOOGLE_EXPORT_UNAVAILABLE,
+				));
+
+				return false;
+			}
+
+			$uploadFileManager = $this->uploadFileManager
+				->setFileSize($contentSize)
+				->setToken(null)
+				->setContentRange([0, $contentSize - 1])
+			;
+			if (!$uploadFileManager->upload($fileData->getId(), \CFile::makeFileArray($file->getPath())))
+			{
+				$this->errorCollection->add($uploadFileManager->getErrors());
+
+				return false;
+			}
+
+			$tmpFile = TmpFile::load(['=TOKEN' => $uploadFileManager->getToken()]);
+			if (!$tmpFile)
+			{
+				$this->errorCollection->addOne(new Error(
+					'Could not find the temporary export file',
+					self::ERROR_GOOGLE_EXPORT_UNAVAILABLE,
+				));
+
+				return false;
+			}
+
+			if (!$entry->completeDownload($tmpFile, $contentSize))
+			{
+				$this->errorCollection->add($entry->getErrors());
+				$tmpFile->delete();
+
+				return false;
+			}
+
+			return true;
+		}
+		finally
+		{
+			clearstatcache();
+			IO\File::deleteFile($fileData->getSrc());
+		}
 	}
 
 	/**

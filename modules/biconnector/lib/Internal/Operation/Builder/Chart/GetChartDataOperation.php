@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Internal\Operation\Builder\Chart;
 
+use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Filter\AppliedFilters;
@@ -157,6 +158,7 @@ final class GetChartDataOperation
 
 		$response = IntegratorFactory::getInstance()->getDashboardOverview(
 			$identityResult->getData()['user'],
+			CompanyStructureFullAccessPolicy::forUser($userId),
 			$externalId,
 			$supersetFilters,
 			$urlParamsResult->getData()['urlParams'],

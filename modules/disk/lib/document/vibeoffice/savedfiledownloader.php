@@ -1,0 +1,387 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Bitrix\Disk\Document\Vibeoffice;
+
+use Bitrix\Main\Error;
+use Bitrix\Main\Result;
+use Bitrix\Main\Security\Random;
+use Bitrix\Main\Web\Http\Response;
+use Bitrix\Main\Web\Http\ResponseBuilder;
+use Bitrix\Main\Web\Http\ResponseBuilderInterface;
+use Bitrix\Main\Web\Http\Stream;
+use Bitrix\Main\Web\HttpClient;
+use Bitrix\Main\Web\HttpHeaders;
+use Psr\Http\Message\StreamInterface;
+
+final class SavedFileDownloader
+{
+	public function __construct(private readonly ?\Closure $httpClientFactory = null)
+	{
+	}
+
+	public function download(string $url, ?int $requiredBytes = null, ?float $deadline = null): Result
+	{
+		$tmpFile = \CTempFile::getFileName(Random::getString(16));
+		if (!CheckDirPath($tmpFile))
+		{
+			return $this->failure($tmpFile);
+		}
+
+		$created = $this->httpClientFactory ? ($this->httpClientFactory)() : new HttpClient();
+		if (!$created instanceof HttpClient)
+		{
+			return $this->failure($tmpFile);
+		}
+		$httpClient = $created;
+		$httpClient->setRedirect(false);
+
+		$property = new \ReflectionProperty(HttpClient::class, 'responseBuilder');
+		$previousBuilder = $property->isInitialized($httpClient) ? $property->getValue($httpClient) : null;
+		if (!$previousBuilder instanceof ResponseBuilderInterface)
+		{
+			$previousBuilder = null;
+		}
+		$attempt = new DownloadAttempt($requiredBytes, $deadline);
+		$decorator = new CountingResponseBuilder($previousBuilder ?? new ResponseBuilder(), $attempt);
+
+		$downloaded = false;
+		try
+		{
+			$httpClient->setResponseBuilder($decorator);
+			try
+			{
+				$downloaded = $httpClient->download($url, $tmpFile) === true;
+			}
+			catch (\Throwable)
+			{
+				$downloaded = false;
+			}
+		}
+		finally
+		{
+			$httpClient->setResponseBuilder($previousBuilder ?? new ResponseBuilder());
+		}
+
+		$lengthMatches = $attempt->expectedBytes === null || $attempt->receivedBytes === $attempt->expectedBytes;
+		$accepted = $downloaded
+			&& $httpClient->getStatus() === 200
+			&& $attempt->responseCreated
+			&& $attempt->headerError === null
+			&& !$attempt->writeFailed
+			&& !$attempt->copyFailed
+			&& $lengthMatches
+			&& ($requiredBytes === null || $attempt->receivedBytes === $requiredBytes)
+			&& ($deadline === null || hrtime(true) / 1e9 <= $deadline)
+			&& is_file($tmpFile);
+
+		if (!$accepted)
+		{
+			return $this->failure($tmpFile);
+		}
+
+		$result = new Result();
+		$result->setData([
+			'file' => $tmpFile,
+			'status' => 200,
+			'expectedBytes' => $attempt->expectedBytes,
+			'receivedBytes' => $attempt->receivedBytes,
+		]);
+
+		return $result;
+	}
+
+	private function failure(string $tmpFile): Result
+	{
+		if (is_file($tmpFile))
+		{
+			unlink($tmpFile);
+		}
+
+		return (new Result())->addError(new Error('Could not download the saved document.', 'download_failed'));
+	}
+}
+
+final class DownloadAttempt
+{
+	public function __construct(
+		public readonly ?int $requiredBytes = null,
+		public readonly ?float $deadline = null,
+	)
+	{
+	}
+
+	public bool $responseCreated = false;
+
+	public int $receivedBytes = 0;
+
+	public ?int $expectedBytes = null;
+
+	public ?string $headerError = null;
+
+	public bool $writeFailed = false;
+
+	public bool $copyFailed = false;
+}
+
+final class CountingResponseBuilder implements ResponseBuilderInterface
+{
+	public function __construct(
+		private readonly ResponseBuilderInterface $delegate,
+		private readonly DownloadAttempt $attempt,
+	)
+	{
+	}
+
+	public function createFromString(string $response): Response
+	{
+		$this->attempt->responseCreated = true;
+		$this->attempt->receivedBytes = 0;
+		$this->attempt->expectedBytes = null;
+		$this->attempt->headerError = null;
+		$this->attempt->writeFailed = false;
+		$this->attempt->copyFailed = false;
+		$this->readOriginalLength(HttpHeaders::createFromString($response));
+		if ($this->attempt->requiredBytes !== null && $this->attempt->expectedBytes !== null
+			&& $this->attempt->expectedBytes !== $this->attempt->requiredBytes)
+		{
+			$this->attempt->headerError = 'unexpected_length';
+		}
+
+		$built = $this->delegate->createFromString($response);
+		if ($this->attempt->headerError !== null && $built->hasHeader('Content-Length'))
+		{
+			$built = $this->asResponse($built->withHeader('Content-Length', '0'));
+		}
+		elseif ($this->attempt->headerError === null && $this->attempt->expectedBytes !== null)
+		{
+			$built = $this->asResponse($built->withHeader('Content-Length', (string)$this->attempt->expectedBytes));
+		}
+
+		return $this->asResponse($built->withBody(new CountingStream($built->getBody(), $this->attempt)));
+	}
+
+	private function readOriginalLength(HttpHeaders $headers): void
+	{
+		$hasTransferEncoding = $headers->has('Transfer-Encoding');
+		$hasContentLength = $headers->has('Content-Length');
+		if ($hasTransferEncoding && $hasContentLength)
+		{
+			$this->attempt->headerError = 'ambiguous';
+
+			return;
+		}
+		if (!$hasContentLength)
+		{
+			return;
+		}
+
+		$rawValues = $headers->get('Content-Length', true);
+		if (!is_array($rawValues) || $rawValues === [])
+		{
+			$this->attempt->headerError = 'invalid';
+
+			return;
+		}
+
+		$unique = [];
+		foreach ($rawValues as $rawValue)
+		{
+			$parts = explode(',', (string)$rawValue);
+			if ($parts === [])
+			{
+				$this->attempt->headerError = 'invalid';
+
+				return;
+			}
+			foreach ($parts as $part)
+			{
+				$part = trim($part, " \t");
+				if ($part === '' || preg_match('/^\d+$/D', $part) !== 1)
+				{
+					$this->attempt->headerError = 'invalid';
+
+					return;
+				}
+				$normalized = ltrim($part, '0');
+				$number = filter_var($normalized === '' ? '0' : $normalized, FILTER_VALIDATE_INT);
+				if ($number === false)
+				{
+					$this->attempt->headerError = 'invalid';
+
+					return;
+				}
+				$unique[(int)$number] = true;
+			}
+		}
+
+		if (count($unique) !== 1)
+		{
+			$this->attempt->headerError = 'invalid';
+
+			return;
+		}
+
+		$this->attempt->expectedBytes = (int)array_key_first($unique);
+	}
+
+	private function asResponse(\Psr\Http\Message\MessageInterface $message): Response
+	{
+		if (!$message instanceof Response)
+		{
+			throw new \RuntimeException('The response builder returned an unexpected message.');
+		}
+
+		return $message;
+	}
+}
+
+final class CountingStream extends Stream
+{
+	public function __construct(
+		private readonly StreamInterface $innerBody,
+		private readonly DownloadAttempt $attempt,
+	)
+	{
+		if ($innerBody instanceof Stream)
+		{
+			parent::__construct($innerBody);
+		}
+		else
+		{
+			parent::__construct('php://temp', 'r+');
+		}
+	}
+
+	public function write(string $string): int
+	{
+		if ($this->attempt->headerError !== null
+			|| ($this->attempt->requiredBytes !== null
+				&& $this->attempt->receivedBytes + strlen($string) > $this->attempt->requiredBytes)
+			|| ($this->attempt->deadline !== null && hrtime(true) / 1e9 > $this->attempt->deadline))
+		{
+			$this->attempt->writeFailed = true;
+			throw new \RuntimeException('The content length is not usable.');
+		}
+
+		$written = $this->innerBody->write($string);
+		if ($written !== strlen($string))
+		{
+			$this->attempt->writeFailed = true;
+			throw new \RuntimeException('The response body was written only in part.');
+		}
+		$this->attempt->receivedBytes += $written;
+
+		return $written;
+	}
+
+	public function copyTo($stream)
+	{
+		$copied = $this->innerBody instanceof Stream
+			? $this->innerBody->copyTo($stream)
+			: $this->copyForeignBody($stream);
+		$size = $this->innerBody->getSize();
+		if ($copied === false || ($size !== null && $copied !== $size))
+		{
+			$this->attempt->copyFailed = true;
+		}
+
+		return $copied;
+	}
+
+	public function getSize(): ?int
+	{
+		return $this->innerBody->getSize();
+	}
+
+	public function rewind(): void
+	{
+		$this->innerBody->rewind();
+	}
+
+	public function seek(int $offset, int $whence = SEEK_SET): void
+	{
+		$this->innerBody->seek($offset, $whence);
+	}
+
+	public function tell(): int
+	{
+		return $this->innerBody->tell();
+	}
+
+	public function eof(): bool
+	{
+		return $this->innerBody->eof();
+	}
+
+	public function isSeekable(): bool
+	{
+		return $this->innerBody->isSeekable();
+	}
+
+	public function isWritable(): bool
+	{
+		return $this->innerBody->isWritable();
+	}
+
+	public function isReadable(): bool
+	{
+		return $this->innerBody->isReadable();
+	}
+
+	public function read(int $length): string
+	{
+		return $this->innerBody->read($length);
+	}
+
+	public function getContents(): string
+	{
+		return $this->innerBody->getContents();
+	}
+
+	public function __toString(): string
+	{
+		return $this->innerBody->__toString();
+	}
+
+	public function close(): void
+	{
+		$this->innerBody->close();
+	}
+
+	public function detach()
+	{
+		return $this->innerBody->detach();
+	}
+
+	public function getMetadata(?string $key = null)
+	{
+		return $this->innerBody->getMetadata($key);
+	}
+
+	private function copyForeignBody($stream): int|false
+	{
+		if ($this->innerBody->isSeekable())
+		{
+			$this->innerBody->rewind();
+		}
+		$copied = 0;
+		while (!$this->innerBody->eof())
+		{
+			$chunk = $this->innerBody->read(8192);
+			if ($chunk === '')
+			{
+				break;
+			}
+			$written = fwrite($stream, $chunk);
+			if ($written === false || $written !== strlen($chunk))
+			{
+				return false;
+			}
+			$copied += $written;
+		}
+
+		return $copied;
+	}
+}

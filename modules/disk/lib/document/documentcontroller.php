@@ -210,6 +210,21 @@ class DocumentController extends Internals\Controller
 		}
 	}
 
+	protected function checkDownloadPermissions(): void
+	{
+		$securityContext = $this->file->getStorage()->getCurrentUserSecurityContext(
+			$this->shouldCheckUnifiedLinkForFile(),
+		);
+
+		if (!$this->file->canDownload($securityContext))
+		{
+			$this->errorCollection->add([
+				new Error(Loc::getMessage('DISK_DOC_CONTROLLER_ERROR_BAD_RIGHTS'), self::ERROR_BAD_RIGHTS),
+			]);
+			$this->sendJsonErrorResponse();
+		}
+	}
+
 	protected function checkUpdatePermissions()
 	{
 		$securityContext = $this->file->getStorage()->getCurrentUserSecurityContext(
@@ -733,6 +748,9 @@ class DocumentController extends Internals\Controller
 
 	protected function processActionPublish()
 	{
+		// Publishing hands the file over to a cloud of the user, which is a download.
+		$this->checkDownloadPermissions();
+
 		if (Configuration::isEnabledObjectLock() && $this->file->getLock())
 		{
 			if (!$this->file->getLock()->canUnlock($this->getUser()->getId()))

@@ -18,6 +18,7 @@ use Bitrix\Sign\Type\Document\InitiatedByType;
 class RegisterDocumentsByTemplates implements Operation
 {
 	private readonly DocumentService $documentService;
+
 	public function __construct(
 		private readonly TemplateCollection $templates,
 		private readonly int $sendFromUserId,
@@ -70,7 +71,7 @@ class RegisterDocumentsByTemplates implements Operation
 	{
 		foreach ($createdDocumentCollection as $createdDocument)
 		{
-			$result = $this->documentService->rollbackDocument($createdDocument->document->id);
+			$result = $this->documentService->rollbackNewDocument($createdDocument->document->id);
 			$errorResult->addErrors($result->getErrors());
 		}
 

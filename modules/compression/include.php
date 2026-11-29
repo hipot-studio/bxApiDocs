@@ -2,6 +2,9 @@
 
 use Bitrix\Main\Data\Cache;
 
+/**
+ * @deprecated
+ */
 class CCompress
 {
     public static function OnPageStart()

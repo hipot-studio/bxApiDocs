@@ -17,6 +17,9 @@ use Bitrix\Main\Web\JWT;
 
 class DirectAccessCommandServiceClient implements CommandServiceClientInterface
 {
+	/** @link https://api.onlyoffice.com/docs/docs-api/additional-api/command-service/#possible-error-codes */
+	private const SERVER_ERROR_DOCUMENT_KEY_NOT_FOUND = 1;
+
 	private readonly HttpClient $http;
 	private readonly string $url;
 	private readonly string $secretKey;
@@ -64,13 +67,15 @@ class DirectAccessCommandServiceClient implements CommandServiceClientInterface
 
 		if ($this->http->post($this->url, $postFields) === false)
 		{
-			return $result->addError(new Error('Server is not available.'));
+			return $result->addError(new Error('Server is not available.', self::ERROR_SERVER_UNAVAILABLE));
 		}
 
 		$status = $this->http->getStatus();
 		if ($status !== 200)
 		{
-			return $result->addError(new Error('Server is not available. Status ' . $status));
+			return $result->addError(
+				new Error('Server is not available. Status ' . $status, self::ERROR_SERVER_UNAVAILABLE),
+			);
 		}
 
 		try
@@ -79,12 +84,18 @@ class DirectAccessCommandServiceClient implements CommandServiceClientInterface
 		}
 		catch (ArgumentException $e)
 		{
-			return $result->addError(new Error($e->getMessage()));
+			return $result->addError(new Error($e->getMessage(), self::ERROR_SERVER_UNAVAILABLE));
 		}
 
 		if (isset($response['error']) && $response['error'] !== 0)
 		{
-			return $result->addError(new Error("Server sent error code {{$response['error']}}"));
+			$code =
+				$response['error'] === self::SERVER_ERROR_DOCUMENT_KEY_NOT_FOUND
+					? self::ERROR_DOCUMENT_KEY_NOT_FOUND
+					: self::ERROR_COMMAND_FAILED
+			;
+
+			return $result->addError(new Error("Server sent error code {{$response['error']}}", $code));
 		}
 
 		return $result;

@@ -81,9 +81,8 @@ class LocalDocumentController extends Internals\Controller
 	{
 		return array(
 			'publishBlank' => array(
-				'method' => array('POST', 'GET'),
+				'method' => array('POST'),
 				'name' => 'publishBlank',
-				'check_csrf_token' => false,
 			),
 			'saveBlank' => array(
 				'method' => array('POST'),
@@ -220,8 +219,29 @@ class LocalDocumentController extends Internals\Controller
 		}
 	}
 
+	protected function checkDownloadPermissions(): void
+	{
+		$securityContext = $this->file->getStorage()->getCurrentUserSecurityContext(
+			$this->shouldCheckUnifiedLinkForFile(),
+		);
+
+		if (!$this->file->canDownload($securityContext))
+		{
+			$this->errorCollection->add([
+				new Error(Loc::getMessage('DISK_LOCAL_DOC_CONTROLLER_ERROR_BAD_RIGHTS'), self::ERROR_BAD_RIGHTS),
+			]);
+			$this->sendJsonErrorResponse();
+		}
+	}
+
 	protected function processActionDownload()
 	{
+		// The action "show" shares this method but stays on the right to read: it only shows the file.
+		if ($this->realActionName !== 'show')
+		{
+			$this->checkDownloadPermissions();
+		}
+
 		if ($this->isSpecificVersion())
 		{
 			$response = Response\BFile::createByFileId($this->version->getFileId(), $this->version->getName());

@@ -48,6 +48,12 @@ readonly class ChangeDefaultViewerServiceCommandHandler
 	 */
 	public function __invoke(ChangeDefaultViewerServiceCommand $command): void
 	{
+		// The choice is committed under the selection lock: automatic VibeOffice activation checks it under the same lock.
+		Vibeoffice\Box\CloudDocumentsSelection::withLock(fn () => $this->change($command), 10);
+	}
+
+	private function change(ChangeDefaultViewerServiceCommand $command): void
+	{
 		$transactionCallbacks = [];
 		$config = $this->getNormalCodeConfigByCustomHandlerCode($command->code);
 		$newCode = $command->code;

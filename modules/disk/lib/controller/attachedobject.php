@@ -155,6 +155,19 @@ final class AttachedObject extends Engine\Controller
 			return;
 		}
 
+		if ($attachedObject->isSpecificVersion())
+		{
+			$newFile = $attachedObject->getVersion()?->createNewFile($folder, $currentUserId, true);
+			if (!$newFile)
+			{
+				$this->addError(new Error('Could not copy file to storage for current user'));
+
+				return;
+			}
+
+			return (new File())->getAction($newFile);
+		}
+
 		//so, now we don't copy links in the method copyTo. But here we have to copy content.
 		//And after we set name to new object as it was on link.
 		$newFile = $file->getRealObject()->copyTo($folder, $currentUserId, true);
@@ -227,7 +240,15 @@ final class AttachedObject extends Engine\Controller
 			return null;
 		}
 
-		$response = Response\BFile::createByFileId($file->getFileId(), $attachedObject->getName());
+		$fileId = $attachedObject->getFileId();
+		if (!$fileId)
+		{
+			$this->addError(new Error('Could not find file'));
+
+			return null;
+		}
+
+		$response = Response\BFile::createByFileId($fileId, $attachedObject->getName());
 		$response->setCacheTime(Disk\Configuration::DEFAULT_CACHE_TIME);
 
 		return $response;

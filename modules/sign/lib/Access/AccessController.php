@@ -41,7 +41,7 @@ class AccessController extends BaseAccessController
 		$this->userModelRepository = $userModelRepository ?? $container->getAccessUserModelRepository();
 	}
 
-	public function checkByItem(string $action, Contract\Item $item, array $params = null): bool
+	public function checkByItem(string $action, Contract\Item $item, ?array $params = null): bool
 	{
 		$accessibleItem = $this->accessibleItemFactory->createFromItem($item);
 
@@ -122,7 +122,7 @@ class AccessController extends BaseAccessController
 		}
 	}
 
-	protected function loadItem(int $itemId = null): ?AccessibleItem
+	protected function loadItem(?int $itemId = null): ?AccessibleItem
 	{
 		return null;
 	}

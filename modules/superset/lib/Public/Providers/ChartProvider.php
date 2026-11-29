@@ -18,9 +18,10 @@ final class ChartProvider extends AbstractPublicEntryPoint
 		?int $page = null,
 		?int $pageSize = null,
 		?SupersetUserReferenceDto $user = null,
+		?int $datasetId = null,
 	): Result
 	{
-		return $this->getService()->list($ids, $nameFilter, $page, $pageSize, $user?->getLogin());
+		return $this->getService()->list($ids, $nameFilter, $page, $pageSize, $user?->getLogin(), $datasetId);
 	}
 
 	/**

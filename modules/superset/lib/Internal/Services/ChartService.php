@@ -35,6 +35,7 @@ final class ChartService extends AbstractSupersetContext
 		?int $page = null,
 		?int $pageSize = null,
 		?string $actAsLogin = null,
+		?int $datasetId = null,
 	): Main\Result
 	{
 		if ($actAsLogin === '')
@@ -58,6 +59,11 @@ final class ChartService extends AbstractSupersetContext
 				'opr' => 'ct',
 				'value' => $nameFilter,
 			];
+		}
+
+		if ($datasetId !== null)
+		{
+			$filter[] = ['col' => 'datasource_id', 'opr' => 'eq', 'value' => $datasetId];
 		}
 
 		$chartApi = $this->getChartApi($actAsLogin);

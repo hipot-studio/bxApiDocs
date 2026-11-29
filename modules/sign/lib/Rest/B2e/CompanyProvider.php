@@ -4,7 +4,9 @@ namespace Bitrix\Sign\Rest\B2e;
 
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Localization\Translation;
 use Bitrix\Rest\AccessException;
+use Bitrix\Rest\APAuth\Auth as ApAuth;
 use Bitrix\Rest\AuthTypeException;
 use Bitrix\Rest\Exceptions\ObjectNotFoundException;
 use Bitrix\Rest\Oauth\Auth as OauthAuth;
@@ -31,6 +33,11 @@ final class CompanyProvider extends IRestService
 	public const LIMIT = 100;
 	public const LIMIT_MAX = 1000;
 
+	private const DEFAULT_LANGUAGE = 'en';
+
+	/** The authorization types the method serves; any other one is denied. */
+	private const ALLOWED_AUTH_TYPES = [OauthAuth::AUTH_TYPE, ApAuth::AUTH_TYPE];
+
 	public static function onRestServiceBuildDescription(): array
 	{
 		return [
@@ -56,8 +63,8 @@ final class CompanyProvider extends IRestService
 			ActionDictionary::ACTION_B2E_DOCUMENT_ADD,
 		]);
 
-		$companyUuid = (string)($query['companyUuid'] ?? '');
-		$companyCrmId = (int)($query['companyCrmId'] ?? '');
+		$companyUuid = self::getStringParameter($query, 'companyUuid');
+		$companyCrmId = self::getIntParameter($query, 'companyCrmId', 0, minValue: 0);
 
 		if (!$companyUuid && !$companyCrmId)
 		{
@@ -69,21 +76,9 @@ final class CompanyProvider extends IRestService
 			self::checkAccess(['humanresources.hcmlink'], $restServer);
 		}
 
-		$language = $query['language'] ?? 'en';
-
-		$limit = filter_var($query['limit'] ?? self::LIMIT, FILTER_VALIDATE_INT, [
-			'options' => [
-				'min_range' => 1,
-				'max_range' => self::LIMIT_MAX,
-				'default' => self::LIMIT,
-			],
-		]);
-		$offset = filter_var($query['offset'] ?? 0, FILTER_VALIDATE_INT, [
-			'options' => [
-				'min_range' => 0,
-				'default' => 0,
-			],
-		]);
+		$language = self::getLanguage($query);
+		$limit = self::getIntParameter($query, 'limit', self::LIMIT, minValue: 1, maxValue: self::LIMIT_MAX);
+		$offset = self::getIntParameter($query, 'offset', 0, minValue: 0);
 
 		$result = [];
 		try
@@ -97,7 +92,11 @@ final class CompanyProvider extends IRestService
 			}
 			if (empty($myCompany->taxId))
 			{
-				throw new RestException("Unable to access company requisites. Check that the user has CRM permissions and the company has a tax ID configured.");
+				throw new RestException(
+					'Unable to access company requisites.'
+					. ' Check that the user has CRM permissions and the company has a tax ID configured.',
+					'BAD_REQUEST',
+				);
 			}
 			$registeredCompaniesOperation = new GetRegisteredCompanies(
 				myCompanies: $myCompanies,
@@ -107,24 +106,18 @@ final class CompanyProvider extends IRestService
 
 			if (!$registeredCompaniesOperationResult->isSuccess())
 			{
-				throw new RestException(
-					implode('; ', $registeredCompaniesOperationResult->getErrorMessages()),
-				);
+				throw self::createSigningServiceRefusal($registeredCompaniesOperationResult);
 			}
 
 			$registeredCompanies = $registeredCompaniesOperation->getResultData();
 			$registeredByTaxId = $registeredCompanies[$myCompany->taxId] ?? [];
-			$providers = $registeredByTaxId['providers'];
+			$providers = $registeredByTaxId['providers'] ?? null;
 
 			if (is_array($providers))
 			{
 				$autoregisterProvidersResult = self::autoregisterProviders($providers, $myCompany);
-				if (!$autoregisterProvidersResult->isSuccess())
-				{
-					throw new RestException('Error while autoregistering providers');
-				}
 
-				$index = 0;
+				$eligibleProviderCount = 0;
 				foreach ($providers as $provider)
 				{
 					if ($providerVisibilityService->isProviderHidden($provider['code']))
@@ -132,12 +125,12 @@ final class CompanyProvider extends IRestService
 						continue;
 					}
 
-					if ($index < $offset)
+					if ($eligibleProviderCount < $offset)
 					{
-						$index += 1;
+						$eligibleProviderCount += 1;
 						continue;
 					}
-					if (($index - $offset) >= $limit)
+					if (($eligibleProviderCount - $offset) >= $limit)
 					{
 						break;
 					}
@@ -175,9 +168,22 @@ final class CompanyProvider extends IRestService
 						'expires' => $expires?->format(\DateTimeInterface::ATOM),
 					];
 
-					$index += 1;
+					$eligibleProviderCount += 1;
+				}
+
+				// A refusal of the signing service stops the call only when it left nothing to answer
+				// with: the demo company of the onboarding is refused ses-ru and keeps ses-ru-express.
+				if ($eligibleProviderCount === 0 && !$autoregisterProvidersResult->isSuccess())
+				{
+					throw self::createSigningServiceRefusal($autoregisterProvidersResult);
 				}
 			}
+		}
+		catch (RestException $refusal)
+		{
+			// Rebuilding it would read the code by getCode(), which answers 0 for a code named as a
+			// string, and the caller would lose what tells the causes of the refusal apart.
+			throw $refusal;
 		}
 		catch (\Exception $error)
 		{
@@ -185,6 +191,88 @@ final class CompanyProvider extends IRestService
 		}
 
 		return $result;
+	}
+
+	/**
+	 * The value names the folder a provider name is read from, so a language outside the delivery is
+	 * answered in English instead of reaching the path of the file to include.
+	 *
+	 * @throws RestException
+	 */
+	private static function getLanguage(array $query): string
+	{
+		$language = $query['language'] ?? self::DEFAULT_LANGUAGE;
+		if (!is_string($language))
+		{
+			throw new RestException("Parameter 'language' must be a string", 'BAD_REQUEST');
+		}
+
+		return Translation::isDefaultTranslationLang($language) ? $language : self::DEFAULT_LANGUAGE;
+	}
+
+	/**
+	 * filter_var() answers a value that is not a scalar with false instead of the default of the
+	 * option, and an empty answer would come after the providers are registered in the signing service.
+	 *
+	 * @throws RestException
+	 */
+	private static function getIntParameter(
+		array $query,
+		string $name,
+		int $defaultValue,
+		int $minValue,
+		?int $maxValue = null,
+	): int
+	{
+		$value = $query[$name] ?? $defaultValue;
+		if (!is_scalar($value))
+		{
+			throw new RestException("Parameter '{$name}' must be an integer", 'BAD_REQUEST');
+		}
+
+		$options = ['min_range' => $minValue, 'default' => $defaultValue];
+		if ($maxValue !== null)
+		{
+			$options['max_range'] = $maxValue;
+		}
+
+		return filter_var($value, FILTER_VALIDATE_INT, ['options' => $options]);
+	}
+
+	/**
+	 * The value names a company the method then registers with the providers in the signing service, so
+	 * a value that is not a string is refused here instead of reaching that registration as the word
+	 * Array.
+	 *
+	 * @throws RestException
+	 */
+	private static function getStringParameter(array $query, string $name): string
+	{
+		$value = $query[$name] ?? '';
+		if (!is_scalar($value))
+		{
+			throw new RestException("Parameter '{$name}' must be a string", 'BAD_REQUEST');
+		}
+
+		return (string)$value;
+	}
+
+	/**
+	 * The code the signing service named is what tells a company that will never register - an unknown
+	 * tax id, answered with B2E_COMPANY_NAME_NOT_FOUND - from a service that is out of reach, so the
+	 * refusal leaves with that code instead of a line of our own.
+	 */
+	private static function createSigningServiceRefusal(Main\Result $result): RestException
+	{
+		$codes = array_filter(array_map(
+			static fn(Main\Error $error): string => (string)$error->getCode(),
+			$result->getErrors(),
+		));
+
+		return new RestException(
+			implode('; ', $result->getErrorMessages()),
+			(string)(reset($codes) ?: 'INTERNAL_ERROR'),
+		);
 	}
 
 	/**
@@ -222,41 +310,55 @@ final class CompanyProvider extends IRestService
 	}
 
 	/**
-	 * Check for virtual providers and autoregister them if it is firs call of method
+	 * Registers the virtual providers of the company in the signing service, takes the ones it refused
+	 * out of the list and answers with their refusals. The service declares providers it will not
+	 * always register - for the demo company of the onboarding it declares ses-ru, whose name it then
+	 * looks up in the state register and does not find - so one refusal must not take down the links
+	 * the company does have.
 	 *
-	 * @param array $providersList
+	 * @param array $providersList providers of the company; the refused ones are taken out
 	 * @param MyCompany $myCompany
-	 * @return Main\Result
+	 * @return Main\Result refusals of the signing service, each with the code it named
 	 */
 	protected static function autoregisterProviders(array &$providersList, MyCompany $myCompany): Main\Result
 	{
-		foreach ($providersList as &$provider)
+		$result = new Main\Result();
+		$registeredProviders = [];
+
+		foreach ($providersList as $provider)
 		{
-			$providerCode = $provider['code'] ?? null;
-			if ($provider['virtual'] && $provider['autoRegister'])
+			if (!($provider['virtual'] ?? false) || !($provider['autoRegister'] ?? false))
 			{
-				$result = Container::instance()->getApiService()->post('v1/b2e.company.registerByClient', [
-					'taxId' => $myCompany->taxId,
-					'providerCode' => $providerCode,
-					'providerData' => [
-						'providerUid' => '',
-						'companyName' => $myCompany->name,
-					],
-				]);
-
-				if (!$result->isSuccess())
-				{
-					return $result;
-				}
-
-				if ($id = $result->getData()['id'] ?? null)
-				{
-					$provider['uid'] = $id;
-				}
+				$registeredProviders[] = $provider;
+				continue;
 			}
+
+			$registrationResult = Container::instance()->getApiService()->post('v1/b2e.company.registerByClient', [
+				'taxId' => $myCompany->taxId,
+				'providerCode' => $provider['code'] ?? null,
+				'providerData' => [
+					'providerUid' => '',
+					'companyName' => $myCompany->name,
+				],
+			]);
+
+			if (!$registrationResult->isSuccess())
+			{
+				$result->addErrors($registrationResult->getErrors());
+				continue;
+			}
+
+			if ($id = $registrationResult->getData()['id'] ?? null)
+			{
+				$provider['uid'] = $id;
+			}
+
+			$registeredProviders[] = $provider;
 		}
 
-		return new Main\Result();
+		$providersList = $registeredProviders;
+
+		return $result;
 	}
 
 	/**
@@ -271,9 +373,9 @@ final class CompanyProvider extends IRestService
 			throw new AccessException("User authorization required");
 		}
 
-		if ($restServer->getAuthType() !== OauthAuth::AUTH_TYPE)
+		if (!in_array($restServer->getAuthType(), self::ALLOWED_AUTH_TYPES, true))
 		{
-			throw new AuthTypeException("Application context required");
+			throw new AuthTypeException('Application or incoming webhook context required');
 		}
 
 		if (!Storage::instance()->isB2eAvailable())

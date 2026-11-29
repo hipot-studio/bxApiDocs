@@ -9,6 +9,7 @@ use Bitrix\Sign\Type\Document\CreationSourceType;
 use Bitrix\Sign\Type\Document\ExternalDateCreateSourceType;
 use Bitrix\Sign\Type\Document\ExternalIdSourceType;
 use Bitrix\Sign\Type\Document\InitiatedByType;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
 
 class Document implements Contract\Item, Contract\Item\ItemWithOwner, Contract\Item\ItemWithCrmEntity, Contract\Item\TrackableItem
 {
@@ -81,6 +82,21 @@ class Document implements Contract\Item, Contract\Item\ItemWithOwner, Contract\I
 		/** @var array<string, int|string> keyed by CreationSourceMetaKey values */
 		public array $creationSourceSpecifics = [],
 		public ?string $inviteMessage = null,
+		#[Copyable]
+		public ProcessingMethod $processingMethod = ProcessingMethod::SIGN,
+		/** @var \Bitrix\Sign\Type\Member\EntityType::*|null entity the responsible is taken from */
+		#[Copyable]
+		public ?string $responsibleEntityType = null,
+		#[Copyable]
+		public ?int $responsibleEntityId = null,
+		#[Copyable]
+		public bool $taskEnabled = false,
+		#[Copyable]
+		public ?int $taskDeadlineDays = null,
+		public ?int $taskId = null,
+		public ?string $cancelReason = null,
+		#[Copyable]
+		public ?int $responsibleSetById = null,
 	)
 	{
 		$this->initOriginal();

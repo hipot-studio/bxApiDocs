@@ -25,6 +25,9 @@ use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionException;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionOutcome;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionResult;
+use Bitrix\Disk\Internal\Service\CreatorNotify\ConfirmedCommitScheduler;
+use Bitrix\Disk\Internal\Service\CreatorNotify\SharedDeletionNotifier;
+use Bitrix\Disk\Internal\Service\CreatorNotify\SharedDeletionOperation;
 use Bitrix\Disk\Internal\Service\Folder\DeletionRestriction;
 use Bitrix\Disk\Internal\Service\Quota\StorageUsageCounter;
 use Bitrix\Disk\Internal\Service\Restrictions\ContentHeadReader;
@@ -58,6 +61,8 @@ Loc::loadMessages(__FILE__);
 
 class Folder extends BaseObject
 {
+	private int $filesSkippedOnCopy = 0;
+
 	const ERROR_COULD_NOT_DELETE_WITH_CODE = 'DISK_FOLDER_22001';
 	const ERROR_COULD_NOT_SAVE_FILE        = 'DISK_FOLDER_22002';
 
@@ -716,7 +721,8 @@ class Folder extends BaseObject
 	{
 		$this->errorCollection->clear();
 
-		$data = $this->prepareDataForAddLink($sourceFile, $data, $generateUniqueName);
+		// the name stays reserved by the service until the link is written under it
+		$data = $this->prepareDataForAddLink($sourceFile, $data, $generateUniqueName, $nameService);
 		if(!$data)
 		{
 			return null;
@@ -1055,7 +1061,8 @@ class Folder extends BaseObject
 	{
 		$this->errorCollection->clear();
 
-		$data = $this->prepareDataForAddLink($sourceFolder, $data, $generateUniqueName);
+		// the name stays reserved by the service until the link is written under it
+		$data = $this->prepareDataForAddLink($sourceFolder, $data, $generateUniqueName, $nameService);
 		if(!$data)
 		{
 			return null;
@@ -1109,7 +1116,12 @@ class Folder extends BaseObject
 		return $fileLinkModel;
 	}
 
-	private function prepareDataForAddLink(BaseObject $object, array $data, $generateUniqueName = false)
+	private function prepareDataForAddLink(
+		BaseObject $object,
+		array $data,
+		$generateUniqueName = false,
+		?ObjectNameService &$nameService = null,
+	)
 	{
 		if (empty($data['NAME']))
 		{
@@ -1167,12 +1179,21 @@ class Folder extends BaseObject
 	 * the read budget leaves unchecked, refuses the copy before anything of it is written. The content
 	 * judged here is not read again by the write of each file, which still judges the name.
 	 *
+	 * The copy takes what the one copying may read: an object closed from them stays behind, a folder
+	 * with all it holds, since the copies get the rights of the target instead of those of the originals.
+	 *
 	 * @param Folder $targetFolder Target folder.
 	 * @param int    $updatedBy Id of user.
 	 * @param bool   $generateUniqueName Generates unique name for object in directory.
+	 * @param SecurityContext|null $readContext What the tree is read by, when not by the plain rights of the user.
 	 * @return BaseObject|null
 	 */
-	public function copyTo(Folder $targetFolder, $updatedBy, $generateUniqueName = false)
+	public function copyTo(
+		Folder $targetFolder,
+		$updatedBy,
+		$generateUniqueName = false,
+		?SecurityContext $readContext = null,
+	)
 	{
 		$this->errorCollection->clear();
 
@@ -1183,7 +1204,7 @@ class Folder extends BaseObject
 					actionKind: AuditOperationContext::ACTION_EXPLICIT_COPY,
 					selectedTargetIds: [(string)$this->getId()],
 				),
-				fn() => $this->copyTo($targetFolder, $updatedBy, $generateUniqueName),
+				fn() => $this->copyTo($targetFolder, $updatedBy, $generateUniqueName, $readContext),
 			);
 		}
 
@@ -1192,7 +1213,13 @@ class Folder extends BaseObject
 			return $this;
 		}
 
-		$quotaError = $this->findPersonalQuotaErrorForCopy($targetFolder);
+		// the system user has no rights of its own to read by
+		if (!$readContext && !SystemUser::isSystemUserId($updatedBy))
+		{
+			$readContext = $this->getStorage()?->getSecurityContext($updatedBy);
+		}
+
+		$quotaError = $this->findPersonalQuotaErrorForCopy($targetFolder, $readContext);
 		if ($quotaError)
 		{
 			$this->errorCollection->addOne($quotaError);
@@ -1220,9 +1247,17 @@ class Folder extends BaseObject
 			$options = self::createSignatureCheckOptions($checkedFileIds);
 		}
 
+		$this->filesSkippedOnCopy = 0;
+
 		$transaction = new AuditTransaction(Application::getConnection());
 		$result = $transaction->execute(
-			function (AuditTransaction $transaction) use ($targetFolder, $updatedBy, $generateUniqueName, $options) {
+			function (AuditTransaction $transaction) use (
+				$targetFolder,
+				$updatedBy,
+				$generateUniqueName,
+				$options,
+				$readContext,
+			) {
 				$folder = $this->copyToInsideAuditTransaction(
 					$targetFolder,
 					$updatedBy,
@@ -1230,6 +1265,7 @@ class Folder extends BaseObject
 					$transaction,
 					true,
 					$options,
+					$readContext,
 				);
 
 				return $folder instanceof self
@@ -1510,7 +1546,8 @@ class Folder extends BaseObject
 	/**
 	 * Copies the folder with everything under it. What the descendants are written as comes from the
 	 * caller through $options; a descendant left behind fails the whole tree, and the transaction
-	 * takes back what was copied before it.
+	 * takes back what was copied before it. With $readContext the objects it cannot read are not copied;
+	 * without it the tree goes whole, as a move between storages needs.
 	 */
 	protected function copyToInsideAuditTransaction(
 		Folder $targetFolder,
@@ -1519,6 +1556,7 @@ class Folder extends BaseObject
 		AuditTransaction $auditTransaction,
 		bool $publishRootAudit,
 		array $options = [],
+		?SecurityContext $readContext = null,
 	): ?BaseObject
 	{
 		if ($this instanceof FolderLink)
@@ -1546,30 +1584,18 @@ class Folder extends BaseObject
 		$mapParentToNewParent = array(
 			$this->getId() => $newRoot,
 		);
+		$closedObjectIds = [];
 
-		$parameters = array(
-			'select' => array(
-				'*',
-				'DEPTH_LEVEL' => 'PATH_CHILD.DEPTH_LEVEL',
-			),
-			'filter' => array(
-				'DELETED_TYPE' => FolderTable::DELETED_TYPE_NONE,
-				'PATH_CHILD.PARENT_ID' => $this->id,
-			),
-			'order' => array('DEPTH_LEVEL' => 'ASC')
-		);
-
-		$objectIterator = FolderTable::getList(static::prepareGetListParameters($parameters));
-		foreach ($objectIterator as $objectRow)
+		foreach ($this->iterateDescendantsToCopy() as $item)
 		{
-			if ($objectRow['ID'] == $this->id)
+			if ($this->isLeftBehindOnCopy($item, $closedObjectIds, $readContext))
 			{
-				continue;
-			}
+				$closedObjectIds[$item->getId()] = true;
+				if ($item instanceof File && $readContext && $item->canRead($readContext))
+				{
+					$this->filesSkippedOnCopy++;
+				}
 
-			$item = BaseObject::buildFromArray($objectRow);
-			if ($item->isLink())
-			{
 				continue;
 			}
 
@@ -1638,7 +1664,7 @@ class Folder extends BaseObject
 	 * @param Folder $targetFolder Folder the tree is copied into.
 	 * @return Error|null
 	 */
-	private function findPersonalQuotaErrorForCopy(Folder $targetFolder): ?Error
+	private function findPersonalQuotaErrorForCopy(Folder $targetFolder, ?SecurityContext $readContext = null): ?Error
 	{
 		$sizeToCopy = (int)$this->getSize();
 		if ($sizeToCopy <= 0)
@@ -1646,12 +1672,95 @@ class Folder extends BaseObject
 			return null;
 		}
 
+		$error = $this->findPersonalQuotaErrorForCopySize($targetFolder, $sizeToCopy);
+		if ($error === null || $readContext === null)
+		{
+			return $error;
+		}
+
+		// the tree is weighed file by file only when its whole size does not fit: files left behind do not count
+		$sizeToCopy = $this->sumSizeOfFilesToCopy($readContext);
+
+		return $sizeToCopy > 0 ? $this->findPersonalQuotaErrorForCopySize($targetFolder, $sizeToCopy) : null;
+	}
+
+	private function findPersonalQuotaErrorForCopySize(Folder $targetFolder, int $size): ?Error
+	{
 		// the target may be a link to a folder, and the copy is written into the storage it points at
 		return File::findPersonalQuotaErrorForSize(
 			$targetFolder->getRealObject()->getStorage(),
-			$sizeToCopy,
+			$size,
 			[WriteOperationContext::OPTION_KEY => WriteOperationContext::UserUpload],
 		);
+	}
+
+	private function sumSizeOfFilesToCopy(SecurityContext $readContext): int
+	{
+		$size = 0;
+		$closedObjectIds = [];
+		foreach ($this->iterateDescendantsToCopy() as $item)
+		{
+			if ($this->isLeftBehindOnCopy($item, $closedObjectIds, $readContext))
+			{
+				$closedObjectIds[$item->getId()] = true;
+			}
+			elseif ($item instanceof File)
+			{
+				$size += (int)$item->getSize();
+			}
+		}
+
+		return $size;
+	}
+
+	/**
+	 * @return iterable<BaseObject> Descendants without links, parents ahead of their children.
+	 */
+	private function iterateDescendantsToCopy(): iterable
+	{
+		$objectIterator = FolderTable::getList(static::prepareGetListParameters([
+			'select' => [
+				'*',
+				'DEPTH_LEVEL' => 'PATH_CHILD.DEPTH_LEVEL',
+			],
+			'filter' => [
+				'DELETED_TYPE' => FolderTable::DELETED_TYPE_NONE,
+				'PATH_CHILD.PARENT_ID' => $this->id,
+			],
+			'order' => ['DEPTH_LEVEL' => 'ASC'],
+		]));
+		foreach ($objectIterator as $objectRow)
+		{
+			if ($objectRow['ID'] == $this->id)
+			{
+				continue;
+			}
+
+			$item = BaseObject::buildFromArray($objectRow);
+			if (!$item->isLink())
+			{
+				yield $item;
+			}
+		}
+	}
+
+	/**
+	 * @param array<int, bool> $closedObjectIds Objects left behind so far.
+	 */
+	private function isLeftBehindOnCopy(BaseObject $item, array $closedObjectIds, ?SecurityContext $readContext): bool
+	{
+		return isset($closedObjectIds[$item->getParentId()])
+			|| ($readContext && (!$item->canRead($readContext) || !$item->canDownload($readContext)))
+		;
+	}
+
+	/**
+	 * Files the last copy of this folder left behind, though the one copying sees them. A file hidden from
+	 * that user does not count: the number would tell about it.
+	 */
+	public function getFilesSkippedOnCopy(): int
+	{
+		return $this->filesSkippedOnCopy;
 	}
 
 	private function copyFolderNodeInsideAuditTransaction(
@@ -2023,36 +2132,61 @@ class Folder extends BaseObject
 		}
 
 		$driver = Driver::getInstance();
-		$driver->getSubscriberManager()->preloadSharingsForSubtree($this);
-
-		//the root goes to the trash can first: a failure below never leaves descendants without a root
-		$success = $this->markDeletedNonRecursiveInternal(
-			$deletedBy,
-			ObjectTable::DELETED_TYPE_ROOT,
-			$auditTransaction,
-		);
-		if ($success)
+		$notifyManager = $driver->getDeletionNotifyManager();
+		$operation = SharedDeletionOperation::capture($this, (int)$deletedBy);
+		if ($operation !== null)
 		{
-			$success = $this->markDeletedDescendants($deletedBy, $auditTransaction);
+			$notifyManager->pushSharedDeletion($operation);
 		}
 
-		$finalizeDeletion = static function () use ($driver): void {
-			$driver->getDeletedLogManager()->finalize();
-			$driver->getDeletionNotifyManager()->send();
-		};
-		if ($auditTransaction !== null)
+		try
 		{
+			$driver->getSubscriberManager()->preloadSharingsForSubtree($this);
+
+			//the root goes to the trash can first: a failure below never leaves descendants without a root
+			$success = $this->markDeletedNonRecursiveInternal(
+				$deletedBy,
+				ObjectTable::DELETED_TYPE_ROOT,
+				$auditTransaction,
+			);
 			if ($success)
 			{
-				$auditTransaction->addAfterCommit($finalizeDeletion);
+				$success = $this->markDeletedDescendants($deletedBy, $auditTransaction);
+			}
+
+			$finalizeDeletion = static function () use ($driver): void {
+				$driver->getDeletedLogManager()->finalize();
+				$driver->getDeletionNotifyManager()->send();
+			};
+			if ($auditTransaction !== null)
+			{
+				if ($success)
+				{
+					$auditTransaction->addAfterCommit($finalizeDeletion);
+				}
+			}
+			else
+			{
+				$finalizeDeletion();
+			}
+
+			if ($operation !== null)
+			{
+				ConfirmedCommitScheduler::schedule(
+					static fn() => (new SharedDeletionNotifier())->notify($operation),
+					$auditTransaction,
+				);
+			}
+
+			return $success;
+		}
+		finally
+		{
+			if ($operation !== null)
+			{
+				$notifyManager->popSharedDeletion($operation);
 			}
 		}
-		else
-		{
-			$finalizeDeletion();
-		}
-
-		return $success;
 	}
 
 	private function markDeletedDescendants(

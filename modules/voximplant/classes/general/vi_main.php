@@ -61,10 +61,74 @@ class CVoxImplantMain
 	{
 		$ViAccount = new CVoxImplantAccount();
 		$ViAccount->ClearAccountInfo();
+
+		// A node cached before the master account moved would keep the client on the wrong node for a week.
+		(new CVoxImplantHttp())->clearAccountNodeCache();
 	}
 
-	public function	GetDialogInfo($phone, $chatTitle = '', $getPhoto = true)
+	/**
+	 * Every call direction except an outgoing one has an external party on the other side.
+	 */
+	public static function isExternalCallDirection($incoming): bool
 	{
+		return (int)$incoming !== self::CALL_OUTGOING;
+	}
+
+	/**
+	 * An UF_PHONE_INNER match wins; otherwise the earliest non-WORK_PHONE record identifies the user.
+	 *
+	 * @param bool $externalCall The number belongs to an external party, so long inner numbers are not matched.
+	 * @return array{USER_ID: int|false, OPEN_CHAT: bool}
+	 */
+	public static function findPortalUserByPhone(string $phone, bool $externalCall = false): array
+	{
+		$userId = false;
+
+		$filter = VI\Phone\UserPhoneFilter::build(
+			$phone,
+			CVoxImplantPhone::Normalize($phone),
+			true,
+			$externalCall
+		);
+		if ($filter !== null)
+		{
+			$cursor = VI\PhoneTable::query()
+				->setSelect(['USER_ID', 'PHONE_MNEMONIC'])
+				->setFilter([$filter])
+				->where('USER.ACTIVE', 'Y')
+				->where('USER.REAL_USER', 'expr', true)
+				->setOrder(['ID' => 'ASC'])
+				->exec()
+			;
+
+			while ($row = $cursor->fetch())
+			{
+				if ($row['PHONE_MNEMONIC'] === 'UF_PHONE_INNER')
+				{
+					$userId = (int)$row['USER_ID'];
+					break;
+				}
+
+				if ($userId === false && $row['PHONE_MNEMONIC'] !== 'WORK_PHONE')
+				{
+					$userId = (int)$row['USER_ID'];
+				}
+			}
+		}
+
+		return [
+			'USER_ID' => $userId,
+			'OPEN_CHAT' => $userId === false,
+		];
+	}
+
+	public function	GetDialogInfo($phone, $chatTitle = '', $getPhoto = true, bool $externalCall = false)
+	{
+		$portalUser = static::findPortalUserByPhone((string)$phone, $externalCall);
+		// DIALOG_ID of a user has always been a string
+		$userId = $portalUser['USER_ID'] === false ? false : (string)$portalUser['USER_ID'];
+		$openChat = $portalUser['OPEN_CHAT'];
+
 		$phoneNormalize = CVoxImplantPhone::Normalize($phone);
 		if (!$phoneNormalize)
 		{
@@ -73,30 +137,6 @@ class CVoxImplantMain
 		$phone = $phoneNormalize;
 
 		$hrPhoto = [];
-
-		$openChat = true;
-		$result = VI\PhoneTable::getList([
-			'select' => ['USER_ID', 'PHONE_MNEMONIC'],
-			'filter' => [
-				'=PHONE_NUMBER' => $phone,
-				'=USER.ACTIVE' => 'Y',
-				'=USER.IS_REAL_USER' => 'Y'
-			]
-		]);
-
-		$userId = false;
-		while ($row = $result->fetch())
-		{
-			if (!$userId && $row['PHONE_MNEMONIC'] != 'WORK_PHONE' )
-			{
-				$userId = $row['USER_ID'];
-				$openChat = false;
-			}
-			else if (!$userId && $row['PHONE_MNEMONIC'] == 'WORK_PHONE' )
-			{
-				$openChat = true;
-			}
-		}
 
 		if ($userId == $this->userId)
 		{
@@ -317,7 +357,7 @@ class CVoxImplantMain
 		$userData = CIMContactList::GetUserData(Array('ID' => $this->userId, 'DEPARTMENT' => 'N', 'HR_PHOTO' => 'Y'));
 
 		return Array(
-			'SERVER' => str_replace('voximplant.com', 'bitrixphone.com', $userInfo['call_server']),
+			'SERVER' => CVoxImplantAccount::toPublicDomain($userInfo['call_server']),
 			'LOGIN' => $userInfo['user_login'],
 			'HASH' => 	defined('BX_MOBILE')? $userInfo['user_password']: md5(time().randString()),
 			'CALLERID' => $userInfo['user_backphone'],

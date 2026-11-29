@@ -37,6 +37,11 @@ class BaseRule extends AbstractRule
 		}
 		$action = $params['action'];
 
+		if ($action === ActionDictionary::ACTION_B2E_SIGNING_PROTOCOL_READ)
+		{
+			return $this->canReadSigningProtocol($item);
+		}
+
 		$rawPermissionId = ActionDictionary::getPermissionIdByAction($action);
 		if ($rawPermissionId === null)
 		{
@@ -272,5 +277,18 @@ class BaseRule extends AbstractRule
 	private function getSafeFolderRule(): SafeFolderRule
 	{
 		return $this->safeFolderRule ??= new SafeFolderRule();
+	}
+
+	/**
+	 * The protocol is read by the right to the B2E document it describes. Taking part is not enough.
+	 */
+	private function canReadSigningProtocol(?AccessibleItem $item): bool
+	{
+		if (!$item instanceof Document)
+		{
+			return false;
+		}
+
+		return $this->execute($item, ['action' => ActionDictionary::ACTION_B2E_DOCUMENT_READ]);
 	}
 }

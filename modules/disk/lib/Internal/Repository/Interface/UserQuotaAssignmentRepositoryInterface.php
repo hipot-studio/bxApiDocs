@@ -30,6 +30,17 @@ interface UserQuotaAssignmentRepositoryInterface extends RepositoryInterface
 	public function assign(int $userId, int $quotaSize): void;
 
 	/**
+	 * Writes one assigned limit, in bytes, to several employees in a single upsert statement.
+	 *
+	 * Each row is written the way assign() writes it: an existing row takes the limit alone, a new one
+	 * is born with an unknown used size waiting in the recalculation queue.
+	 *
+	 * @param int[] $userIds
+	 * @return int[] Employees who had no quota row before the write, in the order they were given.
+	 */
+	public function assignMany(array $userIds, int $quotaSize): array;
+
+	/**
 	 * Removes the quota row of the employee and tells whether there was one to remove.
 	 *
 	 * The counter of the used size goes away with the row rather than by a write of its own: what an

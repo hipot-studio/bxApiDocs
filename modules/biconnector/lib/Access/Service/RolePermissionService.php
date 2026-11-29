@@ -7,15 +7,24 @@ use Bitrix\BIConnector\Access\Component\PermissionSection\DashboardGroupSection;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Access\Permission\PermissionDictionary;
 use Bitrix\BIConnector\Access\Permission\PermissionTable;
+use Bitrix\BIConnector\Access\Role\RoleDictionary;
 use Bitrix\BIConnector\Access\Role\RoleTable;
+use Bitrix\BIConnector\Access\Role\RoleUtil;
+use Bitrix\BIConnector\Access\Source\SourceAccessLevel;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\BIConnector\Access\Table\PermissionCacheResetNotifier;
+use Bitrix\BIConnector\Access\Update\SourcePermissionsMigration;
 use Bitrix\BIConnector\Configuration\Feature;
+use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceTable;
+use Bitrix\BIConnector\Internal\Services\TableCell\CellRuleService;
 use Bitrix\BIConnector\Internal\Services\TableCell\RoleLocker;
 use Bitrix\BIConnector\Internal\Services\TableCell\TableCellService;
+use Bitrix\BIConnector\Public\Command\TableCell\SaveCellRulesCommand;
 use Bitrix\BIConnector\Public\Command\TableCell\SaveTableCellsCommand;
 use Bitrix\BIConnector\Superset\Error\UserFacingError;
+use Bitrix\BIConnector\Superset\MarketDashboardManager;
 use Bitrix\Main\Application;
+use Bitrix\Main\Security\Random;
 use Bitrix\Main\DB\SqlQueryException;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
@@ -24,6 +33,12 @@ use Bitrix\Main\Text\Encoding;
 
 final class RolePermissionService
 {
+	private const SNAPSHOT_SESSION_KEY = 'BICONNECTOR_SOURCE_RIGHTS_SNAPSHOT';
+	private const SNAPSHOT_SESSION_LIMIT = 20;
+	private const MANAGE_LOSS_SESSION_KEY = 'BICONNECTOR_SOURCE_MANAGE_LOSS_CONFIRMED';
+	public const ERROR_SOURCE_MANAGE_LOSS = 'BICONNECTOR_SOURCE_MANAGE_LOSS';
+	public const ERROR_SOURCE_RIGHTS_LOCKED = 'BICONNECTOR_SOURCE_RIGHTS_LOCKED';
+
 	private const DB_ERROR_KEY = 'BICONNECTOR_CONFIG_PERMISSIONS_DB_ERROR';
 
 	/**
@@ -43,9 +58,77 @@ final class RolePermissionService
 
 	private RoleRelationService $roleRelationService;
 
-	public function __construct()
+	/** @var \Closure(): bool */
+	private \Closure $isDashboardExportEnabled;
+
+	/**
+	 * @param (\Closure(): bool)|null $isDashboardExportEnabled Whether the matrix shows the export of reports.
+	 */
+	public function __construct(?\Closure $isDashboardExportEnabled = null)
 	{
 		$this->roleRelationService = new RoleRelationService();
+		$this->isDashboardExportEnabled = $isDashboardExportEnabled
+			?? static fn(): bool => MarketDashboardManager::getInstance()->isExportEnabled()
+		;
+	}
+
+	/**
+	 * Saves the matrix, see saveWithinTransaction().
+	 *
+	 * A save that carries source cells holds the lock of the source migration until its transaction is
+	 * committed: the carry over of the sources created while the axis was off reads the stored cells and
+	 * must not give the management of a source over the cells this save is writing.
+	 *
+	 * @param array $permissionSettings
+	 * @param array $accessRights
+	 * @param int[] $deletedTableGroupIds
+	 * @param bool $isRolesKept
+	 * @param array<string, int>|null $sourceOriginals
+	 * @param bool $isManageLossConfirmed
+	 *
+	 * @return Result
+	 */
+	public function saveRolePermissions(
+		array $permissionSettings,
+		array $accessRights = [],
+		array $deletedTableGroupIds = [],
+		bool $isRolesKept = false,
+		?array $sourceOriginals = null,
+		bool $isManageLossConfirmed = true,
+	): Result
+	{
+		$isLocked = false;
+		if (self::hasSourceAxisCells($permissionSettings) && SourceAccessService::getInstance()->isEnabled())
+		{
+			if (!SourcePermissionsMigration::lockForMatrixSave())
+			{
+				return (new Result())->addError(new UserFacingError(
+					(string)Loc::getMessage('BICONNECTOR_ACCESS_SOURCE_RIGHTS_LOCKED'),
+					self::ERROR_SOURCE_RIGHTS_LOCKED,
+				));
+			}
+
+			$isLocked = true;
+		}
+
+		try
+		{
+			return $this->saveWithinTransaction(
+				$permissionSettings,
+				$accessRights,
+				$deletedTableGroupIds,
+				$isRolesKept,
+				$sourceOriginals,
+				$isManageLossConfirmed,
+			);
+		}
+		finally
+		{
+			if ($isLocked)
+			{
+				SourcePermissionsMigration::unlockAfterMatrixSave();
+			}
+		}
 	}
 
 	/**
@@ -64,16 +147,24 @@ final class RolePermissionService
 	 * @param bool $isRolesKept The roles of the payload are proven to be the stored ones (the person may
 	 *        not manage roles and RoleManagementGuard has passed): their names and members are not
 	 *        written again, only their rights.
+	 * @param array<string, int>|null $sourceOriginals Source cells as the matrix showed them, see
+	 * getSourceRightsSnapshot(); null compares the payload with the storage.
+	 * @param bool $isManageLossConfirmed False refuses a save that takes from the person the management
+	 * of a source, see applySourceCells().
 	 *
 	 * @return Result
 	 */
-	public function saveRolePermissions(
+	private function saveWithinTransaction(
 		array $permissionSettings,
-		array $accessRights = [],
-		array $deletedTableGroupIds = [],
-		bool $isRolesKept = false,
+		array $accessRights,
+		array $deletedTableGroupIds,
+		bool $isRolesKept,
+		?array $sourceOriginals,
+		bool $isManageLossConfirmed,
 	): Result
 	{
+		$sourceCells = [];
+		$newRoleIds = [];
 		$result = new Result();
 		$db = Application::getConnection();
 
@@ -82,20 +173,36 @@ final class RolePermissionService
 			$db->startTransaction();
 
 			/*
+			 * The rules a cell is linked to are locked first, before any right is written: a rule cannot be
+			 * deleted under a link being saved, and the deletion of a rule locks the rule before the rights too.
+			 * A person without the table rights section writes no link, so he locks no rule either.
+			 */
+			$isRowRulesOn = Feature::isRowRulesEnabled();
+			$canEditTableCells = AccessController::getCurrent()->check(
+				ActionDictionary::ACTION_BIC_SETTINGS_EDIT_TABLE_RIGHTS,
+			);
+			$roleLocker = new RoleLocker();
+			$cellRuleService = new CellRuleService($roleLocker);
+			if ($isRowRulesOn && $canEditTableCells)
+			{
+				$cellRuleService->lockRules($cellRuleService->collectRuleIds($permissionSettings));
+			}
+
+			/*
 			 * The roles are locked before any of their rows is written, in ascending order of ids: a save that
 			 * locked a role only on writing its cells would wait for it while holding the rights of the roles,
 			 * and a save writing the role would wait for those rights. A role created by the save is locked
 			 * once it has an id.
 			 */
-			$roleLocker = new RoleLocker();
 			$roleLocker->lock(array_map(
 				static fn($setting): int => is_array($setting) ? (int)($setting['id'] ?? 0) : 0,
 				$permissionSettings,
 			));
 
 			/*
-			 * A cell is written only through tableCells with its checks, and MySQL compares the identifiers
-			 * without case, so the cells leave the payload before anything reads it.
+			 * A cell and its links to row rules are written only through tableCells and tableRules with their
+			 * checks, and MySQL compares the identifiers without case, so their rows leave the payload before
+			 * anything reads it.
 			 */
 			$accessRights = self::dropTableCellRights($accessRights);
 			foreach ($permissionSettings as &$setting)
@@ -223,9 +330,7 @@ final class RolePermissionService
 
 			$rolePermissions = new RolePermissionChanges();
 			$tableCellChanges = [];
-			$canEditTableCells = AccessController::getCurrent()->check(
-				ActionDictionary::ACTION_BIC_SETTINGS_EDIT_TABLE_RIGHTS,
-			);
+			$cellRuleChanges = [];
 			foreach ($permissionSettings as &$setting)
 			{
 				$roleId = (int)($setting['id'] ?? 0);
@@ -240,6 +345,10 @@ final class RolePermissionService
 						$db->rollbackTransaction();
 
 						return $result;
+					}
+					if (!$roleId)
+					{
+						$newRoleIds[] = (int)$saveRoleResult->getData()['id'];
 					}
 					$roleId = $saveRoleResult->getData()['id'];
 					$roleLocker->lock([$roleId]);
@@ -270,6 +379,29 @@ final class RolePermissionService
 					unset($setting['tableCells']);
 				}
 
+				if (array_key_exists('tableRules', $setting))
+				{
+					/*
+					 * While the row rules are off the matrix shows no rule, so the stored links stay as they are;
+					 * the links are a part of the cell, so they need the table rights section as well.
+					 */
+					if ($isRowRulesOn && $canEditTableCells)
+					{
+						$collectResult = $cellRuleService->collectFromPayload($roleId, $setting['tableRules']);
+						if (!$collectResult->isSuccess())
+						{
+							$result->addErrors($collectResult->getErrors());
+							$db->rollbackTransaction();
+
+							return $result;
+						}
+
+						array_push($cellRuleChanges, ...$collectResult->getData()['changes']);
+					}
+
+					unset($setting['tableRules']);
+				}
+
 				if (!isset($setting['accessRights']) || !is_array($setting['accessRights']))
 				{
 					continue;
@@ -284,9 +416,29 @@ final class RolePermissionService
 					));
 				}
 
-				$rolePermissions->add($roleId, $setting['accessRights']);
+				// the cells of the source axis are saved by the changed cells only, see applySourceCells()
+				$accessRights = [];
+				foreach ($setting['accessRights'] as $permission)
+				{
+					$permissionId = is_array($permission) ? (string)($permission['id'] ?? '') : '';
+					if (self::isSourceAxisCell($permissionId))
+					{
+						$sourceCells[$roleId][$permissionId][] = $permission['value'] ?? null;
+
+						continue;
+					}
+
+					$accessRights[] = $permission;
+				}
+
+				$rolePermissions->add($roleId, $accessRights);
 			}
 			unset($setting);
+
+			foreach ($this->getHiddenDashboardExportRows($permissionSettings, $newRoleIds) as $roleId => $rights)
+			{
+				$rolePermissions->add($roleId, $rights);
+			}
 
 			if (!$rolePermissions->apply())
 			{
@@ -312,6 +464,18 @@ final class RolePermissionService
 				}
 			}
 
+			if (!empty($cellRuleChanges))
+			{
+				$cellRulesResult = (new SaveCellRulesCommand($cellRuleChanges, $cellRuleService))->run();
+				if (!$cellRulesResult->isSuccess())
+				{
+					$result->addErrors($cellRulesResult->getErrors());
+					$db->rollbackTransaction();
+
+					return $result;
+				}
+			}
+
 			if (\Bitrix\Main\Loader::includeModule('intranet'))
 			{
 				\CIntranetUtils::clearMenuCache();
@@ -322,6 +486,15 @@ final class RolePermissionService
 			if (!$isRolesKept)
 			{
 				$this->roleRelationService->saveRoleRelation($permissionSettings);
+			}
+
+			$sourceResult = $this->applySourceCells($sourceCells, $sourceOriginals, $isManageLossConfirmed);
+			if (!$sourceResult->isSuccess())
+			{
+				$result->addErrors($sourceResult->getErrors());
+				$db->rollbackTransaction();
+
+				return $result;
 			}
 
 			if (!empty($deletedTableGroupIds))
@@ -364,6 +537,545 @@ final class RolePermissionService
 		return $result;
 	}
 
+	/**
+	 * The stored cells of the source axis that grant something, keyed as "<role id>:S<source id>".
+	 * The matrix sends it back with the save, so the save tells the cells the person edited from the
+	 * cells somebody else changed after the matrix was opened.
+	 *
+	 * @return array<string, int>
+	 */
+	public static function getSourceRightsSnapshot(): array
+	{
+		$snapshot = [];
+		foreach (self::getStoredSourceValues() as $roleId => $cells)
+		{
+			foreach ($cells as $permissionId => $level)
+			{
+				if ($level !== SourceAccessLevel::None)
+				{
+					$snapshot[self::getSourceCellKey($roleId, $permissionId)] = $level->value;
+				}
+			}
+		}
+
+		return $snapshot;
+	}
+
+	/**
+	 * Writes the cells of the source axis the person changed.
+	 *
+	 * With the snapshot of the opened matrix a cell counts as changed when its value differs from the
+	 * snapshot: an untouched cell is never written, so a matrix opened before somebody else's save does
+	 * not take that save back, and a row the person cannot edit does not refuse the save. Without the
+	 * snapshot the payload is compared with the storage. The right is checked for every changed cell,
+	 * and a single cell of a source the person does not manage refuses the whole save. With the axis off
+	 * the cells are dropped, and the stored ones stay.
+	 *
+	 * @param array<int, array<string, mixed>> $sourceCells Values by the role id and the permission id.
+	 * Without the confirmation a save that takes from the person the management of a changed source is
+	 * refused with ERROR_SOURCE_MANAGE_LOSS and the titles of those sources, so the matrix can warn first.
+	 *
+	 * @param array<string, int>|null $sourceOriginals Snapshot of the opened matrix.
+	 * @param bool $isManageLossConfirmed
+	 *
+	 * @return Result
+	 */
+	private function applySourceCells(
+		array $sourceCells,
+		?array $sourceOriginals = null,
+		bool $isManageLossConfirmed = true,
+	): Result
+	{
+		$result = new Result();
+
+		$service = SourceAccessService::getInstance();
+		if (empty($sourceCells) || !$service->isEnabled())
+		{
+			return $result;
+		}
+
+		$stored = self::getStoredSourceValues(array_keys($sourceCells));
+
+		$changes = [];
+		foreach ($sourceCells as $roleId => $cells)
+		{
+			foreach ($cells as $permissionId => $value)
+			{
+				$level = self::normalizeSourceValue($value);
+				$sourceId = PermissionDictionary::getSourceIdFromPermission($permissionId);
+				if ($level === null || $sourceId === null)
+				{
+					return $result->addError(new UserFacingError(
+						(string)Loc::getMessage('BICONNECTOR_ACCESS_SOURCE_RIGHTS_INVALID_VALUE'),
+					));
+				}
+
+				$storedLevel = $stored[$roleId][$permissionId] ?? SourceAccessLevel::None;
+				$shownLevel = $sourceOriginals === null
+					? $storedLevel
+					: self::normalizeSourceValue($sourceOriginals[self::getSourceCellKey($roleId, $permissionId)] ?? null)
+				;
+				if ($shownLevel === $level || $storedLevel === $level)
+				{
+					continue;
+				}
+
+				if (!$service->isAxisSource($sourceId) || !$service->canManage($sourceId))
+				{
+					return $result->addError(new UserFacingError(
+						(string)Loc::getMessage('BICONNECTOR_ACCESS_SOURCE_RIGHTS_DENIED'),
+					));
+				}
+
+				$changes[] = [$roleId, $permissionId, $level];
+			}
+		}
+
+		if (empty($changes))
+		{
+			return $result;
+		}
+
+		$insert = [];
+		foreach ($changes as [$roleId, $permissionId, $level])
+		{
+			PermissionTable::deleteList([
+				'=ROLE_ID' => $roleId,
+				'=PERMISSION_ID' => $permissionId,
+			]);
+
+			// no row means no access, so the empty value is not stored
+			if ($level !== SourceAccessLevel::None)
+			{
+				$insert[] = [
+					'ROLE_ID' => $roleId,
+					'PERMISSION_ID' => $permissionId,
+					'VALUE' => $level->value,
+				];
+			}
+		}
+
+		RoleUtil::insertPermissions($insert);
+
+		if (!$isManageLossConfirmed && !$service->isAdmin())
+		{
+			$changedSourceIds = array_values(array_unique(array_map(
+				static fn(array $change): int => (int)PermissionDictionary::getSourceIdFromPermission($change[1]),
+				$changes,
+			)));
+			$lostSourceIds = self::findSourcesWithoutManagement($changedSourceIds);
+			if (!empty($lostSourceIds))
+			{
+				return $result->addError(new UserFacingError(
+					(string)Loc::getMessage('BICONNECTOR_ACCESS_SOURCE_RIGHTS_MANAGE_LOSS'),
+					self::ERROR_SOURCE_MANAGE_LOSS,
+					[
+						'sources' => self::getSourceTitles($lostSourceIds),
+						'roles' => self::getRolesLosingManagement($changes, $lostSourceIds),
+					],
+				));
+			}
+		}
+
+		SourceAccessService::resetCache();
+
+		return $result;
+	}
+
+	/**
+	 * Reads the rows just written: every changed source was managed by the person before the save, and
+	 * the same save may have taken from the roles of the person the right to configure the rights.
+	 *
+	 * @param int[] $sourceIds
+	 *
+	 * @return int[] The sources the person would no longer manage by a role.
+	 */
+	private static function findSourcesWithoutManagement(array $sourceIds): array
+	{
+		$service = SourceAccessService::getInstance();
+		$sourceIds = array_values(array_filter($sourceIds, static fn(int $sourceId): bool => $sourceId > 0));
+		if (empty($sourceIds))
+		{
+			return [];
+		}
+
+		$managed = [];
+		$roleIds = $service->getUserRoleIds();
+		if (self::doRolesEditSourceRights($roleIds))
+		{
+			return [];
+		}
+
+		if (!empty($roleIds))
+		{
+			$rows = PermissionTable::getList([
+				'select' => ['PERMISSION_ID', 'VALUE'],
+				'filter' => [
+					'@ROLE_ID' => $roleIds,
+					'@PERMISSION_ID' => array_map(PermissionDictionary::getSourcePermissionId(...), $sourceIds),
+				],
+			]);
+			while ($row = $rows->fetch())
+			{
+				if (SourceAccessLevel::fromStoredValue($row['VALUE']) === SourceAccessLevel::Manage)
+				{
+					$managed[(int)PermissionDictionary::getSourceIdFromPermission((string)$row['PERMISSION_ID'])] = true;
+				}
+			}
+		}
+
+		return array_values(array_filter($sourceIds, static fn(int $sourceId): bool => !isset($managed[$sourceId])));
+	}
+
+	/**
+	 * The roles of the person the save takes the management of the lost sources from: the warning names
+	 * them, since every member of such a role loses the management too.
+	 *
+	 * @param array<int, array{0: int, 1: string, 2: SourceAccessLevel}> $changes
+	 * @param int[] $lostSourceIds
+	 *
+	 * @return string[]
+	 */
+	private static function getRolesLosingManagement(array $changes, array $lostSourceIds): array
+	{
+		$userRoleIds = SourceAccessService::getInstance()->getUserRoleIds();
+		$roleIds = [];
+		foreach ($changes as [$roleId, $permissionId, $level])
+		{
+			$sourceId = (int)PermissionDictionary::getSourceIdFromPermission($permissionId);
+			if (
+				$level !== SourceAccessLevel::Manage
+				&& in_array($sourceId, $lostSourceIds, true)
+				&& in_array((int)$roleId, $userRoleIds, true)
+			)
+			{
+				$roleIds[(int)$roleId] = true;
+			}
+		}
+
+		if (empty($roleIds))
+		{
+			return [];
+		}
+
+		$names = [];
+		$rows = RoleTable::getList([
+			'select' => ['NAME'],
+			'filter' => ['@ID' => array_keys($roleIds)],
+			'order' => ['ID' => 'ASC'],
+		]);
+		while ($row = $rows->fetch())
+		{
+			$names[] = (string)(RoleDictionary::getRoleName($row['NAME']) ?? $row['NAME']);
+		}
+
+		return $names;
+	}
+
+	/**
+	 * @param int[] $roleIds
+	 *
+	 * @return bool Whether the stored rights of the roles let configure the rights of every source.
+	 */
+	private static function doRolesEditSourceRights(array $roleIds): bool
+	{
+		if (empty($roleIds))
+		{
+			return false;
+		}
+
+		$row = PermissionTable::getList([
+			'select' => ['ID'],
+			'filter' => [
+				'@ROLE_ID' => $roleIds,
+				'@PERMISSION_ID' => [
+					(string)PermissionDictionary::BIC_SETTINGS_EDIT_RIGHTS,
+					(string)PermissionDictionary::BIC_SETTINGS_EDIT_SOURCE_RIGHTS,
+				],
+				'=VALUE' => PermissionDictionary::VALUE_YES,
+			],
+			'limit' => 1,
+		])->fetch();
+
+		return (bool)$row;
+	}
+
+	/**
+	 * @param int[] $sourceIds
+	 *
+	 * @return string[]
+	 */
+	private static function getSourceTitles(array $sourceIds): array
+	{
+		$rows = ExternalSourceTable::getList([
+			'select' => ['TITLE'],
+			'filter' => ['@ID' => $sourceIds],
+			'order' => ['TITLE' => 'ASC'],
+		])->fetchAll();
+
+		return array_map('strval', array_column($rows, 'TITLE'));
+	}
+
+	/**
+	 * The person agreed to lose the management of sources: the next save of this matrix goes through.
+	 *
+	 * @param string $token Token of the matrix, see storeSourceRightsSnapshot().
+	 *
+	 * @return void
+	 */
+	public static function confirmSourceManageLoss(string $token): void
+	{
+		$session = Application::getInstance()->getSession();
+		$confirmed = is_array($session[self::MANAGE_LOSS_SESSION_KEY] ?? null) ? $session[self::MANAGE_LOSS_SESSION_KEY] : [];
+		$confirmed[$token] = true;
+		$session[self::MANAGE_LOSS_SESSION_KEY] = array_slice($confirmed, -self::SNAPSHOT_SESSION_LIMIT, null, true);
+	}
+
+	/**
+	 * @param string $token
+	 *
+	 * @return bool Whether the loss was confirmed; the confirmation serves one save.
+	 */
+	public static function consumeSourceManageLossConfirmation(string $token): bool
+	{
+		$session = Application::getInstance()->getSession();
+		$confirmed = $session[self::MANAGE_LOSS_SESSION_KEY] ?? null;
+		if (!is_array($confirmed) || !isset($confirmed[$token]))
+		{
+			return false;
+		}
+
+		unset($confirmed[$token]);
+		$session[self::MANAGE_LOSS_SESSION_KEY] = $confirmed;
+
+		return true;
+	}
+
+	/**
+	 * Keeps the snapshot of an opened matrix in the session under a token of the page, so that it can be
+	 * replaced after every save: the matrix stays open and shows the saved values from then on.
+	 *
+	 * @param string|null $token Null starts a new matrix.
+	 *
+	 * @return string The token of the matrix.
+	 */
+	public static function storeSourceRightsSnapshot(?string $token = null): string
+	{
+		$token ??= Random::getString(16);
+		$session = Application::getInstance()->getSession();
+		$snapshots = is_array($session[self::SNAPSHOT_SESSION_KEY] ?? null) ? $session[self::SNAPSHOT_SESSION_KEY] : [];
+		unset($snapshots[$token]);
+		$snapshots[$token] = self::getSourceRightsSnapshot();
+		$session[self::SNAPSHOT_SESSION_KEY] = array_slice($snapshots, -self::SNAPSHOT_SESSION_LIMIT, null, true);
+
+		return $token;
+	}
+
+	/**
+	 * @param string $token
+	 *
+	 * @return array<string, int>|null Null for an unknown token.
+	 */
+	public static function getStoredSourceRightsSnapshot(string $token): ?array
+	{
+		$snapshots = Application::getInstance()->getSession()[self::SNAPSHOT_SESSION_KEY] ?? null;
+		$snapshot = is_array($snapshots) ? ($snapshots[$token] ?? null) : null;
+
+		return is_array($snapshot) ? $snapshot : null;
+	}
+
+	private static function getSourceCellKey(int $roleId, string $permissionId): string
+	{
+		return $roleId . ':' . $permissionId;
+	}
+
+	/**
+	 * @param int[]|null $roleIds Null reads every role.
+	 *
+	 * @return array<int, array<string, SourceAccessLevel>>
+	 */
+	private static function getStoredSourceValues(?array $roleIds = null): array
+	{
+		$stored = [];
+		$filter = ['%=PERMISSION_ID' => 'S%'];
+		if ($roleIds !== null)
+		{
+			$filter['@ROLE_ID'] = $roleIds;
+		}
+
+		$rows = PermissionTable::getList([
+			'select' => ['ROLE_ID', 'PERMISSION_ID', 'VALUE'],
+			'filter' => $filter,
+		]);
+		while ($row = $rows->fetch())
+		{
+			$permissionId = (string)$row['PERMISSION_ID'];
+			if (PermissionDictionary::isSourcePermission($permissionId))
+			{
+				$stored[(int)$row['ROLE_ID']][$permissionId] = SourceAccessLevel::fromStoredValue($row['VALUE']);
+			}
+		}
+
+		return $stored;
+	}
+
+	/**
+	 * The popup of the matrix sends every level it shows as a separate entry, so a list stands for its
+	 * highest level; a scalar is a single level.
+	 *
+	 * @param mixed $value
+	 *
+	 * @return SourceAccessLevel|null Null for a value outside the axis.
+	 */
+	private static function normalizeSourceValue(mixed $value): ?SourceAccessLevel
+	{
+		if (is_array($value))
+		{
+			$highest = SourceAccessLevel::None;
+			foreach ($value as $item)
+			{
+				$level = is_array($item) ? null : self::normalizeSourceValue($item);
+				if ($level === null)
+				{
+					return null;
+				}
+
+				if ($level->isAtLeast($highest))
+				{
+					$highest = $level;
+				}
+			}
+
+			return $highest;
+		}
+
+		if ($value === null || $value === '')
+		{
+			return SourceAccessLevel::None;
+		}
+
+		if (!is_scalar($value) || preg_match('/^\d$/D', (string)$value) !== 1)
+		{
+			return null;
+		}
+
+		return SourceAccessLevel::tryFrom((int)$value);
+	}
+
+	/**
+	 * @param array $permissionSettings Roles with their rights.
+	 *
+	 * @return bool
+	 */
+	private static function hasSourceAxisCells(array $permissionSettings): bool
+	{
+		foreach ($permissionSettings as $setting)
+		{
+			foreach (is_array($setting['accessRights'] ?? null) ? $setting['accessRights'] : [] as $permission)
+			{
+				if (is_array($permission) && self::isSourceAxisCell((string)($permission['id'] ?? '')))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Every id that starts as a source cell is taken out of the ordinary save, a malformed one included:
+	 * left there, it would land in PERMISSION_ID as a string of its own.
+	 *
+	 * @param string $permissionId
+	 *
+	 * @return bool
+	 */
+	private static function isSourceAxisCell(string $permissionId): bool
+	{
+		return str_starts_with($permissionId, 'S') && !is_numeric($permissionId);
+	}
+
+	/**
+	 * Stored export of reports the matrix could not show: while the function is off the operation is
+	 * left out of the report group popup, which then sends the cell without it.
+	 *
+	 * The export is kept on a cell the matrix still grants something on; a cell set to "no access" drops
+	 * it along with the rest. A cell the payload does not carry is not rewritten at all, so its export
+	 * stays as stored without help.
+	 *
+	 * @param array $permissionSettings Roles of the save with their rights, the ids already resolved.
+	 * @param int[] $newRoleIds Roles the save has just created: they have nothing stored to keep.
+	 *
+	 * @return array<int, array> Rights to write in addition, by role id, in the format of the payload.
+	 */
+	private function getHiddenDashboardExportRows(array $permissionSettings, array $newRoleIds): array
+	{
+		if (($this->isDashboardExportEnabled)())
+		{
+			return [];
+		}
+
+		$sentValues = [];
+		foreach ($permissionSettings as $setting)
+		{
+			$roleId = (int)($setting['id'] ?? 0);
+			if ($roleId <= 0 || in_array($roleId, $newRoleIds, true) || !is_array($setting['accessRights'] ?? null))
+			{
+				continue;
+			}
+
+			foreach ($setting['accessRights'] as $accessRight)
+			{
+				$permissionId = (string)($accessRight['id'] ?? '');
+				if (PermissionDictionary::isDashboardGroupPermission($permissionId))
+				{
+					$sentValues[$roleId][$permissionId][] = (int)($accessRight['value'] ?? 0);
+				}
+			}
+		}
+
+		if (!$sentValues)
+		{
+			return [];
+		}
+
+		$rows = [];
+		$storedRows = PermissionTable::getList([
+			'select' => ['ROLE_ID', 'PERMISSION_ID'],
+			'filter' => [
+				'@ROLE_ID' => array_keys($sentValues),
+				'=VALUE' => PermissionDictionary::BIC_DASHBOARD_EXPORT,
+			],
+		]);
+		foreach ($storedRows as $storedRow)
+		{
+			$roleId = (int)$storedRow['ROLE_ID'];
+			$permissionId = (string)$storedRow['PERMISSION_ID'];
+			if (!PermissionDictionary::isDashboardGroupPermission($permissionId))
+			{
+				continue;
+			}
+
+			$values = $sentValues[$roleId][$permissionId] ?? [];
+			if (
+				!array_diff($values, [0])
+				|| in_array(PermissionDictionary::BIC_DASHBOARD_EXPORT, $values, true)
+				|| in_array(PermissionDictionary::VALUE_VARIATION_ALL, $values, true)
+			)
+			{
+				continue;
+			}
+
+			$rows[$roleId][] = [
+				'id' => $permissionId,
+				'value' => PermissionDictionary::BIC_DASHBOARD_EXPORT,
+			];
+		}
+
+		return $rows;
+	}
+
 	private static function isTableAxisCell(string $permissionId): bool
 	{
 		return
@@ -376,14 +1088,14 @@ final class RolePermissionService
 	/**
 	 * @param array $accessRights Rights of the matrix or of one role.
 	 *
-	 * @return array The rights without the cells of roles and tables.
+	 * @return array The rights without the cells of roles and tables and without their links to row rules.
 	 */
 	private static function dropTableCellRights(array $accessRights): array
 	{
 		return array_values(array_filter(
 			$accessRights,
 			static fn($accessRight): bool => !is_array($accessRight)
-				|| !PermissionDictionary::collidesWithTableCellPermission((string)($accessRight['id'] ?? '')),
+				|| !PermissionDictionary::collidesWithTableCellOrRulePermission((string)($accessRight['id'] ?? '')),
 		));
 	}
 
@@ -815,6 +1527,10 @@ final class RolePermissionService
 			return $result;
 		}
 
+		if (!$role->isSuccess())
+		{
+			return $result->addErrors($role->getErrors());
+		}
 		$result->setData(['id' => $role->getId()]);
 
 		return $result;

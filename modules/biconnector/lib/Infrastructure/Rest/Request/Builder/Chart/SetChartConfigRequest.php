@@ -44,6 +44,27 @@ final class SetChartConfigRequest extends Request
 	/** Row limit of the underlying query; omitted takes the default of the visualization type. */
 	public ?int $rowLimit = null;
 
+	/** Sort of the chart: `metric` (its first metric) or `xAxis`; omitted keeps the order of the type. */
+	public ?string $sortBy = null;
+
+	/** Direction of the sort, `asc` or `desc`; desc when omitted. */
+	public ?string $sortDirection = null;
+
+	/** Title of the X axis of a bar, line or scatter chart. */
+	public ?string $xAxisTitle = null;
+
+	/** Title of the Y axis of a bar, line or scatter chart. */
+	public ?string $yAxisTitle = null;
+
+	/** Whether the legend is shown; omitted shows it. */
+	public ?bool $showLegend = null;
+
+	/** Place of the legend: top, bottom, left or right. */
+	public ?string $legendPosition = null;
+
+	/** Number format of the values, one of ChartParamsBuilder::NUMBER_FORMATS. */
+	public ?string $numberFormat = null;
+
 	/**
 	 * The configuration the operation takes, with the keys of the tool arguments.
 	 */
@@ -58,6 +79,14 @@ final class SetChartConfigRequest extends Request
 			'xAxis' => $this->xAxis,
 			'filters' => $this->filters,
 			'rowLimit' => $this->rowLimit,
-		];
+		] + array_filter([
+			'sortBy' => $this->sortBy,
+			'sortDirection' => $this->sortDirection,
+			'xAxisTitle' => $this->xAxisTitle,
+			'yAxisTitle' => $this->yAxisTitle,
+			'showLegend' => $this->showLegend,
+			'legendPosition' => $this->legendPosition,
+			'numberFormat' => $this->numberFormat,
+		], static fn(mixed $value): bool => $value !== null);
 	}
 }

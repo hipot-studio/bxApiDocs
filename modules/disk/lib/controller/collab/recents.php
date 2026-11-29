@@ -51,23 +51,24 @@ final class Recents extends Controller
 
 		$search = $search ?: '';
 		$searchFilterBuilder = new SearchFilterBuilder();
-		$filter = $searchFilterBuilder->buildFilter($search);
+		$searchFilter = $searchFilterBuilder->buildFilter($search);
 
 		$limit = $pageNavigation?->getLimit() ?: 50;
 		$offset = $pageNavigation?->getOffset() ?: 0;
 
 		$securityContext = $storage->getSecurityContext($currentUser->getId());
 
+		$filter = [
+			'STORAGE_ID' => $storage->getId(),
+			'TYPE' => FileTable::TYPE,
+			'DELETED_TYPE' => FileTable::DELETED_TYPE_NONE,
+		];
+
+		// Nested, so that the LOGIC of a search filter stays inside it: merged into the top level it would turn
+		// the storage and the rights check into alternatives of the search.
 		$queryParameters = [
 			'select' => ['ID'],
-			'filter' => array_merge(
-				[
-					'STORAGE_ID' => $storage->getId(),
-					'TYPE' => FileTable::TYPE,
-					'DELETED_TYPE' => FileTable::DELETED_TYPE_NONE,
-				],
-				$filter,
-			),
+			'filter' => $searchFilter === [] ? $filter : [...$filter, $searchFilter],
 			'order' => ['UPDATE_TIME' => 'DESC'],
 			'limit' => $limit,
 			'offset' => $offset,

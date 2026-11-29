@@ -7,6 +7,7 @@ use Bitrix\Disk\Document\LocalDocumentController;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\UrlManager;
 use Bitrix\Disk\Integration\Bitrix24Manager;
+use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
 use Bitrix\Disk\Internals\DiskComponent;
@@ -35,6 +36,7 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 	const ERROR_COULD_NOT_FIND_VERSION = 'DISK_FV_22003';
 
 	protected ExternalLinkProvider $externalLinkProvider;
+	protected ExternalLinkAccessService $externalLinkAccessService;
 	protected UnifiedLinkAccessService $unifiedLinkAccessService;
 	protected UnifiedLinkUrl $unifiedLinkUrl;
 	/** @var \Bitrix\Disk\File */
@@ -53,6 +55,7 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 
 		$serviceLocator = ServiceLocator::getInstance();
 		$this->externalLinkProvider = $serviceLocator->get(ExternalLinkProvider::class);
+		$this->externalLinkAccessService = $serviceLocator->get(ExternalLinkAccessService::class);
 		$this->unifiedLinkAccessService = $serviceLocator->get(UnifiedLinkAccessService::class);
 		$this->unifiedLinkUrl = $serviceLocator->get(UnifiedLinkUrl::class);
 	}
@@ -79,6 +82,13 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 	protected function processBeforeAction($actionName)
 	{
 		parent::processBeforeAction($actionName);
+
+		if (!$this->hasFileParameter())
+		{
+			$this->showAccessDenied();
+			return false;
+		}
+
 		$this->findFile();
 
 		if (!$this->file)
@@ -119,9 +129,10 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 			return $this;
 		}
 
-		if(!isset($this->arParams['FILE_ID']))
+		// A page of a foreign personal disk whose path is no file comes without FILE_ID and is refused.
+		if (!isset($this->arParams['FILE_ID']))
 		{
-			throw new \Bitrix\Main\ArgumentException('FILE_ID required');
+			return $this;
 		}
 		$this->arParams['FILE_ID'] = (int)$this->arParams['FILE_ID'];
 		if($this->arParams['FILE_ID'] <= 0)
@@ -204,11 +215,15 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 			$externalLinkData['DEATH_TIME_TIMESTAMP'] = $externalLink->hasDeathTime()? $externalLink->getDeathTime()->getTimestamp() : null;
 			$externalLinkData['DEATH_TIME'] = $externalLink->hasDeathTime()? $externalLink->getDeathTime()->toString() : null;
 
-			$externalLinkData['LINK'] = $urlManager->getCopyablePublicExternalLinkForConsumer(
-				$externalLink,
-				UrlManager::PUBLIC_LINK_CONSUMER_UNMARKED_COPY,
-				$this->file,
-			);
+			$externalLinkData['LINK'] = '';
+			if ($this->canHandOutExternalLink())
+			{
+				$externalLinkData['LINK'] = $urlManager->getCopyablePublicExternalLinkForConsumer(
+					$externalLink,
+					UrlManager::PUBLIC_LINK_CONSUMER_UNMARKED_COPY,
+					$this->file,
+				);
+			}
 		}
 
 		$createdByLink = \CComponentEngine::makePathFromTemplate($this->arParams['PATH_TO_USER'], array("user_id" => $this->file->getCreatedBy()));
@@ -646,6 +661,14 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 		$this->includeComponentTemplate('bp');
 	}
 
+	private function hasFileParameter(): bool
+	{
+		return
+			(isset($this->arParams['FILE']) && $this->arParams['FILE'] instanceof \Bitrix\Disk\File)
+			|| isset($this->arParams['FILE_ID'])
+		;
+	}
+
 	protected function findFile()
 	{
 		if (isset($this->arParams['FILE']) && $this->arParams['FILE'] instanceof \Bitrix\Disk\File)
@@ -666,6 +689,18 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 	protected function getExternalLink()
 	{
 		return $this->externalLinkProvider->getForUse($this->file->getRealObjectId());
+	}
+
+	/**
+	 * The address of an existing link is its secret: it goes to the page only for a user who may manage
+	 * the link. The tariff limits the creation of a link, not the reading of an existing one.
+	 */
+	private function canHandOutExternalLink(): bool
+	{
+		return
+			$this->externalLinkAccessService->isExternalLinkEnabledOnPortal()
+			&& $this->externalLinkAccessService->canManageExternalLink($this->file, $this->isViewByUnifiedLink)
+		;
 	}
 
 	protected function getBreadcrumbs()

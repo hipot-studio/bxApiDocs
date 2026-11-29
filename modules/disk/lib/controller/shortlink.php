@@ -5,13 +5,23 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Controller;
 
 use Bitrix\Disk\Document\DocumentEditorUser;
+use Bitrix\Disk\Document\Vibeoffice\HistoricalEditConfirmation;
+use Bitrix\Disk\Document\Vibeoffice\OpeningBudget;
+use Bitrix\Disk\Document\Vibeoffice\OpeningBudgetToken;
+use Bitrix\Disk\Document\Vibeoffice\OpeningOperation;
+use Bitrix\Disk\Document\Vibeoffice\OpenFailureScreen;
+use Bitrix\Disk\Document\Vibeoffice\SessionRegistry;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Service\UnifiedLink\ExternalLinkContext;
 use Bitrix\Disk\Internal\Service\UnifiedLink\Render\StandalonePageRenderer;
 use Bitrix\Disk\Internal\Service\UnifiedLink\Render\UnifiedLinkRenderer;
 use Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening;
+use Bitrix\Disk\UrlManager;
 use Bitrix\Disk\User;
+use Bitrix\Main\Application;
 use Bitrix\Main\Context;
+use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Engine\Action;
 use Bitrix\Main\Engine\ActionFilter\Authentication;
 use Bitrix\Main\Engine\ActionFilter\Csrf;
 use Bitrix\Main\Engine\ActionFilter\HttpMethod;
@@ -20,6 +30,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\HttpResponse;
 use Bitrix\Main\Response;
 use Bitrix\Main\UserTable;
+use Bitrix\Main\Web\Uri;
 
 /**
  * The entry of the short public address /docs/pub/s/{code}/, reached through the named route of intranet.
@@ -28,8 +39,8 @@ use Bitrix\Main\UserTable;
  * more, the requested mode and the operation: a mode transition is the explicit step of an employee and needs
  * the session, the CSRF token and the right of the employee; a continuation (password, retry, deferred load)
  * keeps the anonymous contract and never raises the mode above the one of the link. The move is checked by the
- * effective right of the employee {@see ShortLinkOpening::getEffectiveAccessLevel()}. Every refusal reads the
- * same and tells nothing about the file or the reason.
+ * effective right of the employee {@see ShortLinkOpening::getEffectiveAccessLevel()}. Unauthorized openings
+ * share the same refusal page.
  */
 class ShortLink extends Controller
 {
@@ -65,6 +76,7 @@ class ShortLink extends Controller
 		self::PARAM_CODE,
 		self::PARAM_REQUESTED_MODE,
 		self::PARAM_OPERATION,
+		HistoricalEditConfirmation::TOKEN_FIELD,
 		'attachedId',
 		'versionId',
 		'exactMode',
@@ -95,6 +107,32 @@ class ShortLink extends Controller
 				],
 			],
 		];
+	}
+
+	protected function getActionResponse(Action $action)
+	{
+		$application = Application::getInstance();
+		if ($action->getName() === 'open' && $application->hasCurrentRoute())
+		{
+			$route = $application->getCurrentRoute();
+			if ($route->getOptions()?->getFullName() === UrlManager::SHORT_PUBLIC_LINK_ROUTE)
+			{
+				if ($this->request->getPostList()->offsetExists('any'))
+				{
+					return $this->deny();
+				}
+
+				$any = $route->getParameterValue('any');
+				if (!is_string($any))
+				{
+					return $this->deny();
+				}
+
+				$action->setArguments(['any' => $any]);
+			}
+		}
+
+		return parent::getActionResponse($action);
 	}
 
 	public function finalizeResponse(Response $response): void
@@ -139,6 +177,11 @@ class ShortLink extends Controller
 			;
 		}
 
+		if ($this->request->isPost() && $this->request->getPostList()->offsetExists(HistoricalEditConfirmation::TOKEN_FIELD))
+		{
+			return $this->confirmClosedOutcome($opening);
+		}
+
 		$accessLevel = $this->request->isPost()
 			? $this->resolvePostedAccessLevel($opening)
 			: $this->resolveSourceAccessLevel($opening)
@@ -181,6 +224,73 @@ class ShortLink extends Controller
 	private function resolveSourceAccessLevel(ShortLinkOpening $opening): UnifiedLinkAccessLevel
 	{
 		return $opening->allowsEditBySource() ? UnifiedLinkAccessLevel::Edit : UnifiedLinkAccessLevel::Read;
+	}
+
+	private function confirmClosedOutcome(ShortLinkOpening $opening): HttpResponse
+	{
+		$token = $this->request->getPost(HistoricalEditConfirmation::TOKEN_FIELD);
+		if (!is_string($token) || $this->resolveTransitionAccessLevel($opening, self::MODE_EDIT) === null)
+		{
+			return $this->deny();
+		}
+		$scope = OpeningBudgetToken::shortLinkScope(
+			(int)$opening->getExternalLink()->getId(), (int)$this->getCurrentUser()->getId(),
+		) + ['operation' => HistoricalEditConfirmation::TOKEN_FIELD];
+		$tokens = new OpeningBudgetToken();
+		$parameter = OpeningBudgetToken::QUERY_PARAMETER;
+		$budgetToken = $this->request->getQuery($parameter);
+		$operation = (is_string($budgetToken) ? $tokens->restoreOperation($budgetToken, $scope) : null)
+			?? OpeningOperation::startedAtRequest();
+		$budget = new OpeningBudget(
+			ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
+			remainingMs: $operation->remainingMs(),
+		);
+		$result = (new HistoricalEditConfirmation())->confirm($token, $budget, $opening);
+		if (!$result->isSuccess())
+		{
+			$navigation = OpenFailureScreen::shortLinkNavigation($opening);
+			$retryConfirmation = !$operation->isExhausted()
+				&& $result->getErrorCollection()->getErrorByCode(SessionRegistry::ERROR_CODE_BUSY) !== null;
+			if ($retryConfirmation)
+			{
+				$retryUrl = (new Uri($opening->getCanonicalUrl()))->addParams([
+					$parameter => $tokens->issue(null, $scope, $operation),
+				])->getUri();
+				$navigation['OPEN_RETRY_URL'] = $retryUrl;
+				$navigation['OPEN_AUTOMATIC_RETRY_URL'] = $retryUrl;
+				$navigation['OPEN_OPERATION_REMAINING_MS'] = $operation->remainingMs();
+				$navigation['OPEN_ADMISSION_RETRY_POST'] = [
+					HistoricalEditConfirmation::TOKEN_FIELD => $token,
+					'sessid' => bitrix_sessid(),
+				];
+			}
+			$parameters = OpenFailureScreen::admissionParameters($result, $navigation);
+			if (!$retryConfirmation)
+			{
+				$parameters['TEMPLATE'] = 'historical-confirmation-unavailable';
+			}
+			$content = $GLOBALS['APPLICATION']->includeComponent('bitrix:ui.sidepanel.wrapper', '', [
+				'RETURN_CONTENT' => true,
+				'POPUP_COMPONENT_NAME' => 'bitrix:disk.file.editor-vibeoffice',
+				'POPUP_COMPONENT_TEMPLATE_NAME' => '',
+				'POPUP_COMPONENT_PARAMS' => $parameters,
+				'PLAIN_VIEW' => true,
+				'IFRAME_MODE' => true,
+				'PREVENT_LOADING_WITHOUT_IFRAME' => false,
+				'USE_PADDING' => false,
+			]);
+
+			return self::protect((new HttpResponse())->setContent((string)$content));
+		}
+		$fresh = ShortLinkOpening::resolve($opening->getCode());
+		if ($fresh === null || (int)$fresh->getExternalLink()->getId() !== (int)$opening->getExternalLink()->getId()
+			|| (int)$fresh->getFile()->getRealObjectId() !== $result->getData()['objectId']
+			|| $this->resolveTransitionAccessLevel($fresh, self::MODE_EDIT) === null)
+		{
+			return $this->deny();
+		}
+
+		return self::protect($this->renderOpening($fresh, UnifiedLinkAccessLevel::Edit));
 	}
 
 	private function resolvePostedAccessLevel(ShortLinkOpening $opening): ?UnifiedLinkAccessLevel
@@ -250,7 +360,8 @@ class ShortLink extends Controller
 
 		// The stub of a deferred load goes on as a continuation, which cannot carry the move of an employee.
 		$isModeTransition = $this->request->isPost()
-			&& $this->request->getPost(self::PARAM_OPERATION) === self::OPERATION_MODE_TRANSITION
+			&& ($this->request->getPost(self::PARAM_OPERATION) === self::OPERATION_MODE_TRANSITION
+				|| $this->request->getPostList()->offsetExists(HistoricalEditConfirmation::TOKEN_FIELD))
 		;
 
 		return $controller->renderShortLinkOpening($opening, $accessLevel, immediate: $isModeTransition);

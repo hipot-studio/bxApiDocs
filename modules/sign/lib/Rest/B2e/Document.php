@@ -5,7 +5,9 @@ namespace Bitrix\Sign\Rest\B2e;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Event;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Localization\Translation;
 use Bitrix\Rest\AccessException;
+use Bitrix\Rest\APAuth\Auth as ApAuth;
 use Bitrix\Rest\AuthTypeException;
 use Bitrix\Rest\Oauth\Auth as OauthAuth;
 use Bitrix\Rest\RestException;
@@ -29,6 +31,11 @@ final class Document extends IRestService
 {
 	public const MODULE_ID = 'sign';
 	public const SCOPE = 'sign.b2e';
+
+	private const DEFAULT_LANGUAGE = 'en';
+
+	/** The authorization types the two methods serve; any other one is denied. */
+	private const ALLOWED_AUTH_TYPES = [OauthAuth::AUTH_TYPE, ApAuth::AUTH_TYPE];
 
 	public static function onRestServiceBuildDescription(): array
 	{
@@ -96,7 +103,7 @@ final class Document extends IRestService
 			ActionDictionary::ACTION_B2E_DOCUMENT_ADD,
 		]);
 
-		$language = $query['language'] ?? 'en';
+		$language = self::getLanguage($query);
 
 		$request = self::getDocumentSendRequest($query);
 
@@ -149,13 +156,13 @@ final class Document extends IRestService
 		]);
 
 
-		$documentUid = $query['uid'] ?? null;
+		$documentUid = self::getDocumentUid($query);
 		if (empty($documentUid))
 		{
 			throw new RestException('Document UID is required.');
 		}
 
-		$language = $query['language'] ?? 'en';
+		$language = self::getLanguage($query);
 
 		$document = Container::instance()->getDocumentRepository()->getByUid($documentUid);
 		if (!$document)
@@ -175,6 +182,40 @@ final class Document extends IRestService
 		}
 
 		return $prepareResponseOperation->responseData->toArray();
+	}
+
+	/**
+	 * The value names the folder a status name is read from, so a language outside the delivery is
+	 * answered in English instead of reaching the path of the file to include.
+	 *
+	 * @throws RestException
+	 */
+	private static function getLanguage(array $query): string
+	{
+		$language = $query['language'] ?? self::DEFAULT_LANGUAGE;
+		if (!is_string($language))
+		{
+			throw new RestException("Parameter 'language' must be a string", 'BAD_REQUEST');
+		}
+
+		return Translation::isDefaultTranslationLang($language) ? $language : self::DEFAULT_LANGUAGE;
+	}
+
+	/**
+	 * The uid is looked up by a typed repository, so a value that is not a scalar is refused here
+	 * instead of ending the call with an Error the core of REST does not catch.
+	 *
+	 * @throws RestException
+	 */
+	private static function getDocumentUid(array $query): string
+	{
+		$documentUid = $query['uid'] ?? '';
+		if (!is_scalar($documentUid))
+		{
+			throw new RestException("Parameter 'uid' must be a string", 'BAD_REQUEST');
+		}
+
+		return (string)$documentUid;
 	}
 
 	private static function getDocumentSendRequest(array $query): SignDocumentRequest {
@@ -227,9 +268,9 @@ final class Document extends IRestService
 			throw new AccessException("User authorization required");
 		}
 
-		if ($restServer->getAuthType() !== OauthAuth::AUTH_TYPE)
+		if (!in_array($restServer->getAuthType(), self::ALLOWED_AUTH_TYPES, true))
 		{
-			throw new AuthTypeException("Application context required");
+			throw new AuthTypeException('Application or incoming webhook context required');
 		}
 
 		if (!Storage::instance()->isB2eAvailable())

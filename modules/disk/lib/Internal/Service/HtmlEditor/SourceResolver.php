@@ -6,6 +6,7 @@ namespace Bitrix\Disk\Internal\Service\HtmlEditor;
 
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\File;
+use Bitrix\Disk\Security\DiskSecurityContext;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 
@@ -27,10 +28,14 @@ final class SourceResolver
 			return $this->error(self::ERROR_ACCESS_DENIED);
 		}
 
-		$securityContext = $realFile->getStorage()?->getSecurityContext($userId, $shouldCheckUnifiedLink);
+		$securityContext = $realFile->getStorage()?->getProxyType()->getSecurityContextByUser($userId);
 		if ($securityContext === null)
 		{
 			return $this->error(self::ERROR_ACCESS_DENIED);
+		}
+		if ($securityContext instanceof DiskSecurityContext)
+		{
+			$securityContext->checkUnifiedLink($shouldCheckUnifiedLink);
 		}
 
 		$attachedObject = null;

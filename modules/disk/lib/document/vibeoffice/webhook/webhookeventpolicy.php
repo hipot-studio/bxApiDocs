@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Document\Vibeoffice\Webhook;
 
 use Bitrix\Disk\Document\Vibeoffice\Filters\WebhookSignatureCheck;
+use Bitrix\Disk\Document\Vibeoffice\SaveRecoveryReference;
 use Bitrix\Disk\Document\Vibeoffice\SessionRegistry;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
@@ -211,16 +212,38 @@ final class WebhookEventPolicy
 			$data['identityKnown'] = $data['identityKnown'] && $seq !== null;
 		}
 
+		if (array_key_exists('save_recovery_id', $payload) && (
+			$data['legacy'] || !$data['identityKnown'] || $source !== 'save'
+			|| $data['finalization'] === self::FINALIZATION_NONE
+			|| SaveRecoveryReference::fromWebhook(1, $payload) === null
+		))
+		{
+			return $this->invalid('Invalid save recovery reference.');
+		}
+
 		return (new Result())->setData($data);
+	}
+
+	public static function isNonFinalForgotten(array $payload): bool
+	{
+		return ($payload['source'] ?? null) === 'forgotten'
+			&& ($payload['session_finalization'] ?? null) === self::FINALIZATION_NONE;
 	}
 
 	private function closed(array $payload, array $data): Result
 	{
 		$data['terminated'] = [];
 		$data['retained'] = [];
+		$data['finalSave'] = null;
+		$hasFinalSave = array_key_exists('final_save_delivery_id', $payload)
+			|| array_key_exists('final_save_snapshot_seq', $payload)
+			|| array_key_exists('final_save_session_ids', $payload)
+		;
 		if ($data['legacy'])
 		{
-			return (new Result())->setData($data);
+			return $hasFinalSave
+				? $this->invalid('A final save reference requires an addressed close.')
+				: (new Result())->setData($data);
 		}
 
 		foreach (['terminated_sessions' => 'terminated', 'retained_sessions' => 'retained'] as $field => $target)
@@ -240,6 +263,29 @@ final class WebhookEventPolicy
 		if (array_intersect($data['terminated'], $data['retained']))
 		{
 			return $this->invalid('Closed session lists overlap.');
+		}
+
+		if ($hasFinalSave)
+		{
+			$deliveryId = $payload['final_save_delivery_id'] ?? null;
+			$snapshotSeq = $payload['final_save_snapshot_seq'] ?? null;
+			$sessionIds = $this->uuids($payload['final_save_session_ids'] ?? null);
+			if (
+				!$data['identityKnown']
+				|| ($payload['reason'] ?? null) !== 'saved'
+				|| !is_int($deliveryId) || $deliveryId <= 0
+				|| !is_int($snapshotSeq) || $snapshotSeq <= 0
+				|| !$sessionIds || array_diff($sessionIds, $data['terminated'])
+			)
+			{
+				return $this->invalid('Invalid final save reference.');
+			}
+			$data['finalSave'] = [
+				'deliveryId' => $deliveryId,
+				'snapshotSeq' => $snapshotSeq,
+				'editorKey' => $data['editorKey'],
+				'sessionIds' => $sessionIds,
+			];
 		}
 
 		return (new Result())->setData($data);

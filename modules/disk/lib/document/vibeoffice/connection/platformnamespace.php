@@ -61,6 +61,12 @@ final class PlatformNamespace
 		return $namespace === $this->initial() ? [$namespace, ''] : [$namespace];
 	}
 
+	/** The stored values of one namespace: an empty value written before namespaces is the initial one. */
+	public function equivalentValues(string $stored): array
+	{
+		return $this->deliveryValues($stored === '' ? $this->initial() : $stored);
+	}
+
 	public function documentValues(): ?array
 	{
 		$current = $this->current();

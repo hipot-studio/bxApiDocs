@@ -15,7 +15,7 @@ final readonly class EditorCapabilities
 	 * @param bool $verifyBaseVersion
 	 * @param int $maxOps
 	 */
-	public function __construct(mixed $verifyBaseVersion = true, mixed $maxOps = 10)
+	public function __construct(mixed $verifyBaseVersion = true, mixed $maxOps = self::MAX_OPS)
 	{
 		if (!is_bool($verifyBaseVersion))
 		{

@@ -67,6 +67,7 @@ final class GuestCredentialsService
 			$rlsRules,
 			$expSeconds,
 			$author,
+			exportContext: ['kind' => 'public'],
 		);
 
 		$credentials = $answer->getData();

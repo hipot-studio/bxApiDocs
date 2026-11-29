@@ -36,6 +36,19 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 {
 	use DocumentHeaderPage;
 
+	private const TERMINAL_HOST_OPEN_FAILURE_CODES = [
+		'open_authority_mismatch',
+		'open_access_revoked',
+		'open_identity_mismatch',
+		'open_operation_expired',
+		'open_recovery_budget_exhausted',
+		'vibeoffice_session_closed',
+		'open_operation_unresolved',
+		'connection_binding_pending',
+		'saved_state_unknown',
+		Vibeoffice\OpenFailureCode::OpenFailed->value,
+	];
+
 	private const OPENING_NOTICE_CODES = [
 		OpeningNoticeCodeAware::OBJECT_LOCK_EDIT_VIEW,
 	];
@@ -56,7 +69,7 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		$injectedScope = $this->arParams['OPEN_OBSERVATION_SCOPE'] ?? null;
 		$displayOnly = in_array(
 			$this->arParams['TEMPLATE'] ?? null,
-			['not-found', 'cloud-error', 'limit-exceeded'],
+			['not-found', 'cloud-error', 'limit-exceeded', 'connecting', 'historical-confirmation-unavailable', 'saving'],
 			true,
 		);
 		$ownsScope = !($injectedScope instanceof \stdClass) && !$displayOnly;
@@ -114,8 +127,7 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			// instead of returning a silent false (which left the user with a blank panel).
 			// Reuse the existing cloud-error template — the generic "could not open the editor"
 			// page shared with the platform-open-failure path.
-			$this->prepareOpenFailureScreen(null, 'cloud-error');
-			$this->includeComponentTemplate('open-error');
+			$this->renderOpenFailureScreen(null, 'cloud-error');
 			Disk\Controller\Vibeoffice::markOpenObservationFailure($this->openObservationScope, 'feature_disabled');
 
 			return false;
@@ -162,10 +174,25 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		$this->arResult['INITIAL_NOTICE'] = $this->getOpeningNoticeCode() !== null;
 		$this->arResult['SIGN_PLACEHOLDERS_ENABLED'] = $this->isSignPlaceholdersEnabled();
 
-		if (in_array($this->arParams['TEMPLATE'] ?? null, ['not-found', 'cloud-error', 'limit-exceeded'], true))
+		$this->arResult['OPEN_ADMISSION_FAILURE'] = $this->arParams['OPEN_ADMISSION_FAILURE'] ?? null;
+		$this->arResult['OPEN_RETRY_URL'] = $this->arParams['OPEN_RETRY_URL'] ?? null;
+		if (($this->arParams['TEMPLATE'] ?? null) === 'saving' && $this->arResult['OPEN_ADMISSION_FAILURE'] !== null)
 		{
-			$this->prepareOpenFailureScreen(null, $this->arParams['TEMPLATE']);
-			$this->includeComponentTemplate('open-error');
+			$this->arResult['OPEN_AUTOMATIC_RETRY_URL'] = $this->arParams['OPEN_AUTOMATIC_RETRY_URL']
+				?? $this->arResult['OPEN_RETRY_URL'];
+			$this->arResult['OPEN_OPERATION_REMAINING_MS'] = $this->arParams['OPEN_OPERATION_REMAINING_MS'] ?? null;
+			$this->arResult['OPEN_ADMISSION_RETRY_POST'] = $this->arParams['OPEN_ADMISSION_RETRY_POST'] ?? null;
+			$this->includeComponentTemplate('saving');
+
+			return;
+		}
+
+		if (in_array($this->arParams['TEMPLATE'] ?? null, [
+			'not-found', 'cloud-error', 'limit-exceeded', 'connecting',
+			'historical-confirmation-unavailable',
+		], true))
+		{
+			$this->renderOpenFailureScreen(null, $this->arParams['TEMPLATE']);
 
 			return;
 		}
@@ -181,8 +208,7 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 
 		if (!$this->guardShortLinkOpening($documentSession))
 		{
-			$this->prepareOpenFailureScreen(null, 'not-found');
-			$this->includeComponentTemplate('open-error');
+			$this->renderOpenFailureScreen(null, 'not-found');
 
 			return;
 		}
@@ -195,6 +221,22 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		$this->arResult['RECOVERY_NOTICE_CONTEXT'] = Vibeoffice\RecoveryNoticeContext::build(
 			$documentSession, $recoveryOpening, (int)(CurrentUser::get()->getId() ?? 0), $recoveryDestination,
 		);
+		$saveRecoveryExhausted = ($this->arParams['OPEN_SAVE_RECOVERY_RETRY_EXHAUSTED'] ?? false) === true;
+		if ($saveRecoveryExhausted || ($this->arParams['OPEN_SAVE_RECOVERY_ADMISSION_PENDING'] ?? false) === true)
+		{
+			$this->arResult['OPEN_RETRY_URL'] = $recoveryDestination;
+			$this->arResult['OPEN_AUTOMATIC_RETRY_URL'] = $this->arParams['OPEN_SAVE_RECOVERY_RETRY_URL'] ?? null;
+			$this->arResult['OPEN_AUTOMATIC_RETRY_DISABLED'] = $saveRecoveryExhausted;
+			$this->arResult['SAVE_RECOVERY_PENDING'] = !$saveRecoveryExhausted;
+			$operation = $this->arParams['OPENING_OPERATION'] ?? null;
+			if ($operation instanceof Vibeoffice\OpeningOperation)
+			{
+				$this->arResult['OPEN_OPERATION_REMAINING_MS'] = $operation->remainingMs();
+			}
+			$this->includeComponentTemplate('saving');
+
+			return;
+		}
 
 		if ($documentSession->isNonActive())
 		{
@@ -208,8 +250,7 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 					$this->openObservationScope,
 					Vibeoffice\Logging\OpenRefusalReason::SessionInactive,
 				);
-				$this->prepareOpenFailureScreen($documentSession, 'cloud-error');
-				$this->includeComponentTemplate('open-error');
+				$this->renderOpenFailureScreen($documentSession, 'cloud-error');
 
 				return;
 			}
@@ -246,15 +287,34 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			: null;
 		$controller = new Disk\Controller\Vibeoffice();
 		$controller->setCurrentUser(CurrentUser::get());
+		$controller->setOriginalRecoveryNavigation(
+			isset($this->arParams['OPEN_RETIRED_ORIGINAL_RETRY_URL']),
+			($this->arParams['ORIGINAL_RECOVERY_RETRY'] ?? false) === true,
+		);
 		if ($this->openObservationScope !== null)
 		{
 			$controller->setOpenObservationScope($this->openObservationScope);
 		}
-		// Not wired: ajax.php passes OPENING_BUDGET as a parameter, this component never reads it, so
-		// Controller\Vibeoffice::setOpeningBudget() is never called and the opening deadline stays
-		// empty. Wiring it changes the timing of an open, so it waits for the owner of the restart
-		// layer (ROL-102, @see Disk\Controller\Vibeoffice::$openingBudget).
-		$openingBudget = null;
+		$pullRetryMarked = $this->hasValidPullRetryMark($documentSession);
+		if ($pullRetryMarked)
+		{
+			$controller->markPullRetryAttempt();
+		}
+		// The ROL-102 owner approved the opening deadline in #262137.
+		$openingBudget = $this->arParams['OPENING_BUDGET'] ?? null;
+		if ($openingBudget instanceof Vibeoffice\OpeningBudget)
+		{
+			$controller->setOpeningBudget($openingBudget);
+		}
+		else
+		{
+			$openingBudget = null;
+		}
+		$openingOperation = $this->arParams['OPENING_OPERATION'] ?? null;
+		if (!$openingOperation instanceof Vibeoffice\OpeningOperation)
+		{
+			$openingOperation = null;
+		}
 		if ($this->arResult['EXTERNAL_LINK_MODE'])
 		{
 			$openConfig = $controller->getEditorConfigForExternalLinkAction($documentSession);
@@ -271,16 +331,18 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		{
 			$openConfig = $controller->getEditorConfigAction($documentSession);
 		}
+		$openingBudget ??= $controller->getOpeningBudget();
 		$capacityOutcome = $controller->getCapacityFallbackOutcome();
 		$capacityData = $capacityOutcome?->getData();
-		$isCapacityFallback = $capacityOutcome !== null || $restoredCapacityView;
+		$viewFallbackReason = $controller->getViewFallbackReason();
+		$isCapacityFallback = $capacityOutcome !== null || $restoredCapacityView || $viewFallbackReason !== null;
 		if ($isCapacityFallback)
 		{
 			$this->arResult['VO_OPEN_REFUSAL']['CAPACITY_FALLBACK'] = true;
 			$this->arResult['CAPACITY_RETRY_URL'] = $capacityRetryTarget;
 			if ($capacityRetryTarget !== null)
 			{
-				$this->arResult['CAPACITY_RETRY_POST'] = $this->getCapacityRetryPost();
+				$this->arResult['CAPACITY_RETRY_POST'] = $this->getShortLinkEditRetryPost();
 			}
 			$this->arResult['OPEN_RETRY_URL'] = $capacityRetryTarget;
 		}
@@ -291,10 +353,14 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			// sees a server-rendered screen instead of a silent refusal; the controller errors are
 			// collapsed for the user but logged here so the diagnostics are not lost.
 			$errors = $controller->getErrors();
+			$this->arResult['OPEN_ADMISSION_FAILURE'] = Vibeoffice\OpenFailureScreen::diagnostic(
+				$errors[0] ?? null, ($this->openObservationScope->protocolContext ?? null)?->getTraceId(),
+			);
 			foreach ($errors as $error)
 			{
 				if (in_array($error->getCode(), [Vibeoffice\OpenFailureCode::NoGrant->value,
-					Vibeoffice\OpenFailureCode::Auth->value, 'not_found'], true))
+					Vibeoffice\OpenFailureCode::Auth->value, 'not_found', 'open_access_revoked',
+					'open_identity_mismatch', 'open_authority_mismatch'], true))
 				{
 					$this->arResult['RECOVERY_NOTICE_CONTEXT'] = null;
 					break;
@@ -312,12 +378,85 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			);
 			$this->arResult['OPEN_RETRY_DELAY'] = $this->resolveOpenRetryDelay($errors);
 			$template = $this->chooseOpenFailureTemplate($errors);
+			$pullRetryUrl = $template === 'saving' ? null : $this->buildPullRetryUrl($documentSession);
+			$pullDiagnostic = $template === 'saving'
+				? null
+				: Vibeoffice\PullTimeoutOutcome::diagnostic($errors, $pullRetryMarked, $pullRetryUrl)
+			;
+			$pullOutcome = $pullDiagnostic['screen_kind'] ?? null;
+			if ($pullOutcome !== null)
+			{
+				$template = $pullOutcome;
+				$this->arResult['PULL_RETRY_POST'] = $pullRetryUrl === null
+					? null
+					: $this->getPullRetryPost($documentSession, $pullRetryUrl)
+				;
+			}
+			if ($pullOutcome === Vibeoffice\PullTimeoutOutcome::LOADING)
+			{
+				$this->arResult['PULL_RETRY_URL'] = Vibeoffice\PullRetryMark::withMark(
+					$pullRetryUrl,
+					$this->issuePullRetryMark($failedSession ?? $documentSession),
+				);
+				$this->arResult['PULL_RETRY_DELAY'] = Vibeoffice\PullTimeoutOutcome::retryDelay($errors);
+			}
+			elseif ($pullOutcome === Vibeoffice\PullTimeoutOutcome::FAILED)
+			{
+				$this->arResult['OPEN_RETRY_URL'] = $pullRetryUrl;
+			}
+			if ($pullDiagnostic !== null)
+			{
+				$observedSession = $this->openObservationScope->documentSession ?? $documentSession;
+				Vibeoffice\Logging\LoggerProvider::get('disk.vibeoffice.open')->warning(
+					'vibeoffice pull retry decision',
+					[
+						'trace_id' => ($this->openObservationScope->protocolContext ?? null)?->getTraceId(),
+						'document_session_id' => (int)$observedSession->getId(),
+					] + $pullDiagnostic,
+				);
+			}
+			if (
+				$template === 'saving'
+				&& ($openingBudget !== null || $openingOperation !== null)
+				&& !$isCapacityFallback
+			)
+			{
+				$this->prepareSavingRetry($recoveryDestination, $errors);
+			}
+			if ($template === 'saving' && !$isCapacityFallback && $openingOperation !== null)
+			{
+				$this->arResult['OPEN_RETRY_URL'] ??= $recoveryDestination;
+				$this->arResult['OPEN_OPERATION_REMAINING_MS'] = $openingOperation->remainingMs();
+				if ($openingOperation->isExhausted())
+				{
+					$this->arResult['OPEN_AUTOMATIC_RETRY_DISABLED'] = true;
+				}
+			}
 			$unknownOutcome = false;
 			foreach ($errors as $error)
 			{
 				if ($error->getCode() === Vibeoffice\SessionRegistry::ERROR_CODE_OPEN_UNRESOLVED)
 				{
 					$unknownOutcome = true;
+				}
+				$errorData = $error->getCustomData();
+				if (in_array($error->getCode(), [
+					'connection_binding_pending',
+					Vibeoffice\SessionRegistry::ERROR_CODE_OPEN_SEALED,
+					Vibeoffice\SessionRegistry::ERROR_CODE_OPEN_ATTEMPT_MISSING,
+				], true))
+				{
+					$this->arResult['OPEN_FAILURE_KIND'] = $error->getCode();
+					$this->arResult['OPEN_RETRY_URL'] = $this->resolveOpenFailureRetryUrl(
+						$capacityRetryTarget, $isCapacityFallback,
+					);
+
+					break;
+				}
+				if (is_array($errorData) && ($errorData['hostCode'] ?? null) === 'open_recovery_pending')
+				{
+					$this->arResult['OPEN_RECOVERY'] = array_intersect_key($errorData,
+						array_flip(['recoveryId', 'remainingMs', 'resolveCalls']));
 				}
 				if ($error->getCode() === Vibeoffice\OpenFailureCode::SaveRefused->value)
 				{
@@ -332,11 +471,30 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 
 					break;
 				}
-				if ($error->getCode() === 'open_operation_expired')
+				$customData = $error->getCustomData();
+				if (
+					$error->getCode() === Vibeoffice\SessionRegistry::ERROR_CODE_OPEN_EXPIRED
+					&& is_array($customData)
+					&& ($customData[Vibeoffice\SessionRegistry::ERROR_DATA_SESSION_REPLACEABLE] ?? null) === true
+				)
+				{
+					$this->arResult['OPEN_FAILURE_KIND'] = 'open_operation_stuck';
+
+					break;
+				}
+				if (in_array($error->getCode(), [
+					'open_operation_expired',
+					'open_recovery_budget_exhausted',
+					'vibeoffice_open_deadline',
+				], true))
 				{
 					$this->arResult['OPEN_FAILURE_KIND'] = 'open_operation_expired';
 					$this->arResult['OPEN_RETRY_URL'] = $this->resolveOpenFailureRetryUrl(
-						$capacityRetryTarget, $isCapacityFallback,
+						$capacityRetryTarget,
+						$isCapacityFallback,
+						$error->getCode() === 'open_recovery_budget_exhausted' && is_array($errorData)
+							? ($errorData['retryNonce'] ?? null)
+							: null,
 					);
 
 					break;
@@ -353,15 +511,29 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 
 			if ($capacityOutcome === null && $this->shouldReleaseAfterOpenFailure($template, $errors))
 			{
-				$this->releaseFailedEditSession($documentSession, $template === 'no-capacity');
+				if ($documentSession->isView() && $this->hasTerminalHostOpenFailure($errors))
+				{
+					$this->deactivateFailedViewSession($documentSession);
+				}
+				else
+				{
+					$this->releaseFailedEditSession($documentSession, $template === 'no-capacity');
+				}
 			}
-			if ($template !== 'saving')
+			if ($template === Vibeoffice\PullTimeoutOutcome::LOADING)
 			{
-				$this->prepareOpenFailureScreen(
-					$failedSession, $template, $capacityOutcome !== null ? DocumentSession::TYPE_VIEW : null,
-				);
+				$this->includeComponentTemplate($template);
+
+				return;
 			}
-			$this->includeComponentTemplate($template === 'saving' ? 'saving' : 'open-error');
+			if ($template === 'saving')
+			{
+				$this->includeComponentTemplate('saving');
+				return;
+			}
+			$this->renderOpenFailureScreen(
+				$failedSession, $template, $capacityOutcome !== null ? DocumentSession::TYPE_VIEW : null,
+			);
 
 			return;
 		}
@@ -388,6 +560,11 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		$this->arResult['VO_OPEN_REFUSAL'] = [
 			'VIEW_ONLY_BY_FORMAT' => $this->isViewOnlyByFormat($documentSession),
 			'CAPACITY_FALLBACK' => $isCapacityFallback,
+			'REASON' => $viewFallbackReason,
+			'NOTICE_MESSAGE' => $viewFallbackReason === 'doc_full'
+				? 'DISK_FILE_EDITOR_VIBEOFFICE_DOC_FULL_NOTICE'
+				: 'DISK_FILE_EDITOR_VIBEOFFICE_NO_CAPACITY_EDIT_TITLE'
+			,
 		];
 		$this->arResult['DOCUMENT_SESSION'] = [
 			'ID' => $documentSession->getId(),
@@ -445,8 +622,7 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 					$this->openObservationScope,
 					'component_error_template',
 				);
-				$this->prepareOpenFailureScreen(null, 'not-found');
-				$this->includeComponentTemplate('open-error');
+				$this->renderOpenFailureScreen(null, 'not-found');
 
 				return;
 			}
@@ -494,6 +670,7 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		}
 
 		$this->arResult['OPENING_BUDGET'] = $openingBudget?->toArray();
+		$this->arResult['OPENING_OPERATION'] = $openingOperation?->toArray();
 		$this->includeComponentTemplate();
 	}
 
@@ -601,24 +778,10 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 
 		if ($withoutSession)
 		{
-			$attached = $documentSession->getContext()?->getAttachedObject();
-			if ($attached !== null
-				&& (int)$attached->getFile()?->getRealObjectId() === (int)$file->getRealObjectId()
-				&& (int)$attached->getVersionId() === (int)$version?->getId()
-				&& $attached->canRead($this->currentUser->getId())
-				&& $attached->canDownload($this->currentUser->getId()))
-			{
-				return $this->getUrlManager()->getUrlUfController('download', ['attachedId' => $attached->getId()]);
-			}
-
-			$securityContext = $file->getStorage()?->getCurrentUserSecurityContext($this->unifiedLinkMode);
-			if (!$securityContext || !$file->canDownload($securityContext))
-			{
-				return '';
-			}
-			$downloadUrl = $version
-				? $this->getUrlManager()->getUrlForDownloadVersion($version)
-				: $this->getUrlManager()->getUrlForDownloadFile($file);
+			return Vibeoffice\ConnectingScreen::downloadUrl(
+				$file, $version, $documentSession->getContext()?->getAttachedObject(),
+				(int)$this->currentUser->getId(), $this->unifiedLinkMode,
+			);
 		}
 		else
 		{
@@ -770,7 +933,129 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		;
 	}
 
-	private function getCapacityRetryPost(): ?array
+	private function buildPullRetryUrl(DocumentSession $session): ?string
+	{
+		$url = ($this->arParams['TRUSTED_OPENING'] ?? []) !== [] ? $this->buildCapacityRetryUrl($session) : null;
+		if ($url !== null || !$session->isView())
+		{
+			return $url;
+		}
+
+		$requestUri = $_SERVER['REQUEST_URI'] ?? null;
+
+		return is_string($requestUri) && preg_match(self::SAME_PORTAL_PATH_PATTERN, $requestUri) === 1
+			? Vibeoffice\PullRetryMark::stripOpeningParameters($requestUri)
+			: null;
+	}
+
+	private function getPullRetryPost(DocumentSession $session, string $retryUrl): ?array
+	{
+		if ($retryUrl !== $this->shortLinkOpening?->getCanonicalUrl())
+		{
+			return null;
+		}
+		if ($session->isEdit())
+		{
+			return $this->getShortLinkEditRetryPost();
+		}
+
+		return $this->getShortLinkOpenRetryContinuation()['post']
+			?? ($this->getShortLinkViewContinuation()['post'] ?? []) + ['immediate_load' => 'Y']
+		;
+	}
+
+	private function hasValidPullRetryMark(DocumentSession $session): bool
+	{
+		return (new Vibeoffice\PullRetryMark())->isValid(
+			Vibeoffice\PullRetryMark::fromRequest(Application::getInstance()->getContext()->getRequest()),
+			(int)$session->getObjectId(),
+			$session->getVersionId() ?: null,
+			(int)(CurrentUser::get()->getId() ?? 0),
+		);
+	}
+
+	private function issuePullRetryMark(DocumentSession $session): string
+	{
+		$binding = $session->isEdit() ? Vibeoffice\SessionRegistry::findMatchingBinding($session) : null;
+		$admissionId = ($binding['STATUS'] ?? null) === Vibeoffice\Models\PlatformSessionTable::STATUS_PENDING
+			? (int)$session->getId()
+			: null
+		;
+
+		return (new Vibeoffice\PullRetryMark())->issue(
+			(int)$session->getObjectId(),
+			$session->getVersionId() ?: null,
+			(int)(CurrentUser::get()->getId() ?? 0),
+			$admissionId,
+		);
+	}
+
+	/** @param Error[] $errors */
+	private function prepareSavingRetry(?string $recoveryDestination, array $errors): void
+	{
+		$this->arResult['OPEN_RETRY_URL'] = $recoveryDestination;
+		$this->arResult['OPEN_AUTOMATIC_RETRY_URL'] = $this->arParams['OPEN_AUTOMATIC_RETRY_URL'] ?? null;
+		foreach ($errors as $error)
+		{
+			$data = $error->getCustomData();
+			if ($error->getCode() === Vibeoffice\OpenFailureCode::InProgress->value
+				&& ($data['hostCode'] ?? null) === Vibeoffice\StuckOriginalRecovery::PENDING_HOST_CODE)
+			{
+				$url = $this->arResult['OPEN_AUTOMATIC_RETRY_URL'];
+				$session = $this->arParams['DOCUMENT_SESSION'];
+				if ($url !== null && ($this->arParams['TRUSTED_OPENING']['channel'] ?? null) === 'unified')
+				{
+					$url = Vibeoffice\PullRetryMark::withMark($url, (new Vibeoffice\PullRetryMark())->issue(
+						(int)$session->getObjectId(), null, (int)CurrentUser::get()->getId(), (int)$session->getId(),
+						retiringOriginal: true,
+					));
+				}
+				$this->arResult['OPEN_AUTOMATIC_RETRY_URL'] = $url;
+				$this->arResult['OPEN_AUTOMATIC_RETRY_DISABLED'] = $url === null;
+				$this->arResult['SAVE_RECOVERY_PENDING'] = $url !== null;
+				break;
+			}
+			if ($error->getCode() === Vibeoffice\OpenFailureCode::InProgress->value
+				&& ($data['hostCode'] ?? null) === Vibeoffice\StuckOriginalRecovery::REOPEN_HOST_CODE)
+			{
+				$url = $this->arParams['OPEN_RETIRED_ORIGINAL_RETRY_URL'] ?? null;
+				$this->arResult['OPEN_AUTOMATIC_RETRY_URL'] = $url;
+				$this->arResult['OPEN_AUTOMATIC_RETRY_DISABLED'] = $url === null;
+				$this->arResult['SAVE_RECOVERY_PENDING'] = $url !== null;
+				break;
+			}
+			if ($error->getCode() === Vibeoffice\OpenFailureCode::InProgress->value
+				&& is_array($data) && in_array($data['hostCode'] ?? null, [
+					Vibeoffice\SaveRecovery::PENDING_HOST_CODE, Vibeoffice\OpenFailureCode::SOURCE_CHANGED,
+				], true))
+			{
+				$this->arResult['SAVE_RECOVERY_PENDING'] = true;
+				$this->arResult['OPEN_AUTOMATIC_RETRY_URL'] = $this->arParams['OPEN_SAVE_RECOVERY_RETRY_URL']
+					?? $this->arResult['OPEN_AUTOMATIC_RETRY_URL'];
+				if ($this->shortLinkOpening !== null
+					&& ($this->arParams['SHORT_LINK_MODE'] ?? null) === Disk\Controller\ShortLink::MODE_EDIT)
+				{
+					$this->arResult['OPEN_ADMISSION_RETRY_POST'] = $this->getShortLinkEditRetryPost();
+					$operation = $this->arParams['OPENING_OPERATION'] ?? null;
+					if ($operation instanceof Vibeoffice\OpeningOperation)
+					{
+						$scope = Vibeoffice\OpeningBudgetToken::shortLinkScope(
+							(int)$this->shortLinkOpening->getExternalLink()->getId(),
+							(int)CurrentUser::get()->getId(),
+						);
+						$this->arResult['OPEN_AUTOMATIC_RETRY_URL'] = (new Uri($this->shortLinkOpening->getCanonicalUrl()))
+							->addParams([
+								Vibeoffice\OpeningBudgetToken::QUERY_PARAMETER => (new Vibeoffice\OpeningBudgetToken())->issue(null, $scope, $operation),
+							])->getUri()
+						;
+					}
+				}
+				break;
+			}
+		}
+	}
+
+	private function getShortLinkEditRetryPost(): ?array
 	{
 		if (
 			$this->shortLinkOpening === null
@@ -811,7 +1096,11 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		];
 	}
 
-	private function resolveOpenFailureRetryUrl(?string $capacityRetryTarget, bool $isCapacityFallback): ?string
+	private function resolveOpenFailureRetryUrl(
+		?string $capacityRetryTarget,
+		bool $isCapacityFallback,
+		mixed $recoveryRetryNonce = null,
+	): ?string
 	{
 		if ($isCapacityFallback)
 		{
@@ -824,7 +1113,17 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			return null;
 		}
 
-		return (new Uri($requestUri))->deleteParams(['disk_vo_reopen'], true)->getUri();
+		$retryUri = (new Uri($requestUri))->deleteParams([
+			'disk_vo_reopen',
+			'openRecoveryRetry',
+			Vibeoffice\OpeningBudgetToken::QUERY_PARAMETER,
+		], true);
+		if (is_string($recoveryRetryNonce) && preg_match('/\A[0-9a-f-]{36}\z/D', $recoveryRetryNonce) === 1)
+		{
+			$retryUri->addParams(['openRecoveryRetry' => $recoveryRetryNonce]);
+		}
+
+		return $retryUri->getUri();
 	}
 
 	/** @return array{url?: string, post?: array<string, string>} */
@@ -846,8 +1145,20 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			return [];
 		}
 
+		$url = $opening->getCanonicalUrl();
+		$retryUrl = $this->arResult['OPEN_RETRY_URL'] ?? null;
+		if (is_string($retryUrl))
+		{
+			parse_str((string)parse_url($retryUrl, PHP_URL_QUERY), $retryQuery);
+			$retryNonce = $retryQuery['openRecoveryRetry'] ?? null;
+			if (is_string($retryNonce) && preg_match('/\A[0-9a-f-]{36}\z/D', $retryNonce) === 1)
+			{
+				$url = (new Uri($url))->addParams(['openRecoveryRetry' => $retryNonce])->getUri();
+			}
+		}
+
 		return [
-			'url' => $opening->getCanonicalUrl(),
+			'url' => $url,
 			'post' => [
 				Disk\Controller\ShortLink::PARAM_CODE => $opening->getCode(),
 				Disk\Controller\ShortLink::PARAM_OPERATION => $operation,
@@ -864,15 +1175,66 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		$this->arResult['RECOVERY_NOTICE_EARLY_BOOTSTRAP'] = true;
 	}
 
+	private function renderOpenFailureScreen(?DocumentSession $session, string $kind, ?int $attemptedType = null): void
+	{
+		$this->prepareOpenFailureScreen($session, $kind, $attemptedType);
+		$screen = $this->arResult['OPEN_FAILURE_SCREEN'];
+		$this->includeComponentTemplate('open-error');
+		if ($this->getTemplate()?->getFile() && Vibeoffice\OpenFailureScreen::isGeneric($screen))
+		{
+			$scope = $this->openObservationScope;
+			$observedSession = $scope->documentSession ?? $session;
+			Vibeoffice\Logging\LoggerProvider::get('disk.vibeoffice.open')->warning('vibeoffice open error screen', [
+				'screen_kind' => $screen['kind'],
+				'trace_id' => $screen['diagnostic']['traceId'] ?? ($scope->protocolContext ?? null)?->getTraceId(),
+				'document_session_id' => $observedSession instanceof DocumentSession ? (int)$observedSession->getId() : null,
+			]);
+		}
+	}
+
+	/** Use the portal's converted representation only for a directly accessible current original. */
+	private function getSavedVersionPreviewUrl(?DocumentSession $session): string
+	{
+		if (($this->arResult['EXTERNAL_LINK_MODE'] ?? false) || ($this->arParams['EXTERNAL_LINK_MODE'] ?? false)
+			|| $session?->getVersionId() || $session?->getContext()?->getAttachedObjectId()
+			|| $session?->getContext()?->getExternalLink() || !(int)CurrentUser::get()->getId())
+		{
+			return '';
+		}
+		$file = $session?->getFile() ?? ($this->arParams['SAVED_VERSION_PREVIEW_FILE'] ?? null);
+		if (!$file instanceof Disk\File || $file->isDeleted() || $file->isLink())
+		{
+			return '';
+		}
+		$securityContext = $file->getStorage()?->getCurrentUserSecurityContext();
+		if (!$securityContext || !$file->canRead($securityContext) || !$file->canDownload($securityContext))
+		{
+			return '';
+		}
+		$viewId = (int)$file->getView()->getId();
+		if ($viewId <= 0 || $viewId === (int)$file->getFileId())
+		{
+			return '';
+		}
+
+		return (string)$this->getUrlManager()->getUrlForShowView($file);
+	}
+
 	private function prepareOpenFailureScreen(?DocumentSession $session, string $kind, ?int $attemptedType = null): void
 	{
 		if ($kind === 'not-found')
 		{
 			$this->arResult['RECOVERY_NOTICE_CONTEXT'] = null;
 		}
+		$failureKind = $this->arResult['OPEN_FAILURE_KIND'] ?? null;
+		if ($kind === 'cloud-error' && ($this->arParams['TEMPLATE'] ?? null) === 'cloud-error'
+			&& ($this->arParams['OPEN_FAILURE_KIND'] ?? null) === 'closed_outcome_unknown')
+		{
+			$failureKind = 'closed_outcome_unknown';
+		}
 		$screen = Vibeoffice\OpenFailureScreen::forKind(
 			$kind,
-			$this->arResult['OPEN_FAILURE_KIND'] ?? null,
+			$failureKind,
 			$attemptedType !== null ? $attemptedType === DocumentSession::TYPE_EDIT : ($session?->isEdit() ?? false),
 		);
 		$selection = $session ? Vibeoffice\OpenRoutePolicy::selectSession($session) : null;
@@ -881,13 +1243,22 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		{
 			$screen['name'] = (string)$source->getName();
 		}
+		if ($kind === 'connecting')
+		{
+			$screen['name'] = (string)($this->arParams['CONNECTING_FILE_NAME'] ?? '');
+		}
 		if ($screen['fileSize'] && $source)
 		{
 			$screen['size'] = (string)CFile::FormatSize($source->getSize());
 		}
 		$shortLinkRetry = null;
 		if (
-			($this->arResult['OPEN_FAILURE_KIND'] ?? null) === Vibeoffice\SessionRegistry::ERROR_CODE_OPEN_UNRESOLVED
+			in_array($this->arResult['OPEN_FAILURE_KIND'] ?? null, [
+				Vibeoffice\SessionRegistry::ERROR_CODE_OPEN_UNRESOLVED,
+				'connection_binding_pending',
+				Vibeoffice\SessionRegistry::ERROR_CODE_OPEN_SEALED,
+				'open_operation_expired',
+			], true)
 			&& $this->shortLinkOpening !== null
 			&& Application::getInstance()->getContext()->getRequest()->isPost()
 		)
@@ -895,20 +1266,51 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			$shortLinkRetry = $this->getShortLinkOpenRetryContinuation();
 		}
 
+		$diagnostic = $this->arResult['OPEN_ADMISSION_FAILURE'] ?? $this->arParams['OPEN_ADMISSION_FAILURE'] ?? null;
+		if ($diagnostic !== null)
+		{
+			$screen['diagnostic'] = $diagnostic;
+			if (Vibeoffice\OpenFailureScreen::isGeneric($screen) && $kind === 'cloud-error')
+			{
+				$screen['actions'] = ['retry', 'view', 'return'];
+			}
+		}
 		$screen['allowedActions'] = [];
+		$recoveryFailure = in_array($failureKind, ['save_refused', 'closed_outcome_unknown'], true);
+		$savedPreview = $recoveryFailure ? $this->getSavedVersionPreviewUrl($session) : '';
 		foreach ($screen['actions'] as $action)
 		{
+			if ($action === 'confirm')
+			{
+				$form = $this->arParams['CLOSED_OUTCOME_CONFIRMATION'] ?? [];
+				$url = $form['url'] ?? null;
+				$post = $form['post'] ?? null;
+				if (is_array($post) && is_string($url) && preg_match(self::SAME_PORTAL_PATH_PATTERN, $url) === 1
+					&& !($this->arParams['EXTERNAL_LINK_MODE'] ?? false) && !($this->arResult['EXTERNAL_LINK_MODE'] ?? false)
+					&& is_string($post['closedOutcomeToken'] ?? null) && $post['closedOutcomeToken'] !== ''
+					&& is_string($post['sessid'] ?? null) && $post['sessid'] !== '')
+				{
+					$screen['allowedActions'][] = [
+						'type' => 'confirm',
+						'label' => 'DISK_FILE_EDITOR_VIBEOFFICE_CLOSED_OUTCOME_CONFIRM',
+						'url' => $url,
+						'post' => ['closedOutcomeToken' => $post['closedOutcomeToken'], 'sessid' => $post['sessid']],
+					];
+				}
+				continue;
+			}
 			$url = match ($action)
 			{
-				'download' => $session && $source ? $this->getLinkToDownload(
-					$session, ($this->arResult['VO_OPEN_REFUSAL']['CAPACITY_FALLBACK'] ?? false) === true,
-				) : '',
-				'view' => $session
-					? $this->shortLinkOpening?->getCanonicalUrl()
-						?? (string)$this->getLinkToView($session, exactlyView: true)
-					: ''
-				,
-				'return' => $this->getSafeReturnUrl(),
+				'saved-view' => $savedPreview,
+				'download' => $kind === 'connecting'
+					? (string)($this->arParams['CONNECTING_DOWNLOAD_URL'] ?? '')
+					: ($session && $source ? $this->getLinkToDownload(
+						$session, ($this->arResult['VO_OPEN_REFUSAL']['CAPACITY_FALLBACK'] ?? false) === true,
+					) : ''),
+				'view' => $savedPreview !== '' ? '' : ($this->arParams['OPEN_ADMISSION_VIEW_URL']
+					?? ($session ? $this->shortLinkOpening?->getCanonicalUrl()
+						?? (string)$this->getLinkToView($session, exactlyView: true) : '')),
+				'return' => $recoveryFailure ? $this->getOpenFailureReturnUrl($session) : $this->getSafeReturnUrl(),
 				'retry' => $shortLinkRetry === null
 					? (string)($this->arResult['OPEN_RETRY_URL'] ?? '')
 					: ($shortLinkRetry['url'] ?? '')
@@ -919,23 +1321,31 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			{
 				$retryPost = $shortLinkRetry['post'] ?? ($url === ($this->arResult['CAPACITY_RETRY_URL'] ?? null)
 					? ($this->arResult['CAPACITY_RETRY_POST'] ?? null)
-					: null
+					: ($screen['kind'] === 'pull-timeout' ? ($this->arResult['PULL_RETRY_POST'] ?? null) : null)
 				);
+				$retryPost ??= $this->arParams['OPEN_ADMISSION_RETRY_POST'] ?? null;
 				$screen['allowedActions'][] = [
 					'type' => $action,
 					'label' => match ($action)
 					{
 						'download' => 'DISK_FILE_EDITOR_VIBEOFFICE_LARGE_FILE_DOWNLOAD',
-						'view' => 'DISK_FILE_EDITOR_VIBEOFFICE_FILETYPE_VIEW',
-						'return' => 'DISK_FILE_EDITOR_VIBEOFFICE_OPEN_OTHER_RETURN',
-						'retry' => $screen['kind'] === 'no-capacity'
+						'view' => $recoveryFailure || $kind === 'historical-confirmation-unavailable'
+							? 'DISK_FILE_EDITOR_VIBEOFFICE_SAVED_VERSION_VIEW'
+							: 'DISK_FILE_EDITOR_VIBEOFFICE_FILETYPE_VIEW',
+						'saved-view' => 'DISK_FILE_EDITOR_VIBEOFFICE_SAVED_VERSION_VIEW',
+						'return' => $recoveryFailure
+							? 'DISK_FILE_EDITOR_VIBEOFFICE_RETURN_TO_FILE'
+							: 'DISK_FILE_EDITOR_VIBEOFFICE_OPEN_OTHER_RETURN',
+						'retry' => in_array($screen['kind'], ['no-capacity', 'pull-timeout'], true)
 							? 'DISK_FILE_EDITOR_VIBEOFFICE_NO_CAPACITY_RETRY'
 							: 'DISK_FILE_EDITOR_VIBEOFFICE_OPEN_EXPIRED_RETRY',
 					},
 					'url' => $url,
 				] + match ($action)
 				{
-					'view' => $this->getShortLinkViewContinuation(),
+					'view' => isset($this->arParams['OPEN_ADMISSION_VIEW_POST'])
+						? ['post' => $this->arParams['OPEN_ADMISSION_VIEW_POST']]
+						: $this->getShortLinkViewContinuation(),
 					'retry' => $retryPost === null ? [] : ['post' => $retryPost],
 					default => [],
 				};
@@ -990,12 +1400,42 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			}
 		}
 
+		return $this->hasTerminalHostOpenFailure($errors);
+	}
+
+	private function hasTerminalHostOpenFailure(array $errors): bool
+	{
+		foreach ($errors as $error)
+		{
+			if (in_array((string)$error->getCode(), self::TERMINAL_HOST_OPEN_FAILURE_CODES, true))
+			{
+				return true;
+			}
+		}
+
 		return false;
+	}
+
+	private function getOpenFailureReturnUrl(?DocumentSession $session): string
+	{
+		$file = $session?->getFile() ?? ($this->arParams['SAVED_VERSION_PREVIEW_FILE'] ?? null);
+		if (!$file instanceof Disk\File || $file->isDeleted() || $file->isLink()
+			|| ($this->arResult['EXTERNAL_LINK_MODE'] ?? false) || ($this->arParams['EXTERNAL_LINK_MODE'] ?? false)
+			|| (int)CurrentUser::get()->getId() <= 0)
+		{
+			return '';
+		}
+		$securityContext = $file->getStorage()?->getCurrentUserSecurityContext();
+
+		return $securityContext && $file->canRead($securityContext)
+			? (string)$this->getUrlManager()->getPathFileDetail($file)
+			: ''
+		;
 	}
 
 	private function getSafeReturnUrl(): string
 	{
-		if ($this->arResult['EXTERNAL_LINK_MODE'] ?? false)
+		if (($this->arResult['EXTERNAL_LINK_MODE'] ?? false) || ($this->arParams['EXTERNAL_LINK_MODE'] ?? false))
 		{
 			return '';
 		}
@@ -1046,6 +1486,28 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			return;
 		}
 		(new Vibeoffice\TerminalSessionFinalizer())->releaseRefusedEditSession($session, $removeLocalSession);
+	}
+
+	private function deactivateFailedViewSession(DocumentSession $session): void
+	{
+		if (!$session->isView()
+			|| $session->getService() !== Disk\Document\Models\DocumentService::Vibeoffice
+			|| !$session->getId())
+		{
+			return;
+		}
+		if ($this->arResult['EXTERNAL_LINK_MODE'] ?? false)
+		{
+			if (!$session->getContext()?->getExternalLinkId())
+			{
+				return;
+			}
+		}
+		elseif ((int)$session->getUserId() !== (int)CurrentUser::get()->getId())
+		{
+			return;
+		}
+		(new Vibeoffice\TerminalSessionFinalizer())->deactivateIdleViewSession($session);
 	}
 
 	private function findSavedRefusalReason(DocumentSession $session): ?string

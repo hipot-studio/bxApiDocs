@@ -6,6 +6,9 @@ use Bitrix\BIConnector\Configuration\DataTimezone;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\DataSourceConnector\Aggregation;
 use Bitrix\BIConnector\DataSourceConnector\FieldCollection;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsApplyException;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsScope;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsSqlCompiler;
 use Bitrix\BIConnector\ExternalSource\Dataset\Capabilities\RestCapabilitiesProvider;
 use Bitrix\BIConnector\ExternalSource\DatasetManager;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDataset;
@@ -41,6 +44,12 @@ final class Rest extends Base
 	 * row anew. The block is immutable, so handing out the first one is the whole fix.
 	 */
 	private ?Aggregation\Capabilities $aggregationCapabilities = null;
+
+	/**
+	 * The condition on the rows of the last prepared answer leaves nothing to read, so that answer is printed
+	 * by the service as an empty one instead of being passed through from the source.
+	 */
+	private bool $answerEmpty = false;
 
 	/**
 	 * @param RestCapabilitiesProvider|null $capabilitiesProvider Source of the capabilities declaration.
@@ -84,11 +93,22 @@ final class Rest extends Base
 			return $result;
 		}
 
+		// Nothing is left to read under the condition on the rows: the source is not asked at all, since it
+		// could read an empty filter as no filter.
+		if (!empty($data['rlsEmpty']))
+		{
+			return $result;
+		}
+
 		$this->loadDataset();
 		$tableCode = (string)($this->dataset?->getExternalCode() ?? '');
 
 		$schema = $data['schema'] ?? [];
 		$filter = $data['where'] ?? [];
+		if (isset($data['rlsFilter']))
+		{
+			$filter[] = $data['rlsFilter'];
+		}
 		$isAggregated = $data['aggregationApplied'] ?? false;
 
 		// The aggregated request sends no select: the schema of that answer holds protocol aliases and no
@@ -209,6 +229,13 @@ final class Rest extends Base
 	 */
 	protected function canDelegateAggregation(): bool
 	{
+		// The source is not asked when the condition on the rows leaves nothing, and an aggregate without groups
+		// cannot be made up on the portal, so the consumer counts it over the empty rows.
+		if ($this->rlsEmpty)
+		{
+			return false;
+		}
+
 		return $this->getAggregationCapabilities()->supported;
 	}
 
@@ -232,12 +259,86 @@ final class Rest extends Base
 		return Aggregation\CanonicalJson::encode($request->getRawBlock());
 	}
 
+	public function getFormattedData(array $parameters, array $dateFormats = []): array
+	{
+		$data = parent::getFormattedData($parameters, $dateFormats);
+		$this->answerEmpty = !empty($data['rlsEmpty']);
+
+		return $data;
+	}
+
+	public function beginRequest(): void
+	{
+		parent::beginRequest();
+		$this->answerEmpty = false;
+	}
+
 	/**
 	 * @return bool
 	 */
 	public function isFulfilledOutput(): bool
 	{
-		return true;
+		return !$this->answerEmpty;
+	}
+
+	/**
+	 * The condition on the rows travels to the application as one more group of its filter.
+	 *
+	 * @throws RlsApplyException
+	 */
+	protected function applyRlsScope(RlsScope $scope, \CBIConnectorSqlBuilder $builder): void
+	{
+		$predicate = $scope->getConditions();
+		if ($predicate === null)
+		{
+			throw new RlsApplyException(RlsScope::REASON_COMPILE_FAILED);
+		}
+
+		$fields = $this->rawInfo['FIELDS'] ?? [];
+		$groupKeys = $this->rawInfo['GROUP'] ?? [];
+
+		$cells = [];
+		foreach ($predicate->getConjunctions() as $conjunction)
+		{
+			$cell = [];
+			$isFalse = false;
+			foreach ($conjunction as $atom)
+			{
+				RlsSqlCompiler::matchField($atom, $fields, $groupKeys);
+				if ($atom->isFalse())
+				{
+					$isFalse = true;
+
+					continue;
+				}
+
+				$key = '=' . $atom->getApplyFieldCode();
+				if (array_key_exists($key, $cell))
+				{
+					$cell[] = [$key => $atom->values];
+				}
+				else
+				{
+					$cell[$key] = $atom->values;
+				}
+			}
+
+			if ($isFalse || $cell === [])
+			{
+				continue;
+			}
+
+			$cells[] = $cell;
+		}
+
+		if ($cells === [])
+		{
+			$this->rlsEmpty = true;
+
+			return;
+		}
+
+		$this->rlsFilter = array_merge(['LOGIC' => 'OR'], $cells);
 	}
 
 	/**

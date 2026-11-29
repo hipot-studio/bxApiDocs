@@ -2,8 +2,14 @@
 
 namespace Bitrix\BIConnector\ExternalSource\Dataset\Connector;
 
+use Bitrix\BIConnector\Access\Rls\RlsCondition;
 use Bitrix\BIConnector\DataSourceConnector\ConnectorDataResult;
 use Bitrix\BIConnector\DataSourceConnector\ConnectorDto;
+use Bitrix\BIConnector\DataSourceConnector\FieldCollection;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsApplyException;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsLogFilter;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsScope;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsSqlCompiler;
 use Bitrix\BIConnector\ExternalSource\DatasetManager;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
 use Bitrix\BIConnector\DataSourceConnector\Connector\Base;
@@ -16,6 +22,36 @@ use Bitrix\Main\Type\DateTime;
 final class Source1C extends Base
 {
 	protected const ANALYTIC_TAG_DATASET = '1C';
+
+	private const OPERATOR_EQUALS = 'EQUALS';
+	private const OPERATOR_IN_LIST = 'IN_LIST';
+
+	/**
+	 * The condition on the rows of the last prepared answer leaves nothing to read, so that answer is printed
+	 * by the service as an empty one instead of being passed through from the source.
+	 */
+	private bool $answerEmpty = false;
+
+	/**
+	 * Refusals already written to the journal in this request: query() prepares the answer once more.
+	 *
+	 * @var array<string, true>
+	 */
+	private array $loggedRefusals = [];
+
+	/**
+	 * @param \Closure(int): Source\Source1C|null $sourceFactory Source of the connection by its id.
+	 *     Resolved through the factory of the sources when not supplied.
+	 */
+	public function __construct(
+		string $name,
+		FieldCollection $fields,
+		array $rawInfo,
+		private readonly ?\Closure $sourceFactory = null,
+	)
+	{
+		parent::__construct($name, $fields, $rawInfo);
+	}
 
 	/**
 	 * @param array $parameters
@@ -32,20 +68,43 @@ final class Source1C extends Base
 		$result = new Result();
 
 		$data = $this->getData($parameters, $dateFormats);
+		if (!$data->isSuccess())
+		{
+			$result->addErrors($data->getErrors());
+
+			return $result;
+		}
+
+		$connectorData = $data->getConnectorData();
+		$this->answerEmpty = (bool)$connectorData?->rlsEmpty;
+		if ($this->answerEmpty)
+		{
+			// The source could read an empty list of values as no filter, so it is not asked at all.
+			return $result;
+		}
 
 		$tableName = $this->getName();
 		$dataset = ExternalDatasetTable::getList(['filter' => ['=NAME' => $tableName], 'limit' => 1])->fetchObject();
 		$sourceId = $dataset->getSourceId();
 
 		/* @var ExternalSource\Source\Source1C $source */
-		$source = Source\Factory::getSource(ExternalSource\Type::Source1C, $sourceId ?? 0);
+		$source = $this->sourceFactory !== null
+			? ($this->sourceFactory)($sourceId ?? 0)
+			: Source\Factory::getSource(ExternalSource\Type::Source1C, $sourceId ?? 0)
+		;
+
+		$filter = $connectorData?->filter ?? [];
+		foreach ($connectorData?->rlsFilter ?? [] as $entry)
+		{
+			$filter[] = $entry;
+		}
 
 		$fieldCodeMap = $this->getFieldCodesMap($dataset->getId());
-		$fields = $data->getConnectorData()?->schema;
+		$fields = $connectorData?->schema;
 		$queryFields = [
 			'select' => array_column($fields ?? [], 'NAME'),
 			'columnNames' => $fieldCodeMap,
-			'filter' => $data->getConnectorData()?->filter ?? [],
+			'filter' => $filter,
 			'limit' => $limit,
 		];
 
@@ -73,6 +132,15 @@ final class Source1C extends Base
 	public function getData(array $parameters, array $dateFormats = []): ConnectorDataResult
 	{
 		$result = new ConnectorDataResult();
+		$this->rlsFilter = null;
+		$this->rlsEmpty = false;
+
+		// Read before anything else: a table the rules cannot be applied to is not read at all.
+		$scope = RlsScope::forTable($this->getName());
+		if ($scope->isRefused())
+		{
+			return $this->refuseRows($result, (string)$scope->getReason(), $parameters, $dateFormats);
+		}
 
 		$tableInfo = $this->rawInfo;
 		$tableFields = $tableInfo['FIELDS'] ?? [];
@@ -88,6 +156,24 @@ final class Source1C extends Base
 		if (isset($parameters['dimensionsFilters']) && is_array($parameters['dimensionsFilters']))
 		{
 			$filters = $this->applyDimensionsFilters($filters, $canBeFiltered, $parameters['dimensionsFilters']);
+		}
+
+		// Kept apart from the filters of the client: those describe the request, and an unknown operator of the
+		// client is skipped there, which must not skip the condition.
+		if ($scope->isRestricted())
+		{
+			try
+			{
+				$this->applyOneCRlsScope($scope);
+			}
+			catch (RlsApplyException $exception)
+			{
+				return $this->refuseRows($result, $exception->getReason(), $parameters, $dateFormats);
+			}
+			catch (\Throwable)
+			{
+				return $this->refuseRows($result, RlsScope::REASON_COMPILE_FAILED, $parameters, $dateFormats);
+			}
 		}
 
 		$selectedFields = [];
@@ -127,13 +213,17 @@ final class Source1C extends Base
 			}
 		}
 
+		$predicate = $scope->isRestricted() ? $scope->getConditions() : null;
 		$dto = new ConnectorDto(
 			$schema,
 			'',
 			[],
 			$filters,
 			true,
-			[]
+			[],
+			rlsLogFilter: $predicate === null ? null : RlsLogFilter::forOneCFilter($predicate),
+			rlsFilter: $this->rlsFilter,
+			rlsEmpty: $this->rlsEmpty,
 		);
 
 		$result->setConnectorData($dto);
@@ -278,12 +368,27 @@ final class Source1C extends Base
 		return $sqlWhere;
 	}
 
+	public function getFormattedData(array $parameters, array $dateFormats = []): array
+	{
+		$data = parent::getFormattedData($parameters, $dateFormats);
+		$this->answerEmpty = !empty($data['rlsEmpty']);
+
+		return $data;
+	}
+
+	public function beginRequest(): void
+	{
+		parent::beginRequest();
+		$this->answerEmpty = false;
+		$this->loggedRefusals = [];
+	}
+
 	/**
 	 * @return bool
 	 */
 	public function isFulfilledOutput(): bool
 	{
-		return true;
+		return !$this->answerEmpty;
 	}
 
 	/**
@@ -292,6 +397,128 @@ final class Source1C extends Base
 	protected function isNeedApplyTimezoneOffset(): bool
 	{
 		return false;
+	}
+
+	/**
+	 * The condition on the rows as entries of the filter of 1C, joined by AND with each other and with the
+	 * filters of the client: 1C has no OR, so only a single conjunction of plain value lists is expressible.
+	 *
+	 * @throws RlsApplyException
+	 */
+	private function applyOneCRlsScope(RlsScope $scope): void
+	{
+		$predicate = $scope->getConditions();
+		if ($predicate === null)
+		{
+			throw new RlsApplyException(RlsScope::REASON_COMPILE_FAILED);
+		}
+
+		$conjunctions = $predicate->getConjunctions();
+		if (!$predicate->isFlat() || count($conjunctions) > 1)
+		{
+			throw new RlsApplyException(RlsScope::REASON_ONE_C_UNEXPRESSIBLE);
+		}
+
+		$fields = $this->rawInfo['FIELDS'] ?? [];
+		$entries = [];
+		$isFalse = $conjunctions === [];
+		foreach ($conjunctions[0] ?? [] as $atom)
+		{
+			if ($atom->op !== RlsCondition::OP_IN)
+			{
+				throw new RlsApplyException(RlsScope::REASON_ONE_C_UNEXPRESSIBLE);
+			}
+
+			RlsSqlCompiler::matchField($atom, $fields);
+			if ($atom->isFalse())
+			{
+				$isFalse = true;
+
+				continue;
+			}
+
+			if ($atom->compareMode !== RlsCondition::MODE_VALUE)
+			{
+				throw new RlsApplyException(RlsScope::REASON_ONE_C_UNEXPRESSIBLE);
+			}
+
+			$values = self::formatOneCRlsValues($atom);
+			$isSingle = count($values) === 1;
+			$entries[] = [
+				'COLUMN' => $atom->getApplyFieldCode(),
+				'OPERATOR' => $isSingle ? self::OPERATOR_EQUALS : self::OPERATOR_IN_LIST,
+				'VALUE' => $isSingle ? $values[0] : $values,
+			];
+		}
+
+		if ($isFalse || $entries === [])
+		{
+			$this->rlsEmpty = true;
+
+			return;
+		}
+
+		$this->rlsFilter = $entries;
+	}
+
+	/**
+	 * Dates go to 1C in the format of the date filters of the connector, the rest as canonical values.
+	 *
+	 * @return list<string>
+	 *
+	 * @throws RlsApplyException
+	 */
+	private static function formatOneCRlsValues(RlsCondition $atom): array
+	{
+		$canonFormat = match ($atom->fieldType)
+		{
+			'date' => 'Y-m-d',
+			'datetime' => 'Y-m-d H:i:s',
+			default => null,
+		};
+		if ($canonFormat === null)
+		{
+			return $atom->values;
+		}
+
+		$values = [];
+		foreach ($atom->values as $value)
+		{
+			$date = \DateTimeImmutable::createFromFormat('!' . $canonFormat, $value);
+			if ($date === false || $date->format($canonFormat) !== $value)
+			{
+				throw new RlsApplyException(RlsScope::REASON_FIELD_MISMATCH);
+			}
+
+			$values[] = $date->format('Y-m-d\TH:i:s');
+		}
+
+		return $values;
+	}
+
+	/**
+	 * Refuses the reading of the table; the reason is journaled once for the same request.
+	 */
+	private function refuseRows(
+		ConnectorDataResult $result,
+		string $reason,
+		array $parameters,
+		array $dateFormats,
+	): ConnectorDataResult
+	{
+		$this->rlsFilter = null;
+		$this->rlsEmpty = false;
+
+		$logKey = md5(serialize([$parameters, $dateFormats, $reason]));
+		if (!isset($this->loggedRefusals[$logKey]))
+		{
+			$this->loggedRefusals[$logKey] = true;
+			RlsScope::refuse($this->getName(), $reason);
+		}
+
+		$result->addError(new Error(RlsScope::ERROR_CODE));
+
+		return $result;
 	}
 
 	/**

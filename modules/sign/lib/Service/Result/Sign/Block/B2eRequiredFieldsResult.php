@@ -8,8 +8,14 @@ use Bitrix\Sign\Item\B2e\RequiredFieldsCollection;
 class B2eRequiredFieldsResult extends Result
 {
 	public function __construct(
-		public readonly RequiredFieldsCollection $collection
+		public readonly RequiredFieldsCollection $collection,
+		private readonly bool $completeResponse = false,
 	) {
 		parent::__construct();
+	}
+
+	public function hasCompleteResponse(): bool
+	{
+		return $this->completeResponse;
 	}
 }

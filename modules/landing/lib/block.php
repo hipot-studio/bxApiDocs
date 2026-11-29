@@ -1446,7 +1446,75 @@ class Block extends \Bitrix\Landing\Internals\BaseTable
 	 */
 	public function saveMarkupManifest(?string $manifestJson): bool
 	{
-		$res = Internals\BlockTable::update($this->id, ['MARKUP_MANIFEST' => $manifestJson ?? '']);
+		return $this->writeMarkupManifest($manifestJson);
+	}
+
+	/**
+	 * Saves markup package manifest of the custom code block only while the stored one is still the
+	 * expected version: a write built on a version another write has replaced meanwhile is refused, and the
+	 * block then holds the stored version (getMarkupManifest) for the next try. Trusted writers only.
+	 * The check and the write go in one transaction that holds the lock of the row from its first write:
+	 * another write of the row waits for the commit.
+	 * @param string $expectedJson Manifest the write is built on, empty when the block has none.
+	 * @param string|null $manifestJson Manifest JSON or null to clear.
+	 * @return bool
+	 */
+	public function replaceMarkupManifest(string $expectedJson, ?string $manifestJson): bool
+	{
+		$connection = \Bitrix\Main\Application::getConnection();
+		$connection->startTransaction();
+		try
+		{
+			// the row is locked by a write that changes nothing; a named lock would not do: on MySQL 5.6 a second
+			// GET_LOCK of the connection frees the lock it holds (the lock of a generation that applies a package)
+			$locked = Internals\BlockTable::update($this->id, [
+				'MARKUP_MANIFEST' => new \Bitrix\Main\DB\SqlExpression('?#', 'MARKUP_MANIFEST'),
+			]);
+			$row = $locked->isSuccess()
+				? Internals\BlockTable::getList([
+					'select' => ['MARKUP_MANIFEST'],
+					'filter' => ['=ID' => $this->id],
+				])->fetch()
+				: false;
+			if (!$row)
+			{
+				return false;
+			}
+
+			$stored = (string)($row['MARKUP_MANIFEST'] ?? '');
+			if ($stored !== $expectedJson)
+			{
+				$this->markupManifest = $stored !== '' ? $stored : null;
+
+				return false;
+			}
+
+			return $this->writeMarkupManifest($manifestJson, true);
+		}
+		finally
+		{
+			// nothing to roll back: the lock write changes nothing and the write of the manifest is one statement;
+			// a nested rollback is not supported by the connection
+			$connection->commitTransaction();
+		}
+	}
+
+	/**
+	 * @param bool $stamp Stamp the row as an edit of the block (the date, the author when known).
+	 */
+	private function writeMarkupManifest(?string $manifestJson, bool $stamp = false): bool
+	{
+		$fields = ['MARKUP_MANIFEST' => $manifestJson ?? ''];
+		if ($stamp)
+		{
+			$fields['DATE_MODIFY'] = new \Bitrix\Main\Type\DateTime();
+			$userId = Manager::getUserId();
+			if ($userId > 0)
+			{
+				$fields['MODIFIED_BY_ID'] = $userId;
+			}
+		}
+		$res = Internals\BlockTable::update($this->id, $fields);
 		if ($res->isSuccess())
 		{
 			$this->markupManifest = ($manifestJson !== null && $manifestJson !== '') ? $manifestJson : null;
@@ -2601,6 +2669,7 @@ class Block extends \Bitrix\Landing\Internals\BaseTable
 			// the title is put into the ready output of the block, below
 			$requisiteReplace = Connector\Crm::getReplaceRequisiteCompanyNameForContent($landing->getXmlId());
 			$requisiteBufferLevel = ob_get_level();
+			$requisiteRestartHandler = Security\ContentMarkers::closeOuterBufferOnRestart($requisiteBufferLevel);
 			ob_start();
 		}
 
@@ -2762,6 +2831,7 @@ class Block extends \Bitrix\Landing\Internals\BaseTable
 		}
 		if (isset($requisiteBufferLevel))
 		{
+			RemoveEventHandler('main', 'OnBeforeRestartBuffer', $requisiteRestartHandler);
 			Security\ContentMarkers::flushBuffer($requisiteBufferLevel, $requisiteReplace);
 		}
 		Assets\PreProcessing::blockViewProcessing($this, $edit);

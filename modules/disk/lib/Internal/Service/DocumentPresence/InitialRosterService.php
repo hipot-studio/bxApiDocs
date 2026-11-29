@@ -47,11 +47,15 @@ class InitialRosterService
 	 */
 	public const MAX_PARTICIPANTS = PresenceService::MAX_REGISTRATIONS_PER_SCOPE;
 
+	private readonly ScopeReadVerdictCache $readVerdictCache;
+
 	public function __construct(
 		private readonly PresenceService $presenceService,
 		private readonly PresenceAccessService $presenceAccessService,
+		?ScopeReadVerdictCache $readVerdictCache = null,
 	)
 	{
+		$this->readVerdictCache = $readVerdictCache ?? new ScopeReadVerdictCache();
 	}
 
 	/**
@@ -102,12 +106,7 @@ class InitialRosterService
 					'isConfirming' => isset($confirmingUserIds[$participant['id']]),
 				],
 				$this->presenceAccessService->resolveParticipants(
-					$this->presenceAccessService->filterReadable(
-						$namedUserIds,
-						$file,
-						$this->resolveScopeAttachedObject($documentSession, $userId),
-						$accessType,
-					),
+					$this->filterReadable($namedUserIds, $file, $documentSession, $userId, $accessType),
 				),
 			);
 			if ($hasAnonymous)
@@ -134,6 +133,53 @@ class InitialRosterService
 			'revision' => $snapshot['revision'],
 			'participants' => $participants,
 		]);
+	}
+
+	/**
+	 * A candidate with a fresh positive verdict of the area is taken as a reader without a rights check of
+	 * its own; refusals are never kept, so everybody else is checked live and the new readers are kept.
+	 *
+	 * @param list<int> $candidateIds
+	 * @param string $accessType PresenceAccessService::ACCESS_TYPE_INTERNAL | ACCESS_TYPE_UNIFIED
+	 * @return list<int> readers in the order of the candidates
+	 */
+	private function filterReadable(
+		array $candidateIds,
+		File $file,
+		DocumentSession $documentSession,
+		int $userId,
+		string $accessType,
+	): array
+	{
+		$scopeAttachedObject = $this->resolveScopeAttachedObject($documentSession, $userId);
+		// A link carries rights of its own, so the verdicts follow the object checked below, not its real one.
+		$cacheKey = $this->readVerdictCache->buildKey(
+			(int)$file->getId(),
+			(int)$scopeAttachedObject?->getId(),
+			(int)$documentSession->getVersionId(),
+			$accessType,
+		);
+		$freshVerdicts = $this->readVerdictCache->readFresh($cacheKey);
+
+		$uncheckedIds = array_values(array_filter(
+			$candidateIds,
+			static fn(int $candidateId): bool => !isset($freshVerdicts[$candidateId]),
+		));
+		$newlyReadableIds = $uncheckedIds === []
+			? []
+			: $this->presenceAccessService->filterReadable($uncheckedIds, $file, $scopeAttachedObject, $accessType)
+		;
+		if ($newlyReadableIds !== [])
+		{
+			$this->readVerdictCache->storeReadable($cacheKey, $freshVerdicts, $newlyReadableIds);
+		}
+
+		$readableIds = $freshVerdicts + array_flip($newlyReadableIds);
+
+		return array_values(array_filter(
+			$candidateIds,
+			static fn(int $candidateId): bool => isset($readableIds[$candidateId]),
+		));
 	}
 
 	/**
@@ -217,8 +263,8 @@ class InitialRosterService
 	 * opening.
 	 *
 	 * The limit counts users rather than rows, hence the grouping: one user holds as many openings of a
-	 * document as they had editors and reopenings. Grouping by the user also follows the index the table
-	 * already carries on the object and the user, so it asks for no sorting of its own.
+	 * document as they had editors and reopenings. The sessions are read through the index on the object,
+	 * the status and the time of creation, so only the rows of the window are sorted.
 	 *
 	 * @param array<string, mixed> $filter The openings of one roster, {@see self::buildOpeningFilter()}.
 	 * @param int $limit One user over the ceiling of the roster, so that a wider one is told apart.

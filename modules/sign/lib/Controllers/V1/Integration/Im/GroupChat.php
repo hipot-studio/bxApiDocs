@@ -16,6 +16,7 @@ use Bitrix\Sign\Service\Sign\SignersList\AccessService;
 use Bitrix\Sign\Service\SignersListService;
 use Bitrix\Sign\Repository\DocumentRepository;
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 use Bitrix\Sign\Type\Document\EntityType;
 use Bitrix\Sign\Engine\Controller;
 use Bitrix\Sign\Item\Document;
@@ -59,11 +60,13 @@ class GroupChat extends Controller
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentId',
+			identifiedBy: ItemIdentifierType::DOCUMENT_ID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_ADD,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentId',
+			identifiedBy: ItemIdentifierType::DOCUMENT_ID,
 		),
 	)]
 	public function createDocumentChatAction(int $chatType, int $documentId, DocumentRepository $documentRepository): array

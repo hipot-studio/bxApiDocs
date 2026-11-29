@@ -77,6 +77,8 @@ class ProtocolHttpClient extends HttpClient
 		if ($remainingMs !== null && $this->useCurl)
 		{
 			curl_setopt($handler->getHandle(), CURLOPT_TIMEOUT_MS, $remainingMs);
+			// The total deadline replaces the legacy 10-second low-speed timeout.
+			curl_setopt($handler->getHandle(), CURLOPT_LOW_SPEED_TIME, 0);
 			curl_setopt($handler->getHandle(), CURLOPT_CONNECTTIMEOUT_MS, min(5000, $remainingMs));
 		}
 

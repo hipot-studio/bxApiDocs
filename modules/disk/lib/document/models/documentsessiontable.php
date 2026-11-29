@@ -46,6 +46,11 @@ final class DocumentSessionTable extends DataManager
 	public const STATUS_BROKEN = -1;
 	public const STATUS_ACTIVE = 0;
 	public const STATUS_NON_ACTIVE = 2;
+	/**
+	 * A session ended locally after a revoke of rights while the document server has not taken its drop yet.
+	 * The record is kept only for a repeated drop to find it: nothing else treats it as a session any more.
+	 */
+	public const STATUS_DROP_PENDING = 3;
 
 	public const EXTERNAL_HASH_LENGTH = 128;
 
@@ -362,6 +367,56 @@ final class DocumentSessionTable extends DataManager
 			],
 			[
 				'=EXTERNAL_HASH' => $hash,
+				'!=STATUS' => self::STATUS_DROP_PENDING,
+			]
+		);
+	}
+
+	/**
+	 * Writes the status of one session unless it waits for its drop after a revoke of rights. The condition is
+	 * checked by the database, so a model read before the session was ended does not bring it back.
+	 *
+	 * @return bool false when the session waits for its drop or is gone
+	 */
+	public static function updateStatusUnlessDropPending(int $sessionId, int $status): bool
+	{
+		parent::updateBatch(
+			[
+				'STATUS' => $status,
+			],
+			[
+				'=ID' => $sessionId,
+				'!=STATUS' => self::STATUS_DROP_PENDING,
+			]
+		);
+		if (Application::getConnection()->getAffectedRowsCount() > 0)
+		{
+			return true;
+		}
+
+		// nothing changed: either the row has had the status already, or it is not to be written
+		$row = static::getRow([
+			'select' => ['STATUS'],
+			'filter' => ['=ID' => $sessionId],
+		]);
+
+		return $row !== null && (int)$row['STATUS'] !== self::STATUS_DROP_PENDING;
+	}
+
+	/**
+	 * Puts a session waiting for its drop at the end of the queue of such sessions, which goes by CREATE_TIME: the
+	 * time a session began means nothing to it any more, and the drop which keeps failing must not stand in the way
+	 * of the others each round.
+	 */
+	public static function postponeDropPending(int $sessionId): void
+	{
+		parent::updateBatch(
+			[
+				'CREATE_TIME' => new DateTime(),
+			],
+			[
+				'=ID' => $sessionId,
+				'=STATUS' => self::STATUS_DROP_PENDING,
 			]
 		);
 	}
@@ -401,6 +456,7 @@ final class DocumentSessionTable extends DataManager
 			],
 			[
 				'@EXTERNAL_HASH' => $hashes,
+				'!=STATUS' => self::STATUS_DROP_PENDING,
 			]
 		);
 	}
@@ -413,6 +469,7 @@ final class DocumentSessionTable extends DataManager
 			],
 			[
 				'=EXTERNAL_HASH' => $hash,
+				'!=STATUS' => self::STATUS_DROP_PENDING,
 			]
 		);
 	}

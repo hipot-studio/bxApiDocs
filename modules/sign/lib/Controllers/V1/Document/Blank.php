@@ -19,6 +19,7 @@ use Bitrix\Sign\Upload\BlankUploadController;
 use Bitrix\Sign\Type;
 use Bitrix\Sign\Item;
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 use Bitrix\Sign\Util\Filename;
 use Bitrix\Sign\Util\Query\Db\Paginator;
 
@@ -284,11 +285,13 @@ class Blank extends \Bitrix\Sign\Engine\Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_READ,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentId',
+			identifiedBy: ItemIdentifierType::DOCUMENT_ID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_READ,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentId',
+			identifiedBy: ItemIdentifierType::DOCUMENT_ID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_TEMPLATE_READ,

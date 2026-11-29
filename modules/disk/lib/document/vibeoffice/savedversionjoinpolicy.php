@@ -22,7 +22,7 @@ final class SavedVersionJoinPolicy
 	}
 
 	/** The caller holds the document and object locks inside its content transaction. */
-	public function isAllowed(string $hostDocKey, int $realObjectId): bool
+	public function isAllowed(string $hostDocKey, int $realObjectId, iterable $deferredSessions = []): bool
 	{
 		try
 		{
@@ -31,7 +31,7 @@ final class SavedVersionJoinPolicy
 				return false;
 			}
 			$matched = false;
-			foreach ($this->sessions->iterate($realObjectId) as $session)
+			foreach ($this->iterateSessions($realObjectId, $deferredSessions) as $session)
 			{
 				if (HostDocumentKey::resolve($session) !== $hostDocKey)
 				{
@@ -55,5 +55,11 @@ final class SavedVersionJoinPolicy
 		{
 			return false;
 		}
+	}
+
+	private function iterateSessions(int $realObjectId, iterable $deferredSessions): iterable
+	{
+		yield from $this->sessions->iterate($realObjectId);
+		yield from $deferredSessions;
 	}
 }

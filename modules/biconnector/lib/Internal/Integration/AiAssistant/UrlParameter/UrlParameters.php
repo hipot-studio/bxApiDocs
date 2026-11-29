@@ -5,6 +5,7 @@ namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\UrlParameter;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardUrlParameterTable;
 use Bitrix\BIConnector\Superset\Dashboard\UrlParameter\Parameter;
 use Bitrix\BIConnector\Superset\Dashboard\UrlParameter\ScopeMap;
+use Bitrix\BIConnector\Superset\Dashboard\UrlParameter\ScopeValueValidator;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 
@@ -40,42 +41,45 @@ final class UrlParameters
 				continue;
 			}
 
-			if (isset($overrides[$code]) && $overrides[$code] !== '' && $overrides[$code] !== null)
+			$rawOverride = $overrides[$code] ?? null;
+			if (ScopeValueValidator::isAbsent($rawOverride))
 			{
-				$rawOverride = $overrides[$code];
-				// `(int)$array` silently yields 1, hiding caller mistakes behind
-				// a possibly-valid id. Require scalar input explicitly.
-				if (!is_int($rawOverride) && !is_string($rawOverride))
-				{
-					return $result->addError(new Error(
-						'Invalid url parameter `' . $parameter->code() . '`: expected an integer id, '
-						. 'got ' . get_debug_type($rawOverride) . '. Pass a single numeric id, '
-						. 'not a list or object.',
-						'invalid_url_parameter_type',
-					));
-				}
-				if (is_string($rawOverride) && !preg_match('/^-?\d+$/', $rawOverride))
-				{
-					return $result->addError(new Error(
-						"Invalid url parameter `{$parameter->code()}`: \"{$rawOverride}\" is not a numeric id.",
-						'invalid_url_parameter_format',
-					));
-				}
-				$overrideId = (int)$rawOverride;
-				if (!ScopeMap::isParameterValueAllowed($parameter, $this->userId, $overrideId))
-				{
-					return $result->addError($this->buildInvalidUrlParamError($parameter, $overrideId));
-				}
-
-				$urlParams[$code] = (string)$overrideId;
-
-				continue;
+				return $result->addError($this->buildMissingUrlParamError($parameter));
 			}
 
-			return $result->addError($this->buildMissingUrlParamError($parameter));
+			$checked = (new ScopeValueValidator($this->userId))->checkValue($parameter, $rawOverride);
+			if (!$checked->isSuccess())
+			{
+				return $result->addError(
+					$this->buildOverrideError($parameter, $rawOverride, $checked->getErrors()[0]),
+				);
+			}
+
+			$urlParams[$code] = (string)$checked->getData()['id'];
 		}
 
 		return $result->setData(['urlParams' => $urlParams]);
+	}
+
+	private function buildOverrideError(Parameter $parameter, mixed $rawOverride, Error $validationError): Error
+	{
+		return match ($validationError->getCode())
+		{
+			ScopeValueValidator::ERROR_TYPE => new Error(
+				'Invalid url parameter `' . $parameter->code() . '`: expected an integer id, '
+				. 'got ' . get_debug_type($rawOverride) . '. Pass a single numeric id, '
+				. 'not a list or object.',
+				ScopeValueValidator::ERROR_TYPE,
+			),
+			ScopeValueValidator::ERROR_FORMAT => new Error(
+				"Invalid url parameter `{$parameter->code()}`: \"{$rawOverride}\" is not a numeric id.",
+				ScopeValueValidator::ERROR_FORMAT,
+			),
+			default => $this->buildInvalidUrlParamError(
+				$parameter,
+				(int)$validationError->getCustomData()['invalidId'],
+			),
+		};
 	}
 
 	/**

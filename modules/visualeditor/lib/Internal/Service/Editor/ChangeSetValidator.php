@@ -17,9 +17,9 @@ final class ChangeSetValidator
 		'data', 'longdesc', 'usemap', 'ping', 'xlink:href', 'codebase', 'profile', 'manifest',
 	];
 	private const FORBIDDEN_ATTRIBUTES = ['data-ve', 'srcdoc', 'contenteditable'];
-	private const FORBIDDEN_TAGS = [
-		'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'base', 'meta', 'param',
-	];
+	private const SERVER_CODE = '/<\?|<%|<!--#/';
+	private const SRCSET_URL = '/^[' . HtmlSourceParser::ECMASCRIPT_WHITESPACE . ']*'
+		. '([^' . HtmlSourceParser::ECMASCRIPT_WHITESPACE . ']+)/u';
 	private const ALLOWED_TAGS = [
 		'a', 'abbr', 'address', 'b', 'bdi', 'bdo', 'big', 'blockquote', 'br', 'caption', 'center',
 		'cite', 'code', 'data', 'dd', 'del', 'dfn', 'div', 'dl', 'dt', 'em', 'figcaption', 'figure',
@@ -28,6 +28,15 @@ final class ChangeSetValidator
 		'source', 'span', 'strike', 'strong', 'sub', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th',
 		'thead', 'time', 'tr', 'tt', 'u', 'ul', 'var', 'wbr',
 	];
+	private const SLIDE_TAGS = [
+		'section', 'article', 'aside', 'header', 'footer', 'nav', 'hgroup', 'canvas', 'video', 'audio', 'track',
+		'svg', 'g', 'defs', 'symbol', 'marker', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+		'text', 'tspan', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'pattern',
+	];
+
+	public function __construct(private readonly HtmlSourceParser $parser = new HtmlSourceParser())
+	{
+	}
 
 	public function validateEnvelope(array $changeSet, EditorCapabilities $capabilities): Result
 	{
@@ -51,6 +60,7 @@ final class ChangeSetValidator
 		array $changeSet,
 		?callable $unchangedMarkup = null,
 		EditorCapabilities $capabilities = new EditorCapabilities(),
+		?callable $slideChanges = null,
 	): Result
 	{
 		$envelope = $this->validateEnvelope($changeSet, $capabilities);
@@ -62,7 +72,7 @@ final class ChangeSetValidator
 		$operations = [];
 		foreach ($changeSet['ops'] as $operation)
 		{
-			$result = $this->validateOperation($operation, $unchangedMarkup);
+			$result = $this->validateOperation($operation, $unchangedMarkup, $slideChanges);
 			if (!$result->isSuccess())
 			{
 				return $result;
@@ -73,16 +83,24 @@ final class ChangeSetValidator
 		return (new Result())->setData(['operations' => $operations]);
 	}
 
-	private function validateOperation(mixed $operation, ?callable $unchangedMarkup): Result
+	private function validateOperation(mixed $operation, ?callable $unchangedMarkup, ?callable $slideChanges): Result
 	{
 		if (!is_array($operation) || !in_array($operation['type'] ?? null, self::OPERATION_TYPES, true))
 		{
 			return $this->invalid();
 		}
 		$id = $operation['id'] ?? null;
-		if (!is_int($id) || $id < 1)
+		if (!is_int($id) && (!is_float($id) || !is_finite($id) || floor($id) !== $id))
 		{
 			return $this->invalid();
+		}
+		if ($id < 1)
+		{
+			return $this->invalid();
+		}
+		if (is_float($id) && $id < (float)PHP_INT_MAX)
+		{
+			$operation['id'] = (int)$id;
 		}
 
 		if ($operation['type'] === 'setInnerHTML')
@@ -92,7 +110,12 @@ final class ChangeSetValidator
 				return $this->invalid();
 			}
 
-			$result = $this->validateMarkup($operation['html']);
+			$slideDecision = $slideChanges === null ? null : $slideChanges($operation);
+			if ($slideDecision === false)
+			{
+				return $this->invalid();
+			}
+			$result = $slideDecision === true ? new Result() : $this->validateMarkup($operation['html']);
 			if (!$result->isSuccess() && $unchangedMarkup !== null && $unchangedMarkup($operation))
 			{
 				$result = new Result();
@@ -128,133 +151,73 @@ final class ChangeSetValidator
 		return in_array($tag, self::ALLOWED_TAGS, true);
 	}
 
-	private function validateMarkup(string $html): Result
+	public function validateSlide(string $html, bool $copy): bool
 	{
-		if (preg_match('/<\?|<%|<!--#/i', $html))
+		if (str_contains($html, '--!>') || preg_match(self::SERVER_CODE, $html))
+		{
+			return false;
+		}
+		if (!$copy)
+		{
+			return $this->validateMarkup($html, slide: true)->isSuccess();
+		}
+
+		foreach ($this->parser->parse($html) as $element)
+		{
+			if ($element['tag'] === 'script')
+			{
+				return false;
+			}
+			foreach ($element['attributes'] as $attribute)
+			{
+				if (str_starts_with($attribute['name'], 'on'))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	private function validateMarkup(string $html, bool $slide = false): Result
+	{
+		if (preg_match(self::SERVER_CODE, $html))
 		{
 			return $this->invalid();
 		}
-		$offset = 0;
-		while (($offset = strpos($html, '<', $offset)) !== false)
+		$malformedComment = false;
+		$elements = $this->parser->parse($html, malformedComment: $malformedComment);
+		if ($malformedComment)
 		{
-			if (substr($html, $offset, 4) === '<!--')
+			return $this->invalid();
+		}
+		foreach ($elements as $element)
+		{
+			$tag = $element['tag'];
+			$allowed = self::isAllowedMarkupTag($tag)
+				|| ($slide ? in_array($tag, self::SLIDE_TAGS, true) : str_contains($tag, '-'))
+			;
+			if (!$allowed)
 			{
-				if (substr($html, $offset + 4, 1) === '>' || substr($html, $offset + 4, 2) === '->')
-				{
-					return $this->invalid();
-				}
-				$commentEnd = strpos($html, '--', $offset + 4);
-				if ($commentEnd === false || substr($html, $commentEnd, 3) !== '-->')
-				{
-					return $this->invalid();
-				}
-				$offset = $commentEnd + 3;
-
-				continue;
+				return $this->invalid();
 			}
-			if (substr($html, $offset, 2) === '</')
+			foreach ($element['attributes'] as $attribute)
 			{
-				if (!preg_match('/\G<\/[a-z][\w:-]*[\x09\x0a\x0c\x0d ]*>/i', $html, $closing, 0, $offset))
+				$result = $this->validateAttribute($attribute['name'], HtmlSourceParser::attributeValue($attribute), false);
+				if (!$result->isSuccess())
 				{
-					return $this->invalid();
+					return $result;
 				}
-				$offset += strlen($closing[0]);
-
-				continue;
-			}
-			if (!preg_match('/\G<[a-z]/i', $html, offset: $offset))
-			{
-				if (substr($html, $offset, 2) === '<!')
-				{
-					return $this->invalid();
-				}
-				$offset++;
-
-				continue;
-			}
-			$result = $this->validateOpeningTag($html, $offset);
-			if (!$result->isSuccess())
-			{
-				return $result;
 			}
 		}
 
 		return new Result();
 	}
 
-	private function validateOpeningTag(string $html, int &$offset): Result
+	private function validateAttribute(string $name, ?string $value, bool $literal = true): Result
 	{
-		if (!preg_match('/\G<([a-z][\w:-]*)(?=[\x09\x0a\x0c\x0d \/>])/i', $html, $tag, 0, $offset))
-		{
-			return $this->invalid();
-		}
-		$tagName = mb_strtolower($tag[1]);
-		if (
-			in_array($tagName, self::FORBIDDEN_TAGS, true)
-			|| (!in_array($tagName, self::ALLOWED_TAGS, true) && !str_contains($tagName, '-'))
-		)
-		{
-			return $this->invalid();
-		}
-		$offset += strlen($tag[0]);
-		while ($offset < strlen($html))
-		{
-			preg_match('/\G[\x09\x0a\x0c\x0d ]*/', $html, $whitespace, 0, $offset);
-			$offset += strlen($whitespace[0]);
-			if (preg_match('/\G\/?>/', $html, $end, 0, $offset))
-			{
-				$offset += strlen($end[0]);
-
-				return new Result();
-			}
-			if (
-				$whitespace[0] === ''
-				|| !preg_match('/\G([a-z_:][\w:.-]*)(?=[\x09\x0a\x0c\x0d =\/>])/i', $html, $attribute, 0, $offset)
-			)
-			{
-				return $this->invalid();
-			}
-			$offset += strlen($attribute[0]);
-			$value = null;
-			if (preg_match('/\G[\x09\x0a\x0c\x0d ]*=[\x09\x0a\x0c\x0d ]*/', $html, $equals, 0, $offset))
-			{
-				$offset += strlen($equals[0]);
-				if (!preg_match(
-					'/\G(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'`=<>]+))/',
-					$html,
-					$attributeValue,
-					PREG_UNMATCHED_AS_NULL,
-					$offset,
-				))
-				{
-					return $this->invalid();
-				}
-				$offset += strlen($attributeValue[0]);
-				$rawValue = $attributeValue[1] ?? $attributeValue[2] ?? $attributeValue[3];
-				$rawValue = preg_replace_callback(
-					'/&#(?:[0-9]+|[xX][0-9a-fA-F]+);?/',
-					static fn(array $match): string => str_ends_with($match[0], ';') ? $match[0] : $match[0] . ';',
-					$rawValue,
-				);
-				$value = html_entity_decode(
-					$rawValue,
-					ENT_QUOTES | ENT_HTML5,
-					'UTF-8',
-				);
-			}
-			$result = $this->validateAttribute($attribute[1], $value);
-			if (!$result->isSuccess())
-			{
-				return $result;
-			}
-		}
-
-		return $this->invalid();
-	}
-
-	private function validateAttribute(string $name, ?string $value): Result
-	{
-		$name = mb_strtolower($name);
+		$name = HtmlSourceParser::normalizeAttributeName($name);
 		if (
 			preg_match('/^[a-z_:][\w:.-]*\z/i', $name) !== 1
 			|| str_starts_with($name, 'on')
@@ -267,7 +230,7 @@ final class ChangeSetValidator
 		{
 			return new Result();
 		}
-		if (preg_match('/<\?|<%|<!--#/i', $value))
+		if ($literal && preg_match(self::SERVER_CODE, $value))
 		{
 			return $this->invalid();
 		}
@@ -278,30 +241,42 @@ final class ChangeSetValidator
 
 		if ($name === 'srcset')
 		{
-			preg_match_all('/(?:^|[\s,])((?:data:[^\s]+|[^\s,]+))/', $value, $candidates);
-			foreach ($candidates[1] as $url)
-			{
-				if (preg_match('/^[0-9.]+[wx]$/D', $url))
-				{
-					continue;
-				}
-				$url = rtrim($url, ',');
-				$result = $this->validateUrl($name, $url);
-				if (!$result->isSuccess())
-				{
-					return $result;
-				}
-			}
-
-			return new Result();
+			return $this->validateSrcset($value, $literal);
 		}
 
-		return in_array($name, self::URL_ATTRIBUTES, true) ? $this->validateUrl($name, $value) : new Result();
+		return in_array($name, self::URL_ATTRIBUTES, true) ? $this->validateUrl($name, $value, $literal) : new Result();
 	}
 
-	private function validateUrl(string $attribute, string $url): Result
+	private function validateSrcset(string $value, bool $literal): Result
+	{
+		foreach (explode(',', $value) as $candidate)
+		{
+			$matched = preg_match(self::SRCSET_URL, $candidate, $match);
+			if ($matched === false)
+			{
+				return $this->invalid();
+			}
+			if ($matched === 0)
+			{
+				continue;
+			}
+			$result = $this->validateUrl('srcset', $match[1], $literal);
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
+		}
+
+		return new Result();
+	}
+
+	private function validateUrl(string $attribute, string $url, bool $literal): Result
 	{
 		$normalized = preg_replace('/[\x00-\x20\x7f]/', '', $url);
+		if (!$literal && preg_match('/&[a-zA-Z][a-zA-Z0-9]*;/', $normalized ?? ''))
+		{
+			return $this->invalid();
+		}
 		if ($normalized === null || !str_contains($normalized, ':'))
 		{
 			return new Result();
@@ -311,49 +286,16 @@ final class ChangeSetValidator
 		{
 			return new Result();
 		}
-		if ($scheme !== 'data' || !in_array($attribute, ['src', 'srcset'], true))
+		if (
+			$scheme === 'data'
+			&& in_array($attribute, ['src', 'srcset'], true)
+			&& preg_match('~^data:image/(png|jpe?g|gif|webp|avif|bmp);~i', $normalized) === 1
+		)
 		{
-			return $this->invalid();
+			return new Result();
 		}
 
-		return $this->validateInlineDataUrl($url);
-	}
-
-	private function validateInlineDataUrl(string $url): Result
-	{
-		if (!preg_match(
-			'~^data:image/(png|jpe?g|gif|webp|avif|bmp);base64,([A-Za-z0-9+/]*={0,2})\z~i',
-			$url,
-			$matches,
-		))
-		{
-			return $this->invalid();
-		}
-		$decoded = base64_decode($matches[2], true);
-		$mime = mb_strtolower($matches[1]);
-		if ($decoded === false || base64_encode($decoded) !== $matches[2])
-		{
-			return $this->invalid();
-		}
-		if (!$this->matchesImageSignature($mime, $decoded))
-		{
-			return $this->invalid();
-		}
-
-		return new Result();
-	}
-
-	private function matchesImageSignature(string $mime, string $bytes): bool
-	{
-		return match ($mime) {
-			'png' => str_starts_with($bytes, "\x89PNG\r\n\x1a\n"),
-			'jpg', 'jpeg' => str_starts_with($bytes, "\xff\xd8\xff"),
-			'gif' => str_starts_with($bytes, 'GIF87a') || str_starts_with($bytes, 'GIF89a'),
-			'webp' => substr($bytes, 0, 4) === 'RIFF' && substr($bytes, 8, 4) === 'WEBP',
-			'avif' => substr($bytes, 4, 8) === 'ftypavif' || substr($bytes, 4, 8) === 'ftypavis',
-			'bmp' => str_starts_with($bytes, 'BM'),
-			default => false,
-		};
+		return $this->invalid();
 	}
 
 	private function invalid(): Result

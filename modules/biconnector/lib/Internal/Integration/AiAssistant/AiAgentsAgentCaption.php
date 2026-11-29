@@ -4,22 +4,21 @@ namespace Bitrix\BIConnector\Internal\Integration\AiAssistant;
 
 use Bitrix\Im\V2\Integration\AI\EngineManager;
 use Bitrix\Main\Loader;
-use Bitrix\Ui\Public\Services\Copilot\CopilotNameService;
 
 /**
- * Names the agent that will answer a task launched from the section: the copilot name of the portal zone
- * and the engine a new copilot chat of the user gets (the last one they chose, else the default).
+ * Names the agent that will answer a task launched from the section: the engine a new copilot chat
+ * of the user gets (the last one they chose, else the default), else the agent name of the portal zone.
  */
 class AiAgentsAgentCaption
 {
 	public function getName(int $userId): string
 	{
-		return $this->getEngineName($userId) ?? $this->getCopilotName();
+		return $this->getEngineName($userId) ?? $this->getAgentName();
 	}
 
-	protected function getCopilotName(): string
+	protected function getAgentName(): string
 	{
-		return Loader::includeModule('ui') ? (new CopilotNameService())->getCopilotName() : 'BitrixGPT';
+		return BitrixGptChat::getName();
 	}
 
 	protected function getEngineName(int $userId): ?string

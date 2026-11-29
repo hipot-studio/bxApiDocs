@@ -36,21 +36,11 @@ final class SaveFile
 		}
 		catch (\InvalidArgumentException|\TypeError|\ValueError)
 		{
-			Loc::loadMessages(__DIR__ . '/../Service/Editor/ChangeSetValidator.php');
-
-			return (new Result())->addError(new Error(
-				Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED'),
-				'write-rejected',
-			));
+			return $this->writeRejected();
 		}
 		if (!is_string($changeSet['path'] ?? null))
 		{
-			Loc::loadMessages(__DIR__ . '/../Service/Editor/ChangeSetValidator.php');
-
-			return (new Result())->addError(new Error(
-				Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED'),
-				'write-rejected',
-			));
+			return $this->writeRejected();
 		}
 
 		$validation = (new ChangeSetValidator())->validateEnvelope($changeSet, $capabilities);
@@ -78,6 +68,10 @@ final class SaveFile
 			return $processed;
 		}
 		$data = $processed->getData();
+		if ($capabilities->verifyBaseVersion && ($changeSet['version'] ?? null) !== $data['version'])
+		{
+			return $this->writeRejected();
+		}
 		$changeSet['content'] = $data['html'];
 		$saved = $adapter->save($context, $changeSet);
 		if (!$saved->isSuccess())
@@ -86,6 +80,16 @@ final class SaveFile
 		}
 
 		return (new Result())->setData(['ok' => true, 'version' => $data['version']]);
+	}
+
+	private function writeRejected(): Result
+	{
+		Loc::loadMessages(__DIR__ . '/../Service/Editor/ChangeSetApplier.php');
+
+		return (new Result())->addError(new Error(
+			Loc::getMessage('VISUALEDITOR_CHANGESET_REJECTED'),
+			'write-rejected',
+		));
 	}
 
 	private function getCapabilities(EditorAdapterInterface $adapter, array $context): EditorCapabilities

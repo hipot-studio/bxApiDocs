@@ -703,10 +703,13 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 				}
 
 				$quickAccessGetParam = [];
-				$encryptedFileData = $this->fileDataParameterService->getEncryptedFileData($object);
-				if ($encryptedFileData !== null)
+				if ($info['canDownload'])
 				{
-					$quickAccessGetParam[FileDataParameterService::PARAMETER_NAME] = $encryptedFileData;
+					$encryptedFileData = $this->fileDataParameterService->getEncryptedFileData($object);
+					if ($encryptedFileData !== null)
+					{
+						$quickAccessGetParam[FileDataParameterService::PARAMETER_NAME] = $encryptedFileData;
+					}
 				}
 
 				$info['image'] = UrlManager::getInstance()->create('disk.api.file.showImage', [
@@ -1788,6 +1791,8 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 						'attributes' => [
 							'data-object-id' => $objectId,
 							'data-favorite' => $favoriteState,
+							// the notification of the toggle names the object
+							'data-name' => $object->getName(),
 						],
 					];
 				}
@@ -3347,6 +3352,14 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 			}
 		}
 
+		// the action answers with a success otherwise, though nothing of the selection was given to the user
+		if ($copiedCount === 0 && $objectIds !== [] && !$this->errorCollection->hasErrors())
+		{
+			$this->errorCollection->addOne(
+				new \Bitrix\Disk\Internals\Error\Error(Loc::getMessage('DISK_BASE_COMPONENT_ERROR_ACCESS_DENIED')),
+			);
+		}
+
 		return $copiedCount;
 	}
 
@@ -3383,7 +3396,7 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 	}
 
 	/**
-	 * Size the copy of this selection writes into the target storage. What the user cannot read and
+	 * Size the copy of this selection writes into the target storage. What the user cannot copy and
 	 * what is not there at all is left out: the copy passes such an object by anyway.
 	 *
 	 * @param int[]|string[] $objectIds Objects the user selected in the grid.
@@ -3396,7 +3409,7 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 		{
 			/** @var Folder|File $object */
 			$object = BaseObject::loadById((int)$objectId, ['STORAGE']);
-			if (!$object || !$object->canRead($object->getStorage()->getCurrentUserSecurityContext()))
+			if (!$object || !$this->canCopyObject($object))
 			{
 				continue;
 			}
@@ -3429,7 +3442,7 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 			return false;
 		}
 
-		if (!$object->canRead($object->getStorage()->getCurrentUserSecurityContext()))
+		if (!$this->canCopyObject($object))
 		{
 			return false;
 		}
@@ -3447,6 +3460,16 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 		}
 
 		return true;
+	}
+
+	/**
+	 * The copy is free to download, so the source must be downloadable and not only readable.
+	 */
+	private function canCopyObject(BaseObject $object): bool
+	{
+		$securityContext = $object->getStorage()->getCurrentUserSecurityContext();
+
+		return $object->canRead($securityContext) && $object->canDownload($securityContext);
 	}
 
 	private function moveObject($objectId, $targetFolderId)

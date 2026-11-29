@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Integration\Superset;
 
 use Bitrix\BIConnector\Access\Install\AccessInstaller;
+use Bitrix\BIConnector\Access\Rls\RlsFingerprint;
 use Bitrix\BIConnector\Configuration\DataTimezone;
 use Bitrix\BIConnector\ExternalSource\Type;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\BitrixGptBiAnnouncement;
@@ -871,6 +872,12 @@ final class SupersetInitializer
 			SupersetInitializerLogger::logErrors($getKeyResult->getErrors());
 
 			return self::SUPERSET_STATUS_ERROR;
+		}
+
+		// the rules on rows are read through Superset only, so the portal gets their secret along with its instance
+		if (!(new RlsFingerprint())->ensureSecret())
+		{
+			SupersetInitializerLogger::logWarning([new Error('Cannot create the secret of the row conditions')]);
 		}
 
 		$accessKey = $getKeyResult->getData()['ACCESS_KEY'];

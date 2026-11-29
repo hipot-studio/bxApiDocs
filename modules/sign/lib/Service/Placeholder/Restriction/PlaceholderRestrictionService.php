@@ -180,12 +180,17 @@ class PlaceholderRestrictionService
 	public function getFilteredListSignature(ScenarioContext $context, RestrictionPolicy $policy): string
 	{
 		$isMassDocument = $this->massPersonalFieldRule?->isTreatedAsMassDocument($context, $policy) ?? false;
+		$names = !$isMassDocument ? null
+			: ($context->isMassAxisResolved() ? $context->registeredSignerFieldNames : []);
 
 		return implode('_', [
+			'v2',
 			'r' . ($context->region === '' ? '-' : $context->region),
 			'i' . $context->initiatedByType->value,
-			'm' . ($isMassDocument ? '1' : '0'),
+			's' . ($isMassDocument ? '1' : '0'),
 			'h' . ($context->hcmLinkCompanyId === null ? '-' : '+'),
+			'p' . hash('sha256', (string)$context->providerCode),
+			'g' . ($names === null ? 'unknown' : hash('sha256', serialize($names))),
 		]);
 	}
 

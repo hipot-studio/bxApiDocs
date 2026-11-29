@@ -8,6 +8,8 @@ use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryTable;
+use Bitrix\Disk\Document\Vibeoffice\Webhook\SignaturePolicyRepository;
+use Bitrix\Disk\Document\Vibeoffice\Webhook\SignaturePolicyTable;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookProcessor;
 use Bitrix\Disk\Document\Vibeoffice\Connection\PlatformNamespace;
 use Bitrix\Disk\Document\Vibeoffice\Logging\DatabaseFailureResult;
@@ -37,9 +39,23 @@ class DocumentStateRepository
 {
 	public const SOURCE_DISCOVERY_CONNECTION_NAME = 'disk.vibeoffice.source_discovery';
 	private const LOCK_TIMEOUT = 5;
+	private const TERMINAL_PROOF_STORED = 'stored';
+	private const TERMINAL_PROOF_DEFERRED = 'deferred';
+	private const TERMINAL_PROOF_SKIPPED = 'skipped';
 	public const REASON_PLACEMENT_CONFLICT = 'placement_conflict';
+	public const UNATTEMPTED_SHELL_MAX_AGE = 86400;
 
 	private const LOGGER_ID = 'disk.vibeoffice.state';
+	private const OPEN_TRACE_VO_KEYS = [
+		DocumentSessionManager::CONTEXT_VO_LAST_OPEN_TOKEN_KEY,
+		DocumentSessionManager::CONTEXT_VO_PARTICIPANT_OPEN_TOKENS_KEY,
+		DocumentSessionManager::CONTEXT_VO_OPEN_ATTEMPT_FLOOR_KEY,
+		DocumentSessionManager::CONTEXT_VO_CLIENT_ORIGINS_KEY,
+		'openRecovery',
+		'session_id',
+		'editor_key',
+		'rev',
+	];
 
 	private static array $heldLocks = [];
 	private static array $freshDocumentTransactions = [];
@@ -84,7 +100,7 @@ class DocumentStateRepository
 		try
 		{
 			if (self::hasOpenTransaction() || self::holdsAnyLock()
-				|| !SharedEditingSchema::isReady() || !Feature::isSharedEditingEnabled()
+				|| !SharedEditingSchema::isReady()
 				|| !is_array($localFields['fields'] ?? null)
 				|| !array_key_exists('hasUploadCleanupMarker', $localFields)
 				|| ($localFields['hasUploadCleanupMarker'] !== null
@@ -119,7 +135,7 @@ class DocumentStateRepository
 				}
 				if (!$this->findSharedMarker($objectId))
 				{
-					$prepared = $transition->prepare($objectId, $budget);
+					$prepared = $transition->prepare($objectId, $budget, $access);
 					if (!$prepared->isSuccess())
 					{
 						return $prepared;
@@ -197,7 +213,7 @@ class DocumentStateRepository
 		}
 		$file = $this->loadLockedFile($objectId);
 		if (!$file || $file->isDeleted() || (int)$file->getRealObjectId() !== $objectId
-			|| $budget->remainingMs() <= 0 || !Feature::isSharedEditingEnabled())
+			|| $budget->remainingMs() <= 0)
 		{
 			return $this->sharedBusy();
 		}
@@ -332,30 +348,9 @@ class DocumentStateRepository
 			&& self::hasOpenTransaction() && self::isDocumentLocked($key);
 	}
 
-	public function isLegacyEditBlocked(int $objectId): bool
-	{
-		return Feature::isSharedEditingEnabled()
-			|| $this->findSharedMarker($objectId, self::hasOpenTransaction()) !== null;
-	}
-
 	public function hasSharedEditMarker(int $objectId): bool
 	{
 		return $this->findSharedMarker($objectId, self::hasOpenTransaction()) !== null;
-	}
-
-	/** Direct legacy forks still serialize their local insert with the first shared marker. */
-	public function createLegacyLocalSession(int $objectId, callable $factory): Result
-	{
-		return $this->withPrimaryTransaction(function () use ($objectId, $factory): Result {
-			$this->loadLockedFile($objectId);
-			if ($this->isLegacyEditBlocked($objectId))
-			{
-				return $this->sharedBusy();
-			}
-			$session = $factory();
-			return $session instanceof DocumentSession
-				? (new Result())->setData(['session' => $session]) : $this->sharedBusy();
-		});
 	}
 
 	private function findSharedMarker(int $objectId, bool $locked = false): ?array
@@ -477,6 +472,15 @@ class DocumentStateRepository
 		return $this->getPlatformNamespace()->documentValues();
 	}
 
+	public function matchesDeliveryNamespace(array $state, array $delivery): bool
+	{
+		return in_array(
+			$delivery['NAMESPACE'],
+			$this->getPlatformNamespace()->equivalentValues($state['NAMESPACE']),
+			true,
+		);
+	}
+
 	public function hasEditStateInCurrentNamespace(int $objectId): bool
 	{
 		$namespaces = $this->getPlatformNamespace()->documentValues();
@@ -514,10 +518,234 @@ class DocumentStateRepository
 		;
 	}
 
+	/** The caller owns the document and file transaction and has checked the exact delivery. */
+	public function storeSaveRecoveryCopy(
+		array $state,
+		File $original,
+		SaveRecoveryReference $reference,
+		array $staged,
+		int $owner,
+		array $refusedForcesaveIds = [],
+	): Result
+	{
+		if (!self::isDocumentLocked($state['HOST_DOC_KEY']) || !self::hasOpenTransaction()
+			|| (int)$original->getId() !== (int)$state['OBJECT_ID'])
+		{
+			return $this->saveRecoveryMismatch();
+		}
+		$saved = (new ConflictCopyService())->save($original, $staged['file'], $owner, null);
+		if (!$saved->isSuccess())
+		{
+			return $saved;
+		}
+		$copy = $saved->getData()['file'];
+		$fileId = (int)$staged['file']['ID'];
+		$receipt = SaveRecoveryReference::readCopyReceipt($reference->toArray() + [
+			'original_object_id' => (int)$original->getId(),
+			'object_id' => (int)$copy->getId(),
+			'content_version' => (int)$copy->getGlobalContentVersion(),
+			'version_id' => $saved->getData()['versionId'],
+			'content_sha256' => $staged['sha256'],
+		]);
+		if ($receipt === null || (int)$copy->getFileId() !== $fileId)
+		{
+			return $this->saveRecoveryMismatch();
+		}
+		$record = [
+			'kind' => SaveRecoveryReference::COPY_RECORD_KIND,
+			'generation' => $state['CONTENT_GENERATION'],
+			'namespace' => $state['NAMESPACE'],
+			'fileId' => $fileId,
+			'ownerId' => $owner,
+			'receipt' => $receipt,
+		];
+		if ($refusedForcesaveIds !== [])
+		{
+			$record['refusedForcesaveIds'] = $refusedForcesaveIds;
+		}
+		$updated = Models\DocumentStateTable::update((int)$state['ID'], [
+			'TERMINAL_PROOF' => Json::encode($record),
+			'UPDATED_TIME' => new DateTime(),
+		]);
+
+		return $updated->isSuccess() ? (new Result())->setData($record) : $updated;
+	}
+
+	public function hasSaveRecoveryCopy(array $record): bool
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$copy = File::loadById($record['receipt']['object_id']);
+
+			return $copy && !$copy->isDeleted() && (int)$copy->getCreatedBy() === $record['ownerId']
+				&& (int)$copy->getFileId() === $record['fileId']
+				&& (int)$copy->getGlobalContentVersion() === $record['receipt']['content_version']
+				&& (bool)\CFile::GetList([], ['ID' => $record['fileId']])->Fetch();
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	/** Called after the platform confirms the exact receipt. */
+	public function retireAfterSaveRecoveryCopy(
+		string $key,
+		array $record,
+		float $deadline,
+		callable $validateAccess,
+	): Result
+	{
+		return $this->withLockedDocument(
+			$key,
+			function (array $state, ?File $file) use ($key, $record, $validateAccess): Result {
+				$reference = SaveRecoveryReference::fromArray($record['receipt']);
+				if (!$file || $file->isDeleted() || !HostDocumentKey::matchesSharedEditScope($state, $key)
+					|| !$this->isInCurrentNamespace($state) || $reference === null
+					|| SaveRecoveryReference::readCopyRecord($state) !== $record
+					|| !$this->hasSaveRecoveryCopy($record)
+					|| !$this->matchesTerminalPlacement($state, $reference->placement())
+					|| $this->hasTerminalDebt($state, $reference->deliveryId, $reference->placement()))
+				{
+					return $this->saveRecoveryMismatch();
+				}
+				$access = $validateAccess();
+				if (!$access->isSuccess() || (int)$state['EDIT_FENCE_STATE'] === 2)
+				{
+					return $access;
+				}
+
+				$updated = Models\DocumentStateTable::update((int)$state['ID'], [
+					'EDIT_FENCE_STATE' => 2,
+					'UPDATED_TIME' => new DateTime(),
+				]);
+
+				return $this->completeSaveRecoveryRetirement($updated, (int)$state['ID'], true);
+			},
+			lockObject: true,
+			deadline: $deadline,
+		);
+	}
+
+	public function checkRetainedSaveRetirement(
+		array $expected,
+		float $deadline,
+		callable $validateAccess,
+		?array $copyRecord = null,
+	): Result
+	{
+		return $this->withLockedDocument(
+			$expected['HOST_DOC_KEY'],
+			function (array $state, ?File $file) use ($expected, $validateAccess, $copyRecord): Result {
+				if (!$this->matchesRetainedSaveGeneration($expected, $state, $file)
+					|| SaveRecoveryReference::readCopyRecord($state) !== $copyRecord)
+				{
+					return $this->saveRecoveryMismatch();
+				}
+				$access = $validateAccess($state, $file);
+				if (!$access->isSuccess())
+				{
+					return $access;
+				}
+
+				return (new Result())->setData([
+					'content' => $this->liveContent($file),
+					'retired' => (int)$state['EDIT_FENCE_STATE'] === 2,
+				]);
+			},
+			lockObject: true,
+			deadline: $deadline,
+		);
+	}
+
+	/** Called only with a checked retirement receipt for this generation's platform key. */
+	public function retireAfterRetainedSave(
+		array $expected,
+		array $originalContent,
+		float $deadline,
+		callable $validateAccess,
+		?array $copyRecord = null,
+		bool $preserveCopy = false,
+	): Result
+	{
+		return $this->withLockedDocument(
+			$expected['HOST_DOC_KEY'],
+			function (array $state, ?File $file) use (
+				$expected, $originalContent, $validateAccess, $copyRecord, $preserveCopy,
+			): Result {
+				if (!$this->matchesRetainedSaveGeneration($expected, $state, $file)
+					|| ((int)$state['EDIT_FENCE_STATE'] !== 2 && $this->liveContent($file) !== $originalContent)
+					|| SaveRecoveryReference::readCopyRecord($state) !== $copyRecord
+					|| ($preserveCopy && ($copyRecord === null || !$this->hasSaveRecoveryCopy($copyRecord))))
+				{
+					return $this->saveRecoveryMismatch();
+				}
+				$access = $validateAccess($state, $file);
+				if (!$access->isSuccess())
+				{
+					return $access;
+				}
+				if ((int)$state['EDIT_FENCE_STATE'] === 2)
+				{
+					return (new Result())->setData(['retired' => false]);
+				}
+
+				$updated = Models\DocumentStateTable::update((int)$state['ID'], [
+					'EDIT_FENCE_STATE' => 2,
+					'TERMINAL_PROOF' => $preserveCopy ? $state['TERMINAL_PROOF'] : null,
+					'UPDATED_TIME' => new DateTime(),
+				]);
+
+				return $this->completeSaveRecoveryRetirement($updated, (int)$state['ID'], $preserveCopy);
+			},
+			lockObject: true,
+			deadline: $deadline,
+		);
+	}
+
+	private function completeSaveRecoveryRetirement(Result $updated, int $stateId, bool $notifyCopy): Result
+	{
+		if (!$updated->isSuccess())
+		{
+			return $updated;
+		}
+		if ($notifyCopy && !SaveRecoveryNotificationAgent::schedule($stateId))
+		{
+			return $this->failure(
+				'Could not schedule recovery copy notification.', SaveRecoveryNotificationAgent::SCHEDULE_FAILED,
+			);
+		}
+
+		return (new Result())->setData(['retired' => true]);
+	}
+
+	private function matchesRetainedSaveGeneration(array $expected, array $state, ?File $file): bool
+	{
+		return $file && !$file->isDeleted() && (int)$file->getType() === ObjectTable::TYPE_FILE
+			&& (int)$file->getId() === (int)$expected['OBJECT_ID']
+			&& (int)$state['OBJECT_ID'] === (int)$expected['OBJECT_ID']
+			&& (int)$state['ID'] === (int)$expected['ID']
+			&& $state['NAMESPACE'] === $expected['NAMESPACE']
+			&& $state['CONTENT_GENERATION'] === $expected['CONTENT_GENERATION']
+			&& HostDocumentKey::matchesSharedEditScope($state, $expected['HOST_DOC_KEY'])
+			&& $this->isInCurrentNamespace($state)
+			&& in_array((int)$state['EDIT_FENCE_STATE'], [0, 1, 2], true);
+	}
+
+	private function saveRecoveryMismatch(): Result
+	{
+		return $this->failure(
+			'The saved recovery authorization does not match the retained delivery.',
+			'vibeoffice_save_recovery_mismatch',
+		);
+	}
+
 	/** One current census per transition phase; its local debt index never outlives that phase. */
 	public function getOldEditCensus(int $realObjectId, ?OpeningBudget $budget = null): array
 	{
-		$states = $localDebt = [];
+		$states = $localDebt = $localOpenTrace = [];
 		$foreign = [];
 		$namespaces = $this->getPlatformNamespace();
 		$switched = $namespaces->hasSwitched();
@@ -574,8 +802,11 @@ class DocumentStateRepository
 					continue;
 				}
 				$vo = DocumentSessionManager::extractVoMetadata($session);
-				$debt = OpenAttemptState::isFloorCorrupt($vo) || OpenAttemptState::protectsCarrier($vo)
-					|| ($session->isActive() && !isset($bindings[$lastId][$key]));
+				$trace = self::hasOpenTrace($vo);
+				$protected = OpenAttemptState::isFloorCorrupt($vo) || OpenAttemptState::protectsCarrier($vo);
+				$localOpenTrace[$key] = ($localOpenTrace[$key] ?? false) || $trace || $protected;
+				$debt = $protected
+					|| ($session->isActive() && !isset($bindings[$lastId][$key]) && $trace);
 				$localDebt[$key] = ($localDebt[$key] ?? false) || $debt;
 				if (($session->isActive() || $debt) && !array_key_exists($key, $states))
 				{
@@ -586,7 +817,122 @@ class DocumentStateRepository
 		while (count($rows) === 300);
 
 		$this->checkCensusBudget($budget);
-		return ['states' => $states, 'localDebt' => $localDebt];
+		return ['states' => $states, 'localDebt' => $localDebt, 'localOpenTrace' => $localOpenTrace];
+	}
+
+	public function isEmptyLegacyEditState(array $state, bool $localOpenTrace, ?OpeningBudget $budget): bool
+	{
+		return !$localOpenTrace && $this->hasEmptyLegacyPlatformState($state, $budget);
+	}
+
+	private function hasEmptyLegacyPlatformState(array $state, ?OpeningBudget $budget): bool
+	{
+		if (SharedSessionScope::version($state) !== 0
+			|| (int)$state['SESSION_TYPE'] !== DocumentSession::TYPE_EDIT || (int)$state['VERSION_ID'] !== 0
+			|| (int)$state['LAST_SNAPSHOT_SEQ'] !== 0 || (int)$state['CONFLICTED'] !== 0
+			|| $state['CONFLICT_OBJECT_ID'] !== null || !array_key_exists('TERMINAL_PROOF', $state))
+		{
+			return false;
+		}
+		if ($state['TERMINAL_PROOF'] !== null)
+		{
+			try
+			{
+				$proof = Json::decode($state['TERMINAL_PROOF']);
+			}
+			catch (\Throwable)
+			{
+				return false;
+			}
+			if (!is_array($proof) || !TerminalProof::matchesRetiredAbsenceState($proof, $state))
+			{
+				return false;
+			}
+		}
+		$key = $state['HOST_DOC_KEY'];
+		$tables = [
+			Models\PlatformSessionTable::query()->where('HOST_DOC_KEY', $key),
+			Models\SavedSnapshotTable::query()->where('HOST_DOC_KEY', $key),
+			DeliveryTable::query()->where(Query::filter()->logic('or')->where('HOST_DOC_KEY', $key)
+				->where(Query::filter()->whereNull('HOST_DOC_KEY')->where('EXTERNAL_HASH', $key))),
+		];
+		foreach ($tables as $query)
+		{
+			$this->checkCensusBudget($budget);
+			$query->setSelect(['HOST_DOC_KEY'])->setLimit(1);
+			if (self::hasOpenTransaction() ? self::fetchForUpdate($query) : $query->fetch())
+			{
+				return false;
+			}
+		}
+		$this->checkCensusBudget($budget);
+
+		return true;
+	}
+
+	/** @return array{authority: string, platformId: ?string}|null */
+	public function retirementAuthority(): ?array
+	{
+		$configuration = $this->configuration ?? ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration');
+		$namespace = (new PlatformNamespace($configuration))->current();
+		$keyId = $configuration->getKeyId();
+		if ($namespace === null || !is_string($keyId) || $keyId === '')
+		{
+			return null;
+		}
+		$connection = OpenRecoveryBinding::calculateConnectionIdentity((string)$configuration->getServer(), $keyId);
+		$policy = Application::getConnection()->isTableExists(SignaturePolicyTable::getTableName())
+			? (new SignaturePolicyRepository())->getCurrent() : null;
+		$boundConnection = $policy['OPEN_RECOVERY_BINDING']['connectionIdentity'] ?? $connection;
+		if ($boundConnection !== $connection)
+		{
+			return null;
+		}
+		$platformId = $policy['PLATFORM_ID'] ?? null;
+		$hostId = $policy['HOST_ID'] ?? null;
+
+		return [
+			'authority' => hash('sha256', $namespace . "\0" . $connection . "\0" . $platformId . "\0" . $hostId),
+			'platformId' => $platformId,
+		];
+	}
+
+	/**
+	 * Cache the signed DS receipt for this exact state. It attests only to the absent platform room.
+	 * Admission checks local editing debt for every key in one fresh census under the original file lock.
+	 */
+	public function storeAbsentRetirement(
+		array $expected, string $authority, string $platformId, OpeningBudget $budget,
+	): Result
+	{
+		$key = $expected['HOST_DOC_KEY'];
+		$proof = TerminalProof::fromRetiredAbsence($expected, $authority, $platformId);
+
+		return $this->withLockedDocument(
+			$key,
+			function (array $state, ?File $file) use ($proof, $authority, $platformId, $budget): Result {
+				$this->checkCensusBudget($budget);
+				$scope = $this->retirementAuthority();
+				if (!$file || $file->isDeleted() || (int)$file->getRealObjectId() !== $proof['objectId']
+					|| !$this->isInCurrentNamespace($state) || !TerminalProof::matchesRetiredAbsenceState($proof, $state)
+					|| ($scope['authority'] ?? null) !== $authority
+					|| ($scope['platformId'] ?? $platformId) !== $platformId)
+				{
+					return $this->sharedBusy();
+				}
+				if (!$this->hasEmptyLegacyPlatformState($state, $budget))
+				{
+					return $this->sharedBusy();
+				}
+				$encoded = Json::encode($proof);
+
+				return $encoded === $state['TERMINAL_PROOF']
+					? new Result()
+					: Models\DocumentStateTable::update((int)$state['ID'], ['TERMINAL_PROOF' => $encoded]);
+			},
+			lockObject: true,
+			deadline: $budget->deadlineForOpen(),
+		);
 	}
 
 	private function localEditQuery(int $realObjectId): Query
@@ -631,13 +977,14 @@ class DocumentStateRepository
 	{
 		if ($budget !== null && $budget->remainingMs() <= 0)
 		{
-			throw new \RuntimeException('The editing transition census budget expired.');
+			throw new OpeningBudgetExpired('The editing transition census budget expired.');
 		}
 	}
 
 	/** Nullable revisions are excluded explicitly because PostgreSQL sorts nulls first in DESC order. */
-	public function getPlacementRejection(array $state, array $placement): ?string
+	public function getPlacementRejection(array $state, array $placement, ?OpeningBudget $budget = null): ?string
 	{
+		$this->checkCensusBudget($budget);
 		$editorKey = $placement['editorKey'] ?? null;
 		$rev = $placement['rev'] ?? null;
 		if (!is_string($editorKey) || $editorKey === '' || strlen($editorKey) > 255
@@ -658,7 +1005,7 @@ class DocumentStateRepository
 			return 'foreign_scope';
 		}
 		// A generation marker fences old events but does not admit an otherwise unknown editor key.
-		foreach ($this->iterateRows($query->where('REV', $rev)->whereNotNull('API_SESSION_ID')) as $known)
+		foreach ($this->iterateRows($query->where('REV', $rev)->whereNotNull('API_SESSION_ID'), $budget) as $known)
 		{
 			if ($known['EDITOR_KEY'] === $editorKey)
 			{
@@ -674,10 +1021,36 @@ class DocumentStateRepository
 		return $this->getPlacementRejection($state, $placement) === null;
 	}
 
-	/** The maximum known admitted revision, including terminated rows, identifies the terminal placement. */
-	public function matchesTerminalPlacement(array $state, array $placement): bool
+	/** A failover can replace the old registry row. Canonical editor keys retain the document hash. */
+	public function isKnownHistoricalPlacement(array $state, string $editorKey, int $rev): bool
 	{
-		if (!$this->acceptsPlacement($state, $placement))
+		$query = Models\PlatformSessionTable::query()->setSelect(['EDITOR_KEY', 'REV'])
+			->where('HOST_DOC_KEY', $state['HOST_DOC_KEY'])->whereNotNull('EDITOR_KEY')
+			->whereNotNull('API_SESSION_ID');
+		$locked = self::hasOpenTransaction();
+		$laterQuery = (clone $query)->where('REV', '>', $rev)->setOrder(['REV' => 'DESC', 'ID' => 'DESC'])->setLimit(1);
+		$later = $locked ? self::fetchForUpdate($laterQuery) : $laterQuery->fetch();
+		if (!$later)
+		{
+			return false;
+		}
+		$hash = substr($editorKey, 0, 43);
+		if (preg_match('/\A[A-Za-z0-9_-]{43}\z/', $hash) === 1 && $editorKey === $hash . '.' . $rev
+			&& $later['EDITOR_KEY'] === $hash . '.' . (int)$later['REV'])
+		{
+			return true;
+		}
+
+		$exactQuery = $query->where('REV', $rev)->where('EDITOR_KEY', $editorKey)->setLimit(1);
+		$exact = $locked ? self::fetchForUpdate($exactQuery) : $exactQuery->fetch();
+
+		return $exact && $exact['EDITOR_KEY'] === $editorKey;
+	}
+
+	/** The maximum known admitted revision, including terminated rows, identifies the terminal placement. */
+	public function matchesTerminalPlacement(array $state, array $placement, ?OpeningBudget $budget = null): bool
+	{
+		if ($this->getPlacementRejection($state, $placement, $budget) !== null)
 		{
 			return false;
 		}
@@ -690,6 +1063,7 @@ class DocumentStateRepository
 			$query->whereNotNull('PLATFORM_USER_ID')->whereNotNull('OPEN_TOKEN')
 				->whereNotNull('API_SESSION_ID')->where('DOCUMENT_SESSION_ID', '>', 0);
 		}
+		$this->checkCensusBudget($budget);
 		$row = self::hasOpenTransaction() ? self::fetchForUpdate($query) : $query->fetch();
 
 		return $row && $row['EDITOR_KEY'] === ($placement['editorKey'] ?? null)
@@ -702,29 +1076,104 @@ class DocumentStateRepository
 		?array $savingPlacement = null,
 		?bool $localDebt = null,
 		?OpeningBudget $budget = null,
+		?int $restoredSequence = null,
 	): bool
 	{
+		return $this->findTerminalDebt(
+			$state, $ownDeliveryId, $savingPlacement, $localDebt, $budget, $restoredSequence,
+		) !== null;
+	}
+
+	/**
+	 * The first editing debt that keeps the terminal evidence of the document open, or null without one.
+	 * The descriptor holds only its kind and internal identifiers: a refused proof reports it to the
+	 * platform, whose delivery journal is the record of the refusal that can be read without the portal.
+	 *
+	 * @return array{kind: string}|null
+	 */
+	public function findTerminalDebt(
+		array $state,
+		int $ownDeliveryId = 0,
+		?array $savingPlacement = null,
+		?bool $localDebt = null,
+		?OpeningBudget $budget = null,
+		?int $restoredSequence = null,
+	): ?array
+	{
+		foreach ($this->iterateTerminalDebts(
+			$state, $ownDeliveryId, $savingPlacement, $localDebt, $budget, $restoredSequence,
+		) as $debt)
+		{
+			return $debt;
+		}
+
+		return null;
+	}
+
+	/** @return list<int>|null Terminal forcesave debts that may be retained independently of a final copy. */
+	public function findRefusedForcesaveDebts(array $state, SaveRecoveryReference $reference, string $reason): ?array
+	{
+		$ids = [];
+		foreach ($this->iterateTerminalDebts(
+			$state, $reference->deliveryId, $reference->placement(), includeDelivery: true,
+		) as $debt)
+		{
+			$delivery = $debt['delivery'] ?? null;
+			if ($delivery === null || $delivery['HOST_DOC_KEY'] !== $state['HOST_DOC_KEY']
+				|| !$this->matchesDeliveryNamespace($state, $delivery)
+				|| $delivery['STATUS'] !== DeliveryTable::STATUS_DONE
+				|| $delivery['OUTCOME'] !== DeliveryTable::OUTCOME_REFUSED
+				|| $delivery['SOURCE'] !== 'forcesave' || $delivery['REASON'] !== $reason
+				|| (int)$delivery['DELIVERY_ID'] <= 0 || (int)$delivery['SNAPSHOT_SEQ'] <= 0
+				|| (int)$delivery['SNAPSHOT_SEQ'] >= $reference->snapshotSeq
+				|| (int)$delivery['RESULT_OBJECT_ID'] !== 0 || $delivery['RESULT_VERSION_ID'] !== null
+				|| $delivery['RESULT_CONTENT_VERSION'] !== null)
+			{
+				return null;
+			}
+			$ids[] = (int)$delivery['DELIVERY_ID'];
+		}
+		sort($ids, SORT_NUMERIC);
+
+		return $ids;
+	}
+
+	/**
+	 * @param list<array> $supersededOpenDeliveries
+	 */
+	private function iterateTerminalDebts(
+		array $state,
+		int $ownDeliveryId,
+		?array $savingPlacement,
+		?bool $localDebt = null,
+		?OpeningBudget $budget = null,
+		?int $restoredSequence = null,
+		array &$supersededOpenDeliveries = [],
+		bool $includeDelivery = false,
+	): \Generator
+	{
+		$supersededOpenDeliveries = [];
 		$this->checkCensusBudget($budget);
 		$key = $state['HOST_DOC_KEY'];
 		$query = Models\PlatformSessionTable::query()->setSelect(SharedEditingSchema::sessionFields())
 			->where('HOST_DOC_KEY', $key);
 		foreach ($this->iterateRows($query, $budget) as $row)
 		{
-			if ($row['STATUS'] === Models\PlatformSessionTable::STATUS_PENDING)
+			if ($row['STATUS'] === Models\PlatformSessionTable::STATUS_PENDING && !$this->isAnsweredPendingOpen($row))
 			{
-				return true;
+				yield self::registryDebt('open_pending', $row);
 			}
 			if ($row['STATUS'] === Models\PlatformSessionTable::STATUS_ACTIVE && (
 				$savingPlacement === null || $row['EDITOR_KEY'] !== $savingPlacement['editorKey']
 				|| (int)$row['REV'] !== $savingPlacement['rev']
 			))
 			{
-				return true;
+				yield self::registryDebt('placement_active', $row);
 			}
 		}
 		if ($localDebt === true)
 		{
-			return true;
+			yield ['kind' => 'local_debt'];
 		}
 		if ($localDebt === null)
 		{
@@ -739,17 +1188,15 @@ class DocumentStateRepository
 				$vo = DocumentSessionManager::extractVoMetadata($session);
 				if (OpenAttemptState::isFloorCorrupt($vo) || OpenAttemptState::protectsCarrier($vo))
 				{
-					return true;
+					yield ['kind' => 'open_attempt', 'document_session_id' => (int)$session->getId()];
+					continue;
 				}
-				if ($session->isActive())
+				if ($session->isActive() && self::hasOpenTrace($vo))
 				{
 					$this->checkCensusBudget($budget);
-					$binding = Models\PlatformSessionTable::query()->setSelect(['ID'])
-						->where('HOST_DOC_KEY', $key)
-						->where('DOCUMENT_SESSION_ID', (int)$session->getId())->setLimit(1);
-					if (!(self::hasOpenTransaction() ? self::fetchForUpdate($binding) : $binding->fetch()))
+					if (!$this->hasRegistryBinding($key, (int)$session->getId()))
 					{
-						return true;
+						yield ['kind' => 'session_unbound', 'document_session_id' => (int)$session->getId()];
 					}
 				}
 			}
@@ -765,28 +1212,320 @@ class DocumentStateRepository
 			{
 				continue;
 			}
+			if ($delivery['STATUS'] === DeliveryTable::STATUS_DONE
+				&& $delivery['OUTCOME'] === DeliveryTable::OUTCOME_IGNORED
+				&& $delivery['REASON'] === DeliveryTable::REASON_CONFIRMED_OLDER_REVISION
+				&& $delivery['HOST_DOC_KEY'] === $key
+				&& $this->matchesDeliveryNamespace($state, $delivery))
+			{
+				continue;
+			}
+			// The restored receipt can be recorded before aliases adopt it. Transition and GC still check the debt.
+			if (
+				$restoredSequence !== null
+				&& (int)$delivery['SNAPSHOT_SEQ'] === $restoredSequence
+				&& in_array($delivery['STATUS'], [DeliveryTable::STATUS_PENDING, DeliveryTable::STATUS_STAGED], true)
+			)
+			{
+				continue;
+			}
 			if (!in_array($delivery['STATUS'], [DeliveryTable::STATUS_APPLIED, DeliveryTable::STATUS_DONE], true)
 				|| ($delivery['OUTCOME'] ?? null) !== DeliveryTable::OUTCOME_APPLIED
 				|| (int)$delivery['RESULT_OBJECT_ID'] <= 0)
 			{
 				$sequence = (int)($delivery['SNAPSHOT_SEQ'] ?? 0);
-				if ($delivery['STATUS'] === DeliveryTable::STATUS_DONE
-					&& in_array($delivery['OUTCOME'] ?? null, [DeliveryTable::OUTCOME_IGNORED, DeliveryTable::OUTCOME_REFUSED], true)
+				$isClosedRefusal = $delivery['STATUS'] === DeliveryTable::STATUS_DONE
+					&& in_array($delivery['OUTCOME'] ?? null,
+						[DeliveryTable::OUTCOME_IGNORED, DeliveryTable::OUTCOME_REFUSED], true);
+				$isOrdinaryOpen = !$isClosedRefusal && self::isOrdinaryOpenDelivery($delivery);
+				if (($isClosedRefusal || $isOrdinaryOpen)
 					&& $sequence > 0 && $sequence < (int)$state['LAST_SNAPSHOT_SEQ'])
 				{
 					$supersedingSequence ??= $this->getSupersedingSnapshotSequence($state, $budget);
 					if ($sequence < $supersedingSequence)
 					{
+						if ($isOrdinaryOpen)
+						{
+							$supersededOpenDeliveries[] = $delivery;
+						}
 						continue;
 					}
 				}
 
-				return true;
+				yield [
+					'kind' => 'delivery_unsettled',
+					'delivery_id' => (int)$delivery['DELIVERY_ID'],
+					'status' => (string)$delivery['STATUS'],
+					'outcome' => isset($delivery['OUTCOME']) ? (string)$delivery['OUTCOME'] : null,
+					'snapshot_seq' => isset($delivery['SNAPSHOT_SEQ']) ? (int)$delivery['SNAPSHOT_SEQ'] : null,
+				] + ($includeDelivery ? ['delivery' => $delivery] : []);
 			}
 		}
 
 		$this->checkCensusBudget($budget);
+	}
+
+	public function deactivateStaleUnattemptedShells(string $hostDocKey, int $objectId): Result
+	{
+		if (!self::isDocumentLocked($hostDocKey) || !self::hasOpenTransaction())
+		{
+			return $this->failure('Document transaction is required.', 'vibeoffice_finalize_unlocked');
+		}
+		$query = $this->localEditQuery($objectId)
+			->where('STATUS', DocumentSessionTable::STATUS_ACTIVE)
+			->where('CREATE_TIME', '<=', DateTime::createFromTimestamp(time() - self::UNATTEMPTED_SHELL_MAX_AGE));
+		$deactivated = [];
+		foreach ($this->iterateRows($query) as $row)
+		{
+			$session = DocumentSession::buildFromArray($row);
+			if (!$this->isUnattemptedShell($session, $hostDocKey))
+			{
+				continue;
+			}
+			$id = (int)$session->getId();
+			$update = DocumentSessionTable::update($id, ['STATUS' => DocumentSessionTable::STATUS_NON_ACTIVE]);
+			if (!$update->isSuccess())
+			{
+				return (new Result())->addErrors($update->getErrors());
+			}
+			$deactivated[] = $id;
+		}
+
+		return (new Result())->setData(['sessionIds' => $deactivated]);
+	}
+
+	private function isUnattemptedShell(DocumentSession $session, string $key): bool
+	{
+		return $session->isActive()
+			&& HostDocumentKey::resolve($session) === $key
+			&& self::isShellVo(DocumentSessionManager::extractVoMetadata($session))
+			&& !$this->hasRegistryBinding($key, (int)$session->getId());
+	}
+
+	private static function isShellVo(array $vo): bool
+	{
+		return isset($vo[HostDocumentKey::CONTEXT_KEY]) && OpenAttemptState::hasNoOpenAttempt($vo);
+	}
+
+	private function hasRegistryBinding(string $key, int $documentSessionId): bool
+	{
+		$binding = Models\PlatformSessionTable::query()->setSelect(['ID'])
+			->where('HOST_DOC_KEY', $key)
+			->where('DOCUMENT_SESSION_ID', $documentSessionId)->setLimit(1);
+
+		return (bool)(self::hasOpenTransaction() ? self::fetchForUpdate($binding) : $binding->fetch());
+	}
+
+	public function closeSupersededOpenDeliveries(
+		string $hostDocKey,
+		int $supersedingSequence,
+		int $ownDeliveryId = 0,
+		?DateTime $processedTime = null,
+	): Result
+	{
+		if (!self::isDocumentLocked($hostDocKey) || !self::hasOpenTransaction())
+		{
+			return $this->failure('Closing superseded deliveries requires the document transaction.', 'vibeoffice_proof_unlocked');
+		}
+		if ($supersedingSequence <= 1)
+		{
+			return (new Result())->setData(['closedCount' => 0]);
+		}
+		$candidateIds = [];
+		foreach ([
+			Query::filter()->where('HOST_DOC_KEY', $hostDocKey),
+			Query::filter()->whereNull('HOST_DOC_KEY')->where('EXTERNAL_HASH', $hostDocKey),
+		] as $scopeFilter)
+		{
+			$query = DeliveryTable::query()
+				->setSelect([
+					'ID', 'DELIVERY_ID', 'STATUS', 'OUTCOME', 'REASON', 'SOURCE',
+					'RESULT_OBJECT_ID', 'RESULT_VERSION_ID', 'RESULT_CONTENT_VERSION', 'NOTIFIED',
+				])
+				->where($scopeFilter)
+				->where('EVENT', WebhookProcessor::EVENT_SAVED)
+				->whereIn('STATUS', [DeliveryTable::STATUS_PENDING, DeliveryTable::STATUS_STAGED])
+				->whereIn('SOURCE', DeliveryTable::SUPERSEDABLE_SOURCES)
+				->where('SNAPSHOT_SEQ', '>', 0)
+				->where('SNAPSHOT_SEQ', '<', $supersedingSequence);
+			$lastId = 0;
+			do
+			{
+				$page = (clone $query)->where('ID', '>', $lastId)->setOrder(['ID' => 'ASC'])->setLimit(300);
+				$pageRows = $page->fetchAll();
+				foreach ($pageRows as $delivery)
+				{
+					$id = (int)$delivery['ID'];
+					$lastId = $id;
+					if ((int)$delivery['DELIVERY_ID'] !== $ownDeliveryId && self::isOrdinaryOpenDelivery($delivery))
+					{
+						$candidateIds[$id] = $id;
+					}
+				}
+			}
+			while (count($pageRows) === 300);
+		}
+		if ($candidateIds === [])
+		{
+			return (new Result())->setData(['closedCount' => 0]);
+		}
+		ksort($candidateIds, SORT_NUMERIC);
+		$lockedRows = [];
+		foreach (array_chunk(array_values($candidateIds), 300) as $idChunk)
+		{
+			$lockQuery = DeliveryTable::query()
+				->setSelect([
+					'ID', 'DELIVERY_ID', 'HOST_DOC_KEY', 'EXTERNAL_HASH', 'EVENT', 'STATUS', 'OUTCOME', 'REASON',
+					'SOURCE', 'SNAPSHOT_SEQ', 'RESULT_OBJECT_ID', 'RESULT_VERSION_ID', 'RESULT_CONTENT_VERSION', 'NOTIFIED',
+				])
+				->whereIn('ID', $idChunk)
+				->setOrder(['ID' => 'ASC']);
+			foreach (self::fetchAllForUpdate($lockQuery) as $delivery)
+			{
+				$matchesScope = $delivery['HOST_DOC_KEY'] === $hostDocKey
+					|| (($delivery['HOST_DOC_KEY'] === null || $delivery['HOST_DOC_KEY'] === '')
+						&& $delivery['EXTERNAL_HASH'] === $hostDocKey);
+				$sequence = (int)($delivery['SNAPSHOT_SEQ'] ?? 0);
+				if ($matchesScope
+					&& $delivery['EVENT'] === WebhookProcessor::EVENT_SAVED
+					&& $sequence > 0
+					&& $sequence < $supersedingSequence
+					&& (int)$delivery['DELIVERY_ID'] !== $ownDeliveryId
+					&& self::isOrdinaryOpenDelivery($delivery))
+				{
+					$lockedRows[] = $delivery;
+				}
+			}
+		}
+
+		return $this->closeSupersededOpenDeliveryRows($hostDocKey, $lockedRows, $processedTime);
+	}
+
+	/**
+	 * Only a delivery registered with an ordinary save source can be settled by a newer applied snapshot.
+	 * A forgotten import may still become a recovery copy, and a row without a known source may be one.
+	 */
+	private static function isOrdinaryOpenDelivery(array $delivery): bool
+	{
+		return in_array($delivery['STATUS'], [DeliveryTable::STATUS_PENDING, DeliveryTable::STATUS_STAGED], true)
+			&& in_array($delivery['SOURCE'] ?? null, DeliveryTable::SUPERSEDABLE_SOURCES, true)
+			&& in_array($delivery['OUTCOME'] ?? null, [null, ''], true)
+			&& in_array($delivery['REASON'] ?? null, [null, ''], true)
+			&& empty($delivery['RESULT_OBJECT_ID'])
+			&& empty($delivery['RESULT_VERSION_ID'])
+			&& empty($delivery['RESULT_CONTENT_VERSION'])
+			&& (int)($delivery['NOTIFIED'] ?? 0) === 0;
+	}
+
+	private function closeSupersededOpenDeliveryRows(
+		string $hostDocKey,
+		array $deliveries,
+		?DateTime $processedTime = null,
+	): Result
+	{
+		if ($deliveries === [])
+		{
+			return (new Result())->setData(['closedCount' => 0]);
+		}
+		$settledAt = $processedTime ?? new DateTime();
+		$fields = [
+			'STATUS' => DeliveryTable::STATUS_DONE,
+			'OUTCOME' => DeliveryTable::OUTCOME_IGNORED,
+			'REASON' => 'stale_snapshot',
+			'PROCESSED_TIME' => $settledAt,
+		];
+		$groups = ['scoped' => [], 'unscoped' => []];
+		foreach ($deliveries as $delivery)
+		{
+			$unscoped = $delivery['HOST_DOC_KEY'] === null || $delivery['HOST_DOC_KEY'] === '';
+			$groups[$unscoped ? 'unscoped' : 'scoped'][] = (int)$delivery['ID'];
+		}
+		foreach ($groups as $group => $ids)
+		{
+			$groupFields = $group === 'unscoped' ? $fields + ['HOST_DOC_KEY' => $hostDocKey] : $fields;
+			foreach (array_chunk($ids, 300) as $idChunk)
+			{
+				$updated = DeliveryTable::updateMulti($idChunk, $groupFields);
+				if (!$updated->isSuccess())
+				{
+					return (new Result())->addErrors($updated->getErrors());
+				}
+			}
+		}
+
+		return (new Result())->setData([
+			'closedCount' => count($deliveries),
+			'processedTime' => $settledAt,
+		]);
+	}
+
+	/**
+	 * A pending open whose every send the platform has answered cannot join the placement whose terminal
+	 * evidence is stored: a closing placement admits no client, so such an attempt can only lead to a later
+	 * placement. Counting it as a debt deadlocks a refused reopen against the final save it waits for.
+	 * An unanswered or unknown send, a bound row, a stop or a reopen owner keeps the debt, and so does a
+	 * shared editing admission: its grant ends only with the revoke acknowledgement of the platform.
+	 */
+	private function isAnsweredPendingOpen(array $row): bool
+	{
+		$token = $row['OPEN_TOKEN'] ?? null;
+		if (!is_string($token) || $token === '' || $row['API_SESSION_ID'] !== null
+			|| (int)($row['ACCESS_REVOKE_STATE'] ?? 0) !== 0
+			|| (string)($row['PLATFORM_USER_ID'] ?? '') !== '')
+		{
+			return false;
+		}
+		$query = DocumentSessionTable::query()->setSelect(['*'])
+			->where('ID', (int)$row['DOCUMENT_SESSION_ID'])
+			->where('SERVICE', DocumentService::Vibeoffice->value);
+		$carrier = self::hasOpenTransaction() ? self::fetchForUpdate($query) : $query->fetch();
+		if (!$carrier)
+		{
+			return false;
+		}
+		$vo = DocumentSessionManager::extractVoMetadata(DocumentSession::buildFromArray($carrier));
+		$attempt = OpenAttemptState::readMap($vo)[$token] ?? null;
+
+		return OpenAttemptState::isValid($attempt)
+			&& $attempt['fingerprint'] !== null
+			&& !OpenAttemptState::hasDebt($attempt)
+			&& !OpenAttemptState::hasUnfinishedRecovery($vo);
+	}
+
+	/**
+	 * A session that never reserved an open has no editor that could join the placement: a legacy live EDIT
+	 * open now requires a fresh shared admission, so neither the terminal proof nor the transition waits for it.
+	 */
+	private static function hasOpenTrace(array $vo): bool
+	{
+		if (($vo[DocumentSessionManager::CONTEXT_VO_OPEN_ATTEMPTS_KEY] ?? []) !== [])
+		{
+			return true;
+		}
+		foreach (self::OPEN_TRACE_VO_KEYS as $key)
+		{
+			if (array_key_exists($key, $vo))
+			{
+				return true;
+			}
+		}
+
 		return false;
+	}
+
+	private static function registryDebt(string $kind, array $row): array
+	{
+		$created = $row['CREATE_TIME'] ?? null;
+
+		return [
+			'kind' => $kind,
+			'registry_id' => (int)$row['ID'],
+			'document_session_id' => (int)$row['DOCUMENT_SESSION_ID'],
+			'bound' => $row['API_SESSION_ID'] !== null,
+			'rev' => $row['REV'] === null ? null : (int)$row['REV'],
+			'revoke_state' => (int)($row['ACCESS_REVOKE_STATE'] ?? 0),
+			'age_s' => $created instanceof DateTime ? max(0, time() - $created->getTimestamp()) : null,
+		];
 	}
 
 	/** A completed refusal loses its byte obligation only to a later, durably applied snapshot. */
@@ -832,37 +1571,300 @@ class DocumentStateRepository
 	/** Called only by the signed terminal delivery transaction, after its content and registry writes. */
 	public function storeTerminalProof(string $key, array $placement, int $deliveryId, ?array $receipt = null): Result
 	{
+		$stored = $this->writeTerminalProof($key, $placement, $deliveryId, $receipt);
+		if (($stored->getData()['terminalProof'] ?? null) === self::TERMINAL_PROOF_DEFERRED)
+		{
+			try
+			{
+				$this->diagnosticLogger->info('vibeoffice state', [
+					'operation' => 'save',
+					'code' => 'terminal_proof_deferred',
+					'delivery_id' => $deliveryId,
+					'terminal_debt_kind' => $stored->getData()['terminalDebt']['kind'],
+				]);
+			}
+			catch (\Throwable)
+			{
+				// Diagnostics must not hold the delivery.
+			}
+		}
+
+		return $stored;
+	}
+
+	/**
+	 * Writes proof from a signed delivery or a verified platform response. The caller reports the outcome.
+	 *
+	 * @return Result data `terminalProof`: `stored`, `deferred` with the `terminalDebt` of an open in flight,
+	 *     or `skipped` when the state or the placement admits no proof; a busy debt is the error
+	 */
+	private function writeTerminalProof(
+		string $key,
+		array $placement,
+		int $deliveryId,
+		?array $receipt = null,
+		?OpeningBudget $budget = null,
+		bool $reopenFromHost = false,
+	): Result
+	{
 		if (!self::isDocumentLocked($key) || !self::hasOpenTransaction())
 		{
 			return $this->failure('Terminal proof requires the document transaction.', 'vibeoffice_proof_unlocked');
 		}
+		$this->checkCensusBudget($budget);
 		$state = $this->findStateForUpdate($key);
 		if (!$state || !array_key_exists('TERMINAL_PROOF', $state)
+			|| ((int)($state['EDIT_FENCE_STATE'] ?? 0) === 2 && SharedSessionScope::version($state) === 0)
+			|| SaveRecoveryReference::readCopyRecord($state) !== null
 			|| !in_array(SharedSessionScope::version($state), [0, 1], true)
 			|| (int)$state['SESSION_TYPE'] !== DocumentSession::TYPE_EDIT || (int)$state['VERSION_ID'] !== 0
 			|| !$this->loadLockedFile((int)$state['OBJECT_ID']))
 		{
-			return new Result();
+			return self::terminalProofOutcome(self::TERMINAL_PROOF_SKIPPED);
 		}
-		if (!$this->matchesTerminalPlacement($state, $placement))
+		if (!$this->matchesTerminalPlacement($state, $placement, $budget))
 		{
-			$pending = Models\PlatformSessionTable::query()->setSelect(['ID'])
-				->where('HOST_DOC_KEY', $key)->where('STATUS', Models\PlatformSessionTable::STATUS_PENDING)
-				->setLimit(1);
+			$pending = Models\PlatformSessionTable::query()->setSelect(SharedEditingSchema::sessionFields())
+				->where('HOST_DOC_KEY', $key)->where('STATUS', Models\PlatformSessionTable::STATUS_PENDING);
 			// An in-flight open may supply this exact placement later. Keep the signed event retryable.
-			return self::fetchForUpdate($pending)
-				? $this->failure('Terminal placement is waiting for an open response.', 'vibeoffice_terminal_proof_busy')
-				: new Result();
-		}
-		if ($this->hasTerminalDebt($state, $deliveryId, $receipt !== null ? $placement : null))
-		{
-			return $this->failure('Terminal evidence is waiting for editing debts.', 'vibeoffice_terminal_proof_busy');
-		}
-		$proof = $receipt === null
-			? TerminalProof::fromNotModified($state, $placement, $deliveryId)
-			: TerminalProof::fromSaved($state, $placement, $deliveryId, $receipt);
+			// An answered one cannot supply any placement any more, so it does not hold the event.
+			foreach ($this->iterateRows($pending, $budget) as $row)
+			{
+				if (!$this->isAnsweredPendingOpen($row))
+				{
+					return $this->busyProof(
+						'Terminal placement is waiting for an open response.',
+						self::registryDebt('open_response', $row),
+					);
+				}
+			}
 
-		return Models\DocumentStateTable::update((int)$state['ID'], ['TERMINAL_PROOF' => Json::encode($proof)]);
+			return self::terminalProofOutcome(self::TERMINAL_PROOF_SKIPPED);
+		}
+		$restoredSequence = ($receipt['SOURCE'] ?? null) === Models\SavedSnapshotTable::SOURCE_SAVE_AFTER_TRASH
+			&& (int)$receipt['DELIVERY_ID'] === $deliveryId
+			? (int)$receipt['SNAPSHOT_SEQ'] : null;
+		$deferredDebt = null;
+		$supersededOpenDeliveries = [];
+		foreach ($this->iterateTerminalDebts(
+			$state, $deliveryId, $receipt !== null ? $placement : null,
+			budget: $budget, restoredSequence: $restoredSequence,
+			supersededOpenDeliveries: $supersededOpenDeliveries,
+		) as $debt)
+		{
+			if (in_array($debt['kind'], ['open_pending', 'open_attempt', 'session_unbound'], true))
+			{
+				$deferredDebt ??= $debt;
+				continue;
+			}
+
+			return $this->busyProof('Terminal evidence is waiting for editing debts.', $debt);
+		}
+		if ($deferredDebt !== null)
+		{
+			return (new Result())->setData([
+				'terminalProof' => self::TERMINAL_PROOF_DEFERRED,
+				'terminalDebt' => $deferredDebt,
+			]);
+		}
+		$this->checkCensusBudget($budget);
+		$stateFields = [];
+		if ($supersededOpenDeliveries !== [])
+		{
+			$settledAt = new DateTime();
+			$settled = $this->closeSupersededOpenDeliveryRows(
+				$state['HOST_DOC_KEY'], $supersededOpenDeliveries, $settledAt,
+			);
+			if (!$settled->isSuccess())
+			{
+				return $settled;
+			}
+			$stateFields['UPDATED_TIME'] = $settledAt;
+		}
+		$proof = match (true)
+		{
+			$receipt !== null => TerminalProof::fromSaved($state, $placement, $deliveryId, $receipt),
+			$reopenFromHost => TerminalProof::forReopenFromHost($state, $placement, $deliveryId),
+			default => TerminalProof::fromNotModified($state, $placement, $deliveryId),
+		};
+		$stateFields['TERMINAL_PROOF'] = Json::encode($proof);
+		$updated = Models\DocumentStateTable::update((int)$state['ID'], $stateFields);
+
+		return $updated->isSuccess() ? self::terminalProofOutcome(self::TERMINAL_PROOF_STORED) : $updated;
+	}
+
+	private static function terminalProofOutcome(string $outcome): Result
+	{
+		return (new Result())->setData(['terminalProof' => $outcome]);
+	}
+
+	/**
+	 * Stores the no-change proof of a closed legacy placement that the platform reports as saved.
+	 * The platform answer and the registry are the evidence: the placement must be the latest admitted
+	 * one, and the regular terminal producer still checks every editing debt. The ledger keeps neither
+	 * the placement nor the content outcome of a close, so the latest accepted close of the key is only
+	 * the delivery the proof refers to. A proof of this very placement is kept; a stale one is replaced
+	 * like on the signed delivery path.
+	 *
+	 * @param array{editorKey: string, rev: int} $placement named by the platform response
+	 * @return Result data `outcome`: `stored` with `deliveryId`; `proof_present`; `scope`; `placement_mismatch`;
+	 *     `close_delivery_missing`; `deferred` with the `terminalDebt` of an open in flight; or `skipped`.
+	 *     A busy editing debt and a lock timeout are errors.
+	 */
+	public function storeVerifiedTransitionProof(
+		string $key,
+		array $placement,
+		?OpeningBudget $budget = null,
+		bool $reopenFromHost = false,
+	): Result
+	{
+		return $this->withLockedDocument(
+			$key,
+			function (array $state) use ($key, $placement, $budget, $reopenFromHost): Result {
+				$this->checkCensusBudget($budget);
+				if (SharedSessionScope::version($state) !== 0
+					|| (int)$state['SESSION_TYPE'] !== DocumentSession::TYPE_EDIT || (int)$state['VERSION_ID'] !== 0)
+				{
+					return (new Result())->setData(['outcome' => 'scope']);
+				}
+				if ((int)($state['EDIT_FENCE_STATE'] ?? 0) === 2
+					|| self::isTransitionProofOf($state, $placement, $reopenFromHost))
+				{
+					return (new Result())->setData(['outcome' => 'proof_present']);
+				}
+				if (!$this->matchesTerminalPlacement($state, $placement, $budget))
+				{
+					return (new Result())->setData(['outcome' => 'placement_mismatch']);
+				}
+				$close = DeliveryTable::query()
+					->setSelect(['DELIVERY_ID'])
+					->where('HOST_DOC_KEY', $key)
+					->whereIn('NAMESPACE', $this->getPlatformNamespace()->equivalentValues((string)$state['NAMESPACE']))
+					->where('EVENT', WebhookProcessor::EVENT_SESSION_CLOSED)
+					->where('STATUS', DeliveryTable::STATUS_DONE)
+					->setOrder(['ID' => 'DESC'])
+					->setLimit(1)
+					->fetch()
+				;
+				$deliveryId = (int)($close['DELIVERY_ID'] ?? 0);
+				if ($deliveryId <= 0)
+				{
+					return (new Result())->setData(['outcome' => 'close_delivery_missing']);
+				}
+				$stored = $this->writeTerminalProof(
+					$key, $placement, $deliveryId, budget: $budget, reopenFromHost: $reopenFromHost,
+				);
+				if (!$stored->isSuccess())
+				{
+					return $stored;
+				}
+
+				return (new Result())->setData([
+					'outcome' => $stored->getData()['terminalProof'],
+					'deliveryId' => $deliveryId,
+					'terminalDebt' => $stored->getData()['terminalDebt'] ?? null,
+				]);
+			},
+			deadline: $budget?->deadlineForOpen(),
+		);
+	}
+
+	/** Platform retirement precedes this single local transaction for all confirmed keys. */
+	public function storeHistoricalConfirmations(
+		int $objectId,
+		array $retirements,
+		string $authority,
+		int $userId,
+		OpeningBudget $budget,
+		\Closure $validate,
+	): Result
+	{
+		return $this->runLocked(
+			'disk_vo_historical_' . $objectId,
+			function () use ($objectId, $retirements, $authority, $userId, $budget, $validate): Result {
+				$this->checkCensusBudget($budget);
+				$file = $this->loadLockedFile($objectId);
+				if ($file === null || $file->isDeleted() || (int)$file->getRealObjectId() !== $objectId)
+				{
+					return $this->failure(
+						'Editing recovery is unavailable.', 'vibeoffice_historical_confirmation_unavailable',
+					);
+				}
+				$census = $this->getOldEditCensus($objectId, $budget);
+				if (!$validate($file, $census))
+				{
+					return $this->failure(
+						'Editing recovery is unavailable.', 'vibeoffice_historical_confirmation_unavailable',
+					);
+				}
+				foreach ($retirements as $key => $deliveryIds)
+				{
+					$this->checkCensusBudget($budget);
+					if (!array_key_exists($key, $census['states']))
+					{
+						return $this->sharedBusy();
+					}
+					$state = $census['states'][$key];
+					if ($state === null)
+					{
+						if ($this->findStateForUpdate($key) !== null)
+						{
+							return $this->sharedBusy();
+						}
+						$state = $this->liveContent($file) + [
+							'HOST_DOC_KEY' => $key,
+							'NAMESPACE' => $this->getPlatformNamespace()->current() ?? '',
+							'OBJECT_ID' => $objectId,
+							'SESSION_TYPE' => DocumentSession::TYPE_EDIT,
+							'CONTENT_GENERATION' => hash('sha256', 'historical-retirement:' . $key),
+							'KEY_MODE' => HostDocumentKey::isStable($key) ? HostDocumentKey::MODE_STABLE : HostDocumentKey::MODE_LEGACY,
+						];
+					}
+					elseif (SharedSessionScope::version($state) !== 0 || !$this->isInCurrentNamespace($state))
+					{
+						return $this->sharedBusy();
+					}
+					$proof = TerminalProof::fromHistoricalConfirmation($state, $authority, $userId, $deliveryIds);
+					$fields = [
+						'TERMINAL_PROOF' => Json::encode($proof),
+						'EDIT_FENCE_STATE' => 2,
+						'UPDATED_TIME' => new DateTime(),
+					];
+					$result = isset($state['ID'])
+						? Models\DocumentStateTable::update((int)$state['ID'], $fields)
+						: Models\DocumentStateTable::add($fields + $state);
+					if (!$result->isSuccess())
+					{
+						return $result;
+					}
+				}
+				$this->checkCensusBudget($budget);
+
+				return new Result();
+			},
+			timeout: 0,
+			deadline: $budget->deadlineForOpen(),
+		);
+	}
+
+	/** A proof of another placement or of an earlier content baseline is stale and gets replaced. */
+	private static function isTransitionProofOf(
+		array $state, array $placement, bool $reopenFromHost,
+	): bool
+	{
+		try
+		{
+			$proof = Json::decode($state['TERMINAL_PROOF'] ?? '');
+		}
+		catch (\Throwable)
+		{
+			return false;
+		}
+
+		return is_array($proof)
+			&& (TerminalProof::matchesState($proof, $state)
+				|| ($reopenFromHost && TerminalProof::matchesReopenFromHost($proof, $state)))
+			&& $proof['editorKey'] === $placement['editorKey'] && $proof['rev'] === $placement['rev'];
 	}
 
 	public function invalidateTerminalProof(string $key): Result
@@ -873,6 +1875,8 @@ class DocumentStateRepository
 		}
 		$state = $this->findStateForUpdate($key);
 		return $state && array_key_exists('TERMINAL_PROOF', $state) && $state['TERMINAL_PROOF'] !== null
+			&& (int)($state['EDIT_FENCE_STATE'] ?? 0) !== 2
+			&& SaveRecoveryReference::readCopyRecord($state) === null
 			? Models\DocumentStateTable::update((int)$state['ID'], ['TERMINAL_PROOF' => null])
 			: new Result();
 	}
@@ -979,7 +1983,8 @@ class DocumentStateRepository
 			$state = $this->findStateForUpdate($hostDocKey);
 			if (!$state || (int)$state['OBJECT_ID'] !== $objectId
 				|| !HostDocumentKey::matchesSharedEditScope($state, $hostDocKey)
-				|| !in_array((int)$state['EDIT_FENCE_STATE'], [0, 1], true))
+				|| ((int)$state['EDIT_FENCE_STATE'] === 2 && SaveRecoveryReference::readCopyRecord($state) === null)
+				|| !in_array((int)$state['EDIT_FENCE_STATE'], [0, 1, 2], true))
 			{
 				return $this->failure('The shared registry is unavailable.', 'vibeoffice_registry_busy');
 			}
@@ -1815,7 +2820,7 @@ class DocumentStateRepository
 
 					return $this->refreshBinding($session, $state);
 				}
-				if ($session->isEdit() && !$session->isVersion() && $this->isLegacyEditBlocked($scope['OBJECT_ID']))
+				if ($session->isEdit() && !$session->isVersion())
 				{
 					return $this->sharedBusy();
 				}
@@ -1918,38 +2923,24 @@ class DocumentStateRepository
 		);
 	}
 
-	/** Create and pin a local generation atomically, including direct model fork/clone paths. */
+	/** Create and pin an isolated generation atomically. Live EDIT requires shared admission. */
 	public function createSession(
 		callable $factory,
 		?DocumentSession $source = null,
 		?array $creationScope = null,
 	): Result
 	{
-		$mutation = function () use ($factory, $source, $creationScope): Result {
-			$file = $creationScope !== null ? $this->loadLockedFile($creationScope['OBJECT_ID']) : null;
-			if ($creationScope !== null && !$file)
-			{
-				return $this->failure('Vibeoffice source file was not found.', 'vibeoffice_source_not_found');
-			}
-			if ($file && $this->isLegacyEditBlocked((int)$file->getRealObjectId()))
-			{
-				return $this->sharedBusy();
-			}
-			$session = $factory();
-			if (!$session instanceof DocumentSession)
-			{
-				return $this->failure('Could not create a Vibeoffice session.', 'vibeoffice_session_failed');
-			}
-			if ($creationScope !== null && HostDocumentKey::createScope($session, $file) !== $creationScope)
-			{
-				return $this->failure('Vibeoffice creation scope changed.', 'vibeoffice_scope_invalid');
-			}
-
-			return $this->bindNewGeneration($session, $source);
-		};
 		if ($creationScope === null)
 		{
-			return $this->runTransaction($mutation);
+			return $this->runTransaction(function () use ($factory, $source): Result {
+				$session = $factory();
+				if (!$session instanceof DocumentSession)
+				{
+					return $this->failure('Could not create a Vibeoffice session.', 'vibeoffice_session_failed');
+				}
+
+				return $this->bindNewGeneration($session, $source);
+			});
 		}
 		if ((int)($creationScope['OBJECT_ID'] ?? 0) <= 0
 			|| ($creationScope['SESSION_TYPE'] ?? null) !== DocumentSession::TYPE_EDIT
@@ -1959,8 +2950,12 @@ class DocumentStateRepository
 			return $this->failure('Invalid Vibeoffice creation scope.', 'vibeoffice_scope_invalid');
 		}
 
-		// Preserve scope -> file ordering; bindNewGeneration reuses this registered scope lock.
-		return $this->runLocked('disk_vo_scope_' . md5(HostDocumentKey::scopeIdentity($creationScope)), $mutation);
+		return $this->runLocked(
+			'disk_vo_scope_' . md5(HostDocumentKey::scopeIdentity($creationScope)),
+			fn(): Result => $this->loadLockedFile($creationScope['OBJECT_ID'])
+				? $this->sharedBusy()
+				: $this->failure('Vibeoffice source file was not found.', 'vibeoffice_source_not_found'),
+		);
 	}
 
 	public function ensureSessionState(DocumentSession $session): Result
@@ -1983,7 +2978,8 @@ class DocumentStateRepository
 		}
 		if ($state)
 		{
-			return !(int)$state['CONFLICTED'] && $this->matchesContent($state, $this->liveContent($freshFile));
+			return (int)($state['EDIT_FENCE_STATE'] ?? 0) !== 2 && !(int)$state['CONFLICTED']
+				&& $this->matchesContent($state, $this->liveContent($freshFile));
 		}
 
 		return !$session->isView() || !$session->isOutdatedByFileContent();
@@ -2012,7 +3008,8 @@ class DocumentStateRepository
 		}
 		$state = $this->getByKey($key);
 
-		return $state !== null && !(int)$state['CONFLICTED'] && $this->matchesContent($state, $this->liveContent($file));
+		return $state !== null && (int)($state['EDIT_FENCE_STATE'] ?? 0) !== 2 && !(int)$state['CONFLICTED']
+			&& $this->matchesContent($state, $this->liveContent($file));
 	}
 
 	/**
@@ -2734,5 +3731,11 @@ class DocumentStateRepository
 	private function failure(string $message, string $code): Result
 	{
 		return (new Result())->addError(new Error($message, $code));
+	}
+
+	/** The signed sender keeps the busy refusal in its journal, so the blocking debt is named in it. */
+	private function busyProof(string $message, array $debt): Result
+	{
+		return (new Result())->addError(new Error($message, 'vibeoffice_terminal_proof_busy', ['terminalDebt' => $debt]));
 	}
 }

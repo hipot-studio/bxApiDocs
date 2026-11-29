@@ -8,6 +8,7 @@
  */
 
 use Bitrix\Main\Error;
+use Bitrix\Vote\Integration\Im\PollStateService;
 
 IncludeModuleLangFile(__FILE__);
 
@@ -259,27 +260,173 @@ class CAllVote
 				return false;
 		/***************** /Event ******************************************/
 
+		$ID = intval($ID);
+		if ($ID <= 0)
+		{
+			return false;
+		}
+		if (self::isLifecycleDeletion() || PollStateService::isRowLocked($ID)
+			|| (PollStateService::isEnabled() && PollStateService::isImVote($ID)))
+		{
+			return self::withDeletionTransaction($ID, static fn() => self::deleteWithLifecycle($ID));
+		}
+
 		@set_time_limit(1000);
 		$DB->StartTransaction();
+		try
+		{
+			// delete questions
+			CVoteQuestion::Delete(false, $ID);
+			\Bitrix\Vote\AttachTable::deleteByFilter(array("OBJECT_ID" => $ID));
+			// delete vote images
+			$strSql = "SELECT IMAGE_ID FROM b_vote WHERE ID = ".$ID." AND IMAGE_ID > 0";
+			$z = $DB->Query($strSql);
+			while ($zr = $z->Fetch()) CFile::Delete($zr["IMAGE_ID"]);
 
-		// delete questions
-		CVoteQuestion::Delete(false, $ID);
-		\Bitrix\Vote\AttachTable::deleteByFilter(array("OBJECT_ID" => $ID));
-		// delete vote images
-		$strSql = "SELECT IMAGE_ID FROM b_vote WHERE ID = ".$ID." AND IMAGE_ID > 0";
-		$z = $DB->Query($strSql);
-		while ($zr = $z->Fetch()) CFile::Delete($zr["IMAGE_ID"]);
+			// delete vote events
+			$DB->Query("DELETE FROM b_vote_event WHERE VOTE_ID='$ID'");
+			// delete vote
+			$res = $DB->Query("DELETE FROM b_vote WHERE ID='$ID'");
+			if ($res)
+			{
+				PollStateService::deleteStateAfterLegacyDelete($ID);
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			try
+			{
+				$DB->Rollback();
+			}
+			catch (\Bitrix\Main\DB\TransactionException)
+			{
+				// MySQL has already rolled back the savepoint before reporting a nested rollback.
+			}
 
-		// delete vote events
-		$DB->Query("DELETE FROM b_vote_event WHERE VOTE_ID='$ID'");
-		// delete vote
-		$res = $DB->Query("DELETE FROM b_vote WHERE ID='$ID'");
-		$DB->Commit();
+			throw $exception;
+		}
+		if (PollStateService::isLocked($ID))
+		{
+			PollStateService::commit();
+		}
+		else
+		{
+			$DB->Commit();
+		}
 		/***************** Event onAfterVoteDelete *************************/
 		foreach (GetModuleEvents("vote", "onAfterVoteDelete", true) as $arEvent)
 			ExecuteModuleEventEx($arEvent, array($ID));
 		/***************** /Event ******************************************/
 		return $res;
+	}
+
+	private static array $deletingPolls = [];
+
+	/** @internal */
+	public static function isLifecycleDeletion(): bool
+	{
+		return self::$deletingPolls !== [];
+	}
+
+	/** @internal */
+	public static function deleteImage(int $imageId): void
+	{
+		$voteId = end(self::$deletingPolls);
+		if ($voteId !== false)
+		{
+			PollStateService::afterRowCommit($voteId, static fn() => CFile::Delete($imageId));
+		}
+		else
+		{
+			CFile::Delete($imageId);
+		}
+	}
+
+	/** @internal */
+	public static function withDeletionPoll(int $voteId, callable $action): mixed
+	{
+		if (!self::isLifecycleDeletion() || $voteId <= 0 || PollStateService::isRowLocked($voteId))
+		{
+			return $action();
+		}
+
+		return self::withDeletionTransaction($voteId, $action);
+	}
+
+	/** @internal */
+	public static function withDeletionTransaction(int $voteId, callable $action): mixed
+	{
+		$committed = false;
+		try
+		{
+			return PollStateService::withRowTransaction($voteId, static function () use (
+				$voteId, $action, &$committed,
+			): mixed {
+				PollStateService::afterRowCommit($voteId, static function () use (&$committed): void {
+					$committed = true;
+				});
+				self::$deletingPolls[] = $voteId;
+				try
+				{
+					return $action();
+				}
+				finally
+				{
+					array_pop(self::$deletingPolls);
+				}
+			}, true);
+		}
+		catch (\Bitrix\Main\DB\SqlQueryException $exception)
+		{
+			if (!$committed && preg_match('/\b(?:1213|1205|40P01|40001|55P03)\b|deadlock detected|Deadlock found'
+				. '|Lock wait timeout exceeded|canceling statement due to lock timeout|could not serialize access/i',
+				$exception->getDatabaseMessage()))
+			{
+				return false;
+			}
+
+			throw $exception;
+		}
+	}
+
+	private static function deleteWithLifecycle(int $voteId): mixed
+	{
+		global $DB;
+
+		\Bitrix\Main\Application::getConnection()->query(
+			'SELECT VOTE_ID FROM b_vote_im_state WHERE VOTE_ID = ' . $voteId . ' FOR UPDATE',
+		)->fetch();
+		if (!CVoteQuestion::Delete(false, $voteId))
+		{
+			return false;
+		}
+		if (!\Bitrix\Vote\AttachTable::deleteByFilter(['OBJECT_ID' => $voteId]))
+		{
+			return false;
+		}
+		$images = $DB->Query('SELECT IMAGE_ID FROM b_vote WHERE ID = ' . $voteId . ' AND IMAGE_ID > 0');
+		while ($image = $images->Fetch())
+		{
+			self::deleteImage((int)$image['IMAGE_ID']);
+		}
+		if (!$DB->Query('DELETE FROM b_vote_event WHERE VOTE_ID = ' . $voteId))
+		{
+			return false;
+		}
+		$result = $DB->Query('DELETE FROM b_vote WHERE ID = ' . $voteId);
+		if (!$result)
+		{
+			return false;
+		}
+		PollStateService::deleteState($voteId);
+		PollStateService::afterRowCommit($voteId, static function () use ($voteId): void {
+			foreach (GetModuleEvents('vote', 'onAfterVoteDelete', true) as $event)
+			{
+				ExecuteModuleEventEx($event, [$voteId]);
+			}
+		}, true);
+
+		return $result;
 	}
 
 	public static function Reset($ID)

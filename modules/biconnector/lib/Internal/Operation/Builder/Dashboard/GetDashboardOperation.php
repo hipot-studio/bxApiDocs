@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Internal\Operation\Builder\Dashboard;
 
+use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\User;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
@@ -114,6 +115,7 @@ final class GetDashboardOperation
 
 		$response = IntegratorFactory::getInstance()->getDashboardOverview(
 			$supersetUser,
+			CompanyStructureFullAccessPolicy::forUser($userId),
 			$externalId,
 			$supersetFilters,
 			$urlParamsResult->getData()['urlParams'],
@@ -163,11 +165,17 @@ final class GetDashboardOperation
 			$meta['charts_total'] = (int)($rawData['meta']['charts_total'] ?? 0);
 		}
 
+		$head = [
+			'id' => $dashboardId,
+			'title' => (string)$dashboard->getTitle(),
+		];
+		$description = DashboardDescription::read($dashboardId);
+		if ($description !== null)
+		{
+			$head['description'] = $description;
+		}
 		$skeleton = [
-			'dashboard' => [
-				'id' => $dashboardId,
-				'title' => (string)$dashboard->getTitle(),
-			],
+			'dashboard' => $head,
 			'caller_filters' => $callerFiltersEcho,
 			'charts' => self::pickAllowedFields(self::markNoAccessCharts($rawData['charts'] ?? []), self::CHART_FIELDS),
 			'available_filters' => self::pickAllowedFields($rawData['available_filters'] ?? [], self::FILTER_FIELDS),

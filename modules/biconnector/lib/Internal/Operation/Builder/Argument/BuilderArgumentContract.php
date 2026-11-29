@@ -4,6 +4,54 @@ namespace Bitrix\BIConnector\Internal\Operation\Builder\Argument;
 
 final class BuilderArgumentContract
 {
+	private const PLACEMENT_UPDATE_PROPERTIES = [
+		'dashboardId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-149'],
+		'groupIds' => [
+			'type' => 'array',
+			'items' => ['type' => 'integer', 'minimum' => 1],
+			'x-field-id' => 'FIELD-150',
+		],
+		'membership' => [
+			'type' => 'object',
+			'required' => ['groupId', 'action'],
+			'additionalProperties' => false,
+			'x-field-id' => 'FIELD-151',
+			'properties' => [
+				'groupId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-152'],
+				'action' => ['type' => 'string', 'enum' => ['add', 'remove'], 'x-field-id' => 'FIELD-153'],
+			],
+		],
+		'scopeSelection' => [
+			'type' => 'object',
+			'x-field-id' => 'FIELD-154',
+			'properties' => [
+				'mode' => ['type' => 'string', 'enum' => ['groups', 'explicit'], 'x-field-id' => 'FIELD-155'],
+				'groupId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-156'],
+				'codes' => [
+					'type' => 'array', 'items' => ['type' => 'string', 'minLength' => 1], 'x-field-id' => 'FIELD-157',
+				],
+			],
+			'anyOf' => [
+				[
+					'type' => 'object',
+					'required' => ['mode'],
+					'additionalProperties' => false,
+					'properties' => ['mode' => ['type' => 'string', 'enum' => ['groups']]],
+				],
+				[
+					'type' => 'object',
+					'required' => ['mode', 'groupId', 'codes'],
+					'additionalProperties' => false,
+					'properties' => [
+						'mode' => ['type' => 'string', 'enum' => ['explicit']],
+						'groupId' => ['type' => 'integer', 'minimum' => 1],
+						'codes' => ['type' => 'array', 'items' => ['type' => 'string', 'minLength' => 1]],
+					],
+				],
+			],
+		],
+	];
+
 	private const METHODS = [
 		'biconnector.builder.dashboard.list' => [
 			'type' => 'object',
@@ -100,15 +148,21 @@ final class BuilderArgumentContract
 					'x-normalization' => 'trim; refuse blank; maxLength applies before trim',
 					'x-field-id' => 'FIELD-012',
 				],
+				'description' => [
+					'type' => 'string',
+					'maxLength' => 2000,
+					'x-normalization' => 'trim; empty leaves no description',
+					'x-field-id' => 'FIELD-159',
+				],
 			],
 		],
 		'biconnector.builder.dashboard.update' => [
 			'type' => 'object',
 			'required' => [
 				'dashboardId',
-				'name',
 			],
 			'additionalProperties' => false,
+			'x-domain-rule' => 'at least one of name/description present; empty description clears; name nonblank after trim',
 			'x-field-id' => 'FIELD-013',
 			'properties' => [
 				'dashboardId' => [
@@ -122,6 +176,12 @@ final class BuilderArgumentContract
 					'maxLength' => 128,
 					'x-normalization' => 'trim; refuse blank; maxLength applies before trim',
 					'x-field-id' => 'FIELD-015',
+				],
+				'description' => [
+					'type' => 'string',
+					'maxLength' => 2000,
+					'x-normalization' => 'trim; empty clears the description',
+					'x-field-id' => 'FIELD-160',
 				],
 			],
 		],
@@ -566,6 +626,48 @@ final class BuilderArgumentContract
 					'x-normalization' => 'max(1,min(50000,value)); no input minimum/maximum; output range 1..50000',
 					'x-field-id' => 'FIELD-075',
 				],
+				'sortBy' => [
+					'type' => 'string',
+					'enum' => ['metric', 'xAxis'],
+					'x-domain-rule' => 'bar/line/scatter: metric or xAxis, only without a second dimension; '
+						. 'pie and aggregated table: metric; refused for raw table and big_number',
+					'x-field-id' => 'FIELD-161',
+				],
+				'sortDirection' => [
+					'type' => 'string',
+					'enum' => ['asc', 'desc'],
+					'x-domain-rule' => 'without sortBy sorts by the metric; pie sorts only desc',
+					'x-field-id' => 'FIELD-162',
+				],
+				'xAxisTitle' => [
+					'type' => 'string',
+					'maxLength' => 100,
+					'x-domain-rule' => 'bar/line/scatter only',
+					'x-field-id' => 'FIELD-163',
+				],
+				'yAxisTitle' => [
+					'type' => 'string',
+					'maxLength' => 100,
+					'x-domain-rule' => 'bar/line/scatter only',
+					'x-field-id' => 'FIELD-164',
+				],
+				'showLegend' => [
+					'type' => 'boolean',
+					'x-domain-rule' => 'bar/line/scatter/pie only',
+					'x-field-id' => 'FIELD-165',
+				],
+				'legendPosition' => [
+					'type' => 'string',
+					'enum' => ['top', 'bottom', 'left', 'right'],
+					'x-domain-rule' => 'bar/line/scatter/pie only',
+					'x-field-id' => 'FIELD-166',
+				],
+				'numberFormat' => [
+					'type' => 'string',
+					'enum' => ['SMART_NUMBER', ',d', ',.1f', ',.2f', '.1%', '.2%', '$,.2f', '.3s'],
+					'x-domain-rule' => 'bar/line/scatter/pie/big_number only',
+					'x-field-id' => 'FIELD-167',
+				],
 			],
 		],
 		'biconnector.builder.chart.update' => [
@@ -744,6 +846,48 @@ final class BuilderArgumentContract
 					],
 					'x-normalization' => 'max(1,min(50000,value)); no input minimum/maximum; output range 1..50000',
 					'x-field-id' => 'FIELD-098',
+				],
+				'sortBy' => [
+					'type' => 'string',
+					'enum' => ['metric', 'xAxis'],
+					'x-domain-rule' => 'bar/line/scatter: metric or xAxis, only without a second dimension; '
+						. 'pie and aggregated table: metric; refused for raw table and big_number',
+					'x-field-id' => 'FIELD-168',
+				],
+				'sortDirection' => [
+					'type' => 'string',
+					'enum' => ['asc', 'desc'],
+					'x-domain-rule' => 'without sortBy sorts by the metric; pie sorts only desc',
+					'x-field-id' => 'FIELD-169',
+				],
+				'xAxisTitle' => [
+					'type' => 'string',
+					'maxLength' => 100,
+					'x-domain-rule' => 'bar/line/scatter only',
+					'x-field-id' => 'FIELD-170',
+				],
+				'yAxisTitle' => [
+					'type' => 'string',
+					'maxLength' => 100,
+					'x-domain-rule' => 'bar/line/scatter only',
+					'x-field-id' => 'FIELD-171',
+				],
+				'showLegend' => [
+					'type' => 'boolean',
+					'x-domain-rule' => 'bar/line/scatter/pie only',
+					'x-field-id' => 'FIELD-172',
+				],
+				'legendPosition' => [
+					'type' => 'string',
+					'enum' => ['top', 'bottom', 'left', 'right'],
+					'x-domain-rule' => 'bar/line/scatter/pie only',
+					'x-field-id' => 'FIELD-173',
+				],
+				'numberFormat' => [
+					'type' => 'string',
+					'enum' => ['SMART_NUMBER', ',d', ',.1f', ',.2f', '.1%', '.2%', '$,.2f', '.3s'],
+					'x-domain-rule' => 'bar/line/scatter/pie/big_number only',
+					'x-field-id' => 'FIELD-174',
 				],
 			],
 		],
@@ -963,9 +1107,10 @@ final class BuilderArgumentContract
 			'type' => 'object',
 			'required' => [
 				'datasetId',
-				'columns',
 			],
 			'additionalProperties' => false,
+			'x-domain-rule' => 'at least one of columns/sql/datasetName present; '
+				. 'changing sql or datasetName is allowed only for a dataset made from SQL',
 			'x-field-id' => 'FIELD-128',
 			'properties' => [
 				'datasetId' => [
@@ -1005,6 +1150,16 @@ final class BuilderArgumentContract
 						],
 					],
 					'x-field-id' => 'FIELD-130',
+				],
+				'sql' => [
+					'type' => 'string',
+					'minLength' => 1,
+					'x-field-id' => 'FIELD-175',
+				],
+				'datasetName' => [
+					'type' => 'string',
+					'minLength' => 1,
+					'x-field-id' => 'FIELD-176',
 				],
 			],
 		],
@@ -1068,9 +1223,70 @@ final class BuilderArgumentContract
 				],
 			],
 		],
+		'biconnector.builder.dashboard.placement.get' => [
+			'type' => 'object',
+			'required' => ['dashboardId'],
+			'additionalProperties' => false,
+			'x-field-id' => 'FIELD-143',
+			'properties' => [
+				'dashboardId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-144'],
+				'contextGroupId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-145'],
+			],
+		],
+		'biconnector.builder.dashboard.placement.options' => [
+			'type' => 'object',
+			'required' => ['dashboardId'],
+			'additionalProperties' => false,
+			'x-field-id' => 'FIELD-146',
+			'properties' => [
+				'dashboardId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-147'],
+				'contextGroupId' => ['type' => 'integer', 'minimum' => 1, 'x-field-id' => 'FIELD-148'],
+			],
+		],
+		'biconnector.builder.dashboard.placement.update' => [
+			'type' => 'object',
+			'required' => ['dashboardId'],
+			'additionalProperties' => false,
+			'x-field-id' => 'FIELD-158',
+			'properties' => self::PLACEMENT_UPDATE_PROPERTIES,
+			'anyOf' => [
+				[
+					'type' => 'object',
+					'required' => ['dashboardId', 'groupIds'],
+					'additionalProperties' => false,
+					'properties' => [
+						'dashboardId' => self::PLACEMENT_UPDATE_PROPERTIES['dashboardId'],
+						'groupIds' => self::PLACEMENT_UPDATE_PROPERTIES['groupIds'],
+						'scopeSelection' => self::PLACEMENT_UPDATE_PROPERTIES['scopeSelection'],
+					],
+				],
+				[
+					'type' => 'object',
+					'required' => ['dashboardId', 'membership'],
+					'additionalProperties' => false,
+					'properties' => [
+						'dashboardId' => self::PLACEMENT_UPDATE_PROPERTIES['dashboardId'],
+						'membership' => self::PLACEMENT_UPDATE_PROPERTIES['membership'],
+						'scopeSelection' => self::PLACEMENT_UPDATE_PROPERTIES['scopeSelection'],
+					],
+				],
+				[
+					'type' => 'object',
+					'required' => ['dashboardId', 'scopeSelection'],
+					'additionalProperties' => false,
+					'properties' => [
+						'dashboardId' => self::PLACEMENT_UPDATE_PROPERTIES['dashboardId'],
+						'scopeSelection' => self::PLACEMENT_UPDATE_PROPERTIES['scopeSelection'],
+					],
+				],
+			],
+		],
 	];
 
 	private const TOOLS = [
+		'get_dashboard_placement' => 'biconnector.builder.dashboard.placement.get',
+		'list_dashboard_placement_options' => 'biconnector.builder.dashboard.placement.options',
+		'set_dashboard_placement' => 'biconnector.builder.dashboard.placement.update',
 		'list_dashboards' => 'biconnector.builder.dashboard.list',
 		'get_dashboard_meta' => 'biconnector.builder.dashboard.get',
 		'create_dashboard' => 'biconnector.builder.dashboard.add',

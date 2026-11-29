@@ -251,11 +251,19 @@ class TrackedObject extends BaseObject
 
 		$search = $search ?: '';
 		$searchFilterBuilder = new Disk\Search\SearchFilterBuilder();
-		$filter = $searchFilterBuilder->buildFilter($search);
+		$searchFilter = $searchFilterBuilder->buildFilter($search);
 
-		$filter['=TRACKED_OBJECT.USER_ID'] = $currentUser->getId();
-		$filter['=DELETED_TYPE'] = Disk\Internals\ObjectTable::DELETED_TYPE_NONE;
-		$filter['=TYPE'] = Disk\Internals\ObjectTable::TYPE_FILE;
+		$filter = [
+			'=TRACKED_OBJECT.USER_ID' => $currentUser->getId(),
+			'=DELETED_TYPE' => Disk\Internals\ObjectTable::DELETED_TYPE_NONE,
+			'=TYPE' => Disk\Internals\ObjectTable::TYPE_FILE,
+		];
+		// Nested, so that the LOGIC of a search filter stays inside it: merged into the top level it would turn
+		// the owner of the tracked objects into an alternative of the search.
+		if ($searchFilter !== [])
+		{
+			$filter[] = $searchFilter;
+		}
 
 		$idParameters = [
 			'select' => ['ID', 'TRACKED_OBJECT_ID' => 'TRACKED_OBJECT.ID'],

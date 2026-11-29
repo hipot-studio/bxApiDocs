@@ -3,38 +3,79 @@
 namespace Bitrix\Sign\Service\Placeholder\Restriction;
 
 use Bitrix\Sign\Item;
-use Bitrix\Sign\Repository\MemberRepository;
-use Bitrix\Sign\Service\Container;
+use Bitrix\Sign\Type\BlockParty;
+use Bitrix\Sign\Type\Document\SchemeType;
 use Bitrix\Sign\Type\DocumentScenario;
+use Bitrix\Sign\Type\Member\Role;
 
 class ScenarioContextFactory
 {
-	private readonly MemberRepository $memberRepository;
-
-	public function __construct(?MemberRepository $memberRepository = null)
+	public function __construct(
+		private readonly ?RequiredFieldRegistrationCache $requiredFieldRegistrationCache = null,
+		private readonly ?RequiredFieldDescriptorResolver $requiredFieldDescriptorResolver = null,
+	)
 	{
-		$this->memberRepository = $memberRepository ?? Container::instance()->getMemberRepository();
 	}
 
 	public function fromDocument(Item\Document $document): ScenarioContext
 	{
+		$isMassDocument = $this->resolveMassDocument($document);
+
 		return new ScenarioContext(
 			scenario: $document->scenario,
 			initiatedByType: $document->initiatedByType,
-			isMassDocument: $this->resolveMassDocument($document),
+			isMassDocument: $isMassDocument,
 			externalIdSourceType: $document->externalIdSourceType,
 			externalDateCreateSourceType: $document->externalDateCreateSourceType,
 			region: ScenarioContext::resolveRegion(),
 			providerCode: $document->providerCode,
 			hcmLinkCompanyId: $document->hcmLinkCompanyId,
+			registeredSignerFieldNames: $isMassDocument === true
+				? $this->resolveRegisteredNames($document) : null,
 		);
 	}
 
-	/**
-	 * Mirrors the anti-leak criterion of Controllers\V1\Document\Blank\Block: a B2E document
-	 * signed by more than one member of the last party is a mass (HR mass mailing) document.
-	 * Returns null while the axis cannot be resolved yet.
-	 */
+	private function resolveRegisteredNames(Item\Document $document): ?array
+	{
+		if ($document->id === null)
+		{
+			return null;
+		}
+		try
+		{
+			$metadata = ($this->requiredFieldRegistrationCache ?? new RequiredFieldRegistrationCache())->read($document);
+			if ($metadata === null)
+			{
+				return null;
+			}
+			$resolver = $this->requiredFieldDescriptorResolver ?? new RequiredFieldDescriptorResolver();
+			$names = [];
+			foreach ($metadata as $requiredField)
+			{
+				if ($requiredField->role !== Role::SIGNER)
+				{
+					continue;
+				}
+				$selection = $resolver->resolve($document, $requiredField, BlockParty::LAST_PARTY);
+				if ($selection['state'] === 'known_absent')
+				{
+					continue;
+				}
+				if ($selection['state'] !== 'descriptor' || !is_string($selection['descriptor']['fieldName'] ?? null))
+				{
+					return null;
+				}
+				$names[] = $selection['descriptor']['fieldName'];
+			}
+
+			return $names;
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+	}
+
 	private function resolveMassDocument(Item\Document $document): ?bool
 	{
 		if (!DocumentScenario::isB2EScenario($document->scenario))
@@ -42,11 +83,11 @@ class ScenarioContextFactory
 			return false;
 		}
 
-		if ($document->id === null || $document->parties === null)
+		return match ($document->scheme)
 		{
-			return null;
-		}
-
-		return $this->memberRepository->hasSeveralMembersInParty($document->id, $document->parties);
+			SchemeType::DEFAULT => false,
+			SchemeType::ORDER => true,
+			default => null,
+		};
 	}
 }

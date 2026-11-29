@@ -27,6 +27,9 @@ final class ReadyDashboardGuard
 	 */
 	public const RETRY_AFTER_SECONDS = 15;
 
+	public const CREATION_FAILED_MESSAGE = 'Dashboard creation failed and no BI dashboard was saved. '
+		. 'Do not retry this dashboard; create a new one or ask an administrator to restore it.';
+
 	private const PREPARING_MESSAGE = 'Dashboard is preparing, first open takes a moment. Try again shortly.';
 
 	private readonly DashboardGuard $dashboardGuard;
@@ -44,6 +47,14 @@ final class ReadyDashboardGuard
 			return $viewResult;
 		}
 		$dashboard = $viewResult->getData()['dashboard'];
+
+		if (
+			$dashboard->getStatus() === SupersetDashboardTable::DASHBOARD_STATUS_FAILED
+			&& !$dashboard->getExternalId() && (string)$dashboard->getAppId() === ''
+		)
+		{
+			return Refusal::error(FailureCode::DomainRule, self::CREATION_FAILED_MESSAGE);
+		}
 
 		$instanceStatus = SupersetInitializer::getSupersetStatus();
 		if ($instanceStatus !== SupersetInitializer::SUPERSET_STATUS_READY)

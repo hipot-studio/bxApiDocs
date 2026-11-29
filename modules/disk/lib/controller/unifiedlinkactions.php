@@ -510,16 +510,18 @@ class UnifiedLinkActions extends BaseObject
 	{
 		$shouldCheckUnifiedLink = $this->shouldCheckUnifiedLinkForCurrentCollectionAction();
 
-		if (
-			!is_bool($shouldCheckUnifiedLink)
-			|| !$this->canDownloadArchiveObjects(
-				parentFolder: $parentFolder,
-				unifiedObjectCollection: $unifiedObjectCollection,
-				currentUser: CurrentUser::get(),
-				shouldCheckUnifiedLink: $shouldCheckUnifiedLink,
-				shouldCheckDescendants: false,
-			)
-		)
+		if (!is_bool($shouldCheckUnifiedLink))
+		{
+			return [];
+		}
+
+		$verdict = $this->canDownloadArchiveObjects(
+			parentFolder: $parentFolder,
+			unifiedObjectCollection: $unifiedObjectCollection,
+			currentUser: CurrentUser::get(),
+			shouldCheckUnifiedLink: $shouldCheckUnifiedLink,
+		);
+		if (!$verdict?->allowed)
 		{
 			return [];
 		}
@@ -534,6 +536,7 @@ class UnifiedLinkActions extends BaseObject
 
 		return [
 			'downloadArchiveUri' => $uri,
+			'skippedCount' => $verdict->skippedFileCount,
 		];
 	}
 
@@ -565,13 +568,13 @@ class UnifiedLinkActions extends BaseObject
 			return null;
 		}
 
-		if (!$this->canDownloadArchiveObjects(
+		$verdict = $this->canDownloadArchiveObjects(
 			parentFolder: $parentFolder,
 			unifiedObjectCollection: $unifiedObjectCollection,
 			currentUser: CurrentUser::get(),
 			shouldCheckUnifiedLink: $shouldCheckUnifiedLink,
-			shouldCheckDescendants: false,
-		))
+		);
+		if (!$verdict?->allowed)
 		{
 			return null;
 		}
@@ -587,6 +590,7 @@ class UnifiedLinkActions extends BaseObject
 
 		return [
 			'downloadArchiveUri' => $uri,
+			'skippedCount' => $verdict->skippedFileCount,
 		];
 	}
 
@@ -611,12 +615,15 @@ class UnifiedLinkActions extends BaseObject
 			return null;
 		}
 
-		if (!$this->canDownloadArchiveObjects(
+		$securityContext = null;
+		$verdict = $this->canDownloadArchiveObjects(
 			parentFolder: $parentFolder,
 			unifiedObjectCollection: $unifiedObjectCollection,
 			currentUser: $currentUser,
 			shouldCheckUnifiedLink: $shouldCheckUnifiedLink,
-		))
+			securityContext: $securityContext,
+		);
+		if (!$verdict?->allowed)
 		{
 			return null;
 		}
@@ -626,6 +633,7 @@ class UnifiedLinkActions extends BaseObject
 			userId: (int)$currentUser->getId(),
 			skipRootFolder: $skipRootFolder,
 			shouldCheckUnifiedLink: $shouldCheckUnifiedLink,
+			securityContext: $securityContext,
 		);
 	}
 
@@ -759,6 +767,13 @@ class UnifiedLinkActions extends BaseObject
 
 		foreach ($unifiedObjectCollection as $object)
 		{
+			if (!$this->canCopyTo($object, $userId))
+			{
+				$this->addError(new Error(Loc::getMessage('DISK_CONTROLLER_UNIFIED_LINK_ACTIONS_ERROR_MESSAGE_DENIED')));
+
+				continue;
+			}
+
 			$copiedObject = $this->copyObjectToFolder($object, $targetFolder, $userId);
 
 			if ($copiedObject)
@@ -1014,6 +1029,31 @@ class UnifiedLinkActions extends BaseObject
 		return !Disk\Integration\Bitrix24Manager::isFeatureEnabled('disk_common_storage');
 	}
 
+	/**
+	 * What is under a folder is reached by the unified link only when the folder itself is: for the one
+	 * who reads it by the rights, those rights keep closed what is closed inside it.
+	 */
+	private function copyByUnifiedLinkAccess(
+		Disk\BaseObject $object,
+		Disk\Folder $targetFolder,
+		int $userId,
+	): ?Disk\BaseObject
+	{
+		if ($object instanceof Disk\Folder)
+		{
+			$storage = $object->getStorage();
+			$plainContext = $storage?->getSecurityContext($userId);
+			$readContext = $plainContext && $object->canRead($plainContext)
+				? $plainContext
+				: $storage?->getSecurityContext($userId, true)
+			;
+
+			return $object->copyTo($targetFolder, $userId, true, $readContext);
+		}
+
+		return $object->copyTo($targetFolder, $userId, true);
+	}
+
 	protected function copyObjectToFolder(
 		Disk\BaseObject $object,
 		Disk\Folder $targetFolder,
@@ -1022,13 +1062,13 @@ class UnifiedLinkActions extends BaseObject
 	{
 		if ($object->isLink())
 		{
-			$newCopy = $object->getRealObject()->copyTo($targetFolder, $userId, true);
+			$newCopy = $this->copyByUnifiedLinkAccess($object->getRealObject(), $targetFolder, $userId);
 
 			$newCopy?->rename($object->getName(), true);
 		}
 		else
 		{
-			$newCopy = $object->copyTo($targetFolder, $userId, true);
+			$newCopy = $this->copyByUnifiedLinkAccess($object, $targetFolder, $userId);
 		}
 
 		if (!$newCopy)
@@ -1192,7 +1232,8 @@ class UnifiedLinkActions extends BaseObject
 		CurrentUser $currentUser,
 		bool $shouldCheckUnifiedLink,
 		bool $shouldCheckDescendants = true,
-	): bool
+		?Disk\Security\SecurityContext &$securityContext = null,
+	): ?Disk\Internal\Service\Archive\ArchiveDownloadVerdict
 	{
 		$securityContext = $this->preloadUnifiedLinkAccessForCollection(
 			parentFolder: $parentFolder,
@@ -1204,24 +1245,28 @@ class UnifiedLinkActions extends BaseObject
 
 		if (!$securityContext)
 		{
-			return false;
+			return null;
 		}
 
-		if (!$this->getArchiveDownloadAccessChecker()->canDownloadObjects(
+		$resolvedSecurityContext = $securityContext;
+		$verdict = $this->getArchiveDownloadAccessChecker()->inspectObjects(
 			objects: $unifiedObjectCollection->toArray(),
-			securityContextResolver: static fn(Disk\BaseObject $object) => $securityContext,
+			securityContextResolver: static fn(Disk\BaseObject $object) => $resolvedSecurityContext,
 			shouldCheckDescendants: $shouldCheckDescendants,
 			shouldUseRightsCheck: !$shouldCheckUnifiedLink,
 			shouldFollowFolderLinks: !$shouldCheckUnifiedLink,
 			shouldPreloadSelectedObjects: false,
-		))
-		{
-			$this->addError(new Error(Loc::getMessage('DISK_CONTROLLER_UNIFIED_LINK_ACTIONS_ERROR_MESSAGE_DENIED')));
+		);
 
-			return false;
+		if (!$verdict->allowed)
+		{
+			$this->addError(
+				$verdict->getError()
+				?? new Error(Loc::getMessage('DISK_CONTROLLER_UNIFIED_LINK_ACTIONS_ERROR_MESSAGE_DENIED'))
+			);
 		}
 
-		return true;
+		return $verdict;
 	}
 
 	protected function getArchiveDownloadAccessChecker(): Disk\Internal\Service\Archive\ArchiveDownloadAccessChecker
@@ -1487,9 +1532,14 @@ class UnifiedLinkActions extends BaseObject
 	/**
 	 * @param Disk\BaseObject|null $baseObject
 	 * @param Disk\Version|null $version
+	 * @param string|null $expectedBaseVersion
 	 * @return array|null
 	 */
-	public function restoreFromVersionAction(?Disk\BaseObject $baseObject, ?Disk\Version $version): ?array
+	public function restoreFromVersionAction(
+		?Disk\BaseObject $baseObject,
+		?Disk\Version $version,
+		?string $expectedBaseVersion = null,
+	): ?array
 	{
 		if (!$baseObject instanceof Disk\File || !$version instanceof Disk\Version)
 		{
@@ -1506,7 +1556,7 @@ class UnifiedLinkActions extends BaseObject
 			return null;
 		}
 
-		if (!$baseObject->restoreFromVersion($version, $this->getCurrentUser()->getId()))
+		if (!$baseObject->restoreFromVersion($version, $this->getCurrentUser()->getId(), $expectedBaseVersion))
 		{
 			$this->addErrors($baseObject->getErrors());
 

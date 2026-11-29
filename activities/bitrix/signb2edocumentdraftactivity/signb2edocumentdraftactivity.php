@@ -182,7 +182,12 @@ class CBPSignB2EDocumentDraftActivity extends BaseActivity implements IBPConfigu
 
 		if (!$result->isSuccess())
 		{
-			return self::collectFailure($result);
+			foreach (self::collectFailure($result) as $error)
+			{
+				$this->logError($error->getMessage());
+			}
+
+			return new ErrorCollection();
 		}
 
 		$this->fillReturns($result);

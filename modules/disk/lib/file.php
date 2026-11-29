@@ -5,7 +5,7 @@ namespace Bitrix\Disk;
 use Bitrix\Disk;
 use Bitrix\Disk\Document\Online\UserInfoToken;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
-use Bitrix\Disk\Internal\Service\HtmlEditor\AiLockService;
+use Bitrix\Disk\Internal\Service\HtmlEditor\StoredHtmlReader;
 use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
 use Bitrix\Disk\Internal\Service\Quota\PersonalQuotaService;
 use Bitrix\Disk\Internal\Service\Quota\StorageUsageCounter;
@@ -20,6 +20,10 @@ use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionException;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionOutcome;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionResult;
+use Bitrix\Disk\Internal\Service\CreatorNotify\ConfirmedCommitScheduler;
+use Bitrix\Disk\Internal\Service\CreatorNotify\ContentChangeNotifier;
+use Bitrix\Disk\Internal\Service\CreatorNotify\SharedDeletionNotifier;
+use Bitrix\Disk\Internal\Service\CreatorNotify\SharedDeletionOperation;
 use Bitrix\Disk\Internal\Service\Sync\Journal\ChangeType;
 use Bitrix\Disk\Internal\Service\Sync\Journal\TrackedSetCleanupPublisher;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
@@ -61,6 +65,8 @@ Loc::loadMessages(__FILE__);
 
 class File extends BaseObject
 {
+	private const EXPECTED_BASE_VERSION_OPTION = 'expectedBaseVersion';
+
 	public const FILE_OWNERSHIP_DATA_KEY = 'FILE_OWNERSHIP';
 	public const FILE_OWNERSHIP_BORROWED = 'borrowed';
 	public const FILE_OWNERSHIP_OWNED = 'owned';
@@ -1348,6 +1354,14 @@ class File extends BaseObject
 			$afterCommit();
 		}
 
+		if (!$this->isFirstVersion() && $updatedBy > 0 && (int)$updatedBy !== (int)$this->getCreatedBy())
+		{
+			ConfirmedCommitScheduler::schedule(
+				fn() => (new ContentChangeNotifier())->notify($this, (int)$updatedBy),
+				$auditTransaction,
+			);
+		}
+
 		return true;
 	}
 
@@ -1406,9 +1420,9 @@ class File extends BaseObject
 		]];
 	}
 
-	private function lockContentForWrite(): bool
+	private function lockContentForWrite(bool $force = false): bool
 	{
-		if (!HtmlViewerPolicy::isViewableFile($this))
+		if (!$force && !HtmlViewerPolicy::isViewableFile($this))
 		{
 			return true;
 		}
@@ -1425,26 +1439,6 @@ class File extends BaseObject
 		}
 		$this->setAttributes($row);
 		$this->extension = null;
-		if (!HtmlViewerPolicy::isViewableFile($this))
-		{
-			return true;
-		}
-		try
-		{
-			if ((new AiLockService())->getSnapshot($objectId) !== null)
-			{
-				$this->errorCollection[] = new Error(AiLockService::ERROR_LOCKED, AiLockService::ERROR_LOCKED);
-
-				return false;
-			}
-		}
-		catch (\Throwable $exception)
-		{
-			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
-			$this->errorCollection[] = new Error(AiLockService::ERROR_UNAVAILABLE, AiLockService::ERROR_UNAVAILABLE);
-
-			return false;
-		}
 
 		return true;
 	}
@@ -1534,9 +1528,17 @@ class File extends BaseObject
 	): ?Version
 	{
 		$this->errorCollection->clear();
-		if (!$this->lockContentForWrite())
+		$expectedBaseVersion = $options[self::EXPECTED_BASE_VERSION_OPTION] ?? null;
+		if (!$this->lockContentForWrite($expectedBaseVersion !== null))
 		{
 			$this->formatPolicyChecked = false;
+
+			return null;
+		}
+
+		if ($expectedBaseVersion !== null && !$this->matchesHtmlBaseVersion($expectedBaseVersion))
+		{
+			$this->errorCollection[] = new Error('content_version_conflict', 'content_version_conflict');
 
 			return null;
 		}
@@ -2331,27 +2333,70 @@ class File extends BaseObject
 				'=ALLOW_AUTO_COMMENT' => 1,
 			],
 		]);
-		foreach ($attachedObjects as $attachedObject)
+		if (!$attachedObjects)
 		{
-			if (!$attachedObject->getAllowAutoComment())
+			return;
+		}
+
+		global $USER;
+		$previousUser = $USER;
+		if (!$USER instanceof \CUser || (int)$USER->GetID() <= 0)
+		{
+			$USER = $this->createAutoCommentActor((int)$createdBy);
+		}
+
+		try
+		{
+			foreach ($attachedObjects as $attachedObject)
 			{
-				continue;
+				if (!$attachedObject->getAllowAutoComment())
+				{
+					continue;
+				}
+
+				AttachedObject::storeDataByObjectId($this->getId(), [
+					'IS_EDITABLE' => $attachedObject->isEditable(),
+					'ALLOW_EDIT' => $attachedObject->getAllowEdit(),
+					'STATE' => 'commentAttachedObjects',
+				]);
+
+				$attachedObject->getConnector()->addComment($createdBy, [
+					'text' => $text,
+					'versionId' => $valueVersionUf,
+					'authorGender' => $createUser->getPersonalGenderExact()
+				]);
+
+				AttachedObject::storeDataByObjectId($this->getId(), null);
+			}
+		}
+		finally
+		{
+			$USER = $previousUser;
+		}
+	}
+
+	/**
+	 * Legacy connectors render comments through components that read the global user, which is absent in agents
+	 * and anonymous on editor callbacks. The actor keeps the guest id and borrows only the author's groups.
+	 */
+	private function createAutoCommentActor(int $authorId): \CUser
+	{
+		$actor = new class extends \CUser {
+			private array $parameters = ['USER_ID' => '0'];
+
+			public function GetParam($name)
+			{
+				return $this->parameters[$name] ?? null;
 			}
 
-			AttachedObject::storeDataByObjectId($this->getId(), [
-				'IS_EDITABLE' => $attachedObject->isEditable(),
-				'ALLOW_EDIT' => $attachedObject->getAllowEdit(),
-				'STATE' => 'commentAttachedObjects',
-			]);
+			public function SetParam($name, $value)
+			{
+				$this->parameters[$name] = $value;
+			}
+		};
+		$actor->SetUserGroupArray(\CUser::GetUserGroup($authorId));
 
-			$attachedObject->getConnector()->addComment($createdBy, [
-				'text' => $text,
-				'versionId' => $valueVersionUf,
-				'authorGender' => $createUser->getPersonalGenderExact()
-			]);
-
-			AttachedObject::storeDataByObjectId($this->getId(), null);
-		}
+		return $actor;
 	}
 
 	private function cleanVersionsOverLimitByCount(int $createdBy): void
@@ -2458,6 +2503,11 @@ class File extends BaseObject
 
 	private function isNeedToJoinVersion($createdBy)
 	{
+		if (HtmlViewerPolicy::isViewableFile($this))
+		{
+			return false;
+		}
+
 		if(Configuration::getFileVersionTtl() === 0 && !$this->hasAttachedObjects())
 		{
 			return true;
@@ -2678,9 +2728,10 @@ class File extends BaseObject
 	 *
 	 * @param Version $version Version which need to restore.
 	 * @param int $createdBy Id of user.
+	 * @param string|null $expectedBaseVersion Expected current HTML content hash prefix.
 	 * @return bool
 	 */
-	public function restoreFromVersion(Version $version, $createdBy)
+	public function restoreFromVersion(Version $version, $createdBy, ?string $expectedBaseVersion = null)
 	{
 		$this->errorCollection->clear();
 
@@ -2702,7 +2753,8 @@ class File extends BaseObject
 		// A restore makes an old revision the current content of the file, so the write node judges
 		// that content as it judges any other: the bytes of a revision stored before the policy may
 		// carry a format the policy now names, and the name of the file promises nothing about them.
-		if($this->addVersion(\CFile::getFileArray($forkFileId), $createdBy, true) === null)
+		$options = $expectedBaseVersion === null ? [] : [self::EXPECTED_BASE_VERSION_OPTION => $expectedBaseVersion];
+		if ($this->addVersion(\CFile::getFileArray($forkFileId), $createdBy, true, $options) === null)
 		{
 			\CFile::delete($forkFileId);
 
@@ -2710,6 +2762,18 @@ class File extends BaseObject
 		}
 
 		return true;
+	}
+
+	private function matchesHtmlBaseVersion(string $expectedBaseVersion): bool
+	{
+		if (!HtmlViewerPolicy::isViewableFile($this) || preg_match('/^[0-9a-f]{12}$/D', $expectedBaseVersion) !== 1)
+		{
+			return false;
+		}
+
+		$snapshot = (new StoredHtmlReader())->read($this, includeVersion: false);
+
+		return $snapshot->isSuccess() && substr(sha1($snapshot->getData()['content']), 0, 12) === $expectedBaseVersion;
 	}
 
 	/**
@@ -2910,27 +2974,52 @@ class File extends BaseObject
 	): bool
 	{
 		$alreadyDeleted = $this->isDeleted();
-		$status = $this->markDeletedInternal(
-			$deletedBy,
-			ObjectTable::DELETED_TYPE_ROOT,
-			$auditTransaction,
-		);
-		if ($status && !$alreadyDeleted)
+		$notifyManager = Driver::getInstance()->getDeletionNotifyManager();
+		$operation = $alreadyDeleted ? null : SharedDeletionOperation::capture($this, (int)$deletedBy);
+		if ($operation !== null)
 		{
-			$sendNotification = static function (): void {
-				Driver::getInstance()->getDeletionNotifyManager()->send();
-			};
-			if ($auditTransaction !== null)
-			{
-				$auditTransaction->addAfterCommit($sendNotification);
-			}
-			else
-			{
-				$sendNotification();
-			}
+			$notifyManager->pushSharedDeletion($operation);
 		}
 
-		return $status;
+		try
+		{
+			$status = $this->markDeletedInternal(
+				$deletedBy,
+				ObjectTable::DELETED_TYPE_ROOT,
+				$auditTransaction,
+			);
+			if ($status && !$alreadyDeleted)
+			{
+				$sendNotification = static function (): void {
+					Driver::getInstance()->getDeletionNotifyManager()->send();
+				};
+				if ($auditTransaction !== null)
+				{
+					$auditTransaction->addAfterCommit($sendNotification);
+				}
+				else
+				{
+					$sendNotification();
+				}
+			}
+
+			if ($operation !== null)
+			{
+				ConfirmedCommitScheduler::schedule(
+					static fn() => (new SharedDeletionNotifier())->notify($operation),
+					$auditTransaction,
+				);
+			}
+
+			return $status;
+		}
+		finally
+		{
+			if ($operation !== null)
+			{
+				$notifyManager->popSharedDeletion($operation);
+			}
+		}
 	}
 
 	/**
@@ -2960,6 +3049,16 @@ class File extends BaseObject
 			else
 			{
 				$markDeletedLog();
+			}
+
+			$operation = Driver::getInstance()->getDeletionNotifyManager()->getSharedDeletion();
+			$fileId = (int)$this->getId();
+			if ($operation?->isCandidate($fileId))
+			{
+				ConfirmedCommitScheduler::schedule(
+					static fn() => $operation->markConfirmed($fileId),
+					$auditTransaction,
+				);
 			}
 		}
 

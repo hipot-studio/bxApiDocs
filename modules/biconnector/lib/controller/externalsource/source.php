@@ -5,7 +5,9 @@ namespace Bitrix\BIConnector\Controller\ExternalSource;
 use Bitrix\BIConnector;
 use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
+use Bitrix\BIConnector\Access\Service\SourceAccessService;
 use Bitrix\BIConnector\ExternalSource;
+use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceRestConnectorTable;
 use Bitrix\BIConnector\ExternalSource\SourceManager;
 use Bitrix\BIConnector\Superset\ActionFilter;
@@ -13,6 +15,7 @@ use Bitrix\BIConnector\Superset\Error\UserFacingError;
 use Bitrix\Crm;
 use Bitrix\Intranet\ActionFilter\IntranetUser;
 use Bitrix\Main\Engine\Controller;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
@@ -41,6 +44,11 @@ class Source extends Controller
 
 	public function changeActivityAction(int $id, string $moduleId): ?bool
 	{
+		if (!$this->checkSourceManageAccess($id, $moduleId))
+		{
+			return null;
+		}
+
 		$sourceResult = $this->getSource($id, $moduleId);
 		if (!$sourceResult->isSuccess())
 		{
@@ -82,6 +90,11 @@ class Source extends Controller
 			return null;
 		}
 
+		if (!$this->checkSourceManageAccess($id, $moduleId))
+		{
+			return null;
+		}
+
 		$source = BIConnector\ExternalSource\Internal\ExternalSourceTable::getById($id)->fetchObject();
 		if (!$source)
 		{
@@ -112,6 +125,11 @@ class Source extends Controller
 			return null;
 		}
 
+		if (!$this->checkSourceManageAccess($id, $moduleId))
+		{
+			return null;
+		}
+
 		$deleteResult = SourceManager::deleteSource($id);
 		if (!$deleteResult->isSuccess())
 		{
@@ -125,6 +143,11 @@ class Source extends Controller
 
 	public function checkExistingConnectionAction(int $sourceId): ?bool
 	{
+		if (!$this->checkSourceManageAccess($sourceId, 'BI'))
+		{
+			return null;
+		}
+
 		$sourceEntity = BIConnector\ExternalSource\Internal\ExternalSourceTable::getById($sourceId)->fetchObject();
 		if (!$sourceEntity)
 		{
@@ -168,10 +191,53 @@ class Source extends Controller
 		return false;
 	}
 
+	/**
+	 * Sources of the CRM module are not part of the source permission axis: as the other sources outside
+	 * the axis, they follow the right to add external data, which the migration gives for the old right.
+	 */
+	private function checkSourceManageAccess(int $id, string $moduleId): bool
+	{
+		$accessError = $moduleId === 'BI' ? SourceAccessGuard::checkManage($id) : SourceAccessGuard::checkAdd();
+		if ($accessError)
+		{
+			$this->addError($accessError);
+
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * A new source is managed by the roles of its creator that give the right to add external data.
+	 *
+	 * @param int $sourceId
+	 *
+	 * @return string[] Names of the roles that got the management.
+	 */
+	private function grantCreatorRoles(int $sourceId): array
+	{
+		$roles = SourceAccessService::getInstance()->grantCreatorRoles($sourceId, (int)CurrentUser::get()->getId());
+
+		return array_values($roles);
+	}
+
 	public function checkConnectionByDataAction(array $data): ?bool
 	{
 		if (!$this->checkExternalDashboardConfigAccess())
 		{
+			return null;
+		}
+
+		// the server connects to whatever the request names, so only a person who may add or edit a source checks it;
+		// the guard lets an unknown id through, and here it would connect anyway, so such an id is a new connection
+		$sourceId = (int)($data['id'] ?? 0);
+		$isExistingSource = $sourceId > 0 && SourceAccessService::getInstance()->sourceExists($sourceId);
+		$accessError = $isExistingSource ? SourceAccessGuard::checkManage($sourceId) : SourceAccessGuard::checkAdd();
+		if ($accessError)
+		{
+			$this->addError($accessError);
+
 			return null;
 		}
 
@@ -272,6 +338,14 @@ class Source extends Controller
 			$sourceId = (int)$data['id'];
 		}
 
+		$accessError = $sourceId ? SourceAccessGuard::checkManage($sourceId) : SourceAccessGuard::checkAdd();
+		if ($accessError)
+		{
+			$this->addError($accessError);
+
+			return null;
+		}
+
 		if ($sourceId)
 		{
 			$saveResult = SourceManager::updateConnection($sourceId, $data);
@@ -288,12 +362,28 @@ class Source extends Controller
 			return null;
 		}
 
-		return $saveResult->getData();
+		$data = $saveResult->getData();
+		if (!$sourceId)
+		{
+			$grantedRoles = $this->grantCreatorRoles((int)($data['connection']['id'] ?? 0));
+			if (SourceAccessService::getInstance()->isEnabled())
+			{
+				// the form tells the creator nobody but the administrators sees the source when the list is empty
+				$data['grantedRoles'] = $grantedRoles;
+			}
+		}
+
+		return $data;
 	}
 
 	public function updateCommentAction(string $id, string $value): ?bool
 	{
 		[$id, $moduleId] = explode('.', $id);
+
+		if (!$this->checkSourceManageAccess((int)$id, $moduleId))
+		{
+			return null;
+		}
 
 		$sourceResult = $this->getSource((int)$id, $moduleId);
 		if (!$sourceResult->isSuccess())

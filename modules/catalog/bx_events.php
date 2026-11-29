@@ -2,6 +2,17 @@
 
 /**
  * Класс-контейнер событий модуля <b>catalog</b>.
+ * События цены и товара классического API передаются через слой совместимости
+ * lib/compatible/eventcompatibility.php при включённой поддержке устаревших событий.
+ * Для D7 показана сигнатура обработчика EventManager::addEventHandler().
+ * Методы регистрации с суффиксом Compatible передают значения параметров отдельно.
+ * События моделей используют полное имя, например Bitrix\Catalog\Model\Product::OnBeforeUpdate.
+ * События карточки складского документа регистрируются под именами
+ * DocumentCard:onCollectRightColumnContent и DocumentCard:onConductFailureAfterSave.
+ * Источник: install/components/bitrix/catalog.store.document.detail/class.php.
+ *
+ * @link https://dev.1c-bitrix.ru/api_help/catalog/events/index.php
+ * @link https://dev.1c-bitrix.ru/api_d7/bitrix/catalog/events/index.php
  */
 class _CEventsCatalog
 {
@@ -162,18 +173,18 @@ class _CEventsCatalog
      *
      * @author Bitrix
      */
-    public static function OnBeforeDocumentDelete() {}
+    public static function OnBeforeDocumentDelete($id) {}
 
     /**
-     * перед удалением элемента.
-     * <i>Вызывается в методе:</i><br>
-     * CCatalog::OnBeforeIBlockElementDelete<br><br>.
+     * Перед удалением элемента передаётся его ID. Событие регистрируется
+     * для модуля iblock. CCatalog::OnBeforeIBlockElementDelete обрабатывает
+     * это событие и вызывает его для связанных предложений.
      *
      * @see http://dev.1c-bitrix.ru/api_help/catalog/events/index.php
      *
      * @author Bitrix
      */
-    public static function OnBeforeIBlockElementDelete() {}
+    public static function OnBeforeIBlockElementDelete($id) {}
 
     /**
      * <p>OnCouponAdd - событие, вызываемое в случае успешного добавления купона.</p>.
@@ -316,7 +327,7 @@ class _CEventsCatalog
      *
      * @author Bitrix
      */
-    public static function OnDocumentBarcodeDelete() {}
+    public static function OnDocumentBarcodeDelete($id) {}
 
     /**
      * после OnDocumentBarcodeDelete в методе CCatalogStoreDocsElementAll::OnDocumentBarcodeDelete.
@@ -327,7 +338,7 @@ class _CEventsCatalog
      *
      * @author Bitrix
      */
-    public static function OnDocumentElementDelete() {}
+    public static function OnDocumentElementDelete($id) {}
 
     /**
      * <p>OnGenerateCoupon - событие, вызываемое в функции <b>CatalogGenerateCoupon()</b>. Позволяет заменить стандартный метод генерации кода купона.</p> <p></p> <div class="note"> <b>Примечание:</b> длина купона не может быть больше 32 символов.</div>.
@@ -366,7 +377,7 @@ class _CEventsCatalog
      *
      * @author Bitrix
      */
-    public static function OnGetDiscountSave() {}
+    public static function OnGetDiscountSave(...$params) {}
 
     /**
      * <p>OnGetNearestQuantityPrice - событие, вызываемое в методе <a href="http://dev.1c-bitrix.ru/api_help/catalog/classes/ccatalogproduct/ccatalogproduct__getnearestquantityprice.3c16046d.php">CCatalogProduct::GetNearestQuantityPrice</a>. Позволяет заменить стандартный метод поиска количества товара, доступного для покупки.</p>.
@@ -526,7 +537,7 @@ class _CEventsCatalog
      *
      * @author Bitrix
      */
-    public static function OnSaleOrderSumm() {}
+    public static function OnSaleOrderSumm($arOrderFilter) {}
 
     /**
      * OnBeforePriceAdd - событие, вызываемое перед добавлением новой цены товара. На вход получает ID цены и ссылку на массив полей цены (см. <a href="http://dev.1c-bitrix.ru/api_help/catalog/classes/cprice/add.php">CPrice::Add </a>).
@@ -1172,7 +1183,8 @@ class _CEventsCatalog
     public static function OnGetDiscountByProduct($productID, $arUserGroups, $renewal, $arCatalogGroups, $siteID, $arDiscountCoupons) {}
 
     /**
-     * <p>OnBeforeCatalogImport1C - событие, вызываемое перед началом процедуры обмена: перед загрузкой XML в базу данных после загрузки файла на сервер.</p>.
+     * Событие компонента catalog.import.1c перед началом импорта XML по справочнику.
+     * Место отправки в локальной копии компонента не найдено.
      *
      * @param array  $arParams      параметры подключения компонента обмена
      * @param string $ABS_FILE_NAME полный путь к XML-файлу обмена
@@ -1189,7 +1201,8 @@ class _CEventsCatalog
     public static function OnBeforeCatalogImport1C($arParams, $ABS_FILE_NAME) {}
 
     /**
-     * <p>OnSuccessCatalogImport1C - событие, вызываемое после окончания обмена одним XML-файлом.</p>.
+     * Событие компонента catalog.import.1c после импорта XML по справочнику.
+     * Место отправки в локальной копии компонента не найдено.
      *
      * @param array  $arParams      параметры подключения компонента обмена
      * @param string $ABS_FILE_NAME полный путь к XML-файлу обмена
@@ -1222,7 +1235,7 @@ class _CEventsCatalog
      *
      * @author Bitrix
      */
-    public static function OnBeforeStoreProductAdd($arFields) {}
+    public static function OnBeforeStoreProductAdd(&$arFields) {}
 
     /**
      * <p>OnBeforeStoreProductDelete - событие, вызываемое перед удалением записи из таблицы остатков товара с кодом ID в методе <b>CCatalogStoreProductAll::Delete</b>. Если обработчик возвращает <i>false</i>, то удаление будет отменено. </p>.
@@ -1256,7 +1269,7 @@ class _CEventsCatalog
      *
      * @author Bitrix
      */
-    public static function OnBeforeStoreProductUpdate($intID, $arFields) {}
+    public static function OnBeforeStoreProductUpdate($intID, &$arFields) {}
 
     /**
      * <p>OnStoreProductAdd - событие, вызываемое в случае успешного создания новой записи о добавлении товара на склад.</p>.
@@ -1292,7 +1305,7 @@ class _CEventsCatalog
      *
      * @author Bitrix
      */
-    public static function OnStoreProductDelete() {}
+    public static function OnStoreProductDelete($id) {}
 
     /**
      * <p>OnStoreProductUpdate - событие, вызываемое в случае успешного изменения записи в таблице остатков товара с кодом ID в методе <b>CCatalogStoreProductAll::Update</b>. </p>.
@@ -1443,4 +1456,436 @@ class _CEventsCatalog
      * @author Bitrix
      */
     public static function OnCatalogStoreAdd($lastId, $arFields) {}
+
+    /**
+     * Перед импортом в highload-блок. Строка, возвращённая обработчиком, используется как сообщение об ошибке.
+     *
+     * Источник: add/catalog.import.hl/component.php.
+     */
+    public static function OnBeforeCatalogImportHL($arParams, $ABS_FILE_NAME) {}
+
+    /**
+     * После успешного импорта в highload-блок.
+     *
+     * Источник: add/catalog.import.hl/component.php.
+     */
+    public static function OnSuccessCatalogImportHL($arParams, $ABS_FILE_NAME) {}
+
+    /**
+     * Перед добавлением штрихкода товара. Возврат false отменяет операцию.
+     *
+     * Источник: mysql/store_barcode.php.
+     */
+    public static function OnBeforeCatalogStoreBarCodeAdd(&$arFields) {}
+
+    /**
+     * После добавления штрихкода товара.
+     *
+     * Источник: mysql/store_barcode.php.
+     */
+    public static function OnCatalogStoreBarCodeAdd($lastId, $arFields) {}
+
+    /**
+     * Перед добавлением комплекта товара. Возврат false отменяет операцию.
+     *
+     * Источник: mysql/product_set.php.
+     */
+    public static function OnBeforeProductSetAdd(&$arFields) {}
+
+    /**
+     * После добавления комплекта товара.
+     *
+     * Источник: mysql/product_set.php.
+     */
+    public static function OnProductSetAdd($intID, $arFields) {}
+
+    /**
+     * Перед изменением комплекта товара. Возврат false отменяет операцию.
+     *
+     * Источник: mysql/product_set.php.
+     */
+    public static function OnBeforeProductSetUpdate($intID, &$arFields) {}
+
+    /**
+     * После изменения комплекта товара.
+     *
+     * Источник: mysql/product_set.php.
+     */
+    public static function OnProductSetUpdate($intID, $arFields) {}
+
+    /**
+     * Перед удалением комплекта товара. Возврат false отменяет операцию.
+     *
+     * Источник: mysql/product_set.php.
+     */
+    public static function OnBeforeProductSetDelete($intID) {}
+
+    /**
+     * После удаления комплекта товара.
+     *
+     * Источник: mysql/product_set.php.
+     */
+    public static function OnProductSetDelete($intID) {}
+
+    /**
+     * Перед пересчётом доступности комплекта. Поля передаются по ссылке.
+     *
+     * Источник: mysql/product_set.php.
+     */
+    public static function OnBeforeProductSetAvailableUpdate($productID, &$fields) {}
+
+    /**
+     * После пересчёта доступности комплекта.
+     *
+     * Источник: mysql/product_set.php.
+     */
+    public static function OnProductSetAvailableUpdate($productID, $fields) {}
+
+    /**
+     * Перед добавлением штрихкода складского документа. Возврат false отменяет операцию.
+     *
+     * Источник: mysql/store_docs_barcode.php.
+     */
+    public static function OnBeforeCatalogStoreDocsBarcodeAdd(&$arFields) {}
+
+    /**
+     * После добавления штрихкода складского документа.
+     *
+     * Источник: mysql/store_docs_barcode.php.
+     */
+    public static function OnCatalogStoreDocsBarcodeAdd($lastId, $arFields) {}
+
+    /**
+     * Перед добавлением складского документа. Возврат false отменяет операцию.
+     *
+     * Источник: mysql/store_docs.php.
+     */
+    public static function OnBeforeDocumentAdd(&$arFields) {}
+
+    /**
+     * После добавления складского документа.
+     *
+     * Источник: mysql/store_docs.php.
+     */
+    public static function OnDocumentAdd($lastId, $arFields) {}
+
+    /**
+     * Перед добавлением позиции складского документа. Возврат false отменяет операцию.
+     *
+     * Источник: mysql/store_docs_element.php.
+     */
+    public static function OnBeforeCatalogStoreDocsElementAdd(&$arFields) {}
+
+    /**
+     * После добавления позиции складского документа.
+     *
+     * Источник: mysql/store_docs_element.php.
+     */
+    public static function OnCatalogStoreDocsElementAdd($lastId, $arFields) {}
+
+    /**
+     * После изменения количества товара. Модель товара также вызывает событие
+     * при изменении доступности, если включена поддержка устаревших событий.
+     *
+     * Источник: general/product.php.
+     */
+    public static function OnProductQuantityTrace($productId, $arProduct) {}
+
+    /**
+     * Перед изменением штрихкода товара. Возврат false отменяет операцию.
+     *
+     * Источник: general/store_barcode.php.
+     */
+    public static function OnBeforeCatalogStoreBarCodeUpdate($id, &$arFields) {}
+
+    /**
+     * После изменения штрихкода товара.
+     *
+     * Источник: general/store_barcode.php.
+     */
+    public static function OnCatalogStoreBarCodeUpdate($id, $arFields) {}
+
+    /**
+     * Перед удалением штрихкода товара.
+     *
+     * Источник: general/store_barcode.php.
+     */
+    public static function OnBeforeCatalogStoreBarCodeDelete($id) {}
+
+    /**
+     * После удаления штрихкода товара.
+     *
+     * Источник: general/store_barcode.php.
+     */
+    public static function OnCatalogStoreBarCodeDelete($id) {}
+
+    /**
+     * Перед изменением позиции складского документа. Возврат false отменяет операцию.
+     *
+     * Источник: general/store_docs_element.php.
+     */
+    public static function OnBeforeCatalogStoreDocsElementUpdate($id, &$arFields) {}
+
+    /**
+     * После изменения позиции складского документа.
+     *
+     * Источник: general/store_docs_element.php.
+     */
+    public static function OnCatalogStoreDocsElementUpdate($id, $arFields) {}
+
+    /**
+     * Перед удалением позиции складского документа. Возврат false отменяет операцию.
+     *
+     * Источник: general/store_docs_element.php.
+     */
+    public static function OnBeforeCatalogStoreDocsElementDelete($id) {}
+
+    /**
+     * После удаления позиции складского документа.
+     *
+     * Источник: general/store_docs_element.php.
+     */
+    public static function OnCatalogStoreDocsElementDelete($id) {}
+
+    /**
+     * Перед изменением складского документа. Возврат false отменяет операцию.
+     *
+     * Источник: general/store_docs.php.
+     */
+    public static function OnBeforeDocumentUpdate($id, &$arFields) {}
+
+    /**
+     * После изменения складского документа.
+     *
+     * Источник: general/store_docs.php.
+     */
+    public static function OnDocumentUpdate($id, $arFields, $oldFields) {}
+
+    /**
+     * Перед удалением комплектов товара заданного типа. Возврат false отменяет операцию.
+     *
+     * Источник: general/product_set.php.
+     */
+    public static function OnBeforeProductAllSetsDelete($intProductID, $intSetType) {}
+
+    /**
+     * После удаления комплектов товара заданного типа.
+     *
+     * Источник: general/product_set.php.
+     */
+    public static function OnProductAllSetsDelete($intProductID, $intSetType) {}
+
+    /**
+     * Перед изменением штрихкода складского документа. Возврат false отменяет операцию.
+     *
+     * Источник: general/store_docs_barcode.php.
+     */
+    public static function OnBeforeCatalogStoreDocsBarcodeUpdate($id, &$arFields) {}
+
+    /**
+     * После изменения штрихкода складского документа.
+     *
+     * Источник: general/store_docs_barcode.php.
+     */
+    public static function OnStoreDocsBarcodeUpdate($id, $arFields) {}
+
+    /**
+     * Перед удалением штрихкода складского документа. Возврат false отменяет операцию.
+     *
+     * Источник: general/store_docs_barcode.php.
+     */
+    public static function OnBeforeCatalogStoreDocsBarcodeDelete($id) {}
+
+    /**
+     * После удаления штрихкода складского документа.
+     *
+     * Источник: general/store_docs_barcode.php.
+     */
+    public static function OnCatalogStoreDocsBarcodeDelete($id) {}
+
+    /**
+     * После расчёта суммы заказов для накопительной скидки.
+     *
+     * Источник: general/discount_save.php.
+     */
+    public static function OnSaleOrderSummResult(&$arOrderSumm) {}
+
+    /**
+     * После удаления складского документа и его связанных записей.
+     * Передаётся идентификатор документа.
+     *
+     * Источник: general/store_docs.php.
+     */
+    public static function OnDocumentDelete($id) {}
+
+    /**
+     * При отправке уведомления подписчику. Параметры содержат данные уведомления выбранного типа.
+     *
+     * Источник: lib/subscribe.php.
+     */
+    public static function OnSubscribeSubmit(\Bitrix\Main\Event $event) {}
+
+    /**
+     * При сборе типов контактов подписки. Параметр 0 содержит список типов контактов по ссылке.
+     *
+     * Источник: lib/subscribe.php.
+     */
+    public static function onAddContactType(\Bitrix\Main\Event $event) {}
+
+    /**
+     * При сборе системных полей товара. Параметры события отсутствуют.
+     *
+     * Источник: lib/product/systemfield.php.
+     */
+    public static function OnProductUserFieldBuildList(\Bitrix\Main\Event $event) {}
+
+    /**
+     * При выборе провайдера контрагентов. Параметры события отсутствуют.
+     *
+     * Источник: lib/v2/Contractor/Provider/Manager.php.
+     */
+    public static function onGetContractorsProvider(\Bitrix\Main\Event $event) {}
+
+    /**
+     * При выборе конвертера контрагентов. Параметры события отсутствуют.
+     *
+     * Источник: lib/v2/Contractor/Provider/Manager.php.
+     */
+    public static function onGetContractorsConverter(\Bitrix\Main\Event $event) {}
+
+    /**
+     * Перед сохранением настроек прав ролей. Параметры события содержат сохраняемые настройки.
+     *
+     * Источник: lib/Access/Service/RolePermissionService.php.
+     */
+    public static function onBeforeCatalogRolePermissionSave(\Bitrix\Main\Event $event) {}
+
+    /**
+     * После сохранения настроек прав ролей. Параметры события содержат настройки прав.
+     *
+     * Источник: lib/Access/Service/RolePermissionService.php.
+     */
+    public static function onAfterCatalogRolePermissionSave(\Bitrix\Main\Event $event) {}
+
+    /**
+     * При завершении выгрузки подборки. Параметры QUEUE_ID, ERROR_PRODUCTS и FACEBOOK_PRODUCT_IDS.
+     *
+     * Источник: lib/v2/Integration/Seo/Facebook/FacebookFacade.php.
+     */
+    public static function onFacebookCompilationExportFinished(\Bitrix\Main\Event $event) {}
+
+    /**
+     * Перед преобразованием типа товаров в административном списке. Параметры PRODUCT_IDS и TYPE.
+     *
+     * Источник: lib/grid/productaction.php.
+     */
+    public static function onBeforeConvertProductsType(\Bitrix\Main\Event $event) {}
+
+    /**
+     * При сборе описаний атомов условий скидок каталога для интерфейса.
+     *
+     * Источник: general/catalog_cond.php.
+     */
+    public static function onBuildDiscountInterfaceAtoms(\Bitrix\Main\Event $event) {}
+
+    /**
+     * При сборе описаний контролов условий скидок каталога для интерфейса.
+     *
+     * Источник: general/catalog_cond.php.
+     */
+    public static function onBuildDiscountInterfaceControls(\Bitrix\Main\Event $event) {}
+
+    /**
+     * При сборе атомов условий скидок каталога. Результат обработчика добавляется в список.
+     *
+     * Источник: general/catalog_cond.php.
+     */
+    public static function OnCondCatAtomBuildList() {}
+
+    /**
+     * При сборе контролов условий скидок каталога. Результат обработчика добавляется в список.
+     *
+     * Источник: general/catalog_cond.php.
+     */
+    public static function OnCondCatControlBuildList() {}
+
+    /**
+     * Перед подготовкой полей при добавлении. Ключи fields, external_fields и actions. Обработчик может изменить данные через Model\EventResult или отменить операцию, добавив ошибку.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnBeforeAdd.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnBeforeAdd(\Bitrix\Catalog\Model\Event $event) {}
+
+    /**
+     * После подготовки полей перед добавлением. Ключи fields, external_fields и actions.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnAdd.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnAdd(\Bitrix\Catalog\Model\Event $event) {}
+
+    /**
+     * После попытки добавления. Ключи id, fields, external_fields, actions и success.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnAfterAdd.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnAfterAdd(\Bitrix\Catalog\Model\Event $event) {}
+
+    /**
+     * Перед подготовкой изменяемых полей. Ключи id, fields, external_fields и actions. Обработчик может изменить данные через Model\EventResult или отменить операцию, добавив ошибку.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnBeforeUpdate.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnBeforeUpdate(\Bitrix\Catalog\Model\Event $event) {}
+
+    /**
+     * После подготовки полей перед обновлением. Ключи id, fields, external_fields и actions.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnUpdate.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnUpdate(\Bitrix\Catalog\Model\Event $event) {}
+
+    /**
+     * После попытки обновления. Ключи id, fields, external_fields, actions и success.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnAfterUpdate.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnAfterUpdate(\Bitrix\Catalog\Model\Event $event) {}
+
+    /**
+     * В начале удаления. Ключ id. Ошибка в Model\EventResult отменяет удаление.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnBeforeDelete.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnBeforeDelete(\Bitrix\Catalog\Model\Event $event) {}
+
+    /**
+     * Перед удалением из ORM-таблицы. Ключ id.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnDelete.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnDelete(\Bitrix\Catalog\Model\Event $event) {}
+
+    /**
+     * После попытки удаления. Ключи id и success.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnAfterDelete.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnAfterDelete(\Bitrix\Catalog\Model\Event $event) {}
+
+    /**
+     * При построении списка полей внутреннего кеша модели. Параметров нет. Обработчик может вернуть дополнительные поля.
+     *
+     * Для регистрации используй полное имя класса модели и суффикс ::OnBuildCachedFieldList.
+     * Источники: lib/model/entity.php, lib/model/event.php.
+     */
+    public static function OnBuildCachedFieldList(\Bitrix\Catalog\Model\Event $event) {}
 }

@@ -49,8 +49,15 @@ final class SectionFactory
 	{
 		$sections = [
 			new MainRightsSection(),
-			new DashboardGroupSection(),
 		];
+
+		// the section of the source axis is a part of the screen only where the axis is switched on
+		if (Feature::isSourcePermissionsEnabled())
+		{
+			$sections[] = new SourceSection();
+		}
+
+		$sections[] = new DashboardGroupSection();
 
 		// The section of the table axis exists on the screen only where the axis itself is applied,
 		// and this single place decides it for the whole screen: the portal that has not got the

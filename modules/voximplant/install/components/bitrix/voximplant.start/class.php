@@ -12,8 +12,6 @@ Loc::loadMessages(__FILE__);
 
 class VoximplantStartComponent extends \CBitrixComponent
 {
-	const INTEGRATIONS_URL = "https://integrations.bitrix24.site/";
-
 	protected $account = null;
 	protected $permissions = null;
 
@@ -247,11 +245,22 @@ class VoximplantStartComponent extends \CBitrixComponent
 
 	public function getMenuItems()
 	{
-		$result = [];
-		if($this->isRestOnly() || !$this->permissions->canModifyLines())
+		if (!$this->permissions->canModifyLines())
 		{
-			return $result;
+			return [];
 		}
+
+		if ($this->isRestOnly())
+		{
+			return $this->getRestAppMenuItems();
+		}
+
+		return array_merge($this->getLineMenuItems(), $this->getRestAppMenuItems());
+	}
+
+	private function getLineMenuItems(): array
+	{
+		$result = [];
 
 		if ($this->account->GetAccountLang() !== 'ua')
 		{
@@ -320,6 +329,13 @@ class VoximplantStartComponent extends \CBitrixComponent
 			];
 		}*/
 
+		return $result;
+	}
+
+	private function getRestAppMenuItems(): array
+	{
+		$result = [];
+
 		$marketplaceItems = $this->getInstalledApps();
 		$i = 0;
 		foreach ($marketplaceItems as $item)
@@ -332,7 +348,7 @@ class VoximplantStartComponent extends \CBitrixComponent
 				'selected' => ' voximplant-tile-item-selected',
 				//'description' => $item['SHORT_DESC'],
 				'image' => $icon,
-				'onclick' => 'BX.Voximplant.Start.openRestAppLayout(\''. $item['ID'] .'\', \''. $item['CODE'] .'\')'
+				'onclick' => 'BX.Voximplant.Start.openRestAppLayout(\'' . \CUtil::JSEscape((string)$item['ID']) . '\', \'' . \CUtil::JSEscape((string)$item['CODE']) . '\')'
 			];
 		}
 
@@ -617,18 +633,7 @@ class VoximplantStartComponent extends \CBitrixComponent
 			'onclick' => "BX.SidePanel.Instance.open('/marketplace/?category=telephony&from=voip_start')"
 		];
 
-		$integrationsUrl = static::INTEGRATIONS_URL;
-		if(\Bitrix\Main\Context::getCurrent()->getLanguage() !== "en")
-		{
-			$integrationsUrl .= \Bitrix\Main\Context::getCurrent()->getLanguage() . "/";
-		}
-
-		$result[] = [
-			'id' => 'integration',
-			'integration' => true,
-			'description' => Loc::getMessage("VOX_START_INTEGRATION_REQUIRED"),
-			'onclick' => "window.open('" . $integrationsUrl . "')"
-		];
+		$result[] = $this->getIntegrationItem();
 
 		$items = [];
 		$userLang = LANGUAGE_ID ?? 'en';
@@ -667,6 +672,16 @@ class VoximplantStartComponent extends \CBitrixComponent
 		$result = array_merge($result, $items);
 
 		return $result;
+	}
+
+	public function getIntegrationItem(): array
+	{
+		return [
+			'id' => 'integration',
+			'integration' => true,
+			'description' => Loc::getMessage('VOX_START_INTEGRATION_REQUIRED'),
+			'onclick' => 'BX.Voximplant.Start.showIntegrationForm();',
+		];
 	}
 
 	private function prepareRestItems(array $items)

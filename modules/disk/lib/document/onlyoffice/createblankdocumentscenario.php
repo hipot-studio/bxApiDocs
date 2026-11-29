@@ -10,12 +10,15 @@ use Bitrix\Disk\Integration\Collab\CollabDocumentCreationService;
 use Bitrix\Disk\User;
 use Bitrix\Main\Analytics\AnalyticsEvent;
 use Bitrix\Main\Application;
-use Bitrix\Main\Error;
-use Bitrix\Main\Result;
 use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Result;
 
 final class CreateBlankDocumentScenario
 {
+	public const ERROR_ACCESS_DENIED = 'disk_document_create_access_denied';
+
 	/**
 	 * @var int
 	 */
@@ -63,9 +66,17 @@ final class CreateBlankDocumentScenario
 
 		if (!$targetFolder->canAdd($storage->getSecurityContext($this->userId, $shouldCheckUnifiedLink)))
 		{
-			$result->addError(new Error('Bad rights. Could not add file to the folder.'));
+			if ($typeFile === 'board')
+			{
+				return $result->addError(new Error('Bad rights. Could not add file to the folder.'));
+			}
 
-			return $result;
+			Loc::loadMessages(__FILE__);
+
+			return $result->addError(new Error(
+				Loc::getMessage('DISK_DOCUMENT_CREATE_ACCESS_DENIED', language: $this->language),
+				self::ERROR_ACCESS_DENIED,
+			));
 		}
 
 		if ($typeFile === 'board')

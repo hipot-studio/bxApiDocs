@@ -51,7 +51,7 @@ class Member extends \Bitrix\Sign\Engine\Controller
 	private Service\Sign\MemberService $memberService;
 	private Service\Sign\DocumentService $documentService;
 
-	public function __construct(Request $request = null)
+	public function __construct(?Request $request = null)
 	{
 		parent::__construct($request);
 		$this->memberService = $this->container->getMemberService();
@@ -71,11 +71,13 @@ class Member extends \Bitrix\Sign\Engine\Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentUid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentUid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function loadAction(string $documentUid): array
@@ -153,11 +155,13 @@ class Member extends \Bitrix\Sign\Engine\Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentUid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentUid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 	)]
 	public function addAction(
@@ -225,11 +229,13 @@ class Member extends \Bitrix\Sign\Engine\Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentUid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentUid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 	)]
 	public function removeByPartAction(string $documentUid, string $entityType, int $entityId, int $party): array
@@ -250,6 +256,7 @@ class Member extends \Bitrix\Sign\Engine\Controller
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function getDepartmentsForDocumentAction(
 		string $documentUid,
@@ -313,6 +320,7 @@ class Member extends \Bitrix\Sign\Engine\Controller
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function getMembersForDocumentAction(
 		string $documentUid,
@@ -437,6 +445,7 @@ class Member extends \Bitrix\Sign\Engine\Controller
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function getUniqSignersCountForDocumentAction(
 		string $documentUid,
@@ -481,6 +490,7 @@ class Member extends \Bitrix\Sign\Engine\Controller
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function syncB2eMembersWithDepartmentsAction(
 		string $documentUid,
@@ -545,8 +555,18 @@ class Member extends \Bitrix\Sign\Engine\Controller
 	 * @return array
 	 */
 	#[Attribute\Access\LogicOr(
-		new Attribute\ActionAccess(ActionDictionary::ACTION_DOCUMENT_EDIT, AccessibleItemType::DOCUMENT, 'documentUid'),
-		new Attribute\ActionAccess(ActionDictionary::ACTION_B2E_DOCUMENT_EDIT, AccessibleItemType::DOCUMENT, 'documentUid')
+		new Attribute\ActionAccess(
+			ActionDictionary::ACTION_DOCUMENT_EDIT,
+			AccessibleItemType::DOCUMENT,
+			'documentUid',
+			ItemIdentifierType::DOCUMENT_UID,
+		),
+		new Attribute\ActionAccess(
+			ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
+			AccessibleItemType::DOCUMENT,
+			'documentUid',
+			ItemIdentifierType::DOCUMENT_UID,
+		),
 	)]
 	public function setupB2ePartiesAction(
 		string $documentUid,
@@ -625,10 +645,14 @@ class Member extends \Bitrix\Sign\Engine\Controller
 			return [];
 		}
 
-		$result = $this->memberService->setupB2eMembers(
+		$departmentsForSync = $departmentEntities->count() && Loader::includeModule('humanresources')
+			? $departmentEntities
+			: new Item\Hr\EntitySelector\EntityCollection();
+		$result = $this->memberService->setupB2eMembersAndPrepareDepartments(
 			$documentUid,
 			$partyPlanResult->members,
 			$representativeId,
+			$departmentsForSync,
 			excludeRejected: $excludeRejected,
 			keepSavedReminderTypes: true,
 		);
@@ -644,17 +668,6 @@ class Member extends \Bitrix\Sign\Engine\Controller
 			$this->addErrors($result->getErrors());
 
 			return [];
-		}
-
-		if ($departmentEntities->count() && Loader::includeModule('humanresources'))
-		{
-			$result = $this->memberService->prepareDepartmentsForSync($documentUid, $departmentEntities);
-			if (!$result->isSuccess())
-			{
-				$this->addErrors($result->getErrors());
-
-				return [];
-			}
 		}
 
 		$result = $this->documentService->modifyRepresentativeId($documentUid, $representativeId, $assigneeEntityType);
@@ -752,8 +765,18 @@ class Member extends \Bitrix\Sign\Engine\Controller
 	 * permission itself.
 	 */
 	#[Attribute\Access\LogicOr(
-		new Attribute\ActionAccess(ActionDictionary::ACTION_DOCUMENT_EDIT, AccessibleItemType::DOCUMENT, 'documentUid'),
-		new Attribute\ActionAccess(ActionDictionary::ACTION_B2E_DOCUMENT_EDIT, AccessibleItemType::DOCUMENT, 'documentUid')
+		new Attribute\ActionAccess(
+			ActionDictionary::ACTION_DOCUMENT_EDIT,
+			AccessibleItemType::DOCUMENT,
+			'documentUid',
+			ItemIdentifierType::DOCUMENT_UID,
+		),
+		new Attribute\ActionAccess(
+			ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
+			AccessibleItemType::DOCUMENT,
+			'documentUid',
+			ItemIdentifierType::DOCUMENT_UID,
+		),
 	)]
 	public function checkRepresentativeSigningMethodAction(
 		string $documentUid,
@@ -811,8 +834,18 @@ class Member extends \Bitrix\Sign\Engine\Controller
 	 * @return array
 	 */
 	#[Attribute\Access\LogicOr(
-		new Attribute\ActionAccess(ActionDictionary::ACTION_DOCUMENT_EDIT, AccessibleItemType::DOCUMENT, 'documentUid'),
-		new Attribute\ActionAccess(ActionDictionary::ACTION_B2E_DOCUMENT_EDIT, AccessibleItemType::DOCUMENT, 'documentUid')
+		new Attribute\ActionAccess(
+			ActionDictionary::ACTION_DOCUMENT_EDIT,
+			AccessibleItemType::DOCUMENT,
+			'documentUid',
+			ItemIdentifierType::DOCUMENT_UID,
+		),
+		new Attribute\ActionAccess(
+			ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
+			AccessibleItemType::DOCUMENT,
+			'documentUid',
+			ItemIdentifierType::DOCUMENT_UID,
+		),
 	)]
 	public function cleanAction(string $documentUid): array
 	{

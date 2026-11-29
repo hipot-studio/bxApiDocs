@@ -5,6 +5,7 @@ namespace Bitrix\Superset\Internal\Services;
 use Bitrix\Main;
 use Bitrix\Superset\Internal\Api;
 use Bitrix\Superset\Internal\HttpStatus;
+use Bitrix\Superset\Internal\RequestResult;
 use Bitrix\Superset\Internal\Support\AbstractSupersetContext;
 use Bitrix\Superset\Internal\Support\RequestRejection;
 use Bitrix\Superset\Internal\Support\SqlReadOnlyClassifier;
@@ -102,7 +103,7 @@ final class VirtualDatasetService extends AbstractSupersetContext
 			|| $requestResult->getHttpStatus() !== HttpStatus::CREATED
 		)
 		{
-			return $this->createDatasetRequestErrorResult($requestResult, 'Adding virtual dataset');
+			return $this->creationFailure($requestResult, $datasetName, 'Adding virtual dataset', $sql, $actAsLogin);
 		}
 		$notApplied = $this->checkActAsApplied($requestResult, $actAsLogin);
 		if ($notApplied !== null)
@@ -196,7 +197,7 @@ final class VirtualDatasetService extends AbstractSupersetContext
 			|| $requestResult->getHttpStatus() !== HttpStatus::CREATED
 		)
 		{
-			return $this->createDatasetRequestErrorResult($requestResult, 'Adding virtual dataset from SQL');
+			return $this->creationFailure($requestResult, $datasetName, 'Adding virtual dataset from SQL', $sql, $actAsLogin);
 		}
 		$notApplied = $this->checkActAsApplied($requestResult, $actAsLogin);
 		if ($notApplied !== null)
@@ -214,6 +215,42 @@ final class VirtualDatasetService extends AbstractSupersetContext
 		]);
 
 		return $result;
+	}
+
+	private function creationFailure(
+		RequestResult $requestResult, string $datasetName, string $fallback, string $sql, ?string $actAsLogin,
+	): Main\Result
+	{
+		$failure = $this->createDatasetRequestErrorResult($requestResult, $fallback);
+		if (
+			$requestResult->getHttpStatus() !== HttpStatus::INTERNAL_SERVER_ERROR
+			|| $failure->getError()?->getCode() !== '500'
+		)
+		{
+			return $failure;
+		}
+
+		// Use the same service-account lookup as name availability; user visibility cannot prove absence.
+		try
+		{
+			$lookup = $this->getDatasetApi()->getDatasetByName($datasetName);
+			if (!$lookup->isSuccess() || $lookup->getHttpStatus() !== HttpStatus::OK)
+			{
+				return $failure;
+			}
+			$body = $this->decode($lookup->getAnswer());
+		}
+		catch (\Throwable)
+		{
+			return $failure;
+		}
+		if (($body['count'] ?? null) !== 0 || ($body['result'] ?? null) !== [] || ($body['ids'] ?? []) !== [])
+		{
+			return $failure;
+		}
+
+		return (new DatasetSqlFailureProbe($this->server, $this->connector))->rejectQuery($sql, $actAsLogin)
+			?? $failure;
 	}
 
 	/**

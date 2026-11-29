@@ -1,9 +1,11 @@
 <?php
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED!==true)	die();
 
+use Bitrix\Main;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Vote\Config\Feature;
+use Bitrix\Vote\Config\Feature\PollsLifecycleFlag;
 
 class VotingImEditComponent extends \CBitrixComponent
 {
@@ -33,6 +35,7 @@ class VotingImEditComponent extends \CBitrixComponent
 	{
 		$this->arResult['CHAT_ID'] = $chatId;
 		$this->arResult['CHANNEL_ID'] = \Bitrix\Vote\Integration\Im\ImVote::getOrCreateImMessageChannel();
+		$this->arResult['IS_POLLS_LIFECYCLE_ENABLED'] = Main\Config\Feature::isEnabled(PollsLifecycleFlag::class);
 
 		$this->includeComponentTemplate();
 	}

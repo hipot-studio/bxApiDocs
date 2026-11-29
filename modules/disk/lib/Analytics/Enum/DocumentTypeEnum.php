@@ -11,12 +11,27 @@ enum DocumentTypeEnum: string
 
 	public static function getByExtension(string $extension): ?DocumentTypeEnum
 	{
-		return match ($extension)
+		foreach (self::cases() as $documentType)
 		{
-			'doc', 'docm', 'docx', 'dotm', 'dotx', 'rtf' => DocumentTypeEnum::Doc,
-			'xls', 'xlam', 'xlsb', 'xlsm', 'xlsx', 'xltm', 'xltx' => DocumentTypeEnum::Sheet,
-			'ppt', 'potm', 'potx', 'ppam', 'ppsm', 'ppsx', 'pptm', 'pptx' => DocumentTypeEnum::Pres,
-			default => null,
+			if (\in_array($extension, $documentType->getExtensions(), true))
+			{
+				return $documentType;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * @return string[]
+	 */
+	public function getExtensions(): array
+	{
+		return match ($this)
+		{
+			DocumentTypeEnum::Doc => ['doc', 'docm', 'docx', 'dotm', 'dotx', 'rtf'],
+			DocumentTypeEnum::Sheet => ['xls', 'xlam', 'xlsb', 'xlsm', 'xlsx', 'xltm', 'xltx'],
+			DocumentTypeEnum::Pres => ['ppt', 'potm', 'potx', 'ppam', 'ppsm', 'ppsx', 'pptm', 'pptx'],
 		};
 	}
 }

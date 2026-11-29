@@ -9,8 +9,10 @@ use Bitrix\Disk\Internal\Service\HtmlEditor\AiLockService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SaveService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SessionService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SourceResolver;
+use Bitrix\Disk\Internal\Service\HtmlEditor\StoredHtmlReader;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\VisualEditor\Public\Adapter\EditorAdapterInterface;
 use Bitrix\VisualEditor\Public\Adapter\EditorCapabilities;
@@ -54,19 +56,7 @@ final class HtmlFileAdapter implements EditorAdapterInterface, EditorCapabilitie
 		{
 			return $resolved;
 		}
-		$file = $resolved->getData()['file'];
-		$fileArray = \CFile::makeFileArray((int)$file->getFileId());
-		if (empty($fileArray['tmp_name']) || !is_file($fileArray['tmp_name']))
-		{
-			return $this->error('access_denied');
-		}
-		$content = file_get_contents($fileArray['tmp_name']);
-		if ($content === false)
-		{
-			return $this->error('access_denied');
-		}
-
-		return (new Result())->setData(['content' => $content]);
+		return $this->localizeErrors((new StoredHtmlReader())->read($resolved->getData()['file']));
 	}
 
 	public function save(array $context, array $changeSet): Result
@@ -102,7 +92,7 @@ final class HtmlFileAdapter implements EditorAdapterInterface, EditorCapabilitie
 			return $this->error('file_locked');
 		}
 
-		return $result;
+		return $this->localizeErrors($result);
 	}
 
 	private function resolve(array $context): Result
@@ -136,13 +126,13 @@ final class HtmlFileAdapter implements EditorAdapterInterface, EditorCapabilitie
 		$source = (new SourceResolver())->resolve($file, $userId, $attachedObjectId, $shouldCheckUnifiedLink);
 		if (!$source->isSuccess())
 		{
-			return $source;
+			return $this->localizeErrors($source);
 		}
 		$data = $source->getData();
 		$active = (new SessionService())->resolveActive($data['file'], $data['securityContext'], $sessionHash);
 		if (!$active->isSuccess())
 		{
-			return $active;
+			return $this->localizeErrors($active);
 		}
 		$sessionContext = $active->getData()['session']->getContext();
 		if (
@@ -159,6 +149,38 @@ final class HtmlFileAdapter implements EditorAdapterInterface, EditorCapabilitie
 
 	private function error(string $code): Result
 	{
-		return (new Result())->addError(new Error($code, $code));
+		return $this->localizeErrors((new Result())->addError(new Error($code, $code)));
+	}
+
+	private function localizeErrors(Result $result): Result
+	{
+		if ($result->isSuccess())
+		{
+			return $result;
+		}
+
+		$localized = (new Result())->setData($result->getData());
+		foreach ($result->getErrors() as $error)
+		{
+			$key = match ($error->getCode())
+			{
+				'access_denied' => 'ACCESS_DENIED',
+				'file_locked', AiLockService::ERROR_LOCKED => 'FILE_LOCKED',
+				'content_too_large' => 'CONTENT_TOO_LARGE',
+				'content_version_conflict' => 'CONTENT_CHANGED',
+				'session_expired' => 'SESSION_EXPIRED',
+				'personal_quota_exceeded' => 'QUOTA_EXCEEDED',
+				'format_restricted' => 'FORMAT_RESTRICTED',
+				'historical_version_not_editable' => 'HISTORICAL_VERSION',
+				default => 'GENERAL',
+			};
+			$localized->addError(new Error(
+				Loc::getMessage('DISK_HTML_FILE_ADAPTER_ERROR_' . $key),
+				$error->getCode(),
+				$error->getCustomData(),
+			));
+		}
+
+		return $localized;
 	}
 }

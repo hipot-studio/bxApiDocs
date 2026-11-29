@@ -6,6 +6,7 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Sign\Access\Permission\PermissionDictionary;
 use Bitrix\Sign\Access\Permission\SignPermissionDictionary;
 use Bitrix\Sign\Config\Feature;
+use Bitrix\Sign\Service\Container;
 use ReflectionClass;
 
 class SectionDictionary
@@ -57,6 +58,7 @@ class SectionDictionary
 				SignPermissionDictionary::SIGN_B2E_SIGNERS_LIST_DELETE,
 				SignPermissionDictionary::SIGN_B2E_SIGNERS_LIST_REFUSED,
 				SignPermissionDictionary::SIGN_DOCUMENT_ANNUL,
+				SignPermissionDictionary::SIGN_B2E_HCM_LINK_MONITORING,
 			],
 			self::ACCESS => [
 				SignPermissionDictionary::SIGN_ACCESS_RIGHTS,
@@ -78,6 +80,13 @@ class SectionDictionary
 		if (!Feature::instance()->isSafeFolderGroupingAllowed())
 		{
 			$map = self::removeSafeFolderPermissions($map);
+		}
+		if (
+			!Feature::instance()->isHcmLinkMonitoringEnabled()
+			|| !Container::instance()->getHcmLinkService()->isAvailable()
+		)
+		{
+			$map = self::removeHcmLinkPermissions($map);
 		}
 
 		return $map;
@@ -137,6 +146,18 @@ class SectionDictionary
 	private static function removeSafeFolderPermissions(array $map): array
 	{
 		return self::removeB2ePermissions($map, SignPermissionDictionary::getSafeFolderPermissionIds());
+	}
+
+	/**
+	 * Removes the monitoring permission: the feature is closed by its flag, or the integration itself is
+	 * unavailable. HcmLinkService::isAvailable() checks that the humanresources module is loaded itself,
+	 * so the call is safe on a portal without it.
+	 */
+	private static function removeHcmLinkPermissions(array $map): array
+	{
+		return self::removeB2ePermissions($map, [
+			SignPermissionDictionary::SIGN_B2E_HCM_LINK_MONITORING,
+		]);
 	}
 
 	private static function removeB2ePermissions(array $map, array $permissionsToDelete): array

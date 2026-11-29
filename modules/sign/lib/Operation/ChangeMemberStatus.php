@@ -3,6 +3,8 @@
 namespace Bitrix\Sign\Operation;
 
 use Bitrix\Sign\Callback\Messages\Member\MemberStatusChanged;
+use Bitrix\Sign\Debug\EntityLogTokens;
+use Bitrix\Sign\Debug\UidFormat;
 use Bitrix\Sign\Integration\CRM\Model\EventData;
 use Bitrix\Sign\Operation\DocumentChat\AddMemberByDocument;
 use Bitrix\Sign\Operation\Kanban\B2e\SendUpdateEntityPullEvent;
@@ -168,6 +170,7 @@ final class ChangeMemberStatus implements Contract\Operation
 				return $result->addErrors($updateResult->getErrors());
 			}
 		}
+		$this->logStatusChanged($oldStatus);
 
 		// Right here on purpose, and not at the end of the method: the status is already committed,
 		// while the B2E block below can still return early. The call is subordinate to signing. It
@@ -283,6 +286,33 @@ final class ChangeMemberStatus implements Contract\Operation
 	}
 
 	/**
+	 * A repeated callback saves the status the member already has: nothing has changed, so nothing is written.
+	 *
+	 * The UID of a member is the `HASH` column, and on a legacy document it holds the md5 secret of the signing
+	 * link in the same form. Only a document UID of its form tells the two apart, so without it the member UID
+	 * stays out of the record.
+	 */
+	private function logStatusChanged(?string $oldStatus): void
+	{
+		if ($oldStatus === $this->status)
+		{
+			return;
+		}
+
+		$this->logger->info(
+			'Member status changed: '
+			. EntityLogTokens::build(
+				documentId: $this->document->id,
+				documentUid: $this->document->uid,
+				memberId: $this->member->id,
+				memberUid: UidFormat::isDocumentUid($this->document->uid) ? $this->member->uid : null,
+				statusFrom: $oldStatus,
+				statusTo: $this->status,
+			),
+		);
+	}
+
+	/**
 	 * An undelivered notice must not fail the callback: the service redelivers it on failure,
 	 * and a repeated callback duplicates the legal log record and the timeline event.
 	 */
@@ -387,6 +417,12 @@ final class ChangeMemberStatus implements Contract\Operation
 		}
 
 		if (in_array($this->member->role,  [Type\Member\Role::REVIEWER, Type\Member\Role::EDITOR], true) === false)
+		{
+			return false;
+		}
+
+		// the turn of the representative is the decision on the document, not a stage of the approval
+		if (MemberService::isProcessingRepresentativeMember($this->document, $this->member))
 		{
 			return false;
 		}

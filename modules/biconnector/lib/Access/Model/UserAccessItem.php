@@ -116,12 +116,25 @@ final class UserAccessItem extends Main\Access\User\UserModel
 	}
 
 	/**
+	 * Makes the next check read the rights of the roles again, after they were saved within the same hit.
+	 *
+	 * @return void
+	 */
+	public function forgetPermissions(): void
+	{
+		$this->permissions = null;
+		$this->tableRightsByRole = null;
+	}
+
+	/**
 	 * Returns the rights of the table axis split by the roles of the user.
 	 *
 	 * A cell of a role replaces the group rights of that very role only, and the united map has forgotten
 	 * which role gave which value. The split is gathered by the same query as the map.
 	 *
-	 * @return array<int, array{groups: array<int, int[]>, cells: array<string, int[]>}>
+	 * The links of the cells to row rules go to "rules": the ids of the rules by the code of the table.
+	 *
+	 * @return array<int, array{groups: array<int, int[]>, cells: array<string, int[]>, rules: array<string, int[]>}>
 	 */
 	public function getTableRightsByRole(): array
 	{
@@ -163,6 +176,16 @@ final class UserAccessItem extends Main\Access\User\UserModel
 		while ($permission = $permissions->fetch())
 		{
 			$permissionId = $permission['PERMISSION_ID'];
+			// Links of the cells to row rules are extra data of a table right, not a part of this map.
+			$ruleTableCode = PermissionDictionary::getTableCodeFromRulePermission($permissionId);
+			if ($ruleTableCode !== null)
+			{
+				// a link with a spoiled value still restricts the cell: the resolver finds no rule for it
+				$this->addTableRight((int)$permission['ROLE_ID'], 'rules', $ruleTableCode, (int)$permission['VALUE']);
+
+				continue;
+			}
+
 			$value = (int)$permission['VALUE'];
 
 			// Overrides of a role for a table are answered by the table rule, not through this map.
@@ -217,7 +240,7 @@ final class UserAccessItem extends Main\Access\User\UserModel
 
 	private function addTableRight(int $roleId, string $kind, int|string $key, int $value): void
 	{
-		$this->tableRightsByRole[$roleId] ??= ['groups' => [], 'cells' => []];
+		$this->tableRightsByRole[$roleId] ??= ['groups' => [], 'cells' => [], 'rules' => []];
 		$this->tableRightsByRole[$roleId][$kind][$key][] = $value;
 	}
 

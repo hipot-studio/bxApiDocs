@@ -5,6 +5,10 @@ namespace Bitrix\Sign\Type;
 class LegalLogCode
 {
 	/**
+	 * Goskey connection of a template carrier replaced by the background pass
+	 */
+	public const TEMPLATE_GOSKEY_CONNECTION_REPLACED = 'templateGoskeyConnectionReplaced';
+	/**
 	 * Document send to signing to signsafe service
 	 */
 	public const DOCUMENT_START = 'documentStart';

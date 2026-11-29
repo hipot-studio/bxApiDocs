@@ -11,6 +11,10 @@ use Bitrix\BIConnector\Access\Component\PermissionConfig;
 use Bitrix\BIConnector\Access\Component\PermissionSection\SectionSet;
 use Bitrix\BIConnector\Access\Component\RoleManagementGuard;
 use Bitrix\BIConnector\Access\Component\SectionPayload;
+use Bitrix\BIConnector\Access\Service\RolePermissionService;
+use Bitrix\BIConnector\Access\Service\SourceAccessService;
+use Bitrix\BIConnector\Configuration\Feature;
+use Bitrix\BIConnector\Public\Provider\RowRule\RowRuleAccessProvider;
 use Bitrix\BIConnector\Superset\Selfhost\License\SelfHostedLicenseLock;
 use Bitrix\Main;
 use Bitrix\Main\Error;
@@ -97,12 +101,19 @@ class ApacheSupersetConfigPermissionsComponent
 		$this->arResult['ACTION_URI'] = $this->getPath() . '/ajax.php';
 		$this->arResult['NAME'] = Loc::getMessage('BICONNECTOR_APACHESUPERSET_CONFIG_PERMISSIONS_ROLE_EDIT_COMP_TEMPLATE_NAME');
 
+		// the first use of the switched-on axis completes the migration, so it comes before any reading
+		$isSourceAxisEnabled = SourceAccessService::getInstance()->isEnabled();
+
 		$shownSections = SectionSet::forPortal();
 		$configPermissions = new PermissionConfig($shownSections, $sections);
 
 		$this->arResult['USER_GROUPS'] = $configPermissions->getUserGroups();
 		$this->arResult['ACCESS_RIGHTS'] = $configPermissions->getAccessRights();
 		$this->arResult['CAN_MANAGE_ROLES'] = (new RoleManagementGuard())->canManageRoles();
+		$this->arResult['SOURCE_RIGHTS_TOKEN'] = $isSourceAxisEnabled
+			? RolePermissionService::storeSourceRightsSnapshot()
+			: ''
+		;
 
 		$this->initLeftMenu($shownSections, $sections);
 		$this->initSectionData($sections);
@@ -155,6 +166,10 @@ class ApacheSupersetConfigPermissionsComponent
 			'hasAccessToPermission' => $sections->hasSection(PermissionConfig::SECTION_DASHBOARD_GROUP_RIGHTS),
 			'accessibleGroupIds' => $payload['ACCESSIBLE_GROUP_IDS'],
 		];
+		$this->arResult['ROW_RULES_SHOWN'] = Feature::isRowRulesEnabled();
+		$this->arResult['CAN_MANAGE_ROW_RULES'] = (new RowRuleAccessProvider())->canManage(
+			(int)AccessController::getCurrent()->getUser()->getUserId(),
+		);
 	}
 
 	/**

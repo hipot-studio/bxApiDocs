@@ -67,9 +67,11 @@ final class ChildrenDataProvider
 			unset($filter['PARENT_ID']);
 		}
 
+		// Nested, so that the LOGIC of a search filter stays inside it: merged into the top level it would turn
+		// the folder and the rights check into alternatives of the search.
 		$queryParameters = [
 			'select' => ['ID'],
-			'filter' => array_merge($filter, $searchFilter),
+			'filter' => $searchFilter === [] ? $filter : [...$filter, $searchFilter],
 			'order' => $order,
 			'limit' => $limit,
 			'offset' => $offset,

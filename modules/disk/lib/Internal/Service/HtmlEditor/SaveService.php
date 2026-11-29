@@ -91,7 +91,7 @@ final class SaveService
 		try
 		{
 			$currentContent = $this->readContent($preparedFileId);
-			if ($currentContent === null || substr(sha1($currentContent), 0, 12) !== $baseVersion)
+			if ($currentContent === null)
 			{
 				return $this->error('content_version_conflict');
 			}
@@ -182,11 +182,6 @@ final class SaveService
 					}
 					/** @var DocumentSession $session */
 					$session = $active->getData()['session'];
-					$sessionBaseline = $session->getContext()?->getHtmlBaselineVersion();
-					if ($sessionBaseline !== (int)$lockedFile->getGlobalContentVersion())
-					{
-						return AuditTransactionOutcome::failure($this->error('content_version_conflict'));
-					}
 
 					if (
 						(int)$lockedFile->getFileId() !== $preparedFileId

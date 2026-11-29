@@ -7,7 +7,6 @@ namespace Bitrix\Disk\Document\Vibeoffice\Box;
 use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Document\OnlyOffice;
 use Bitrix\Disk\Document\Vibeoffice;
-use Bitrix\Main\Engine\UrlManager;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Closure;
@@ -31,9 +30,15 @@ final class ConnectionService
 		$this->guard = $guard ?? new ConnectionGuard(configuration: $this->configuration);
 	}
 
-	public function connect(string $serviceUrl, string $languageId): Result
+	/**
+	 * @param string|null $domain Portal address for the agent: under cron the request has no scheme and port.
+	 */
+	public function connect(string $serviceUrl, string $languageId, string $initiator = 'admin', ?string $domain = null): Result
 	{
-		return $this->guard->withLock(fn (): Result => $this->register($serviceUrl, $languageId, false, false, ''));
+		return $this->guard->withLock(function () use ($serviceUrl, $languageId, $initiator, $domain): Result {
+			if ($initiator === 'admin') { AutoConnectJournal::reset(); }
+			return $this->register($serviceUrl, $languageId, false, false, '', $initiator, $domain);
+		});
 	}
 
 	public function restore(
@@ -41,10 +46,12 @@ final class ConnectionService
 		string $languageId,
 		bool $discardPrevious,
 		string $confirmedDomain = '',
+		string $initiator = 'admin',
+		?string $agentDomain = null,
 	): Result
 	{
 		return $this->guard->withLock(fn (): Result => $this->register(
-			$serviceUrl, $languageId, true, $discardPrevious, $confirmedDomain,
+			$serviceUrl, $languageId, true, $discardPrevious, $confirmedDomain, $initiator, $agentDomain,
 		));
 	}
 
@@ -71,11 +78,20 @@ final class ConnectionService
 			{
 				return $this->error('vibeoffice_restore_required');
 			}
+			$server = (string)$this->configuration->getServer();
+			$currentIdentity = Vibeoffice\OpenRecoveryBinding::calculateConnectionIdentity(
+				$server, $this->configuration->getKeyId(),
+			);
 			try
 			{
 				$policy = (new Vibeoffice\Webhook\SignaturePolicyRepository())->getCurrent();
 				if ($policy !== null && (int)$policy['RECEIVE_MIN'] === 2
 					&& $policy['HOST_ID'] !== ($managed['hostId'] ?? null))
+				{
+					return $this->error('vibeoffice_restore_required');
+				}
+				if (isset($policy['OPEN_RECOVERY_BINDING'])
+					&& ($policy['OPEN_RECOVERY_BINDING']['connectionIdentity'] ?? null) !== $currentIdentity)
 				{
 					return $this->error('vibeoffice_restore_required');
 				}
@@ -100,38 +116,52 @@ final class ConnectionService
 			{
 				return $this->error('vibeoffice_restore_required');
 			}
-			$publish = function () use ($vibeoffice): array {
+			if (rtrim($server, '/') !== rtrim($vibeoffice['server'], '/'))
+			{
+				return $this->error('vibeoffice_restore_required');
+			}
+			$rotatedIdentity = Vibeoffice\OpenRecoveryBinding::calculateConnectionIdentity(
+				$vibeoffice['server'], $vibeoffice['keyId'],
+			);
+			$publicationError = null;
+			$publish = function () use ($vibeoffice, &$publicationError): array {
 				$snapshot = $this->configuration->replaceManagedCredentials([
 					'server' => $vibeoffice['server'],
 					'keyId' => $vibeoffice['keyId'],
 					'apiSecret' => $vibeoffice['apiSecret'],
-				], true, ['keyConfirmed' => false], preserveWebhookSecret: true);
+				], true, ['keyConfirmed' => false], preserveWebhookSecret: true,
+					onWrittenError: static function (Throwable $exception) use (&$publicationError): void {
+						$publicationError = $exception;
+					},
+				);
 
 				return $this->publicationKeys($snapshot);
 			};
-			if ($policy === null)
+			try
 			{
-				$publish();
+				$publishedPolicy = (new Vibeoffice\Webhook\SignaturePolicyRepository())->rotateCredentials(
+					$vibeoffice['hostId'], $currentIdentity, $rotatedIdentity, $publish,
+				);
 			}
-			else
+			catch (Throwable)
 			{
-				try
+				return $this->error('vibeoffice_restore_required');
+			}
+			if ($publicationError !== null)
+			{
+				if ($publishedPolicy === null)
 				{
-					(new Vibeoffice\Webhook\SignaturePolicyRepository())->publishCredentials(
-						$vibeoffice['hostId'], $publish,
-					);
+					throw $publicationError;
 				}
-				catch (Throwable)
-				{
-					return $this->error('vibeoffice_restore_required');
-				}
+
+				return $this->error('vibeoffice_restore_required');
 			}
 
 			return $this->stateResult();
 		});
 	}
 
-	public function getState(): array
+	public function getState(string $initiator = 'admin'): array
 	{
 		$managed = $this->configuration->getManagedState();
 
@@ -140,7 +170,7 @@ final class ConnectionService
 			'managed' => $managed !== null,
 			'hostId' => $managed['hostId'] ?? null,
 			'domain' => $managed['domain'] ?? null,
-			'requestDomain' => UrlManager::getInstance()->getHostUrl(),
+			'requestDomain' => RegistrationClient::requestDomain($initiator),
 			'keyState' => $managed === null ? 'none' : (!empty($managed['keyConfirmed']) ? 'confirmed' : 'issued'),
 			'activated' => (bool)($managed['activated'] ?? false),
 			'enabled' => Vibeoffice\Feature::isEnabledOnPortal(),
@@ -157,6 +187,8 @@ final class ConnectionService
 		bool $restore,
 		bool $discardPrevious,
 		string $confirmedDomain,
+		string $initiator = 'admin',
+		?string $agentDomain = null,
 	): Result
 	{
 		$box = $this->guard->checkBoxPortal();
@@ -175,7 +207,7 @@ final class ConnectionService
 		}
 		$managed = $this->configuration->getManagedState();
 		$readable = $this->configuration->hasReadableCredentials();
-		$domain = UrlManager::getInstance()->getHostUrl();
+		$domain = $initiator === 'agent' && $agentDomain !== null ? $agentDomain : RegistrationClient::requestDomain($initiator);
 		$domainChanged = $managed !== null && ($managed['domain'] ?? null) !== $domain;
 		if (!$restore && ($domainChanged || ($managed !== null && !$readable)))
 		{
@@ -197,11 +229,20 @@ final class ConnectionService
 			}
 			$quietChecked = true;
 		}
+		$currentIdentity = Vibeoffice\OpenRecoveryBinding::calculateConnectionIdentity(
+			(string)$this->configuration->getServer(), (string)$this->configuration->getKeyId(),
+		);
 		$registration = $this->documents->getStoredCloudRegistrationData();
-		$client = $this->client($registration['serverHost'] ?? $serviceUrl);
+		$requestUrl = $registration['serverHost'] ?? $serviceUrl;
+		// An automatic restore carries the secrets of the box: never send them over plain HTTP.
+		if ($restore && $initiator === 'agent' && strtolower((string)parse_url((string)$requestUrl, PHP_URL_SCHEME)) !== 'https')
+		{
+			return $this->error('vibeoffice_http_not_allowed');
+		}
+		$client = $this->client($requestUrl);
 		$result = $restore
-			? $client->restore($languageId)
-			: $client->connect($languageId, $readable ? $this->configuration->getKeyId() : null)
+			? $client->restore($languageId, $initiator, $domain)
+			: $client->connect($languageId, $readable ? $this->configuration->getKeyId() : null, $initiator, $domain)
 		;
 		if (!$result->isSuccess())
 		{
@@ -219,6 +260,11 @@ final class ConnectionService
 		}
 		$hostChanged = ($managed !== null && ($managed['hostId'] ?? null) !== $vibeoffice['hostId'])
 			|| ($policy !== null && $policy['HOST_ID'] !== $vibeoffice['hostId']);
+		// An automatic restore never switches the host: only an administrator confirms that. Nothing is stored yet.
+		if ($hostChanged && $restore && $initiator === 'agent')
+		{
+			return $this->error('vibeoffice_host_change_requires_admin');
+		}
 		$requiresQuiet = $readable || isset($vibeoffice['webhookSignature']) || $policy !== null;
 		if ($hostChanged && $requiresQuiet && !$quietChecked)
 		{
@@ -250,6 +296,28 @@ final class ConnectionService
 		{
 			return $this->error('vibeoffice_documentproxy_unavailable');
 		}
+		$repairRecoveryBinding = false;
+		if ($policy !== null && $policy['HOST_ID'] === $vibeoffice['hostId']
+			&& isset($policy['OPEN_RECOVERY_BINDING'])
+			&& $policy['OPEN_RECOVERY_BINDING']['connectionIdentity'] !== $currentIdentity)
+		{
+			$status = $vibeoffice['webhookSignature'] ?? null;
+			if (!$restore || $status === null || $status['host_id'] !== $policy['HOST_ID']
+				|| $status['platform_instance_id'] !== $policy['PLATFORM_ID'])
+			{
+				return $this->error('vibeoffice_restore_required');
+			}
+			if (!$quietChecked)
+			{
+				$quiet = $this->guard->checkQuiet();
+				if (!$quiet->isSuccess())
+				{
+					return $quiet;
+				}
+				$quietChecked = true;
+			}
+			$repairRecoveryBinding = true;
+		}
 		$tenantChanged = $managed !== null && ($managed['hostId'] ?? null) !== $vibeoffice['hostId'];
 		$confirmedSwitch = $restore && $tenantChanged && $quietChecked;
 		if ($tenantChanged && in_array($vibeoffice['webhookSecret'], [
@@ -259,8 +327,12 @@ final class ConnectionService
 			return $this->error('vibeoffice_restore_required');
 		}
 		$publish = function () use (
-			$data, $vibeoffice, $readable, $discardPrevious, $domain, $managed,
+			$data, $vibeoffice, $readable, $discardPrevious, $domain, $managed, $currentIdentity,
 		): array {
+			if ($this->configuration->getConnectionIdentity(true) !== $currentIdentity)
+			{
+				throw new \RuntimeException('The connection changed during registration.');
+			}
 			$this->documents->storeCloudRegistration($data['client']);
 			$snapshot = $this->configuration->replaceManagedCredentials([
 				'server' => $vibeoffice['server'],
@@ -277,7 +349,9 @@ final class ConnectionService
 
 			return $this->publicationKeys($snapshot);
 		};
-		$binding = $this->bindWebhookSignature($vibeoffice, $confirmedSwitch, $publish, $quietChecked);
+		$binding = $this->bindWebhookSignature(
+			$vibeoffice, $confirmedSwitch, $publish, $quietChecked, $repairRecoveryBinding,
+		);
 		if (!$binding->isSuccess())
 		{
 			return $binding;
@@ -288,7 +362,7 @@ final class ConnectionService
 
 	private function bindWebhookSignature(
 		array $vibeoffice, bool $confirmedSwitch = false,
-		?callable $publishCredentials = null, bool $quietChecked = false,
+		?callable $publishCredentials = null, bool $quietChecked = false, bool $repairRecoveryBinding = false,
 	): Result
 	{
 		$status = $vibeoffice['webhookSignature'] ?? null;
@@ -321,7 +395,7 @@ final class ConnectionService
 			}
 			if ($status !== null)
 			{
-				$repository->bind($status, $publishCredentials);
+				$repository->bind($status, $publishCredentials, $repairRecoveryBinding);
 			}
 		}
 		catch (Throwable)

@@ -13,6 +13,7 @@ use Bitrix\Sign\Integration\CRM;
 use Bitrix\Sign\Item\B2e\Provider\ProfileFieldData;
 use Bitrix\Sign\Repository\MemberRepository;
 use Bitrix\Sign\Service\Container;
+use Bitrix\Sign\Service\HandOut\DocumentFieldSnapshotService;
 use Bitrix\Sign\Service\Integration\HumanResources\HcmLinkFieldService;
 use Bitrix\Sign\Service\Integration\HumanResources\HcmLinkService;
 use Bitrix\Sign\Service\Providers\LegalInfoProvider;
@@ -69,6 +70,8 @@ class FieldValue
 	 * @var array<string, ProfileFieldData> "userId:fieldName" => legal data of the profile
 	 */
 	private array $legalFieldDataCache = [];
+	private ?\Closure $documentReferenceItemReader = null;
+	private ?array $handOutDocumentFields = null;
 
 	public function __construct(
 		?ProfileProvider $profileProvider = null,
@@ -102,6 +105,11 @@ class FieldValue
 		$this->hcmLinkExclusionMembers = $members;
 	}
 
+	public function setHandOutDocumentFields(array $values): void
+	{
+		$this->handOutDocumentFields = $values;
+	}
+
 	public function createByBlock(
 		Item\Block $block,
 		Item\Field $field,
@@ -120,6 +128,20 @@ class FieldValue
 			$valueString = $block->data['text'] ?? null;
 
 			return is_string($valueString) ? new Item\Field\Value(0, text: $valueString) : null;
+		}
+
+		$parsed = NameHelper::parse($field->name);
+		if ($this->handOutDocumentFields !== null && str_starts_with($parsed['fieldCode'], 'SMART_B2E_DOC_'))
+		{
+			$key = DocumentFieldSnapshotService::makeKey(
+				$parsed['fieldCode'], $parsed['fieldType'], $parsed['subfieldCode'],
+			);
+			$text = $this->handOutDocumentFields[$key] ?? null;
+
+			return NameHelper::isValidFieldName($field->name)
+				&& is_string($text) && $text !== '' && mb_check_encoding($text, 'UTF-8')
+				? new Item\Field\Value(0, text: $text, trusted: false)
+				: null;
 		}
 
 		$this->correctBlockCodeByFieldCode($block, $document);
@@ -559,6 +581,143 @@ class FieldValue
 		return trim((string)preg_replace('/\s+/u', ' ', $value));
 	}
 
+	public function forDocumentReferenceCapture(Item\Document $source): static
+	{
+		$copy = clone $this;
+		$entityTypeId = $source->entityTypeId;
+		$entityId = $source->entityId;
+		$loaded = false;
+		$item = null;
+		$copy->documentReferenceItemReader = static function(
+			?\Bitrix\Crm\Service\Factory $factory,
+			Item\Document $document,
+		) use ($entityTypeId, $entityId, &$loaded, &$item): ?\Bitrix\Crm\Item {
+			if ($document->entityTypeId !== $entityTypeId || $document->entityId !== $entityId)
+			{
+				return null;
+			}
+			if (!$loaded && $factory !== null)
+			{
+				$item = $factory->getItem($entityId);
+				$loaded = true;
+			}
+
+			return $item;
+		};
+
+		return $copy;
+	}
+
+	public function createDocumentReferenceValue(Item\Document $source, string $fieldName): ?Item\Field\Value
+	{
+		if (
+			!$this->includeDocumentReferenceModule('crm')
+			|| $source->entityTypeId !== CCrmOwnerType::SmartB2eDocument
+			|| $source->entityId === null || $source->entityId <= 0
+			|| !NameHelper::isValidFieldName($fieldName)
+		)
+		{
+			return null;
+		}
+
+		$parsed = NameHelper::parse($fieldName);
+		$code = $parsed['fieldCode'];
+		if (!str_starts_with($code, 'SMART_B2E_DOC_'))
+		{
+			return null;
+		}
+		$name = substr($code, strlen('SMART_B2E_DOC_'));
+		$factory = $this->getDocumentReferenceFactory($source->entityTypeId);
+		if ($factory === null || !$factory->isFieldExists($name))
+		{
+			return null;
+		}
+		$isUserField = str_starts_with($name, 'UF_CRM_');
+		if ($isUserField)
+		{
+			$userType = $factory->getUserFields()[$name]['USER_TYPE_ID'] ?? null;
+			if (!in_array($userType, [
+				'string', 'date', 'datetime', 'integer', 'double', 'boolean', 'address', 'enumeration', 'crm_status',
+			], true))
+			{
+				return null;
+			}
+		}
+		$reader = $this->documentReferenceItemReader;
+		$item = $reader !== null ? $reader($factory, $source) : $factory->getItem($source->entityId);
+		if ($item === null)
+		{
+			return null;
+		}
+		try
+		{
+			$value = $item->get($name);
+		}
+		catch (Main\ArgumentException)
+		{
+			return null;
+		}
+		if ($value === null)
+		{
+			return null;
+		}
+		$type = $parsed['fieldType'];
+		if ($type === FieldType::ADDRESS)
+		{
+			if (
+				!$this->includeDocumentReferenceModule('fileman')
+				|| !$this->includeDocumentReferenceModule('location')
+				|| ($parsed['subfieldCode'] !== ''
+					&& !array_key_exists($parsed['subfieldCode'], FieldType::ADDRESS_SUBFIELD_MAP))
+				|| !is_string($value)
+			)
+			{
+				return null;
+			}
+
+			return $this->convertDocumentFieldValue($value, $type, $parsed['subfieldCode']);
+		}
+		$rawValues = is_array($value) ? $value : [$value];
+		if (is_array($value) && (!$isUserField || !array_is_list($value)))
+		{
+			return null;
+		}
+		foreach ($rawValues as $raw)
+		{
+			if (!is_scalar($raw) && $raw !== null && !$raw instanceof Main\Type\Date)
+			{
+				return null;
+			}
+		}
+		if (in_array($type, [FieldType::LIST, FieldType::ENUMERATION], true))
+		{
+			return is_array($value) ? null : $this->convertDocumentFieldValue($value, $type, '');
+		}
+
+		$text = $this->loadDocumentReferenceText($source, $code);
+
+		return isset($text['text']) && is_string($text['text'])
+			? new Item\Field\Value(0, text: $text['text'])
+			: null;
+	}
+
+	protected function includeDocumentReferenceModule(string $module): bool
+	{
+		return Main\Loader::includeModule($module);
+	}
+
+	protected function getDocumentReferenceFactory(int $entityTypeId): ?\Bitrix\Crm\Service\Factory
+	{
+		return \Bitrix\Crm\Service\Container::getInstance()->getFactory($entityTypeId);
+	}
+
+	protected function loadDocumentReferenceText(Item\Document $source, string $fieldCode): ?array
+	{
+		$item = $this->documentReferenceItemReader?->__invoke(null, $source);
+
+		return CRM::getEntityFieldValue($source->entityId, $fieldCode, $source->id, prefetchedItem: $item);
+	}
+
 	private function getDocumentFieldValue(
 		Item\Document $document,
 		string $fieldName,
@@ -569,6 +728,15 @@ class FieldValue
 		$factory = \Bitrix\Crm\Service\Container::getInstance()?->getFactory($document->entityTypeId);
 		$value = $factory->getItem($document->entityId)?->get($fieldName);
 
+		return $this->convertDocumentFieldValue($value, $fieldType, $subfieldCode);
+	}
+
+	private function convertDocumentFieldValue(
+		mixed $value,
+		string $fieldType,
+		string $subfieldCode,
+	): Item\Field\Value
+	{
 		if (
 			$fieldType === FieldType::ADDRESS
 			&& Main\Loader::includeModule('fileman')
@@ -581,7 +749,7 @@ class FieldValue
 		return new Item\Field\Value(0, text: (string)$value);
 	}
 
-	private function parseAddressSubfieldValue(mixed $value, string $subfieldCode): string
+	protected function parseAddressSubfieldValue(mixed $value, string $subfieldCode): string
 	{
 		[,,$addressId] = AddressType::parseValue($value);
 		if (!$addressId)
@@ -629,7 +797,7 @@ class FieldValue
 		}
 		if (in_array($entityTypeName, [CCrmOwnerType::SmartB2eDocumentName, CCrmOwnerType::SmartDocumentName], true))
 		{
-			return $document->id;
+			return $document->entityId;
 		}
 
 		return null;

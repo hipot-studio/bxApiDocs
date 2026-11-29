@@ -184,6 +184,18 @@ final class CoverageRepairer
 	private function collectTextNodes(DOM\Node $node): array
 	{
 		$result = [];
+		$this->appendTextNodes($node, $result);
+
+		return $result;
+	}
+
+	/**
+	 * Appends text nodes in document order into one shared accumulator.
+	 *
+	 * @param DOM\Node[] $result
+	 */
+	private function appendTextNodes(DOM\Node $node, array &$result): void
+	{
 		foreach ($node->getChildNodesArray() as $child)
 		{
 			if ($child->getNodeType() === DOM\Node::TEXT_NODE)
@@ -195,11 +207,9 @@ final class CoverageRepairer
 
 			if ($child instanceof DOM\Element)
 			{
-				$result = array_merge($result, $this->collectTextNodes($child));
+				$this->appendTextNodes($child, $result);
 			}
 		}
-
-		return $result;
 	}
 
 	/**

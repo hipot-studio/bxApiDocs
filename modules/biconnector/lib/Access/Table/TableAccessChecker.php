@@ -5,9 +5,13 @@ namespace Bitrix\BIConnector\Access\Table;
 use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Access\Model\TableAccessItem;
+use Bitrix\BIConnector\Access\Service\SourceAccessService;
 use Bitrix\BIConnector\Access\Service\TableGroupMembershipService;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\BIConnector\Configuration\Feature;
+use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
+use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceDatasetRelationTable;
+use Bitrix\BIConnector\ExternalSource\Type;
 use Bitrix\Main\ArgumentException;
 
 /**
@@ -43,6 +47,9 @@ final class TableAccessChecker
 	 */
 	private array $canDoAnswers = [];
 
+	/** @var array<string, bool> */
+	private array $storedTableAnswers = [];
+
 	public function __construct(private readonly ?int $userId = null)
 	{
 	}
@@ -55,6 +62,17 @@ final class TableAccessChecker
 		$this->isRestricted ??= Feature::isTablePermissionsEnabled();
 
 		return $this->isRestricted;
+	}
+
+	/**
+	 * Whether an action with a saved table has to be asked of canDo(): with the table axis on, and without it
+	 * where the source of the table may still refuse the user.
+	 *
+	 * @return bool
+	 */
+	public function checksTables(): bool
+	{
+		return $this->isRestricted() || SourceAccessService::getInstance()->limitsStoredTables($this->userId);
 	}
 
 	/**
@@ -105,6 +123,8 @@ final class TableAccessChecker
 	 * @param string $tableCode
 	 *
 	 * @return bool True when the action is allowed with the table, the overrides of the roles included.
+	 *     Without the table axis a table of a connection still needs the right to use the connection,
+	 *     see SourceAccessService::canWorkWithStoredTable().
 	 *
 	 * @throws ArgumentException
 	 */
@@ -114,7 +134,7 @@ final class TableAccessChecker
 
 		if (!$this->isRestricted())
 		{
-			return true;
+			return $this->canWorkWithStoredTable($tableCode);
 		}
 
 		$key = $action . "\0" . $tableCode;
@@ -124,6 +144,51 @@ final class TableAccessChecker
 		);
 
 		return $this->canDoAnswers[$key];
+	}
+
+	/**
+	 * Without the table axis: whether the source of the saved table lets the user work with it.
+	 * A code without a saved external table and a system table are not a matter of the sources.
+	 *
+	 * @param string $tableCode
+	 *
+	 * @return bool
+	 */
+	public function canWorkWithStoredTable(string $tableCode): bool
+	{
+		$service = SourceAccessService::getInstance();
+		if (!$service->limitsStoredTables($this->userId))
+		{
+			return true;
+		}
+
+		if (!isset($this->storedTableAnswers[$tableCode]))
+		{
+			$dataset = ExternalDatasetTable::getList([
+				'select' => ['ID', 'TYPE'],
+				'filter' => ['=NAME' => $tableCode],
+				'limit' => 1,
+			])->fetch();
+
+			$this->storedTableAnswers[$tableCode] =
+				!$dataset
+				|| $dataset['TYPE'] === Type::System->value
+				|| $service->canWorkWithStoredTable(self::getSourceIdOfDataset((int)$dataset['ID']), $this->userId)
+			;
+		}
+
+		return $this->storedTableAnswers[$tableCode];
+	}
+
+	private static function getSourceIdOfDataset(int $datasetId): int
+	{
+		$relation = ExternalSourceDatasetRelationTable::getList([
+			'select' => ['SOURCE_ID'],
+			'filter' => ['=DATASET_ID' => $datasetId],
+			'limit' => 1,
+		])->fetch();
+
+		return $relation ? (int)$relation['SOURCE_ID'] : 0;
 	}
 
 	/**

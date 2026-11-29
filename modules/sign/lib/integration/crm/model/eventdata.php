@@ -51,6 +51,20 @@ class EventData
 	public const TYPE_ON_CANCELED_BY_REVIEWER = 'TYPE_ON_CANCELED_BY_REVIEWER'; // log
 	public const TYPE_ON_CANCELED_BY_EDITOR = 'TYPE_ON_CANCELED_BY_EDITOR'; // log
 
+	/**
+	 * How the company finished an application of an employee without signing it. For the automation,
+	 * for the activity and for the handlers of the module event such a document ends exactly as a
+	 * signed one does; these types differ only in the record they leave in the history.
+	 *
+	 * @see \Bitrix\Sign\Service\Integration\Crm\B2eEventCreator::getOutcomeEventType()
+	 */
+	public const TYPE_ON_ACCEPTED_AUTOMATICALLY = 'TYPE_ON_ACCEPTED_AUTOMATICALLY'; // log
+	public const TYPE_ON_APPROVED_BY_REPRESENTATIVE = 'TYPE_ON_APPROVED_BY_REPRESENTATIVE'; // log
+	public const TYPE_ON_CANCELED_BY_REPRESENTATIVE = 'TYPE_ON_CANCELED_BY_REPRESENTATIVE'; // log
+
+	public const TYPE_ON_PROCESSING_TASK_CREATED = 'TYPE_ON_PROCESSING_TASK_CREATED'; // log
+	public const TYPE_ON_PROCESSING_TASK_FAILED = 'TYPE_ON_PROCESSING_TASK_FAILED'; // log
+
 	public const TYPE_ON_CONFIGURATION_ERROR = 'TYPE_ON_CONFIGURATION_ERROR';
 
 	public const TYPE_ON_DELIVERED = 'ON_DELIVERED';
@@ -63,6 +77,8 @@ class EventData
 	public const DATA_KEY_INITIATOR = 'initiator';
 	public const DATA_KEY_ANNULLED_MEMBERS_COUNT = 'annul.membersCount';
 	public const DATA_KEY_MEMBER_STATUS_CHANGED = 'member.statusChanged';
+	public const DATA_KEY_PROCESSING_TASK_ID = 'processing.taskId';
+	public const DATA_KEY_PROCESSING_TASK_TITLE = 'processing.taskTitle';
 
 	public const TYPE_ON_ERROR_SIGNING_EXPIRED = 'ON_ERROR_SIGNING_EXPIRED';
 	public const TYPE_ON_ERROR_REQUEST_ERROR = 'ON_ERROR_REQUEST_ERROR';

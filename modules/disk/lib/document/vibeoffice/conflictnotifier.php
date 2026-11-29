@@ -13,6 +13,11 @@ use Bitrix\Main\Result;
 
 final class ConflictNotifier
 {
+	public static function getNotificationTag(File $copy, int $recipientId): string
+	{
+		return 'DISK|VIBEOFFICE_CONFLICT|' . $copy->getId() . '|' . $recipientId;
+	}
+
 	/** @param DocumentSession[] $sessions */
 	public function notify(?File $original, File $copy, array $sessions, ?int $originalObjectId = null): Result
 	{
@@ -62,7 +67,7 @@ final class ConflictNotifier
 				'NOTIFY_EVENT' => 'files',
 				'NOTIFY_TYPE' => 'IM_NOTIFY_FROM',
 				'FROM_USER_ID' => $ownerId,
-				'NOTIFY_TAG' => 'DISK|VIBEOFFICE_CONFLICT|' . $copy->getId() . '|' . $recipientId,
+				'NOTIFY_TAG' => self::getNotificationTag($copy, $recipientId),
 				'NOTIFY_MESSAGE' => $message,
 				'NOTIFY_MESSAGE_OUT' => $messageOut,
 			]))

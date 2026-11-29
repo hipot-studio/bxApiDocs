@@ -12,7 +12,7 @@ class ActiveFieldAssembler extends FieldAssembler
 	{
 		$isActive = $value === 'Y';
 
-		return Chip\Chip::create([
+		$chip = Chip\Chip::create([
 			'text' => Loc::getMessage(
 					$isActive
 						? 'BICONNECTOR_SUPERSET_SOURCE_GRID_ACTIVE_YES'
@@ -23,5 +23,8 @@ class ActiveFieldAssembler extends FieldAssembler
 				: Chip\Design::TINTED_NO_ACCENT,
 			'size' => Chip\Size::SM,
 		])->render();
+
+		// The chip only shows the state of the row and does nothing, so it is not a stop of the keyboard.
+		return preg_replace('/\stabindex="0"/', '', $chip, 1) ?? $chip;
 	}
 }

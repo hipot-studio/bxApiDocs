@@ -147,8 +147,20 @@ class BlankRepository
 			->whereIn('ID', $ids)
 			->fetchCollection()
 		;
+		$fileIds = [];
+		foreach ($models->getAll() as $model)
+		{
+			foreach ($model->getFileId() ?? [] as $fileId)
+			{
+				$fileIds[] = (int)$fileId;
+			}
+		}
 
-		return $this->extractItemCollectionFromModelCollection($models, withFileContent: false);
+		return $this->extractItemCollectionFromModelCollection(
+			modelCollection: $models,
+			withFileContent: false,
+			fileMetadata: $this->loadFileMetadata($fileIds),
+		);
 	}
 
 	/**
@@ -200,12 +212,19 @@ class BlankRepository
 		return $model === null ? null : $this->extractItemFromModel($model);
 	}
 
-	private function extractItemFromModel(Internal\Blank $model, bool $withFileContent = true): Item\Blank
+	/**
+	 * @param array<int, array<string, mixed>>|null $fileMetadata
+	 */
+	private function extractItemFromModel(
+		Internal\Blank $model,
+		bool $withFileContent = true,
+		?array $fileMetadata = null,
+	): Item\Blank
 	{
 		$fileIds = $model->getFileId() ?? [];
 		$files = $withFileContent
 			? $this->hydrateFilesWithContent($fileIds)
-			: $this->hydrateFilesFromMetadata($fileIds)
+			: $this->hydrateFilesFromMetadata($fileIds, $fileMetadata ?? $this->loadFileMetadata($fileIds))
 		;
 
 		return new Item\Blank(
@@ -259,13 +278,14 @@ class BlankRepository
 	 * because one of the two went missing.
 	 *
 	 * @param list<int> $fileIds
+	 * @param array<int, array<string, mixed>> $fileMetadata
 	 */
-	private function hydrateFilesFromMetadata(array $fileIds): Item\Fs\FileCollection
+	private function hydrateFilesFromMetadata(array $fileIds, array $fileMetadata): Item\Fs\FileCollection
 	{
 		$files = new Item\Fs\FileCollection();
 		foreach ($fileIds as $fileId)
 		{
-			$fileArray = \CFile::GetFileArray($fileId);
+			$fileArray = $fileMetadata[$fileId] ?? null;
 			if (!is_array($fileArray))
 			{
 				return new Item\Fs\FileCollection();
@@ -299,6 +319,35 @@ class BlankRepository
 		}
 
 		return $files;
+	}
+
+	/**
+	 * @param list<int> $fileIds
+	 * @return array<int, array<string, mixed>>
+	 */
+	protected function loadFileMetadata(array $fileIds): array
+	{
+		$fileIds = array_values(array_unique(array_filter(
+			$fileIds,
+			static fn(int $fileId): bool => $fileId > 0,
+		)));
+		if ($fileIds === [])
+		{
+			return [];
+		}
+
+		$metadata = [];
+		$rows = \CFile::GetList([], ['@ID' => $fileIds]);
+		while ($row = $rows->Fetch())
+		{
+			$fileId = (int)($row['ID'] ?? 0);
+			if ($fileId > 0)
+			{
+				$metadata[$fileId] = $row;
+			}
+		}
+
+		return $metadata;
 	}
 
 	/**
@@ -387,14 +436,22 @@ class BlankRepository
 		return Internal\BlankTable::delete($blankId);
 	}
 
+	/**
+	 * @param array<int, array<string, mixed>>|null $fileMetadata
+	 */
 	private function extractItemCollectionFromModelCollection(
 		Internal\BlankCollection $modelCollection,
 		bool $withFileContent = true,
+		?array $fileMetadata = null,
 	): Item\BlankCollection
 	{
 		$models = $modelCollection->getAll();
 		$items = array_map(
-			fn(Internal\Blank $model): Item\Blank => $this->extractItemFromModel($model, $withFileContent),
+			fn(Internal\Blank $model): Item\Blank => $this->extractItemFromModel(
+				$model,
+				$withFileContent,
+				$fileMetadata,
+			),
 			$models
 		);
 

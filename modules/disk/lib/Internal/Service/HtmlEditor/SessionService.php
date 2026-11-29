@@ -11,11 +11,8 @@ use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\DocumentSessionContext;
 use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\File;
-use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
-use Bitrix\Disk\Internal\Service\Restrictions\EditingRestrictionResolver;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\Security\SecurityContext;
-use Bitrix\Disk\Security\DiskSecurityContext;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\TransactionException;
@@ -112,7 +109,7 @@ final class SessionService
 			{
 				return $this->error(self::ERROR_SESSION_BUSY);
 			}
-			$availability = $this->validateAvailability($realFile, $securityContext, $attachedObject);
+			$availability = (new AvailabilityService())->validate($realFile, $securityContext, $attachedObject);
 			if (!$availability->isSuccess())
 			{
 				return $availability;
@@ -160,7 +157,7 @@ final class SessionService
 
 				return $this->error(self::ERROR_ACCESS_DENIED);
 			}
-			$availability = $this->validateAvailability($lockedFile, $lockedSecurityContext, $attachedObject);
+			$availability = (new AvailabilityService())->validate($lockedFile, $lockedSecurityContext, $attachedObject);
 			if (!$availability->isSuccess())
 			{
 				$this->rollback($connection);
@@ -250,14 +247,17 @@ final class SessionService
 			return $this->error(self::ERROR_SESSION_EXPIRED);
 		}
 
-		$availability = $this->validateAvailability(
+		$availability = (new AvailabilityService())->validate(
 			$session->getFile(),
 			$securityContext,
 			$context->getAttachedObject(),
 		);
 		if (!$availability->isSuccess())
 		{
-			$session->setAsNonActive();
+			if ($availability->getError()?->getCode() !== 'file_locked')
+			{
+				$session->setAsNonActive();
+			}
 
 			return $availability;
 		}
@@ -321,71 +321,23 @@ final class SessionService
 		return (new Result())->setData(['state' => $this->makeState($session, $context)]);
 	}
 
-	/** Called only while holding the real file row lock. */
-	public function renewForAiTransfer(int $realFileId, int $userId): Result
-	{
-		$file = File::loadById($realFileId);
-		$session = DocumentSession::load([
-			'=OBJECT_ID' => $realFileId,
-			'=USER_ID' => $userId,
-			'=SERVICE' => DocumentService::HtmlEditor->value,
-			'=TYPE' => DocumentSession::TYPE_EDIT,
-			'=STATUS' => DocumentSession::STATUS_ACTIVE,
-			'VERSION_ID' => null,
-		]);
-		if (!$file || !$session)
-		{
-			return $this->error(self::ERROR_ACCESS_DENIED);
-		}
-		$context = $session->getContext();
-		if ($context === null || $this->isExpired($context))
-		{
-			return $this->error(self::ERROR_SESSION_EXPIRED);
-		}
-		$attachedObjectId = $context->getAttachedObjectId();
-		$attachedObject = $context->getAttachedObject();
-		if (
-			$context->getObjectId() !== $realFileId
-			|| ($attachedObjectId !== null && $attachedObject === null)
-			|| ($attachedObject !== null && (
-				$attachedObject->isSpecificVersion()
-				|| (int)$attachedObject->getFile()->getRealObjectId() !== $realFileId
-			))
-		)
-		{
-			return $this->error(self::ERROR_ACCESS_DENIED);
-		}
-		$securityContext = $file->getStorage()?->getProxyType()->getSecurityContextByUser($userId);
-		if ($securityContext === null)
-		{
-			return $this->error(self::ERROR_ACCESS_DENIED);
-		}
-		if ($securityContext instanceof DiskSecurityContext)
-		{
-			$securityContext->checkUnifiedLink($context->isHtmlUnifiedLinkValidated());
-		}
-		$availability = $this->validateAvailability($file, $securityContext, $attachedObject);
-		if (!$availability->isSuccess())
-		{
-			return $availability;
-		}
-
-		$expiresAt = ($this->clock)() + self::TTL;
-		$context->setHtmlEditorState($context->getHtmlBaselineVersion(), $expiresAt);
-		$result = DocumentSessionTable::update($session->getId(), ['CONTEXT' => $context->toJson()]);
-		if (!$result->isSuccess())
-		{
-			return (new Result())->addErrors($result->getErrors());
-		}
-
-		return (new Result())->setData(['expiresAt' => $expiresAt]);
-	}
-
-	public function getOwnedState(File $file, SecurityContext $securityContext, string $sessionHash): Result
+	public function getOwnedState(
+		File $file,
+		SecurityContext $securityContext,
+		string $sessionHash,
+		?int $attachedObjectId = null,
+		bool $shouldCheckUnifiedLink = false,
+	): Result
 	{
 		$session = $this->findOwnedSession($file, $securityContext, $sessionHash);
 		$context = $session?->getContext();
-		if ($session === null || $context === null)
+		if (
+			$session === null || $context === null
+			|| $context->getObjectId() !== (int)$file->getRealObjectId()
+			|| $context->getAttachedObjectId() !== $attachedObjectId
+			|| $context->isHtmlUnifiedLinkValidated() !== $shouldCheckUnifiedLink
+			|| $context->getHtmlBaselineVersion() === null
+		)
 		{
 			return $this->error(self::ERROR_ACCESS_DENIED);
 		}
@@ -395,51 +347,9 @@ final class SessionService
 				? SessionState::STATUS_ACTIVE
 				: SessionState::STATUS_EXPIRED,
 			'expiresAt' => gmdate('c', (int)$context->getHtmlExpiresAt()),
+			'globalContentVersion' => $context->getHtmlBaselineVersion(),
+			'currentGlobalContentVersion' => (int)$file->getGlobalContentVersion(),
 		]]);
-	}
-
-	private function validateAvailability(
-		File $file,
-		SecurityContext $securityContext,
-		?AttachedObject $attachedObject,
-	): Result
-	{
-		if (!Configuration::isEnabledHtmlEditor())
-		{
-			return $this->error(self::ERROR_FEATURE_DISABLED);
-		}
-		if ($file->isDeleted())
-		{
-			return $this->error(self::ERROR_ACCESS_DENIED);
-		}
-		if (
-			!$file->canUpdate($securityContext)
-			&& !($attachedObject && $attachedObject->canUpdate($securityContext->getUserId()))
-		)
-		{
-			return $this->error(self::ERROR_ACCESS_DENIED);
-		}
-		if (!HtmlViewerPolicy::isViewableFile($file))
-		{
-			return $this->error(self::ERROR_UNSUPPORTED_FORMAT);
-		}
-		$lock = Configuration::isEnabledObjectLock() ? $file->getLock() : null;
-		if ($lock && $lock->isExclusive() && !$lock->canUnlock($securityContext->getUserId()))
-		{
-			return $this->error(self::ERROR_FILE_LOCKED);
-		}
-
-		$refusal = (new EditingRestrictionResolver())->findRefusal($file->getName(), $file);
-		if ($refusal?->getCode() === File::ERROR_FORMAT_RESTRICTED)
-		{
-			return $this->error(self::ERROR_FORMAT_RESTRICTED);
-		}
-		if ($refusal?->getCode() === File::ERROR_PERSONAL_QUOTA_EXCEEDED)
-		{
-			return $this->error(self::ERROR_PERSONAL_QUOTA_EXCEEDED);
-		}
-
-		return new Result();
 	}
 
 	private function expireHtmlSessions(int $objectId, int $now): void

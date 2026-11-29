@@ -145,7 +145,7 @@ class Save implements Contract\Operation
 
 			Container::instance()
 				->getLogger('B2e')
-				->warning(
+				->error(
 					'sign b2e receipt marks SC-001 delivery failed: documentId=' . $document->id
 					. ', memberId=' . $member->id
 					. ', errorCodes=' . $errorCodes,

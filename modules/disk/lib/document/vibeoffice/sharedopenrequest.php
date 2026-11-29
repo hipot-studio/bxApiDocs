@@ -19,7 +19,7 @@ final class SharedOpenRequest
 		return self::hasOnly($body, ['user', 'grant', 'document', 'editor', 'host_open_id', 'client'])
 			&& self::hasOnly($body['user'] ?? null, ['id', 'name'])
 			&& self::hasOnly($body['grant'] ?? null, ['mode', 'expires_at'])
-			&& self::hasOnly($body['document'] ?? null, ['title', 'permissions', 'url', 'filetype'])
+			&& self::hasOnly($body['document'] ?? null, ['title', 'permissions', 'url', 'filetype', 'source_version'])
 			&& self::hasOnly($body['document']['permissions'] ?? null, ['chat', 'download', 'print'])
 			&& self::hasOnly($body['editor'] ?? null, ['lang', 'ui'])
 			&& self::hasOnly($body['editor']['ui'] ?? null, ['shell', 'mode'])

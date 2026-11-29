@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Internal\Operation\Builder\Dashboard;
 
+use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\User;
@@ -132,6 +133,7 @@ final class GetFilterValuesOperation
 
 		$response = IntegratorFactory::getInstance()->getFilterValues(
 			$supersetUser,
+			CompanyStructureFullAccessPolicy::forUser($userId),
 			$externalId,
 			$filterColumn,
 			$supersetFilters,

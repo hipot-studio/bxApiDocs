@@ -240,6 +240,8 @@ final class InterruptedSessionService
 			'filter' => [
 				'=EXTERNAL_HASH' => $externalHash,
 				'=TYPE' => DocumentSessionTable::TYPE_EDIT,
+				// a participant whose rights were revoked is out of the editing, the same as with his row deleted
+				'!=STATUS' => DocumentSessionTable::STATUS_DROP_PENDING,
 			],
 		]);
 	}

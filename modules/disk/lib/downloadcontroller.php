@@ -225,21 +225,30 @@ class DownloadController extends Internals\Controller
 
 			return;
 		}
+		$fileData = null;
 		if ($result->getData()['synchronized'])
 		{
-			$file = File::loadById((int)$this->file->getId(), ['STORAGE']);
-			if (!$file || (int)$file->getRealObjectId() !== (int)$this->file->getRealObjectId()
-				|| ($file instanceof FileLink && !$file->getRealObject()))
+			$fileData = Document\Vibeoffice\SavedDownloadSynchronizer::readOnPrimary(function () {
+				$file = File::loadById((int)$this->file->getId(), ['STORAGE']);
+				if (!$file || (int)$file->getRealObjectId() !== (int)$this->file->getRealObjectId()
+					|| ($file instanceof FileLink && !$file->getRealObject()))
+				{
+					return null;
+				}
+				$this->file = $file;
+				$this->checkPermissions(true);
+
+				return $file->getFile();
+			});
+			if (!is_array($fileData) || $fileData === [])
 			{
 				$this->sendDownloadUnavailableResponse();
 
 				return;
 			}
-			$this->file = $file;
-			$this->checkPermissions(true);
 		}
 
-		$fileData = $this->file->getFile();
+		$fileData ??= $this->file->getFile();
 		\CFile::viewByUser($fileData, array('force_download' => true, 'cache_time' => Configuration::DEFAULT_CACHE_TIME, 'attachment_name' => $this->file->getName()));
 	}
 

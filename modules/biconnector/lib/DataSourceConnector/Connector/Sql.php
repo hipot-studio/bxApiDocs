@@ -8,6 +8,10 @@ use Bitrix\Main\Error;
 use Bitrix\BIConnector\Aggregate;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\DataSourceConnector\Aggregation;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsApplyException;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsMasker;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsScope;
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsSqlCompiler;
 use Bitrix\BIConnector\DB\BiAggregationDialectInterface;
 use Bitrix\Main\DB;
 
@@ -18,6 +22,9 @@ class Sql extends Base
 	private const ABORT_CHECK_DB_ROW_INTERVAL = 500;
 
 	protected ?string $biQueryError = null;
+
+	/** Hides the condition on the rows of the query being executed; null when it has none. */
+	protected ?RlsMasker $queryMasker = null;
 
 	/**
 	 * Aggregation is delegated only when the connection is available and its helper implements the
@@ -82,6 +89,50 @@ class Sql extends Base
 		$builder = new Aggregation\SqlBuilder($dialect, $schema, $this->getDateFormats());
 
 		return $builder->build($request, $whereClause, $joins);
+	}
+
+	/**
+	 * Compiles the condition on the rows in the dialect of the connection and registers the joins of its fields.
+	 *
+	 * @throws RlsApplyException
+	 */
+	protected function applyRlsScope(RlsScope $scope, \CBIConnectorSqlBuilder $builder): void
+	{
+		// The branches of a UNION read other tables the condition is not compiled for.
+		if (!empty($this->rawInfo['UNIONS']))
+		{
+			throw new RlsApplyException(RlsScope::REASON_UNIONS_UNSUPPORTED);
+		}
+
+		$predicate = $scope->getConditions();
+		if ($predicate === null)
+		{
+			throw new RlsApplyException(RlsScope::REASON_COMPILE_FAILED);
+		}
+
+		try
+		{
+			$connection = $this->getConnection();
+		}
+		catch (\Throwable)
+		{
+			$connection = null;
+		}
+
+		if ($connection === null)
+		{
+			throw new RlsApplyException(RlsScope::REASON_DIALECT_UNSUPPORTED);
+		}
+
+		$compiler = new RlsSqlCompiler($connection, $this->isRlsDatabaseCollationTrusted());
+
+		$this->rlsCondition = $compiler->compile(
+			$predicate,
+			$this->rawInfo['FIELDS'] ?? [],
+			$this->rawInfo['GROUP'] ?? [],
+		);
+
+		$this->registerRlsConditionFields($builder);
 	}
 
 	/**
@@ -180,6 +231,7 @@ class Sql extends Base
 	): \Generator
 	{
 		$result = new Result();
+		$this->queryMasker = null;
 		$data = $this->getFormattedData($parameters, $dateFormats);
 		if (isset($data['error']))
 		{
@@ -188,10 +240,16 @@ class Sql extends Base
 			return $result;
 		}
 
+		$this->queryMasker = $data['rlsMasker'] ?? null;
+
 		$resultQuery = $this->biQuery($data['sql']);
 		if (!$resultQuery)
 		{
-			$result->addError(new Error('SQL_ERROR', 0, ['description' => $this->getQueryErrorMessage()]));
+			$result->addError(new Error(
+				'SQL_ERROR',
+				0,
+				['description' => $this->maskQueryError($this->getQueryErrorMessage())],
+			));
 
 			return $result;
 		}
@@ -384,7 +442,9 @@ class Sql extends Base
 				new Error(
 					'SQL_ERROR',
 					0,
-					['description' => $exception->getDatabaseMessage() ?: $exception->getMessage()],
+					['description' => $this->maskQueryError(
+						$exception->getDatabaseMessage() ?: $exception->getMessage()
+					)],
 				),
 			);
 		}
@@ -392,7 +452,7 @@ class Sql extends Base
 		{
 			\AddMessage2Log(
 				'biconnector: unexpected failure while reading the query result of dataset "'
-				. $this->name . '": ' . $exception,
+				. $this->name . '": ' . $this->maskQueryError((string)$exception),
 				'biconnector',
 			);
 
@@ -407,9 +467,19 @@ class Sql extends Base
 	}
 
 	/**
+	 * The text of an error of the database without the values of the condition on the rows.
+	 */
+	protected function maskQueryError(string $text): string
+	{
+		return $this->queryMasker?->maskErrorText($text) ?? $text;
+	}
+
+	/**
 	 * @param \CBIConnectorSqlBuilder $builder
 	 * @param array $tableInfo
 	 * @param array|null $where
+	 * @param array|null $queryParameters
+	 * @param string|null $rlsCondition Compiled condition on the rows, null when there is none.
 	 *
 	 * @return string
 	 */
@@ -417,7 +487,8 @@ class Sql extends Base
 		\CBIConnectorSqlBuilder $builder,
 		array $tableInfo,
 		?array $where = null,
-		?array $queryParameters = null
+		?array $queryParameters = null,
+		?string $rlsCondition = null,
 	): string
 	{
 		$additionalJoins = $builder->GetJoins();
@@ -426,9 +497,20 @@ class Sql extends Base
 		$whereJoints = null;
 		if ($where)
 		{
+			// GetQuery() resets the joins, so the fields of the condition are registered again after it.
 			$queryWhere = $builder->GetQuery($where);
+			$this->registerRlsConditionFields($builder);
 			$whereJoints = $builder->GetJoins();
 		}
+		elseif ($rlsCondition !== null)
+		{
+			// Only the joins of the condition: the ones of the selected fields do not belong to the subquery.
+			$builder->GetQuery([]);
+			$this->registerRlsConditionFields($builder);
+			$whereJoints = $builder->GetJoins();
+		}
+
+		$queryWhere = self::joinRlsCondition($queryWhere, $rlsCondition);
 
 		$limit = null;
 		$limitSubQuery = null;
@@ -498,6 +580,23 @@ class Sql extends Base
 			. (empty($limitSubQuery) && !empty($limit) ? "\n {$limit}" : '')
 			. "\n"
 		;
+	}
+
+	private function registerRlsConditionFields(\CBIConnectorSqlBuilder $builder): void
+	{
+		foreach ($this->rlsCondition?->fieldCodes ?? [] as $fieldCode)
+		{
+			$builder->RegisterFilterField($fieldCode);
+		}
+	}
+
+	/**
+	 * Whether a string column without a declared collation has the collation of the database; when it has not,
+	 * a case insensitive comparison goes through LOWER().
+	 */
+	protected function isRlsDatabaseCollationTrusted(): bool
+	{
+		return true;
 	}
 
 	private function getUnionQuery(\CBIConnectorSqlBuilder $builder, array $unions): string

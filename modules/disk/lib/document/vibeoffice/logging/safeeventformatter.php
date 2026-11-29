@@ -42,6 +42,13 @@ final class SafeEventFormatter
 		'fallback_view_attempts', 'fallback_cleanup_ok',
 	];
 
+	private const OPEN_RECOVERY_CODES = [
+		'open_operation_sealed', 'open_recovery_attempt_missing', 'connection_binding_pending',
+		'open_authority_mismatch', 'open_recovery_pending', 'open_recovery_budget_exhausted',
+		'open_recovery_unsupported', 'open_recovery_transport_unknown', 'open_operation_unresolved',
+		'open_operation_expired', 'saved_state_unknown',
+	];
+
 	private const OPEN_REGISTRY_REASONS = [
 		'token_expired', 'token_age_unknown', 'fingerprint_mismatch', 'attempt_state_unknown', 'attempt_stopped',
 		'outstanding_limit_reached', 'attempt_not_openable', 'session_inactive', 'registry_write_failed',
@@ -57,7 +64,15 @@ final class SafeEventFormatter
 			...self::OPEN_REFUSAL_FIELDS,
 			...self::OPEN_FALLBACK_FIELDS,
 			'closed_recovery_outstanding',
+			'open_attempt_kind',
+			'recovery_stage', 'recovery_reason',
 		],
+		'vibeoffice open error screen' => ['screen_kind', 'trace_id', 'document_session_id'],
+		'vibeoffice pull retry decision' => [
+			'trace_id', 'document_session_id', 'open_attempt_kind', 'screen_kind',
+			'retry_scheduled', 'retry_reason', 'retry_after_s', 'retry_target_available',
+		],
+		'vibeoffice admission refused' => ['admission_code', 'trace_id'],
 		'vibeoffice editor failure' => self::EDITOR_FIELDS,
 		'vibeoffice editor recovered' => self::EDITOR_FIELDS,
 		'vibeoffice editor recovery risk' => self::EDITOR_FIELDS,
@@ -84,7 +99,14 @@ final class SafeEventFormatter
 			'transport_dns_ms', 'transport_connect_ms', 'transport_tls_ms', 'transport_first_byte_ms',
 			'conflict_code_state', 'retry_after_s',
 		],
-		'vibeoffice state' => ['operation', 'code', 'document_session_id', 'exception_class'],
+		'vibeoffice egress' => [
+			'result', 'httpStatus', 'duration_ms', 'file_size', 'bytes_sent', 'client_aborted',
+			'storage', 'delivery', 'source_version_prefix', 'document_correlation_id', 'version_request',
+		],
+		'vibeoffice state' => [
+			'operation', 'code', 'document_session_id', 'exception_class', 'delivery_id', 'terminal_debt_kind',
+			'stage', 'httpStatus', 'platformCode', 'document_correlation_id',
+		],
 		'vibeoffice finalizer' => ['operation', 'code', 'document_session_id', 'exception_class'],
 		'vibeoffice component' => ['operation', 'code', 'document_session_id', 'exception_class'],
 		'vibeoffice maintenance' => [
@@ -114,6 +136,11 @@ final class SafeEventFormatter
 		'unsupported_filetype', 'no_capacity', 'saving_in_progress',
 		'session_closing', 'open_in_progress', 'failover_in_progress', 'open_session_closed',
 		'not_active', 'no_editor_session', 'editor_key_mismatch', 'open_identity_mismatch', 'stale_attempt',
+		'pull_failed', 'pull_timeout', 'room_not_absent', 'open_operation_sealed',
+		'document_key_retired', 'retirement_not_ready', 'recovery_changed', 'snapshot_unavailable',
+		'snapshot_origin_unknown', 'snapshot_superseded', 'placement_changed', 'placement_unproven',
+		'save_delivery_unavailable', 'save_recovery_obsolete', 'save_delivery_exhausted',
+		'snapshot_digest_mismatch', 'snapshot_verification_pending', 'foreign_scope', 'stale_snapshot',
 	];
 
 	private const CODES_BY_EVENT = [
@@ -122,29 +149,36 @@ final class SafeEventFormatter
 			'vibeoffice_open_deadline', 'open_access_revoked', 'open_identity_mismatch',
 			'vibeoffice_session_closed', 'open_failed', 'open_exception',
 			'open_load_refused', 'open_prefilter_refused', 'handler_not_configured',
-			'open_session_missing', 'open_refresh_failed',
+			'open_session_missing', 'open_refresh_failed', 'vibeoffice_transport_unknown',
+			'vibeoffice_connecting',
+			...self::OPEN_RECOVERY_CODES,
 		],
 		'vibeoffice webhook received' => [
+			'departing_window_closed',
 			'bad_signature', 'invalid_http_method', 'invalid_content_type',
 			'invalid_delivery', 'invalid_payload', 'vibeoffice_saved_not_applied',
-			'duplicate', 'ignored', 'webhook_failed', 'webhook_exception',
+			'duplicate', 'ignored', 'webhook_failed', 'webhook_exception', 'file_in_trash',
 		],
 		'vibeoffice webhook diagnostic' => [
 			'permanent_refusal', 'session_missing', 'file_missing', 'file_too_large',
 			'save_refused', 'ignored', 'unsupported_event', 'delivery_exception', 'notification_skipped',
-			'webhook_policy_unavailable',
+			'webhook_policy_unavailable', 'save_deferred',
 		],
 		'vibeoffice platform request' => [
 			'vibeoffice_open_deadline', 'vibeoffice_deadline_transport', 'request_encode_failed',
 			'vibeoffice_transport_unknown', 'platform_refused', 'response_invalid',
 			'protocol_exception',
 		],
-		'vibeoffice state' => ['state_failed', 'state_exception'],
-		'vibeoffice finalizer' => ['finalizer_failed', 'finalizer_exception'],
+		'vibeoffice state' => [
+			'state_failed', 'state_exception', 'terminal_proof_deferred', 'transition_busy', 'transition_proof_stored',
+			'save_recovery_retired', 'save_recovery_blocked', 'save_recovery_copy_stored',
+			'save_recovery_notify_failed', 'historical_recovery_confirmed', 'historical_recovery_blocked',
+		],
+		'vibeoffice finalizer' => ['finalizer_failed', 'finalizer_exception', 'stale_shell_deactivated'],
 		'vibeoffice component' => ['component_failed', 'component_exception', 'view_sync_failed'],
 		'vibeoffice maintenance' => [
 			'maintenance_failed', 'maintenance_exception', 'maintenance_time_limit', 'maintenance_busy',
-			'shared_access_profile_exceeded', 'shared_gc_history_index_missing',
+			'shared_access_profile_exceeded', 'shared_gc_history_index_missing', 'cloud_domain_mismatch',
 		],
 	];
 
@@ -157,12 +191,35 @@ final class SafeEventFormatter
 		'validation_failed', 'url_rejected', 'download_failed', 'downloaded_file_unreadable',
 		'file_too_large', 'format_restricted', 'quota_exceeded', 'state_missing', 'session_missing', 'file_missing',
 		'scope_unwritable', 'read_only_scope', 'staged_file_missing', 'owner_missing',
-		'snapshot_identity_mismatch', 'lock_timeout',
-		'invalid_object_id',
+		'snapshot_identity_mismatch', 'lock_timeout', 'invalid_object_id', 'file_in_trash',
 		'stage_file_failed', 'version_write_failed', 'ledger_write_failed', 'finalization_failed',
 		'notification_failed', 'notification_result_deleted', 'model_reason_missing', 'unknown_failure',
 		'policy_db_error', 'policy_binding_missing', 'policy_binding_invalid', 'policy_row_missing',
 		'policy_row_invalid', 'policy_fence_invalid', 'policy_transaction_active', 'db_error',
+	];
+
+	private const TRANSITION_STAGES = [
+		'precondition', 'file_missing', 'state_unknown', 'budget_expired', 'forcesave_refused',
+		'untrusted_transport', 'saved_state_failed', 'saved_state_not_ready', 'placement_mismatch', 'close_delivery_missing',
+		'lock_timeout', 'proof_refused', 'proof', 'not_settled', 'exception',
+		'confirmation_scope', 'retirement_proof_failed',
+	];
+
+	private const SAVE_RECOVERY_STAGES = [
+		'state_unknown', 'file_missing', 'access_changed', 'exception',
+		'lookup_failed', 'prepare_failed', 'reference_mismatch', 'terminal_debt', 'owner_missing',
+		'replay_schedule_failed', 'copy_unavailable', 'copy_offer_failed', 'copy_stage_failed',
+		'copy_store_failed', 'copy_commit_unknown', 'staged_cleanup_failed', 'copy_stored', 'copy_missing',
+		'copy_confirmation_failed', 'copy_retirement_failed', 'retirement_scope_changed',
+		'local_retirement_failed', 'retirement_unconfirmed', 'notification_failed',
+		'document_key_retired', 'copy_preserved', 'no_open_obligation', 'save_refused', 'foreign_scope',
+		'save_recovery_obsolete', 'save_delivery_exhausted', 'snapshot_unavailable', 'stale_snapshot',
+		'snapshot_origin_unknown', 'snapshot_superseded', 'placement_changed', 'placement_unproven',
+		'save_delivery_unavailable', 'recovery_changed', 'changes_unavailable', 'history_unavailable',
+	];
+
+	private const TERMINAL_DEBT_KINDS = [
+		'open_pending', 'open_attempt', 'session_unbound', 'placement_active', 'local_debt', 'delivery_unsettled',
 	];
 
 	private const MAX_OWNER_CANDIDATES = 20;
@@ -177,6 +234,8 @@ final class SafeEventFormatter
 			'scope_mismatch', 'object_exists', 'delivery_missing', 'delivery_mismatch', 'delivery_status_mismatch',
 			'delivery_has_result', 'snapshot_not_newer', 'snapshot_receipt_exists', 'ledger_write_failed',
 			'transaction_failed', 'state_missing', 'lock_timeout',
+			'legacy_binding_missing', 'legacy_binding_mismatch',
+			'legacy_generation_unconfirmed', 'legacy_namespace_mismatch',
 		],
 	];
 	private const OWNER_CANDIDATE_FIELDS = [
@@ -198,6 +257,12 @@ final class SafeEventFormatter
 		'/v1/documents/{docKey}/grants',
 		'/v1/documents/{docKey}/grants/{userId}',
 		'/v1/documents/{docKey}/forcesave',
+		'/v1/documents/{docKey}/saved-state',
+		'/v1/documents/{docKey}/save-recovery',
+		'/v1/documents/{docKey}/save-recovery/copy',
+		'/v1/documents/{docKey}/save-recovery/preserve',
+		'/v1/documents/{docKey}/retire-absent',
+		'/v1/documents/{docKey}/retire-retained',
 		'/v1/documents/{docKey}/meta',
 		'/v1/convert',
 		'/v1/documents/{docKey}/versions/sign-urls',
@@ -296,10 +361,69 @@ final class SafeEventFormatter
 
 	private function renderField(string $event, string $name, mixed $value, array $fields): string
 	{
+		if ($event === 'vibeoffice pull retry decision')
+		{
+			if (in_array($name, ['retry_scheduled', 'retry_target_available'], true))
+			{
+				return is_bool($value) ? ($value ? 'true' : 'false') : 'null';
+			}
+			$enums = [
+				'open_attempt_kind' => ['first', 'pull_retry'],
+				'screen_kind' => ['pull-loading', 'pull-timeout'],
+				'retry_reason' => [
+					'retry_after_valid', 'already_retried', 'retry_target_missing', 'retry_after_unusable',
+				],
+			];
+			if (isset($enums[$name]))
+			{
+				return in_array($value, $enums[$name], true) ? $value : 'null';
+			}
+			if ($name === 'retry_after_s')
+			{
+				return $this->renderDiagnosticInteger($value, 1, 2147483647);
+			}
+		}
+		if ($event === 'vibeoffice admission refused' && $name === 'admission_code')
+		{
+			return \Bitrix\Disk\Document\Vibeoffice\OpenFailureScreen::admissionCode($value);
+		}
+		if ($event === 'vibeoffice state' && $name === 'terminal_debt_kind')
+		{
+			return in_array($value, self::TERMINAL_DEBT_KINDS, true) ? $value : 'null';
+		}
+		if ($event === 'vibeoffice state' && $name === 'stage')
+		{
+			$stages = ($fields['operation'] ?? null) === 'save_recovery'
+				? self::SAVE_RECOVERY_STAGES : self::TRANSITION_STAGES;
+
+			return in_array($value, $stages, true) ? $value : 'null';
+		}
+
+		if ($name === 'screen_kind')
+		{
+			return in_array($value, ['not-found', 'cloud-error'], true) ? $value : 'null';
+		}
+
 		if ($event === 'vibeoffice open' && $name === 'closed_recovery_outstanding')
 		{
 			return is_int($value) && $value >= 0 && $value <= OpenAttemptState::MAX_OUTSTANDING
 				? (string)$value : 'null';
+		}
+		if ($event === 'vibeoffice open' && $name === 'open_attempt_kind')
+		{
+			return in_array($value, ['first', 'pull_retry'], true) ? $value : 'null';
+		}
+		if ($event === 'vibeoffice open' && $name === 'recovery_stage')
+		{
+			return in_array($value, ['selection', 'authorize', 'claim', 'resolve', 'apply', 'open_successor'], true)
+				? $value : 'null';
+		}
+		if ($event === 'vibeoffice open' && $name === 'recovery_reason')
+		{
+			return is_string($value)
+				&& ($value === 'recovered' || in_array($value, self::CODES_BY_EVENT[$event], true)
+					|| $this->isOpenFailureCode($value))
+				? $value : 'null';
 		}
 
 		if ($event === 'vibeoffice open' && in_array($name, self::OPEN_REFUSAL_FIELDS, true))
@@ -322,6 +446,10 @@ final class SafeEventFormatter
 			{
 				return 'null';
 			}
+		}
+		if ($event === 'vibeoffice egress' && $name !== 'document_correlation_id')
+		{
+			return $this->renderEgressField($name, $value);
 		}
 		if ($event === 'vibeoffice webhook diagnostic')
 		{
@@ -552,7 +680,9 @@ final class SafeEventFormatter
 			$values = match ($event)
 			{
 				'vibeoffice maintenance' => ['ok', 'incomplete', 'busy', 'error'],
-				'vibeoffice webhook received' => ['applied', 'duplicate', 'bad_signature', 'refused', 'error', 'ignored'],
+				'vibeoffice webhook received' => [
+					'applied', 'duplicate', 'bad_signature', 'refused', 'error', 'ignored', 'deferred',
+				],
 				'vibeoffice platform request' => ['ok', 'refused', 'error', 'not_sent'],
 				default => ['ok', 'refused', 'error'],
 			};
@@ -576,14 +706,19 @@ final class SafeEventFormatter
 		}
 		if ($name === 'operation')
 		{
-			if ($event === 'vibeoffice state' && $value === 'refuse_open')
+			if ($event === 'vibeoffice state' && in_array($value, [
+				'refuse_open', 'transition', 'historical_confirmation', 'save_recovery',
+			], true))
 			{
 				return $value;
 			}
 			if ($event === 'vibeoffice maintenance')
 			{
 				return is_string($value)
-					&& in_array($value, ['run', 'cleanup', 'delete', 'clear_stage', 'pass', 'shared_pass', 'switch_platform'], true)
+					&& in_array($value, [
+						'run', 'cleanup', 'delete', 'clear_stage', 'pass', 'shared_pass', 'switch_platform',
+						'cloud_autoconnect',
+					], true)
 					? $value : 'unknown';
 			}
 			if ($event === 'vibeoffice component' && $value === 'view_sync')
@@ -602,6 +737,29 @@ final class SafeEventFormatter
 		}
 
 		return 'null';
+	}
+
+	private function renderEgressField(string $name, mixed $value): string
+	{
+		$enums = [
+			'result' => ['ok', 'not_found', 'source_changed', 'scope_refused'],
+			'storage' => ['local', 'cloud'],
+			'delivery' => ['x_accel', 'php'],
+		];
+		if (isset($enums[$name]))
+		{
+			return is_string($value) && in_array($value, $enums[$name], true) ? $value : 'null';
+		}
+
+		return match ($name)
+		{
+			'httpStatus' => is_int($value) && $value >= 100 && $value <= 599 ? (string)$value : 'null',
+			'duration_ms', 'file_size', 'bytes_sent' => is_int($value) && $value >= 0 ? (string)$value : 'null',
+			'client_aborted', 'version_request' => is_bool($value) ? ($value ? 'true' : 'false') : 'null',
+			'source_version_prefix' => is_string($value) && preg_match('/\A[a-f0-9]{12}\z/D', $value) === 1
+				? $this->quote($value) : 'null',
+			default => 'null',
+		};
 	}
 
 	private function renderOpenRefusalField(string $name, mixed $value, array $fields): string

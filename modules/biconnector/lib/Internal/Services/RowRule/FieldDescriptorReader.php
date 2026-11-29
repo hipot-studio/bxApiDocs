@@ -2,9 +2,7 @@
 
 namespace Bitrix\BIConnector\Internal\Services\RowRule;
 
-use Bitrix\BIConnector\Access\Service\TableCatalogService;
 use Bitrix\BIConnector\DataSource\FieldKind;
-use Bitrix\BIConnector\Manager;
 
 /**
  * Reads the fields of a table description for row rules.
@@ -14,24 +12,21 @@ use Bitrix\BIConnector\Manager;
  */
 final class FieldDescriptorReader
 {
-	private const SERVICE_ID = 'superset';
 	private const DEFAULT_TYPE = 'string';
 	private const SUPPORTED_TYPES = ['int', 'double', 'string', 'date', 'datetime'];
 	private const KNOWN_KINDS = ['', FieldKind::EMPLOYEE, FieldKind::DEPARTMENT, FieldKind::DICTIONARY];
 
-	/** @var \Closure(string): (array{NAME: string, FIELDS: array}|null) */
-	private readonly \Closure $tableLoader;
+	private readonly TableDescriptionLoaderInterface $tableLoader;
 
 	/** @var array<string, array{name: string, fields: array<string, FieldDescriptor>}|null> */
 	private array $tables = [];
 
 	/**
-	 * @param \Closure|null $tableLoader Takes a table code and returns `['NAME' => string, 'FIELDS' => array]`
-	 *     of the table or null when the catalog has no such table.
+	 * @param TableDescriptionLoaderInterface|null $tableLoader The catalog of BI Builder when null.
 	 */
-	public function __construct(?\Closure $tableLoader = null)
+	public function __construct(?TableDescriptionLoaderInterface $tableLoader = null)
 	{
-		$this->tableLoader = $tableLoader ?? self::loadFromCatalog(...);
+		$this->tableLoader = $tableLoader ?? new CatalogTableDescriptionLoader();
 	}
 
 	public function hasTable(string $tableCode): bool
@@ -68,7 +63,7 @@ final class FieldDescriptorReader
 	{
 		if (!array_key_exists($tableCode, $this->tables))
 		{
-			$this->tables[$tableCode] = $this->buildTable(($this->tableLoader)($tableCode));
+			$this->tables[$tableCode] = $this->buildTable($this->tableLoader->load($tableCode));
 		}
 
 		return $this->tables[$tableCode];
@@ -100,6 +95,8 @@ final class FieldDescriptorReader
 		$kind = $info[FieldKind::KEY_KIND] ?? '';
 		$owner = $info[FieldKind::KEY_OWNER] ?? null;
 		$owner = is_string($owner) && $owner !== '' ? $owner : null;
+		$collation = $info['COLLATION'] ?? null;
+		$collation = is_string($collation) && $collation !== '' ? $collation : null;
 
 		return new FieldDescriptor(
 			$code,
@@ -108,6 +105,7 @@ final class FieldDescriptorReader
 			is_string($kind) ? $kind : '',
 			$owner,
 			is_string($kind) && $this->isSupported($type, $kind, $owner, $rawFields),
+			$collation,
 		);
 	}
 
@@ -129,21 +127,5 @@ final class FieldDescriptorReader
 		}
 
 		return true;
-	}
-
-	private static function loadFromCatalog(string $tableCode): ?array
-	{
-		$titles = TableCatalogService::getTableTitles();
-		if (!isset($titles[$tableCode]))
-		{
-			return null;
-		}
-
-		$connector = Manager::getInstance()->createService(self::SERVICE_ID)?->getDataSourceConnector($tableCode);
-
-		return [
-			'NAME' => $titles[$tableCode],
-			'FIELDS' => $connector?->rawInfo['FIELDS'] ?? [],
-		];
 	}
 }

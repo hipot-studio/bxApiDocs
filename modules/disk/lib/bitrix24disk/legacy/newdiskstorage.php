@@ -29,6 +29,7 @@ class NewDiskStorage extends DiskStorage
 	const MAX_COUNT_LINKS_FOR_CYCLE = 5;
 	const SNAPSHOT_PAGE_SIZE        = 200;
 	private const SNAPSHOT_CANDIDATES_BATCH_SIZE = 500;
+	private const SNAPSHOT_STORAGE_CANDIDATE_BATCHES = 4;
 
 	const LOCK_PREFIX_IN_SELECT = 'LOCK_';
 
@@ -551,7 +552,9 @@ class NewDiskStorage extends DiskStorage
 	{
 		$hasNextPage = false;
 		$nextCursor = $nextId = null;
-		$expectedFirstId = empty($dataByStep['lid'])? null : $dataByStep['lid'];
+		// The first id of the page has never been checked on this step: a failed check throws
+		// UnexpectedNextIdException and restarts the walk of the client, so it stays off.
+		$expectedFirstId = null;
 		$securityContext = $this->storage->getSecurityContext($this->userId);
 
 		// One and the same value stands in the closure filter and in the rights expression: the candidates
@@ -582,6 +585,7 @@ class NewDiskStorage extends DiskStorage
 			$securityContext->getSqlExpressionForSubtreeList('%1$s', '%2$s', $rootObjectId, $candidatesChangedSince),
 			$changedSince,
 			$offset + $pageSize + 1,
+			$this->getStorageIdOfRootObject($rootObjectId),
 		);
 		//we want to skip values which were on previous page.
 		$objectIds = array_slice($visibleIds, $offset, $pageSize + 1);
@@ -692,23 +696,51 @@ class NewDiskStorage extends DiskStorage
 	 * after a long pause most of the changed objects may be foreign to the user, and checking the rights
 	 * for every one of them made the query very slow.
 	 *
+	 * When the root is the root of a storage, its subtree is the storage, and the candidates are taken by
+	 * the storage and the time of sync: the index gives the order and the walk stops on the limit, instead
+	 * of reading the whole subtree through the closure. Only a few batches are taken so, the rest of the walk
+	 * goes through the closure. The rights query keeps the closure filter, so the result does not depend on
+	 * that.
+	 *
 	 * @param int $rootObjectId
 	 * @param string $rightsExpression
 	 * @param DateTime|null $changedSince
 	 * @param int $limit
+	 * @param int|null $storageIdOfRoot storage of which $rootObjectId is the root, if it is.
 	 * @return int[]
 	 */
-	private function selectVisibleIdsFromLink(int $rootObjectId, string $rightsExpression, ?DateTime $changedSince, int $limit): array
+	private function selectVisibleIdsFromLink(
+		int $rootObjectId,
+		string $rightsExpression,
+		?DateTime $changedSince,
+		int $limit,
+		?int $storageIdOfRoot = null,
+	): array
 	{
 		$visibleIds = [];
 		$lastCandidate = null;
+		$storageBatches = 0;
 		do
 		{
 			$candidateQuery = new Internals\Entity\Query(ObjectTable::getEntity());
+			if ($storageIdOfRoot !== null && $storageBatches < self::SNAPSHOT_STORAGE_CANDIDATE_BATCHES)
+			{
+				// No DELETED_TYPE here: with it MySQL leaves IX_DISK_O_13 for a scan by the time of sync over
+				// the whole table. The deleted ones are dropped by the rights query. After a mass deletion they
+				// would fill batch after batch, so the walk goes on through the closure from the same candidate:
+				// both forms give the same order, and the cost is bounded by the closure form.
+				$candidateQuery->addFilter('STORAGE_ID', $storageIdOfRoot);
+				$storageBatches++;
+			}
+			else
+			{
+				$candidateQuery
+					->addFilter('PATH_CHILD.PARENT_ID', $rootObjectId)
+					->addFilter('DELETED_TYPE', ObjectTable::DELETED_TYPE_NONE)
+				;
+			}
 			$candidateQuery
 				->setSelect(['ID', 'SYNC_UPDATE_TIME'])
-				->addFilter('PATH_CHILD.PARENT_ID', $rootObjectId)
-				->addFilter('DELETED_TYPE', ObjectTable::DELETED_TYPE_NONE)
 				->addOrder('SYNC_UPDATE_TIME')
 				->addOrder('ID')
 				->setLimit(self::SNAPSHOT_CANDIDATES_BATCH_SIZE)
@@ -732,6 +764,8 @@ class NewDiskStorage extends DiskStorage
 			$query = new Internals\Entity\Query(ObjectTable::getEntity());
 			$query
 				->setSelect(['ID'])
+				// Required even when the candidates are taken by the storage: it is the boundary of the subtree,
+				// and the rights expression may be 1 = 1.
 				->addFilter('PATH_CHILD.PARENT_ID', $rootObjectId)
 				->addFilter('DELETED_TYPE', ObjectTable::DELETED_TYPE_NONE)
 				->addFilter('@ID', array_column($candidates, 'ID'))
@@ -749,6 +783,18 @@ class NewDiskStorage extends DiskStorage
 		while (count($candidates) === self::SNAPSHOT_CANDIDATES_BATCH_SIZE && count($visibleIds) < $limit);
 
 		return array_slice($visibleIds, 0, $limit);
+	}
+
+	private function getStorageIdOfRootObject(int $objectId): ?int
+	{
+		$storageId = Application::getConnection()->queryScalar("
+			SELECT o.STORAGE_ID
+			FROM b_disk_object o
+			INNER JOIN b_disk_storage s ON s.ID = o.STORAGE_ID AND s.ROOT_OBJECT_ID = o.ID
+			WHERE o.ID = {$objectId}
+		");
+
+		return $storageId ? (int)$storageId : null;
 	}
 
 	/**

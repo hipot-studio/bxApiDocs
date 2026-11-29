@@ -7,6 +7,7 @@ namespace Bitrix\BIConnector\Internal\Digest\Service;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
 use Bitrix\BIConnector\Integration\Superset\SupersetInitializer;
 use Bitrix\BIConnector\Internal\Digest\DigestPeriod;
+use Bitrix\BIConnector\Internal\Digest\DigestPeriodText;
 use Bitrix\BIConnector\Internal\Digest\DigestPeriodSelection;
 use Bitrix\BIConnector\Internal\Digest\Dto\DashboardSnapshotDto;
 use Bitrix\BIConnector\Internal\Digest\Dto\PinnedContextDto;
@@ -170,11 +171,17 @@ final class RecipientReadinessService
 			return ReadinessDto::refused(DigestReason::DashboardNotSynced);
 		}
 
+		[$period, $periodText] = $storedPeriod === null
+			? [null, '']
+			: $this->resolvePinnedPeriod($storedPeriod, $dashboardId, $runId)
+		;
+
 		return ReadinessDto::ready(new PinnedContextDto(
 			dashboardId: $dashboardId,
 			scopeValues: $scopeValues,
 			runId: $runId,
-			period: $storedPeriod === null ? null : $this->resolvePinnedPeriod($storedPeriod, $dashboardId, $runId),
+			period: $period,
+			periodText: $periodText,
 		));
 	}
 
@@ -187,9 +194,10 @@ final class RecipientReadinessService
 	 * A code of the list is resolved on every run, a fixed range keeps the bounds it was stored with;
 	 * both are trimmed to a year the same way.
 	 *
-	 * @return array{from: string, to: string}|null
+	 * @return array{0: array{from: string, to: string}|null, 1: string} The bounds to pin and the text that
+	 *     names the pinned period ({@see DigestPeriodText}).
 	 */
-	private function resolvePinnedPeriod(string $storedPeriod, int $dashboardId, string $runId): ?array
+	private function resolvePinnedPeriod(string $storedPeriod, int $dashboardId, string $runId): array
 	{
 		$fallbackReason = null;
 		$bounds = null;
@@ -215,11 +223,17 @@ final class RecipientReadinessService
 			if ($this->dashboardProvider->isPeriodBoundedByDashboard($dashboardId))
 			{
 				$dashboardBounds = $this->dashboardProvider->findDashboardPeriodOverYearLimit($dashboardId);
+				if ($dashboardBounds === null)
+				{
+					return [null, DigestPeriodText::compose(DigestPeriod::Report, null, true)];
+				}
 
-				return $dashboardBounds === null
-					? null
-					: ($this->periodTrimmer->trim($dashboardBounds) ?? $dashboardBounds)
-				;
+				$trimmed = $this->periodTrimmer->trim($dashboardBounds);
+
+				return [
+					$trimmed ?? $dashboardBounds,
+					DigestPeriodText::compose(DigestPeriod::Report, $trimmed ?? $dashboardBounds, $trimmed === null),
+				];
 			}
 
 			$fallbackReason = self::FALLBACK_DASHBOARD_UNBOUNDED;
@@ -244,7 +258,18 @@ final class RecipientReadinessService
 			;
 		}
 
-		return $this->periodTrimmer->trim($bounds) ?? $bounds;
+		$trimmed = $this->periodTrimmer->trim($bounds);
+
+		// A fallback or a trimmed window no longer matches the name of the stored code, so only dates name it.
+		$period = $fallbackReason === null && !$selection->isFixedRange()
+			? DigestPeriod::tryFromStored($storedPeriod)
+			: null
+		;
+
+		return [
+			$trimmed ?? $bounds,
+			DigestPeriodText::compose($period, $trimmed ?? $bounds, $trimmed === null),
+		];
 	}
 
 	/**

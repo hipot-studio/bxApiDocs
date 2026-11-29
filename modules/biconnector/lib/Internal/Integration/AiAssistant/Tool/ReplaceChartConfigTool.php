@@ -8,6 +8,7 @@ use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Internal\Feature\FlagGate;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart\ChartParamsBuilder;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart\ChartQueryContextBuilder;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Operation\OperationImpact;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
 use Bitrix\BIConnector\Internal\Operation\Builder\Argument\BuilderArgumentContract;
@@ -116,6 +117,15 @@ final class ReplaceChartConfigTool extends BaseBiTool
 					. ' Other operators accept recursive JSON, including dictionaries and null.',
 				'rowLimit' => 'Row limit for the underlying query. Defaults depend on vizType '
 					. '(pie=100, table=1000, otherwise 10000). Integer inputs are clamped to 1..50000.',
+				'sortBy' => 'Optional sort: "metric" (the first metric) or "xAxis". bar/line/scatter only without a second '
+					. 'dimension; pie and aggregated table: "metric"; not for raw tables and big_number.',
+				'sortDirection' => 'Direction of sortBy: "asc" or "desc" (default). A pie sorts only "desc".',
+				'xAxisTitle' => 'Optional title of the X axis (bar, line, scatter).',
+				'yAxisTitle' => 'Optional title of the Y axis (bar, line, scatter).',
+				'showLegend' => 'Optional: false hides the legend (bar, line, scatter, pie).',
+				'legendPosition' => 'Optional legend place: top, bottom, left or right (bar, line, scatter, pie).',
+				'numberFormat' => 'Optional number format of values: SMART_NUMBER, ",d", ",.1f", ",.2f", ".1%", ".2%", '
+					. '"$,.2f" or ".3s" (bar, line, scatter, pie, big_number).',
 			],
 		);
 		$schema['properties']['confirm'] = [
@@ -242,6 +252,11 @@ final class ReplaceChartConfigTool extends BaseBiTool
 		{
 			throw self::toMcpException(OperationRefusal::forTool($dataset));
 		}
+		$payload = ChartQueryContextBuilder::attach(
+			$payload,
+			trim((string)($args['temporalColumn'] ?? '')),
+			($dataset->getData()['temporalIsDttm'] ?? false) === true,
+		);
 
 		$confirm = ($args['confirm'] ?? false) === true;
 		if (!$confirm)

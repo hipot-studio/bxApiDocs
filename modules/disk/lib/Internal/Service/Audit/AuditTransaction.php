@@ -12,7 +12,7 @@ use ReflectionObject;
 use Throwable;
 use UnexpectedValueException;
 
-final class AuditTransaction
+class AuditTransaction
 {
 	private static ?self $activeOwner = null;
 	private static ?AuditCommitBoundary $externalCommitOwner = null;
@@ -311,6 +311,25 @@ final class AuditTransaction
 			return false;
 		}
 		$this->afterConfirmedCommitCallbacks[] = $callback;
+
+		return true;
+	}
+
+	/**
+	 * Hands the callback to the transaction active on the connection, to run once its writes are over: after the
+	 * confirmed commit or after the rollback. False when no transaction there takes callbacks any more.
+	 */
+	public static function tryAddAfterEnd(callable $callback, ?Connection $connection = null): bool
+	{
+		$connection ??= Application::getConnection();
+		$owner = self::$activeOwner;
+		if ($owner?->connection !== $connection || !$owner->acceptingCallbacks)
+		{
+			return false;
+		}
+
+		$owner->afterConfirmedCommitCallbacks[] = $callback;
+		$owner->compensations[] = $callback;
 
 		return true;
 	}

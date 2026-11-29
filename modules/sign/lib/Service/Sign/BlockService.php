@@ -11,17 +11,20 @@ use Bitrix\Sign\Repository;
 use Bitrix\Sign\Service;
 use Bitrix\Sign\Service\Result\Sign\Block\LoadBlocksAndDataByDocumentResult;
 use Bitrix\Sign\Type;
+use Bitrix\Sign\Service\Sign\Wizard\AcceptedDocumentGuard;
 
 class BlockService
 {
 	private Blanks\Block\Factory $blockFactory;
 	private Repository\MemberRepository $memberRepository;
 	private DocumentService $documentService;
+	private AcceptedDocumentGuard $acceptedDocumentGuard;
 
 	public function __construct(
 		private ?Repository\BlankRepository $blankRepository = null,
 		private ?Repository\BlockRepository $blockRepository = null,
 		?Blanks\Block\Factory $blockFactory = null,
+		?AcceptedDocumentGuard $acceptedDocumentGuard = null,
 	)
 	{
 		$this->blankRepository ??= Service\Container::instance()->getBlankRepository();
@@ -29,6 +32,7 @@ class BlockService
 		$this->documentService ??= Service\Container::instance()->getDocumentService();
 		$this->memberRepository ??= Service\Container::instance()->getMemberRepository();
 		$this->blockFactory = $blockFactory ?? new Blanks\Block\Factory(blockService: $this);
+		$this->acceptedDocumentGuard = $acceptedDocumentGuard ?? new AcceptedDocumentGuard();
 	}
 
 	public function deleteBlock(Item\Document $document, Item\Block $block): Main\Result
@@ -64,7 +68,23 @@ class BlockService
 			return $result->addError(new Main\Error('Block is not connected to this blank'));
 		}
 
-		return $this->blockRepository->deleteById($block->id);
+		return $this->acceptedDocumentGuard->withDocumentLocks(
+			[$document->id],
+			function() use ($document, $block): Main\Result {
+				$actualDocument = $this->documentService->getById($document->id);
+				$actualBlock = $this->blockRepository->getById($block->id);
+				if (
+					$actualDocument?->blankId === null
+					|| $actualBlock === null
+					|| $actualBlock->blankId !== $actualDocument->blankId
+				)
+				{
+					return (new Main\Result())->addError(new Main\Error('Block is not connected to this blank'));
+				}
+
+				return $this->blockRepository->deleteById($actualBlock->id);
+			},
+		);
 	}
 
 	public function loadBlocksAndDataByDocument(
@@ -76,11 +96,13 @@ class BlockService
 		if ($document->blankId === null)
 		{
 			$result->addError(new Main\Error('Document blank not found'));
+
 			return $result;
 		}
 		if ($document->id === null)
 		{
 			$result->addError(new Main\Error('Document doesnt exist'));
+
 			return $result;
 		}
 
@@ -88,6 +110,7 @@ class BlockService
 		if ($blank === null)
 		{
 			$result->addError(new Main\Error('Document blank not found'));
+
 			return $result;
 		}
 		$blocks = $this->blockRepository->loadBlocks($blank) ?? new Item\BlockCollection();

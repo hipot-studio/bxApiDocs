@@ -5,7 +5,9 @@ namespace Bitrix\Sign\Operation;
 use Bitrix\Main;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Sign\Contract;
+use Bitrix\Sign\Debug\EntityLogTokens;
 use Bitrix\Sign\Debug\Logger;
+use Bitrix\Sign\Debug\UidFormat;
 use Bitrix\Sign\Item;
 use Bitrix\Sign\Operation;
 use Bitrix\Sign\Repository\DocumentRepository;
@@ -13,6 +15,7 @@ use Bitrix\Sign\Repository\MemberRepository;
 use Bitrix\Sign\Service\Analytic\AnalyticService;
 use Bitrix\Sign\Service\B2e\MyDocumentsGrid\EventService;
 use Bitrix\Sign\Service\Container;
+use Bitrix\Sign\Service\HandOut\HandOutDocumentService;
 use Bitrix\Sign\Service\HrBotMessageService;
 use Bitrix\Sign\Service\Integration\Crm\EventHandlerService;
 use Bitrix\Sign\Service\PullService;
@@ -45,6 +48,7 @@ final class ChangeDocumentStatus implements Contract\Operation
 	private readonly AnalyticService $analyticService;
 	private readonly HcmLinkService $hcmLinkService;
 	private readonly InviteCardService $inviteCardService;
+	private readonly HandOutDocumentService $handOutDocumentService;
 	private readonly Logger $logger;
 
 	/**
@@ -59,11 +63,14 @@ final class ChangeDocumentStatus implements Contract\Operation
 		private readonly ?Item\Member $initiatorMember = null,
 		private readonly bool $initiatorIsUnknown = false,
 		?Logger $logger = null,
+		private readonly ?string $persistedOldStatus = null,
+		private readonly mixed $effectRunner = null,
 	)
 	{
 		$container = Container::instance();
 		$this->logger = $logger ?? $container->getLogger();
 		$this->inviteCardService = $container->getInviteCardService();
+		$this->handOutDocumentService = $container->getHandOutDocumentService();
 		$this->documentRepository = $container->getDocumentRepository();
 		$this->eventHandlerService = $container->getEventHandlerService();
 		$this->pullService = $container->getPullService();
@@ -121,58 +128,108 @@ final class ChangeDocumentStatus implements Contract\Operation
 			return $result->addError(new Main\Error("Unknown document status '{$this->document->status}'"));
 		}
 
-		if ($this->status === Type\DocumentStatus::DONE)
+		$oldStatus = $this->persistedOldStatus;
+		if ($oldStatus === null)
 		{
-			$signDate = $this->signDate ?? new \DateTime();
-			$signDate->setDefaultTimeZone();
-			$this->document->dateSign = $signDate;
+			if ($this->status === Type\DocumentStatus::DONE)
+			{
+				$signDate = $this->signDate ?? new \DateTime();
+				$signDate->setDefaultTimeZone();
+				$this->document->dateSign = $signDate;
+			}
+
+			if ($this->document->status !== $this->status)
+			{
+				$this->document->dateStatusChanged = new DateTime();
+			}
+
+			$oldStatus = $this->document->status;
+			$this->document->status = $this->status;
+
+			$updateResult = $this->documentRepository->update($this->document);
+			if (!$updateResult->isSuccess())
+			{
+				return $result->addErrors($updateResult->getErrors());
+			}
+			// the status is saved already, even when the result misses the document
+			$this->logStatusChanged($oldStatus);
+			if (!isset($updateResult->getData()['document']))
+			{
+				return $result->addError(new Main\Error('Document result is missing after update.'));
+			}
+			$this->document = $updateResult->getData()['document'];
+		}
+		elseif ($this->document->status !== $this->status)
+		{
+			return $result->addError(new Main\Error('Persisted document status does not match.'));
+		}
+		else
+		{
+			// the recovery of the signing start repeats the record of a change it saved earlier; that is fine
+			$this->logStatusChanged($oldStatus);
 		}
 
-		if ($this->document->status !== $this->status)
+		// A hand-out document is a service one: nobody signs it and nobody watches it. It lives until
+		// its signing deadline and is stopped by the expiry agent like any other document, so every
+		// observer below - the module event, the legal log, the chat messages, the counters and the
+		// grids - would be told about a document that means nothing to them.
+		if ($this->handOutDocumentService->isHandOutDocument($this->document))
 		{
-			$this->document->dateStatusChanged = new DateTime();
+			return $result;
 		}
 
-		$oldStatus = $this->document->status;
-		$this->document->status = $this->status;
+		$effectResult = $this->runStatusEffect(
+			'module_event',
+			function() use ($oldStatus): Main\Result {
+				$this->processDocumentStatusChange($this->document, $oldStatus);
 
-		$updateResult = $this->documentRepository->update($this->document);
-		if (!$updateResult->isSuccess())
+				return new Main\Result();
+			},
+		);
+		if (!$effectResult->isSuccess())
 		{
-			return $result->addErrors($updateResult->getErrors());
+			return $effectResult;
 		}
-		if (!isset($updateResult->getData()['document']))
-		{
-			return $result->addError(new Main\Error('Document result is missing after update.'));
-		}
-		$this->document = $updateResult->getData()['document'];
-
-		$this->processDocumentStatusChange($this->document, $oldStatus);
 
 		if (Type\DocumentScenario::isB2EScenario($this->document->scenario ?? ''))
 		{
 			$initiatorUserId = $this->initiatorMember
 				? $this->memberService->getUserIdForMember($this->initiatorMember, $this->document)
-				: $this->document->stoppedById
-			;
+				: $this->document->stoppedById;
 
-			$this->legalLogService->registerDocumentChangedStatus(
-				$this->document,
-				$this->initiatorMember,
-				$this->initiatorIsUnknown,
-			);
+			$effectResult = $this->runStatusEffect('legal_log', function(): Main\Result {
+				$this->legalLogService->registerDocumentChangedStatus(
+					$this->document,
+					$this->initiatorMember,
+					$this->initiatorIsUnknown,
+				);
 
-			$sendMessageResult = $this->hrBotMessageService->handleDocumentStatusChangedMessage(
-				$this->document,
-				$this->status,
-				$initiatorUserId,
+				return new Main\Result();
+			});
+			if (!$effectResult->isSuccess())
+			{
+				return $effectResult;
+			}
+
+			$sendMessageResult = $this->runStatusEffect(
+				'hr_message',
+				fn(): Main\Result => $this->hrBotMessageService->handleDocumentStatusChangedMessage(
+					$this->document,
+					$this->status,
+					$initiatorUserId,
+				),
 			);
 			$result->addErrors($sendMessageResult->getErrors());
 
-			$this->eventHandlerService->handleCurrentDocumentStatus(
-				$this->document,
-				$initiatorUserId,
-			);
+			$effectResult = $this->runStatusEffect('crm_status', function() use ($initiatorUserId): Main\Result {
+				$this->eventHandlerService->handleCurrentDocumentStatus($this->document, $initiatorUserId);
+
+				return new Main\Result();
+			});
+			if (!$effectResult->isSuccess())
+			{
+				return $effectResult;
+			}
 
 			$members = $this->memberRepository->listByDocumentId($this->document->id);
 
@@ -184,13 +241,29 @@ final class ChangeDocumentStatus implements Contract\Operation
 			// return below, and on the list loaded here.
 			if (in_array($this->status, Type\DocumentStatus::getFinalStatuses(), true))
 			{
-				$this->inviteCardService->markCompletedForMembers($members);
+				$effectResult = $this->runStatusEffect('invite_cards', function() use ($members): Main\Result {
+					$this->inviteCardService->markCompletedForMembers($members);
+
+					return new Main\Result();
+				});
+				if (!$effectResult->isSuccess())
+				{
+					return $effectResult;
+				}
 			}
 
-			foreach ($members->toArray() as $member)
+			$effectResult = $this->runStatusEffect('pull', function() use ($members): Main\Result {
+				foreach ($members->toArray() as $member)
+				{
+					// TODO: remove this after the "My Documents" grid is released
+					$this->pullService->sendMemberStatusChanged($this->document, $member);
+				}
+
+				return new Main\Result();
+			});
+			if (!$effectResult->isSuccess())
 			{
-				// TODO: remove this after the "My Documents" grid is released
-				$this->pullService->sendMemberStatusChanged($this->document, $member);
+				return $effectResult;
 			}
 
 			if ($this->status === Type\DocumentStatus::STOPPED)
@@ -204,6 +277,7 @@ final class ChangeDocumentStatus implements Contract\Operation
 				$updateMyDocumentsCounterResult = (new Operation\Document\UpdateCounters(
 					Type\CounterType::SIGN_B2E_MY_DOCUMENTS,
 					$this->document,
+					$members,
 				))->launch();
 
 				if (!$updateMyDocumentsCounterResult->isSuccess())
@@ -244,20 +318,93 @@ final class ChangeDocumentStatus implements Contract\Operation
 					$result = $this->myDocumentGridEventService->onMemberStatusChanged($this->document, $signer);
 				}
 			}
+
+			if ($this->status === Type\DocumentStatus::DONE)
+			{
+				$result->addErrors($this->createProcessingTask()->getErrors());
+			}
 		}
 		elseif (
 			Type\DocumentScenario::isB2BScenario($this->document->scenario ?? '')
 			&& $this->document->chatId !== null
 		)
 		{
-			$sendMessageResult = $this->sendB2bGroupChatMessage($this->document);
+			$sendMessageResult = $this->runStatusEffect(
+				'chat',
+				fn(): Main\Result => $this->sendB2bGroupChatMessage($this->document),
+			);
 
 			if (!$sendMessageResult->isSuccess())
 			{
 				return $sendMessageResult;
 			}
 		}
-		$this->collectAnalytics();
+		$effectResult = $this->runStatusEffect('analytics', function(): Main\Result {
+			$this->collectAnalytics();
+
+			return new Main\Result();
+		});
+		if (!$effectResult->isSuccess())
+		{
+			return $effectResult;
+		}
+
+		return $result;
+	}
+
+	/**
+	 * The record lets the change be found by the UID of the document, so a document without a UID of its form
+	 * gets none.
+	 */
+	private function logStatusChanged(?string $oldStatus): void
+	{
+		if ($oldStatus === $this->status || !UidFormat::isDocumentUid($this->document->uid))
+		{
+			return;
+		}
+
+		$this->logger->info(
+			'Document status changed: '
+			. EntityLogTokens::build(
+				documentId: $this->document->id,
+				documentUid: $this->document->uid,
+				statusFrom: $oldStatus,
+				statusTo: $this->status,
+			),
+		);
+	}
+
+	private function runStatusEffect(string $name, callable $callback): Main\Result
+	{
+		$result = is_callable($this->effectRunner)
+			? ($this->effectRunner)($name, $callback)
+			: $callback();
+
+		return $result instanceof Main\Result ? $result : new Main\Result();
+	}
+
+	/**
+	 * The status of the document is written by now and is never taken back by what the task
+	 * does. A failure of the creation reaches the caller in the result and the log, and the callback
+	 * of the signing service counts as handled all the same.
+	 *
+	 * Whether a task is due at all - the initiator, the method of the processing, the checkbox of the
+	 * template - is decided by the operation and not here.
+	 */
+	private function createProcessingTask(): Main\Result
+	{
+		$result = (new Operation\B2e\Processing\CreateProcessingTask($this->document))->launch();
+		if (!$result->isSuccess())
+		{
+			$this->logger->error(
+				'Failed to create the processing task of document {documentId} (uid {uid}): {errors}',
+				[
+					'documentId' => $this->document->id,
+					'uid' => $this->document->uid,
+					'errors' => implode('; ', $result->getErrorMessages()),
+				],
+			);
+		}
 
 		return $result;
 	}

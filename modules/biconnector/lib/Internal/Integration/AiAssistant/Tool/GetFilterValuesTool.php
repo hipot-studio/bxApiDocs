@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool;
 
 use Bitrix\AiAssistant\Exceptions\McpException;
 use Bitrix\AiAssistant\Request\Dto\RequestSubjectDto;
+use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
@@ -72,7 +73,11 @@ final class GetFilterValuesTool extends BaseSubjectAwareBiTool
 
 	protected function executeStructured(int $userId, ?RequestSubjectDto $subject, array $args): array
 	{
-		if (!(new FlagGate())->isEnabled(FlagGate::BUILDER_MCP_OPERATIONS, $userId))
+		// A digest run keeps the previous path: its time budget and failure journal live there only.
+		if (
+			!(new FlagGate())->isEnabled(FlagGate::BUILDER_MCP_OPERATIONS, $userId)
+			|| (new PinnedArgumentResolver())->findRunId($subject) !== null
+		)
 		{
 			return $this->legacyExecuteStructured($userId, $subject, $args);
 		}
@@ -196,6 +201,7 @@ final class GetFilterValuesTool extends BaseSubjectAwareBiTool
 
 		$response = IntegratorFactory::getInstance()->getFilterValues(
 			self::findActAsUser($userId),
+			CompanyStructureFullAccessPolicy::forUser($userId),
 			$externalId,
 			$filterColumn,
 			$supersetFilters,

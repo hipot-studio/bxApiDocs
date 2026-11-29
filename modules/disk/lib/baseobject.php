@@ -58,6 +58,8 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 	public const ERROR_EXTERNAL_LINK_ON_STORAGE_ROOT    = 'DISK_OBJ_22004';
 	public const ERROR_MOVE_INSIDE_EXTERNAL_TRANSACTION = 'DISK_OBJ_22005';
 
+	private const OBJECT_OPTIONS_PRELOAD_CHUNK = 500;
+
 	/** @var string */
 	protected $name;
 	/** @var string */
@@ -880,13 +882,20 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 		$newName = $result->getName();
 		$now = new DateTime();
 
+		$data = [
+			'NAME' => $newName,
+			'SYNC_UPDATE_TIME' => $now,
+			'UPDATE_TIME' => $now,
+		];
+		$currentUserId = (int)CurrentUser::get()->getId();
+		if ($currentUserId > 0)
+		{
+			$data['UPDATED_BY'] = $currentUserId;
+		}
+
 		$oldName = $this->name;
-		$success = $this->runAuditCoveredMutation(function () use ($newName, $now, $oldName): bool {
-			$success = $this->update([
-				'NAME' => $newName,
-				'SYNC_UPDATE_TIME' => $now,
-				'UPDATE_TIME' => $now,
-			]);
+		$success = $this->runAuditCoveredMutation(function () use ($data, $newName, $oldName): bool {
+			$success = $this->update($data);
 			if (!$success)
 			{
 				return false;
@@ -2727,31 +2736,121 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 	{
 		if (is_null($this->objectOptions))
 		{
-			$options = [
-				ObjectOptionsTable::NAME_ALLOW_DOWNLOAD_ON_READ => true,
-				ObjectOptionsTable::NAME_ALLOW_MANAGE_PUBLIC_ACCESS_ON_READ => false,
-				ObjectOptionsTable::NAME_EXTERNAL_LINK_SCENARIO => null,
-			];
-
 			$items = ObjectOptionsTable::getList([
 				'select' => ['NAME', 'VALUE'],
 				'filter' => ['=OBJECT_ID' => $this->getId()],
 			]);
 
-			$items = $items->fetchAll();
-
-			foreach ($items as $item)
-			{
-				if (array_key_exists($item['NAME'], $options) && $item['VALUE'])
-				{
-					$options[$item['NAME']] = json_decode($item['VALUE']);
-				}
-			}
-
-			$this->objectOptions = $options;
+			$this->objectOptions = self::buildObjectOptions($items->fetchAll());
 		}
 
 		return $this->objectOptions;
+	}
+
+	/**
+	 * Reads the options of the given models by one query per chunk of ids, so that getObjectOptions() of a page
+	 * of objects sends no query per object. Every model given is filled, the ones of the same id alike; a model
+	 * which has read its options is left alone. The models are filled after all the chunks are read.
+	 *
+	 * The options of a link are asked through its original, so the originals of the links given are filled too:
+	 * the ones not loaded yet are read by one query and handed over to their links.
+	 *
+	 * @param BaseObject[] $objects
+	 * @return void
+	 */
+	public static function preloadObjectOptions(array $objects): void
+	{
+		$models = [];
+		$linksByOriginalId = [];
+		foreach ($objects as $object)
+		{
+			if (!$object instanceof self)
+			{
+				continue;
+			}
+
+			$models[] = $object;
+			if (!$object->isLink() || (int)$object->realObjectId <= 0)
+			{
+				continue;
+			}
+
+			$isResolved = $object->isLoadedAttribute('realObject')
+				&& $object->realObject
+				&& (int)$object->realObjectId === (int)$object->realObject->getId()
+			;
+			if ($isResolved)
+			{
+				$models[] = $object->realObject;
+			}
+			else
+			{
+				$linksByOriginalId[(int)$object->realObjectId][] = $object;
+			}
+		}
+
+		foreach (self::loadBatchById(array_keys($linksByOriginalId)) as $original)
+		{
+			foreach ($linksByOriginalId[(int)$original->getId()] as $link)
+			{
+				$link->primeRealObject($original);
+			}
+
+			$models[] = $original;
+		}
+
+		$objectsById = [];
+		foreach ($models as $object)
+		{
+			if ($object->objectOptions === null && (int)$object->getId() > 0)
+			{
+				$objectsById[(int)$object->getId()][] = $object;
+			}
+		}
+
+		$itemsById = [];
+		foreach (array_chunk(array_keys($objectsById), self::OBJECT_OPTIONS_PRELOAD_CHUNK) as $ids)
+		{
+			$items = ObjectOptionsTable::getList([
+				'select' => ['OBJECT_ID', 'NAME', 'VALUE'],
+				'filter' => ['@OBJECT_ID' => $ids],
+			]);
+			while ($item = $items->fetch())
+			{
+				$itemsById[(int)$item['OBJECT_ID']][] = $item;
+			}
+		}
+
+		foreach ($objectsById as $id => $sameObjects)
+		{
+			foreach ($sameObjects as $object)
+			{
+				$object->objectOptions = self::buildObjectOptions($itemsById[$id] ?? []);
+			}
+		}
+	}
+
+	/**
+	 * @param array[] $items Rows of the options of one object.
+	 * @return array
+	 */
+	private static function buildObjectOptions(array $items): array
+	{
+		$options = [
+			ObjectOptionsTable::NAME_ALLOW_DOWNLOAD_ON_READ => true,
+			ObjectOptionsTable::NAME_ALLOW_MANAGE_PUBLIC_ACCESS_ON_READ => false,
+			ObjectOptionsTable::NAME_EXTERNAL_LINK_SCENARIO => null,
+		];
+
+		foreach ($items as $item)
+		{
+			if (array_key_exists($item['NAME'], $options) && $item['VALUE'])
+			{
+				$options[$item['NAME']] = json_decode($item['VALUE']);
+			}
+		}
+
+		return $options;
 	}
 
 	public function isAllowManagePublicAccessOnRead(): bool

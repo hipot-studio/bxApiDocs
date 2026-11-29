@@ -10,7 +10,7 @@ use Bitrix\Main\Web\Json;
 use Bitrix\VisualEditor\Internal\UseCase\ListFiles;
 use Bitrix\VisualEditor\Internal\UseCase\ReadFile;
 use Bitrix\VisualEditor\Internal\UseCase\SaveFile;
-use Bitrix\VisualEditor\Public\Command\UploadImageCommand;
+use Bitrix\VisualEditor\Internal\UseCase\UploadImage;
 
 final class Editor extends Controller
 {
@@ -98,7 +98,7 @@ final class Editor extends Controller
 			return null;
 		}
 		$file = $this->getRequest()->getFile('file');
-		$result = (new UploadImageCommand())->execute(
+		$result = (new UploadImage())->execute(
 			$adapterId,
 			$decoded,
 			$page,

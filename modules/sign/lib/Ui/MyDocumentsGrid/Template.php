@@ -97,6 +97,11 @@ class Template
 
 		if ($this->row->action !== null && $isMyMemberCurrentUser && $isMyMemberReady && $document->status !== DocumentStatus::STOPPED)
 		{
+			if ($document->isMyProcessingDecision && $document->uid !== null)
+			{
+				return $this->getProcessingDecisionPlaceholder();
+			}
+
 			return $this->getButtonForSignProcessAction();
 		}
 
@@ -110,10 +115,23 @@ class Template
 			;
 	}
 
+	/**
+	 * The decision on a reviewed document is taken without the signing slider: the grid script puts
+	 * the approve and cancel buttons into this placeholder.
+	 */
+	private function getProcessingDecisionPlaceholder(): string
+	{
+		return sprintf(
+			'<div class="sign-grid-processing-decision" data-document-uid="%s" data-member-id="%d"></div>',
+			htmlspecialcharsbx((string)$this->row->document->uid),
+			(int)$this->row->myMemberInProcess->id,
+		);
+	}
+
 	private function getButtonForSignProcessAction(): ?string
 	{
 		$myMember = $this->row->myMemberInProcess;
-		$downloadFileLink = $this->row->file->url ?? null;
+		$downloadFileLink = $this->row->files->signed?->url;
 		$isMyMemberReady = MemberStatus::isReadyForSigning($myMember->status);
 		$button = new Button([
 			'text' => $this->textGenerator->getActionText(),

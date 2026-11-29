@@ -9,6 +9,10 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ObjectNotFoundException;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Vote\EventTable;
+use Bitrix\Vote\Integration\Im\PollStateService;
+use Bitrix\Vote\Service\AttachedVoteFrontendFormatService;
+use Bitrix\Vote\Vote\Anonymity;
+use Bitrix\Main\Result;
 use Bitrix\Main;
 
 
@@ -77,9 +81,27 @@ class Controller extends \Bitrix\Vote\Base\Controller
 
 			$request = $this->request->getPostList()->toArray();
 
-			//TODO decide what should we do with captcha in attaches
-			if ($this->attach->voteFor($request))
+			$params = $this->getLifecycleParameters();
+			if (!$params->isSuccess())
 			{
+				$this->errorCollection->add($params->getErrors());
+
+				return;
+			}
+
+			//TODO decide what should we do with captcha in attaches
+			if ($this->attach->voteForWithCycle($request, '', 0, $params->getData()['expectedCycleVersion']))
+			{
+				if ($this->attach->getConnector() instanceof ImMessageConnector)
+				{
+					$snapshot = $this->attach->getLifecycleResult()?->getData()['snapshot']
+						?? (new AttachedVoteFrontendFormatService())->format($this->attach, (int)$this->getUser()->getId());
+					$this->sendJsonSuccessResponse([
+						'action' => $this->getAction(), 'data' => ['attach' => $snapshot],
+					]);
+
+					return;
+				}
 				$this->sendJsonSuccessResponse(array(
 					"action" => $this->getAction(),
 					"data" => array(
@@ -153,47 +175,149 @@ class Controller extends \Bitrix\Vote\Base\Controller
 
 	protected function processActionStop()
 	{
-		$attach = $this->attach;
-		$userId = $this->getUser()->getId();
-		if (!$attach->canEdit($userId))
-			throw new AccessDeniedException();
-		$attach->stop();
-		$this->sendJsonSuccessResponse(array(
-			"action" => $this->getAction(),
-			"data" => array(
-				"attach" => array(
-					"ID" => $this->attach["ID"],
-					"VOTE_ID" => $this->attach["VOTE_ID"],
-					"COUNTER" => $this->attach["COUNTER"],
-					"QUESTIONS" => $this->attach["QUESTIONS"]
-				)
-			)
-		));
+		$this->processLifecycleAction('stop');
 	}
 
 	protected function processActionResume()
 	{
+		$this->processLifecycleAction('resume');
+	}
+
+	private function processLifecycleAction(string $action): void
+	{
 		$attach = $this->attach;
-		$userId = $this->getUser()->getId();
+		$userId = (int)$this->getUser()->getId();
+		$isIm = $attach->getConnector() instanceof ImMessageConnector;
 		if (!$attach->canEdit($userId))
+		{
+			if ($isIm && $this->isLifecycleRequest($action))
+			{
+				$this->errorCollection->add(PollStateService::error('ACCESS_DENIED')->getErrors());
+
+				return;
+			}
 			throw new AccessDeniedException();
-		$attach->resume();
-		$this->sendJsonSuccessResponse(array(
-			"action" => $this->getAction(),
-			"data" => array(
-				"attach" => array(
-					"ID" => $this->attach["ID"],
-					"VOTE_ID" => $this->attach["VOTE_ID"],
-					"COUNTER" => $this->attach["COUNTER"],
-					"QUESTIONS" => $this->attach["QUESTIONS"]
-				)
-			)
-		));
+		}
+		$params = $this->getLifecycleParameters();
+		if (!$params->isSuccess())
+		{
+			$this->errorCollection->add($params->getErrors());
+
+			return;
+		}
+		$data = $params->getData();
+		$result = $action === 'stop'
+			? $attach->stopWithLifecycle('', $data['operationId'], $data['expectedCycleVersion'])
+			: $attach->resumeWithLifecycle('', $data['deadline'], $data['operationId'], $data['expectedCycleVersion']);
+		if ($result instanceof Result && !$result->isSuccess())
+		{
+			$this->errorCollection->add($result->getErrors());
+
+			return;
+		}
+		if ($result instanceof Result)
+		{
+			$response = $result->getData();
+		}
+		elseif ($isIm)
+		{
+			$response = ['attach' => (new AttachedVoteFrontendFormatService())->format($attach, $userId)];
+		}
+		else
+		{
+			$response = ['attach' => [
+				'ID' => $attach['ID'], 'VOTE_ID' => $attach['VOTE_ID'],
+				'COUNTER' => $attach['COUNTER'], 'QUESTIONS' => $attach['QUESTIONS'],
+			]];
+		}
+		$this->sendJsonSuccessResponse(['action' => $this->getAction(), 'data' => $response]);
+	}
+
+	/**
+	 * A refused transition of a chat poll is answered with the lifecycle error while the flag is on or the request
+	 * carries a token of its protocol; otherwise the legacy access exception is thrown, as before.
+	 */
+	private function isLifecycleRequest(string $action): bool
+	{
+		if (PollStateService::isEnabled())
+		{
+			return true;
+		}
+		$names = $action === 'resume'
+			? ['operationId', 'expectedCycleVersion', 'deadline']
+			: ['operationId', 'expectedCycleVersion'];
+		foreach ($names as $name)
+		{
+			if ($this->request->get($name) !== null)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private function getLifecycleParameters(): Result
+	{
+		$data = ['operationId' => null, 'expectedCycleVersion' => null, 'deadline' => null];
+		if (!$this->attach->getConnector() instanceof ImMessageConnector)
+		{
+			return (new Result())->setData($data);
+		}
+		foreach (['operationId', 'deadline'] as $name)
+		{
+			$value = $this->request->get($name);
+			if ($value !== null && !is_string($value))
+			{
+				return PollStateService::error('POLL_OPERATION_INVALID');
+			}
+			$data[$name] = $value;
+		}
+		$value = $this->request->get('expectedCycleVersion');
+		if ($value !== null)
+		{
+			if ((!is_string($value) && !is_int($value)) || preg_match('/^[0-9]+$/D', (string)$value) !== 1)
+			{
+				return PollStateService::error('POLL_OPERATION_INVALID');
+			}
+			$digits = ltrim((string)$value, '0') ?: '0';
+			$maximum = (string)PHP_INT_MAX;
+			if (strlen($digits) > strlen($maximum)
+				|| (strlen($digits) === strlen($maximum) && strcmp($digits, $maximum) > 0))
+			{
+				return PollStateService::error('POLL_OPERATION_INVALID');
+			}
+			$data['expectedCycleVersion'] = (int)$digits;
+		}
+
+		return (new Result())->setData($data);
+	}
+
+	protected function sendJsonErrorResponse()
+	{
+		if ($this->attach === null || $this->attach->getModuleId() !== 'im'
+			|| $this->attach->getEntityType() !== ImMessageConnector::className())
+		{
+			parent::sendJsonErrorResponse();
+
+			return;
+		}
+		$errors = [];
+		foreach ($this->getErrors() as $error)
+		{
+			$item = ['message' => $error->getMessage(), 'code' => $error->getCode()];
+			if ($error->getCustomData() !== null)
+			{
+				$item['customData'] = $error->getCustomData();
+			}
+			$errors[] = $item;
+		}
+		$this->sendJsonResponse(['status' => self::STATUS_ERROR, 'errors' => $errors]);
 	}
 
 	/**
 	 * Returns array of users voted for this poll.
-	 * @param array $cacheParams Array(voteId => , answerId => ).
+	 * @param array $cacheParams Array(voteId => , answerId => , anonymity => current anonymity of the vote).
 	 * @param array $pageParams Array(iNumPage => , nPageSize => , bShowAll => ).
 	 * @return array
 	 */
@@ -209,6 +333,13 @@ class Controller extends \Bitrix\Vote\Base\Controller
 			"items" => array(),
 			"hiddenItems" => 0
 		);
+
+		// early events of a vote turned anonymous keep VISIBLE = Y, so the current anonymity is checked
+		// before the shared cache: a closed list is neither read from it nor written to it
+		if (!Anonymity::isUserVoteVisible(true, (int)($cacheParams["anonymity"] ?? Anonymity::UNDEFINED)))
+		{
+			return $result;
+		}
 
 		$cacheTtl = defined("BX_COMP_MANAGED_CACHE") ? 3153600 : 3600*4;
 		$cacheId = "voted_".serialize(array($cacheParams["answerId"], $nPageSize, $iNumPage));
@@ -244,7 +375,9 @@ class Controller extends \Bitrix\Vote\Base\Controller
 					"ANSWER_ID" => $cacheParams["answerId"],
 					"VALID" => "Y",
 					"VISIBLE" => "Y",
-					"bGetVoters" => "Y",
+					// pages are stored in a cache shared by all viewers, so the order must not depend on the current user:
+					// zero keeps the voters filter and the paged query, but drops the personal RANK ordering
+					"bGetVoters" => 0,
 					"bGetMemoStat" => "N"
 				),
 				array(
@@ -375,7 +508,8 @@ class Controller extends \Bitrix\Vote\Base\Controller
 		$result = self::getVoted(
 			array(
 				"voteId" => $attach->getVoteId(),
-				"answerId" => $answerId),
+				"answerId" => $answerId,
+				"anonymity" => (int)($attach["ANONYMITY"] ?? Anonymity::UNDEFINED)),
 			array(
 				"iNumPage" => $iNumPage,
 				"nPageSize" => $nPageSize,
@@ -438,7 +572,8 @@ class Controller extends \Bitrix\Vote\Base\Controller
 		$result = self::getVoted(
 			array(
 				"voteId" => $attach->getVoteId(),
-				"answerId" => $answerId),
+				"answerId" => $answerId,
+				"anonymity" => (int)($attach["ANONYMITY"] ?? Anonymity::UNDEFINED)),
 			array(
 				"iNumPage" => 1,
 				"nPageSize" => 50,
@@ -491,7 +626,11 @@ class Controller extends \Bitrix\Vote\Base\Controller
 		$userId = $this->getUser()->getId();
 		if (!$attach->canRead($userId))
 			throw new AccessDeniedException();
-		$attach->exportExcel();
+		$ownAnswerId = (int)$attach->getOwnAnswerId();
+		$attach->exportExcel(
+			$ownAnswerId,
+			$ownAnswerId > 0 && $attach->canReadResult($userId)->isSuccess()
+		);
 	}
 
 	/**

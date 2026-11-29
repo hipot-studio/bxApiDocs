@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Superset\Grid;
 
+use Bitrix\BIConnector\Access\Service\SourceAccessService;
 use Bitrix\BIConnector\Access\Table\TableVisibilityService;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupBindingTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
@@ -43,10 +44,12 @@ class DatasetRepository
 	 *                                               current user when omitted.
 	 * @param TableGroupRepository|null $groupRepository Rows of the groups and the composition behind
 	 *                                                  each of them; built for the same person when omitted.
+	 * @param int|null $userId The person the connections are shown for; the current user when null.
 	 */
 	public function __construct(
 		?TableVisibilityService $visibility = null,
 		?TableGroupRepository $groupRepository = null,
+		private readonly ?int $userId = null,
 	)
 	{
 		$this->visibility = $visibility ?? new TableVisibilityService();
@@ -566,6 +569,33 @@ class DatasetRepository
 				'TYPE' => $row['SRC_TYPE'],
 				'TITLE' => $row['SRC_TITLE'],
 			];
+		}
+
+		return $this->hideUnusableSources($map);
+	}
+
+	/**
+	 * A source without access stays invisible: the table keeps its row, the connection cell stays empty.
+	 *
+	 * @param array<int, array{ID: int, TYPE: string, TITLE: string}> $map
+	 *
+	 * @return array<int, array{ID: int, TYPE: string, TITLE: string}>
+	 */
+	private function hideUnusableSources(array $map): array
+	{
+		$service = SourceAccessService::getInstance();
+		if (!$service->isEnabled())
+		{
+			return $map;
+		}
+
+		foreach ($map as $datasetId => $source)
+		{
+			$sourceId = (int)$source['ID'];
+			if ($service->isAxisSource($sourceId) && !$service->canUse($sourceId, $this->userId))
+			{
+				unset($map[$datasetId]);
+			}
 		}
 
 		return $map;

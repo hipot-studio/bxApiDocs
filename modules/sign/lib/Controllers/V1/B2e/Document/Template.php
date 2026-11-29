@@ -32,11 +32,13 @@ use Bitrix\Sign\Result\Operation\Document\Template\SendResult;
 use Bitrix\Sign\Result\Operation\Document\ExportBlankResult;
 use Bitrix\Sign\Result\Operation\Document\Template\SetupDocumentSignersResult;
 use Bitrix\Sign\Result\Operation\Document\UnserializePortableBlankResult;
+use Bitrix\Sign\Result\Service\Sign\Document\Template\TemplateUsagesResult;
 use Bitrix\Sign\Result\Operation\Member\ValidateEntitySelectorMembersResult;
 use Bitrix\Sign\Serializer\MasterFieldSerializer;
 use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Service\Sign\Document\Template\AccessService;
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 use Bitrix\Sign\Type\BlockCode;
 use Bitrix\Sign\Type\Document\InitiatedByType;
 use Bitrix\Sign\Type\DocumentScenario;
@@ -230,10 +232,13 @@ class Template extends Controller
 		$document = $result->newDocument;
 
 		return [
-			'assigneeMember' => [
-				'id' => $assigneeMember->id,
-				'uid' => $assigneeMember->uid,
-			],
+			// a document the company accepts without anyone from its side has no such member
+			'assigneeMember' => $assigneeMember === null
+				? null
+				: [
+					'id' => $assigneeMember->id,
+					'uid' => $assigneeMember->uid,
+				],
 			'employeeMember' => [
 				'id' => $employeeMember->id,
 				'uid' => $employeeMember->uid,
@@ -336,6 +341,31 @@ class Template extends Controller
 		$this->addErrorsFromResult($result);
 
 		return [];
+	}
+
+	/**
+	 * Tells where the template is occupied before it is deleted: the folder holding it and the
+	 * places in processes. Reading the template is enough to ask - the delete item of the row menu
+	 * is drawn under the delete permission on its own.
+	 *
+	 * @return array{folder?: ?array{id: int, title: string}, places?: array, placesChecked?: bool, placesComplete?: bool}
+	 */
+	#[ActionAccess(
+		permission: ActionDictionary::ACTION_B2E_TEMPLATE_READ,
+		itemType: AccessibleItemType::TEMPLATE,
+		itemIdOrUidRequestKey: 'templateId',
+	)]
+	public function getUsagesAction(int $templateId): array
+	{
+		$result = Container::instance()->getTemplateUsageService()->getUsagesByTemplateId($templateId);
+		if (!$result instanceof TemplateUsagesResult)
+		{
+			$this->addErrorsFromResult($result);
+
+			return [];
+		}
+
+		return $result->getData();
 	}
 
 	#[LogicAnd(
@@ -695,6 +725,7 @@ class Template extends Controller
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'documentIds',
+		identifiedBy: ItemIdentifierType::DOCUMENT_ID,
 	)]
 	public function setupSignersAction(
 		array $documentIds,

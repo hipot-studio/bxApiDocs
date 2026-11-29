@@ -2,6 +2,7 @@
 
 use Bitrix\Crm\Service\Factory\SmartDocument;
 use Bitrix\Sign\Config\Storage;
+use Bitrix\Sign\Type\Document\EntityType;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 {
@@ -29,13 +30,14 @@ final class SignKanbanComponent extends SignBaseComponent
 
 	private function needShowStub(): bool
 	{
-		$someDocumentInPortal = \Bitrix\Sign\Internal\DocumentTable::query()
+		$someB2bDocumentInPortal = \Bitrix\Sign\Internal\DocumentTable::query()
 			->addSelect('ID')
+			->where('ENTITY_TYPE', EntityType::SMART)
 			->setLimit(1)
 			->fetchObject()
 		;
 
-		if ($someDocumentInPortal === null)
+		if ($someB2bDocumentInPortal === null)
 		{
 			SmartDocument::createTypeIfNotExists();
 

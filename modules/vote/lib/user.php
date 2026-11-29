@@ -242,6 +242,75 @@ class User extends BaseObject
 		return $id;
 	}
 
+	/** @internal The voter row the browser of the user already has, found by its cookie. */
+	public function findVoterIdentity(): ?array
+	{
+		$id = $this->getVotedUserId();
+		if ($id > 0)
+		{
+			$row = UserTable::getByPrimary($id)->fetch();
+			if ($row !== false)
+			{
+				return $row;
+			}
+		}
+
+		return null;
+	}
+
+	/** @internal Resolves the real identity needed by legacy callbacks without recording a vote. */
+	public function resolveVoterIdentity(): array
+	{
+		return $this->findVoterIdentity() ?? $this->addVoterIdentity();
+	}
+
+	/** @internal Adds the voter row for a browser that has none; findVoterIdentity() has been asked before. */
+	public function addVoterIdentity(): array
+	{
+		$now = new DateTime();
+		$fields = [
+			'AUTH_USER_ID' => (int)$this->getId(),
+			'COUNTER' => 0,
+			'DATE_FIRST' => $now,
+			'DATE_LAST' => $now,
+		];
+		if ($this->getCookieId() > 0)
+		{
+			$added = UserTable::add(['COOKIE_ID' => $this->getCookieId()] + $fields);
+			if ($added->isSuccess())
+			{
+				return self::fetchVoterIdentity((int)$added->getId());
+			}
+		}
+		$connection = Application::getConnection();
+		$insert = $connection->getSqlHelper()->prepareInsert(UserTable::getTableName(), $fields);
+		$connection->queryExecute(
+			'INSERT INTO ' . UserTable::getTableName() . '(COOKIE_ID, ' . $insert[0] . ') '
+			. 'SELECT COALESCE(MAX(COOKIE_ID) + 1, 0), ' . $insert[1] . ' FROM ' . UserTable::getTableName(),
+		);
+
+		return self::fetchVoterIdentity((int)$connection->getInsertedId());
+	}
+
+	/** A row deleted right after its insert, or an unknown inserted ID, is refused as a failed write. */
+	private static function fetchVoterIdentity(int $id): array
+	{
+		$row = $id > 0 ? UserTable::getByPrimary($id)->fetch() : false;
+		if ($row === false)
+		{
+			throw new \Bitrix\Main\SystemException('The voter identity is not found');
+		}
+
+		return $row;
+	}
+
+	/** @internal Publishes identity only after the ballot has committed. */
+	public function publishVoterIdentity(array $identity): void
+	{
+		self::$usersIds[$identity['COOKIE_ID'] . '_' . (int)$this->getId()] = (int)$identity['ID'];
+		$this->setCookieId($identity['COOKIE_ID']);
+	}
+
 	/**
 	 * @param integer $voteId Vote ID.
 	 * @return bool|int
@@ -287,6 +356,43 @@ class User extends BaseObject
 	{
 		$lockingKey = $this->getLockingKey($voteId);
 		return Application::getConnection()->lock($lockingKey, self::DB_TIMELOCK);
+	}
+
+	/** @internal Checks the current session without acquiring another lock. */
+	public function ownsLock(int $voteId): bool
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$connection = Application::getConnection();
+			$key = $this->getLockingKey($voteId);
+			$unique = \CMain::GetServerUniqID();
+			if ($connection instanceof \Bitrix\Main\DB\MysqlCommonConnection)
+			{
+				$name = $connection->getSqlHelper()->forSql(md5($unique) . md5($key));
+				$row = $connection->query(
+					"SELECT IS_USED_LOCK('" . $name . "') AS OWNER_ID, CONNECTION_ID() AS CONNECTION_ID",
+				)->fetch();
+
+				return $row['OWNER_ID'] !== null && (string)$row['OWNER_ID'] === (string)$row['CONNECTION_ID'];
+			}
+			if ($connection instanceof \Bitrix\Main\DB\PgsqlConnection)
+			{
+				$name = crc32($unique . '|' . $key);
+
+				return (bool)$connection->queryScalar(
+					"SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+					. ' AND granted AND classid = 0 AND objid = ' . $name . ' AND objsubid = 1',
+				);
+			}
+
+			return false;
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
 	}
 
 	public function unlock(int $voteId)

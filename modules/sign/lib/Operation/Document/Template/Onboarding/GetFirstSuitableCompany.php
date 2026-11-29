@@ -77,7 +77,7 @@ class GetFirstSuitableCompany implements Operation
 			);
 			if (!$companyByTaxIdResult->isSuccess())
 			{
-				$this->logger->warning('Failed to get company by tax id', [
+				$this->logger->error('Failed to get company by tax id', [
 					'taxId' => $companyTaxId,
 					'errors' => $companyByTaxIdResult->getErrorMessages(),
 				]);

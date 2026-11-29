@@ -11,8 +11,10 @@ use Bitrix\Main\ORM\Data\DeleteResult;
 use Bitrix\Main\ORM\Data\UpdateResult;
 use Bitrix\Main\ORM\Data\Result;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\SystemException;
+use Bitrix\Main\Text\Emoji;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Sign\Document;
 use Bitrix\Sign\Internal;
@@ -24,6 +26,7 @@ use Bitrix\Sign\Type\Document\ExternalDateCreateSourceType;
 use Bitrix\Sign\Type\Document\EntityType;
 use Bitrix\Sign\Type\Document\ExternalIdSourceType;
 use Bitrix\Sign\Type\Document\InitiatedByType;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
 use Bitrix\Sign\Type\Document\SchemeType;
 use Bitrix\Sign\Type\DocumentScenario;
 use Bitrix\Sign\Type\DocumentStatus;
@@ -45,6 +48,38 @@ class DocumentRepository
 	];
 
 	/**
+	 * @param list<int> $documentIds
+	 * @return array<int, array{SCENARIO: mixed, ENTITY_TYPE: mixed, CREATION_SOURCE_TYPE: mixed}>
+	 */
+	public function listRawMutationIdentityByIds(array $documentIds): array
+	{
+		$documentIds = array_values(array_unique(array_filter(array_map('intval', $documentIds),
+			static fn(int $id): bool => $id > 0,
+		)));
+		if ($documentIds === [])
+		{
+			return [];
+		}
+
+		$rows = Internal\DocumentTable::query()
+			->setSelect(['ID', 'SCENARIO', 'ENTITY_TYPE', 'CREATION_SOURCE_TYPE'])
+			->whereIn('ID', $documentIds)
+			->exec()
+		;
+		$identities = [];
+		while ($row = $rows->fetch())
+		{
+			$identities[(int)$row['ID']] = [
+				'SCENARIO' => $row['SCENARIO'],
+				'ENTITY_TYPE' => $row['ENTITY_TYPE'],
+				'CREATION_SOURCE_TYPE' => $row['CREATION_SOURCE_TYPE'],
+			];
+		}
+
+		return $identities;
+	}
+
+	/**
 	 * @param Item\Document $item
 	 *
 	 * @return AddResult
@@ -59,8 +94,7 @@ class DocumentRepository
 		}
 		$scenarioId = $item->scenario === null
 			? null
-			: $this->getScenarioIdByName($item->scenario)
-		;
+			: $this->getScenarioIdByName($item->scenario);
 		$schemeId = $this->getSchemeIdByType($item->scheme);
 
 		$now = new DateTime();
@@ -100,6 +134,14 @@ class DocumentRepository
 			->setCreationSourceEntityTypeId($item->creationSourceEntityTypeId)
 			->setCreationSourceEntityId($item->creationSourceEntityId)
 			->setInviteMessage($item->inviteMessage)
+			->setProcessingMethod($item->processingMethod->toInt())
+			->setResponsibleEntityType($item->responsibleEntityType)
+			->setResponsibleEntityId($item->responsibleEntityId)
+			->setTaskEnabled($item->taskEnabled)
+			->setTaskDeadlineDays($item->taskDeadlineDays)
+			->setTaskId($item->taskId)
+			->setCancelReason($item->cancelReason)
+			->setResponsibleSetById($item->responsibleSetById)
 			->save()
 		;
 
@@ -139,7 +181,8 @@ class DocumentRepository
 			return (new UpdateResult())->addError(new Error('Document not found'));
 		}
 		$document = Internal\DocumentTable::getById($item->id)
-			->fetchObject();
+			->fetchObject()
+		;
 
 		if (!$document)
 		{
@@ -260,7 +303,8 @@ class DocumentRepository
 			->setSelect(['*'])
 			->where('UID', $uid)
 			->setLimit(1)
-			->fetchObject();
+			->fetchObject()
+		;
 
 		return $document === null ? null : $this->extractItemFromModel($document);
 	}
@@ -318,7 +362,8 @@ class DocumentRepository
 			->setSelect(['*'])
 			->where('HASH', $uid)
 			->setLimit(1)
-			->fetchObject();
+			->fetchObject()
+		;
 
 		return $document === null ? null : $this->extractItemFromModel($document);
 	}
@@ -356,10 +401,10 @@ class DocumentRepository
 			->addOrder('ID', 'DESC')
 			->fetchCollection()
 		;
+
 		return $models === null
 			? new Item\DocumentCollection()
-			: $this->extractItemCollectionByModelCollection($models)
-		;
+			: $this->extractItemCollectionByModelCollection($models);
 	}
 
 	/**
@@ -383,8 +428,7 @@ class DocumentRepository
 
 		return $models === null
 			? new Item\DocumentCollection()
-			: $this->extractItemCollectionByModelCollection($models->fetchCollection())
-		;
+			: $this->extractItemCollectionByModelCollection($models->fetchCollection());
 	}
 
 	public function listLastByUserCreateId(int $id, int $limit = 10): Item\DocumentCollection
@@ -400,8 +444,7 @@ class DocumentRepository
 
 		return $models === null
 			? new Item\DocumentCollection()
-			: $this->extractItemCollectionByModelCollection($models)
-		;
+			: $this->extractItemCollectionByModelCollection($models);
 	}
 
 	public function listByGroupId(int $groupId, int $limit = 15): Item\DocumentCollection
@@ -460,6 +503,77 @@ class DocumentRepository
 		;
 
 		return $this->extractItemCollectionByModelCollection($models);
+	}
+
+	/**
+	 * The same reading for several source entities at once, ordered by the entity and then by the
+	 * document. A page of a list may hold the documents of a dozen entities, and asking for them one by
+	 * one turns one page of the answer into a dozen queries.
+	 *
+	 * @param int[] $entityIds
+	 * @param array<string> $statuses
+	 * @see DocumentStatus
+	 */
+	public function listByCreationSourceEntityIds(
+		int $entityTypeId,
+		array $entityIds,
+		array $statuses,
+		int $limit = 200,
+	): Item\DocumentCollection
+	{
+		$entityIds = array_values(array_unique(array_filter(
+			array_map('intval', $entityIds),
+			static fn(int $entityId): bool => $entityId > 0,
+		)));
+		if ($entityTypeId < 1 || $entityIds === [] || $statuses === [] || $limit < 1)
+		{
+			return new Item\DocumentCollection();
+		}
+
+		$models = Internal\DocumentTable::query()
+			->addSelect('*')
+			->where('CREATION_SOURCE_ENTITY_TYPE_ID', $entityTypeId)
+			->whereIn('CREATION_SOURCE_ENTITY_ID', $entityIds)
+			->whereIn('STATUS', $statuses)
+			->setLimit($limit)
+			->addOrder('CREATION_SOURCE_ENTITY_ID')
+			->addOrder('ID')
+			->fetchCollection()
+		;
+
+		return $this->extractItemCollectionByModelCollection($models);
+	}
+
+	/**
+	 * The document one source entity made out of one other document - the copy of a template, say.
+	 * Rests on the same index over the pair of source columns as `listByCreationSourceEntity()`, and
+	 * narrows the rest of the key inside the query: the caller asks for one row and not for a page of
+	 * the history of the entity it has to search itself.
+	 */
+	public function getByCreationSourceEntityAndCreatedFromDocumentId(
+		int $entityTypeId,
+		int $entityId,
+		int $createdFromDocumentId,
+		string $status,
+	): ?Item\Document
+	{
+		if ($entityTypeId < 1 || $entityId < 1 || $createdFromDocumentId < 1)
+		{
+			return null;
+		}
+
+		$model = Internal\DocumentTable::query()
+			->addSelect('*')
+			->where('CREATION_SOURCE_ENTITY_TYPE_ID', $entityTypeId)
+			->where('CREATION_SOURCE_ENTITY_ID', $entityId)
+			->where('CREATED_FROM_DOCUMENT_ID', $createdFromDocumentId)
+			->where('STATUS', $status)
+			->addOrder('ID', 'DESC')
+			->setLimit(1)
+			->fetchObject()
+		;
+
+		return $model === null ? null : $this->extractItemFromModel($model);
 	}
 
 	public function getCountByGroupId(int $groupId): int
@@ -536,6 +650,14 @@ class DocumentRepository
 			creationSourceEntityId: $model->getCreationSourceEntityId(),
 			creationSourceSpecifics: $this->extractCreationSourceSpecificsFromMeta($meta),
 			inviteMessage:         $model->getInviteMessage(),
+			processingMethod: ProcessingMethod::tryFromInt($model->getProcessingMethod()) ?? ProcessingMethod::SIGN,
+			responsibleEntityType: $model->getResponsibleEntityType(),
+			responsibleEntityId: $model->getResponsibleEntityId(),
+			taskEnabled: (bool)$model->getTaskEnabled(),
+			taskDeadlineDays: $model->getTaskDeadlineDays(),
+			taskId: $model->getTaskId(),
+			cancelReason: $model->getCancelReason(),
+			responsibleSetById: $model->getResponsibleSetById(),
 		);
 	}
 
@@ -565,6 +687,7 @@ class DocumentRepository
 	private function getScenarioNameById(int $scenarioId): ?string
 	{
 		$scenarioIdToNameMap = array_flip(self::SCENARIO_NAME_TO_ID_MAP);
+
 		return $scenarioIdToNameMap[$scenarioId] ?? null;
 	}
 
@@ -576,12 +699,14 @@ class DocumentRepository
 	private function getSchemeTypeById(int $schemeId): string
 	{
 		$schemeIdToTypeMap = array_flip(SchemeType::SCHEME_TYPE_TO_ID_MAP);
+
 		return $schemeIdToTypeMap[$schemeId] ?? SchemeType::DEFAULT;
 	}
 
 	public function getById(?int $id): ?Item\Document
 	{
 		$model = Internal\DocumentTable::getById($id)->fetchObject();
+
 		return $model === null ? null : $this->extractItemFromModel($model);
 	}
 
@@ -592,7 +717,8 @@ class DocumentRepository
 			->where('CREATED_BY_ID', $userId)
 			->setOrder('ID')
 			->setLimit(1)
-			->fetchObject();
+			->fetchObject()
+		;
 
 		return $document === null ? null : $this->extractItemFromModel($document);
 	}
@@ -679,7 +805,8 @@ class DocumentRepository
 			->where('BLANK_ID', $blankId)
 			->setOrder('ID')
 			->setLimit(1)
-			->fetchObject();
+			->fetchObject()
+		;
 
 		return $document === null ? null : $this->extractItemFromModel($document);
 	}
@@ -717,10 +844,10 @@ class DocumentRepository
 			->whereIn('ID', $ids)
 			->fetchCollection()
 		;
+
 		return $models === null
 			? new Item\DocumentCollection()
-			: $this->extractItemCollectionByModelCollection($models)
-		;
+			: $this->extractItemCollectionByModelCollection($models);
 	}
 
 	public function listForSafeExportByIds(array $ids): Item\DocumentCollection
@@ -787,6 +914,7 @@ class DocumentRepository
 			->where('ENTITY_TYPE', $entityType)
 			->fetchCollection()
 		;
+
 		return $models === null
 			? new Item\DocumentCollection()
 			: $this->extractItemCollectionByModelCollection($models);
@@ -825,6 +953,107 @@ class DocumentRepository
 		;
 		$documentIds = array_column($documentIds, "ID");
 		if (empty($documentIds))
+		{
+			return new Main\Result();
+		}
+
+		return Internal\DocumentTable::updateMulti($documentIds, ['PROVIDER_CODE' => $providerCode]);
+	}
+
+	/** @return list<int> */
+	public function listIdsForProviderUpdateByCompanyUid(
+		string $companyUid,
+		string $providerCode,
+	): array
+	{
+		if ($companyUid === '')
+		{
+			return [];
+		}
+
+		$rows = Internal\DocumentTable::query()
+			->setSelect(['ID'])
+			->where('COMPANY_UID', $companyUid)
+			->where(
+				Query::filter()->logic('or')
+					->whereNull('PROVIDER_CODE')
+					->whereNot('PROVIDER_CODE', $providerCode),
+			)
+			->addOrder('ID')
+			->fetchAll()
+		;
+
+		return array_map('intval', array_column($rows, 'ID'));
+	}
+
+	/** @return list<int> */
+	public function listIdsForProviderUpdateByCompanyUidAfterId(
+		string $companyUid,
+		string $providerCode,
+		int $afterId,
+		int $limit,
+	): array
+	{
+		if ($companyUid === '' || $limit < 1)
+		{
+			return [];
+		}
+
+		$rows = Internal\DocumentTable::query()
+			->setSelect(['ID'])
+			->where('COMPANY_UID', $companyUid)
+			->where('ID', '>', $afterId)
+			->where(
+				Query::filter()->logic('or')
+					->whereNull('PROVIDER_CODE')
+					->whereNot('PROVIDER_CODE', $providerCode),
+			)
+			->addOrder('ID')
+			->setLimit($limit)
+			->fetchAll()
+		;
+
+		return array_map('intval', array_column($rows, 'ID'));
+	}
+
+	/** @param list<int> $documentIds
+	 * @return list<int>
+	 */
+	public function filterIdsForProviderUpdate(
+		string $companyUid,
+		string $providerCode,
+		array $documentIds,
+	): array
+	{
+		if ($documentIds === [])
+		{
+			return [];
+		}
+
+		$rows = Internal\DocumentTable::query()
+			->setSelect(['ID'])
+			->whereIn('ID', $documentIds)
+			->where('COMPANY_UID', $companyUid)
+			->where(
+				Query::filter()->logic('or')
+					->whereNull('PROVIDER_CODE')
+					->whereNot('PROVIDER_CODE', $providerCode),
+			)
+			->addOrder('ID')
+			->fetchAll()
+		;
+
+		return array_map('intval', array_column($rows, 'ID'));
+	}
+
+	/** @param list<int> $documentIds */
+	public function updateProviderCodeToDocumentsByIds(array $documentIds, string $providerCode): Main\Result
+	{
+		$documentIds = array_values(array_unique(array_filter(
+			array_map('intval', $documentIds),
+			static fn(int $documentId): bool => $documentId > 0,
+		)));
+		if ($documentIds === [])
 		{
 			return new Main\Result();
 		}
@@ -877,11 +1106,12 @@ class DocumentRepository
 		$connection = Main\Application::getConnection();
 		$sqlHelper = $connection->getSqlHelper();
 		$tableName = Internal\DocumentTable::getTableName();
+		$storedMessage = is_string($message) ? Emoji::encode($message) : $message;
 
 		// The message is user input and never reaches the query as anything but the escaped assignment
 		// prepareUpdate() builds; the statuses are module constants and the ids are integers.
 		[$update] = $sqlHelper->prepareUpdate($tableName, [
-			'INVITE_MESSAGE' => $message,
+			'INVITE_MESSAGE' => $storedMessage,
 			'DATE_MODIFY' => new DateTime(),
 		]);
 		$editableStatuses = implode(',', array_map(
@@ -892,7 +1122,7 @@ class DocumentRepository
 		$connection->queryExecute(
 			'UPDATE ' . $sqlHelper->quote($tableName) . " SET {$update}"
 			. ' WHERE ' . $sqlHelper->quote('ID') . ' IN (' . implode(',', $documentIds) . ')'
-			. ' AND ' . $sqlHelper->quote('STATUS') . " IN ({$editableStatuses})"
+			. ' AND ' . $sqlHelper->quote('STATUS') . " IN ({$editableStatuses})",
 		);
 
 		if ($connection->getAffectedRowsCount() === count($documentIds))
@@ -945,7 +1175,7 @@ class DocumentRepository
 
 		$connection->queryExecute(
 			"UPDATE {$table} SET {$column} = {$userId}"
-			. " WHERE " . $sqlHelper->quote('ID') . " = {$documentId} AND {$column} IS NULL"
+			. " WHERE " . $sqlHelper->quote('ID') . " = {$documentId} AND {$column} IS NULL",
 		);
 
 		return $connection->getAffectedRowsCount() > 0;
@@ -971,7 +1201,65 @@ class DocumentRepository
 
 		$connection->queryExecute(
 			"UPDATE {$table} SET {$column} = NULL"
-			. " WHERE " . $sqlHelper->quote('ID') . " = {$documentId} AND {$column} = {$expectedUserId}"
+			. " WHERE " . $sqlHelper->quote('ID') . " = {$documentId} AND {$column} = {$expectedUserId}",
+		);
+
+		return $connection->getAffectedRowsCount() > 0;
+	}
+
+	/**
+	 * Writes the task of the processing only while the document has none. Parallel callbacks of one
+	 * document race over the creation of the task, and the document must keep the task the winner
+	 * created: a second task would leave the first one hanging on the responsible forever.
+	 *
+	 * @return bool true only when this very call wrote the task
+	 */
+	public function setTaskIdIfEmpty(int $documentId, int $taskId): bool
+	{
+		if ($documentId <= 0 || $taskId <= 0)
+		{
+			return false;
+		}
+
+		$connection = Main\Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+		$table = $sqlHelper->quote(Internal\DocumentTable::getTableName());
+		$column = $sqlHelper->quote('TASK_ID');
+
+		$connection->queryExecute(
+			"UPDATE {$table} SET {$column} = {$taskId}"
+			. ' WHERE ' . $sqlHelper->quote('ID') . " = {$documentId} AND {$column} IS NULL"
+		);
+
+		return $connection->getAffectedRowsCount() > 0;
+	}
+
+	/**
+	 * Writes the reason of the cancellation only while the document has none: the reason belongs to
+	 * the decision that stopped the document, and the employee reads the first one, not the last.
+	 *
+	 * @return bool true only when this very call wrote the reason
+	 */
+	public function setCancelReasonIfEmpty(int $documentId, string $reason): bool
+	{
+		if ($documentId <= 0 || $reason === '')
+		{
+			return false;
+		}
+
+		$connection = Main\Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+		$tableName = Internal\DocumentTable::getTableName();
+		$column = $sqlHelper->quote('CANCEL_REASON');
+
+		// The reason is user input and never reaches the query as anything but the escaped assignment
+		// prepareUpdate() builds; the encoding repeats the save modifier of the column.
+		[$update] = $sqlHelper->prepareUpdate($tableName, ['CANCEL_REASON' => Emoji::encode($reason)]);
+
+		$connection->queryExecute(
+			'UPDATE ' . $sqlHelper->quote($tableName) . " SET {$update}"
+			. ' WHERE ' . $sqlHelper->quote('ID') . " = {$documentId}"
+			. " AND ({$column} IS NULL OR {$column} = '')"
 		);
 
 		return $connection->getAffectedRowsCount() > 0;
@@ -1000,6 +1288,126 @@ class DocumentRepository
 		$documentIds = array_column($result, "ID");
 
 		return $documentIds;
+	}
+
+	public function hasTemplateCarriersOnGoskey(): bool
+	{
+		$model = Internal\DocumentTable::query()
+			->setSelect(['ID'])
+			->where($this->buildTemplateCarrierOnGoskeyFilter())
+			->setLimit(1)
+			->fetchObject()
+		;
+
+		return $model !== null;
+	}
+
+	public function findNextTemplateCarrierCompanyId(int $afterCompanyId): ?int
+	{
+		$row = Internal\DocumentTable::query()
+			->setSelect(['COMPANY_ENTITY_ID'])
+			->where($this->buildTemplateCarrierOnGoskeyFilter())
+			->where('COMPANY_ENTITY_ID', '>', $afterCompanyId)
+			->setDistinct()
+			->setOrder(['COMPANY_ENTITY_ID' => 'ASC'])
+			->setLimit(1)
+			->fetch()
+		;
+
+		return isset($row['COMPANY_ENTITY_ID']) ? (int)$row['COMPANY_ENTITY_ID'] : null;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	public function listTemplateCarrierCompanyUids(int $companyId): array
+	{
+		$rows = Internal\DocumentTable::query()
+			->setSelect(['COMPANY_UID'])
+			->where($this->buildTemplateCarrierOnGoskeyFilter())
+			->where('COMPANY_ENTITY_ID', $companyId)
+			->setDistinct()
+			->fetchAll()
+		;
+
+		return array_values(array_column($rows, 'COMPANY_UID'));
+	}
+
+	/**
+	 * @return list<array<string, mixed>>
+	 */
+	public function listTemplateCarriersOnGoskeyByCompany(int $companyId, int $afterId, int $limit): array
+	{
+		if ($limit < 1)
+		{
+			return [];
+		}
+
+		return Internal\DocumentTable::query()
+			->setSelect(['ID', 'UID', 'COMPANY_UID'])
+			->where($this->buildTemplateCarrierOnGoskeyFilter())
+			->where('COMPANY_ENTITY_ID', $companyId)
+			->where('ID', '>', $afterId)
+			->setOrder(['ID' => 'ASC'])
+			->setLimit($limit)
+			->fetchAll()
+		;
+	}
+
+	/**
+	 * Replaces the Goskey connection on a template carrier only while every SQL-01 condition still holds.
+	 * The write goes around the item binder: four columns change, and the predicates live in the same
+	 * statement as the assignment. COMPANY_UID in the assignment always differs from the expected one,
+	 * so a zero affected-row count is a refused write.
+	 *
+	 * @return bool true only when this very call wrote the row
+	 */
+	public function replaceGoskeyConnectionForCarrier(
+		int $documentId,
+		int $companyEntityId,
+		string $expectedCompanyUid,
+		string $targetCompanyUid,
+		string $targetProviderCode,
+	): bool
+	{
+		$connection = Main\Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+		$tableName = Internal\DocumentTable::getTableName();
+
+		[$update] = $sqlHelper->prepareUpdate($tableName, [
+			'COMPANY_UID' => $targetCompanyUid,
+			'PROVIDER_CODE' => $targetProviderCode,
+			'SCHEME' => SchemeType::DEFAULT_ID,
+			'DATE_MODIFY' => new DateTime(),
+		]);
+		$editableStatuses = implode(',', array_map(
+			static fn(string $status): string => "'" . $sqlHelper->forSql($status) . "'",
+			DocumentStatus::getEditable(),
+		));
+
+		$connection->queryExecute(
+			'UPDATE ' . $sqlHelper->quote($tableName) . " SET {$update}"
+			. ' WHERE ' . $sqlHelper->quote('ID') . ' = ' . $documentId
+			. ' AND ' . $sqlHelper->quote('TEMPLATE_ID') . ' IS NOT NULL'
+			. ' AND ' . $sqlHelper->quote('INITIATED_BY_TYPE') . ' = ' . InitiatedByType::COMPANY->toInt()
+			. ' AND ' . $sqlHelper->quote('STATUS') . " IN ({$editableStatuses})"
+			. ' AND ' . $sqlHelper->quote('COMPANY_ENTITY_ID') . ' = ' . $companyEntityId
+			. ' AND ' . $sqlHelper->quote('COMPANY_UID') . " = '" . $sqlHelper->forSql($expectedCompanyUid) . "'"
+		);
+
+		return $connection->getAffectedRowsCount() === 1;
+	}
+
+	private function buildTemplateCarrierOnGoskeyFilter(): ConditionTree
+	{
+		return Query::filter()
+			->whereNotNull('TEMPLATE_ID')
+			->where('INITIATED_BY_TYPE', InitiatedByType::COMPANY->toInt())
+			->whereIn('STATUS', DocumentStatus::getEditable())
+			->whereNotNull('COMPANY_UID')
+			->whereNotNull('COMPANY_ENTITY_ID')
+			->whereIn('PROVIDER_CODE', ProviderCode::getGoskeyProviders())
+		;
 	}
 
 	/**
@@ -1104,8 +1512,7 @@ class DocumentRepository
 
 		return $model === null
 			? null
-			: $this->extractItemFromModel($model)
-		;
+			: $this->extractItemFromModel($model);
 	}
 
 	public function existAnyDocument(bool $withoutTemplates = true): bool
@@ -1133,8 +1540,7 @@ class DocumentRepository
 
 		return $models === null
 			? new Item\DocumentCollection()
-			: $this->extractItemCollectionByModelCollection($models)
-		;
+			: $this->extractItemCollectionByModelCollection($models);
 	}
 
 	public function listByUids(array $uids): Item\DocumentCollection
@@ -1149,10 +1555,10 @@ class DocumentRepository
 			->whereIn('UID', $uids)
 			->fetchCollection()
 		;
+
 		return $models === null
 			? new Item\DocumentCollection()
-			: $this->extractItemCollectionByModelCollection($models)
-		;
+			: $this->extractItemCollectionByModelCollection($models);
 	}
 
 	/**

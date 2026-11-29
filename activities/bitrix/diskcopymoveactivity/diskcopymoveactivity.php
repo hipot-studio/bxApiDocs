@@ -104,7 +104,12 @@ class CBPDiskCopyMoveActivity
 		$operator,
 	): ?\Bitrix\Disk\BaseObject
 	{
-		$copiedObject = $sourceObject->getRealObject()?->copyTo($folder, $operator, true);
+		$realObject = $sourceObject->getRealObject();
+		// the activity answers to the template and not to the rights of its operator
+		$copiedObject = $realObject instanceof \Bitrix\Disk\Folder
+			? $realObject->copyTo($folder, $operator, true, new \Bitrix\Disk\Security\FakeSecurityContext($operator))
+			: $realObject?->copyTo($folder, $operator, true)
+		;
 		if ($copiedObject && $sourceObject->isLink())
 		{
 			$copiedObject->rename($sourceObject->getName(), true);

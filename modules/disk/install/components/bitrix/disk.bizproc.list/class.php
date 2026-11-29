@@ -246,17 +246,15 @@ class CDiskBizprocListComponent extends BaseComponent implements SidePanelWrappa
 					'USER_LAST_NAME', 'USER_LOGIN', 'ACTIVE', 'USER_SECOND_NAME'));
 			if ($result)
 			{
-				$checklistTemplate = $result->fetch();
-				if(!empty($checklistTemplate) && $nameModule == 'DISK')
+				$hasTemplates = $result->selectedRowsCount() > 0;
+				if ($hasTemplates && $nameModule === 'DISK')
 				{
 					$checkNewTemplate = true;
 				}
-				elseif(!empty($checklistTemplate) && $nameModule == 'WEBDAV')
+				elseif ($hasTemplates && $nameModule === 'WEBDAV')
 				{
 					$checkOldTemplate = true;
 				}
-				$result->NavStart(25, false);
-				$this->arResult['NAV_RESULT'] = $result;
 				$adminPage = $this->application->getCurPageParam('&action=delete&'.bitrix_sessid_get(),
 					array('back_url', 'action', 'ID', 'sessid'));
 
@@ -346,6 +344,19 @@ class CDiskBizprocListComponent extends BaseComponent implements SidePanelWrappa
 
 				}
 			}
+		}
+
+		$gridOptions = new CGridOptions('bizproc_list_' . $this->arParams['DOCUMENT_TYPE']);
+		$navigation = new CDBResult();
+		$navigation->InitFromArray(array_values($this->arResult['GRID_TEMPLATES']));
+		$navigation->NavStart($gridOptions->GetNavParams(['nPageSize' => 25]), false);
+		$this->arResult['NAV_RESULT'] = $navigation;
+		$this->arResult['GRID_TEMPLATES'] = [];
+		$this->arResult['TEMPLATES'] = [];
+		while ($row = $navigation->fetch())
+		{
+			$this->arResult['GRID_TEMPLATES'][$row['id']] = $row;
+			$this->arResult['TEMPLATES'][$row['id']] = $row['data'];
 		}
 
 		if($checkOldTemplate)

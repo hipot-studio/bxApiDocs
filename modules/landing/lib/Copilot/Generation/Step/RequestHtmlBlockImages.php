@@ -35,6 +35,7 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 	private const EVENT_NAME = 'onCopilotImageCreate';
 	private const TIMEOUT_ERROR_MESSAGE = 'timeout waiting AI image response';
 	private const DATA_REFUSAL_STREAK_KEY = 'htmlBlockImagesProviderRefusalStreak';
+	private const DATA_FAILED_APPLY_REQUEST_IDS_KEY = 'htmlBlockImagesFailedApplyRequestIds';
 	private const REFUSAL_STREAK_REASON = 'the provider refused the requests in a row, the image was not sent';
 	private const LOG_PREFIX = 'HTML block images: ';
 	private AiBlockHtmlPayloadProcessor $htmlPayloadProcessor;
@@ -167,7 +168,7 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 				}
 			}
 
-			if ($this->tryApplyFallbackForErroredRequests())
+			if ($this->tryApplyFallbackForUnappliedRequests())
 			{
 				$changed = true;
 			}
@@ -211,6 +212,7 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 
 		// the retried step asks the provider again: an old streak would record every image without sending
 		$this->generation->deleteData(self::DATA_REFUSAL_STREAK_KEY);
+		$this->generation->deleteData(self::DATA_FAILED_APPLY_REQUEST_IDS_KEY);
 	}
 
 	protected function createRequest(): Request
@@ -320,7 +322,12 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 
 	private function isRequestPendingApply(Request $request): bool
 	{
-		return $request->isReceived() && !$request->isApplied();
+		if (!$request->isReceived() || $request->isApplied())
+		{
+			return false;
+		}
+
+		return !isset($this->getFailedApplyRequestIds()[(int)$request->getId()]);
 	}
 
 	private function applyRequestResponse(Request $request): bool
@@ -339,7 +346,9 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 		$block = $this->loadBlock((int)$entityData['entity']->blockId);
 		if (!$block)
 		{
-			return $this->skipFailedRequest($request);
+			$this->rememberFailedApplyRequest($request);
+
+			return false;
 		}
 
 		$imageValue = $this->buildImageValueFromRequest(
@@ -348,14 +357,18 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 		);
 		if ($imageValue === null)
 		{
-			return $this->skipFailedRequest($request);
+			$this->rememberFailedApplyRequest($request);
+
+			return false;
 		}
 
 		$selector = trim((string)($entityData['entity']->nodeCode ?? ''));
 		$position = (int)($entityData['entity']->position ?? 0);
 		if (!$this->applyImageToBlock($block, $selector, $position, $imageValue))
 		{
-			return $this->skipFailedRequest($request);
+			$this->rememberFailedApplyRequest($request);
+
+			return false;
 		}
 
 		if (Log::isEnabled())
@@ -383,6 +396,44 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 		return true;
 	}
 
+	private function rememberFailedApplyRequest(Request $request): void
+	{
+		$requestId = (int)$request->getId();
+		if ($requestId <= 0)
+		{
+			return;
+		}
+
+		$requestIds = $this->getFailedApplyRequestIds();
+		if (!isset($requestIds[$requestId]))
+		{
+			$requestIds[$requestId] = true;
+			$this->generation->setData(
+				self::DATA_FAILED_APPLY_REQUEST_IDS_KEY,
+				array_keys($requestIds),
+			);
+			$this->changed = true;
+		}
+	}
+
+	/**
+	 * @return array<int, true>
+	 */
+	private function getFailedApplyRequestIds(): array
+	{
+		$requestIds = [];
+		foreach ((array)$this->generation->getData(self::DATA_FAILED_APPLY_REQUEST_IDS_KEY) as $requestId)
+		{
+			$requestId = (int)$requestId;
+			if ($requestId > 0)
+			{
+				$requestIds[$requestId] = true;
+			}
+		}
+
+		return $requestIds;
+	}
+
 	private function buildImageResponseLogDataType(int $blockId, string $selector, int $position): string
 	{
 		return 'AI response: HTML block image, block '
@@ -407,21 +458,21 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 		return false;
 	}
 
-	private function tryApplyFallbackForErroredRequests(): bool
+	private function tryApplyFallbackForUnappliedRequests(): bool
 	{
 		if ($this->hasPendingImageResponses())
 		{
 			return false;
 		}
 
-		$donorPool = $this->collectSuccessfulDonorPool();
+		$failedApplyRequestIds = $this->getFailedApplyRequestIds();
+		$donorPool = $this->collectSuccessfulDonorPool($failedApplyRequestIds);
 		$changed = false;
 		foreach ($this->requests as $request)
 		{
 			if (
 				!$request->isReceived()
 				|| $request->isApplied()
-				|| $request->getError() === null
 			)
 			{
 				continue;
@@ -435,22 +486,32 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 			$request->setApplied();
 		}
 
+		if ($failedApplyRequestIds !== [])
+		{
+			$this->generation->deleteData(self::DATA_FAILED_APPLY_REQUEST_IDS_KEY);
+		}
+
 		return $changed;
 	}
 
 	/**
+	 * @param array<int, true> $failedApplyRequestIds
+	 *
 	 * @return array<int, array{
 	 *   blockId: int,
 	 *   aspect: string,
 	 *   imageValue: array{id: int, id2x: int, src: string, src2x: string, alt: string, type: string}
 	 * }>
 	 */
-	private function collectSuccessfulDonorPool(): array
+	private function collectSuccessfulDonorPool(array $failedApplyRequestIds): array
 	{
 		$donorPool = [];
 		foreach ($this->requests as $request)
 		{
-			if ($request->getError() !== null)
+			if (
+				$request->getError() !== null
+				|| isset($failedApplyRequestIds[(int)$request->getId()])
+			)
 			{
 				continue;
 			}
@@ -917,13 +978,6 @@ class RequestHtmlBlockImages extends AbstractAiImageRequest
 			. ', position '
 			. $position
 		;
-	}
-
-	private function skipFailedRequest(Request $request): bool
-	{
-		$request->setApplied();
-
-		return false;
 	}
 
 	/**

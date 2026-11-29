@@ -17,7 +17,8 @@ final class DeleteRuleAction extends FormatMenuAction
 	public function getControl(array $rawFields): ?array
 	{
 		$ruleId = (int)($rawFields['ID'] ?? 0);
-		if ($ruleId <= 0)
+		// a used rule is deleted only by those who set up the rights on tables
+		if ($ruleId <= 0 || !empty($rawFields['IS_READ_ONLY']))
 		{
 			return null;
 		}

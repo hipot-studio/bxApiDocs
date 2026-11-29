@@ -20,18 +20,22 @@ final class BuilderArgumentGuard
 		$violation = self::firstViolation($schema, $arguments);
 		if ($violation !== null)
 		{
-			$message = $violation->isNested()
-				? ArgumentViolationFormatter::format($violation) : 'Invalid BI Builder arguments.';
+			$path = ArgumentViolationFormatter::path($violation->path);
 
-			return Refusal::error(FailureCode::InvalidArgument, $message)->setData([
-				'argumentViolation' => ArgumentViolationFormatter::path($violation->path) . '.' . $violation->facet,
-			]);
+			return Refusal::error(FailureCode::InvalidArgument, ArgumentViolationFormatter::format($violation))
+				->setData([
+					'argumentViolation' => $path . '.' . $violation->facet,
+					'argumentPath' => $path,
+				]);
 		}
 		$rule = self::ruleViolation($uri, $arguments);
 		if ($rule !== null)
 		{
+			$path = ArgumentViolationFormatter::rulePath($rule);
+
 			return Refusal::error(FailureCode::InvalidArgument,
-				ArgumentViolationFormatter::rule($rule) ?? 'Invalid BI Builder arguments.')->setData($rule);
+				ArgumentViolationFormatter::rule($rule) ?? 'Invalid BI Builder arguments.')
+				->setData($path === null ? $rule : $rule + ['argumentPath' => $path]);
 		}
 
 		return new Result();
@@ -85,6 +89,19 @@ final class BuilderArgumentGuard
 		{
 			return ['argumentViolation' => 'chart.update.nothing'];
 		}
+		if ($method === 'dashboard.update'
+			&& !array_key_exists('name', $arguments)
+			&& !array_key_exists('description', $arguments))
+		{
+			return ['argumentViolation' => 'dashboard.update.nothing'];
+		}
+		if ($method === 'dataset.update'
+			&& !array_key_exists('columns', $arguments)
+			&& !array_key_exists('sql', $arguments)
+			&& !array_key_exists('datasetName', $arguments))
+		{
+			return ['argumentViolation' => 'dataset.update.nothing'];
+		}
 		if ($method === 'table.schema.get' && trim($arguments['tableName']) === '')
 		{
 			return ['argumentViolation' => 'tableName.blank'];
@@ -112,6 +129,16 @@ final class BuilderArgumentGuard
 			&& $dimensions === [])
 		{
 			return ['argumentViolation' => 'dimensions.required', 'vizType' => $viz];
+		}
+		// A raw table without columns is saved with an empty projection and shows nothing.
+		if ($viz === 'table' && empty($arguments['metrics']) && $dimensions === [])
+		{
+			return ['argumentViolation' => 'table.projection', 'vizType' => $viz];
+		}
+		// These visualizations show the first metric only: the others would be dropped without a word.
+		if (in_array($viz, ['pie', 'big_number'], true) && count($arguments['metrics'] ?? []) > 1)
+		{
+			return ['argumentViolation' => 'metrics.single', 'vizType' => $viz];
 		}
 		foreach ($arguments['filters'] ?? [] as $index => $filter)
 		{

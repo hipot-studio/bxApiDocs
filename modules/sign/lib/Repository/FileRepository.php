@@ -9,6 +9,7 @@ use Bitrix\Sign\Item;
 class FileRepository
 {
 	private const MODULE_ID = 'sign';
+	private const DOWNLOAD_SOURCE_CHUNK_SIZE = 500;
 
 	public function __construct(
 		private string $path,
@@ -24,66 +25,140 @@ class FileRepository
 			return $result->addError(new Main\Error('Can not save file. Content data is not set.'));
 		}
 
-		if (Main\IO\Path::getName($file->name) !== $file->name)
+		$saveParameters = $this->prepareSave($file, $result);
+		if ($saveParameters === null)
 		{
-			return $result->addError(new Main\Error('Can not save file. Wrong file name.'));
+			return $result;
 		}
-
-		if (!Main\IO\Path::validateFilename($file->name))
-		{
-			return $result->addError(new Main\Error('Can not save file. Invalid file name format.'));
-		}
-
-		$documentRoot = Main\Application::getDocumentRoot();
-		if ($documentRoot === null)
-		{
-			return $result->addError(new Main\Error('Can not save file. Invalid document root.'));
-		}
-
-		$fileDir = $this->trimSlashes($file->dir);
-		$paths[] = $documentRoot;
-		$paths[] = $this->trimSlashes(Main\Config\Option::get('main', 'upload_dir', 'upload'));
-		$paths[] = $this->trimSlashes($this->path);
-		$paths[] = $fileDir;
-		$paths[] = $file->name;
-		$path = implode('/', array_filter($paths));
-
-		if (!preg_match('/^((?!\.\/).)*$/', $path))
-		{
-			return $result->addError(new Main\Error('Can not save file. You can use only absolute path.'));
-		}
-
-		if (!Main\IO\Path::validate($path))
-		{
-			return $result->addError(new Main\Error('Can not save file. Invalid path: ' . $path));
-		}
-
-		if (Main\IO\File::isFileExists($path))
-		{
-			return $result->addError(new Main\Error('Can not save file. File already exists in filesystem.'));
-		}
-
-		$type = $file->type ?: self::getMimeTypeByFileName($file->name);
-		$type = MimeType::normalize($type);
 
 		$id = (int)\CFile::SaveFile(
 			arFile: [
 				'MODULE_ID' => self::MODULE_ID,
 				'name' => $file->name,
-				'type' => $type,
+				'type' => $saveParameters['type'],
 				'content' => $file->content->data,
 			],
 			strSavePath: $this->path,
-			dirAdd: $fileDir,
+			dirAdd: $saveParameters['fileDir'],
 		);
 		if ($id)
 		{
-			$file->type = $type;
+			$file->type = $saveParameters['type'];
 			$file->id = $id;
 			return $result;
 		}
 
 		return $result->addError(new Main\Error('Can not save file'));
+	}
+
+	public function putFromPath(Item\Fs\File $file, string $sourcePath): Main\Result
+	{
+		$result = new Main\Result();
+		$saveParameters = $this->prepareSave($file, $result);
+		if ($saveParameters === null)
+		{
+			return $result;
+		}
+
+		$sourcePath = realpath($sourcePath);
+		if ($sourcePath === false || !is_file($sourcePath) || !is_readable($sourcePath))
+		{
+			return $result->addError(new Main\Error('Can not save file. Source file does not exist.'));
+		}
+
+		$sourceSize = filesize($sourcePath);
+		if ($sourceSize === false)
+		{
+			return $result->addError(new Main\Error('Can not save file. Source file size is unavailable.'));
+		}
+
+		$id = (int)\CFile::SaveFile(
+			arFile: [
+				'MODULE_ID' => self::MODULE_ID,
+				'name' => $file->name,
+				'type' => $saveParameters['type'],
+				'tmp_name' => $sourcePath,
+				'size' => $sourceSize,
+			],
+			strSavePath: $this->path,
+			dirAdd: $saveParameters['fileDir'],
+		);
+		if ($id)
+		{
+			$file->type = $saveParameters['type'];
+			$file->id = $id;
+			$file->size = $sourceSize;
+
+			return $result;
+		}
+
+		return $result->addError(new Main\Error('Can not save file'));
+	}
+
+	/**
+	 * @return array{fileDir: string, type: string}|null
+	 */
+	private function prepareSave(Item\Fs\File $file, Main\Result $result): ?array
+	{
+		if (Main\IO\Path::getName($file->name) !== $file->name)
+		{
+			$result->addError(new Main\Error('Can not save file. Wrong file name.'));
+
+			return null;
+		}
+
+		if (!Main\IO\Path::validateFilename($file->name))
+		{
+			$result->addError(new Main\Error('Can not save file. Invalid file name format.'));
+
+			return null;
+		}
+
+		$documentRoot = Main\Application::getDocumentRoot();
+		if ($documentRoot === null)
+		{
+			$result->addError(new Main\Error('Can not save file. Invalid document root.'));
+
+			return null;
+		}
+
+		$fileDir = $this->trimSlashes($file->dir);
+		$paths = [
+			$documentRoot,
+			$this->trimSlashes(Main\Config\Option::get('main', 'upload_dir', 'upload')),
+			$this->trimSlashes($this->path),
+			$fileDir,
+			$file->name,
+		];
+		$path = implode('/', array_filter($paths));
+
+		if (!preg_match('/^((?!\.\/).)*$/', $path))
+		{
+			$result->addError(new Main\Error('Can not save file. You can use only absolute path.'));
+
+			return null;
+		}
+
+		if (!Main\IO\Path::validate($path))
+		{
+			$result->addError(new Main\Error('Can not save file. Invalid path: ' . $path));
+
+			return null;
+		}
+
+		if (Main\IO\File::isFileExists($path))
+		{
+			$result->addError(new Main\Error('Can not save file. File already exists in filesystem.'));
+
+			return null;
+		}
+
+		$type = MimeType::normalize($file->type ?: self::getMimeTypeByFileName($file->name));
+
+		return [
+			'fileDir' => $fileDir,
+			'type' => $type,
+		];
 	}
 
 	private function trimSlashes(string $path): string
@@ -177,6 +252,93 @@ class FileRepository
 		return $collection;
 	}
 
+	/**
+	 * Reads file metadata in bounded batches and resolves paths without the per-file b_file query made by
+	 * CFile::MakeFileArray(). External storage handlers still materialize each requested file as needed.
+	 *
+	 * @param list<int> $ids
+	 *
+	 * @return array<int, array{name: string, path: string}> by file identifier, in request order
+	 */
+	public function listDownloadSourcesByIds(array $ids): array
+	{
+		$ids = array_values(array_unique(array_filter($ids, static fn(int $id): bool => $id > 0)));
+		if ($ids === [])
+		{
+			return [];
+		}
+
+		$rowsById = [];
+		foreach (array_chunk($ids, self::DOWNLOAD_SOURCE_CHUNK_SIZE) as $chunk)
+		{
+			$rows = Main\FileTable::getList([
+				'select' => ['*'],
+				'filter' => ['@ID' => $chunk],
+				'order' => ['ID' => 'ASC'],
+			]);
+			while ($fileData = $rows->Fetch())
+			{
+				$rowsById[(int)$fileData['ID']] = $fileData;
+			}
+		}
+
+		$sources = [];
+		foreach ($ids as $id)
+		{
+			$fileData = $rowsById[$id] ?? null;
+			if ($fileData === null)
+			{
+				continue;
+			}
+
+			$source = $this->resolveDownloadSource($fileData);
+			if ($source !== null)
+			{
+				$sources[$id] = $source;
+			}
+		}
+
+		return $sources;
+	}
+
+	/** @return array{name: string, path: string}|null */
+	private function resolveDownloadSource(array $fileData): ?array
+	{
+		$fileArray = [];
+		$isExternal = false;
+		foreach (GetModuleEvents('main', 'OnMakeFileArray', true) as $event)
+		{
+			if (ExecuteModuleEventEx($event, [$fileData, &$fileArray]))
+			{
+				$isExternal = true;
+				break;
+			}
+		}
+
+		if (!$isExternal)
+		{
+			$path = implode('/', [
+				(string)Main\Application::getDocumentRoot(),
+				trim(Main\Config\Option::get('main', 'upload_dir', 'upload'), '/'),
+				trim((string)$fileData['SUBDIR'], '/'),
+				(string)$fileData['FILE_NAME'],
+			]);
+			$fileArray = [
+				'name' => $fileData['ORIGINAL_NAME'] ?: $fileData['FILE_NAME'],
+				'tmp_name' => \CBXVirtualIo::GetInstance()->GetPhysicalName($path),
+			];
+		}
+
+		$name = $fileArray['name'] ?? null;
+		$path = $fileArray['tmp_name'] ?? null;
+		if (!is_string($name) || $name === '' || !is_string($path) || $path === '')
+		{
+			return null;
+		}
+
+		return ['name' => $name, 'path' => $path];
+	}
+
 	private function extractItemFromFileData(int $id, array $fileData): Item\Fs\File
 	{
 		$dir = $fileData['SUBDIR'];
@@ -185,13 +347,18 @@ class FileRepository
 			$dir = mb_substr($dir, mb_strlen($this->path) + 1);
 		}
 
-		return new Item\Fs\File(
+		$file = new Item\Fs\File(
 			name: $fileData['FILE_NAME'],
 			dir: $dir,
 			type: $fileData['CONTENT_TYPE'],
 			id: $id,
 			isImage: MimeType::isImage($fileData['CONTENT_TYPE']),
 		);
+		// Size comes from the b_file row: the constructor only weighs unread content, which is empty
+		// after listByIds(), and callers that bound an operation by weight have nothing else to use.
+		$file->size = (int)($fileData['FILE_SIZE'] ?? 0);
+
+		return $file;
 	}
 
 	public function readContent(Item\Fs\File $file): Item\Fs\FileContent

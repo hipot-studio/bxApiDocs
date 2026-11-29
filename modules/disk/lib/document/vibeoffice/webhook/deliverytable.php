@@ -18,6 +18,8 @@ use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\TextField;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
 
@@ -49,7 +51,18 @@ final class DeliveryTable extends DataManager
 	public const OUTCOME_APPLIED = 'applied';
 	public const OUTCOME_REFUSED = 'refused';
 	public const OUTCOME_IGNORED = 'ignored';
+	public const REASON_SAVE_RECOVERY = 'save_recovery';
+	public const REASON_CONFIRMED_OLDER_REVISION = 'confirmed_older_revision';
+	public const REASON_FILE_IN_TRASH = 'file_in_trash';
+	public const REASON_DEFERRED_OWNER_MISSING = 'owner_missing';
+	public const DEFERRED_TRASH_SAVE_REASONS = [self::REASON_FILE_IN_TRASH, self::REASON_DEFERRED_OWNER_MISSING];
+	public const REASON_SUPERSEDED_FORGOTTEN = 'superseded_forgotten';
+	public const REASON_FORGOTTEN_COPY = 'forgotten_copy';
+	public const REASON_FORGOTTEN_REPLAY = 'forgotten_replay';
+	public const REASON_FORGOTTEN_REPLAY_RESULT_DELETED = 'forgotten_replay_result_deleted';
 	public const REASON_NOTIFICATION_RESULT_DELETED = 'notification_result_deleted';
+	/** Registered sources whose superseded open delivery can be settled without replaying it. */
+	public const SUPERSEDABLE_SOURCES = ['save', 'forcesave'];
 	private const SAFE_REFUSAL_REASONS = [
 		'validation', 'ssrf_blocked', 'vibeoffice_file_too_large', 'vibeoffice_lock_order',
 		'vibeoffice_registry_failed', 'session_missing', 'file_missing', 'file_too_large',
@@ -64,7 +77,7 @@ final class DeliveryTable extends DataManager
 
 	public static function getMap()
 	{
-		return [
+		$fields = [
 			(new IntegerField('ID'))
 				->configureSize(8)
 				->configurePrimary()
@@ -82,6 +95,8 @@ final class DeliveryTable extends DataManager
 			(new StringField('STATUS'))->configureSize(24)->configureDefaultValue(self::STATUS_DONE),
 			(new StringField('OUTCOME'))->configureSize(16)->configureNullable(),
 			(new StringField('REASON'))->configureSize(64)->configureNullable(),
+			// The saved source the delivery was registered with; NULL for rows registered before it was kept.
+			(new StringField('SOURCE'))->configureSize(16)->configureNullable(),
 			(new IntegerField('SNAPSHOT_SEQ'))->configureSize(8)->configureNullable(),
 			(new IntegerField('RESULT_OBJECT_ID'))->configureNullable(),
 			(new IntegerField('RESULT_VERSION_ID'))->configureNullable(),
@@ -100,6 +115,58 @@ final class DeliveryTable extends DataManager
 				})
 			,
 		];
+		if (SharedEditingSchema::hasSaveRecoveryPermit())
+		{
+			$fields[] = (new TextField('SAVE_RECOVERY_PERMIT'))->configureNullable();
+		}
+
+		return $fields;
+	}
+
+	/** The source value stored at registration: lowercased like the event policy does, cut to the column size. */
+	public static function registeredSource(string $source): string
+	{
+		return mb_substr(strtolower($source), 0, 16);
+	}
+
+	public static function queryRetainingSessions(DateTime $notificationThreshold): Query
+	{
+		$deferred = Query::filter()
+			->where('STATUS', self::STATUS_STAGED)
+			->whereIn('REASON', self::DEFERRED_TRASH_SAVE_REASONS)
+			->whereColumn('SNAPSHOT_SEQ', '>=', 'DOCUMENT_STATE.LAST_SNAPSHOT_SEQ');
+		$awaitingNotification = Query::filter()
+			->where('OUTCOME', self::OUTCOME_APPLIED)
+			->where('NOTIFIED', 0)
+			->where(Query::filter()->logic('or')
+				->where('STATUS', self::STATUS_APPLIED)
+				->where(Query::filter()
+					->where('STATUS', self::STATUS_DONE)
+					->where('PROCESSED_TIME', '>=', $notificationThreshold)
+					->where(Query::filter()->logic('or')
+						->whereNull('REASON')
+						->whereIn('REASON', ['', self::REASON_FORGOTTEN_COPY, self::REASON_FORGOTTEN_REPLAY]))
+				)
+			);
+
+		return self::query()
+			->registerRuntimeField(new Reference(
+				'DOCUMENT_STATE',
+				DocumentStateTable::class,
+				Query::filter()->whereColumn('this.HOST_DOC_KEY', 'ref.HOST_DOC_KEY'),
+				['join_type' => 'LEFT'],
+			))
+			->where('EVENT', WebhookProcessor::EVENT_SAVED)
+			->where(Query::filter()->logic('or')->where($deferred)->where($awaitingNotification));
+	}
+
+	public static function queryDeferredTrashSaves(string $hostDocKey): Query
+	{
+		return self::query()
+			->where('HOST_DOC_KEY', $hostDocKey)
+			->where('EVENT', WebhookProcessor::EVENT_SAVED)
+			->where('STATUS', self::STATUS_STAGED)
+			->whereIn('REASON', self::DEFERRED_TRASH_SAVE_REASONS);
 	}
 
 	public static function isSavedNotificationSkipped(array $delivery): bool
@@ -108,15 +175,31 @@ final class DeliveryTable extends DataManager
 			&& $delivery['STATUS'] === self::STATUS_DONE
 			&& $delivery['OUTCOME'] === self::OUTCOME_APPLIED
 			&& (int)$delivery['NOTIFIED'] === 0
-			&& $delivery['REASON'] === self::REASON_NOTIFICATION_RESULT_DELETED;
+			&& in_array($delivery['REASON'], [
+				self::REASON_NOTIFICATION_RESULT_DELETED, self::REASON_FORGOTTEN_REPLAY_RESULT_DELETED,
+			], true);
+	}
+
+	public static function queryCanonicalSaves(): Query
+	{
+		return self::query()
+			->where('EVENT', WebhookProcessor::EVENT_SAVED)
+			->where(Query::filter()->logic('or')
+				->whereNull('REASON')
+				->whereNotIn('REASON', [
+					self::REASON_SUPERSEDED_FORGOTTEN,
+					self::REASON_FORGOTTEN_COPY,
+					self::REASON_FORGOTTEN_REPLAY,
+					self::REASON_FORGOTTEN_REPLAY_RESULT_DELETED,
+				])
+			);
 	}
 
 	public static function findLatestSafeRefusalReason(string $hostDocKey): ?string
 	{
-		$row = self::query()
+		$row = self::queryCanonicalSaves()
 			->setSelect(['STATUS', 'OUTCOME', 'REASON'])
 			->where('HOST_DOC_KEY', $hostDocKey)
-			->where('EVENT', WebhookProcessor::EVENT_SAVED)
 			->setOrder(['SNAPSHOT_SEQ' => 'DESC', 'DELIVERY_ID' => 'DESC'])
 			->setLimit(1)
 			->fetch();
@@ -126,7 +209,12 @@ final class DeliveryTable extends DataManager
 			return null;
 		}
 
-		return in_array($row['REASON'], self::SAFE_REFUSAL_REASONS, true) ? $row['REASON'] : null;
+		return self::safeRefusalReason($row['REASON']);
+	}
+
+	public static function safeRefusalReason(?string $reason): ?string
+	{
+		return in_array($reason, self::SAFE_REFUSAL_REASONS, true) ? $reason : null;
 	}
 
 	/** The operator supplies the latest open DS obligation after checking it there. */
@@ -181,9 +269,8 @@ final class DeliveryTable extends DataManager
 						return (new Result())->addError(new Error('The shared registry is unavailable.', 'vibeoffice_registry_busy'));
 					}
 				}
-				$latest = DocumentStateRepository::fetchForUpdate(self::query()->setSelect(['*'])
+				$latest = DocumentStateRepository::fetchForUpdate(self::queryCanonicalSaves()->setSelect(['*'])
 					->where('HOST_DOC_KEY', $hostDocKey)
-					->where('EVENT', WebhookProcessor::EVENT_SAVED)
 					->setOrder(['SNAPSHOT_SEQ' => 'DESC', 'DELIVERY_ID' => 'DESC'])
 					->setLimit(1));
 				if (!$latest || (int)$latest['DELIVERY_ID'] !== $deliveryId

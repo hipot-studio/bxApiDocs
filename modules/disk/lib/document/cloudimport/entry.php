@@ -256,6 +256,22 @@ class Entry extends Model
 		));
 	}
 
+	public function completeDownload(TmpFile $tmpFile, int $size): bool
+	{
+		if (!$this->update([
+			'TMP_FILE_ID' => $tmpFile->getId(),
+			'CONTENT_SIZE' => $size,
+			'DOWNLOADED_CONTENT_SIZE' => $size,
+		]))
+		{
+			return false;
+		}
+
+		$this->setAttributes(['TMP_FILE' => $tmpFile]);
+
+		return true;
+	}
+
 	public function linkTmpFile(TmpFile $tmpFile)
 	{
 		$update = $this->update(array(

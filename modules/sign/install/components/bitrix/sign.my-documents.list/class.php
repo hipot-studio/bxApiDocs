@@ -45,6 +45,7 @@ class SignMyDocumentsComponent extends SignBaseComponent
 	private const RESULT_FILTER_PRESETS = 'FILTER_PRESETS';
 	private const COUNTER_PANEL_DELIMITER = '__';
 	private const FILTER_PRESET_SIGNED = 'preset_signed';
+	private const FILTER_PRESET_HANDED_OUT = 'preset_handed_out';
 	private const FILTER_PRESET_IN_PROGRESS = 'preset_in_progress';
 	private const SIGN_B2E_MY_DOCUMENTS_CREATE_BUTTON_CLASS = 'sign_b2e_my_documents_create_button';
 	private const SIGN_B2E_MY_DOCUMENTS_SALARY_AND_VACATION_BUTTON_CLASS = 'sign-grid-salary-and-vacation-button';
@@ -171,7 +172,11 @@ class SignMyDocumentsComponent extends SignBaseComponent
 
 	private function getPageNavigation(int $userId, ?MyDocumentsFilter $filter = null): PageNavigation
 	{
-		$totalCountMembers = $this->myDocumentService->getTotalCountMembers($userId, $filter);
+		$totalCountMembers = $this->myDocumentService->getTotalCountMembers(
+			$userId,
+			$filter,
+			statuslessFilterCoversHandedOut: true,
+		);
 
 		$pageNavigation = new PageNavigation($this->getNavigationKey());
 		$pageNavigation->setPageSize($this->getPageSize())
@@ -249,13 +254,17 @@ class SignMyDocumentsComponent extends SignBaseComponent
 		$filter = $this->getFilter();
 		$this->setResult('PAGE_SIZE', $this->getPageSize());
 		$this->setResult('PAGE_NAVIGATION', $this->getPageNavigation($userId, $filter));
-		$this->setResult('TOTAL_COUNT', $this->myDocumentService->getTotalCountMembers($userId, $filter));
+		$this->setResult(
+			'TOTAL_COUNT',
+			$this->myDocumentService->getTotalCountMembers($userId, $filter, statuslessFilterCoversHandedOut: true),
+		);
 
 		$gridData = $this->myDocumentService->getGridData(
 			$this->getLimitForQuery(),
 			$this->getOffsetForQuery(),
 			$userId,
 			$filter,
+			statuslessFilterCoversHandedOut: true,
 		);
 		$bulkActionsByMemberId = $this->getBulkActionsByMemberId($gridData);
 		$this->setResult('DOCUMENTS', $gridData);
@@ -325,9 +334,20 @@ class SignMyDocumentsComponent extends SignBaseComponent
 		$actionsByMemberId = [];
 		foreach ($grid->rows as $row)
 		{
+			if (!$row->isBulkSelectable())
+			{
+				continue;
+			}
+
+			$hasDownloadableFile = $row->files->signed !== null || $row->files->printVersion !== null;
 			$actionsByMemberId[$row->id] = array_map(
 				static fn (\Bitrix\Sign\Type\MyDocumentsGrid\BulkAction $action): string => $action->value,
-				$actionStatusService->getAvailableBulkActions($row->action, $row->document->status),
+				$actionStatusService->getAvailableBulkActions(
+					$row->action,
+					$row->document->status,
+					$hasDownloadableFile,
+					$row->document->isMyProcessingDecision,
+				),
 			);
 		}
 
@@ -462,6 +482,7 @@ class SignMyDocumentsComponent extends SignBaseComponent
 	{
 		$items = [
 			FilterStatus::SIGNED->value => Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_FILTER_STATUS_SIGNED'),
+			FilterStatus::HANDED_OUT->value => Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_FILTER_STATUS_HANDED_OUT'),
 			FilterStatus::IN_PROGRESS->value => Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_FILTER_STATUS_IN_PROGRESS'),
 			FilterStatus::NEED_ACTION->value => Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_FILTER_STATUS_NEED_ACTION'),
 			FilterStatus::MY_REVIEW->value => Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_FILTER_STATUS_MY_REVIEW'),
@@ -495,6 +516,13 @@ class SignMyDocumentsComponent extends SignBaseComponent
 				'default' => $isSignedDefault,
 				'fields' => [
 					MyDocumentsFilterFactory::STATUS => [FilterStatus::SIGNED->value],
+				],
+			],
+			self::FILTER_PRESET_HANDED_OUT => [
+				'name' => Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_FILTER_PRESET_HANDED_OUT'),
+				'default' => false,
+				'fields' => [
+					MyDocumentsFilterFactory::STATUS => [FilterStatus::HANDED_OUT->value],
 				],
 			],
 			self::FILTER_PRESET_IN_PROGRESS => [

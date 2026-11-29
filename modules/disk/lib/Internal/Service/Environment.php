@@ -23,6 +23,21 @@ class Environment
 		return (string)\CBitrix24::getPortalZone();
 	}
 
+	public function getPortalEnvironment(): string
+	{
+		if (!Loader::includeModule('bitrix24'))
+		{
+			return 'prod';
+		}
+
+		if (\CBitrix24::isEtalon())
+		{
+			return 'etalon';
+		}
+
+		return \CBitrix24::isStage() ? 'stage' : 'prod';
+	}
+
 	public function getLicenseRegion(): ?string
 	{
 		return Application::getInstance()->getLicense()->getRegion();

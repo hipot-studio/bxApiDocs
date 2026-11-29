@@ -10,6 +10,7 @@ use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientFactory;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientInterface;
 use Bitrix\Disk\Document\Vibeoffice\Models\PlatformSessionTable;
+use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryTable;
 use Bitrix\Disk\Driver;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\ConfigurationException;
@@ -18,6 +19,7 @@ use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
+use Bitrix\Main\Type\DateTime;
 use Closure;
 
 /**
@@ -25,8 +27,8 @@ use Closure;
  *
  * This path first persists in-flight edits with `forcesave`, waits until the corresponding
  * `document.saved` delivery is applied, and only then deletes the local session row. A
- * `not_active` platform response is the only failure path that can skip the wait because
- * there is no active platform session left to save.
+ * `not_active` platform response can skip the wait once Disk has no staged save or
+ * saved notification that still needs the local sessions.
  *
  * The protocol has no close-session command. After a confirmed save, the drain revokes grants
  * of all local participants for the document key and then finalizes its local sessions together.
@@ -410,15 +412,14 @@ final class DrainService
 				}
 
 				$documentHash = $session->getExternalHash();
-				if (!isset($drainedDocumentHashes[$documentHash]))
+				if (!array_key_exists($documentHash, $drainedDocumentHashes))
 				{
 					$drainedDocumentHashes[$documentHash] = $this->drainSession($session, $result, $startedAt);
 				}
 
-				// The rest of the page is still attempted, but the cursor stops at the first session
-				// whose edits are not persisted yet and no further page is read: the next run has to
-				// retry it instead of meeting it again only after a full pass of the table.
-				$cursorBlocked = $cursorBlocked || !$drainedDocumentHashes[$documentHash];
+				// Retry failures at the start of the next run. A trash save already has its own
+				// retry in DS, so the scan can continue and revisit its sessions on wraparound.
+				$cursorBlocked = $cursorBlocked || $drainedDocumentHashes[$documentHash] === false;
 				if ($cursorBlocked)
 				{
 					continue;
@@ -510,9 +511,9 @@ final class DrainService
 	}
 
 	/**
-	 * @return bool whether the document is fully drained; false leaves local rows in place for a retry.
+	 * @return bool|null true if drained, false on retryable failure, null while DS retries a trash save
 	 */
-	private function drainSession(DocumentSession $session, Result $result, ?float $startedAt = null): bool
+	private function drainSession(DocumentSession $session, Result $result, ?float $startedAt = null): ?bool
 	{
 		$documentHash = $session->getExternalHash();
 		$startedAt ??= ($this->clock)();
@@ -523,6 +524,7 @@ final class DrainService
 		}
 
 		$saved = true;
+		$deferred = false;
 		$keysToRevoke = [];
 		foreach (array_keys($sessionsByKey) as $docKey)
 		{
@@ -547,6 +549,10 @@ final class DrainService
 				$result->addErrors($saveResult->getErrors());
 				$saved = false;
 			}
+			elseif ($saveResult->getData()['deferred'] ?? false)
+			{
+				$deferred = true;
+			}
 			elseif ($saveResult->getData()['requiresRevoke']
 				|| SharedSessionScope::version((new DocumentStateRepository())->getByKey($docKey) ?? []) === 1)
 			{
@@ -556,6 +562,11 @@ final class DrainService
 		if (!$saved)
 		{
 			return false;
+		}
+
+		if ($deferred)
+		{
+			return null;
 		}
 
 		foreach ($keysToRevoke as $docKey)
@@ -588,6 +599,18 @@ final class DrainService
 		{
 			if ($this->isNotActive($forcesaveResult))
 			{
+				$deferred = SavedDownloadSynchronizer::readOnPrimary(
+					static fn() => DeliveryTable::queryRetainingSessions(MaintenanceAgent::getRetentionThreshold(new DateTime()))
+						->setSelect(['ID'])
+						->where('HOST_DOC_KEY', $docKey)
+						->setLimit(1)
+						->fetch(),
+				);
+				if ($deferred)
+				{
+					return $result->setData(['deferred' => true]);
+				}
+
 				return $result->setData(['requiresRevoke' => false]);
 			}
 

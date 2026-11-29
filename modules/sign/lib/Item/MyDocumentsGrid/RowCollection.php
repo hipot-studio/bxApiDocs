@@ -5,12 +5,12 @@ namespace Bitrix\Sign\Item\MyDocumentsGrid;
 use Bitrix\Sign\Item\Collection;
 
 /**
- * @extends Collection<Row>
+ * @extends Collection<GridRow>
  */
 class RowCollection extends Collection
 {
 	public function getItemClassName(): string
 	{
-		return Row::class;
+		return GridRow::class;
 	}
 }

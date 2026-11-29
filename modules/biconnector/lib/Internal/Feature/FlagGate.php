@@ -7,8 +7,8 @@ use Bitrix\Main\Config\Feature\AbstractFlag;
 use Bitrix\Main\Config\Feature\Context;
 
 /**
- * Answers for the delivery flags of the builder on behalf of an entry point. Operations never
- * read a flag: the entry point asks here and hands them a ready policy.
+ * Answers for the delivery flags of the builder on behalf of an entry point. Operations receive
+ * a ready policy; the guide reader also checks flags to select optional presentation parts.
  *
  * Answers "off" when the kernel has no flag API, the flag class is gone or fails to load, unlike
  * the kernel, which treats a removed flag as enabled.

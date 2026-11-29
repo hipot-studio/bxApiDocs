@@ -295,6 +295,14 @@ final class SignB2eSignersList extends SignBaseComponent
 				'handler' => "{$controller}.openTemplateSend('{$sendUrl}')",
 				'dataset' => ['testid' => 'sign-b2e-signers-list-row-send-by-template'],
 			];
+
+			// the pair of the item above: the same start by a template, only the documents are handed
+			// out filled in instead of being sent to a signing (AC-001)
+			$actions[] = [
+				'phrase' => 'SIGN_B2E_SIGNERS_LIST_ACTION_HAND_OUT',
+				'handler' => "{$controller}.openHandOut({$listId})",
+				'dataset' => ['testid' => 'sign-b2e-signers-list-row-hand-out'],
+			];
 		}
 
 		if ($row['access']['canCreateChat'] ?? false)

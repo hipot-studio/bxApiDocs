@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Internal\Operation\Builder;
 
+use Bitrix\BIConnector\Infrastructure\Rest\Documentation\Builder\BuilderContractSchemas;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Result;
 use Bitrix\Rest\V3\Schema\ControllerData;
@@ -13,12 +14,11 @@ use Bitrix\Rest\V3\Schema\SchemaManager;
  *
  * A published method is an action of a controller the schema found in the module, enabled, neither
  * hidden nor deprecated, under the family prefix. The field methods the schema adds to a resource belong
- * to the system controller of the rest module and are left out, as is the catalog itself. Types of the
- * arguments and the shape of the answer stay in the schema and are not repeated here.
+ * to the system controller of the rest module and are left out, as is the catalog itself. The request schema is included so agents can use the exact argument names.
  *
  * A controller the entry point reports closed is left out entirely; the operation does not read flags.
  *
- * Data: `methods` — a list of `{method, error_codes}` sorted by method name.
+ * Data: `methods` — a list of `{method, error_codes, parameters}` sorted by method name.
  */
 final class CatalogOperation
 {
@@ -63,6 +63,7 @@ final class CatalogOperation
 			$methods[$description->actionUri] = [
 				'method' => $description->actionUri,
 				'error_codes' => array_values(array_unique($codes)),
+				'parameters' => BuilderContractSchemas::parametersForMethod($description->actionUri),
 			];
 		}
 		ksort($methods);

@@ -5,19 +5,15 @@ namespace Bitrix\Disk\Internal\Command;
 
 use Bitrix\Disk\Document\OnlyOffice\Clients\CommandService\CommandServiceClientFactory;
 use Bitrix\Disk\Document\OnlyOffice\Clients\CommandService\CommandServiceClientInterface;
-use Bitrix\Disk\Internal\Entity\DocumentRestrictionLog;
 use Bitrix\Disk\Internal\Entity\DocumentSession;
 use Bitrix\Disk\Internal\Repository\Interface\DocumentRestrictionLogRepositoryInterface;
 use Bitrix\Disk\Internal\Repository\Interface\DocumentSessionRepositoryInterface;
-use Bitrix\Main\Application;
 use Bitrix\Main\Config\ConfigurationException;
-use Bitrix\Main\DB\SqlQueryException;
 use Bitrix\Main\DI\Exception\CircularDependencyException;
 use Bitrix\Main\DI\Exception\ServiceNotFoundException;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\ObjectNotFoundException;
-use Bitrix\Main\Repository\Exception\PersistenceException;
 use Psr\Container\NotFoundExceptionInterface;
 use Throwable;
 
@@ -55,13 +51,10 @@ class DropOnlyOfficeSessionsAfterSwitchCommandHandler
 	 * @param DropOnlyOfficeSessionsAfterSwitchCommand $command
 	 * @return ErrorCollection|null
 	 * @throws Throwable
-	 * @throws SqlQueryException
-	 * @throws PersistenceException
 	 */
 	public function __invoke(DropOnlyOfficeSessionsAfterSwitchCommand $command): ?ErrorCollection
 	{
 		$sessions = $this->documentSessionRepository->getOnlyOfficeForDrop($command->switchedAt);
-		$db = Application::getConnection();
 
 		foreach ($sessions as $session)
 		{
@@ -69,11 +62,18 @@ class DropOnlyOfficeSessionsAfterSwitchCommandHandler
 			/** @var DocumentSession $session */
 			$dropResult = $this->commandServiceClient->drop(
 				documentKey: $session->getExternalHash(),
-				userIds: [$session->getUserId()],
+				userIds: [(string)$session->getUserId()],
 			);
 
 			if (!$dropResult->isSuccess())
 			{
+				if (count($dropResult->getErrors()) === 1
+					&& $dropResult->getError()?->getCode() === CommandServiceClientInterface::ERROR_DOCUMENT_KEY_NOT_FOUND)
+				{
+					// A missing key may still have a final callback in flight.
+					continue;
+				}
+
 				// log here, because it's not logged at a lower level
 				$command->logger?->error(
 					message: $dropResult->getError()?->getMessage() ?? 'undefined',
@@ -82,34 +82,8 @@ class DropOnlyOfficeSessionsAfterSwitchCommandHandler
 				return $dropResult->getErrorCollection();
 			}
 
-			// delete from storage
-			try
-			{
-				$db->startTransaction();
+			// The final callback needs the session to save the document and close the restriction log.
 
-				// first retrieve from storage by hash,
-				// because we can't delete directly by hash using ORM
-				$documentRestrictionLog =
-					$this
-						->documentRestrictionLogRepository
-						->getByHash($session->getExternalHash())
-				;
-
-				if ($documentRestrictionLog instanceof DocumentRestrictionLog)
-				{
-					$this->documentRestrictionLogRepository->delete($documentRestrictionLog->getId());
-				}
-
-				$this->documentSessionRepository->delete($session->getId());
-
-				$db->commitTransaction();
-			}
-			catch (Throwable $exception)
-			{
-				$db->rollbackTransaction();
-
-				throw $exception;
-			}
 		}
 
 		return null;

@@ -36,6 +36,8 @@ final class RowRuleRawRowMapper
 				'UPDATED_BY_ID' => (int)($item['updatedBy']['id'] ?? 0),
 				'DATE_MODIFY' => self::mapDate($item['dateModify'] ?? null),
 				'IS_USED' => (bool)($item['isUsed'] ?? false),
+				'USAGE_COUNT' => (int)($item['usageCount'] ?? 0),
+				'IS_READ_ONLY' => (bool)($item['isReadOnly'] ?? false),
 			];
 		}
 

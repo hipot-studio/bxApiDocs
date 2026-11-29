@@ -5,6 +5,7 @@ namespace Bitrix\Disk\Internals;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\Internal\Service\CreatorNotify\SharedDeletionOperation;
 use Bitrix\Disk\ProxyType;
 use Bitrix\Disk\User;
 use Bitrix\Main\Localization\Loc;
@@ -16,6 +17,31 @@ final class DeletionNotifyManager
 	/** @var array */
 	private $notifiedFolderKeys = [];
 	private int $muteCounter = 0;
+	/** @var SharedDeletionOperation[] */
+	private array $sharedDeletions = [];
+
+	public function isMuted(): bool
+	{
+		return $this->muteCounter > 0;
+	}
+
+	public function getSharedDeletion(): ?SharedDeletionOperation
+	{
+		return $this->sharedDeletions[array_key_last($this->sharedDeletions)] ?? null;
+	}
+
+	public function pushSharedDeletion(SharedDeletionOperation $op): void
+	{
+		$this->sharedDeletions[] = $op;
+	}
+
+	public function popSharedDeletion(SharedDeletionOperation $op): void
+	{
+		if ($this->getSharedDeletion() === $op)
+		{
+			array_pop($this->sharedDeletions);
+		}
+	}
 
 	/**
 	 * Silences the manager until the matching unmute(): a deletion that is a step of another operation,

@@ -3,13 +3,17 @@
 namespace Bitrix\Sign\Model\ItemBinder;
 
 use Bitrix\Main\Text\StringHelper;
+use Bitrix\Sign\Item\Member\ReminderManual;
 use Bitrix\Sign\Item\Member\Reminder;
 
 class MemberBinder extends BaseItemToModelBinder
 {
 	protected function setValueToModelIfNeed(mixed $currentValue, mixed $originalValue, string $name): void
 	{
-		if ($currentValue instanceof Reminder)
+		if (
+			$currentValue instanceof Reminder ||
+			$currentValue instanceof ReminderManual
+		)
 		{
 			$this->setReminderPropertiesToModel($currentValue, $originalValue, $name);
 
@@ -39,7 +43,7 @@ class MemberBinder extends BaseItemToModelBinder
 			$currentValue = $currentReminder->{$propertyName};
 			$originalValue = $originalReminder->{$propertyName};
 
-			$complexPropertyName = $containerName . "_" . StringHelper::camel2snake($propertyName);
+			$complexPropertyName = StringHelper::camel2snake($containerName) . "_" . StringHelper::camel2snake($propertyName);
 			$complexPropertyName = lcfirst(StringHelper::snake2camel($complexPropertyName));
 			$this->setValueToModelIfNeed($currentValue, $originalValue, $complexPropertyName);
 		}

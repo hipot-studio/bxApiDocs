@@ -48,6 +48,9 @@ class Intake
 	public const IMAGE_REASON_NOT_GENERATED = 'not_generated';
 	public const IMAGE_REASON_NOT_DOWNLOADED = 'not_downloaded';
 
+	// tries of a write whose version other writes keep replacing meanwhile
+	private const WRITE_ATTEMPTS = 3;
+
 	private const IMAGE_EXTENSION_BY_TYPE = [
 		IMAGETYPE_PNG => 'png',
 		IMAGETYPE_JPEG => 'jpg',
@@ -149,10 +152,21 @@ class Intake
 	 * Applies a package as the new version of the block.
 	 * @param array<string, array{status: string, aiFileId?: int, reason?: string}> $imageOutcomes
 	 *  Outcomes of the generation step by token: generated with the ai file of the picture, or failed.
+	 * @param array<string, array{fileId: int, hash: string}> $storedFiles Files already stored for package paths
+	 *  (pictures uploaded in the editor): such a file enters the version as it is when it has the bytes of the path.
+	 * @param RetouchSeries|null $series A write of the Retouch editor: it extends the series step on top of
+	 *  the history instead of a new step when the series allows it.
 	 * @return Result Data: ['manifest' => Manifest, 'images' => array{total: int, generated: int, reused: int,
 	 *  failed: list<array{token: string, reason: string}>}].
 	 */
-	public function apply(Package $package, Block $block, int $landingId, array $imageOutcomes = []): Result
+	public function apply(
+		Package $package,
+		Block $block,
+		int $landingId,
+		array $imageOutcomes = [],
+		array $storedFiles = [],
+		?RetouchSeries $series = null
+	): Result
 	{
 		$result = $this->validator->validate($package);
 		if (!$result->isSuccess())
@@ -160,6 +174,39 @@ class Intake
 			return $result;
 		}
 
+		// a build on a version another write replaced meanwhile - a retouch series releases the files of its
+		// intermediate version at once - is not stored: it is built again on the stored version
+		for ($attempt = 0; $attempt < self::WRITE_ATTEMPTS; $attempt++)
+		{
+			$written = $this->writeVersion($package, $block, $landingId, $imageOutcomes, $storedFiles, $series, $result);
+			if ($written !== null)
+			{
+				return $written;
+			}
+		}
+
+		return $result->addError(new Error(
+			Loc::getMessage('LANDING_MARKUP_INTAKE_MANIFEST_FAILED'),
+			'MARKUP_MANIFEST_FAILED'
+		));
+	}
+
+	/**
+	 * Builds the package on the stored version of the block and stores the build when that version is
+	 * still the stored one.
+	 * @return Result|null Null when another write replaced the version meanwhile: the build leaves no trace,
+	 *  the block holds the stored version.
+	 */
+	private function writeVersion(
+		Package $package,
+		Block $block,
+		int $landingId,
+		array $imageOutcomes,
+		array $storedFiles,
+		?RetouchSeries $series,
+		Result $result
+	): ?Result
+	{
 		$blockId = $block->getId();
 		$this->boundFileIds = [];
 		$oldManifestJson = (string)($block->getMarkupManifest() ?? '');
@@ -173,7 +220,7 @@ class Intake
 		{
 			return $this->releaseBuild($blockId, $result);
 		}
-		$this->materializeAssets($package, $blockId, $oldManifest, $newManifest, $result);
+		$this->materializeAssets($package, $blockId, $oldManifest, $newManifest, $storedFiles, $result);
 		if (!$result->isSuccess())
 		{
 			return $this->releaseBuild($blockId, $result);
@@ -199,17 +246,14 @@ class Intake
 		}
 		$newManifest->setEntry($entry['path'], $entryFileId, $entryHash, Manifest::ENTRY_TYPE);
 
-		if (!$block->saveMarkupManifest($newManifest->toJson()))
+		if (!$block->replaceMarkupManifest($oldManifestJson, $newManifest->toJson()))
 		{
-			$result->addError(new Error(
-				Loc::getMessage('LANDING_MARKUP_INTAKE_MANIFEST_FAILED'),
-				'MARKUP_MANIFEST_FAILED'
-			));
+			$this->releaseBuild($blockId, $result);
 
-			return $this->releaseBuild($blockId, $result);
+			return null;
 		}
 
-		$this->recordHistoryStep($blockId, $landingId, $oldManifestJson, $oldManifest, $newManifest);
+		$this->recordHistoryStep($blockId, $landingId, $oldManifestJson, $oldManifest, $newManifest, $series);
 		FileStore::commitBlockFiles($blockId);
 
 		$result->setData(['manifest' => $newManifest, 'images' => $images]);
@@ -227,35 +271,43 @@ class Intake
 	{
 		$result = new Result();
 
-		$oldManifestJson = (string)($block->getMarkupManifest() ?? '');
-		$oldManifest = Manifest::fromJson($oldManifestJson);
-		$newManifest = Manifest::fromJson($oldManifestJson);
-		if (!$oldManifest || !$newManifest)
+		// a binding on a version another write replaced meanwhile is made again on the stored version
+		for ($attempt = 0; $attempt < self::WRITE_ATTEMPTS; $attempt++)
 		{
-			return $result->addError(new Error(
-				Loc::getMessage('LANDING_MARKUP_INTAKE_MANIFEST_FAILED'),
-				'MARKUP_MANIFEST_MISSING'
-			));
-		}
-		if ($formId <= 0 || !preg_match(Validator::TOKEN_REGEX, $token))
-		{
-			return $result->addError(new Error(
-				Loc::getMessage('LANDING_MARKUP_INTAKE_BAD_FORM_BINDING', [
-					'#TOKEN#' => $token,
-					'#FORM_ID#' => $formId,
-				]),
-				'MARKUP_BAD_FORM_BINDING'
-			));
-		}
+			$oldManifestJson = (string)($block->getMarkupManifest() ?? '');
+			$oldManifest = Manifest::fromJson($oldManifestJson);
+			$newManifest = Manifest::fromJson($oldManifestJson);
+			if (!$oldManifest || !$newManifest)
+			{
+				return $result->addError(new Error(
+					Loc::getMessage('LANDING_MARKUP_INTAKE_MANIFEST_FAILED'),
+					'MARKUP_MANIFEST_MISSING'
+				));
+			}
+			if ($formId <= 0 || !preg_match(Validator::TOKEN_REGEX, $token))
+			{
+				return $result->addError(new Error(
+					Loc::getMessage('LANDING_MARKUP_INTAKE_BAD_FORM_BINDING', [
+						'#TOKEN#' => $token,
+						'#FORM_ID#' => $formId,
+					]),
+					'MARKUP_BAD_FORM_BINDING'
+				));
+			}
 
-		$forms = $newManifest->getForms();
-		$forms[$token] = [
-			'formId' => $formId,
-			'design' => $forms[$token]['design'] ?? [],
-		];
-		$newManifest->setForms($forms);
+			$forms = $newManifest->getForms();
+			$forms[$token] = [
+				'formId' => $formId,
+				'design' => $forms[$token]['design'] ?? [],
+			];
+			$newManifest->setForms($forms);
 
-		if (!$block->saveMarkupManifest($newManifest->toJson()))
+			if ($block->replaceMarkupManifest($oldManifestJson, $newManifest->toJson()))
+			{
+				break;
+			}
+		}
+		if ($attempt === self::WRITE_ATTEMPTS)
 		{
 			return $result->addError(new Error(
 				Loc::getMessage('LANDING_MARKUP_INTAKE_MANIFEST_FAILED'),
@@ -580,18 +632,22 @@ class Intake
 
 	/**
 	 * Stores package assets as they are. The first file that cannot be stored stops the build.
+	 * @param array<string, array{fileId: int, hash: string}> $storedFiles
 	 */
 	private function materializeAssets(
 		Package $package,
 		int $blockId,
 		?Manifest $oldManifest,
 		Manifest $newManifest,
+		array $storedFiles,
 		Result $result
 	): void
 	{
 		foreach ($package->getAssets() as $asset)
 		{
-			if (!$this->storeAsset($asset['path'], $asset['content'], $blockId, $oldManifest, $newManifest, $result))
+			$path = (string)$asset['path'];
+			$stored = $this->takeStoredFile($storedFiles[$path] ?? null, (string)$asset['content']);
+			if (!$this->storeAsset($path, $asset['content'], $blockId, $oldManifest, $newManifest, $stored, $result))
 			{
 				return;
 			}
@@ -599,6 +655,28 @@ class Intake
 	}
 
 	/**
+	 * The file stored for the path counts only when it is a package file and the bytes of the path are its bytes.
+	 * @param array{fileId: int, hash: string}|null $stored
+	 */
+	private function takeStoredFile(?array $stored, string $content): ?int
+	{
+		$fileId = (int)($stored['fileId'] ?? 0);
+		if (
+			$fileId <= 0
+			|| (string)($stored['hash'] ?? '') !== FileStore::hash($content)
+			|| !FileStore::isPackageFile($fileId)
+		)
+		{
+			return null;
+		}
+
+		return $fileId;
+	}
+
+	/**
+	 * The file of the path is, in order: the file of the same path and bytes in the previous version,
+	 * the file stored for the path, any file of the previous version with these bytes, a new file.
+	 * @param int|null $storedFileId The file stored for the path, already checked against the bytes.
 	 * @return bool False when the file cannot be stored, the refusal is added to the result.
 	 */
 	private function storeAsset(
@@ -607,12 +685,25 @@ class Intake
 		int $blockId,
 		?Manifest $oldManifest,
 		Manifest $newManifest,
+		?int $storedFileId,
 		Result $result
 	): bool
 	{
 		$hash = FileStore::hash($content);
-		$known = $oldManifest?->findByHash($hash);
-		if ($known)
+		$known = $oldManifest?->findByHash($hash, $path);
+		if ($known && ($known['path'] ?? null) === $path)
+		{
+			$fileId = (int)$known['fileId'];
+		}
+		elseif ($storedFileId !== null)
+		{
+			$fileId = $storedFileId;
+			if (!$oldManifest?->containsFileId($fileId))
+			{
+				$this->bindNewFile($blockId, $fileId);
+			}
+		}
+		elseif ($known)
 		{
 			$fileId = (int)$known['fileId'];
 		}
@@ -655,13 +746,17 @@ class Intake
 	 * Every version change leaves a trace: either a history step (which owns releasing
 	 * the files of the replaced version) or, when the step cannot be pushed, an
 	 * immediate unbind of the files used by the previous version only.
+	 * A write of a retouch series first tries to extend the series step on top of the history:
+	 * the step takes the new version and the replaced intermediate version is released at once.
+	 * A series that cannot be extended gets a new step with an open series mark.
 	 */
 	private function recordHistoryStep(
 		int $blockId,
 		int $landingId,
 		string $oldManifestJson,
 		?Manifest $oldManifest,
-		Manifest $newManifest
+		Manifest $newManifest,
+		?RetouchSeries $series = null
 	): void
 	{
 		$pushed = false;
@@ -671,13 +766,26 @@ class Intake
 			$historyWasActive = History::isActive();
 			History::activate();
 			$history = new History($landingId, History::ENTITY_TYPE_LANDING);
+			if ($series !== null)
+			{
+				$pushed = $this->extendSeries($history, $series, $blockId, $oldManifestJson, $newManifest);
+			}
 			// manifest json is safe for the history params guard by construction:
 			// Json::encode escapes angle brackets (JSON_HEX_TAG), so user meta cannot
 			// smuggle a raw php open tag into ACTION_PARAMS
-			$pushed = $history->push(
-				self::HISTORY_ACTION,
-				UpdateMarkupPackageAction::buildParams($blockId, $landingId, $oldManifestJson, $newManifest)
-			);
+			if (!$pushed)
+			{
+				$pushed = $history->push(
+					self::HISTORY_ACTION,
+					UpdateMarkupPackageAction::buildParams(
+						$blockId,
+						$landingId,
+						$oldManifestJson,
+						$newManifest,
+						$series?->now()
+					)
+				);
+			}
 			if (!$historyWasActive)
 			{
 				History::deactivate();
@@ -692,5 +800,36 @@ class Intake
 				File::deleteFromBlock($blockId, array_values($obsolete));
 			}
 		}
+	}
+
+	/**
+	 * Gives the new version to the series step on top of the history, when the series allows it;
+	 * the step releases the files of the version it held before (UpdateMarkupPackageAction::onAmend).
+	 */
+	private function extendSeries(
+		History $history,
+		RetouchSeries $series,
+		int $blockId,
+		string $oldManifestJson,
+		Manifest $newManifest
+	): bool
+	{
+		return $history->amendTop(
+			self::HISTORY_ACTION,
+			static function (array $params, int $authorId) use (
+				$series,
+				$blockId,
+				$oldManifestJson,
+				$newManifest
+			): ?array
+			{
+				if (!$series->canExtend($params, $authorId, $blockId, $oldManifestJson))
+				{
+					return null;
+				}
+
+				return UpdateMarkupPackageAction::extendSeries($params, $newManifest, $series->now());
+			}
+		);
 	}
 }

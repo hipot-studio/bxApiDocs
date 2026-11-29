@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Public\Entity\Trigger\Section;
+use Bitrix\Crm\Integration\BizProc\Trigger\TestRunDocument;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\DateTime;
@@ -61,6 +62,20 @@ class CBPSignB2EManualStartTrigger extends \CBPManualStartTrigger
 		]);
 
 		return CBPActivityExecutionStatus::Closed;
+	}
+
+	public static function getTestRunDocumentDeclaration(array $documentType): ?array
+	{
+		if (
+			$documentType === []
+			|| !Loader::includeModule('crm')
+			|| !method_exists(TestRunDocument::class, 'getDeclarationForDocumentType')
+		)
+		{
+			return null;
+		}
+
+		return TestRunDocument::getDeclarationForDocumentType($documentType);
 	}
 
 	public static function getPropertiesDialogValues(

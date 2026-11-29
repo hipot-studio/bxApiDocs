@@ -28,6 +28,11 @@ final class SavedSnapshotCompletion
 		{
 			return $this->failure();
 		}
+		if ($delivery['REASON'] === DeliveryTable::REASON_FORGOTTEN_COPY)
+		{
+			// The copy's delivery is its receipt. It does not own the original's sequence.
+			return $this->owner($delivery);
+		}
 		if ($delivery['SNAPSHOT_SEQ'] === null)
 		{
 			return $requireReceipt ? $this->failure() : $this->owner($delivery);

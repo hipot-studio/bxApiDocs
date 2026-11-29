@@ -6,14 +6,19 @@ use Bitrix\Main;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Superset\Internal\Api;
 use Bitrix\Superset\Internal\HttpStatus;
+use Bitrix\Superset\Internal\RequestResult;
 use Bitrix\Superset\Internal\Dto;
 use Bitrix\Superset\Internal\Support\AbstractSupersetContext;
 use Bitrix\Superset\Internal\Support\InstanceUnavailableStatus;
+use Bitrix\Superset\Internal\Support\RequestRejection;
+use Bitrix\Superset\Internal\Support\SqlReadOnlyClassifier;
 use Bitrix\Superset\Internal\Services\ImportExport\ArchiveRepacker;
 use Bitrix\Superset\Internal\Services\ImportExport\EntitiesImporter;
 
 final class DatasetService extends AbstractSupersetContext
 {
+	private const MAX_SOURCE_NAME_LENGTH = 250;
+
 	private const SUPERSET_USER_ID = 1;
 	private const SCHEMA = 'bitrix24';
 
@@ -311,11 +316,15 @@ final class DatasetService extends AbstractSupersetContext
 		return $result;
 	}
 
-	public function update(int $id, array $fields): Main\Result
+	public function update(int $id, array $fields, ?string $actAsLogin = null): Main\Result
 	{
+		if ($actAsLogin === '')
+		{
+			return $this->createInvalidActAsLoginResult();
+		}
 		if ($id > 0)
 		{
-			$datasetResult = $this->getDatasetByIdInternal($id);
+			$datasetResult = $this->getDatasetByIdInternal($id, $actAsLogin);
 		}
 		elseif (isset($fields['table_name']))
 		{
@@ -337,6 +346,22 @@ final class DatasetService extends AbstractSupersetContext
 
 		$dataset = $datasetResult->getData()['dataset'];
 		$payload = [];
+
+		if (array_key_exists('restore_columns', $fields))
+		{
+			if (array_key_exists('columns', $fields))
+			{
+				return $this->createErrorResult(
+					'Columns and restore_columns cannot be combined', null, HttpStatus::UNPROCESSABLE_ENTITY,
+				);
+			}
+			$restored = $this->prepareRestoredColumns($dataset['columns'] ?? [], $fields['restore_columns']);
+			if (!$restored->isSuccess())
+			{
+				return $restored;
+			}
+			$payload['columns'] = $restored->getData()['columns'];
+		}
 
 		if (!empty($fields['columns']))
 		{
@@ -360,10 +385,65 @@ final class DatasetService extends AbstractSupersetContext
 			$payload['metrics'] = $metricsResult->getData()['metrics'];
 		}
 
-		$requestResult = $this->getDatasetApi()->updateDataset((int)$dataset['id'], $payload);
+		if (isset($fields['description']))
+		{
+			$payload['description'] = $fields['description'];
+		}
+
+		if (isset($fields['verbose_name']))
+		{
+			$payload['verbose_name'] = $fields['verbose_name'];
+		}
+
+		$source = $this->prepareSource($fields);
+		if (!$source->isSuccess())
+		{
+			return $source;
+		}
+		$payload += $source->getData();
+
+		$requestResult = $this->getDatasetApi($actAsLogin)->updateDataset(
+			(int)$dataset['id'], $payload, array_key_exists('restore_columns', $fields),
+		);
 		if ($requestResult->getHttpStatus() !== HttpStatus::OK)
 		{
-			return $this->createRequestErrorResult($requestResult, 'Updating dataset');
+			$failure = isset($payload['sql'])
+				? $this->createDatasetRequestErrorResult($requestResult, 'Updating dataset')
+				: $this->createRequestErrorResult($requestResult, 'Updating dataset');
+
+			return isset($payload['sql']) || isset($payload['table_name'])
+				? $this->restoreSourceUpdate($dataset, $payload) ?? $failure
+				: $failure;
+		}
+
+		$notApplied = $this->checkActAsApplied($requestResult, $actAsLogin);
+		if ($notApplied !== null)
+		{
+			return isset($payload['sql']) || isset($payload['table_name'])
+				? $this->restoreSourceUpdate($dataset, $payload) ?? $notApplied
+				: $notApplied;
+		}
+
+		// The service keeps the columns of the old query until they are read again from the new one.
+		if (isset($payload['sql']))
+		{
+			$refreshResult = $this->getDatasetApi($actAsLogin)->refreshDataset((int)$dataset['id']);
+			$notApplied = $refreshResult->getHttpStatus() === HttpStatus::OK
+				? $this->checkActAsApplied($refreshResult, $actAsLogin) : null;
+			if ($refreshResult->getHttpStatus() !== HttpStatus::OK || $notApplied !== null)
+			{
+				$recoveryFailure = $this->restoreSourceUpdate($dataset, $payload);
+				if ($recoveryFailure !== null)
+				{
+					return $recoveryFailure;
+				}
+
+				return $notApplied
+					?? $this->createActAsRefusalResult($refreshResult)
+					?? RequestRejection::fromDatasetRefresh($refreshResult, $this->decode($refreshResult->getAnswer()))
+					?? $this->refuseRefreshAfterRestoration($refreshResult, $payload['sql'], $actAsLogin)
+					?? $this->createRequestErrorResult($refreshResult, 'Refreshing dataset columns');
+			}
 		}
 
 		$result = new Main\Result();
@@ -373,6 +453,158 @@ final class DatasetService extends AbstractSupersetContext
 		]);
 
 		return $result;
+	}
+
+	/**
+	 * Only the snapshot read before this write may be restored with the service connector.
+	 * A failed response may follow a committed write, including the compensating write itself.
+	 */
+	private function restoreSourceUpdate(array $snapshot, array $payload): ?Main\Result
+	{
+		$id = (int)$snapshot['id'];
+		$unconfirmed = fn(): Main\Result => $this->createErrorResult(
+			'Dataset restoration could not be confirmed', null, HttpStatus::SERVICE_UNAVAILABLE,
+		);
+		$read = $this->getDatasetByIdInternal($id);
+		if (!$read->isSuccess())
+		{
+			return $unconfirmed();
+		}
+		$current = $read->getData()['dataset'];
+		if ((int)($current['id'] ?? 0) !== $id)
+		{
+			return $unconfirmed();
+		}
+		foreach (['sql', 'table_name'] as $field)
+		{
+			if (
+				($current[$field] ?? null) !== ($snapshot[$field] ?? null)
+				&& ($current[$field] ?? null) !== ($payload[$field] ?? $snapshot[$field] ?? null)
+			)
+			{
+				return $unconfirmed();
+			}
+		}
+
+		$previous = array_intersect_key($snapshot, $payload);
+		if (isset($payload['sql']) || array_key_exists('columns', $payload))
+		{
+			$previous['columns'] = $this->datasetColumnSnapshot($snapshot);
+		}
+		if ($this->matchesDatasetSnapshot($current, $snapshot, $previous))
+		{
+			return null;
+		}
+
+		if (array_key_exists('columns', $previous))
+		{
+			$columns = $this->prepareRestoredColumns($current['columns'] ?? [], $previous['columns']);
+			if (!$columns->isSuccess())
+			{
+				return $unconfirmed();
+			}
+			$previous['columns'] = $columns->getData()['columns'];
+		}
+		$this->getDatasetApi()->updateDataset($id, $previous, array_key_exists('columns', $previous));
+		$confirmation = $this->getDatasetByIdInternal($id);
+
+		return $confirmation->isSuccess()
+			&& $this->matchesDatasetSnapshot($confirmation->getData()['dataset'], $snapshot, $previous)
+			? null : $unconfirmed();
+	}
+
+	private function matchesDatasetSnapshot(array $current, array $snapshot, array $fields): bool
+	{
+		if ((int)($current['id'] ?? 0) !== (int)$snapshot['id'])
+		{
+			return false;
+		}
+		foreach (['sql', 'table_name', ...array_keys($fields)] as $field)
+		{
+			if ($field === 'columns')
+			{
+				if ($this->datasetColumnSnapshot($current) !== $this->datasetColumnSnapshot($snapshot))
+				{
+					return false;
+				}
+			}
+			elseif (($current[$field] ?? null) !== ($snapshot[$field] ?? null))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private function datasetColumnSnapshot(array $dataset): array
+	{
+		$allowed = array_fill_keys([
+			'column_name', 'type', 'expression', 'advanced_data_type', 'description',
+			'extra', 'python_date_format', 'verbose_name', 'is_dttm', 'filterable', 'groupby', 'is_active',
+		], true);
+		$columns = [];
+		foreach ($dataset['columns'] ?? [] as $column)
+		{
+			$column = array_intersect_key($column, $allowed);
+			ksort($column);
+			$columns[] = $column;
+		}
+		usort($columns, static function (array $left, array $right): int {
+			return strcmp($left['column_name'] ?? '', $right['column_name'] ?? '');
+		});
+
+		return $columns;
+	}
+
+	private function refuseRefreshAfterRestoration(
+		RequestResult $refreshResult, string $sql, ?string $actAsLogin,
+	): ?Main\Result
+	{
+		if ($refreshResult->getHttpStatus() !== HttpStatus::INTERNAL_SERVER_ERROR)
+		{
+			return null;
+		}
+
+		return (new DatasetSqlFailureProbe($this->server, $this->connector))->rejectQuery($sql, $actAsLogin);
+	}
+
+	/**
+	 * The new query and name of a virtual dataset, checked as the creation from SQL checks them:
+	 * `sql` — one read-only SELECT, `new_table_name` — 1..250 characters.
+	 */
+	private function prepareSource(array $fields): Main\Result
+	{
+		$source = [];
+		if (isset($fields['sql']))
+		{
+			$sql = trim((string)$fields['sql']);
+			if ($sql === '')
+			{
+				return $this->createErrorResult('SQL is required', null, HttpStatus::UNPROCESSABLE_ENTITY);
+			}
+			$classification = (new SqlReadOnlyClassifier())->classify($sql);
+			if (!$classification->isReadOnly)
+			{
+				return RequestRejection::create((string)$classification->reason, HttpStatus::UNPROCESSABLE_ENTITY);
+			}
+			$source['sql'] = $sql;
+		}
+		if (isset($fields['new_table_name']))
+		{
+			$name = trim((string)$fields['new_table_name']);
+			if ($name === '' || mb_strlen($name) > self::MAX_SOURCE_NAME_LENGTH)
+			{
+				return $this->createErrorResult(
+					'Dataset name must be 1..' . self::MAX_SOURCE_NAME_LENGTH . ' chars',
+					null,
+					HttpStatus::UNPROCESSABLE_ENTITY,
+				);
+			}
+			$source['table_name'] = $name;
+		}
+
+		return (new Main\Result())->setData($source);
 	}
 
 	public function replaceOwner(int $fromOwnerId, array $replacementOwnerIds, int $maxExecutionTime = 0): Main\Result
@@ -670,6 +902,66 @@ final class DatasetService extends AbstractSupersetContext
 		return $this->getDatasetByIdInternal((int)$dataset['id']);
 	}
 
+	private function prepareRestoredColumns(array $existingColumns, mixed $snapshot): Main\Result
+	{
+		$stringFields = [
+			'column_name', 'type', 'expression', 'advanced_data_type', 'description',
+			'extra', 'python_date_format', 'verbose_name',
+		];
+		$booleanFields = ['is_dttm', 'filterable', 'groupby', 'is_active'];
+		$allowed = array_fill_keys([...$stringFields, ...$booleanFields, 'id', 'uuid'], true);
+		$columns = [];
+		$names = [];
+		if (!is_array($snapshot) || !array_is_list($snapshot))
+		{
+			return $this->createErrorResult('Invalid column snapshot', null, HttpStatus::UNPROCESSABLE_ENTITY);
+		}
+		foreach ($snapshot as $column)
+		{
+			if (
+				!is_array($column) || array_diff_key($column, $allowed) !== []
+				|| !is_string($column['column_name'] ?? null) || trim($column['column_name']) === ''
+				|| isset($names[$column['column_name']])
+			)
+			{
+				return $this->createErrorResult('Invalid column snapshot', null, HttpStatus::UNPROCESSABLE_ENTITY);
+			}
+			foreach ($stringFields as $field)
+			{
+				if (isset($column[$field]) && !is_string($column[$field]))
+				{
+					return $this->createErrorResult('Invalid column snapshot field', null, HttpStatus::UNPROCESSABLE_ENTITY);
+				}
+			}
+			foreach ($booleanFields as $field)
+			{
+				if (isset($column[$field]) && !is_bool($column[$field]))
+				{
+					return $this->createErrorResult('Invalid column snapshot field', null, HttpStatus::UNPROCESSABLE_ENTITY);
+				}
+			}
+			$names[$column['column_name']] = true;
+			unset($column['id'], $column['uuid']);
+			foreach ($existingColumns as $existing)
+			{
+				if (($existing['column_name'] ?? null) === $column['column_name'])
+				{
+					foreach (['id', 'uuid'] as $field)
+					{
+						if (isset($existing[$field]))
+						{
+							$column[$field] = $existing[$field];
+						}
+					}
+					break;
+				}
+			}
+			$columns[] = $column;
+		}
+
+		return (new Main\Result())->setData(['columns' => $columns]);
+	}
+
 	private function prepareColumns(array $existingColumns, array $newColumns): Main\Result
 	{
 		$result = new Main\Result();
@@ -682,9 +974,16 @@ final class DatasetService extends AbstractSupersetContext
 				continue;
 			}
 
-			$existingColumn = array_filter($existingColumns, static function ($item) use ($newColumn) {
-				return is_array($item) && ($item['column_name'] ?? null) === strtolower((string)($newColumn['name'] ?? ''));
+			$columnName = (string)($newColumn['name'] ?? '');
+			$existingColumn = array_filter($existingColumns, static function ($item) use ($columnName) {
+				return is_array($item) && ($item['column_name'] ?? null) === $columnName;
 			});
+			if (empty($existingColumn))
+			{
+				$existingColumn = array_filter($existingColumns, static function ($item) use ($columnName) {
+					return is_array($item) && ($item['column_name'] ?? null) === strtolower($columnName);
+				});
+			}
 
 			if (!empty($existingColumn))
 			{
@@ -770,6 +1069,7 @@ final class DatasetService extends AbstractSupersetContext
 		return [
 			'id' => (int)($supersetDataset['id'] ?? 0),
 			'table_name' => $tableName,
+			'verbose_name' => $supersetDataset['verbose_name'] ?? '',
 			'description' => $supersetDataset['description'] ?? '',
 			'sql' => (string)($supersetDataset['sql'] ?? ''),
 			'owners' => $supersetDataset['owners'] ?? [],

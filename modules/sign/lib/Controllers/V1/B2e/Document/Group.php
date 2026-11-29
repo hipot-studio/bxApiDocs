@@ -23,6 +23,7 @@ use Bitrix\Sign\Result\Service\Sign\Document\CreateGroupResult;
 use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Service\Sign\Document\GroupService;
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 use Bitrix\Sign\Operation;
 use Bitrix\Sign\Type\Document\InitiatedByType;
 use Bitrix\Sign\Type\DocumentStatus;
@@ -148,6 +149,7 @@ final class Group extends Controller
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function attachAction(string $documentUid, int $groupId): array
 	{
@@ -182,6 +184,7 @@ final class Group extends Controller
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function detachAction(string $documentUid): array
 	{

@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Integration\UI\EntitySelector;
 
 use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
+use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
 use Bitrix\BIConnector\ExternalSource\Internal\EO_ExternalSource;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceRestTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceTable;
@@ -59,6 +60,12 @@ class ExternalConnectionProvider extends BaseProvider
 	private function getElements(array $filter): array
 	{
 		$result = [];
+		$usableFilter = SourceAccessGuard::getUsableSourceFilter();
+		if ($usableFilter)
+		{
+			$filter[] = $usableFilter;
+		}
+
 		$ormParams = [
 			'filter' => $filter,
 			'limit' => self::ELEMENTS_LIMIT,

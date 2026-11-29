@@ -9,6 +9,7 @@ use Bitrix\Sign\Agent\Member\DownloadResultFileAgent;
 use Bitrix\Sign\Callback\Messages\Member\InviteToSign;
 use Bitrix\Sign\Callback\Messages\Member\MemberStatusChanged;
 use Bitrix\Sign\Controllers;
+use Bitrix\Sign\Debug;
 use Bitrix\Sign\Document as DocumentCore;
 use Bitrix\Sign\File;
 use Bitrix\Sign\Integration\CRM\Model\EventData;
@@ -21,6 +22,7 @@ use Bitrix\Sign\Repository\DocumentRepository;
 use Bitrix\Sign\Repository\EntityFileRepository;
 use Bitrix\Sign\Repository\MemberRepository;
 use Bitrix\Sign\Service\Container;
+use Bitrix\Sign\Service\HandOut\QueueWakeupService;
 use Bitrix\Sign\Service\Integration\Im\InviteCardService;
 use Bitrix\Sign\Service\Integration\Imbot\HrBot;
 use Bitrix\Sign\Service\B2e\MyDocumentsGrid;
@@ -40,10 +42,14 @@ class Handler
 	private EntityFileRepository $entityFileRepository;
 	private readonly MyDocumentsGrid\EventService $myDocumentGridService;
 	private readonly InviteCardService $inviteCardService;
+	private readonly QueueWakeupService $handOutQueueWakeupService;
+	private readonly Debug\Logger $logger;
 
 	public function __construct(
 		private readonly DocumentRepository $documentRepository,
 		private readonly MemberRepository $memberRepository,
+		?QueueWakeupService $handOutQueueWakeupService = null,
+		?Debug\Logger $logger = null,
 	)
 	{
 		$this->pullService = Container::instance()->getPullService();
@@ -52,13 +58,32 @@ class Handler
 		$this->entityFileRepository = Container::instance()->getEntityFileRepository();
 		$this->myDocumentGridService = Container::instance()->getMyDocumentGridEventService();
 		$this->inviteCardService = Container::instance()->getInviteCardService();
+		$this->handOutQueueWakeupService = $handOutQueueWakeupService ?? new QueueWakeupService();
+		$this->logger = $logger ?? Container::instance()->getLogger('Callback');
 	}
 
+	/**
+	 * Every handled callback leaves one info record with its outcome and the UIDs it is about. An exception out
+	 * of the handling leaves none.
+	 */
 	public function execute(array $payload): Main\Result
+	{
+		$message = Messages\Factory::createMessage($payload['type'] ?? '', $payload['data'] ?? []);
+
+		$result = $this->handle($message);
+
+		$this->logger->info(
+			'Callback handled: outcome=' . ($result->isSuccess() ? 'success' : 'error')
+			. ' ' . MessageLogTokens::fromMessage($message),
+		);
+
+		return $result;
+	}
+
+	private function handle(Message $message): Main\Result
 	{
 		$result = new Main\Result();
 
-		$message = Messages\Factory::createMessage($payload['type'] ?? '', $payload['data'] ?? []);
 		switch ($message::Type)
 		{
 			case Messages\DocumentStatus::Type: {
@@ -531,13 +556,14 @@ class Handler
 		}
 		else
 		{
-			$documentItem = Container::instance()->getDocumentRepository()->getByHash($message->getDocumentCode());
+			$documentItem = $this->documentRepository->getByHash($message->getDocumentCode());
 			if (!$documentItem)
 			{
 				$result->addError(new Main\Error('Invalid callback token.'));
 
 				return;
 			}
+			$this->handOutQueueWakeupService->scheduleAfterReadyLayout($documentItem);
 
 			$command = 'blankIsReady';
 			$params = (new Controllers\V1\Document\Pages())->listAction($message->getDocumentCode());
@@ -576,6 +602,8 @@ class Handler
 			if ($message->isSecondarySigning() && $member->role === Type\Member\Role::ASSIGNEE)
 			{
 				$resultSendToChat = $hrBotMessageService->repeatSigningOnErrors($document, $member);
+				// The repeat card may have reached IM even if the separate initiator notice failed.
+				$this->muteInvitationCardOfEndedDocument($document, $member);
 			}
 			else
 			{

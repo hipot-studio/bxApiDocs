@@ -5,6 +5,7 @@ namespace Bitrix\Sign\Item\MyDocumentsGrid;
 use Bitrix\Sign\Contract;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Sign\Type\Document\InitiatedByType;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
 use Bitrix\Sign\Type\DocumentStatus;
 
 class Document implements Contract\Item
@@ -25,6 +26,11 @@ class Document implements Contract\Item
 		public ?bool $someoneSigned = null,
 		public bool $isAnnulled = false,
 		public bool $canAnnul = false,
+		public ProcessingMethod $processingMethod = ProcessingMethod::SIGN,
+		public ?string $cancelReason = null,
+		public ?string $uid = null,
+		public bool $isMyProcessingDecision = false,
+		public bool $isProcessingDecisionDue = false,
 	)
 	{}
 

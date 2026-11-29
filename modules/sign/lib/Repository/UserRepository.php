@@ -7,13 +7,25 @@ use Bitrix\Main\UserTable;
 use Bitrix\Sign\Item\User;
 use Bitrix\Sign\Item\UserCollection;
 
-final class UserRepository
+class UserRepository
 {
+	private const PROFILE_FIELDS = [
+		'ID',
+		'NAME',
+		'LAST_NAME',
+		'SECOND_NAME',
+		'WORK_POSITION',
+		'PERSONAL_PHOTO',
+	];
+
+	private const IDS_PER_QUERY = 300;
+
 	private const SELECTED_FIELDS = [
 		'ID',
 		'NAME',
 		'LAST_NAME',
 		'SECOND_NAME',
+		'WORK_POSITION',
 		'PERSONAL_PHOTO',
 		'NOTIFICATION_LANGUAGE_ID',
 		'ACTIVE',
@@ -40,6 +52,7 @@ final class UserRepository
 			personalPhotoId: $model->getPersonalPhoto(),
 			notificationLanguageId: $model->getNotificationLanguageId(),
 			isActive: $model->getActive(),
+			workPosition: $model->getWorkPosition(),
 		);
 	}
 
@@ -70,4 +83,40 @@ final class UserRepository
 		return $items;
 	}
 
+	/**
+	 * Names, positions and photos of the given users, without the rest of their records.
+	 *
+	 * @param list<int> $ids
+	 */
+	public function listProfilesByIds(array $ids): UserCollection
+	{
+		$ids = array_values(array_unique(array_filter(
+			array_map('intval', $ids),
+			static fn(int $id): bool => $id > 0,
+		)));
+
+		$users = new UserCollection();
+		foreach (array_chunk($ids, self::IDS_PER_QUERY) as $chunk)
+		{
+			$rows = UserTable::query()
+				->setSelect(self::PROFILE_FIELDS)
+				->whereIn('ID', $chunk)
+				->fetchAll()
+			;
+
+			foreach ($rows as $row)
+			{
+				$users->add(new User(
+					id: (int)$row['ID'],
+					name: $row['NAME'],
+					lastName: $row['LAST_NAME'],
+					secondName: $row['SECOND_NAME'],
+					personalPhotoId: $row['PERSONAL_PHOTO'] !== null ? (int)$row['PERSONAL_PHOTO'] : null,
+					workPosition: $row['WORK_POSITION'],
+				));
+			}
+		}
+
+		return $users;
+	}
 }

@@ -1,4 +1,5 @@
 <?php
+
 namespace Bitrix\Sign\Internal;
 
 use Bitrix\Main\Entity;
@@ -12,6 +13,7 @@ use Bitrix\Sign\Type\Document\CreationSourceType;
 use Bitrix\Sign\Type\Document\ExternalDateCreateSourceType;
 use Bitrix\Sign\Type\Document\ExternalIdSourceType;
 use Bitrix\Sign\Type\Document\InitiatedByType;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
 use Bitrix\Sign\Type\DocumentStatus;
 
 /**
@@ -63,66 +65,66 @@ class DocumentTable extends Entity\DataManager
 			'ID' => new Entity\IntegerField('ID', [
 				'primary' => true,
 				'autocomplete' => true,
-				'title' => 'ID'
+				'title' => 'ID',
 			]),
 			'TITLE' => new Entity\StringField('TITLE', [
-				'title' => 'Title'
+				'title' => 'Title',
 			]),
 			'HASH' => new Entity\StringField('HASH', [
-				'title' => 'Hash'
+				'title' => 'Hash',
 			]),
 			'SEC_CODE' => new Entity\StringField('SEC_CODE', [
 				'title' => 'Access code',
-				'default_value' => Random::getString(20, true)
+				'default_value' => Random::getString(20, true),
 			]),
 			'HOST' => new Entity\StringField('HOST', [
-				'title' => 'Host'
+				'title' => 'Host',
 			]),
 			'BLANK_ID' => new Entity\IntegerField('BLANK_ID', [
 				'title' => 'Blank id',
-				'required' => true
+				'required' => true,
 			]),
 			'ENTITY_TYPE' => new Entity\StringField('ENTITY_TYPE', [
 				'title' => 'Entity type',
-				'required' => true
+				'required' => true,
 			]),
 			'ENTITY_ID' => new Entity\IntegerField('ENTITY_ID', [
 				'title' => 'Entity id',
-				'required' => true
+				'required' => true,
 			]),
 			'META' => (new \Bitrix\Main\ORM\Fields\ArrayField('META', [
-				'title' => 'Meta information'
+				'title' => 'Meta information',
 			]))->configureSerializationJson(),
 			'PROCESSING_STATUS' => new Entity\StringField('PROCESSING_STATUS', [
 				'title' => 'Processing status',
 				'required' => true,
-				'default_value' => 'B'
+				'default_value' => 'B',
 			]),
 			'PROCESSING_ERROR' => new Entity\StringField('PROCESSING_ERROR', [
-				'title' => 'Processing error message'
+				'title' => 'Processing error message',
 			]),
 			'LANG_ID' => new Entity\StringField('LANG_ID', [
 				'title' => 'Language id (used for communications)',
-				'default_value' => LANGUAGE_ID
+				'default_value' => LANGUAGE_ID,
 			]),
 			'RESULT_FILE_ID' => new Entity\IntegerField('RESULT_FILE_ID', [
 				'title' => 'Result file',
 			])
 			,'CREATED_BY_ID' => new Entity\IntegerField('CREATED_BY_ID', [
 				'title' => 'Created by user ID',
-				'required' => true
+				'required' => true,
 			]),
 			'MODIFIED_BY_ID' => new Entity\IntegerField('MODIFIED_BY_ID', [
 				'title' => 'Modified by user ID',
-				'required' => true
+				'required' => true,
 			]),
 			'DATE_CREATE' => new Entity\DatetimeField('DATE_CREATE', [
 				'title' => 'Created on',
-				'required' => true
+				'required' => true,
 			]),
 			'DATE_MODIFY' => new Entity\DatetimeField('DATE_MODIFY', [
 				'title' => 'Modified on',
-				'required' => true
+				'required' => true,
 			]),
 			'DATE_SIGN' => new Entity\DatetimeField('DATE_SIGN', [
 				'title' => 'Signed on',
@@ -285,6 +287,75 @@ class DocumentTable extends Entity\DataManager
 				// broken UTF-8 sequence: keep the stored text so the next update cannot overwrite it.
 				->addSaveDataModifier(static fn($value) => is_string($value) ? Emoji::encode($value) : $value)
 				->addFetchDataModifier(
+					static fn($value) => is_string($value) ? (Emoji::decode($value) ?? $value) : $value,
+				)
+			,
+			(new Entity\StringField('MUTATION_TOKEN'))
+				->configureTitle('Active mutation token')
+				->configureNullable()
+				->addValidator(new Entity\Validator\Length(null, 64))
+			,
+			(new Entity\DatetimeField('MUTATION_STARTED_AT'))
+				->configureTitle('Active mutation start time')
+				->configureNullable()
+			,
+			(new Entity\StringField('MUTATION_KIND'))
+				->configureTitle('Active mutation kind')
+				->configureNullable()
+				->addValidator(new Entity\Validator\Length(null, 32))
+			,
+			(new Entity\StringField('MUTATION_PHASE'))
+				->configureTitle('Active mutation phase')
+				->configureNullable()
+				->addValidator(new Entity\Validator\Length(null, 32))
+			,
+			(new Entity\IntegerField('MUTATION_OPERATION_ID'))
+				->configureTitle('Active wizard operation ID')
+				->configureNullable()
+			,
+			(new \Bitrix\Main\ORM\Fields\ArrayField('MUTATION_CONTEXT'))
+				->configureTitle('Active mutation context')
+				->configureSerializationJson()
+			,
+			(new IntegerField('PROCESSING_METHOD'))
+				->configureTitle('Processing method')
+				->configureRequired()
+				->configureDefaultValue(ProcessingMethod::SIGN->toInt())
+			,
+			(new Entity\StringField('RESPONSIBLE_ENTITY_TYPE'))
+				->configureTitle('Entity of the responsible for the processing')
+				->configureNullable()
+				->addValidator(new Entity\Validator\Length(null, 20))
+			,
+			(new IntegerField('RESPONSIBLE_ENTITY_ID'))
+				->configureTitle('Responsible for the processing')
+				->configureNullable()
+			,
+			(new Entity\BooleanField('TASK_ENABLED'))
+				->configureTitle('Task for the responsible is asked for')
+				->configureRequired()
+				->configureValues(0, 1)
+				->configureDefaultValue(false)
+			,
+			(new IntegerField('TASK_DEADLINE_DAYS'))
+				->configureTitle('Days given to the responsible')
+				->configureNullable()
+			,
+			(new IntegerField('TASK_ID'))
+				->configureTitle('Task created for the responsible')
+				->configureNullable()
+			,
+			(new IntegerField('RESPONSIBLE_SET_BY_ID'))
+				->configureTitle('User who set the responsible and the task')
+				->configureNullable()
+			,
+			(new Entity\TextField('CANCEL_REASON'))
+				->configureTitle('Reason the representative cancelled the document')
+				->configureNullable()
+				// free user text shown to the employee: treated as INVITE_MESSAGE above, and the
+				// conditional write of DocumentRepository encodes the value the same way.
+				->addSaveDataModifier(static fn($value) => is_string($value) ? Emoji::encode($value) : $value)
+				->addFetchDataModifier(
 					static fn($value) => is_string($value) ? (Emoji::decode($value) ?? $value) : $value
 				)
 			,
@@ -306,12 +377,12 @@ class DocumentTable extends Entity\DataManager
 			// delete document file
 			$res = self::getList([
 				'select' => [
-					'RESULT_FILE_ID'
+					'RESULT_FILE_ID',
 				],
 				'filter' => [
-					'ID' => $primary['ID']
+					'ID' => $primary['ID'],
 				],
-				'limit' => 1
+				'limit' => 1,
 			]);
 			if ($row = $res->fetch())
 			{
@@ -323,18 +394,18 @@ class DocumentTable extends Entity\DataManager
 
 			// delete linked data
 			$entities = [
-				MemberTable::class
+				MemberTable::class,
 			];
 			/** @var \Bitrix\Main\Entity\DataManager $entity */
 			foreach ($entities as $entity)
 			{
 				$res = $entity::getList([
 					'select' => [
-						'ID'
+						'ID',
 					],
 					'filter' => [
-						'DOCUMENT_ID' => $primary['ID']
-					]
+						'DOCUMENT_ID' => $primary['ID'],
+					],
 				]);
 				while ($row = $res->fetch())
 				{
@@ -345,7 +416,7 @@ class DocumentTable extends Entity\DataManager
 						$error = $resDel->getErrors()[0];
 						$result->addError(new \Bitrix\Main\ORM\EntityError(
 							$error->getMessage(),
-							$error->getCode()
+							$error->getCode(),
 						));
 
 						break;

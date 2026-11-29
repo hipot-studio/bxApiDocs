@@ -13,6 +13,16 @@ class SecretMaskingFormatter extends BaseFormatter
 	/** Context key for the value passed to Logger::dump(). */
 	public const PLACEHOLDER_DUMP = 'sign_dump';
 
+	private const SECRET_KEYS = ['securitycode', 'token', 'pagetoken'];
+	private const SIGNATURE_REQUISITE_KEYS = [
+		'certserial',
+		'certvalidfrom',
+		'certvalidto',
+		'procnumber',
+		'procdatestart',
+		'procdateend',
+	];
+
 	public function format($message, array $context = []): string
 	{
 		$this->maskSecrets($context);
@@ -24,9 +34,16 @@ class SecretMaskingFormatter extends BaseFormatter
 	{
 		array_walk_recursive($context, static function (&$value, $key)
 		{
-			if (in_array($key, ['securityCode', 'token', 'pageToken']))
+			$normalizedKey = self::normalizeKey($key);
+			if (in_array($normalizedKey, self::SECRET_KEYS, true))
 			{
 				$value = substr($value, 0, 5) . ' ... <cut by logger>';
+				return;
+			}
+
+			if ($value !== null && in_array($normalizedKey, self::SIGNATURE_REQUISITE_KEYS, true))
+			{
+				$value = '<cut by logger>';
 				return;
 			}
 
@@ -46,6 +63,11 @@ class SecretMaskingFormatter extends BaseFormatter
 				}
 			}
 		});
+	}
+
+	private static function normalizeKey(int|string $key): string
+	{
+		return strtolower(str_replace(['_', '-'], '', (string)$key));
 	}
 
 	private static function isContentLooksLikeBase64(string $data, bool $exact = true): bool

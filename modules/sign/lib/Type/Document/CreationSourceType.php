@@ -8,6 +8,7 @@ enum CreationSourceType: string implements IntModelValue
 {
 	case UNKNOWN = 'unknown';
 	case BIZPROC = 'bizproc';
+	case HAND_OUT = 'hand_out';
 
 	public static function tryFromInt(int $number): ?self
 	{
@@ -28,6 +29,7 @@ enum CreationSourceType: string implements IntModelValue
 		{
 			self::UNKNOWN => 0,
 			self::BIZPROC => 1,
+			self::HAND_OUT => 2,
 		};
 	}
 }

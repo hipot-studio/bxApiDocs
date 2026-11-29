@@ -204,6 +204,30 @@ class CAllVoteAnswer
 				return false;
 		}
 /***************** /Event ******************************************/
+		if (!CVote::isLifecycleDeletion())
+		{
+			return self::deletePrepared($ID, $QUESTION_ID, $VOTE_ID);
+		}
+		$voteId = (int)$VOTE_ID;
+		if ((int)$ID > 0)
+		{
+			$row = $DB->Query('SELECT Q.VOTE_ID FROM b_vote_answer A '
+				. 'INNER JOIN b_vote_question Q ON Q.ID = A.QUESTION_ID WHERE A.ID = ' . (int)$ID)->Fetch();
+			$voteId = (int)($row['VOTE_ID'] ?? 0);
+		}
+		elseif ((int)$QUESTION_ID > 0)
+		{
+			$row = $DB->Query('SELECT VOTE_ID FROM b_vote_question WHERE ID = ' . (int)$QUESTION_ID)->Fetch();
+			$voteId = (int)($row['VOTE_ID'] ?? 0);
+		}
+		return CVote::withDeletionPoll($voteId,
+			static fn() => self::deletePrepared($ID, $QUESTION_ID, $VOTE_ID),
+		);
+	}
+
+	private static function deletePrepared($ID, $QUESTION_ID, $VOTE_ID)
+	{
+		global $DB;
 
 		$ID = (intval($ID) > 0 ? intval($ID) : false);
 		$QUESTION_ID = (intval($QUESTION_ID) > 0 ? intval($QUESTION_ID) : false);
@@ -226,8 +250,12 @@ class CAllVoteAnswer
 			return false;
 		endif;
 
-		$DB->Query($strSqlEventAnswer);
-		$DB->Query($strSqlAnswer);
+		$eventResult = $DB->Query($strSqlEventAnswer);
+		$answerResult = $DB->Query($strSqlAnswer);
+		if (CVote::isLifecycleDeletion() && (!$eventResult || !$answerResult))
+		{
+			return false;
+		}
 /***************** Event onAfterVoteAnswerDelete *******************/
 		foreach (GetModuleEvents("vote", "onAfterVoteAnswerDelete", true) as $arEvent)
 			ExecuteModuleEventEx($arEvent, array($ID, $QUESTION_ID, $VOTE_ID));

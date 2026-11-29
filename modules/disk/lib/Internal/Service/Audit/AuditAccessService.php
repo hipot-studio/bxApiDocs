@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Internal\Service\Audit;
 
+use Bitrix\Disk\User;
 use Bitrix\Main\Engine\CurrentUser;
 use Closure;
 
@@ -19,8 +20,11 @@ final class AuditAccessService
 	{
 		$this->availabilityService = $availabilityService ?? new AuditAvailabilityService();
 		$this->adminResolver = Closure::fromCallable(
-			$adminResolver
-			?? static fn(?CurrentUser $currentUser = null): bool => ($currentUser ?? CurrentUser::get())->isAdmin(),
+			$adminResolver ?? static function (?CurrentUser $currentUser = null): bool {
+				$userId = (int)($currentUser ?? CurrentUser::get())->getId();
+
+				return $userId > 0 && (bool)User::loadById($userId)?->isAdmin();
+			},
 		);
 	}
 

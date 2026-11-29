@@ -3,6 +3,7 @@ namespace Bitrix\Landing\Internals;
 
 use \Bitrix\Main\Localization\Loc;
 use \Bitrix\Main\Entity;
+use \Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 
 Loc::loadMessages(__FILE__);
 
@@ -24,6 +25,8 @@ Loc::loadMessages(__FILE__);
  */
 class FileTable extends Entity\DataManager
 {
+	use DeleteByFilterTrait;
+
 	/**
 	 * Returns DB table name for entity.
 	 * @return string

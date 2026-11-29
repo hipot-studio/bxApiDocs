@@ -9,8 +9,10 @@ use Bitrix\Disk\Internal\Service\Audit\AuditOperationContext;
 use Bitrix\Disk\Internal\Service\Audit\AuditOperationContextStack;
 use Bitrix\Disk\Internal\Service\Audit\AuditRightsChangeAuditService;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
+use Bitrix\Disk\Internal\Service\Rights\RightsRevokeSessionTerminator;
 use Bitrix\Disk\Internals\Engine;
 use Bitrix\Disk\Internals\Error\Error;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\AutoWire\ExactParameter;
 use Bitrix\Main\Localization\Loc;
 
@@ -42,7 +44,11 @@ final class Sharing extends Engine\Controller
 			return;
 		}
 
-		AuditTransaction::run(function (AuditTransaction $transaction) use ($sharing, $currentUserId, $baseObject): bool {
+		$deleted = AuditTransaction::run(function (AuditTransaction $transaction) use (
+			$sharing,
+			$currentUserId,
+			$baseObject,
+		): bool {
 			$auditService = new AuditRightsChangeAuditService();
 			$before = $auditService->capture($baseObject);
 			if (!$sharing->delete($currentUserId, true, $transaction))
@@ -55,6 +61,11 @@ final class Sharing extends Engine\Controller
 
 			return true;
 		});
+
+		if ($deleted === true)
+		{
+			$this->terminateRevokedSessions($baseObject, (int)$currentUserId);
+		}
 	}
 
 	public function changeTaskNameAction(Disk\Sharing $sharing, $newTaskName)
@@ -91,7 +102,7 @@ final class Sharing extends Engine\Controller
 		$realObject = $baseObject->getRealObject();
 
 		// one transaction, so that the journal of sync compares the targets once and sees the role change
-		AuditTransaction::run(function (AuditTransaction $transaction) use (
+		$changed = AuditTransaction::run(function (AuditTransaction $transaction) use (
 			$rightsManager,
 			$realObject,
 			$domain,
@@ -133,6 +144,20 @@ final class Sharing extends Engine\Controller
 
 			return true;
 		});
+
+		if ($changed === true)
+		{
+			$this->terminateRevokedSessions($realObject, (int)$currentUserId);
+		}
+	}
+
+	/**
+	 * An editor opened before the change keeps saving into the file until it is closed, the way the popup
+	 * "Access" closes it after its save (Mantis #260031).
+	 */
+	private function terminateRevokedSessions(Disk\BaseObject $object, int $operatorId): void
+	{
+		ServiceLocator::getInstance()->get(RightsRevokeSessionTerminator::class)->scheduleFor($object, $operatorId);
 	}
 
 	private function scheduleRightsAudit(

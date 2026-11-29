@@ -437,7 +437,18 @@ class Controller extends Internals\Controller
 		$importManager = new CloudImport\ImportManager($documentHandler);
 		if(!$importManager->uploadChunk($cloudImport))
 		{
-			$this->errorCollection->add($importManager->getErrors());
+			foreach ($importManager->getErrors() as $error)
+			{
+				if ($error->getCode() === CloudImport\ImportManager::ERROR_GOOGLE_EXPORT_UNAVAILABLE)
+				{
+					$error = new Error(
+						Loc::getMessage('DISK_UF_CONTROLLER_ERROR_GOOGLE_EXPORT_UNAVAILABLE'),
+						$error->getCode(),
+					);
+				}
+
+				$this->errorCollection->addOne($error);
+			}
 			$this->sendJsonErrorResponse();
 		}
 
@@ -1380,15 +1391,20 @@ class Controller extends Internals\Controller
 			{
 				try
 				{
-					$attachedModel = AttachedObject::loadById($attachedModel->getId(), ['OBJECT', 'VERSION']);
-					$freshFile = $attachedModel ? $attachedModel->getFile() : null;
-					$userId = $this->getUser()->getId();
-					$available = $attachedModel && (int)$attachedModel->getObjectId() === $objectId
-						&& !$attachedModel->isSpecificVersion() && $freshFile
-						&& (int)$freshFile->getRealObjectId() === $realObjectId
-						&& !($freshFile instanceof \Bitrix\Disk\FileLink && !$freshFile->getRealObject())
-						&& $attachedModel->canRead($userId) && $attachedModel->canDownload($userId);
-					$available = $available && is_array($freshFile->getFile());
+					$available = \Bitrix\Disk\Document\Vibeoffice\SavedDownloadSynchronizer::readOnPrimary(
+						function () use (&$attachedModel, &$freshFile, $objectId, $realObjectId): bool {
+							$attachedModel = AttachedObject::loadById($attachedModel->getId(), ['OBJECT', 'VERSION']);
+							$freshFile = $attachedModel?->getFile();
+							$userId = $this->getUser()->getId();
+
+							return $attachedModel && (int)$attachedModel->getObjectId() === $objectId
+								&& !$attachedModel->isSpecificVersion() && $freshFile
+								&& (int)$freshFile->getRealObjectId() === $realObjectId
+								&& !($freshFile instanceof \Bitrix\Disk\FileLink && !$freshFile->getRealObject())
+								&& $attachedModel->canRead($userId) && $attachedModel->canDownload($userId)
+								&& ($fileData = $freshFile->getFile()) && is_array($fileData);
+						},
+					);
 				}
 				catch (\Throwable)
 				{
@@ -1655,7 +1671,7 @@ class Controller extends Internals\Controller
 			$this->sendJsonErrorResponse();
 		}
 
-		if(!$attachedModel->canRead($this->getUser()->getId()))
+		if(!$attachedModel->canDownload($this->getUser()->getId()))
 		{
 			$this->errorCollection->add(array(new Error("Bad permission. Could not read this file")));
 			$this->sendJsonErrorResponse();
@@ -1673,8 +1689,10 @@ class Controller extends Internals\Controller
 			$this->errorCollection->add(array(new Error("Could not find folder for created files")));
 			$this->sendJsonErrorResponse();
 		}
-		$file = $attachedModel->getObject();
-		$newFile = $file->copyTo($folder, $this->getUser()->getId(), true);
+		$newFile = $attachedModel->isSpecificVersion()
+			? $attachedModel->getVersion()?->createNewFile($folder, (int)$this->getUser()->getId(), true)
+			: $attachedModel->getObject()->copyTo($folder, $this->getUser()->getId(), true)
+		;
 
 		if(!$newFile)
 		{
@@ -1892,6 +1910,11 @@ class Controller extends Internals\Controller
 				$fileData['FILE_SIZE'] = $tmpFile['size'];
 				$fileData['SRC'] = $tmpFile['src'];
 				$cacheTime = 86400;
+			}
+			elseif (!$fileModel->canDownload($fileModel->getStorage()->getCurrentUserSecurityContext()))
+			{
+				$this->addError(new Error("Bad permission. Could not read this file"));
+				$this->sendJsonErrorResponse();
 			}
 			\CFile::viewByUser($fileData, ['force_download' => false, 'cache_time' => $cacheTime, 'attachment_name' => $fileName]);
 		}

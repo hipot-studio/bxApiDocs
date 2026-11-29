@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Superset\Grid;
 
+use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceRestTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceTable;
 use Bitrix\BIConnector\ExternalSource\SourceManager;
@@ -11,6 +12,7 @@ use Bitrix\Crm\Tracking\Internals\SourceTable;
 use Bitrix\Crm\Tracking\Provider;
 use Bitrix\Main\Entity\ExpressionField;
 use Bitrix\Main\Loader;
+use Bitrix\Main\ORM\Query\Query;
 
 class ExternalSourceRepository
 {
@@ -98,6 +100,7 @@ class ExternalSourceRepository
 			->setFilter($this->grid->getOrmFilter() ?? [])
 			->setCacheTtl(3600)
 		;
+		$this->applyUsableSourceFilter($queryForBiconnectorTable);
 
 		$queryForCrmTable = SourceTable::query()
 			->setSelect(['TITLE' => 'NAME', 'TYPE' => 'CODE'])
@@ -111,11 +114,15 @@ class ExternalSourceRepository
 
 	public function getRawData(): array
 	{
-		$result = ExternalSourceTable::query()
+		$biconnectorQuery = ExternalSourceTable::query()
 			->setSelect($this->getBiconnectorSourceSelect())
 			->addSelect(new ExpressionField('MODULE', '\'BI\''))
 			->setFilter($this->grid->getOrmFilter() ?? [])
 			->addFilter('=TYPE', $this->getAvailableTypes())
+		;
+		$this->applyUsableSourceFilter($biconnectorQuery);
+
+		$result = $biconnectorQuery
 			->unionAll(SourceTable::query()
 				->setSelect($this->getCrmSourceTableSelect())
 				->addSelect(new ExpressionField('DESCRIPTION', 'NULL'))
@@ -130,10 +137,24 @@ class ExternalSourceRepository
 
 		foreach ($result as &$row)
 		{
+			// the sources of the CRM module stay outside the permission axis and follow the right to add external data
+			$row['CAN_MANAGE'] = $row['MODULE'] === 'BI'
+				? SourceAccessGuard::checkManage((int)$row['ID']) === null
+				: SourceAccessGuard::checkAdd() === null
+			;
 			$row['ID'] .= '.' . $row['MODULE'];
 		}
 
 		return $result;
+	}
+
+	private function applyUsableSourceFilter(Query $query): void
+	{
+		$usableFilter = SourceAccessGuard::getUsableSourceFilter();
+		if ($usableFilter)
+		{
+			$query->addFilter(null, $usableFilter);
+		}
 	}
 
 	private function getAvailableTypes(): array

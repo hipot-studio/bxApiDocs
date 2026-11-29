@@ -16,6 +16,8 @@ class Administrator extends Base
 			PermissionDictionary::BIC_SETTINGS_EDIT_RIGHTS,
 			PermissionDictionary::BIC_SECTION_EDIT_DASHBOARD_RIGHTS,
 			PermissionDictionary::BIC_SETTINGS_EDIT_TABLE_RIGHTS,
+			PermissionDictionary::BIC_SETTINGS_EDIT_SOURCE_RIGHTS,
+			PermissionDictionary::BIC_EXTERNAL_DATA_ADD,
 			PermissionDictionary::BIC_DASHBOARD_SHARE,
 			PermissionDictionary::BIC_SHARE_CONTROL,
 		];

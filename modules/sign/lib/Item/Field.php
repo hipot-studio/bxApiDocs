@@ -36,7 +36,7 @@ class Field implements Contract\Item
 
 	public function isFilled(): bool
 	{
-		$value = $this->values->toArray()[0] ?? null;
+		$value = $this->values?->getFirst();
 		if (!$value)
 		{
 			return false;

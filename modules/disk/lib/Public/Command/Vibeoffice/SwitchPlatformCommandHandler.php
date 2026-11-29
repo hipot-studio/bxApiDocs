@@ -6,6 +6,7 @@ namespace Bitrix\Disk\Public\Command\Vibeoffice;
 
 use Bitrix\Disk\Document\Vibeoffice\Box\ConnectionGuard;
 use Bitrix\Disk\Document\Vibeoffice\Configuration;
+use Bitrix\Disk\Document\Vibeoffice\Connection\DepartingConfirmations;
 use Bitrix\Disk\Document\Vibeoffice\Connection\DepartingSources;
 use Bitrix\Disk\Document\Vibeoffice\Connection\PlatformNamespace;
 use Bitrix\Disk\Document\Vibeoffice\Connection\PlatformSource;
@@ -75,11 +76,12 @@ final class SwitchPlatformCommandHandler
 		}
 
 		$now = $this->clock !== null ? ($this->clock)() : time();
+		$settings = DepartingConfirmations::readPrimaryOptions();
 		$current = [
-			$configuration->getServer(), $configuration->getKeyId(),
-			$configuration->getApiSecret(), $configuration->getWebhookSecret(),
+			$settings['disk_vibeoffice_server'] ?? null, $settings['disk_vibeoffice_key_id'] ?? null,
+			$settings['disk_vibeoffice_api_secret'] ?? null, $settings['disk_vibeoffice_webhook_secret'] ?? null,
 		];
-		$oldSources = (new DepartingSources())->read();
+		$oldSources = DepartingSources::decode($settings[DepartingSources::OPTION] ?? null);
 		$sources = array_values(array_filter($oldSources, static fn(PlatformSource $source): bool => $source->until > $now));
 		if (($current[3] !== null && hash_equals($current[3], $command->webhookSecret)
 			&& PlatformNamespace::origin($current[0] ?? '') !== $origin))
@@ -102,20 +104,49 @@ final class SwitchPlatformCommandHandler
 			return $this->success(false, $newNamespace, $sources);
 		}
 
-		$binding = null;
-		if ($currentNamespace !== null && $newNamespace !== $currentNamespace)
+		$archive = DepartingConfirmations::decode($settings[DepartingConfirmations::OPTION] ?? null);
+		$updatedArchive = $archive;
+		$newConfirmationId = hash('sha256', DepartingConfirmations::deriveKey($command->webhookSecret));
+		foreach ($oldSources as $source)
 		{
-			$pointer = (new SignaturePolicyRepository())->currentPointer();
-			foreach ($sources as $source)
+			if ($source->until <= $now)
 			{
-				if ($source->namespace === $newNamespace && $source->policyBindingId !== null)
+				$record = DepartingConfirmations::fromSource($source);
+				$id = hash('sha256', hex2bin($record['key']));
+				if (isset($updatedArchive[$id]) && $updatedArchive[$id]['namespace'] !== $record['namespace'])
 				{
-					$binding = $source->policyBindingId;
+					return $this->error('secret_reused');
 				}
+				$updatedArchive[$id] = $record;
 			}
-			$binding ??= SignaturePolicyRepository::noneBinding($pointer['receiveMin']);
+		}
+		$returning = $updatedArchive[$newConfirmationId] ?? null;
+		if ($returning !== null && $returning['namespace'] !== $newNamespace)
+		{
+			return $this->error('secret_reused');
+		}
+		unset($updatedArchive[$newConfirmationId]);
+		foreach ($sources as $source)
+		{
+			if ($source->namespace === $newNamespace)
+			{
+				$returning = DepartingConfirmations::fromSource($source);
+				break;
+			}
+		}
+		$policies = new SignaturePolicyRepository();
+		$binding = $returning === null ? null
+			: ($returning['policyBindingId'] ?? SignaturePolicyRepository::noneBinding($returning['receiveMin']));
+		$platformChanged = $currentNamespace !== null && $newNamespace !== $currentNamespace;
+		if ($returning !== null || $platformChanged)
+		{
 			$sources = array_values(array_filter($sources, static fn(PlatformSource $source): bool =>
 				$source->namespace !== $newNamespace && $source->namespace !== $currentNamespace));
+		}
+		if ($platformChanged)
+		{
+			$pointer = $policies->currentPointer();
+			$binding ??= SignaturePolicyRepository::noneBinding($pointer['receiveMin']);
 			$sources[] = new PlatformSource(
 				$currentNamespace, $current[0], $current[3], true,
 				$pointer['bindingId'], $pointer['receiveMin'], $now + DepartingSources::TTL,
@@ -135,6 +166,12 @@ final class SwitchPlatformCommandHandler
 			$connection->startTransaction();
 			try
 			{
+				if (($returning['policyBindingId'] ?? null) !== null)
+				{
+					$policies->assertRestorableBinding(
+						$returning['policyBindingId'], $returning['receiveMin'], $command->webhookSecret,
+					);
+				}
 				if ($recordInitial)
 				{
 					Option::set('disk', PlatformNamespace::INITIAL_OPTION, $currentNamespace ?? $newNamespace);
@@ -154,6 +191,10 @@ final class SwitchPlatformCommandHandler
 				if ($binding !== null)
 				{
 					Option::set('disk', SignaturePolicyRepository::BINDING_OPTION, $binding);
+				}
+				if ($archive !== $updatedArchive)
+				{
+					DepartingConfirmations::persist($updatedArchive);
 				}
 				$this->beforeCommit?->__invoke();
 				$connection->commitTransaction();

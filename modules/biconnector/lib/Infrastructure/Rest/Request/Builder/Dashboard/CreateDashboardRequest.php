@@ -13,4 +13,7 @@ final class CreateDashboardRequest extends Request
 	/** Title of the dashboard; blank is refused, and so is one longer than the column holds. */
 	#[Length(min: 1, max: 128)]
 	public string $name;
+
+	/** Description, as in the "About the report" form; omitted leaves none. */
+	public ?string $description = null;
 }

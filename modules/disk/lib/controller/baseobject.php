@@ -208,6 +208,7 @@ abstract class BaseObject extends Internals\Engine\Controller
 			!$securityContext
 			|| !$targetSecurityContext
 			|| !$object->canRead($securityContext)
+			|| !$object->canDownload($securityContext)
 			|| !$toFolder->canAdd($targetSecurityContext)
 		)
 		{
@@ -338,6 +339,11 @@ abstract class BaseObject extends Internals\Engine\Controller
 		$extLink = $this->getExternalLinkObject($object);
 
 		if (!$extLink)
+		{
+			return null;
+		}
+
+		if (!$this->canManageExternalLink($object))
 		{
 			return null;
 		}

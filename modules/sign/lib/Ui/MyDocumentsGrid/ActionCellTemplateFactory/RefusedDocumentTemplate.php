@@ -13,16 +13,19 @@ class RefusedDocumentTemplate implements ActionCellTemplate
 	/**
 	 * @param bool $muted Drops the "stopped" cell background so another state shown
 	 *        in the same cell owns it; the refused text itself stays untouched.
+	 * @param string|null $reason Why the company cancelled the document, written by a person and
+	 *        shown to the employee after the status, in its own case.
 	 */
 	public function __construct(
 		private readonly ?DateTime $refusedDate = null,
 		private readonly bool $muted = false,
+		private readonly ?string $reason = null,
 	)
 	{}
 
 	public function render(): string
 	{
-		$message = Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_REFUSED');
+		$message = Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_REFUSED') . $this->renderReason();
 		$formattedDate = self::getFormattedDate($this->refusedDate);
 		$backgroundClass = $this->muted ? '' : ' sign-grid-download-background-stopped';
 
@@ -36,5 +39,17 @@ class RefusedDocumentTemplate implements ActionCellTemplate
 				</span>
 			</div>
 		HTML;
+	}
+
+	private function renderReason(): string
+	{
+		if ($this->reason === null || $this->reason === '')
+		{
+			return '';
+		}
+
+		$reason = htmlspecialcharsbx($this->reason);
+
+		return ': <span class="sign-grid-action-status-reason">' . $reason . '</span>';
 	}
 }

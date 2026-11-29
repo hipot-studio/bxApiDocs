@@ -69,19 +69,14 @@ abstract class AbstractVariableRule extends BaseRule
 		$allowedGroupIds = [];
 		foreach ($allGroupIds as $groupId)
 		{
-			$groupPermissionId = static::getGroupPermissionId($groupId);
-			$groupActions = $this->user->getPermissionMulti($groupPermissionId);
-			if (empty($groupActions))
+			foreach ($this->getGroupActionSets((int)$groupId) as $groupActions)
 			{
-				continue;
-			}
+				if (static::isActionAllowedInGroup($actionPermissionCode, $groupActions))
+				{
+					$allowedGroupIds[] = $groupId;
 
-			if (
-				in_array(PermissionDictionary::VALUE_VARIATION_ALL, $groupActions, true)
-				|| in_array($actionPermissionCode, $groupActions, true)
-			)
-			{
-				$allowedGroupIds[] = $groupId;
+					break;
+				}
 			}
 		}
 
@@ -89,6 +84,34 @@ abstract class AbstractVariableRule extends BaseRule
 		static::$allowedPermissionGroupIds[$cacheKey] = $result;
 
 		return $result;
+	}
+
+	/**
+	 * Sets of operations the user holds in the group, each checked on its own.
+	 *
+	 * @param int $groupId
+	 *
+	 * @return int[][]
+	 */
+	protected function getGroupActionSets(int $groupId): array
+	{
+		$groupActions = $this->user->getPermissionMulti(static::getGroupPermissionId($groupId));
+
+		return empty($groupActions) ? [] : [$groupActions];
+	}
+
+	/**
+	 * @param int $actionPermissionCode Operation the action stands for.
+	 * @param array $groupActions Operations the user holds in the group.
+	 *
+	 * @return bool
+	 */
+	protected static function isActionAllowedInGroup(int $actionPermissionCode, array $groupActions): bool
+	{
+		return
+			in_array(PermissionDictionary::VALUE_VARIATION_ALL, $groupActions, true)
+			|| in_array($actionPermissionCode, $groupActions, true)
+		;
 	}
 
 	/**

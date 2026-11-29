@@ -59,6 +59,10 @@ final class UpdateUserCounter implements Operation
 			return 0;
 		}
 
+		// the read of the count that follows must see fresh data even when the memoized instance of
+		// the grid data service outlived a data change earlier in this hit
+		$this->myDocumentService->resetTotalCountCache($userId);
+
 		return match ($counterType)
 		{
 			CounterType::SIGN_B2E_MY_DOCUMENTS => $this->myDocumentService->getTotalCountNeedAction($userId),

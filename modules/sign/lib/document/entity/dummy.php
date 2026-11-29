@@ -154,6 +154,25 @@ abstract class Dummy
 		return false;
 	}
 
+	/**
+	 * Makes the user responsible for the entity and adds the observers to the ones it has,
+	 * all by one save.
+	 */
+	public function assignWithObservers(int $assignedById, int ...$observerIds): bool
+	{
+		if ($this->item === null || $assignedById < 1)
+		{
+			return false;
+		}
+
+		$newObserverIds = array_filter($observerIds, static fn(int $observerId): bool => $observerId > 0);
+
+		$this->item->setAssignedById($assignedById);
+		$this->item->setObservers(array_values(array_unique([...$this->item->getObservers(), ...$newObserverIds])));
+
+		return $this->item->save()->isSuccess();
+	}
+
 	public function delete(): Result
 	{
 		$result = new Result();

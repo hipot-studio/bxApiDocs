@@ -15,6 +15,7 @@ use Bitrix\Sign\File;
 use Bitrix\Sign\Item\Document;
 use Bitrix\Sign\Repository\DocumentRepository;
 use Bitrix\Sign\Service;
+use Bitrix\Sign\Service\Providers\AddressFieldValue;
 use Bitrix\Sign\Type\FieldType;
 use Bitrix\Sign\Type\Member\EntityType;
 use CCrmOwnerType;
@@ -330,7 +331,7 @@ class FillFields implements Contract\Operation
 
 		if ($field['type'] === FieldType::ADDRESS)
 		{
-			$field['value'] = $this->convertKeysToLocationFormat($field['value']);
+			$field['value'] = AddressFieldValue::convertKeysToLocationFormat($field['value']);
 		}
 
 
@@ -382,7 +383,7 @@ class FillFields implements Contract\Operation
 	{
 		global $USER_FIELD_MANAGER;
 
-		$value = $this->convertKeysToLocationFormat($field['value']);
+		$value = AddressFieldValue::convertKeysToLocationFormat($field['value']);
 
 		$factory = Container::getInstance()?->getFactory($document->entityTypeId);
 
@@ -478,13 +479,7 @@ class FillFields implements Contract\Operation
 
 	public function convertKeysToLocationFormat(array $value): array
 	{
-		$result = [];
-		foreach ($value as $key => $item)
-		{
-			$result[FieldType::ADDRESS_SUBFIELD_MAP[$key]] = $item;
-		}
-
-		return $result;
+		return AddressFieldValue::convertKeysToLocationFormat($value);
 	}
 
 	private function isMemberDynamicField(string $fieldCode): bool

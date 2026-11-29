@@ -210,26 +210,33 @@ class Folder extends BaseObject
 		return $this->getAllowedOperationsRights($folder, $shouldCheckUnifiedLink);
 	}
 
-	public function checkFileLimitAction(Disk\Folder $folder): array
+	public function checkFileLimitAction(Disk\Folder $folder): ?array
 	{
 		$isFileLimitExceeded = false;
+		$skippedCount = 0;
 
 		$storage = $folder->getStorage();
 
 		if ($storage)
 		{
-			$uls = $this->unifiedLinkUrl->getUlsFromRequest($this->request);
+			$shouldCheckUnifiedLink = $this->shouldCheckUnifiedLink($folder);
+			$securityContext = $storage->getCurrentUserSecurityContext($shouldCheckUnifiedLink);
 
-			$shouldCheckUnifiedLink
-				= is_string($uls)
-				&& $this->unifiedLinkAccessService->validateUlsForObjectId(
-					objectId: $folder->getRealObjectId(),
-					uls: $uls,
-				);
-
-			if (ZipNginx\Archive::isFileLimitExceededByFolder($folder, $storage->getCurrentUserSecurityContext($shouldCheckUnifiedLink)))
+			if (ZipNginx\Archive::isFileLimitExceededByFolder($folder, $securityContext))
 			{
 				$isFileLimitExceeded = true;
+			}
+			else
+			{
+				$verdict = $this->inspectFolderDescendants($folder, $securityContext, $shouldCheckUnifiedLink);
+				if (!$verdict->allowed)
+				{
+					$this->addError($verdict->getError() ?? new Error('Could not download folder.'));
+
+					return null;
+				}
+
+				$skippedCount = $verdict->skippedFileCount;
 			}
 		}
 		else
@@ -239,6 +246,7 @@ class Folder extends BaseObject
 
 		return [
 			'isFileLimitExceeded' => $isFileLimitExceeded,
+			'skippedCount' => $skippedCount,
 		];
 	}
 
@@ -269,9 +277,10 @@ class Folder extends BaseObject
 			return null;
 		}
 
-		if (!$this->canDownloadFolderDescendants($folder, $securityContext, $shouldCheckUnifiedLink))
+		$verdict = $this->inspectFolderDescendants($folder, $securityContext, $shouldCheckUnifiedLink);
+		if (!$verdict->allowed)
 		{
-			$this->addError(new Error('Could not download folder.'));
+			$this->addError($verdict->getError() ?? new Error('Could not download folder.'));
 
 			return null;
 		}
@@ -279,15 +288,15 @@ class Folder extends BaseObject
 		return ZipNginx\Archive::createFromFolder($folder, $securityContext);
 	}
 
-	private function canDownloadFolderDescendants(
+	private function inspectFolderDescendants(
 		Disk\Folder $folder,
 		Disk\Security\SecurityContext $securityContext,
 		bool $shouldCheckUnifiedLink,
-	): bool
+	): Disk\Internal\Service\Archive\ArchiveDownloadVerdict
 	{
 		$fileCount = 0;
 
-		return $this->getArchiveDownloadAccessChecker()->canDownloadFoldersDescendants(
+		return $this->getArchiveDownloadAccessChecker()->inspectFoldersDescendants(
 			folders: [$folder],
 			securityContext: $securityContext,
 			fileCount: $fileCount,

@@ -47,23 +47,61 @@ class Helper
 
 	/**
 	 * Returns user id of the user with given inner phone number, or false if user is not found.
-	 * @param string $phoneNumber Inner phone number.
+	 * @param string|string[] $phoneNumber Inner phone number or list of inner phone numbers.
 	 * @return int|false
 	 * @throws \Bitrix\Main\ArgumentException
 	 */
 	public static function getUserByPhone($phoneNumber)
 	{
-		$row = PhoneTable::getList([
-			'select' => ['USER_ID'],
-			'filter' => [
-				'=PHONE_NUMBER' => $phoneNumber,
-				'=PHONE_MNEMONIC' => 'UF_PHONE_INNER',
-				'=USER.ACTIVE' => 'Y',
-				'=USER.IS_REAL_USER' => 'Y'
-			]
-		])->fetch();
+		if ($phoneNumber === [])
+		{
+			return false;
+		}
+
+		$query = PhoneTable::query()
+			->setSelect(['USER_ID'])
+			->where('PHONE_MNEMONIC', 'UF_PHONE_INNER')
+			->where('USER.ACTIVE', 'Y')
+			->where('USER.REAL_USER', 'expr', true)
+		;
+
+		if (is_array($phoneNumber))
+		{
+			$phoneNumbers = [];
+			foreach ($phoneNumber as $value)
+			{
+				if (!is_scalar($value))
+				{
+					return false;
+				}
+
+				$phoneNumbers[] = (string)$value;
+			}
+
+			$query->whereIn('PHONE_NUMBER', $phoneNumbers);
+		}
+		else
+		{
+			$query->where('PHONE_NUMBER', $phoneNumber);
+		}
+
+		$row = $query->fetch();
 
 		return is_array($row) ? (int)$row['USER_ID'] : false;
+	}
+
+	private static function isActiveRealUser(int $userId): bool
+	{
+		$row = \Bitrix\Main\UserTable::query()
+			->setSelect(['ID'])
+			->where('ID', $userId)
+			->where('ACTIVE', 'Y')
+			->where('REAL_USER', 'expr', true)
+			->setLimit(1)
+			->fetch()
+		;
+
+		return $row !== false;
 	}
 
 	/**
@@ -105,11 +143,7 @@ class Helper
 			return $result;
 		}
 
-		$userCheck = \Bitrix\Main\UserTable::getRow([
-			'select' => ['ID'],
-			'filter' => ['=ID' => $fields['USER_ID'], '=ACTIVE' => 'Y', '=IS_REAL_USER' => 'Y']
-		]);
-		if (!$userCheck)
+		if (!self::isActiveRealUser((int)$fields['USER_ID']))
 		{
 			$result->addError(new Error('User is not found or is not active'));
 			return $result;
@@ -665,11 +699,7 @@ class Helper
 
 		if (isset($fields['USER_ID']))
 		{
-			$userCheck = \Bitrix\Main\UserTable::getRow([
-				'select' => ['ID'],
-				'filter' => ['=ID' => $fields['USER_ID'], '=ACTIVE' => 'Y', '=IS_REAL_USER' => 'Y']
-			]);
-			if (!$userCheck)
+			if (!self::isActiveRealUser((int)$fields['USER_ID']))
 			{
 				$result->addError(new Error('User is not found or is not active'));
 				return $result;
@@ -726,7 +756,12 @@ class Helper
 			$statisticRecord['CRM_ENTITY_ID'] = $call->getPrimaryEntityId();
 
 			$viMain = new \CVoxImplantMain($statisticRecord["PORTAL_USER_ID"]);
-			$dialogData = $viMain->GetDialogInfo($statisticRecord['PHONE_NUMBER'], '', false);
+			$dialogData = $viMain->GetDialogInfo(
+				$statisticRecord['PHONE_NUMBER'],
+				'',
+				false,
+				\CVoxImplantMain::isExternalCallDirection($statisticRecord['INCOMING'])
+			);
 			if (!$dialogData['UNIFIED'])
 			{
 				\CVoxImplantMain::UpdateChatInfo(
@@ -998,6 +1033,11 @@ class Helper
 	 */
 	public static function getRestAppName($clientId)
 	{
+		if ($clientId === null || $clientId === '')
+		{
+			return false;
+		}
+
 		if (!Loader::includeModule('rest'))
 		{
 			return false;

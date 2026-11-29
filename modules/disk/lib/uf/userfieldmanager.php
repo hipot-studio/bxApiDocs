@@ -748,7 +748,7 @@ final class UserFieldManager implements IErrorable
 				continue;
 			}
 
-			if (!$attachedObject->canRead($userId))
+			if (!$attachedObject->canDownload($userId))
 			{
 				continue;
 			}

@@ -5,6 +5,7 @@ namespace Bitrix\Disk\Internal\Service\UnifiedLink;
 
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Security\ParameterSigner;
+use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Disk\Type\ObjectCollection;
 use Bitrix\Disk\ZipNginx\Archive;
 use Bitrix\Main\ArgumentTypeException;
@@ -64,6 +65,7 @@ class UnifiedLinkArchiveService
 	 * @param int $userId
 	 * @param bool $skipRootFolder
 	 * @param bool $shouldCheckUnifiedLink
+	 * @param SecurityContext|null $securityContext the unified link context the archive skips forbidden objects by
 	 * @return Archive
 	 */
 	public function createArchive(
@@ -71,13 +73,19 @@ class UnifiedLinkArchiveService
 		int $userId,
 		bool $skipRootFolder = false,
 		bool $shouldCheckUnifiedLink = true,
+		?SecurityContext $securityContext = null,
 	): Archive
 	{
 		$archiveName = 'archive' . date('y-m-d');
 
 		if ($shouldCheckUnifiedLink)
 		{
-			return Archive::createByUnifiedObjects($archiveName, $objectCollection, $skipRootFolder);
+			return Archive::createByUnifiedObjects(
+				name: $archiveName,
+				objectCollection: $objectCollection,
+				skipRootFolder: $skipRootFolder,
+				securityContext: $securityContext,
+			);
 		}
 
 		return Archive::createByObjects($archiveName, $objectCollection, $userId, $skipRootFolder);

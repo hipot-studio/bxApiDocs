@@ -3,9 +3,12 @@
 namespace Bitrix\BIConnector\Rest;
 
 use Bitrix\BIConnector\Access\ActionDictionary;
+use Bitrix\BIConnector\Access\Service\SourceAccessService;
 use Bitrix\BIConnector\Access\Service\TableGroupMembershipService;
 use Bitrix\BIConnector\Access\Service\TableGroupService;
 use Bitrix\BIConnector\Access\Table\TableAccessChecker;
+use Bitrix\BIConnector\Access\Table\TableVisibilityService;
+use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceDatasetRelationTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceRestConnectorTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceRestTable;
@@ -313,6 +316,11 @@ class Dataset extends Base
 			return $result;
 		}
 
+		if (SourceAccessGuard::checkUse((int)$sourceId))
+		{
+			return (new Result())->addError(self::createSourceAccessError());
+		}
+
 		$checker = new TableAccessChecker();
 		if (!$checker->isRestricted())
 		{
@@ -421,6 +429,11 @@ class Dataset extends Base
 		$checker = new TableAccessChecker();
 		if (!$checker->isRestricted())
 		{
+			if (!$checker->canWorkWithStoredTable((string)$dataset->getName()))
+			{
+				return self::getAccessDeniedResult();
+			}
+
 			// An empty list is the field not passed: the groups of the table stay as they are.
 			$tableGroupIds = self::dropEmptyTableGroupIds($tableGroupIds);
 			$checkResult = self::checkTableGroupsExist($checker, $tableGroupIds);
@@ -503,6 +516,11 @@ class Dataset extends Base
 			return $result;
 		}
 
+		if (!self::canViewTable((string)$dataset->getName()))
+		{
+			return self::getAccessDeniedResult();
+		}
+
 		$datasetArray = $dataset->toArray();
 		$datasetArray['fields'] = array_values((RestDatasetManager::getDatasetFieldsById($id)->collectValues()));
 		$datasetArray = array_map('self::formatDateTime', $datasetArray);
@@ -522,6 +540,18 @@ class Dataset extends Base
 		$order = $params['order'];
 		$offset = $params['offset'];
 		$limit = self::ORM_LIMIT;
+
+		$allowedTableCodes = (new TableVisibilityService())->getAllowedTableCodes();
+		if ($allowedTableCodes === [])
+		{
+			return $result->setData([]);
+		}
+
+		if ($allowedTableCodes !== null)
+		{
+			// a separate condition, so that a filter of the application by the name does not replace it
+			$filter = [$filter, ['@DATASET.NAME' => $allowedTableCodes]];
+		}
 
 		$rawDataCollection = ExternalSourceDatasetRelationTable::getList([
 			'select' => $select,
@@ -544,7 +574,8 @@ class Dataset extends Base
 			$datasetColumns = $rawData->getDataset()->collectValues();
 			if (in_array('SOURCE_ID', $select, true))
 			{
-				$datasetColumns['SOURCE_ID'] = $rawData->getSourceId();
+				$sourceId = (int)$rawData->getSourceId();
+				$datasetColumns['SOURCE_ID'] = self::isSourceHidden($sourceId) ? null : $sourceId;
 			}
 			$resultArray[] = $datasetColumns;
 		}
@@ -645,6 +676,21 @@ class Dataset extends Base
 		return $resultOrder;
 	}
 
+	/**
+	 * A table of a connection without access stays in the answer, the connection does not (AC-010, AC-031).
+	 */
+	private static function isSourceHidden(int $sourceId): bool
+	{
+		$service = SourceAccessService::getInstance();
+
+		return $service->isEnabled() && $service->isAxisSource($sourceId) && !$service->canUse($sourceId);
+	}
+
+	private static function createSourceAccessError(): Error
+	{
+		return new Error('Access to the source is denied.', SourceAccessGuard::ERROR_SOURCE_ACCESS_DENIED);
+	}
+
 	private static function checkDatasetName(?string $name = null): bool
 	{
 		return preg_match('/^[a-z][a-z0-9_]*$/', $name ?? '');
@@ -734,11 +780,18 @@ class Dataset extends Base
 		));
 	}
 
+	private static function canViewTable(string $tableCode): bool
+	{
+		$checker = new TableAccessChecker();
+
+		return $checker->canDo(ActionDictionary::ACTION_BIC_TABLE_VIEW, $tableCode);
+	}
+
 	private static function canEditTable(string $tableCode): bool
 	{
 		$checker = new TableAccessChecker();
 
-		return !$checker->isRestricted() || $checker->canDo(ActionDictionary::ACTION_BIC_TABLE_EDIT, $tableCode);
+		return $checker->canDo(ActionDictionary::ACTION_BIC_TABLE_EDIT, $tableCode);
 	}
 
 	private static function getAccessDeniedResult(): Result

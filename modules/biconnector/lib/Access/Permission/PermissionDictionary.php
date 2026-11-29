@@ -2,10 +2,13 @@
 
 namespace Bitrix\BIConnector\Access\Permission;
 
+use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceTable;
+use Bitrix\BIConnector\ExternalSource\Type;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupTable;
 use Bitrix\BIConnector\Superset\MarketDashboardManager;
 use Bitrix\BIConnector\Access\Rule\TableRule;
 use Bitrix\BIConnector\Access\Rule\VariableRule;
+use Bitrix\BIConnector\Access\Source\SourceAccessLevel;
 use Bitrix\BIConnector\Access\Service\TableGroupMembershipService;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\Main\Access\Permission;
@@ -30,6 +33,8 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 	public const BIC_SHARE_CONTROL = 11;
 
 	public const BIC_SECTION_EDIT_DASHBOARD_RIGHTS = 12;
+	public const BIC_EXTERNAL_DATA_ADD = 13;
+	public const BIC_SETTINGS_EDIT_SOURCE_RIGHTS = 14;
 	public const BIC_SETTINGS_EDIT_ROW_RULES = 15;
 
 	public const BIC_DASHBOARD = 100;
@@ -55,8 +60,15 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 
 	private static ?array $tableGroupSubtitles = null;
 
+	private static ?array $sourcePermissions = null;
+
 	public static function getPermission($permissionId): array
 	{
+		if (is_string($permissionId) && self::isSourcePermission($permissionId))
+		{
+			return self::getSourcePermissions()[$permissionId] ?? self::buildSourcePermission($permissionId, '');
+		}
+
 		$groupPermission = is_string($permissionId) ? self::getGroupPermission($permissionId) : null;
 		$permission = $groupPermission ?? parent::getPermission($permissionId);
 
@@ -238,6 +250,133 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 		return preg_match(self::getTableGroupPermissionPattern(), $permission) === 1;
 	}
 
+	public static function getSourcePermissionId(int $sourceId): string
+	{
+		return "S{$sourceId}";
+	}
+
+	/**
+	 * Kept in a method for the same reason as getTableGroupPermissionPattern(): a constant would land
+	 * in the permission list the core builds by reflection.
+	 *
+	 * @return string
+	 */
+	public static function getSourcePermissionPattern(): string
+	{
+		// no leading zeros and the D modifier keep the recognizer reversible
+		return '/^S([1-9]\d*)$/D';
+	}
+
+	public static function isSourcePermission(string $permissionId): bool
+	{
+		return preg_match(self::getSourcePermissionPattern(), $permissionId) === 1;
+	}
+
+	public static function getSourceIdFromPermission(string $permissionId): ?int
+	{
+		if (preg_match(self::getSourcePermissionPattern(), $permissionId, $matches) !== 1)
+		{
+			return null;
+		}
+
+		return (int)$matches[1];
+	}
+
+	/**
+	 * Types of the sources that take no part in the source axis.
+	 *
+	 * @return string[]
+	 */
+	public static function getSourceTypesOutsideAxis(): array
+	{
+		return [
+			Type::Csv->value,
+			Type::System->value,
+		];
+	}
+
+	/**
+	 * Rows of the source axis ordered by the title of the source.
+	 *
+	 * The description carries no author: the list is read on every access check, where the caption is
+	 * never looked at. PermissionConfig adds the caption for the matrix.
+	 *
+	 * @return array<string, array>
+	 */
+	public static function getSourcePermissions(): array
+	{
+		if (self::$sourcePermissions !== null)
+		{
+			return self::$sourcePermissions;
+		}
+
+		self::$sourcePermissions = [];
+		$sources = ExternalSourceTable::getList([
+			'select' => ['ID', 'TITLE'],
+			'filter' => ['!@TYPE' => self::getSourceTypesOutsideAxis()],
+			'order' => ['TITLE' => 'ASC', 'ID' => 'ASC'],
+		]);
+		while ($source = $sources->fetch())
+		{
+			$id = self::getSourcePermissionId((int)$source['ID']);
+			self::$sourcePermissions[$id] = self::buildSourcePermission($id, (string)$source['TITLE']);
+		}
+
+		return self::$sourcePermissions;
+	}
+
+	private static function buildSourcePermission(string $permissionId, string $title): array
+	{
+		$separator = '|';
+		$levels = [(string)SourceAccessLevel::Use->value, (string)SourceAccessLevel::Manage->value];
+
+		// the same popup as the groups of reports and tables; the cell stores the highest level alone,
+		// so the matrix gets it unfolded into the levels it includes, see PermissionConfig
+		return [
+			'id' => $permissionId,
+			'title' => $title,
+			'type' => self::TYPE_DEPENDENT_VARIABLES,
+			'variables' => self::getSourcePermissionVariables(),
+			'emptyValue' => 0,
+			'minValue' => ['0'],
+			'maxValue' => $levels,
+			'selectedVariablesAliases' => [
+				'separator' => $separator,
+				implode($separator, $levels) => Loc::getMessage('BIC_SOURCE_ACCESS_MANAGE'),
+			],
+			'groupHead' => false,
+			'hint' => '',
+			'dependentVariablesPopupHint' => Loc::getMessage('BIC_SOURCE_VARIABLES_HINT'),
+		];
+	}
+
+	private static function getSourcePermissionVariables(): array
+	{
+		$use = (string)SourceAccessLevel::Use->value;
+		$manage = (string)SourceAccessLevel::Manage->value;
+
+		return [
+			[
+				'id' => '0',
+				'title' => Loc::getMessage('BIC_SOURCE_ACCESS_NONE'),
+				'useAsNothingSelectedInSubsection' => true,
+				'useAsEmpty' => true,
+				'conflictsWith' => [$use, $manage],
+			],
+			[
+				'id' => $use,
+				'title' => Loc::getMessage('BIC_SOURCE_ACCESS_USE'),
+				'hint' => Loc::getMessage('HINT_BIC_SOURCE_ACCESS_USE'),
+			],
+			[
+				'id' => $manage,
+				'title' => Loc::getMessage('BIC_SOURCE_ACCESS_MANAGE'),
+				'hint' => Loc::getMessage('HINT_BIC_SOURCE_ACCESS_MANAGE'),
+				'requires' => [$use],
+			],
+		];
+	}
+
 	public static function getTableCellPermissionId(string $tableCode): string
 	{
 		return self::getTableCellPermissionPrefix() . $tableCode;
@@ -296,6 +435,94 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 	private static function getTableCellPermissionPrefix(): string
 	{
 		return 'TT';
+	}
+
+	public static function getTableRulePermissionId(string $tableCode): string
+	{
+		return self::getTableRulePermissionPrefix() . $tableCode;
+	}
+
+	/**
+	 * @param string $permissionId
+	 *
+	 * @return string|null Code of the table; null when the identifier is not a link of a cell to a row rule.
+	 */
+	public static function getTableCodeFromRulePermission(string $permissionId): ?string
+	{
+		if (!self::isTableRulePermission($permissionId))
+		{
+			return null;
+		}
+
+		return substr($permissionId, strlen(self::getTableRulePermissionPrefix()));
+	}
+
+	/**
+	 * A row that links the cell of a role and a table to a row rule, the id of the rule is its value.
+	 * Case-sensitive for the same reason as isTableCellPermission().
+	 *
+	 * @param string $permissionId
+	 *
+	 * @return bool
+	 */
+	public static function isTableRulePermission(string $permissionId): bool
+	{
+		$prefix = self::getTableRulePermissionPrefix();
+
+		return strlen($permissionId) > strlen($prefix) && str_starts_with($permissionId, $prefix);
+	}
+
+	/**
+	 * Whether the database may take the identifier for a row of a cell, its right or its link to a row rule:
+	 * it compares identifiers without case on MySQL. A right of the request that collides with them is dropped,
+	 * or its deletion would reach the cell.
+	 *
+	 * @param string $permissionId
+	 *
+	 * @return bool
+	 */
+	public static function collidesWithTableCellOrRulePermission(string $permissionId): bool
+	{
+		$prefix = self::getTableRulePermissionPrefix();
+
+		return self::collidesWithTableCellPermission($permissionId)
+			|| (strlen($permissionId) > strlen($prefix) && strncasecmp($permissionId, $prefix, strlen($prefix)) === 0)
+		;
+	}
+
+	private static function getTableRulePermissionPrefix(): string
+	{
+		return 'TR';
+	}
+
+	/**
+	 * Value of a table row in the matrix that names a row rule of the cell, next to the values of the rights.
+	 *
+	 * @param int $ruleId
+	 *
+	 * @return string
+	 */
+	public static function getTableRuleValue(int $ruleId): string
+	{
+		return 'R' . $ruleId;
+	}
+
+	/**
+	 * @param string $value
+	 *
+	 * @return int|null Id of the rule; null when the value names no rule.
+	 */
+	public static function getRuleIdFromTableValue(string $value): ?int
+	{
+		if (preg_match('/^R([1-9][0-9]*)$/D', $value, $matches) !== 1)
+		{
+			return null;
+		}
+
+		$ruleId = (int)$matches[1];
+
+		// a number past the integer range turns into a float, and a cast of it names some other rule
+		return (string)$ruleId === $matches[1] ? $ruleId : null;
 	}
 
 	/**
@@ -443,6 +670,7 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 		self::$groupPermissions = null;
 		self::$tableGroupPermissions = null;
 		self::$tableGroupSubtitles = null;
+		self::$sourcePermissions = null;
 
 		VariableRule::clearCache();
 		TableRule::clearCache();

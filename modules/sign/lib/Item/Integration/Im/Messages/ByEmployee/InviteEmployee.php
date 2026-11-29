@@ -2,10 +2,11 @@
 
 namespace Bitrix\Sign\Item\Integration\Im\Messages\ByEmployee;
 
+use Bitrix\Sign\Contract\Chat\Message\HasMemberKey;
 use Bitrix\Sign\Item\Document;
 use Bitrix\Sign\Item\Integration\Im\Message;
 
-class InviteEmployee extends Message\ByEmployee
+class InviteEmployee extends Message\ByEmployee implements HasMemberKey
 {
 	public function __construct(
 		int $fromUser,

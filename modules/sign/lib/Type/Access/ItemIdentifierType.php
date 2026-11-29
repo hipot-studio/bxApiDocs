@@ -3,12 +3,14 @@
 namespace Bitrix\Sign\Type\Access;
 
 /**
- * Tells the access filter which entity the request key identifies when it is not the access
- * item itself. Without it the filter would have to guess by the value format, and a member uid
- * made of digits only (legacy md5 hash) would be read as a primary key.
+ * Tells the access filter how a request key identifies the access item. Without it the filter
+ * would have to guess by the value format, and a uid made of digits only could be read as a
+ * primary key.
  */
 final class ItemIdentifierType
 {
+	public const DOCUMENT_UID = 'documentUid';
+	public const DOCUMENT_ID = 'documentId';
 	public const MEMBER_UID = 'memberUid';
 
 	/**
@@ -17,6 +19,8 @@ final class ItemIdentifierType
 	public static function getAll(): array
 	{
 		return [
+			self::DOCUMENT_UID,
+			self::DOCUMENT_ID,
 			self::MEMBER_UID,
 		];
 	}

@@ -11,6 +11,7 @@ use Bitrix\BIConnector\Access\TableGroup\TableGroupBindingTable;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDataset;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
+use Bitrix\BIConnector\Internal\Services\TableCell\CellRuleService;
 use Bitrix\BIConnector\Internal\Services\TableCell\TableCellService;
 use Bitrix\BIConnector\Superset\Logger\Logger;
 use Bitrix\Crm\Model\Dynamic\Type as SmartProcessType;
@@ -354,9 +355,10 @@ final class DynamicTableBindingHandler
 		}
 
 		/*
-		 * A code bound nowhere has no live table, so a cell of it is an orphan of a cleanup that failed for
-		 * a former table of the same code. Only a declared system table keeps its cells: the map also carries
-		 * the codes of smart processes and solutions, and the entity being bound is already in it.
+		 * A code bound nowhere has no live table, so a cell of it and its links to row rules are orphans of
+		 * a cleanup that failed for a former table of the same code. Only a declared system table keeps its cells
+		 * and links: the map also carries the codes of smart processes and solutions, and the entity being bound
+		 * is already in it.
 		 */
 		$orphanCodes = array_values(array_filter(
 			$codesToBind,
@@ -371,6 +373,7 @@ final class DynamicTableBindingHandler
 			$addResult = TableGroupService::addGroupBindings($groupId, $codesToBind);
 			$deletedCellCount = $addResult->isSuccess()
 				? (new TableCellService())->deleteByTableCodes($orphanCodes)
+					+ (new CellRuleService())->deleteByTableCodes($orphanCodes)
 				: 0;
 		}
 		catch (\Throwable $exception)
@@ -399,7 +402,8 @@ final class DynamicTableBindingHandler
 	}
 
 	/**
-	 * Takes the tables out of every group and deletes the cells of roles for them, together.
+	 * Takes the tables out of every group and deletes the cells of roles for them and their links to row rules,
+	 * together. The rules themselves stay.
 	 *
 	 * The cells go whether the tables were bound or not. Inside a transaction of the caller - the ORM event
 	 * of another module - the transaction opened here is a savepoint, and a failure rolls back to it alone.
@@ -420,6 +424,7 @@ final class DynamicTableBindingHandler
 			$deleteResult = TableGroupService::deleteTableBindings($codes);
 			$deletedCellCount = $deleteResult->isSuccess()
 				? (new TableCellService())->deleteByTableCodes($codes)
+					+ (new CellRuleService())->deleteByTableCodes($codes)
 				: 0;
 		}
 		catch (\Throwable $exception)

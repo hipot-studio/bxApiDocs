@@ -41,8 +41,10 @@ class ExternalLinkBitrixOrmRepository implements ExternalLinkRepositoryInterface
 				'=TYPE' => ExternalLinkTable::TYPE_MANUAL,
 				'=IS_EXPIRED' => false,
 			],
+			// The same tie-break as the single read: otherwise a page and a row may pick different links.
 			'order' => [
 				'CREATE_TIME' => 'DESC',
+				'ID' => 'DESC',
 			],
 		]);
 

@@ -30,7 +30,7 @@ class BiToolsRateLimiter
 {
 	public const WINDOW_SECONDS = 60;
 	public const MAX_REQUESTS = 60;
-	public const DESTRUCTIVE_MAX_OBJECTS = 5;
+	public const DESTRUCTIVE_MAX_OBJECTS = 10;
 
 	private const CACHE_DIR = '/biconnector/ai_tools_ratelimit/';
 	private const DESTRUCTIVE_CACHE_DIR = '/biconnector/ai_tools_destructive_ratelimit/';

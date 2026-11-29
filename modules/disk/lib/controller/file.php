@@ -10,8 +10,10 @@ use Bitrix\Disk\Infrastructure\Controller\HtmlViewerRefusalResponse;
 use Bitrix\Disk\Internal\Command\BaseObject\CreateByContentCommand;
 use Bitrix\Disk\Internal\Service\HtmlViewerService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SessionService;
+use Bitrix\Disk\Internal\Service\HtmlEditor\SessionState;
 use Bitrix\Disk\Internal\Service\HtmlEditor\AiLockService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SourceResolver;
+use Bitrix\Disk\Internal\Service\HtmlEditor\StoredHtmlReader;
 use Bitrix\Disk\Internal\Service\MarkdownRenderService;
 use Bitrix\Disk\Internal\Service\TiffPreviewService;
 use Bitrix\Disk\Internals\Engine;
@@ -138,6 +140,7 @@ class File extends BaseObject
 		?int $attachedObjectId = null,
 		?string $uniqueCode = null,
 		?string $sessionHash = null,
+		bool $includeHistorySnapshot = false,
 	): ?array
 	{
 		$realFile = $file->getRealObject();
@@ -172,7 +175,9 @@ class File extends BaseObject
 		$session = null;
 		if ($sessionHash !== null)
 		{
-			$state = (new SessionService())->getOwnedState($realFile, $resolved['securityContext'], $sessionHash);
+			$state = (new SessionService())->getOwnedState(
+				$realFile, $resolved['securityContext'], $sessionHash, $attachedObjectId, $shouldCheckUnifiedLink,
+			);
 			if (!$state->isSuccess())
 			{
 				$this->addErrors($state->getErrors());
@@ -181,11 +186,32 @@ class File extends BaseObject
 			}
 			$session = $state->getData()['session'];
 		}
+		try
+		{
+			$aiLock = (new AiLockService())->getSnapshot((int)$realFile->getId());
+		}
+		catch (\Throwable $exception)
+		{
+			Main\Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+			$this->addError(new Main\Error(AiLockService::ERROR_UNAVAILABLE, AiLockService::ERROR_UNAVAILABLE));
 
-		return [
-			'aiLock' => (new AiLockService())->getSnapshot((int)$realFile->getId()),
-			'session' => $session,
-		];
+			return null;
+		}
+
+		$response = ['aiLock' => $aiLock, 'session' => $session];
+		if ($includeHistorySnapshot && $aiLock === null && ($session['status'] ?? null) === SessionState::STATUS_ACTIVE)
+		{
+			$snapshot = (new StoredHtmlReader())->read($realFile)->getData();
+			if (isset($snapshot['meta']['diskVersionId']))
+			{
+				$response['historySnapshot'] = [
+					'diskVersionId' => $snapshot['meta']['diskVersionId'],
+					'expectedVersion' => substr(sha1($snapshot['content']), 0, 12),
+				];
+			}
+		}
+
+		return $response;
 	}
 
 	public function finishHtmlEditingSessionAction(Disk\File $file, string $sessionHash): ?array
@@ -538,7 +564,11 @@ class File extends BaseObject
 		return $this->restore($file);
 	}
 
-	public function restoreFromVersionAction(Disk\File $file, Disk\Version $version)
+	public function restoreFromVersionAction(
+		Disk\File $file,
+		Disk\Version $version,
+		?string $expectedBaseVersion = null,
+	): ?array
 	{
 		$securityContext = $file->getStorage()->getCurrentUserSecurityContext();
 		if (!$file->canManageVersions($securityContext))
@@ -548,7 +578,7 @@ class File extends BaseObject
 			return null;
 		}
 
-		if (!$file->restoreFromVersion($version, $this->getCurrentUser()->getId()))
+		if (!$file->restoreFromVersion($version, $this->getCurrentUser()->getId(), $expectedBaseVersion))
 		{
 			$this->addErrors($file->getErrors());
 

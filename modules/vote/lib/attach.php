@@ -18,14 +18,18 @@ use \Bitrix\Main\ArgumentException;
 use \Bitrix\Main\NotSupportedException;
 use Bitrix\Main\Result;
 use Bitrix\Main\Security\Random;
+use Bitrix\Main\Text\Emoji;
 use \Bitrix\Main\Type\DateTime;
 use \Bitrix\Vote\Attachment\Connector;
+use Bitrix\Vote\Attachment\ImMessageConnector;
 use \Bitrix\Vote\Base\BaseObject;
 use \Bitrix\Vote\DBResult;
 use \Bitrix\Main\SystemException;
 use \Bitrix\Vote\Event;
 use \Bitrix\Main\ObjectNotFoundException;
 use Bitrix\Vote\Integration\Pull\VoteChangesSender;
+use Bitrix\Vote\Integration\Im\PollStateService;
+use Bitrix\Vote\Integration\Im\PollLifecycleService;
 use Bitrix\Vote\Model\Dto\UserBallot;
 use Bitrix\Vote\Vote\Anonymity;
 
@@ -173,6 +177,8 @@ class Attach extends BaseObject implements \ArrayAccess
 {
 	public const UID_LENGTH = 16;
 
+	private ?Result $lifecycleResult = null;
+
 	/** @var array */
 	protected $attach;
 	/** @var Vote */
@@ -235,6 +241,18 @@ class Attach extends BaseObject implements \ArrayAccess
 			$this->setVote($vote["ID"]);
 			$this->setStorage($this->vote["CHANNEL_ID"]);
 		}
+	}
+
+	/** @internal Refreshes a detached copy while preserving legacy subclass behavior. */
+	public function copyForPollWrite(): static
+	{
+		$copy = clone $this;
+		$copy->errorCollection = new ErrorCollection();
+		$copy->lifecycleResult = null;
+		$copy->connector = null;
+		$copy->init();
+
+		return $copy;
 	}
 
 	/**
@@ -600,6 +618,27 @@ class Attach extends BaseObject implements \ArrayAccess
 		if (empty($this->vote))
 			return true;
 
+		$voteId = (int)$this->vote['ID'];
+		if (PollStateService::isEnabled() && PollStateService::isImVote($voteId))
+		{
+			return \CVote::withDeletionTransaction($voteId, function () use ($voteId): bool {
+				if ($this->attach['ID'] > 0 && !AttachTable::delete($this->attach['ID'])->isSuccess())
+				{
+					return false;
+				}
+				$connection = \Bitrix\Main\Application::getConnection();
+				$remaining = $connection->query(
+					'SELECT ID FROM b_vote_attached_object WHERE OBJECT_ID = ' . $voteId . ' ORDER BY ID FOR UPDATE',
+				)->fetch();
+				if (!$remaining && ($channel = $this->getStorage()) && $channel['HIDDEN'] === 'Y')
+				{
+					return Vote::delete($voteId) !== false;
+				}
+
+				return true;
+			});
+		}
+
 		if ($this->attach["ID"] > 0)
 			AttachTable::delete($this->attach["ID"]);
 
@@ -643,6 +682,8 @@ class Attach extends BaseObject implements \ArrayAccess
 		$channel = $this->getStorage();
 		if ($channel["ACTIVE"] !== "Y")
 			throw new AccessDeniedException(Loc::getMessage("VOTE_CHANNEL_IS_NOT_ACTIVE"));
+		// The deadline is set by the server for chat polls only (ImVote), not taken from the user field data.
+		unset($data["DEADLINE"]);
 		$data = array_merge($data, (is_null($this->vote) ? [
 			"ACTIVE" => "Y",
 			"DATE_START" => new DateTime(),
@@ -730,20 +771,71 @@ class Attach extends BaseObject implements \ArrayAccess
 	 * 							"vote_radio_".$questionId => 12 || "12",
 	 * 							"vote_field_".$answerId => "12").
 	 * @param string $actionUuid Frontend uid to send in push
+	 * @param int $ownAnswerId Own answer of the poll, its text is stored with emoji encoded; 0 if none.
 	 *
 	 * @return bool
 	 * @throws InvalidOperationException
 	 */
-	public function voteFor(array $request, string $actionUuid = ''): bool
+	public function voteFor(array $request, string $actionUuid = '', int $ownAnswerId = 0): bool
 	{
+		return $this->voteForWithCycle($request, $actionUuid, $ownAnswerId);
+	}
+
+	/** @internal Lifecycle-aware entry point; preserves the legacy method signature. */
+	public function voteForWithCycle(
+		array $request,
+		string $actionUuid = '',
+		int $ownAnswerId = 0,
+		?int $expectedCycleVersion = null,
+	): bool
+	{
+		if ($this->getConnector() instanceof ImMessageConnector
+			&& !PollStateService::isBallotWrite((int)$this->getVoteId()))
+		{
+			$result = PollStateService::writeBallot(
+				$this,
+				(int)User::getCurrent()->getId(),
+				$expectedCycleVersion,
+				static function (Attach $fresh) use ($request, $actionUuid, $ownAnswerId): Result {
+					return $fresh->voteFor($request, $actionUuid, $ownAnswerId)
+						? new Result()
+						: (new Result())->addErrors($fresh->getErrors());
+				},
+				$actionUuid,
+			);
+			$this->lifecycleResult = $result;
+			if (!$result->isSuccess())
+			{
+				$this->errorCollection->add($result->getErrors());
+			}
+			elseif (($fresh = $result->getData()['attach'] ?? null) instanceof Attach)
+			{
+				$this->vote = $fresh->vote;
+				$this->attach = $fresh->attach;
+			}
+
+			return $result->isSuccess();
+		}
 		if (!is_object($this->vote))
 			throw new InvalidOperationException("Poll is not found.");
 		$res = \Bitrix\Vote\Event::getDataFromRequest($this->getAttachId(), $request);
+		$params = ['revote' => true];
+		if ($this->getConnector() instanceof ImMessageConnector)
+		{
+			$params['refreshState'] = true;
+			$params['beforeRevote'] = function (): void {
+				(new Service\AuthorResultViewService())->markBeforeRecall($this, User::getCurrent()->getId());
+			};
+		}
 		if (empty($res)) // for custom templates
-			$result = $this->vote->voteFor($request, ["revote" => true]);
+			$result = $this->vote->voteFor($request, $params);
 		else
-			$result = $this->vote->registerEvent($res, ["revote" => true], User::getCurrent());
-		if ($result)
+			$result = $this->vote->registerEvent(
+				$res,
+				$params + ['ownAnswerId' => $ownAnswerId],
+				User::getCurrent()
+			);
+		if ($result && !PollStateService::isBallotWrite((int)$this->getVoteId()))
 		{
 			$this->sendVotingPush($actionUuid);
 		}
@@ -756,14 +848,16 @@ class Attach extends BaseObject implements \ArrayAccess
 	}
 	/**
 	 * Exports data of voting into excel file
+	 * @param int $ownAnswerId ID of the own answer of the poll, 0 - the export does not know it.
+	 * @param bool $canReadOwnTexts The texts of the own answer go into the file.
 	 * @return void
 	 * @throws InvalidOperationException
 	 */
-	public function exportExcel()
+	public function exportExcel(int $ownAnswerId = 0, bool $canReadOwnTexts = false)
 	{
 		if (!is_object($this->vote))
 			throw new InvalidOperationException("Poll is not found.");
-		$this->vote->exportExcel();
+		$this->vote->exportExcel("html", $ownAnswerId, $canReadOwnTexts);
 	}
 	/**
 	 * Checks if current user voted for this vote.
@@ -787,6 +881,26 @@ class Attach extends BaseObject implements \ArrayAccess
 	 */
 	public function resume(string $actionUuid = '')
 	{
+		return $this->resumeWithLifecycle($actionUuid);
+	}
+
+	/** @internal Lifecycle-aware entry point; preserves the legacy method signature. */
+	public function resumeWithLifecycle(
+		string $actionUuid = '',
+		?string $deadline = null,
+		?string $operationId = null,
+		?int $expectedCycleVersion = null,
+	)
+	{
+		if ($this->getConnector() instanceof ImMessageConnector)
+		{
+			if (PollStateService::isEnabled() || $operationId !== null || $expectedCycleVersion !== null || $deadline !== null)
+			{
+				return (new PollLifecycleService())->resume(
+					$this, (int)User::getCurrent()->getId(), $deadline, $operationId, $expectedCycleVersion, $actionUuid,
+				);
+			}
+		}
 		if (!is_object($this->vote))
 			throw new InvalidOperationException("Poll is not found.");
 		$this->vote->resume();
@@ -807,9 +921,31 @@ class Attach extends BaseObject implements \ArrayAccess
 	 */
 	public function stop(string $actionUuid = '')
 	{
+		return $this->stopWithLifecycle($actionUuid);
+	}
+
+	/** @internal Lifecycle-aware entry point; preserves the legacy method signature. */
+	public function stopWithLifecycle(
+		string $actionUuid = '',
+		?string $operationId = null,
+		?int $expectedCycleVersion = null,
+	)
+	{
+		if ($this->getConnector() instanceof ImMessageConnector)
+		{
+			if (PollStateService::isEnabled() || $operationId !== null || $expectedCycleVersion !== null)
+			{
+				return (new PollLifecycleService())->stop(
+					$this, (int)User::getCurrent()->getId(), $operationId, $expectedCycleVersion, $actionUuid,
+				);
+			}
+		}
 		if (!is_object($this->vote))
 			throw new InvalidOperationException("Poll is not found.");
-		$this->vote->stop();
+		if (!$this->vote->stop())
+		{
+			return;
+		}
 		(new VoteChangesSender())->sendStop(
 			$this->getVoteId(),
 			(int)$this->getEntityId(),
@@ -893,7 +1029,22 @@ class Attach extends BaseObject implements \ArrayAccess
 			return [];
 		}
 
-		return $this->getUserEventAnswers($eventId)->stat;
+		$stat = $this->getUserEventAnswers($eventId)->stat;
+		$ownAnswerId = $this->getOwnAnswerId();
+		if ($ownAnswerId === null)
+		{
+			return $stat;
+		}
+
+		foreach ($stat as $questionId => $answers)
+		{
+			if (isset($answers[$ownAnswerId]['MESSAGE']) && is_string($answers[$ownAnswerId]['MESSAGE']))
+			{
+				$stat[$questionId][$ownAnswerId]['MESSAGE'] = (string)Emoji::decode($answers[$ownAnswerId]['MESSAGE']);
+			}
+		}
+
+		return $stat;
 	}
 
 	public function getUserEventAnswers(int $eventId): UserBallot
@@ -942,8 +1093,28 @@ class Attach extends BaseObject implements \ArrayAccess
 		return new UserBallot($stat, $extras, $userId);
 	}
 
+	public function getLifecycleResult(): ?Result
+	{
+		return $this->lifecycleResult;
+	}
+
 	public function recall(int $userId, string $actionUuid = ''): Result
 	{
+		return $this->recallWithCycle($userId, $actionUuid);
+	}
+
+	/** @internal Lifecycle-aware entry point; preserves the legacy method signature. */
+	public function recallWithCycle(int $userId, string $actionUuid = '', ?int $expectedCycleVersion = null): Result
+	{
+		if ($this->getConnector() instanceof ImMessageConnector
+			&& !PollStateService::isBallotWrite((int)$this->getVoteId()))
+		{
+			return PollStateService::writeBallot(
+				$this, $userId, $expectedCycleVersion,
+				static fn(Attach $fresh): Result => $fresh->recall($userId, $actionUuid),
+				$actionUuid,
+			);
+		}
 		if (!$this->canParticipate($userId))
 		{
 			return (new Result())
@@ -957,8 +1128,15 @@ class Attach extends BaseObject implements \ArrayAccess
 			return $canRevoteResult;
 		}
 
-		$result = $this->vote->recall($userId);
-		if ($result->isSuccess())
+		$beforeDelete = null;
+		if ($this->getConnector() instanceof ImMessageConnector)
+		{
+			$beforeDelete = function () use ($userId): void {
+				(new Service\AuthorResultViewService())->markBeforeRecall($this, $userId);
+			};
+		}
+		$result = $this->vote->recall($userId, $beforeDelete);
+		if ($result->isSuccess() && !PollStateService::isBallotWrite((int)$this->getVoteId()))
 		{
 			$this->sendVotingPush($actionUuid);
 		}
@@ -993,6 +1171,27 @@ class Attach extends BaseObject implements \ArrayAccess
 		$anonymity = (int)($this['ANONYMITY'] ?? Anonymity::UNDEFINED);
 
 		return $anonymity === Anonymity::PUBLICLY;
+	}
+
+	/**
+	 * Returns the id of the own answer of the attached vote. Only a chat vote may have one.
+	 * @return int|null
+	 */
+	public function getOwnAnswerId(): ?int
+	{
+		$questions = $this['QUESTIONS'];
+		if (!is_array($questions))
+		{
+			return null;
+		}
+
+		$ownAnswerId = Vote::findOwnAnswerId((int)$this['OPTIONS'], $questions);
+		if ($ownAnswerId === null || !($this->getConnector() instanceof ImMessageConnector))
+		{
+			return null;
+		}
+
+		return $ownAnswerId;
 	}
 
 	public static function generateUid(): string

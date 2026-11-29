@@ -29,11 +29,6 @@ final class B24Documents extends Engine\Controller
 		return [
 			'verifyDomain' => [
 				'prefilters' => [],
-				'+postfilters' => [
-					function () {
-						(new Document\OnlyOffice\Configuration())->resetTempSecretForDomainVerification();
-					}
-				],
 			],
 			'baasServiceStatus' => [
 				'prefilters' => [],
@@ -95,6 +90,8 @@ final class B24Documents extends Engine\Controller
 
 			Option::set('disk', 'documents_enabled', 'Y');
 			Option::set('disk', 'disk_onlyoffice_server', $result->getData()['documentServer']['host']);
+			// Unregistering cloud documents disabled the VibeOffice agent of the box; registering them again enables it.
+			Document\Vibeoffice\Box\AutoConnectJournal::enable();
 		}
 		else
 		{
@@ -224,6 +221,7 @@ final class B24Documents extends Engine\Controller
 				else
 				{
 					$configuration->disableOnPortal();
+					Document\Vibeoffice\Box\AutoConnectJournal::disable();
 				}
 			}
 			catch (ConfigurationException)

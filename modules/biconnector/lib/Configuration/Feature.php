@@ -3,7 +3,9 @@ namespace Bitrix\BIConnector\Configuration;
 
 use Bitrix\Bitrix24;
 use Bitrix\BIConnector\Configuration\Feature\ChartAnalysisFlag;
+use Bitrix\BIConnector\Configuration\Feature\ChartDataExportFlag;
 use Bitrix\BIConnector\Configuration\Feature\DemoReportsFlag;
+use Bitrix\BIConnector\Configuration\Feature\SourcePermissionsFlag;
 use Bitrix\BIConnector\Configuration\Feature\RowRulesFlag;
 use Bitrix\BIConnector\Configuration\Feature\TablePermissionsFlag;
 use Bitrix\BIConnector\Public\Features;
@@ -145,6 +147,21 @@ final class Feature
 	}
 
 	/**
+	 * The external source permission axis: the tariff half, the external entities and the rollout flag.
+	 * The tariff half stays in the conjunction for the reason given at isTablePermissionsEnabled().
+	 *
+	 * @return bool
+	 */
+	public static function isSourcePermissionsEnabled(): bool
+	{
+		return
+			self::isBiBuilderRightsEnabled()
+			&& self::isExternalEntitiesEnabled()
+			&& Main\Config\Feature::isEnabled(SourcePermissionsFlag::class)
+		;
+	}
+
+	/**
 	 * Row rules work only on top of table permissions.
 	 *
 	 * @return bool
@@ -160,6 +177,17 @@ final class Feature
 	public static function isChartAnalysisEnabled(): bool
 	{
 		return Main\Config\Feature::isEnabled(ChartAnalysisFlag::class);
+	}
+
+	/**
+	 * Whether the chart data export is on, see ChartDataExportFlag: the portal passes the employee and the export
+	 * rights to Superset, and the initial export right of the table groups may be granted.
+	 *
+	 * @return bool
+	 */
+	public static function isChartDataExportEnabled(): bool
+	{
+		return Main\Config\Feature::isEnabled(ChartDataExportFlag::class);
 	}
 
 	public static function isBitrixGptBiConstructorEnabled(): bool

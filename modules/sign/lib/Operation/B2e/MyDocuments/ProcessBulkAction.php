@@ -331,7 +331,11 @@ final class ProcessBulkAction implements Operation
 
 		return in_array(
 			$this->action,
-			$this->actionStatusService->getAvailableBulkActions($action, $document->status),
+			$this->actionStatusService->getAvailableBulkActions(
+				$action,
+				$document->status,
+				isProcessingDecision: MemberService::isProcessingRepresentativeMember($document, $member),
+			),
 			true,
 		);
 	}

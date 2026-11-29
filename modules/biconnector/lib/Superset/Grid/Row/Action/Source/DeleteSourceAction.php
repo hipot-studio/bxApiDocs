@@ -28,6 +28,11 @@ class DeleteSourceAction extends FormatMenuAction
 
 	public function getControl(array $rawFields): ?array
 	{
+		if (!($rawFields['CAN_MANAGE'] ?? true))
+		{
+			return null;
+		}
+
 		$id = (int)($rawFields['ID'] ?? 0);
 		$moduleId = CUtil::JSEscape(($rawFields['MODULE'] ?? ''));
 		if ($moduleId !== 'BI')

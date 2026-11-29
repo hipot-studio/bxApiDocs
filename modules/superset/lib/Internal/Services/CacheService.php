@@ -11,6 +11,8 @@ use Bitrix\Superset\Internal\Support\AbstractSupersetContext;
 final class CacheService extends AbstractSupersetContext
 {
 	private const ANSWER_LOG_LIMIT = 1000;
+	private const MAX_TABLES_COUNT = 16;
+	private const TABLE_NAME_PATTERN = '/^[a-z][a-z0-9_]{0,63}$/D';
 
 	public function invalidate(): Main\Result
 	{
@@ -82,6 +84,84 @@ final class CacheService extends AbstractSupersetContext
 		$result->setData(['status' => 'ok', 'answer' => $answer]);
 
 		return $result;
+	}
+
+	public function invalidateTables(array $tables, ?int $socketTimeout = null, ?int $streamTimeout = null): Main\Result
+	{
+		$normalizedTables = self::normalizeTables($tables);
+		if ($normalizedTables === null)
+		{
+			return $this->createErrorResult(
+				'Invalid set of tables for cache invalidation',
+				null,
+				HttpStatus::BAD_REQUEST,
+			);
+		}
+
+		$api = new Cache($this->resolveConnector($socketTimeout, $streamTimeout));
+		$requestResult = $api->clearTables($normalizedTables);
+
+		if (!$requestResult->isSuccess())
+		{
+			return $this->createRequestErrorResult($requestResult, 'Tables cache invalidation');
+		}
+
+		if (
+			$requestResult->getHttpStatus() !== HttpStatus::OK
+			&& $requestResult->getHttpStatus() !== HttpStatus::NO_CONTENT
+		)
+		{
+			return $this->createErrorResult(
+				'Unexpected response when invalidating tables cache',
+				$requestResult,
+			);
+		}
+
+		if (self::hasReportedErrors($requestResult->getAnswer()))
+		{
+			return $this->createErrorResult(
+				'Superset reported errors when invalidating tables cache: '
+					. self::trimAnswer($requestResult->getAnswer()),
+				$requestResult,
+			);
+		}
+
+		$result = new Main\Result();
+		$result->setData(['status' => 'ok', 'answer' => self::trimAnswer($requestResult->getAnswer())]);
+
+		return $result;
+	}
+
+	private static function hasReportedErrors(string $answer): bool
+	{
+		try
+		{
+			$decoded = Main\Web\Json::decode($answer);
+		}
+		catch (Main\ArgumentException)
+		{
+			return false;
+		}
+
+		return is_array($decoded) && !empty($decoded['errors']);
+	}
+
+	private static function normalizeTables(array $tables): ?array
+	{
+		if ($tables === [] || count($tables) > self::MAX_TABLES_COUNT || !array_is_list($tables))
+		{
+			return null;
+		}
+
+		foreach ($tables as $table)
+		{
+			if (!is_string($table) || preg_match(self::TABLE_NAME_PATTERN, $table) !== 1)
+			{
+				return null;
+			}
+		}
+
+		return array_values(array_unique($tables));
 	}
 
 	/**

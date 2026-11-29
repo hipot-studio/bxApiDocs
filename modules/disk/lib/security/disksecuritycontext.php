@@ -8,6 +8,7 @@ use Bitrix\Disk\Internal\Access\DownloadAccess;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessResult;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessSource;
+use Bitrix\Disk\Internal\Service\Rights\BatchRightsEventPolicy;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internals\ObjectPathTable;
 use Bitrix\Disk\Internals\ObjectTable;
@@ -146,10 +147,27 @@ class DiskSecurityContext extends SecurityContext
 
 	protected function getOperationsByObject($objectId)
 	{
-		$access = new CAccess();
-		$access->updateCodes(['USER_ID' => $this->userId]);
+		$this->refreshAccessCodes();
 
 		return Driver::getInstance()->getRightsManager()->getUserOperationsByObject($objectId, $this->userId);
+	}
+
+	/**
+	 * Brings the codes of the user in b_user_access up to date before they are read by a rights expression.
+	 * Joining a group only marks the codes of the member stale in b_user_access_check, and nothing on an ajax,
+	 * REST or mobile hit refreshes them: a list read straight off b_user_access would keep a new member away
+	 * from the disk of the group, and a member excluded from it would keep being served its files.
+	 * The platform recalculates only when its own marker says the user is due, otherwise this is one cached read.
+	 */
+	protected function refreshAccessCodes(): void
+	{
+		$userId = $this->userId === static::GUEST_USER ? 0 : (int)$this->userId;
+		if ($userId <= 0)
+		{
+			return;
+		}
+
+		(new CAccess())->updateCodes(['USER_ID' => $userId]);
 	}
 
 	public function preloadOperationsForChildren(
@@ -157,6 +175,7 @@ class DiskSecurityContext extends SecurityContext
 		bool $shouldPreloadDownloadAccess = false,
 	): void
 	{
+		$this->refreshAccessCodes();
 		$rightsManager = Driver::getInstance()->getRightsManager();
 
 		$objectIds = [];
@@ -178,6 +197,7 @@ class DiskSecurityContext extends SecurityContext
 		bool $shouldPreloadDownloadAccess = false,
 	): void
 	{
+		$this->refreshAccessCodes();
 		$rightsManager = Driver::getInstance()->getRightsManager();
 
 		$operationsByObjectId = $rightsManager->getUserOperationsForChildren(
@@ -253,8 +273,70 @@ class DiskSecurityContext extends SecurityContext
 		$this->preloadAccessForObjectIds($objectIds);
 	}
 
+	/** Load only uncached ACL operations, without download or unified-link data. */
+	public function preloadMissingOperationsForObjectIds(array $objectIds): void
+	{
+		if (!BatchRightsEventPolicy::supportsBatch())
+		{
+			return;
+		}
+
+		$objectIds = array_values(array_filter(
+			array_unique(array_map('intval', $objectIds)),
+			fn (int $objectId): bool => $objectId > 0 && !array_key_exists($objectId, $this->operationsCache),
+		));
+		if (empty($objectIds))
+		{
+			return;
+		}
+
+		$operationsByObjectId = $this->getOperationsByObjects($objectIds);
+		foreach ($objectIds as $objectId)
+		{
+			$this->operationsCache[$objectId] = $operationsByObjectId[$objectId] ?? [];
+		}
+	}
+
+	/**
+	 * Same as preloadOperationsForObjectIds(), but the operations of every object are resolved exactly as by
+	 * the check of a single object (getOperationsByObject()): the rights are ordered by depth, so a negative
+	 * right on an object or its ancestor is applied the same way.
+	 *
+	 * @param array<int, int> $objectIds
+	 */
+	public function preloadOperationsForObjectIdsOrderedByDepth(array $objectIds): void
+	{
+		if ($this->userId === static::GUEST_USER)
+		{
+			return;
+		}
+
+		$objectIds = array_values(array_unique(array_filter(array_map('intval', $objectIds))));
+		if (empty($objectIds))
+		{
+			return;
+		}
+
+		$access = new CAccess();
+		$access->updateCodes(['USER_ID' => $this->userId]);
+
+		$operationsByObjectId = Driver::getInstance()
+			->getRightsManager()
+			->getUserOperationsForObjectsOrderedByDepth($objectIds, (int)$this->userId)
+		;
+
+		foreach ($objectIds as $objectId)
+		{
+			$this->operationsCache[$objectId] = $operationsByObjectId[$objectId] ?? [];
+		}
+
+		$this->preloadAccessForObjectIds($objectIds);
+	}
+
 	protected function getOperationsByObjects(array $objectIds): array
 	{
+		$this->refreshAccessCodes();
+
 		return Driver::getInstance()
 			->getRightsManager()
 			->getUserOperationsForObjects($objectIds, $this->userId)
@@ -658,6 +740,8 @@ class DiskSecurityContext extends SecurityContext
 			return '1 = 0';
 		}
 
+		$this->refreshAccessCodes();
+
 		$tableDiskSimpleRight = SimpleRightTable::getTableName();
 		$tableDiskRight = RightTable::getTableName();
 		$tableObjectPath = ObjectPathTable::getTableName();
@@ -750,6 +834,9 @@ class DiskSecurityContext extends SecurityContext
 		{
 			return '1 = 0';
 		}
+
+		// The verdict is judged by the same fresh codes the universal expression reads.
+		$this->refreshAccessCodes();
 
 		$verdict = $this->resolveSubtreeVerdict($rootObjectId, $candidatesChangedSince);
 
@@ -879,9 +966,9 @@ class DiskSecurityContext extends SecurityContext
 
 	/**
 	 * One indexed query over the codes of the checkpoint, of which there are units, and not a readout of
-	 * the codes of the user, of which there are hundreds. A SELECT and nothing else: the universal
-	 * expression reads b_user_access as it stands and never calls CAccess::updateCodes(), and a fast path
-	 * judging by fresher codes than the expression it stands in for would diverge from it.
+	 * the codes of the user, of which there are hundreds. A SELECT and nothing else: the codes are refreshed
+	 * by the caller exactly as before the universal expression, so the fast path never judges by codes
+	 * other than the ones the expression it stands in for would read.
 	 *
 	 * @param string[] $accessCodes
 	 */
@@ -923,6 +1010,8 @@ class DiskSecurityContext extends SecurityContext
 		{
 			return '1 = 0';
 		}
+
+		$this->refreshAccessCodes();
 
 		$tableDiskSimpleRight = SimpleRightTable::getTableName();
 		$tableDiskRight = RightTable::getTableName();

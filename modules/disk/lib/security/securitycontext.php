@@ -211,6 +211,10 @@ abstract class SecurityContext implements IErrorable
 	{
 	}
 
+	public function preloadMissingOperationsForObjectIds(array $objectIds): void
+	{
+	}
+
 	public function preloadUnifiedLinkAccessLevelsForObjects(array $objects): void
 	{
 	}

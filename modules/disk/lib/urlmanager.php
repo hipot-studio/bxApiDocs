@@ -5,6 +5,7 @@ namespace Bitrix\Disk;
 use Bitrix\Disk\Document\DocumentResolveContext;
 use Bitrix\Disk\Document\Vibeoffice\Feature as VibeofficeFeature;
 use Bitrix\Disk\Document\Vibeoffice\VibeofficeHandler;
+use Bitrix\Disk\Internal\Service\SocNet\ForeignUserDiskScope;
 use Bitrix\Disk\Internal\Service\UnifiedLink\ExternalLinkContext;
 use Bitrix\Disk\Internals\BaseComponent;
 use Bitrix\Disk\Internals\Diag;
@@ -23,6 +24,7 @@ use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ArgumentNullException;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Context;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\InvalidOperationException;
 use Bitrix\Main\Loader;
@@ -52,6 +54,8 @@ class UrlManager implements IErrorable
 	 * telling them apart is what let a caller walk foreign entity ids and names (mantis 253279).
 	 */
 	private const RESOLVE_FOLDER_PATH_DENIED = 'Access denied.';
+
+	private const SOCNET_USER_COMPONENT_NAME = 'bitrix:socialnetwork_user';
 
 	/** @var  ErrorCollection */
 	protected $errorCollection;
@@ -180,6 +184,19 @@ class UrlManager implements IErrorable
 				$variables = array_merge($variablesTmp, $this->resolvePathToFile($storage, $variablesTmp["FILE_PATH"]));
 				if(empty($variables['FILE_ID']))
 				{
+					if ($this->isForeignUserDiskPage($component, $variablesTmp))
+					{
+						// The file card refuses a page without a file the same way it refuses an unreadable file.
+						$variables = array_merge($variablesTmp, [
+							'STORAGE' => $storage,
+							'FILE_ID' => null,
+							'RELATIVE_PATH' => null,
+							'RELATIVE_ITEMS' => [],
+						]);
+
+						return $pageId;
+					}
+
 					return '';
 				}
 				return $pageId;
@@ -218,6 +235,20 @@ class UrlManager implements IErrorable
 		$variables = current($pageCandidates);
 
 		return $pageId;
+	}
+
+	private function isForeignUserDiskPage(\CBitrixComponent $component, array $variables): bool
+	{
+		// getName() answers only for an initialized component, the engine may hold one that is not.
+		if ($component->__name !== self::SOCNET_USER_COMPONENT_NAME || empty($variables['user_id']))
+		{
+			return false;
+		}
+
+		return ServiceLocator::getInstance()
+			->get(ForeignUserDiskScope::class)
+			->appliesTo((int)$variables['user_id'])
+		;
 	}
 
 	private function getStorageByVariables($variablesTmp)

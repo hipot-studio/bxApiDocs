@@ -94,28 +94,57 @@ class PresenceService
 		}
 
 		$isRelease = $action === self::ACTION_LEAVE;
-		$scope = $isRelease
-			? $this->presenceAccessService->resolveScopeForReleaseFromBinding($binding, $currentUserId)
-			: $this->presenceAccessService->resolveAuthorizedScopeFromBinding($binding, $currentUserId)
-		;
-		if ($scope === null)
+		$scopeKey = $binding['scopeKey'] ?? null;
+		if ($isRelease || $scopeKey === null)
 		{
-			return $this->getErrorResult(self::ERROR_ACCESS_DENIED, 'Presence access is denied.');
+			// A release and a context of the former format, which names no key of its area, keep the order in
+			// which the scope is resolved first and the throttle is read after it.
+			$scope = $isRelease
+				? $this->presenceAccessService->resolveScopeForReleaseFromBinding($binding, $currentUserId)
+				: $this->presenceAccessService->resolveAuthorizedScopeFromBinding($binding, $currentUserId)
+			;
+			if ($scope === null)
+			{
+				return $this->getErrorResult(self::ERROR_ACCESS_DENIED, 'Presence access is denied.');
+			}
+
+			$state = $isRelease ? null : $this->readState($scope['storageKey']);
+			if ($state !== null && $this->isThrottledState($state, $binding, $isConfirming, ($this->clock)()))
+			{
+				return $this->getNotProlongedResult();
+			}
+		}
+		else
+		{
+			if ($currentUserId <= 0 || $binding['userId'] !== $currentUserId)
+			{
+				return $this->getErrorResult(self::ERROR_ACCESS_DENIED, 'Presence access is denied.');
+			}
+
+			$state = $this->readState($scopeKey);
+			if ($state !== null && $this->isThrottledState($state, $binding, $isConfirming, ($this->clock)()))
+			{
+				return $this->getNotProlongedResult();
+			}
+
+			$scope = $this->presenceAccessService->resolveAuthorizedScopeFromBinding($binding, $currentUserId);
+			if ($scope === null || $scope['storageKey'] !== $scopeKey)
+			{
+				return $this->getErrorResult(self::ERROR_ACCESS_DENIED, 'Presence access is denied.');
+			}
 		}
 
-		if (!$isRelease && $this->isThrottledBeat($scope, $binding, $isConfirming, ($this->clock)()))
-		{
-			return new Result();
-		}
-
+		$isLiveChecked = !$isRelease;
 		/** @var array<string, bool> $liveAuthorizations Verdicts actually rechecked during this request. */
 		$liveAuthorizations = [];
-		if (!$isRelease)
+		if ($isLiveChecked)
 		{
-			// resolveAuthorizedScopeFromBinding() above is the caller's own live check; a release is not.
+			// The caller's own live check above; a release carries none.
 			$liveAuthorizations[$this->getAuthorizationKey($binding['userId'], $binding['sessionId'])] = true;
 		}
 
+		// Whether this request wrote the caller's registration anew, so it stays registered from now on.
+		$isProlonged = false;
 		$lockName = $scope['storageKey'];
 		try
 		{
@@ -140,11 +169,11 @@ class PresenceService
 			$isCallerStateFresh = $this->isCallerStateFresh($state, $binding, $authorizationKey, $now)
 				&& $isConfirming === $this->isRegisteredAsConfirming($state['registrations'], $binding)
 			;
-			if (!$isCallerStateFresh && !$isRelease)
+			if (!$isCallerStateFresh && $isLiveChecked)
 			{
-				// The caller is already reauthorized by resolveAuthorizedScopeFromBinding() above. A release
-				// carries no such verdict, so its registrations stay subject to the live recheck below and
-				// leave the roster even when the session is no longer active.
+				// Only a live check of this request renews the verdict. A release carries none, so its
+				// registrations stay subject to the live recheck below and leave the roster even when the
+				// session is no longer active.
 				$state['authorizations'][$authorizationKey] = $now;
 			}
 
@@ -219,6 +248,8 @@ class PresenceService
 				{
 					return $this->getErrorResult(self::ERROR_LOCKED, 'Presence state is temporarily unavailable.');
 				}
+
+				$isProlonged = !$isRelease;
 			}
 
 			$rosterRegistrations = $state['registrations'];
@@ -246,9 +277,12 @@ class PresenceService
 		if ($shouldPublishRoster || max(0, $clientRevision) < $revision)
 		{
 			// Participant profiles, the recipient recheck and delivery stay outside the scope lock.
-			[$participants, $recipientIds] = $this->buildParticipants(
-				$this->filterAuthorizedRecipients($rosterRegistrations, $liveAuthorizations, $scope),
+			$authorizedRegistrations = $this->filterAuthorizedRecipients(
+				$rosterRegistrations,
+				$liveAuthorizations,
+				$scope,
 			);
+			[$participants, $recipientIds] = $this->buildParticipants($authorizedRegistrations);
 			$snapshot = [
 				'scope' => $scope['scope'],
 				'revision' => $revision,
@@ -262,8 +296,13 @@ class PresenceService
 			// authorized recipients but never returned to the caller itself.
 			if (!$isRelease)
 			{
-				$result->setData($snapshot);
+				// The flag is for the caller only: the published snapshot stays without it.
+				$result->setData($snapshot + ['isProlonged' => $isProlonged]);
 			}
+		}
+		elseif (!$isRelease)
+		{
+			$result->setData(['isProlonged' => $isProlonged]);
 		}
 
 		return $result;
@@ -414,6 +453,24 @@ class PresenceService
 	}
 
 	/**
+	 * The state read before the lock of the scope, for the throttle alone. An unreadable state is no state:
+	 * the beat is then not throttled.
+	 *
+	 * @return array{revision: int, registrations: array<string, mixed>, authorizations: array<string, mixed>}|null
+	 */
+	private function readState(string $storageKey): ?array
+	{
+		try
+		{
+			return $this->normalizeState($this->storage->get($storageKey, []));
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+	}
+
+	/**
 	 * A repeat of a request whose answer the stored state already holds. It is refused on a read alone: the
 	 * lock of the scope is never taken, nothing is stored and no roster reaches the recipients, so a tab
 	 * beating far ahead of its interval costs one read of the storage and nothing else.
@@ -423,20 +480,11 @@ class PresenceService
 	 * the flag back and forth would otherwise be a free way of making the server publish the roster to every
 	 * recipient of the scope.
 	 *
-	 * @param array{storageKey: string} $scope
+	 * @param array{revision: int, registrations: array<string, mixed>, authorizations: array<string, mixed>} $state
 	 * @param array{sessionId: int, userId: int, tabId: string, accessType: string} $binding
 	 */
-	private function isThrottledBeat(array $scope, array $binding, bool $isConfirming, int $now): bool
+	private function isThrottledState(array $state, array $binding, bool $isConfirming, int $now): bool
 	{
-		try
-		{
-			$state = $this->normalizeState($this->storage->get($scope['storageKey'], []));
-		}
-		catch (\Throwable)
-		{
-			return false;
-		}
-
 		$registration = $this->normalizeRegistration($state['registrations'][$binding['tabId']] ?? null);
 		if (
 			$registration === null
@@ -828,5 +876,10 @@ class PresenceService
 		$result->addError(new Error($message, $code));
 
 		return $result;
+	}
+
+	private function getNotProlongedResult(): Result
+	{
+		return (new Result())->setData(['isProlonged' => false]);
 	}
 }

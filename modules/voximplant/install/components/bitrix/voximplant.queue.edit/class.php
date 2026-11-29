@@ -160,28 +160,10 @@ class CVoximplantQueueEditComponent extends \CBitrixComponent
 
 		if($queueFields['PHONE_NUMBER'] != '')
 		{
-			if (mb_strlen($queueFields['PHONE_NUMBER']) > 4)
+			$phoneNumberError = static::validatePhoneNumber($queueFields['PHONE_NUMBER'], $id);
+			if ($phoneNumberError !== null)
 			{
-				return $result->addError(new \Bitrix\Main\Error(Loc::getMessage("VI_CONFIG_ERROR_PHONE_NUMBER_TOO_LONG")));
-			}
-
-			$entity = CVoxImplantIncoming::getByInternalPhoneNumber($queueFields['PHONE_NUMBER']);
-			if ($entity && !($entity['ENTITY_TYPE'] === 'queue' && $entity['ENTITY_ID'] === $id))
-			{
-				if ($entity['ENTITY_TYPE'] === 'queue')
-				{
-					$result->addError(new \Bitrix\Main\Error(Loc::getMessage("VI_CONFIG_ERROR_NUMBER_IN_USE_BY_GROUP", [
-						'#NAME#' => static::getQueueName($entity['ENTITY_ID'])
-					])));
-				}
-				else
-				{
-					$result->addError(new \Bitrix\Main\Error(Loc::getMessage("VI_CONFIG_ERROR_NUMBER_IN_USE_BY_USER", [
-						'#NAME#' => static::getUserName($entity['ENTITY_ID'])
-					])));
-				}
-
-				return $result;
+				return $result->addError($phoneNumberError);
 			}
 		}
 
@@ -270,6 +252,38 @@ class CVoximplantQueueEditComponent extends \CBitrixComponent
 		));
 
 		return $result;
+	}
+
+	protected static function validatePhoneNumber(string $phoneNumber, int $queueId): ?\Bitrix\Main\Error
+	{
+		if (!\Bitrix\Voximplant\Phone\InnerNumber::isValid($phoneNumber))
+		{
+			return new \Bitrix\Main\Error(Loc::getMessage('VI_CONFIG_ERROR_PHONE_NUMBER_TOO_LONG_2', [
+				'#MAX_LENGTH#' => \Bitrix\Voximplant\Phone\InnerNumber::MAX_LENGTH,
+			]));
+		}
+
+		$entity = static::findInnerNumberOwner($phoneNumber);
+		if (!$entity || ($entity['ENTITY_TYPE'] === 'queue' && $entity['ENTITY_ID'] === $queueId))
+		{
+			return null;
+		}
+
+		if ($entity['ENTITY_TYPE'] === 'queue')
+		{
+			return new \Bitrix\Main\Error(Loc::getMessage('VI_CONFIG_ERROR_NUMBER_IN_USE_BY_GROUP', [
+				'#NAME#' => static::getQueueName($entity['ENTITY_ID']),
+			]));
+		}
+
+		return new \Bitrix\Main\Error(Loc::getMessage('VI_CONFIG_ERROR_NUMBER_IN_USE_BY_USER', [
+			'#NAME#' => static::getUserName($entity['ENTITY_ID']),
+		]));
+	}
+
+	protected static function findInnerNumberOwner(string $number): ?array
+	{
+		return CVoxImplantIncoming::getByInternalPhoneNumber($number);
 	}
 
 	protected static function getUserName(int $id): ?string

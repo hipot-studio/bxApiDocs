@@ -3,6 +3,8 @@
 namespace Bitrix\Sign\Ui\MyDocumentsGrid;
 
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
+use Bitrix\Sign\Type\DocumentStatus;
 use Bitrix\Sign\Type\Member\Role;
 use Bitrix\Sign\Type\MemberStatus;
 use Bitrix\Sign\Item\MyDocumentsGrid\Row;
@@ -132,8 +134,64 @@ class TextGenerator
 		return $this->getPendingStatusMessage($secondSideMember->role);
 	}
 
+	/**
+	 * The status of a document processed without the signature of the company, taken from the
+	 * triple "initiator, processing method, document status" - and, while a reviewed document runs,
+	 * from whether its queue has reached the representative - and the same for everyone who sees
+	 * the row. A cancelled document keeps the status a stopped one already has, so it has no
+	 * word of its own here.
+	 */
+	public function getProcessingStatusText(): ?string
+	{
+		$document = $this->row->document;
+		$processingMethod = $document->processingMethod;
+		if (
+			!$document->isInitiatedByEmployee()
+			|| $processingMethod === ProcessingMethod::SIGN
+			|| $document->isDocumentStopped()
+		)
+		{
+			return null;
+		}
+
+		if ($document->status === DocumentStatus::DONE)
+		{
+			return $processingMethod === ProcessingMethod::AUTO
+				? Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_STATUS_ACCEPTED')
+				: Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_STATUS_APPROVED')
+			;
+		}
+
+		// before the queue reaches the representative the row keeps the status of the stage it is at
+		return $processingMethod === ProcessingMethod::REVIEW && $document->isProcessingDecisionDue
+			? Loc::getMessage('SIGN_B2E_MY_DOCUMENTS_STATUS_WAITING_DECISION')
+			: null
+		;
+	}
+
+	/**
+	 * Why the document was cancelled, shown to the employee next to the status of the stopped
+	 * document. The company side reads the same reason in the card of the document.
+	 */
+	public function getCancelReasonText(): ?string
+	{
+		$document = $this->row->document;
+		if (!$document->isInitiatedByEmployee() || !$document->isDocumentStopped())
+		{
+			return null;
+		}
+
+		return $this->row->myMemberInProcess->isSigner() ? $document->cancelReason : null;
+	}
+
 	public function getTextByRoleForCompleteAction(): ?string
 	{
+		$processingStatus = $this->getProcessingStatusText();
+		if ($processingStatus !== null)
+		{
+			return $processingStatus;
+		}
+
 		if ($this->row->document->isInitiatedByCompany() && $this->row->myMemberInProcess->isRefused())
 		{
 			return Loc::getMessage('SIGN_MEMBER_STOPPED_WITH_YOU_MSGVER_1');

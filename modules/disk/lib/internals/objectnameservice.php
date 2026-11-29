@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Internals;
 
 use Bitrix\Disk\BaseObject;
+use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Main\Application;
+use Bitrix\Main\DB\Connection;
+use Bitrix\Main\DB\SqlException;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
@@ -14,6 +17,11 @@ use Bitrix\Main\Security\Random;
 /**
  * Class ObjectNameService
  * Helps to prepare unique name for object in folder in concurrent environment.
+ *
+ * A name is reserved by a named lock of the connection, and the reservation lasts as long as the service does:
+ * the caller keeps it while it saves the object under the name, and it is released once the service is
+ * destroyed, or after the audit transaction the object is saved in ends. Otherwise it would last until
+ * the connection closes, which an agent or a CLI process never does.
  */
 final class ObjectNameService
 {
@@ -42,12 +50,19 @@ final class ObjectNameService
 	private ?int $underObjectId;
 	private int $excludeId;
 	private int $objectType;
+	/** @var string[] one key per lock taken: a named lock is reentrant on MySQL 5.7+ and PostgreSQL */
+	private array $lockedKeys = [];
 
 	public function __construct(string $desiredName, ?int $underObjectId, int $objectType = self::TYPE_FILE)
 	{
 		$this->desiredName = $desiredName;
 		$this->underObjectId = $underObjectId;
 		$this->objectType = $objectType;
+	}
+
+	public function __destruct()
+	{
+		$this->unlock();
 	}
 
 	public function excludeId(int $id): void
@@ -160,14 +175,62 @@ final class ObjectNameService
 
 	private function lock(int $timeout = self::LOCK_DEFAULT_WAITING_TIMEOUT): bool
 	{
-		return Application::getConnection()->lock($this->getLockKey(), $timeout);
+		$key = $this->getLockKey();
+		if (!Application::getConnection()->lock($key, $timeout))
+		{
+			return false;
+		}
+
+		$this->lockedKeys[] = $key;
+
+		return true;
 	}
 
 	private function unlock(): void
 	{
-		$connection = Application::getConnection();
+		if (empty($this->lockedKeys))
+		{
+			return;
+		}
 
-		$connection->unlock($this->getLockKey());
+		$connection = Application::getConnection();
+		$keys = $this->lockedKeys;
+		$this->lockedKeys = [];
+
+		// other connections see the saved name only after the commit, so the reservation waits for it
+		$release = static fn() => self::releaseLocks($connection, $keys);
+		if (AuditTransaction::tryAddAfterEnd($release, $connection))
+		{
+			return;
+		}
+
+		// nothing tells when a transaction opened by someone else ends, so the lock is left to the end of the
+		// connection, as it was before
+		if ((new AuditTransaction($connection))->hasOpenDatabaseTransaction())
+		{
+			return;
+		}
+
+		$release();
+	}
+
+	/**
+	 * @param string[] $keys
+	 */
+	private static function releaseLocks(Connection $connection, array $keys): void
+	{
+		foreach ($keys as $key)
+		{
+			try
+			{
+				$connection->unlock($key);
+			}
+			catch (SqlException)
+			{
+				// runs from the destructor, possibly while an exception unwinds through an aborted transaction
+				// of PostgreSQL; the lock is then left to the end of the connection, as it was before
+			}
+		}
 	}
 
 	private function getLockKey(): string

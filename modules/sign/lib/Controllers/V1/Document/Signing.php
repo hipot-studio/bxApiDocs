@@ -6,6 +6,7 @@ use Bitrix\Sign\Access\ActionDictionary;
 use Bitrix\Sign\Operation;
 use Bitrix\Sign\Attribute;
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 
 class Signing extends \Bitrix\Sign\Engine\Controller
 {
@@ -19,11 +20,13 @@ class Signing extends \Bitrix\Sign\Engine\Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function startAction(string $uid): array
@@ -48,11 +51,13 @@ class Signing extends \Bitrix\Sign\Engine\Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function stopAction(string $uid): array

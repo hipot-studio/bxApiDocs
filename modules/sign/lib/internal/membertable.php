@@ -226,6 +226,10 @@ class MemberTable extends Entity\DataManager
 				->configureTitle('Annulment last switch date')
 				->configureNullable()
 			,
+			'REMINDER_MANUAL_LAST_SEND_DATE' => (new Entity\DatetimeField('REMINDER_MANUAL_LAST_SEND_DATE'))
+				->configureTitle('Reminder manual last send date')
+				->configureNullable()
+			,
 		];
 	}
 

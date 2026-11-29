@@ -7,6 +7,40 @@ use Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart\ChartParamsBuilder
 
 final class BuilderContractSchemas
 {
+	public static function parametersForMethod(string $uri): array
+	{
+		$dashboard = ['type' => 'integer', 'minimum' => 1];
+		$parameters = match ($uri) {
+			'biconnector.builder.guide.get' => [
+				'type' => 'object', 'additionalProperties' => false,
+				'properties' => ['section' => ['type' => 'string', 'maxLength' => 64]],
+			],
+			'biconnector.builder.dashboard.layout.get' => [
+				'type' => 'object', 'additionalProperties' => false, 'required' => ['dashboardId'],
+				'properties' => ['dashboardId' => $dashboard],
+			],
+			'biconnector.builder.dashboard.layout.apply' => [
+				'type' => 'object', 'additionalProperties' => false, 'required' => ['dashboardId', 'operations'],
+				'properties' => [
+					'dashboardId' => $dashboard,
+					'operations' => \Bitrix\BIConnector\Internal\Operation\Builder\Layout\OperationSchema::jsonSchema(),
+					'version' => ['type' => 'string', 'nullable' => true],
+					'dryRun' => ['type' => 'boolean', 'default' => false],
+				],
+			],
+			default => self::forMethod($uri)['requestBody']['content']['application/json']['schema'],
+		};
+		$root = '#/paths/~1' . $uri . '/post/requestBody/content/application~1json/schema';
+		array_walk_recursive($parameters, static function (mixed &$value, string|int $key) use ($root): void {
+			if ($key === '$ref' && is_string($value) && ($value === $root || str_starts_with($value, $root . '/')))
+			{
+				$value = '#' . substr($value, strlen($root));
+			}
+		});
+
+		return $parameters;
+	}
+
 	public static function forMethod(string $uri): array
 	{
 		$path = '#/paths/~1' . $uri . '/post';
@@ -36,6 +70,9 @@ final class BuilderContractSchemas
 			'biconnector.builder.dataset.delete' => self::datasetDelete($path),
 			'biconnector.builder.table.list' => self::tableList($path),
 			'biconnector.builder.table.schema.get' => self::tableSchemaGet($path),
+			'biconnector.builder.dashboard.placement.get' => self::operation([], self::placementGetResult()),
+			'biconnector.builder.dashboard.placement.options' => self::operation([], self::placementOptionsResult()),
+			'biconnector.builder.dashboard.placement.update' => self::operation([], self::placementUpdateResult()),
 			default => throw new \InvalidArgumentException('Unknown Builder method: ' . $uri),
 		};
 		$schema = BuilderArgumentContract::schema($uri, 'rest', [
@@ -64,7 +101,7 @@ final class BuilderContractSchemas
 								'type' => 'object',
 								'properties' => ['reason' => [
 									'type' => 'string',
-									'enum' => ['no_bi_profile', 'chart_author_required'],
+									'enum' => ['no_bi_profile', 'chart_author_required', 'dataset_sql_source_access_denied'],
 								]],
 								'required' => ['reason'],
 								'additionalProperties' => false,
@@ -114,6 +151,94 @@ final class BuilderContractSchemas
 		}
 
 		return $schema;
+	}
+
+	private static function placementGetResult(): array
+	{
+		return self::placementRecord([
+			'dashboardId' => ['type' => 'integer', 'minimum' => 1],
+			'groups' => self::placementGroups(),
+			'scopes' => self::placementScopes(),
+		]);
+	}
+
+	private static function placementOptionsResult(): array
+	{
+		return [
+			'type' => 'object',
+			'anyOf' => [
+				self::placementRecord([
+					'dashboardId' => ['type' => 'integer', 'minimum' => 1],
+					'groups' => self::placementGroups(true),
+					'scopes' => self::placementScopes(),
+					'selectedGroupIds' => ['type' => 'array', 'items' => ['type' => 'integer', 'minimum' => 1]],
+					'canClearGroups' => ['type' => 'boolean'],
+					'canModify' => ['type' => 'boolean'],
+					'canModifyScopes' => ['type' => 'boolean'],
+					'published' => ['type' => 'boolean'],
+				]),
+				self::placementRecord([
+					'dashboardId' => ['type' => 'integer', 'minimum' => 1],
+				]),
+				self::placementRecord([
+					'dashboardId' => ['type' => 'integer', 'minimum' => 1],
+					'changed' => ['type' => 'boolean', 'enum' => [false]],
+				]),
+			],
+		];
+	}
+
+	private static function placementUpdateResult(): array
+	{
+		$full = self::placementGetResult();
+		$full['properties']['changed'] = ['type' => 'boolean'];
+		$full['required'][] = 'changed';
+
+		return [
+			'type' => 'object',
+			'anyOf' => [
+				$full,
+				self::placementRecord([
+					'dashboardId' => ['type' => 'integer', 'minimum' => 1],
+					'changed' => ['type' => 'boolean'],
+				]),
+			],
+		];
+	}
+
+	private static function placementGroups(bool $withOptions = false): array
+	{
+		$properties = [
+			'id' => ['type' => 'integer', 'minimum' => 1],
+			'name' => ['type' => 'string'],
+			'type' => ['type' => 'string'],
+		];
+		if ($withOptions)
+		{
+			$properties['selectable'] = ['type' => 'boolean'];
+			$properties['readonly'] = ['type' => 'boolean'];
+			$properties['groupScopes'] = self::placementScopes();
+		}
+
+		return ['type' => 'array', 'items' => self::placementRecord($properties)];
+	}
+
+	private static function placementScopes(): array
+	{
+		return ['type' => 'array', 'items' => self::placementRecord([
+			'code' => ['type' => 'string'],
+			'name' => ['type' => 'string'],
+		])];
+	}
+
+	private static function placementRecord(array $properties): array
+	{
+		return [
+			'type' => 'object',
+			'properties' => $properties,
+			'required' => array_keys($properties),
+			'additionalProperties' => false,
+		];
 	}
 
 	private static function dashboardList(string $path): array
@@ -178,6 +303,9 @@ final class BuilderContractSchemas
 							],
 							'requiresScope' => [
 								'type' => 'boolean',
+							],
+							'url' => [
+								'type' => 'string',
 							],
 						],
 						'required' => [
@@ -309,6 +437,12 @@ final class BuilderContractSchemas
 							'type' => 'integer',
 						],
 						'title' => [
+							'type' => 'string',
+						],
+						'description' => [
+							'type' => 'string',
+						],
+						'url' => [
 							'type' => 'string',
 						],
 					],
@@ -468,6 +602,11 @@ final class BuilderContractSchemas
 					'minLength' => 1,
 					'maxLength' => 128,
 				],
+				'description' => [
+					'type' => 'string',
+					'nullable' => false,
+					'maxLength' => 2000,
+				],
 			],
 			'required' => [
 				'name',
@@ -497,6 +636,12 @@ final class BuilderContractSchemas
 					],
 				],
 				'signature' => [
+					'type' => 'string',
+				],
+				'description' => [
+					'type' => 'string',
+				],
+				'url' => [
 					'type' => 'string',
 				],
 			],
@@ -533,10 +678,14 @@ final class BuilderContractSchemas
 					'minLength' => 1,
 					'maxLength' => 128,
 				],
+				'description' => [
+					'type' => 'string',
+					'nullable' => false,
+					'maxLength' => 2000,
+				],
 			],
 			'required' => [
 				'dashboardId',
-				'name',
 			],
 			'additionalProperties' => false,
 		];
@@ -557,6 +706,9 @@ final class BuilderContractSchemas
 					'type' => 'boolean',
 				],
 				'signature' => [
+					'type' => 'string',
+				],
+				'description' => [
 					'type' => 'string',
 				],
 			],
@@ -820,6 +972,9 @@ final class BuilderContractSchemas
 					],
 				],
 				'signature' => [
+					'type' => 'string',
+				],
+				'url' => [
 					'type' => 'string',
 				],
 			],
@@ -1482,6 +1637,40 @@ final class BuilderContractSchemas
 					'nullable' => true,
 					'default' => null,
 				],
+				'sortBy' => [
+					'type' => 'string',
+					'nullable' => false,
+					'enum' => ['metric', 'xAxis'],
+				],
+				'sortDirection' => [
+					'type' => 'string',
+					'nullable' => false,
+					'enum' => ['asc', 'desc'],
+				],
+				'xAxisTitle' => [
+					'type' => 'string',
+					'nullable' => false,
+					'maxLength' => 100,
+				],
+				'yAxisTitle' => [
+					'type' => 'string',
+					'nullable' => false,
+					'maxLength' => 100,
+				],
+				'showLegend' => [
+					'type' => 'boolean',
+					'nullable' => false,
+				],
+				'legendPosition' => [
+					'type' => 'string',
+					'nullable' => false,
+					'enum' => ['top', 'bottom', 'left', 'right'],
+				],
+				'numberFormat' => [
+					'type' => 'string',
+					'nullable' => false,
+					'enum' => ['SMART_NUMBER', ',d', ',.1f', ',.2f', '.1%', '.2%', '$,.2f', '.3s'],
+				],
 			],
 			'required' => [
 				'name',
@@ -1720,6 +1909,40 @@ final class BuilderContractSchemas
 					'type' => 'integer',
 					'nullable' => true,
 					'default' => null,
+				],
+				'sortBy' => [
+					'type' => 'string',
+					'nullable' => false,
+					'enum' => ['metric', 'xAxis'],
+				],
+				'sortDirection' => [
+					'type' => 'string',
+					'nullable' => false,
+					'enum' => ['asc', 'desc'],
+				],
+				'xAxisTitle' => [
+					'type' => 'string',
+					'nullable' => false,
+					'maxLength' => 100,
+				],
+				'yAxisTitle' => [
+					'type' => 'string',
+					'nullable' => false,
+					'maxLength' => 100,
+				],
+				'showLegend' => [
+					'type' => 'boolean',
+					'nullable' => false,
+				],
+				'legendPosition' => [
+					'type' => 'string',
+					'nullable' => false,
+					'enum' => ['top', 'bottom', 'left', 'right'],
+				],
+				'numberFormat' => [
+					'type' => 'string',
+					'nullable' => false,
+					'enum' => ['SMART_NUMBER', ',d', ',.1f', ',.2f', '.1%', '.2%', '$,.2f', '.3s'],
 				],
 			],
 			'required' => [
@@ -2515,10 +2738,19 @@ final class BuilderContractSchemas
 					'minItems' => 1,
 					'nullable' => false,
 				],
+				'sql' => [
+					'type' => 'string',
+					'nullable' => false,
+					'minLength' => 1,
+				],
+				'datasetName' => [
+					'type' => 'string',
+					'nullable' => false,
+					'minLength' => 1,
+				],
 			],
 			'required' => [
 				'datasetId',
-				'columns',
 			],
 			'additionalProperties' => false,
 		];
@@ -2567,6 +2799,9 @@ final class BuilderContractSchemas
 						'additionalProperties' => false,
 					],
 					'minItems' => 1,
+				],
+				'sql' => [
+					'type' => 'string',
 				],
 				'signature' => [
 					'type' => 'string',

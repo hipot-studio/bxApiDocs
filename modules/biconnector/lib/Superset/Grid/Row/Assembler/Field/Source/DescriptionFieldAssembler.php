@@ -15,6 +15,10 @@ class DescriptionFieldAssembler extends FieldAssembler
 	protected function prepareColumn($value): ?string
 	{
 		$result = htmlspecialcharsbx($value['DESCRIPTION'] ?? '');
+		if (!($value['CAN_MANAGE'] ?? true))
+		{
+			return $result;
+		}
 
 		return $this->addPencil(
 			'DESCRIPTION',

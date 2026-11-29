@@ -88,6 +88,9 @@ class SessionTerminationServiceFactory
 	}
 
 	/**
+	 * A session whose drop the document server did not take after a revoke of rights counts as well: the service
+	 * of its engine is what drops it again.
+	 *
 	 * @return DocumentService[] distinct services of the object's active sessions
 	 */
 	private function getActiveObjectServices(): array
@@ -96,7 +99,7 @@ class SessionTerminationServiceFactory
 			'select' => ['SERVICE'],
 			'filter' => [
 				'=OBJECT_ID' => $this->object->getId(),
-				'=STATUS' => DocumentSession::STATUS_ACTIVE,
+				'@STATUS' => [DocumentSession::STATUS_ACTIVE, DocumentSession::STATUS_DROP_PENDING],
 			],
 			'group' => ['SERVICE'],
 		]);

@@ -111,7 +111,11 @@ abstract class BaseObject extends Base
 
 		$securityContext = $object->getStorage()->getCurrentUserSecurityContext();
 		$targetSecurityContext = $targetFolder->getStorage()->getCurrentUserSecurityContext();
-		if(!$object->canRead($securityContext) || !$targetFolder->canAdd($targetSecurityContext))
+		if(
+			!$object->canRead($securityContext)
+			|| !$object->canDownload($securityContext)
+			|| !$targetFolder->canAdd($targetSecurityContext)
+		)
 		{
 			throw new AccessException;
 		}

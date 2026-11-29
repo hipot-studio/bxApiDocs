@@ -12,6 +12,7 @@ use Bitrix\Disk\Document\Vibeoffice\VibeofficeHandler;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\FileLink;
+use Bitrix\Disk\Infrastructure\Controller\DocumentCreationErrorPage;
 use Bitrix\Disk\Internal\Service\Document\OfficeEditorAvailability;
 use Bitrix\Disk\Internals\Engine;
 use Bitrix\Disk\Internals\Error\ErrorCollection;
@@ -407,7 +408,12 @@ final class MessengerCall extends Engine\Controller
 		{
 			$this->addErrors($result->getErrors());
 
-			return null;
+			return DocumentCreationErrorPage::forRequest(
+				$this->getRequest(),
+				$result->getErrorCollection()->getErrorByCode(
+					Document\OnlyOffice\CreateBlankDocumentScenario::ERROR_ACCESS_DENIED,
+				),
+			);
 		}
 
 		/** @var File $newFile */

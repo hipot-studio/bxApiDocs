@@ -3,8 +3,10 @@
 namespace Bitrix\BIConnector\Controller\ExternalSource;
 
 use Bitrix\BIConnector\Access\ActionDictionary;
+use Bitrix\BIConnector\Access\Service\SourceAccessService;
 use Bitrix\BIConnector\Access\Service\TableGroupService;
 use Bitrix\BIConnector\Access\Table\TableAccessChecker;
+use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
 use Bitrix\BIConnector\ExternalSource\Source\ConnectionFailureException;
 use Bitrix\BIConnector\ExternalSource\SupersetIntegration;
 use Bitrix\BIConnector\ExternalSource\Type;
@@ -106,6 +108,84 @@ class Dataset extends Controller
 			...parent::getDefaultPreFilters(),
 			...$additionalFilters,
 		];
+	}
+
+	/**
+	 * Reading from an external source requires the Use level on it. A CSV dataset has no source and follows
+	 * the right to add external data, whatever source id the request names.
+	 */
+	private function checkSourceUseAccess(int $sourceId, ?string $type = null): bool
+	{
+		$isCsv = $type !== null && ExternalSource\Type::tryFrom($type) === ExternalSource\Type::Csv;
+		$accessError = !$isCsv && $sourceId > 0
+			? SourceAccessGuard::checkUse($sourceId)
+			: SourceAccessGuard::checkAdd()
+		;
+		if ($accessError)
+		{
+			$this->addError($accessError);
+
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * A stored table is read from its own connection by the rights on tables, as before the source axis.
+	 * Another connection, or another table of it, is a new import and asks for the use of that connection.
+	 * The editor names the connection either as a parameter or inside the fields; a request naming none
+	 * reads the stored connection of the table.
+	 */
+	private function checkReadSourceAccess(int $datasetId, ?int $sourceId, array $fields): bool
+	{
+		$dataset = $datasetId > 0
+			? ExternalSource\Internal\ExternalDatasetTable::getById($datasetId)->fetchObject()
+			: null
+		;
+		$sourceId = (int)$sourceId ?: (int)($fields['connectionSettings']['connectionId'] ?? 0);
+		$sourceId = $sourceId ?: (int)$dataset?->getSourceId();
+		if ($sourceId <= 0 || ($dataset && self::isStoredTableOf($dataset, $sourceId, $fields)))
+		{
+			return true;
+		}
+
+		$accessError = SourceAccessGuard::checkUse($sourceId);
+		if ($accessError)
+		{
+			$this->addError($accessError);
+
+			return false;
+		}
+
+		return true;
+	}
+
+	private static function isStoredTableOf(
+		ExternalSource\Internal\ExternalDataset $dataset,
+		int $sourceId,
+		array $fields,
+	): bool
+	{
+		if ((int)$dataset->getSourceId() !== $sourceId)
+		{
+			return false;
+		}
+
+		$properties = $fields['datasetProperties'] ?? [];
+		$stored = [
+			'externalCode' => (string)$dataset->getExternalCode(),
+			'externalName' => (string)$dataset->getExternalName(),
+		];
+		foreach ($stored as $code => $value)
+		{
+			if (isset($properties[$code]) && (string)$properties[$code] !== $value)
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	public function configureActions(): array
@@ -344,6 +424,27 @@ class Dataset extends Controller
 		{
 			$sourceId = (int)($fields['connectionSettings']['connectionId'] ?? 0);
 		}
+		if (!$this->checkSourceUseAccess($sourceId, $type))
+		{
+			return null;
+		}
+
+		if (ExternalSource\Type::tryFrom($type) === ExternalSource\Type::Csv)
+		{
+			// a CSV dataset belongs to no connection: a connection named in the request is not bound to it
+			$sourceId = null;
+			unset($fields['connectionSettings']);
+		}
+		elseif ($sourceId > 0 && !SourceAccessService::getInstance()->sourceExists($sourceId))
+		{
+			$this->addError(new UserFacingError(
+				Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_SOURCE_NOT_FOUND') ?? '',
+				'SOURCE_NOT_FOUND',
+			));
+
+			return null;
+		}
+
 		$checkBeforeAddResult = $this->checkAndPrepareBeforeAdd($type, $fields, $sourceId);
 		if (!$checkBeforeAddResult->isSuccess())
 		{
@@ -636,7 +737,12 @@ class Dataset extends Controller
 	 */
 	public function updateAction(int $id, string $type, array $fields, ?int $sourceId = null): ?array
 	{
-		if ($this->getTableAccessChecker()->isRestricted())
+		if (!$this->checkReadSourceAccess($id, $sourceId, $fields))
+		{
+			return null;
+		}
+
+		if ($this->getTableAccessChecker()->checksTables())
 		{
 			$existingDataset = ExternalSource\DatasetManager::getById($id);
 			if (!$existingDataset)
@@ -845,6 +951,15 @@ class Dataset extends Controller
 	 */
 	public function viewAction(string $type, array $fields, ?int $sourceId = null): ?ViewResponce
 	{
+		// a file is read from the upload, so only a connection is checked
+		if (
+			ExternalSource\Type::tryFrom($type) !== ExternalSource\Type::Csv
+			&& !$this->checkReadSourceAccess((int)($fields['datasetProperties']['id'] ?? 0), $sourceId, $fields)
+		)
+		{
+			return null;
+		}
+
 		$checkBeforeViewResult = $this->checkAndPrepareBeforeView($type, $fields, $sourceId);
 		if (!$checkBeforeViewResult->isSuccess())
 		{
@@ -943,7 +1058,7 @@ class Dataset extends Controller
 	private function canViewPreviewedTable(array $dataset): bool
 	{
 		$datasetId = (int)($dataset['ID'] ?? 0);
-		if ($datasetId <= 0 || !$this->getTableAccessChecker()->isRestricted())
+		if ($datasetId <= 0 || !$this->getTableAccessChecker()->checksTables())
 		{
 			return true;
 		}
@@ -1196,7 +1311,7 @@ class Dataset extends Controller
 	 */
 	public function deleteAction(int $id): ?bool
 	{
-		if ($this->getTableAccessChecker()->isRestricted())
+		if ($this->getTableAccessChecker()->checksTables())
 		{
 			$dataset = ExternalSource\DatasetManager::getById($id);
 			if ($dataset && !$this->checkTableAccess(ActionDictionary::ACTION_BIC_TABLE_EDIT, (string)$dataset->getName()))
@@ -1552,7 +1667,7 @@ class Dataset extends Controller
 
 	public function getCreateUrlAction(int $id): ?string
 	{
-		if ($this->getTableAccessChecker()->isRestricted())
+		if ($this->getTableAccessChecker()->checksTables())
 		{
 			$restrictedDataset = ExternalSource\DatasetManager::getById($id);
 			if (
@@ -1613,7 +1728,7 @@ class Dataset extends Controller
 	public function getCreateUrlByNameAction(string $tableName): ?string
 	{
 		if (
-			$this->getTableAccessChecker()->isRestricted()
+			$this->getTableAccessChecker()->checksTables()
 			&& !$this->checkTableAccess(self::getCreateUrlByNameAccessAction($tableName), $tableName)
 		)
 		{

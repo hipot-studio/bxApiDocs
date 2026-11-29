@@ -2,6 +2,7 @@
 
 namespace Bitrix\Sign\Service\Placeholder\Restriction\Rule;
 
+use Bitrix\Sign\Helper\Field\NameHelper;
 use Bitrix\Sign\Service\Placeholder\Restriction\ParsedField;
 use Bitrix\Sign\Service\Placeholder\Restriction\RestrictionPolicy;
 use Bitrix\Sign\Service\Placeholder\Restriction\RestrictionReason;
@@ -11,8 +12,7 @@ use Bitrix\Sign\Type\BlockCode;
 use Bitrix\Sign\Type\BlockParty;
 
 /**
- * A mass document is signed by many employees, so personal data of one of them must not leak
- * into the shared file: profile, dynamic and 1C fields of the signer are forbidden there.
+ * The order scheme substitutes signer fields selected by native registration.
  *
  * The only rule depending on the mass axis: while the axis is unresolved it restricts nothing
  * under PERMISSIVE (placeholder list) and restricts under STRICT (send warning).
@@ -25,7 +25,7 @@ class MassPersonalFieldRule implements RestrictionRule
 		RestrictionPolicy $policy,
 	): ?RestrictionReason
 	{
-		if ($field->party !== BlockParty::LAST_PARTY || !$this->isPersonalBlock($field->blockCode))
+		if ($field->party !== BlockParty::LAST_PARTY)
 		{
 			return null;
 		}
@@ -33,6 +33,16 @@ class MassPersonalFieldRule implements RestrictionRule
 		if (!$this->isTreatedAsMassDocument($context, $policy))
 		{
 			return null;
+		}
+		if ($context->isMassDocument === true)
+		{
+			$names = $context->registeredSignerFieldNames;
+			$name = NameHelper::create($field->blockCode, $field->fieldType, $field->party,
+				$field->fieldCode, $field->subfieldCode);
+			if ($names === null || in_array($name, $names, true))
+			{
+				return null;
+			}
 		}
 
 		return RestrictionReason::SCENARIO_FORBIDDEN;
@@ -42,8 +52,7 @@ class MassPersonalFieldRule implements RestrictionRule
 	{
 		return $blockCode === BlockCode::B2E_REFERENCE
 			|| BlockCode::isMemberDynamic($blockCode)
-			|| BlockCode::isHcmLinkReference($blockCode)
-		;
+			|| BlockCode::isHcmLinkReference($blockCode);
 	}
 
 	/**

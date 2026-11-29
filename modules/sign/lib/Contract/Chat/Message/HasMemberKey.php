@@ -9,8 +9,8 @@ use Bitrix\Sign\Contract\Chat\Message;
  * key of the member record it is addressed to, and the signing domain later finds it by that key to
  * repaint it when the participant is no longer expected to act.
  *
- * Implemented only by the invitation cards in scope. Result messages, B2B group invitations and the
- * employee-initiated scenario stay out: nothing looks them up.
+ * Implemented by ordinary invitations in both initiation scenarios and invitations to repeat signing.
+ * Result messages, processing task failure notices and B2B group invitations stay out.
  */
 interface HasMemberKey extends Message
 {

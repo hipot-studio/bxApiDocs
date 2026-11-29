@@ -6,10 +6,12 @@ namespace Bitrix\Disk\Document\Vibeoffice;
 
 use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\Models\DocumentSession;
+use Bitrix\Disk\Document\Vibeoffice\Models\DocumentStateTable;
 use Bitrix\Disk\Document\Vibeoffice\Models\PlatformSessionTable;
 use Bitrix\Disk\Document\Vibeoffice\Models\SavedSnapshotTable;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientFactory;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientInterface;
+use Bitrix\Disk\Document\Vibeoffice\Clients\SavedStateClientInterface;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryTable;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookProcessor;
 use Bitrix\Disk\File;
@@ -34,6 +36,7 @@ final class SavedContentSynchronizer
 
 	private const QUEUED_BUDGET_SEC = 6.0;
 	private const RECENT_CLOSED_BUDGET_SEC = 3.0;
+	private const SAVED_STATE_REQUEST_BUDGET_SEC = 2.0;
 	private const POLL_INTERVAL_MS = 300;
 	private const POLL_INTERVAL_GROWTH = 2;
 	private const POLL_INTERVAL_MAX_FACTOR = 4;
@@ -46,18 +49,16 @@ final class SavedContentSynchronizer
 	/** Sync locks this process holds on the dedicated connection, by lock name. */
 	private static array $heldSyncLocks = [];
 
-	private ProtocolClientInterface $protocolClient;
 	private readonly Closure $sleeper;
 
 	public function __construct(
-		?ProtocolClientInterface $protocolClient = null,
+		private ?ProtocolClientInterface $protocolClient = null,
 		private readonly float $queuedBudgetSec = self::QUEUED_BUDGET_SEC,
 		private readonly float $recentClosedBudgetSec = self::RECENT_CLOSED_BUDGET_SEC,
 		private readonly int $pollIntervalMs = self::POLL_INTERVAL_MS,
 		?Closure $sleeper = null,
 	)
 	{
-		$this->protocolClient = $protocolClient ?? ProtocolClientFactory::create();
 		$this->sleeper = $sleeper ?? static function (int $microseconds): void {
 			usleep($microseconds);
 		};
@@ -69,11 +70,11 @@ final class SavedContentSynchronizer
 	}
 
 	/**
-	 * Persists an edit session before a live view session is created.
+	 * Persists edits before opening a live view or downloading a file.
 	 *
-	 * The editor can be closed before the saved webhook finishes applying the new version, so this
-	 * method is called only for live views. Each key needs its own applied delivery, because another
-	 * editor can advance the shared file version. A just-closed session gets a shorter wait budget.
+	 * Each key needs its own applied delivery, because another editor can advance the shared file version.
+	 * A just-closed session gets a shorter wait budget. Downloads can use the last committed version
+	 * while a restored save has no authorized owner.
 	 *
 	 * Only one request of a document waits: the one that takes the sync lock. The other viewers
 	 * return the current version at once and get the newer one by the contentUpdated pull command.
@@ -81,7 +82,7 @@ final class SavedContentSynchronizer
 	 *
 	 * @return Result data: globalContentVersion, savingInProgress
 	 */
-	public function synchronize(File $file, ?OpeningBudget $budget = null): Result
+	public function synchronize(File $file, ?OpeningBudget $budget = null, bool $allowMissingSaveOwner = false): Result
 	{
 		if ($budget !== null && ($budget->remainingMs() <= 0
 			|| DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock()))
@@ -89,9 +90,30 @@ final class SavedContentSynchronizer
 			return (new Result())->addError($this->createTimeoutError());
 		}
 		$fileId = (int)$file->getRealObjectId();
+		$deferred = SavedDownloadSynchronizer::readOnPrimary(
+			static fn() => DocumentStateTable::queryWithDeferredTrashSaves()
+				->setSelect(['HOST_DOC_KEY', 'SAVE_REASON' => 'DEFERRED_TRASH_SAVE.REASON'])
+				->where('OBJECT_ID', $fileId)
+				->where('VERSION_ID', 0)
+				->where('SESSION_TYPE', DocumentSession::TYPE_EDIT)
+				->where('KEY_MODE', HostDocumentKey::MODE_STABLE)
+				->whereNotNull('DEFERRED_TRASH_SAVE.ID')
+				->setDistinct()
+				->fetchAll(),
+		);
+		$missingOwnerKeys = [];
+		foreach ($deferred as $save)
+		{
+			if (!$allowMissingSaveOwner || $save['SAVE_REASON'] !== DeliveryTable::REASON_DEFERRED_OWNER_MISSING)
+			{
+				return (new Result())->addError($this->createTimeoutError());
+			}
+
+			$missingOwnerKeys[$save['HOST_DOC_KEY']] = true;
+		}
 		$result = new Result();
 		$openedContentBaselines = [];
-		$sessionsByKey = $this->selectSessionsByKey($fileId, $result, $openedContentBaselines);
+		$sessionsByKey = $this->selectSessionsByKey($fileId, $result, $openedContentBaselines, $missingOwnerKeys);
 		if ($sessionsByKey === [])
 		{
 			return $result->isSuccess() ? $this->currentVersionResult($fileId, false) : $result;
@@ -124,7 +146,12 @@ final class SavedContentSynchronizer
 	 *
 	 * @return array<string, DocumentSession> the session to synchronize of each document key
 	 */
-	private function selectSessionsByKey(int $fileId, Result $result, array &$openedContentBaselines): array
+	private function selectSessionsByKey(
+		int $fileId,
+		Result $result,
+		array &$openedContentBaselines,
+		array $missingOwnerKeys,
+	): array
 	{
 		$sessions = iterator_to_array((new SavedEditSessionSelector())->iterate($fileId), false);
 
@@ -152,6 +179,10 @@ final class SavedContentSynchronizer
 			}
 
 			$docKey = HostDocumentKey::resolve($session);
+			if (isset($missingOwnerKeys[$docKey]))
+			{
+				continue;
+			}
 			if ($docKey === '')
 			{
 				$result->addError(new Error('The document key is unavailable.', 'vibeoffice_sync_key_missing'));
@@ -214,6 +245,15 @@ final class SavedContentSynchronizer
 			if (!$session->isActive())
 			{
 				$closedDeadline = min(hrtime(true) / 1e9 + $this->recentClosedBudgetSec, $deadline);
+				if ($this->hasAppliedVersion($fileId, $contentBaseline, $savedVersionBaseline, $docKey))
+				{
+					continue;
+				}
+				if ($this->isClosedWithoutChanges($docKey, $deadline, $budget === null ? null : $closedDeadline))
+				{
+					continue;
+				}
+
 				if (!$this->waitForVersion($fileId, $contentBaseline, $savedVersionBaseline, $docKey, $closedDeadline))
 				{
 					$result->addError($this->createTimeoutError());
@@ -234,6 +274,7 @@ final class SavedContentSynchronizer
 			{
 				$contentBaseline = (int)$currentFile->getGlobalContentVersion();
 			}
+			$this->protocolClient ??= ProtocolClientFactory::create();
 			$forcesaveResult = $budget === null
 				? $this->protocolClient->forcesave($docKey, null)
 				: $this->protocolClient->forcesaveWithinDeadline($docKey, null, $deadline);
@@ -245,6 +286,11 @@ final class SavedContentSynchronizer
 			{
 				if ($this->isVerifiedSaveRefusal($forcesaveResult, self::CONFLICT_STATUS, self::NOTHING_TO_SAVE_CODES))
 				{
+					if ($this->isClosedWithoutChanges($docKey, $deadline, $budget === null ? null : $deadline))
+					{
+						continue;
+					}
+
 					if (!$this->waitForVersion(
 						$fileId, $openedContentBaselines[$docKey] ?? null, null, $docKey,
 						$deadline, terminalOnly: true,
@@ -288,6 +334,36 @@ final class SavedContentSynchronizer
 		}
 
 		return null;
+	}
+
+	private function isClosedWithoutChanges(
+		string $docKey,
+		float $deadline,
+		?float $requestDeadline = null,
+	): bool
+	{
+		if ($deadline - hrtime(true) / 1e9 < self::SAVED_STATE_REQUEST_BUDGET_SEC)
+		{
+			return false;
+		}
+
+		try
+		{
+			$this->protocolClient ??= ProtocolClientFactory::create();
+			if (!($this->protocolClient instanceof SavedStateClientInterface))
+			{
+				return false;
+			}
+
+			$result = $this->protocolClient->getSavedState($docKey, $requestDeadline);
+
+			return $result->isSuccess() && ($result->getData()['ready'] ?? null) === true
+				&& ($requestDeadline === null || hrtime(true) / 1e9 < $requestDeadline);
+		}
+		catch (\Throwable)
+		{
+			return false;
+		}
 	}
 
 	private function currentVersionResult(int $fileId, bool $savingInProgress): Result
@@ -476,15 +552,20 @@ final class SavedContentSynchronizer
 				->where(Query::filter()->whereNull('HOST_DOC_KEY')->where('EXTERNAL_HASH', $docKey))
 			;
 			// An unsequenced obligation cannot be ordered against this generation's final snapshot.
-			if (DeliveryTable::query()->setSelect(['ID'])->where($key)
-				->where('EVENT', WebhookProcessor::EVENT_SAVED)->whereNull('SNAPSHOT_SEQ')->setLimit(1)->fetch())
+			if (DeliveryTable::queryCanonicalSaves()->setSelect(['ID'])->where($key)
+				->whereNull('SNAPSHOT_SEQ')->setLimit(1)->fetch())
 			{
 				return false;
 			}
-			$delivery = DeliveryTable::query()->setSelect(['*'])->where($key)
-				->where('EVENT', WebhookProcessor::EVENT_SAVED)
-				->setOrder(['SNAPSHOT_SEQ' => 'DESC', 'DELIVERY_ID' => 'DESC'])->setLimit(1)->fetch()
-			;
+			$deliveries = DeliveryTable::queryCanonicalSaves()->setSelect(['*'])->where($key);
+			if ($snapshot['SOURCE'] === SavedSnapshotTable::SOURCE_SAVE_AFTER_TRASH)
+			{
+				// A pending alias of this exact snapshot cannot invalidate its applied final receipt.
+				$deliveries->where(Query::filter()->logic('or')
+					->where('SNAPSHOT_SEQ', '>', (int)$snapshot['SNAPSHOT_SEQ'])
+					->where('DELIVERY_ID', (int)$snapshot['DELIVERY_ID']));
+			}
+			$delivery = $deliveries->setOrder(['SNAPSHOT_SEQ' => 'DESC', 'DELIVERY_ID' => 'DESC'])->setLimit(1)->fetch();
 			if (!$delivery || !in_array($delivery['STATUS'], [DeliveryTable::STATUS_APPLIED, DeliveryTable::STATUS_DONE], true)
 				|| $delivery['OUTCOME'] !== DeliveryTable::OUTCOME_APPLIED
 				|| (int)$delivery['SNAPSHOT_SEQ'] !== (int)$snapshot['SNAPSHOT_SEQ']
@@ -497,8 +578,10 @@ final class SavedContentSynchronizer
 				return false;
 			}
 			$owner = (int)$delivery['DELIVERY_ID'] === (int)$snapshot['DELIVERY_ID'];
-			if (!(($owner && in_array($snapshot['SOURCE'], ['save', 'forgotten'], true))
-				|| (!$owner && $snapshot['SOURCE'] === 'forcesave')))
+			$terminalSources = $owner
+				? ['save', 'forgotten', SavedSnapshotTable::SOURCE_SAVE_AFTER_TRASH]
+				: ['forcesave', SavedSnapshotTable::SOURCE_FORCESAVE_AFTER_TRASH];
+			if (!in_array($snapshot['SOURCE'], $terminalSources, true))
 			{
 				return false;
 			}

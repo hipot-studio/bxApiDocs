@@ -21,6 +21,7 @@ use Bitrix\Sign\Service\Sign\DocumentService;
 use Bitrix\Sign\Service\Sign\MemberService;
 use Bitrix\Sign\Type\BlankScenario;
 use Bitrix\Sign\Type\DocumentScenario;
+use Psr\Log\LoggerInterface;
 
 final class Copy implements Contract\Operation
 {
@@ -30,6 +31,7 @@ final class Copy implements Contract\Operation
 	private readonly MemberService $memberService;
 	private readonly BlankService $blankService;
 	private readonly FileRepository $fileRepository;
+	private readonly LoggerInterface $logger;
 
 	public function __construct(
 		private readonly Item\Document $document,
@@ -44,6 +46,7 @@ final class Copy implements Contract\Operation
 		?MemberService $memberService = null,
 		?BlankService $blankService = null,
 		?FileRepository $fileRepository = null,
+		?LoggerInterface $logger = null,
 	)
 	{
 		$container = Container::instance();
@@ -54,6 +57,7 @@ final class Copy implements Contract\Operation
 		$this->memberService = $memberService ?? $container->getMemberService();
 		$this->blankService = $blankService ?? $container->getSignBlankService();
 		$this->fileRepository = $fileRepository ?? $container->getFileRepository();
+		$this->logger = $logger ?? $container->getLogger('Operation');
 	}
 
 	public function launch(): Main\Result|CreateDocumentResult
@@ -82,13 +86,13 @@ final class Copy implements Contract\Operation
 		$result = $this->documentRepository->update($newDocument);
 		if (!$result->isSuccess())
 		{
-			return $this->handleFailure($result, $newDocument);
+			return $this->handleFailure($result, $newDocument->id);
 		}
 
 		if ($newDocument->representativeId === null)
 		{
 			$result = (new Result())->addError(new Error('Representative id is not set'));
-			return $this->handleFailure($result, $newDocument);
+			return $this->handleFailure($result, $newDocument->id);
 		}
 
 		$members = $this->memberRepository->listByDocumentId($this->document->id);
@@ -100,7 +104,7 @@ final class Copy implements Contract\Operation
 		);
 		if (!$result->isSuccess())
 		{
-			return $this->handleFailure($result, $newDocument);
+			return $this->handleFailure($result, $newDocument->id);
 		}
 
 		return new CreateDocumentResult($newDocument);
@@ -133,7 +137,8 @@ final class Copy implements Contract\Operation
 		);
 		if (!$result->isSuccess())
 		{
-			return $result;
+			// the row and its smart document are written before the signing service refuses the registration
+			return $this->handleFailure($result, $result->getData()['documentId'] ?? null);
 		}
 		$newDocument = $result->getData()['document'] ?? null;
 		if (!$newDocument instanceof Document)
@@ -149,14 +154,14 @@ final class Copy implements Contract\Operation
 			);
 			if (!$replaceResult->isSuccess())
 			{
-				return $this->handleFailure($replaceResult, $newDocument);
+				return $this->handleFailure($replaceResult, $newDocument->id);
 			}
 		}
 
 		$result = $this->documentService->upload($newDocument->uid);
 		if (!$result->isSuccess())
 		{
-			return $this->handleFailure($result, $newDocument);
+			return $this->handleFailure($result, $newDocument->id);
 		}
 		$newDocument = $result->getData()['document'] ?? null;
 		if (!$newDocument instanceof Document)
@@ -187,8 +192,7 @@ final class Copy implements Contract\Operation
 
 		$scenario = DocumentScenario::isB2EScenario($document->scenario)
 			? BlankScenario::B2E
-			: BlankScenario::B2B
-		;
+			: BlankScenario::B2B;
 
 		$createBlankResult = $this->blankService->createFromFileIds([$workingFileId], $scenario);
 		if (!$createBlankResult->isSuccess())
@@ -228,14 +232,37 @@ final class Copy implements Contract\Operation
 		return $result;
 	}
 
-	private function handleFailure(Main\Result $result, Document $document): Main\Result
+	/**
+	 * The error that failed the copy stays first whatever the rollback does: the caller tells a broken
+	 * template from a failure worth a repeat by it. A rollback failing by an exception is logged by its
+	 * kind and place, its text may carry personal data.
+	 */
+	private function handleFailure(Main\Result $result, ?int $documentId): Main\Result
 	{
-		if ($document->id === null)
+		if ($documentId === null)
 		{
 			return $result;
 		}
 
-		$rollbackResult = $this->documentService->rollbackDocument($document->id);
+		try
+		{
+			$rollbackResult = $this->documentService->rollbackNewDocument($documentId);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->logger->error(
+				'Rollback of the document {documentId} failed with {exceptionClass} at {file}:{line}',
+				[
+					'documentId' => $documentId,
+					'exceptionClass' => $exception::class,
+					'file' => $exception->getFile(),
+					'line' => $exception->getLine(),
+				],
+			);
+
+			return $result->addError(new Error('Document rollback failed'));
+		}
+
 		if (!$rollbackResult->isSuccess())
 		{
 			$result->addErrors($rollbackResult->getErrors());

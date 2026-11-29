@@ -190,6 +190,34 @@ final class ContentMarkers
 	}
 
 	/**
+	 * Keeps CMain::RestartBuffer() whole while the buffer of a block is open above the given level.
+	 *
+	 * RestartBuffer closes one level, so it takes the buffer of the block and leaves the buffer of the page below,
+	 * whose content then ends up in the answer. The handler runs right after that and closes the page level too.
+	 *
+	 * @param int $bufferLevel Value of ob_get_level() before the buffer of the block is opened.
+	 * @return int Key of the handler for RemoveEventHandler().
+	 */
+	public static function closeOuterBufferOnRestart(int $bufferLevel): int
+	{
+		return AddEventHandler(
+			'main',
+			'OnBeforeRestartBuffer',
+			static function () use ($bufferLevel): void {
+				global $APPLICATION;
+
+				if ($bufferLevel > 0 && ob_get_level() === $bufferLevel)
+				{
+					// the same way RestartBuffer closes its level: the handler of the page is told to do nothing
+					$APPLICATION->buffer_man = true;
+					ob_end_clean();
+					$APPLICATION->buffer_man = false;
+				}
+			}
+		);
+	}
+
+	/**
 	 * Closes the output buffer opened right above the given level and prints its content with markers replaced.
 	 *
 	 * Plain buffers left open inside are flushed down to it first. If the buffer is gone, or any buffer above

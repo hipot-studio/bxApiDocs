@@ -153,12 +153,20 @@ final class PinnedArgumentResolver
 
 	/**
 	 * The report answered the call, so an earlier failure of the same read in this attempt no longer stands.
+	 *
+	 * @param bool $dataRead The answer carried the data of at least one chart, so the answer of the agent can
+	 *     rest on the report.
 	 */
-	public function completeRunCall(?string $runId, int $userId): void
+	public function completeRunCall(?string $runId, int $userId, bool $dataRead = false): void
 	{
 		if ($runId !== null)
 		{
-			(new DigestToolFailureJournal())->clear($runId, $userId, $this->attempt, $this->call);
+			$journal = new DigestToolFailureJournal();
+			$journal->clear($runId, $userId, $this->attempt, $this->call);
+			if ($dataRead)
+			{
+				$journal->markDataRead($runId, $userId, $this->attempt);
+			}
 		}
 	}
 

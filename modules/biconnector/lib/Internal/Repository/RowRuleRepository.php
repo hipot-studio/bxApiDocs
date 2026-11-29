@@ -6,8 +6,10 @@ use Bitrix\BIConnector\Internal\Entity\RowRule;
 use Bitrix\BIConnector\Internal\Model\RowRuleTable;
 use Bitrix\BIConnector\Internal\Repository\Mapper\RowRuleMapper;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Entity\EntityInterface;
 use Bitrix\Main\ObjectPropertyException;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Repository\Exception\PersistenceException;
 use Bitrix\Main\Repository\RepositoryInterface;
 use Bitrix\Main\SystemException;
@@ -118,7 +120,44 @@ class RowRuleRepository implements RepositoryInterface
 	}
 
 	/**
-	 * @param array $filter ['tableCode' => string[], 'createdById' => int[], 'updatedById' => int[]]
+	 * @param int[] $ids
+	 * @return RowRule[] The rules found, by ID ascending.
+	 */
+	public function findByIds(array $ids): array
+	{
+		$ids = array_values(array_unique(array_filter(array_map('intval', $ids), static fn(int $id): bool => $id > 0)));
+		if ($ids === [])
+		{
+			return [];
+		}
+
+		return $this->fetchRules([
+			'filter' => ['@ID' => $ids],
+			'order' => ['ID' => 'ASC'],
+		]);
+	}
+
+	/**
+	 * The rules of a table whose field code holds the given part, regardless of case.
+	 *
+	 * @return RowRule[] By ID ascending, no more than the limit.
+	 */
+	public function findByTableAndFieldPart(string $tableCode, string $fieldPart, int $limit): array
+	{
+		$filter = Query::filter()
+			->where('TABLE_CODE', $tableCode)
+			->whereLike('FIELD_NAME', '%' . addcslashes($fieldPart, '\\%_') . '%')
+		;
+
+		return $this->fetchRules([
+			'filter' => $filter,
+			'order' => ['ID' => 'ASC'],
+			'limit' => max(1, $limit),
+		]);
+	}
+
+	/**
+	 * @param array $filter ['tableCode' => string[], 'createdById' => int[], 'updatedById' => int[], 'isUsed' => ?bool]
 	 * @param array $order ['field' => 'id'|'dateCreate'|'dateModify'|'tableCode', 'direction' => 'asc'|'desc']
 	 * @return RowRule[]
 	 */
@@ -133,7 +172,7 @@ class RowRuleRepository implements RepositoryInterface
 	}
 
 	/**
-	 * @param array $filter ['tableCode' => string[], 'createdById' => int[], 'updatedById' => int[]]
+	 * @param array $filter ['tableCode' => string[], 'createdById' => int[], 'updatedById' => int[], 'isUsed' => ?bool]
 	 */
 	public function count(array $filter): int
 	{
@@ -172,6 +211,13 @@ class RowRuleRepository implements RepositoryInterface
 		if (!empty($filter['updatedById']))
 		{
 			$ormFilter['@UPDATED_BY_ID'] = array_values(array_map('intval', (array)$filter['updatedById']));
+		}
+
+		if (is_bool($filter['isUsed'] ?? null))
+		{
+			// counted by the database, so the total and the pages agree with the filter
+			$usedRuleIds = new SqlExpression(RowRuleLinkRepository::getUsedRuleIdsSql());
+			$ormFilter[$filter['isUsed'] ? '@ID' : '!@ID'] = $usedRuleIds;
 		}
 
 		return $ormFilter;

@@ -78,6 +78,17 @@ final class DocumentController extends Document\DocumentController
 		}
 	}
 
+	protected function checkDownloadPermissions(): void
+	{
+		if (!$this->attachedModel->canDownload($this->getUser()->getId()))
+		{
+			$this->errorCollection->add([
+				new Error(Loc::getMessage('DISK_UF_DOCUMENT_CONTROLLER_ERROR_BAD_RIGHTS'), self::ERROR_BAD_RIGHTS),
+			]);
+			$this->sendJsonErrorResponse();
+		}
+	}
+
 	protected function checkUpdatePermissions()
 	{
 		if(!$this->attachedModel->canUpdate($this->getUser()->getId()))

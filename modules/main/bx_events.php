@@ -2,7 +2,24 @@
 
 /**
  *
- * Класс-контейнер событий модуля <b>main</b>
+ * Класс-контейнер событий модуля <b>main</b>.
+ * Точки вызова и сигнатуры сверены с ядром main 26.1100.0.
+ *
+ * Для событий D7 сигнатура показывает обработчик, зарегистрированный через
+ * EventManager::addEventHandler() или registerEventHandler(). При регистрации
+ * через методы с суффиксом Compatible передаются значения параметров события.
+ *
+ * OnAfterFetch из раздела о пользовательских полях — метод класса типа поля,
+ * который CUserTypeManager вызывает напрямую после чтения значения.
+ * OnSearchGetFileContent регистрируется для модуля search. Вызов находится
+ * в lib/userfield/types/filetype.php. Обработчик получает временный путь файла
+ * и может вернуть массив с ключом CONTENT.
+ * D7-событие компонента main.file.input регистрируется под строковым именем
+ * 'main.file.input' и содержит arResult и arParams в параметрах 0 и 1.
+ * События действий контроллеров используют имена вида
+ * <класс контроллера>::onBeforeAction и <класс контроллера>::onAfterAction.
+ *
+ * @link https://dev.1c-bitrix.ru/api_help/main/events/index.php
  *
  */
 class _CEventsMain
@@ -207,9 +224,7 @@ class _CEventsMain
 	 * <p>Вызывается при выводе буферизированного контента.</p>
 	 *
 	 *
-	 * @param mixed $Frame
-	 *
-	 * @param Fram  $endBuffering
+	 * @param string &$content Содержимое буфера, доступное для изменения.
 	 *
 	 * @return mixed
 	 *
@@ -217,7 +232,7 @@ class _CEventsMain
 	 * @link http://dev.1c-bitrix.ru/api_help/main/events/onendbuffercontent.php
 	 * @author Bitrix
 	 */
-	public static function OnEndBufferContent($Frame, $endBuffering)
+	public static function OnEndBufferContent(&$content)
 	{
 	}
 
@@ -371,8 +386,8 @@ class _CEventsMain
 	 * может быть использовано для действий, связанных с группой.</p>
 	 *
 	 *
-	 * @param array &$arFields Список полей (<a href="http://dev.1c-bitrix.ru/api_help/main/reference/cgroup/index.php">класс
-	 * CGroup</a>) добавляемой группы пользователей. Массив содержит в том
+	 * @param array $arFields Список полей (<a href="http://dev.1c-bitrix.ru/api_help/main/reference/cgroup/index.php">класс
+	 * CGroup</a>) добавленной группы пользователей. Массив содержит в том
 	 * числе ключ <em>ID</em> с идентификатором добавленной группы.
 	 *
 	 * @return bool <p>Не используется.</p>
@@ -380,7 +395,7 @@ class _CEventsMain
 	 * <h4>Example</h4>
 	 * <pre bgcolor="#323232" style="padding:5px;">
 	 * &lt;?<br>AddEventHandler("main", "OnAfterGroupAdd", "MyOnAfterGroupAdd");<br>function
-	 *     MyOnAfterGroupAdd(&amp;$arFields)<br>{<br>	AddMessage2Log(print_r($arFields, true));<br>}?&gt;
+	 *     MyOnAfterGroupAdd($arFields)<br>{<br>	AddMessage2Log(print_r($arFields, true));<br>}?&gt;
 	 * </pre>
 	 *
 	 *
@@ -394,7 +409,7 @@ class _CEventsMain
 	 * @link http://dev.1c-bitrix.ru/api_help/main/events/onaftergroupadd.php
 	 * @author Bitrix
 	 */
-	public static function OnAfterGroupAdd(&$arFields)
+	public static function OnAfterGroupAdd($arFields)
 	{
 	}
 
@@ -405,14 +420,14 @@ class _CEventsMain
 	 *
 	 * @param int   $intID Идентификатор измененной группы пользователей.
 	 *
-	 * @param array &$arFields Список полей (<a href="http://dev.1c-bitrix.ru/api_help/main/reference/cgroup/index.php">класс
+	 * @param array $arFields Список полей (<a href="http://dev.1c-bitrix.ru/api_help/main/reference/cgroup/index.php">класс
 	 * CGroup</a>) измененной группы пользователей.
 	 *
 	 * @return void <p>Не используется.</p>
 	 *
 	 * <h4>Example</h4>
 	 * <pre bgcolor="#323232" style="padding:5px;">
-	 * &lt;?<br>AddEventHandler("main", "OnAfterGroupUpdate", "MyOnAfterGroupUpdate");<br>function MyOnAfterGroupUpdate($ID, &amp;$arFields)<br>{<br>	if($ID
+	 * &lt;?<br>AddEventHandler("main", "OnAfterGroupUpdate", "MyOnAfterGroupUpdate");<br>function MyOnAfterGroupUpdate($ID, $arFields)<br>{<br>	if($ID
 	 *     == 1)<br>        AddMessage2Log(print_r($arFields, true));<br>}<br>?&gt;
 	 * </pre>
 	 *
@@ -427,7 +442,7 @@ class _CEventsMain
 	 * @link http://dev.1c-bitrix.ru/api_help/main/events/onaftergroupupdate.php
 	 * @author Bitrix
 	 */
-	public static function OnAfterGroupUpdate($intID, &$arFields)
+	public static function OnAfterGroupUpdate($intID, $arFields)
 	{
 	}
 
@@ -968,6 +983,7 @@ class _CEventsMain
 	 * по одному типу будет отправлен только с этим ID, а не все.
 	 *
 	 * @param string &$files Файл
+	 * @param string|null &$languageId Идентификатор языка почтового события.
 	 *
 	 * @return mixed <div>Нет. Начиная с версии ядра 11.0.16 при возврате <em>false</em> добавление
 	 * почтового события отменяется.</div>
@@ -1002,7 +1018,7 @@ class _CEventsMain
 	 * @link http://dev.1c-bitrix.ru/api_help/main/events/onbeforeeventadd.php
 	 * @author Bitrix
 	 */
-	public static function OnBeforeEventAdd(&$event, &$lid, &$arFields, &$message_id, &$files)
+	public static function OnBeforeEventAdd(&$event, &$lid, &$arFields, &$message_id, &$files, &$languageId)
 	{
 	}
 
@@ -1066,10 +1082,12 @@ class _CEventsMain
 	}
 
 	/**
-	 * <br><br>
+	 * Перед отправкой письма по шаблону. Возврат false пропускает текущий шаблон.
 	 *
-	 *
-	 * @return mixed
+	 * @param array &$arFields Поля почтового события.
+	 * @param array &$eventMessage Поля почтового шаблона.
+	 * @param \Bitrix\Main\Mail\Context $messageContext Контекст отправки.
+	 * @param array &$arResult Результаты обработки шаблонов.
 	 *
 	 * <h4>Example</h4>
 	 * <pre bgcolor="#323232" style="padding:5px;">
@@ -1092,7 +1110,7 @@ class _CEventsMain
 	 * @link http://dev.1c-bitrix.ru/api_help/main/events/onbeforeeventsend.php
 	 * @author Bitrix
 	 */
-	public static function OnBeforeEventSend()
+	public static function OnBeforeEventSend(&$arFields, &$eventMessage, $messageContext, &$arResult)
 	{
 	}
 
@@ -1860,7 +1878,7 @@ class _CEventsMain
 	 * @link http://dev.1c-bitrix.ru/api_help/main/events/onbuildglobalmenu.php
 	 * @author Bitrix
 	 */
-	public static function OnBuildGlobalMenu()
+	public static function OnBuildGlobalMenu(&$arGlobalMenu, &$arModuleMenu)
 	{
 	}
 
@@ -1873,6 +1891,7 @@ class _CEventsMain
 	 * корня этого сайта").
 	 *
 	 * @param array $permissions Массив прав доступа.
+	 * @param array|null $filePermissions Права из файла, передаваемые при установке прав.
 	 *
 	 * @return mixed
 	 *
@@ -1963,7 +1982,7 @@ class _CEventsMain
 	 * @link http://dev.1c-bitrix.ru/api_help/main/events/onchangepermissions.php
 	 * @author Bitrix
 	 */
-	public static function OnChangePermissions($site_path, $permissions)
+	public static function OnChangePermissions($site_path, $permissions, $filePermissions = null)
 	{
 	}
 
@@ -2535,11 +2554,14 @@ class _CEventsMain
 	}
 
 	/**
-	 * @param $url
-	 * @param $skip_security_check
-	 * @param $bExternal
+	 * Перед обработкой перенаправления. Обработчик может изменить URL и признак внешнего адреса.
+	 *
+	 * @param string &$url Адрес перенаправления.
+	 * @param bool $skip_security_check Признак пропуска проверки адреса.
+	 * @param bool &$bExternal Признак внешнего адреса.
+	 * @param \Bitrix\Main\Engine\Response\Redirect $response Ответ с перенаправлением.
 	 */
-	public static function OnBeforeLocalRedirect(&$url, $skip_security_check, $bExternal)
+	public static function OnBeforeLocalRedirect(&$url, $skip_security_check, &$bExternal, $response)
 	{
 	}
 
@@ -2578,5 +2600,1201 @@ class _CEventsMain
 	public static function OnFinishLanguageUpdate($normalizedUpdates, $versionsData)
 	{
 	}
+
+	/**
+	 * Перед сменой пароля в CUser::ChangePassword. Возврат false отменяет операцию.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnBeforeUserChangePassword(&$arParams)
+	{
+	}
+
+	/**
+	 * Перед обработкой запроса на восстановление пароля в CUser::SendPassword. Возврат false отменяет операцию.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnBeforeUserSendPassword(&$arParams)
+	{
+	}
+
+	/**
+	 * Перед подготовкой уведомления в CUser::SendUserInfo. Возврат false прерывает отправку.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnBeforeSendUserInfo(&$arParams)
+	{
+	}
+
+	/**
+	 * В CUser::Authorize после авторизации пользователя.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnUserLogin($userId, $arParams)
+	{
+	}
+
+	/**
+	 * В CUser::Logout перед очисткой данных авторизованного пользователя.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnUserLogout($userId)
+	{
+	}
+
+	/**
+	 * При сборе списка провайдеров прав доступа в CAccess. Обработчик возвращает описание провайдера.
+	 *
+	 * Источник: classes/general/access.php.
+	 */
+	public static function OnAuthProvidersBuildList()
+	{
+	}
+
+	/**
+	 * При авторизации через HTTP в CUser::LoginByHttpAuth.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function onBeforeUserLoginByHttpAuth(&$arAuth)
+	{
+	}
+
+	/**
+	 * При поиске внешнего пользователя в CUser::Login. Обработчик может вернуть его ID.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnFindExternalUser($login)
+	{
+	}
+
+	/**
+	 * После обновления членства пользователя в группах в CUser::SetUserGroup.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnAfterSetUserGroup($userId, $groups)
+	{
+	}
+
+	/**
+	 * После удаления пользователя в CUser::Delete.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnAfterUserDelete($userId)
+	{
+	}
+
+	/**
+	 * При определении пользовательского статуса для пользователя, находящегося онлайн.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnUserOnlineStatusGetCustomOnlineStatus($userId, $lastSeen, $now, $status)
+	{
+	}
+
+	/**
+	 * При определении пользовательского статуса для пользователя, находящегося офлайн.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnUserOnlineStatusGetCustomOfflineStatus($userId, $lastSeen, $now, $status)
+	{
+	}
+
+	/**
+	 * Перед добавлением сайта в CSite::CheckFields. Возврат false отменяет операцию.
+	 *
+	 * Источник: classes/general/site.php.
+	 */
+	public static function OnBeforeSiteAdd(&$arFields)
+	{
+	}
+
+	/**
+	 * Перед изменением сайта в CSite::CheckFields. Возврат false отменяет операцию.
+	 *
+	 * Источник: classes/general/site.php.
+	 */
+	public static function OnBeforeSiteUpdate(&$arFields)
+	{
+	}
+
+	/**
+	 * После добавления языка в CLanguage::Add.
+	 *
+	 * Источник: classes/general/language.php.
+	 */
+	public static function OnAfterLanguageAdd($arFields)
+	{
+	}
+
+	/**
+	 * Перед удалением сайта в CSite::Delete. Возврат false отменяет операцию.
+	 *
+	 * Источник: classes/general/site.php.
+	 */
+	public static function OnBeforeLangDelete($siteId)
+	{
+	}
+
+	/**
+	 * В процессе удаления сайта в CSite::Delete.
+	 *
+	 * Источник: classes/general/site.php.
+	 */
+	public static function OnLangDelete($siteId)
+	{
+	}
+
+	/**
+	 * В CFile::SaveFile перед штатным сохранением. Истинный результат означает, что сохранение выполнил обработчик.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnFileSave(&$arFile, $fileName, $savePath, $forceRandom, $skipExtension, $dirAdd)
+	{
+	}
+
+	/**
+	 * В CFile после сохранения записи о файле.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnAfterFileSave($arFields)
+	{
+	}
+
+	/**
+	 * При копировании файла в CFile::CopyFile. Истинный результат означает, что копирование выполнил обработчик.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnFileCopy(&$file, $newPath)
+	{
+	}
+
+	/**
+	 * При вычислении адреса файла в CFile::GetFileSRC. Обработчик может вернуть адрес.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnGetFileSRC($file)
+	{
+	}
+
+	/**
+	 * В CFile::MakeFileArray. По ID передаётся запись файла и изменяемый массив результата, по строковому пути — путь и изменяемый временный путь.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnMakeFileArray($file, &$result)
+	{
+	}
+
+	/**
+	 * Перед масштабированием при создании кешированной копии в CFile::ResizeImageGet.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnBeforeResizeImage($file, $resizeParams, &$callbackData, &$needResize, &$sourceImageFile, &$tempImageFile)
+	{
+	}
+
+	/**
+	 * После этапа масштабирования при создании кешированной копии в CFile::ResizeImageGet.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnAfterResizeImage($file, $resizeParams, &$callbackData, &$cacheImageFile, &$tempImageFile, &$imageSize)
+	{
+	}
+
+	/**
+	 * Перед удалением файлового дубликата. Истинный результат отменяет удаление.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnBeforeFileDeleteDuplicate($original, $duplicate)
+	{
+	}
+
+	/**
+	 * При обработке удалённой записи о дубликате. Истинный результат оставляет физическое удаление обработчику.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnAfterFileDeleteDuplicate($original, $duplicate)
+	{
+	}
+
+	/**
+	 * В CFile::Delete при физическом удалении файла.
+	 *
+	 * Источник: classes/general/file.php.
+	 */
+	public static function OnPhysicalFileDelete($file)
+	{
+	}
+
+	/**
+	 * После сохранения содержимого файла в CMain::SaveFileContent.
+	 *
+	 * Источник: classes/general/main.php.
+	 */
+	public static function OnChangeFile($path, $site)
+	{
+	}
+
+	/**
+	 * При изменении набора операций уровня доступа в CTask::SetOperations.
+	 *
+	 * Источник: classes/general/task.php.
+	 */
+	public static function OnTaskOperationsChanged($taskId, $previousOperations, $newOperations)
+	{
+	}
+
+	/**
+	 * После установки прав группы на модуль в CMain.
+	 *
+	 * Источник: classes/general/main.php.
+	 */
+	public static function OnAfterSetGroupRight($moduleId, $groupId)
+	{
+	}
+
+	/**
+	 * После удаления прав групп на модуль в CMain.
+	 *
+	 * Источник: classes/general/main.php.
+	 */
+	public static function OnAfterDelGroupRight($moduleId, $groups)
+	{
+	}
+
+	/**
+	 * После добавления голоса в CRatings::AddRatingVote.
+	 *
+	 * Источник: classes/general/ratings.php.
+	 */
+	public static function OnAddRatingVote($voteId, $arParams)
+	{
+	}
+
+	/**
+	 * После штатной проверки права голосовать. Обработчик может вернуть массив с RESULT=false, ERROR_TYPE и ERROR_MSG.
+	 *
+	 * Источник: classes/mysql/ratings.php.
+	 */
+	public static function OnAfterCheckAllowVote($arVoteParams)
+	{
+	}
+
+	/**
+	 * После отмены голоса в CRatings.
+	 *
+	 * Источник: classes/general/ratings.php.
+	 */
+	public static function OnCancelRatingVote($voteId, $arParams)
+	{
+	}
+
+	/**
+	 * После изменения ранее отданного голоса в CRatings.
+	 *
+	 * Источник: classes/general/ratings.php.
+	 */
+	public static function OnChangeRatingVote($voteId, $arParams)
+	{
+	}
+
+	/**
+	 * После добавления рейтинга в CRatings.
+	 *
+	 * Источник: classes/general/ratings.php.
+	 */
+	public static function OnAfterAddRating($ratingId, $arFields)
+	{
+	}
+
+	/**
+	 * После изменения рейтинга в CRatings.
+	 *
+	 * Источник: classes/general/ratings.php.
+	 */
+	public static function OnAfterUpdateRating($ratingId, $arFields)
+	{
+	}
+
+	/**
+	 * Перед удалением рейтинга в CRatings.
+	 *
+	 * Источник: classes/general/ratings.php.
+	 */
+	public static function OnBeforeDeleteRating($ratingId)
+	{
+	}
+
+	/**
+	 * При сборе конфигураций компонентов рейтингов в CRatings.
+	 *
+	 * Источник: classes/general/ratings.php.
+	 */
+	public static function OnGetRatingsConfigs()
+	{
+	}
+
+	/**
+	 * При сборе объектов рейтингов в CRatings.
+	 *
+	 * Источник: classes/general/ratings.php.
+	 */
+	public static function OnGetRatingsObjects()
+	{
+	}
+
+	/**
+	 * При определении владельца оцениваемого объекта в CRatings.
+	 *
+	 * Источник: classes/general/ratings.php.
+	 */
+	public static function OnGetRatingContentOwner($arParams)
+	{
+	}
+
+	/**
+	 * После добавления правила обработки рейтинга в CRatingRule.
+	 *
+	 * Источник: classes/general/rating_rule.php.
+	 */
+	public static function OnAfterAddRatingRule($ruleId, $arFields)
+	{
+	}
+
+	/**
+	 * После изменения правила обработки рейтинга в CRatingRule.
+	 *
+	 * Источник: classes/general/rating_rule.php.
+	 */
+	public static function OnAfterUpdateRatingRule($ruleId, $arFields)
+	{
+	}
+
+	/**
+	 * Перед удалением правила обработки рейтинга в CRatingRule.
+	 *
+	 * Источник: classes/general/rating_rule.php.
+	 */
+	public static function OnBeforeDeleteRatingRule($ruleId)
+	{
+	}
+
+	/**
+	 * При сборе конфигураций правил рейтинга в CRatingRule.
+	 *
+	 * Источник: classes/general/rating_rule.php.
+	 */
+	public static function OnGetRatingRuleConfigs()
+	{
+	}
+
+	/**
+	 * При сборе объектов правил рейтинга в CRatingRule.
+	 *
+	 * Источник: classes/general/rating_rule.php.
+	 */
+	public static function OnGetRatingRuleObjects()
+	{
+	}
+
+	/**
+	 * В начале преобразования текста в CTextParser.
+	 *
+	 * Источник: classes/general/textparser.php.
+	 */
+	public static function TextParserBefore(&$text, &$parser)
+	{
+	}
+
+	/**
+	 * Перед обработкой ссылок в CTextParser.
+	 *
+	 * Источник: classes/general/textparser.php.
+	 */
+	public static function TextParserBeforeAnchorTags(&$text, &$parser)
+	{
+	}
+
+	/**
+	 * Перед преобразованием тегов в CTextParser.
+	 *
+	 * Источник: classes/general/textparser.php.
+	 */
+	public static function TextParserBeforeTags(&$text, &$parser)
+	{
+	}
+
+	/**
+	 * После преобразования тегов в CTextParser.
+	 *
+	 * Источник: classes/general/textparser.php.
+	 */
+	public static function TextParserAfterTags(&$text, &$parser)
+	{
+	}
+
+	/**
+	 * Перед финальными заменами по шаблонам в CTextParser.
+	 *
+	 * Источник: classes/general/textparser.php.
+	 */
+	public static function TextParserBeforePattern(&$text, &$parser)
+	{
+	}
+
+	/**
+	 * В конце преобразования текста в CTextParser.
+	 *
+	 * Источник: classes/general/textparser.php.
+	 */
+	public static function TextParserAfter(&$text, &$parser)
+	{
+	}
+
+	/**
+	 * При преобразовании тега видео в CTextParser.
+	 *
+	 * Источник: classes/general/textparser.php.
+	 */
+	public static function TextParserVideoConvert(&$arFields, &$parser)
+	{
+	}
+
+	/**
+	 * При обработке тега пользовательского поля в CTextParser.
+	 *
+	 * Источник: classes/general/textparser.php.
+	 */
+	public static function TextParserUserField($id, &$userField, &$vars, &$parser)
+	{
+	}
+
+	/**
+	 * После установки обновлений. Массив содержит successModules, loadModules, errorModules и modulesUpdates.
+	 *
+	 * Источник: classes/general/update_update5.php.
+	 */
+	public static function OnUpdatesInstalled($updates)
+	{
+	}
+
+	/**
+	 * При сборе списка типов пользовательских полей в CUserTypeManager. Обработчик возвращает описание типа.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function OnUserTypeBuildList()
+	{
+	}
+
+	/**
+	 * При определении уровня доступа к пользовательским полям сущности в CUserTypeManager.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function OnUserTypeRightsCheck($entityId)
+	{
+	}
+
+	/**
+	 * Перед добавлением пользовательского поля в CUserTypeEntity.
+	 *
+	 * Источник: classes/general/usertype.php.
+	 */
+	public static function OnBeforeUserTypeAdd(&$arFields)
+	{
+	}
+
+	/**
+	 * После добавления пользовательского поля в CUserTypeEntity.
+	 *
+	 * Источник: classes/general/usertype.php.
+	 */
+	public static function OnAfterUserTypeAdd($arFields)
+	{
+	}
+
+	/**
+	 * Перед обновлением пользовательского поля в CUserTypeEntity. Возврат false отменяет обновление.
+	 *
+	 * Источник: classes/general/usertype.php.
+	 */
+	public static function OnBeforeUserTypeUpdate(&$arFields, $id)
+	{
+	}
+
+	/**
+	 * После обновления пользовательского поля в CUserTypeEntity.
+	 *
+	 * Источник: classes/general/usertype.php.
+	 */
+	public static function OnAfterUserTypeUpdate($arFields, $id)
+	{
+	}
+
+	/**
+	 * Перед удалением пользовательского поля в CUserTypeEntity.
+	 *
+	 * Источник: classes/general/usertype.php.
+	 */
+	public static function OnBeforeUserTypeDelete(&$arField)
+	{
+	}
+
+	/**
+	 * После удаления определения пользовательского поля в CUserTypeEntity.
+	 *
+	 * Источник: classes/general/usertype.php.
+	 */
+	public static function OnAfterUserTypeDelete($arField, $id)
+	{
+	}
+
+	/**
+	 * При восстановлении автосохранённых значений в CAutoSave.
+	 *
+	 * Источник: classes/general/autosave.php.
+	 */
+	public static function OnAutoSaveRestore($arFields)
+	{
+	}
+
+	/**
+	 * При сборе списка проверок в CCheckList. Обработчик может вернуть дополнительные проверки.
+	 *
+	 * Источник: classes/general/checklist.php.
+	 */
+	public static function OnCheckListGet($checkList)
+	{
+	}
+
+	/**
+	 * После добавления короткой ссылки в CBXShortUri::Add.
+	 *
+	 * Источник: classes/mysql/short_uri.php.
+	 */
+	public static function OnAfterShortUriAdd($arFields)
+	{
+	}
+
+	/**
+	 * Перед удалением короткой ссылки. Возврат false отменяет удаление.
+	 *
+	 * Источник: classes/general/short_uri.php.
+	 */
+	public static function OnBeforeShortUriDelete($id)
+	{
+	}
+
+	/**
+	 * После добавления агента в CAgent.
+	 *
+	 * Источник: classes/general/agent.php.
+	 */
+	public static function OnAfterAgentAdd($arFields)
+	{
+	}
+
+	/**
+	 * При заполнении административного информера в CAdminInformer.
+	 *
+	 * Источник: classes/general/admin_informer.php.
+	 */
+	public static function OnAdminInformerInsertItems()
+	{
+	}
+
+	/**
+	 * В прологе административной страницы перед выводом заголовка. ID страницы передаётся при наличии pageid в запросе.
+	 *
+	 * Источник: interface/prolog_main_admin.php.
+	 */
+	public static function OnPrologAdminTitle($currentPage, $pageId = null)
+	{
+	}
+
+	/**
+	 * При выборе поставщика статического кеша композитной страницы.
+	 *
+	 * Источник: lib/composite/page.php.
+	 */
+	public static function OnGetStaticCacheProvider()
+	{
+	}
+
+	/**
+	 * При сборе типов аудита в CEventLog.
+	 *
+	 * Источник: classes/general/event_log.php.
+	 */
+	public static function OnEventLogGetAuditTypes()
+	{
+	}
+
+	/**
+	 * При выборе галереи смайлов по умолчанию. Обработчик может вернуть ID галереи.
+	 *
+	 * Источник: classes/general/smile.php.
+	 */
+	public static function OnBeforeSmileGalleryGetDefaultId($galleryId)
+	{
+	}
+
+	/**
+	 * При преобразовании кодировки пути в слое виртуальной файловой системы.
+	 *
+	 * Источник: classes/general/virtual_io_filesystem.php.
+	 */
+	public static function BXVirtualIO_ConvertCharset($arParams)
+	{
+	}
+
+	/**
+	 * После регистрации модуля в ModuleManager. Параметр 0 — идентификатор модуля.
+	 *
+	 * Источник: lib/modulemanager.php.
+	 */
+	public static function OnAfterRegisterModule(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После снятия модуля с регистрации в ModuleManager. Параметр 0 — идентификатор модуля.
+	 *
+	 * Источник: lib/modulemanager.php.
+	 */
+	public static function OnAfterUnRegisterModule(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После записи настройки. Параметры moduleId, name, value и siteId.
+	 *
+	 * Источник: lib/config/option.php.
+	 */
+	public static function OnAfterSetOption(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После записи конкретной настройки. При регистрации к имени события нужно дописать имя настройки, например OnAfterSetOption_disk_space. Параметр value содержит новое значение.
+	 *
+	 * Источник: lib/config/option.php.
+	 */
+	public static function OnAfterSetOption_(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед отправкой письма в Bitrix\Main\Mail\Mail. Параметр 0 содержит данные письма. EventResult::ERROR прерывает отправку.
+	 *
+	 * Источник: lib/mail/mail.php.
+	 */
+	public static function OnBeforeMailSend(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед отправкой SMS через шаблон. Параметры message и template. EventResult::ERROR пропускает отправку текущего сообщения.
+	 *
+	 * Источник: lib/sms/event.php.
+	 */
+	public static function onBeforeSendSms(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При получении списка подписок для почтового сообщения. Параметр 0 содержит поля сообщения.
+	 *
+	 * Источник: lib/mail/tracking.php.
+	 */
+	public static function OnMailEventSubscriptionList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При включении почтовой подписки. Параметр 0 содержит поля сообщения.
+	 *
+	 * Источник: lib/mail/tracking.php.
+	 */
+	public static function OnMailEventSubscriptionEnable(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При отключении почтовой подписки. Параметр 0 содержит поля сообщения.
+	 *
+	 * Источник: lib/mail/tracking.php.
+	 */
+	public static function OnMailEventSubscriptionDisable(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При регистрации перехода по ссылке из письма. Параметр 0 содержит поля сообщения.
+	 *
+	 * Источник: lib/mail/tracking.php.
+	 */
+	public static function OnMailEventMailClick(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При регистрации открытия письма. Параметр 0 содержит поля сообщения.
+	 *
+	 * Источник: lib/mail/tracking.php.
+	 */
+	public static function OnMailEventMailRead(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При получении изменения статуса доставки. Параметр 0 содержит результат обратного вызова.
+	 *
+	 * Источник: lib/mail/tracking.php.
+	 */
+	public static function OnMailEventMailChangeStatus(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При обработке уменьшения остатка лимита SMTP. Параметр EMAIL содержит адрес отправителя.
+	 *
+	 * Источник: lib/mail/sender.php.
+	 */
+	public static function MainSenderSmtpLimitDecrease(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При выборе шаблона текущего сайта. Параметр template содержит текущий идентификатор шаблона.
+	 *
+	 * Источник: classes/general/site.php.
+	 */
+	public static function OnGetCurrentSiteTemplate(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При определении пути подключаемого файла в прологе. Параметр path содержит путь текущего скрипта.
+	 *
+	 * Источник: include/prolog_after.php.
+	 */
+	public static function OnFileRewrite(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сохранении правил обработки URL в UrlRewriter.
+	 *
+	 * Источник: lib/urlrewriter.php.
+	 */
+	public static function onUrlRewriteSaveRules(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После окончательной подготовки HTTP-ответа в HttpApplication. Параметры response и controller.
+	 *
+	 * Источник: lib/httpapplication.php.
+	 */
+	public static function onApplicationResponseFinalized(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе списка приложений в Authentication\ApplicationManager.
+	 *
+	 * Источник: lib/authentication/applicationmanager.php.
+	 */
+	public static function OnApplicationsBuildList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При несоответствии области доступа приложения. Параметр APPLICATION_ID содержит идентификатор приложения.
+	 *
+	 * Источник: include.php.
+	 */
+	public static function onApplicationScopeError(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При формировании аналитического события. Параметры analyticsEvent и eventData.
+	 *
+	 * Источник: lib/analytics/analyticsevent.php.
+	 */
+	public static function OnAnalyticsEvent(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При обновлении времени последней активности пользователей. Параметры 0 и 1 — список пользователей и IP-адрес.
+	 *
+	 * Источник: classes/general/user.php.
+	 */
+	public static function OnUserSetLastActivityDate(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После сохранения значений списка пользовательского поля. Параметры 0, 1 и 2 — ID поля, исходные и предыдущие значения.
+	 *
+	 * Источник: classes/general/userfieldenum.php.
+	 */
+	public static function onAfterSetEnumValues(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При построении ORM-карты сущности для пользовательских полей.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onUserTypeEntityOrmMap(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед подготовкой публичного представления пользовательского поля.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onBeforeGetPublicView(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При получении публичного представления пользовательского поля.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onGetPublicView(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После формирования HTML публичного представления пользовательского поля.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onAfterGetPublicView(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед подготовкой публичной формы редактирования пользовательского поля.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onBeforeGetPublicEdit(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При получении публичной формы редактирования пользовательского поля.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onGetPublicEdit(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После формирования HTML публичной формы редактирования пользовательского поля.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onAfterGetPublicEdit(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При получении значений пользовательских полей. Параметры userFields, entityId и value.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onGetUserFieldValues(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При обновлении значений пользовательских полей. Параметры entityId, id и fields.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onUpdateUserFieldValues(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При удалении значений пользовательских полей. Параметры entityId и id.
+	 *
+	 * Источник: classes/general/usertypemanager.php.
+	 */
+	public static function onDeleteUserFieldValues(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При получении провайдеров согласий в UserConsent\Consent.
+	 *
+	 * Источник: lib/userconsent/consent.php.
+	 */
+	public static function OnUserConsentProviderList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При получении провайдеров данных согласий в UserConsent\DataProvider.
+	 *
+	 * Источник: lib/userconsent/dataprovider.php.
+	 */
+	public static function OnUserConsentDataProviderList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При получении результата определения геолокации по IP.
+	 *
+	 * Источник: lib/service/geoip/manager.php.
+	 */
+	public static function onGeoIpGetResult(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе списка обработчиков геолокации по IP.
+	 *
+	 * Источник: lib/service/geoip/manager.php.
+	 */
+	public static function onMainGeoIpHandlersBuildList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе фабричных методов фильтров.
+	 *
+	 * Источник: lib/filter/factory.php.
+	 */
+	public static function OnBuildFilterFactoryMethods(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе слов шаблона нумератора. Параметр numeratorType содержит тип нумератора.
+	 *
+	 * Источник: lib/numerator/numerator.php.
+	 */
+	public static function onBuildNumeratorTemplateWordsList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе классов генераторов номеров.
+	 *
+	 * Источник: lib/numerator/numbergeneratorfactory.php.
+	 */
+	public static function onNumberGeneratorsClassesCollect(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе списка преобразователей файлов для просмотрщика.
+	 *
+	 * Источник: lib/ui/viewer/transformation/transformermanager.php.
+	 */
+	public static function onTransformationBuildList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При обработке результата преобразования файла для просмотрщика.
+	 *
+	 * Источник: lib/ui/viewer/transformation/callbackhandler.php.
+	 */
+	public static function onFileTransformationComplete(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе списка средств предварительного просмотра файлов.
+	 *
+	 * Источник: lib/ui/viewer/previewmanager.php.
+	 */
+	public static function onPreviewRendererBuildList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При получении сущностей для UI Selector.
+	 *
+	 * Источник: lib/ui/selector/entities.php.
+	 */
+	public static function OnUISelectorEntitiesGetList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При выборе провайдера UI Selector по типу сущности.
+	 *
+	 * Источник: lib/ui/selector/entities.php.
+	 */
+	public static function OnUISelectorGetProviderByEntityType(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При заполнении списка последних получателей UI Selector.
+	 *
+	 * Источник: lib/ui/selector/entities.php.
+	 */
+	public static function OnUISelectorFillLastDestination(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед сохранением выбранных элементов UI Selector.
+	 *
+	 * Источник: lib/ui/selector/entities.php.
+	 */
+	public static function OnUISelectorBeforeSave(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При обработке AJAX-действия UI Selector.
+	 *
+	 * Источник: lib/ui/selector/actions.php.
+	 */
+	public static function OnUISelectorActionProcessAjax(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе сведений об используемом стороннем ПО.
+	 *
+	 * Источник: lib/ui/copyright.php.
+	 */
+	public static function onGetThirdPartySoftware(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе виртуальных классов для генерации ORM-аннотаций.
+	 *
+	 * Источник: lib/cli/command/orm/annotatecommand.php.
+	 */
+	public static function onVirtualClassBuildList(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При смене идентификатора сессии в CompositeSessionManager.
+	 *
+	 * Источник: lib/session/compositesessionmanager.php.
+	 */
+	public static function onRegenerateSessionId(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При построении конфигурации действий. Параметр controller содержит контроллер.
+	 *
+	 * Источник: lib/engine/configurator.php.
+	 */
+	public static function onBuildActions(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При построении списка классов для автоматической привязки аргументов действий.
+	 *
+	 * Источник: lib/engine/binder.php.
+	 */
+	public static function onBuildAutoWiredClasses(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе соответствий между исходными и установленными файлами для проверки ядра.
+	 *
+	 * Источник: classes/general/autocheck.php.
+	 */
+	public static function onKernelCheckInstallFilesMappingGet()
+	{
+	}
+
+	/**
+	 * При сборе фабрик типов пользовательских полей. Обработчик возвращает массив объектов TypeFactory.
+	 *
+	 * Источник: lib/userfield/internal/registry.php.
+	 */
+	public static function onGetUserFieldTypeFactory()
+	{
+	}
+
+	/**
+	 * Перед вызовом почтовой функции. Параметр arguments содержит изменяемые аргументы отправки.
+	 *
+	 * Источник: tools.php.
+	 */
+	public static function OnBeforePhpMail(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При передаче данных для авторизации по QR-коду. Параметры siteId, uniqueId, channelTag и redirectUrl.
+	 *
+	 * Источник: lib/controller/qrcodeauth.php.
+	 */
+	public static function OnPushQrCodeAuthToken(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При просмотре списка голосов. Параметры entityTypeId, entityId и userId.
+	 *
+	 * Источник: lib/rating/internal/action.php.
+	 */
+	public static function onRatingListViewed(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед перенаправлением по отслеживаемой ссылке из письма. Параметр 0 содержит url и isSigned.
+	 *
+	 * Источник: lib/mail/tracking.php.
+	 */
+	public static function OnMailEventMailClickRedirect(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При дополнении списка отправителей сведениями о подписях. Параметры userId и senders.
+	 *
+	 * Источник: lib/mail/sender.php.
+	 */
+	public static function OnMailSenderListBuild(\Bitrix\Main\Event $event)
+	{
+	}
 }
-?>

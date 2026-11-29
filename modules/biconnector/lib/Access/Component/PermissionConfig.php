@@ -8,8 +8,11 @@ use Bitrix\BIConnector\Access\Permission\PermissionDictionary;
 use Bitrix\BIConnector\Access\Permission\PermissionTable;
 use Bitrix\BIConnector\Access\Role\RoleDictionary;
 use Bitrix\BIConnector\Access\Role\RoleUtil;
+use Bitrix\BIConnector\Access\Source\SourceAccessLevel;
 use Bitrix\BIConnector\Access\Service\TableGroupMembershipService;
+use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Public\Command\TableCell\TableRights;
+use Bitrix\BIConnector\Public\Provider\TableCell\CellRuleProvider;
 use Bitrix\BIConnector\Public\Provider\TableCell\TableCellProvider;
 use Bitrix\BIConnector\Public\Features\PublicLinksControl;
 use Bitrix\Main\Config\Feature as FeatureFlag;
@@ -20,6 +23,13 @@ final class PermissionConfig
 	public const SECTION_MAIN_RIGHTS = 'SECTION_RIGHTS_MAIN';
 	public const SECTION_DASHBOARD_GROUP_RIGHTS = 'SECTION_RIGHTS_GROUP';
 	public const SECTION_TABLE_GROUP_RIGHTS = 'SECTION_RIGHTS_TABLE_GROUP';
+	public const SECTION_SOURCE_RIGHTS = 'SECTION_RIGHTS_SOURCE';
+
+	/**
+	 * Operation of the report groups that was removed before the release. Only it is hidden: the matrix
+	 * is saved back as a whole, so a stored operation it does not return would be deleted.
+	 */
+	private const REMOVED_DASHBOARD_DATA_EXPORT = 107;
 
 	/**
 	 * The matrix draws the shown sections, all of them at once, and lets the person set up the editable
@@ -85,7 +95,9 @@ final class PermissionConfig
 	 */
 	public function getUserGroups(): array
 	{
-		$members = $this->getRoleMembersMap();
+		// who is in the roles is shown to those who manage the roles: a person editing the rights of a
+		// single section, a manager of one source among them, learns nothing of the members
+		$members = (new RoleManagementGuard())->canManageRoles() ? $this->getRoleMembersMap() : [];
 		$accessRights = $this->getRoleAccessRightsMap();
 		$tableRowValues = $this->sections->hasSection(self::SECTION_TABLE_GROUP_RIGHTS)
 			? $this->getTableRowValuesMap()
@@ -144,37 +156,61 @@ final class PermissionConfig
 
 	/**
 	 * Values of the table rows: an override of a table is shown in the row of the table under each of its groups.
-	 * A table without an override has no value, its rows follow the groups.
+	 * The row rules of a cell follow its rights as R<id> values, ascending; a cell with rules and without an
+	 * override carries the inherit value before them. A table with neither has no value, its rows follow the groups.
 	 *
 	 * @return array in format `[roleId => [ [id => 'T<group>:<table>', value => ...], ... ]]`
 	 */
 	private function getTableRowValuesMap(): array
 	{
+		$cellValues = [];
+		foreach ((new TableCellProvider())->getOverrides() as $cell)
+		{
+			if ($cell->rights !== null)
+			{
+				$cellValues[$cell->roleId][$cell->tableCode] = $this->getTableRowValues($cell->rights);
+			}
+		}
+
+		if (Feature::isRowRulesEnabled())
+		{
+			foreach ((new CellRuleProvider())->getRuleIds() as $roleId => $cells)
+			{
+				foreach ($cells as $tableCode => $ruleIds)
+				{
+					$values = $cellValues[$roleId][$tableCode] ?? [PermissionDictionary::getTableInheritValue()];
+					foreach ($ruleIds as $ruleId)
+					{
+						$values[] = PermissionDictionary::getTableRuleValue($ruleId);
+					}
+					$cellValues[$roleId][$tableCode] = $values;
+				}
+			}
+		}
+
 		$groupPermissions = PermissionDictionary::getTableGroupPermissions();
 
 		$result = [];
-		foreach ((new TableCellProvider())->getOverrides() as $cell)
+		foreach ($cellValues as $roleId => $cells)
 		{
-			if ($cell->rights === null)
+			foreach ($cells as $tableCode => $values)
 			{
-				continue;
-			}
-
-			$values = $this->getTableRowValues($cell->rights);
-			foreach (TableGroupMembershipService::getGroupIdsByTableCode($cell->tableCode) as $groupId)
-			{
-				if (!isset($groupPermissions[PermissionDictionary::getTableGroupPermissionId($groupId)]))
+				$tableCode = (string)$tableCode;
+				foreach (TableGroupMembershipService::getGroupIdsByTableCode($tableCode) as $groupId)
 				{
-					continue;
-				}
+					if (!isset($groupPermissions[PermissionDictionary::getTableGroupPermissionId($groupId)]))
+					{
+						continue;
+					}
 
-				$rowId = PermissionDictionary::getTableRowPermissionId($groupId, $cell->tableCode);
-				foreach ($values as $value)
-				{
-					$result[$cell->roleId][] = [
-						'id' => $rowId,
-						'value' => $value,
-					];
+					$rowId = PermissionDictionary::getTableRowPermissionId($groupId, $tableCode);
+					foreach ($values as $value)
+					{
+						$result[$roleId][] = [
+							'id' => $rowId,
+							'value' => $value,
+						];
+					}
 				}
 			}
 		}
@@ -254,7 +290,33 @@ final class PermissionConfig
 		]);
 		foreach ($rows as $row)
 		{
+			if (
+				PermissionDictionary::isDashboardGroupPermission((string)$row['PERMISSION_ID'])
+				&& (int)$row['VALUE'] === self::REMOVED_DASHBOARD_DATA_EXPORT
+			)
+			{
+				continue;
+			}
+
 			$roleId = $row['ROLE_ID'];
+
+			if (PermissionDictionary::isSourcePermission((string)$row['PERMISSION_ID']))
+			{
+				// a source cell keeps the highest level, the popup of the matrix shows every level it includes
+				$level = SourceAccessLevel::fromStoredValue($row['VALUE']);
+				foreach (SourceAccessLevel::cases() as $case)
+				{
+					if ($case !== SourceAccessLevel::None && $level->isAtLeast($case))
+					{
+						$result[$roleId][] = [
+							'id' => $row['PERMISSION_ID'],
+							'value' => (string)$case->value,
+						];
+					}
+				}
+
+				continue;
+			}
 
 			$result[$roleId][] = [
 				'id' => $row['PERMISSION_ID'],

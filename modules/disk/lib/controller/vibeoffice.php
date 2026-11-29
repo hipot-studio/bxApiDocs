@@ -16,6 +16,8 @@ use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolCallContext;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClient;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientFactory;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientInterface;
+use Bitrix\Disk\Document\Vibeoffice\Cloud\CloudAutoConnectJournal;
+use Bitrix\Disk\Document\Vibeoffice\ConnectingScreen;
 use Bitrix\Disk\Document\Vibeoffice\ConfiguredClientOriginProvider;
 use Bitrix\Disk\Document\Vibeoffice\EditorConfigResponse;
 use Bitrix\Disk\Document\Vibeoffice\EditorFailureReceiver;
@@ -32,6 +34,7 @@ use Bitrix\Disk\Document\Vibeoffice\OpenRetryPolicy;
 use Bitrix\Disk\Document\Vibeoffice\OpenAttemptState;
 use Bitrix\Disk\Document\Vibeoffice\OpenRoutePolicy;
 use Bitrix\Disk\Document\Vibeoffice\OpenSendRight;
+use Bitrix\Disk\Document\Vibeoffice\PortalReadiness;
 use Bitrix\Disk\Document\Vibeoffice\SessionRegistry;
 use Bitrix\Disk\Document\Vibeoffice\TerminalSessionFinalizer;
 use Bitrix\Disk\Document\Vibeoffice\TerminalSessionFinalizerInterface;
@@ -42,6 +45,7 @@ use Bitrix\Disk\Internal\Access\DownloadAccess;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkOpenPolicy;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkPasswordService;
+use Bitrix\Disk\Internal\Service\UnifiedLink\ExternalLinkContext;
 use Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internals\Engine;
@@ -61,9 +65,11 @@ use Bitrix\Main\Engine\Router;
 use Bitrix\Main\Engine\UrlManager;
 use Bitrix\Main\Error;
 use Bitrix\Main\HttpResponse;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\Main\Response as MainResponse;
 use Bitrix\Main\UuidGenerator;
+use Bitrix\Main\Web\Uri;
 
 /**
  * Controller for the vibeoffice document editing platform.
@@ -81,6 +87,7 @@ use Bitrix\Main\UuidGenerator;
  */
 final class Vibeoffice extends Engine\Controller
 {
+	use Document\Vibeoffice\OpenRecoveryController;
 	public const EVENT_HOST_PROBE = 'host.probe';
 
 	/** TTL (seconds) of the host-signed egress URL the platform uses to pull the source. */
@@ -117,6 +124,7 @@ final class Vibeoffice extends Engine\Controller
 		self::LOCK_TIMEOUT_ERROR_CODE,
 		'vibeoffice_state_failed',
 		SessionRegistry::ERROR_CODE_BUSY,
+		'open_recovery_pending',
 	];
 
 	private const TERMINAL_OPEN_CODES = [
@@ -140,6 +148,9 @@ final class Vibeoffice extends Engine\Controller
 	private ?Result $capacityFallbackOutcome = null;
 	private ?Result $capacitySourceFailure = null;
 	private ?Result $originalOpenFailure = null;
+	private bool $originalRecoveryRetry = false;
+	private bool $canRecoverOriginal = true;
+	private ?string $viewFallbackReason = null;
 	private array $registeredOpenAttempts = [];
 	private ?UnifiedLinkAccessLevel $unifiedLinkAccessLevel = null;
 	/**
@@ -157,8 +168,7 @@ final class Vibeoffice extends Engine\Controller
 	 */
 	private ?\WeakMap $openFinalizations = null;
 
-	// BX-29.1 keeps the overall opening budget parametric: only an explicit policy hands one in, and
-	// the numeric total is owned by ROL-102. Without a budget the per-open limits of OpenRetryPolicy apply.
+	// The 30-second opening ceiling was approved by the ROL-102 owner in #262137.
 	private ?Document\Vibeoffice\OpeningBudget $openingBudget = null;
 
 	public static function createOpenObservationScope(string $owner): \stdClass
@@ -169,6 +179,7 @@ final class Vibeoffice extends Engine\Controller
 		$scope->attempts = 0;
 		$scope->closedRecoveryOutstanding = null;
 		$scope->documentSession = null;
+		$scope->replacedSessionId = null;
 		$scope->platformSessionId = null;
 		$scope->diagnosticContext = null;
 		$scope->diagnosticContextInitialized = false;
@@ -178,6 +189,7 @@ final class Vibeoffice extends Engine\Controller
 		$scope->emitted = false;
 		$scope->configurationRequested = false;
 		$scope->routingSucceeded = false;
+		$scope->pullRetry = false;
 		$scope->protocolContext = new ProtocolCallContext();
 		$scope->protocolContext->beginOperation('open');
 
@@ -188,6 +200,20 @@ final class Vibeoffice extends Engine\Controller
 	{
 		$this->openObservationScope = $scope;
 		$this->ownsEngineOpenObservationScope = false;
+	}
+
+	public function setOriginalRecoveryNavigation(bool $available, bool $retry): void
+	{
+		$this->canRecoverOriginal = $available && !$retry;
+		$this->originalRecoveryRetry = $retry;
+	}
+
+	public function markPullRetryAttempt(): void
+	{
+		if ($this->openObservationScope !== null)
+		{
+			$this->openObservationScope->pullRetry = true;
+		}
 	}
 
 	public static function markOpenObservationFailure(
@@ -238,6 +264,7 @@ final class Vibeoffice extends Engine\Controller
 
 	private function startOpenViewFallback(DocumentSession $source, string $reason): void
 	{
+		$this->viewFallbackReason = $reason;
 		$scope = $this->openObservationScope;
 		if ($scope !== null)
 		{
@@ -311,6 +338,7 @@ final class Vibeoffice extends Engine\Controller
 			'attempts' => $scope->attempts,
 			'closed_recovery_outstanding' => $scope->closedRecoveryOutstanding ?? null,
 			'document_session_id' => $session instanceof DocumentSession ? (int)$session->getId() : null,
+			'replaced_session_id' => $scope->replacedSessionId ?? null,
 			'session_id' => $scope->platformSessionId,
 			'report_attempt_id' => $scope->diagnosticContext['report_attempt_id'] ?? null,
 			'attempt_id_source' => $scope->diagnosticContext['attempt_id_source'] ?? null,
@@ -319,11 +347,13 @@ final class Vibeoffice extends Engine\Controller
 			'document_correlation_id' => $documentCorrelationId,
 			'user_id' => $scope->userId,
 			'duration_ms' => max(0, (int)((hrtime(true) - $scope->startedAt) / 1_000_000)),
-		] + $refusal + $fallback);
+			'open_attempt_kind' => ($scope->pullRetry ?? false) ? 'pull_retry' : 'first',
+		] + $refusal + $fallback + ($scope->openRecovery ?? []));
 	}
 
 	private function beginObservedConfigAction(DocumentSession $session, callable $action): ?array
 	{
+		$this->initializeOpeningBudget();
 		$direct = $this->openObservationScope === null;
 		if ($direct)
 		{
@@ -333,6 +363,7 @@ final class Vibeoffice extends Engine\Controller
 		$scope->configurationRequested = true;
 		$scope->openRefusal = [];
 		$scope->viewFallback = [];
+		$scope->openRecovery = [];
 		$scope->viewFallbackStartAttempts = 0;
 		$scope->documentSession = $session;
 		$userId = (int)($this->getCurrentUser()?->getId() ?? 0);
@@ -425,7 +456,12 @@ final class Vibeoffice extends Engine\Controller
 			}
 			if (in_array($code, [
 				'vibeoffice_open_deadline', 'open_access_revoked', 'open_identity_mismatch',
-				'vibeoffice_session_closed',
+				'vibeoffice_session_closed', 'vibeoffice_transport_unknown',
+				SessionRegistry::ERROR_CODE_OPEN_SEALED, SessionRegistry::ERROR_CODE_OPEN_ATTEMPT_MISSING,
+				'connection_binding_pending', 'open_authority_mismatch', 'open_recovery_pending',
+				'open_recovery_budget_exhausted', 'open_recovery_unsupported', 'open_recovery_transport_unknown',
+				SessionRegistry::ERROR_CODE_OPEN_UNRESOLVED, SessionRegistry::ERROR_CODE_OPEN_EXPIRED,
+				'saved_state_unknown',
 			], true))
 			{
 				return $code;
@@ -558,8 +594,24 @@ final class Vibeoffice extends Engine\Controller
 			$this->openObservationScope = null;
 			$this->ownsEngineOpenObservationScope = false;
 		}
+		$closedDelivery = null;
+		if ($response instanceof \Bitrix\Main\HttpResponse && $response->getStatus() === 410)
+		{
+			$request = Context::getCurrent()->getRequest();
+			if ($request instanceof \Bitrix\Main\HttpRequest)
+			{
+				$closedDelivery = Document\Vibeoffice\Webhook\DepartingWindow::applyResponse($request, $response);
+			}
+		}
 		if ($this->webhookObservationScope !== null)
 		{
+			if ($closedDelivery !== null)
+			{
+				$this->webhookObservationScope->deliveryId = $closedDelivery;
+				$this->webhookObservationScope->authenticated = true;
+				$this->webhookObservationScope->source = 'departing';
+				$this->webhookObservationScope->code = Document\Vibeoffice\Webhook\DepartingWindow::CLOSED;
+			}
 			$this->finishWebhookObservationScope($response);
 		}
 	}
@@ -651,7 +703,7 @@ final class Vibeoffice extends Engine\Controller
 			$scope->result = 'error';
 			$scope->code ??= 'webhook_failed';
 		}
-		elseif ($status >= 400)
+		elseif ($status >= 400 && !in_array($scope->result, ['deferred', 'error'], true))
 		{
 			$scope->result = 'refused';
 			$scope->code ??= match ($status)
@@ -678,7 +730,7 @@ final class Vibeoffice extends Engine\Controller
 		}
 		$level = match ($scope->result)
 		{
-			'applied', 'duplicate', 'ignored' => 'info',
+			'applied', 'duplicate', 'ignored', 'deferred' => 'info',
 			'error' => 'error',
 			default => 'warning',
 		};
@@ -697,9 +749,26 @@ final class Vibeoffice extends Engine\Controller
 		$this->webhookObservationScope = null;
 	}
 
+	private function initializeOpeningBudget(): void
+	{
+		if ($this->openingBudget === null)
+		{
+			$milliseconds = $this->getConfiguration()->getOpeningBudgetMs();
+			if ($milliseconds > 0)
+			{
+				$this->openingBudget = new Document\Vibeoffice\OpeningBudget($milliseconds);
+			}
+		}
+	}
+
 	public function setOpeningBudget(Document\Vibeoffice\OpeningBudget $budget): void
 	{
 		$this->openingBudget ??= $budget;
+	}
+
+	public function getOpeningBudget(): ?Document\Vibeoffice\OpeningBudget
+	{
+		return $this->openingBudget;
 	}
 
 	/**
@@ -727,11 +796,17 @@ final class Vibeoffice extends Engine\Controller
 		return $this->capacityFallbackOutcome;
 	}
 
+	public function getViewFallbackReason(): ?string
+	{
+		return $this->viewFallbackReason;
+	}
+
 	private function resetCapacityFallback(): void
 	{
 		$this->capacityFallbackOutcome = null;
 		$this->capacitySourceFailure = null;
 		$this->originalOpenFailure = null;
+		$this->viewFallbackReason = null;
 		$this->registeredOpenAttempts = [];
 	}
 
@@ -741,14 +816,21 @@ final class Vibeoffice extends Engine\Controller
 			new ExactParameter(
 				DocumentSession::class,
 				'documentSession',
-				function($className, $documentSessionHash) {
+				function($className, $documentSessionHash, $documentSessionId = null) {
 					// Only vibeoffice sessions may enter this controller: an OnlyOffice/Flipchart
 					// session hash must not be openable/transformable through the vibeoffice flow
 					// (the "one document — one engine" invariant).
-					$session = DocumentSession::load([
+					$filter = [
 						'=EXTERNAL_HASH' => $documentSessionHash,
 						'=SERVICE' => Models\DocumentService::Vibeoffice->value,
-					]);
+					];
+					// The hash is shared by every participant of the document, so a caller that names
+					// its session by id gets exactly that row, not an arbitrary one on the same hash.
+					if (is_scalar($documentSessionId) && (int)$documentSessionId > 0)
+					{
+						$filter['=ID'] = (int)$documentSessionId;
+					}
+					$session = DocumentSession::load($filter);
 					if ($session === null && $this->openObservationScope?->configurationRequested)
 					{
 						$this->recordOpenRefusal(OpenRefusalReason::SessionMissing);
@@ -771,18 +853,16 @@ final class Vibeoffice extends Engine\Controller
 	public function configureActions()
 	{
 		return [
-			// Browser-initiated open/create flows: dropped CSRF as in OnlyOffice
-			// because they are reached through forward() from DocumentService.
 			'loadDocumentEditor' => [
 				'-prefilters' => [Csrf::class],
 			],
 			'loadDocumentEditorByViewSession' => [
-				'-prefilters' => [Csrf::class],
 				// The hash is shared by every participant of the document, so it alone must not
 				// authorize the view→edit transformation: only the owner of the view session may
 				// turn it into an edit session (the manager attributes the edit session to the
 				// current user). Same owner+hash guard as OnlyOffice.
 				'+prefilters' => [
+					new HttpMethod([HttpMethod::METHOD_POST]),
 					(new Document\OnlyOffice\Filters\DocumentSessionCheck())
 						->enableOwnerCheck()
 						->enableHashCheck(function(){
@@ -795,10 +875,10 @@ final class Vibeoffice extends Engine\Controller
 				'-prefilters' => [Csrf::class],
 			],
 			'loadCreateDocumentEditor' => [
-				'-prefilters' => [Csrf::class],
+				'+prefilters' => [new HttpMethod([HttpMethod::METHOD_POST])],
 			],
 			'createDocument' => [
-				'-prefilters' => [Csrf::class],
+				'+prefilters' => [new HttpMethod([HttpMethod::METHOD_POST])],
 			],
 			// Browser-initiated: the shell-component fetches the proxied DTO-EDITORCONFIG
 			// for an already-created session over a regular AJAX call (CSRF stays on).
@@ -811,6 +891,12 @@ final class Vibeoffice extends Engine\Controller
 				'+prefilters' => [
 					new HttpMethod([HttpMethod::METHOD_POST]),
 				],
+			],
+			'getRecoverySaveState' => [
+				'+prefilters' => [new HttpMethod([HttpMethod::METHOD_POST])],
+			],
+			'confirmClosedOutcome' => [
+				'+prefilters' => [new HttpMethod([HttpMethod::METHOD_POST])],
 			],
 			'getSavedRefusalReason' => [
 				'+prefilters' => [
@@ -965,7 +1051,7 @@ final class Vibeoffice extends Engine\Controller
 	 * A duplicate `X-VO-Delivery` is acknowledged with 2xx without re-processing.
 	 *
 	 * On a malformed delivery id or body we return 400; the signature failure paths return
-	 * 401 from the prefilter; on a processing failure we MUST return a non-2xx (500) so the
+	 * 401 from the prefilter; on a processing failure we MUST return a non-2xx so the
 	 * platform retries — the Engine error envelope alone keeps HTTP 200, which the platform
 	 * would treat as accepted (event loss). The body is parsed from the RAW (already
 	 * signature-verified) request, so critical webhook fields (`file_url`, `host_doc_key`,
@@ -1087,12 +1173,28 @@ final class Vibeoffice extends Engine\Controller
 		}
 		if (!$result->isSuccess())
 		{
+			$errors = $result->getErrors();
+			if (
+				$event === WebhookProcessor::EVENT_SAVED
+				&& $supportsSavedApplyAck
+				&& count($errors) === 1
+				&& $errors[0]->getCode() === WebhookProcessor::ERROR_SAVED_FILE_IN_TRASH
+			)
+			{
+				$response->setStatus('409 Conflict');
+				$this->webhookObservationScope->result = 'deferred';
+				$this->webhookObservationScope->code = 'file_in_trash';
+				$this->addErrors($errors);
+
+				return null;
+			}
 			// Do NOT acknowledge: a bare error envelope keeps HTTP 200, which the platform
-			// reads as accepted. Force a non-2xx so the (idempotent) delivery is retried.
-			$response->setStatus('500 Internal Server Error');
+			// reads as accepted. Force a 4xx so the (idempotent) delivery is retried and the cloud
+			// web server does not replace the JSON body with its 5xx page.
+			$response->setStatus('409 Conflict');
 			$this->webhookObservationScope->result = 'error';
 			$this->webhookObservationScope->code = 'webhook_failed';
-			$this->addErrors($result->getErrors());
+			$this->addErrors($errors);
 
 			return null;
 		}
@@ -1103,7 +1205,7 @@ final class Vibeoffice extends Engine\Controller
 				&& ($ack['outcome'] ?? null) === DeliveryTable::OUTCOME_REFUSED
 				&& ($ack['reason'] ?? null) === 'file_missing'))
 			{
-				$response->setStatus('500 Internal Server Error');
+				$response->setStatus('409 Conflict');
 				$this->webhookObservationScope->result = 'error';
 				$this->webhookObservationScope->code = 'vibeoffice_saved_not_applied';
 				$this->addError(new Error('Saved content is not committed.', 'vibeoffice_saved_not_applied'));
@@ -1189,6 +1291,18 @@ final class Vibeoffice extends Engine\Controller
 		array $analytics = [],
 	): ?array
 	{
+		if (PortalReadiness::isConnecting())
+		{
+			CloudAutoConnectJournal::requestImmediateAttempt();
+			Loc::loadMessages(__FILE__);
+			$this->addError(new Error(
+				Loc::getMessage('DISK_CONTROLLER_VIBEOFFICE_ERROR_CONNECTING'),
+				'vibeoffice_connecting',
+			));
+
+			return null;
+		}
+
 		$newFile = $this->createDocument($typeFile, $targetFolder, $analytics);
 		if (!$newFile)
 		{
@@ -1214,6 +1328,12 @@ final class Vibeoffice extends Engine\Controller
 	): ?HttpResponse
 	{
 		$this->openLoadActionStarted = true;
+		$this->initializeOpeningBudget();
+		if (PortalReadiness::isConnecting())
+		{
+			return $this->connectingResponse(null, null, null);
+		}
+
 		$newFile = $this->createDocument($typeFile, $targetFolder, $analytics);
 		if (!$newFile)
 		{
@@ -1260,6 +1380,8 @@ final class Vibeoffice extends Engine\Controller
 	): ?HttpResponse
 	{
 		$this->openLoadActionStarted = true;
+		$this->initializeOpeningBudget();
+		$directOpen = $attachedObject === null;
 		// Double rights check (File + AttachedObject), identical to OnlyOffice.
 		$canEdit = false;
 		if ($attachedObject && !$attachedObject->canUpdate(User::resolveUserId($this->getCurrentUser())))
@@ -1300,7 +1422,14 @@ final class Vibeoffice extends Engine\Controller
 			? DocumentSession::TYPE_EDIT
 			: DocumentSession::TYPE_VIEW;
 
-		return $this->loadDocumentEditor($object, $selection['version'], $attachedObject, $type, $editorMode);
+		return $this->loadDocumentEditor(
+			$object,
+			$selection['version'],
+			$attachedObject,
+			$type,
+			$editorMode,
+			directOpen: $directOpen,
+		);
 	}
 
 	public function loadDocumentViewerAction(
@@ -1311,6 +1440,7 @@ final class Vibeoffice extends Engine\Controller
 	): ?HttpResponse
 	{
 		$this->openLoadActionStarted = true;
+		$this->initializeOpeningBudget();
 		if ($object && $version && $object->getId() !== $version->getObjectId())
 		{
 			$object = null;
@@ -1399,6 +1529,7 @@ final class Vibeoffice extends Engine\Controller
 	public function loadDocumentEditorByViewSessionAction(Models\DocumentSession $documentSession): ?HttpResponse
 	{
 		$this->openLoadActionStarted = true;
+		$this->initializeOpeningBudget();
 		if (!$documentSession->isView())
 		{
 			$this->addError(new Error('Could not work with session with {edit} type.'));
@@ -1426,6 +1557,14 @@ final class Vibeoffice extends Engine\Controller
 		{
 			return $this->showNotFoundPageAction();
 		}
+		if (PortalReadiness::isConnecting())
+		{
+			return $this->connectingResponse(
+				$documentSession->getFile(),
+				$selection['version'],
+				$documentSession->getContext()?->getAttachedObject(),
+			);
+		}
 
 		$sessionManager = $this->getSessionManager();
 		$sessionManager
@@ -1443,9 +1582,14 @@ final class Vibeoffice extends Engine\Controller
 			));
 			if (!$admission->isSuccess())
 			{
-				$this->addErrors($admission->getErrors());
+				$context = $documentSession->getContext();
+				$isDirectOpen = !$documentSession->getExternalLinkId()
+					&& !$context?->getExternalLinkId() && !$context?->getAttachedObjectId();
 
-				return null;
+				return $this->editAdmissionFailureResponse(
+					$admission, $selection['file'], $context?->getAttachedObject(), $isDirectOpen,
+					viewSession: $documentSession,
+				);
 			}
 			$createdSession = $admission->getData()['session'];
 		}
@@ -1489,6 +1633,18 @@ final class Vibeoffice extends Engine\Controller
 
 		// The platform `open`/join and the DTO-EDITORCONFIG delivery happen in
 		// `getEditorConfig` once the shell-component resolves; see loadDocumentEditor().
+		$this->trustedOpening = [
+			'channel' => 'internal',
+			'objectId' => (int)$file->getId(),
+			'attachedObjectId' => (int)$createdSession->getContext()?->getAttachedObjectId(),
+			'versionId' => (int)$createdSession->getVersionId(),
+			'type' => $createdSession->getType(),
+			'editorMode' => Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
+			'openingBudget' => $this->openingBudget?->toArray(),
+			'budgetIssuedAt' => microtime(true),
+			'operationStartedAt' => Document\Vibeoffice\OpeningOperation::startedAtRequest()->startedAt(),
+		];
+
 		return $this->redirectToShell($createdSession, $sessionManager->getRestrictionOutcome());
 	}
 
@@ -1498,6 +1654,7 @@ final class Vibeoffice extends Engine\Controller
 		?Disk\AttachedObject $attachedObject,
 		int $type,
 		int $editorMode = Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
+		bool $directOpen = false,
 	): ?HttpResponse
 	{
 		if (!$object && !$attachedObject && !$version)
@@ -1533,6 +1690,10 @@ final class Vibeoffice extends Engine\Controller
 		{
 			$type = DocumentSession::TYPE_VIEW;
 		}
+		if (PortalReadiness::isConnecting())
+		{
+			return $this->connectingResponse($file, $selection['version'], $attachedObject);
+		}
 
 		$trackedObjectManager = Driver::getInstance()->getTrackedObjectManager();
 		if ($attachedObject)
@@ -1555,16 +1716,18 @@ final class Vibeoffice extends Engine\Controller
 			->setVersion($selection['version'])
 			->setAttachedObject($attachedObject)
 		;
-		if ($sessionManager->requiresSharedAdmission())
+		$sharedAdmission = $sessionManager->requiresSharedAdmission();
+		if ($sharedAdmission)
 		{
-			$admission = $sessionManager->admitSharedEdit($this->openingBudget ??= new Document\Vibeoffice\OpeningBudget(
-				ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
-			));
+			$admission = $sessionManager->admitSharedEdit(
+				$this->openingBudget ??= new Document\Vibeoffice\OpeningBudget(
+					ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
+				),
+				Document\Vibeoffice\PullRetryMark::fromRequest($this->getRequest()),
+			);
 			if (!$admission->isSuccess())
 			{
-				$this->addErrors($admission->getErrors());
-
-				return null;
+				return $this->editAdmissionFailureResponse($admission, $file, $attachedObject, $directOpen, $editorMode);
 			}
 			$documentSession = $admission->getData()['session'];
 		}
@@ -1586,6 +1749,7 @@ final class Vibeoffice extends Engine\Controller
 
 					return null;
 				}
+				$sessionManager->persistInitialEditorMode($documentSession, $editorMode);
 			}
 			finally
 			{
@@ -1595,14 +1759,8 @@ final class Vibeoffice extends Engine\Controller
 
 		$restrictionOutcome = $sessionManager->getRestrictionOutcome();
 
-		// Point #4 (messenger-call, compact editor): the config channel (getEditorConfigAction)
-		// resolves the session by hash alone, so the editorMode of this load* action cannot reach
-		// buildOpenBody directly — persist it into the session CONTEXT (under the reserved `vo` key)
-		// so buildOpenBody can read it back and inject `editor.ui.mode="compact"`. Only a compact
-		// request is stored (fail-safe: absence means the full editor); a live-session join keeps the
-		// mode of the FIRST open, which matches the platform persisting `ui_mode` from that first open.
-		// Best-effort: a failed persist must not fail the open (the session is already usable).
-		if ($editorMode === Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_COMPACT)
+		if ($sharedAdmission && empty($admission->getData()['resumed'])
+			&& $editorMode === Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_COMPACT)
 		{
 			$sessionManager->persistSessionMetadata($documentSession, [
 				Document\Vibeoffice\DocumentSessionManager::CONTEXT_VO_EDITOR_MODE_KEY => $editorMode,
@@ -1625,6 +1783,7 @@ final class Vibeoffice extends Engine\Controller
 			'editorMode' => $editorMode,
 			'openingBudget' => $this->openingBudget?->toArray(),
 			'budgetIssuedAt' => microtime(true),
+			'operationStartedAt' => Document\Vibeoffice\OpeningOperation::startedAtRequest()->startedAt(),
 		];
 
 		return $this->redirectToShell($documentSession, $restrictionOutcome);
@@ -1695,6 +1854,46 @@ final class Vibeoffice extends Engine\Controller
 		}
 
 		return $this->buildEditorConfig($documentSession, $this->canDownloadByCurrentUser($documentSession));
+	}
+
+	public function getRecoverySaveStateAction(
+		int $documentSessionId,
+		string $documentSessionHash,
+		string $platformSessionId,
+		?string $editorKey = null,
+	): ?array
+	{
+		$session = $this->loadExactRefusalSession($documentSessionId, $documentSessionHash);
+		$userId = User::resolveUserId($this->getCurrentUser());
+		if (!$session?->isEdit() || $userId <= 0 || !$session->belongsToUser($userId))
+		{
+			return $this->showNotFoundConfig();
+		}
+
+		return (new Document\Vibeoffice\RecoverySaveState())->resolve(
+			$session,
+			$platformSessionId,
+			fn(?int $shortLinkId): bool => $this->canAccessRecoverySaveState($session, $userId, $shortLinkId),
+			$editorKey,
+		) ?? $this->showNotFoundConfig();
+	}
+
+	private function canAccessRecoverySaveState(DocumentSession $session, int $userId, ?int $shortLinkId): bool
+	{
+		if ($shortLinkId !== null)
+		{
+			return ShortLinkOpening::canRecoverEditSession($shortLinkId, $session, $userId);
+		}
+
+		$context = $session->getContext();
+		$externalLinkId = $session->getExternalLinkId() ?? $context?->getExternalLinkId();
+		$link = $context?->getExternalLink();
+
+		return $externalLinkId !== null
+			? $link instanceof ExternalLink && (int)$link->getId() === $externalLinkId
+				&& $link->allowEdit() && $this->canAccessExternalSession($session, $link)
+			: $this->canAccessSession($session) || $this->resolveUnifiedLinkAccessLevel($session)->canEdit()
+		;
 	}
 
 	public function getSavedRefusalReasonAction(int $documentSessionId, string $documentSessionHash): ?array
@@ -2133,6 +2332,27 @@ final class Vibeoffice extends Engine\Controller
 			canDownload: $canDownload,
 			policy: OpenRetryPolicy::singleAttempt(),
 		);
+		if (!$openResult->isSuccess() && SessionRegistry::isReplaceableExpiredOpen($openResult))
+		{
+			$replacement = $this->replaceExpiredOpenSession($documentSession);
+			if ($replacement !== null)
+			{
+				if ($this->openObservationScope !== null)
+				{
+					$this->openObservationScope->documentSession = $replacement;
+					$this->openObservationScope->replacedSessionId = (int)$documentSession->getId();
+					$this->openObservationScope->openRefusal = [];
+				}
+				$documentSession = $replacement;
+				$openResult = $this->openDocumentSession(
+					documentSession: $documentSession,
+					file: $file,
+					withDocumentSource: $withDocumentSource,
+					canDownload: $canDownload,
+					policy: OpenRetryPolicy::singleAttempt(),
+				);
+			}
+		}
 		if (!$openResult->isSuccess())
 		{
 			if ($documentSession->isEdit() && $this->isVerifiedCapacityFailure($this->originalOpenFailure))
@@ -2767,6 +2987,8 @@ final class Vibeoffice extends Engine\Controller
 		bool $validateFresh = false,
 		bool $restartClosedOnce = true,
 		?string $reopenOwner = null,
+		bool $recoverStale = true,
+		?string $confirmedClosedToken = null,
 	): Result
 	{
 		$registry ??= new SessionRegistry(
@@ -2797,13 +3019,45 @@ final class Vibeoffice extends Engine\Controller
 		{
 			return (new Result())->addError(new Error('Unknown editing scope version.', SessionRegistry::ERROR_CODE_FAILED));
 		}
+		$recoveryBinding = null;
+		if ($scopeVersion !== 1)
+		{
+			$freshRecoverySession = DocumentSession::loadById((int)$documentSession->getId()) ?? $documentSession;
+			$recoveryVo = Document\Vibeoffice\DocumentSessionManager::extractVoMetadata($freshRecoverySession);
+			$hasOpenDebt = OpenAttemptState::protectsCarrier($recoveryVo);
+			$statusDeadline = $policy->getBudgetSeconds() > 0 ? $deadline : $this->openingBudget?->deadlineForOpen();
+			$bindingResult = (new Document\Vibeoffice\OpenRecoveryBinding($this->getConfiguration()))
+				->load($client, $hasOpenDebt, $statusDeadline);
+			if (!$bindingResult->isSuccess())
+			{
+				return $bindingResult;
+			}
+			$recoveryBinding = ($bindingResult->getData()['available'] ?? false) ? $bindingResult->getData() : null;
+		}
+		$shortLinkId = null;
 		if ($scopeVersion === 1)
 		{
+			if ($confirmedClosedToken !== null)
+			{
+				return (new Result())->addError(new Error('Editing scope changed.', OpenFailureCode::InProgress->value));
+			}
+			if ($validateFresh && $this->canRecoverOriginal && (int)$persistedState['EDIT_FENCE_STATE'] === 2)
+			{
+				$recovery = $this->recoverStuckOriginal($documentSession, $client);
+				if ($recovery !== null)
+				{
+					return $recovery;
+				}
+			}
 			$beginResult = $registry->prepareSharedOpen($documentSession, $body);
 			$restartClosedOnce = false;
 		}
 		else
 		{
+			$shortLinkId = $documentSession->isEdit() && $this->shortLinkOpening !== null
+				? (int)$this->shortLinkOpening->getExternalLink()->getId()
+				: null
+			;
 			$beginResult = $this->beginOpenWithRetries(
 				$registry,
 				$documentSession,
@@ -2813,11 +3067,24 @@ final class Vibeoffice extends Engine\Controller
 				$lockSleeper,
 				$deadline,
 				$reopenOwner,
-				$this->resolveOpenParticipant($body),
+				$this->resolveOpenParticipant($body, $shortLinkId),
+				$shortLinkId,
+				$confirmedClosedToken,
 			);
 		}
 		if (!$beginResult->isSuccess())
 		{
+			if ($recoverStale && $recoveryBinding !== null && $this->isRecoverableOpenFailure($beginResult))
+			{
+				return $this->observeOpenRecoveryResult($this->recoverRegisteredOpen(
+					$documentSession, $client, $body, $registry, $recoveryBinding, null,
+					$shortLinkId, $policy, $clock, $lockSleeper,
+				));
+			}
+			if ($this->isLocalOpenSealRefusal($beginResult))
+			{
+				return $this->observeOpenRecoveryResult($beginResult);
+			}
 			$this->recordOpenRegistryRefusal(OpenRefusalReason::RegistrationFailed, $beginResult, $registry);
 
 			return $beginResult;
@@ -2829,9 +3096,25 @@ final class Vibeoffice extends Engine\Controller
 			$this->openObservationScope->closedRecoveryOutstanding = $reservation['closedRecoveryOutstanding'];
 		}
 		$openToken = $reservation['openToken'];
+		$addressedCloseReplay = ($reservation['addressedCloseReplay'] ?? false) === true;
 		$this->registeredOpenAttempts[] = Document\Vibeoffice\DocumentSessionManager::snapshotSession($documentSession)
 			+ ['openToken' => $openToken];
-		$body = $beginResult->getData()['body'] ?? $body;
+		$currentBody = $reservation['body'] ?? $body;
+		$body = $reservation['replayBody'] ?? $currentBody;
+		if ($addressedCloseReplay && array_key_exists('url', $body['document'] ?? []))
+		{
+			$body['document']['url'] = $this->resignReplayedSourceUrl($documentSession, $body, $currentBody);
+		}
+		$replayBody = null;
+		if ($scopeVersion === 0 && $shortLinkId === null && !(int)$documentSession->getExternalLinkId())
+		{
+			$replayBody = $body;
+			if (array_key_exists('url', $replayBody['document'] ?? []))
+			{
+				// The source signature is generated anew. Keep its place for the original fingerprint.
+				$replayBody['document']['url'] = null;
+			}
+		}
 		$body['host_open_id'] = $openToken;
 		// The origin is the snapshot of the reservation; a body reused by a reopen must not keep the old one.
 		unset($body['client']['origin']);
@@ -2854,11 +3137,47 @@ final class Vibeoffice extends Engine\Controller
 				SessionRegistry::ERROR_CODE_OPEN_UNRESOLVED,
 			));
 		}
+		// A send of an attempt started before document.source_version is bound to the request without it.
+		$sourcelessBody = $this->withoutSourceVersion($documentSession, $body);
+		$sourcelessFingerprint = $sourcelessBody === null
+			? null
+			: $this->fingerprintOpen($client, $documentSession, $hostDocKey, $sourcelessBody)
+		;
 		$trustedTransport = !$client instanceof ProtocolClient || $client->isTrustedTransport();
 		$right = null;
 		$finalization = null;
-		$admit = function () use ($registry, $openToken, $fingerprint, &$right): Result {
-			$admission = $registry->admitOpenSend($openToken, $fingerprint);
+		$unsupportedRefusal = false;
+		$sealedRefusal = null;
+		$canMarkOpenSealed = $scopeVersion === 0 && $documentSession->isView() && $trustedTransport;
+		$admit = function () use ($registry, $openToken, $fingerprint, $recoveryBinding, $body, $replayBody,
+			$sourcelessBody, $sourcelessFingerprint, $client, $documentSession, $hostDocKey, &$right): Result {
+			if ($recoveryBinding === null)
+			{
+				$admission = $registry->admitOpenSend($openToken, $fingerprint, $replayBody, $sourcelessFingerprint);
+				if ($admission->isSuccess() && ($admission->getData()['sourceVersionDropped'] ?? false) === true)
+				{
+					$admission->setData($admission->getData() + ['body' => $sourcelessBody]);
+				}
+			}
+			else
+			{
+				$admission = $registry->admitOpenSendWithRecovery($openToken, $recoveryBinding, $body,
+					function (array &$request, ?array $recovery) use ($client, $documentSession, $hostDocKey): ?string {
+						if (($recovery['originProtocol'] ?? null) === 1 && !$documentSession->isVersion()
+							&& isset($request['document']['url']))
+						{
+							$request['document']['url'] = $this->resignRecoveredSourceUrl(
+								$documentSession,
+								$request,
+								$recovery,
+							);
+						}
+
+						return $this->fingerprintOpen($client, $documentSession, $hostDocKey, $request);
+					}, $replayBody,
+					fn(array $request): ?array => $this->withoutSourceVersion($documentSession, $request),
+				);
+			}
 			$right = $admission->isSuccess() ? $admission->getData()['right'] : null;
 			if (!$admission->isSuccess())
 			{
@@ -2871,14 +3190,25 @@ final class Vibeoffice extends Engine\Controller
 			$registry,
 			$hostDocKey,
 			$trustedTransport,
+			$canMarkOpenSealed,
 			&$right,
 			&$finalization,
-		): void {
+			&$unsupportedRefusal,
+			&$sealedRefusal,
+		): ?array {
 			$sendRight = $right;
 			$right = null;
-			$finalization = $this->settleFailedSend($registry, $hostDocKey, $sendRight, $sendResult, $trustedTransport)
-				?? $finalization
-			;
+			if ($canMarkOpenSealed && $sendRight !== null && $this->isVerifiedOpenSeal($sendResult))
+			{
+				$sealedRefusal = $registry->markOpenSealed($sendRight);
+				return null;
+			}
+			$unsupportedRefusal = $trustedTransport && $this->isUnsupportedOpenRecovery($sendResult);
+			$finalization = $this->settleFailedSend(
+				$registry, $hostDocKey, $sendRight, $sendResult, $trustedTransport,
+			) ?? $finalization;
+
+			return $finalization;
 		};
 		try
 		{
@@ -2889,10 +3219,11 @@ final class Vibeoffice extends Engine\Controller
 				$policy,
 				$clock,
 				deadline: $deadline,
-				validateFresh: $validateFresh,
+				validateFresh: $validateFresh || $addressedCloseReplay,
 				admitSend: $admit,
 				settleSend: $settle,
 			);
+			$this->recordUnsupportedOpenRecovery($openResult);
 			if ($openResult->isSuccess())
 			{
 				$sendRight = $right;
@@ -2919,6 +3250,85 @@ final class Vibeoffice extends Engine\Controller
 				'vibeoffice_transport_unknown',
 				['responseVerified' => false],
 			));
+		}
+		if ($sealedRefusal !== null)
+		{
+			$openResult = $sealedRefusal;
+		}
+		if (($finalization['legacyTerminal'] ?? false) === true)
+		{
+			$openResult = (new Result())->addError(new Error(
+				'The Vibeoffice session was closed while opening.', 'vibeoffice_session_closed',
+			));
+			$this->openFinalizations ??= new \WeakMap();
+			$this->openFinalizations[$openResult] = $finalization;
+
+			return $this->cancelRegisteredOpen($registry, $openToken, $hostDocKey, $openResult, $documentSession);
+		}
+
+		if ($unsupportedRefusal)
+		{
+			return $this->cancelRegisteredOpen(
+				$registry, $openToken, $hostDocKey, $openResult, $documentSession, definitiveRefusal: true, discardAttempt: true,
+			);
+		}
+
+		if ($restartClosedOnce && ($finalization['addressedCloseConfirmed'] ?? false))
+		{
+			$access = $this->validateFreshOpenSession($documentSession);
+			if (!$access->isSuccess())
+			{
+				return $access;
+			}
+			$fresh = DocumentSession::loadById($documentSession->getId());
+			$file = $fresh?->getFile();
+			if (!$fresh || !$file)
+			{
+				return (new Result())->addError(new Error('Vibeoffice session is unavailable.', 'open_identity_mismatch'));
+			}
+			$storage = $file->getStorage();
+			if (!$storage)
+			{
+				return (new Result())->addError(new Error('Vibeoffice access was revoked.', 'open_access_revoked'));
+			}
+			if ($this->unifiedLinkAccessLevel !== null)
+			{
+				$this->unifiedLinkAccessLevel = $this->resolveConfigAccessLevel($fresh);
+			}
+			$level = $this->unifiedLinkAccessLevel;
+			$security = $storage->getProxyType()->getSecurityContextByUser($this->getCurrentUser()?->getId());
+			if ($security instanceof Disk\Security\DiskSecurityContext)
+			{
+				$security->checkUnifiedLink($level !== null);
+			}
+			$allowed = $level === null
+				? ($fresh->isEdit() ? $fresh->canEdit($security) : $fresh->canRead($security))
+				: ($fresh->isEdit() ? $level->canEdit() : $level->canRead());
+			if (!$allowed)
+			{
+				return (new Result())->addError(new Error('Vibeoffice access was revoked.', 'open_access_revoked'));
+			}
+			ServiceLocator::getInstance()->get(DownloadAccess::class)->invalidateObjectOption((int)$file->getRealObjectId());
+			$canDownload = ($currentBody['document']['permissions']['download'] ?? true)
+				&& ($level?->canEdit() || $file->canDownload($security));
+			$freshBody = $this->buildOpenBody($fresh, $file, isset($currentBody['document']['url']), $canDownload);
+
+			return $this->openRegisteredDocumentSession(
+				$fresh, $client, $freshBody, $policy, $registry, $clock, $lockSleeper,
+				validateFresh: true, restartClosedOnce: false, recoverStale: $recoverStale,
+				confirmedClosedToken: $openToken,
+			);
+		}
+		if ($recoverStale && $recoveryBinding !== null && $this->isRecoverableOpenFailure($openResult))
+		{
+			return $this->observeOpenRecoveryResult($this->recoverRegisteredOpen(
+				$documentSession, $client, $body, $registry, $recoveryBinding, $openToken,
+				$shortLinkId, $policy, $clock, $lockSleeper,
+			));
+		}
+		if ($sealedRefusal !== null || $this->isLocalOpenSealRefusal($openResult))
+		{
+			return $this->observeOpenRecoveryResult($openResult);
 		}
 		if ($finalization !== null)
 		{
@@ -2971,6 +3381,41 @@ final class Vibeoffice extends Engine\Controller
 			return $openResult;
 		}
 
+		if ($scopeVersion === 1 && $trustedTransport && $validateFresh
+			&& $this->sourceChangedDuringPull($documentSession, $openResult))
+		{
+			$refused = $registry->refuseOpen($openToken);
+			if ($refused->isSuccess() && ($refused->getData()['marked'] ?? false) === true)
+			{
+				// A new admission signs the current source. The request bound to this token stays immutable.
+				return (new Result())->addError(new Error(
+					'The source changed while opening.', OpenFailureCode::InProgress->value,
+					['hostCode' => OpenFailureCode::SOURCE_CHANGED],
+				));
+			}
+		}
+
+		if ($scopeVersion === 1 && $validateFresh && $this->canRecoverOriginal
+			&& (($openResult->getData()['stuckOriginalOpen'] ?? false) === true
+				|| in_array($registry->getOpenRefusalDiagnostics($openResult)['registry_reason'] ?? null, [
+					'token_expired', 'attempt_stopped', 'outstanding_limit_reached',
+				], true)))
+		{
+			$recovery = $this->recoverStuckOriginal($documentSession, $client, $openResult);
+			if ($recovery !== null)
+			{
+				return $recovery;
+			}
+		}
+		if ($scopeVersion === 1 && $trustedTransport && $validateFresh
+			&& $client instanceof Document\Vibeoffice\Clients\SaveRecoveryClientInterface)
+		{
+			$recovery = $this->recoverRefusedSave($documentSession, $client, $openResult, $registry, $openToken);
+			if ($recovery !== null)
+			{
+				return $recovery;
+			}
+		}
 		if ($scopeVersion === 1 && $trustedTransport
 			&& ($openResult->getData()['temporaryOpenConflict'] ?? false) === true)
 		{
@@ -2993,6 +3438,121 @@ final class Vibeoffice extends Engine\Controller
 			? $this->cancelRegisteredOpen($registry, $openToken, $hostDocKey, $openResult, $documentSession)
 			: $openResult
 		;
+	}
+
+	private function sourceChangedDuringPull(DocumentSession $session, Result $openResult): bool
+	{
+		$sentVersion = $openResult->getData()['sentSourceVersion'] ?? null;
+		if (!$session->isEdit() || $session->isVersion() || !is_string($sentVersion)
+			|| $this->originalOpenFailure === null || count($this->originalOpenFailure->getErrors()) !== 1)
+		{
+			return false;
+		}
+
+		$answer = $this->originalOpenFailure->getErrors()[0]->getCustomData();
+		if (!is_array($answer) || ($answer['responseVerified'] ?? null) !== true
+			|| ($answer['httpStatus'] ?? null) !== 502 || ($answer['platformCode'] ?? null) !== 'pull_failed')
+		{
+			return false;
+		}
+
+		$current = $this->fetchMasterSource((int)$session->getObjectId());
+		return $current !== null && (int)$current['DELETED_TYPE'] === Disk\Internals\ObjectTable::DELETED_TYPE_NONE
+			&& $current['GLOBAL_CONTENT_VERSION'] !== null && (int)$current['FILE_ID'] > 0
+			&& !hash_equals(EgressUrlSignatureCheck::sourceVersion(
+				(int)$current['FILE_ID'], (int)$current['GLOBAL_CONTENT_VERSION'],
+			), $sentVersion);
+	}
+
+	private function isStuckOriginalOpen(Result $result): bool
+	{
+		$errors = $result->getErrors();
+		$answer = count($errors) === 1 ? $errors[0]->getCustomData() : null;
+		if (!is_array($answer) || ($answer['responseVerified'] ?? null) !== true)
+		{
+			return false;
+		}
+
+		return match ([$answer['httpStatus'] ?? null, $answer['platformCode'] ?? null])
+		{
+			[410, 'open_operation_sealed'], [410, 'document_key_retired'], [410, 'open_session_expired'],
+			[409, 'open_operation_recovery_required'], [409, 'open_session_closed'] => true,
+			default => false,
+		};
+	}
+
+	private function recoverStuckOriginal(
+		DocumentSession $session,
+		ProtocolClientInterface $client,
+		?Result $openFailure = null,
+	): ?Result
+	{
+		if (!$client instanceof Document\Vibeoffice\Clients\RetainedRetirementClientInterface)
+		{
+			return null;
+		}
+		try
+		{
+			return (new Document\Vibeoffice\StuckOriginalRecovery())->tryRecover(
+				$session, $client, $this->openingBudget?->deadlineForOpen() ?? hrtime(true) / 1e9 + 3,
+				fn(): Result => $this->validateFreshOpenSession($session),
+				$openFailure,
+			);
+		}
+		catch (\Throwable)
+		{
+			return $openFailure;
+		}
+	}
+
+	private function recoverRefusedSave(
+		DocumentSession $session,
+		Document\Vibeoffice\Clients\SaveRecoveryClientInterface $client,
+		Result $openResult,
+		SessionRegistry $registry,
+		string $openToken,
+	): ?Result
+	{
+		$error = $this->firstOpenError($openResult->getErrors());
+		$raw = $this->originalOpenFailure === null
+			? null : $this->firstOpenError($this->originalOpenFailure->getErrors())?->getCustomData();
+		if (!is_array($raw) || ($raw['responseVerified'] ?? null) !== true)
+		{
+			return null;
+		}
+		$platformAlreadyRetired = ($raw['httpStatus'] ?? null) === 410
+			&& ($raw['platformCode'] ?? null) === 'document_key_retired';
+		$saveRefused = $error?->getCode() === OpenFailureCode::SaveRefused->value
+			&& ($raw['httpStatus'] ?? null) === 409 && ($raw['platformCode'] ?? null) === 'save_refused';
+		if ((!$platformAlreadyRetired && !$saveRefused) || !$session->isEdit() || $session->isVersion())
+		{
+			return null;
+		}
+
+		try
+		{
+			// The answered OPEN never joined a placement. Remove only this attempt from the pending debt.
+			$refused = $registry->refuseOpen($openToken);
+			if (!$refused->isSuccess() || ($refused->getData()['marked'] ?? false) !== true)
+			{
+				return null;
+			}
+			$deadline = $this->openingBudget?->deadlineForOpen() ?? hrtime(true) / 1e9 + 2;
+
+			return (new Document\Vibeoffice\SaveRecovery())->tryRecover(
+				$session,
+				$client,
+				$deadline,
+				fn(): Result => $this->validateFreshOpenSession($session),
+				platformAlreadyRetired: $platformAlreadyRetired,
+				openingDeadline: $this->openingBudget?->deadlineForOpen(),
+				allowRetiredKeyWithoutCopy: !$this->originalRecoveryRetry,
+			);
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
 	}
 
 	/**
@@ -3047,7 +3607,9 @@ final class Vibeoffice extends Engine\Controller
 		$data = $error?->getCustomData();
 		$data = is_array($data) ? $data : [];
 		$notSent = ($data['requestSent'] ?? null) === false;
-		$answered = $trustedTransport && ($data['responseVerified'] ?? null) === true;
+		$gatewayWithoutOutcome = in_array($data['httpStatus'] ?? null, [502, 504], true)
+			&& ($data['platformCode'] ?? null) === null;
+		$answered = $trustedTransport && ($data['responseVerified'] ?? null) === true && !$gatewayWithoutOutcome;
 		$candidate = null;
 		if ($answered && $error !== null)
 		{
@@ -3065,13 +3627,24 @@ final class Vibeoffice extends Engine\Controller
 			$settled = $finalizer->withDocumentTransaction(
 				$hostDocKey,
 				static function () use ($registry, $right, $answered, $notSent, $candidate, $finalizer): Result {
-					$settle = $registry->settleOpenSend($right, $answered || $notSent, $candidate);
-					if (!$settle->isSuccess() || !$settle->getData()['finalized'])
+					$settle = $registry->settleOpenSend($right, $answered || $notSent, $candidate,
+						finalizeLegacyTerminal: $answered || $notSent);
+					if (!$settle->isSuccess())
+					{
+						return $settle;
+					}
+					$ids = $settle->getData()['sessionIds'];
+					if ($settle->getData()['addressedCloseExpired'] ?? false)
+					{
+						$ids[] = $right->getDocumentSessionId();
+					}
+					if ($ids === [])
 					{
 						return $settle;
 					}
 					$finalize = $finalizer->finalizeSessions(
-						$registry->getTerminatedSessionIds($settle->getData()['sessionIds']),
+						($settle->getData()['legacyTerminal'] ?? false) === true
+							? $ids : $registry->getTerminatedSessionIds($ids),
 					);
 
 					return $finalize->isSuccess() ? $settle : $finalize;
@@ -3083,7 +3656,17 @@ final class Vibeoffice extends Engine\Controller
 			return null;
 		}
 
-		return $settled->isSuccess() && $settled->getData()['finalized'] ? $settled->getData() : null;
+		if (!$settled->isSuccess())
+		{
+			return null;
+		}
+		$outcome = $settled->getData();
+		if ($outcome['addressedCloseConfirmed'] ?? false)
+		{
+			return $outcome;
+		}
+
+		return $outcome['finalized'] ? $outcome : null;
 	}
 
 	/**
@@ -3139,6 +3722,8 @@ final class Vibeoffice extends Engine\Controller
 		float $deadline,
 		?string $reopenOwner = null,
 		?string $participant = null,
+		?int $shortLinkId = null,
+		?string $confirmedClosedToken = null,
 	): Result
 	{
 		$attempt = 0;
@@ -3146,8 +3731,10 @@ final class Vibeoffice extends Engine\Controller
 		{
 			$attempt++;
 			$beginResult = $reopenOwner === null
-				? $registry->beginOrResumeOpen($documentSession, $hostDocKey, $participant)
-				: $registry->beginReopen($documentSession, $hostDocKey, $reopenOwner, $participant)
+				? $registry->beginOrResumeOpen(
+					$documentSession, $hostDocKey, $participant, $shortLinkId, $confirmedClosedToken,
+				)
+				: $registry->beginReopen($documentSession, $hostDocKey, $reopenOwner, $participant, $shortLinkId)
 			;
 			if ($beginResult->isSuccess() || !$this->isDocumentLockTimeout($beginResult))
 			{
@@ -3170,11 +3757,21 @@ final class Vibeoffice extends Engine\Controller
 	 * Who the open speaks for: visitors of one public link share the local session, but each of them opens
 	 * with a user of its own, and the attempt of one must be neither resumed by nor block another.
 	 */
-	private function resolveOpenParticipant(array $body): ?string
+	private function resolveOpenParticipant(array $body, ?int $shortLinkId): ?string
 	{
 		$userId = $body['user']['id'] ?? null;
+		if (!is_string($userId) || $userId === '')
+		{
+			return null;
+		}
 
-		return is_string($userId) && $userId !== '' ? OpenFingerprint::digest(['open-participant', $userId]) : null;
+		$identity = ['open-participant', $userId];
+		if ($shortLinkId !== null)
+		{
+			$identity[] = (string)$shortLinkId;
+		}
+
+		return OpenFingerprint::digest($identity);
 	}
 
 	private function isDocumentLockTimeout(Result $result): bool
@@ -3202,6 +3799,7 @@ final class Vibeoffice extends Engine\Controller
 		Result $openResult,
 		DocumentSession $documentSession,
 		bool $definitiveRefusal = false,
+		bool $discardAttempt = false,
 	): Result
 	{
 		$finalization = $this->findOpenFinalization($openResult);
@@ -3217,8 +3815,8 @@ final class Vibeoffice extends Engine\Controller
 				$finalizer = new TerminalSessionFinalizer();
 				$cancel = $finalizer->withDocumentTransaction(
 					$hostDocKey,
-					static function () use ($registry, $openToken, $finalizer): Result {
-						$cancel = $registry->cancelDefinitiveOpen($openToken);
+					static function () use ($registry, $openToken, $finalizer, $discardAttempt): Result {
+						$cancel = $registry->cancelDefinitiveOpen($openToken, $discardAttempt);
 						if (!$cancel->isSuccess())
 						{
 							return $cancel;
@@ -3307,7 +3905,8 @@ final class Vibeoffice extends Engine\Controller
 		{
 			$attempt++;
 			$startedAt = $clock();
-			$validation = $validateFresh ? $this->validateFreshOpenSession($documentSession) : null;
+			$validation = $validateFresh
+				? $this->validateFreshOpenSession($documentSession, $body['host_open_id'] ?? null) : null;
 			if ($validation !== null && !$validation->isSuccess())
 			{
 				return $validation;
@@ -3325,13 +3924,30 @@ final class Vibeoffice extends Engine\Controller
 			{
 				return $admission;
 			}
-
-			if ($this->openObservationScope !== null)
+			try
 			{
-				$this->openObservationScope->attempts++;
-				$this->openObservationScope->protocolContext->beginOpenAttempt();
+				$body = $admission?->getData()['body'] ?? $body;
+				if ($this->openObservationScope !== null)
+				{
+					$this->openObservationScope->attempts++;
+					$this->openObservationScope->protocolContext->beginOpenAttempt();
+				}
+				$openDeadline = $this->openingBudget?->deadlineForOpen();
 			}
-			$openResult = $client->open($docKey, $body, $this->openingBudget?->deadlineForOpen());
+			catch (\Throwable $exception)
+			{
+				if ($admission !== null && $settleSend !== null)
+				{
+					$settleSend((new Result())->addError(new Error(
+						'Vibeoffice transport failed before a verified response.',
+						'vibeoffice_transport_unknown',
+						['requestSent' => false, 'responseVerified' => false],
+					)));
+				}
+
+				throw $exception;
+			}
+			$openResult = $client->open($docKey, $body, $openDeadline);
 			// The legacy mapper defaults missing verification to true: capacity must use the raw result.
 			$this->originalOpenFailure = $openResult->isSuccess() ? null : $openResult;
 			if ($openResult->isSuccess())
@@ -3340,7 +3956,11 @@ final class Vibeoffice extends Engine\Controller
 			}
 			if ($settleSend !== null)
 			{
-				$settleSend($openResult);
+				$settled = $settleSend($openResult);
+				if (($settled['legacyTerminal'] ?? false) === true)
+				{
+					return $openResult;
+				}
 			}
 
 			$receivedOpenRefusal = $this->isReceivedOpenRefusal($openResult);
@@ -3362,6 +3982,8 @@ final class Vibeoffice extends Engine\Controller
 			return (new Result())->addErrors($errors)->setData([
 				'receivedOpenRefusal' => $receivedOpenRefusal,
 				'temporaryOpenConflict' => $this->isReceivedTemporaryOpenConflict($openResult),
+				'stuckOriginalOpen' => $this->isStuckOriginalOpen($openResult),
+				'sentSourceVersion' => $body['document']['source_version'] ?? null,
 			]);
 		}
 	}
@@ -3406,9 +4028,21 @@ final class Vibeoffice extends Engine\Controller
 		};
 	}
 
-	private function validateFreshOpenSession(DocumentSession $documentSession): Result
+	private function validateFreshOpenSession(DocumentSession $documentSession, ?string $openToken = null): Result
 	{
 		$fresh = DocumentSession::loadById($documentSession->getId());
+		if ($fresh !== null && !$fresh->isActive())
+		{
+			$tokenToCheck = $openToken ?? OpenAttemptState::readLastToken(
+				Document\Vibeoffice\DocumentSessionManager::extractVoMetadata($fresh),
+			);
+			if ($tokenToCheck !== null && (new SessionRegistry())->isLegacyTerminalToken($fresh, $tokenToCheck))
+			{
+				return (new Result())->addError(new Error(
+					'The Vibeoffice session was closed while opening.', 'vibeoffice_session_closed',
+				));
+			}
+		}
 		$originalFile = $documentSession->getFile();
 		$freshFile = $fresh?->getFile();
 		if (
@@ -3610,6 +4244,7 @@ final class Vibeoffice extends Engine\Controller
 						$sendRight,
 						$trustedTransport,
 						untrustedSuccess: !$trustedTransport,
+						finalizeLegacyTerminal: $trustedTransport,
 					);
 					if (!$settle->isSuccess())
 					{
@@ -3619,15 +4254,17 @@ final class Vibeoffice extends Engine\Controller
 					if (!$settled['configAllowed'] && !($settled['revoked'] ?? false))
 					{
 						$finalize = $settled['finalized']
-							? $finalizer->finalizeSessions($registry->getTerminatedSessionIds($settled['sessionIds']))
+							? $finalizer->finalizeSessions(($settled['legacyTerminal'] ?? false) === true
+								? $settled['sessionIds'] : $registry->getTerminatedSessionIds($settled['sessionIds']))
 							: new Result();
 
-						$stopped = ['terminal' => false, 'stopped' => true, 'settlement' => $settled];
+						$stopped = ['terminal' => ($settled['legacyTerminal'] ?? false) === true,
+							'stopped' => true, 'settlement' => $settled];
 
 						return $finalize->isSuccess() ? (new Result())->setData($stopped) : $finalize;
 					}
 				}
-				$complete = $registry->completeOpen($openToken, $this->extractSessionMetadata($openConfig));
+				$complete = $registry->completeOpen($openToken, $this->extractSessionMetadata($openConfig), $trustedTransport);
 				if (!$complete->isSuccess() || !$complete->getData()['terminal'])
 				{
 					return $complete;
@@ -3660,13 +4297,15 @@ final class Vibeoffice extends Engine\Controller
 		if ($completeResult->getData()['stopped'] ?? false)
 		{
 			$settled = $completeResult->getData()['settlement'];
+			$terminal = ($settled['legacyTerminal'] ?? false) === true;
 
 			return (new Result())
 				->addError(new Error(
 					'The Vibeoffice open attempt was stopped before its answer.',
-					SessionRegistry::ERROR_CODE_OPEN_UNRESOLVED,
+					$terminal ? 'vibeoffice_session_closed' : SessionRegistry::ERROR_CODE_OPEN_UNRESOLVED,
 				))
-				->setData(['terminal' => false, 'finalization' => $settled['finalized'] ? $settled : null])
+				->setData(['terminal' => $terminal,
+					'finalization' => !$terminal && $settled['finalized'] ? $settled : null])
 			;
 		}
 		if ($completeResult->getData()['terminal'])
@@ -3767,13 +4406,96 @@ final class Vibeoffice extends Engine\Controller
 			// its filetype; a current-file session (versionId === null) builds the egress URL
 			// without a versionId and takes the filetype from the file — byte-for-byte as before.
 			$versionId = $documentSession->getVersionId();
-			$body['document']['url'] = $this->buildSignedEgressUrl($documentSession->getExternalHash(), $versionId);
+			$sourceVersion = null;
+			$boundSourceVersion = null;
+			if ($documentSession->isVersion())
+			{
+				$sourceVersion = EgressUrlSignatureCheck::versionSourceVersion(
+					(int)$versionId,
+					(int)$documentSession->getVersion()?->getFileId(),
+				);
+			}
+			else
+			{
+				$current = $this->fetchMasterSource((int)$file->getId());
+				if ($current !== null && $current['GLOBAL_CONTENT_VERSION'] !== null)
+				{
+					$sourceVersion = EgressUrlSignatureCheck::sourceVersion(
+						(int)$current['FILE_ID'],
+						(int)$current['GLOBAL_CONTENT_VERSION'],
+					);
+					$boundSourceVersion = $sourceVersion;
+				}
+			}
+			$body['document']['url'] = $this->buildSignedEgressUrl(
+				$documentSession->getExternalHash(),
+				$versionId,
+				$boundSourceVersion,
+			);
 			$body['document']['filetype'] = $documentSession->isVersion()
 				? ((string)($documentSession->getVersion()?->getExtension() ?? $file->getExtension()))
 				: $file->getExtension();
+			if ($sourceVersion !== null)
+			{
+				$body['document']['source_version'] = $sourceVersion;
+			}
 		}
 
 		return $body;
+	}
+
+	protected function resignReplayedSourceUrl(
+		DocumentSession $documentSession,
+		array $savedBody,
+		array $currentBody,
+	): ?string
+	{
+		if ($documentSession->isVersion() || !isset($currentBody['document']['url']))
+		{
+			return $currentBody['document']['url'] ?? null;
+		}
+		$sourceVersion = $savedBody['document']['source_version'] ?? null;
+
+		return $this->buildSignedEgressUrl(
+			$documentSession->getExternalHash(),
+			null,
+			is_string($sourceVersion) ? $sourceVersion : null,
+		);
+	}
+
+	/**
+	 * The request as it was built before document.source_version: without the field and with the egress
+	 * URL of the current file signed without a source version. Null when the request has no such field.
+	 */
+	private function withoutSourceVersion(DocumentSession $documentSession, array $request): ?array
+	{
+		if (!array_key_exists('source_version', $request['document'] ?? []))
+		{
+			return null;
+		}
+		unset($request['document']['source_version']);
+		if (isset($request['document']['url']) && !$documentSession->isVersion())
+		{
+			$request['document']['url'] = $this->buildSignedEgressUrl($documentSession->getExternalHash());
+		}
+
+		return $request;
+	}
+
+	protected function resignRecoveredSourceUrl(
+		DocumentSession $documentSession,
+		array $request,
+		array $recovery,
+	): string
+	{
+		$sourceVersion = $request['document']['source_version'] ?? null;
+
+		return $this->buildSignedEgressUrl(
+			$documentSession->getExternalHash(),
+			sourceVersion: is_string($sourceVersion)
+				? $sourceVersion
+				: EgressUrlSignatureCheck::sourceVersion($recovery['expectedFileId'], $recovery['contentVersion']),
+		);
 	}
 
 	/**
@@ -3862,10 +4584,12 @@ final class Vibeoffice extends Engine\Controller
 			'session_id' => $openConfig['session_id'] ?? null,
 			'editor_key' => $openConfig['editor_key'] ?? null,
 			'rev' => $openConfig['rev'] ?? null,
+			'joined' => $openConfig['joined'] ?? null,
 		], static fn($value) => $value !== null);
 	}
 
-	public function egressDocumentAction(Models\DocumentSession $documentSession, ?int $versionId = null): HttpResponse
+	public function egressDocumentAction(Models\DocumentSession $documentSession, ?int $versionId = null,
+		?string $sourceVersion = null): HttpResponse
 	{
 		// P3.T3: stream the current Disk file content (or a specific version, for the
 		// version-history panel) to the platform. The signature has already been
@@ -3874,16 +4598,48 @@ final class Vibeoffice extends Engine\Controller
 		// The consumer is the DS fleet (server-to-server), not a browser, so on a
 		// missing file/version we return a bare 404 (empty body) instead of the Engine
 		// JSON error envelope — mirroring how OnlyOffice `download` serves a raw stream.
-		$state = (new Document\Vibeoffice\DocumentStateRepository())->getByKey(HostDocumentKey::resolve($documentSession));
+		$startedAt = hrtime(true);
+		$hostDocumentKey = HostDocumentKey::resolve($documentSession);
+		$facts = [
+			'source_version_prefix' => $sourceVersion !== null ? substr($sourceVersion, 0, 12) : null,
+			'document_correlation_id' => $this->egressCorrelationId($hostDocumentKey),
+			'version_request' => (int)$versionId > 0,
+		];
+		$state = (new Document\Vibeoffice\DocumentStateRepository())->getByKey($hostDocumentKey);
 		if ($state && (Document\Vibeoffice\SharedSessionScope::version($state) !== 0)
 			&& Document\Vibeoffice\SharedSessionScope::filter([$documentSession], $state) === [])
 		{
-			return $this->bareNotFound();
+			return $this->refuseEgress('scope_refused', $startedAt, $facts);
 		}
 		$file = $documentSession->getFile();
 		if (!$file)
 		{
-			return $this->bareNotFound();
+			return $this->refuseEgress('not_found', $startedAt, $facts);
+		}
+		if ($sourceVersion !== null)
+		{
+			$pool = Application::getInstance()->getConnectionPool();
+			$pool->useMasterOnly(true);
+			try
+			{
+				$current = $this->fetchMasterSource((int)$documentSession->getObjectId());
+				if (!$current || $current['GLOBAL_CONTENT_VERSION'] === null)
+				{
+					return $this->refuseEgress('not_found', $startedAt, $facts);
+				}
+				if ($versionId !== null || $documentSession->isVersion()
+					|| !hash_equals($sourceVersion,
+						EgressUrlSignatureCheck::sourceVersion((int)$current['FILE_ID'], (int)$current['GLOBAL_CONTENT_VERSION'])))
+				{
+					return $this->refuseEgress('source_changed', $startedAt, $facts);
+				}
+
+				return $this->serveEgress((int)$current['FILE_ID'], $file->getName(), $startedAt, $facts);
+			}
+			finally
+			{
+				$pool->useMasterOnly(false);
+			}
 		}
 
 		if ($versionId)
@@ -3891,13 +4647,93 @@ final class Vibeoffice extends Engine\Controller
 			$version = Disk\Version::loadById($versionId);
 			if (!$version || (int)$version->getObjectId() !== $documentSession->getObjectId())
 			{
-				return $this->bareNotFound();
+				return $this->refuseEgress('not_found', $startedAt, $facts);
 			}
 
-			return Response\BFile::createByFileId($version->getFileId(), $version->getName());
+			return $this->serveEgress((int)$version->getFileId(), $version->getName(), $startedAt, $facts);
 		}
 
-		return Response\BFile::createByFileId($file->getFileId(), $file->getName());
+		return $this->serveEgress((int)$file->getFileId(), $file->getName(), $startedAt, $facts);
+	}
+
+	private function fetchMasterSource(int $objectId): ?array
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$row = Disk\Internals\FileTable::query()
+				->setSelect(['FILE_ID', 'GLOBAL_CONTENT_VERSION', 'DELETED_TYPE'])
+				->where('ID', $objectId)
+				->fetch()
+			;
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+
+		return is_array($row) ? $row : null;
+	}
+
+	private function egressCorrelationId(string $hostDocumentKey): ?string
+	{
+		try
+		{
+			return DiagnosticContext::documentCorrelationId($hostDocumentKey);
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+	}
+
+	private function refuseEgress(string $result, int $startedAt, array $facts): HttpResponse
+	{
+		$this->logEgress(['result' => $result, 'httpStatus' => 404] + $facts, $startedAt);
+
+		return $this->bareNotFound();
+	}
+
+	private function serveEgress(int $fileId, string $name, int $startedAt, array $facts): HttpResponse
+	{
+		$response = Response\BFile::createByFileId($fileId, $name);
+		Application::getInstance()->addBackgroundJob(function () use ($fileId, $startedAt, $facts): void
+		{
+			try
+			{
+				$stored = \Bitrix\Main\FileTable::getRow([
+					'select' => ['FILE_SIZE', 'HANDLER_ID'],
+					'filter' => ['=ID' => $fileId],
+				]);
+				$this->logEgress([
+					'result' => 'ok',
+					'httpStatus' => 200,
+					'file_size' => $stored ? (int)$stored['FILE_SIZE'] : null,
+					'bytes_sent' => null,
+					'client_aborted' => connection_aborted() === 1,
+					'storage' => $stored ? ((int)$stored['HANDLER_ID'] > 0 ? 'cloud' : 'local') : null,
+					'delivery' => \Bitrix\Main\Config\Option::get('main', 'bx_fast_download', 'N') === 'Y'
+						? 'x_accel' : 'php',
+				] + $facts, $startedAt);
+			}
+			catch (\Throwable)
+			{
+			}
+		});
+
+		return $response;
+	}
+
+	private function logEgress(array $fields, int $startedAt): void
+	{
+		$durationMs = max(0, (int)((hrtime(true) - $startedAt) / 1_000_000));
+		$level = ($fields['result'] ?? null) === 'ok' && $durationMs < 10000 ? 'info' : 'warning';
+		LoggerProvider::get('disk.vibeoffice.protocol')->log(
+			$level,
+			'vibeoffice egress',
+			['duration_ms' => $durationMs] + $fields,
+		);
 	}
 
 	/**
@@ -4106,6 +4942,207 @@ final class Vibeoffice extends Engine\Controller
 		return $versionsById;
 	}
 
+	public function confirmClosedOutcomeAction(): HttpResponse
+	{
+		$token = $this->getRequest()->getPost(Document\Vibeoffice\HistoricalEditConfirmation::TOKEN_FIELD);
+		if (!is_string($token))
+		{
+			return $this->historicalConfirmationUnavailable();
+		}
+		$retryUrl = (string)$this->getActionUri('confirmClosedOutcome');
+		$operation = $this->admissionOpeningOperation($this->admissionRetryScope($retryUrl));
+		$budget = new Document\Vibeoffice\OpeningBudget(
+			ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
+			remainingMs: $operation->remainingMs(),
+		);
+		$result = (new Document\Vibeoffice\HistoricalEditConfirmation())->confirm($token, $budget);
+		if (!$result->isSuccess())
+		{
+			$navigation = [];
+			if (!$operation->isExhausted()
+				&& $result->getErrorCollection()->getErrorByCode(SessionRegistry::ERROR_CODE_BUSY) !== null)
+			{
+				$navigation = $this->admissionRetryNavigation($retryUrl, $operation);
+				$navigation['OPEN_RETRY_URL'] = $navigation['OPEN_AUTOMATIC_RETRY_URL'];
+				$navigation['OPEN_ADMISSION_RETRY_POST'] = [
+					Document\Vibeoffice\HistoricalEditConfirmation::TOKEN_FIELD => $token,
+					'sessid' => bitrix_sessid(),
+				];
+			}
+
+			return $this->historicalConfirmationUnavailable($result, $navigation);
+		}
+		$scope = $result->getData();
+		$file = Disk\File::loadById($scope['objectId']);
+		if ($file === null || $file->isDeleted())
+		{
+			return $this->historicalConfirmationUnavailable();
+		}
+		$attachedId = $scope['attachedId'] ?? null;
+		$options = ['exactMode' => true, 'attachedId' => $attachedId];
+		$urlManager = Driver::getInstance()->getUrlManager();
+		if (isset($scope['externalLinkId']))
+		{
+			$link = ExternalLink::loadById($scope['externalLinkId']);
+			if ($link === null || $link->isExpired())
+			{
+				return $this->historicalConfirmationUnavailable();
+			}
+			if (!$file->supportsUnifiedLink())
+			{
+				return $this->redirectTo($urlManager->getUrlExternalLink([
+					'hash' => $link->getHash(), 'action' => 'goToEdit',
+				]));
+			}
+			$options['additionalQueryParams'] = [
+				ExternalLinkContext::getParameterName() => ExternalLinkContext::create($link, $file, $attachedId),
+			];
+		}
+		$url = $file->supportsUnifiedLink()
+			? $urlManager->getUnifiedEditLink($file, $options)
+			: (string)$this->getActionUri('loadDocumentEditor', [
+				'objectId' => (int)$file->getId(), 'attachedObjectId' => $attachedId,
+			]);
+
+		return $this->redirectTo($url);
+	}
+
+	private function historicalConfirmationUnavailable(?Result $result = null, array $navigation = []): HttpResponse
+	{
+		$result ??= (new Result())->addError(new Error(
+			'Historical editing confirmation is unavailable.', 'vibeoffice_historical_confirmation_unavailable',
+		));
+
+		$parameters = Document\Vibeoffice\OpenFailureScreen::admissionParameters($result, $navigation);
+		if ($parameters['TEMPLATE'] !== 'saving')
+		{
+			$parameters['TEMPLATE'] = 'historical-confirmation-unavailable';
+		}
+
+		return $this->renderEditAdmissionScreen($parameters);
+	}
+
+	private function editAdmissionFailureResponse(
+		Result $admission,
+		Disk\File $file,
+		?Disk\AttachedObject $attachment,
+		bool $directOpen,
+		int $editorMode = Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
+		?DocumentSession $viewSession = null,
+	): HttpResponse
+	{
+		$routes = UrlManager::getInstance();
+		$arguments = [
+			'objectId' => (int)$file->getId(),
+			'attachedObjectId' => $attachment?->getId(),
+			'editorMode' => $editorMode,
+		];
+		$retryUrl = $routes->create('disk.controller.vibeoffice.loadDocumentEditor', $arguments);
+		$viewUrl = $routes->create('disk.controller.vibeoffice.loadDocumentViewer', $arguments);
+		if ($viewSession !== null)
+		{
+			$sessionArguments = [
+				'documentSessionId' => $viewSession->getId(),
+				'documentSessionHash' => $viewSession->getExternalHash(),
+			];
+			$retryUrl = $routes->create('disk.controller.vibeoffice.loadDocumentEditorByViewSession', $sessionArguments);
+			$viewUrl = $routes->create('getSliderContent', $sessionArguments + [
+				'c' => 'bitrix:disk.file.editor-vibeoffice',
+				'mode' => Router::COMPONENT_MODE_AJAX,
+			]);
+		}
+		$parameters = Document\Vibeoffice\OpenFailureScreen::admissionParameters(
+			$admission,
+			$this->admissionRetryNavigation((string)$retryUrl) + [
+				'OPEN_ADMISSION_RETRY_POST' => $viewSession !== null ? ['sessid' => bitrix_sessid()] : null,
+				'OPEN_ADMISSION_VIEW_URL' => (string)$viewUrl,
+				'SAVED_VERSION_PREVIEW_FILE' => $directOpen && !$file->isLink() ? $file : null,
+			],
+			$this->openObservationScope?->protocolContext?->getTraceId(),
+		);
+		$token = Document\Vibeoffice\HistoricalEditConfirmation::tokenFromResult($admission);
+		if ($token !== null)
+		{
+			$parameters = Document\Vibeoffice\HistoricalEditConfirmation::screenParameters(
+				$token, $directOpen ? $file : null,
+			) + $parameters;
+		}
+		self::markOpenObservationFailure($this->openObservationScope, 'open_load_refused');
+
+		return $this->renderEditAdmissionScreen($parameters);
+	}
+
+	private function admissionRetryScope(string $retryUrl): array
+	{
+		return [
+			'channel' => 'controller-admission',
+			'route' => $retryUrl,
+			'userId' => (int)$this->getCurrentUser()->getId(),
+		];
+	}
+
+	private function admissionOpeningOperation(array $scope): Document\Vibeoffice\OpeningOperation
+	{
+		$token = $this->getRequest()->getQuery(Document\Vibeoffice\OpeningBudgetToken::QUERY_PARAMETER);
+
+		return (is_string($token) ? (new Document\Vibeoffice\OpeningBudgetToken())->restoreOperation($token, $scope) : null)
+			?? Document\Vibeoffice\OpeningOperation::startedAtRequest();
+	}
+
+	private function admissionRetryNavigation(
+		string $retryUrl,
+		?Document\Vibeoffice\OpeningOperation $operation = null,
+	): array
+	{
+		$scope = $this->admissionRetryScope($retryUrl);
+		$operation ??= $this->admissionOpeningOperation($scope);
+		$automaticRetry = (new Uri($retryUrl))->addParams([
+			Document\Vibeoffice\OpeningBudgetToken::QUERY_PARAMETER
+				=> (new Document\Vibeoffice\OpeningBudgetToken())->issue(null, $scope, $operation),
+		]);
+
+		return [
+			'OPEN_RETRY_URL' => $retryUrl,
+			'OPEN_AUTOMATIC_RETRY_URL' => $automaticRetry->getUri(),
+			'OPEN_OPERATION_REMAINING_MS' => $operation->remainingMs(),
+		];
+	}
+
+	private function renderEditAdmissionScreen(array $parameters): HttpResponse
+	{
+		$response = new HttpResponse();
+		$response->addHeader('Cache-Control', 'no-store');
+		$response->setContent((string)$GLOBALS['APPLICATION']->includeComponent(
+			'bitrix:ui.sidepanel.wrapper',
+			'',
+			[
+				'RETURN_CONTENT' => true,
+				'POPUP_COMPONENT_NAME' => 'bitrix:disk.file.editor-vibeoffice',
+				'POPUP_COMPONENT_TEMPLATE_NAME' => '',
+				'POPUP_COMPONENT_PARAMS' => $parameters,
+				'PLAIN_VIEW' => true,
+				'IFRAME_MODE' => true,
+				'PREVENT_LOADING_WITHOUT_IFRAME' => false,
+				'USE_PADDING' => false,
+			],
+		));
+
+		return $response;
+	}
+
+	private function connectingResponse(
+		?Disk\File $file,
+		?Disk\Version $version,
+		?Disk\AttachedObject $attachedObject,
+	): HttpResponse
+	{
+		self::markOpenObservationFailure($this->openObservationScope, 'vibeoffice_connecting');
+		$response = new HttpResponse();
+		$response->setContent(ConnectingScreen::render($file, $version, $attachedObject));
+
+		return $response;
+	}
+
 	public function showNotFoundPageAction(): HttpResponse
 	{
 		if ($this->observedLoadAction)
@@ -4127,6 +5164,8 @@ final class Vibeoffice extends Engine\Controller
 	 */
 	protected function redirectToShell(DocumentSession $documentSession, ?string $restrictionOutcome = null): HttpResponse
 	{
+		$budgetToken = $this->issueShellOpeningBudgetToken($documentSession);
+		$pullRetryMark = Document\Vibeoffice\PullRetryMark::fromRequest($this->getRequest());
 		/** @see \DiskFileEditorVibeofficeController::getSliderContentAction */
 		$link = UrlManager::getInstance()->create('getSliderContent', [
 			'c' => 'bitrix:disk.file.editor-vibeoffice',
@@ -4134,13 +5173,33 @@ final class Vibeoffice extends Engine\Controller
 			'documentSessionId' => $documentSession->getId(),
 			'documentSessionHash' => $documentSession->getExternalHash(),
 			'restrictionOutcome' => $restrictionOutcome,
+			Document\Vibeoffice\OpeningBudgetToken::QUERY_PARAMETER => $budgetToken,
 			'openingContext' => $this->trustedOpening === [] ? null : Document\Vibeoffice\RestartTarget::sign(
 				$this->trustedOpening,
 				(int)$this->getCurrentUser()->getId(),
 			),
+			Document\Vibeoffice\PullRetryMark::QUERY_PARAMETER => $pullRetryMark,
 		]);
 
 		return $this->redirectTo($link);
+	}
+
+	private function issueShellOpeningBudgetToken(DocumentSession $documentSession): ?string
+	{
+		$operation = Document\Vibeoffice\OpeningOperation::fromTrustedOpening($this->trustedOpening);
+		if ($this->openingBudget === null && $operation === null)
+		{
+			return null;
+		}
+
+		return (new Document\Vibeoffice\OpeningBudgetToken())->issue(
+			$this->openingBudget,
+			Document\Vibeoffice\OpeningBudgetToken::shellScope(
+				(int)$documentSession->getId(),
+				(int)$this->getCurrentUser()->getId(),
+			),
+			$operation,
+		);
 	}
 
 	/**
@@ -4148,7 +5207,7 @@ final class Vibeoffice extends Engine\Controller
 	 * signature/TTL ensure only the platform (which receives it via `document.url`)
 	 * can pull it; see {@see EgressUrlSignatureCheck}.
 	 */
-	protected function buildSignedEgressUrl(string $documentSessionHash, ?int $versionId = null): string
+	protected function buildSignedEgressUrl(string $documentSessionHash, ?int $versionId = null, ?string $sourceVersion = null): string
 	{
 		$params = [
 			'documentSessionHash' => $documentSessionHash,
@@ -4171,6 +5230,7 @@ final class Vibeoffice extends Engine\Controller
 			$documentSessionHash,
 			self::EGRESS_URL_TTL,
 			$versionId,
+			$sourceVersion,
 		);
 	}
 
@@ -4180,6 +5240,19 @@ final class Vibeoffice extends Engine\Controller
 	 * Sessions are written/looked up in the shared `b_disk_document_session` table with
 	 * SERVICE='vibeoffice' through the dedicated subclass.
 	 */
+	private function replaceExpiredOpenSession(DocumentSession $session): ?DocumentSession
+	{
+		if (
+			(int)$session->getExternalLinkId() !== 0
+			|| !$session->belongsToUser((int)User::resolveUserId($this->getCurrentUser()))
+		)
+		{
+			return null;
+		}
+
+		return $this->getSessionManager()->forkExpiredOpenSession($session);
+	}
+
 	protected function getSessionManager(): Document\Vibeoffice\DocumentSessionManager
 	{
 		return (new Document\Vibeoffice\DocumentSessionManager())
@@ -4266,12 +5339,17 @@ final class Vibeoffice extends Engine\Controller
 				{
 					self::markOpenObservationFailure(
 						$this->openObservationScope,
-						OpenFailureCode::InProgress->value,
+						'vibeoffice_transport_unknown',
 						true,
 					);
 				}
 				$hostData = ['hostCode' => $error->getCode()];
 				$errorData = $error->getCustomData();
+				if ($error->getCode() === 'open_recovery_pending' && is_array($errorData))
+				{
+					$hostData += array_intersect_key($errorData,
+						array_flip(['recoveryId', 'retryAfter', 'remainingMs', 'resolveCalls']));
+				}
 				if (is_array($errorData) && is_bool($errorData['responseVerified'] ?? null))
 				{
 					$hostData['responseVerified'] = $errorData['responseVerified'];
@@ -4287,18 +5365,31 @@ final class Vibeoffice extends Engine\Controller
 
 			$errorData = $error->getCustomData();
 			$responseVerified = !is_array($errorData) || ($errorData['responseVerified'] ?? true) !== false;
-			$errCode = OpenFailureCode::fromPlatform($httpStatus, $platformCode, $responseVerified)->value;
+			$platformReason = null;
+			if (
+				is_array($errorData)
+				&& ($errorData['responseVerified'] ?? null) === true
+				&& ($errorData['httpStatus'] ?? null) === 422
+				&& ($errorData['platformCode'] ?? null) === 'unsupported_filetype'
+				&& ($errorData['platformReason'] ?? null) === 'filetype_mismatch'
+			)
+			{
+				$platformReason = 'filetype_mismatch';
+			}
+			$errCode = OpenFailureCode::fromPlatform($httpStatus, $platformCode, $responseVerified, $platformReason)->value;
 
-			$mapped[] = new Error(
-				$error->getMessage(),
-				$errCode,
-				[
-					'responseVerified' => $responseVerified,
-					'httpStatus' => $httpStatus,
-					'platformCode' => $platformCode,
-					'retryAfter' => $this->extractRetryAfter($error),
-				],
-			);
+			$mappedData = [
+				'responseVerified' => $responseVerified,
+				'httpStatus' => $httpStatus,
+				'platformCode' => $platformCode,
+				'retryAfter' => $this->extractRetryAfter($error),
+			];
+			if ($platformReason !== null)
+			{
+				$mappedData['platformReason'] = $platformReason;
+			}
+
+			$mapped[] = new Error($error->getMessage(), $errCode, $mappedData);
 		}
 
 		return $mapped;

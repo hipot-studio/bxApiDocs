@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Document\Vibeoffice;
 
 use Bitrix\Disk\Config\Feature\VibeofficeFlag;
-use Bitrix\Disk\Config\Feature\VibeofficeSharedEditingFlag;
 use Bitrix\Disk\Document\DocumentResolveContext;
 use Bitrix\Disk\Driver;
 use Bitrix\Main\Config;
@@ -32,17 +31,24 @@ final class Feature
 		;
 	}
 
+	/**
+	 * VibeOffice is switched off on the portal on purpose: the flag of the registry is stored as off, by the
+	 * administrator action or by the drain. The flag is off by default, so an absent value is not a refusal.
+	 */
+	public static function isSwitchedOffOnPortal(): bool
+	{
+		return Config\Feature\FeatureFlagTable::getByPrimary(VibeofficeFlag::class, ['select' => ['ENABLED']])
+			->fetchObject()
+			?->getEnabled() === false
+		;
+	}
+
 	public static function servesPortalEditing(): bool
 	{
 		return
 			VibeofficeHandler::isEnabled()
 			&& !Driver::getInstance()->getDocumentHandlersManager()->isClientServerSelected()
 		;
-	}
-
-	public static function isSharedEditingEnabled(): bool
-	{
-		return Config\Feature::isEnabled(VibeofficeSharedEditingFlag::class, new Config\Feature\Context());
 	}
 
 	public static function isEnabledForContext(?DocumentResolveContext $context): bool

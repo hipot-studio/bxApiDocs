@@ -76,6 +76,12 @@ class Page
 			$moduleId = $route->getParameterValue('moduleId');
 			$embedId = $route->getParameterValue('embedId');
 
+			// routes outside the vibe section (REST, ajax) carry no vibe params
+			if (!is_string($moduleId) || $moduleId === '' || !is_string($embedId) || $embedId === '')
+			{
+				return null;
+			}
+
 			return [$moduleId, $embedId];
 		}
 

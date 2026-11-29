@@ -2,7 +2,10 @@
 
 namespace Bitrix\BIConnector\Integration\UI\EntitySelector;
 
+use Bitrix\BIConnector\Access\AccessController;
+use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\ExternalSource;
+use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
 use Bitrix\BIConnector\ExternalSource\Internal\EO_ExternalSource;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceTable;
 use Bitrix\Main\Application;
@@ -32,7 +35,14 @@ class ExternalTableProvider extends BaseProvider
 
 	public function isAvailable(): bool
 	{
-		return $GLOBALS['USER']->isAuthorized();
+		global $USER;
+
+		return
+			is_object($USER)
+			&& $USER->isAuthorized()
+			&& AccessController::getCurrent()->check(ActionDictionary::ACTION_BIC_ACCESS)
+			&& AccessController::getCurrent()->check(ActionDictionary::ACTION_BIC_EXTERNAL_DASHBOARD_CONFIG)
+		;
 	}
 
 	public function fillDialog(Dialog $dialog): void
@@ -79,6 +89,15 @@ class ExternalTableProvider extends BaseProvider
 					Loc::getMessage('EXTERNAL_TABLE_PROVIDER_UNKNOWN_TYPE_EXTERNAL_SOURCE')
 				)
 			);
+
+			return [];
+		}
+
+		// the list is read with the stored credentials and cached for everybody, so the access goes first
+		$accessError = SourceAccessGuard::checkUse($this->externalSource->getId());
+		if ($accessError)
+		{
+			$dialog->addError(new EntityError(self::ENTITY_ID, $accessError->getMessage(), $accessError->getCode()));
 
 			return [];
 		}

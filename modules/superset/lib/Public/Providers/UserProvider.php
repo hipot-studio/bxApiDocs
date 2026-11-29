@@ -62,7 +62,18 @@ final class UserProvider extends AbstractPublicEntryPoint
 		return $this->getService()->mapExternalIdsByClientIds($clientIds);
 	}
 
-	public function getLoginUrl(SupersetUserReferenceDto $user): Result
+	/**
+	 * @param array<int|string, bool>|null $dataExport Legacy compatibility parameter; it does not grant export.
+	 * @param array|null $exportRights Chart data export rights of the employee; null leaves them out of the JWT.
+	 * @param string|null $employeeLogin The login the portal derives for the employee: an account that keeps a login
+	 *        of the old format is moved to it before the sign-in. Null keeps the local login.
+	 */
+	public function getLoginUrl(
+		SupersetUserReferenceDto $user,
+		?array $dataExport = null,
+		?array $exportRights = null,
+		?string $employeeLogin = null,
+	): Result
 	{
 		$localUser = $this->getUserReferenceSupport()->resolveLocalUser($user);
 		if (!$localUser)
@@ -70,7 +81,7 @@ final class UserProvider extends AbstractPublicEntryPoint
 			return $this->getUserReferenceSupport()->createUserNotFoundResult($user);
 		}
 
-		return $this->getService()->getLoginUrl($localUser);
+		return $this->getService()->getLoginUrl($localUser, $dataExport, $exportRights, $employeeLogin);
 	}
 
 	private function getUserReferenceSupport(): SupersetUserReferenceSupport

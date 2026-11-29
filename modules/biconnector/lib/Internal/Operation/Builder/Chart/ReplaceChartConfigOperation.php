@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Internal\Operation\Builder\Chart;
 
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart\ChartParamsBuilder;
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Chart\ChartQueryContextBuilder;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
 use Bitrix\BIConnector\Internal\Operation\Builder\EntityLookup;
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
@@ -145,7 +146,11 @@ final class ReplaceChartConfigOperation
 		}
 
 		return (new Result())->setData([
-			'payload' => $payload,
+			'payload' => ChartQueryContextBuilder::attach(
+				$payload,
+				trim((string)($config['temporalColumn'] ?? '')),
+				($dataset->getData()['temporalIsDttm'] ?? false) === true,
+			),
 			'name' => (string)($chartData['slice_name'] ?? $chartData['chart_name'] ?? ''),
 		]);
 	}

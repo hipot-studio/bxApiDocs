@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Document\Vibeoffice\Models;
 
 use Bitrix\Disk\Document\Vibeoffice\SharedEditingSchema;
+use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryTable;
+use Bitrix\Disk\Document\Vibeoffice\Webhook\WebhookProcessor;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\TextField;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Type\DateTime;
 
 final class DocumentStateTable extends DataManager
@@ -17,6 +21,21 @@ final class DocumentStateTable extends DataManager
 	public static function getTableName(): string
 	{
 		return 'b_disk_vo_document';
+	}
+
+	public static function queryWithDeferredTrashSaves(): Query
+	{
+		return self::query()->registerRuntimeField(new Reference(
+			'DEFERRED_TRASH_SAVE',
+			DeliveryTable::class,
+			Query::filter()
+				->whereColumn('this.HOST_DOC_KEY', 'ref.HOST_DOC_KEY')
+				->where('ref.EVENT', WebhookProcessor::EVENT_SAVED)
+				->where('ref.STATUS', DeliveryTable::STATUS_STAGED)
+				->whereIn('ref.REASON', DeliveryTable::DEFERRED_TRASH_SAVE_REASONS)
+				->whereColumn('ref.SNAPSHOT_SEQ', '>=', 'this.LAST_SNAPSHOT_SEQ'),
+			['join_type' => 'LEFT'],
+		));
 	}
 
 	public static function getMap(): array

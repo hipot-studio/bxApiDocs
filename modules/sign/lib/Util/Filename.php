@@ -3,6 +3,7 @@
 namespace Bitrix\Sign\Util;
 
 use Bitrix\Main\IO\Path;
+use Bitrix\Main\Text\UtfSafeString;
 
 class Filename
 {
@@ -55,6 +56,48 @@ class Filename
 	public static function forFileSystem(string $fileName, int $maxBytes = 200): string
 	{
 		return self::avoidReservedName(self::truncate($fileName, $maxBytes));
+	}
+
+	/**
+	 * Tells a name apart from the ones an archive already holds, appending a counter in brackets while
+	 * the name stays taken. The extension is kept: the suffix goes before it, so an extracted file is
+	 * still opened by what it is.
+	 *
+	 * @param array<string, true> $usedNames keys of the names already taken, as `entryKey()` makes them
+	 */
+	public static function resolveUnique(string $fileName, array $usedNames): string
+	{
+		if (!isset($usedNames[self::entryKey($fileName)]))
+		{
+			return $fileName;
+		}
+
+		$dotPosition = UtfSafeString::getLastPosition($fileName, '.');
+		$nameWithoutExt = $dotPosition === false ? $fileName : mb_substr($fileName, 0, $dotPosition);
+		$extension = $dotPosition === false ? '' : mb_substr($fileName, $dotPosition + 1);
+
+		$counter = 1;
+		do
+		{
+			$candidate = $extension === ''
+				? "$nameWithoutExt ($counter)"
+				: "$nameWithoutExt ($counter).$extension"
+			;
+			$counter++;
+		}
+		while (isset($usedNames[self::entryKey($candidate)]));
+
+		return $candidate;
+	}
+
+	/**
+	 * Names are told apart the way a file system tells them apart: `Report.pdf` and `report.pdf` are
+	 * one and the same path on Windows and macOS, so the second one has to get a suffix. The name
+	 * itself keeps the case it was given.
+	 */
+	public static function entryKey(string $fileName): string
+	{
+		return mb_strtolower($fileName);
 	}
 
 	/**

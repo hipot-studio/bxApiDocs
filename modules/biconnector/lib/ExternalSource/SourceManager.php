@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\ExternalSource;
 
+use Bitrix\BIConnector\Access\Service\SourceAccessService;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\ExternalSource;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceRestConnectorTable;
@@ -709,6 +710,8 @@ class SourceManager
 
 				return $result;
 			}
+
+			SourceAccessService::getInstance()->deleteSourceAccess($id);
 
 			$db->commitTransaction();
 

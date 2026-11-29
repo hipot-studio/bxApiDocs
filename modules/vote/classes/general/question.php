@@ -411,6 +411,25 @@ class CAllVoteQuestion
 			if (ExecuteModuleEventEx($arEvent, array(&$ID, &$VOTE_ID)) === false)
 				return false;
 /***************** /Event ******************************************/
+		if (!CVote::isLifecycleDeletion())
+		{
+			return self::deletePrepared($ID, $VOTE_ID);
+		}
+		$voteId = (int)$VOTE_ID;
+		if ((int)$ID > 0)
+		{
+			$row = $DB->Query('SELECT VOTE_ID FROM b_vote_question WHERE ID = ' . (int)$ID)->Fetch();
+			$voteId = (int)($row['VOTE_ID'] ?? 0);
+		}
+		return CVote::withDeletionPoll($voteId,
+			static fn() => self::deletePrepared($ID, $VOTE_ID),
+		);
+	}
+
+	private static function deletePrepared($ID, $VOTE_ID)
+	{
+		global $DB;
+
 		if (!CVoteAnswer::Delete(false, $ID, $VOTE_ID))
 			return false;
 
@@ -424,14 +443,21 @@ class CAllVoteQuestion
 			$strSqlID = "".$ID."";
 		endif;
 
-		$DB->StartTransaction();
+		$ownsTransaction = !CVote::isLifecycleDeletion();
+		if ($ownsTransaction)
+		{
+			$DB->StartTransaction();
+		}
 		$strSql = "SELECT IMAGE_ID FROM b_vote_question WHERE ID IN (".$strSqlID.") AND IMAGE_ID > 0";
 		$z = $DB->Query($strSql);
-		while ($zr = $z->Fetch()) CFile::Delete($zr["IMAGE_ID"]);
+		while ($zr = $z->Fetch()) CVote::deleteImage((int)$zr["IMAGE_ID"]);
 
 		// drop question events
 		if (!$DB->Query("DELETE FROM b_vote_event_question WHERE QUESTION_ID IN (".$strSqlID.")")):
-			$DB->Rollback();
+			if ($ownsTransaction)
+			{
+				$DB->Rollback();
+			}
 			return false;
 		endif;
 		// drop question
@@ -442,11 +468,17 @@ class CAllVoteQuestion
 		endif;
 
 		if (!$DB->Query($strSql)):
-			$DB->Rollback();
+			if ($ownsTransaction)
+			{
+				$DB->Rollback();
+			}
 			return false;
 		endif;
 
-		$DB->Commit();
+		if ($ownsTransaction)
+		{
+			$DB->Commit();
+		}
 /***************** Cleaning cache **********************************/
 		if ($ID === false)
 			unset($GLOBALS["VOTE_CACHE"]["QUESTION"]);

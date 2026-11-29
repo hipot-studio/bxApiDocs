@@ -15,9 +15,13 @@ final class Error extends DiskError
 	public const TOTAL_UNAVAILABLE = 'total_unavailable';
 	public const TOO_MANY_ITEMS = 'too_many_items';
 	public const NOT_SELECTABLE = 'not_selectable';
+	public const AUTH_REQUIRED = 'auth_required';
+	public const SERVICE_ERROR = 'service_error';
+	public const SERVICE_NOT_CONFIGURED = 'service_not_configured';
+	public const ACCESS_DENIED = 'access_denied';
 
-	public static function create(string $code, string $message = ''): self
+	public static function create(string $code, string $message = '', ?array $customData = null): self
 	{
-		return new self($message !== '' ? $message : $code, $code);
+		return new self($message !== '' ? $message : $code, $code, $customData);
 	}
 }

@@ -18,11 +18,25 @@ class B2eDocumentService
 			return $documentResult;
 		}
 
-		$company = Container::getInstance()
-			->getFactory(\CCrmOwnerType::Company)
-			->getItem($companyId)
-		;
+		$companyResult = $this->checkCompany($companyId);
+		if (!$companyResult->isSuccess())
+		{
+			return $companyResult;
+		}
 
+		return $this->saveMyCompany($document, $companyId);
+	}
+
+	public function checkCompany(int $companyId): Main\Result
+	{
+		if (!Main\Loader::includeModule('crm'))
+		{
+			return (new Main\Result())->addError(new Main\Error('Module `crm` is not installed'));
+		}
+
+		$company = $companyId > 0
+			? Container::getInstance()->getFactory(\CCrmOwnerType::Company)?->getItem($companyId)
+			: null;
 		if ($company === null)
 		{
 			return (new Main\Result())->addError(new Main\Error(
@@ -31,7 +45,7 @@ class B2eDocumentService
 			));
 		}
 
-		return $this->saveMyCompany($document, $companyId);
+		return new Main\Result();
 	}
 
 	/**

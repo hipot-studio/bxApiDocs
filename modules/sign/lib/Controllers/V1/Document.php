@@ -28,6 +28,7 @@ use Bitrix\Sign\Service\Sign\Document\Template\AccessService;
 use Bitrix\Sign\Service\Sign\Document\TemplateService;
 use Bitrix\Sign\Type;
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 use Bitrix\Sign\Type\DocumentScenario;
 use Bitrix\Sign\Type\Document\InitiatedByType;
 use Bitrix\Sign\Type\Template\EntityType;
@@ -58,7 +59,7 @@ class Document extends Controller
 		return $actions;
 	}
 
-	public function __construct(Request $request = null)
+	public function __construct(?Request $request = null)
 	{
 		parent::__construct($request);
 		$this->documentService = Service\Container::instance()->getDocumentService();
@@ -141,7 +142,7 @@ class Document extends Controller
 			$this->addErrors($result->getErrors());
 			if ($docId = ($resultData['documentId'] ?? null))
 			{
-				$this->documentService->rollbackDocument($docId);
+				$this->documentService->rollbackNewDocument($docId);
 			}
 			return [];
 		}
@@ -171,6 +172,7 @@ class Document extends Controller
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function modifyInitiatedByTypeAction(
 		string $uid,
@@ -221,11 +223,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function changeBlankAction(
@@ -279,12 +283,14 @@ class Document extends Controller
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
-			itemIdOrUidRequestKey: 'uid'
+			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
-			itemIdOrUidRequestKey: 'uid'
+			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function modifyDateSignUntilAction(string $uid,  ?int $dateSignUntilTs): array
@@ -320,11 +326,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function uploadAction(
@@ -335,7 +343,21 @@ class Document extends Controller
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
-			$this->documentService->rollbackDocumentByUid($uid);
+			if (
+				!$result->getErrorCollection()->getErrorByCode(
+					Service\Sign\Wizard\AcceptedDocumentGuard::ERROR_DOCUMENT_ACCEPTED,
+				)
+				&& !$result->getErrorCollection()->getErrorByCode(
+					Service\Sign\Document\SourceMutationLock::ERROR_SOURCE_BUSY,
+				)
+				&& !$result->getErrorCollection()->getErrorByCode(
+					Service\Sign\Document\SourceMutationLock::ERROR_SOURCE_RELEASE_FAILED,
+				)
+			)
+			{
+				$this->documentService->rollbackNewDocumentByUid($uid);
+			}
+
 			return [];
 		}
 
@@ -413,11 +435,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function loadAction(string $uid): array
@@ -447,16 +471,19 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_TEMPLATE_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 	)]
 	public function validatePlaceholdersAction(string $uid): array
@@ -496,16 +523,19 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_TEMPLATE_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 	)]
 	public function getPlaceholderValidationStatusAction(string $uid): array
@@ -598,11 +628,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function getDocumentPreviewUrlAction(string $uid): array
@@ -632,6 +664,7 @@ class Document extends Controller
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function getEditUrlAction(string $uid): array
 	{
@@ -661,6 +694,7 @@ class Document extends Controller
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function applyEditedFileAction(string $uid, int $diskFileId): array
 	{
@@ -699,6 +733,7 @@ class Document extends Controller
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function discardEditedFileAction(string $uid, int $diskFileId): array
 	{
@@ -726,11 +761,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'id',
+			identifiedBy: ItemIdentifierType::DOCUMENT_ID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'id',
+			identifiedBy: ItemIdentifierType::DOCUMENT_ID,
 		),
 	)]
 	public function loadByIdAction(int $id): array
@@ -769,11 +806,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function modifyTitleAction(
@@ -807,11 +846,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function modifyLangIdAction(
@@ -838,11 +879,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function modifyInitiatorAction(
@@ -864,11 +907,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentUid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'documentUid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function refreshEntityNumberAction(string $documentUid): array
@@ -893,11 +938,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function configureAction(string $uid): array
@@ -1003,11 +1050,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function modifyInviteMessageAction(string $uid, ?string $message = null): array
@@ -1047,7 +1096,8 @@ class Document extends Controller
 	#[Attribute\ActionAccess(
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'documentUid'
+		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function modifyCompanyAction(string $documentUid, string $companyUid, int $companyEntityId): array
 	{
@@ -1103,6 +1153,7 @@ class Document extends Controller
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function modifyRegionDocumentTypeAction(string $uid, string $type): array
 	{
@@ -1116,6 +1167,7 @@ class Document extends Controller
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function modifyExternalIdAction(
 		string $uid,
@@ -1147,6 +1199,7 @@ class Document extends Controller
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function modifyHcmLinkDocumentTypeAction(
 		string $uid,
@@ -1210,6 +1263,7 @@ class Document extends Controller
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function modifySchemeAction(string $uid, string $scheme): array
 	{
@@ -1223,6 +1277,7 @@ class Document extends Controller
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
 		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function modifyExternalDateAction(
 		string $uid,
@@ -1255,11 +1310,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_TEMPLATE_EDIT,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 	)]
 	public function modifyIntegrationIdAction(string $uid, ?int $integrationId = null): array
@@ -1275,11 +1332,13 @@ class Document extends Controller
 			permission: ActionDictionary::ACTION_DOCUMENT_READ,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_READ,
 			itemType: AccessibleItemType::DOCUMENT,
 			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function getFillAndStartProgressAction(string $uid): array
@@ -1300,7 +1359,8 @@ class Document extends Controller
 	#[Attribute\ActionAccess(
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'uid'
+		itemIdOrUidRequestKey: 'uid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function removeAction(string $uid): array
 	{
@@ -1369,7 +1429,8 @@ class Document extends Controller
 	#[Attribute\ActionAccess(
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'ids'
+		itemIdOrUidRequestKey: 'ids',
+		identifiedBy: ItemIdentifierType::DOCUMENT_ID,
 	)]
 	public function getManyFillAndStartProgressAction(array $ids): array
 	{

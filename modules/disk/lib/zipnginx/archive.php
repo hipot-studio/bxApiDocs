@@ -6,6 +6,7 @@ use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internals\ObjectTable;
+use Bitrix\Disk\Security\DiskSecurityContext;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Disk\Type\ObjectCollection;
 use Bitrix\Disk\Driver;
@@ -29,13 +30,14 @@ class Archive extends Response\Zip\Archive
 		$archive = new static($name . '.zip');
 		foreach ($objectCollection as $object)
 		{
+			$securityContext = $object->getStorage()?->getSecurityContext($userId);
+			if (!$securityContext || !$object->canDownload($securityContext))
+			{
+				continue;
+			}
+
 			if ($object instanceof Folder)
 			{
-				$securityContext = $object->getStorage()?->getSecurityContext($userId);
-				if (!$securityContext)
-				{
-					continue;
-				}
 
 				if (!$skipRootFolder && $archive->isPossibleUseEmptyDirectory())
 				{
@@ -58,10 +60,15 @@ class Archive extends Response\Zip\Archive
 		return $archive;
 	}
 
+	/**
+	 * @param SecurityContext|null $securityContext the context of the unified link; an object it closes for download
+	 * stays out of the archive, null keeps every object
+	 */
 	public static function createByUnifiedObjects(
 		string $name,
 		ObjectCollection $objectCollection,
 		bool $skipRootFolder = false,
+		?SecurityContext $securityContext = null,
 	): static
 	{
 		$entryBuilder = new Response\Zip\EntryBuilder();
@@ -69,6 +76,11 @@ class Archive extends Response\Zip\Archive
 
 		foreach ($objectCollection as $object)
 		{
+			if ($securityContext && !$object->canDownload($securityContext))
+			{
+				continue;
+			}
+
 			if ($object instanceof Folder)
 			{
 				if (!$skipRootFolder && $archive->isPossibleUseEmptyDirectory())
@@ -80,6 +92,7 @@ class Archive extends Response\Zip\Archive
 				$archive->collectDescendantsWithoutRightsCheck(
 					$object,
 					$skipRootFolder ? '' : $object->getName() . '/',
+					$securityContext,
 				);
 			}
 
@@ -110,7 +123,7 @@ class Archive extends Response\Zip\Archive
 	{
 		$entryBuilder = new Response\Zip\EntryBuilder();
 
-		foreach ($folder->getChildren($securityContext) as $object)
+		foreach ($this->filterDownloadable($folder->getChildren($securityContext), $securityContext) as $object)
 		{
 			if ($object instanceof Folder)
 			{
@@ -134,7 +147,11 @@ class Archive extends Response\Zip\Archive
 		}
 	}
 
-	protected function collectDescendantsWithoutRightsCheck(Folder $folder, string $currentPath = ''): void
+	protected function collectDescendantsWithoutRightsCheck(
+		Folder $folder,
+		string $currentPath = '',
+		?SecurityContext $securityContext = null,
+	): void
 	{
 		$entryBuilder = new Response\Zip\EntryBuilder();
 
@@ -147,10 +164,19 @@ class Archive extends Response\Zip\Archive
 			],
 		);
 
+		$children = [];
 		while ($row = $query->fetch())
 		{
-			$object = BaseObject::buildFromArray($row);
+			$children[] = BaseObject::buildFromArray($row);
+		}
 
+		if ($securityContext)
+		{
+			$children = $this->filterDownloadable($children, $securityContext);
+		}
+
+		foreach ($children as $object)
+		{
 			if ($object instanceof Folder)
 			{
 				if ($this->isPossibleUseEmptyDirectory())
@@ -162,6 +188,7 @@ class Archive extends Response\Zip\Archive
 				$this->collectDescendantsWithoutRightsCheck(
 					$object,
 					$currentPath . $object->getName() . '/',
+					$securityContext,
 				);
 			}
 			elseif ($object instanceof File)
@@ -169,6 +196,30 @@ class Archive extends Response\Zip\Archive
 				$this->addEntry(ArchiveEntry::createFromFileModel($object, $currentPath . $object->getName()));
 			}
 		}
+	}
+
+	/**
+	 * Leaves out what the viewer may not download, a folder together with everything inside it.
+	 *
+	 * @param array<int, BaseObject> $objects
+	 * @return array<int, BaseObject>
+	 */
+	private function filterDownloadable(array $objects, SecurityContext $securityContext): array
+	{
+		if (empty($objects))
+		{
+			return [];
+		}
+
+		if ($securityContext instanceof DiskSecurityContext)
+		{
+			$securityContext->preloadOperationsForObjects($objects);
+		}
+
+		return array_values(array_filter(
+			$objects,
+			static fn(BaseObject $object) => $object->canDownload($securityContext),
+		));
 	}
 
 	private function isPossibleUseEmptyDirectory(): bool

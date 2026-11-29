@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool;
 
 use Bitrix\AiAssistant\Exceptions\McpException;
 use Bitrix\AiAssistant\Request\Dto\RequestSubjectDto;
+use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Internal\Feature\FlagGate;
@@ -297,6 +298,7 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 
 		$response = IntegratorFactory::getInstance()->getDashboardOverview(
 			self::findActAsUser($userId),
+			CompanyStructureFullAccessPolicy::forUser($userId),
 			$externalId,
 			$supersetFilters,
 			$urlParams,
@@ -430,7 +432,7 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 			$result['no_access_chart_ids'] = $noAccess;
 		}
 
-		$pinnedArguments->completeRunCall($runId, $userId);
+		$pinnedArguments->completeRunCall($runId, $userId, true);
 
 		return $result;
 	}

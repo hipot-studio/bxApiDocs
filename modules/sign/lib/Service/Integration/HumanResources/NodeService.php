@@ -217,7 +217,7 @@ final class NodeService
 		$intranetUserQuery = UserTable::query()
 			->setSelect(['ID'])
 			->where('ACTIVE', 'Y')
-			->where('IS_REAL_USER', 'Y')
+			->where('REAL_USER', 'expr', true)
 			->where('UF_DEPARTMENT', '!=', false)
 		;
 		$query = NodeMemberTable::query()

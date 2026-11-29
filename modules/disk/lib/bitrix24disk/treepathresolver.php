@@ -663,31 +663,13 @@ final class TreePathResolver
 		// unbounded and stops via isTreeNodeExists()/isRealObjectExists().
 		while ($pendingRealIds)
 		{
-			$inList = implode(',', array_map('intval', $pendingRealIds));
+			$levelRealIds = $pendingRealIds;
 			$pendingRealIds = [];
-
-			// No explicit o.STORAGE_ID filter (unlike baseline buildTreeFromLink, which pins
-			// object.STORAGE_ID to the single link target's storage). This query fans out over
-			// MANY pending targets at once, each possibly in a different storage, so a single
-			// storageId is not applicable. We rely on the structural invariant that a closure
-			// chain never crosses a storage boundary: p.PARENT_ID IN (targets) only reaches
-			// descendants that live in the same storage as their ancestor.
-			$sql = "
-				SELECT o.ID, o.NAME, o.PARENT_ID, o.REAL_OBJECT_ID, o.CREATE_TIME
-				FROM b_disk_object o
-				INNER JOIN b_disk_object_path p ON p.OBJECT_ID = o.ID
-				WHERE p.PARENT_ID IN ({$inList})
-				  AND p.DEPTH_LEVEL > 0
-				  AND o.DELETED_TYPE = {$deletedTypeNone}
-				  AND o.TYPE = {$typeFolder}
-				  AND o.REAL_OBJECT_ID <> o.ID
-				  AND ({$rightSql})
-			";
 
 			// Buffer this level's candidate symlinks so we can batch the replica check below.
 			$candidates = [];
 			$candidateRids = [];
-			foreach ($this->connection->query($sql) as $row)
+			foreach ($this->selectNestedSymlinkRows($levelRealIds, $rightSql) as $row)
 			{
 				$id = (int)$row['ID'];
 				if (isset($this->symlinks[$id]))
@@ -784,6 +766,101 @@ final class TreePathResolver
 				// arrays, so a replica NEVER routes its real object in baseline; we must not either.
 			}
 		}
+	}
+
+	/**
+	 * Folder symlinks lying below the given targets, visible to the user and not deleted.
+	 *
+	 * Mostly a target is the root of a storage, and its subtree is the whole storage - mostly files. For such
+	 * targets only the folders of their storages are read (IX_DISK_O_4) and checked against the closure;
+	 * walking the closure from the target would read every file of the storage. Other targets keep the
+	 * closure walk: a small folder in a big storage has a small subtree. A row may come twice, as from the
+	 * closure walk over nested targets before; the caller keeps the outcome of that.
+	 *
+	 * No explicit o.STORAGE_ID filter in the closure walk (unlike baseline buildTreeFromLink, which pins
+	 * object.STORAGE_ID to the single link target's storage): it fans out over many targets at once, each
+	 * possibly in a different storage. We rely on the structural invariant that a closure chain never
+	 * crosses a storage boundary.
+	 *
+	 * @param int[] $realIds
+	 * @return array[] rows of ID, NAME, PARENT_ID, REAL_OBJECT_ID, CREATE_TIME
+	 */
+	private function selectNestedSymlinkRows(array $realIds, string $rightSql): array
+	{
+		$deletedTypeNone = (int)ObjectTable::DELETED_TYPE_NONE;
+		$typeFolder = (int)ObjectTable::TYPE_FOLDER;
+		$symlinkFilter = "
+			o.DELETED_TYPE = {$deletedTypeNone}
+			AND o.TYPE = {$typeFolder}
+			AND o.REAL_OBJECT_ID <> o.ID
+			AND ({$rightSql})
+		";
+
+		$storageByRoot = $this->selectStorageIdsOfRoots($realIds);
+		$queries = [];
+		if ($storageByRoot)
+		{
+			$storageList = implode(',', array_unique($storageByRoot));
+			$rootList = implode(',', array_keys($storageByRoot));
+			$queries[] = "
+				SELECT o.ID, o.NAME, o.PARENT_ID, o.REAL_OBJECT_ID, o.CREATE_TIME
+				FROM b_disk_object o
+				WHERE o.STORAGE_ID IN ({$storageList})
+				  AND {$symlinkFilter}
+				  AND EXISTS (
+					SELECT 1 FROM b_disk_object_path p
+					WHERE p.OBJECT_ID = o.ID AND p.PARENT_ID IN ({$rootList}) AND p.DEPTH_LEVEL > 0
+				  )
+			";
+		}
+
+		$otherIds = array_diff(array_map('intval', $realIds), array_keys($storageByRoot));
+		if ($otherIds)
+		{
+			$inList = implode(',', $otherIds);
+			$queries[] = "
+				SELECT o.ID, o.NAME, o.PARENT_ID, o.REAL_OBJECT_ID, o.CREATE_TIME
+				FROM b_disk_object o
+				INNER JOIN b_disk_object_path p ON p.OBJECT_ID = o.ID
+				WHERE p.PARENT_ID IN ({$inList})
+				  AND p.DEPTH_LEVEL > 0
+				  AND {$symlinkFilter}
+			";
+		}
+
+		$rows = [];
+		foreach ($queries as $sql)
+		{
+			foreach ($this->connection->query($sql) as $row)
+			{
+				$rows[] = $row;
+			}
+		}
+
+		return $rows;
+	}
+
+	/**
+	 * @param int[] $objectIds
+	 * @return array<int, int> objectId => storageId, only for the objects that are roots of their storages
+	 */
+	private function selectStorageIdsOfRoots(array $objectIds): array
+	{
+		$inList = implode(',', array_map('intval', $objectIds));
+		$sql = "
+			SELECT o.ID, o.STORAGE_ID
+			FROM b_disk_object o
+			INNER JOIN b_disk_storage s ON s.ID = o.STORAGE_ID AND s.ROOT_OBJECT_ID = o.ID
+			WHERE o.ID IN ({$inList})
+		";
+
+		$storageByRoot = [];
+		foreach ($this->connection->query($sql) as $row)
+		{
+			$storageByRoot[(int)$row['ID']] = (int)$row['STORAGE_ID'];
+		}
+
+		return $storageByRoot;
 	}
 
 	private function coerceDateTime($value): ?DateTime

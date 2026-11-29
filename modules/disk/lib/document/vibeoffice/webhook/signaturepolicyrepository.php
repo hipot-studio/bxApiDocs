@@ -6,6 +6,7 @@ namespace Bitrix\Disk\Document\Vibeoffice\Webhook;
 
 use Bitrix\Disk\Document\Vibeoffice\Connection\PlatformSource;
 use Bitrix\Disk\Document\Vibeoffice\DocumentStateRepository;
+use Bitrix\Disk\Document\Vibeoffice\Configuration;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Web\Json;
@@ -30,6 +31,42 @@ final class SignaturePolicyRepository
 	public function getCurrent(): ?array
 	{
 		return $this->primary(fn(): ?array => $this->readCurrent(false));
+	}
+
+	public function recordOpenRecoveryStatus(
+		array $status, string $connectionIdentity, bool $confirmLegacy = false, ?Configuration $configuration = null,
+	): array
+	{
+		$status = $this->validateStatus($status);
+		return $this->transaction(function () use (
+			$status, $connectionIdentity, $confirmLegacy, $configuration,
+		): array {
+			$currentIdentity = ($configuration ?? new Configuration())->getConnectionIdentity(true);
+			if ($configuration !== null && $currentIdentity !== $connectionIdentity)
+			{
+				throw new RuntimeException('The open recovery credentials changed during the status request.');
+			}
+			$row = $this->requiredCurrent();
+			$this->sameBinding($row, $status);
+			$binding = $row['OPEN_RECOVERY_BINDING'] ?? null;
+			if ($binding !== null && ($binding['connectionIdentity'] ?? null) !== $connectionIdentity)
+			{
+				throw new RuntimeException('The open recovery connection changed.');
+			}
+			$binding ??= ['version' => 1, 'connectionIdentity' => $connectionIdentity,
+				'connectionRevision' => 1, 'legacyConfirmedRevision' => 0];
+			if ($confirmLegacy)
+			{
+				$binding['legacyConfirmedRevision'] = $binding['connectionRevision'];
+			}
+
+			return $this->update($row, [
+				'OPEN_RECOVERY_PROTOCOL' => isset($status['openRecovery']) ? 1 : 0,
+				'OPEN_RECOVERY_ENABLED' => $status['openRecovery']['enabled'] ?? false,
+				'OPEN_RECOVERY_CHECKED_AT' => new \Bitrix\Main\Type\DateTime(),
+				'OPEN_RECOVERY_BINDING' => $binding,
+			]);
+		});
 	}
 
 	public function currentPointer(): array
@@ -66,13 +103,35 @@ final class SignaturePolicyRepository
 		});
 	}
 
-	public function bind(array $status, ?callable $publishCredentials = null): array
+	public function markOpenRecoveryUnavailable(string $connectionIdentity, Configuration $configuration): bool
+	{
+		return $this->transaction(function () use ($connectionIdentity, $configuration): bool {
+			if ($configuration->getConnectionIdentity(true) !== $connectionIdentity)
+			{
+				return false;
+			}
+			$row = $this->readCurrent(true);
+			if ($row === null || ($row['OPEN_RECOVERY_BINDING']['connectionIdentity'] ?? null) !== $connectionIdentity)
+			{
+				return false;
+			}
+			$this->update($row, ['OPEN_RECOVERY_ENABLED' => false,
+				'OPEN_RECOVERY_CHECKED_AT' => new \Bitrix\Main\Type\DateTime()]);
+
+			return true;
+		});
+	}
+
+	public function bind(
+		array $status, ?callable $publishCredentials = null, bool $repairRecoveryBinding = false,
+	): array
 	{
 		$status = $this->validateStatus($status);
 
 		try
 		{
-			return $this->transaction(function () use ($status, $publishCredentials): array {
+			return $this->transaction(function () use ($status, $publishCredentials, $repairRecoveryBinding): array {
+				(new Configuration())->getConnectionIdentity(true);
 				$current = $this->readCurrent(true);
 				$id = hash('sha256', $status['platform_instance_id'] . "\0" . $status['host_id']);
 				if ($current !== null && $current['BINDING_ID'] !== $id
@@ -91,6 +150,9 @@ final class SignaturePolicyRepository
 						'RECEIVE_MIN' => $minimum, 'TRANSITION_ID' => $status['transition_id'] ?: null,
 						'SENDER_EPOCH' => $status['epoch'], 'CONTRACT_ID' => SignatureV2::CONTRACT_ID,
 						'PHASE' => $minimum === 2 ? 'v2_only' : 'legacy',
+						'OPEN_RECOVERY_PROTOCOL' => isset($status['openRecovery']) ? 1 : 0,
+						'OPEN_RECOVERY_ENABLED' => $status['openRecovery']['enabled'] ?? false,
+						'OPEN_RECOVERY_CHECKED_AT' => isset($status['openRecovery']) ? new \Bitrix\Main\Type\DateTime() : null,
 					];
 					if (!SignaturePolicyTable::add($row)->isSuccess())
 					{
@@ -122,10 +184,16 @@ final class SignaturePolicyRepository
 						'SENDER_EPOCH' => $status['epoch'], 'PHASE' => 'v2_only',
 					]);
 				}
+				$row = $this->update($row, [
+					'OPEN_RECOVERY_PROTOCOL' => isset($status['openRecovery']) ? 1 : 0,
+					'OPEN_RECOVERY_ENABLED' => $status['openRecovery']['enabled'] ?? false,
+					'OPEN_RECOVERY_CHECKED_AT' => isset($status['openRecovery'])
+						? new \Bitrix\Main\Type\DateTime() : $row['OPEN_RECOVERY_CHECKED_AT'],
+				]);
 				Option::set('disk', self::BINDING_OPTION, $id);
 				if ($publishCredentials !== null)
 				{
-					$row = $this->publishKeys($current, $row, $publishCredentials);
+					$row = $this->publishKeys($current, $row, $publishCredentials, $repairRecoveryBinding);
 				}
 
 				return $row;
@@ -152,19 +220,54 @@ final class SignaturePolicyRepository
 		return $this->refreshCurrent($hostId, $publishCredentials, false);
 	}
 
-	private function refreshCurrent(string $hostId, ?callable $publishCredentials, bool $legacyOnly): array
+	public function rotateCredentials(
+		string $hostId, string $currentIdentity, string $rotatedIdentity, callable $publishCredentials,
+	): ?array
+	{
+		return $this->refreshCurrent($hostId, $publishCredentials, false, $currentIdentity, $rotatedIdentity);
+	}
+
+	private function refreshCurrent(
+		string $hostId, ?callable $publishCredentials, bool $legacyOnly,
+		?string $currentIdentity = null, ?string $rotatedIdentity = null,
+	): ?array
 	{
 		try
 		{
-			return $this->transaction(function () use ($hostId, $publishCredentials, $legacyOnly): array {
-				$row = $this->requiredCurrent();
+			return $this->transaction(function () use (
+				$hostId, $publishCredentials, $legacyOnly, $currentIdentity, $rotatedIdentity,
+			): ?array {
+				(new Configuration())->getConnectionIdentity(true);
+				$row = $this->readCurrent(true);
+				if ($row === null)
+				{
+					if ($currentIdentity === null || $publishCredentials === null)
+					{
+						throw new RuntimeException('A verified webhook binding is required.');
+					}
+					$publishCredentials();
+
+					return null;
+				}
 				if ($row['HOST_ID'] !== $hostId || ($legacyOnly
 					&& ((int)$row['RECEIVE_MIN'] !== 1 || $row['PHASE'] !== 'legacy')))
 				{
 					throw new RuntimeException('A legacy response cannot restore this webhook binding.');
 				}
+				$binding = $row['OPEN_RECOVERY_BINDING'] ?? null;
+				if ($currentIdentity !== null && $binding !== null
+					&& ($binding['connectionIdentity'] ?? null) !== $currentIdentity)
+				{
+					throw new RuntimeException('The open recovery connection changed before key rotation.');
+				}
+				$row = $publishCredentials === null ? $row : $this->publishKeys($row, $row, $publishCredentials);
+				if ($rotatedIdentity !== null && $binding !== null)
+				{
+					$binding['connectionIdentity'] = $rotatedIdentity;
+					$row = $this->update($row, ['OPEN_RECOVERY_BINDING' => $binding]);
+				}
 
-				return $publishCredentials === null ? $row : $this->publishKeys($row, $row, $publishCredentials);
+				return $row;
 			});
 		}
 		finally
@@ -176,8 +279,18 @@ final class SignaturePolicyRepository
 		}
 	}
 
-	private function publishKeys(?array $current, array $row, callable $publishCredentials): array
+	private function publishKeys(
+		?array $current, array $row, callable $publishCredentials, bool $repairRecoveryBinding = false,
+	): array
 	{
+		$configuration = new Configuration();
+		$identity = $configuration->getConnectionIdentity(true);
+		$binding = $row['OPEN_RECOVERY_BINDING'] ?? null;
+		$sourceBinding = $current['OPEN_RECOVERY_BINDING'] ?? null;
+		if ($sourceBinding !== null && $sourceBinding['connectionIdentity'] !== $identity && !$repairRecoveryBinding)
+		{
+			throw new RuntimeException('The open recovery connection changed before credential publication.');
+		}
 		$id = $row['BINDING_ID'];
 		$keys = $publishCredentials();
 		if (!is_array($keys) || !is_string($keys['current'] ?? null) || $keys['current'] === '')
@@ -206,14 +319,24 @@ final class SignaturePolicyRepository
 		{
 			$previousMin = max($previousMin, $origin['previousMin']);
 		}
-		$row = $this->update($row, ['KEY_FENCE' => [
+		$changes = ['KEY_FENCE' => [
 			'current' => self::keyFingerprint($id, $keys['current']),
 			'previous' => $previous === null ? null : self::keyFingerprint($id, $previous),
 			'previousUntil' => $previous === null ? 0 : $until,
 			'previousMin' => $previousMin,
-		]]);
+		]];
+		if ($binding !== null)
+		{
+			if ($repairRecoveryBinding || ($current !== null && $current['BINDING_ID'] !== $id))
+			{
+				$binding['connectionRevision']++;
+				$binding['legacyConfirmedRevision'] = 0;
+			}
+			$binding['connectionIdentity'] = $configuration->getConnectionIdentity(true);
+			$changes['OPEN_RECOVERY_BINDING'] = $binding;
+		}
 
-		return $row;
+		return $this->update($row, $changes);
 	}
 
 	public function begin(array $status): array
@@ -291,17 +414,68 @@ final class SignaturePolicyRepository
 		return $onAccepted();
 	}
 
+	public function acceptArchived(
+		int $version,
+		?string $bindingId,
+		int $receiveMin,
+		#[\SensitiveParameter] ?string $fingerprint,
+	): void
+	{
+		$this->transaction(function () use ($version, $bindingId, $receiveMin, $fingerprint): void {
+			$row = $bindingId === null ? null : $this->readPolicy($bindingId, true);
+			if ($bindingId !== null)
+			{
+				if ($row === null)
+				{
+					throw new SignaturePolicyUnavailable(
+						'policy_row_missing', 'The departing webhook policy is unavailable.',
+					);
+				}
+				$this->validateRow($row);
+			}
+			if ($version < $receiveMin)
+			{
+				throw new SignatureVersionRejected('This webhook signature version is no longer accepted.');
+			}
+			$this->assertAcceptedPolicy($row, $version, null, $receiveMin, $fingerprint);
+		});
+	}
+
+	/** Call inside the transaction that switches the active credentials. */
+	public function assertRestorableBinding(
+		string $bindingId,
+		int $receiveMin,
+		#[\SensitiveParameter] string $webhookSecret,
+	): void
+	{
+		$row = $this->readPolicy($bindingId, true);
+		if ($row === null)
+		{
+			throw new SignaturePolicyUnavailable('policy_row_missing', 'The returning webhook policy is unavailable.');
+		}
+		$this->validateRow($row);
+		$current = $row['KEY_FENCE']['current'] ?? null;
+		if ((int)$row['RECEIVE_MIN'] < $receiveMin
+			|| ($current !== null && !hash_equals($current, self::keyFingerprint($bindingId, $webhookSecret))))
+		{
+			throw new SignaturePolicyUnavailable('policy_return_mismatch', 'The returning webhook policy does not match.');
+		}
+	}
+
 	private function assertAcceptedPolicy(
 		?array $row,
 		int $version,
 		#[\SensitiveParameter] ?string $verifiedKey,
 		int $receiveMin,
+		#[\SensitiveParameter] ?string $archivedFingerprint = null,
 	): void
 	{
 		$fence = $row['KEY_FENCE'] ?? null;
 		if ($fence !== null)
 		{
-			$fingerprint = $verifiedKey === null ? '' : self::keyFingerprint($row['BINDING_ID'], $verifiedKey);
+			$fingerprint = $archivedFingerprint ?? (
+				$verifiedKey === null ? '' : self::keyFingerprint($row['BINDING_ID'], $verifiedKey)
+			);
 			if (!hash_equals($fence['current'], $fingerprint)
 				&& ($fence['previous'] === null || time() >= $fence['previousUntil']
 					|| !hash_equals($fence['previous'], $fingerprint) || $version < $fence['previousMin']))
@@ -438,6 +612,14 @@ final class SignaturePolicyRepository
 				throw new SignaturePolicyUnavailable('policy_fence_invalid', 'The webhook credential fence is damaged.');
 			}
 		}
+		if ($row !== null && isset($row['OPEN_RECOVERY_BINDING']))
+		{
+			$row['OPEN_RECOVERY_BINDING'] = Json::decode($row['OPEN_RECOVERY_BINDING']);
+			if (!is_array($row['OPEN_RECOVERY_BINDING']))
+			{
+				throw new RuntimeException('The open recovery binding is damaged.');
+			}
+		}
 
 		return $row;
 	}
@@ -497,7 +679,7 @@ final class SignaturePolicyRepository
 		return array_replace($row, $patch);
 	}
 
-	private static function keyFingerprint(string $bindingId, string $key): string
+	public static function keyFingerprint(string $bindingId, #[\SensitiveParameter] string $key): string
 	{
 		return hash('sha256', $bindingId . "\0" . $key);
 	}

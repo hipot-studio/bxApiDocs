@@ -103,7 +103,10 @@ class OperationExecutor
 			return $result->addError(new Error('', self::ERROR_OPERATION_FAILED));
 		}
 
-		return $result->setData(['object' => $resultObject]);
+		return $result->setData([
+			'object' => $resultObject,
+			'skippedFilesCount' => $this->countFilesSkippedByCopy($object, $operation),
+		]);
 	}
 
 	/**
@@ -143,6 +146,7 @@ class OperationExecutor
 		}
 
 		$objects = [];
+		$skippedFilesCount = 0;
 		/** @var list<array{object: BaseObject, code: string}> $failures */
 		$failures = [];
 		foreach ($selection as $position => $object)
@@ -181,6 +185,7 @@ class OperationExecutor
 			if ($resultObject !== null)
 			{
 				$objects[] = $resultObject;
+				$skippedFilesCount += $this->countFilesSkippedByCopy($object, $operation);
 
 				continue;
 			}
@@ -212,6 +217,7 @@ class OperationExecutor
 		return $result->setData([
 			'objects' => $objects,
 			'failures' => $failures,
+			'skippedFilesCount' => $skippedFilesCount,
 		]);
 	}
 
@@ -244,6 +250,14 @@ class OperationExecutor
 		}
 
 		return $object->copyTo($targetFolder, $this->userId, $generateUniqueName);
+	}
+
+	private function countFilesSkippedByCopy(BaseObject $object, DestinationOperation $operation): int
+	{
+		return $operation === DestinationOperation::Copy && $object instanceof Folder
+			? $object->getFilesSkippedOnCopy()
+			: 0
+		;
 	}
 
 	protected function writeDiagnostic(string $message, array $context): void

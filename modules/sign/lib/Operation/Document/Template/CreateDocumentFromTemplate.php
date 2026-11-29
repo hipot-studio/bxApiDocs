@@ -19,6 +19,7 @@ final class CreateDocumentFromTemplate implements Contract\Operation
 {
 	private readonly DocumentService $documentService;
 	private readonly DocumentRepository $documentRepository;
+	private readonly ?\Closure $documentCopier;
 
 	/**
 	 * @param string|null $inviteMessage text of the invitation, normalized and stored by the same
@@ -34,23 +35,27 @@ final class CreateDocumentFromTemplate implements Contract\Operation
 		private readonly ?string $inviteMessage = null,
 		?DocumentService $documentService = null,
 		?DocumentRepository $documentRepository = null,
+		?callable $documentCopier = null,
 	)
 	{
 		$container = Container::instance();
 
 		$this->documentService = $documentService ?? $container->getDocumentService();
 		$this->documentRepository = $documentRepository ?? $container->getDocumentRepository();
+		$this->documentCopier = $documentCopier === null ? null : \Closure::fromCallable($documentCopier);
 	}
 
 	public function launch(): CreateDocumentResult|Main\Result
 	{
-		$createResult = (new Operation\Document\Copy(
-			document: $this->templateDocument,
-			createdByUserId: $this->createdByUserId,
-			bindings: $this->bindings,
-			excludeRejected: $this->excludeRejected,
-			blankReplacementConfig: $this->blankReplacementConfig,
-		))->launch();
+		$createResult = $this->documentCopier === null
+			? (new Operation\Document\Copy(
+				document: $this->templateDocument,
+				createdByUserId: $this->createdByUserId,
+				bindings: $this->bindings,
+				excludeRejected: $this->excludeRejected,
+				blankReplacementConfig: $this->blankReplacementConfig,
+			))->launch()
+			: ($this->documentCopier)($this->templateDocument, $this->createdByUserId);
 		if (!$createResult instanceof CreateDocumentResult)
 		{
 			return $createResult;
@@ -72,7 +77,7 @@ final class CreateDocumentFromTemplate implements Contract\Operation
 		$result = $this->documentRepository->update($newDocument);
 		if (!$result->isSuccess())
 		{
-			$rollbackResult = $this->documentService->rollbackDocument($newDocument->id);
+			$rollbackResult = $this->documentService->rollbackNewDocument($newDocument->id);
 			$result->addErrors($rollbackResult->getErrors());
 
 			return $result;

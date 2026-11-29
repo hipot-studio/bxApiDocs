@@ -1,7 +1,12 @@
 <?php
 
 /**
- * BT_COND_LOGIC_EQ.
+ * Подсказки IDE по глобальным константам каталога.
+ * Значения, зависящие от конфигурации, приведены для примера.
+ */
+
+/**
+ * Оператор равенства в дереве условий.
  */
 define('BT_COND_LOGIC_EQ', 0);						// = (equal);
 
@@ -14,11 +19,11 @@ define('BT_COND_LOGIC_GR', 2);						// > (great);
 // BT_COND_LOGIC_LS
 define('BT_COND_LOGIC_LS', 3);						// < (less);
 
-// BT_COND_LOGIC_EGR
-define('BT_COND_LOGIC_EGR', 4);						// => (great or equal);
+// Больше или равно.
+define('BT_COND_LOGIC_EGR', 4);
 
-// BT_COND_LOGIC_ELS
-define('BT_COND_LOGIC_ELS', 5);						// =< (less or equal);
+// Меньше или равно.
+define('BT_COND_LOGIC_ELS', 5);
 
 // BT_COND_LOGIC_CONT
 define('BT_COND_LOGIC_CONT', 6);
@@ -50,7 +55,7 @@ define('BT_COND_BUILD_SALE', 1);
 // BT_COND_BUILD_SALE_ACTIONS
 define('BT_COND_BUILD_SALE_ACTIONS', 2);
 
-// CATALOG_LOAD_NO_STEP
+/** Истинное значение включает импорт CSV в один проход. Источник: load_import/csv_new_run.php. */
 define('CATALOG_LOAD_NO_STEP', true);
 
 // CATALOG_PATH2EXPORTS
@@ -92,16 +97,16 @@ define('EXPORT_VERSION_OLD', 1);
 // EXPORT_VERSION_NEW
 define('EXPORT_VERSION_NEW', 2);
 
-// DISCOUNT_TYPE_STANDART
+/** Устаревший идентификатор обычной скидки. См. CCatalogDiscount::ENTITY_ID. */
 define('DISCOUNT_TYPE_STANDART', 0);
 
-// DISCOUNT_TYPE_SAVE
+/** Устаревший идентификатор накопительной скидки. См. CCatalogDiscountSave::ENTITY_ID. */
 define('DISCOUNT_TYPE_SAVE', 1);
 
-// CATALOG_DISCOUNT_OLD_VERSION
+/** Устаревший номер формата скидки. См. CCatalogDiscount::OLD_FORMAT. */
 define('CATALOG_DISCOUNT_OLD_VERSION', 1);
 
-// CATALOG_DISCOUNT_NEW_VERSION
+/** Устаревший номер формата скидки. См. CCatalogDiscount::CURRENT_FORMAT. */
 define('CATALOG_DISCOUNT_NEW_VERSION', 2);
 
 // BX_CATALOG_FILENAME_REG
@@ -128,13 +133,13 @@ define('DOC_DEDUCT', 'D');
 // DOC_INVENTORY
 define('DOC_INVENTORY', 'I');
 
-// CATALOG_VALUE_EPSILON
+/** Порог сравнения дробных значений. Используется, в частности, для коэффициента единицы измерения. */
 define('CATALOG_VALUE_EPSILON', 1e-6);
 
-// CATALOG_VALUE_PRECISION
+/** Точность расчёта и округления цены по умолчанию. Источник: lib/product/price/calculation.php. */
 define('CATALOG_VALUE_PRECISION', 2);
 
-// CATALOG_CACHE_DEFAULT_TIME
+/** Время кеширования по умолчанию в секундах. Источник: general/cataloggroup.php. */
 define('CATALOG_CACHE_DEFAULT_TIME', 10_800);
 
 // NO_KEEP_STATISTIC
@@ -148,10 +153,6 @@ define('BX_CAT_CRON', true);
 
 // NO_AGENT_CHECK
 define('NO_AGENT_CHECK', true);
-
-// @var string $siteID
-// SITE_ID
-define('SITE_ID', $siteID);
 
 // STOP_STATISTICS
 define('STOP_STATISTICS', true);
@@ -173,3 +174,66 @@ define('ADMIN_MODULE_NAME', 'catalog');
 
 // ADMIN_MODULE_ICON
 define('ADMIN_MODULE_ICON', '<a href="/bitrix/admin/cat_index.php?lang='.LANGUAGE_ID.'"><img src="/bitrix/images/catalog/catalog.gif" width="48" height="48" border="0" alt="'.GetMessage('CATALOG_ICON_TITLE').'" title="'.GetMessage('CATALOG_ICON_TITLE').'"></a>');
+
+/**
+ * Флаг запуска экспорта профиля в один проход. Устанавливается в PreGenerateExport().
+ *
+ * Источник: general/catalog_export.php.
+ */
+define('CATALOG_EXPORT_NO_STEP', true);
+
+/**
+ * Задаёт время кеширования в секундах для методов каталога, которые проверяют эту константу. Пример равен CATALOG_CACHE_DEFAULT_TIME.
+ *
+ * Источник: general/cataloggroup.php, general/product.php.
+ */
+define('CATALOG_CACHE_TIME', 10_800);
+
+/**
+ * Истинное значение отключает кеш типов цен и кеш правил округления в соответствующих методах.
+ *
+ * Источник: general/cataloggroup.php, lib/product/price.php.
+ */
+define('CATALOG_SKIP_CACHE', true);
+
+/**
+ * Включает заполнение совместимых глобальных переменных каталога. В include.php проверяется строгое равенство строке Y.
+ *
+ * Источник: include.php.
+ */
+define('CATALOG_GLOBAL_VARS', 'Y');
+
+/**
+ * Размер пакета идентификаторов при чтении товаров. REST-сервис использует 100 при отсутствии константы.
+ *
+ * Источник: lib/Internal/Service/Rest/ProductService.php, general/admin_tools.php.
+ */
+define('CATALOG_PAGE_SIZE', 100);
+
+/**
+ * Путь конфигурации контейнера каталога. Значение приведено как пример формата; ContainerBuilder ищет существующий файл.
+ *
+ * Источник: lib/v2/IoC/ContainerBuilder.php.
+ */
+define('CATALOG_CONTAINER_PATH', 'modules/catalog/.dependencies.php');
+
+/**
+ * При определении константы импорт из 1С переименовывает предыдущий каталог импорта и сохраняет его содержимое.
+ *
+ * Источник: install/components/bitrix/catalog.import.1c/class.php.
+ */
+define('BX_CATALOG_IMPORT_1C_PRESERVE', true);
+
+/**
+ * Признак удаления модуля. Код административного меню проверяет факт определения.
+ *
+ * Источник: general/admin.php.
+ */
+define('BX_CATALOG_UNINSTALLED', true);
+
+/**
+ * При значении Y каталог применяет фильтрацию к разделам административного меню магазина.
+ *
+ * Источник: general/admin.php.
+ */
+define('BX_SALE_MENU_CATALOG_CLEAR', 'Y');

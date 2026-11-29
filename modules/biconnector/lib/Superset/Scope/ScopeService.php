@@ -269,9 +269,10 @@ final class ScopeService
 	/**
 	 * Get available scopes.
 	 *
+	 * @param int|null $userId Explicit permission context; null uses the current user.
 	 * @return string[]
 	 */
-	public function getScopeList(bool $checkPermissions = true): array
+	public function getScopeList(bool $checkPermissions = true, ?int $userId = null): array
 	{
 		$result = [
 			self::BIC_SCOPE_BIZPROC,
@@ -288,7 +289,7 @@ final class ScopeService
 		{
 			$container = Crm\Service\Container::getInstance();
 			$automatedSolutionManager = $container->getAutomatedSolutionManager();
-			$userPermissions = $container->getUserPermissions(CurrentUser::get()->getId());
+			$userPermissions = $container->getUserPermissions($userId ?? CurrentUser::get()->getId());
 			foreach ($automatedSolutionManager->getExistingAutomatedSolutions() as $automatedSolution)
 			{
 				if (!$checkPermissions && empty($automatedSolution['TYPE_IDS']))

@@ -102,10 +102,17 @@ final class FillAndSend implements Contract\Operation
 
 		//todo check max file size limit
 		$blankService = $this->blankService;
-		$createBlankResult = $blankService->createFromFileIds([$fsFile->id], BlankScenario::B2E);
+		// The type is detected as in the wizard: the content of an image is checked, a docx gets placeholders.
+		$createBlankResult = $blankService->createFromFileIds(
+			files: [$fsFile->id],
+			scenario: BlankScenario::B2E,
+			autoDetectType: true,
+		);
 
 		if (!$createBlankResult->isSuccess())
 		{
+			$this->fileRepository->deleteById($fsFile->id);
+
 			return Result::createByMainResult($createBlankResult);
 		}
 
@@ -133,7 +140,7 @@ final class FillAndSend implements Contract\Operation
 		{
 			if ($docId = ($resultData['documentId'] ?? null))
 			{
-				$this->documentService->rollbackDocument($docId);
+				$this->documentService->rollbackNewDocument($docId);
 			}
 
 			return $createDocumentResult;
@@ -356,5 +363,4 @@ final class FillAndSend implements Contract\Operation
 
 		return new Main\Result();
 	}
-
 }

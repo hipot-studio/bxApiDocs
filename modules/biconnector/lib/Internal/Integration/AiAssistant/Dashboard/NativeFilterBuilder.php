@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Dashboard;
 
 use Bitrix\AiAssistant\Exceptions\McpException;
+use Bitrix\BIConnector\Internal\Operation\Builder\Argument\ArgumentViolationFormatter;
 
 /**
  * Builds Superset `json_metadata.native_filter_configuration` from a high-level filter DSL.
@@ -45,8 +46,63 @@ final class NativeFilterBuilder
 		{
 			$result[] = self::buildOne($filter, $idx, $defaultChartsInScope, $refusal);
 		}
+		self::assertServiceKeepsTheScopes($filters, $result, $refusal);
 
 		return $result;
+	}
+
+	/**
+	 * The dashboard overview of the BI service keeps one area of charts per column name, so it would read two
+	 * filters of one column with different areas otherwise than the dashboard UI does: they are refused, not saved.
+	 *
+	 * @param array[] $built The filters as build() made them, in the order of the DSL.
+	 */
+	private static function assertServiceKeepsTheScopes(array $filters, array $built, \Closure $refusal): void
+	{
+		$byColumn = [];
+		foreach (array_values($filters) as $idx => $filter)
+		{
+			$entry = $built[$idx];
+			$scope = self::sortedIds($entry['chartsInScope']);
+			if ($entry['filterType'] === 'filter_time')
+			{
+				continue;
+			}
+			$column = trim((string)($filter['column'] ?? ''));
+			if (isset($byColumn[$column]) && $byColumn[$column][1] !== $scope)
+			{
+				throw $refusal(
+					'filters[' . $idx . '] must apply to the same charts as filters[' . $byColumn[$column][0]
+					. '] on the column `' . ArgumentViolationFormatter::identifier($column) . '`: '
+					. 'the BI service keeps one area of charts per column name.'
+				);
+			}
+			$byColumn[$column] ??= [$idx, $scope];
+		}
+	}
+
+	/**
+	 * @return int[]
+	 */
+	private static function sortedIds(array $ids): array
+	{
+		$ids = array_values(array_unique(array_map('intval', $ids)));
+		sort($ids);
+
+		return $ids;
+	}
+
+	/**
+	 * The charts a filter leaves out, as the `excluded` of its scope: the UI shows the area and the overview of
+	 * the BI service picks the charts by the scope, while the data of the UI follows `chartsInScope`.
+	 *
+	 * @param int[] $allCharts
+	 * @param int[] $chartsInScope
+	 * @return int[]
+	 */
+	public static function excludedCharts(array $allCharts, array $chartsInScope): array
+	{
+		return array_values(array_diff(self::sortedIds($allCharts), self::sortedIds($chartsInScope)));
 	}
 
 	private static function buildOne(mixed $filter, int $idx, array $defaultChartsInScope, \Closure $refusal): array
@@ -105,7 +161,7 @@ final class NativeFilterBuilder
 			],
 			'scope' => [
 				'rootPath' => ['ROOT_ID'],
-				'excluded' => [],
+				'excluded' => self::excludedCharts($defaultChartsInScope, $chartIds),
 			],
 			'chartsInScope' => $chartIds,
 		];

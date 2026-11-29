@@ -6,6 +6,7 @@ use Bitrix\Bitrix24\Feature;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Voximplant\Model;
+use Bitrix\Voximplant\Phone\UserPhoneFilter;
 use Bitrix\Voximplant\PhoneTable;
 
 Loc::loadMessages(__FILE__);
@@ -181,16 +182,28 @@ class Helper
 				$result = (\CVoxImplantCrmHelper::GetCrmEntity($number, $country) !== false);
 				if(!$result)
 				{
-					$cursor = PhoneTable::getList([
-						'filter' => [
-							'=PHONE_NUMBER' => \CVoxImplantPhone::Normalize($number),
-						]
-					]);
-					$result = ($cursor->fetch() !== false);					
+					$result = self::isEmployeeNumber((string)$number);
 				}
 				break;
 		}
 		return $result;
+	}
+
+	public static function isEmployeeNumber(string $number): bool
+	{
+		$filter = UserPhoneFilter::build($number, \CVoxImplantPhone::Normalize($number), false);
+		if ($filter === null)
+		{
+			return false;
+		}
+
+		$cursor = PhoneTable::getList([
+			'select' => ['ID'],
+			'filter' => [$filter],
+			'limit' => 1,
+		]);
+
+		return $cursor->fetch() !== false;
 	}
 
 	public static function canUpdateBalance(): bool

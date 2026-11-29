@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Internal\Services\RowRule;
 
 use Bitrix\BIConnector\DataSource\FieldKind;
+use Bitrix\BIConnector\ExternalSource\Type;
 use Bitrix\BIConnector\Internal\Model\RowRuleTable;
 use Bitrix\BIConnector\Internal\Repository\Mapper\RowRuleMapper;
 use Bitrix\BIConnector\Superset\Error\UserFacingError;
@@ -39,13 +40,23 @@ final class RuleValueCanonizer
 	}
 
 	/**
+	 * Whether free strings of a table of this source are compared as written, by the rules of the source,
+	 * so spellings that differ in case only are different values.
+	 */
+	public static function isSourceCaseKept(?Type $tableType): bool
+	{
+		return $tableType === Type::Rest || $tableType === Type::Source1C;
+	}
+
+	/**
 	 * @param array $fields `tableCode`, `fieldCode`, `operator`, `values`, `description` of the API.
 	 * @param FieldDescriptorReader $reader
+	 * @param bool $keepSourceCase See isSourceCaseKept.
 	 *
 	 * @return Result Data: `values` - canonical stored items, `keys` - their comparison keys,
 	 *     `valueData` - the stored JSON, `description` - null when empty; or the first error of the contract.
 	 */
-	public function validate(array $fields, FieldDescriptorReader $reader): Result
+	public function validate(array $fields, FieldDescriptorReader $reader, bool $keepSourceCase = false): Result
 	{
 		$result = new Result();
 
@@ -75,7 +86,7 @@ final class RuleValueCanonizer
 			return $result->addError(RowRuleError::create(RowRuleError::OPERATOR_INVALID, ['field' => 'operator']));
 		}
 
-		$itemsResult = $this->canonizeItems($field, $requestValues);
+		$itemsResult = $this->canonizeItems($field, $requestValues, $keepSourceCase);
 		if (!$itemsResult->isSuccess())
 		{
 			return $result->addErrors($itemsResult->getErrors());
@@ -147,14 +158,26 @@ final class RuleValueCanonizer
 	}
 
 	/**
+	 * Canonical spelling of a stored constant by the current description of the field, so a value written under
+	 * an earlier type reads the same as one written now.
+	 *
+	 * @return string|null Null when the value does not fit the field any more.
+	 */
+	public function canonizeStoredConstant(FieldDescriptor $field, string $value): ?string
+	{
+		return $this->canonizeConstant($field, $value);
+	}
+
+	/**
 	 * Comparison keys of stored items, built by the current description of the field.
 	 *
 	 * @param FieldDescriptor $field
 	 * @param array $storedValues
+	 * @param bool $keepSourceCase See isSourceCaseKept.
 	 *
 	 * @return string[] Unique keys, sorted.
 	 */
-	public function getStoredKeys(FieldDescriptor $field, array $storedValues): array
+	public function getStoredKeys(FieldDescriptor $field, array $storedValues, bool $keepSourceCase = false): array
 	{
 		$keys = [];
 		foreach ($storedValues as $item)
@@ -168,7 +191,11 @@ final class RuleValueCanonizer
 			if ($storedKey === self::STORED_CONSTANT)
 			{
 				$value = (string)($item['v'] ?? '');
-				$keys[] = $this->getConstantKey($field, $this->canonizeConstant($field, $value) ?? $value);
+				$keys[] = $this->getConstantKey(
+					$field,
+					$this->canonizeConstant($field, $value) ?? $value,
+					$keepSourceCase,
+				);
 			}
 			else
 			{
@@ -201,6 +228,16 @@ final class RuleValueCanonizer
 		return !is_scalar($value) || trim((string)$value) === '';
 	}
 
+	/**
+	 * The operator is not stored: a rule of one value compares for equality, a rule of more values - by the list.
+	 *
+	 * @param array $values Stored values of the rule.
+	 */
+	public static function getOperatorOf(array $values): string
+	{
+		return count($values) === 1 ? self::OPERATOR_EQUAL : self::OPERATOR_IN;
+	}
+
 	private function isOperatorValid(mixed $operator, int $valueCount): bool
 	{
 		return match ($operator)
@@ -214,10 +251,11 @@ final class RuleValueCanonizer
 	/**
 	 * @param FieldDescriptor $field
 	 * @param array $requestValues Items of the API: `{type: token, code}` or `{type: constant, value}`.
+	 * @param bool $keepSourceCase
 	 *
 	 * @return Result Data: `values` and `keys` without repeats, tokens first, then constants by key.
 	 */
-	private function canonizeItems(FieldDescriptor $field, array $requestValues): Result
+	private function canonizeItems(FieldDescriptor $field, array $requestValues, bool $keepSourceCase): Result
 	{
 		$result = new Result();
 		$allowedTokens = TokenDictionary::getAllowed($field->kind);
@@ -240,7 +278,7 @@ final class RuleValueCanonizer
 					return $result->addError($this->createValueError(RowRuleError::VALUE_INVALID, $index));
 				}
 
-				$constants[$this->getConstantKey($field, $canon)] ??= $canon;
+				$constants[$this->getConstantKey($field, $canon, $keepSourceCase)] ??= $canon;
 			}
 			elseif ($type === self::ITEM_TOKEN)
 			{
@@ -376,9 +414,9 @@ final class RuleValueCanonizer
 		return $date !== false && $date->format($format) === $value;
 	}
 
-	private function getConstantKey(FieldDescriptor $field, string $canon): string
+	private function getConstantKey(FieldDescriptor $field, string $canon, bool $keepSourceCase): string
 	{
-		$isFreeString = $field->kind === '' && $field->type === 'string';
+		$isFreeString = !$keepSourceCase && $field->kind === '' && $field->type === 'string';
 
 		return $isFreeString ? mb_strtolower($canon) : $canon;
 	}

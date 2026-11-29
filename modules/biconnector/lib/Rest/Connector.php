@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Rest;
 
+use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceRestConnectorTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceRestTable;
 use Bitrix\BIConnector\ExternalSource\SourceSettingType;
@@ -248,6 +249,13 @@ class Connector extends Base
 
 	protected static function addEntity(array $params): Result
 	{
+		// a connector tells where the settings of its connections are sent, so only a person who may add
+		// external data changes it
+		if (SourceAccessGuard::checkAdd())
+		{
+			return (new Result())->addError(self::createAddAccessError());
+		}
+
 		$result = new Result();
 		$converter = new Converter(
 			Converter::KEYS
@@ -283,6 +291,11 @@ class Connector extends Base
 
 	protected static function updateEntity(array $params): Result
 	{
+		if (SourceAccessGuard::checkAdd())
+		{
+			return (new Result())->addError(self::createAddAccessError());
+		}
+
 		$result = new Result();
 		$converter = new Converter(
 			Converter::KEYS
@@ -332,6 +345,11 @@ class Connector extends Base
 
 	protected static function deleteEntity(array $params): Result
 	{
+		if (SourceAccessGuard::checkAdd())
+		{
+			return (new Result())->addError(self::createAddAccessError());
+		}
+
 		$result = new Result();
 		$id = (int)$params['id'];
 
@@ -395,6 +413,11 @@ class Connector extends Base
 		$result->setData($connectorArray);
 
 		return $result;
+	}
+
+	private static function createAddAccessError(): Error
+	{
+		return new Error('Access to add external data is denied.', SourceAccessGuard::ERROR_EXTERNAL_DATA_ADD_DENIED);
 	}
 
 	private static function checkAndPrepareSettings(array $settings): Result

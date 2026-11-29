@@ -550,7 +550,8 @@ class UploadBuffer
 	{
 		$threshold = $this->getExpiryThreshold();
 		$batchSize = $this->getCleanupBatchSize();
-		$unfinished = null;
+		$unfinished = [];
+		$loadedAuthorIds = [];
 		$dropped = 0;
 		$releasedParts = 0;
 		$lastId = 0;
@@ -566,10 +567,19 @@ class UploadBuffer
 				->fetchAll()
 			;
 
+			$pageAuthorIds = array_values(array_diff(
+				array_unique(array_map('intval', array_column($rows, 'CREATED_BY_ID'))),
+				$loadedAuthorIds,
+			));
+			if ($pageAuthorIds)
+			{
+				$unfinished += $this->loadUnfinishedGenerations($pageAuthorIds);
+				$loadedAuthorIds = [...$loadedAuthorIds, ...$pageAuthorIds];
+			}
+
 			foreach ($rows as $row)
 			{
 				$lastId = (int)$row['ID'];
-				$unfinished ??= $this->loadUnfinishedGenerations();
 				if ($this->isHeldByLiveGeneration($row, $unfinished))
 				{
 					continue;
@@ -988,7 +998,7 @@ class UploadBuffer
 	 * identifier in the state of unfinished generations, only matching states are read.
 	 *
 	 * @param array<int, list<array{id: int, dateCreate: ?DateTime}>>|null $unfinished Unfinished
-	 *     markup generations by author, loaded once per cleanup run; null looks them up for the row.
+	 *     markup generations by author, loaded once per author of a cleanup page; null looks them up for the row.
 	 */
 	private function isHeldByLiveGeneration(array $row, ?array $unfinished = null): bool
 	{
@@ -1051,13 +1061,17 @@ class UploadBuffer
 	}
 
 	/**
+	 * Failed generations never get DATE_FINISHED, so the read is bounded by the authors of a cleanup page.
+	 *
+	 * @param list<int> $authorIds
 	 * @return array<int, list<array{id: int, dateCreate: ?DateTime}>> Unfinished markup generations by author.
 	 */
-	private function loadUnfinishedGenerations(): array
+	private function loadUnfinishedGenerations(array $authorIds): array
 	{
 		$byAuthor = [];
 		$generations = GenerationsTable::query()
 			->setSelect(['ID', 'CREATED_BY_ID', 'DATE_CREATE'])
+			->whereIn('CREATED_BY_ID', $authorIds)
 			->whereIn('SCENARIO', self::MARKUP_SCENARIOS)
 			->whereNull('DATE_FINISHED')
 			->exec()

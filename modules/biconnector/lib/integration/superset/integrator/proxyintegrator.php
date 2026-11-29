@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Integration\Superset\Integrator;
 
+use Bitrix\BIConnector\Access\Table\ExportRightsService;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\CultureFormatter;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\SqlExecutionContext;
@@ -43,6 +44,7 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 	private const PROXY_ACTION_CLEAR_CACHE = '/instance/clearCache';
 	private const PROXY_ACTION_OPERATION_STATUS = '/instance/operation/status';
 	private const PROXY_ACTION_CLEAR_PERMISSION_CACHE = '/instance/clearPermissionCache';
+	private const PROXY_ACTION_CLEAR_TABLES_CACHE = '/instance/clearTablesCache';
 	private const PROXY_ACTION_TIMEZONE_SET = '/timezone/set';
 	private const PROXY_ACTION_LIST_DASHBOARD = '/dashboard/list';
 	private const PROXY_ACTION_DASHBOARD_DETAIL = '/dashboard/get';
@@ -94,6 +96,8 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 
 	private const PROXY_EXTENDED_STREAM_TIMEOUT = 90;
 	private const ACT_AS_PARAM = 'useActAs';
+	private const COMPANY_STRUCTURE_FULL_ACCESS_PARAM = 'companyStructureFullAccess';
+	private const SQL_UPDATE_PROXY_VERSION = '26.1400.0';
 	private const PROXY_DEMO_STREAM_TIMEOUT = 8;
 
 	/**
@@ -114,6 +118,8 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 	 */
 	private const PERMISSION_CACHE_RESET_SOCKET_TIMEOUT = 5;
 	private const PERMISSION_CACHE_RESET_STREAM_TIMEOUT = 30;
+	private const TABLES_CACHE_RESET_SOCKET_TIMEOUT = 5;
+	private const TABLES_CACHE_RESET_STREAM_TIMEOUT = 30;
 	static private self $instance;
 
 	private Sender $sender;
@@ -458,6 +464,10 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 		array $rlsRules = [],
 		int $expSeconds = 0,
 		?Dto\User $user = null,
+		?bool $dataExport = null,
+		?array $exportContext = null,
+		bool $companyStructureFullAccess = false,
+		?array $exportRights = null,
 	): IntegratorResponse
 	{
 		$requestParams = [
@@ -473,6 +483,19 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 		{
 			$requestParams['expSeconds'] = $expSeconds;
 		}
+
+		if ($exportContext !== null)
+		{
+			$requestParams['exportContext'] = Json::encode($exportContext);
+		}
+
+		if ($exportRights !== null)
+		{
+			// A separate parameter: a proxy without the rights ignores it instead of refusing the context
+			$requestParams['exportRights'] = Json::encode($exportRights);
+		}
+
+		$requestParams += self::getCompanyStructureFullAccessParams($companyStructureFullAccess);
 
 		$response =
 			$this
@@ -944,6 +967,23 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 		;
 	}
 
+	public function clearTablesCache(array $tables): IntegratorResponse
+	{
+		return $this
+			->createDefaultRequest(self::PROXY_ACTION_CLEAR_TABLES_CACHE)
+			->removeBefore(Middleware\ReadyGate::getMiddlewareId())
+			->removeBefore(Middleware\UserAccess::getMiddlewareId())
+			->removeBefore(Middleware\RequiredDatasetSync::getMiddlewareId())
+			->removeAfter(Middleware\StatusArbiter::getMiddlewareId())
+			->setParams(['tables' => array_values($tables)])
+			->setSenderHttpClientParams([
+				'socketTimeout' => self::TABLES_CACHE_RESET_SOCKET_TIMEOUT,
+				'streamTimeout' => self::TABLES_CACHE_RESET_STREAM_TIMEOUT,
+			])
+			->perform()
+		;
+	}
+
 	public function setTimezone(string $timezone): IntegratorResponse
 	{
 		return $this
@@ -997,6 +1037,12 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 		{
 			// The proxy signs the url without calling the instance.
 			$request->removeBefore(Middleware\ReadyGate::getMiddlewareId());
+		}
+
+		$exportRights = (new ExportRightsService())->getForCurrentUser();
+		if ($exportRights !== null)
+		{
+			$request->setParams(['exportRights' => Json::encode($exportRights)]);
 		}
 
 		return $request->perform();
@@ -1510,9 +1556,63 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 	/**
 	 * @inheritDoc
 	 */
-	public function updateDataset(int $id, array $fields): IntegratorResponse
+	public function getDatasetUpdateCapabilities(): IntegratorResponse
 	{
+		$response = $this->createDefaultRequest('/dataset/getUpdateVersion')
+			->removeBefore(Middleware\ReadyGate::getMiddlewareId())
+			->removeAfter(Middleware\StatusArbiter::getMiddlewareId())
+			->perform();
+		$version = $response->getData()['moduleVersion'] ?? null;
+		if (
+			$response->hasErrors() || $response->getStatus() !== IntegratorResponse::STATUS_OK
+			|| !is_string($version) || !preg_match('/^[0-9]+\.[0-9]+\.[0-9]+$/D', $version)
+			|| version_compare($version, self::SQL_UPDATE_PROXY_VERSION, '<')
+		)
+		{
+			return new IntegratorResponse(
+				IntegratorResponse::STATUS_INNER_ERROR,
+				null,
+				[new Error(ActAsFailure::SQL_UPDATE_PROXY_MESSAGE, ActAsFailure::SQL_UPDATE_PROXY_UNSUPPORTED)],
+			);
+		}
+
+		return $response;
+	}
+
+	public function updateDataset(int $id, array $fields, ?User $user = null): IntegratorResponse
+	{
+		$requiresActAs = isset($fields['sql']) || array_key_exists('restore_columns', $fields);
+		if ($requiresActAs && $user === null && $this->isActAsEnabled())
+		{
+			return self::personRequiredResponse();
+		}
+		if ($requiresActAs || isset($fields['new_table_name']))
+		{
+			$version = $this->createDefaultRequest('/dataset/getUpdateVersion')
+				->removeBefore(Middleware\ReadyGate::getMiddlewareId())
+				->removeAfter(Middleware\StatusArbiter::getMiddlewareId())
+				->setUser($user)
+				->perform();
+			$moduleVersion = $version->getData()['moduleVersion'] ?? null;
+			if (
+				$version->hasErrors() || $version->getStatus() !== IntegratorResponse::STATUS_OK
+				|| !is_string($moduleVersion) || !preg_match('/^[0-9]+\.[0-9]+\.[0-9]+$/D', $moduleVersion)
+				|| version_compare($moduleVersion, self::SQL_UPDATE_PROXY_VERSION, '<')
+			)
+			{
+				return new IntegratorResponse(
+					IntegratorResponse::STATUS_INNER_ERROR,
+					null,
+					[new Error(ActAsFailure::SQL_UPDATE_PROXY_MESSAGE, ActAsFailure::SQL_UPDATE_PROXY_UNSUPPORTED)],
+				);
+			}
+		}
 		$parameters = [];
+
+		if (array_key_exists('restore_columns', $fields))
+		{
+			$parameters['restore_columns'] = $fields['restore_columns'];
+		}
 
 		if (isset($fields['table_name']))
 		{
@@ -1534,15 +1634,26 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 			$parameters['verbose_name'] = $fields['verbose_name'];
 		}
 
+		if (isset($fields['sql']))
+		{
+			$parameters['sql'] = $fields['sql'];
+		}
+
+		if (isset($fields['new_table_name']))
+		{
+			$parameters['new_table_name'] = $fields['new_table_name'];
+		}
+
 		return
 			$this
 				->createDefaultRequest(self::PROXY_ACTION_UPDATE_DATASET)
 				->removeBefore(Middleware\ReadyGate::getMiddlewareId())
 				->removeAfter(Middleware\StatusArbiter::getMiddlewareId())
+				->setUser($user)
 				->setParams([
 					'id' => $id,
 					'fields' => $parameters,
-				])
+				] + ($requiresActAs ? $this->getActAsParams() : []))
 				->perform()
 			;
 	}
@@ -1709,6 +1820,7 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 	 */
 	public function getDashboardOverview(
 		?User $user,
+		bool $companyStructureFullAccess,
 		int $dashboardId,
 		array $appliedFilters = [],
 		array $urlParams = [],
@@ -1754,7 +1866,11 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 		return $this
 			->createArbitratedRequest(self::PROXY_ACTION_GET_DASHBOARD_OVERVIEW, $arbitrateServiceFailure)
 			->setUser($user)
-			->setParams($params + $this->getActAsParams())
+			->setParams(
+				$params
+				+ $this->getActAsParams()
+				+ self::getCompanyStructureFullAccessParams($companyStructureFullAccess)
+			)
 			->setSenderHttpClientParams([
 				'streamTimeout' => $streamTimeout,
 			])
@@ -1764,6 +1880,7 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 
 	public function getFilterValues(
 		?User $user,
+		bool $companyStructureFullAccess,
 		int $dashboardId,
 		string $filterColumn,
 		array $appliedFilters = [],
@@ -1803,7 +1920,11 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 		return $this
 			->createArbitratedRequest(self::PROXY_ACTION_GET_FILTER_VALUES, $arbitrateServiceFailure)
 			->setUser($user)
-			->setParams($params + $this->getActAsParams())
+			->setParams(
+				$params
+				+ $this->getActAsParams()
+				+ self::getCompanyStructureFullAccessParams($companyStructureFullAccess)
+			)
 			->setSenderHttpClientParams([
 				'streamTimeout' => $streamTimeout,
 			])
@@ -1828,6 +1949,11 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 	private function getActAsParams(): array
 	{
 		return $this->isActAsEnabled() ? [self::ACT_AS_PARAM => true] : [];
+	}
+
+	private static function getCompanyStructureFullAccessParams(bool $companyStructureFullAccess): array
+	{
+		return $companyStructureFullAccess ? [self::COMPANY_STRUCTURE_FULL_ACCESS_PARAM => true] : [];
 	}
 
 	/**
@@ -1937,10 +2063,12 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 		array $ids = [],
 		?string $nameFilter = null,
 		?int $page = null,
-		?int $pageSize = null
+		?int $pageSize = null,
+		bool $useServiceAccount = false,
+		?int $datasetId = null,
 	): IntegratorResponse
 	{
-		if ($user === null && $this->isActAsEnabled())
+		if ($user === null && !$useServiceAccount && $this->isActAsEnabled())
 		{
 			return self::personRequiredResponse();
 		}
@@ -1963,7 +2091,15 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 			$requestParams['pageSize'] = $pageSize;
 		}
 
-		$requestParams += $this->getActAsParams();
+		if ($datasetId !== null)
+		{
+			$requestParams['datasetId'] = $datasetId;
+		}
+
+		if (!$useServiceAccount)
+		{
+			$requestParams += $this->getActAsParams();
+		}
 
 		$response =
 			$this

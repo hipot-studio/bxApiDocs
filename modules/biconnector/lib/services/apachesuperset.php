@@ -269,7 +269,7 @@ class ApacheSuperset extends MicrosoftPowerBI
 		$logId = $manager->startQuery(
 			$tableName,
 			implode(', ', $statFields),
-			Json::encode($data['where'], JSON_UNESCAPED_UNICODE),
+			$this->encodeLogFilters($data),
 			Json::encode($parameters, JSON_UNESCAPED_UNICODE),
 			$requestMethod,
 			preg_replace('/(?:^|\\?|&)token=(.+?)(?:$|&)/', 'token=hide-the-key-from-the-log', $requestUri),

@@ -110,7 +110,7 @@ class FeedPostService
 				->setSelect(['ID'])
 				->whereIn('ID', $chunk)
 				->where('ACTIVE', 'Y')
-				->where('IS_REAL_USER', 'Y')
+				->where('REAL_USER', 'expr', true)
 				->where('UF_DEPARTMENT', '!=', false)
 				->where(Query::filter()
 					->logic('or')

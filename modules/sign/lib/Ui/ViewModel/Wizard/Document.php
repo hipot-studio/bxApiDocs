@@ -95,6 +95,11 @@ final class Document implements Arrayable
 
 			'dateSignUntilUserTime' => $this->document->dateSignUntil?->toUserTime()->format('Y-m-d H:i:s'),
 			'inviteMessage' => $this->document->inviteMessage,
+			'processingMethod' => $this->document->processingMethod->value,
+			'responsibleEntityType' => $this->document->responsibleEntityType,
+			'responsibleEntityId' => $this->document->responsibleEntityId,
+			'taskEnabled' => $this->document->taskEnabled,
+			'taskDeadlineDays' => $this->document->taskDeadlineDays,
 		];
 	}
 }

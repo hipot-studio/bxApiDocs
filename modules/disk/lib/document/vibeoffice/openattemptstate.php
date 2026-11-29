@@ -26,6 +26,15 @@ final class OpenAttemptState
 		self::CANDIDATE_EXPIRED => 2,
 	];
 
+	public const SEALED_TOKENS_KEY = 'sealedOpenTokens';
+
+	private const SHELL_KEYS = [
+		HostDocumentKey::CONTEXT_KEY,
+		DocumentSessionManager::CONTEXT_VO_CONTENT_VERSION_KEY,
+		'contentFileId',
+		DocumentSessionManager::CONTEXT_VO_SAVED_VERSION_ID_KEY,
+	];
+
 	public static function create(): array
 	{
 		return [
@@ -188,9 +197,43 @@ final class OpenAttemptState
 		return $set;
 	}
 
+	/** Whether recovery is unfinished or unreadable and must retain the active local claim. */
+	public static function hasUnfinishedRecovery(array $vo): bool
+	{
+		if (!empty($vo[self::SEALED_TOKENS_KEY]))
+		{
+			return true;
+		}
+		$recoveries = array_key_exists('openRecovery', $vo) ? $vo['openRecovery'] : [];
+		if (!is_array($recoveries))
+		{
+			return true;
+		}
+		foreach ($recoveries as $recovery)
+		{
+			if (!is_array($recovery)
+				|| !in_array($recovery['status'] ?? null, ['reserved', 'admitted', 'resumed', 'restarted', 'closed'], true))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/** Whether vo metadata holds nothing but the shell of a shared admission: any other key is an attempt trace. */
+	public static function hasNoOpenAttempt(array $vo): bool
+	{
+		return array_diff_key($vo, array_flip(self::SHELL_KEYS)) === [];
+	}
+
 	/** Whether vo metadata of a local session carries an attempt whose debt keeps the carrier. */
 	public static function protectsCarrier(array $vo): bool
 	{
+		if (self::hasUnfinishedRecovery($vo))
+		{
+			return true;
+		}
 		$map = self::readMap($vo);
 		$participants = self::readParticipantMap($vo);
 		if ($map === null || $participants === null)

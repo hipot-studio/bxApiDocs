@@ -1,5 +1,6 @@
 <?php
 
+use Bitrix\BIConnector\Access\Service\SourceAccessService;
 use Bitrix\BIConnector\Superset\Grid\ExternalSourceRepository;
 use Bitrix\BIConnector\Superset\Grid\ExternalSourceGrid;
 use Bitrix\BIConnector\Superset\Grid\Settings\ExternalSourceSettings;
@@ -119,6 +120,11 @@ class ApacheSupersetExternalSourceListComponent extends CBitrixComponent
 
 	private function initCreateButton(): void
 	{
+		if (!SourceAccessService::getInstance()->canAddExternalData())
+		{
+			return;
+		}
+
 		$createButton = new Buttons\CreateButton([
 			'dataset' => [
 				'toolbar-collapsed-icon' => Buttons\Icon::ADD,

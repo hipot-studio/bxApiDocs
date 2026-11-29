@@ -6,13 +6,16 @@ use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Error;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Result;
 use Bitrix\Main\Security\Random;
 use Bitrix\Sign\Helper\IterationHelper;
 use Bitrix\Sign\Internal;
 use Bitrix\Sign\Internal\Document\Template as TemplateModel;
+use Bitrix\Sign\Internal\Document\Template\TemplateFolderRelationTable;
 use Bitrix\Sign\Internal\Document\TemplateCollection as TemplateCollectionModel;
 use Bitrix\Sign\Internal\Document\TemplateTable;
 use Bitrix\Sign\Item;
@@ -154,6 +157,104 @@ class TemplateRepository
 		$models = $query->fetchCollection();
 
 		return $this->extractItemCollectionFromModelCollection($models);
+	}
+
+	/**
+	 * A page of the company templates a document can be sent from, newest first. The access filter narrows
+	 * the page and is joined to the conditions of a sendable template, so it can never widen them.
+	 */
+	public function listSendableCompanyTemplates(
+		ConditionTree $accessFilter,
+		int $limit,
+		int $offset,
+	): Item\Document\TemplateCollection
+	{
+		if ($limit < 1)
+		{
+			return new Item\Document\TemplateCollection();
+		}
+
+		$models = $this->applySendableCompanyTemplateConditions(TemplateTable::query())
+			->setSelect(['*'])
+			->where($accessFilter)
+			->addOrder('ID', 'DESC')
+			->setLimit($limit)
+			->setOffset(max(0, $offset))
+			->fetchCollection()
+		;
+
+		return $this->extractItemCollectionFromModelCollection($models);
+	}
+
+	/**
+	 * Template relations of the given folders keyed by folder and template id, newest template first; the value
+	 * is null unless the template is a sendable company template the filter lets through. A folder holds what
+	 * its relations name: a copy into another folder keeps FOLDER_ID of its source. The limit caps the answer.
+	 *
+	 * @param list<int> $folderIds
+	 *
+	 * @return array<int, array<int, Item\Document\Template|null>>
+	 */
+	public function listSendableCompanyTemplatesByFolderIds(
+		array $folderIds,
+		ConditionTree $accessFilter,
+		int $limit,
+	): array
+	{
+		if ($folderIds === [] || $limit < 1)
+		{
+			return [];
+		}
+
+		// A join with documents would repeat a template per document, and the repeats would eat the limit.
+		$sendableTemplateIds = $this->applySendableCompanyTemplateConditions(TemplateTable::query())
+			->setSelect(['ID'])
+			->where($accessFilter)
+		;
+
+		$result = TemplateFolderRelationTable::query()
+			->registerRuntimeField(
+				new Reference(
+					'SENDABLE_TEMPLATE',
+					TemplateTable::class,
+					Join::on('this.ENTITY_ID', 'ref.ID')->whereIn('ref.ID', $sendableTemplateIds),
+					['join_type' => Join::TYPE_LEFT],
+				),
+			)
+			->setSelect(['ID', 'ENTITY_ID', 'PARENT_ID', 'SENDABLE_TEMPLATE'])
+			->where('ENTITY_TYPE', Type\Template\EntityType::TEMPLATE->value)
+			->whereIn('PARENT_ID', $folderIds)
+			->addOrder('ENTITY_ID', 'DESC')
+			->setLimit($limit)
+			->exec()
+		;
+
+		$templatesByFolderId = [];
+		while ($relation = $result->fetchObject())
+		{
+			$model = $relation->get('SENDABLE_TEMPLATE');
+			$template = $model === null ? null : $this->extractItemFromModel($model);
+			$templatesByFolderId[$relation->getParentId()][$relation->getEntityId()] = $template;
+		}
+
+		return $templatesByFolderId;
+	}
+
+	/**
+	 * @template TQuery of Query
+	 *
+	 * @param TQuery $query
+	 *
+	 * @return TQuery
+	 */
+	private function applySendableCompanyTemplateConditions(Query $query): Query
+	{
+		return $query
+			->where('STATUS', Status::COMPLETED->toInt())
+			->where('VISIBILITY', Visibility::VISIBLE->toInt())
+			->where('HIDDEN', false)
+			->where('DOCUMENT.INITIATED_BY_TYPE', InitiatedByType::COMPANY->toInt())
+		;
 	}
 
 	public function getHiddenTemplatesByTitle(

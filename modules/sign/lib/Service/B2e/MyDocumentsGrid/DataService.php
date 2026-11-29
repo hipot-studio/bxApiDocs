@@ -4,6 +4,8 @@ namespace Bitrix\Sign\Service\B2e\MyDocumentsGrid;
 
 use Bitrix\Sign\Access\DocumentAnnulPermission;
 use Bitrix\Sign\FeatureResolver;
+use Bitrix\Sign\Item\HandOut\IssuedRecordFeedPosition;
+use Bitrix\Sign\Item\HandOut\IssuedRecordGridFilter;
 use Bitrix\Sign\Item\Member;
 use Bitrix\Sign\Item\Document;
 use Bitrix\Main\Type\DateTime;
@@ -17,18 +19,27 @@ use Bitrix\Sign\Item\DocumentCollection;
 use Bitrix\Sign\Service\Sign\MemberService;
 use Bitrix\Sign\Repository\MemberRepository;
 use Bitrix\Sign\Repository\DocumentRepository;
+use Bitrix\Sign\Repository\HandOut\IssuedRecordRepository;
+use Bitrix\Sign\Repository\MyDocumentsGrid\FeedRepository;
+use Bitrix\Sign\Service\HandOut\ServiceDocumentService;
 use Bitrix\Sign\Type\Document\InitiatedByType;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
 use Bitrix\Sign\Service\Sign\DocumentService;
 use Bitrix\Sign\Item\MyDocumentsGrid\Row;
-use Bitrix\Sign\Item\MyDocumentsGrid\File;
 use Bitrix\Sign\Item\MyDocumentsGrid\Grid;
+use Bitrix\Sign\Item\MyDocumentsGrid\HandedOutRow;
+use Bitrix\Sign\Item\MyDocumentsGrid\MemberFeedPosition;
 use Bitrix\Sign\Item\MyDocumentsGrid\MyDocumentsFilter;
 use Bitrix\Sign\Item\MyDocumentsGrid\RowCollection;
+use Bitrix\Sign\Item\MyDocumentsGrid\RowFiles;
 use Bitrix\Sign\Type\MyDocumentsGrid\ActorRole;
 use Bitrix\Sign\Type\MyDocumentsGrid\FilterStatus;
 
 class DataService
 {
+	private const NO_FILTER_CACHE_KEY = 'no-filter';
+	private const HANDED_OUT_CACHE_KEY = 'handed-out';
+
 	private readonly MemberRepository $memberRepository;
 	private readonly DocumentRepository $documentRepository;
 	private readonly MemberService $memberService;
@@ -36,8 +47,27 @@ class DataService
 	private readonly ActionStatusService $actionStatusService;
 	private readonly UserService $userService;
 	private readonly SignedFileService $signedFileService;
+	private readonly HandedOutDataService $handedOutDataService;
+	private readonly FeedRepository $feedRepository;
 
-	public function __construct()
+	/**
+	 * Memoizes {@see self::getKedoTotalCount()} and {@see self::getHandedOutTotalCount()} within the
+	 * lifetime of this instance. The instance outlives a single hit in the service locator, so the memory
+	 * has to be reset explicitly - {@see self::resetTotalCountCache()} - by any code path that changes
+	 * member rows and then reads the count in the same hit.
+	 *
+	 * User id is the outer key rather than part of a flat one so that dropping a single user costs
+	 * one unset: the counter fan-out resets and then reads once per member, and on a document with
+	 * thousands of signers a scan of the whole map per member would be quadratic.
+	 *
+	 * @var array<int, array<string, int>>
+	 */
+	private array $totalCountCache = [];
+
+	public function __construct(
+		?HandedOutDataService $handedOutDataService = null,
+		?FeedRepository $feedRepository = null,
+	)
 	{
 		$this->memberRepository = Container::instance()->getMemberRepository();
 		$this->documentRepository = Container::instance()->getDocumentRepository();
@@ -46,13 +76,104 @@ class DataService
 		$this->actionStatusService = Container::instance()->getActionStatusService();
 		$this->userService = Container::instance()->getUserService();
 		$this->signedFileService = Container::instance()->getMyDocumentsGridSignedFileService();
+		$this->handedOutDataService = $handedOutDataService
+			?? Container::instance()->getMyDocumentsGridHandedOutDataService()
+		;
+		$this->feedRepository = $feedRepository
+			?? new FeedRepository($this->memberRepository, new IssuedRecordRepository())
+		;
 	}
 
+	/**
+	 * @param bool $statuslessFilterCoversHandedOut whether a filter naming no status reaches the handed-out
+	 *                                              documents too; only a caller rendering such rows asks for it.
+	 *                                              No filter at all and the "handed out" status reach them anyway.
+	 */
 	public function getGridData(
 		int $limit,
 		int $offset,
 		int $userId,
 		?MyDocumentsFilter $filter = null,
+		bool $statuslessFilterCoversHandedOut = false,
+	): Grid
+	{
+		if ($limit < 1 || $offset < 0 || $userId < 1)
+		{
+			return new Grid(new RowCollection(), 0, []);
+		}
+
+		$handedOutFilter = $this->makeHandedOutFilter($filter, $statuslessFilterCoversHandedOut);
+		if (!$this->readsKedo($filter))
+		{
+			return $handedOutFilter === null
+				? new Grid(new RowCollection(), 0, [])
+				: $this->getHandedOutGridData($limit, $offset, $userId, $handedOutFilter)
+			;
+		}
+
+		$kedoFilter = $filter?->withoutStatus(FilterStatus::HANDED_OUT);
+		if ($handedOutFilter === null)
+		{
+			return $this->getKedoGridData($limit, $offset, $userId, $kedoFilter);
+		}
+
+		return $this->getMergedGridData($limit, $offset, $userId, $kedoFilter, $handedOutFilter);
+	}
+
+	/**
+	 * The statuses of the filter are joined by OR: the KEDO part is read unless "handed out" is the only
+	 * status asked for.
+	 */
+	private function readsKedo(?MyDocumentsFilter $filter): bool
+	{
+		if ($filter === null || !$filter->containsHandedOut())
+		{
+			return true;
+		}
+
+		return count($filter->withoutStatus(FilterStatus::HANDED_OUT)->statuses) > 0;
+	}
+
+	/**
+	 * The conditions the handed-out part is read with, or null when the filter leaves no handed-out
+	 * document in the grid: another status is asked for without "handed out", or a field is set that a
+	 * handed-out document has no value for.
+	 */
+	private function makeHandedOutFilter(
+		?MyDocumentsFilter $filter,
+		bool $statuslessFilterCoversHandedOut,
+	): ?IssuedRecordGridFilter
+	{
+		if ($filter === null)
+		{
+			return new IssuedRecordGridFilter();
+		}
+
+		$reachesHandedOut = $filter->containsHandedOut()
+			|| ($statuslessFilterCoversHandedOut && $filter->statuses === [])
+		;
+		if (!$reachesHandedOut || $filter->hasFieldsUndefinedForHandedOut())
+		{
+			return null;
+		}
+
+		return new IssuedRecordGridFilter(
+			text: $filter->text,
+			dateIssuedFrom: $filter->dateModifyFrom,
+			dateIssuedTo: $filter->dateModifyTo,
+			issuedByIds: $filter->initiators,
+			representativeIds: $filter->assignees,
+			companyIds: $filter->companies,
+		);
+	}
+
+	private function getKedoGridData(
+		int $limit,
+		int $offset,
+		int $userId,
+		?MyDocumentsFilter $filter = null,
+		?MemberCollection $members = null,
+		?int $totalCount = null,
 	): Grid
 	{
 		$userIds = [];
@@ -64,7 +185,7 @@ class DataService
 			? DocumentAnnulPermission::forUser($userId)
 			: null
 		;
-		$members = $this->getMembersForCurrentUser(
+		$members ??= $this->getMembersForCurrentUser(
 			$userId,
 			$limit,
 			$offset,
@@ -85,6 +206,7 @@ class DataService
 			$this->collectPageUserIds($members, $documents, $secondSideMembersMap, $userId),
 		);
 		$documentIdsWithSuccessfulSigners = $this->loadDocumentIdsWithSuccessfulSigners($members, $documents);
+		$decisionDueDocumentIds = $this->loadDocumentIdsWithProcessingDecisionDue($documents);
 
 		foreach ($members as $myMemberInProcess)
 		{
@@ -96,10 +218,9 @@ class DataService
 
 			$member = $this->resolveDisplayedMember($myMemberInProcess, $document, $secondSideMembersMap, $userId);
 
-			$fileData = null;
 			if ($document->isInitiatedByEmployee() && DocumentStatus::isFinalByDocument($document))
 			{
-				$fileData = $this->getFromEmployeeFileLink(
+				$rowFiles = $this->getFromEmployeeFileLink(
 					$document,
 					$myMemberInProcess,
 					$member,
@@ -113,7 +234,7 @@ class DataService
 					? $member
 					: $myMemberInProcess
 				;
-				$fileData = $this->getFileData($relevantMember, $signedFiles);
+				$rowFiles = $this->getFileData($relevantMember, $signedFiles);
 			}
 
 			$dateSend = $member->dateSend ?? $myMemberInProcess->dateSend;
@@ -168,6 +289,11 @@ class DataService
 				$isDocumentHasSuccessfulSigners,
 				isAnnulled: $myMemberInProcess->annulled,
 				canAnnul: $annulPermission?->canAnnulDocumentOwnedBy($document->createdById) ?? false,
+				processingMethod: $document->processingMethod,
+				cancelReason: $document->cancelReason,
+				uid: $document->uid,
+				isMyProcessingDecision: $this->isProcessingDecisionOf($myMemberInProcess, $document),
+				isProcessingDecisionDue: isset($decisionDueDocumentIds[$document->id]),
 			);
 
 			$rows->add(
@@ -181,7 +307,7 @@ class DataService
 						$userId,
 						$userPresentations,
 					),
-					$fileData,
+					$rowFiles,
 					$this->actionStatusService->getActionStatus(
 						$document,
 						$myMemberInProcess,
@@ -193,22 +319,144 @@ class DataService
 
 		return new Grid(
 			$rows,
-			$this->getTotalCountMembers($userId, $filter),
+			$totalCount ?? $this->getKedoTotalCount($userId, $filter),
 			$userIds,
 		);
 	}
 
+	private function getHandedOutGridData(
+		int $limit,
+		int $offset,
+		int $userId,
+		IssuedRecordGridFilter $filter,
+	): Grid
+	{
+		$page = $this->handedOutDataService->listCandidates($userId, $limit, $offset, false, $filter);
+		$rows = $this->handedOutDataService->loadRows($userId, $page->records);
+
+		return new Grid(
+			$rows,
+			$this->getHandedOutTotalCount($userId, $filter),
+			$this->collectHandedOutUserIds($rows),
+		);
+	}
+
 	/**
-	 * @param array<int, ?File> $signedFiles
+	 * The database merges both sources and cuts the page out of the merge
+	 * ({@see FeedRepository::listPage()}), so the page comes back as the keys of its own rows only, and the
+	 * full rows - snapshots and links included - are read for them alone.
 	 */
-	private function getFileData(?Member $member, array $signedFiles): ?File
+	private function getMergedGridData(
+		int $limit,
+		int $offset,
+		int $userId,
+		?MyDocumentsFilter $kedoFilter,
+		IssuedRecordGridFilter $handedOutFilter,
+	): Grid
+	{
+		$positions = $this->feedRepository->listPage(
+			$userId,
+			$limit,
+			$offset,
+			$kedoFilter,
+			$handedOutFilter,
+			ServiceDocumentService::getConfiguredStatuses(),
+		);
+
+		$selectedMemberIds = [];
+		$selectedHandedOutPositions = [];
+		foreach ($positions as $position)
+		{
+			if ($position instanceof MemberFeedPosition)
+			{
+				$selectedMemberIds[] = $position->memberId;
+			}
+			else
+			{
+				$selectedHandedOutPositions[] = $position;
+			}
+		}
+
+		$kedoGrid = $selectedMemberIds === []
+			? new Grid(new RowCollection(), 0, [])
+			: $this->getKedoGridData(
+				count($selectedMemberIds),
+				0,
+				$userId,
+				null,
+				$this->memberRepository->listByIds($selectedMemberIds),
+				0,
+			)
+		;
+		$handedOutRows = $selectedHandedOutPositions === []
+			? new RowCollection()
+			: $this->handedOutDataService->loadRowsByFeedPositions($userId, $selectedHandedOutPositions)
+		;
+		$rowsByGridId = [];
+		foreach ([...$kedoGrid->rows->toArray(), ...$handedOutRows->toArray()] as $row)
+		{
+			$rowsByGridId[$row->getGridId()] = $row;
+		}
+
+		$rows = new RowCollection();
+		foreach ($positions as $position)
+		{
+			$row = $rowsByGridId[$this->getFeedPositionGridId($position)] ?? null;
+			if ($row !== null)
+			{
+				$rows->add($row);
+			}
+		}
+
+		return new Grid(
+			$rows,
+			$this->getKedoTotalCount($userId, $kedoFilter) + $this->getHandedOutTotalCount($userId, $handedOutFilter),
+			array_values(array_unique([
+				...$kedoGrid->userIds,
+				...$this->collectHandedOutUserIds($handedOutRows),
+			])),
+		);
+	}
+
+	private function getFeedPositionGridId(MemberFeedPosition|IssuedRecordFeedPosition $position): string
+	{
+		return $position instanceof MemberFeedPosition
+			? (string)$position->memberId
+			: "hand-out:{$position->operationId}:{$position->documentId}"
+		;
+	}
+
+	/**
+	 * @return list<int>
+	 */
+	private function collectHandedOutUserIds(RowCollection $rows): array
+	{
+		$userIds = [];
+		foreach ($rows as $row)
+		{
+			if (!$row instanceof HandedOutRow)
+			{
+				continue;
+			}
+
+			$userIds[$row->issuer->userId] = $row->issuer->userId;
+			$userIds[$row->recipient->userId] = $row->recipient->userId;
+		}
+
+		return array_values($userIds);
+	}
+
+	/**
+	 * @param array<int, RowFiles> $signedFiles
+	 */
+	private function getFileData(?Member $member, array $signedFiles): RowFiles
 	{
 		if ($member?->id === null)
 		{
-			return null;
+			return new RowFiles();
 		}
 
-		return $signedFiles[$member->id] ?? null;
+		return $signedFiles[$member->id] ?? new RowFiles();
 	}
 
 	/**
@@ -423,20 +671,89 @@ class DataService
 		?MyDocumentsFilter $filter = null,
 	): MemberCollection
 	{
+		// the grid reads its total through getKedoTotalCount(), never through getQueryTotal()
 		return $this->memberRepository->listB2eMembersForMyDocumentsGrid(
 			$userId,
 			$limit,
 			$offset,
 			$filter,
+			countTotal: false,
 		);
 	}
 
+	/**
+	 * @param bool $statuslessFilterCoversHandedOut {@see self::getGridData()}
+	 */
 	public function getTotalCountMembers(
+		int $userId,
+		?MyDocumentsFilter $filter = null,
+		bool $statuslessFilterCoversHandedOut = false,
+	): int
+	{
+		$handedOutFilter = $this->makeHandedOutFilter($filter, $statuslessFilterCoversHandedOut);
+		$totalCount = $handedOutFilter === null ? 0 : $this->getHandedOutTotalCount($userId, $handedOutFilter);
+		if ($this->readsKedo($filter))
+		{
+			$totalCount += $this->getKedoTotalCount($userId, $filter?->withoutStatus(FilterStatus::HANDED_OUT));
+		}
+
+		return $totalCount;
+	}
+
+	private function getKedoTotalCount(
 		int $userId,
 		?MyDocumentsFilter $filter = null,
 	): int
 	{
-		return $this->memberRepository->getTotalMemberCollectionCountWithNotWaitStatus($userId, $filter);
+		$cacheKey = $this->buildTotalCountCacheKey($filter);
+		if (array_key_exists($cacheKey, $this->totalCountCache[$userId] ?? []))
+		{
+			return $this->totalCountCache[$userId][$cacheKey];
+		}
+
+		$count = $this->memberRepository->getTotalMemberCollectionCountWithNotWaitStatus($userId, $filter);
+		$this->totalCountCache[$userId][$cacheKey] = $count;
+
+		return $count;
+	}
+
+	private function getHandedOutTotalCount(int $userId, IssuedRecordGridFilter $filter): int
+	{
+		$cacheKey = self::HANDED_OUT_CACHE_KEY . $filter->getCacheKey();
+		if (array_key_exists($cacheKey, $this->totalCountCache[$userId] ?? []))
+		{
+			return $this->totalCountCache[$userId][$cacheKey];
+		}
+
+		$count = $this->handedOutDataService->countCandidates($userId, $filter);
+		$this->totalCountCache[$userId][$cacheKey] = $count;
+
+		return $count;
+	}
+
+	/**
+	 * Drops the memoized totals of one user, or of every user
+	 * when `$userId` is omitted. Safe to call even when nothing is memoized yet.
+	 */
+	public function resetTotalCountCache(?int $userId = null): void
+	{
+		if ($userId === null)
+		{
+			$this->totalCountCache = [];
+
+			return;
+		}
+
+		unset($this->totalCountCache[$userId]);
+	}
+
+	/**
+	 * "No filter at all" gets a marker of its own instead of the empty string: a filter key is always
+	 * a JSON object, so it can never be confused with this marker or with the handed-out one.
+	 */
+	private function buildTotalCountCacheKey(?MyDocumentsFilter $filter): string
+	{
+		return $filter?->getCacheKey() ?? self::NO_FILTER_CACHE_KEY;
 	}
 
 	private function getDocuments(MemberCollection $members): DocumentCollection
@@ -617,7 +934,7 @@ class DataService
 	}
 
 	/**
-	 * @param array<int, ?File> $signedFiles
+	 * @param array<int, RowFiles> $signedFiles
 	 * @psalm-param array<int, array<string, Member>> $fromEmployeeRoleMembersMap
 	 */
 	private function getFromEmployeeFileLink(
@@ -626,7 +943,7 @@ class DataService
 		Member $myMemberInProcess,
 		array $signedFiles,
 		array $fromEmployeeRoleMembersMap,
-	): ?File
+	): RowFiles
 	{
 		$documentStatusIsFinal = DocumentStatus::isFinalByDocument($document);
 
@@ -635,14 +952,15 @@ class DataService
 			$roleMembers = $fromEmployeeRoleMembersMap[$document->id] ?? [];
 			if ($initiator->role === Role::SIGNER)
 			{
-				$resultFile = $this->getFileData($roleMembers[Role::ASSIGNEE] ?? null, $signedFiles);
+				$resultFiles = $this->getFileData($roleMembers[Role::ASSIGNEE] ?? null, $signedFiles);
 
-				if ($resultFile === null)
+				// the displayed member stays the one the signed file comes from, as it was with a single file
+				if ($resultFiles->signed === null)
 				{
 					return $this->getFileData($roleMembers[Role::SIGNER] ?? null, $signedFiles);
 				}
 
-				return $resultFile;
+				return $resultFiles;
 			}
 
 			if ($myMemberInProcess->status === MemberStatus::STOPPED && $document->status === DocumentStatus::STOPPED)
@@ -652,11 +970,11 @@ class DataService
 
 			if ($myMemberInProcess->role === Role::ASSIGNEE)
 			{
-				return null;
+				return new RowFiles();
 			}
 		}
 
-		return null;
+		return new RowFiles();
 	}
 
 	private function getEditDate(Member $member): ?DateTime
@@ -712,6 +1030,63 @@ class DataService
 			&& $document->isInitiatedByEmployee()
 			&& $member->status !== MemberStatus::STOPPABLE_READY
 			&& $member->role === Role::SIGNER;
+	}
+
+	/**
+	 * Reviewed documents of the page whose queue has reached the representative, read in one query
+	 * for the whole page. Everyone who sees the row reads the same status from it.
+	 *
+	 * @return array<int, int> ids of the documents keyed by themselves
+	 */
+	private function loadDocumentIdsWithProcessingDecisionDue(DocumentCollection $documents): array
+	{
+		$reviewedDocuments = [];
+		foreach ($documents as $document)
+		{
+			if (
+				$document->isInitiatedByEmployee()
+				&& $document->processingMethod === ProcessingMethod::REVIEW
+				&& !DocumentStatus::isFinalByDocument($document)
+			)
+			{
+				$reviewedDocuments[(int)$document->id] = $document;
+			}
+		}
+
+		if ($reviewedDocuments === [])
+		{
+			return [];
+		}
+
+		$reviewers = $this->memberRepository->listByDocumentIdListAndRoles(
+			array_keys($reviewedDocuments),
+			[Role::REVIEWER],
+			loadEntityNames: false,
+		);
+
+		$result = [];
+		foreach ($reviewers as $reviewer)
+		{
+			$document = $reviewedDocuments[(int)$reviewer->documentId] ?? null;
+			if (
+				$document !== null
+				&& MemberService::isProcessingRepresentativeMember($document, $reviewer)
+				&& MemberStatus::isReadyForSigning($reviewer->status)
+			)
+			{
+				$result[(int)$document->id] = (int)$document->id;
+			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * The member takes the decision on a reviewed document instead of the company signature.
+	 */
+	private function isProcessingDecisionOf(Member $member, Document $document): bool
+	{
+		return MemberService::isProcessingRepresentativeMember($document, $member);
 	}
 
 	private function isDocumentStoppedForEmployee(

@@ -23,6 +23,9 @@ class BitrixOrmUserQuotaRepository implements
 	UserQuotaRecalculationRepositoryInterface,
 	UserQuotaAssignmentRepositoryInterface
 {
+	/** Employees one read of several quota rows names in its IN list at most. */
+	private const FIND_BATCH_SIZE = 1000;
+
 	/**
 	 * {@inheritDoc}
 	 */
@@ -43,6 +46,33 @@ class BitrixOrmUserQuotaRepository implements
 		}
 
 		return $this->convertFromOrm($ormModel);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 */
+	public function findByUserIds(array $userIds): array
+	{
+		$userIds = $this->normalizeUserIds($userIds);
+
+		$quotas = [];
+		foreach (array_chunk($userIds, self::FIND_BATCH_SIZE) as $batch)
+		{
+			$ormModels =
+				UserQuotaTable::query()
+					->setSelect(['*'])
+					->whereIn('USER_ID', $batch)
+					->fetchCollection()
+			;
+
+			foreach ($ormModels as $ormModel)
+			{
+				$quota = $this->convertFromOrm($ormModel);
+				$quotas[(int)$quota->getUserId()] = $quota;
+			}
+		}
+
+		return $quotas;
 	}
 
 	/**
@@ -343,6 +373,88 @@ class BitrixOrmUserQuotaRepository implements
 		);
 
 		$connection->queryExecute(current($statements));
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * Who had a row is read before the write rather than told by it: the number of affected rows of an
+	 * upsert means different things on MySQL and on PostgreSQL. A row born in between is reported as
+	 * new, which costs it no more than one recalculation of its own.
+	 */
+	public function assignMany(array $userIds, int $quotaSize): array
+	{
+		$userIds = $this->normalizeUserIds($userIds);
+		if ($userIds === [])
+		{
+			return [];
+		}
+
+		$existing = array_fill_keys($this->findExistingUserIds($userIds), true);
+
+		$connection = Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$now = new SqlExpression($helper->getCurrentDateTimeFunction());
+
+		$rows = [];
+		foreach ($userIds as $userId)
+		{
+			$rows[] = [
+				'USER_ID' => $userId,
+				'QUOTA_SIZE' => $quotaSize,
+				'USED_SIZE' => null,
+				'USED_SIZE_STATUS' => UsageStatus::Stale->value,
+				'RECALC_REQUESTED' => 0,
+				'STATUS_TIME' => $now,
+			];
+		}
+
+		// The conflict is resolved over USER_ID, as a single assignment resolves it, and an existing
+		// row takes the limit of the statement alone.
+		$connection->queryExecute(
+			$helper->prepareMergeValues(UserQuotaTable::getTableName(), ['USER_ID'], $rows, ['QUOTA_SIZE']),
+		);
+
+		return array_values(array_filter(
+			$userIds,
+			static fn(int $userId): bool => !isset($existing[$userId]),
+		));
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @return int[]
+	 */
+	private function findExistingUserIds(array $userIds): array
+	{
+		$existing = [];
+		foreach (array_chunk($userIds, self::FIND_BATCH_SIZE) as $batch)
+		{
+			$rows =
+				UserQuotaTable::query()
+					->setSelect(['USER_ID'])
+					->whereIn('USER_ID', $batch)
+					->fetchAll()
+			;
+
+			foreach ($rows as $row)
+			{
+				$existing[] = (int)$row['USER_ID'];
+			}
+		}
+
+		return $existing;
+	}
+
+	/**
+	 * @return int[] Positive ids, each named once, in the order they were first given.
+	 */
+	private function normalizeUserIds(array $userIds): array
+	{
+		return array_values(array_unique(array_filter(
+			array_map('intval', $userIds),
+			static fn(int $userId): bool => $userId > 0,
+		)));
 	}
 
 	/**

@@ -19,11 +19,13 @@ use Bitrix\Sign\Item\Fs\File;
 use Bitrix\Sign\Item\Fs\FileCollection;
 use Bitrix\Sign\Repository\Blank\ResourceRepository;
 use Bitrix\Sign\Repository\BlankRepository;
+use Bitrix\Sign\Repository\DocumentRepository;
 use Bitrix\Sign\Repository\FileRepository;
 use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Type\BlankFileExtension;
 use Bitrix\Sign\Type\BlankScenario;
 use Bitrix\Sign\Upload\BlankUploadController;
+use Bitrix\Sign\Service\Sign\Wizard\AcceptedDocumentGuard;
 
 class BlankService
 {
@@ -33,20 +35,29 @@ class BlankService
 	private BlankRepository $blankRepository;
 	private FileRepository $fileRepository;
 	private readonly ResourceRepository $resourceRepository;
+	private readonly AcceptedDocumentGuard $acceptedDocumentGuard;
+	private readonly DocumentRepository $documentRepository;
 
 	public function __construct(
 		?BlankFileService $blankFileService = null,
 		?BlankRepository $blankRepository = null,
 		?FileRepository $fileRepository = null,
+		?AcceptedDocumentGuard $acceptedDocumentGuard = null,
+		?DocumentRepository $documentRepository = null,
 	)
 	{
 		$this->blankFileService = $blankFileService ?? Container::instance()
-			->getSignBlankFileService();
+			->getSignBlankFileService()
+		;
 		$this->blankRepository = $blankRepository ?? Container::instance()
-			->getBlankRepository();
+			->getBlankRepository()
+		;
 		$this->fileRepository = $fileRepository ?? Container::instance()
-			->getFileRepository();
+			->getFileRepository()
+		;
 		$this->resourceRepository = Container::instance()->getBlankResourceRepository();
+		$this->acceptedDocumentGuard = $acceptedDocumentGuard ?? new AcceptedDocumentGuard();
+		$this->documentRepository = $documentRepository ?? Container::instance()->getDocumentRepository();
 	}
 
 	/**
@@ -156,10 +167,10 @@ class BlankService
 	 * @throws SystemException
 	 */
 	public function createFromFileIds(
-		array  $files,
+		array $files,
 		string $scenario = BlankScenario::B2B,
-		bool   $forTemplate = false,
-		bool   $hasPlaceholders = false,
+		bool $forTemplate = false,
+		bool $hasPlaceholders = false,
 		bool $autoDetectType = false,
 		?bool $expectedHasPlaceholders = null,
 	): AddResult
@@ -297,8 +308,7 @@ class BlankService
 			return $info !== null
 				&& $info->getWidth() > 0
 				&& $info->getHeight() > 0
-				&& in_array($info->getFormat(), [IMAGETYPE_JPEG, IMAGETYPE_PNG], true)
-			;
+				&& in_array($info->getFormat(), [IMAGETYPE_JPEG, IMAGETYPE_PNG], true);
 		}
 		catch (\Throwable)
 		{
@@ -425,6 +435,28 @@ class BlankService
 		{
 			return (new Result())->addError(new Error('Document has no connected blank'));
 		}
+		if ($document->id === null)
+		{
+			return (new Result())->addError(new Error('Document does not exist'));
+		}
+
+		return $this->acceptedDocumentGuard->withDocumentLocks(
+			[$document->id],
+			function () use ($document, $title): Result
+			{
+				$currentDocument = $this->documentRepository->getById($document->id);
+				if ($currentDocument === null || $currentDocument->blankId === null)
+				{
+					return (new Result())->addError(new Error('Document has no connected blank'));
+				}
+
+				return $this->changeBlankTitle($currentDocument, $title);
+			},
+		);
+	}
+
+	private function changeBlankTitle(Document $document, string $title): Result
+	{
 
 		$blankItem = $this->blankRepository->getById($document->blankId);
 		if ($blankItem === null)

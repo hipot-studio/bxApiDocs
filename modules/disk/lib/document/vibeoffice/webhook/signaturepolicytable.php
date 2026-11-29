@@ -8,6 +8,8 @@ use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\ArrayField;
 use Bitrix\Main\ORM\Fields\StringField;
+use Bitrix\Main\ORM\Fields\BooleanField;
+use Bitrix\Main\ORM\Fields\DatetimeField;
 
 final class SignaturePolicyTable extends DataManager
 {
@@ -28,6 +30,10 @@ final class SignaturePolicyTable extends DataManager
 			(new StringField('CONTRACT_ID'))->configureSize(32)->configureRequired(),
 			(new StringField('PHASE'))->configureSize(16)->configureDefaultValue('legacy')->configureRequired(),
 			(new ArrayField('KEY_FENCE'))->configureSerializationJson()->configureNullable(),
+			(new IntegerField('OPEN_RECOVERY_PROTOCOL'))->configureDefaultValue(0)->configureRequired(),
+			(new BooleanField('OPEN_RECOVERY_ENABLED'))->configureValues('N', 'Y')->configureDefaultValue(false),
+			(new DatetimeField('OPEN_RECOVERY_CHECKED_AT'))->configureNullable(),
+			(new ArrayField('OPEN_RECOVERY_BINDING'))->configureSerializationJson()->configureNullable(),
 		];
 	}
 }

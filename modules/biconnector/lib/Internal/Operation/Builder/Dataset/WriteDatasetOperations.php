@@ -6,7 +6,11 @@ use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
+use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
+use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
+use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\SqlExecutionContext;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
+use Bitrix\BIConnector\Internal\Operation\Builder\Channel;
 use Bitrix\BIConnector\Internal\Operation\Builder\DestructiveBudget;
 use Bitrix\BIConnector\Internal\Operation\Builder\EntityLookup;
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
@@ -29,7 +33,13 @@ use Bitrix\Main\Result;
  */
 final class WriteDatasetOperations
 {
+	private const MAX_DATASET_NAME_LENGTH = 250;
+	private const SQL_FAILURE_RETRY_AFTER = 15;
 	private const ALLOWED_COLUMN_TYPES = ['INT', 'STRING', 'DOUBLE', 'DATE', 'DATETIME'];
+	private const COLUMN_DEFINITION_FIELDS = [
+		'column_name', 'type', 'expression', 'is_dttm', 'advanced_data_type', 'description',
+		'extra', 'filterable', 'groupby', 'is_active', 'python_date_format', 'verbose_name',
+	];
 	private const LIMITER_SERVICE_CODE = 'biconnector.service.biToolsRateLimiter';
 	private const UNAVAILABLE_BI_MESSAGE = 'The BI request could not be completed right now: the BI service '
 		. 'may be busy or still syncing. Try again in a moment.'
@@ -223,9 +233,15 @@ final class WriteDatasetOperations
 	 *
 	 * @param array $columns Full replacement list of `{name, type}` objects.
 	 */
-	public function previewUpdate(int $datasetId, array $columns, Actor $actor): Result
+	public function previewUpdate(
+		int $datasetId,
+		?array $columns,
+		Actor $actor,
+		?string $sql = null,
+		?string $datasetName = null,
+	): Result
 	{
-		$inspected = $this->inspectUpdate($datasetId, $columns, $actor);
+		$inspected = $this->inspectUpdate($datasetId, $columns, $actor, $sql, $datasetName);
 		if (!$inspected->isSuccess())
 		{
 			return $inspected;
@@ -233,42 +249,427 @@ final class WriteDatasetOperations
 
 		$data = $inspected->getData();
 
-		return (new Result())->setData([
+		return (new Result())->setData(self::sourceAnswer([
 			'id' => $data['id'],
 			'name' => $data['name'],
 			'columns' => $data['columns'],
-		]);
+		], $data));
 	}
 
 	/**
 	 * Data: the answer of update_dataset — `updated`, `id`, `name`, `columns`.
 	 *
-	 * @param array $columns Full replacement list of `{name, type}` objects.
+	 * With `sql` or `datasetName` the answer also has `sql` and the new `name`. A new query that drops a column
+	 * a chart of the dataset reads is refused, and the previous query is put back.
+	 *
+	 * @param array|null $columns Full replacement list of `{name, type}` objects; null keeps them.
 	 */
-	public function update(int $datasetId, array $columns, Actor $actor): Result
+	public function update(
+		int $datasetId,
+		?array $columns,
+		Actor $actor,
+		?string $sql = null,
+		?string $datasetName = null,
+	): Result
 	{
-		$inspected = $this->inspectUpdate($datasetId, $columns, $actor);
+		$inspected = $this->inspectUpdate($datasetId, $columns, $actor, $sql, $datasetName);
 		if (!$inspected->isSuccess())
 		{
 			return $inspected;
 		}
 
-		$columns = $inspected->getData()['columns'];
-		$name = $inspected->getData()['name'];
-
-		$response = IntegratorFactory::getInstance()->updateDataset($datasetId, ['columns' => $columns]);
-		$classified = (new EntityLookup())->classify($response, $datasetId);
-		if (!$classified->isSuccess())
+		$data = $inspected->getData();
+		$fields = [];
+		if ($data['columns'] !== null)
 		{
-			return $classified;
+			$fields['columns'] = $data['columns'];
+		}
+		if ($data['sql'] !== null)
+		{
+			$fields['sql'] = $data['sql'];
+		}
+		if ($data['newName'] !== null)
+		{
+			$fields['new_table_name'] = $data['newName'];
 		}
 
-		return (new Result())->setData([
+		if ($data['sql'] !== null || $data['newName'] !== null)
+		{
+			$capabilities = IntegratorFactory::getInstance()->getDatasetUpdateCapabilities();
+			$classified = (new EntityLookup())->classify($capabilities, $datasetId);
+			if (!$classified->isSuccess())
+			{
+				return $classified;
+			}
+			if (($capabilities->getData()['supportsColumnRestore'] ?? null) !== true)
+			{
+				return Refusal::error(FailureCode::FeatureDisabled, ActAsFailure::SQL_UPDATE_PROXY_MESSAGE);
+			}
+		}
+
+		$charts = [];
+		if ($data['sql'] !== null)
+		{
+			$accessFailure = $this->checkSqlSourceAccess($data, $actor);
+			if ($accessFailure !== null)
+			{
+				return $accessFailure;
+			}
+
+			$read = (new DatasetChartColumns())->read(
+				$datasetId, $data['user'], $data['entity']['columns'] ?? [],
+			);
+			if (!$read->isSuccess())
+			{
+				return $read;
+			}
+			$charts = $read->getData()['charts'];
+		}
+
+		$firstFields = $fields;
+		if ($data['newName'] !== null)
+		{
+			$firstFields = ['new_table_name' => $data['newName']];
+		}
+		if ($data['sql'] !== null)
+		{
+			$firstFields = ['sql' => $data['sql']];
+		}
+		$response = isset($firstFields['sql'])
+			? IntegratorFactory::getInstance()->updateDataset($datasetId, $firstFields, $data['user'])
+			: IntegratorFactory::getInstance()->updateDataset($datasetId, $firstFields);
+		$classified = isset($firstFields['sql'])
+			? self::classifySqlUpdateResponse($response, $datasetId)
+			: (new EntityLookup())->classify($response, $datasetId);
+		if (!$classified->isSuccess())
+		{
+			return $this->restoreUpdate($data, $classified);
+		}
+
+		$columns = $data['columns'];
+		if ($data['sql'] !== null)
+		{
+			$after = (new EntityLookup())->dataset($datasetId, $data['user']);
+			if (!$after->isSuccess())
+			{
+				return $this->restoreUpdate($data, $after);
+			}
+			if (($after->getData()['entity']['sql'] ?? null) !== $data['sql'])
+			{
+				return $this->restoreUpdate($data, self::sourceUpdateNotSaved());
+			}
+			$columns = self::columnsOfDataset($after->getData()['entity']);
+			$broken = DatasetChartColumns::broken(
+				$charts, array_column($columns, 'name'),
+				array_column($after->getData()['entity']['columns'] ?? [], 'type', 'column_name'),
+			);
+			if ($broken !== [])
+			{
+				$refused = Refusal::error(FailureCode::InvalidArgument, DatasetChartColumns::refusal($broken)->getMessage())
+					->setData(['argumentPath' => 'sql'])
+				;
+
+				return $this->restoreUpdate($data, $refused);
+			}
+		}
+
+		if ($data['newName'] !== null)
+		{
+			if ($data['sql'] !== null)
+			{
+				$response = IntegratorFactory::getInstance()->updateDataset(
+					$datasetId, ['new_table_name' => $data['newName']],
+				);
+				$classified = (new EntityLookup())->classify($response, $datasetId);
+				if (!$classified->isSuccess())
+				{
+					return $this->restoreUpdate($data, $classified);
+				}
+			}
+			$after = (new EntityLookup())->dataset($datasetId, $data['user']);
+			if (!$after->isSuccess())
+			{
+				return $this->restoreUpdate($data, $after);
+			}
+			if (($after->getData()['entity']['table_name'] ?? null) !== $data['newName'])
+			{
+				return $this->restoreUpdate($data, self::sourceUpdateNotSaved());
+			}
+		}
+
+		// Confirm source support before replacing columns that the old API cannot recreate in full.
+		if ($data['columns'] !== null && ($data['sql'] !== null || $data['newName'] !== null))
+		{
+			$response = IntegratorFactory::getInstance()->updateDataset($datasetId, ['columns' => $data['columns']]);
+			$classified = (new EntityLookup())->classify($response, $datasetId);
+			if (!$classified->isSuccess())
+			{
+				return $this->restoreUpdate($data, $classified);
+			}
+		}
+
+		$answer = [
 			'updated' => true,
 			'id' => $datasetId,
-			'name' => $name,
-			'columns' => $columns,
-		]);
+			'name' => $data['name'],
+			'columns' => $columns ?? self::columnsOfDataset($data['entity']),
+		];
+		if ($data['sql'] !== null || $data['newName'] !== null)
+		{
+			$after = (new EntityLookup())->dataset($datasetId, $data['user']);
+			if (!$after->isSuccess())
+			{
+				return $this->restoreUpdate($data, $after);
+			}
+			$entity = $after->getData()['entity'];
+			if (
+				($data['sql'] !== null && ($entity['sql'] ?? null) !== $data['sql'])
+				|| ($data['newName'] !== null && ($entity['table_name'] ?? null) !== $data['newName'])
+			)
+			{
+				return $this->restoreUpdate($data, self::sourceUpdateNotSaved());
+			}
+			$answer['name'] = $entity['table_name'];
+			$answer['columns'] = self::columnsOfDataset($entity);
+			if ($data['sql'] !== null)
+			{
+				$answer['sql'] = $entity['sql'];
+			}
+		}
+
+		return (new Result())->setData($answer);
+	}
+
+	private function checkSqlSourceAccess(array $data, Actor $actor): ?Result
+	{
+		if (!Feature::isTablePermissionsEnabled())
+		{
+			return null;
+		}
+
+		$context = $actor->channel === Channel::Rest
+			? SqlExecutionContext::forRest($data['user'])
+			: SqlExecutionContext::forAi($data['user']);
+		// Resolve every source as the author without returning rows or mutating the dataset.
+		$query = "SELECT * FROM (\n"
+			. rtrim($data['sql'], " \t\n\r\0\x0B;")
+			. "\n) AS dataset_access_probe WHERE 1 = 0"
+		;
+		$response = IntegratorFactory::getInstance()->executeSql($query, 1, $context);
+		$diagnostic = ['stage' => 'update_dataset.sql_access', 'dataset_id' => $data['id']];
+		$actAsFailure = Refusal::actAsFailure($response->getErrors(), $diagnostic);
+		if ($actAsFailure !== null)
+		{
+			return $actAsFailure;
+		}
+		$codes = array_map(static fn(Error $error): string => (string)$error->getCode(), $response->getErrors());
+		if (in_array('SQLLAB_ACCESS_DENIED', $codes, true))
+		{
+			return Refusal::error(
+				FailureCode::AccessDenied,
+				'Access to one or more tables of the new SQL is denied. The dataset was not changed.',
+			)->setData(['reason' => 'dataset_sql_source_access_denied']);
+		}
+		if ($response->getStatus() === IntegratorResponse::STATUS_NO_ACCESS)
+		{
+			return Refusal::error(
+				FailureCode::AccessDenied,
+				'Access to SQL validation is denied. The dataset was not changed.',
+			);
+		}
+		if (in_array('SQLLAB_INVALID_QUERY', $codes, true))
+		{
+			return self::invalidArgument('The new SQL could not be validated. Check the query and table names.')
+				->setData(['argumentPath' => 'sql'])
+			;
+		}
+		$result = $response->getData();
+		if (
+			$response->hasErrors() || $response->getStatus() !== IntegratorResponse::STATUS_OK
+			|| !is_array($result) || !is_array($result['columns'] ?? null)
+			|| $result['columns'] === []
+			|| ($result['rows'] ?? null) !== [] || ($result['rowCount'] ?? null) !== 0
+		)
+		{
+			return Refusal::unavailableBi($response->getErrors(), $diagnostic)
+				->setData(['retryAfter' => self::SQL_FAILURE_RETRY_AFTER])
+			;
+		}
+
+		return null;
+	}
+
+	private static function classifySqlUpdateResponse(IntegratorResponse $response, int $datasetId): Result
+	{
+		$context = ['stage' => 'update_dataset.sql', 'dataset_id' => $datasetId];
+		$result = Refusal::actAsFailure($response->getErrors(), $context)
+			?? Refusal::requestRejected($response->getErrors(), $context);
+		$result ??= (new EntityLookup())->classify($response, $datasetId);
+		if ($result->getError()?->getCode() === FailureCode::Unavailable->value)
+		{
+			$result->setData(['retryAfter' => self::SQL_FAILURE_RETRY_AFTER]);
+		}
+		if ($result->getError()?->getCode() === FailureCode::InvalidArgument->value)
+		{
+			$result->setData(['argumentPath' => 'sql']);
+		}
+
+		return $result;
+	}
+
+	private static function sourceUpdateNotSaved(): Result
+	{
+		return Refusal::error(
+			FailureCode::DomainRule,
+			'The BI service did not save the requested dataset name or SQL. Update refused.',
+		);
+	}
+
+	private function restoreUpdate(array $data, Result $failure): Result
+	{
+		if ($data['sql'] === null && $data['newName'] === null)
+		{
+			return $failure;
+		}
+
+		$id = $data['id'];
+		$lookup = new EntityLookup();
+		$current = $lookup->dataset($id, $data['user']);
+		if (self::isOriginalDataset($current, $data['entity']))
+		{
+			return $failure;
+		}
+
+		// A failed response can follow a committed write. Only a read can confirm restoration.
+		if ($data['sql'] !== null)
+		{
+			IntegratorFactory::getInstance()->updateDataset($id, ['sql' => $data['oldSql']], $data['user']);
+			$current = $lookup->dataset($id, $data['user']);
+			if (self::isOriginalDataset($current, $data['entity']))
+			{
+				return $failure;
+			}
+		}
+
+		$entity = $current->isSuccess() ? $current->getData()['entity'] : null;
+		$fields = [];
+		if ($data['newName'] !== null && ($entity['table_name'] ?? null) !== $data['name'])
+		{
+			$fields['new_table_name'] = $data['name'];
+		}
+		$previousColumns = array_map(
+			static fn(array $column): array => array_intersect_key($column, array_flip(self::COLUMN_DEFINITION_FIELDS)),
+			$data['entity']['columns'] ?? [],
+		);
+		if (
+			($data['sql'] !== null || $data['columns'] !== null)
+			&& ($entity === null || self::sortedColumns($entity) !== self::sortedColumns($data['entity']))
+		)
+		{
+			$fields['restore_columns'] = $previousColumns;
+		}
+		if ($fields !== [])
+		{
+			IntegratorFactory::getInstance()->updateDataset($id, $fields, $data['user']);
+			$current = $lookup->dataset($id, $data['user']);
+		}
+
+		if (self::isOriginalDataset($current, $data['entity']))
+		{
+			return $failure;
+		}
+
+		return Refusal::unavailableBi([], ['stage' => 'update_dataset.rollback', 'dataset_id' => $id]);
+	}
+
+	private static function isOriginalDataset(Result $read, array $original): bool
+	{
+		if (!$read->isSuccess())
+		{
+			return false;
+		}
+		$entity = $read->getData()['entity'];
+
+		return ($entity['table_name'] ?? null) === ($original['table_name'] ?? null)
+			&& (string)($entity['sql'] ?? '') === (string)($original['sql'] ?? '')
+			&& self::sortedColumns($entity) === self::sortedColumns($original);
+	}
+
+	private static function sortedColumns(array $entity): array
+	{
+		$fields = self::COLUMN_DEFINITION_FIELDS;
+		$columns = [];
+		foreach (is_array($entity['columns'] ?? null) ? $entity['columns'] : [] as $column)
+		{
+			if (!is_array($column))
+			{
+				continue;
+			}
+			$values = [];
+			foreach ($fields as $field)
+			{
+				$values[$field] = $column[$field] ?? null;
+			}
+			$values['expression'] = $values['expression'] === '' ? null : $values['expression'];
+			$columns[] = $values;
+		}
+		usort(
+			$columns,
+			static fn(array $left, array $right): int => strcmp((string)$left['column_name'], (string)$right['column_name']),
+		);
+
+		return $columns;
+	}
+
+	/**
+	 * The type of the answer for a type of the BI service, as the columns of update_dataset name them.
+	 */
+	private static function columnType(string $type): string
+	{
+		$type = strtoupper($type);
+
+		return match (true)
+		{
+			str_contains($type, 'TIMESTAMP'), str_contains($type, 'DATETIME') => 'DATETIME',
+			str_contains($type, 'DATE') => 'DATE',
+			str_contains($type, 'INT') => 'INT',
+			(bool)preg_match('/DOUBLE|FLOAT|REAL|DECIMAL|NUMERIC/', $type) => 'DOUBLE',
+			default => 'STRING',
+		};
+	}
+
+	private static function sourceAnswer(array $answer, array $data): array
+	{
+		if ($data['newName'] !== null)
+		{
+			$answer['name'] = $data['newName'];
+		}
+		if ($data['sql'] !== null)
+		{
+			$answer['sql'] = $data['sql'];
+		}
+
+		return $answer;
+	}
+
+	/**
+	 * @return array<int, array{name: string, type: string}>
+	 */
+	private static function columnsOfDataset(array $dataset): array
+	{
+		$columns = [];
+		foreach (is_array($dataset['columns'] ?? null) ? $dataset['columns'] : [] as $column)
+		{
+			if (is_array($column) && is_string($column['column_name'] ?? null))
+			{
+				$columns[] = [
+					'name' => $column['column_name'],
+					'type' => self::columnType((string)($column['type'] ?? '')),
+				];
+			}
+		}
+
+		return $columns;
 	}
 
 	/**
@@ -395,7 +796,13 @@ final class WriteDatasetOperations
 	/**
 	 * The checks of both update steps, in the order of update_dataset. Data: `id`, `name`, `columns`.
 	 */
-	private function inspectUpdate(int $datasetId, array $columns, Actor $actor): Result
+	private function inspectUpdate(
+		int $datasetId,
+		?array $columns,
+		Actor $actor,
+		?string $sql = null,
+		?string $datasetName = null,
+	): Result
 	{
 		$userId = $actor->userId;
 
@@ -422,13 +829,38 @@ final class WriteDatasetOperations
 			return self::invalidArgument('datasetId is required and must be a positive integer.');
 		}
 
-		$normalized = self::normalizeColumns($columns);
-		if (!$normalized->isSuccess())
+		if ($columns === null && $sql === null && $datasetName === null)
 		{
-			return $normalized;
+			return self::invalidArgument('Nothing to update: provide columns, sql or datasetName.');
+		}
+		$normalizedColumns = null;
+		if ($columns !== null)
+		{
+			$normalized = self::normalizeColumns($columns);
+			if (!$normalized->isSuccess())
+			{
+				return $normalized;
+			}
+			$normalizedColumns = $normalized->getData()['columns'];
+		}
+		$sql = $sql !== null ? trim($sql) : null;
+		if ($sql === '')
+		{
+			return self::invalidArgument('sql must be a non-empty SELECT query.');
+		}
+		$datasetName = $datasetName !== null ? trim($datasetName) : null;
+		if ($datasetName === '')
+		{
+			return self::invalidArgument('datasetName must be a non-empty name.');
+		}
+		if ($datasetName !== null && mb_strlen($datasetName) > self::MAX_DATASET_NAME_LENGTH)
+		{
+			return self::invalidArgument('datasetName must be at most 250 characters.')
+				->setData(['argumentPath' => 'datasetName'])
+			;
 		}
 
-		$identityResult = $this->identity->forRead($userId);
+		$identityResult = $sql !== null ? $this->identity->forWrite($userId) : $this->identity->forRead($userId);
 		if (!$identityResult->isSuccess())
 		{
 			return $identityResult;
@@ -448,10 +880,37 @@ final class WriteDatasetOperations
 			return $owned;
 		}
 
+		$currentName = (string)($current['table_name'] ?? '');
+		if ($datasetName === $currentName)
+		{
+			$datasetName = null;
+		}
+		if (($sql !== null || $datasetName !== null) && trim((string)($current['sql'] ?? '')) === '')
+		{
+			$field = $sql !== null ? 'sql' : 'datasetName';
+
+			return self::invalidArgument($field . ' can be changed only for a dataset made from SQL.')
+				->setData(['argumentPath' => $field])
+			;
+		}
+		if ($datasetName !== null)
+		{
+			$taken = self::checkNameIsFree($datasetName);
+			if ($taken)
+			{
+				return $taken;
+			}
+		}
+
 		return (new Result())->setData([
 			'id' => $datasetId,
-			'name' => (string)($current['table_name'] ?? ''),
-			'columns' => $normalized->getData()['columns'],
+			'name' => $currentName,
+			'columns' => $normalizedColumns,
+			'sql' => $sql,
+			'oldSql' => (string)($current['sql'] ?? ''),
+			'newName' => $datasetName,
+			'entity' => $current,
+			'user' => $identityResult->getData()['user'],
 		]);
 	}
 
@@ -628,6 +1087,6 @@ final class WriteDatasetOperations
 		return Refusal::error(
 			FailureCode::Unavailable,
 			self::UNAVAILABLE_BI_MESSAGE,
-		);
+		)->setData(['retryAfter' => self::SQL_FAILURE_RETRY_AFTER]);
 	}
 }

@@ -167,6 +167,22 @@ class FileStore
 	 */
 	public static function filterPackageFileIds(array $fileIds): array
 	{
+		$packageFileIds = array_fill_keys(array_column(self::getPackageFileRecords($fileIds), 'ID'), true);
+
+		return array_values(array_filter(
+			array_unique(array_map('intval', $fileIds)),
+			static fn(int $fileId): bool => isset($packageFileIds[$fileId]),
+		));
+	}
+
+	/**
+	 * The b_file records of the package files among the given ones, read by one query, the earliest first.
+	 * @param int[] $fileIds
+	 * @param string[] $select Further fields of b_file to read along with ID.
+	 * @return list<array> The records with ID as int and the fields asked for.
+	 */
+	public static function getPackageFileRecords(array $fileIds, array $select = []): array
+	{
 		$fileIds = array_values(array_unique(array_filter(
 			array_map('intval', $fileIds),
 			static fn(int $fileId): bool => $fileId > 0,
@@ -176,26 +192,26 @@ class FileStore
 			return [];
 		}
 
-		$packageFileIds = [];
+		$checked = ['MODULE_ID', 'SUBDIR', 'ORIGINAL_NAME'];
+		$records = [];
 		$res = Main\FileTable::getList([
-			'select' => ['ID', 'MODULE_ID', 'SUBDIR', 'ORIGINAL_NAME'],
+			'select' => array_values(array_unique(array_merge(['ID'], $checked, $select))),
 			'filter' => [
 				'@ID' => $fileIds,
 				'=MODULE_ID' => self::MODULE_ID,
 			],
+			'order' => ['ID' => 'ASC'],
 		]);
 		while ($row = $res->fetch())
 		{
 			if (self::isPackageFileRecord($row))
 			{
-				$packageFileIds[(int)$row['ID']] = true;
+				$row['ID'] = (int)$row['ID'];
+				$records[] = $row;
 			}
 		}
 
-		return array_values(array_filter(
-			$fileIds,
-			static fn(int $fileId): bool => isset($packageFileIds[$fileId]),
-		));
+		return $records;
 	}
 
 	/**

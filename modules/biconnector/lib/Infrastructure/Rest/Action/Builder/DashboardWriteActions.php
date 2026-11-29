@@ -6,6 +6,7 @@ use Bitrix\BIConnector\Infrastructure\Rest\Attribute\FailureCodes;
 use Bitrix\BIConnector\Infrastructure\Rest\Attribute\Quota;
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dashboard\CreateDashboardRequest;
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dashboard\UpdateDashboardRequest;
+use Bitrix\BIConnector\Infrastructure\Rest\Support\BuilderDashboardUrl;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\CreateDashboardOperation;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\DraftPolicy;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\RenameDashboardOperation;
@@ -42,13 +43,14 @@ trait DashboardWriteActions
 			$request->name,
 			$actor,
 			resumeNotInstalled: true,
+			description: $request->description,
 		);
 
-		return new ArrayResponse($this->answer($result));
+		return new ArrayResponse(BuilderDashboardUrl::addTo($this->answer($result)));
 	}
 
 	/**
-	 * New title of a draft dashboard.
+	 * New title or description of a draft dashboard.
 	 */
 	#[Quota(BuilderQuotaClass::Write)]
 	#[FailureCodes(
@@ -70,6 +72,7 @@ trait DashboardWriteActions
 			$request->name,
 			$actor,
 			DraftPolicy::Enforce,
+			$request->description,
 		);
 
 		return new ArrayResponse($this->answer($result, $request->dashboardId));

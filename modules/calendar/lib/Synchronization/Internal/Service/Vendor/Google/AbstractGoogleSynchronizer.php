@@ -7,6 +7,7 @@ namespace Bitrix\Calendar\Synchronization\Internal\Service\Vendor\Google;
 use Bitrix\Calendar\Integration\Dav\ConnectionProvider;
 use Bitrix\Calendar\Integration\Socialservices\Auth\GoogleAuthHelper;
 use Bitrix\Calendar\Sync\Connection\Connection;
+use Bitrix\Calendar\Synchronization\Internal\Exception\NoLogSynchronizerException;
 use Bitrix\Calendar\Synchronization\Internal\Exception\Repository\RepositoryReadException;
 use Bitrix\Calendar\Synchronization\Internal\Exception\Vendor\AuthorizationException;
 use Bitrix\Calendar\Synchronization\Internal\Service\ConnectionManager;
@@ -26,6 +27,7 @@ class AbstractGoogleSynchronizer
 
 	/**
 	 * @throws RepositoryReadException
+	 * @throws NoLogSynchronizerException
 	 */
 	protected function handleUnauthorizedException(Connection $connection): void
 	{
@@ -33,24 +35,9 @@ class AbstractGoogleSynchronizer
 
 		try
 		{
-			$authEntity = GoogleAuthHelper::getUserAuthEntity($userId);
+			GoogleAuthHelper::getUserAuthEntity($userId, forceRefresh: true);
 		}
 		catch (AuthorizationException)
-		{
-			$this->deactivateConnection($connection);
-
-			return;
-		}
-
-		$userTokenInfo = GoogleAuthHelper::getStoredTokens($userId);
-		$refreshResult = false;
-
-		if (!empty($userTokenInfo['REFRESH_TOKEN']))
-		{
-			$refreshResult = $authEntity->getNewAccessToken($userTokenInfo['REFRESH_TOKEN'], $userId, true);
-		}
-
-		if (!$refreshResult)
 		{
 			$this->deactivateConnection($connection);
 		}

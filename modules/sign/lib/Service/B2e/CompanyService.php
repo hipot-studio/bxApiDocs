@@ -5,6 +5,7 @@ namespace Bitrix\Sign\Service\B2e;
 use Bitrix\Sign\Item\Api\Company\DeleteRequest;
 use Bitrix\Sign\Item\Api\Company\DeleteResponse;
 use Bitrix\Sign\Item\Api\Company\GetResponse;
+use Bitrix\Sign\Item\Api\Company\ProviderStateListResponse;
 use Bitrix\Sign\Item\Api\Company\RegisterByClientRequest;
 use Bitrix\Sign\Item\Api\Company\RegisterByClientResponse;
 use Bitrix\Sign\Service\Api;
@@ -14,6 +15,7 @@ class CompanyService
 {
 	public function __construct(
 		private readonly Api\B2e\CompanyService $apiCompanyService,
+		private readonly Api\B2e\CompanyProviderStateService $companyProviderStateService,
 	)
 	{
 	}
@@ -54,6 +56,14 @@ class CompanyService
 		);
 
 		return $this->apiCompanyService->get($request);
+	}
+
+	/**
+	 * @param string[] $companyUids
+	 */
+	public function listProviderStates(array $companyUids): ProviderStateListResponse
+	{
+		return $this->companyProviderStateService->list($companyUids);
 	}
 
 	public function delete(string $id): DeleteResponse

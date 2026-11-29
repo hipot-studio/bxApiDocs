@@ -21,6 +21,9 @@ final class ConnectionGuard
 	public const LOCK_NAME = 'disk_vibeoffice_box_admin';
 	public const LOCK_WAIT_SEC = 0;
 
+	/** @var \WeakMap<Connection, bool>|null */
+	private static ?\WeakMap $heldLocks = null;
+
 	public function __construct(
 		private readonly ?Connection $connection = null,
 		private readonly ?Environment $environment = null,
@@ -32,20 +35,38 @@ final class ConnectionGuard
 	/** Runs an administrator operation exclusively, without waiting for another administrator. */
 	public function withLock(callable $operation): Result
 	{
-		$connection = $this->connection ?? Application::getConnection();
-		if (!$connection->lock(self::LOCK_NAME, self::LOCK_WAIT_SEC))
-		{
-			return (new Result())->addError(new Error(
-				'An administrator operation is already in progress. Try again.', 'vibeoffice_operation_in_progress',
-			));
-		}
+		// Named locks belong to the database connection.
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
 		try
 		{
-			return $operation();
+			$connection = $this->connection ?? Application::getConnection();
+			self::$heldLocks ??= new \WeakMap();
+			if (isset(self::$heldLocks[$connection]))
+			{
+				return $operation();
+			}
+			if (!$connection->lock(self::LOCK_NAME, self::LOCK_WAIT_SEC))
+			{
+				return (new Result())->addError(new Error(
+					'An administrator operation is already in progress. Try again.', 'vibeoffice_operation_in_progress',
+				));
+			}
+			self::$heldLocks[$connection] = true;
+
+			try
+			{
+				return $operation();
+			}
+			finally
+			{
+				unset(self::$heldLocks[$connection]);
+				$connection->unlock(self::LOCK_NAME);
+			}
 		}
 		finally
 		{
-			$connection->unlock(self::LOCK_NAME);
+			$pool->useMasterOnly(false);
 		}
 	}
 

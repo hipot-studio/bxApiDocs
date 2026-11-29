@@ -7,6 +7,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Sign\Contract\Operation;
 use Bitrix\Sign\Item\Document;
+use Bitrix\Sign\Item\MemberCollection;
 use Bitrix\Sign\Operation\UpdateUserCounter;
 use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Service\Sign\MemberService;
@@ -16,7 +17,15 @@ final class UpdateCounters implements Operation
 {
 	private readonly MemberService $memberService;
 
-	public function __construct(private readonly CounterType $counterType, private readonly Document $document)
+	/**
+	 * @param MemberCollection|null $members members of the document, when the caller already has them
+	 *     loaded; omitting them makes the operation read the document members itself.
+	 */
+	public function __construct(
+		private readonly CounterType $counterType,
+		private readonly Document $document,
+		private readonly ?MemberCollection $members = null,
+	)
 	{
 		$this->memberService = Container::instance()->getMemberService();
 	}
@@ -29,7 +38,7 @@ final class UpdateCounters implements Operation
 			return $result->addError(new Error('Document id is empty.'));
 		}
 
-		$userIds = $this->memberService->getUserIdsByDocument($this->document);
+		$userIds = $this->memberService->getUserIdsByDocumentAffectingCounter($this->document, $this->members);
 
 		foreach ($userIds as $userId)
 		{

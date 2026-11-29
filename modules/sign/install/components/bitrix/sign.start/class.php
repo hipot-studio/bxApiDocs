@@ -84,6 +84,7 @@ class SignStartComponent extends SignBaseComponent
 		'edit' => 'edit/#doc_id#/',
 		'b2e_settings' => 'b2e/settings/',
 		'b2e_member_dynamic_settings' => 'b2e/member_dynamic_settings/',
+		'b2e_hcm_link_monitoring' => 'b2e/hcm-link-monitoring/',
 		'b2e_preview' => 'b2e/preview/#doc_id#/',
 		'b2e_template_folder_content_kanban' => 'b2e/employee/templates/folder/',
 		'b2e_template_folder_content_list' => 'b2e/list/employee/templates/folder/',
@@ -92,6 +93,7 @@ class SignStartComponent extends SignBaseComponent
 		'b2e_signers_signer_edit' => 'b2e/signers/#list_id#/signer/#user_id#/',
 		'b2e_process_catalog' => 'b2e/processes/catalog/',
 		'b2e_processes' => 'b2e/processes/',
+		'b2e_hand_out_result' => 'b2e/hand-out/#operation_id#/',
 	];
 
 	/**
@@ -115,6 +117,7 @@ class SignStartComponent extends SignBaseComponent
 		'edit' => ['doc_id'],
 		'b2e_settings' => [],
 		'b2e_member_dynamic_settings' => [],
+		'b2e_hcm_link_monitoring' => [],
 		'b2e_preview' => ['doc_id'],
 		'b2e_template_folder_content_kanban' => [],
 		'b2e_template_folder_content_list' => [],
@@ -123,6 +126,7 @@ class SignStartComponent extends SignBaseComponent
 		'b2e_signers_signer_edit' => ['list_id', 'user_id'],
 		'b2e_process_catalog' => [],
 		'b2e_processes' => [],
+		'b2e_hand_out_result' => ['operation_id'],
 	];
 
 	/**
@@ -744,6 +748,24 @@ class SignStartComponent extends SignBaseComponent
 				'ID' => 'sign_config_permission',
 				'COUNTER' => 0,
 				'COUNTER_ID' => 'sign_config_permission',
+			];
+		}
+
+		// the state of the exchange closes the menu: few people are given it and it is opened rarely,
+		// while everything above is opened daily. The feature flag is asked first and the read of the
+		// connected companies last - a portal the feature is closed on, a portal without the integration
+		// and a person without the permission of the monitoring never reach that table
+		if (
+			Feature::instance()->isHcmLinkMonitoringEnabled()
+			&& Service\Container::instance()->getHcmLinkService()->isAvailable()
+			&& $this->accessController->check(ActionDictionary::ACTION_B2E_HCM_LINK_MONITORING_READ)
+			&& \Bitrix\HumanResources\Public\Service\Container::getHcmLinkMonitoringService()->isAvailable()
+		)
+		{
+			$items[] = [
+				'TEXT' => Loc::getMessage('SIGN_CMP_START_TPL_MENU_B2E_HCM_LINK_MONITORING'),
+				'URL' => $this->arParams['PAGE_URL_B2E_HCM_LINK_MONITORING'] ?? '',
+				'ID' => 'sign_b2e_hcm_link_monitoring',
 			];
 		}
 

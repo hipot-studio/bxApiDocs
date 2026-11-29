@@ -11,6 +11,7 @@ use Bitrix\BIConnector\Access\Rule\BaseRule;
 use Bitrix\BIConnector\Access\Rule\Factory\BIConstructorRuleFactory;
 use Bitrix\BIConnector\Access\Rule\TableRule;
 use Bitrix\BIConnector\Access\Rule\VariableRule;
+use Bitrix\BIConnector\Access\Rls\RlsAccess;
 use Bitrix\BIConnector\Integration\Superset\Model\Dashboard;
 use Bitrix\Main\Access\AccessibleItem;
 use Bitrix\Main\Access\Exception\UnknownActionException;
@@ -239,5 +240,22 @@ final class AccessController extends BaseAccessController
 		$params = ['action' => $action];
 
 		return $ruleObject->getPermissionAllowedTableCodes($params);
+	}
+
+	/**
+	 * Access of the user to the rows of the tables: the only entry for the conditions on the rows.
+	 * Never throws: a failure is answered per table.
+	 *
+	 * @param string[] $tableCodes
+	 *
+	 * @return array<string, RlsAccess> By table code, repeated codes collapsed.
+	 */
+	public function getRlsAccess(array $tableCodes): array
+	{
+		// rows are read with view only, so the answer belongs to the rule of the view operation
+		/** @var TableRule $ruleObject */
+		$ruleObject = $this->ruleFactory->createFromAction(ActionDictionary::ACTION_BIC_TABLE_VIEW, $this);
+
+		return $ruleObject->getRlsAccess($tableCodes);
 	}
 }

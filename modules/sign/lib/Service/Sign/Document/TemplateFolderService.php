@@ -184,6 +184,20 @@ final class TemplateFolderService
 	}
 
 	/**
+	 * How many templates each folder holds, before any of them is read. A caller reading the composition
+	 * of a page of folders under a ceiling needs this to tell a folder it can read whole from one it
+	 * would only read a part of.
+	 *
+	 * @param list<int> $folderIds
+	 *
+	 * @return array<int, int> folders holding no template are absent from the answer
+	 */
+	public function countTemplatesInFolders(array $folderIds): array
+	{
+		return $this->templateFolderRelationRepository->countByParentIdsAndType($folderIds, EntityType::TEMPLATE);
+	}
+
+	/**
 	 * @param int $folderId
 	 * @return TemplateFolder|null
 	 */

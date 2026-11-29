@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Main\Application;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Data\Cache;
 use Bitrix\Main\Web\Json;
 use Bitrix\Voximplant\Result;
@@ -10,7 +11,7 @@ class CVoxImplantHttp
 {
 	const TYPE_BITRIX24 = 'B24';
 	const TYPE_CP = 'CP';
-	const VERSION = 20;
+	const VERSION = 21;
 
 	const CONTROLLER_RU = 'https://telephony.bitrix24.tech/telephony/portal.php';
 	const CONTROLLER_OTHER = 'https://telephony.bitrix.info/telephony/portal.php';
@@ -53,6 +54,17 @@ class CVoxImplantHttp
 			return VOXIMPLANT_CONTROLLER_URL;
 		}
 
+		$endpoint = (string)Option::get('voximplant', 'controller_url');
+		if ($endpoint !== '')
+		{
+			if (!(mb_strpos($endpoint, 'https://') === 0 || mb_strpos($endpoint, 'http://') === 0))
+			{
+				$endpoint = 'https://' . $endpoint;
+			}
+
+			return $endpoint;
+		}
+
 		$account = new CVoxImplantAccount();
 		$accountLang = $account->GetAccountLang(false);
 		if (empty($accountLang))
@@ -93,6 +105,14 @@ class CVoxImplantHttp
 		}
 
 		return $query;
+	}
+
+	public function clearAccountNodeCache(): void
+	{
+		Cache::createInstance()->clean(
+			self::CACHE_ACCOUNT_NODE_ID_PREFIX . md5($this->licenceCode),
+			self::CACHE_ACCOUNT_NODE_DIR
+		);
 	}
 
 	public function GetAccountNode(array $params = [])

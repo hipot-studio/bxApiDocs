@@ -13,6 +13,8 @@ use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Service\Sign\Document\DirectorSigningGuardService;
 use Bitrix\Sign\Service\Sign\DocumentAgentService;
 use Bitrix\Sign\Service\Sign\PlaceholderBlockService;
+use Bitrix\Sign\Service\Sign\Wizard\AcceptedDocumentGuard;
+use Bitrix\Sign\Service\Sign\Wizard\DocumentMutationContext;
 use Bitrix\Sign\Type\DocumentStatus;
 
 class ConfigureFillAndStart implements Operation
@@ -28,8 +30,11 @@ class ConfigureFillAndStart implements Operation
 	 * longer be waiting for the portal, so a rejected configuration means the two sides really have
 	 * diverged. The assembly states (`new`, `uploading`, `uploaded`) and `ready` are left out: there
 	 * the portal running ahead is an ordinary race, and a record about it would be noise.
+	 *
+	 * Shared with `Operation\HandOut\CreateServiceDocument`, which tells the same two things apart on
+	 * the same refusal of the service: two lists would drift on the first state the service adds.
 	 */
-	private const SERVICE_DIVERGENT_STATUSES = ['sign', 'done', 'stopped'];
+	public const SERVICE_DIVERGENT_STATUSES = ['sign', 'done', 'stopped'];
 
 	private readonly Document $document;
 	private readonly DocumentRepository $documentRepository;
@@ -37,6 +42,7 @@ class ConfigureFillAndStart implements Operation
 	private readonly DirectorSigningGuardService $directorSigningGuardService;
 	private readonly DocumentAgentService $documentAgentService;
 	private readonly Logger $logger;
+	private readonly ?\Closure $profileFieldUpdater;
 
 	public function __construct(
 		private readonly string $uid,
@@ -45,6 +51,9 @@ class ConfigureFillAndStart implements Operation
 		?DirectorSigningGuardService $directorSigningGuardService = null,
 		?DocumentAgentService $documentAgentService = null,
 		?Logger $logger = null,
+		private readonly ?DocumentMutationContext $mutationContext = null,
+		private readonly ?AcceptedDocumentGuard $acceptedDocumentGuard = null,
+		?callable $profileFieldUpdater = null,
 	)
 	{
 		$container = Container::instance();
@@ -52,9 +61,11 @@ class ConfigureFillAndStart implements Operation
 		$this->documentRepository = $documentRepository ?? $container->getDocumentRepository();
 		$this->placeholderBlockService = $placeholderBlockService ?? $container->getPlaceholderBlockService();
 		$this->directorSigningGuardService = $directorSigningGuardService
-			?? $container->getDirectorSigningGuardService()
-		;
+			?? $container->getDirectorSigningGuardService();
 		$this->documentAgentService = $documentAgentService ?? $container->getDocumentAgentService();
+		$this->profileFieldUpdater = $profileFieldUpdater === null
+			? null
+			: \Closure::fromCallable($profileFieldUpdater);
 	}
 
 	public function launch(): Main\Result|ConfigureResult
@@ -110,7 +121,12 @@ class ConfigureFillAndStart implements Operation
 			return $this->configure();
 		}
 
-		$fillResult = (new \Bitrix\Sign\Operation\SigningService\FillFields($this->document))->launch();
+		$fillResult = (new \Bitrix\Sign\Operation\SigningService\FillFields(
+			$this->document,
+			$this->mutationContext,
+			$this->acceptedDocumentGuard,
+			$this->profileFieldUpdater,
+		))->launch();
 		if ($fillResult instanceof FillFieldsResult)
 		{
 			return $this->startOrProgress($fillResult);
@@ -161,7 +177,11 @@ class ConfigureFillAndStart implements Operation
 			return $answer;
 		}
 
-		$result = (new ConfigureDocument($this->uid))->launch();
+		$result = (new ConfigureDocument(
+			$this->uid,
+			mutationContext: $this->mutationContext,
+			acceptedDocumentGuard: $this->acceptedDocumentGuard,
+		))->launch();
 		if (!$result->isSuccess())
 		{
 			if ($this->isDocumentNotReady($result))
@@ -172,7 +192,7 @@ class ConfigureFillAndStart implements Operation
 			return $result;
 		}
 
-		return new ConfigureResult(false);
+		return new ConfigureResult(false, progressed: true);
 	}
 
 	/**
@@ -200,7 +220,7 @@ class ConfigureFillAndStart implements Operation
 		{
 			// Configuring is done, and filling the fields with the start of the signing belongs to the
 			// next pass: that is what a configure of its own run answers here too.
-			return new ConfigureResult(false);
+			return new ConfigureResult(false, progressed: true);
 		}
 
 		return null;
@@ -291,8 +311,35 @@ class ConfigureFillAndStart implements Operation
 		{
 			return new ConfigureResult(false);
 		}
+		$mutationContext = $this->mutationContext;
+		if ($mutationContext !== null && $this->acceptedDocumentGuard !== null)
+		{
+			$mutationContext = $this->acceptedDocumentGuard->getDocumentMutationContext($mutationContext->documentId);
+			if ($mutationContext === null)
+			{
+				$this->releaseSigningStartLock();
 
-		$startResult = (new SigningStart($this->document->uid))->launch();
+				return (new Main\Result())->addError(new Main\Error('Document mutation context is missing'));
+			}
+			$transition = $this->acceptedDocumentGuard->transitionDocumentMutationStage(
+				$mutationContext,
+				DocumentMutationContext::KIND_SIGNING_START,
+				DocumentMutationContext::PHASE_EXTERNAL_PENDING,
+			);
+			if (!$transition->isSuccess())
+			{
+				$this->releaseSigningStartLock();
+
+				return $transition;
+			}
+			$mutationContext = $transition->getData()['context'];
+		}
+
+		$startResult = (new SigningStart(
+			$this->document->uid,
+			mutationContext: $mutationContext,
+			acceptedDocumentGuard: $this->acceptedDocumentGuard,
+		))->launch();
 		$this->releaseSigningStartLock();
 		if ($startResult->isSuccess())
 		{

@@ -25,6 +25,7 @@ use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Internal\Service\DocumentHeader\OpeningContextFactory;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
+use Bitrix\Disk\Public\Service\Flipchart\BoardElementShareService;
 use Bitrix\Disk\Public\Service\Restrictions\WriteErrorTransportMap;
 use Bitrix\Disk\Type\JwtHolder;
 use Bitrix\Disk\Infrastructure\Controller\UnifiedLink\ActionFilter\OldBoardUrlToUnifiedRedirect;
@@ -66,6 +67,16 @@ final class Flipchart extends Controller implements JwtHolder
 
 		return [
 			'listMentionCandidates' => [
+				'+prefilters' => [
+					new HttpMethod([HttpMethod::METHOD_POST]),
+				],
+			],
+			'getBoardElementLink' => [
+				'+prefilters' => [
+					new HttpMethod([HttpMethod::METHOD_POST]),
+				],
+			],
+			'createBoardChat' => [
 				'+prefilters' => [
 					new HttpMethod([HttpMethod::METHOD_POST]),
 				],
@@ -178,6 +189,44 @@ final class Flipchart extends Controller implements JwtHolder
 		}
 
 		return ['items' => (new MentionCandidateProvider())->getCandidateItems($file, $userId)];
+	}
+
+	public function getBoardElementLinkAction(int $fileId, string $elementId, CurrentUser $currentUser): ?array
+	{
+		$result = (new BoardElementShareService())->resolveLink($fileId, $elementId, (int)$currentUser->getId());
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	public function createBoardChatAction(
+		int $fileId,
+		string $elementId,
+		string $title,
+		array $userIds,
+		CurrentUser $currentUser,
+	): ?array
+	{
+		$result = (new BoardElementShareService())->createChat(
+			$fileId,
+			$elementId,
+			$title,
+			$userIds,
+			(int)$currentUser->getId(),
+		);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
 	}
 
 	public function isSaveByChanceNeeded(DocumentSession $session): bool

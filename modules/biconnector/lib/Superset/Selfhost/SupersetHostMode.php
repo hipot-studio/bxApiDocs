@@ -25,7 +25,7 @@ final class SupersetHostMode
 	public const MODE_CLOUD = 'cloud';
 	public const MODE_SELFHOSTED = 'selfhosted';
 
-	private const ALLOWED_REGIONS = ['ru'];
+	private const ALLOWED_REGIONS = ['ru', 'kz', 'by'];
 
 	public static function getMode(): string
 	{

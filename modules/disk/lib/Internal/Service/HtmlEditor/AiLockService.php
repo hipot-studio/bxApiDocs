@@ -17,6 +17,8 @@ use Bitrix\Main\Result;
 
 final class AiLockService
 {
+	private const TTL = 600;
+
 	public const ERROR_LOCKED = 'html_ai_locked';
 	public const ERROR_UNAVAILABLE = 'html_ai_lock_unavailable';
 	public const ERROR_INVALID_OPERATION = 'html_ai_invalid_operation';
@@ -24,17 +26,14 @@ final class AiLockService
 	public const EVENT_REMOVED = 'onHtmlAiLockRemoved';
 
 	private readonly PersistentStorageInterface $storage;
-	private readonly SessionService $sessions;
 	private readonly \Closure $clock;
 
 	public function __construct(
 		?PersistentStorageInterface $storage = null,
-		?SessionService $sessions = null,
 		?callable $clock = null,
 	)
 	{
 		$this->storage = $storage ?? ServiceLocator::getInstance()->get(PersistentStorageInterface::class);
-		$this->sessions = $sessions ?? new SessionService($clock);
 		$this->clock = $clock !== null ? $clock(...) : static fn(): int => time();
 	}
 
@@ -50,7 +49,14 @@ final class AiLockService
 		return $lock === null ? null : $this->toSnapshot($lock);
 	}
 
-	public function lockForOperation(int $fileId, int $userId, int $chatId, string $operationId): Result
+	public function lockForOperation(
+		int $fileId,
+		int $userId,
+		int $chatId,
+		string $operationId,
+		?int $attachedObjectId = null,
+		?string $uniqueCode = null,
+	): Result
 	{
 		if ($userId <= 0 || $chatId <= 0 || !self::isValidOperationId($operationId))
 		{
@@ -61,6 +67,8 @@ final class AiLockService
 			$userId,
 			$chatId,
 			$operationId,
+			$attachedObjectId,
+			$uniqueCode,
 		): Result {
 			$current = $this->read($realFileId);
 			if ($current !== null)
@@ -72,16 +80,31 @@ final class AiLockService
 					: $this->error(self::ERROR_LOCKED);
 			}
 
-			$renewed = $this->sessions->renewForAiTransfer($realFileId, $userId);
-			if (!$renewed->isSuccess())
+			$file = File::loadById($realFileId);
+			if (!$file)
 			{
-				return $renewed;
+				return $this->error('access_denied');
+			}
+			if ($uniqueCode !== null && !hash_equals((string)$file->getUniqueCode(), $uniqueCode))
+			{
+				return $this->error('access_denied');
+			}
+			$source = (new SourceResolver())->resolve($file, $userId, $attachedObjectId, $uniqueCode !== null);
+			if (!$source->isSuccess())
+			{
+				return $source;
+			}
+			$data = $source->getData();
+			$availability = (new AvailabilityService())->validate($file, $data['securityContext'], $data['attachedObject']);
+			if (!$availability->isSuccess())
+			{
+				return $availability;
 			}
 			$lock = [
 				'operationId' => $operationId,
 				'chatId' => $chatId,
 				'userId' => $userId,
-				'expiresAt' => $renewed->getData()['expiresAt'],
+				'expiresAt' => ($this->clock)() + self::TTL,
 			];
 			if (!$this->storage->set($this->key($realFileId), $lock, $lock['expiresAt'] - ($this->clock)()))
 			{
@@ -113,7 +136,6 @@ final class AiLockService
 			{
 				return $this->error(self::ERROR_UNAVAILABLE);
 			}
-			$this->sessions->renewForAiTransfer($realFileId, $current['userId']);
 			$this->publishAfterCommit($transaction, self::EVENT_REMOVED, $realFileId, $current);
 
 			return (new Result())->setData(['changed' => true, 'aiLock' => null]);
@@ -131,7 +153,7 @@ final class AiLockService
 		$file = $fileId > 0 ? File::loadById($fileId) : null;
 		if (!$file)
 		{
-			return $this->error(SessionService::ERROR_ACCESS_DENIED);
+			return $this->error('access_denied');
 		}
 		$realFileId = (int)$file->getRealObjectId();
 		$result = $transaction->executeRoot(static function (AuditTransaction $owner) use (

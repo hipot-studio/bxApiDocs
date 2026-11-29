@@ -348,7 +348,7 @@ class Landing extends \Bitrix\Landing\Internals\BaseTable
 				'TPL_ID' => $landing['SITE_TPL_ID'],
 				'LANDING_ID_INDEX' => $landing['SITE_LANDING_ID_INDEX'],
 			];
-			$siteTplId = max($landing['SITE_TPL_ID'], 0);
+			$siteTplId = max((int)$landing['SITE_TPL_ID'], 0);
 			$this->tplId = (int)$landing['TPL_ID'] > 0
 				? (int)$landing['TPL_ID']
 				: $siteTplId
@@ -1206,7 +1206,12 @@ class Landing extends \Bitrix\Landing\Internals\BaseTable
 									(($domainReplace && $bitrix24) ? $row['SITE_ID'] : '/') .
 									(($rowPreviewMode && $bitrix24) ? 'preview/' . $publicHash . '/' : '') .
 									($row['FOLDER_ID'] ? ltrim(Folder::getFullPath($row['FOLDER_ID'], $row['SITE_ID_ORIG'], $lastFolderItem), '/') : '');
-				$folderIndex = $row['ID'] == $lastFolderItem['INDEX_ID'] || !$lastFolderItem['INDEX_ID'] && trim($row['CODE'], '/') === $lastFolderItem['CODE'];
+				$folderIndex = $row['ID'] == ($lastFolderItem['INDEX_ID'] ?? null)
+												||
+											!($lastFolderItem['INDEX_ID'] ?? null)
+											&& isset($lastFolderItem['CODE'])
+											&& trim((string)($row['CODE'] ?? ''), '/') === $lastFolderItem['CODE']
+				;
 				$data[$row['ID']] = $fullUrl[$row['ID']] .
 									(($row['ID'] == $row['SITE_ID_INDEX'] || $folderIndex || $row['RULE']) ? '' : $row['CODE']);
 				if (!$row['RULE'])

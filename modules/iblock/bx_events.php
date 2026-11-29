@@ -1,7 +1,11 @@
 <?php
 /**
  *
- * Класс-контейнер событий модуля <b>iblock</b>
+ * Класс-контейнер событий модуля <b>iblock</b>.
+ * Для событий D7 показана сигнатура обработчика EventManager::addEventHandler().
+ * Методы регистрации с суффиксом Compatible передают значения параметров отдельно.
+ *
+ * @link https://dev.1c-bitrix.ru/api_help/iblock/events/index.php
  *
  */
 class _CEventsIblock
@@ -448,7 +452,9 @@ class _CEventsIblock
 	}
 	
 	/**
-	 * при удалении свойства.
+	 * При удалении свойства.
+	 *
+	 * @param int $intID Идентификатор свойства.
 	 * <i>Вызывается в методе:</i><br>
 	 * <a href="http://dev.1c-bitrix.ru/api_help/iblock/classes/ciblockproperty/delete.php">Delete</a><br><br>
 	 *
@@ -456,7 +462,7 @@ class _CEventsIblock
 	 * @link http://dev.1c-bitrix.ru/api_help/iblock/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnIBlockPropertyDelete()
+	public static function OnIBlockPropertyDelete($intID)
 	{
 	}
 	
@@ -845,7 +851,9 @@ class _CEventsIblock
 	}
 	
 	/**
-	 * после удаления раздела.
+	 * После удаления раздела.
+	 *
+	 * @param array $arFields Поля удалённого раздела.
 	 * <i>Вызывается в методе:</i><br>
 	 * <a href="http://dev.1c-bitrix.ru/api_help/iblock/classes/ciblocksection/delete.php">Delete</a><br><br>
 	 *
@@ -853,7 +861,7 @@ class _CEventsIblock
 	 * @link http://dev.1c-bitrix.ru/api_help/iblock/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnAfterIBlockSectionDelete()
+	public static function OnAfterIBlockSectionDelete($arFields)
 	{
 	}
 	
@@ -1236,7 +1244,7 @@ class _CEventsIblock
 	 * <p>Событие "OnAfterIBlockElementDelete" вызывается после того, как элемент и вся связанная с ним информация были удалены из базы данных.</p>
 	 *
 	 *
-	 * @param array &$arFields <a href="http://dev.1c-bitrix.ru/api_help/iblock/fields.php#felement">Массив полей</a> элемента
+	 * @param array $arFields <a href="http://dev.1c-bitrix.ru/api_help/iblock/fields.php#felement">Массив полей</a> элемента
 	 * информационного блока.
 	 *
 	 * @return mixed <p>Отсутствует.</p>
@@ -1262,7 +1270,7 @@ class _CEventsIblock
 	 * @link http://dev.1c-bitrix.ru/api_help/iblock/events/onafteriblockelementdelete.php
 	 * @author Bitrix
 	 */
-	public static function OnAfterIBlockElementDelete(&$arFields)
+	public static function OnAfterIBlockElementDelete($arFields)
 	{
 	}
 	
@@ -1312,7 +1320,8 @@ class _CEventsIblock
 	}
 	
 	/**
-	 * перед внесением записи в лог.
+	 * Перед внесением записи в журнал. Событие регистрируется для модуля main.
+	 * Штатная запись создаётся при отсутствии обработчиков или при возврате false первым обработчиком.
 	 * <i>Вызывается в методе:</i><br>
 	 * <a href="http://dev.1c-bitrix.ru/api_help/iblock/classes/ciblockelement/update.php">Update</a><br><br>
 	 *
@@ -1320,12 +1329,12 @@ class _CEventsIblock
 	 * @link http://dev.1c-bitrix.ru/api_help/iblock/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnBeforeEventLog()
+	public static function OnBeforeEventLog($userId)
 	{
 	}
 	
 	/**
-	 * при поиске файла.
+	 * При получении содержимого файла для индексации. Событие регистрируется для модуля search.
 	 * <i>Вызывается в методе:</i><br>
 	 * CIBlockElement::__GetFileContent<br><br>
 	 *
@@ -1333,12 +1342,12 @@ class _CEventsIblock
 	 * @link http://dev.1c-bitrix.ru/api_help/iblock/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnSearchGetFileContent()
+	public static function OnSearchGetFileContent($fileAbsolutePath)
 	{
 	}
 	
 	/**
-	 * при возвращении описания журналу событий
+	 * При сборе типов аудита для журнала событий инфоблока. Регистрируется для модуля main.
 	 * <i>Вызывается в методе:</i><br>
 	 * CEventIBlock::GetAuditTypes<br><br>
 	 *
@@ -1351,7 +1360,7 @@ class _CEventsIblock
 	}
 	
 	/**
-	 * аналог <a href="/api_help/main/events/onadmincontextmenushow.php">OnAdminContextMenuShow</a> для списка SKU
+	 * При выводе контекстного меню списка SKU. Событие регистрируется для модуля main.
 	 * <i>Вызывается в методе:</i><br>
 	 * CAdminSubContextMenu::Show<br><br>
 	 *
@@ -1359,12 +1368,12 @@ class _CEventsIblock
 	 * @link http://dev.1c-bitrix.ru/api_help/iblock/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnAdminSubContextMenuShow()
+	public static function OnAdminSubContextMenuShow(&$items, &$additionalItems)
 	{
 	}
 	
 	/**
-	 * аналог <a href="/api_help/main/events/onadminlistdisplay.php">OnAdminListDisplay</a> для списка SKU
+	 * При выводе списка SKU. Событие регистрируется для модуля main.
 	 * <i>Вызывается в методе:</i><br>
 	 * CAdminSubList::Display<br><br>
 	 *
@@ -1372,7 +1381,7 @@ class _CEventsIblock
 	 * @link http://dev.1c-bitrix.ru/api_help/iblock/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnAdminSubListDisplay()
+	public static function OnAdminSubListDisplay(&$list)
 	{
 	}
 	
@@ -1524,6 +1533,80 @@ class _CEventsIblock
 	 * @author Bitrix
 	 */
 	public static function OnIBlockElementSetPropertyValues($ELEMENT_ID, $IBLOCK_ID, $PROPERTY_VALUES, $PROPERTY_CODE, $ar_prop, $arDBProps)
+	{
+	}
+
+	/**
+	 * После удаления инфоблока в CIBlock::Delete.
+	 *
+	 * Источник: classes/general/iblock.php.
+	 */
+	public static function OnAfterIBlockDelete($iblockId)
+	{
+	}
+
+	/**
+	 * После удаления свойства в CIBlockProperty::Delete. Передаются сохранённые поля свойства.
+	 *
+	 * Источник: classes/general/iblockproperty.php.
+	 */
+	public static function OnAfterIBlockPropertyDelete($arProperty)
+	{
+	}
+
+	/**
+	 * Перед записью значений свойств в CIBlockElement::SetPropertyValuesEx, после подготовки данных. Последние два аргумента содержат список свойств и текущие значения из базы.
+	 *
+	 * Источник: classes/general/iblockelement.php.
+	 * @link https://dev.1c-bitrix.ru/api_help/iblock/events/oniblockelementsetpropertyvaluesex.php
+	 */
+	public static function OnIBlockElementSetPropertyValuesEx($elementId, $iblockId, $propertyValues, $propertyList, $arDBProps)
+	{
+	}
+
+	/**
+	 * При построении ссылки на административную страницу документа. Обработчик может вернуть URL.
+	 *
+	 * Источник: classes/general/iblockdocument.php.
+	 */
+	public static function CIBlockDocument_OnGetDocumentAdminPage($arDocument)
+	{
+	}
+
+	/**
+	 * После разблокировки документа. Передаётся массив из модуля, класса документа и его ID.
+	 *
+	 * Источник: classes/general/iblockdocument.php.
+	 */
+	public static function CIBlockDocument_OnUnlockDocument($documentId)
+	{
+	}
+
+	/**
+	 * При поиске класса пользовательской функции SEO-шаблона. Параметр 0 — имя функции. В EventResult::SUCCESS передаётся имя класса.
+	 *
+	 * Источник: lib/template/functions/fabric.php.
+	 * @link https://dev.1c-bitrix.ru/api_help/iblock/events/ontemplategetfunctionclass.php
+	 */
+	public static function OnTemplateGetFunctionClass(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе построителей административных URL. Обработчик возвращает EventResult::SUCCESS со списком имён классов, наследующих BaseBuilder.
+	 *
+	 * Источник: lib/url/adminpage/buildermanager.php.
+	 */
+	public static function onGetUrlBuilders(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе дополнительных возможностей свойства. Полное имя для регистрации — Bitrix\Iblock\Model\PropertyFeature::OnPropertyFeatureBuildList. Параметры property и description. Обработчик возвращает EventResult::SUCCESS со списком описаний возможностей.
+	 *
+	 * Источник: lib/model/propertyfeature.php.
+	 */
+	public static function OnPropertyFeatureBuildList(\Bitrix\Main\Event $event)
 	{
 	}
 	

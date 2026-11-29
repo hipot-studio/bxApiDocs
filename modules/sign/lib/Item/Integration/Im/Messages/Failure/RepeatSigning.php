@@ -2,10 +2,11 @@
 
 namespace Bitrix\Sign\Item\Integration\Im\Messages\Failure;
 
+use Bitrix\Sign\Contract\Chat\Message\HasMemberKey;
 use Bitrix\Sign\Item\Document;
 use Bitrix\Sign\Item\Integration\Im\Message;
 
-class RepeatSigning extends Message
+class RepeatSigning extends Message implements HasMemberKey
 {
 	public function __construct(
 		int $fromUser,

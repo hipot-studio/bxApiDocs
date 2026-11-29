@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Bitrix\Calendar\Sync\Google;
 
 use Bitrix\Calendar\Core;
@@ -25,6 +27,7 @@ abstract class Manager extends ServiceBase
 	protected int $userId;
 
 	private static array $httpClients = [];
+	private bool $hasTemporaryAuthError = false;
 
 	/**
 	 * @param Connection $connection
@@ -38,7 +41,7 @@ abstract class Manager extends ServiceBase
 		parent::__construct($connection);
 		$this->userId = $userId;
 
-		if (!$this->initHttpClient())
+		if (!$this->initHttpClient() && !$this->hasTemporaryAuthError)
 		{
 			$this->deactivateConnection();
 		}
@@ -53,6 +56,7 @@ abstract class Manager extends ServiceBase
 	 */
 	private function initHttpClient(bool $force = false): bool
 	{
+		$this->hasTemporaryAuthError = false;
 		$success = true;
 		$userId = $this->userId;
 		if (!isset(self::$httpClients[$userId]) || $force)
@@ -77,6 +81,16 @@ abstract class Manager extends ServiceBase
 			}
 			catch (AuthorizationException)
 			{
+				$success = false;
+			}
+			catch (SystemException $exception)
+			{
+				if (!GoogleAuthHelper::isTemporaryAuthError($exception))
+				{
+					throw $exception;
+				}
+
+				$this->hasTemporaryAuthError = true;
 				$success = false;
 			}
 
@@ -149,7 +163,7 @@ abstract class Manager extends ServiceBase
 		$userId = $connection->getOwner()->getId();
 		try
 		{
-			$oAuth = GoogleAuthHelper::getUserAuthEntity($userId);
+			GoogleAuthHelper::getUserAuthEntity($userId, forceRefresh: true);
 		}
 		catch (AuthorizationException)
 		{
@@ -157,18 +171,14 @@ abstract class Manager extends ServiceBase
 
 			return;
 		}
-
-		$userTokenInfo = GoogleAuthHelper::getStoredTokens($userId);
-		$refreshResult = false;
-
-		if ($userTokenInfo['REFRESH_TOKEN'])
+		catch (SystemException $exception)
 		{
-			$refreshResult = $oAuth->getNewAccessToken($userTokenInfo['REFRESH_TOKEN'], $userId, true);
-		}
+			if (!GoogleAuthHelper::isTemporaryAuthError($exception))
+			{
+				throw $exception;
+			}
 
-		if (!$refreshResult)
-		{
-			$this->deactivateConnection();
+			return;
 		}
 	}
 

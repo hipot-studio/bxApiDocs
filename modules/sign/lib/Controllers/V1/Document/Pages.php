@@ -12,6 +12,7 @@ use Bitrix\Sign\Attribute;
 
 use Bitrix\Main;
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 
 class Pages extends \Bitrix\Sign\Engine\Controller
 {
@@ -19,12 +20,14 @@ class Pages extends \Bitrix\Sign\Engine\Controller
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_DOCUMENT_READ,
 			itemType: AccessibleItemType::DOCUMENT,
-			itemIdOrUidRequestKey: 'uid'
+			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		),
 		new Attribute\ActionAccess(
 			permission: ActionDictionary::ACTION_B2E_DOCUMENT_READ,
 			itemType: AccessibleItemType::DOCUMENT,
-			itemIdOrUidRequestKey: 'uid'
+			itemIdOrUidRequestKey: 'uid',
+			identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 		)
 	)]
 	public function listAction(string $uid): array

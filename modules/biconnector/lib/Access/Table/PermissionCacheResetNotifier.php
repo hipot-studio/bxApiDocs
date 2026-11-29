@@ -27,6 +27,7 @@ use Bitrix\Main\Error;
 final class PermissionCacheResetNotifier
 {
 	public const AGENT_NAME = 'Bitrix\\BIConnector\\Access\\Table\\PermissionCacheResetNotifier::tailAgent();';
+	public const STRUCTURE_TABLES = ['org_structure', 'org_structure_relation', 'user'];
 
 	/**
 	 * How often the tail agent wakes while a reset is pending.
@@ -61,6 +62,10 @@ final class PermissionCacheResetNotifier
 
 	private const LOCK_KEY = 'biconnector_table_permission_cache_reset';
 
+	private const BACKGROUND_JOB_PRIORITY = Application::JOB_PRIORITY_LOW - 2;
+
+	private const TAIL_AGENT_SCHEDULE_ATTEMPTS = 3;
+
 	/**
 	 * One decision per hit, however many times the write paths call in: one mark and one background job
 	 * when the axis is on, one look at the axis when it is off. The handlers of EVENT-01 hang on mass core
@@ -71,11 +76,16 @@ final class PermissionCacheResetNotifier
 	private static bool $isNotifiedInThisHit = false;
 
 	/**
-	 * Whether the tail agent has a row, asked once per hit. The question costs a query, and the handlers
-	 * of EVENT-01 hang on mass core events where the answer cannot change between two triggers of the
-	 * same hit: nothing but this class installs or removes that agent.
+	 * Whether this hit has already made sure the tail agent has a row due within TAIL_AGENT_INTERVAL. Any
+	 * other value means the agent table has to be asked.
 	 */
 	private static ?bool $isTailAgentStanding = null;
+
+	private static bool $isStructureNotifiedInThisHit = false;
+	private static bool $hasPermissionWorkInThisHit = false;
+	private static bool $hasStructureWorkInThisHit = false;
+	private static bool $isJobScheduledInThisHit = false;
+	private static ?\Closure $beforeTailAgentWrite = null;
 
 	/**
 	 * @param bool $force Send even while the axis is off. Only the switching of the axis itself does
@@ -100,15 +110,11 @@ final class PermissionCacheResetNotifier
 				return;
 			}
 
-			Option::set('biconnector', self::OPTION_REQUESTED_AT, self::formatTime(self::now()));
-			if (!self::isTailAgentStanding())
-			{
-				self::ensureTailAgentScheduled();
-			}
+			CacheResetMark::raise(self::OPTION_REQUESTED_AT, self::now());
+			self::scheduleTailAgent(0, self::TAIL_AGENT_INTERVAL);
 
-			Application::getInstance()->addBackgroundJob(static function (): void {
-				self::deliver();
-			});
+			self::$hasPermissionWorkInThisHit = true;
+			self::scheduleJob();
 		}
 		catch (\Throwable $exception)
 		{
@@ -118,10 +124,120 @@ final class PermissionCacheResetNotifier
 		}
 	}
 
+	public static function notifyStructureChanged(): void
+	{
+		try
+		{
+			if (self::$isStructureNotifiedInThisHit)
+			{
+				return;
+			}
+
+			self::$isStructureNotifiedInThisHit = true;
+			self::$hasStructureWorkInThisHit = true;
+			self::scheduleJob();
+		}
+		catch (\Throwable $exception)
+		{
+			self::logSilenced($exception);
+		}
+	}
+
+	public static function isStructureChangeNotifiedInThisHit(): bool
+	{
+		return self::$isStructureNotifiedInThisHit;
+	}
+
+	public static function deliver(): void
+	{
+		self::deliverPermissions(false);
+	}
+
+	public static function deliverStructure(): void
+	{
+		StructureCacheResetChannel::deliver(false);
+	}
+
+	private static function scheduleJob(): void
+	{
+		if (self::$isJobScheduledInThisHit)
+		{
+			return;
+		}
+
+		Application::getInstance()->addBackgroundJob(
+			static function (): void {
+				self::runJob();
+			},
+			[],
+			self::BACKGROUND_JOB_PRIORITY,
+		);
+		self::$isJobScheduledInThisHit = true;
+	}
+
+	private static function runJob(): void
+	{
+		self::$isJobScheduledInThisHit = false;
+		self::$isTailAgentStanding = null;
+		$hasPermissionWork = self::$hasPermissionWorkInThisHit;
+		$hasStructureWork = self::$hasStructureWorkInThisHit;
+		self::$hasPermissionWorkInThisHit = false;
+		self::$hasStructureWorkInThisHit = false;
+
+		$isStructureRecorded = false;
+		if ($hasStructureWork)
+		{
+			try
+			{
+				$isStructureRecorded = StructureCacheResetChannel::recordChange();
+				if ($isStructureRecorded)
+				{
+					$delay = StructureCacheResetChannel::secondsUntilNextAttempt();
+					self::scheduleTailAgent($delay, $delay);
+				}
+			}
+			catch (\Throwable $exception)
+			{
+				self::logSilenced($exception);
+			}
+		}
+
+		if ($hasPermissionWork)
+		{
+			try
+			{
+				self::deliverPermissions(true);
+				if (self::isDeliveryPending())
+				{
+					self::scheduleTailAgent(self::TAIL_AGENT_INTERVAL, self::TAIL_AGENT_INTERVAL);
+				}
+			}
+			catch (\Throwable $exception)
+			{
+				self::logSilenced($exception);
+			}
+		}
+
+		if ($isStructureRecorded)
+		{
+			try
+			{
+				if (!Application::getConnection()->isTransactionActive())
+				{
+					StructureCacheResetChannel::deliver(true);
+				}
+			}
+			catch (\Throwable $exception)
+			{
+				self::logSilenced($exception);
+			}
+		}
+	}
+
 	/**
 	 * Runs from the background job of the hit and from the tail agent.
 	 */
-	public static function deliver(): void
+	private static function deliverPermissions(bool $isEndOfRequest): void
 	{
 		$requestedAt = self::getOptionTime(self::OPTION_REQUESTED_AT);
 		$sentAt = self::getOptionTime(self::OPTION_SENT_AT);
@@ -152,6 +268,11 @@ final class PermissionCacheResetNotifier
 
 		try
 		{
+			if ($isEndOfRequest && !CacheResetClientRelease::release())
+			{
+				return;
+			}
+
 			// Taken before the call and not after it. A change committed while the call is in flight gets a
 			// mark earlier than the moment the call returns, so a mark of "now" written afterwards would
 			// swallow it: the next pass would read "no tail" and that change would never get its reset.
@@ -233,14 +354,58 @@ final class PermissionCacheResetNotifier
 	 */
 	public static function tailAgent(): string
 	{
-		self::deliver();
+		try
+		{
+			self::deliverPermissions(true);
+		}
+		catch (\Throwable $exception)
+		{
+			self::logSilenced($exception);
+		}
 
-		// The agent removes itself by answering with an empty name, so the memo of the hit is corrected
-		// here: a write point that runs after it in the same hit would otherwise be told the agent stands
-		// and leave its own mark with nothing to deliver it.
-		self::$isTailAgentStanding = self::isDeliveryPending();
+		try
+		{
+			StructureCacheResetChannel::deliver(true);
+		}
+		catch (\Throwable $exception)
+		{
+			self::logSilenced($exception);
+		}
 
-		return self::$isTailAgentStanding ? self::AGENT_NAME : '';
+		// The row of a running agent is in the hands of its executor, so the memo of the hit is dropped here.
+		self::$isTailAgentStanding = null;
+		$periods = [];
+		if (self::isDeliveryPending())
+		{
+			$periods[] = self::TAIL_AGENT_INTERVAL;
+		}
+
+		if (StructureCacheResetChannel::isPending())
+		{
+			$periods[] = StructureCacheResetChannel::secondsUntilNextAttempt();
+		}
+
+		if ($periods === [])
+		{
+			return '';
+		}
+
+		$period = min($periods);
+		if (self::isCarriedByAnotherTailAgent($period))
+		{
+			return '';
+		}
+
+		self::setExecutionPeriod($period);
+
+		return self::AGENT_NAME;
+	}
+
+	private static function setExecutionPeriod(int $seconds): void
+	{
+		global $pPERIOD;
+
+		$pPERIOD = $seconds;
 	}
 
 	/**
@@ -249,7 +414,9 @@ final class PermissionCacheResetNotifier
 	 */
 	private static function isDeliveryPending(): bool
 	{
-		return self::getOptionTime(self::OPTION_REQUESTED_AT) > self::getOptionTime(self::OPTION_SENT_AT);
+		$marks = CacheResetMark::readStored([self::OPTION_REQUESTED_AT, self::OPTION_SENT_AT]);
+
+		return $marks[self::OPTION_REQUESTED_AT] > $marks[self::OPTION_SENT_AT];
 	}
 
 	/**
@@ -286,48 +453,148 @@ final class PermissionCacheResetNotifier
 		return (new SupersetStatusOptionContainer())->get() === SupersetInitializer::SUPERSET_STATUS_READY;
 	}
 
-	/**
-	 * Removed first: AddAgent alone would leave a second copy of the same agent behind whenever one is
-	 * already installed with a different interval or next run.
-	 */
-	private static function ensureTailAgentScheduled(): void
+	private static function scheduleTailAgent(int $delay, int $latestDelay): void
 	{
-		\CAgent::RemoveAgent(self::AGENT_NAME, 'biconnector');
-		\CAgent::AddAgent(
-			self::AGENT_NAME,
-			'biconnector',
-			'N',
-			self::TAIL_AGENT_INTERVAL,
-			'',
-			'Y',
-			'',
-			100,
-			false,
-			false,
-		);
-
-		self::$isTailAgentStanding = true;
-	}
-
-	/**
-	 * Asked of the agent table and not derived from the marks.
-	 *
-	 * Derived from them it answered "the agent stands" for every pending reset, which is the one state where
-	 * the answer has to be checked: an agent that went missing while a reset was pending - removed by a run
-	 * that cleaned up after itself on a shared portal, or lost with the rest of a restored table - was never
-	 * installed again, and the reset stayed pending for as long as nothing else asked for one.
-	 */
-	private static function isTailAgentStanding(): bool
-	{
-		if (self::$isTailAgentStanding === null)
+		if (self::$isTailAgentStanding === true && $latestDelay >= self::TAIL_AGENT_INTERVAL)
 		{
-			self::$isTailAgentStanding = \CAgent::GetList([], [
-				'MODULE_ID' => 'biconnector',
-				'NAME' => self::AGENT_NAME,
-			])->Fetch() !== false;
+			return;
 		}
 
-		return self::$isTailAgentStanding;
+		for ($attempt = 0; $attempt < self::TAIL_AGENT_SCHEDULE_ATTEMPTS; $attempt++)
+		{
+			if (self::ensureTailAgentDue($delay, $latestDelay))
+			{
+				if ($latestDelay <= self::TAIL_AGENT_INTERVAL)
+				{
+					self::$isTailAgentStanding = true;
+				}
+
+				return;
+			}
+		}
+	}
+
+	private static function ensureTailAgentDue(int $delay, int $latestDelay): bool
+	{
+		$agents = self::readTailAgents($latestDelay);
+		$freeAgent = self::findFreeTailAgent($agents);
+		if ($freeAgent === null)
+		{
+			self::beforeTailAgentWrite();
+
+			return self::addTailAgent($agents === [] ? $delay : max($delay, self::TAIL_AGENT_INTERVAL));
+		}
+
+		if ($freeAgent['IS_DUE'] === 'Y')
+		{
+			return true;
+		}
+
+		self::beforeTailAgentWrite();
+
+		return self::moveTailAgentCloser((int)$freeAgent['ID'], $delay);
+	}
+
+	private static function isCarriedByAnotherTailAgent(int $period): bool
+	{
+		$agents = self::readTailAgents($period);
+		$freeAgent = self::findFreeTailAgent($agents);
+		$runningAgents = array_filter($agents, static fn(array $agent): bool => $agent['IS_RUNNING'] === 'Y');
+		if ($freeAgent === null || $runningAgents === [])
+		{
+			return false;
+		}
+
+		return $freeAgent['IS_DUE'] === 'Y' || self::moveTailAgentCloser((int)$freeAgent['ID'], $period);
+	}
+
+	private static function readTailAgents(int $latestDelay): array
+	{
+		$connectionPool = Application::getInstance()->getConnectionPool();
+		$connectionPool->useMasterOnly(true);
+		try
+		{
+			$connection = Application::getConnection();
+			$helper = $connection->getSqlHelper();
+			$now = $helper->getCurrentDateTimeFunction();
+			$latestAt = $helper->addSecondsToDateTime($latestDelay);
+
+			return $connection->query(
+				"SELECT ID,"
+				. " CASE WHEN DATE_CHECK > {$now} THEN 'Y' ELSE 'N' END AS IS_RUNNING,"
+				. " CASE WHEN NEXT_EXEC <= {$latestAt} THEN 'Y' ELSE 'N' END AS IS_DUE"
+				. " FROM b_agent"
+				. " WHERE NAME = '{$helper->forSql(self::AGENT_NAME)}' AND MODULE_ID = 'biconnector'"
+				. ' ORDER BY NEXT_EXEC ASC, ID ASC'
+			)->fetchAll();
+		}
+		finally
+		{
+			$connectionPool->useMasterOnly(false);
+		}
+	}
+
+	private static function findFreeTailAgent(array $agents): ?array
+	{
+		foreach ($agents as $agent)
+		{
+			if ($agent['IS_RUNNING'] !== 'Y')
+			{
+				return $agent;
+			}
+		}
+
+		return null;
+	}
+
+	private static function addTailAgent(int $delay): bool
+	{
+		$fields = [
+			'MODULE_ID' => 'biconnector',
+			'SORT' => 100,
+			'NAME' => self::AGENT_NAME,
+			'ACTIVE' => 'Y',
+			'AGENT_INTERVAL' => self::TAIL_AGENT_INTERVAL,
+			'IS_PERIOD' => 'N',
+			'USER_ID' => false,
+		];
+		if ($delay > 0)
+		{
+			$fields['NEXT_EXEC'] = \ConvertTimeStamp(time() + $delay + \CTimeZone::GetOffset(), 'FULL');
+		}
+
+		return \CAgent::Add($fields) !== false;
+	}
+
+	private static function moveTailAgentCloser(int $agentId, int $delay): bool
+	{
+		$connection = Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$now = $helper->getCurrentDateTimeFunction();
+		$dueAt = $helper->addSecondsToDateTime($delay);
+		$connection->queryExecute(
+			"UPDATE b_agent SET NEXT_EXEC = {$dueAt}"
+			. " WHERE ID = {$agentId} AND NEXT_EXEC > {$dueAt} AND (DATE_CHECK IS NULL OR DATE_CHECK <= {$now})"
+		);
+		if ($connection->getAffectedRowsCount() < 1)
+		{
+			return false;
+		}
+
+		if (CACHED_b_agent !== false)
+		{
+			Application::getInstance()->getManagedCache()->cleanDir('agents');
+		}
+
+		return true;
+	}
+
+	private static function beforeTailAgentWrite(): void
+	{
+		if (self::$beforeTailAgentWrite !== null)
+		{
+			(self::$beforeTailAgentWrite)();
+		}
 	}
 
 	/**

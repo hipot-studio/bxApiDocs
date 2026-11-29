@@ -113,6 +113,15 @@ final class Refusal
 		);
 	}
 
+	public static function isOutdatedProxy(Result $refused): bool
+	{
+		$error = $refused->getErrors()[0] ?? null;
+
+		return $error !== null
+			&& $error->getCode() === FailureCode::FeatureDisabled->value
+			&& $error->getMessage() === ActAsFailure::SQL_UPDATE_PROXY_MESSAGE;
+	}
+
 	/**
 	 * Whether a refusal is the one of a box older than reading as the actor requires: the code is FeatureDisabled
 	 * as for BI Builder switched off, while the reason and what to do about it differ.

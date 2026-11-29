@@ -48,19 +48,35 @@ class ActionStatusService
 	/**
 	 * @return list<BulkAction>
 	 */
-	public function getAvailableBulkActions(?Action $action, ?string $documentStatus = null): array
+	public function getAvailableBulkActions(
+		?Action $action,
+		?string $documentStatus = null,
+		bool $hasDownloadableFile = false,
+		bool $isProcessingDecision = false,
+	): array
 	{
-		if ($documentStatus === DocumentStatus::STOPPED)
+		$result = [];
+		if ($documentStatus !== DocumentStatus::STOPPED)
 		{
-			return [];
+			$result = match ($action)
+			{
+				// the cancellation by the representative demands a reason, which a bulk action cannot ask for
+				Action::APPROVE => $isProcessingDecision
+					? [BulkAction::APPROVE]
+					: [BulkAction::APPROVE, BulkAction::REJECT]
+				,
+				Action::SIGN => [BulkAction::REJECT],
+				default => [],
+			};
 		}
 
-		return match ($action)
+		// a stopped document may still carry a finished file the employee can download
+		if ($hasDownloadableFile)
 		{
-			Action::APPROVE => [BulkAction::APPROVE, BulkAction::REJECT],
-			Action::SIGN => [BulkAction::REJECT],
-			default => [],
-		};
+			$result[] = BulkAction::DOWNLOAD;
+		}
+
+		return $result;
 	}
 
 	private function isNotSignerAndFromCompany(

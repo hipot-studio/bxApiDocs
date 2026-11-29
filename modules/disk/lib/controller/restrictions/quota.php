@@ -3,12 +3,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Controller\Restrictions;
 
+use Bitrix\Disk\Internal\Localization\CultureNumberFormatter;
 use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Internal\Service\Quota\QuotaListCriteria;
+use Bitrix\Disk\Internal\Service\Quota\QuotaListFilter;
 use Bitrix\Disk\Internal\Service\Quota\QuotaListProvider;
 use Bitrix\Disk\Internal\Service\Quota\QuotaOnboarding;
+use Bitrix\Disk\Public\Command\Quota\AssignUserQuotasCommand;
 use Bitrix\Disk\Public\Command\Quota\RemoveUserQuotaCommand;
 use Bitrix\Disk\Public\Command\Quota\SetUserQuotaCommand;
 use Bitrix\Disk\Public\Enum\RestrictionPolicy;
+use Bitrix\Disk\Public\Provider\Quota\QuotaRecipientProvider;
 use Bitrix\Disk\Public\Provider\RestrictionsAvailabilityProvider;
 use Bitrix\Main\Command\Exception\CommandValidationException;
 use Bitrix\Main\Context;
@@ -19,6 +24,8 @@ use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Request;
+use Bitrix\Main\UI\Filter\Options as FilterOptions;
+use Bitrix\Main\UserTable;
 use Throwable;
 
 /**
@@ -35,6 +42,7 @@ class Quota extends Controller
 	public const ERROR_INVALID_PAGE = 'INVALID_PAGE';
 	public const ERROR_INVALID_SORT = 'INVALID_SORT';
 	public const ERROR_INVALID_BATCH = 'INVALID_BATCH';
+	public const ERROR_INVALID_RECIPIENTS = 'INVALID_RECIPIENTS';
 
 	public const DEFAULT_LIMIT = 30;
 	public const MAX_LIMIT = 100;
@@ -45,6 +53,9 @@ class Quota extends Controller
 	 * batch (AC-074, AC-077); past the interface it keeps the action from walking a list of no end.
 	 */
 	public const MAX_BATCH_SIZE = 100;
+
+	/** Employees one preview of an assignment is counted over at once (decision Q2 of the ADR). */
+	public const MAX_PREVIEW_BATCH_SIZE = 1000;
 
 	/** Feature the journal of the portal keeps a failed removal under. */
 	protected const LOG_FEATURE = 'disk personal quota withdrawal';
@@ -65,12 +76,16 @@ class Quota extends Controller
 	/**
 	 * Returns a page of the employees who have a personal quota assigned.
 	 *
+	 * The page is narrowed by the filter of the list as the current administrator set it: the
+	 * options of main.ui.filter keep it, presets included, and the client sends none of it. A search
+	 * sent with the request stands in for the search line of that filter.
+	 *
 	 * The page and the sorting carry no type declaration on purpose: a declared parameter is judged
 	 * before the action ever runs, {@see \Bitrix\Main\Engine\AutoWire\TypeDeclarationChecker},
 	 * and a value of another type would be answered with a message about a parameter of a method
 	 * under a 200 instead of with the 422 the contract names (API-01). What arrived is judged here.
 	 *
-	 * @param string|null $search Words to look the employee up by.
+	 * @param string|null $search Words to look the employee up by, instead of the search line of the filter.
 	 * @param mixed $offset First row of the page, a whole number of zero or more.
 	 * @param mixed $limit Size of the page, a whole number from one to self::MAX_LIMIT.
 	 * @param mixed $sort Column the list is ordered by, null for the order by default.
@@ -105,13 +120,22 @@ class Quota extends Controller
 			return null;
 		}
 
-		return $this->listProvider->getPage(
+		$criteria = $this->readListCriteria();
+		if ($search !== null)
+		{
+			$criteria = $criteria->withSearch($search);
+		}
+
+		$page = $this->listProvider->getPage(
 			(int)$offset,
 			(int)$limit,
-			$search,
+			$criteria,
 			$sort === null ? null : (string)$sort,
 			$order === null ? null : (string)$order,
 		);
+		$page['isFilterApplied'] = !$criteria->isEmpty();
+
+		return $page;
 	}
 
 	/**
@@ -246,7 +270,172 @@ class Quota extends Controller
 			}
 		}
 
-		return ['removed' => $removed, 'failed' => $failed];
+		return ['removed' => $removed, 'failed' => $this->nameFailedEmployees($failed)];
+	}
+
+	/**
+	 * Assigns one limit to several employees at once and answers for each of them.
+	 *
+	 * The request is refused as a whole only when no batch can be made of it; an employee the limit
+	 * was not assigned to is named in the answer with a reason, and only they are to be sent again
+	 * (AC-029). A batch is no larger than one removal takes: a larger selection is sent batch by batch.
+	 *
+	 * Nothing here carries a type declaration, for the same reason the selection of a removal carries
+	 * none: what the client sent is judged here and refused with a 422.
+	 *
+	 * @param mixed $userIds Selected employees, no more than self::MAX_BATCH_SIZE of them.
+	 * @param mixed $quotaGb Limit in whole gigabytes.
+	 * @param mixed $confirmReplace Whether a limit an employee already has may be replaced.
+	 * @param mixed $confirmBelowUsage Whether a limit below the counted usage may be assigned.
+	 * @return array|null {assigned: int[], failed: list<{userId, name, code, message}>}
+	 */
+	#[HttpMethodRule([HttpMethod::METHOD_POST])]
+	public function assignBatchAction(
+		$userIds = null,
+		$quotaGb = null,
+		$confirmReplace = null,
+		$confirmBelowUsage = null,
+	): ?array
+	{
+		if (!$this->checkQuotasAreApplied())
+		{
+			return null;
+		}
+
+		$quotaGb = $this->findQuotaSizeWithinTheContract($quotaGb);
+		if ($quotaGb === null)
+		{
+			return null;
+		}
+
+		$employees = $this->findBatchWithinTheContract(
+			$userIds,
+			(string)Loc::getMessage('DISK_RESTRICTIONS_QUOTA_ERROR_INVALID_ASSIGNMENT_BATCH'),
+		);
+		if ($employees === null)
+		{
+			return null;
+		}
+
+		try
+		{
+			$result = (new AssignUserQuotasCommand(
+				$employees,
+				$quotaGb,
+				$this->isConfirmed($this->findSourceParameter('confirmReplace') ?? $confirmReplace),
+				$this->isConfirmed($this->findSourceParameter('confirmBelowUsage') ?? $confirmBelowUsage),
+			))->run();
+		}
+		catch (CommandValidationException $exception)
+		{
+			$this->refuseByValidation($exception);
+
+			return null;
+		}
+
+		$data = $result->getData();
+
+		return [
+			'assigned' => $data[AssignUserQuotasCommand::DATA_ASSIGNED],
+			'failed' => $data[AssignUserQuotasCommand::DATA_FAILED],
+		];
+	}
+
+	/**
+	 * Resolves the users and departments picked as recipients into the ids of the employees they stand for.
+	 *
+	 * The items carry no type declaration for the same reason the selection of a removal carries none,
+	 * and anything that is no list of users and departments is answered with a 422.
+	 *
+	 * @param mixed $entities List of {entityType: user|department, entityId, includeNested}.
+	 * @return array|null {groups: list<{key, userIds}>, unavailable: string[]}
+	 */
+	#[HttpMethodRule([HttpMethod::METHOD_POST])]
+	public function resolveRecipientsAction($entities = null): ?array
+	{
+		if (!$this->checkQuotasAreApplied())
+		{
+			return null;
+		}
+
+		$provider = $this->getRecipientProvider();
+		$normalized = $provider->normalizeEntities($this->findSourceParameter('entities') ?? $entities);
+		if ($normalized === null)
+		{
+			$this->setResponseStatus(422);
+			$this->addError(new Error(
+				(string)Loc::getMessage('DISK_RESTRICTIONS_QUOTA_ERROR_INVALID_RECIPIENTS'),
+				self::ERROR_INVALID_RECIPIENTS,
+			));
+
+			return null;
+		}
+
+		return $provider->resolveRecipients($normalized);
+	}
+
+	/**
+	 * Names the departments the selected employees take in whole, so editing shows them as departments.
+	 *
+	 * @param mixed $userIds Selected employees, no more than self::MAX_BATCH_SIZE of them.
+	 * @return array|null {departments: list<{id, includeNested, name, userIds}>}
+	 */
+	#[HttpMethodRule([HttpMethod::METHOD_POST])]
+	public function describeSelectionAction($userIds = null): ?array
+	{
+		if (!$this->checkQuotasAreApplied())
+		{
+			return null;
+		}
+
+		$employees = $this->findBatchWithinTheContract(
+			$userIds,
+			(string)Loc::getMessage('DISK_RESTRICTIONS_QUOTA_ERROR_INVALID_SELECTION'),
+		);
+		if ($employees === null)
+		{
+			return null;
+		}
+
+		return $this->getRecipientProvider()->describeSelection($employees);
+	}
+
+	/**
+	 * Tells what assigning one limit to the selected employees would do, and writes nothing.
+	 *
+	 * The selection and the size carry no type declaration for the same reason the selection of a
+	 * removal carries none: what the client sent is judged here and refused with a 422.
+	 *
+	 * @param mixed $userIds Selected employees, no more than self::MAX_PREVIEW_BATCH_SIZE of them.
+	 * @param mixed $quotaGb Limit in whole gigabytes.
+	 * @return array|null {activeUserIds, excluded, existingCount, existingSizes, belowUsageCount,
+	 *     unknownUsageCount}
+	 */
+	#[HttpMethodRule([HttpMethod::METHOD_POST])]
+	public function previewAction($userIds = null, $quotaGb = null): ?array
+	{
+		if (!$this->checkQuotasAreApplied())
+		{
+			return null;
+		}
+
+		$quotaGb = $this->findQuotaSizeWithinTheContract($quotaGb);
+		if ($quotaGb === null)
+		{
+			return null;
+		}
+
+		$employees = $this->findBatchWithinTheContract(
+			$userIds,
+			(string)Loc::getMessage('DISK_RESTRICTIONS_QUOTA_ERROR_INVALID_SELECTION'),
+			self::MAX_PREVIEW_BATCH_SIZE,
+		);
+		if ($employees === null)
+		{
+			return null;
+		}
+
+		return $this->getRecipientProvider()->previewAssignment($employees, $quotaGb);
 	}
 
 	/**
@@ -269,6 +458,62 @@ class Quota extends Controller
 		QuotaOnboarding::markShown((int)$this->getCurrentUser()?->getId());
 
 		return [];
+	}
+
+	/**
+	 * A confirmation arrives as whatever the encoding of the request made of a flag; anything that is
+	 * not a plain yes confirms nothing.
+	 */
+	protected function isConfirmed(mixed $flag): bool
+	{
+		if (is_bool($flag) || is_int($flag))
+		{
+			return (bool)$flag;
+		}
+
+		return is_string($flag) && in_array(mb_strtoupper(trim($flag)), ['Y', '1', 'TRUE'], true);
+	}
+
+	/**
+	 * Adds the name of the employee to every failure of a batch, read in one go for all of them. An
+	 * employee the portal does not have is named by an empty string.
+	 *
+	 * @param list<array{userId: int, message: string}> $failed
+	 * @return list<array{userId: int, name: string, message: string}>
+	 */
+	protected function nameFailedEmployees(array $failed): array
+	{
+		if ($failed === [])
+		{
+			return [];
+		}
+
+		$rows = UserTable::query()
+			->setSelect(['ID', 'NAME', 'LAST_NAME', 'SECOND_NAME', 'EMAIL', 'LOGIN'])
+			->whereIn('ID', array_column($failed, 'userId'))
+			->fetchAll()
+		;
+
+		$names = [];
+		$nameFormat = \CSite::getNameFormat();
+		foreach ($rows as $row)
+		{
+			$names[(int)$row['ID']] = (string)\CUser::formatName($nameFormat, $row, true, false);
+		}
+
+		return array_map(
+			static fn(array $failure): array => [
+				'userId' => $failure['userId'],
+				'name' => $names[$failure['userId']] ?? '',
+				'message' => $failure['message'],
+			],
+			$failed,
+		);
+	}
+
+	protected function getRecipientProvider(): QuotaRecipientProvider
+	{
+		return ServiceLocator::getInstance()->get(QuotaRecipientProvider::class);
 	}
 
 	protected function getAccessDeniedMessage(): string
@@ -296,6 +541,14 @@ class Quota extends Controller
 		$this->setResponseStatus(403);
 
 		return false;
+	}
+
+	protected function readListCriteria(): QuotaListCriteria
+	{
+		$filter = ServiceLocator::getInstance()->get(QuotaListFilter::class);
+		$options = new FilterOptions(QuotaListFilter::FILTER_ID);
+
+		return $filter->fromOptions($options->getFilter($filter->getFields()));
 	}
 
 	/**
@@ -376,28 +629,69 @@ class Quota extends Controller
 	}
 
 	/**
+	 * The size is judged as the client sent it, whole and within the range a single assignment
+	 * accepts, {@see SetUserQuotaCommand::MIN_QUOTA_GB}.
+	 *
+	 * @return int|null Limit in whole gigabytes, null when the size is refused.
+	 */
+	protected function findQuotaSizeWithinTheContract(mixed $quotaGb): ?int
+	{
+		$sentSize = $this->findSourceParameter('quotaGb') ?? $quotaGb;
+
+		if (!$this->isWholeNumber($sentSize))
+		{
+			$message = Loc::getMessage('DISK_RESTRICTIONS_QUOTA_ERROR_FRACTIONAL_SIZE');
+		}
+		elseif (
+			(int)$sentSize < SetUserQuotaCommand::MIN_QUOTA_GB
+			|| (int)$sentSize > SetUserQuotaCommand::MAX_QUOTA_GB
+		)
+		{
+			$message = Loc::getMessage('DISK_RESTRICTIONS_QUOTA_ERROR_SIZE_OUT_OF_RANGE', [
+				'#MIN#' => CultureNumberFormatter::formatInteger(SetUserQuotaCommand::MIN_QUOTA_GB),
+				'#MAX#' => CultureNumberFormatter::formatInteger(SetUserQuotaCommand::MAX_QUOTA_GB),
+			]);
+		}
+		else
+		{
+			return (int)$sentSize;
+		}
+
+		$this->setResponseStatus(422);
+		$this->addError(new Error((string)$message, SetUserQuotaCommand::ERROR_INVALID_QUOTA_SIZE));
+
+		return null;
+	}
+
+	/**
 	 * A request no removal can be made of is refused as a whole, and that is the only refusal of the
 	 * kind here: an employee a removal did not work for is named in the answer instead of failing
 	 * the call. The identifiers are judged as the client sent them, the same way the size of a quota
 	 * is judged (ERR-001): the engine leaves an array to the action as it stands, so a fraction sent
 	 * among the identifiers would reach the command as a whole number of somebody else.
 	 *
+	 * @param string|null $refusalMessage Text of the refusal, the one of a removal when none is given.
+	 * @param int $maxBatchSize Employees the action takes at once.
 	 * @return int[]|null Employees to take the limit away from, null when the batch is refused.
 	 */
-	protected function findBatchWithinTheContract(mixed $userIds): ?array
+	protected function findBatchWithinTheContract(
+		mixed $userIds,
+		?string $refusalMessage = null,
+		int $maxBatchSize = self::MAX_BATCH_SIZE,
+	): ?array
 	{
 		$sentIds = $this->findSourceParameter('userIds') ?? $userIds;
 
-		if (is_array($sentIds) && $this->isBatchOfWholeNumbers($sentIds))
+		if (is_array($sentIds) && $this->isBatchOfWholeNumbers($sentIds, $maxBatchSize))
 		{
 			return $this->collapseRepeatedEmployees($sentIds);
 		}
 
 		$this->setResponseStatus(422);
 		$this->addError(new Error(
-			(string)Loc::getMessage('DISK_RESTRICTIONS_QUOTA_ERROR_INVALID_BATCH'),
+			$refusalMessage ?? (string)Loc::getMessage('DISK_RESTRICTIONS_QUOTA_ERROR_INVALID_BATCH'),
 			self::ERROR_INVALID_BATCH,
-			['maxBatchSize' => self::MAX_BATCH_SIZE],
+			['maxBatchSize' => $maxBatchSize],
 		));
 
 		return null;
@@ -418,9 +712,9 @@ class Quota extends Controller
 		return array_values(array_unique($employees));
 	}
 
-	protected function isBatchOfWholeNumbers(array $userIds): bool
+	protected function isBatchOfWholeNumbers(array $userIds, int $maxBatchSize = self::MAX_BATCH_SIZE): bool
 	{
-		if ($userIds === [] || count($userIds) > self::MAX_BATCH_SIZE)
+		if ($userIds === [] || count($userIds) > $maxBatchSize)
 		{
 			return false;
 		}

@@ -11,6 +11,7 @@ use Bitrix\Crm\Automation\Trigger\Sign\B2e\SigningStartedTrigger;
 use Bitrix\Crm\Automation\Trigger\Sign\B2e\SigningStoppedTrigger;
 use Bitrix\Crm\Automation\Trigger\Sign\B2e\SigningTrigger;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\Timeline\Controller;
 use Bitrix\Crm\Timeline\SignB2eDocument\B2eController;
 use Bitrix\Crm\Timeline\SignDocument\DocumentData;
 use Bitrix\Crm\Timeline\SignDocument\MessageData;
@@ -27,10 +28,33 @@ use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Service\MemberValidationCrmDispatchGuard;
 use Bitrix\Sign\Service\Sign\MemberService;
 use Bitrix\Sign\Type\Document\InitiatedByType;
+use Bitrix\Sign\Type\Document\ProcessingMethod;
 use Bitrix\Sign\Type\Member\Role;
 
 final class B2eEventCreator
 {
+	/**
+	 * Entry points of the history a portal running an older crm has none of.
+	 *
+	 * @see self::createProcessingEntry()
+	 */
+	private const PROCESSING_ENTRY_METHODS = [
+		EventData::TYPE_ON_ACCEPTED_AUTOMATICALLY => 'onAcceptedAutomatically',
+		EventData::TYPE_ON_APPROVED_BY_REPRESENTATIVE => 'onApprovedByRepresentative',
+		EventData::TYPE_ON_CANCELED_BY_REPRESENTATIVE => 'onCanceledByRepresentative',
+		EventData::TYPE_ON_PROCESSING_TASK_CREATED => 'onProcessingTaskCreated',
+		EventData::TYPE_ON_PROCESSING_TASK_FAILED => 'onProcessingTaskFailed',
+	];
+
+	/**
+	 * The records of the end of a document an older crm writes instead of the missing ones.
+	 */
+	private const PROCESSING_ENTRY_FALLBACK_METHODS = [
+		EventData::TYPE_ON_ACCEPTED_AUTOMATICALLY => 'onSignCompleted',
+		EventData::TYPE_ON_APPROVED_BY_REPRESENTATIVE => 'onSignCompleted',
+		EventData::TYPE_ON_CANCELED_BY_REPRESENTATIVE => 'onSignStopped',
+	];
+
 	public function __construct(private ?Logger $logger = null)
 	{
 	}
@@ -62,23 +86,15 @@ final class B2eEventCreator
 				break;
 			case EventData::TYPE_ON_STOPPED:
 				$crmController->onSignStopped($itemIdentifier, $documentData);
-				SigningStoppedTrigger::executeBySmartDocumentId($itemIdentifier->getEntityId());
-				CompletedTrigger::executeBySmartDocumentId(
-					$itemIdentifier->getEntityId(),
-					$this->buildTriggerInputData($eventType, $eventData, $documentData),
-				);
-				$this->completeActivity($crmController, $itemIdentifier);
-				$this->sendEvent($documentData, $eventType);
+				$this->finishStoppedDocument($crmController, $itemIdentifier, $eventType, $eventData, $documentData);
+				break;
+			case EventData::TYPE_ON_CANCELED_BY_REPRESENTATIVE:
+				$this->createProcessingEntry($crmController, $eventType, $itemIdentifier, $documentData);
+				$this->finishStoppedDocument($crmController, $itemIdentifier, $eventType, $eventData, $documentData);
 				break;
 			case EventData::TYPE_ON_CANCELED_BY_RESPONSIBILITY_PERSON:
 				$crmController->onCancelByResponsiblePerson($itemIdentifier, $documentData);
-				SigningStoppedTrigger::executeBySmartDocumentId($itemIdentifier->getEntityId());
-				CompletedTrigger::executeBySmartDocumentId(
-					$itemIdentifier->getEntityId(),
-					$this->buildTriggerInputData($eventType, $eventData, $documentData),
-				);
-				$this->completeActivity($crmController, $itemIdentifier);
-				$this->sendEvent($documentData, $eventType);
+				$this->finishStoppedDocument($crmController, $itemIdentifier, $eventType, $eventData, $documentData);
 				break;
 			case EventData::TYPE_ON_CANCELED_BY_EMPLOYEE:
 				$crmController->onCancelByEmployee($itemIdentifier, $documentData);
@@ -86,23 +102,11 @@ final class B2eEventCreator
 				break;
 			case EventData::TYPE_ON_CANCELED_BY_REVIEWER:
 				$crmController->onCancelByReviewer($itemIdentifier, $documentData);
-				SigningStoppedTrigger::executeBySmartDocumentId($itemIdentifier->getEntityId());
-				CompletedTrigger::executeBySmartDocumentId(
-					$itemIdentifier->getEntityId(),
-					$this->buildTriggerInputData($eventType, $eventData, $documentData),
-				);
-				$this->completeActivity($crmController, $itemIdentifier);
-				$this->sendEvent($documentData, $eventType);
+				$this->finishStoppedDocument($crmController, $itemIdentifier, $eventType, $eventData, $documentData);
 				break;
 			case EventData::TYPE_ON_CANCELED_BY_EDITOR:
 				$crmController->onCancelByEditor($itemIdentifier, $documentData);
-				SigningStoppedTrigger::executeBySmartDocumentId($itemIdentifier->getEntityId());
-				CompletedTrigger::executeBySmartDocumentId(
-					$itemIdentifier->getEntityId(),
-					$this->buildTriggerInputData($eventType, $eventData, $documentData),
-				);
-				$this->completeActivity($crmController, $itemIdentifier);
-				$this->sendEvent($documentData, $eventType);
+				$this->finishStoppedDocument($crmController, $itemIdentifier, $eventType, $eventData, $documentData);
 				break;
 			case EventData::TYPE_ON_SIGNED_BY_EMPLOYEE:
 				$crmController->onSignedByEmployee($itemIdentifier, $documentData, $messageData);
@@ -121,13 +125,16 @@ final class B2eEventCreator
 				break;
 			case EventData::TYPE_ON_DONE:
 				$crmController->onSignCompleted($itemIdentifier, $documentData);
-				SigningDoneTrigger::executeBySmartDocumentId($itemIdentifier->getEntityId());
-				CompletedTrigger::executeBySmartDocumentId(
-					$itemIdentifier->getEntityId(),
-					$this->buildTriggerInputData($eventType, $eventData, $documentData),
-				);
-				$this->completeActivity($crmController, $itemIdentifier);
-				$this->sendEvent($documentData, $eventType);
+				$this->finishDoneDocument($crmController, $itemIdentifier, $eventType, $eventData, $documentData);
+				break;
+			case EventData::TYPE_ON_ACCEPTED_AUTOMATICALLY:
+			case EventData::TYPE_ON_APPROVED_BY_REPRESENTATIVE:
+				$this->createProcessingEntry($crmController, $eventType, $itemIdentifier, $documentData);
+				$this->finishDoneDocument($crmController, $itemIdentifier, $eventType, $eventData, $documentData);
+				break;
+			case EventData::TYPE_ON_PROCESSING_TASK_CREATED:
+			case EventData::TYPE_ON_PROCESSING_TASK_FAILED:
+				$this->createProcessingEntry($crmController, $eventType, $itemIdentifier, $documentData);
 				break;
 			case EventData::TYPE_ON_STARTED:
 				$crmController->onSignStarted($itemIdentifier, $documentData);
@@ -233,6 +240,117 @@ final class B2eEventCreator
 		}
 	}
 
+	/**
+	 * Everything the end of a document does besides leaving its record in the history: the triggers
+	 * of the automation, the activity on the card and the module event.
+	 */
+	private function finishDoneDocument(
+		B2eController $crmController,
+		ItemIdentifier $itemIdentifier,
+		string $eventType,
+		EventData $eventData,
+		DocumentData $documentData,
+	): void
+	{
+		$outcomeType = $this->getOutcomeEventType($eventType);
+
+		SigningDoneTrigger::executeBySmartDocumentId($itemIdentifier->getEntityId());
+		CompletedTrigger::executeBySmartDocumentId(
+			$itemIdentifier->getEntityId(),
+			$this->buildTriggerInputData($outcomeType, $eventData, $documentData),
+		);
+		$this->completeActivity($crmController, $itemIdentifier);
+		$this->sendEvent($documentData, $outcomeType);
+	}
+
+	/** @see self::finishDoneDocument() */
+	private function finishStoppedDocument(
+		B2eController $crmController,
+		ItemIdentifier $itemIdentifier,
+		string $eventType,
+		EventData $eventData,
+		DocumentData $documentData,
+	): void
+	{
+		$outcomeType = $this->getOutcomeEventType($eventType);
+
+		SigningStoppedTrigger::executeBySmartDocumentId($itemIdentifier->getEntityId());
+		CompletedTrigger::executeBySmartDocumentId(
+			$itemIdentifier->getEntityId(),
+			$this->buildTriggerInputData($outcomeType, $eventData, $documentData),
+		);
+		$this->completeActivity($crmController, $itemIdentifier);
+		$this->sendEvent($documentData, $outcomeType);
+	}
+
+	/**
+	 * An application the company accepted, approved or cancelled without a signature ends the same
+	 * way a signed document does, and only its record in the history says how. Everything written
+	 * against the outcome - a trigger of the automation, a handler of the module event - reads the
+	 * name it was written against.
+	 */
+	private function getOutcomeEventType(string $eventType): string
+	{
+		return match ($eventType)
+		{
+			EventData::TYPE_ON_ACCEPTED_AUTOMATICALLY,
+			EventData::TYPE_ON_APPROVED_BY_REPRESENTATIVE => EventData::TYPE_ON_DONE,
+			EventData::TYPE_ON_CANCELED_BY_REPRESENTATIVE => EventData::TYPE_ON_STOPPED,
+			default => $eventType,
+		};
+	}
+
+	/**
+	 * These records are newer than the crm some portals run, and such a portal has to keep working:
+	 * the end of the document is recorded the way it was before them, any other record is skipped
+	 * and the skip is written down, and the outcome of the document happens all the same.
+	 *
+	 * The controller is taken by its base type on purpose - the method asked for is the one that may
+	 * be missing.
+	 */
+	private function createProcessingEntry(
+		Controller $crmController,
+		string $eventType,
+		ItemIdentifier $itemIdentifier,
+		DocumentData $documentData,
+	): void
+	{
+		$method = self::PROCESSING_ENTRY_METHODS[$eventType] ?? null;
+		if ($method === null)
+		{
+			return;
+		}
+
+		if (!method_exists($crmController, $method))
+		{
+			$fallbackMethod = self::PROCESSING_ENTRY_FALLBACK_METHODS[$eventType] ?? null;
+			if ($fallbackMethod !== null && method_exists($crmController, $fallbackMethod))
+			{
+				$crmController->$fallbackMethod($itemIdentifier, $documentData);
+
+				return;
+			}
+
+			$this->getLogger()->warning(
+				'Timeline of crm has no entry point {method}: event {eventType} of document {documentId} '
+				. 'left no record',
+				[
+					'method' => $method,
+					'eventType' => $eventType,
+					'documentId' => $documentData->getDocumentId(),
+				],
+			);
+
+			return;
+		}
+
+		$crmController->$method($itemIdentifier, $documentData);
+	}
+
+	/**
+	 * Asked of the container only when a record is really skipped, which never happens on a portal
+	 * whose crm is up to date.
+	 */
 	private function getLogger(): Logger
 	{
 		return $this->logger ??= Container::instance()->getLogger();
@@ -383,8 +501,29 @@ final class B2eEventCreator
 			{
 				return [$fresh, false];
 			}
-			$last = $state['validators']->getFirst();
+			$representative = null;
+			if ($document->isInitiatedByEmployee() && $document->processingMethod === ProcessingMethod::REVIEW)
+			{
+				foreach ($state['validators'] as $validator)
+				{
+					if (MemberService::isProcessingRepresentativeMember($document, $validator)
+						&& ($representative === null || $validator->id < $representative->id))
+					{
+						$representative = $validator;
+					}
+				}
+			}
+			$last = null;
+			foreach ($state['validators'] as $validator)
+			{
+				if ($validator->id !== $representative?->id)
+				{
+					$last = $validator;
+					break;
+				}
+			}
 			$eligible = $last?->id === $member->id
+				&& $member->id !== $representative?->id
 				&& $state['marker'] !== 'handled'
 				&& ($eventData->isMemberStatusChanged()
 					|| (!Feature::instance()->isKedoStageReorderEnabled() && $state['marker'] === 'pending'));
@@ -453,9 +592,15 @@ final class B2eEventCreator
 	private function isSigningAnnouncedByMemberOfEvent(EventData $eventData, int $documentId): bool
 	{
 		$eventMemberId = $eventData->getMemberItem()?->id;
+		$representativeId = $this->findProcessingRepresentativeId($eventData, $documentId);
+		if ($representativeId !== null && $eventMemberId === $representativeId)
+		{
+			return false;
+		}
+
 		$lastValidationMemberId = Container::instance()
 			->getMemberRepository()
-			->getLastValidationMemberId($documentId)
+			->getLastValidationMemberId($documentId, $representativeId)
 		;
 
 		if ($eventMemberId === null || $lastValidationMemberId === null)
@@ -513,7 +658,10 @@ final class B2eEventCreator
 
 		$hasReviewer = Container::instance()
 			->getMemberRepository()
-			->isDocumentHasReviewer($documentData->getDocumentId())
+			->isDocumentHasReviewer(
+				$documentData->getDocumentId(),
+				$this->findProcessingRepresentativeId($eventData, $documentData->getDocumentId()),
+			)
 		;
 
 		if (!$hasReviewer)
@@ -523,6 +671,32 @@ final class B2eEventCreator
 				$this->buildTriggerInputData($eventType, $eventData, $documentData),
 			);
 		}
+	}
+
+	/**
+	 * The representative of a reviewed document takes the place of the company signature and is no
+	 * approver: the move to the signing is announced once the approvers before them are done.
+	 */
+	private function findProcessingRepresentativeId(EventData $eventData, int $documentId): ?int
+	{
+		$document = $eventData->getDocumentItem();
+		if (
+			$document === null
+			|| (int)$document->id !== $documentId
+			|| !$document->isInitiatedByEmployee()
+			|| $document->processingMethod !== ProcessingMethod::REVIEW
+		)
+		{
+			return null;
+		}
+
+		$representative = Container::instance()
+			->getMemberRepository()
+			->listByDocumentIdWithRole($documentId, Role::REVIEWER)
+			->findFirst(static fn(Member $member): bool => MemberService::isProcessingRepresentativeMember($document, $member))
+		;
+
+		return $representative?->id;
 	}
 
 	private function completeActivity(B2eController $b2eController, ItemIdentifier $itemIdentifier): void

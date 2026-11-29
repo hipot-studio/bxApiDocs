@@ -13,8 +13,8 @@ class ActionAccess
 		public ?string $itemType = null,
 		public ?string $itemIdOrUidRequestKey = null,
 		/**
-		 * Entity identified by the request key when it is not the access item itself, e.g. a
-		 * member uid for an action authorized by the permission on the member's document.
+		 * How the request key identifies the access item, e.g. a document uid or a member uid
+		 * for an action authorized by the permission on the member's document.
 		 *
 		 * @var null|\Bitrix\Sign\Type\Access\ItemIdentifierType::* $identifiedBy
 		 */

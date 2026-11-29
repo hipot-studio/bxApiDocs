@@ -2,6 +2,7 @@
 IncludeModuleLangFile(__FILE__);
 
 use Bitrix\Voximplant as VI;
+use Bitrix\Voximplant\Phone\InnerNumber;
 use Bitrix\Main\Localization\Loc;
 
 class CVoxImplantPhone
@@ -128,28 +129,9 @@ class CVoxImplantPhone
 		$count = 0;
 		while($user = $result->fetch())
 		{
-			$user["WORK_PHONE"] = CVoxImplantPhone::Normalize($user["WORK_PHONE"]);
-			if ($user["WORK_PHONE"])
+			foreach (self::buildUserPhoneRows($user) as $row)
 			{
-				VI\PhoneTable::merge(['USER_ID' => intval($user['ID']), 'PHONE_NUMBER' => $user["WORK_PHONE"], 'PHONE_MNEMONIC' => "WORK_PHONE"]);
-			}
-
-			$user["PERSONAL_PHONE"] = CVoxImplantPhone::Normalize($user["PERSONAL_PHONE"]);
-			if ($user["PERSONAL_PHONE"])
-			{
-				VI\PhoneTable::merge(Array('USER_ID' => intval($user['ID']), 'PHONE_NUMBER' => $user["PERSONAL_PHONE"], 'PHONE_MNEMONIC' => "PERSONAL_PHONE"));
-			}
-
-			$user["PERSONAL_MOBILE"] = CVoxImplantPhone::Normalize($user["PERSONAL_MOBILE"]);
-			if ($user["PERSONAL_MOBILE"])
-			{
-				VI\PhoneTable::merge(Array('USER_ID' => intval($user['ID']), 'PHONE_NUMBER' => $user["PERSONAL_MOBILE"], 'PHONE_MNEMONIC' => "PERSONAL_MOBILE"));
-			}
-
-			$user["UF_PHONE_INNER"] = (int)preg_replace("/[^0-9]/i", "", $user["UF_PHONE_INNER"] ?? '');
-			if ($user["UF_PHONE_INNER"] > 0 && $user["UF_PHONE_INNER"] < 10000)
-			{
-				VI\PhoneTable::merge(Array('USER_ID' => intval($user['ID']), 'PHONE_NUMBER' => $user["UF_PHONE_INNER"], 'PHONE_MNEMONIC' => "UF_PHONE_INNER"));
+				VI\PhoneTable::merge($row);
 			}
 			$count++;
 		}
@@ -164,6 +146,32 @@ class CVoxImplantPhone
 			COption::RemoveOption("voximplant", "sync_offset");
 			return false;
 		}
+	}
+
+	/**
+	 * @return list<array{USER_ID: int, PHONE_NUMBER: string, PHONE_MNEMONIC: string}>
+	 */
+	public static function buildUserPhoneRows(array $user): array
+	{
+		$userId = (int)$user['ID'];
+		$rows = [];
+
+		foreach (['WORK_PHONE', 'PERSONAL_PHONE', 'PERSONAL_MOBILE'] as $mnemonic)
+		{
+			$number = self::Normalize($user[$mnemonic] ?? null);
+			if ($number)
+			{
+				$rows[] = ['USER_ID' => $userId, 'PHONE_NUMBER' => $number, 'PHONE_MNEMONIC' => $mnemonic];
+			}
+		}
+
+		$innerNumber = InnerNumber::normalize((string)($user['UF_PHONE_INNER'] ?? ''));
+		if (InnerNumber::isValid($innerNumber))
+		{
+			$rows[] = ['USER_ID' => $userId, 'PHONE_NUMBER' => $innerNumber, 'PHONE_MNEMONIC' => 'UF_PHONE_INNER'];
+		}
+
+		return $rows;
 	}
 
 	public static function GetCallerId()

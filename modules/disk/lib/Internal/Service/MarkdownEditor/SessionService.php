@@ -28,7 +28,7 @@ use Bitrix\Main\Result;
  *
  * Only a logged in user holds a session: the guest of a public link is logged in before entering editing.
  */
-final class SessionService
+class SessionService
 {
 	public const LIVENESS_SECONDS = 60;
 	public const IDLE_SECONDS = 300;
@@ -38,6 +38,10 @@ final class SessionService
 	public const ERROR_SESSION_BUSY = 'session_busy';
 	public const ERROR_CONTENT_CHANGED = 'content_changed';
 	public const ERROR_SESSION_EXPIRED = 'session_expired';
+	/** Internal for the write service: the file did not load at the touch of a write. */
+	public const ERROR_TOUCH_FILE_NOT_LOADED = 'touch_file_not_loaded';
+	/** Internal for the write service: the session to rebase has no context. */
+	public const ERROR_REBASE_NO_CONTEXT = 'rebase_no_context';
 
 	/** The pull command telling the viewers of the object that its md session was let go of. */
 	public const PULL_COMMAND_RELEASED = 'markdownEditorReleased';
@@ -257,7 +261,7 @@ final class SessionService
 		$context = $session->getContext();
 		if ($context === null)
 		{
-			return $this->error(self::ERROR_ACCESS_DENIED);
+			return $this->error(self::ERROR_REBASE_NO_CONTEXT);
 		}
 
 		$now = $this->now();
@@ -370,9 +374,13 @@ final class SessionService
 		$session = $this->findOwnSession($who, $hash);
 		$state = $session?->getContext()?->getMarkdownEditorState();
 		$file = $this->loadRealFile($who->file);
-		if ($session === null || $state === null || $file === null)
+		if ($session === null || $state === null)
 		{
 			return $this->error(self::ERROR_ACCESS_DENIED);
+		}
+		if ($file === null)
+		{
+			return $this->error($mayAnswerExpired ? self::ERROR_ACCESS_DENIED : self::ERROR_TOUCH_FILE_NOT_LOADED);
 		}
 		if ($session->getContext()->isMarkdownEditorReleased())
 		{

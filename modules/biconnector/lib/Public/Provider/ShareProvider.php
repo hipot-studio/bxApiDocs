@@ -60,7 +60,10 @@ class ShareProvider
 	}
 
 	/**
-	 * States of the author's own links to several dashboards, read with a fixed number of queries.
+	 * States of the author's own links to several dashboards, read in batches: the links, the dashboards and
+	 * their URL parameters, plus a provider check of the scope value of the links with saved values.
+	 * isActive tells whether a guest opens the link now: the link is in effect, the author still has SHARE and
+	 * VIEW on the dashboard and the saved values are still available to the author.
 	 *
 	 * @param int[] $dashboardIds
 	 * @return array<int, array> Dashboard id => state as {@see getAuthorShareState()} gives it; dashboards

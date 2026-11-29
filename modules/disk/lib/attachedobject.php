@@ -127,10 +127,17 @@ final class AttachedObject extends Internals\Model
 	 */
 	public function canUpdate($userId)
 	{
-		//if attachedObject is version we don't know about self-rights and have to ask head-version (object) about canUpdate. But we don't make it (so expensive). Hack
 		if($this->isSpecificVersion() && $this->createdBy && $this->createdBy == $userId)
 		{
-			return true;
+			if($this->isEditable)
+			{
+				return true;
+			}
+
+			// Any reader of the file creates such a pin with a value of a form: only his rights on the file count.
+			$file = $this->getFile();
+
+			return $file && $file->canUpdate($file->getStorage()->getSecurityContext($userId));
 		}
 		if(!$this->isEditable)
 		{
@@ -172,7 +179,21 @@ final class AttachedObject extends Internals\Model
 			return false;
 		}
 
-		if ($this->canUpdate($userId))
+		$isUneditablePinOfAuthor = $this->isSpecificVersion()
+			&& $this->createdBy
+			&& $this->createdBy == $userId
+			&& !$this->isEditable
+		;
+
+		if ($isUneditablePinOfAuthor)
+		{
+			// The author of such a pin is no more than a reader of the file: its download ban is not lifted by the pin.
+			if ($file->canDownload($file->getStorage()->getSecurityContext($userId)))
+			{
+				return true;
+			}
+		}
+		elseif ($this->canUpdate($userId))
 		{
 			return true;
 		}

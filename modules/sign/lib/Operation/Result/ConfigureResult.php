@@ -8,6 +8,7 @@ class ConfigureResult extends Result
 {
 	public function __construct(
 		public readonly bool $completed = false,
+		public readonly bool $progressed = false,
 	)
 	{
 		parent::__construct();

@@ -14,6 +14,7 @@ final class User implements Contract\Item
 		public readonly ?int $personalPhotoId = null,
 		public readonly ?string $notificationLanguageId	= null,
 		public readonly ?bool $isActive = null,
+		public readonly ?string $workPosition = null,
 	)
 	{
 	}

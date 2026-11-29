@@ -15,6 +15,7 @@ class Cache
 	 * production and only as a reset that never happened.
 	 */
 	private const PERMISSION_CACHE_API_LINK = '/api/v1/bitrix_cache/clear_permissions';
+	private const TABLES_CACHE_API_LINK = '/api/v1/bitrix_cache/clear_tables';
 
 	private ?SupersetInstance $connector;
 
@@ -37,5 +38,10 @@ class Cache
 	public function clearPermissions(string $portalUrl): RequestResult
 	{
 		return $this->connector->post(self::PERMISSION_CACHE_API_LINK, ['portal' => $portalUrl]);
+	}
+
+	public function clearTables(array $tables): RequestResult
+	{
+		return $this->connector->post(self::TABLES_CACHE_API_LINK, ['tables' => array_values($tables)]);
 	}
 }

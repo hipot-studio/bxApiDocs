@@ -262,11 +262,7 @@ final class SharedEditingAccess
 					$revision = AccessRevocation::sourceRevisions([$linkId], DocumentStateRepository::hasOpenTransaction())[$linkId] ?? null;
 					if ($revision === null)
 					{
-						if (Feature::isSharedEditingEnabled() || SharedEditingUsage::hasBeenUsed() || SharedEditingUsage::isPersisted())
-						{
-							return $this->refuse();
-						}
-						$revision = 0;
+						return $this->refuse();
 					}
 					// Preserve existing immutable snapshots and fingerprints until the first actual source revocation.
 					if ($revision > 0)

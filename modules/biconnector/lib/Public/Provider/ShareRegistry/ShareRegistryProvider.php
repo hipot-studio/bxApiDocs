@@ -2,6 +2,8 @@
 
 namespace Bitrix\BIConnector\Public\Provider\ShareRegistry;
 
+use Bitrix\BIConnector\Access\Model\DashboardAccessItem;
+use Bitrix\BIConnector\Access\Model\DashboardAclBatch;
 use Bitrix\BIConnector\Internal\Model\SupersetDashboardShareBanTable;
 use Bitrix\BIConnector\Internal\Model\SupersetDashboardShareTable;
 use Bitrix\BIConnector\Internal\Services\Share\ShareStatusResolver;
@@ -18,12 +20,53 @@ use Bitrix\Main\UserTable;
 /**
  * Public links of the whole portal for the registry. Statuses are computed on the fly,
  * working links go first, then the most recently opened ones.
+ *
+ * SQL cannot tell ACTIVE from NO_RIGHT, so a filter by only one of them reads the working links
+ * in chunks of a fixed size and checks the author rights of each chunk in PHP.
  */
 class ShareRegistryProvider
 {
+	private const ROW_SELECT = [
+		'ID',
+		'DASHBOARD_ID',
+		'DASHBOARD_TITLE' => 'DASHBOARD.TITLE',
+		'DASHBOARD_TYPE' => 'DASHBOARD.TYPE',
+		'DASHBOARD_STATUS' => 'DASHBOARD.STATUS',
+		'CREATED_BY_ID',
+		'ACTIVE',
+		'DATE_EXPIRE',
+		'DATE_CREATE',
+		'DATE_MODIFY',
+		'DATE_LAST_OPENED',
+		'DISABLED_BY_ID',
+		'DATE_DISABLED',
+		'EXTERNAL_FILTER_VALUES',
+		'URL_PARAMETER_VALUES',
+		'BAN_ID' => 'BAN.ID',
+	];
+
+	private const RIGHT_SELECT = [
+		'ID',
+		'DASHBOARD_ID',
+		'DASHBOARD_TYPE' => 'DASHBOARD.TYPE',
+		'DASHBOARD_STATUS' => 'DASHBOARD.STATUS',
+		'CREATED_BY_ID',
+	];
+
 	private readonly ShareStatusResolver $statusResolver;
 
-	public function __construct(?ShareStatusResolver $statusResolver = null)
+	private ?DateTime $now = null;
+
+	/** @var array<string, int> Filter key => number of the working links of the filtered right status. */
+	private array $checkedWorkingCountByFilter = [];
+
+	/**
+	 * @param int $scanChunkSize How many working links a filter by the author right reads and checks at once.
+	 */
+	public function __construct(
+		?ShareStatusResolver $statusResolver = null,
+		private readonly int $scanChunkSize = DashboardAclBatch::CHUNK_SIZE,
+	)
 	{
 		$this->statusResolver = $statusResolver ?? new ShareStatusResolver();
 	}
@@ -48,57 +91,33 @@ class ShareRegistryProvider
 	 */
 	public function getList(ShareRegistryFilter $filter, ?Pager $pager = null): array
 	{
-		$now = new DateTime();
-		$condition = $this->buildCondition($filter, $now);
-		if ($condition === null)
+		$offset = $pager?->getOffset() ?? 0;
+		$limit = $pager?->getLimit();
+		$checkedStatus = $this->getRightCheckedStatus($filter);
+		if ($checkedStatus === null)
 		{
-			return [];
+			$rows = $this->fetchSqlRows($filter, $offset, $limit);
+			$this->preloadAuthorAccess(array_filter($rows, fn(array $row): bool => $this->isWorking($row)));
+
+			return array_map(fn(array $row): array => $this->buildItem($row), $rows);
 		}
 
-		$query = $this->createQuery()
-			->setSelect([
-				'ID',
-				'DASHBOARD_ID',
-				'DASHBOARD_TITLE' => 'DASHBOARD.TITLE',
-				'DASHBOARD_TYPE' => 'DASHBOARD.TYPE',
-				'CREATED_BY_ID',
-				'ACTIVE',
-				'DATE_EXPIRE',
-				'DATE_CREATE',
-				'DATE_MODIFY',
-				'DATE_LAST_OPENED',
-				'DISABLED_BY_ID',
-				'DATE_DISABLED',
-				'EXTERNAL_FILTER_VALUES',
-				'URL_PARAMETER_VALUES',
-				'BAN_ID' => 'BAN.ID',
-			])
-			->where($condition)
-			->registerRuntimeField(new ExpressionField(
-				'IS_WORKING',
-				"CASE WHEN %s = 'Y' AND %s >= " . $this->toSqlDateTime($now) . ' THEN 1 ELSE 0 END',
-				['ACTIVE', 'DATE_EXPIRE'],
-			))
-			->registerRuntimeField(new ExpressionField(
-				'IS_NEVER_OPENED',
-				'CASE WHEN %s IS NULL THEN 1 ELSE 0 END',
-				['DATE_LAST_OPENED'],
-			))
-			->setOrder([
-				'IS_WORKING' => 'DESC',
-				'IS_NEVER_OPENED' => 'ASC',
-				'DATE_LAST_OPENED' => 'DESC',
-				'ID' => 'DESC',
-			])
-		;
-
-		if ($pager)
+		$items = array_map(
+			fn(array $row): array => $this->buildItem($row, $checkedStatus),
+			$this->fetchCheckedWorkingRows($filter, $checkedStatus, $offset, $limit),
+		);
+		if ($limit !== null && count($items) >= $limit)
 		{
-			$query->setLimit($pager->getLimit())->setOffset($pager->getOffset());
+			return $items;
 		}
 
-		$items = [];
-		foreach ($query->fetchAll() as $row)
+		$workingCount = $this->checkedWorkingCountByFilter[$this->getFilterKey($filter)];
+		$rows = $this->fetchSqlRows(
+			$filter,
+			max(0, $offset - $workingCount),
+			$limit === null ? null : $limit - count($items),
+		);
+		foreach ($rows as $row)
 		{
 			$items[] = $this->buildItem($row);
 		}
@@ -108,13 +127,23 @@ class ShareRegistryProvider
 
 	public function getCount(ShareRegistryFilter $filter): int
 	{
-		$condition = $this->buildCondition($filter, new DateTime());
-		if ($condition === null)
+		$condition = $this->buildCondition($filter, $this->getNow());
+		$count = $condition === null ? 0 : (int)$this->createQuery()->where($condition)->queryCountTotal();
+
+		$checkedStatus = $this->getRightCheckedStatus($filter);
+		if ($checkedStatus !== null)
 		{
-			return 0;
+			$count += $this->checkedWorkingCountByFilter[$this->getFilterKey($filter)]
+				??= $this->countCheckedWorkingLinks($filter, $checkedStatus)
+			;
 		}
 
-		return (int)$this->createQuery()->where($condition)->queryCountTotal();
+		return $count;
+	}
+
+	private function getNow(): DateTime
+	{
+		return $this->now ??= new DateTime();
 	}
 
 	private function createQuery(): Query
@@ -136,31 +165,14 @@ class ShareRegistryProvider
 	}
 
 	/**
-	 * @return ConditionTree|null Null when no link can match.
+	 * Links whose status SQL tells: with a filter by only one of ACTIVE and NO_RIGHT
+	 * the working links are left out, they are checked in PHP.
+	 *
+	 * @return ConditionTree|null Null when no such link can match.
 	 */
 	private function buildCondition(ShareRegistryFilter $filter, DateTime $now): ?ConditionTree
 	{
-		$condition = $this->buildBaseCondition($filter);
-
-		if ($filter->notOpenedDays !== null)
-		{
-			$threshold = (clone $now)->add('-' . max(0, $filter->notOpenedDays) . ' days');
-			$condition->where(
-				Query::filter()
-					->logic(ConditionTree::LOGIC_OR)
-					->where('DATE_LAST_OPENED', '<', $threshold)
-					->where(
-						Query::filter()
-							->whereNull('DATE_LAST_OPENED')
-							->where('DATE_CREATE', '<', $threshold)
-					)
-			);
-		}
-
-		if ($filter->onlyBanned)
-		{
-			$condition->whereNotNull('BAN.ID');
-		}
+		$condition = $this->buildBaseCondition($filter, $now);
 
 		if (!empty($filter->statuses))
 		{
@@ -176,9 +188,9 @@ class ShareRegistryProvider
 		return $condition;
 	}
 
-	private function buildBaseCondition(ShareRegistryFilter $filter): ConditionTree
+	private function buildBaseCondition(ShareRegistryFilter $filter, DateTime $now): ConditionTree
 	{
-		$condition = Query::filter();
+		$condition = Query::filter()->whereNotNull('DASHBOARD.ID');
 
 		if (!empty($filter->authorIds))
 		{
@@ -213,6 +225,26 @@ class ShareRegistryProvider
 			);
 		}
 
+		if ($filter->notOpenedDays !== null)
+		{
+			$threshold = (clone $now)->add('-' . max(0, $filter->notOpenedDays) . ' days');
+			$condition->where(
+				Query::filter()
+					->logic(ConditionTree::LOGIC_OR)
+					->where('DATE_LAST_OPENED', '<', $threshold)
+					->where(
+						Query::filter()
+							->whereNull('DATE_LAST_OPENED')
+							->where('DATE_CREATE', '<', $threshold)
+					)
+			);
+		}
+
+		if ($filter->onlyBanned)
+		{
+			$condition->whereNotNull('BAN.ID');
+		}
+
 		return $condition;
 	}
 
@@ -239,26 +271,9 @@ class ShareRegistryProvider
 			;
 		}
 
-		$wantsActive = isset($statuses[ShareStatusResolver::STATUS_ACTIVE]);
-		$wantsNoRight = isset($statuses[ShareStatusResolver::STATUS_NO_RIGHT]);
-		if ($wantsActive || $wantsNoRight)
+		if (isset($statuses[ShareStatusResolver::STATUS_ACTIVE], $statuses[ShareStatusResolver::STATUS_NO_RIGHT]))
 		{
-			$authorsWithoutRight = $this->getWorkingAuthorsWithoutRight($filter, $now);
-
-			if ($wantsActive)
-			{
-				$active = $this->getWorkingCondition($now);
-				if (!empty($authorsWithoutRight))
-				{
-					$active->whereNotIn('CREATED_BY_ID', $authorsWithoutRight);
-				}
-				$variants[] = $active;
-			}
-
-			if ($wantsNoRight && !empty($authorsWithoutRight))
-			{
-				$variants[] = $this->getWorkingCondition($now)->whereIn('CREATED_BY_ID', $authorsWithoutRight);
-			}
+			$variants[] = $this->getWorkingCondition($now);
 		}
 
 		if (empty($variants))
@@ -283,33 +298,211 @@ class ShareRegistryProvider
 		;
 	}
 
-	/**
-	 * @return int[]
-	 */
-	private function getWorkingAuthorsWithoutRight(ShareRegistryFilter $filter, DateTime $now): array
+	private function getFilterKey(ShareRegistryFilter $filter): string
 	{
-		$rows = $this->createQuery()
-			->setSelect(['CREATED_BY_ID'])
-			->setDistinct()
-			->where($this->buildBaseCondition($filter))
-			->where($this->getWorkingCondition($now))
-			->fetchAll()
-		;
+		return serialize(get_object_vars($filter));
+	}
 
-		$authorIds = [];
+	/**
+	 * @return string|null ACTIVE or NO_RIGHT when the filter asks for only one of them.
+	 */
+	private function getRightCheckedStatus(ShareRegistryFilter $filter): ?string
+	{
+		$wantsActive = in_array(ShareStatusResolver::STATUS_ACTIVE, $filter->statuses, true);
+		$wantsNoRight = in_array(ShareStatusResolver::STATUS_NO_RIGHT, $filter->statuses, true);
+		if ($wantsActive === $wantsNoRight)
+		{
+			return null;
+		}
+
+		return $wantsActive ? ShareStatusResolver::STATUS_ACTIVE : ShareStatusResolver::STATUS_NO_RIGHT;
+	}
+
+	private function createWorkingQuery(ShareRegistryFilter $filter, array $select): Query
+	{
+		$now = $this->getNow();
+
+		return $this->createQuery()
+			->setSelect($select)
+			->where($this->buildBaseCondition($filter, $now))
+			->where($this->getWorkingCondition($now))
+		;
+	}
+
+	private function addRegistryOrder(Query $query): Query
+	{
+		return $query
+			->registerRuntimeField(new ExpressionField(
+				'IS_WORKING',
+				"CASE WHEN %s = 'Y' AND %s >= " . $this->toSqlDateTime($this->getNow()) . ' THEN 1 ELSE 0 END',
+				['ACTIVE', 'DATE_EXPIRE'],
+			))
+			->registerRuntimeField(new ExpressionField(
+				'IS_NEVER_OPENED',
+				'CASE WHEN %s IS NULL THEN 1 ELSE 0 END',
+				['DATE_LAST_OPENED'],
+			))
+			->setOrder([
+				'IS_WORKING' => 'DESC',
+				'IS_NEVER_OPENED' => 'ASC',
+				'DATE_LAST_OPENED' => 'DESC',
+				'ID' => 'DESC',
+			])
+		;
+	}
+
+	/**
+	 * @return array[] Rows of the links whose status SQL tells, in the registry order.
+	 */
+	private function fetchSqlRows(ShareRegistryFilter $filter, int $offset, ?int $limit): array
+	{
+		$condition = $this->buildCondition($filter, $this->getNow());
+		if ($condition === null)
+		{
+			return [];
+		}
+
+		$query = $this->addRegistryOrder($this->createQuery()->setSelect(self::ROW_SELECT)->where($condition));
+		if ($limit !== null)
+		{
+			$query->setLimit($limit)->setOffset($offset);
+		}
+
+		return $query->fetchAll();
+	}
+
+	/**
+	 * Reads the working links in the registry order chunk by chunk and stops as soon as the page is full.
+	 *
+	 * @return array[] Rows of the page among the working links of the status.
+	 */
+	private function fetchCheckedWorkingRows(
+		ShareRegistryFilter $filter,
+		string $status,
+		int $offset,
+		?int $limit,
+	): array
+	{
+		$filterKey = $this->getFilterKey($filter);
+		if ($offset >= ($this->checkedWorkingCountByFilter[$filterKey] ?? PHP_INT_MAX))
+		{
+			return [];
+		}
+
+		$rows = [];
+		$matchedCount = 0;
+		$chunkOffset = 0;
+		do
+		{
+			$chunk = $this->addRegistryOrder($this->createWorkingQuery($filter, self::ROW_SELECT))
+				->setLimit($this->scanChunkSize)
+				->setOffset($chunkOffset)
+				->fetchAll()
+			;
+			foreach ($this->filterByRightStatus($chunk, $status) as $row)
+			{
+				if ($matchedCount++ >= $offset)
+				{
+					$rows[] = $row;
+				}
+				if (count($rows) === $limit)
+				{
+					return $rows;
+				}
+			}
+			$chunkOffset += $this->scanChunkSize;
+		}
+		while (count($chunk) === $this->scanChunkSize);
+
+		$this->checkedWorkingCountByFilter[$filterKey] = $matchedCount;
+
+		return $rows;
+	}
+
+	private function countCheckedWorkingLinks(ShareRegistryFilter $filter, string $status): int
+	{
+		$count = 0;
+		$lastId = 0;
+		do
+		{
+			$chunk = $this->createWorkingQuery($filter, self::RIGHT_SELECT)
+				->where('ID', '>', $lastId)
+				->setOrder(['ID' => 'ASC'])
+				->setLimit($this->scanChunkSize)
+				->fetchAll()
+			;
+			$count += count($this->filterByRightStatus($chunk, $status));
+			$lastId = (int)($chunk[count($chunk) - 1]['ID'] ?? $lastId);
+		}
+		while (count($chunk) === $this->scanChunkSize);
+
+		return $count;
+	}
+
+	/**
+	 * @param array[] $rows Working links.
+	 * @return array[] The links whose author rights give the status, ACTIVE or NO_RIGHT.
+	 */
+	private function filterByRightStatus(array $rows, string $status): array
+	{
+		$this->preloadAuthorAccess($rows);
+
+		return array_values(array_filter(
+			$rows,
+			fn(array $row): bool => $this->getWorkingStatus($row) === $status,
+		));
+	}
+
+	private function getWorkingStatus(array $row): string
+	{
+		$authorId = (int)$row['CREATED_BY_ID'];
+
+		return $this->statusResolver->canAuthorOpen($authorId, $this->buildDashboardAccessItem($row))
+			? ShareStatusResolver::STATUS_ACTIVE
+			: ShareStatusResolver::STATUS_NO_RIGHT
+		;
+	}
+
+	private function isWorking(array $row): bool
+	{
+		return $row['ACTIVE'] === 'Y' && $row['DATE_EXPIRE']->getTimestamp() >= time();
+	}
+
+	private function preloadAuthorAccess(array $rows): void
+	{
+		$this->statusResolver->forgetDashboardAccess();
+
+		$dashboardsByAuthor = [];
 		foreach ($rows as $row)
 		{
-			$authorId = (int)$row['CREATED_BY_ID'];
-			if (!$this->statusResolver->canAuthorShare($authorId))
+			$dashboard = $this->buildDashboardAccessItem($row);
+			if ($dashboard !== null)
 			{
-				$authorIds[] = $authorId;
+				$dashboardsByAuthor[(int)$row['CREATED_BY_ID']][] = $dashboard;
 			}
 		}
 
-		return $authorIds;
+		$this->statusResolver->preloadAuthorAccess($dashboardsByAuthor);
 	}
 
-	private function buildItem(array $row): array
+	private function buildDashboardAccessItem(array $row): ?DashboardAccessItem
+	{
+		if ($row['DASHBOARD_STATUS'] === null)
+		{
+			return null;
+		}
+
+		return DashboardAccessItem::createFromArray([
+			'ID' => (int)$row['DASHBOARD_ID'],
+			'TYPE' => $row['DASHBOARD_TYPE'],
+			'STATUS' => $row['DASHBOARD_STATUS'],
+		]);
+	}
+
+	/**
+	 * @param string|null $status Status already known from the author rights; null to resolve it.
+	 */
+	private function buildItem(array $row, ?string $status = null): array
 	{
 		$isActive = $row['ACTIVE'] === 'Y';
 		$authorId = (int)$row['CREATED_BY_ID'];
@@ -322,7 +515,12 @@ class ShareRegistryProvider
 			'dashboardTitle' => (string)$row['DASHBOARD_TITLE'],
 			'dashboardType' => (string)$row['DASHBOARD_TYPE'],
 			'authorId' => $authorId,
-			'status' => $this->statusResolver->resolve($isActive, $authorId, $row['DATE_EXPIRE']),
+			'status' => $status ?? $this->statusResolver->resolve(
+				$isActive,
+				$authorId,
+				$row['DATE_EXPIRE'],
+				$this->buildDashboardAccessItem($row),
+			),
 			'dateExpire' => $row['DATE_EXPIRE'],
 			'dateCreate' => $row['DATE_CREATE'],
 			'dateLastOpened' => $row['DATE_LAST_OPENED'],

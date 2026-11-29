@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Integration\AiAssistant\Service;
 
+use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Document\SessionTerminationServiceFactory;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internals\ObjectTable;
@@ -18,7 +19,7 @@ final class LegacyFolderSessionTerminationScheduler implements FolderSessionTerm
 		$objects = $folder->getDescendants($securityContext, [
 			'filter' => [
 				'=TYPE' => ObjectTable::TYPE_FILE,
-				'=TYPE_FILE' => TypeFile::FLIPCHART,
+				'@TYPE_FILE' => [TypeFile::FLIPCHART, TypeFile::DOCUMENT, TypeFile::PDF],
 			],
 		]);
 		$boards = [];
@@ -34,8 +35,7 @@ final class LegacyFolderSessionTerminationScheduler implements FolderSessionTerm
 	{
 		Application::getInstance()->addBackgroundJob(
 			static function () use ($plan): void {
-				$service = (new SessionTerminationServiceFactory($plan->folder))->create();
-				$service->terminateSessionsWithInsufficientRights();
+				self::terminate($plan->folder);
 			},
 		);
 
@@ -45,11 +45,18 @@ final class LegacyFolderSessionTerminationScheduler implements FolderSessionTerm
 				static function () use ($plan): void {
 					foreach ($plan->boards as $board)
 					{
-						$service = (new SessionTerminationServiceFactory($board))->create();
-						$service->terminateSessionsWithInsufficientRights();
+						self::terminate($board);
 					}
 				},
 			);
+		}
+	}
+
+	private static function terminate(BaseObject $object): void
+	{
+		foreach ((new SessionTerminationServiceFactory($object))->createAll() as $service)
+		{
+			$service->terminateSessionsWithInsufficientRights();
 		}
 	}
 }

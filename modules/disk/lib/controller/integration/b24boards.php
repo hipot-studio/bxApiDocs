@@ -52,23 +52,18 @@ final class B24Boards extends Engine\Controller
 			->setLanguageId($languageId)
 		;
 
-		$result = $cloudRegistration->unregisterPortal();
-		if ($result->isSuccess())
-		{
-			$configuration->resetCloudRegistration();
-			Option::set('disk', 'boards_enabled', 'N');
-			Option::set('disk', 'boards_use_documentproxy', 'N');
-			Option::set('disk', 'disk_boards_proxy_server', null);
-			MenuCacheInvalidator::invalidate();
+		// Boards are disabled locally even if the proxy fails, otherwise the portal cannot register again.
+		$cloudRegistration->unregisterPortal();
 
-			Document\Models\DocumentSessionTable::deleteByFilter([
-				'=SERVICE' => Document\Models\DocumentService::FlipChart->value,
-			]);
-		}
-		else
-		{
-			$this->addErrors($result->getErrors());
-		}
+		$configuration->resetCloudRegistration();
+		Option::set('disk', 'boards_enabled', 'N');
+		Option::set('disk', 'boards_use_documentproxy', 'N');
+		Option::set('disk', 'disk_boards_proxy_server', null);
+		MenuCacheInvalidator::invalidate();
+
+		Document\Models\DocumentSessionTable::deleteByFilter([
+			'=SERVICE' => Document\Models\DocumentService::FlipChart->value,
+		]);
 	}
 
 	public function registerCloudClientAction(string $serviceUrl, string $languageId): void

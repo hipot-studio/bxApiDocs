@@ -8,6 +8,11 @@ use Bitrix\Disk\Internal\Entity\UserQuota;
 use Bitrix\Disk\Internal\Repository\Interface\UserQuotaRecalculationRepositoryInterface;
 use Bitrix\Disk\Internal\Repository\Interface\UserQuotaRepositoryInterface;
 use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Internals\StorageTable;
+use Bitrix\Disk\Internals\VersionTable;
+use Bitrix\Disk\ProxyType;
+use Bitrix\Main\ArgumentException;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Throwable;
 
 /**
@@ -30,6 +35,9 @@ class StorageUsageCounter
 {
 	/** The journal the failures of the accounting are written into. */
 	protected const LOG_FEATURE = 'disk personal quota accounting';
+
+	/** Employees one grouped aggregation is allowed to sum over at once. */
+	public const MAX_GROUPED_AGGREGATION = 100;
 
 	/** @var array<int, UserQuota|null> */
 	private array $rows = [];
@@ -147,6 +155,73 @@ class StorageUsageCounter
 		$rootFolder = Driver::getInstance()->getStorageByUserId($userId)?->getRootObject();
 
 		return $rootFolder === null ? 0 : (int)$rootFolder->countSizeOfVersions();
+	}
+
+	/**
+	 * Sums the version rows of the personal storages of several employees in one grouped query over
+	 * the same source of truth as aggregateVersionsSize(). An employee without a personal storage
+	 * spends nothing. The query walks the whole subtree of every storage, so the batch is bounded.
+	 *
+	 * @param int[] $userIds No more than self::MAX_GROUPED_AGGREGATION employees.
+	 * @return array<int, int> Size in bytes by the id of the employee, for every employee asked about.
+	 * @throws ArgumentException
+	 */
+	public function aggregateVersionsSizes(array $userIds): array
+	{
+		$userIds = array_values(array_unique(array_map('intval', $userIds)));
+		if (count($userIds) > self::MAX_GROUPED_AGGREGATION)
+		{
+			throw new ArgumentException(
+				'No more than ' . self::MAX_GROUPED_AGGREGATION . ' employees are aggregated at once',
+				'userIds',
+			);
+		}
+
+		$sizes = array_fill_keys($userIds, 0);
+		if ($userIds === [])
+		{
+			return $sizes;
+		}
+
+		$ownerByRoot = [];
+		$storages = StorageTable::query()
+			->setSelect(['ENTITY_ID', 'ROOT_OBJECT_ID'])
+			->where('MODULE_ID', Driver::INTERNAL_MODULE_ID)
+			->where('ENTITY_TYPE', ProxyType\User::class)
+			->whereIn('ENTITY_ID', array_map('strval', $userIds))
+			->fetchAll()
+		;
+		foreach ($storages as $storage)
+		{
+			$rootId = (int)$storage['ROOT_OBJECT_ID'];
+			if ($rootId > 0)
+			{
+				$ownerByRoot[$rootId] = (int)$storage['ENTITY_ID'];
+			}
+		}
+
+		if ($ownerByRoot === [])
+		{
+			return $sizes;
+		}
+
+		$rows = VersionTable::query()
+			->registerRuntimeField(new ExpressionField('TOTAL_SIZE', 'SUM(%s)', ['SIZE']))
+			->setSelect(['ROOT_ID' => 'PATH_CHILD.PARENT_ID', 'TOTAL_SIZE'])
+			->whereIn('PATH_CHILD.PARENT_ID', array_keys($ownerByRoot))
+			->setGroup(['PATH_CHILD.PARENT_ID'])
+			->fetchAll()
+		;
+		foreach ($rows as $row)
+		{
+			$userId = $ownerByRoot[(int)$row['ROOT_ID']] ?? null;
+			if ($userId !== null)
+			{
+				$sizes[$userId] = (int)$row['TOTAL_SIZE'];
+			}
+		}
+
+		return $sizes;
 	}
 
 	/**

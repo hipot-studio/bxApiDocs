@@ -37,7 +37,8 @@ final class TableCellService
 	private readonly RoleLocker $roleLocker;
 
 	/**
-	 * @param RoleLocker|null $roleLocker The locker of the transaction of the save, which has locked the roles before.
+	 * @param RoleLocker|null $roleLocker The locker of the transaction of the save, which has locked the roles before;
+	 *        shared with the links of the same save.
 	 */
 	public function __construct(?RoleLocker $roleLocker = null)
 	{

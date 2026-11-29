@@ -40,9 +40,27 @@ final class DashboardProvider extends AbstractPublicEntryPoint
 		return $this->getService()->getEmbedded($dashboardId);
 	}
 
-	public function issueGuestToken(int $dashboardId, array $supersetUserData, array $rlsRules = [], int $expSeconds = 0): Result
+	public function issueGuestToken(
+		int $dashboardId,
+		array $supersetUserData,
+		array $rlsRules = [],
+		int $expSeconds = 0,
+		?bool $dataExport = null,
+		?array $exportContext = null,
+		bool $companyStructureFullAccess = false,
+		?array $exportRights = null,
+	): Result
 	{
-		return $this->getService()->getGuestToken($dashboardId, $supersetUserData, $rlsRules, $expSeconds);
+		return $this->getService()->getGuestToken(
+			$dashboardId,
+			$supersetUserData,
+			$rlsRules,
+			$expSeconds,
+			dataExport: $dataExport,
+			exportContext: $exportContext,
+			companyStructureFullAccess: $companyStructureFullAccess,
+			exportRights: $exportRights,
+		);
 	}
 
 	public function getDatasets(int $dashboardId): Result
@@ -69,6 +87,7 @@ final class DashboardProvider extends AbstractPublicEntryPoint
 		?int $limit = null,
 		int $offset = 0,
 		?SupersetUserReferenceDto $user = null,
+		bool $companyStructureFullAccess = false,
 	): Result
 	{
 		return $this->getService()->getOverview(
@@ -81,6 +100,7 @@ final class DashboardProvider extends AbstractPublicEntryPoint
 			$limit,
 			$offset,
 			$user?->getLogin(),
+			$companyStructureFullAccess,
 		);
 	}
 
@@ -93,6 +113,7 @@ final class DashboardProvider extends AbstractPublicEntryPoint
 		?int $limit = null,
 		int $streamTimeout = 60,
 		?SupersetUserReferenceDto $user = null,
+		bool $companyStructureFullAccess = false,
 	): Result
 	{
 		return $this->getService()->getFilterValues(
@@ -104,6 +125,7 @@ final class DashboardProvider extends AbstractPublicEntryPoint
 			$limit,
 			$streamTimeout,
 			$user?->getLogin(),
+			$companyStructureFullAccess,
 		);
 	}
 

@@ -90,7 +90,10 @@ class Proxy
 		}
 		catch (\Exception $e)
 		{
-			Container::instance()->getLogger('Proxy')->trace('PROXY_SEND_ERROR: ' . $e->getMessage());
+			Container::instance()->getLogger('Proxy')->error(
+				'PROXY_SEND_ERROR: ' . $e->getMessage() . ' {trace}',
+				['trace' => debug_backtrace()],
+			);
 			Error::getInstance()->addError(
 				'PROXY_SEND_ERROR',
 				Loc::getMessage('SIGN_CORE_PROXY_SEND_ERROR')

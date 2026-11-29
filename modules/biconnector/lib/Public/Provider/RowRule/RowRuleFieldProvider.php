@@ -6,6 +6,7 @@ use Bitrix\BIConnector\Access\Service\TableCatalogService;
 use Bitrix\BIConnector\Access\Service\TableGroupService;
 use Bitrix\BIConnector\Internal\Services\RowRule\FieldDescriptorReader;
 use Bitrix\BIConnector\Internal\Services\RowRule\RowRuleError;
+use Bitrix\BIConnector\Internal\Services\RowRule\TableDescriptionLoaderInterface;
 use Bitrix\BIConnector\Internal\Services\RowRule\TokenDictionary;
 use Bitrix\Main\Result;
 
@@ -23,14 +24,14 @@ class RowRuleFieldProvider
 	/**
 	 * @param \Closure|null $titlesLoader Returns titles of the catalog tables by code;
 	 *     the catalog of BI Builder when null.
-	 * @param \Closure|null $tableLoader Loader of table descriptions for FieldDescriptorReader;
+	 * @param TableDescriptionLoaderInterface|null $tableLoader Loader of table descriptions for FieldDescriptorReader;
 	 *     the catalog of BI Builder when null.
 	 * @param \Closure|null $userTableChecker Tells a dataset of an external source by the table code;
 	 *     the catalog of BI Builder when null.
 	 */
 	public function __construct(
 		?\Closure $titlesLoader = null,
-		private readonly ?\Closure $tableLoader = null,
+		private readonly ?TableDescriptionLoaderInterface $tableLoader = null,
 		?\Closure $userTableChecker = null,
 	)
 	{

@@ -11,9 +11,11 @@ use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\Install\TableGroupInstaller;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Access\Permission\PermissionDictionary;
+use Bitrix\BIConnector\Access\Service\SourceAccessService;
 use Bitrix\BIConnector\Access\Service\TableGroupMembershipService;
 use Bitrix\BIConnector\Access\Service\TableGroupService;
 use Bitrix\BIConnector\Access\Table\TableAccessChecker;
+use Bitrix\BIConnector\ExternalSource\Access\SourceAccessGuard;
 use Bitrix\BIConnector\Access\Table\TableVisibilityService;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceRestTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceTable;
@@ -68,6 +70,14 @@ class DatasetImportV2Component extends CBitrixComponent
 				'connectionIsSupportMapping' => (($arParams['connection']['connectionIsSupportMapping'] ?? '') === 'true'),
 			];
 			$arParams['connection'] = $connection;
+
+			$accessError = SourceAccessGuard::checkUse($connection['connectionId']);
+			if ($accessError)
+			{
+				$this->arResult['ERROR_MESSAGES'][] = $accessError->getMessage();
+
+				return $arParams;
+			}
 		}
 
 		if (!is_array($arParams['sectionsConfig'] ?? null))
@@ -698,6 +708,13 @@ class DatasetImportV2Component extends CBitrixComponent
 					'connectionIsSupportMapping' => $isSupportMapping ?? false,
 				];
 
+				// A stored table opens by the rights on tables;
+				// a connection without access stays unnamed, as in the grid.
+				if (SourceAccessGuard::checkUse((int)$source->getId()) !== null)
+				{
+					$connectionProperties['connectionName'] = '';
+				}
+
 				if ($canEdit)
 				{
 					$connectionProperties = [
@@ -973,6 +990,7 @@ class DatasetImportV2Component extends CBitrixComponent
 			'reservedNames' => ExternalSource\SupersetServiceIntegration::getTableList(),
 			'connections' => $this->getExternalConnections(),
 			'isSupersetReady' => SupersetInitializer::isSupersetReady(),
+			'canAddExternalData' => SourceAccessService::getInstance()->canAddExternalData(),
 		];
 
 		if ($this->isNewDatasetMode())
@@ -1004,9 +1022,16 @@ class DatasetImportV2Component extends CBitrixComponent
 
 		$restIcons = $this->loadRestAvatars();
 
+		$filter = ['ACTIVE' => 'Y'];
+		$usableFilter = SourceAccessGuard::getUsableSourceFilter();
+		if ($usableFilter)
+		{
+			$filter[] = $usableFilter;
+		}
+
 		$externalSources = ExternalSourceTable::getList([
 			'select' => ['ID', 'TYPE', 'TITLE'],
-			'filter' => ['ACTIVE' => 'Y'],
+			'filter' => $filter,
 		]);
 
 		while ($source = $externalSources->fetch())

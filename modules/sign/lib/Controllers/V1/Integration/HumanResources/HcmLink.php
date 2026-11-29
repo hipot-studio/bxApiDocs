@@ -14,6 +14,7 @@ use Bitrix\Sign\Service\Container;
 use Bitrix\HumanResources;
 use Bitrix\Main;
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 use Bitrix\Sign\Type\Document\SchemeType;
 
 class HcmLink extends \Bitrix\Sign\Engine\Controller
@@ -73,7 +74,8 @@ class HcmLink extends \Bitrix\Sign\Engine\Controller
 	#[ActionAccess(
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'documentUid'
+		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function loadNotMappedMembersAction(string $documentUid): array
 	{
@@ -131,7 +133,8 @@ class HcmLink extends \Bitrix\Sign\Engine\Controller
 	#[ActionAccess(
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'documentUid'
+		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function loadMultipleVacancyEmployeeAction(string $documentUid): array
 	{
@@ -196,7 +199,8 @@ class HcmLink extends \Bitrix\Sign\Engine\Controller
 	#[ActionAccess(
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'documentUid'
+		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function saveSelectedEmployeesAction(
 		string $documentUid,
@@ -268,7 +272,8 @@ class HcmLink extends \Bitrix\Sign\Engine\Controller
 	#[ActionAccess(
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'documentUid'
+		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function loadFieldsAction(string $documentUid): array
 	{
@@ -321,7 +326,8 @@ class HcmLink extends \Bitrix\Sign\Engine\Controller
 	#[ActionAccess(
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'documentUids'
+		itemIdOrUidRequestKey: 'documentUids',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function loadBulkNotMappedMembersAction(array $documentUids): array
 	{
@@ -381,7 +387,8 @@ class HcmLink extends \Bitrix\Sign\Engine\Controller
 	#[ActionAccess(
 		ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'documentUids'
+		itemIdOrUidRequestKey: 'documentUids',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function loadBulkMultipleVacancyEmployeeAction(array $documentUids): array
 	{

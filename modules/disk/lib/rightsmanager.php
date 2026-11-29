@@ -6,6 +6,7 @@ use Bitrix\Disk\Access\AccessCodeEnum;
 use Bitrix\Disk\Document\TrackedObject;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Service\Favorite\FavoriteReconcileScheduler;
+use Bitrix\Disk\Internal\Service\Rights\BatchRightsEventPolicy;
 use Bitrix\Disk\Internal\Service\Sync\Access\RightsAccessPublisher;
 use Bitrix\Disk\Internal\Service\Sync\Access\SharingAccessPublisher;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
@@ -766,6 +767,17 @@ class RightsManager implements IErrorable
 			return [];
 		}
 
+		return $this->getSimpleRightAccessCodesOfCheckpoint($checkpointObjectId);
+	}
+
+	/**
+	 * Returns simple-right access codes of the checkpoint snapshot {@see findNearestCheckpointObjectId()}.
+	 *
+	 * @param int $checkpointObjectId
+	 * @return string[]
+	 */
+	public function getSimpleRightAccessCodesOfCheckpoint(int $checkpointObjectId): array
+	{
 		$permissions = [];
 		$query = SimpleRightTable::getList([
 			'select' => ['ACCESS_CODE'],
@@ -1311,7 +1323,17 @@ class RightsManager implements IErrorable
 			$objectCondition .= ' AND o.ID IN (' . implode(',', $restrictIds) . ')';
 		}
 
-		return $this->getUserOperationsByObjectConditions([$objectCondition], $userId);
+		$selectedObjects = "
+			SELECT o.ID FROM b_disk_object o WHERE {$objectCondition}
+			UNION
+			SELECT o.REAL_OBJECT_ID FROM b_disk_object o WHERE {$objectCondition}
+		";
+
+		return $this->getUserOperationsByObjectConditions(
+			[$objectCondition],
+			$userId,
+			"INNER JOIN ({$selectedObjects}) selected_objects ON selected_objects.ID = o.ID",
+		);
 	}
 
 	public function getUserOperationsForObjects(array $objectIds, $userId): array
@@ -1337,27 +1359,67 @@ class RightsManager implements IErrorable
 	/**
 	 * @param array<int, string> $objectConditions
 	 */
-	private function getUserOperationsByObjectConditions(array $objectConditions, int $userId): array
+	private function getUserOperationsByObjectConditions(
+		array $objectConditions,
+		int $userId,
+		string $objectsJoin = '',
+	): array
 	{
-		$rightsByObjectId = [];
-
-		$needToLoadByLink = $this->appendRightsForObjectConditions(
-			$objectConditions,
-			$userId,
-			$rightsByObjectId,
-		);
-
-		if ($needToLoadByLink)
+		$selectedObjectConditions = $objectConditions;
+		$selectedObjectIds = [];
+		$objectIds = [];
+		foreach ($objectConditions as $objectCondition)
 		{
-			$this->appendRightsForConnectedObjectConditions(
-				$objectConditions,
-				$userId,
-				$rightsByObjectId,
-			);
+			$sql = "
+				SELECT o.ID O_OBJECT_ID, o.REAL_OBJECT_ID O_REAL_OBJECT_ID
+				FROM b_disk_object o
+				WHERE {$objectCondition}
+			";
+			foreach ($this->getRightsRows($sql) as $row)
+			{
+				$selectedObjectIds[(int)$row['O_OBJECT_ID']] = (int)$row['O_OBJECT_ID'];
+				$objectIds[(int)$row['O_OBJECT_ID']] = (int)$row['O_OBJECT_ID'];
+				$objectIds[(int)$row['O_REAL_OBJECT_ID']] = (int)$row['O_REAL_OBJECT_ID'];
+			}
 		}
 
-		$this->appendCrRightsForObjectConditions($objectConditions, $userId, $rightsByObjectId);
-		$this->appendAuRightsForObjectConditions($objectConditions, $rightsByObjectId);
+		// Read each object's own path: shortcut depth and creator cannot be applied to its original.
+		$objectConditions = [];
+		if ($objectsJoin !== '')
+		{
+			// Children stay a server-side set, regardless of the number of objects on the level.
+			$objectConditions = $objectIds ? ['1=1'] : [];
+		}
+		else
+		{
+			foreach (array_chunk($objectIds, self::OBJECT_IDS_CHUNK_SIZE) as $chunk)
+			{
+				$objectConditions[] = 'o.ID IN (' . implode(',', $chunk) . ')';
+			}
+		}
+
+		$rightsByObjectId = [];
+		$this->appendRightsForObjectConditions($objectConditions, $userId, $rightsByObjectId, $objectsJoin);
+
+		$this->appendCrRightsForObjectConditions($objectConditions, $userId, $rightsByObjectId, $objectsJoin);
+		$this->appendAuRightsForObjectConditions($objectConditions, $rightsByObjectId, $objectsJoin);
+
+		if (
+			$objectsJoin !== ''
+			&& array_diff_key($objectIds, $selectedObjectIds)
+			&& !BatchRightsEventPolicy::supportsBatch()
+		)
+		{
+			// Only newly introduced original keys must fall back to the single-object event.
+			$legacyOriginalIds = $this->getLegacyChildrenOriginalIds($selectedObjectConditions, $userId);
+			$rightsByObjectId = array_intersect_key($rightsByObjectId, $selectedObjectIds + $legacyOriginalIds);
+		}
+
+		foreach ($rightsByObjectId as &$rights)
+		{
+			Collection::sortByColumn($rights, ['DEPTH_LEVEL' => SORT_DESC]);
+		}
+		unset($rights);
 
 		$rightsByObjectId = $this->dispatchPreloadUserRightsEvent($userId, $rightsByObjectId);
 
@@ -1367,7 +1429,79 @@ class RightsManager implements IErrorable
 			$operations[$objectId] = $this->reformatRightsToOperations($rights);
 		}
 
-		return $operations;
+		return BatchRightsEventPolicy::supportsBatch()
+			? $operations + array_fill_keys($objectIds, [])
+			: $operations
+		;
+	}
+
+	/**
+	 * Preserve the legacy event's key coverage without projecting shortcut rights onto originals.
+	 *
+	 * @param array<int, string> $objectConditions
+	 * @return array<int, int> original IDs as keys and values, without rights or operations
+	 */
+	private function getLegacyChildrenOriginalIds(array $objectConditions, int $userId): array
+	{
+		$hasUserRightsOnShortcut = false;
+		$connectedIds = [];
+		$originalIds = [];
+		$rightsJoin = '
+			INNER JOIN b_disk_right r ON r.OBJECT_ID = p.PARENT_ID
+			INNER JOIN b_task_operation task_op ON task_op.TASK_ID = r.TASK_ID
+			INNER JOIN b_operation op ON op.ID = task_op.OPERATION_ID
+		';
+		$userAccessJoin = 'INNER JOIN b_user_access uaccess ON uaccess.ACCESS_CODE = r.ACCESS_CODE';
+		foreach ($objectConditions as $objectCondition)
+		{
+			$shortcutCondition = "{$objectCondition} AND o.ID <> o.REAL_OBJECT_ID";
+			$sql = "
+				SELECT o.REAL_OBJECT_ID ORIGINAL_ID, 1 OWN_PATH
+				FROM b_disk_object o
+					INNER JOIN b_disk_object_path p ON p.OBJECT_ID = o.ID
+					{$rightsJoin}
+					{$userAccessJoin}
+				WHERE {$shortcutCondition} AND uaccess.USER_ID = {$userId}
+				UNION
+				SELECT o.REAL_OBJECT_ID ORIGINAL_ID, 0 OWN_PATH
+				FROM b_disk_object o
+					INNER JOIN b_disk_object_path p ON p.OBJECT_ID = o.REAL_OBJECT_ID
+					{$rightsJoin}
+					{$userAccessJoin}
+				WHERE {$shortcutCondition} AND uaccess.USER_ID = {$userId}
+			";
+			foreach ($this->getRightsRows($sql) as $row)
+			{
+				if ((int)$row['OWN_PATH'] === 1)
+				{
+					$hasUserRightsOnShortcut = true;
+				}
+				else
+				{
+					$connectedIds[(int)$row['ORIGINAL_ID']] = (int)$row['ORIGINAL_ID'];
+				}
+			}
+
+			$sql = "
+				SELECT o.REAL_OBJECT_ID ORIGINAL_ID
+				FROM b_disk_object o
+					INNER JOIN b_disk_object_path p ON p.OBJECT_ID = o.ID
+					{$rightsJoin}
+				WHERE {$shortcutCondition} AND r.ACCESS_CODE = 'AU'
+				UNION
+				SELECT o.REAL_OBJECT_ID ORIGINAL_ID
+				FROM b_disk_object o
+					INNER JOIN b_disk_object_path p ON p.OBJECT_ID = o.REAL_OBJECT_ID
+					{$rightsJoin}
+				WHERE {$shortcutCondition} AND o.CREATED_BY = {$userId} AND r.ACCESS_CODE = 'CR'
+			";
+			foreach ($this->getRightsRows($sql) as $row)
+			{
+				$originalIds[(int)$row['ORIGINAL_ID']] = (int)$row['ORIGINAL_ID'];
+			}
+		}
+
+		return $originalIds + ($hasUserRightsOnShortcut ? $connectedIds : []);
 	}
 
 	protected function dispatchPreloadUserRightsEvent(int $userId, array $rightsByObjectId): array
@@ -1399,10 +1533,9 @@ class RightsManager implements IErrorable
 		array $objectConditions,
 		int $userId,
 		array &$rightsByObjectId,
-	): bool
+		string $objectsJoin,
+	): void
 	{
-		$needToLoadByLink = false;
-
 		foreach ($objectConditions as $objectCondition)
 		{
 			$sql = "
@@ -1411,12 +1544,14 @@ class RightsManager implements IErrorable
 					r.TASK_ID,
 					r.DOMAIN,
 					r.NEGATIVE,
+					p.DEPTH_LEVEL,
 					o.REAL_OBJECT_ID O_REAL_OBJECT_ID,
 					o.ID O_OBJECT_ID,
 					r.ACCESS_CODE
 				FROM b_disk_right r
 					INNER JOIN b_disk_object_path p ON p.PARENT_ID = r.OBJECT_ID
 					INNER JOIN b_disk_object o ON p.OBJECT_ID = o.ID
+					{$objectsJoin}
 					INNER JOIN b_task_operation task_op ON r.TASK_ID = task_op.TASK_ID
 					INNER JOIN b_operation op ON task_op.OPERATION_ID = op.ID
 					INNER JOIN b_user_access uaccess ON r.ACCESS_CODE = uaccess.ACCESS_CODE
@@ -1432,60 +1567,7 @@ class RightsManager implements IErrorable
 					'TASK_ID' => $row['TASK_ID'],
 					'DOMAIN' => $row['DOMAIN'],
 					'NEGATIVE' => $row['NEGATIVE'],
-					'REAL_OBJECT_ID' => $row['O_REAL_OBJECT_ID'],
-					'OBJECT_ID' => $row['O_OBJECT_ID'],
-				];
-
-				if ($row['O_REAL_OBJECT_ID'] != $row['O_OBJECT_ID'])
-				{
-					$needToLoadByLink = true;
-				}
-			}
-		}
-
-		return $needToLoadByLink;
-	}
-
-	/**
-	 * @param array<int, string> $objectConditions
-	 */
-	private function appendRightsForConnectedObjectConditions(
-		array $objectConditions,
-		int $userId,
-		array &$rightsByObjectId,
-	): void
-	{
-		foreach ($objectConditions as $objectCondition)
-		{
-			$sql = "
-				SELECT
-					op.NAME,
-					r.TASK_ID,
-					r.DOMAIN,
-					r.NEGATIVE,
-					o.REAL_OBJECT_ID O_REAL_OBJECT_ID,
-					o.ID O_OBJECT_ID,
-					r.ACCESS_CODE
-				FROM b_disk_right r
-					INNER JOIN b_disk_object_path p ON p.PARENT_ID = r.OBJECT_ID
-					INNER JOIN b_disk_object o ON p.OBJECT_ID = o.REAL_OBJECT_ID
-					INNER JOIN b_task_operation task_op ON r.TASK_ID = task_op.TASK_ID
-					INNER JOIN b_operation op ON task_op.OPERATION_ID = op.ID
-					INNER JOIN b_user_access uaccess ON r.ACCESS_CODE = uaccess.ACCESS_CODE
-
-				WHERE {$objectCondition}
-					AND uaccess.USER_ID = {$userId}
-					AND o.ID <> o.REAL_OBJECT_ID
-			";
-
-			foreach ($this->getRightsRows($sql) as $row)
-			{
-				$rightsByObjectId[$row['O_REAL_OBJECT_ID']][] = [
-					'ACCESS_CODE' => $row['ACCESS_CODE'],
-					'NAME' => $row['NAME'],
-					'TASK_ID' => $row['TASK_ID'],
-					'DOMAIN' => $row['DOMAIN'],
-					'NEGATIVE' => $row['NEGATIVE'],
+					'DEPTH_LEVEL' => $row['DEPTH_LEVEL'],
 					'REAL_OBJECT_ID' => $row['O_REAL_OBJECT_ID'],
 					'OBJECT_ID' => $row['O_OBJECT_ID'],
 				];
@@ -1500,6 +1582,7 @@ class RightsManager implements IErrorable
 		array $objectConditions,
 		int $userId,
 		array &$rightsByObjectId,
+		string $objectsJoin,
 	): void
 	{
 		foreach ($objectConditions as $objectCondition)
@@ -1510,11 +1593,13 @@ class RightsManager implements IErrorable
 					r.TASK_ID,
 					r.DOMAIN,
 					r.NEGATIVE,
+					p.DEPTH_LEVEL,
 					o.REAL_OBJECT_ID O_REAL_OBJECT_ID,
 					o.ID O_OBJECT_ID
 				FROM b_disk_right r
 					INNER JOIN b_disk_object_path p ON p.PARENT_ID = r.OBJECT_ID
-					INNER JOIN b_disk_object o ON p.OBJECT_ID = o.REAL_OBJECT_ID
+					INNER JOIN b_disk_object o ON p.OBJECT_ID = o.ID
+					{$objectsJoin}
 					INNER JOIN b_task_operation task_op ON r.TASK_ID = task_op.TASK_ID
 					INNER JOIN b_operation op ON task_op.OPERATION_ID = op.ID
 
@@ -1529,22 +1614,10 @@ class RightsManager implements IErrorable
 					'TASK_ID' => $row['TASK_ID'],
 					'DOMAIN' => $row['DOMAIN'],
 					'NEGATIVE' => $row['NEGATIVE'],
+					'DEPTH_LEVEL' => $row['DEPTH_LEVEL'],
 					'REAL_OBJECT_ID' => $row['O_REAL_OBJECT_ID'],
 					'OBJECT_ID' => $row['O_OBJECT_ID'],
 				];
-
-				if ($row['O_REAL_OBJECT_ID'] != $row['O_OBJECT_ID'])
-				{
-					$rightsByObjectId[$row['O_REAL_OBJECT_ID']][] = [
-						'ACCESS_CODE' => 'CR',
-						'NAME' => $row['NAME'],
-						'TASK_ID' => $row['TASK_ID'],
-						'DOMAIN' => $row['DOMAIN'],
-						'NEGATIVE' => $row['NEGATIVE'],
-						'REAL_OBJECT_ID' => $row['O_REAL_OBJECT_ID'],
-						'OBJECT_ID' => $row['O_OBJECT_ID'],
-					];
-				}
 			}
 		}
 	}
@@ -1555,6 +1628,7 @@ class RightsManager implements IErrorable
 	private function appendAuRightsForObjectConditions(
 		array $objectConditions,
 		array &$rightsByObjectId,
+		string $objectsJoin,
 	): void
 	{
 		foreach ($objectConditions as $objectCondition)
@@ -1565,11 +1639,13 @@ class RightsManager implements IErrorable
 					r.TASK_ID,
 					r.DOMAIN,
 					r.NEGATIVE,
+					p.DEPTH_LEVEL,
 					o.REAL_OBJECT_ID O_REAL_OBJECT_ID,
 					o.ID O_OBJECT_ID
 				FROM b_disk_right r
 					INNER JOIN b_disk_object_path p ON p.PARENT_ID = r.OBJECT_ID
 					INNER JOIN b_disk_object o ON p.OBJECT_ID = o.ID
+					{$objectsJoin}
 					INNER JOIN b_task_operation task_op ON r.TASK_ID = task_op.TASK_ID
 					INNER JOIN b_operation op ON task_op.OPERATION_ID = op.ID
 
@@ -1584,22 +1660,10 @@ class RightsManager implements IErrorable
 					'TASK_ID' => $row['TASK_ID'],
 					'DOMAIN' => $row['DOMAIN'],
 					'NEGATIVE' => $row['NEGATIVE'],
+					'DEPTH_LEVEL' => $row['DEPTH_LEVEL'],
 					'REAL_OBJECT_ID' => $row['O_REAL_OBJECT_ID'],
 					'OBJECT_ID' => $row['O_OBJECT_ID'],
 				];
-
-				if ($row['O_REAL_OBJECT_ID'] != $row['O_OBJECT_ID'])
-				{
-					$rightsByObjectId[$row['O_REAL_OBJECT_ID']][] = [
-						'ACCESS_CODE' => 'AU',
-						'NAME' => $row['NAME'],
-						'TASK_ID' => $row['TASK_ID'],
-						'DOMAIN' => $row['DOMAIN'],
-						'NEGATIVE' => $row['NEGATIVE'],
-						'REAL_OBJECT_ID' => $row['O_REAL_OBJECT_ID'],
-						'OBJECT_ID' => $row['O_OBJECT_ID'],
-					];
-				}
 			}
 		}
 	}

@@ -22,10 +22,6 @@ final class UnifiedLinkSourceRevision
 			throw new \LogicException('Unified link revisions require an object transaction.');
 		}
 		$connection = Application::getConnection();
-		if (!Feature::isSharedEditingEnabled() && !SharedEditingUsage::isPersistedFresh())
-		{
-			return;
-		}
 		$helper = $connection->getSqlHelper();
 		$connection->queryExecute('INSERT INTO ' . ObjectOptionsTable::getTableName()
 			. ' (' . $helper->quote('OBJECT_ID') . ', ' . $helper->quote('NAME') . ', ' . $helper->quote('VALUE') . ')'

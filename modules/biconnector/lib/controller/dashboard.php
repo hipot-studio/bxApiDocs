@@ -630,26 +630,35 @@ class Dashboard extends Controller
 		$shareData = $shareProvider->getAuthorShareState($dashboard->getId(), (int)CurrentUser::get()->getId());
 		$isShareBanned = $shareProvider->isShareBanned($dashboard->getId());
 
-		$paramsService = new UrlParameter\Service($dashboard->getOrmObject());
-		$dashboardParamCodes = array_map(static fn($param) => $param->code(), $paramsService->getUrlParameters());
-		if ($paramsService->isExistScopeParams())
-		{
-			$incomingParams = array_keys($urlParams);
-			foreach ($incomingParams as $incomingParamCode)
-			{
-				if (!in_array($incomingParamCode, $dashboardParamCodes, true))
-				{
-					unset($urlParams[$incomingParamCode]);
-				}
-			}
-		}
-		else
-		{
-			$urlParams = $paramsService->getGlobalValues();
-		}
-
 		$marketAccessManager = MarketAccessManager::getInstance();
 		$isAvailable = $marketAccessManager->isDashboardAvailableByType($dashboard->getType());
+
+		$paramsService = new UrlParameter\Service($dashboard->getOrmObject());
+		$normalized = (new UrlParameter\ScopeValueValidator((int)CurrentUser::get()->getId()))->normalize(
+			$paramsService->getUrlParameters(),
+			$urlParams,
+		);
+		if (!$normalized->isSuccess())
+		{
+			if (!$isAvailable)
+			{
+				return [
+					'dashboard' => [
+						'type' => $dashboard->getType(),
+						'title' => $dashboard->getTitle(),
+						'id' => $dashboard->getId(),
+						'dashboardUrl' => $dashboard->getOrmObject()->getDetailUrl(),
+						'isAvailable' => false,
+					],
+				];
+			}
+
+			$this->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_CONTROLLER_DASHBOARD_ACCESS_ERROR_VIEW')));
+
+			return null;
+		}
+		$urlParams = $normalized->getData()['urlParams'];
+
 		if ($isAvailable && !$marketAccessManager->ensureExpirationDateDelivered($dashboard->getType()))
 		{
 			// No credentials: Superset would refuse the dashboard by the date it knows.
@@ -667,7 +676,10 @@ class Dashboard extends Controller
 			];
 		}
 
-		$dashboard->loadCredentials();
+		$dashboard->loadCredentials(
+			exportContext: $dashboard->getEmployeeExportContext(),
+			exportRights: $dashboard->getEmployeeExportRights(),
+		);
 		$dashboard->loadProxyData();
 
 		// The company structure filter may be added in Superset after the parameters were saved;
@@ -990,7 +1002,8 @@ class Dashboard extends Controller
 
 	public function getEditUrlAction(Model\Dashboard $dashboard, string $editUrl): ?string
 	{
-		$canEdit = AccessController::getCurrent()->checkByEntity(ActionDictionary::ACTION_BIC_DASHBOARD_EDIT, $dashboard);
+		$accessController = AccessController::getCurrent();
+		$canEdit = $accessController->checkByEntity(ActionDictionary::ACTION_BIC_DASHBOARD_EDIT, $dashboard);
 		if (!$canEdit)
 		{
 			$this->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_CONTROLLER_DASHBOARD_ACCESS_ERROR_EDIT')));
@@ -1366,6 +1379,23 @@ class Dashboard extends Controller
 		}
 
 		$currentUserId = (int)CurrentUser::get()->getId();
+
+		if ($urlParameterValues !== null)
+		{
+			$normalized = (new UrlParameter\ScopeValueValidator($currentUserId))->normalize(
+				(new UrlParameter\Service($dashboard->getOrmObject()))->getUrlParameters(),
+				$urlParameterValues,
+			);
+			if (!$normalized->isSuccess())
+			{
+				$this->addError(new UserFacingError(
+					Loc::getMessage('BICONNECTOR_CONTROLLER_DASHBOARD_ACCESS_ERROR_VIEW'),
+				));
+
+				return null;
+			}
+			$urlParameterValues = $normalized->getData()['urlParams'];
+		}
 
 		// No external filter values from frontend (e.g. sharing from grid without iframe).
 		// Extract defaults from dashboard's native filter config in Superset.

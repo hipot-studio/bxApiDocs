@@ -31,6 +31,11 @@ class File
 	public const ENTITY_TYPE_MARKUP_UPLOAD = 'U';
 
 	/**
+	 * Entity type editor upload (a picture uploaded in the markup editor, not yet saved to the block).
+	 */
+	public const ENTITY_TYPE_EDITOR_UPLOAD = 'E';
+
+	/**
 	 * Transliterates the Cyrillic characters in a file name to Latin characters and returns the new file name.
 	 * @param string $fileName File name.
 	 * @return string
@@ -463,6 +468,98 @@ class File
 	public static function deleteFromMarkupUpload(int $uploadId, $fileId = []): void
 	{
 		self::delete($fileId, $uploadId, self::ENTITY_TYPE_MARKUP_UPLOAD);
+	}
+
+	/**
+	 * Add new record for a picture uploaded in the markup editor for the block. The binding is TEMP:
+	 * the clearTempFiles agent marks it an hour after the upload, the commit of a build keeps it.
+	 * @param int $blockId Block id.
+	 * @param int $fileId File id.
+	 * @return void
+	 */
+	public static function addToEditorUpload(int $blockId, int $fileId): void
+	{
+		if ($fileId > 0 && $blockId > 0)
+		{
+			self::add($fileId, $blockId, self::ENTITY_TYPE_EDITOR_UPLOAD, true);
+		}
+	}
+
+	/**
+	 * Gets live editor upload files of the block (the marked for deletion are skipped).
+	 * @param int $blockId Block id.
+	 * @param int|null $fileId The file to look for (by default all upload files of the block).
+	 * @return int[]
+	 */
+	public static function getFilesFromEditorUpload(int $blockId, ?int $fileId = null): array
+	{
+		$filter = [
+			'ENTITY_ID' => $blockId,
+			'=ENTITY_TYPE' => self::ENTITY_TYPE_EDITOR_UPLOAD,
+			'>FILE_ID' => 0,
+		];
+		if ($fileId !== null)
+		{
+			$filter['=FILE_ID'] = $fileId;
+		}
+
+		$files = [];
+		$res = FileTable::getList([
+			'select' => ['FILE_ID'],
+			'filter' => $filter,
+			'order' => ['ID' => 'asc'],
+		]);
+		while ($row = $res->fetch())
+		{
+			$files[] = (int)$row['FILE_ID'];
+		}
+
+		return $files;
+	}
+
+	/**
+	 * Deletes editor upload files of the block at once, bypassing the deferred deletion queue:
+	 * an upload is useless after the save. A file bound to anything else stays, the one the block took too.
+	 * @param int $blockId Block id.
+	 * @param int[] $fileIds Upload file ids.
+	 * @return void
+	 */
+	public static function deleteEditorUploads(int $blockId, array $fileIds): void
+	{
+		$fileIds = array_values(array_unique(array_filter(
+			array_map('intval', $fileIds),
+			static fn(int $fileId): bool => $fileId > 0,
+		)));
+		if ($blockId <= 0 || !$fileIds)
+		{
+			return;
+		}
+
+		FileTable::deleteByFilter([
+			'=ENTITY_ID' => $blockId,
+			'=ENTITY_TYPE' => self::ENTITY_TYPE_EDITOR_UPLOAD,
+			'@FILE_ID' => array_merge($fileIds, array_map(static fn(int $fileId): int => -$fileId, $fileIds)),
+		]);
+
+		$deletable = array_fill_keys($fileIds, true);
+		$stillUsed = FileTable::getList([
+			'select' => ['FILE_ID'],
+			'filter' => ['@FILE_ID' => $fileIds],
+		]);
+		while ($row = $stillUsed->fetch())
+		{
+			unset($deletable[(int)$row['FILE_ID']]);
+		}
+		if (!$deletable)
+		{
+			return;
+		}
+
+		$files = \CFile::getList([], ['@ID' => array_keys($deletable), 'MODULE_ID' => 'landing']);
+		while ($file = $files->fetch())
+		{
+			\CFile::delete((int)$file['ID']);
+		}
 	}
 
 	/**

@@ -16,7 +16,13 @@ final class UpdateDatasetRequest extends Request
 
 	/**
 	 * Full replacement list of the projected columns, each with `name` and `type`
-	 * (INT, STRING, DOUBLE, DATE or DATETIME): a column left out is dropped.
+	 * (INT, STRING, DOUBLE, DATE or DATETIME): a column left out is dropped; omitted keeps them.
 	 */
-	public array $columns;
+	public ?array $columns = null;
+
+	/** New SELECT query of a dataset made from SQL; omitted keeps it. */
+	public ?string $sql = null;
+
+	/** New unique name of the dataset; omitted keeps it. */
+	public ?string $datasetName = null;
 }

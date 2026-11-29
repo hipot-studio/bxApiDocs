@@ -374,12 +374,15 @@ final class AddGroupDocumentsFromFiles implements Contract\Operation
 
 			return AddGroupDocumentsResult::ERROR_BLANK_CREATE_FAILED;
 		}
+		/** @var Item\Blank $blank */
+		$blank = $blankResult->getData()['blank'];
 
 		$registerResult = $this->documentService->register(
 			blankId: $blankId,
 			createdById: $this->createdById,
 			entityType: Type\Document\EntityType::getByScenarioType(Type\DocumentScenario::SCENARIO_TYPE_B2E),
 			initiatedByType: $this->initiatedByType,
+			appendDate: false,
 		);
 		$document = $registerResult->getData()['document'] ?? null;
 		if (!$registerResult->isSuccess() || !$document instanceof Item\Document || $document->uid === null)
@@ -396,7 +399,7 @@ final class AddGroupDocumentsFromFiles implements Contract\Operation
 		if (!$attachResult->isSuccess())
 		{
 			$errorCode = $this->getFirstErrorCode($attachResult) ?? AddGroupDocumentsResult::ERROR_ATTACH_FAILED;
-			$this->documentService->rollbackDocument((int)$document->id);
+			$this->documentService->rollbackNewDocument((int)$document->id);
 			$this->blankService->rollbackById($blankId);
 			$this->logFailure($fileId, $errorCode, $attachResult);
 			$result->addFailedItem($fileId, $errorCode);
@@ -409,7 +412,7 @@ final class AddGroupDocumentsFromFiles implements Contract\Operation
 			$document->uid,
 			(int)$document->id,
 			$blankId,
-			$blankResult->getData()['blank']->hasPlaceholders,
+			$blank->hasPlaceholders,
 		);
 
 		return null;
@@ -430,7 +433,7 @@ final class AddGroupDocumentsFromFiles implements Contract\Operation
 		$documentId = (int)($registerResult->getData()['documentId'] ?? 0);
 		if ($documentId > 0)
 		{
-			$this->documentService->rollbackDocument($documentId);
+			$this->documentService->rollbackNewDocument($documentId);
 		}
 	}
 

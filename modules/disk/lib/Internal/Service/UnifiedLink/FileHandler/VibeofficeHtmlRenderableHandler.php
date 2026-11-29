@@ -9,8 +9,13 @@ use Bitrix\Disk\Controller\ShortLink;
 use Bitrix\Disk\Analytics\Enum\OpenTypeEnum;
 use Bitrix\Disk\Document\DocumentSessionResult;
 use Bitrix\Disk\Document\DocumentSource;
+use Bitrix\Disk\Document\Vibeoffice;
 use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Vibeoffice\DocumentSessionManager;
+use Bitrix\Disk\Document\Vibeoffice\PullRetryMark;
+use Bitrix\Disk\Document\Vibeoffice\OpeningBudget;
+use Bitrix\Disk\Document\Vibeoffice\OpeningBudgetToken;
+use Bitrix\Disk\Document\Vibeoffice\OpeningOperation;
 use Bitrix\Disk\Document\Vibeoffice\SavedContentSynchronizer;
 use Bitrix\Disk\Document\Vibeoffice\VibeofficeHandler;
 use Bitrix\Disk\Driver;
@@ -27,6 +32,9 @@ use Bitrix\Main\Command\Exception\CommandException;
 use Bitrix\Main\Command\Exception\CommandValidationException;
 use Bitrix\Main\Diag\ExceptionHandler;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Result;
+use Bitrix\Main\Web\Uri;
 
 class VibeofficeHtmlRenderableHandler implements
 	HtmlRenderableHandler,
@@ -34,6 +42,9 @@ class VibeofficeHtmlRenderableHandler implements
 	OpeningNoticeCodeAware,
 	EditTransitionAware
 {
+	private const ADMISSION_SCOPE = ['operation' => 'edit-admission'];
+	private const ORIGINAL_RETRY_QUERY = 'disk_vo_original_retry';
+
 	private TrackedObjectManager $trackedObjectManager;
 	private SessionCommandFactory $sessionCommandFactory;
 	private ExceptionHandler $exceptionHandler;
@@ -45,6 +56,10 @@ class VibeofficeHtmlRenderableHandler implements
 	private ?ExternalLink $classicLinkSource = null;
 	private bool $usesClassicSharedSource = false;
 	private ?int $requestedType = null;
+	private ?OpeningBudget $openingBudget = null;
+	private ?OpeningOperation $openingOperation = null;
+	private ?OpeningOperation $admissionOperation = null;
+	private bool $originalRecoveryRetry = false;
 
 	public function __construct(
 		private readonly File $file,
@@ -125,12 +140,29 @@ class VibeofficeHtmlRenderableHandler implements
 	{
 		if (!$this->documentSource->hasValidFile())
 		{
-			return HandlerOperationResult::createError(new \Bitrix\Main\ErrorCollection([
-				new \Bitrix\Main\Error('File not found in source.'),
-			]));
+			return $this->createFileNotFoundResult();
+		}
+
+		if (Vibeoffice\PortalReadiness::isConnecting())
+		{
+			$attachedObject = $this->documentSource->getAttachedObject();
+			$version = $this->documentSource->getVersion() ?? $attachedObject?->getVersion();
+			if ($version === null && $attachedObject?->isSpecificVersion())
+			{
+				return $this->createFileNotFoundResult();
+			}
+
+			return HandlerOperationResult::createSuccess(Vibeoffice\ConnectingScreen::render(
+				$this->documentSource->getFile() ?? $this->file,
+				$version,
+				$attachedObject,
+				true,
+				$this->classicLinkSource,
+			));
 		}
 
 		$this->requestedType = $type;
+		$this->initializeOpeningBudget();
 		$this->usesClassicSharedSource = false;
 		if ($type === DocumentSession::TYPE_VIEW && $this->documentSource->getVersion() === null)
 		{
@@ -182,17 +214,18 @@ class VibeofficeHtmlRenderableHandler implements
 				new \Bitrix\Disk\Document\Vibeoffice\OpeningBudget(
 					\Bitrix\Main\DI\ServiceLocator::getInstance()
 						->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
+					remainingMs: $this->originalRecoveryRetry
+						? min($this->openingOperation->remainingMs(), $this->openingBudget?->remainingMs() ?? PHP_INT_MAX)
+						: $this->admissionOperation?->remainingMs(),
 				),
+				PullRetryMark::fromRequest(Application::getInstance()->getContext()->getRequest()),
 			);
+			if (!$admission->isSuccess())
+			{
+				return $this->renderShell($this->admissionFailureParameters($admission));
+			}
 			$sessionCreationResult = new DocumentSessionResult();
-			if ($admission->isSuccess())
-			{
-				$sessionCreationResult->setDocumentSession($admission->getData()['session']);
-			}
-			else
-			{
-				$sessionCreationResult->addErrors($admission->getErrors());
-			}
+			$sessionCreationResult->setDocumentSession($admission->getData()['session']);
 		}
 		else
 		{
@@ -267,6 +300,139 @@ class VibeofficeHtmlRenderableHandler implements
 		return $this->showEditor($documentSession, $this->documentSessionManager->getRestrictionOutcome());
 	}
 
+	private function createFileNotFoundResult(): HandlerOperationResult
+	{
+		return HandlerOperationResult::createError(new \Bitrix\Main\ErrorCollection([
+			new \Bitrix\Main\Error('File not found in source.'),
+		]));
+	}
+
+	private function admissionFailureParameters(Result $admission): array
+	{
+		$file = $this->documentSource->getFile() ?? $this->file;
+		$attachedId = (int)$this->documentSource->getAttachedObject()?->getId();
+		$directFile = $this->shortLinkOpening === null && $this->classicLinkSource === null && $attachedId === 0
+			&& $this->documentSource->getVersion() === null
+			? $file : null
+		;
+		$token = Vibeoffice\HistoricalEditConfirmation::tokenFromResult($admission);
+		if ($this->shortLinkOpening !== null)
+		{
+			$navigation = Vibeoffice\OpenFailureScreen::shortLinkNavigation($this->shortLinkOpening);
+		}
+		else
+		{
+			$options = ['attachedId' => $attachedId, 'exactMode' => true, 'noRedirect' => true];
+			if ($this->classicLinkSource !== null)
+			{
+				$options['additionalQueryParams'] = [
+					ExternalLinkContext::getParameterName() => ExternalLinkContext::create(
+						$this->classicLinkSource, $file, $attachedId, 0,
+					),
+				];
+			}
+			$routes = Driver::getInstance()->getUrlManager();
+			$navigation = [
+				'OPEN_RETRY_URL' => $routes->getUnifiedEditLink($file, $options),
+				'OPEN_ADMISSION_VIEW_URL' => $routes->getUnifiedLink($file, $options),
+				'SAVED_VERSION_PREVIEW_FILE' => $directFile !== null && !$directFile->isLink() ? $directFile : null,
+			];
+		}
+		$navigation['OPEN_AUTOMATIC_RETRY_URL'] = (new Uri($navigation['OPEN_RETRY_URL']))->addParams([
+			OpeningBudgetToken::QUERY_PARAMETER => (new OpeningBudgetToken())->issue(
+				null, $this->getOpeningBudgetScope() + self::ADMISSION_SCOPE, $this->openingOperation,
+			),
+		] + ($this->originalRecoveryRetry ? [self::ORIGINAL_RETRY_QUERY => 'Y'] : []))->getUri();
+		$navigation['OPEN_OPERATION_REMAINING_MS'] = $this->openingOperation->remainingMs();
+		$navigation['OPENING_OPERATION'] = $this->openingOperation;
+		$parameters = Vibeoffice\OpenFailureScreen::admissionParameters($admission, $navigation);
+
+		return $token === null
+			? $parameters
+			: Vibeoffice\HistoricalEditConfirmation::screenParameters(
+				$token, $directFile, $this->shortLinkOpening,
+			) + $parameters
+		;
+	}
+
+	private function initializeOpeningBudget(): void
+	{
+		$this->openingOperation = OpeningOperation::startedAtRequest();
+		$tokens = new OpeningBudgetToken();
+		$request = Application::getInstance()->getContext()->getRequest();
+		$token = $request->getQuery(OpeningBudgetToken::QUERY_PARAMETER);
+		$this->originalRecoveryRetry = false;
+		$scope = $this->getOpeningBudgetScope();
+		$this->admissionOperation = null;
+		if (is_string($token))
+		{
+			if ($request->getQuery(self::ORIGINAL_RETRY_QUERY) === 'Y')
+			{
+				$retryScope = $scope + ['originalRecoveryRetry' => true];
+				$this->admissionOperation = $tokens->restoreOperation($token, $retryScope + self::ADMISSION_SCOPE);
+				$retry = $this->admissionOperation ?? $tokens->restoreOperation($token, $retryScope);
+				if ($retry !== null)
+				{
+					$this->originalRecoveryRetry = true;
+					$scope = $retryScope;
+					$this->openingOperation = $retry;
+				}
+			}
+			if (!$this->originalRecoveryRetry)
+			{
+				$this->admissionOperation = $tokens->restoreOperation($token, $scope + self::ADMISSION_SCOPE);
+				$this->openingOperation = $this->admissionOperation
+					?? $tokens->restoreOperation($token, $scope)
+					?? $this->openingOperation;
+			}
+		}
+
+		$milliseconds = ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpeningBudgetMs();
+		if ($milliseconds <= 0)
+		{
+			return;
+		}
+
+		$this->openingBudget = ($token === null || $this->shortLinkOpening !== null || $this->admissionOperation !== null
+			? null : $tokens->restore(is_string($token) ? $token : '', $scope))
+			?? new OpeningBudget($milliseconds, remainingMs: $this->admissionOperation?->remainingMs())
+		;
+	}
+
+	private function getOpeningBudgetScope(): array
+	{
+		$userId = (int)$this->getCurrentUser()->getId();
+		if ($this->shortLinkOpening !== null)
+		{
+			return OpeningBudgetToken::shortLinkScope((int)$this->shortLinkOpening->getExternalLink()->getId(), $userId);
+		}
+
+		return [
+			'fileId' => (int)$this->file->getId(),
+			'versionId' => (int)($this->documentSource->getVersion()
+				?? $this->documentSource->getAttachedObject()?->getVersion())?->getId(),
+			'attachedId' => (int)$this->documentSource->getAttachedObject()?->getId(),
+			'userId' => $userId,
+			'type' => $this->requestedType,
+		] + ($this->originalRecoveryRetry ? ['originalRecoveryRetry' => true] : []);
+	}
+
+	private function getAutomaticRetryUrl(): ?string
+	{
+		if ($this->shortLinkOpening !== null || ($this->openingBudget === null && $this->openingOperation === null))
+		{
+			return null;
+		}
+
+		$uri = new Uri(Application::getInstance()->getContext()->getRequest()->getRequestUri());
+
+		return $uri->addParams([
+			OpeningBudgetToken::QUERY_PARAMETER => (new OpeningBudgetToken())->issue(
+				$this->openingBudget, $this->getOpeningBudgetScope(), $this->openingOperation,
+			),
+		])->getUri();
+	}
+
 	private function trackObject(): void
 	{
 		$userId = $this->getCurrentUser()->getId();
@@ -285,6 +451,11 @@ class VibeofficeHtmlRenderableHandler implements
 		?string $restrictionOutcome,
 	): HandlerOperationResult
 	{
+		return $this->renderShell($this->buildShellParams($documentSession, $restrictionOutcome));
+	}
+
+	protected function renderShell(array $params): HandlerOperationResult
+	{
 		$content = $GLOBALS['APPLICATION']->includeComponent(
 			'bitrix:ui.sidepanel.wrapper',
 			'',
@@ -292,7 +463,7 @@ class VibeofficeHtmlRenderableHandler implements
 				'RETURN_CONTENT' => true,
 				'POPUP_COMPONENT_NAME' => 'bitrix:disk.file.editor-vibeoffice',
 				'POPUP_COMPONENT_TEMPLATE_NAME' => '',
-				'POPUP_COMPONENT_PARAMS' => $this->buildShellParams($documentSession, $restrictionOutcome),
+				'POPUP_COMPONENT_PARAMS' => $params,
 				'PLAIN_VIEW' => true,
 				'IFRAME_MODE' => true,
 				'PREVENT_LOADING_WITHOUT_IFRAME' => false,
@@ -300,7 +471,7 @@ class VibeofficeHtmlRenderableHandler implements
 			],
 		);
 
-		return HandlerOperationResult::createSuccess($content);
+		return HandlerOperationResult::createSuccess($content, headers: ['Cache-Control' => 'no-store']);
 	}
 
 	/** What the render told this opening is read once: a second page of its own gets a clean handler. */
@@ -317,6 +488,9 @@ class VibeofficeHtmlRenderableHandler implements
 
 		$params = [
 			'DOCUMENT_SESSION' => $documentSession,
+			'OPENING_BUDGET' => $this->openingBudget,
+			'OPENING_OPERATION' => $this->openingOperation,
+			'OPEN_AUTOMATIC_RETRY_URL' => $this->getAutomaticRetryUrl(),
 			'TRUSTED_OPENING' => [
 				'channel' => 'unified',
 				'file' => $this->file,
@@ -337,6 +511,22 @@ class VibeofficeHtmlRenderableHandler implements
 				: ShortLink::MODE_VIEW
 			,
 		];
+		$params['ORIGINAL_RECOVERY_RETRY'] = $this->originalRecoveryRetry;
+		if (!$this->originalRecoveryRetry && $documentSession->isEdit() && !$documentSession->isVersion()
+			&& $this->openingOperation !== null && $this->shortLinkOpening === null && $this->classicLinkSource === null
+			&& $this->documentSource->getAttachedObject() === null && !$this->file->isLink())
+		{
+			$url = Driver::getInstance()->getUrlManager()->getUnifiedEditLink($this->file, [
+				'absolute' => false, 'exactMode' => true, 'noRedirect' => true,
+			]);
+			$params['OPEN_RETIRED_ORIGINAL_RETRY_URL'] = (new Uri($url))->addParams([
+				self::ORIGINAL_RETRY_QUERY => 'Y',
+				OpeningBudgetToken::QUERY_PARAMETER => (new OpeningBudgetToken())->issue(
+					$this->openingBudget, $this->getOpeningBudgetScope() + ['originalRecoveryRetry' => true],
+					$this->openingOperation,
+				),
+			])->getUri();
+		}
 		if ($this->usesClassicSharedSource)
 		{
 			$params['CLASSIC_EXTERNAL_LINK'] = $this->classicLinkSource;

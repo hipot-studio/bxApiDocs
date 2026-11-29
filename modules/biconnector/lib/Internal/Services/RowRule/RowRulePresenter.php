@@ -25,10 +25,11 @@ final class RowRulePresenter
 	 * @param RowRule[] $rules
 	 * @param FieldDescriptorReader $reader
 	 * @param \Closure $stateOf Takes a RowRule and returns its state.
+	 * @param array<int, int> $usage Number of cells that refer to a rule, by its id; an unused rule has no key.
 	 *
 	 * @return array[] Models in the order of the rules.
 	 */
-	public function present(array $rules, FieldDescriptorReader $reader, \Closure $stateOf): array
+	public function present(array $rules, FieldDescriptorReader $reader, \Closure $stateOf, array $usage = []): array
 	{
 		$userIds = [];
 		$nodeIds = [];
@@ -57,7 +58,8 @@ final class RowRulePresenter
 		$models = [];
 		foreach ($rules as $rule)
 		{
-			$models[] = $this->presentRule($rule, $reader, $userNames, $nodeNames, $stateOf($rule));
+			$usageCount = (int)($usage[(int)$rule->getId()] ?? 0);
+			$models[] = $this->presentRule($rule, $reader, $userNames, $nodeNames, $stateOf($rule), $usageCount);
 		}
 
 		return $models;
@@ -69,6 +71,7 @@ final class RowRulePresenter
 	 * @param array<int, string> $userNames
 	 * @param array<int, string> $nodeNames
 	 * @param string $state
+	 * @param int $usageCount
 	 *
 	 * @return array
 	 */
@@ -78,6 +81,7 @@ final class RowRulePresenter
 		array $userNames,
 		array $nodeNames,
 		string $state,
+		int $usageCount,
 	): array
 	{
 		$tableCode = $rule->getTableCode();
@@ -102,14 +106,14 @@ final class RowRulePresenter
 			'fieldName' => $field?->name ?: $fieldCode,
 			'fieldType' => $field?->type,
 			'fieldKind' => $field?->kind,
-			'operator' => count($values) === 1
-				? RuleValueCanonizer::OPERATOR_EQUAL
-				: RuleValueCanonizer::OPERATOR_IN,
+			'operator' => RuleValueCanonizer::getOperatorOf($values),
 			'values' => $values,
 			'description' => $rule->getDescription(),
 			'state' => $state,
-			'isUsed' => false,
-			'usageCount' => 0,
+			'isUsed' => $usageCount > 0,
+			'usageCount' => $usageCount,
+			// depends on the rights of the user, the provider decides it
+			'isReadOnly' => false,
 			'createdBy' => $this->presentUser($rule->getCreatedById(), $userNames),
 			'updatedBy' => $this->presentUser($rule->getUpdatedById(), $userNames),
 			'dateCreate' => $this->formatDate($rule->getDateCreate()),

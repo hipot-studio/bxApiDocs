@@ -86,6 +86,14 @@ final class SignatureTransitionCoordinator
 			{
 				return $this->failure();
 			}
+			if (isset($status['openRecovery']))
+			{
+				$recovery = (new \Bitrix\Disk\Document\Vibeoffice\OpenRecoveryBinding())->refreshStatus($status);
+				if (!$recovery->isSuccess())
+				{
+					return $recovery;
+				}
+			}
 			if (!$status['rollout_authorized'] && $status['send_min'] === 1)
 			{
 				return (new Result())->setData(['available' => true, 'pending' => false]);

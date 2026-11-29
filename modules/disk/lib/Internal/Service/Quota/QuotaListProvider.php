@@ -4,9 +4,11 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Internal\Service\Quota;
 
 use Bitrix\Disk\Internal\Enum\UsageStatus;
+use Bitrix\Disk\Internal\Interface\DepartmentDirectoryInterface;
 use Bitrix\Disk\Internal\Model\UserQuotaTable;
 use Bitrix\Disk\Ui\Avatar;
 use Bitrix\Main\Application;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Filter;
@@ -19,10 +21,11 @@ use Bitrix\Main\UserTable;
 /**
  * Reads the employees who have a personal quota assigned - a page of them, or one of them.
  *
- * A page costs the count of the employees found and one query for the rows themselves, whatever the
- * length of the list: the used size comes off the stored counter and is aggregated nowhere here. The
- * quota row of an employee who left the portal is kept, and the list simply passes them by - the row
- * waits for them to be activated again.
+ * A page costs the count of the employees found, one query for the rows themselves and one batch
+ * read of the departments of those rows, whatever the length of the list: the used size comes off
+ * the stored counter and is aggregated nowhere here, and every condition of the filter is a part of
+ * the same query. The quota row of an employee who left the portal is kept, and the list simply
+ * passes them by - the row waits for them to be activated again.
  */
 class QuotaListProvider
 {
@@ -47,6 +50,15 @@ class QuotaListProvider
 		self::SORT_USAGE => self::USAGE_RATIO_FIELD,
 	];
 
+	private readonly DepartmentDirectoryInterface $departmentDirectory;
+
+	public function __construct(?DepartmentDirectoryInterface $departmentDirectory = null)
+	{
+		$this->departmentDirectory = $departmentDirectory
+			?? ServiceLocator::getInstance()->get(DepartmentDirectoryInterface::class)
+		;
+	}
+
 	public static function isSortSupported(string $sort): bool
 	{
 		return isset(self::SORT_KEYS[$sort]);
@@ -66,7 +78,7 @@ class QuotaListProvider
 	 *
 	 * @param int $offset First row of the page.
 	 * @param int $limit Size of the page.
-	 * @param string|null $search Words to look the employee up by, full text.
+	 * @param QuotaListCriteria|null $criteria Conditions the employees are narrowed by, null for none.
 	 * @param string|null $sort Column the rows are ordered by, null for the order by default.
 	 * @param string|null $order Direction of that column, ascending unless it says otherwise.
 	 * @return array{items: array[], total: int} Rows of the page and the number of employees found.
@@ -74,28 +86,29 @@ class QuotaListProvider
 	public function getPage(
 		int $offset,
 		int $limit,
-		?string $search = null,
+		?QuotaListCriteria $criteria = null,
 		?string $sort = null,
 		?string $order = null,
 	): array
 	{
-		$total = (int)$this->buildQuery($search)->queryCountTotal();
+		// the members of the departments are one subquery, resolved once for the count and the page
+		$departmentMembers = $this->buildDepartmentMemberQuery($criteria);
+
+		$total = (int)$this->buildQuery($criteria, $departmentMembers)->queryCountTotal();
 		if ($offset >= $total)
 		{
 			return ['items' => [], 'total' => $total];
 		}
 
-		$query = $this->buildQuery($search);
+		$query = $this->buildQuery($criteria, $departmentMembers);
 		$this->applyOrder($query, $sort, $order);
 		$query->setOffset($offset);
 		$query->setLimit($limit);
 
 		$rows = $query->exec()->fetchAll();
 
-		Avatar::preload(array_column($rows, 'USER_PERSONAL_PHOTO'));
-
 		return [
-			'items' => array_map($this->buildItem(...), $rows),
+			'items' => $this->buildItems($rows),
 			'total' => $total,
 		];
 	}
@@ -121,12 +134,32 @@ class QuotaListProvider
 			return null;
 		}
 
-		Avatar::preload([$row['USER_PERSONAL_PHOTO']]);
-
-		return $this->buildItem($row);
+		return $this->buildItems([$row])[0];
 	}
 
-	private function buildQuery(?string $search): Query
+	/**
+	 * @param array[] $rows Rows of the query of the list.
+	 * @return array[]
+	 */
+	private function buildItems(array $rows): array
+	{
+		if ($rows === [])
+		{
+			return [];
+		}
+
+		Avatar::preload(array_column($rows, 'USER_PERSONAL_PHOTO'));
+
+		$userIds = array_map(static fn(array $row): int => (int)$row['USER_ID'], $rows);
+		$departments = $this->departmentDirectory->findDepartmentsByUserIds($userIds);
+
+		return array_map(
+			fn(array $row): array => $this->buildItem($row, $departments[(int)$row['USER_ID']] ?? []),
+			$rows,
+		);
+	}
+
+	private function buildQuery(?QuotaListCriteria $criteria, ?Query $departmentMembers = null): Query
 	{
 		$query = UserQuotaTable::query();
 		$query->registerRuntimeField(new Reference(
@@ -154,9 +187,131 @@ class QuotaListProvider
 		$query->where(self::USER_RELATION . '.ACTIVE', 'Y');
 		$query->where(self::USER_RELATION . '.REAL_USER', 'expr', true);
 
-		$this->applySearch($query, $search);
+		$this->applySearch($query, $criteria?->search);
+
+		if ($criteria !== null)
+		{
+			$this->applyEmployees($query, $criteria, $departmentMembers);
+			$this->applyQuota($query, $criteria->quota);
+			$this->applyFillStatuses($query, $criteria->fillStatuses);
+		}
 
 		return $query;
+	}
+
+	/**
+	 * A department the structure does not know, or a structure that is gone, matches nobody: the
+	 * filter asked for its members, and widening it to everybody would answer another question.
+	 */
+	private function buildDepartmentMemberQuery(?QuotaListCriteria $criteria): ?Query
+	{
+		if ($criteria === null || $criteria->departments === [])
+		{
+			return null;
+		}
+
+		return $this->departmentDirectory->buildMemberIdQuery($criteria->departments);
+	}
+
+	/**
+	 * Employees picked by name and members of the departments picked are one condition: a row is
+	 * taken if it is either of them, and a quota row is one per employee, so nobody comes twice.
+	 */
+	private function applyEmployees(Query $query, QuotaListCriteria $criteria, ?Query $departmentMembers): void
+	{
+		if (!$criteria->hasEmployees())
+		{
+			return;
+		}
+
+		$employees = Query::filter()->logic('or');
+		if ($criteria->userIds !== [])
+		{
+			$employees->whereIn('USER_ID', $criteria->userIds);
+		}
+		if ($departmentMembers !== null)
+		{
+			$employees->whereIn('USER_ID', $departmentMembers);
+		}
+
+		if (!$employees->hasConditions())
+		{
+			$query->whereExpr('1 = 0', []);
+
+			return;
+		}
+
+		$query->where($employees);
+	}
+
+	/**
+	 * Compared the way NumberType reads the operators: a range takes its bounds in, more and less
+	 * leave the value itself out.
+	 *
+	 * The bound is put into the sql as a number of its own rather than as a value of the field: the
+	 * field converts a value to a 32-bit integer, and every limit from two gigabytes up would be cut.
+	 *
+	 * @param array{op: string, fromBytes: int|null, toBytes: int|null}|null $quota
+	 */
+	private function applyQuota(Query $query, ?array $quota): void
+	{
+		if ($quota === null)
+		{
+			return;
+		}
+
+		$from = $quota['fromBytes'];
+		$to = $quota['toBytes'];
+
+		$bounds = match ($quota['op'])
+		{
+			QuotaListCriteria::QUOTA_EXACT => [['=', $from ?? $to]],
+			QuotaListCriteria::QUOTA_RANGE => [['>=', $from], ['<=', $to]],
+			QuotaListCriteria::QUOTA_MORE => [['>', $from]],
+			QuotaListCriteria::QUOTA_LESS => [['<', $to]],
+			default => [],
+		};
+
+		foreach ($bounds as [$operator, $bytes])
+		{
+			if ($bytes !== null)
+			{
+				$query->whereExpr('%s ' . $operator . ' ' . (int)$bytes, ['QUOTA_SIZE']);
+			}
+		}
+	}
+
+	/**
+	 * The filling is judged by the bytes, not by the rounded percent the row shows, and a usage
+	 * nobody knows belongs to no status at all (AC-026).
+	 *
+	 * @param string[] $statuses
+	 */
+	private function applyFillStatuses(Query $query, array $statuses): void
+	{
+		$operators = [
+			QuotaListCriteria::FILL_WITHIN => '<',
+			QuotaListCriteria::FILL_REACHED => '=',
+			QuotaListCriteria::FILL_EXCEEDED => '>',
+		];
+
+		$filling = Query::filter()->logic('or');
+		foreach ($statuses as $status)
+		{
+			if (isset($operators[$status]))
+			{
+				$filling->whereColumn('USED_SIZE', $operators[$status], 'QUOTA_SIZE');
+			}
+		}
+
+		if (!$filling->hasConditions())
+		{
+			return;
+		}
+
+		$query->whereNotNull('USED_SIZE');
+		$query->where('USED_SIZE_STATUS', '!=', UsageStatus::Calculating->value);
+		$query->where($filling);
 	}
 
 	/**
@@ -264,7 +419,10 @@ class QuotaListProvider
 		$query->whereMatch(self::USER_INDEX_RELATION . '.SEARCH_ADMIN_CONTENT', $match);
 	}
 
-	private function buildItem(array $row): array
+	/**
+	 * @param list<array{id: int, name: string}> $departments Departments the employee belongs to.
+	 */
+	private function buildItem(array $row, array $departments): array
 	{
 		$quotaSize = (int)$row['QUOTA_SIZE'];
 		$usedSize = $row['USED_SIZE'] === null ? null : (int)$row['USED_SIZE'];
@@ -280,7 +438,27 @@ class QuotaListProvider
 			'usageStatus' => $status->value,
 			'usagePercent' => $this->calculateUsagePercent($usedSize, $quotaSize, $status),
 			'isOverLimit' => $usedSize !== null && $usedSize > $quotaSize,
+			'departments' => $departments,
+			'fillStatus' => $this->resolveFillStatus($usedSize, $quotaSize, $status),
 		];
+	}
+
+	/**
+	 * The same judgement the filter makes in the query, {@see self::applyFillStatuses()}.
+	 */
+	private function resolveFillStatus(?int $usedSize, int $quotaSize, UsageStatus $status): string
+	{
+		if ($usedSize === null || $status === UsageStatus::Calculating)
+		{
+			return QuotaListCriteria::FILL_UNKNOWN;
+		}
+
+		return match ($usedSize <=> $quotaSize)
+		{
+			-1 => QuotaListCriteria::FILL_WITHIN,
+			0 => QuotaListCriteria::FILL_REACHED,
+			default => QuotaListCriteria::FILL_EXCEEDED,
+		};
 	}
 
 	/**

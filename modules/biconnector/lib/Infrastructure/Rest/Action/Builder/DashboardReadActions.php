@@ -7,6 +7,7 @@ use Bitrix\BIConnector\Infrastructure\Rest\Attribute\Quota;
 use Bitrix\BIConnector\Infrastructure\Rest\Attribute\RequiresSuperset;
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dashboard\GetDashboardRequest;
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dashboard\ListDashboardsRequest;
+use Bitrix\BIConnector\Infrastructure\Rest\Support\BuilderDashboardUrl;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\AppliedFiltersShape;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\GetDashboardOperation;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\ListDashboardsOperation;
@@ -43,8 +44,13 @@ trait DashboardReadActions
 			new ListDashboardsQuery($request->query, $request->offset),
 			$actor,
 		);
+		$answer = $this->answer($result);
+		if (is_array($answer['dashboards'] ?? null))
+		{
+			$answer['dashboards'] = array_map(BuilderDashboardUrl::addTo(...), $answer['dashboards']);
+		}
 
-		return new ArrayResponse($this->answer($result));
+		return new ArrayResponse($answer);
 	}
 
 	/**
@@ -76,6 +82,12 @@ trait DashboardReadActions
 			$actor,
 		);
 
-		return new ArrayResponse($this->answer($result, $request->dashboardId));
+		$answer = $this->answer($result, $request->dashboardId);
+		if (array_key_exists('dashboard', $answer))
+		{
+			$answer['dashboard'] = BuilderDashboardUrl::addTo($answer['dashboard']);
+		}
+
+		return new ArrayResponse($answer);
 	}
 }

@@ -41,7 +41,7 @@ final class SigningReminderAgent
 		if (!$result->isSuccess())
 		{
 			$logger = Container::instance()->getLogger('Agent');
-			$logger->warning(
+			$logger->error(
 				'Failed to plan next remind date for document {documentId}: ' . implode('|| ', $result->getErrorMessages()),
 				[
 					'documentId' => $documentId,
@@ -80,7 +80,7 @@ final class SigningReminderAgent
 		if (!$result->isSuccess())
 		{
 			$logger = Container::instance()->getLogger('Agent');
-			$logger->warning(
+			$logger->error(
 				'Failed to send signing remind for document {documentId}: ' . implode('|| ', $result->getErrorMessages()),
 				[
 					'documentId' => $documentId,

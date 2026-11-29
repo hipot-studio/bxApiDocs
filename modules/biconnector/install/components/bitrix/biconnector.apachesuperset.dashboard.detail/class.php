@@ -52,6 +52,7 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 	private ?Dashboard $dashboard;
 	private int $dashboardId;
 	private bool $isMobile = false;
+	private array $urlParams = [];
 
 	public function onPrepareComponentParams($arParams)
 	{
@@ -236,6 +237,15 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 			return;
 		}
 
+		if (!$this->prepareCheckedUrlParams())
+		{
+			$this->arResult['ERROR_MESSAGES'][] = Loc::getMessage('BICONNECTOR_SUPERSET_DASHBOARD_DETAIL_ACCESS_ERROR');
+			$this->arResult['MOBILE_REASON'] = 'no_access';
+			$this->renderTemplate();
+
+			return;
+		}
+
 		if (!MarketAccessManager::getInstance()->isDashboardAvailableByType($this->dashboard->getType()))
 		{
 			$this->arResult['ERROR_MESSAGES'][] = Loc::getMessage('BI_CONNECTOR_SUPERSET_MARKET_DASHBOARD_IS_NOT_AVAILABLE_BY_SUB');
@@ -333,7 +343,10 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 			return;
 		}
 
-		$this->dashboard->loadCredentials();
+		$this->dashboard->loadCredentials(
+			exportContext: $this->dashboard->getEmployeeExportContext(),
+			exportRights: $this->dashboard->getEmployeeExportRights(),
+		);
 		if (SupersetInitializer::isSupersetUpdating())
 		{
 			$this->leaveForSupersetUpdate();
@@ -454,6 +467,23 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 		return !empty($this->dashboard);
 	}
 
+	private function prepareCheckedUrlParams(): bool
+	{
+		$validator = new UrlParameter\ScopeValueValidator((int)CurrentUser::get()->getId());
+		$normalized = $validator->normalize(
+			(new UrlParameter\Service($this->dashboard->getOrmObject()))->getUrlParameters(),
+			$this->arParams['URL_PARAMS'] ?? [],
+		);
+		if (!$normalized->isSuccess())
+		{
+			return false;
+		}
+
+		$this->urlParams = $normalized->getData()['urlParams'];
+
+		return true;
+	}
+
 	private function prepareEmbeddedCredentials(): void
 	{
 		$this->arResult['DASHBOARD_TYPE'] = $this->dashboard->getType();
@@ -470,9 +500,9 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 	{
 		$nativeFilter = new EmbeddedFilter\NativeFilterBuilder($this->dashboard);
 
-		if ($this->arParams['URL_PARAMS'] && is_array($this->arParams['URL_PARAMS']))
+		if ($this->urlParams)
 		{
-			$nativeFilter->setValuesFromUrlParameters($this->arParams['URL_PARAMS']);
+			$nativeFilter->setValuesFromUrlParameters($this->urlParams);
 		}
 
 		$this->arResult['NATIVE_FILTERS'] = $nativeFilter->getFormattedFilter();
@@ -498,15 +528,7 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 
 		foreach ($existedCodes as $code => $id)
 		{
-			// A global parameter - `current_user` - is a value of the server and not of the address: it reaches
-			// the page only through a link Service::getEmbeddedUrl() built. A saved link, a page opened by id and
-			// the mobile frame page carry no parameters at all, and the dashboard would answer with the rows of
-			// everyone. loadGlobalValue() gives nothing for a parameter of a scope: that one has no value outside
-			// the place the report was opened from.
-			$parameter = UrlParameter\Parameter::tryFrom($code);
-			$value = $this->arParams['URL_PARAMS'][$code]
-				?? ($parameter ? UrlParameter\ScopeMap::loadGlobalValue($parameter) : null);
-
+			$value = $this->urlParams[$code] ?? null;
 			if ($value !== null)
 			{
 				$this->arResult['URL_PARAMS'][$code] = $value;

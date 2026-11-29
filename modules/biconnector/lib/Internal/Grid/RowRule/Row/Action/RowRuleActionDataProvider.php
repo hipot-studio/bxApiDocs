@@ -12,6 +12,7 @@ final class RowRuleActionDataProvider extends DataProvider
 	{
 		return [
 			new OpenRuleAction(),
+			new CopyRuleAction(),
 			new DeleteRuleAction(),
 		];
 	}

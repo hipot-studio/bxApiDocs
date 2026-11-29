@@ -38,7 +38,9 @@ final class UpdateDatasetTool extends BaseBiTool
 
 	public function getDescription(): string
 	{
-		return 'Updates the projected `columns` of an existing Superset dataset by its `id`. '
+		return 'Updates an existing Superset dataset by its `id`: the projected `columns`, and for a dataset '
+			. 'made from SQL its `sql` and its name `datasetName`; pass at least one of them. A new `sql` that '
+			. 'drops a column a chart of the dataset uses is refused and the previous query is kept. '
 			. 'Call get_dataset / list_datasets first to discover the dataset and its current columns. '
 			. 'The `columns` list fully replaces the projected column set: include every column the '
 			. 'dataset should keep — columns omitted here are dropped and charts relying on them may '
@@ -64,6 +66,9 @@ final class UpdateDatasetTool extends BaseBiTool
 					. 'dataset should keep — columns omitted here are dropped from the dataset.',
 				'columns[].name' => 'Column name. Trimmed and must be nonblank.',
 				'columns[].type' => 'Column data type.',
+				'sql' => 'New SELECT query of a dataset made from SQL; one read-only statement. Omit to keep it.',
+				'datasetName' => 'New unique dataset name; changing it is allowed only for a dataset made from SQL. '
+					. 'Omit to keep it.',
 			],
 		);
 
@@ -87,8 +92,9 @@ final class UpdateDatasetTool extends BaseBiTool
 		self::requireBiconnectorModule();
 
 		$datasetId = (int)($args['datasetId'] ?? 0);
-		$columns = $args['columns'] ?? [];
-		$columns = is_array($columns) ? $columns : [];
+		$columns = isset($args['columns']) ? (is_array($args['columns']) ? $args['columns'] : []) : null;
+		$sql = isset($args['sql']) ? (string)$this->getRawArgument('sql', $args) : null;
+		$datasetName = isset($args['datasetName']) ? (string)$args['datasetName'] : null;
 
 		// Resolved per call: aiassistant keeps a tool as a process-wide singleton.
 		$operation = ServiceLocator::getInstance()->get(WriteDatasetOperations::class);
@@ -97,7 +103,7 @@ final class UpdateDatasetTool extends BaseBiTool
 		$confirm = ($args['confirm'] ?? false) === true;
 		if (!$confirm)
 		{
-			$preview = $operation->previewUpdate($datasetId, $columns, $actor);
+			$preview = $operation->previewUpdate($datasetId, $columns, $actor, $sql, $datasetName);
 			if (!$preview->isSuccess())
 			{
 				throw self::toMcpException($preview);
@@ -110,12 +116,13 @@ final class UpdateDatasetTool extends BaseBiTool
 				'id' => $data['id'],
 				'name' => $data['name'],
 				'columns' => $data['columns'],
+			] + array_intersect_key($data, ['sql' => true]) + [
 				'impact' => self::UPDATE_IMPACT,
 				'confirmHint' => self::CONFIRM_HINT,
 			];
 		}
 
-		$result = $operation->update($datasetId, $columns, $actor);
+		$result = $operation->update($datasetId, $columns, $actor, $sql, $datasetName);
 		if (!$result->isSuccess())
 		{
 			throw self::toMcpException($result);
@@ -126,6 +133,11 @@ final class UpdateDatasetTool extends BaseBiTool
 
 	private function legacyExecuteStructured(int $userId, ...$args): array
 	{
+		if (array_key_exists('sql', $args) || array_key_exists('datasetName', $args))
+		{
+			throw new McpException('This field is available only when BI Builder operations are enabled.');
+		}
+
 		Loader::includeModule('biconnector');
 
 		if (!Feature::isBuilderEnabled())

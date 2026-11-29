@@ -2,7 +2,10 @@
 
 namespace Bitrix\BIConnector\Public\Provider\RowRule;
 
+use Bitrix\BIConnector\Access\AccessController;
+use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Internal\Services\RowRule\RowRuleService;
+use Bitrix\BIConnector\Internal\Services\RowRule\RowRuleTextBuilder;
 use Bitrix\Main\Result;
 
 /**
@@ -16,15 +19,33 @@ class RowRuleProvider
 
 	public const DEFAULT_LIMIT = 20;
 	public const MAX_LIMIT = 100;
+	public const TABLE_RULES_LIMIT = 1000;
 
 	private const ORDER_FIELDS = ['id', 'dateCreate', 'dateModify', 'tableCode'];
 	private const DEFAULT_ORDER = ['field' => 'dateModify', 'direction' => 'desc'];
 
 	private readonly RowRuleService $service;
+	private readonly \Closure $tableRightsChecker;
 
-	public function __construct(?RowRuleService $service = null)
+	/**
+	 * @param RowRuleService|null $service
+	 * @param \Closure|null $canEditTableRights Takes a user id: whether the user sets up the rights on tables.
+	 */
+	public function __construct(?RowRuleService $service = null, ?\Closure $canEditTableRights = null)
 	{
 		$this->service = $service ?? new RowRuleService();
+		$this->tableRightsChecker = $canEditTableRights ?? self::canEditTableRights(...);
+	}
+
+	/**
+	 * A used rule is changed and deleted only by those who set up the rights on tables; the administrator of the
+	 * portal passes the check as any right of BI Builder.
+	 */
+	public static function canEditTableRights(int $userId): bool
+	{
+		return $userId > 0
+			&& AccessController::getInstance($userId)->check(ActionDictionary::ACTION_BIC_SETTINGS_EDIT_TABLE_RIGHTS)
+		;
 	}
 
 	/**
@@ -42,22 +63,115 @@ class RowRuleProvider
 			return ['items' => [], 'total' => 0];
 		}
 
-		return $this->service->getList(
+		$list = $this->service->getList(
 			$filter,
 			$this->buildOrder(is_array($request['order'] ?? null) ? $request['order'] : []),
 			$this->normalizeOffset($request['offset'] ?? null),
 			$this->normalizeLimit($request['limit'] ?? null),
 		);
+		$list['items'] = $this->markReadOnly($list['items'], $userId);
+
+		return $list;
 	}
 
 	/**
 	 * @param int $id
+	 * @param int $userId The current user: whether a used rule is read only for them.
 	 *
 	 * @return Result Data: `rule` - the model of the API; ROW_RULE_NOT_FOUND when there is no such rule.
 	 */
-	public function get(int $id): Result
+	public function get(int $id, int $userId = 0): Result
 	{
-		return $this->service->get($id);
+		$result = $this->service->get($id);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		[$model] = $this->markReadOnly([$result->getData()['rule']], $userId);
+
+		return (new Result())->setData(['rule' => $model]);
+	}
+
+	/**
+	 * @param array[] $models Models of the API.
+	 * @param int $userId
+	 *
+	 * @return array[]
+	 */
+	public function markReadOnly(array $models, int $userId): array
+	{
+		$canEditTableRights = null;
+		foreach ($models as &$model)
+		{
+			if (empty($model['isUsed']))
+			{
+				$model['isReadOnly'] = false;
+
+				continue;
+			}
+
+			$canEditTableRights ??= (bool)($this->tableRightsChecker)($userId);
+			$model['isReadOnly'] = !$canEditTableRights;
+		}
+		unset($model);
+
+		return $models;
+	}
+
+	/**
+	 * @param int[] $ids No more than MAX_LIMIT are read.
+	 *
+	 * @return array[] Models of the API of the rules found, by ID ascending; a missing rule is left out.
+	 */
+	public function getByIds(array $ids): array
+	{
+		return $this->service->getByIds(array_slice(array_values($ids), 0, self::MAX_LIMIT));
+	}
+
+	/**
+	 * @param string $tableCode
+	 * @param string $fieldPart A part of the code of the field, in any case; an empty part finds nothing.
+	 * @param int $limit Cut to MAX_LIMIT.
+	 *
+	 * @return array[] Models of the API of the rules of the table, by ID ascending.
+	 */
+	public function searchByField(string $tableCode, string $fieldPart, int $limit = self::MAX_LIMIT): array
+	{
+		if ($tableCode === '' || $fieldPart === '')
+		{
+			return [];
+		}
+
+		return $this->service->searchByField($tableCode, $fieldPart, $this->normalizeLimit($limit));
+	}
+
+	/**
+	 * The first rules of a table for a selector of rules, in one read.
+	 *
+	 * @param string $tableCode
+	 * @param int $limit Cut to TABLE_RULES_LIMIT.
+	 *
+	 * @return array[] Models of the API of the rules of the table, by ID ascending.
+	 */
+	public function getTableRules(string $tableCode, int $limit = self::TABLE_RULES_LIMIT): array
+	{
+		if ($tableCode === '')
+		{
+			return [];
+		}
+
+		return $this->service->getTableRules($tableCode, min(self::TABLE_RULES_LIMIT, max(1, $limit)));
+	}
+
+	/**
+	 * @param array $rule The model of the API.
+	 *
+	 * @return string The rule in one line: the field and the values it lets through; not escaped.
+	 */
+	public function getText(array $rule): string
+	{
+		return (new RowRuleTextBuilder())->build($rule);
 	}
 
 	/**
@@ -70,11 +184,19 @@ class RowRuleProvider
 	{
 		$presetId = (string)($filter['presetId'] ?? '');
 
-		// no rule is assigned to cells yet, so none is in use
-		if ($presetId === self::PRESET_ACTIVE || $this->normalizeBool($filter['isUsed'] ?? null) === true)
+		// the presets of the activity are the same filter as the column "In use"
+		$isUsed = $this->normalizeBool($filter['isUsed'] ?? null);
+		$presetIsUsed = match ($presetId)
+		{
+			self::PRESET_ACTIVE => true,
+			self::PRESET_INACTIVE => false,
+			default => null,
+		};
+		if ($presetIsUsed !== null && $isUsed !== null && $presetIsUsed !== $isUsed)
 		{
 			return null;
 		}
+		$isUsed ??= $presetIsUsed;
 
 		$tableCodes = $this->normalizeList(
 			$filter['tableCode'] ?? null,
@@ -107,6 +229,7 @@ class RowRuleProvider
 			'tableCode' => $tableCodes,
 			'createdById' => $authorIds,
 			'updatedById' => $editorIds,
+			'isUsed' => $isUsed,
 		];
 	}
 

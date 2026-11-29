@@ -10,6 +10,9 @@ use Bitrix\Main\ORM\Fields\StringField;
 
 final class SavedSnapshotTable extends DataManager
 {
+	public const SOURCE_SAVE_AFTER_TRASH = 'save_after_trash';
+	public const SOURCE_FORCESAVE_AFTER_TRASH = 'forcesave_trash';
+
 	public static function getTableName(): string
 	{
 		return 'b_disk_vo_saved_snapshot';

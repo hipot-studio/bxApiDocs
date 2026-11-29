@@ -10,10 +10,12 @@ use Bitrix\Sign\Service\Container;
 final class Feature
 {
 	public const SIGN_COLLAB_INTEGRATION_ENABLED_OPTION = 'SIGN_COLLAB_INTEGRATION_ENABLED';
+	public const SIGNING_PROTOCOL_ENABLED_OPTION = 'SIGNING_PROTOCOL_ENABLED';
 	public const SIGN_B2E_ROBOT_ENABLED_OPTION = 'SIGN_B2E_ROBOT_ENABLED_OPTION';
 	public const SIGN_B2E_BIZPROC_CHAIN_ENABLED_OPTION = 'SIGN_B2E_BIZPROC_CHAIN_ENABLED';
 	public const SIGN_DOCUMENT_MESSAGE_ENABLED_OPTION = 'sign_document_message_enabled';
 	public const SIGN_KEDO_RUN_PROCESS_ENABLED_OPTION = 'SIGN_KEDO_RUN_PROCESS_ENABLED_OPTION';
+	public const SIGN_B2E_GOSKEY_AUTO_REPLACEMENT_ENABLED_OPTION = 'SIGN_B2E_GOSKEY_AUTO_REPLACEMENT_ENABLED';
 	public const SIGN_KEDO_BIZPROC_FLAGS_MIGRATED_TO_MAIN_OPTION = 'SIGN_KEDO_BIZPROC_FLAGS_MIGRATED_TO_MAIN';
 	private static ?self $instance = null;
 
@@ -125,7 +127,7 @@ final class Feature
 	 * the platform: the values that mean off are named, instead of asking the string for its
 	 * truthiness and reading 'N' as on.
 	 *
-	 * Only the bizproc chain and KEDO process flags are read this way: the helper came with those flags.
+	 * Only the bizproc chain, KEDO process and GosKey auto-replacement flags are read this way.
 	 * Reading
 	 * isCollabIntegrationEnabled(), isB2eRobotEnabled() or isDocumentMessageEnabled() through
 	 * it would change how those features behave, an option set to 'N' by hand starting to
@@ -249,6 +251,50 @@ final class Feature
 		}
 	}
 
+	/**
+	 * Whether new processing settings may be created: the wizard of the template and the action that
+	 * saves the settings are the only readers. Processing of a document takes the method from the
+	 * document itself and never asks this, so switching the feature off suspends nothing already sent.
+	 */
+	public function isRepresentativeProcessingEnabled(): bool
+	{
+		return $this->isMainFeatureEnabled(
+			Feature\KedoRepresentativeProcessingFlag::class,
+			null,
+			null,
+			new Main\Config\Feature\Context(null),
+		);
+	}
+
+	/**
+	 * The page of the state of the exchange of KEDO with 1C. The feature has no legacy state of its
+	 * own: the flag of main is the only source, so while nothing is written there the page stays
+	 * closed - a flag answers false by default.
+	 */
+	public function isHcmLinkMonitoringEnabled(): bool
+	{
+		return $this->isMainFeatureEnabled(Feature\KedoHcmLinkMonitoringFlag::class, null);
+	}
+
+	/**
+	 * The hand-out of documents from the wizards of sending. Closed, the wizards send for signing only,
+	 * the way they did before the hand-out came to them.
+	 */
+	public function isHandOutWizardEnabled(): bool
+	{
+		if (!class_exists(Main\Config\Feature::class))
+		{
+			return true;
+		}
+
+		return $this->isMainFeatureEnabled(
+			Feature\KedoHandOutWizardFlag::class,
+			null,
+			null,
+			new Main\Config\Feature\Context(null),
+		);
+	}
+
 	private function areKedoBizprocFlagsMigratedToMain(): bool
 	{
 		return Option::getRealValue(
@@ -334,6 +380,16 @@ final class Feature
 	public function isSafeFolderGroupingAllowed(): bool
 	{
 		return Option::get('sign', 'SAFE_FOLDER_GROUPING_ALLOWED', 'Y') === 'Y';
+	}
+
+	public function isGoskeyAutoReplacementEnabled(): bool
+	{
+		return $this->isOptionEnabled(self::SIGN_B2E_GOSKEY_AUTO_REPLACEMENT_ENABLED_OPTION, true);
+	}
+
+	public function isSigningProtocolEnabled(): bool
+	{
+		return Option::get('sign', self::SIGNING_PROTOCOL_ENABLED_OPTION, 'N') === 'Y';
 	}
 
 	private function read(string $name): mixed

@@ -51,8 +51,8 @@ class VoximplantNumbersComponent extends \CBitrixComponent
 			->setPageSize($pageSize)
 			->initFromUri();
 
-		$cursor = \Bitrix\Main\UserTable::getList([
-			'select' => [
+		$cursor = \Bitrix\Main\UserTable::query()
+			->setSelect([
 				'ID',
 				'LOGIN',
 				'NAME',
@@ -63,13 +63,15 @@ class VoximplantNumbersComponent extends \CBitrixComponent
 				'UF_PHONE_INNER',
 				'UF_VI_BACKPHONE',
 				'UF_VI_PHONE'
-			],
-			'filter' => $this->getFilter(),
-			'order' => ['ID' => 'asc'],
-			'limit' => $nav->getLimit(),
-			'offset' => $nav->getOffset(),
-			'count_total' => true,
-		]);
+			])
+			->setFilter($this->getFilter())
+			->where('REAL_USER', 'expr', true)
+			->setOrder(['ID' => 'asc'])
+			->setLimit($nav->getLimit())
+			->setOffset($nav->getOffset())
+			->countTotal(true)
+			->exec()
+		;
 
 		while ($user = $cursor->fetch())
 		{
@@ -195,7 +197,6 @@ class VoximplantNumbersComponent extends \CBitrixComponent
 
 		$result['=ACTIVE'] = 'Y';
 		$result['!=UF_DEPARTMENT'] = false;
-		$result['=IS_REAL_USER'] = 'Y';
 
 
 		if(is_array($allowedUserIds))

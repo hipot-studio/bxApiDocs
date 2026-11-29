@@ -22,6 +22,7 @@ use Bitrix\Sign\Main\User;
 use Bitrix\Sign\Operation\ChangeDocumentStatus;
 use Bitrix\Sign\Operation\CheckDocumentAccess;
 use Bitrix\Sign\Operation\ConfigureFillAndStart;
+use Bitrix\Sign\Operation\SigningStart;
 use Bitrix\Sign\Operation\Document\RestoreState;
 use Bitrix\Sign\Operation\Document\Validation;
 use Bitrix\Sign\Operation\Document\Blank\Delete;
@@ -47,6 +48,10 @@ use Bitrix\Sign\Type\ProviderCode;
 use Bitrix\Sign\Type\Template;
 use Bitrix\Sign\Type\Template\Visibility;
 use Bitrix\Sign\Type\Document\Version;
+use Bitrix\Sign\Service\Sign\Document\SourceMutationLock;
+use Bitrix\Sign\Service\Sign\Wizard\AcceptedDocumentGuard;
+use Bitrix\Sign\Service\Sign\Wizard\DocumentMutationContext;
+use Bitrix\Sign\Service\Sign\Wizard\ManualDocumentMutationService;
 
 class DocumentService
 {
@@ -59,6 +64,16 @@ class DocumentService
 	public const ERROR_DOCUMENT_SAVE_FAILED = 'DOCUMENT_SAVE_FAILED';
 
 	private const DOCUMENT_NAME_LENGTH_LIMIT = 100;
+	private const WIZARD_STATUS_EFFECT_BITS = [
+		'module_event' => 1,
+		'legal_log' => 2,
+		'hr_message' => 4,
+		'crm_status' => 8,
+		'invite_cards' => 16,
+		'pull' => 32,
+		'chat' => 64,
+		'analytics' => 128,
+	];
 	public const ERROR_CODE_DOCUMENT_IN_FINAL_STATUS = 'DOCUMENT_IN_FINAL_STATUS';
 	public const ERROR_CODE_DOCUMENT_NOT_INITIATED_BY_COMPANY = 'DOCUMENT_NOT_INITIATED_BY_COMPANY';
 	public const ERROR_CODE_DOCUMENT_NOT_B2E = 'DOCUMENT_NOT_B2E';
@@ -77,6 +92,16 @@ class DocumentService
 	private readonly BlockRepository $blockRepository;
 	private readonly Service\Integration\HumanResources\StructureNodeService $structureNodeService;
 	private readonly Service\Integration\Disk\DiskService $diskService;
+	private readonly Service\HandOut\HandOutDocumentService $handOutDocumentService;
+	private AcceptedDocumentGuard $acceptedDocumentGuard;
+	private readonly SourceMutationLock $sourceMutationLock;
+	private int $acceptedDocumentGuardDepth = 0;
+	/** @var array<int, string> */
+	private array $activeMutationTokens = [];
+	/** @var array<int, DocumentMutationContext> */
+	private array $activeMutationContexts = [];
+	private ?DocumentMutationContext $activeConfigureMutationContext = null;
+	private readonly ?\Closure $profileFieldUpdater;
 
 	public function __construct(
 		?DocumentRepository $documentRepository = null,
@@ -92,6 +117,10 @@ class DocumentService
 		?TemplateFolderRelationRepository $templateFolderRelationRepository = null,
 		?Service\Integration\Disk\DiskService $diskService = null,
 		?Document\Entity\Factory $documentEntityFactory = null,
+		?Service\HandOut\HandOutDocumentService $handOutDocumentService = null,
+		?AcceptedDocumentGuard $acceptedDocumentGuard = null,
+		?callable $profileFieldUpdater = null,
+		?SourceMutationLock $sourceMutationLock = null,
 	)
 	{
 		$container = Container::instance();
@@ -110,6 +139,12 @@ class DocumentService
 		$this->blockRepository = $container->getBlockRepository();
 		$this->structureNodeService = Service\Container::instance()->getHumanResourcesStructureNodeService();
 		$this->diskService = $diskService ?? $container->getDiskService();
+		$this->handOutDocumentService = $handOutDocumentService ?? $container->getHandOutDocumentService();
+		$this->acceptedDocumentGuard = $acceptedDocumentGuard ?? new AcceptedDocumentGuard();
+		$this->sourceMutationLock = $sourceMutationLock ?? new SourceMutationLock();
+		$this->profileFieldUpdater = $profileFieldUpdater === null
+			? null
+			: \Closure::fromCallable($profileFieldUpdater);
 	}
 
 	/**
@@ -128,6 +163,7 @@ class DocumentService
 	 * @param int $blankId
 	 * @param string $title
 	 * @param bool|null $checkPermission null keeps the permission check configured for the service
+	 * @param bool $appendDate
 	 *
 	 * @return \Bitrix\Main\Result
 	 */
@@ -144,6 +180,7 @@ class DocumentService
 		?BindingCollection $bindings = null,
 		?Item\Document\CreationSource $creationSource = null,
 		?bool $checkPermission = null,
+		bool $appendDate = true,
 	): Main\Result
 	{
 		$result = new Main\Result();
@@ -180,8 +217,7 @@ class DocumentService
 
 		$documentItem->dateSignUntil = $blank->scenario === Type\BlankScenario::B2B
 			? null
-			: $this->signUntilService->calcDefaultSignUntilDate(new DateTime())
-		;
+			: $this->signUntilService->calcDefaultSignUntilDate(new DateTime());
 
 		if ($blank->scenario === Type\BlankScenario::B2B && $chatId)
 		{
@@ -217,7 +253,15 @@ class DocumentService
 			$template = $createTemplateResult->template;
 		}
 
-		$result = $this->insertToDB($title, $blank, $documentItem, $createdById, $bindings, $checkPermission);
+		$result = $this->insertToDB(
+			$title,
+			$blank,
+			$documentItem,
+			$createdById,
+			$bindings,
+			$checkPermission,
+			$appendDate,
+		);
 
 		if (!$result->isSuccess())
 		{
@@ -225,7 +269,8 @@ class DocumentService
 		}
 
 		$apiDocument = Service\Container::instance()
-			->getApiDocumentService();
+			->getApiDocumentService()
+		;
 
 		$documentRegisterRequest = new Item\Api\Document\RegisterRequest(
 			lang: $documentItem->langId,
@@ -283,7 +328,7 @@ class DocumentService
 	 */
 	public function modifyTitle(string $uid, string $title): Main\Result
 	{
-		$result = new Main\Result;
+		$result = new Main\Result();
 		if ($title === '')
 		{
 			return $result->addError(new Main\Error('Title is empty'));
@@ -294,9 +339,42 @@ class DocumentService
 		{
 			return $result->addError(new Main\Error('Document not found'));
 		}
+		if ($this->shouldGuardDocumentWrite($document->id))
+		{
+			$result = $this->guardDocumentWrite(
+				$document,
+				fn(): Main\Result => $this->saveTitle($uid, $title),
+			);
+		}
+		else
+		{
+			$result = $this->saveTitle($uid, $title);
+		}
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		$currentDocument = $this->documentRepository->getByUid($uid);
+		if ($currentDocument !== null)
+		{
+			$this->refreshSmartDocumentTitle($currentDocument);
+		}
+
+		return $result;
+	}
+
+	private function saveTitle(string $uid, string $title): Main\Result
+	{
+		$result = new Main\Result();
+		$document = $this->documentRepository->getByUid($uid);
+		if ($document === null)
+		{
+			return $result->addError(new Main\Error('Document not found'));
+		}
 
 		$document->title = $title;
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document);
 		if (!$updateResult->isSuccess())
 		{
 			return $result->addError(new Main\Error('Error when trying to save document'));
@@ -322,8 +400,6 @@ class DocumentService
 			}
 		}
 
-		$this->refreshSmartDocumentTitle($document);
-
 		return $result;
 	}
 
@@ -337,12 +413,11 @@ class DocumentService
 			return (string)$item->title;
 		}
 
-		$number =
-			Application::getInstance()->getLicense()->getRegion() !== 'ru'
+		$number
+			= Application::getInstance()->getLicense()->getRegion() !== 'ru'
 			&& (string)$smartDocument?->getNumber() !== ''
 				? $smartDocument->getNumber()
-				: $item->externalId
-		;
+				: $item->externalId;
 
 		return match (Application::getInstance()->getLicense()->getRegion())
 		{
@@ -381,8 +456,7 @@ class DocumentService
 
 		return $smartDocument->setTitle($title)
 			? $result
-			: $result->addError(new Main\Error('Error when trying to save smart document title'))
-		;
+			: $result->addError(new Main\Error('Error when trying to save smart document title'));
 	}
 
 	public function getComposedTitleByDocument(Item\Document $item): string
@@ -434,7 +508,7 @@ class DocumentService
 	 */
 	public function modifyLangId(string $uid, string $langId): Main\Result
 	{
-		$result = new Main\Result;
+		$result = new Main\Result();
 		if ($langId === '')
 		{
 			return $result->addError(new Main\Error('Lang id is empty'));
@@ -445,9 +519,13 @@ class DocumentService
 		{
 			return $result->addError(new Main\Error('Document not found'));
 		}
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite($document, fn(): Main\Result => $this->modifyLangId($uid, $langId));
+		}
 
 		$document->langId = $langId;
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document);
 		if (!$updateResult->isSuccess())
 		{
 			return $result->addError(new Main\Error('Error when trying to save document'));
@@ -467,7 +545,7 @@ class DocumentService
 	 */
 	public function modifyInitiator(string $uid, string $initiator): Main\Result
 	{
-		$result = new Main\Result;
+		$result = new Main\Result();
 		if ($initiator === '')
 		{
 			return $result->addError(new Main\Error('Initiator is empty'));
@@ -478,9 +556,13 @@ class DocumentService
 		{
 			return $result->addError(new Main\Error('Document not found'));
 		}
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite($document, fn(): Main\Result => $this->modifyInitiator($uid, $initiator));
+		}
 
 		$document->initiator = $initiator;
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document);
 		if (!$updateResult->isSuccess())
 		{
 			return $result->addError(new Main\Error('Error when trying to save document'));
@@ -503,6 +585,13 @@ class DocumentService
 		{
 			return $result->addError(new Main\Error('Document not found'));
 		}
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite(
+				$document,
+				fn(): Main\Result|CreateDocumentResult => $this->modifyInitiatedByType($uid, $initiatedByType),
+			);
+		}
 		if ($document->initiatedByType === $initiatedByType)
 		{
 			return $result;
@@ -523,7 +612,7 @@ class DocumentService
 			$document->hcmLinkDateSettingId = 0;
 			$document->hcmLinkExternalIdSettingId = 0;
 		}
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document);
 		if (!$updateResult->isSuccess())
 		{
 			return $result->addError(new Main\Error('Error when trying to save document'));
@@ -577,6 +666,20 @@ class DocumentService
 		{
 			return $result->addError(new Main\Error('Document not found'));
 		}
+		$ordinaryB2B = $this->isOrdinaryB2BMutation($document);
+		if (
+			$document->id !== null
+			&& !isset($this->activeMutationTokens[$document->id])
+			&& !isset($this->activeMutationContexts[$document->id])
+			&& !$ordinaryB2B
+		)
+		{
+			return $this->runWithDocumentMutation($document, fn(): Main\Result => $this->modifyRepresentativeId(
+				$documentUid,
+				$representativeId,
+				$entityType,
+			));
+		}
 
 		if (Main\UserTable::getCount(['=ID' => $representativeId]) < 1 && $entityType === Type\Member\EntityType::COMPANY)
 		{
@@ -593,7 +696,7 @@ class DocumentService
 
 		$document->representativeId = $representativeId;
 
-		return $this->documentRepository->update($document);
+		return $this->updateDocumentWithMutationFence($document, $ordinaryB2B);
 	}
 
 	public function modifyCompany(string $documentUid, string $companyUid, int $companyEntityId): Main\Result
@@ -610,10 +713,18 @@ class DocumentService
 		{
 			return $result->addError(new Main\Error('Document not found'));
 		}
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite($document, fn(): Main\Result => $this->modifyCompany(
+				$documentUid,
+				$companyUid,
+				$companyEntityId,
+			));
+		}
 
 		$document->companyUid = $companyUid;
 		$document->companyEntityId = $companyEntityId;
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document);
 		if (!$updateResult->isSuccess())
 		{
 			return $result->addError(new Main\Error('Error when trying to save document'));
@@ -624,6 +735,14 @@ class DocumentService
 
 	public function modifyProviderCode(Item\Document $document, string $providerCode): Main\Result
 	{
+		if ($document->companyUid === null && $this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite(
+				$document,
+				fn(): Main\Result => $this->modifyProviderCode($document, $providerCode),
+			);
+		}
+
 		$result = new Main\Result();
 		if (!Type\ProviderCode::isValid($providerCode))
 		{
@@ -645,6 +764,14 @@ class DocumentService
 	 */
 	public function modifyProviderCodeForSingleDocument(Item\Document $document, string $providerCode): Main\Result
 	{
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite(
+				$document,
+				fn(): Main\Result => $this->modifyProviderCodeForSingleDocument($document, $providerCode),
+			);
+		}
+
 		if (!$this->canBeChanged($document))
 		{
 			return (new Main\Result())->addError(new Main\Error('Document cannot be changed'));
@@ -673,6 +800,13 @@ class DocumentService
 		if (!$validationResult->isSuccess())
 		{
 			return $validationResult;
+		}
+		if ($document->id !== null && $this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite(
+				$document,
+				fn(): Main\Result => $this->modifyInviteMessage($document, $message),
+			);
 		}
 
 		$guardResult = $this->checkInviteMessageCanBeStored($document);
@@ -718,6 +852,19 @@ class DocumentService
 		if (!$validationResult->isSuccess())
 		{
 			return $validationResult;
+		}
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			$documentIds = $documents->listIdsWithoutNull();
+			if ($documentIds !== [])
+			{
+				return $this->acceptedDocumentGuard->withDocumentLocks(
+					$documentIds,
+					fn(): Main\Result => $this->runGuardedWrite(
+						fn(): Main\Result => $this->modifyInviteMessageForDocuments($documents, $message),
+					),
+				);
+			}
 		}
 
 		$guardResult = $this->checkInviteMessageCanBeStoredForDocuments($documents);
@@ -854,7 +1001,12 @@ class DocumentService
 
 	public function update(Item\Document $document): Main\Result
 	{
-		return $this->documentRepository->update($document);
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite($document, fn(): Main\Result => $this->update($document));
+		}
+
+		return $this->updateDocumentWithMutationFence($document);
 	}
 
 	private function insertToDB(
@@ -864,6 +1016,7 @@ class DocumentService
 		int $createdById = 0,
 		?BindingCollection $bindings = null,
 		?bool $checkPermission = null,
+		bool $appendDate = true,
 	): Main\Result
 	{
 		// backward compatibility
@@ -877,7 +1030,13 @@ class DocumentService
 			$documentItem->createdById = $createdById;
 		}
 
-		if ((int)$documentItem->entityId === 0 && !$documentItem->isTemplated())
+		// A hand-out document only carries a filled copy to its recipients and is never signed, so it
+		// gets neither a CRM element nor a registration event on its timeline. The templated branch
+		// cannot stand in for it: being a template changes the permission model of the document.
+		$isHandOutDocument = $this->handOutDocumentService->isHandOutDocument($documentItem);
+		$withCrmElement = !$documentItem->isTemplated() && !$isHandOutDocument;
+
+		if ((int)$documentItem->entityId === 0 && $withCrmElement)
 		{
 			$result = $this->documentEntityFactory->createNewEntity(
 				$documentItem,
@@ -892,7 +1051,7 @@ class DocumentService
 		}
 
 		$entity = null;
-		if (!$documentItem->isTemplated())
+		if ($withCrmElement)
 		{
 			$entity = $this->documentEntityFactory->getByDocument($documentItem);
 			if ($entity === null && $documentItem->entityType)
@@ -901,7 +1060,7 @@ class DocumentService
 			}
 		}
 
-		$documentTitle = $this->makeDocumentTitle($title, $blank, $entity);
+		$documentTitle = $this->makeDocumentTitle($title, $blank, $entity, $appendDate);
 
 		// linked smart-document also needs to be renamed
 		if ($documentTitle !== $entity?->getTitle())
@@ -917,17 +1076,29 @@ class DocumentService
 		$documentItem->blankId = $blank->id;
 		$documentItem->initiator = $this->createInitiatorName($notB2e);
 
-		/* @todo Default scenarios for these type of scenarios, change logic when other scenarios are going to be implemented */
-		$documentItem->scenario = match ($documentItem->entityType) {
-			Type\Document\EntityType::SMART_B2E => Type\DocumentScenario::DSS_SECOND_PARTY_MANY_MEMBERS,
-			default => Type\DocumentScenario::SIMPLE_SIGN_MANY_PARTIES_ONE_MEMBERS,
-		};
+		if ($isHandOutDocument)
+		{
+			// One party holding every recipient is the shape of a hand-out, and the signing service
+			// checks the scenario against it. The scenario derived from the entity type gives the
+			// opposite shape - one member per party - and the configuration would be refused.
+			$documentItem->scenario = Type\DocumentScenario::SIMPLE_SIGN_ONE_PARTY_MANY_MEMBERS;
+			$documentItem->parties = 1;
+		}
+		else
+		{
+			/* @todo Default scenarios for these type of scenarios, change logic when other scenarios are going to be implemented */
+			$documentItem->scenario = match ($documentItem->entityType) {
+				Type\Document\EntityType::SMART_B2E => Type\DocumentScenario::DSS_SECOND_PARTY_MANY_MEMBERS,
+				default => Type\DocumentScenario::SIMPLE_SIGN_MANY_PARTIES_ONE_MEMBERS,
+			};
+		}
 		$documentItem->version = Version::CURRENT;
 
 		$documentItem->entityTypeId = EntityType::getEntityTypeIdByType($documentItem->entityType);
 		$addResult = Service\Container::instance()
 			->getDocumentRepository()
-			->add($documentItem);
+			->add($documentItem)
+		;
 
 		if (!$addResult->isSuccess())
 		{
@@ -944,7 +1115,7 @@ class DocumentService
 			}
 		}
 
-		if (!$documentItem->isTemplated())
+		if ($withCrmElement)
 		{
 			$eventData = new EventData();
 			$eventData
@@ -1010,6 +1181,13 @@ class DocumentService
 			}
 		}
 
+		// the last resort reads the user of the request, and a pass of an agent has none: the name is
+		// left empty there rather than the registration of the document dying on a user that is absent
+		if (Main\Engine\CurrentUser::get()->getId() === null)
+		{
+			return '';
+		}
+
 		return User::getCurrentUserName();
 	}
 
@@ -1047,11 +1225,59 @@ class DocumentService
 		bool $autoDetectType = false,
 	): Main\Result
 	{
+		$document = isset($this->documentRepository) ? $this->documentRepository->getByUid($uid) : null;
+		if ($document !== null && $this->isOrdinaryB2BMutation($document))
+		{
+			return $this->sourceMutationLock->run(
+				(string)$document->uid,
+				fn(): Main\Result => $this->changeBlankInternal(
+					$uid, $blankId, $copyBlocksFromPreviousBlank, $deleteOldBlank, $autoDetectType,
+				),
+			);
+		}
+
+		return $this->changeBlankInternal($uid, $blankId, $copyBlocksFromPreviousBlank, $deleteOldBlank, $autoDetectType);
+	}
+
+	private function changeBlankInternal(
+		string $uid,
+		int $blankId,
+		bool $copyBlocksFromPreviousBlank = false,
+		bool $deleteOldBlank = true,
+		bool $autoDetectType = false,
+	): Main\Result
+	{
 		['document' => $document, 'blank' => $blank, 'result' => $extractionResult] = $this->extractDocumentAndBlank($uid, $blankId);
 
 		if (!$extractionResult->isSuccess())
 		{
 			return $extractionResult;
+		}
+		$ordinaryB2B = $this->isOrdinaryB2BMutation($document);
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			$result = $this->guardDocumentWrite($document, fn(): Main\Result => $this->changeBlankInternal(
+				$uid,
+				$blankId,
+				$copyBlocksFromPreviousBlank,
+				$deleteOldBlank,
+				$autoDetectType,
+			), $ordinaryB2B);
+			$blankToDelete = $result->getData()['blankToDelete'] ?? null;
+			if ($result->isSuccess() && $blankToDelete instanceof Item\Blank)
+			{
+				$deleteResult = $this->deleteBlankWithFencedDatabaseRecords(
+					$document,
+					$blankToDelete,
+					$autoDetectType,
+				);
+				if (!$deleteResult->isSuccess())
+				{
+					$result->addErrors($deleteResult->getErrors());
+				}
+			}
+
+			return $result;
 		}
 
 		if (
@@ -1128,7 +1354,7 @@ class DocumentService
 		$document->blankId = $blankId;
 		try
 		{
-			$result = $this->documentRepository->update($document);
+			$result = $this->updateDocumentWithMutationFence($document);
 		}
 		catch (\Throwable $exception)
 		{
@@ -1136,7 +1362,7 @@ class DocumentService
 		}
 		if (!$result->isSuccess())
 		{
-			$rollbackResult = $this->rollbackBlankChange($document, $oldBlankId);
+			$rollbackResult = $this->rollbackBlankChange($document, $oldBlankId, $ordinaryB2B);
 			$result->addErrors($rollbackResult->getErrors());
 
 			return $result->setData([
@@ -1145,22 +1371,32 @@ class DocumentService
 			]);
 		}
 
-		if ($deleteOldBlank)
-		{
-			$result = (new Delete($oldBlank))->launch();
-			$skippableErrors = [Delete::ERROR_BLANK_USED_IN_DOCUMENTS, Delete::ERROR_BLANK_USED_FOR_RESENT_DOCUMENTS];
-			$isErrorSkippable = in_array($result->getError()?->getCode(), $skippableErrors, true);
-
-			if (!$result->isSuccess() && !$isErrorSkippable)
-			{
-				return $result;
-			}
-		}
-
 		return \Bitrix\Sign\Result\Result::createByData([
 			'document' => $document,
 			'oldBlankId' => $oldBlankId,
+			'blankToDelete' => $deleteOldBlank ? $oldBlank : null,
 		]);
+	}
+
+	private function deleteBlankWithFencedDatabaseRecords(
+		Item\Document $document,
+		Item\Blank $blank,
+		bool $skipForTemplateCheck,
+	): Main\Result
+	{
+		$operation = new Delete($blank, $skipForTemplateCheck);
+		$result = $this->guardDocumentWrite($document, fn(): Main\Result => $operation->deleteDatabaseRecords());
+		$skippableErrors = [Delete::ERROR_BLANK_USED_IN_DOCUMENTS, Delete::ERROR_BLANK_USED_FOR_RESENT_DOCUMENTS];
+		if (!$result->isSuccess() && in_array($result->getError()?->getCode(), $skippableErrors, true))
+		{
+			return new Main\Result();
+		}
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		return $operation->cleanupFiles($result->getData()['fileIds'] ?? []);
 	}
 
 	/**
@@ -1173,15 +1409,94 @@ class DocumentService
 		bool $autoDetectType = false,
 	): Main\Result
 	{
+		$document = isset($this->documentRepository) ? $this->documentRepository->getByUid($documentUid) : null;
+		if ($document !== null && $this->isOrdinaryB2BMutation($document))
+		{
+			return $this->sourceMutationLock->run(
+				(string)$document->uid,
+				fn(): Main\Result => $this->changeBlankAndUploadInternal(
+					$documentUid, $newBlankId, $copyBlocksFromPreviousBlank, $autoDetectType,
+				),
+			);
+		}
+
+		return $this->changeBlankAndUploadInternal($documentUid, $newBlankId, $copyBlocksFromPreviousBlank, $autoDetectType);
+	}
+
+	private function changeBlankAndUploadInternal(
+		string $documentUid,
+		int $newBlankId,
+		bool $copyBlocksFromPreviousBlank = false,
+		bool $autoDetectType = false,
+	): Main\Result
+	{
+		$ordinaryB2B = false;
+		if (isset($this->documentRepository))
+		{
+			$document = $this->documentRepository->getByUid($documentUid);
+			$ordinaryB2B = $document !== null && $this->isOrdinaryB2BMutation($document);
+			if (
+				$document?->id !== null
+				&& !isset($this->activeMutationTokens[$document->id])
+				&& !isset($this->activeMutationContexts[$document->id])
+				&& !$ordinaryB2B
+			)
+			{
+				return $this->runWithDocumentMutation(
+					$document,
+					fn(): Main\Result => $this->changeBlankAndUploadInternal(
+						$documentUid,
+						$newBlankId,
+						$copyBlocksFromPreviousBlank,
+						$autoDetectType,
+					),
+					DocumentMutationContext::KIND_CHANGE_BLANK,
+					[
+						'documentUid' => $documentUid,
+						'oldBlankId' => $document->blankId,
+						'newBlankId' => $newBlankId,
+						'copyBlocksFromPreviousBlank' => $copyBlocksFromPreviousBlank ? 1 : 0,
+						'autoDetectType' => $autoDetectType ? 1 : 0,
+					],
+				);
+			}
+			$resolvedContext = $document?->id === null
+				? null
+				: ($this->activeMutationContexts[$document->id] ?? null);
+			if ($resolvedContext?->phase === DocumentMutationContext::PHASE_EXTERNAL_APPLIED)
+			{
+				$expectedBlankId = (int)($resolvedContext->details['newBlankId'] ?? 0);
+				if ($expectedBlankId > 0 && $document->blankId !== $expectedBlankId)
+				{
+					$attach = $this->changeBlankInternal(
+						$documentUid,
+						$expectedBlankId,
+						(bool)($resolvedContext->details['copyBlocksFromPreviousBlank'] ?? false),
+						deleteOldBlank: false,
+						autoDetectType: (bool)($resolvedContext->details['autoDetectType'] ?? false),
+					);
+					if (!$attach->isSuccess())
+					{
+						return $attach;
+					}
+				}
+
+				return $this->uploadInternal($documentUid, true);
+			}
+		}
+
 		try
 		{
-			$changeBlankResult = $this->changeBlank(
+			$changeBlank = fn(): Main\Result => $this->changeBlankInternal(
 				$documentUid,
 				$newBlankId,
 				$copyBlocksFromPreviousBlank,
 				deleteOldBlank: false,
 				autoDetectType: $autoDetectType,
 			);
+			$changeBlankResult = $ordinaryB2B
+				? $this->acceptedDocumentGuard->withOrdinaryB2BDocumentLocks($document->id, $changeBlank)
+				: $changeBlank();
 		}
 		catch (\Throwable $exception)
 		{
@@ -1191,6 +1506,16 @@ class DocumentService
 		{
 			if (!($changeBlankResult->getData()['preserveNewBlank'] ?? false))
 			{
+				if ($ordinaryB2B)
+				{
+					$checkpoint = $this->checkActiveMutationLease($document, true);
+					if (!$checkpoint->isSuccess())
+					{
+						return $changeBlankResult->addErrors($checkpoint->getErrors())->setData(
+							array_replace($changeBlankResult->getData(), ['preserveNewBlank' => true]),
+						);
+					}
+				}
 				$this->tryDeleteBlank(
 					$newBlankId,
 					skipForTemplateCheck: true,
@@ -1218,19 +1543,35 @@ class DocumentService
 		{
 			try
 			{
-				$uploadResult = $this->upload($document->uid);
+				$checkpoint = $this->checkActiveMutationLease($document, $ordinaryB2B);
+				$uploadResult = $checkpoint->isSuccess() ? $this->uploadInternal($document->uid) : $checkpoint;
 			}
 			catch (\Throwable $exception)
 			{
-				$uploadResult = (new Main\Result())->addError(Main\Error::createFromThrowable($exception));
+				$uploadResult = (new Main\Result())
+					->addError(Main\Error::createFromThrowable($exception))
+					->setData(['mutationOutcomeUnknown' => true])
+				;
 			}
 		}
 
 		if (!$uploadResult->isSuccess())
 		{
-			$rollbackResult = $this->rollbackBlankChange($document, $oldBlankId);
+			if (($uploadResult->getData()['mutationOutcomeUnknown'] ?? false) === true)
+			{
+				return $uploadResult;
+			}
+			$rollbackResult = $this->rollbackBlankChange($document, $oldBlankId, $ordinaryB2B);
 			if ($rollbackResult->isSuccess() && $newBlankId !== $oldBlankId)
 			{
+				if ($ordinaryB2B)
+				{
+					$checkpoint = $this->checkActiveMutationLease($document, true);
+					if (!$checkpoint->isSuccess())
+					{
+						return $result->addErrors($uploadResult->getErrors())->addErrors($checkpoint->getErrors());
+					}
+				}
 				$this->tryDeleteBlank($newBlankId, skipForTemplateCheck: true, preserveFilesFromBlankId: $oldBlankId);
 			}
 
@@ -1239,6 +1580,11 @@ class DocumentService
 
 		if ($oldBlankId !== null && $oldBlankId !== $document->blankId)
 		{
+			$checkpoint = $this->checkActiveMutationLease($document, $ordinaryB2B);
+			if (!$checkpoint->isSuccess())
+			{
+				return $checkpoint;
+			}
 			try
 			{
 				if ($document->id !== null)
@@ -1268,7 +1614,11 @@ class DocumentService
 		return \Bitrix\Sign\Result\Result::createByData(['document' => $document]);
 	}
 
-	private function rollbackBlankChange(Item\Document $document, ?int $oldBlankId): Main\Result
+	private function rollbackBlankChange(
+		Item\Document $document,
+		?int $oldBlankId,
+		bool $requireOrdinaryB2B = false,
+	): Main\Result
 	{
 		if ($oldBlankId === null)
 		{
@@ -1280,7 +1630,13 @@ class DocumentService
 		$document->blankId = $oldBlankId;
 		try
 		{
-			$result = $this->documentRepository->update($document);
+			$result = $requireOrdinaryB2B
+				? $this->guardDocumentWrite(
+					$document,
+					fn(): Main\Result => $this->documentRepository->update($document),
+					true,
+				)
+				: $this->updateDocumentWithMutationFence($document);
 		}
 		catch (\Throwable $exception)
 		{
@@ -1357,12 +1713,30 @@ class DocumentService
 	 */
 	public function modifyDateSignUntil(string $uid, ?Main\Type\DateTime $dateSignUntil): Main\Result
 	{
-		$result = new Main\Result;
+		$result = new Main\Result();
 		$document = $this->documentRepository->getByUid($uid);
 
 		if (!$document)
 		{
 			return $result->addError(new Main\Error('Document not found'));
+		}
+		$ordinaryB2B = $this->isOrdinaryB2BMutation($document);
+		if (
+			$document->id !== null
+			&& !isset($this->activeMutationTokens[$document->id])
+			&& !isset($this->activeMutationContexts[$document->id])
+			&& !$ordinaryB2B
+		)
+		{
+			return $this->runWithDocumentMutation(
+				$document,
+				fn(): Main\Result => $this->modifyDateSignUntil($uid, $dateSignUntil),
+				DocumentMutationContext::KIND_DATE_SIGN_UNTIL,
+				[
+					'documentUid' => $uid,
+					'dateSignUntilTimestamp' => $dateSignUntil?->getTimestamp(),
+				],
+			);
 		}
 
 		$document->dateSignUntil = $dateSignUntil;
@@ -1373,15 +1747,68 @@ class DocumentService
 			return $validationResult;
 		}
 
-		$api = Service\Container::instance()->getApiDocumentService();
-		$request = new Item\Api\Document\ModifyDateSignUntilRequest($document->uid, $document->dateSignUntil->getTimestamp());
-		$response = $api->modifyDateSignUntil($request);
-		if (!$response->isSuccess())
+		$externalAlreadyApplied = $document->id !== null
+			&& ($this->activeMutationContexts[$document->id] ?? null)?->phase
+				=== DocumentMutationContext::PHASE_EXTERNAL_APPLIED;
+		if (!$externalAlreadyApplied)
 		{
-			return (new Main\Result())->addErrors($response->getErrors());
+			$api = Service\Container::instance()->getApiDocumentService();
+			$request = new Item\Api\Document\ModifyDateSignUntilRequest($document->uid, $document->dateSignUntil->getTimestamp());
+			$lease = $this->checkActiveMutationLease($document, $ordinaryB2B);
+			if (!$lease->isSuccess())
+			{
+				return $lease;
+			}
+			$response = $api->modifyDateSignUntil($request);
+			if (!$response->isSuccess())
+			{
+				return (new Main\Result())->addErrors($response->getErrors());
+			}
 		}
 
-		return $this->saveDateSignUntilTakenByService($document);
+		$saveResult = $this->guardDocumentWrite(
+			$document,
+			function() use ($document): Main\Result {
+				$current = $document->id === null ? null : $this->documentRepository->getById($document->id);
+				if ($current === null)
+				{
+					return self::makeDateSignUntilNotSavedResult();
+				}
+				$current->dateSignUntil = $document->dateSignUntil;
+
+				return $this->saveDateSignUntilTakenByService($current);
+			},
+			$ordinaryB2B,
+		);
+		if (!$saveResult->isSuccess())
+		{
+			if (Item\Document\Configure\Step::isExternalApplied($saveResult))
+			{
+				$saveResult->setData($saveResult->getData() + ['mutationOutcomeUnknown' => true]);
+			}
+
+			return $saveResult;
+		}
+
+		$checkpoint = $this->checkActiveMutationLease($document, $ordinaryB2B);
+		if (!$checkpoint->isSuccess())
+		{
+			return $checkpoint;
+		}
+		try
+		{
+			$this->fireDocumentUpdatedTimelineEvent($document);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->logDocumentFailure(
+				'Failed to emit the update event of {documentUid}: {errorsText}',
+				$document,
+				$exception,
+			);
+		}
+
+		return $saveResult;
 	}
 
 	/**
@@ -1396,7 +1823,7 @@ class DocumentService
 	{
 		try
 		{
-			$updateResult = $this->documentRepository->update($document);
+			$updateResult = $this->updateDocumentWithMutationFence($document);
 		}
 		catch (\Throwable $exception)
 		{
@@ -1412,19 +1839,6 @@ class DocumentService
 		if (!$updateResult->isSuccess())
 		{
 			return self::makeDateSignUntilNotSavedResult();
-		}
-
-		try
-		{
-			$this->fireDocumentUpdatedTimelineEvent($document);
-		}
-		catch (\Throwable $exception)
-		{
-			$this->logDocumentFailure(
-				'Failed to emit the update event of {documentUid}: {errorsText}',
-				$document,
-				$exception,
-			);
 		}
 
 		return $updateResult;
@@ -1461,7 +1875,24 @@ class DocumentService
 	 *
 	 * @return \Bitrix\Main\Result
 	 */
-	public function upload(string $uid, bool $skipReuse = false): Main\Result
+	public function upload(
+		string $uid,
+		bool $skipReuse = false,
+	): Main\Result
+	{
+		$document = isset($this->documentRepository) ? $this->documentRepository->getByUid($uid) : null;
+		if ($document !== null && $this->isOrdinaryB2BMutation($document))
+		{
+			return $this->sourceMutationLock->run(
+				(string)$document->uid,
+				fn(): Main\Result => $this->uploadInternal($uid, $skipReuse),
+			);
+		}
+
+		return $this->uploadInternal($uid, $skipReuse);
+	}
+
+	private function uploadInternal(string $uid, bool $skipReuse = false): Main\Result
 	{
 		['document' => $document, 'blank' => $blank, 'result' => $extractionResult] = $this->extractDocumentAndBlank(
 			$uid,
@@ -1470,17 +1901,65 @@ class DocumentService
 		{
 			return $extractionResult;
 		}
+		$ordinaryB2B = $this->isOrdinaryB2BMutation($document);
+		if (
+			$document->id !== null
+			&& !isset($this->activeMutationTokens[$document->id])
+			&& !isset($this->activeMutationContexts[$document->id])
+			&& !$ordinaryB2B
+		)
+		{
+			return $this->runWithDocumentMutation(
+				$document,
+				fn(): Main\Result => $this->uploadInternal($uid, $skipReuse),
+				DocumentMutationContext::KIND_UPLOAD,
+				[
+					'documentUid' => $uid,
+					'newBlankId' => $document->blankId,
+					'skipReuse' => $skipReuse ? 1 : 0,
+				],
+			);
+		}
+		if (
+			$document->id !== null
+			&& ($this->activeMutationContexts[$document->id] ?? null)?->phase
+				=== DocumentMutationContext::PHASE_EXTERNAL_APPLIED
+		)
+		{
+			return $this->saveUploadedStatus($document, $ordinaryB2B);
+		}
 
 		if (!$skipReuse)
 		{
-			$reuseResult = $this->reuse($document->uid, $blank->getId());
+			$reuseResult = $this->reuse(
+				$document->uid,
+				$blank->getId(),
+				$this->activeMutationContexts[$document->id] ?? null,
+				$ordinaryB2B ? $document->id : null,
+			);
+			if (
+				!$reuseResult->isSuccess()
+				&& $reuseResult->getError()?->getCode() === AcceptedDocumentGuard::ERROR_OPERATION_MISMATCH
+			)
+			{
+				return $reuseResult;
+			}
 			if ($reuseResult->isSuccess())
 			{
-				$operation = new ChangeDocumentStatus($document, Type\DocumentStatus::UPLOADED);
-				return $operation
-					->launch()
-					->setData(['document' => $operation->getDocument()])
-				;
+				$saveResult = $this->saveUploadedStatus($document, $ordinaryB2B);
+				if (
+					!$saveResult->isSuccess()
+					&& $document->id !== null
+					&& isset($this->activeMutationContexts[$document->id])
+				)
+				{
+					$saveResult->setData(array_replace(
+						$saveResult->getData(),
+						['mutationOutcomeUnknown' => true],
+					));
+				}
+
+				return $saveResult;
 			}
 		}
 
@@ -1505,6 +1984,11 @@ class DocumentService
 		$apiDocument = Service\Container::instance()
 			->getApiDocumentService()
 		;
+		$lease = $this->checkActiveMutationLease($document, $ordinaryB2B);
+		if (!$lease->isSuccess())
+		{
+			return $lease;
+		}
 		$documentUploadResponse = $apiDocument->upload($documentUploadRequest);
 
 		if (!$documentUploadResponse->isSuccess())
@@ -1512,11 +1996,78 @@ class DocumentService
 			return (new Main\Result())->addErrors($documentUploadResponse->getErrors());
 		}
 
-		$operation = new ChangeDocumentStatus($document, Type\DocumentStatus::UPLOADED);
-		return $operation
-			->launch()
-			->setData(['document' => $operation->getDocument()])
-		;
+		$saveResult = $this->saveUploadedStatus($document, $ordinaryB2B);
+		if (
+			!$saveResult->isSuccess()
+			&& $document->id !== null
+			&& isset($this->activeMutationContexts[$document->id])
+		)
+		{
+			$saveResult->setData(array_replace(
+				$saveResult->getData(),
+				['mutationOutcomeUnknown' => true],
+			));
+		}
+
+		return $saveResult;
+	}
+
+	private function saveUploadedStatus(Item\Document $document, bool $ordinaryB2B = false): Main\Result
+	{
+		if ($document->id === null || (!$ordinaryB2B && !isset($this->activeMutationContexts[$document->id])))
+		{
+			$operation = new ChangeDocumentStatus($document, Type\DocumentStatus::UPLOADED);
+
+			return $operation->launch()->setData(['document' => $operation->getDocument()]);
+		}
+
+		$result = $this->guardDocumentWrite(
+			$document,
+			function() use ($document): Main\Result {
+				$current = $document->id === null ? null : $this->documentRepository->getById($document->id);
+				if ($current === null)
+				{
+					return (new Main\Result())->addError(new Main\Error('Document not found'));
+				}
+
+				if (!in_array($current->status, Type\DocumentStatus::getAll(), true))
+				{
+					return (new Main\Result())->addError(new Main\Error('Unknown document status'));
+				}
+				$oldStatus = $current->status;
+				$current->status = Type\DocumentStatus::UPLOADED;
+				$current->dateStatusChanged = new Main\Type\DateTime();
+				$update = $this->documentRepository->update($current);
+				if (!$update->isSuccess())
+				{
+					return $update;
+				}
+
+				return (new Main\Result())->setData(['document' => $current, 'oldStatus' => $oldStatus]);
+			},
+			$ordinaryB2B,
+		);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+		$checkpoint = $this->checkActiveMutationLease($document, $ordinaryB2B);
+		if (!$checkpoint->isSuccess())
+		{
+			return $checkpoint;
+		}
+		$current = $result->getData()['document'];
+		$effects = (new ChangeDocumentStatus(
+			$current,
+			Type\DocumentStatus::UPLOADED,
+			persistedOldStatus: $result->getData()['oldStatus'],
+		))->launch();
+		if (!$effects->isSuccess())
+		{
+			return $effects;
+		}
+
+		return $result;
 	}
 
 	public function getEditUrl(string $uid, int $userId): Main\Result
@@ -1527,6 +2078,13 @@ class DocumentService
 		if (!$extractionResult->isSuccess())
 		{
 			return $extractionResult;
+		}
+		$editableResult = isset($this->acceptedDocumentGuard)
+			? $this->acceptedDocumentGuard->checkEditable($document)
+			: new Main\Result();
+		if (!$editableResult->isSuccess())
+		{
+			return $editableResult;
 		}
 
 		if (!Type\DocumentScenario::isB2EScenario($document->scenario))
@@ -1545,6 +2103,19 @@ class DocumentService
 	public function applyEditedFile(string $documentUid, int $diskFileId, int $userId): Main\Result
 	{
 		$result = new Main\Result();
+		$pendingDocument = isset($this->documentRepository)
+			? $this->documentRepository->getByUid($documentUid)
+			: null;
+		$pendingContext = $pendingDocument?->id === null || $this->isOrdinaryB2BMutation($pendingDocument)
+			? null
+			: $this->acceptedDocumentGuard->getDocumentMutationContext($pendingDocument->id);
+		if (
+			$pendingContext?->kind === DocumentMutationContext::KIND_EDITOR
+			&& ($pendingContext->details['cleanupState'] ?? null) === 'pending'
+		)
+		{
+			return $this->recoverPendingDocumentMutation($pendingDocument->id);
+		}
 
 		$validateResult = $this->diskService->getValidatedDiskFileById($diskFileId, $userId);
 		if (!$validateResult->isSuccess())
@@ -1555,12 +2126,97 @@ class DocumentService
 		/** @var \Bitrix\Disk\File $diskFile */
 		$diskFile = $validateResult->getData()['diskFile'];
 
-		['document' => $document, 'blank' => $blank, 'result' => $extractionResult] = $this->extractDocumentAndBlank($documentUid);
+		['document' => $document, 'result' => $extractionResult] = $this->extractDocumentAndBlank($documentUid);
 		if (!$extractionResult->isSuccess())
 		{
 			$this->diskService->deleteDiskFile($diskFile, $userId);
 
 			return $extractionResult;
+		}
+		$ordinaryB2B = $this->isOrdinaryB2BMutation($document);
+		if (
+			$document->id !== null
+			&& !isset($this->activeMutationTokens[$document->id])
+			&& !isset($this->activeMutationContexts[$document->id])
+			&& !$ordinaryB2B
+		)
+		{
+			$guardResult = $this->runWithDocumentMutation(
+				$document,
+				fn(): Main\Result => $this->applyValidatedEditedFile($documentUid, $diskFile, $userId),
+				DocumentMutationContext::KIND_EDITOR,
+				[
+					'documentUid' => $documentUid,
+					'oldBlankId' => $document->blankId,
+					'diskFileId' => $diskFileId,
+					'userId' => $userId,
+				],
+			);
+			if (
+				!$guardResult->isSuccess()
+				&& ($guardResult->getData()['mutationOutcomeUnknown'] ?? false) !== true
+				&& $this->acceptedDocumentGuard->getDocumentMutationContext($document->id) === null
+			)
+			{
+				$this->diskService->deleteDiskFile($diskFile, $userId);
+			}
+
+			return $guardResult;
+		}
+
+		return $this->applyValidatedEditedFile($documentUid, $diskFile, $userId);
+	}
+
+	private function applyValidatedEditedFile(
+		string $documentUid,
+		\Bitrix\Disk\File $diskFile,
+		int $userId,
+	): Main\Result
+	{
+		$result = new Main\Result();
+		['document' => $document, 'blank' => $blank, 'result' => $extractionResult] = $this->extractDocumentAndBlank(
+			$documentUid,
+		);
+		if (!$extractionResult->isSuccess())
+		{
+			$this->diskService->deleteDiskFile($diskFile, $userId);
+
+			return $extractionResult;
+		}
+		$resolvedContext = $document->id === null
+			? null
+			: ($this->activeMutationContexts[$document->id] ?? null);
+		if ($resolvedContext?->phase === DocumentMutationContext::PHASE_EXTERNAL_APPLIED)
+		{
+			$newBlankId = (int)($resolvedContext->details['newBlankId'] ?? 0);
+			if ($newBlankId < 1)
+			{
+				return (new Main\Result())->addError(new Main\Error('Resolved editor blank is missing'));
+			}
+
+			$changeResult = $this->changeBlankAndUpload(
+				$documentUid,
+				$newBlankId,
+				copyBlocksFromPreviousBlank: (bool)($resolvedContext->details['copyBlocksFromPreviousBlank'] ?? false),
+				autoDetectType: (bool)($resolvedContext->details['autoDetectType'] ?? false),
+			);
+			if ($changeResult->isSuccess())
+			{
+				$cleanupResult = $this->cleanupEditedDiskFile($document, $diskFile, $userId);
+				if (!$cleanupResult->isSuccess())
+				{
+					return $cleanupResult;
+				}
+			}
+			else
+			{
+				$changeResult->setData(array_replace(
+					$changeResult->getData(),
+					['mutationOutcomeUnknown' => true],
+				));
+			}
+
+			return $changeResult;
 		}
 
 		if (!Type\DocumentScenario::isB2EScenario($document->scenario))
@@ -1603,6 +2259,21 @@ class DocumentService
 		}
 
 		$newBlankId = $blankResult->getId();
+		if ($document->id !== null && isset($this->activeMutationContexts[$document->id]))
+		{
+			$detailsResult = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+				$this->activeMutationContexts[$document->id],
+				['newBlankId' => $newBlankId, 'ownedFileId' => $clonedFileId],
+			);
+			if (!$detailsResult->isSuccess())
+			{
+				$blankService->rollbackById($newBlankId);
+				$this->diskService->deleteDiskFile($diskFile, $userId);
+
+				return $detailsResult;
+			}
+			$this->activeMutationContexts[$document->id] = $detailsResult->getData()['context'];
+		}
 
 		$changeResult = $this->changeBlankAndUpload(
 			$documentUid,
@@ -1611,13 +2282,21 @@ class DocumentService
 		);
 		if (!$changeResult->isSuccess())
 		{
+			if (($changeResult->getData()['mutationOutcomeUnknown'] ?? false) === true)
+			{
+				return $changeResult;
+			}
 			$blankService->rollbackById($newBlankId);
 			$this->diskService->deleteDiskFile($diskFile, $userId);
 
 			return $result->addErrors($changeResult->getErrors());
 		}
 
-		$this->diskService->deleteDiskFile($diskFile, $userId);
+		$cleanupResult = $this->cleanupEditedDiskFile($document, $diskFile, $userId);
+		if (!$cleanupResult->isSuccess())
+		{
+			return $cleanupResult;
+		}
 
 		$result->setData([
 			'blankId' => $newBlankId,
@@ -1625,6 +2304,56 @@ class DocumentService
 		]);
 
 		return $result;
+	}
+
+	private function cleanupEditedDiskFile(
+		Item\Document $document,
+		\Bitrix\Disk\File $diskFile,
+		int $userId,
+	): Main\Result
+	{
+		$context = $document->id === null ? null : ($this->activeMutationContexts[$document->id] ?? null);
+		if ($context !== null)
+		{
+			$checkpoint = $this->acceptedDocumentGuard->updateDocumentMutationDetails($context, [
+				'cleanupState' => 'pending',
+				'cleanupDiskFileId' => (int)($context->details['diskFileId'] ?? 0),
+				'manualResolution' => null,
+			]);
+			if (!$checkpoint->isSuccess())
+			{
+				return $checkpoint;
+			}
+			$context = $checkpoint->getData()['context'];
+			$this->activeMutationContexts[$document->id] = $context;
+		}
+
+		$cleanup = $this->diskService->deleteDiskFile($diskFile, $userId);
+		if (!$cleanup->isSuccess())
+		{
+			$cleanup->setData(array_replace((array)$cleanup->getData(), ['mutationOutcomeUnknown' => true]));
+
+			return $cleanup;
+		}
+		if ($context !== null)
+		{
+			$checkpoint = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+				$context,
+				['cleanupState' => 'done'],
+			);
+			if (!$checkpoint->isSuccess())
+			{
+				$checkpoint->setData(array_replace(
+					(array)$checkpoint->getData(),
+					['mutationOutcomeUnknown' => true],
+				));
+
+				return $checkpoint;
+			}
+			$this->activeMutationContexts[$document->id] = $checkpoint->getData()['context'];
+		}
+
+		return $cleanup;
 	}
 
 	protected function cloneDiskFile(\Bitrix\Disk\File $diskFile): Main\Result
@@ -1662,6 +2391,46 @@ class DocumentService
 		return $this->diskService->deleteDiskFileById($diskFileId, $userId);
 	}
 
+	public function recoverPendingDocumentMutation(int $documentId): Main\Result
+	{
+		$document = $this->documentRepository->getById($documentId);
+		if ($document === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Document not found'));
+		}
+		if ($this->isOrdinaryB2BMutation($document))
+		{
+			return (new Main\Result())->setData(['resolved' => true]);
+		}
+		$context = $this->acceptedDocumentGuard->getDocumentMutationContext($documentId);
+		if ($context === null)
+		{
+			return (new Main\Result())->setData(['resolved' => true]);
+		}
+
+		$result = $this->acceptedDocumentGuard->recoverDocumentMutation(
+			$documentId,
+			fn(int $id, string $token, DocumentMutationContext $recoveryContext): Main\Result => $this->resolveDocumentMutation($document, $recoveryContext->kind, $recoveryContext),
+		);
+		if (
+			$result->isSuccess()
+			&& $context->kind === DocumentMutationContext::KIND_EDITOR
+			&& ($context->details['cleanupState'] ?? null) === 'pending'
+		)
+		{
+			$current = $this->documentRepository->getById($documentId);
+			if ($current?->blankId !== null)
+			{
+				$result->setData(array_replace($result->getData(), [
+					'blankId' => (int)$current->blankId,
+					'document' => $current,
+				]));
+			}
+		}
+
+		return $result;
+	}
+
 	/**
 	 * Reuse document file on the signing server
 	 *
@@ -1669,11 +2438,17 @@ class DocumentService
 	 * @param int $blankId
 	 * @return Result
 	 */
-	private function reuse(string $documentUid, int $blankId): Main\Result
+	private function reuse(
+		string $documentUid,
+		int $blankId,
+		?DocumentMutationContext $mutationContext = null,
+		?int $ordinaryDocumentId = null,
+	): Main\Result
 	{
 		$result = new Main\Result();
 		$apiDocument = Service\Container::instance()
-			->getApiDocumentService();
+			->getApiDocumentService()
+		;
 
 		$lastDocumentByBlankId = $this->getLastByBlankId($blankId);
 
@@ -1693,6 +2468,28 @@ class DocumentService
 		}
 
 		$documentReuseRequest = new Item\Api\Document\ReuseRequest($documentUid, $lastDocumentByBlankId->uid);
+		if ($mutationContext !== null)
+		{
+			$lease = $this->acceptedDocumentGuard->withDocumentMutationContextLocks(
+				$mutationContext,
+				static fn(): Main\Result => new Main\Result(),
+			);
+			if (!$lease->isSuccess())
+			{
+				return $lease;
+			}
+		}
+		elseif ($ordinaryDocumentId !== null)
+		{
+			$checkpoint = $this->acceptedDocumentGuard->withOrdinaryB2BDocumentLocks(
+				$ordinaryDocumentId,
+				static fn(): Main\Result => new Main\Result(),
+			);
+			if (!$checkpoint->isSuccess())
+			{
+				return $checkpoint;
+			}
+		}
 		$documentReuseResponse = $apiDocument->reuse($documentReuseRequest);
 		if (!$documentReuseResponse->isSuccess())
 		{
@@ -1782,7 +2579,174 @@ class DocumentService
 	 */
 	public function configureAndStart(string $uid): Main\Result|ConfigureResult
 	{
-		return (new ConfigureFillAndStart($uid))->launch();
+		$document = $this->documentRepository->getByUid($uid);
+		if ($document === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Document not found'));
+		}
+
+		return $this->runConfigureMutation($document, null);
+	}
+
+	public function configureAndStartForWizardOperation(
+		int $wizardOperationId,
+		string $uid,
+	): Main\Result|ConfigureResult
+	{
+		$document = $this->documentRepository->getByUid($uid);
+		if ($document?->id === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Document not found'));
+		}
+
+		return $this->runConfigureMutation($document, $wizardOperationId);
+	}
+
+	public function resolveWizardMutationManually(
+		int $documentId,
+		string $token,
+		string $kind,
+		string $requestFingerprint,
+		string $decision,
+		string $evidence,
+		?string $nextKind = null,
+		?string $nextPhase = null,
+	): Main\Result
+	{
+		return (new ManualDocumentMutationService($this->acceptedDocumentGuard))->resolve(
+			$documentId,
+			$token,
+			$kind,
+			$requestFingerprint,
+			$decision,
+			$evidence,
+			$nextKind,
+			$nextPhase,
+		);
+	}
+
+	public function resolveCorruptedWizardMutationManually(
+		int $documentId,
+		string $token,
+		string $decision,
+		string $evidence,
+	): Main\Result
+	{
+		return (new ManualDocumentMutationService($this->acceptedDocumentGuard))->resolveCorrupted(
+			$documentId,
+			$token,
+			$decision,
+			$evidence,
+		);
+	}
+
+	private function launchConfigureAndStart(string $uid): Main\Result|ConfigureResult
+	{
+		return (new ConfigureFillAndStart(
+			$uid,
+			mutationContext: $this->activeConfigureMutationContext,
+			acceptedDocumentGuard: $this->acceptedDocumentGuard,
+			profileFieldUpdater: $this->profileFieldUpdater,
+		))->launch();
+	}
+
+	private function runConfigureMutation(
+		Item\Document $document,
+		?int $wizardOperationId,
+	): Main\Result|ConfigureResult
+	{
+		if ($document->id === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Document not found'));
+		}
+		if ($wizardOperationId === null && $this->activeConfigureMutationContext === null
+			&& $this->isOrdinaryB2BMutation($document))
+		{
+			return $this->sourceMutationLock->run(
+				(string)$document->uid,
+				function() use ($document): Main\Result {
+					$checkpoint = $this->acceptedDocumentGuard->withOrdinaryB2BDocumentLocks(
+						$document->id,
+						static fn(): Main\Result => new Main\Result(),
+					);
+					if (!$checkpoint->isSuccess())
+					{
+						return $checkpoint;
+					}
+
+					return $this->launchConfigureAndStart((string)$document->uid);
+				},
+			);
+		}
+		$details = ['documentUid' => (string)$document->uid];
+		$kind = match ($document->status)
+		{
+			Type\DocumentStatus::READY => DocumentMutationContext::KIND_FILL,
+			Type\DocumentStatus::SIGNING => DocumentMutationContext::KIND_SIGNING,
+			default => DocumentMutationContext::KIND_CONFIGURE,
+		};
+		$begin = $this->beginDocumentMutationWithRecovery(
+			$document,
+			$kind,
+			$details,
+			$wizardOperationId,
+		);
+		if (!$begin->isSuccess())
+		{
+			return $begin;
+		}
+
+		/** @var DocumentMutationContext $context */
+		$context = $begin->getData()['context'];
+		$this->activeConfigureMutationContext = $context;
+		$this->activeMutationTokens[$document->id] = $context->token;
+		$this->activeMutationContexts[$document->id] = $context;
+		try
+		{
+			$result = $this->launchConfigureAndStart((string)$document->uid);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->acceptedDocumentGuard->markDocumentMutationUnknown($context);
+			unset($this->activeMutationTokens[$document->id]);
+			unset($this->activeMutationContexts[$document->id]);
+			$this->activeConfigureMutationContext = null;
+
+			throw $exception;
+		}
+		unset($this->activeMutationTokens[$document->id]);
+		unset($this->activeMutationContexts[$document->id]);
+		$this->activeConfigureMutationContext = null;
+		if (($result->getData()['mutationOutcomeUnknown'] ?? false) === true)
+		{
+			$currentContext = $this->acceptedDocumentGuard->getDocumentMutationContext($document->id);
+			if ($currentContext !== null)
+			{
+				$this->acceptedDocumentGuard->markDocumentMutationUnknown($currentContext);
+			}
+
+			return $result;
+		}
+		if (!$result->isSuccess() && ($result->getData()['mutationSafeAbort'] ?? false) !== true)
+		{
+			$currentContext = $this->acceptedDocumentGuard->getDocumentMutationContext($document->id);
+			if ($currentContext !== null && $currentContext->phase !== DocumentMutationContext::PHASE_PREPARED)
+			{
+				$result->setData(array_replace($result->getData(), ['mutationOutcomeUnknown' => true]));
+
+				return $result;
+			}
+		}
+		$finish = $this->acceptedDocumentGuard->finalizeDocumentMutationContext(
+			$context,
+			static fn(): Main\Result => new Main\Result(),
+		);
+		if (!$finish->isSuccess())
+		{
+			$result->addErrors($finish->getErrors());
+		}
+
+		return $result;
 	}
 
 	/**
@@ -1826,22 +2790,68 @@ class DocumentService
 			return (new Main\Result())->addError(new Main\Error('Document not found'));
 		}
 
-		if (!in_array($document->entityType, EntityType::getAll(), true))
+		$deleteResult = $this->guardDocumentWrite(
+			$document,
+			function () use ($documentId): Main\Result
+			{
+				$currentDocument = $this->getById($documentId);
+				if ($currentDocument === null)
+				{
+					return (new Main\Result())->addError(new Main\Error('Document not found'));
+				}
+				if (!in_array($currentDocument->entityType, EntityType::getAll(), true))
+				{
+					return (new Main\Result())->addError(new Main\Error('Invalid document entityType'));
+				}
+
+				$documentResult = $this->documentRepository->delete($currentDocument);
+				if (!$documentResult->isSuccess())
+				{
+					return $documentResult;
+				}
+
+				$deleteMembersResult = $this->memberRepository->deleteAllByDocumentId($documentId);
+				if (!$deleteMembersResult->isSuccess())
+				{
+					return $deleteMembersResult;
+				}
+
+				if ($currentDocument->templateId)
+				{
+					$templateFolderRelationResult = $this->templateFolderRelationRepository->deleteByIdAndType(
+						$currentDocument->templateId,
+						Template\EntityType::TEMPLATE,
+					);
+					if (!$templateFolderRelationResult->isSuccess())
+					{
+						return $templateFolderRelationResult;
+					}
+
+					$templateDeleteResult = $this->documentTemplateRepository->deleteById($currentDocument->templateId);
+					if (!$templateDeleteResult->isSuccess())
+					{
+						return $templateDeleteResult;
+					}
+				}
+
+				return (new Main\Result())->setData(['document' => $currentDocument]);
+			},
+		);
+		if (!$deleteResult->isSuccess())
 		{
-			return (new Main\Result())->addError(new Main\Error('Invalid document entityType'));
+			return $deleteResult;
 		}
 
-		$documentResult = $this->documentRepository->delete($document);
-		if (!$documentResult->isSuccess())
-		{
-			return $documentResult;
-		}
+		return $this->cleanupRolledBackDocument($deleteResult->getData()['document']);
+	}
 
+	protected function cleanupRolledBackDocument(Item\Document $document): Main\Result
+	{
 		if ($document->blankId !== null)
 		{
 			Container::instance()
 				->getDocumentPlaceholderCacheService()
-				->deleteRawPlaceholders($documentId, $document->blankId)
+				->deleteRawPlaceholders($document->id, $document->blankId)
 			;
 		}
 
@@ -1861,30 +2871,8 @@ class DocumentService
 			}
 		}
 
-		$deleteMembersResult = $this->memberRepository->deleteAllByDocumentId($documentId);
-		if (!$deleteMembersResult->isSuccess())
-		{
-			return $deleteMembersResult;
-		}
-
-		if ($document->templateId)
-		{
-			$templateFolderRelationResult = $this->templateFolderRelationRepository->deleteByIdAndType($document->templateId, Template\EntityType::TEMPLATE);
-			if (!$templateFolderRelationResult->isSuccess())
-			{
-				return $templateFolderRelationResult;
-			}
-
-			$templateDeleteResult = $this->documentTemplateRepository->deleteById($document->templateId);
-			if (!$templateDeleteResult->isSuccess())
-			{
-				return $templateDeleteResult;
-			}
-		}
-
 		if ($document->blankId && $document->groupId === null)
 		{
-			// skip blank deletion, if assigned to documents
 			if ($this->documentRepository->getCountByBlankId($document->blankId) > 0)
 			{
 				return new Main\Result();
@@ -1905,8 +2893,28 @@ class DocumentService
 	public function rollbackDocumentByUid(string $uid): Main\Result
 	{
 		$document = $this->getByUid($uid);
+		if ($document?->id === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Document not found'));
+		}
 
 		return $this->rollbackDocument($document->id);
+	}
+
+	public function rollbackNewDocument(int $documentId): Main\Result
+	{
+		return $this->rollbackDocument($documentId);
+	}
+
+	public function rollbackNewDocumentByUid(string $uid): Main\Result
+	{
+		$document = $this->getByUid($uid);
+		if ($document?->id === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Document not found'));
+		}
+
+		return $this->rollbackNewDocument($document->id);
 	}
 
 	public function canBeChanged(Item\Document $document): bool
@@ -1972,7 +2980,11 @@ class DocumentService
 		return (new RestoreState($state, $journal))->launch();
 	}
 
-	private function makeDocNameFromBlank(Item\Blank $blank, ?Document\Entity\Dummy $entity = null): string
+	private function makeDocNameFromBlank(
+		Item\Blank $blank,
+		?Document\Entity\Dummy $entity = null,
+		bool $appendDate = true,
+	): string
 	{
 		// generate doc name from blank (first file) name
 		$name = \Bitrix\Main\IO\Path::replaceInvalidFilename($blank->title, fn() => '');
@@ -1985,6 +2997,10 @@ class DocumentService
 		if ($name === '')
 		{
 			return $entity?->getTitle() ?? 'Document';
+		}
+		if (!$appendDate)
+		{
+			return $name;
 		}
 
 		return Loc::getMessage(
@@ -2003,9 +3019,16 @@ class DocumentService
 		{
 			return (new Main\Result())->addError(new Main\Error('Document not found'));
 		}
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite(
+				$document,
+				fn(): Main\Result => $this->modifyRegionDocumentType($documentUid, $regionDocumentType),
+			);
+		}
 
 		$document->regionDocumentType = $regionDocumentType;
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document);
 		if (!$updateResult->isSuccess())
 		{
 			return (new Main\Result())->addError(new Main\Error('Error when trying to save document'));
@@ -2025,6 +3048,21 @@ class DocumentService
 		if (!$document || !$this->canBeChanged($document))
 		{
 			return (new Main\Result())->addError(new Main\Error('Document not found'));
+		}
+		$ordinaryB2B = $this->isOrdinaryB2BMutation($document);
+		if (
+			$document->id !== null
+			&& !isset($this->activeMutationTokens[$document->id])
+			&& !isset($this->activeMutationContexts[$document->id])
+			&& !$ordinaryB2B
+		)
+		{
+			return $this->runWithDocumentMutation($document, fn(): Main\Result => $this->modifyExternalId(
+				$documentUid,
+				$externalId,
+				$sourceType,
+				$hcmLinkSettingId,
+			));
 		}
 
 		if ($sourceType === Type\Document\ExternalIdSourceType::MANUAL)
@@ -2060,7 +3098,7 @@ class DocumentService
 		}
 		$document->externalIdSourceType = $sourceType;
 
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document, $ordinaryB2B);
 		if (!$updateResult->isSuccess())
 		{
 			return (new Main\Result())->addError(new Main\Error('Error when trying to save document'));
@@ -2068,7 +3106,23 @@ class DocumentService
 
 		if ($sourceType === Type\Document\ExternalIdSourceType::MANUAL)
 		{
-			$this->refreshSmartDocumentTitle($document);
+			$checkpoint = $this->checkActiveMutationLease($document, $ordinaryB2B);
+			if (!$checkpoint->isSuccess())
+			{
+				return $checkpoint;
+			}
+			try
+			{
+				$this->refreshSmartDocumentTitle($document);
+			}
+			catch (\Throwable $exception)
+			{
+				$this->logDocumentFailure(
+					'Failed to refresh the smart document title of {documentUid}: {errorsText}',
+					$document,
+					$exception,
+				);
+			}
 		}
 
 		return new Main\Result();
@@ -2076,13 +3130,26 @@ class DocumentService
 
 	public function modifyHcmLinkDocumentType(
 		string $documentUid,
-		?int $hcmLinkSettingId
+		?int $hcmLinkSettingId,
 	): Result
 	{
 		$document = $this->documentRepository->getByUid($documentUid);
 		if (!$document || !$this->canBeChanged($document))
 		{
 			return (new Main\Result())->addError(new Main\Error('Document not found'));
+		}
+		$ordinaryB2B = $this->isOrdinaryB2BMutation($document);
+		if (
+			$document->id !== null
+			&& !isset($this->activeMutationTokens[$document->id])
+			&& !isset($this->activeMutationContexts[$document->id])
+			&& !$ordinaryB2B
+		)
+		{
+			return $this->runWithDocumentMutation(
+				$document,
+				fn(): Result => $this->modifyHcmLinkDocumentType($documentUid, $hcmLinkSettingId),
+			);
 		}
 
 		if ($hcmLinkSettingId > 0)
@@ -2101,7 +3168,7 @@ class DocumentService
 
 		$document->hcmLinkDocumentTypeSettingId = $hcmLinkSettingId ?? 0;
 
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document, $ordinaryB2B);
 		if (!$updateResult->isSuccess())
 		{
 			return (new Main\Result())->addError(new Main\Error('Error when trying to save document'));
@@ -2117,6 +3184,13 @@ class DocumentService
 		{
 			return (new Main\Result())->addError(new Main\Error('Document not found'));
 		}
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite(
+				$document,
+				fn(): Main\Result => $this->modifyScheme($documentUid, $scheme),
+			);
+		}
 
 		if (!Type\DocumentScenario::isB2EScenario($document->scenario))
 		{
@@ -2129,7 +3203,7 @@ class DocumentService
 		}
 
 		$document->scheme = $scheme;
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document);
 		if (!$updateResult->isSuccess())
 		{
 			return (new Main\Result())->addError(new Main\Error('Error when trying to save document'));
@@ -2165,6 +3239,21 @@ class DocumentService
 		{
 			return (new Main\Result())->addError(new Main\Error('Document not found'));
 		}
+		$ordinaryB2B = $this->isOrdinaryB2BMutation($document);
+		if (
+			$document->id !== null
+			&& !isset($this->activeMutationTokens[$document->id])
+			&& !isset($this->activeMutationContexts[$document->id])
+			&& !$ordinaryB2B
+		)
+		{
+			return $this->runWithDocumentMutation($document, fn(): Main\Result => $this->modifyExternalDate(
+				$documentUid,
+				$sourceType,
+				$externalDate,
+				$hcmLinkSettingId,
+			));
+		}
 
 		if ($sourceType == Type\Document\ExternalDateCreateSourceType::MANUAL)
 		{
@@ -2180,9 +3269,11 @@ class DocumentService
 			}
 			catch (Main\ObjectException $exception)
 			{
-				\CTimeZone::Enable();
-
 				return (new Main\Result())->addError(new Main\Error('Incorrect date format'));
+			}
+			finally
+			{
+				\CTimeZone::Enable();
 			}
 
 			$document->externalDateCreateSourceType = Type\Document\ExternalDateCreateSourceType::MANUAL;
@@ -2212,7 +3303,7 @@ class DocumentService
 			$document->hcmLinkDateSettingId = $hcmLinkSettingId;
 		}
 
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document, $ordinaryB2B);
 		if (!$updateResult->isSuccess())
 		{
 			return (new Main\Result())->addError(new Main\Error('Error when trying to save document'));
@@ -2254,9 +3345,16 @@ class DocumentService
 		{
 			return (new Main\Result())->addError(new Main\Error('Document not found'));
 		}
+		if ($this->acceptedDocumentGuardDepth === 0)
+		{
+			return $this->guardDocumentWrite(
+				$document,
+				fn(): ?Main\Result => $this->modifyHcmLinkCompanyId($documentUid, $hcmLinkCompanyId),
+			);
+		}
 
 		$document->hcmLinkCompanyId = $hcmLinkCompanyId ?? 0;
-		$updateResult = $this->documentRepository->update($document);
+		$updateResult = $this->updateDocumentWithMutationFence($document);
 		if (!$updateResult->isSuccess())
 		{
 			return (new Main\Result())->addError(new Main\Error('Error when trying to save document'));
@@ -2338,14 +3436,20 @@ class DocumentService
 	 * @param string $title
 	 * @param Item\Blank $blank
 	 * @param Document\Entity\Dummy|null $entity
+	 * @param bool $appendDate
 	 *
 	 * @return string
 	 */
-	public function makeDocumentTitle(string $title, Item\Blank $blank, ?Document\Entity\Dummy $entity): string
+	public function makeDocumentTitle(
+		string $title,
+		Item\Blank $blank,
+		?Document\Entity\Dummy $entity,
+		bool $appendDate = true,
+	): string
 	{
 		return $title !== ''
 			? $title
-			: $this->makeDocNameFromBlank($blank, $entity)
+			: $this->makeDocNameFromBlank($blank, $entity, $appendDate)
 		;
 	}
 
@@ -2465,5 +3569,581 @@ class DocumentService
 		};
 
 		return $this->documentRepository->countByScenarios($scenarios) > $count;
+	}
+
+	private function isOrdinaryB2BMutation(Item\Document $document): bool
+	{
+		return $document->id !== null
+			&& !isset($this->activeMutationTokens[$document->id])
+			&& !isset($this->activeMutationContexts[$document->id])
+			&& isset($this->acceptedDocumentGuard)
+			&& $this->acceptedDocumentGuard->isOrdinaryB2BDocument($document->id);
+	}
+
+	private function guardDocumentWrite(
+		Item\Document $document,
+		callable $write,
+		bool $requireOrdinaryB2B = false,
+	): Main\Result
+	{
+		if ($document->id === null || !isset($this->acceptedDocumentGuard))
+		{
+			return $this->runGuardedWrite($write);
+		}
+
+		$guardedWrite = fn(): Main\Result => $this->runGuardedWrite($write);
+		$context = $this->activeMutationContexts[$document->id] ?? null;
+		if ($context !== null)
+		{
+			return $this->acceptedDocumentGuard->withDocumentMutationContextLocks($context, $guardedWrite);
+		}
+		$token = $this->activeMutationTokens[$document->id] ?? null;
+		if ($token !== null)
+		{
+			return $this->acceptedDocumentGuard->withDocumentMutationLocks(
+				$document->id,
+				$token,
+				$guardedWrite,
+			);
+		}
+
+		if ($requireOrdinaryB2B || $this->isOrdinaryB2BMutation($document))
+		{
+			return $this->acceptedDocumentGuard->withOrdinaryB2BDocumentLocks($document->id, $guardedWrite);
+		}
+
+		return $this->acceptedDocumentGuard->withDocumentLocks(
+			[$document->id],
+			$guardedWrite,
+		);
+	}
+
+	private function checkActiveMutationLease(
+		Item\Document $document,
+		bool $requireOrdinaryB2B = false,
+	): Main\Result
+	{
+		if ($document->id === null)
+		{
+			return new Main\Result();
+		}
+		$context = $this->activeMutationContexts[$document->id] ?? null;
+		if ($context === null)
+		{
+			$token = $this->activeMutationTokens[$document->id] ?? null;
+			if ($token !== null)
+			{
+				return $this->acceptedDocumentGuard->withDocumentMutationLocks(
+					$document->id, $token, static fn(): Main\Result => new Main\Result(),
+				);
+			}
+			if ($requireOrdinaryB2B || $this->isOrdinaryB2BMutation($document))
+			{
+				return $this->acceptedDocumentGuard->withOrdinaryB2BDocumentLocks(
+					$document->id, static fn(): Main\Result => new Main\Result(),
+				);
+			}
+
+			return new Main\Result();
+		}
+
+		return $this->acceptedDocumentGuard->withDocumentMutationContextLocks(
+			$context,
+			static fn(): Main\Result => new Main\Result(),
+		);
+	}
+
+	private function updateDocumentWithMutationFence(
+		Item\Document $document,
+		bool $requireOrdinaryB2B = false,
+	): Main\Result
+	{
+		$ordinaryB2B = $requireOrdinaryB2B || $this->isOrdinaryB2BMutation($document);
+		if (
+			$document->id === null
+			|| $this->acceptedDocumentGuardDepth > 0
+			|| (
+				!$ordinaryB2B
+				&& !isset($this->activeMutationTokens[$document->id])
+			)
+		)
+		{
+			return $this->documentRepository->update($document);
+		}
+
+		return $this->guardDocumentWrite(
+			$document,
+			fn(): Main\Result => $this->documentRepository->update($document),
+			$ordinaryB2B,
+		);
+	}
+
+	/** @param array<string, int|string|null> $details */
+	private function runWithDocumentMutation(
+		Item\Document $document,
+		callable $write,
+		string $kind = DocumentMutationContext::KIND_GENERIC,
+		array $details = [],
+	): Main\Result
+	{
+		if ($document->id === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Document not found'));
+		}
+
+		$beginResult = $this->beginDocumentMutationWithRecovery($document, $kind, $details);
+		if (!$beginResult->isSuccess())
+		{
+			return $beginResult;
+		}
+		if (($beginResult->getData()['mutationRecovered'] ?? false) === true)
+		{
+			return (new Main\Result())->setData([
+				'document' => $this->documentRepository->getById($document->id) ?? $document,
+			]);
+		}
+
+		/** @var DocumentMutationContext $context */
+		$context = $beginResult->getData()['context'];
+		$token = $context->token;
+		$this->activeMutationTokens[$document->id] = $token;
+		$this->activeMutationContexts[$document->id] = $context;
+		if ($context->phase !== DocumentMutationContext::PHASE_EXTERNAL_APPLIED)
+		{
+			$pendingResult = $this->acceptedDocumentGuard->transitionDocumentMutationStage(
+				$context,
+				$kind,
+				DocumentMutationContext::PHASE_EXTERNAL_PENDING,
+			);
+			if (!$pendingResult->isSuccess())
+			{
+				unset($this->activeMutationTokens[$document->id], $this->activeMutationContexts[$document->id]);
+
+				return $pendingResult;
+			}
+			$context = $pendingResult->getData()['context'];
+			$this->activeMutationContexts[$document->id] = $context;
+		}
+		try
+		{
+			$result = $write();
+			$result = $result instanceof Main\Result ? $result : new Main\Result();
+		}
+		catch (\Throwable $exception)
+		{
+			if ($this->isRecoverableMutationKind($kind))
+			{
+				$this->acceptedDocumentGuard->markDocumentMutationUnknown(
+					$this->activeMutationContexts[$document->id] ?? $context,
+				);
+			}
+			else
+			{
+				$this->acceptedDocumentGuard->endDocumentMutation($document->id, $token);
+			}
+			unset($this->activeMutationTokens[$document->id]);
+			unset($this->activeMutationContexts[$document->id]);
+
+			throw $exception;
+		}
+		if (($result->getData()['mutationOutcomeUnknown'] ?? false) === true)
+		{
+			$this->acceptedDocumentGuard->markDocumentMutationUnknown(
+				$this->activeMutationContexts[$document->id] ?? $context,
+			);
+			unset($this->activeMutationTokens[$document->id]);
+			unset($this->activeMutationContexts[$document->id]);
+
+			return $result;
+		}
+
+		$endResult = $this->acceptedDocumentGuard->endDocumentMutation($document->id, $token);
+		unset($this->activeMutationTokens[$document->id]);
+		unset($this->activeMutationContexts[$document->id]);
+		if (!$endResult->isSuccess())
+		{
+			$result->addErrors($endResult->getErrors());
+		}
+
+		return $result;
+	}
+
+	/** @param array<string, int|string|null> $details */
+	private function beginDocumentMutationWithRecovery(
+		Item\Document $document,
+		string $kind,
+		array $details,
+		?int $wizardOperationId = null,
+	): Main\Result
+	{
+		$begin = $wizardOperationId === null
+			? $this->acceptedDocumentGuard->beginDocumentMutation($document->id, $kind, $details)
+			: $this->acceptedDocumentGuard->beginDocumentMutationForWizardOperation(
+				$wizardOperationId,
+				$document->id,
+				$kind,
+				$details,
+			);
+		if ($begin->isSuccess() || $begin->getError()?->getCode() !== AcceptedDocumentGuard::ERROR_DOCUMENT_MUTATION_PENDING)
+		{
+			return $begin;
+		}
+		$resume = $this->acceptedDocumentGuard->resumeManuallyResolvedMutation(
+			$document->id,
+			$kind,
+			$details,
+		);
+		if ($resume->isSuccess())
+		{
+			return $resume;
+		}
+
+		$recovery = $this->acceptedDocumentGuard->recoverDocumentMutation(
+			$document->id,
+			fn(int $documentId, string $token, DocumentMutationContext $context): Main\Result => $this->resolveDocumentMutation($document, $kind, $context),
+			$kind,
+			$details,
+		);
+		if (!$recovery->isSuccess())
+		{
+			if ($recovery->getError()?->getCode() === AcceptedDocumentGuard::ERROR_DOCUMENT_MUTATION_MANUAL_PENDING)
+			{
+				$recovery->setData([
+					'recoveryStatus' => (new ManualDocumentMutationService($this->acceptedDocumentGuard))
+						->getStatus($document->id)
+						->getData(),
+				]);
+			}
+
+			return $recovery;
+		}
+		if (($recovery->getData()['context'] ?? null) instanceof DocumentMutationContext)
+		{
+			return $recovery;
+		}
+		if (($recovery->getData()['completedRequest'] ?? false) === true)
+		{
+			return (new Main\Result())->setData(['mutationRecovered' => true]);
+		}
+		if (($recovery->getData()['startRequestedMutation'] ?? false) === true)
+		{
+			return $wizardOperationId === null
+				? $this->acceptedDocumentGuard->beginDocumentMutation($document->id, $kind, $details)
+				: $this->acceptedDocumentGuard->beginDocumentMutationForWizardOperation(
+					$wizardOperationId,
+					$document->id,
+					$kind,
+					$details,
+				);
+		}
+
+		return $wizardOperationId === null
+			? $this->acceptedDocumentGuard->beginDocumentMutation($document->id, $kind, $details)
+			: $this->acceptedDocumentGuard->beginDocumentMutationForWizardOperation(
+				$wizardOperationId,
+				$document->id,
+				$kind,
+				$details,
+			);
+	}
+
+	private function resolveDocumentMutation(
+		Item\Document $requestedDocument,
+		string $requestedKind,
+		DocumentMutationContext $context,
+	): Main\Result
+	{
+		$recoveryPhase = $context->details['recoveryPhase'] ?? null;
+		if (!is_string($recoveryPhase))
+		{
+			return (new Main\Result())->addError(new Main\Error('Document mutation recovery phase is missing'));
+		}
+		$current = $this->documentRepository->getById($context->documentId);
+		if (
+			$current === null
+			|| ($context->details['documentUid'] ?? $current->uid) !== $current->uid
+		)
+		{
+			return (new Main\Result())->addError(new Main\Error('Document mutation requires manual reconciliation'));
+		}
+		$profileEffectState = $context->details['profileEffectState'] ?? null;
+		if ($context->kind === DocumentMutationContext::KIND_FILL && $profileEffectState === 'external_pending')
+		{
+			return (new Main\Result())->setData(['manualPending' => true]);
+		}
+		if ($context->kind === DocumentMutationContext::KIND_FILL && $profileEffectState === 'reserved')
+		{
+			return (new Main\Result())->setData(['retryAllowed' => true]);
+		}
+		if (in_array($context->kind, [
+			DocumentMutationContext::KIND_UPLOAD,
+			DocumentMutationContext::KIND_CHANGE_BLANK,
+			DocumentMutationContext::KIND_EDITOR,
+		], true))
+		{
+			return $this->reconcileFileMutation($current, $context);
+		}
+		if ($context->kind === DocumentMutationContext::KIND_DATE_SIGN_UNTIL)
+		{
+			$expected = $context->details['dateSignUntilTimestamp'] ?? null;
+			if ($current->dateSignUntil?->getTimestamp() === $expected)
+			{
+				return (new Main\Result())->setData(['resolved' => true, 'completedRequest' => true]);
+			}
+
+			return (new Main\Result())->setData([
+				'retryAllowed' => $this->mutationRequestMatches($requestedKind, $requestedDocument, $context),
+			]);
+		}
+		if (
+			$context->kind === DocumentMutationContext::KIND_READY
+			&& $current->status === Type\DocumentStatus::READY
+		)
+		{
+			return $this->recoverReadyStatusEffects($current, $context);
+		}
+		if (
+			$context->kind === DocumentMutationContext::KIND_SIGNING
+			&& $current->status === Type\DocumentStatus::SIGNING
+		)
+		{
+			$recovery = (new SigningStart(
+				(string)$current->uid,
+				mutationContext: $context,
+				acceptedDocumentGuard: $this->acceptedDocumentGuard,
+			))->recoverPersistedStatusEffects();
+
+			return $recovery->isSuccess()
+				? (new Main\Result())->setData(['resolved' => true])
+				: $recovery;
+		}
+
+		$resolved = match ($context->kind)
+		{
+			DocumentMutationContext::KIND_CONFIGURE => in_array(
+				$current->status,
+				[Type\DocumentStatus::READY, Type\DocumentStatus::SIGNING],
+				true,
+			),
+			DocumentMutationContext::KIND_SIGNING_START => $current->status === Type\DocumentStatus::SIGNING,
+			DocumentMutationContext::KIND_FILL => in_array(
+				$current->status,
+				[Type\DocumentStatus::READY, Type\DocumentStatus::SIGNING],
+				true,
+			),
+			DocumentMutationContext::KIND_READY,
+			DocumentMutationContext::KIND_SIGNING => $recoveryPhase === DocumentMutationContext::PHASE_STATUS_EFFECTS_DONE,
+			DocumentMutationContext::KIND_UPLOAD => $current->status === Type\DocumentStatus::UPLOADED,
+			DocumentMutationContext::KIND_CHANGE_BLANK,
+			DocumentMutationContext::KIND_EDITOR => isset($context->details['newBlankId'])
+				&& $current->blankId === (int)$context->details['newBlankId'],
+			default => $recoveryPhase === DocumentMutationContext::PHASE_LOCAL_COMMITTED,
+		};
+		if ($resolved)
+		{
+			return (new Main\Result())->setData(['resolved' => true]);
+		}
+
+		if ($recoveryPhase === DocumentMutationContext::PHASE_EXTERNAL_CONFIGURED)
+		{
+			return (new Main\Result())->setData([
+				'retryAllowed' => true,
+				'retryKind' => DocumentMutationContext::KIND_FILL,
+				'retryPhase' => DocumentMutationContext::PHASE_FILL_PENDING,
+			]);
+		}
+		if (in_array($recoveryPhase, [
+			DocumentMutationContext::PHASE_EXTERNAL_FILLED,
+			DocumentMutationContext::PHASE_LOCAL_FIELDS_COMMITTED,
+			DocumentMutationContext::PHASE_EXTERNAL_STARTED,
+		], true))
+		{
+			return (new Main\Result())->setData([
+				'retryAllowed' => true,
+				'retryKind' => $context->kind,
+				'retryPhase' => $recoveryPhase,
+			]);
+		}
+		if (in_array($recoveryPhase, [
+			DocumentMutationContext::PHASE_PREPARED,
+			DocumentMutationContext::PHASE_FILL_PENDING,
+		], true))
+		{
+			return (new Main\Result())->setData(['retryAllowed' => true]);
+		}
+
+		return (new Main\Result())->setData(['manualPending' => true]);
+	}
+
+	private function reconcileFileMutation(
+		Item\Document $document,
+		DocumentMutationContext $context,
+	): Main\Result
+	{
+		$recoveryPhase = $context->details['recoveryPhase'] ?? null;
+		$expectedBlankId = (int)($context->details['newBlankId'] ?? 0);
+		if (
+			$recoveryPhase === DocumentMutationContext::PHASE_PREPARED
+			|| ($expectedBlankId > 0 && $document->blankId !== $expectedBlankId)
+		)
+		{
+			return (new Main\Result())->setData(['retryAllowed' => true]);
+		}
+		if (!in_array($recoveryPhase, [
+			DocumentMutationContext::PHASE_EXTERNAL_PENDING,
+			DocumentMutationContext::PHASE_UNKNOWN,
+			DocumentMutationContext::PHASE_LOCAL_COMMITTED,
+		], true))
+		{
+			return (new Main\Result())->addError(new Main\Error('File mutation requires manual reconciliation'));
+		}
+
+		if ($document->status !== Type\DocumentStatus::UPLOADED)
+		{
+			return (new Main\Result())->setData(['manualPending' => true]);
+		}
+		if ($context->kind === DocumentMutationContext::KIND_EDITOR)
+		{
+			$diskFileId = (int)($context->details['diskFileId'] ?? 0);
+			$userId = (int)($context->details['userId'] ?? 0);
+			if ($diskFileId > 0 && $userId > 0)
+			{
+				$cleanup = $this->diskService->deleteOwnedDiskFileByIdIdempotently($diskFileId, $userId);
+				if (!$cleanup->isSuccess())
+				{
+					return $cleanup;
+				}
+			}
+		}
+
+		return (new Main\Result())->setData(['resolved' => true, 'completedRequest' => true]);
+	}
+
+	private function mutationRequestMatches(
+		string $requestedKind,
+		Item\Document $requestedDocument,
+		DocumentMutationContext $context,
+	): bool
+	{
+		if ($requestedKind !== $context->kind)
+		{
+			return false;
+		}
+
+		return ($context->details['documentUid'] ?? null) === $requestedDocument->uid;
+	}
+
+	private function recoverReadyStatusEffects(
+		Item\Document $document,
+		DocumentMutationContext $context,
+	): Main\Result
+	{
+		if ($context->phase === DocumentMutationContext::PHASE_STATUS_EFFECTS_DONE)
+		{
+			return (new Main\Result())->setData(['resolved' => true]);
+		}
+		$effects = (new ChangeDocumentStatus(
+			$document,
+			Type\DocumentStatus::READY,
+			persistedOldStatus: Type\DocumentStatus::UPLOADED,
+			effectRunner: function(string $name, callable $callback) use (&$context): Main\Result {
+				return $this->runRecoveredStatusEffect($context, $name, $callback);
+			},
+		))->launch();
+		if (!$effects->isSuccess())
+		{
+			return $effects;
+		}
+		$transition = $this->acceptedDocumentGuard->transitionDocumentMutationStage(
+			$context,
+			DocumentMutationContext::KIND_READY,
+			DocumentMutationContext::PHASE_STATUS_EFFECTS_DONE,
+		);
+
+		return $transition->isSuccess()
+			? (new Main\Result())->setData(['resolved' => true])
+			: $transition;
+	}
+
+	private function runRecoveredStatusEffect(
+		DocumentMutationContext &$context,
+		string $name,
+		callable $callback,
+	): Main\Result
+	{
+		$effect = self::WIZARD_STATUS_EFFECT_BITS[$name] ?? null;
+		if ($effect === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Unknown status effect'));
+		}
+		$mask = (int)($context->details['effectsMask'] ?? 0);
+		if (($mask & $effect) === $effect)
+		{
+			return new Main\Result();
+		}
+		$reserveBefore = !in_array($name, ['crm_status', 'invite_cards', 'pull', 'analytics'], true);
+		if ($reserveBefore)
+		{
+			$reservation = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+				$context,
+				['effectsMask' => $mask | $effect],
+			);
+			if (!$reservation->isSuccess())
+			{
+				return $reservation;
+			}
+			$context = $reservation->getData()['context'];
+		}
+		$result = $callback();
+		$result = $result instanceof Main\Result ? $result : new Main\Result();
+		if (!$result->isSuccess() || $reserveBefore)
+		{
+			return $result;
+		}
+		$reservation = $this->acceptedDocumentGuard->updateDocumentMutationDetails(
+			$context,
+			['effectsMask' => $mask | $effect],
+		);
+		if ($reservation->isSuccess())
+		{
+			$context = $reservation->getData()['context'];
+		}
+
+		return $reservation;
+	}
+
+	private function isRecoverableMutationKind(string $kind): bool
+	{
+		return in_array($kind, [
+			DocumentMutationContext::KIND_CONFIGURE,
+			DocumentMutationContext::KIND_FILL,
+			DocumentMutationContext::KIND_READY,
+			DocumentMutationContext::KIND_SIGNING_START,
+			DocumentMutationContext::KIND_SIGNING,
+			DocumentMutationContext::KIND_UPLOAD,
+			DocumentMutationContext::KIND_CHANGE_BLANK,
+			DocumentMutationContext::KIND_EDITOR,
+			DocumentMutationContext::KIND_DATE_SIGN_UNTIL,
+		], true);
+	}
+
+	private function runGuardedWrite(callable $write): Main\Result
+	{
+		$this->acceptedDocumentGuardDepth++;
+		try
+		{
+			$result = $write();
+
+			return $result instanceof Main\Result ? $result : new Main\Result();
+		}
+		finally
+		{
+			$this->acceptedDocumentGuardDepth--;
+		}
+	}
+
+	private function shouldGuardDocumentWrite(?int $documentId): bool
+	{
+		return $this->acceptedDocumentGuardDepth === 0;
 	}
 }

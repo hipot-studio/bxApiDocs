@@ -383,11 +383,12 @@ final class FileLink extends File
 	 *
 	 * @param Version $version Version which need to restore.
 	 * @param int $createdBy Id of user.
+	 * @param string|null $expectedBaseVersion Expected current HTML content hash prefix.
 	 * @return bool
 	 */
-	public function restoreFromVersion(Version $version, $createdBy)
+	public function restoreFromVersion(Version $version, $createdBy, ?string $expectedBaseVersion = null)
 	{
-		return $this->getRealObject()->restoreFromVersion($version, $createdBy);
+		return $this->getRealObject()->restoreFromVersion($version, $createdBy, $expectedBaseVersion);
 	}
 
 	/**

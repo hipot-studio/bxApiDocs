@@ -11,6 +11,7 @@ use Bitrix\Sign\Service\Sign\DocumentService;
 use Bitrix\Sign\Service\Sign\MemberService;
 use Bitrix\Sign\Service\Sign\UrlGeneratorService;
 use Bitrix\Sign\Service\UserService;
+use Bitrix\Sign\Type\DateTime;
 use Bitrix\Sign\Type\DocumentStatus;
 use Bitrix\Sign\Type\Im\Notification\NotificationType;
 use Bitrix\Sign\Type\Member\Role;
@@ -22,6 +23,7 @@ use Psr\Log\LoggerInterface;
 class SendManual implements Contract\Operation
 {
 	private const MEMBER_LIMIT = 200;
+	private const REMINDER_MANUAL_COOLDOWN_SECONDS = 60;
 
 	private readonly NotificationService $imNotificationService;
 	private readonly MemberRepository $memberRepository;
@@ -133,6 +135,8 @@ class SendManual implements Contract\Operation
 		}
 
 		$sentCount = 0;
+		$skippedCount = 0;
+		$failedCount = 0;
 		$documentTitle = $this->documentService->getComposedTitleByDocument($document);
 
 		$botUserId = $this->hrBot->getBotUserId() ?? 0;
@@ -149,8 +153,26 @@ class SendManual implements Contract\Operation
 
 		$languages = $this->userService->getUserLanguagesMapByUserIds($memberUserIds);
 
+		$memberUidReminderManualDisabledUntilTimestampMap = [];
+
 		foreach ($members as $member)
 		{
+			$currentDateTime = new DateTime();
+			$currentDateTimestamp = $currentDateTime->getTimestamp();
+			if (
+				!$this->memberRepository->setReminderManualByIdIfAvailable(
+					$member->id,
+					$currentDateTime->clone(),
+					$currentDateTime->withAddSeconds(-self::REMINDER_MANUAL_COOLDOWN_SECONDS)
+				)
+			)
+			{
+				$skippedCount++;
+				continue;
+			}
+
+			$memberUidReminderManualDisabledUntilTimestampMap[$member->uid] =
+				$currentDateTimestamp + self::REMINDER_MANUAL_COOLDOWN_SECONDS;
 			$userId = $memberUserIds[$member->id] ?? 0;
 			$language = $languages[$userId] ?? null;
 			$sendReminderResult = $this->sendReminder(
@@ -164,12 +186,18 @@ class SendManual implements Contract\Operation
 			{
 				$sentCount++;
 			}
+			else
+			{
+				$failedCount++;
+			}
 		}
 
 		$result->setData([
 			'all' => $plannedCount,
 			'sent' => $sentCount,
-			'documentTitle' => $documentTitle,
+			'skipped' => $skippedCount,
+			'failed' => $failedCount,
+			'disabledUntilByMemberUid' => $memberUidReminderManualDisabledUntilTimestampMap
 		]);
 
 		return $result;

@@ -6,6 +6,7 @@ use Bitrix\Main;
 use Bitrix\Sign\Contract\Operation;
 use Bitrix\Sign\Item\Blank;
 use Bitrix\Sign\Item\BlockCollection;
+use Bitrix\Sign\Internal;
 use Bitrix\Sign\Repository\Blank\ResourceRepository;
 use Bitrix\Sign\Repository\BlankRepository;
 use Bitrix\Sign\Repository\BlockRepository;
@@ -28,18 +29,34 @@ class Delete implements Operation
 	public function __construct(
 		private readonly Blank $blank,
 		private readonly bool $skipForTemplateCheck = false,
+		?DocumentRepository $documentRepository = null,
+		?BlockRepository $blockRepository = null,
+		?BlankRepository $blankRepository = null,
+		?FileRepository $fileRepository = null,
+		?ResourceRepository $blankResourceRepository = null,
 	)
 	{
 		$container = Container::instance();
 
-		$this->documentRepository = $container->getDocumentRepository();
-		$this->blockRepository = $container->getBlockRepository();
-		$this->blankRepository = $container->getBlankRepository();
-		$this->fileRepository = $container->getFileRepository();
-		$this->blankResourceRepository = $container->getBlankResourceRepository();
+		$this->documentRepository = $documentRepository ?? $container->getDocumentRepository();
+		$this->blockRepository = $blockRepository ?? $container->getBlockRepository();
+		$this->blankRepository = $blankRepository ?? $container->getBlankRepository();
+		$this->fileRepository = $fileRepository ?? $container->getFileRepository();
+		$this->blankResourceRepository = $blankResourceRepository ?? $container->getBlankResourceRepository();
 	}
 
 	public function launch(): Main\Result
+	{
+		$result = $this->deleteDatabaseRecords();
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		return $this->cleanupFiles($result->getData()['fileIds'] ?? []);
+	}
+
+	public function deleteDatabaseRecords(): Main\Result
 	{
 		if ($this->blank->id === null)
 		{
@@ -68,7 +85,15 @@ class Delete implements Operation
 		}
 		$blocks = $this->blank->blockCollection ?? new BlockCollection();
 
-		$fileIds = [];
+		$blankRow = Internal\BlankTable::query()
+			->setSelect(['FILE_ID'])
+			->where('ID', $this->blank->id)
+			->fetch()
+		;
+		$fileIds = array_values(array_filter(
+			array_map('intval', (array)($blankRow['FILE_ID'] ?? [])),
+			static fn(int $fileId): bool => $fileId > 0,
+		));
 		foreach ($blocks as $block)
 		{
 			$fileId = $block->data['fileId'] ?? null;
@@ -77,14 +102,10 @@ class Delete implements Operation
 				$fileIds[] = (int)$fileId;
 			}
 		}
-		if (!empty($fileIds))
-		{
-			$result = $this->fileRepository->deleteByIds($fileIds);
-			if (!$result->isSuccess())
-			{
-				return $result;
-			}
-		}
+		$fileIds = array_values(array_unique(array_merge(
+			$fileIds,
+			$this->blankResourceRepository->listFileIdsByBlankId($this->blank->id),
+		)));
 
 		$blockIds = $blocks->getIds();
 		if (!empty($blockIds))
@@ -95,27 +116,106 @@ class Delete implements Operation
 				return $result;
 			}
 		}
-		$result = $this->deleteResources();
+		$result = $this->blankResourceRepository->deleteByBlankId($this->blank->id);
 		if (!$result->isSuccess())
 		{
 			return $result;
 		}
-
-		return $this->blankRepository->delete($this->blank->id);
-	}
-
-	private function deleteResources(): Main\Result
-	{
-		$fileIds = $this->blankResourceRepository->listFileIdsByBlankId($this->blank->id);
-		if (!empty($fileIds))
+		if ($blankRow !== false)
 		{
-			$result = $this->fileRepository->deleteByIds($fileIds);
+			$result = Internal\BlankTable::update($this->blank->id, ['FILE_ID' => [0]]);
 			if (!$result->isSuccess())
 			{
 				return $result;
 			}
 		}
 
-		return $this->blankResourceRepository->deleteByBlankId($this->blank->id);
+		$result = $this->blankRepository->delete($this->blank->id);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		return $result->setData(['fileIds' => $fileIds]);
+	}
+
+	/** @param list<int> $fileIds */
+	public function cleanupFiles(array $fileIds): Main\Result
+	{
+		$fileIds = $this->filterUnreferencedFileIds($fileIds);
+
+		return $fileIds === [] ? new Main\Result() : $this->fileRepository->deleteByIds($fileIds);
+	}
+
+	/** @param list<int> $fileIds
+	 * @return list<int>
+	 */
+	private function filterUnreferencedFileIds(array $fileIds): array
+	{
+		$pending = array_fill_keys(array_values(array_unique(array_filter(
+			array_map('intval', $fileIds),
+			static fn(int $fileId): bool => $fileId > 0,
+		))), true);
+		if ($pending === [])
+		{
+			return [];
+		}
+
+		foreach (Internal\Blank\ResourceTable::query()
+			->setSelect(['FILE_ID'])
+			->whereIn('FILE_ID', array_keys($pending))
+			->fetchAll() as $row)
+		{
+			unset($pending[(int)$row['FILE_ID']]);
+		}
+		if ($pending === [])
+		{
+			return [];
+		}
+
+		$this->removeBlankFileReferences($pending);
+		$this->removeBlockFileReferences($pending);
+
+		return array_keys($pending);
+	}
+
+	/** @param array<int, true> $pending */
+	private function removeBlankFileReferences(array &$pending): void
+	{
+		$filter = (new Main\ORM\Query\Filter\ConditionTree())
+			->logic(Main\ORM\Query\Filter\ConditionTree::LOGIC_OR)
+		;
+		foreach (array_keys($pending) as $fileId)
+		{
+			$filter->whereLike('FILE_ID', '%' . $fileId . '%');
+		}
+		foreach (Internal\BlankTable::query()->setSelect(['FILE_ID'])->where($filter)->fetchAll() as $row)
+		{
+			foreach ((array)$row['FILE_ID'] as $fileId)
+			{
+				unset($pending[(int)$fileId]);
+			}
+		}
+	}
+
+	/** @param array<int, true> $pending */
+	private function removeBlockFileReferences(array &$pending): void
+	{
+		if ($pending === [])
+		{
+			return;
+		}
+		$filter = (new Main\ORM\Query\Filter\ConditionTree())
+			->logic(Main\ORM\Query\Filter\ConditionTree::LOGIC_OR)
+		;
+		foreach (array_keys($pending) as $fileId)
+		{
+			$filter->whereLike('DATA', '%' . $fileId . '%');
+		}
+		foreach (Internal\BlockTable::query()->setSelect(['DATA'])->where($filter)->fetchAll() as $row)
+		{
+			$fileId = is_array($row['DATA'] ?? null) ? (int)($row['DATA']['fileId'] ?? 0) : 0;
+			unset($pending[$fileId]);
+		}
 	}
 }

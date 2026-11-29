@@ -1692,23 +1692,26 @@ class CVoxImplantCrmHelper
 			return false;
 		}
 
-		$normalizedNumber = CVoxImplantPhone::Normalize($params['PHONE_NUMBER']);
-		$result = VI\PhoneTable::getList([
-			'select' => ['USER_ID', 'PHONE_MNEMONIC'],
-			'filter' => [
-				[
-					'LOGIC' => 'OR',
-					['=PHONE_NUMBER' => $params['PHONE_NUMBER']],
-					['=PHONE_NUMBER' => $normalizedNumber],
-				],
-				'=USER.ACTIVE' => 'Y',
-				'=USER.IS_REAL_USER' => 'Y'
-			]
-		]);
-		if ($row = $result->fetch())
+		$userPhoneFilter = VI\Phone\UserPhoneFilter::build(
+			(string)$params['PHONE_NUMBER'],
+			CVoxImplantPhone::Normalize($params['PHONE_NUMBER']),
+			true,
+			CVoxImplantMain::isExternalCallDirection($params['INCOMING'] ?? null)
+		);
+		if ($userPhoneFilter !== null)
 		{
-			static::$lastError = 'Lead creation is disabled for local users';
-			return false;
+			$result = VI\PhoneTable::query()
+				->setSelect(['USER_ID', 'PHONE_MNEMONIC'])
+				->setFilter([$userPhoneFilter])
+				->where('USER.ACTIVE', 'Y')
+				->where('USER.REAL_USER', 'expr', true)
+				->exec()
+			;
+			if ($row = $result->fetch())
+			{
+				static::$lastError = 'Lead creation is disabled for local users';
+				return false;
+			}
 		}
 
 		switch ($params['INCOMING'])

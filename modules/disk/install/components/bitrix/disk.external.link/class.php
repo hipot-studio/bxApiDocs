@@ -166,7 +166,11 @@ class CDiskExternalLinkComponent extends DiskComponent
 
 		$this->findLink();
 		$this->defaultHandlerForView = $this->getHandlerForView();
-		$this->maybeGenerateUnifiedLink($actionName);
+		$isSessionRecovery = $actionName === 'default' && $this->isSessionRecovery();
+		if (!$isSessionRecovery)
+		{
+			$this->maybeGenerateUnifiedLink($actionName);
+		}
 
 		if (!$this->externalLinkOpenPolicy->canOpenByPortalPolicy($this->externalLink))
 		{
@@ -181,7 +185,7 @@ class CDiskExternalLinkComponent extends DiskComponent
 			return false;
 		}
 
-		if (in_array($actionName, ['default', 'goToEdit'], true))
+		if ($actionName === 'goToEdit' || ($actionName === 'default' && !$isSessionRecovery))
 		{
 			$this->downloadToken = Random::getString(12);
 			$this->storeDownloadToken($this->downloadToken);
@@ -210,7 +214,7 @@ class CDiskExternalLinkComponent extends DiskComponent
 				}
 			}
 		}
-		else
+		elseif ($actionName !== 'default')
 		{
 			//so it means we work with action with file: download, show. We have to check download token.
 			if (
@@ -276,6 +280,11 @@ class CDiskExternalLinkComponent extends DiskComponent
 		]);
 
 		return $this->processBeforeAction($action) !== false;
+	}
+
+	private function isSessionRecovery(): bool
+	{
+		return $this->sessionExpired || $this->request->getQuery('session') === 'expired';
 	}
 
 	/** Runs the action the page has moved to right away, for a move made by an action that already runs. */
@@ -382,7 +391,8 @@ class CDiskExternalLinkComponent extends DiskComponent
 	{
 		return !$this->shortLinkViewOnly
 			&& (bool)$this->externalLink?->allowEdit()
-			&& ($this->isBoardsHandler() || $this->supportsAutomaticEditMode())
+			&& ($this->isBoardsHandler()
+				|| (Configuration::isEnabledVibeofficeAutomaticEditMode() && $this->supportsAutomaticEditMode()))
 		;
 	}
 
@@ -707,6 +717,14 @@ class CDiskExternalLinkComponent extends DiskComponent
 		$isBoard = $this->isBoardsHandler();
 		if ($isOfficeDocument || $isBoard)
 		{
+			if ($this->getSessionServiceByFile($file) === DocumentService::Vibeoffice
+				&& Vibeoffice\PortalReadiness::isConnecting())
+			{
+				$this->showVibeofficeConnecting($file);
+
+				return;
+			}
+
 			$documentSession = $this->generateDocumentSession($this->externalLink->getFile());
 			if (!$documentSession)
 			{
@@ -736,6 +754,12 @@ class CDiskExternalLinkComponent extends DiskComponent
 				;
 				if (!$createdSession)
 				{
+					if (!empty($this->arResult['VIBEOFFICE_RETRY_EXPIRED']))
+					{
+						$this->showFileViewer(self::VIBEOFFICE_FILE_VIEWER);
+
+						return;
+					}
 					$this->showNotFoundPage();
 
 					return false;
@@ -804,6 +828,17 @@ class CDiskExternalLinkComponent extends DiskComponent
 				return;
 			}
 
+		if ($this->isSessionRecovery())
+		{
+			$this->arResult['RECOVERY_URL'] = $this->getExternalLinkActionUrl([
+				'hash' => $this->externalLink->getHash(),
+				'action' => 'default',
+			]);
+			$this->includeComponentTemplate('session-recovery');
+
+			return;
+		}
+
 		$server = Application::getInstance()->getContext()->getServer();
 
 		$this->arResult = array_merge($this->arResult ?? [], [
@@ -813,7 +848,7 @@ class CDiskExternalLinkComponent extends DiskComponent
 			'PROTECTED_BY_PASSWORD' => $this->externalLink->hasPassword(),
 			'VALID_PASSWORD' => $validPassword,
 			'PASSWORD_PROTECTION' => $this->getPasswordProtectionData(),
-			'SESSION_EXPIRED' => $this->sessionExpired || $this->request->getQuery('session') === 'expired',
+			'SESSION_EXPIRED' => false,
 			'SITE_NAME' => Option::get('main', 'site_name', $server->getServerName()),
 		]);
 
@@ -910,6 +945,14 @@ class CDiskExternalLinkComponent extends DiskComponent
 			$documentViewer = $this->resolveDocumentViewer($this->defaultHandlerForView);
 			if ($documentViewer !== null && $passwordPassed && $isDocument)
 			{
+				if ($this->getSessionServiceByFile($file) === DocumentService::Vibeoffice
+					&& Vibeoffice\PortalReadiness::isConnecting())
+				{
+					$this->showVibeofficeConnecting($file);
+
+					return;
+				}
+
 				$documentSession = $this->generateDocumentSession(
 					$this->externalLink->getFile(),
 					$version,
@@ -1164,10 +1207,15 @@ class CDiskExternalLinkComponent extends DiskComponent
 			$sessionManager->setSessionContext(new DocumentSessionContext(
 				(int)$file->getRealObjectId(), null, $this->externalLink->getId(),
 			));
-			$admission = $sessionManager->admitSharedEdit(new Vibeoffice\OpeningBudget(
-				\Bitrix\Main\DI\ServiceLocator::getInstance()
-					->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
-			));
+			$admission = $sessionManager->admitSharedEdit(
+				new Vibeoffice\OpeningBudget(
+					\Bitrix\Main\DI\ServiceLocator::getInstance()
+						->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
+				),
+				Vibeoffice\PullRetryMark::fromRequest($this->request),
+			);
+			$this->arResult['VIBEOFFICE_RETRY_EXPIRED'] = $admission->getErrorCollection()
+				->getErrorByCode(Vibeoffice\PullRetryMark::ERROR_EXPIRED) !== null;
 			$documentSession = $admission->isSuccess() ? $admission->getData()['session'] : null;
 		}
 		else
@@ -1870,6 +1918,24 @@ class CDiskExternalLinkComponent extends DiskComponent
 			$this->sendJsonErrorResponse();
 		}
 
+		$downloadUrl = $this->getExternalLinkActionUrl(
+			[
+				'hash' => $this->externalLink->getHash(),
+				'action' => 'downloadFileUnderFolder',
+				'token' => $token,
+				'path' => $path,
+				'fileId' => $fileId,
+			],
+		);
+
+		if ($this->getSessionServiceByFile($file) === DocumentService::Vibeoffice
+			&& Vibeoffice\PortalReadiness::isConnecting())
+		{
+			$this->showVibeofficeConnecting($file, $downloadUrl);
+
+			return;
+		}
+
 		$documentSession = $this->generateDocumentSession($file);
 		if (!$documentSession)
 		{
@@ -1884,16 +1950,6 @@ class CDiskExternalLinkComponent extends DiskComponent
 
 		if ($canDownload)
 		{
-			$downloadUrl = $this->getExternalLinkActionUrl(
-				[
-					'hash' => $this->externalLink->getHash(),
-					'action' => 'downloadFileUnderFolder',
-					'token' => $token,
-					'path' => $path,
-					'fileId' => $fileId,
-				],
-			);
-
 			$this->arResult['LINK_TO_DOWNLOAD'] = $downloadUrl;
 		}
 
@@ -2401,6 +2457,18 @@ class CDiskExternalLinkComponent extends DiskComponent
 		return $this->langId;
 	}
 
+	private function showVibeofficeConnecting(File $file, ?string $downloadUrl = null): void
+	{
+		Vibeoffice\Cloud\CloudAutoConnectJournal::requestImmediateAttempt();
+		$this->fillDownloadAvailability($file);
+		if ($this->arResult['CAN_DOWNLOAD'] && $downloadUrl !== null)
+		{
+			$this->arResult['LINK_TO_DOWNLOAD'] = $downloadUrl;
+		}
+		$this->arResult['VIBEOFFICE_CONNECTING'] = ['FILE_NAME' => $file->getName()];
+		$this->showFileViewer(self::VIBEOFFICE_FILE_VIEWER);
+	}
+
 	/**
 	 * The download action refuses files the link does not let download, so the editor must not offer it.
 	 */
@@ -2413,6 +2481,15 @@ class CDiskExternalLinkComponent extends DiskComponent
 		{
 			$this->arResult['LINK_TO_DOWNLOAD'] = $this->getDownloadUrl();
 		}
+	}
+
+	/**
+	 * Unlike fillDownloadAvailability() it leaves LINK_TO_DOWNLOAD alone: getDownloadUrl() is wrong for a board
+	 * under a shared folder, and the board template needs only the decision to pass it to the editor.
+	 */
+	private function fillBoardDownloadAvailability(File $file): void
+	{
+		$this->arResult['CAN_DOWNLOAD'] = $this->canDownloadObjectByExternalLink($file);
 	}
 
 	private function canDownloadObjectByExternalLink(BaseObject $object): bool
@@ -2493,6 +2570,17 @@ class CDiskExternalLinkComponent extends DiskComponent
 
 	private function showFileViewer(string $fileViewerType): void
 	{
+		if ($fileViewerType === self::VIBEOFFICE_FILE_VIEWER)
+		{
+			$headers = Context::getCurrent()->getResponse()->getHeaders();
+			$policies = $headers->get('Cache-Control', true);
+			$lastPolicy = $policies ? end($policies) : '';
+			$headers->set(
+				'Cache-Control',
+				preg_match('/(?:^|,)\s*no-store\s*(?:,|$)/i', $lastPolicy) ? $lastPolicy : 'no-store',
+			);
+		}
+
 		$this->arResult['FILE_VIEWER'] = $fileViewerType;
 		$this->arResult['FILE_VIEWERS'] = self::FILE_VIEWERS;
 
@@ -2561,13 +2649,14 @@ class CDiskExternalLinkComponent extends DiskComponent
 		}
 
 		$this->arResult['DOCUMENT_SESSION'] = $documentSession;
-		$this->arResult['LINK_TO_DOWNLOAD'] = $this->getBoardDocumentUri($documentSession);
+		$this->arResult['BOARD_DOCUMENT_URL'] = $this->getBoardDocumentUri($documentSession);
 		$this->arResult['STORAGE_ID'] = $file->getStorageId();
 		$this->arResult['USER_ID'] = $this->getUserIdForBoard($documentSession);
 		$this->arResult['USER_NAME'] = (string)$documentSession->getUser()->getName();
 		$this->arResult['USER_AVATAR'] = (string)(new Uri($documentSession->getUser()->getAvatarSrc()))->toAbsolute();
 		$this->arResult['DOWNLOAD_TOKEN'] = $this->downloadToken;
 		$this->arResult['ORIGINAL_FILE'] = $file;
+		$this->fillBoardDownloadAvailability($file);
 
 		return true;
 	}

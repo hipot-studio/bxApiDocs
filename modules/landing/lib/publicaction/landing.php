@@ -13,6 +13,8 @@ use Bitrix\Landing\Site;
 use Bitrix\Landing\Block as BlockCore;
 use Bitrix\Landing\TemplateRef;
 use Bitrix\Landing\Landing as LandingCore;
+use Bitrix\Landing\Domain;
+use Bitrix\Landing\Vibe\Vibe;
 use Bitrix\Landing\PublicActionResult;
 use Bitrix\Landing\Internals\BlockFavouriteTable;
 use Bitrix\Landing\History;
@@ -95,12 +97,29 @@ class Landing
 		if ($landing->exist())
 		{
 			$result->setResult(
-				$landing->getPublicUrl()
+				self::getVibePublicUrl($landing) ?? $landing->getPublicUrl()
 			);
 		}
 		$result->setError($landing->getError());
 
 		return $result;
+	}
+
+	/**
+	 * Returns public url of the vibe (main page), if the landing is the page of the vibe.
+	 * The vibe is shown by its own route, not by the address of its site.
+	 * @param LandingCore $landing Landing instance.
+	 * @return string|null
+	 */
+	private static function getVibePublicUrl(LandingCore $landing): ?string
+	{
+		$vibe = Vibe::createBySiteId((int)$landing->getSiteId());
+		if ($vibe === null || $vibe->getLandingId() !== (int)$landing->getId())
+		{
+			return null;
+		}
+
+		return Domain::getHostUrl() . $vibe->getUrlPublic();
 	}
 
 	/**

@@ -79,6 +79,7 @@ final class RoleManagementGuard
 			PermissionDictionary::BIC_SETTINGS_EDIT_RIGHTS,
 			PermissionDictionary::BIC_SETTINGS_EDIT_TABLE_RIGHTS,
 			PermissionDictionary::BIC_SECTION_EDIT_DASHBOARD_RIGHTS,
+			PermissionDictionary::BIC_SETTINGS_EDIT_SOURCE_RIGHTS,
 			PermissionDictionary::BIC_SETTINGS_EDIT_ROW_RULES,
 		];
 	}
@@ -102,6 +103,7 @@ final class RoleManagementGuard
 
 		$storedTitles = $this->getStoredRoleTitles();
 		$storedMembers = $this->getStoredRoleMembers();
+		$areMembersShown = $this->canManageRoles();
 
 		foreach ($userGroups as $userGroup)
 		{
@@ -118,7 +120,7 @@ final class RoleManagementGuard
 				return true;
 			}
 
-			if ($this->areMembersChanged($storedMembers[$roleId] ?? [], $userGroup))
+			if ($this->areMembersChanged($storedMembers[$roleId] ?? [], $userGroup, $areMembersShown))
 			{
 				return true;
 			}
@@ -132,15 +134,25 @@ final class RoleManagementGuard
 	 * the codes of the payload in their place, so a request without them empties the role as surely
 	 * as a request with other codes replaces it.
 	 *
+	 * The screen of a person who may not manage roles shows no members, see PermissionConfig::getUserGroups(),
+	 * so it sends none back: an empty list is the role as he was shown it. The save does not write the
+	 * members of such a person, so the stored ones stay.
+	 *
 	 * @param string[] $storedCodes
 	 * @param array $userGroup
+	 * @param bool $areMembersShown
 	 */
-	private function areMembersChanged(array $storedCodes, array $userGroup): bool
+	private function areMembersChanged(array $storedCodes, array $userGroup, bool $areMembersShown): bool
 	{
 		$payloadCodes = [];
 		if (isset($userGroup['accessCodes']) && is_array($userGroup['accessCodes']))
 		{
 			$payloadCodes = array_map('strval', array_keys($userGroup['accessCodes']));
+		}
+
+		if (!$areMembersShown && $payloadCodes === [])
+		{
+			return false;
 		}
 
 		$storedCodes = self::normalizeMemberCodes($storedCodes);

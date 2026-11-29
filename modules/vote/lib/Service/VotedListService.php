@@ -6,6 +6,9 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\Security\Sign\BadSignatureException;
 use Bitrix\Vote\Vote\Anonymity;
 
+/**
+ * @internal Serves the voted users popup in vote and mobile; it trusts the signed context and does not check access.
+ */
 class VotedListService
 {
 	public const DEFAULT_PAGE_SIZE = 10;
@@ -201,9 +204,11 @@ class VotedListService
 			return $result;
 		}
 
+		// pages are stored in a cache shared by all viewers, so the order must not depend on the current user:
+		// zero keeps the voters filter and the paged query, but drops the personal RANK ordering
 		$dbRes = \CVoteEvent::GetUserAnswerStat(
 			[],
-			['ANSWER_ID' => $answerId, 'VALID' => 'Y', 'VISIBLE' => 'Y', 'bGetVoters' => 'Y', 'bGetMemoStat' => 'N'],
+			['ANSWER_ID' => $answerId, 'VALID' => 'Y', 'VISIBLE' => 'Y', 'bGetVoters' => 0, 'bGetMemoStat' => 'N'],
 			['nPageSize' => $nPageSize, 'bShowAll' => false, 'iNumPage' => $iNumPage]
 		);
 

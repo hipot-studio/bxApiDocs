@@ -3,6 +3,7 @@
 namespace Bitrix\Sign\Repository\Document;
 
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\Entity;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\ObjectNotFoundException;
@@ -186,6 +187,38 @@ class TemplateFolderRelationRepository
 		;
 
 		return $this->extractItemCollectionFromModelCollection($models);
+	}
+
+	/**
+	 * How many relations of the type each parent holds. Answered by the index over the pair of the
+	 * parent and the type, so a caller can tell what a read of a whole page would cost before it reads.
+	 *
+	 * @param list<int> $parentIds
+	 *
+	 * @return array<int, int> parents holding nothing of the type are absent from the answer
+	 */
+	public function countByParentIdsAndType(array $parentIds, EntityType $entityType): array
+	{
+		if ($parentIds === [])
+		{
+			return [];
+		}
+
+		$rows = TemplateFolderRelationTable::query()
+			->setSelect(['PARENT_ID', new Entity\ExpressionField('CNT', 'COUNT(1)')])
+			->whereIn('PARENT_ID', $parentIds)
+			->where('ENTITY_TYPE', $entityType->value)
+			->setGroup(['PARENT_ID'])
+			->fetchAll()
+		;
+
+		$counts = [];
+		foreach ($rows as $row)
+		{
+			$counts[(int)$row['PARENT_ID']] = (int)$row['CNT'];
+		}
+
+		return $counts;
 	}
 
 	public function getByEntityIdAndType(int $entityId, EntityType $entityType): ?TemplateFolderRelation

@@ -25,7 +25,7 @@ abstract class AbstractDownloadMemberFileAgent
 		{
 			if ($attempt > self::MAX_TOTAL_ATTEMPTS)
 			{
-				$logger->warning("{$agentClassName}: Maximum attempts reached for memberId: " . $memberId);
+				$logger->error("{$agentClassName}: Maximum attempts reached for memberId: " . $memberId);
 
 				return '';
 			}

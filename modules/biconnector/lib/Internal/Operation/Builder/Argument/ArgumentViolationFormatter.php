@@ -115,6 +115,29 @@ final class ArgumentViolationFormatter
 		{
 			return self::PERIOD_MESSAGE;
 		}
+		$viz = is_string($violation['vizType'] ?? null) ? $violation['vizType'] : '';
+		$text = match ($rule)
+		{
+			'content.nothing' => 'Nothing to update: provide charts, filters or both.',
+			'chart.update.nothing' => 'Nothing to update: provide name or description. '
+				. 'To change the configuration use biconnector.builder.chart.config.set.',
+			'dashboard.update.nothing' => 'Nothing to update: provide name or description.',
+			'dataset.update.nothing' => 'Nothing to update: provide columns, sql or datasetName.',
+			'tableName.blank' => 'tableName must be a non-empty table name.',
+			'columns.blank' => 'columns must contain at least one non-empty column name.',
+			'temporalColumn.blank' => 'temporalColumn must be the name of a date/datetime column of the dataset.',
+			'metrics.required' => 'metrics must contain at least one metric for vizType=' . self::quoted($viz) . '.',
+			'metrics.single' => 'metrics must contain exactly one metric for vizType=' . self::quoted($viz) . '.',
+			'table.projection' => 'table chart requires at least one metric or one non-empty column in dimensions.',
+			'dimensions.required' => $viz === 'pie'
+				? 'dimensions must contain at least one column for vizType="pie".'
+				: 'xAxis or dimensions[0] is required for vizType=' . self::quoted($viz) . '.',
+			default => null,
+		};
+		if ($text !== null)
+		{
+			return $text;
+		}
 		if (in_array($rule, ['between.list', 'between.boundType'], true))
 		{
 			$path = ['filters', $index, 'value'];
@@ -150,6 +173,38 @@ final class ArgumentViolationFormatter
 		}
 
 		return self::path($path) . ': ' . $message;
+	}
+
+	/**
+	 * The argument a broken rule is about, as the path a client fixes, or null for a rule of the whole call.
+	 */
+	public static function rulePath(array $violation): ?string
+	{
+		$rule = $violation['argumentViolation'] ?? '';
+		$index = $violation['index'] ?? 0;
+		$path = match ($rule)
+		{
+			'content.filters.period' => ['filters'],
+			'content.filters.datasetId' => ['filters', $index, 'datasetId'],
+			'content.filters.column' => ['filters', $index, 'column'],
+			'tableName.blank' => ['tableName'],
+			'columns.blank' => ['columns'],
+			'temporalColumn.blank' => ['temporalColumn'],
+			'metrics.required', 'metrics.single' => ['metrics'],
+			'table.projection' => ['dimensions'],
+			'dimensions.required' => ($violation['vizType'] ?? '') === 'pie' ? ['dimensions'] : ['xAxis'],
+			default => str_starts_with($rule, 'between.') ? ['filters', $index, 'value'] : null,
+		};
+		if ($path === null)
+		{
+			return null;
+		}
+		if (str_starts_with($rule, 'between.') && isset($violation['boundIndex']))
+		{
+			$path[] = $violation['boundIndex'];
+		}
+
+		return self::path($path);
 	}
 
 	private static function typeDescription(string|array $types): string

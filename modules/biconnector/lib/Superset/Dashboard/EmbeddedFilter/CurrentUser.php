@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Superset\Dashboard\EmbeddedFilter;
 
+use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Integration\Superset\Model\Dashboard;
 use Bitrix\Main\Engine\CurrentUser as User;
 use Bitrix\Main\Loader;
@@ -11,14 +12,26 @@ use Bitrix\HumanResources\Service\Container as HrContainer;
 
 class CurrentUser extends UrlFilter
 {
+	private const NONEXISTENT_USER_ID = 0;
+
 	private User $user;
 	private ?array $userDepartments = null;
+	private static array $departmentUserIds = [];
 
-	public function __construct(Dashboard $dashboard, ?string $filterId = null)
+	public function __construct(
+		Dashboard $dashboard,
+		?string $filterId = null,
+		private readonly bool $isPublicLink = false,
+	)
 	{
 		parent::__construct($dashboard, $filterId);
 
 		$this->user = User::get();
+	}
+
+	public static function clearCache(): void
+	{
+		self::$departmentUserIds = [];
 	}
 
 	public static function getFilterType(): string
@@ -59,7 +72,11 @@ class CurrentUser extends UrlFilter
 			return '';
 		}
 
-		[$filterStateValues, $userIds] = $this->getValuesToApply($defaultValues);
+		$allowFullStructure = (($filterConfig['controlValues']['allowFullStructure'] ?? false) === true);
+		$isFullStructure = $allowFullStructure
+			|| (!$this->isPublicLink && CompanyStructureFullAccessPolicy::forUser((int)$this->user->getId()))
+		;
+		[$filterStateValues, $userIds] = $this->getValuesToApply($defaultValues, $isFullStructure);
 
 		if (empty($filterStateValues))
 		{
@@ -71,6 +88,10 @@ class CurrentUser extends UrlFilter
 					'label' => "{$this->user->getFirstName()} {$this->user->getLastName()}",
 				],
 			];
+		}
+		elseif (empty($userIds))
+		{
+			$userIds = [self::NONEXISTENT_USER_ID];
 		}
 
 		$urlTemplateFilter = <<<FILTER
@@ -101,16 +122,21 @@ class CurrentUser extends UrlFilter
 		);
 	}
 
-	private function getValuesToApply(array $defaultValues): array
+	private function getValuesToApply(array $defaultValues, bool $allowFullStructure): array
 	{
 		if (!$defaultValues)
 		{
 			return [[], []];
 		}
 
-		if (!Loader::includeModule('humanresources'))
+		if (!$this->isHumanResourcesAvailable())
 		{
 			return [[], []];
+		}
+
+		if ($allowFullStructure)
+		{
+			return $this->getFullStructureValuesToApply($defaultValues);
 		}
 
 		$currentUserDepartments = $this->getCurrentUserDepartments();
@@ -162,6 +188,51 @@ class CurrentUser extends UrlFilter
 			$filterValues,
 			$userIds,
 		];
+	}
+
+	private function getFullStructureValuesToApply(array $defaultValues): array
+	{
+		$filterValues = [];
+		$userIds = [];
+		foreach ($defaultValues as $item)
+		{
+			if (!is_array($item) || !isset($item['id'], $item['entityId']))
+			{
+				continue;
+			}
+
+			$entityId = $item['entityId'];
+			$id = $item['id'];
+
+			$isDepartment = $entityId === 'department'
+				&& preg_match('/^(?:only_users_department_|all_department_)(\d+)$/', $id, $matches)
+			;
+			if ($isDepartment)
+			{
+				$departmentId = (int)$matches[1];
+				$withSubDeps = str_starts_with($id, 'all_department_');
+				foreach ($this->getDepartmentUserIds($departmentId, $withSubDeps) as $userId)
+				{
+					$userIds[] = $userId;
+				}
+				$filterValues[] = $item;
+			}
+			elseif ($entityId === 'user' && preg_match('/^user_(\d+)$/', $id, $matches))
+			{
+				$userIds[] = (int)$matches[1];
+				$filterValues[] = $item;
+			}
+		}
+
+		return [
+			$filterValues,
+			$userIds,
+		];
+	}
+
+	protected function isHumanResourcesAvailable(): bool
+	{
+		return Loader::includeModule('humanresources');
 	}
 
 	private function getCurrentUserDepartments(): array
@@ -254,9 +325,12 @@ class CurrentUser extends UrlFilter
 			return [];
 		}
 
-		$userCollection = HrContainer::getNodeMemberService()->getAllEmployees($departmentId, $withAllChildNodes);
+		$cacheKey = $departmentId . ($withAllChildNodes ? ':all' : ':own');
 
-		return $userCollection->getEntityIds();
+		return self::$departmentUserIds[$cacheKey] ??= HrContainer::getNodeMemberService()
+			->getAllEmployees($departmentId, $withAllChildNodes)
+			->getEntityIds()
+		;
 	}
 
 	private function formatFilterValues(array $filterValues): string
@@ -265,13 +339,18 @@ class CurrentUser extends UrlFilter
 
 		foreach ($filterValues as $item)
 		{
-			$id = $item['id'];
-			$entityId = $item['entityId'];
-			$label = str_replace(' ', '+', $item['label'] ?? '');
+			$id = self::escapeRisonString((string)$item['id']);
+			$entityId = self::escapeRisonString((string)$item['entityId']);
+			$label = str_replace(' ', '+', self::escapeRisonString((string)($item['label'] ?? '')));
 
 			$formatted[] = "(id:'{$id}',entityId:'{$entityId}',label:'{$label}')";
 		}
 
 		return implode(',', $formatted);
+	}
+
+	private static function escapeRisonString(string $value): string
+	{
+		return strtr($value, ['!' => '!!', "'" => "!'"]);
 	}
 }

@@ -3,6 +3,7 @@
 namespace Bitrix\Sign\Controllers\V1\B2e;
 
 use Bitrix\Sign\Type\Access\AccessibleItemType;
+use Bitrix\Sign\Type\Access\ItemIdentifierType;
 use Bitrix\Sign\Access\ActionDictionary;
 use Bitrix\Sign\Attribute;
 use Bitrix\Sign\Engine\Controller;
@@ -14,7 +15,8 @@ class Scheme extends Controller
 	#[Attribute\ActionAccess(
 		permission: ActionDictionary::ACTION_B2E_DOCUMENT_EDIT,
 		itemType: AccessibleItemType::DOCUMENT,
-		itemIdOrUidRequestKey: 'documentUid'
+		itemIdOrUidRequestKey: 'documentUid',
+		identifiedBy: ItemIdentifierType::DOCUMENT_UID,
 	)]
 	public function loadAction(string $documentUid): array
 	{

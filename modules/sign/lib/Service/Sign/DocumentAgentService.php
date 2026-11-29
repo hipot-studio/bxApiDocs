@@ -98,7 +98,7 @@ class DocumentAgentService
 			{
 				$agentService->addAgent(
 					agentName: $agentService->getConfigureAndStartAgentName($uid, ++$retryCount),
-					nextDateExec: \ConvertTimeStamp(time()+\CTimeZone::GetOffset()+self::ERROR_RETRY_DELAY, "FULL")
+					nextDateExec: \ConvertTimeStamp(time()+\CTimeZone::GetOffset()+self::ERROR_RETRY_DELAY, "FULL"),
 				);
 			}
 
@@ -296,6 +296,7 @@ class DocumentAgentService
 			if (in_array($error->getCode(), self::PERMANENT_UPLOAD_ERROR_CODES, true))
 			{
 				$isPermanentFailure = true;
+
 				break;
 			}
 		}
@@ -323,7 +324,7 @@ class DocumentAgentService
 			],
 		);
 
-		$documentRollbackResult = $container->getDocumentService()->rollbackDocument((int)$document->id);
+		$documentRollbackResult = $container->getDocumentService()->rollbackNewDocument((int)$document->id);
 		$blankRollbackResult = new Main\Result();
 		if ($document->blankId !== null)
 		{
@@ -521,14 +522,12 @@ class DocumentAgentService
 					$memberItem = $members->findFirst(static function (Member $member) use ($phone) {
 						return
 							$member->channelType === Type\Member\ChannelType::PHONE
-							&&
-							(
+							&& (
 								$phone === $member->channelValue
 								|| $phone === Main\PhoneNumber\Parser::getInstance()
 									->parse($member->channelValue)
 									->format(Main\PhoneNumber\Format::E164)
-							)
-							;
+							);
 					});
 				}
 			}
@@ -582,8 +581,7 @@ class DocumentAgentService
 	): void
 	{
 		$nextDateExec = $nextDateExec
-			?: \ConvertTimeStamp(time() + \CTimeZone::GetOffset() + $interval, 'FULL')
-		;
+			?: \ConvertTimeStamp(time() + \CTimeZone::GetOffset() + $interval, 'FULL');
 		$agent = new \CAgent();
 		$agentId = $agent->AddAgent(
 			name: $agentName,
@@ -635,7 +633,7 @@ class DocumentAgentService
 		$agent = new \CAgent();
 		$list = $agent->getList(
 			["ID" => "DESC"],
-			["MODULE_ID" => "sign", "NAME" => $agentName]
+			["MODULE_ID" => "sign", "NAME" => $agentName],
 		);
 		while ($row = $list->fetch())
 		{
@@ -646,9 +644,10 @@ class DocumentAgentService
 	private function agentExists(string $agentName)
 	{
 		$agent = new \CAgent();
+
 		return (bool)$agent->getList(
 			["ID" => "DESC"],
-			["MODULE_ID" => "sign", "NAME" => $agentName]
+			["MODULE_ID" => "sign", "NAME" => $agentName],
 		)->fetch();
 	}
 

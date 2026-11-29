@@ -450,6 +450,7 @@ class UnifiedLinkRenderer
 		$renderAccessLevel = $baseAccessLevel;
 		if (
 			$this->modeSelection === ModeSelection::Auto
+			&& Configuration::isEnabledVibeofficeAutomaticEditMode()
 			&& $handler instanceof AutomaticEditModeCapable
 			&& $handler->supportsAutomaticEditMode()
 		)

@@ -48,6 +48,7 @@ final class MaintenanceAgent
 	public const ENTRY_TIME_LIMIT_SECONDS = 50;
 	/** The walk of the expired states goes on from this ID of b_disk_vo_document in the next run. */
 	public const OPTION_DOCUMENT_CURSOR = 'vibeoffice_maintenance_document_cursor';
+	public const OPTION_TERMINATED_SESSION_CURSOR = 'vibeoffice_maintenance_terminated_session_cursor';
 
 	public const MODE_OFF = 'off';
 	public const MODE_APPLY = 'apply';
@@ -339,12 +340,22 @@ final class MaintenanceAgent
 
 	private function deleteExpiredTerminated(DateTime $now): bool
 	{
-		return $this->deleteSessions(
+		$startId = max(0, (int)Option::get('disk', self::OPTION_TERMINATED_SESSION_CURSOR, '0'));
+		$lastId = $startId;
+		$complete = $this->deleteSessions(
 			PlatformSessionTable::STATUS_TERMINATED,
 			'UPDATE_TIME',
 			self::getRetentionThreshold($now),
 			'terminated',
+			lastId: $lastId,
 		);
+		$cursor = $complete ? 0 : $lastId;
+		if ($cursor !== $startId)
+		{
+			Option::set('disk', self::OPTION_TERMINATED_SESSION_CURSOR, (string)$cursor);
+		}
+
+		return $complete;
 	}
 
 	private function deleteSessions(
@@ -354,13 +365,13 @@ final class MaintenanceAgent
 		string $counter,
 		bool $keepActiveLocalSessions = false,
 		bool $keepOpenTokens = false,
+		int &$lastId = 0,
 	): bool
 	{
-		$lastId = 0;
 		while (true)
 		{
 			$query = PlatformSessionTable::query()
-				->setSelect(['ID', 'DOCUMENT_SESSION_ID', 'OPEN_TOKEN', 'STATUS'])
+				->setSelect(['ID', 'DOCUMENT_SESSION_ID', 'HOST_DOC_KEY', 'OPEN_TOKEN', 'STATUS'])
 				->where('STATUS', $status)
 				->where($timeField, '<', $threshold)
 				->where('ID', '>', $lastId)
@@ -375,6 +386,18 @@ final class MaintenanceAgent
 			if (!$rows)
 			{
 				return true;
+			}
+			$keysWithUnfinishedSaves = [];
+			if ($status === PlatformSessionTable::STATUS_TERMINATED)
+			{
+				$keys = array_unique(array_column($rows, 'HOST_DOC_KEY'));
+				$unfinished = DeliveryTable::queryRetainingSessions($threshold)
+					->setSelect(['HOST_DOC_KEY'])
+					->whereIn('HOST_DOC_KEY', $keys)
+					->setDistinct()
+					->fetchAll()
+				;
+				$keysWithUnfinishedSaves = array_fill_keys(array_column($unfinished, 'HOST_DOC_KEY'), true);
 			}
 			$activeSessionIds = [];
 			if ($keepActiveLocalSessions)
@@ -410,6 +433,10 @@ final class MaintenanceAgent
 				{
 					continue;
 				}
+				if ((int)$row['DOCUMENT_SESSION_ID'] > 0 && isset($keysWithUnfinishedSaves[$row['HOST_DOC_KEY']]))
+				{
+					continue;
+				}
 				if (is_string($row['OPEN_TOKEN']) && isset($protectedTokens[$row['OPEN_TOKEN']]))
 				{
 					continue;
@@ -437,7 +464,7 @@ final class MaintenanceAgent
 		while (true)
 		{
 			$query = DeliveryTable::query()
-				->setSelect(['ID', 'HOST_DOC_KEY', 'STAGED_FILE_ID', 'OUTCOME', 'SNAPSHOT_SEQ'])
+				->setSelect(['ID', 'HOST_DOC_KEY', 'STAGED_FILE_ID', 'OUTCOME', 'REASON', 'SNAPSHOT_SEQ'])
 				->where('STATUS', DeliveryTable::STATUS_DONE)
 				->where(Query::filter()->logic('or')->whereNull('OUTCOME')
 					->where('OUTCOME', DeliveryTable::OUTCOME_APPLIED)
@@ -652,7 +679,7 @@ final class MaintenanceAgent
 		while (true)
 		{
 			$query = DeliveryTable::query()
-				->setSelect(['ID', 'HOST_DOC_KEY', 'STAGED_FILE_ID', 'OUTCOME', 'SNAPSHOT_SEQ'])
+				->setSelect(['ID', 'HOST_DOC_KEY', 'STAGED_FILE_ID', 'OUTCOME', 'REASON', 'SNAPSHOT_SEQ'])
 				->where('STATUS', DeliveryTable::STATUS_DONE)
 				->where(Query::filter()->logic('or')->whereNull('OUTCOME')
 					->where('OUTCOME', DeliveryTable::OUTCOME_APPLIED)
@@ -741,12 +768,19 @@ final class MaintenanceAgent
 		try
 		{
 			$expired = DocumentStateRepository::fetchForUpdate(
-				$this->excludeSharedKeys(DeliveryTable::query()->setSelect(['ID']))
+				$this->excludeSharedKeys(DeliveryTable::query()->setSelect(['ID', 'HOST_DOC_KEY', 'REASON']))
 					->where('ID', $ledgerId)
 					->where('STATUS', DeliveryTable::STATUS_DONE)
 					->where('OUTCOME', DeliveryTable::OUTCOME_APPLIED)
 					->where('PROCESSED_TIME', '<', $threshold),
 			);
+			if ($expired && $expired['REASON'] === DeliveryTable::REASON_FORGOTTEN_COPY
+				&& DocumentStateTable::query()->setSelect(['ID'])->where('HOST_DOC_KEY', $expired['HOST_DOC_KEY'])
+					->setLimit(1)->fetch())
+			{
+				// The delivery owns the copy's receipt for the lifetime of the document state.
+				$expired = null;
+			}
 			if ($expired && !$this->rowIsDeleted(DeliveryTable::delete($ledgerId), 'delivery', $ledgerId))
 			{
 				self::rollbackOwnLevel($connection);
@@ -1085,6 +1119,28 @@ final class MaintenanceAgent
 		{
 			return true;
 		}
+		if ((int)($state['LAST_SNAPSHOT_SEQ'] ?? 0) > 0)
+		{
+			$coveredUnapplied = DeliveryTable::query()
+				->setSelect(['ID', 'HOST_DOC_KEY', 'SNAPSHOT_SEQ'])
+				->where('HOST_DOC_KEY', $key)
+				->where('EVENT', Webhook\WebhookProcessor::EVENT_SAVED)
+				->where('STATUS', DeliveryTable::STATUS_DONE)
+				->whereIn('OUTCOME', [DeliveryTable::OUTCOME_REFUSED, DeliveryTable::OUTCOME_IGNORED])
+				->whereNotNull('SNAPSHOT_SEQ')
+				->where('SNAPSHOT_SEQ', '<', (int)$state['LAST_SNAPSHOT_SEQ'])
+				->where(Query::filter()->logic('or')
+					->whereNull('REASON')
+					->where('REASON', '!=', DeliveryTable::REASON_SUPERSEDED_FORGOTTEN))
+				->setOrder(['SNAPSHOT_SEQ' => 'ASC'])
+				->setLimit(1)
+				->fetch()
+			;
+			if ($coveredUnapplied && $this->hasNewerAppliedSnapshot($coveredUnapplied))
+			{
+				return true;
+			}
+		}
 
 		$lastSessionId = 0;
 		do
@@ -1181,7 +1237,8 @@ final class MaintenanceAgent
 
 	private function isUnappliedOutcome(array $row): bool
 	{
-		return in_array($row['OUTCOME'] ?? null, [DeliveryTable::OUTCOME_REFUSED, DeliveryTable::OUTCOME_IGNORED], true);
+		return ($row['REASON'] ?? null) !== DeliveryTable::REASON_SUPERSEDED_FORGOTTEN
+			&& in_array($row['OUTCOME'] ?? null, [DeliveryTable::OUTCOME_REFUSED, DeliveryTable::OUTCOME_IGNORED], true);
 	}
 
 	private function hasNewerAppliedSnapshot(array $row): bool

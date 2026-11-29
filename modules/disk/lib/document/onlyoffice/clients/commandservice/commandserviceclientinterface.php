@@ -8,6 +8,13 @@ use Bitrix\Main\Result;
 
 interface CommandServiceClientInterface
 {
+	/** The server holds no document under the key: nobody is connected to it any more. */
+	public const ERROR_DOCUMENT_KEY_NOT_FOUND = 'ONLYOFFICE_COMMAND_DOCUMENT_KEY_NOT_FOUND';
+	/** The server answered the command with an error of another kind. */
+	public const ERROR_COMMAND_FAILED = 'ONLYOFFICE_COMMAND_FAILED';
+	/** The server gave no answer to read. */
+	public const ERROR_SERVER_UNAVAILABLE = 'ONLYOFFICE_COMMAND_SERVER_UNAVAILABLE';
+
 	/**
 	 * Renames the document
 	 * @link https://api.onlyoffice.com/docs/docs-api/additional-api/command-service/meta/

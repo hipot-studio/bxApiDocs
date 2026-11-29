@@ -6,15 +6,35 @@ namespace Bitrix\Landing\Markup\Reference;
  * Reference matcher of a markup package: the single place that knows in which forms a package
  * path and an image token may appear in the text of the package.
  *
- * Textual by design: the same forms work in html attributes, css url() and js strings. The
- * intake substitutes exactly what this matcher finds, so a path built at runtime is neither
- * substituted nor recognized as a reference - such a file is an orphan for the validation.
+ * Textual by design: the same forms work in html attributes, srcset candidates, css url() (also with the quotes
+ * written as entities inside an attribute) and js strings. The intake substitutes exactly what this matcher
+ * finds, so a path built at runtime is neither substituted nor recognized as a reference - such a file is
+ * an orphan for the validation.
  */
 class ReferenceMatcher
 {
 	public const TOKEN_SCHEME = 'bx-asset://';
 
 	private const TOKEN_PATTERN = '#bx-asset://([a-z0-9][a-z0-9_-]{0,63})#';
+
+	private const SRCSET_CANDIDATE_BOUNDS = [
+		['"', ' '],
+		['"', ','],
+		["'", ' '],
+		["'", ','],
+		[',', ' '],
+		[',', ','],
+		[',', '"'],
+		[',', "'"],
+		[', ', ' '],
+		[', ', ','],
+		[', ', '"'],
+		[', ', "'"],
+	];
+
+	// quotes of a css url in an attribute value: the SDK and the browser write `&quot;` in double quotes,
+	// the SDK writes `&#39;` in single ones; the rest are the other spellings of the same quotes
+	private const CSS_URL_ENTITY_QUOTES = ['&quot;', '&#34;', '&#x22;', '&#39;', '&#039;', '&apos;', '&#x27;'];
 
 	/**
 	 * Substitutes image tokens and package paths with real urls. A token is matched whole,
@@ -28,6 +48,11 @@ class ReferenceMatcher
 
 		foreach ($this->sortByLengthDesc(array_keys($urlByPath)) as $path)
 		{
+			// every form carries the path; the forms go pass by pass: neighbour srcset candidates share a comma
+			if (!str_contains($text, $path))
+			{
+				continue;
+			}
 			$text = str_replace(
 				$this->pathForms($path),
 				$this->urlForms($urlByPath[$path]),
@@ -65,6 +90,10 @@ class ReferenceMatcher
 		$forms = $this->pathForms($path);
 		foreach ($texts as $text)
 		{
+			if (!str_contains($text, $path))
+			{
+				continue;
+			}
 			foreach ($forms as $form)
 			{
 				if (str_contains($text, $form))
@@ -111,33 +140,70 @@ class ReferenceMatcher
 	}
 
 	/**
+	 * A path is written as it is or with `./` before it.
 	 * @return array<int, string>
 	 */
 	private function pathForms(string $path): array
 	{
-		return [
-			'"' . $path . '"',
-			"'" . $path . "'",
-			'(' . $path . ')',
-			'"./' . $path . '"',
-			"'./" . $path . "'",
-			'(./' . $path . ')',
-		];
+		return [...$this->referenceForms($path), ...$this->referenceForms('./' . $path)];
 	}
 
 	/**
-	 * Replacements of pathForms(), form by form.
+	 * Replacements of pathForms(), form by form: both spellings of a path give the same url.
 	 * @return array<int, string>
 	 */
 	private function urlForms(string $url): array
 	{
+		$forms = $this->referenceForms($url);
+
+		return [...$forms, ...$forms];
+	}
+
+	/**
+	 * The forms a reference takes in a text: quoted, in a css url(), as a candidate of srcset and in a css url()
+	 * quoted by entities.
+	 * @return array<int, string>
+	 */
+	private function referenceForms(string $value): array
+	{
 		return [
-			'"' . $url . '"',
-			"'" . $url . "'",
-			'(' . $url . ')',
-			'"' . $url . '"',
-			"'" . $url . "'",
-			'(' . $url . ')',
+			'"' . $value . '"',
+			"'" . $value . "'",
+			'(' . $value . ')',
+			...$this->srcsetCandidateForms($value),
+			...$this->cssUrlEntityQuotedForms($value),
 		];
+	}
+
+	/**
+	 * A candidate of srcset (data-srcset): at the start of the value or after a comma,
+	 * followed by a descriptor, the next candidate or the end of the value.
+	 * @return array<int, string>
+	 */
+	private function srcsetCandidateForms(string $value): array
+	{
+		$forms = [];
+		foreach (self::SRCSET_CANDIDATE_BOUNDS as [$opening, $closing])
+		{
+			$forms[] = $opening . $value . $closing;
+		}
+
+		return $forms;
+	}
+
+	/**
+	 * A css url quoted by entities inside an attribute value, such as `style="background:url(&quot;p&quot;)"`;
+	 * the entities of a form are kept by its replacement.
+	 * @return array<int, string>
+	 */
+	private function cssUrlEntityQuotedForms(string $value): array
+	{
+		$forms = [];
+		foreach (self::CSS_URL_ENTITY_QUOTES as $quote)
+		{
+			$forms[] = 'url(' . $quote . $value . $quote . ')';
+		}
+
+		return $forms;
 	}
 }

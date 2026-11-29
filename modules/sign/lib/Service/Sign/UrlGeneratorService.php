@@ -34,6 +34,11 @@ class UrlGeneratorService
 		return '/sign/b2e/signers/';
 	}
 
+	public function makeHandOutResultUrl(int $operationId): string
+	{
+		return '/sign/b2e/hand-out/' . $operationId . '/';
+	}
+
 	public function makeEditSignersListUrl(int $listId): string
 	{
 		$uri = new Uri('/sign/b2e/signers/'.$listId.'/');

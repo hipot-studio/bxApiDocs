@@ -5,6 +5,7 @@ namespace Bitrix\Sign\Ui\MyDocumentsGrid\ActionCellTemplateFactory;
 use Bitrix\Sign\Item\MyDocumentsGrid\Row;
 use Bitrix\Sign\Type\MyDocumentsGrid\Action;
 use Bitrix\Sign\Contract\Grid\MyDocuments\ActionCellTemplate;
+use Bitrix\Sign\Ui\MyDocumentsGrid\TextGenerator;
 
 class Factory
 {
@@ -39,7 +40,18 @@ class Factory
 		$action = $row->action;
 		$document = $row->document;
 		$myMember = $row->myMemberInProcess;
-		$downloadFileLink = $row->file->url ?? null;
+		$textGenerator = new TextGenerator($row);
+		$processingStatus = $textGenerator->getProcessingStatusText();
+		$downloadFileLink = $row->files->signed?->url;
+		// Viewer keeps a download button even with an empty actions list; without a URL it
+		// falls back to the signed viewer endpoint and returns JSON. Prefer the archive file,
+		// otherwise the print version that the preview itself already uses.
+		$viewButton = new ViewButtonTemplate(
+			$row->files->viewUrl,
+			$document->title,
+			$downloadFileLink ?? $row->files->printVersion?->url,
+		);
+		$downloadMenu = new DownloadMenuTemplate($row->files, $textForActionColumn);
 		$isActionDownloadOrView = in_array($action, [Action::DOWNLOAD, Action::VIEW]);
 		$initiatedByEmployee = $document->isInitiatedByEmployee();
 		$initiatedByCompany = $document->isInitiatedByCompany();
@@ -58,22 +70,22 @@ class Factory
 				if ($isDocumentStatusStoppedForEmployeeScenario && $downloadFileLink !== null)
 				{
 					return [
-						new RefusedDocumentTemplate($actionDate, $isAnnulled),
-						new DownloadLinkTemplate(
-							$downloadFileLink,
-							$textForActionColumn,
-						)
+						new RefusedDocumentTemplate(
+							$actionDate,
+							$isAnnulled,
+							$textGenerator->getCancelReasonText(),
+						),
+						$viewButton,
+						$downloadMenu,
 					];
 				}
 
 				if ($myMember->isDone())
 				{
 					return [
-						new SignedDocumentTemplate($document->signDate, $isAnnulled),
-						new DownloadLinkTemplate(
-							$downloadFileLink,
-							$textForActionColumn,
-						)
+						new SignedDocumentTemplate($document->signDate, $isAnnulled, $processingStatus),
+						$viewButton,
+						$downloadMenu,
 					];
 				}
 			}
@@ -83,8 +95,8 @@ class Factory
 				return [
 					new ViewCellTemplate(
 						$document->sendDate,
-						$downloadFileLink,
-						$textForActionColumn,
+						$downloadMenu,
+						$viewButton,
 					)
 				];
 			}
@@ -99,7 +111,7 @@ class Factory
 
 		return [
 			new DefaultCompletedActionTextTemplate(
-				$textForActionColumn,
+				$processingStatus ?? $textForActionColumn,
 				$actionDate,
 			)
 		];
@@ -116,7 +128,7 @@ class Factory
 	{
 		$label = new AnnulledLabelTemplate();
 		$lastTemplate = end($templates);
-		if ($lastTemplate instanceof DownloadLinkTemplate)
+		if ($lastTemplate instanceof DownloadMenuTemplate)
 		{
 			array_splice($templates, -1, 0, [$label]);
 

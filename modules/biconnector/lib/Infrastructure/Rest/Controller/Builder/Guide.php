@@ -62,10 +62,10 @@ final class Guide extends AbstractBuilderController
 	)]
 	public function getAction(GetGuideRequest $request): ArrayResponse
 	{
-		$this->createActor();
+		$actor = $this->createActor();
 
 		$section = $request->section ?? null;
-		$result = (new GetGuideOperation())->execute($section, Loc::getCurrentLang());
+		$result = (new GetGuideOperation())->execute($section, Loc::getCurrentLang(), $actor->userId);
 		if ($section === null && $this->isUnavailable($result))
 		{
 			// The refusal names no section, so the factory would take it for an unavailable dashboard.

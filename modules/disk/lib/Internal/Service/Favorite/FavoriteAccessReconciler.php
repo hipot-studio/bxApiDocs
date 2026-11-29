@@ -27,8 +27,9 @@ final class FavoriteAccessReconciler
 	}
 
 	/**
-	 * Drops the marks whose object is gone or no longer read by the user of the mark. A mark of an object in the
-	 * trashcan is kept: the restored object brings it back.
+	 * Drops the marks whose object is gone or no longer read by the user of the mark. The trashcan keeps the rights
+	 * of the object, so a mark of a trashed object lives while its user reads the object and the restored object
+	 * brings it back; a revoked access takes it away in the trashcan too.
 	 *
 	 * @param FavoriteMark[] $marks
 	 * @return int number of the dropped marks
@@ -53,7 +54,7 @@ final class FavoriteAccessReconciler
 				continue;
 			}
 
-			if (!$object->isDeleted() && !$this->canRead($mark->userId, $object))
+			if (!$this->canRead($mark->userId, $object))
 			{
 				$droppedIds[] = $mark->id;
 			}

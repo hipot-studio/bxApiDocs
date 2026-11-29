@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool;
 
 use Bitrix\AiAssistant\Exceptions\McpException;
 use Bitrix\BIConnector\Access\ActionDictionary;
+use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
 use Bitrix\BIConnector\Internal\Feature\FlagGate;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Operation\OperationImpact;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
@@ -54,6 +55,12 @@ final class GetChartTool extends BaseBiTool
 		'row_limit',
 		'order_desc',
 		'orderby',
+		// Set only when the caller asked for them
+		'x_axis_sort',
+		'x_axis_sort_asc',
+		'timeseries_limit_metric',
+		'x_axis_title',
+		'y_axis_title',
 	];
 
 	public function getName(): string
@@ -113,7 +120,13 @@ final class GetChartTool extends BaseBiTool
 			throw self::toMcpException(OperationRefusal::forTool($result));
 		}
 
-		return $result->getData();
+		$answer = $result->getData();
+		if (is_array($answer['dashboards'] ?? null))
+		{
+			$answer['dashboards'] = self::portalDashboards($answer['dashboards']);
+		}
+
+		return $answer;
 	}
 
 	private function legacyExecuteStructured(int $userId, ...$args): array
@@ -156,7 +169,7 @@ final class GetChartTool extends BaseBiTool
 			{
 				$decoded = Json::decode($rawParams);
 				$params = is_array($decoded)
-					? array_intersect_key($decoded, array_flip(self::PARAMS_WHITELIST))
+					? self::filterParams($decoded)
 					: $decoded;
 			}
 			catch (\Throwable)
@@ -166,7 +179,7 @@ final class GetChartTool extends BaseBiTool
 		}
 		elseif (is_array($rawParams))
 		{
-			$params = array_intersect_key($rawParams, array_flip(self::PARAMS_WHITELIST));
+			$params = self::filterParams($rawParams);
 		}
 
 		return [
@@ -178,7 +191,7 @@ final class GetChartTool extends BaseBiTool
 			'datasource_type' => (string)($data['datasource_type'] ?? 'table'),
 			'params' => $params,
 			'owners' => $data['owners'] ?? [],
-			'dashboards' => self::trimDashboards($data['dashboards'] ?? []),
+			'dashboards' => self::portalDashboards(self::trimDashboards($data['dashboards'] ?? [])),
 		];
 	}
 
@@ -208,4 +221,56 @@ final class GetChartTool extends BaseBiTool
 
 		return $result;
 	}
+	private static function portalDashboards(array $dashboards): array
+	{
+		$externalIds = array_values(array_unique(array_filter(array_map(
+			static fn(array $dashboard): int => (int)($dashboard['id'] ?? 0),
+			$dashboards,
+		))));
+		if ($externalIds === [])
+		{
+			return [];
+		}
+
+		$portalIds = [];
+		$rows = SupersetDashboardTable::query()
+			->setSelect(['ID', 'EXTERNAL_ID'])
+			->whereIn('EXTERNAL_ID', $externalIds)
+			->exec()
+		;
+		while ($row = $rows->fetch())
+		{
+			$portalIds[(int)$row['EXTERNAL_ID']][] = (int)$row['ID'];
+		}
+
+		$result = [];
+		foreach ($dashboards as $dashboard)
+		{
+			foreach ($portalIds[(int)($dashboard['id'] ?? 0)] ?? [] as $portalId)
+			{
+				$result[] = ['id' => $portalId, 'title' => (string)($dashboard['title'] ?? '')];
+			}
+		}
+
+		return $result;
+	}
+	private static function filterParams(array $params): array
+	{
+		$result = array_intersect_key($params, array_flip(self::PARAMS_WHITELIST));
+		foreach ([
+			'show_legend' => true,
+			'legendOrientation' => 'top',
+			'y_axis_format' => 'SMART_NUMBER',
+			'number_format' => 'SMART_NUMBER',
+		] as $key => $default)
+		{
+			if (array_key_exists($key, $params) && $params[$key] !== $default)
+			{
+				$result[$key] = $params[$key];
+			}
+		}
+
+		return $result;
+	}
+
 }

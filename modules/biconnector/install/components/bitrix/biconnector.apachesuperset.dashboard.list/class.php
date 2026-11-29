@@ -413,6 +413,9 @@ class ApacheSupersetDashboardListComponent extends CBitrixComponent
 		$showMenuScript = "BX.BIConnector.SupersetDashboardGridManager.Instance.showCreationMenu(event)";
 		$menuButton->getAttributeCollection()['onclick'] = $showMenuScript;
 		$menuButton->setId('biconnector-creation-entity-button');
+		$menuButton->addAttribute('aria-label', Loc::getMessage('BICONNECTOR_SUPERSET_DASHBOARD_LIST_CREATE_MENU_ARIA'));
+		$menuButton->addAttribute('aria-haspopup', 'menu');
+		$menuButton->addAttribute('aria-expanded', 'false');
 
 		$splitButton->getAttributeCollection()->addJsonOption(
 			'menuTarget',

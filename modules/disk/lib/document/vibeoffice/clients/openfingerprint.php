@@ -10,7 +10,7 @@ use Bitrix\Main\Web\Json;
 
 /**
  * Digest of everything an open send is bound to. Two sends of one token may differ only in the values
- * of the egress authorization (vo_exp, vo_sig) of document.url; any other byte changes the digest.
+ * of the egress authorization (vo_exp, vo_sig) of document.url and budget_ms.
  */
 final class OpenFingerprint
 {
@@ -39,9 +39,10 @@ final class OpenFingerprint
 		return strlen($value) . ':' . $value;
 	}
 
-	/** JSON bytes of the body exactly as the protocol client sends them. */
+	/** JSON bytes for fingerprinting, excluding the remaining time of this attempt. */
 	public static function encodeBody(array $body): ?string
 	{
+		unset($body['budget_ms']);
 		try
 		{
 			return Json::encode($body);

@@ -5,13 +5,11 @@ namespace Bitrix\Sign\Operation\Member;
 use Bitrix\HumanResources\Contract\Service\NodeMemberService;
 use Bitrix\HumanResources\Item\Collection\NodeMemberCollection;
 use Bitrix\HumanResources\Item\NodeMember;
-use Bitrix\Main\Result;
-use Bitrix\Sign\Integration\Bitrix24\B2eTariff;
-use Bitrix\Sign\Item\MemberCollection;
 use Bitrix\Sign\Repository\MemberNodeRepository;
 use Bitrix\Sign\Repository\MemberRepository;
 use Bitrix\Sign\Service\Container;
 use Bitrix\Sign\Service\Sign\MemberService;
+use Bitrix\Sign\Service\Sign\Wizard\AcceptedDocumentGuard;
 use Bitrix\Sign\Service\SignersListService;
 use Bitrix\Sign\Type;
 use Bitrix\Sign\Contract;
@@ -31,21 +29,43 @@ final class SyncDepartmentsPage implements Contract\Operation
 	private readonly MemberNodeRepository $memberNodeRepository;
 	private readonly MemberRepository $memberRepository;
 	private readonly SignersListService $signersListService;
+	private readonly AcceptedDocumentGuard $acceptedDocumentGuard;
 
 	public function __construct(
 		private readonly Item\Document $document,
 		private readonly int $party,
 		private readonly NodeMemberService $hrNodeMemberService,
 		private readonly bool $excludeRejectedSigners = true,
+		?MemberService $memberService = null,
+		?MemberNodeRepository $memberNodeRepository = null,
+		?MemberRepository $memberRepository = null,
+		?SignersListService $signersListService = null,
+		?AcceptedDocumentGuard $acceptedDocumentGuard = null,
 	)
 	{
-		$this->memberService = Container::instance()->getMemberService();
-		$this->memberNodeRepository = Container::instance()->getMemberNodeRepository();
-		$this->memberRepository = Container::instance()->getMemberRepository();
-		$this->signersListService = Container::instance()->getSignersListService();
+		$this->memberService = $memberService ?? Container::instance()->getMemberService();
+		$this->memberNodeRepository = $memberNodeRepository ?? Container::instance()->getMemberNodeRepository();
+		$this->memberRepository = $memberRepository ?? Container::instance()->getMemberRepository();
+		$this->signersListService = $signersListService ?? Container::instance()->getSignersListService();
+		$this->acceptedDocumentGuard = $acceptedDocumentGuard ?? new AcceptedDocumentGuard();
 	}
 
 	public function launch(): Main\Result
+	{
+		if ($this->document->id === null)
+		{
+			return (new Main\Result())->addError(new Main\Error('Document ID must be set'));
+		}
+		$editableResult = $this->acceptedDocumentGuard->checkEditable($this->document);
+		if (!$editableResult->isSuccess())
+		{
+			return $editableResult;
+		}
+
+		return $this->syncPage();
+	}
+
+	private function syncPage(): Main\Result
 	{
 		if (!Type\DocumentScenario::isB2EScenario($this->document->scenario))
 		{
@@ -88,6 +108,69 @@ final class SyncDepartmentsPage implements Contract\Operation
 
 			$fetchedEmployeesCount = $employees->count();
 			$syncedEmployees += $fetchedEmployeesCount;
+			$pageUniqueUserIds = $this->getUniqUserIdsFromNodeMemberCollection($employees);
+			$createMembers = new CreateMembers(
+				$this->document,
+				$this->party,
+				$pageUniqueUserIds,
+				$signerReminderType,
+			);
+			$prepareMembersResult = $createMembers->prepare();
+			if (!$prepareMembersResult->isSuccess())
+			{
+				return $prepareMembersResult;
+			}
+			$reportedFailure = null;
+			$applyResult = $this->acceptedDocumentGuard->withDocumentLocks(
+				[$this->document->id],
+				function() use (
+					$syncNode,
+					$employees,
+					$createMembers,
+					$prepareMembersResult,
+					&$reportedFailure,
+				): Main\Result {
+					return $this->applyPage(
+						$syncNode,
+						$employees,
+						$createMembers,
+						$prepareMembersResult->getData()['members'],
+						$reportedFailure,
+					);
+				},
+			);
+			if (!$applyResult->isSuccess())
+			{
+				return $applyResult;
+			}
+			if ($reportedFailure !== null)
+			{
+				return $reportedFailure;
+			}
+		}
+
+		return (new Main\Result())->setData(['syncFinished' => false]);
+	}
+
+	private function applyPage(
+		Item\Hr\NodeSync $syncNode,
+		NodeMemberCollection $employees,
+		CreateMembers $createMembers,
+		Item\MemberCollection $preparedMembers,
+		?Main\Result &$reportedFailure,
+	): Main\Result
+	{
+		$currentSyncNode = $this->getDepartmentForSync();
+		if (
+			$currentSyncNode === null
+			|| $currentSyncNode->id !== $syncNode->id
+			|| $currentSyncNode->page !== $syncNode->page
+		)
+		{
+			return (new Main\Result())->addError(new Main\Error('Department synchronization state changed'));
+		}
+
+		$fetchedEmployeesCount = $employees->count();
 
 			if ($fetchedEmployeesCount === 0)
 			{
@@ -100,7 +183,7 @@ final class SyncDepartmentsPage implements Contract\Operation
 					return $updateResult;
 				}
 
-				continue;
+				return new Main\Result();
 			}
 
 			// start sync
@@ -128,16 +211,17 @@ final class SyncDepartmentsPage implements Contract\Operation
 			$usersForMapping = array_diff($pageUniqueUserIds, $alreadyMappedUsers);
 
 			// create new Members
-			$addResult = (new CreateMembers(
-				$this->document,
-				$this->party,
-				$newUniqUsersForDocument,
-				$signerReminderType,
-			))->launch();
+			$newMembersToCreate = $preparedMembers->filter(
+				static fn(Item\Member $member): bool => in_array(
+					$member->entityId,
+					$newUniqUsersForDocument,
+					true,
+				),
+			);
+			$addResult = $createMembers->launchPrepared($newMembersToCreate);
 			if (!$addResult->isSuccess())
 			{
-				$this->memberService->cleanByDocumentId($this->document->id);
-				return $addResult;
+				return $this->cleanCompositionAndReport($addResult, $reportedFailure);
 			}
 
 			// fetch id's for created members and feed them to the map
@@ -148,8 +232,7 @@ final class SyncDepartmentsPage implements Contract\Operation
 			$addResult = $this->createMemberNodeRelations($syncNode->id, $usersForMapping, $usersToMember);
 			if (!$addResult->isSuccess())
 			{
-				$this->memberService->cleanByDocumentId($this->document->id);
-				return $addResult;
+				return $this->cleanCompositionAndReport($addResult, $reportedFailure);
 			}
 
 			// update current page
@@ -157,12 +240,26 @@ final class SyncDepartmentsPage implements Contract\Operation
 			$updateResult = $this->memberNodeRepository->updateSyncStatus($syncNode);
 			if (!$updateResult->isSuccess())
 			{
-				$this->memberService->cleanByDocumentId($this->document->id);
-				return $updateResult;
+				return $this->cleanCompositionAndReport($updateResult, $reportedFailure);
 			}
+
+		return new Main\Result();
+	}
+
+	private function cleanCompositionAndReport(
+		Main\Result $failure,
+		?Main\Result &$reportedFailure,
+	): Main\Result
+	{
+		$cleanupResult = $this->memberService->cleanByDocumentId($this->document->id);
+		if (!$cleanupResult->isSuccess())
+		{
+			return $cleanupResult;
 		}
 
-		return (new Main\Result)->setData(['syncFinished' => false]);
+		$reportedFailure = $failure;
+
+		return new Main\Result();
 	}
 
 	/**
@@ -271,6 +368,7 @@ final class SyncDepartmentsPage implements Contract\Operation
 		{
 			$pageUniqueUserIds[$employee->entityId] = true;
 		}
+
 		return array_keys($pageUniqueUserIds);
 	}
 }

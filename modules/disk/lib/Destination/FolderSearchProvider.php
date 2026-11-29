@@ -206,7 +206,9 @@ class FolderSearchProvider
 			Driver::getInstance()->getFakeSecurityContext(),
 			[
 				'select' => ['*', 'HAS_SUBFOLDERS'],
-				'filter' => array_merge(['TYPE' => ObjectTable::TYPE_FOLDER], $searchFilter),
+				//nested, so that the LOGIC of a search filter stays inside it: in the top level the type and the
+				//conditions of the subtree written there next would be alternatives of the search
+				'filter' => ['TYPE' => ObjectTable::TYPE_FOLDER, $searchFilter],
 				'order' => ['NAME' => 'ASC', 'ID' => 'ASC'],
 				'limit' => self::PAGE_SIZE,
 				'offset' => $offset,

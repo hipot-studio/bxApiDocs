@@ -2,7 +2,6 @@
 
 namespace Bitrix\Sign\Service\Providers;
 
-use Bitrix\Fileman\UserField\Types\AddressType;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Localization\Loc;
@@ -458,19 +457,44 @@ final class ProfileProvider
 
 	public function getDescriptionByFieldName(string $fieldName): array
 	{
-		$fieldDescription = $this->getContactFieldsMap()[$fieldName] ?? [];
+		return $this->getDescriptionsByFieldNames([$fieldName])[$fieldName] ?? [];
+	}
 
-		if (empty($fieldDescription))
+	/**
+	 * Descriptions of several fields at the cost of one: the field maps are built once per call, the
+	 * map of the legal fields only when one of the names is a legal field. A contact field wins over
+	 * a legal field of the same name; an unknown name gets an empty description.
+	 *
+	 * @param list<string> $fieldNames
+	 *
+	 * @return array<string, array>
+	 */
+	public function getDescriptionsByFieldNames(array $fieldNames): array
+	{
+		$contactFieldsMap = $this->getContactFieldsMap();
+		$legalInfoProvider = new LegalInfoProvider();
+		$legalUserFields = null;
+		$legalFieldsMap = null;
+
+		$descriptions = [];
+		foreach ($fieldNames as $fieldName)
 		{
-			$legalInfoProvider = new LegalInfoProvider();
-			$legalUserFields = $legalInfoProvider->getUserFields();
-			if (array_key_exists($fieldName, $legalUserFields))
+			$fieldDescription = $contactFieldsMap[$fieldName] ?? [];
+
+			if (empty($fieldDescription))
 			{
-				$fieldDescription = $legalInfoProvider->getFieldDescription($fieldName) ?? [];
+				$legalUserFields ??= $legalInfoProvider->getUserFields();
+				if (array_key_exists($fieldName, $legalUserFields))
+				{
+					$legalFieldsMap ??= $legalInfoProvider->getFieldsMap();
+					$fieldDescription = $legalFieldsMap[$fieldName] ?? [];
+				}
 			}
+
+			$descriptions[$fieldName] = $fieldDescription;
 		}
 
-		return $fieldDescription;
+		return $descriptions;
 	}
 
 	private function getContactFieldCaptionByName(string $fieldName): string
@@ -561,16 +585,18 @@ final class ProfileProvider
 			&& Main\Loader::includeModule('fileman')
 		)
 		{
-			$fieldDescription = $this->getDescriptionByFieldName($fieldName);
-			$ufValue = $USER_FIELD_MANAGER->GetUserFieldValue(
-				entity_id: $fieldDescription['entityId'],
-				field_id: $fieldName,
-				value_id: $userId,
-				LANG: LANGUAGE_ID
-			);
-			[,, $addressId] = AddressType::parseValue($ufValue);
-
-			$value = $this->prepareUpdateAddressType($value, (int)($addressId ?? 0));
+			try
+			{
+				$value = AddressFieldValue::build(
+					$value,
+					AddressFieldValue::getCurrentAddressId($entityId, $fieldName, $userId),
+				);
+			}
+			catch (Main\ArgumentException)
+			{
+				// the stored address is kept: a write of an empty value would clear it
+				return (new Main\Result())->addError(new Main\Error('Address value can not be encoded'));
+			}
 		}
 
 		$isSuccess = $USER_FIELD_MANAGER->Update($entityId, $userId, [$fieldName => $value]);
@@ -615,26 +641,6 @@ final class ProfileProvider
 		}
 
 		return '#NAME# #LAST_NAME#';
-	}
-
-	private function prepareUpdateAddressType(array|string $value, int $addressId)
-	{
-		try
-		{
-			return Main\Web\Json::encode([
-				'id' => $addressId,
-				'languageId' => LANGUAGE_ID,
-				'latitude' => 0,
-				'longitude' => 0,
-				'fieldCollection' => $value,
-				'links' => [],
-				'location' => null,
-			], JSON_UNESCAPED_UNICODE);
-		}
-		catch (\Exception $e)
-		{
-			return null;
-		}
 	}
 
 	public function setCache(?UserCache $cache): static

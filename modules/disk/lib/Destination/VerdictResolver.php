@@ -69,6 +69,9 @@ class VerdictResolver
 	/** @var array<int, bool> whether the source may be removed, by the id of the object */
 	private array $removableSources = [];
 
+	/** @var array<int, bool> whether the source may be copied, by the id of the object */
+	private array $copyableSources = [];
+
 	/**
 	 * The size of the source is counted anew unless the caller asks for otherwise, because free space is
 	 * weighed here and nowhere below: a verdict is the permission the operation writes by, and a caller who
@@ -251,6 +254,11 @@ class VerdictResolver
 			return DestinationVerdict::deny(DestinationVerdict::REASON_NO_RIGHTS);
 		}
 
+		if ($operation === DestinationOperation::Copy && !$this->canCopySource($object))
+		{
+			return DestinationVerdict::deny(DestinationVerdict::REASON_NO_RIGHTS);
+		}
+
 		$needsSpace = $this->needsSpace(
 			$operation,
 			(int)$object->getStorageId(),
@@ -360,6 +368,19 @@ class VerdictResolver
 			foreach ($selection as $object)
 			{
 				if (!$this->canRemoveSelectedSource($object))
+				{
+					return DestinationVerdict::denyFor(DestinationVerdict::REASON_NO_RIGHTS, (int)$object->getId());
+				}
+			}
+		}
+
+		if ($operation === DestinationOperation::Copy)
+		{
+			$this->preloadCopyableSources($selection);
+
+			foreach ($selection as $object)
+			{
+				if (!$this->canCopySelectedSource($object))
 				{
 					return DestinationVerdict::denyFor(DestinationVerdict::REASON_NO_RIGHTS, (int)$object->getId());
 				}
@@ -949,6 +970,53 @@ class VerdictResolver
 	private function canRemoveSelectedSource(BaseObject $object): bool
 	{
 		return $this->removableSources[(int)$object->getId()] ??= $this->canRemoveSource($object);
+	}
+
+	/**
+	 * A copy is free to download, so the source must be downloadable and not only readable.
+	 */
+	private function canCopySource(BaseObject $object): bool
+	{
+		$sourceStorage = $object->getStorage();
+		if (!$sourceStorage instanceof Storage)
+		{
+			return false;
+		}
+
+		return $object->canDownload($this->getSecurityContext($sourceStorage));
+	}
+
+	/**
+	 * The right to download belongs to the object, not to the folder, so it is asked once for every folder
+	 * the selection is weighed against.
+	 */
+	private function canCopySelectedSource(BaseObject $object): bool
+	{
+		return $this->copyableSources[(int)$object->getId()] ??= $this->canCopySource($object);
+	}
+
+	/**
+	 * One query per storage of the selection instead of one per object.
+	 */
+	private function preloadCopyableSources(ObjectSelection $selection): void
+	{
+		$objectsByStorageId = [];
+		foreach ($selection as $object)
+		{
+			if (!isset($this->copyableSources[(int)$object->getId()]))
+			{
+				$objectsByStorageId[(int)$object->getStorageId()][] = $object;
+			}
+		}
+
+		foreach ($objectsByStorageId as $objects)
+		{
+			$sourceStorage = $objects[0]->getStorage();
+			if ($sourceStorage instanceof Storage)
+			{
+				$this->getSecurityContext($sourceStorage)->preloadOperationsForObjects($objects);
+			}
+		}
 	}
 
 	private function hasEnoughSpaceForSelection(Storage $targetStorage, int $size): bool

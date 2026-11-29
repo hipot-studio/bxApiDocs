@@ -9,6 +9,7 @@ use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientFactory;
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolClientInterface;
+use Bitrix\Disk\Document\Vibeoffice\Clients\RevokeDeadlineClientInterface;
 use Bitrix\Disk\Document\Vibeoffice\Models\DocumentStateTable;
 use Bitrix\Disk\Document\Vibeoffice\Models\PlatformSessionTable;
 use Bitrix\Disk\Internals\ObjectTable;
@@ -289,7 +290,7 @@ final class AccessRevocation
 			{
 				return $this->failure('Unknown editing scope version.');
 			}
-			$canConfirm = false;
+			$canComplete = false;
 			if ($version === 1)
 			{
 				if ((int)$row['ACCESS_REVOKE_STATE'] !== 1)
@@ -322,7 +323,7 @@ final class AccessRevocation
 						'confirmed' => false, 'changed' => false, 'requestSeconds' => 0.0,
 					]);
 				}
-				$canConfirm = $this->canConfirmSubjectLocked($state['HOST_DOC_KEY'], $subject);
+				$canComplete = $this->canCompleteSubjectLocked($state['HOST_DOC_KEY'], $subject);
 			}
 			else
 			{
@@ -338,7 +339,7 @@ final class AccessRevocation
 			}
 
 			return (new Result())->setData([
-				'subject' => $subject, 'version' => $version, 'canConfirm' => $canConfirm,
+				'subject' => $subject, 'version' => $version, 'canComplete' => $canComplete,
 			]);
 		}, deadline: $deadline);
 		if (!$prepared->isSuccess() || !isset($prepared->getData()['subject']))
@@ -347,14 +348,15 @@ final class AccessRevocation
 		}
 		$subject = $prepared->getData()['subject'];
 		$version = $prepared->getData()['version'];
-		$canConfirm = $prepared->getData()['canConfirm'];
+		$canComplete = $prepared->getData()['canComplete'];
 		$requestStarted = hrtime(true) / 1e9;
 		try
 		{
 			$client = $this->protocolClient ?? ProtocolClientFactory::create();
-			$response = $version === 1
-				? $client->revokeGrantConfirmed($key, $subject, $deadline)
-				: $client->revokeGrant($key, $subject);
+			$response = $version === 1 && $client instanceof RevokeDeadlineClientInterface
+				? $client->revokeGrant($key, $subject, $deadline, confirmationIfAvailable: true)
+				: $client->revokeGrant($key, $subject)
+			;
 		}
 		catch (Throwable)
 		{
@@ -367,23 +369,26 @@ final class AccessRevocation
 		}
 
 		$result = $this->repository->withLockedDocument($key, function (array $state) use (
-			$key, $subject, $response, $canConfirm
+			$key, $subject, $response, $canComplete
 		): Result {
 			if (!$this->repository->isInCurrentNamespace($state))
 			{
 				return $this->failure('The editing grant belongs to a previous platform.');
 			}
 			$changed = false;
-			if ($canConfirm && $response->isSuccess())
+			if ($canComplete && $response->isSuccess())
 			{
-				$confirmed = (new SessionRegistry($this->repository))->confirmRevokeLocked(
-					$key, $subject, $response->getData(),
-				);
-				if (!$confirmed->isSuccess())
+				$registry = new SessionRegistry($this->repository);
+				$ack = $response->getData();
+				$completed = $ack === []
+					? $registry->completeRevokeLocked($key, $subject)
+					: $registry->confirmRevokeLocked($key, $subject, $ack)
+				;
+				if (!$completed->isSuccess())
 				{
-					return $confirmed;
+					return $completed;
 				}
-				$changed = ($confirmed->getData()['confirmedCount'] ?? 0) > 0;
+				$changed = ($completed->getData()['confirmedCount'] ?? 0) > 0;
 			}
 			$rows = DocumentStateRepository::fetchAllForUpdate(PlatformSessionTable::query()
 				->setSelect(['ID'])->where('HOST_DOC_KEY', $key)->where('PLATFORM_USER_ID', $subject)
@@ -405,8 +410,8 @@ final class AccessRevocation
 		return $result->setData($result->getData() + ['requestSeconds' => $requestSeconds]);
 	}
 
-	/** Pending revoke blocks new sends; an ACK must follow the settlement of all previously issued sends. */
-	private function canConfirmSubjectLocked(string $hostDocKey, string $subject): bool
+	/** Pending revoke blocks new sends; the final request must follow settlement of previously issued sends. */
+	private function canCompleteSubjectLocked(string $hostDocKey, string $subject): bool
 	{
 		$rows = DocumentStateRepository::fetchAllForUpdate(PlatformSessionTable::query()
 			->setSelect(SharedEditingSchema::sessionFields())->where('HOST_DOC_KEY', $hostDocKey)

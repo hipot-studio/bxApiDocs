@@ -11,6 +11,7 @@ use Bitrix\Superset\Internal\Api\Dataset;
 use Bitrix\Superset\Internal\Api\Security\GuestToken;
 use Bitrix\Superset\Internal\Connector\SupersetInstance;
 use Bitrix\Superset\Internal\HttpStatus;
+use Bitrix\Superset\Internal\Entities\LegacyLoginMigrationOutcome;
 use Bitrix\Superset\Internal\Entities\OwnedEntityIds;
 use Bitrix\Superset\Internal\Dto;
 use Bitrix\Superset\Internal\Support\AbstractSupersetContext;
@@ -226,7 +227,16 @@ final class DashboardService extends AbstractSupersetContext
 		return $result;
 	}
 
-	public function getGuestToken(int $dashboardId, array $supersetUserData, array $rlsRules = [], int $expSeconds = 0): Main\Result
+	public function getGuestToken(
+		int $dashboardId,
+		array $supersetUserData,
+		array $rlsRules = [],
+		int $expSeconds = 0,
+		?bool $dataExport = null,
+		?array $exportContext = null,
+		bool $companyStructureFullAccess = false,
+		?array $exportRights = null,
+	): Main\Result
 	{
 		if (empty($supersetUserData['username']))
 		{
@@ -235,6 +245,21 @@ final class DashboardService extends AbstractSupersetContext
 				null,
 				HttpStatus::BAD_REQUEST
 			);
+		}
+
+		// Only an account under another login is moved: an account of the current login asks nothing more,
+		// and a local record that lags behind Superset is completed on the sign-in to the editor
+		$migration = null;
+		if (
+			$this->isEmployeeContext($exportContext)
+			&& $exportContext['login'] !== $supersetUserData['username']
+		)
+		{
+			$migration = $this->getLegacyLoginMigrationService()->migrate(
+				$supersetUserData,
+				$exportContext['login'],
+			);
+			$supersetUserData = $migration->account ?? $supersetUserData;
 		}
 
 		$requestFields = [
@@ -252,22 +277,55 @@ final class DashboardService extends AbstractSupersetContext
 			],
 		];
 
+		if ($companyStructureFullAccess)
+		{
+			$requestFields['user']['bx_company_structure_full_access'] = true;
+		}
+
 		if ($expSeconds > 0)
 		{
 			$requestFields['exp_seconds'] = $expSeconds;
 		}
 
+		// The export is optional: a context or rights that do not pass are left out of the token,
+		// so the dashboard still opens, only without the export. An account of the old login format that
+		// could not be moved to the derived login above is one of them.
+		if ($exportContext !== null)
+		{
+			$isPublic = $exportContext === ['kind' => 'public'];
+			$isEmployee = $this->isEmployeeContext($exportContext)
+				&& preg_match('/^[0-9a-f]{16}$/D', $exportContext['login'])
+				&& $exportContext['login'] === $supersetUserData['username'];
+			if ($isPublic || $isEmployee)
+			{
+				$requestFields['bx_export_context'] = $exportContext;
+			}
+		}
+
+		if ($exportRights !== null)
+		{
+			// Superset takes the rights only next to the identity of an employee
+			$rights = ExportRightsNormalizer::normalize($exportRights);
+			if ($rights !== null && ($requestFields['bx_export_context']['kind'] ?? null) === 'employee')
+			{
+				$requestFields['bx_export_rights'] = $rights;
+			}
+		}
+
 		$guestTokenResult = $this->getGuestTokenApi()->createGuestToken($requestFields);
 		if ($guestTokenResult->getHttpStatus() !== HttpStatus::OK)
 		{
-			return $this->createRequestErrorResult($guestTokenResult, 'Getting guest token');
+			return $this->withMigration(
+				$this->createRequestErrorResult($guestTokenResult, 'Getting guest token'),
+				$migration,
+			);
 		}
 
 		$guestToken = $this->decode($guestTokenResult->getAnswer());
 		$embeddedResult = $this->getEmbedded($dashboardId);
 		if (!$embeddedResult->isSuccess())
 		{
-			return $embeddedResult;
+			return $this->withMigration($embeddedResult, $migration);
 		}
 
 		$embedded = $embeddedResult->getData()['embedded'];
@@ -278,6 +336,19 @@ final class DashboardService extends AbstractSupersetContext
 			'uuid' => $embedded['uuid'] ?? '',
 			'domain' => $this->server->getHost(),
 		]);
+
+		return $this->withMigration($result, $migration);
+	}
+
+	/**
+	 * The account may be renamed even when the token is not issued, so the outcome goes with any result.
+	 */
+	private function withMigration(Main\Result $result, ?LegacyLoginMigrationOutcome $migration): Main\Result
+	{
+		if ($migration?->isReportable())
+		{
+			$result->setData($result->getData() + ['legacyLoginMigration' => $migration->toArray()]);
+		}
 
 		return $result;
 	}
@@ -962,6 +1033,7 @@ final class DashboardService extends AbstractSupersetContext
 		?int $limit = null,
 		int $offset = 0,
 		?string $actAsLogin = null,
+		bool $companyStructureFullAccess = false,
 	): Main\Result
 	{
 		if ($actAsLogin === '')
@@ -971,7 +1043,16 @@ final class DashboardService extends AbstractSupersetContext
 
 		$requestResult = $this
 			->getDashboardApi($streamTimeout, $actAsLogin)
-			->getDashboardOverview($dashboardId, $appliedFilters, $urlParams, $chartIds, $sort, $limit, $offset)
+			->getDashboardOverview(
+				$dashboardId,
+				$appliedFilters,
+				$urlParams,
+				$chartIds,
+				$sort,
+				$limit,
+				$offset,
+				$companyStructureFullAccess,
+			)
 		;
 		if ($requestResult->getHttpStatus() !== HttpStatus::OK)
 		{
@@ -1004,6 +1085,7 @@ final class DashboardService extends AbstractSupersetContext
 		?int $limit = null,
 		int $streamTimeout = 60,
 		?string $actAsLogin = null,
+		bool $companyStructureFullAccess = false,
 	): Main\Result
 	{
 		if ($actAsLogin === '')
@@ -1013,7 +1095,15 @@ final class DashboardService extends AbstractSupersetContext
 
 		$requestResult = $this
 			->getDashboardApi($streamTimeout, $actAsLogin)
-			->getFilterValues($dashboardId, $filterColumn, $appliedFilters, $urlParams, $search, $limit)
+			->getFilterValues(
+				$dashboardId,
+				$filterColumn,
+				$appliedFilters,
+				$urlParams,
+				$search,
+				$limit,
+				$companyStructureFullAccess,
+			)
 		;
 		if ($requestResult->getHttpStatus() !== HttpStatus::OK)
 		{
@@ -1495,6 +1585,23 @@ final class DashboardService extends AbstractSupersetContext
 		}
 
 		return new Dashboard($this->getConnectorFor($actAsLogin));
+	}
+
+	/**
+	 * The context of an employee holds exactly the kind and the login.
+	 */
+	private function isEmployeeContext(?array $exportContext): bool
+	{
+		return $exportContext !== null
+			&& count($exportContext) === 2
+			&& ($exportContext['kind'] ?? null) === 'employee'
+			&& is_string($exportContext['login'] ?? null)
+		;
+	}
+
+	private function getLegacyLoginMigrationService(): LegacyLoginMigrationService
+	{
+		return new LegacyLoginMigrationService($this->server, $this->connector);
 	}
 
 	private function getGuestTokenApi(): GuestToken

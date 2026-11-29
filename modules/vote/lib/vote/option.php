@@ -11,6 +11,7 @@ class Option
 {
 	const ALLOW_REVOTE = 1;
 	const HIDE_RESULT = 2;
+	const ALLOW_OWN_ANSWER = 4;
 	/**
 	 * Gets types list
 	 * @return array

@@ -247,9 +247,15 @@ final class FolderLink extends Folder
 	 * @param Folder $targetFolder Target folder.
 	 * @param int    $updatedBy Id of user.
 	 * @param bool   $generateUniqueName Generates unique name for object in directory.
+	 * @param SecurityContext|null $readContext Not used: a link is not copied.
 	 * @return BaseObject|null
 	 */
-	public function copyTo(Folder $targetFolder, $updatedBy, $generateUniqueName = false)
+	public function copyTo(
+		Folder $targetFolder,
+		$updatedBy,
+		$generateUniqueName = false,
+		?SecurityContext $readContext = null,
+	)
 	{
 		$this->errorCollection->add(array(new Error(Loc::getMessage('DISK_FOLDER_LINK_MODEL_ERROR_COULD_NOT_COPY_LINK'), self::ERROR_COULD_NOT_COPY_LINK)));
 		return null;

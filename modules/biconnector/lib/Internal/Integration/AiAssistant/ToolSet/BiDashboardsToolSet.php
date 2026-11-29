@@ -22,6 +22,12 @@ use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\SetDashboardContent
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\UnpublishDashboardTool;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\UpdateDashboardMetadataTool;
 
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\GetDashboardPlacementTool;
+
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\ListDashboardPlacementOptionsTool;
+
+use Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool\SetDashboardPlacementTool;
+
 final class BiDashboardsToolSet extends BaseToolSet implements ToolProviderDefinitionInterface
 {
 	use BuilderPairToolProvider;
@@ -66,6 +72,9 @@ final class BiDashboardsToolSet extends BaseToolSet implements ToolProviderDefin
 			DeleteDashboardTool::class,
 			GetDashboardLayoutTool::class,
 			ApplyDashboardLayoutTool::class,
+			GetDashboardPlacementTool::class,
+			ListDashboardPlacementOptionsTool::class,
+			SetDashboardPlacementTool::class,
 			GetBiGuideTool::class,
 		]);
 	}

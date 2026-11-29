@@ -42,6 +42,7 @@ class PresenceAccessService
 	private const PRESENCE_CONTEXT_SALT = 'DISK_DOCUMENT_PRESENCE_V1';
 	private const SCOPE_SALT = 'DISK_DOCUMENT_PRESENCE_SCOPE_V1';
 	private const STORAGE_KEY_PREFIX = 'disk.document.presence.v1';
+	private const SCOPE_KEY_PATTERN = '/^disk\.document\.presence\.v1\.(internal|unified)\.[1-9]\d*\.\d+\.\d+$/D';
 
 	private Signer $signer;
 	private ?UnifiedLinkAccessService $unifiedLinkAccessService;
@@ -82,12 +83,13 @@ class PresenceAccessService
 
 			$confirmationChannel = $this->getConfirmationChannelConfig($scope['storageKey']);
 
-			$presenceContext = $this->signer->sign(Json::encode([
+			$presenceContext = $this->signPresenceContext([
 				'sessionId' => (int)$documentSession->getId(),
 				'userId' => $userId,
 				'tabId' => Random::getString(32),
 				'accessType' => $accessType,
-			]), self::PRESENCE_CONTEXT_SALT);
+				'scopeKey' => $scope['storageKey'],
+			]);
 		}
 		catch (\Throwable)
 		{
@@ -115,25 +117,15 @@ class PresenceAccessService
 	}
 
 	/**
-	 * @return array{sessionId: int, userId: int, tabId: string, accessType: string}|null
+	 * A context without the key of its area was issued before the key was introduced; such a binding carries
+	 * a null scopeKey, so its holder is served by the live check alone.
+	 *
+	 * @return array{sessionId: int, userId: int, tabId: string, accessType: string, scopeKey: ?string}|null
 	 */
 	public function verifyPresenceContext(string $presenceContext): ?array
 	{
-		if ($presenceContext === '')
-		{
-			return null;
-		}
-
-		try
-		{
-			$payload = Json::decode($this->signer->unsign($presenceContext, self::PRESENCE_CONTEXT_SALT));
-		}
-		catch (\Throwable)
-		{
-			return null;
-		}
-
-		if (!is_array($payload))
+		$payload = $this->readPresenceContextPayload($presenceContext);
+		if ($payload === null)
 		{
 			return null;
 		}
@@ -154,12 +146,60 @@ class PresenceAccessService
 			return null;
 		}
 
+		$scopeKey = null;
+		if (array_key_exists('scopeKey', $payload))
+		{
+			$scopeKey = $payload['scopeKey'];
+			if (
+				!is_string($scopeKey)
+				|| preg_match(self::SCOPE_KEY_PATTERN, $scopeKey, $matches) !== 1
+				|| $matches[1] !== $accessType
+			)
+			{
+				return null;
+			}
+		}
+
 		return [
 			'sessionId' => $sessionId,
 			'userId' => $userId,
 			'tabId' => $tabId,
 			'accessType' => $accessType,
+			'scopeKey' => $scopeKey,
 		];
+	}
+
+	/**
+	 * The only place the payload of a presence context is sealed, so that encrypting it later changes nothing
+	 * in the order of the checks.
+	 *
+	 * @param array<string, mixed> $payload
+	 */
+	private function signPresenceContext(array $payload): string
+	{
+		return $this->signer->sign(Json::encode($payload), self::PRESENCE_CONTEXT_SALT);
+	}
+
+	/**
+	 * @return array<array-key, mixed>|null
+	 */
+	private function readPresenceContextPayload(string $presenceContext): ?array
+	{
+		if ($presenceContext === '')
+		{
+			return null;
+		}
+
+		try
+		{
+			$payload = Json::decode($this->signer->unsign($presenceContext, self::PRESENCE_CONTEXT_SALT));
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+
+		return is_array($payload) ? $payload : null;
 	}
 
 	/**
@@ -175,10 +215,7 @@ class PresenceAccessService
 
 		try
 		{
-			// Eager loading is not an option here: DocumentSessionTable declares no ORM references, so any
-			// `with` on this model throws and every presence request would be denied. getObject() below
-			// resolves the file through the reference loader instead.
-			$documentSession = DocumentSession::loadById($binding['sessionId']);
+			$documentSession = $this->loadDocumentSession($binding['sessionId']);
 		}
 		catch (\Throwable)
 		{
@@ -217,43 +254,62 @@ class PresenceAccessService
 
 		try
 		{
-			// Eager loading is not an option here: DocumentSessionTable declares no ORM references, so any
-			// `with` on this model throws. getObject() below resolves the file through the reference loader.
-			$documentSession = DocumentSession::loadById($binding['sessionId']);
-			if (
-				!$documentSession instanceof DocumentSession
-				|| (int)$documentSession->getId() <= 0
-				|| !$documentSession->belongsToUser($currentUserId)
-			)
+			$documentSession = $this->loadDocumentSession($binding['sessionId']);
+			if (!$documentSession instanceof DocumentSession)
 			{
 				return null;
 			}
 
-			$context = $documentSession->getContext();
-			if (!$context instanceof DocumentSessionContext || (int)$context->getExternalLinkId() > 0)
-			{
-				return null;
-			}
-
-			// Keep the original binding before DocumentSessionContext clears a missing relation.
-			$attachedObjectId = (int)$context->getAttachedObjectId();
-			$file = $documentSession->getObject();
-			if (!$file instanceof File)
-			{
-				return null;
-			}
-
-			return $this->buildScope(
-				$file,
-				$attachedObjectId,
-				$binding['accessType'],
-				(int)$documentSession->getVersionId(),
-			);
+			return $this->resolveScopeWithoutRights($documentSession, $currentUserId, $binding['accessType']);
 		}
 		catch (\Throwable)
 		{
 			return null;
 		}
+	}
+
+	protected function loadDocumentSession(int $sessionId): ?DocumentSession
+	{
+		// Eager loading is not an option here: DocumentSessionTable declares no ORM references, so any `with`
+		// on this model throws and every presence request would be denied. getObject() resolves the file
+		// through the reference loader instead.
+		$documentSession = DocumentSession::loadById($sessionId);
+
+		return $documentSession instanceof DocumentSession ? $documentSession : null;
+	}
+
+	/**
+	 * The identity part of the scope resolution for the release path: it neither asks for the rights on the
+	 * file nor loads the attached object.
+	 *
+	 * @return array{accessType: string, storageKey: string, scope: string, realObjectId: int, attachedObjectId: int}|null
+	 */
+	private function resolveScopeWithoutRights(
+		DocumentSession $documentSession,
+		int $userId,
+		string $accessType,
+	): ?array
+	{
+		if ((int)$documentSession->getId() <= 0 || !$documentSession->belongsToUser($userId))
+		{
+			return null;
+		}
+
+		$context = $documentSession->getContext();
+		if (!$context instanceof DocumentSessionContext || (int)$context->getExternalLinkId() > 0)
+		{
+			return null;
+		}
+
+		// Keep the original binding before DocumentSessionContext clears a missing relation.
+		$attachedObjectId = (int)$context->getAttachedObjectId();
+		$file = $documentSession->getObject();
+		if (!$file instanceof File)
+		{
+			return null;
+		}
+
+		return $this->buildScope($file, $attachedObjectId, $accessType, (int)$documentSession->getVersionId());
 	}
 
 	/**

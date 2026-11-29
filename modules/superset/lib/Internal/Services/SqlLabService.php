@@ -266,6 +266,11 @@ final class SqlLabService extends AbstractSupersetContext
 			return null;
 		}
 
+		if ($matches[1] === 'EXCEEDED_TIME_LIMIT')
+		{
+			return SqlLabErrorCode::TIMEOUT;
+		}
+
 		return in_array($matches[1], self::TRINO_ACCESS_DENIED_NAMES, true)
 			? SqlLabErrorCode::ACCESS_DENIED
 			: SqlLabErrorCode::INVALID_QUERY

@@ -1,6 +1,8 @@
 <?php
 namespace Bitrix\Sign\Upload;
 
+use Bitrix\UI\FileUploader\UploadRequest;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\UploaderController;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\Configuration;
@@ -42,7 +44,7 @@ class BlankUploadController extends UploaderController
 		// }
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return true;
 	}

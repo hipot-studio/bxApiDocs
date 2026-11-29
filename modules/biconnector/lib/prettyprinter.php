@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\BIConnector;
 
+use Bitrix\BIConnector\DataSourceConnector\Rls\RlsMasker;
 use Bitrix\Main\DB\SqlQueryException;
 use Bitrix\Main\Diag;
 
@@ -18,12 +19,29 @@ class PrettyPrinter
 	 * Fetches all query rows and prints them.
 	 *
 	 * @param \Bitrix\Main\DB\Result $query Query to fetch rows from.
+	 * @param RlsMasker|null $planMasker Masks every text value as a line of a plan before it is printed.
 	 *
 	 * @return void
 	 */
-	public static function printQueryResult($query)
+	public static function printQueryResult($query, ?RlsMasker $planMasker = null)
 	{
 		$rows = $query->fetchAll();
+		if ($planMasker !== null)
+		{
+			foreach ($rows as &$row)
+			{
+				foreach ($row as &$value)
+				{
+					if (is_string($value))
+					{
+						$value = $planMasker->maskPlanLine($value);
+					}
+				}
+				unset($value);
+			}
+			unset($row);
+		}
+
 		static::printRowsArray($rows);
 	}
 

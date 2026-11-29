@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Controller;
 
+use Bitrix\Disk\FilePicker\CloudSources;
 use Bitrix\Disk\FilePicker\Context;
 use Bitrix\Disk\FilePicker\Filter;
 use Bitrix\Disk\FilePicker\Provider;
 use Bitrix\Disk\FilePicker\SignedConfig;
 use Bitrix\Disk\FilePicker\Validation\StrictInteger;
 use Bitrix\Disk\Internals\Engine\Controller;
+use Bitrix\Main\Application;
 use Bitrix\Main\Engine\ActionFilter;
+use Bitrix\Main\Engine\ActionFilter\Attribute\Rule;
+use Bitrix\Main\Engine\ActionFilter\HttpMethod;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Result;
@@ -317,9 +321,68 @@ class FilePicker extends Controller
 		);
 	}
 
+	/**
+	 * The session stays open: a sign-in link of a cloud service keeps its OAuth state in the session.
+	 */
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	public function getCloudSourcesAction(CurrentUser $currentUser): ?array
+	{
+		$startedAt = microtime(true);
+
+		return $this->processResult(
+			$this->createCloudSources($currentUser)->getSources(),
+			'getCloudSources',
+			null,
+			false,
+			false,
+			$startedAt,
+		);
+	}
+
+	/**
+	 * The session is freed inside, before the requests to the cloud service: see {@see releaseSession()}.
+	 */
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	public function listCloudFolderAction(
+		CurrentUser $currentUser,
+		string $serviceId,
+		string $path,
+		string $folderId = '',
+		array $allowedFileTypes = [],
+	): ?array
+	{
+		$startedAt = microtime(true);
+
+		return $this->processResult(
+			$this->createCloudSources($currentUser)->listFolder($serviceId, $path, $folderId, $allowedFileTypes),
+			'listCloudFolder',
+			null,
+			false,
+			false,
+			$startedAt,
+		);
+	}
+
 	protected function createProvider(CurrentUser $currentUser, ?SignedConfig $signedConfig): Provider
 	{
 		return new Provider(new Context((int)$currentUser->getId(), $signedConfig));
+	}
+
+	protected function createCloudSources(CurrentUser $currentUser): CloudSources
+	{
+		return new CloudSources((int)$currentUser->getId(), releaseSession: $this->releaseSession(...));
+	}
+
+	/**
+	 * Writes the session down and releases its lock, so the other requests of the user do not wait for a cloud
+	 * service. The session-local storage (OAuth state of a sign-in link) is written at the epilog otherwise,
+	 * when the session is already closed, so it goes first.
+	 */
+	protected function releaseSession(): void
+	{
+		$application = Application::getInstance();
+		$application->getSessionLocalStorageManager()->save();
+		$application->getSession()->save();
 	}
 
 	private function resolveInitialStage(?array $requestStage, ?SignedConfig $signedConfig): array

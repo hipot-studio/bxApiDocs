@@ -5,6 +5,7 @@ namespace Bitrix\Sign\Item;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Sign\Contract;
 use Bitrix\Sign\Helper\CloneHelper;
+use Bitrix\Sign\Item\Member\ReminderManual;
 use Bitrix\Sign\Item\Member\Reminder;
 use Bitrix\Sign\Type\Member\Notification\ReminderType;
 use Bitrix\Sign\Type\MemberStatus;
@@ -15,6 +16,7 @@ class Member implements Contract\Item, Contract\Item\TrackableItem
 	use TrackableItemTrait;
 
 	public Reminder $reminder;
+	public ReminderManual $reminderManual;
 
 	public function __construct(
 		public ?int $documentId = null,
@@ -48,6 +50,7 @@ class Member implements Contract\Item, Contract\Item\TrackableItem
 		public bool $annulled = false,
 		public ?int $annulledById = null,
 		public ?DateTime $dateAnnulled = null,
+		?ReminderManual $reminderManual = null,
 	)
 	{
 		$this->reminder = $reminder ?? new Reminder(
@@ -56,6 +59,9 @@ class Member implements Contract\Item, Contract\Item\TrackableItem
 			completed: false,
 			type: ReminderType::NONE,
 			startDate: null,
+		);
+		$this->reminderManual = $reminderManual ?? new ReminderManual(
+			lastSendDate: null,
 		);
 		$this->initOriginal();
 	}
@@ -71,6 +77,8 @@ class Member implements Contract\Item, Contract\Item\TrackableItem
 		$this->reminder->lastSendDate = CloneHelper::cloneIfNotNull($this->reminder->lastSendDate);
 		$this->reminder->plannedNextSendDate = CloneHelper::cloneIfNotNull($this->reminder->plannedNextSendDate);
 		$this->reminder->startDate = CloneHelper::cloneIfNotNull($this->reminder->startDate);
+		$this->reminderManual = clone $this->reminderManual;
+		$this->reminderManual->lastSendDate = CloneHelper::cloneIfNotNull($this->reminderManual->lastSendDate);
 	}
 
 	protected function getExcludedFromCopyProperties(): array

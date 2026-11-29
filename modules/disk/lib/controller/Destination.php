@@ -477,6 +477,7 @@ class Destination extends Controller
 				'id' => (int)$folder->getId(),
 				'name' => (string)$folder->getName(),
 			],
+			'skippedFilesCount' => (int)$result->getData()['skippedFilesCount'],
 		];
 	}
 
@@ -720,6 +721,7 @@ class Destination extends Controller
 				],
 				$result->getData()['failures'],
 			),
+			'skippedFilesCount' => (int)$result->getData()['skippedFilesCount'],
 		];
 	}
 

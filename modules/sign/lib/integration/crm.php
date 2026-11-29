@@ -207,6 +207,7 @@ class CRM
 		string $fieldCode,
 		?int $documentId = null,
 		?int $presetId = null,
+		?\Bitrix\Crm\Item $prefetchedItem = null,
 	): ?array
 	{
 		if (!\Bitrix\Main\Loader::includeModule('crm'))
@@ -220,6 +221,11 @@ class CRM
 		$entityFieldCode = $fieldCodeInstance->getEntityFieldCode();
 
 		if (in_array(null, [$entityTypeName, $entityTypeId, $entityFieldCode], true))
+		{
+			return null;
+		}
+		if ($prefetchedItem !== null
+			&& ($prefetchedItem->getId() !== $entityId || $prefetchedItem->getEntityTypeId() !== $entityTypeId))
 		{
 			return null;
 		}
@@ -259,7 +265,7 @@ class CRM
 		}
 
 		// base field
-		$item = $factory->getItem($entityId);
+		$item = $prefetchedItem ?? $factory->getItem($entityId);
 		if (!$item)
 		{
 			return null;
@@ -1041,6 +1047,88 @@ class CRM
 		}
 
 		return $requisites['PRESET_ID'] ?? null;
+	}
+
+	public static function getHandOutCompanyPresetId(
+		int $documentEntityId,
+		?int $documentEntityTypeId,
+		int $companyId,
+		?int $existingPresetId = null,
+	): ?int
+	{
+		if (!Loader::includeModule('crm') || $companyId < 1)
+		{
+			return null;
+		}
+		$requisite = EntityRequisite::getSingleInstance();
+		if (!$requisite->validateEntityReadPermission(\CCrmOwnerType::Company, $companyId))
+		{
+			return null;
+		}
+		if (($existingPresetId ?? 0) > 0 && self::hasHandOutCompanyPreset($companyId, $existingPresetId))
+		{
+			return $existingPresetId;
+		}
+
+		$presetId = null;
+		if (in_array($documentEntityTypeId, [\CCrmOwnerType::SmartDocument, \CCrmOwnerType::SmartB2eDocument], true))
+		{
+			$presetId = self::getMyDefaultPresetId(
+				$documentEntityId, $companyId, $documentEntityTypeId, checkCrmPermissions: true,
+			);
+			if ($documentEntityTypeId === \CCrmOwnerType::SmartDocument && $documentEntityId > 0)
+			{
+				$link = EntityLink::getByEntity($documentEntityTypeId, $documentEntityId);
+				$linkedId = (int)($link['MC_REQUISITE_ID'] ?? 0);
+				if ($linkedId > 0 && !self::isHandOutCompanyRequisite(
+					$requisite->getById($linkedId) ?: [], $companyId, $presetId,
+				))
+				{
+					$presetId = null;
+				}
+			}
+		}
+		if (($presetId ?? 0) > 0 && self::hasHandOutCompanyPreset($companyId, $presetId))
+		{
+			return $presetId;
+		}
+
+		$default = new DefaultRequisite(new ItemIdentifier(\CCrmOwnerType::Company, $companyId));
+		$default->setCheckPermissions(true);
+		$fields = $default->get();
+		$presetId = (int)($fields['PRESET_ID'] ?? 0);
+
+		return self::isHandOutCompanyRequisite($fields ?? [], $companyId, $presetId)
+			&& self::hasHandOutCompanyPreset($companyId, $presetId) ? $presetId : null;
+	}
+
+	private static function hasHandOutCompanyPreset(int $companyId, int $presetId): bool
+	{
+		$preset = EntityPreset::getSingleInstance()->getById($presetId);
+		if (!$preset || $preset['ACTIVE'] !== 'Y' || (int)$preset['ENTITY_TYPE_ID'] !== EntityPreset::Requisite)
+		{
+			return false;
+		}
+
+		return (bool)EntityRequisite::getSingleInstance()->getList([
+			'select' => ['ID'],
+			'filter' => [
+				'=ENTITY_TYPE_ID' => \CCrmOwnerType::Company,
+				'=ENTITY_ID' => $companyId,
+				'=PRESET_ID' => $presetId,
+				'=ACTIVE' => 'Y',
+			],
+			'limit' => 1,
+		])->fetch();
+	}
+
+	private static function isHandOutCompanyRequisite(array $fields, int $companyId, ?int $presetId): bool
+	{
+		return ($presetId ?? 0) > 0
+			&& (int)($fields['ENTITY_TYPE_ID'] ?? 0) === \CCrmOwnerType::Company
+			&& (int)($fields['ENTITY_ID'] ?? 0) === $companyId
+			&& (int)($fields['PRESET_ID'] ?? 0) === $presetId
+			&& ($fields['ACTIVE'] ?? null) === 'Y';
 	}
 
 	/**

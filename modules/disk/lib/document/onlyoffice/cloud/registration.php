@@ -53,8 +53,31 @@ final class Registration extends BaseSender
 			'languageId' => $this->languageId,
 		];
 
-		return $this->performRequest('documentproxy.Registration.registerClient', $data);
+		$this->tempSecretStored = null;
+		try
+		{
+			return $this->performRequest('documentproxy.Registration.registerClient', $data);
+		}
+		finally
+		{
+			// The proxy verifies the domain several times inside this request, so the secret lives till its end.
+			if ($this->tempSecretStored !== null)
+			{
+				$ownSecret = $this->tempSecretStored;
+				$this->tempSecretStored = null;
+				try
+				{
+					(new Configuration())->resetTempSecretForDomainVerificationIfSame($ownSecret);
+				}
+				catch (\Throwable)
+				{
+					// A failing option write must not replace the registration result.
+				}
+			}
+		}
 	}
+
+	private ?string $tempSecretStored = null;
 
 	protected function buildHttpClient(): HttpClient
 	{
@@ -64,6 +87,7 @@ final class Registration extends BaseSender
 			if ($tempSecret)
 			{
 				(new Configuration())->storeTempSecretForDomainVerification($tempSecret);
+				$this->tempSecretStored = (string)$tempSecret;
 			}
 
 			return true;

@@ -241,7 +241,7 @@ final class Launch implements Contract\Operation
 			->setDistinct()
 			->whereIn('ID', $employeeIds)
 			->where('ACTIVE', 'Y')
-			->where('IS_REAL_USER', 'Y')
+			->where('REAL_USER', 'expr', true)
 			->where('UF_DEPARTMENT', '!=', false)
 			->fetchAll()
 		;

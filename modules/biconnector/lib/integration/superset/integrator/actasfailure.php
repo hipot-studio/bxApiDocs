@@ -11,6 +11,10 @@ use Bitrix\Main\Error;
  */
 final class ActAsFailure
 {
+	public const SQL_UPDATE_PROXY_UNSUPPORTED = 'DATASET_SQL_UPDATE_UNSUPPORTED';
+	public const SQL_UPDATE_PROXY_MESSAGE = 'The dataset cannot be changed safely with this BI proxy version. '
+		. 'Do not retry; ask the administrator to update the BI proxy. The dataset has not been changed.';
+
 	public const NOT_RUN_AS_PERSON_MESSAGE = 'BI data cannot be read on behalf of the current user right now. '
 		. 'Do not retry; tell the user that BI access for their account needs to be checked by the administrator.'
 	;
@@ -84,7 +88,7 @@ final class ActAsFailure
 	 */
 	public static function isOutdatedInstance(array $errors): bool
 	{
-		return self::hasCode($errors, [self::OUTDATED_CODE]);
+		return self::hasCode($errors, [self::OUTDATED_CODE, self::SQL_UPDATE_PROXY_UNSUPPORTED]);
 	}
 
 	/**
@@ -112,6 +116,10 @@ final class ActAsFailure
 	 */
 	public static function findMessage(array $errors): ?string
 	{
+		if (self::hasCode($errors, [self::SQL_UPDATE_PROXY_UNSUPPORTED]))
+		{
+			return self::SQL_UPDATE_PROXY_MESSAGE;
+		}
 		if (self::isOutdatedInstance($errors))
 		{
 			return self::OUTDATED_INSTANCE_MESSAGE;

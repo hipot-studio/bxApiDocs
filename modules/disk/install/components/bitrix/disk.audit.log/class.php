@@ -8,6 +8,7 @@ use Bitrix\Disk\Internal\Dto\Audit\AuditState;
 use Bitrix\Disk\Internal\Entity\Audit\AuditInitiator;
 use Bitrix\Disk\Internal\Entity\Audit\AuditTarget;
 use Bitrix\Disk\Internal\Enum\Audit\AuditEventCode;
+use Bitrix\Disk\Internal\Service\Audit\AuditAccessService;
 use Bitrix\Disk\Internal\Service\Audit\AuditContextNameResolver;
 use Bitrix\Disk\Internal\Service\Audit\AuditPageInstanceTokenCodec;
 use Bitrix\Disk\Internal\Service\Audit\AuditQueryService;
@@ -143,7 +144,10 @@ class CDiskAuditLogComponent extends BaseComponent implements SidePanelWrappable
 
 	protected function processBeforeAction($actionName): bool
 	{
-		if (!Configuration::isAuditFeatureEnabled() || !$this->getUser()->IsAdmin())
+		if (
+			!Configuration::isAuditFeatureEnabled()
+			|| !Main\DI\ServiceLocator::getInstance()->get(AuditAccessService::class)->isAdmin()
+		)
 		{
 			$this->showAccessDenied();
 

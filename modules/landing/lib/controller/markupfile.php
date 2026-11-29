@@ -4,6 +4,7 @@ namespace Bitrix\Landing\Controller;
 
 use Bitrix\Landing\Markup\Delivery\FileAccess;
 use Bitrix\Landing\Markup\Delivery\FileBody;
+use Bitrix\Landing\Markup\Delivery\FileLinkSigner;
 use Bitrix\Landing\Markup\Delivery\LinkRewriter;
 use Bitrix\Landing\Markup\Delivery\RefusalJournalLimit;
 use Bitrix\Landing\Markup\MarkupLifecycleLog;
@@ -17,11 +18,13 @@ use Bitrix\Main\Web\Uri;
 
 /**
  * Serves the files of a markup package by signed links (API-12):
- * GET landing.markupfile.get?b={blockId}&f={fileId}&e={expiresAt}&s={signature}.
+ * GET landing.markupfile.get?b={blockId}&f={fileId}&e={expiresAt}&s={signature}&u={userId}.
  *
  * The frame of a custom block has an opaque origin and sends no portal cookies: there is no
- * authorization and no csrf check, the signature of the link is the access. Serving does not
- * depend on the markup option: turning it off must not break published sites.
+ * authorization and no csrf check, the signature of the link is the access. A link of the editor view
+ * names its holder (u): the holder is checked on every request, and the css and js it gets carry the
+ * links of the same holder. Serving does not depend on the markup option: turning it off must not
+ * break published sites.
  *
  * The answer is built here, not by CFile::viewByUser(), which makes every answer private:
  * the content type comes from the manifest, binary files of published links are immutable and
@@ -34,6 +37,9 @@ class MarkupFile extends Controller
 	private const CACHE_IMMUTABLE = 'public, max-age=31536000, immutable';
 	private const CACHE_TEXT_PUBLIC = 'public, max-age=300, must-revalidate';
 	private const CACHE_TEXT_DRAFT = 'private, no-cache';
+	// a draft link of the editor view lives for years: the answer is kept no longer than a draft link of the frame
+	private const CACHE_DRAFT_MAX_AGE = FileLinkSigner::DEFAULT_DRAFT_TTL;
+	private const FORGED_LINK_ERRORS = [FileAccess::ERROR_BAD_SIGNATURE, FileAccess::ERROR_HOLDER_DENIED];
 
 	protected function getDefaultPreFilters(): array
 	{
@@ -47,24 +53,28 @@ class MarkupFile extends Controller
 	 * @param int $f File id.
 	 * @param int $e Expiry of a draft link, 0 for a published one.
 	 * @param string $s Signature.
+	 * @param int $u Holder of a link of the editor view, 0 for a link without one.
 	 */
-	public function getAction(int $b, int $f, int $e = 0, string $s = ''): HttpResponse
+	public function getAction(int $b, int $f, int $e = 0, string $s = '', int $u = 0): HttpResponse
 	{
 		$expiresAt = $e > 0 ? $e : null;
-		$access = $this->createFileAccess()->resolve($b, $f, $expiresAt, $s);
+		$userId = $u !== 0 ? $u : null;
+		$access = $this->createFileAccess()->resolve($b, $f, $expiresAt, $s, $userId);
 		if (!$access->isSuccess())
 		{
 			$code = (string)$access->getErrors()[0]->getCode();
 			$this->writeRefusal($code, $b, $f);
 
-			return $this->createResponse($code === FileAccess::ERROR_BAD_SIGNATURE ? 403 : 404);
+			return $this->createResponse(in_array($code, self::FORGED_LINK_ERRORS, true) ? 403 : 404);
 		}
 
 		$data = $access->getData();
 
 		if ($data['isText'])
 		{
-			$text = $this->createLinkRewriter()->getFileText($data['manifest'], $b, $f, $data['isPublic'], $expiresAt);
+			$text = $this->createLinkRewriter()
+				->getFileText($data['manifest'], $b, $f, $data['isPublic'], $expiresAt, $userId)
+			;
 			if ($text === null)
 			{
 				return $this->createResponse(404);
@@ -79,7 +89,7 @@ class MarkupFile extends Controller
 
 		$cacheControl = $data['isPublic']
 			? self::CACHE_IMMUTABLE
-			: 'private, max-age=' . max(0, $expiresAt - time());
+			: 'private, max-age=' . min(max(0, $expiresAt - time()), self::CACHE_DRAFT_MAX_AGE);
 
 		return $this->createBinaryResponse($f, $data['type'], (string)$data['file']['hash'], $cacheControl);
 	}

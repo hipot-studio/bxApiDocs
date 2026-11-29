@@ -535,7 +535,7 @@ class DiskStorage extends AbstractStorage
 	{
 		/** @var File $file */
 		$file = File::loadById($file['extra']['id']);
-		if(!$file || !$file->canRead($this->storage->getSecurityContext($this->userId)))
+		if(!$file || !$file->canDownload($this->storage->getSecurityContext($this->userId)))
 		{
 			throw new AccessDeniedException;
 		}
@@ -1402,7 +1402,9 @@ class DiskStorage extends AbstractStorage
 			$this->errorCollection->add(array(new Error("Could not " . __METHOD__ . " by id {$objectData['extra']['id']}", 111606)));
 			return '';
 		}
-		if(!$object->canRead($this->storage->getSecurityContext($this->userId)))
+		$securityContext = $this->storage->getSecurityContext($this->userId);
+		$realObject = $object->getRealObject();
+		if(!$realObject || !$object->canRead($securityContext) || !$realObject->canManageExternalLink($securityContext))
 		{
 			throw new AccessDeniedException;
 		}

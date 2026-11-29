@@ -141,6 +141,14 @@ class Dataset
 	}
 
 	/**
+	 * Reads the columns of a dataset again from its source: a virtual dataset gets the columns of its new query.
+	 */
+	public function refreshDataset(int $id): RequestResult
+	{
+		return $this->connector->put(self::DATASET_API_LINK . $id . '/refresh', []);
+	}
+
+	/**
 	 * Deletes dataset by id
 	 *
 	 * @param int $id

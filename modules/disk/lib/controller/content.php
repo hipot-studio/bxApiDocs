@@ -13,6 +13,7 @@ use Bitrix\Main\IO;
 final class Content extends Controller
 {
 	const ERROR_COULD_TOO_BIG_REQUEST = 'too_big_request';
+	const ERROR_COULD_NOT_SAVE_CONTENT = 'could_not_save_content';
 
 	public function configureActions()
 	{
@@ -48,6 +49,14 @@ final class Content extends Controller
 		}
 
 		$tmpFileArray = $this->getTmpFileArrayByInput();
+		if (!is_array($tmpFileArray))
+		{
+			$this->errorCollection[] = new Error(
+				'Could not save the content of the request.', self::ERROR_COULD_NOT_SAVE_CONTENT
+			);
+
+			return;
+		}
 
 		$tmpFileManager = new Bitrix24Disk\UploadFileManager();
 		$tmpFileManager

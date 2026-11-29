@@ -157,7 +157,7 @@ class DiskService
 			return $result->addError(new Error('The disk module is not available'));
 		}
 
-		$diskFile = \Bitrix\Disk\File::loadById($diskFileId);
+		$diskFile = $this->loadDiskFileById($diskFileId);
 		if (!$diskFile)
 		{
 			return $result->addError(new Error(Loc::getMessage('SIGN_INTEGRATION_DISK_FILE_NOT_FOUND')));
@@ -195,6 +195,33 @@ class DiskService
 		$diskFile = $validateResult->getData()['diskFile'];
 
 		return $this->doDeleteDiskFile($diskFile, $userId);
+	}
+
+	public function deleteOwnedDiskFileByIdIdempotently(int $diskFileId, int $userId): Result
+	{
+		$result = new Result();
+		if (!$this->isAvailable())
+		{
+			return $result->addError(new Error('The disk module is not available'));
+		}
+
+		$diskFile = $this->loadDiskFileById($diskFileId);
+		if ($diskFile === null)
+		{
+			return $result;
+		}
+		$validateResult = $this->validateDiskFile($diskFile, $userId);
+		if (!$validateResult->isSuccess())
+		{
+			return $validateResult;
+		}
+
+		return $this->doDeleteDiskFile($diskFile, $userId);
+	}
+
+	protected function loadDiskFileById(int $diskFileId): ?\Bitrix\Disk\File
+	{
+		return \Bitrix\Disk\File::loadById($diskFileId);
 	}
 
 	protected function doDeleteDiskFile(\Bitrix\Disk\File $diskFile, int $userId): Result

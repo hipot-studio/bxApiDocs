@@ -20,7 +20,7 @@ final class MissingDocumentRefusal
 	}
 
 	/** The caller holds the delivery lock; only our own confirmed commit permits a refusal. */
-	public function tryRefuse(int $ledgerId, int $deliveryId, array $payload): Result
+	public function tryRefuse(int $ledgerId, int $deliveryId, array $payload, array $acceptedNamespaces = []): Result
 	{
 		$classification = (new WebhookEventPolicy())->classify(WebhookProcessor::EVENT_SAVED, $payload);
 		$policy = $classification->getData();
@@ -52,13 +52,14 @@ final class MissingDocumentRefusal
 
 			$result = $this->repository->withLockedDocument(
 				$policy['hostDocKey'],
-				function (array $state) use ($ledgerId, $deliveryId, $policy): Result {
+				function (array $state) use ($ledgerId, $deliveryId, $policy, $acceptedNamespaces): Result {
 					if ((int)($state['EDIT_FENCE_STATE'] ?? 0) === 2)
 					{
 						return $this->skipRefusal('edit_fence_blocked');
 					}
+					$legacyCandidate = LegacyMissingDocumentProof::isCandidate($state, $policy['hostDocKey']);
 					if (!HostDocumentKey::matchesStableEditScope($state, $policy['hostDocKey'])
-						&& !HostDocumentKey::matchesSharedEditScope($state, $policy['hostDocKey']))
+						&& !HostDocumentKey::matchesSharedEditScope($state, $policy['hostDocKey']) && !$legacyCandidate)
 					{
 						return $this->skipRefusal('scope_mismatch');
 					}
@@ -92,6 +93,11 @@ final class MissingDocumentRefusal
 					{
 						return $this->skipRefusal('delivery_has_result');
 					}
+					if ($legacyCandidate && (!in_array($state['NAMESPACE'] ?? null, $acceptedNamespaces, true)
+						|| !in_array($delivery['NAMESPACE'] ?? null, $acceptedNamespaces, true)))
+					{
+						return $this->skipRefusal('legacy_namespace_mismatch');
+					}
 					if ($policy['snapshotSeq'] <= (int)$state['LAST_SNAPSHOT_SEQ'])
 					{
 						return $this->skipRefusal('snapshot_not_newer');
@@ -99,6 +105,14 @@ final class MissingDocumentRefusal
 					if ($this->repository->getSnapshot($policy['hostDocKey'], $policy['snapshotSeq']) !== null)
 					{
 						return $this->skipRefusal('snapshot_receipt_exists');
+					}
+					if ($legacyCandidate)
+					{
+						$proof = (new LegacyMissingDocumentProof($this->repository))->check($state, $policy);
+						if (!($proof->getData()['proven'] ?? false))
+						{
+							return $this->skipRefusal($proof->getData()['refusalCheck']);
+						}
 					}
 					$updated = DeliveryTable::update($ledgerId, [
 						'STATUS' => DeliveryTable::STATUS_DONE,

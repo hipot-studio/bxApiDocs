@@ -209,9 +209,10 @@ class CommonActions extends BaseObject
 
 	public function getArchiveLinkAction(Disk\Type\ObjectCollection $objectCollection): ?array
 	{
-		if (!$this->canDownloadArchiveObjects($objectCollection, shouldCheckDescendants: false))
+		$verdict = $this->canDownloadArchiveObjects($objectCollection);
+		if (!$verdict?->allowed)
 		{
-			$this->addError(new Error('Could not download archive.'));
+			$this->addError($verdict?->getError() ?? new Error('Could not download archive.'));
 
 			return null;
 		}
@@ -226,6 +227,7 @@ class CommonActions extends BaseObject
 
 		return [
 			'downloadArchiveUri' => $uri,
+			'skippedCount' => $verdict->skippedFileCount,
 		];
 	}
 
@@ -249,9 +251,10 @@ class CommonActions extends BaseObject
 		$archiveName = 'archive' . date('y-m-d');
 		$userId = $this->getCurrentUser()?->getId();
 
-		if (!$this->canDownloadArchiveObjects($objectCollection))
+		$verdict = $this->canDownloadArchiveObjects($objectCollection);
+		if (!$verdict?->allowed)
 		{
-			$this->addError(new Error('Could not download archive.'));
+			$this->addError($verdict?->getError() ?? new Error('Could not download archive.'));
 
 			return null;
 		}
@@ -262,16 +265,16 @@ class CommonActions extends BaseObject
 	protected function canDownloadArchiveObjects(
 		Disk\Type\ObjectCollection $objectCollection,
 		bool $shouldCheckDescendants = true,
-	): bool
+	): ?Disk\Internal\Service\Archive\ArchiveDownloadVerdict
 	{
 		$userId = $this->getCurrentUser()?->getId();
 
 		if (!$userId)
 		{
-			return false;
+			return null;
 		}
 
-		return $this->getArchiveDownloadAccessChecker()->canDownloadObjects(
+		return $this->getArchiveDownloadAccessChecker()->inspectObjects(
 			objects: $objectCollection->toArray(),
 			securityContextResolver: static fn(Disk\BaseObject $object) => $object->getStorage()?->getSecurityContext($userId),
 			shouldCheckDescendants: $shouldCheckDescendants,

@@ -112,6 +112,42 @@ class BlockRepository
 	}
 
 	/**
+	 * @param list<int> $blankIds
+	 *
+	 * @return array<int, Item\BlockCollection>
+	 */
+	public function getCollectionsByBlankIds(array $blankIds): array
+	{
+		$blankIds = array_values(array_unique(array_filter(
+			array_map('intval', $blankIds),
+			static fn(int $blankId): bool => $blankId > 0,
+		)));
+		if ($blankIds === [])
+		{
+			return [];
+		}
+
+		$collections = array_fill_keys($blankIds, null);
+		foreach ($collections as $blankId => $collection)
+		{
+			$collections[$blankId] = new Item\BlockCollection();
+		}
+		$models = Internal\BlockTable::query()
+			->setSelect(['*'])
+			->whereIn('BLANK_ID', $blankIds)
+			->addOrder('ID')
+			->fetchCollection()
+		;
+		foreach ($models as $model)
+		{
+			$item = $this->extractItemFromModel($model);
+			$collections[$item->blankId]->add($item);
+		}
+
+		return $collections;
+	}
+
+	/**
 	 * @return list<string>
 	 */
 	public function getPlaceholderAliasesByBlankId(int $blankId): array

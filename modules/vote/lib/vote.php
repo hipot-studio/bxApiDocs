@@ -31,11 +31,13 @@ use \Bitrix\Main\ORM\Fields\FieldError;
 use \Bitrix\Main\ORM\EntityError;
 use \Bitrix\Main\ORM\Query\Join;
 use \Bitrix\Main\Text\HtmlFilter;
+use Bitrix\Main\Text\Emoji;
 use Bitrix\Main\Web\MimeType;
 use \Bitrix\Vote\Base\BaseObject;
 use \Bitrix\Vote\Vote\Option;
 use \Bitrix\Vote\Vote\EventLimits;
 use \Bitrix\Vote\Vote\Anonymity;
+use Bitrix\Vote\Service\OwnAnswerDisplayText;
 use \Bitrix\Main\Type\DateTime;
 use \Bitrix\Main\FileTable;
 
@@ -152,6 +154,8 @@ class VoteTable extends Entity\DataManager
 			(new IntegerField("KEEP_IP_SEC", ["default_value" => 604800])), // one week
 			(new IntegerField("OPTIONS", ["default_value" => Option::ALLOW_REVOTE])),
 			(new IntegerField("STOP_EVENT_HANDLED")),
+			(new DatetimeField("DEADLINE")),
+			(new DatetimeField("DEADLINE_STOPPED_AT")),
 			(new ExpressionField("LAMP",
 				"CASE ".
 					"WHEN (%s='Y' AND %s='Y' AND %s <= {$now} AND {$now} <= %s AND %s='Y') THEN 'yellow' ".
@@ -190,6 +194,8 @@ class VoteTable extends Entity\DataManager
 	 */
 	public static function onBeforeAdd(\Bitrix\Main\ORM\Event $event)
 	{
+		global $APPLICATION;
+
 		$result = new \Bitrix\Main\ORM\EventResult();
 		if (($events = GetModuleEvents("vote", "onBeforeVoteAdd", true)) && !empty($events))
 		{
@@ -197,9 +203,10 @@ class VoteTable extends Entity\DataManager
 			$data = $event->getParameter("fields");
 			foreach ($events as $ev)
 			{
+				$APPLICATION->ResetException();
 				if (ExecuteModuleEventEx($ev, array(&$data)) === false)
 				{
-					$result->addError(new EntityError("Error: ".serialize($ev), "event"));
+					$result->addError(self::getEventCancelError());
 					return $result;
 				}
 			}
@@ -231,6 +238,8 @@ class VoteTable extends Entity\DataManager
 	 */
 	public static function onBeforeUpdate(\Bitrix\Main\ORM\Event $event)
 	{
+		global $APPLICATION;
+
 		$result = new \Bitrix\Main\ORM\EventResult();
 		if (($events = GetModuleEvents("vote", "onBeforeVoteUpdate", true)) && !empty($events))
 		{
@@ -240,9 +249,10 @@ class VoteTable extends Entity\DataManager
 			$id = is_array($id) && array_key_exists("ID", $id) ? $id["ID"] : $id;
 			foreach ($events as $ev)
 			{
+				$APPLICATION->ResetException();
 				if (ExecuteModuleEventEx($ev, array($id, &$data)) === false)
 				{
-					$result->addError(new EntityError("Error: ".serialize($ev), "event"));
+					$result->addError(self::getEventCancelError());
 					return $result;
 				}
 			}
@@ -251,7 +261,42 @@ class VoteTable extends Entity\DataManager
 				$result->modifyFields($data);
 			}
 		}
+		self::keepOwnAnswerOption($event, $result);
+
 		return self::modifyData($event, $result);
+	}
+
+	/**
+	 * Gives OPTIONS of an update the ALLOW_OWN_ANSWER bit of the stored poll: the bit is set only when the poll
+	 * is created, and the forms that collect OPTIONS anew do not know it.
+	 *
+	 * @param \Bitrix\Main\ORM\Event $event
+	 * @param \Bitrix\Main\ORM\EventResult $result
+	 * @return void
+	 */
+	private static function keepOwnAnswerOption(Event $event, \Bitrix\Main\ORM\EventResult $result): void
+	{
+		$modified = $result->getModified();
+		$data = array_merge($event->getParameter("fields"), $modified);
+		if (!array_key_exists("OPTIONS", $data))
+		{
+			return;
+		}
+
+		// Fields of an update come raw: the mobile app sends OPTIONS as an array, which the ORM casts the same way.
+		$options = (int)$data["OPTIONS"] & ~Option::ALLOW_OWN_ANSWER;
+
+		$id = $event->getParameter("id");
+		$id = (int)(is_array($id) && array_key_exists("ID", $id) ? $id["ID"] : $id);
+		$saved = $id > 0
+			? self::getList(["select" => ["OPTIONS"], "filter" => ["=ID" => $id]])->fetch()
+			: false;
+		if ($saved && ((int)$saved["OPTIONS"] & Option::ALLOW_OWN_ANSWER))
+		{
+			$options |= Option::ALLOW_OWN_ANSWER;
+		}
+
+		$result->modifyFields(array_merge($modified, ["OPTIONS" => $options]));
 	}
 
 	/**
@@ -268,6 +313,29 @@ class VoteTable extends Entity\DataManager
 			ExecuteModuleEventEx($event, [$id, $fields]);
 		/***************** /Event ******************************************/
 	}
+
+	/**
+	 * Takes the message an event handler left via $APPLICATION->ThrowException() and clears it:
+	 * once the message is in the error of the operation, it must not stay the current error of the request.
+	 *
+	 * @return EntityError
+	 */
+	private static function getEventCancelError(): EntityError
+	{
+		global $APPLICATION;
+
+		$exception = $APPLICATION->GetException();
+		$text = $exception ? $exception->GetString() : null;
+		$APPLICATION->ResetException();
+
+		if (!is_string($text) || trim($text) === '')
+		{
+			$text = Loc::getMessage('VOTE_ERROR_EVENT_CANCELED');
+		}
+
+		return new EntityError($text, 'event');
+	}
+
 	/**
 	 * @param \Bitrix\Main\ORM\Event $event
 	 * @param \Bitrix\Main\ORM\EventResult $result
@@ -458,6 +526,7 @@ class Vote extends BaseObject implements \ArrayAccess
 	protected $channel = null;
 	/** @var Result[] */
 	protected static $canVoteStorage = [];
+	private bool $useCurrentReads = false;
 	public static $storage = array();
 	public static $statStorage = array();
 
@@ -659,32 +728,54 @@ class Vote extends BaseObject implements \ArrayAccess
 			throw new ArgumentException(implode("", $result->getErrorMessages()));
 		/************** Check Data *****************************************/
 		$questions = array();
+		$questionNumber = 0;
 		foreach ($questionsToSave as $key => $question)
 		{
-			if (($question["DEL"] ?? null) == "Y")
+			if (is_array($question) && ($question["DEL"] ?? null) == "Y")
 				continue;
+
+			// the key comes from the request as is, so the message counts saved positions instead
+			$questionNumber++;
+			if (!is_array($question))
+			{
+				$result->addError(new Error(Loc::getMessage("VOTE_QUESTION_WRONG_FORMAT", array("#NUMBER#" => $questionNumber)), "QUESTION_".$key));
+				continue;
+			}
+
+			if (!is_scalar($question["QUESTION"] ?? "") || !is_scalar($question["QUESTION_TYPE"] ?? ""))
+			{
+				$result->addError(new Error(Loc::getMessage("VOTE_QUESTION_WRONG_FORMAT", array("#NUMBER#" => $questionNumber)), "QUESTION_".$key));
+				continue;
+			}
 
 			$question["ID"] = intval($question["ID"] ?? null);
 			$question = array(
 				"ID" => (array_key_exists($question["ID"], $questionsToRevise) ? $question["ID"] : null),
-				"QUESTION" => trim($question["QUESTION"]),
-				"QUESTION_TYPE" => trim($question["QUESTION_TYPE"]),
-				"FIELD_TYPE" => $question["FIELD_TYPE"],
-				"ANSWERS" => (is_array($question["ANSWERS"]) ? $question["ANSWERS"] : array()));
+				"QUESTION" => trim($question["QUESTION"] ?? ""),
+				"QUESTION_TYPE" => trim($question["QUESTION_TYPE"] ?? ""),
+				"FIELD_TYPE" => $question["FIELD_TYPE"] ?? null,
+				"ANSWERS" => (is_array($question["ANSWERS"] ?? null) ? $question["ANSWERS"] : array()));
 
 			$savedAnswers = ($question["ID"] > 0 ? $questionsToRevise[$question["ID"]]["ANSWERS"] : array());
 			$newAnswers = array();
 			foreach ($question["ANSWERS"] as $keya => $answer)
 			{
+				if (!is_array($answer) || !is_scalar($answer["MESSAGE"] ?? ""))
+				{
+					$result->addError(new Error(Loc::getMessage("VOTE_ANSWER_WRONG_FORMAT", array("#NUMBER#" => $questionNumber)), "QUESTION_".$key));
+					// a broken answer stops the whole question: an empty answer list is not the real cause
+					continue 2;
+				}
+
 				$answer["ID"] = intval($answer["ID"] ?? null);
-				$answer["MESSAGE"] = trim($answer["MESSAGE"]);
+				$answer["MESSAGE"] = trim($answer["MESSAGE"] ?? "");
 				if (($answer["DEL"] ?? null) != "Y" && $answer["MESSAGE"] !== "")
 				{
 					$answer = [
 						"ID" => $answer["ID"],
 						"MESSAGE" => $answer["MESSAGE"],
-						"MESSAGE_TYPE" => $answer["MESSAGE_TYPE"],
-						"FIELD_TYPE" => $answer["FIELD_TYPE"],
+						"MESSAGE_TYPE" => $answer["MESSAGE_TYPE"] ?? null,
+						"FIELD_TYPE" => $answer["FIELD_TYPE"] ?? null,
 						"REACTION" => $answer["REACTION"] ?? null,
 					];
 					if (!array_key_exists($answer["ID"], $savedAnswers))
@@ -718,7 +809,8 @@ class Vote extends BaseObject implements \ArrayAccess
 		}
 		if (!$result->isSuccess())
 		{
-			throw new ArgumentException(implode("", $result->getErrorMessages()));
+			// several questions can fail at once, so the messages need a separator
+			throw new ArgumentException(implode(" ", $result->getErrorMessages()));
 		}
 		foreach ($questionsToRevise as $question)
 		{
@@ -1121,23 +1213,190 @@ class Vote extends BaseObject implements \ArrayAccess
 	}
 
 	/**
-	 * Prolongs the time of voting for a year
+	 * Returns the id of the own answer: the single TEXT answer of the poll that closes its question.
+	 * Does not check the attachment of the poll, see Attach::getOwnAnswerId().
+	 * @param int $options Options of the vote, a bitmask of Vote\Option.
+	 * @param array $questions Questions with their ANSWERS, both in the load order of getData().
+	 * @return int|null
+	 */
+	public static function findOwnAnswerId(int $options, array $questions): ?int
+	{
+		if (($options & Vote\Option::ALLOW_OWN_ANSWER) === 0)
+		{
+			return null;
+		}
+
+		$ownAnswerId = null;
+		foreach ($questions as $question)
+		{
+			$answers = is_array($question['ANSWERS'] ?? null) ? $question['ANSWERS'] : [];
+			$lastAnswerKey = array_key_last($answers);
+			foreach ($answers as $answerKey => $answer)
+			{
+				if ((int)($answer['FIELD_TYPE'] ?? AnswerTypes::RADIO) !== AnswerTypes::TEXT)
+				{
+					continue;
+				}
+				if ($ownAnswerId !== null || $answerKey !== $lastAnswerKey)
+				{
+					return null;
+				}
+				$ownAnswerId = (int)($answer['ID'] ?? 0);
+			}
+		}
+
+		return $ownAnswerId > 0 ? $ownAnswerId : null;
+	}
+
+	/**
+	 * Prolongs the time of voting for a year and drops the deadline
 	 * @return void
 	 */
 	public function resume()
 	{
-		VoteTable::update($this->id, ["DATE_END" => (new DateTime())->add("1Y")]);
+		$write = fn(): Result => VoteTable::update(
+			$this->id,
+			["DATE_END" => (new DateTime())->add("1Y"), "DEADLINE" => null],
+		);
+		if (
+			Integration\Im\PollStateService::isEnrolled((int)$this->id)
+			|| Integration\Im\PollStateService::isImVote((int)$this->id)
+		)
+		{
+			Integration\Im\PollStateService::mutate((int)$this->id, $write, true);
+		}
+		else
+		{
+			$write();
+		}
 		$this->clearCache();
 	}
 
 	/**
-	 * Sets the finish time for voting by current moment
-	 * @return void
+	 * Sets the finish time for voting by current moment.
+	 * @return bool Whether the manual stop owns the poll.
 	 */
-	public function stop()
+	public function stop(): bool
 	{
-		VoteTable::update($this->id, ["DATE_END" => new DateTime()]);
-		$this->clearCache();
+		$voteId = (int)$this->id;
+		if (!Integration\Im\PollStateService::isEnabled() || !Integration\Im\PollStateService::isImVote($voteId))
+		{
+			// The deadline ownership is kept as before; a failed legacy update still lets the stop hook run.
+			$owned = Integration\Im\PollStateService::mutate($voteId, static function () use ($voteId): mixed {
+				$poll = VoteTable::query()
+					->setSelect(['DEADLINE', 'DEADLINE_STOPPED_AT'])
+					->where('ID', $voteId)
+					->fetch()
+				;
+				if (!$poll || ($poll['DEADLINE'] !== null && $poll['DEADLINE_STOPPED_AT'] !== null))
+				{
+					return false;
+				}
+				$now = new DateTime();
+				$fields = ['DATE_END' => $now];
+				if ($poll['DEADLINE'] instanceof DateTime && $poll['DEADLINE']->getTimestamp() <= $now->getTimestamp())
+				{
+					$fields['DEADLINE'] = null;
+				}
+
+				return VoteTable::update($voteId, $fields);
+			}, true) !== false;
+			$this->clearCache();
+
+			return $owned;
+		}
+
+		return Integration\Im\PollStateService::mutate($voteId, static function () use ($voteId): bool {
+			try
+			{
+				$poll = VoteTable::query()
+					->setSelect(['DEADLINE', 'DEADLINE_STOPPED_AT'])
+					->where('ID', $voteId)
+					->fetch()
+				;
+				if (!$poll || ($poll['DEADLINE'] !== null && $poll['DEADLINE_STOPPED_AT'] !== null))
+				{
+					return false;
+				}
+
+				$now = new DateTime();
+				$fields = ['DATE_END' => $now];
+				if ($poll['DEADLINE'] instanceof DateTime && $poll['DEADLINE']->getTimestamp() <= $now->getTimestamp())
+				{
+					$fields['DEADLINE'] = null;
+				}
+				Integration\Im\PollStateService::assertSuccess(VoteTable::update($voteId, $fields));
+
+				return true;
+			}
+			finally
+			{
+				self::clearCacheById($voteId);
+			}
+		}, true);
+	}
+
+	/**
+	 * Ends the poll by its deadline and marks it so: the write passes only once and only while the poll keeps
+	 * the expected deadline and was not ended otherwise.
+	 * @param DateTime $deadline The deadline the poll is expected to have.
+	 * @return bool True if this call has ended the poll.
+	 */
+	public function stopByDeadline(DateTime $deadline): bool
+	{
+		return self::stopByDeadlineById((int)$this->id, $deadline);
+	}
+
+	/**
+	 * Ends the poll by ID without loading its object and marks the conditional write with the same finish time.
+	 * @param int $voteId The poll ID.
+	 * @param DateTime $deadline The expected deadline.
+	 * @return bool True if this call has ended the poll.
+	 */
+	public static function stopByDeadlineById(int $voteId, DateTime $deadline): bool
+	{
+		return Integration\Im\PollStateService::mutate(
+			$voteId,
+			static function () use ($voteId, $deadline): bool {
+				try
+				{
+					$connection = Application::getConnection();
+					$helper = $connection->getSqlHelper();
+					$now = $helper->convertToDbDateTime(new DateTime());
+					$connection->queryExecute(
+						'UPDATE ' . VoteTable::getTableName()
+						. ' SET DATE_END = ' . $now . ', DEADLINE_STOPPED_AT = ' . $now
+						. ' WHERE ID = ' . $voteId
+						. ' AND DEADLINE_STOPPED_AT IS NULL'
+						. ' AND DEADLINE = ' . $helper->convertToDbDateTime($deadline)
+						. ' AND DATE_END = DEADLINE',
+					);
+
+					return $connection->getAffectedRowsCount() === 1;
+				}
+				finally
+				{
+					self::clearCacheById($voteId);
+				}
+			},
+			true,
+		);
+	}
+
+	/**
+	 * Reads the current persisted deadline stop ownership without loading the poll object.
+	 * @param int $voteId The poll ID.
+	 * @return bool True if the poll still has its deadline and deadline stop mark.
+	 */
+	public static function isStoppedByDeadlineById(int $voteId): bool
+	{
+		$vote = VoteTable::query()
+			->setSelect(['DEADLINE', 'DEADLINE_STOPPED_AT'])
+			->where('ID', $voteId)
+			->fetch()
+		;
+
+		return $vote !== false && $vote['DEADLINE'] !== null && $vote['DEADLINE_STOPPED_AT'] !== null;
 	}
 
 	/**
@@ -1147,7 +1406,6 @@ class Vote extends BaseObject implements \ArrayAccess
 	 */
 	public static function delete($id)
 	{
-		// @todo delete all attaches
 		return \CVote::Delete($id);
 	}
 
@@ -1157,10 +1415,13 @@ class Vote extends BaseObject implements \ArrayAccess
 	 */
 	public function clearCache()
 	{
+		self::clearCacheById((int)$this->id);
+	}
+
+	public static function clearCacheById(int $voteId): void
+	{
 		global $VOTE_CACHE;
-		unset($VOTE_CACHE["VOTE"][$this->id]);
-		unset(self::$storage[$this->id]);
-		unset(self::$canVoteStorage[$this->id]);
+		unset($VOTE_CACHE['VOTE'][$voteId], self::$storage[$voteId], self::$canVoteStorage[$voteId]);
 	}
 	/**
 	 * Clears vote events cache
@@ -1176,9 +1437,11 @@ class Vote extends BaseObject implements \ArrayAccess
 	/**
 	 * Exports data of voting into excel file
 	 * @param string $type html|xls|csv
+	 * @param int $ownAnswerId ID of the own answer of the poll, 0 - the export does not know it.
+	 * @param bool $canReadOwnTexts The texts of the own answer go into the file.
 	 * @return void
 	 */
-	public function exportExcel($type = "html")
+	public function exportExcel($type = "html", int $ownAnswerId = 0, bool $canReadOwnTexts = false)
 	{
 		global $APPLICATION;
 		$nameTemplate = Context::getCurrent()->getCulture()->getFormatName();
@@ -1224,10 +1487,16 @@ class Vote extends BaseObject implements \ArrayAccess
 							if (!array_key_exists("STAT", $this->questions[$questionId]["ANSWERS"][$answerId]))
 								$this->questions[$questionId]["ANSWERS"][$answerId]["STAT"] = [];
 							$stat = &$this->questions[$questionId]["ANSWERS"][$answerId]["STAT"];
-							if ($event["BALLOT"][$questionId][$answerId] <> '')
+							$answerText = self::prepareExportAnswerText(
+								(string)$event["BALLOT"][$questionId][$answerId],
+								(string)$type,
+								$ownAnswerId > 0 && (int)$answerId === $ownAnswerId,
+								$canReadOwnTexts
+							);
+							if ($answerText <> '')
 							{
-								$stat[$event["ID"]] = $row["USER"]." (".$event["BALLOT"][$questionId][$answerId].")";
-								$answerMessage[] = $event["BALLOT"][$questionId][$answerId];
+								$stat[$event["ID"]] = $row["USER"]." (".$answerText.")";
+								$answerMessage[] = $answerText;
 							}
 							else
 							{
@@ -1360,6 +1629,26 @@ HTML;
 		die();
 	}
 
+	private static function prepareExportAnswerText(string $text, string $type, bool $isOwn, bool $canReadOwn): string
+	{
+		if ($isOwn && !$canReadOwn)
+		{
+			return '';
+		}
+
+		if ($isOwn)
+		{
+			$text = OwnAnswerDisplayText::get((string)Emoji::decode($text));
+		}
+
+		if ($type !== 'csv')
+		{
+			$text = htmlspecialcharsbx($text);
+		}
+
+		return $text;
+	}
+
 	private function getDataFromRequest(array $request)
 	{
 		$res = \Bitrix\Vote\Event::getDataFromRequest($this->getId(), $request);
@@ -1438,16 +1727,300 @@ HTML;
 
 	public function registerEvent(array $data, array $params, \Bitrix\Vote\User $user)
 	{
-		if ($this["LAMP"] == "red")
+		$voteId = (int)$this->getId();
+		if (Integration\Im\PollStateService::isBallotWrite($voteId))
+		{
+			if (Integration\Im\PollStateService::isLegacyBallot($voteId))
+			{
+				unset($params['refreshState']);
+
+				return $this->registerEventInternal($data, $params, $user);
+			}
+			$result = Integration\Im\PollStateService::stageBallot($this, $data, $params, $user);
+			$this->errorCollection->clear();
+			$this->errorCollection->add($result->getErrors());
+
+			return $result->isSuccess();
+		}
+		$attach = Integration\Im\PollStateService::getImAttach($voteId);
+		if ($attach !== null && $this->isLegacyChatWrite($params['expectedCycleVersion'] ?? null))
+		{
+			unset($params['refreshState']);
+
+			return $this->registerEventInternal($data, $params, $user);
+		}
+		if ($attach !== null)
+		{
+			$result = Integration\Im\PollStateService::writeBallot(
+				$attach,
+				(int)$user->getId(),
+				$params['expectedCycleVersion'] ?? null,
+				static function () use ($voteId, $data, $params, $user): \Bitrix\Main\Result {
+					$vote = new Vote($voteId);
+
+					return $vote->registerEvent($data, $params, $user)
+						? new \Bitrix\Main\Result()
+						: (new \Bitrix\Main\Result())->addErrors($vote->getErrors());
+				},
+			);
+			$this->errorCollection->clear();
+			$this->errorCollection->add($result->getErrors());
+
+			return $result->isSuccess();
+		}
+
+		return $this->registerEventInternal($data, $params, $user);
+	}
+
+	/**
+	 * A chat poll the lifecycle has never enrolled is written by its direct Vote API on this object, as before,
+	 * while the flag is off.
+	 */
+	private function isLegacyChatWrite(?int $expectedCycleVersion): bool
+	{
+		return $expectedCycleVersion === null
+			&& !Integration\Im\PollStateService::isEnabled()
+			&& !Integration\Im\PollStateService::isEnrolled((int)$this->getId())
+		;
+	}
+
+	private function registerEventInternal(array $data, array $params, \Bitrix\Vote\User $user)
+	{
+		if (empty($params['refreshState']) && $this["LAMP"] == "red")
 		{
 			throw new AccessDeniedException(Loc::getMessage("VOTE_IS_NOT_ACTIVE"));
 		}
 		$voteId = $this->getId();
-		if ($user->lock($voteId) !== true)
+		if ($this->lockVoter($user) !== true)
 		{
 			throw new AccessDeniedException(Loc::getMessage("VOTE_IS_OCCUPIED"));
 		}
 
+		try
+		{
+			if (!empty($params['refreshState']))
+			{
+				$this->refreshState();
+				if ($this['LAMP'] !== 'green')
+				{
+					throw new AccessDeniedException(Loc::getMessage('VOTE_IS_NOT_ACTIVE'));
+				}
+			}
+
+			return $this->registerEventUnderLock($data, $params, $user);
+		}
+		finally
+		{
+			$this->useCurrentReads = false;
+			$this->unlockVoter($user);
+		}
+	}
+
+	/**
+	 * @internal Prepares the ballot once; the voter identity is resolved only for a permitted ballot.
+	 *
+	 * @param array|\Closure(): array $identity The identity row or its resolver.
+	 */
+	public function prepareBallot(
+		array $data,
+		array $params,
+		User $user,
+		array|\Closure $identity,
+	): Service\PreparedBallot
+	{
+		$this->clearVotingCache();
+		$permission = !empty($params['revote']) ? $this->canRevote($user) : $this->canVote($user);
+		$eventIds = !empty($params['revote']) && $permission->isSuccess()
+			? array_column($permission->getData(), 'ID') : [];
+		if (!$permission->isSuccess())
+		{
+			return (new Service\PreparedBallot($this, $user, []))->addErrors($permission->getErrors());
+		}
+		$identity = $identity instanceof \Closure ? $identity() : $identity;
+		$event = new \Bitrix\Vote\Event($this);
+		$fields = [
+			'VOTE_USER_ID' => $identity['ID'],
+			'DATE_VOTE' => new DateTime(),
+			'STAT_SESSION_ID' => $_SESSION['SESS_SESSION_ID'] ?? null,
+			'IP' => Context::getCurrent()->getServer()->get('REMOTE_ADDR'),
+			'VALID' => 'Y',
+			'VISIBLE' => $this['ANONYMITY'] == Anonymity::ANONYMOUSLY ? 'N' : 'Y',
+		];
+		$payload = $event->prepare($fields, $data, (int)($params['ownAnswerId'] ?? 0), true);
+		if ($payload === null)
+		{
+			return (new Service\PreparedBallot($this, $user, $identity))->addErrors(
+				$event->getErrors() ?: Integration\Im\PollStateService::error('POLL_WRITE_FAILED')->getErrors(),
+			);
+		}
+
+		return new Service\PreparedBallot(
+			$this, $user, $identity, $payload['eventFields'], $payload['answers'], $eventIds, $params,
+		);
+	}
+
+	/** @internal Rechecks personal events after a callback has released the voter lock. */
+	public function revalidatePreparedBallot(Service\PreparedBallot $prepared): \Bitrix\Main\Result
+	{
+		$this->clearVotingCache();
+		$result = $prepared->recall || !empty($prepared->params['revote'])
+			? $this->canRevote($prepared->user) : $this->canVote($prepared->user);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+		$ids = array_column($result->getData(), 'ID');
+		$expected = $prepared->eventIdsToDelete;
+		sort($ids, SORT_NUMERIC);
+		sort($expected, SORT_NUMERIC);
+		if ($ids !== $expected)
+		{
+			return (new \Bitrix\Main\Result())->addError(new Error(Loc::getMessage('VOTE_IS_OCCUPIED')));
+		}
+
+		return new \Bitrix\Main\Result();
+	}
+
+	/**
+	 * @internal The first natural write of a legacy ballot locks the poll before its protocol state.
+	 *
+	 * @return bool Whether the poll still exists: a deletion committed while the write waited for the row leaves
+	 * nothing to update, and on MySQL the earlier reads of the transaction still see the deleted poll.
+	 */
+	public function writePreparedPollCounter(Service\PreparedBallot $prepared): bool
+	{
+		$deleted = $prepared->eventIdsToDelete === [] ? 0 : EventTable::getCount([
+			'@ID' => $prepared->eventIdsToDelete, '=VOTE_ID' => $this->getId(), '=VALID' => 'Y',
+		]);
+		$delta = ($prepared->recall ? 0 : 1) - $deleted;
+		$connection = Application::getConnection();
+		$connection->queryExecute(
+			'UPDATE b_vote SET COUNTER = COUNTER + (' . $delta . ') WHERE ID = ' . (int)$this->getId(),
+		);
+		$prepared->pollCounterWritten = true;
+
+		// The row is already locked by the update: the current read only tells whether it is still there.
+		return (bool)$connection->query(
+			'SELECT ID FROM b_vote WHERE ID = ' . (int)$this->getId() . ' FOR UPDATE',
+		)->fetch();
+	}
+
+	/** @internal Prepares recall without deleting the previous ballot or marking author analytics. */
+	public function prepareRecall(User $user, ?callable $beforeDelete = null): Service\PreparedBallot
+	{
+		$this->clearVotingCache();
+		$permission = $this->canRevote($user);
+
+		return (new Service\PreparedBallot(
+			$this, $user, [], eventIdsToDelete: array_column($permission->getData(), 'ID'),
+			params: ['beforeDelete' => $beforeDelete], recall: true,
+		))->addErrors($permission->getErrors());
+	}
+
+	/** @internal Writes only the prepared database changes, in the transaction of the owner. */
+	public function persistPreparedBallot(Service\PreparedBallot $prepared): \Bitrix\Main\Result
+	{
+		if (!$prepared->isSuccess())
+		{
+			return (new \Bitrix\Main\Result())->addErrors($prepared->getErrors());
+		}
+		if ($prepared->eventIdsToDelete !== [])
+		{
+			$beforeDelete = $prepared->params['beforeRevote'] ?? $prepared->params['beforeDelete'] ?? null;
+			if ($beforeDelete !== null)
+			{
+				$beforeDelete();
+			}
+			$this->deleteEvents(
+				$prepared->eventIdsToDelete, (int)$prepared->user->getId(), true, $prepared->pollCounterWritten,
+			);
+		}
+		if ($prepared->recall)
+		{
+			return new \Bitrix\Main\Result();
+		}
+		Integration\Im\PollStateService::assertSuccess(UserTable::update((int)$prepared->identity['ID'], [
+			'COUNTER' => new \Bitrix\Main\DB\SqlExpression('?# + 1', 'COUNTER'),
+			'DATE_LAST' => new DateTime(),
+			'LAST_IP' => Context::getCurrent()->getServer()->get('REMOTE_ADDR'),
+			'STAT_GUEST_ID' => (int)($_SESSION['SESS_GUEST_ID'] ?? 0),
+		]));
+		$event = new \Bitrix\Vote\Event($this);
+		$prepared->eventResult = $event->persist(
+			$prepared->eventFields,
+			$prepared->answers,
+			true,
+			!$prepared->pollCounterWritten,
+		);
+		if ($prepared->eventResult === null)
+		{
+			return (new \Bitrix\Main\Result())->addErrors(
+				$event->getErrors() ?: Integration\Im\PollStateService::error('POLL_WRITE_FAILED')->getErrors(),
+			);
+		}
+
+		return new \Bitrix\Main\Result();
+	}
+
+	/** @internal Publishes success only after the owner has committed the prepared ballot. */
+	public function afterCommitBallot(Service\PreparedBallot $prepared): void
+	{
+		$this->publishBallotEffects($prepared);
+	}
+
+	/** @internal Legacy off preserves effect timing relative to a caller-owned transaction. */
+	public function publishBallotEffects(Service\PreparedBallot $prepared): void
+	{
+		$voteId = (int)$this->getId();
+		$this->clearCache();
+		$data = self::getData($voteId);
+		if ($data !== null)
+		{
+			$this->vote = array_diff_key($data, ['QUESTIONS' => true]);
+			$this->questions = array_column($data['QUESTIONS'], null, 'ID');
+		}
+		$userId = (int)$prepared->user->getId();
+		if ($prepared->eventIdsToDelete !== [] && \Bitrix\Main\Loader::includeModule('im'))
+		{
+			\CIMNotify::DeleteByTag('VOTING|' . $voteId, $userId);
+		}
+		$eventResult = $prepared->eventResult;
+		if ($eventResult === null)
+		{
+			$this->clearCache();
+			$this->clearVotingCache();
+
+			return;
+		}
+		$prepared->user->publishVoterIdentity($prepared->identity);
+		self::$statStorage[] = $voteId;
+		$_SESSION['VOTE']['VOTES'][$voteId] = $eventResult->get('EVENT_ID');
+		if (\Bitrix\Main\Loader::includeModule('statistic'))
+		{
+			$event3 = $this['EVENT3'];
+			if (empty($event3))
+			{
+				$event3 = (Context::getCurrent()->getRequest()->isHttps() ? 'https://' : 'http://')
+					. Context::getCurrent()->getServer()->getHttpHost()
+					. '/bitrix/admin/vote_user_results.php?EVENT_ID=' . $eventResult->get('EVENT_ID')
+					. '&lang=' . LANGUAGE_ID;
+			}
+			\CStatEvent::AddCurrent($this['EVENT1'], $this['EVENT2'], $event3);
+		}
+		if ($this['NOTIFY'] !== 'N' && $this['AUTHOR_ID'] > 0 && $this['AUTHOR_ID'] != $userId)
+		{
+			self::sendVotingMessage($eventResult->toArray(), $this, $this['NOTIFY'] === 'I' ? 'im' : 'mail');
+		}
+		$this->clearCache();
+		foreach (GetModuleEvents('vote', 'onAfterVoting', true) as $event)
+		{
+			ExecuteModuleEventEx($event, [$voteId, $eventResult->get('EVENT_ID'), $userId]);
+		}
+	}
+
+	private function registerEventUnderLock(array $data, array $params, User $user): bool
+	{
+		$voteId = $this->getId();
 		$userId = $user->getId();
 
 		$this->errorCollection->clear();
@@ -1466,6 +2039,10 @@ HTML;
 			&& !empty($eventIdsToDelete)
 		)
 		{
+			if (isset($params['beforeRevote']))
+			{
+				$params['beforeRevote']();
+			}
 			$this->deleteEvents($eventIdsToDelete, $userId);
 			$result = $this->canVote($user);
 		}
@@ -1490,10 +2067,15 @@ HTML;
 				"VISIBLE" 			=> ($this["ANONYMITY"] == \Bitrix\Vote\Vote\Anonymity::ANONYMOUSLY ? "N" : "Y") // can be replaced from $data array ["EXTRAS"]["HIDDEN"] = "Y"
 			);
 			if (!$event->check($data)
-				|| !($eventResult = $event->add($eventFields, $data))
+				|| !($eventResult = $event->add($eventFields, $data, true, (int)($params["ownAnswerId"] ?? 0)))
 			)
 			{
-				$this->errorCollection->add($event->getErrors());
+				$errors = $event->getErrors();
+				if (!$errors && Integration\Im\PollStateService::isBallotProtocolEnabled((int)$this->id))
+				{
+					$errors = Integration\Im\PollStateService::error('POLL_WRITE_FAILED')->getErrors();
+				}
+				$this->errorCollection->add($errors);
 			}
 			else
 			{
@@ -1552,8 +2134,29 @@ HTML;
 				/***************** /Event ******************************************/
 			}
 		}
-		$user->unlock($voteId);
 		return $this->errorCollection->isEmpty();
+	}
+
+	/**
+	 * The poll lock of a chat poll already serializes every ballot of the poll. MySQL before 5.7.5 releases
+	 * the named lock of a session on the next GET_LOCK, so the voter lock is not taken under the poll lock.
+	 */
+	private function lockVoter(User $user): bool
+	{
+		if (Integration\Im\PollStateService::isLocked((int)$this->getId()))
+		{
+			return true;
+		}
+
+		return $user->lock((int)$this->getId());
+	}
+
+	private function unlockVoter(User $user): void
+	{
+		if (!Integration\Im\PollStateService::isLocked((int)$this->getId()))
+		{
+			$user->unlock((int)$this->getId());
+		}
 	}
 
 	/**
@@ -1614,6 +2217,17 @@ HTML;
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Checks whether a user can view poll results in the administrative section.
+	 *
+	 * @param int $userId Id of user.
+	 * @return bool
+	 */
+	public function canReadInAdmin($userId): bool
+	{
+		return parent::canRead($userId);
 	}
 
 	/**
@@ -1737,17 +2351,15 @@ HTML;
 
 		if ($filterCard > 0)
 		{
-			$dbRes = \Bitrix\Vote\EventTable::getList([
-				"select" => [
-					"*",
-					"USER_COOKIE_ID" => "USER.COOKIE_ID",
-					"USER_AUTH_USER_ID" => "USER.AUTH_USER_ID",
-				],
-				"filter" => [
-					"VOTE_ID" => $voteId,
-					$filter
-				]
-			]);
+			$eventQuery = \Bitrix\Vote\EventTable::query()
+				->setSelect([
+					'*',
+					'USER_COOKIE_ID' => 'USER.COOKIE_ID',
+					'USER_AUTH_USER_ID' => 'USER.AUTH_USER_ID',
+				])
+				->setFilter(['=VOTE_ID' => $voteId, $filter])
+			;
+			$dbRes = $this->useCurrentReads ? $this->readCurrent($eventQuery) : $eventQuery->exec();
 			$data = $dbRes->fetchAll();
 			$result->setData($data);
 			foreach ($data as $res)
@@ -1869,35 +2481,143 @@ HTML;
 		throw new \Bitrix\Main\NotSupportedException("Model provide ArrayAccess only for reading");
 	}
 
-	public function recall(int $userId): \Bitrix\Main\Result
+	public function recall(int $userId, ?callable $beforeDelete = null): \Bitrix\Main\Result
+	{
+		return $this->recallWithCycle($userId, null, $beforeDelete);
+	}
+
+	/** @internal Lifecycle-aware entry point; preserves the legacy method signature. */
+	public function recallWithCycle(
+		int $userId,
+		?int $expectedCycleVersion = null,
+		?callable $beforeDelete = null,
+	): \Bitrix\Main\Result
+	{
+		$voteId = (int)$this->getId();
+		if (!Integration\Im\PollStateService::isBallotWrite($voteId)
+			&& ($attach = Integration\Im\PollStateService::getImAttach($voteId)) !== null)
+		{
+			if ($this->isLegacyChatWrite($expectedCycleVersion))
+			{
+				return $this->recallInternal($userId, $beforeDelete, false);
+			}
+
+			return Integration\Im\PollStateService::writeBallot(
+				$attach, $userId, $expectedCycleVersion,
+				static fn(): \Bitrix\Main\Result => (new Vote($voteId))->recall($userId, $beforeDelete),
+			);
+		}
+
+		if (Integration\Im\PollStateService::isBallotWrite($voteId)
+			&& !Integration\Im\PollStateService::isLegacyBallot($voteId))
+		{
+			return Integration\Im\PollStateService::stageRecall($this, User::loadFromId($userId), $beforeDelete);
+		}
+
+		return $this->recallInternal(
+			$userId,
+			$beforeDelete,
+			$beforeDelete !== null && !Integration\Im\PollStateService::isLegacyBallot($voteId),
+		);
+	}
+
+	private function recallInternal(int $userId, ?callable $beforeDelete, bool $refreshState): \Bitrix\Main\Result
 	{
 		$user = \Bitrix\Vote\User::loadFromId($userId);
-		if ($user->lock($this->getId()) !== true)
+		if ($this->lockVoter($user) !== true)
 		{
 			return (new \Bitrix\Main\Result())
 				->addError(new Error(Loc::getMessage("VOTE_IS_OCCUPIED")))
 			;
 		}
 
-		$canRevoteResult = $this->canRevote($userId);
-		if (!$canRevoteResult->isSuccess())
+		try
 		{
-			$user->unlock($this->getId());
+			if ($refreshState)
+			{
+				$this->refreshState();
+			}
+			$canRevoteResult = $this->canRevote($userId);
+			if (!$canRevoteResult->isSuccess())
+			{
+				return $canRevoteResult;
+			}
+			if ($beforeDelete !== null)
+			{
+				$beforeDelete();
+			}
+			$eventIdsToDelete = array_column($canRevoteResult->getData(), 'ID');
+			$this->deleteEvents($eventIdsToDelete, $userId);
 
-			return $canRevoteResult;
+			return new \Bitrix\Main\Result();
+		}
+		finally
+		{
+			$this->useCurrentReads = false;
+			$this->unlockVoter($user);
+		}
+	}
+
+	private function refreshState(): void
+	{
+		$this->clearCache();
+		$data = self::getData($this->id);
+		if ($data === null)
+		{
+			throw new ArgumentException('Wrong vote id');
+		}
+		$current = $this->readCurrent(VoteTable::query()->setSelect(['*'])->where('ID', $this->id))->fetch();
+		// LAMP joins the channel shared by all IM polls: MySQL would lock it as well in a locking read.
+		$state = $this->readMaster(VoteTable::query()->setSelect(['LAMP'])->where('ID', $this->id))->fetch();
+		if (!$current || !$state)
+		{
+			throw new ArgumentException('Wrong vote id');
+		}
+		$this->vote = $current + ['LAMP' => $state['LAMP']] + array_diff_key($data, ['QUESTIONS' => true]);
+		$this->questions = [];
+		foreach ($data['QUESTIONS'] as $question)
+		{
+			$this->questions[$question['ID']] = $question;
+		}
+		$this->useCurrentReads = true;
+	}
+
+	private function readCurrent(\Bitrix\Main\ORM\Query\Query $query): \Bitrix\Main\ORM\Query\Result
+	{
+		$connection = \Bitrix\Main\Application::getConnection();
+		$sql = $query->getQuery() . ' FOR UPDATE';
+		if ($connection->getType() === 'pgsql')
+		{
+			$sql .= ' OF ' . $connection->getSqlHelper()->quote($query->getInitAlias());
 		}
 
-		$eventIdsToDelete = array_column($canRevoteResult->getData(), 'ID');
-		$this->deleteEvents($eventIdsToDelete, $userId);
+		return $this->readMaster($query, $sql);
+	}
 
-		$user->unlock($this->getId());
+	private function readMaster(
+		\Bitrix\Main\ORM\Query\Query $query,
+		?string $sql = null,
+	): \Bitrix\Main\ORM\Query\Result
+	{
+		$pool = \Bitrix\Main\Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$result = \Bitrix\Main\Application::getConnection()->query($sql ?? $query->getQuery());
 
-		return new \Bitrix\Main\Result();
+			return new \Bitrix\Main\ORM\Query\Result($query, $result);
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
 	}
 
 	private function deleteEvents(
 		array $eventIdsToDelete,
 		int $userId,
+		bool $deferEffects = false,
+		bool $pollCounterWritten = false,
 	): void
 	{
 		if (!$this->id)
@@ -1926,7 +2646,7 @@ HTML;
 		]);
 		if ($dbRes && ($res = $dbRes->fetch()))
 		{
-			if (\Bitrix\Main\Loader::includeModule("im"))
+			if (!$deferEffects && \Bitrix\Main\Loader::includeModule("im"))
 			{
 				\CIMNotify::DeleteByTag("VOTING|{$this->getId()}", $userId);
 			}
@@ -1937,7 +2657,7 @@ HTML;
 				if ($lastEventId < $res["V_ID"])
 				{
 					$lastEventId = $res["V_ID"];
-					\Bitrix\Vote\Event::deleteEvent(intval($res["V_ID"]));
+					\Bitrix\Vote\Event::deleteEvent(intval($res["V_ID"]), !$pollCounterWritten);
 					$this->vote["COUNTER"] = max($this->vote["COUNTER"] - 1, 0);
 				}
 				if (array_key_exists($res["Q_QUESTION_ID"], $this->questions) &&
@@ -1968,8 +2688,11 @@ HTML;
 					}
 				}
 			} while ($dbRes && ($res = $dbRes->fetch()));
-			$this->clearCache();
-			$this->clearVotingCache();
+			if (!$deferEffects)
+			{
+				$this->clearCache();
+				$this->clearVotingCache();
+			}
 		}
 	}
 }

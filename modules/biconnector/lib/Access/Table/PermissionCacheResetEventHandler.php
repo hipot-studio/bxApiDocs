@@ -4,13 +4,15 @@ namespace Bitrix\BIConnector\Access\Table;
 
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\ExternalSource\SupersetServiceIntegration;
+use Bitrix\BIConnector\Integration\HumanResources\StructureChangeDetector;
 use Bitrix\Main\Event;
 
 /**
  * Tells the notifier that the permission set of somebody may have changed (EVENT-01).
  *
  * The handlers read no rights and compute no set: they only pass the message on. They hang on mass core
- * events, so each one has to stay cheap - a comparison of field keys and a call, no queries.
+ * events, so each one has to stay cheap - a comparison of field keys and a call, no queries. The check of
+ * a structure change for the tables reads a node at most once per hit and stops once that change is taken.
  *
  * Why core events at all: the roles of a person are the intersection of their access codes with the role
  * relation records, so a set changes without a single row of this module being touched - a transfer
@@ -42,12 +44,18 @@ final class PermissionCacheResetEventHandler
 		$isDepartmentChanged = array_key_exists('UF_DEPARTMENT', $fields) && !empty($fields['RESULT']);
 		$isActiveChanged = array_key_exists('ACTIVE', $fields);
 
-		if (!$isDepartmentChanged && !$isActiveChanged)
+		if ($isDepartmentChanged || $isActiveChanged)
 		{
-			return;
+			PermissionCacheResetNotifier::notifyChanged();
 		}
 
-		PermissionCacheResetNotifier::notifyChanged();
+		if (
+			!PermissionCacheResetNotifier::isStructureChangeNotifiedInThisHit()
+			&& StructureChangeDetector::isStructureUserUpdate($fields)
+		)
+		{
+			PermissionCacheResetNotifier::notifyStructureChanged();
+		}
 	}
 
 	/**
@@ -81,6 +89,44 @@ final class PermissionCacheResetEventHandler
 	public static function onMemberChanged(Event $event): void
 	{
 		PermissionCacheResetNotifier::notifyChanged();
+
+		if (
+			!PermissionCacheResetNotifier::isStructureChangeNotifiedInThisHit()
+			&& StructureChangeDetector::isStructureMemberEvent($event)
+		)
+		{
+			PermissionCacheResetNotifier::notifyStructureChanged();
+		}
+	}
+
+	/**
+	 * A node of the org structure: added, changed - its parent among the fields, so a move as well - or deleted.
+	 *
+	 * No field is examined: a condition on rows may name a department together with its subtree, and the
+	 * nodes of that subtree change with any of these events. The organisation structure is edited rarely,
+	 * and an extra reset is idempotent.
+	 *
+	 * The sync from the structure iblock (LDAP, 1C, the old editor) takes these handlers off for its duration,
+	 * and the iblock events are deliberately not subscribed: such changes reach the consumers by the lifetime
+	 * of the set pointer, within the hour.
+	 *
+	 * Nodes reach the set only through the conditions on rows, so while those are off nothing is asked:
+	 * switching the rules flag forces a reset of its own.
+	 */
+	public static function onNodeChanged(Event $event): void
+	{
+		if (Feature::isRowRulesEnabled())
+		{
+			PermissionCacheResetNotifier::notifyChanged();
+		}
+
+		if (
+			!PermissionCacheResetNotifier::isStructureChangeNotifiedInThisHit()
+			&& StructureChangeDetector::isStructureNodeEvent($event)
+		)
+		{
+			PermissionCacheResetNotifier::notifyStructureChanged();
+		}
 	}
 
 	/**

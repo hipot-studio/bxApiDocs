@@ -83,10 +83,30 @@ class AccessService
 		{
 			\Bitrix\Crm\Service\UserPermissions::PERMISSION_ALL => $queryFilter,
 			\Bitrix\Crm\Service\UserPermissions::PERMISSION_SELF => $queryFilter->where('CREATED_BY_ID', $user->getUserId()),
-			\Bitrix\Crm\Service\UserPermissions::PERMISSION_DEPARTMENT => $queryFilter->whereIn('CREATED_BY_ID', $user->getUserDepartmentMembers()),
-			\Bitrix\Crm\Service\UserPermissions::PERMISSION_SUBDEPARTMENT => $queryFilter->whereIn('CREATED_BY_ID', $user->getUserDepartmentMembers(true)),
+			\Bitrix\Crm\Service\UserPermissions::PERMISSION_DEPARTMENT => $this->whereCreatedByAnyOf(
+				$queryFilter,
+				$user->getUserDepartmentMembers(),
+			),
+			\Bitrix\Crm\Service\UserPermissions::PERMISSION_SUBDEPARTMENT => $this->whereCreatedByAnyOf(
+				$queryFilter,
+				$user->getUserDepartmentMembers(true),
+			),
 			default => $queryFilter->where('CREATED_BY_ID', 0),
 		};
+	}
+
+	/**
+	 * The ORM drops an IN condition over an empty list instead of making it false: a user in no department
+	 * would read everything.
+	 *
+	 * @param list<int> $userIds
+	 */
+	private function whereCreatedByAnyOf(ConditionTree $queryFilter, array $userIds): ConditionTree
+	{
+		return $userIds === []
+			? $queryFilter->where('CREATED_BY_ID', 0)
+			: $queryFilter->whereIn('CREATED_BY_ID', $userIds)
+		;
 	}
 
 	public function hasCurrentUserAccessToPermissionByItemWithOwnerId(int $itemOwnerId, int|string $permissionId): bool

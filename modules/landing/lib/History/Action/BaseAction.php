@@ -82,6 +82,16 @@ abstract class BaseAction
 	}
 
 	/**
+	 * Called by the history after the params of the stored step were replaced (History::amendTop):
+	 * the step releases what its previous params held and the new ones do not.
+	 * @param array $previousParams Params the step held before.
+	 * @return void
+	 */
+	public function onAmend(array $previousParams): void
+	{
+	}
+
+	/**
 	 * Check correctly params before push
 	 * @return bool
 	 */
