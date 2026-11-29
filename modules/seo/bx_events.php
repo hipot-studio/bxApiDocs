@@ -1,4 +1,4 @@
-<?
+<?php
 
 /**
  *
@@ -17,8 +17,10 @@ class _CEventsSeo
 	 * @static
 	 * @link http://dev.1c-bitrix.ru/api_help/seo/events/onpagecheck.php
 	 * @author Bitrix
+	 * При ложном результате ошибка из APPLICATION добавляется к рекомендациям страницы.
+	 * Источник: classes/general/seo_page_checker.php.
 	 */
-	public static function onPageCheck()
+	public static function onPageCheck($request, $response, $metadata, $index)
 	{
 	}
 
@@ -48,9 +50,20 @@ class _CEventsSeo
 	 * @static
 	 * @link http://dev.1c-bitrix.ru/api_help/seo/events/onseocountersgetlist.php
 	 * @author Bitrix
+	 * Описано в справочнике. Отправка в локальной версии 26.1100.0 не найдена.
 	 */
 	public static function OnSeoCountersGetList()
 	{
 	}
+
+	/**
+	 * Источник: lib/catalog/catalogwebhookhandler.php. Ключи параметров: payload.
+	 */
+	public static function OnCatalogWebhook(\Bitrix\Main\Event $event) {}
+
+	/**
+	 * Источник: lib/webhook/service.php. Ключи параметров: PAYLOAD.
+	 */
+	public static function OnWebHook(\Bitrix\Main\Event $event) {}
 }
 ?>

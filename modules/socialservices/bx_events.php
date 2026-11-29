@@ -1,4 +1,4 @@
-<?
+<?php
 
 /**
  *
@@ -15,8 +15,10 @@ class _CEventsSocialservices
 	 *
 	 * @link http://dev.1c-bitrix.ru/api_help/socialservices/events/index.php
 	 * @author Bitrix
+	 * Источник: classes/general/socservauthdb.php.
+	 * Источник: classes/mysql/authmanager.php.
 	 */
-	public static function OnAfterSocServUserAdd()
+	public static function OnAfterSocServUserAdd(&$arFields)
 	{
 	}
 
@@ -28,8 +30,9 @@ class _CEventsSocialservices
 	 *
 	 * @link http://dev.1c-bitrix.ru/api_help/socialservices/events/index.php
 	 * @author Bitrix
+	 * Источник: classes/general/socservauth.php.
 	 */
-	public static function OnAfterSocServUserUpdate()
+	public static function OnAfterSocServUserUpdate(&$arFields)
 	{
 	}
 
@@ -41,6 +44,7 @@ class _CEventsSocialservices
 	 *
 	 * @link http://dev.1c-bitrix.ru/api_help/socialservices/events/index.php
 	 * @author Bitrix
+	 * Источник: classes/general/authmanager.php.
 	 */
 	public static function OnAuthServicesBuildList()
 	{
@@ -54,6 +58,7 @@ class _CEventsSocialservices
 	 *
 	 * @link http://dev.1c-bitrix.ru/api_help/socialservices/events/index.php
 	 * @author Bitrix
+	 * Источник: classes/general/openidclient.php. Идентификатор модуля при регистрации: main.
 	 */
 	public static function OnBeforeOpenIDAuthFinalRedirect()
 	{
@@ -67,6 +72,7 @@ class _CEventsSocialservices
 	 *
 	 * @link http://dev.1c-bitrix.ru/api_help/socialservices/events/index.php
 	 * @author Bitrix
+	 * Источник: classes/general/openidclient.php. Идентификатор модуля при регистрации: main.
 	 */
 	public static function OnBeforeOpenIDUserAdd()
 	{
@@ -80,8 +86,9 @@ class _CEventsSocialservices
 	 *
 	 * @link http://dev.1c-bitrix.ru/api_help/socialservices/events/index.php
 	 * @author Bitrix
+	 * Источник: classes/general/socservauth.php.
 	 */
-	public static function OnBeforeSocServUserDelete()
+	public static function OnBeforeSocServUserDelete($id)
 	{
 	}
 
@@ -93,12 +100,46 @@ class _CEventsSocialservices
 	 *
 	 * @link http://dev.1c-bitrix.ru/api_help/socialservices/events/index.php
 	 * @author Bitrix
+	 * Источник: classes/general/authmanager.php.
 	 */
-	public static function OnPublishSocServMessage()
+	public static function OnPublishSocServMessage($arUser, $userTwit, $arSiteId)
 	{
 	}
 
+	/**
+	 * Источник: lib/network.php. Параметры: array($userId, $params['NETWORK_USER_ID'], $params['CLIENT_DOMAIN']).
+	 */
+	public static function OnAfterRegisterUserByNetwork(\Bitrix\Main\Event $event) {}
 
+	/**
+	 * Источник: classes/general/bitrix24net.php.
+	 */
+	public static function OnBeforeNetworkUserAuthorize(&$arFields, $arB24NetUser, $argument3) {}
+
+	/**
+	 * Источник: classes/general/socservauth.php.
+	 */
+	public static function OnBeforeSocServUserAuthorize($argument1, &$socservUserFields, &$errorCode) {}
+
+	/**
+	 * Источник: classes/general/socservauth.php.
+	 */
+	public static function OnBeforeSocServUserUpdate($id, &$arFields) {}
+
+	/**
+	 * Источник: classes/general/socservauth.php.
+	 */
+	public static function OnFindSocialservicesUser(&$socservUserFields) {}
+
+	/**
+	 * Источник: classes/general/socservauth.php.
+	 */
+	public static function OnUserInitialize($USER_ID) {}
+
+	/**
+	 * Источник: classes/general/socservauth.php.
+	 */
+	public static function OnUserLoginSocserv($socservUserFields) {}
 }
 
 ?>

@@ -1,4 +1,4 @@
-<?
+<?php
 /**
  * MOBILE_APP_ADMIN
  */
@@ -16,6 +16,7 @@ define('MOBILE_APP_MENU_FILE', "/bitrix/admin/mobile/.mobile_menu.php");
 
 /**
  * MOBILE_APP_BUILD_MENU_EVENT_NAME
+ * Пример имени события из include/defines.php. Чтение в локальной версии 26.1100.0 не найдено.
  */
 define('MOBILE_APP_BUILD_MENU_EVENT_NAME', "OnBeforeAdminMobileMenuBuild");
 

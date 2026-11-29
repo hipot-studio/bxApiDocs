@@ -1,51 +1,61 @@
-<?
+<?php
 /**
  * BX_SOAP_ENV
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_ENV', "http://schemas.xmlsoap.org/soap/envelope/");
 
 /**
  * BX_SOAP_ENC
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_ENC', "http://schemas.xmlsoap.org/soap/encoding/");
 
 /**
  * BX_SOAP_SCHEMA_INSTANCE
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_SCHEMA_INSTANCE', "http://www.w3.org/2001/XMLSchema-instance");
 
 /**
  * BX_SOAP_SCHEMA_DATA
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_SCHEMA_DATA', "http://www.w3.org/2001/XMLSchema");
 
 /**
  * BX_SOAP_ENV_PREFIX
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_ENV_PREFIX', "SOAP-ENV");
 
 /**
  * BX_SOAP_ENC_PREFIX
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_ENC_PREFIX', "SOAP-ENC");
 
 /**
  * BX_SOAP_XSI_PREFIX
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_XSI_PREFIX', "xsi");
 
 /**
  * BX_SOAP_XSD_PREFIX
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_XSD_PREFIX', "xsd");
 
 /**
  * BX_SOAP_INT
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_INT', 1);
 
 /**
  * BX_SOAP_STRING
+ * Источник: classes/general/soap/soapbase.php.
  */
 define('BX_SOAP_STRING', 2);
 

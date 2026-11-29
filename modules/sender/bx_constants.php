@@ -1,4 +1,4 @@
-<?
+<?php
 /**
  * ADMIN_MODULE_NAME
  */

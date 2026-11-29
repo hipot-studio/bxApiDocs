@@ -1,6 +1,7 @@
-<?
+<?php
 /**
  * B_MAIL_TIMEOUT
+ * Таймаут соединения в секундах при отсутствии настройки connect_timeout. Источник: lib/imap.php и lib/smtp.php.
  */
 define('B_MAIL_TIMEOUT', 30);
 
@@ -26,6 +27,7 @@ define('B_MAIL_SAVE_ATTACHMENTS', "Y");
 
 /**
  * B_MAIL_KEEP_LOG
+ * Срок хранения журнала в днях, если параметр time_keep_log не задан. Источник: classes/mysql/mail.php.
  */
 define('B_MAIL_KEEP_LOG', "7");
 

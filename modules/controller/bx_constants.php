@@ -2,10 +2,14 @@
 
 /**
  * US_CALL_TYPE.
+ * Источник: classes/general/update_db_updater.php.
  */
 define('US_CALL_TYPE', 'DB');
 
 // US_SAVE_UPDATERS_DIR
+/**
+ * Источник: classes/general/update_db_updater.php.
+ */
 define('US_SAVE_UPDATERS_DIR', '/bitrix/updaters');
 
 // US_DB_VERSIONS_FILE

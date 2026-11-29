@@ -1,11 +1,13 @@
-<?
+<?php
 /**
  * BX_SECURITY_AV_AFTER_EPILOG
+ * Источник: classes/general/antivirus.php.
  */
 define('BX_SECURITY_AV_AFTER_EPILOG', true);
 
 /**
  * BX_SECURITY_LOCAL_REDIRECT
+ * Источник: classes/general/redirect.php.
  */
 define('BX_SECURITY_LOCAL_REDIRECT', true);
 
@@ -29,5 +31,9 @@ define('CACHED_b_sec_frame_mask', 36000);
  */
 define('CACHED_b_sec_redirect_url', 36000);
 
+/**
+ * Источник: tools/start.php.
+ */
+define('BX_SECURITY_AV_STARTED', true);
 
 ?>

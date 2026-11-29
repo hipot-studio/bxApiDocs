@@ -1,4 +1,4 @@
-<?
+<?php
 /**
  * B24NETWORK_URL
  */
@@ -29,5 +29,10 @@ define('SOCSERV_REGISTRATION_DENY', 2);
  */
 define('SOCSERV_DEFAULT_HTTP_TIMEOUT', 10);
 
+/**
+ * Пример значения. Вариант зависит от точки входа.
+ * Источник: classes/general/bitrix24net.php.
+ */
+define('B24NETWORK_NODE', 'https://auth2.bitrix24.by');
 
 ?>
