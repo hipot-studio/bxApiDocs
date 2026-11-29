@@ -1,8 +1,11 @@
-<?
+<?php
 /**
  * 
  * Класс-контейнер событий модуля <b>fileman</b>
  * 
+ * @link https://dev.1c-bitrix.ru/api_help/fileman/events/index.php
+ * OnIframeBeforeGetValue описано в справочнике как событие JavaScript. Точка отправки в локальных файлах не найдена.
+ * D7-обработчики при обычной регистрации получают объект Bitrix\Main\Event.
  */
 class _CEventsFileman {
 /**
@@ -78,7 +81,7 @@ class _CEventsFileman {
  * @link http://dev.1c-bitrix.ru/api_help/fileman/events/index.php
  * @author Bitrix
  */
-	public static function OnBeforeLightEditorScriptsGet(){}
+	public static function OnBeforeLightEditorScriptsGet($editorId, $arParams){}
 
 /**
  * Событие "OnIncludeHTMLEditorScript" вызывается после подключения файлов визуального редактора. Может использоваться в тех случаях, когда для модификации редактора недостаточно стандартного подключения внешних JavaScript файлов (<a href="http://dev.1c-bitrix.ru/api_help/fileman/events/onbeforehtmleditorscriptsget.php">Событие "OnBeforeHTMLEditorScriptsGet"</a>).
@@ -130,7 +133,7 @@ class _CEventsFileman {
  * @link http://dev.1c-bitrix.ru/api_help/fileman/events/index.php
  * @author Bitrix
  */
-	public static function OnIncludeLightEditorScript(){}
+	public static function OnIncludeLightEditorScript($editorId){}
 
 /**
  * происходит перед созданием и выдачей элемента медиабиблиотеки в виде HTML для показа пользователю.
@@ -141,8 +144,23 @@ class _CEventsFileman {
  * @link http://dev.1c-bitrix.ru/api_help/fileman/events/index.php
  * @author Bitrix
  */
-	public static function OnMedialibItemView(){}
+	public static function OnMedialibItemView($item){}
 
+	/**
+	 * Перед выводом кода запуска HTML-редактора.
+	 *
+	 * Источник: classes/general/html_editor.php.
+	 */
+	public static function OnBeforeHTMLEditorScriptRuns()
+	{
+	}
 
+	/**
+	 * Перед построением HTML-редактора. Для регистрации используй полное имя HtmlEditor:onBeforeBuild. Параметр 0 содержит объект редактора.
+	 *
+	 * Источник: classes/general/html_editor.php.
+	 */
+	public static function onBeforeBuild(\Bitrix\Main\Event $event)
+	{
+	}
 }
-?>

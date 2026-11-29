@@ -2,13 +2,15 @@
 
 /**
  * Класс-контейнер событий модуля <b>currency</b>.
+ * @link https://dev.1c-bitrix.ru/api_help/currency/events/index.php
+ * D7-обработчики при обычной регистрации получают объект Bitrix\Main\Event.
  */
 class _CEventsCurrency
 {
     /**
      * <p>OnBeforeCurrencyAdd - событие, вызываемое в методе <a href="http://dev.1c-bitrix.ru/api_help/currency/developer/ccurrency/ccurrency__add.17dc7357.php">CCurrency::Add</a> перед добавлением валюты и перед проверкой полей. Позволяет изменить вносимые данные либо вообще отменить запись.</p>.
      *
-     * @param array $arFields Ассоциативный массив параметров валюты. Перечень допустимых
+     * @param array &$arFields Ассоциативный массив параметров валюты. Перечень допустимых
      *                        ключей массива смотрите в <a
      *                        href="http://dev.1c-bitrix.ru/api_help/currency/developer/ccurrency/ccurrency__add.17dc7357.php">CCurrency::Add</a>.
      *
@@ -26,7 +28,7 @@ class _CEventsCurrency
      *
      * @author Bitrix
      */
-    public static function OnBeforeCurrencyAdd($arFields) {}
+    public static function OnBeforeCurrencyAdd(&$arFields) {}
 
     /**
      * <p>OnCurrencyAdd - событие, вызываемое в случае успешного добавления новой валюты.</p>.
@@ -55,7 +57,7 @@ class _CEventsCurrency
      * <p>OnBeforeCurrencyUpdate - событие, вызываемое перед обновлением существующей валюты. Позволяет изменить вносимые данные.</p>.
      *
      * @param string $currency код валюты
-     * @param array  $arFields Ассоциативный массив параметров валюты. Перечень допустимых
+     * @param array  &$arFields Ассоциативный массив параметров валюты. Перечень допустимых
      *                         ключей массива смотрите в <a
      *                         href="http://dev.1c-bitrix.ru/api_help/currency/developer/ccurrency/ccurrency__update.16586d51.php">CCurrency::Update</a>.
      *
@@ -73,7 +75,7 @@ class _CEventsCurrency
      *
      * @author Bitrix
      */
-    public static function OnBeforeCurrencyUpdate($currency, $arFields) {}
+    public static function OnBeforeCurrencyUpdate($currency, &$arFields) {}
 
     /**
      * <p>OnCurrencyUpdate - событие, вызываемое в случае успешного изменения валюты.</p>.
@@ -166,7 +168,7 @@ class _CEventsCurrency
     /**
      * <p>OnBeforeCurrencyRateAdd - событие, вызываемое в методе <a href="http://dev.1c-bitrix.ru/api_help/currency/developer/ccurrencyrates/ccurrencyrates__add.a9ea23d5.php">CCurrencyRates::Add</a> перед добавлением курса валюты и перед проверкой полей. Позволяет изменить вносимые данные либо вообще отменить запись.</p>.
      *
-     * @param array $arFields Ассоциативный массив параметров курса валюты. Перечень
+     * @param array &$arFields Ассоциативный массив параметров курса валюты. Перечень
      *                        допустимых ключей массива смотрите в <a
      *                        href="http://dev.1c-bitrix.ru/api_help/currency/developer/ccurrencyrates/ccurrencyrates__add.a9ea23d5.php">CCurrencyRates::Add</a>.
      *
@@ -184,7 +186,7 @@ class _CEventsCurrency
      *
      * @author Bitrix
      */
-    public static function OnBeforeCurrencyRateAdd($arFields) {}
+    public static function OnBeforeCurrencyRateAdd(&$arFields) {}
 
     /**
      * <p>OnCurrencyRateAdd - событие, вызываемое в случае успешного добавления нового курса валюты.</p>.
@@ -213,7 +215,7 @@ class _CEventsCurrency
      * <p>OnBeforeCurrencyRateUpdate - событие, вызываемое перед обновлением существующего курса валюты. Позволяет изменить вносимые данные.</p>.
      *
      * @param mixed $intID    код курса валюты
-     * @param array $arFields Ассоциативный массив параметров курса валюты. Перечень
+     * @param array &$arFields Ассоциативный массив параметров курса валюты. Перечень
      *                        допустимых ключей массива смотрите в <a
      *                        href="http://dev.1c-bitrix.ru/api_help/currency/developer/ccurrencyrates/ccurrencyrates__update.1f36666f.php">CCurrencyRates::Update</a>.
      *
@@ -231,7 +233,7 @@ class _CEventsCurrency
      *
      * @author Bitrix
      */
-    public static function OnBeforeCurrencyRateUpdate($intID, $arFields) {}
+    public static function OnBeforeCurrencyRateUpdate($intID, &$arFields) {}
 
     /**
      * <p>OnCurrencyRateUpdate - событие, вызываемое в случае успешного изменения курса валюты.</p>.
@@ -296,4 +298,31 @@ class _CEventsCurrency
      * @author Bitrix
      */
     public static function OnCurrencyRateDelete($intID) {}
+
+    /**
+     * После обновления текущего курса валюты к базовой. Параметры OLD_BASE_RATE, CURRENT_BASE_RATE, BASE_CURRENCY и CURRENCY.
+     *
+     * Источник: lib/currencymanager.php.
+     */
+    public static function onAfterUpdateCurrencyBaseRate(\Bitrix\Main\Event $event)
+    {
+    }
+
+    /**
+     * Перед изменением базовой валюты. Параметр NEW_BASE_CURRENCY содержит новый код; вызов не использует результат обработчиков.
+     *
+     * Источник: lib/currencymanager.php.
+     */
+    public static function onUpdateBaseCurrency(\Bitrix\Main\Event $event)
+    {
+    }
+
+    /**
+     * После обновления базовой валюты. Параметр NEW_BASE_CURRENCY содержит новый код.
+     *
+     * Источник: lib/currencymanager.php.
+     */
+    public static function onAfterUpdateBaseCurrency(\Bitrix\Main\Event $event)
+    {
+    }
 }

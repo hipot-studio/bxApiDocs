@@ -2,6 +2,8 @@
 
 /**
  * Класс-контейнер событий модуля <b>blog</b>.
+ * @link https://dev.1c-bitrix.ru/api_help/blogs/events/index.php
+ * Передача по ссылке сверена с вызовами CBlog, CBlogPost и CBlogComment.
  */
 class _CEventsBlog
 {
@@ -164,7 +166,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnBeforeCommentAdd() {}
+    public static function OnBeforeCommentAdd(&$arFields) {}
 
     /**
      * перед удалением комментария.
@@ -175,7 +177,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnBeforeCommentDelete() {}
+    public static function OnBeforeCommentDelete($ID) {}
 
     /**
      * перед изменением комментария.
@@ -186,7 +188,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnBeforeCommentUpdate() {}
+    public static function OnBeforeCommentUpdate($ID, &$arFields) {}
 
     /**
      * перед добавлением сообщения.
@@ -197,7 +199,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnBeforePostAdd() {}
+    public static function OnBeforePostAdd(&$arFields) {}
 
     /**
      * перед удалением сообщения.
@@ -208,7 +210,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnBeforePostDelete() {}
+    public static function OnBeforePostDelete($ID) {}
 
     /**
      * перед изменением сообщения.
@@ -219,7 +221,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnBeforePostUpdate() {}
+    public static function OnBeforePostUpdate($ID, &$arFields) {}
 
     /**
      * при добавлении комментария.
@@ -230,7 +232,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnCommentAdd() {}
+    public static function OnCommentAdd($ID, &$arFields) {}
 
     /**
      * при удалении комментария.
@@ -241,7 +243,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnCommentDelete() {}
+    public static function OnCommentDelete($ID) {}
 
     /**
      * при изменении комментария.
@@ -252,7 +254,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnCommentUpdate() {}
+    public static function OnCommentUpdate($ID, &$arFields) {}
 
     /**
      * при добавлении сообщения.
@@ -263,7 +265,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnPostAdd() {}
+    public static function OnPostAdd($ID, &$arFields) {}
 
     /**
      * при удалении сообщения.
@@ -274,7 +276,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnPostDelete() {}
+    public static function OnPostDelete($ID, &$result) {}
 
     /**
      * при изменении сообщения.
@@ -285,7 +287,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnPostUpdate() {}
+    public static function OnPostUpdate($ID, &$arFields) {}
 
     /**
      * при конвертации видео.
@@ -296,7 +298,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function videoConvert() {}
+    public static function videoConvert(&$arParams) {}
 
     /**
      * при конвертировании тега типа <pre class="code">[IMG ID=12345]</pre> в строку типа <i>&amp;ltimg .../&gt;</i>.
@@ -308,7 +310,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function BlogImageSize() {}
+    public static function BlogImageSize(&$res, $strImage, $dbImg, $file, $destinationSize) {}
 
     /**
      * после изменения\добавления сообщения в блог, но перед обновлением пользовательских свойств.
@@ -319,7 +321,7 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnBeforePostUserFieldUpdate() {}
+    public static function OnBeforePostUserFieldUpdate($entityId, $ID, $arFields) {}
 
     /**
      * после отправки уведомления об упоминании в сообщении\комментарии.
@@ -330,5 +332,5 @@ class _CEventsBlog
      *
      * @author Bitrix
      */
-    public static function OnBlogPostMentionNotifyIm() {}
+    public static function OnBlogPostMentionNotifyIm($ID, $arMessageFields) {}
 }

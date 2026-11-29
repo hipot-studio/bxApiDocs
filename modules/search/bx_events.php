@@ -1,9 +1,11 @@
-<?
+<?php
 
 /**
  *
  * Класс-контейнер событий модуля <b>search</b>
  *
+ * @link https://dev.1c-bitrix.ru/api_help/search/events/index.php
+ * В коде переиндексации имя OnReindex записано без заглавной I. Модуль поиска передаёт в OnSearchGetFileContent путь и ID сеанса, а некоторые вызовы других модулей передают только путь.
  */
 class _CEventsSearch
 {
@@ -86,8 +88,8 @@ class _CEventsSearch
 	}
 
 	/**
-	 * <p>Событие "OnSearch" вызывается перед выполнением поисковых запросов методом <a
-	 * href="http://dev.1c-bitrix.ru/api_help/search/classes/csearch/search.php">CSearch::Search</a>.</p>
+	 * CSearch::Search вызывает событие перед оформлением результатов. Ветка
+	 * полнотекстового поиска к этому моменту уже выполнила запрос.
 	 *
 	 *
 	 * @param string $strQuery Поисковая фраза. Если используется поиск по тегам, то в начале
@@ -144,11 +146,12 @@ class _CEventsSearch
 	 * идентификатор элемента;</li>                               <li> <b>SITE_ID</b> - массив
 	 * сайтов;</li>                </ul>
 	 *
-	 * @param string $oCallback Объект модуля поиска для вызова метода индексации элемента.
+	 * @param CSearchCallback $oCallback Объект для вызова метода индексации элемента.
 	 *
 	 * @param string $callback_method Метод объекта модуля поиска для индексации элемента.
 	 *
-	 * @return bool
+	 * @return array|bool Поддерживается возврат массива записей. При индексации
+	 * через $oCallback метод получает записи непосредственно от обработчика.
 	 *
 	 * <h4>Example</h4>
 	 * <pre bgcolor="#323232" style="padding:5px;">
@@ -225,7 +228,7 @@ class _CEventsSearch
 	 * @link http://dev.1c-bitrix.ru/api_help/search/events/onsearchgetfilecontent.php
 	 * @author Bitrix
 	 */
-	public static function OnSearchGetFileContent($absolute_path, $SEARCH_SESS_ID)
+	public static function OnSearchGetFileContent($absolute_path, $SEARCH_SESS_ID = null)
 	{
 	}
 
@@ -422,14 +425,12 @@ class _CEventsSearch
 	}
 
 	/**
-	 * <p>Событие "OnSearchCheckPermissions" вызывается при построении поискового запроса. Позволяет задать дополнительные условия для определения прав доступа
-	 * к результатам поиска.    <br></p>
+	 * Вызывается при построении списка кодов доступа пользователя для поиска.
 	 *
 	 *
-	 * @param string $FIELD Столбец таблицы поискового индекса для использования в
-	 * подзапросе (например: SC.ID или scsite.SEARCH_CONTENT_ID).          <br>
+	 * @param null $FIELD В локальном ядре передаётся null.
 	 *
-	 * @return void
+	 * @return array Дополнительные коды доступа, которые добавляются к штатному списку.
 	 *
 	 * <h4>See Also</h4>
 	 * <ul> <li><a href="http://dev.1c-bitrix.ru/learning/course/index.php?COURSE_ID=43&amp;LESSON_ID=3493" >Обработка
@@ -440,11 +441,16 @@ class _CEventsSearch
 	 * @link http://dev.1c-bitrix.ru/api_help/search/events/onsearchcheckpermissions.php
 	 * @author Bitrix
 	 */
-	public static function OnSearchCheckPermissions($FIELD)
+	public static function OnSearchCheckPermissions($FIELD = null)
 	{
 	}
 
-
+	/**
+	 * При обработке поля поискового фильтра, для которого ядро запрашивает SQL-условие у обработчиков. Используется первый непустой результат.
+	 *
+	 * Источник: classes/general/search.php.
+	 */
+	public static function OnSearchPrepareFilter($tableAlias, $field, $value)
+	{
+	}
 }
-
-?>
