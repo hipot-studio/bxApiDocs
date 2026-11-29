@@ -1,9 +1,12 @@
-<?
+<?php
 
 /**
  *
  * Класс-контейнер событий модуля <b>report</b>
  *
+ * Перед действиями совместимого контроллера отправляется D7-событие onBeforeAction с дописанным именем действия. Параметры action и controller. Результат, отличный от SUCCESS, блокирует выполнение. Источник: lib/internals/controller.php.
+ *
+ * @link https://dev.1c-bitrix.ru/api_help/report/events/index.php
  */
 class _CEventsReport
 {
@@ -16,7 +19,7 @@ class _CEventsReport
 	 * @link http://dev.1c-bitrix.ru/api_help/report/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnBeforeReportAdd()
+	public static function OnBeforeReportAdd(&$fields)
 	{
 	}
 
@@ -29,7 +32,7 @@ class _CEventsReport
 	 * @link http://dev.1c-bitrix.ru/api_help/report/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnBeforeReportDelete()
+	public static function OnBeforeReportDelete($ID)
 	{
 	}
 
@@ -42,7 +45,7 @@ class _CEventsReport
 	 * @link http://dev.1c-bitrix.ru/api_help/report/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnBeforeReportUpdate()
+	public static function OnBeforeReportUpdate($ID, &$fields)
 	{
 	}
 
@@ -55,7 +58,7 @@ class _CEventsReport
 	 * @link http://dev.1c-bitrix.ru/api_help/report/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnReportAdd()
+	public static function OnReportAdd($ID, &$fields)
 	{
 	}
 
@@ -68,7 +71,7 @@ class _CEventsReport
 	 * @link http://dev.1c-bitrix.ru/api_help/report/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnReportDelete()
+	public static function OnReportDelete($ID)
 	{
 	}
 
@@ -81,11 +84,7 @@ class _CEventsReport
 	 * @link http://dev.1c-bitrix.ru/api_help/report/events/index.php
 	 * @author Bitrix
 	 */
-	public static function OnReportUpdate()
+	public static function OnReportUpdate($ID, &$fields)
 	{
 	}
-
-
 }
-
-?>
