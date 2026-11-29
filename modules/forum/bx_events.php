@@ -1,7 +1,12 @@
-<?
+<?php
 /**
  * 
- * Класс-контейнер событий модуля <b>forum</b>
+ * Класс-контейнер событий модуля <b>forum</b>.
+ * GetAuditTypesForum регистрируется для main. События комментариев D7 передают объект Event.
+ * Для onMessageModerate D7-отправитель из lib/comments/comment.php передаёт объект Event при обычной регистрации.
+ * Для событий сообщений legacy API может передавать также ID или поля по ссылке, см. classes/general/message.php и classes/mysql/message.php.
+ *
+ * @link https://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * 
  */
 class _CEventsForum {
@@ -24,7 +29,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function OnAfterForumDelete(){}
+	public static function OnAfterForumDelete($ID){}
 
 /**
  * после добавления форума.
@@ -35,7 +40,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterForumAdd(){}
+	public static function onAfterForumAdd(&$ID, &$arFields){}
 
 /**
  * после редактирования форума.
@@ -46,7 +51,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterForumUpdate(){}
+	public static function onAfterForumUpdate($ID, $arFields){}
 
 /**
  * после добавления группы форума.
@@ -57,7 +62,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterGroupForumsAdd(){}
+	public static function onAfterGroupForumsAdd($ID, $arFields){}
 
 /**
  * после редактирования группы форума.
@@ -68,7 +73,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterGroupForumsUpdate(){}
+	public static function onAfterGroupForumsUpdate($ID, $arFields){}
 
 /**
  * после добавления сообщения форума.
@@ -79,7 +84,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterMessageAdd(){}
+	public static function onAfterMessageAdd($ID, $arMessage, $arTopic, $arForum, $arFields){}
 
 /**
  * после удаления сообщения форума.
@@ -90,7 +95,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterMessageDelete(){}
+	public static function onAfterMessageDelete($ID, $arMessage){}
 
 /**
  * после редактирования сообщения форума.
@@ -101,7 +106,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterMessageUpdate(){}
+	public static function onAfterMessageUpdate($ID, $arFields, $arMessagePrev){}
 
 /**
  * после копирования персонального сообщения.
@@ -112,7 +117,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterPMCopy(){}
+	public static function onAfterPMCopy($result, &$arFields){}
 
 /**
  * после отправки персонального сообщения.
@@ -123,7 +128,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterPMSend(){}
+	public static function onAfterPMSend($result, &$arFields){}
 
 /**
  * после добавления темы форума.
@@ -134,7 +139,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterTopicAdd(){}
+	public static function onAfterTopicAdd($ID, $arFields){}
 
 /**
  * после удаления темы форума.
@@ -145,7 +150,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterTopicDelete(){}
+	public static function onAfterTopicDelete(&$ID, &$arTopic){}
 
 /**
  * после редактирования темы форума.
@@ -156,7 +161,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterTopicUpdate(){}
+	public static function onAfterTopicUpdate($ID, $arFields, $extra){}
 
 /**
  * после добавления пользователя форума.
@@ -167,7 +172,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterUserAdd(){}
+	public static function onAfterUserAdd($ID, $arFields){}
 
 /**
  * после удаления пользователя форума.
@@ -178,7 +183,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterUserDelete(){}
+	public static function onAfterUserDelete($ID){}
 
 /**
  * после редактирования пользователя форума.
@@ -189,7 +194,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onAfterUserUpdate(){}
+	public static function onAfterUserUpdate($ID, $arFields){}
 
 /**
  * перед добавлением форума.
@@ -200,7 +205,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeForumAdd(){}
+	public static function onBeforeForumAdd(&$arFields){}
 
 /**
  * перед удалением форума.
@@ -211,7 +216,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function OnBeforeForumDelete(){}
+	public static function OnBeforeForumDelete(&$ID){}
 
 /**
  * перед редактированием форума.
@@ -222,7 +227,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeForumUpdate(){}
+	public static function onBeforeForumUpdate(&$ID, &$arFields){}
 
 /**
  * перед созданием группы форумов.
@@ -233,7 +238,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeGroupForumsAdd(){}
+	public static function onBeforeGroupForumsAdd(&$arFields){}
 
 /**
  * перед редактированием группы форумов.
@@ -244,7 +249,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeGroupForumsUpdate(){}
+	public static function onBeforeGroupForumsUpdate(&$ID, &$arFields){}
 
 /**
  * перед отправкой сообщения на почту.
@@ -255,7 +260,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeMailMessageSend(){}
+	public static function onBeforeMailMessageSend(&$mailTemplate, &$arForumSites, &$arFields, $arForum, $arTopic, $arMessage){}
 
 /**
  * перед добавлением сообщения форума.
@@ -266,7 +271,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeMessageAdd(){}
+	public static function onBeforeMessageAdd(&$arFields, &$strUploadDir){}
 
 /**
  * перед удалением сообщения форума.
@@ -277,7 +282,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeMessageDelete(){}
+	public static function onBeforeMessageDelete($ID, $arMessage){}
 
 /**
  * перед редактированием сообщения форума.
@@ -288,7 +293,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeMessageUpdate(){}
+	public static function onBeforeMessageUpdate($ID, &$arFields, &$strUploadDir){}
 
 /**
  * перед копированием персонального сообщения.
@@ -299,7 +304,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforePMCopy(){}
+	public static function onBeforePMCopy($ID, &$list, &$arFields){}
 
 /**
  * перед удалением персонального сообщения.
@@ -310,7 +315,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforePMDelete(){}
+	public static function onBeforePMDelete($ID, &$arFields){}
 
 /**
  * перед чтением персонального сообщения.
@@ -321,7 +326,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforePMMakeRead(){}
+	public static function onBeforePMMakeRead($ID, &$resFields){}
 
 /**
  * перед отправкой персонального сообщения.
@@ -332,7 +337,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforePMSend(){}
+	public static function onBeforePMSend(&$arFields){}
 
 /**
  * перед редактированием персонального сообщения.
@@ -343,7 +348,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforePMUpdate(){}
+	public static function onBeforePMUpdate($ID, &$arFields){}
 
 /**
  * перед добавлением темы форума.
@@ -354,7 +359,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeTopicAdd(){}
+	public static function onBeforeTopicAdd(&$arFields){}
 
 /**
  * перед удалением темы форума.
@@ -365,7 +370,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeTopicDelete(){}
+	public static function onBeforeTopicDelete($ID, $arTopic){}
 
 /**
  * перед редактированием темы форума.
@@ -376,7 +381,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeTopicUpdate(){}
+	public static function onBeforeTopicUpdate($ID, &$arFields, $arTopic){}
 
 /**
  * перед добавлением пользователя форума.
@@ -387,7 +392,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeUserAdd(){}
+	public static function onBeforeUserAdd(&$arFields){}
 
 /**
  * перед удалением пользователя форума.
@@ -398,7 +403,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeUserDelete(){}
+	public static function onBeforeUserDelete($ID){}
 
 /**
  * перед редактированием пользователя форума.
@@ -409,7 +414,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onBeforeUserUpdate(){}
+	public static function onBeforeUserUpdate($ID, &$arFields){}
 
 /**
  * при удалении форума.
@@ -420,7 +425,7 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function OnForumDelete(){}
+	public static function OnForumDelete(&$ID){}
 
 /**
  * при модерировании сообщения форума.
@@ -431,8 +436,263 @@ class _CEventsForum {
  * @link http://dev.1c-bitrix.ru/api_help/forum/events/index.php
  * @author Bitrix
  */
-	public static function onMessageModerate(){}
+	public static function onMessageModerate($ID, $TYPE, $arMessage, $arTopic){}
 
+	/**
+	 * При сборе обработчиков обновления БД форума.
+	 *
+	 * Источник: tools/dbtools.php.
+	 */
+	public static function CollectDBUpdater()
+	{
+	}
 
+	/**
+	 * При подготовке сообщения к индексации. Возврат false пропускает индексацию.
+	 *
+	 * Источник: lib/integration/search/message.php.
+	 */
+	public static function onMessageIsIndexed($messageId, $message, &$searchFields)
+	{
+	}
+
+	/**
+	 * После изменения прав групп на форум.
+	 *
+	 * Источник: lib/forum.php.
+	 */
+	public static function onAfterPermissionSet($forumId, $groups)
+	{
+	}
+
+	/**
+	 * Перед сохранением настроек пользователя форума. Возврат false отменяет операцию.
+	 *
+	 * Источник: lib/user.php.
+	 */
+	public static function onBeforeUserEdit($forumUserId, $userId, &$fields)
+	{
+	}
+
+	/**
+	 * После сохранения настроек пользователя форума.
+	 *
+	 * Источник: lib/user.php.
+	 */
+	public static function onAfterUserEdit($forumUserId, $userId, $fields)
+	{
+	}
+
+	/**
+	 * После физического удаления личного сообщения.
+	 *
+	 * Источник: classes/general/private_message.php.
+	 */
+	public static function onAfterPMDelete($ID, &$arFields)
+	{
+	}
+
+	/**
+	 * После перемещения личного сообщения в корзину.
+	 *
+	 * Источник: classes/general/private_message.php.
+	 */
+	public static function onAfterPMTrash($ID, &$arFields)
+	{
+	}
+
+	/**
+	 * При инициализации компонента forum.comments.
+	 *
+	 * Источник: install/components/bitrix/forum.comments/class.php.
+	 */
+	public static function OnCommentsInit(&$component)
+	{
+	}
+
+	/**
+	 * При обработке ошибок компонента forum.comments.
+	 *
+	 * Источник: install/components/bitrix/forum.comments/class.php.
+	 */
+	public static function OnCommentError(&$component)
+	{
+	}
+
+	/**
+	 * Перед выводом отрисованного шаблона комментариев.
+	 *
+	 * Источник: install/components/bitrix/forum.comments/class.php.
+	 */
+	public static function OnCommentsDisplayTemplate(&$output, $arParams, $arResult)
+	{
+	}
+
+	/**
+	 * При завершении обработки запроса компонента forum.comments.
+	 *
+	 * Источник: install/components/bitrix/forum.comments/class.php.
+	 */
+	public static function OnCommentsFinished(&$component)
+	{
+	}
+
+	/**
+	 * При предпросмотре комментария.
+	 *
+	 * Источник: install/components/bitrix/forum.comments/class.php.
+	 */
+	public static function OnCommentPreview($component)
+	{
+	}
+
+	/**
+	 * Перед записью комментария через компонент. Возврат false добавляет ошибку.
+	 *
+	 * Источник: install/components/bitrix/forum.comments/class.php.
+	 */
+	public static function OnCommentSave($entityType, $entityId, $messageId, &$post)
+	{
+	}
+
+	/**
+	 * После открытия темы. Параметры 0 и 1 содержат ID и данные темы.
+	 *
+	 * Источник: lib/topic.php.
+	 */
+	public static function onTopicOpen(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После закрытия темы. Параметры 0 и 1 содержат ID и данные темы.
+	 *
+	 * Источник: lib/topic.php.
+	 */
+	public static function onTopicClose(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При модерации темы. Параметры 0 и 1 содержат ID и данные темы.
+	 *
+	 * Источник: lib/topic.php.
+	 */
+	public static function onTopicModerate(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При просмотре комментария к задаче интеграцией с соцсетью.
+	 * Параметры userId, taskId и commentId.
+	 *
+	 * Источник: lib/integration/socialnetwork/contentviewhandler.php.
+	 */
+	public static function onTaskCommentContentViewed(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед созданием темы комментариев. Параметры 0–3 содержат тип и ID сущности, данные сообщения и изменяемые поля темы.
+	 *
+	 * Источник: lib/comments/baseobject.php.
+	 */
+	public static function OnCommentTopicAdd(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После создания темы комментариев. Параметры 0–2 содержат тип и ID сущности и ID темы.
+	 *
+	 * Источник: lib/comments/baseobject.php.
+	 */
+	public static function OnAfterCommentTopicAdd(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед добавлением комментария. Параметры 0–2 содержат тип и ID сущности,
+	 * а также входные поля комментария. Результат, отличный от SUCCESS, прерывает добавление.
+	 *
+	 * Источник: lib/comments/comment.php.
+	 */
+	public static function OnBeforeCommentAdd(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После добавления комментария. Параметры 0 и 1 содержат тип и ID сущности.
+	 * Параметр 2 содержит TOPIC_ID, MESSAGE_ID, PARAMS, MESSAGE и AUX_DATA.
+	 *
+	 * Источник: lib/comments/comment.php.
+	 */
+	public static function OnAfterCommentAdd(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед изменением комментария. Параметры 0 и 1 содержат тип и ID сущности.
+	 * Параметр 2 содержит TOPIC_ID, MESSAGE_ID, PARAMS, ACTION и MESSAGE.
+	 *
+	 * Источник: lib/comments/comment.php.
+	 */
+	public static function OnBeforeCommentUpdate(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После изменения, удаления или модерации комментария.
+	 *
+	 * Источник: lib/comments/comment.php.
+	 */
+	public static function OnAfterCommentUpdate(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед удалением комментария. Параметры 0 и 1 содержат тип и ID сущности.
+	 * Параметр 2 содержит TOPIC_ID, MESSAGE_ID, MESSAGE, ACTION и USER_ID.
+	 *
+	 * Источник: lib/comments/comment.php.
+	 */
+	public static function OnBeforeCommentDelete(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После удаления комментария.
+	 *
+	 * Источник: lib/comments/comment.php.
+	 */
+	public static function OnCommentDelete(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * Перед модерацией комментария. Параметры 0 и 1 содержат тип и ID сущности.
+	 * Параметр 2 содержит TOPIC_ID, MESSAGE_ID, MESSAGE, ACTION и PARAMS.
+	 *
+	 * Источник: lib/comments/comment.php.
+	 */
+	public static function OnBeforeCommentModerate(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * После модерации комментария.
+	 *
+	 * Источник: lib/comments/comment.php.
+	 */
+	public static function OnCommentModerate(\Bitrix\Main\Event $event)
+	{
+	}
+
+	/**
+	 * При сборе дополнительных типов сущностей для комментариев.
+	 *
+	 * Источник: lib/comments/entity.php.
+	 */
+	public static function onBuildAdditionalEntitiesList(\Bitrix\Main\Event $event)
+	{
+	}
 }
-?>

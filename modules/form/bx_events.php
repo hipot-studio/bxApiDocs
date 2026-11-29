@@ -1,7 +1,12 @@
-<?
+<?php
 /**
  * 
- * Класс-контейнер событий модуля <b>form</b>
+ * Класс-контейнер событий модуля <b>form</b>.
+ * OnAfterResultStatusChange получает третий аргумент по значению из SetStatus,
+ * а из Update — по ссылке. Сигнатура подсказки совместима с обоими вызовами.
+ * Для OnBeforeFormCrmAdd, OnBeforeFormCrmUpdate и OnBeforeFormCrmDelete возврат false отменяет запись.
+ *
+ * @link https://dev.1c-bitrix.ru/api_help/form/events/index.php
  * 
  */
 class _CEventsForm {
@@ -14,7 +19,7 @@ class _CEventsForm {
  * @link http://dev.1c-bitrix.ru/api_help/form/events/index.php
  * @author Bitrix
  */
-	public static function OnAfterFormCrmAdd(){}
+	public static function OnAfterFormCrmAdd($arFields){}
 
 /**
  * после удаления сервера CRM, с которым может быть связана форма.
@@ -25,7 +30,7 @@ class _CEventsForm {
  * @link http://dev.1c-bitrix.ru/api_help/form/events/index.php
  * @author Bitrix
  */
-	public static function OnAfterFormCrmDelete(){}
+	public static function OnAfterFormCrmDelete($ID){}
 
 /**
  * после обновления сервера CRM, с которым может быть связана форма.
@@ -36,7 +41,7 @@ class _CEventsForm {
  * @link http://dev.1c-bitrix.ru/api_help/form/events/index.php
  * @author Bitrix
  */
-	public static function OnAfterFormCrmUpdate(){}
+	public static function OnAfterFormCrmUpdate($ID, $arFields){}
 
 /**
  * перед добавлением сервера CRM, с которым может быть связана форма.
@@ -47,7 +52,7 @@ class _CEventsForm {
  * @link http://dev.1c-bitrix.ru/api_help/form/events/index.php
  * @author Bitrix
  */
-	public static function OnBeforeFormCrmAdd(){}
+	public static function OnBeforeFormCrmAdd(&$arFields){}
 
 /**
  * перед удалением сервера CRM, с которым может быть связана форма.
@@ -58,7 +63,7 @@ class _CEventsForm {
  * @link http://dev.1c-bitrix.ru/api_help/form/events/index.php
  * @author Bitrix
  */
-	public static function OnBeforeFormCrmDelete(){}
+	public static function OnBeforeFormCrmDelete($ID, $arCrm){}
 
 /**
  * перед обновлением сервера CRM, с которым может быть связана форма.
@@ -69,7 +74,7 @@ class _CEventsForm {
  * @link http://dev.1c-bitrix.ru/api_help/form/events/index.php
  * @author Bitrix
  */
-	public static function OnBeforeFormCrmUpdate(){}
+	public static function OnBeforeFormCrmUpdate(&$arFields){}
 
 /**
  * Обработчики события вызываются перед добавлением нового результата веб-формы. Может быть использовано для каких-либо дополнительных проверок или изменения значения полей результата веб-формы. Возврат обработчиком каких-либо значений не предполагается. Ошибки нужно возвращать посредством $APPLICATION-&gt;ThrowException().
@@ -393,7 +398,4 @@ class _CEventsForm {
  * @author Bitrix
  */
 	public static function onFormValidatorBuildList(){}
-
-
 }
-?>

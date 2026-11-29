@@ -1,48 +1,57 @@
-<?
+<?php
 /**
- * FORUM_SystemFolder
+ * Идентификатор системной папки личных сообщений. Источник: classes/general/private_message.php.
  */
 define('FORUM_SystemFolder', 4);
 
 /**
- * CACHED_b_forum_group
+ * Время кеширования групп форумов в секундах. Значение 3600 приведено
+ * в закомментированном объявлении в локальном include.php.
  */
 define('CACHED_b_forum_group', 3600);
 
 /**
- * CACHED_b_forum
+ * Время кеширования настроек форумов в секундах. Значение 3600 приведено
+ * в закомментированном объявлении в локальном include.php.
  */
 define('CACHED_b_forum', 3600);
 
 /**
- * CACHED_b_forum_perms
+ * Время кеширования прав доступа к форумам в секундах. Значение 3600 приведено
+ * в закомментированном объявлении в локальном include.php.
  */
 define('CACHED_b_forum_perms', 3600);
 
 /**
- * CACHED_b_forum2site
+ * Время кеширования привязок форумов к сайтам в секундах. Значение 3600 приведено
+ * в закомментированном объявлении в локальном include.php.
  */
 define('CACHED_b_forum2site', 3600);
 
 /**
- * CACHED_b_forum_filter
+ * Время кеширования фильтров форума в секундах. Значение 3600 приведено
+ * в закомментированном объявлении в локальном include.php.
  */
 define('CACHED_b_forum_filter', 3600);
 
 /**
- * CACHED_b_forum_user
+ * Время кеширования пользователей форума в секундах. Значение 3600 приведено
+ * в закомментированном объявлении в локальном include.php.
  */
 define('CACHED_b_forum_user', 3600);
 
 /**
- * ADMIN_MODULE_NAME
+ * Исторический пример идентификатора модуля. Объявление в prolog.php закомментировано.
  */
 define('ADMIN_MODULE_NAME', "forum");
 
 /**
- * ADMIN_MODULE_ICON
+ * Исторический пример разметки значка модуля. Объявление в prolog.php закомментировано.
  */
 define('ADMIN_MODULE_ICON', "<img src=\"/bitrix/images/forum/forum.gif\" width=\"48\" height=\"48\" border=\"0\" alt=\"".GetMessage("FORUM_ICON_TITLE")."\" title=\"".GetMessage("FORUM_ICON_TITLE")."\">");
 
-
-?>
+/**
+ * При определении компоненты forum.index читают все строки выборки форумов
+ * при заполнении пустого списка. Источник: install/components/bitrix/forum.index/class.php.
+ */
+define('forum_index_11_5_0', true);
