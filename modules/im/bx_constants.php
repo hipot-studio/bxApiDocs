@@ -1,8 +1,11 @@
-<?
+<?php
+
+/** Значения IM_REVISION и IM_REVISION_MOBILE сверены с include.php. Имена IM_MOBILE_REVISION и IM_MOBILE_CACHE_VERSION сохранены как исторические: в локальном модуле их определения и чтение не найдены. */
+
 /**
  * IM_REVISION
  */
-define('IM_REVISION', 76);
+define('IM_REVISION', 117);
 
 /**
  * IM_MOBILE_REVISION
@@ -169,5 +172,80 @@ define('IM_NOTIFY_FEATURE_PUSH', "push");
  */
 define('IM_MESSAGE_GROUP', "C");
 
+/**
+ * Ревизия мобильного API, синхронизированная с компонентами im.recent и im.dialog.
+ * Источник: include.php.
+ */
+define('IM_REVISION_MOBILE', 8);
 
-?>
+/**
+ * Код сообщения в треде.
+ * Источник: include.php.
+ */
+define('IM_MESSAGE_THREAD', "T");
+
+/**
+ * Код сообщения открытой линии.
+ * Источник: include.php.
+ */
+define('IM_MESSAGE_OPEN_LINE', "L");
+
+/**
+ * Код типа личного чата.
+ * Источник: include.php.
+ */
+define('IM_CHAT_TYPE_PERSONAL', "PERSONAL");
+
+/**
+ * Код уведомления, соответствующий сообщению.
+ * Источник: include.php.
+ */
+define('IM_NOTIFY_MESSAGE', 0);
+
+/**
+ * Код статуса доставки сообщения.
+ * Источник: include.php.
+ */
+define('IM_MESSAGE_STATUS_RECEIVED', 'received');
+
+/**
+ * Код статуса доставки сообщения.
+ * Источник: include.php.
+ */
+define('IM_MESSAGE_STATUS_ERROR', 'error');
+
+/**
+ * Код статуса доставки сообщения.
+ * Источник: include.php.
+ */
+define('IM_MESSAGE_STATUS_DELIVERED', 'delivered');
+
+/**
+ * Код проверки обновления записи.
+ * Источник: include.php.
+ */
+define('IM_CHECK_UPDATE', 'update');
+
+/**
+ * Код проверки удаления записи.
+ * Источник: include.php.
+ */
+define('IM_CHECK_DELETE', 'delete');
+
+/**
+ * Код платформы настольного клиента.
+ * Источник: include.php.
+ */
+define('IM_DESKTOP_WINDOWS', 'windows');
+
+/**
+ * Код платформы настольного клиента.
+ * Источник: include.php.
+ */
+define('IM_DESKTOP_MAC', 'mac');
+
+/**
+ * Код платформы настольного клиента.
+ * Источник: include.php.
+ */
+define('IM_DESKTOP_LINUX', 'linux');

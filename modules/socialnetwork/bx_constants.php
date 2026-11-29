@@ -1,4 +1,7 @@
-<?
+<?php
+
+/** Значения SONET_* соответствуют совместимым объявлениям в include.php. Эти определения и пример TTL CACHED_b_sonet_group_subjects в локальном include.php закомментированы. */
+
 /**
  * GLOBAL_ACTIVE_VALUE
  */
@@ -139,5 +142,20 @@ define('ADMIN_MODULE_NAME', "socialnetwork");
  */
 define('ADMIN_MODULE_ICON', "<a href=\"/bitrix/admin/socnet_subject.php?lang=".LANG."\"><img src=\"/bitrix/images/socialnetwork/socialnetwork.gif\" width=\"48\" height=\"48\" border=\"0\" alt=\"".GetMessage("SONET_ICON_TITLE")."\" title=\"".GetMessage("SONET_ICON_TITLE")."\"></a>");
 
+/**
+ * При строгом равенстве true отключает режим слежения за записями в настройках ленты.
+ * Источник: lib/component/loglist/param.php.
+ */
+define('DisableSonetLogFollow', true);
 
-?>
+/**
+ * Истинное значение пропускает создание сообщений при вызове совместимого API.
+ * Источник: classes/mysql/messages.php.
+ */
+define('INTASK_SKIP_SOCNET_MESSAGES1', true);
+
+/**
+ * Адрес визуальной оргструктуры для ссылки из записи ленты. Приведён пример.
+ * Источник: lib/livefeed/renderparts/user.php.
+ */
+define('BITRIX24_PATH_COMPANY_STRUCTURE_VISUAL', '/company/structure.php');
