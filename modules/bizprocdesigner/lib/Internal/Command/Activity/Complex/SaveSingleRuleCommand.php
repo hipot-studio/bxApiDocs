@@ -11,10 +11,13 @@ use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\PortRuleDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ActionExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\BaseSettingsExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ConditionExpressionDto;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\LoopExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Enum\ConstructionType;
 use Bitrix\BizprocDesigner\Internal\Command\AbstractCommand;
 
 use Bitrix\BizprocDesigner\Internal\Service\Activity\AuthoredPropertiesValidator;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\LoopActivityData;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\NodeSettingsGrant;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\ReadableExpressionContextFactory;
 use Bitrix\BizprocDesigner\Internal\Trait\ActivitySettingsDecoder;
 use Bitrix\BizprocDesigner\Internal\Trait\ConditionValueResolver;
@@ -42,11 +45,14 @@ class SaveSingleRuleCommand extends AbstractCommand
 
 	/**
 	 * @param array $templateSlice Scheme slice used to build the action property map, with the host node first.
+	 * @param ?NodeSettingsGrant $grant Admission of a Nodes template: a nested foreign type is admitted by it
+	 *     instead of CreateWorkflow.
 	 */
 	public function __construct(
 		public readonly PortRuleDto $portRuleDto,
 		public array $documentType,
 		public readonly array $templateSlice = [],
+		public readonly ?NodeSettingsGrant $grant = null,
 	)
 	{
 	}
@@ -54,6 +60,12 @@ class SaveSingleRuleCommand extends AbstractCommand
 	protected function execute(): Result
 	{
 		$resultPortRule = clone $this->portRuleDto;
+
+		$result = $this->processLoopExpressions($resultPortRule);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
 
 		$result = $this->processActionExpressions($resultPortRule);
 		if (!$result->isSuccess())
@@ -74,6 +86,40 @@ class SaveSingleRuleCommand extends AbstractCommand
 		}
 
 		return new SaveSingleRuleCommandResult($resultPortRule);
+	}
+
+	/**
+	 * A loop is refused before anything of the rule is normalised, and otherwise gets back the name and the
+	 * results of its activity by the rules the conversion builds it by ({@see LoopActivityData}).
+	 */
+	private function processLoopExpressions(PortRuleDto $resultPortRule): Result
+	{
+		Loader::requireModule('bizproc');
+
+		$loopResult = (new ValidateSingleRuleCommand($resultPortRule))->validateLoops();
+		if (!$loopResult->isSuccess())
+		{
+			return $loopResult;
+		}
+
+		$hostName = $this->templateSlice[0]['Name'] ?? null;
+		$loopActivityData = new LoopActivityData(
+			ServiceLocator::getInstance()->get('bizproc.service.activity.nameGenerator'),
+			[$resultPortRule],
+			is_string($hostName) ? [$hostName] : [],
+		);
+		foreach ($resultPortRule->rules as $rule)
+		{
+			foreach ($rule->constructions as $construction)
+			{
+				if ($construction->expression instanceof LoopExpressionDto)
+				{
+					$loopActivityData->normalize($construction->expression);
+				}
+			}
+		}
+
+		return new Result();
 	}
 
 	private function processActionExpressions(PortRuleDto $resultPortRule): Result
@@ -558,11 +604,15 @@ class SaveSingleRuleCommand extends AbstractCommand
 
 		foreach ($failure->getErrors() as $error)
 		{
+			$customData = $error->getCustomData();
+			$customData = is_array($customData) ? $customData : [];
+			$customData['constructionId'] = $constructionId;
+
 			$addressedFailure->addError(
 				new Error(
 					$error->getLocalizableMessage() ?? $error->getMessage(),
 					$error->getCode(),
-					['constructionId' => $constructionId],
+					$customData,
 				),
 			);
 		}
@@ -1027,7 +1077,10 @@ class SaveSingleRuleCommand extends AbstractCommand
 			{
 				$message = is_array($error) ? (string)($error['message'] ?? '') : (string)$error;
 				$code = is_array($error) ? (string)($error['code'] ?? '') : '';
-				$result->addError(new Error($message, $code));
+				$customData = is_array($error) && isset($error['parameter']) && $error['parameter'] !== ''
+					? ['parameter' => $error['parameter']]
+					: null;
+				$result->addError(new Error($message, $code, $customData));
 			}
 
 			return $result;
@@ -1105,6 +1158,7 @@ class SaveSingleRuleCommand extends AbstractCommand
 			$getter = $fieldProperties['Getter'] ?? null;
 			if ($getter instanceof \Closure)
 			{
+				$fieldProperties['Id'] ??= $propertyKey;
 				$value = $getter($dialog, $fieldProperties, $activityData, false);
 			}
 
@@ -1218,6 +1272,18 @@ class SaveSingleRuleCommand extends AbstractCommand
 				{
 					$list[] = $construction->expression;
 				}
+
+				// The exit condition of a loop is the same condition rows, and is settled the same way.
+				if ($construction->expression instanceof LoopExpressionDto)
+				{
+					foreach ($construction->expression->getConditionConstructions() as $condition)
+					{
+						if ($condition->expression instanceof ConditionExpressionDto)
+						{
+							$list[] = $condition->expression;
+						}
+					}
+				}
 			}
 		}
 
@@ -1232,7 +1298,8 @@ class SaveSingleRuleCommand extends AbstractCommand
 	 * its own argument alone ({@see \Bitrix\BizprocDesigner\Infrastructure\Controller\Activity\Complex::saveRuleAction()}).
 	 * Everything downstream reads that type as an authorized one - the fields of the document are named by it
 	 * and the readable form of an expression is resolved against it - so the right to create a workflow of it
-	 * is required here, the very check the entrances of the panel make on the type they are called with.
+	 * is required here, the very check the entrances of the panel make on the type they are called with. With
+	 * the grant of a Nodes template the template right stands for it, and the type has to be registered alone.
 	 *
 	 * A nested type equal to the type of the request is taken as it stands: that one is authorized already,
 	 * and re-deciding it here would answer a checked request by a second opinion of the same check.
@@ -1254,7 +1321,11 @@ class SaveSingleRuleCommand extends AbstractCommand
 			return (new Result())->setData(['documentType' => $this->documentType]);
 		}
 
-		if (!$this->canCreateWorkflow($nestedDocumentType))
+		$isAuthorized = $this->grant !== null
+			? $this->grant->allowsForeignDocumentType($nestedDocumentType)
+			: $this->canCreateWorkflow($nestedDocumentType)
+		;
+		if (!$isAuthorized)
 		{
 			return (new Result())->addError(ErrorMessage::ACCESS_DENIED->getCodedError());
 		}
@@ -1268,7 +1339,16 @@ class SaveSingleRuleCommand extends AbstractCommand
 	 */
 	private function readableExpressionContextFactory(): ReadableExpressionContextFactory
 	{
-		return $this->readableExpressionContextFactory ??= new ReadableExpressionContextFactory();
+		if ($this->readableExpressionContextFactory === null)
+		{
+			$this->readableExpressionContextFactory = new ReadableExpressionContextFactory();
+			if ($this->grant !== null)
+			{
+				$this->readableExpressionContextFactory->useGrant($this->grant, $this->documentType);
+			}
+		}
+
+		return $this->readableExpressionContextFactory;
 	}
 
 	private function authoredPropertiesValidator(): AuthoredPropertiesValidator

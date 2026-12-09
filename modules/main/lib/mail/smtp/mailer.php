@@ -8,8 +8,10 @@
 
 namespace Bitrix\Main\Mail\Smtp;
 
+use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Error;
 use Bitrix\Main\HttpApplication;
+use Bitrix\Main\Mail\Address;
 use Bitrix\Main\Mail\Context;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Mail\Sender;
@@ -17,9 +19,12 @@ use Bitrix\Main\Mail\Sender\Identity;
 use Bitrix\Main\Mail\SenderSendCounter;
 use PHPMailer\PHPMailer\PHPMailer;
 use Bitrix\Main\Diag\FileLogger;
+use Throwable;
 
 class Mailer extends PHPMailer
 {
+	private const COUNTER_LOGGER_ID = 'main.mail.smtp.sender_send_counter';
+
 	/**
 	 * @var Mailer[] $instances
 	 */
@@ -42,6 +47,8 @@ class Mailer extends PHPMailer
 	];
 
 	private $configuration;
+	private bool $publicEndpointResolutionFailed = false;
+	private array $pinnedSocketHosts = [];
 
 	/**
 	 * Identity of the sender the message is sent on behalf of, used to read the limit of its record.
@@ -123,7 +130,105 @@ class Mailer extends PHPMailer
 
 		$this->Timeout = $this->configuration['connection_timeout'] ?? 30;
 
+		if ($context->hasMailUserSmtpEndpoint() && $context->getSmtp() !== null)
+		{
+			$this->pinPublicEndpoint();
+		}
+
 		return true;
+	}
+
+	private function pinPublicEndpoint(): void
+	{
+		$resolver = $this->createPublicEndpointResolver();
+		if (!$resolver->isEnforced())
+		{
+			return;
+		}
+
+		$endpoint = $resolver->resolvePublicEndpoint((string)$this->Host);
+		if (!$endpoint->isSuccess())
+		{
+			$this->publicEndpointResolutionFailed = true;
+
+			return;
+		}
+
+		$endpointData = $endpoint->getData();
+		$this->pinnedSocketHosts = $endpointData['socketHosts'];
+		$this->Host = $this->pinnedSocketHosts[0];
+		$this->SMTPOptions['ssl']['peer_name'] = $endpointData['host'];
+	}
+
+	protected function createPublicEndpointResolver(): PublicEndpointResolver
+	{
+		return new PublicEndpointResolver();
+	}
+
+	public function smtpConnect($options = null): bool
+	{
+		if ($this->publicEndpointResolutionFailed)
+		{
+			return false;
+		}
+
+		if (count($this->pinnedSocketHosts) < 2)
+		{
+			return parent::smtpConnect($options);
+		}
+
+		return $this->connectToPinnedHosts($options);
+	}
+
+	/*
+	 * Works as PHP does when it connects by name: the next checked address is tried only when the previous
+	 * one could not be reached, and all the attempts share one connection timeout. Once a server has been
+	 * reached, a failed TLS handshake, greeting or authentication is not repeated on another address.
+	 */
+	private function connectToPinnedHosts($options): bool
+	{
+		$timeout = $this->Timeout;
+		$deadline = hrtime(true) / 1e9 + max(1, (int)$timeout);
+
+		try
+		{
+			foreach ($this->pinnedSocketHosts as $socketHost)
+			{
+				$remaining = (int)ceil($deadline - hrtime(true) / 1e9);
+				if ($remaining <= 0)
+				{
+					break;
+				}
+
+				$this->Host = $socketHost;
+				$this->Timeout = $remaining;
+				if (parent::smtpConnect($options))
+				{
+					return true;
+				}
+				if (!($this->smtp instanceof PinnedEndpointSmtp) || !$this->smtp->isServerUnreachable())
+				{
+					break;
+				}
+			}
+		}
+		finally
+		{
+			$this->Timeout = $timeout;
+			$this->Host = $this->pinnedSocketHosts[0];
+		}
+
+		return false;
+	}
+
+	public function getSMTPInstance()
+	{
+		if (!is_object($this->smtp))
+		{
+			$this->smtp = new PinnedEndpointSmtp();
+		}
+
+		return $this->smtp;
 	}
 
 	/**
@@ -238,7 +343,15 @@ class Mailer extends PHPMailer
 
 		if ($sendResult)
 		{
-			$this->increaseLimit();
+			try
+			{
+				$this->increaseLimit();
+			}
+			catch (Throwable $exception)
+			{
+				// The message has already been sent; a counter failure must not trigger a retry.
+				$this->logCounterIncrementFailure($exception);
+			}
 		}
 
 		return $sendResult;
@@ -381,7 +494,12 @@ class Mailer extends PHPMailer
 
 	private function checkLimit(): bool
 	{
-		$from = self::parseAddresses($this->From)[0]['address'];
+		$from = $this->getFromEmail();
+		if ($from === null)
+		{
+			return true;
+		}
+
 		$count = count($this->getAllRecipientAddresses());
 
 		$emailDailyLimit = Sender::getEmailLimit($from, $this->senderIdentity);
@@ -390,25 +508,69 @@ class Mailer extends PHPMailer
 			return true;
 		}
 
-		$emailCounter = new SenderSendCounter();
+		$emailCounter = $this->createSenderSendCounter();
 
 		return ($emailCounter->get($from) + $count) <= $emailDailyLimit;
 	}
 
 	private function increaseLimit()
 	{
-		$from = self::parseAddresses($this->From)[0]['address'];
-		$emailDailyLimit = Sender::getEmailLimit($from, $this->senderIdentity);
-
-		if (!$emailDailyLimit)
+		$from = $this->getFromEmail();
+		if ($from === null)
 		{
 			return;
 		}
 
-		$emailCounter = new SenderSendCounter();
+		if (!$this->shouldIncrementSendCounter($from))
+		{
+			return;
+		}
+
+		$emailCounter = $this->createSenderSendCounter();
 		$count = count($this->getAllRecipientAddresses());
 
 		$emailCounter->increment($from, $count);
+	}
+
+	protected function createSenderSendCounter(): SenderSendCounter
+	{
+		return new SenderSendCounter();
+	}
+
+	protected function shouldIncrementSendCounter(string $email): bool
+	{
+		return (
+			\Bitrix\Main\ModuleManager::isModuleInstalled('bitrix24')
+			&& Address::isGmail($email)
+		) || (bool)Sender::getEmailLimit($email, $this->senderIdentity);
+	}
+
+	private function getFromEmail(): ?string
+	{
+		$from = self::parseAddresses($this->From)[0]['address'] ?? null;
+
+		return (new Address($from))->getEmail();
+	}
+
+	private function logCounterIncrementFailure(Throwable $exception): void
+	{
+		try
+		{
+			(new LoggerFactory())
+				->createById(self::COUNTER_LOGGER_ID)
+				?->warning(
+					'Sender send counter increment failed after successful SMTP sending.',
+					[
+						'exceptionClass' => get_class($exception),
+						'exceptionCode' => $exception->getCode(),
+					]
+				)
+			;
+		}
+		catch (Throwable)
+		{
+			// Logging must not turn a successfully sent message into a retry.
+		}
 	}
 
 	/**

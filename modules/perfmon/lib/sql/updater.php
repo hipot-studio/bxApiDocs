@@ -148,7 +148,7 @@ class Updater
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\');');
 			$stmt->dependOn = $columns[0][2];
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition($columns[0][3]);
 			$stmt->addCondition($columns[0][0]);
 
@@ -178,7 +178,7 @@ class Updater
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\', true);');
 			$stmt->dependOn = $this->tableCheck->getUnquotedName();
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition('$updater->TableExists(\'' . EscapePHPString($this->tableCheck->getUnquotedName(), '\'') . '\')');
 		}
 		elseif ($object instanceof Table)
@@ -190,7 +190,7 @@ class Updater
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\', true);');
 			$stmt->tableName = $object->getUnquotedName();
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			if ($this->tableCheck->getUnquotedName() !== $object->getUnquotedName())
 			{
 				$stmt->addCondition('$updater->TableExists(\'' . EscapePHPString($this->tableCheck->getUnquotedName(), '\'') . '\')');
@@ -215,7 +215,7 @@ class Updater
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\');');
 			$stmt->dependOn = $object->parent->getUnquotedName();
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition($predicate);
 			$stmt->addCondition($predicate2);
 		}
@@ -227,7 +227,7 @@ class Updater
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\', true);');
 			$stmt->dependOn = $object->parent->getUnquotedName();
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition($predicate);
 		}
 		else
@@ -256,7 +256,7 @@ class Updater
 
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\', true);');
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition('$updater->TableExists(\'' . EscapePHPString($this->tableCheck->getUnquotedName(), '\'') . '\')');
 		}
 		elseif ($object instanceof Table)
@@ -266,7 +266,7 @@ class Updater
 
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\');');
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition($predicate);
 		}
 		elseif ($object instanceof Column)
@@ -286,7 +286,7 @@ class Updater
 
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\');');
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition($predicate);
 			$stmt->addCondition($predicate2);
 		}
@@ -297,7 +297,7 @@ class Updater
 
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\', true);');
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition($predicate);
 		}
 		else
@@ -330,7 +330,7 @@ class Updater
 			$stmt->merge($dropStmt);
 			$stmt->merge($createStmt);
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition('$updater->TableExists(\'' . EscapePHPString($this->tableCheck->getUnquotedName(), '\'') . '\')');
 		}
 		elseif ($target instanceof Column)
@@ -354,7 +354,7 @@ class Updater
 			$stmt->merge($dropStmt);
 			$stmt->merge($createStmt);
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition($predicate);
 			$stmt->addCondition($predicate2);
 			$stmt->addCondition('!$DB->IndexExists(\'' . EscapePHPString($target->parent->getUnquotedName(), '\'') . '\', [' . $this->multiLinePhp('\'', $source->getUnquotedName($source->columns), '\', ') . '], true)');
@@ -367,7 +367,7 @@ class Updater
 			$stmt = $this->createStatement('$DB->Query(\'', $ddl, '\', true);');
 			$stmt->dependOn = $source->parent->getUnquotedName();
 			$stmt->addCondition('$updater->CanUpdateDatabase()');
-			$stmt->addCondition('$DB->type == \'' . EscapePHPString($this->dbType, '\'') . '\'');
+			$stmt->addCondition('$DB->type === \'' . EscapePHPString($this->dbType, '\'') . '\'');
 			$stmt->addCondition($predicate);
 		}
 		else

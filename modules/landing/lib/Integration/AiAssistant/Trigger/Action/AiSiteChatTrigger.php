@@ -84,7 +84,8 @@ final class AiSiteChatTrigger extends BaseAction
 		return match ($notice->type)
 		{
 			AiSiteChatNotice::TYPE_CREATED => (string)Loc::getMessage('LANDING_AI_SITE_CHAT_NOTICE_CREATED', $replace),
-			AiSiteChatNotice::TYPE_FAILED => (string)Loc::getMessage('LANDING_AI_SITE_CHAT_NOTICE_FAILED'),
+			AiSiteChatNotice::TYPE_FAILED => $notice->failureMessage
+				?? (string)Loc::getMessage('LANDING_AI_SITE_CHAT_NOTICE_FAILED'),
 			AiSiteChatNotice::TYPE_DELETED => (string)Loc::getMessage('LANDING_AI_SITE_CHAT_NOTICE_DELETED', $replace),
 			AiSiteChatNotice::TYPE_IMAGES_REFUSED => ImageProviderRefusalText::build($notice->providerName),
 			default => '',

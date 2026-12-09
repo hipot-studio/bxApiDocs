@@ -555,6 +555,7 @@ final class Manager
 				)
 			)
 			{
+				$cashbox->setCheckStatusAgentMode(true);
 				$availableCashboxList[$item['ID']] = $cashbox;
 			}
 		}
@@ -572,6 +573,33 @@ final class Manager
 			],
 			'limit' => 5
 		];
+		$pollFilters = [];
+		foreach ($availableCashboxList as $cashboxId => $cashbox)
+		{
+			$pollFilter = $cashbox->getCheckStatusPollFilter();
+			if ($pollFilter)
+			{
+				$pollFilters[$cashboxId] = $pollFilter;
+			}
+		}
+
+		if ($pollFilters)
+		{
+			$cashboxFilter = ['LOGIC' => 'OR'];
+			$unscheduledCashboxIds = array_diff(array_keys($availableCashboxList), array_keys($pollFilters));
+			if ($unscheduledCashboxIds)
+			{
+				$cashboxFilter[] = ['@CASHBOX_ID' => array_values($unscheduledCashboxIds)];
+			}
+
+			foreach ($pollFilters as $cashboxId => $pollFilter)
+			{
+				$cashboxFilter[] = array_merge(['=CASHBOX_ID' => $cashboxId], $pollFilter);
+			}
+
+			$parameters['filter'][] = $cashboxFilter;
+		}
+
 		$dbRes = CheckManager::getList($parameters);
 		while ($checkInfo = $dbRes->fetch())
 		{

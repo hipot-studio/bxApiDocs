@@ -298,6 +298,7 @@ class Cache
 			return false;
 		}
 
+		$startTime = static::$showCacheStat ? Diag\Helper::getCurrentMicrotime() : null;
 		$data = ['CONTENT' => '', 'VARS' => ''];
 		if (!$this->cacheEngine->read($data, $this->baseDir, $this->initDir, $this->filename, $this->ttl))
 		{
@@ -320,7 +321,7 @@ class Cache
 			}
 
 			Diag\CacheTracker::addCacheStatBytes($read);
-			Diag\CacheTracker::add($read, $path, $this->baseDir, $this->initDir, $this->filename, 'R');
+			Diag\CacheTracker::add($read, $path, $this->baseDir, $this->initDir, $this->filename, 'R', $startTime);
 		}
 
 		$this->content = $data['CONTENT'];
@@ -419,6 +420,7 @@ class Cache
 			'VARS' => ($vars !== false ? $vars : $this->vars),
 		];
 
+		$startTime = static::$showCacheStat ? Diag\Helper::getCurrentMicrotime() : null;
 		$this->cacheEngine->write($data, $this->baseDir, $this->initDir, $this->filename, $this->ttl);
 
 		if (static::$showCacheStat)
@@ -432,7 +434,7 @@ class Cache
 			}
 
 			Diag\CacheTracker::addCacheStatBytes($written);
-			Diag\CacheTracker::add($written, $path, $this->baseDir, $this->initDir, $this->filename, 'W');
+			Diag\CacheTracker::add($written, $path, $this->baseDir, $this->initDir, $this->filename, 'W', $startTime);
 		}
 
 		if ($this->hasOutput)

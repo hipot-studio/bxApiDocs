@@ -486,12 +486,12 @@ final class TemplateReverser
 		{
 			// Several targets on the trigger output are a flow-level fan-out, and the format gives such
 			// a flow no 'steps' at all: the branches are the whole flow.
-			$flow['fanout'] = $this->walkPerTarget($targets, null, null);
+			[$flow['fanout']] = $this->walkPerTarget($targets, null, null);
 
 			return $flow;
 		}
 
-		$flow['steps'] = $this->walkChain($name, 'o0', null);
+		[$flow['steps']] = $this->walkChain($name, 'o0', null);
 
 		return $flow;
 	}
@@ -505,6 +505,8 @@ final class TemplateReverser
 	 * @param string|null $stopAt stop when reaching this node (used as merge-point in conditions/branches)
 	 * @param string|null $loopbackTarget composite container whose i1 loopback marks "end of body";
 	 *                                     when set, also breaks the chain if $cur equals the container itself
+	 *
+	 * @return array{list<array<string, mixed>|string>, bool} the steps and whether the chain ran into $stopAt
 	 */
 	private function walkChain(
 		string $fromName,
@@ -517,7 +519,7 @@ final class TemplateReverser
 
 		return count($targets) === 1
 			? $this->walkFrom($targets[0]['name'], $stopAt, $loopbackTarget)
-			: [];
+			: [[], false];
 	}
 
 	/**
@@ -525,14 +527,22 @@ final class TemplateReverser
 	 *
 	 * @param string|null $stopAt see {@see self::walkChain()}
 	 * @param string|null $loopbackTarget see {@see self::walkChain()}
+	 *
+	 * @return array{list<array<string, mixed>|string>, bool} the steps and whether the chain ran into $stopAt
 	 */
 	private function walkFrom(string $startName, ?string $stopAt, ?string $loopbackTarget = null): array
 	{
 		$steps = [];
 		$cur = $startName;
+		$endedAtMerge = false;
 
-		while ($cur !== null && $cur !== $stopAt)
+		while ($cur !== null)
 		{
+			if ($cur === $stopAt)
+			{
+				$endedAtMerge = true;
+				break;
+			}
 			if ($loopbackTarget !== null && $cur === $loopbackTarget)
 			{
 				break; // composite body wraps directly back to its container
@@ -564,7 +574,7 @@ final class TemplateReverser
 			{
 				$mergePoint = $this->findCommonMerge($cur, $outPorts);
 				$steps[] = $this->buildFanoutStep($activity, $outPorts, $mergePoint, $loopbackTarget);
-				$cur = $mergePoint;
+				$cur = $this->continueAfterMerge($mergePoint);
 				continue;
 			}
 
@@ -572,7 +582,7 @@ final class TemplateReverser
 			{
 				$mergePoint = $this->findMergePoint($cur);
 				$steps[] = $this->buildConditionStep($activity, $mergePoint, $loopbackTarget);
-				$cur = $mergePoint;
+				$cur = $this->continueAfterMerge($mergePoint);
 				continue;
 			}
 
@@ -586,7 +596,7 @@ final class TemplateReverser
 				// For ≥2 ports there can be a downstream merge; for a single port the branch absorbs the rest of the chain.
 				$mergePoint = count($outPorts) >= 2 ? $this->findCommonMerge($cur, $outPorts) : null;
 				$steps[] = $this->buildBranchesStep($activity, $outPorts, $mergePoint, $loopbackTarget);
-				$cur = $mergePoint;
+				$cur = $this->continueAfterMerge($mergePoint);
 				continue;
 			}
 
@@ -600,6 +610,39 @@ final class TemplateReverser
 			$cur = $this->graph->follow($cur, 'o0');
 		}
 
+		return [$steps, $endedAtMerge];
+	}
+
+	/**
+	 * Where the chain goes on after a step that owns a merge point. A merge point already printed - by a
+	 * branch of this step or by an earlier chain - ends the chain: whoever printed it carries everything
+	 * behind it too, and the branches that run into it say so themselves, see closeBranchAtMerge().
+	 */
+	private function continueAfterMerge(?string $mergePoint): ?string
+	{
+		return $mergePoint !== null && isset($this->visited[$mergePoint]) ? null : $mergePoint;
+	}
+
+	/**
+	 * Closes a branch that ran into the merge point of its step. A merge point printed somewhere already is
+	 * named by the branch itself, because the step writes nothing after it; one still to be printed stands
+	 * after the step, and the branch just leaves its terminal open for it.
+	 *
+	 * Said by the branch and not after the step on purpose: a reference standing after the step is wired
+	 * into every terminal its branches left open (TemplateBuilder::connectAllTerminals()), an empty port of
+	 * an inner condition included, and the original template links none of those.
+	 *
+	 * @param list<array<string, mixed>|string> $steps
+	 *
+	 * @return list<array<string, mixed>|string>
+	 */
+	private function closeBranchAtMerge(array $steps, bool $endedAtMerge, ?string $mergePoint): array
+	{
+		if ($endedAtMerge && $mergePoint !== null && isset($this->visited[$mergePoint]))
+		{
+			$steps[] = $this->buildReferenceStep($mergePoint);
+		}
+
 		return $steps;
 	}
 
@@ -609,17 +652,18 @@ final class TemplateReverser
 	 *
 	 * @param list<array{name: string, port: string}> $targets
 	 *
-	 * @return list<array> one entry per target, each a list of step entries
+	 * @return array{list<array>, list<bool>} the branches, one per target, and whether each ran into $stopAt
 	 */
 	private function walkPerTarget(array $targets, ?string $stopAt, ?string $loopbackTarget): array
 	{
 		$branches = [];
+		$endedAtMerge = [];
 		foreach ($targets as $target)
 		{
-			$branches[] = $this->walkFrom($target['name'], $stopAt, $loopbackTarget);
+			[$branches[], $endedAtMerge[]] = $this->walkFrom($target['name'], $stopAt, $loopbackTarget);
 		}
 
-		return $branches;
+		return [$branches, $endedAtMerge];
 	}
 
 	/**
@@ -752,12 +796,21 @@ final class TemplateReverser
 
 		$body = $isCondition ? $this->buildConditionBody($activity) : $this->cleanActivityProps($activity);
 		$fanout = [];
+		$endedAtMerge = [];
 		foreach ($ports as $port)
 		{
-			$fanout[$port] = $this->walkPerTarget(
+			[$fanout[$port], $endedAtMerge[$port]] = $this->walkPerTarget(
 				$this->graph->allOutgoing($name, $port),
 				$mergePoint,
 				$loopbackTarget,
+			);
+		}
+		foreach ($fanout as $port => $branches)
+		{
+			$fanout[$port] = array_map(
+				fn(array $branch, bool $atMerge): array => $this->closeBranchAtMerge($branch, $atMerge, $mergePoint),
+				$branches,
+				$endedAtMerge[$port],
 			);
 		}
 		$body['fanout'] = $fanout;
@@ -837,9 +890,14 @@ final class TemplateReverser
 		$props = $this->cleanActivityProps($activity);
 
 		$branches = [];
+		$endedAtMerge = [];
 		foreach ($ports as $port)
 		{
-			$branches[$port] = $this->walkChain($name, $port, $mergePoint, $loopbackTarget);
+			[$branches[$port], $endedAtMerge[$port]] = $this->walkChain($name, $port, $mergePoint, $loopbackTarget);
+		}
+		foreach ($branches as $port => $branch)
+		{
+			$branches[$port] = $this->closeBranchAtMerge($branch, $endedAtMerge[$port], $mergePoint);
 		}
 
 		$body = $props;
@@ -934,9 +992,12 @@ final class TemplateReverser
 	private function buildConditionStep(array $activity, ?string $mergePoint, ?string $loopbackTarget): array
 	{
 		$name = (string)$activity['Name'];
+		[$trueBranch, $trueAtMerge] = $this->walkChain($name, 'o0', $mergePoint, $loopbackTarget);
+		[$falseBranch, $falseAtMerge] = $this->walkChain($name, 'o1', $mergePoint, $loopbackTarget);
+
 		$body = $this->buildConditionBody($activity) + [
-				'true' => $this->walkChain($name, 'o0', $mergePoint, $loopbackTarget),
-				'false' => $this->walkChain($name, 'o1', $mergePoint, $loopbackTarget),
+				'true' => $this->closeBranchAtMerge($trueBranch, $trueAtMerge, $mergePoint),
+				'false' => $this->closeBranchAtMerge($falseBranch, $falseAtMerge, $mergePoint),
 			];
 
 		return ['Condition' => $this->buildStepBody($name, $body)];
@@ -998,7 +1059,7 @@ final class TemplateReverser
 
 		// Walk the composite body: starts at composite:o0, ends either when a tail wraps back
 		// to composite:i1 or when we step directly back into composite itself (empty body case).
-		$childSteps = $this->walkChain($activity['Name'], 'o0', null, $activity['Name']);
+		[$childSteps] = $this->walkChain($activity['Name'], 'o0', null, $activity['Name']);
 
 		$body = $props;
 		$body['steps'] = $childSteps;

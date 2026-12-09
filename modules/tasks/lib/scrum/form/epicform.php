@@ -6,6 +6,11 @@ use Bitrix\Main\ArgumentNullException;
 
 class EpicForm
 {
+	private const COLOR_LIST = [
+		'#aae9fc', '#bbecf1', '#98e1dc', '#e3f299', '#ffee95', '#ffdd93', '#dfd3b6', '#e3c6bb',
+		'#ffad97', '#ffbdbb', '#ffcbd8', '#ffc4e4', '#c4baed', '#dbdde0', '#bfc5cd', '#a2a8b0',
+	];
+
 	private $id = 0;
 	private $groupId = 0;
 	private $name = '';
@@ -199,6 +204,16 @@ class EpicForm
 	public function getColor(): string
 	{
 		return $this->color;
+	}
+
+	public static function getDefaultColor(): string
+	{
+		return (string)array_rand(array_flip(self::COLOR_LIST));
+	}
+
+	public static function getColorList(): array
+	{
+		return self::COLOR_LIST;
 	}
 
 	public function setColor($color): void

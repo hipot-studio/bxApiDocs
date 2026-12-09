@@ -32,7 +32,6 @@ class Task extends BaseController
 				withCheckLists: true,
 				withAttachments: true,
 				withRelatedTasks: true,
-				withReminders: true,
 				withGanttLinks: true,
 				useConsistency: true,
 			),

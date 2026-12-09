@@ -772,11 +772,35 @@ class CSocialnetworkGroupListComponent extends WorkgroupList
 		}
 		elseif (!CSocNetUser::isCurrentUserModuleAdmin())
 		{
+			$visibilityFilter = ['=VISIBLE' => 'Y'];
+			if (
+				Loader::includeModule('extranet')
+				&& !CExtranet::IsIntranetUser(SITE_ID, $this->currentUserId)
+			)
+			{
+				$extranetSiteId = (string)CExtranet::GetExtranetSiteID();
+				if ($extranetSiteId === '')
+				{
+					$visibilityFilter['=ID'] = 0;
+				}
+				else
+				{
+					$this->query->registerRuntimeField(
+						new Reference(
+							'EXTRANET_SITE',
+							WorkgroupSiteTable::class,
+							Join::on('this.ID', 'ref.GROUP_ID')->where('ref.SITE_ID', $extranetSiteId),
+							['join_type' => 'LEFT'],
+						),
+					);
+					$this->runtimeFieldsManager->add('EXTRANET_SITE');
+					$visibilityFilter['=EXTRANET_SITE.SITE_ID'] = $extranetSiteId;
+				}
+			}
+
 			$this->query->addFilter(null, [
 				'LOGIC' => 'OR',
-				[
-					'=VISIBLE' => 'Y',
-				],
+				$visibilityFilter,
 				[
 					'<=CURRENT_RELATION.ROLE' => UserToGroupTable::ROLE_USER,
 				],

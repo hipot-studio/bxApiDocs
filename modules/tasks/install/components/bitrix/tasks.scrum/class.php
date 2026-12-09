@@ -8,7 +8,6 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 require_once __DIR__ . '/accesscheck.php';
 
 use Bitrix\Main\Context;
-use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\Contract\Controllerable;
 use Bitrix\Main\Error;
 use Bitrix\Main\Errorable;
@@ -98,72 +97,61 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 
 		return [
 			'applyFilter' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'createTask' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'getCurrentState' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'hasTaskInFilter' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'attachFilesToTask' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'updateTaskTags' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'removeTaskTags' => [
-				'prefilters' => $basePrefilters
-			],
-			'updateItemEpic' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'updateItemEpics' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'createSprint' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'changeSprintName' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'changeSprintDeadline' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'getSprintCompletedItems' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'removeSprint' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'updateItemSort' => [
-				'prefilters' => [
-					new ActionFilter\HttpMethod(['POST']),
-					new ActionFilter\Csrf(),
-					...$basePrefilters,
-				]
+				'+prefilters' => $basePrefilters
 			],
 			'moveItemsBeforeItem' => [
-				'prefilters' => [
-					new ActionFilter\HttpMethod(['POST']),
-					new ActionFilter\Csrf(),
-					...$basePrefilters,
-				]
+				'+prefilters' => $basePrefilters
 			],
 			'updateItem' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'removeItems' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'updateSprintSort' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'changeTaskResponsible' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'getAllUsedItemBorderColors' => [
 				'+prefilters' => $basePrefilters
@@ -172,37 +160,37 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 				'+prefilters' => $basePrefilters
 			],
 			'getSubTaskItems' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'getItems' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'getEntityCounters' => [
 				'+prefilters' => $basePrefilters
 			],
 			'getCompletedSprints' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'getCompletedSprintsStats' => [
 				'+prefilters' => $basePrefilters
 			],
 			'saveShortView' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'saveSprintVisibility' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'saveDisplayPriority' => [
 				'+prefilters' => $basePrefilters
 			],
 			'showLinkedTasks' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'getItemData' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 			'getSprintData' => [
-				'prefilters' => $basePrefilters
+				'+prefilters' => $basePrefilters
 			],
 		];
 	}
@@ -432,7 +420,7 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 			$tmpId = (is_string($post['tmpId'] ?? null) ? $post['tmpId'] : '');
 			$name = (is_string($post['name'] ?? null) ? trim($post['name']) : '');
 			$entityId = (is_numeric($post['entityId'] ?? null) ? (int) $post['entityId'] : 0);
-			$epicId = (is_numeric($post['epicId']) ? (int) $post['epicId'] : 0);
+			$epicId = (is_numeric($post['epicId'] ?? null) ? (int) $post['epicId'] : 0);
 			$parentTaskId = (is_numeric($post['parentTaskId'] ?? null) ? (int) $post['parentTaskId'] : 0);
 			$storyPoints = (is_string($post['storyPoints'] ?? null) ? $post['storyPoints'] : '');
 			$sort = (is_numeric($post['sort']) ? (float) $post['sort'] : 0);
@@ -454,11 +442,22 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 			$taskService = new TaskService($this->userId, $this->application);
 
 			$entity = $entityService->getEntityById($entityId);
-			if ($entity->isEmpty())
+			if ($entity->isEmpty() || $entity->getGroupId() !== $groupId)
 			{
 				$this->setError(Loc::getMessage('TASKS_SCRUM_SYSTEM_ERROR'));
 
 				return null;
+			}
+
+			if ($epicId !== 0)
+			{
+				$epic = (new EpicService())->getEpic($epicId);
+				if ($epic->getId() === 0 || $epic->getGroupId() !== $groupId)
+				{
+					$this->setError(Loc::getMessage('TASKS_SCRUM_SYSTEM_ERROR'));
+
+					return null;
+				}
 			}
 
 			$item = new ItemForm();
@@ -486,6 +485,19 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 			];
 
 			$isDecompositionAction = ($parentTaskId > 0);
+
+			// the backlog branch rewrites the related tasks of the parent; the sprint one needs only read access,
+			// which CTaskItem::add() checks for PARENT_ID
+			if (
+				$isDecompositionAction
+				&& $entity->getEntityType() === 'backlog'
+				&& !TaskAccessController::can($this->userId, ActionDictionary::ACTION_TASK_EDIT, $parentTaskId)
+			)
+			{
+				$this->setError(Loc::getMessage('TASKS_SCRUM_TASK_ADD_ERROR'));
+
+				return null;
+			}
 
 			if ($isDecompositionAction && $entity->getEntityType() === 'sprint')
 			{
@@ -579,26 +591,35 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 		}
 	}
 
-	public function getCurrentStateAction()
+	public function getCurrentStateAction(int $taskId = 0, string $debugMode = 'N'): ?array
 	{
 		$this->checkModules();
 
-		$request = Context::getCurrent()->getRequest();
-		$post = $request->getPostList()->toArray();
-
-		$this->debugMode = (isset($post['debugMode']) && $post['debugMode'] === 'Y');
+		$this->debugMode = ($debugMode === 'Y');
 		$this->userId = Util\User::getId();
 
 		$groupId = (int) $this->arParams['GROUP_ID'];
 		$ownerId = $this->arParams['OWNER_ID'];
-
-		$taskId = (is_numeric($post['taskId'] ?? null) ? (int) $post['taskId'] : 0);
 
 		$itemService = new ItemService();
 		$taskService = new TaskService($this->userId);
 		$taskService->setOwnerId($ownerId);
 
 		$item = $itemService->getItemBySourceId($taskId);
+
+		if (
+			$item->isEmpty()
+			|| !TaskAccessController::can(
+				$this->userId,
+				ActionDictionary::ACTION_TASK_READ,
+				$item->getSourceId()
+			)
+		)
+		{
+			$this->setError(Loc::getMessage('TASKS_SCRUM_SYSTEM_ERROR'));
+
+			return null;
+		}
 
 		return [
 			'itemData' => $this->getItemsData(
@@ -864,55 +885,75 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 
 		$itemIds = (is_array($post['itemIds'] ?? null) ? $post['itemIds'] : []);
 		$epicId = (is_numeric($post['epicId'] ?? null) ? (int) $post['epicId'] : 0);
+		$requestId = (
+			is_string($post['requestId'] ?? null)
+			&& $post['requestId'] !== ''
+			&& strlen($post['requestId']) <= 64
+				? $post['requestId']
+				: null
+		);
 
 		$entityService = new EntityService();
 		$itemService = new ItemService();
 		$epicService = new EpicService();
-		$pushService = (Loader::includeModule('pull') ? new PushService() : null);
+		$pushService = (Loader::includeModule('pull') ? new PushService($requestId) : null);
 
 		$epic = $epicService->getEpic($epicId);
-		$epicId = $epic->getId() ?: 0;
 
-		if ($epic->getGroupId() !== $groupId)
+		if ($epicId > 0 && $epic->getGroupId() !== $groupId)
 		{
 			$this->setError(Loc::getMessage('TASKS_SCRUM_SYSTEM_ERROR'));
 
 			return null;
 		}
 
+		$epicId = $epic->getId() ?: 0;
+
+		$itemsToUpdate = [];
 		foreach ($itemIds as $itemId)
 		{
 			$itemId = (is_numeric($itemId) ? (int) $itemId : 0);
 
 			$item = $itemService->getItemById($itemId);
-			$itemEntity = $entityService->getEntityById($item->getEntityId());
-			if ($itemEntity->getGroupId() !== $groupId)
+			if ($item->isEmpty())
 			{
+				$this->setError(Loc::getMessage('TASKS_SCRUM_SYSTEM_ERROR'));
+
 				continue;
 			}
 
-			if (
-				!$item->isEmpty()
-				&& TaskAccessController::can(
-					$this->userId,
-					ActionDictionary::ACTION_TASK_READ,
-					$item->getSourceId()
-				)
-			)
-			{
-				$item->setEpicId($epicId);
-
-				$itemService->changeItem($item, $pushService);
-			}
-			else
+			$itemEntity = $entityService->getEntityById($item->getEntityId());
+			if ($itemEntity->getGroupId() !== $groupId)
 			{
 				$this->setError(Loc::getMessage('TASKS_SCRUM_SYSTEM_ERROR'));
+
+				continue;
 			}
+
+			if (!TaskAccessController::can(
+				$this->userId,
+				ActionDictionary::ACTION_TASK_EDIT,
+				$item->getSourceId(),
+			))
+			{
+				$this->setError(Loc::getMessage('TASKS_SCRUM_SYSTEM_ERROR'));
+
+				continue;
+			}
+
+			$itemsToUpdate[] = $item;
 		}
 
 		if (!$this->errorCollection->isEmpty())
 		{
 			return null;
+		}
+
+		foreach ($itemsToUpdate as $item)
+		{
+			$item->setEpicId($epicId);
+
+			$itemService->changeItem($item, $pushService);
 		}
 
 		return [
@@ -995,8 +1036,14 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 		$sprintService = new SprintService();
 		$pushService = (Loader::includeModule('pull') ? new PushService() : null);
 
+		$groupId = (int) $this->arParams['GROUP_ID'];
 		$sprint = $sprintService->getSprintById($sprintId);
-		if ($sprint->isEmpty() || !$this->canReadGroupTasks($sprint->getGroupId()))
+		if (
+			$sprint->isEmpty()
+			|| $sprint->getGroupId() !== $groupId
+			|| !$this->canReadGroupTasks($groupId)
+			|| !$sprintService->canManageSprint($this->userId, $groupId)
+		)
 		{
 			$this->setError(
 				Loc::getMessage('TASKS_SCRUM_SPRINT_UPDATE_NAME_ERROR'),
@@ -1044,8 +1091,14 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 		$sprintService = new SprintService();
 		$pushService = (Loader::includeModule('pull') ? new PushService() : null);
 
+		$groupId = (int) $this->arParams['GROUP_ID'];
 		$sprint = $sprintService->getSprintById($sprintId);
-		if ($sprint->isEmpty() || !$this->canReadGroupTasks($sprint->getGroupId()))
+		if (
+			$sprint->isEmpty()
+			|| $sprint->getGroupId() !== $groupId
+			|| !$this->canReadGroupTasks($groupId)
+			|| !$sprintService->canManageSprint($this->userId, $groupId)
+		)
 		{
 			$this->setError(
 				Loc::getMessage('TASKS_SCRUM_SPRINT_UPDATE_DEADLINE_ERROR'),
@@ -1171,9 +1224,22 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 		$pushService = (Loader::includeModule('pull') ? new PushService() : null);
 
 		$sprint = $sprintService->getSprintById($sprintId);
-		if ($sprint->isEmpty() || !$sprint->isPlannedSprint() || $sprint->getGroupId() !== $groupId)
+		if (
+			$sprint->isEmpty()
+			|| !$sprint->isPlannedSprint()
+			|| $sprint->getGroupId() !== $groupId
+			|| !$sprintService->canManageSprint((int)Util\User::getId(), $groupId)
+		)
 		{
 			$this->setError(Loc::getMessage('TASKS_SCRUM_SPRINT_REMOVE_ERROR'));
+
+			return null;
+		}
+
+		$sortAfterRemoval = $sprintService->prepareSortAfterRemoval($sortInfo, $groupId);
+		if ($sortAfterRemoval === null)
+		{
+			$this->setError(Loc::getMessage('TASKS_SCRUM_SPRINT_REMOVE_ERROR'), $sprintService->getErrors());
 
 			return null;
 		}
@@ -1189,11 +1255,14 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 		}
 
 		$sprintService->removeSprint($sprint, $pushService);
-
-		if ($sortInfo)
+		if ($sprintService->getErrors())
 		{
-			$sprintService->changeSort($sortInfo);
+			$this->setError(Loc::getMessage('TASKS_SCRUM_SPRINT_REMOVE_ERROR'), $sprintService->getErrors());
+
+			return null;
 		}
+
+		$sortAfterRemoval($sprint->getId());
 
 		if ($sprintService->getErrors())
 		{
@@ -1534,6 +1603,19 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 
 		if ($storyPoints !== null)
 		{
+			if (
+				!TaskAccessController::can(
+					$this->userId,
+					ActionDictionary::ACTION_TASK_EDIT,
+					$item->getSourceId()
+				)
+			)
+			{
+				$this->setError(Loc::getMessage('TASKS_SCRUM_ITEM_UPDATE_ERROR'));
+
+				return null;
+			}
+
 			$item->setStoryPoints($storyPoints);
 
 			$itemService->changeItem($item, $pushService);
@@ -1608,11 +1690,16 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 
 		$sortInfo = (is_array($post['sortInfo'] ?? null) ? $post['sortInfo'] : []);
 
+		$groupId = (int)$this->arParams['GROUP_ID'];
 		$sprintService = new SprintService();
-		if ($sortInfo)
+		if (!$sprintService->canManageSprint((int)Util\User::getId(), $groupId))
 		{
-			$sprintService->changeSort($sortInfo);
+			$this->setError(Loc::getMessage('TASKS_SCRUM_SPRINT_SORT_ERROR'));
+
+			return null;
 		}
+
+		$sprintService->changeSort($sortInfo, $groupId);
 
 		if ($sprintService->getErrors())
 		{
@@ -1668,12 +1755,51 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 
 		$entityIds = (is_array($post['entityIds'] ?? null) ? $post['entityIds'] : []);
 
-		$itemService = new ItemService();
-
-		$allUsedItemBorderColors = [];
+		$normalizedEntityIds = [];
 		foreach ($entityIds as $entityId)
 		{
 			$entityId = (is_numeric($entityId) ? (int)$entityId : 0);
+			if ($entityId > 0)
+			{
+				$normalizedEntityIds[$entityId] = $entityId;
+			}
+		}
+
+		if (!$normalizedEntityIds)
+		{
+			return [];
+		}
+
+		$entityService = $this->createBorderColorEntityService();
+		$entities = $entityService->getList(
+			null,
+			['@ID' => array_values($normalizedEntityIds), '=GROUP_ID' => (int)$this->arParams['GROUP_ID']],
+			['ID'],
+		);
+		$hasErrors = $this->handleFilterServiceErrors($entityService);
+		if ($entities === null && !$hasErrors)
+		{
+			$this->setError(Loc::getMessage('TASKS_SCRUM_SYSTEM_ERROR'));
+		}
+		if ($entities === null || $hasErrors)
+		{
+			return null;
+		}
+
+		$allowedEntityIds = [];
+		while ($entity = $entities->fetch())
+		{
+			$allowedEntityIds[(int)$entity['ID']] = true;
+		}
+
+		$itemService = new ItemService();
+		$allUsedItemBorderColors = [];
+		foreach ($normalizedEntityIds as $entityId)
+		{
+			if (!isset($allowedEntityIds[$entityId]))
+			{
+				continue;
+			}
 
 			foreach ($itemService->getTaskItemsByEntityId($entityId) as $item)
 			{
@@ -1682,6 +1808,11 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 		}
 
 		return array_values(array_filter(array_unique($allUsedItemBorderColors)));
+	}
+
+	protected function createBorderColorEntityService(): EntityService
+	{
+		return new EntityService();
 	}
 
 	public function updateBorderColorToLinkedItemsAction()
@@ -3430,7 +3561,10 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 
 	private function getLinkedTasks(int $taskId, array &$linkedTaskIds = []): array
 	{
-		if (!in_array($taskId, $linkedTaskIds))
+		if (
+			!in_array($taskId, $linkedTaskIds)
+			&& TaskAccessController::can($this->userId, ActionDictionary::ACTION_TASK_READ, $taskId)
+		)
 		{
 			$linkedTaskIds[] = $taskId;
 

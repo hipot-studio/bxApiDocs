@@ -246,6 +246,15 @@ class CTasks
 		{
 			$task = $handler->add($arFields);
 		}
+		catch (\Bitrix\Tasks\Control\Exception\TaskStageValidationException $e)
+		{
+			$this->_errors[] = [
+				"text" => $e->getMessage(),
+				"id" => $e->getErrorCode(),
+			];
+
+			return false;
+		}
 		catch (\Bitrix\Tasks\Control\Exception\TaskAddException $e)
 		{
 			$msg = $e->getMessage();
@@ -311,10 +320,14 @@ class CTasks
 
 		$handler = new Task($userId);
 		$handler->setByPassParams($arParams);
-
 		if (($arParams['USE_CONSISTENCY'] ?? false) === true)
 		{
 			$handler->useConsistency();
+		}
+		$spawnedByWorkFlow = $arParams['SPAWNED_BY_WORKFLOW'] ?? false;
+		if ($spawnedByWorkFlow === true || $spawnedByWorkFlow === 'Y')
+		{
+			$handler->allowStageUpdateFromAutomation();
 		}
 
 		if (isset($arFields['META::EVENT_GUID']))
@@ -6456,7 +6469,9 @@ class CTasks
 			$args[] = [];
 		}        // All params in CTasks::GetList() by default are empty arrays
 
-		$arParams = &$args[3];
+		// Check and parse params before accessing nested navigation values.
+		$argsParsed = CTaskRestService::_parseRestParams('ctasks', $methodName, $args);
+		$arParams = &$argsParsed[3];
 
 		if ($navigation['iNumPage'] > 1)
 		{
@@ -6497,9 +6512,6 @@ class CTasks
 				'iNumPage' => 1,
 			];
 		}
-
-		// Check and parse params
-		$argsParsed = CTaskRestService::_parseRestParams('ctasks', $methodName, $args);
 
 		$arParams['USER_ID'] = $executiveUserId;
 

@@ -2,8 +2,10 @@
 
 namespace Bitrix\SalesCenter\Controller;
 
+use Bitrix\Crm\Controller\ErrorCode;
 use Bitrix\Main\Error;
 use Bitrix\SalesCenter\Driver;
+use Bitrix\SalesCenter\Fields;
 use Bitrix\SalesCenter\Integration\CrmManager;
 
 class Manager extends Base
@@ -41,24 +43,98 @@ class Manager extends Base
 
 		$pageUrl = $page->getUrl();
 
-		if(CrmManager::getInstance()->isEnabled())
+		$crmManager = CrmManager::getInstance();
+		if($crmManager->isEnabled())
 		{
-			$fieldsManager = Driver::getInstance()->getFieldsManager();
 			$ids = [];
+			$entityCodes = $this->getCrmEntityCodes();
 
-			foreach($entities as $entityTypeId => $entityId)
+			foreach($this->normalizeCrmEntities($entities) as $entityTypeId => $entityId)
 			{
-				$ids[\CCrmOwnerType::ResolveName($entityTypeId)] = $entityId;
+				if (!$crmManager->canReadOwnerEntity($entityId, $entityTypeId))
+				{
+					$this->addError(ErrorCode::getAccessDeniedError());
+
+					return null;
+				}
+
+				$ids[$entityCodes[$entityTypeId]] = $entityId;
 			}
 
 			if(!empty($ids))
 			{
-				$pageUrl = $fieldsManager->setIds($ids)->getUrlWithParameters($page);
+				$pageUrl = $this->createFieldsManager()
+					->setAccessChecker($this->getFieldsAccessChecker($crmManager))
+					->setIds($ids)
+					->getUrlWithParameters($page)
+				;
 			}
 		}
 
 		return [
 			'pageUrl' => $pageUrl,
 		];
+	}
+
+	protected function createFieldsManager(): Fields\Manager
+	{
+		// A dedicated instance keeps the access checker and loaded data out of the shared Driver manager.
+		return new Fields\Manager();
+	}
+
+	/**
+	 * @return array<int, int> entity type id => entity id
+	 */
+	private function normalizeCrmEntities(array $entities): array
+	{
+		$allowedTypeIds = array_keys($this->getCrmEntityCodes());
+		$result = [];
+
+		foreach ($entities as $entityTypeId => $entityId)
+		{
+			$entityTypeId = (int)$entityTypeId;
+			if (!in_array($entityTypeId, $allowedTypeIds, true))
+			{
+				continue;
+			}
+
+			$entityId = filter_var($entityId, FILTER_VALIDATE_INT);
+			if ($entityId === false || $entityId <= 0)
+			{
+				continue;
+			}
+
+			$result[$entityTypeId] = $entityId;
+		}
+
+		return $result;
+	}
+
+	/**
+	 * @return array<int, string> entity type id => fields entity code
+	 */
+	private function getCrmEntityCodes(): array
+	{
+		return [
+			\CCrmOwnerType::Deal => 'DEAL',
+			\CCrmOwnerType::Contact => 'CONTACT',
+			\CCrmOwnerType::Company => 'COMPANY',
+		];
+	}
+
+	private function getFieldsAccessChecker(CrmManager $crmManager): \Closure
+	{
+		$crmEntityTypeIds = array_flip($this->getCrmEntityCodes());
+
+		return static function (Fields\Entity $entity, int $entityId) use ($crmManager, $crmEntityTypeIds): bool {
+			$entityTypeId = $crmEntityTypeIds[$entity->getCode()] ?? null;
+			if ($entityTypeId !== null)
+			{
+				return $crmManager->canReadOwnerEntity($entityId, $entityTypeId);
+			}
+
+			// Employee fields (current user, responsible) are not covered by CRM permissions.
+			return $entity instanceof Fields\Entity\User;
+		};
 	}
 }

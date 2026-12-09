@@ -154,9 +154,18 @@ class EntitySelectorConfigBuilder
 			$value
 		);
 
-		$options = [];
+		$entityOptions = $this->prepareEntity()['options'] ?? [];
+		$entity = ['id' => $entityId, 'options' => is_array($entityOptions) ? $entityOptions : []];
 
-		return \Bitrix\UI\EntitySelector\Dialog::getPreselectedItems($preselectedItems, $options)->toArray();
+		$filters = $this->settings['entity']['filters'] ?? null;
+		if (!empty($filters) && is_array($filters))
+		{
+			$entity['filters'] = $filters;
+		}
+
+		$entities = [$entity];
+
+		return \Bitrix\UI\EntitySelector\Dialog::getPreselectedItems($preselectedItems, $entities)->toArray();
 	}
 
 	private function convertOptionsToItems(): array

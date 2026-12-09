@@ -5,10 +5,12 @@ namespace Bitrix\StaffTrack;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
 use Bitrix\Main\ORM\Fields\CryptoField;
 use Bitrix\StaffTrack\Public\Feature\OfficesFlag;
+use Bitrix\StaffTrack\Public\Provider\CheckInTargetPortalProvider;
 use Bitrix\StaffTrack\Public\Services\DepartmentFeatureToggle;
 use Bitrix\StaffTrack\Service\CheckIn\RegionAvailabilityService;
 
@@ -34,8 +36,13 @@ class Feature
 	 * this option: none of the tags it registers belongs to this module, and Option::set publishes no event
 	 * to hang on. Left alone, a portal switched to the new check-in would keep handing out the old one until
 	 * the cache expired or somebody else's tag happened to clear it.
+	 *
+	 * The tag of the left menu is the only one MenuListCache registers for every employee alike: the
+	 * portal-wide tag of the mobile menu is no longer registered, and its per-employee successor would cost
+	 * a clear per employee. Dropping it rebuilds the web left menu as well - the price every change of the
+	 * tools of the portal already pays.
 	 */
-	private const MENU_LIST_CACHE_TAG = 'mobile_custom_menu';
+	private const MENU_LIST_CACHE_TAG = 'bitrix24_left_menu';
 
 	/**
 	 * @return bool
@@ -128,7 +135,12 @@ class Feature
 	 */
 	public static function isCheckInStartEnabled(): bool
 	{
-		$option = Option::get(self::MODULE_ID, self::CHECK_IN_START_KEY, 'N');
+		$option = Option::get(self::MODULE_ID, self::CHECK_IN_START_KEY, 'default');
+
+		if ($option === 'default')
+		{
+			return self::isTargetPortal();
+		}
 
 		return $option === 'Y';
 	}
@@ -181,7 +193,14 @@ class Feature
 
 	public static function isCheckInDeputyAccessEnabled(): bool
 	{
-		return Option::get(self::MODULE_ID, self::CHECK_IN_DEPUTY_ACCESS_KEY, 'N') === 'Y';
+		$option = Option::get(self::MODULE_ID, self::CHECK_IN_DEPUTY_ACCESS_KEY, 'default');
+
+		if ($option === 'default')
+		{
+			return self::isTargetPortal();
+		}
+
+		return $option === 'Y';
 	}
 
 	/**
@@ -212,6 +231,7 @@ class Feature
 			moduleId: self::MODULE_ID,
 			companyOptionKey: self::CHECK_IN_ROLLOUT_ENABLED_KEY,
 			deptsOptionKey: self::CHECK_IN_ROLLOUT_DEPARTMENTS_KEY,
+			companyDefault: self::getCheckInRolloutCompanyDefault(),
 		);
 	}
 
@@ -226,6 +246,7 @@ class Feature
 			moduleId: self::MODULE_ID,
 			companyOptionKey: self::CHECK_IN_ROLLOUT_ENABLED_KEY,
 			deptsOptionKey: self::CHECK_IN_ROLLOUT_DEPARTMENTS_KEY,
+			companyDefault: self::getCheckInRolloutCompanyDefault(),
 		);
 	}
 
@@ -263,7 +284,11 @@ class Feature
 
 	public static function isCheckInRolloutEnabledForCompany(): bool
 	{
-		return (new DepartmentFeatureToggle())->getCompanyEnabled(self::MODULE_ID, self::CHECK_IN_ROLLOUT_ENABLED_KEY);
+		return (new DepartmentFeatureToggle())->getCompanyEnabled(
+			self::MODULE_ID,
+			self::CHECK_IN_ROLLOUT_ENABLED_KEY,
+			companyDefault: self::getCheckInRolloutCompanyDefault(),
+		);
 	}
 
 	/**
@@ -285,5 +310,23 @@ class Feature
 	private static function clearMenuListCache(): void
 	{
 		Application::getInstance()->getTaggedCache()->clearByTag(self::MENU_LIST_CACHE_TAG);
+	}
+
+	/**
+	 * The toggle reads the default only while the rollout of the company is unset, so only then is the portal asked.
+	 */
+	private static function getCheckInRolloutCompanyDefault(): bool
+	{
+		$option = Option::get(self::MODULE_ID, self::CHECK_IN_ROLLOUT_ENABLED_KEY, 'default');
+
+		return $option === 'default' && self::isTargetPortal();
+	}
+
+	/**
+	 * Taken from ServiceLocator at every call, so a substitution of the provider is honoured after the first read.
+	 */
+	private static function isTargetPortal(): bool
+	{
+		return ServiceLocator::getInstance()->get(CheckInTargetPortalProvider::class)->isTargetPortal();
 	}
 }

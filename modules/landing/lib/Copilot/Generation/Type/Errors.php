@@ -7,6 +7,7 @@ enum Errors: string
 {
 	case requestEmpty = 'REQUEST_EMPTY';
 	case requestFail = 'REQUEST_FAIL';
+	case personalQuotaExceeded = 'PERSONAL_QUOTA_EXCEEDED';
 	case requestError = 'REQUEST_ERROR';
 	case requestInvalid = 'REQUEST_INVALID';
 	case requestNotAllowed = 'REQUEST_NOT_ALLOWED';

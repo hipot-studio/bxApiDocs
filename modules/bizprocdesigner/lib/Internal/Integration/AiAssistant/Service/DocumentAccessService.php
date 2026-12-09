@@ -2,12 +2,20 @@
 
 namespace Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service;
 
+use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Public\Entity\Document\Workflow;
 use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\AiAgentProvider;
 use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
 use Bitrix\BizprocDesigner\Internal\Service\TemplateEditAccess;
 use Bitrix\Main\DI\ServiceLocator;
 
+/**
+ * Access answers of the AI-agent contour about a document type and a template of it.
+ *
+ * On the WORKFLOW pseudo type both legs of {@see OperationAuthorizationGuard} follow the rule of the editor for a
+ * Nodes template: an admin, the owner of a started launched copy, or a holder of the template matrix canEdit on this
+ * very template. Publication is not asked here: its own checks (PUBLISH) are what keeps a draft from going live.
+ */
 final readonly class DocumentAccessService
 {
 	private AiAgentProvider $aiAgentProvider;
@@ -30,6 +38,24 @@ final readonly class DocumentAccessService
 			$userId,
 			$documentType->toBizprocComplexType(),
 		);
+	}
+
+	/**
+	 * The legacy half of the creation gate of the contour: whether the document type lets the user author a
+	 * template of it at all, before the Nodes CREATE is asked.
+	 *
+	 * The WORKFLOW pseudo type has no such half for a Nodes template: its CreateWorkflow is admin-only (fix #2) and
+	 * the editor creates a Nodes template there on the Nodes matrix alone, so the answer is yes and the matrix
+	 * decides. Every real document type keeps the legacy CreateWorkflow ({@see self::canCreate()}).
+	 */
+	public function legacyCreationGateAllows(int $userId, DocumentDescription $documentType): bool
+	{
+		if ($this->isWorkflowPseudoType($documentType))
+		{
+			return true;
+		}
+
+		return $this->canCreate($userId, $documentType);
 	}
 
 	/**
@@ -56,20 +82,18 @@ final readonly class DocumentAccessService
 	}
 
 	/**
-	 * Type-aware authoring guard for the AI-agent integration.
+	 * Type-aware authoring guard for the AI-agent integration, the document leg of
+	 * {@see OperationAuthorizationGuard}.
 	 *
-	 * Authoring on the WORKFLOW pseudo type is admin-only by design (fix #2: a non-admin could
-	 * otherwise save a global collector template with a trigger and read other users' private data).
-	 * That rule also denied the legitimate owner of their own running AI-agent copy, which this guard
-	 * restores without weakening the boundary:
-	 *  - an admin keeps full WORKFLOW authoring (the admin-only rule stays intact);
-	 *  - a non-admin passes only as the owner of their own started AI-agent launched copy
-	 *    (ACTIVATED_BY, requireStarted), which also closes the IDOR by a foreign templateId;
-	 *  - any other non-admin (a global/foreign WORKFLOW template) stays denied.
+	 * On the WORKFLOW pseudo type the legacy CreateWorkflow is admin-only (fix #2) and says nothing about a concrete
+	 * Nodes template, so the leg answers by the predicate the editor applies to that template instead
+	 * ({@see self::canAuthorWorkflowTemplate()}): an admin, the owner of their own started launched copy, or a holder
+	 * of the template matrix canEdit on this very Nodes template. A template id that names no such template - zero, a
+	 * missing row, a system or a non-Nodes one, a template outside the scope - is refused to a non-admin.
 	 *
 	 * For real document types (CRM/tasks general designer) it stays the legacy CreateWorkflow check.
 	 *
-	 * @param int $templateId Launched copy id (only consulted for the WORKFLOW pseudo type).
+	 * @param int $templateId Template id (only consulted for the WORKFLOW pseudo type).
 	 * @param bool $isUserAdmin Whether the acting user is an admin (full bypass on the pseudo type).
 	 */
 	public function canManageDocument(
@@ -81,17 +105,7 @@ final readonly class DocumentAccessService
 	{
 		if ($this->isWorkflowPseudoType($documentType))
 		{
-			if ($isUserAdmin)
-			{
-				return true;
-			}
-
-			return $this->aiAgentProvider->canManageLaunchedTemplate(
-				$templateId,
-				$userId,
-				isUserAdmin: false,
-				requireStarted: true,
-			);
+			return $this->canAuthorWorkflowTemplate($userId, $templateId, $isUserAdmin);
 		}
 
 		return $this->canCreate($userId, $documentType);
@@ -103,20 +117,76 @@ final readonly class DocumentAccessService
 	 * draft travels back to whoever holds the lease of the template; both belong to the right to edit that
 	 * template, which the wide CreateWorkflow right of the document type is not.
 	 *
-	 * The WORKFLOW pseudo type keeps the document guard alone: the ACL of a launched copy refuses its own
-	 * legitimate owner, whom canManageDocument admits on purpose. A template that has no id yet has no ACL
-	 * either — its creation is the boundary of canManageDocument.
+	 * On the WORKFLOW pseudo type the leg asks the same predicate as the document leg
+	 * ({@see self::canAuthorWorkflowTemplate()}) and asks it itself, never relying on the other leg having been
+	 * asked: the matrix alone would refuse the owner of a launched copy and an admin known only to the bizproc
+	 * template admins, both of whom the rule admits. The admin flag is read on that type only. A template that
+	 * has no id yet has no ACL either - its creation is the boundary of canManageDocument.
+	 *
+	 * @param bool $isUserAdmin Whether the acting user is an admin, as resolved by the caller (WORKFLOW only).
 	 */
-	public function canEditTemplate(int $userId, DocumentDescription $documentType, int $templateId): bool
+	public function canEditTemplate(
+		int $userId,
+		DocumentDescription $documentType,
+		int $templateId,
+		bool $isUserAdmin = false,
+	): bool
 	{
-		if ($templateId <= 0 || $this->isWorkflowPseudoType($documentType))
+		if ($templateId <= 0)
 		{
 			return true;
+		}
+
+		if ($this->isWorkflowPseudoType($documentType))
+		{
+			return $this->canAuthorWorkflowTemplate($userId, $templateId, $isUserAdmin);
 		}
 
 		$tpl = $this->templateEditAccess->resolve($templateId);
 
 		return $tpl !== null && $this->templateEditAccess->canEdit($tpl, $userId);
+	}
+
+	/**
+	 * Whether the user may author this template of the WORKFLOW pseudo type - the rule of the editor for a Nodes
+	 * template, so the agent contour is no wider and no narrower than the editor:
+	 *  - an admin (the admin group or the bizproc template admins, resolved by the caller);
+	 *  - the owner of their own started launched AI-agent copy (ACTIVATED_BY, requireStarted), whom the matrix may
+	 *    know nothing about;
+	 *  - a holder of the template matrix canEdit (EDIT or PUBLISH in the scope "all" / this template / own) on this
+	 *    very non-system Nodes template.
+	 *
+	 * The risk of a global "collector" template (fix #2) is bounded by PUBLISH, which this predicate never asks:
+	 * EDIT writes a draft only, and the graph becomes live through the publication checks alone.
+	 */
+	private function canAuthorWorkflowTemplate(int $userId, int $templateId, bool $isUserAdmin): bool
+	{
+		if ($isUserAdmin)
+		{
+			return true;
+		}
+
+		if ($this->aiAgentProvider->canManageLaunchedTemplate(
+			$templateId,
+			$userId,
+			isUserAdmin: false,
+			requireStarted: true,
+		))
+		{
+			return true;
+		}
+
+		if ($templateId <= 0)
+		{
+			return false;
+		}
+
+		$tpl = $this->templateEditAccess->resolve($templateId);
+
+		return $tpl !== null
+			&& $tpl->getType() === WorkflowTemplateType::Nodes->value
+			&& $this->templateEditAccess->canEdit($tpl, $userId)
+		;
 	}
 
 	private function isWorkflowPseudoType(DocumentDescription $documentType): bool

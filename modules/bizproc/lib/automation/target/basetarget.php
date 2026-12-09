@@ -264,6 +264,11 @@ abstract class BaseTarget
 		return false;
 	}
 
+	public function canRunExternalModifiedTemplates(): bool
+	{
+		return true;
+	}
+
 	/**
 	 * @param $code
 	 * @return array|null

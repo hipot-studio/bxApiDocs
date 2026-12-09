@@ -92,7 +92,8 @@ class ProjectMemberRepository implements ProjectMemberRepositoryInterface
 			->where('GROUP_ID', $groupId)
 			->where('ROLE', '<=', UserToGroupTable::ROLE_MODERATOR)
 			->exec()
-			->fetchAll();
+			->fetchAll()
+		;
 
 		return array_map(
 			static fn(array $row): int => (int)$row['USER_ID'],
@@ -118,8 +119,8 @@ class ProjectMemberRepository implements ProjectMemberRepositoryInterface
 
 	public function getInvitedUserIds(int $projectId, array $userIds): MemberEntityCollection
 	{
-		$rows =
-			UserToGroupTable::getList([
+		$rows
+			= UserToGroupTable::getList([
 				'filter' => [
 					'=GROUP_ID' => $projectId,
 					'=USER_ID' => $userIds,
@@ -281,6 +282,28 @@ class ProjectMemberRepository implements ProjectMemberRepositoryInterface
 		);
 	}
 
+	public function filterMemberIds(int $projectId, array $userIds): array
+	{
+		if (empty($userIds))
+		{
+			return [];
+		}
+
+		$rows = UserToGroupTable::query()
+			->setSelect(['USER_ID'])
+			->where('GROUP_ID', $projectId)
+			->whereIn('USER_ID', $userIds)
+			->whereIn('ROLE', UserToGroupTable::getRolesMember())
+			->exec()
+			->fetchAll()
+		;
+
+		return array_map(
+			static fn(array $row): int => (int)$row['USER_ID'],
+			$rows,
+		);
+	}
+
 	public function markMembersAsStructureInitiated(int $projectId, array $userIds): array
 	{
 		if (empty($userIds))
@@ -288,8 +311,8 @@ class ProjectMemberRepository implements ProjectMemberRepositoryInterface
 			return [];
 		}
 
-		$rows =
-			UserToGroupTable::query()
+		$rows
+			= UserToGroupTable::query()
 				->setSelect(['ID', 'USER_ID'])
 				->where('GROUP_ID', $projectId)
 				->whereIn('USER_ID', $userIds)

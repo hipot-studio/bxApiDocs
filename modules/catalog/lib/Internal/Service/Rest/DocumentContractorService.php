@@ -8,8 +8,8 @@ use Bitrix\Catalog\Access\ActionDictionary;
 use Bitrix\Catalog\Infrastructure\Rest\Dto\DocumentContractorDto;
 use Bitrix\Catalog\Infrastructure\Rest\Support\DtoFieldsConverter;
 use Bitrix\Catalog\Infrastructure\Rest\Support\FilterStructureSupport;
+use Bitrix\Catalog\Internal\Service\Contractor\ContractorProviderService;
 use Bitrix\Catalog\StoreDocumentTable;
-use Bitrix\Catalog\v2\Contractor\Provider\Manager;
 use Bitrix\Crm\Integration\Catalog\Contractor\StoreDocumentContractorTable;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
@@ -39,7 +39,7 @@ final class DocumentContractorService
 			]);
 		}
 
-		if (!Manager::isActiveProviderByModule(Manager::PROVIDER_STORE_DOCUMENT, 'crm'))
+		if (!(new ContractorProviderService())->isStoreDocumentProvidedBy('crm'))
 		{
 			return ServiceResult::validation([
 				new Error('Contractors should be provided by CRM'),

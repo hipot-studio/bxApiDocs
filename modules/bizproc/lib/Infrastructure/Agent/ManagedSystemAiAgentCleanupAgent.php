@@ -9,6 +9,8 @@ use Bitrix\Bizproc\Internal\Container;
 use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstance;
 use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstanceState;
 use Bitrix\Bizproc\Internal\Repository\AiAgent\ManagedAgentInstanceRepositoryInterface;
+use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
+use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Security\Sign\Signer;
@@ -34,6 +36,10 @@ use Psr\Log\LoggerInterface;
  */
 final class ManagedSystemAiAgentCleanupAgent
 {
+	private const SETUP_CONTEXT_NAMESPACE = 'bizproc';
+
+	private const SETUP_CONTEXT_TYPE = 'system-setup';
+
 	/**
 	 * Interval of the schedule, mirrored by install/migrations/agents.php and by the updater.
 	 */
@@ -88,6 +94,12 @@ final class ManagedSystemAiAgentCleanupAgent
 	 */
 	private readonly \Closure $continueRemoval;
 
+	/** @var \Closure(int): bool */
+	private readonly \Closure $templateExists;
+
+	/** @var \Closure(int): bool whether a workflow of the template has ever been started */
+	private readonly \Closure $launchStarted;
+
 	private ?LoggerInterface $logger;
 
 	private bool $loggerResolved = false;
@@ -105,6 +117,8 @@ final class ManagedSystemAiAgentCleanupAgent
 		?LoggerInterface $logger = null,
 		private readonly int $instanceLimit = self::INSTANCE_LIMIT,
 		private readonly float $passSeconds = self::PASS_SECONDS,
+		?\Closure $templateExists = null,
+		?\Closure $launchStarted = null,
 	)
 	{
 		$this->instanceRepository = $instanceRepository ?? Container::getManagedAgentInstanceRepository();
@@ -112,6 +126,24 @@ final class ManagedSystemAiAgentCleanupAgent
 			$service = ServiceLocator::getInstance()->get(SystemAiAgentLifecycleService::SERVICE_CODE);
 
 			return $service->continueRemoval($instance);
+		};
+		$this->templateExists = $templateExists ?? static function(int $templateId): bool {
+			return is_array(
+				WorkflowTemplateTable::query()
+					->setSelect(['ID'])
+					->where('ID', $templateId)
+					->setLimit(1)
+					->fetch(),
+			);
+		};
+		$this->launchStarted = $launchStarted ?? static function(int $templateId): bool {
+			return is_array(
+				WorkflowStateTable::query()
+					->setSelect(['ID'])
+					->where('WORKFLOW_TEMPLATE_ID', $templateId)
+					->setLimit(1)
+					->fetch(),
+			);
 		};
 		$this->logger = $logger;
 	}
@@ -182,6 +214,11 @@ final class ManagedSystemAiAgentCleanupAgent
 	 */
 	private function processInstance(ManagedAgentInstance $instance): void
 	{
+		if ($this->releaseReconciledSetupTail($instance))
+		{
+			return;
+		}
+
 		$retryCountBefore = $instance->getRetryCount();
 
 		try
@@ -197,6 +234,58 @@ final class ManagedSystemAiAgentCleanupAgent
 		}
 
 		$this->reportStuckInstance($this->readInstance($instance), $retryCountBefore);
+	}
+
+	/**
+	 * A setup launch has not passed the setup activity yet, so it owns no runtime resources. If its template was
+	 * already removed by the synchronous compensation, or the record no longer names a template at all, only the
+	 * durable retry marker can remain. Confirm the source of truth before releasing that marker; all other
+	 * managed instances keep the full lifecycle cleanup.
+	 *
+	 * A record loses its template when the launch has succeeded and its own removal has not: the copy belongs to
+	 * the user by then, therefore releasing such a record must never reach the template. The same holds for an
+	 * enabling record that still names a copy a workflow was started from: the launch succeeded and neither the
+	 * removal nor the detaching of its record did, or the request ended before either was tried. A pending
+	 * rollback is the one state that asks for the removal of a started copy.
+	 */
+	private function releaseReconciledSetupTail(ManagedAgentInstance $instance): bool
+	{
+		$templateId = $instance->getTemplateId();
+		$instanceId = $instance->getId();
+		if (
+			$instanceId === null
+			|| $instance->getContextNamespace() !== self::SETUP_CONTEXT_NAMESPACE
+			|| $instance->getContextType() !== self::SETUP_CONTEXT_TYPE
+		)
+		{
+			return false;
+		}
+
+		try
+		{
+			if (
+				$templateId !== null
+				&& $templateId > 0
+				&& ($this->templateExists)($templateId)
+				&& !$this->isStartedLaunch($instance->getState(), $templateId)
+			)
+			{
+				return false;
+			}
+
+			$this->instanceRepository?->delete($instanceId);
+
+			return $this->instanceRepository?->getById($instanceId) === null;
+		}
+		catch (\Throwable)
+		{
+			return false;
+		}
+	}
+
+	private function isStartedLaunch(ManagedAgentInstanceState $state, int $templateId): bool
+	{
+		return $state === ManagedAgentInstanceState::Enabling && ($this->launchStarted)($templateId);
 	}
 
 	/**

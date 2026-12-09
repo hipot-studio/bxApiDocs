@@ -16,6 +16,8 @@ final class BizprocAdmin extends Base
 			PermissionDictionary::BIZPROC_TEMPLATE_PUBLISH,
 			PermissionDictionary::BIZPROC_TEMPLATE_DELETE,
 			PermissionDictionary::BIZPROC_TEMPLATE_CONFIGURE_RIGHTS,
+			PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START,
+			PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH,
 		];
 	}
 }

@@ -16,7 +16,9 @@ enum OptionDictionary: string
 	case AhaResultFromMessage = 'aha_result_from_message';
 	case AhaStartTimeTracking = 'aha_start_time_tracking';
 	case AhaTasksAiPromo = 'aha_tasks_ai_promo';
+	case AhaRecurringRemindersWeb = 'aha_recurring_reminders_web';
 	case AhaRegularTaskTypes = 'aha_regular_task_types';
+	case AhaCheckListItemTask = 'aha_checklist_item_task';
 	case AhaFilesView = 'aha_files_view';
 
 	case StateFlags = 'state.flags';

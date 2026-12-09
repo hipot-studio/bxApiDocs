@@ -2,6 +2,11 @@
 
 namespace Bitrix\Bizproc\Workflow\Template\Converter;
 
+use Bitrix\Bizproc\Internal\Entity\TemplateBlock\TemplateBlockDefinitionCollection;
+use Bitrix\Bizproc\Internal\Service\TemplateBlock\TemplateBlockMaterializer;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockInputService;
+use Bitrix\Main\ArgumentException;
+
 final class NodesToTemplate
 {
 	public const ROOT_NODE_TYPE = 'NodeWorkflowActivity';
@@ -15,6 +20,7 @@ final class NodesToTemplate
 	public const LINK_DELIMITER = ':';
 	private array $blocks;
 	private array $connections;
+	private ?array $templateBlocks;
 
 	public static function createNodeRootActivity(array $links, array $children): array
 	{
@@ -31,21 +37,120 @@ final class NodesToTemplate
 		];
 	}
 
-	public function __construct(array $blocks, array $connections)
+	/** @param ?array $templateBlocks Editor definitions; null leaves the TemplateBlocks property absent. */
+	public function __construct(array $blocks, array $connections, ?array $templateBlocks = null, private readonly ?string $purpose = null)
 	{
 		$this->blocks = $blocks;
 		$this->connections = $connections;
+		$this->templateBlocks = $templateBlocks;
 	}
 
 	public function convert(): array
 	{
+		try
+		{
+			$definitions = $this->createDefinitions();
+		}
+		catch (ArgumentException $exception)
+		{
+			if (method_exists($exception, 'getErrors'))
+			{
+				throw $exception;
+			}
+			throw new class($exception->getMessage(), $exception->getParameter(), $exception) extends ArgumentException {
+				public function getErrors(): array
+				{
+					return [['code' => in_array($this->getParameter(), ['Sources', 'Targets'], true)
+						? 'TemplateBlockEndpoint' : 'TemplateBlockDefinition', 'parameter' => $this->getParameter(),
+						'message' => $this->getMessage()]];
+				}
+			};
+		}
+		$materializer = new TemplateBlockMaterializer();
+		$links = $this->createLinks($this->connections);
+		$children = $this->convertBlocks($this->blocks);
+		foreach ($children as &$child)
+		{
+			if ($child['Type'] === 'NodeSubWorkflowActivity' && $this->purpose !== 'transition')
+			{
+				$id = (string)($child['Properties']['DefinitionId'] ?? '');
+				$child = $materializer->materialize(
+					$child,
+					$definitions->get($id),
+					TemplateBlockInputService::connectedPorts($links, $child['Name']),
+				);
+			}
+		}
+		unset($child);
+		$root = self::createNodeRootActivity($links, $children);
+		if ($this->templateBlocks !== null)
+		{
+			$root[self::ELEMENT_PROPERTIES]['TemplateBlocks'] = $definitions->toArray();
+		}
+
+		return [$root];
+	}
+
+	private function convertBlocks(array $blocks): array
+	{
 		$children = array_values(array_filter(array_map(
 			fn($child) => $this->convertNodeToActivity($child),
-			$this->blocks,
+			$blocks,
 		)));
-		$links = $this->createLinks($this->connections);
 
-		return [self::createNodeRootActivity($links, $children)];
+		return $children;
+	}
+
+	private function createDefinitions(): TemplateBlockDefinitionCollection
+	{
+		$definitions = [];
+		foreach ($this->templateBlocks ?? [] as $id => $definition)
+		{
+			if (
+				!is_array($definition)
+				|| !is_array($definition['blocks'] ?? null)
+				|| !is_array($definition['connections'] ?? null)
+			)
+			{
+				throw new ArgumentException('Invalid template block canvas definition', 'templateBlocks');
+			}
+			foreach ($definition['blocks'] as $block)
+			{
+				if (!is_array($block) || !is_array($block['activity'] ?? null) || !is_string($block['type'] ?? null))
+				{
+					throw new ArgumentException('Invalid template block canvas node', 'blocks');
+				}
+			}
+			foreach ($definition['connections'] as $connection)
+			{
+				if (!is_array($connection))
+				{
+					throw new ArgumentException('Invalid template block canvas connection', 'connections');
+				}
+				foreach (['sourceBlockId', 'sourcePortId', 'targetBlockId', 'targetPortId'] as $key)
+				{
+					if (!is_string($connection[$key] ?? null))
+					{
+						throw new ArgumentException('Invalid template block canvas endpoint', $key);
+					}
+				}
+			}
+			$definitions[$id] = [
+				'Id' => $definition['id'] ?? null,
+				'Title' => $definition['title'] ?? null,
+				'Children' => $this->convertBlocks($definition['blocks']),
+				'Links' => $this->createLinks($definition['connections']),
+				'Contract' => $definition['contract'] ?? null,
+			];
+			if (array_key_exists('description', $definition))
+			{
+				$definitions[$id]['Description'] = $definition['description'];
+			}
+		}
+
+		return TemplateBlockDefinitionCollection::fromTemplate([[
+			self::ELEMENT_PROPERTIES => ['TemplateBlocks' => $definitions],
+		]], $this->purpose);
 	}
 
 	private function convertNodeToActivity(array $node): ?array
@@ -82,7 +187,7 @@ final class NodesToTemplate
 				return [
 					$connection['sourceBlockId'] . self::LINK_DELIMITER . $connection['sourcePortId'],
 					$connection['targetBlockId'] . self::LINK_DELIMITER . $connection['targetPortId'],
-					$connection['createdAt'],
+					$connection['createdAt'] ?? null,
 				];
 			},
 			$connections,

@@ -8,10 +8,13 @@ use Bitrix\Bizproc\Internal\AI\Agent\Generator\TemplateBuilder\ActivityRegistry;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlock;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlockCollection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentConnectionCollection;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\NewPoolTemplate;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\PoolSnapshot;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\GraphErrorCode;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Error\GraphError;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Layout\AgentBlockGeometry;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Layout\FrameGeometry;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Layout\PoolAwareLayout;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Layout\TopologyLayoutEngine;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\FrameBlockMatcher;
 use Bitrix\Main\Result;
@@ -21,11 +24,15 @@ use Bitrix\Main\Result;
  * (template.draft.add) and its dry-run (template.validate) so both verdicts are identical by construction
  * rather than by duplicated code.
  *
- * It replays the same deterministic {@see TopologyLayoutEngine} the forward converter runs and derives each
- * frame's bounding box with the same {@see FrameGeometry} primitive, so the geometry it validates is exactly
- * the geometry that will be persisted. It rejects the two geometric violations the membership validator
- * cannot see:
- *   - a non-member, non-frame block whose centre falls inside a frame (visual capture of a foreign block);
+ * It replays the same deterministic {@see PoolAwareLayout} the forward converter runs, pools of the bound graph
+ * and pools the agent adds included ({@see PoolAwareLayout::placedPools}), and derives each frame's bounding box
+ * from the same member rectangles ({@see PoolAwareLayout::memberRects}) with the same {@see FrameGeometry}
+ * primitive, so the geometry it validates is exactly the geometry that will be persisted. It rejects the geometric
+ * violations the membership validator cannot see:
+ *   - a frame whose rectangle intersects the rectangle of a pool, restored or added by the agent: the editor keeps
+ *     containers apart, so a frame around the pool, around actions of its lanes or around both is refused;
+ *   - a non-member, non-frame, non-pool block whose centre falls inside a frame (visual capture of a foreign
+ *     block; a pool is a background block, like a frame);
  *   - two frames whose rectangles intersect.
  *
  * Every error is anchored at blocks.&lt;frameIndex&gt; so the REST error mapper
@@ -34,19 +41,27 @@ use Bitrix\Main\Result;
  */
 final class FramePostLayoutChecker
 {
-	private readonly TopologyLayoutEngine $layoutEngine;
+	private readonly PoolAwareLayout $layout;
 	private readonly ActivityRegistry $activityRegistry;
 
-	public function __construct(?TopologyLayoutEngine $layoutEngine = null, ?ActivityRegistry $activityRegistry = null)
+	public function __construct(
+		?TopologyLayoutEngine $layoutEngine = null,
+		?ActivityRegistry $activityRegistry = null,
+		?NewPoolTemplate $newPoolTemplate = null,
+	)
 	{
-		$this->layoutEngine = $layoutEngine ?? new TopologyLayoutEngine();
 		$this->activityRegistry = $activityRegistry ?? new ActivityRegistry();
+		$this->layout = new PoolAwareLayout($layoutEngine, $this->activityRegistry, $newPoolTemplate);
 	}
 
+	/**
+	 * @param array<string, PoolSnapshot> $pools snapshots of the bound graph keyed by the pool id
+	 */
 	public function check(
 		AgentBlockCollection $blocks,
 		AgentConnectionCollection $connections,
 		string $path = 'blocks',
+		array $pools = [],
 	): Result
 	{
 		$result = new Result();
@@ -57,41 +72,105 @@ final class FramePostLayoutChecker
 			return $result;
 		}
 
-		$positions = $this->layoutEngine->compute($blocks, $connections);
+		$positions = $this->layout->compute($blocks, $connections, $pools);
+		$placedPools = $this->layout->placedPools($blocks, $positions, $pools);
 		$blocksById = $this->indexById($blocks);
 
 		foreach ($frames as $index => $frame)
 		{
 			$frames[$index]['rect'] = FrameGeometry::boundingBox(
-				$this->memberRects($frame['memberIds'], $positions, $blocksById),
+				$this->layout->memberRects($frame['memberIds'], $positions, $blocksById, $placedPools),
 			);
 			$frames[$index]['memberSet'] = array_fill_keys($frame['memberIds'], true);
 		}
 
-		$frameIds = [];
+		$backgroundIds = array_fill_keys(array_keys($placedPools), true);
 		foreach ($frames as $frame)
 		{
-			$frameIds[$frame['id']] = true;
+			$backgroundIds[$frame['id']] = true;
 		}
 
-		$this->addCaptureErrors($result, $frames, $frameIds, $blocks, $positions, $blocksById, $path);
+		$this->addPoolOverlapErrors($result, $frames, $placedPools, $path);
+		$this->addCaptureErrors($result, $frames, $backgroundIds, $blocks, $positions, $blocksById, $path);
 		$this->addIntersectionErrors($result, $frames, $path);
 
 		return $result;
 	}
 
 	/**
-	 * (a) A frame must not capture a foreign block: no non-member, non-frame block's centre may lie inside it.
+	 * A frame must not overlap a pool, restored or added by the agent. A frame of free blocks does not - the layout
+	 * moves them clear of the restored pools and puts the new ones below everything - so the overlap comes from
+	 * the pools or the actions of their lanes among the members. The agent does not see the lanes, so the refusal
+	 * names those members: leaving them out clears the overlap, whichever pool it is with.
+	 *
+	 * @param list<array{index: int, id: string, memberIds: list<string>, rect: array{x: int, y: int, width: int, height: int}}> $frames
+	 * @param array<string, PoolSnapshot> $pools {@see PoolAwareLayout::placedPools()}
+	 */
+	private function addPoolOverlapErrors(Result $result, array $frames, array $pools, string $path): void
+	{
+		$pinnedIds = $this->pinnedIds($pools);
+
+		foreach ($frames as $frame)
+		{
+			$removedIds = array_values(array_unique(array_filter(
+				$frame['memberIds'],
+				static fn (mixed $memberId): bool => is_string($memberId) && isset($pinnedIds[$memberId]),
+			)));
+			$removal = $removedIds === []
+				? ''
+				: ': remove ' . implode(', ', array_map(static fn (string $id): string => "'{$id}'", $removedIds));
+
+			foreach ($pools as $poolId => $pool)
+			{
+				if (FrameGeometry::rectsOverlap($frame['rect'], $pool->rect()))
+				{
+					$framePath = "{$path}.{$frame['index']}";
+					$result->addError(GraphError::at(
+						$framePath,
+						"{$framePath}: frame '{$frame['id']}' overlaps pool '{$poolId}': a frame and a pool cannot"
+							. ' overlap, so leave pools and the actions of their lanes out of memberBlockIds'
+							. $removal,
+						GraphErrorCode::FrameMembershipViolated,
+					));
+				}
+			}
+		}
+	}
+
+	/**
+	 * Ids of the pools and of the actions of their lanes.
+	 *
+	 * @param array<string, PoolSnapshot> $pools {@see PoolAwareLayout::placedPools()}
+	 * @return array<string, true>
+	 */
+	private function pinnedIds(array $pools): array
+	{
+		$pinnedIds = [];
+		foreach ($pools as $poolId => $pool)
+		{
+			$pinnedIds[(string)$poolId] = true;
+			foreach ($pool->laneMemberIds() as $memberId)
+			{
+				$pinnedIds[$memberId] = true;
+			}
+		}
+
+		return $pinnedIds;
+	}
+
+	/**
+	 * (a) A frame must not capture a foreign block: no non-member block's centre may lie inside it, except the
+	 * background blocks - frames and pools, pinned or added by the agent.
 	 *
 	 * @param list<array{index: int, id: string, memberIds: list<string>, rect: array{x: int, y: int, width: int, height: int}, memberSet: array<string, true>}> $frames
-	 * @param array<string, true> $frameIds
+	 * @param array<string, true> $backgroundIds
 	 * @param array<string, array{x: int, y: int}> $positions
 	 * @param array<string, AgentBlock> $blocksById
 	 */
 	private function addCaptureErrors(
 		Result $result,
 		array $frames,
-		array $frameIds,
+		array $backgroundIds,
 		AgentBlockCollection $blocks,
 		array $positions,
 		array $blocksById,
@@ -102,7 +181,7 @@ final class FramePostLayoutChecker
 		{
 			foreach ($blocks as $block)
 			{
-				if (isset($frameIds[$block->id]) || isset($frame['memberSet'][$block->id]))
+				if (isset($backgroundIds[$block->id]) || isset($frame['memberSet'][$block->id]))
 				{
 					continue;
 				}
@@ -182,39 +261,6 @@ final class FramePostLayoutChecker
 		}
 
 		return $frames;
-	}
-
-	/**
-	 * Member rectangles in layout space: each member's position (keyed by the raw agent block id the layout
-	 * emits, never the converted activity id) sized by its real widget type ({@see AgentBlockGeometry::measure}),
-	 * so the checked bounding box equals the one the forward converter persists. Members with an unknown
-	 * position or block are skipped.
-	 *
-	 * @param list<string> $memberIds
-	 * @param array<string, array{x: int, y: int}> $positions
-	 * @param array<string, AgentBlock> $blocksById
-	 * @return list<array{x: int, y: int, width: int, height: int}>
-	 */
-	private function memberRects(array $memberIds, array $positions, array $blocksById): array
-	{
-		$memberRects = [];
-		foreach ($memberIds as $memberId)
-		{
-			if (!isset($positions[$memberId], $blocksById[$memberId]))
-			{
-				continue;
-			}
-
-			$size = AgentBlockGeometry::measure($blocksById[$memberId], $this->activityRegistry);
-			$memberRects[] = [
-				'x' => $positions[$memberId]['x'],
-				'y' => $positions[$memberId]['y'],
-				'width' => $size['width'],
-				'height' => $size['height'],
-			];
-		}
-
-		return $memberRects;
 	}
 
 	/**

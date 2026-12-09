@@ -38,6 +38,7 @@ class Template
 	private $deleteSubTemplates = false;
 	private $unsafeDelete = false;
 	private $skipAgent = false;
+	private $validateReplicationParams = true;
 	private ?AuthorAssignmentSubject $authorSubject = null;
 	private bool $isAuthorSubjectExplicit = false;
 
@@ -79,6 +80,16 @@ class Template
 	/**
 	 * @return $this
 	 */
+	public function withSkipReplicationValidation(): self
+	{
+		$this->validateReplicationParams = false;
+
+		return $this;
+	}
+
+	/**
+	 * @return $this
+	 */
 	public function withAuthorAssignmentSubject(?AuthorAssignmentSubject $subject): self
 	{
 		$this->authorSubject = $subject;
@@ -101,6 +112,7 @@ class Template
 
 		$config = new AddConfig(
 			userId: $this->userId,
+			validateReplicationParams: $this->validateReplicationParams,
 			authorSubject: $this->resolveAuthorSubject(),
 			explicitNullCreator: array_key_exists('CREATED_BY', $fields) && $fields['CREATED_BY'] === null,
 		);
@@ -162,6 +174,7 @@ class Template
 		$config = new UpdateConfig(
 			userId: $this->userId,
 			skipAgent: $this->skipAgent,
+			validateReplicationParams: $this->validateReplicationParams,
 			authorSubject: $this->resolveAuthorSubject(),
 			explicitNullCreator: array_key_exists('CREATED_BY', $fields) && $fields['CREATED_BY'] === null,
 		);

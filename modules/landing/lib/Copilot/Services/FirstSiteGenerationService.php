@@ -148,11 +148,8 @@ class FirstSiteGenerationService
 	/**
 	 * Get first site generation id from DB.
 	 *
-	 * The table is read in keyset portions ordered by ID, so a portal without dev bypass
-	 * generations is answered by the very first portion. Dev bypass rows are skipped in PHP - the
-	 * mark lives inside the serialized DATA and is not filterable in SQL - and the cursor moves
-	 * only over them, so later portions exist on dev portals only. Cost of the portions and the
-	 * plan they get: .ai/knowledge-base/notes/ai-sites-limits-and-toggles.md.
+	 * The table is read in keyset portions ordered by ID. The index excludes company quota refusals.
+	 * Dev bypass is skipped in PHP because its mark lives in the serialized DATA.
 	 *
 	 * The selection of a portion is cached across requests, and what lands in the cache is the
 	 * portion itself - up to LOOKUP_CHUNK_SIZE rows with their DATA, not the resulting id - so a miss
@@ -179,6 +176,7 @@ class FirstSiteGenerationService
 			$query = Copilot\Model\GenerationsTable::query()
 				->setSelect(['ID', 'DATA'])
 				->where('SCENARIO', '=', $scenarioClass)
+				->where('COMPANY_QUOTA_REFUSED', false)
 				->setOrder(['ID' => 'ASC'])
 				->setLimit(self::LOOKUP_CHUNK_SIZE)
 				->setCacheTtl(self::CROSS_REQUEST_CACHE_TTL)

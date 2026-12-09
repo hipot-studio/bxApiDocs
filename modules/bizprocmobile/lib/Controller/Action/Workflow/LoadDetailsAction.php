@@ -2,6 +2,10 @@
 
 namespace Bitrix\BizprocMobile\Controller\Action\Workflow;
 
+use Bitrix\Bizproc\Api\Request\WorkflowAccessService\CanViewTimelineRequest;
+use Bitrix\Bizproc\Api\Service\WorkflowAccessService;
+use Bitrix\Bizproc\Integration\Im\WorkflowChatFeature;
+use Bitrix\Bizproc\UI\WorkflowChatView;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
 use Bitrix\Bizproc\Workflow\Task\TaskTable;
 use Bitrix\Bizproc\Workflow\WorkflowState;
@@ -11,6 +15,8 @@ use Bitrix\BizprocMobile\EntityEditor\ProcessDataProvider;
 use Bitrix\BizprocMobile\UI\CommentCounterView;
 use Bitrix\BizprocMobile\Trait\AddPublicErrorsTrait;
 use Bitrix\BizprocMobile\UI\WorkflowUserDetailView;
+use Bitrix\BizprocMobile\Workflow\Observer\WorkflowObserversReader;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\Action;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
@@ -48,11 +54,36 @@ class LoadDetailsAction extends Action
 		$workflowView = new WorkflowUserDetailView($state, $currentUserId);
 
 		$canView = $this->canUserViewWorkflow($currentUserId, $state);
-		$commentCounter = new CommentCounterView($workflowId, $currentUserId);
+
+		// The screen is asked for by identifier of a process, and the identifier of a stranger is asked for
+		// just as easily, so nothing of the discussion is collected for a user the rule of the discussion
+		// refuses: neither where it is held nor how much of it there is.
+		//
+		// Asked the way the page of the accumulated comments asks it, so that two ways into one discussion
+		// answer the same: a portal that has moved the discussion to the chat answers by the rule of the
+		// chat, and one that has not keeps the check of the old storage the numbers are still counted from.
+		$canViewComments = (new WorkflowAccessService())
+			->canViewLegacyComments(new CanViewTimelineRequest($workflowId, $currentUserId))
+			->isSuccess()
+		;
+		$commentCounter = $canViewComments
+			? new CommentCounterView($workflowId, $currentUserId)
+			: CommentCounterView::hidden()
+		;
+
+		// Nothing is created here: a process nobody has written about answers with no chat, and the chat
+		// appears on the first reading of the discussion, by the action bizproc.Workflow.Chat.get. The
+		// screen shows the numbers of the discussion from commentCounter, so the payload is asked only for
+		// what it alone answers and its counters are never built.
+		$isChatEnabled = WorkflowChatFeature::isAvailable();
+		$chat = $isChatEnabled && $canViewComments
+			? new WorkflowChatView($workflowId, $currentUserId)
+			: null
+		;
 
 		if ($workflowView->isLifeFeedProcess())
 		{
-			return [
+			$payload = [
 				'workflow' => null,
 				'editor' => $canView ? $this->getWorkflowEditor($state) : null,
 				'processEditor' => $canView ? $this->getProcessEditor($workflowView) : null,
@@ -61,23 +92,45 @@ class LoadDetailsAction extends Action
 				'isLiveFeedProcess' => true,
 				'documentId' => $state->getDocumentId(),
 				'canViewWorkflow' => $canView,
+				'isWorkflowChatEnabled' => $isChatEnabled,
+				'chatId' => $chat?->getChatId(),
+				'hasLegacyComments' => $chat?->hasLegacyComments() ?? false,
+			];
+		}
+		else
+		{
+			$payload = [
+				'workflow' => [
+					'title' => $workflowView->getTypeName(),
+					'description' => $workflowView->getDescription(),
+					'documentTitle' => $workflowView->getName(),
+				],
+				'editor' => $canView ? $this->getWorkflowEditor($state) : null,
+				'processEditor' => $canView ? $this->getProcessEditor($workflowView) : null,
+				'taskCount' => $this->getTasksCount($state->getId(), $currentUserId),
+				'commentCounter' => $commentCounter,
+				'isLiveFeedProcess' => false,
+				'documentId' => $state->getDocumentId(),
+				'canViewWorkflow' => $canView,
+				'isWorkflowChatEnabled' => $isChatEnabled,
+				'chatId' => $chat?->getChatId(),
+				'hasLegacyComments' => $chat?->hasLegacyComments() ?? false,
 			];
 		}
 
-		return [
-			'workflow' => [
-				'title' => $workflowView->getTypeName(),
-				'description' => $workflowView->getDescription(),
-				'documentTitle' => $workflowView->getName(),
-			],
-			'editor' => $canView ? $this->getWorkflowEditor($state) : null,
-			'processEditor' => $canView ? $this->getProcessEditor($workflowView) : null,
-			'taskCount' => $this->getTasksCount($state->getId(), $currentUserId),
-			'commentCounter' => $commentCounter,
-			'isLiveFeedProcess' => false,
-			'documentId' => $state->getDocumentId(),
-			'canViewWorkflow' => $canView,
-		];
+		// The reader answers null when the observers are not given to the card, and the key is then omitted.
+		$observers = $this->getObserversReader()->read($workflowId, $currentUserId);
+		if ($observers !== null)
+		{
+			$payload['observers'] = $observers;
+		}
+
+		return $payload;
+	}
+
+	private function getObserversReader(): WorkflowObserversReader
+	{
+		return ServiceLocator::getInstance()->get(WorkflowObserversReader::SERVICE_ID);
 	}
 
 	private function getDocumentName(array $complexDocumentId)

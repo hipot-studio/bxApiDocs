@@ -9,6 +9,7 @@ use Bitrix\Iblock\Infrastructure\Rest\Service\ElementReadService;
 use Bitrix\Main\Error;
 use Bitrix\Rest\V3\Attribute\DtoType;
 use Bitrix\Rest\V3\Exception\Validation\RequestValidationException;
+use Bitrix\Rest\V3\Exception\Validation\RequiredFieldInRequestException;
 use Bitrix\Rest\V3\Interaction\Response\GetResponse;
 use Bitrix\Rest\V3\Interaction\Response\ListResponse;
 use Bitrix\Rest\V3\Structure\Filtering\FilterStructure;
@@ -23,7 +24,7 @@ class Element extends AbstractController
 	): GetResponse
 	{
 		$raw = $readService->get(
-			iblockId: $request->iblock,
+			iblockId: $this->resolveGetIblockId($request),
 			elementId: (int)$request->id,
 			select: $request->select,
 		);
@@ -51,6 +52,26 @@ class Element extends AbstractController
 		$selectedFields = $request->select?->getStructuredList() ?? [];
 
 		return new ListResponse($this->getDtoMapper()->mapCollection($items, $selectedFields));
+	}
+
+	private function resolveGetIblockId(GetRequest $request): int
+	{
+		// iblock is the deprecated name of iblockId; iblockId wins when both are passed.
+		$field = $request->iblockId !== null ? 'iblockId' : 'iblock';
+		$iblockId = $request->iblockId ?? $request->iblock;
+		if ($iblockId === null)
+		{
+			throw new RequiredFieldInRequestException('iblockId');
+		}
+
+		if ($iblockId <= 0)
+		{
+			throw new RequestValidationException([
+				new Error($field . ' must be a positive integer.', $field),
+			]);
+		}
+
+		return $iblockId;
 	}
 
 	private function resolveIblockId(?FilterStructure $filter): int

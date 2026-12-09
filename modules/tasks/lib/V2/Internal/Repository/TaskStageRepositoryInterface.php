@@ -10,6 +10,8 @@ interface TaskStageRepositoryInterface
 
 	public function update(int $id, int $stageId): void;
 
+	public function updateBatch(array $ids, int $stageId, ?callable $afterUpdate = null): void;
+
 	public function upsert(int $taskId, int $stageId): int;
 
 	public function deleteById(int ...$ids): void;

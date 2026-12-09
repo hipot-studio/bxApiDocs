@@ -11,8 +11,8 @@ namespace Bitrix\Tasks\Rest\Controllers\Scrum;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\UI\PageNavigation;
-use Bitrix\Tasks\Rest\Controllers\Base;
 use Bitrix\Tasks\Scrum\Form\EntityForm;
+use Bitrix\Tasks\Scrum\Internal\EntityTable;
 use Bitrix\Tasks\Scrum\Service\BacklogService;
 use Bitrix\Tasks\Scrum\Service\EntityService;
 use Bitrix\Tasks\Scrum\Service\ItemService;
@@ -22,9 +22,44 @@ use Bitrix\Tasks\Scrum\Service\SprintService;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Tasks\Scrum\Service\TaskService;
 
-class Sprint extends Base
+class Sprint extends BaseController
 {
 	use UserTrait;
+
+	protected function getReadOnlyActions(): array
+	{
+		return [
+			'getFields',
+			'get',
+			'list',
+		];
+	}
+
+	protected function resolveGroupId(string $actionName): ?int
+	{
+		return match ($actionName)
+		{
+			'add' => $this->normalizeGroupId($this->findSourceParameter('fields.groupId')),
+			'update', 'delete', 'start' => $this->resolveGroupIdBySprint($this->findSourceParameter('id')),
+			// completeAction takes the group id, not the sprint id.
+			'complete' => $this->normalizeGroupId($this->findSourceParameter('id')),
+			default => null,
+		};
+	}
+
+	private function resolveGroupIdBySprint(mixed $sprintId): ?int
+	{
+		$sprint = $this->findSprint(is_numeric($sprintId) ? (int)$sprintId : 0);
+
+		return $sprint ? $this->normalizeGroupId($sprint->getGroupId()) : null;
+	}
+
+	private function normalizeGroupId(mixed $groupId): ?int
+	{
+		$groupId = is_numeric($groupId) ? (int)$groupId : 0;
+
+		return $groupId > 0 ? $groupId : null;
+	}
 
 	/**
 	 * Returns available fields.
@@ -232,24 +267,43 @@ class Sprint extends Base
 			return null;
 		}
 
-		$entityService = new EntityService();
-		$sprint = $entityService->getEntityById($id);
+		$sprint = $this->findSprint($id);
 
-		if (!$sprint->getId())
+		if (!$sprint)
 		{
 			$this->errorCollection->add([new Error('Sprint not found')]);
 
 			return null;
 		}
 
-		if ($sprint->getEntityType() !== EntityForm::SPRINT_TYPE)
+		$sourceGroupId = $sprint->getGroupId();
+		if (!$this->checkAccess($sourceGroupId))
 		{
-			$this->errorCollection->add([new Error('Sprint not found')]);
+			$this->errorCollection->add([new Error('Access denied')]);
 
 			return null;
 		}
 
-		if (!$this->checkAccess($sprint->getGroupId()))
+		$sprintService = new SprintService();
+
+		if (
+			(
+				array_key_exists('dateStart', $fields)
+				|| array_key_exists('dateEnd', $fields)
+			)
+			&& !$sprintService->canManageSprint($this->getUserId(), $sourceGroupId)
+		)
+		{
+			$this->errorCollection->add([new Error('Error changing sprint dates.')]);
+
+			return null;
+		}
+
+		if (
+			array_key_exists('status', $fields)
+			&& is_string($fields['status'])
+			&& !$sprintService->canManageSprint($this->getUserId(), $sourceGroupId)
+		)
 		{
 			$this->errorCollection->add([new Error('Access denied')]);
 
@@ -258,10 +312,26 @@ class Sprint extends Base
 
 		if (array_key_exists('groupId', $fields) && is_numeric($fields['groupId']))
 		{
-			$groupId = (int) $fields['groupId'];
+			$targetGroupId = (int) $fields['groupId'];
 			$itemService = new ItemService();
 
-			$isGroupUpdatingAction = ($sprint->getGroupId() !== $groupId);
+			$isGroupUpdatingAction = ($sourceGroupId !== $targetGroupId);
+
+			if (
+				$isGroupUpdatingAction
+				&& (
+					!$this->checkAccess($targetGroupId)
+					|| !$this->checkEditAccess($targetGroupId)
+					|| !$sprintService->canManageSprint($this->getUserId(), $sourceGroupId)
+					|| !$sprintService->canManageSprint($this->getUserId(), $targetGroupId)
+				)
+			)
+			{
+				$this->errorCollection->add([new Error('Access denied')]);
+
+				return null;
+			}
+
 			$hasSprintItems = (!empty($itemService->getItemIdsByEntityId($sprint->getId())));
 
 			if ($isGroupUpdatingAction && $hasSprintItems)
@@ -270,8 +340,7 @@ class Sprint extends Base
 
 				return null;
 			}
-
-			$sprint->setGroupId($groupId);
+			$sprint->setGroupId($targetGroupId);
 		}
 
 		if (array_key_exists('name', $fields) && is_string($fields['name']))
@@ -338,8 +407,6 @@ class Sprint extends Base
 			$sprint->setDateEnd(DateTime::createFromTimestamp($dateEnd));
 		}
 
-		$sprintService = new SprintService();
-
 		if (array_key_exists('status', $fields) && is_string($fields['status']))
 		{
 			$availableStatuses = [
@@ -396,16 +463,9 @@ class Sprint extends Base
 			return null;
 		}
 
-		$entityService = new EntityService();
-		$sprint = $entityService->getEntityById($id);
+		$sprint = $this->findSprint($id);
 
-		if (!$sprint->getId())
-		{
-			$this->errorCollection->add([new Error('Sprint not found')]);
-
-			return null;
-		}
-		if ($sprint->getEntityType() !== EntityForm::SPRINT_TYPE)
+		if (!$sprint)
 		{
 			$this->errorCollection->add([new Error('Sprint not found')]);
 
@@ -413,6 +473,15 @@ class Sprint extends Base
 		}
 
 		if (!$this->checkAccess($sprint->getGroupId()))
+		{
+			$this->errorCollection->add([new Error('Access denied')]);
+
+			return null;
+		}
+
+		$sprintService = new SprintService($this->getUserId());
+
+		if (!$sprintService->canManageSprint($this->getUserId(), $sprint->getGroupId()))
 		{
 			$this->errorCollection->add([new Error('Access denied')]);
 
@@ -450,7 +519,6 @@ class Sprint extends Base
 			}
 		}
 
-		$sprintService = new SprintService();
 		if (!$sprintService->removeSprint($sprint))
 		{
 			$this->errorCollection->add([new Error('Sprint not deleted')]);
@@ -475,17 +543,9 @@ class Sprint extends Base
 			return null;
 		}
 
-		$entityService = new EntityService();
-		$sprint = $entityService->getEntityById($id);
+		$sprint = $this->findSprint($id);
 
-		if (!$sprint->getId())
-		{
-			$this->errorCollection->add([new Error('Sprint not found')]);
-
-			return null;
-		}
-
-		if ($sprint->getEntityType() !== EntityForm::SPRINT_TYPE)
+		if (!$sprint)
 		{
 			$this->errorCollection->add([new Error('Sprint not found')]);
 
@@ -623,7 +683,28 @@ class Sprint extends Base
 		PageNavigation $nav = null
 	)
 	{
-		$filter['=ENTITY_TYPE'] = EntityForm::SPRINT_TYPE;
+		$readableGroupIds = $this->getReadableGroupIds(
+			EntityTable::query()
+				->setSelect(['GROUP_ID'])
+				->setDistinct()
+				->setFilter([
+					$filter,
+					'=ENTITY_TYPE' => EntityForm::SPRINT_TYPE,
+				])
+		);
+		if (empty($readableGroupIds))
+		{
+			$nav?->setRecordCount($nav->getOffset());
+
+			return [];
+		}
+
+		// The filter of the request is nested, so its LOGIC cannot reach the conditions next to it.
+		$filter = [
+			$filter,
+			'=ENTITY_TYPE' => EntityForm::SPRINT_TYPE,
+			'@GROUP_ID' => $readableGroupIds,
+		];
 
 		$queryResult = (new EntityService($this->getUserId()))->getList($nav, $filter, $select, $order);
 

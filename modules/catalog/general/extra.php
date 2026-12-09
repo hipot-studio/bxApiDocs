@@ -147,6 +147,21 @@ class CAllExtra
 					$arMsg[] = array('id' => 'NAME', 'text' => Loc::getMessage('CAT_EXTRA_ERROR_NONAME'));
 					$boolResult = false;
 				}
+				else
+				{
+					$validationResult = new \Bitrix\Main\ORM\Data\Result();
+					Catalog\ExtraTable::getEntity()->getField('NAME')->validateValue(
+						$arFields['NAME'],
+						['ID' => $ID],
+						$arFields,
+						$validationResult,
+					);
+					foreach ($validationResult->getErrorMessages() as $message)
+					{
+						$arMsg[] = ['id' => 'NAME', 'text' => $message];
+						$boolResult = false;
+					}
+				}
 			}
 			if (array_key_exists('PERCENTAGE', $arFields))
 			{

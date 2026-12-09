@@ -24,8 +24,8 @@ final class CloudSharedVerifier
 	private const ISS = 'vibecode';
 	private const ALGORITHM = 'ES256';
 	private const VERIFY_LEEWAY_SECONDS = 60;
-	// Large enough to switch JWT time-claim checks off when only the signature verdict is needed.
-	private const IGNORE_TIME_LEEWAY_SECONDS = 315360000;
+	private const SIGNATURE_MISMATCH_MESSAGE = 'Signature verification failed';
+	private const UNUSABLE_KEY_MESSAGE_PREFIX = 'OpenSSL error:';
 
 	public function __construct(
 		private readonly CloudSharedKeyStore $keyStore = new CloudSharedKeyStore(),
@@ -87,8 +87,7 @@ final class CloudSharedVerifier
 		}
 		catch (IncomingJwtInvalidException $verifyError)
 		{
-			// Signature mismatch is the only rotation signal we get: refetch once and retry.
-			if (!$this->isSignatureMismatch($jwt, $publicKey))
+			if (!$this->isKeyRotationSignal($verifyError))
 			{
 				throw $verifyError;
 			}
@@ -107,23 +106,23 @@ final class CloudSharedVerifier
 		return $payload;
 	}
 
-	/**
-	 * JWT::decode reports a bad signature and stale time claims with the same exception type,
-	 * so a second pass with time checks off tells the two apart: only the former means the
-	 * stored key may be outdated.
-	 */
-	private function isSignatureMismatch(string $jwt, string $publicKey): bool
+	private function isKeyRotationSignal(IncomingJwtInvalidException $verifyError): bool
 	{
-		try
-		{
-			$this->decode($jwt, $publicKey, self::IGNORE_TIME_LEEWAY_SECONDS);
+		$previous = $verifyError->getPrevious();
 
-			return false;
-		}
-		catch (IncomingJwtInvalidException)
-		{
-			return true;
-		}
+		return $this->isSignatureMismatch($previous) || $this->isStoredKeyUnusable($previous);
+	}
+
+	private function isSignatureMismatch(?\Throwable $decodeError): bool
+	{
+		return $decodeError instanceof \UnexpectedValueException
+			&& $decodeError->getMessage() === self::SIGNATURE_MISMATCH_MESSAGE;
+	}
+
+	private function isStoredKeyUnusable(?\Throwable $decodeError): bool
+	{
+		return $decodeError instanceof \DomainException
+			&& str_starts_with($decodeError->getMessage(), self::UNUSABLE_KEY_MESSAGE_PREFIX);
 	}
 
 	private function decode(string $jwt, string $publicKey, int $leeway): object

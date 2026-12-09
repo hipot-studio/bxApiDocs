@@ -3,18 +3,80 @@
 namespace Bitrix\Tasks\Rest\Controllers\Scrum;
 
 use Bitrix\Main\Error;
+use Bitrix\Tasks\Kanban\StageDeletionService;
 use Bitrix\Tasks\Kanban\StagesTable;
-use Bitrix\Tasks\Kanban\TaskStageTable;
-use Bitrix\Tasks\Rest\Controllers\Base;
-use Bitrix\Tasks\Scrum\Form\EntityForm;
-use Bitrix\Tasks\Scrum\Service\EntityService;
+use Bitrix\Tasks\Access\TaskStageAccessService;
 use Bitrix\Tasks\Scrum\Service\KanbanService;
-use Bitrix\Tasks\Scrum\Service\SprintService;
 use Bitrix\Tasks\V2\Public\Command\Task\Kanban\AddTaskStageRelationCommand;
 
-class Kanban extends Base
+class Kanban extends BaseController
 {
 	use UserTrait;
+
+	/**
+	 * Stages of the scrum board already read in this request, keyed by id; false means not found.
+	 *
+	 * @var array<int, array|false>
+	 */
+	private array $sprintStages = [];
+
+	protected function getReadOnlyActions(): array
+	{
+		return [
+			'getFields',
+			'getStages',
+		];
+	}
+
+	protected function resolveGroupId(string $actionName): ?int
+	{
+		return match ($actionName)
+		{
+			'addstage' => $this->resolveGroupIdBySprint($this->findSourceParameter('fields.sprintId')),
+			'updatestage', 'deletestage' => $this->resolveGroupIdByStage($this->findSourceParameter('stageId')),
+			'addtask', 'deletetask' => $this->resolveGroupIdBySprint($this->findSourceParameter('sprintId')),
+			default => null,
+		};
+	}
+
+	private function resolveGroupIdBySprint(mixed $sprintId): ?int
+	{
+		$sprint = $this->findSprint(is_numeric($sprintId) ? (int)$sprintId : 0);
+		$groupId = $sprint ? $sprint->getGroupId() : 0;
+
+		return $groupId > 0 ? $groupId : null;
+	}
+
+	private function resolveGroupIdByStage(mixed $stageId): ?int
+	{
+		$stage = $this->findSprintStage(is_numeric($stageId) ? (int)$stageId : 0);
+
+		return $stage ? $this->resolveGroupIdBySprint($stage['ENTITY_ID']) : null;
+	}
+
+	/**
+	 * Stage of the request, null when the id belongs to a stage of another work mode.
+	 */
+	private function findSprintStage(int $stageId): ?array
+	{
+		if ($stageId <= 0)
+		{
+			return null;
+		}
+
+		if (!array_key_exists($stageId, $this->sprintStages))
+		{
+			$this->sprintStages[$stageId] = StagesTable::getList([
+				'select' => ['ID', 'ENTITY_ID', 'SYSTEM_TYPE'],
+				'filter' => [
+					'=ID' => $stageId,
+					'=ENTITY_TYPE' => StagesTable::WORK_MODE_ACTIVE_SPRINT,
+				],
+			])->fetch();
+		}
+
+		return $this->sprintStages[$stageId] ?: null;
+	}
 
 	/**
 	 * Returns available stage fields.
@@ -60,11 +122,9 @@ class Kanban extends Base
 			return null;
 		}
 
-		$sprintService = new SprintService();
+		$sprint = $this->findSprint($sprintId);
 
-		$sprint = $sprintService->getSprintById($sprintId);
-
-		if (!$sprint->getId())
+		if (!$sprint)
 		{
 			$this->errorCollection->add([new Error('Sprint not found')]);
 
@@ -144,11 +204,10 @@ class Kanban extends Base
 			return null;
 		}
 
-		$entityService = new EntityService();
 		$kanbanService = new KanbanService();
 
-		$sprint = $entityService->getEntityById($sprintId);
-		if (!$sprint->getId() || $sprint->getEntityType() !== EntityForm::SPRINT_TYPE)
+		$sprint = $this->findSprint($sprintId);
+		if (!$sprint)
 		{
 			$this->errorCollection->add([new Error('Sprint not found')]);
 
@@ -200,82 +259,80 @@ class Kanban extends Base
 
 		try
 		{
-			$queryObject = StagesTable::getById($stageId);
-			if ($stage = $queryObject->fetch())
-			{
-				$sprintId = $stage['ENTITY_ID'];
-
-				$sprintService = new SprintService();
-
-				$sprint = $sprintService->getSprintById($sprintId);
-
-				if (!$sprint->getId() || !$this->checkAccess($sprint->getGroupId()))
-				{
-					$this->errorCollection->add([new Error('Access denied')]);
-
-					return false;
-				}
-
-				$updatedFields = [];
-
-				if (array_key_exists('name', $fields) && is_string($fields['name']))
-				{
-					$updatedFields['TITLE'] = $fields['name'];
-				}
-
-				if (array_key_exists('sprintId', $fields) && is_numeric($fields['sprintId']))
-				{
-					$newSprint = $sprintService->getSprintById($fields['sprintId']);
-					if (!$newSprint->getId() || !$this->checkAccess($newSprint->getGroupId()))
-					{
-						$this->errorCollection->add([new Error('Incorrect sprintId value')]);
-
-						return false;
-					}
-
-					$updatedFields['ENTITY_ID'] = $newSprint->getId();
-				}
-
-				if (array_key_exists('color', $fields) && is_string($fields['color']))
-				{
-					$updatedFields['COLOR'] = $fields['color'];
-				}
-
-				if (array_key_exists('sort', $fields) && is_numeric($fields['sort']))
-				{
-					$updatedFields['SORT'] = $fields['sort'];
-				}
-
-				$availableTypes = [
-					StagesTable::SYS_TYPE_NEW,
-					StagesTable::SYS_TYPE_PROGRESS,
-					StagesTable::SYS_TYPE_FINISH,
-				];
-				if (array_key_exists('type', $fields) && in_array($fields['type'], $availableTypes, true))
-				{
-					$updatedFields['SYSTEM_TYPE'] = $fields['type'];
-				}
-
-				if ($updatedFields)
-				{
-					$result = StagesTable::update($stage['ID'], $updatedFields);
-
-					if (!$result->isSuccess())
-					{
-						$this->errorCollection->setError(new Error('System error'));
-
-						return false;
-					}
-				}
-
-				return true;
-			}
-			else
+			$stage = $this->findSprintStage($stageId);
+			if (!$stage)
 			{
 				$this->errorCollection->setError(new Error('Stage not found'));
 
 				return false;
 			}
+
+			$sprint = $this->findSprint((int)$stage['ENTITY_ID']);
+
+			if (!$sprint || !$this->checkAccess($sprint->getGroupId()))
+			{
+				$this->errorCollection->add([new Error('Access denied')]);
+
+				return false;
+			}
+
+			$updatedFields = [];
+
+			if (array_key_exists('name', $fields) && is_string($fields['name']))
+			{
+				$updatedFields['TITLE'] = $fields['name'];
+			}
+
+			if (array_key_exists('sprintId', $fields) && is_numeric($fields['sprintId']))
+			{
+				$newSprint = $this->findSprint((int)$fields['sprintId']);
+				if (
+					!$newSprint
+					|| !$this->checkAccess($newSprint->getGroupId())
+					|| !$this->checkEditAccess($newSprint->getGroupId())
+				)
+				{
+					$this->errorCollection->add([new Error('Incorrect sprintId value')]);
+
+					return false;
+				}
+
+				$updatedFields['ENTITY_ID'] = $newSprint->getId();
+			}
+
+			if (array_key_exists('color', $fields) && is_string($fields['color']))
+			{
+				$updatedFields['COLOR'] = $fields['color'];
+			}
+
+			if (array_key_exists('sort', $fields) && is_numeric($fields['sort']))
+			{
+				$updatedFields['SORT'] = $fields['sort'];
+			}
+
+			$availableTypes = [
+				StagesTable::SYS_TYPE_NEW,
+				StagesTable::SYS_TYPE_PROGRESS,
+				StagesTable::SYS_TYPE_FINISH,
+			];
+			if (array_key_exists('type', $fields) && in_array($fields['type'], $availableTypes, true))
+			{
+				$updatedFields['SYSTEM_TYPE'] = $fields['type'];
+			}
+
+			if ($updatedFields)
+			{
+				$result = StagesTable::update($stage['ID'], $updatedFields);
+
+				if (!$result->isSuccess())
+				{
+					$this->errorCollection->setError(new Error('System error'));
+
+					return false;
+				}
+			}
+
+			return true;
 		}
 		catch (\Exception $exception)
 		{
@@ -303,70 +360,59 @@ class Kanban extends Base
 
 		try
 		{
-			$queryObject = StagesTable::getById($stageId);
-			if ($stage = $queryObject->fetch())
-			{
-				$sprintId = $stage['ENTITY_ID'];
-
-				$sprintService = new SprintService();
-
-				$sprint = $sprintService->getSprintById($sprintId);
-
-				if (!$sprint->getId() || !$this->checkAccess($sprint->getGroupId()))
-				{
-					$this->errorCollection->add([new Error('Access denied')]);
-
-					return false;
-				}
-
-				$queryObject = TaskStageTable::getList([
-					'select' => ['TASK_ID'],
-					'filter' => [
-						'STAGE_ID' => $stage['ID'],
-						'=STAGE.ENTITY_ID' => $sprint->getId(),
-						'=STAGE.ENTITY_TYPE' => StagesTable::WORK_MODE_ACTIVE_SPRINT,
-					]
-				]);
-				if ($queryObject->fetch())
-				{
-					$this->errorCollection->add([new Error('Stage has tasks')]);
-
-					return false;
-				}
-				else
-				{
-					if ($stage['SYSTEM_TYPE'] == StagesTable::SYS_TYPE_NEW)
-					{
-						$result = StagesTable::update($stage['ID'], ['SYSTEM_TYPE' => '']);
-						if (!$result->isSuccess())
-						{
-							$this->errorCollection->setError(new Error('System error'));
-
-							return false;
-						}
-					}
-
-					StagesTable::setWorkMode(StagesTable::WORK_MODE_ACTIVE_SPRINT);
-
-					$res = StagesTable::delete($stage['ID'], $sprint->getId());
-					if ($res && $res->isSuccess())
-					{
-						return true;
-					}
-					else
-					{
-						$this->errorCollection->setError(new Error('System error'));
-
-						return false;
-					}
-				}
-			}
-			else
+			$stage = $this->findSprintStage($stageId);
+			if (!$stage)
 			{
 				$this->errorCollection->setError(new Error('Stage not found'));
 
 				return false;
 			}
+
+			$sprint = $this->findSprint((int)$stage['ENTITY_ID']);
+
+			if (!$sprint || !$this->checkAccess($sprint->getGroupId()))
+			{
+				$this->errorCollection->add([new Error('Access denied')]);
+
+				return false;
+			}
+
+			$result = (new StageDeletionService())->deleteIfEmpty(
+				(int)$stage['ID'],
+				$sprint->getId(),
+				StagesTable::WORK_MODE_ACTIVE_SPRINT,
+				function (array $lockedStage): bool {
+					$lockedSprint = $this->findSprint((int)$lockedStage['ENTITY_ID']);
+					if ($lockedSprint === null)
+					{
+						return false;
+					}
+
+					$groupId = $lockedSprint->getGroupId();
+
+					return $this->checkEditAccess($groupId) && $this->checkAccess($groupId);
+				},
+			);
+			if ($result->isSuccess())
+			{
+				return true;
+			}
+
+			$errorCode = $result->getError()?->getCode();
+			if ($errorCode === StageDeletionService::ERROR_NOT_EMPTY)
+			{
+				$this->errorCollection->add([new Error('Stage has tasks')]);
+			}
+			elseif ($errorCode === StageDeletionService::ERROR_ACCESS_DENIED)
+			{
+				$this->errorCollection->add([new Error('Access denied')]);
+			}
+			else
+			{
+				$this->errorCollection->setError(new Error('System error'));
+			}
+
+			return false;
 		}
 		catch (\Exception $exception)
 		{
@@ -414,11 +460,9 @@ class Kanban extends Base
 			return false;
 		}
 
-		$sprintService = new SprintService();
+		$sprint = $this->findSprint($sprintId);
 
-		$sprint = $sprintService->getSprintById($sprintId);
-
-		if (!$sprint->getId())
+		if (!$sprint)
 		{
 			$this->errorCollection->add([new Error('Sprint not found')]);
 
@@ -432,8 +476,8 @@ class Kanban extends Base
 			return false;
 		}
 
-		$queryObject = StagesTable::getById($stageId);
-		if (!$queryObject->fetch())
+		$stage = $this->findSprintStage($stageId);
+		if (!$stage || (int)$stage['ENTITY_ID'] !== $sprint->getId())
 		{
 			$this->errorCollection->add([new Error('Stage not found')]);
 
@@ -452,6 +496,13 @@ class Kanban extends Base
 		if (!$queryObject->fetch())
 		{
 			$this->errorCollection->add([new Error('Task not found. The task must be with GROUP_ID')]);
+
+			return false;
+		}
+
+		if (!(new TaskStageAccessService())->canMove($this->getUserId(), $taskId))
+		{
+			$this->errorCollection->add([new Error('Access denied')]);
 
 			return false;
 		}
@@ -497,11 +548,9 @@ class Kanban extends Base
 			return false;
 		}
 
-		$sprintService = new SprintService();
+		$sprint = $this->findSprint($sprintId);
 
-		$sprint = $sprintService->getSprintById($sprintId);
-
-		if (!$sprint->getId())
+		if (!$sprint)
 		{
 			$this->errorCollection->add([new Error('Sprint not found')]);
 

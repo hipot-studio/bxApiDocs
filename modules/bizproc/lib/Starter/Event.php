@@ -11,6 +11,7 @@ final class Event
 	protected ?Document $document = null;
 	protected int $eventType = \CBPDocumentEventType::None;  // new type: event?
 	protected int $userId = 0;
+	protected ?string $selectionKey = null;
 
 	public function __construct(
 		protected string $triggerName = '',
@@ -89,6 +90,18 @@ final class Event
 		{
 			$this->userId = $userId;
 		}
+
+		return $this;
+	}
+
+	public function getSelectionKey(): ?string
+	{
+		return $this->selectionKey;
+	}
+
+	public function setSelectionKey(?string $selectionKey): self
+	{
+		$this->selectionKey = $selectionKey;
 
 		return $this;
 	}

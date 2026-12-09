@@ -20,9 +20,27 @@ final class TemplatePersistAccessService
 		private readonly WorkflowTemplateHistoryService $historyService = new WorkflowTemplateHistoryService(),
 	) {}
 
-	public function canPersist(int $templateId, array $documentType, int $userId, bool $publish): bool
+	public function canPersist(
+		int $templateId,
+		array $documentType,
+		int $userId,
+		bool $publish,
+		array $fields = [],
+	): bool
 	{
 		$template = $this->getTemplateAccessInfo($templateId);
+		if ($templateId > 0 && $template === null)
+		{
+			return false;
+		}
+
+		$resultType = \CBPWorkflowTemplateLoader::getLoader()->getTemplateType($fields, $templateId);
+		$robotTypes = [WorkflowTemplateType::Robots->value, WorkflowTemplateType::CustomRobots->value];
+		if ($template === null && in_array($resultType, $robotTypes, true))
+		{
+			return false;
+		}
+
 		if ($template !== null)
 		{
 			if (!\CBPHelper::isEqualDocument($template['documentType'], $documentType))
@@ -36,6 +54,16 @@ final class TemplatePersistAccessService
 					? $this->templateAccessService->canPublish($templateId, $userId, $documentType)
 					: $this->templateAccessService->canEdit($templateId, $userId, $documentType);
 			}
+
+			if (in_array($template['type'], $robotTypes, true) || in_array($resultType, $robotTypes, true))
+			{
+				return \CBPDocument::CanUserOperateDocumentType(
+					\CBPCanUserOperateOperation::CreateAutomation,
+					$userId,
+					$documentType,
+					['DocumentStatus' => $template['documentStatus']],
+				);
+			}
 		}
 
 		return $this->workflowAccessService->canCreateWorkflow($documentType, $userId);
@@ -48,7 +76,16 @@ final class TemplatePersistAccessService
 		return $template !== null && \CBPHelper::isEqualDocument($template['documentType'], $documentType);
 	}
 
-	/** @return array{documentType: string[], isNodes: bool, inHistory: bool}|null */
+	/**
+	 * A catalogue template of the node editor: the stored row is a Nodes one and carries a system code.
+	 * Classic rows stamped with a system code (REST applications) are not catalogue ones.
+	 */
+	public function isSystemNodesTemplate(int $templateId): bool
+	{
+		return $this->getTemplateAccessInfo($templateId)['isSystemNodes'] ?? false;
+	}
+
+	/** @return array{documentType: string[], isNodes: bool, isSystemNodes: bool, inHistory: bool}|null */
 	public function getTemplateAccessInfo(int $templateId): ?array
 	{
 		if ($templateId <= 0)
@@ -62,7 +99,7 @@ final class TemplatePersistAccessService
 		}
 
 		$row = WorkflowTemplateTable::query()
-			->setSelect(['TYPE', 'SYSTEM_CODE', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
+			->setSelect(['TYPE', 'SYSTEM_CODE', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE', 'DOCUMENT_STATUS'])
 			->where('ID', $templateId)
 			->setLimit(1)
 			->fetch()
@@ -70,7 +107,10 @@ final class TemplatePersistAccessService
 
 		$this->templateAccessInfo[$templateId] = $row ? [
 			'documentType' => [(string)$row['MODULE_ID'], (string)$row['ENTITY'], (string)$row['DOCUMENT_TYPE']],
+			'documentStatus' => (string)$row['DOCUMENT_STATUS'],
+			'type' => $row['TYPE'],
 			'isNodes' => $row['TYPE'] === WorkflowTemplateType::Nodes->value,
+			'isSystemNodes' => $row['TYPE'] === WorkflowTemplateType::Nodes->value && $row['SYSTEM_CODE'] !== null,
 			'inHistory' => $this->historyService->isTemplateRowInHistory($row),
 		] : null;
 

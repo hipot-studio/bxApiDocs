@@ -75,10 +75,10 @@ class TaskListResponse
 
 		if ($this->shouldBeReturned('creator'))
 		{
-			$result['creatorId'] = $task->getCreatorId();
 			$result['creator'] = $task->creator === null ? null : [
 				'id' => $task->creator->id,
 				'name' => $task->creator->name,
+				'isDeleted' => $task->creator->isDeleted,
 			];
 		}
 

@@ -162,6 +162,8 @@ final class ProcessDataCatalogService
 	): array
 	{
 		$references = [];
+		// Definitions are design-time metadata; only materialized activities are executable sources.
+		unset($template[0]['Properties']['TemplateBlocks']);
 
 		foreach (ActivityUsageAnalyzer::collectTemplateActivities($template) as $activity)
 		{

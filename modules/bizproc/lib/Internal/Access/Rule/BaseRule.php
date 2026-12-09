@@ -51,6 +51,12 @@ class BaseRule extends AbstractRule
 	 */
 	private function checkScope(string $permissionId, ?AccessibleItem $item): bool
 	{
+		$isAgentLaunch = (int)$permissionId === PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH;
+		if ($isAgentLaunch && ($item === null || (int)$item->getId() <= 0))
+		{
+			return false;
+		}
+
 		$scope = $this->user->getPermissionMulti($permissionId);
 		if (!$scope)
 		{
@@ -87,6 +93,11 @@ class BaseRule extends AbstractRule
 		if (!$ownGranted)
 		{
 			return false;
+		}
+
+		if ($isAgentLaunch)
+		{
+			return $this->controller->agentLaunchAuthorship()->isOwn($templateId, $this->user->getUserId());
 		}
 
 		return $this->controller->authorship()->isOwn($templateId, $this->user->getUserId());

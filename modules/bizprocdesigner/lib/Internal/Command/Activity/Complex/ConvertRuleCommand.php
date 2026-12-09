@@ -11,7 +11,6 @@ use Bitrix\Bizproc\Internal\Service\Activity\ComplexActivityService;
 use Bitrix\Bizproc\Internal\Service\Activity\UnifiedPanelDescriptorProvider;
 use Bitrix\Bizproc\Internal\Service\Container as BizprocContainer;
 use Bitrix\Bizproc\Public\Activity\Interface\NodeFilterAdditionalResultProvider;
-use Bitrix\Bizproc\Public\Activity\Interface\NodeFilterMetadataProvider;
 use Bitrix\Bizproc\Public\Activity\Structure\FlowDirectedActivity;
 use Bitrix\Bizproc\Public\Service\Activity\ActivityNameGeneratorService;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\PortRuleDto;
@@ -19,12 +18,15 @@ use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ActionExpres
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\BaseSettingsExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ConditionExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ConstructionDto;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\LoopExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\OutputExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Enum\ConstructionType;
 use Bitrix\BizprocDesigner\Internal\Command\AbstractCommand;
 use Bitrix\BizprocDesigner\Internal\Entity\ActivityData;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsPayload;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\ConditionConstructionConverter;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\LoopActivityData;
+use Bitrix\BizprocDesigner\Internal\Service\NodeFilter\FilterSettingsBuilder;
 use Bitrix\BizprocDesigner\Internal\Trait\NodeActionResolver;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -107,6 +109,8 @@ class ConvertRuleCommand extends AbstractCommand
 
 	private ?bool $conditionBelongsToNodeProperty = null;
 
+	private ?LoopActivityData $loopActivityData = null;
+
 	/**
 	 * @param ActivityData $activity
 	 * @param array<string, PortRuleDto> $portRuleDtoDictionary
@@ -176,6 +180,8 @@ class ConvertRuleCommand extends AbstractCommand
 					'Rules are not filled for port: ' . $containerKey,
 					self::ERR_RULES_NOT_FILLED,
 				);
+				// The refusals of the rules themselves, each addressed to its construction, go along with it.
+				array_push($this->errors, ...$result->getErrors());
 
 				return false;
 			}
@@ -203,6 +209,8 @@ class ConvertRuleCommand extends AbstractCommand
 					'Rules are not filled for relation port: ' . $portId,
 					self::ERR_RELATION_RULES_NOT_FILLED,
 				);
+				// The refusals of the rules themselves, each addressed to its construction, go along with it.
+				array_push($this->errors, ...$result->getErrors());
 
 				return false;
 			}
@@ -265,6 +273,11 @@ class ConvertRuleCommand extends AbstractCommand
 	protected function execute(): Result|ConvertRuleCommandResult
 	{
 		$this->initializeOccupiedReturnPropertyIds();
+		$this->loopActivityData = new LoopActivityData(
+			$this->nameGeneratorService,
+			[...$this->portRuleDtoDictionary, ...$this->relationPortRuleDtoDictionary],
+			[$this->activity->name],
+		);
 
 		foreach ($this->portRuleDtoDictionary as $containerKey => $portRule)
 		{
@@ -385,10 +398,10 @@ class ConvertRuleCommand extends AbstractCommand
 
 		foreach ($portRuleCollection->rules as $rule)
 		{
-			/** @var ?ActivityData $inputActivity */
-			$inputActivity = null;
-			/** @var ?ActivityData $prevActivity */
-			$prevActivity = null;
+			$hostChain = new RuleChildChain();
+			// Every construction below the loop of the group is a child of the loop instead of the host.
+			$chain = $hostChain;
+			$loop = null;
 			$previousFilterId = null;
 
 			$constructions = $rule->constructions;
@@ -504,15 +517,25 @@ class ConvertRuleCommand extends AbstractCommand
 					$currentActivity = $this->processIfConditionExpression((int)$position, $constructions);
 				}
 
+				if ($construction->constructionType === ConstructionType::LOOP && $expression instanceof LoopExpressionDto)
+				{
+					// A second loop of a group is refused by the validation; a payload bypassing it gets one.
+					if ($loop === null)
+					{
+						$loop = $this->startLoop($expression, $hostChain);
+						$chain = $loop['body'];
+					}
+
+					continue;
+				}
+
 				if ($expression instanceof OutputExpressionDto)
 				{
-					$outputActivity = $prevActivity;
+					$outputActivity = $loop['activity'] ?? $hostChain->getLast();
 					if (!$outputActivity)
 					{
 						$outputActivity = $this->makeStubOutputActivity();
-
-						$this->childrenActivities[] = $outputActivity->toArray();
-						$inputActivity ??= $outputActivity;
+						$hostChain->add($outputActivity);
 					}
 
 					$this->processOutputExpression($expression, $outputActivity);
@@ -531,21 +554,21 @@ class ConvertRuleCommand extends AbstractCommand
 						);
 					}
 
-					if ($prevActivity)
-					{
-						$this->links[] = ["$prevActivity->name:o0", "$currentActivity->name:i0"];
-					}
-
-					$prevActivity = $currentActivity;
-					$inputActivity ??= $currentActivity;
-
-					$this->childrenActivities[] = $currentActivity->toArray();
+					$chain->append($currentActivity);
 				}
 			}
 
-			if ($inputActivity)
+			if ($loop !== null)
 			{
-				$inputActivities[] = $inputActivity;
+				$this->finishLoop($loop, $hostChain);
+			}
+
+			$this->childrenActivities = [...$this->childrenActivities, ...$hostChain->getChildren()];
+			$this->links = [...$this->links, ...$hostChain->getLinks()];
+
+			if ($hostChain->getFirst())
+			{
+				$inputActivities[] = $hostChain->getFirst();
 			}
 		}
 
@@ -858,7 +881,11 @@ class ConvertRuleCommand extends AbstractCommand
 		?string $previousFilterId,
 	): ?string
 	{
-		$filterSettings = $this->extractFilterSettings($construction, $expression, $previousFilterId);
+		$filterSettings = (new FilterSettingsBuilder())->build(
+			$expression->activityData ?? [],
+			$construction->id,
+			$previousFilterId,
+		);
 		if ($filterSettings === null)
 		{
 			return null;
@@ -886,81 +913,6 @@ class ConvertRuleCommand extends AbstractCommand
 			...$this->baseSettingsProperties,
 			...BaseSettingsPayload::extractHostMergedProperties($expression),
 		];
-	}
-
-	private function extractFilterSettings(
-		ConstructionDto $construction,
-		ActionExpressionDto $expression,
-		?string $previousFilterId,
-	): ?array
-	{
-		$activityData = $expression->activityData ?? [];
-		$activityType = (string)($activityData['Type'] ?? '');
-		if (!self::isNodeFilterBackingActivity($activityType))
-		{
-			return null;
-		}
-
-		$properties = is_array($activityData['Properties'] ?? null) ? $activityData['Properties'] : [];
-		$conditions = is_array($properties['DynamicFilterFields'] ?? null)
-			? $properties['DynamicFilterFields']
-			: ['items' => []];
-		$filterId = is_string($activityData['Name'] ?? null) && $activityData['Name'] !== ''
-			? $activityData['Name']
-			: $construction->id;
-
-		$externalSourceKey = self::extractExternalSourceKey($properties);
-		$isChained = $previousFilterId && $externalSourceKey === '';
-
-		$filterSettings = [
-			'id' => $filterId,
-			'targetEntityTypeId' => (int)($properties['DynamicTypeId'] ?? 0),
-			// An external source is resolved from the root document of the node alone, so it takes no
-			// preceding filter as its source however late in the rule it stands.
-			'sourceMode' => $isChained ? 'filter' : 'workflow',
-			'conditions' => $conditions,
-		];
-
-		if ($externalSourceKey !== '')
-		{
-			$filterSettings['targetEntityKey'] = $externalSourceKey;
-		}
-
-		if ($isChained)
-		{
-			$filterSettings['sourceFilterId'] = $previousFilterId;
-		}
-
-		return $filterSettings;
-	}
-
-	/**
-	 * Key of a source outside CRM, as the filter card writes it. A numeric key names a CRM entity type
-	 * and travels in `targetEntityTypeId` alone, the way settings saved before the key existed do.
-	 */
-	private static function extractExternalSourceKey(array $properties): string
-	{
-		$key = is_string($properties['DynamicEntityKey'] ?? null)
-			? trim($properties['DynamicEntityKey'])
-			: ''
-		;
-
-		return is_numeric($key) ? '' : $key;
-	}
-
-	private static function isNodeFilterBackingActivity(string $activityType): bool
-	{
-		if ($activityType === '')
-		{
-			return false;
-		}
-
-		if (!\CBPRuntime::getRuntime()->includeActivityFile($activityType))
-		{
-			return false;
-		}
-
-		return is_subclass_of('CBP' . $activityType, NodeFilterMetadataProvider::class, true);
 	}
 
 	private function extractFilterReturnProperty(ActionExpressionDto $expression, string $filterId): ?array
@@ -1470,6 +1422,75 @@ class ConvertRuleCommand extends AbstractCommand
 			'Properties' => $conditionProperties,
 			'Activated' => 'Y',
 		]);
+	}
+
+	/**
+	 * The loop child of a group, linked from the construction above it. Its exit condition is its first child,
+	 * built exactly as a "Condition" block of the group; the body the constructions below the loop are
+	 * collected into starts on the negative branch of that check.
+	 *
+	 * @return array{activity: ActivityData, index: int, check: ?ActivityData, body: RuleChildChain}
+	 */
+	private function startLoop(LoopExpressionDto $expression, RuleChildChain $hostChain): array
+	{
+		$activityData = $this->loopActivityData->normalize($expression);
+		$interval = $expression->interval ?? [];
+
+		$activity = ActivityData::createFromArray([
+			'Name' => $activityData['Name'],
+			'Type' => LoopActivityData::ACTIVITY_TYPE,
+			'Activated' => 'Y',
+			'Properties' => [
+				'Title' => 'ComplexActivityLoop',
+				'Limit' => $expression->limit === null || $expression->limit === '' ? '' : (int)$expression->limit,
+				'IntervalValue' => (string)($interval['value'] ?? ''),
+				'IntervalUnit' => (string)($interval['unit'] ?? ''),
+				'EndAt' => LoopActivityData::resolveEndAtDate($expression->endAt)?->serialize()
+					?? (string)($expression->endAt ?? ''),
+			],
+			'ReturnProperties' => $activityData['ReturnProperties'],
+		]);
+
+		$conditions = $expression->getConditionConstructions();
+
+		return [
+			'activity' => $activity,
+			'index' => $hostChain->append($activity),
+			'check' => $conditions === [] ? null : $this->processIfConditionExpression(0, $conditions),
+			'body' => new RuleChildChain(),
+		];
+	}
+
+	/**
+	 * @param array{activity: ActivityData, index: int, check: ?ActivityData, body: RuleChildChain} $loop
+	 */
+	private function finishLoop(array $loop, RuleChildChain $hostChain): void
+	{
+		$body = $loop['body'];
+		$bodyStart = $body->getFirst();
+		$check = $loop['check'];
+
+		$links = [];
+		$children = [];
+		if ($check !== null)
+		{
+			$children[] = $check->toArray();
+			if ($bodyStart !== null)
+			{
+				$links[] = ["$check->name:o1", "$bodyStart->name:i0"];
+			}
+		}
+
+		$loopActivity = $loop['activity']->toArray();
+		$loopActivity['Children'] = [...$children, ...$body->getChildren()];
+		$loopActivity['Properties'] = [
+			...$loopActivity['Properties'],
+			'CheckName' => $check?->name ?? '',
+			'InputNames' => $bodyStart === null ? [] : ["$bodyStart->name:i0"],
+			'Links' => [...$links, ...$body->getLinks()],
+		];
+
+		$hostChain->replaceChild($loop['index'], $loopActivity);
 	}
 
 	private function processOutputExpression(

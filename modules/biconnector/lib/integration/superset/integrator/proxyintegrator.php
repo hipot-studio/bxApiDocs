@@ -16,6 +16,7 @@ use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
 use Bitrix\BIConnector\Integration\Superset\Registrar;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
 use Bitrix\BIConnector\Integration\Superset\SupersetStatusOptionContainer;
+use Bitrix\BIConnector\Integration\Superset\SupersetUserLogin;
 use Bitrix\BIConnector\Superset\Config\ConfigContainer;
 use Bitrix\BIConnector\Superset\Operation\OperationIntentService;
 use Bitrix\BIConnector\Superset\Operation\OperationIntentTable;
@@ -27,6 +28,7 @@ use Bitrix\Main\IO;
 use Bitrix\Main\ModuleManager;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Web\Json;
 
 class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInterface
@@ -1039,10 +1041,24 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 			$request->removeBefore(Middleware\ReadyGate::getMiddlewareId());
 		}
 
+		$params = [];
 		$exportRights = (new ExportRightsService())->getForCurrentUser();
 		if ($exportRights !== null)
 		{
-			$request->setParams(['exportRights' => Json::encode($exportRights)]);
+			$params['exportRights'] = Json::encode($exportRights);
+		}
+
+		$userId = (int)CurrentUser::get()->getId();
+		if ($userId > 0)
+		{
+			// An account that keeps a login of the old format is moved to this one before the sign-in.
+			// A proxy of an earlier version does not know the parameter and ignores it.
+			$params['employeeLogin'] = SupersetUserLogin::getLogin($userId);
+		}
+
+		if ($params)
+		{
+			$request->setParams($params);
 		}
 
 		return $request->perform();

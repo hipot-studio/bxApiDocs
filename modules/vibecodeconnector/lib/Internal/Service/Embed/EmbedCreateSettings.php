@@ -4,23 +4,25 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Internal\Service\Embed;
 
-use Bitrix\Vibecodeconnector\Internal\Config\ModuleOptions;
+use Bitrix\Main\Config\Feature;
+use Bitrix\Vibecodeconnector\Internal\Config\Feature\EmbedCreate;
 
 final class EmbedCreateSettings
 {
-	private const OPTION_EMBED_CREATE_IN_IFRAME = 'embed_create_in_iframe';
-
-	public function __construct(private readonly ModuleOptions $options = new ModuleOptions())
-	{
-	}
-
 	public function isEnabled(): bool
 	{
-		return $this->options->get(self::OPTION_EMBED_CREATE_IN_IFRAME, 'N') === 'Y';
+		return Feature::isEnabled(EmbedCreate::class);
 	}
 
 	public function setEnabled(bool $value): void
 	{
-		$this->options->set(self::OPTION_EMBED_CREATE_IN_IFRAME, $value ? 'Y' : 'N');
+		if ($value)
+		{
+			Feature::enable(EmbedCreate::class);
+		}
+		else
+		{
+			Feature::disable(EmbedCreate::class);
+		}
 	}
 }

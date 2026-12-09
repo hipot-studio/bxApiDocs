@@ -29,20 +29,26 @@ class CopyFileService
 
 		$clonedIdMap = $this->cloneAttachedFiles($attachedFileIds, $userId);
 
-		if (empty($diskFileIds) && empty($clonedIdMap))
-		{
-			return [$fileIds, $description];
-		}
-
 		$finalFileIds = $this->buildAttachmentList($diskFileIds, $clonedIdMap);
 
-		$oldToNewFileIdMap = $this->buildOldToNewIdMap($diskFileIds, $clonedIdMap, $attachedFileIds);
+		$attachedIdToDiskIdMap = $this->fileIdService->buildAttachedIdToDiskIdMap($attachedFileIds);
+		$oldToNewFileIdMap = $this->buildOldToNewIdMap($diskFileIds, $clonedIdMap, $attachedIdToDiskIdMap);
 		$updatedDescription = $this->fileBbCodeService->replaceIds($description, $oldToNewFileIdMap);
+		$detachedFileIds = array_diff($attachedFileIds, array_keys($clonedIdMap));
+		$storedFileIds = array_flip($finalFileIds);
+		$detachedFileIds = array_filter(
+			$detachedFileIds,
+			static fn (int|string $attachedFileId): bool => !isset($storedFileIds[$attachedIdToDiskIdMap[(string)$attachedFileId] ?? null]),
+		);
+		$updatedDescription = $this->fileBbCodeService->stripDetachedBbCodes(
+			$updatedDescription,
+			$detachedFileIds,
+		);
 
 		return [$finalFileIds, $updatedDescription];
 	}
 
-	private function cloneAttachedFiles(array $attachedFileIds, int $userId): array
+	protected function cloneAttachedFiles(array $attachedFileIds, int $userId): array
 	{
 		if (empty($attachedFileIds))
 		{
@@ -51,7 +57,7 @@ class CopyFileService
 
 		$userFieldManager = Driver::getInstance()->getUserFieldManager();
 
-		return $userFieldManager->cloneUfValuesFromAttachedObject($attachedFileIds, $userId);
+		return $userFieldManager->cloneUfValuesFromAttachedObject($attachedFileIds, $userId) ?? [];
 	}
 
 	private function buildAttachmentList(array $diskFileIds, array $clonedIdMap): array
@@ -63,13 +69,13 @@ class CopyFileService
 		return array_values(array_unique($finalFileIds));
 	}
 
-	private function buildOldToNewIdMap(array $diskFileIds, array $clonedIdMap, array $attachedFileIds): array
+	private function buildOldToNewIdMap(array $diskFileIds, array $clonedIdMap, array $attachedIdToDiskIdMap): array
 	{
 		$oldToNewIdMap = array_combine($diskFileIds, $diskFileIds) ?: [];
 
 		$oldToNewIdMap += $clonedIdMap;
 
-		foreach ($this->fileIdService->buildAttachedIdToDiskIdMap($attachedFileIds) as $oldAttachedId => $oldDiskId)
+		foreach ($attachedIdToDiskIdMap as $oldAttachedId => $oldDiskId)
 		{
 			if (!isset($clonedIdMap[$oldAttachedId]))
 			{

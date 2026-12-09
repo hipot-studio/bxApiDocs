@@ -18,6 +18,9 @@ class Options
 	const DEFAULT_FILTER = "default_filter";
 	const TMP_FILTER = "tmp_filter";
 
+	// About 1000 years: keeps relative period bounds within years 1000..9999 accepted by the database.
+	private const MAX_RELATIVE_DAYS = 365000;
+
 	protected $id;
 	protected $options;
 	protected $commonPresets;
@@ -1186,6 +1189,18 @@ class Options
 	}
 
 	/**
+	 * Converts the number of days of a relative period to an integer within the supported limit.
+	 *
+	 * @param int|float|string $days Numeric value.
+	 * @return int
+	 */
+	private static function limitDays($days): int
+	{
+		// Clamp as float: huge values like "1e12" or PHP_INT_MAX must not overflow the following arithmetic.
+		return (int)max(-self::MAX_RELATIVE_DAYS, min(self::MAX_RELATIVE_DAYS, (float)$days));
+	}
+
+	/**
 	 * Calculate date value
 	 *
 	 * @param string $fieldId
@@ -1377,7 +1392,7 @@ class Options
 				if (is_numeric($source[$fieldId . "_days"]))
 				{
 					$dateTime = Filter\DateTimeFactory::createToday();
-					$days = (int)$source[$fieldId . "_days"];
+					$days = self::limitDays($source[$fieldId . "_days"]);
 					$days = $days > 0 ? ($days + 1) : $days;
 
 					$result[$fieldId . "_datesel"] = DateType::NEXT_DAYS;
@@ -1397,7 +1412,7 @@ class Options
 				if (is_numeric($source[$fieldId . "_days"]))
 				{
 					$dateTime = Filter\DateTimeFactory::createToday();
-					$days = (int)$source[$fieldId . "_days"];
+					$days = self::limitDays($source[$fieldId . "_days"]);
 					$days = max($days, 0);
 
 					$result[$fieldId . "_datesel"] = DateType::PREV_DAYS;
@@ -1417,7 +1432,7 @@ class Options
 				if (is_numeric($source[$fieldId . "_days"]))
 				{
 					$dateTime = Filter\DateTimeFactory::createToday();
-					$days = (int)$source[$fieldId . "_days"];
+					$days = self::limitDays($source[$fieldId . "_days"]);
 
 					$result[$fieldId . "_days"] = $source[$fieldId . "_days"];
 					$result[$fieldId . "_from"] = $dateTime->offset(-$days . " days");
@@ -1433,7 +1448,7 @@ class Options
 				if (is_numeric($source[$fieldId . "_days"]))
 				{
 					$dateTime = Filter\DateTimeFactory::createToday();
-					$days = (int)$source[$fieldId . "_days"];
+					$days = self::limitDays($source[$fieldId . "_days"]);
 
 					$result[$fieldId . "_days"] = $source[$fieldId . "_days"];
 					$result[$fieldId . "_from"] = $dateTime->offset($days . " days");
@@ -1448,7 +1463,7 @@ class Options
 				if (is_numeric($source[$fieldId . "_days"]))
 				{
 					$dateTime = Filter\DateTimeFactory::createToday();
-					$days = (int)$source[$fieldId . "_days"];
+					$days = self::limitDays($source[$fieldId . "_days"]);
 
 					$result[$fieldId . "_days"] = $source[$fieldId . "_days"];
 					$result[$fieldId . "_from"] = $dateTime->offset(-($days + 1) . " days");

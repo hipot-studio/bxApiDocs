@@ -4,9 +4,7 @@ namespace Bitrix\StaffTrack\Public\Provider;
 
 use Bitrix\Main\Result;
 use Bitrix\Main\Security\Sign\Signer;
-use Bitrix\StaffTrack\Dictionary\Option;
 use Bitrix\StaffTrack\Feature;
-use Bitrix\StaffTrack\Provider\OptionProvider;
 use Bitrix\StaffTrack\Internal\Integration\Timeman\WorkDayService;
 use Bitrix\StaffTrack\Internal\Integration\Im\MessageService;
 use Bitrix\StaffTrack\Internal\Integration\Pull;
@@ -43,7 +41,7 @@ class CheckInFormProvider
 			'workDaySettings' => WorkDayService::getWorkTime($userId),
 			'enabledBySettings' => Feature::isCheckInEnabledBySettings(),
 			'isFirstManualCheckIn' => $isFirstManualCheckIn,
-			...$this->getDialogInfo($userId, $dialogId),
+			...$this->prepareDialogData($userId, $dialogId),
 		]);
 
 		return $result;
@@ -118,18 +116,90 @@ class CheckInFormProvider
 		return $result;
 	}
 
-	private function getDialogInfo(int $userId, ?string $dialogId): array
+	private function prepareDialogData(int $userId, ?string $requestedDialogId): array
 	{
-		if (MessageService::hasDialogAccess($dialogId, $userId))
+		$dialogs = $this->getAvailableDialogs($userId);
+
+		return [
+			...$this->getDialogInfo($userId, $requestedDialogId, $dialogs),
+			'dialogs' => $dialogs,
+		];
+	}
+
+	/**
+	 * @return list<array{dialogId: string, dialogName: string|null, dialogAvatar: string|null}>
+	 */
+	private function getAvailableDialogs(int $userId): array
+	{
+		$dialogIds = $this->readDialogIds($userId) ?? [];
+		$this->preloadDialogAccess($dialogIds, $userId);
+
+		$dialogs = [];
+		foreach ($dialogIds as $dialogId)
 		{
-			return MessageService::getDialogInfo($dialogId, $userId);
+			if (!$this->canSendToDialog($dialogId, $userId))
+			{
+				continue;
+			}
+
+			$dialog = $this->resolveDialog($dialogId, $userId);
+			if (empty($dialog['dialogId']))
+			{
+				continue;
+			}
+
+			$dialogs[] = [
+				'dialogId' => (string)$dialog['dialogId'],
+				'dialogName' => $dialog['dialogName'] ?? null,
+				'dialogAvatar' => $dialog['dialogAvatar'] ?? null,
+			];
 		}
 
-		$dialogId = OptionProvider::getInstance()
-			->getOption($userId, Option::LAST_SELECTED_DIALOG_ID)
-			?->getValue()
-		;
+		return $dialogs;
+	}
 
+	private function getDialogInfo(int $userId, ?string $requestedDialogId, array $dialogs): array
+	{
+		if (!empty($requestedDialogId) && $this->hasDialogAccess($requestedDialogId, $userId))
+		{
+			return $this->resolveDialog($requestedDialogId, $userId);
+		}
+
+		return $dialogs[0] ?? [
+			'dialogId' => null,
+			'dialogName' => null,
+			'dialogAvatar' => null,
+		];
+	}
+
+	/**
+	 * @return list<string>|null
+	 */
+	protected function readDialogIds(int $userId): ?array
+	{
+		return (new DialogSelectionProvider())->getLastSelectedDialogIds($userId);
+	}
+
+	/**
+	 * @param list<string> $dialogIds
+	 */
+	protected function preloadDialogAccess(array $dialogIds, int $userId): void
+	{
+		MessageService::preloadUserRelations($dialogIds, $userId);
+	}
+
+	protected function canSendToDialog(string $dialogId, int $userId): bool
+	{
+		return MessageService::canSendToDialog($dialogId, $userId);
+	}
+
+	protected function hasDialogAccess(string $dialogId, int $userId): bool
+	{
+		return MessageService::hasDialogAccess($dialogId, $userId);
+	}
+
+	protected function resolveDialog(string $dialogId, int $userId): array
+	{
 		return MessageService::getDialogInfo($dialogId, $userId);
 	}
 }

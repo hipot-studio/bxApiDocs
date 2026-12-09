@@ -27,6 +27,7 @@ class AiPromptHandoffService
 	public const TARGET_EDITOR = 'editor';
 
 	public const URL_PARAM = 'ai_handoff';
+	public const AGENT_DRAFT_URL_PARAM = 'ai_agent_draft';
 	public const SITES_AI_PATH = '/sites/ai/';
 
 	public const TTL_SECONDS = 3600;
@@ -127,9 +128,18 @@ class AiPromptHandoffService
 		]);
 
 		$path = $isEditor ? '/sites/site/' . $siteId . '/view/' . $pageId . '/' : self::SITES_AI_PATH;
+		$query = [self::URL_PARAM => $token];
+		if (!$isEditor && (!$isCreationFailure || (new AiSiteBindingService())->isAgentBinding($bindingId, $userId)))
+		{
+			$query[self::AGENT_DRAFT_URL_PARAM] = 'Y';
+		}
+		if ($isEditor)
+		{
+			$query[AiSiteEditOrigin::URL_PARAM] = AiSiteEditOrigin::sign($userId, $siteId);
+		}
 
 		return [
-			'url' => rtrim(Domain::getHostUrl(), '/') . $path . '?' . self::URL_PARAM . '=' . $token,
+			'url' => rtrim(Domain::getHostUrl(), '/') . $path . '?' . http_build_query($query),
 			'expiresAt' => $expiresAt->format(\DATE_ATOM),
 		];
 	}

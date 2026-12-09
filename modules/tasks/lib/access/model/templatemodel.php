@@ -32,11 +32,13 @@ class TemplateModel implements AccessibleTask
 	private ?array $members = null;
 	private array $membersDepartments = [];
 	private $groupId;
+	private ?int $createdBy = null;
 	private $replicate;
 
 	private $permissions;
 	private ?int $parentId = null;
 	private ?int $parentTaskId = null;
+	private ?int $taskId = null;
 
 	private ?array $template = null;
 
@@ -75,87 +77,188 @@ class TemplateModel implements AccessibleTask
 	}
 
 	/**
+	 * Builds the state an operation results in. With $current given the fields are a patch over the stored
+	 * template: a missing field keeps its stored value, a passed one replaces it, an empty list clears its
+	 * own role only. Without $current the fields describe a brand new template.
+	 *
+	 * Only $current names the template being changed: the id of the request never selects a stored state,
+	 * otherwise a creation could be checked against a template of somebody else.
+	 *
 	 * @param array $fields
-	 * @return AccessibleItem
+	 * @param static|null $current
+	 * @return static
 	 */
-	public static function createFromArray(array $fields): static
+	public static function createFromArray(array $fields, ?TemplateModel $current = null): static
 	{
 		$model = new self();
 
-		$templateId = array_key_exists('ID', $fields) ? (int)$fields['ID'] : 0;
-		$model->setId($templateId);
+		$model->setId($current?->getId() ?? 0);
 
-		$groupId = array_key_exists('GROUP_ID', $fields) ? (int)$fields['GROUP_ID'] : 0;
-		$model->setGroupId($groupId);
-
-		$members = [];
-		$members[RoleDictionary::ROLE_DIRECTOR] = [];
-		if (array_key_exists('CREATED_BY', $fields))
+		if ($current !== null)
 		{
-			$members[RoleDictionary::ROLE_DIRECTOR][] = (int) $fields['CREATED_BY'];
+			$model->template = $current->template;
+			$model->permissions = $current->permissions;
 		}
 
-		$members[RoleDictionary::ROLE_RESPONSIBLE] = [];
-		if (array_key_exists('RESPONSIBLES', $fields))
+		$model->setGroupId(
+			array_key_exists('GROUP_ID', $fields)
+				? (int)$fields['GROUP_ID']
+				: ($current?->getGroupId() ?? 0)
+		);
+
+		$model->setMembers(self::mergeMembers($fields, $current));
+		$model->createdBy = (int)($model->getMembers(RoleDictionary::ROLE_DIRECTOR)[0] ?? 0);
+		$model->setRegular(self::mergeRegularity($fields, $current));
+		self::mergeRelations($model, $fields, $current);
+
+		if (isset($fields['TASK_ID']))
 		{
-			if (is_string($fields['RESPONSIBLES']))
-			{
-				$members[RoleDictionary::ROLE_RESPONSIBLE] = unserialize($fields['RESPONSIBLES'], ['allowed_classes' => false]);
-			}
-			elseif (is_array($fields['RESPONSIBLES']))
-			{
-				$members[RoleDictionary::ROLE_RESPONSIBLE] = $fields['RESPONSIBLES'];
-			}
-		}
-		if (array_key_exists('RESPONSIBLE_ID', $fields))
-		{
-			$members[RoleDictionary::ROLE_RESPONSIBLE][] = (int) $fields['RESPONSIBLE_ID'];
-		}
-		$members[RoleDictionary::ROLE_RESPONSIBLE] = array_unique(array_values($members[RoleDictionary::ROLE_RESPONSIBLE]));
-
-
-		$members[RoleDictionary::ROLE_ACCOMPLICE] = [];
-		if (array_key_exists('ACCOMPLICES', $fields))
-		{
-			if (is_string($fields['ACCOMPLICES']))
-			{
-				$members[RoleDictionary::ROLE_ACCOMPLICE] = unserialize($fields['ACCOMPLICES'], ['allowed_classes' => false]);
-			}
-			elseif (is_array($fields['ACCOMPLICES']))
-			{
-				$members[RoleDictionary::ROLE_ACCOMPLICE] = $fields['ACCOMPLICES'];
-			}
-		}
-
-		$members[RoleDictionary::ROLE_AUDITOR] = [];
-		if (array_key_exists('AUDITORS', $fields))
-		{
-			if (is_string($fields['AUDITORS']))
-			{
-				$members[RoleDictionary::ROLE_AUDITOR] = unserialize($fields['AUDITORS'], ['allowed_classes' => false]);
-			}
-			elseif (is_array($fields['AUDITORS']))
-			{
-				$members[RoleDictionary::ROLE_AUDITOR] = $fields['AUDITORS'];
-			}
-		}
-
-		$model->setMembers($members);
-
-		$regular = array_key_exists('REPLICATE', $fields) && $fields['REPLICATE'] === 'Y';
-		$model->setRegular($regular);
-
-		if (isset($fields['BASE_TEMPLATE_ID']))
-		{
-			$model->parentId = (int)$fields['BASE_TEMPLATE_ID'];
-		}
-
-		if (isset($fields['PARENT_ID']))
-		{
-			$model->parentTaskId = (int)$fields['PARENT_ID'];
+			$model->taskId = (int)$fields['TASK_ID'];
 		}
 
 		return $model;
+	}
+
+	/**
+	 * An empty role is dropped, so the map keeps the shape of the stored members: a cleared role and a role
+	 * that never had members are the same state for the rules.
+	 */
+	private static function mergeMembers(array $fields, ?TemplateModel $current): array
+	{
+		$members = [
+			RoleDictionary::ROLE_DIRECTOR => self::mergeDirector($fields, $current),
+			RoleDictionary::ROLE_RESPONSIBLE => self::mergeResponsibles($fields, $current),
+			RoleDictionary::ROLE_ACCOMPLICE => self::mergeRole(
+				$fields,
+				'ACCOMPLICES',
+				RoleDictionary::ROLE_ACCOMPLICE,
+				$current,
+			),
+			RoleDictionary::ROLE_AUDITOR => self::mergeRole(
+				$fields,
+				'AUDITORS',
+				RoleDictionary::ROLE_AUDITOR,
+				$current,
+			),
+		];
+
+		return array_filter($members, static fn (array $ids): bool => $ids !== []);
+	}
+
+	/**
+	 * Zero alone names no director, exactly as the write path reads it: it keeps the stored author for a zero
+	 * and writes any other id, so an invalid one stays visible to the rules instead of being silently dropped.
+	 *
+	 * @see \Bitrix\Tasks\V2\Internal\Repository\Mapper\Template\OrmTemplateMapper::mapFromEntity()
+	 */
+	private static function mergeDirector(array $fields, ?TemplateModel $current): array
+	{
+		$directorId = (int)($fields['CREATED_BY'] ?? 0);
+
+		if ($directorId !== 0)
+		{
+			return [$directorId];
+		}
+
+		return self::normalizeMemberIds($current?->getMembers(RoleDictionary::ROLE_DIRECTOR) ?? []);
+	}
+
+	private static function mergeRole(array $fields, string $field, string $role, ?TemplateModel $current): array
+	{
+		$passed = self::castMemberList($fields[$field] ?? null);
+
+		if ($passed !== null)
+		{
+			return self::normalizeMemberIds($passed);
+		}
+
+		return self::normalizeMemberIds($current?->getMembers($role) ?? []);
+	}
+
+	/**
+	 * A passed list owns the whole role, so a single id no longer extends it.
+	 *
+	 * @see \Bitrix\Tasks\V2\Internal\Repository\Mapper\Template\OrmTemplateMapper::mapToEntity()
+	 */
+	private static function mergeResponsibles(array $fields, ?TemplateModel $current): array
+	{
+		$responsibles = self::castMemberList($fields['RESPONSIBLES'] ?? null);
+
+		if ($responsibles !== null)
+		{
+			return self::normalizeMemberIds($responsibles);
+		}
+
+		if (isset($fields['RESPONSIBLE_ID']))
+		{
+			return [(int)$fields['RESPONSIBLE_ID']];
+		}
+
+		return self::normalizeMemberIds($current?->getMembers(RoleDictionary::ROLE_RESPONSIBLE) ?? []);
+	}
+
+	private static function mergeRegularity(array $fields, ?TemplateModel $current): bool
+	{
+		if (!isset($fields['REPLICATE']))
+		{
+			return $current?->isRegular() ?? false;
+		}
+
+		return self::isRegularityEnabled($fields['REPLICATE']);
+	}
+
+	/**
+	 * The write path takes 'Y' and true alike, and the stored value reaches the model as a boolean,
+	 * because the ORM casts the field.
+	 */
+	private static function isRegularityEnabled(mixed $value): bool
+	{
+		return $value === 'Y' || $value === true;
+	}
+
+	/**
+	 * Base template and parent task exclude each other: an explicit positive value of one drops the other,
+	 * inherited included. Both fields missing keeps both stored links.
+	 */
+	private static function mergeRelations(self $model, array $fields, ?TemplateModel $current): void
+	{
+		$baseTemplateId = isset($fields['BASE_TEMPLATE_ID']) ? (int)$fields['BASE_TEMPLATE_ID'] : null;
+		$parentTaskId = isset($fields['PARENT_ID']) ? (int)$fields['PARENT_ID'] : null;
+
+		if ($baseTemplateId > 0)
+		{
+			$model->parentId = $baseTemplateId;
+			$model->parentTaskId = 0;
+
+			return;
+		}
+
+		if ($parentTaskId > 0)
+		{
+			$model->parentId = 0;
+			$model->parentTaskId = $parentTaskId;
+
+			return;
+		}
+
+		$model->parentId = $baseTemplateId ?? $current?->getParentId();
+		$model->parentTaskId = $parentTaskId ?? $current?->getParentTaskId();
+	}
+
+	/**
+	 * Only an array names a role composition, exactly as the write path reads it: a serialized string or any
+	 * other value is an absent field there, so the checked state must not read it either.
+	 *
+	 * @see \Bitrix\Tasks\V2\Internal\Repository\Mapper\Template\OrmTemplateMapper::mapToEntity()
+	 */
+	private static function castMemberList(mixed $value): ?array
+	{
+		return is_array($value) ? $value : null;
+	}
+
+	private static function normalizeMemberIds(?array $ids): array
+	{
+		return array_values(array_unique(array_map('intval', $ids ?? [])));
 	}
 
 	private function __construct()
@@ -327,6 +430,17 @@ class TemplateModel implements AccessibleTask
 		return $this->groupId;
 	}
 
+	public function getCreatedBy(): int
+	{
+		if (is_null($this->createdBy))
+		{
+			$template = $this->loadTemplate();
+			$this->createdBy = $template ? (int)$template['CREATED_BY'] : 0;
+		}
+
+		return $this->createdBy;
+	}
+
 	public function getDescription(): string
 	{
 		if (is_null($this->description))
@@ -426,6 +540,18 @@ class TemplateModel implements AccessibleTask
 		return $this->parentTaskId;
 	}
 
+	public function getTaskId(): ?int
+	{
+		if (!$this->id)
+		{
+			return $this->taskId;
+		}
+
+		$this->taskId ??= TemplateRegistry::getInstance()->get($this->id)?->getTaskId();
+
+		return $this->taskId;
+	}
+
 	/**
 	 * @return bool
 	 * @throws \Bitrix\Main\ArgumentException
@@ -437,7 +563,7 @@ class TemplateModel implements AccessibleTask
 		if (is_null($this->replicate))
 		{
 			$template = $this->loadTemplate();
-			$this->replicate = ($template['REPLICATE'] === 'Y');
+			$this->replicate = self::isRegularityEnabled($template['REPLICATE'] ?? null);
 		}
 		return $this->replicate;
 	}

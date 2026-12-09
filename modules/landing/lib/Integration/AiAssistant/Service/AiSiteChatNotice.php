@@ -19,6 +19,7 @@ final class AiSiteChatNotice
 		public readonly string $siteTitle = '',
 		public readonly ?string $buttonUrl = null,
 		public readonly string $providerName = '',
+		public readonly ?string $failureMessage = null,
 	)
 	{
 	}

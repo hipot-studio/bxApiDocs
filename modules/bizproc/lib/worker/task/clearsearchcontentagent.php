@@ -2,8 +2,13 @@
 
 namespace Bitrix\Bizproc\Worker\Task;
 
+use Bitrix\Bizproc\Workflow\Task\TaskSearchContentTable;
+use Bitrix\Bizproc\Workflow\Task\TaskTable;
 use Bitrix\Main;
-use Bitrix\Main\Application;
+use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
+use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\ORM\Query\Query;
 
 class ClearSearchContentAgent
 {
@@ -30,33 +35,30 @@ class ClearSearchContentAgent
 
 	private static function clear(int $days): void
 	{
-		$connection = Application::getConnection();
-		$helper = $connection->getSqlHelper();
-		$limit = static::CLEAR_LOG_SELECT_LIMIT;
-		$partLimit = static::CLEAR_LOG_DELETE_LIMIT;
-		$sqlIntervalLt = $helper->addDaysToDateTime(-1 * $days);
-		$sqlIntervalGt = $helper->addDaysToDateTime(-1 * ($days + 1));
+		$helper = TaskSearchContentTable::getEntity()->getConnection()->getSqlHelper();
 
-		$strSql = "SELECT st.TASK_ID FROM b_bp_task_search_content st "
-			. "INNER JOIN b_bp_task t ON (st.TASK_ID = t.ID) "
-			. "WHERE t.MODIFIED < {$sqlIntervalLt} "
-			. "AND t.MODIFIED > {$sqlIntervalGt} LIMIT {$limit}";
-		$ids = $connection->query($strSql)->fetchAll();
+		$ids = TaskSearchContentTable::query()
+			->setSelect(['TASK_ID'])
+			->registerRuntimeField(
+				(new Reference('CLEAR_TASK', TaskTable::class, Join::on('this.TASK_ID', 'ref.ID')))
+					->configureJoinType(Join::TYPE_INNER)
+			)
+			// the window is computed by the database clock
+			->where('CLEAR_TASK.MODIFIED', '<', new SqlExpression($helper->addDaysToDateTime(-1 * $days)))
+			->where('CLEAR_TASK.MODIFIED', '>', new SqlExpression($helper->addDaysToDateTime(-1 * ($days + 1))))
+			->setLimit(static::CLEAR_LOG_SELECT_LIMIT)
+			->fetchAll()
+		;
 
 		if (!$ids)
 		{
 			return;
 		}
 
-		while ($partIds = array_splice($ids, 0, $partLimit))
+		$ids = array_map('intval', array_column($ids, 'TASK_ID'));
+		foreach (array_chunk($ids, static::CLEAR_LOG_DELETE_LIMIT) as $partIds)
 		{
-			$inSql = implode(",", array_column($partIds, 'TASK_ID'));
-			$connection->query(
-				sprintf(
-					'DELETE from b_bp_task_search_content WHERE TASK_ID IN(%s)',
-					$inSql,
-				)
-			);
+			TaskSearchContentTable::deleteByFilterAndCount(Query::filter()->whereIn('TASK_ID', $partIds));
 		}
 	}
 }

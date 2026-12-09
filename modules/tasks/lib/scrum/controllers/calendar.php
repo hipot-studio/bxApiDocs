@@ -192,6 +192,19 @@ class Calendar extends Controller
 	 */
 	public function saveEventInfoAction(int $groupId, string $templateId, int $eventId): ?bool
 	{
+		// Read access is checked for the requested group only, so the event must belong to its calendar.
+		if (!$this->isGroupEvent($eventId, $groupId))
+		{
+			$this->errorCollection->setError(
+				new Error(
+					Loc::getMessage('TASKS_CC_ERROR_ACCESS_DENIED'),
+					self::ERROR_ACCESS_DENIED
+				)
+			);
+
+			return null;
+		}
+
 		$userId = User::getId();
 
 		$eventData = $this->getEventData($userId, $eventId);
@@ -223,10 +236,22 @@ class Calendar extends Controller
 	 * Handles the logic for closing templates.
 	 *
 	 * @param int $groupId Group id.
-	 * @return string
+	 * @return string|null
 	 */
-	public function closeTemplatesAction(int $groupId)
+	public function closeTemplatesAction(int $groupId): ?string
 	{
+		if (!Group::can($groupId, Group::ACTION_EDIT_TASKS, User::getId()))
+		{
+			$this->errorCollection->setError(
+				new Error(
+					Loc::getMessage('TASKS_CC_ERROR_ACCESS_DENIED'),
+					self::ERROR_ACCESS_DENIED
+				)
+			);
+
+			return null;
+		}
+
 		$backlogService = new BacklogService();
 
 		$backlog = $backlogService->getBacklogByGroupId($groupId);
@@ -341,7 +366,7 @@ class Calendar extends Controller
 		return [$listEvents, $todayEvent];
 	}
 
-	private function getEventData(int $userId, int $entityId): array
+	protected function getEventData(int $userId, int $entityId): array
 	{
 		$data = [];
 
@@ -575,6 +600,11 @@ class Calendar extends Controller
 	protected function isGroupEventChat(string $entityType, string $entityId, int $groupId): bool
 	{
 		return Integration\Calendar::isGroupEventChat($entityType, $entityId, $groupId);
+	}
+
+	protected function isGroupEvent(int $eventId, int $groupId): bool
+	{
+		return Integration\Calendar::isGroupEvent($eventId, $groupId);
 	}
 
 	protected function findCalendarChatId(int $eventId): int|false

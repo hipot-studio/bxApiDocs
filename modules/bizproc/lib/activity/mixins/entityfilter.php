@@ -6,6 +6,7 @@ use Bitrix\Bizproc\Automation\Engine\ConditionGroup;
 use Bitrix\Bizproc\Automation\Engine\Condition;
 use Bitrix\Bizproc\Activity\Enum\Operator;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
+use Bitrix\Bizproc\BaseType\Value;
 use Bitrix\Bizproc\Error;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Result;
@@ -72,6 +73,10 @@ trait EntityFilter
 			elseif ($conditionGroup->isInternalized())
 			{
 				$value = $condition->getValue();
+				if ($value instanceof \Bitrix\Main\Web\Uri)
+				{
+					$value = (string)$value;
+				}
 			}
 			else
 			{
@@ -91,7 +96,7 @@ trait EntityFilter
 				}
 				elseif (!is_array($conditionValue))
 				{
-					$conditionValue = (string)$conditionValue;
+					$conditionValue = self::stringifyConditionValue($fieldProperties, $conditionValue);
 				}
 
 				$extractionResult = $this->extractValue($fieldProperties, $conditionValue);
@@ -185,6 +190,8 @@ trait EntityFilter
 				continue;
 			}
 
+			$value = $this->toOrmDateValue($fieldsMap[$fieldId], $value);
+
 			$filter[$i][] = $this->createRowFilter($operator, $condition->getField(), $value);
 
 			if ($joiner === ConditionGroup::JOINER_OR)
@@ -214,7 +221,7 @@ trait EntityFilter
 
 		if (!is_array($value_greater_then))
 		{
-			$value_greater_then = (string)$value_greater_then;
+			$value_greater_then = self::stringifyConditionValue($property, $value_greater_then);
 		}
 		$extractionResult1 = $this->extractValue($property, $value_greater_then);
 		if (!$extractionResult1->isSuccess())
@@ -224,7 +231,7 @@ trait EntityFilter
 
 		if (!is_array($value_less_then))
 		{
-			$value_less_then = (string)$value_less_then;
+			$value_less_then = self::stringifyConditionValue($property, $value_less_then);
 		}
 		$extractionResult2 = $this->extractValue($property, $value_less_then);
 		if (!$extractionResult2->isSuccess())
@@ -232,8 +239,11 @@ trait EntityFilter
 			return Result::createOk()->addErrors($extractionResult2->getErrors());
 		}
 
-		$filter1 = $this->createRowFilter('>=', $condition->getField(), $extractionResult1->getData()['extractedValue']);
-		$filter2 = $this->createRowFilter('<=', $condition->getField(), $extractionResult2->getData()['extractedValue']);
+		$lowerBound = $this->toOrmDateValue($property, $extractionResult1->getData()['extractedValue']);
+		$upperBound = $this->toOrmDateValue($property, $extractionResult2->getData()['extractedValue']);
+
+		$filter1 = $this->createRowFilter('>=', $condition->getField(), $lowerBound);
+		$filter2 = $this->createRowFilter('<=', $condition->getField(), $upperBound);
 
 		return Result::createOk(['filter1' => $filter1, 'filter2' => $filter2]);
 	}
@@ -241,6 +251,57 @@ trait EntityFilter
 	private function createRowFilter(string $operator, string $field, $value): array
 	{
 		return [$operator . $field => $value];
+	}
+
+	/**
+	 * A serialized date value ("21.09.2026 15:22:00 [7200]") carries the wall time and the offset
+	 * it was entered with. ORM reads only the wall part and treats it as server time, so the offset
+	 * is lost on the way down. The value object knows the moment: for a datetime field it is the
+	 * absolute one, for a date field it is the wall date.
+	 */
+	private function toOrmDateValue(array $fieldProperties, mixed $value): mixed
+	{
+		$type = $fieldProperties['Type'] ?? '';
+		if (
+			!$this->isDateFilterValueObject()
+			|| ($type !== FieldType::DATE && $type !== FieldType::DATETIME)
+			|| !Value\Date::isSerialized($value)
+		)
+		{
+			return $value;
+		}
+
+		$dateValue = $type === FieldType::DATETIME ? new Value\DateTime($value) : new Value\Date($value);
+		if ($dateValue->getTimestamp() === null)
+		{
+			return $value;
+		}
+
+		return $dateValue->toSystemObject();
+	}
+
+	/**
+	 * A consumer that reads the serialized date with its offset on its own returns false
+	 * and receives the serialized value unchanged.
+	 */
+	protected function isDateFilterValueObject(): bool
+	{
+		return true;
+	}
+
+	/**
+	 * A condition bound to a date output of another node arrives as a value object, and its plain
+	 * string form drops the offset. The serialized form keeps it for {@see toOrmDateValue}.
+	 */
+	private static function stringifyConditionValue(array $fieldProperties, mixed $value): string
+	{
+		$type = $fieldProperties['Type'] ?? '';
+		if ($value instanceof Value\Date && ($type === FieldType::DATE || $type === FieldType::DATETIME))
+		{
+			return $value->serialize();
+		}
+
+		return (string)$value;
 	}
 
 	/**

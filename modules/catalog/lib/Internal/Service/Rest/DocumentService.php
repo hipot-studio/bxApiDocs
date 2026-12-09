@@ -7,6 +7,7 @@ namespace Bitrix\Catalog\Internal\Service\Rest;
 use Bitrix\Catalog\Access\ActionDictionary;
 use Bitrix\Catalog\Config\Feature;
 use Bitrix\Catalog\Config\State;
+use Bitrix\Catalog\ContractorTable;
 use Bitrix\Catalog\Infrastructure\Rest\Dto\DocumentDto;
 use Bitrix\Catalog\Infrastructure\Rest\Repository\CatalogOrmRepository;
 use Bitrix\Catalog\Infrastructure\Rest\Support\ApplicationErrors;
@@ -15,7 +16,6 @@ use Bitrix\Catalog\Internal\Service\RestValidator\Entity\DocumentFilterValidator
 use Bitrix\Catalog\Internal\Service\RestValidator\Entity\DocumentValidator;
 use Bitrix\Catalog\StoreDocumentElementTable;
 use Bitrix\Catalog\StoreDocumentTable;
-use Bitrix\Catalog\v2\Contractor\Provider\Manager;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
@@ -33,10 +33,13 @@ final class DocumentService
 {
 	use ApplicationErrors;
 
+	private const CONTRACTOR_FIELD = 'contractorId';
+
 	private readonly CatalogOrmRepository $repository;
 
 	public function __construct(
 		private readonly AccessSupport $accessSupport,
+		private readonly ContractorProviderStateInterface $contractorProviderState,
 	)
 	{
 		Loc::loadMessages(dirname(__DIR__, 3) . '/controller/document.php');
@@ -56,19 +59,19 @@ final class DocumentService
 			->where('docType', Operator::In, DocumentTypes::getAvailableCodes())
 			->where('id', $id);
 
-		$visible = $this->repository->getCollectionWithExtraFilters(
+		$visible = $this->repository->getRowsWithExtraFilters(
 			$select,
 			$listFilter,
 			null,
 			PaginationStructure::create(['limit' => 1]),
 			$this->buildDocumentListAccessFilters(),
 		);
-		foreach ($visible as $entity)
+		if ($visible !== [])
 		{
-			return ServiceResult::success(['item' => $entity]);
+			return ServiceResult::success(['item' => $this->hideProviderContractors($visible)[0]]);
 		}
 
-		if ($this->repository->getEntityById($id) === null)
+		if ($this->repository->getRowById($id) === null)
 		{
 			return ServiceResult::notFound($id);
 		}
@@ -94,6 +97,12 @@ final class DocumentService
 			return $filterValidation;
 		}
 
+		$contractorValidation = $this->validateContractorFilter($filter, $order);
+		if (!$contractorValidation->isSuccess())
+		{
+			return $contractorValidation;
+		}
+
 		$listFilter = (new FilterStructure())->where(
 			'docType',
 			Operator::In,
@@ -104,15 +113,99 @@ final class DocumentService
 			$listFilter->addCondition($filter);
 		}
 
-		return ServiceResult::success([
-			'items' => $this->repository->getCollectionWithExtraFilters(
-				$select,
-				$listFilter,
-				$order,
-				$pagination,
-				$this->buildDocumentListAccessFilters(),
-			),
+		$rows = $this->repository->getRowsWithExtraFilters(
+			$select,
+			$listFilter,
+			$order,
+			$pagination,
+			$this->buildDocumentListAccessFilters(),
+		);
+
+		return ServiceResult::success(['items' => $this->hideProviderContractors($rows)]);
+	}
+
+	/**
+	 * `contractorId` refers to `b_catalog_contractor` only while no contractor provider is active.
+	 * Under a provider (CRM) the contractor is a company or contact binding, so the id is neither
+	 * filterable nor sortable; otherwise every referenced id must exist and only =, in, != apply.
+	 */
+	private function validateContractorFilter(?FilterStructure $filter, ?OrderStructure $order): Result
+	{
+		$conditions = $filter !== null ? $this->collectContractorConditions($filter) : [];
+
+		if ($this->contractorProviderState->isProviderActive())
+		{
+			$isOrdered = false;
+			foreach ($order?->getItems() ?? [] as $orderItem)
+			{
+				if ($orderItem->getProperty() === self::CONTRACTOR_FIELD)
+				{
+					$isOrdered = true;
+
+					break;
+				}
+			}
+
+			if ($conditions !== [] || $isOrdered)
+			{
+				return ServiceResult::validation([
+					new Error(
+						'Field contractorId is unavailable while a contractor provider is active;'
+						. ' use catalog.document.contractor.list',
+					),
+				]);
+			}
+
+			return ServiceResult::success();
+		}
+
+		$contractorIds = [];
+		foreach ($conditions as $condition)
+		{
+			$operator = $condition->getOperator();
+			if (!in_array($operator, [Operator::Equal, Operator::In, Operator::NotEqual], true))
+			{
+				return ServiceResult::validation([
+					new Error('Operator "' . $operator->value . '" is not supported for field contractorId'),
+				]);
+			}
+
+			$values = $condition->getRightOperand();
+			foreach (is_array($values) ? $values : [$values] as $value)
+			{
+				if ($value !== null)
+				{
+					$contractorIds[(int)$value] = (int)$value;
+				}
+			}
+		}
+
+		if ($contractorIds === [])
+		{
+			return ServiceResult::success();
+		}
+
+		$existing = [];
+		$rows = ContractorTable::getList([
+			'select' => ['ID'],
+			'filter' => ['@ID' => array_values($contractorIds)],
 		]);
+		while ($row = $rows->fetch())
+		{
+			$existing[(int)$row['ID']] = true;
+		}
+
+		$missing = array_values(array_diff_key($contractorIds, $existing));
+		if ($missing !== [])
+		{
+			sort($missing);
+
+			return ServiceResult::validation([
+				new Error('Contractor not found: ' . implode(', ', $missing)),
+			]);
+		}
+
+		return ServiceResult::success();
 	}
 
 	public function add(DocumentDto $dto): Result
@@ -617,7 +710,7 @@ final class DocumentService
 	 */
 	private function prepareFieldsModify(array $fields): array
 	{
-		if (Manager::isActiveProviderExists())
+		if ($this->contractorProviderState->isProviderActive())
 		{
 			unset($fields['CONTRACTOR_ID']);
 		}
@@ -686,6 +779,53 @@ final class DocumentService
 		}
 
 		return ServiceResult::success(['document' => $document]);
+	}
+
+	/**
+	 * @return list<Condition>
+	 */
+	private function collectContractorConditions(FilterStructure $filter): array
+	{
+		$result = [];
+		foreach ($filter->getConditions() as $condition)
+		{
+			if ($condition instanceof FilterStructure)
+			{
+				array_push($result, ...$this->collectContractorConditions($condition));
+			}
+			elseif ($condition instanceof Condition && $condition->getLeftOperand() === self::CONTRACTOR_FIELD)
+			{
+				$result[] = $condition;
+			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Under an active provider `CONTRACTOR_ID` of the document is not used (writes drop it).
+	 *
+	 * @param list<array<string, mixed>> $rows
+	 * @return list<array<string, mixed>>
+	 */
+	private function hideProviderContractors(array $rows): array
+	{
+		if (
+			$rows === []
+			|| !array_key_exists('CONTRACTOR_ID', $rows[0])
+			|| !$this->contractorProviderState->isProviderActive()
+		)
+		{
+			return $rows;
+		}
+
+		foreach ($rows as &$row)
+		{
+			$row['CONTRACTOR_ID'] = null;
+		}
+		unset($row);
+
+		return $rows;
 	}
 
 	/**
@@ -771,6 +911,11 @@ final class DocumentService
 		if ($value instanceof Date)
 		{
 			return (string)$value;
+		}
+
+		if (is_bool($value))
+		{
+			return $value ? 'Y' : 'N';
 		}
 
 		if (is_array($value))

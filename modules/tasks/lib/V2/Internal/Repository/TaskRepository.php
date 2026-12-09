@@ -19,6 +19,7 @@ use Bitrix\Tasks\Internals\Counter\CounterDictionary;
 use Bitrix\Tasks\Internals\Counter\Role;
 use Bitrix\Tasks\Internals\Registry\TaskRegistry;
 use Bitrix\Tasks\Internals\TaskTable;
+use Bitrix\Tasks\Kanban\StageMutationLock;
 use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Integration\CRM\Repository\CrmItemRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Integration\Rest\Service\PlacementService;
@@ -51,6 +52,7 @@ class TaskRepository implements TaskRepositoryInterface
 		private readonly PlacementService $placementService,
 		private readonly CrmItemRepositoryInterface $crmItemRepository,
 		private readonly TaskScenarioRepositoryInterface $scenarioRepository,
+		private readonly StageMutationLock $stageMutationLock = new StageMutationLock(),
 	)
 	{
 	}
@@ -166,6 +168,7 @@ class TaskRepository implements TaskRepositoryInterface
 			fileIds: $fileIds,
 			checksum: $checksum,
 			scenarios: $scenarios,
+			membersAreComplete: true,
 		);
 	}
 
@@ -241,7 +244,7 @@ class TaskRepository implements TaskRepositoryInterface
 
 		$fields = $this->ormTaskMapper->mapFromEntity($task);
 
-		$result = TaskTable::update($task->id, $fields);
+		$result = $this->updateTask($task->id, $fields);
 
 		if (!$result->isSuccess())
 		{
@@ -263,7 +266,7 @@ class TaskRepository implements TaskRepositoryInterface
 	private function add(Entity\Task $task): int
 	{
 		$fields = $this->ormTaskMapper->mapFromEntity($task);
-		$result = TaskTable::add($fields);
+		$result = $this->addTask($fields);
 
 		if (!$result->isSuccess())
 		{
@@ -278,6 +281,137 @@ class TaskRepository implements TaskRepositoryInterface
 		}
 
 		return $result->getId();
+	}
+
+	private function updateTask(int $taskId, array $fields): \Bitrix\Main\ORM\Data\UpdateResult
+	{
+		if (
+			array_key_exists('GROUP_ID', $fields)
+			&& (int)$fields['GROUP_ID'] === 0
+			&& !array_key_exists('STAGE_ID', $fields)
+		)
+		{
+			$fields['STAGE_ID'] = 0;
+		}
+
+		if (!array_key_exists('STAGE_ID', $fields) && !array_key_exists('GROUP_ID', $fields))
+		{
+			return TaskTable::update($taskId, $fields);
+		}
+
+		for ($attempt = 0; $attempt < 5; $attempt++)
+		{
+			$state = $this->readProjectStageState($taskId);
+			if ($state === null)
+			{
+				return TaskTable::update($taskId, $fields);
+			}
+			$sourceStageId = (int)$state['STAGE_ID'];
+			$targetGroupId = (int)($fields['GROUP_ID'] ?? $state['GROUP_ID']);
+			$targetStageId = array_key_exists('STAGE_ID', $fields)
+				? (int)$fields['STAGE_ID']
+				: (array_key_exists('GROUP_ID', $fields) && $targetGroupId === 0 ? 0 : $sourceStageId)
+			;
+			$stageIds = $this->normalizeStageIds([$sourceStageId, $targetStageId]);
+
+			try
+			{
+				return $this->stageMutationLock->run(
+					$stageIds,
+					function () use ($taskId, $fields, $state, $targetStageId, $targetGroupId) {
+						if ($this->readProjectStageState($taskId) !== $state)
+						{
+							throw new ProjectStageSnapshotChanged();
+						}
+
+						$this->assertProjectStageExists($targetStageId, $targetGroupId, false);
+
+						$result = TaskTable::update($taskId, $fields);
+						if ($result->isSuccess())
+						{
+							$this->stageMutationLock->rememberTargetsForCommit([$targetStageId]);
+						}
+
+						return $result;
+					},
+				);
+			}
+			catch (ProjectStageSnapshotChanged)
+			{
+				continue;
+			}
+		}
+
+		throw new TaskUpdateException('Task stage changed during update.');
+	}
+
+	private function addTask(array $fields): \Bitrix\Main\ORM\Data\AddResult
+	{
+		$stageId = (int)($fields['STAGE_ID'] ?? 0);
+		$groupId = (int)($fields['GROUP_ID'] ?? 0);
+		if ($stageId <= 0)
+		{
+			return TaskTable::add($fields);
+		}
+
+		return $this->stageMutationLock->run(
+			[$stageId],
+			function () use ($fields, $stageId, $groupId) {
+				$this->assertProjectStageExists($stageId, $groupId, true);
+
+				$result = TaskTable::add($fields);
+				if ($result->isSuccess())
+				{
+					$this->stageMutationLock->rememberTargetsForCommit([$stageId]);
+				}
+
+				return $result;
+			},
+		);
+	}
+
+	private function readProjectStageState(int $taskId): ?array
+	{
+		$row = TaskTable::query()
+			->setSelect(['STAGE_ID', 'GROUP_ID'])
+			->where('ID', $taskId)
+			->setLimit(1)
+			->fetch()
+		;
+
+		return is_array($row)
+			? ['STAGE_ID' => (int)$row['STAGE_ID'], 'GROUP_ID' => (int)$row['GROUP_ID']]
+			: null;
+	}
+
+	private function assertProjectStageExists(int $stageId, int $groupId, bool $isAdd): void
+	{
+		if ($stageId <= 0)
+		{
+			return;
+		}
+
+		if (
+			$this->stageRepository->isGroupStage($stageId, $groupId)
+			|| $this->stageRepository->isActiveSprintStage($stageId, $groupId)
+		)
+		{
+			return;
+		}
+
+		$message = 'Target stage is unavailable.';
+		throw $isAdd ? new TaskAddException($message) : new TaskUpdateException($message);
+	}
+
+	private function normalizeStageIds(array $stageIds): array
+	{
+		$stageIds = array_values(array_filter(
+			array_unique(array_map('intval', $stageIds)),
+			static fn (int $stageId): bool => $stageId > 0,
+		));
+		sort($stageIds, SORT_NUMERIC);
+
+		return $stageIds;
 	}
 
 	public function updateLastActivityDate(int $taskId, int $activityTs): void
@@ -419,6 +553,11 @@ class TaskRepository implements TaskRepositoryInterface
 			taskObject: $task,
 			group: $group,
 			members: $members,
+			membersAreComplete: false,
 		);
 	}
+}
+
+final class ProjectStageSnapshotChanged extends \RuntimeException
+{
 }

@@ -21,6 +21,9 @@ class Context
 
 	/** @var  Smtp\Config|null $smtp */
 	protected $smtp;
+	protected ?array $selectedSmtp = null;
+	protected bool $directRobotAuthProbe = false;
+	protected bool $mailUserSmtpEndpoint = false;
 
 	/** @var  Callback\Config $callback */
 	protected $callback;
@@ -74,7 +77,85 @@ class Context
 	public function setSmtp(Smtp\Config $config)
 	{
 		$this->smtp = $config;
+		$this->selectedSmtp = null;
 		return $this;
+	}
+
+	/** @internal */
+	public function setSelectedSmtp(int $senderId, string $generation, Smtp\Config $config): self
+	{
+		$this->setSmtp($config);
+		$this->selectedSmtp = [
+			'senderId' => $senderId,
+			'generation' => $generation,
+			'config' => $config,
+			'mailUserEndpoint' => false,
+		];
+
+		return $this;
+	}
+
+	/** @internal */
+	public function getSelectedSmtp(): ?array
+	{
+		if ($this->selectedSmtp === null || $this->selectedSmtp['config'] !== $this->smtp)
+		{
+			return null;
+		}
+
+		return $this->selectedSmtp;
+	}
+
+	/** @internal */
+	public function markSelectedSmtpAsMailUserEndpoint(): self
+	{
+		if ($this->getSelectedSmtp() !== null)
+		{
+			$this->selectedSmtp['mailUserEndpoint'] = true;
+		}
+
+		return $this;
+	}
+
+	/** @internal */
+	public function markDirectRobotSend(): self
+	{
+		$this->directRobotAuthProbe = true;
+
+		return $this;
+	}
+
+	/** @internal */
+	public function hasDirectRobotAuthProbe(): bool
+	{
+		return $this->directRobotAuthProbe;
+	}
+
+	/** @internal */
+	public function consumeDirectRobotAuthProbe(): bool
+	{
+		$marked = $this->directRobotAuthProbe;
+		$this->directRobotAuthProbe = false;
+
+		return $marked;
+	}
+
+	/** @internal */
+	public function markMailUserSmtpEndpoint(): self
+	{
+		$this->mailUserSmtpEndpoint = true;
+
+		return $this;
+	}
+
+	/** @internal */
+	public function hasMailUserSmtpEndpoint(): bool
+	{
+		$selectedSmtp = $this->getSelectedSmtp();
+
+		return $selectedSmtp !== null
+			? (bool)($selectedSmtp['mailUserEndpoint'] ?? false)
+			: $this->mailUserSmtpEndpoint;
 	}
 
 	/**

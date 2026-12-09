@@ -202,6 +202,13 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		if ($this->openObservationScope !== null)
 		{
 			$this->openObservationScope->documentSession = $documentSession;
+			if ($documentSession instanceof Disk\Document\Models\DocumentSession)
+			{
+				$requestedMode = $this->getOpeningNoticeCode() === OpeningNoticeCodeAware::OBJECT_LOCK_EDIT_VIEW
+					? 'edit' : ($this->arParams['TRUSTED_OPENING']['requestedMode'] ?? null);
+				$this->openObservationScope->requestedMode ??= in_array($requestedMode, ['view', 'edit'], true)
+					? $requestedMode : Vibeoffice\Logging\DiagnosticContext::sessionMode($documentSession);
+			}
 		}
 
 		$this->arResult['EXTERNAL_LINK_MODE'] = (bool)($this->arParams['EXTERNAL_LINK_MODE'] ?? false);
@@ -633,7 +640,6 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		// and inlined for the helper; the host never rebuilds or re-signs it.
 		$this->arResult['OPEN_CONFIG'] = Json::encode($openConfig['openConfig'] ?? []);
 		$this->arResult['EDITOR_DIAGNOSTIC_CONTEXT'] = $openConfig['diagnosticContext'] ?? null;
-		$this->arResult['API_JS_URL'] = $openConfig['openConfig']['urls']['api_js'] ?? '';
 		$this->arResult['RESTART_TARGET'] = $isCapacityFallback
 			? $capacityRetryTarget
 			: $this->shortLinkOpening?->getCanonicalUrl()
@@ -1184,9 +1190,14 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		{
 			$scope = $this->openObservationScope;
 			$observedSession = $scope->documentSession ?? $session;
+			$traceId = $screen['diagnostic']['traceId']
+				?? ($scope->protocolContext ?? null)?->getTraceId()
+				?? $this->arParams['OPEN_ERROR_TRACE_ID']
+				?? Vibeoffice\Logging\DiagnosticContext::createTraceId()
+			;
 			Vibeoffice\Logging\LoggerProvider::get('disk.vibeoffice.open')->warning('vibeoffice open error screen', [
 				'screen_kind' => $screen['kind'],
-				'trace_id' => $screen['diagnostic']['traceId'] ?? ($scope->protocolContext ?? null)?->getTraceId(),
+				'trace_id' => $traceId,
 				'document_session_id' => $observedSession instanceof DocumentSession ? (int)$observedSession->getId() : null,
 			]);
 		}

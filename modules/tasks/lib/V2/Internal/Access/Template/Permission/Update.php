@@ -8,6 +8,7 @@ use Attribute;
 use Bitrix\Main\Access\AccessibleController;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\TemplateAccessController;
+use Bitrix\Tasks\V2\Internal\Access\Adapter\TemplateModelAdapter;
 use Bitrix\Tasks\V2\Internal\Access\AccessUserErrorInterface;
 use Bitrix\Tasks\V2\Internal\Access\AttributeAccessInterface;
 use Bitrix\Tasks\V2\Internal\Access\ExistingEntityIdGuardTrait;
@@ -36,7 +37,10 @@ class Update implements AttributeAccessInterface, AccessUserErrorInterface
 			return $this->checkEntity($entity, $accessController);
 		}
 
-		Container::getInstance()->get(TemplateAccessCacheLoader::class)->preload($entity->getIds());
+		Container::getInstance()
+			->get(TemplateAccessCacheLoader::class)
+			->preloadForAccess($context->getUserId(), $entity->getIds())
+		;
 
 		foreach ($entity as $item)
 		{
@@ -57,9 +61,14 @@ class Update implements AttributeAccessInterface, AccessUserErrorInterface
 		}
 
 		$adapter = $this->getAdapter($entity);
+		if (!$adapter instanceof TemplateModelAdapter)
+		{
+			return false;
+		}
 
+		// an update names its template by the id of the operation, and that is the state the fields patch
 		$before = $adapter->create();
-		$after = $adapter->transform();
+		$after = $adapter->transformOver((int)$entity->getId());
 
 		return $accessController->check(ActionDictionary::ACTION_TEMPLATE_SAVE, $before, $after);
 	}

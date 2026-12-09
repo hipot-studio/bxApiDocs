@@ -7,13 +7,12 @@ use Bitrix\Bizproc\Activity\PropertiesDialog;
 use Bitrix\Bizproc\Activity\Trigger\TriggerParameters;
 use Bitrix\Bizproc\Error;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureNodeBindingGateway;
+use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureNodeBindingVerdict;
 use Bitrix\Bizproc\Public\Activity\Trigger\ContextFields\EmployeeDismissalTrigger;
 use Bitrix\Bizproc\Public\Entity\Trigger\Section;
 use Bitrix\Bizproc\Result;
-use Bitrix\HumanResources\Integration\Bizproc\StructureNodeBinding;
-use Bitrix\HumanResources\Integration\Bizproc\StructureNodeFilter;
-use Bitrix\HumanResources\Integration\Bizproc\StructureNodeFilterVerdict;
-use Bitrix\Main\Loader;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\DateTime;
 
@@ -34,13 +33,6 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 	private const RETURN_PARAM_FIRED_AT = EmployeeDismissalTrigger::FIELD_FIRED_AT;
 	private const RETURN_PARAM_NAME = EmployeeDismissalTrigger::FIELD_NAME;
 	private const RETURN_PARAM_LAST_NAME = EmployeeDismissalTrigger::FIELD_LAST_NAME;
-
-	/**
-	 * The org structure is not a dependency of this module: the trigger ships with `bizproc` and works on a
-	 * portal without it, only with no binding to offer. Every reach for the structure is guarded, and a
-	 * binding already saved on a portal that lost the module is refused rather than ignored.
-	 */
-	private const STRUCTURE_MODULE_ID = 'humanresources';
 
 	/**
 	 * Property of the map, and the field of the form, carrying the part of the binding no identifier of the
@@ -133,7 +125,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 	 */
 	public static function getPropertiesMap(array $documentType, array $context = []): array
 	{
-		if (!self::includeStructureModule())
+		if (!self::binding()->isAvailable())
 		{
 			return [];
 		}
@@ -147,12 +139,12 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 				'Multiple' => true,
 				'AllowSelection' => true,
 				'Settings' => [
-					'entity' => StructureNodeBinding::selectorEntity(),
+					'entity' => self::binding()->selectorEntity(),
 					// Tags of the saved nodes are built here and not by the preselect of the selector: the
 					// preselect builds an entity of its own, without these options, and applies the right to
 					// view the node on top of it, which turns a team and a node closed from the author of the
 					// scenario into "Hidden element" and loses the binding on the next save.
-					'items' => StructureNodeBinding::selectorItems(
+					'items' => self::binding()->selectorItems(
 						$context['Properties'][self::PARAM_DEPARTMENTS] ?? null,
 					),
 				],
@@ -161,7 +153,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 					array $property,
 					array $activity,
 					bool $compatible,
-				) => StructureNodeBinding::toDialogValue($activity['Properties'][self::PARAM_DEPARTMENTS] ?? null),
+				) => self::binding()->toDialogValue($activity['Properties'][self::PARAM_DEPARTMENTS] ?? null),
 			],
 			self::CARRIED_CODES_FIELD_NAME => [
 				// Technical, never shown: the field is hidden, and its own value is machine-written.
@@ -177,7 +169,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 					array $property,
 					array $activity,
 					bool $compatible,
-				) => StructureNodeBinding::carriedValue($activity['Properties'][self::PARAM_DEPARTMENTS] ?? null),
+				) => self::binding()->carriedValue($activity['Properties'][self::PARAM_DEPARTMENTS] ?? null),
 			],
 		];
 	}
@@ -216,11 +208,11 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 	 * The template cannot take it from {@see PropertiesDialog::getCurrentValue()}: the dialog runs the
 	 * `Getter` of a property only when the saved properties hold a key of that name, and this one is never
 	 * saved. The packing is the one of both sides, and it belongs to neither
-	 * ({@see StructureNodeBinding::carriedValue()}).
+	 * ({@see StructureNodeBindingGateway::carriedValue()}).
 	 */
 	public static function getCarriedCodesFieldValue(PropertiesDialog $dialog): string
 	{
-		if (!self::includeStructureModule())
+		if (!self::binding()->isAvailable())
 		{
 			return '';
 		}
@@ -228,7 +220,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 		$template = $dialog->getWorkflowTemplate();
 		$activity = \CBPWorkflowTemplateLoader::findActivityByName($template, $dialog->getActivityName());
 
-		return StructureNodeBinding::carriedValue(
+		return self::binding()->carriedValue(
 			is_array($activity) ? ($activity['Properties'][self::PARAM_DEPARTMENTS] ?? null) : null,
 		);
 	}
@@ -249,7 +241,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 		&$errors,
 	): bool
 	{
-		if (!self::includeStructureModule())
+		if (!self::binding()->isAvailable())
 		{
 			$errors = [];
 
@@ -272,7 +264,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 	 * was typed into the field of expressions by hand and the part no selector can show, which comes back
 	 * from the carrier and is what keeps a binding that is not empty from being saved empty. Reading the
 	 * three into one value is the same on both triggers and belongs to neither
-	 * ({@see StructureNodeBinding::toStoredValue()}); what belongs here is the name of the carrier, and the
+	 * ({@see StructureNodeBindingGateway::toStoredValue()}); what belongs here is the name of the carrier, and the
 	 * carrier itself is dropped: it is a field of the form and no setting.
 	 *
 	 * The guard on the module is what keeps a call made past {@see self::applyPropertiesDialogValues()}
@@ -284,7 +276,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 		array $currentValues,
 	): array
 	{
-		if (!self::includeStructureModule())
+		if (!self::binding()->isAvailable())
 		{
 			return $properties;
 		}
@@ -292,7 +284,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 		$carried = $properties[self::CARRIED_CODES_FIELD_NAME] ?? null;
 		unset($properties[self::CARRIED_CODES_FIELD_NAME]);
 
-		$properties[self::PARAM_DEPARTMENTS] = StructureNodeBinding::toStoredValue(
+		$properties[self::PARAM_DEPARTMENTS] = self::binding()->toStoredValue(
 			$properties[self::PARAM_DEPARTMENTS] ?? null,
 			$currentValues[self::PARAM_DEPARTMENTS . '_text'] ?? null,
 			$carried,
@@ -314,7 +306,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 	{
 		$binding = $this->getRawProperty(self::PARAM_DEPARTMENTS);
 
-		if (!self::includeStructureModule())
+		if (!self::binding()->isAvailable())
 		{
 			// Fails closed: a portal that cannot read the binding it was given must not answer as if no
 			// binding was given at all, which would start the scenario for every dismissal of the portal.
@@ -324,7 +316,7 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 			;
 		}
 
-		$verdict = $this->filter()->check(
+		$verdict = self::binding()->check(
 			(int)$parameters->get(EmployeeDismissalTrigger::FIELD_USER_ID),
 			$binding,
 			$this->{self::PARAM_DEPARTMENTS},
@@ -333,18 +325,18 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 
 		return match ($verdict)
 		{
-			StructureNodeFilterVerdict::Applicable => Result::createOk(),
-			StructureNodeFilterVerdict::NoEmployee =>
+			StructureNodeBindingVerdict::Applicable => Result::createOk(),
+			StructureNodeBindingVerdict::NoEmployee =>
 				self::rejected(self::ERROR_NO_EMPLOYEE, 'the event carries no employee'),
-			StructureNodeFilterVerdict::UnresolvedFilter =>
+			StructureNodeBindingVerdict::UnresolvedFilter =>
 				self::rejected(self::ERROR_UNRESOLVED_FILTER, 'the filter resolves into no access code'),
-			StructureNodeFilterVerdict::StaleUserCodes =>
+			StructureNodeBindingVerdict::StaleUserCodes =>
 				self::rejected(self::ERROR_STALE_USER_CODES, 'the filter names an employee by hand'),
-			StructureNodeFilterVerdict::NoStructureCodes =>
+			StructureNodeBindingVerdict::NoStructureCodes =>
 				self::rejected(self::ERROR_NO_STRUCTURE_CODES, 'the filter names no structure node'),
-			StructureNodeFilterVerdict::NoMemberNodes =>
+			StructureNodeBindingVerdict::NoMemberNodes =>
 				self::rejected(self::ERROR_NO_MEMBER_NODES, 'the employee belongs to no structure node'),
-			StructureNodeFilterVerdict::OutsideSelection =>
+			StructureNodeBindingVerdict::OutsideSelection =>
 				self::rejected(self::ERROR_OUTSIDE_SELECTION, 'the employee is outside the filtered nodes'),
 		};
 	}
@@ -360,23 +352,18 @@ class CBPEmployeeDismissalTrigger extends BaseTrigger
 	}
 
 	/**
-	 * The binding of the node against the org structure. A method and not a `new` inside the check: the
-	 * lookups of the filter reach final repositories of another module, so the suite of the rules of this
-	 * node has nowhere else to answer them from.
+	 * The org structure is not a dependency of this module: the trigger ships with `bizproc` and works on a
+	 * portal without it, only with no binding to offer. Every reach for the structure is guarded, and a
+	 * binding already saved on a portal that lost the module is refused rather than ignored.
 	 */
-	protected function filter(): StructureNodeFilter
+	protected static function binding(): StructureNodeBindingGateway
 	{
-		return new StructureNodeFilter();
-	}
-
-	private static function includeStructureModule(): bool
-	{
-		return Loader::includeModule(self::STRUCTURE_MODULE_ID);
+		return ServiceLocator::getInstance()->get(StructureNodeBindingGateway::class);
 	}
 
 	/**
-	 * A binding that was never set takes any employee. Judged the very way {@see StructureNodeFilter} judges
-	 * it, and judged here because the class that does it lives in the module that may be missing.
+	 * A binding that was never set takes any employee. Judged the very way the check of the binding judges
+	 * it, and judged here because the check lives in the module that may be missing.
 	 */
 	private static function isBindingEmpty(mixed $binding): bool
 	{

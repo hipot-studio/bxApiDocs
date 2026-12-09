@@ -5,6 +5,7 @@ namespace Bitrix\Catalog\Grid\Row\Assembler;
 use Bitrix\Catalog\Grid\Column\PriceProvider;
 use Bitrix\Main\Grid\Row\FieldAssembler;
 use Bitrix\Main\Loader;
+use CCatalogAdminTools;
 use CCurrencyLang;
 
 class PriceFieldAssembler extends FieldAssembler
@@ -55,23 +56,27 @@ class PriceFieldAssembler extends FieldAssembler
 			{
 				$priceValue = $row['data'][$priceColumnId] ?? null;
 				$currencyValue = $row['data'][$currencyColumnId] ?? null;
+				$displayValue = CCatalogAdminTools::formatMoneyForDisplay($priceValue, (string)$currencyValue);
 
 				if ($this->isCurrencyIncluded)
 				{
 					$row['columns'][$priceColumnId] = CCurrencyLang::CurrencyFormat(
-						$priceValue,
-						$currencyValue
+						$displayValue,
+						$currencyValue,
 					);
 				}
 				else
 				{
-					$row['columns'][$priceColumnId] = $priceValue;
+					$row['columns'][$priceColumnId] = $displayValue;
 				}
 
 				$row['data'][$priceColumnId] = [
 					'PRICE' => [
 						'NAME' => 'PRICE',
-						'VALUE' => $priceValue,
+						'VALUE' => $displayValue,
+						'ATTRIBUTES' => [
+							'data-money-raw' => $priceValue ?? '',
+						],
 					],
 					'CURRENCY' => [
 						'NAME' => 'CURRENCY',

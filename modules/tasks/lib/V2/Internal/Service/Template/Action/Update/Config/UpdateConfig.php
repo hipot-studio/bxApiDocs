@@ -10,18 +10,21 @@ class UpdateConfig
 {
 	private int $userId;
 	private bool $skipAgent;
+	private bool $validateReplicationParams;
 	private ?AuthorAssignmentSubject $authorSubject;
 	private bool $explicitNullCreator;
 
 	public function __construct(
 		int $userId,
 		bool $skipAgent = false,
+		bool $validateReplicationParams = true,
 		?AuthorAssignmentSubject $authorSubject = null,
 		bool $explicitNullCreator = false,
 	)
 	{
 		$this->userId = $userId;
 		$this->skipAgent = $skipAgent;
+		$this->validateReplicationParams = $validateReplicationParams;
 		$this->authorSubject = $authorSubject;
 		$this->explicitNullCreator = $explicitNullCreator;
 	}
@@ -34,6 +37,11 @@ class UpdateConfig
 	public function isSkipAgent(): bool
 	{
 		return $this->skipAgent;
+	}
+
+	public function shouldValidateReplicationParams(): bool
+	{
+		return $this->validateReplicationParams;
 	}
 
 	/**

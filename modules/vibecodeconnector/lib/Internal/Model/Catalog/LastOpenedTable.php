@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Internal\Model\Catalog;
 
+use Bitrix\Main\ORM\Data\AddStrategy\Contract\AddStrategy;
+use Bitrix\Main\ORM\Data\AddStrategy\Merge;
+use Bitrix\Main\ORM\Data\AddStrategy\Trait\AddMergeTrait;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\ORM\Fields\DatetimeField;
@@ -15,6 +18,7 @@ use Bitrix\Main\ORM\Fields\IntegerField;
 final class LastOpenedTable extends DataManager
 {
 	use DeleteByFilterTrait;
+	use AddMergeTrait;
 
 	public static function getTableName(): string
 	{
@@ -37,5 +41,10 @@ final class LastOpenedTable extends DataManager
 			(new DatetimeField('OPENED_AT'))
 				->configureRequired(),
 		];
+	}
+
+	protected static function getMergeStrategy(): AddStrategy
+	{
+		return new Merge(static::getEntity(), ['USER_ID', 'CATALOG_ITEM_ID']);
 	}
 }

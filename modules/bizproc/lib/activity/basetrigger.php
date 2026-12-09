@@ -7,7 +7,13 @@ namespace Bitrix\Bizproc\Activity;
 use Bitrix\Bizproc\Activity\Enum\Joiner;
 use Bitrix\Bizproc\Activity\Trigger\TriggerParameters;
 use Bitrix\Bizproc\Activity\Trigger\TriggerRule;
+use Bitrix\Bizproc\Internal\Config\LastValues;
 use Bitrix\Bizproc\Internal\Entity\Workflow\ExecutionPayload;
+use Bitrix\Bizproc\Internal\Entity\Workflow\LastValuesContext;
+use Bitrix\Bizproc\Internal\Service\LastValues\CaptureService;
+use Bitrix\Bizproc\Internal\Service\LastValues\RuntimeIntegration;
+use Bitrix\Bizproc\Internal\Service\LastValues\TriggerContextResolver;
+use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Internal\Entity\Workflow\TestRunContext;
 use Bitrix\Bizproc\Public\Entity\Document\DocumentComplexType;
 use Bitrix\Bizproc\Public\Entity\Trigger\Section;
@@ -15,6 +21,8 @@ use Bitrix\Main\Loader;
 
 abstract class BaseTrigger extends \CBPActivity implements \IBPTriggerActivity, \IBPConfigurableActivity
 {
+	private ?int $lastValuesCompletedEventId = null;
+
 	public static function getPropertiesDialogValues(
 		$documentType,
 		$activityName,
@@ -151,10 +159,11 @@ abstract class BaseTrigger extends \CBPActivity implements \IBPTriggerActivity, 
 	public function getConfigurator(): \Bitrix\Bizproc\Public\Activity\Configurator
 	{
 		$configurator = parent::createConfigurator();
+		$documentComplexType = $this->getEventDocumentComplexType();
 
 		return $configurator
-			->setDocumentComplexType(new DocumentComplexType(...$this->getEventDocumentComplexType()))
-			->setSection($this->getSection())
+			->setDocumentComplexType($documentComplexType ? new DocumentComplexType(...$documentComplexType) : null)
+			->setSections(...$this->getSections())
 		;
 	}
 
@@ -190,9 +199,69 @@ abstract class BaseTrigger extends \CBPActivity implements \IBPTriggerActivity, 
 		return \Bitrix\Bizproc\Public\Entity\Document\Workflow::getComplexType();
 	}
 
+	/**
+	 * Returns the sections declared by this trigger without resolving its document type.
+	 *
+	 * @return Section[]
+	 */
+	public function getTriggerSections(): array
+	{
+		return $this->getSections();
+	}
+
 	protected function getSection(): ?Section
 	{
 		return null;
+	}
+
+	protected function getSections(): array
+	{
+		$section = $this->getSection();
+
+		return $section === null ? [] : [$section];
+	}
+
+	/**
+	 * Outputs a test run fills by itself from the document of the run and the user who started it
+	 * ({@see self::resolveTestRunReturnValues()}), so the form of the run does not ask for them.
+	 * Known before a document is chosen.
+	 *
+	 * @return string[]
+	 */
+	public static function getTestRunResolvedReturnNames(): array
+	{
+		return [];
+	}
+
+	/**
+	 * The document of a test run on the given document type of the node, in the format of the description key
+	 * {@see \Bitrix\Bizproc\Public\Service\TestRun\DocumentSourceResolver::DESCRIPTION_KEY}; it replaces
+	 * the one of the description whole. Null leaves the description answering.
+	 */
+	public static function getTestRunDocumentDeclaration(array $documentType): ?array
+	{
+		return null;
+	}
+
+	/**
+	 * Outputs the form of a test run asks for as a time of the run rather than as a value of their type.
+	 *
+	 * @return string[]
+	 */
+	public static function getTestRunTimeReturnNames(): array
+	{
+		return [];
+	}
+
+	/**
+	 * Values of {@see self::getTestRunResolvedReturnNames()} for the document of a test run; they override
+	 * whatever the form sent under the same names.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function resolveTestRunReturnValues(array $complexDocumentId, int $userId): array
+	{
+		return [];
 	}
 
 	protected function getEventData(): array
@@ -216,17 +285,111 @@ abstract class BaseTrigger extends \CBPActivity implements \IBPTriggerActivity, 
 		$testRun = $this->getTestRunContext();
 		if ($testRun === null || !$testRun->isStartNode($this))
 		{
+			$this->captureManualLastValuesBeforeNative();
+
 			return parent::executeWithPayload($payload);
 		}
 
 		$this->setProperties($testRun->values);
 		$this->setPropertiesTypes($testRun->types);
 
-		$this->childFlowInputPort = $payload->getInputPort();
+		return $this->completeWithoutExecution($payload, $testRun->values, $testRun->types);
+	}
 
-		return $this->startChildFlowOnce()
-			? \CBPActivityExecutionStatus::Executing
-			: \CBPActivityExecutionStatus::Closed
-		;
+	/** Only a trigger with an explicitly accepted source may return a capture for an external event. */
+	public function prepareLastValuesEvent(array $params): ?LastValuesContext
+	{
+		return null;
+	}
+
+	public function canPrepareLastValuesEvent(): bool
+	{
+		return $this->executionStatus === \CBPActivityExecutionStatus::Executing
+			&& !$this->childFlowStarted
+			&& $this->canCaptureLastValues();
+	}
+
+	protected function onNativeLogicCompleted(): void
+	{
+		try
+		{
+			if ($this->childFlowStarted || !$this->canCaptureLastValues())
+			{
+				return;
+			}
+			$event = $this->getLastValuesContext()?->getEvent($this->getName());
+			if ($event === null || $this->lastValuesCompletedEventId === $event['id'])
+			{
+				return;
+			}
+			$this->lastValuesCompletedEventId = $event['id'];
+			(new CaptureService())->complete($this);
+		}
+		catch (\Throwable)
+		{
+			// Derived snapshots must not fail the native production trigger.
+		}
+	}
+
+	private function canCaptureLastValues(): bool
+	{
+		return (new LastValues())->isEarlyCaptureEnabled()
+			&& $this->getLastValuesContext() !== null
+			&& $this->getTestRunContext() === null
+			&& $this->isActivated() && !$this->skippedByEngine
+			&& $this->workflow !== null && !$this->workflow->isDebug() && !$this->workflow->isAbandoned()
+			&& $this->workflow->getRuntime()->getDebugSessionService() === null
+			&& $this->getDocumentEventType() !== \CBPDocumentEventType::Debug;
+	}
+
+	private function captureManualLastValuesBeforeNative(): void
+	{
+		try
+		{
+			if ($this->getDocumentEventType() !== \CBPDocumentEventType::Manual
+				|| !$this->canCaptureLastValues() || $this->childFlowStarted
+				|| !RuntimeIntegration::isCaptureAllowed((int)$this->getWorkflowTemplateId()))
+			{
+				return;
+			}
+			$actual = $this->getLastValuesContext();
+			$event = $actual->getEvent($this->getName());
+			if ($event !== null && $event['id'] !== $this->lastValuesCompletedEventId)
+			{
+				return;
+			}
+			$template = WorkflowTemplateTable::getById($actual->templateId)->fetch();
+			if (!$template)
+			{
+				return;
+			}
+			$version = TriggerContextResolver::describeVersion($template);
+			if ($version === null || $version['modified']->getTimestamp() !== $actual->modified
+				|| $version['executableHash'] !== $actual->executableHash)
+			{
+				return;
+			}
+			$resolver = new TriggerContextResolver();
+			$source = $resolver->resolveAcceptedSource($template, $this->getName(),
+				new TriggerParameters($this->getEventData()), $this->getDocumentId());
+			$schema = $source === null ? null
+				: $resolver->resolve($template, $this->getName(), $source, $version['executableHash']);
+			if ($schema === null)
+			{
+				return;
+			}
+			$version['workflowId'] = (string)$this->getWorkflowInstanceId();
+			$accepted = (new CaptureService())->beginAcceptedEvent($actual->templateId, $this->getName(),
+				$source, $schema, $version);
+			$event = $accepted?->getEvent($this->getName());
+			if ($event !== null)
+			{
+				$this->setLastValuesContext($actual->withEvent($this->getName(), $event['id'], $event['workflowId']));
+			}
+		}
+		catch (\Throwable)
+		{
+			// Derived snapshots must not fail the native production trigger.
+		}
 	}
 }

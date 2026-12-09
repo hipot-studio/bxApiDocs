@@ -6,9 +6,11 @@ namespace Bitrix\Disk\Infrastructure\Controller\UnifiedLink\ActionFilter;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Infrastructure\Controller\UnifiedLink\Meta\ActionsMetadata;
+use Bitrix\Disk\Internal\Service\Document\DocumentViewPolicy;
 use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
 use Bitrix\Disk\Internal\Service\UnifiedLink\Render\UnifiedLinkRenderer;
 use Bitrix\Disk\UrlManager;
+use Bitrix\Disk\Version;
 use Bitrix\Main\Engine\ActionFilter\Base;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Engine\Response\Redirect;
@@ -35,6 +37,19 @@ class FileTypeControl extends Base
 	}
 
 	/**
+	 * The address of editing is bound to the type a file is stored as, yet two kinds of files reach it
+	 * whatever that type is: an html file, which has its own editor, and an office format vibeoffice opens
+	 * as a document although the portal stores it under a type of its own (a template), once the format is
+	 * editable.
+	 */
+	public static function admitsEditingBeyondStoredType(File $file, ?Version $version = null): bool
+	{
+		return HtmlViewerPolicy::isViewable($file)
+			|| DocumentViewPolicy::isEditableAdditionalVibeofficeSource($file, $version)
+		;
+	}
+
+	/**
 	 * @param Event $event
 	 * @return EventResult|null
 	 * @throws SystemException
@@ -54,7 +69,7 @@ class FileTypeControl extends Base
 		if (
 			$action->getName() === 'edit'
 			&& $this->baseObject instanceof File
-			&& HtmlViewerPolicy::isViewable($this->baseObject)
+			&& self::admitsEditingBeyondStoredType($this->baseObject, $service->resolveVersion())
 		)
 		{
 			return null;

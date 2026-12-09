@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Bitrix\Landing\Transfer\Script\Action;
 
 use Bitrix\Landing\File;
+use Bitrix\Landing\Connector\Crm;
 use Bitrix\Landing\Hook;
 use Bitrix\Landing\Site;
 use Bitrix\Landing\Transfer\AppConfiguration;
@@ -97,6 +98,15 @@ class ImportSite extends Blank
 		$this->context->setData($data);
 
 		$this->newSiteId = (int)$res->getId();
+		if (
+			($data['TYPE'] ?? null) === 'STORE'
+			&& isset($data['CRM_COMPANY_TITLE'])
+			&& is_string($data['CRM_COMPANY_TITLE'])
+			&& $data['CRM_COMPANY_TITLE'] !== ''
+		)
+		{
+			Crm::setSiteCompanyTitle($this->newSiteId, $data['CRM_COMPANY_TITLE']);
+		}
 		$this->context->getRunData()->set(RunDataPart::NewId, $this->newSiteId);
 		if ($files && $res->isSuccess())
 		{

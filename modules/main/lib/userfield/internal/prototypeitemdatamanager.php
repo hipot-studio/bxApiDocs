@@ -7,6 +7,7 @@ use Bitrix\Main\ORM;
 use Bitrix\Main\ORM\Event;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\ScalarField;
+use Bitrix\Main\ORM\Objectify\EntityObject;
 
 /**
  * @deprecated
@@ -276,6 +277,61 @@ abstract class PrototypeItemDataManager extends ORM\Data\DataManager
 		]);
 	}
 
+	protected static function finalizeUserFieldsAfterOwnerSave(
+		EntityObject $object,
+		array &$fields,
+		array &$ufdata,
+		int $valueId,
+		bool $isUpdate,
+	): void
+	{
+		parent::finalizeUserFieldsAfterOwnerSave($object, $fields, $ufdata, $valueId, $isUpdate);
+
+		$userFieldManager = UserFieldHelper::getInstance()->getManager();
+		if ($userFieldManager === null || $valueId < 1)
+		{
+			return;
+		}
+
+		$userFields = $userFieldManager->getUserFields(static::getItemUserFieldEntityId());
+		$selected = [];
+		foreach ($fields as $fieldName => $value)
+		{
+			$userField = $userFields[$fieldName] ?? null;
+			if ($userField !== null && PostSaveCallback::hasTransformer($userField, $isUpdate))
+			{
+				$selected[$fieldName] = $value;
+			}
+		}
+		if ($selected === [])
+		{
+			return;
+		}
+
+		$final = static::convertValuesAfterSave($selected, $userFields, $valueId, $isUpdate, $object);
+		$final = array_filter(
+			$final,
+			static fn(mixed $value, string $fieldName): bool => $value !== $fields[$fieldName],
+			ARRAY_FILTER_USE_BOTH,
+		);
+		if ($final === [])
+		{
+			return;
+		}
+
+		$result = static::updateMulti([$valueId], $final, true);
+		if (!$result->isSuccess())
+		{
+			throw new Main\SystemException(implode('; ', $result->getErrorMessages()));
+		}
+
+		foreach ($final as $fieldName => $value)
+		{
+			$fields[$fieldName] = $value;
+			$object->sysSetValue($fieldName, $value);
+		}
+	}
+
 	public static function onBeforeDelete(Event $event): ORM\EventResult
 	{
 		if ($oldData = static::getByPrimary($event->getParameter('id'))->fetch())
@@ -401,6 +457,31 @@ abstract class PrototypeItemDataManager extends ORM\Data\DataManager
 				$data[$k] = $tmpValue;
 				$multiValues[$k] = $tmpValue;
 			}
+		}
+
+		return $data;
+	}
+
+	protected static function convertValuesAfterSave(
+		array $data,
+		array $userFields,
+		int $valueId,
+		bool $isUpdate = false,
+		?EntityObject $object = null,
+	): array
+	{
+		$userId = $object?->authContext?->getUserId() ?: false;
+		foreach ($data as $fieldName => $value)
+		{
+			$userField = $userFields[$fieldName] ?? null;
+			if ($userField === null || !PostSaveCallback::hasTransformer($userField, $isUpdate))
+			{
+				continue;
+			}
+
+			$data[$fieldName] = PostSaveCallback::convert(
+				$userField, $value, $valueId, $isUpdate, $userId, $object,
+			);
 		}
 
 		return $data;

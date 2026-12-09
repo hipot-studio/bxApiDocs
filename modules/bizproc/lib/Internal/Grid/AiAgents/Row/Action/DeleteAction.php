@@ -49,14 +49,17 @@ class DeleteAction extends JsGridAction
 
 	protected function isEnabled(array $rawFields): bool
 	{
-		$isNotSystemTemplate = !$this->isSystemTemplate($rawFields);
-		$startedByCurrentUser = $this->isStartedByCurrentUser($rawFields['ACTIVATED_BY'] ?? null);
-		$isCurrentUserAdmin = $this->isUserAdmin();
+		return !$this->isSystemTemplate($rawFields) && ($rawFields['CAN_DELETE'] ?? false) === true;
+	}
 
-		return
-			$isNotSystemTemplate
-			&& ($isCurrentUserAdmin || $startedByCurrentUser)
-		;
+	protected function getActionTitleMessage(array $rawFields): string
+	{
+		if ($this->isSystemTemplate($rawFields))
+		{
+			return $this->getSystemTemplateTitleMessage();
+		}
+
+		return $this->getNoAccessTitleMessage();
 	}
 
 	protected function getActionParams(array $rawFields): array

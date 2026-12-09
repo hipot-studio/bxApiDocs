@@ -59,10 +59,7 @@ final class Reminder extends \Bitrix\Tasks\Manager
 
 		$data = array();
 
-		\CTaskReminders::Delete(array(
-			"=TASK_ID" => $taskId,
-			"=USER_ID" => $userId
-		));
+		\CTaskReminders::DeleteCompatibleByTaskAndUser($taskId, $userId);
 
 		\Bitrix\Tasks\V2\Infrastructure\Agent\Reminder::addAgent();
 

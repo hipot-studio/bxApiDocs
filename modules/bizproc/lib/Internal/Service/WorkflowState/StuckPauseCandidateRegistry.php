@@ -7,21 +7,20 @@ namespace Bitrix\Bizproc\Internal\Service\WorkflowState;
 use Bitrix\Main\Config\Option;
 
 /**
- * Removal of a stuck workflow is irreversible, so it takes two passes of the daily sweep: this registry
- * carries the first sighting of a candidate over to the next pass. Whatever made the workflow look stuck
- * for a moment - a consumer race, an hour of queue outage - is gone by then and the candidate is not
- * confirmed.
+ * Removal of a stuck workflow is irreversible, so it takes two sightings of the candidate at least twelve hours
+ * apart: this registry keeps the first one. Whatever made the workflow look stuck for a moment - a consumer race,
+ * an hour of queue outage - is gone by the second sighting and the candidate is not confirmed.
  */
 final class StuckPauseCandidateRegistry
 {
 	private const MODULE_ID = 'bizproc';
 	private const OPTION_NAME = 'clear_stuck_pause_candidates';
-	// Half of the interval of the daily agent: consecutive daily passes confirm a candidate, a sweep
-	// restarted the same day (a reset cursor, a re-registered agent) does not.
+	// A sweep that meets the candidate again sooner than this, the same run restarted or a busy hour
+	// of the queue, is no confirmation.
 	private const CONFIRMATION_MIN_AGE = 43200;
 	public const SIGHTING_TTL = 259200;
-	// Keeps the option within tens of kilobytes; a portal carrying more candidates than that clears them
-	// over the following days, oldest sightings first.
+	// Keeps the option within tens of kilobytes; a candidate the full registry does not take waits until
+	// confirmed or expired sightings free a slot.
 	private const MAX_SIGHTINGS = 1000;
 
 	/** @var array<string, int>|null */
@@ -36,17 +35,49 @@ final class StuckPauseCandidateRegistry
 		return $seenAt !== null && $seenAt <= time() - self::CONFIRMATION_MIN_AGE;
 	}
 
-	public function remember(string $workflowId, ?int $seenAt = null): void
+	public function remember(string $workflowId, ?int $seenAt = null): bool
 	{
 		$seenAt ??= time();
 
-		$knownSeenAt = $this->getSightings()[$workflowId] ?? null;
-		if ($knownSeenAt !== null && $knownSeenAt <= $seenAt)
+		$sightings = $this->getSightings();
+		$knownSeenAt = $sightings[$workflowId] ?? null;
+		if ($knownSeenAt === null && count($sightings) >= self::MAX_SIGHTINGS)
+		{
+			return false;
+		}
+
+		if ($knownSeenAt === null || $knownSeenAt > $seenAt)
+		{
+			$this->sightings[$workflowId] = $seenAt;
+			$this->isChanged = true;
+		}
+
+		return true;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	public function getConfirmedIds(int $limit): array
+	{
+		$confirmedBefore = time() - self::CONFIRMATION_MIN_AGE;
+		$confirmed = array_filter(
+			$this->getSightings(),
+			static fn(int $seenAt): bool => $seenAt <= $confirmedBefore,
+		);
+		asort($confirmed);
+
+		return array_slice(array_keys($confirmed), 0, max(0, $limit));
+	}
+
+	public function postpone(string $workflowId): void
+	{
+		if (!isset($this->getSightings()[$workflowId]))
 		{
 			return;
 		}
 
-		$this->sightings[$workflowId] = $seenAt;
+		$this->sightings[$workflowId] = time();
 		$this->isChanged = true;
 	}
 

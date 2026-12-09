@@ -430,9 +430,12 @@ class BizprocDocument extends CIBlockDocument
 					{
 						$result['PROPERTY_' . $propertyId][] = intval($v);
 						$result['PROPERTY_' . $propertyId . '_PRINTABLE'][] =
-							"[url=/bitrix/tools/bizproc_show_file.php?f=" .
-							urlencode($fileArray["FILE_NAME"]) . "&i=" . $v . "&h=" . md5($fileArray["SUBDIR"]) . "]" .
-							htmlspecialcharsbx($fileArray["ORIGINAL_NAME"]) . "[/url]";
+							class_exists(\Bitrix\Bizproc\Public\Service\File\ShowFileLinkService::class)
+								? (new \Bitrix\Bizproc\Public\Service\File\ShowFileLinkService())->getPrintableLink($fileArray)
+								: "[url=/bitrix/tools/bizproc_show_file.php?f=" .
+									urlencode($fileArray["FILE_NAME"]) . "&i=" . $v . "&h=" . md5($fileArray["SUBDIR"]) . "]" .
+									htmlspecialcharsbx($fileArray["ORIGINAL_NAME"]) . "[/url]"
+						;
 					}
 				}
 			}
@@ -793,7 +796,7 @@ class BizprocDocument extends CIBlockDocument
 						"Editable" => false,
 						"Required" => false,
 						"Multiple" => ($property["MULTIPLE"] == "Y"),
-						"Type" => "int",
+						"Type" => ($property["MULTIPLE"] == "Y" ? "string" : "int"),
 					);
 				}
 				elseif ($property["USER_TYPE"] === PropertyTable::USER_TYPE_HTML)
@@ -1375,11 +1378,19 @@ class BizprocDocument extends CIBlockDocument
 
 		$complexDocumentId = ['lists', get_called_class(), $documentId];
 		$arDocumentFields = self::GetDocumentFields('iblock_' . $arResult['IBLOCK_ID']);
+		$filePropertyKeys = self::getFilePropertyKeys((int)$arResult['IBLOCK_ID']);
 
 		$arKeys = array_keys($arFields);
 		foreach ($arKeys as $key)
 		{
-			if (!array_key_exists($key, $arDocumentFields))
+			$isDeclared = array_key_exists($key, $arDocumentFields);
+			if (self::isUnsafeWorkflowField($key, $arFields[$key], $isDeclared))
+			{
+				unset($arFields[$key]);
+				continue;
+			}
+
+			if (!$isDeclared)
 			{
 				continue;
 			}
@@ -1393,12 +1404,13 @@ class BizprocDocument extends CIBlockDocument
 				? mb_substr($key, mb_strlen('PROPERTY_'))
 				: $key
 			);
+			$fieldType = self::getWorkflowFieldType($key, $arDocumentFields[$key], $filePropertyKeys);
 
-			if ($arDocumentFields[$key]['Type'] == 'user')
+			if ($fieldType == 'user')
 			{
 				$arFields[$key] = \CBPHelper::extractUsers($arFields[$key], $complexDocumentId);
 			}
-			elseif ($arDocumentFields[$key]['Type'] == 'select')
+			elseif ($fieldType == 'select')
 			{
 				$arV = [];
 				$db = CIBlockProperty::GetPropertyEnum(
@@ -1435,7 +1447,7 @@ class BizprocDocument extends CIBlockDocument
 					$arFields[$key] = $listValue;
 				}
 			}
-			elseif ($arDocumentFields[$key]['Type'] == 'file')
+			elseif ($fieldType == 'file')
 			{
 				$files = [];
 				foreach ($arFields[$key] as $value)
@@ -1444,7 +1456,7 @@ class BizprocDocument extends CIBlockDocument
 					{
 						foreach ($value as $file)
 						{
-							$makeFileArray = CFile::MakeFileArray($file);
+							$makeFileArray = self::makeWorkflowFileArray($file);
 							if ($makeFileArray)
 							{
 								$files[] = $makeFileArray;
@@ -1453,7 +1465,7 @@ class BizprocDocument extends CIBlockDocument
 					}
 					else
 					{
-						$makeFileArray = CFile::MakeFileArray($value);
+						$makeFileArray = self::makeWorkflowFileArray($value);
 						if ($makeFileArray)
 						{
 							$files[] = $makeFileArray;
@@ -1469,7 +1481,7 @@ class BizprocDocument extends CIBlockDocument
 					$arFields[$key] = [['del' => 'Y']];
 				}
 			}
-			elseif ($arDocumentFields[$key]['Type'] == 'S:DiskFile')
+			elseif ($fieldType == 'S:DiskFile')
 			{
 				foreach ($arFields[$key] as &$value)
 				{
@@ -1481,14 +1493,14 @@ class BizprocDocument extends CIBlockDocument
 				$arFields[$key] = ['VALUE' => $arFields[$key], 'DESCRIPTION' => 'workflow'];
 				$hasDiskFileWorkflow = true;
 			}
-			elseif ($arDocumentFields[$key]['Type'] == 'S:HTML')
+			elseif ($fieldType == 'S:HTML')
 			{
 				foreach ($arFields[$key] as &$value)
 				{
 					$value = ['VALUE' => $value];
 				}
 			}
-			elseif ($arDocumentFields[$key]['Type'] === 'S:Money')
+			elseif ($fieldType === 'S:Money')
 			{
 				foreach ($arFields[$key] as &$value)
 				{
@@ -1577,6 +1589,123 @@ class BizprocDocument extends CIBlockDocument
 		{
 			CLists::rebuildSeachableContentForElement($arResult['IBLOCK_ID'], $documentId);
 		}
+	}
+
+	/**
+	 * Undeclared keys reach CIBlockElement as is, and it copies the local file named by tmp_name,
+	 * so file arrays are not accepted under any key: file fields take only IDs of b_file.
+	 */
+	private static function isUnsafeWorkflowField(mixed $key, mixed $value, bool $isDeclared): bool
+	{
+		return (!$isDeclared && $key === 'PROPERTY_VALUES') || self::containsFileArray($value);
+	}
+
+	/**
+	 * A service key such as PROPERTY_<CODE>_PRINTABLE may be declared over a property having that code,
+	 * so a value is handled as a file when the property it is written to is a file property.
+	 */
+	private static function getWorkflowFieldType(mixed $key, array $documentField, array $filePropertyKeys): mixed
+	{
+		$key = (string)$key;
+		if (str_starts_with($key, 'PROPERTY_') && isset($filePropertyKeys[substr($key, 9)]))
+		{
+			return 'file';
+		}
+
+		return $documentField['Type'] ?? null;
+	}
+
+	/**
+	 * Keys of PROPERTY_VALUES that CIBlockElement resolves to a file property: its code or its ID.
+	 */
+	private static function getFilePropertyKeys(int $iblockId): array
+	{
+		$keys = [];
+		$iterator = PropertyTable::getList([
+			'select' => ['ID', 'CODE'],
+			'filter' => [
+				'=IBLOCK_ID' => $iblockId,
+				'=ACTIVE' => 'Y',
+				'=PROPERTY_TYPE' => PropertyTable::TYPE_FILE,
+			],
+			'cache' => [
+				'ttl' => 86400,
+			],
+		]);
+		while ($property = $iterator->fetch())
+		{
+			$keys[(string)$property['ID']] = true;
+			if ((string)$property['CODE'] !== '')
+			{
+				$keys[(string)$property['CODE']] = true;
+			}
+		}
+
+		return $keys;
+	}
+
+	private static function containsFileArray(mixed $value): bool
+	{
+		if (!is_array($value))
+		{
+			return false;
+		}
+
+		if (array_key_exists('tmp_name', $value))
+		{
+			return true;
+		}
+
+		foreach ($value as $item)
+		{
+			if (self::containsFileArray($item))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static function makeWorkflowFileArray(mixed $value): ?array
+	{
+		$fileId = self::normalizeWorkflowFileId($value);
+		if ($fileId === null || !CFile::GetFileArray($fileId))
+		{
+			return null;
+		}
+
+		// Only an int may reach MakeFileArray: a string would be read as a local path or fetched as a URL.
+		$fileArray = CFile::MakeFileArray($fileId);
+		if (!is_array($fileArray) || empty($fileArray['tmp_name']))
+		{
+			return null;
+		}
+
+		return $fileArray;
+	}
+
+	private static function normalizeWorkflowFileId(mixed $value): ?int
+	{
+		if (is_int($value))
+		{
+			return $value > 0 ? $value : null;
+		}
+
+		if (!is_string($value))
+		{
+			return null;
+		}
+
+		$value = trim($value, " \t\r\n");
+		if ($value === '' || preg_match('/^[0-9]+$/D', $value) !== 1)
+		{
+			return null;
+		}
+
+		$fileId = (int)$value;
+
+		return $fileId > 0 ? $fileId : null;
 	}
 
 	private static function normalizeMoneyPropertyValue(mixed $value): mixed
@@ -1756,12 +1885,65 @@ class BizprocDocument extends CIBlockDocument
 	protected static function compileDocumentUrl(array $element, int $documentId): mixed
 	{
 		return (
-			Option::get('lists', 'livefeed_url')
+			static::resolveLivefeedUrl(
+				Option::get('lists', 'livefeed_url'),
+				defined('SITE_DIR') ? SITE_DIR : '/',
+				static::getSiteDirectories()
+			)
 			. '?livefeed=y&list_id='
 			. $element['IBLOCK_ID']
 			. '&element_id='
 			. $documentId
 		);
+	}
+
+	protected static function resolveLivefeedUrl(string $url, string $siteDir, array $siteDirectories): string
+	{
+		$isRootSite = $siteDir === '/';
+		$siteDir = trim($siteDir, '/');
+		$url = '/' . ltrim($url, '/');
+		if ($siteDir === '' && !$isRootSite)
+		{
+			return $url;
+		}
+
+		$siteDir = $isRootSite ? '/' : '/' . $siteDir . '/';
+		$matchedSiteDirectory = '';
+		foreach ($siteDirectories as $directory)
+		{
+			$directory = '/' . trim($directory, '/') . '/';
+			if (
+				$directory !== '/'
+				&& str_starts_with($url, $directory)
+				&& strlen($directory) > strlen($matchedSiteDirectory)
+			)
+			{
+				$matchedSiteDirectory = $directory;
+			}
+		}
+
+		if ($matchedSiteDirectory !== '')
+		{
+			$url = '/' . ltrim(substr($url, strlen($matchedSiteDirectory)), '/');
+		}
+
+		return $siteDir === '/' ? $url : rtrim($siteDir, '/') . $url;
+	}
+
+	protected static function getSiteDirectories(): array
+	{
+		static $directories = null;
+		if ($directories === null)
+		{
+			$directories = [];
+			$sites = \CSite::GetList('sort', 'asc', ['ACTIVE' => 'Y']);
+			while ($site = $sites->Fetch())
+			{
+				$directories[] = $site['DIR'];
+			}
+		}
+
+		return $directories;
 	}
 
 	protected static function getRightsTasks()
@@ -3214,7 +3396,12 @@ class BizprocDocument extends CIBlockDocument
 						$r = intval($r);
 						$imgQuery = CFile::getByID($r);
 						if ($img = $imgQuery->fetch())
-							$result[] = "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($img["FILE_NAME"])."&i=".$r."&h=".md5($img["SUBDIR"])."]".htmlspecialcharsbx($img["ORIGINAL_NAME"])."[/url]";
+						{
+							$result[] = class_exists(\Bitrix\Bizproc\Public\Service\File\ShowFileLinkService::class)
+								? (new \Bitrix\Bizproc\Public\Service\File\ShowFileLinkService())->getPrintableLink($img)
+								: "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($img["FILE_NAME"])."&i=".$r."&h=".md5($img["SUBDIR"])."]".htmlspecialcharsbx($img["ORIGINAL_NAME"])."[/url]"
+							;
+						}
 					}
 				}
 				else
@@ -3222,7 +3409,12 @@ class BizprocDocument extends CIBlockDocument
 					$fieldValue = intval($fieldValue);
 					$imgQuery = CFile::getByID($fieldValue);
 					if ($img = $imgQuery->fetch())
-						$result = "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($img["FILE_NAME"])."&i=".$fieldValue."&h=".md5($img["SUBDIR"])."]".htmlspecialcharsbx($img["ORIGINAL_NAME"])."[/url]";
+					{
+						$result = class_exists(\Bitrix\Bizproc\Public\Service\File\ShowFileLinkService::class)
+							? (new \Bitrix\Bizproc\Public\Service\File\ShowFileLinkService())->getPrintableLink($img)
+							: "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($img["FILE_NAME"])."&i=".$fieldValue."&h=".md5($img["SUBDIR"])."]".htmlspecialcharsbx($img["ORIGINAL_NAME"])."[/url]"
+						;
+					}
 				}
 				break;
 

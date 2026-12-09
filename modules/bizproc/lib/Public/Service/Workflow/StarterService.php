@@ -190,6 +190,7 @@ class StarterService
 				$event->parameters,
 				$event->eventType,
 				$event->userId,
+				$event->triggerName,
 			);
 		}
 
@@ -199,6 +200,35 @@ class StarterService
 		}
 
 		return $starter;
+	}
+
+	public function getStarterForManualTrigger(
+		int $templateId,
+		string $triggerType,
+		ContextDto $context,
+		?DocumentDto $document = null,
+		int $userId = 0,
+		array $parameters = [],
+		?MetaDataDto $metaData = null,
+		?string $triggerName = null,
+	): Starter
+	{
+		return $this->getStarterForManualEventScenario(
+			templateIds: [$templateId],
+			context: $context,
+			events: [
+				new EventDto(
+					code: $triggerType,
+					documents: $document ? [$document] : [],
+					eventType: \CBPDocumentEventType::Manual,
+					userId: $userId,
+					triggerName: $triggerName,
+				),
+			],
+			userId: $userId,
+			parameters: [$templateId => $parameters],
+			metaData: $metaData,
+		);
 	}
 
 	/**

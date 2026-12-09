@@ -3,6 +3,8 @@
 namespace Bitrix\Bizproc\Starter;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
+use Bitrix\Bizproc\Internal\Entity\Workflow\LastValuesContext;
+use Bitrix\Bizproc\Internal\Service\LastValues\CaptureService;
 use Bitrix\Bizproc\Error;
 use Bitrix\Bizproc\Starter\Dto\ParentWorkflowDto;
 use Bitrix\Bizproc\Starter\Dto\StarterConfigDto;
@@ -258,7 +260,8 @@ abstract class BaseTypeStarter
 		return $this->startWorkflow($templateId, $this->document->complexId, $parameters);
 	}
 
-	protected function startWorkflow(int $templateId, array $complexDocumentId, array $parameters): ?string
+	protected function startWorkflow(int $templateId, array $complexDocumentId, array $parameters,
+		?LastValuesContext $lastValuesContext = null): ?string
 	{
 		$errors = [];
 		$createdMetadataId = null;
@@ -280,6 +283,7 @@ abstract class BaseTypeStarter
 			$parameters,
 			$errors,
 			$this->parentWorkflow?->toArray(),
+			lastValuesContext: $lastValuesContext,
 		);
 		if ($errors)
 		{
@@ -293,6 +297,10 @@ abstract class BaseTypeStarter
 			WorkflowMetadataTable::delete($createdMetadataId);
 		}
 
+		if (!$workflowId && $lastValuesContext !== null)
+		{
+			(new CaptureService())->discard($lastValuesContext);
+		}
 		if ($workflowId)
 		{
 			$this->addWorkflowIdToCache($workflowId, $templateId);

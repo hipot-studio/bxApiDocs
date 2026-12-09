@@ -14,7 +14,7 @@ class PrepareBaseFields implements PrepareFieldInterface
 	public function __invoke(Entity\Template $template, Entity\Task $task): Entity\Template
 	{
 		return $template->cloneWith([
-			'task' => $task,
+			'task' => $this->config->withReplication ? $task : null,
 			'title' => $task->title,
 			'description' => $task->description,
 			'creator' => $task->creator,

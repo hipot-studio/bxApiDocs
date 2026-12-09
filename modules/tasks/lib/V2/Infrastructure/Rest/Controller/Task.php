@@ -3,6 +3,7 @@
 namespace Bitrix\Tasks\V2\Infrastructure\Rest\Controller;
 
 use Bitrix\Main\Command\Exception\CommandValidationException;
+use Bitrix\Main\Error;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\SystemException;
 use Bitrix\Rest\V3\Attribute\DtoType;
@@ -12,6 +13,7 @@ use Bitrix\Rest\V3\Controller\ValidateDtoTrait;
 use Bitrix\Rest\V3\Exception\AccessDeniedException;
 use Bitrix\Rest\V3\Exception\EntityNotFoundException;
 use Bitrix\Rest\V3\Exception\Validation\DtoValidationException;
+use Bitrix\Rest\V3\Exception\Validation\InvalidRequestFieldTypeException;
 use Bitrix\Rest\V3\Exception\Validation\RequestValidationException;
 use Bitrix\Rest\V3\Exception\Validation\RequiredFieldInRequestException;
 use Bitrix\Rest\V3\Interaction\Request\AddRequest;
@@ -39,10 +41,13 @@ use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity\Analytics;
 use Bitrix\Tasks\V2\Internal\Entity\Analytics\AnalyticsData;
 use Bitrix\Tasks\V2\Internal\Entity\Task as TaskEntity;
+use Bitrix\Tasks\V2\Internal\Exception\Task\TaskMarkValidationException;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\Config\AddConfig;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\Config\DeleteConfig;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Update\Config\UpdateConfig;
+use Bitrix\Tasks\V2\Internal\Service\Task\Stage\StageCompatibilityService;
+use Bitrix\Tasks\V2\Internal\Service\UpdateTaskService;
 use Bitrix\Tasks\V2\Public\Command\Task\AddTaskCommand;
 use Bitrix\Tasks\V2\Public\Command\Task\DeleteTaskCommand;
 use Bitrix\Tasks\V2\Public\Command\Task\UpdateTaskCommand;
@@ -74,19 +79,45 @@ class Task extends RestController
 		];
 	}
 
-	public function updateAction(UpdateRequest $request): UpdateResponse
+	public function updateAction(
+		UpdateRequest $request,
+		StageCompatibilityService $stageCompatibilityService,
+	): UpdateResponse
 	{
 		if ($request->id === null)
 		{
 			throw new RequiredFieldInRequestException('id');
 		}
 
-		$taskDto = $this->prepareUpdateTaskDto($request);
+		$fields = $request->fields->getItems();
+		$updateTaskService = Container::getInstance()->getUpdateTaskService();
+		try
+		{
+			$updateTaskService->validateMark($fields);
+		}
+		catch (TaskMarkValidationException $exception)
+		{
+			if ($exception->isInvalidType())
+			{
+				throw new InvalidRequestFieldTypeException('mark', 'string');
+			}
+
+			throw new DtoValidationException([
+				new Error($exception->getMessage(), 'mark'),
+			]);
+		}
+
+		$taskDto = $this->prepareUpdateTaskDto($request, $stageCompatibilityService);
 		$taskDto->id = $request->id;
 		$taskDtoMapper = new TaskDtoMapper();
 		$task = $taskDtoMapper->getTaskByDto($taskDto);
 		$accessProvider = new Update();
 		if (!$accessProvider->check($task, $this->context))
+		{
+			throw new AccessDeniedException();
+		}
+
+		if (!$updateTaskService->canUpdateMark($task, $fields, $this->context))
 		{
 			throw new AccessDeniedException();
 		}
@@ -108,17 +139,7 @@ class Task extends RestController
 
 		if (!$result->isSuccess())
 		{
-			$error = $result->getErrors()[0] ?? null;
-			$errorCode = $error?->getCode();
-			if (
-				$errorCode === TaskStageValidationException::ERROR_NOT_FOUND
-				|| $errorCode === TaskStageValidationException::ERROR_DIFFERENT_STAGES
-			)
-			{
-				throw new StageValidationException(
-					new TaskStageValidationException((string)$error?->getMessage(), $errorCode),
-				);
-			}
+			$this->throwStageValidationExceptionIfNeeded($result->getErrors());
 
 			throw new DtoValidationException($result->getErrors());
 		}
@@ -126,42 +147,12 @@ class Task extends RestController
 		return new UpdateResponse(true);
 	}
 
-	private function prepareUpdateTaskDto(UpdateRequest $request): TaskDto
+	private function prepareUpdateTaskDto(
+		UpdateRequest $request,
+		StageCompatibilityService $stageCompatibilityService,
+	): TaskDto
 	{
-		$fields = $request->fields->getItems();
-		$hasStageId = array_key_exists('stageId', $fields);
-		$stageId = null;
-		if ($hasStageId)
-		{
-			try
-			{
-				$stageId = Container::getInstance()->getStageCompatibilityService()->normalizeStageId(
-					$fields['stageId'],
-				);
-			}
-			catch (TaskStageValidationException $exception)
-			{
-				throw new StageValidationException($exception);
-			}
-		}
-
-		if ($hasStageId)
-		{
-			if ($stageId === null)
-			{
-				unset($fields['stageId']);
-			}
-			else
-			{
-				$fields['stageId'] = $stageId;
-			}
-
-			$request->fields = FieldsStructure::create(
-				array_merge($fields, $request->fields->getUserFields()),
-				$request->getDtoClass(),
-				$request,
-			);
-		}
+		$this->normalizeStageId($request, $stageCompatibilityService);
 
 		/** @var TaskDto $taskDto */
 		$taskDto = $request->fields->convertToDto((RequiredGroup::Update)->value);
@@ -210,8 +201,14 @@ class Task extends RestController
 		return new DeleteResponse();
 	}
 
-	public function addAction(AddRequest $request, TaskProvider $taskProvider): GetResponse
+	public function addAction(
+		AddRequest $request,
+		TaskProvider $taskProvider,
+		StageCompatibilityService $stageCompatibilityService,
+	): GetResponse
 	{
+		$this->normalizeStageId($request, $stageCompatibilityService);
+
 		/** @var TaskDto $addDto */
 		$addDto = $request->fields->convertToDto((RequiredGroup::Add)->value);
 
@@ -246,6 +243,8 @@ class Task extends RestController
 
 		if (!$result->isSuccess())
 		{
+			$this->throwStageValidationExceptionIfNeeded($result->getErrors());
+
 			throw new RequestValidationException($result->getErrors());
 		}
 
@@ -259,6 +258,70 @@ class Task extends RestController
 		$dto = $mapper->mapByTaskAndRequest($entity);
 
 		return new GetResponse($dto);
+	}
+
+	private function normalizeStageId(
+		AddRequest|UpdateRequest $request,
+		StageCompatibilityService $stageCompatibilityService,
+	): void
+	{
+		$fields = $request->fields;
+		$items = $fields->getItems();
+		if (!array_key_exists('stageId', $items))
+		{
+			return;
+		}
+
+		$stageId = $this->normalizeStageIdValue($items['stageId'], $stageCompatibilityService);
+
+		if ($stageId === null)
+		{
+			unset($items['stageId']);
+		}
+		else
+		{
+			$items['stageId'] = $stageId;
+		}
+
+		$request->fields = FieldsStructure::create(
+			array_merge($items, $fields->getUserFields()),
+			$request->getDtoClass(),
+			$request,
+		);
+	}
+
+	private function normalizeStageIdValue(
+		mixed $stageId,
+		StageCompatibilityService $stageCompatibilityService,
+	): ?int
+	{
+		try
+		{
+			return $stageCompatibilityService->normalizeStageId($stageId);
+		}
+		catch (TaskStageValidationException $exception)
+		{
+			throw new StageValidationException($exception);
+		}
+	}
+
+	private function throwStageValidationExceptionIfNeeded(array $errors): void
+	{
+		foreach ($errors as $error)
+		{
+			$errorCode = $error->getCode();
+			if (
+				$errorCode !== TaskStageValidationException::ERROR_NOT_FOUND
+				&& $errorCode !== TaskStageValidationException::ERROR_DIFFERENT_STAGES
+			)
+			{
+				continue;
+			}
+
+			throw new StageValidationException(
+				new TaskStageValidationException((string)$error->getMessage(), $errorCode),
+			);
+		}
 	}
 
 	/**

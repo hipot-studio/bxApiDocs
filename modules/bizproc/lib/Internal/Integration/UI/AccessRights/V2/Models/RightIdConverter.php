@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Integration\UI\AccessRights\V2\Models;
 
+use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
+use Bitrix\Bizproc\Internal\Integration\UI\AccessRights\V2\AccessRightsProvider;
 use Bitrix\UI\AccessRights\V2\Contract\AccessRightsBuilder\Provider\Structure\Entity;
 use Bitrix\UI\AccessRights\V2\Contract\AccessRightsBuilder\Provider\Structure\Permission;
 
@@ -24,9 +26,25 @@ final class RightIdConverter implements \Bitrix\UI\AccessRights\V2\Contract\Acce
 	public function parseUIId(string $uiId): ?RightId
 	{
 		$parts = explode(self::SEPARATOR, $uiId);
-		if (count($parts) < 2)
+		if (count($parts) !== 2)
 		{
 			return null;
+		}
+
+		if (
+			$parts[0] === AccessRightsProvider::ENTITY_ID
+			&& $parts[1] === (string)PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START
+		)
+		{
+			$parts[0] = AccessRightsProvider::WORKFLOW_ENTITY_ID;
+		}
+
+		if (
+			$parts[0] === AccessRightsProvider::WORKFLOW_ENTITY_ID
+			&& $parts[1] === (string)PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH
+		)
+		{
+			$parts[0] = AccessRightsProvider::AI_AGENT_ENTITY_ID;
 		}
 
 		return new RightId($parts[0], $parts[1]);

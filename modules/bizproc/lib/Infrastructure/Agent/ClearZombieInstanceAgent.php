@@ -41,12 +41,13 @@ class ClearZombieInstanceAgent extends BaseAgent
 
 		if ($idsCount > 0)
 		{
-			WorkflowInstanceTable::deleteByFilter(['@ID' => array_column($ids, 'ID')]);
-
+			// the tasks go first: tasks left without an instance are seen by no one who could close them
 			foreach ($ids as $id)
 			{
 				\CBPTaskService::deleteByWorkflow($id['ID'], \CBPTaskStatus::Running);
 			}
+
+			WorkflowInstanceTable::deleteByFilter(['@ID' => array_column($ids, 'ID')]);
 		}
 
 		return $idsCount;

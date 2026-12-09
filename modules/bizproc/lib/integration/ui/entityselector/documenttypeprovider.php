@@ -27,6 +27,7 @@ class DocumentTypeProvider extends BaseProvider
 
 		$this->setModuleIdsToOptions($options);
 		$this->setModuleFiltersToOptions($options);
+		$this->options['templateId'] = (int)($options['templateId'] ?? 0);
 	}
 
 	protected function setModuleIdsToOptions(array $options): void
@@ -37,6 +38,11 @@ class DocumentTypeProvider extends BaseProvider
 	protected function getModuleIds(): array
 	{
 		return $this->getOptions()['moduleIds'] ?? [];
+	}
+
+	protected function getTemplateId(): int
+	{
+		return (int)($this->getOptions()['templateId'] ?? 0);
 	}
 
 	protected function setModuleFiltersToOptions(array $options): void
@@ -87,6 +93,7 @@ class DocumentTypeProvider extends BaseProvider
 
 		if (count($modules) === 1)
 		{
+			$singleSectionItem = null;
 			foreach (reset($modules) as $documentType)
 			{
 				$documentItem = $this->getDocumentItem($dialog, $documentType);
@@ -96,6 +103,7 @@ class DocumentTypeProvider extends BaseProvider
 				{
 					$sectionItem->addChild($documentItem);
 					$dialog->addItem($sectionItem);
+					$singleSectionItem = $sectionItem;
 
 					continue;
 				}
@@ -104,10 +112,9 @@ class DocumentTypeProvider extends BaseProvider
 			}
 
 			$items = $dialog->getItemCollection();
-			if ($items->count() === 1)
+			if ($items->count() === 1 && $singleSectionItem)
 			{
-				$item = $items->getAll()[0];
-				$item->setNodeOptions(['open' => true]);
+				$singleSectionItem->setNodeOptions(['open' => true]);
 			}
 		}
 		else
@@ -290,7 +297,8 @@ class DocumentTypeProvider extends BaseProvider
 			return \CBPDocument::canUserOperateDocumentType(
 				\CBPCanUserOperateOperation::CreateWorkflow,
 				$userId,
-				$documentType
+				$documentType,
+				['WorkflowTemplateId' => $this->getTemplateId()],
 			);
 		}
 		catch (\CBPArgumentNullException $exception)

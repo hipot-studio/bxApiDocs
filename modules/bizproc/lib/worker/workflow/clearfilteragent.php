@@ -5,6 +5,7 @@ namespace Bitrix\Bizproc\Worker\Workflow;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowFilterTable;
 use Bitrix\Main;
 use Bitrix\Main\Application;
+use Bitrix\Main\DB\SqlExpression;
 
 class ClearFilterAgent
 {
@@ -32,15 +33,16 @@ class ClearFilterAgent
 
 	private static function clear(int $days): void
 	{
-		$connection = Application::getConnection();
-		$helper = $connection->getSqlHelper();
+		$helper = Application::getConnection()->getSqlHelper();
 		$limit = static::CLEAR_LOG_SELECT_LIMIT;
 		$partLimit = static::CLEAR_LOG_DELETE_LIMIT;
-		$sqlInterval = $helper->addDaysToDateTime(-1 * $days);
 
-		$strSql = "SELECT WORKFLOW_ID FROM b_bp_workflow_filter "
-			. "WHERE STARTED < {$sqlInterval} LIMIT {$limit}";
-		$ids = $connection->query($strSql)->fetchAll();
+		$ids = WorkflowFilterTable::query()
+			->setSelect(['WORKFLOW_ID'])
+			->where('STARTED', '<', new SqlExpression($helper->addDaysToDateTime(-1 * $days)))
+			->setLimit($limit)
+			->fetchAll()
+		;
 		$idsCount = count($ids);
 
 		if ($idsCount > 0)

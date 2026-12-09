@@ -5,11 +5,10 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Bizproc\Integration\Rest\OAuthServiceRegistrar;
 use Bitrix\Main\ArgumentException;
-use Bitrix\Main\Loader;
 use Bitrix\Main\Web\Json;
 use Bitrix\Rest\Sqs;
-use Bitrix\Rest;
 use Bitrix\Main\Web\Uri;
 
 class CBPWebHookActivity extends CBPActivity implements IBPConfigurableActivity
@@ -313,29 +312,7 @@ class CBPWebHookActivity extends CBPActivity implements IBPConfigurableActivity
 
 	protected static function checkRegister()
 	{
-		if (!Loader::includeModule('rest') || !Rest\Engine\Access::isAvailable())
-		{
-			return false;
-		}
-
-		if(!\Bitrix\Rest\OAuthService::getEngine()->isRegistered())
-		{
-			try
-			{
-				\Bitrix\Rest\OAuthService::register();
-			}
-			catch(\Bitrix\Main\SystemException $e)
-			{
-				return false;
-			}
-		}
-
-		if(!\Bitrix\Rest\OAuthService::getEngine()->isRegistered())
-		{
-			return false;
-		}
-
-		return true;
+		return OAuthServiceRegistrar::ensureRegistered();
 	}
 
 	public static function ValidateProperties($arTestProperties = array(), CBPWorkflowTemplateUser $user = null)

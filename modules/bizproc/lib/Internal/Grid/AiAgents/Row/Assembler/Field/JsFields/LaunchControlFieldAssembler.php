@@ -2,11 +2,14 @@
 
 namespace Bitrix\Bizproc\Internal\Grid\AiAgents\Row\Assembler\Field\JsFields;
 
+use Bitrix\Bizproc\Internal\AiAgent\Access\Dto\AccessState;
+use Bitrix\Bizproc\Internal\Grid\AiAgents\AiAgentsGridHelper;
 use Bitrix\Bizproc\Internal\Integration\Rag\Dto\KnowledgeBaseFileStatusDtoCollection;
 use Bitrix\Bizproc\Internal\Integration\Rag\Dto\KnowledgeBaseFileStatusDto;
 use Bitrix\Bizproc\Internal\Integration\Rag\FileStatus;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\UI\Format\BBCode\Converter;
 
 class LaunchControlFieldAssembler extends JsExtensionFieldAssembler
 {
@@ -17,11 +20,92 @@ class LaunchControlFieldAssembler extends JsExtensionFieldAssembler
 
 	protected function getRenderParams($rawValue): array
 	{
-		return [
+		$initialLaunchState = $this->getInitialLaunchState($rawValue);
+		$params = [
 			'agentId' => $this->getAgentId($rawValue),
+			'canLaunchInitial' => $initialLaunchState === AiAgentsGridHelper::INITIAL_LAUNCH_STATE_ALLOWED,
+			'initialLaunchState' => $initialLaunchState,
 			'launchedAt' => $this->getLaunchedAt($rawValue),
 			'ragFilesStatuses' => $this->getRagFilesStatuses($rawValue),
+			'accessState' => $this->getAccessState($rawValue),
+			'templateId' => (int)($rawValue['ID'] ?? 0),
 		];
+
+		return $params + $this->getConfirmationCardParams($params['accessState'], $rawValue);
+	}
+
+	private function getInitialLaunchState($rawValue): string
+	{
+		if (($rawValue['ACTIVATED_AT'] ?? null) !== null)
+		{
+			return AiAgentsGridHelper::INITIAL_LAUNCH_STATE_NONE;
+		}
+
+		$state = $rawValue['INITIAL_LAUNCH_STATE'] ?? null;
+		if (in_array(
+			$state,
+			[AiAgentsGridHelper::INITIAL_LAUNCH_STATE_ALLOWED, AiAgentsGridHelper::INITIAL_LAUNCH_STATE_DENIED],
+			true,
+		))
+		{
+			return $state;
+		}
+
+		return AiAgentsGridHelper::INITIAL_LAUNCH_STATE_NONE;
+	}
+
+	private function getAccessState($rawValue): string
+	{
+		$state = $rawValue['ACCESS_STATE'] ?? null;
+
+		return AccessState::tryFrom(is_string($state) ? $state : '')?->value ?? AccessState::None->value;
+	}
+
+	/**
+	 * The card of the confirmation asks for an agent by name, so it carries that name, the description and
+	 * the owner itself: the neighbouring columns may be hidden in the settings of the grid, and a card that
+	 * leaned on them would come up empty.
+	 *
+	 * The description is stripped of its bb-markup, the same way the column of the agent strips it
+	 * ({@see AgentInfoFieldAssembler}): the card draws it as text, and the tags of the owner would be read
+	 * out to the asking user as they are written.
+	 *
+	 * Only the two states that ask for access need it; a member and a row without a state get nothing.
+	 */
+	private function getConfirmationCardParams(string $accessState, $rawValue): array
+	{
+		$asking = [AccessState::Requestable->value, AccessState::Declined->value];
+		if (!in_array($accessState, $asking, true))
+		{
+			return [];
+		}
+
+		return [
+			'agentName' => (string)($rawValue['NAME'] ?? ''),
+			'agentDescription' => Converter::toPlainText((string)($rawValue['DESCRIPTION'] ?? '')),
+			'ownerName' => $this->getOwnerName($rawValue),
+		];
+	}
+
+	private function getOwnerName($rawValue): string
+	{
+		$owner = $rawValue['LAUNCHED_BY_USER_DATA'] ?? null;
+		if (!is_array($owner))
+		{
+			return '';
+		}
+
+		$parts = [];
+		foreach (['NAME', 'LAST_NAME'] as $key)
+		{
+			$part = trim((string)($owner[$key] ?? ''));
+			if ($part !== '')
+			{
+				$parts[] = $part;
+			}
+		}
+
+		return implode(' ', $parts);
 	}
 
 	protected function prepareColumnForExport($data): string

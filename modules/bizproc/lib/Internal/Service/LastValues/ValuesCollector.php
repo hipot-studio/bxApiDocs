@@ -6,6 +6,7 @@ namespace Bitrix\Bizproc\Internal\Service\LastValues;
 
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\Config\LastValues;
+use Bitrix\Bizproc\Internal\Service\Debugger\TraceValueNormalizer;
 use Bitrix\Bizproc\Internal\Service\LastValues\Dto\CapturedValue;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
 use Bitrix\Main\Web\Json;
@@ -23,12 +24,16 @@ class ValuesCollector
 	 * Four lookups per key still let a sparsely filled template fill the snapshot.
 	 */
 	private const SCANNED_FIELDS_PER_KEY = 4;
+	private const MAX_OMITTED_FIELDS = 100;
+	private const MAX_OMITTED_BYTES = 4096;
 
 	private LastValues $config;
+	private ReplayValueNormalizer $normalizer;
 
 	public function __construct(?LastValues $config = null)
 	{
 		$this->config = $config ?? new LastValues();
+		$this->normalizer = new ReplayValueNormalizer();
 	}
 
 	/**
@@ -36,14 +41,26 @@ class ValuesCollector
 	 */
 	public function collect(\CBPActivity $rootActivity): array
 	{
+		return $this->collectInspector($rootActivity);
+	}
+
+	/** @return array<string, CapturedValue> */
+	public function collectAtTrigger(\CBPActivity $trigger): array
+	{
+		return $this->collectInspector($trigger->getRootActivity(), $trigger);
+	}
+
+	private function collectInspector(\CBPActivity $rootActivity, ?\CBPActivity $trigger = null): array
+	{
 		$keyLimit = $this->config->getKeyLimit();
 		$sizeLimit = $this->config->getSnapshotSizeLimit();
 		$scanLimit = $this->getScannedFieldsLimit();
 		$scanned = 0;
 		$collected = [];
 		$size = strlen('{}');
+		$normalizer = new TraceValueNormalizer($this->config->getValueSizeLimit());
 
-		foreach ($this->enumerateFields($rootActivity) as [$source, $field])
+		foreach ($this->enumerateFields($rootActivity, $trigger) as [$source, $field])
 		{
 			if (count($collected) >= $keyLimit || $scanned >= $scanLimit)
 			{
@@ -52,7 +69,7 @@ class ValuesCollector
 
 			++$scanned;
 
-			$captured = $this->captureValue($rootActivity, $source, $field);
+			$captured = $this->captureValue($rootActivity, $source, $field, $normalizer);
 			if ($captured === null)
 			{
 				continue;
@@ -73,6 +90,86 @@ class ValuesCollector
 		}
 
 		return $collected;
+	}
+
+	/**
+	 * Keeps complete typed values for the form; values that exceed a bound are omitted whole.
+	 *
+	 * @return array{values: array, omitted: list<array{name: string, reason: string}>, totalCount: int}
+	 */
+	public function collectReplay(array $values, array $types): array
+	{
+		$result = ['values' => [], 'omitted' => [], 'totalCount' => 0];
+		$keyLimit = $this->config->getKeyLimit();
+		$valueLimit = $this->config->getValueSizeLimit();
+		$snapshotLimit = $this->config->getSnapshotSizeLimit();
+		$size = strlen('{}');
+
+		foreach ($types as $name => $property)
+		{
+			if (!array_key_exists($name, $values))
+			{
+				continue;
+			}
+
+			$type = FieldType::normalizeProperty($property);
+			$baseType = $type['BaseType'] ?? $type['Type'];
+			$reason = null;
+			if (!in_array($baseType, [
+				FieldType::STRING, FieldType::TEXT, FieldType::BOOL, FieldType::INT, FieldType::DOUBLE,
+				FieldType::DATE, FieldType::DATETIME, FieldType::USER, FieldType::SELECT, FieldType::ENTITYSELECTOR,
+			], true))
+			{
+				$reason = 'unsupported_type';
+			}
+			elseif (count($result['values']) >= $keyLimit)
+			{
+				$reason = 'key_limit';
+			}
+			else
+			{
+				try
+				{
+					$value = $this->normalizer->normalize($values[$name], $baseType, $type['Multiple']);
+					$encoded = Json::encode($value);
+					$entrySize = strlen(Json::encode([(string)$name => $value])) - strlen('{}')
+						+ ($result['values'] === [] ? 0 : strlen(','))
+					;
+					if (strlen($encoded) > $valueLimit)
+					{
+						$reason = 'value_limit';
+					}
+					elseif ($size + $entrySize > $snapshotLimit)
+					{
+						$reason = 'snapshot_limit';
+					}
+					else
+					{
+						$result['values'][$name] = $value;
+						$size += $entrySize;
+					}
+				}
+				catch (\Throwable)
+				{
+					$reason = 'invalid_value';
+				}
+			}
+
+			if ($reason !== null)
+			{
+				++$result['totalCount'];
+				$omitted = [...$result['omitted'], ['name' => (string)$name, 'reason' => $reason]];
+				if (
+					count($omitted) <= self::MAX_OMITTED_FIELDS
+					&& strlen(Json::encode($omitted)) <= self::MAX_OMITTED_BYTES
+				)
+				{
+					$result['omitted'] = $omitted;
+				}
+			}
+		}
+
+		return $result;
 	}
 
 	/**
@@ -197,7 +294,7 @@ class ValuesCollector
 	 *
 	 * @return \Generator<array{string, string}>
 	 */
-	private function enumerateFields(\CBPActivity $rootActivity): \Generator
+	private function enumerateFields(\CBPActivity $rootActivity, ?\CBPActivity $trigger = null): \Generator
 	{
 		foreach (array_keys($rootActivity->getVariablesTypes()) as $name)
 		{
@@ -212,7 +309,11 @@ class ValuesCollector
 		foreach ($rootActivity->walkRecursive() as $activity)
 		{
 			// properties of the root activity are the start parameters, and those are not captured
-			if ($activity === $rootActivity)
+			if (
+				$activity === $rootActivity
+				|| ($trigger !== null && $activity !== $trigger
+					&& $activity->executionStatus === \CBPActivityExecutionStatus::Initialized)
+			)
 			{
 				continue;
 			}
@@ -241,252 +342,26 @@ class ValuesCollector
 		return (array)\CBPWorkflowTemplateLoader::getTemplateConstants($templateId);
 	}
 
-	private function captureValue(\CBPActivity $rootActivity, string $source, string $field): ?CapturedValue
+	private function captureValue(
+		\CBPActivity $rootActivity,
+		string $source,
+		string $field,
+		TraceValueNormalizer $normalizer,
+	): ?CapturedValue
 	{
 		try
 		{
 			[$property, $value] = $rootActivity->getRuntimeProperty($source, $field, $rootActivity);
-
-			if ($this->isEmptyValue($value))
-			{
-				return null;
-			}
-
 			$type = FieldType::normalizeProperty($property);
 			$typeName = (string)($type['Type'] ?? '') ?: FieldType::STRING;
 
-			if (!$type['Multiple'])
-			{
-				return $this->captureSingleValue($value, $typeName);
-			}
-
-			return $typeName === FieldType::DOCUMENT
-				? $this->captureDocumentCollection($value, $typeName)
-				: $this->captureCollection($value, $typeName)
-			;
+			return $normalizer->capture($value, $typeName, $type['Multiple'], 'lastValues');
 		}
 		catch (\Throwable)
 		{
 			// a field the runtime cannot resolve is skipped, the rest of the snapshot is still collected
 			return null;
 		}
-	}
-
-	/**
-	 * Emptiness for the snapshot: null, an empty string and a collection of those produce no key, while
-	 * false is a value the run did produce and the snapshot has to carry. CBPHelper::isEmptyValue() cannot
-	 * be reused here, it counts false as empty on purpose and the engine relies on that.
-	 */
-	private function isEmptyValue(mixed $value): bool
-	{
-		if (is_array($value))
-		{
-			return array_filter($value, static fn($item) => $item !== null && $item !== '') === [];
-		}
-
-		return $value === null || $value === '';
-	}
-
-	private function captureSingleValue(mixed $value, string $type): ?CapturedValue
-	{
-		// an array in a single-valued field (a document id, for one) is kept as one scalar value
-		$scalar = is_array($value) ? \CBPHelper::stringify($value) : $this->toScalar($value);
-		if ($scalar === null || $scalar === '')
-		{
-			return null;
-		}
-
-		[$scalar, $truncated] = $this->truncateScalar($scalar);
-
-		return new CapturedValue($scalar, $type, false, $truncated);
-	}
-
-	private function captureCollection(mixed $value, string $type): ?CapturedValue
-	{
-		$limit = $this->config->getValueSizeLimit();
-		$kept = [];
-		$size = 0;
-		$truncated = false;
-		$totalCount = 0;
-		$limitReached = false;
-
-		foreach ($this->enumerateItems($value) as $item)
-		{
-			++$totalCount;
-
-			if ($limitReached)
-			{
-				continue;
-			}
-
-			if ($kept !== [] && $size + $this->measure($item) > $limit)
-			{
-				$truncated = true;
-				$limitReached = true;
-
-				continue;
-			}
-
-			[$item, $itemTruncated] = $this->truncateScalar($item);
-			$truncated = $truncated || $itemTruncated;
-			$kept[] = $item;
-			$size += $this->measure($item);
-		}
-
-		if ($kept === [])
-		{
-			return null;
-		}
-
-		// totalCount is the number of items the snapshot actually carries, before the cut by the limit:
-		// items with no representation were never part of the value the client counts (DTO-01). It is
-		// counted through the whole collection, so the walk goes on after the limit is reached
-		return new CapturedValue($kept, $type, true, $truncated, $totalCount);
-	}
-
-	/**
-	 * A multiple document value is counted and stored by documents: an item of the collection is one
-	 * document identifier and it stays whole, because an identifier taken apart addresses nothing and the
-	 * editor reads the identifiers of the snapshot as they are. The value limit is applied on the
-	 * boundaries of the items only, so the collection is closed on the identifier that no longer fits
-	 * instead of keeping a part of it.
-	 */
-	private function captureDocumentCollection(mixed $value, string $type): ?CapturedValue
-	{
-		$limit = $this->config->getValueSizeLimit();
-		$kept = [];
-		$size = 0;
-		$truncated = false;
-		$totalCount = 0;
-		$limitReached = false;
-
-		foreach ($this->enumerateDocumentIds($value) as $documentId)
-		{
-			++$totalCount;
-
-			if ($limitReached)
-			{
-				continue;
-			}
-
-			$documentIdSize = $this->measureDocumentId($documentId);
-			if ($kept !== [] && $size + $documentIdSize > $limit)
-			{
-				$truncated = true;
-				$limitReached = true;
-
-				continue;
-			}
-
-			$kept[] = $documentId;
-			$size += $documentIdSize;
-		}
-
-		if ($kept === [])
-		{
-			return null;
-		}
-
-		return new CapturedValue($kept, $type, true, $truncated, $totalCount);
-	}
-
-	/**
-	 * Yields the items of a collection that have a representation, in the order CBPHelper::flatten() lays
-	 * them out: leaves only, any depth, keys dropped, a value that is not an array is a collection of one.
-	 * Streaming instead of flattening keeps the memory of the capture at the items the snapshot keeps, not
-	 * at the size of the collection the run produced.
-	 *
-	 * @return \Generator<string|int|float|bool>
-	 */
-	private function enumerateItems(mixed $value): \Generator
-	{
-		if (is_array($value))
-		{
-			foreach ($value as $item)
-			{
-				foreach ($this->enumerateItems($item) as $scalar)
-				{
-					yield $scalar;
-				}
-			}
-
-			return;
-		}
-
-		$scalar = $this->toScalar($value);
-		if ($scalar !== null && $scalar !== '')
-		{
-			yield $scalar;
-		}
-	}
-
-	/**
-	 * Yields the document identifiers of a multiple document value, one per document: a top level item is
-	 * one identifier whatever its shape, and nothing below it is walked. Streaming keeps the memory of the
-	 * capture at the identifiers the snapshot keeps, the limit is applied while the walk goes on.
-	 *
-	 * @return \Generator<array|string|int|float|bool>
-	 */
-	private function enumerateDocumentIds(mixed $value): \Generator
-	{
-		foreach (is_array($value) ? $value : [$value] as $item)
-		{
-			if (is_array($item))
-			{
-				if ($item !== [])
-				{
-					// keys are dropped so the identifier is stored as a list, the shape the editor reads
-					yield array_values($item);
-				}
-
-				continue;
-			}
-
-			$scalar = $this->toScalar($item);
-			if ($scalar !== null && $scalar !== '')
-			{
-				yield $scalar;
-			}
-		}
-	}
-
-	private function toScalar(mixed $value): string|int|float|bool|null
-	{
-		if (is_scalar($value))
-		{
-			return $value;
-		}
-
-		return \CBPHelper::hasStringRepresentation($value) ? (string)$value : null;
-	}
-
-	/**
-	 * @param string|int|float|bool $value
-	 * @return array{string|int|float|bool, bool} value and the truncation flag
-	 */
-	private function truncateScalar(string|int|float|bool $value): array
-	{
-		$limit = $this->config->getValueSizeLimit();
-		if (!is_string($value) || strlen($value) <= $limit)
-		{
-			return [$value, false];
-		}
-
-		return [mb_strcut($value, 0, $limit), true];
-	}
-
-	private function measure(string|int|float|bool $value): int
-	{
-		return strlen((string)$value);
-	}
-
-	/**
-	 * A document identifier has no scalar length of its own, and the snapshot stores it encoded, so the
-	 * encoded length is what the value limit is spent on.
-	 */
-	private function measureDocumentId(array|string|int|float|bool $documentId): int
-	{
-		return strlen(Json::encode($documentId));
 	}
 
 	private function isDocumentCollection(CapturedValue $value): bool

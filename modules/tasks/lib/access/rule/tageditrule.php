@@ -5,8 +5,6 @@ namespace Bitrix\Tasks\Access\Rule;
 use Bitrix\Main\Access\AccessibleItem;
 use Bitrix\Main\Access\Rule\AbstractRule;
 use Bitrix\Main\Loader;
-use Bitrix\Socialnetwork\Internals\Registry\FeaturePermRegistry;
-use Bitrix\Socialnetwork\WorkgroupTable;
 use Bitrix\Tasks\Access\Model\TagModel;
 use Bitrix\Tasks\Integration\SocialNetwork\Group;
 
@@ -20,26 +18,23 @@ class TagEditRule extends AbstractRule
 			$this->controller->addError(static::class, 'Incorrect type');
 			return false;
 		}
-		if ((int)($params['GROUP_ID'] ?? 0) > 0)
+
+		// the scope of the check is the stored row of the tag, request params are not trusted here
+		$groupId = $tag->getGroupId();
+		if ($groupId > 0)
 		{
 			if ($this->user->isAdmin())
 			{
 				return true;
 			}
 
-			$groupId = (int)$params['GROUP_ID'];
-
 			return $this->checkGroupPermission($groupId);
+		}
 
-		}
-		if ($tag->getOwner() === $this->user->getUserId())
-		{
-			return true;
-		}
-		return false;
+		return $tag->getOwner() === $this->user->getUserId();
 	}
 
-	private function checkGroupPermission(int $group): bool
+	protected function checkGroupPermission(int $group): bool
 	{
 		if (!Loader::includeModule('socialnetwork'))
 		{

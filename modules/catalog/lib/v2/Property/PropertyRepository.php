@@ -8,6 +8,7 @@ use Bitrix\Catalog\v2\PropertyValue\PropertyValueFactory;
 use Bitrix\Catalog\v2\Section\HasSectionCollection;
 use Bitrix\Iblock\PropertyEnumerationTable;
 use Bitrix\Iblock\PropertyTable;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Entity\ReferenceField;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
@@ -93,6 +94,7 @@ class PropertyRepository implements PropertyRepositoryContract
 		$parentEntity = null;
 		$props = [];
 		$fileIdsToDelete = [];
+		$savedFileIds = $this->loadSavedFileIdsForEntities($entities);
 
 		/** @var \Bitrix\Catalog\v2\Property\Property $property */
 		foreach ($entities as $property)
@@ -110,13 +112,52 @@ class PropertyRepository implements PropertyRepositoryContract
 			$valueCollection = $property->getPropertyValueCollection();
 
 			$propertyId = $property->getId();
+			$variationImages = $property->getVariationImageValuesForSave();
+			if ($variationImages !== null)
+			{
+				$allowedFileIds = array_merge($savedFileIds[$propertyId] ?? [], $property->getTrustedFileIds());
+				$preparedImages = self::prepareVariationImagesForSave($variationImages, $allowedFileIds);
+				if ($preparedImages === null)
+				{
+					$result->addError(new Error('Invalid file value for variation gallery.'));
+				}
+				else
+				{
+					$props[$propertyId] = $preparedImages;
+				}
+				continue;
+			}
 			$props[$propertyId] = $valueCollection->toArray();
 
 			if ($property->getPropertyType() === PropertyTable::TYPE_FILE)
 			{
 				$isComplexId = $property->isStorageSeparate() && !$property->isMultiple();
+				$allowedFileIds = array_merge($savedFileIds[$propertyId] ?? [], $property->getTrustedFileIds());
+				$isForeignValueDropped = false;
 				foreach ($props[$propertyId] as $id => $prop)
 				{
+					$value = $prop['VALUE'] ?? null;
+					if (is_array($value))
+					{
+						$value = self::prepareFileArrayValue($value, is_numeric($id));
+						if ($value === null)
+						{
+							unset($props[$propertyId][$id]);
+							$isForeignValueDropped = true;
+
+							continue;
+						}
+						$prop['VALUE'] = $value;
+						$props[$propertyId][$id] = $prop;
+					}
+					elseif (self::isForeignFileValue($value, $allowedFileIds))
+					{
+						unset($props[$propertyId][$id]);
+						$isForeignValueDropped = true;
+
+						continue;
+					}
+
 					if (is_numeric($id))
 					{
 						if ($isComplexId)
@@ -131,9 +172,10 @@ class PropertyRepository implements PropertyRepositoryContract
 							$prop['DESCRIPTION'],
 							['allow_file_id' => true],
 						);
-						if ((int)$prop['VALUE'] > 0)
+						$fileId = self::getFileIdFromValue($prop['VALUE']);
+						if ($fileId !== null)
 						{
-							$fileIdsToDelete[] = (int)$prop['VALUE'];
+							$fileIdsToDelete[] = $fileId;
 						}
 					}
 				}
@@ -147,6 +189,11 @@ class PropertyRepository implements PropertyRepositoryContract
 
 					$fieldsToDelete = \CIBlock::makeFilePropArray($removed->getFields(), true);
 					$props[$propertyId][$removed->getId()] = $fieldsToDelete;
+				}
+
+				if ($isForeignValueDropped && empty($props[$propertyId]))
+				{
+					unset($props[$propertyId]);
 				}
 			}
 		}
@@ -200,6 +247,200 @@ class PropertyRepository implements PropertyRepositoryContract
 	public function delete(BaseEntity ...$entities): Result
 	{
 		return new Result();
+	}
+
+	private static function prepareVariationImagesForSave(array $images, array $allowedFileIds): ?array
+	{
+		foreach ($images as $id => $image)
+		{
+			if (is_array($image))
+			{
+				if (!is_array($image['VALUE'] ?? null) || empty($image['VALUE']['tmp_name']))
+				{
+					return null;
+				}
+				$file = self::prepareFileArrayValue($image['VALUE'], false);
+				if ($file === null)
+				{
+					return null;
+				}
+				$images[$id] = ['VALUE' => $file, 'DESCRIPTION' => $image['DESCRIPTION'] ?? null];
+			}
+			elseif (self::getFileIdFromValue($image) === null || self::isForeignFileValue($image, $allowedFileIds))
+			{
+				return null;
+			}
+		}
+
+		return $images;
+	}
+
+	/**
+	 * @param BaseEntity[] $entities
+	 * @return array<int, int[]>
+	 */
+	private function loadSavedFileIdsForEntities(array $entities): array
+	{
+		$parent = null;
+		$propertyIds = [];
+
+		/** @var \Bitrix\Catalog\v2\Property\Property $property */
+		foreach ($entities as $property)
+		{
+			if ($property->getPropertyType() !== PropertyTable::TYPE_FILE)
+			{
+				continue;
+			}
+
+			$parent ??= $property->getParent();
+			foreach ($property->getPropertyValueCollection()->toArray() as $value)
+			{
+				if (self::getFileIdFromValue($value['VALUE'] ?? null) !== null)
+				{
+					$propertyIds[] = $property->getId();
+					break;
+				}
+			}
+		}
+
+		if (empty($propertyIds) || !($parent instanceof BaseIblockElementEntity))
+		{
+			return [];
+		}
+
+		return $this->loadSavedFileIds($parent, $propertyIds);
+	}
+
+	/**
+	 * @param BaseIblockElementEntity $parent
+	 * @param int[] $propertyIds
+	 * @return array<int, int[]>
+	 */
+	private function loadSavedFileIds(BaseIblockElementEntity $parent, array $propertyIds): array
+	{
+		$elementId = (int)$parent->getId();
+		if ($elementId <= 0 || empty($propertyIds))
+		{
+			return [];
+		}
+
+		$elements = $this->getList([
+			'filter' => [
+				'IBLOCK_ID' => $parent->getIblockId(),
+				'ID' => $elementId,
+				'PROPERTY_ID' => $propertyIds,
+			],
+		]);
+
+		$result = [];
+		foreach ($elements[$elementId] ?? [] as $propertyId => $values)
+		{
+			foreach ($values as $value)
+			{
+				$fileId = (int)($value['VALUE'] ?? 0);
+				if ($fileId > 0)
+				{
+					$result[(int)$propertyId][] = $fileId;
+				}
+			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Any non-empty scalar value is foreign unless it is the id of an allowed file: paths, urls
+	 * and ids with a suffix are never passed to the legacy api.
+	 */
+	private static function isForeignFileValue(mixed $value, array $savedFileIds): bool
+	{
+		if ($value === null || $value === '')
+		{
+			return false;
+		}
+
+		$fileId = self::getFileIdFromValue($value);
+		if ($fileId === null)
+		{
+			return true;
+		}
+
+		return !in_array($fileId, array_map('intval', $savedFileIds), true);
+	}
+
+	private static function getFileIdFromValue(mixed $value): ?int
+	{
+		if (is_int($value))
+		{
+			$fileId = $value;
+		}
+		elseif (is_string($value) && preg_match('/^\d+$/D', $value))
+		{
+			$fileId = (int)$value;
+		}
+		else
+		{
+			return null;
+		}
+
+		return $fileId > 0 ? $fileId : null;
+	}
+
+	/**
+	 * Prepares a file array (an upload or a copy) for the legacy api. Returns null if the value must be dropped.
+	 *
+	 * The legacy api deletes the file from old_file and saves any local tmp_name of a new value,
+	 * so a new value may not delete anything and may only take a file from the upload or temporary directories.
+	 * An existing value is normalized by \CIBlock::makeFilePropArray later.
+	 */
+	private static function prepareFileArrayValue(array $value, bool $isExistingValue): ?array
+	{
+		unset($value['old_file']);
+		if ($isExistingValue)
+		{
+			return $value;
+		}
+
+		if (isset($value['del']) && $value['del'] !== '')
+		{
+			return null;
+		}
+
+		$tmpName = $value['tmp_name'] ?? '';
+		if (!is_string($tmpName))
+		{
+			return null;
+		}
+		if ($tmpName === '' || is_uploaded_file($tmpName) || self::isAllowedLocalFile($tmpName))
+		{
+			return $value;
+		}
+
+		return null;
+	}
+
+	private static function isAllowedLocalFile(string $path): bool
+	{
+		$realPath = realpath($path);
+		if ($realPath === false)
+		{
+			return false;
+		}
+
+		$roots = [
+			\CTempFile::GetAbsoluteRoot(),
+			$_SERVER['DOCUMENT_ROOT'] . '/' . Option::get('main', 'upload_dir', 'upload'),
+		];
+		foreach ($roots as $root)
+		{
+			$realRoot = realpath($root);
+			if ($realRoot !== false && str_starts_with($realPath, rtrim($realRoot, '/\\') . DIRECTORY_SEPARATOR))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private function getPropertyIteratorForEntity(BaseIblockElementEntity $entity, array $params = []): \Generator

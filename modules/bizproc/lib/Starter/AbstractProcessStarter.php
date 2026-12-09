@@ -6,9 +6,24 @@ namespace Bitrix\Bizproc\Starter;
 
 use Bitrix\Bizproc\Activity\Mixins\ApplyRulesChecker;
 use Bitrix\Bizproc\Api\Enum\Template\CreateSource;
+use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
+use Bitrix\Bizproc\Activity\Trigger\TriggerParameters;
+use Bitrix\Bizproc\Internal\Config\LastValues;
+use Bitrix\Bizproc\Internal\Service\Trigger\ApplyRulesRepairService;
+use Bitrix\Main\ORM\Fields\ExpressionField;
+use Bitrix\Main\Web\Json;
+use Bitrix\Bizproc\Internal\Entity\Workflow\LastValuesContext;
+use Bitrix\Bizproc\Internal\Model\Trigger\WorkflowTemplateTriggerKeyTable;
+use Bitrix\Bizproc\Internal\Service\LastValues\CaptureService;
+use Bitrix\Bizproc\Internal\Service\LastValues\RuntimeIntegration;
+use Bitrix\Bizproc\Internal\Service\LastValues\TriggerContextResolver;
+use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Public\Entity\Document\Workflow;
+use Bitrix\Bizproc\Public\Service\Analytics\Agents\AgentsDictionary;
 use Bitrix\Bizproc\Starter\Enum\Scenario;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTriggerTable;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
+use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Crm\Automation\Trigger\BaseTrigger;
 use CBPCrmAutomationTrigger;
 
@@ -31,6 +46,11 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 	private const RESTART_TRIGGER_CODE = 'AiAgentRestartTrigger';
 
 	private const RESTART_TRACKING_ACTION_NAME = 'APPLIED_RESTART_TRIGGER';
+
+
+	/** @var array<string, list<array>> */
+	private array $foundTriggers = [];
+	private array $uncachedTriggerKeys = [];
 
 	abstract protected function getCreateSourceFilter(): CreateSource;
 
@@ -172,30 +192,54 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 		return true;
 	}
 
-	private function runEvent(Event $event, array $startParameters): bool
+	/**
+	 * Every event of a start looks up the same triggers, so the lookup is made once per trigger, document type
+	 * and selection key.
+	 */
+	private function findTriggers(string $code, array $complexType, ?string $selectionKey = null): array
 	{
-		$document = $event->getDocument();
-		if ($document && !$document->getType())
+		$cacheKey = implode('|', [$code, ...$complexType, ...$this->templateIds]);
+		if ($selectionKey !== null)
 		{
-			return true;  // nothing to run
+			$cacheKey .= '|key=' . $selectionKey;
 		}
 
-		$code = $event->getCode();
-		if (!$code)
+		if (isset($this->foundTriggers[$cacheKey]))
 		{
-			return true; // nothing to run
+			return $this->foundTriggers[$cacheKey];
 		}
 
-		[$moduleId, $entity, $documentType] = $document?->complexType ?? Workflow::getComplexType();
+		[$moduleId, $entity, $documentType] = $complexType;
 
 		$query =
 			WorkflowTemplateTriggerTable::query()
-				->setSelect(['TEMPLATE_ID', 'APPLY_RULES', 'TRIGGER_NAME', 'PARAMETERS' => 'TEMPLATE.PARAMETERS'])
+				->registerRuntimeField(new ExpressionField('STORED_APPLY_RULES', '%s', 'APPLY_RULES'))
+				->setSelect(['TEMPLATE_ID', 'TRIGGER_TYPE', 'STORED_APPLY_RULES', 'TRIGGER_NAME',
+					'PARAMETERS' => 'TEMPLATE.PARAMETERS'])
+				->where('TEMPLATE.ACTIVE', 'Y')
 				->where('TRIGGER_TYPE', $code)
 				->where('MODULE_ID', $moduleId)
 				->where('ENTITY', $entity)
 				->where('DOCUMENT_TYPE', $documentType)
 		;
+
+		if ($selectionKey !== null)
+		{
+			$query
+				->registerRuntimeField(
+					new Reference(
+						'SELECTION_KEY_ROW',
+						WorkflowTemplateTriggerKeyTable::class,
+						Join::on('this.TEMPLATE_ID', 'ref.TEMPLATE_ID')
+							->whereColumn('this.TRIGGER_NAME', 'ref.TRIGGER_NAME')
+						,
+						['join_type' => Join::TYPE_INNER],
+					),
+				)
+				->where('SELECTION_KEY_ROW.TRIGGER_TYPE', $code)
+				->where('SELECTION_KEY_ROW.SELECTION_KEY', $selectionKey)
+			;
+		}
 
 		$source = $this->getCreateSourceFilter();
 		if ($source === CreateSource::User)
@@ -224,7 +268,134 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 			}
 		}
 
-		$triggers = $query->exec();
+		$triggers = [];
+		$repairService = new ApplyRulesRepairService();
+		foreach ($query->fetchAll() as $row)
+		{
+			try
+			{
+				$rules = Json::decode((string)$row['STORED_APPLY_RULES']);
+			}
+			catch (\Throwable)
+			{
+				$rules = null;
+			}
+			if ($repairService->needsRepair((int)$row['TEMPLATE_ID'], $row['TRIGGER_NAME'], $row['TRIGGER_TYPE'],
+				$row['STORED_APPLY_RULES'], $complexType))
+			{
+				$this->uncachedTriggerKeys[$cacheKey] = true;
+				$result = $repairService->repair(
+					(int)$row['TEMPLATE_ID'], $row['TRIGGER_NAME'], $row['TRIGGER_TYPE'],
+				);
+				if (!$result->isSuccess())
+				{
+					$this->errorCollection->add($result->getErrors());
+					continue;
+				}
+				$currentQuery = clone $query;
+				$current = $currentQuery->where('TEMPLATE_ID', $row['TEMPLATE_ID'])
+					->where('TRIGGER_NAME', $row['TRIGGER_NAME'])->fetch();
+				if (!$current)
+				{
+					continue;
+				}
+				try
+				{
+					$rules = Json::decode((string)$current['STORED_APPLY_RULES']);
+				}
+				catch (\Throwable)
+				{
+					$rules = null;
+				}
+				if (!is_array($rules) || ($rules === [] && ($result->getData()['rules'] ?? []) !== []))
+				{
+					$this->errorCollection->add([
+						ApplyRulesRepairService::createRecoveryError('invalid_rules_after_recovery'),
+					]);
+					continue;
+				}
+				$row = $current;
+			}
+			$row['APPLY_RULES'] = $rules;
+			unset($row['STORED_APPLY_RULES']);
+			$triggers[] = $row;
+		}
+		if (!isset($this->uncachedTriggerKeys[$cacheKey]))
+		{
+			$this->foundTriggers[$cacheKey] = $triggers;
+		}
+		return $triggers;
+	}
+
+	private function prepareLastValuesContext(int $templateId, string $blockId, Event $event, array $documentId,
+		string $workflowId): ?LastValuesContext
+	{
+		try
+		{
+			if (!(new LastValues())->isEarlyCaptureEnabled() || $event->getEventType() === \CBPDocumentEventType::Debug
+				|| !RuntimeIntegration::isCaptureAllowed($templateId))
+			{
+				return null;
+			}
+			$template = WorkflowTemplateTable::getById($templateId)->fetch();
+			if (!$template || ($template['TYPE'] ?? null) !== WorkflowTemplateType::Nodes->value)
+			{
+				return null;
+			}
+			$version = TriggerContextResolver::describeVersion($template);
+			if ($version === null)
+			{
+				return null;
+			}
+			$resolver = new TriggerContextResolver();
+			$sourceId = $resolver->resolveAcceptedSource($template, $blockId,
+				new TriggerParameters($event->getParameters()), $documentId);
+			$schema = $sourceId !== null ? $resolver->resolve($template, $blockId, $sourceId,
+				$version['executableHash']) : null;
+			if ($schema === null)
+			{
+				return null;
+			}
+			$version['workflowId'] = $workflowId;
+			return (new CaptureService())->beginAcceptedEvent($templateId, $blockId, $sourceId, $schema, $version,
+				supersede: false);
+		}
+		catch (\Throwable)
+		{
+			// Capture failures never change the verdict of an accepted event.
+			return null;
+		}
+	}
+
+	private function runEvent(Event $event, array $startParameters): bool
+	{
+		$document = $event->getDocument();
+		if ($document && !$document->getType())
+		{
+			return true;  // nothing to run
+		}
+
+		$code = $event->getCode();
+		if (!$code)
+		{
+			return true; // nothing to run
+		}
+
+		$agentRunKind = AgentsDictionary::runType($code);
+		$triggers = $this->findTriggers(
+			$code,
+			$document?->complexType ?? Workflow::getComplexType(),
+			$event->getSelectionKey(),
+		);
+		$triggerName = $event->getName();
+		if ($triggerName !== '')
+		{
+			$triggers = array_values(array_filter(
+				$triggers,
+				static fn(array $trigger): bool => (string)$trigger['TRIGGER_NAME'] === $triggerName,
+			));
+		}
+
 		if (is_subclass_of($event->getTriggerName(), BaseTrigger::class))
 		{
 			$code = str_replace('CBP', '', CBPCrmAutomationTrigger::class);
@@ -233,8 +404,13 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 		$restartContext = $this->extractRestartContext($event, $code);
 		$restartRunIdAvailable = $restartContext !== null;
 
+		if ($document && $triggers)
+		{
+			\CBPRuntime::getRuntime()->getDocumentService()->invalidateDocumentCache($document->complexId);
+		}
+
 		$result = true;
-		while ($trigger = $triggers->fetch())
+		foreach ($triggers as $trigger)
 		{
 			// On the restart branch the first applicable trigger row starts under the pre-generated
 			// restartRunId from the payload, so the run, its per-robot log and the restart-event
@@ -265,6 +441,10 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 			}
 
 			$startParameters[\CBPDocument::PARAM_TRIGGER_EVENT] = $trigger['TRIGGER_NAME'];
+			if ($agentRunKind !== '')
+			{
+				$startParameters[\CBPDocument::PARAM_AGENT_RUN_KIND] = $agentRunKind;
+			}
 			$startParameters[\CBPDocument::PARAM_PRE_GENERATED_WORKFLOW_ID] = $workflowId;
 
 			if (\CBPHelper::isEqualDocumentEntity($complexId, Workflow::getComplexType()))
@@ -285,8 +465,11 @@ abstract class AbstractProcessStarter extends BaseTypeStarter
 				$restartRunIdAvailable = false;
 			}
 
+			$lastValuesContext = $this->prepareLastValuesContext($templateId, $trigger['TRIGGER_NAME'],
+				$event, $complexId, $workflowId);
 			// no check constants
-			$workflowId = $this->startWorkflow($templateId, $complexId, array_merge($parameters, $startParameters));
+			$workflowId = $this->startWorkflow($templateId, $complexId, array_merge($parameters, $startParameters),
+				$lastValuesContext);
 
 			// no meta data
 			if (!$workflowId)

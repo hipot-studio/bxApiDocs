@@ -6,6 +6,7 @@ use Bitrix\Crm\Automation\Factory;
 use Bitrix\Main;
 use Bitrix\Main\Engine\Action;
 use Bitrix\Main\Engine\ActionFilter\CloseSession;
+use Bitrix\SalesCenter\Controller\Engine\ActionFilter\CheckAutomationStagePermission;
 use Bitrix\SalesCenter\Integration\CrmManager;
 
 class AutomationStage extends Base
@@ -37,6 +38,11 @@ class AutomationStage extends Base
 			'getStages' => [
 				'+prefilters' => [
 					new CloseSession(),
+				],
+			],
+			'saveStages' => [
+				'+prefilters' => [
+					new CheckAutomationStagePermission(),
 				],
 			],
 		];

@@ -8,7 +8,9 @@ use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Mobile\Provider\ViewersProvider;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\TaskAccessController;
+use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Update\Config\UpdateConfig;
+use Bitrix\Tasks\V2\Internal\Service\Task\Completion\TaskCompletionService;
 use Bitrix\Tasks\V2\Public\Command\Task\Deadline\UpdateDeadlineCommand;
 use Bitrix\TasksMobile\Dto\DiskFileDto;
 use Bitrix\TasksMobile\Dto\TaskDto;
@@ -21,9 +23,10 @@ use Bitrix\TasksMobile\Provider\TasksMoveStageProvider;
 use Bitrix\TasksMobile\Settings;
 use Bitrix\Tasks\Kanban\StagesTable;
 use Bitrix\Tasks\Internals\Task\Status;
-use Bitrix\Main\Config\Option;
 use Bitrix\TasksMobile\Provider\AhaMomentProvider;
 use Bitrix\TasksMobile\Feature\ChatFeature;
+use Bitrix\Tasks\V2\Internal\Repository\TaskRepository;
+use Bitrix\Main\Localization\Loc;
 
 class Task extends Base
 {
@@ -298,7 +301,6 @@ class Task extends Base
 
 			$getResult = $provider->getFullTask($taskId, $workMode, $kanbanOwnerId);
 
-
 			if (($params['WITH_RESULT_DATA'] ?? 'Y') === 'Y')
 			{
 				$taskResultResult = $this->forward(new Result(), 'list', ['taskId' => $taskId]);
@@ -321,13 +323,10 @@ class Task extends Base
 				];
 			}
 
-			if ((new ChatFeature())?->isEnabled())
+			$ahaMomentAlreadyShown = (new AhaMomentProvider())?->isAhaMomentAlreadyShown('chat_button_moment_enabled');
+			if (!$ahaMomentAlreadyShown)
 			{
-				$ahaMomentAlreadyShown = (new AhaMomentProvider())?->isAhaMomentAlreadyShown('chat_button_moment_enabled');
-				if (!$ahaMomentAlreadyShown)
-				{
-					$getResult['aha_moments'] = ['chat_button_moment_enabled'];
-				}
+				$getResult['aha_moments'] = ['chat_button_moment_enabled'];
 			}
 
 			$this->subscribeUserToViewPush($taskId);
@@ -336,6 +335,25 @@ class Task extends Base
 		}
 		catch (\Exception $exception)
 		{
+			if (
+				$exception instanceof \TasksException
+				&& $exception->checkOfType(\TasksException::TE_TASK_NOT_FOUND_OR_NOT_ACCESSIBLE)
+			)
+			{
+				$isTaskExists = Container::getInstance()->get(TaskRepository::class)->isExists($taskId);
+				if (
+					$isTaskExists
+					&& !TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_READ, $taskId)
+				)
+				{
+					$this->addError(new Error(Loc::getMessage('M_TASK_ACCESS_ERROR_DEFAULT'),'access_denied'));
+
+					return [];
+				}
+
+				return [];
+			}
+
 			// special case for mobile
 			return [];
 		}
@@ -428,6 +446,13 @@ class Task extends Base
 		try
 		{
 			$userId = $this->getCurrentUser()?->getId();
+
+			if (!TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_DEADLINE, $taskId))
+			{
+				$this->addError(new Error(Loc::getMessage('M_TASK_ACCESS_ERROR_DEFAULT'), 'access_denied'));
+
+				return null;
+			}
 
 			$deadlineTs = $deadline ? (new \DateTime($deadline))->getTimestamp() : 0;
 
@@ -643,10 +668,31 @@ class Task extends Base
 		}
 	}
 
-	public function completeAction(int $taskId): ?array
+	public function completeAction(
+		int $taskId,
+		TaskCompletionService $taskCompletionService,
+		bool $completeWithChecklist = false,
+	): ?array
 	{
 		try
 		{
+			if ($completeWithChecklist)
+			{
+				$config = new UpdateConfig(
+					userId: $this->getCurrentUser()?->getId(),
+					useConsistency: true,
+				);
+				$completeResult = $taskCompletionService->complete($taskId, $config, withCheckList: true);
+				if (!$completeResult->isSuccess())
+				{
+					$this->addErrors($completeResult->getErrors());
+
+					return null;
+				}
+
+				return $this->prepareCompleteActionResult(true, $taskId);
+			}
+
 			$provider = new TaskProvider($this->getCurrentUser()?->getId());
 			$completeResult = $provider->complete($taskId);
 

@@ -85,7 +85,7 @@ final class AiSiteChangeGenerationHelper
 		array $failure,
 	): array
 	{
-		return self::buildStatusResponse(
+		$response = self::buildStatusResponse(
 			jobId: $jobId,
 			status: 'failed',
 			pageId: $pageId,
@@ -96,6 +96,12 @@ final class AiSiteChangeGenerationHelper
 			limitError: AiSiteGenerationHelper::extractLimitError($generation),
 			failure: $failure,
 		);
+		if ($generation->getCompanyQuotaError() !== null)
+		{
+			$response['companyQuotaError'] = $generation->getCompanyQuotaError();
+		}
+
+		return $response;
 	}
 
 	public static function extractSiteId(Generation $generation): int

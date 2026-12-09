@@ -14,4 +14,5 @@ enum NodeBlockType: string
 	case GROUP = 'group';
 	case RELATIONS = 'relations';
 	case STORAGES = 'storages';
+	case LOOP = 'loop';
 }

@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Internal\Entity\Activity\SetupTemplateActivity\EntitySelector;
 
+use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\EntitySelector\SelectorConfiguration;
 use Bitrix\Main\Event;
 use Bitrix\Main\EventResult;
 

@@ -221,12 +221,12 @@ final class Flow extends Base
 				$template = new TaskTemplateDto(
 					id: $flow->templateId,
 					name: $data['TITLE'],
-					description: $data['DESCRIPTION'],
+					description: $data['DESCRIPTION'] ?? '',
 					priority: TaskPriority::tryFrom((int)$data['PRIORITY']) ?? TaskPriority::Normal,
 					accomplices: array_map('intval', $accomplices ?? []),
 					auditors: array_map('intval', $auditors ?? []),
 					files: $taskTemplateDataBuilder->prepareDiskFiles(),
-					checklist: $this->convertKeysToCamelCase($taskTemplateDataBuilder->prepareChecklist()),
+					checklist: $taskTemplateDataBuilder->prepareChecklist(),
 					tags: array_map(
 						fn($tag) => new TaskTemplateTagDto(id: $tag, name: $tag),
 						$data['TAGS'] ?? [],
@@ -240,12 +240,15 @@ final class Flow extends Base
 			}
 		}
 
-		return $this->convertKeysToCamelCase([
-			'template' => $template,
+		// V2 checklist items are camelCase already; convertKeysToCamelCase would lowercase nodeId, parentNodeId...
+		return [
+			...$this->convertKeysToCamelCase([
+				'template' => $template,
+				'flow' => $flow,
+				'groups' => GroupProvider::loadByIds([$flow->groupId]),
+				'users' => empty($userIds) ? [] : UserRepository::getByIds($userIds),
+			]),
 			'checklist' => $taskTemplateDataBuilder->prepareChecklistCopy($copyId),
-			'flow' => $flow,
-			'groups' => GroupProvider::loadByIds([$flow->groupId]),
-			'users' => empty($userIds) ? [] : UserRepository::getByIds($userIds),
-		]);
+		];
 	}
 }

@@ -6,6 +6,7 @@ namespace Bitrix\Vibecodeconnector\Internal\Service\Catalog\Preview;
 
 use Bitrix\Main\Web\Uri;
 use Bitrix\Vibecodeconnector\Internal\Integration\Im\ImGate;
+use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\AppLinkCache;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Pairing\PairingRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Auth\CloudSharedVerifier;
@@ -25,9 +26,21 @@ final class BlackholeAppLinkDetector
 		private readonly CloudEndpointProvider $cloudEndpointProvider = new CloudEndpointProvider(),
 		private readonly CloudSharedVerifier $cloudSharedVerifier = new CloudSharedVerifier(),
 		private readonly ImGate $imGate = new ImGate(),
+		private readonly AppLinkCache $appLinkCache = new AppLinkCache(),
 	) {}
 
 	public function detect(string $url): ?int
+	{
+		$host = rtrim((new Uri($url))->getHost(), '.');
+		if (!$this->belongsToVibecodeServer($host) || $host === $this->portalHost())
+		{
+			return null;
+		}
+
+		return $this->findCatalogItemId($url);
+	}
+
+	public function findCatalogItemId(string $url): ?int
 	{
 		if (str_contains($url, '\\'))
 		{
@@ -35,24 +48,30 @@ final class BlackholeAppLinkDetector
 		}
 
 		$uri = new Uri($url);
-		$host = rtrim($uri->getHost(), '.');
-		if (
-			$host === ''
-			|| $uri->getUser() !== ''
-			|| $uri->getPass() !== ''
-			|| !$this->belongsToVibecodeServer($host)
-			|| $host === $this->portalHost()
-		)
+		$host = strtolower(rtrim($uri->getHost(), '.'));
+		if ($host === '' || $uri->getUser() !== '' || $uri->getPass() !== '')
 		{
 			return null;
 		}
 
-		return $this->catalogItemRepository->findIdByViewAddress($host, rtrim($uri->getPath(), '/'));
+		$path = rtrim($uri->getPath(), '/');
+
+		return $this->appLinkCache->remember(
+			$host,
+			$path,
+			fn (): ?int => $this->catalogItemRepository->findIdByViewAddress($host, $path)
+				?? ($path === '' && str_starts_with($host, 'app-') && $this->belongsToVibecodeServer($host) ? 0 : null),
+		);
+	}
+
+	public function getServerBaseDomains(): array
+	{
+		return $this->serverBaseDomains ??= array_values($this->collectServerBaseDomains());
 	}
 
 	private function belongsToVibecodeServer(string $host): bool
 	{
-		foreach ($this->serverBaseDomains ??= $this->collectServerBaseDomains() as $domain)
+		foreach ($this->getServerBaseDomains() as $domain)
 		{
 			if ($host === $domain || str_ends_with($host, '.' . $domain))
 			{

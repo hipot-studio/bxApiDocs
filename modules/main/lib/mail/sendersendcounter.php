@@ -71,6 +71,30 @@ class SenderSendCounter
 	}
 
 	/**
+	 * Returns the sum of the daily counters from the specified date up to today.
+	 *
+	 * @param string $email email for search current counter
+	 * @param Type\Date $since first day to count
+	 * @return int
+	 */
+	public function getSince(string $email, Type\Date $since): int
+	{
+		$res = Internal\SenderSendCounterTable::getList(array(
+			"select" => array(
+				new ExpressionField('CNT', 'SUM(CNT)'),
+			),
+			"filter" => array(
+				">=DATE_STAT" => $since,
+				"=EMAIL" => $email,
+			)
+		));
+
+		$cnt = $res->fetch();
+
+		return (int)($cnt["CNT"] ?? 0);
+	}
+
+	/**
 	 * @param int $email
 	 * @param int $increment
 	 */

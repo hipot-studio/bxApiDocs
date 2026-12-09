@@ -67,17 +67,19 @@ class FileIdService
 
 		$map = [];
 
-		$diskFiles = $this->diskFileRepository->getByIds($attachedFileIds);
-
-		foreach ($diskFiles as $diskFile)
+		$attachmentMap = $this->diskFileRepository->getObjectIdsByAttachmentIds($attachedFileIds);
+		foreach ($attachmentMap as $objectId => $attachmentId)
 		{
-			$diskObjectId = $diskFile->getDiskObjectId();
-			if ($diskObjectId === null)
-			{
-				continue;
-			}
+			$map[(string)$attachmentId] = FileUserType::NEW_FILE_PREFIX . $objectId;
+		}
 
-			$map[(string)$diskFile->getId()] = FileUserType::NEW_FILE_PREFIX . $diskObjectId;
+		$mappedAttachmentIds = array_values($attachmentMap);
+		foreach (array_diff($attachedFileIds, $mappedAttachmentIds) as $attachedFileId)
+		{
+			foreach ($this->diskFileRepository->getObjectIdsByAttachmentIds([$attachedFileId]) as $objectId => $attachmentId)
+			{
+				$map[(string)$attachmentId] = FileUserType::NEW_FILE_PREFIX . $objectId;
+			}
 		}
 
 		return $map;

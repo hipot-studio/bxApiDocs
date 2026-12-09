@@ -69,7 +69,14 @@ class CancelMarkupJobHandler extends AbstractSiteHandler
 		$generation->rememberCancellation();
 		$state = new MarkupSiteState($generation);
 		$state->setLastError(MarkupSiteState::CANCELLED_MESSAGE);
-		$generation->persistState();
+		if (!$generation->persistState())
+		{
+			return [
+				'cancelled' => false,
+				'jobId' => $dto->jobId,
+				'message' => 'The job state changed before cancellation was saved. Read its status again.',
+			];
+		}
 
 		$uploadId = $state->getUploadId();
 		if ($uploadId !== '')

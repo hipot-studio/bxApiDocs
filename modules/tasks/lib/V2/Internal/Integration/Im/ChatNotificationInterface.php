@@ -9,4 +9,6 @@ use Bitrix\Tasks\V2\Internal\Entity\Task;
 interface ChatNotificationInterface
 {
 	public function notify(NotificationType $type, Task $task, array $args = []): void;
+
+	public function notifyOrFail(NotificationType $type, Task $task, array $args = []): void;
 }

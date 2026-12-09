@@ -13,8 +13,10 @@ use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\UserUtils;
+use Bitrix\StaffTrack\Internal\Integration\Intranet\EmployeeEligibility;
 use Bitrix\StaffTrack\Internal\Model\OfficeEmployeeTable;
 use Bitrix\StaffTrack\Internal\Model\OfficeTable;
+use Bitrix\StaffTrack\Internal\Service\Office\UnassignedEmployeesCache;
 
 /**
  * Storage of the assignments of employees to offices: one row per person, and the office of a person is
@@ -87,6 +89,92 @@ class OfficeEmployeeRepository
 			'nextAfterUserId' => $userIds === [] ? $afterUserId : end($userIds),
 			'hasMore' => $hasMore,
 		];
+	}
+
+	/**
+	 * @return int[]
+	 */
+	public function getWorkingUserIds(int $officeId): array
+	{
+		$query = OfficeEmployeeTable::query()
+			->setSelect(['USER_ID'])
+			->where('OFFICE_ID', $officeId)
+			->setOrder(['USER_ID' => 'ASC'])
+		;
+
+		return array_map(
+			static fn (array $row): int => (int)$row['USER_ID'],
+			$this->onlyWorkingEmployees($query)->fetchAll(),
+		);
+	}
+
+	/**
+	 * @return array{userIds: int[], nextAfterUserId: int, hasMore: bool}
+	 */
+	public function getUnassignedUserIdsPage(int $afterUserId, int $limit): array
+	{
+		$rows = $this->buildUnassignedUsersQuery()
+			->where('ID', '>', $afterUserId)
+			->setOrder(['ID' => 'ASC'])
+			->setLimit($limit + 1)
+			->fetchAll()
+		;
+
+		$hasMore = count($rows) > $limit;
+		$userIds = array_map(
+			static fn (array $row): int => (int)$row['ID'],
+			array_slice($rows, 0, $limit),
+		);
+
+		return [
+			'userIds' => $userIds,
+			'nextAfterUserId' => $userIds === [] ? $afterUserId : end($userIds),
+			'hasMore' => $hasMore,
+		];
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @return int[]
+	 */
+	public function filterUnassignedUserIds(array $userIds): array
+	{
+		if ($userIds === [])
+		{
+			return [];
+		}
+
+		$rows = $this->buildUnassignedUsersQuery()
+			->whereIn('ID', $userIds)
+			->setOrder(['ID' => 'ASC'])
+			->fetchAll()
+		;
+
+		return array_map(static fn (array $row): int => (int)$row['ID'], $rows);
+	}
+
+	public function hasUnassignedUsers(): bool
+	{
+		return $this->buildUnassignedUsersQuery()->setLimit(1)->fetch() !== false;
+	}
+
+	private function buildUnassignedUsersQuery(): Query
+	{
+		return $this->getEmployeeEligibility()
+			->buildEligibleUsersQuery()
+			->setSelect(['ID'])
+			->registerRuntimeField(
+				'OFFICE_ASSIGNMENT',
+				new Reference(
+					'OFFICE_ASSIGNMENT',
+					OfficeEmployeeTable::class,
+					Join::on('this.ID', 'ref.USER_ID'),
+					['join_type' => Join::TYPE_LEFT],
+				),
+			)
+			->where('ACTIVE', 'Y')
+			->whereNull('OFFICE_ASSIGNMENT.USER_ID')
+		;
 	}
 
 	public function countByOfficeId(int $officeId): int
@@ -260,7 +348,14 @@ class OfficeEmployeeRepository
 			];
 		}
 
-		return OfficeEmployeeTable::addMulti($rows, true);
+		$result = OfficeEmployeeTable::addMulti($rows, true);
+
+		if ($result->isSuccess())
+		{
+			UnassignedEmployeesCache::clean();
+		}
+
+		return $result;
 	}
 
 	/**
@@ -383,6 +478,8 @@ class OfficeEmployeeRepository
 			));
 		}
 
+		UnassignedEmployeesCache::clean();
+
 		return $result;
 	}
 
@@ -409,7 +506,14 @@ class OfficeEmployeeRepository
 			));
 		}
 
+		UnassignedEmployeesCache::clean();
+
 		return $result;
+	}
+
+	protected function getEmployeeEligibility(): EmployeeEligibility
+	{
+		return new EmployeeEligibility();
 	}
 
 	/**

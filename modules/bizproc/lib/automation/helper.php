@@ -127,19 +127,36 @@ class Helper
 	/**
 	 * Get disk files information by file ids.
 	 * @param int|array $attachments
+	 * @param bool $withExpressions Whole expressions are described as well, in their original order.
 	 * @return array
 	 */
-	public static function prepareDiskAttachments($attachments)
+	public static function prepareDiskAttachments($attachments, bool $withExpressions = false)
 	{
 		$result = array();
 
-		if (!Loader::includeModule('disk'))
-			return $result;
-
-		foreach ((array)$attachments as $attachmentId)
+		$isDiskIncluded = static::isDiskModuleIncluded();
+		if (!$isDiskIncluded && !$withExpressions)
 		{
-			$attachmentId = (int)$attachmentId;
-			if ($attachmentId <= 0)
+			return $result;
+		}
+
+		foreach ((array)$attachments as $attachment)
+		{
+			if ($withExpressions && \CBPActivity::isExpression($attachment))
+			{
+				$expression = trim($attachment);
+				$result[] = [
+					'id' => $expression,
+					'expression' => $expression,
+					'name' => $expression,
+					'type' => 'expression',
+				];
+
+				continue;
+			}
+
+			$attachmentId = (int)$attachment;
+			if (!$isDiskIncluded || $attachmentId <= 0)
 			{
 				continue;
 			}
@@ -159,6 +176,11 @@ class Helper
 		return $result;
 	}
 
+	protected static function isDiskModuleIncluded(): bool
+	{
+		return Loader::includeModule('disk');
+	}
+
 	/**
 	 * Get files information from document fields.
 	 * @param array $documentType
@@ -174,29 +196,58 @@ class Helper
 		foreach ($files as $file)
 		{
 			if (!is_scalar($file))
+			{
 				continue;
+			}
 
-			$found = false;
+			$fileExpression = (string)$file;
+			$decodedFileExpression = htmlspecialcharsback($fileExpression);
+
+			$foundFieldId = null;
+			$foundField = null;
 			foreach ($documentUserFields as $id => $field)
 			{
-				if ($file !== $field['Expression'])
+				if ($fileExpression !== $field['Expression'])
+				{
 					continue;
+				}
 
-				$found = true;
+				$foundFieldId = $id;
+				$foundField = $field;
+				break;
+			}
+
+			if ($foundField === null && $decodedFileExpression !== $fileExpression)
+			{
+				foreach ($documentUserFields as $id => $field)
+				{
+					if ($decodedFileExpression !== $field['Expression'])
+					{
+						continue;
+					}
+
+					$foundFieldId = $id;
+					$foundField = $field;
+					break;
+				}
+			}
+
+			if ($foundField !== null)
+			{
 				$result[] = array(
-					'id' => $id,
-					'expression' => $field['Expression'],
-					'name' => $field['Name'],
+					'id' => $foundFieldId,
+					'expression' => $foundField['Expression'],
+					'name' => $foundField['Name'],
 					'type' => 'file'
 				);
 			}
 
-			if (!$found && mb_strpos($file, '{') === 0)
+			if ($foundField === null && mb_strpos($fileExpression, '{') === 0)
 			{
 				$result[] = [
-					'id' => $file,
-					'expression' => $file,
-					'name' => $file,
+					'id' => $fileExpression,
+					'expression' => $fileExpression,
+					'name' => $fileExpression,
 					'type' => 'file'
 				];
 			}

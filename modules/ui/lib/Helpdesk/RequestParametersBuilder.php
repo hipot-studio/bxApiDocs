@@ -14,6 +14,7 @@ use Bitrix\Main\Event;
 use Bitrix\Main\Loader;
 use Bitrix\Intranet;
 use Bitrix\Bitrix24;
+use Bitrix\UI\Integration\Rest\MarketSubscription;
 
 class RequestParametersBuilder
 {
@@ -129,6 +130,16 @@ class RequestParametersBuilder
 			'demoStatus' => $this->getDemoStatus(),
 			'isAutoPay' => $this->isCloud && \CBitrix24::isAutoPayLicense(),
 		];
+
+		$marketSubscriptionEndTimestamp = MarketSubscription::getEndDateTimestamp();
+		if ($marketSubscriptionEndTimestamp !== null)
+		{
+			$this->parameters['market_subscription_end_date'] = $marketSubscriptionEndTimestamp;
+		}
+		else
+		{
+			unset($this->parameters['market_subscription_end_date']);
+		}
 
 		if ($this->isCloud)
 		{

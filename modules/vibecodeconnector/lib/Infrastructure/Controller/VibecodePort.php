@@ -19,8 +19,10 @@ use Bitrix\Vibecodeconnector\Infrastructure\Controller\VibecodePort\VibeDemo;
 use Bitrix\Vibecodeconnector\Internal\Exception\ProvisioningFailedException;
 use Bitrix\Vibecodeconnector\Internal\Integration\Bitrix24\VibeDemoGateway;
 use Bitrix\Vibecodeconnector\Internal\Integration\Socialservices\NetworkService;
+use Bitrix\Vibecodeconnector\Internal\Service\AiLimits\AiLimitsCache;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Release\ReleaseService;
 use Bitrix\Vibecodeconnector\Internal\Service\Messenger\Message\UserListPullMessage;
+use Bitrix\Vibecodeconnector\Internal\Service\Provisioning\PortalIdentityService;
 use Bitrix\Vibecodeconnector\Internal\Service\Messenger\UserListPullQueueGuard;
 use Bitrix\Vibecodeconnector\Internal\Service\Licensing\ProvisioningAccessGate;
 use Bitrix\Vibecodeconnector\Internal\Service\User\UserAttributesResolver;
@@ -32,10 +34,14 @@ class VibecodePort extends Base
 	private const CHANGELOG_MAX_LENGTH = 2000;
 	private const RELEASE_KEY_MAX_LENGTH = 255;
 	private const USER_ATTRIBUTES_LIMIT = 200;
+	private const PORTAL_IDENTITY_LIMIT = 100;
+	private const AI_LIMITS_SCOPE_PORTAL = 'portal';
+	private const AI_LIMITS_SCOPE_USER = 'user';
 
 	private NetworkService $networkService;
 	private readonly ?UserListPullQueueGuard $userListPullQueueGuard;
 	private readonly ?VibeDemoGateway $vibeDemoGateway;
+	private readonly ?AiLimitsCache $aiLimitsCache;
 	private ReleaseService $releaseService;
 	private ProvisioningAccessGate $accessGate;
 
@@ -43,10 +49,12 @@ class VibecodePort extends Base
 		?Request $request = null,
 		?UserListPullQueueGuard $userListPullQueueGuard = null,
 		?VibeDemoGateway $vibeDemoGateway = null,
+		?AiLimitsCache $aiLimitsCache = null,
 	)
 	{
 		$this->userListPullQueueGuard = $userListPullQueueGuard;
 		$this->vibeDemoGateway = $vibeDemoGateway;
+		$this->aiLimitsCache = $aiLimitsCache;
 		parent::__construct($request);
 	}
 
@@ -501,6 +509,48 @@ class VibecodePort extends Base
 	}
 
 	/**
+	 * Push of the Vibecode platform: the AI limits of the portal or of the listed users changed.
+	 * It only drops the cached answers; the next read fetches them again.
+	 *
+	 * @param int[] $bitrixUserIds
+	 */
+	public function aiLimitsChangedAction(int $version, string $scope, array $bitrixUserIds = []): Response\AjaxJson
+	{
+		if ($scope !== self::AI_LIMITS_SCOPE_PORTAL && $scope !== self::AI_LIMITS_SCOPE_USER)
+		{
+			$this->addError(new Error('Scope must be portal or user', 'AI_LIMITS_INVALID_SCOPE'));
+
+			return Response\AjaxJson::createError($this->errorCollection);
+		}
+
+		if ($version < 0)
+		{
+			$this->addError(new Error('Version must not be negative', 'AI_LIMITS_INVALID_VERSION'));
+
+			return Response\AjaxJson::createError($this->errorCollection);
+		}
+
+		$cache = $this->aiLimitsCache ?? new AiLimitsCache();
+		if ($scope === self::AI_LIMITS_SCOPE_PORTAL)
+		{
+			$cache->dropPortal($version);
+
+			return Response\AjaxJson::createSuccess();
+		}
+
+		if ($bitrixUserIds === [] || !$this->arePositiveIntegerIds($bitrixUserIds))
+		{
+			$this->addError(new Error('User ids must be a non-empty list of positive integers', 'AI_LIMITS_INVALID_USER_IDS'));
+
+			return Response\AjaxJson::createError($this->errorCollection);
+		}
+
+		$cache->dropUsers(array_values(array_unique(array_map('intval', $bitrixUserIds))), $version);
+
+		return Response\AjaxJson::createSuccess();
+	}
+
+	/**
 	 * Read-only: no groupEventSequence increment, no event publication, no user registration.
 	 * Not gated by the UserEvents feature flag - it has no side effects, and a silent method
 	 * would break the vibecode-side registration flow on portals where the event channel is off.
@@ -562,6 +612,70 @@ class VibecodePort extends Base
 		}
 	}
 
+	public function getPortalIdentityAction($networkUserIds = []): Response\AjaxJson
+	{
+		try
+		{
+			$ids = $this->normalizeNetworkUserIds($networkUserIds);
+			if ($ids === null)
+			{
+				return Response\AjaxJson::createError($this->errorCollection);
+			}
+
+			return Response\AjaxJson::createSuccess($this->getPortalIdentityService()->build($ids));
+		}
+		catch (\Throwable $e)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog(
+				$e,
+				ExceptionHandlerLog::CAUGHT_EXCEPTION,
+			);
+			$this->addError(new Error('Unable to resolve portal identity', 'PORTAL_IDENTITY_FAILED'));
+
+			return Response\AjaxJson::createError($this->errorCollection);
+		}
+	}
+
+	private function normalizeNetworkUserIds($networkUserIds): ?array
+	{
+		if (!is_array($networkUserIds) || !array_is_list($networkUserIds))
+		{
+			$this->addError(new Error('Network user ids must be a list', 'PORTAL_IDENTITY_INVALID_REQUEST'));
+
+			return null;
+		}
+
+		$uniqueIds = [];
+		foreach ($networkUserIds as $networkUserId)
+		{
+			if (!is_string($networkUserId) || $networkUserId === '')
+			{
+				$this->addError(new Error(
+					'Network user ids must be non-empty strings',
+					'PORTAL_IDENTITY_INVALID_REQUEST',
+				));
+
+				return null;
+			}
+
+			$uniqueIds[$networkUserId] = true;
+		}
+
+		if (count($uniqueIds) > self::PORTAL_IDENTITY_LIMIT)
+		{
+			$this->addError(new Error('Too many network user ids requested', 'PORTAL_IDENTITY_LIMIT_EXCEEDED'));
+
+			return null;
+		}
+
+		return array_map('strval', array_keys($uniqueIds));
+	}
+
+	protected function getPortalIdentityService(): PortalIdentityService
+	{
+		return ServiceLocator::getInstance()->get(PortalIdentityService::class);
+	}
+
 	protected function getUserEventTargetProvider(): UserEventTargetProvider
 	{
 		return ServiceLocator::getInstance()->get(UserEventTargetProvider::class);
@@ -570,6 +684,19 @@ class VibecodePort extends Base
 	protected function getUserAttributesResolver(): UserAttributesResolver
 	{
 		return ServiceLocator::getInstance()->get(UserAttributesResolver::class);
+	}
+
+	private function arePositiveIntegerIds(array $userIds): bool
+	{
+		foreach ($userIds as $userId)
+		{
+			if (!$this->isPositiveIntegerId($userId))
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private function isPositiveIntegerId(mixed $userId): bool

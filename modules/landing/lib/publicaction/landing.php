@@ -474,6 +474,28 @@ class Landing
 	}
 
 	/**
+	 * Writes the history step of a cut block: the block stays on its page until it is pasted.
+	 * @param int $lid Id of landing.
+	 * @param int $block Block id.
+	 * @return PublicActionResult
+	 */
+	public static function cutBlock(int $lid, int $block): PublicActionResult
+	{
+		LandingCore::setEditMode();
+
+		$result = new PublicActionResult();
+		$landing = LandingCore::createInstance($lid);
+		if ($landing->exist())
+		{
+			History::activate();
+			$result->setResult($landing->cutBlock($block));
+		}
+		$result->setError($landing->getError());
+
+		return $result;
+	}
+
+	/**
 	 * Mark undelete the block.
 	 * @param int $lid Id of landing.
 	 * @param int $block Block id.
@@ -717,6 +739,8 @@ class Landing
 		}
 		$params['MOVE'] = true;
 		LandingCore::setEditMode();
+		// the paste of a cut block is a step of the page it stays on
+		History::activate();
 		return self::changeParentOfBlock($lid, $block, $params);
 	}
 

@@ -2,12 +2,16 @@
 
 namespace Bitrix\Main\Mail\Internal;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Config;
+use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Mail\Address;
 use Bitrix\Main\Security;
 use Bitrix\Main\ORM\Fields;
 use Bitrix\Main\ORM\Data\DataManager;
+use Bitrix\Main\ORM\Data\DeleteResult;
+use Bitrix\Main\ORM\Data\UpdateResult;
 
 /**
  * Class SenderTable
@@ -33,12 +37,40 @@ class SenderTable extends DataManager
 		return 'b_main_mail_sender';
 	}
 
-	public static function add(array $data)
+	public static function add(array $data, ?string &$writtenGeneration = null)
 	{
-		$result = parent::add($data);
+		$writtenGeneration = null;
+		if (is_array($data['OPTIONS'] ?? null))
+		{
+			unset($data['OPTIONS']['smtpAuthState']);
+		}
+		if (is_array($data['OPTIONS'] ?? null) && !empty($data['OPTIONS']['smtp']))
+		{
+			$data['OPTIONS']['smtpGeneration'] = bin2hex(random_bytes(16));
+		}
+		$connection = Application::getConnection();
+		$transaction = new SenderMutationTransaction($connection);
+		try
+		{
+			$result = parent::add($data);
+			if ($result->isSuccess())
+			{
+				$transaction->commit();
+			}
+			else
+			{
+				$transaction->rollback();
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			$transaction->rollback();
+			throw $exception;
+		}
 
 		if ($result->isSuccess())
 		{
+			$writtenGeneration = $data['OPTIONS']['smtpGeneration'] ?? null;
 			$senderId = (int)$result->getId();
 			\Bitrix\Main\Mail\Sender::clearSenderCache($senderId, $data['EMAIL'] ?? null);
 			\Bitrix\Main\Mail\Sender::clearIdentitySenderCache(
@@ -51,11 +83,93 @@ class SenderTable extends DataManager
 		return $result;
 	}
 
-	public static function update($primary, array $data)
+	public static function update(
+		$primary,
+		array $data,
+		?string &$writtenGeneration = null,
+		?array $expectedParent = null,
+		?callable $beforeUpdate = null,
+	)
 	{
-		$current = static::getCurrentRow($primary);
+		$writtenGeneration = null;
+		$withOptions = is_array($data['OPTIONS'] ?? null);
+		$connection = Application::getConnection();
+		$transaction = new SenderMutationTransaction($connection);
+		try
+		{
+			$senderId = (int)(is_array($primary) ? ($primary['ID'] ?? 0) : $primary);
+			$current = static::getCurrentRowForUpdate($connection, $senderId, $withOptions);
+			if ($expectedParent !== null && (
+				(int)$current['ID'] !== $senderId
+				|| (is_string($current['PARENT_MODULE_ID']) ? $current['PARENT_MODULE_ID'] : '')
+					!== $expectedParent['moduleId']
+				|| $current['PARENT_ID'] !== $expectedParent['id']
+			))
+			{
+				$transaction->rollback();
+				return (new UpdateResult())->addError(new Error('Cannot save sender.', 'SENDER_RELATION_CHANGED'));
+			}
+			if ($beforeUpdate !== null && !$beforeUpdate($current))
+			{
+				$transaction->rollback();
+				return (new UpdateResult())->addError(new Error('Cannot save sender.', 'LINKED_MAILBOX'));
+			}
+			if ($withOptions)
+			{
+				if (!empty($current['OPTIONS']['smtp']['encrypted']))
+				{
+					$transaction->rollback();
+					return static::smtpWriteError('SMTP_UNAVAILABLE', 'MAIN_MAIL_SENDER_SMTP_UNAVAILABLE');
+				}
+				if (
+					array_key_exists('smtpGeneration', $data['OPTIONS'])
+					&& ($data['OPTIONS']['smtpGeneration'] !== ($current['OPTIONS']['smtpGeneration'] ?? null))
+				)
+				{
+					$transaction->rollback();
+					return static::smtpWriteError('SMTP_GENERATION_CHANGED', 'MAIN_MAIL_SENDER_SMTP_GENERATION_CHANGED');
+				}
+				$options = array_replace($current['OPTIONS'], $data['OPTIONS']);
+				unset($options['smtpAuthState']);
+				if (isset($current['OPTIONS']['smtpAuthState']))
+				{
+					$options['smtpAuthState'] = $current['OPTIONS']['smtpAuthState'];
+				}
+				if (
+					array_key_exists('smtp', $data['OPTIONS'])
+					&& !static::sameSmtpConfig($options['smtp'], $current['OPTIONS']['smtp'] ?? null)
+				)
+				{
+					$options['smtpGeneration'] = bin2hex(random_bytes(16));
+				}
+				elseif (array_key_exists('smtpGeneration', $current['OPTIONS']))
+				{
+					$options['smtpGeneration'] = $current['OPTIONS']['smtpGeneration'];
+				}
+				else
+				{
+					unset($options['smtpGeneration']);
+				}
+				$data['OPTIONS'] = $options;
+			}
 
-		$result = parent::update($primary, $data);
+			$result = parent::update($primary, $data);
+			if ($result->isSuccess())
+			{
+				$writtenGeneration = $data['OPTIONS']['smtpGeneration'] ?? null;
+				$transaction->commit();
+			}
+			else
+			{
+				$transaction->rollback();
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			$writtenGeneration = null;
+			$transaction->rollback();
+			throw $exception;
+		}
 
 		if ($result->isSuccess())
 		{
@@ -77,11 +191,41 @@ class SenderTable extends DataManager
 		return $result;
 	}
 
-	public static function delete($primary)
+	public static function delete($primary, ?array $expectedParent = null)
 	{
-		$current = static::getCurrentRow($primary);
+		$connection = Application::getConnection();
+		$transaction = new SenderMutationTransaction($connection);
 
-		$result = parent::delete($primary);
+		try
+		{
+			$senderId = (int)(is_array($primary) ? ($primary['ID'] ?? 0) : $primary);
+			$current = static::getCurrentRowForUpdate($connection, $senderId);
+			if ($expectedParent !== null)
+			{
+				if (
+					(int)$current['ID'] !== $senderId
+					|| (is_string($current['PARENT_MODULE_ID']) ? $current['PARENT_MODULE_ID'] : '')
+						!== $expectedParent['moduleId']
+					|| $current['PARENT_ID'] !== $expectedParent['id']
+				)
+				{
+					$transaction->rollback();
+					return (new DeleteResult())->addError(new Error('Cannot delete sender.', 'SENDER_RELATION_CHANGED'));
+				}
+			}
+			$result = parent::delete($primary);
+			if (!$result->isSuccess())
+			{
+				$transaction->rollback();
+				return $result;
+			}
+			$transaction->commit();
+		}
+		catch (\Throwable $exception)
+		{
+			$transaction->rollback();
+			throw $exception;
+		}
 
 		if ($result->isSuccess())
 		{
@@ -96,19 +240,69 @@ class SenderTable extends DataManager
 		return $result;
 	}
 
-	private static function getCurrentRow($primary): array
+	private static function getCurrentRowForUpdate(
+		\Bitrix\Main\DB\Connection $connection,
+		int $senderId,
+		bool $withOptions = false,
+	): array
 	{
-		$row = static::getByPrimary(
-			$primary,
-			['select' => ['ID', 'EMAIL', 'PARENT_MODULE_ID', 'PARENT_ID']],
+		$select = 'ID, EMAIL, PARENT_MODULE_ID, PARENT_ID';
+		if ($withOptions)
+		{
+			$select .= ', OPTIONS';
+		}
+		$row = $connection->query(
+			"SELECT {$select} FROM b_main_mail_sender WHERE ID = {$senderId} FOR UPDATE"
 		)->fetch();
+		$options = [];
+		if ($withOptions && is_string($row['OPTIONS'] ?? null))
+		{
+			$field = static::getEntity()->getField('OPTIONS');
+			$value = $field->convertValueFromDb($row['OPTIONS']);
+			foreach ($field->getFetchDataModifiers() as $modifier)
+			{
+				$value = $modifier($value);
+			}
+			$options = is_array($value) ? $value : [];
+		}
 
 		return [
 			'ID' => $row['ID'] ?? 0,
 			'EMAIL' => $row['EMAIL'] ?? null,
 			'PARENT_MODULE_ID' => $row['PARENT_MODULE_ID'] ?? null,
 			'PARENT_ID' => isset($row['PARENT_ID']) ? (int)$row['PARENT_ID'] : null,
+			'OPTIONS' => $options,
 		];
+	}
+
+	private static function sameSmtpConfig(mixed $left, mixed $right): bool
+	{
+		if (!is_array($left) || !is_array($right))
+		{
+			return $left === $right;
+		}
+		if (count($left) !== count($right))
+		{
+			return false;
+		}
+		foreach ($left as $key => $value)
+		{
+			if (!array_key_exists($key, $right) || !static::sameSmtpConfig($value, $right[$key]))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static function smtpWriteError(string $code, string $messageKey): UpdateResult
+	{
+		Loc::loadMessages(__FILE__);
+		$result = new UpdateResult();
+		$result->addError(new Error((string)Loc::getMessage($messageKey), $code));
+
+		return $result;
 	}
 
 	public static function getObjectClass()
@@ -216,10 +410,10 @@ class SenderTable extends DataManager
 					{
 						if (empty($value['smtp']['protocol']))
 						{
-							if (465 == $value['smtp']['port'])
+							if (465 == ($value['smtp']['port'] ?? null))
 							{
 								$value['smtp']['protocol'] = 'smtps';
-							} else if (587 == $value['smtp']['port'])
+							} else if (587 == ($value['smtp']['port'] ?? null))
 							{
 								$value['smtp']['protocol'] = 'smtp';
 							}

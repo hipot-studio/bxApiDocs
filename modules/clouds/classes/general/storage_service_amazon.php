@@ -28,7 +28,7 @@ class CCloudStorageService_AmazonS3 extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @return array[string]string
+	 * @return array
 	*/
 	public function GetLocationList()
 	{
@@ -70,7 +70,7 @@ class CCloudStorageService_AmazonS3 extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @return array[string]string
+	 * @return array
 	*/
 	public function GetAPList()
 	{
@@ -112,7 +112,7 @@ class CCloudStorageService_AmazonS3 extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param bool $bServiceSet
 	 * @param string $cur_SERVICE_ID
 	 * @param bool $bVarsFromForm
@@ -163,11 +163,6 @@ class CCloudStorageService_AmazonS3 extends CCloudStorageService_S3
 		return $result;
 	}
 
-	/**
-	 * @param array[string]string $arBucket
-	 * @param array[string]string & $arSettings
-	 * @return bool
-	*/
 	public function CheckSettings($arBucket, &$arSettings)
 	{
 		global $APPLICATION;
@@ -250,14 +245,14 @@ class CCloudStorageService_AmazonS3 extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed $arFile
 	 * @param bool $encoded
 	 * @return string
 	*/
 	public function GetFileSRC($arBucket, $arFile, $encoded = true)
 	{
-		/* @var \Bitrix\Main\HttpRequest $request */
+		/** @var \Bitrix\Main\HttpRequest $request */
 		$request = \Bitrix\Main\Context::getCurrent()->getRequest();
 		$proto = $request->isHttps() ? 'https' : 'http';
 
@@ -332,14 +327,14 @@ class CCloudStorageService_AmazonS3 extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @return bool
 	*/
 	public function CreateBucket($arBucket)
 	{
 		global $APPLICATION;
 
-		$arFiles = $this->ListFiles($arBucket, '/', false, 1);
+		$arFiles = $this->ListFilesEx($arBucket, '/', false, 1);
 		if (is_array($arFiles))
 		{
 			return true;

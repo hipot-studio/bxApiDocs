@@ -159,6 +159,13 @@ class Delete extends AbstractCommand
 			$this->changeNotifier->notifyUpdated($targetOfficeId);
 		}
 
+		$this->officeManagerNotifier->notifyRemoval(
+			$officeId,
+			$removeResult->getData()['officeTitle'],
+			$removeResult->getData()['officeManagerId'],
+			$this->userId,
+		);
+
 		// Every requester costs a call to the messenger and one to the push channel, so an office many people
 		// asked to see would keep the answer to its removal waiting on them: they are paid after the answer.
 		$pendingRequests = $removeResult->getData()['pendingRequests'];
@@ -217,6 +224,9 @@ class Delete extends AbstractCommand
 
 	/**
 	 * Both offices are held by now, so neither can disappear between being found and the transaction.
+	 *
+	 * @return Result Data of a success: that of {@see removeCard()} and the office manager of the removed
+	 * office, 0 for none.
 	 */
 	private function removeHeld(int $officeId, ?int $targetOfficeId): Result
 	{
@@ -228,23 +238,31 @@ class Delete extends AbstractCommand
 			return $result->addError($this->getNotFoundError());
 		}
 
-		if ($targetOfficeId === null)
-		{
-			return $this->removeCard($officeId, null, (string)$office->getTitle());
-		}
-
-		if ($this->officeRepository->getById($targetOfficeId) === null)
-		{
-			return $result->addError($this->getTransferTargetNotFoundError());
-		}
-
-		// The staff of another office is written into the target, which is an edit of the target.
-		if (!$this->hasAccess(OfficeAction::UPDATE, $targetOfficeId))
+		// An office manager replaced since the first question has no right left on the office: the right is
+		// asked again while the row is held.
+		if (!$this->hasAccess(OfficeAction::DELETE, $officeId))
 		{
 			return $result->addError($this->getAccessDeniedError());
 		}
 
-		return $this->removeCard($officeId, $targetOfficeId, (string)$office->getTitle());
+		// The staff may go into any office of the portal: the right to remove this one is all a transfer
+		// takes, and the office of transfer is not asked about.
+		if ($targetOfficeId !== null && $this->officeRepository->getById($targetOfficeId) === null)
+		{
+			return $result->addError($this->getTransferTargetNotFoundError());
+		}
+
+		$removeResult = $this->removeCard($officeId, $targetOfficeId, (string)$office->getTitle());
+		if (!$removeResult->isSuccess())
+		{
+			return $removeResult;
+		}
+
+		$storedManagerId = $office->getOfficeManagerId();
+
+		return $removeResult->setData($removeResult->getData() + [
+			'officeManagerId' => $storedManagerId === null ? 0 : (int)$storedManagerId,
+		]);
 	}
 
 	/**

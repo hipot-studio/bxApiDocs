@@ -199,11 +199,18 @@ final class CTaskElapsedItem extends CTaskSubItemAbstract
 	 * @param $filter
 	 * @param $select
 	 * @param $params
+	 * @param bool $checkTaskAccess Pass false only when access to every selected task is already verified
 	 *
 	 * @return array [items, navigation data]; navigation data is null when the total count was not requested
 	 * @throws \Bitrix\Main\ObjectPropertyException
 	 */
-	public static function getList($order = [], $filter = [], $select = [], $params = []): array
+	public static function getList(
+		$order = [],
+		$filter = [],
+		$select = [],
+		$params = [],
+		bool $checkTaskAccess = true
+	): array
 	{
 		$parameters = [
 			'order' => (is_array($order) && !empty($order) ? $order : ['ID' => 'ASC']),
@@ -231,6 +238,7 @@ final class CTaskElapsedItem extends CTaskSubItemAbstract
 		$dbResult = ElapsedTimeTable::getList($parameters, [
 			'USER_ID' => User::getId(),
 			'ROW_LIMIT' => $parameters['limit'] ?? null,
+			'CHECK_TASK_ACCESS' => $checkTaskAccess,
 		]);
 
 		$result = $dbResult->fetchAll();
@@ -371,7 +379,8 @@ final class CTaskElapsedItem extends CTaskSubItemAbstract
 				{
 					if (isset($navParams['nPageSize']))
 					{
-						$navParams['nPageSize'] = min(CTaskRestService::TASKS_LIMIT_PAGE_SIZE, (int)$navParams['nPageSize']);
+						// a page size of zero or below would drop the LIMIT clause and read the whole selection
+						$navParams['nPageSize'] = max(1, min(CTaskRestService::TASKS_LIMIT_PAGE_SIZE, (int)$navParams['nPageSize']));
 					}
 					else
 					{
@@ -402,7 +411,8 @@ final class CTaskElapsedItem extends CTaskSubItemAbstract
 					'NAV_PARAMS' => $navParams,
 					'count_total' => $countTotal
 				);
-				[$elapsedItems, $navData] = self::getList($order, $filter, $select, $params);
+				// with a task id the access is already checked by loading the task above
+				[$elapsedItems, $navData] = self::getList($order, $filter, $select, $params, !$byTaskId);
 
 				$returnValue = $elapsedItems;
 			}

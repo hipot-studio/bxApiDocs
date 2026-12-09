@@ -45,6 +45,12 @@ class TempFileTable extends Data\DataManager
 		return TempFile::class;
 	}
 
+	// Batch removal reads getAffectedRowsCount() right after DELETE; cache cleanup must not run a query in between.
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
+
 	public static function getMap()
 	{
 		return [

@@ -23,6 +23,7 @@ use Bitrix\Disk\File;
 use Bitrix\Disk\ExternalLink;
 use Bitrix\Disk\TrackedObjectManager;
 use Bitrix\Disk\TypeFile;
+use Bitrix\Disk\Internal\Service\Document\DocumentViewPolicy;
 use Bitrix\Disk\Internal\Service\SessionCommandFactory;
 use Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening;
 use Bitrix\Disk\Internal\Service\UnifiedLink\ExternalLinkContext;
@@ -120,18 +121,20 @@ class VibeofficeHtmlRenderableHandler implements
 	 * the engine can edit. The factory tells apart the type "document" and the type "pdf" only to pick
 	 * this handler for both, while the address of editing accepts the first of them alone - and the
 	 * stored type is not recomputed when the file is renamed. The extension is asked of the source that
-	 * is opened, the way the factory asks it: a revision keeps the name it was saved under.
+	 * is opened, the way the factory asks it: a revision keeps the name it was saved under. An office
+	 * format stored under a type of its own (a template) is admitted by the address of editing on the same
+	 * terms (@see DocumentViewPolicy::isEditableAdditionalVibeofficeSource()).
 	 */
 	public function supportsAutomaticEditMode(): bool
 	{
-		if ((int)$this->file->getTypeFile() !== TypeFile::DOCUMENT)
-		{
-			return false;
-		}
-
 		$revision = $this->documentSource->getVersion()
 			?? $this->documentSource->getAttachedObject()?->getVersion()
 		;
+
+		if ((int)$this->file->getTypeFile() !== TypeFile::DOCUMENT)
+		{
+			return DocumentViewPolicy::isEditableAdditionalVibeofficeSource($this->file, $revision);
+		}
 
 		return VibeofficeHandler::isEditable($revision?->getExtension() ?? $this->file->getExtension());
 	}
@@ -498,6 +501,8 @@ class VibeofficeHtmlRenderableHandler implements
 				'attachedObjectId' => (int)$this->documentSource->getAttachedObject()?->getId(),
 				'versionId' => (int)$documentSession->getVersionId(),
 				'type' => $documentSession->getType(),
+				'requestedMode' => $openingNoticeCode === OpeningNoticeCodeAware::OBJECT_LOCK_EDIT_VIEW
+					|| $this->requestedType === DocumentSession::TYPE_EDIT ? 'edit' : 'view',
 				'editorMode' => \Bitrix\Disk\Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
 			],
 			'RESTRICTION_OUTCOME' => $restrictionOutcome,

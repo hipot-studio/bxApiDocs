@@ -6,6 +6,7 @@ namespace Bitrix\Bizproc\Public\Service\WorkflowTemplate;
 
 use Bitrix\Bizproc\Internal\Config\PilotPublicationFeature;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\AudienceMatch;
+use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\PilotAudienceCheck;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\VersionChoice;
 use Bitrix\Bizproc\Internal\Exception\Pilot\AudienceUnavailableException;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository;
@@ -13,6 +14,7 @@ use Bitrix\Bizproc\Internal\Service\Pilot\PilotAudienceService;
 use Bitrix\Bizproc\Internal\Service\Pilot\PilotDiagnostics;
 use Bitrix\Bizproc\Internal\Service\Pilot\PilotPresence;
 use Bitrix\Bizproc\Internal\Service\Pilot\PilotTemplateSettings;
+use Bitrix\Bizproc\Starter\Enum\ManualStartSurface;
 use Bitrix\Main\Diag\LoggerFactory;
 use Psr\Log\LoggerInterface;
 
@@ -31,8 +33,8 @@ use Psr\Log\LoggerInterface;
  * a platform that cannot answer must not fail a start.
  *
  * Until the portal has a pilot the audience rule costs nothing: the feature flag is a module option the
- * kernel has already loaded and the presence of a pilot is a cached portal-wide answer. The common
- * revision is still read so every started workflow keeps the revision of the scheme it executed.
+ * kernel has already loaded and the presence of a pilot is a cached portal-wide answer, and the common
+ * revision is not read either - a start nobody asked the audience about has nothing to keep it for.
  */
 class PilotVersionResolver
 {
@@ -69,32 +71,27 @@ class PilotVersionResolver
 
 		if ($isNonManualStart || !PilotPublicationFeature::isEnabled() || !$this->presence->hasAnyPilot())
 		{
-			return $this->commonChoice($templateId, AudienceMatch::NotApplicable, $surface);
+			return $this->commonChoice($templateId, null, $surface);
 		}
 
 		if ($surface === null || $initiatorId <= 0)
 		{
 			$this->diagnostics->registerUnmarkedStart($templateId, $surface, $workflowId, max($initiatorId, 0));
 
-			return $this->commonChoice($templateId, AudienceMatch::NotApplicable, $surface);
+			return $this->commonChoice($templateId, null, $surface);
 		}
 
 		$membership = $this->findMembership($initiatorId, $templateId);
-		if ($membership === null || $membership['match'] === AudienceMatch::NotApplicable)
+		if ($membership['check'] !== PilotAudienceCheck::Matched)
 		{
-			return $this->commonChoice($templateId, AudienceMatch::NotApplicable, $surface);
-		}
-
-		if ($membership['match'] === AudienceMatch::NotMatched)
-		{
-			return $this->commonChoice($templateId, AudienceMatch::NotMatched, $surface);
+			return $this->commonChoice($templateId, $membership['check'], $surface);
 		}
 
 		$pilot = $this->pilotRepository->getRuntimeVersion($templateId, $membership['pilotId']);
 		if ($pilot === null)
 		{
 			// the pilot was stopped between the membership query and the snapshot read
-			return $this->commonChoice($templateId, AudienceMatch::NotApplicable, $surface);
+			return $this->commonChoice($templateId, null, $surface);
 		}
 
 		return VersionChoice::pilotRuntime(
@@ -106,33 +103,57 @@ class PilotVersionResolver
 	}
 
 	/**
-	 * Null when the membership could not be established. The refusal is not "did not belong": counting it
-	 * as one would raise the denominator of the coverage metric with starts nobody ever checked.
-	 * The start itself goes on over the common version - a platform that did not answer must not fail it.
+	 * What the audience answered, as the record the diagnostics keeps. A refusal of the service is an
+	 * answer of its own and not "did not belong": counting it as one would raise the denominator of the
+	 * coverage metric with starts nobody ever checked. The start itself goes on over the common version -
+	 * a platform that did not answer must not fail it.
 	 *
-	 * @return array{match: AudienceMatch, pilotId: int|null}|null
+	 * A template with no pilot version of its own was never a case for the audience, so the question
+	 * counts as unasked and the check is null.
+	 *
+	 * @return array{check: ?PilotAudienceCheck, pilotId: int|null}
 	 */
-	private function findMembership(int $initiatorId, int $templateId): ?array
+	private function findMembership(int $initiatorId, int $templateId): array
 	{
 		try
 		{
-			return $this->audienceService->classifyTemplateWithPilotId($initiatorId, $templateId);
+			$membership = $this->audienceService->classifyTemplateWithPilotId($initiatorId, $templateId);
+
+			return ['check' => self::checkOf($membership['match']), 'pilotId' => $membership['pilotId']];
 		}
 		catch (AudienceUnavailableException $exception)
 		{
 			$this->logAudienceRefusal($templateId, $exception);
 
-			return null;
+			return ['check' => PilotAudienceCheck::Unavailable, 'pilotId' => null];
 		}
 	}
 
+	private static function checkOf(AudienceMatch $match): ?PilotAudienceCheck
+	{
+		return match ($match)
+		{
+			AudienceMatch::Matched => PilotAudienceCheck::Matched,
+			AudienceMatch::NotMatched => PilotAudienceCheck::NotMatched,
+			AudienceMatch::NotApplicable => null,
+		};
+	}
+
+	/**
+	 * The revision is read where it is going to be kept: a start that asked the audience about is the one
+	 * the diagnostics has something to mark, and every other branch leaves the revision empty instead of
+	 * paying a query for a value nobody stores. This is the query the ordinary start of a portal stopped
+	 * paying.
+	 */
 	private function commonChoice(
 		int $templateId,
-		AudienceMatch $audienceMatch,
+		?PilotAudienceCheck $check,
 		?string $surface,
 	): VersionChoice
 	{
-		return VersionChoice::common($audienceMatch, $this->commonRevisionOf($templateId), $surface);
+		$revision = $check === null ? '' : $this->commonRevisionOf($templateId);
+
+		return VersionChoice::common($check, $revision, $surface);
 	}
 
 	/**
@@ -145,11 +166,15 @@ class PilotVersionResolver
 		return $this->settings->getCommonSchemeRevision($templateId) ?? '';
 	}
 
+	/**
+	 * A mark outside the register is no mark at all. The value taken here reaches the column of the
+	 * diagnostics and the report of the console, and a surface naming itself with a literal of its own
+	 * would be counted as a group nobody can find in {@see ManualStartSurface} - and printed into a
+	 * terminal that reads the formatting of what it prints.
+	 */
 	private function markOf(?string $surface): ?string
 	{
-		$surface = trim((string)$surface);
-
-		return $surface === '' ? null : $surface;
+		return ManualStartSurface::tryFrom(trim((string)$surface))?->value;
 	}
 
 	private function logAudienceRefusal(int $templateId, \Throwable $exception): void

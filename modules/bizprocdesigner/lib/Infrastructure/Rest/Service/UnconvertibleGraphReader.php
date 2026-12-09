@@ -241,11 +241,12 @@ final class UnconvertibleGraphReader
 	/**
 	 * The value the conversion would have put into the property, or the refusal it would have answered with.
 	 *
-	 * The conversion assigns to the typed property of the dto from a file with no strict types, so php
-	 * coerces a scalar the property does not accept into one it does - a number or a boolean reaches a string
-	 * property as '5' and '1' - and raises a TypeError on a value it cannot coerce at all, which the core
-	 * answers as InvalidRequestFieldTypeException. Both are repeated here, or the same body would be read one
-	 * way when the conversion runs and another when this reader does.
+	 * The conversion refuses a scalar of another type for a property of a single scalar type before assigning
+	 * it, and assigns everything else to the typed property of the dto from a file with no strict types: php
+	 * coerces a scalar into a union holding a string - a number or a boolean reaches it as '5' and '1' - and
+	 * raises a TypeError on a value it cannot coerce at all. Every refusal is InvalidRequestFieldTypeException.
+	 * All of it is repeated here, or the same body would be read one way when the conversion runs and another
+	 * when this reader does.
 	 *
 	 * The type is read from the property itself, not from the dto field: the field reports a union as
 	 * 'mixed', while php coerces into it - which is exactly the case of a setting value (string|array|null).
@@ -267,7 +268,11 @@ final class UnconvertibleGraphReader
 		}
 
 		// The graph dto carries no numeric leaf, so a string is the only thing a scalar is coerced into here.
-		if (in_array('string', $accepted, true) && (is_int($value) || is_float($value) || is_bool($value)))
+		if (
+			$type instanceof \ReflectionUnionType
+			&& in_array('string', $accepted, true)
+			&& (is_int($value) || is_float($value) || is_bool($value))
+		)
 		{
 			return (string)$value;
 		}

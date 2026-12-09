@@ -51,7 +51,7 @@ class MobileMenuManager extends BaseMobileMenuManager
 			'id' => 'projects',
 			'sort' => 200,
 			'title' => Loc::getMessage('MENU_TASKS_SECTION_PROJECTS'),
-			'imageName' => $isEnabledByFeature ? 'kanban' : 'lock',
+			'imageName' => $isEnabledByFeature ? 'folder' : 'lock',
 			'counter' => 'projects',
 			'path' => '/projects/',
 			'params' => [

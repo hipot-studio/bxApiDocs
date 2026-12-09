@@ -76,7 +76,21 @@ class UserFieldBase extends BaseType\Base
 			['HIDE_ICONS' => 'Y']
 		);
 
-		return HTMLToTxt(ob_get_clean(), maxlen: 0);
+		return static::normalizePrintableText($fieldType, HTMLToTxt(ob_get_clean(), maxlen: 0));
+	}
+
+	protected static function normalizePrintableText(FieldType $fieldType, string $text): string
+	{
+		if (static::getUserType($fieldType) !== 'resourcebooking')
+		{
+			return $text;
+		}
+
+		return str_replace(
+			['&ndash;', '&ndash'],
+			'–',
+			$text
+		);
 	}
 
 	/**

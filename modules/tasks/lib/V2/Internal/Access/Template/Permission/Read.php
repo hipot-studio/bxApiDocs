@@ -29,7 +29,9 @@ class Read implements AttributeAccessInterface, AccessUserErrorInterface
 		}
 
 		$adapter = $this->getAdapter($entity);
-		$model = $adapter->transform();
+
+		// reading is decided by the stored template, so the fields of the request take no part in it
+		$model = $adapter->create();
 
 		return $accessController->check(ActionDictionary::ACTION_TEMPLATE_READ, $model);
 	}

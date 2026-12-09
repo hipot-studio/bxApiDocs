@@ -31,7 +31,7 @@ class CUserFieldEnum
 		$salt = Random::getString(8);
 		foreach ($values as $key => $value)
 		{
-			if (str_starts_with($key, "n") && (!isset($value["DEL"]) || $value["DEL"] != "Y") && (string)$value["VALUE"] <> '')
+			if (str_starts_with($key, "n") && (!isset($value["DEL"]) || $value["DEL"] != "Y") && (string)$value["VALUE"] <> '' && is_scalar($value['VALUE']))
 			{
 				if (empty($value["XML_ID"]))
 				{
@@ -67,7 +67,7 @@ class CUserFieldEnum
 			if (array_key_exists($arEnum["ID"], $values))
 			{
 				$value = $values[$arEnum["ID"]];
-				if ((string)($value['VALUE'] ?? '') === '' || (($value['DEL'] ?? 'N') === 'Y'))
+				if ((string)($value['VALUE'] ?? '') === '' || (($value['DEL'] ?? 'N') === 'Y') || !is_scalar($value['VALUE']))
 				{
 					continue;
 				}
@@ -119,7 +119,7 @@ class CUserFieldEnum
 
 		foreach ($values as $key => $value)
 		{
-			if (str_starts_with($key, "n") && (!isset($value["DEL"]) || $value["DEL"] != "Y") && (string)$value["VALUE"] <> '')
+			if (str_starts_with($key, "n") && (!isset($value["DEL"]) || $value["DEL"] != "Y") && (string)$value["VALUE"] <> '' && is_scalar($value["VALUE"]))
 			{
 				if (!isset($value["DEF"]) || $value['DEF'] !== 'Y')
 				{
@@ -145,10 +145,13 @@ class CUserFieldEnum
 				{
 					$DB->Query("DELETE FROM b_user_field_enum WHERE ID = " . $arEnum["ID"]);
 				}
-				elseif ($arEnum["VALUE"] != $value["VALUE"] ||
-					$arEnum["DEF"] != $value["DEF"] ||
-					$arEnum["SORT"] != $value["SORT"] ||
-					$arEnum["XML_ID"] !== $value["XML_ID"])
+				elseif (is_scalar($value['VALUE'])
+					&& ($arEnum["VALUE"] != $value["VALUE"]
+						|| $arEnum["DEF"] != $value["DEF"]
+						|| $arEnum["SORT"] != $value["SORT"]
+						|| $arEnum["XML_ID"] !== $value["XML_ID"]
+					)
+				)
 				{
 					if (empty($value["XML_ID"]))
 					{

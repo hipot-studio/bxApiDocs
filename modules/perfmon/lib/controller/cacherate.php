@@ -2,8 +2,8 @@
 
 namespace Bitrix\Perfmon\Controller;
 
-use \Bitrix\Main\Error;
-use \Bitrix\Main\IO\Path;
+use Bitrix\Main\Error;
+use Bitrix\Main\IO\Path;
 use Bitrix\Perfmon\Model\CacheHitrateTable;
 
 class Cacherate extends \Bitrix\Main\Engine\Controller
@@ -12,6 +12,7 @@ class Cacherate extends \Bitrix\Main\Engine\Controller
 	{
 		if ($this->getCurrentUser()->isAdmin())
 		{
+			/** @var \Bitrix\Main\DB\Connection $connection */
 			$connection = \Bitrix\Main\Application::getConnection();
 
 			if ($offset === 0)

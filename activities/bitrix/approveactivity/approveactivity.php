@@ -5,6 +5,8 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Bizproc\Public\Service\Approval\AutoDecisionResolution;
+use Bitrix\Bizproc\Public\Service\Approval\AutoDecisionService;
 use Bitrix\Bizproc\Result\RenderedResult;
 use Bitrix\Bizproc\Result\ResultDto;
 use Bitrix\Main\Error;
@@ -316,6 +318,7 @@ class CBPApproveActivity extends CBPCompositeActivity implements
 		if ($this->taskStatus === false)
 		{
 			$taskService->DeleteTask($this->taskId);
+			$this->createAutoDecisionService()->forgetTask((int)$this->taskId);
 		}
 		else
 		{
@@ -528,6 +531,12 @@ class CBPApproveActivity extends CBPCompositeActivity implements
 			return;
 		}
 
+		$resolution = $this->resolveDecision($arEventParameters['REAL_USER_ID'], $approve);
+		if ($resolution === AutoDecisionResolution::Discard)
+		{
+			return;
+		}
+
 		if ($this->isPropertyExists('LastApprover'))
 		{
 			$this->LastApprover = 'user_' . $arEventParameters['REAL_USER_ID'];
@@ -543,6 +552,11 @@ class CBPApproveActivity extends CBPCompositeActivity implements
 			$arEventParameters['REAL_USER_ID'],
 			$approve ? CBPTaskUserStatus::Yes : CBPTaskUserStatus::No
 		);
+
+		$isAutomatic =
+			$resolution === AutoDecisionResolution::Automatic
+			&& $this->markAutomaticDecision($arEventParameters['REAL_USER_ID'], $approve)
+		;
 
 		$dbUser = CUser::GetById($arEventParameters['REAL_USER_ID']);
 		if($arUser = $dbUser->Fetch())
@@ -578,7 +592,7 @@ class CBPApproveActivity extends CBPCompositeActivity implements
 					'{=user:user_' . $arEventParameters['REAL_USER_ID'] . '}',
 					($arEventParameters['COMMENT'] <> '' ? ': ' . $arEventParameters['COMMENT'] : ''),
 				],
-				Loc::getMessage($approve ? 'BPAA_ACT_APPROVE_TRACK' : 'BPAA_ACT_NONAPPROVE_TRACK')
+				Loc::getMessage($this->getDecisionTrackMessageId($approve, $isAutomatic))
 			),
 			$arEventParameters['REAL_USER_ID']
 		);
@@ -730,6 +744,39 @@ class CBPApproveActivity extends CBPCompositeActivity implements
 				$this->ExecuteOnNonApprove();
 			}
 		}
+	}
+
+	protected function resolveDecision(int $realUserId, bool $approve): AutoDecisionResolution
+	{
+		return $this->createAutoDecisionService()->resolve((int)$this->taskId, $realUserId, $approve);
+	}
+
+	/**
+	 * @return bool whether the mark of the automatic decision is written; without it the decision is a manual one
+	 */
+	protected function markAutomaticDecision(int $realUserId, bool $approve): bool
+	{
+		return $this->createAutoDecisionService()->markAutomatic(
+			(int)$this->taskId,
+			$realUserId,
+			(string)$this->getWorkflowInstanceId(),
+			$approve,
+		);
+	}
+
+	protected function createAutoDecisionService(): AutoDecisionService
+	{
+		return new AutoDecisionService();
+	}
+
+	private function getDecisionTrackMessageId(bool $approve, bool $isAutomatic): string
+	{
+		if ($isAutomatic)
+		{
+			return $approve ? 'BPAA_ACT_APPROVE_AUTO_TRACK' : 'BPAA_ACT_NONAPPROVE_AUTO_TRACK';
+		}
+
+		return $approve ? 'BPAA_ACT_APPROVE_TRACK' : 'BPAA_ACT_NONAPPROVE_TRACK';
 	}
 
 	private function GetApproversNames($b)

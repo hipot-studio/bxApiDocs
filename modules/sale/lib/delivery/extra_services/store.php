@@ -57,15 +57,28 @@ class Store extends Base
 		return Loc::getMessage("DELIVERY_EXTRA_SERVICE_STORE_TITLE");
 	}
 
+	/**
+	 * @param string $name
+	 * @param array $params the service fields; optional ARIA_LABELLEDBY is the id of the label of the control
+	 * @param string $currency
+	 * @return string
+	 */
 	public static function getAdminParamsControl($name, array $params, $currency = "")
 	{
+		$input = [
+			"TYPE" => "ENUM",
+			"MULTIPLE" => "Y",
+			"OPTIONS" => self::getStoresList(),
+		];
+
+		if (!empty($params["ARIA_LABELLEDBY"]) && is_string($params["ARIA_LABELLEDBY"]))
+		{
+			$input["ARIA-LABELLEDBY"] = $params["ARIA_LABELLEDBY"];
+		}
+
 		return 	Input\Manager::getEditHtml(
 			$name."[PARAMS][STORES]",
-			[
-				"TYPE" => "ENUM",
-				"MULTIPLE" => "Y",
-				"OPTIONS" => self::getStoresList(),
-			],
+			$input,
 			$params["PARAMS"]["STORES"] ?? null
 		);
 	}

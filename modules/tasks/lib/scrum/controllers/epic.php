@@ -66,7 +66,20 @@ class Epic extends BaseController
 			return null;
 		}
 
-		if (!Group::can($epic->getGroupId(), Group::ACTION_CREATE_TASKS, $this->userId))
+		$epic->setDescription($post['description'] ?? null);
+		$epic->setCreatedBy($post['createdBy'] ?? $this->userId);
+
+		$color = ($post['color'] ?? null) ? $post['color'] : EpicForm::getDefaultColor();
+		$epic->setColor($color);
+
+		$files = (is_array($post['files'] ?? null) ? $post['files'] : []);
+
+		$epicService = new EpicService($this->userId);
+		$pushService = (Loader::includeModule('pull') ? new PushService() : null);
+
+		$epic = $epicService->createEpic($epic, $pushService);
+
+		if ($epicService->getErrorByCode(EpicService::ERROR_ACCESS_DENIED))
 		{
 			$this->errorCollection->setError(
 				new Error(
@@ -77,23 +90,6 @@ class Epic extends BaseController
 
 			return null;
 		}
-
-		$epic->setDescription($post['description'] ?? null);
-		$epic->setCreatedBy($post['createdBy'] ?? $this->userId);
-
-		$colorList = [
-			'#aae9fc', '#bbecf1', '#98e1dc', '#e3f299', '#ffee95', '#ffdd93', '#dfd3b6', '#e3c6bb',
-			'#ffad97', '#ffbdbb', '#ffcbd8', '#ffc4e4', '#c4baed', '#dbdde0', '#bfc5cd', '#a2a8b0'
-		];
-		$color = ($post['color'] ?? null) ? $post['color'] : array_rand(array_flip($colorList));
-		$epic->setColor($color);
-
-		$files = (is_array($post['files'] ?? null) ? $post['files'] : []);
-
-		$epicService = new EpicService($this->userId);
-		$pushService = (Loader::includeModule('pull') ? new PushService() : null);
-
-		$epic = $epicService->createEpic($epic, $pushService);
 
 		if ($epicService->getErrors())
 		{
@@ -161,7 +157,7 @@ class Epic extends BaseController
 		$inputEpic = new EpicForm();
 
 		$inputEpic->setId($epicId);
-		$inputEpic->setGroupId($post['groupId']);
+		$inputEpic->setGroupId($epic->getGroupId());
 		$inputEpic->setName($post['name']);
 		if ($epic->getName() === '')
 		{
@@ -181,6 +177,18 @@ class Epic extends BaseController
 		$files = (is_array($post['files'] ?? null) ? $post['files'] : []);
 
 		$epicService->updateEpic($epic->getId(), $inputEpic, $pushService);
+		if ($epicService->getErrorByCode(EpicService::ERROR_ACCESS_DENIED))
+		{
+			$this->errorCollection->setError(
+				new Error(
+					Loc::getMessage('TASKS_EC_ERROR_ACCESS_DENIED'),
+					self::ERROR_ACCESS_DENIED
+				)
+			);
+
+			return null;
+		}
+
 		if ($epicService->getErrors())
 		{
 			$this->errorCollection->add([new Error('Epic not updated')]);
@@ -273,6 +281,8 @@ class Epic extends BaseController
 
 		$itemService = new ItemService();
 
+		$canEditEpic = $epicService->canEditEpic($groupId);
+
 		$n = 0;
 
 		/** @var $epicsList EpicForm[] */
@@ -313,23 +323,28 @@ class Epic extends BaseController
 				$columns['USER'] = $this->getUserColumn($usersInfo);
 			}
 
+			$actions = [
+				[
+					'text' => Loc::getMessage('TASKS_SCRUM_EPIC_GRID_ACTION_VIEW'),
+					'onclick' => 'BX.Tasks.Scrum.Epic.showView('. $epicExtensionParams .');',
+				],
+			];
+			if ($canEditEpic)
+			{
+				$actions[] = [
+					'text' => Loc::getMessage('TASKS_SCRUM_EPIC_GRID_ACTION_EDIT'),
+					'onclick' => 'BX.Tasks.Scrum.Epic.showEdit('. $epicExtensionParams .');',
+				];
+			}
+			$actions[] = [
+				'text' => Loc::getMessage('TASKS_SCRUM_EPIC_GRID_ACTION_REMOVE'),
+				'onclick' => 'BX.Tasks.Scrum.Epic.removeEpic('. $epicExtensionRemoveParams .');',
+			];
+
 			$rows[] = [
-				'id' => $epic->getId() . $randomGenerator->randString(2),
+				'id' => $this->getEpicGridRowId($epic, $randomGenerator),
 				'columns' => $columns,
-				'actions' => [
-					[
-						'text' => Loc::getMessage('TASKS_SCRUM_EPIC_GRID_ACTION_VIEW'),
-						'onclick' => 'BX.Tasks.Scrum.Epic.showView('. $epicExtensionParams .');',
-					],
-					[
-						'text' => Loc::getMessage('TASKS_SCRUM_EPIC_GRID_ACTION_EDIT'),
-						'onclick' => 'BX.Tasks.Scrum.Epic.showEdit('. $epicExtensionParams .');',
-					],
-					[
-						'text' => Loc::getMessage('TASKS_SCRUM_EPIC_GRID_ACTION_REMOVE'),
-						'onclick' => 'BX.Tasks.Scrum.Epic.removeEpic('. $epicExtensionRemoveParams .');',
-					]
-				]
+				'actions' => $actions,
 			];
 		}
 
@@ -570,7 +585,9 @@ class Epic extends BaseController
 
 		$epic->setDescription($outDescription);
 
-		return $epic->toArray();
+		return $epic->toArray() + [
+			'canEdit' => (new EpicService($this->userId))->canEditEpic($epic->getGroupId()),
+		];
 	}
 
 	/**
@@ -595,7 +612,10 @@ class Epic extends BaseController
 			return null;
 		}
 
-		if (!Group::canReadGroupTasks($this->userId, $epic->getGroupId()))
+		if (
+			!Group::canReadGroupTasks($this->userId, $epic->getGroupId())
+			|| !Group::can($epic->getGroupId(), Group::ACTION_DELETE_TASKS, $this->userId)
+		)
 		{
 			$this->errorCollection->setError(
 				new Error(
@@ -894,18 +914,68 @@ class Epic extends BaseController
 		];
 	}
 
-	private function getEpicGridColumnName(EpicForm $epic): string
+	/**
+	 * The random suffix belongs to the existing main.ui.grid contract and must stay as is.
+	 */
+	protected function getEpicGridRowId(EpicForm $epic, RandomSequence $randomGenerator): string
+	{
+		return $epic->getId() . $randomGenerator->randString(2);
+	}
+
+	protected function getEpicGridColumnName(EpicForm $epic): string
 	{
 		$color = HtmlFilter::encode($epic->getColor());
 		$name = HtmlFilter::encode($epic->getName());
+
+		$button = $this->getEpicGridActionButton(
+			epic: $epic,
+			action: 'view',
+			class: 'tasks-scrum-epic-name-label',
+			label: (string)Loc::getMessage(
+				'TASKS_SCRUM_EPIC_GRID_NAME_ACTION',
+				['#NAME#' => $epic->getName()]
+			),
+			handler: 'showView',
+			escapedContent: $name
+		);
+
 		return '
 			<div class="tasks-scrum-epic-grid-name">
-				<div class="tasks-scrum-epic-grid-name-color" style="background-color: '.$color.';"></div>
-				<a
-					onclick="BX.Tasks.Scrum.Epic.showView(\''.$epic->getGroupId().'\', \''.$epic->getId().'\')"
-					class="tasks-scrum-epic-name-label"
-				>'.$name.'</a>
+				<div
+					class="tasks-scrum-epic-grid-name-color"
+					style="background-color: '.$color.';"
+					aria-hidden="true"
+				></div>
+				'.$button.'
 			</div>
+		';
+	}
+
+	/**
+	 * Renders a row action as a native button: keyboard support and the accessible name come for free.
+	 * The data attributes are a stable contract for focus restoring after the grid replaces its DOM.
+	 * $handler is a BX.Tasks.Scrum.Epic method name, it gets the group and epic ids as arguments.
+	 */
+	private function getEpicGridActionButton(
+		EpicForm $epic,
+		string $action,
+		string $class,
+		string $label,
+		string $handler,
+		string $escapedContent
+	): string
+	{
+		$arguments = '\''.$epic->getGroupId().'\', \''.$epic->getId().'\'';
+
+		return '
+			<button
+				type="button"
+				class="'.$class.'"
+				data-epic-id="'.$epic->getId().'"
+				data-action="'.$action.'"
+				aria-label="'.HtmlFilter::encode($label).'"
+				onclick="BX.Tasks.Scrum.Epic.'.$handler.'('.$arguments.')"
+			>'.$escapedContent.'</button>
 		';
 	}
 
@@ -924,44 +994,61 @@ class Epic extends BaseController
 		return '<div class="tasks-scrum-epic-grid-tags">'.implode('', $tagsNodes).'</div>';
 	}
 
-	private function getEpicGridColumnTasksTotal(EpicForm $epic, array $taskIds): string
+	protected function getEpicGridColumnTasksTotal(EpicForm $epic, array $taskIds): string
 	{
 		$count = count($taskIds);
 
 		if ($count === 0)
 		{
-			return '<div class="tasks-scrum-epic-grid-empty-count">0</div>';
+			return $this->getEpicGridEmptyCount();
 		}
 
-		return '
-			<div
-				class="tasks-scrum-epic-grid-tasks-total"
-				onclick="BX.Tasks.Scrum.Epic.showTasks(\''.$epic->getGroupId().'\', \''.$epic->getId().'\')"
-			>'.$count.'</div>
-		';
+		return $this->getEpicGridActionButton(
+			epic: $epic,
+			action: 'tasks',
+			class: 'tasks-scrum-epic-grid-tasks-total',
+			label: (string)Loc::getMessage(
+				'TASKS_SCRUM_EPIC_GRID_TASKS_TOTAL_ACTION',
+				['#NAME#' => $epic->getName(), '#COUNT#' => $count]
+			),
+			handler: 'showTasks',
+			escapedContent: (string)$count
+		);
 	}
 
-	private function getEpicGridColumnTasksCompleted(EpicForm $epic, array $taskIds): string
+	protected function getEpicGridColumnTasksCompleted(EpicForm $epic, array $taskIds): string
 	{
-		$kanbanService = new KanbanService();
-
-		$finishedTaskIds = $kanbanService->extractFinishedTaskIds($taskIds);
-
-		$count = count($finishedTaskIds);
+		$count = count($this->getFinishedTaskIds($taskIds));
 
 		if ($count === 0)
 		{
-			return '<div class="tasks-scrum-epic-grid-empty-count">0</div>';
+			return $this->getEpicGridEmptyCount();
 		}
 
-		return '
-			<div
-				class="tasks-scrum-epic-grid-tasks-completed"
-				onclick="BX.Tasks.Scrum.Epic.showCompletedTasks(\''.$epic->getGroupId().'\', \''.$epic->getId().'\')"
-			>
-				'.$count.'
-			</div>
-		';
+		return $this->getEpicGridActionButton(
+			epic: $epic,
+			action: 'completed-tasks',
+			class: 'tasks-scrum-epic-grid-tasks-completed',
+			label: (string)Loc::getMessage(
+				'TASKS_SCRUM_EPIC_GRID_TASKS_COMPLETED_ACTION',
+				['#NAME#' => $epic->getName(), '#COUNT#' => $count]
+			),
+			handler: 'showCompletedTasks',
+			escapedContent: (string)$count
+		);
+	}
+
+	protected function getFinishedTaskIds(array $taskIds): array
+	{
+		return (new KanbanService())->extractFinishedTaskIds($taskIds);
+	}
+
+	/**
+	 * A zero counter stays plain text: nothing to open, so it adds no keyboard stop.
+	 */
+	private function getEpicGridEmptyCount(): string
+	{
+		return '<div class="tasks-scrum-epic-grid-empty-count">0</div>';
 	}
 
 	private function getUserColumn(array $usersInfo): string

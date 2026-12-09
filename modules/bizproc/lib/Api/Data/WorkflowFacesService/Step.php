@@ -13,6 +13,8 @@ final class Step
 	private int $duration = 0;
 	private ?bool $isSuccess = null;
 	private int $taskId = 0;
+	/** @var array<int, 'yes'|'no'> */
+	private array $autoDecisions = [];
 
 	public function __construct(WorkflowFacesStep $step)
 	{
@@ -39,6 +41,11 @@ final class Step
 		if (isset($data['taskId']) && is_int($data['taskId']))
 		{
 			$this->setTaskId($data['taskId']);
+		}
+
+		if (isset($data['autoDecisions']) && is_array($data['autoDecisions']))
+		{
+			$this->setAutoDecisions($data['autoDecisions']);
 		}
 
 		return $this;
@@ -68,6 +75,23 @@ final class Step
 	public function setTaskId(int $taskId): self
 	{
 		$this->taskId = $taskId;
+
+		return $this;
+	}
+
+	/**
+	 * @param array<int, 'yes'|'no'> $autoDecisions the decisions of the automation by performer
+	 */
+	public function setAutoDecisions(array $autoDecisions): self
+	{
+		$this->autoDecisions = [];
+		foreach ($autoDecisions as $userId => $decision)
+		{
+			if ((int)$userId > 0 && in_array($decision, ['yes', 'no'], true))
+			{
+				$this->autoDecisions[(int)$userId] = $decision;
+			}
+		}
 
 		return $this;
 	}
@@ -113,6 +137,20 @@ final class Step
 	public function getTaskId(): int
 	{
 		return $this->taskId;
+	}
+
+	/**
+	 * @return array<int, 'yes'|'no'> the decisions of the automation of the shown avatars
+	 */
+	public function getAutoDecisions(): array
+	{
+		$avatars = array_map('intval', $this->getAvatars());
+
+		return array_filter(
+			$this->autoDecisions,
+			static fn(int $userId) => in_array($userId, $avatars, true),
+			ARRAY_FILTER_USE_KEY,
+		);
 	}
 
 	public function getStatus(): ?WorkflowFacesStepStatus

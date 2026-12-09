@@ -2,7 +2,11 @@
 
 use Bitrix\Bizproc;
 use Bitrix\Bizproc\Internal\Entity\Workflow\TestRunContext;
+use Bitrix\Bizproc\Internal\Entity\Workflow\LastValuesContext;
+use Bitrix\Bizproc\Internal\Service\LastValues\RuntimeIntegration;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\VersionChoice;
+use Bitrix\Bizproc\Internal\Integration\UI\ParametersFileUploaderContext;
+use Bitrix\Bizproc\Public\Entity\WorkflowRun\WorkflowStopCause;
 use Bitrix\Bizproc\Public\Feature\Debugger\ProcessDebuggerFlag;
 use Bitrix\Bizproc\Public\Provider\PilotVisibilityProvider;
 use Bitrix\Bizproc\UI\WorkflowUserView;
@@ -13,7 +17,6 @@ use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Event;
 use Bitrix\Main\EventManager;
-use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
 
 /**
@@ -30,12 +33,25 @@ class CBPDocument
 	public const PARAM_PRE_GENERATED_WORKFLOW_ID = 'PreGeneratedWorkflowId';
 	public const PARAM_USED_DOCUMENT_FIELDS = 'UsedDocumentField';
 	public const PARAM_TRIGGER_EVENT= 'TriggerEvent';
+	public const PARAM_AGENT_RUN_KIND = 'AgentRunKind';
 	public const PARAM_TRIGGER_EVENT_DATA = 'TriggerEventData';
 
 	// identifier of the surface a manual start came from; affects the version of the template only
 	public const PARAM_MANUAL_START_SURFACE = 'ManualStartSurface';
 
 	public const PARAM_START_WORKFLOW_DELAY = 'StartWorkflowDelay';
+
+	// the user whose action launched a stage automation; such a workflow itself is started by System
+	public const PARAM_AUTOMATION_INITIATOR = 'AutomationInitiator';
+
+	// service mark of a start where the server itself has set the initiator; never a template parameter
+	public const PARAM_AUTOMATION_INITIATOR_TRUSTED = 'AutomationInitiatorTrusted';
+
+	// the handler run of a process control node at the start of the chain a run descends from;
+	// trusted only while the template does not declare a parameter of that name
+	public const PARAM_PROCESS_CONTROL_GUARD = 'ProcessControlGuard';
+
+	private const START_TEMPLATES_CHUNK_SIZE = 300;
 
 	public static function migrateDocumentType($oldType, $newType)
 	{
@@ -370,6 +386,7 @@ class CBPDocument
 	 * @param VersionChoice|null $versionChoice - Version of the scheme to execute; chosen by the runtime
 	 *     itself when the caller names none.
 	 * @param TestRunContext|null $testRunContext - Marks the instance a test run of the template.
+	 * @param LastValuesContext|null $lastValuesContext - Capture reserved for the accepted production event.
 	 * @return string - Workflow id.
 	 */
 	public static function startWorkflow(
@@ -380,6 +397,7 @@ class CBPDocument
 		$parentWorkflow = null,
 		?VersionChoice $versionChoice = null,
 		?TestRunContext $testRunContext = null,
+		?LastValuesContext $lastValuesContext = null,
 	)
 	{
 		$errors = [];
@@ -387,6 +405,8 @@ class CBPDocument
 		$startDelay = $parameters[static::PARAM_START_WORKFLOW_DELAY] ?? null;
 		unset($parameters[static::PARAM_START_WORKFLOW_DELAY]);
 		$debugSessionService = null;
+		$startDebugSession = null;
+		$startFailure = null;
 
 		static $useDelays;
 		$useDelays ??= (Main\Config\Option::get('bizproc', 'disable_start_workflow_delay') !== 'Y');
@@ -405,16 +425,19 @@ class CBPDocument
 		try
 		{
 			$debug = null;
+			$disableOwnDebugSession = false;
 
 			if ($testRunContext === null && Feature::isEnabled(ProcessDebuggerFlag::class))
 			{
 				$debug = static::findActiveDebugSession($workflowTemplateId);
+				$disableOwnDebugSession = $debug === null;
 			}
 
 			if ($debug !== null)
 			{
+				$lastValuesContext = RuntimeIntegration::discardForDebug($lastValuesContext);
 				$debugSessionService = $runtime->makeDebugger();
-				$debugSessionService->createSession(
+				$startDebugSession = $debugSessionService->createSession(
 					$debug,
 					Bizproc\Internal\Entity\Debugger\DocumentId::createFromArray($documentId),
 				);
@@ -424,17 +447,6 @@ class CBPDocument
 				$suspendedDebugger = self::suspendTestRunTracing($runtime, $outerDebugSession);
 			}
 
-			$debugSessionService?->addTrace(
-				Bizproc\Internal\Entity\Debugger\TraceType::Log,
-				'CBPDocument::startWorkflow',
-				Loc::getMessage('BPCGDOC_DEBUG_TRACE_WORKFLOW_INIT') ?? '',
-				[
-					'workflow_template_id' => $workflowTemplateId,
-					'document_id' => $documentId,
-					'parameters' => $parameters,
-				],
-			);
-
 			$wi = $runtime->createWorkflow(
 				$workflowTemplateId,
 				$documentId,
@@ -442,19 +454,13 @@ class CBPDocument
 				$parentWorkflow,
 				$versionChoice,
 				$testRunContext,
+				$lastValuesContext,
 			);
+			if ($disableOwnDebugSession)
+			{
+				$wi->getRootActivity()->disableOwnDebugSession();
+			}
 			$debugSessionService?->getDebugSession()->setWorkflowId($wi->getInstanceId());
-			$debugSessionService?->addTrace(
-				Bizproc\Internal\Entity\Debugger\TraceType::Log,
-				'CBPDocument::startWorkflow::workflowStarting',
-				Loc::getMessage('BPCGDOC_DEBUG_TRACE_WORKFLOW_STARTING') ?? '',
-				[
-					'workflow_id' => $wi->GetInstanceId(),
-					'workflow_template_id' => $workflowTemplateId,
-					'document_id' => $documentId,
-					'parameters' => $parameters,
-				],
-			);
 
 			self::setUsedDocumentFields($wi, $workflowTemplateId);
 
@@ -467,38 +473,77 @@ class CBPDocument
 				$wi->start();
 			}
 
-			$debugSessionService?->addTrace(
-				Bizproc\Internal\Entity\Debugger\TraceType::Log,
-				'CBPDocument::startWorkflow::afterStart',
-				Loc::getMessage('BPCGDOC_DEBUG_TRACE_WORKFLOW_AFTER_START') ?? '',
-				[
-					'workflow_id' => $wi->GetInstanceId(),
-					'workflow_template_id' => $workflowTemplateId,
-					'document_id' => $documentId,
-					'parameters' => $parameters,
-					'errors' => $errors,
-				],
-			);
-
-			$debugSessionService?->finish();
-			$debugSessionService?->flush();
-
 			return $wi->GetInstanceId();
 		}
 		catch (Exception $e)
 		{
+			$startFailure = $e;
 			$errors[] = [
 				"code" => $e->getCode(),
 				"message" => $e->getMessage(),
 				"file" => $e->getFile() . " [" . $e->getLine() . "]",
 			];
 		}
+		catch (\Error $e)
+		{
+			$startFailure = $e;
+
+			throw $e;
+		}
 		finally
 		{
-			($debugSessionService ?? $suspendedDebugger)?->restoreSession($outerDebugSession);
+			try
+			{
+				if ($startDebugSession !== null)
+				{
+					self::saveStartDebugSession($debugSessionService, $startDebugSession, $startFailure);
+				}
+			}
+			finally
+			{
+				($debugSessionService ?? $suspendedDebugger)?->restoreSession($outerDebugSession);
+			}
 		}
 
 		return null;
+	}
+
+	private static function saveStartDebugSession(
+		Bizproc\Internal\Service\Debugger\DebugSessionServiceInterface $service,
+		Bizproc\Internal\Entity\Debugger\DebugSession $session,
+		?\Throwable $failure,
+	): void
+	{
+		if ($failure !== null)
+		{
+			$session->markStartFailed();
+			try
+			{
+				$service->recordUnexpectedThrowable($failure, 'start');
+			}
+			catch (\Throwable)
+			{
+				// The journal must not replace the original start failure.
+			}
+
+			try
+			{
+				$service->finish();
+			}
+			catch (\Throwable)
+			{
+				// Saving is still attempted if finalizing the journal fails.
+			}
+		}
+
+		try
+		{
+			$service->flush();
+		}
+		catch (\Throwable)
+		{
+			// Persistence is best effort for both successful and failed starts.
+		}
 	}
 
 	public static function startDebugWorkflow($workflowTemplateId, $documentId, $parameters, &$errors): ?string
@@ -515,11 +560,11 @@ class CBPDocument
 		}
 		catch (Exception $e)
 		{
-			$errors[] = array(
+			$errors[] = [
 				"code" => $e->getCode(),
 				"message" => $e->getMessage(),
-				"file" => $e->getFile()." [".$e->getLine()."]"
-			);
+				"file" => $e->getFile() . " [" . $e->getLine() . "]",
+			];
 		}
 
 		return null;
@@ -679,10 +724,34 @@ class CBPDocument
 	 * @param string $workflowEvent - Event name.
 	 * @param array $arParameters - Event parameters.
 	 * @param array $arErrors - Errors array(array("code" => error_code, "message" => message, "file" => file_path), ...).
+	 * @param array|null $documentId - Document type array(MODULE_ID, ENTITY, DOCUMENT_TYPE).
 	 */
-	public static function sendExternalEvent($workflowId, $workflowEvent, $arParameters, &$arErrors)
+	public static function sendExternalEvent($workflowId, $workflowEvent, $arParameters, &$arErrors, ?array $documentId = null)
 	{
 		$arErrors = [];
+
+		if ($documentId !== null)
+		{
+			try
+			{
+				$workflowDocumentId = CBPStateService::getStateDocumentId($workflowId);
+			}
+			catch (Exception)
+			{
+				$workflowDocumentId = false;
+			}
+
+			if (!is_array($workflowDocumentId) || !CBPHelper::isEqualDocument($workflowDocumentId, $documentId))
+			{
+				$arErrors[] = [
+					"code" => 0,
+					"message" => GetMessage("BPCGDOC_INVALID_WF_MSGVER_1"),
+					"file" => "",
+				];
+
+				return;
+			}
+		}
 
 		try
 		{
@@ -705,8 +774,15 @@ class CBPDocument
 	 * @param array $documentId - Document type array(MODULE_ID, ENTITY, DOCUMENT_TYPE).
 	 * @param array $arErrors - Errors array(array("code" => error_code, "message" => message, "file" => file_path), ...).
 	 * @param string $stateTitle - State title (workflow status).
+	 * @param WorkflowStopCause|null $cause - Why the workflow is stopped and who stopped it; null - by the system.
 	 */
-	public static function terminateWorkflow($workflowId, $documentId, &$arErrors, $stateTitle = '')
+	public static function terminateWorkflow(
+		$workflowId,
+		$documentId,
+		&$arErrors,
+		$stateTitle = '',
+		?WorkflowStopCause $cause = null,
+	)
 	{
 		$arErrors = [];
 
@@ -721,7 +797,7 @@ class CBPDocument
 				if ($d[0] != $documentId[0] || $d[1] != $documentId[1] || mb_strtolower($d[2]) !== mb_strtolower($documentId[2]))
 					throw new CBPArgumentOutOfRangeException(GetMessage("BPCGDOC_INVALID_WF_MSGVER_1"));
 			}
-			$workflow->Terminate(null, $stateTitle);
+			$workflow->Terminate(null, $stateTitle, $cause);
 		}
 		catch(Exception $e)
 		{
@@ -737,11 +813,44 @@ class CBPDocument
 		return true;
 	}
 
-	public static function killWorkflow($workflowId, $terminate = true, $documentId = null)
+	/**
+	 * @param WorkflowStopCause|null $cause - Why the workflow is stopped, for the termination; null - by the system.
+	 */
+	public static function killWorkflow(
+		$workflowId,
+		$terminate = true,
+		$documentId = null,
+		?WorkflowStopCause $cause = null,
+	)
 	{
 		$errors = [];
-		if ($terminate)
-			static::TerminateWorkflow($workflowId, $documentId, $errors);
+		if (is_array($documentId) && $documentId)
+		{
+			$workflowDocumentId = false;
+			try
+			{
+				$workflowDocumentId = CBPStateService::getStateDocumentId($workflowId);
+			}
+			catch (Exception $e)
+			{
+				$errors[] = [
+					"code" => $e->getCode(),
+					"message" => $e->getMessage(),
+					"file" => $e->getFile() . " [" . $e->getLine() . "]",
+				];
+			}
+
+			if (!$errors && (!is_array($workflowDocumentId) || !CBPHelper::isEqualDocument($workflowDocumentId, $documentId)))
+			{
+				$errors[] = [
+					"code" => 0,
+					"message" => GetMessage("BPCGDOC_INVALID_WF_MSGVER_1"),
+					"file" => "",
+				];
+			}
+		}
+		if ($terminate && !$errors)
+			static::TerminateWorkflow($workflowId, $documentId, $errors, '', $cause);
 
 		if (!$errors)
 		{
@@ -757,7 +866,17 @@ class CBPDocument
 	{
 		CBPStateService::deleteWorkflow($workflowId);
 		Bizproc\Workflow\Entity\WorkflowMetadataTable::deleteByWorkflowId($workflowId);
+		// The marks are a companion of the state and the schema of them may be absent altogether - the code
+		// of the feature reaches a portal ahead of its tables. This path removes a process on every portal,
+		// so it asks the readiness instead of meeting the refusal of the base.
+		if (Bizproc\Internal\Service\Pilot\PilotDiagnosticsReadiness::isReady())
+		{
+			Bizproc\Internal\Model\Pilot\WorkflowPilotStateTable::deleteByWorkflowId($workflowId);
+		}
 		Bizproc\Result\Entity\ResultTable::deleteByWorkflowId($workflowId);
+		// the marker of a run removed without its final save; the daily cleanup of the states without an
+		// instance comes here too and takes the rows a failed hit left behind
+		(new Bizproc\Internal\Service\ProcessControl\LoopGuard())->dropMarker((string)$workflowId);
 		if (!Bizproc\Debugger\Session\Manager::isDebugWorkflow($workflowId))
 		{
 			CBPTrackingService::deleteByWorkflow($workflowId);
@@ -779,7 +898,7 @@ class CBPDocument
 		$instanceIds = Bizproc\Workflow\Entity\WorkflowInstanceTable::getIdsByDocument($documentId);
 		foreach ($instanceIds as $instanceId)
 		{
-			static::TerminateWorkflow($instanceId, $documentId, $errors);
+			static::TerminateWorkflow($instanceId, $documentId, $errors, '', WorkflowStopCause::documentDeleted());
 		}
 
 		$debugSession = Bizproc\Debugger\Session\Manager::getActiveSession();
@@ -1058,9 +1177,17 @@ class CBPDocument
 	 * @param array $arWorkflowParameters - Workflow parameters.
 	 * @param $documentType - Document type array(MODULE_ID, ENTITY, DOCUMENT_TYPE).
 	 * @param array $arErrors - Errors array(array("code" => error_code, "message" => message, "file" => file_path), ...).
+	 * @param array|null $documentId - The document the workflow is started for
+	 *   array(MODULE_ID, ENTITY, DOCUMENT_ID), null for a start without a document.
 	 * @return array - Valid Parameters values.
 	 */
-	public static function startWorkflowParametersValidate($templateId, $arWorkflowParameters, $documentType, &$arErrors)
+	public static function startWorkflowParametersValidate(
+		$templateId,
+		$arWorkflowParameters,
+		$documentType,
+		&$arErrors,
+		?array $documentId = null,
+	)
 	{
 		$arErrors = [];
 
@@ -1114,6 +1241,13 @@ class CBPDocument
 				$key = "bizproc" . $templateId . "_" . $parameterKey;
 				$ar[$parameterKey] = $arRequest[$key] ?? null;
 			}
+
+			// the start is known to the server only, so no value of the request can stand for it
+			$ar[ParametersFileUploaderContext::REQUEST_KEY] = new ParametersFileUploaderContext(
+				$templateId,
+				(array)$documentType,
+				$documentId,
+			);
 
 			$arWorkflowParametersValues = CBPWorkflowTemplateLoader::CheckWorkflowParameters(
 				$arWorkflowParameters,
@@ -1790,8 +1924,7 @@ class CBPDocument
 		{
 			$path = IsModuleInstalled('bitrix24')
 				? '/bizproc/bizproc/?type=is_locked'
-				: Option::get('bizproc', 'locked_wi_path', '/bizproc/bizproc/?type=is_locked')
-			;
+				: Option::get('bizproc', 'locked_wi_path', '/bizproc/bizproc/?type=is_locked');
 
 			CIMNotify::Add([
 				'FROM_USER_ID' => 0,
@@ -1936,9 +2069,22 @@ class CBPDocument
 		return $result;
 	}
 
-	public static function getTemplatesForStart($userId, $documentType, $documentId = null, array $parameters = [])
+	public static function getTemplatesForStart(
+		$userId,
+		$documentType,
+		$documentId = null,
+		array $parameters = [],
+		?Bizproc\Starter\Dto\ContextDto $manualStartContext = null,
+	)
 	{
-		return self::getTemplatesForStartLimited($userId, $documentType, $documentId, $parameters);
+		return self::getTemplatesForStartLimited(
+			$userId,
+			$documentType,
+			$documentId,
+			$parameters,
+			[],
+			$manualStartContext,
+		);
 	}
 
 	/**
@@ -1954,6 +2100,7 @@ class CBPDocument
 		$documentId = null,
 		array $parameters = [],
 		array $selection = [],
+		?Bizproc\Starter\Dto\ContextDto $manualStartContext = null,
 	)
 	{
 		$limit = isset($selection['limit']) ? (int)$selection['limit'] : null;
@@ -2020,6 +2167,9 @@ class CBPDocument
 		}
 
 		$templates = [];
+		$manualStartAccess = new Bizproc\Internal\Service\WorkflowTemplate\ManualStartAccessService();
+		$policyDocumentType = is_array($documentType) ? $documentType : [];
+		$policyDocumentId = is_array($documentId) ? $documentId : null;
 		$dbWorkflowTemplate = CBPWorkflowTemplateLoader::GetList(
 			['SORT' => 'ASC', 'NAME' => 'ASC'],
 			array_merge(
@@ -2031,38 +2181,102 @@ class CBPDocument
 			),
 			false,
 			false,
-			["ID", "NAME", "DESCRIPTION", "PARAMETERS"],
+			["ID", "NAME", "DESCRIPTION", "PARAMETERS", "TYPE"],
 		);
-		while ($arWorkflowTemplate = $dbWorkflowTemplate->fetch())
+		$isModelActive = $manualStartAccess->isModelActiveOn($policyDocumentType, $manualStartContext);
+		$chunkSize = self::getStartTemplatesChunkSize($isModelActive);
+		foreach (self::fetchRowsInChunks($dbWorkflowTemplate, $chunkSize) as $chunk)
 		{
-			$parameters['WorkflowTemplateId'] = $arWorkflowTemplate['ID'];
-			if ($documentId)
+			if ($isModelActive)
 			{
-				if (!self::CanUserOperateDocument($op, $userId, $documentId, $parameters))
+				$manualStartAccess->prewarm(
+					(int)$userId,
+					array_column($chunk, 'TYPE', 'ID'),
+					$policyDocumentType,
+					$manualStartContext,
+				);
+			}
+
+			foreach ($chunk as $arWorkflowTemplate)
+			{
+				$templateId = (int)$arWorkflowTemplate['ID'];
+				$parameters['WorkflowTemplateId'] = $arWorkflowTemplate['ID'];
+
+				$isPolicyApplied = $manualStartAccess->isPolicyApplied(
+					$templateId,
+					$policyDocumentType,
+					$manualStartContext,
+					(string)($arWorkflowTemplate['TYPE'] ?? ''),
+				);
+
+				if ($isPolicyApplied)
+				{
+					if (
+						!$manualStartAccess->canStart(
+							(int)$userId,
+							$templateId,
+							$policyDocumentType,
+							$policyDocumentId,
+							$parameters,
+						)
+					)
+					{
+						continue;
+					}
+				}
+				elseif ($documentId)
+				{
+					if (!self::CanUserOperateDocument($op, $userId, $documentId, $parameters))
+					{
+						continue;
+					}
+				}
+				elseif (!self::CanUserOperateDocumentType($op, $userId, $documentType, $parameters))
 				{
 					continue;
 				}
-			}
-			elseif (!self::CanUserOperateDocumentType($op, $userId, $documentType, $parameters))
-			{
-				continue;
-			}
 
-			$templates[] = [
-				'id' => $arWorkflowTemplate['ID'],
-				'name' => $arWorkflowTemplate['NAME'],
-				'description' => $arWorkflowTemplate['DESCRIPTION'],
-				'hasParameters' => count($arWorkflowTemplate['PARAMETERS']) > 0,
-				'isConstantsTuned' => CBPWorkflowTemplateLoader::isConstantsTuned($arWorkflowTemplate["ID"]),
-			];
+				$templates[] = [
+					'id' => $arWorkflowTemplate['ID'],
+					'name' => $arWorkflowTemplate['NAME'],
+					'description' => $arWorkflowTemplate['DESCRIPTION'],
+					'hasParameters' => count($arWorkflowTemplate['PARAMETERS']) > 0,
+					'isConstantsTuned' => CBPWorkflowTemplateLoader::isConstantsTuned($arWorkflowTemplate["ID"]),
+				];
 
-			if ($limit !== null && count($templates) >= $limit)
-			{
-				break;
+				if ($limit !== null && count($templates) >= $limit)
+				{
+					break 2;
+				}
 			}
 		}
 
 		return $templates;
+	}
+
+	// without the model rows are streamed one by one, so a limited selection stops at the first match
+	private static function getStartTemplatesChunkSize(bool $isModelActive): int
+	{
+		return $isModelActive ? self::START_TEMPLATES_CHUNK_SIZE : 1;
+	}
+
+	private static function fetchRowsInChunks($iterator, int $chunkSize): Generator
+	{
+		$chunk = [];
+		while ($row = $iterator->fetch())
+		{
+			$chunk[] = $row;
+			if (count($chunk) >= $chunkSize)
+			{
+				yield $chunk;
+				$chunk = [];
+			}
+		}
+
+		if ($chunk)
+		{
+			yield $chunk;
+		}
 	}
 
 	public static function getUserGroups(array $parameterDocumentType, array $parameterDocumentId, int $userId)

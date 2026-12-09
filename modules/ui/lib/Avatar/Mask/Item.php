@@ -47,7 +47,7 @@ class Item
 		{
 			return true;
 		}
-		if ($this->getOwner() instanceof Owner\User && $this->getOwner()->getId() === $this->getId())
+		if ($this->getOwner() instanceof Owner\User && $this->getOwner()->getId() === $consumer->getId())
 		{
 			return true;
 		}

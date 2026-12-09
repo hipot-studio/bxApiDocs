@@ -7,9 +7,11 @@ namespace Bitrix\Bizproc\Infrastructure\Stepper;
 use Bitrix\Bizproc\Internal\Repository\WorkflowInstanceRepository\WorkflowInstanceRepository;
 use Bitrix\Bizproc\Public\Command\Workflow\TerminateWorkflowCommand\TerminateWorkflowCommand;
 use Bitrix\Bizproc\Public\Command\Workflow\TerminateWorkflowCommand\TerminateWorkflowCommandResult;
+use Bitrix\Bizproc\Public\Entity\WorkflowRun\WorkflowStopCause;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Update\Stepper;
 
@@ -70,7 +72,7 @@ class TerminateWorkflowStepper extends Stepper
 		}
 
 		/** @var TerminateWorkflowCommandResult $result */
-		$result = (new TerminateWorkflowCommand($instanceIds->ids, authorizedByCaller: true))->run();
+		$result = $this->createTerminateCommand($instanceIds->ids)->run();
 
 		if ($result->terminatedCount === 0)
 		{
@@ -153,6 +155,33 @@ class TerminateWorkflowStepper extends Stepper
 	public static function hasAgentsForTemplate(int $templateId): bool
 	{
 		return self::agentIdsForTemplate($templateId) !== [];
+	}
+
+	/**
+	 * The command for a page of the outdated processes, stopped by a publication.
+	 *
+	 * The one who published is not among the parameters of the job ({@see self::bindTemplate()} gets the template
+	 * and the boundary alone), so the cause names no user.
+	 *
+	 * @param list<string> $workflowIds
+	 */
+	protected function createTerminateCommand(array $workflowIds): TerminateWorkflowCommand
+	{
+		return new TerminateWorkflowCommand(
+			$workflowIds,
+			authorizedByCaller: true,
+			stateTitle: self::stateTitle(),
+			cause: WorkflowStopCause::publication(),
+		);
+	}
+
+	/**
+	 * Resolved here, where the instances are chosen: neither the command nor the termination below it can
+	 * tell a publication from a stop asked for by hand. An absent phrase leaves the default of the platform.
+	 */
+	private static function stateTitle(): string
+	{
+		return Loc::getMessage('BIZPROC_INFRASTRUCTURE_STEPPER_TERMINATE_WORKFLOW_BY_PUBLICATION') ?? '';
 	}
 
 	/**

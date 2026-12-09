@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Public\Service\File\ShowFileLinkService;
 use Bitrix\Iblock\BizprocType;
 use Bitrix\Iblock\PropertyEnumerationTable;
 use Bitrix\Iblock\PropertyTable;
@@ -784,7 +785,7 @@ class CBPVirtualDocument extends CIBlockDocument
 						$r = intval($r);
 						$dbImg = CFile::GetByID($r);
 						if ($arImg = $dbImg->Fetch())
-							$result[] = "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($arImg["FILE_NAME"])."&i=".$r."]".htmlspecialcharsbx($arImg["ORIGINAL_NAME"])."[/url]";
+							$result[] = (new ShowFileLinkService())->getPrintableLink($arImg);
 					}
 				}
 				else
@@ -792,7 +793,7 @@ class CBPVirtualDocument extends CIBlockDocument
 					$fieldValue = intval($fieldValue);
 					$dbImg = CFile::GetByID($fieldValue);
 					if ($arImg = $dbImg->Fetch())
-						$result = "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($arImg["FILE_NAME"])."&i=".$fieldValue."]".htmlspecialcharsbx($arImg["ORIGINAL_NAME"])."[/url]";
+						$result = (new ShowFileLinkService())->getPrintableLink($arImg);
 				}
 				break;
 			case "L":

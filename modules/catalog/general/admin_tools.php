@@ -86,13 +86,9 @@ class CCatalogAdminTools extends CCatalogAdminToolsAll
 	/**
 	 * Formats a raw price for display in an admin input by the currency display precision.
 	 *
-	 * Mirrors the service-based approach used by CRM (\Bitrix\Crm\Format\Money::toNumberString):
-	 * the value is rounded to the currency display format through the catalog price service
-	 * Catalog\Product\Price\Calculation::roundByFormatCurrency(), which delegates to the
-	 * 'sale.priceRounder' service (ServiceLocator) and falls back to CATALOG_VALUE_PRECISION
-	 * when the sale module is absent. The rounded value is then rendered with number_format()
-	 * using the currency DECIMALS, a dot decimal point and no thousands separator on purpose,
-	 * so the value stays parseable by the legacy inline parseFloat()-based price calculations.
+	 * Uses the sale price-rounder when available. Without sale, number_format() rounds directly
+	 * to currency DECIMALS. The dot decimal point and absent thousands separator keep the value
+	 * parseable by the legacy inline parseFloat()-based price calculations.
 	 *
 	 * @param mixed $value raw price value (DECIMAL(26,8)); empty string is returned as is
 	 * @param string $currency
@@ -110,7 +106,7 @@ class CCatalogAdminTools extends CCatalogAdminToolsAll
 		}
 
 		$value = (float)$value;
-		if ($currency !== '')
+		if ($currency !== '' && Loader::includeModule('sale'))
 		{
 			$value = Catalog\Product\Price\Calculation::roundByFormatCurrency($value, $currency);
 		}

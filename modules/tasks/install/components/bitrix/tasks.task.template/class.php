@@ -393,6 +393,8 @@ class TasksTaskTemplateComponent extends TasksBaseComponent implements Errorable
 
 		if($formSubmitted)
 		{
+			unset($this->formData['CREATED_BY']);
+
 			// translate members
 			$this->formData['RESPONSIBLES'] = static::extractMemberIds($this->formData['RESPONSIBLES']);
 			$this->formData['AUDITORS'] = static::extractMemberIds($this->formData['AUDITORS']);
@@ -429,6 +431,11 @@ class TasksTaskTemplateComponent extends TasksBaseComponent implements Errorable
 			{
 				$this->getDataRequest();
 			}
+		}
+
+		if (!$id)
+		{
+			$this->template['CREATED_BY'] = $this->userId;
 		}
 
 		// scenario

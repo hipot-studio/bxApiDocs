@@ -3,6 +3,7 @@
 namespace Bitrix\Bizproc\Activity;
 
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
 use Bitrix\Main\Error;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\IO\File;
@@ -29,15 +30,37 @@ abstract class BaseActivity extends \CBPActivity
 		}
 		$this->prepareProperties();
 
+		$collector = $this->workflow?->getRuntime()->getNodeDataCollector($this->workflow->getInstanceId());
+		$collector?->captureActivityInputs($this, $this->preparedProperties);
+
 		$errorCollection = $this->checkProperties();
 		if ($errorCollection->isEmpty())
 		{
 			$errorCollection = $this->internalExecute();
 		}
 
-		foreach ($errorCollection as $error)
+		if ($this instanceof NodeFailureReporter)
 		{
-			$this->logError($error->getMessage());
+			$reported = false;
+			foreach ($errorCollection as $error)
+			{
+				if ($reported)
+				{
+					$this->logError($error->getMessage());
+
+					continue;
+				}
+
+				$this->fail($error);
+				$reported = true;
+			}
+		}
+		else
+		{
+			foreach ($errorCollection as $error)
+			{
+				$this->logError($error->getMessage());
+			}
 		}
 
 		// A failed action must not report success: a succeeded one is what lets the flow follow its output link.
@@ -66,6 +89,7 @@ abstract class BaseActivity extends \CBPActivity
 			}
 
 			$parsedValue = $this->ParseValue($propertyValue);
+			$this->captureInputValue((string)$propertyId, $parsedValue, $propertyValue);
 			$this->preparedProperties[$propertyId] = $this->convertPropertyValue($type, $parsedValue);
 		}
 	}
@@ -99,7 +123,7 @@ abstract class BaseActivity extends \CBPActivity
 				return \CBPHelper::getBool($value);
 
 			case FieldType::DOUBLE:
-				return (double)$value;
+				return (float)$value;
 
 			default:
 				return $value;
@@ -340,7 +364,7 @@ abstract class BaseActivity extends \CBPActivity
 
 	abstract protected static function getFileName(): string;
 
-	public static function validateProperties($testProperties = [], \CBPWorkflowTemplateUser $user = null)
+	public static function validateProperties($testProperties = [], ?\CBPWorkflowTemplateUser $user = null)
 	{
 		$errors = [];
 
@@ -399,5 +423,10 @@ abstract class BaseActivity extends \CBPActivity
 	{
 		$this->arProperties[$key] = $value;
 		$this->preparedProperties[$key] = $value;
+	}
+
+	protected function writeOutputProperty(string $name, mixed $value): void
+	{
+		$this->setProperty($name, $value);
 	}
 }

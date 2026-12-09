@@ -16,6 +16,7 @@ use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\Provider\Params\FilterInterface;
 use Bitrix\Main\SystemException;
 use Exception;
+use Throwable;
 
 final class DebugTraceRepository implements DebugTraceRepositoryInterface
 {
@@ -104,21 +105,89 @@ final class DebugTraceRepository implements DebugTraceRepositoryInterface
 	 */
 	public function saveCollection(DebugTraceCollection $debugTraceCollection): void
 	{
-		$ormDebugTraceCollection = new EO_DebugTrace_Collection();
-
-		foreach ($debugTraceCollection as $debugTraceEntity)
+		try
 		{
-			$ormDebugTraceCollection->add($this->debugTraceOrmMapper->convertToOrm($debugTraceEntity));
+			$ormDebugTraceCollection = new EO_DebugTrace_Collection();
+			$identities = [];
+
+			foreach ($debugTraceCollection as $debugTraceEntity)
+			{
+				$orm = $this->debugTraceOrmMapper->convertToOrm($debugTraceEntity);
+				$ormDebugTraceCollection->add($orm);
+				if ($debugTraceEntity->isNew() && $debugTraceEntity->getPersistenceToken() !== null)
+				{
+					$sessionId = (int)$debugTraceEntity->getDebugSessionId();
+					$token = $debugTraceEntity->getPersistenceToken();
+					if (isset($identities[$sessionId][$token]))
+					{
+						throw PersistenceException::saveError();
+					}
+					$identities[$sessionId][$token] = $debugTraceEntity;
+				}
+			}
+
+			$lastId = 0;
+			if ($identities !== [])
+			{
+				$lastRow = DebugTraceTable::query()->setSelect(['ID'])
+					->setOrder(['ID' => 'DESC'])->setLimit(1)->fetch()
+				;
+				$lastId = (int)($lastRow['ID'] ?? 0);
+			}
+			$result = $ormDebugTraceCollection->save(true);
+		}
+		catch (PersistenceException $exception)
+		{
+			throw $exception;
+		}
+		catch (Throwable $exception)
+		{
+			throw PersistenceException::saveError($exception);
 		}
 
-		$result = $ormDebugTraceCollection->save(true);
-
-		if ($result->isSuccess())
+		if (!$result->isSuccess())
 		{
-			return;
+			throw PersistenceException::saveError()->setResult($result);
 		}
 
-		throw PersistenceException::saveError()->setResult($result);
+		foreach ($identities as $sessionId => $traces)
+		{
+			$tokenPattern = '/^\{"' . preg_quote(DebugTrace::PERSISTENCE_TOKEN_CONTEXT_KEY, '/')
+				. '":"([a-f0-9]{32})"/';
+			$rows = DebugTraceTable::query()
+				->setSelect(['ID', 'CONTEXT'])
+				->where('ID', '>', $lastId)
+				->where('DEBUG_SESSION_ID', $sessionId)
+				->setOrder(['ID' => 'ASC'])
+				->exec()
+			;
+			$found = [];
+			while ($row = $rows->fetch())
+			{
+				if (preg_match($tokenPattern, (string)$row['CONTEXT'], $match) !== 1)
+				{
+					continue;
+				}
+				$token = $match[1];
+				if (!isset($traces[$token]))
+				{
+					continue;
+				}
+				if (isset($found[$token]))
+				{
+					throw PersistenceException::saveError();
+				}
+				$found[$token] = (int)$row['ID'];
+			}
+			if (count($found) !== count($traces))
+			{
+				throw PersistenceException::saveError();
+			}
+			foreach ($found as $token => $id)
+			{
+				$traces[$token]->setId($id);
+			}
+		}
 	}
 
 	/**
@@ -128,12 +197,23 @@ final class DebugTraceRepository implements DebugTraceRepositoryInterface
 	 */
 	public function save(DebugTrace $debugTraceEntity): void
 	{
-		$ormObject = $this->debugTraceOrmMapper->convertToOrm($debugTraceEntity);
-		$result = $ormObject->save();
-
-		if (!$result->isSuccess() && empty($result->getId()))
+		try
 		{
-			throw PersistenceException::saveError();
+			$ormObject = $this->debugTraceOrmMapper->convertToOrm($debugTraceEntity);
+			$result = $ormObject->save();
+		}
+		catch (PersistenceException $exception)
+		{
+			throw $exception;
+		}
+		catch (Throwable $exception)
+		{
+			throw PersistenceException::saveError($exception);
+		}
+
+		if (!$result->isSuccess())
+		{
+			throw PersistenceException::saveError()->setResult($result);
 		}
 
 		$debugTraceEntity->setId($result->getId());

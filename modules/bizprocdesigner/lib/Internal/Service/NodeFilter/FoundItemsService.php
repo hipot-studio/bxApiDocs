@@ -7,6 +7,8 @@ namespace Bitrix\BizprocDesigner\Internal\Service\NodeFilter;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Public\Service\LastValues\LastValuesService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
+use Bitrix\Main\Application;
+use Bitrix\Main\Security\Random;
 
 /**
  * The only place the server contour of the found items knows about the snapshot of the last run and
@@ -21,11 +23,7 @@ final class FoundItemsService
 	/** The snapshot is missing or outdated by the template version. */
 	private const STATE_NO_SNAPSHOT = 'no-snapshot';
 
-	/**
-	 * The snapshot is there and nothing of the filter result is available. A node that did not run in
-	 * the captured run answers the same way: an empty collection creates no key, so the snapshot has
-	 * nothing to tell the two apart by.
-	 */
+	/** The filter ran with an empty result, or no result remains available after document ACL checks. */
 	private const STATE_EMPTY = 'empty';
 
 	private const STATE_READY = 'ready';
@@ -37,6 +35,18 @@ final class FoundItemsService
 	 * @see \Bitrix\Bizproc\Public\Activity\Mixins\NodeFilterResultProperties::FILTER_RETURN_PROPERTIES_MAP
 	 */
 	private const FILTER_RETURN_PROPERTIES_MAP = 'FilterReturnPropertiesMap';
+
+	private const FILTER_RESULT_ALL_SUFFIX = '_all';
+
+	private const CHECK_SESSION = 'bizprocdesigner_node_filter_check';
+	private const CHECK_ID_LENGTH = 32;
+	private const KEPT_CHECKS_LIMIT = 10;
+
+	public function __construct(
+		private readonly FoundDocumentReader $documentReader = new FoundDocumentReader(),
+	)
+	{
+	}
 
 	/**
 	 * Available items of the filter result, numbered from one along the filtered list. An unknown
@@ -75,7 +85,8 @@ final class FoundItemsService
 	/**
 	 * Values of the requested fields of one item. Null is the single refusal of the surface - no such
 	 * position, no right on the document, no document any more - so the caller cannot tell the reasons
-	 * apart. An empty list of fields is an empty map, not a refusal.
+	 * apart. An empty list of fields is an empty map, not a refusal. With $checkId the position addresses the
+	 * list of that check, and a check id unknown for the template and the expression is the same refusal.
 	 *
 	 * @param list<string> $fields
 	 * @return array<string, array{
@@ -92,6 +103,7 @@ final class FoundItemsService
 		string $itemId,
 		array $fields,
 		int $userId,
+		?string $checkId = null,
 	): ?array
 	{
 		$position = $this->parsePosition($itemId);
@@ -100,11 +112,18 @@ final class FoundItemsService
 			return null;
 		}
 
-		// the list is rebuilt so the position is resolved against the very same filtered list, and the
-		// right on the document is checked again on this request. The walk stops at the position asked
-		// for: the rights and the title of every document past it are reads nobody needs here
-		$collection = $this->collectAvailableDocuments($templateId, $expression, $userId, $position);
-		$document = $collection['documents'][$position - 1] ?? null;
+		if ($checkId !== null)
+		{
+			$document = $this->findCheckedDocument($templateId, $expression, $checkId, $position, $userId);
+		}
+		else
+		{
+			// the list is rebuilt so the position is resolved against the very same filtered list, and the
+			// right on the document is checked again on this request. The walk stops at the position asked
+			// for: the rights and the title of every document past it are reads nobody needs here
+			$collection = $this->collectAvailableDocuments($templateId, $expression, $userId, $position);
+			$document = $collection['documents'][$position - 1] ?? null;
+		}
 		if ($document === null)
 		{
 			return null;
@@ -112,7 +131,7 @@ final class FoundItemsService
 
 		try
 		{
-			return $this->readValues($document['documentId'], $fields);
+			return $this->documentReader->readValues($document['documentId'], $fields);
 		}
 		catch (\Throwable)
 		{
@@ -120,6 +139,34 @@ final class FoundItemsService
 			// just been removed must not send its message to the client
 			return null;
 		}
+	}
+
+	/**
+	 * Readable documents of one check of a filter, in the order of its items: the values of a checked
+	 * item are resolved against this list, as the values of the last run are against the snapshot. Each check
+	 * is kept apart under the returned id, so checks of the same filter in other tabs do not replace it; only
+	 * the latest checks are kept.
+	 *
+	 * @param list<array{string, string, string}> $documentIds
+	 */
+	public function rememberCheckedDocuments(
+		int $templateId,
+		string $blockId,
+		string $filterId,
+		array $documentIds,
+	): string
+	{
+		$checkId = Random::getString(self::CHECK_ID_LENGTH, true);
+		$session = Application::getInstance()->getLocalSession(self::CHECK_SESSION);
+		$checks = $session->getData();
+		$checks[$checkId] = [
+			'templateId' => $templateId,
+			'expression' => '{=' . $blockId . ':' . $filterId . self::FILTER_RESULT_ALL_SUFFIX . '}',
+			'documentIds' => array_values($documentIds),
+		];
+		$session->setData(array_slice($checks, -self::KEPT_CHECKS_LIMIT, null, true));
+
+		return $checkId;
 	}
 
 	/**
@@ -169,24 +216,26 @@ final class FoundItemsService
 			return $this->emptyCollection(self::STATE_NO_SNAPSHOT);
 		}
 
-		$snapshot = (new LastValuesService())->getValues($templateId, $userId);
-		if ($snapshot === [])
+		$snapshot = (new LastValuesService())->getInspectorSnapshot($templateId, $userId);
+		if ($snapshot === null)
 		{
 			return $this->emptyCollection(self::STATE_NO_SNAPSHOT);
 		}
 
-		$entry = $snapshot[$expression] ?? null;
+		$entry = $snapshot->values[$expression] ?? null;
+		if ($entry === null && $snapshot->captureKind === 'trigger' && $snapshot->completedAt === null)
+		{
+			return $this->emptyCollection(self::STATE_NO_SNAPSHOT);
+		}
 		if (!$this->isDocumentCollection($entry))
 		{
-			// the snapshot is there, so the run happened: an empty collection creates no key at all, and
-			// that is the only thing distinguishing "found nothing" from "no snapshot"
 			return $this->emptyCollection(self::STATE_EMPTY);
 		}
 
 		$documents = [];
 		foreach ($entry['value'] as $rawDocumentId)
 		{
-			$document = $this->resolveAvailableDocument($rawDocumentId, $userId);
+			$document = $this->documentReader->read($rawDocumentId, $userId);
 			if ($document === null)
 			{
 				continue;
@@ -210,6 +259,29 @@ final class FoundItemsService
 		];
 	}
 
+	private function findCheckedDocument(
+		int $templateId,
+		string $expression,
+		string $checkId,
+		int $position,
+		int $userId,
+	): ?array
+	{
+		$check = Application::getInstance()->getLocalSession(self::CHECK_SESSION)->getData()[$checkId] ?? null;
+		if (
+			!is_array($check)
+			|| ($check['templateId'] ?? null) !== $templateId
+			|| ($check['expression'] ?? null) !== $expression
+		)
+		{
+			return null;
+		}
+
+		$documentId = $check['documentIds'][$position - 1] ?? null;
+
+		return $documentId === null ? null : $this->documentReader->read($documentId, $userId);
+	}
+
 	/**
 	 * @return array{documents: list<never>, state: string, hasMore: bool}
 	 */
@@ -218,88 +290,12 @@ final class FoundItemsService
 		return ['documents' => [], 'state' => $state, 'hasMore' => false];
 	}
 
-	/**
-	 * @return array{documentId: array, title: string, url: string}|null
-	 */
-	private function resolveAvailableDocument(mixed $rawDocumentId, int $userId): ?array
-	{
-		try
-		{
-			$documentId = $this->parseDocumentId($rawDocumentId);
-			if ($documentId === null)
-			{
-				return null;
-			}
-
-			// the order is mandatory: implementations of the title read the data bypassing the rights
-			// (CCrmDocumentContact::getDocumentName() selects with CHECK_PERMISSIONS => 'N'), so a title
-			// taken before the check is already a leak
-			if (
-				!\CBPDocument::canUserOperateDocument(
-					\CBPCanUserOperateOperation::ReadDocument,
-					$userId,
-					$documentId,
-				)
-			)
-			{
-				return null;
-			}
-
-			$documentService = \CBPRuntime::getRuntime()->getDocumentService();
-
-			// read apart and never through getDocumentNameAndUrl(): that one answers null when either
-			// half is missing, so a document type without a card would silently lose all of its items
-			$title = $documentService->getDocumentName($documentId);
-			if (!\CBPHelper::hasStringRepresentation($title) || (string)$title === '')
-			{
-				// no title means the document is gone; a missing address only costs the item its link
-				return null;
-			}
-
-			$url = $documentService->getDocumentAdminPage($documentId);
-
-			return [
-				'documentId' => $documentId,
-				'title' => (string)$title,
-				'url' => \CBPHelper::hasStringRepresentation($url) ? (string)$url : '',
-			];
-		}
-		catch (\Throwable)
-		{
-			// a provider that threw on one identifier must not empty the whole group
-			return null;
-		}
-	}
-
-	/**
-	 * Triplet of the identifier in the shape the snapshot stores it. Anything the engine cannot address
-	 * is dropped instead of being guessed at, and the walk of the list goes on.
-	 *
-	 * @return array{string, string, string}|null
-	 */
-	private function parseDocumentId(mixed $rawDocumentId): ?array
-	{
-		if (!is_array($rawDocumentId) || count($rawDocumentId) < 3)
-		{
-			return null;
-		}
-
-		[$moduleId, $entity, $documentId] = \CBPHelper::parseDocumentId(array_values($rawDocumentId));
-		if ((string)$entity === '' || (string)$documentId === '')
-		{
-			return null;
-		}
-
-		return [(string)$moduleId, (string)$entity, (string)$documentId];
-	}
-
 	private function isDocumentCollection(mixed $entry): bool
 	{
 		return is_array($entry)
 			&& ($entry['type'] ?? '') === FieldType::DOCUMENT
 			&& ($entry['multiple'] ?? false) === true
-			&& is_array($entry['value'] ?? null)
-		;
+			&& is_array($entry['value'] ?? null);
 	}
 
 	private function isSnapshotTruncated(array $entry): bool
@@ -321,102 +317,6 @@ final class FoundItemsService
 	private function parsePosition(string $itemId): ?int
 	{
 		return preg_match('/^[1-9][0-9]*$/D', $itemId) === 1 ? (int)$itemId : null;
-	}
-
-	/**
-	 * @param array{string, string, string} $documentId
-	 * @param list<string> $fields
-	 * @return array<string, array>
-	 */
-	private function readValues(array $documentId, array $fields): array
-	{
-		$requested = $this->normalizeFields($fields);
-		if ($requested === [])
-		{
-			return [];
-		}
-
-		$documentService = \CBPRuntime::getRuntime()->getDocumentService();
-		$documentType = $documentService->getDocumentType($documentId);
-		$schema = $documentType === null ? [] : (array)$documentService->getDocumentFields($documentType);
-
-		// only the fields the document type publishes are read: several providers ignore the select of
-		// getDocument() and answer with the whole document, and the client asks for schema fields anyway
-		$requested = array_values(array_filter(
-			$requested,
-			static fn(string $field): bool => array_key_exists($field, $schema),
-		));
-		if ($requested === [])
-		{
-			return [];
-		}
-
-		$document = $documentService->getDocument($documentId, $documentType, $requested);
-		if (!is_array($document) && !($document instanceof \ArrayAccess))
-		{
-			return [];
-		}
-
-		$values = [];
-		foreach ($requested as $field)
-		{
-			// the answer is cut to the requested fields always, not only while enable_getdocument_select
-			// is off: $select is an optional part of the provider contract
-			if (!$this->hasField($document, $field))
-			{
-				continue;
-			}
-
-			$property = is_array($schema[$field] ?? null) ? $schema[$field] : [];
-			$value = $document[$field];
-			$multiple = (bool)($property['Multiple'] ?? is_array($value));
-			if (!$multiple && is_array($value))
-			{
-				// the snapshot reduces an array in a single-valued field the same way: one form of a
-				// value for both sources, or the client would show a scalar field as a collection
-				$value = \CBPHelper::stringify($value);
-			}
-
-			$values[$field] = [
-				// no translation, no formatting, no resolving: the presentation belongs to the client
-				'value' => $value,
-				'type' => (string)($property['Type'] ?? '') ?: FieldType::STRING,
-				// the value is read in place, so no snapshot limit has ever cut it
-				'truncated' => false,
-				'multiple' => $multiple,
-				'totalCount' => $multiple ? count((array)$value) : null,
-			];
-		}
-
-		return $values;
-	}
-
-	/**
-	 * A field the document has no value cell for at all is left out of the map entirely, which the
-	 * client tells from an empty value. A provider answering with a lazy collection can only report
-	 * the cell through isset(), so for such a provider a null value reads as an absent field.
-	 */
-	private function hasField(array|\ArrayAccess $document, string $field): bool
-	{
-		return is_array($document) ? array_key_exists($field, $document) : $document->offsetExists($field);
-	}
-
-	/**
-	 * @param array $fields
-	 * @return list<string>
-	 */
-	private function normalizeFields(array $fields): array
-	{
-		$normalized = [];
-		foreach ($fields as $field)
-		{
-			if (is_string($field) && $field !== '')
-			{
-				$normalized[$field] = $field;
-			}
-		}
-
-		return array_values($normalized);
 	}
 
 	/**

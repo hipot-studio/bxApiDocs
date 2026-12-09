@@ -79,14 +79,19 @@ class CCloudTempFile
 	/**
 	 * @param CCloudStorageBucket $obBucket
 	 * @param int $hours_to_keep_files
-	 * @param string $subdir
+	 * @param string|string[] $subdir Deterministic sub-path tied to the current session.
+	 *     Prefer leaving it empty: pass $subdir ONLY when you have to re-derive the same
+	 *     directory on a later request WITHOUT storing its name. It makes the method probe
+	 *     every hour bucket in the keep window via $obBucket->ListFiles() (a network call
+	 *     per hour) to re-find a previously created directory. If you persist the returned
+	 *     path (session/DB) and reuse it across requests, call this method without $subdir.
 	 * @return string
 	 */
 	public static function GetDirectoryName($obBucket, $hours_to_keep_files = 0, $subdir = '')
 	{
 		if ($hours_to_keep_files <= 0)
 		{
-			return self::GetFileName($obBucket,'');
+			return self::GetFileName($obBucket, '');
 		}
 
 		$temp_path = ''; //This makes code analyzers happy. $temp_path will never be empty.
@@ -121,7 +126,7 @@ class CCloudTempFile
 				$temp_path = $dir_name . $subdir;
 
 				$list = $obBucket->ListFiles($temp_path, true);
-				if ($list['file'] || $list['dir'])
+				if ($list && ($list['file'] || $list['dir']))
 				{
 					$bFound = true;
 					break;
@@ -193,7 +198,7 @@ class CCloudTempFile
 	 * @param CCloudStorageBucket $obBucket
 	 * @param string $dir_name
 	 * @param array $files
-	 * @return string
+	 * @return bool
 	 */
 	protected static function cleanupFiles($obBucket, $dir_name, $files)
 	{
@@ -238,7 +243,7 @@ class CCloudTempFile
 	{
 		foreach (self::$buckets as $bucket)
 		{
-			/* @var CCloudStorageBucket $obBucket */
+			/** @var CCloudStorageBucket $obBucket */
 			$obBucket = $bucket['bucket'];
 			if (!is_null($bucket['filePath']) && $obBucket->FileExists($bucket['filePath']))
 			{

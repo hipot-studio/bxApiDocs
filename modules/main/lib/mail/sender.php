@@ -25,7 +25,7 @@ class Sender
 	private const MAIN_SENDER_SMTP_SERVER_PATTERN = '/^([a-z0-9-]+\.)+[a-z0-9-]{2,20}$/i';
 	private const AMBIGUOUS_SENDER_CACHE_DIR = '/main/mail/sender_ambiguous';
 	private const AMBIGUOUS_SENDER_AUDIT_TYPE = 'MAIL_SENDER_AMBIGUOUS';
-	private const SMTP_CACHE_DIR = '/main/mail/smtp';
+	private const SMTP_CACHE_DIR = '/main/mail/smtp_snapshot_v2';
 	private const SMTP_CACHE_TTL = 30 * 24 * 3600;
 	private const LIMIT_CACHE_DIR = '/main/mail/limit';
 	private const LIMIT_CACHE_TTL = 3600;
@@ -38,6 +38,7 @@ class Sender
 
 	private static array $senderCache = [];
 	private static array $smtpConfigCache = [];
+	private static ?array $lastCustomSmtpSelection = null;
 	private static array $emailLimitCache = [];
 	private static array $addressLimitCache = [];
 	private static array $resolvedSenderIdCache = [];
@@ -50,8 +51,9 @@ class Sender
 	 */
 	private static array $sendersWithSignaturesCache = [];
 
-	public static function add(array $fields)
+	public static function add(array $fields, ?string &$writtenGeneration = null)
 	{
+		$writtenGeneration = null;
 		$fields['NAME'] = $fields['NAME'] ?? '';
 
 		if (empty($fields['OPTIONS']) || !is_array($fields['OPTIONS']))
@@ -84,7 +86,13 @@ class Sender
 		}
 
 
-		self::checkEmail($fields, $error, $errors);
+		$observed = Smtp\AuthCheckResult::Unknown;
+		$baseline = null;
+		if (empty($fields['IS_CONFIRMED']) && !empty($fields['OPTIONS']['smtp']))
+		{
+			$baseline = (new Sender\AuthStateService())->captureNativeSaveBaseline(0, null);
+		}
+		self::checkEmail($fields, $error, $errors, $observed);
 		if ($error || $errors)
 		{
 			return array('error' => $error, 'errors' => $errors);
@@ -97,10 +105,30 @@ class Sender
 		}
 
 		$senderId = 0;
-		$result = Internal\SenderTable::add($fields);
+		$result = Internal\SenderTable::add($fields, $writtenGeneration);
 		if ($result->isSuccess())
 		{
 			$senderId = $result->getId();
+			if (
+				$baseline !== null
+				&& $observed !== Smtp\AuthCheckResult::Unknown
+				&& $writtenGeneration !== null
+			)
+			{
+				try
+				{
+					(new Sender\AuthStateService())->recordNativeSave(
+						$senderId,
+						$writtenGeneration,
+						$fields['OPTIONS']['smtp'],
+						$observed,
+						$baseline,
+					);
+				}
+				catch (\Throwable)
+				{
+				}
+			}
 		}
 
 		if (empty($fields['IS_CONFIRMED']))
@@ -172,13 +200,21 @@ class Sender
 		{
 			$fields['OPTIONS']['smtp']['password'] = $sender['OPTIONS']['smtp']['password'];
 		}
+		$observed = Smtp\AuthCheckResult::Unknown;
+		$baseline = null;
 		if (
 			!empty($fields['OPTIONS']['smtp'])
 			&& $fields['OPTIONS']['smtp'] !== $sender['OPTIONS']['smtp']
 		)
 		{
+			$baseline = (new Sender\AuthStateService())->captureNativeSaveBaseline(
+				$senderId,
+				$sender['OPTIONS']['smtpGeneration'] ?? Sender\AuthStateService::LEGACY_GENERATION,
+			);
 			$smtp = $fields['OPTIONS']['smtp'];
-			$checkResult = self::prepareSmtpConfigForSender($smtp);
+			$checkResult = ($sender['PARENT_MODULE_ID'] ?? '') === 'mail' && (int)($sender['PARENT_ID'] ?? 0) > 0
+				? static::prepareMailboxSmtpConfigForSender($smtp, $observed)
+				: static::prepareSmtpConfigForSender($smtp, $observed);
 			if (!$checkResult->isSuccess())
 			{
 				$result->addErrors($checkResult->getErrors());
@@ -234,7 +270,29 @@ class Sender
 		if (!empty($updateFields))
 		{
 			// the limit travels inside OPTIONS and stays within this record
-			$result = Internal\SenderTable::update($senderId, $updateFields);
+			$writtenGeneration = null;
+			$result = Internal\SenderTable::update($senderId, $updateFields, $writtenGeneration);
+			if (
+				$result->isSuccess()
+				&& $baseline !== null
+				&& $observed !== Smtp\AuthCheckResult::Unknown
+				&& $writtenGeneration !== null
+			)
+			{
+				try
+				{
+					(new Sender\AuthStateService())->recordNativeSave(
+						$senderId,
+						$writtenGeneration,
+						$smtp,
+						$observed,
+						$baseline,
+					);
+				}
+				catch (\Throwable)
+				{
+				}
+			}
 		}
 
 		return $result;
@@ -246,8 +304,14 @@ class Sender
 	 * @param null $error
 	 * @param Main\ErrorCollection|null $errors
 	 */
-	public static function checkEmail(&$fields, &$error = null, ?Main\ErrorCollection &$errors = null)
+	public static function checkEmail(
+		&$fields,
+		&$error = null,
+		?Main\ErrorCollection &$errors = null,
+		?Smtp\AuthCheckResult &$observed = null
+	)
 	{
+		$observed = Smtp\AuthCheckResult::Unknown;
 
 		if (empty($fields['IS_CONFIRMED']) && !empty($fields['OPTIONS']['smtp']))
 		{
@@ -261,10 +325,13 @@ class Sender
 				'password' => $smtpConfig['password'],
 				'isOauth' => $smtpConfig['isOauth'] ?? false,
 			));
+			$smtpConfig->setRequirePublicEndpoint(
+				($fields['PARENT_MODULE_ID'] ?? '') === 'mail' && (int)($fields['PARENT_ID'] ?? 0) > 0,
+			);
 
 			if ($smtpConfig->canCheck())
 			{
-				if ($smtpConfig->check($error, $errors))
+				if ($smtpConfig->check($error, $errors, $observed))
 				{
 					$fields['IS_CONFIRMED'] = true;
 				}
@@ -534,10 +601,17 @@ class Sender
 
 	public static function getCustomSmtp($email, ?Sender\Identity $identity = null)
 	{
+		self::$lastCustomSmtpSelection = self::getCustomSmtpSelection($email, $identity);
+
+		return self::$lastCustomSmtpSelection === null ? false : self::$lastCustomSmtpSelection['config'];
+	}
+
+	private static function getCustomSmtpSelection($email, ?Sender\Identity $identity = null): ?array
+	{
 		$senderId = self::resolveSenderId($identity, is_string($email) ? $email : null);
 		if ($senderId <= 0)
 		{
-			return false;
+			return null;
 		}
 
 		if (!array_key_exists($senderId, self::$smtpConfigCache))
@@ -545,12 +619,36 @@ class Sender
 			$options = self::getSenderSmtpOptions($senderId);
 
 			self::$smtpConfigCache[$senderId] = $options
-				? self::createSmtpConfig($options['EMAIL'], $options['smtp'])
+				? [
+					'config' => self::createSmtpConfig($options['EMAIL'], $options['smtp']),
+					'generation' => $options['generation'],
+					'mailUserEndpoint' => $options['mailUserEndpoint'] ?? null,
+				]
 				: false
 			;
 		}
 
-		return self::$smtpConfigCache[$senderId];
+		$entry = self::$smtpConfigCache[$senderId];
+		if (!$entry || !array_key_exists('config', $entry) || !isset($entry['generation']))
+		{
+			return null;
+		}
+
+		return [
+			'senderId' => $senderId,
+			'generation' => $entry['generation'],
+			'config' => $entry['config'],
+			'mailUserEndpoint' => is_bool($entry['mailUserEndpoint'] ?? null)
+				? $entry['mailUserEndpoint']
+				: self::isMailUserSmtpSender($senderId),
+		];
+	}
+
+	private static function isMailUserSmtpSender(int $senderId): bool
+	{
+		$sender = self::getById($senderId);
+
+		return ($sender['PARENT_MODULE_ID'] ?? '') === 'mail' && (int)($sender['PARENT_ID'] ?? 0) > 0;
 	}
 
 	/**
@@ -680,6 +778,12 @@ class Sender
 			: [
 				'EMAIL' => $sender['EMAIL'],
 				'smtp' => $sender['OPTIONS']['smtp'],
+				'mailUserEndpoint' => ($sender['PARENT_MODULE_ID'] ?? '') === 'mail'
+					&& (int)($sender['PARENT_ID'] ?? 0) > 0,
+				'generation' => !empty($sender['OPTIONS']['smtpGeneration'])
+					&& is_string($sender['OPTIONS']['smtpGeneration'])
+						? $sender['OPTIONS']['smtpGeneration']
+						: Sender\AuthStateService::LEGACY_GENERATION,
 			]
 		;
 
@@ -1025,6 +1129,7 @@ class Sender
 		$identity = $context->getSenderIdentity();
 		$address = self::extractFromAddress($headers);
 
+		self::$lastCustomSmtpSelection = null;
 		$customSmtp = $identity !== null
 			? static::getCustomSmtp($address?->getEmail(), $identity)
 			: false
@@ -1063,7 +1168,7 @@ class Sender
 				return;
 			}
 
-			$context->setSmtp($customSmtp);
+			self::applySelectedSmtp($context, $customSmtp);
 
 			return;
 		}
@@ -1077,10 +1182,28 @@ class Sender
 			return;
 		}
 
+		self::$lastCustomSmtpSelection = null;
 		$customSmtp = static::getCustomSmtp($address->getEmail());
 		if ($customSmtp)
 		{
-			$context->setSmtp($customSmtp);
+			self::applySelectedSmtp($context, $customSmtp);
+		}
+	}
+
+	private static function applySelectedSmtp(Context $context, Smtp\Config $config): void
+	{
+		$selection = self::$lastCustomSmtpSelection;
+		if (static::class === self::class && $selection !== null && $selection['config'] === $config)
+		{
+			$context->setSelectedSmtp($selection['senderId'], $selection['generation'], $config);
+			if ($selection['mailUserEndpoint'] ?? false)
+			{
+				$context->markSelectedSmtpAsMailUserEndpoint();
+			}
+		}
+		else
+		{
+			$context->setSmtp($config);
 		}
 	}
 
@@ -1365,9 +1488,31 @@ class Sender
 		];
 	}
 
-	public static function prepareSmtpConfigForSender(array &$smtp): Main\Result
+	public static function prepareSmtpConfigForSender(
+		array &$smtp,
+		?Smtp\AuthCheckResult &$observed = null
+	): Main\Result
+	{
+		return self::prepareSmtpConfigForSenderWithPolicy($smtp, $observed, false);
+	}
+
+	/** @internal */
+	public static function prepareMailboxSmtpConfigForSender(
+		array &$smtp,
+		?Smtp\AuthCheckResult &$observed = null
+	): Main\Result
+	{
+		return self::prepareSmtpConfigForSenderWithPolicy($smtp, $observed, true);
+	}
+
+	private static function prepareSmtpConfigForSenderWithPolicy(
+		array &$smtp,
+		?Smtp\AuthCheckResult &$observed,
+		bool $requirePublicEndpoint,
+	): Main\Result
 	{
 		$result = new Main\Result();
+		$observed = Smtp\AuthCheckResult::Unknown;
 
 		if (!empty($smtp['limit']))
 		{
@@ -1383,7 +1528,7 @@ class Sender
 			'protocol' => $smtp['protocol'],
 			'login' => $smtp['login'] ?? '',
 			'password' => $smtp['password'] ?? '',
-			'isOauth' => (bool)$smtp['isOauth'] ?? false,
+			'isOauth' => (bool)($smtp['isOauth'] ?? false),
 			'limit' => $limit ?? null,
 		];
 
@@ -1430,7 +1575,7 @@ class Sender
 			return $result->addError(new Error($errorMessage));
 		}
 
-		$smtpConfig = new Smtp\Config([
+		$smtpConfig = static::createSmtpConfigForValidation([
 			'from' => $smtp['login'],
 			'host' => $smtp['server'],
 			'port' => $smtp['port'],
@@ -1439,10 +1584,11 @@ class Sender
 			'password' => $smtp['password'],
 			'isOauth' => $smtp['isOauth'],
 		]);
+		$smtpConfig->setRequirePublicEndpoint($requirePublicEndpoint);
 
 		if ($smtpConfig->canCheck())
 		{
-			$smtpConfig->check($error, $errors);
+			$smtpConfig->check($error, $errors, $observed);
 		}
 
 		if (!empty($error))
@@ -1455,6 +1601,11 @@ class Sender
 		}
 
 		return $result;
+	}
+
+	protected static function createSmtpConfigForValidation(array $smtp): Smtp\Config
+	{
+		return new Smtp\Config($smtp);
 	}
 
 	/**

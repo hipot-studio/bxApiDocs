@@ -54,6 +54,17 @@ class TagModel implements AccessibleTag
 		return $tag['USER_ID'];
 	}
 
+	public function getGroupId(): int
+	{
+		$tag = $this->getTag();
+		if (!$tag)
+		{
+			return 0;
+		}
+
+		return (int)$tag['GROUP_ID'];
+	}
+
 	public static function invalidate(?int $tagId = null): void
 	{
 		if (is_null($tagId))

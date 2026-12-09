@@ -2,6 +2,9 @@
 
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Type\Callback;
+use Bitrix\Main\Application;
+use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\UserTable;
 
 class CAllUserCounter
 {
@@ -249,12 +252,9 @@ class CAllUserCounter
 
 		if ($site_id === self::ALL_SITES)
 		{
-			if (self::$counters)
-			{
-				unset(self::$counters[$user_id]);
-			}
+			unset(self::$counters[$user_id]);
 		}
-		elseif (self::$counters)
+		else
 		{
 			unset(self::$counters[$user_id][$site_id]);
 		}
@@ -301,12 +301,12 @@ class CAllUserCounter
 				$arSites[] = $row['ID'];
 			}
 
-			$helper = \Bitrix\Main\Application::getConnection()->getSqlHelper();
+			$helper = Application::getConnection()->getSqlHelper();
 
 			$strSQL = "
 				SELECT uc.USER_ID as CHANNEL_ID, 'private' as CHANNEL_TYPE, uc.USER_ID, uc.SITE_ID, uc.CODE, uc.CNT
 				FROM b_user_counter uc
-				INNER JOIN b_user u ON u.ID = uc.USER_ID AND (CASE WHEN u.EXTERNAL_AUTH_ID IN ('" . implode("', '", \Bitrix\Main\UserTable::getExternalUserTypes())."') THEN 'Y' ELSE 'N' END) = 'N' AND u.LAST_ACTIVITY_DATE > " . $helper->addSecondsToDateTime('(-3600)')."
+				INNER JOIN b_user u ON u.ID = uc.USER_ID AND (CASE WHEN u.EXTERNAL_AUTH_ID IN ('" . implode("', '", UserTable::getExternalUserTypes())."') THEN 'Y' ELSE 'N' END) = 'N' AND u.LAST_ACTIVITY_DATE > " . $helper->addSecondsToDateTime('(-3600)')."
 				WHERE TAG = '".$DB->ForSQL($tag)."' AND CODE = '".$DB->ForSQL($code)."'
 				AND (SITE_ID = '".$site_id."' OR SITE_ID = '" . self::ALL_SITES . "')";
 
@@ -402,11 +402,11 @@ class CAllUserCounter
 				$arSites[] = $row['ID'];
 			}
 
-			$helper = \Bitrix\Main\Application::getConnection()->getSqlHelper();
+			$helper = Application::getConnection()->getSqlHelper();
 			$strSQL = "
 				SELECT uc.USER_ID as CHANNEL_ID, 'private' as CHANNEL_TYPE, uc.USER_ID, uc.SITE_ID, uc.CODE, uc.CNT
 				FROM b_user_counter uc
-				INNER JOIN b_user u ON u.ID = uc.USER_ID AND (CASE WHEN u.EXTERNAL_AUTH_ID IN ('" . implode("', '", \Bitrix\Main\UserTable::getExternalUserTypes())."') THEN 'Y' ELSE 'N' END) = 'N' AND u.LAST_ACTIVITY_DATE > ".$helper->addSecondsToDateTime('(-3600)')."
+				INNER JOIN b_user u ON u.ID = uc.USER_ID AND (CASE WHEN u.EXTERNAL_AUTH_ID IN ('" . implode("', '", UserTable::getExternalUserTypes())."') THEN 'Y' ELSE 'N' END) = 'N' AND u.LAST_ACTIVITY_DATE > ".$helper->addSecondsToDateTime('(-3600)')."
 				WHERE uc.USER_ID = " . (int)$user_id
 				.(
 				$code <> ''
@@ -643,7 +643,7 @@ class CAllUserCounter
 			", true);
 		}
 
-		if (self::$counters && isset(self::$counters[$user_id]))
+		if (isset(self::$counters[$user_id]))
 		{
 			if ($site_id === self::ALL_SITES)
 			{
@@ -676,7 +676,8 @@ class CAllUserCounter
 	public static function Increment($user_id, $code, $site_id = SITE_ID, $sendPull = true, $increment = 1)
 	{
 		global $CACHE_MANAGER;
-		$connection = \Bitrix\Main\Application::getConnection();
+
+		$connection = Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
 		$user_id = (int)$user_id;
@@ -693,14 +694,14 @@ class CAllUserCounter
 			'CODE' => $code,
 			'CNT' => $increment,
 		], [
-			'CNT' => new \Bitrix\Main\DB\SqlExpression('b_user_counter.CNT + ' . $increment),
+			'CNT' => new SqlExpression('b_user_counter.CNT + ' . $increment),
 		]);
 		if ($merge[0])
 		{
 			$connection->query($merge[0]);
 		}
 
-		if (isset(self::$counters[$user_id]) && is_array(self::$counters[$user_id]))
+		if (isset(self::$counters[$user_id]))
 		{
 			if ($site_id === self::ALL_SITES)
 			{
@@ -755,7 +756,7 @@ class CAllUserCounter
 	public static function Decrement($user_id, $code, $site_id = SITE_ID, $sendPull = true, $decrement = 1)
 	{
 		global $CACHE_MANAGER;
-		$connection = \Bitrix\Main\Application::getConnection();
+		$connection = Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
 		$user_id = (int)$user_id;
@@ -772,14 +773,14 @@ class CAllUserCounter
 			'CODE' => $code,
 			'CNT' => -$decrement,
 		], [
-			'CNT' => new \Bitrix\Main\DB\SqlExpression('b_user_counter.CNT - ' . $decrement),
+			'CNT' => new SqlExpression('b_user_counter.CNT - ' . $decrement),
 		]);
 		if ($merge[0])
 		{
 			$connection->query($merge[0]);
 		}
 
-		if (self::$counters && self::$counters[$user_id])
+		if (isset(self::$counters[$user_id]))
 		{
 			if ($site_id === self::ALL_SITES)
 			{
@@ -826,7 +827,8 @@ class CAllUserCounter
 	public static function IncrementWithSelect($sub_select, $sendPull = true, $arParams = array())
 	{
 		global $CACHE_MANAGER;
-		$connection = \Bitrix\Main\Application::getConnection();
+
+		$connection = Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
 		if ($sub_select <> '')
@@ -842,7 +844,7 @@ class CAllUserCounter
 			)
 			{
 				$insertFields = ['USER_ID', 'CNT', 'SITE_ID', 'CODE', 'SENT', 'TAG'];
-				if (is_array($arParams) && isset($arParams["SET_TIMESTAMP"]))
+				if (isset($arParams["SET_TIMESTAMP"]))
 				{
 					$insertFields[] = 'TIMESTAMP_X';
 				}
@@ -852,8 +854,8 @@ class CAllUserCounter
 					$insertFields,
 					'(' . $sub_select . ')',
 					[
-						'CNT' => new \Bitrix\Main\DB\SqlExpression('b_user_counter.CNT + ?v', 'CNT'),
-						'SENT' => new \Bitrix\Main\DB\SqlExpression('?v', 'SENT'),
+						'CNT' => new SqlExpression('b_user_counter.CNT + ?v', 'CNT'),
+						'SENT' => new SqlExpression('?v', 'SENT'),
 						'TAG' => $arParams["TAG_SET"],
 					]
 				);
@@ -864,7 +866,7 @@ class CAllUserCounter
 			)
 			{
 				$insertFields = ['USER_ID', 'CNT', 'SITE_ID', 'CODE', 'SENT'];
-				if (is_array($arParams) && isset($arParams["SET_TIMESTAMP"]))
+				if (isset($arParams["SET_TIMESTAMP"]))
 				{
 					$insertFields[] = 'TIMESTAMP_X';
 				}
@@ -874,8 +876,8 @@ class CAllUserCounter
 					$insertFields,
 					'(' . $sub_select . ')',
 					[
-						'CNT' => new \Bitrix\Main\DB\SqlExpression("CASE WHEN b_user_counter.TAG = '" . $helper->forSQL($arParams["TAG_CHECK"]) . "' THEN b_user_counter.CNT ELSE b_user_counter.CNT + ?v END", 'CNT'),
-						'SENT' => new \Bitrix\Main\DB\SqlExpression("CASE WHEN b_user_counter.TAG = '" . $helper->forSQL($arParams["TAG_CHECK"]) . "' THEN b_user_counter.SENT ELSE ?v END", 'SENT'),
+						'CNT' => new SqlExpression("CASE WHEN b_user_counter.TAG = '" . $helper->forSQL($arParams["TAG_CHECK"]) . "' THEN b_user_counter.CNT ELSE b_user_counter.CNT + ?v END", 'CNT'),
+						'SENT' => new SqlExpression("CASE WHEN b_user_counter.TAG = '" . $helper->forSQL($arParams["TAG_CHECK"]) . "' THEN b_user_counter.SENT ELSE ?v END", 'SENT'),
 					]
 				);
 			}
@@ -892,8 +894,8 @@ class CAllUserCounter
 					$insertFields,
 					'(' . $sub_select . ')',
 					[
-						'CNT' => new \Bitrix\Main\DB\SqlExpression("b_user_counter.CNT + ?v", 'CNT'),
-						'SENT' => new \Bitrix\Main\DB\SqlExpression("?v", 'SENT'),
+						'CNT' => new SqlExpression("b_user_counter.CNT + ?v", 'CNT'),
+						'SENT' => new SqlExpression("?v", 'SENT'),
 					]
 				);
 			}
@@ -938,7 +940,7 @@ class CAllUserCounter
 						$strSQL = "
 							SELECT uc.USER_ID as CHANNEL_ID, uc.USER_ID, uc.SITE_ID, uc.CODE, uc.CNT
 							FROM b_user_counter uc
-							INNER JOIN b_user u ON u.ID = uc.USER_ID AND (CASE WHEN u.EXTERNAL_AUTH_ID IN ('" . implode("', '", \Bitrix\Main\UserTable::getExternalUserTypes())."') THEN 'Y' ELSE 'N' END) = 'N' AND u.LAST_ACTIVITY_DATE > " . $helper->addSecondsToDateTime('(-3600)')."
+							INNER JOIN b_user u ON u.ID = uc.USER_ID AND (CASE WHEN u.EXTERNAL_AUTH_ID IN ('" . implode("', '", UserTable::getExternalUserTypes())."') THEN 'Y' ELSE 'N' END) = 'N' AND u.LAST_ACTIVITY_DATE > " . $helper->addSecondsToDateTime('(-3600)')."
 							WHERE uc.SENT = '0' AND uc.USER_ID IN (" . implode(", ", $arParams["USERS_TO_PUSH"]) . ")
 						";
 
@@ -975,7 +977,8 @@ class CAllUserCounter
 	public static function Clear($user_id, $code, $site_id = SITE_ID, $sendPull = true, $bMultiple = false, $cleanCache = true)
 	{
 		global $CACHE_MANAGER;
-		$connection = \Bitrix\Main\Application::getConnection();
+
+		$connection = Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
 		$user_id = (int)$user_id;
@@ -1016,17 +1019,17 @@ class CAllUserCounter
 
 				$connection->query($strDeleteSQL);
 
-				foreach ($site_id as $i => $site_id_tmp)
+				foreach ($site_id as $site_id_tmp)
 				{
 					$merge = $helper->prepareMerge('b_user_counter', ['USER_ID', 'SITE_ID', 'CODE'], [
 						'USER_ID' => $user_id,
 						'SITE_ID' => $site_id_tmp,
 						'CODE' => $code,
 						'CNT' => 0,
-						'LAST_DATE' => new \Bitrix\Main\DB\SqlExpression($helper->getCurrentDateTimeFunction()),
+						'LAST_DATE' => new SqlExpression($helper->getCurrentDateTimeFunction()),
 					], [
 						'CNT' => 0,
-						'LAST_DATE' => new \Bitrix\Main\DB\SqlExpression($helper->getCurrentDateTimeFunction()),
+						'LAST_DATE' => new SqlExpression($helper->getCurrentDateTimeFunction()),
 					]);
 					if ($merge[0])
 					{
@@ -1039,17 +1042,17 @@ class CAllUserCounter
 		}
 		else
 		{
-			foreach ($site_id as $i => $site_id_tmp)
+			foreach ($site_id as $site_id_tmp)
 			{
 				$merge = $helper->prepareMerge('b_user_counter', ['USER_ID', 'SITE_ID', 'CODE'], [
 					'USER_ID' => $user_id,
 					'SITE_ID' => $site_id_tmp,
 					'CODE' => $code,
 					'CNT' => 0,
-					'LAST_DATE' => new \Bitrix\Main\DB\SqlExpression($helper->getCurrentDateTimeFunction()),
+					'LAST_DATE' => new SqlExpression($helper->getCurrentDateTimeFunction()),
 				], [
 					'CNT' => 0,
-					'LAST_DATE' => new \Bitrix\Main\DB\SqlExpression($helper->getCurrentDateTimeFunction()),
+					'LAST_DATE' => new SqlExpression($helper->getCurrentDateTimeFunction()),
 				]);
 				if ($merge)
 				{
@@ -1058,7 +1061,7 @@ class CAllUserCounter
 			}
 		}
 
-		if (self::$counters && self::$counters[$user_id])
+		if (isset(self::$counters[$user_id]))
 		{
 			foreach ($site_id as $site_id_tmp)
 			{
@@ -1120,7 +1123,8 @@ class CAllUserCounter
 	): bool
 	{
 		global $CACHE_MANAGER;
-		$connection = \Bitrix\Main\Application::getConnection();
+
+		$connection = Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
 		$userId = (int)$userId;
@@ -1162,7 +1166,7 @@ class CAllUserCounter
 		// codes are never present in self::$counters and a per-code unset would be a
 		// no-op, leaving a stale grouped '**' badge for the rest of the request. Mirrors
 		// the canonical livefeed delete paths (ClearAll ALL_SITES / DeleteByCode).
-		if (self::$counters && isset(self::$counters[$userId]))
+		if (isset(self::$counters[$userId]))
 		{
 			unset(self::$counters[$userId]);
 		}
@@ -1178,7 +1182,7 @@ class CAllUserCounter
 			// remaining '**L*' rows, or an explicit '** => 0' per active site when the
 			// last unread post was just cleared (no rows left to rebuild the payload
 			// from) - so online clients drop the badge in realtime, without persisting
-			// zero rows. Same payload shape as the canonical feed-open clear
+			// zero rows. Same payload shape as the canonical feed-open clear.
 			// Clear($userId, '**', ..., bMultiple=true).
 			self::SendPullEvent($userId, self::LIVEFEED_CODE, true, true);
 		}
@@ -1198,7 +1202,7 @@ class CAllUserCounter
 		$pullMessage = Array();
 		$bPullEnabled = false;
 
-		$connection = \Bitrix\Main\Application::getConnection();
+		$connection = Application::getConnection();
 
 		$isLiveFeed = (
 			str_starts_with($code, self::LIVEFEED_CODE)
@@ -1216,7 +1220,7 @@ class CAllUserCounter
 
 			if (self::$isLiveFeedJobOn === false && self::CheckLiveMode())
 			{
-				$application = \Bitrix\Main\Application::getInstance();
+				$application = Application::getInstance();
 				$application && $application->addBackgroundJob([__CLASS__, 'sendLiveFeedPull']);
 
 				self::$isLiveFeedJobOn = true;
@@ -1245,7 +1249,7 @@ class CAllUserCounter
 			$strSQL = "
 				SELECT uc.USER_ID as CHANNEL_ID, uc.USER_ID, uc.SITE_ID, uc.CODE, uc.CNT
 				FROM b_user_counter uc
-				INNER JOIN b_user u ON u.ID = uc.USER_ID AND (CASE WHEN u.EXTERNAL_AUTH_ID IN ('" . implode("', '", \Bitrix\Main\UserTable::getExternalUserTypes()) . "') THEN 'Y' ELSE 'N' END) = 'N' AND u.LAST_ACTIVITY_DATE > ".$helper->addSecondsToDateTime('(-3600)')."
+				INNER JOIN b_user u ON u.ID = uc.USER_ID AND (CASE WHEN u.EXTERNAL_AUTH_ID IN ('" . implode("', '", UserTable::getExternalUserTypes()) . "') THEN 'Y' ELSE 'N' END) = 'N' AND u.LAST_ACTIVITY_DATE > ".$helper->addSecondsToDateTime('(-3600)')."
 				WHERE uc.CODE = '" . $code . "'";
 
 			$res = $DB->Query($strSQL);
@@ -1299,7 +1303,7 @@ class CAllUserCounter
 
 		$pullMessage = [];
 
-		$connection = \Bitrix\Main\Application::getConnection();
+		$connection = Application::getConnection();
 
 		$connection->lock('pull');
 
@@ -1318,7 +1322,7 @@ class CAllUserCounter
 			SELECT uc.USER_ID as CHANNEL_ID, uc.USER_ID, uc.SITE_ID, uc.CODE, uc.CNT
 			FROM b_user_counter uc
 			INNER JOIN b_user u ON u.ID = uc.USER_ID AND (CASE WHEN u.EXTERNAL_AUTH_ID IN ('"
-			. implode("', '", \Bitrix\Main\UserTable::getExternalUserTypes())
+			. implode("', '", UserTable::getExternalUserTypes())
 			. "') THEN 'Y' ELSE 'N' END) = 'N' AND u.LAST_ACTIVITY_DATE > "
 			.$helper->addSecondsToDateTime('(-3600)')."
 			WHERE uc.CODE LIKE '" . self::LIVEFEED_CODE . "%'

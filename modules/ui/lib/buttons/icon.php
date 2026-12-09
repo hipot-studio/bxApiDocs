@@ -89,4 +89,5 @@ abstract class Icon
 	public const CHATS = 'ui-btn-icon-chats';
 	public const CALENDAR_WITH_CHECKS = 'ui-btn-icon-calendar-with-checks';
 	public const EXCLAMATION = 'ui-btn-icon-exclamation';
+	public const VIBECODE = 'ui-btn-icon-vibecode';
 }

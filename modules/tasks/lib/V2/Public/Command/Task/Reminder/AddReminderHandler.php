@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Public\Command\Task\Reminder;
 
 use Bitrix\Tasks\V2\Internal\Entity\Task\Reminder;
+use Bitrix\Tasks\V2\Internal\Repository\ReminderReadRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\Task\ReminderService;
+use RuntimeException;
 
 class AddReminderHandler
 {
 	public function __construct(
 		private readonly ReminderService $reminderService,
+		private readonly ReminderReadRepositoryInterface $reminderReadRepository,
 	)
 	{
 
@@ -20,6 +23,8 @@ class AddReminderHandler
 	{
 		$id = $this->reminderService->add($command->reminder);
 
-		return $command->reminder->cloneWith(['id' => $id]);
+		return $this->reminderReadRepository->getById($id)
+			?? throw new RuntimeException('Failed to read saved reminder')
+		;
 	}
 }

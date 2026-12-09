@@ -6,10 +6,23 @@ namespace Bitrix\Bizproc\Internal\Entity\Debugger;
 
 use Bitrix\Bizproc\Internal\Entity\Debugger\Collections\DebugTraceCollection;
 use Bitrix\Bizproc\Internal\Entity\EntityInterface;
+use Bitrix\Main\ArgumentException;
+use Bitrix\Main\Web\Json;
 
 final class DebugSession implements EntityInterface
 {
+	public const TEST_RUN_SIDE_EFFECTS_METADATA_KEY = 'testRunSideEffects';
+	private const NODE_DATA_SOURCES_METADATA_KEY = '_nodeDataSources';
+	private const NODE_INPUT_TRACES_METADATA_KEY = '_nodeInputTraces';
+	public const NODE_TRACE_REVISION_METADATA_KEY = '_nodeTraceRevision';
+	private const START_FAILED_METADATA_KEY = '_startFailed';
+	private const START_FAILURE_CODE_METADATA_KEY = '_startFailureCode';
+	private const MAX_NODE_DATA_DOCUMENTS = 128;
+	private const MAX_NODE_INPUT_TRACES = 512;
+	private const MAX_METADATA_BYTES = 49152;
+
 	private ?int $id = null;
+	private ?array $nodeSnapshot = null;
 	private ?int $userId = null;
 	private ?int $debugId = null;
 	private ?DocumentId $documentId = null;
@@ -18,9 +31,13 @@ final class DebugSession implements EntityInterface
 	private ?Timestamp $startTime = null;
 	private ?Timestamp $endTime = null;
 	private array $metadata = [];
+	private bool $nodeDataSourceDocumentsCached = false;
+	private ?array $nodeDataSourceDocuments = null;
 	private Logs $logs;
 	private Metrics $metrics;
 	private DebugTraceCollection $traces;
+	/** @var array<int, DebugTrace> */
+	private array $nodeInputTraceUpdates = [];
 
 	private function __construct()
 	{
@@ -79,8 +96,26 @@ final class DebugSession implements EntityInterface
 
 		if (isset($props['metadata']) && is_array($props['metadata']))
 		{
-			$debug->metadata = $props['metadata'];
+			$debug->setMetadata($props['metadata']);
 		}
+
+		$logs = $props['logs'] ?? [];
+		if (!is_array($logs))
+		{
+			throw new ArgumentException('Logs must be an array of entries.', 'logs');
+		}
+		$debug->logs = Logs::fromArray($logs);
+
+		$metrics = $props['metrics'] ?? [];
+		if ($metrics instanceof Metrics)
+		{
+			$metrics = $metrics->toArray();
+		}
+		if (!is_array($metrics))
+		{
+			throw new ArgumentException('Metrics must be an array of entries.', 'metrics');
+		}
+		$debug->metrics = Metrics::fromArray($metrics);
 
 		return $debug;
 	}
@@ -133,6 +168,14 @@ final class DebugSession implements EntityInterface
 		$debug->documentId = $documentId;
 		$debug->templateId = $templateId;
 		$debug->startTime = Timestamp::now();
+		$debug->setMetadata([
+			self::NODE_DATA_SOURCES_METADATA_KEY => [
+				'version' => 1,
+				'complete' => true,
+				'documents' => [],
+			],
+		]);
+		$debug->addNodeDataSourceDocument($documentId->toArray());
 
 		return $debug;
 	}
@@ -217,6 +260,30 @@ final class DebugSession implements EntityInterface
 		return $this->endTime;
 	}
 
+	public function getNodeSnapshot(): ?array
+	{
+		return $this->nodeSnapshot;
+	}
+
+	public function setNodeSnapshot(?array $snapshot): self
+	{
+		$this->nodeSnapshot = $snapshot;
+
+		return $this;
+	}
+
+	public function markStartFailed(): void
+	{
+		$this->metadata[self::START_FAILED_METADATA_KEY] = true;
+		$this->metadata[self::START_FAILURE_CODE_METADATA_KEY] = 'start_failed';
+		$this->invalidateNodeDataSourceDocuments();
+	}
+
+	public function isStartFailed(): bool
+	{
+		return ($this->metadata[self::START_FAILED_METADATA_KEY] ?? false) === true;
+	}
+
 	public function getMetadata(): array
 	{
 		return $this->metadata;
@@ -225,14 +292,247 @@ final class DebugSession implements EntityInterface
 	public function setMetadata(array $metadata): self
 	{
 		$this->metadata = $metadata;
+		$this->invalidateNodeDataSourceDocuments();
 
 		return $this;
+	}
+
+	/** Sources are only extended when the entire historical provenance was already known. */
+	public function addNodeDataSourceDocument(array $documentId): void
+	{
+		if (!$this->canCollectNodeData())
+		{
+			return;
+		}
+
+		$documents = $this->getNodeDataSourceDocuments();
+		if ($documents === null)
+		{
+			return;
+		}
+
+		try
+		{
+			$documentId = self::normalizeSourceDocumentId($documentId);
+			if (in_array($documentId, $documents, true))
+			{
+				return;
+			}
+
+			if (count($documents) >= self::MAX_NODE_DATA_DOCUMENTS)
+			{
+				$this->metadata[self::NODE_DATA_SOURCES_METADATA_KEY]['stopped'] = true;
+				$this->invalidateNodeDataSourceDocuments();
+
+				return;
+			}
+
+			$documents[] = $documentId;
+			$this->metadata[self::NODE_DATA_SOURCES_METADATA_KEY]['documents'] = $documents;
+			if (self::metadataSize($this->metadata) > self::MAX_METADATA_BYTES)
+			{
+				array_pop($documents);
+				$this->metadata[self::NODE_DATA_SOURCES_METADATA_KEY]['documents'] = $documents;
+				$this->metadata[self::NODE_DATA_SOURCES_METADATA_KEY]['stopped'] = true;
+			}
+			$this->invalidateNodeDataSourceDocuments();
+		}
+		catch (\Throwable)
+		{
+			$this->metadata[self::NODE_DATA_SOURCES_METADATA_KEY] = [
+				'version' => 1,
+				'complete' => false,
+				'documents' => [],
+			];
+			$this->invalidateNodeDataSourceDocuments();
+		}
+	}
+
+	public function canCollectNodeData(): bool
+	{
+		return !$this->isTestRun()
+			&& ($this->metadata[self::NODE_DATA_SOURCES_METADATA_KEY]['stopped'] ?? false) !== true
+			&& $this->getNodeDataSourceDocuments() !== null;
+	}
+
+	private static function metadataSize(array $metadata): int
+	{
+		$revision = $metadata[self::NODE_TRACE_REVISION_METADATA_KEY] ?? null;
+		if (is_string($revision) && preg_match('/^[a-f0-9]{32}$/D', $revision) === 1)
+		{
+			unset($metadata[self::NODE_TRACE_REVISION_METADATA_KEY]);
+		}
+		if (($metadata[self::NODE_DATA_SOURCES_METADATA_KEY]['stopped'] ?? false) === true)
+		{
+			unset($metadata[self::NODE_DATA_SOURCES_METADATA_KEY]['stopped']);
+		}
+
+		return strlen(Json::encode($metadata));
+	}
+
+	/** @return list<array{string, string, string}>|null Null means historical sources are unproven. */
+	public function getNodeDataSourceDocuments(): ?array
+	{
+		if (!$this->nodeDataSourceDocumentsCached)
+		{
+			$this->nodeDataSourceDocuments = $this->loadNodeDataSourceDocuments();
+			$this->nodeDataSourceDocumentsCached = true;
+		}
+
+		return $this->nodeDataSourceDocuments;
+	}
+
+	private function invalidateNodeDataSourceDocuments(): void
+	{
+		$this->nodeDataSourceDocumentsCached = false;
+		$this->nodeDataSourceDocuments = null;
+	}
+
+	private function loadNodeDataSourceDocuments(): ?array
+	{
+		$sources = $this->metadata[self::NODE_DATA_SOURCES_METADATA_KEY] ?? null;
+		if (
+			!is_array($sources)
+			|| ($sources['version'] ?? null) !== 1
+			|| ($sources['complete'] ?? null) !== true
+			|| !is_array($sources['documents'] ?? null)
+			|| count($sources['documents']) > self::MAX_NODE_DATA_DOCUMENTS
+		)
+		{
+			return null;
+		}
+
+		try
+		{
+			if (self::metadataSize($this->metadata) > self::MAX_METADATA_BYTES)
+			{
+				return null;
+			}
+
+			$documents = [];
+			foreach ($sources['documents'] as $document)
+			{
+				if (!is_array($document))
+				{
+					return null;
+				}
+
+				$document = self::normalizeSourceDocumentId($document);
+				if (!in_array($document, $documents, true))
+				{
+					$documents[] = $document;
+				}
+			}
+
+			return $documents;
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+	}
+
+	private static function normalizeSourceDocumentId(array $document): array
+	{
+		if (array_keys($document) !== [0, 1, 2])
+		{
+			throw new ArgumentException('Invalid trace source document');
+		}
+		foreach ($document as $part)
+		{
+			if (!is_string($part) && !is_int($part))
+			{
+				throw new ArgumentException('Invalid trace source document');
+			}
+		}
+
+		return \CBPHelper::parseDocumentId($document);
+	}
+
+	/** An input trace may have been flushed before a later property consumption updates it. */
+	public function queueNodeInputTraceUpdate(DebugTrace $trace): void
+	{
+		$this->nodeInputTraceUpdates[spl_object_id($trace)] = $trace;
+	}
+
+	/** @return array<int, DebugTrace> */
+	public function getNodeInputTraceUpdates(): array
+	{
+		return $this->nodeInputTraceUpdates;
+	}
+
+	public function clearNodeInputTraceUpdates(): void
+	{
+		$this->nodeInputTraceUpdates = [];
+	}
+
+	public function getNodeInputTraceId(string $name): ?int
+	{
+		$id = $this->metadata[self::NODE_INPUT_TRACES_METADATA_KEY][$name] ?? null;
+
+		return is_int($id) && $id > 0 ? $id : null;
+	}
+
+	public function rememberNodeInputTraceId(string $name, int $id): void
+	{
+		$metadata = $this->metadata;
+		$bindings = $metadata[self::NODE_INPUT_TRACES_METADATA_KEY] ?? [];
+		if (!is_array($bindings) || (count($bindings) >= self::MAX_NODE_INPUT_TRACES && !isset($bindings[$name])))
+		{
+			return;
+		}
+
+		$bindings[$name] = $id;
+		$metadata[self::NODE_INPUT_TRACES_METADATA_KEY] = $bindings;
+		if (self::metadataSize($metadata) <= self::MAX_METADATA_BYTES)
+		{
+			$this->metadata = $metadata;
+			$this->invalidateNodeDataSourceDocuments();
+		}
+	}
+
+	public function forgetNodeInputTrace(string $name, ?DebugTrace $trace = null): void
+	{
+		unset($this->metadata[self::NODE_INPUT_TRACES_METADATA_KEY][$name]);
+		$this->invalidateNodeDataSourceDocuments();
+		if ($trace?->isNew())
+		{
+			unset($this->nodeInputTraceUpdates[spl_object_id($trace)]);
+		}
 	}
 
 	/** A test run of the designer {@see \Bitrix\Bizproc\Public\Service\TestRun\TestRunService}. */
 	public function isTestRun(): bool
 	{
 		return ($this->metadata['testRun'] ?? false) === true;
+	}
+
+	public function usesTestRunSideEffectsPolicy(): bool
+	{
+		return $this->isTestRun()
+			&& ($this->metadata[self::TEST_RUN_SIDE_EFFECTS_METADATA_KEY] ?? false) === true;
+	}
+
+	/** @return string[] the delays the process of the run waits in, as its last save has left them */
+	public function getWaitingBlockIds(): array
+	{
+		return array_map('strval', (array)($this->metadata['waitingBlockIds'] ?? []));
+	}
+
+	/** @param array<string|int> $blockIds */
+	public function setWaitingBlockIds(array $blockIds): self
+	{
+		if ($blockIds === [])
+		{
+			unset($this->metadata['waitingBlockIds']);
+		}
+		else
+		{
+			$this->metadata['waitingBlockIds'] = array_values(array_map('strval', $blockIds));
+		}
+		$this->invalidateNodeDataSourceDocuments();
+
+		return $this;
 	}
 
 	public function getLogs(): Logs
@@ -274,11 +574,29 @@ final class DebugSession implements EntityInterface
 			'start_time' => $this->startTime?->getValue(),
 			'end_time' => $this->endTime?->getValue(),
 			'duration' => $this->getDuration(),
-			'metadata' => $this->metadata,
-			'logs' => $this->logs->toArray(),
-			'metrics' => $this->metrics,
-			'traces' => $this->traces->toArray(),
+			'metadata' => $this->getPublicMetadata(),
+			'logs' => $this->usesTestRunSideEffectsPolicy() ? [] : $this->logs->toArray(),
+			'metrics' => $this->usesTestRunSideEffectsPolicy() ? [] : $this->metrics,
+			'traces' => $this->usesTestRunSideEffectsPolicy() ? [] : $this->traces->toArray(),
 		];
+	}
+
+	private function getPublicMetadata(): array
+	{
+		if (!$this->usesTestRunSideEffectsPolicy())
+		{
+			$metadata = $this->metadata;
+			unset($metadata[self::NODE_DATA_SOURCES_METADATA_KEY], $metadata[self::NODE_INPUT_TRACES_METADATA_KEY]);
+			unset($metadata[self::NODE_TRACE_REVISION_METADATA_KEY]);
+			unset($metadata[self::START_FAILED_METADATA_KEY], $metadata[self::START_FAILURE_CODE_METADATA_KEY]);
+
+			return $metadata;
+		}
+
+		return array_intersect_key($this->metadata, array_flip([
+			'testRun', self::TEST_RUN_SIDE_EFFECTS_METADATA_KEY,
+			'draftId', 'draftRevision',
+		]));
 	}
 
 	public function getDuration(): float
@@ -291,6 +609,13 @@ final class DebugSession implements EntityInterface
 		}
 
 		return $this->endTime->getValue() - $startValue;
+	}
+
+	public function setTraces(DebugTraceCollection $traces): self
+	{
+		$this->traces = $traces;
+
+		return $this;
 	}
 
 	public function getTraces(): DebugTraceCollection

@@ -6,6 +6,9 @@ namespace Bitrix\Tasks\V2\Internal\Access\Tracking\Elapsed\Rule;
 
 use Bitrix\Main\Access\AccessibleItem;
 use Bitrix\Main\Access\Rule\AbstractRule;
+use Bitrix\Tasks\Access\ActionDictionary;
+use Bitrix\Tasks\Access\TaskAccessController;
+use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Access\Tracking\Elapsed\ElapsedTimeAccessController;
 use Bitrix\Tasks\V2\Internal\Access\Tracking\Elapsed\ElapsedTimeModel;
 
@@ -30,6 +33,14 @@ class ElapsedTimeUpdateRule extends AbstractRule
 			return false;
 		}
 
+		$taskId = $item->getTaskId();
+		if ($taskId <= 0 || !$this->canReadTask($taskId))
+		{
+			$this->controller->addError(static::class, 'No permission to update elapsed time entry');
+
+			return false;
+		}
+
 		if ($this->user->isAdmin())
 		{
 			return true;
@@ -43,5 +54,18 @@ class ElapsedTimeUpdateRule extends AbstractRule
 		$this->controller->addError(static::class, 'No permission to update elapsed time entry');
 
 		return false;
+	}
+
+	protected function canReadTask(int $taskId): bool
+	{
+		$userId = $this->user->getUserId();
+		$preloader = Container::getInstance()->getTaskModelPreloader();
+		if (!$preloader->isLoaded($taskId))
+		{
+			$preloader->preloadTasks([$taskId]);
+		}
+
+		return $preloader->isLoadedAndExists($taskId)
+			&& TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_READ, $taskId);
 	}
 }

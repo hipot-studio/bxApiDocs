@@ -23,6 +23,23 @@ interface DebugSessionServiceInterface
 
 	public function findDebugSession(): ?DebugSession;
 
+	/** @return array{name: string, title: string, note: string}|null */
+	public function sanitizeTestRunTrackingForWorkflow(
+		string $workflowId,
+		int $type,
+		string $name,
+		string $title,
+		string $note,
+	): ?array;
+
+	public function recordUnexpectedThrowable(
+		\Throwable $throwable,
+		string $source,
+		?string $confirmedNode = null,
+	): void;
+
+	public function hasRecordedThrowable(DebugSession $session): bool;
+
 	public function addTrace(
 		TraceType $type,
 		string $key,

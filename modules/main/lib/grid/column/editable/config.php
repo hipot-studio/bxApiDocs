@@ -13,6 +13,7 @@ class Config
 	private string $type;
 	private ?string $placeholder;
 	private ?bool $disabled;
+	private bool $allowLineBreaks = false;
 
 	/**
 	 * @see \Bitrix\Main\Grid\Editor\Types
@@ -88,6 +89,33 @@ class Config
 	}
 
 	/**
+	 * Sets whether the textarea allows line breaks.
+	 *
+	 * @param bool $value
+	 *
+	 * @return self
+	 */
+	public function setAllowLineBreaks(bool $value): self
+	{
+		if ($this->getType() === Types::TEXTAREA)
+		{
+			$this->allowLineBreaks = $value;
+		}
+
+		return $this;
+	}
+
+	/**
+	 * Returns whether the textarea allows line breaks.
+	 *
+	 * @return bool
+	 */
+	public function getAllowLineBreaks(): bool
+	{
+		return $this->getType() === Types::TEXTAREA && $this->allowLineBreaks;
+	}
+
+	/**
 	 * Config for JS class `BX.Grid.InlineEditor`
 	 *
 	 * @return array
@@ -108,6 +136,11 @@ class Config
 		if (isset($this->disabled))
 		{
 			$result['DISABLED'] = $this->disabled;
+		}
+
+		if ($this->getAllowLineBreaks())
+		{
+			$result['ALLOW_LINE_BREAKS'] = true;
 		}
 
 		return $result;

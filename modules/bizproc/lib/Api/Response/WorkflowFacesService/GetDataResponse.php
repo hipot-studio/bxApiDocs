@@ -77,6 +77,27 @@ final class GetDataResponse extends Result
 		return $tasksUserIds[(string)$taskId] ?? [];
 	}
 
+	/**
+	 * @param array<int, array<int, 'yes'|'no'>> $autoDecisions the decisions of the automation by task and
+	 *     performer, for the shown avatars only
+	 */
+	public function setTasksAutoDecisions(array $autoDecisions): self
+	{
+		$this->data['tasksAutoDecisions'] = $autoDecisions;
+
+		return $this;
+	}
+
+	/**
+	 * @return array<int, 'yes'|'no'>
+	 */
+	public function getTaskAutoDecisions(int $taskId): array
+	{
+		$autoDecisions = $this->data['tasksAutoDecisions'][$taskId] ?? [];
+
+		return is_array($autoDecisions) ? $autoDecisions : [];
+	}
+
 	public function setAuthorId(int $authorId): self
 	{
 		$this->data['authorId'] = $authorId;

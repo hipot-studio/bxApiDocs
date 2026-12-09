@@ -60,14 +60,26 @@ class CSaleHelper
 	 * @param $arField
 	 * @param $fieldName
 	 * @param $formName
+	 * @param string $controlId id of the control; empty keeps the markup without id
 	 * @return string
 	 * @deprecated
 	 */
-	public static function getAdminHtml($fieldId, $arField, $fieldName, $formName)
+	public static function getAdminHtml($fieldId, $arField, $fieldName, $formName, string $controlId = '')
 	{
 		$arField["VALUE"] = CSaleDeliveryHelper::getConfValue($arField);
 		$resultHtml = '';
 		$name = htmlspecialcharsbx($fieldName.($fieldId <> '' ? '['.$fieldId.']' : ''));
+
+		$idAttribute = '';
+		if ($controlId !== '' && self::isAdminControlLabelable($arField['TYPE'] ?? ''))
+		{
+			$idAttribute = 'id="'.htmlspecialcharsbx($controlId).'" ';
+			if (isset($arField['MCS_ID']))
+			{
+				$titleId = self::getAdminMultilineTitleId($fieldName, $arField['MCS_ID']);
+				$idAttribute .= 'aria-labelledby="'.htmlspecialcharsbx($titleId).'" ';
+			}
+		}
 
 		if(isset($arField['PRE_TEXT']))
 			$resultHtml = $arField['PRE_TEXT'].' ';
@@ -87,6 +99,7 @@ class CSaleHelper
 
 				$resultHtml .= '<input '.
 									'type="checkbox" '.
+									$idAttribute.
 									'name="'.$name.'" '.
 									'value="Y" '.
 									($arField["VALUE"] == "Y" ? "checked=\"checked\"" : "");
@@ -132,6 +145,7 @@ class CSaleHelper
 
 				$resultHtml .= '<input '.
 									'type="password" '.
+									$idAttribute.
 									'name="'.$name.'" '.
 									'value="'.htmlspecialcharsbx($arField["VALUE"]).'" />';
 
@@ -139,7 +153,7 @@ class CSaleHelper
 
 			case "DROPDOWN":
 
-				$resultHtml .= '<select name="'.$name.'" ';
+				$resultHtml .= '<select '.$idAttribute.'name="'.$name.'" ';
 
 				if(isset($arField['ONCHANGE']))
 					$resultHtml .= ' onchange = "'.$arField['ONCHANGE'].'"';
@@ -160,7 +174,7 @@ class CSaleHelper
 			break;
 
 			case "MULTISELECT":
-				$resultHtml .= '<select name="'.$name.'" multiple="multiple">';
+				$resultHtml .= '<select '.$idAttribute.'name="'.$name.'" multiple="multiple">';
 
 				foreach ($arField["VALUES"] as $value => $title)
 					$resultHtml .= '<option '.
@@ -186,6 +200,7 @@ class CSaleHelper
 
 			default:
 				$resultHtml .= '<input type="text"'.
+									($idAttribute !== '' ? ' '.$idAttribute : '').
 									'name="'.$name.'" '.
 									'value="'.htmlspecialcharsbx($arField["VALUE"]).'" '.
 									(isset($arField["SIZE"]) ? 'size="'.$arField["SIZE"].'"' : '').
@@ -202,7 +217,40 @@ class CSaleHelper
 		return $resultHtml;
 	}
 
-	public static function getAdminMultilineControl($arMultiControlQuery)
+	/**
+	 * Id for the control of getAdminHtml() built from the name of the field.
+	 *
+	 * @param string $fieldName
+	 * @param string|int $fieldId
+	 * @return string
+	 */
+	public static function getAdminControlId($fieldName, $fieldId): string
+	{
+		$id = preg_replace('/[^A-Za-z0-9_-]+/', '_', $fieldName.'_'.$fieldId);
+
+		return trim($id, '_');
+	}
+
+	private static function getAdminMultilineTitleId($fieldName, $multiControlId): string
+	{
+		return self::getAdminControlId($fieldName, $multiControlId).'_title';
+	}
+
+	private static function isAdminControlLabelable($type): bool
+	{
+		return !in_array(
+			$type,
+			['TEXT_RO', 'RADIO', 'SECTION', 'TEXT_CENTERED', 'MULTI_CONTROL_STRING', 'CUSTOM'],
+			true
+		);
+	}
+
+	/**
+	 * @param array $arMultiControlQuery
+	 * @param string $fieldName name of the fields passed to getAdminHtml(); empty keeps the title without id
+	 * @return string
+	 */
+	public static function getAdminMultilineControl($arMultiControlQuery, string $fieldName = '')
 	{
 		$resultHtml = '';
 
@@ -213,16 +261,31 @@ class CSaleHelper
 			if(isset($arMultiControlQuery[$key]['ITEMS']) && isset($arMultiControlQuery[$key]['CONFIG']))
 			{
 				$multiHtml = implode(' ', $arMultiControlQuery[$key]['ITEMS']);
-				$resultHtml = self::wrapAdminHtml($multiHtml, $arMultiControlQuery[$key]['CONFIG']);
+				$titleId = $fieldName !== '' ? self::getAdminMultilineTitleId($fieldName, $key) : '';
+				$resultHtml = self::wrapAdminHtml($multiHtml, $arMultiControlQuery[$key]['CONFIG'], '', $titleId);
 			}
 		}
 
 		return $resultHtml;
 	}
 
-	public static function wrapAdminHtml($controlHtml, &$arConfig)
+	/**
+	 * @param string $controlHtml
+	 * @param array $arConfig
+	 * @param string $controlId id given to getAdminHtml(); the title becomes its label
+	 * @param string $titleId id of the title cell, for controls labelled by it
+	 * @return string
+	 */
+	public static function wrapAdminHtml($controlHtml, &$arConfig, string $controlId = '', string $titleId = '')
 	{
 		$wrapHtml = '';
+
+		$title = htmlspecialcharsbx($arConfig["TITLE"]).':';
+		if ($controlId !== '' && self::isAdminControlLabelable($arConfig['TYPE'] ?? ''))
+		{
+			$title = '<label for="'.htmlspecialcharsbx($controlId).'">'.$title.'</label>';
+		}
+		$titleIdAttribute = $titleId !== '' ? ' id="'.htmlspecialcharsbx($titleId).'"' : '';
 
 		$tdStyle = isset($arConfig["TOP_LINE"]) && $arConfig["TOP_LINE"] == "Y" ? ' border-top: 1px solid #DDDDDD;' : '';
 
@@ -248,7 +311,7 @@ class CSaleHelper
 
 			default:
 				$wrapHtml .=	'<tr>'.
-									'<td style="'.$tdStyle.'" class="field-name"'.(($arConfig["TYPE"] == "MULTISELECT") ? ' valign="top"' : '').' width="40%" align="right">'.htmlspecialcharsbx($arConfig["TITLE"]).':</td>'.
+									'<td style="'.$tdStyle.'" class="field-name"'.(($arConfig["TYPE"] == "MULTISELECT") ? ' valign="top"' : '').' width="40%" align="right"'.$titleIdAttribute.'>'.$title.'</td>'.
 									'<td style="'.$tdStyle.'" valign="top" width="60%">'.
 										$controlHtml.
 									'</td>'.

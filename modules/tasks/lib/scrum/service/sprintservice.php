@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\Tasks\Scrum\Service;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Error;
 use Bitrix\Main\Errorable;
@@ -40,11 +41,13 @@ class SprintService implements Errorable
 	const ERROR_COULD_NOT_READ_LAST_COMPLETED_SPRINT = 'TASKS_SS_14';
 	const ERROR_COULD_NOT_READ_SPRINT_BY_ID = 'TASKS_SS_15';
 
+	private const START_LOCK_PREFIX = 'tasks_scrum_sprint_start_';
+	private const START_LOCK_TIMEOUT = 5;
+	private const SORT_VALIDATION_CHUNK_SIZE = 300;
+
 	protected $errorCollection;
 
 	private $userId;
-
-	private static $allowedActions = [];
 
 	public function __construct(int $userId = 0)
 	{
@@ -62,6 +65,8 @@ class SprintService implements Errorable
 			if ($result->isSuccess())
 			{
 				$sprint->setId($result->getId());
+
+				EntityService::drop($sprint->getId());
 
 				if ($pushService)
 				{
@@ -94,6 +99,8 @@ class SprintService implements Errorable
 
 			if ($result->isSuccess())
 			{
+				EntityService::drop($sprint->getId());
+
 				if ($pushService)
 				{
 					$pushService->sendUpdateSprintEvent($sprint);
@@ -131,6 +138,10 @@ class SprintService implements Errorable
 		PushService $pushService = null
 	): EntityForm
 	{
+		$previousStatus = $sprint->getStatus();
+		$previousSort = $sprint->getSort();
+		$isStartInProgress = false;
+
 		try
 		{
 			$sprint->setStatus(EntityForm::SPRINT_ACTIVE);
@@ -216,6 +227,14 @@ class SprintService implements Errorable
 			));
 			$itemIds = $itemService->getItemIdsBySourceIds($completedTaskIds, [$sprint->getId()]);
 
+			// A task takes a stage of the sprint only while the sprint is active, so the status is
+			// stored before the tasks are placed on the board and taken back if the placement fails.
+			if (!$this->activateSprint($sprint))
+			{
+				return $sprint;
+			}
+			$isStartInProgress = true;
+
 			if ($taskIdsToAdd !== [] && !$kanbanService->addTasksToKanban(
 				$sprint->getId(),
 				$taskIdsToAdd,
@@ -223,6 +242,7 @@ class SprintService implements Errorable
 			))
 			{
 				$this->errorCollection->add($kanbanService->getErrors());
+				$this->restoreSprint($sprint, $previousStatus, $previousSort);
 
 				return $sprint;
 			}
@@ -246,51 +266,153 @@ class SprintService implements Errorable
 				if ($robotService->getErrors())
 				{
 					$this->errorCollection->add($robotService->getErrors());
+					$this->restoreSprint($sprint, $previousStatus, $previousSort);
 
 					return $sprint;
 				}
 			}
 
-			$result = EntityTable::update($sprint->getId(), $sprint->getFieldsToUpdateEntity());
+			// From here the start is complete: a failing notification must not undo it.
+			$isStartInProgress = false;
 
-			if ($result->isSuccess())
+			if ($pushService)
 			{
-				if ($pushService)
-				{
-					$pushService->sendUpdateSprintEvent($sprint);
-				}
+				$pushService->sendUpdateSprintEvent($sprint);
+			}
 
-				$events = GetModuleEvents('tasks', 'OnAfterSprintStart', true);
-				if (!empty($events))
+			$events = GetModuleEvents('tasks', 'OnAfterSprintStart', true);
+			if (!empty($events))
+			{
+				$boardedTaskIds = array_unique(array_merge($taskIds, $subTaskIds));
+				$tasksInfo = $taskService->getResponsibles($boardedTaskIds);
+				if (!$taskService->getErrors())
 				{
-					$boardedTaskIds = array_unique(array_merge($taskIds, $subTaskIds));
-					$tasksInfo = $taskService->getResponsibles($boardedTaskIds);
-					if (!$taskService->getErrors())
+					$params = $this->buildSprintEventParams('OnAfterSprintStart', $sprint, $tasksInfo);
+					foreach ($events as $event)
 					{
-						$params = $this->buildSprintEventParams('OnAfterSprintStart', $sprint, $tasksInfo);
-						foreach ($events as $event)
+						try
 						{
-							try
-							{
-								ExecuteModuleEventEx($event, [$params]);
-							}
-							catch (\Throwable $eventException)
-							{
-								LogFacade::logThrowable($eventException);
-							}
+							ExecuteModuleEventEx($event, [$params]);
+						}
+						catch (\Throwable $eventException)
+						{
+							LogFacade::logThrowable($eventException);
 						}
 					}
 				}
 			}
-			else
+		}
+		catch (\Throwable $throwable)
+		{
+			if ($isStartInProgress)
+			{
+				$this->restoreSprint($sprint, $previousStatus, $previousSort);
+			}
+
+			// A programming error keeps its stack: only a domain exception becomes a start error.
+			if (!$throwable instanceof \Exception)
+			{
+				throw $throwable;
+			}
+
+			$this->errorCollection->setError(
+				new Error($throwable->getMessage(), self::ERROR_COULD_NOT_START_SPRINT)
+			);
+		}
+
+		return $sprint;
+	}
+
+	/**
+	 * Activation is serialized per group: two starts can both pass the early check of the active
+	 * sprint, and only the request that stores the status may roll it back later.
+	 */
+	private function activateSprint(EntityForm $sprint): bool
+	{
+		$connection = Application::getConnection();
+		$lockName = self::START_LOCK_PREFIX . $sprint->getGroupId();
+
+		if (!$connection->lock($lockName, self::START_LOCK_TIMEOUT))
+		{
+			$this->errorCollection->setError(
+				new Error(Loc::getMessage('TASKS_SCRUM_SPRINT_START_ALREADY_ERROR'))
+			);
+
+			return false;
+		}
+
+		try
+		{
+			if (
+				!$this->getActiveSprintByGroupId($sprint->getGroupId())->isEmpty()
+				|| !$this->isPlannedInStorage($sprint->getId())
+			)
 			{
 				$this->errorCollection->setError(
-					new Error(
-						implode('; ', $result->getErrorMessages()),
-						self::ERROR_COULD_NOT_START_SPRINT
-					)
+					new Error(Loc::getMessage('TASKS_SCRUM_SPRINT_START_ALREADY_ERROR'))
 				);
+
+				return false;
 			}
+
+			return $this->storeSprint($sprint);
+		}
+		finally
+		{
+			$connection->unlock($lockName);
+		}
+	}
+
+	private function isPlannedInStorage(int $sprintId): bool
+	{
+		return $this->getStoredStatus($sprintId) === EntityForm::SPRINT_PLANNED;
+	}
+
+	private function getStoredStatus(int $sprintId): ?string
+	{
+		$row = EntityTable::getRow([
+			'select' => ['STATUS'],
+			'filter' => ['=ID' => $sprintId],
+		]);
+
+		return is_array($row) ? (string)$row['STATUS'] : null;
+	}
+
+	private function storeSprint(EntityForm $sprint): bool
+	{
+		$result = EntityTable::update($sprint->getId(), $sprint->getFieldsToUpdateEntity());
+		if (!$result->isSuccess())
+		{
+			$this->setErrors($result, self::ERROR_COULD_NOT_START_SPRINT);
+
+			return false;
+		}
+
+		EntityService::drop($sprint->getId());
+
+		return true;
+	}
+
+	/**
+	 * Only the status stored by this start is taken back: a sprint completed meanwhile stays completed.
+	 */
+	private function restoreSprint(EntityForm $sprint, string $status, int $sort): void
+	{
+		$connection = Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$isRestored = false;
+
+		try
+		{
+			$connection->queryExecute(sprintf(
+				"UPDATE %s SET STATUS = '%s', SORT = %d WHERE ID = %d AND STATUS = '%s'",
+				EntityTable::getTableName(),
+				$helper->forSql($status),
+				$sort,
+				$sprint->getId(),
+				$helper->forSql(EntityForm::SPRINT_ACTIVE),
+			));
+			$isRestored = $connection->getAffectedRowsCount() === 1;
 		}
 		catch (\Exception $exception)
 		{
@@ -299,7 +421,32 @@ class SprintService implements Errorable
 			);
 		}
 
-		return $sprint;
+		EntityService::drop($sprint->getId());
+
+		if ($isRestored)
+		{
+			$sprint->setStatus($status);
+			$sprint->setSort($sort);
+
+			return;
+		}
+
+		$storedStatus = $this->getStoredStatus($sprint->getId());
+		if ($storedStatus !== null)
+		{
+			$sprint->setStatus($storedStatus);
+		}
+
+		LogFacade::log(
+			[
+				'operation' => 'restoreSprint',
+				'sprintId' => $sprint->getId(),
+				'groupId' => $sprint->getGroupId(),
+				'expectedStatus' => EntityForm::SPRINT_ACTIVE,
+				'storedStatus' => $storedStatus,
+			],
+			'TASKS_SCRUM_SYNC',
+		);
 	}
 
 	public function completeSprint(
@@ -314,6 +461,38 @@ class SprintService implements Errorable
 	{
 		try
 		{
+			$entity = null;
+			if ($targetEntityId !== 0)
+			{
+				if ($targetEntityId > 0)
+				{
+					$entity = $entityService->getEntityById($targetEntityId);
+				}
+
+				if (
+					$entity === null
+					|| $entity->isEmpty()
+					|| $entity->getGroupId() !== $sprint->getGroupId()
+					|| (
+						$entity->getEntityType() !== EntityForm::BACKLOG_TYPE
+						&& (
+							$entity->getEntityType() !== EntityForm::SPRINT_TYPE
+							|| $entity->getStatus() !== EntityForm::SPRINT_PLANNED
+						)
+					)
+				)
+				{
+					$this->errorCollection->setError(
+						new Error(
+							'Invalid sprint completion target',
+							self::ERROR_COULD_NOT_COMPLETE_SPRINT
+						)
+					);
+
+					return $sprint;
+				}
+			}
+
 			$sprint->setDateEnd(DateTime::createFromTimestamp(time()));
 			$sprint->setStatus(EntityForm::SPRINT_COMPLETED);
 			$sprint->setSort(0);
@@ -379,11 +558,7 @@ class SprintService implements Errorable
 				return $sprint;
 			}
 
-			if ($targetEntityId)
-			{
-				$entity = $entityService->getEntityById($targetEntityId);
-			}
-			else
+			if ($targetEntityId === 0)
 			{
 				$group = Workgroup::getById($sprint->getGroupId());
 
@@ -436,6 +611,8 @@ class SprintService implements Errorable
 
 			if ($result->isSuccess())
 			{
+				EntityService::drop($sprint->getId());
+
 				if ($pushService)
 				{
 					$pushService->sendUpdateSprintEvent($sprint);
@@ -863,6 +1040,8 @@ class SprintService implements Errorable
 
 			if ($result->isSuccess())
 			{
+				EntityService::drop($sprint->getId());
+
 				if ($pushService)
 				{
 					$pushService->sendRemoveSprintEvent($sprint);
@@ -887,7 +1066,151 @@ class SprintService implements Errorable
 		}
 	}
 
-	public function changeSort(array $sortInfo): void
+	/**
+	 * Checks the complete sorting package against the trusted group without writing.
+	 *
+	 * @param array $sortInfo
+	 * @param int $groupId
+	 * @return bool
+	 */
+	public function validateSortInfo(array $sortInfo, int $groupId): bool
+	{
+		try
+		{
+			if ($groupId <= 0)
+			{
+				throw new \InvalidArgumentException('Invalid sprint group');
+			}
+
+			foreach ($sortInfo as $sprintId => $info)
+			{
+				if (
+					!(is_int($sprintId) && $sprintId > 0)
+					&& !(
+						is_string($sprintId)
+						&& preg_match('/^[1-9][0-9]*$/D', $sprintId)
+						&& (string)(int)$sprintId === $sprintId
+					)
+				)
+				{
+					throw new \InvalidArgumentException('Invalid sprint ID');
+				}
+
+				if (!is_array($info) || !array_key_exists('sort', $info))
+				{
+					throw new \InvalidArgumentException('Invalid sprint sort info');
+				}
+			}
+
+			foreach (array_chunk(array_keys($sortInfo), self::SORT_VALIDATION_CHUNK_SIZE) as $sprintIds)
+			{
+				$sprints = EntityTable::getList([
+					'select' => ['ID'],
+					'filter' => [
+						'@ID' => $sprintIds,
+						'=GROUP_ID' => $groupId,
+						'=ENTITY_TYPE' => EntityForm::SPRINT_TYPE,
+					],
+				])->fetchAll();
+
+				if (count($sprints) !== count($sprintIds))
+				{
+					throw new \InvalidArgumentException('Sprint does not belong to the group');
+				}
+			}
+
+			return true;
+		}
+		catch (\Exception $exception)
+		{
+			$this->errorCollection->setError(
+				new Error($exception->getMessage(), self::ERROR_COULD_NOT_CHANGE_SORT)
+			);
+
+			return false;
+		}
+	}
+
+	public function changeSort(array $sortInfo, int $groupId): void
+	{
+		if (!$this->validateSortInfo($sortInfo, $groupId))
+		{
+			return;
+		}
+
+		$this->applySort($sortInfo, $groupId);
+	}
+
+	/**
+	 * The deferred operation retains only the strictly validated IDs and their group.
+	 */
+	public function prepareSortAfterRemoval(array $sortInfo, int $groupId): ?\Closure
+	{
+		if (!$this->validateSortInfo($sortInfo, $groupId))
+		{
+			return null;
+		}
+
+		foreach ($sortInfo as $sprintId => $info)
+		{
+			$sortInfo[$sprintId] = ['sort' => (is_numeric($info['sort']) ? (int)$info['sort'] : 0)];
+		}
+
+		return function (int $removedSprintId) use ($sortInfo, $groupId): void {
+			unset($sortInfo[$removedSprintId]);
+			$this->changeSortAfterRemoval($sortInfo, $groupId);
+		};
+	}
+
+	private function getSortSprints(array $sortInfo, int $groupId): array
+	{
+		$sprints = [];
+		foreach (array_chunk(array_keys($sortInfo), self::SORT_VALIDATION_CHUNK_SIZE) as $sprintIds)
+		{
+			$rows = EntityTable::getList([
+				'select' => ['ID', 'GROUP_ID', 'ENTITY_TYPE'],
+				'filter' => ['@ID' => $sprintIds],
+			])->fetchAll();
+			foreach ($rows as $sprint)
+			{
+				if ((int)$sprint['GROUP_ID'] !== $groupId || $sprint['ENTITY_TYPE'] !== EntityForm::SPRINT_TYPE)
+				{
+					throw new \InvalidArgumentException('Sprint does not belong to the group');
+				}
+				$sprints[] = $sprint;
+			}
+		}
+
+		return $sprints;
+	}
+
+	private function changeSortAfterRemoval(array $sortInfo, int $groupId): void
+	{
+		if (!$sortInfo)
+		{
+			return;
+		}
+
+		try
+		{
+			$existingSortInfo = [];
+			foreach ($this->getSortSprints($sortInfo, $groupId) as $sprint)
+			{
+				$sprintId = (int)$sprint['ID'];
+				$existingSortInfo[$sprintId] = $sortInfo[$sprintId];
+			}
+
+			$this->applySort($existingSortInfo, $groupId);
+		}
+		catch (\Exception $exception)
+		{
+			$this->errorCollection->setError(
+				new Error($exception->getMessage(), self::ERROR_COULD_NOT_CHANGE_SORT)
+			);
+		}
+	}
+
+	private function applySort(array $sortInfo, int $groupId): void
 	{
 		try
 		{
@@ -896,22 +1219,35 @@ class SprintService implements Errorable
 
 			foreach ($sortInfo as $sprintId => $info)
 			{
-				$sprintId = (is_numeric($sprintId) ? (int) $sprintId : 0);
-				if ($sprintId)
-				{
-					$sort = (is_numeric($info['sort']) ? (int) $info['sort'] : 0);
-					$sprintIds[] = $sprintId;
-					$whens[] = 'WHEN ID = '.$sprintId.' THEN '.$sort;
-				}
+				$sprintId = (int)$sprintId;
+				$sort = (is_numeric($info['sort']) ? (int) $info['sort'] : 0);
+				$sprintIds[] = $sprintId;
+				$whens[] = 'WHEN ID = '.$sprintId.' THEN '.$sort;
 			}
 
 			if ($sprintIds)
 			{
-				$expression = new SqlExpression('(CASE '.implode(' ', $whens).' END)');
+				$expression = new SqlExpression(
+					'(CASE WHEN GROUP_ID = ?i AND ENTITY_TYPE = ?s THEN (CASE '.implode(' ', $whens)
+					. ' END) ELSE SORT END)',
+					$groupId,
+					EntityForm::SPRINT_TYPE,
+				);
 
-				EntityTable::updateMulti($sprintIds, [
+				$result = EntityTable::updateMulti($sprintIds, [
 					'SORT' => $expression,
 				]);
+				if (!$result->isSuccess())
+				{
+					$this->setErrors($result, self::ERROR_COULD_NOT_CHANGE_SORT);
+
+					return;
+				}
+
+				foreach ($sprintIds as $sprintId)
+				{
+					EntityService::drop($sprintId);
+				}
 			}
 		}
 		catch (\Exception $exception)
@@ -1122,6 +1458,8 @@ class SprintService implements Errorable
 			;
 		}
 
+		$canManageSprint = $this->canManageSprint($this->userId, $sprint->getGroupId());
+
 		return [
 			'id' => $sprint->getId(),
 			'tmpId' => $sprint->getTmpId(),
@@ -1145,8 +1483,8 @@ class SprintService implements Errorable
 			'info' => $info->getInfoData(),
 			'isExactSearchApplied' => 'N',
 			'allowedActions' => [
-				'start' => $this->canStartSprint($this->userId, $sprint->getGroupId()),
-				'complete' => $this->canCompleteSprint($this->userId, $sprint->getGroupId()),
+				'start' => $canManageSprint,
+				'complete' => $canManageSprint,
 			],
 			'isShownContent' => (
 				($sprint->isShownContent($this->userId) && !$sprint->isCompletedSprint())
@@ -1158,77 +1496,35 @@ class SprintService implements Errorable
 
 	public function canStartSprint(int $userId, int $groupId): bool
 	{
-		if (!Loader::includeModule('socialnetwork'))
-		{
-			return false;
-		}
-
-		if ($userId === 0)
-		{
-			return false;
-		}
-
-		$key = $userId . $groupId;
-		if (
-			array_key_exists($key, self::$allowedActions)
-			&& self::$allowedActions[$key]
-		)
-		{
-			return self::$allowedActions[$key];
-		}
-
-		$userRoleInGroup = \CSocNetUserToGroup::getUserRole($userId, $groupId);
-
-		if (
-			$userRoleInGroup == SONET_ROLES_MODERATOR
-			|| $userRoleInGroup == SONET_ROLES_OWNER
-			|| \CSocNetUser::isCurrentUserModuleAdmin()
-		)
-		{
-			self::$allowedActions[$key] = true;
-		}
-		else
-		{
-			self::$allowedActions[$key] = false;
-		}
-
-		return self::$allowedActions[$key];
+		return $this->canManageSprint($userId, $groupId);
 	}
 
 	public function canCompleteSprint(int $userId, int $groupId): bool
+	{
+		return $this->canManageSprint($userId, $groupId);
+	}
+
+	public function canManageSprint(int $userId, int $groupId): bool
 	{
 		if (!Loader::includeModule('socialnetwork'))
 		{
 			return false;
 		}
 
-		if ($userId === 0)
+		if ($userId === 0 || $groupId === 0)
 		{
 			return false;
 		}
 
-		$key = $userId . $groupId;
-		if (self::$allowedActions[$key] ?? null)
-		{
-			return self::$allowedActions[$key];
-		}
-
 		$userRoleInGroup = \CSocNetUserToGroup::getUserRole($userId, $groupId);
 
-		if (
-			$userRoleInGroup == SONET_ROLES_MODERATOR
-			|| $userRoleInGroup == SONET_ROLES_OWNER
-			|| \CSocNetUser::isCurrentUserModuleAdmin()
-		)
-		{
-			self::$allowedActions[$key] = true;
-		}
-		else
-		{
-			self::$allowedActions[$key] = false;
-		}
-
-		return self::$allowedActions[$key];
+		return
+			(
+				$userId === (int)Util\User::getId()
+				&& \CSocNetUser::isCurrentUserModuleAdmin()
+			)
+			|| in_array($userRoleInGroup, [SONET_ROLES_MODERATOR, SONET_ROLES_OWNER], true)
+		;
 	}
 
 	public function getErrors()

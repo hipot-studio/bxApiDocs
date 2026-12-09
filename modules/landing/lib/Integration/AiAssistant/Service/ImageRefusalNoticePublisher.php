@@ -35,7 +35,7 @@ class ImageRefusalNoticePublisher
 				return;
 			}
 
-			$isSent = $bindingRow !== null && $this->send($bindingRow, $refusal['provider']);
+			$isSent = $bindingRow !== null && $this->send($bindingRow, $refusal['provider'], $generation);
 			$state->setImageNoticeStatus($isSent ? MarkupSiteState::NOTICE_SENT : MarkupSiteState::NOTICE_SKIPPED);
 		}
 		catch (\Throwable)
@@ -44,13 +44,20 @@ class ImageRefusalNoticePublisher
 		}
 	}
 
-	private function send(array $bindingRow, string $provider): bool
+	private function send(array $bindingRow, string $provider, Generation $generation): bool
 	{
 		try
 		{
+			$notice = new AiSiteChatNotice(AiSiteChatNotice::TYPE_IMAGES_REFUSED, providerName: $provider);
+			$entityId = AiSiteEditOrigin::getGenerationChatEntityId($generation);
+			if ($entityId !== null)
+			{
+				return $this->noticeService->notify((int)$bindingRow['USER_ID'], $entityId, $notice);
+			}
+
 			return $this->noticeService->notifyBinding(
 				$bindingRow,
-				new AiSiteChatNotice(AiSiteChatNotice::TYPE_IMAGES_REFUSED, providerName: $provider),
+				$notice,
 			);
 		}
 		catch (\Throwable)

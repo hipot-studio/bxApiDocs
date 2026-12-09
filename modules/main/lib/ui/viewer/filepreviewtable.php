@@ -93,9 +93,19 @@ final class FilePreviewTable extends DataManager
 
 		$query = self::query();
 		$filter = $query::filter()
-			->logic('or')
-				->whereNull('TOUCHED_AT')
-				->where('TOUCHED_AT', '<', $deathTime)
+			->where(
+				$query::filter()
+					->logic('or')
+					->whereNull('TOUCHED_AT')
+					->where('TOUCHED_AT', '<', $deathTime)
+			)
+			// rows with only the image left are kept, so they must not take the portion again
+			->where(
+				$query::filter()
+					->logic('or')
+					->whereNotNull('PREVIEW_ID')
+					->whereNull('PREVIEW_IMAGE_ID')
+			)
 		;
 
 		$files = self::getList([
@@ -106,13 +116,17 @@ final class FilePreviewTable extends DataManager
 
 		foreach ($files as $file)
 		{
-			$keepImage = isset($file['PREVIEW_IMAGE_ID']);
-
-			self::deleteContent($file, $keepImage);
-			if (!$keepImage)
+			if (isset($file['PREVIEW_IMAGE_ID']))
 			{
-				self::delete($file['ID']);
+				// the row is not marked as deleted: onFileDelete must still remove the image
+				\CFile::delete($file['PREVIEW_ID']);
+				self::update($file['ID'], ['PREVIEW_ID' => null]);
+
+				continue;
 			}
+
+			self::deleteContent($file);
+			self::delete($file['ID']);
 		}
 	}
 
@@ -168,18 +182,18 @@ final class FilePreviewTable extends DataManager
 			return;
 		}
 
-		$file = self::getRow([
+		// an older callback could put the view and the image of one file into separate rows
+		$files = self::getList([
+			'select' => ['ID', 'PREVIEW_ID', 'PREVIEW_IMAGE_ID'],
 			'filter' => [
 				'=FILE_ID' => $bfile['ID'],
-			]
+			],
 		]);
 
-		if (!$file)
+		foreach ($files as $file)
 		{
-			return;
+			self::deleteContent($file);
+			self::delete($file['ID']);
 		}
-
-		self::deleteContent($file);
-		self::delete($file['ID']);
 	}
 }

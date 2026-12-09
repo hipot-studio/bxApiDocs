@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\Tasks\Rest\Controllers;
 
+use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\UI\PageNavigation;
@@ -63,15 +64,13 @@ class Template extends Base
 			return $this->buildErrorResponse('Access denied');
 		}
 
-		if (
-			self::needsFullSaveCheck($fields)
-			&& !TemplateAccessController::can($currentUserId, ActionDictionary::ACTION_TEMPLATE_SAVE, null, $templateModel)
-		)
+		if (!$this->canSaveRegularTemplate($currentUserId, $templateModel, $fields))
 		{
 			return $this->buildErrorResponse('Access denied');
 		}
 
 		$params = $this->prepareWriteParams($params);
+		$params[\CTaskTemplates::SKIP_REPLICATION_VALIDATION] = true;
 
 		$templateManager = new \CTaskTemplates();
 		$result = $templateManager->Add($fields, $params);
@@ -98,8 +97,19 @@ class Template extends Base
 
 		$fields = $this->filterFields($fields);
 
-		$oldTemplate = \Bitrix\Tasks\Access\Model\TemplateModel::createFromId($templateId);
-		$newTemplate = TemplateModel::createFromArray($fields);
+		// the stored template is named by the id of the operation, so the request cannot pick another state
+		$oldTemplate = TemplateModel::createFromId($templateId);
+		$storedTemplate = \CTaskTemplates::GetByID($templateId, ['select' => ['ID', 'TPARAM_TYPE']])->Fetch();
+		$isNewUsersTemplate = self::isNewUsersType($storedTemplate ?: []);
+		if (!$isNewUsersTemplate)
+		{
+			$fields['CREATED_BY'] = $oldTemplate->getCreatedBy();
+		}
+
+		$newTemplate = TemplateModel::createFromArray(
+			$fields,
+			$oldTemplate instanceof TemplateModel ? $oldTemplate : null,
+		);
 		$isAccess = (new TemplateAccessController($currentUserId))->check(ActionDictionary::ACTION_TEMPLATE_SAVE, $oldTemplate, $newTemplate);
 		if (!$isAccess)
 		{
@@ -107,11 +117,18 @@ class Template extends Base
 		}
 
 		$params = $this->prepareWriteParams($params);
+		if (!$isNewUsersTemplate)
+		{
+			// The author stays as stored; passing CREATED_BY to the write would rewrite the member rows.
+			unset($fields['CREATED_BY']);
+		}
+
 		// The write must run as the user whose right was just checked, not as a user named by the client.
 		if ($currentUserId > 0)
 		{
 			$params['USER_ID'] = $currentUserId;
 		}
+		$params[\CTaskTemplates::SKIP_REPLICATION_VALIDATION] = true;
 
 		$templateManager = new \CTaskTemplates();
 		$result = $templateManager->Update($templateId, $fields, $params);
@@ -135,9 +152,14 @@ class Template extends Base
 	{
 		$currentUserId = CurrentUser::get()->getId();
 
-		if (!TemplateAccessController::can($currentUserId, ActionDictionary::ACTION_TEMPLATE_EDIT, $templateId))
+		if (!TemplateAccessController::can($currentUserId, ActionDictionary::ACTION_TEMPLATE_REMOVE, $templateId))
 		{
 			return false;
+		}
+
+		if (!TemplateAccessController::can($currentUserId, ActionDictionary::ACTION_TEMPLATE_EDIT, $templateId))
+		{
+			unset($params['UNSAFE_DELETE_ONLY']);
 		}
 
 		return \CTaskTemplates::Delete($templateId, $params);
@@ -149,7 +171,7 @@ class Template extends Base
 	 * @param array $params
 	 * @param PageNavigation $pageNavigation
 	 *
-	 * @return Response\DataType\Page
+	 * @return Response\DataType\Page|null
 	 * @throws \Bitrix\Main\NotImplementedException
 	 * @throws \Bitrix\Main\SystemException
 	 */
@@ -158,7 +180,16 @@ class Template extends Base
 		$params['limit'] = $pageNavigation->getLimit();
 		$params['offset'] = $pageNavigation->getOffset();
 
-		$result = TaskTemplate::find($params);
+		try
+		{
+			$result = TaskTemplate::find($params);
+		}
+		catch (ArgumentException)
+		{
+			$this->addError(new Error('Invalid template query parameters', 'INVALID_QUERY'));
+
+			return null;
+		}
 
 		$select = isset($params['select']) ? $params['select'] : null;
 
@@ -213,6 +244,8 @@ class Template extends Base
 			$fields['CREATED_BY'] = $userId;
 		}
 
+		$fields = self::normalizeReplicateFlag($fields);
+
 		foreach ($fields['ACCOMPLICES'] as $key => $value)
 		{
 			if (empty($value['ID']))
@@ -231,15 +264,13 @@ class Template extends Base
 			return $this->buildErrorResponse('Access denied');
 		}
 
-		if (
-			self::isNewUsersType($fields)
-			&& !TemplateAccessController::can($userId, ActionDictionary::ACTION_TEMPLATE_SAVE, null, $templateModel)
-		)
+		if (!$this->canSaveRegularTemplate($userId, $templateModel, $fields))
 		{
 			return $this->buildErrorResponse('Access denied');
 		}
 
 		$template = new \Bitrix\Tasks\Control\Template($userId);
+		$template->withSkipReplicationValidation();
 
 		try
 		{
@@ -268,25 +299,57 @@ class Template extends Base
 
 	private function canCreateTemplate(int $userId, TemplateModel $templateModel): bool
 	{
+		if (!TemplateAccessController::can($userId, ActionDictionary::ACTION_TEMPLATE_CREATE, null, $templateModel))
+		{
+			return false;
+		}
+
+		$baseTemplateId = (int)$templateModel->getParentId();
+		if (
+			$baseTemplateId > 0
+			&& !TemplateAccessController::can($userId, ActionDictionary::ACTION_TEMPLATE_READ, $baseTemplateId)
+		)
+		{
+			return false;
+		}
+
+		// a base template drops the task link in the model, so the parent task is checked only when it survives
+		$parentTaskId = (int)$templateModel->getParentTaskId();
+
 		return (
-			TemplateAccessController::can($userId, ActionDictionary::ACTION_TEMPLATE_CREATE, null, $templateModel)
-			&& (
-				$templateModel->getParentId() <= 0
-				|| TemplateAccessController::can(
-					$userId,
-					ActionDictionary::ACTION_TEMPLATE_READ,
-					$templateModel->getParentId(),
-				)
-			)
-			&& (
-				$templateModel->getParentTaskId() <= 0
-				|| TaskAccessController::can(
-					$userId,
-					ActionDictionary::ACTION_TASK_READ,
-					$templateModel->getParentTaskId(),
-				)
-			)
+			$parentTaskId <= 0
+			|| TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_READ, $parentTaskId)
 		);
+	}
+
+	/**
+	 * Regular and new-user templates require a save check of the whole composition.
+	 */
+	private function canSaveRegularTemplate(
+		int $userId,
+		TemplateModel $templateModel,
+		array $fields,
+	): bool
+	{
+		return (
+			(!$templateModel->isRegular() && !self::needsFullSaveCheck($fields))
+			|| TemplateAccessController::can($userId, ActionDictionary::ACTION_TEMPLATE_SAVE, null, $templateModel)
+		);
+	}
+
+	// The write drops the regular flag of a subtemplate and treats true as 'Y'; the access model must see the same.
+	private static function normalizeReplicateFlag(array $fields): array
+	{
+		if ((int)($fields['BASE_TEMPLATE_ID'] ?? 0) > 0)
+		{
+			$fields['REPLICATE'] = 'N';
+		}
+		elseif (($fields['REPLICATE'] ?? null) === true)
+		{
+			$fields['REPLICATE'] = 'Y';
+		}
+
+		return $fields;
 	}
 
 	private function tryAddAuthorAssignmentError(\CTaskTemplates $templateManager): bool

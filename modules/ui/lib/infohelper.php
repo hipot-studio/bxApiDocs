@@ -12,6 +12,7 @@ use Bitrix\Main\ModuleManager;
 use Bitrix\ImBot\Bot\Partner24;
 use Bitrix\Bitrix24;
 use Bitrix\Main\Web\Uri;
+use Bitrix\UI\Integration\Rest\MarketSubscription;
 
 /**
  * Class InfoHelper
@@ -62,6 +63,12 @@ class InfoHelper
 			'user_name' => $currentUser->getFirstName(),
 			'user_last_name' => $currentUser->getLastName(),
 		];
+
+		$marketSubscriptionEndTimestamp = MarketSubscription::getEndDateTimestamp();
+		if ($marketSubscriptionEndTimestamp !== null)
+		{
+			$parameters['market_subscription_end_date'] = $marketSubscriptionEndTimestamp;
+		}
 
 		if (Loader::includeModule('intranet'))
 		{

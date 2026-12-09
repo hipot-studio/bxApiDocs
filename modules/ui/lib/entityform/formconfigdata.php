@@ -15,6 +15,7 @@ class FormConfigData
 {
 	private const SETTINGS_ENTITY_FORM_SCOPE_KEY = 'entityFormScope';
 	private const SETTINGS_FORM_CONFIG_DATA_CLASS_KEY = 'formConfigData';
+	private const DEFAULT_PAGE_SIZE = 20;
 
 	public function __construct(
 		protected readonly string $navParamName,
@@ -47,11 +48,8 @@ class FormConfigData
 		$grid['COLUMNS'] = $this->getColumns();
 
 		$gridOptions = new Options($gridId);
-		$navParams = $gridOptions->getNavParams(['nPageSize' => 10]);
+		$navParams = $gridOptions->getNavParams(['nPageSize' => self::DEFAULT_PAGE_SIZE]);
 		$pageSize = (int)$navParams['nPageSize'];
-
-		$pageNavigation = new PageNavigation($this->navParamName);
-		$pageNavigation->allowAllRecords(false)->setPageSize($pageSize)->initFromUri();
 
 		$entityTypeId = $this->entityTypeId ?? null;
 
@@ -64,6 +62,18 @@ class FormConfigData
 		{
 			$list = [];
 		}
+
+		// Stable order keeps pages from overlapping; the record count must be set before initFromUri()
+		// so that the requested page is clamped to the existing ones.
+		ksort($list);
+		$pageNavigation = new PageNavigation($this->navParamName);
+		$pageNavigation
+			->allowAllRecords(false)
+			->setPageSize($pageSize)
+			->setRecordCount(count($list))
+			->initFromUri()
+		;
+		$list = array_slice($list, $pageNavigation->getOffset(), $pageNavigation->getLimit(), true);
 
 		$grid['ROWS'] = [];
 
@@ -93,7 +103,7 @@ class FormConfigData
 		$grid['PAGE_SIZES'] = [
 			['NAME' => '10', 'VALUE' => '10'], ['NAME' => '20', 'VALUE' => '20'], ['NAME' => '50', 'VALUE' => '50'],
 		];
-		$grid['DEFAULT_PAGE_SIZE'] = 20;
+		$grid['DEFAULT_PAGE_SIZE'] = self::DEFAULT_PAGE_SIZE;
 		$grid['SHOW_ROW_CHECKBOXES'] = true;
 		$grid['SHOW_CHECK_ALL_CHECKBOXES'] = false;
 		$grid['SHOW_ACTION_PANEL'] = true;

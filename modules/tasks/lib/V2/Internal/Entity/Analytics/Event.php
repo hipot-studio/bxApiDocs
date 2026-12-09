@@ -35,4 +35,7 @@ enum Event: string
 	case NotificationSent = 'notification_sent';
 	case PatternTaskCreate = 'pattern_task_create';
 	case TimeTracking = 'time_tracking';
+	case LinkTaskCreate = 'link_task_create';
+	case LinkTaskClick = 'link_task_click';
+	case LinkRemove = 'link_remove';
 }

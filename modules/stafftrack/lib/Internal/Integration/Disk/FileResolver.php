@@ -36,6 +36,38 @@ class FileResolver
 	}
 
 	/**
+	 * @param int[] $fileIds
+	 * @return list<array<string, mixed>>
+	 */
+	public function resolveReadable(array $fileIds, int $userId): array
+	{
+		if (empty($fileIds) || !Loader::includeModule('disk'))
+		{
+			return [];
+		}
+
+		$intFileIds = self::sanitizeIds($fileIds);
+		if (empty($intFileIds))
+		{
+			return [];
+		}
+
+		$diskFilesById = self::loadDiskFiles($intFileIds);
+
+		$files = [];
+		foreach ($intFileIds as $fileId)
+		{
+			$diskFile = $diskFilesById[$fileId] ?? null;
+			if (self::isAccessible($diskFile, $userId))
+			{
+				$files[] = $this->mapper->toArray($diskFile);
+			}
+		}
+
+		return $files;
+	}
+
+	/**
 	 * @param array $checkInsData
 	 * @param int $currentUserId
 	 * @return array<int, array>
@@ -141,6 +173,9 @@ class FileResolver
 		return $indexed;
 	}
 
+	/**
+	 * @phpstan-assert-if-true File $diskFile
+	 */
 	public static function isAccessible(?File $diskFile, int $userId): bool
 	{
 		if ($diskFile === null || $diskFile->isDeleted())

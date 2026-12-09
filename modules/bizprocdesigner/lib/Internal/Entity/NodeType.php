@@ -11,4 +11,5 @@ enum NodeType: string
 	case Operators = 'operators';
 	case Services = 'services';
 	case Tool = 'tool';
+	case Pool = 'pool';
 }

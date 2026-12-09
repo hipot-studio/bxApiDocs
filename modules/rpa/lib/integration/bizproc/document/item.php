@@ -12,6 +12,7 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\NotImplementedException;
 use Bitrix\Rpa\Driver;
 use Bitrix\Rpa\Integration\Bizproc\Automation\Factory;
+use Bitrix\Rpa\Integration\Bizproc\TaskManager;
 use Bitrix\Rpa\Model\ItemHistoryTable;
 use Bitrix\Rpa\Model\TypeTable;
 
@@ -469,6 +470,7 @@ class Item implements \IBPWorkflowDocument
 		$incremented = (isset($taskData['COUNTERS_INCREMENTED']) && is_array($taskData['COUNTERS_INCREMENTED'])) ? $taskData['COUNTERS_INCREMENTED'] : [];
 		$decremented = (isset($taskData['COUNTERS_DECREMENTED']) && is_array($taskData['COUNTERS_DECREMENTED'])) ? $taskData['COUNTERS_DECREMENTED'] : [];
 		$userIds = array_merge($incremented, $decremented);
+		TaskManager::cleanUserTotalIncompleteCounterCache($userIds);
 		foreach($userIds as $userId)
 		{
 			$isIncremented = in_array($userId, $incremented, true);

@@ -11,7 +11,7 @@ class Constraint extends BaseObject
 	 * If parameter $constraintName is not passed then current position should point to the name of the constraint.
 	 *
 	 * @param Tokenizer $tokenizer Tokens collection.
-	 * @param string $constraintName Optional name of the constraint.
+	 * @param string|false $constraintName Optional name of the constraint.
 	 *
 	 * @return Constraint
 	 */

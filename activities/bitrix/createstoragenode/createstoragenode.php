@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 use Bitrix\Bizproc\Public\Activity\Interface\ActivityContentBlockProviderInterface;
 use Bitrix\Bizproc\Public\Activity\Interface\ContentBlockScopeProducerInterface;
+use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
+use Bitrix\Bizproc\Public\Activity\Mixins\NodeFailureReporting;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Service\ManagedAgentResourceRegistry;
 use Bitrix\Bizproc\Internal\Exception\ErrorBuilder;
 use Bitrix\Bizproc\Internal\Exception\Exception;
 use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Bizproc\Activity\BaseActivity;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
@@ -40,8 +43,10 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
  * @property-write string Mode
  * @property-write ?string CreateErrorText
  */
-class CBPCreateStorageNode extends BaseActivity implements IBPConfigurableActivity, ActivityContentBlockProviderInterface, ContentBlockScopeProducerInterface
+class CBPCreateStorageNode extends BaseActivity implements IBPConfigurableActivity, ActivityContentBlockProviderInterface, ContentBlockScopeProducerInterface, NodeFailureReporter
 {
+	use NodeFailureReporting;
+
 	public function __construct($name)
 	{
 		parent::__construct($name);
@@ -91,10 +96,7 @@ class CBPCreateStorageNode extends BaseActivity implements IBPConfigurableActivi
 
 		if (empty($this->StorageTitle))
 		{
-			$error = ErrorMessage::EMPTY_PROP->getError([
-				'#PROPERTY#' => Loc::getMessage('BPCSN_DESCRIPTION_TITLE_FIELD_NAME') ?? '',
-			]);
-			$errors->setError($error);
+			$errors->setError(new Error(Loc::getMessage('BPCSN_NODE_TITLE_REQUIRED') ?? '', 'BPCSN_NODE_TITLE_REQUIRED'));
 
 			return $errors;
 		}
@@ -109,12 +111,17 @@ class CBPCreateStorageNode extends BaseActivity implements IBPConfigurableActivi
 		$result = $command->run();
 		if (!$result->isSuccess())
 		{
-			foreach ($result->getErrors() as $error)
+			// A failed create is a reported outcome of this node, not a failure of the node itself: the
+			// declared CreateErrorText output is what a template branches on, and a cancelled node stops the
+			// flow before anything can read it. Hence the failure is reported here instead of being returned.
+			$commandErrors = $result->getErrors();
+			$this->fail(array_shift($commandErrors));
+			foreach ($commandErrors as $error)
 			{
-				$errors->setError($error);
+				$this->logError($error->getMessage());
 			}
 
-			$this->CreateErrorText = $this->composeCreateErrorText($errors);
+			$this->CreateErrorText = $this->composeCreateErrorText($result->getErrorCollection());
 
 			return $errors;
 		}
@@ -139,10 +146,26 @@ class CBPCreateStorageNode extends BaseActivity implements IBPConfigurableActivi
 
 		if ((int)$storageId > 0 && !empty($this->SelectedFields))
 		{
-			$this->createStorageFields((int)$storageId, $fieldCodes, $errors);
+			$fieldErrors = new \Bitrix\Main\ErrorCollection();
+			$this->createStorageFields((int)$storageId, $fieldCodes, $fieldErrors);
+			if (!$fieldErrors->isEmpty())
+			{
+				$errors->setError(new Error(Loc::getMessage('BPCSN_NODE_FIELDS_FAILED') ?? '', 'BPCSN_NODE_FIELDS_FAILED'));
+				$errors->add($fieldErrors->getValues());
+			}
 		}
 
 		return $errors;
+	}
+
+	protected function getShownFailureCodes(): array
+	{
+		return ['BPCSN_NODE_TITLE_REQUIRED', 'BPCSN_NODE_FIELDS_FAILED'];
+	}
+
+	protected function getFailureMessage(): string
+	{
+		return Loc::getMessage('BPCSN_NODE_SAVE_FAILED') ?? 'Could not save storage';
 	}
 
 	/**

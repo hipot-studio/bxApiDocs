@@ -123,6 +123,7 @@ class GanttDependenceProvider extends AbstractRelationTaskProvider
 			'id',
 			'title',
 			'status',
+			'deadline',
 			'group',
 			'activityDate',
 			'changedDate',
@@ -144,7 +145,8 @@ class GanttDependenceProvider extends AbstractRelationTaskProvider
 		$map = [
 			'id' => 'ID',
 			'title' => 'TITLE',
-			'status' => 'STATUS',
+			'status' => 'REAL_STATUS',
+			'deadline' => 'DEADLINE',
 			'group' => 'GROUP_ID',
 			'activityDate' => 'ACTIVITY_DATE',
 			'changedDate' => 'CHANGED_DATE',

@@ -8,47 +8,43 @@
 
 namespace Bitrix\Tasks\Grid\Task;
 
-use Bitrix\Main\Grid\Panel\Snippet;
-use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Grid\Panel\Actions;
+use Bitrix\Main\Grid\Panel\Snippet;
 use Bitrix\Main\Grid\Panel\Types;
-use Bitrix\Tasks\Integration\Bitrix24;
-use Bitrix\Tasks\Integration\Bitrix24\FeatureDictionary;
-use Bitrix\Tasks\Integration\CRM\CrmInTasksFeature;
-use Bitrix\Tasks\Util\Restriction\Bitrix24Restriction\Limit\ProjectLimit;
-use Bitrix\Tasks\Flow\FlowFeature;
-use Bitrix\Tasks\Integration\Extranet\User;
-use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Main\Localization\Loc;
+use Bitrix\Tasks\GroupAction\ActionRegistry;
 
 Loc::loadMessages(__FILE__);
 
 class GroupAction
 {
 	public const ACTION_NONE = 'none';
-	public const ACTION_PING = 'ping';
-	public const ACTION_COMPLETE = 'complete';
-	public const ACTION_SET_DEADLINE = 'setdeadline';
-	public const ACTION_ADJUST_DEADLINE = 'adjustdeadline';
-	public const ACTION_SUBSTRACT_DEADLINE = 'substractdeadline';
-	public const ACTION_SET_TASK_CONTROL = 'settaskcontrol';
-	public const ACTION_SET_RESPONSIBLE = 'setresponsible';
-	public const ACTION_SET_ORIGINATOR = 'setoriginator';
-	public const ACTION_ADD_AUDITOR = 'addauditor';
-	public const ACTION_ADD_ACCOMPLICE = 'addaccomplice';
-	public const ACTION_MUTE = 'mute';
-	public const ACTION_UNMUTE = 'unmute';
-	public const ACTION_ADD_FAVORITE = 'addtofavorite';
-	public const ACTION_REMOVE_FAVORITE = 'removefromfavorite';
-	public const ACTION_SET_GROUP = 'setgroup';
-	public const ACTION_SET_COLLAB = 'setcollab';
-	public const ACTION_DELETE = 'delete';
-	public const ACTION_SET_FLOW = 'setflow';
-	public const ACTION_BIND_CRM = 'bindcrm';
+	public const ACTION_PING = ActionRegistry::ACTION_PING;
+	public const ACTION_COMPLETE = ActionRegistry::ACTION_COMPLETE;
+	public const ACTION_SET_DEADLINE = ActionRegistry::ACTION_SET_DEADLINE;
+	public const ACTION_ADJUST_DEADLINE = ActionRegistry::ACTION_ADJUST_DEADLINE;
+	public const ACTION_SUBSTRACT_DEADLINE = ActionRegistry::ACTION_SUBSTRACT_DEADLINE;
+	public const ACTION_REMOVE_DEADLINE = ActionRegistry::ACTION_REMOVE_DEADLINE;
+	public const ACTION_SET_TASK_CONTROL = ActionRegistry::ACTION_SET_TASK_CONTROL;
+	public const ACTION_SET_RESPONSIBLE = ActionRegistry::ACTION_SET_RESPONSIBLE;
+	public const ACTION_SET_ORIGINATOR = ActionRegistry::ACTION_SET_ORIGINATOR;
+	public const ACTION_ADD_AUDITOR = ActionRegistry::ACTION_ADD_AUDITOR;
+	public const ACTION_ADD_ACCOMPLICE = ActionRegistry::ACTION_ADD_ACCOMPLICE;
+	public const ACTION_MUTE = ActionRegistry::ACTION_MUTE;
+	public const ACTION_UNMUTE = ActionRegistry::ACTION_UNMUTE;
+	public const ACTION_ADD_FAVORITE = ActionRegistry::ACTION_ADD_FAVORITE;
+	public const ACTION_REMOVE_FAVORITE = ActionRegistry::ACTION_REMOVE_FAVORITE;
+	public const ACTION_SET_GROUP = ActionRegistry::ACTION_SET_GROUP;
+	public const ACTION_SET_COLLAB = ActionRegistry::ACTION_SET_COLLAB;
+	public const ACTION_SET_FLOW = ActionRegistry::ACTION_SET_FLOW;
+	public const ACTION_BIND_CRM = ActionRegistry::ACTION_BIND_CRM;
+	public const ACTION_DELETE = ActionRegistry::ACTION_DELETE;
 
+	private ActionRegistry $actionRegistry;
 
-	public function __construct()
+	public function __construct(?ActionRegistry $actionRegistry = null)
 	{
-
+		$this->actionRegistry = $actionRegistry ?? new ActionRegistry();
 	}
 
 	public function prepareGroupActions($gridId, array $disabledActions = []): array
@@ -82,10 +78,6 @@ class GroupAction
 		];
 	}
 
-	/**
-	 * @param array $disabled
-	 * @return array
-	 */
 	private function getActionList(array $disabled = []): array
 	{
 		$list = $this->getFullList();
@@ -94,380 +86,123 @@ class GroupAction
 			return $list;
 		}
 
-		foreach ($list as $k => $row)
+		foreach ($list as $key => $row)
 		{
 			if (in_array($row['VALUE'], $disabled))
 			{
-				unset($list[$k]);
+				unset($list[$key]);
 			}
 		}
 
 		return $list;
 	}
 
-	/**
-	 * @return array
-	 */
 	private function getFullList(): array
 	{
-		$isCollaber = User::isCollaber((int)CurrentUser::get()->getId());
-		$actionList = [];
+		$actionList = [$this->getNoneAction()];
 
-		$actionList[] = [
+		foreach ($this->actionRegistry->getAvailableActions() as $action)
+		{
+			$actionList[] = $this->prepareAction($action);
+		}
+
+		return $actionList;
+	}
+
+	private function getNoneAction(): array
+	{
+		return [
 			'NAME' => Loc::getMessage('TASKS_LIST_CHOOSE_ACTION'),
 			'VALUE' => self::ACTION_NONE,
 			'ONCHANGE' => [
 				[
 					'ACTION' => Actions::CALLBACK,
 					'DATA' => [
-						['JS' => "BX.Tasks.GridActions.setCurrentGroupAction(null)"],
+						['JS' => 'BX.Tasks.GridActions.setCurrentGroupAction(null)'],
 					],
 				],
 			],
 		];
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_PING'),
-			'VALUE' => self::ACTION_PING,
-			'ONCHANGE' => [
-				['ACTION' => Actions::RESET_CONTROLS],
-				[
-					'ACTION' => Actions::CALLBACK,
-					'DATA' => [
-						['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('ping')"],
-					],
-				],
-			],
-		];
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_COMPLETE'),
-			'VALUE' => self::ACTION_COMPLETE,
-			'ONCHANGE' => [
-				['ACTION' => Actions::RESET_CONTROLS],
-				[
-					'ACTION' => Actions::CALLBACK,
-					'DATA' => [
-						['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('complete')"],
-					],
-				],
-			],
-		];
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_SET_DEADLINE'),
-			'VALUE' => self::ACTION_SET_DEADLINE,
-			'ONCHANGE' => [
-				[
-					'ACTION' => Actions::CREATE,
-					'DATA' => [
-						[
-							'TYPE' => Types::DATE,
-							'ID' => 'action_set_deadline',
-							'NAME' => 'ACTION_SET_DEADLINE',
-							'VALUE' => '',
-							'TIME' => true,
-						],
-					],
-				],
-				[
-					'ACTION' => Actions::CALLBACK,
-					'DATA' => [
-						['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('setdeadline')"],
-					],
-				],
-			],
-		];
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_MOVE_DEADLINE_RIGHT'),
-			'VALUE' => self::ACTION_ADJUST_DEADLINE,
-			'ONCHANGE' => $this->getMoveDeadlineConfig(),
-		];
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_MOVE_DEADLINE_LEFT'),
-			'VALUE' => self::ACTION_SUBSTRACT_DEADLINE,
-			'ONCHANGE' => $this->getMoveDeadlineConfig(),
-		];
-
-		$taskControlEnabled = Bitrix24::checkFeatureEnabled(
-			FeatureDictionary::TASK_CONTROL
-		);
-
-		if($taskControlEnabled)
-		{
-			$actionList[] = [
-				'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_SET_TASK_CONTROL_V2_MSGVER_1'),
-				'VALUE' => self::ACTION_SET_TASK_CONTROL,
-				'ONCHANGE' => [
-					[
-						'ACTION' => Actions::CREATE,
-						'DATA' => [
-							[
-								'TYPE' => Types::DROPDOWN,
-								'ID' => 'action_set_task_control',
-								'NAME' => 'value',
-								'ITEMS' => [
-									[
-										'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_SET_TASK_CONTROL_YES'),
-										'VALUE' => 'Y',
-									],
-									[
-										'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_SET_TASK_CONTROL_NO'),
-										'VALUE' => 'N',
-									],
-								],
-							],
-						],
-					],
-					[
-						'ACTION' => Actions::CALLBACK,
-						'DATA' => [
-							['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('settaskcontrol')"],
-						],
-					],
-				],
-			];
-		}
-
-		$roles = $this->getRoles();
-
-		foreach ($roles as $role)
-		{
-			$key = $role['KEY'];
-
-			$actionList[] = [
-				'NAME' => $role['NAME'],
-				'VALUE' => $role['VALUE'],
-				'ONCHANGE' => [
-					[
-						'ACTION' => Actions::CREATE,
-						'DATA' => [
-							[
-								'TYPE' => Types::TEXT,
-								'ID' => "action_set_{$key}_text",
-								'NAME' => "{$key}Text",
-								'VALUE' => '',
-								'SIZE' => 1,
-							],
-							[
-								'TYPE' => Types::HIDDEN,
-								'ID' => "action_set_{$key}",
-								'NAME' => "{$key}Id",
-								'VALUE' => '',
-								'SIZE' => 1,
-							],
-						],
-					],
-					[
-						'ACTION' => Actions::CALLBACK,
-						'DATA' => [
-							['JS' => "BX.Tasks.GridActions.initPopupBalloon('user','action_set_{$key}_text','action_set_{$key}');"],
-						],
-					],
-					[
-						'ACTION' => Actions::CALLBACK,
-						'DATA' => [
-							['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('changeuser')"],
-						],
-					],
-				],
-			];
-		}
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_MUTE'),
-			'VALUE' => self::ACTION_MUTE,
-			'ONCHANGE' => [
-				['ACTION' => Actions::RESET_CONTROLS],
-				[
-					'ACTION' => Actions::CALLBACK,
-					'DATA' => [
-						['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('mute')"],
-					],
-				],
-			],
-		];
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_UNMUTE'),
-			'VALUE' => self::ACTION_UNMUTE,
-			'ONCHANGE' => [
-				['ACTION' => Actions::RESET_CONTROLS],
-				[
-					'ACTION' => Actions::CALLBACK,
-					'DATA' => [
-						['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('unmute')"],
-					],
-				],
-			],
-		];
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_ADD_FAVORITE'),
-			'VALUE' => self::ACTION_ADD_FAVORITE,
-			'ONCHANGE' => [
-				['ACTION' => Actions::RESET_CONTROLS],
-				[
-					'ACTION' => Actions::CALLBACK,
-					'DATA' => [
-						['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('addtofavorite')"],
-					],
-				],
-			],
-		];
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_DELETE_FAVORITE'),
-			'VALUE' => self::ACTION_REMOVE_FAVORITE,
-			'ONCHANGE' => [
-				['ACTION' => Actions::RESET_CONTROLS],
-				[
-					'ACTION' => Actions::CALLBACK,
-					'DATA' => [
-						['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('removefromfavorite')"],
-					],
-				],
-			],
-		];
-
-		if (ProjectLimit::isFeatureEnabledOrTrial())
-		{
-			$textKey = $isCollaber ? 'TASKS_LIST_GROUP_ACTION_SET_COLLAB' : 'TASKS_LIST_GROUP_ACTION_SET_GROUP';
-			$actionKey = $isCollaber ? self::ACTION_SET_COLLAB : self::ACTION_SET_GROUP;
-
-			$actionList[] = [
-				'NAME' => Loc::getMessage($textKey),
-				'VALUE' => $actionKey,
-				'ONCHANGE' => [
-					[
-						'ACTION' => Actions::CREATE,
-						'DATA' => [
-							[
-								'TYPE' => Types::TEXT,
-								'ID' => 'action_set_group_search',
-								'NAME' => 'ACTION_SET_GROUP_SEARCH',
-							],
-							[
-								'TYPE' => Types::HIDDEN,
-								'ID' => 'action_set_group_id',
-								'NAME' => 'groupId',
-							],
-						],
-					],
-					[
-						'ACTION' => Actions::CALLBACK,
-						'DATA' => [
-							['JS' => "BX.Tasks.GridActions.initPopupBalloon('group','action_set_group_search','action_set_group_id');"],
-						],
-					],
-					[
-						'ACTION' => Actions::CALLBACK,
-						'DATA' => [
-							['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('$actionKey')"],
-						],
-					],
-				],
-			];
-
-			if (FlowFeature::isOn() && !$isCollaber)
-			{
-				$actionList[] = [
-					'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_SET_FLOW'),
-					'VALUE' => self::ACTION_SET_FLOW,
-					'ONCHANGE' => [
-						[
-							'ACTION' => Actions::CREATE,
-							'DATA' => [
-								[
-									'TYPE' => Types::TEXT,
-									'ID' => 'action_set_flow_search',
-									'NAME' => 'ACTION_SET_FLOW_SEARCH',
-								],
-								[
-									'TYPE' => Types::HIDDEN,
-									'ID' => 'action_set_flow_id',
-									'NAME' => 'flowId',
-								],
-							],
-						],
-						[
-							'ACTION' => Actions::CALLBACK,
-							'DATA' => [
-								['JS' => "BX.Tasks.GridActions.initPopupBalloon('flow','action_set_flow_search','action_set_flow_id');"],
-							],
-						],
-						[
-							'ACTION' => Actions::CALLBACK,
-							'DATA' => [
-								['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('setflow')"],
-							],
-						],
-					],
-				];
-			}
-		}
-
-		if (CrmInTasksFeature::isOn() && \Bitrix\Main\Loader::includeModule('crm'))
-		{
-			$actionList[] = [
-				'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_BIND_CRM'),
-				'VALUE' => self::ACTION_BIND_CRM,
-				'ONCHANGE' => [
-					[
-						'ACTION' => Actions::CREATE,
-						'DATA' => [
-							[
-								'TYPE' => Types::TEXT,
-								'ID' => 'action_bind_crm_search',
-								'NAME' => 'ACTION_BIND_CRM_SEARCH',
-							],
-							[
-								'TYPE' => Types::HIDDEN,
-								'ID' => 'action_bind_crm_id',
-								'NAME' => 'crmItemId',
-							],
-						],
-					],
-					[
-						'ACTION' => Actions::CALLBACK,
-						'DATA' => [
-							['JS' => "BX.Tasks.GridActions.initPopupBalloon('crm','action_bind_crm_search','action_bind_crm_id');"],
-						],
-					],
-					[
-						'ACTION' => Actions::CALLBACK,
-						'DATA' => [
-							['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('bindcrm')"],
-						],
-					],
-				],
-			];
-		}
-
-		$actionList[] = [
-			'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_REMOVE'),
-			'VALUE' => self::ACTION_DELETE,
-			'ONCHANGE' => [
-				['ACTION' => Actions::RESET_CONTROLS],
-				[
-					'ACTION' => Actions::CALLBACK,
-					'DATA' => [
-						['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('delete')"],
-					],
-				],
-			],
-		];
-
-		return $actionList;
 	}
 
-	/**
-	 * @return array[]
-	 */
-	private function getMoveDeadlineConfig(): array
+	private function prepareAction(array $action): array
 	{
+		return [
+			'NAME' => Loc::getMessage($action['messageKey']),
+			'VALUE' => $action['id'],
+			'ONCHANGE' => $this->getActionOnChange($action),
+		];
+	}
+
+	private function getActionOnChange(array $action): array
+	{
+		return match ($action['id'])
+		{
+			ActionRegistry::ACTION_PING,
+			ActionRegistry::ACTION_COMPLETE,
+			ActionRegistry::ACTION_MUTE,
+			ActionRegistry::ACTION_UNMUTE,
+			ActionRegistry::ACTION_ADD_FAVORITE,
+			ActionRegistry::ACTION_REMOVE_FAVORITE,
+			ActionRegistry::ACTION_REMOVE_DEADLINE,
+			ActionRegistry::ACTION_DELETE => $this->getSimpleActionConfig($action['id']),
+			ActionRegistry::ACTION_SET_DEADLINE => $this->getSetDeadlineConfig(),
+			ActionRegistry::ACTION_ADJUST_DEADLINE,
+			ActionRegistry::ACTION_SUBSTRACT_DEADLINE => $this->getMoveDeadlineConfig($action['parameters']),
+			ActionRegistry::ACTION_SET_TASK_CONTROL => $this->getTaskControlConfig($action['parameters']),
+			ActionRegistry::ACTION_SET_RESPONSIBLE => $this->getUserConfig('responsible'),
+			ActionRegistry::ACTION_SET_ORIGINATOR => $this->getUserConfig('originator'),
+			ActionRegistry::ACTION_ADD_AUDITOR => $this->getUserConfig('auditor'),
+			ActionRegistry::ACTION_ADD_ACCOMPLICE => $this->getUserConfig('accomplice'),
+			ActionRegistry::ACTION_SET_GROUP,
+			ActionRegistry::ACTION_SET_COLLAB => $this->getGroupConfig($action['id']),
+			ActionRegistry::ACTION_SET_FLOW => $this->getFlowConfig(),
+			ActionRegistry::ACTION_BIND_CRM => $this->getCrmConfig(),
+			default => [],
+		};
+	}
+
+	private function getSimpleActionConfig(string $actionId): array
+	{
+		return [
+			['ACTION' => Actions::RESET_CONTROLS],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('{$actionId}')"],
+				],
+			],
+		];
+	}
+
+	private function getSetDeadlineConfig(): array
+	{
+		return [
+			[
+				'ACTION' => Actions::CREATE,
+				'DATA' => [
+					[
+						'TYPE' => Types::DATE,
+						'ID' => 'action_set_deadline',
+						'NAME' => 'ACTION_SET_DEADLINE',
+						'VALUE' => '',
+						'TIME' => true,
+					],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('setdeadline')"],
+				],
+			],
+		];
+	}
+
+	private function getMoveDeadlineConfig(array $parameters): array
+	{
+		$type = $this->getParameter($parameters, 'type');
+
 		return [
 			[
 				'ACTION' => Actions::CREATE,
@@ -482,20 +217,7 @@ class GroupAction
 						'TYPE' => Types::DROPDOWN,
 						'ID' => 'action_move_deadline_type',
 						'NAME' => 'type',
-						'ITEMS' => [
-							[
-								'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_MOVE_DEADLINE_AT_DAY'),
-								'VALUE' => 'day',
-							],
-							[
-								'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_MOVE_DEADLINE_AT_WEEK_MSGVER_1'),
-								'VALUE' => 'week',
-							],
-							[
-								'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_MOVE_DEADLINE_AT_MONTH'),
-								'VALUE' => 'month',
-							],
-						],
+						'ITEMS' => $this->prepareOptions($type),
 					],
 				],
 			],
@@ -508,43 +230,188 @@ class GroupAction
 		];
 	}
 
-	/**
-	 * @return array[]
-	 */
-	private function getRoles(): array
+	private function getTaskControlConfig(array $parameters): array
 	{
-		$roles = [
+		$taskControlState = $this->getParameter($parameters, 'taskControlState');
+
+		return [
 			[
-				'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_CHANGE_ASSIGNEE'),
-				'VALUE' => self::ACTION_SET_RESPONSIBLE,
-				'KEY' => 'responsible',
+				'ACTION' => Actions::CREATE,
+				'DATA' => [
+					[
+						'TYPE' => Types::DROPDOWN,
+						'ID' => 'action_set_task_control',
+						'NAME' => 'value',
+						'ITEMS' => $this->prepareOptions($taskControlState),
+					],
+				],
 			],
 			[
-				'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_CHANGE_ORIGINATOR'),
-				'VALUE' => self::ACTION_SET_ORIGINATOR,
-				'KEY' => 'originator',
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('settaskcontrol')"],
+				],
 			],
 		];
+	}
 
-		$taskObserversParticipantsEnabled = Bitrix24::checkFeatureEnabled(
-			FeatureDictionary::TASK_OBSERVERS_PARTICIPANTS
-		);
+	private function getUserConfig(string $key): array
+	{
+		return [
+			[
+				'ACTION' => Actions::CREATE,
+				'DATA' => [
+					[
+						'TYPE' => Types::TEXT,
+						'ID' => "action_set_{$key}_text",
+						'NAME' => "{$key}Text",
+						'VALUE' => '',
+						'SIZE' => 1,
+					],
+					[
+						'TYPE' => Types::HIDDEN,
+						'ID' => "action_set_{$key}",
+						'NAME' => "{$key}Id",
+						'VALUE' => '',
+						'SIZE' => 1,
+					],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.initPopupBalloon('user','action_set_{$key}_text','action_set_{$key}');"],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('changeuser')"],
+				],
+			],
+		];
+	}
 
-		if ($taskObserversParticipantsEnabled)
+	private function getGroupConfig(string $actionId): array
+	{
+		return [
+			[
+				'ACTION' => Actions::CREATE,
+				'DATA' => [
+					[
+						'TYPE' => Types::TEXT,
+						'ID' => 'action_set_group_search',
+						'NAME' => 'ACTION_SET_GROUP_SEARCH',
+					],
+					[
+						'TYPE' => Types::HIDDEN,
+						'ID' => 'action_set_group_id',
+						'NAME' => 'groupId',
+					],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.initPopupBalloon('group','action_set_group_search','action_set_group_id');"],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('{$actionId}')"],
+				],
+			],
+		];
+	}
+
+	private function getFlowConfig(): array
+	{
+		return [
+			[
+				'ACTION' => Actions::CREATE,
+				'DATA' => [
+					[
+						'TYPE' => Types::TEXT,
+						'ID' => 'action_set_flow_search',
+						'NAME' => 'ACTION_SET_FLOW_SEARCH',
+					],
+					[
+						'TYPE' => Types::HIDDEN,
+						'ID' => 'action_set_flow_id',
+						'NAME' => 'flowId',
+					],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.initPopupBalloon('flow','action_set_flow_search','action_set_flow_id');"],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('setflow')"],
+				],
+			],
+		];
+	}
+
+	private function getCrmConfig(): array
+	{
+		return [
+			[
+				'ACTION' => Actions::CREATE,
+				'DATA' => [
+					[
+						'TYPE' => Types::TEXT,
+						'ID' => 'action_bind_crm_search',
+						'NAME' => 'ACTION_BIND_CRM_SEARCH',
+					],
+					[
+						'TYPE' => Types::HIDDEN,
+						'ID' => 'action_bind_crm_id',
+						'NAME' => 'crmItemId',
+					],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.initPopupBalloon('crm','action_bind_crm_search','action_bind_crm_id');"],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('bindcrm')"],
+				],
+			],
+		];
+	}
+
+	private function getParameter(array $parameters, string $name): array
+	{
+		foreach ($parameters as $parameter)
 		{
-			$roles[] = [
-				'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_ADD_AUDITOR'),
-				'VALUE' => self::ACTION_ADD_AUDITOR,
-				'KEY' => 'auditor',
-			];
-
-			$roles[] = [
-				'NAME' => Loc::getMessage('TASKS_LIST_GROUP_ACTION_ADD_ACCOMPLICE'),
-				'VALUE' => self::ACTION_ADD_ACCOMPLICE,
-				'KEY' => 'accomplice',
-			];
+			if ($parameter['name'] === $name)
+			{
+				return $parameter;
+			}
 		}
 
-		return $roles;
+		return [];
+	}
+
+	private function prepareOptions(array $parameter): array
+	{
+		return array_map(
+			static fn(array $option): array => [
+				'NAME' => Loc::getMessage($option['messageKey']),
+				'VALUE' => $option['value'],
+			],
+			$parameter['options'] ?? [],
+		);
 	}
 }

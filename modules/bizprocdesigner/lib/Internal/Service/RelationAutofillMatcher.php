@@ -14,9 +14,11 @@ use Bitrix\BizprocDesigner\Internal\Dto\RelationAutofillResult;
  *
  * It never transforms values and never computes anything: it mirrors direct relation rules provided by
  * the target module's {@see RelationFieldResolver} and package fields already published by the ancestor.
- * A field is filled only when exactly one ancestor unambiguously feeds it; a missing resolver or a target
- * the resolver does not support disables relation-field matching but does not affect direct package fields.
- * No match or an ambiguous match leaves the field empty (fail-open) so the frontend fills it manually.
+ * A field is filled only when exactly one expression feeds it at the minimal ancestor distance: nearer ancestors
+ * win, an ancestor of unknown distance loses to any known one, and without distances all ancestors are equal.
+ * A missing resolver or a target the resolver does not support disables relation-field matching but does not
+ * affect direct package fields. No match or an ambiguous match leaves the field empty (fail-open) so the
+ * frontend fills it manually.
  *
  * The service is created per request; the relation map is cached in-instance per (source, target)
  * document-type pair so repeated ancestors of the same type never hit the resolver twice.
@@ -42,12 +44,14 @@ final class RelationAutofillMatcher
 	 *   outputs: list<string>,
 	 *   outputSet?: array<string, true>,
 	 *   documentOutput: string,
-	 *   package?: list<array{id: string, fieldId: string, required?: bool}>
+	 *   package?: list<array{id: string, fieldId: string, required?: bool}>,
+	 *   distance?: int|null
 	 * }> $sourceCandidates
 	 *   Relation ancestors. `outputs` are the normalized output codes the ancestor exposes for reference;
 	 *   `documentOutput` is the code of the ancestor's document output through which the linked entity id
 	 *   is reached (accessor `documentOutput.propertyId`). `package` entries feed target fields directly
-	 *   from ancestor outputs.
+	 *   from ancestor outputs. `distance` is the number of connections from the ancestor to the node;
+	 *   anything but an integer of at least 1 means the distance is unknown.
 	 * @param array $targetDocumentType Standard Bitrix triplet [moduleId, entity, documentType] of the
 	 *   target ("Create") node.
 	 *
@@ -64,7 +68,15 @@ final class RelationAutofillMatcher
 		$resolver = $this->registry->resolve($targetDocumentType);
 		$relationFieldsSupported = $resolver !== null && $resolver->supports($targetDocumentType);
 
-		/** @var array<string, list<array{expression: string, blockId: string, required: bool, origin: string}>> $targetFields */
+		/**
+		 * @var array<string, list<array{
+		 *   expression: string,
+		 *   blockId: string,
+		 *   required: bool,
+		 *   origin: string,
+		 *   distance: ?int
+		 * }>> $targetFields
+		 */
 		$targetFields = [];
 		foreach ($sourceCandidates as $candidate)
 		{
@@ -76,6 +88,9 @@ final class RelationAutofillMatcher
 			{
 				continue;
 			}
+
+			$distance = $candidate['distance'] ?? null;
+			$distance = is_int($distance) && $distance >= 1 ? $distance : null;
 
 			// Derived from `outputs` and so shaped only after the guard above accepted them: this service
 			// answers a malformed candidate with an empty map, never with a type error.
@@ -113,6 +128,7 @@ final class RelationAutofillMatcher
 						'blockId' => $blockId,
 						'required' => ($descriptor['required'] ?? false) === true,
 						'origin' => self::ORIGIN_RESOLVER,
+						'distance' => $distance,
 					];
 				}
 			}
@@ -142,6 +158,7 @@ final class RelationAutofillMatcher
 					'blockId' => $blockId,
 					'required' => ($entry['required'] ?? false) === true,
 					'origin' => self::ORIGIN_PACKAGE,
+					'distance' => $distance,
 				];
 			}
 		}
@@ -156,14 +173,15 @@ final class RelationAutofillMatcher
 				$autofillRequiredFields[] = (string)$fieldCode;
 			}
 
-			$distinct = array_values(array_unique(array_column($matches, 'expression')));
+			$nearestMatches = $this->selectNearestMatches($matches);
+			$distinct = array_values(array_unique(array_column($nearestMatches, 'expression')));
 			if (count($distinct) === 1)
 			{
 				$autofillMap[$fieldCode] = $distinct[0];
 			}
 			else
 			{
-				$sourceBlockIds = array_values(array_unique(array_column($matches, 'blockId')));
+				$sourceBlockIds = array_values(array_unique(array_column($nearestMatches, 'blockId')));
 				sort($sourceBlockIds, SORT_STRING);
 				$autofillConflicts[] = [
 					'fieldId' => (string)$fieldCode,
@@ -177,12 +195,34 @@ final class RelationAutofillMatcher
 	}
 
 	/**
+	 * @param list<array{expression: string, blockId: string, required: bool, origin: string, distance: ?int}> $matches
+	 *
+	 * @return list<array{expression: string, blockId: string, required: bool, origin: string, distance: ?int}>
+	 *   Matches at the minimal known distance, or all of them when no distance is known.
+	 */
+	private function selectNearestMatches(array $matches): array
+	{
+		$knownDistances = array_filter(array_column($matches, 'distance'), 'is_int');
+		if ($knownDistances === [])
+		{
+			return $matches;
+		}
+
+		$minDistance = min($knownDistances);
+
+		return array_values(array_filter(
+			$matches,
+			static fn(array $match): bool => $match['distance'] === $minDistance,
+		));
+	}
+
+	/**
 	 * Only the relation package answers for the required flag the frontend acts on. A resolver reads that
 	 * flag off the metadata of the target document, where the field has always been required and is filled
 	 * by hand as a matter of course: raising a conflict of the relation over it would block the save of a
 	 * node that used to save fine.
 	 *
-	 * @param list<array{expression: string, blockId: string, required: bool, origin: string}> $matches
+	 * @param list<array{expression: string, blockId: string, required: bool, origin: string, distance: ?int}> $matches
 	 */
 	private function isRequiredByPackage(array $matches): bool
 	{

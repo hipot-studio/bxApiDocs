@@ -199,8 +199,15 @@ class TemplateProvider
 
 	private function makeAccessSql(): self
 	{
-		if (!$this->userId)
+		if ($this->userId === null)
 		{
+			return $this;
+		}
+
+		if ($this->userId <= 0)
+		{
+			$this->arSqlSearch[] = '(1 = 0)';
+
 			return $this;
 		}
 

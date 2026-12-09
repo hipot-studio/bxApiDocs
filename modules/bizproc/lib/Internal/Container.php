@@ -9,6 +9,8 @@ use Bitrix\Bizproc\Internal\Repository\Debugger\DebugRepository;
 use Bitrix\Bizproc\Internal\Repository\Debugger\DebugSessionRepository;
 use Bitrix\Bizproc\Internal\Repository\Debugger\DebugTraceRepository;
 use Bitrix\Bizproc\Internal\Repository\Access\AccessRepositoryInterface;
+use Bitrix\Bizproc\Internal\Repository\AiAgent\AgentAccessRequestRepositoryInterface;
+use Bitrix\Bizproc\Internal\Repository\AiAgent\AgentMembershipRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\AiAgent\ManagedAgentInstanceRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\AiAgent\ManagedAgentResourceRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\Mapper\AccessPermissionMapper;
@@ -274,5 +276,15 @@ class Container
 	public static function getManagedAgentResourceRepository(): ?ManagedAgentResourceRepositoryInterface
 	{
 		return self::getService('bizproc.ai_agent.managed_resource.repository');
+	}
+
+	public static function getAgentMembershipRepository(): ?AgentMembershipRepositoryInterface
+	{
+		return self::getService('bizproc.ai_agent.access.member.repository');
+	}
+
+	public static function getAgentAccessRequestRepository(): ?AgentAccessRequestRepositoryInterface
+	{
+		return self::getService('bizproc.ai_agent.access.request.repository');
 	}
 }

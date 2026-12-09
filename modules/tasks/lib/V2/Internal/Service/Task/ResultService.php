@@ -7,6 +7,7 @@ namespace Bitrix\Tasks\V2\Internal\Service\Task;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Security\Sign\Signer;
 use Bitrix\Main\UrlPreview\UrlPreview;
+use Bitrix\Tasks\Integration\Bizproc\Listener;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity\HistoryLog;
 use Bitrix\Tasks\V2\Internal\Entity\Result;
@@ -142,6 +143,8 @@ class ResultService
 
 		$author = $this->userRepository->getByIds([$userId])->findOneById($userId);
 
+		$isFirstResult = !$this->isExists((int)$result->taskId);
+
 		$resultToAdd = new Result(
 			taskId: $result->taskId,
 			text: $result->text,
@@ -169,6 +172,8 @@ class ResultService
 		$this->taskLogRepository->add($historyLog);
 
 		$this->executeAutomationTrigger($result->taskId, $result);
+
+		$this->publishResultAdded($result, $isFirstResult);
 
 		if (!$skipNotification)
 		{
@@ -352,6 +357,17 @@ class ResultService
 		$this->automationService->onTaskFieldChanged(
 			taskId: $taskId,
 			updatedFields: ['COMMENT_RESULT' => $result->text],
+		);
+	}
+
+	protected function publishResultAdded(Result $result, bool $isFirstResult): void
+	{
+		Listener::onTaskResultAdded(
+			(int)$result->taskId,
+			(string)($result->text ?? ''),
+			$result->createdAtTs ?? time(),
+			$isFirstResult,
+			(int)($result->author?->id ?? 0),
 		);
 	}
 

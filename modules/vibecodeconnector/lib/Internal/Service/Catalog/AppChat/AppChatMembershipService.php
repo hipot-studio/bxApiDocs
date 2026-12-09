@@ -32,6 +32,7 @@ final class AppChatMembershipService
 {
 	private const CONVERGENCE_BATCH = 20;
 	private const USER_SYNC_ITEMS_PER_JOB = 50;
+	private const RESTRICTED_USER_SYNC_ITEMS_PER_JOB = 5;
 
 	private readonly ChatRelations $chatRelations;
 	private readonly ChatMembershipWriter $membershipWriter;
@@ -56,6 +57,7 @@ final class AppChatMembershipService
 		private readonly ?int $audienceReadBatch = null,
 		?ChatMembershipWriter $membershipWriter = null,
 		private readonly ImGate $imGate = new ImGate(),
+		private readonly AppChatAutoAddPolicy $autoAddPolicy = new AppChatAutoAddPolicy(),
 	)
 	{
 		$this->chatRelations = $chatRelations ?? ChatMembershipFactory::createRelations();
@@ -144,6 +146,7 @@ final class AppChatMembershipService
 			$afterUserId,
 			$phase,
 			null,
+			$this->autoAddPolicy->isPortalAutoAddEnabled(),
 		);
 		if ($outcome->isComplete())
 		{
@@ -187,6 +190,7 @@ final class AppChatMembershipService
 			$afterUserId,
 			$phase,
 			max(0, $expectedChatId),
+			$this->autoAddPolicy->isPortalAutoAddEnabled(),
 		);
 	}
 
@@ -195,6 +199,7 @@ final class AppChatMembershipService
 		int $afterUserId,
 		AppChatMembershipPhase $phase,
 		?int $expectedChatId,
+		bool $portalAutoAddEnabled,
 	): AppChatMembershipOutcome
 	{
 		$chat = $this->loadAppChat($item);
@@ -272,6 +277,7 @@ final class AppChatMembershipService
 			$chat,
 			$phase,
 			max(0, $afterUserId),
+			$portalAutoAddEnabled,
 		);
 	}
 
@@ -293,9 +299,13 @@ final class AppChatMembershipService
 			);
 		}
 
+		$portalAutoAddEnabled = $this->autoAddPolicy->isPortalAutoAddEnabled();
+		$pageLimit = $portalAutoAddEnabled
+			? self::USER_SYNC_ITEMS_PER_JOB
+			: self::RESTRICTED_USER_SYNC_ITEMS_PER_JOB;
 		$page = $this->itemRepository->getLiveAppChatItems(
 			max(0, $afterItemId),
-			self::USER_SYNC_ITEMS_PER_JOB,
+			$pageLimit,
 		)->toArray();
 		if ($page === [])
 		{
@@ -327,6 +337,7 @@ final class AppChatMembershipService
 		$added = 0;
 		$touched = false;
 		$lostItemIds = [];
+		$toSynchronize = [];
 		foreach ($page as $item)
 		{
 			$chatId = (int)$item->getAppChatId();
@@ -339,14 +350,7 @@ final class AppChatMembershipService
 					continue;
 				}
 
-				$chat = $this->loadAppChat($item);
-				if ($chat === null)
-				{
-					continue;
-				}
-
-				$added += $this->synchronizeTarget($chat, $item, [$userId]);
-				$touched = true;
+				$toSynchronize[] = $item;
 
 				continue;
 			}
@@ -375,12 +379,38 @@ final class AppChatMembershipService
 		}
 
 		$this->catalogUserRepository->clearArrivalPendingForUser($userId, $lostItemIds);
+		$audienceUnknown = false;
+		foreach ($toSynchronize as $item)
+		{
+			if ($userId !== $item->getOwnerId())
+			{
+				$allowed = $this->autoAddPolicy->allowsAudience($item, $portalAutoAddEnabled);
+				if ($allowed !== true)
+				{
+					$audienceUnknown = $audienceUnknown || $allowed === null;
+
+					continue;
+				}
+			}
+
+			$chat = $this->loadAppChat($item);
+			if ($chat !== null)
+			{
+				$added += $this->synchronizeTarget($chat, $item, [$userId]);
+				$touched = true;
+			}
+		}
 		if ($touched)
 		{
 			$this->newAppsCountCache->forget($userId);
 		}
 
-		if (count($page) < self::USER_SYNC_ITEMS_PER_JOB)
+		if ($audienceUnknown)
+		{
+			return AppChatMembershipOutcome::retryable('the app sharing audience is unavailable', $added);
+		}
+
+		if (count($page) < $pageLimit)
 		{
 			return AppChatMembershipOutcome::completed($added);
 		}
@@ -772,6 +802,7 @@ final class AppChatMembershipService
 		Chat $chat,
 		AppChatMembershipPhase $phase,
 		int $afterUserId,
+		bool $portalAutoAddEnabled,
 	): AppChatMembershipOutcome
 	{
 		return $phase === AppChatMembershipPhase::Audience
@@ -779,6 +810,7 @@ final class AppChatMembershipService
 				$item,
 				$chat,
 				$afterUserId,
+				$portalAutoAddEnabled,
 			)
 			: $this->applyConvergenceBatch($item, $chat, $afterUserId);
 	}
@@ -787,10 +819,24 @@ final class AppChatMembershipService
 		CatalogItem $item,
 		Chat $chat,
 		int $afterUserId,
+		bool $portalAutoAddEnabled,
 	): AppChatMembershipOutcome
 	{
 		$chatId = (int)$chat->getChatId();
 		$ownerId = $item->getOwnerId();
+		$allowed = $this->autoAddPolicy->allowsAudience($item, $portalAutoAddEnabled);
+		if ($allowed !== true)
+		{
+			$added = $afterUserId === 0 && $ownerId > 0
+				? $this->synchronizeTarget($chat, $item, [$ownerId])
+				: 0;
+			if ($allowed === null)
+			{
+				return AppChatMembershipOutcome::retryable('the app sharing audience is unavailable', $added, $chatId);
+			}
+
+			return AppChatMembershipOutcome::continued($added, AppChatMembershipPhase::Members, 0, $chatId);
+		}
 		// A page limit below one would mean no LIMIT at all for the ORM, that is a full read.
 		$pageLimit = max(1, $this->resolveAudienceReadBatch() - (int)($afterUserId === 0 && $ownerId > 0));
 		$page = $this->loadAudiencePage($item, $afterUserId, $pageLimit);

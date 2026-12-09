@@ -31,7 +31,7 @@ class CCloudStorageService_ClodoRU extends CCloudStorageService_OpenStackStorage
 
 		if (!is_array($arSettings))
 		{
-			$arSettings = ['HOST' => 'api.clodo.ru', 'USER' => '', 'KEY' => ''];
+			$arSettings = ['HOST' => 'api.clodo.ru', 'USER' => '', 'KEY' => '', 'USE_HTTPS' => 'N'];
 		}
 
 		$htmlID = htmlspecialcharsbx($this->GetID());
@@ -49,7 +49,35 @@ class CCloudStorageService_ClodoRU extends CCloudStorageService_OpenStackStorage
 			<td>' . GetMessage('CLO_STORAGE_CLODO_EDIT_KEY') . ':</td>
 			<td><input type="hidden" name="SETTINGS[' . $htmlID . '][KEY]" id="' . $htmlID . 'KEY" value="' . htmlspecialcharsbx($arSettings['KEY']) . '"><input type="text" size="55" name="' . $htmlID . 'INP_KEY" id="' . $htmlID . 'INP_KEY" value="' . htmlspecialcharsbx($arSettings['KEY']) . '" autocomplete="off" ' . ($arBucket['READ_ONLY'] == 'Y' ? '"disabled"' : '') . ' onchange="BX(\'' . $htmlID . 'KEY\').value = this.value"></td>
 		</tr>
+		<tr id="SETTINGS_3_' . $htmlID . '" style="display:' . ($cur_SERVICE_ID == $this->GetID() || !$bServiceSet ? '' : 'none') . '" class="settings-tr">
+			<td>' . GetMessage('CLO_STORAGE_CLODO_USE_HTTPS') . ':</td>
+			<td><input type="hidden" name="SETTINGS[' . $htmlID . '][USE_HTTPS]" value="N"><input type="checkbox" name="SETTINGS[' . $htmlID . '][USE_HTTPS]" id="' . $htmlID . 'USE_HTTPS" value="Y" ' . (($arSettings['USE_HTTPS'] ?? 'N') === 'Y' ? 'checked="checked"' : '') . '></td>
+		</tr>
 		';
 		return $result;
+	}
+
+	public function CheckSettings($arBucket, &$arSettings)
+	{
+		$useHttps = is_array($arSettings) && ($arSettings['USE_HTTPS'] ?? null) === 'Y' ? 'Y' : 'N';
+
+		$result = parent::CheckSettings($arBucket, $arSettings);
+		if ($result)
+		{
+			$arSettings['USE_HTTPS'] = $useHttps;
+		}
+
+		return $result;
+	}
+
+	public function GetFileSRC($arBucket, $arFile, $encoded = true)
+	{
+		$fileSrc = parent::GetFileSRC($arBucket, $arFile, $encoded);
+		if (($arBucket['SETTINGS']['USE_HTTPS'] ?? null) === 'Y' && strncmp($fileSrc, 'http://', 7) === 0)
+		{
+			return 'https://' . substr($fileSrc, 7);
+		}
+
+		return $fileSrc;
 	}
 }

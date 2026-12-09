@@ -1,13 +1,13 @@
 <?php
 
-use Bitrix\HumanResources\Compatibility\Utils\DepartmentBackwardAccessCode;
-use Bitrix\HumanResources\Service\Container;
-use Bitrix\HumanResources\Type\MemberEntityType;
-use Bitrix\HumanResources\Type\MemberSubordinateRelationType;
-use Bitrix\HumanResources\Util\StructureHelper;
+use Bitrix\Bizproc\Integration\HumanResources\Structure\LegacyDepartmentMap;
+use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureDirectory;
+use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureNode;
+use Bitrix\Bizproc\Public\Service\File\ShowFileLinkService;
 use Bitrix\Main;
 use Bitrix\Bitrix24;
 use Bitrix\Bizproc;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 
@@ -29,12 +29,23 @@ class CBPHelper
 		return self::$cAccess;
 	}
 
+	private static function legacyDepartments(): LegacyDepartmentMap
+	{
+		return ServiceLocator::getInstance()->get(LegacyDepartmentMap::class);
+	}
+
+	private static function structureDirectory(): StructureDirectory
+	{
+		return ServiceLocator::getInstance()->get(StructureDirectory::class);
+	}
+
 	private static function usersArrayToStringInternal(
 		$arUsers,
 		$arWorkflowTemplate,
 		$arAllowableUserGroups,
 		$appendId = true,
 		?Closure $formatFunction = null,
+		?array $departmentGroups = null,
 	)
 	{
 		if (is_array($arUsers))
@@ -50,6 +61,7 @@ class CBPHelper
 					$arAllowableUserGroups,
 					$appendId,
 					$formatFunction,
+					$departmentGroups,
 				);
 			}
 
@@ -113,7 +125,7 @@ class CBPHelper
 			}
 			else if (str_starts_with($arUsers, 'group_'))
 			{
-				$str = self::getExtendedGroupName($arUsers, $appendId);
+				$str = self::extendedGroupName($arUsers, (bool)$appendId, $departmentGroups);
 
 				return str_replace([',', ';'], [' ', ' '], $str);
 			}
@@ -173,6 +185,7 @@ class CBPHelper
 			$arAllowableUserGroups,
 			$appendId,
 			formatFunction: $formatFunction,
+			departmentGroups: self::prefetchDepartmentGroups($uniqueUsers),
 		);
 	}
 
@@ -208,7 +221,48 @@ class CBPHelper
 			$arAllowableUserGroups[mb_strtolower($k1)] = str_replace(",", " ", $v1);
 		}
 
-		return self::UsersArrayToStringInternal($uniqueUsers, $arWorkflowTemplate, $arAllowableUserGroups, $appendId);
+		return self::UsersArrayToStringInternal(
+			$uniqueUsers,
+			$arWorkflowTemplate,
+			$arAllowableUserGroups,
+			$appendId,
+			departmentGroups: self::prefetchDepartmentGroups($uniqueUsers),
+		);
+	}
+
+	/**
+	 * Resolves every department code group_d<N>/group_dr<N> of the value at once: the nodes by one batch
+	 * lookup, the names of the codes without a node by one access names call.
+	 *
+	 * @return array{nodes: array<int, StructureNode>, names: array<string, array>}|null
+	 *   null when the value has no department codes
+	 */
+	private static function prefetchDepartmentGroups(mixed $users): ?array
+	{
+		$departmentIds = [];
+		$collect = static function ($user) use (&$departmentIds) {
+			if (is_string($user) && preg_match('/^group_(d|dr)(\d+)$/', $user, $match))
+			{
+				$departmentIds[mb_strtoupper(mb_substr($user, mb_strlen('group_')))] = (int)$match[2];
+			}
+		};
+		is_array($users) ? array_walk_recursive($users, $collect) : $collect($users);
+
+		if (!$departmentIds)
+		{
+			return null;
+		}
+
+		$nodes = [];
+		if (self::legacyDepartments()->isAvailable())
+		{
+			$nodes = self::legacyDepartments()->findNodesByDepartmentIds(array_values(array_unique($departmentIds)));
+		}
+
+		$codesWithoutNode = array_keys(array_filter($departmentIds, static fn(int $id) => !isset($nodes[$id])));
+		$names = $codesWithoutNode ? static::getAccessProvider()->GetNames($codesWithoutNode) : [];
+
+		return ['nodes' => $nodes, 'names' => $names];
 	}
 
 	public static function usersStringToArray($strUsers, $documentType, &$arErrors, $callbackFunction = null)
@@ -285,16 +339,10 @@ class CBPHelper
 
 					if (
 						preg_match('/^(D|DR)(\d+)$/', $code, $match)
-						&& Loader::includeModule('humanresources')
+						&& self::legacyDepartments()->isAvailable()
 					)
 					{
-						$departmentId = $match[2];
-						$node =
-							Container::getNodeRepository()
-								->getByAccessCode(
-									DepartmentBackwardAccessCode::makeById((int)$departmentId)
-								)
-						;
+						$node = self::legacyDepartments()->findNodeByDepartmentId((int)$match[2]);
 						if ($node)
 						{
 							$code = 'hr' . ($match[1] === 'DR' ? 'r' : '') . $node->id;
@@ -1095,7 +1143,7 @@ class CBPHelper
 						$dbImg = CFile::GetByID($r);
 						if ($arImg = $dbImg->Fetch())
 						{
-							$newResult[] = "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($arImg["FILE_NAME"])."&i=".$r."]".htmlspecialcharsbx($arImg["ORIGINAL_NAME"])."[/url]";
+							$newResult[] = (new ShowFileLinkService())->getPrintableLink($arImg);
 						}
 					}
 				}
@@ -1105,7 +1153,7 @@ class CBPHelper
 					$dbImg = CFile::GetByID($result);
 					if ($arImg = $dbImg->Fetch())
 					{
-						$newResult = "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($arImg["FILE_NAME"])."&i=".$result."]".htmlspecialcharsbx($arImg["ORIGINAL_NAME"])."[/url]";
+						$newResult = (new ShowFileLinkService())->getPrintableLink($arImg);
 					}
 				}
 				break;
@@ -1658,7 +1706,7 @@ class CBPHelper
 						$r = intval($r);
 						$dbImg = CFile::GetByID($r);
 						if ($arImg = $dbImg->Fetch())
-							$result[] = "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($arImg["FILE_NAME"])."&i=".$r."]".htmlspecialcharsbx($arImg["ORIGINAL_NAME"])."[/url]";
+							$result[] = (new ShowFileLinkService())->getPrintableLink($arImg);
 					}
 				}
 				else
@@ -1666,7 +1714,7 @@ class CBPHelper
 					$fieldValue = intval($fieldValue);
 					$dbImg = CFile::GetByID($fieldValue);
 					if ($arImg = $dbImg->Fetch())
-						$result = "[url=/bitrix/tools/bizproc_show_file.php?f=".urlencode($arImg["FILE_NAME"])."&i=".$fieldValue."]".htmlspecialcharsbx($arImg["ORIGINAL_NAME"])."[/url]";
+						$result = (new ShowFileLinkService())->getPrintableLink($arImg);
 				}
 				break;
 			case "select":
@@ -2011,13 +2059,13 @@ class CBPHelper
 			if (mb_substr($user, 0, $l) === "user_")
 			{
 				$user = intval(mb_substr($user, $l));
-				if (($user > 0) && !in_array($user, $result))
+				if (($user > 0) && !isset($result[$user]))
 				{
 					if ($bFirst)
 					{
 						return $user;
 					}
-					$result[] = $user;
+					$result[$user] = true;
 				}
 			}
 			elseif (\CBPActivity::isExpression($user))
@@ -2033,13 +2081,13 @@ class CBPHelper
 							if (mb_substr($docUser, 0, $l) === "user_")
 							{
 								$user = intval(mb_substr($docUser, $l));
-								if (($user > 0) && !in_array($user, $result))
+								if (($user > 0) && !isset($result[$user]))
 								{
 									if ($bFirst)
 									{
 										return $user;
 									}
-									$result[] = $user;
+									$result[$user] = true;
 								}
 							}
 						}
@@ -2056,13 +2104,13 @@ class CBPHelper
 				foreach ($users as $u)
 				{
 					$u = (int)$u;
-					if (($u > 0) && !in_array($u, $result))
+					if (($u > 0) && !isset($result[$u]))
 					{
 						if ($bFirst)
 						{
 							return $u;
 						}
-						$result[] = $u;
+						$result[$u] = true;
 					}
 				}
 			}
@@ -2070,15 +2118,10 @@ class CBPHelper
 
 		if (!$bFirst)
 		{
-			return $result;
+			return array_keys($result);
 		}
 
-		if (count($result) > 0)
-		{
-			return $result[0];
-		}
-
-		return null;
+		return array_key_first($result);
 	}
 
 	public static function extractFirstUser($userGroups, $documentId): ?int
@@ -2233,7 +2276,7 @@ class CBPHelper
 	 */
 	public static function getUserExtendedGroups($userId)
 	{
-		$canUseHrModule = Loader::includeModule('humanresources');
+		$canUseHrModule = self::legacyDepartments()->isAvailable();
 
 		if (!isset(self::$groupsCache[$userId]))
 		{
@@ -2246,7 +2289,7 @@ class CBPHelper
 				self::$groupsCache[$userId][] = 'group_' . mb_strtolower($code);
 				if ($canUseHrModule && preg_match('/^(d|dr)(\d+)$/', mb_strtolower($code), $match))
 				{
-					$node = Container::getNodeRepository()->getByAccessCode($code);
+					$node = self::legacyDepartments()->findNodeByAccessCode($code);
 					if ($node)
 					{
 						self::$groupsCache[$userId][] = 'group_' . ($match[1] === 'dr' ? 'hrr' : 'hr') . $node->id;
@@ -2265,33 +2308,47 @@ class CBPHelper
 	 */
 	public static function getExtendedGroupName($group, $appendId = true)
 	{
+		return self::extendedGroupName((string)$group, (bool)$appendId, null);
+	}
+
+	/**
+	 * @param array{nodes: array, names: array}|null $departmentGroups prefetched by prefetchDepartmentGroups();
+	 *   without it a department code is looked up on its own
+	 */
+	private static function extendedGroupName(string $group, bool $appendId, ?array $departmentGroups): string
+	{
 		if (str_starts_with($group, 'group_'))
 		{
 			$group = mb_substr($group, mb_strlen('group_'));
 		}
 
-		if (
-			preg_match('/^(d|dr)(\d+)$/', $group, $match)
-			&& Loader::includeModule('humanresources')
-		)
+		$isDepartmentCode = (bool)preg_match('/^(d|dr)(\d+)$/', $group, $match);
+		if ($isDepartmentCode)
 		{
-			$departmentId = $match[2];
-			$node =
-				Container::getNodeRepository()
-					->getByAccessCode(DepartmentBackwardAccessCode::makeById((int)$departmentId))
-			;
+			if ($departmentGroups !== null)
+			{
+				$node = $departmentGroups['nodes'][(int)$match[2]] ?? null;
+			}
+			else
+			{
+				$node = self::legacyDepartments()->isAvailable()
+					? self::legacyDepartments()->findNodeByDepartmentId((int)$match[2])
+					: null
+				;
+			}
+
 			if ($node)
 			{
-				return ($node->name ?? '') . ($appendId ? ' [HR' . ($match[1] === 'dr' ? 'R' : '') . $node->id . ']' : '');
+				return $node->name . ($appendId ? ' [HR' . ($match[1] === 'dr' ? 'R' : '') . $node->id . ']' : '');
 			}
 		}
 
-		if ($group === 'ua' && Loader::includeModule('humanresources'))
+		if ($group === 'ua' && self::structureDirectory()->isAvailable())
 		{
-			$node = StructureHelper::getRootStructureDepartment();
+			$node = self::structureDirectory()->getRootDepartment();
 			if ($node)
 			{
-				return ($node->name ?? '') . ($appendId ? ' [HRR' . $node->id . ']' : '');
+				return $node->name . ($appendId ? ' [HRR' . $node->id . ']' : '');
 			}
 		}
 
@@ -2299,19 +2356,19 @@ class CBPHelper
 		{
 			$groupId = $match[2];
 			$groupName = '';
-			if (Loader::includeModule('humanresources'))
+			if (self::structureDirectory()->isAvailable())
 			{
-				$nodeRepository = Container::getNodeRepository();
-				$node = $nodeRepository->getById((int)$groupId);
-				$groupName = $node->name ?? '';
+				$groupName = self::structureDirectory()->getNode((int)$groupId)?->name ?? '';
 			}
 
 			return $groupName . ($appendId ? ' [' . mb_strtoupper($group) . ']' : '');
 		}
 
 		$group = mb_strtoupper($group);
-		$access = static::getAccessProvider();
-		$arNames = $access->GetNames(array($group));
+		$arNames = $isDepartmentCode && $departmentGroups !== null
+			? $departmentGroups['names']
+			: static::getAccessProvider()->GetNames(array($group))
+		;
 		$groupName = $arNames[$group]['name'] ?? null;
 
 		return $groupName . ($appendId ? ' [' . $group . ']' : '');
@@ -2421,31 +2478,9 @@ class CBPHelper
 	{
 		if (Loader::includeModule('intranet'))
 		{
-			if (Loader::IncludeModule('humanresources'))
+			if (self::structureDirectory()->isAvailable())
 			{
-				$headNodes = Container::getNodeMemberRepository()->findAllByEntityIdAndEntityType(
-					(int)$headUserId,
-					MemberEntityType::USER,
-				);
-				$subNodes = Container::getNodeMemberRepository()->findAllByEntityIdAndEntityType(
-					(int)$subUserId,
-					MemberEntityType::USER,
-				);
-
-				foreach ($headNodes as $headNode)
-				{
-					foreach ($subNodes as $subNode)
-					{
-						$relation = Container::getNodeMemberService()->getMemberSubordination(
-							$headNode->id,
-							$subNode->id,
-						);
-						if ($relation === MemberSubordinateRelationType::RELATION_HIGHER)
-						{
-							return true;
-						}
-					}
-				}
+				return self::structureDirectory()->isUserSubordinate((int)$headUserId, (int)$subUserId);
 			}
 			else
 			{

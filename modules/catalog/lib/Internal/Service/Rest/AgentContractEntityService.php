@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Catalog\Internal\Service\Rest;
 
-use Bitrix\Catalog\v2\AgentContract\AccessController as AgentContractAccessController;
-use Bitrix\Catalog\v2\AgentContract\Manager;
+use Bitrix\Catalog\Internal\Access\AgentContractAccess;
+use Bitrix\Catalog\Internal\Service\AgentContract\AgentContractService;
 use Bitrix\Main\Result;
 
 final class AgentContractEntityService
@@ -23,9 +23,10 @@ final class AgentContractEntityService
 
 		$ids = array_values(array_unique(array_map('intval', $ids)));
 		$errors = [];
+		$agentContractService = new AgentContractService();
 		foreach ($ids as $id)
 		{
-			$deleteResult = Manager::delete($id);
+			$deleteResult = $agentContractService->delete($id);
 			if (!$deleteResult->isSuccess())
 			{
 				foreach ($deleteResult->getErrors() as $error)
@@ -45,7 +46,7 @@ final class AgentContractEntityService
 
 	private function ensureAccess(): Result
 	{
-		if (!AgentContractAccessController::check())
+		if (!(new AgentContractAccess())->canManage())
 		{
 			return ServiceResult::accessDenied();
 		}

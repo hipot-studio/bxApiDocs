@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Internal\Service\CheckList\Prepare\Save;
 
+use Bitrix\Main\Validation\ValidationError;
+use Bitrix\Main\Validation\ValidationException;
 use Bitrix\Tasks\V2\Internal\Entity\CheckList\Type;
 use Bitrix\Tasks\V2\Internal\Repository\CheckListRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\CheckList\CheckListIdService;
@@ -20,12 +22,14 @@ class CheckListEntityFieldService
 
 	}
 
-	public function prepare(array $items, int $entityId, Type $type): array
+	public function prepare(array $items, int $entityId, Type $type, bool $strictV2 = false): array
 	{
 		if (empty($items))
 		{
 			return $items;
 		}
+
+		$identities = $strictV2 ? $this->getNodeIdentities($items) : null;
 
 		if (!$this->tariffService->isStakeholderAvailable())
 		{
@@ -37,7 +41,132 @@ class CheckListEntityFieldService
 			return $items;
 		}
 
+		if ($strictV2)
+		{
+			if ($identities !== $this->getNodeIdentities($items))
+			{
+				$this->reject('Checklist items changed during preparation.');
+			}
+
+			$this->validateBelongsToEntity($items, $entityId, $type);
+
+			return $items;
+		}
+
 		return $this->filterBelongsToEntity($items, $entityId, $type);
+	}
+
+	private function validateBelongsToEntity(array $items, int $entityId, Type $type): void
+	{
+		$ownedIds = $this->getEntityChecklistIdsMap($entityId, $type);
+		$submittedIds = [];
+		$temporaryIds = [];
+		$nodeIds = [];
+
+		foreach ($items as $item)
+		{
+			$id = $item['id'] ?? null;
+			$nodeId = $item['nodeId'] ?? null;
+
+			if (!is_string($nodeId) && !is_int($nodeId) && !is_float($nodeId))
+			{
+				$this->reject('Checklist item nodeId is required.');
+			}
+
+			$nodeKey = is_float($nodeId) ? (int)$nodeId : $nodeId;
+			if (trim((string)$nodeId) === '' || isset($nodeIds[$nodeKey]))
+			{
+				$this->reject('Checklist item nodeId is empty or duplicated.');
+			}
+
+			$nodeIds[$nodeKey] = true;
+
+			if ($this->checkListIdService->isNew($id))
+			{
+				if (is_string($id) && $id !== '')
+				{
+					$temporaryIds[$id] = true;
+				}
+
+				continue;
+			}
+
+			if (!is_int($id))
+			{
+				$this->reject('Saved checklist item ID must be an integer.');
+			}
+
+			if (!isset($ownedIds[$id]) || isset($submittedIds[$id]))
+			{
+				$this->reject('Checklist item does not belong to the task or is duplicated.');
+			}
+
+			$submittedIds[$id] = true;
+		}
+
+		foreach ($items as $item)
+		{
+			$rawParentId = $item['parentId'] ?? null;
+			if ($rawParentId !== null && !is_string($rawParentId) && !is_int($rawParentId) && !is_float($rawParentId))
+			{
+				$this->reject('Checklist item parentId is invalid.');
+			}
+
+			$parentId = $this->checkListIdService->resolveId($rawParentId);
+			if ($parentId !== null && (!isset($ownedIds[$parentId]) || !isset($submittedIds[$parentId])))
+			{
+				$this->reject('Checklist item parent does not belong to the submitted task checklist.');
+			}
+
+			if (
+				is_string($rawParentId)
+				&& $rawParentId !== ''
+				&& $rawParentId !== '0'
+				&& !isset($temporaryIds[$rawParentId])
+				&& !isset($nodeIds[$rawParentId])
+			)
+			{
+				$this->reject('Checklist item has an unresolved temporary parent.');
+			}
+
+			$parentNodeId = $item['parentNodeId'] ?? null;
+			if ($parentNodeId !== null && !is_string($parentNodeId) && !is_int($parentNodeId) && !is_float($parentNodeId))
+			{
+				$this->reject('Checklist item parentNodeId is invalid.');
+			}
+
+			$parentNodeKey = is_float($parentNodeId) ? (int)$parentNodeId : $parentNodeId;
+			if ($parentNodeId !== null && $parentNodeId !== '' && (string)$parentNodeId !== '0' && !isset($nodeIds[$parentNodeKey]))
+			{
+				$this->reject('Checklist item has an unresolved parentNodeId.');
+			}
+		}
+	}
+
+	private function getNodeIdentities(array $items): array
+	{
+		$identities = [];
+		foreach ($items as $item)
+		{
+			if (!is_array($item))
+			{
+				$this->reject('Checklist item must be an object.');
+			}
+
+			$identities[] = [
+				$item['nodeId'] ?? null,
+				$item['id'] ?? null,
+				$item['parentId'] ?? null,
+				$item['parentNodeId'] ?? null,
+			];
+		}
+
+		return $identities;
+	}
+
+	private function reject(string $message): never
+	{
+		throw new ValidationException([new ValidationError($message)]);
 	}
 
 	private function removeStakeholders(array $items): array
@@ -162,5 +291,4 @@ class CheckListEntityFieldService
 	{
 		return array_flip($this->checkListRepository->getIdsByEntity($entityId, $type));
 	}
-
 }

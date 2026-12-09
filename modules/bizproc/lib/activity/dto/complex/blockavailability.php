@@ -60,7 +60,7 @@ final class BlockAvailability implements Arrayable, \JsonSerializable
 	}
 
 	/**
-	 * The set bizproc offers a node that declares no availableBlocks: condition+action+output always
+	 * The set bizproc offers a node that declares no availableBlocks: condition+action+output+loop always
 	 * available, filter and relations by the runtime rules of their surfaces, the rest unavailable.
 	 * Base-settings is offered here but still gated by the node naming its action in
 	 * Properties.BaseSettingsAction - see CapabilityCatalogService::resolveAvailableBlocks().
@@ -80,6 +80,7 @@ final class BlockAvailability implements Arrayable, \JsonSerializable
 			NodeBlockType::GROUP->value => new AvailableBlock(available: false),
 			NodeBlockType::RELATIONS->value => new AvailableBlock(available: $relations),
 			NodeBlockType::STORAGES->value => new AvailableBlock(available: false),
+			NodeBlockType::LOOP->value => new AvailableBlock(available: true),
 		]);
 	}
 

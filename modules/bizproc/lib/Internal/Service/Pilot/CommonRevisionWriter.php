@@ -35,9 +35,10 @@ final class CommonRevisionWriter
 	 * Stores the fingerprint for callers that are not able to roll back their write.
 	 *
 	 * @param array $template Scheme as it was written, not as it came in the request.
+	 * @param string|null $revision Fingerprint of $template when the caller has calculated it already.
 	 * @return bool whether the fingerprint is now stored
 	 */
-	public function writeCommonRevision(int $templateId, array $template): bool
+	public function writeCommonRevision(int $templateId, array $template, ?string $revision = null): bool
 	{
 		if ($templateId <= 0)
 		{
@@ -46,7 +47,7 @@ final class CommonRevisionWriter
 
 		try
 		{
-			$this->writeCommonRevisionStrict($templateId, $template, false);
+			$this->writeCommonRevisionStrict($templateId, $template, false, $revision);
 
 			return true;
 		}
@@ -61,16 +62,17 @@ final class CommonRevisionWriter
 	/**
 	 * Stores the fingerprint as part of the transaction that writes the common scheme.
 	 *
+	 * @param string|null $revision Fingerprint of $template when the caller has calculated it already.
 	 * @throws \Bitrix\Main\Repository\Exception\PersistenceException
 	 */
-	public function writeCommonRevisionForUpdate(int $templateId, array $template): bool
+	public function writeCommonRevisionForUpdate(int $templateId, array $template, ?string $revision = null): bool
 	{
 		if ($templateId <= 0)
 		{
 			return false;
 		}
 
-		$this->writeCommonRevisionStrict($templateId, $template, true);
+		$this->writeCommonRevisionStrict($templateId, $template, true, $revision);
 
 		return true;
 	}
@@ -183,11 +185,12 @@ final class CommonRevisionWriter
 		int $templateId,
 		array $template,
 		bool $deferCacheInvalidation,
+		?string $revision = null,
 	): void
 	{
 		$mayChangeTheArea = $this->storeRevision(
 			$templateId,
-			$template ? $this->revisionService->calculateRevision($template) : '',
+			$template ? ($revision ?? $this->revisionService->calculateRevision($template)) : '',
 			!$deferCacheInvalidation,
 		);
 		if ($mayChangeTheArea && !$deferCacheInvalidation)

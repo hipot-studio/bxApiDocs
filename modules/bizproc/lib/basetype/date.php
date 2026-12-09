@@ -14,6 +14,20 @@ Loc::loadMessages(__FILE__);
  */
 class Date extends Base
 {
+	public static function mergeValue(FieldType $fieldType, array $baseValue, $appendValue): array
+	{
+		if (
+			is_array($appendValue)
+			&& !\CBPHelper::isAssociativeArray($baseValue)
+			&& !\CBPHelper::isAssociativeArray($appendValue)
+		)
+		{
+			return array_merge($baseValue, $appendValue);
+		}
+
+		return parent::mergeValue($fieldType, $baseValue, $appendValue);
+	}
+
 	/**
 	 * @return string
 	 */
@@ -67,6 +81,18 @@ class Date extends Base
 			case FieldType::DATETIME:
 				if ($value instanceof Value\Date)
 				{
+					if (
+						static::getType() === FieldType::DATETIME
+						&& $value instanceof Value\DateTime
+						&& $value->isOffsetDisplayOnly()
+					)
+					{
+						//keeps the mark together with its moment
+						$value = clone $value;
+
+						break;
+					}
+
 					$value = new Value\DateTime($value->getTimestamp(), $value->getOffset());
 
 					break;
@@ -490,6 +516,17 @@ class Date extends Base
 				//set value if everything is ok
 				if ($obj->getTimestamp() !== null)
 				{
+					if (
+						$obj instanceof Value\DateTime
+						&& $context === FieldType::VALUE_CONTEXT_DOCUMENT
+						&& !Value\Date::isSerialized($value)
+						&& self::getUseTimeZoneSetting($fieldType) === 'Y'
+					)
+					{
+						//the string of a field with time zones is a moment shown in the zone of the hit
+						$obj->markOffsetAsDisplayOnly(self::getUserTimeMoment($obj));
+					}
+
 					$value = $obj;
 				}
 			}
@@ -562,6 +599,16 @@ class Date extends Base
 			$value = static::internalizeValue($fieldType, $context, $value);
 		}
 
+		if (
+			$value instanceof Value\DateTime
+			&& $context === FieldType::VALUE_CONTEXT_DOCUMENT
+			&& self::getUseTimeZoneSetting($fieldType) === 'N'
+		)
+		{
+			//a field without time zones stores the wall-clock time, not the time of the hit user
+			return $value->toWallClockString();
+		}
+
 		if ($value instanceof Value\Date)
 		{
 			return $context === FieldType::VALUE_CONTEXT_REST ? $value->toSystemObject()->format('c') : (string) $value->toSystemObject();
@@ -573,6 +620,41 @@ class Date extends Base
 		}
 
 		return $value;
+	}
+
+	/**
+	 * Returns the moment of a value read as the time of the hit user, taking the offset of the user
+	 * on the date of the value, as Main\Type\DateTime::createFromUserTime() does.
+	 *
+	 * @param Value\DateTime $value Value with the offset of the hit.
+	 * @return int
+	 */
+	private static function getUserTimeMoment(Value\DateTime $value): int
+	{
+		$userTime = $value->getTimestamp() + $value->getOffset();
+		$offset = \CTimeZone::GetOffset(null, false, Type\DateTime::createFromTimestamp($userTime));
+
+		return $userTime - $offset;
+	}
+
+	/**
+	 * Returns Settings.USE_TIMEZONE of a date-time document field: 'Y' for a field storing moments,
+	 * 'N' for a field storing the wall-clock time. Null when the setting does not apply: other types,
+	 * fields without the setting and portals with time zones switched off.
+	 *
+	 * @param FieldType $fieldType Document field type.
+	 * @return string|null
+	 */
+	private static function getUseTimeZoneSetting(FieldType $fieldType): ?string
+	{
+		if (static::getType() !== FieldType::DATETIME || !\CTimeZone::Enabled())
+		{
+			return null;
+		}
+
+		$useTimeZone = $fieldType->getSettings()['USE_TIMEZONE'] ?? null;
+
+		return ($useTimeZone === 'Y' || $useTimeZone === 'N') ? $useTimeZone : null;
 	}
 
 	public static function getZones()

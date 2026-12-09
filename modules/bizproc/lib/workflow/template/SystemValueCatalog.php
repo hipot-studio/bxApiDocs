@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Workflow\Template;
 
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Main\IO;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\SystemException;
 
@@ -12,9 +13,9 @@ use Bitrix\Main\SystemException;
  * Published list of the system values a template may reference: what the entity selector offers and
  * where the readable form of an expression takes the name of such a reference from.
  *
- * The record of AI agents stands apart because only the selector hides it behind the feature.
- * getLabel() answers over both sets: the name of a reference already written into a title must not
- * depend on whether the feature is on right now.
+ * The records of AI agents and of workflow observers stand apart because only the selector hides each
+ * of them behind its feature. getLabel() answers over all three sets: the name of a reference already
+ * written into a title must not depend on whether a feature is on right now.
  */
 final class SystemValueCatalog
 {
@@ -50,13 +51,34 @@ final class SystemValueCatalog
 		FieldType::USER,
 	];
 
+	private const WORKFLOW_OBSERVERS_SYSTEM_VALUE = [
+		self::OBJECT_WORKFLOW,
+		'Observers',
+		'BIZPROC_ENTITY_SELECTOR_SYSTEM_WORKFLOW_OBSERVERS',
+		FieldType::USER,
+	];
+
 	/**
-	 * Object and field of every published value => the phrase its name comes from, assembled out of both
-	 * sets once per process.
+	 * Values the engine returns as a list, keyed by object and lowercased field,
+	 * see ActivityRuntimePropertyGetter::getRuntimeWorkflowObservers().
+	 */
+	private const MULTIPLE_VALUES = [self::OBJECT_WORKFLOW . '|observers' => true];
+
+	/**
+	 * Object and field of every published value => the phrase its name comes from, assembled out of all
+	 * three sets once per process.
 	 *
 	 * @var array<string, string>
 	 */
 	private static array $labelPhraseKeys = [];
+
+	/**
+	 * Object and lowercased field of every published value => its value type, assembled out of all three sets
+	 * once per process.
+	 *
+	 * @var array<string, string>
+	 */
+	private static array $valueTypes = [];
 
 	/** @var array<string, true> languages the file of the phrases is registered with Loc for */
 	private static array $languagesWithPhrases = [];
@@ -82,6 +104,16 @@ final class SystemValueCatalog
 	}
 
 	/**
+	 * The value only an enabled workflow observers feature adds to the list.
+	 *
+	 * @return array{0: string, 1: string, 2: string, 3: string}
+	 */
+	public static function getWorkflowObserversSystemValue(): array
+	{
+		return self::WORKFLOW_OBSERVERS_SYSTEM_VALUE;
+	}
+
+	/**
 	 * Name of one system value, matched by the object and the field exactly as an expression writes
 	 * them, or null when the pair stands in no set.
 	 */
@@ -92,12 +124,54 @@ final class SystemValueCatalog
 		return $labelPhraseKey === null ? null : self::readLabel($labelPhraseKey);
 	}
 
+	/**
+	 * Type descriptor the engine gives a system value at run time, see
+	 * ActivityRuntimePropertyGetter::getRuntimeProperty(): the field matches case-insensitively, any other
+	 * field of Workflow is read as its ID string and any field of User as the current user. Like getLabel(),
+	 * it does not depend on the features: the engine reads such a value whether the selector offers it or not.
+	 * Null when no such value is known.
+	 *
+	 * @return array{Type: string, Multiple?: true}|null
+	 */
+	public static function getValueType(string $object, string $field): ?array
+	{
+		$key = $object . '|' . mb_strtolower($field);
+		$type = self::getValueTypes()[$key] ?? match ($object)
+		{
+			self::OBJECT_WORKFLOW => FieldType::STRING,
+			self::OBJECT_USER => FieldType::USER,
+			default => null,
+		};
+		if ($type === null)
+		{
+			return null;
+		}
+
+		return isset(self::MULTIPLE_VALUES[$key]) ? ['Type' => $type, 'Multiple' => true] : ['Type' => $type];
+	}
+
+	/** @return array<string, string> */
+	private static function getValueTypes(): array
+	{
+		if (self::$valueTypes === [])
+		{
+			$values = [...self::SYSTEM_VALUES, self::AI_AGENTS_SYSTEM_VALUE, self::WORKFLOW_OBSERVERS_SYSTEM_VALUE];
+			foreach ($values as [$object, $field, , $type])
+			{
+				self::$valueTypes[$object . '|' . mb_strtolower($field)] = $type;
+			}
+		}
+
+		return self::$valueTypes;
+	}
+
 	/** @return array<string, string> */
 	private static function getLabelPhraseKeys(): array
 	{
 		if (self::$labelPhraseKeys === [])
 		{
-			foreach ([...self::SYSTEM_VALUES, self::AI_AGENTS_SYSTEM_VALUE] as [$object, $field, $labelPhraseKey])
+			$values = [...self::SYSTEM_VALUES, self::AI_AGENTS_SYSTEM_VALUE, self::WORKFLOW_OBSERVERS_SYSTEM_VALUE];
+			foreach ($values as [$object, $field, $labelPhraseKey])
 			{
 				self::$labelPhraseKeys[$object . '|' . $field] = $labelPhraseKey;
 			}
@@ -126,7 +200,7 @@ final class SystemValueCatalog
 	private static function getLabelPhrasesFile(): string
 	{
 		$file = self::getModuleDirectory() . self::LABEL_PHRASES_FILE;
-		if (!is_file($file))
+		if (!IO\File::isFileExists($file))
 		{
 			throw new SystemException('Phrases of the system values are gone from ' . self::LABEL_PHRASES_FILE);
 		}
@@ -137,6 +211,6 @@ final class SystemValueCatalog
 	/** This file stands at <module>/lib/Workflow/Template. */
 	private static function getModuleDirectory(): string
 	{
-		return dirname(__DIR__, 3);
+		return IO\Path::normalize(__DIR__ . '/../../..');
 	}
 }

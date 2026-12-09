@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Internal\Access\Service;
 
 use Bitrix\Main\Type\Collection;
+use Bitrix\Socialnetwork\Integration\Extranet\User;
+use Bitrix\Socialnetwork\UserToGroupTable;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Control\Exception\TaskNotExistsException;
 use Bitrix\Tasks\V2\Internal\Access\AccessUserErrorTrait;
@@ -48,6 +50,37 @@ class TaskAccessService
 		{
 			$controller = $this->controllerFactory->create(Type::Task, $userId);
 
+			$this->resolveUserError($controller);
+		}
+
+		return $result;
+	}
+
+	/**
+	 * The right to bring a task with these fields into being, asked of a draft that has no id yet.
+	 *
+	 * Not the same question as canSave() on a new task: that one goes by the rule of saving, which reads the task
+	 * before the change and the task after it. Creation is decided by a rule of its own, and that rule reads the
+	 * model as the item it is asked about — so the assembled draft goes there and not into the params.
+	 */
+	public function canCreate(int $userId, Entity\Task $draft): bool
+	{
+		$item = $this->controllerFactory->createAdapter($draft)?->transform($draft);
+		if ($item === null)
+		{
+			return false;
+		}
+
+		$controller = $this->controllerFactory->create(Type::Task, $userId);
+		if ($controller === null)
+		{
+			return false;
+		}
+
+		$result = $controller->check(ActionDictionary::ACTION_TASK_CREATE, $item);
+
+		if (!$result)
+		{
 			$this->resolveUserError($controller);
 		}
 
@@ -116,8 +149,8 @@ class TaskAccessService
 
 		if ($task->group !== null)
 		{
-			$withAccess = $this->getGroupAccess($task, $withAccess, $userIds);
-			$checkAccess = array_diff($userIds, $withAccess);
+			[$withAccess, $deniedByGroup] = $this->getGroupAccess($task, $withAccess, $userIds);
+			$checkAccess = array_diff($userIds, $withAccess, $deniedByGroup);
 
 			if (empty($checkAccess))
 			{
@@ -159,6 +192,7 @@ class TaskAccessService
 		return array_merge($withAccess, $accessViaAdminRights);
 	}
 
+	/** @return array{array, array} */
 	private function getGroupAccess(Entity\Task $task, array $withAccess, array $userIds): array
 	{
 		$members = $this->groupRepository->getMemberRoles($userIds, $task->group->id);
@@ -176,8 +210,17 @@ class TaskAccessService
 			'tasks',
 			'view_all'
 		);
+		$collabersOutsideProject = $members
+			->filter(static fn(Entity\User $user): bool =>
+				User::isCollaber($user->id)
+				&& !in_array($user->role, UserToGroupTable::getRolesMember(), true)
+			)
+			->getIds()
+		;
 
-		return array_merge($withAccess, $accessViaGroup);
+		$accessViaGroup = array_diff($accessViaGroup, $collabersOutsideProject);
+
+		return [array_merge($withAccess, $accessViaGroup), $collabersOutsideProject];
 	}
 
 	private function getDepartmentAccess(int $taskId, array $withAccess, array $checkAccess): array

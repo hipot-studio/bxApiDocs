@@ -30,6 +30,8 @@ abstract class Cashbox
 
 	private $ofd;
 
+	private bool $checkStatusAgentMode = false;
+
 	/**
 	 * @throws Main\LoaderException
 	 * @return void
@@ -695,6 +697,28 @@ abstract class Cashbox
 	public function isCheckable()
 	{
 		return $this instanceof ICheckable;
+	}
+
+	/**
+	 * Returns an additional ORM filter for checks whose status the check status agent should request now.
+	 * An empty array means that every printing check of the cashbox is requested on each agent run.
+	 */
+	public function getCheckStatusPollFilter(): array
+	{
+		return [];
+	}
+
+	/**
+	 * Marks the cashbox as used by the check status agent, as opposed to a manual status request.
+	 */
+	public function setCheckStatusAgentMode(bool $enabled): void
+	{
+		$this->checkStatusAgentMode = $enabled;
+	}
+
+	protected function isCheckStatusAgentMode(): bool
+	{
+		return $this->checkStatusAgentMode;
 	}
 
 	/**

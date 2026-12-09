@@ -81,9 +81,12 @@ class TaskList
 	{
 		$select = $this->query->getSelect();
 
+		// select may also hold ExpressionField objects, they pass through untouched
+		$fieldNames = array_filter($select, 'is_string');
+
 		if (
-			in_array('DESCRIPTION', $select)
-			&& !in_array('DESCRIPTION_IN_BBCODE', $select)
+			in_array('DESCRIPTION', $fieldNames, true)
+			&& !in_array('DESCRIPTION_IN_BBCODE', $fieldNames, true)
 		)
 		{
 			$select[] = 'DESCRIPTION_IN_BBCODE';
@@ -91,7 +94,11 @@ class TaskList
 
 		if (!ModuleManager::isModuleInstalled('forum'))
 		{
-			$select = array_diff($select, ['COMMENTS_COUNT', 'FORUM_ID', 'SERVICE_COMMENTS_COUNT']);
+			$forumFields = ['COMMENTS_COUNT', 'FORUM_ID', 'SERVICE_COMMENTS_COUNT'];
+			$select = array_values(array_filter(
+				$select,
+				static fn ($field): bool => !is_string($field) || !in_array($field, $forumFields, true)
+			));
 		}
 
 		$this->query->setSelect($select);

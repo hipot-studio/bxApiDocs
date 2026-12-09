@@ -29,22 +29,25 @@ class TaskDetachRelatedRule extends AbstractRule
 			return true;
 		}
 
-		$relatedId = (int)($params['relatedId'] ?? 0);
-		if ($relatedId <= 0)
+		// The link is undirected, so the sides are told apart by the card, not by the stored row:
+		// $item is the task of the list row, params['relatedId'] is the task whose card is open.
+		// Detaching changes the open task and only reads the other one.
+		$currentTaskId = (int)($params['relatedId'] ?? 0);
+		if ($currentTaskId <= 0)
 		{
 			return true;
 		}
 
-		if (!$this->controller->checkByItemId(ActionDictionary::ACTION_TASK_READ, $relatedId))
+		if (!$this->controller->checkByItemId(ActionDictionary::ACTION_TASK_READ, $item->getId()))
 		{
 			$this->controller->addError(static::class, 'Access to related task denied');
 
 			return false;
 		}
 
-		if (!$this->controller->checkByItemId(ActionDictionary::ACTION_TASK_EDIT, $item->getId()))
+		if (!$this->controller->checkByItemId(ActionDictionary::ACTION_TASK_EDIT, $currentTaskId))
 		{
-			$this->controller->addError(static::class, 'Access to detach related task denied');
+			$this->controller->addError(static::class, 'Access to edit current task denied');
 
 			return false;
 		}

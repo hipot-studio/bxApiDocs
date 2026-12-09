@@ -12,12 +12,19 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
 
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateSection;
+use Bitrix\Bizproc\Integration\Intranet\ToolsManager;
+use Bitrix\Bizproc\Internal\Config\ConsultationFormFeature;
 use Bitrix\Bizproc\Internal\Config\DesignerV2Feature;
 use Bitrix\Bizproc\Internal\Config\Storage;
 use Bitrix\Bizproc\Internal\Service\Feature\AiAgentsFeature;
 use Bitrix\Bizproc\Internal\Grid\AiAgents\AiAgentsGrid;
 use Bitrix\Bizproc\Internal\Grid\AiAgents\AiAgentsGridHelper;
+use Bitrix\Bizproc\Internal\Service\AiAgentHeader\LoadGraphConfigProvider;
+use Bitrix\Bizproc\Internal\Service\Consultation\ConsultationFormConfigProvider;
+use Bitrix\Bizproc\Internal\Service\Consultation\ConsultationSource;
 use Bitrix\Bizproc\Public\Service\AiAgent\RegionAvailabilityServiceInterface;
+use Bitrix\Bizproc\Public\Service\Analytics\Agents\AgentAnalyticsReporter;
+use Bitrix\Main\Engine\CurrentUser;
 
 Loc::loadMessages(__FILE__);
 
@@ -27,22 +34,39 @@ class BizprocAiAgentsComponent extends \Bitrix\Bizproc\Automation\Component\Base
 	private const GRID_ACTION_MORE = 'more';
 	private const GRID_ACTION_PAGINATION = 'pagination';
 
+	/**
+	 * The copy whose wizard of settings opens right after the list is rendered (API C4). The link of a
+	 * notification about a request for access brings the owner here, so the agent the request is about is
+	 * named in the address and not kept anywhere on the server.
+	 */
+	private const SETUP_TEMPLATE_PARAMETER = 'agentSetupId';
+
 	private ?AiAgentsGrid $grid = null;
 	private AiAgentsGridHelper $gridHelper;
 	private AiAgentsFeature $aiAgentFeature;
 	private Storage $storage;
+	private LoadGraphConfigProvider $loadGraphConfigProvider;
+	private ConsultationFormConfigProvider $consultationFormConfigProvider;
 
 	public function __construct(
 		$component = null,
 		?AiAgentsGridHelper $gridHelper = null,
 		?AiAgentsFeature $aiAgentFeature = null,
 		?Storage $storage = null,
+		?LoadGraphConfigProvider $loadGraphConfigProvider = null,
+		?ConsultationFormConfigProvider $consultationFormConfigProvider = null,
 	)
 	{
 		parent::__construct($component);
 		$this->gridHelper = $gridHelper ?? ServiceLocator::getInstance()->get(AiAgentsGridHelper::class);
 		$this->aiAgentFeature = $aiAgentFeature ?? ServiceLocator::getInstance()->get(AiAgentsFeature::class);
 		$this->storage = $storage ?? ServiceLocator::getInstance()->get(Storage::class);
+		$this->loadGraphConfigProvider = $loadGraphConfigProvider
+			?? ServiceLocator::getInstance()->get(LoadGraphConfigProvider::class)
+		;
+		$this->consultationFormConfigProvider = $consultationFormConfigProvider
+			?? ServiceLocator::getInstance()->get(ConsultationFormConfigProvider::class)
+		;
 	}
 
 	private function loadModules(): bool
@@ -113,7 +137,37 @@ class BizprocAiAgentsComponent extends \Bitrix\Bizproc\Automation\Component\Base
 
 		$result['IS_BP_EDITOR_OPEN'] = DesignerV2Feature::isEnabled();
 
+		$result['LOAD_GRAPH_CONFIG'] = $this->loadGraphConfigProvider->getClientConfig();
+
+		if (ConsultationFormFeature::isEnabled())
+		{
+			$result['CONSULTATION_FORM_CONFIG'] = $this->consultationFormConfigProvider->getConfig(
+				ConsultationSource::AiAgents,
+			);
+		}
+
+		$result['SETUP_TEMPLATE_ID'] = $this->normalizeSetupTemplateId(
+			$this->request->get(self::SETUP_TEMPLATE_PARAMETER),
+		);
+
 		return $result;
+	}
+
+	/**
+	 * The copy the parameter of the address names, or null when it names none. Anything that is no positive
+	 * id is no name of a copy: the list is rendered without the wizard instead of carrying a broken value
+	 * into it, and whether the reader may open that wizard at all is answered by the server afterwards.
+	 */
+	private function normalizeSetupTemplateId(mixed $value): ?int
+	{
+		if (is_bool($value) || !is_scalar($value))
+		{
+			return null;
+		}
+
+		$templateId = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+		return $templateId === false ? null : (int)$templateId;
 	}
 
 	private function getGrid(): AiAgentsGrid
@@ -128,8 +182,25 @@ class BizprocAiAgentsComponent extends \Bitrix\Bizproc\Automation\Component\Base
 
 	public function executeComponent(): void
 	{
+		$toolsManager = ToolsManager::getInstance();
+		if (!$toolsManager->isAiAgentsAvailable())
+		{
+			echo $toolsManager->getAiAgentsUnavailableContent();
+
+			return;
+		}
+
+		$reportOpening = function (?string $reason = null): void {
+			if (!$this->request->isAjaxRequest())
+			{
+				AgentAnalyticsReporter::get()->sectionOpened((int)CurrentUser::get()->getId(), $reason);
+			}
+		};
+
 		if (!ServiceLocator::getInstance()->get(RegionAvailabilityServiceInterface::class)->isAvailable())
 		{
+			$reportOpening('region');
+
 			return;
 		}
 
@@ -140,6 +211,11 @@ class BizprocAiAgentsComponent extends \Bitrix\Bizproc\Automation\Component\Base
 			;
 
 			$this->arResult = $this->prepareData();
+			$reportOpening();
+		}
+		else
+		{
+			$reportOpening('module');
 		}
 
 		$this->includeComponentTemplate();
@@ -199,9 +275,7 @@ class BizprocAiAgentsComponent extends \Bitrix\Bizproc\Automation\Component\Base
 
 	private function getBaseBizprocDesignerUri(): Uri
 	{
-		return (new AiAgentsGridHelper())
-			->getBaseBizprocDesignerUri()
-			->withQuery('START_TRIGGER=')
-		;
+		// an empty string and not null: the page script appends the trigger to the value of the parameter
+		return (new AiAgentsGridHelper())->getBizprocDesignerUri(['START_TRIGGER' => '']);
 	}
 }

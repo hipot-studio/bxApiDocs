@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Workflow\Template;
 
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\ORM\Query\Query;
 
 /**
@@ -20,7 +21,7 @@ trait UpdateByFilterTrait
 	 *
 	 * @return int number of rows actually written
 	 */
-	public static function updateByFilter(array $filter, array $fields): int
+	public static function updateByFilter(array|ConditionTree $filter, array $fields): int
 	{
 		$entity = static::getEntity();
 		$connection = $entity->getConnection();

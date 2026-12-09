@@ -5,6 +5,11 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Bizproc\WorkflowTemplateTable;
 use Bitrix\Bizproc\Activity\Settings;
+use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
+use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
+use Bitrix\Bizproc\Public\Service\Analytics\Dictionary;
+use Bitrix\Bizproc\Public\Service\Analytics\EntryPoint;
+use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 {
@@ -40,10 +45,15 @@ class BizprocWorkflowEditComponent extends \CBitrixComponent
 	 */
 	public function onPrepareComponentParams($params)
 	{
+		// Read before the row of the template fills the document in: only a document the page was given, as
+		// a parameter or as a constant, makes the opening one from a document.
+		$hasDocumentParams = isset($params['MODULE_ID']) || defined('MODULE_ID');
+
 		$params['SET_TITLE'] = !(isset($params['SET_TITLE']) && $params['SET_TITLE'] == 'N');
 		$params['BACK_URL'] = (!empty($_REQUEST['back_url']) && $_REQUEST['back_url'][0] === '/' && $_REQUEST['back_url'][1] !== '/') ? (string)$_REQUEST['back_url'] : null;
+		$params['ENTRY_POINT'] = EntryPoint::resolve($_REQUEST['from'] ?? null, $hasDocumentParams, false)->value;
 
-		if (!isset($params['MODULE_ID']) && !defined('MODULE_ID') && !empty($params['ID']))
+		if (!$hasDocumentParams && !empty($params['ID']))
 		{
 			$tpl = WorkflowTemplateTable::getList([
 				'filter' => ['=ID' => $params['ID']],
@@ -122,11 +132,23 @@ class BizprocWorkflowEditComponent extends \CBitrixComponent
 				CBPWorkflowTemplateLoader::prepareDocumentType($arTemplate);
 				CBPWorkflowTemplateLoader::prepareSettingsCollection($arTemplate);
 
-				$canWrite = CBPDocument::CanUserOperateDocumentType(
-					CBPCanUserOperateOperation::CreateWorkflow,
-					$USER->GetID(),
-					$arTemplate["DOCUMENT_TYPE"]
-				);
+				if ($arTemplate['TYPE'] === WorkflowTemplateType::Nodes->value)
+				{
+					// The classic editor saves the live row directly (no draft stage) => Nodes save = publish.
+					$canWrite = (new TemplateAccessService())->canPublish(
+						$ID,
+						null,
+						$arTemplate["DOCUMENT_TYPE"],
+					);
+				}
+				else
+				{
+					$canWrite = CBPDocument::CanUserOperateDocumentType(
+						CBPCanUserOperateOperation::CreateWorkflow,
+						$USER->GetID(),
+						$arTemplate["DOCUMENT_TYPE"]
+					);
+				}
 
 				if (!CBPHelper::isEqualDocument(
 					[MODULE_ID, ENTITY, $documentType],
@@ -396,7 +418,35 @@ class BizprocWorkflowEditComponent extends \CBitrixComponent
 			));
 		}
 
+		$this->reportEditorOpen((string)($_SERVER['REQUEST_METHOD'] ?? ''), $ID, (int)$USER->GetID());
+
 		$this->includeComponentTemplate();
+	}
+
+	/**
+	 * Reports the opening of the editor. Only a GET request is an opening: the page takes POST requests for its
+	 * saves and imports.
+	 *
+	 * @param string $requestMethod
+	 * @param int $templateId zero for a template being created
+	 * @param int $userId
+	 * @return void
+	 */
+	public function reportEditorOpen(string $requestMethod, int $templateId, int $userId): void
+	{
+		if ($requestMethod !== 'GET')
+		{
+			return;
+		}
+
+		AnalyticsReporter::get()->editorOpened(
+			false,
+			$templateId > 0 ? Dictionary::TYPE_EDIT : Dictionary::TYPE_CREATE,
+			EntryPoint::tryFrom((string)($this->arParams['ENTRY_POINT'] ?? '')) ?? EntryPoint::Direct,
+			$templateId,
+			null,
+			$userId,
+		);
 	}
 
 	private static function showError($message): void

@@ -22,6 +22,7 @@ use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\MoveToRecyclebin;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\PushHandler;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\RecountSort;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\Relation\DeleteChecklists;
+use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\Relation\DeleteChecklistTaskLinks;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\Relation\DeleteFavorite;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\Relation\DeleteFiles;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\Relation\DeleteLivefeedLogs;
@@ -123,6 +124,7 @@ class DeleteService
 			(new DeleteUserOptions())($fullTaskData);
 			$this->taskStageRepository->deleteByTaskId($taskId);
 			(new DeleteChecklists())($fullTaskData);
+			(new DeleteChecklistTaskLinks())($fullTaskData);
 			(new DeleteResults($config))($fullTaskData);
 			(new DeleteViews())($fullTaskData);
 			(new DeleteParameters())($fullTaskData);

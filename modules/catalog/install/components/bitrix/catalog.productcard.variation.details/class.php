@@ -221,7 +221,7 @@ class CatalogProductVariationDetailsComponent
 		}
 	}
 
-	private function parsePropertyFields(&$fields): array
+	private function parsePropertyFields(&$fields, array &$imageDescriptions): array
 	{
 		$propertyFields = [];
 		$prefixLength = mb_strlen(BaseForm::PROPERTY_FIELD_PREFIX);
@@ -259,7 +259,8 @@ class CatalogProductVariationDetailsComponent
 					$descriptions = $fields[$name.'_descr'] ?? [];
 					$deleted = $fields[$name.'_del'] ?? [];
 
-					if (isset($fields[$name . '_tile_widget']))
+					$isTileWidgetField = isset($fields[$name . '_tile_widget']);
+					if ($isTileWidgetField)
 					{
 						$controlId = BaseForm::PROPERTY_FIELD_PREFIX . $index . '_uploader';
 						if (in_array($index, $this->filePropertyIdsFromGrid))
@@ -271,32 +272,57 @@ class CatalogProductVariationDetailsComponent
 
 						unset($fields[$name . '_tile_widget']);
 					}
-					$editorFiles = $this->prepareFilePropertyFromEditor($field ?? [], $descriptions, $deleted);
-					$editorFiles = array_column($editorFiles ?? [], 'VALUE');
+					$isImage = $this->form->isImageProperty($property->getSettings());
+					$saveImageDescriptions = $isImage && $property->supportsVariationImageDescriptions();
+					$editorFiles = $this->prepareFilePropertyFromEditor(
+						$field ?? [],
+						$descriptions,
+						$deleted,
+						$saveImageDescriptions,
+					) ?? [];
 					$checkedField = [];
 
-					if ($this->form->isImageProperty($property->getSettings()))
+					$actualFilesCollection =
+						$this->variation->getPropertyCollection()->getValues()[$property->getId()] ?? []
+					;
+					$actualFiles = [];
+					foreach ($actualFilesCollection as $item)
 					{
-						$actualFilesCollection = $this->variation->getPropertyCollection()->getValues()[$property->getId()];
-						$actualFiles = [];
-						foreach ($actualFilesCollection as $item)
-						{
-							$actualFiles[] = $item['VALUE']; // already saved images
-						}
+						$actualFiles[] = $item['VALUE']; // already saved files
+					}
 
+					// the tile widget result of a non-image property contains new uploads trusted by the repository
+					if (!$isTileWidgetField || $isImage)
+					{
 						foreach ($editorFiles as $editorFile)
 						{
-							if (is_numeric($editorFile))
+							$value = $editorFile['VALUE'];
+							if (is_numeric($value))
 							{
-								if (in_array($editorFile, $actualFiles))
+								if (in_array($value, $actualFiles))
 								{
-									$checkedField[] = $editorFile; // already recorded image
+									$checkedField[] = $value;
+									if ($saveImageDescriptions && is_string($editorFile['DESCRIPTION']))
+									{
+										$imageDescriptions[(int)$value] = $editorFile['DESCRIPTION'];
+									}
 								}
 							}
-							elseif (is_array($editorFile))
+							elseif (is_array($value))
 							{
-								$checkedField[] = $editorFile; // array file ['tmp_name', 'size', ...], no need to check
+								if (isset($value['del']) && $value['del'] !== '')
+								{
+									continue;
+								}
+								unset($value['old_file']);
+								$checkedField[] = $saveImageDescriptions
+									? ['VALUE' => $value, 'DESCRIPTION' => $editorFile['DESCRIPTION'] ?? null]
+									: $value;
 							}
+						}
+						if ($saveImageDescriptions)
+						{
+							$index = BaseForm::MORE_PHOTO;
 						}
 						$field = $checkedField;
 					}
@@ -425,7 +451,12 @@ class CatalogProductVariationDetailsComponent
 		}
 	}
 
-	private function prepareFilePropertyFromEditor($propertyFields, $descriptions, $deleted): ?array
+	private function prepareFilePropertyFromEditor(
+		$propertyFields,
+		$descriptions,
+		$deleted,
+		bool $saveImageDescriptions,
+	): ?array
 	{
 		if ($deleted !== null && !is_array($deleted))
 		{
@@ -477,13 +508,16 @@ class CatalogProductVariationDetailsComponent
 
 		foreach ($propertyFields as $key => $value)
 		{
-			$propertyFields[$key.'_descr'] = $descriptions[$key] ?? '';
+			$description = $descriptions[$key] ?? null;
+			$propertyFields[$key.'_descr'] = $saveImageDescriptions
+				? (is_string($description) ? $description : null)
+				: ($description ?? '');
 		}
 
-		return $this->prepareFilePropertyFromGrid($propertyFields);
+		return $this->prepareFilePropertyFromGrid($propertyFields, $saveImageDescriptions);
 	}
 
-	private function prepareFilePropertyFromGrid($propertyFields): array
+	private function prepareFilePropertyFromGrid($propertyFields, bool $saveImageDescriptions = false): array
 	{
 		$fileProp = [];
 
@@ -503,18 +537,65 @@ class CatalogProductVariationDetailsComponent
 
 			if (is_array($value))
 			{
-				$fileProp[] = \CIBlock::makeFilePropArray($value, false, $description);
+				$value = $this->prepareFileArrayValue($value);
+				if ($value !== null)
+				{
+					$fileProp[] = \CIBlock::makeFilePropArray($value, false, $description);
+				}
 			}
 			elseif (is_numeric($value))
 			{
 				$fileProp[] = [
 					'VALUE' => $value,
-					'DESCRIPTION' => $description ?? '',
+					'DESCRIPTION' => $description ?? ($saveImageDescriptions ? null : ''),
 				];
 			}
 		}
 
 		return $fileProp;
+	}
+
+	/**
+	 * Keeps an uploaded file or a file id only: a path or url in VALUE would take a file from another place.
+	 */
+	private function prepareFileArrayValue(array $value): ?array
+	{
+		if (!array_key_exists('VALUE', $value))
+		{
+			return $this->prepareUploadedFileArray($value);
+		}
+
+		if (is_array($value['VALUE']))
+		{
+			$value['VALUE'] = $this->prepareUploadedFileArray($value['VALUE']);
+
+			return $value['VALUE'] === null ? null : $value;
+		}
+
+		return is_numeric($value['VALUE']) ? $value : null;
+	}
+
+	/**
+	 * Keeps a file uploaded in this request only: its tmp_name is an uploaded or temporary file,
+	 * and it can neither delete a file (del, old_file) nor take a file from another place.
+	 */
+	private function prepareUploadedFileArray(array $file): ?array
+	{
+		if (isset($file['del']) && $file['del'] !== '')
+		{
+			return null;
+		}
+		unset($file['old_file']);
+
+		$tmpName = $file['tmp_name'] ?? null;
+		if (!is_string($tmpName) || $tmpName === '')
+		{
+			return null;
+		}
+
+		$file = \CIBlock::makeFileArray($file);
+
+		return empty($file['tmp_name']) ? null : $file;
 	}
 
 	private function checkCompatiblePictureFields(BaseIblockElementEntity $entity, array &$propertyFields): void
@@ -770,12 +851,43 @@ class CatalogProductVariationDetailsComponent
 			{
 				$connection = Application::getConnection();
 				$connection->startTransaction();
+				$detachedImageIds = [];
 
 				try
 				{
 					$this->parseGridFields($fields);
-					$propertyFields = $this->parsePropertyFields($fields);
+					$imageDescriptions = [];
+					$propertyFields = $this->parsePropertyFields($fields, $imageDescriptions);
 					$this->checkCompatiblePictureFields($variation, $propertyFields);
+					$savedImages = [];
+					$retainedFileIds = [];
+					$gallery = isset($propertyFields[BaseForm::MORE_PHOTO])
+						? $variation->getPropertyCollection()->findByCode(BaseForm::MORE_PHOTO)
+						: null;
+					if (
+						$gallery?->supportsVariationImageDescriptions()
+						&& $this->form->isImageProperty($gallery->getSettings())
+					)
+					{
+						$savedImages = $gallery->getVariationImageDescriptions();
+						$images = $propertyFields[BaseForm::MORE_PHOTO];
+						$images = is_array($images) ? $images : [];
+						$retainedFileIds = $gallery->prepareVariationImageValuesForSave($images);
+						if (count($images) === count($retainedFileIds) && $retainedFileIds === array_keys($savedImages))
+						{
+							unset($propertyFields[BaseForm::MORE_PHOTO]);
+						}
+						$imageDescriptions = array_intersect_key($imageDescriptions, array_flip($retainedFileIds));
+						foreach ($imageDescriptions as $fileId => $description)
+						{
+							$original = $savedImages[$fileId]
+								?? (string)(\CFile::GetFileArray($fileId)['DESCRIPTION'] ?? '');
+							if ($description === $original)
+							{
+								unset($imageDescriptions[$fileId]);
+							}
+						}
+					}
 					$priceFields = $this->parsePriceFields($fields);
 					$measureRatioField = $this->parseMeasureRatioFields($fields);
 
@@ -825,7 +937,50 @@ class CatalogProductVariationDetailsComponent
 					{
 						$variation->getMeasureRatioCollection()->setDefault($measureRatioField);
 					}
-					$result = $variation->save();
+					$descriptionsToRestore = [];
+					$result = new Result();
+					if (
+						$gallery?->getVariationImageValuesForSave() !== null
+						&& $variation->getId()
+						&& $variation->getPropertyCollection()->isChanged()
+					)
+					{
+						$descriptionsToRestore = array_intersect_key($savedImages, array_flip($retainedFileIds));
+						$detachedImageIds = array_keys(array_diff_key($savedImages, $descriptionsToRestore));
+						// The single-value writer also deletes the previous file when the ID is retained.
+						$bindingsToDetach = $gallery->isMultiple() ? $detachedImageIds : array_keys($savedImages);
+						// The legacy writer copies existing descriptions to b_file unless they are absent.
+						$descriptionsToClear = $gallery->isMultiple()
+							? array_fill_keys(array_keys($descriptionsToRestore), null)
+							: [];
+						if (!$gallery->saveVariationImageDescriptions(
+							$descriptionsToClear,
+							$savedImages,
+							$bindingsToDetach,
+						))
+						{
+							$result->addError(new Error(Loc::getMessage('CPVD_ERROR_SAVE')));
+						}
+						elseif (!$gallery->isMultiple())
+						{
+							// The retained single value was detached after verifying its binding under lock.
+							$gallery->addTrustedFileIds(array_keys($descriptionsToRestore));
+						}
+					}
+					if ($result->isSuccess())
+					{
+						$result = $variation->save();
+					}
+					$imageDescriptions = array_replace($descriptionsToRestore, $imageDescriptions);
+					if ($result->isSuccess() && ($imageDescriptions || $detachedImageIds))
+					{
+						// Saving properties detaches the original collection from the variation.
+						$gallery = $variation->getPropertyCollection()->findByCode(BaseForm::MORE_PHOTO);
+						if ($imageDescriptions && !$gallery?->saveVariationImageDescriptions($imageDescriptions))
+						{
+							$result->addError(new Error(Loc::getMessage('CPVD_ERROR_SAVE')));
+						}
+					}
 				}
 				catch (InvalidMoneyPropertyValueException $exception)
 				{
@@ -837,10 +992,26 @@ class CatalogProductVariationDetailsComponent
 					$result = new Result();
 					$result->addError(new Error(Loc::getMessage('CPVD_ERROR_SAVE')));
 				}
+				catch (\Throwable $exception)
+				{
+					$connection->rollbackTransaction();
+					throw $exception;
+				}
 
 				if ($result->isSuccess())
 				{
 					$connection->commitTransaction();
+					if ($detachedImageIds)
+					{
+						try
+						{
+							$gallery?->deleteDetachedVariationImages($detachedImageIds);
+						}
+						catch (\Throwable $exception)
+						{
+							Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+						}
+					}
 				}
 				else
 				{

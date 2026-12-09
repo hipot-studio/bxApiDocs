@@ -793,7 +793,8 @@ function IBlockShowRights($entity_type, $iblock_id, $id, $section_title, $variab
 						langApplyTitle: '<?=CUtil::JSEscape(GetMessage("IBLOCK_AT_OVERWRITE_TIP"))?>',
 						langApply1Title: '<?=CUtil::JSEscape(GetMessage("IBLOCK_AT_OVERWRITE_1"))?>',
 						langApply2Title: '<?=CUtil::JSEscape(GetMessage("IBLOCK_AT_OVERWRITE_2"))?>',
-						langApply3Title: '<?=CUtil::JSEscape(GetMessage("IBLOCK_AT_OVERWRITE_3"))?>'
+						langApply3Title: '<?=CUtil::JSEscape(GetMessage("IBLOCK_AT_OVERWRITE_3"))?>',
+						langRightsDeleteAria: '<?=CUtil::JSEscape(GetMessage("IBLOCK_AT_RIGHTS_DELETE_ARIA"))?>'
 				});
 				var obIBlockAccess_<?=$js_var_name?> = new JCIBlockAccess(
 					'<?=CUtil::JSEscape($entity_type)?>',
@@ -850,18 +851,23 @@ function IBlockShowRights($entity_type, $iblock_id, $id, $section_title, $variab
 				{
 					if($arRightSet["IS_INHERITED"] <> "Y")
 					{
+						$accessNames = $arNames[$arRightSet["GROUP_CODE"]];
+						$accessName = trim($accessNames["provider"]." ".$accessNames["name"]);
+						$rowIdSuffix = preg_replace("/[^a-zA-Z0-9_]/", "_", (string)$RIGHT_ID);
+						$taskSelectId = $js_var_name."_task_".$rowIdSuffix;
+						$doCleanId = $js_var_name."_do_clean_".$rowIdSuffix;
 					?>
 					<tr>
-						<td style="width:40%!important; text-align:right; vertical-align:middle"><?echo htmlspecialcharsex($arNames[$arRightSet["GROUP_CODE"]]["provider"]." ".$arNames[$arRightSet["GROUP_CODE"]]["name"])?>:</td>
+						<td style="width:40%!important; text-align:right; vertical-align:middle"><label for="<?echo $taskSelectId?>"><?echo htmlspecialcharsex($arNames[$arRightSet["GROUP_CODE"]]["provider"]." ".$arNames[$arRightSet["GROUP_CODE"]]["name"])?>:</label></td>
 						<td align="left">
 							<input type="hidden" name="<?echo $html_var_name?>[][RIGHT_ID]" value="<?echo htmlspecialcharsbx($RIGHT_ID)?>">
 							<input type="hidden" name="<?echo $html_var_name?>[][GROUP_CODE]" value="<?echo htmlspecialcharsbx($arRightSet["GROUP_CODE"])?>">
-							<select name="<?echo $html_var_name?>[][TASK_ID]" style="vertical-align:middle">
+							<select name="<?echo $html_var_name?>[][TASK_ID]" id="<?echo $taskSelectId?>" style="vertical-align:middle">
 							<?foreach($arPossibleRights as $value => $title):?>
 								<option value="<?echo htmlspecialcharsbx($value)?>" <?if($value == $arRightSet["TASK_ID"]) echo "selected"?>><?echo htmlspecialcharsex($title)?></option>
 							<?endforeach?>
 							</select>
-							<a href="javascript:void(0);" onclick="JCIBlockAccess.DeleteRow(this, '<?=htmlspecialcharsbx(CUtil::addslashes($arRightSet["GROUP_CODE"]))?>', '<?=CUtil::JSEscape($variable_name)?>')" class="access-delete"></a>
+							<a href="javascript:void(0);" onclick="JCIBlockAccess.DeleteRow(this, '<?=htmlspecialcharsbx(CUtil::addslashes($arRightSet["GROUP_CODE"]))?>', '<?=CUtil::JSEscape($variable_name)?>')" class="access-delete" aria-label="<?echo htmlspecialcharsbx(GetMessage("IBLOCK_AT_RIGHTS_DELETE_ARIA", ["#NAME#" => $accessName]))?>"></a>
 							<?if($bDefault):?>
 								<span title="<?echo GetMessage("IBLOCK_AT_OVERWRITE_TIP")?>"><?
 								$existsOverwrited = !empty($arRightSet['OVERWRITED']) && is_array($arRightSet['OVERWRITED']);
@@ -872,7 +878,7 @@ function IBlockShowRights($entity_type, $iblock_id, $id, $section_title, $variab
 								)
 								{
 									?>
-									<br><input name="<?echo $html_var_name?>[][DO_CLEAN]" value="Y" type="checkbox"><?echo GetMessage("IBLOCK_AT_OVERWRITE_1")?> (<?echo intval($arRightSet["OVERWRITED"][0]+$arRightSet["OVERWRITED"][1])?>)
+									<br><input name="<?echo $html_var_name?>[][DO_CLEAN]" id="<?echo $doCleanId?>" value="Y" type="checkbox"><label for="<?echo $doCleanId?>"><?echo GetMessage("IBLOCK_AT_OVERWRITE_1")?> (<?echo intval($arRightSet["OVERWRITED"][0]+$arRightSet["OVERWRITED"][1])?>)</label>
 									<?
 								}
 								elseif(
@@ -881,7 +887,7 @@ function IBlockShowRights($entity_type, $iblock_id, $id, $section_title, $variab
 								)
 								{
 									?>
-									<br><input name="<?echo $html_var_name?>[][DO_CLEAN]" value="Y" type="checkbox"><?echo GetMessage("IBLOCK_AT_OVERWRITE_2")?> (<?echo intval($arRightSet["OVERWRITED"][0])?>)
+									<br><input name="<?echo $html_var_name?>[][DO_CLEAN]" id="<?echo $doCleanId?>" value="Y" type="checkbox"><label for="<?echo $doCleanId?>"><?echo GetMessage("IBLOCK_AT_OVERWRITE_2")?> (<?echo intval($arRightSet["OVERWRITED"][0])?>)</label>
 									<?
 								}
 								elseif(
@@ -890,7 +896,7 @@ function IBlockShowRights($entity_type, $iblock_id, $id, $section_title, $variab
 								)
 								{
 									?>
-									<br><input name="<?echo $html_var_name?>[][DO_CLEAN]" value="Y" type="checkbox"><?echo GetMessage("IBLOCK_AT_OVERWRITE_3")?> (<?echo intval($arRightSet["OVERWRITED"][1])?>)
+									<br><input name="<?echo $html_var_name?>[][DO_CLEAN]" id="<?echo $doCleanId?>" value="Y" type="checkbox"><label for="<?echo $doCleanId?>"><?echo GetMessage("IBLOCK_AT_OVERWRITE_3")?> (<?echo intval($arRightSet["OVERWRITED"][1])?>)</label>
 									<?
 								}?></span>
 							<?endif;?>
@@ -984,7 +990,7 @@ function IBlockGetWatermarkPositions()
 	return $rs;
 }
 
-function IBlockInheritedPropertyInput($iblock_id, $id, $data, $type, $checkboxLabel = ""): string
+function IBlockInheritedPropertyInput($iblock_id, $id, $data, $type, $checkboxLabel = "", string $fieldLabel = ""): string
 {
 	$inheritedValue = (string)($data[$id]["INHERITED"] ?? 'Y');
 	$inherited = ($inheritedValue !== "N") && ($checkboxLabel !== "");
@@ -1014,7 +1020,12 @@ function IBlockInheritedPropertyInput($iblock_id, $id, $data, $type, $checkboxLa
 		.'<textarea onclick="InheritedPropertiesTemplates.enableTextArea(\''.$inputId.'\')" name="'.$inputName.'" id="'.$inputId.'" '.($inherited? 'readonly="readonly"': '').' cols="55" rows="1" style="width:90%">'
 		.htmlspecialcharsbx($templateValue)
 		.'</textarea>'
-		.'<input style="float:right" type="button" id="'.$menuId.'" '.($inherited? 'disabled="disabled"': '').' value="...">'
+		.'<input style="float:right" type="button" id="'.$menuId.'" '.($inherited? 'disabled="disabled"': '').' value="..."'
+			.($fieldLabel !== ''
+				? ' aria-label="'.htmlspecialcharsbx(GetMessage('IBLOCK_AT_TEMPLATE_MENU_ARIA', ['#FIELD#' => $fieldLabel])).'"'
+				: ''
+			)
+			.'>'
 		.'<br>'
 	;
 	if ($checkboxLabel != "")
@@ -1038,7 +1049,8 @@ function IBlockInheritedPropertyInput($iblock_id, $id, $data, $type, $checkboxLa
 			.'<label for="translit_'.$id.'">'.GetMessage("IBLOCK_AT_FILE_NAME_TRANSLIT").'</label><br>'
 		;
 		$result .= '<input size="2" maxlength="1" type="text" name="IPROPERTY_TEMPLATES['.$id.'][SPACE]" id="space_'.$id.'" value="'.htmlspecialcharsbx((string)($data[$id]["SPACE"] ?? '')).'" '
-			.'onchange="InheritedPropertiesTemplates.updateInheritedPropertiesValues(false, true)">'.GetMessage("IBLOCK_AT_FILE_NAME_SPACE").'<br>'
+			.'onchange="InheritedPropertiesTemplates.updateInheritedPropertiesValues(false, true)">'
+			.'<label for="space_'.$id.'">'.GetMessage("IBLOCK_AT_FILE_NAME_SPACE").'</label><br>'
 		;
 	}
 	$result .= '<b><div id="'.$resultId.'"></div></b>';

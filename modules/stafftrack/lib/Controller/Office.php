@@ -19,6 +19,7 @@ use Bitrix\StaffTrack\Internal\Service\Office\PhotoService;
 use Bitrix\StaffTrack\Internal\Service\Office\StaffPlanService;
 use Bitrix\StaffTrack\Public\Command;
 use Bitrix\StaffTrack\Public\Command\Office\OfficeDto;
+use Bitrix\StaffTrack\Public\Provider\OfficeAccessProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficeProvider;
 use Bitrix\StaffTrack\Public\Provider\OfficeStaffPreviewProvider;
 
@@ -48,6 +49,16 @@ class Office extends Controller
 	 */
 	private const GEO_OVERLAP_CONFIRMATIONS = ['y', '1', 'true'];
 	private const ADDRESS_EDITED_CONFIRMATIONS = ['y', '1', 'true'];
+	private const OFFICE_MANAGER_EDITED_CONFIRMATIONS = ['y', '1', 'true'];
+
+	/**
+	 * The words a decision on a request travels as, read off a list for the reason the confirmations above are: a
+	 * `bool` would take the text `false` for an approval. A word not on the list decides nothing.
+	 */
+	private const DECISIONS = [
+		'approve' => true,
+		'reject' => false,
+	];
 
 	private int $userId;
 	private OfficeProvider $officeProvider;
@@ -109,12 +120,57 @@ class Office extends Controller
 					new CloseSession(),
 				],
 			],
+			'getAccess' => [
+				'+prefilters' => [
+					new CloseSession(),
+				],
+			],
+			'listAccessGrants' => [
+				'+prefilters' => [
+					new CloseSession(),
+				],
+			],
+			'listUnassignedEmployees' => [
+				'+prefilters' => [
+					new CloseSession(),
+				],
+			],
 		];
 	}
 
 	protected function getOfficeProvider(): OfficeProvider
 	{
 		return new OfficeProvider();
+	}
+
+	protected function getOfficeAccessProvider(): OfficeAccessProvider
+	{
+		return new OfficeAccessProvider();
+	}
+
+	protected function getSetStaffVisibilityCommand(): Command\Office\SetStaffVisibility
+	{
+		return new Command\Office\SetStaffVisibility($this->userId);
+	}
+
+	protected function getGrantAccessCommand(): Command\Office\GrantAccess
+	{
+		return new Command\Office\GrantAccess($this->userId);
+	}
+
+	protected function getRevokeAccessCommand(): Command\Office\RevokeAccess
+	{
+		return new Command\Office\RevokeAccess($this->userId);
+	}
+
+	protected function getDecideAccessRequestOnScreenCommand(): Command\Office\DecideAccessRequestOnScreen
+	{
+		return new Command\Office\DecideAccessRequestOnScreen($this->userId);
+	}
+
+	protected function getAssignUnassignedEmployeesCommand(): Command\Office\AssignUnassignedEmployees
+	{
+		return new Command\Office\AssignUnassignedEmployees($this->userId);
 	}
 
 	public function getAction(int $officeId): ?array
@@ -134,9 +190,12 @@ class Office extends Controller
 			return null;
 		}
 
+		$canCreate = $this->officeProvider->canCreateOffice($this->userId);
+
 		return [
 			'offices' => $this->officeProvider->getList($this->userId)->toArray(),
-			'canCreate' => $this->officeProvider->canCreateOffice($this->userId),
+			'canCreate' => $canCreate,
+			'hasUnassignedEmployees' => $canCreate && $this->officeProvider->hasUnassignedEmployees($this->userId),
 		];
 	}
 
@@ -166,7 +225,12 @@ class Office extends Controller
 	 * @param string $query Optional: narrows the staff by name. A query too short or too long once
 	 *                      normalized answers with an empty page standing at the cursor.
 	 */
-	public function listEmployeesAction(int $officeId, int $afterUserId = 0, string $query = ''): ?array
+	public function listEmployeesAction(
+		int $officeId,
+		int $afterUserId = 0,
+		string $query = '',
+		int $departmentId = 0,
+	): ?array
 	{
 		if (!$this->isCallerIntranetUser())
 		{
@@ -180,7 +244,37 @@ class Office extends Controller
 			return null;
 		}
 
-		$result = $this->officeProvider->getEmployeesPage($officeId, $this->userId, $afterUserId, $query);
+		$result = $this->officeProvider->getEmployeesPage(
+			$officeId,
+			$this->userId,
+			$afterUserId,
+			$query,
+			max(0, $departmentId),
+		);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		$page = $result->getData();
+
+		return [
+			'employees' => $page['employees']->toArray(),
+			'nextAfterUserId' => $page['nextAfterUserId'],
+			'hasMore' => $page['hasMore'],
+		];
+	}
+
+	public function listUnassignedEmployeesAction(int $afterUserId = 0): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$result = $this->officeProvider->getUnassignedEmployeesPage($this->userId, $afterUserId);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -301,6 +395,8 @@ class Office extends Controller
 	 * @param int[] $removedUserIds People to take off the office, stronger than a department adding them.
 	 * @param int[] $excludedUserIds Movers the caller took off the added: they stay in their offices.
 	 * @param string $movesFingerprint The fingerprint of the moves last shown to the caller.
+	 * @param string $officeManagerEdited The office manager was changed in this form: the person is checked
+	 *                                    at the field before the version.
 	 */
 	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
 	#[CloseSessionAttribute]
@@ -315,6 +411,7 @@ class Office extends Controller
 		array $removedUserIds = [],
 		array $excludedUserIds = [],
 		string $movesFingerprint = '',
+		string $officeManagerEdited = 'N',
 		string $addressEdited = 'N',
 	): ?array
 	{
@@ -355,6 +452,7 @@ class Office extends Controller
 			$this->isGeoOverlapConfirmed($confirmGeoOverlap),
 			$staff,
 			$this->isAddressEdited($addressEdited),
+			$this->isOfficeManagerEdited($officeManagerEdited),
 		);
 		if (!$result->isSuccess())
 		{
@@ -471,6 +569,31 @@ class Office extends Controller
 		$officeDto = OfficeDto::createFromArray(['id' => $officeId]);
 
 		$result = (new Command\Office\AddEmployees($this->userId))->execute($officeDto, $entities);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	/**
+	 * @param int[]|null $userIds
+	 */
+	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	#[CloseSessionAttribute]
+	public function assignUnassignedEmployeesAction(int $officeId, ?array $userIds = null): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$officeDto = OfficeDto::createFromArray(['id' => $officeId]);
+
+		$result = $this->getAssignUnassignedEmployeesCommand()->execute($officeDto, $userIds);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -667,6 +790,183 @@ class Office extends Controller
 	}
 
 	/**
+	 * The screen of access to the staff of an office as one piece. It is read when the screen opens and after a change
+	 * that failed; a change that went through answers with the screen read anew.
+	 */
+	public function getAccessAction(int $officeId): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$result = $this->getOfficeAccessProvider()->getState($officeId, $this->userId);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	/**
+	 * The further pages of the accesses on the screen: the first one comes with the screen itself.
+	 *
+	 * @param int $afterDecidedAt the cursor the previous page answered with, in two halves; zeros start the list
+	 * @param int $afterId
+	 */
+	public function listAccessGrantsAction(
+		int $officeId,
+		string $query = '',
+		int $afterDecidedAt = 0,
+		int $afterId = 0,
+	): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$result = $this->getOfficeAccessProvider()->getGrantsPage(
+			$officeId,
+			$this->userId,
+			$query,
+			['decidedAt' => $afterDecidedAt, 'id' => $afterId],
+		);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	/**
+	 * A mode already in force is a success that changed nothing. The answer carries the screen read anew, or no
+	 * screen when the mode was saved and could not be read back.
+	 */
+	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	public function setStaffVisibilityAction(int $officeId, string $staffVisibility): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$officeDto = OfficeDto::createFromArray(['id' => $officeId]);
+
+		$result = $this->getSetStaffVisibilityCommand()->execute($officeDto, $staffVisibility);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	/**
+	 * The codes are held to the limits of an edit of the staff, and a refusal names the limit it ran into. The session
+	 * is let go for the reason it is in addEmployeesAction().
+	 *
+	 * @param array $entities codes of the entity selector for people and departments
+	 */
+	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	#[CloseSessionAttribute]
+	public function grantAccessAction(int $officeId, array $entities = []): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$officeDto = OfficeDto::createFromArray(['id' => $officeId]);
+
+		$result = $this->getGrantAccessCommand()->execute($officeDto, $entities);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	/**
+	 * @param int $grantId the access as the screen showed it
+	 * @param int $revision the revision of the access the screen showed
+	 */
+	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	public function revokeAccessAction(int $officeId, int $grantId, int $revision): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$officeDto = OfficeDto::createFromArray(['id' => $officeId]);
+
+		$result = $this->getRevokeAccessCommand()->execute($officeDto, $grantId, $revision);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	/**
+	 * The decision travels as a word and is read here, since the command takes a `bool`. A word off the list is
+	 * refused before the right is asked: the refusal is about what the caller sent and tells nothing of the office.
+	 *
+	 * @param int $revision the revision of the request the screen showed
+	 * @param string $decision `approve` or `reject`
+	 */
+	#[HttpMethod([ActionFilter\HttpMethod::METHOD_POST])]
+	public function decideAccessRequestAction(int $officeId, int $requestId, int $revision, string $decision): ?array
+	{
+		if (!$this->isCallerIntranetUser())
+		{
+			return null;
+		}
+
+		$approve = self::DECISIONS[$decision] ?? null;
+		if ($approve === null)
+		{
+			$this->addError(
+				new Error('The decision on the access request is unknown', OfficeErrorCode::INVALID_ACCESS_VALUE),
+			);
+
+			return null;
+		}
+
+		$officeDto = OfficeDto::createFromArray(['id' => $officeId]);
+
+		$result = $this->getDecideAccessRequestOnScreenCommand()->execute(
+			$officeDto,
+			$requestId,
+			$revision,
+			$approve,
+		);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	/**
 	 * The directory is internal information of the company, so the barrier stands on every action of
 	 * the controller and not on the reading ones alone.
 	 */
@@ -756,6 +1056,11 @@ class Office extends Controller
 	private function isAddressEdited(string $addressEdited): bool
 	{
 		return in_array(mb_strtolower($addressEdited), self::ADDRESS_EDITED_CONFIRMATIONS, true);
+	}
+
+	private function isOfficeManagerEdited(string $officeManagerEdited): bool
+	{
+		return in_array(mb_strtolower($officeManagerEdited), self::OFFICE_MANAGER_EDITED_CONFIRMATIONS, true);
 	}
 
 	/**

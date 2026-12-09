@@ -62,6 +62,16 @@ final class DataViewProvider
 		return $items;
 	}
 
+	/**
+	 * Names of the activities of the template that own a data view, read at once for the whole template.
+	 *
+	 * @return list<string>
+	 */
+	public function getOwnerActivityNames(int $templateId): array
+	{
+		return $this->dataViewRepository?->getOwnerActivityNames($templateId) ?? [];
+	}
+
 	public function getByStorageTypeId(int $storageTypeId): ?array
 	{
 		$view = $this->dataViewRepository?->getByStorageTypeId($storageTypeId);

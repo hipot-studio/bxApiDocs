@@ -2,12 +2,24 @@
 
 use Bitrix\Bizproc;
 use Bitrix\Bizproc\Debugger\Workflow\DebugWorkflow;
+use Bitrix\Bizproc\Internal\Entity\Workflow\TemplateContext;
 use Bitrix\Bizproc\Internal\Entity\Workflow\TestRunContext;
+use Bitrix\Bizproc\Internal\Entity\Workflow\LastValuesContext;
+use Bitrix\Bizproc\Internal\Service\LastValues\RuntimeIntegration;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\VersionChoice;
 use Bitrix\Bizproc\Internal\Service\Container;
 use Bitrix\Bizproc\Internal\Service\Debugger\DebugSessionServiceInterface;
+use Bitrix\Bizproc\Internal\Service\Debugger\NodeDataCollector;
+use Bitrix\Bizproc\Internal\Service\Debugger\NodePropertyClassifier;
+use Bitrix\Bizproc\Internal\Service\Debugger\NodeValueIssueDetector;
+use Bitrix\Bizproc\Internal\Service\Debugger\TraceValueNormalizer;
+use Bitrix\Bizproc\Internal\Service\Pilot\PilotStartDiagnosticsWriter;
+use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuardScope;
+use Bitrix\Bizproc\Internal\Service\ProcessControl\RunStarted\RunStartedCapture;
+use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
 use Bitrix\Bizproc\Public\Service\WorkflowTemplate\PilotVersionResolver;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
+use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Main;
 
 /**
@@ -45,9 +57,15 @@ class CBPRuntime
 	private array $services = [];
 	private $debugServices = [];
 	private array $workflows = [];
+	/** @var array<string, array> Condition activities by document type {@see self::searchConditionActivities()} */
+	private array $conditionActivities = [];
+	/** @var array<string, array<string, true>> Activities on disk known not to be conditions, by document type */
+	private array $nonConditionCodes = [];
 	private $workflowChains = [];
 	private DebugSessionServiceInterface|null $debugSessionService = null;
+	private ?NodeDataCollector $nodeDataCollector = null;
 	private ?PilotVersionResolver $pilotVersionResolver = null;
+	private ?PilotStartDiagnosticsWriter $pilotStartDiagnosticsWriter = null;
 
 	/*********************  SINGLETON PATTERN  **************************************************/
 
@@ -81,6 +99,33 @@ class CBPRuntime
 	public function getDebugSessionService(): ?DebugSessionServiceInterface
 	{
 		return $this->debugSessionService?->findDebugSession() === null ? null : $this->debugSessionService;
+	}
+
+	/**
+	 * Collector of the data of a node for the debug journal, or null while no session is current: that is the
+	 * single gate of the whole collection, and outside a session not one service of it is built.
+	 * Engine callers pass the executing workflow ID so another workflow cannot collect into the current session.
+	 *
+	 * The meaningful cut of the values belongs to the normalizer of the traces; while it is absent the values
+	 * reach the journal as they were computed.
+	 */
+	public function getNodeDataCollector(?string $workflowId = null): ?NodeDataCollector
+	{
+		$debugSessionService = $this->getDebugSessionService();
+		if (
+			$debugSessionService === null
+			|| ($workflowId !== null && $debugSessionService->findDebugSession()?->getWorkflowId() !== $workflowId)
+		)
+		{
+			return null;
+		}
+
+		return $this->nodeDataCollector ??= new NodeDataCollector(
+			$debugSessionService,
+			new NodePropertyClassifier(),
+			new NodeValueIssueDetector(),
+			class_exists(TraceValueNormalizer::class) ? new TraceValueNormalizer() : null,
+		);
 	}
 
 	/**
@@ -201,6 +246,7 @@ class CBPRuntime
 	 * @param VersionChoice|null $versionChoice - Version of the scheme to execute; chosen by the runtime
 	 *     itself when the caller names none.
 	 * @param TestRunContext|null $testRunContext - Marks the instance a test run of the template.
+	 * @param LastValuesContext|null $lastValuesContext - Capture reserved for the accepted production event.
 	 * @return CBPWorkflow
 	 * @throws CBPArgumentNullException
 	 * @throws CBPArgumentOutOfRangeException
@@ -214,6 +260,7 @@ class CBPRuntime
 		$parentWorkflow = null,
 		?VersionChoice $versionChoice = null,
 		?TestRunContext $testRunContext = null,
+		?LastValuesContext $lastValuesContext = null,
 	)
 	{
 		$workflowTemplateId = intval($workflowTemplateId);
@@ -305,17 +352,103 @@ class CBPRuntime
 			ExecuteModuleEventEx($arEvent, [$workflowTemplateId, $documentId, &$workflowParameters, $workflowId]);
 		}
 
+		// indirect starts (the automation of a document, the delayed queue) get the marker of a handler as well;
+		// a parameter of that name declared by the template is its own and is not trusted as the marker
+		$loopOrigin = LoopGuardScope::getCurrentOrigin();
+		$givenLoopOrigin = $workflowParameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] ?? null;
+		if (
+			$loopOrigin !== null
+			&& ($givenLoopOrigin === null || $givenLoopOrigin === '')
+			&& !array_key_exists(CBPDocument::PARAM_PROCESS_CONTROL_GUARD, $workflowParametersTypes)
+		)
+		{
+			$workflowParameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] = $loopOrigin;
+		}
+
 		$workflow->initialize($rootActivity, $arDocumentId, $workflowParameters, $workflowVariablesTypes, $workflowParametersTypes, $workflowTemplateId);
 
 		$rootActivity->setTestRunContext($testRunContext);
+		RuntimeIntegration::bind($rootActivity, $lastValuesContext, $this, $workflowId);
 
 		$starterUserId = static::starterUserIdOf($workflowParameters);
 
-		$this->getStateService()->addWorkflow($workflowId, $workflowTemplateId, $arDocumentId, $starterUserId);
+		// one start is one moment: read twice, the state and the diagnostics of the same start would
+		// belong to different calendar days at midnight
+		$startedAt = new Main\Type\DateTime();
+
+		$this->getStateService()->addWorkflow(
+			$workflowId,
+			$workflowTemplateId,
+			$arDocumentId,
+			$starterUserId,
+			$startedAt,
+		);
+		$this->getPilotStartDiagnosticsWriter()->record($workflowId, $versionChoice, $startedAt);
+		// the event of the created run is taken now, from memory, and goes out only once the start is accepted
+		$workflow->holdRunStartedMessage(
+			(new RunStartedCapture())->capture(
+				$workflow,
+				$workflowParameters,
+				is_array($parentWorkflow) ? $parentWorkflow : null,
+				$startedAt,
+			)
+		);
+
+		// Statistics derived from a start never break that start, so the guard covers the decision and the
+		// loading of the counter class too, not only the write the counter guards inside itself.
+		try
+		{
+			if (static::isCountableStart($rootActivity))
+			{
+				(new Bizproc\Internal\Service\AutomationStat\StartCounter())->record(
+					$workflowTemplateId,
+					new Main\Type\DateTime(),
+				);
+				AnalyticsReporter::get()->workflowStarted(
+					$rootActivity,
+					$workflowTemplateId,
+					$workflowId,
+					$starterUserId,
+				);
+			}
+		}
+		catch (Throwable)
+		{
+			// the counter and the reporter log everything they can reach on their own
+		}
 
 		$this->workflows[$workflowId] = $workflow;
 
 		return $workflow;
+	}
+
+	/**
+	 * Only a start that says something about the automation the portal really runs is counted. A debug run
+	 * and a test run go by the same template as the production one: one is a developer stepping through the
+	 * scheme, the other a trigger whose outputs the employee typed into a form.
+	 *
+	 * The debug mark is taken from the event type of the start - the value the persister stores as
+	 * STARTED_EVENT_TYPE and {@see WorkflowInstanceTable::isDebugWorkflow()} reads back. The instance built
+	 * here is never a DebugWorkflow, so its own flag would answer nothing.
+	 *
+	 * A start outside the automations of the new editor is not counted either: the metric sums the buckets
+	 * of TYPE = Nodes templates and can never widen, so a bucket for a CRM robot or for a template of the
+	 * old engine is a write on the path of every start that nothing will ever read. The type is taken from
+	 * the root node of the scheme already loaded here and costs no query: it is the very mark
+	 * {@see \CBPWorkflowTemplateLoader::getTemplateType()} writes TYPE by when the template is saved.
+	 *
+	 * The area the metric reads is narrower still - Nodes templates with an empty SYSTEM_CODE - so the buckets
+	 * of a system template of an AI agent are written here and read by nobody. The system code is not in the
+	 * scheme loaded for the start and asking for it would cost a query on the path of every start, so the
+	 * writing side stays the wider one and the cleanup takes those rows away after 8 portal days.
+	 */
+	private static function isCountableStart(CBPActivity $rootActivity): bool
+	{
+		return
+			$rootActivity->getType() === NodesToTemplate::ROOT_NODE_TYPE
+			&& $rootActivity->getDocumentEventType() !== CBPDocumentEventType::Debug
+			&& $rootActivity->getTestRunContext() === null
+		;
 	}
 
 	private function normalizeTemplateWorkflowParameters(int $workflowTemplateId, array $workflowParameters): array
@@ -355,6 +488,13 @@ class CBPRuntime
 	private function getPilotVersionResolver(): PilotVersionResolver
 	{
 		return $this->pilotVersionResolver ??= new PilotVersionResolver();
+	}
+
+	private function getPilotStartDiagnosticsWriter(): PilotStartDiagnosticsWriter
+	{
+		return $this->pilotStartDiagnosticsWriter ??= new PilotStartDiagnosticsWriter(
+			Main\Application::getInstance()->getManagedCache(),
+		);
 	}
 
 	private function revalidateChangedVersionParameters(
@@ -447,7 +587,10 @@ class CBPRuntime
 
 		$loader = CBPWorkflowTemplateLoader::GetLoader();
 
-		[$rootActivity, $workflowVariablesTypes, $workflowParametersTypes] = $loader->LoadWorkflow($templateId);
+		[$rootActivity, $workflowVariablesTypes, $workflowParametersTypes] = $loader->LoadWorkflow(
+			$templateId,
+			withAnalyticsContext: false,
+		);
 
 		if (is_null($rootActivity))
 		{
@@ -687,8 +830,13 @@ class CBPRuntime
 
 		if (!self::isRunnableWorkflow($workflow))
 		{
-			$workflow?->terminate();
+			$workflow?->terminateOnResume();
 
+			return;
+		}
+
+		if (self::stopExternalModifiedAutomation($workflow))
+		{
 			return;
 		}
 
@@ -701,12 +849,31 @@ class CBPRuntime
 
 		if (!self::isRunnableWorkflow($workflow))
 		{
-			$workflow?->terminate();
+			$workflow?->terminateOnResume();
 
 			return;
 		}
 
+		if (self::stopExternalModifiedAutomation($workflow))
+		{
+			return;
+		}
+
 		$workflow->resume();
+	}
+
+	private static function stopExternalModifiedAutomation(CBPWorkflow $workflow): bool
+	{
+		$guard = new Bizproc\Automation\Engine\ExternalModifiedTemplateGuard();
+		if (!$guard->shouldStopOnResume($workflow))
+		{
+			return false;
+		}
+
+		$guard->writeStopReason($workflow);
+		$workflow->terminateOnResume(null, $guard->getStoppedReason());
+
+		return true;
 	}
 
 	private static function isRunnableWorkflow(?CBPWorkflow $workflow): bool
@@ -898,6 +1065,97 @@ class CBPRuntime
 	}
 
 	/**
+	 * Condition activities, remembered for the process by document type: a search lists the activity folders and
+	 * filters by type; it includes each `.description.php` that returns a description once per Searcher instance
+	 * while the document type stays the same. Validating a template asks for them in every branching node.
+	 * An empty result is not remembered. A repeated search for an unknown code finds a new or fixed activity
+	 * folder: the searcher lists the folders on every search and does not remember a description that failed
+	 * to load or came out empty.
+	 *
+	 * @internal For the condition-hosting activities (If-Else, its branches, While).
+	 *
+	 * @param array $codes Codes the caller is about to look up. One naming an activity that is neither in the
+	 *     remembered list nor known not to be a condition - a condition installed later in a long-running
+	 *     process - refreshes the list.
+	 */
+	public function searchConditionActivities(array $codes = [], ?array $documentType = null): array
+	{
+		$key = $documentType ? json_encode($documentType) : '';
+		$codes = array_unique(array_map(static fn($code) => mb_strtolower((string)$code), $codes));
+
+		$activities = $this->conditionActivities[$key] ?? null;
+		if ($activities !== null && !$this->hasUnknownActivityCode($key, $codes))
+		{
+			return $activities;
+		}
+
+		$activities
+			= $this->searchActivitiesByType(Bizproc\Activity\Enum\ActivityType::CONDITION->value, $documentType)
+				?: []
+		;
+		if (!$activities)
+		{
+			unset($this->conditionActivities[$key], $this->nonConditionCodes[$key]);
+
+			return [];
+		}
+
+		$this->conditionActivities[$key] = $activities;
+		foreach ($codes as $code)
+		{
+			if (!isset($activities[$code]) && $this->isActivityOfOtherType($code))
+			{
+				$this->nonConditionCodes[$key][$code] = true;
+			}
+		}
+
+		return $activities;
+	}
+
+	/**
+	 * Only a description read and naming another type proves a code is no condition: a condition whose
+	 * description failed to load must stay searchable, or its validation would be skipped for the process.
+	 */
+	private function isActivityOfOtherType(string $code): bool
+	{
+		$description = Container::instance()->getActivitySearcherService()->searchByCode($code);
+		if ($description === null)
+		{
+			return false;
+		}
+
+		foreach ($description->getType() as $type)
+		{
+			if (mb_strtolower(trim((string)$type)) === Bizproc\Activity\Enum\ActivityType::CONDITION->value)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private function hasUnknownActivityCode(string $key, array $codes): bool
+	{
+		$searcher = Container::instance()->getActivitySearcherService();
+		foreach ($codes as $code)
+		{
+			if (isset($this->conditionActivities[$key][$code]) || isset($this->nonConditionCodes[$key][$code]))
+			{
+				continue;
+			}
+
+			// A code naming no activity is not remembered: the activity may be installed later.
+			if ($searcher->isActivityExists($code))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * @param bool $lang Language ID.
 	 * @param null|array $documentType Document type.
 	 * @return array
@@ -973,7 +1231,10 @@ class CBPRuntime
 		$classesList[] = \DateTime::class;
 		$classesList[] = \DateTimeZone::class;
 		$classesList[] = Bizproc\Internal\Entity\Workflow\ExecutionPayload::class;
+		$classesList[] = Bizproc\Internal\Entity\Workflow\PropertyContextEntry::class;
 		$classesList[] = TestRunContext::class;
+		$classesList[] = LastValuesContext::class;
+		$classesList[] = TemplateContext::class;
 
 		return unserialize($stream, ['allowed_classes' => $classesList]);
 	}

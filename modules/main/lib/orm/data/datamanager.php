@@ -25,6 +25,7 @@ use Bitrix\Main\ORM\Data\AddStrategy\Contract\AddStrategy;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree as Filter;
 use Bitrix\Main\ORM\Objectify\EntityObject;
 use Bitrix\Main\ORM\Objectify\Collection;
+use Bitrix\Main\UserField\Internal\PostSaveCallback;
 
 Loc::loadMessages(__FILE__);
 
@@ -1005,6 +1006,16 @@ abstract class DataManager
 				$USER_FIELD_MANAGER->update($entity->getUfId(), end($primary), $ufdata, $ufUserId);
 			}
 
+			$valueId = end($primary);
+			static::finalizeUserFieldsAfterOwnerSave(
+				$object,
+				$fields,
+				$ufdata,
+				is_scalar($valueId) ? (int)$valueId : 0,
+				false,
+			);
+			$result->setData($fields + $ufdata);
+
 			if ($addedData->isDBChanged)
 			{
 				static::cleanCache();
@@ -1356,6 +1367,16 @@ abstract class DataManager
 				$USER_FIELD_MANAGER->update($entity->getUfId(), end($primary), $ufdata, $ufUserId);
 			}
 
+			$valueId = end($primary);
+			static::finalizeUserFieldsAfterOwnerSave(
+				$object,
+				$fields,
+				$ufdata,
+				is_scalar($valueId) ? (int)$valueId : 0,
+				true,
+			);
+			$result->setData($fields + $ufdata);
+
 			static::cleanCache();
 
 			// event after update
@@ -1370,6 +1391,25 @@ abstract class DataManager
 		}
 
 		return $result;
+	}
+
+	protected static function finalizeUserFieldsAfterOwnerSave(
+		EntityObject $object,
+		array &$fields,
+		array &$ufdata,
+		int $valueId,
+		bool $isUpdate,
+	): void
+	{
+		foreach (PostSaveCallback::takePersistedValues($object) as $fieldName => $value)
+		{
+			if (array_key_exists($fieldName, $ufdata))
+			{
+				$ufdata[$fieldName] = $value;
+				$fields[$fieldName] = $value;
+				$object->sysSetValue($fieldName, $value);
+			}
+		}
 	}
 
 	/**

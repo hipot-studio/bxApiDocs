@@ -15,9 +15,9 @@ final class AgentConnectionsValidator
 	 * Server-side DoS guard: the largest number of connections processed in a single save. Connection
 	 * count drives the same polynomial layout work as blocks, so it is bounded server-side too. Kept at
 	 * twice the block bound to allow branching/loops on a maximal graph without clipping. This constant is
-	 * the single source of truth for the maxItems the Marta tool schema also advertises
-	 * ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Tool\SaveWorkflowTool::getInputSchema()}):
-	 * enforced here so the REST path is guarded as well, not only the schema-validated Marta path.
+	 * the single source of truth for the bound on the connections of one save
+	 * ({@see \Bitrix\BizprocDesigner\Infrastructure\Rest\Dto\AgentConnectionDto}), enforced here so every
+	 * entry of the shared pipeline is guarded.
 	 */
 	public const MAX_CONNECTIONS = 512;
 
@@ -44,6 +44,10 @@ final class AgentConnectionsValidator
 	 *        "graph with >1 block must be connected" guard so a single real block wrapped in a frame is not
 	 *        falsely reported as needing a connection. Frame membership itself is checked separately by
 	 *        {@see AgentFrameMembershipValidator}.
+	 * @param list<string> $poolBlockIds
+	 *        ids of the accepted pools: background blocks with no ports, like frames. They are excluded from the
+	 *        same guard, so the pool and a single block it was handed with are not reported as needing a connection;
+	 *        a link to a pool is refused by its empty exhaustive port set in $blockPortsMap.
 	 */
 	public function validate(
 		mixed $connections,
@@ -52,6 +56,7 @@ final class AgentConnectionsValidator
 		array $blockPortsMap = [],
 		array $blockLoopbackInputPortsMap = [],
 		array $frameBlockIds = [],
+		array $poolBlockIds = [],
 	): Result
 	{
 		$this->validConnections = new AgentConnectionCollection();
@@ -74,9 +79,10 @@ final class AgentConnectionsValidator
 			);
 		}
 
-		$connectableBlockIds = $frameBlockIds === []
+		$backgroundBlockIds = [...$frameBlockIds, ...$poolBlockIds];
+		$connectableBlockIds = $backgroundBlockIds === []
 			? $blockIds
-			: array_values(array_diff($blockIds, $frameBlockIds));
+			: array_values(array_diff($blockIds, $backgroundBlockIds));
 		if (empty($connections) && count($connectableBlockIds) > 1)
 		{
 			return (new Result())->addError(
@@ -93,6 +99,7 @@ final class AgentConnectionsValidator
 				blockIds: $blockIds,
 				blockPortsMap: $blockPortsMap,
 				frameBlockIds: $frameBlockIds,
+				poolBlockIds: $poolBlockIds,
 			);
 			$result->addErrors($connectionValidateResult->getErrors());
 		}
@@ -184,6 +191,7 @@ final class AgentConnectionsValidator
 		array $blockIds,
 		array $blockPortsMap,
 		array $frameBlockIds = [],
+		array $poolBlockIds = [],
 	): Result
 	{
 		if (!is_array($connection))
@@ -221,6 +229,7 @@ final class AgentConnectionsValidator
 				direction: 'output',
 				path: "{$path}.sourcePortId",
 				blockPortsMap: $blockPortsMap,
+				poolBlockIds: $poolBlockIds,
 			)->getErrors(),
 		);
 
@@ -232,6 +241,7 @@ final class AgentConnectionsValidator
 				direction: 'input',
 				path: "{$path}.targetPortId",
 				blockPortsMap: $blockPortsMap,
+				poolBlockIds: $poolBlockIds,
 			)->getErrors(),
 		);
 
@@ -263,6 +273,7 @@ final class AgentConnectionsValidator
 		string $direction,
 		string $path,
 		array $blockPortsMap,
+		array $poolBlockIds = [],
 	): Result
 	{
 		if ($portId === null)
@@ -276,6 +287,15 @@ final class AgentConnectionsValidator
 				$defaultPortId = $direction === 'output'
 					? AgentPortDefault::SOURCE_PORT_ID
 					: AgentPortDefault::TARGET_PORT_ID;
+
+				if (in_array($blockId, $poolBlockIds, true))
+				{
+					return (new Result())->addError(GraphError::at(
+						$path,
+						"{$path} omits the port and defaults to '{$defaultPortId}', but a pool has no ports",
+						GraphErrorCode::PortInvalid,
+					));
+				}
 
 				if (!in_array($defaultPortId, $blockPortsMap[$blockId][$direction] ?? [], true))
 				{

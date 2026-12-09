@@ -352,6 +352,18 @@ class DoD extends Controller
 		$entityService = new EntityService();
 		$definitionOfDoneService = new DefinitionOfDoneService($userId);
 
+		if (!$definitionOfDoneService->canSaveItemList($taskId))
+		{
+			$this->errorCollection->setError(
+				new Error(
+					Loc::getMessage('TASKS_SDC_ERROR_ACCESS_DENIED'),
+					self::ERROR_ACCESS_DENIED
+				)
+			);
+
+			return null;
+		}
+
 		$type = $typeService->getType($typeId);
 		if ($type->isEmpty())
 		{

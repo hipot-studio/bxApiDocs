@@ -9,6 +9,7 @@ use Bitrix\Bizproc\Runtime\ActivitySearcher\Activities;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\Converter\TemplateToNodes;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
+use Bitrix\Bizproc\Workflow\Template\Fragment\Enum\SkipReason;
 use Bitrix\Main\Result;
 
 /**
@@ -26,16 +27,14 @@ use Bitrix\Main\Result;
  * The limits of SQL-02 are checked on writing and refuse with a code of their own: a refusal from the
  * database says nothing a user could act on and arrives too late.
  *
- * Both sides check them, and both check them on what they are about to pay for:
+ * Writing checks all ceilings, while reading checks the graph ceilings:
  *   - the ceilings on the graph are measured over the WHOLE tree, not over the blocks of the top level. The
  *     width of a nested level is as untrusted as the width of the root one, and the recursion the reader
  *     walks costs the same at either depth;
- *   - the ceiling in bytes is measured on the serialized form and never on the compressed one. Compression
- *     of homogeneous nodes reaches tens to one, so the compressed size limits the storage while the
- *     serialized size limits the parse - and it is the parse the reader pays for;
+ *   - writing measures the ceiling in bytes on the serialized form, not on the compressed one;
  *   - a refusal is reached before the heavy work: the raw input is measured before the forward converter,
  *     the serialization and the compression run, so a write that will be refused pays for none of them;
- *   - reading checks the ceilings again. An envelope may have been written by an earlier version of this
+ *   - reading checks the graph ceilings again. An envelope may have been written by an earlier version of this
  *     code or changed in the database, and the side that walks it recursively has to defend itself.
  */
 final class FragmentCodec
@@ -57,7 +56,7 @@ final class FragmentCodec
 	 * from the existing forward converter, so the fragment holds the graph in the very shape it lives in
 	 * inside a template.
 	 *
-	 * @return Result data: fragment (the stored envelope), nodeCount
+	 * @return Result data: fragment (the stored envelope), nodeCount (top-level nodes)
 	 */
 	public static function encode(array $blocks, array $connections, array $documentType): Result
 	{
@@ -100,6 +99,12 @@ final class FragmentCodec
 		{
 			return $result->addError(ErrorMessage::FRAGMENT_TOO_DEEP->getCodedError());
 		}
+		if (self::hasTemplateBlockUsage($activities))
+		{
+			return $result->addError(ErrorMessage::FRAGMENT_FORMAT_UNSUPPORTED->getError(
+				code: SkipReason::TemplateBlock->value,
+			));
+		}
 
 		$root = (new NodesToTemplate($blocks, $innerConnections))->convert()[0];
 		$envelope = [
@@ -118,7 +123,7 @@ final class FragmentCodec
 
 		return $result->setData([
 			'fragment' => (string)WorkflowTemplateTable::toSerializedForm($envelope),
-			'nodeCount' => $measured[self::MEASURE_COUNT],
+			'nodeCount' => count($envelope[self::KEY_NODES]),
 		]);
 	}
 
@@ -127,17 +132,26 @@ final class FragmentCodec
 	 */
 	public static function decode(?string $stored): Result
 	{
-		$result = new Result();
-
-		$serialized = self::serializedFormWithinTheCeiling((string)$stored);
-		if ($serialized === null)
+		$envelope = self::parseEnvelope((string)$stored);
+		if ($envelope === null)
 		{
-			return $result->addError(ErrorMessage::FRAGMENT_TOO_LARGE->getCodedError());
+			return (new Result())->addError(ErrorMessage::FRAGMENT_FORMAT_UNSUPPORTED->getCodedError());
 		}
 
-		$envelope = self::parseEnvelope($serialized);
+		return self::fromArray($envelope);
+	}
 
-		if ($envelope === null || ($envelope[self::KEY_FORMAT] ?? null) !== self::FORMAT)
+	/**
+	 * The envelope that is already an array - a stock fragment read from a package of the module - is checked
+	 * by the very rules a stored one is: the format, the shape and the ceilings of the graph.
+	 *
+	 * @return Result data: documentType, nodes, links
+	 */
+	public static function fromArray(array $envelope): Result
+	{
+		$result = new Result();
+
+		if (($envelope[self::KEY_FORMAT] ?? null) !== self::FORMAT)
 		{
 			return $result->addError(ErrorMessage::FRAGMENT_FORMAT_UNSUPPORTED->getCodedError());
 		}
@@ -164,6 +178,12 @@ final class FragmentCodec
 		if ($measured[self::MEASURE_DEEPER])
 		{
 			return $result->addError(ErrorMessage::FRAGMENT_TOO_DEEP->getCodedError());
+		}
+		if (self::hasTemplateBlockUsage($nodes))
+		{
+			return $result->addError(ErrorMessage::FRAGMENT_FORMAT_UNSUPPORTED->getError(
+				code: SkipReason::TemplateBlock->value,
+			));
 		}
 
 		return $result->setData([
@@ -254,6 +274,27 @@ final class FragmentCodec
 		return $activities;
 	}
 
+	private static function hasTemplateBlockUsage(array $activities): bool
+	{
+		foreach ($activities as $activity)
+		{
+			if (!is_array($activity))
+			{
+				continue;
+			}
+			if (strtolower((string)($activity['Type'] ?? '')) === 'nodesubworkflowactivity')
+			{
+				return true;
+			}
+			if (is_array($activity['Children'] ?? null) && self::hasTemplateBlockUsage($activity['Children']))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	/**
 	 * The nodes of the whole tree and the depth of it out of one walk: both ceilings are read off the same
 	 * recursion, and it stops at the first one that is passed. The input is untrusted, and the answer
@@ -307,45 +348,6 @@ final class FragmentCodec
 	private static function maxLinks(): int
 	{
 		return Limits::MAX_NODES * Limits::MAX_NODES;
-	}
-
-	/**
-	 * The serialized form of an envelope, and only while it stays within the ceiling in bytes. The
-	 * compressed bytes say nothing about the cost of the parse - homogeneous nodes compress tens to one -
-	 * so the unpacking itself is given the ceiling as its length.
-	 *
-	 * Null here is the answer of the unpacking and not the ceiling alone: the unpacking refuses rather than
-	 * truncates once the length is passed, and it refuses the same way for a stream that carries the header
-	 * of a compressed one and a body that is broken. So a stored row damaged past its first two bytes is
-	 * answered as "too large", which names the wrong cause. Telling the two apart takes unpacking the stream
-	 * step by step against a budget of bytes; that is not done here, and the refusal is honest about the
-	 * envelope being unusable either way. An envelope that is no compressed data at all reaches the parse as
-	 * it stands and is answered by it.
-	 */
-	private static function serializedFormWithinTheCeiling(string $stored): ?string
-	{
-		$serialized = self::isCompressed($stored)
-			? @gzuncompress($stored, Limits::MAX_ENVELOPE_BYTES)
-			: $stored
-		;
-
-		return is_string($serialized) && strlen($serialized) <= Limits::MAX_ENVELOPE_BYTES ? $serialized : null;
-	}
-
-	/**
-	 * The header of a zlib stream, the one {@see WorkflowTemplateTable::toSerializedForm()} writes while the
-	 * portal keeps its templates compressed: the method of the compression in the low half of the first byte
-	 * and the check of the two bytes together. A serialized array never passes it, so a portal keeping them
-	 * plain is told from a compressed envelope without unpacking anything.
-	 */
-	private static function isCompressed(string $stored): bool
-	{
-		if (strlen($stored) < 2)
-		{
-			return false;
-		}
-
-		return (ord($stored[0]) & 0x0f) === 8 && ((ord($stored[0]) << 8) + ord($stored[1])) % 31 === 0;
 	}
 
 	/**

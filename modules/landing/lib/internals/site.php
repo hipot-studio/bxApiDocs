@@ -61,6 +61,9 @@ class SiteTable extends Entity\DataManager
 	 */
 	protected static $touchMode = false;
 
+	/** @var array<int, true>|null Site IDs awaiting activation in the current publication. */
+	private static ?array $publicationDomains = null;
+
 	/**
 	 * Returns DB table name for entity.
 	 * @return string
@@ -426,16 +429,6 @@ class SiteTable extends Entity\DataManager
 		$deleteMode = false;
 
 		self::$touchMode = isset($fields['TOUCH']) && $fields['TOUCH'] == 'Y';
-
-		if ($actionType == self::ACTION_TYPE_ADD)
-		{
-			//@tmp log
-			\Bitrix\Landing\Debug::log(
-				$fields['TITLE'] ?? 'Noname',
-				print_r([$fields, \Bitrix\Main\Diag\Helper::getBackTrace(15)],  true),
-				'LANDING_SITE_CREATE'
-			);
-		}
 
 		// clear binding cache
 		if (
@@ -1429,47 +1422,93 @@ class SiteTable extends Entity\DataManager
 			return true;
 		}
 
+		// Publish the site hooks before invalidating the external domain cache.
+		$result = self::saveAdditionalFields($event);
+
 		// for B24 we must update domain
 		if (Manager::isB24() && !self::$touchMode)
 		{
-			static $domainUpdated = [];
-
 			$primary = $event->getParameter('primary');
 
-			if (!in_array($primary['ID'], $domainUpdated))
+			$siteId = (int)$primary['ID'];
+			if (self::$publicationDomains !== null)
 			{
-				$domainUpdated[] = $primary['ID'];
-				$siteController = self::getSiteController();
-				$res = self::getList([
-					'select' => [
-						'ACTIVE', 'DELETED',
-						'DOMAIN_NAME' => 'DOMAIN.DOMAIN',
-						'LANG'
-					],
-					'filter' => [
-						'ID' => $primary['ID'],
-						'=DELETED' => ['Y', 'N'],
-						'CHECK_PERMISSIONS' => 'N',
-						'>DOMAIN_ID' => 0
-					]
-				]);
-				if ($row = $res->fetch())
-				{
-					try
-					{
-						// now external domains always are active
-						$siteController::activateDomain(
-							$row['DOMAIN_NAME'],
-							'Y',
-							self::prepareLangForController($row['LANG'] ?? Manager::getZone())
-						);
-					}
-					catch (\Bitrix\Main\SystemException $ex) {}
-				}
+				self::$publicationDomains[$siteId] = true;
+			}
+			else
+			{
+				self::activateSiteDomain($siteId);
 			}
 		}
 
-		return self::saveAdditionalFields($event);
+		return $result;
+	}
+
+	/** Flush after the outermost publication, including pages written before a later failure. */
+	public static function withDeferredDomainActivation(callable $publish): mixed
+	{
+		if (self::$publicationDomains !== null)
+		{
+			return $publish();
+		}
+
+		self::$publicationDomains = [];
+		try
+		{
+			return $publish();
+		}
+		finally
+		{
+			$domains = self::$publicationDomains;
+			self::$publicationDomains = null;
+			foreach (array_keys($domains) as $siteId)
+			{
+				self::activateSiteDomain($siteId, true);
+			}
+		}
+	}
+
+	public static function resetPublicationCache(int $siteId): void
+	{
+		if (!isset(self::$publicationDomains[$siteId]))
+		{
+			Manager::clearCacheForSite($siteId);
+		}
+	}
+
+	private static function activateSiteDomain(int $siteId, bool $publication = false): void
+	{
+		static $domainUpdated = [];
+		if (!$publication && isset($domainUpdated[$siteId]))
+		{
+			return;
+		}
+		$domainUpdated[$siteId] = true;
+
+		$siteController = self::getSiteController();
+		$query = [
+			'select' => ['DOMAIN_NAME' => 'DOMAIN.DOMAIN', 'LANG'],
+			'filter' => [
+				'=ID' => $siteId,
+				'=DELETED' => ['Y', 'N'],
+				'>DOMAIN_ID' => 0,
+			],
+		];
+		// A queued site was updated in its own scope, which a nested publication may already have left.
+		$res = $publication ? parent::getList($query) : self::getList($query);
+		if ($row = $res->fetch())
+		{
+			try
+			{
+				// now external domains always are active
+				$siteController::activateDomain(
+					$row['DOMAIN_NAME'],
+					'Y',
+					self::prepareLangForController($row['LANG'] ?? Manager::getZone())
+				);
+			}
+			catch (\Bitrix\Main\SystemException $ex) {}
+		}
 	}
 
 	/**
@@ -1646,6 +1685,7 @@ class SiteTable extends Entity\DataManager
 			\Bitrix\Landing\Syspage::deleteForSite($primary['ID']);
 			\Bitrix\Landing\File::deleteFromSite($primary['ID']);
 			\Bitrix\Landing\Hook::deleteForSite($primary['ID']);
+			\Bitrix\Landing\Connector\Crm::deleteSiteContacts((int)$primary['ID']);
 			\Bitrix\Landing\TemplateRef::setForSite($primary['ID'], []);
 			\Bitrix\Landing\UrlRewrite::removeForSite($primary['ID']);
 			\Bitrix\Landing\Rights::setOperationsForSite($primary['ID'], []);

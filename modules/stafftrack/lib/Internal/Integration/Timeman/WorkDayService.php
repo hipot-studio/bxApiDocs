@@ -271,9 +271,9 @@ class WorkDayService extends BaseService
 		}
 	}
 
-	public static function isDayStartCheckInEnabled(): bool
+	public static function isDayStartCheckInEnabled(int $userId = 0): bool
 	{
-		return self::isAvailable() && (new SettingsProvider())->isDayStartCheckInEnabled();
+		return self::isAvailable() && (new SettingsProvider($userId))->isDayStartCheckInEnabled();
 	}
 
 	public static function isDayStartCheckInEnabledInSettings(): bool

@@ -1,10 +1,11 @@
 <?php
 namespace Bitrix\Bizproc\BaseType;
 
+use Bitrix\Bizproc\Integration\HumanResources\Structure\LegacyDepartmentMap;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingType;
-use Bitrix\HumanResources\Compatibility\Utils\DepartmentBackwardAccessCode;
-use Bitrix\HumanResources\Service\Container;
+use Bitrix\Bizproc\Internal\Service\User\UserValuePrinter;
 use Bitrix\Main;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Automation;
 use COption;
@@ -191,22 +192,11 @@ class User extends Base
 	 */
 	protected static function renderControl(FieldType $fieldType, array $field, $value, $allowSelection, $renderMode)
 	{
-		if ($value !== null && !is_array($value))
-		{
-			if (self::isRawValue($value))
-			{
-				$errors = [];
-				$value = \CBPHelper::UsersStringToArray($value, $fieldType->getDocumentType(), $errors);
-			}
-			else
-			{
-				$value = [$value];
-			}
-		}
+		$value = static::valuePrinter()->normalize($value, $fieldType->getDocumentType());
 
 		$isPublic = ($renderMode & FieldType::RENDER_MODE_PUBLIC);
 
-		$valueString = \CBPHelper::usersArrayToString($value, null, $fieldType->getDocumentType());
+		$valueString = static::valuePrinter()->printNormalized($value, $fieldType->getDocumentType());
 
 		if ($allowSelection && !$isPublic)
 		{
@@ -443,22 +433,7 @@ HTML;
 			return [];
 		}
 
-		if (static::canUseHumanResources())
-		{
-			$nodeRepository = Container::getNodeRepository();
-			foreach ($preselectedItems as $key => $item)
-			{
-				if ($item[0] === 'department')
-				{
-					$node = $nodeRepository->getByAccessCode(DepartmentBackwardAccessCode::makeById((int)$item[1]));
-					if ($node)
-					{
-						unset($preselectedItems[$key]);
-						$preselectedItems[] = ['structure-node', $node->id];
-					}
-				}
-			}
-		}
+		$preselectedItems = static::convertDepartmentsToStructureNodes($preselectedItems);
 
 		$options = [];
 
@@ -476,6 +451,30 @@ HTML;
 		}
 
 		return \Bitrix\UI\EntitySelector\Dialog::getPreselectedItems($preselectedItems, $options)->toArray();
+	}
+
+	private static function convertDepartmentsToStructureNodes(array $preselectedItems): array
+	{
+		if (!static::canUseHumanResources())
+		{
+			return $preselectedItems;
+		}
+
+		$legacyDepartments = static::legacyDepartments();
+		foreach ($preselectedItems as $key => $item)
+		{
+			if ($item[0] === 'department')
+			{
+				$node = $legacyDepartments->findNodeByDepartmentId((int)$item[1]);
+				if ($node)
+				{
+					unset($preselectedItems[$key]);
+					$preselectedItems[] = ['structure-node', $node->id];
+				}
+			}
+		}
+
+		return $preselectedItems;
 	}
 
 	public static function validateValueSingle($value, FieldType $fieldType)
@@ -533,19 +532,19 @@ HTML;
 		return parent::convertPropertyToView($fieldType, $viewMode, $property);
 	}
 
-	private static function isRawValue($value): bool
-	{
-		return (
-			is_string($value)
-			&& !is_numeric($value)
-			&& strpos($value, 'user_') === false
-			&& strpos($value, 'group_') === false
-		);
-	}
-
 	private static function canUseHumanResources(): bool
 	{
-		return Main\Loader::includeModule('humanresources');
+		return static::legacyDepartments()->isAvailable();
+	}
+
+	private static function legacyDepartments(): LegacyDepartmentMap
+	{
+		return ServiceLocator::getInstance()->get(LegacyDepartmentMap::class);
+	}
+
+	private static function valuePrinter(): UserValuePrinter
+	{
+		return new UserValuePrinter();
 	}
 
 	public static function getAiSettingType(): SettingType

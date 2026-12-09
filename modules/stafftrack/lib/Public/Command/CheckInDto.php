@@ -26,6 +26,7 @@ use Bitrix\StaffTrack\Internals\Attribute\Range;
  * @method self setAddress(string $address)
  * @method self setFileIds(array $fileIds)
  * @method self setSkipWorkDayStart(bool $skipWorkDayStart)
+ * @method self setSkipDialogSelectionSave(bool $skipDialogSelectionSave)
  */
 final class CheckInDto extends AbstractDto
 {
@@ -38,7 +39,10 @@ final class CheckInDto extends AbstractDto
 			return;
 		}
 
-		if ($property->getName() === 'skipWorkDayStart' && !is_bool($value))
+		if (
+			in_array($property->getName(), ['skipWorkDayStart', 'skipDialogSelectionSave'], true)
+			&& !is_bool($value)
+		)
 		{
 			$property->setValue($this, filter_var($value, FILTER_VALIDATE_BOOLEAN));
 
@@ -98,4 +102,6 @@ final class CheckInDto extends AbstractDto
 	public ?string $locationSourceCode = null;
 
 	public bool $skipWorkDayStart = false;
+
+	public bool $skipDialogSelectionSave = false;
 }

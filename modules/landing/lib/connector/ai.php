@@ -6,6 +6,7 @@ use Bitrix\AI\Context;
 use Bitrix\AI\Engine;
 use Bitrix\AI\Engine\IEngine;
 use Bitrix\AI\Quality;
+use Bitrix\AI\Public\Exception\CompanyQuotaUnavailableException;
 use Bitrix\AI\Tuning;
 use Bitrix\Landing\Copilot\Services\NameService;
 use Bitrix\Landing\Manager;
@@ -141,9 +142,20 @@ class Ai
 		$groups = [];
 		$relations = [];
 
+		$isAgentRenamed = NameService::isAgentRenamed();
 		$groups[self::TUNING_CODE_GROUP] = [
-			'title' => NameService::replaceCopilotName(Loc::getMessage('LANDING_CONNECTOR_AI_GROUP_TITLE_MSGVER_1')),
-			'description' => NameService::replaceCopilotName(Loc::getMessage('LANDING_CONNECTOR_AI_GROUP_DESC_MSGVER_1')),
+			'title' => NameService::replaceCopilotName(
+				Loc::getMessage(
+					$isAgentRenamed ? 'LANDING_CONNECTOR_AI_GROUP_TITLE_AGENT' : 'LANDING_CONNECTOR_AI_GROUP_TITLE_MSGVER_1'
+				),
+				useAgentName: true,
+			),
+			'description' => NameService::replaceCopilotName(
+				Loc::getMessage(
+					$isAgentRenamed ? 'LANDING_CONNECTOR_AI_GROUP_DESC_AGENT' : 'LANDING_CONNECTOR_AI_GROUP_DESC_MSGVER_1'
+				),
+				useAgentName: true,
+			),
 			'helpdesk' => 24409174,
 		];
 
@@ -153,7 +165,10 @@ class Ai
 			$items[self::TUNING_CODE_ALLOW_SITE_COPILOT] = [
 				'group' => self::TUNING_CODE_GROUP,
 				'title' => Loc::getMessage('LANDING_CONNECTOR_AI_ALLOW_SITE'),
-				'header' => NameService::replaceCopilotName(Loc::getMessage('LANDING_CONNECTOR_AI_ALLOW_SITE_DESC_MSGVER_1')),
+				'header' => NameService::replaceCopilotName(
+					Loc::getMessage('LANDING_CONNECTOR_AI_ALLOW_SITE_DESC_MSGVER_1'),
+					useAgentName: true,
+				),
 				'type' => Tuning\Type::BOOLEAN,
 				'default' => true,
 				'sort' => 100,
@@ -170,7 +185,23 @@ class Ai
 				$quality = null;
 			}
 
-			if (Copilot\Manager::isFeatureEnabled())
+			try
+			{
+				$siteFeatureEnabled = Copilot\Manager::isFeatureEnabled(throwOnQuotaUnavailable: true);
+			}
+			catch (CompanyQuotaUnavailableException)
+			{
+				$siteFeatureEnabled = false;
+				$items[self::TUNING_CODE_ALLOW_SITE_COPILOT]['additional'] = [
+					'bannerCode' => '',
+					'helpMessage' => Loc::getMessage('LANDING_CONNECTOR_AI_SITE_QUOTA_UNAVAILABLE_MESSAGE', [
+						'[retry_link]' => '<a href="">',
+						'[/retry_link]' => '</a>',
+					]),
+				];
+			}
+
+			if ($siteFeatureEnabled)
 			{
 				$items[self::TUNING_CODE_SITE_IMAGE_PROVIDER] = array_merge(
 					Tuning\Defaults::getProviderSelectFieldParams(Engine::CATEGORIES['image']),
@@ -195,7 +226,7 @@ class Ai
 					self::TUNING_CODE_SITE_TEXT_PROVIDER,
 				];
 			}
-			else
+			elseif (!isset($items[self::TUNING_CODE_ALLOW_SITE_COPILOT]['additional']))
 			{
 				$items[self::TUNING_CODE_ALLOW_SITE_COPILOT]['additional'] = [
 					'bannerCode' => 'limit_copilot',
@@ -209,7 +240,10 @@ class Ai
 		$items[self::TUNING_CODE_ALLOW_COPILOT] = [
 			'group' => self::TUNING_CODE_GROUP,
 			'title' => Loc::getMessage('LANDING_CONNECTOR_AI_ALLOW_TITLE'),
-			'header' => NameService::replaceCopilotName(Loc::getMessage('LANDING_CONNECTOR_AI_ALLOW_DESC_MSGVER_1')),
+			'header' => NameService::replaceCopilotName(
+				Loc::getMessage('LANDING_CONNECTOR_AI_ALLOW_DESC_MSGVER_1'),
+				useAgentName: true,
+			),
 			'type' => Tuning\Type::BOOLEAN,
 			'default' => true,
 			'sort' => 200,

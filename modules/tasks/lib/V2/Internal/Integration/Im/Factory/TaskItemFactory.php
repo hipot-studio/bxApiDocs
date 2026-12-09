@@ -31,7 +31,7 @@ class TaskItemFactory
 			->setTitle($task->title)
 			->setDeadline($deadline)
 			->setStatus($taskStatus)
-			->setCreatorId($task->getCreatorId() ?? 0)
+			->setCreatorId($task->creator?->getId() ?? 0)
 			->setResponsibleId($task->responsible?->id ?? 0)
 			->setMembersIds($task->getMemberIds())
 		;

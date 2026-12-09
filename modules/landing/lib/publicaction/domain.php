@@ -16,6 +16,8 @@ class Domain
 	protected const DOMAIN_SYMBOLS_REGEXP = '/^[a-z\d.-]+$/i';
 	protected const DOMAIN_WRONG_SYMBOLS_REGEXP = '/(--|-\.|\.\.|^\.|\.$|^-|-$)/i';
 	protected const CHECK_FILTER_ALLOWED_KEYS = ['ID', '=ID', '!ID', '!=ID'];
+	// author, activity, provider and dates of a domain record are set by the system, not by the client
+	protected const ADD_ALLOWED_FIELDS = ['DOMAIN', 'XML_ID'];
 
 	/**
 	 * Get available domains.
@@ -56,6 +58,7 @@ class Domain
 		$result = new PublicActionResult();
 		$error = new \Bitrix\Landing\Error;
 
+		$fields = array_intersect_key($fields, array_flip(self::ADD_ALLOWED_FIELDS));
 		$res = DomainCore::add($fields);
 
 		if ($res->isSuccess())

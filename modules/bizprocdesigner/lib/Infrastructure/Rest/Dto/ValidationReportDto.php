@@ -33,7 +33,8 @@ class ValidationReportDto extends Dto
 	#[ElementType(ValidationIssueDto::class)]
 	#[Description(
 		'Non-blocking risks of the submitted graph: the graph is accepted, and the write path takes it as it is.'
-		. ' They come with the dry run alone - a refused write answers with its problems only.'
+		. ' They come with the dry run, and an accepted template.draft.add answers with the same list -'
+		. ' a refused write answers with its problems only.'
 	)]
 	public DtoCollection $warnings;
 }

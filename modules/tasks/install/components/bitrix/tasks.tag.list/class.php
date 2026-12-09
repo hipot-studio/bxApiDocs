@@ -113,22 +113,27 @@ class TasksTagList extends CBitrixComponent implements Controllerable, Errorable
 		);
 	}
 
-	public function deleteTagAction(int $tagId, int $groupId): ?array
+	public function deleteTagAction(int $tagId): ?array
 	{
 		if ($tagId === 0)
 		{
 			return null;
 		}
 
-		if (
-			!TagAccessController::can($this->userId, ActionDictionary::ACTION_TAG_DELETE, $tagId, ['GROUP_ID' => $groupId])
-		)
+		if (!TagAccessController::can($this->userId, ActionDictionary::ACTION_TAG_DELETE, $tagId))
 		{
 			$this->addForbiddenError();
 			return [];
 		}
 
-		$currentNames = [TagRegistry::getInstance()->get($tagId)['NAME']];
+		$tag = TagRegistry::getInstance()->get($tagId);
+		if (!$tag)
+		{
+			return null;
+		}
+
+		$groupId = (int)$tag['GROUP_ID'];
+		$currentNames = [$tag['NAME']];
 
 		$this->tagService->delete([$tagId]);
 
@@ -270,7 +275,7 @@ class TasksTagList extends CBitrixComponent implements Controllerable, Errorable
 		];
 	}
 
-	public function updateTagAction(int $tagId, string $newName, int $groupId): ?array
+	public function updateTagAction(int $tagId, string $newName): ?array
 	{
 		if ($tagId === 0)
 		{
@@ -284,9 +289,7 @@ class TasksTagList extends CBitrixComponent implements Controllerable, Errorable
 				'error' => Loc::getMessage('TASKS_TAG_EMPTY_TAG_NAME'),
 			];
 		}
-		if (
-			!TagAccessController::can($this->userId, ActionDictionary::ACTION_TAG_EDIT, $tagId, ['GROUP_ID' => $groupId])
-		)
+		if (!TagAccessController::can($this->userId, ActionDictionary::ACTION_TAG_EDIT, $tagId))
 		{
 			$this->addForbiddenError();
 			return [
@@ -295,11 +298,14 @@ class TasksTagList extends CBitrixComponent implements Controllerable, Errorable
 			];
 		}
 
-		$query = new TagQuery();
-		$query->setSelect(['NAME'])->setWhere(['ID' => $tagId]);
-		$collection = $this->list->getCollection($query);
+		$tag = TagRegistry::getInstance()->get($tagId);
+		if (!$tag)
+		{
+			return null;
+		}
 
-		$currentName = (string)$collection->getByPrimary($tagId)?->getName();
+		$groupId = (int)$tag['GROUP_ID'];
+		$currentName = (string)$tag['NAME'];
 		if ($currentName === $newName)
 		{
 			return [
@@ -352,7 +358,7 @@ class TasksTagList extends CBitrixComponent implements Controllerable, Errorable
 		];
 	}
 
-	public function deleteTagGroupAction(array $tags, int $groupId): void
+	public function deleteTagGroupAction(array $tags): void
 	{
 		if (empty($tags))
 		{
@@ -361,53 +367,59 @@ class TasksTagList extends CBitrixComponent implements Controllerable, Errorable
 
 		(new AccessCacheLoader)->preloadTags($tags);
 
-		$params = null;
-		if (!empty($groupId))
-		{
-			$params = ['GROUP_ID' => $groupId];
-		}
 		$isSuccessfully = true;
-		$names = [];
+		$namesByGroup = [];
 
 		foreach ($tags as $id)
 		{
-			if (!TagAccessController::can($this->userId, ActionDictionary::ACTION_TAG_DELETE, $id, $params))
+			if (!TagAccessController::can($this->userId, ActionDictionary::ACTION_TAG_DELETE, $id))
 			{
 				$this->addForbiddenError();
 				$isSuccessfully = false;
 				break;
 			}
-			$names[] = TagRegistry::getInstance()->get($id)['NAME'];
+
+			$tag = TagRegistry::getInstance()->get($id);
+			if (!$tag)
+			{
+				continue;
+			}
+
+			$namesByGroup[(int)$tag['GROUP_ID']][] = $tag['NAME'];
 		}
 
 		if ($isSuccessfully)
 		{
 			$this->tagService->delete($tags);
 
-			PushService::addEvent([$this->userId], [
-				'module_id' => 'tasks',
-				'command' => PushCommand::TAGS_DELETED,
-				'params' => [
-					'tagNames' => $names,
-					'groupId' => $groupId,
-					'userId' => $this->userId,
-				],
-			]);
+			// the set may hold tags of different groups, so each affected group is notified on its own
+			foreach ($namesByGroup as $tagGroupId => $names)
+			{
+				PushService::addEvent([$this->userId], [
+					'module_id' => 'tasks',
+					'command' => PushCommand::TAGS_DELETED,
+					'params' => [
+						'tagNames' => $names,
+						'groupId' => $tagGroupId,
+						'userId' => $this->userId,
+					],
+				]);
 
-			$members = $this->getGroupMembers($groupId);
-			$members[] = $this->userId;
-			$recipients = array_unique($members);
+				$members = $this->getGroupMembers($tagGroupId);
+				$members[] = $this->userId;
+				$recipients = array_unique($members);
 
-			PushService::addEvent($recipients, [
-				'module_id' => 'tasks',
-				'command' => PushCommand::TAG_UPDATED,
-				'params' => [
-					'oldTagsNames' => $names,
-					'newTagName' => '',
-					'groupId' => $groupId,
-					'userId' => $this->userId,
-				],
-			]);
+				PushService::addEvent($recipients, [
+					'module_id' => 'tasks',
+					'command' => PushCommand::TAG_UPDATED,
+					'params' => [
+						'oldTagsNames' => $names,
+						'newTagName' => '',
+						'groupId' => $tagGroupId,
+						'userId' => $this->userId,
+					],
+				]);
+			}
 		}
 	}
 

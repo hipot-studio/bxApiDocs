@@ -27,6 +27,7 @@ final class CatalogItemDtoMapper
 		$dto->iconUrl = $this->resolveIconUrl($item);
 		$dto->chatId = $item->getChatId();
 		$dto->externalId = $item->getExternalId();
+		$dto->externalApiUrl = $item->getExternalApiUrl();
 		$dto->ownerId = $item->getOwnerId();
 		$dto->color = $item->getColor();
 		$dto->createdAt = $item->getCreatedAt()?->format('c');

@@ -6,6 +6,7 @@ namespace Bitrix\Bizproc\Internal\Grid\AiAgents\Service;
 
 use Bitrix\Bizproc\Integration\ImBot\BizprocBot;
 use Bitrix\Bizproc\Internal\Factory\Workflow\TriggerStageWorkflowFactory;
+use Bitrix\Bizproc\Internal\Service\TemplateDigest\TemplateDigest;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTriggerTable;
 use Bitrix\Main\Loader;
 
@@ -36,24 +37,7 @@ class TemplateBotUsageService
 		// codes resolved from triggers/activities, deferred for a single bulk lookup: [['templateId' => int, 'code' => string], ...]
 		$codeRefs = [];
 
-		// bots bound to a template via the "new message" trigger
-		$triggersToFetch = [self::IM_BOT_NEW_MESSAGE_TRIGGER];
-		$templatesTriggers = $this->fetchTemplatesTriggers($templateIds, $triggersToFetch);
-
-		foreach ($templatesTriggers as $trigger)
-		{
-			$templateId = (int)($trigger['TEMPLATE_ID'] ?? 0);
-			$resolution = $this->resolveTriggerBot($trigger);
-
-			if (isset($resolution['botId']))
-			{
-				$templateBotIdMap[$templateId][] = $resolution['botId'];
-			}
-			elseif (isset($resolution['code']))
-			{
-				$codeRefs[] = ['templateId' => $templateId, 'code' => $resolution['code']];
-			}
-		}
+		$this->collectTriggerBots($templateIds, $templateBotIdMap, $codeRefs);
 
 		// bots created right inside the template body via the "chatbot setup" activity
 		foreach ($this->fetchTemplateCreateBotActivities($templates) as $templateId => $activities)
@@ -73,6 +57,104 @@ class TemplateBotUsageService
 			}
 		}
 
+		return $this->resolveBotCodes($templateBotIdMap, $codeRefs);
+	}
+
+	/**
+	 * The same map as getBotIdsByTemplate() for rows without the TEMPLATE body: the bot codes of the
+	 * "chatbot setup" activities come raw from the digests of the bodies and are resolved here, against the
+	 * current template ID, document, constants and global values.
+	 *
+	 * @param array<int> $templateIds
+	 * @param array $templates Template rows: ID, MODULE_ID, ENTITY, DOCUMENT_TYPE.
+	 * @param array<int, TemplateDigest> $digests templateId => digest of its body
+	 * @return array<int, list<int>>
+	 */
+	public function getBotIdsByTemplateDigests(array $templateIds, array $templates, array $digests): array
+	{
+		$templateBotIdMap = [];
+		$codeRefs = [];
+
+		$this->collectTriggerBots($templateIds, $templateBotIdMap, $codeRefs);
+
+		if ($this->isImBotAvailable())
+		{
+			foreach ($templates as $template)
+			{
+				$templateId = (int)($template['ID'] ?? 0);
+				$digest = $digests[$templateId] ?? null;
+				if ($digest instanceof TemplateDigest)
+				{
+					array_push($codeRefs, ...$this->resolveDigestBotCodes($template, $templateId, $digest));
+				}
+			}
+		}
+
+		return $this->resolveBotCodes($templateBotIdMap, $codeRefs);
+	}
+
+	/**
+	 * Every raw code is resolved the way the activity of the body is: only the botCode property takes part.
+	 *
+	 * @return list<array{templateId: int, code: string}>
+	 */
+	private function resolveDigestBotCodes(array $template, int $templateId, TemplateDigest $digest): array
+	{
+		$codeRefs = [];
+		$documentId = $this->getTemplateDocumentType($template);
+		foreach ($digest->botCodes as $rawBotCode)
+		{
+			$code = $this->resolveCreateBotActivityCode(
+				[self::IM_BOT_CREATE_ACTIVITY_PARAM_BOT_CODE => $rawBotCode],
+				$templateId,
+				$documentId,
+			);
+
+			if ($code !== '')
+			{
+				$codeRefs[] = ['templateId' => $templateId, 'code' => $code];
+			}
+		}
+
+		return $codeRefs;
+	}
+
+	/**
+	 * Bots bound to the templates via the "new message" trigger: a direct bot id goes to the map, a bot code
+	 * is deferred to the bulk lookup.
+	 *
+	 * @param array<int> $templateIds
+	 * @param array<int, list<int>> $templateBotIdMap
+	 * @param list<array{templateId: int, code: string}> $codeRefs
+	 */
+	private function collectTriggerBots(array $templateIds, array &$templateBotIdMap, array &$codeRefs): void
+	{
+		$triggersToFetch = [self::IM_BOT_NEW_MESSAGE_TRIGGER];
+		$templatesTriggers = $this->fetchTemplatesTriggers($templateIds, $triggersToFetch);
+
+		foreach ($templatesTriggers as $trigger)
+		{
+			$templateId = (int)($trigger['TEMPLATE_ID'] ?? 0);
+			$resolution = $this->resolveTriggerBot($trigger);
+
+			if (isset($resolution['botId']))
+			{
+				$templateBotIdMap[$templateId][] = $resolution['botId'];
+			}
+			elseif (isset($resolution['code']))
+			{
+				$codeRefs[] = ['templateId' => $templateId, 'code' => $resolution['code']];
+			}
+		}
+	}
+
+	/**
+	 * @param array<int, list<int>> $templateBotIdMap
+	 * @param list<array{templateId: int, code: string}> $codeRefs
+	 * @return array<int, list<int>>
+	 */
+	private function resolveBotCodes(array $templateBotIdMap, array $codeRefs): array
+	{
 		if ($codeRefs)
 		{
 			$botIdsByCode = BizprocBot::getBotIdsByCodes(array_values(array_unique(array_column($codeRefs, 'code'))));
@@ -103,7 +185,7 @@ class TemplateBotUsageService
 	 */
 	private function fetchTemplateCreateBotActivities(array $templates): array
 	{
-		if (!Loader::includeModule('imbot'))
+		if (!$this->isImBotAvailable())
 		{
 			return [];
 		}
@@ -180,7 +262,7 @@ class TemplateBotUsageService
 	 */
 	private function resolveCreateBotActivityCode(array $properties, int $templateId, array $documentId): string
 	{
-		if (!Loader::includeModule('imbot') || empty($properties))
+		if (!$this->isImBotAvailable() || empty($properties))
 		{
 			return '';
 		}
@@ -262,7 +344,7 @@ class TemplateBotUsageService
 	 */
 	private function resolveTriggerBot(array $trigger): array
 	{
-		if (!Loader::includeModule('imbot'))
+		if (!$this->isImBotAvailable())
 		{
 			return [];
 		}
@@ -303,6 +385,11 @@ class TemplateBotUsageService
 		}
 
 		return [];
+	}
+
+	protected function isImBotAvailable(): bool
+	{
+		return Loader::includeModule('imbot');
 	}
 
 	/**

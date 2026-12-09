@@ -136,7 +136,9 @@ class Chat
 			return $result->addError(new Error('IM module is not installed'));
 		}
 
-		$authorId = $task->creator?->id ?? $task->responsible?->id;
+		$authorId = $task->creator?->isDeleted === true
+			? $task->responsible?->id
+			: ($task->creator?->id ?? $task->responsible?->id);
 		if ($authorId === null)
 		{
 			Container::getInstance()->getLogger()->logWarning([
@@ -157,13 +159,19 @@ class Chat
 		}
 
 		$factory = ChatFactory::getInstance();
+		$memberIds = $task->getMemberIds();
+		if ($task->creator?->isDeleted === true)
+		{
+			$memberIds = array_values(array_diff($memberIds, [$task->creator->id]));
+		}
+
 		$chatResult = $factory->addUniqueChat([
 			'TITLE' => $task->title,
 			'SKIP_ADD_MESSAGE' => 'Y',
 			'TYPE' => Im\V2\Chat::IM_TYPE_EXTERNAL,
 			'ENTITY_TYPE' => self::ENTITY_TYPE,
 			'ENTITY_ID' => $task->getId(),
-			'USERS' => $task->getMemberIds(),
+			'USERS' => $memberIds,
 			'AUTHOR_ID' => $authorId,
 			'AVATAR' => $avatarId > 0 ? $avatarId : null,
 			'PARENT_ID' => $this->getProjectChatResolver()->getParentChatIdForGroup($task->group),

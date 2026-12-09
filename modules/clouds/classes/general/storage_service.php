@@ -34,12 +34,12 @@ abstract class CCloudStorageService
 	abstract public function GetName();
 
 	/**
-	 * @return array[string]string
+	 * @return array
 	*/
 	abstract public function GetLocationList();
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param bool $bServiceSet
 	 * @param string $cur_SERVICE_ID
 	 * @param bool $bVarsFromForm
@@ -48,32 +48,32 @@ abstract class CCloudStorageService
 	abstract public function GetSettingsHTML($arBucket, $bServiceSet, $cur_SERVICE_ID, $bVarsFromForm);
 
 	/**
-	 * @param array[string]string $arBucket
-	 * @param array[string]string & $arSettings
+	 * @param array $arBucket
+	 * @param array|null & $arSettings
 	 * @return bool
 	*/
 	abstract public function CheckSettings($arBucket, &$arSettings);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @return bool
 	*/
 	abstract public function CreateBucket($arBucket);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @return bool
 	*/
 	abstract public function DeleteBucket($arBucket);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @return bool
 	*/
 	abstract public function IsEmptyBucket($arBucket);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed $arFile
 	 * @param bool $encoded
 	 * @return string
@@ -84,22 +84,22 @@ abstract class CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param string $filePath
 	 * @return bool
 	*/
 	abstract public function FileExists($arBucket, $filePath);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed $arFile
 	 * @param string $filePath
-	 * @return bool
+	 * @return string|false
 	*/
 	abstract public function FileCopy($arBucket, $arFile, $filePath);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed $arFile
 	 * @param string $filePath
 	 * @return bool
@@ -145,14 +145,14 @@ abstract class CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param string $filePath
 	 * @return bool
 	*/
 	abstract public function DeleteFile($arBucket, $filePath);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param string $filePath
 	 * @param mixed $arFile
 	 * @return bool
@@ -160,15 +160,28 @@ abstract class CCloudStorageService
 	abstract public function SaveFile($arBucket, $filePath, $arFile);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param string $filePath
 	 * @param bool $bRecursive
-	 * @return array[string][int]string
+	 * @return array|false
 	*/
 	abstract public function ListFiles($arBucket, $filePath, $bRecursive = false);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
+	 * @param string $filePath
+	 * @param bool $bRecursive
+	 * @param int $pageSize
+	 * @param string $pageMarker
+	 * @return array|false
+	*/
+	public function ListFilesEx($arBucket, $filePath, $bRecursive = false, $pageSize = 0, $pageMarker = '')
+	{
+		return $this->ListFiles($arBucket, $filePath, $bRecursive);
+	}
+
+	/**
+	 * @param array $arBucket
 	 * @param string $filePath
 	 * @return null|false|array
 	*/
@@ -178,7 +191,7 @@ abstract class CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param string $sourcePath
 	 * @param string $targetPath
 	 * @param bool $overwrite
@@ -228,7 +241,7 @@ abstract class CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed & $NS
 	 * @param string $filePath
 	 * @param float $fileSize
@@ -243,7 +256,7 @@ abstract class CCloudStorageService
 	abstract public function GetMinUploadPartSize();
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed & $NS
 	 * @param string $data
 	 * @return bool
@@ -251,7 +264,7 @@ abstract class CCloudStorageService
 	abstract public function UploadPart($arBucket, &$NS, $data);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed & $NS
 	 * @param string $data
 	 * @param int $part_no
@@ -263,16 +276,16 @@ abstract class CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed & $NS
 	 * @return bool
 	*/
 	abstract public function CompleteMultipartUpload($arBucket, &$NS);
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed & $NS
-	 * @return bool
+	 * @return void
 	*/
 	public function CancelMultipartUpload($arBucket, &$NS)
 	{
@@ -333,7 +346,7 @@ abstract class CCloudStorageService
 	}
 
 	/**
-	 * @return array[string]string
+	 * @return array
 	*/
 	public function getHeaders()
 	{
@@ -366,13 +379,14 @@ abstract class CCloudStorageService
 	}
 
 	/**
-	 * @return CCloudStorageService
+	 * @return static
 	*/
 	public static function GetObjectInstance()
 	{
 		return new static();
 	}
 
+	/** @phpstan-impure */
 	public function formatError()
 	{
 		if ($this->errno > 0)

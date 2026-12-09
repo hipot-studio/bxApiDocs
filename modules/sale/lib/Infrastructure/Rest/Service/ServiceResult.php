@@ -29,6 +29,17 @@ final class ServiceResult
 	}
 
 	/**
+	 * "Not found" for a record keyed by a string rather than by a number.
+	 */
+	public static function notFoundByKey(string $key, string $message = 'Entity not found'): Result
+	{
+		$result = new Result();
+		$result->addError(new Error($message, RestErrorCode::NOT_FOUND, ['key' => $key]));
+
+		return $result;
+	}
+
+	/**
 	 * @param list<Error>|Error $errors
 	 */
 	public static function validation(array|Error $errors): Result

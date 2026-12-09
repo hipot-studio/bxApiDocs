@@ -33,4 +33,7 @@ enum SkipReason: string
 	 * reference the recipient never published, or a value the inserting user has no access to.
 	 */
 	case RestrictedSettings = 'restricted_settings';
+
+	/** A usage depends on definitions owned by its template and cannot travel as a fragment. */
+	case TemplateBlock = 'template_block';
 }

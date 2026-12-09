@@ -578,9 +578,11 @@ class TaskService
 					])
 					->setFilter([
 						'=WORKFLOW_ID' => $request->workflowId,
-						'=TASK_USERS.USER_ID' => $request->userId,
-						'=TASK_USERS.STATUS' => \CBPTaskUserStatus::Waiting,
 					])
+					// where() and not a filter array: CSQLWhere widens `= 0` of an integer column into
+					// `(STATUS IS NULL OR STATUS = 0)`, which keeps the optimizer away from the column
+					->where('TASK_USERS.USER_ID', $request->userId)
+					->where('TASK_USERS.STATUS', \CBPTaskUserStatus::Waiting)
 					->setOrder(['ID' => 'DESC'])
 					->exec()
 			;

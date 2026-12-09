@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\FileUploader;
 
 use Bitrix\Bizproc\Internal\Integration\UI\TaskFileUploaderContext;
+use Bitrix\UI\FileUploader\UploadRequest;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\CommitOptions;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
@@ -61,7 +63,7 @@ class TaskUploaderController extends UploaderController
 		return (new Configuration())->setMaxFileSize(Configuration::getPhpMaxUploadSize());
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return $this->hasRights();
 	}

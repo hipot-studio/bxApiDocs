@@ -15,15 +15,18 @@ use Bitrix\Bizproc\Workflow\Template\Fragment\Enum\SkipReason;
  * A fragment every node of which was skipped is a success and not a refusal: the answer carries no block,
  * the whole of the fragment in the skipped list, and the client shows a warning over a canvas it left
  * untouched.
+ *
+ * A stock fragment answers with the same shape plus what only it brings
+ * ({@see PrepareStockInsertResponse}), so the transport shapes both answers by one rule.
  */
-final class PrepareInsertResponse extends Result
+class PrepareInsertResponse extends Result
 {
 	public function getBlocks(): array
 	{
 		return $this->data['blocks'] ?? [];
 	}
 
-	public function setBlocks(array $blocks): self
+	public function setBlocks(array $blocks): static
 	{
 		$this->data['blocks'] = $blocks;
 
@@ -35,7 +38,7 @@ final class PrepareInsertResponse extends Result
 		return $this->data['connections'] ?? [];
 	}
 
-	public function setConnections(array $connections): self
+	public function setConnections(array $connections): static
 	{
 		$this->data['connections'] = $connections;
 
@@ -53,7 +56,7 @@ final class PrepareInsertResponse extends Result
 	/**
 	 * @param list<array{nodeName: string, title: string, reason: SkipReason}> $skipped
 	 */
-	public function setSkipped(array $skipped): self
+	public function setSkipped(array $skipped): static
 	{
 		$this->data['skipped'] = $skipped;
 
@@ -61,8 +64,9 @@ final class PrepareInsertResponse extends Result
 	}
 
 	/**
-	 * @return list<array{nodeName: string, title: string, references: list<string>}> the nodes whose
-	 *         settings still point outside the fragment, named by the names they now carry
+	 * @return list<array{nodeName: string, title: string, references: list<string>, hint?: string}> the nodes
+	 *         whose settings still point outside the fragment, named by the names they now carry; the code of a
+	 *         hint comes with a place a stock fragment declares
 	 */
 	public function getNeedsReview(): array
 	{
@@ -70,9 +74,9 @@ final class PrepareInsertResponse extends Result
 	}
 
 	/**
-	 * @param list<array{nodeName: string, title: string, references: list<string>}> $needsReview
+	 * @param list<array{nodeName: string, title: string, references: list<string>, hint?: string}> $needsReview
 	 */
-	public function setNeedsReview(array $needsReview): self
+	public function setNeedsReview(array $needsReview): static
 	{
 		$this->data['needsReview'] = $needsReview;
 
@@ -87,7 +91,7 @@ final class PrepareInsertResponse extends Result
 		return $this->data['sourceDocumentType'] ?? [];
 	}
 
-	public function setSourceDocumentType(array $documentType): self
+	public function setSourceDocumentType(array $documentType): static
 	{
 		$this->data['sourceDocumentType'] = $documentType;
 

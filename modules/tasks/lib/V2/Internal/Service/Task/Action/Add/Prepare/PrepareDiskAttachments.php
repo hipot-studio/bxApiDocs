@@ -17,6 +17,8 @@ class PrepareDiskAttachments implements PrepareFieldInterface
 
 	public function __invoke(array $fields): array
 	{
+		$this->config->getRuntime()->setClonedAttachmentIds([]);
+
 		if (
 			!$this->config->isCloneAttachments()
 			|| !Loader::includeModule('disk')
@@ -34,6 +36,10 @@ class PrepareDiskAttachments implements PrepareFieldInterface
 		$fields[UserField::TASK_ATTACHMENTS] = Disk::cloneFileAttachment(
 			$fields[UserField::TASK_ATTACHMENTS],
 			$this->config->getUserId()
+		);
+
+		$this->config->getRuntime()->setClonedAttachmentIds(
+			array_values(array_diff($fields[UserField::TASK_ATTACHMENTS], $source)),
 		);
 
 		if (count($source) !== count($fields[UserField::TASK_ATTACHMENTS]))

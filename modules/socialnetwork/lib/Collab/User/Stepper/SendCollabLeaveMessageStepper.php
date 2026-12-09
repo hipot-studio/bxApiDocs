@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Bitrix\Socialnetwork\Collab\User\Stepper;
 
+use Bitrix\Main\Loader;
 use Bitrix\Main\Update\Stepper;
 use Bitrix\Socialnetwork\Collab\Integration\IM\ActionType;
 use Bitrix\Socialnetwork\Collab\Integration\IM\ActionMessageFactory;
+use Bitrix\Socialnetwork\Internals\Registry\GroupRegistry;
 
 class SendCollabLeaveMessageStepper extends Stepper
 {
@@ -20,6 +22,11 @@ class SendCollabLeaveMessageStepper extends Stepper
 
 	public function execute(array &$option): bool
 	{
+		if (!Loader::includeModule('im'))
+		{
+			return static::FINISH_EXECUTION;
+		}
+
 		$parameters = $this->getOuterParams();
 
 		$firedId = $option['firedId'] ?? $parameters[static::FIRED_ID_INDEX];
@@ -42,8 +49,14 @@ class SendCollabLeaveMessageStepper extends Stepper
 		$factory = ActionMessageFactory::getInstance();
 		foreach ($collabSlice as $collabId)
 		{
+			if (GroupRegistry::getInstance()->get($collabId) === null)
+			{
+				continue;
+			}
+
 			$factory->getActionMessage(ActionType::ExcludeUser, $collabId, $whoFiredId)
-				->send([$firedId]);
+				->send([$firedId])
+			;
 		}
 
 		return static::CONTINUE_EXECUTION;

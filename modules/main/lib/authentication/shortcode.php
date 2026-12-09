@@ -64,9 +64,22 @@ class ShortCode
 	{
 		$result = new Main\Result();
 
+		UserAuthCodeTable::update(
+			[
+				"USER_ID" => $this->context->getUserId(),
+				"CODE_TYPE" => $this->type,
+			],
+			[
+				"ATTEMPTS" => new Main\DB\SqlExpression("?# + 1", "ATTEMPTS"),
+			]
+		);
+
+		// reread attempts
+		$this->load();
+
 		$attempts = (int)$this->code->getAttempts();
 
-		if($attempts >= 3)
+		if($attempts > 3)
 		{
 			$result->addError(new Main\Error("Retry count exceeded.", "ERR_RETRY_COUNT"));
 			return $result;
@@ -89,15 +102,13 @@ class ShortCode
 		{
 			$this->code->setDateSent(null);
 			$this->code->setDateResent(null);
+
+			$this->code->save();
 		}
 		else
 		{
 			$result->addError(new Main\Error("Incorrect code.", "ERR_CONFIRM_CODE"));
-
-			$this->code->setAttempts($attempts + 1);
 		}
-
-		$this->code->save();
 
 		return $result;
 	}

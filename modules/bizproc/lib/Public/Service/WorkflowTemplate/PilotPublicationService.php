@@ -7,6 +7,7 @@ namespace Bitrix\Bizproc\Public\Service\WorkflowTemplate;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Api\Service\WorkflowAccessService;
 use Bitrix\Bizproc\Api\Service\WorkflowTemplateService;
+use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureDirectory;
 use Bitrix\Bizproc\Internal\Config\PilotPublicationFeature;
 use Bitrix\Bizproc\Internal\Entity\Document\DocumentComplexType;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\PilotVersion;
@@ -20,6 +21,8 @@ use Bitrix\Bizproc\Internal\Service\Pilot\PilotPresence;
 use Bitrix\Bizproc\Internal\Service\Pilot\PilotTemplateSettings;
 use Bitrix\Bizproc\Internal\Service\Pilot\RestrictedTemplateArea;
 use Bitrix\Bizproc\Internal\Service\ProcessData\ProcessDataPublicationValidator;
+use Bitrix\Bizproc\Internal\Service\TemplateBlock\TemplateBlockErrorLocator;
+use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
 use Bitrix\Bizproc\Public\Service\Template\ActivityUsageAnalyzer;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Public\Service\WorkflowTemplate\Dto\PilotPublicationRequest;
@@ -27,17 +30,14 @@ use Bitrix\Bizproc\Public\Service\WorkflowTemplate\Dto\PilotPublicationResult;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
 use Bitrix\Bizproc\Workflow\Template\WorkflowTemplateDraftTable;
-use Bitrix\HumanResources\Builder\Structure\Filter\Column\IdFilter;
-use Bitrix\HumanResources\Builder\Structure\Filter\NodeFilter;
-use Bitrix\HumanResources\Builder\Structure\NodeDataBuilder;
 use Bitrix\Main\Access\AccessCode;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\TransactionException;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
-use Bitrix\Main\Loader;
 use Bitrix\Main\Repository\Exception\PersistenceException;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
@@ -66,6 +66,7 @@ class PilotPublicationService
 	public const ERROR_SYSTEM_TEMPLATE = 'PILOT_SYSTEM_TEMPLATE';
 	public const ERROR_AUDIENCE_EMPTY = 'PILOT_AUDIENCE_EMPTY';
 	public const ERROR_PUBLICATION_FAILED = 'PILOT_PUBLICATION_FAILED';
+	public const ERROR_SCHEME_INVALID = 'PILOT_SCHEME_INVALID';
 	public const ERROR_PILOT_NOT_FOUND = 'PILOT_NOT_FOUND';
 	public const ERROR_PILOT_CHANGED = 'PILOT_CHANGED';
 	public const ERROR_AUDIENCE_SAVE_FAILED = 'PILOT_AUDIENCE_SAVE_FAILED';
@@ -97,6 +98,8 @@ class PilotPublicationService
 		AccessCode::TYPE_STRUCTURE_TEAM,
 	];
 
+	private readonly StructureDirectory $structureDirectory;
+
 	public function __construct(
 		private readonly PilotVersionRepository $pilotRepository = new PilotVersionRepository(),
 		private readonly PilotTemplateSettings $settings = new PilotTemplateSettings(),
@@ -109,8 +112,10 @@ class PilotPublicationService
 		private readonly ConstantMergeService $constantMergeService = new ConstantMergeService(),
 		private readonly CommonRevisionWriter $commonRevisionWriter = new CommonRevisionWriter(),
 		private readonly WorkflowTemplateService $workflowTemplateService = new WorkflowTemplateService(),
+		?StructureDirectory $structureDirectory = null,
 	)
 	{
+		$this->structureDirectory = $structureDirectory ?? ServiceLocator::getInstance()->get(StructureDirectory::class);
 	}
 
 	/**
@@ -155,8 +160,6 @@ class PilotPublicationService
 			return $processDataRefusal;
 		}
 
-		$revision = $this->revisionService->calculateRevision($request->executableFields['TEMPLATE'] ?? []);
-
 		$connection = Application::getConnection();
 		$connection->startTransaction();
 		try
@@ -169,6 +172,35 @@ class PilotPublicationService
 					$this->error(self::ERROR_TEMPLATE_NOT_FOUND, 'BIZPROC_PILOT_TEMPLATE_NOT_FOUND_ERROR'),
 				);
 			}
+
+			$executableFields = $request->executableFields;
+			if (is_array($executableFields['TEMPLATE'] ?? null))
+			{
+				$prepared = (new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService())
+					->prepare($request->templateId, $executableFields['TEMPLATE'], false,
+						context: $executableFields);
+				if (!$prepared->isSuccess())
+				{
+					$this->rollback($connection);
+					$result = PilotPublicationResult::createError($prepared->getErrors()[0]);
+					$result->addErrors(array_slice($prepared->getErrors(), 1));
+
+					return $result->setData(['activityErrors' => array_map(static fn(Error $error): array =>
+						(array)$error->getCustomData() + ['message' => $error->getMessage(), 'code' => $error->getCode()],
+						$prepared->getErrors())]);
+				}
+				$executableFields['TEMPLATE'] = $prepared->getData()['template'];
+			}
+			$request = new PilotPublicationRequest($request->templateId, $executableFields,
+				$request->accessCodes, $request->publisherId, $request->confirmedEmptySettings);
+			$schemeRefusal = $this->findSchemeRefusal($request, $template);
+			if ($schemeRefusal !== null)
+			{
+				$this->rollback($connection);
+
+				return $schemeRefusal;
+			}
+			$revision = $this->revisionService->calculateRevision($executableFields['TEMPLATE'] ?? []);
 
 			// The common-version decision belongs under the same row lock as both competing writes. A
 			// pre-lock value could describe the scheme that another transaction has already replaced.
@@ -220,6 +252,11 @@ class PilotPublicationService
 		$this->synchronizeAndInvalidate($this->presence);
 		$this->synchronizeAndInvalidate($this->restrictedArea);
 		$this->invalidateTemplateCache($request->templateId);
+		AnalyticsReporter::get()->pilotPublished(
+			$request->templateId,
+			$request->executableFields,
+			$request->publisherId,
+		);
 
 		return PilotPublicationResult::createSuccess($pilotId, $revision);
 	}
@@ -517,6 +554,7 @@ class PilotPublicationService
 		$this->synchronizeAndInvalidate($this->presence);
 		$this->synchronizeAndInvalidate($this->restrictedArea);
 		$this->invalidateTemplateCache($templateId);
+		AnalyticsReporter::get()->templatePublicationRecorded($templateId, $publicationResponse, $actorId);
 
 		return $result->setData(['revision' => $pilot->revision]);
 	}
@@ -630,6 +668,79 @@ class PilotPublicationService
 	}
 
 	/**
+	 * The scheme as the check of the live write sees it.
+	 *
+	 * This publication writes a snapshot beside the live row and never goes through that write, so the check
+	 * the write does has to be asked here. Without it the mode made for trying a scheme out on real work
+	 * would be the one mode publishing a scheme nobody checked, and a block left unconfigured would first be
+	 * heard of from a process that fell over at a colleague - while the very same scheme published for
+	 * everyone is refused with the reason and the block named.
+	 *
+	 * Only the activities are checked, and by the same call the write makes: the names of the blocks are
+	 * collected across the whole scheme, so a duplicate is seen wherever it is. The values of the settings
+	 * are the business of the gates under the lock below - a pilot is published exactly while they are not
+	 * filled in yet - and the data of the process have a check of their own right after this one.
+	 *
+	 * @param array $template the row of the template, for the document context the catalog of actions
+	 *     depends on ({@see \CBPWorkflowTemplateLoader::validateTemplate()})
+	 */
+	private function findSchemeRefusal(PilotPublicationRequest $request, array $template): ?PilotPublicationResult
+	{
+		$scheme = $request->executableFields['TEMPLATE'] ?? [];
+		if (!is_array($scheme) || $scheme === [])
+		{
+			return null;
+		}
+
+		$loader = \CBPWorkflowTemplateLoader::getLoader();
+		$publisher = new \CBPWorkflowTemplateUser($request->publisherId);
+		$documentType = [
+			(string)$template['MODULE_ID'],
+			(string)$template['ENTITY'],
+			(string)$template['DOCUMENT_TYPE'],
+		];
+
+		$errors = [];
+		$activityNames = [];
+		foreach ($scheme as $rootActivity)
+		{
+			if (!is_array($rootActivity))
+			{
+				continue;
+			}
+
+			array_push(
+				$errors,
+				...$loader->validateTemplate($rootActivity, $publisher, $activityNames, true, $documentType,
+					(new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService())
+						->createValueService($request->templateId, $scheme, $request->executableFields)),
+			);
+		}
+
+		if ($errors === [])
+		{
+			return null;
+		}
+
+		// Every message travels out, and the blocks with them: the editor shows the reasons and marks the
+		// blocks the errors name, the way it does for a publication for everyone.
+		$result = PilotPublicationResult::createError($this->schemeError($errors[0]));
+		foreach (array_slice($errors, 1) as $error)
+		{
+			$result->addError($this->schemeError($error));
+		}
+
+		$result->setData(['activityErrors' => array_values($errors)]);
+
+		return $result;
+	}
+
+	private function schemeError(array $activityError): Error
+	{
+		return new Error((string)($activityError['message'] ?? ''), self::ERROR_SCHEME_INVALID);
+	}
+
+	/**
 	 * The data elements of the scheme, held to what an ordinary publication holds them to: a pilot publishes
 	 * the very scheme of the very template, so a key conflict or a reference answered by no element is as
 	 * unrunnable under a pilot as it is under the common version. The refusal names the first of them and
@@ -647,6 +758,7 @@ class PilotPublicationService
 			return null;
 		}
 
+		$errors = (new TemplateBlockErrorLocator())->locate($request->executableFields['TEMPLATE'] ?? [], $errors);
 		$result = PilotPublicationResult::createError(new Error(
 			(string)($errors[0]['message'] ?? ''),
 			(string)($errors[0]['code'] ?? ''),
@@ -711,7 +823,7 @@ class PilotPublicationService
 			array_diff_key($published, array_flip($changed)),
 		);
 
-		return $this->settingsRefusal($error, $changed, $references);
+		return $this->settingsRefusal($error, $changed, $references, $request->executableFields['TEMPLATE'] ?? []);
 	}
 
 	/**
@@ -759,7 +871,7 @@ class PilotPublicationService
 			['#SETTINGS#' => implode(', ', $this->settingNames($empty, $published, []))],
 		);
 
-		return $this->settingsRefusal($error, $empty, $references);
+		return $this->settingsRefusal($error, $empty, $references, $request->executableFields['TEMPLATE'] ?? []);
 	}
 
 	/**
@@ -770,7 +882,7 @@ class PilotPublicationService
 	 * @param string[] $codes
 	 * @param array<string, string[]> $references the codes a block refers to, by the name of the block
 	 */
-	private function settingsRefusal(Error $error, array $codes, array $references): PilotPublicationResult
+	private function settingsRefusal(Error $error, array $codes, array $references, array $template): PilotPublicationResult
 	{
 		$result = PilotPublicationResult::createError($error);
 
@@ -789,6 +901,7 @@ class PilotPublicationService
 
 		if ($blocks !== [])
 		{
+			$blocks = (new TemplateBlockErrorLocator())->locate($template, $blocks);
 			$result->setData(['activityErrors' => $blocks]);
 		}
 
@@ -1170,11 +1283,10 @@ class PilotPublicationService
 
 			if (in_array($type, self::HR_ENTITY_TYPES, true))
 			{
-				$node = $hrNodes[$id] ?? null;
-				$isAvailable = $id === 0 || $node !== null;
+				$isAvailable = $id === 0 || isset($hrNodes[$id]);
 				if (in_array($type, self::HR_NAMED_ENTITY_TYPES, true))
 				{
-					$name = $node?->name ?? '';
+					$name = $hrNodes[$id] ?? '';
 				}
 				else
 				{
@@ -1238,7 +1350,7 @@ class PilotPublicationService
 
 	/**
 	 * @param array<string, AccessCode|null> $parsedCodes
-	 * @return array<int, \Bitrix\HumanResources\Item\Node>
+	 * @return array<int, string> nodeId => name
 	 */
 	private function loadAudienceHrNodes(array $parsedCodes): array
 	{
@@ -1255,19 +1367,12 @@ class PilotPublicationService
 			}
 		}
 
-		if (!$nodeIds || !Loader::includeModule('humanresources'))
+		if (!$nodeIds || !$this->structureDirectory->isAvailable())
 		{
 			return [];
 		}
 
-		$nodes = NodeDataBuilder::createWithFilter(
-			new NodeFilter(IdFilter::fromIds(array_values($nodeIds))),
-		)
-			->setLimit(count($nodeIds))
-			->getAll()
-		;
-
-		return $nodes->getItemMap();
+		return $this->structureDirectory->getNodeNames(array_values($nodeIds));
 	}
 
 	private function resolveParsedAudienceEntity(AccessCode $parsed): ?AccessRightEntityInterface

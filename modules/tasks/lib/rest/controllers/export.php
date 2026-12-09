@@ -2,7 +2,7 @@
 
 namespace Bitrix\Tasks\Rest\Controllers;
 
-use Bitrix\Main\Type\DateTime;
+use Bitrix\Main\Error;
 use Bitrix\Main\Controller;
 use CTempFile;
 
@@ -26,13 +26,30 @@ class Export extends Controller\Export
 	}
 
 	/**
+	 * Checks for common errors.
+	 *
+	 * @param \Bitrix\Main\Engine\Action $action Action.
+	 */
+	protected function checkCommonErrors($action): bool
+	{
+		parent::checkCommonErrors($action);
+
+		// the value becomes a path segment of the temporary directory, and neither
+		// CTempFile::GetDirectoryName() nor CheckDirPath() strips ".." from it
+		if ($this->entityType !== null && !preg_match('/^[A-Za-z0-9_]*$/D', $this->entityType))
+		{
+			$this->addError(new Error('Undefined entity type is specified.'));
+		}
+
+		return empty($this->getErrors());
+	}
+
+	/**
 	 * Returns file name
 	 */
 	protected function generateExportFileName(): string
 	{
-		$date = (new DateTime())->format('Y-m-d_H-i-s');
-
-		return 'tasks_' . $date . '.xls';
+		return 'tasks_' . bin2hex(random_bytes(16)) . '.xls';
 	}
 
 	/**

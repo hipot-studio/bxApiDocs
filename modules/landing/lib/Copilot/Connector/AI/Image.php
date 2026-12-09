@@ -57,9 +57,7 @@ class Image extends BaseConnector
 				}
 			})
 			->onError(function (Main\Error $error) use (&$result) {
-				$result->addError(new Main\Error(
-					$error->getMessage(), $error->getCode()
-				));
+				$result->addError($error);
 			})
 			->completionsInQueue()
 		;

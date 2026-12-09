@@ -9,6 +9,7 @@ use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Main\Validation\Rule\Recursive\Validatable;
 use Bitrix\Main\Validation\ValidationResult;
 use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Exception\Template\InvalidReplicationParamsException;
 use Bitrix\Tasks\V2\Internal\Result\Result;
 use Bitrix\Tasks\V2\Public\Command\AbstractCommand;
 use Bitrix\Tasks\V2\Internal\Entity;
@@ -36,6 +37,10 @@ class CreateReplicationTemplateCommand extends AbstractCommand
 			$id = $handler($this);
 
 			return $result->setId($id);
+		}
+		catch (InvalidReplicationParamsException $e)
+		{
+			return $result->addError($e->toError());
 		}
 		catch (Exception $e)
 		{

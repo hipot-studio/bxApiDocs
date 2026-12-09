@@ -15,7 +15,7 @@ class Index extends BaseObject
 	 * @param bool $unique Uniqueness flag.
 	 * @param bool $fulltext Fulltext flag.
 	 */
-	public function __construct($name = '', $unique, $fulltext=false)
+	public function __construct($name = '', $unique = false, $fulltext = false)
 	{
 		parent::__construct($name);
 		$this->unique = (bool)$unique;

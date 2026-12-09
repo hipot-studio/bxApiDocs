@@ -20,6 +20,97 @@ final class ExpressionReferenceScanner
 	private const EXPRESSION_OPENING = '{=';
 
 	/**
+	 * Finds executable references within a known template container.
+	 *
+	 * @param mixed $value
+	 * @param string[] $sourceTypes
+	 * @param string $key
+	 * @param string $context
+	 * @return bool
+	 */
+	public static function hasReferenceInContext(
+		mixed $value,
+		array $sourceTypes,
+		string $key,
+		string $context,
+	): bool
+	{
+		$path = match ($context)
+		{
+			'wire' => ['templateBlocks', null, 'description'],
+			'template' => [0, 'Properties', 'TemplateBlocks', null, 'Description'],
+			'template-data' => ['TEMPLATE', 0, 'Properties', 'TemplateBlocks', null, 'Description'],
+			'activity-properties' => ['TemplateBlocks', null, 'Description'],
+			default => [],
+		};
+		if ($path === [] || !is_array($value))
+		{
+			return self::hasReference($value, $sourceTypes, $key);
+		}
+		$template = $context === 'template-data' ? ($value['TEMPLATE'] ?? null) : $value;
+		if (
+			in_array($context, ['template', 'template-data'], true)
+			&& (
+				!is_array($template)
+				|| !is_array($template[0] ?? null)
+				|| ($template[0]['Type'] ?? null) !== 'NodeWorkflowActivity'
+			)
+		)
+		{
+			return self::hasReference($value, $sourceTypes, $key);
+		}
+		$hasDeferredReference = false;
+		if (self::hasReferenceOutsideDescription($value, $sourceTypes, $key, $path, $hasDeferredReference))
+		{
+			return true;
+		}
+
+		// A malformed definition makes descriptions executable for the entire collection.
+		return $hasDeferredReference && self::hasReference(
+			TemplateBlockMetadataPolicy::withoutLiteralMetadata($value, $context),
+			$sourceTypes,
+			$key,
+		);
+	}
+
+	private static function hasReferenceOutsideDescription(
+		mixed $value,
+		array $sourceTypes,
+		string $key,
+		array $path,
+		bool &$hasDeferredReference,
+	): bool
+	{
+		if ($path === [] && is_string($value))
+		{
+			$hasDeferredReference = $hasDeferredReference || self::hasReference($value, $sourceTypes, $key);
+
+			return false;
+		}
+		if ($path === [] || !is_array($value))
+		{
+			return self::hasReference($value, $sourceTypes, $key);
+		}
+		$boundary = array_shift($path);
+		foreach ($value as $itemKey => $item)
+		{
+			if (self::hasReference((string)$itemKey, $sourceTypes, $key))
+			{
+				return true;
+			}
+			$found = $boundary === null || $itemKey === $boundary
+				? self::hasReferenceOutsideDescription($item, $sourceTypes, $key, $path, $hasDeferredReference)
+				: self::hasReference($item, $sourceTypes, $key);
+			if ($found)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * @param string[] $sourceTypes
 	 */
 	public static function hasReference(mixed $value, array $sourceTypes, string $key): bool
@@ -62,6 +153,102 @@ final class ExpressionReferenceScanner
 		}
 
 		return false;
+	}
+
+	public static function hasExactReference(mixed $value, string $object, string $field): bool
+	{
+		if (is_array($value))
+		{
+			if (array_is_list($value) && count($value) === 2
+				&& is_string($value[0]) && is_string($value[1])
+				&& strcasecmp($value[0], $object) === 0 && self::matchesField($value[1], $field))
+			{
+				return true;
+			}
+			if (is_string($value['object'] ?? null)
+				&& is_string($value['fieldId'] ?? $value['field'] ?? null)
+				&& strcasecmp($value['object'], $object) === 0
+				&& self::matchesField($value['fieldId'] ?? $value['field'], $field))
+			{
+				return true;
+			}
+			foreach ($value as $key => $item)
+			{
+				if (self::hasExactReference((string)$key, $object, $field)
+					|| self::hasExactReference($item, $object, $field))
+				{
+					return true;
+				}
+			}
+		}
+		elseif (is_string($value))
+		{
+			foreach (\CBPActivity::findExpressions($value) as $expression)
+			{
+				if (strcasecmp((string)$expression['object'], $object) === 0
+					&& self::matchesField((string)$expression['field'], $field))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Base.Field reads the field through the base property, see ActivityRuntimePropertyGetter, so it refers to Base.
+	 */
+	/**
+	 * Every reference of a value in the forms hasExactReference() matches, collected in one pass.
+	 *
+	 * @return list<array{0: string, 1: string}> Object and field of each reference, as written.
+	 */
+	public static function collectReferences(mixed $value): array
+	{
+		$references = [];
+		self::collectInto($value, $references);
+
+		return $references;
+	}
+
+	private static function collectInto(mixed $value, array &$references): void
+	{
+		if (is_array($value))
+		{
+			if (array_is_list($value) && count($value) === 2 && is_string($value[0]) && is_string($value[1]))
+			{
+				$references[] = [$value[0], $value[1]];
+			}
+			$field = $value['fieldId'] ?? $value['field'] ?? null;
+			if (is_string($value['object'] ?? null) && is_string($field))
+			{
+				$references[] = [$value['object'], $field];
+			}
+			foreach ($value as $key => $item)
+			{
+				self::collectInto((string)$key, $references);
+				self::collectInto($item, $references);
+			}
+		}
+		elseif (is_string($value))
+		{
+			foreach (\CBPActivity::findExpressions($value) as $expression)
+			{
+				$references[] = [(string)$expression['object'], (string)$expression['field']];
+			}
+		}
+	}
+
+	public static function matchesField(string $reference, string $field): bool
+	{
+		if (str_ends_with($reference, '_printable'))
+		{
+			$reference = substr($reference, 0, -10);
+		}
+
+		return strcasecmp($reference, $field) === 0
+			|| strncasecmp($reference, $field . '.', strlen($field) + 1) === 0;
 	}
 
 	private static function looksLikeReference(string $value, string $key): bool

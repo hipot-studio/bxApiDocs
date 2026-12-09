@@ -145,8 +145,7 @@ class CodeTree
 				}
 				$this->makeCodeTree($subSteps, $ifStatement['body']);
 				if (
-					is_array($ifStatement['body'])
-					&& count($ifStatement['body']) == 1
+					count($ifStatement['body']) == 1
 					&& is_array($ifStatement['body'][0])
 					&& isset($ifStatement['body'][0]['if'])
 					&& isset($ifStatement['body'][0]['body'])

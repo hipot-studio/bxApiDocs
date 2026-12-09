@@ -11,7 +11,11 @@ class PopupConfigurationValidator
 
 	public function isValidConfiguration(): bool
 	{
-		if (!is_array($this->configuration['header']) || !is_array($this->configuration['items']))
+		if (
+			!isset($this->configuration['header'], $this->configuration['items'])
+			|| !is_array($this->configuration['header'])
+			|| !is_array($this->configuration['items'])
+		)
 		{
 			return false;
 		}

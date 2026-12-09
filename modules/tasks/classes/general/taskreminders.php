@@ -191,6 +191,13 @@ class CTaskReminders
 		global $DB;
 
 		$arSqlSearch = CTaskReminders::GetFilter($arFilter);
+		$arSqlSearch[] = "TR.TYPE IN ('A', 'D', 'R')";
+		$arSqlSearch[] = "TR.RECEPIENT_TYPE IN ('S', 'O', 'R')";
+		$arSqlSearch[] = 'NOT EXISTS ('
+			. 'SELECT 1 FROM b_tasks_reminder_additional_recipient TRA '
+			. 'WHERE TRA.REMINDER_ID = TR.ID'
+			. ')'
+		;
 
 		$strSql = "
 			SELECT
@@ -257,7 +264,9 @@ class CTaskReminders
 		$result = new DeleteResult();
 		try
 		{
-			Container::getInstance()->getReminderRepository()->deleteByFilter(['=REMIND_DATE' => new \Bitrix\Main\Type\DateTime($REMIND_DATE)]);
+			Container::getInstance()->getReminderRepository()->deleteByFilter([
+				'=REMIND_DATE' => \Bitrix\Main\Type\DateTime::createFromUserTime($REMIND_DATE),
+			]);
 		}
 		catch (Exception $e)
 		{
@@ -318,6 +327,24 @@ class CTaskReminders
 		try
 		{
 			Container::getInstance()->getReminderRepository()->deleteByFilter($arFilter);
+		}
+		catch (Exception $e)
+		{
+			$result->addError(\Bitrix\Main\Error::createFromThrowable($e));
+		}
+
+		return $result;
+	}
+
+	public static function DeleteCompatibleByTaskAndUser($TASK_ID, $USER_ID)
+	{
+		$result = new DeleteResult();
+		try
+		{
+			Container::getInstance()->getReminderRepository()->deleteCompatibleByTaskAndUser(
+				(int)$TASK_ID,
+				(int)$USER_ID,
+			);
 		}
 		catch (Exception $e)
 		{

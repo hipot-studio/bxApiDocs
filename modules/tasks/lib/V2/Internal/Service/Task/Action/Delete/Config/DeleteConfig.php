@@ -31,7 +31,8 @@ class DeleteConfig
 		$this->userId = $userId;
 		$this->byPassParameters = $byPassParameters;
 		$this->skipExchangeSync = $skipExchangeSync;
-		$this->eventGuid = $eventGuid;
+		$legacyEventGuid = $byPassParameters['META::EVENT_GUID'] ?? null;
+		$this->eventGuid = $eventGuid ?? (is_string($legacyEventGuid) ? $legacyEventGuid : null);
 		$this->skipBP = $skipBP;
 		$this->useConsistency = $useConsistency;
 		$this->runtime = $runtime;

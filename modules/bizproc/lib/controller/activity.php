@@ -8,7 +8,7 @@ use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 
 class Activity extends Base
 {
-	public function requestAction(array $documentType, string $activity, array $params)
+	public function requestAction(array $documentType, string $activity, array $params, int $editorTemplateId = 0)
 	{
 		try
 		{
@@ -35,17 +35,20 @@ class Activity extends Base
 			return null;
 		}
 		$user = $this->getCurrentUser();
+		$operationParameters = ['WorkflowTemplateId' => $editorTemplateId, 'ActivityType' => $activity];
 
 		$hasAccess = $user && (
 			\CBPDocument::CanUserOperateDocumentType(
 				\CBPCanUserOperateOperation::CreateWorkflow,
 				$user->getId(),
-				$documentType
+				$documentType,
+				$operationParameters,
 			)
 			|| \CBPDocument::CanUserOperateDocumentType(
 				\CBPCanUserOperateOperation::CreateAutomation,
 				$user->getId(),
-				$documentType
+				$documentType,
+				$operationParameters,
 			)
 		);
 

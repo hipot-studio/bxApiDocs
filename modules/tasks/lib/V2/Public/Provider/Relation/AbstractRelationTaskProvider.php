@@ -187,7 +187,7 @@ abstract class AbstractRelationTaskProvider
 
 		$query =
 			(new TaskQuery($relationTaskParams->userId))
-				->setSelect(['ID', 'STATUS'])
+				->setSelect(['ID', 'REAL_STATUS'])
 				->setWhere($filter)
 		;
 
@@ -206,7 +206,7 @@ abstract class AbstractRelationTaskProvider
 			$taskId = (int)$task['ID'];
 			if (isset($accessibleIds[$taskId]))
 			{
-				$statuses[$taskId] = $this->taskStatusMapper->mapToEnum((int)($task['STATUS'] ?? 0));
+				$statuses[$taskId] = $this->taskStatusMapper->mapToEnum((int)($task['REAL_STATUS'] ?? 0));
 			}
 		}
 
@@ -262,7 +262,7 @@ abstract class AbstractRelationTaskProvider
 			'responsible' => 'RESPONSIBLE_ID',
 			'creator' => 'CREATED_BY',
 			'deadline' => 'DEADLINE',
-			'status' => 'STATUS',
+			'status' => 'REAL_STATUS',
 			'group' => 'GROUP_ID',
 			'allowChangeDeadline' => 'ALLOW_CHANGE_DEADLINE',
 			'activityDate' => 'ACTIVITY_DATE',

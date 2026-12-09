@@ -119,6 +119,7 @@ class CBPDelayActivity extends CBPActivity implements
 				$this->name,
 				(int)$timeoutDurationValue,
 				ResumeWorkflowQueue::Delay,
+				['SchedulerService' => 'OnAgent'],
 			);
 		}
 		else

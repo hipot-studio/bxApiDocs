@@ -604,9 +604,22 @@ class Element implements Controllable, Errorable
 
 	private function setPictureValue(&$elementFields, $fieldId, $fieldValue, array $values)
 	{
-		if (intval($fieldValue))
+		if (is_array($fieldValue))
 		{
-			$elementFields[$fieldId] = \CFile::makeFileArray($fieldValue);
+			$elementFields[$fieldId] = \CRestUtil::saveFile($fieldValue);
+		}
+		elseif (intval($fieldValue))
+		{
+			$currentId = (int)($this->elementFields[$fieldId] ?? 0);
+			if ($currentId <= 0 || (int)$fieldValue !== $currentId)
+			{
+				// security bugfix #257815
+				throw new RestException(
+					'Writing file values by ID is not supported',
+					static::ERROR_ELEMENT_FIELD_VALUE
+				);
+			}
+			$elementFields[$fieldId] = \CFile::makeFileArray($currentId);
 		}
 		else
 		{

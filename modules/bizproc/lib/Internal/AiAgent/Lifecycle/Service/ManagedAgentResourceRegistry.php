@@ -19,6 +19,7 @@ use Bitrix\Bizproc\Public\Command\AiAgent\Dto\SystemAiAgentContext;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\DB\Connection;
 use Bitrix\Main\Error;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Join;
@@ -180,7 +181,7 @@ final class ManagedAgentResourceRegistry
 	private array $heldOperations = [];
 
 	/**
-	 * @var array<string, true> identity hash => the logical lock is held by the request, without an operation
+	 * @var array<string, array{connection: Connection, owned: bool, acquired: bool}>
 	 */
 	private array $heldLocks = [];
 
@@ -227,7 +228,24 @@ final class ManagedAgentResourceRegistry
 	{
 		$hash = $identity->getHash();
 
-		unset($this->heldOperations[$hash], $this->startMarkers[$hash]);
+		try
+		{
+			unset($this->heldOperations[$hash]);
+		}
+		finally
+		{
+			unset($this->startMarkers[$hash]);
+		}
+	}
+
+	public function hasIdentityLock(ManagedAgentIdentity $identity): bool
+	{
+		return isset($this->heldLocks[$identity->getHash()]) || $this->hasOperation($identity);
+	}
+
+	public function hasOperation(ManagedAgentIdentity $identity): bool
+	{
+		return isset($this->heldOperations[$identity->getHash()]);
 	}
 
 	/**
@@ -269,23 +287,45 @@ final class ManagedAgentResourceRegistry
 			return null;
 		}
 
+		$connection = null;
+		$owned = false;
+		$acquired = false;
 		try
 		{
-			$locked = Application::getConnection()->lock(self::buildLockName($identity), self::LOCK_TIMEOUT_SECONDS);
+			$primary = Application::getConnection();
+			$connection = (new IdentityLockConnectionFactory())->create($primary);
+			$owned = $connection !== $primary;
+			$acquired = $connection->lock(self::buildLockName($identity), self::LOCK_TIMEOUT_SECONDS);
+			if (!$acquired)
+			{
+				return null;
+			}
+
+			$this->heldLocks[$hash] = [
+				'connection' => $connection,
+				'owned' => $owned,
+				'acquired' => $acquired,
+			];
+
+			return $identity;
 		}
 		catch (\Throwable)
 		{
 			return null;
 		}
-
-		if (!$locked)
+		finally
 		{
-			return null;
+			if (!$acquired && $owned)
+			{
+				try
+				{
+					$connection->disconnect();
+				}
+				catch (\Throwable)
+				{
+				}
+			}
 		}
-
-		$this->heldLocks[$hash] = true;
-
-		return $identity;
 	}
 
 	/**
@@ -305,14 +345,33 @@ final class ManagedAgentResourceRegistry
 			return;
 		}
 
-		unset($this->heldLocks[$hash]);
-
+		$scope = $this->heldLocks[$hash];
 		try
 		{
-			Application::getConnection()->unlock(self::buildLockName($identity));
+			if ($scope['acquired'])
+			{
+				$scope['connection']->unlock(self::buildLockName($identity));
+			}
 		}
 		catch (\Throwable)
 		{
+		}
+		finally
+		{
+			try
+			{
+				if ($scope['owned'])
+				{
+					$scope['connection']->disconnect();
+				}
+			}
+			catch (\Throwable)
+			{
+			}
+			finally
+			{
+				unset($this->heldLocks[$hash]);
+			}
 		}
 	}
 
@@ -527,28 +586,33 @@ final class ManagedAgentResourceRegistry
 		?string $marker,
 	): Result
 	{
-		$connection = Application::getConnection();
 		$lockName = self::buildLockName($identity);
 		$hash = $identity->getHash();
 		$lockHeldOutside = isset($this->heldOperations[$hash]) || isset($this->heldLocks[$hash]);
+		$connection = null;
+		$owned = false;
+		$acquired = false;
 
 		try
 		{
-			$locked = $lockHeldOutside || $connection->lock($lockName, self::LOCK_TIMEOUT_SECONDS);
-		}
-		catch (\Throwable)
-		{
-			// A lock that could not be requested is an infrastructure failure, not a busy lock.
-			return self::fail(self::ERROR_REGISTRY_FAILURE);
-		}
+			if (!$lockHeldOutside)
+			{
+				$primary = Application::getConnection();
+				$connection = (new IdentityLockConnectionFactory())->create($primary);
+				$owned = $connection !== $primary;
+				$acquired = $connection->lock($lockName, self::LOCK_TIMEOUT_SECONDS);
+				if (!$acquired)
+				{
+					return self::fail(self::ERROR_LOCK_CONFLICT);
+				}
 
-		if (!$locked)
-		{
-			return self::fail(self::ERROR_LOCK_CONFLICT);
-		}
+				$this->heldLocks[$hash] = [
+					'connection' => $connection,
+					'owned' => $owned,
+					'acquired' => $acquired,
+				];
+			}
 
-		try
-		{
 			// The state is reread only now: the instance may have been removed while the lock was awaited.
 			$instance = $this->instanceRepository->getById($instanceId);
 			if ($instance === null)
@@ -575,17 +639,21 @@ final class ManagedAgentResourceRegistry
 		}
 		finally
 		{
-			// Best effort exactly as in releaseTemplateLock(): the barrier of a starting workflow runs inside
-			// OnCreateWorkflow of every workflow of the portal, so an exception of unlock() would abort the
-			// creation of a foreign workflow and would hide an already persisted registration.
 			if (!$lockHeldOutside)
 			{
-				try
+				if ($acquired)
 				{
-					$connection->unlock($lockName);
+					$this->releaseTemplateLock($identity);
 				}
-				catch (\Throwable)
+				elseif ($owned)
 				{
+					try
+					{
+						$connection->disconnect();
+					}
+					catch (\Throwable)
+					{
+					}
 				}
 			}
 		}

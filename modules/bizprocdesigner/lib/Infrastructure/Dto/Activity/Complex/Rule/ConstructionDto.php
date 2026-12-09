@@ -28,6 +28,7 @@ class ConstructionDto implements JsonSerializable
 				ConstructionType::ACTION->value => ActionExpressionDto::fromArray($data['expression']),
 				ConstructionType::FILTER->value => ActionExpressionDto::fromArray($data['expression']),
 				ConstructionType::OUTPUT->value => OutputExpressionDto::fromArray($data['expression']),
+				ConstructionType::LOOP->value => LoopExpressionDto::fromArray($data['expression']),
 				ConstructionType::IF_CONDITION->value,
 				ConstructionType::AND_CONDITION->value,
 				ConstructionType::OR_CONDITION->value => ConditionExpressionDto::fromArray($data['expression']),

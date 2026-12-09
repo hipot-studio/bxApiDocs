@@ -144,11 +144,16 @@ final class CreateStorageNodePolicy
 	 * single space and the value is cut to a length that still names the node.
 	 *
 	 * A null is PCRE giving up, not a cleaned value: casting it to a string would leave the refusal naming no
-	 * node at all, so the value is logged as it stands - a record that reads awkwardly still beats a blank one.
+	 * node at all, and the value as it came would carry its control characters into the channel. So each of them
+	 * is replaced with a space without the engine - a record that reads awkwardly still beats a blank one.
 	 */
 	private static function forLog(string $value): string
 	{
-		$singleLine = preg_replace('/[[:cntrl:]]+/', ' ', $value) ?? $value;
+		$singleLine = preg_replace('/[[:cntrl:]]+/', ' ', $value);
+		if ($singleLine === null)
+		{
+			$singleLine = str_replace(array_map(chr(...), [...range(0x00, 0x1F), 0x7F]), ' ', $value);
+		}
 
 		return mb_strlen($singleLine) > self::LOG_VALUE_MAX_LENGTH
 			? mb_substr($singleLine, 0, self::LOG_VALUE_MAX_LENGTH) . '...'

@@ -62,6 +62,7 @@ class CTextParser
 		'DEPARTMENT' => 'Y',
 		'P' => 'Y',
 		'HEADINGS' => 'N',
+		'HR' => 'N',
 		'TAG' => 'N',
 		'SPOILER' => 'Y',
 	];
@@ -85,6 +86,7 @@ class CTextParser
 		'h4' => 'ui-typography-heading-h4',
 		'h5' => 'ui-typography-heading-h5',
 		'h6' => 'ui-typography-heading-h6',
+		'hr' => 'ui-typography-hr',
 		'b' => 'ui-typography-text-bold',
 		'i' => 'ui-typography-text-italic',
 		'u' => 'ui-typography-text-underline',
@@ -991,6 +993,10 @@ class CTextParser
 					}
 					while ($replaced > 0);
 					break;
+				case 'HR':
+					$className = $this->useTypography ? ' class="' . $this->tagClasses['hr'] . '"' : '';
+					$text = preg_replace("/\\[hr]([\\040\\r\\t]*\\n)?/iu", "<hr$className>", $text);
+					break;
 				case 'QUOTE':
 					while (preg_match("/\\[quote[^]]*](.*?)\\[\\/quote[^]]*]/isu", $text))
 					{
@@ -1758,6 +1764,46 @@ class CTextParser
 			return '';
 		}
 
+		$altAttribute = '';
+		$params = (string)$params;
+		if (stripos($params, 'alt=') !== false)
+		{
+			$decodedParams = htmlspecialcharsback($params);
+			// A quoted value runs to the paired quote, so that alt= inside another attribute value is not taken
+			$attributePattern = '/(?:^|\s)([^\s=]+)=(?:"([^"]*)"|\'([^\']*)\'|(\S*))/u';
+			preg_match_all(
+				$attributePattern,
+				$decodedParams,
+				$attributeMatches,
+				PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL | PREG_OFFSET_CAPTURE,
+			);
+			$altMatch = null;
+			foreach ($attributeMatches as $attributeMatch)
+			{
+				if (strtolower($attributeMatch[1][0]) === 'alt')
+				{
+					$altMatch = [$attributeMatch[0], $attributeMatch[2], $attributeMatch[3], $attributeMatch[4]];
+					break;
+				}
+			}
+
+			if ($altMatch !== null)
+			{
+				[$altSource, $altOffset] = $altMatch[0];
+				$params = substr_replace($decodedParams, ' ', $altOffset, strlen($altSource));
+				// The editor writes < and > as &#60; and &#62;, so that the HTML conversion above does not see a tag
+				$alt = str_replace(
+					['&#34;', '&#91;', '&#93;', '&#60;', '&#62;'],
+					['"', '[', ']', '<', '>'],
+					$altMatch[1][0] ?? $altMatch[2][0] ?? $altMatch[3][0],
+				);
+				// &#38; goes last: the editor writes a literal &#34; as &#38;#34; and &quot; as &#38;quot;,
+				// which htmlspecialcharsback above would turn into a quote
+				$alt = preg_replace('/&#38;(?=(?:#(?:34|38|60|62|91|93)|quot|amp|lt|gt|apos);)/', '&', $alt);
+				$altAttribute = ' alt="' . htmlspecialcharsbx($alt) . '"';
+			}
+		}
+
 		preg_match("/width=([0-9]+)/isu", $params, $width);
 		preg_match("/height=([0-9]+)/isu", $params, $height);
 		$width = intval($width[1] ?? 0);
@@ -1822,17 +1868,20 @@ class CTextParser
 
 			$image = (
 				'<span class="' . $this->tagClasses['image-container'] . '">' .
-					'<img src="' . $src . '" class="' . $this->tagClasses['image'] . '"'. $attrs .'>' .
+					'<img src="' . $src . '"' . $altAttribute .
+						' class="' . $this->tagClasses['image'] . '"'. $attrs .'>' .
 				'</span>'
 			);
 
 			return $this->defended_tags($image);
 		}
 
-		$image = '<img src="' . $serverName . $url . '" border="0"' . $strPar . ' data-bx-image="' . $serverName . $url . '" data-bx-onload="Y" />';
+		$image = '<img src="' . $serverName . $url . '"' . $altAttribute . ' border="0"' . $strPar
+			. ' data-bx-image="' . $serverName . $url . '" data-bx-onload="Y" />';
 		if ($this->serverName == '' || preg_match("/^(http|https|ftp):\\/\\//iu", $url))
 		{
-			$image = '<img src="' . $url . '" border="0"' . $strPar . ' data-bx-image="' . $url . '" data-bx-onload="Y" />';
+			$image = '<img src="' . $url . '"' . $altAttribute . ' border="0"' . $strPar
+				. ' data-bx-image="' . $url . '" data-bx-onload="Y" />';
 		}
 		return $this->defended_tags($image);
 	}

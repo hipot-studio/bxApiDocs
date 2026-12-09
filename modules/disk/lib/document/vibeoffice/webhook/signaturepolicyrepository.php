@@ -124,15 +124,20 @@ final class SignaturePolicyRepository
 
 	public function bind(
 		array $status, ?callable $publishCredentials = null, bool $repairRecoveryBinding = false,
+		?string $expectedBindingId = null,
 	): array
 	{
 		$status = $this->validateStatus($status);
 
 		try
 		{
-			return $this->transaction(function () use ($status, $publishCredentials, $repairRecoveryBinding): array {
+			return $this->transaction(function () use ($status, $publishCredentials, $repairRecoveryBinding, $expectedBindingId): array {
 				(new Configuration())->getConnectionIdentity(true);
 				$current = $this->readCurrent(true);
+				if ($expectedBindingId !== null && ($current['BINDING_ID'] ?? '') !== $expectedBindingId)
+				{
+					throw new RuntimeException('The webhook binding changed during registration.');
+				}
 				$id = hash('sha256', $status['platform_instance_id'] . "\0" . $status['host_id']);
 				if ($current !== null && $current['BINDING_ID'] !== $id
 					&& ($publishCredentials === null || $current['HOST_ID'] === $status['host_id']))

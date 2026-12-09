@@ -27,6 +27,7 @@ Loc::loadMessages(__FILE__);
 
 class SiteCopilotComponent extends LandingBaseComponent
 {
+	public const DRAFT_URL_PARAM = 'ai_site_draft';
 	private const INITIAL_PROMPT_FIELD = 'initial_prompt';
 	private const INITIAL_PROMPT_TOKEN_FIELD = 'initial_prompt_token';
 	private const INITIAL_PROMPT_SESSION_KEY = 'landing_ai_site_initial_prompt';
@@ -34,6 +35,7 @@ class SiteCopilotComponent extends LandingBaseComponent
 	private const INITIAL_PROMPT_MAX_LENGTH = 4000;
 	/** The free row of the page for the session of the browser; the class prefixes the name with BITRIX_SM_. */
 	private const AI_SITE_DRAFT_COOKIE = 'LANDING_AI_SITE_DRAFT';
+	private const AI_SITE_AGENT_DRAFT_COOKIE = 'LANDING_AI_SITE_AGENT_DRAFT';
 	private const AI_SITE_TRIGGER_TITLE_MESSAGE = 'LANDING_CMP_TOP_PANEL_SITE_NAME_MSGVER_1';
 	private const AI_SITE_TRIGGER_INITIAL_MESSAGE = 'LANDING_SITE_COPILOT_TRIGGER_INITIAL_MESSAGE';
 	private const AI_SITE_TRIGGER_ERROR_TRIGGER_INACTIVE = AiSiteChatAvailabilityService::ERROR_TRIGGER_INACTIVE;
@@ -42,6 +44,7 @@ class SiteCopilotComponent extends LandingBaseComponent
 
 	/** @var array{prompt: string, bindingId: int}|null The request carried by the redeemed token of the page. */
 	private ?array $aiSiteHandoff = null;
+	private bool $agentDraft = false;
 
 	/**
 	 * Base executable method.
@@ -65,6 +68,14 @@ class SiteCopilotComponent extends LandingBaseComponent
 		$productAvailability = $this->getAiSiteChatAvailabilityService()->checkSitesAiProductAvailability();
 		if (!$productAvailability->isAvailable())
 		{
+			if ($productAvailability->getReasonCode() === AiSiteChatAvailabilityService::ERROR_QUOTA_UNAVAILABLE)
+			{
+				$this->arResult['AI_SITE_TEMPORARILY_UNAVAILABLE'] = true;
+				$this->IncludeComponentTemplate($this->template);
+
+				return;
+			}
+
 			$url = new Uri($this->arParams['PAGE_URL_SITES']);
 
 			$productUnavailableReason = $productAvailability->getReasonCode();
@@ -124,28 +135,68 @@ class SiteCopilotComponent extends LandingBaseComponent
 		$handoff = $this->aiSiteHandoff;
 		$userId = $this->getCurrentUserId();
 		$bindingId = 0;
+		$generationId = 0;
+		$bindings = $this->getAiSiteBindingService();
 		if ($userId > 0)
 		{
-			$bindingId = $this->getAiSiteBindingService()->getOrCreateSitesAiDraft(
-				$userId,
-				$this->readAiSiteDraftCookie(),
-				$handoff !== null,
-				(int)($handoff['bindingId'] ?? 0),
-			);
-			$this->writeAiSiteDraftCookie($bindingId);
+			$tabDraft = filter_var($this->currentRequest?->getQuery(self::DRAFT_URL_PARAM), FILTER_VALIDATE_INT);
+			$row = $tabDraft > 0 && $this->getAiSiteHandoffToken() === '' && !$this->hasInitialPrompt()
+				? $bindings->restoreSitesAiDraft($tabDraft, $userId)
+				: null;
+			if ($row !== null)
+			{
+				$bindingId = (int)$row['ID'];
+				$this->agentDraft = (bool)($row['FROM_AGENT_HANDOFF'] ?? false);
+				$generationId = (int)($row['GENERATION_ID'] ?? 0);
+			}
+			else
+			{
+				$handoffBindingId = (int)($handoff['bindingId'] ?? 0);
+				if ($handoff !== null)
+				{
+					$this->agentDraft = $handoffBindingId === 0 || $bindings->isAgentBinding($handoffBindingId, $userId);
+					$bindingId = $bindings->getOrCreateSitesAiDraft(
+						$userId,
+						$this->readAiSiteDraftCookie(),
+						true,
+						$handoffBindingId,
+					);
+				}
+				elseif (
+					$this->getAiSiteHandoffToken() === ''
+					&& $this->currentRequest?->getQuery(AiPromptHandoffService::AGENT_DRAFT_URL_PARAM) === 'Y'
+				)
+				{
+					$this->agentDraft = true;
+					$bindingId = $bindings->resumeAgentDraft($this->readAiSiteDraftCookie(), $userId);
+				}
+
+				if ($bindingId <= 0)
+				{
+					$this->agentDraft = false;
+					$bindingId = $bindings->getOrCreateSitesAiDraft($userId, $this->readAiSiteDraftCookie());
+				}
+				$this->writeAiSiteDraftCookie($bindingId);
+			}
 		}
 		$triggerAvailabilityErrorCode = $this->getAiSiteTriggerAvailabilityErrorCode($bindingId);
 
 		$this->arResult['AI_SITE_BINDING_ID'] = $bindingId;
-		// a free draft belongs to no generation yet, so its chat is the one of the selected generation
-		$this->arResult['AI_SITE_TRIGGER_ENTITY_ID'] = $this->getAiSiteBindingService()->getChatEntityId(
-			$bindingId,
-			Copilot\Manager::getAiSitesMode() === Copilot\Manager::AI_SITES_MODE_MARKUP,
-		);
+		$this->arResult['AI_SITE_GENERATION_ID'] = $generationId;
+		$this->arResult['AI_SITE_TRIGGER_ENTITY_ID'] = $generationId > 0
+			? $bindings->getAcceptedWorkChatEntityId($bindingId, $userId)
+			: $bindings->getChatEntityId(
+				$bindingId,
+				Copilot\Manager::getAiSitesMode() === Copilot\Manager::AI_SITES_MODE_MARKUP,
+			);
 		$this->arResult['AI_SITE_HANDOFF_URL_PARAM'] = $this->getAiSiteHandoffToken() !== ''
 			? AiPromptHandoffService::URL_PARAM
 			: ''
 		;
+		$this->arResult['AI_SITE_HANDOFF_URL_PARAMS'] = array_filter([
+			$this->arResult['AI_SITE_HANDOFF_URL_PARAM'],
+			$this->agentDraft ? '' : AiPromptHandoffService::AGENT_DRAFT_URL_PARAM,
+		]);
 		$this->arResult['AI_SITE_TRIGGER_CODE'] = AiSiteChatBindingContract::TRIGGER_CODE;
 		$this->arResult['AI_SITE_TRIGGER_CONTEXT'] = $this->getAiSiteTriggerContext($bindingId);
 		$this->arResult['AI_SITE_TRIGGER_ENABLED'] = $bindingId > 0 && $triggerAvailabilityErrorCode === '';
@@ -211,7 +262,7 @@ class SiteCopilotComponent extends LandingBaseComponent
 	 */
 	protected function readAiSiteDraftCookie(): int
 	{
-		$value = $this->currentRequest?->getCookie(self::AI_SITE_DRAFT_COOKIE);
+		$value = $this->currentRequest?->getCookie($this->getAiSiteDraftCookieName());
 
 		return is_string($value) && preg_match('/^[0-9]+$/D', $value) === 1 ? (int)$value : 0;
 	}
@@ -236,13 +287,18 @@ class SiteCopilotComponent extends LandingBaseComponent
 			return null;
 		}
 
-		$cookie = new Cookie(self::AI_SITE_DRAFT_COOKIE, (string)$bindingId, 0);
+		$cookie = new Cookie($this->getAiSiteDraftCookieName(), (string)$bindingId, 0);
 		$cookie->setHttpOnly(true);
 		$cookie->setSecure($cookie->getSecure() || $this->currentRequest->isHttps());
 		$cookie->setSameSite(Cookie::SAME_SITE_LAX);
 		$cookie->setPath(rtrim((string)$this->currentRequest->getRequestedPageDirectory(), '/') . '/');
 
 		return $cookie;
+	}
+
+	private function getAiSiteDraftCookieName(): string
+	{
+		return $this->agentDraft ? self::AI_SITE_AGENT_DRAFT_COOKIE : self::AI_SITE_DRAFT_COOKIE;
 	}
 
 	private function hasInitialPrompt(): bool
@@ -252,7 +308,9 @@ class SiteCopilotComponent extends LandingBaseComponent
 
 	private function getAiSiteTriggerSuggestedTitle(): string
 	{
-		return $this->getAiSiteTriggerMessage(self::AI_SITE_TRIGGER_TITLE_MESSAGE, 'AI site');
+		$code = NameService::isAgentRenamed() ? 'LANDING_CMP_TOP_PANEL_SITE_NAME_AGENT' : self::AI_SITE_TRIGGER_TITLE_MESSAGE;
+
+		return $this->getAiSiteTriggerMessage($code, 'AI site');
 	}
 
 	private function getAiSiteTriggerInitialMessage(): string
@@ -268,7 +326,7 @@ class SiteCopilotComponent extends LandingBaseComponent
 			$message = $fallback;
 		}
 
-		return NameService::replaceCopilotName($message);
+		return NameService::replaceCopilotName($message, useAgentName: true);
 	}
 
 	private function getAiSiteTriggerAvailabilityErrorCode(int $bindingId): string

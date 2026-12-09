@@ -11,6 +11,7 @@ use Bitrix\Bizproc\Public\Activity\ActivityControlsBuilder;
 use Bitrix\Bizproc\Public\Activity\ActivityControlsProjectContext;
 use Bitrix\Bizproc\Public\Service\Template\ActivityUsageAnalyzer;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
+use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Trait\ActivitySettingsDecoder;
 use Bitrix\BizprocDesigner\Public\Document\DocumentFieldsResolver;
 use Bitrix\BizprocDesigner\Public\Service\Activity\TriggerUpgradeResolver;
@@ -86,6 +87,10 @@ class SettingsControlsBuilder
 			'controls' => null,
 			'useDocumentContext' => $description?->getFilter() !== null,
 		];
+		if ($this->isSetupTemplateActivity($activity['Type'] ?? '') && !$this->isAiAgentTemplate($workflowTemplate))
+		{
+			return $result;
+		}
 		$configuratorContext = [
 			'Template' => $workflowTemplate,
 			// Site of the page the editor is opened on, for the maps whose data depends on it; empty when the
@@ -150,6 +155,7 @@ class SettingsControlsBuilder
 					->setGlobalVariables($globalVariables)
 					->setDocumentFields($documentFields)
 					->setReturnDocumentFieldsResolver($documentFieldsResolver->getFields(...))
+					->setTemplateBlockInputs($options['templateBlockInputs'] ?? null)
 			;
 
 			$templateFields = $documentFieldsResolver->getFields($documentType);
@@ -198,6 +204,15 @@ class SettingsControlsBuilder
 				trustedPropertyValues: $projectContext['properties'],
 			),
 		);
+		// With the flag off the legacy field collection draws and prints the fields itself; a bizproc without the
+		// method is updated separately and builds the form without printing.
+		if (
+			Feature::instance()->isFieldsFrameworkAvailable()
+			&& method_exists($controlsBuilder, 'withUserPrintables')
+		)
+		{
+			$controlsBuilder = $controlsBuilder->withUserPrintables($documentType);
+		}
 		$controls = $controlsBuilder->build();
 
 		if ($hiddenDefaultControls)
@@ -216,6 +231,29 @@ class SettingsControlsBuilder
 		$result['brokenLinks'] = $brokenLinks;
 
 		return $result;
+	}
+
+	private function isSetupTemplateActivity(mixed $activityType): bool
+	{
+		return is_string($activityType) && mb_strtolower($activityType) === 'setuptemplateactivity';
+	}
+
+	private function isAiAgentTemplate(array $workflowTemplate): bool
+	{
+		foreach ($workflowTemplate as $key => $value)
+		{
+			if ($key === 'Type' && in_array($value, ['AiAgentStartTrigger', 'AiAgentRestartTrigger'], true))
+			{
+				return true;
+			}
+
+			if (is_array($value) && $this->isAiAgentTemplate($value))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

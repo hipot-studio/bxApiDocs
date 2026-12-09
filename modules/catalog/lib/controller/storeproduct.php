@@ -78,16 +78,6 @@ final class StoreProduct extends Controller
 			return null;
 		}
 
-		if (!$this->accessController->check(ActionDictionary::ACTION_CATALOG_SETTINGS_ACCESS))
-		{
-			$this->addError(new Error(
-				Loc::getMessage('CATALOG_CONTROLLER_STORE_PRODUCT_SETTINGS_ACCESS_DENIED'),
-				$this->getErrorCodeReadAccessDenied(),
-			));
-
-			return null;
-		}
-
 		$connection = Application::getConnection();
 		$sqlHelper = $connection->getSqlHelper();
 
@@ -257,13 +247,32 @@ final class StoreProduct extends Controller
 		return $r;
 	}
 
+	protected function checkModifyPermissionEntity(): Result
+	{
+		$result = $this->checkReadPermissionEntity();
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		if (!$this->accessController->check(ActionDictionary::ACTION_CATALOG_SETTINGS_ACCESS))
+		{
+			$result->addError(new Error(
+				Loc::getMessage('CATALOG_CONTROLLER_STORE_PRODUCT_SETTINGS_ACCESS_DENIED'),
+				$this->getErrorCodeReadAccessDenied(),
+			));
+		}
+
+		return $result;
+	}
+
 	protected function checkPermissionEntity($name, $arguments = [])
 	{
 		$name = mb_strtolower($name); //for ajax mode
 
 		if ($name == 'bulksave')
 		{
-			return $this->checkReadPermissionEntity();
+			return $this->checkModifyPermissionEntity();
 		}
 		else
 		{

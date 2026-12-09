@@ -7,6 +7,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\StaffTrack\Access\OfficeAction;
+use Bitrix\StaffTrack\Access\OfficeCustody;
 use Bitrix\StaffTrack\Dictionary\OfficeEmployeeErrorCode;
 use Bitrix\StaffTrack\Dictionary\OfficeErrorCode;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\IdNormalizer;
@@ -19,6 +20,8 @@ use Bitrix\StaffTrack\Internal\Repository\OfficeSaveAttemptRepository;
 use Bitrix\StaffTrack\Internal\Service\Office\AccessRequest\AccessRequestCanceller;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficeAddress;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficeCardVersion;
+use Bitrix\StaffTrack\Internal\Service\Office\OfficeManagerReleaseRetry;
+use Bitrix\StaffTrack\Internal\Service\Office\OfficeWorkDays;
 use Bitrix\StaffTrack\Internal\Service\Office\PhotoService;
 use Bitrix\StaffTrack\Internal\Service\Office\StaffPlanService;
 use Bitrix\StaffTrack\Internal\Service\Office\StaffWriter;
@@ -88,6 +91,8 @@ class Update extends AbstractCommand
 	 * @param int[] $removedPhotoIds Photos of this office to remove; any other identifier is skipped.
 	 * @param bool $confirmGeoOverlap The overlap of the zones was shown to the caller and taken by it.
 	 * @param OfficeStaffChange|null $staff Optional: without it, or with an empty one, the staff is not touched.
+	 * @param bool $officeManagerEdited The office manager was changed in this form: the person is checked
+	 *                                  before the lock, ahead of the version.
 	 */
 	public function execute(
 		OfficeDto $officeDto,
@@ -98,6 +103,7 @@ class Update extends AbstractCommand
 		bool $confirmGeoOverlap = false,
 		?OfficeStaffChange $staff = null,
 		bool $addressEdited = false,
+		bool $officeManagerEdited = false,
 	): Result
 	{
 		$result = new Result();
@@ -119,6 +125,18 @@ class Update extends AbstractCommand
 		if (preg_match(self::SAVE_ATTEMPT_KEY_PATTERN, $saveAttemptKey) !== 1)
 		{
 			return $result->addError($this->getInvalidSaveAttemptKeyError());
+		}
+
+		// The order the client relies on is the right, the field, the version: a person chosen in this form
+		// is refused at the field even over a stale version.
+		$isOfficeManagerChecked = $officeManagerEdited && $officeDto->officeManagerId > 0;
+		if ($isOfficeManagerChecked)
+		{
+			$officeManagerError = $this->checkOfficeManager($officeDto->officeManagerId);
+			if ($officeManagerError !== null)
+			{
+				return $result->addError($officeManagerError);
+			}
 		}
 
 		$staffChange = $staff === null || $staff->isEmpty() ? null : $staff;
@@ -159,6 +177,7 @@ class Update extends AbstractCommand
 				$expandedUserIds,
 				$addressEdited,
 				$geocoded,
+				$isOfficeManagerChecked,
 			);
 		}
 		finally
@@ -183,17 +202,34 @@ class Update extends AbstractCommand
 			]);
 		}
 
+		$takenOffId = $written['storedOfficeManagerId'];
+		if ($takenOffId > 0 && $written['officeManagerId'] !== $takenOffId)
+		{
+			$this->cancelReleaseRetry($officeDto->id, $takenOffId);
+		}
+
 		// Photos go past the lock: the photo service takes it itself when it writes the rows. Removal
-		// comes first, so a photo replaced in a full set stays within the limit.
+		// comes first, so a photo replaced in a full set stays within the limit. They are of the save the
+		// right was asked for under the lock: asked again, it would see the office manager the save wrote.
 		$photoErrors = [
 			...$written['reportedPhotoErrors'],
 			...$this->deletePhotos($officeDto->id, $written['removedPhotoIds']),
-			...$this->attachPhotos($officeDto->id, $written['photoTokens'])->getErrors(),
+			...$this->attachPhotos($officeDto->id, $written['photoTokens'], isRightAsked: true)->getErrors(),
 		];
 
 		$this->savePhotoReport($officeDto->id, $saveAttemptKey, $photoErrors);
 
 		$this->changeNotifier->notifyUpdated($officeDto->id);
+
+		$this->officeManagerNotifier->notifyChange(
+			$officeDto->id,
+			$officeDto->title,
+			$written['storedOfficeManagerId'],
+			$written['officeManagerId'],
+			$this->userId,
+		);
+
+		$this->notifyStaffAssigned($officeDto->id, $officeDto->title, $written['assignedUserIds']);
 
 		// Each annulled request takes its confirmations away and tells the requester, and an edit naming a
 		// department may assign many people: the requests of whoever is on the staff by then are annulled
@@ -262,12 +298,14 @@ class Update extends AbstractCommand
 	/**
 	 * Runs under the lock of the office: the row is read here and not before, so neither a concurrent
 	 * edit nor a removal slips in between the check and the write. A successful result carries whether
-	 * the attempt was already written, the report of its photos, the photos left to hand over, and the
-	 * people the write assigned to the office.
+	 * the attempt was already written, the report of its photos, the photos left to hand over, the people
+	 * the write assigned to the office and, for a write, the office manager the card had before it and the
+	 * one it was written with.
 	 *
 	 * @param string[] $photoTokens
 	 * @param int[] $removedPhotoIds
 	 * @param int[] $expandedUserIds the selection of the change of the staff, expanded before the lock
+	 * @param bool $isOfficeManagerChecked the office manager sent was already checked before the lock
 	 */
 	private function write(
 		OfficeDto $officeDto,
@@ -280,6 +318,7 @@ class Update extends AbstractCommand
 		array $expandedUserIds,
 		bool $addressEdited,
 		?string $geocoded,
+		bool $isOfficeManagerChecked,
 	): Result
 	{
 		$result = new Result();
@@ -288,6 +327,27 @@ class Update extends AbstractCommand
 		if ($office === null)
 		{
 			return $result->addError($this->getNotFoundError());
+		}
+
+		// An office manager replaced since the first question has no right left on the office, and the
+		// refusal comes before the version: the right is asked again while the row is held.
+		if (!$this->hasAccess(OfficeAction::UPDATE, $officeDto->id))
+		{
+			return $result->addError($this->getAccessDeniedError());
+		}
+
+		// A form that did not send the office manager or the days keeps the stored ones: only an explicit zero
+		// takes him off, and only an empty set the days. The card is completed here, so the version, the repeat
+		// and the checks below see it whole.
+		$storedManagerId = $office->getOfficeManagerId();
+		$storedOfficeManagerId = $storedManagerId === null ? 0 : (int)$storedManagerId;
+		$storedWorkDaysMask = $office->getWorkDays();
+		$storedWorkDays = OfficeWorkDays::toDays($storedWorkDaysMask === null ? null : (int)$storedWorkDaysMask);
+		if ($officeDto->officeManagerId === null || $officeDto->getWorkDays() === null)
+		{
+			$officeDto = clone $officeDto;
+			$officeDto->officeManagerId ??= $storedOfficeManagerId;
+			$officeDto->setWorkDays($officeDto->getWorkDays() ?? $storedWorkDays);
 		}
 
 		try
@@ -342,6 +402,21 @@ class Update extends AbstractCommand
 			]);
 		}
 
+		// A person the form claims untouched but who is not the stored one came past the selector. The
+		// stored one is not checked: a form may send back an office manager not yet cleared.
+		if (
+			!$isOfficeManagerChecked
+			&& $officeDto->officeManagerId > 0
+			&& $officeDto->officeManagerId !== $storedOfficeManagerId
+		)
+		{
+			$officeManagerError = $this->checkOfficeManager($officeDto->officeManagerId);
+			if ($officeManagerError !== null)
+			{
+				return $result->addError($officeManagerError);
+			}
+		}
+
 		if (!$confirmGeoOverlap && $this->isZoneChanged($office, $officeDto))
 		{
 			$overlap = $this->geoZoneOverlapService->findNearestOverlap(
@@ -358,10 +433,19 @@ class Update extends AbstractCommand
 		}
 
 		$plan = null;
+		$viewerId = 0;
 
 		if ($newStaff !== null)
 		{
-			$planResult = $this->staffPlanService->planFor($expandedUserIds, $officeDto->id, $newStaff->removedUserIds);
+			// The plan of the preview the editor was shown: outside the circle it leaves out whom he may not see.
+			$viewerId = $this->isCustodyMember($this->userId) ? 0 : $this->userId;
+
+			$planResult = $this->staffPlanService->planFor(
+				$expandedUserIds,
+				$officeDto->id,
+				$newStaff->removedUserIds,
+				$viewerId,
+			);
 			if (!$planResult->isSuccess())
 			{
 				return $planResult;
@@ -396,7 +480,7 @@ class Update extends AbstractCommand
 
 		if ($newStaff !== null && $saveResult->getErrorCollection()->getErrorByCode(StaffWriter::CONFLICT) !== null)
 		{
-			return $this->answerStaffConflict($officeDto->id, $newStaff, $expandedUserIds, $plan);
+			return $this->answerStaffConflict($officeDto->id, $newStaff, $expandedUserIds, $plan, $viewerId);
 		}
 
 		if (!$saveResult->isSuccess())
@@ -410,6 +494,8 @@ class Update extends AbstractCommand
 			'photoTokens' => $newPhotoTokens,
 			'removedPhotoIds' => $newRemovedPhotoIds,
 			'assignedUserIds' => $staffWrite === null ? [] : $this->getAssignedUserIds($staffWrite),
+			'storedOfficeManagerId' => $storedOfficeManagerId,
+			'officeManagerId' => $officeDto->officeManagerId,
 		]);
 	}
 
@@ -473,17 +559,19 @@ class Update extends AbstractCommand
 	 * Moves unchanged since the plan mean the conflict was of another kind, and it is a failure of the write.
 	 *
 	 * @param int[] $expandedUserIds
+	 * @param int $viewerId the one the plan was made for, 0 for the circle
 	 */
 	private function answerStaffConflict(
 		int $officeId,
 		OfficeStaffChange $staff,
 		array $expandedUserIds,
 		OfficeStaffPlan $plan,
+		int $viewerId,
 	): Result
 	{
 		$result = new Result();
 
-		$freshResult = $this->staffPlanService->planFor($expandedUserIds, $officeId, $staff->removedUserIds);
+		$freshResult = $this->staffPlanService->planFor($expandedUserIds, $officeId, $staff->removedUserIds, $viewerId);
 		if (!$freshResult->isSuccess())
 		{
 			return $freshResult;
@@ -634,7 +722,12 @@ class Update extends AbstractCommand
 		{
 			try
 			{
-				$deleteResult = $this->photoService->deletePhoto($officeId, $photoId, $this->userId);
+				$deleteResult = $this->photoService->deletePhoto(
+					$officeId,
+					$photoId,
+					$this->userId,
+					isRightAsked: true,
+				);
 			}
 			catch (\Throwable $exception)
 			{
@@ -730,6 +823,35 @@ class Update extends AbstractCommand
 	protected function addBackgroundJob(callable $job): void
 	{
 		Application::getInstance()->addBackgroundJob($job);
+	}
+
+	protected function isCustodyMember(int $userId): bool
+	{
+		return OfficeCustody::getInstance()->isMember($userId);
+	}
+
+	/**
+	 * A test hands in a retry of its own: the agents of the portal are not the business of a unit test.
+	 */
+	protected function createReleaseRetry(): OfficeManagerReleaseRetry
+	{
+		return new OfficeManagerReleaseRetry();
+	}
+
+	/**
+	 * A retry of the release left pending for the office manager taken off would clear whoever the field names
+	 * by then, him appointed anew included. The card is saved by now, so a failure is only logged.
+	 */
+	private function cancelReleaseRetry(int $officeId, int $userId): void
+	{
+		try
+		{
+			$this->createReleaseRetry()->cancel($officeId, $userId);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->logFailureQuietly(__FUNCTION__, 'office ' . $officeId . ': ' . $this->describeThrowable($exception));
+		}
 	}
 
 	private function getVersionConflictError(): Error

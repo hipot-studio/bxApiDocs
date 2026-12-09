@@ -15,6 +15,7 @@ use Bitrix\Landing\Copilot\Generation\Scenario\MarkupSiteState;
 use Bitrix\Landing\Copilot\Generation\Step\Base\MarkupTaskStep;
 use Bitrix\Landing\Copilot\Generation\Type\Errors;
 use Bitrix\Landing\Copilot\Generation\Type\GenerationErrors;
+use Bitrix\Landing\Copilot\Manager;
 use Bitrix\Landing\Markup;
 use Bitrix\Landing\Markup\Dev\FailureInjection;
 use Bitrix\Landing\Markup\Form\ForeignFormCutter;
@@ -293,6 +294,7 @@ class TaskRepairMarkupPackage extends MarkupTaskStep
 					'errors' => $errors,
 				],
 				'userId' => $this->generation->getAuthorId(),
+				'billingFeature' => $this->getBillingFeature(),
 			])
 		;
 
@@ -309,6 +311,16 @@ class TaskRepairMarkupPackage extends MarkupTaskStep
 			'errors' => $errors,
 		]);
 		$this->waiting = true;
+	}
+
+	private function getBillingFeature(): ?string
+	{
+		if ($this->generation->isFromAgentHandoff() && Manager::usesPersonalQuota())
+		{
+			return MarkupRepairNode::PERSONAL_BILLING_FEATURE;
+		}
+
+		return Manager::usesCompanyQuota() ? MarkupRepairNode::COMPANY_BILLING_FEATURE : null;
 	}
 
 	/**
@@ -359,6 +371,14 @@ class TaskRepairMarkupPackage extends MarkupTaskStep
 		$error = $request->getError();
 		if ($error !== null)
 		{
+			if ($error->code === Errors::personalQuotaExceeded->name)
+			{
+				throw new GenerationException(
+					GenerationErrors::requestQuotaExceeded,
+					$error->message,
+					['errorText' => $error->message],
+				);
+			}
 			$this->getLog()->addResponse($this->stepId, 'Markup repair node error', $error->toArray());
 
 			return null;

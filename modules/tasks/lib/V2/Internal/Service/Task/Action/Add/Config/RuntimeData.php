@@ -15,6 +15,7 @@ class RuntimeData
 	private array $fields;
 	private array $fullTaskData;
 	private TaskObject $task;
+	private array $clonedAttachmentIds = [];
 
 	public function __construct(
 		?Processor\Task\Result $shiftResult = null,
@@ -89,6 +90,18 @@ class RuntimeData
 	public function setFullTaskData(array $fullTaskData): RuntimeData
 	{
 		$this->fullTaskData = $fullTaskData;
+
+		return $this;
+	}
+
+	public function getClonedAttachmentIds(): array
+	{
+		return $this->clonedAttachmentIds;
+	}
+
+	public function setClonedAttachmentIds(array $ids): static
+	{
+		$this->clonedAttachmentIds = $ids;
 
 		return $this;
 	}

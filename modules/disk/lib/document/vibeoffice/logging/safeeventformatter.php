@@ -65,6 +65,7 @@ final class SafeEventFormatter
 			...self::OPEN_FALLBACK_FIELDS,
 			'closed_recovery_outstanding',
 			'open_attempt_kind',
+			'requested_mode', 'effective_mode',
 			'recovery_stage', 'recovery_reason',
 		],
 		'vibeoffice open error screen' => ['screen_kind', 'trace_id', 'document_session_id'],
@@ -90,6 +91,7 @@ final class SafeEventFormatter
 			'result_version_id', 'snapshot_seq', 'scope_session_type', 'scope_version_id', 'scope_external_link_id',
 			'generation_rev', 'generation_correlation_id', 'scope_generation_present',
 			'owner_candidates', 'owner_candidates_truncated', 'candidates_total_examined',
+			'download_failure', 'observed_http_status', 'transport_framework_code',
 		],
 		'vibeoffice platform request' => [
 			'method', 'path', 'httpStatus', 'platformCode', 'duration_ms',
@@ -228,6 +230,10 @@ final class SafeEventFormatter
 		'missing_object' => ['source', 'result', 'both', 'unknown', 'none'],
 		'result_kind' => ['original', 'newversion', 'conflictcopy', 'unknown'],
 		'delivery_status' => ['pending', 'staged', 'applied', 'done'],
+		'download_failure' => ['transport', 'http_status', 'content_length', 'body_write', 'temp_file', 'client'],
+		'transport_framework_code' => [
+			'NETWORK', 'URI_SCHEME', 'URI_HOST', 'URI_PUNICODE', 'PRIVATE_IP', 'REDIRECT', 'MULTIPART', 'OTHER',
+		],
 		'refusal_check' => [
 			'ack_not_negotiated', 'invalid_payload', 'legacy_payload', 'unknown_snapshot_identity',
 			'invalid_snapshot_seq', 'edit_fence_blocked', 'invalid_delivery_id', 'transaction_active',
@@ -413,6 +419,10 @@ final class SafeEventFormatter
 		{
 			return in_array($value, ['first', 'pull_retry'], true) ? $value : 'null';
 		}
+		if ($event === 'vibeoffice open' && in_array($name, ['requested_mode', 'effective_mode'], true))
+		{
+			return in_array($value, ['view', 'edit'], true) ? $value : 'null';
+		}
 		if ($event === 'vibeoffice open' && $name === 'recovery_stage')
 		{
 			return in_array($value, ['selection', 'authorize', 'claim', 'resolve', 'apply', 'open_successor'], true)
@@ -524,6 +534,7 @@ final class SafeEventFormatter
 			$rendered = match ($name)
 			{
 				'signature_version' => $this->renderDiagnosticInteger($value, 1, 2),
+				'observed_http_status' => $this->renderDiagnosticInteger($value, 100, 599),
 				'sql_state' => is_string($value) && preg_match('/\A[0-9A-Z]{5}\z/', $value) ? $value : 'null',
 				'db_error_code' => is_string($value) && $value === ($fields['sql_state'] ?? null)
 					&& preg_match('/\A[0-9A-Z]{5}\z/', $value) ? $value
@@ -766,11 +777,15 @@ final class SafeEventFormatter
 	{
 		$reasonValue = $fields['failure_reason'] ?? null;
 		$reason = is_string($reasonValue) ? OpenRefusalReason::tryFrom($reasonValue) : null;
+		$attempts = $fields['attempts'] ?? null;
+		$matchesAttempt = $reason?->stage() === OpenRefusalReason::RESPONSE_FINALIZATION_STAGE
+			? is_int($attempts) && $attempts > 0
+			: $attempts === 0 || ($this->hasOpenFallback($fields) && ($fields['fallback_view_attempts'] ?? null) === 0)
+		;
 		if (
 			$reason === null
 			|| ($fields['failure_stage'] ?? null) !== $reason->stage()
-			|| (($fields['attempts'] ?? null) !== 0
-				&& (!$this->hasOpenFallback($fields) || ($fields['fallback_view_attempts'] ?? null) !== 0))
+			|| !$matchesAttempt
 			|| !in_array($fields['result'] ?? null, ['refused', 'error'], true)
 		)
 		{

@@ -16,7 +16,7 @@ use Bitrix\Landing\Markup\MarkupCreationOutcome;
  * Only source-preserving steps are in the map: the markup/Tailwind steps of CreateAiSite
  * would destroy custom code, and no step asks the model for the content of the page - the
  * external calls are the repair node fixing gate codes on the submitted source (ADR R10) and
- * the generation of the pictures the package declares.
+ * the generation of the pictures the package declares and the site cover.
  * There is no publication step - the user publishes with the editor button (nothing goes
  * live without consent).
  *
@@ -32,7 +32,9 @@ class CreateMarkupSite extends CreateAiSite
 	private const STEP_REPAIR_PACKAGE = 30;
 	private const STEP_MODERATE_TOPIC = 40;
 	private const STEP_GENERATE_IMAGES = 50;
+	private const STEP_PREVIEW_IMAGE = 55;
 	private const STEP_PROVISION_FORMS = 60;
+	private const STEP_RESOLVE_DOMAIN = 65;
 	private const STEP_CREATE_SITE = 70;
 	private const STEP_CREATE_BLOCK = 80;
 	private const STEP_FINISH = 1000;
@@ -45,7 +47,9 @@ class CreateMarkupSite extends CreateAiSite
 			self::STEP_REPAIR_PACKAGE => new Step\TaskRepairMarkupPackage(),
 			self::STEP_MODERATE_TOPIC => new Step\RequestModerateMarkupSiteTopic(),
 			self::STEP_GENERATE_IMAGES => new Step\RequestMarkupPackageImages(),
+			self::STEP_PREVIEW_IMAGE => new Step\RequestMarkupPreviewImage(),
 			self::STEP_PROVISION_FORMS => new Step\TaskProvisionMarkupForms(),
+			self::STEP_RESOLVE_DOMAIN => new Step\TaskResolveAiSiteDomain(),
 			self::STEP_CREATE_SITE => new Step\TaskCreateSite(),
 			self::STEP_CREATE_BLOCK => new Step\TaskCreateMarkupBlock(),
 			self::STEP_FINISH => new Step\TaskFinishCreateMarkupSite(),
@@ -75,9 +79,17 @@ class CreateMarkupSite extends CreateAiSite
 				'code' => 'generate_images',
 				'label' => 'Generate package images',
 			],
+			self::STEP_PREVIEW_IMAGE => [
+				'code' => 'preview_image',
+				'label' => 'Generate preview image',
+			],
 			self::STEP_PROVISION_FORMS => [
 				'code' => 'provision_forms',
 				'label' => 'Create CRM forms',
+			],
+			self::STEP_RESOLVE_DOMAIN => [
+				'code' => 'resolve_domain',
+				'label' => 'Pick site domain',
 			],
 			self::STEP_CREATE_SITE => [
 				'code' => 'create_site',
@@ -95,8 +107,7 @@ class CreateMarkupSite extends CreateAiSite
 	}
 
 	/**
-	 * Topic moderation is the only step that reaches the model, so the preflight check
-	 * stands right before it; the repair node lives outside of the request quotas.
+	 * Run quota preflight before topic moderation. The image steps handle their own quota failures.
 	 */
 	public function getQuotaCalculateStep(): ?int
 	{
@@ -141,8 +152,7 @@ class CreateMarkupSite extends CreateAiSite
 	}
 
 	/**
-	 * No parent-child async relations: the only step that waits for an external
-	 * answer (the repair node) blocks in place instead of running in background.
+	 * Each request step finishes before the scenario advances.
 	 */
 	public function getAsyncRelations(): ?array
 	{

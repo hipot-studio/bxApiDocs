@@ -10,19 +10,51 @@ namespace Bitrix\Tasks\Rest\Controllers\Scrum;
 
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
-use Bitrix\Tasks\Rest\Controllers\Base;
 use Bitrix\Tasks\Scrum\Form\ItemForm;
-use Bitrix\Tasks\Scrum\Service\EntityService;
 use Bitrix\Tasks\Scrum\Service\EpicService;
 use Bitrix\Tasks\Scrum\Service\ItemService;
 use Bitrix\Tasks\Scrum\Service\PushService;
 use Bitrix\Tasks\Scrum\Service\TaskService;
 
-class Task extends Base
+class Task extends BaseController
 {
 	use UserTrait;
 
+	/**
+	 * Answers without the right of the project are allow-lists: a field added to the record later
+	 * reaches the members of the project only.
+	 */
+	private const CARD_FIELDS = ['entityId', 'storyPoints', 'epicId', 'groupId'];
+	private const HIDDEN_GROUP_FIELDS = ['storyPoints', 'epicId'];
+
 	private $itemService;
+
+	protected function getReadOnlyActions(): array
+	{
+		return [
+			'getFields',
+			'get',
+		];
+	}
+
+	/**
+	 * The only action of the family that picks the right itself: moving a task between entities is
+	 * a change of the sprint composition, while editing the fields of the task is the right on that
+	 * task. The distinction lives in updateAction and must not spread to new actions.
+	 */
+	protected function getSelfGuardedActions(): array
+	{
+		return [
+			'update',
+		];
+	}
+
+	protected function resolveGroupId(string $actionName): ?int
+	{
+		// Every mutating action of the controller picks its own right, so the gate has no project
+		// of the request to check: anything declared nowhere is refused.
+		return null;
+	}
 
 	/**
 	 * Returns available fields.
@@ -78,20 +110,30 @@ class Task extends Base
 
 		if (!$scrumTask->getId())
 		{
-			$this->errorCollection->add([new Error('Task not found')]);
+			// Only a reader of the task or of its board may learn that the record is missing: anyone else
+			// gets the refusal of a record they may not read, so probing ids tells nothing about the board.
+			// The read right of the project is wider than the rule of the task (`view` without `view_all`).
+			$taskGroupId = $this->getTaskGroupId($taskId);
+			$canReadTask = (
+				$this->checkTaskReadAccess($taskId)
+				|| ($taskGroupId > 0 && $this->checkAccess($taskGroupId))
+			);
+			$this->errorCollection->add([new Error($canReadTask ? 'Task not found' : 'Access denied')]);
 
 			return null;
 		}
 
-		$entity = (new EntityService())->getEntityById($scrumTask->getEntityId());
-		if (!$entity->getId() || !$this->checkAccess($entity->getGroupId(), $taskId))
+		$entity = $this->findEntity($scrumTask->getEntityId());
+		if (!$entity)
 		{
 			$this->errorCollection->add([new Error('Access denied')]);
 
 			return null;
 		}
 
-		return [
+		$entityGroupId = $entity->getGroupId();
+
+		$record = [
 			'entityId' => $scrumTask->getEntityId(),
 			'storyPoints' => $scrumTask->getStoryPoints(),
 			'epicId' => $scrumTask->getEpicId(),
@@ -99,8 +141,29 @@ class Task extends Base
 			'sortFloat' => $scrumTask->getSortFloat(),
 			'createdBy' => $scrumTask->getCreatedBy(),
 			'modifiedBy' => $scrumTask->getModifiedBy(),
-			'groupId' => $entity->getGroupId(),
+			'groupId' => $entityGroupId,
 		];
+
+		if ($this->checkAccess($entityGroupId))
+		{
+			return $record;
+		}
+
+		// The right on the task covers the project of the task only: a record left on the board of
+		// another project (a failed sync, old data) is refused the same way as a missing right.
+		if (
+			!$this->checkTaskReadAccess($taskId)
+			|| $this->getTaskGroupId($taskId) !== $entityGroupId
+		)
+		{
+			$this->errorCollection->add([new Error('Access denied')]);
+
+			return null;
+		}
+
+		$fields = $this->canViewGroup($entityGroupId) ? self::CARD_FIELDS : self::HIDDEN_GROUP_FIELDS;
+
+		return array_intersect_key($record, array_flip($fields));
 	}
 
 	/**
@@ -122,13 +185,41 @@ class Task extends Base
 
 		$inputEntityId = (array_key_exists('entityId', $fields) ? (int) $fields['entityId'] : 0);
 
+		// entityId moves the task between the sprints and the backlog, which is a change of the
+		// project and needs the edit right of both projects involved; every other field changes the
+		// record of the task itself, so it is gated by the right on that task whether the move is
+		// asked for in the same request or not.
+		if (
+			(!$inputEntityId || $this->hasTaskLevelFields($fields))
+			&& !$this->checkTaskEditAccess($taskId)
+		)
+		{
+			$this->errorCollection->add([new Error('Access denied')]);
+
+			return null;
+		}
+
 		$groupId = 0;
 		if ($inputEntityId)
 		{
-			$newEntity = (new EntityService())->getEntityById($inputEntityId);
-			if (!$newEntity->getId() || !$this->checkAccess($newEntity->getGroupId()))
+			$newEntity = $this->findEntity($inputEntityId);
+			if (
+				!$newEntity
+				|| !$this->checkAccess($newEntity->getGroupId())
+				|| !$this->checkEditAccess($newEntity->getGroupId())
+			)
 			{
 				$this->errorCollection->add([new Error('Access denied')]);
+
+				return null;
+			}
+
+			// The board must not hold a task of another project: the task itself stays where it is,
+			// so it has to belong to the project of the target entity already. createScrumTask() and
+			// Kanban::addTaskAction() assert the same.
+			if ($this->getTaskGroupId($taskId) !== $newEntity->getGroupId())
+			{
+				$this->errorCollection->add([new Error('Task not found. The task must be in the project of the entity')]);
 
 				return null;
 			}
@@ -150,15 +241,24 @@ class Task extends Base
 		}
 		else
 		{
-			$entity = (new EntityService())->getEntityById($scrumTask->getEntityId());
-			if (!$entity->getId() || !$this->checkAccess($entity->getGroupId()))
+			$entity = $this->findEntity($scrumTask->getEntityId());
+			if (
+				!$entity
+				|| !$this->checkAccess($entity->getGroupId())
+				|| ($inputEntityId && !$this->checkEditAccess($entity->getGroupId()))
+			)
 			{
 				$this->errorCollection->add([new Error('Access denied')]);
 
 				return null;
 			}
 
-			$groupId = $entity->getGroupId();
+			// A transfer ends in the target project, so its group, resolved above, stays as the
+			// project the epic is checked against.
+			if (!$inputEntityId)
+			{
+				$groupId = $entity->getGroupId();
+			}
 		}
 
 		if (!$scrumTask->getId())
@@ -249,6 +349,16 @@ class Task extends Base
 	}
 
 	/**
+	 * Fields of the record of the task itself: everything but entityId, which moves the task between
+	 * the sprints and the backlog of the project. A key the action does not know counts as a field of
+	 * the task as well, so a field added to updateAction is gated by the right on the task by default.
+	 */
+	private function hasTaskLevelFields(array $fields): bool
+	{
+		return !empty(array_diff_key($fields, ['entityId' => true]));
+	}
+
+	/**
 	 * @param int $id
 	 * @param array $fields
 	 * @return ItemForm
@@ -263,14 +373,14 @@ class Task extends Base
 			return $scrumItem;
 		}
 
-		$entity = (new EntityService($this->getUserId()))->getEntityById($entityId);
-		if (!$entity->getId())
+		$entity = $this->findEntity($entityId);
+		if (!$entity)
 		{
 			$this->errorCollection->add([new Error('Entity not found.')]);
 
 			return $scrumItem;
 		}
-		if (!$this->checkAccess($entity->getGroupId()))
+		if (!$this->checkAccess($entity->getGroupId()) || !$this->checkEditAccess($entity->getGroupId()))
 		{
 			$this->errorCollection->add([new Error('Access denied')]);
 
@@ -296,6 +406,7 @@ class Task extends Base
 
 		if (
 			!$this->checkAccess((int) $task['GROUP_ID'])
+			|| !$this->checkEditAccess((int)$task['GROUP_ID'])
 			|| (int) $task['GROUP_ID'] !== $entity->getGroupId()
 		)
 		{

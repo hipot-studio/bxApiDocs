@@ -6,10 +6,12 @@ namespace Bitrix\Bizproc\Internal\Repository\WorkflowTemplate;
 
 use Bitrix\Bizproc\Internal\Entity\Document\DocumentComplexType;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\PilotVersion;
+use Bitrix\Bizproc\Internal\Helper\RowLockHelper;
 use Bitrix\Bizproc\Internal\Model\Pilot\WorkflowTemplatePilotAccessTable;
 use Bitrix\Bizproc\Internal\Model\Pilot\WorkflowTemplatePilotTable;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
-use Bitrix\Main\Application;
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Repository\Exception\PersistenceException;
 
 /**
@@ -198,13 +200,9 @@ class PilotVersionRepository
 
 	public function deleteExpected(int $templateId, int $expectedPilotId): bool
 	{
-		$connection = Application::getConnection();
-		$connection->queryExecute(
-			'DELETE FROM '. WorkflowTemplatePilotTable::getTableName()
-			. ' WHERE TEMPLATE_ID = '. $templateId
-			. ' AND ID = '. $expectedPilotId,
-		);
-		$isOwner = $connection->getAffectedRowsCount() > 0;
+		$isOwner = WorkflowTemplatePilotTable::deleteByFilterAndCount(
+			$this->getExpectedPilotFilter($templateId, $expectedPilotId)
+		) > 0;
 		WorkflowTemplatePilotTable::cleanCache();
 
 		if ($isOwner)
@@ -231,14 +229,9 @@ class PilotVersionRepository
 			return false;
 		}
 
-		$connection = Application::getConnection();
-
 		// the snapshot goes first and by its own id: the number of the rows this statement deleted is the
-		// only answer to "was it me", and an ORM delete gives no access to it
-		$connection->queryExecute(
-			'DELETE FROM '. WorkflowTemplatePilotTable::getTableName(). ' WHERE ID = '. $pilotId
-		);
-		$isOwner = $connection->getAffectedRowsCount() > 0;
+		// only answer to "was it me", and a plain ORM delete gives no access to it
+		$isOwner = WorkflowTemplatePilotTable::deleteByFilterAndCount(Query::filter()->where('ID', $pilotId)) > 0;
 		WorkflowTemplatePilotTable::cleanCache();
 
 		WorkflowTemplatePilotAccessTable::deleteByFilter(['=PILOT_ID' => $pilotId]);
@@ -270,14 +263,21 @@ class PilotVersionRepository
 
 	private function lockExpectedPilot(int $templateId, int $expectedPilotId): bool
 	{
-		$row = Application::getConnection()->query(
-			'SELECT ID FROM '. WorkflowTemplatePilotTable::getTableName()
-			. ' WHERE TEMPLATE_ID = '. $templateId
-			. ' AND ID = '. $expectedPilotId
-			. ' FOR UPDATE',
-		)->fetch();
+		$rows = RowLockHelper::lockRows(
+			WorkflowTemplatePilotTable::class,
+			$this->getExpectedPilotFilter($templateId, $expectedPilotId),
+			['ID'],
+		);
 
-		return $row !== false;
+		return $rows !== [];
+	}
+
+	private function getExpectedPilotFilter(int $templateId, int $expectedPilotId): ConditionTree
+	{
+		return Query::filter()
+			->where('TEMPLATE_ID', $templateId)
+			->where('ID', $expectedPilotId)
+		;
 	}
 
 	/**

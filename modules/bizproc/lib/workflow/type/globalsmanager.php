@@ -10,6 +10,7 @@ abstract class GlobalsManager
 {
 	protected static $allCache;
 	protected static $allSortByVisibilityCache;
+	protected static $fieldAccessDataCache;
 
 	abstract protected static function getTableEntity(): string;
 
@@ -112,6 +113,29 @@ abstract class GlobalsManager
 		);
 	}
 
+	public static function updateByPropertyIfVisibility(
+		string $id,
+		array $property,
+		string $expectedVisibility,
+		?int $userId = null,
+	): Result
+	{
+		$table = static::getTableEntity();
+		$result = $table::updateByPropertyIfVisibility($id, $property, $expectedVisibility, $userId);
+		static::clearStaticCache(static::getCacheId());
+
+		if ($result->isSuccess() && $result->getAffectedRowsCount() !== 1)
+		{
+			$current = static::getFieldAccessDataById($id);
+			if (($current['Visibility'] ?? null) !== $expectedVisibility)
+			{
+				$result->addError(new Error(Loc::getMessage('BIZPROC_LIB_WF_TYPE_GLOBALS_MANAGER_CAN_NOT_UPSERT')));
+			}
+		}
+
+		return $result;
+	}
+
 	/**
 	 * Write of a value under an identifier judged free: a row already standing under it refuses the write
 	 * instead of taking it, so a request taking the same identifier at the same moment does not end up
@@ -145,10 +169,20 @@ abstract class GlobalsManager
 		return false;
 	}
 
+	public static function deleteIfVisibility(string $id, string $expectedVisibility): bool
+	{
+		$table = static::getTableEntity();
+		$deleted = $table::deleteIfVisibility($id, $expectedVisibility);
+		static::clearStaticCache(static::getCacheId());
+
+		return $deleted;
+	}
+
 	protected static function clearStaticCache($cacheId)
 	{
 		static::$allCache[$cacheId] = null;
 		static::$allSortByVisibilityCache[$cacheId] = null;
+		static::$fieldAccessDataCache[$cacheId] = null;
 	}
 
 	public static function getById($id)
@@ -199,12 +233,142 @@ abstract class GlobalsManager
 
 	public static function canUserUpsert(array $documentType, int $userId): bool
 	{
-		return static::canUserRead($documentType, $userId);
+		return static::canUserWriteByLegacyPermission($documentType, $userId)
+			|| static::canUserRead($documentType, $userId)
+		;
 	}
 
 	public static function canUserDelete(array $documentType, int $userId): bool
 	{
-		return static::canUserRead($documentType, $userId);
+		return static::canUserUpsert($documentType, $userId);
+	}
+
+	public static function getReadableById(string $fieldId, array $documentType, int $userId): ?array
+	{
+		if (!static::canUserRead($documentType, $userId))
+		{
+			return null;
+		}
+
+		return static::getVisibleById($fieldId, $documentType);
+	}
+
+	public static function canUserCreate(array $documentType, int $userId, ?string $visibility = null): bool
+	{
+		return static::canUserWriteVisibility($documentType, $userId, $visibility ?? 'GLOBAL');
+	}
+
+	public static function canUserUpdate(array $documentType, int $userId, string $fieldId): bool
+	{
+		$field = static::getFieldAccessDataById($fieldId);
+		$visibility = $field['Visibility'] ?? null;
+
+		return is_string($visibility)
+			&& static::canUserUpdateByVisibility($documentType, $userId, $visibility)
+		;
+	}
+
+	public static function canUserUpdateByVisibility(array $documentType, int $userId, string $visibility): bool
+	{
+		return static::canUserWriteVisibility($documentType, $userId, $visibility);
+	}
+
+	public static function canUserDeleteById(array $documentType, int $userId, string $fieldId): bool
+	{
+		return static::canUserUpdate($documentType, $userId, $fieldId);
+	}
+
+	public static function getFieldAccessDataById(string $fieldId): ?array
+	{
+		$cacheId = static::getCacheId();
+		if (!array_key_exists($fieldId, static::$fieldAccessDataCache[$cacheId] ?? []))
+		{
+			$table = static::getTableEntity();
+			$row = $table::query()
+				->setSelect(['ID', 'VISIBILITY'])
+				->where('ID', $fieldId)
+				->fetch()
+			;
+			static::$fieldAccessDataCache[$cacheId][$fieldId] = $row
+				? ['Visibility' => $row['VISIBILITY'] ?? null]
+				: null
+			;
+		}
+
+		return static::$fieldAccessDataCache[$cacheId][$fieldId];
+	}
+
+	public static function getFieldAccessDataByIds(array $fieldIds): array
+	{
+		$fieldIds = array_values(array_unique(array_filter($fieldIds, 'is_string')));
+		if (!$fieldIds)
+		{
+			return [];
+		}
+
+		$table = static::getTableEntity();
+		$rows = $table::query()
+			->setSelect(['ID', 'VISIBILITY'])
+			->whereIn('ID', $fieldIds)
+			->fetchAll()
+		;
+		$fields = [];
+		foreach ($rows as $row)
+		{
+			$fields[$row['ID']] = ['Visibility' => $row['VISIBILITY'] ?? null];
+		}
+
+		return $fields;
+	}
+
+	private static function canUserWriteVisibility(array $documentType, int $userId, string $visibility): bool
+	{
+		if (!in_array($visibility, static::getAvailableVisibility($documentType), true))
+		{
+			return false;
+		}
+
+		if (static::canUserWriteByLegacyPermission($documentType, $userId))
+		{
+			return true;
+		}
+
+		[$moduleId, $entity, $type] = \CBPHelper::ParseDocumentId($documentType);
+
+		return $visibility === mb_strtoupper($moduleId) . '_' . mb_strtoupper($type)
+			&& \CBPDocument::CanUserOperateDocumentType(
+				\CBPCanUserOperateOperation::CreateWorkflow,
+				$userId,
+				$documentType,
+			)
+		;
+	}
+
+	private static function canUserWriteByLegacyPermission(array $documentType, int $userId): bool
+	{
+		$user = new \CBPWorkflowTemplateUser($userId);
+		if ($user->isAdmin())
+		{
+			return true;
+		}
+
+		if (\CBPDocument::CanUserOperateDocumentType(
+			\CBPCanUserOperateOperation::CreateAutomation,
+			$user->getId(),
+			$documentType,
+		))
+		{
+			return true;
+		}
+
+		[$moduleId] = \CBPHelper::ParseDocumentId($documentType);
+
+		return \CBPDocument::CanUserOperateDocumentType(
+			\CBPCanUserOperateOperation::CreateWorkflow,
+			$user->getId(),
+			$documentType,
+			mb_strtolower($moduleId) === 'crm' ? ['GlobalFieldAccess' => true] : [],
+		);
 	}
 
 	public static function getAvailableVisibility(array $parameterDocumentType): array

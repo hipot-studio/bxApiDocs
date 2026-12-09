@@ -102,6 +102,11 @@ class CatalogConfigSettingsComponent extends \CBitrixComponent implements Contro
 	{
 		$accessController = AccessController::getCurrent();
 
+		if (!$accessController->check(ActionDictionary::ACTION_SELL_NEGATIVE_COMMODITIES_SETTINGS_EDIT))
+		{
+			unset($params['defaultCanBuyZero']);
+		}
+
 		if (
 			$accessController->check(ActionDictionary::ACTION_CATALOG_SETTINGS_ACCESS)
 			&& $accessController->check(ActionDictionary::ACTION_RESERVED_SETTINGS_ACCESS)

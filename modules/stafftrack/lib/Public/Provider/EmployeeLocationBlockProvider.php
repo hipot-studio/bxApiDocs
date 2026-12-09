@@ -29,12 +29,17 @@ class EmployeeLocationBlockProvider
 			return null;
 		}
 
-		if ($this->hasDayCheckInOfEmployee($employeeId) && $this->isRouteAvailable($viewerId, $employeeId))
+		if ($this->hasDayCheckInOfEmployee($employeeId) && $this->isLocationAvailable($viewerId, $employeeId))
 		{
 			$point = $this->getLatestDayPointOfEmployee($employeeId);
 			if ($point !== null)
 			{
-				return $this->makeRouteBlock($employeeId, $point, $allowSnapshotRender, $this->getRouteUrl($employeeId));
+				return $this->makeRouteBlock(
+					$employeeId,
+					$point,
+					$allowSnapshotRender,
+					$this->getRouteUrl($employeeId, $this->getPointDate($point)),
+				);
 			}
 		}
 
@@ -74,7 +79,7 @@ class EmployeeLocationBlockProvider
 		}
 
 		return $this->hasDayCheckInOfEmployee($employeeId)
-			&& $this->isRouteAvailable($viewerId, $employeeId)
+			&& $this->isLocationAvailable($viewerId, $employeeId)
 			&& $this->getLatestDayPointOfEmployee($employeeId) !== null
 		;
 	}
@@ -118,6 +123,22 @@ class EmployeeLocationBlockProvider
 			$mapUrl,
 			$this->getEmployeeAvatarUrl($employeeId),
 		);
+	}
+
+	private function isLocationAvailable(int $viewerId, int $employeeId): bool
+	{
+		return $this->isOwnLocationAvailable($viewerId, $employeeId)
+			|| $this->isRouteAvailable($viewerId, $employeeId)
+		;
+	}
+
+	private function isOwnLocationAvailable(int $viewerId, int $employeeId): bool
+	{
+		return $viewerId > 0
+			&& $viewerId === $employeeId
+			&& $this->isIntranetUser($viewerId)
+			&& $this->isActiveEmployee($employeeId)
+		;
 	}
 
 	protected function isRouteAvailable(int $viewerId, int $employeeId): bool
@@ -229,9 +250,16 @@ class EmployeeLocationBlockProvider
 		return defined('SITE_DIR') ? SITE_DIR : '/';
 	}
 
-	private function getRouteUrl(int $employeeId): string
+	private function getRouteUrl(int $employeeId, ?string $date = null): string
 	{
-		return $this->getSiteDir() . self::MAP_PAGE_PATH . '?route_user_id=' . $employeeId;
+		return (new CheckInSectionUrlProvider($this->getSiteDir()))->getEmployeeDayUrl($employeeId, $date);
+	}
+
+	private function getPointDate(array $point): ?string
+	{
+		$date = substr((string)($point['dateCreate'] ?? ''), 0, 10);
+
+		return CheckInSectionUrlProvider::isDate($date) ? $date : null;
 	}
 
 	private function getOfficeUrl(int $officeId): string

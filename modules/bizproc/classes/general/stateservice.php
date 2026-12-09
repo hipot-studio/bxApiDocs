@@ -1,10 +1,18 @@
 <?php
 
+use Bitrix\Bizproc\Internal\Model\Pilot\WorkflowPilotStateTable;
+use Bitrix\Bizproc\Internal\Model\WorkflowPermissionsTable;
+use Bitrix\Bizproc\Internal\Model\WorkflowStateIdentifyTable;
+use Bitrix\Bizproc\Internal\Service\Pilot\PilotDiagnosticsReadiness;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowDurationStatTable;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\ORM\Fields\ExpressionField;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
+use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\ORM\Query\Query;
 
 class CBPStateService extends CBPRuntimeService
 {
@@ -26,18 +34,13 @@ class CBPStateService extends CBPRuntimeService
 
 	public function setStatePermissions($workflowId, $arStatePermissions = array(), $bRewrite = true)
 	{
-		global $DB;
-
 		$workflowId = trim($workflowId);
 		if ($workflowId == '')
 			throw new Exception("workflowId");
 
 		if ($bRewrite === true || ($bRewrite['setMode'] ?? null) === CBPSetPermissionsMode::Clear)
 		{
-			$DB->Query(
-				"DELETE FROM b_bp_workflow_permissions ".
-				"WHERE WORKFLOW_ID = '".$DB->ForSql($workflowId)."' "
-			);
+			self::deletePermissions($workflowId);
 		}
 		$arState = self::GetWorkflowState($workflowId);
 		$documentService = $this->runtime->GetService("DocumentService");
@@ -50,11 +53,42 @@ class CBPStateService extends CBPRuntimeService
 		{
 			foreach ($arObjects as $object)
 			{
-				$DB->Query(
-					"INSERT INTO b_bp_workflow_permissions (WORKFLOW_ID, OBJECT_ID, PERMISSION) ".
-					"VALUES ('".$DB->ForSql($workflowId)."', '".$DB->ForSql($object)."', '".$DB->ForSql($permission)."')"
-				);
+				self::addPermission($workflowId, $object, $permission);
 			}
+		}
+	}
+
+	private static function deletePermissions(string $workflowId): void
+	{
+		WorkflowPermissionsTable::deleteByFilter(['=WORKFLOW_ID' => $workflowId]);
+	}
+
+	private static function addPermission(string $workflowId, mixed $objectId, mixed $permission): void
+	{
+		$fields = [
+			'WORKFLOW_ID' => $workflowId,
+			'OBJECT_ID' => (string)$objectId,
+			'PERMISSION' => (string)$permission,
+		];
+
+		// the ORM cuts a long value, as MySQL with sql_mode = '' did; PostgreSQL refused it, so keep refusing there
+		if (Main\Application::getConnection()->getType() === 'pgsql')
+		{
+			foreach (['OBJECT_ID', 'PERMISSION'] as $column)
+			{
+				if (mb_strlen($fields[$column]) > 64)
+				{
+					throw new Main\DB\SqlQueryException(
+						WorkflowPermissionsTable::getTableName() . ".{$column} is longer than 64 characters",
+					);
+				}
+			}
+		}
+
+		$result = WorkflowPermissionsTable::add($fields);
+		if (!$result->isSuccess())
+		{
+			throw new Main\SystemException(implode('; ', $result->getErrorMessages()));
 		}
 	}
 
@@ -103,7 +137,17 @@ class CBPStateService extends CBPRuntimeService
 		return false;
 	}
 
-	public function	addWorkflow($workflowId, $workflowTemplateId, $documentId, $starterUserId = 0)
+	/**
+	 * @param Main\Type\DateTime|null $startedAt the moment of the start the instance is created with; the
+	 *     mapping of the entity takes the current one when the caller names none
+	 */
+	public function	addWorkflow(
+		$workflowId,
+		$workflowTemplateId,
+		$documentId,
+		$starterUserId = 0,
+		?Main\Type\DateTime $startedAt = null,
+	)
 	{
 		$docId = CBPHelper::ParseDocumentId($documentId);
 
@@ -131,7 +175,7 @@ class CBPStateService extends CBPRuntimeService
 			throw new Exception("WorkflowAlreadyExists");
 		}
 
-		$addResult = WorkflowStateTable::add([
+		$fields = [
 			'ID' => $workflowId,
 			'MODULE_ID' => $docId[0] ?: null,
 			'ENTITY' => $docId[1],
@@ -141,7 +185,14 @@ class CBPStateService extends CBPRuntimeService
 			'STARTED_BY' => $starterUserId ?: null,
 			'STATE' => self::NEW_STATE_VALUE,
 			'STATE_TITLE' => Loc::getMessage('BP_STATE_SERVICE_QUEUED_STATE_TITLE'),
-		]);
+		];
+
+		if ($startedAt !== null)
+		{
+			$fields['STARTED'] = $startedAt;
+		}
+
+		$addResult = WorkflowStateTable::add($fields);
 
 		if ($starterUserId > 0 && $addResult->isSuccess())
 		{
@@ -152,8 +203,6 @@ class CBPStateService extends CBPRuntimeService
 
 	public static function deleteWorkflow($workflowId)
 	{
-		$connection = Main\Application::getConnection();
-
 		$workflowId = trim($workflowId);
 		if ($workflowId === '')
 		{
@@ -167,10 +216,7 @@ class CBPStateService extends CBPRuntimeService
 			self::cleanRunningCountersCache($info['STARTED_BY']);
 		}
 
-		$workflowIdSql = $connection->getSqlHelper()->forSql($workflowId);
-		$connection->query(
-			"DELETE FROM b_bp_workflow_permissions WHERE WORKFLOW_ID = '{$workflowIdSql}'",
-		);
+		self::deletePermissions($workflowId);
 
 		WorkflowStateTable::delete($workflowId);
 		self::clearStatesCache();
@@ -255,70 +301,48 @@ class CBPStateService extends CBPRuntimeService
 
 	public static function getDocumentStates(array $documentId, array|string $workflowId = ''): array
 	{
-		global $DB;
-
 		[$moduleId, $entity, $ids] = $documentId;
 
 		$cacheKey = self::getStatesCacheKey($documentId, $workflowId);
 
 		if (!isset(static::$statesCache[$cacheKey]))
 		{
-			$idsCondition = [];
-			foreach ((array)$ids as $id)
-			{
-				$idsCondition[] = "WS.DOCUMENT_ID = '{$DB->ForSql($id)}'";
-			}
-
-			if (empty($idsCondition))
+			$documentIds = array_map(static fn($id) => (string)$id, (array)$ids);
+			if (empty($documentIds))
 			{
 				static::$statesCache[$cacheKey] = [];
 
 				return [];
 			}
 
-			$sqlAdditionalFilter = "";
+			$query = self::queryStates(true)
+				->whereIn('DOCUMENT_ID', $documentIds)
+				->where('ENTITY', (string)$entity)
+			;
+
+			if ($moduleId)
+			{
+				$query->where('MODULE_ID', (string)$moduleId);
+			}
+			else
+			{
+				$query->whereNull('MODULE_ID');
+			}
+
 			if (is_array($workflowId) && count($workflowId) > 0)
 			{
-				$workflowId = array_map(function($id) use ($DB) {
-					return "'{$DB->ForSql((string)$id)}'";
-				}, $workflowId);
-				$sqlAdditionalFilter = " AND WS.ID IN (" . implode(',', $workflowId) . ")";
+				$query->whereIn('ID', array_map(static fn($id) => (string)$id, $workflowId));
 			}
 			elseif (is_string($workflowId) && $workflowId)
 			{
-				$sqlAdditionalFilter = " AND WS.ID = '{$DB->ForSql(trim($workflowId))}' ";
+				$query->where('ID', trim($workflowId));
 			}
 
-			$dbResult = $DB->Query(
-				"SELECT WS.ID, WS.WORKFLOW_TEMPLATE_ID, WS.STATE, WS.STATE_TITLE, WS.STATE_PARAMETERS, "
-				. "	"
-				. $DB->DateToCharFunction("WS.MODIFIED", "FULL")
-				. " as MODIFIED, "
-				. "	WS.MODULE_ID, WS.ENTITY, WS.DOCUMENT_ID, "
-				. "	WT.NAME, WT.DESCRIPTION, WP.OBJECT_ID, WP.PERMISSION, WI.STATUS, "
-				. "	WS.STARTED, "
-				. $DB->DateToCharFunction("WS.STARTED", "FULL")
-				. " as STARTED_FORMATTED, WS.STARTED_BY "
-				. "FROM b_bp_workflow_state WS "
-				. "	LEFT JOIN b_bp_workflow_permissions WP ON (WS.ID = WP.WORKFLOW_ID) "
-				. "	LEFT JOIN b_bp_workflow_template WT ON (WS.WORKFLOW_TEMPLATE_ID = WT.ID) "
-				. "	LEFT JOIN b_bp_workflow_instance WI ON (WS.ID = WI.ID) "
-				. "WHERE ("
-				. implode(' OR ', $idsCondition)
-				. ") "
-				. "	AND WS.ENTITY = '"
-				. $DB->ForSql($entity)
-				. "' "
-				. "	AND WS.MODULE_ID "
-				. ($moduleId ? "= '" . $DB->ForSql($moduleId) . "'" : "IS NULL")
-				. " "
-				. $sqlAdditionalFilter
-			);
-
 			$states = [];
-			while ($row = $dbResult->Fetch())
+			$result = $query->exec();
+			while ($row = $result->fetch())
 			{
-				self::extractState($states, $row);
+				self::extractState($states, self::normalizeStateRow($row));
 			}
 
 			static::$statesCache[$cacheKey] = $states;
@@ -334,29 +358,15 @@ class CBPStateService extends CBPRuntimeService
 
 	public static function getWorkflowState($workflowId)
 	{
-		global $DB;
-
 		$workflowId = trim($workflowId);
 		if ($workflowId == '')
 			throw new Exception("workflowId");
 
-		$dbResult = $DB->Query(
-			"SELECT WS.ID, WS.WORKFLOW_TEMPLATE_ID, WS.STATE, WS.STATE_TITLE, WS.STATE_PARAMETERS, ".
-			"	".$DB->DateToCharFunction("WS.MODIFIED", "FULL")." as MODIFIED, ".
-			"	WS.MODULE_ID, WS.ENTITY, WS.DOCUMENT_ID, ".
-			"	WT.NAME, WT.DESCRIPTION, WP.OBJECT_ID, WP.PERMISSION, WI.STATUS, ".
-			"	WS.STARTED, WS.STARTED_BY, ".$DB->DateToCharFunction("WS.STARTED", "FULL")." as STARTED_FORMATTED ".
-			"FROM b_bp_workflow_state WS ".
-			"	LEFT JOIN b_bp_workflow_permissions WP ON (WS.ID = WP.WORKFLOW_ID) ".
-			"	LEFT JOIN b_bp_workflow_template WT ON (WS.WORKFLOW_TEMPLATE_ID = WT.ID) ".
-			"	LEFT JOIN b_bp_workflow_instance WI ON (WS.ID = WI.ID) ".
-			"WHERE WS.ID = '".$DB->ForSql($workflowId)."' "
-		);
-
 		$arStates = array();
-		while ($arResult = $dbResult->Fetch())
+		$result = self::queryStates(true)->where('ID', $workflowId)->exec();
+		while ($row = $result->fetch())
 		{
-			self::extractState($arStates, $arResult);
+			self::extractState($arStates, self::normalizeStateRow($row));
 		}
 
 		$keys = array_keys($arStates);
@@ -368,28 +378,22 @@ class CBPStateService extends CBPRuntimeService
 
 	public static function getWorkflowStateInfo($workflowId)
 	{
-		global $DB;
-
 		$workflowId = trim($workflowId);
 		if ($workflowId === '')
 		{
 			throw new Exception('workflowId');
 		}
 
-		$dbResult = $DB->Query(
-			"SELECT 
-				WS.ID, WS.STATE_TITLE, WS.MODULE_ID, WS.ENTITY, WS.DOCUMENT_ID, WI.STATUS, WS.STARTED_BY,
-				WS.WORKFLOW_TEMPLATE_ID, WT.NAME WORKFLOW_TEMPLATE_NAME, WS.STARTED ".
-			"FROM b_bp_workflow_state WS ".
-			"LEFT JOIN b_bp_workflow_instance WI ON (WS.ID = WI.ID) ".
-			"LEFT JOIN b_bp_workflow_template WT ON (WS.WORKFLOW_TEMPLATE_ID = WT.ID) ".
-			"WHERE WS.ID = '".$DB->ForSql($workflowId)."' "
-		);
+		$row = self::queryStates(false)
+			->addSelect('TEMPLATE.NAME', 'WORKFLOW_TEMPLATE_NAME')
+			->where('ID', $workflowId)
+			->fetch()
+		;
 
 		$state = false;
-		$result = $dbResult->Fetch();
-		if ($result)
+		if ($row)
 		{
+			$result = self::normalizeStateRow($row);
 			$state = [
 				'ID' => $result["ID"],
 				'WORKFLOW_TEMPLATE_ID' => $result['WORKFLOW_TEMPLATE_ID'],
@@ -405,6 +409,108 @@ class CBPStateService extends CBPRuntimeService
 		return $state;
 	}
 
+	/**
+	 * One query of the states with the template and the instance; with permissions it gives a row per permission
+	 * of the state, as the LEFT JOIN of the former SQL did.
+	 */
+	private static function queryStates(bool $withPermissions): Query
+	{
+		if (!$withPermissions)
+		{
+			return WorkflowStateTable::query()
+				->setSelect([
+					'ID',
+					'STATE_TITLE',
+					'MODULE_ID',
+					'ENTITY',
+					'DOCUMENT_ID',
+					'STATUS' => 'INSTANCE.STATUS',
+					'STARTED_BY',
+					'WORKFLOW_TEMPLATE_ID',
+					'STARTED',
+				])
+			;
+		}
+
+		return WorkflowStateTable::query()
+			->registerRuntimeField(
+				new Reference(
+					'PERMISSIONS',
+					WorkflowPermissionsTable::class,
+					Join::on('this.ID', 'ref.WORKFLOW_ID'),
+					['join_type' => Join::TYPE_LEFT],
+				),
+			)
+			->setSelect([
+				'ID',
+				'WORKFLOW_TEMPLATE_ID',
+				'STATE',
+				'STATE_TITLE',
+				'STATE_PARAMETERS',
+				'MODIFIED',
+				'MODULE_ID',
+				'ENTITY',
+				'DOCUMENT_ID',
+				'NAME' => 'TEMPLATE.NAME',
+				'DESCRIPTION' => 'TEMPLATE.DESCRIPTION',
+				'OBJECT_ID' => 'PERMISSIONS.OBJECT_ID',
+				'PERMISSION' => 'PERMISSIONS.PERMISSION',
+				'STATUS' => 'INSTANCE.STATUS',
+				'STARTED',
+				'STARTED_BY',
+			])
+		;
+	}
+
+	/**
+	 * Brings an ORM row to the shape the rows of the legacy reader had: strings and nulls, MODIFIED and
+	 * STARTED_FORMATTED in the FULL format shifted by the current offset of the user, STARTED as the raw date of the
+	 * database.
+	 */
+	private static function normalizeStateRow(array $row): array
+	{
+		$normalized = [];
+		foreach ($row as $key => $value)
+		{
+			if ($value instanceof Main\Type\DateTime)
+			{
+				$normalized[$key] = $key === 'MODIFIED' ? self::formatFullDate($value) : $value->format('Y-m-d H:i:s');
+			}
+			elseif ($value === null)
+			{
+				$normalized[$key] = null;
+			}
+			else
+			{
+				$normalized[$key] = is_scalar($value) ? (string)$value : $value;
+			}
+		}
+
+		if (array_key_exists('STARTED', $row))
+		{
+			$normalized['STARTED_FORMATTED']
+				= $row['STARTED'] instanceof Main\Type\DateTime ? self::formatFullDate($row['STARTED']) : null;
+		}
+
+		return $normalized;
+	}
+
+	/**
+	 * The parity of CDatabase::DateToCharFunction(..., 'FULL'): the format of the culture of the context (of the
+	 * language without one) and the shift by the offset CTimeZone gives now, the same for every date.
+	 */
+	private static function formatFullDate(Main\Type\DateTime $date): string
+	{
+		$culture = Main\Context::getCurrent()?->getCulture();
+		$format = $culture !== null ? $culture->getFormatDatetime() : CLang::GetDateFormat('FULL');
+		$offset = CTimeZone::Enabled() ? (int)CTimeZone::GetOffset() : 0;
+
+		return (new DateTimeImmutable($date->format('Y-m-d H:i:s'), new DateTimeZone('UTC')))
+			->modify(sprintf('%+d seconds', $offset))
+			->format(Main\Type\Date::convertFormatToPhp($format))
+		;
+	}
+
 	public static function exists(string $workflowId)
 	{
 		return WorkflowStateTable::exists($workflowId);
@@ -412,53 +518,37 @@ class CBPStateService extends CBPRuntimeService
 
 	public static function getWorkflowIntegerId($workflowId)
 	{
-		global $DB;
-
 		$workflowId = trim($workflowId);
 		if ($workflowId == '')
 			throw new Exception("workflowId");
 
-		$dbResult = $DB->Query(
-			"SELECT ID FROM b_bp_workflow_state_identify WHERE WORKFLOW_ID = '".$DB->ForSql($workflowId)."' "
-		);
+		$row = WorkflowStateIdentifyTable::getList([
+			'select' => ['ID'],
+			'filter' => ['=WORKFLOW_ID' => $workflowId],
+		])->fetch();
 
-		$result = $dbResult->fetch();
-		if (!$result)
+		if ($row)
 		{
-			$strSql =
-				"INSERT INTO b_bp_workflow_state_identify (WORKFLOW_ID) ".
-				"VALUES ('".$DB->ForSql($workflowId)."')";
-			$res = $DB->Query($strSql, true);
-			//crutch for #0071996
-			if ($res)
-			{
-				$result = array('ID' => $DB->LastID());
-			}
-			else
-			{
-				$dbResult = $DB->Query(
-					"SELECT ID FROM b_bp_workflow_state_identify WHERE WORKFLOW_ID = '".$DB->ForSql($workflowId)."' "
-				);
-
-				$result = $dbResult->fetch();
-			}
+			return (int)$row['ID'];
 		}
-		return (int)$result['ID'];
+
+		// a concurrent insert of the same id is not an error: the existing row gives its ID
+		$result = WorkflowStateIdentifyTable::addInsertIgnore(['WORKFLOW_ID' => $workflowId]);
+
+		return (int)$result->getId();
 	}
 
 	public static function getWorkflowByIntegerId($integerId)
 	{
-		global $DB;
-
 		$integerId = intval($integerId);
 		if ($integerId <= 0)
 			throw new Exception("integerId");
 
-		$dbResult = $DB->Query(
-			"SELECT WORKFLOW_ID FROM b_bp_workflow_state_identify WHERE ID = ".$integerId." "
-		);
+		$result = WorkflowStateIdentifyTable::getList([
+			'select' => ['WORKFLOW_ID'],
+			'filter' => ['=ID' => $integerId],
+		])->fetch();
 
-		$result = $dbResult->fetch();
 		if ($result)
 		{
 			return $result['WORKFLOW_ID'];
@@ -468,31 +558,31 @@ class CBPStateService extends CBPRuntimeService
 
 	public static function deleteByDocument(array $documentId): void
 	{
-		global $DB;
-
 		[$moduleId, $entity, $docId] = CBPHelper::ParseDocumentId($documentId);
 		$users = [];
+		$workflowIds = [];
 
-		$workflows = $DB->Query(
-			"SELECT ID, STARTED_BY "
-			. "FROM b_bp_workflow_state "
-			. "WHERE DOCUMENT_ID = '"
-			. $DB->ForSql($docId)
-			. "' "
-			. "	AND ENTITY = '"
-			. $DB->ForSql($entity)
-			. "' "
-			. "	AND MODULE_ID "
-			. (($moduleId <> '') ? "= '" . $DB->ForSql($moduleId) . "'" : "IS NULL")
-			. " "
-		);
-		while ($row = $workflows->Fetch())
+		$query = WorkflowStateTable::query()
+			->setSelect(['ID', 'STARTED_BY'])
+			->where('DOCUMENT_ID', (string)$docId)
+			->where('ENTITY', (string)$entity)
+		;
+		if ($moduleId <> '')
 		{
-			$DB->Query(
-				"DELETE FROM b_bp_workflow_permissions WHERE WORKFLOW_ID = '{$DB->ForSql($row["ID"])}' "
-			);
+			$query->where('MODULE_ID', (string)$moduleId);
+		}
+		else
+		{
+			$query->whereNull('MODULE_ID');
+		}
 
-			WorkflowStateTable::delete($row["ID"]);
+		$workflows = $query->exec();
+		while ($row = $workflows->fetch())
+		{
+			self::deletePermissions((string)$row['ID']);
+
+			WorkflowStateTable::delete($row['ID']);
+			$workflowIds[] = $row["ID"];
 
 			if (!empty($row['STARTED_BY']))
 			{
@@ -501,50 +591,62 @@ class CBPStateService extends CBPRuntimeService
 			self::clearStatesCache();
 		}
 
+		// the same readiness the removal of a single instance asks about: a portal whose schema of the
+		// diagnostics never arrived deletes its documents without reaching for a table that is not there
+		if (PilotDiagnosticsReadiness::isReady())
+		{
+			WorkflowPilotStateTable::deleteByWorkflowIds($workflowIds);
+		}
 		self::cleanRunningCountersCache($users);
 	}
 
 	public static function mergeStates($firstDocumentId, $secondDocumentId)
 	{
-		global $DB;
+		[$firstModuleId, $firstEntity, $firstDocId] = CBPHelper::ParseDocumentId($firstDocumentId);
+		[$secondModuleId, $secondEntity, $secondDocId] = CBPHelper::ParseDocumentId($secondDocumentId);
 
-		$arFirstDocumentId = CBPHelper::ParseDocumentId($firstDocumentId);
-		$arSecondDocumentId = CBPHelper::ParseDocumentId($secondDocumentId);
+		// MODULE_ID is compared strictly: an empty module matches '' only, not NULL
+		$filter = Query::filter()
+			->where('DOCUMENT_ID', (string)$secondDocId)
+			->where('ENTITY', (string)$secondEntity)
+			->where('MODULE_ID', '=', (string)$secondModuleId)
+		;
 
-		$DB->Query(
-			"UPDATE b_bp_workflow_state SET ".
-			"	DOCUMENT_ID = '".$DB->ForSql($arFirstDocumentId[2])."', ".
-			"	DOCUMENT_ID_INT = ".intval($arFirstDocumentId[2]).", ".
-			"	ENTITY = '".$DB->ForSql($arFirstDocumentId[1])."', ".
-			"	MODULE_ID = '".$DB->ForSql($arFirstDocumentId[0])."' ".
-			"WHERE DOCUMENT_ID = '".$DB->ForSql($arSecondDocumentId[2])."' ".
-			"	AND ENTITY = '".$DB->ForSql($arSecondDocumentId[1])."' ".
-			"	AND MODULE_ID = '".$DB->ForSql($arSecondDocumentId[0])."' "
-		);
+		WorkflowStateTable::updateByFilter($filter, [
+			'DOCUMENT_ID' => (string)$firstDocId,
+			'DOCUMENT_ID_INT' => (int)$firstDocId,
+			'ENTITY' => (string)$firstEntity,
+			'MODULE_ID' => (string)$firstModuleId,
+		]);
 		self::clearStatesCache();
 	}
 
 	public static function migrateDocumentType($oldType, $newType, $workflowTemplateIds)
 	{
-		global $DB;
+		$templateIds = array_map('intval', (array)$workflowTemplateIds);
+		if (empty($templateIds))
+		{
+			return;
+		}
 
-		$arOldType = CBPHelper::ParseDocumentId($oldType);
-		$arNewType = CBPHelper::ParseDocumentId($newType);
+		[$oldModuleId, $oldEntity] = CBPHelper::ParseDocumentId($oldType);
+		[$newModuleId, $newEntity] = CBPHelper::ParseDocumentId($newType);
 
-		$DB->Query(
-			"UPDATE b_bp_workflow_state SET ".
-			"	ENTITY = '".$DB->ForSql($arNewType[1])."', ".
-			"	MODULE_ID = '".$DB->ForSql($arNewType[0])."' ".
-			"WHERE ENTITY = '".$DB->ForSql($arOldType[1])."' ".
-			"	AND MODULE_ID = '".$DB->ForSql($arOldType[0])."' ".
-			"	AND WORKFLOW_TEMPLATE_ID IN (".implode(",", $workflowTemplateIds).") "
-		);
+		// MODULE_ID is compared strictly: an empty module matches '' only, not NULL
+		$filter = Query::filter()
+			->where('ENTITY', (string)$oldEntity)
+			->where('MODULE_ID', '=', (string)$oldModuleId)
+			->whereIn('WORKFLOW_TEMPLATE_ID', $templateIds)
+		;
+
+		WorkflowStateTable::updateByFilter($filter, [
+			'ENTITY' => (string)$newEntity,
+			'MODULE_ID' => (string)$newModuleId,
+		]);
 	}
 
 	public function setState($workflowId, $arState, $arStatePermissions = array())
 	{
-		global $DB;
-
 		$workflowId = trim($workflowId);
 		if ($workflowId == '')
 			throw new Exception("workflowId");
@@ -557,13 +659,14 @@ class CBPStateService extends CBPRuntimeService
 			$stateParameters = serialize($arState['PARAMETERS']);
 		}
 
-		$DB->Query(
-			"UPDATE b_bp_workflow_state SET ".
-			"	STATE = ".($state <> '' ? "'".$DB->ForSql($state)."'" : "NULL").", ".
-			"	STATE_TITLE = ".($stateTitle <> '' ? "'".$DB->ForSql($stateTitle)."'" : "NULL").", ".
-			"	STATE_PARAMETERS = ".($stateParameters <> '' ? "'".$DB->ForSql($stateParameters)."'" : "NULL").", ".
-			"	MODIFIED = ".$DB->CurrentTimeFunction()." ".
-			"WHERE ID = '".$DB->ForSql($workflowId)."' "
+		// MODIFIED is set by WorkflowStateTable::onBeforeUpdate
+		WorkflowStateTable::update(
+			$workflowId,
+			[
+				'STATE' => $state <> '' ? $state : null,
+				'STATE_TITLE' => $stateTitle <> '' ? $stateTitle : null,
+				'STATE_PARAMETERS' => $stateParameters <> '' ? $stateParameters : null,
+			],
 		);
 
 		if ($arStatePermissions !== false)
@@ -591,19 +694,13 @@ class CBPStateService extends CBPRuntimeService
 				$arStatePermissions = $documentService->toInternalOperations($documentType, $arStatePermissions);
 			}
 
-			$DB->Query(
-				"DELETE FROM b_bp_workflow_permissions ".
-				"WHERE WORKFLOW_ID = '".$DB->ForSql($workflowId)."' "
-			);
+			self::deletePermissions($workflowId);
 
 			foreach ($arStatePermissions as $permission => $arObjects)
 			{
 				foreach ($arObjects as $object)
 				{
-					$DB->Query(
-						"INSERT INTO b_bp_workflow_permissions (WORKFLOW_ID, OBJECT_ID, PERMISSION) ".
-						"VALUES ('".$DB->ForSql($workflowId)."', '".$DB->ForSql($object)."', '".$DB->ForSql($permission)."')"
-					);
+					self::addPermission($workflowId, $object, $permission);
 				}
 			}
 		}
@@ -612,8 +709,6 @@ class CBPStateService extends CBPRuntimeService
 
 	public function setStateParameters($workflowId, $arStateParameters = array())
 	{
-		global $DB;
-
 		$workflowId = trim($workflowId);
 		if ($workflowId == '')
 			throw new Exception("workflowId");
@@ -622,11 +717,10 @@ class CBPStateService extends CBPRuntimeService
 		if (count($arStateParameters) > 0)
 			$stateParameters = serialize($arStateParameters);
 
-		$DB->Query(
-			"UPDATE b_bp_workflow_state SET ".
-			"	STATE_PARAMETERS = ".($stateParameters <> '' ? "'".$DB->ForSql($stateParameters)."'" : "NULL").", ".
-			"	MODIFIED = ".$DB->CurrentTimeFunction()." ".
-			"WHERE ID = '".$DB->ForSql($workflowId)."' "
+		// MODIFIED is set by WorkflowStateTable::onBeforeUpdate
+		WorkflowStateTable::update(
+			$workflowId,
+			['STATE_PARAMETERS' => $stateParameters <> '' ? $stateParameters : null],
 		);
 	}
 
@@ -688,8 +782,6 @@ class CBPStateService extends CBPRuntimeService
 
 	public static function getRunningCounters($userId)
 	{
-		global $DB;
-
 		$counters = array('*' => 0);
 		$cache = \Bitrix\Main\Application::getInstance()->getManagedCache();
 		$cacheTag = self::COUNTERS_CACHE_TAG_PREFIX.$userId;
@@ -699,26 +791,25 @@ class CBPStateService extends CBPRuntimeService
 		}
 		else
 		{
-			$query =
-				"SELECT WI.MODULE_ID AS MODULE_ID, WI.ENTITY AS ENTITY, COUNT('x') AS CNT ".
-				'FROM b_bp_workflow_instance WI '.
-				'WHERE WI.STARTED_BY = '.(int)$userId.' '.
-				'GROUP BY MODULE_ID, ENTITY';
-
-			$iterator = $DB->Query($query);
-			if ($iterator)
+			$iterator = WorkflowInstanceTable::query()
+				->setSelect(['MODULE_ID', 'ENTITY', 'CNT'])
+				->registerRuntimeField(new ExpressionField('CNT', 'COUNT(*)'))
+				->where('STARTED_BY', (int)$userId)
+				->setGroup(['MODULE_ID', 'ENTITY'])
+				->exec()
+			;
+			while ($row = $iterator->fetch())
 			{
-				while ($row = $iterator->fetch())
-				{
-					$cnt = (int)$row['CNT'];
-					$counters[$row['MODULE_ID']][$row['ENTITY']] = $cnt;
-					if (!isset($counters[$row['MODULE_ID']]['*']))
-						$counters[$row['MODULE_ID']]['*'] = 0;
-					$counters[$row['MODULE_ID']]['*'] += $cnt;
-					$counters['*'] += $cnt;
-				}
-				$cache->set($cacheTag, $counters);
+				$moduleId = (string)$row['MODULE_ID'];
+				$entity = (string)$row['ENTITY'];
+				$cnt = (int)$row['CNT'];
+				$counters[$moduleId][$entity] = $cnt;
+				if (!isset($counters[$moduleId]['*']))
+					$counters[$moduleId]['*'] = 0;
+				$counters[$moduleId]['*'] += $cnt;
+				$counters['*'] += $cnt;
 			}
+			$cache->set($cacheTag, $counters);
 		}
 		return $counters;
 	}

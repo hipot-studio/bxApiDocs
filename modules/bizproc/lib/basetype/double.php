@@ -22,6 +22,28 @@ class Double extends Base
 		return FieldType::DOUBLE;
 	}
 
+	public static function mergeValue(FieldType $fieldType, array $baseValue, $appendValue): array
+	{
+		if (\CBPHelper::isEmptyValue($baseValue))
+		{
+			return (array)$appendValue;
+		}
+
+		if (!is_array($appendValue))
+		{
+			$baseValue[] = $appendValue;
+
+			return $baseValue;
+		}
+
+		if (!\CBPHelper::isAssociativeArray($baseValue) && !\CBPHelper::isAssociativeArray($appendValue))
+		{
+			return array_values(array_merge($baseValue, $appendValue));
+		}
+
+		return $baseValue + $appendValue;
+	}
+
 	/**
 	 * Normalize single value.
 	 *
@@ -244,6 +266,10 @@ class Double extends Base
 					'parameter' => static::generateControlName($field),
 				));
 			}
+		}
+		elseif (is_int($value) || is_float($value))
+		{
+			$value = (float)$value;
 		}
 		else
 		{

@@ -64,11 +64,28 @@ final readonly class CheckInBlock
 		return new self(CheckInBlockType::LineDivider, []);
 	}
 
-	public static function map(string $imageUrl, ?string $text): self
+	public static function map(
+		string $imageUrl,
+		?string $text,
+		?CheckInMapAction $action = null,
+		?string $id = null,
+	): self
 	{
-		return new self(CheckInBlockType::Map, [
+		$data = [
 			'imageUrl' => $imageUrl,
 			'text' => $text,
-		]);
+		];
+
+		if ($action !== null)
+		{
+			$data['action'] = $action;
+		}
+
+		if ($id !== null && $id !== '')
+		{
+			$data['id'] = $id;
+		}
+
+		return new self(CheckInBlockType::Map, $data);
 	}
 }

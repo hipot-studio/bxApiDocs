@@ -144,9 +144,14 @@ class TemplateEditorProvider extends UserProvider
 		$accessCodes = static::getCandidateAccessCodes($templateId);
 		$ownAuthorId = static::getOwnScopeAuthorId($templateId);
 
-		return parent::getQuery(static::pinEmployeesOnly($options))
+		return static::getBaseUserQuery(static::pinEmployeesOnly($options))
 			->where(static::makeCandidateFilter($accessCodes, $ownAuthorId))
 		;
+	}
+
+	protected static function getBaseUserQuery(array $options): Query
+	{
+		return parent::getQuery($options);
 	}
 
 	/**

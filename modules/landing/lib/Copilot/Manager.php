@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Landing\Copilot;
 
+use Bitrix\AI\Context as AiContext;
+use Bitrix\AI\Public\Exception\CompanyQuotaUnavailableException;
+use Bitrix\AI\Public\Service\CompanyQuotaModeService;
 use Bitrix\AI\Tuning;
 use Bitrix\AiAssistant\Config;
 use Bitrix\Bitrix24\Feature;
@@ -23,7 +26,6 @@ class Manager
 	public const AI_SITES_MODE_MARKUP = 'markup';
 
 	private const OPTION_AI_SITES_ENABLED = 'landing_ai_sites_enabled';
-	private const OPTION_AI_SITE_SELECTED_ELEMENT_ENABLED = 'landing_ai_site_selected_element_enabled';
 	private const OPTION_AI_SITE_FLUX_IMAGE_ENABLED = 'landing_ai_site_flux_image_enabled';
 
 	/**
@@ -105,11 +107,6 @@ class Manager
 		return 'ai_sites_disabled_by_option';
 	}
 
-	public static function isAiSiteSelectedElementEditEnabled(): bool
-	{
-		return Option::get('landing', self::OPTION_AI_SITE_SELECTED_ELEMENT_ENABLED, 'N', '') === 'Y';
-	}
-
 	/**
 	 * Is FLUX image engine enabled for AI sites.
 	 *
@@ -129,9 +126,9 @@ class Manager
 	 *
 	 * @return bool
 	 */
-	public static function isFeatureEnabled(): bool
+	public static function isFeatureEnabled(bool $throwOnQuotaUnavailable = false): bool
 	{
-		$isEnabledByTariff = self::isFeatureEnabledByLicense();
+		$isEnabledByTariff = self::isFeatureEnabledByLicense($throwOnQuotaUnavailable);
 
 		if (
 			$isEnabledByTariff === false
@@ -151,11 +148,25 @@ class Manager
 	 *
 	 * @return bool
 	 */
-	public static function isFeatureEnabledByLicense(): bool
+	public static function isFeatureEnabledByLicense(bool $throwOnQuotaUnavailable = false): bool
 	{
 		if (Loader::includeModule('bitrix24'))
 		{
-			if (Loader::includeModule('rest') && Client::isSubscriptionAccess())
+			try
+			{
+				$usesCompanyQuota = self::usesCompanyQuota();
+			}
+			catch (CompanyQuotaUnavailableException $exception)
+			{
+				if ($throwOnQuotaUnavailable)
+				{
+					throw $exception;
+				}
+
+				return false;
+			}
+
+			if (!$usesCompanyQuota && static::isMarketSubscriptionGateUsed())
 			{
 				if (Client::isSubscriptionAvailable())
 				{
@@ -169,6 +180,22 @@ class Manager
 		}
 
 		return true;
+	}
+
+	public static function usesCompanyQuota(): bool
+	{
+		return Loader::includeModule('ai')
+			&& class_exists(CompanyQuotaModeService::class)
+			&& CompanyQuotaModeService::getInstance()->isEffective(new AiContext('landing', 'landing_site_copilot_text'))
+		;
+	}
+
+	public static function usesPersonalQuota(): bool
+	{
+		return Loader::includeModule('ai')
+			&& method_exists(CompanyQuotaModeService::class, 'isLandingPersonalQuotaEnabled')
+			&& CompanyQuotaModeService::isLandingPersonalQuotaEnabled()
+		;
 	}
 
 	/**
@@ -195,12 +222,24 @@ class Manager
 	 */
 	public static function getLimitSliderCode(): string
 	{
-		if (Loader::includeModule('rest') && Client::isSubscriptionAccess())
+		try
 		{
-			return Landing\Copilot\Connector\AI\Type\SliderCode::MarketTrial->value;
+			if (!static::usesCompanyQuota() && static::isMarketSubscriptionGateUsed())
+			{
+				return Landing\Copilot\Connector\AI\Type\SliderCode::MarketTrial->value;
+			}
+		}
+		catch (CompanyQuotaUnavailableException)
+		{
+			// A temporary failure does not make a Market subscription the access gate.
 		}
 
 		return Landing\Copilot\Connector\AI\Type\SliderCode::Copilot->value;
+	}
+
+	protected static function isMarketSubscriptionGateUsed(): bool
+	{
+		return Loader::includeModule('rest') && Client::isSubscriptionAccess();
 	}
 
 	/**

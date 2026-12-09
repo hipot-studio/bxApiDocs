@@ -4,6 +4,9 @@ namespace Bitrix\Tasks\Scrum\Checklist;
 use Bitrix\Tasks\CheckList\CheckListFacade;
 use Bitrix\Tasks\Scrum\Internal\ItemChecklistTable;
 use Bitrix\Tasks\Scrum\Internal\ItemChecklistTreeTable;
+use Bitrix\Tasks\Scrum\Service\DefinitionOfDoneService;
+use Bitrix\Tasks\Scrum\Service\ItemService;
+use Bitrix\Tasks\Util\Result;
 
 class ItemChecklistFacade extends CheckListFacade
 {
@@ -77,6 +80,28 @@ class ItemChecklistFacade extends CheckListFacade
 	public static function getCheckListMemberDataController()
 	{
 		return '';
+	}
+
+	/**
+	 * The definition of done of a task is saved only by a user who can complete or edit the task.
+	 * The access is not checked through ItemAccessController: its remove marker may remain set.
+	 *
+	 * @param int $entityId
+	 * @param int $userId
+	 * @param array $newItems
+	 * @param array $parameters
+	 * @param array|null $trustedPlan
+	 * @return Result
+	 */
+	public static function merge($entityId, $userId, $newItems, $parameters = [], ?array $trustedPlan = null)
+	{
+		$taskId = (new ItemService())->getItemById((int)$entityId)->getSourceId();
+		if ($taskId <= 0 || !(new DefinitionOfDoneService((int)$userId))->canSaveItemList($taskId))
+		{
+			return static::addErrorToResult(new Result(), 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
+		}
+
+		return parent::merge($entityId, $userId, $newItems, $parameters, $trustedPlan);
 	}
 
 	public static function getItemsForEntity($itemId, $userId)

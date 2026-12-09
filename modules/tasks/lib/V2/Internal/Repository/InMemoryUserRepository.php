@@ -12,14 +12,18 @@ class InMemoryUserRepository implements UserRepositoryInterface
 	private UserRepositoryInterface $userRepository;
 
 	protected Entity\UserCollection $cache;
+	protected Entity\UserCollection $activeCache;
+	protected array $activeLookupCache = [];
 	protected ?Entity\UserCollection $adminCache = null;
 	protected array $existenceCache = [];
 	protected array $nameCache = [];
+	protected array $timeZoneCache = [];
 
 	public function __construct(UserRepository $userRepository)
 	{
 		$this->userRepository = $userRepository;
 		$this->cache = new Entity\UserCollection();
+		$this->activeCache = new Entity\UserCollection();
 	}
 
 	public function getByIds(array $userIds): Entity\UserCollection
@@ -43,6 +47,46 @@ class InMemoryUserRepository implements UserRepositoryInterface
 		}
 
 		return $this->cache->findAllByIds($userIds);
+	}
+
+	public function getActiveByIds(array $userIds): Entity\UserCollection
+	{
+		$stored = $this->activeCache->findAllByIds($userIds);
+		$notStoredIds = array_values(array_filter(
+			$userIds,
+			fn (mixed $userId): bool => !isset($this->activeLookupCache[(int)$userId]),
+		));
+
+		if (empty($notStoredIds))
+		{
+			return $stored;
+		}
+
+		$users = $this->userRepository->getActiveByIds($notStoredIds);
+		foreach ($notStoredIds as $userId)
+		{
+			$this->activeLookupCache[(int)$userId] = true;
+		}
+
+		$this->activeCache->merge($users);
+		$this->cache->merge($users);
+		foreach ($users as $user)
+		{
+			$this->existenceCache[$user->getId()] = true;
+			$this->nameCache[$user->getId()] = $user->name;
+		}
+
+		return $this->activeCache->findAllByIds($userIds);
+	}
+
+	public function getTimeZoneId(int $userId): ?string
+	{
+		if (!array_key_exists($userId, $this->timeZoneCache))
+		{
+			$this->timeZoneCache[$userId] = $this->userRepository->getTimeZoneId($userId);
+		}
+
+		return $this->timeZoneCache[$userId];
 	}
 
 	public function getNamesByIds(array $userIds): array

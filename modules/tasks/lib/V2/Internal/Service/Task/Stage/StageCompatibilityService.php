@@ -99,6 +99,7 @@ class StageCompatibilityService
 		int $stageId,
 		int $targetGroupId,
 		?Stage $stage = null,
+		bool $requireActiveSprint = false,
 	): void
 	{
 		if ($stageId === 0)
@@ -106,7 +107,10 @@ class StageCompatibilityService
 			return;
 		}
 
-		if ($stage === null && isset($this->validationCache[$this->getValidationCacheKey($stageId, $targetGroupId)]))
+		if (
+			$stage === null
+			&& isset($this->validationCache[$this->getValidationCacheKey($stageId, $targetGroupId, $requireActiveSprint)])
+		)
 		{
 			return;
 		}
@@ -129,7 +133,7 @@ class StageCompatibilityService
 				$this->throwDifferentStages();
 			}
 
-			$this->rememberValidation($stageId, $targetGroupId);
+			$this->rememberValidation($stageId, $targetGroupId, $requireActiveSprint);
 
 			return;
 		}
@@ -139,7 +143,12 @@ class StageCompatibilityService
 			&& $this->isSprintEntityOfGroup((int)$stage->entityId, $targetGroupId)
 		)
 		{
-			$this->rememberValidation($stageId, $targetGroupId);
+			if ($requireActiveSprint && !$this->stageRepository->isActiveSprintStage($stageId, $targetGroupId))
+			{
+				$this->throwDifferentStages();
+			}
+
+			$this->rememberValidation($stageId, $targetGroupId, $requireActiveSprint);
 
 			return;
 		}
@@ -147,17 +156,17 @@ class StageCompatibilityService
 		$this->throwDifferentStages();
 	}
 
-	private function rememberValidation(int $stageId, int $targetGroupId): void
+	private function rememberValidation(int $stageId, int $targetGroupId, bool $requireActiveSprint): void
 	{
 		if ($this->validationScopeDepth > 0)
 		{
-			$this->validationCache[$this->getValidationCacheKey($stageId, $targetGroupId)] = true;
+			$this->validationCache[$this->getValidationCacheKey($stageId, $targetGroupId, $requireActiveSprint)] = true;
 		}
 	}
 
-	private function getValidationCacheKey(int $stageId, int $targetGroupId): string
+	private function getValidationCacheKey(int $stageId, int $targetGroupId, bool $requireActiveSprint): string
 	{
-		return $stageId . ':' . $targetGroupId;
+		return $stageId . ':' . $targetGroupId . ':' . (int)$requireActiveSprint;
 	}
 
 	private function isSprintEntityOfGroup(int $sprintId, int $groupId): bool

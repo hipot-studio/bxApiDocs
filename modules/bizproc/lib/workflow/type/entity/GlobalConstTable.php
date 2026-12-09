@@ -28,6 +28,7 @@ use Bitrix\Main\ORM\Event;
  */
 class GlobalConstTable extends Main\ORM\Data\DataManager
 {
+	use ConditionalGlobalFieldMutationTrait;
 	use PropertyValueSerializationTrait;
 
 	/**

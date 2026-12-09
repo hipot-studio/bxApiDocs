@@ -12,6 +12,7 @@ use Bitrix\Landing\Copilot\Generation\Type\StepStatuses;
 use Bitrix\Landing\Copilot\Model\StepsTable;
 use Bitrix\Landing\Integration\AiAssistant\AiSiteGenerationHelper;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteBindingFinalizer;
+use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteEditOrigin;
 use Bitrix\Landing\Landing;
 use Bitrix\Landing\Manager;
 use Bitrix\Main\Engine;
@@ -75,13 +76,20 @@ class Copilot extends Controller
 			return false;
 		}
 
-		return $generation->execute();
+		$executed = $generation->execute();
+		$quotaError = $generation->getCompanyQuotaError();
+		if ($quotaError !== null)
+		{
+			$this->addError(new Error($quotaError['message'], $quotaError['code'], $quotaError['customData']));
+		}
+
+		return $executed;
 	}
 
 	/**
 	 * Read current state of a CreateAiSite generation by generationId.
 	 *
-	 * @param array $payload Expected keys: generationId (int).
+	 * @param array $payload Generation ID and optional binding ID of the requesting site draft.
 	 * @return array|null
 	 */
 	public function magicSiteStatusAction(array $payload = []): ?array
@@ -96,6 +104,15 @@ class Copilot extends Controller
 		if ($generation === null)
 		{
 			return null;
+		}
+
+		if (array_key_exists('bindingId', $payload))
+		{
+			$bindingId = filter_var($payload['bindingId'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+			if ($bindingId !== CreateAiSiteState::getAiSiteBindingId($generation))
+			{
+				return null;
+			}
 		}
 
 		return $this->buildMagicSiteResponse($generation);
@@ -195,9 +212,11 @@ class Copilot extends Controller
 		$response = [
 			'success' => true,
 			'generationId' => (int)($generation->getId() ?? 0),
+			'bindingId' => CreateAiSiteState::getAiSiteBindingId($generation),
 			'finished' => $finished,
 			'error' => $error,
 			'errorMessage' => $errorMessage,
+			'companyQuotaError' => $generation->getCompanyQuotaError(),
 			'message' => $this->buildMagicSiteStateMessage($finished, $error, $currentStep, $errorMessage),
 			'siteId' => $siteId,
 			'landingId' => $landingId,
@@ -223,25 +242,36 @@ class Copilot extends Controller
 			'creationJournal' => $creationJournal,
 		];
 
-		return array_merge($response, $this->buildSiteLinks($siteId, $landingId), $extra);
+		return array_merge($response, $this->buildSiteLinks($siteId, $landingId, $generation), $extra);
 	}
 
-	private function buildSiteLinks(int $siteId, int $landingId): array
+	private function buildSiteLinks(int $siteId, int $landingId, Generation $generation): array
 	{
 		return [
-			'editorUrl' => $this->buildEditorUrl($siteId, $landingId),
+			'editorUrl' => $this->buildEditorUrl($siteId, $landingId, $generation),
 			'publicUrl' => $this->buildPublicUrl($siteId, $landingId),
 		];
 	}
 
-	private function buildEditorUrl(int $siteId, int $landingId): string
+	private function buildEditorUrl(int $siteId, int $landingId, Generation $generation): string
 	{
 		if ($siteId <= 0 || $landingId <= 0)
 		{
 			return '';
 		}
 
-		return '/sites/site/' . $siteId . '/view/' . $landingId . '/';
+		$url = new \Bitrix\Main\Web\Uri('/sites/site/' . $siteId . '/view/' . $landingId . '/');
+		$bindingId = CreateAiSiteState::getAiSiteBindingId($generation);
+		if ($generation->isFromAgentHandoff() && $bindingId > 0)
+		{
+			$url->addParams([
+				AiSiteEditOrigin::CREATED_EDITOR_URL_PARAM => AiSiteEditOrigin::signCreatedEditor(
+					$generation->getAuthorId(), $siteId, $bindingId,
+				),
+			]);
+		}
+
+		return $url->getUri();
 	}
 
 	private function buildPublicUrl(int $siteId, int $landingId): string

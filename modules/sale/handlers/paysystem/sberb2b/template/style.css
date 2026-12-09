@@ -1,0 +1,24 @@
+.sale-paysystem-sberb2b__qr {
+	display: inline-block;
+	margin: 12px 0 4px;
+	padding: 12px;
+	border-radius: 12px;
+	background: #fff;
+}
+
+.sale-paysystem-sberb2b__qr-image {
+	display: block;
+	width: 220px;
+	height: 220px;
+}
+
+.sale-paysystem-sberb2b__link {
+	margin: 12px 0;
+}
+
+/* A phone cannot scan its own screen: the payer goes by the link. */
+@media (max-width: 767px) {
+	.sale-paysystem-sberb2b__qr {
+		display: none;
+	}
+}

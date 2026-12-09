@@ -272,25 +272,6 @@ class CBPSchedulerService extends CBPRuntimeService
 				'',
 				$args,
 			);
-
-			// Clean up old-style bindings where queue was embedded in the binding args
-			// (registered before this fix). Safe to call even if entries don't exist.
-			if ($schedulerTransport !== null)
-			{
-				$baseOldArgs = [$eventModule, $eventName, $entityKey, $schedulerTransport->value];
-				foreach (ResumeWorkflowQueue::cases() as $oldQueue)
-				{
-					UnRegisterModuleDependences(
-						$eventModule,
-						$eventName,
-						'bizproc',
-						'CBPSchedulerService',
-						'sendEventsWithTransport',
-						'',
-						[...$baseOldArgs, $oldQueue->value],
-					);
-				}
-			}
 		}
 	}
 
@@ -682,9 +663,10 @@ class CBPSchedulerService extends CBPRuntimeService
 		string $eventName,
 		int $delay = 0,
 		ResumeWorkflowQueue $resumeWorkflowQueue = ResumeWorkflowQueue::Legacy,
+		array $eventParameters = [],
 	): void
 	{
-		$message = new WorkflowResumeMessage($workflowId, $eventName);
+		$message = new WorkflowResumeMessage($workflowId, $eventName, $eventParameters);
 		$params = [new ItemIdParam($workflowId)];
 
 		$delay = self::calculateDelay($delay);
@@ -701,9 +683,10 @@ class CBPSchedulerService extends CBPRuntimeService
 		string $eventName,
 		int $delay = 0,
 		ResumeWorkflowQueue $resumeWorkflowQueue = ResumeWorkflowQueue::Legacy,
+		array $eventParameters = [],
 	): void
 	{
-		self::enqueueResumeWorkflow($workflowId, $eventName, $delay, $resumeWorkflowQueue);
+		self::enqueueResumeWorkflow($workflowId, $eventName, $delay, $resumeWorkflowQueue, $eventParameters);
 	}
 
 	private static function resolveResumeWorkflowQueue(?string $queueId): ResumeWorkflowQueue

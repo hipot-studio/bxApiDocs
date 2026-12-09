@@ -5,6 +5,10 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureDirectory;
+use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Localization\Loc;
+
 /**
  * @property $UserType
  * @property $UserParameter
@@ -16,7 +20,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
  * @property $SkipTimeman
  * @property $SkipTimemanReserve
  */
-class CBPGetUserActivity extends CBPActivity
+class CBPGetUserActivity extends CBPActivity implements IBPConfigurableActivity
 {
 	private const USER_TYPE_RANDOM = 'random';
 	private const USER_TYPE_BOSS = 'boss';
@@ -277,37 +281,23 @@ class CBPGetUserActivity extends CBPActivity
 	 */
 	protected static function useLeadType(): bool
 	{
-		if (!Bitrix\Main\Loader::includeModule('humanresources'))
-		{
-			return false;
-		}
+		return static::structureDirectory()->areTeamsAvailable();
+	}
 
-		return (
-			method_exists(\Bitrix\HumanResources\Config\Feature::class, 'isCrossFunctionalTeamsAvailable')
-			&& method_exists(\Bitrix\HumanResources\Public\Service\Container::class, 'getUserTeamService')
-			&& \Bitrix\HumanResources\Config\Feature::instance()->isCrossFunctionalTeamsAvailable()
-		);
+	protected static function structureDirectory(): StructureDirectory
+	{
+		return ServiceLocator::getInstance()->get(StructureDirectory::class);
 	}
 
 	private function getUserTeamHeads(int $userId, bool $skipAbsent, bool $skipTimeman): ?array
 	{
-		$service = \Bitrix\HumanResources\Public\Service\Container::getUserTeamService();
-		$chains = $service->getTeamChainsByUserId($userId);
 		$heads = [];
 
-		foreach ($chains as $collection)
+		// a chain ends by itself at the first node without the TeamHead authority, then departments follow
+		foreach (static::structureDirectory()->getTeamHeadChains($userId) as $chain)
 		{
-			foreach ($collection as $node)
+			foreach ($chain as $allTeamHeads)
 			{
-				$nodeSettings = \Bitrix\HumanResources\Service\Container::getNodeSettingsService()
-					->getBusinessProcAuthoritySettings($node->id)
-				;
-				if (!$nodeSettings->has(\Bitrix\HumanResources\Type\NodeSettingsAuthorityType::TeamHead))
-				{
-					break; // stop this chain, go to departments
-				}
-
-				$allTeamHeads = array_column(\Bitrix\HumanResources\Util\StructureHelper::getNodeHeads($node), 'id');
 				if (in_array($userId, $allTeamHeads, true))
 				{
 					continue; // user is a team lead, go to the next team
@@ -656,10 +646,197 @@ class CBPGetUserActivity extends CBPActivity
 		return array_merge($arErrors, parent::validateProperties($arTestProperties, $user));
 	}
 
+	/**
+	 * The fields of the old dialog in its order. The input is parsed by GetPropertiesDialogValues(), and
+	 * every value is answered the way the old dialog reads it from the node, so a resave through either form
+	 * writes the same properties.
+	 */
+	public static function getPropertiesMap(array $documentType, array $context = []): array
+	{
+		$userTypes = [
+			self::USER_TYPE_RANDOM => Loc::getMessage('BPARGUA_ACTIVITY_MAP_USER_TYPE_RANDOM'),
+			self::USER_TYPE_SEQUENT => Loc::getMessage('BPARGUA_ACTIVITY_MAP_USER_TYPE_SEQUENT'),
+			self::USER_TYPE_BOSS => Loc::getMessage('BPARGUA_ACTIVITY_MAP_USER_TYPE_BOSS'),
+		];
+		if (static::useLeadType())
+		{
+			$userTypes[self::USER_TYPE_LEAD] = Loc::getMessage('BPARGUA_ACTIVITY_MAP_USER_TYPE_LEAD');
+		}
+
+		$levels = [1 => Loc::getMessage('BPARGUA_ACTIVITY_MAP_MAX_LEVEL_1')];
+		for ($level = 2; $level <= 10; $level++)
+		{
+			$levels[$level] = (string)$level;
+		}
+
+		$yes = Loc::getMessage('BPARGUA_ACTIVITY_MAP_YES');
+		$no = Loc::getMessage('BPARGUA_ACTIVITY_MAP_NO');
+		$template = $context['Template'] ?? [];
+		$withoutEmptyValue = ['ShowEmptyValue' => false];
+
+		return [
+			'UserType' => [
+				'Name' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_USER_TYPE'),
+				'FieldName' => 'user_type',
+				'Type' => 'select',
+				'Options' => $userTypes,
+				'AllowSelection' => true,
+				'Settings' => $withoutEmptyValue,
+				'Getter' => self::userTypeGetter(array_keys($userTypes)),
+			],
+			'UserParameter' => [
+				'Name' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_USERS'),
+				'FieldName' => 'user_parameter',
+				'Type' => 'user',
+				'Multiple' => true,
+				'Required' => true,
+				'AllowSelection' => true,
+				'Settings' => ['NameForBoss' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_USERS_FOR_BOSS')],
+				'Getter' => self::usersGetter('UserParameter', $template, $documentType),
+			],
+			'MaxLevel' => [
+				'Name' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_MAX_LEVEL'),
+				'FieldName' => 'max_level',
+				'Type' => 'select',
+				'Options' => $levels,
+				'AllowSelection' => false,
+				'Settings' => $withoutEmptyValue,
+				'Getter' => self::levelGetter(),
+			],
+			'ReserveUserParameter' => [
+				'Name' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_RESERVE_USERS'),
+				'FieldName' => 'reserve_user_parameter',
+				'Type' => 'user',
+				'Multiple' => true,
+				'AllowSelection' => true,
+				'Getter' => self::usersGetter('ReserveUserParameter', $template, $documentType),
+			],
+			'SkipAbsent' => [
+				'Name' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_SKIP_ABSENT'),
+				'FieldName' => 'skip_absent',
+				'Type' => 'select',
+				'Options' => ['Y' => $yes, 'N' => $no],
+				'AllowSelection' => false,
+				'Settings' => $withoutEmptyValue,
+				'Getter' => self::flagGetter('SkipAbsent'),
+			],
+			'SkipAbsentReserve' => [
+				'Name' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_APPLY_TO_RESERVE'),
+				'FieldName' => 'skip_absent_reserve',
+				'Type' => 'select',
+				'Options' => ['Y' => $yes, 'N' => $no],
+				'AllowSelection' => false,
+				'Settings' => $withoutEmptyValue,
+				'Getter' => self::flagGetter('SkipAbsentReserve'),
+			],
+			'SkipTimeman' => [
+				'Name' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_SKIP_TIMEMAN'),
+				'FieldName' => 'skip_timeman',
+				'Type' => 'select',
+				'Options' => ['N' => $no, 'Y' => $yes],
+				'AllowSelection' => false,
+				'Settings' => $withoutEmptyValue,
+				'Getter' => self::flagGetter('SkipTimeman'),
+			],
+			'SkipTimemanReserve' => [
+				'Name' => Loc::getMessage('BPARGUA_ACTIVITY_MAP_APPLY_TO_RESERVE'),
+				'FieldName' => 'skip_timeman_reserve',
+				'Type' => 'select',
+				'Options' => ['Y' => $yes, 'N' => $no],
+				'AllowSelection' => false,
+				'Settings' => $withoutEmptyValue,
+				'Getter' => self::flagGetter('SkipTimemanReserve'),
+			],
+		];
+	}
+
+	/** A type outside the offered list is answered as the first option, the one the old dialog shows for it. */
+	private static function userTypeGetter(array $offeredTypes): Closure
+	{
+		return static function ($dialog, $property, $activity) use ($offeredTypes) {
+			$userType = self::savedProperties($activity)['UserType'] ?? null;
+
+			return (CBPActivity::isExpression($userType) || in_array($userType, $offeredTypes, true))
+				? $userType
+				: self::USER_TYPE_RANDOM
+			;
+		};
+	}
+
+	private static function usersGetter(string $propertyName, array $template, array $documentType): Closure
+	{
+		return static fn($dialog, $property, $activity) => CBPHelper::usersArrayToString(
+			self::savedProperties($activity)[$propertyName] ?? null,
+			$template,
+			$documentType,
+		);
+	}
+
+	/** The old dialog selects the option loosely equal to the saved level, and the first one when none is. */
+	private static function levelGetter(): Closure
+	{
+		return static function ($dialog, $property, $activity) {
+			$savedLevel = self::savedProperties($activity)['MaxLevel'] ?? null;
+			$level = '1';
+			for ($option = 1; $option <= 10; $option++)
+			{
+				if ($savedLevel == $option)
+				{
+					$level = (string)$option;
+				}
+			}
+
+			return $level;
+		};
+	}
+
+	private static function flagGetter(string $propertyName): Closure
+	{
+		return static fn($dialog, $property, $activity) => self::readFlags(
+			self::savedProperties($activity),
+		)[$propertyName];
+	}
+
+	/**
+	 * A flag without its key takes the default of the old dialog, which depends on the type, and a reserve mark
+	 * without its key takes the raw main flag. The work day flag is set only by `Y`, the others are cleared only
+	 * by `N`.
+	 */
+	private static function readFlags(array $properties): array
+	{
+		$userType = $properties['UserType'] ?? null;
+		$defaultSkipAbsent = ($userType === self::USER_TYPE_BOSS || $userType === self::USER_TYPE_LEAD) ? 'N' : 'Y';
+
+		$skipAbsent = array_key_exists('SkipAbsent', $properties) ? $properties['SkipAbsent'] : $defaultSkipAbsent;
+		$skipAbsentReserve = array_key_exists('SkipAbsentReserve', $properties)
+			? $properties['SkipAbsentReserve']
+			: $skipAbsent
+		;
+		$skipTimeman = array_key_exists('SkipTimeman', $properties) ? $properties['SkipTimeman'] : 'N';
+		$skipTimemanReserve = array_key_exists('SkipTimemanReserve', $properties)
+			? $properties['SkipTimemanReserve']
+			: $skipTimeman
+		;
+
+		return [
+			'SkipAbsent' => $skipAbsent === 'N' ? 'N' : 'Y',
+			'SkipAbsentReserve' => $skipAbsentReserve === 'N' ? 'N' : 'Y',
+			'SkipTimeman' => $skipTimeman === 'Y' ? 'Y' : 'N',
+			'SkipTimemanReserve' => $skipTimemanReserve === 'N' ? 'N' : 'Y',
+		];
+	}
+
+	private static function savedProperties($activity): array
+	{
+		$properties = $activity['Properties'] ?? null;
+
+		return is_array($properties) ? $properties : [];
+	}
+
 	public static function getAiPassthroughSettingNames(array $documentType): array
 	{
-		// Legacy dialog activity with no getPropertiesMap(): without a passthrough the reverse round-trip would
-		// reject every persisted setting as an unknown name.
+		// The schema of every setting is written by hand in .ai.php: the passthrough keeps it whole, since the
+		// described path drops the names listed here from the fields of getPropertiesMap().
 		return [
 			'UserType',
 			'MaxLevel',

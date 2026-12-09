@@ -10,11 +10,15 @@ use Bitrix\Bizproc\Api\Request\TemplateFragmentService\CreateFragmentRequest;
 use Bitrix\Bizproc\Api\Request\TemplateFragmentService\DeleteFragmentRequest;
 use Bitrix\Bizproc\Api\Request\TemplateFragmentService\GetFragmentsRequest;
 use Bitrix\Bizproc\Api\Request\TemplateFragmentService\PrepareInsertRequest;
+use Bitrix\Bizproc\Api\Request\TemplateFragmentService\PrepareStockInsertRequest;
 use Bitrix\Bizproc\Api\Request\TemplateFragmentService\UpdateFragmentRequest;
 use Bitrix\Bizproc\Api\Response\TemplateFragmentService\CreateFragmentResponse;
 use Bitrix\Bizproc\Api\Response\TemplateFragmentService\GetFragmentsResponse;
+use Bitrix\Bizproc\Api\Response\TemplateFragmentService\GetStockFragmentsResponse;
 use Bitrix\Bizproc\Api\Response\TemplateFragmentService\PrepareInsertResponse;
+use Bitrix\Bizproc\Api\Response\TemplateFragmentService\PrepareStockInsertResponse;
 use Bitrix\Bizproc\Api\Response\TemplateFragmentService\UpdateFragmentResponse;
+use Bitrix\Bizproc\Public\Entity\Document\Workflow;
 use Bitrix\Bizproc\Result;
 use Bitrix\Bizproc\Workflow\Template\Fragment\ApplicabilityFilter;
 use Bitrix\Bizproc\Workflow\Template\Fragment\Entity\TemplateFragmentTable;
@@ -25,7 +29,12 @@ use Bitrix\Bizproc\Workflow\Template\Fragment\FragmentGraph;
 use Bitrix\Bizproc\Workflow\Template\Fragment\Limits;
 use Bitrix\Bizproc\Workflow\Template\Fragment\NodeTitleResolver;
 use Bitrix\Bizproc\Workflow\Template\Fragment\ReferenceRewriter;
+use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\Fragment\SettingsBarrier;
+use Bitrix\Bizproc\Workflow\Template\Fragment\Stock\StockCopyBinding;
+use Bitrix\Bizproc\Workflow\Template\Fragment\Stock\StockFragment;
+use Bitrix\Bizproc\Workflow\Template\Fragment\Stock\StockFragmentCatalog;
+use Bitrix\Bizproc\Workflow\Template\Fragment\Stock\StockFragmentPreparation;
 use Bitrix\Main\Type\DateTime;
 
 /**
@@ -101,6 +110,25 @@ class TemplateFragmentService
 	}
 
 	/**
+	 * The stock fragments the portal can show, in the language of the reader. They are the same for every
+	 * reader of the library: a stock fragment has no author and no row, so neither the rule of the authorship
+	 * nor the table of the library is asked.
+	 */
+	public function getStockFragments(int $userId, string $languageId): GetStockFragmentsResponse
+	{
+		$response = new GetStockFragmentsResponse();
+
+		if (!$this->access->canUseLibrary($userId))
+		{
+			$this->denyAccess($response);
+
+			return $response;
+		}
+
+		return $response->setFragments($this->stockCatalog()->listVisible($languageId));
+	}
+
+	/**
 	 * A selection of the scheme becomes a fragment. Nothing of the template is read or written: the nodes
 	 * and the links arrive with the request, and the template is named only to ask whether this person may
 	 * cut a fragment out of it.
@@ -141,8 +169,7 @@ class TemplateFragmentService
 			->setName($name)
 			->setAuthorId($request->userId)
 			->setIsShared($isShared)
-			// Every node of the fragment and not the blocks of its top level: the number is shown to the user
-			// in the library, and the codec counts it over the whole tree the ceiling is measured on.
+			// The library shows the saved top-level nodes; the codec checks the whole tree separately.
 			->setNodeCount((int)$envelope->getData()['nodeCount'])
 			->setFragment((string)$envelope->getData()['fragment'])
 			->setCreated($created)
@@ -260,38 +287,180 @@ class TemplateFragmentService
 
 		['documentType' => $sourceDocumentType, 'nodes' => $sourceNodes, 'links' => $links] = $envelope->getData();
 
-		$filter = $this->applicabilityFilter();
-		$applicable = $filter->apply($sourceNodes, $links, $request->targetDocumentType);
-		$allowed = (new SettingsBarrier(storageContext: $request->storageContext))->apply(
-			$applicable['nodes'],
-			$applicable['links'],
+		$this->prepareChain(
+			$response,
+			$sourceNodes,
+			$links,
 			$request->targetDocumentType,
 			$request->userId,
+			$request->complexNodeConnectionsAvailable,
+			new SettingsBarrier(storageContext: $request->storageContext),
 		);
+
+		return $response->setSourceDocumentType($sourceDocumentType);
+	}
+
+	/**
+	 * A stock fragment the module ships turned into something the canvas of the recipient can take (API-12).
+	 * It goes the chain of a fragment of the library with three differences, and nothing else is trusted more:
+	 * the copy gets a token of its own in the code of the storage it creates, the barrier trusts the storage
+	 * of that copy alone ({@see StockCopyBinding}), and a tool of an AI agent is left out while the editor has
+	 * no connections to attach it by. The answer adds the fields the kept wizards declare and the places to
+	 * review the package declares.
+	 *
+	 * Being stock is known by the path alone: the fragment is read from the catalog of the module by its code,
+	 * so nothing a fragment of the library carries can make it one. A code the module does not ship is a
+	 * success with an empty fragment - the client says there is nothing to insert. Nothing is written.
+	 */
+	public function prepareStockInsert(PrepareStockInsertRequest $request): PrepareStockInsertResponse
+	{
+		$response = new PrepareStockInsertResponse();
+
+		if (!$this->access->canUseLibrary($request->userId))
+		{
+			$this->denyAccess($response);
+
+			return $response;
+		}
+
+		$fragment = $this->stockCatalog()->find($request->code, $request->languageId);
+		if ($fragment === null)
+		{
+			return $response;
+		}
+
+		$copy = StockCopyBinding::issue();
+		$envelope = FragmentCodec::fromArray([
+			'FORMAT' => FragmentCodec::FORMAT,
+			'DOCUMENT_TYPE' => Workflow::getComplexType(),
+			'NODES' => $copy->apply($fragment->nodes),
+			'LINKS' => $fragment->links,
+		]);
+		if (!$envelope->isSuccess())
+		{
+			$response->addErrors($envelope->getErrors());
+
+			return $response;
+		}
+
+		['documentType' => $sourceDocumentType, 'nodes' => $sourceNodes, 'links' => $links] = $envelope->getData();
+
+		$prepared = $this->prepareChain(
+			$response,
+			$sourceNodes,
+			$links,
+			$request->targetDocumentType,
+			$request->userId,
+			$request->complexNodeConnectionsAvailable,
+			new SettingsBarrier(stockCopy: $copy),
+			$fragment,
+		);
+
+		return $response
+			->setSourceDocumentType($sourceDocumentType)
+			->setConstants(StockFragmentPreparation::wizardConstants($prepared['nodes']))
+			->setReviewIfMissing($this->withTitles($prepared['reviewIfMissing'], $prepared['nodes']))
+		;
+	}
+
+	/**
+	 * The chain both preparations share, in its normative order: the applicability filter, the barrier of the
+	 * settings, the issuing of the names with the rewriting of the references, and the shape of the canvas
+	 * last. A stock fragment takes its own steps on the way - the tools without connections before the
+	 * barrier, the fields of its wizard and its declared review after the rewriting - and a fragment of the
+	 * library takes none of them.
+	 *
+	 * @return array{nodes: array, reviewIfMissing: list<array{nodeName: string, nodeType: string, hint: string}>}
+	 *         the nodes as they reach the canvas, under their new names, and the conditions on the scheme
+	 */
+	private function prepareChain(
+		PrepareInsertResponse $response,
+		array $sourceNodes,
+		array $links,
+		array $targetDocumentType,
+		int $userId,
+		bool $complexNodeConnectionsAvailable,
+		SettingsBarrier $barrier,
+		?StockFragment $stock = null,
+	): array
+	{
+		$filter = $this->applicabilityFilter();
+		$applicable = $filter->apply($sourceNodes, $links, $targetDocumentType);
+		$skipped = $applicable['skipped'];
+
+		if ($stock !== null)
+		{
+			$applicable = StockFragmentPreparation::skipToolsWithoutConnections(
+				$applicable['nodes'],
+				$applicable['links'],
+				$complexNodeConnectionsAvailable,
+			);
+			$skipped = array_merge($skipped, $applicable['skipped']);
+		}
+
+		$allowed = $barrier->apply($applicable['nodes'], $applicable['links'], $targetDocumentType, $userId);
+		$skipped = array_merge($skipped, $allowed['skipped']);
 		$rewritten = (new ReferenceRewriter())->rewrite($allowed['nodes'], $allowed['links']);
+
+		$unresolved = $rewritten['unresolved'];
+		$declared = ['needsReview' => [], 'reviewIfMissing' => []];
+
+		if ($stock !== null)
+		{
+			$unresolved = StockFragmentPreparation::dropStockConstantReferences(
+				$unresolved,
+				array_keys(StockFragmentPreparation::wizardConstants($rewritten['nodes'])),
+			);
+			$declared = StockFragmentPreparation::review(
+				$stock->review,
+				self::renamedTopLevel($allowed['nodes'], $rewritten['nodes']),
+				$rewritten['nodes'],
+			);
+		}
 
 		[$blocks, $connections] = $rewritten['nodes'] === []
 			? [[], []]
 			: FragmentCodec::toNodes(
 				$rewritten['nodes'],
 				$rewritten['links'],
-				$request->complexNodeConnectionsAvailable,
+				$complexNodeConnectionsAvailable,
 				// the catalog the filter has already walked out: the shape of the canvas is resolved from the
 				// very same one the applicability of the nodes was judged by, and one request walks it once
-				$filter->catalog($request->targetDocumentType),
+				$filter->catalog($targetDocumentType),
 			)
 		;
 
-		return $response
+		$response
 			->setBlocks($blocks)
 			->setConnections($connections)
-			->setSkipped($this->describeSkipped(
-				array_merge($applicable['skipped'], $allowed['skipped']),
-				$sourceNodes,
-			))
-			->setNeedsReview($this->describeReview($rewritten['unresolved'], $rewritten['nodes']))
-			->setSourceDocumentType($sourceDocumentType)
+			->setSkipped($this->describeSkipped($skipped, $sourceNodes))
+			->setNeedsReview($this->describeReview($unresolved, $rewritten['nodes'], $declared['needsReview']))
 		;
+
+		return ['nodes' => $rewritten['nodes'], 'reviewIfMissing' => $declared['reviewIfMissing']];
+	}
+
+	/**
+	 * The new name of every node of the top level, by its old one. The rewriting keeps the order and the
+	 * number of the nodes it is handed, so the two lists answer each other position by position.
+	 *
+	 * @return array<string, string>
+	 */
+	private static function renamedTopLevel(array $before, array $after): array
+	{
+		$renamed = [];
+
+		foreach (array_values($before) as $index => $node)
+		{
+			$oldName = (string)($node[NodesToTemplate::ELEMENT_NAME] ?? '');
+			$newName = (string)($after[$index][NodesToTemplate::ELEMENT_NAME] ?? '');
+			if ($oldName !== '' && $newName !== '')
+			{
+				$renamed[$oldName] = $newName;
+			}
+		}
+
+		return $renamed;
 	}
 
 	/**
@@ -413,13 +582,17 @@ class TemplateFragmentService
 	 * Several children of one node collapse into one entry for the same reason: what the client needs is the
 	 * node to jump to, while the references themselves - the content of the hint - are all kept.
 	 *
-	 * @param list<array{nodeName: string, property: string, reference: string}> $unresolved
+	 * The places a stock fragment declares come as they are, with the code of a hint: one that falls on a node
+	 * already in the list adds its hint to that entry, so the node is still named once.
 	 *
-	 * @return list<array{nodeName: string, title: string, references: list<string>}>
+	 * @param list<array{nodeName: string, property: string, reference: string}> $unresolved
+	 * @param list<array{nodeName: string, references: list<string>, hint: string}> $declared
+	 *
+	 * @return list<array{nodeName: string, title: string, references: list<string>, hint?: string}>
 	 */
-	private function describeReview(array $unresolved, array $rewrittenNodes): array
+	private function describeReview(array $unresolved, array $rewrittenNodes, array $declared = []): array
 	{
-		if ($unresolved === [])
+		if ($unresolved === [] && $declared === [])
 		{
 			return [];
 		}
@@ -447,7 +620,53 @@ class TemplateFragmentService
 			];
 		}
 
-		return $review;
+		foreach ($declared as $entry)
+		{
+			$nodeName = (string)$entry['nodeName'];
+			$position = array_search($nodeName, array_column($review, 'nodeName'), true);
+			if ($position !== false)
+			{
+				$review[$position]['hint'] = (string)$entry['hint'];
+
+				continue;
+			}
+
+			$review[] = [
+				'nodeName' => $nodeName,
+				'title' => $titles[$nodeName] ?? '',
+				'references' => [],
+				'hint' => (string)$entry['hint'],
+			];
+		}
+
+		return array_slice($review, 0, Limits::MAX_NODES);
+	}
+
+	/**
+	 * The conditions on the scheme a stock fragment hands over to the editor, each with the title of its node.
+	 *
+	 * @param list<array{nodeName: string, nodeType: string, hint: string}> $entries
+	 *
+	 * @return list<array{nodeName: string, title: string, nodeType: string, hint: string}>
+	 */
+	private function withTitles(array $entries, array $rewrittenNodes): array
+	{
+		if ($entries === [])
+		{
+			return [];
+		}
+
+		$titles = $this->nodeTitles()->titlesOf($rewrittenNodes);
+
+		return array_map(
+			static fn(array $entry): array => [
+				'nodeName' => $entry['nodeName'],
+				'title' => $titles[$entry['nodeName']] ?? '',
+				'nodeType' => $entry['nodeType'],
+				'hint' => $entry['hint'],
+			],
+			$entries,
+		);
 	}
 
 	/**
@@ -458,6 +677,15 @@ class TemplateFragmentService
 	protected function applicabilityFilter(): ApplicabilityFilter
 	{
 		return new ApplicabilityFilter();
+	}
+
+	/**
+	 * The catalog is reached through a seam of its own for the same reason the filter is: which packages the
+	 * module ships and which nodes the portal has is external state a test settles.
+	 */
+	protected function stockCatalog(): StockFragmentCatalog
+	{
+		return new StockFragmentCatalog();
 	}
 
 	private function nodeTitles(): NodeTitleResolver

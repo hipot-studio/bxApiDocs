@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\StaffTrackMobile\Infrastructure\Controllers\CheckIn;
 
+use Bitrix\Main\Config;
 use Bitrix\Main\Engine\ActionFilter\CloseSession;
 use Bitrix\Main\Error;
 use Bitrix\Main\Request;
@@ -78,7 +79,7 @@ final class Presence extends Base
 		$withIndexAge = false,
 	): ?array
 	{
-		if (!(new PresenceListFeature())->isEnabled())
+		if (!Config\Feature::isEnabled(PresenceListFeature::class))
 		{
 			$this->addError(new Error(
 				'The presence list is switched off on the portal',

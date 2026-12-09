@@ -2,13 +2,30 @@
 
 namespace Bitrix\Bizproc\UI;
 
+use Bitrix\Bizproc\Internal\Service\TaskSuggestion\TaskSimilarityHasher;
+use Bitrix\Bizproc\Workflow\WorkflowState;
 use Bitrix\Main\Type\DateTime;
-use Bitrix\Main\Web\Json;
 
 class WorkflowUserGridView extends WorkflowUserView
 {
+	private const APPROVE_ACTIVITY = 'ApproveActivity';
+
 	protected array $usedColumns = ['PROCESS', 'MODIFIED', 'TASK_PROGRESS', 'SUMMARY', 'TASK'];
 	protected ?DateTime $modified = null;
+
+	/**
+	 * Whether automatic approval applies to the process of this row: the chain of the person has a rule
+	 * for its type of document. Costs queries of its own, so the list counts it for the whole page at
+	 * once and hands the answer of each row over here.
+	 */
+	protected bool $isAutoApprovalAvailable = false;
+
+	public function __construct(WorkflowState $workflow, int $userId, bool $isAutoApprovalAvailable = false)
+	{
+		parent::__construct($workflow, $userId);
+
+		$this->isAutoApprovalAvailable = $isAutoApprovalAvailable;
+	}
 
 	public function setUsedColumns(array $columns): static
 	{
@@ -29,6 +46,7 @@ class WorkflowUserGridView extends WorkflowUserView
 	 *     workflowId: string,
 	 *     userId: int,
 	 *     isCompleted: bool,
+	 *     isAutoProcessed: bool,
 	 *     task: ?array,
 	 *     document: array{
 	 *         url: ?string,
@@ -56,6 +74,7 @@ class WorkflowUserGridView extends WorkflowUserView
 			'workflowId' => $this->getId(),
 			'userId' => $this->userId,
 			'isCompleted' => $this->getIsCompleted(),
+			'isAutoProcessed' => $this->isAutoProcessed(),
 			'task' => $this->getFirstRunningTask(),
 			'document' => $this->getDocumentNameAndUrl(),
 			'startedById' => $this->getAuthorId(),
@@ -121,11 +140,37 @@ class WorkflowUserGridView extends WorkflowUserView
 		return $data;
 	}
 
+	/**
+	 * Whether the approval tasks of this process are the ones the automation takes on. The mark means
+	 * that the automation applies, not that it has already decided anything: it stands while the process
+	 * runs and an approval task of it waits for the person, and goes as soon as either of the two ends.
+	 *
+	 * Costs no query of its own: the tasks of the person and the state of the process are read for the
+	 * row anyway.
+	 */
+	public function isAutoProcessed(): bool
+	{
+		if (!$this->isAutoApprovalAvailable || $this->getIsCompleted())
+		{
+			return false;
+		}
+
+		foreach ($this->getTasks() as $task)
+		{
+			if (($task['activity'] ?? null) === self::APPROVE_ACTIVITY && ($task['isRunning'] ?? true))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	public function getDescription(): ?string
 	{
 		return \CBPViewHelper::prepareTaskDescription(
 			\CBPHelper::convertBBtoText(
-				preg_replace('|\n+|', "\n", parent::getDescription())
+				preg_replace("|\n{3,}|", "\n\n", (string)parent::getDescription())
 			)
 		);
 	}
@@ -179,51 +224,29 @@ class WorkflowUserGridView extends WorkflowUserView
 	 */
 	protected function getTaskSimilarityHash(array $task): string
 	{
-		$hashData = ['TEMPLATE_ID' => $this->workflow['WORKFLOW_TEMPLATE_ID'] ?? 0];
+		return TaskSimilarityHasher::hash(
+			$this->getRawTaskValues($task),
+			(int)($this->workflow['WORKFLOW_TEMPLATE_ID'] ?? 0),
+		);
+	}
 
-		if (isset($task['ACTIVITY_NAME']))
+	/**
+	 * The values of the row the similarity formula reads, unescaped. The server counts the same key over
+	 * the raw rows of the entity, while CDBResult::GetNext() hands the grid an escaped row and keeps the
+	 * original under the tilde key: an ACTIVITY_NAME holding & < > " would otherwise give a key the
+	 * server never finds. A row carrying no tilde key of a field is left with the value it has.
+	 */
+	private function getRawTaskValues(array $task): array
+	{
+		foreach (['ID', 'ACTIVITY', 'ACTIVITY_NAME', 'PARAMETERS'] as $formulaField)
 		{
-			$hashData['ACTIVITY_NAME'] = $task['ACTIVITY_NAME'];
-		}
-
-		if (isset($task['ACTIVITY']) && $task['ACTIVITY'] === 'HandleExternalEventActivity')
-		{
-			$hashData['TASK_ID'] = $task['ID'];
-		}
-
-		$parameters = $task['PARAMETERS'] ?? null;
-
-		if (is_array($parameters))
-		{
-			if (isset($parameters['ShowComment']))
+			if (isset($task['~' . $formulaField]))
 			{
-				$hashData['ShowComment'] = $parameters['ShowComment'];
-			}
-
-			if (isset($parameters['REQUEST']))
-			{
-				$hashData['REQUEST'] = $parameters['REQUEST'];
-				if (is_array($parameters['REQUEST']))
-				{
-					foreach ($parameters['REQUEST'] as $property)
-					{
-						// a template built outside the designer may hold a REQUEST element of any shape
-						$propertyType = (is_array($property) || $property instanceof \ArrayAccess)
-							? ($property['Type'] ?? null)
-							: null
-						;
-						if ($propertyType === 'file' || $propertyType === 'S:DiskFile')
-						{
-							$hashData['TASK_ID'] = $task['ID'];
-
-							break;
-						}
-					}
-				}
+				$task[$formulaField] = $task['~' . $formulaField];
 			}
 		}
 
-		return md5(Json::encode($hashData));
+		return $task;
 	}
 
 	protected function getTaskControls(array $task): array

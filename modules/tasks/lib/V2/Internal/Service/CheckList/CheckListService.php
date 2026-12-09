@@ -4,9 +4,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Internal\Service\CheckList;
 
+use Bitrix\Main;
+use Bitrix\Main\AccessDeniedException;
+use Bitrix\Main\Validation\ValidationError;
+use Bitrix\Main\Validation\ValidationException;
+use Bitrix\Tasks\Access\ChecklistMutationAccessChecker;
 use Bitrix\Tasks\CheckList\Decorator\CheckListMemberDecorator;
+use Bitrix\Tasks\CheckList\Exception\CheckListException;
 use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
+use Bitrix\Tasks\CheckList\Task\TaskCheckListTree;
 use Bitrix\Tasks\Exception;
+use Bitrix\Tasks\Util;
 use Bitrix\Tasks\V2\Internal\Exception\CheckList\CheckListConflictException;
 use Bitrix\Tasks\V2\Internal\Exception\CheckList\CheckListNotFoundException;
 use Bitrix\Tasks\V2\Internal\Integration\Pull\Push\Service as PullService;
@@ -18,6 +26,9 @@ use Bitrix\Tasks\V2\Internal\Repository\Mapper\CheckListMapper;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\CheckList\Prepare\Save\CheckListEntityFieldService;
 use Bitrix\Tasks\V2\Internal\Service\CheckList\Result\CheckListStatusResult;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskLink\TaskLinkFeature;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskLink\TaskLinkService;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\Validation\SavePayloadValidator;
 use Bitrix\Tasks\V2\Internal\Service\Esg\EgressInterface;
 use Bitrix\Tasks\V2\Public\Command\CheckList\SaveCheckListCommand;
 use Bitrix\Tasks\V2\Public\Provider\CheckListProvider;
@@ -36,6 +47,7 @@ class CheckListService extends BaseCheckListService
 		private readonly TaskRepositoryInterface $taskRepository,
 		private readonly CheckListRevisionService $checkListRevisionService,
 		private readonly PullService $pullService,
+		private readonly TaskLinkService $taskLinkService,
 		CheckListProvider $checkListProvider,
 		CheckListFacadeResolver $checkListFacadeResolver,
 		Logger $logger,
@@ -89,6 +101,16 @@ class CheckListService extends BaseCheckListService
 				? $facade::runDeferred($taskId, $userId, $taskItemsFields, $complete)
 				: $complete();
 
+		if (!$result instanceof CheckListStatusResult)
+		{
+			$errors = $result instanceof Util\Result
+				? $result->getErrors()->toArray()
+				: $result->getErrors();
+			$completionResult = new CheckListStatusResult();
+			$completionResult->addErrors($errors);
+			$result = $completionResult;
+		}
+
 		$this->saveCheckListChange($result, $userId);
 
 		return $result;
@@ -111,6 +133,13 @@ class CheckListService extends BaseCheckListService
 	public function delete(int $id, int $userId, bool $fromAi = false): void
 	{
 		$taskId = $this->checkListEntityRepository->getIdByCheckListId($id, Entity\CheckList\Type::Task);
+
+		// this channel drops one nesting level and resaves the rest, while the facade removes the subtree
+		// recursively, so the links are released by the real subtree read from the tree before the removal
+		if (TaskLinkFeature::wasEverUsed())
+		{
+			$this->taskLinkService->releaseByItemIds([$id, ...TaskCheckListTree::getChildren($id)]);
+		}
 
 		$entityCheckLists = $this->checkListRepository->getByEntity($taskId, Entity\CheckList\Type::Task);
 
@@ -242,6 +271,110 @@ class CheckListService extends BaseCheckListService
 		bool $skipNotification = false,
 		?string $baseRevision = null,
 		bool $fromAi = false,
+		bool $strictV2 = false,
+	): SaveCheckListResult
+	{
+		if ($strictV2)
+		{
+			return (new TaskCheckListMutationScope())->run(
+				$taskId,
+				fn (): SaveCheckListResult => $this->saveStrict(
+					$checklists,
+					$taskId,
+					$userId,
+					$skipNotification,
+					$baseRevision,
+					$fromAi,
+				),
+			);
+		}
+
+		return $this->savePrepared($checklists, $taskId, $userId, $skipNotification, $baseRevision, $fromAi);
+	}
+
+	private function saveStrict(
+		array $checklists,
+		int $taskId,
+		int $userId,
+		bool $skipNotification,
+		?string $baseRevision,
+		bool $fromAi,
+	): SaveCheckListResult
+	{
+		$prepared = (new SavePayloadValidator($this->fieldsService, $this->checkListMapper))
+			->validate($checklists, $taskId, strictV2: true)
+		;
+		$nodes = $this->checkListMapper->mapToNodes($prepared);
+		$planResult = TaskCheckListFacade::prepareMergePlan($taskId, $userId, $nodes->toArray());
+		if (!$planResult->isSuccess())
+		{
+			throw new ValidationException([new ValidationError('Checklist merge plan is invalid.')]);
+		}
+
+		$plan = $planResult->getData()['PLAN'];
+		$accessChecker = new ChecklistMutationAccessChecker();
+		if (!$accessChecker->check($plan['OLD_ITEMS'], $plan['FINAL_ITEMS'], $taskId, $userId))
+		{
+			throw new AccessDeniedException();
+		}
+
+		$revision = $this->checkListRevisionService->getRevision($taskId, Entity\CheckList\Type::Task);
+		if ($baseRevision !== null && (int)$baseRevision !== (int)$revision)
+		{
+			$existingCheckList = $this->checkListProvider->getByEntity(
+				entityId: $taskId,
+				userId: $userId,
+				type: Entity\CheckList\Type::Task,
+			);
+
+			throw new CheckListConflictException($existingCheckList, $revision);
+		}
+
+		if ($accessChecker->isUnchanged($plan['OLD_ITEMS'], $plan['FINAL_ITEMS'], $taskId))
+		{
+			$storedCheckList = $this->checkListProvider->getByEntity(
+				entityId: $taskId,
+				userId: $userId,
+				type: Entity\CheckList\Type::Task,
+				nodeIdByServerId: array_column($plan['FINAL_ITEMS'], 'NODE_ID', 'ID'),
+			);
+
+			$task = new Entity\Task(id: $taskId, checklist: $storedCheckList->toArray());
+
+			return new SaveCheckListResult($task, $revision);
+		}
+
+		try
+		{
+			return $this->savePrepared($prepared, $taskId, $userId, $skipNotification, $baseRevision, $fromAi, $plan);
+		}
+		catch (TaskCheckListMutationResultException $exception)
+		{
+			throw $this->createMergeException($exception->getResult());
+		}
+	}
+
+	/**
+	 * Reports a failed nested merge the way CheckListMemberDecorator::mergeNodes() reports a failed merge.
+	 */
+	private function createMergeException(Main\Result|Util\Result $result): CheckListException
+	{
+		$message = $result instanceof Util\Result
+			? ($result->getErrors()?->getMessages()[0] ?? null)
+			: ($result->getErrorMessages()[0] ?? null);
+		$message = is_string($message) ? $message : $message['text'] ?? null;
+
+		return new CheckListException(is_string($message) ? $message : 'Unknown error');
+	}
+
+	private function savePrepared(
+		array $checklists,
+		int $taskId,
+		int $userId,
+		bool $skipNotification,
+		?string $baseRevision,
+		bool $fromAi,
+		?array $plan = null,
 	): SaveCheckListResult
 	{
 		$taskBeforeUpdate = $this->taskRepository->getById($taskId);
@@ -283,6 +416,7 @@ class CheckListService extends BaseCheckListService
 			checklists: $checklists,
 			taskId: $taskId,
 			userId: $userId,
+			plan: $plan,
 		);
 
 		$pushCheckList = $this->pullService->isEnabled()
@@ -304,9 +438,12 @@ class CheckListService extends BaseCheckListService
 		return new SaveCheckListResult($task, $revision);
 	}
 
-	protected function saveChecklists(array $checklists, int $taskId, int $userId): Entity\Task
+	protected function saveChecklists(array $checklists, int $taskId, int $userId, ?array $plan = null): Entity\Task
 	{
-		$checklists = $this->fieldsService->prepare($checklists, $taskId, Entity\CheckList\Type::Task);
+		if ($plan === null)
+		{
+			$checklists = $this->fieldsService->prepare($checklists, $taskId, Entity\CheckList\Type::Task);
+		}
 
 		$items = $this->checkListMapper->mapToNodes($checklists);
 
@@ -314,6 +451,7 @@ class CheckListService extends BaseCheckListService
 		$nodes = $decorator->mergeNodes(
 			entityId: $taskId,
 			nodes: $items,
+			trustedPlan: $plan,
 		);
 
 		return new Entity\Task(
@@ -333,7 +471,7 @@ class CheckListService extends BaseCheckListService
 
 	private function saveCheckListChange(CheckListStatusResult $result, int $userId): void
 	{
-		if (!$result->hasChanges())
+		if (!$result->isSuccess() || !$result->hasChanges())
 		{
 			return;
 		}

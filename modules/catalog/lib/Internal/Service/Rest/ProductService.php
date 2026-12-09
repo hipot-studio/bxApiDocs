@@ -7,17 +7,16 @@ namespace Bitrix\Catalog\Internal\Service\Rest;
 use Bitrix\Catalog\Access\ActionDictionary;
 use Bitrix\Catalog\Config\State;
 use Bitrix\Catalog\Infrastructure\Rest\Dto\ProductDto;
-use Bitrix\Catalog\Infrastructure\Rest\Dto\ProductPropertyDto;
 use Bitrix\Catalog\Infrastructure\Rest\Support\ApplicationErrors;
 use Bitrix\Catalog\Infrastructure\Rest\Support\FilterStructureSupport;
 use Bitrix\Catalog\Infrastructure\Rest\Support\ProductFieldsMapper;
 use Bitrix\Catalog\Infrastructure\Rest\Support\SkuDeferredCalculations;
+use Bitrix\Catalog\Internal\Service\Product\ProductWriteService;
 use Bitrix\Catalog\Internal\Service\RestValidator\Entity\ProductFilterValidator;
 use Bitrix\Catalog\Internal\Service\RestValidator\Entity\ProductValidator;
 use Bitrix\Catalog\ProductTable;
 use Bitrix\Catalog\RestView;
 use Bitrix\Catalog\VatTable;
-use Bitrix\Catalog\v2\Internal\ProductInternalService;
 use Bitrix\Iblock;
 use Bitrix\Iblock\ElementTable;
 use Bitrix\Main\Application;
@@ -59,7 +58,6 @@ final class ProductService
 	private const IBLOCK_ELEMENT_EDIT = 'element_edit';
 	private const IBLOCK_ELEMENT_DELETE = 'element_delete';
 	private const IBLOCK_ELEMENT_SECTION_BIND = 'section_element_bind';
-	private const IBLOCK_EDIT = 'iblock_edit';
 
 	public function __construct(
 		private readonly AccessSupport $accessSupport,
@@ -306,6 +304,12 @@ final class ProductService
 		$groupFields = $this->splitFieldsByEntity($fields);
 		$productFields = $this->prepareProductFields($groupFields['productFields']);
 		$propertyFields = $this->preparePropertyFields($groupFields['propertyFields']);
+		$check = $this->internalizeFilePropertyValues((int)$fields['IBLOCK_ID'], $propertyFields);
+		if (!$check->isSuccess())
+		{
+			return $check;
+		}
+		$propertyFields = $check->getData()['propertyFields'];
 		$elementFields = $groupFields['elementFields'];
 		$elementFieldsAdd = $propertyFields !== []
 			? array_merge($elementFields, ['PROPERTY_VALUES' => $propertyFields])
@@ -315,7 +319,7 @@ final class ProductService
 		SkuDeferredCalculations::enable();
 		try
 		{
-			$productService = new ProductInternalService(true);
+			$productService = new ProductWriteService(shouldRegisterEvents: true);
 			$conn = Application::getConnection();
 			$conn->startTransaction();
 			try
@@ -433,6 +437,12 @@ final class ProductService
 		$groupFields = $this->splitFieldsByEntity($fields);
 		$productFields = $this->prepareProductFields($groupFields['productFields']);
 		$propertyFields = $this->preparePropertyFields($groupFields['propertyFields']);
+		$check = $this->internalizeFilePropertyValues((int)$fields['IBLOCK_ID'], $propertyFields);
+		if (!$check->isSuccess())
+		{
+			return $check;
+		}
+		$propertyFields = $check->getData()['propertyFields'];
 		$elementFields = $groupFields['elementFields'];
 
 		$propertyFields = $this->fillPropertyFieldsDefaultPropertyValues($id, (int)$fields['IBLOCK_ID'], $propertyFields);
@@ -456,7 +466,7 @@ final class ProductService
 			SkuDeferredCalculations::enable();
 			try
 			{
-				$productService = new ProductInternalService(true);
+				$productService = new ProductWriteService(shouldRegisterEvents: true);
 				$conn = Application::getConnection();
 				$conn->startTransaction();
 				try
@@ -654,43 +664,6 @@ final class ProductService
 				'fileName' => $file['FILE_NAME'] ?? null,
 				'contentType' => $file['CONTENT_TYPE'] ?? null,
 				'src' => $file['SRC'] ?? null,
-			],
-		]);
-	}
-
-	public function addProperty(ProductPropertyDto $dto): Result
-	{
-		$iblockId = $dto->iblockId ?? 0;
-		$check = $this->ensureIblockModify($iblockId);
-		if (!$check->isSuccess())
-		{
-			return $check;
-		}
-
-		$iblockProperty = new CIBlockProperty();
-		$propertyFields = [
-			'ACTIVE' => 'Y',
-			'IBLOCK_ID' => $iblockId,
-			'NAME' => $dto->name ?? '',
-			'SORT' => $dto->sort ?? 100,
-			'CODE' => $dto->code ?? '',
-			'MULTIPLE' => (($dto->multiple ?? 'N') === 'Y') ? 'Y' : 'N',
-			'IS_REQUIRED' => (($dto->isRequired ?? 'N') === 'Y') ? 'Y' : 'N',
-			'SECTION_PROPERTY' => 'N',
-		];
-
-		$newId = (int)$iblockProperty->Add($propertyFields);
-		if ($newId === 0)
-		{
-			return ServiceResult::validation([
-				new Error($iblockProperty->getLastError()),
-			]);
-		}
-
-		return ServiceResult::success([
-			'item' => [
-				'id' => $newId,
-				'controlId' => 'PROPERTY_' . $newId,
 			],
 		]);
 	}
@@ -1098,6 +1071,150 @@ final class ProductService
 			{
 				$result[(int)$matches[2]] = $value;
 			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Builds the values of file properties only from FILE_DATA or REMOVE=Y, like the REST view of v2 does.
+	 * Any other key of a file array (del, old_file, tmp_name and so on) reaches CFile::SaveFile as is,
+	 * so a raw value could delete or read an arbitrary file.
+	 *
+	 * @param array<int, mixed> $propertyFields
+	 * @return Result data: propertyFields
+	 */
+	private function internalizeFilePropertyValues(int $iblockId, array $propertyFields): Result
+	{
+		$filePropertyIds = $this->getFilePropertyIds($iblockId, array_keys($propertyFields));
+		$errors = [];
+		foreach ($filePropertyIds as $propertyId)
+		{
+			$rows = [];
+			foreach ($this->normalizeFilePropertyRows($propertyFields[$propertyId]) as $row)
+			{
+				$row = is_array($row) ? $this->upperSnakeKeys($row) : [];
+				$data = is_array($row['VALUE'] ?? null) ? $this->upperSnakeKeys($row['VALUE']) : $row;
+				$file = $this->internalizeFileValue($data);
+				if ($file === null)
+				{
+					$errors[] = new Error('Wrong file data of property ' . $propertyId);
+
+					continue;
+				}
+
+				$item = ['VALUE' => $file];
+				foreach (['VALUE_ID', 'DESCRIPTION'] as $key)
+				{
+					if (isset($row[$key]) && is_scalar($row[$key]))
+					{
+						$item[$key] = $row[$key];
+					}
+				}
+				$rows[] = $item;
+			}
+			$propertyFields[$propertyId] = $rows;
+		}
+
+		if ($errors !== [])
+		{
+			return ServiceResult::validation($errors);
+		}
+
+		return (new Result())->setData(['propertyFields' => $propertyFields]);
+	}
+
+	/**
+	 * fileData and FILE_DATA name one key; Converter can't be used, it splits upper case keys (VALUE -> V_AL_UE).
+	 */
+	private function upperSnakeKeys(array $row): array
+	{
+		$result = [];
+		foreach ($row as $key => $value)
+		{
+			if (is_string($key) && $key !== mb_strtoupper($key))
+			{
+				$key = mb_strtoupper(StringHelper::camel2snake($key));
+			}
+			$result[$key] = $value;
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Same value shapes as SimplePropertyValueValidator::normalizeValueFormat accepts.
+	 *
+	 * @return array<int|string, mixed>
+	 */
+	private function normalizeFilePropertyRows(mixed $value): array
+	{
+		if (!is_array($value))
+		{
+			return [$value];
+		}
+		if (isset($value['VALUE']) || isset($value['value']) || !array_is_list($value))
+		{
+			foreach (array_keys($value) as $key)
+			{
+				if (!is_int($key) && preg_match('/^n[0-9]+$/', $key) !== 1)
+				{
+					return [$value];
+				}
+			}
+		}
+
+		return $value;
+	}
+
+	/**
+	 * @return array|null file array for CIBlockElement, or null for a wrong value
+	 */
+	private function internalizeFileValue(array $data): ?array
+	{
+		$fileData = $data['FILE_DATA'] ?? null;
+		if (!empty($fileData))
+		{
+			$fileData = is_array($fileData) ? array_values($fileData) : [$fileData];
+			$name = count($fileData) > 1 ? (string)$fileData[0] : '';
+			$content = (string)(count($fileData) > 1 ? $fileData[1] : $fileData[0]);
+			$file = \CRestUtil::saveFile($content, $name);
+
+			return is_array($file) ? $file : null;
+		}
+
+		if (strtoupper((string)($data['REMOVE'] ?? '')) === 'Y')
+		{
+			return ['del' => 'Y'];
+		}
+
+		return null;
+	}
+
+	/**
+	 * @param array<int|string> $propertyIds
+	 * @return int[]
+	 */
+	private function getFilePropertyIds(int $iblockId, array $propertyIds): array
+	{
+		$propertyIds = array_values(array_filter(array_map('intval', $propertyIds)));
+		if ($iblockId <= 0 || $propertyIds === [])
+		{
+			return [];
+		}
+
+		$result = [];
+		$iterator = Iblock\PropertyTable::getList([
+			'select' => ['ID'],
+			'filter' => [
+				'=IBLOCK_ID' => $iblockId,
+				'@ID' => $propertyIds,
+				'=PROPERTY_TYPE' => Iblock\PropertyTable::TYPE_FILE,
+			],
+		]);
+		while ($row = $iterator->fetch())
+		{
+			$result[] = (int)$row['ID'];
 		}
 
 		return $result;
@@ -1611,22 +1728,6 @@ final class ProductService
 			: !CIBlockRights::UserHasRightTo($iblockId, $iblockId, self::IBLOCK_ELEMENT_EDIT);
 
 		if ($badBlock)
-		{
-			return ServiceResult::accessDenied();
-		}
-
-		return ServiceResult::success();
-	}
-
-	private function ensureIblockModify(int $iblockId): Result
-	{
-		$check = $this->ensureIblockExists($iblockId);
-		if (!$check->isSuccess())
-		{
-			return $check;
-		}
-
-		if (!CIBlockRights::UserHasRightTo($iblockId, $iblockId, self::IBLOCK_EDIT))
 		{
 			return ServiceResult::accessDenied();
 		}

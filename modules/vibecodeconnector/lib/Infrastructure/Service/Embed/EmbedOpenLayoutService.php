@@ -34,12 +34,12 @@ final class EmbedOpenLayoutService
 		$this->viewSwitch = new EmbedViewSwitch($settings, $coworkAdminSettings);
 	}
 
-	public function render(string $view, int $userId): string
+	public function render(string $view, int $userId, ?string $initialPrompt = null): string
 	{
-		return $this->open($view, $userId)['html'];
+		return $this->open($view, $userId, $initialPrompt)['html'];
 	}
 
-	public function open(string $view, int $userId): array
+	public function open(string $view, int $userId, ?string $initialPrompt = null): array
 	{
 		$error = $this->resolveError($view, $userId);
 		if ($error !== null)
@@ -47,7 +47,7 @@ final class EmbedOpenLayoutService
 			return $this->errorResult($error, $view);
 		}
 
-		$payload = $this->buildPayload(EmbedView::from($view), $userId);
+		$payload = $this->buildPayload(EmbedView::from($view), $userId, $initialPrompt);
 
 		return $payload === null
 			? $this->errorResult(self::ERROR_BUILD_FAILED, $view)
@@ -79,11 +79,11 @@ final class EmbedOpenLayoutService
 		return $this->guard->resolveErrorCode($embedView, $userId);
 	}
 
-	private function buildPayload(EmbedView $view, int $userId): ?SignedFormPayload
+	private function buildPayload(EmbedView $view, int $userId, ?string $initialPrompt): ?SignedFormPayload
 	{
 		try
 		{
-			return $this->payloadBuilder->build($view, $userId);
+			return $this->payloadBuilder->build($view, $userId, $initialPrompt);
 		}
 		catch (\Throwable)
 		{

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Workflow\Template\Note\Entity;
 
+use Bitrix\Bizproc\Workflow\Template\UpdateByFilterTrait;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\ORM\Fields\DatetimeField;
@@ -35,6 +36,7 @@ use Bitrix\Main\ORM\Query\Join;
 final class TemplateNoteMessageTable extends DataManager
 {
 	use DeleteByFilterTrait;
+	use UpdateByFilterTrait;
 
 	public static function getTableName(): string
 	{

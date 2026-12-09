@@ -39,6 +39,7 @@ final class CatalogItemMapper
 			deactivatedAt: $deactivatedAt,
 			createdAt: $createdAt,
 			updatedAt: $updatedAt,
+			externalApiUrl: $row['EXTERNAL_API_URL'] ?? null,
 		);
 		if (isset($row['ID']))
 		{
@@ -82,6 +83,7 @@ final class CatalogItemMapper
 			'DESCRIPTION' => $item->getDescription(),
 			'EDIT_URL' => $item->getEditUrl(),
 			'VIEW_URL' => $item->getViewUrl(),
+			'EXTERNAL_API_URL' => $item->getExternalApiUrl(),
 			'ACCESS_TYPE' => $item->getAccessType()->value,
 			'OWNER_ID' => $item->getOwnerId(),
 			'COLOR' => $item->getColor(),

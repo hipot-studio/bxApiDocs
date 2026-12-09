@@ -19,9 +19,10 @@ class AiAgentsDataProvider extends DataProvider
 	{
 		return [
 			new RestartAction($this->getSettings()),
-			new UpgradeAction($this->getSettings()),
 			new EditAction($this->getSettings()),
+			new ViewAction($this->getSettings()),
 			new ChangeOwnerAction($this->getSettings()),
+			new LeaveAction($this->getSettings()),
 			new DeleteAction($this->getSettings()),
 		];
 	}

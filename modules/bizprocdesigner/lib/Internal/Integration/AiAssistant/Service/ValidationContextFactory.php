@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service;
 
 use Bitrix\Bizproc\Internal\Service\Container as BizprocContainer;
+use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlock;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentComplexConstruction;
@@ -13,6 +14,8 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentTemplate
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\WorkflowTemplateIdentifier;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\RequestSource;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\BaselineProjection;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\BlockIdentity;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\PoolBlockMatcher;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\SetupTemplateNodeMatcher;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\ValidationContext;
 use Bitrix\BizprocDesigner\Internal\Service\Container;
@@ -72,7 +75,9 @@ use Bitrix\BizprocDesigner\Internal\Service\Container;
  *   - every activity name the RAW published template carries, at any depth -> baselinePublishedNames
  *     ({@see ValidationContext::$baselinePublishedNames}). The agent projection has no name for the child of a
  *     sub-action at all, while the runtime resolves a reference to one by name, so this reading cannot come from
- *     the converted graph the other baselines are built of.
+ *     the converted graph the other baselines are built of. The loops of a complex node are the exception: the
+ *     projection names them, so the loop names of the published graph and of the handed one join this set, and a
+ *     node after the complex node addresses `{=<loopName>:Iteration}` of a loop that lives in the draft alone.
  *
  * Three readings do NOT come from the published version, and all of them mean the same thing: the agent has to be
  * able to hand back the graph it was given. The option values of that graph -> draftOptionValues
@@ -140,6 +145,10 @@ final class ValidationContextFactory
 			? $this->resolverService->getAgentTemplate($identifier)
 			: null;
 
+		// The pools the write restores, read through the same request memo the write reads them by, so the pool the
+		// validator accepts is the very pool the write has a snapshot of.
+		$snapshotPoolIds = array_fill_keys(array_keys($this->resolverService->getBoundPools($identifier)), true);
+
 		return self::fromBaselineTemplate(
 			$publishedTemplate,
 			$identifier->documentDescription,
@@ -151,6 +160,9 @@ final class ValidationContextFactory
 			draftWizardCodes: $draftWizardCodes,
 			handedTemplate: $handedTemplate,
 			publishedNames: $publishedNames,
+			snapshotPoolIds: $snapshotPoolIds,
+			// Asked of the flag itself and for the external agent alone: Marta never authors a pool.
+			poolAuthoringAvailable: $source === RequestSource::Rest && Feature::instance()->isPoolNodeAvailable(),
 		);
 	}
 
@@ -172,6 +184,11 @@ final class ValidationContextFactory
 	 * @param array<string, true> $publishedNames every activity name the published template carries at any depth
 	 *        ({@see ValidationContext::$baselinePublishedNames}), read from the raw template rather than from its
 	 *        agent projection, which has no name for the child of a sub-action at all
+	 * @param array<string, true> $snapshotPoolIds ids of the pools the bound graph keeps a snapshot of
+	 *        ({@see AgentWorkflowResolverService::getBoundPools()}). A pool of the handed graph is carried under one
+	 *        of these ids alone; none named carries no pool
+	 * @param bool $poolAuthoringAvailable whether a pool under a new id is accepted
+	 *        ({@see ValidationContext::$poolAuthoringAvailable}); the caller answers it, so no flag is read here
 	 */
 	public static function fromBaselineTemplate(
 		?AgentTemplate $publishedTemplate,
@@ -185,6 +202,8 @@ final class ValidationContextFactory
 		array $draftWizardCodes = [],
 		?AgentTemplate $handedTemplate = null,
 		array $publishedNames = [],
+		array $snapshotPoolIds = [],
+		bool $poolAuthoringAvailable = false,
 	): ValidationContext
 	{
 		$restrictedSettings ??= new RestrictedSettingRegistry();
@@ -255,6 +274,8 @@ final class ValidationContextFactory
 			}
 		}
 
+		$handedPoolIds = self::collectPoolIds($handedTemplate ?? $publishedTemplate);
+
 		return new ValidationContext(
 			documentType: $documentType,
 			templateId: $templateId,
@@ -277,13 +298,76 @@ final class ValidationContextFactory
 			// $publishedTemplate and from nothing else: the handed graph below is the draft, and a baseline
 			// carrying it would let a graph excuse itself by what it wrote.
 			baseline: new BaselineProjection($publishedTemplate?->blocks ?? []),
-			baselinePublishedNames: $publishedNames,
+			baselinePublishedNames: $publishedNames
+				+ self::collectLoopNames($publishedTemplate)
+				+ self::collectLoopNames($handedTemplate),
 			// The handed graph under the same matching rule, kept apart from the baseline at every point of use
 			// ({@see ValidationContext::$handed}).
 			handed: new BaselineProjection($handedTemplate?->blocks ?? []),
 			handedRestrictedSettingFingerprints: $handedRestrictedSettingFingerprints,
 			handedRestrictedSettingReferences: $handedRestrictedSettingReferences,
+			// A draft carrying no block is told from no draft at all: the first is the graph the agent holds and
+			// carries nothing, the second leaves the published version as that graph
+			// ({@see ValidationContext::carriesAnotherNodeAt()}).
+			hasHandedDraft: $handedTemplate !== null,
+			// Assembled here, at the entry, so the comparison of an occupied identifier holds one activity searcher
+			// for the whole request instead of building one for every pair it judges.
+			blockIdentity: BlockIdentity::overCatalogSearcher(),
+			// Read off the same handed graph the rule of an occupied identifier judges and split by the snapshots the
+			// write restores a pool from, so the validator and the write answer "is this a pool" by one predicate.
+			handedPoolIds: array_intersect_key($handedPoolIds, $snapshotPoolIds),
+			handedUnrestorablePoolIds: array_diff_key($handedPoolIds, $snapshotPoolIds),
+			poolAuthoringAvailable: $poolAuthoringAvailable,
 		);
+	}
+
+	/**
+	 * @return array<string, true>
+	 */
+	private static function collectPoolIds(?AgentTemplate $template): array
+	{
+		$poolIds = [];
+		foreach ($template?->blocks ?? [] as $block)
+		{
+			/** @var AgentBlock $block */
+			if (PoolBlockMatcher::matches($block->type))
+			{
+				$poolIds[$block->id] = true;
+			}
+		}
+
+		return $poolIds;
+	}
+
+	/**
+	 * Names of the loops the complex nodes of a graph carry in their rules - the objects the loop variables are
+	 * addressed by. A new loop has no name until it is saved, so only a loop the server has named is here.
+	 *
+	 * @return array<string, true>
+	 */
+	private static function collectLoopNames(?AgentTemplate $template): array
+	{
+		$names = [];
+		foreach ($template?->blocks ?? [] as $block)
+		{
+			/** @var AgentBlock $block */
+			foreach ($block->rules?->portRules ?? [] as $portRuleList)
+			{
+				foreach ($portRuleList as $rule)
+				{
+					foreach ($rule->constructions as $construction)
+					{
+						$name = $construction->getLoopName();
+						if ($name !== null)
+						{
+							$names[$name] = true;
+						}
+					}
+				}
+			}
+		}
+
+		return $names;
 	}
 
 	/**
@@ -325,7 +409,7 @@ final class ValidationContextFactory
 		if ($nestedDocumentType === null)
 		{
 			// No effective document type means no sub-step schema at all
-			// ({@see ComplexBlockDetailFactory::describeSubAction()}), so the nested option check never runs and a
+			// ({@see SubActionDescriber::describe()}), so the nested option check never runs and a
 			// key collected here could only ever sit unread.
 			return [];
 		}
@@ -381,7 +465,7 @@ final class ValidationContextFactory
 	 * The values of one sub-step, keyed with NO preset and with the effective document type of its host node. The
 	 * absent preset is the whole of it rather than an omission: a sub-step carries none, and its option list is a
 	 * function of its activity code and that document type alone
-	 * ({@see ComplexBlockDetailFactory::describeSubAction()}). The nested check keys its lookup exactly the same way
+	 * ({@see SubActionDescriber::describe()}). The nested check keys its lookup exactly the same way
 	 * ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\AgentComplexRulesValidator::validateNestedSettingNames()}).
 	 *
 	 * @return array<string, true>

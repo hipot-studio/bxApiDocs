@@ -4,6 +4,7 @@ namespace Bitrix\Rpa\Controller;
 
 use Bitrix\Main\Engine\Response\Converter;
 use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Rpa\Driver;
@@ -16,6 +17,7 @@ use Bitrix\Rpa\UserPermissions;
 class Stage extends Base
 {
 	const SORT_STEP = 1000;
+	public const ERROR_CODE_NEXT_STAGE_NOT_FOUND = 'RPA_STAGE_NEXT_STAGE_NOT_FOUND';
 
 	public function configureActions(): array
 	{
@@ -107,6 +109,19 @@ class Stage extends Base
 			$sort = $this->getSortByPreviousStageId($stage, $previousStageId);
 			$stage->setSort($sort);
 		}
+		$possibleNextStageIds = null;
+		if(isset($fields['POSSIBLE_NEXT_STAGES']) && $stage->getTypeId() > 0)
+		{
+			$possibleNextStageIds = $this->preparePossibleNextStageIds(
+				$stage->getType(),
+				$fields['POSSIBLE_NEXT_STAGES']
+			);
+			if($possibleNextStageIds === null)
+			{
+				$this->addError($this->getNextStageNotFoundError());
+				return null;
+			}
+		}
 		$result = $stage->save();
 		if($result->isSuccess())
 		{
@@ -124,13 +139,9 @@ class Stage extends Base
 					$this->addErrors($fieldResult->getErrors());
 				}
 			}
-			if(isset($fields['POSSIBLE_NEXT_STAGES']))
+			if($possibleNextStageIds !== null)
 			{
-				if(!is_array($fields['POSSIBLE_NEXT_STAGES']))
-				{
-					$fields['POSSIBLE_NEXT_STAGES'] = [];
-				}
-				$possibleNextStagesResult = $this->processPossibleNextStages($stage, $fields['POSSIBLE_NEXT_STAGES']);
+				$possibleNextStagesResult = $this->processPossibleNextStages($stage, $possibleNextStageIds);
 				if(!$possibleNextStagesResult->isSuccess())
 				{
 					$this->addErrors($possibleNextStagesResult->getErrors());
@@ -181,6 +192,54 @@ class Stage extends Base
 		return $fields;
 	}
 
+	/**
+	 * Returns unique ids of stages of the process, an empty list for a non-array value (clearing),
+	 * or null when at least one element is not an id of a stage of $type.
+	 */
+	protected function preparePossibleNextStageIds(\Bitrix\Rpa\Model\Type $type, mixed $value): ?array
+	{
+		if(!is_array($value))
+		{
+			return [];
+		}
+
+		$ids = [];
+		foreach($value as $id)
+		{
+			if(is_string($id) && preg_match('/^[0-9]+$/', $id))
+			{
+				$id = (int)$id;
+			}
+			if(!is_int($id) || $id <= 0 || $type->getStage($id) === null)
+			{
+				return null;
+			}
+			$ids[$id] = $id;
+		}
+
+		return array_values($ids);
+	}
+
+	/**
+	 * @return array{0: bool, 1: mixed} whether POSSIBLE_NEXT_STAGES is set and its value after the same key conversion
+	 * as in updateAction()
+	 */
+	protected function extractPossibleNextStages(array $fields): array
+	{
+		$converter = new Converter(Converter::TO_UPPER | Converter::KEYS | Converter::TO_SNAKE);
+		$fields = $converter->process($fields);
+
+		return [isset($fields['POSSIBLE_NEXT_STAGES']), $fields['POSSIBLE_NEXT_STAGES'] ?? null];
+	}
+
+	protected function getNextStageNotFoundError(): Error
+	{
+		return new Error(
+			Loc::getMessage('RPA_CONTROLLER_STAGE_NEXT_STAGE_NOT_FOUND'),
+			self::ERROR_CODE_NEXT_STAGE_NOT_FOUND
+		);
+	}
+
 	public function deleteAction(\Bitrix\Rpa\Model\Stage $stage): void
 	{
 		$stageId = $stage->getId();
@@ -200,11 +259,7 @@ class Stage extends Base
 	{
 		$result = new Result();
 
-		$currentSettings = StageToStageTable::getList([
-			'filter' => [
-				'=STAGE_ID' => $stage->getId(),
-			],
-		])->fetchAll();
+		$currentSettings = $this->getNextStageSettings($stage->getId());
 
 		$skipAdding = [];
 		foreach($currentSettings as $currentSetting)
@@ -220,7 +275,7 @@ class Stage extends Base
 			}
 			if(!$isFound)
 			{
-				StageToStageTable::delete($currentSetting['ID']);
+				$this->deleteNextStageSetting((int)$currentSetting['ID']);
 			}
 			else
 			{
@@ -232,11 +287,8 @@ class Stage extends Base
 		{
 			if(!isset($skipAdding[$id]))
 			{
-				$addResult = StageToStageTable::add([
-					'STAGE_ID' => $stage->getId(),
-					'STAGE_TO_ID' => $id,
-				]);
-				if($addResult->isSuccess())
+				$addResult = $this->addNextStageSetting($stage->getId(), (int)$id);
+				if(!$addResult->isSuccess())
 				{
 					$result->addErrors($addResult->getErrors());
 				}
@@ -244,6 +296,32 @@ class Stage extends Base
 		}
 
 		return $result;
+	}
+
+	/**
+	 * @return array rows with ID and STAGE_TO_ID
+	 */
+	protected function getNextStageSettings(int $stageId): array
+	{
+		return StageToStageTable::getList([
+			'select' => ['ID', 'STAGE_TO_ID'],
+			'filter' => [
+				'=STAGE_ID' => $stageId,
+			],
+		])->fetchAll();
+	}
+
+	protected function addNextStageSetting(int $stageId, int $stageToId): Result
+	{
+		return StageToStageTable::add([
+			'STAGE_ID' => $stageId,
+			'STAGE_TO_ID' => $stageToId,
+		]);
+	}
+
+	protected function deleteNextStageSetting(int $settingId): void
+	{
+		StageToStageTable::delete($settingId);
 	}
 
 	public function prepareData(\Bitrix\Rpa\Model\Stage $stage, bool $isFullInfo = true): array
@@ -361,8 +439,18 @@ class Stage extends Base
 		];
 	}
 
-	public function saveAllAction(\Bitrix\Rpa\Model\Type $type, array $stages): array
+	public function saveAllAction(\Bitrix\Rpa\Model\Type $type, array $stages): ?array
 	{
+		foreach($stages as $fields)
+		{
+			[$isSet, $value] = $this->extractPossibleNextStages(is_array($fields) ? $fields : []);
+			if($isSet && $this->preparePossibleNextStageIds($type, $value) === null)
+			{
+				$this->addError($this->getNextStageNotFoundError());
+				return null;
+			}
+		}
+
 		$currentStages = $type->getStages();
 		$models = [];
 		foreach($stages as $fields)

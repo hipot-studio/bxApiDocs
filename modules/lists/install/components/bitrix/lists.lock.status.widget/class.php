@@ -54,7 +54,7 @@ class ListsLockStatusWidget extends CBitrixComponent
 	{
 		$this->arResult = [];
 
-		$this->arResult["ELEMENT_NAME"] = $this->arParams["ELEMENT_NAME"];
+		$this->arResult["ELEMENT_NAME"] = $this->arParams["~ELEMENT_NAME"] ?? $this->arParams["ELEMENT_NAME"];
 
 		list($this->arResult["LOCK_STATUS"], $this->arResult["LOCKED_BY"]) = $this->getLockStatus();
 
@@ -77,7 +77,7 @@ class ListsLockStatusWidget extends CBitrixComponent
 		if ($lockedBy > 0)
 		{
 			$queryObject = CUser::getList("ID", "ASC", ["ID_EQUAL_EXACT" => $lockedBy]);
-			if ($user = $queryObject->getNext())
+			if ($user = $queryObject->fetch())
 			{
 				$lockedUserName = rtrim($user["NAME"]." ".$user["LAST_NAME"]);
 			}

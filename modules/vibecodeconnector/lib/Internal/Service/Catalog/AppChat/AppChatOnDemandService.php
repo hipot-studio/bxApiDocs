@@ -17,9 +17,21 @@ final class AppChatOnDemandService
 		private readonly AppChatMembershipService $membershipService = new AppChatMembershipService(),
 		private readonly AppChatAvailability $availability = new AppChatAvailability(),
 		private readonly CatalogUserRepository $catalogUserRepository = new CatalogUserRepository(),
+		private readonly AppChatAutoAddPolicy $autoAddPolicy = new AppChatAutoAddPolicy(),
+		private readonly AppAudienceResolver $audienceResolver = new AppAudienceResolver(),
 	) {}
 
 	public function ensureUserChatBestEffort(int $catalogItemId, int $userId): int
+	{
+		return $this->subscribeUserChatBestEffort($catalogItemId, $userId, false);
+	}
+
+	public function joinUserChatBestEffort(int $catalogItemId, int $userId): int
+	{
+		return $this->subscribeUserChatBestEffort($catalogItemId, $userId, true);
+	}
+
+	private function subscribeUserChatBestEffort(int $catalogItemId, int $userId, bool $explicit): int
 	{
 		if ($catalogItemId <= 0 || $userId <= 0 || !$this->availability->isEnabled())
 		{
@@ -36,6 +48,28 @@ final class AppChatOnDemandService
 			)
 			{
 				return 0;
+			}
+
+			if ($explicit)
+			{
+				if (
+					!$this->audienceResolver->hasAccess($item, $userId)
+					|| $this->appChatService->getValidLinkedChatId($item) <= 0
+				)
+				{
+					return 0;
+				}
+			}
+			elseif ($userId !== $item->getOwnerId())
+			{
+				$portalAutoAddEnabled = $this->autoAddPolicy->isPortalAutoAddEnabled();
+				if (
+					(!$portalAutoAddEnabled && $this->hasNoLinkedChat($item))
+					|| $this->autoAddPolicy->allowsAudience($item, $portalAutoAddEnabled) !== true
+				)
+				{
+					return 0;
+				}
 			}
 
 			$this->catalogUserRepository->forgetLeft($catalogItemId, $userId);

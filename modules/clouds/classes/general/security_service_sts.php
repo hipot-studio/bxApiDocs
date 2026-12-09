@@ -77,34 +77,13 @@ class CCloudSecurityService_STS
 		);
 
 		if (
-			is_array($response)
-			&& isset($response['GetFederationTokenResponse'])
-			&& is_array($response['GetFederationTokenResponse'])
-			&& isset($response['GetFederationTokenResponse']['#'])
-			&& is_array($response['GetFederationTokenResponse']['#'])
-			&& isset($response['GetFederationTokenResponse']['#']['GetFederationTokenResult'])
-			&& is_array($response['GetFederationTokenResponse']['#']['GetFederationTokenResult'])
-			&& isset($response['GetFederationTokenResponse']['#']['GetFederationTokenResult'][0])
-			&& is_array($response['GetFederationTokenResponse']['#']['GetFederationTokenResult'][0])
-			&& isset($response['GetFederationTokenResponse']['#']['GetFederationTokenResult'][0]['#'])
-			&& is_array($response['GetFederationTokenResponse']['#']['GetFederationTokenResult'][0]['#'])
-			&& isset($response['GetFederationTokenResponse']['#']['GetFederationTokenResult'][0]['#']['Credentials'])
+			isset($response['GetFederationTokenResponse']['#']['GetFederationTokenResult'][0]['#']['Credentials'])
 			&& is_array($response['GetFederationTokenResponse']['#']['GetFederationTokenResult'][0]['#']['Credentials'])
 		)
 		{
 			$Credentials = $response['GetFederationTokenResponse']['#']['GetFederationTokenResult'][0]['#']['Credentials'];
 
-			if (
-				isset($Credentials[0])
-				&& is_array($Credentials[0])
-				&& isset($Credentials[0]['#'])
-				&& is_array($Credentials[0]['#'])
-				&& isset($Credentials[0]['#']['SessionToken'])
-				&& is_array($Credentials[0]['#']['SessionToken'])
-				&& isset($Credentials[0]['#']['SessionToken'][0])
-				&& is_array($Credentials[0]['#']['SessionToken'][0])
-				&& isset($Credentials[0]['#']['SessionToken'][0]['#'])
-			)
+			if (isset($Credentials[0]['#']['SessionToken'][0]['#']))
 			{
 				$SessionToken = $Credentials[0]['#']['SessionToken'][0]['#'];
 			}
@@ -113,17 +92,7 @@ class CCloudSecurityService_STS
 				return 1;
 			}
 
-			if (
-				isset($Credentials[0])
-				&& is_array($Credentials[0])
-				&& isset($Credentials[0]['#'])
-				&& is_array($Credentials[0]['#'])
-				&& isset($Credentials[0]['#']['SecretAccessKey'])
-				&& is_array($Credentials[0]['#']['SecretAccessKey'])
-				&& isset($Credentials[0]['#']['SecretAccessKey'][0])
-				&& is_array($Credentials[0]['#']['SecretAccessKey'][0])
-				&& isset($Credentials[0]['#']['SecretAccessKey'][0]['#'])
-			)
+			if (isset($Credentials[0]['#']['SecretAccessKey'][0]['#']))
 			{
 				$SecretAccessKey = $Credentials[0]['#']['SecretAccessKey'][0]['#'];
 			}
@@ -132,17 +101,7 @@ class CCloudSecurityService_STS
 				return 2;
 			}
 
-			if (
-				isset($Credentials[0])
-				&& is_array($Credentials[0])
-				&& isset($Credentials[0]['#'])
-				&& is_array($Credentials[0]['#'])
-				&& isset($Credentials[0]['#']['AccessKeyId'])
-				&& is_array($Credentials[0]['#']['AccessKeyId'])
-				&& isset($Credentials[0]['#']['AccessKeyId'][0])
-				&& is_array($Credentials[0]['#']['AccessKeyId'][0])
-				&& isset($Credentials[0]['#']['AccessKeyId'][0]['#'])
-			)
+			if (isset($Credentials[0]['#']['AccessKeyId'][0]['#']))
 			{
 				$AccessKeyId = $Credentials[0]['#']['AccessKeyId'][0]['#'];
 			}
@@ -200,34 +159,13 @@ class CCloudSecurityService_STS
 		);
 
 		if (
-			is_array($response)
-			&& isset($response['AssumeRoleResponse'])
-			&& is_array($response['AssumeRoleResponse'])
-			&& isset($response['AssumeRoleResponse']['#'])
-			&& is_array($response['AssumeRoleResponse']['#'])
-			&& isset($response['AssumeRoleResponse']['#']['AssumeRoleResult'])
-			&& is_array($response['AssumeRoleResponse']['#']['AssumeRoleResult'])
-			&& isset($response['AssumeRoleResponse']['#']['AssumeRoleResult'][0])
-			&& is_array($response['AssumeRoleResponse']['#']['AssumeRoleResult'][0])
-			&& isset($response['AssumeRoleResponse']['#']['AssumeRoleResult'][0]['#'])
-			&& is_array($response['AssumeRoleResponse']['#']['AssumeRoleResult'][0]['#'])
-			&& isset($response['AssumeRoleResponse']['#']['AssumeRoleResult'][0]['#']['Credentials'])
+			isset($response['AssumeRoleResponse']['#']['AssumeRoleResult'][0]['#']['Credentials'])
 			&& is_array($response['AssumeRoleResponse']['#']['AssumeRoleResult'][0]['#']['Credentials'])
 		)
 		{
 			$Credentials = $response['AssumeRoleResponse']['#']['AssumeRoleResult'][0]['#']['Credentials'];
 
-			if (
-				isset($Credentials[0])
-				&& is_array($Credentials[0])
-				&& isset($Credentials[0]['#'])
-				&& is_array($Credentials[0]['#'])
-				&& isset($Credentials[0]['#']['SessionToken'])
-				&& is_array($Credentials[0]['#']['SessionToken'])
-				&& isset($Credentials[0]['#']['SessionToken'][0])
-				&& is_array($Credentials[0]['#']['SessionToken'][0])
-				&& isset($Credentials[0]['#']['SessionToken'][0]['#'])
-			)
+			if (isset($Credentials[0]['#']['SessionToken'][0]['#']))
 			{
 				$SessionToken = $Credentials[0]['#']['SessionToken'][0]['#'];
 			}
@@ -236,17 +174,7 @@ class CCloudSecurityService_STS
 				return 1;
 			}
 
-			if (
-				isset($Credentials[0])
-				&& is_array($Credentials[0])
-				&& isset($Credentials[0]['#'])
-				&& is_array($Credentials[0]['#'])
-				&& isset($Credentials[0]['#']['SecretAccessKey'])
-				&& is_array($Credentials[0]['#']['SecretAccessKey'])
-				&& isset($Credentials[0]['#']['SecretAccessKey'][0])
-				&& is_array($Credentials[0]['#']['SecretAccessKey'][0])
-				&& isset($Credentials[0]['#']['SecretAccessKey'][0]['#'])
-			)
+			if (isset($Credentials[0]['#']['SecretAccessKey'][0]['#']))
 			{
 				$SecretAccessKey = $Credentials[0]['#']['SecretAccessKey'][0]['#'];
 			}
@@ -255,17 +183,7 @@ class CCloudSecurityService_STS
 				return 2;
 			}
 
-			if (
-				isset($Credentials[0])
-				&& is_array($Credentials[0])
-				&& isset($Credentials[0]['#'])
-				&& is_array($Credentials[0]['#'])
-				&& isset($Credentials[0]['#']['AccessKeyId'])
-				&& is_array($Credentials[0]['#']['AccessKeyId'])
-				&& isset($Credentials[0]['#']['AccessKeyId'][0])
-				&& is_array($Credentials[0]['#']['AccessKeyId'][0])
-				&& isset($Credentials[0]['#']['AccessKeyId'][0]['#'])
-			)
+			if (isset($Credentials[0]['#']['AccessKeyId'][0]['#']))
 			{
 				$AccessKeyId = $Credentials[0]['#']['AccessKeyId'][0]['#'];
 			}

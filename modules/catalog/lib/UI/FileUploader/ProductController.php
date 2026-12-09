@@ -9,8 +9,10 @@ use Bitrix\Catalog\v2\IoC\ServiceContainer;
 use Bitrix\Iblock\PropertyTable;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\Configuration;
+use Bitrix\UI\FileUploader\UploadRequest;
 use Bitrix\UI\FileUploader\UploaderController;
 
 class ProductController extends UploaderController
@@ -106,7 +108,7 @@ class ProductController extends UploaderController
 		return array_map(static fn ($extension) => '.' . trim($extension), $imageExtensions);
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return CurrentUser::get()->canDoOperation(ActionDictionary::ACTION_STORE_VIEW);
 	}

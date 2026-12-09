@@ -16,6 +16,13 @@ class ChecklistTitleBbCodeFormatter
 		'S' => true,
 	];
 
+	public function __construct(
+		private readonly bool $preserveVisibleDelimiters = false,
+		private readonly bool $decodeStoredDelimiters = false,
+	)
+	{
+	}
+
 	public function containsUrlTag(string $sourceText, ?callable $sanitizeUrl = null): bool
 	{
 		if ($sanitizeUrl === null)
@@ -149,6 +156,20 @@ class ChecklistTitleBbCodeFormatter
 
 	public function escapeDelimiters(string $text): string
 	{
+		if ($this->preserveVisibleDelimiters)
+		{
+			if ($this->decodeStoredDelimiters)
+			{
+				// Decode editor text after parsing tags, so encoded tags remain literal.
+				$text = str_replace(['&#91;', '&#93;'], ['[', ']'], $text);
+			}
+
+			$text = preg_replace('/&(?=#(?:0*91|0*93|x0*5b|x0*5d);)/i', "&\u{200B}", $text);
+
+			// Guard both delimiters to prevent IM BBCode and Markdown links or images.
+			return preg_replace('/([\[\]])(?!\x{200B})/u', '$1' . "\u{200B}", $text);
+		}
+
 		$text = preg_replace('/&#(?:0*91|x0*5b);/i', '&amp;#91;', $text);
 		$text = preg_replace('/&#(?:0*93|x0*5d);/i', '&amp;#93;', $text);
 

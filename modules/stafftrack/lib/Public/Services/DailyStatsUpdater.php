@@ -675,6 +675,46 @@ class DailyStatsUpdater
 			return;
 		}
 
+		try
+		{
+			CheckInDailyStatsTable::add([
+				'USER_ID' => $userId,
+				'LOCAL_DATE' => $localDate,
+				...$this->summarizeDay($checkInRows),
+			]);
+		}
+		catch (DuplicateEntryException $exception)
+		{
+			// a parallel read wrote the row after the check above; the re-read goes to the master,
+			// the failed insert has already marked the table as changed in this hit
+			if ($this->findStats($userId, $localDate) === null)
+			{
+				throw $exception;
+			}
+		}
+	}
+
+	public function rewriteForUser(int $userId, array $checkInRows, Date $localDate): void
+	{
+		$stats = $this->findStats($userId, $localDate);
+		if ($stats === null)
+		{
+			if ($checkInRows !== [])
+			{
+				$this->backFillForUser($userId, $checkInRows, $localDate);
+			}
+
+			return;
+		}
+
+		CheckInDailyStatsTable::update($stats['ID'], $this->summarizeDay($checkInRows));
+	}
+
+	/**
+	 * @return array{CNT: int, HAS_OPEN_ENTER: int, LAST_CHECK_IN_ID: int, MANUAL_CNT: int}
+	 */
+	private function summarizeDay(array $checkInRows): array
+	{
 		$cnt = 0;
 		$hasOpenEnter = false;
 		$lastCheckInId = 0;
@@ -713,26 +753,12 @@ class DailyStatsUpdater
 			$hasOpenEnter = $newHasOpenEnter;
 		}
 
-		try
-		{
-			CheckInDailyStatsTable::add([
-				'USER_ID' => $userId,
-				'LOCAL_DATE' => $localDate,
-				'CNT' => $cnt,
-				'HAS_OPEN_ENTER' => $hasOpenEnter ? 1 : 0,
-				'LAST_CHECK_IN_ID' => $lastCheckInId,
-				'MANUAL_CNT' => $manualCount,
-			]);
-		}
-		catch (DuplicateEntryException $exception)
-		{
-			// a parallel read wrote the row after the check above; the re-read goes to the master,
-			// the failed insert has already marked the table as changed in this hit
-			if ($this->findStats($userId, $localDate) === null)
-			{
-				throw $exception;
-			}
-		}
+		return [
+			'CNT' => $cnt,
+			'HAS_OPEN_ENTER' => $hasOpenEnter ? 1 : 0,
+			'LAST_CHECK_IN_ID' => $lastCheckInId,
+			'MANUAL_CNT' => $manualCount,
+		];
 	}
 
 	private function findStats(int $userId, Date $localDate): ?array

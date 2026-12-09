@@ -3,6 +3,7 @@
 namespace Bitrix\Main\Grid;
 
 use Bitrix\Main\Application;
+use Bitrix\Main\Session\SessionInterface;
 
 /**
  * Class Options of main.ui.grid
@@ -26,13 +27,29 @@ class Options extends \CGridOptions
 		$this->id = $gridId;
 		parent::__construct($gridId, $filterPresets);
 
-		if (!static::isAuthorized() &&
-			isset(Application::getInstance()->getSession()["main.ui.grid.options"][$this->id]) &&
-			is_array(Application::getInstance()->getSession()["main.ui.grid.options"][$this->id]) &&
-			!empty(Application::getInstance()->getSession()["main.ui.grid.options"][$this->id]))
+		$session = static::isAuthorized() ? null : static::getAccessibleSession();
+
+		if ($session !== null &&
+			isset($session["main.ui.grid.options"][$this->id]) &&
+			is_array($session["main.ui.grid.options"][$this->id]) &&
+			!empty($session["main.ui.grid.options"][$this->id]))
 		{
-			$this->all_options = Application::getInstance()->getSession()["main.ui.grid.options"][$this->id];
+			$this->all_options = $session["main.ui.grid.options"][$this->id];
 		}
+	}
+
+
+	/**
+	 * Gets session when it can be used. Grid options may be requested outside of a web request,
+	 * for example from an agent, where the session can not be started anymore.
+	 *
+	 * @return (SessionInterface&\ArrayAccess)|null
+	 */
+	protected static function getAccessibleSession(): ?SessionInterface
+	{
+		$session = Application::getInstance()->getSession();
+
+		return $session->isAccessible() ? $session : null;
 	}
 
 
@@ -146,7 +163,12 @@ class Options extends \CGridOptions
 	 */
 	public function setExpandedRows($ids = array())
 	{
-		Application::getInstance()->getSession()["main.ui.grid"][$this->getId()]["expanded_rows"] = $ids;
+		$session = static::getAccessibleSession();
+
+		if ($session !== null)
+		{
+			$session["main.ui.grid"][$this->getId()]["expanded_rows"] = $ids;
+		}
 	}
 
 
@@ -156,7 +178,9 @@ class Options extends \CGridOptions
 	 */
 	public function getExpandedRows()
 	{
-		return Application::getInstance()->getSession()["main.ui.grid"][$this->getId()]["expanded_rows"] ?? null;
+		$session = static::getAccessibleSession();
+
+		return $session === null ? null : ($session["main.ui.grid"][$this->getId()]["expanded_rows"] ?? null);
 	}
 
 
@@ -166,7 +190,12 @@ class Options extends \CGridOptions
 	 */
 	public function setCollapsedGroups($ids = array())
 	{
-		Application::getInstance()->getSession()["main.ui.grid"][$this->getId()]["collapsed_groups"] = is_array($ids) ? $ids : array();
+		$session = static::getAccessibleSession();
+
+		if ($session !== null)
+		{
+			$session["main.ui.grid"][$this->getId()]["collapsed_groups"] = is_array($ids) ? $ids : array();
+		}
 	}
 
 
@@ -176,7 +205,9 @@ class Options extends \CGridOptions
 	 */
 	public function getCollapsedGroups()
 	{
-		return Application::getInstance()->getSession()["main.ui.grid"][$this->getId()]["collapsed_groups"] ?? null;
+		$session = static::getAccessibleSession();
+
+		return $session === null ? null : ($session["main.ui.grid"][$this->getId()]["collapsed_groups"] ?? null);
 	}
 
 
@@ -188,8 +219,7 @@ class Options extends \CGridOptions
 	{
 		$gridId = $this->getId();
 		$this->all_options["views"][$viewId] = array();
-		unset(Application::getInstance()->getSession()["main.interface.grid"][$gridId]);
-		unset(Application::getInstance()->getSession()["main.ui.grid"][$gridId]);
+		$this->clearSessionOptions($gridId);
 		$this->Save();
 		parent::__construct($gridId);
 	}
@@ -203,10 +233,25 @@ class Options extends \CGridOptions
 	{
 		$gridId = $this->getId();
 		unset($this->all_options["views"][$viewId]);
-		unset(Application::getInstance()->getSession()["main.interface.grid"][$gridId]);
-		unset(Application::getInstance()->getSession()["main.ui.grid"][$gridId]);
+		$this->clearSessionOptions($gridId);
 		$this->Save();
 		parent::__construct($gridId);
+	}
+
+
+	/**
+	 * Removes grid options stored in the session
+	 * @param string $gridId
+	 */
+	protected function clearSessionOptions($gridId): void
+	{
+		$session = static::getAccessibleSession();
+
+		if ($session !== null)
+		{
+			unset($session["main.interface.grid"][$gridId]);
+			unset($session["main.ui.grid"][$gridId]);
+		}
 	}
 
 
@@ -291,7 +336,12 @@ class Options extends \CGridOptions
 		}
 		else
 		{
-			Application::getInstance()->getSession()["main.ui.grid.options"][$gridId] = $this->all_options;
+			$session = static::getAccessibleSession();
+
+			if ($session !== null)
+			{
+				$session["main.ui.grid.options"][$gridId] = $this->all_options;
+			}
 		}
 	}
 

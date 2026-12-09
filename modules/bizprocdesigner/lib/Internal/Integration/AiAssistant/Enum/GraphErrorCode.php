@@ -41,6 +41,9 @@ enum GraphErrorCode: string
 	/** The submitted graph is larger, serialized, than is accepted in a single save. */
 	case GraphSizeLimitExceeded = 'GraphSizeLimitExceeded';
 
+	/** The blocks of the graph list more frame members in total than are accepted in a single save. */
+	case FrameMemberLimitExceeded = 'FrameMemberLimitExceeded';
+
 	/**
 	 * A connection or a complex-node rule names no port the block can be reached through: one the block does
 	 * not have, or one that is no port id at all.
@@ -60,7 +63,10 @@ enum GraphErrorCode: string
 	/** The graph carries no trigger at all, so no event can start the process. */
 	case StartTriggerMissing = 'StartTriggerMissing';
 
-	/** The membership of a frame overlay is broken: an unusable member, or a block captured without being one. */
+	/**
+	 * The membership of a frame overlay is broken: an unusable member, a block captured without being one, or
+	 * members that put the frame over a pool.
+	 */
 	case FrameMembershipViolated = 'FrameMembershipViolated';
 
 	/** Two frame overlays overlap after layout. */
@@ -177,4 +183,14 @@ enum GraphErrorCode: string
 	 * whole reason this is a class beside {@see self::GraphElementInvalid} and not the same one.
 	 */
 	case GraphElementNotAllowed = 'GraphElementNotAllowed';
+
+	/**
+	 * The identifier of the block stands in the graph the agent was handed on a node of another type or preset.
+	 * An identifier is the address of one node of one type, so a block sent under a taken one would replace the
+	 * node standing there while every connection and expression goes on addressing the name. Kept apart from
+	 * {@see self::BlockIdDuplicated}, which sends the agent looking for a second block of its own graph, and from
+	 * {@see self::GraphElementNotAllowed}, which asks for the element to be dropped or moved: the step here is to
+	 * leave that node out of the graph and add the new one under an identifier of the agent's own.
+	 */
+	case BlockIdTaken = 'BlockIdTaken';
 }

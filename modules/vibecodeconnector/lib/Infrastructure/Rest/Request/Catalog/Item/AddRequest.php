@@ -41,5 +41,7 @@ class AddRequest extends Request
 
 	public ?string $externalId;
 
+	public ?string $externalApiUrl;
+
 	public ?string $iss = null;
 }

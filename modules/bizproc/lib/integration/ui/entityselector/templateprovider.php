@@ -2,6 +2,9 @@
 
 namespace Bitrix\Bizproc\Integration\UI\EntitySelector;
 
+use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
+use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
+use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Workflow\Template\Entity\EO_WorkflowTemplate_Collection;
 use Bitrix\Bizproc\Workflow\Template\Tpl;
 use Bitrix\Bizproc\WorkflowTemplateTable;
@@ -21,6 +24,12 @@ class TemplateProvider extends BaseProvider
 	protected const TAB_ID = 'templates';
 	protected const ITEM_MODULE_ID_PREFIX = 'module:';
 	protected const ITEM_DOCUMENT_TYPE_PREFIX = 'document:';
+	/** How many editable templates a search or a type of document shows in editableNodesOnly. */
+	protected const EDITABLE_NODES_LIMIT = 100;
+	/** How many templates editableNodesOnly reads per query, the authorship is warmed up for the whole page. */
+	protected const EDITABLE_NODES_PAGE_SIZE = 100;
+	/** How many templates a search or a type of document reads at most in editableNodesOnly, a check each. */
+	protected const EDITABLE_NODES_SCAN_LIMIT = 1000;
 
 	protected ?array $complexDocumentTypesCache = null;
 
@@ -29,6 +38,8 @@ class TemplateProvider extends BaseProvider
 		parent::__construct();
 
 		$this->options['showManual'] = (isset($options['showManual']) && $options['showManual'] === true);
+		// templates of the new designer the current user may edit, whatever his right to start them
+		$this->options['editableNodesOnly'] = ($options['editableNodesOnly'] ?? false) === true;
 	}
 
 	public function isAvailable(): bool
@@ -39,7 +50,7 @@ class TemplateProvider extends BaseProvider
 	public function getItems(array $ids): array
 	{
 		$ids = array_filter(array_map('intval', $ids));
-		$templates = $this->filterTemplates($this->getTemplatesByIds($ids));
+		$templates = $this->filterVisibleTemplates($this->getTemplatesByIds($ids));
 		$currentUserId = $this->getCurrentUserId();
 		$isAdmin = $this->isUserWorkflowTemplateAdmin($currentUserId);
 
@@ -101,7 +112,7 @@ class TemplateProvider extends BaseProvider
 
 		$preselectedItems = $dialog->getPreselectedCollection()->getEntityItems(static::ENTITY_ID);
 		$ids = array_keys($preselectedItems);
-		$templates = $this->filterTemplates(
+		$templates = $this->filterVisibleTemplates(
 			$this->getTemplatesByIds(array_filter(array_map('intval', $ids)))
 		);
 
@@ -155,7 +166,7 @@ class TemplateProvider extends BaseProvider
 				$this->fillDocumentItem($dialog, $documentItem, $currentUserId);
 				$templateItem = $documentItem->getChildren()->get(static::ENTITY_ID, $template->getId());
 			}
-			$templateItem->setSort(1);
+			$templateItem?->setSort(1);
 		}
 	}
 
@@ -245,7 +256,7 @@ class TemplateProvider extends BaseProvider
 
 		if ($moduleId && $documentType && IsModuleInstalled($moduleId))
 		{
-			$templates = $this->filterTemplates($this->getTemplatesByDocumentType($moduleId, $documentType));
+			$templates = $this->getTemplatesByDocumentType($moduleId, $documentType);
 			$isAdmin = $this->isUserWorkflowTemplateAdmin($currentUserId);
 			foreach ($templates as $template)
 			{
@@ -295,7 +306,7 @@ class TemplateProvider extends BaseProvider
 				->where($this->getDefaultTemplateFilter())
 		;
 
-		return $query->exec()->fetchCollection();
+		return $this->fetchVisibleTemplates($query);
 	}
 
 	protected function getComplexDocumentTypes(string $moduleId = ''): array
@@ -345,7 +356,7 @@ class TemplateProvider extends BaseProvider
 			$query->whereLike('NAME', "%$search%");
 		}
 
-		$templates = $this->filterTemplates($query->exec()->fetchCollection());
+		$templates = $this->fetchVisibleTemplates($query);
 
 		$items = [];
 		foreach ($templates as $template)
@@ -378,6 +389,11 @@ class TemplateProvider extends BaseProvider
 			$autoExecuteFilter->where('AUTO_EXECUTE', \CBPDocumentEventType::Manual);
 		}
 
+		if ($this->isEditableNodesOnly())
+		{
+			$filter->where('TYPE', WorkflowTemplateType::Nodes->value);
+		}
+
 		return $filter->where($autoExecuteFilter);
 	}
 
@@ -386,8 +402,163 @@ class TemplateProvider extends BaseProvider
 		return $templates;
 	}
 
+	private function filterVisibleTemplates(EO_WorkflowTemplate_Collection $templates): EO_WorkflowTemplate_Collection
+	{
+		$templates = $this->filterTemplates($templates);
+		if (!$this->isEditableNodesOnly())
+		{
+			return $templates;
+		}
+
+		$userId = $this->getCurrentUserId();
+		$accessService = $this->getTemplateAccessService();
+		// without the right to edit any template no template is editable: no check per template
+		if (!$accessService->canEditTemplates($userId))
+		{
+			return new EO_WorkflowTemplate_Collection();
+		}
+
+		$this->removeNotEditableTemplates($templates, $accessService, $userId);
+
+		return $templates;
+	}
+
+	/**
+	 * Templates of a listing the user may see. The right to edit is checked per template, so in editableNodesOnly
+	 * the newest templates are read page by page until enough editable ones are found or the budget of the rows
+	 * read is spent: the limit bounds what is shown and what is checked, not the rows before the check, so the
+	 * templates of others do not hide an older template the user edits.
+	 */
+	private function fetchVisibleTemplates(Query $query): EO_WorkflowTemplate_Collection
+	{
+		if (!$this->isEditableNodesOnly())
+		{
+			return $this->filterVisibleTemplates($query->exec()->fetchCollection());
+		}
+
+		$visibleTemplates = new EO_WorkflowTemplate_Collection();
+		$userId = $this->getCurrentUserId();
+		$accessService = $this->getTemplateAccessService();
+		// without the right to edit any template no template is editable: no query and no check per template
+		if (!$accessService->canEditTemplates($userId))
+		{
+			return $visibleTemplates;
+		}
+
+		$limit = $this->getEditableNodesLimit();
+		$budget = $this->getEditableNodesScanLimit();
+		$lastId = null;
+		while ($budget > 0)
+		{
+			$pageSize = min($this->getEditableNodesPageSize(), $budget);
+			// the query itself is never run: a clone takes the page condition, the built SQL is cached per query
+			$pageQuery = (clone $query)->setOrder(['ID' => 'DESC'])->setLimit($pageSize);
+			if ($lastId !== null)
+			{
+				$pageQuery->where('ID', '<', $lastId);
+			}
+
+			$templates = $pageQuery->exec()->fetchCollection();
+			$readCount = $templates->count();
+			if ($readCount === 0)
+			{
+				break;
+			}
+
+			$budget -= $readCount;
+			$lastId = min(array_map('intval', $templates->getIdList()));
+
+			$templates = $this->filterTemplates($templates);
+			$this->warmupEditRight($templates, $accessService, $userId);
+			foreach ($templates as $template)
+			{
+				if (!$accessService->canEdit((int)$template->getId(), $userId))
+				{
+					continue;
+				}
+
+				$visibleTemplates->add($template);
+				if ($visibleTemplates->count() >= $limit)
+				{
+					return $visibleTemplates;
+				}
+			}
+
+			if ($readCount < $pageSize)
+			{
+				break;
+			}
+		}
+
+		return $visibleTemplates;
+	}
+
+	private function removeNotEditableTemplates(
+		EO_WorkflowTemplate_Collection $templates,
+		TemplateAccessService $accessService,
+		int $userId,
+	): void
+	{
+		$this->warmupEditRight($templates, $accessService, $userId);
+		foreach ($templates->getAll() as $template)
+		{
+			$templateId = (int)$template->getId();
+			if (!$accessService->canEdit($templateId, $userId))
+			{
+				$templates->removeByPrimary($templateId);
+			}
+		}
+	}
+
+	private function warmupEditRight(
+		EO_WorkflowTemplate_Collection $templates,
+		TemplateAccessService $accessService,
+		int $userId,
+	): void
+	{
+		$templateIds = array_map('intval', $templates->getIdList());
+		if ($templateIds)
+		{
+			$accessService->warmupAuthorshipForPermission(
+				$templateIds,
+				PermissionDictionary::BIZPROC_TEMPLATE_EDIT,
+				$userId,
+			);
+		}
+	}
+
+	protected function getEditableNodesLimit(): int
+	{
+		return static::EDITABLE_NODES_LIMIT;
+	}
+
+	protected function getEditableNodesPageSize(): int
+	{
+		return static::EDITABLE_NODES_PAGE_SIZE;
+	}
+
+	protected function getEditableNodesScanLimit(): int
+	{
+		return static::EDITABLE_NODES_SCAN_LIMIT;
+	}
+
+	protected function isEditableNodesOnly(): bool
+	{
+		return ($this->options['editableNodesOnly'] ?? false) === true;
+	}
+
+	protected function getTemplateAccessService(): TemplateAccessService
+	{
+		return new TemplateAccessService();
+	}
+
 	protected function canUserStartWorkflow(int $userId, array $complexDocumentType): bool
 	{
+		if ($this->isEditableNodesOnly())
+		{
+			return true;
+		}
+
 		if ($this->isUserWorkflowTemplateAdmin($userId))
 		{
 			return true;

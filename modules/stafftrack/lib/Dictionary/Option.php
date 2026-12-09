@@ -26,4 +26,10 @@ enum Option: string
 	case CHECKIN_GEO_DECLINED_COUNT = 'checkin_geo_declined_count';
 	case CHECKIN_GEO_DECLINED_AT = 'checkin_geo_declined_at';
 	case CHECKIN_HANDOFF_INTENT = 'checkin_handoff_intent';
+	case OFFICES_ONBOARDING_STAGE1_POPUP_SHOWN = 'offices_onboarding_stage1_popup_shown';
+	case OFFICES_ONBOARDING_GENERAL_AHA_SHOWN = 'offices_onboarding_general_aha_shown';
+	case OFFICES_ONBOARDING_MAP_HINT_SHOWN = 'offices_onboarding_map_hint_shown';
+	case OFFICES_ONBOARDING_TAB_AHA_SHOWN = 'offices_onboarding_tab_aha_shown';
+	case OFFICES_ONBOARDING_PROFILE_POPUP_SHOWN = 'offices_onboarding_profile_popup_shown';
+	case OFFICES_ONBOARDING_OFFICES_VISITED = 'offices_onboarding_offices_visited';
 }

@@ -191,7 +191,9 @@ class SalesCenterCashboxComponent extends CBitrixComponent implements Main\Engin
 		{
 			$page['url'] = $this->getMenuPageLink($id);
 			$page['path'] = $id.'.php';
-			$page['ATTRIBUTES']['onclick'] = 'BX.Salescenter.Cashbox.showPage(\''.$id.'\');';
+			$page['ATTRIBUTES']['href'] = htmlspecialcharsbx($page['url']);
+			$page['ATTRIBUTES']['class'] = 'salescenter-a11y-focusable';
+			$page['ATTRIBUTES']['onclick'] = 'BX.Salescenter.Cashbox.showPage(\''.$id.'\'); return false;';
 			$page['ATTRIBUTES']['id'] = 'salescenter-menu-page-'.$id;
 
 			$menu[$id] = $page;

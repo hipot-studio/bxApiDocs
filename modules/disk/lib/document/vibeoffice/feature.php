@@ -37,10 +37,23 @@ final class Feature
 	 */
 	public static function isSwitchedOffOnPortal(): bool
 	{
-		return Config\Feature\FeatureFlagTable::getByPrimary(VibeofficeFlag::class, ['select' => ['ENABLED']])
-			->fetchObject()
-			?->getEnabled() === false
-		;
+		return self::getStoredPortalSwitch() === false;
+	}
+
+	/** The explicit portal choice survives reinstalling Disk. An absent row leaves the legacy option in effect. */
+	public static function getStoredPortalSwitch(): ?bool
+	{
+		$pool = \Bitrix\Main\Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			return Config\Feature\FeatureFlagTable::getByPrimary(VibeofficeFlag::class, ['select' => ['ENABLED']])
+				->fetchObject()?->getEnabled();
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
 	}
 
 	public static function servesPortalEditing(): bool

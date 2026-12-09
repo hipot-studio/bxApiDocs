@@ -10,6 +10,7 @@ use Bitrix\Tasks\V2\Internal\EventHandler\Task\OnTaskRestored;
 
 #[ListenBy(
 	OnTaskRestored\NotifyChat::class,
+	OnTaskRestored\RebuildExpiredSoonTriggerSchedule::class,
 )]
 class OnTaskRestoredEvent
 {

@@ -2,12 +2,15 @@
 
 namespace Bitrix\Bizproc\Workflow\Task;
 
+use Bitrix\Bizproc\Workflow\Template\DeleteByFilterAndCountTrait;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DB\SqlQueryException;
 use Bitrix\Main\Entity\DataManager;
 use Bitrix\Main\Entity\DatetimeField;
 use Bitrix\Main\Entity\IntegerField;
 use Bitrix\Main\NotImplementedException;
+use Bitrix\Main\ORM\Data\DeleteResult;
+use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\ORM\Data\UpdateResult;
 use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\SystemException;
@@ -31,12 +34,27 @@ use Bitrix\Main\Type\DateTime;
  */
 class TaskUserTable extends DataManager
 {
+	use DeleteByFilterTrait;
+	// a conditional delete that counts the rows it removed; internal, called only by
+	// Internal\Repository\TaskRepository\TaskRepository, while the tasks themselves are written by CBPTaskService
+	use DeleteByFilterAndCountTrait;
+
 	/**
 	 * @return string
 	 */
 	public static function getTableName()
 	{
 		return 'b_bp_task_user';
+	}
+
+	/**
+	 * Query cache is not used for this table, so skip managed cache cleaning on every batch write.
+	 *
+	 * @return bool
+	 */
+	public static function isCacheable(): bool
+	{
+		return false;
 	}
 
 	public static function getMap()
@@ -155,6 +173,41 @@ class TaskUserTable extends DataManager
 		}
 
 		return static::update($ids[0], $update);
+	}
+
+	/**
+	 * Do not use it directly. All changes must go through CBPTaskService
+	 *
+	 * @param int $id
+	 *
+	 * @return DeleteResult
+	 * @throws \Exception
+	 */
+	public static function deleteById(int $id): DeleteResult
+	{
+		return parent::delete($id);
+	}
+
+	/**
+	 * Do not use it directly. All changes must go through CBPTaskService
+	 *
+	 * @param int $taskId
+	 * @param list<int> $userIds
+	 *
+	 * @return void
+	 * @throws ArgumentException
+	 */
+	public static function deleteByTaskUsers(int $taskId, array $userIds): void
+	{
+		if (!$userIds)
+		{
+			return;
+		}
+
+		static::deleteByFilter([
+			'=TASK_ID' => $taskId,
+			'@USER_ID' => $userIds,
+		]);
 	}
 
 	public static function getOriginalTaskUserId(int $taskId, int $userId): ?int

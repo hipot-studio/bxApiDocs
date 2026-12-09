@@ -34,9 +34,14 @@ class InMemoryTaskParameterRepository implements TaskParameterRepositoryInterfac
 			->fetchAll()
 		;
 
+		// a task without rows has to be cached too, otherwise the first getter fetches it by a query of its own
+		foreach ($missing as $id)
+		{
+			$this->cache[$id] = [];
+		}
+
 		foreach ($rows as $row)
 		{
-			$this->cache[(int)$row['TASK_ID']] ??= [];
 			$this->cache[(int)$row['TASK_ID']][(int)$row['CODE']] = $row['VALUE'];
 		}
 	}

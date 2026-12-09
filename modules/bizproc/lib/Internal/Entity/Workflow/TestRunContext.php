@@ -18,6 +18,9 @@ namespace Bitrix\Bizproc\Internal\Entity\Workflow;
  */
 final class TestRunContext
 {
+	public const PLAN_VERSION = 1;
+	public readonly array $decisions;
+
 	/**
 	 * @param string $startNodeName Name of the trigger node the run was started from.
 	 * @param array $values Outputs to publish for that node, keyed by the name of the output.
@@ -27,12 +30,69 @@ final class TestRunContext
 		public readonly string $startNodeName,
 		public readonly array $values = [],
 		public readonly array $types = [],
+		public readonly ?int $planVersion = null,
+		public readonly ?int $ownerId = null,
+		array $decisions = [],
 	)
 	{
+		$this->decisions = array_map(
+			static fn(mixed $decision): mixed => $decision instanceof
+				\Bitrix\Bizproc\Internal\Service\TestRun\Dto\ActivityDecision
+					? $decision->toArray()
+					: $decision,
+			$decisions,
+		);
+	}
+
+	/**
+	 * A copy with the given outputs put over the ones of this context; the start node, the types, the plan, the
+	 * owner and the decisions stay as they are.
+	 */
+	public function withValues(array $values): self
+	{
+		return new self(
+			$this->startNodeName,
+			array_merge($this->values, $values),
+			$this->types,
+			$this->planVersion,
+			$this->ownerId,
+			$this->decisions,
+		);
 	}
 
 	public function isStartNode(\CBPActivity $activity): bool
 	{
 		return $activity->getName() === $this->startNodeName;
+	}
+
+	public function isLegacy(): bool
+	{
+		return !isset($this->planVersion);
+	}
+
+	public function isSupportedPlan(): bool
+	{
+		return isset($this->planVersion) && $this->planVersion === self::PLAN_VERSION;
+	}
+
+	public function findDecision(array $path): ?\Bitrix\Bizproc\Internal\Service\TestRun\Dto\ActivityDecision
+	{
+		if (!$this->isSupportedPlan())
+		{
+			return null;
+		}
+
+		$decision = $this->decisions[
+			\Bitrix\Bizproc\Internal\Service\TestRun\Dto\ActivityDecision::key($path)
+		] ?? null;
+
+		if ($decision instanceof \Bitrix\Bizproc\Internal\Service\TestRun\Dto\ActivityDecision)
+		{
+			return $decision;
+		}
+
+		return is_array($decision)
+			? \Bitrix\Bizproc\Internal\Service\TestRun\Dto\ActivityDecision::fromArray($decision)
+			: null;
 	}
 }

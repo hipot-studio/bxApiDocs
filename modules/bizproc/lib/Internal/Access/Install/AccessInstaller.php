@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Access\Install;
 
+use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
 use Bitrix\Bizproc\Internal\Access\Role\RoleDictionary;
 use Bitrix\Bizproc\Internal\Container;
 use Bitrix\Bizproc\Internal\Model\PermissionTable;
@@ -12,6 +13,7 @@ use Bitrix\Bizproc\Internal\Repository\Access\AccessRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\Mapper\AccessPermissionMapper;
 use Bitrix\Bizproc\Internal\Repository\Mapper\AccessRoleMapper;
 use Bitrix\Main\Application;
+use Bitrix\Main\Config\Option;
 
 /**
  * Seeds the preset bizproc access roles WITHOUT any user relations: only `b_bp_access_role` and
@@ -19,29 +21,35 @@ use Bitrix\Main\Application;
  * automatically on release — the portal administrator keeps full access outside the matrix).
  *
  * Seeding is idempotent: a role whose name already exists is skipped, so a re-run on a dirty portal is a
- * no-op and never overwrites a matrix an administrator has already changed.
  */
 final class AccessInstaller
 {
+	private const MODULE_ID = 'bizproc';
+
+	private const MANUAL_START_SEEDED_OPTION = 'access_manual_start_seeded';
+	private const AGENT_LAUNCH_SEEDED_OPTION = 'access_agent_launch_seeded';
+
 	/**
 	 * Entry point for both delivery paths (install/index.php::InstallDB and AccessSeedStepper on update):
 	 * seeding under a lock + transaction, so concurrent passes cannot duplicate a role and a failed matrix
 	 * insert is rolled back together with the role it belongs to.
 	 */
-	public static function install(): void
+	public static function install(): bool
 	{
 		$connection = Application::getConnection();
 		$lockName = PermissionTable::getTableName();
 
 		if (!$connection->lock($lockName, 60))
 		{
-			return;
+			return false;
 		}
 
 		try
 		{
 			$connection->startTransaction();
 			self::seedDefaultRoles();
+			self::seedManualStartForPresetAdmin();
+			self::seedAgentLaunchForPresetAdmin();
 			$connection->commitTransaction();
 		}
 		catch (\Throwable $e)
@@ -54,6 +62,8 @@ final class AccessInstaller
 		{
 			$connection->unlock($lockName);
 		}
+
+		return true;
 	}
 
 	/**
@@ -95,6 +105,78 @@ final class AccessInstaller
 
 			$repository->insertPermissions($rows);
 		}
+	}
+
+	public static function seedManualStartForPresetAdmin(): void
+	{
+		if (Option::get(self::MODULE_ID, self::MANUAL_START_SEEDED_OPTION, 'N') === 'Y')
+		{
+			return;
+		}
+
+		$repository = self::getRepository();
+		$roleId = $repository->findRoleIdByName(
+			RoleDictionary::getRoleName(RoleDictionary::ROLE_BIZPROC_ADMIN),
+		);
+
+		if ($roleId !== null && !self::hasPermission($repository, $roleId, PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START))
+		{
+			$repository->insertPermissions([[
+				'ROLE_ID' => $roleId,
+				'PERMISSION_ID' => (string)PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START,
+				'VALUE' => PermissionDictionary::getDefaultPermissionValue(
+					PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START,
+				),
+			]]);
+		}
+
+		Option::set(self::MODULE_ID, self::MANUAL_START_SEEDED_OPTION, 'Y');
+	}
+
+	public static function seedAgentLaunchForPresetAdmin(): void
+	{
+		if (Option::get(self::MODULE_ID, self::AGENT_LAUNCH_SEEDED_OPTION, 'N') === 'Y')
+		{
+			return;
+		}
+
+		$repository = self::getRepository();
+		$roleId = $repository->findRoleIdByName(
+			RoleDictionary::getRoleName(RoleDictionary::ROLE_BIZPROC_ADMIN),
+		);
+
+		if (
+			$roleId !== null
+			&& !self::hasPermission($repository, $roleId, PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH)
+		)
+		{
+			$repository->insertPermissions([[
+				'ROLE_ID' => $roleId,
+				'PERMISSION_ID' => (string)PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH,
+				'VALUE' => PermissionDictionary::getDefaultPermissionValue(
+					PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH,
+				),
+			]]);
+		}
+
+		Option::set(self::MODULE_ID, self::AGENT_LAUNCH_SEEDED_OPTION, 'Y');
+	}
+
+	private static function hasPermission(
+		AccessRepositoryInterface $repository,
+		int $roleId,
+		int $permissionId,
+	): bool
+	{
+		foreach ($repository->getPermissionsByRoleId($roleId) as $permission)
+		{
+			if ((int)$permission->getPermissionId() === $permissionId)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

@@ -48,12 +48,13 @@ trait ProcessTrait
 		{
 			$filter = new Filter($gridId, [
 				'moduleId' => $params['moduleId'] ?? null,
+				'entityType' => $this->normalizeEntityType($params['entityType'] ?? null),
 			]);
 
 			$result = $this->doActionByFilter($hash, $gridId, $filter, $progressData);
 		}
 
-		if (isset($result['STATUS']) && $result['STATUS'] === 'COMPLETED')
+		if (($result['status'] ?? '') === 'COMPLETED')
 		{
 			$batchActionManager->deleteFromSession(
 				$this->getProgressSessionName(),
@@ -76,7 +77,7 @@ trait ProcessTrait
 		return $result;
 	}
 
-	protected function doActionByIds(string $hash, string $gridId, array $entityIds, array &$progressData = null): array
+	protected function doActionByIds(string $hash, string $gridId, array $entityIds, ?array &$progressData = null): array
 	{
 		if (!is_array($progressData))
 		{
@@ -110,16 +111,7 @@ trait ProcessTrait
 			{
 				$result = $this->doProcessAction($currentEntityId);
 
-				if (!$result || ($result instanceof Result && !$result->isSuccess()))
-				{
-					$message = (
-						$result instanceof Result
-							? implode(', ', $result->getErrorMessages())
-							: null
-					);
-
-					$this->addActionError($errors, $currentEntityId, $message);
-				}
+				$this->addErrorIfFailed($errors, $currentEntityId, $result);
 			}
 
 			$processedCount++;
@@ -143,7 +135,7 @@ trait ProcessTrait
 		return $resultData;
 	}
 
-	protected function doActionByFilter($hash, $gridId, Filter $filter, array &$progressData = null): array
+	protected function doActionByFilter($hash, $gridId, Filter $filter, ?array &$progressData = null): array
 	{
 		$fields = $filter->getPreparedFields();
 
@@ -189,10 +181,7 @@ trait ProcessTrait
 				$currentEntityId = $entityId;
 				$result = $this->doProcessAction($currentEntityId);
 
-				if (!$result || $result instanceof Error)
-				{
-					$this->addActionError($errors, $currentEntityId);
-				}
+				$this->addErrorIfFailed($errors, $currentEntityId, $result);
 
 				$processedCount++;
 			}
@@ -217,6 +206,31 @@ trait ProcessTrait
 		}
 
 		return $resultData;
+	}
+
+	private function normalizeEntityType(mixed $value): ?string
+	{
+		return (is_string($value) && $value !== '') ? $value : null;
+	}
+
+	private function addErrorIfFailed(array &$errors, int $currentEntityId, mixed $result): void
+	{
+		if ($result instanceof Result)
+		{
+			if ($result->isSuccess())
+			{
+				return;
+			}
+
+			$this->addActionError($errors, $currentEntityId, implode(', ', $result->getErrorMessages()) ?: null);
+
+			return;
+		}
+
+		if (!$result)
+		{
+			$this->addActionError($errors, $currentEntityId);
+		}
 	}
 
 	private function addActionError(array &$errors, int $currentEntityId, ?string $errorMessage = null): void

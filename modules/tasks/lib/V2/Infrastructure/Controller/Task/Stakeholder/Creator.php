@@ -32,7 +32,7 @@ class Creator extends BaseController
 
 		$result = (new UpdateCreatorCommand(
 			taskId: $task->getId(),
-			creatorId: (int)$task->getCreatorId(),
+			creatorId: (int)$task->creator?->getId(),
 			responsibleId: (int)$task->responsible?->getId(),
 			config: $config,
 		))->run();

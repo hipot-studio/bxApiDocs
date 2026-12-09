@@ -11,23 +11,42 @@ final class PermissionDictionary extends MainPermissionDictionary
 {
 	public const VALUE_VARIATION_ALL = -1;
 	public const VALUE_VARIATION_OWN = -2;
+	public const VALUE_VARIATION_DOCUMENT_READ = -3;
+	public const VALUE_VARIATION_DOCUMENT_WRITE = -4;
 
 	public const BIZPROC_TEMPLATE_CREATE = 1;
 	public const BIZPROC_TEMPLATE_EDIT = 2;
 	public const BIZPROC_TEMPLATE_PUBLISH = 3;
 	public const BIZPROC_TEMPLATE_DELETE = 4;
 	public const BIZPROC_TEMPLATE_CONFIGURE_RIGHTS = 5;
+	public const BIZPROC_TEMPLATE_MANUAL_START = 6;
+	public const BIZPROC_TEMPLATE_AGENT_LAUNCH = 7;
 
 	private const PERMISSION_PREFIX = 'BIZPROC_TEMPLATE_';
 
 	/**
-	 * Whether a multivariables VALUE is a sentinel ("all", "own") rather than a template ID. The single source
+	 * Whether a multivariables VALUE is a sentinel rather than a template ID. The single source
 	 * of truth for "this scope value is not a template ID": a literal check on the spot silently misses a
 	 * sentinel added later.
 	 */
 	public static function isSentinelValue(int $value): bool
 	{
-		return $value === self::VALUE_VARIATION_ALL || $value === self::VALUE_VARIATION_OWN;
+		return in_array($value, [
+			self::VALUE_VARIATION_ALL,
+			self::VALUE_VARIATION_OWN,
+			self::VALUE_VARIATION_DOCUMENT_READ,
+			self::VALUE_VARIATION_DOCUMENT_WRITE,
+		], true);
+	}
+
+	public static function isManualStartScoped(int $permissionId): bool
+	{
+		return $permissionId === self::BIZPROC_TEMPLATE_MANUAL_START;
+	}
+
+	public static function admitsOwnScope(int $permissionId): bool
+	{
+		return !self::isManualStartScoped($permissionId);
 	}
 
 	public static function getPermission($permissionId): array
@@ -66,6 +85,14 @@ final class PermissionDictionary extends MainPermissionDictionary
 				$permission['title'] = Loc::getMessage('BIZPROC_ACCESS_PERMISSION_TEMPLATE_CONFIGURE_RIGHTS_TITLE');
 				$permission['hint'] = Loc::getMessage('BIZPROC_ACCESS_PERMISSION_TEMPLATE_CONFIGURE_RIGHTS_HINT');
 				break;
+			case self::BIZPROC_TEMPLATE_MANUAL_START:
+				$permission['title'] = Loc::getMessage('BIZPROC_ACCESS_PERMISSION_TEMPLATE_MANUAL_START_TITLE');
+				$permission['hint'] = Loc::getMessage('BIZPROC_ACCESS_PERMISSION_TEMPLATE_MANUAL_START_HINT');
+				break;
+			case self::BIZPROC_TEMPLATE_AGENT_LAUNCH:
+				$permission['title'] = Loc::getMessage('BIZPROC_ACCESS_PERMISSION_TEMPLATE_AGENT_LAUNCH_TITLE');
+				$permission['hint'] = Loc::getMessage('BIZPROC_ACCESS_PERMISSION_TEMPLATE_AGENT_LAUNCH_HINT');
+				break;
 		}
 
 		if ($permission['type'] === self::TYPE_TOGGLER)
@@ -74,7 +101,7 @@ final class PermissionDictionary extends MainPermissionDictionary
 			$permission['maxValue'] = '1';
 			$permission['defaultValue'] = '0';
 		}
-		elseif ($permission['type'] === self::TYPE_MULTIVARIABLES)
+		elseif ($permission['type'] === static::TYPE_MULTIVARIABLES)
 		{
 			$permission['allSelectedCode'] = (string)self::VALUE_VARIATION_ALL;
 			$permission['maxValue'] = (string)self::VALUE_VARIATION_ALL;
@@ -95,7 +122,6 @@ final class PermissionDictionary extends MainPermissionDictionary
 	}
 
 	/**
-	 * Returns only the flat bizproc-template permission matrix (5 rights).
 	 * The parent reflection-based getList() would also expose helper constants
 	 * (e.g. VALUE_VARIATION_ALL), so it is narrowed to the permission prefix here.
 	 */

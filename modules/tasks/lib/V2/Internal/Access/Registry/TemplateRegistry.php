@@ -12,6 +12,18 @@ final class TemplateRegistry
 {
 	use SingletonTrait;
 
+	private const SELECT = [
+		'ID',
+		'DESCRIPTION',
+		'ZOMBIE',
+		'GROUP_ID',
+		'REPLICATE',
+		'PARENT_ID',
+		'TASK_ID',
+		'CREATED_BY',
+		'PARENT.PARENT_TEMPLATE_ID',
+	];
+
 	private array $storage = [];
 
 	public function get(int $templateId): ?TemplateObject
@@ -38,18 +50,8 @@ final class TemplateRegistry
 			return $this;
 		}
 
-		$select = [
-			'ID',
-			'DESCRIPTION',
-			'ZOMBIE',
-			'GROUP_ID',
-			'REPLICATE',
-			'PARENT_ID',
-			'PARENT.PARENT_TEMPLATE_ID',
-		];
-
 		$templates = TemplateTable::query()
-			->setSelect($select)
+			->setSelect(self::SELECT)
 			->whereIn('ID', $templateIds)
 			->fetchCollection();
 

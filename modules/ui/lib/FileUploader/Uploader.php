@@ -55,7 +55,7 @@ class Uploader
 			$chunk->setWidth((int)$width);
 			$chunk->setHeight((int)$height);
 
-			$uploadRequest = new UploadRequest($chunk->getName(), $chunk->getType(), $chunk->getSize());
+			$uploadRequest = new UploadRequest($chunk->getName(), $chunk->getType(), $chunk->getFileSize());
 			$uploadRequest->setWidth($chunk->getWidth());
 			$uploadRequest->setHeight($chunk->getHeight());
 
@@ -1387,6 +1387,7 @@ class Uploader
 		// Temp Files
 		if (count($tempFileIds) > 0)
 		{
+			$resultsByGuid = [];
 			foreach ($tempFileIds as $tempFileId)
 			{
 				$removeResult = new RemoveResult($tempFileId);
@@ -1399,26 +1400,31 @@ class Uploader
 					continue;
 				}
 
-				$tempFile = TempFileTable::getList([
-					'filter' => [
-						'=GUID' => $guid,
-					],
-				])->fetchObject();
+				$resultsByGuid[$guid][] = $removeResult;
+			}
 
-				if (!$tempFile)
+			if (!empty($resultsByGuid))
+			{
+				$failedGuids = $this->createTempFileBatchRemover()->removeByGuids(array_keys($resultsByGuid));
+				foreach ($failedGuids as $failedGuid)
 				{
-					continue;
-				}
-
-				$deleteResult = $tempFile->delete();
-				if (!$deleteResult->isSuccess())
-				{
-					$removeResult->addError(new UploaderError(UploaderError::FILE_REMOVE_FAILED));
+					foreach ($resultsByGuid[$failedGuid] ?? [] as $removeResult)
+					{
+						$removeResult->addError(new UploaderError(UploaderError::FILE_REMOVE_FAILED));
+					}
 				}
 			}
 		}
 
 		return $results;
+	}
+
+	/**
+	 * @internal
+	 */
+	protected function createTempFileBatchRemover(): TempFileBatchRemover
+	{
+		return new TempFileBatchRemover();
 	}
 
 	public function getPendingFiles(array $tempFileIds): PendingFileCollection

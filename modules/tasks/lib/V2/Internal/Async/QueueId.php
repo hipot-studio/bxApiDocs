@@ -24,4 +24,5 @@ enum QueueId: string
 	case MigrateRecentTasks = 'migrate_recent_tasks';
 	case TemplateRecent = 'update_template_recent';
 	case ReadAllMessages = 'read_all_messages';
+	case SaveCheckListNotification = 'save_checklist_notification';
 }

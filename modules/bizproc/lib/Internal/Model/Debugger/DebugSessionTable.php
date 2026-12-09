@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Model\Debugger;
 
+use Bitrix\Bizproc\Internal\Entity\Debugger\DebugSession;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Event;
@@ -18,6 +19,7 @@ use Bitrix\Main\ORM\Fields\TextField;
 use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\Main\Web\Json;
 
 
 /**
@@ -51,6 +53,7 @@ class DebugSessionTable extends DataManager
 	{
 		return [
 			(new IntegerField('ID'))
+				->configureSize(8)
 				->configurePrimary()
 				->configureAutocomplete()
 			,
@@ -122,10 +125,19 @@ class DebugSessionTable extends DataManager
 	public static function onBeforeUpdate(Event $event): EventResult
 	{
 		$result = new EventResult();
-
-		$result->modifyFields([
-			'UPDATED_AT' => new DateTime(),
-		]);
+		$changes = ['UPDATED_AT' => new DateTime()];
+		$fields = $event->getParameter('fields');
+		$raw = $fields['METADATA'] ?? null;
+		if (is_string($raw))
+		{
+			$metadata = Json::decode($raw);
+			if (is_array($metadata))
+			{
+				$metadata[DebugSession::NODE_TRACE_REVISION_METADATA_KEY] = bin2hex(random_bytes(16));
+				$changes['METADATA'] = Json::encode($metadata);
+			}
+		}
+		$result->modifyFields($changes);
 
 		return $result;
 	}

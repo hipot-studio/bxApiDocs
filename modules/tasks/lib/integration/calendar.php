@@ -27,7 +27,19 @@ abstract class Calendar extends Integration
 			return false;
 		}
 
-		$eventId = (int)$entityId;
+		return static::isGroupEvent((int)$entityId, $groupId);
+	}
+
+	/**
+	 * Checks that the calendar event belongs to the calendar of the given group.
+	 */
+	public static function isGroupEvent(int $eventId, int $groupId): bool
+	{
+		if (!static::includeModule())
+		{
+			return false;
+		}
+
 		if ($eventId <= 0 || $groupId <= 0)
 		{
 			return false;

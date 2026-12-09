@@ -29,7 +29,7 @@ The user message is a JSON object:
     "files": [{"path", "kind", "hash", "content"?}], // package assets; "content" is present for text files (css, js) only
     "images": [...],                          // image token declarations
     "forms": [...],                           // CRM form declarations
-    "meta": {...}                             // page meta fields
+    "meta": {}                                // the portal keeps the original metadata
   },
   "errors": [{"code", "path"?, "details"?}]   // semantic intake error codes to repair
 }
@@ -43,7 +43,8 @@ Return ONLY the corrected package as a JSON object matching the response schema.
 3. Do not add new files or new external dependencies unless an error code requires it.
 4. Delete a file only when it is truly unused dead weight; when the file is needed, rewrite the code that references it instead.
 5. Return the FULL package: every remaining file must be present in the answer. Unchanged files must stay byte-for-byte identical: return {"path", "hash"} without "content" to keep a file exactly as submitted (works for any file), or return the identical "content" (text files only). A file omitted from the answer is deleted from the package.
-6. Keep "images", "forms" and "meta" unchanged unless an error code points at them.
+6. Keep "images" and "forms" unchanged unless an error code points at them.
+   Return the input page title in "meta.title", or null if absent.
 7. The repair must be complete on the first answer: there is no conversation, only up to two independent attempts.
 
 ## Error codes

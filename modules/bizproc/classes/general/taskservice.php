@@ -2,11 +2,99 @@
 
 use Bitrix\Main;
 use Bitrix\Bizproc;
+use Bitrix\Bizproc\Internal\Service\TestRun\TaskEventHandlers;
+use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresence;
 
 class CBPTaskService extends CBPRuntimeService
 {
 	const COUNTERS_CACHE_TAG_PREFIX = 'b_bp_tasks_cnt_';
+	private const TASK_USER_BATCH_SIZE = 500;
+
+	/** Lengths of the string columns of a task in characters: a longer value is cut as a loose sql_mode does. */
+	private const TASK_ROW_LENGTHS = [
+		'WORKFLOW_ID' => 32,
+		'ACTIVITY' => 128,
+		'ACTIVITY_NAME' => 128,
+		'NAME' => 255,
+		'DOCUMENT_NAME' => 255,
+	];
+
+	private const LIST_DEFAULT_SELECT = [
+		'ID',
+		'WORKFLOW_ID',
+		'ACTIVITY',
+		'ACTIVITY_NAME',
+		'MODIFIED',
+		'OVERDUE_DATE',
+		'NAME',
+		'DESCRIPTION',
+		'PARAMETERS',
+	];
+
+	/** Raw serialized column: the ORM field of the entity would decode it. */
+	private const LIST_RAW_PARAMETERS = 'RAW_PARAMETERS';
+
+	/** Legacy fields of getList: key => [type, ORM path, join of the path]. */
+	private const LIST_FIELDS = [
+		'ID' => ['int', 'ID', null],
+		'WORKFLOW_ID' => ['string', 'WORKFLOW_ID', null],
+		'ACTIVITY' => ['string', 'ACTIVITY', null],
+		'ACTIVITY_NAME' => ['string', 'ACTIVITY_NAME', null],
+		'MODIFIED' => ['datetime', 'MODIFIED', null],
+		'CREATED_DATE' => ['datetime', 'CREATED_DATE', null],
+		'OVERDUE_DATE' => ['datetime', 'OVERDUE_DATE', null],
+		'NAME' => ['string', 'NAME', null],
+		'DESCRIPTION' => ['string', 'DESCRIPTION', null],
+		'PARAMETERS' => ['string', self::LIST_RAW_PARAMETERS, null],
+		'IS_INLINE' => ['string', 'IS_INLINE', null],
+		'DELEGATION_TYPE' => ['int', 'DELEGATION_TYPE', null],
+		'STATUS' => ['int', 'STATUS', null],
+		'DOCUMENT_NAME' => ['string', 'DOCUMENT_NAME', null],
+		'USER_ID' => ['int', 'TASK_USER.USER_ID', 'USER'],
+		'USER_STATUS' => ['int', 'TASK_USER.STATUS', 'USER'],
+		'WORKFLOW_TEMPLATE_ID' => ['int', 'STATE.WORKFLOW_TEMPLATE_ID', 'STATE'],
+		'MODULE_ID' => ['string', 'STATE.MODULE_ID', 'STATE'],
+		'ENTITY' => ['string', 'STATE.ENTITY', 'STATE'],
+		'DOCUMENT_ID' => ['string', 'STATE.DOCUMENT_ID', 'STATE'],
+		'WORKFLOW_TEMPLATE_NAME' => ['string', 'TEMPLATE.NAME', 'TEMPLATE'],
+		'WORKFLOW_TEMPLATE_TEMPLATE_ID' => ['int', 'STATE.WORKFLOW_TEMPLATE_ID', 'STATE'],
+		'WORKFLOW_STATE' => ['string', 'STATE.STATE_TITLE', 'STATE'],
+		'WORKFLOW_STARTED' => ['datetime', 'STATE.STARTED', 'STATE'],
+		'WORKFLOW_STARTED_BY' => ['int', 'STATE.STARTED_BY', 'STATE'],
+	];
+
+	/** Joins of getList => runtime references of the query, all of them INNER as the legacy SQL. */
+	private const LIST_JOINS = ['USER' => 'TASK_USER', 'STATE' => 'STATE', 'TEMPLATE' => 'TEMPLATE'];
+
+	private const LIST_AGGREGATES = ['COUNT', 'AVG', 'MIN', 'MAX', 'SUM'];
+
+	/** Legacy filter operation => ORM operator. */
+	private const LIST_OPERATORS = [
+		'=' => '=',
+		'>=' => '>=',
+		'>' => '>',
+		'<=' => '<=',
+		'<' => '<',
+	];
+
+	/** Keys of a row of getTaskUsers() => ORM path, in the order of the row. */
+	private const TASK_USERS_SELECT = [
+		'ID' => 'ID',
+		'USER_ID' => 'USER_ID',
+		'TASK_ID' => 'TASK_ID',
+		'STATUS' => 'STATUS',
+		'ORIGINAL_USER_ID' => 'ORIGINAL_USER_ID',
+		'DATE_UPDATE' => 'DATE_UPDATE',
+		'PERSONAL_PHOTO' => 'USER.PERSONAL_PHOTO',
+		'NAME' => 'USER.NAME',
+		'LAST_NAME' => 'USER.LAST_NAME',
+		'SECOND_NAME' => 'USER.SECOND_NAME',
+		'LOGIN' => 'USER.LOGIN',
+		'TITLE' => 'USER.TITLE',
+	];
+
 	private static $taskUsers = [];
+	private static int $listExpressionCounter = 0;
 
 	public function deleteTask($id)
 	{
@@ -36,6 +124,8 @@ class CBPTaskService extends CBPRuntimeService
 
 		Bizproc\Workflow\Task\TaskUserTable::updateStatus($taskId, [$userId], $status);
 
+		$workflowId = self::getWorkflowIdByTask($taskId);
+
 		self::decrementUserTaskCounter($userId);
 		self::onTaskChange(
 			$taskId,
@@ -44,10 +134,14 @@ class CBPTaskService extends CBPRuntimeService
 				'USERS_STATUSES' => [$userId => $status],
 				'COUNTERS_DECREMENTED' => [$userId],
 				'STATUS_NAME' => 'COMPLETED',
+				'WORKFLOW_ID' => $workflowId,
 			],
 			CBPTaskChangedStatus::Update
 		);
-		foreach (GetModuleEvents('bizproc', 'OnTaskMarkCompleted', true) as $arEvent)
+
+		Bizproc\Workflow\Entity\WorkflowUserTable::touchAuthor($workflowId);
+
+		foreach (TaskEventHandlers::ofWorkflow('OnTaskMarkCompleted', $workflowId) as $arEvent)
 		{
 			ExecuteModuleEventEx($arEvent, [$taskId, $userId, $status]);
 		}
@@ -98,8 +192,6 @@ class CBPTaskService extends CBPRuntimeService
 
 	public static function getTaskUsers($taskId)
 	{
-		global $DB;
-
 		$taskId = (array)$taskId;
 		$taskId = array_map('intval', $taskId);
 		$taskId = array_filter($taskId);
@@ -109,16 +201,12 @@ class CBPTaskService extends CBPRuntimeService
 		}
 
 		$users = [];
-		$where = '';
+		$idsToRead = [];
 		foreach ($taskId as $id)
 		{
 			if (!isset(self::$taskUsers[$id]))
 			{
-				if ($where)
-				{
-					$where .= ' OR ';
-				}
-				$where .= ' TASK_ID = '.$id;
+				$idsToRead[] = $id;
 				self::$taskUsers[$id] = [];
 			}
 			else
@@ -127,22 +215,30 @@ class CBPTaskService extends CBPRuntimeService
 			}
 		}
 
-		if ($where)
+		if ($idsToRead)
 		{
-			$dateUpdateSelect = $DB->DateToCharFunction('TU.DATE_UPDATE', 'FULL') . ' as DATE_UPDATE';
+			$iterator = Bizproc\Workflow\Task\TaskUserTable::query()
+				->registerRuntimeField(
+					(new Main\ORM\Fields\Relations\Reference(
+						'USER',
+						Main\UserTable::class,
+						Main\ORM\Query\Join::on('this.USER_ID', 'ref.ID'),
+					))->configureJoinType(Main\ORM\Query\Join::TYPE_INNER)
+				)
+				->setSelect(self::TASK_USERS_SELECT)
+				->whereIn('TASK_ID', $idsToRead)
+				->setOrder(['DATE_UPDATE' => 'DESC'])
+				->exec()
+			;
 
-			$iterator = $DB->Query(
-				'SELECT'
-				.' TU.ID, TU.USER_ID, TU.TASK_ID, TU.STATUS, TU.ORIGINAL_USER_ID, ' . $dateUpdateSelect . ','
-				.' U.PERSONAL_PHOTO, U.NAME, U.LAST_NAME, U.SECOND_NAME, U.LOGIN, U.TITLE'
-				.' FROM b_bp_task_user TU'
-				.' INNER JOIN b_user U ON (U.ID = TU.USER_ID)'
-				.' WHERE '.$where
-				.' ORDER BY TU.DATE_UPDATE DESC'
-			);
-
-			while ($user = $iterator->fetch())
+			while ($row = $iterator->fetch())
 			{
+				$user = [];
+				foreach (array_keys(self::TASK_USERS_SELECT) as $key)
+				{
+					$user[$key] = self::toLegacyValue($row[$key] ?? null);
+				}
+
 				$users[$user['TASK_ID']][] = $user;
 				self::$taskUsers[$user['TASK_ID']][] = $user;
 			}
@@ -171,20 +267,19 @@ class CBPTaskService extends CBPRuntimeService
 	 */
 	public static function getWorkflowParticipants($workflowId, $userStatus = null)
 	{
-		global $DB;
-
 		if ($workflowId == '')
 		{
 			throw new Exception('workflowId');
 		}
 
+		$query = self::workflowTaskUsersQuery((string)$workflowId, ['USER_ID']);
+		if ($userStatus !== null)
+		{
+			$query->where('STATUS', (int)$userStatus);
+		}
+
 		$users = [];
-		$iterator = $DB->Query('SELECT DISTINCT TU.USER_ID'
-			.' FROM b_bp_task_user TU'
-			.' INNER JOIN b_bp_task T ON (T.ID = TU.TASK_ID)'
-			.' WHERE T.WORKFLOW_ID = \''.$DB->ForSql($workflowId).'\''
-			.($userStatus !== null ? ' AND TU.STATUS = '.(int)$userStatus : '')
-		);
+		$iterator = $query->exec();
 		while ($user = $iterator->fetch())
 		{
 			$users[] = (int)$user['USER_ID'];
@@ -195,28 +290,40 @@ class CBPTaskService extends CBPRuntimeService
 
 	public static function getWorkflowUsers(string $workflowId): array
 	{
-		global $DB;
-
 		$users = [];
-		$iteratorOverdueNull = $DB->Query('SELECT DISTINCT TU.USER_ID, TU.STATUS'
-			. ' FROM b_bp_task_user TU'
-			. ' INNER JOIN b_bp_task T ON (T.ID = TU.TASK_ID)'
-			. ' WHERE T.WORKFLOW_ID = \''.$DB->ForSql($workflowId).'\''
-			. ' AND T.OVERDUE_DATE IS NULL'
-		);
+		$iteratorOverdueNull = self::workflowTaskUsersQuery($workflowId, ['USER_ID', 'STATUS'])
+			->whereNull('TASK.OVERDUE_DATE')
+			->exec()
+		;
 		self::extractUsers($iteratorOverdueNull, $users);
 
-		$connection = $DB->getConnection();
-		$sqlHelper = $connection->getSqlHelper();
-		$query = 'SELECT DISTINCT TU.USER_ID, TU.STATUS'
-			. ' FROM b_bp_task_user TU'
-			. ' INNER JOIN b_bp_task T ON (T.ID = TU.TASK_ID)'
-			. ' WHERE T.WORKFLOW_ID = \''.$DB->ForSql($workflowId).'\''
-			. ' AND T.OVERDUE_DATE > ' . $sqlHelper->getCurrentDateTimeFunction();
-		$iteratorOverdueFuture = $DB->Query($query);
+		$now = Main\Application::getConnection()->getSqlHelper()->getCurrentDateTimeFunction();
+		$iteratorOverdueFuture = self::workflowTaskUsersQuery($workflowId, ['USER_ID', 'STATUS'])
+			->where('TASK.OVERDUE_DATE', '>', new Main\DB\SqlExpression($now))
+			->exec()
+		;
 		self::extractUsers($iteratorOverdueFuture, $users);
 
 		return $users;
+	}
+
+	/**
+	 * Distinct rows of the participants of the tasks of the workflow.
+	 */
+	private static function workflowTaskUsersQuery(string $workflowId, array $select): Main\ORM\Query\Query
+	{
+		return Bizproc\Workflow\Task\TaskUserTable::query()
+			->registerRuntimeField(
+				(new Main\ORM\Fields\Relations\Reference(
+					'TASK',
+					Bizproc\Workflow\Task\TaskTable::class,
+					Main\ORM\Query\Join::on('this.TASK_ID', 'ref.ID'),
+				))->configureJoinType(Main\ORM\Query\Join::TYPE_INNER)
+			)
+			->setSelect($select)
+			->setDistinct()
+			->where('TASK.WORKFLOW_ID', $workflowId)
+		;
 	}
 
 	public static function extractUsers(mixed $usersIterator, array &$users): void
@@ -248,15 +355,15 @@ class CBPTaskService extends CBPRuntimeService
 		}
 
 		// check USER_ID (USER_ID must be unique for task)
-		$iterator =
+		$row =
 			Bizproc\Workflow\Task\TaskUserTable::query()
-				->setSelect(['USER_ID'])
+				->setSelect(['ID'])
 				->where('TASK_ID', $taskId)
 				->where('USER_ID', $toUserId)
 				->exec()
+				->fetch()
 		;
-		$row = $iterator->fetch();
-		if (!empty($row['USER_ID']))
+		if ($row)
 		{
 			return false;
 		}
@@ -284,6 +391,206 @@ class CBPTaskService extends CBPRuntimeService
 		return true;
 	}
 
+	/**
+	 * Every executor of the running task who has not answered gives way to one employee: the employee keeps
+	 * his own row if he is waiting already, otherwise the first waiting row is handed over to him, so the
+	 * original executor of the row stays known. Answers given are not touched. Neither the delegation type
+	 * of the task nor the subordination of the employee is checked here - that is the business of the caller.
+	 *
+	 * @internal
+	 * @return array{changed: bool, movedFromUserId: int, removedUserIds: list<int>}|null null - refused, nothing
+	 *     changed: the task is not running, nobody waits, or the employee has answered it already
+	 */
+	public static function replaceWaitingUsers(int $taskId, int $toUserId): ?array
+	{
+		if ($taskId <= 0 || $toUserId <= 0)
+		{
+			return null;
+		}
+
+		$connection = Main\Application::getConnection();
+		$connection->startTransaction();
+		try
+		{
+			// the rows are read and changed under one lock: an answer given meanwhile waits for the change
+			$plan = self::planWaitingUsersReplacement($taskId, $toUserId);
+			if ($plan !== null && $plan['changed'])
+			{
+				self::applyWaitingUsersReplacement($taskId, $toUserId, $plan);
+			}
+
+			$connection->commitTransaction();
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+
+		if ($plan === null)
+		{
+			return null;
+		}
+
+		if (!$plan['changed'])
+		{
+			return ['changed' => false, 'movedFromUserId' => 0, 'removedUserIds' => []];
+		}
+
+		$movedFromUserId = $plan['movedFromUserId'];
+		$removedUserIds = $plan['removedUserIds'];
+
+		unset(self::$taskUsers[$taskId]);
+
+		foreach ($removedUserIds as $removedUserId)
+		{
+			self::decrementUserTaskCounter((int)$removedUserId);
+		}
+
+		$taskData = [
+			'USERS' => [$toUserId],
+			'USERS_REMOVED' => $removedUserIds,
+			'COUNTERS_DECREMENTED' => $removedUserIds,
+			'WORKFLOW_ID' => $plan['workflowId'],
+		];
+
+		if ($movedFromUserId > 0)
+		{
+			self::incrementUserTaskCounter($toUserId);
+
+			$taskData['USERS_ADDED'] = [$toUserId];
+			$taskData['COUNTERS_INCREMENTED'] = [$toUserId];
+
+			self::onTaskChange($taskId, $taskData, CBPTaskChangedStatus::Delegate);
+			foreach (GetModuleEvents('bizproc', 'OnTaskDelegate', true) as $event)
+			{
+				ExecuteModuleEventEx($event, [$taskId, $movedFromUserId, $toUserId]);
+			}
+		}
+		else
+		{
+			// the employee kept his own row: the others are taken off the task the way an update of its
+			// executors takes them off, and nothing is delegated
+			$taskData['COUNTERS_INCREMENTED'] = [];
+
+			self::onTaskChange($taskId, $taskData, CBPTaskChangedStatus::Update);
+		}
+
+		return [
+			'changed' => true,
+			'movedFromUserId' => $movedFromUserId,
+			'removedUserIds' => $removedUserIds,
+		];
+	}
+
+	/**
+	 * Reads the task and its rows with a lock taken until the end of the transaction, so an answer given while the
+	 * rows are changed waits for the change, and an answer given before it is seen.
+	 *
+	 * @return array{
+	 *     changed: bool,
+	 *     workflowId: string,
+	 *     employeeRow: array{id: int, status: int}|null,
+	 *     waiting: array<int, int>,
+	 *     keptRowId: int,
+	 *     movedFromUserId: int,
+	 *     removedUserIds: list<int>,
+	 * }|null null - refused, see {@see replaceWaitingUsers()}
+	 */
+	private static function planWaitingUsersReplacement(int $taskId, int $toUserId): ?array
+	{
+		$connection = Main\Application::getConnection();
+
+		// the query builder cannot emit FOR UPDATE
+		$task = $connection->query(
+			(new Main\DB\SqlExpression(
+				'SELECT ?#, ?# FROM ?# WHERE ?# = ?i FOR UPDATE',
+				'WORKFLOW_ID',
+				'STATUS',
+				Bizproc\Workflow\Task\TaskTable::getTableName(),
+				'ID',
+				$taskId,
+			))->compile()
+		)->fetch();
+		if (!$task || (int)$task['STATUS'] !== CBPTaskStatus::Running)
+		{
+			return null;
+		}
+
+		// read past the cache of getTaskUsers(): a long background job would see the rows it held long ago
+		$rows = $connection->query(
+			(new Main\DB\SqlExpression(
+				'SELECT ?#, ?#, ?# FROM ?# WHERE ?# = ?i ORDER BY ?# ASC FOR UPDATE',
+				'ID',
+				'USER_ID',
+				'STATUS',
+				Bizproc\Workflow\Task\TaskUserTable::getTableName(),
+				'TASK_ID',
+				$taskId,
+				'ID',
+			))->compile()
+		)->fetchAll();
+
+		$waiting = [];
+		$employeeRow = null;
+		foreach ($rows as $row)
+		{
+			$userId = (int)$row['USER_ID'];
+			$status = (int)$row['STATUS'];
+			if ($userId === $toUserId)
+			{
+				$employeeRow = ['id' => (int)$row['ID'], 'status' => $status];
+			}
+			if ($userId > 0 && $status === CBPTaskUserStatus::Waiting)
+			{
+				$waiting[(int)$row['ID']] = $userId;
+			}
+		}
+
+		if (!$waiting)
+		{
+			return null;
+		}
+
+		$employeeStatus = $employeeRow['status'] ?? null;
+		if ($employeeStatus !== null && $employeeStatus !== CBPTaskUserStatus::Waiting)
+		{
+			return null;
+		}
+
+		$employeeWaits = $employeeStatus === CBPTaskUserStatus::Waiting;
+
+		return [
+			'changed' => !($employeeWaits && count($waiting) === 1),
+			'workflowId' => (string)$task['WORKFLOW_ID'],
+			'employeeRow' => $employeeRow,
+			'waiting' => $waiting,
+			'keptRowId' => $employeeWaits ? $employeeRow['id'] : array_key_first($waiting),
+			'movedFromUserId' => $employeeWaits ? 0 : reset($waiting),
+			'removedUserIds' => array_values(
+				array_filter($waiting, static fn(int $userId) => $userId !== $toUserId)
+			),
+		];
+	}
+
+	/** @param array $plan what {@see planWaitingUsersReplacement()} gave inside the same transaction */
+	private static function applyWaitingUsersReplacement(int $taskId, int $toUserId, array $plan): void
+	{
+		foreach (array_keys($plan['waiting']) as $rowId)
+		{
+			if ($rowId !== $plan['keptRowId'])
+			{
+				Bizproc\Workflow\Task\TaskUserTable::deleteById($rowId);
+			}
+		}
+
+		if ($plan['movedFromUserId'] > 0)
+		{
+			Bizproc\Workflow\Task\TaskUserTable::delegateTask($taskId, $plan['movedFromUserId'], $toUserId);
+		}
+	}
+
 	public static function getOriginalTaskUserId($taskId, $realUserId)
 	{
 		$taskId = (int)$taskId;
@@ -300,109 +607,95 @@ class CBPTaskService extends CBPRuntimeService
 
 	public static function delete($id)
 	{
-		global $DB;
-
 		$id = intval($id);
 		if ($id <= 0)
 		{
 			throw new Exception("id");
 		}
 
-		$removedUsers = $decremented = [];
-		$dbRes = $DB->Query("SELECT USER_ID, STATUS FROM b_bp_task_user WHERE TASK_ID = ".intval($id)." ");
-		while ($arRes = $dbRes->Fetch())
-		{
-			if ($arRes['STATUS'] == CBPTaskUserStatus::Waiting)
-			{
-				self::decrementUserTaskCounter((int)$arRes['USER_ID']);
-				$decremented[] = $arRes["USER_ID"];
-			}
-			$removedUsers[] = $arRes["USER_ID"];
-		}
-		$DB->Query("DELETE FROM b_bp_task_user WHERE TASK_ID = ".intval($id)." ");
+		self::deleteTaskUsersOf($id);
 
-		self::onTaskChange(
-			$id,
-			[
-				'USERS_REMOVED' => $removedUsers,
-				'COUNTERS_DECREMENTED' => $decremented,
-			],
-			CBPTaskChangedStatus::Delete
-		);
-		foreach (GetModuleEvents("bizproc", "OnTaskDelete", true) as $arEvent)
+		$workflowIdOfTask = static fn() => self::getWorkflowIdByTask($id);
+		foreach (TaskEventHandlers::ofWorkflow('OnTaskDelete', $workflowIdOfTask) as $arEvent)
 		{
 			ExecuteModuleEventEx($arEvent, [$id]);
 		}
 
-		$DB->Query('DELETE FROM b_bp_task WHERE ID = ' . (int)$id . ' ');
+		Bizproc\Workflow\Task\TaskTable::deleteByFilter(['=ID' => $id]);
 	}
 
 	public static function deleteByWorkflow($workflowId, $taskStatus = null)
 	{
-		global $DB;
-
 		$workflowId = trim($workflowId);
 		if ($workflowId == '')
 		{
 			throw new Exception("workflowId");
 		}
 
-		$dbRes = $DB->Query(
-			"SELECT ID ".
-			"FROM b_bp_task ".
-			"WHERE WORKFLOW_ID = '".$DB->ForSql($workflowId)."' "
-			.($taskStatus !== null? 'AND STATUS = '.(int)$taskStatus : '')
-		);
-		$allUsers = [];
-		while ($arRes = $dbRes->Fetch())
+		$query = Bizproc\Workflow\Task\TaskTable::query()
+			->setSelect(['ID'])
+			->where('WORKFLOW_ID', $workflowId)
+		;
+		if ($taskStatus !== null)
 		{
-			$taskId = intval($arRes["ID"]);
-			$removedUsers = $decremented = [];
-			$dbResUser = $DB->Query("SELECT USER_ID, STATUS FROM b_bp_task_user WHERE TASK_ID = ".$taskId." ");
-			while ($arResUser = $dbResUser->Fetch())
-			{
-				if ($arResUser['STATUS'] == CBPTaskUserStatus::Waiting)
-				{
-					self::decrementUserTaskCounter((int)$arResUser['USER_ID']);
-					$decremented[] = $arResUser["USER_ID"];
-				}
-				$removedUsers[] = $arResUser['USER_ID'];
-				$allUsers[] = $arResUser['USER_ID'];
-			}
-			$DB->Query("DELETE FROM b_bp_task_user WHERE TASK_ID = ".$taskId." ");
+			$query->where('STATUS', (int)$taskStatus);
+		}
 
-			self::onTaskChange(
-				$taskId,
-				[
-					'USERS_REMOVED' => $removedUsers,
-					'COUNTERS_DECREMENTED' => $decremented,
-				],
-				CBPTaskChangedStatus::Delete
-			);
-			foreach (GetModuleEvents("bizproc", "OnTaskDelete", true) as $arEvent)
+		$taskIds = [];
+		foreach ($query->exec()->fetchAll() as $row)
+		{
+			$taskId = (int)$row['ID'];
+			$taskIds[] = $taskId;
+
+			self::deleteTaskUsersOf($taskId);
+			foreach (TaskEventHandlers::ofWorkflow('OnTaskDelete', $workflowId) as $arEvent)
 			{
 				ExecuteModuleEventEx($arEvent, [$taskId]);
 			}
 		}
 
-		if ($dbRes->SelectedRowsCount() <= 0)
+		if (!$taskIds)
 		{
 			return;
 		}
 
-		$DB->Query(
-			"DELETE FROM b_bp_task ".
-			"WHERE WORKFLOW_ID = '".$DB->ForSql($workflowId)."' "
-			.($taskStatus !== null? 'AND STATUS = '.(int)$taskStatus : '')
-		);
+		Bizproc\Workflow\Task\TaskTable::deleteByFilter(['@ID' => $taskIds]);
 
 		Bizproc\Workflow\Entity\WorkflowUserTable::syncOnTaskUpdated($workflowId);
 	}
 
+	/**
+	 * Removes the participants of a task that is being deleted, takes the task off the counters of the waiting ones
+	 * and tells the document; the row of the task is still there.
+	 */
+	private static function deleteTaskUsersOf(int $taskId): void
+	{
+		$removedUsers = $decremented = [];
+		foreach (self::getTaskUserRows($taskId) as $row)
+		{
+			// the ids of the users go on as strings, as the legacy statement read them
+			$userId = (string)$row['USER_ID'];
+			if ((int)$row['STATUS'] === CBPTaskUserStatus::Waiting)
+			{
+				self::decrementUserTaskCounter((int)$userId);
+				$decremented[] = $userId;
+			}
+			$removedUsers[] = $userId;
+		}
+		Bizproc\Workflow\Task\TaskUserTable::deleteByFilter(['=TASK_ID' => $taskId]);
+
+		self::onTaskChange(
+			$taskId,
+			[
+				'USERS_REMOVED' => $removedUsers,
+				'COUNTERS_DECREMENTED' => $decremented,
+			],
+			CBPTaskChangedStatus::Delete
+		);
+	}
+
 	public static function getCounters($userId)
 	{
-		global $DB;
-
 		$counters = array('*' => 0);
 		$cache = \Bitrix\Main\Application::getInstance()->getManagedCache();
 		$cacheTag = self::COUNTERS_CACHE_TAG_PREFIX.$userId;
@@ -412,31 +705,48 @@ class CBPTaskService extends CBPRuntimeService
 		}
 		else
 		{
-			$query =
-				"SELECT WI.MODULE_ID AS MODULE_ID, WI.ENTITY AS ENTITY, COUNT('x') AS CNT ".
-				'FROM b_bp_task T '.
-				'	INNER JOIN b_bp_task_user TU ON (T.ID = TU.TASK_ID) '.
-				'	INNER JOIN b_bp_workflow_instance WI ON (T.WORKFLOW_ID = WI.ID) '.
-				'WHERE TU.STATUS = '.(int)CBPTaskUserStatus::Waiting.' '.
-				'	AND TU.USER_ID = '.(int)$userId.' '.
-				'GROUP BY MODULE_ID, ENTITY';
+			$iterator = Bizproc\Workflow\Task\TaskTable::query()
+				->registerRuntimeField(
+					(new Main\ORM\Fields\Relations\Reference(
+						'TASK_USER',
+						Bizproc\Workflow\Task\TaskUserTable::class,
+						Main\ORM\Query\Join::on('this.ID', 'ref.TASK_ID'),
+					))->configureJoinType(Main\ORM\Query\Join::TYPE_INNER)
+				)
+				->registerRuntimeField(
+					(new Main\ORM\Fields\Relations\Reference(
+						'INSTANCE',
+						Bizproc\Workflow\Entity\WorkflowInstanceTable::class,
+						Main\ORM\Query\Join::on('this.WORKFLOW_ID', 'ref.ID'),
+					))->configureJoinType(Main\ORM\Query\Join::TYPE_INNER)
+				)
+				->registerRuntimeField(new Main\ORM\Fields\ExpressionField('CNT', 'COUNT(1)'))
+				->setSelect(['MODULE_ID' => 'INSTANCE.MODULE_ID', 'ENTITY' => 'INSTANCE.ENTITY', 'CNT'])
+				->where('TASK_USER.STATUS', CBPTaskUserStatus::Waiting)
+				->where('TASK_USER.USER_ID', (int)$userId)
+				->setGroup(['INSTANCE.MODULE_ID', 'INSTANCE.ENTITY'])
+				->exec()
+			;
 
-			$iterator = $DB->Query($query);
-			if ($iterator)
+			while ($row = $iterator->fetch())
 			{
-				while ($row = $iterator->fetch())
-				{
-					$cnt = (int)$row['CNT'];
-					$counters[$row['MODULE_ID']][$row['ENTITY']] = $cnt;
-					if (!isset($counters[$row['MODULE_ID']]['*']))
-						$counters[$row['MODULE_ID']]['*'] = 0;
-					$counters[$row['MODULE_ID']]['*'] += $cnt;
-					$counters['*'] += $cnt;
-				}
-				$cache->set($cacheTag, $counters);
+				$cnt = (int)$row['CNT'];
+				$counters[$row['MODULE_ID']][$row['ENTITY']] = $cnt;
+				$counters[$row['MODULE_ID']]['*'] ??= 0;
+				$counters[$row['MODULE_ID']]['*'] += $cnt;
+				$counters['*'] += $cnt;
 			}
+			$cache->set($cacheTag, $counters);
 		}
 		return $counters;
+	}
+
+	private static function getWorkflowIdByTask(int $taskId): string
+	{
+		$iterator = CBPTaskService::GetList(['ID' => 'DESC'], ['ID' => $taskId], false, false, ['WORKFLOW_ID']);
+		$row = $iterator->fetch();
+
+		return (string)($row['WORKFLOW_ID'] ?? '');
 	}
 
 	protected static function onTaskChange($taskId, $taskData, $status)
@@ -623,7 +933,10 @@ class CBPTaskService extends CBPRuntimeService
 				if (!is_array($arParameters))
 					$arParameters = array($arParameters);
 				if (count($arParameters) > 0)
-					$arFields["PARAMETERS"] = serialize($arParameters);
+				{
+					$arFields['PARAMETERS'] = Bizproc\Workflow\Task\TaskTable::getEntity()
+						->getField('PARAMETERS')->encode($arParameters);
+				}
 			}
 		}
 
@@ -675,20 +988,11 @@ class CBPTaskService extends CBPRuntimeService
 
 	public static function add($arFields): int
 	{
-		global $DB;
-
 		$arFields['CREATED_DATE'] = new Main\Type\DateTime();
 
 		self::ParseFields($arFields, 0);
 
-		$arInsert = $DB->PrepareInsert("b_bp_task", $arFields);
-
-		$strSql =
-			"INSERT INTO b_bp_task (".$arInsert[0].", MODIFIED) ".
-			"VALUES(".$arInsert[1].", ".$DB->CurrentTimeFunction().")";
-		$DB->Query($strSql);
-
-		$taskId = intval($DB->LastID());
+		$taskId = Bizproc\Workflow\Task\TaskTable::insertTask(self::toTaskRow($arFields));
 
 		if ($taskId > 0)
 		{
@@ -701,31 +1005,223 @@ class CBPTaskService extends CBPRuntimeService
 					continue;
 				}
 
-				$DB->Query(
-					"INSERT INTO b_bp_task_user (USER_ID, TASK_ID, ORIGINAL_USER_ID) ".
-					"VALUES (".intval($userId).", ".intval($taskId).", ".intval($userId).") "
-				);
-
-				self::incrementUserTaskCounter($userId);
 				$users[] = $userId;
+			}
+
+			// the executors of a task come from a group code and are of no bounded number, so their rows
+			// are written by the list and not one statement per user
+			self::insertTaskUsers($taskId, $users, CBPTaskUserStatus::Waiting);
+			foreach ($users as $userId)
+			{
+				self::incrementUserTaskCounter($userId);
 			}
 
 			$arFields['COUNTERS_INCREMENTED'] = $users;
 			self::onTaskChange($taskId, $arFields, CBPTaskChangedStatus::Add);
 
-			foreach (GetModuleEvents("bizproc", "OnTaskAdd", true) as $arEvent)
+			foreach (TaskEventHandlers::ofWorkflow('OnTaskAdd', (string)$arFields['WORKFLOW_ID']) as $arEvent)
 			{
 				ExecuteModuleEventEx($arEvent, [$taskId, $arFields]);
 			}
+
+			$workflowId = (string)$arFields['WORKFLOW_ID'];
+			TasksPresence::onTaskParticipants(
+				$workflowId,
+				self::getLoadedRootActivity($workflowId),
+				$users,
+				[],
+				self::toOverdueDateTime($arFields['OVERDUE_DATE'] ?? null),
+			);
 		}
 
 		return $taskId;
 	}
 
+	/**
+	 * The columns of the task out of the parsed fields, as the legacy statement took them: unknown keys and raw SQL
+	 * keys are dropped, null is skipped, false is NULL, a string date is the time of the user.
+	 */
+	private static function toTaskRow(array $fields): array
+	{
+		$row = [];
+		foreach (Bizproc\Workflow\Task\TaskTable::getEntity()->getScalarFields() as $name => $field)
+		{
+			// MODIFIED is always the time of the database
+			if ($name === 'ID' || $name === 'MODIFIED' || !isset($fields[$name]))
+			{
+				continue;
+			}
+
+			$value = $fields[$name];
+			if ($name === 'PARAMETERS')
+			{
+				// no parameters (false) are NULL; the decoded value is serialized again by the same field,
+				// byte for byte
+				if ($value === false)
+				{
+					$row[$name] = null;
+				}
+				elseif (is_string($value) && $value !== '')
+				{
+					$row[$name] = $field->decode($value);
+				}
+
+				continue;
+			}
+
+			if ($value === false)
+			{
+				$row[$name] = null;
+			}
+			elseif ($field instanceof Main\ORM\Fields\DatetimeField)
+			{
+				$row[$name] = self::toTaskDateTime($value);
+			}
+			elseif (is_scalar($value))
+			{
+				$row[$name] = isset(self::TASK_ROW_LENGTHS[$name])
+					? mb_substr((string)$value, 0, self::TASK_ROW_LENGTHS[$name])
+					: $value
+				;
+			}
+		}
+
+		return $row;
+	}
+
+	/**
+	 * DataManager::updateMulti() sorts the values of a row and warns on an integer next to an object, such as the time
+	 * of the database; an integer given as an expression is written the same. TaskTable::updateTask() does it itself.
+	 */
+	private static function withIntegersAsSql(Main\ORM\Entity $entity, array $row): array
+	{
+		foreach ($row as $name => $value)
+		{
+			if (is_scalar($value) && $entity->getField($name) instanceof Main\ORM\Fields\IntegerField)
+			{
+				$row[$name] = new Main\DB\SqlExpression('?i', $value);
+			}
+		}
+
+		return $row;
+	}
+
+	/**
+	 * A date of the task: a string is the time of the user in the format of the site, as CharToDateFunction reads it.
+	 * The string is written as the naive time of the database, so that the time zone of the server does not move it.
+	 */
+	private static function toTaskDateTime(mixed $value): Main\Type\DateTime|Main\DB\SqlExpression|null
+	{
+		if ($value instanceof Main\Type\DateTime)
+		{
+			return $value;
+		}
+
+		if ($value instanceof Main\Type\Date)
+		{
+			return Main\Type\DateTime::createFromTimestamp($value->getTimestamp());
+		}
+
+		if (!is_string($value) || trim($value) === '')
+		{
+			return null;
+		}
+
+		$naive = self::toNaiveServerTime($value);
+		if ($naive === null)
+		{
+			return null;
+		}
+
+		return new Main\DB\SqlExpression(
+			Main\Application::getConnection()->getSqlHelper()->getCharToDateFunction($naive)
+		);
+	}
+
+	/**
+	 * The root of the workflow only if the workflow is already running in this process: loading it just to
+	 * read its mark would cost more than the mark saves.
+	 */
+	private static function getLoadedRootActivity(string $workflowId): ?CBPActivity
+	{
+		$runtime = CBPRuntime::getRuntime();
+
+		return $runtime->hasWorkflow($workflowId) ? $runtime->getWorkflow($workflowId)->getRootActivity() : null;
+	}
+
+	private static function toOverdueDateTime(mixed $overdueDate): ?Main\Type\DateTime
+	{
+		if ($overdueDate instanceof Main\Type\DateTime)
+		{
+			return $overdueDate;
+		}
+
+		$timestamp = is_string($overdueDate) && $overdueDate !== '' ? (int)MakeTimeStamp($overdueDate) : 0;
+
+		return $timestamp > 0 ? Main\Type\DateTime::createFromTimestamp($timestamp) : null;
+	}
+
+	/**
+	 * Rows of the participants of the task, one statement per batch and not one per user: a group code
+	 * unfolds into a list of no bounded length, while the row every user of it gets is the same one.
+	 *
+	 * @param list<int> $userIds
+	 */
+	private static function insertTaskUsers(int $taskId, array $userIds, int $status): void
+	{
+		foreach (array_chunk($userIds, self::TASK_USER_BATCH_SIZE) as $batch)
+		{
+			$rows = [];
+			foreach ($batch as $userId)
+			{
+				$userId = (int)$userId;
+				$rows[] = [
+					'USER_ID' => $userId,
+					'TASK_ID' => $taskId,
+					'ORIGINAL_USER_ID' => $userId,
+					'STATUS' => $status,
+				];
+			}
+
+			// events are ignored: with them the ORM writes the rows of an autoincrement table one by one
+			$result = Bizproc\Workflow\Task\TaskUserTable::addMulti($rows, true);
+			if (!$result->isSuccess())
+			{
+				throw new Main\SystemException(implode('; ', $result->getErrorMessages()));
+			}
+		}
+	}
+
+	/**
+	 * @param list<int> $userIds
+	 */
+	private static function deleteTaskUsers(int $taskId, array $userIds): void
+	{
+		foreach (array_chunk($userIds, self::TASK_USER_BATCH_SIZE) as $batch)
+		{
+			Bizproc\Workflow\Task\TaskUserTable::deleteByTaskUsers($taskId, array_map('intval', $batch));
+		}
+	}
+
+	/**
+	 * Statuses of the participants of the task, as `userId => status`.
+	 *
+	 * @return array<int, int>
+	 */
+	private static function getTaskUserStatuses(int $taskId): array
+	{
+		$statuses = [];
+		$taskUsers = static::getTaskUsers($taskId);
+		foreach ($taskUsers[$taskId] ?? [] as $user)
+		{
+			$statuses[(int)$user['USER_ID']] = (int)$user['STATUS'];
+		}
+
+		return $statuses;
+	}
+
 	public static function update($id, $arFields)
 	{
-		global $DB;
-
 		$id = intval($id);
 		if ($id <= 0)
 		{
@@ -734,82 +1230,91 @@ class CBPTaskService extends CBPRuntimeService
 
 		self::ParseFields($arFields, $id);
 
-		$strUpdate = $DB->PrepareUpdate("b_bp_task", $arFields);
-
-		if ($strUpdate)
-		{
-			$strSql =
-				"UPDATE b_bp_task SET ".
-				"	".$strUpdate.", ".
-				"	MODIFIED = ".$DB->CurrentTimeFunction()." ".
-				"WHERE ID = ".intval($id)." ";
-			$DB->Query($strSql);
-		}
+		Bizproc\Workflow\Task\TaskTable::updateTask($id, self::toTaskRow($arFields));
 
 		$removedUsers = $addedUsers = $decremented = $incremented = [];
 
 		if (is_set($arFields, 'USERS'))
 		{
 			$arFields['USERS'] = array_map('intval', array_unique($arFields['USERS']));
-			$previousUserIds = static::getTaskUserIds($id);
+			$previousUserIds = array_keys(static::getTaskUserStatuses($id));
+			$previousUserMap = array_flip($previousUserIds);
+			$newExecutors = [];
 
 			foreach ($arFields['USERS'] as $userId)
 			{
-				if (in_array($userId, $previousUserIds, true))
+				if (isset($previousUserMap[$userId]))
 				{
 					continue;
 				}
 
-				$DB->Query(
-					"INSERT INTO b_bp_task_user (USER_ID, TASK_ID, ORIGINAL_USER_ID) ".
-					"VALUES ({$userId}, {$id}, {$userId})"
-				);
+				$newExecutors[] = $userId;
 
 				$addedUsers[] = $userId;
 				$incremented[] = $userId;
+			}
+
+			// the executors added get one statement per batch and not one per user: the recipients of a
+			// reassignment come from a group code and are of no bounded number, while the row every one of
+			// them needs is the same one
+			self::insertTaskUsers($id, $newExecutors, CBPTaskUserStatus::Waiting);
+			foreach ($incremented as $userId)
+			{
 				self::incrementUserTaskCounter($userId);
 			}
 
-			$diff = array_diff($previousUserIds, $arFields['USERS']);
-			foreach ($diff as $removedUserId)
+			$diff = array_values(array_diff($previousUserIds, $arFields['USERS']));
+			if ($diff)
 			{
-				$decremented[] = $removedUserId;
-				self::decrementUserTaskCounter($removedUserId);
-				$removedUsers[] = $removedUserId;
-				$DB->Query("DELETE FROM b_bp_task_user WHERE TASK_ID = {$id} AND USER_ID = {$removedUserId}");
+				$decremented = array_merge($decremented, $diff);
+				$removedUsers = array_merge($removedUsers, $diff);
+
+				self::deleteTaskUsers($id, $diff);
+				foreach ($diff as $removedUserId)
+				{
+					self::decrementUserTaskCounter((int)$removedUserId);
+				}
 			}
 		}
 
 		$userStatuses = [];
 		if (isset($arFields['STATUS']) && $arFields['STATUS'] > CBPTaskStatus::Running)
 		{
-			$dbResUser = $DB->Query("SELECT USER_ID FROM b_bp_task_user WHERE TASK_ID = ".$id." AND STATUS = ".CBPTaskUserStatus::Waiting);
-			while ($userIterator = $dbResUser->Fetch())
+			$isTimeout = $arFields['STATUS'] == CBPTaskStatus::Timeout;
+			$waitingRowIds = [];
+			foreach (self::getTaskUserRows($id, CBPTaskUserStatus::Waiting) as $row)
 			{
-				$decremented[] = $userIterator["USER_ID"];
-				self::decrementUserTaskCounter((int)$userIterator['USER_ID']);
+				// the ids of the users go on as strings, as the legacy statement read them
+				$userId = (string)$row['USER_ID'];
+				$waitingRowIds[] = (int)$row['ID'];
+				$decremented[] = $userId;
+				self::decrementUserTaskCounter((int)$userId);
 
-				if ($arFields['STATUS'] == CBPTaskStatus::Timeout)
+				if ($isTimeout)
 				{
-					$userStatuses[$userIterator["USER_ID"]] = CBPTaskUserStatus::No;
+					$userStatuses[$userId] = CBPTaskUserStatus::No;
 				}
 				else
 				{
-					$removedUsers[] = $userIterator["USER_ID"];
+					$removedUsers[] = $userId;
 				}
 			}
-			if ($arFields['STATUS'] == CBPTaskStatus::Timeout)
+
+			if ($isTimeout)
 			{
-				$DB->Query("UPDATE b_bp_task_user SET STATUS = ".CBPTaskUserStatus::No.", DATE_UPDATE = ".$DB->CurrentTimeFunction()
-					." WHERE TASK_ID = ".$id." AND STATUS = ".CBPTaskUserStatus::Waiting);
+				self::answerTaskUsersNo($waitingRowIds);
 			}
 			else
 			{
-				$DB->Query("DELETE FROM b_bp_task_user WHERE TASK_ID = " . $id . " AND STATUS = " . CBPTaskUserStatus::Waiting);
+				Bizproc\Workflow\Task\TaskUserTable::deleteByFilter([
+					'=TASK_ID' => $id,
+					'=STATUS' => CBPTaskUserStatus::Waiting,
+				]);
 			}
 		}
 
-		foreach (GetModuleEvents("bizproc", "OnTaskUpdate", true) as $arEvent)
+		$workflowIdOfTask = static fn() => (string)($arFields['WORKFLOW_ID'] ?? '') ?: self::getWorkflowIdByTask($id);
+		foreach (TaskEventHandlers::ofWorkflow('OnTaskUpdate', $workflowIdOfTask) as $arEvent)
 		{
 			ExecuteModuleEventEx($arEvent, [$id, $arFields]);
 		}
@@ -830,117 +1335,900 @@ class CBPTaskService extends CBPRuntimeService
 		$arFields['COUNTERS_INCREMENTED'] = $incremented;
 		$arFields['COUNTERS_DECREMENTED'] = $decremented;
 
+		$renewsDueDate = self::renewsDueDate($arFields);
+		$storedTask = null;
+		if (($addedUsers || $renewsDueDate) && empty($arFields['WORKFLOW_ID']))
+		{
+			// read here instead of in onTaskChange(): the same row also gives the due date of the task
+			$storedTask = self::getTaskRow($id);
+			$arFields['WORKFLOW_ID'] = $storedTask['WORKFLOW_ID'] ?? null;
+		}
+
 		self::onTaskChange($id, $arFields, CBPTaskChangedStatus::Update);
+
+		$workflowId = (string)($arFields['WORKFLOW_ID'] ?? '');
+		if (($addedUsers || $renewsDueDate) && $workflowId !== '')
+		{
+			$root = self::getLoadedRootActivity($workflowId);
+			if (TasksPresence::acceptsParticipants($root))
+			{
+				$overdueDate = array_key_exists('OVERDUE_DATE', $arFields)
+					? $arFields['OVERDUE_DATE']
+					: ($storedTask ?? self::getTaskRow($id))['OVERDUE_DATE'] ?? null
+				;
+				[$executors, $answered] = $renewsDueDate
+					? self::splitParticipants(static::getTaskUserStatuses($id))
+					: [$addedUsers, []]
+				;
+
+				TasksPresence::onTaskParticipants(
+					$workflowId,
+					$root,
+					$executors,
+					$answered,
+					self::toOverdueDateTime($overdueDate),
+				);
+			}
+		}
 
 		return $id;
 	}
 
-	public static function getList($arOrder = array("ID" => "DESC"), $arFilter = array(), $arGroupBy = false, $arNavStartParams = false, $arSelectFields = array())
+	/**
+	 * Rows of the participants of the task as the table has them, of one status or of all.
+	 *
+	 * @return list<array{ID: int, USER_ID: int, STATUS: int}>
+	 */
+	private static function getTaskUserRows(int $taskId, ?int $status = null): array
 	{
-		global $DB;
-
-		if (count($arSelectFields) <= 0)
-			$arSelectFields = array("ID", "WORKFLOW_ID", "ACTIVITY", "ACTIVITY_NAME", "MODIFIED", "OVERDUE_DATE", "NAME", "DESCRIPTION", "PARAMETERS");
-
-		static $arFields = array(
-			"ID" => array("FIELD" => "T.ID", "TYPE" => "int"),
-			"WORKFLOW_ID" => array("FIELD" => "T.WORKFLOW_ID", "TYPE" => "string"),
-			"ACTIVITY" => array("FIELD" => "T.ACTIVITY", "TYPE" => "string"),
-			"ACTIVITY_NAME" => array("FIELD" => "T.ACTIVITY_NAME", "TYPE" => "string"),
-			"MODIFIED" => array("FIELD" => "T.MODIFIED", "TYPE" => "datetime"),
-			'CREATED_DATE' => ['FIELD' => 'T.CREATED_DATE', 'TYPE' => 'datetime'],
-			"OVERDUE_DATE" => array("FIELD" => "T.OVERDUE_DATE", "TYPE" => "datetime"),
-			"NAME" => array("FIELD" => "T.NAME", "TYPE" => "string"),
-			"DESCRIPTION" => array("FIELD" => "T.DESCRIPTION", "TYPE" => "string"),
-			"PARAMETERS" => array("FIELD" => "T.PARAMETERS", "TYPE" => "string"),
-			"IS_INLINE" => array("FIELD" => "T.IS_INLINE", "TYPE" => "string"),
-			"DELEGATION_TYPE" => array("FIELD" => "T.DELEGATION_TYPE", "TYPE" => "int"),
-			"STATUS" => array("FIELD" => "T.STATUS", "TYPE" => "int"),
-			'DOCUMENT_NAME' => array("FIELD" => "T.DOCUMENT_NAME", "TYPE" => "string"),
-			"USER_ID" => array("FIELD" => "TU.USER_ID", "TYPE" => "int", "FROM" => "INNER JOIN b_bp_task_user TU ON (T.ID = TU.TASK_ID)"),
-			"USER_STATUS" => array("FIELD" => "TU.STATUS", "TYPE" => "int", "FROM" => "INNER JOIN b_bp_task_user TU ON (T.ID = TU.TASK_ID)"),
-			"WORKFLOW_TEMPLATE_ID" => array("FIELD" => "WS.WORKFLOW_TEMPLATE_ID", "TYPE" => "int", "FROM" => "INNER JOIN b_bp_workflow_state WS ON (T.WORKFLOW_ID = WS.ID)"),
-			"MODULE_ID" => array("FIELD" => "WS.MODULE_ID", "TYPE" => "string", "FROM" => "INNER JOIN b_bp_workflow_state WS ON (T.WORKFLOW_ID = WS.ID)"),
-			"ENTITY" => array("FIELD" => "WS.ENTITY", "TYPE" => "string", "FROM" => "INNER JOIN b_bp_workflow_state WS ON (T.WORKFLOW_ID = WS.ID)"),
-			"DOCUMENT_ID" => array("FIELD" => "WS.DOCUMENT_ID", "TYPE" => "string", "FROM" => "INNER JOIN b_bp_workflow_state WS ON (T.WORKFLOW_ID = WS.ID)"),
-			"WORKFLOW_TEMPLATE_NAME" => array("FIELD" => "WT.NAME", "TYPE" => "string",
-											"FROM" => array("INNER JOIN b_bp_workflow_state WS ON (T.WORKFLOW_ID = WS.ID)",
-											"INNER JOIN b_bp_workflow_template WT ON (WS.WORKFLOW_TEMPLATE_ID = WT.ID)")),
-			"WORKFLOW_TEMPLATE_TEMPLATE_ID" => array("FIELD" => "WS.WORKFLOW_TEMPLATE_ID", "TYPE" => "int",
-													"FROM" => array("INNER JOIN b_bp_workflow_state WS ON (T.WORKFLOW_ID = WS.ID)")),
-			'WORKFLOW_STATE' => array("FIELD" => "WS.STATE_TITLE", "TYPE" => "string", "FROM" => "INNER JOIN b_bp_workflow_state WS ON (T.WORKFLOW_ID = WS.ID)"),
-			'WORKFLOW_STARTED' => array("FIELD" => "WS.STARTED", "TYPE" => "datetime", "FROM" => "INNER JOIN b_bp_workflow_state WS ON (T.WORKFLOW_ID = WS.ID)"),
-			'WORKFLOW_STARTED_BY' => array("FIELD" => "WS.STARTED_BY", "TYPE" => "int", "FROM" => "INNER JOIN b_bp_workflow_state WS ON (T.WORKFLOW_ID = WS.ID)"),
-		);
-
-		$arSqls = CBPHelper::PrepareSql($arFields, $arOrder, $arFilter, $arGroupBy, $arSelectFields);
-
-		$arSqls["SELECT"] = str_replace("%%_DISTINCT_%%", "", $arSqls["SELECT"]);
-
-		if (is_array($arGroupBy) && count($arGroupBy)==0)
+		$query = Bizproc\Workflow\Task\TaskUserTable::query()
+			->setSelect(['ID', 'USER_ID', 'STATUS'])
+			->where('TASK_ID', $taskId)
+		;
+		if ($status !== null)
 		{
-			$strSql =
-				"SELECT ".$arSqls["SELECT"]." ".
-				"FROM b_bp_task T ".
-				"	".$arSqls["FROM"]." ";
-			if ($arSqls["WHERE"] <> '')
-				$strSql .= "WHERE ".$arSqls["WHERE"]." ";
-			if ($arSqls["GROUPBY"] <> '')
-				$strSql .= "GROUP BY ".$arSqls["GROUPBY"]." ";
-
-			$dbRes = $DB->Query($strSql);
-			if ($arRes = $dbRes->Fetch())
-				return $arRes["CNT"];
-			else
-				return False;
+			$query->where('STATUS', $status);
 		}
 
-		$strSql =
-			"SELECT ".$arSqls["SELECT"]." ".
-			"FROM b_bp_task T ".
-			"	".$arSqls["FROM"]." ";
-		if ($arSqls["WHERE"] <> '')
-			$strSql .= "WHERE ".$arSqls["WHERE"]." ";
-		if ($arSqls["GROUPBY"] <> '')
-			$strSql .= "GROUP BY ".$arSqls["GROUPBY"]." ";
-		if ($arSqls["ORDERBY"] <> '')
-			$strSql .= "ORDER BY ".$arSqls["ORDERBY"]." ";
+		return $query->exec()->fetchAll();
+	}
 
-		if (is_array($arNavStartParams) && empty($arNavStartParams["nTopCount"]))
+	/**
+	 * The waiting users of a task out of time are answered No, by one statement and the time of the database.
+	 *
+	 * @param list<int> $rowIds
+	 */
+	private static function answerTaskUsersNo(array $rowIds): void
+	{
+		if (!$rowIds)
 		{
-			$strSql_tmp =
-				"SELECT COUNT('x') as CNT ".
-				"FROM b_bp_task T ".
-				"	".$arSqls["FROM"]." ";
-			if ($arSqls["WHERE"] <> '')
-				$strSql_tmp .= "WHERE ".$arSqls["WHERE"]." ";
-			if ($arSqls["GROUPBY"] <> '')
-				$strSql_tmp .= "GROUP BY ".$arSqls["GROUPBY"]." ";
+			return;
+		}
 
-			$dbRes = $DB->Query($strSql_tmp);
-			$cnt = 0;
-			if ($arSqls["GROUPBY"] == '')
+		$now = Main\Application::getConnection()->getSqlHelper()->getCurrentDateTimeFunction();
+		$result = Bizproc\Workflow\Task\TaskUserTable::updateMulti(
+			$rowIds,
+			self::withIntegersAsSql(Bizproc\Workflow\Task\TaskUserTable::getEntity(), [
+				'STATUS' => CBPTaskUserStatus::No,
+				'DATE_UPDATE' => new Main\DB\SqlExpression($now),
+			]),
+			true,
+		);
+		if (!$result->isSuccess())
+		{
+			throw new Main\SystemException(implode('; ', $result->getErrorMessages()));
+		}
+	}
+
+	/**
+	 * A task given a due date still ahead, or none at all, is seen by the sync again - even if it was past its
+	 * due date before and its participants were never written.
+	 */
+	private static function renewsDueDate(array $fields): bool
+	{
+		if (!array_key_exists('OVERDUE_DATE', $fields))
+		{
+			return false;
+		}
+
+		$overdueDate = self::toOverdueDateTime($fields['OVERDUE_DATE']);
+
+		return $overdueDate === null || $overdueDate->getTimestamp() > time();
+	}
+
+	/**
+	 * @param array<int, int> $userStatuses
+	 * @return array{list<int>, list<int>} users waiting to answer, and the rest the sync counts as done
+	 */
+	private static function splitParticipants(array $userStatuses): array
+	{
+		$waiting = array_keys(array_filter(
+			$userStatuses,
+			static fn(int $status) => $status === CBPTaskUserStatus::Waiting,
+		));
+
+		return [$waiting, array_values(array_diff(array_keys($userStatuses), $waiting))];
+	}
+
+	private static function getTaskRow(int $taskId): ?array
+	{
+		$row = CBPTaskService::GetList(
+			['ID' => 'DESC'],
+			['ID' => $taskId],
+			false,
+			false,
+			['WORKFLOW_ID', 'OVERDUE_DATE'],
+		)->fetch();
+
+		return $row ?: null;
+	}
+
+	public static function getList($arOrder = array("ID" => "DESC"), $arFilter = array(), $arGroupBy = false, $arNavStartParams = false, $arSelectFields = array())
+	{
+		if (count($arSelectFields) <= 0)
+		{
+			$arSelectFields = self::LIST_DEFAULT_SELECT;
+		}
+
+		$filter = is_array($arFilter) ? $arFilter : [];
+		$group = is_array($arGroupBy) ? $arGroupBy : false;
+
+		if (is_array($group) && count($group) === 0)
+		{
+			[$query] = self::buildListQuery($arOrder, $filter, $group, $arSelectFields, null);
+			$row = $query->exec()->fetch();
+
+			return $row ? (string)$row['CNT'] : false;
+		}
+
+		$isNavigation = is_array($arNavStartParams) && empty($arNavStartParams['nTopCount']);
+		$topCount = is_array($arNavStartParams) ? (int)($arNavStartParams['nTopCount'] ?? 0) : 0;
+
+		[$query, $rawDateKeys, $aliases] = self::buildListQuery(
+			$arOrder,
+			$filter,
+			$group,
+			$arSelectFields,
+			(!$isNavigation && $topCount > 0) ? $topCount : null,
+		);
+
+		if (!$isNavigation)
+		{
+			return self::createResult($query, $rawDateKeys, $aliases);
+		}
+
+		$count = self::countListRows($query);
+		$sql = isset($arNavStartParams['SubstitutionFunction']) ? (clone $query)->getQuery() : '';
+		$loadPage = static function (int $offset, ?int $limit) use ($query, $rawDateKeys, $aliases): array
+		{
+			if ($limit !== null && $limit <= 0)
 			{
-				if ($arRes = $dbRes->Fetch())
-					$cnt = $arRes["CNT"];
-			}
-			else
-			{
-				$cnt = $dbRes->SelectedRowsCount();
+				return [];
 			}
 
-			$dbRes = new CDBResult();
-			$dbRes->NavQuery($strSql, $cnt, $arNavStartParams);
+			$pageQuery = clone $query;
+			$pageQuery->setOffset($offset);
+			if ($limit !== null)
+			{
+				$pageQuery->setLimit($limit);
+			}
+
+			$page = $pageQuery->exec();
+			$page->addFetchDataModifier(self::listRowModifier($rawDateKeys, $aliases));
+
+			return $page->fetchAll();
+		};
+
+		$result = new CBPTaskResult();
+		// the public methods of CBPTaskResult stay as they were, so the navigation is called in its scope
+		(fn() => $this->navigateRows($count, $arNavStartParams, $loadPage, $sql))->call($result);
+
+		return $result;
+	}
+
+	/**
+	 * Rows of the result as the legacy SQL gave them: the driver result is read by CDBResult row by row, every
+	 * value is turned into its legacy form by the fetch data modifier.
+	 *
+	 * @param list<string> $rawDateKeys Keys whose date is given in the raw database form.
+	 * @param array<string, string> $aliases ORM alias => key of the row, in the order of the row.
+	 */
+	private static function createResult(
+		Main\ORM\Query\Query $query,
+		array $rawDateKeys,
+		array $aliases = []
+	): CBPTaskResult
+	{
+		$result = $query->exec();
+		$result->addFetchDataModifier(self::listRowModifier($rawDateKeys, $aliases));
+
+		return new CBPTaskResult($result);
+	}
+
+	private static function listRowModifier(array $rawDateKeys, array $aliases): Closure
+	{
+		$rawDateKeys = array_flip($rawDateKeys);
+
+		return static function (array $row) use ($rawDateKeys, $aliases): array
+		{
+			$keys = $aliases ?: array_combine(array_keys($row), array_keys($row));
+
+			$legacyRow = [];
+			foreach ($keys as $alias => $key)
+			{
+				if (!array_key_exists($alias, $row))
+				{
+					continue;
+				}
+
+				$value = $row[$alias];
+				$legacyRow[$key] =
+					(isset($rawDateKeys[$key]) && $value instanceof Main\Type\Date)
+						? $value->format('Y-m-d H:i:s')
+						: self::toLegacyValue($value)
+				;
+			}
+
+			return $legacyRow;
+		};
+	}
+
+	/**
+	 * A value in the form the legacy database layer gave: a string, a date in the full site format shifted to the
+	 * time zone of the user, or null.
+	 */
+	private static function toLegacyValue(mixed $value): ?string
+	{
+		if ($value === null)
+		{
+			return null;
+		}
+
+		if ($value instanceof Main\Type\DateTime)
+		{
+			// CDatabase::DateToCharFunction shifted every row by the offset of the current moment, not of the date
+			$date = (clone $value)->setDefaultTimeZone()->disableUserTime();
+			$offset = CTimeZone::Enabled() ? (int)CTimeZone::GetOffset() : 0;
+			if ($offset !== 0)
+			{
+				$date->add(($offset < 0 ? '-' : '') . 'PT' . abs($offset) . 'S');
+			}
+
+			return $date->toString();
+		}
+
+		if ($value instanceof Main\Type\Date)
+		{
+			return $value->toString();
+		}
+
+		if (is_bool($value))
+		{
+			return $value ? '1' : '0';
+		}
+
+		return (string)$value;
+	}
+
+	/**
+	 * Number of rows of the query, or of its groups for a grouped one, without the sort.
+	 */
+	private static function countListRows(Main\ORM\Query\Query $query): int
+	{
+		$countQuery = clone $query;
+		$countQuery->setOrder([]);
+
+		if (!empty($countQuery->getGroup()))
+		{
+			return (int)$countQuery->exec()->getSelectedRowsCount();
+		}
+
+		$countQuery->registerRuntimeField(new Main\ORM\Fields\ExpressionField('BPT_COUNT', 'COUNT(1)'));
+		$countQuery->setSelect(['BPT_COUNT']);
+		$row = $countQuery->exec()->fetch();
+
+		return (int)($row['BPT_COUNT'] ?? 0);
+	}
+
+	/**
+	 * Translates the legacy order, filter, group and select of getList into an ORM query.
+	 *
+	 * @return array{Main\ORM\Query\Query, list<string>, array<string, string>} The query, the keys whose date is
+	 * given in the raw database form and the map of ORM aliases to the keys of the row.
+	 */
+	private static function buildListQuery(
+		array $order,
+		array $filter,
+		array|false $group,
+		array $select,
+		?int $top
+	): array
+	{
+		$order = array_change_key_case($order, CASE_UPPER);
+		$isCount = is_array($group) && count($group) === 0;
+
+		$groupFields = [];
+		if (is_array($group) && !$isCount)
+		{
+			foreach ($group as $function => $field)
+			{
+				$field = mb_strtoupper((string)$field);
+				if (
+					isset(self::LIST_FIELDS[$field])
+					&& !in_array(mb_strtoupper((string)$function), self::LIST_AGGREGATES, true)
+					&& !in_array($field, $groupFields, true)
+				)
+				{
+					$groupFields[] = $field;
+				}
+			}
+			$select = $group;
+		}
+		$isGrouped = !empty($groupFields);
+
+		$keys = $isCount ? [] : self::buildListSelectKeys($select, $order, $groupFields);
+		// an aggregate without a group is one row over all the selected rows, as the legacy SQL gave on MySQL
+		$isAggregateOnly = !$isGrouped
+			&& array_filter($keys, static fn(array $key) => str_starts_with($key[0], 'agg:')) !== []
+		;
+
+		$joins = [];
+		foreach ($keys as [, $field])
+		{
+			self::markListJoin($joins, $field);
+		}
+		foreach ($filter as $key => $value)
+		{
+			$field = CBPHelper::GetFilterOperation((string)$key)['FIELD'];
+			if (isset(self::LIST_FIELDS[$field]))
+			{
+				self::markListJoin($joins, $field);
+			}
+		}
+		foreach ($order as $by => $direction)
+		{
+			if (isset(self::LIST_FIELDS[$by]))
+			{
+				self::markListJoin($joins, $by);
+			}
+		}
+		foreach ($groupFields as $field)
+		{
+			self::markListJoin($joins, $field);
+		}
+
+		$query = Bizproc\Workflow\Task\TaskTable::query();
+		$query->registerRuntimeField(
+			new Main\ORM\Fields\ExpressionField(self::LIST_RAW_PARAMETERS, '%s', 'PARAMETERS')
+		);
+		$references = [
+			'USER' => [Bizproc\Workflow\Task\TaskUserTable::class, 'this.ID', 'ref.TASK_ID'],
+			'STATE' => [Bizproc\Workflow\Entity\WorkflowStateTable::class, 'this.WORKFLOW_ID', 'ref.ID'],
+			'TEMPLATE' => [
+				Bizproc\Workflow\Template\Entity\WorkflowTemplateTable::class,
+				'this.' . self::LIST_JOINS['STATE'] . '.WORKFLOW_TEMPLATE_ID',
+				'ref.ID',
+			],
+		];
+		foreach ($references as $join => [$referenceEntity, $thisField, $refField])
+		{
+			// an INNER runtime reference is always joined, so it is registered only when a field of it is used
+			if (isset($joins[$join]))
+			{
+				$query->registerRuntimeField(
+					(new Main\ORM\Fields\Relations\Reference(
+						self::LIST_JOINS[$join],
+						$referenceEntity,
+						Main\ORM\Query\Join::on($thisField, $refField),
+					))->configureJoinType(Main\ORM\Query\Join::TYPE_INNER)
+				);
+			}
+		}
+
+		$entity = $query->getEntity();
+		$ormSelect = [];
+		$aliases = [];
+		$rawDateKeys = [];
+
+		if ($isCount)
+		{
+			$query->registerRuntimeField(new Main\ORM\Fields\ExpressionField('CNT', 'COUNT(%s)', 'ID'));
+			$ormSelect[] = 'CNT';
 		}
 		else
 		{
-			if (is_array($arNavStartParams) && intval($arNavStartParams["nTopCount"]) > 0)
-				$strSql .= "LIMIT ".intval($arNavStartParams["nTopCount"]);
-			$dbRes = $DB->Query($strSql);
+			if ($isGrouped)
+			{
+				$query->registerRuntimeField(new Main\ORM\Fields\ExpressionField('CNT', 'COUNT(%s)', 'ID'));
+				$keys['CNT'] = ['cnt', 'ID'];
+			}
+
+			foreach ($keys as $key => [$kind, $field])
+			{
+				$path = self::LIST_FIELDS[$field][1];
+				$alias = (!$entity->hasField($key) || ($kind === 'field' && $path === $key)) ? $key : 'BPT_' . $key;
+
+				if ($kind === 'cnt')
+				{
+					$ormSelect[] = 'CNT';
+					$alias = 'CNT';
+				}
+				elseif ($kind === 'field')
+				{
+					$ormSelect[$alias] = $path;
+				}
+				else
+				{
+					// the raw alias of a sort selects the same column once more, so it is an expression of its own
+					$function = match ($kind)
+					{
+						'x1' => '',
+						'max', 'max_x1' => 'MAX',
+						default => substr($kind, 4),
+					};
+					$name = 'BPT_EXPR_' . $key;
+					$query->registerRuntimeField(new Main\ORM\Fields\ExpressionField($name, $function . '(%s)', $path));
+					$ormSelect[$alias] = $name;
+				}
+
+				$aliases[$alias] = $key;
+				if ($kind === 'x1' || $kind === 'max_x1' || str_starts_with($kind, 'agg:'))
+				{
+					$rawDateKeys[] = $key;
+				}
+			}
 		}
 
-		$dbRes = new CBPTaskResult($dbRes);
-		return $dbRes;
+		$query->setSelect($ormSelect);
+		$query->where(self::buildListFilter($filter));
+
+		if ($isGrouped)
+		{
+			$query->setGroup(array_map(static fn(string $field) => self::LIST_FIELDS[$field][1], $groupFields));
+		}
+
+		if (!$isCount)
+		{
+			$ormOrder = [];
+			foreach ($order as $by => $direction)
+			{
+				$by = (string)$by;
+				if (!isset(self::LIST_FIELDS[$by]))
+				{
+					continue;
+				}
+
+				$direction = $direction ? mb_strtoupper((string)$direction) : '';
+				$direction = $direction === 'ASC' ? 'ASC' : 'DESC';
+				$path = self::LIST_FIELDS[$by][1];
+
+				if ($isAggregateOnly || ($isGrouped && !in_array($by, $groupFields, true)))
+				{
+					// a sort field outside the group is aggregated, so the query stays valid on PostgreSQL and the
+					// ORM does not group by it
+					$name = 'BPT_ORDER_' . $by;
+					$query->registerRuntimeField(new Main\ORM\Fields\ExpressionField($name, 'MAX(%s)', $path));
+					$path = $name;
+				}
+
+				if (!isset($ormOrder[$path]))
+				{
+					$ormOrder[$path] = $direction;
+				}
+			}
+			$query->setOrder($ormOrder);
+		}
+
+		if ($top !== null)
+		{
+			$query->setLimit($top);
+		}
+
+		return [$query, $rawDateKeys, $aliases];
+	}
+
+	/**
+	 * Keys of the row in the order of the legacy SELECT: key => [kind, legacy field].
+	 *
+	 * @return array<string, array{string, string}>
+	 */
+	private static function buildListSelectKeys(array $select, array $order, array $groupFields): array
+	{
+		$keys = [];
+		$isAggregateOnly = false;
+		if (empty($groupFields))
+		{
+			foreach ($select as $function => $field)
+			{
+				if (
+					in_array(mb_strtoupper((string)$function), self::LIST_AGGREGATES, true)
+					&& isset(self::LIST_FIELDS[mb_strtoupper((string)$field)])
+				)
+				{
+					$isAggregateOnly = true;
+				}
+			}
+		}
+
+		if (count($select) <= 0 || in_array('*', $select))
+		{
+			foreach (self::LIST_FIELDS as $field => [$type])
+			{
+				if ($type === 'datetime' && array_key_exists($field, $order))
+				{
+					$keys[$field . '_X1'] = ['x1', $field];
+				}
+				$keys[$field] = ['field', $field];
+			}
+
+			return $keys;
+		}
+
+		foreach ($order as $by => $direction)
+		{
+			$by = (string)$by;
+			if (
+				isset(self::LIST_FIELDS[$by])
+				&& self::LIST_FIELDS[$by][0] === 'datetime'
+				&& !in_array($by, $select)
+			)
+			{
+				$select[] = $by;
+			}
+		}
+
+		foreach ($select as $function => $field)
+		{
+			$field = mb_strtoupper((string)$field);
+			$function = mb_strtoupper((string)$function);
+			if (!isset(self::LIST_FIELDS[$field]))
+			{
+				continue;
+			}
+
+			if (in_array($function, self::LIST_AGGREGATES, true))
+			{
+				$keys[$field] ??= ['agg:' . $function, $field];
+
+				continue;
+			}
+
+			if (self::LIST_FIELDS[$field][0] !== 'datetime')
+			{
+				$keys[$field] ??= [$isAggregateOnly ? 'max' : 'field', $field];
+
+				continue;
+			}
+
+			$outsideGroup = $isAggregateOnly || (!empty($groupFields) && !in_array($field, $groupFields, true));
+			if (array_key_exists($field, $order))
+			{
+				$keys[$field . '_X1'] ??= [$outsideGroup ? 'max_x1' : 'x1', $field];
+			}
+			$keys[$field] ??= [$outsideGroup ? 'max' : 'field', $field];
+		}
+
+		return $keys;
+	}
+
+	private static function markListJoin(array &$joins, string $field): void
+	{
+		$join = self::LIST_FIELDS[$field][2];
+		if ($join !== null)
+		{
+			$joins[$join] = true;
+			if ($join === 'TEMPLATE')
+			{
+				$joins['STATE'] = true;
+			}
+		}
+	}
+
+	/**
+	 * Translates the legacy filter by the rules of the legacy SQL filter of CBPHelper.
+	 */
+	private static function buildListFilter(array $filter): Main\ORM\Query\Filter\ConditionTree
+	{
+		$tree = Main\ORM\Query\Query::filter();
+
+		foreach ($filter as $key => $values)
+		{
+			if (!is_array($values))
+			{
+				$values = [$values];
+			}
+
+			$operation = CBPHelper::GetFilterOperation((string)$key);
+			$field = $operation['FIELD'];
+			if (!isset(self::LIST_FIELDS[$field]))
+			{
+				continue;
+			}
+
+			[$type, $path] = self::LIST_FIELDS[$field];
+			$negative = ($operation['NEGATIVE'] === 'Y');
+
+			$branches = [];
+			for ($j = 0, $count = count($values); $j < $count; $j++)
+			{
+				$branch = self::buildListFilterBranch(
+					$path,
+					$type,
+					$operation['OPERATION'],
+					$negative,
+					$values[$j] ?? null
+				);
+				if ($branch !== null)
+				{
+					$branches[] = $branch;
+				}
+			}
+
+			if ($operation['OR_NULL'] === 'Y')
+			{
+				$branches[] = $negative
+					? Main\ORM\Query\Query::filter()->whereNotNull($path)
+					: Main\ORM\Query\Query::filter()->whereNull($path)
+				;
+				if ($type === 'int')
+				{
+					$branches[] = Main\ORM\Query\Query::filter()->where($path, $negative ? '<>' : '=', 0);
+				}
+				elseif ($type === 'string')
+				{
+					$branches[] = Main\ORM\Query\Query::filter()->where($path, $negative ? '<>' : '=', '');
+				}
+			}
+
+			if (empty($branches))
+			{
+				continue;
+			}
+
+			$keyTree = Main\ORM\Query\Query::filter()->logic(
+				$negative
+					? Main\ORM\Query\Filter\ConditionTree::LOGIC_AND
+					: Main\ORM\Query\Filter\ConditionTree::LOGIC_OR
+			);
+			foreach ($branches as $branch)
+			{
+				$keyTree->where($branch);
+			}
+			$tree->where($keyTree);
+		}
+
+		return $tree;
+	}
+
+	private static function buildListFilterBranch(
+		string $path,
+		string $type,
+		string $operation,
+		bool $negative,
+		mixed $value
+	): ?Main\ORM\Query\Filter\ConditionTree
+	{
+		if ($type === 'int')
+		{
+			if ($operation === 'QUERY')
+			{
+				// the query language "%" applies to strings only, the legacy SQL failed on other types
+				return Main\ORM\Query\Query::filter()->whereExpr('1=0', []);
+			}
+
+			// LIKE of an integer column and an integer is the equality
+			$ormOperator = self::LIST_OPERATORS[$operation] ?? '=';
+			$value = intval($value);
+			if ($value == 0 && str_contains($operation, '='))
+			{
+				return $negative
+					? Main\ORM\Query\Query::filter()
+						->whereNotNull($path)
+						->where(Main\ORM\Query\Query::filter()->where($path, $ormOperator, 0)->negative())
+					: Main\ORM\Query\Query::filter()
+						->logic(Main\ORM\Query\Filter\ConditionTree::LOGIC_OR)
+						->whereNull($path)
+						->where($path, $ormOperator, 0)
+				;
+			}
+
+			return self::negateListCondition(
+				$path,
+				Main\ORM\Query\Query::filter()->where($path, $ormOperator, $value),
+				$negative
+			);
+		}
+
+		if ($type === 'string')
+		{
+			if ($operation === 'QUERY')
+			{
+				return self::buildListQueryLanguageBranch($path, $value);
+			}
+
+			if ($value == '' && str_contains($operation, '='))
+			{
+				$helper = Main\Application::getConnection()->getSqlHelper();
+				$emptyLength = Main\ORM\Query\Query::filter()
+					->whereExpr($helper->getLengthFunction('%s') . ' <= 0', [$path])
+				;
+				$equal = Main\ORM\Query\Query::filter()->where($path, self::LIST_OPERATORS[$operation], '');
+
+				return $negative
+					? Main\ORM\Query\Query::filter()
+						->whereNotNull($path)
+						->where($emptyLength->negative())
+						->where($equal->negative())
+					: Main\ORM\Query\Query::filter()
+						->logic(Main\ORM\Query\Filter\ConditionTree::LOGIC_OR)
+						->whereNull($path)
+						->where($emptyLength)
+						->where($equal)
+				;
+			}
+
+			if ($operation === 'LIKE')
+			{
+				// LIKE of the legacy SQL is case-sensitive on PostgreSQL, the ORM operator gives ILIKE there
+				$helper = Main\Application::getConnection()->getSqlHelper();
+				$pattern = str_replace('%', '%%', $helper->convertToDbString((string)$value));
+
+				return self::negateListCondition(
+					$path,
+					self::whereListExpr('%s LIKE ' . $pattern, [$path]),
+					$negative
+				);
+			}
+
+			return self::negateListCondition(
+				$path,
+				Main\ORM\Query\Query::filter()->where($path, self::LIST_OPERATORS[$operation], (string)$value),
+				$negative
+			);
+		}
+
+		// datetime
+		if ($value instanceof Stringable)
+		{
+			$value = (string)$value;
+		}
+
+		if ($value == '')
+		{
+			return $negative
+				? Main\ORM\Query\Query::filter()->where(Main\ORM\Query\Query::filter()->whereNull($path)->negative())
+				: Main\ORM\Query\Query::filter()->whereNull($path)
+			;
+		}
+
+		if ($operation === 'QUERY')
+		{
+			// the query language "%" applies to strings only, the legacy SQL failed on other types
+			return Main\ORM\Query\Query::filter()->whereExpr('1=0', []);
+		}
+
+		$date = self::parseListFilterDate((string)$value);
+		if ($date === null)
+		{
+			// as SQL NULL of the legacy query: the comparison with an unparsable value is never true
+			return $negative
+				? Main\ORM\Query\Query::filter()->whereNull($path)
+				: Main\ORM\Query\Query::filter()->whereExpr('1=0', [])
+			;
+		}
+
+		// LIKE of a datetime column and a datetime is the equality
+		return self::negateListCondition(
+			$path,
+			Main\ORM\Query\Query::filter()->where($path, self::LIST_OPERATORS[$operation] ?? '=', $date),
+			$negative
+		);
+	}
+
+	/**
+	 * "x" or, for a negative key, "IS NULL OR NOT x".
+	 */
+	private static function negateListCondition(
+		string $path,
+		Main\ORM\Query\Filter\ConditionTree $condition,
+		bool $negative
+	): Main\ORM\Query\Filter\ConditionTree
+	{
+		if (!$negative)
+		{
+			return $condition;
+		}
+
+		return Main\ORM\Query\Query::filter()
+			->logic(Main\ORM\Query\Filter\ConditionTree::LOGIC_OR)
+			->whereNull($path)
+			->where($condition->negative())
+		;
+	}
+
+	private static function buildListQueryLanguageBranch(
+		string $path,
+		mixed $value
+	): ?Main\ORM\Query\Filter\ConditionTree
+	{
+		$placeholder = '#FIELD#';
+		$sql = (string)GetFilterQuery($placeholder, $value, 'Y');
+		if (trim($sql) === '')
+		{
+			return null;
+		}
+
+		$fieldCount = substr_count($sql, $placeholder);
+		if ($fieldCount === 0)
+		{
+			return Main\ORM\Query\Query::filter()->whereExpr('1=0', []);
+		}
+
+		return self::whereListExpr(
+			str_replace(['%', $placeholder], ['%%', '%s'], $sql),
+			array_fill(0, $fieldCount, $path)
+		);
+	}
+
+	/**
+	 * As ConditionTree::whereExpr, but the condition always stays in WHERE: the expression holds user values, and
+	 * quotes in them must not lead the aggregate detection of ExpressionField to HAVING.
+	 */
+	private static function whereListExpr(string $expression, array $fields): Main\ORM\Query\Filter\ConditionTree
+	{
+		$name = 'BPT_FILTER_EXPR_' . (++self::$listExpressionCounter);
+		$field = new class($name, $expression, $fields) extends Main\ORM\Fields\ExpressionField
+		{
+			public function isAggregated()
+			{
+				return false;
+			}
+		};
+		$field->configureValueType(Main\ORM\Fields\BooleanField::class);
+
+		return Main\ORM\Query\Query::filter()->where($field, 'expr', true);
+	}
+
+	/**
+	 * Parses a filter value as CDatabase::CharToDateFunction did: the full site format, then the current time zone
+	 * offset is subtracted from the naive time.
+	 */
+	private static function parseListFilterDate(string $value): ?Main\Type\DateTime
+	{
+		$naive = self::toNaiveServerTime($value);
+
+		return $naive !== null ? new Main\Type\DateTime($naive, 'Y-m-d H:i:s') : null;
+	}
+
+	/**
+	 * The time of the user in the full site format as the naive 'Y-m-d H:i:s' of the server, as
+	 * CDatabase::CharToDateFunction computed it: the offset is subtracted by the calendar, without a time zone.
+	 */
+	private static function toNaiveServerTime(string $value): ?string
+	{
+		$culture = Main\Context::getCurrent()?->getCulture();
+		$format = $culture !== null ? $culture->getFormatDatetime() : CLang::GetDateFormat('FULL');
+
+		try
+		{
+			$date = new Main\Type\DateTime($value, Main\Type\Date::convertFormatToPhp($format));
+		}
+		catch (Main\ObjectException)
+		{
+			return null;
+		}
+
+		$naive = $date->format('Y-m-d H:i:s');
+		$offset = CTimeZone::Enabled() ? (int)CTimeZone::GetOffset() : 0;
+		if ($offset !== 0)
+		{
+			$naive = (new \DateTime($naive, new \DateTimeZone('UTC')))
+				->modify(sprintf('%+d seconds', -$offset))
+				->format('Y-m-d H:i:s')
+			;
+		}
+
+		return $naive;
 	}
 
 	public static function isLastTaskForUserByActivity(string $activityName, int $userId, int $templateId, ?string $activity = null): bool
@@ -991,9 +2279,11 @@ class CBPTaskService extends CBPRuntimeService
 				->setSelect(['ID', 'CREATED_DATE', 'MODIFIED', 'ACTIVITY_NAME'])
 				->setFilter([
 					'=TASK_USERS.USER_ID' => $userId,
-					'!=TASK_USERS.STATUS' => CBPTaskUserStatus::Waiting,
 					'=WORKFLOW_ID' => new Main\DB\SqlExpression("($previousWorkflowIdSubquery)"),
 				])
+				// the legacy filter array widens != 0 of an integer column into a branch by IS NOT NULL,
+				// and STATUS is declared NOT NULL DEFAULT 0
+				->where('TASK_USERS.STATUS', '!=', CBPTaskUserStatus::Waiting)
 				->setOrder(['MODIFIED' => 'ASC'])
 		;
 
@@ -1081,14 +2371,119 @@ class CBPTaskService extends CBPRuntimeService
 class CBPTaskResult extends CDBResult
 {
 	private static $classesList = [
-		Bizproc\BaseType\Value\Date::class,
-		Bizproc\BaseType\Value\DateTime::class,
-		Main\Type\Date::class,
-		Main\Type\DateTime::class,
-		\DateTime::class,
-		\DateTimeZone::class,
+		...Bizproc\BaseType\Value\UnserializeAllowedClasses::DATE_VALUES,
 		Main\Web\Uri::class,
 	];
+
+	/**
+	 * Fills the page of the result as the legacy navigation of CDBResult does, but with rows loaded by the callback.
+	 *
+	 * @param int $count Total number of rows (groups for a grouped query).
+	 * @param array $navParams Legacy navigation parameters (nPageSize, iNumPage, bShowAll...).
+	 * @param callable(int, ?int): array $loadPage Returns the rows by an offset and a limit (null - all rows).
+	 * @param string $sql Query text without limit and offset for SubstitutionFunction.
+	 */
+	private function navigateRows(int $count, array $navParams, callable $loadPage, string $sql = ''): void
+	{
+		if (isset($navParams['SubstitutionFunction']))
+		{
+			$navParams['SubstitutionFunction']($this, $sql, $count, $navParams);
+
+			return;
+		}
+
+		$descPageNumbering = $navParams['bDescPageNumbering'] ?? false;
+
+		$this->InitNavStartVars($navParams);
+		$this->NavRecordCount = $count;
+
+		if ($this->NavShowAll)
+		{
+			$this->NavPageSize = $this->NavRecordCount;
+		}
+
+		$this->NavPageCount = ($this->NavPageSize > 0 ? floor($this->NavRecordCount / $this->NavPageSize) : 0);
+		if ($descPageNumbering)
+		{
+			$makeweight = 0;
+			if ($this->NavPageSize > 0)
+			{
+				$makeweight = ($this->NavRecordCount % $this->NavPageSize);
+			}
+			if ($this->NavPageCount == 0 && $makeweight > 0)
+			{
+				$this->NavPageCount = 1;
+			}
+
+			$this->calculatePageNumber($this->NavPageCount);
+			$this->resetSessionNavVars();
+
+			$firstRecord = 0;
+			if ($this->NavPageNomer != $this->NavPageCount)
+			{
+				$firstRecord += $makeweight;
+			}
+
+			$firstRecord += ($this->NavPageCount - $this->NavPageNomer) * $this->NavPageSize;
+			$lastRecord = $makeweight + ($this->NavPageCount - $this->NavPageNomer + 1) * $this->NavPageSize;
+		}
+		else
+		{
+			if ($this->NavPageSize > 0 && ($this->NavRecordCount % $this->NavPageSize > 0))
+			{
+				$this->NavPageCount++;
+			}
+
+			$this->calculatePageNumber(1, true, (bool)($navParams['checkOutOfRange'] ?? false));
+			$this->resetSessionNavVars();
+			if ($this->NavPageNomer === null)
+			{
+				return;
+			}
+
+			$firstRecord = $this->NavPageSize * ($this->NavPageNomer - 1);
+			$lastRecord = $this->NavPageSize * $this->NavPageNomer;
+		}
+
+		$additionalRecords = (int)($navParams['iNavAddRecords'] ?? 0);
+
+		$rows = $this->NavShowAll
+			? $loadPage(0, null)
+			: $loadPage((int)$firstRecord, (int)($lastRecord - $firstRecord + $additionalRecords))
+		;
+
+		$pageRows = [];
+		$addRows = [];
+		$pageSize = (int)($lastRecord - $firstRecord);
+		foreach (array_values($rows) as $index => $row)
+		{
+			if ($pageSize > 0 && $index >= $pageSize)
+			{
+				$addRows[] = $row;
+			}
+			else
+			{
+				$pageRows[] = $row;
+			}
+		}
+
+		$this->arResult = (!empty($pageRows) ? $pageRows : false);
+		$this->arResultAdd = (!empty($addRows) ? $addRows : false);
+		$this->nSelectedCount = $count;
+		$this->bDescPageNumbering = $descPageNumbering;
+		$this->bFromLimited = true;
+	}
+
+	/**
+	 * The legacy copy of the navigated result carried neither the session keys nor the anchor.
+	 */
+	private function resetSessionNavVars(): void
+	{
+		$this->SESS_SIZEN = null;
+		$this->SESS_PAGEN = null;
+		$this->SESS_ALL = null;
+		$this->add_anchor = '';
+	}
 
 	function fetch()
 	{

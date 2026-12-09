@@ -8,7 +8,9 @@ use Bitrix\Catalog\Access\AccessController;
 use Bitrix\Catalog\Access\ActionDictionary;
 use Bitrix\Catalog\Access\Model\StoreDocument;
 use Bitrix\Catalog\Access\Model\StoreDocumentElement;
+use Bitrix\Catalog\CatalogIblockTable;
 use Bitrix\Catalog\StoreDocumentTable;
+use Bitrix\Catalog\StoreTable;
 use Bitrix\Iblock\IblockTable;
 use Bitrix\Iblock\SectionTable;
 use Bitrix\Main\DB\SqlExpression;
@@ -22,11 +24,18 @@ use CIBlockSectionRights;
 
 final class AccessSupport
 {
+	private const IBLOCK_EDIT_OPERATION = 'iblock_edit';
 	private const IBLOCK_SECTION_READ = 'section_read';
 	private const IBLOCK_SECTION_EDIT = 'section_edit';
 	private const IBLOCK_SECTION_DELETE = 'section_delete';
 	private const IBLOCK_SECTION_BIND = 'section_section_bind';
 	private const IBLOCK_ELEMENT_EDIT_PRICE = 'element_edit_price';
+
+	/** Same daily ttl the Engine controller used for the very same list. */
+	private const CATALOG_IBLOCK_CACHE_TTL = 86400;
+
+	/** @var list<int>|null */
+	private ?array $catalogIblockIds = null;
 
 	public function __construct(
 		private readonly ?int $userId = null,
@@ -503,6 +512,67 @@ final class AccessSupport
 		return $result;
 	}
 
+	/**
+	 * Product property read gate: catalog read (Engine ProductPropertyBase::checkReadPermissionEntity).
+	 */
+	public function ensurePropertyRead(): Result
+	{
+		return $this->ensureCatalogRead();
+	}
+
+	/**
+	 * Product property write gate. Engine reused the read gate here, so every write was available
+	 * under catalog_read alone; V3 additionally requires iblock_edit on the affected iblock.
+	 */
+	public function ensurePropertyModify(int $iblockId): Result
+	{
+		$result = $this->ensureCatalogRead();
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		if (
+			$iblockId <= 0
+			|| !CIBlockRights::UserHasRightTo($iblockId, $iblockId, self::IBLOCK_EDIT_OPERATION)
+		)
+		{
+			$result->addError($this->accessDeniedError());
+		}
+
+		return $result;
+	}
+
+	/**
+	 * @return list<int>
+	 */
+	public function getCatalogIblockIds(): array
+	{
+		if ($this->catalogIblockIds !== null)
+		{
+			return $this->catalogIblockIds;
+		}
+
+		$ids = [];
+		$rows = CatalogIblockTable::getList([
+			'select' => ['IBLOCK_ID'],
+			'cache' => ['ttl' => self::CATALOG_IBLOCK_CACHE_TTL],
+		]);
+		while ($row = $rows->fetch())
+		{
+			$ids[] = (int)$row['IBLOCK_ID'];
+		}
+
+		$this->catalogIblockIds = $ids;
+
+		return $ids;
+	}
+
+	public function isCatalogIblock(int $iblockId): bool
+	{
+		return in_array($iblockId, $this->getCatalogIblockIds(), true);
+	}
+
 	public function ensureStoreViewAction(): Result
 	{
 		$result = new Result();
@@ -512,6 +582,79 @@ final class AccessSupport
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Engine parity: Store controller checkSpecificStoreReadRight. A store is readable by the
+	 * scoped view right, or by the modify right over a store the current user created.
+	 */
+	public function canReadStore(int $storeId): bool
+	{
+		$accessController = $this->getAccessController();
+
+		if ($accessController->checkByValue(ActionDictionary::ACTION_STORE_VIEW, (string)$storeId))
+		{
+			return true;
+		}
+
+		return
+			$accessController->check(ActionDictionary::ACTION_STORE_MODIFY)
+			&& StoreTable::getStoreCreatorId($storeId) === $accessController->getUser()->getUserId()
+		;
+	}
+
+	public function canModifyStore(int $storeId): bool
+	{
+		return $this->hasStoreModifyPermission() && $this->canReadStore($storeId);
+	}
+
+	/**
+	 * The blanket modify right, granted over stores as a whole rather than over an instance.
+	 */
+	public function hasStoreModifyPermission(): bool
+	{
+		return $this->getAccessController()->check(ActionDictionary::ACTION_STORE_MODIFY);
+	}
+
+	/**
+	 * A store being created has no instance yet, so only the blanket modify right applies.
+	 */
+	public function canAddStore(): bool
+	{
+		return $this->hasStoreModifyPermission();
+	}
+
+	/**
+	 * Engine parity: Store controller modifyListActionParameters. The disjunction stays inside a
+	 * single element because extra filters are ANDed by the repository; split into two elements it
+	 * would drop the creator rule.
+	 *
+	 * @return list<array>
+	 */
+	public function buildStoreListAccessFilters(): array
+	{
+		$accessController = $this->getAccessController();
+
+		$accessFilter = $accessController->getEntityFilter(
+			ActionDictionary::ACTION_STORE_VIEW,
+			StoreTable::class,
+		);
+		if (!$accessFilter)
+		{
+			return [];
+		}
+
+		$innerFilter = [
+			'LOGIC' => 'OR',
+			$accessFilter,
+		];
+
+		if ($accessController->check(ActionDictionary::ACTION_STORE_MODIFY))
+		{
+			$innerFilter[] = ['=USER_ID' => $accessController->getUser()->getUserId()];
+		}
+
+		return [$innerFilter];
 	}
 
 	/**

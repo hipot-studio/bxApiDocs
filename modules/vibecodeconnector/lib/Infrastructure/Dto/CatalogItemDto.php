@@ -42,6 +42,10 @@ final class CatalogItemDto
 		public readonly bool $isNew = false,
 		public readonly bool $isDescriptionDefault = false,
 		public readonly bool $canShare = false,
+		public readonly bool $canDelete = false,
+		public readonly int $usageCount = 0,
+		public readonly int $reactionCount = 0,
+		public readonly bool $isReacted = false,
 	) {}
 
 	/**
@@ -79,6 +83,10 @@ final class CatalogItemDto
 			'isNew' => $this->isNew,
 			'isDescriptionDefault' => $this->isDescriptionDefault,
 			'canShare' => $this->canShare,
+			'canDelete' => $this->canDelete,
+			'usageCount' => $this->usageCount,
+			'reactionCount' => $this->reactionCount,
+			'isReacted' => $this->isReacted,
 		];
 	}
 

@@ -48,7 +48,10 @@ class TemplateFromTaskCreator
 
 		$template = $this->addTemplateService->add(
 			template: $template,
-			config: new Template\Action\Add\Config\AddConfig(userId: $config->userId),
+			config: new Template\Action\Add\Config\AddConfig(
+				userId: $config->userId,
+				validateReplicationParams: $config->validateReplicationParams,
+			),
 		);
 
 		$templateId = $template->getId();

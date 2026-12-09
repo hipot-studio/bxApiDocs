@@ -14,6 +14,7 @@ namespace Bitrix\Tasks\Dispatcher\PublicAction\Task;
 
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Error;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\NotImplementedException;
 use Bitrix\Main\ObjectException;
 use Bitrix\Main\Result;
@@ -77,10 +78,21 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 		{
 			$parameters['limit'] = 10;
 		}
-		$selectIsEmpty = !array_key_exists('select', $parameters) || !count($parameters['select']);
-
 		$data = array();
-		$result = Item\Task\Template::find($parameters);
+		try
+		{
+			$result = Item\Task\Template::find($parameters);
+		}
+		catch (ArgumentException)
+		{
+			$this->errors->add('INVALID_QUERY', 'Invalid template query parameters');
+
+			return array(
+				'DATA' => $data,
+			);
+		}
+
+		$selectIsEmpty = !array_key_exists('select', $parameters) || !count($parameters['select']);
 
 		if($result->isSuccess())
 		{
@@ -118,46 +130,27 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 		unset($data['ID']);
 
 		$this->prepareMembers($data);
+		// before prepareReplicateParams: the regularity corrector derives NEXT_EXECUTION_TIME from CREATED_BY
+		if (!CurrentUser::get()->isAdmin() && (int)($data['TPARAM_TYPE'] ?? 0) !== TypeDictionary::NEW_USERS)
+		{
+			$data['CREATED_BY'] = $this->userId;
+		}
 		$this->prepareReplicateParams($data);
 
 		$templateModel = TemplateModel::createFromArray($data);
 
+		// todo: check $data here, check for publicly-readable\writable keys\values
+
 		if (
-			!TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_CREATE, null, $templateModel)
-			|| (
-				$templateModel->getParentId() > 0
-				&& !TemplateAccessController::can(
-					$this->userId,
-					ActionDictionary::ACTION_TEMPLATE_READ,
-					$templateModel->getParentId(),
-				)
-			)
-			|| (
-				$templateModel->getParentTaskId() > 0
-				&& !TaskAccessController::can(
-					$this->userId,
-					ActionDictionary::ACTION_TASK_READ,
-					$templateModel->getParentTaskId(),
-				)
+			!$this->canCreateTemplate($templateModel)
+			|| !$this->canSaveRegularTemplate(
+				$templateModel,
+				(int)($data['TPARAM_TYPE'] ?? 0) === TypeDictionary::NEW_USERS,
 			)
 		)
 		{
 			$this->errors->add('TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE', Loc::getMessage('TASKS_TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE_MSGVER_1'));
 			return $result;
-		}
-
-		// todo: check $data here, check for publicly-readable\writable keys\values
-
-		if (
-			($data['REPLICATE'] ?? null) === 'Y'
-			|| (int)($data['TPARAM_TYPE'] ?? 0) === TypeDictionary::NEW_USERS
-		)
-		{
-			if (!TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_SAVE, null, $templateModel))
-			{
-				$this->errors->add('TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE', Loc::getMessage('TASKS_TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE_MSGVER_1'));
-				return $result;
-			}
 		}
 
 		if (!$this->errors->checkNoFatals())
@@ -178,6 +171,7 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 		}
 
 		$manager = new \Bitrix\Tasks\Control\Template($this->userId);
+		$manager->withSkipReplicationValidation();
 
 		$saveResult = new Item\Result();
 
@@ -260,29 +254,39 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 		}
 
 		$data ??= [];
-		if (($data['CREATED_BY'] ?? null) <= 0)
-		{
-			$storedTemplate = \CTaskTemplates::GetByID($id, ['select' => ['ID', 'TPARAM_TYPE']])->Fetch();
-			if ((int)($storedTemplate['TPARAM_TYPE'] ?? 0) !== TypeDictionary::NEW_USERS)
-			{
-				$data['CREATED_BY'] = $this->userId;
-			}
-		}
+		$storedTemplate = \CTaskTemplates::GetByID($id, ['select' => ['ID', 'TPARAM_TYPE']])->Fetch();
+		$isNewUsersTemplate = (int)($storedTemplate['TPARAM_TYPE'] ?? 0) === TypeDictionary::NEW_USERS;
 
 		$result['ID'] = $id;
 
 		// todo: check $data here, check for publicly-readable\writable keys\values
 
+		// With no TIMEZONE_OFFSET (or a null value), NEXT_EXECUTION_TIME uses the stored author's timezone.
+		$oldTemplate = \Bitrix\Tasks\Access\Model\TemplateModel::createFromId($id);
+		if (!$isNewUsersTemplate)
+		{
+			$data['CREATED_BY'] = $oldTemplate->getCreatedBy();
+		}
+
 		$this->prepareMembers($data);
 		$this->prepareReplicateParams($data);
 
-		$oldTemplate = \Bitrix\Tasks\Access\Model\TemplateModel::createFromId($id);
-		$newTemplate = TemplateModel::createFromArray($data);
+		// the stored template is named by the id of the operation, so the request cannot pick another state
+		$newTemplate = TemplateModel::createFromArray(
+			$data,
+			$oldTemplate instanceof TemplateModel ? $oldTemplate : null,
+		);
 		$isAccess = (new TemplateAccessController($this->userId))->check(ActionDictionary::ACTION_TEMPLATE_SAVE, $oldTemplate, $newTemplate);
 		if (!$isAccess)
 		{
 			$this->errors->add('TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE', Loc::getMessage('TASKS_TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE_MSGVER_1'));
 			return $result;
+		}
+
+		if (!$isNewUsersTemplate)
+		{
+			// The author stays as stored; passing CREATED_BY to the write would rewrite the member rows.
+			unset($data['CREATED_BY']);
 		}
 
 		if ($this->errors->checkNoFatals())
@@ -305,6 +309,7 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 			}
 
 			$manager = new \Bitrix\Tasks\Control\Template($this->userId);
+			$manager->withSkipReplicationValidation();
 			$saveResult = new Item\Result();
 
 			try
@@ -373,7 +378,7 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 			return $result;
 		}
 
-		if (!TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_EDIT, $id))
+		if (!TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_REMOVE, $id))
 		{
 			return $result;
 		}
@@ -411,6 +416,42 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 	public function stopReplication($id)
 	{
 		return [];
+	}
+
+	private function canCreateTemplate(TemplateModel $templateModel): bool
+	{
+		if (!TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_CREATE, null, $templateModel))
+		{
+			return false;
+		}
+
+		$baseTemplateId = (int)$templateModel->getParentId();
+		if (
+			$baseTemplateId > 0
+			&& !TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_READ, $baseTemplateId)
+		)
+		{
+			return false;
+		}
+
+		// a base template drops the task link in the model, so the parent task is checked only when it survives
+		$parentTaskId = (int)$templateModel->getParentTaskId();
+
+		return (
+			$parentTaskId <= 0
+			|| TaskAccessController::can($this->userId, ActionDictionary::ACTION_TASK_READ, $parentTaskId)
+		);
+	}
+
+	/**
+	 * Regular and new-user templates require a save check of the whole composition.
+	 */
+	private function canSaveRegularTemplate(TemplateModel $templateModel, bool $isNewUsersTemplate = false): bool
+	{
+		return (
+			(!$templateModel->isRegular() && !$isNewUsersTemplate)
+			|| TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_SAVE, null, $templateModel)
+		);
 	}
 
 	private function saveTemplatePermissions($template, array $permissions)

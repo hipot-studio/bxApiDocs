@@ -73,6 +73,20 @@ class DailyStatsReader
 	}
 
 	/**
+	 * @param string $localDate 'Y-m-d'
+	 */
+	public function rewrite(int $userId, string $localDate): void
+	{
+		$checkIns = $this->readCheckInsOfTheDate([$userId], $localDate)[$userId] ?? [];
+
+		(new DailyStatsUpdater())->rewriteForUser(
+			$userId,
+			self::inDayOrder($checkIns),
+			new Date($localDate, self::DATE_FORMAT),
+		);
+	}
+
+	/**
 	 * The rows of the date as they are written, none written here: on a date still open to new points every
 	 * check-in has come with its row, so a missing row means no check-in and costs no reading of the window.
 	 *
@@ -176,20 +190,25 @@ class DailyStatsReader
 					continue;
 				}
 
-				usort($checkIns, static function (array $a, array $b): int
-				{
-					return self::localMomentOf($a) <=> self::localMomentOf($b)
-						?: (int)($a['ID'] ?? 0) <=> (int)($b['ID'] ?? 0)
-					;
-				});
-
 				$statsUpdater ??= new DailyStatsUpdater();
-				$statsUpdater->backFillForUser($userId, $checkIns, $date);
+				$statsUpdater->backFillForUser($userId, self::inDayOrder($checkIns), $date);
 				$backFilledUserIds[] = $userId;
 			}
 		}
 
 		return $backFilledUserIds;
+	}
+
+	private static function inDayOrder(array $checkIns): array
+	{
+		usort($checkIns, static function (array $a, array $b): int
+		{
+			return self::localMomentOf($a) <=> self::localMomentOf($b)
+				?: (int)($a['ID'] ?? 0) <=> (int)($b['ID'] ?? 0)
+			;
+		});
+
+		return $checkIns;
 	}
 
 	/**

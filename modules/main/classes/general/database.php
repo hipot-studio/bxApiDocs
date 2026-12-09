@@ -654,7 +654,12 @@ abstract class CAllDatabase
 
 			if ($DB->ShowSqlStat)
 			{
-				$DB->addDebugQuery($strSql, $exec_time, $connectionPool->isSlavePossible() ? $this->node_id : -1);
+				$DB->addDebugQuery(
+					$strSql,
+					$exec_time,
+					$connectionPool->isSlavePossible() ? $this->node_id : -1,
+					$start_time
+				);
 			}
 
 			if ($this->DebugToFile)
@@ -926,7 +931,7 @@ abstract class CAllDatabase
 		return $res;
 	}
 
-	public function addDebugQuery($strSql, $exec_time, $node_id = 0)
+	public function addDebugQuery($strSql, $exec_time, $node_id = 0, $startTime = null)
 	{
 		$this->cntQuery++;
 		$this->timeQuery += $exec_time;
@@ -937,6 +942,7 @@ abstract class CAllDatabase
 			->setTrace(defined("BX_NO_SQL_BACKTRACE") ? null : Main\Diag\Helper::getBackTrace($tracker->getDepthBackTrace(), null, 2))
 			->setState($GLOBALS["BX_STATE"])
 			->setNode($node_id)
+			->setQueryStartTime($startTime ?? (Main\Diag\Helper::getCurrentMicrotime() - $exec_time))
 		;
 	}
 

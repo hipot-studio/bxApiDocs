@@ -7,6 +7,7 @@ use Bitrix\Main\Engine\UrlManager;
 use Bitrix\Main\Error;
 use Bitrix\Main\UrlPreview\UrlPreview;
 use Bitrix\Main\Web\Uri;
+use Bitrix\SalesCenter\Controller\Engine\ActionFilter\CheckPageWritePermission;
 use Bitrix\SalesCenter\Integration\ImOpenLinesManager;
 use Bitrix\SalesCenter\Integration\LandingManager;
 use Bitrix\SalesCenter\Model\PageParamTable;
@@ -14,6 +15,37 @@ use Bitrix\SalesCenter\Model\PageTable;
 
 class Page extends Base
 {
+	public function configureActions(): array
+	{
+		return [
+			'add' => [
+				'+prefilters' => [
+					new CheckPageWritePermission(),
+				],
+			],
+			'update' => [
+				'+prefilters' => [
+					new CheckPageWritePermission(),
+				],
+			],
+			'hide' => [
+				'+prefilters' => [
+					new CheckPageWritePermission(),
+				],
+			],
+			'delete' => [
+				'+prefilters' => [
+					new CheckPageWritePermission(),
+				],
+			],
+			'addFormPage' => [
+				'+prefilters' => [
+					new CheckPageWritePermission(),
+				],
+			],
+		];
+	}
+
 	public function getAction(\Bitrix\SalesCenter\Model\Page $page)
 	{
 		$data = $page->collectValues();

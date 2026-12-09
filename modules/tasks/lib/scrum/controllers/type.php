@@ -15,6 +15,7 @@ use Bitrix\Tasks\Scrum\Service\BacklogService;
 use Bitrix\Tasks\Scrum\Service\DefinitionOfDoneService;
 use Bitrix\Tasks\Scrum\Service\EntityService;
 use Bitrix\Tasks\Scrum\Service\ItemService;
+use Bitrix\Tasks\Scrum\Service\SprintService;
 use Bitrix\Tasks\Scrum\Service\TypeService;
 use Bitrix\Tasks\Util\User;
 
@@ -156,10 +157,23 @@ class Type extends Controller
 					self::ERROR_COULD_NOT_CHANGE_TYPE_NAME
 				)
 			);
+
+			return null;
+		}
+		if ($typeService->getErrors())
+		{
+			$this->errorCollection->add($typeService->getErrors());
+
+			return null;
 		}
 
 		$entity = $entityService->getEntityById($type->getEntityId());
-		if (!Group::canReadGroupTasks($userId, $entity->getGroupId()))
+		if (
+			$entity->isEmpty()
+			|| $entity->getGroupId() <= 0
+			|| !Group::canReadGroupTasks($userId, $entity->getGroupId())
+			|| !(new SprintService())->canManageSprint($userId, $entity->getGroupId())
+		)
 		{
 			$this->errorCollection->setError(
 				new Error(
@@ -167,6 +181,13 @@ class Type extends Controller
 					self::ERROR_ACCESS_DENIED
 				)
 			);
+
+			return null;
+		}
+
+		if ($entityService->getErrors())
+		{
+			$this->errorCollection->add($entityService->getErrors());
 
 			return null;
 		}

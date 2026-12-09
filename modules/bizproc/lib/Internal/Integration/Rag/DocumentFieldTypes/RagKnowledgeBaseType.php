@@ -6,6 +6,8 @@ namespace Bitrix\Bizproc\Internal\Integration\Rag\DocumentFieldTypes;
 use Bitrix\Bizproc\BaseType\StringType;
 use Bitrix\Main\Localization\Loc;
 
+Loc::loadMessages(__FILE__);
+
 class RagKnowledgeBaseType extends StringType
 {
 	public static function getName(): string

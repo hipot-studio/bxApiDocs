@@ -25,11 +25,6 @@ class RelatedTaskTemplateService
 			throw new ArgumentException('Empty related task IDs array provided.', 'relatedTaskIds');
 		}
 
-		if (in_array($templateId, $relatedTaskIds, true))
-		{
-			throw new ArgumentException('Task cannot depend on itself.');
-		}
-
 		$this->relatedTaskTemplateRepository->save($templateId, $relatedTaskIds);
 
 		$current = $this->relatedTaskTemplateRepository->getRelatedTaskIds($templateId);

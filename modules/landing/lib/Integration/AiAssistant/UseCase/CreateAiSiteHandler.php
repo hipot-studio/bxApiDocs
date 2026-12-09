@@ -72,6 +72,11 @@ class CreateAiSiteHandler
 		$this->assertModerationBlockLimitNotReached($dto->bindingId, $userId);
 
 		$generation = $this->createGeneration($dto, $userId);
+		$binding = $this->getAiSiteBindingService()->getByIdForUser($dto->bindingId, $userId);
+		if ($binding['FROM_AGENT_HANDOFF'] ?? false)
+		{
+			$generation->markFromAgentHandoff();
+		}
 
 		// The checks above take time: the selection is asked again right before the first saved effect.
 		$this->assertLegacyModeSelected();

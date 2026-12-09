@@ -2,7 +2,6 @@
 
 namespace Bitrix\Tasks\Control\Group;
 
-use Bitrix\Tasks\Control\Task;
 use Bitrix\Tasks\Internals\Registry\TaskRegistry;
 use Bitrix\Tasks\Internals\Task\Status;
 use \Bitrix\Tasks\Util\User;
@@ -10,12 +9,18 @@ use Bitrix\Tasks\Internals\TaskObject;
 
 class Complete
 {
+	public function __construct(
+		private readonly TaskControlFactory $taskControlFactory = new TaskControlFactory(),
+	)
+	{
+	}
+
 	public function runBatch(int $userId, array $taskIds): array
 	{
 		$result = [];
 		$registry = TaskRegistry::getInstance();
 		$registry->load($taskIds, true);
-		$control = (new Task($userId))->useConsistency();
+		$control = $this->taskControlFactory->create($userId)->useConsistency();
 
 		foreach ($taskIds as $id)
 		{

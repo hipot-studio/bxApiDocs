@@ -79,8 +79,8 @@ class AiAgentProvider
 	 * Server-side ownership guard for managing a launched AI-agent (restart/fill).
 	 *
 	 * Returns true only when $templateId is a launched AI-agent copy (TYPE=Nodes, SYSTEM_CODE IS NULL)
-	 * and the user is its owner (ACTIVATED_BY) or an admin. Single source of truth used by the
-	 * controllers (start/fill) to forbid managing an agent owned by another user.
+	 * and the user is its owner (ACTIVATED_BY) or an admin. Used for copies awaiting launch
+	 * confirmation, which only their owner or an admin may complete.
 	 *
 	 * @param int $templateId Template id.
 	 * @param int $userId Acting user id (taken from server-side state, not from the request).
@@ -100,6 +100,18 @@ class AiAgentProvider
 			$isUserAdmin,
 			$requireStarted,
 		);
+	}
+
+	/**
+	 * Batch form of canManageLaunchedTemplate() for a page of the grid.
+	 *
+	 * @param array<int, int> $templateIds
+	 *
+	 * @return list<int> The ids the user may manage
+	 */
+	public function filterManageableLaunchedTemplates(array $templateIds, int $userId, bool $isUserAdmin): array
+	{
+		return $this->aiAgentRepository->filterManageableLaunchedTemplateIds($templateIds, $userId, $isUserAdmin);
 	}
 
 	/**

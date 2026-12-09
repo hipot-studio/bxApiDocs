@@ -87,7 +87,7 @@ class RegularityService
 
 	private function parseParams(): static
 	{
-		$this->regularParams = Options::validate($this->regularParams);
+		$this->regularParams = Options::normalize($this->regularParams);
 		return $this;
 	}
 }

@@ -8,7 +8,6 @@ use Bitrix\Bizproc\Activity\ActivityDescription;
 use Bitrix\Bizproc\Activity\Dto\Complex\BlockAvailability;
 use Bitrix\Bizproc\Activity\Enum\ActivityNodeType;
 use Bitrix\Bizproc\Activity\Enum\NodeBlockType;
-use Bitrix\Bizproc\Internal\Entity\Activity\Result\ActivityAiDescriptionResult;
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingCollection;
 use Bitrix\Bizproc\Internal\Service\Container as BizprocContainer;
 use Bitrix\BizprocDesigner\Internal\Config\Feature;
@@ -27,9 +26,41 @@ use Bitrix\BizprocDesigner\Internal\Service\Container;
  * never from a parallel AI-side description. Mirrors the logic of the manual editor's
  * {@see \Bitrix\BizprocDesigner\Infrastructure\Controller\Activity\Complex::loadSettingsAction()}
  * without copying it.
+ *
+ * Two modes, chosen by the assembly: the catalog mode (the constructor) describes the settings schema of every
+ * sub-action of the list, the validation mode ({@see self::forValidation()}) builds the same full list and leaves the
+ * schemas empty - the reverse path describes only the sub-actions its rules name
+ * ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\AgentComplexRulesValidator}).
  */
 final class ComplexBlockDetailFactory
 {
+	/**
+	 * `null` is the validation mode: the sub-actions of the list are not described.
+	 */
+	private ?SubActionDescriber $subActionDescriber;
+
+	/**
+	 * The catalog mode.
+	 *
+	 * @param SubActionDescriber|null $subActionDescriber taken as it is when given; otherwise a describer of its
+	 *        own, living exactly as long as the factory.
+	 */
+	public function __construct(?SubActionDescriber $subActionDescriber = null)
+	{
+		$this->subActionDescriber = $subActionDescriber ?? new SubActionDescriber();
+	}
+
+	/**
+	 * The validation mode: the full list of sub-actions with empty settings schemas.
+	 */
+	public static function forValidation(): self
+	{
+		$factory = new self();
+		$factory->subActionDescriber = null;
+
+		return $factory;
+	}
+
 	/**
 	 * Returns the complex detail for the block, or `null` when the block is not a COMPLEX node
 	 * (behaviour is unchanged for simple/trigger/operators blocks, which never carry a complex detail).
@@ -67,7 +98,7 @@ final class ComplexBlockDetailFactory
 			$normalizedCode = $searcher->normalizeActivityCode((string)$nodeActivity->getClass());
 			$nodeAction = $actionDictionary?->get($normalizedCode);
 			$handlesDocument = $nodeActivity->getNodeActionSettingsDto()?->handlesDocument ?? false;
-			$subActionDescription = $this->describeSubAction($normalizedCode, $effectiveDocumentType);
+			$subActionDescription = $this->subActionDescriber?->describe($normalizedCode, $effectiveDocumentType);
 
 			$nodeActions[] = new ComplexNodeAction(
 				activityCode: $nodeAction?->activityCode ?? $normalizedCode,
@@ -75,8 +106,8 @@ final class ComplexBlockDetailFactory
 				handlesDocument: $handlesDocument,
 				sort: $nodeAction?->sort ?? ($nodeActivity->getSort() ?? 0),
 				presetId: $nodeAction?->presetId,
-				settingsSchema: $subActionDescription?->settings ?? new SettingCollection(),
-				skippedSettings: $this->namesAllowedBesideTheSchema($subActionDescription),
+				settingsSchema: $subActionDescription?->settingsSchema ?? new SettingCollection(),
+				skippedSettings: $subActionDescription?->skippedSettings ?? [],
 				documentSchema: $this->buildDocumentSchema($handlesDocument, $fixedDocumentType),
 			);
 		}
@@ -96,56 +127,8 @@ final class ComplexBlockDetailFactory
 			fixedDocumentType: $fixedDocumentType,
 			filterSupported: $filterAvailability->isAvailableForNode($availableBlocks, $runtimeFilterAvailable),
 			conditionSupported: $availableBlocks?->isAvailable(NodeBlockType::CONDITION) ?? true,
+			loopSupported: $availableBlocks?->isAvailable(NodeBlockType::LOOP) ?? true,
 		);
-	}
-
-	/**
-	 * Description of a sub-action (DTO-04), built by the SAME domain service that describes ordinary nodes
-	 * ({@see \Bitrix\Bizproc\Service\AiDescription::getActivityDescription}) - never a parallel AI description
-	 * of the sub-action. It carries both halves the catalog needs: the settings schema the agent may write and
-	 * the names it may keep without them being a schema violation. The document type is the node's effective one
-	 * ({@see NodeFilterAvailability::resolveEffectiveDocumentType}): its fixed document when it has one
-	 * (e.g. `['crm', 'CCrmDocumentDeal', 'DEAL']`), the edited template's otherwise - the same context
-	 * the sub-action dictionary above is resolved with.
-	 *
-	 * Failure isolation: no document context at all, or a non-successful Result (an unresolvable/broken
-	 * sub-action), yields `null` - an empty schema for that one sub-action instead of a broken
-	 * ComplexBlockDetail. An empty schema is also the valid value for an HTML-only sub-action.
-	 */
-	private function describeSubAction(string $activityCode, ?array $documentType): ?ActivityAiDescriptionResult
-	{
-		if ($documentType === null)
-		{
-			return null;
-		}
-
-		$description = \CBPRuntime::getRuntime()
-			->getAiDescriptionService()
-			->getActivityDescription($activityCode, $documentType)
-		;
-
-		return $description instanceof ActivityAiDescriptionResult ? $description : null;
-	}
-
-	/**
-	 * The names a sub-step may carry beside its typed schema: the ones the description could not express and the
-	 * ones the activity declares as carried from the published template. An ordinary block judges a name by the
-	 * same union ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\AgentSettingNameValidator::validate()}),
-	 * and a sub-step has to get the same verdict: the AI sub-action carries `pinnedContext` that way, and
-	 * refusing it would cost the agent the whole template.
-	 *
-	 * @return list<string>
-	 */
-	private function namesAllowedBesideTheSchema(?ActivityAiDescriptionResult $description): array
-	{
-		if ($description === null)
-		{
-			return [];
-		}
-
-		return array_values(array_unique(
-			array_merge($description->skippedSettings, $description->carriedSettings)
-		));
 	}
 
 	/**
@@ -156,9 +139,8 @@ final class ComplexBlockDetailFactory
 	 * (`returnProperties`, P11). The `documentType` mirrors the complex node's fixed document (e.g.
 	 * `['crm', 'CCrmDocumentDeal', 'DEAL']`); the source block must match by module ([0]).
 	 *
-	 * Symmetric to {@see self::describeSubAction}: a sub-action that does not handle the document, or a complex node
-	 * without a fixed document, carries no document contract (`null`) - the key is not emitted, which is not a
-	 * regression.
+	 * A sub-action that does not handle the document, or a complex node without a fixed document, carries no
+	 * document contract (`null`) - the key is not emitted, which is not a regression.
 	 *
 	 * @return array{
 	 *     required: bool,

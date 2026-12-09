@@ -20,7 +20,7 @@ final class FeatureFlag
 	public const MODULE_ID = 'bizproc';
 	public const OPTION_NAME = 'annual_summary_enabled';
 
-	private const DEFAULT_VALUE = 'N';
+	private const DEFAULT_VALUE = 'Y';
 
 	public static function isEnabled(): bool
 	{

@@ -55,6 +55,42 @@ class NetworkService
 		return !empty($networkProfile['USER_ID']) ? (int)$networkProfile['USER_ID'] : null;
 	}
 
+	/**
+	 * @param list<string> $networkUserIds
+	 * @return array<array-key, int>
+	 */
+	public function getUserIdsByNetworkIds(array $networkUserIds): array
+	{
+		if (empty($networkUserIds) || !Loader::includeModule('socialservices'))
+		{
+			return [];
+		}
+
+		$requestedIds = array_fill_keys($networkUserIds, true);
+		$networkProfiles = \Bitrix\Socialservices\UserTable::getList([
+			'filter' => [
+				'=EXTERNAL_AUTH_ID' => CSocServBitrix24Net::ID,
+				'@XML_ID' => array_values($networkUserIds),
+			],
+			'select' => [
+				'XML_ID',
+				'USER_ID',
+			],
+		]);
+
+		$userIds = [];
+		while ($networkProfile = $networkProfiles->fetch())
+		{
+			$networkUserId = (string)$networkProfile['XML_ID'];
+			if (isset($requestedIds[$networkUserId]) && !empty($networkProfile['USER_ID']))
+			{
+				$userIds[$networkUserId] = (int)$networkProfile['USER_ID'];
+			}
+		}
+
+		return $userIds;
+	}
+
 	public function getPortalNetworkId(): ?string
 	{
 		return $this->portalNetworkId->get();

@@ -178,58 +178,103 @@ class Mail
 		{
 			$context->setSendingError(null);
 		}
-
-		$event = new \Bitrix\Main\Event("main", "OnBeforeMailSend", array($mailParams));
-		$event->send();
-		foreach ($event->getResults() as $eventResult)
+		try
 		{
-			if($eventResult->getType() == \Bitrix\Main\EventResult::ERROR)
+			$event = new \Bitrix\Main\Event("main", "OnBeforeMailSend", array($mailParams));
+			$event->send();
+			foreach ($event->getResults() as $eventResult)
 			{
-				$parameters = $eventResult->getParameters();
-				$error = is_array($parameters) ? ($parameters['error'] ?? null) : null;
-				$result->addError(
-					$error instanceof Error
-						? $error
-						: new Error(Loc::getMessage('MAIN_MAIL_SEND_CANCELED'), 'MAIL_SEND_CANCELED'),
-				);
+				if($eventResult->getType() == \Bitrix\Main\EventResult::ERROR)
+				{
+					$parameters = $eventResult->getParameters();
+					$error = is_array($parameters) ? ($parameters['error'] ?? null) : null;
+					$result->addError(
+						$error instanceof Error
+							? $error
+							: new Error(Loc::getMessage('MAIN_MAIL_SEND_CANCELED'), 'MAIL_SEND_CANCELED'),
+					);
+					return $result;
+				}
 
+				$mailParams = array_merge($mailParams, $eventResult->getParameters());
+			}
+
+			if(defined("ONLY_EMAIL") && $mailParams['TO'] != ONLY_EMAIL)
+			{
 				return $result;
 			}
 
-			$mailParams = array_merge($mailParams, $eventResult->getParameters());
-		}
+			$mail = static::createInstance($mailParams);
+			if (!$mail->canSend())
+			{
+				return $result->addError(
+					new Error(Loc::getMessage('MAIN_MAIL_SEND_NOT_ALLOWED'), 'MAIL_SEND_NOT_ALLOWED'),
+				);
+			}
 
-		if(defined("ONLY_EMAIL") && $mailParams['TO'] != ONLY_EMAIL)
-		{
-			return $result;
-		}
+			$mailResult = bxmail(
+				$mail->getTo(),
+				$mail->getSubject(),
+				$mail->getBody(),
+				$mail->getHeaders(),
+				$mail->getAdditionalParameters(),
+				$mail->getContext(),
+			);
+			$sentContext = $mail->getContext();
+			if ($sentContext instanceof Context && $sentContext->hasDirectRobotAuthProbe())
+			{
+				try
+				{
+					static::createAuthProbe()->afterDirectRobotSend($sentContext);
+				}
+				catch (\Throwable)
+				{
+					// Diagnostics must not change the ordinary send result.
+				}
+			}
+			if ($mailResult)
+			{
+				return $result;
+			}
 
-		$mail = static::createInstance($mailParams);
-		if (!$mail->canSend())
-		{
+			$sendingError = $mail->getContext()?->getSendingError();
+
 			return $result->addError(
-				new Error(Loc::getMessage('MAIN_MAIL_SEND_NOT_ALLOWED'), 'MAIL_SEND_NOT_ALLOWED'),
+				$sendingError ?? new Error(Loc::getMessage('MAIN_MAIL_SEND_FAILED'), 'MAIL_SEND_FAILED'),
 			);
 		}
-
-		$mailResult = bxmail(
-			$mail->getTo(),
-			$mail->getSubject(),
-			$mail->getBody(),
-			$mail->getHeaders(),
-			$mail->getAdditionalParameters(),
-			$mail->getContext(),
-		);
-		if ($mailResult)
+		finally
 		{
-			return $result;
+			$contexts = [$context, $mailParams['CONTEXT'] ?? null];
+			if (isset($mail) && $mail instanceof self)
+			{
+				try
+				{
+					$contexts[] = $mail->getContext();
+				}
+				catch (\Throwable)
+				{
+				}
+			}
+			foreach ($contexts as $candidate)
+			{
+				if ($candidate instanceof Context)
+				{
+					try
+					{
+						$candidate->consumeDirectRobotAuthProbe();
+					}
+					catch (\Throwable)
+					{
+					}
+				}
+			}
 		}
+	}
 
-		$sendingError = $mail->getContext()?->getSendingError();
-
-		return $result->addError(
-			$sendingError ?? new Error(Loc::getMessage('MAIN_MAIL_SEND_FAILED'), 'MAIL_SEND_FAILED'),
-		);
+	protected static function createAuthProbe(): Sender\AuthProbe
+	{
+		return new Sender\AuthProbe();
 	}
 
 	/**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Internal\Service\Task\Mutation;
 
 use Bitrix\Main\DB\Connection;
+use Bitrix\Tasks\Kanban\StageMutationLock;
 use Throwable;
 
 class TaskMutationRegistry
@@ -29,7 +30,7 @@ class TaskMutationRegistry
 			throw new \LogicException('Cannot commit an inactive task mutation scope.');
 		}
 
-		$connection->commitTransaction();
+		StageMutationLock::commitTransaction($connection);
 		$scope->markCommitted();
 		unset($this->scopes[$connection]);
 	}
@@ -40,38 +41,44 @@ class TaskMutationRegistry
 		$isRoot = $scope === null;
 		$scope ??= new TaskMutationScope($connection);
 
-		if ($isRoot)
-		{
-			$connection->startTransaction();
-			$this->scopes[$connection] = $scope;
-		}
-
-		try
-		{
-			$result = $callback($scope);
-
-			if ($isRoot && !$scope->isCommitted())
-			{
-				$connection->commitTransaction();
-			}
-
-			return $result;
-		}
-		catch (Throwable $exception)
-		{
-			if ($isRoot && !$scope->isCommitted())
-			{
-				TaskMutationScope::rollbackTransaction($connection);
-			}
-
-			throw $exception;
-		}
-		finally
-		{
+		$operation = function () use ($connection, $callback, $scope, $isRoot): mixed {
 			if ($isRoot)
 			{
-				unset($this->scopes[$connection]);
+				$connection->startTransaction();
+				$this->scopes[$connection] = $scope;
 			}
-		}
+
+			try
+			{
+				$result = $callback($scope);
+
+				if ($isRoot && !$scope->isCommitted())
+				{
+					StageMutationLock::commitTransaction($connection);
+				}
+
+				return $result;
+			}
+			catch (Throwable $exception)
+			{
+				if ($isRoot && !$scope->isCommitted())
+				{
+					TaskMutationScope::rollbackTransaction($connection);
+				}
+
+				throw $exception;
+			}
+			finally
+			{
+				if ($isRoot)
+				{
+					unset($this->scopes[$connection]);
+				}
+			}
+		};
+
+		return $isRoot
+			? StageMutationLock::runInTransaction($connection, $operation)
+			: $operation();
 	}
 }

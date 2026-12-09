@@ -52,6 +52,12 @@ class LoadSettingsResponseDto implements JsonSerializable
 	 *   forms of the panel then say so instead of showing an empty form. Null when the server has no answer to
 	 *   give (no document type, an activity it cannot configure) - the client then asks the form itself, as it
 	 *   did before this answer existed.
+	 * @param list<array> $loopReturnProperties Return properties of the activity of a loop, the ones a loop added
+	 *   in the panel carries before its first save. Empty while the node offers no loop.
+	 * @param array|null $baseSettingsSummary Display-only summary of the values of the node for the unbound
+	 *   base-settings block the client seeds on open, when the rules hold no such block to carry it
+	 *   ({@see \Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsSummary\BaseSettingsSummary}).
+	 *   Null while the summary is not rolled out, for a node outside its list, and when the rules carry it.
 	 */
 	public function __construct(
 		public string $title,
@@ -69,6 +75,8 @@ class LoadSettingsResponseDto implements JsonSerializable
 		public array $autofillRequiredFields = [],
 		public array $autofillConflicts = [],
 		public ?bool $baseSettingsHasFillableFields = null,
+		public array $loopReturnProperties = [],
+		public ?array $baseSettingsSummary = null,
 	)
 	{
 
@@ -95,6 +103,8 @@ class LoadSettingsResponseDto implements JsonSerializable
 			'conditionDocumentType' => $this->conditionDocumentType,
 			'conditionDocumentSourceFields' => $this->conditionDocumentSourceFields,
 			'baseSettingsHasFillableFields' => $this->baseSettingsHasFillableFields,
+			'loopReturnProperties' => $this->loopReturnProperties,
+			'baseSettingsSummary' => $this->baseSettingsSummary,
 		];
 	}
 }

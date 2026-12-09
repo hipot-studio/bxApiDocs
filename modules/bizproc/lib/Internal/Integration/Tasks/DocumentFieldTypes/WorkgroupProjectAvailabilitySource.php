@@ -14,6 +14,12 @@ final class WorkgroupProjectAvailabilitySource implements ProjectAvailabilitySou
 
 	private array $existsCache = [];
 	private array $visibleCache = [];
+	private ?DeletedProjectAccessSnapshotRepository $deletedProjectAccessSnapshotRepository;
+
+	public function __construct(?DeletedProjectAccessSnapshotRepository $deletedProjectAccessSnapshotRepository = null)
+	{
+		$this->deletedProjectAccessSnapshotRepository = $deletedProjectAccessSnapshotRepository;
+	}
 
 	public function preloadExistence(array $projectIds): void
 	{
@@ -80,23 +86,68 @@ final class WorkgroupProjectAvailabilitySource implements ProjectAvailabilitySou
 			return;
 		}
 
-		if (!Loader::includeModule('socialnetwork') || !Loader::includeModule('ui'))
-		{
-			foreach ($missingProjectIds as $projectId)
-			{
-				$this->visibleCache[$this->getVisibleCacheKey($projectId, $userId)] = false;
-			}
-
-			return;
-		}
+		$this->preloadExistence($missingProjectIds);
 
 		foreach ($missingProjectIds as $projectId)
 		{
 			$this->visibleCache[$this->getVisibleCacheKey($projectId, $userId)] = false;
 		}
 
-		$projectProvider = new ProjectProvider(['currentUserId' => $userId]);
-		foreach (array_chunk($missingProjectIds, self::PROJECT_STATE_BATCH_SIZE) as $chunk)
+		if (
+			!Loader::includeModule('socialnetwork')
+			|| !isset($GLOBALS['USER'])
+			|| (int)$GLOBALS['USER']->GetID() !== $userId
+			|| !defined('SITE_ID')
+		)
+		{
+			return;
+		}
+
+		$siteId = (string)SITE_ID;
+		if ($siteId === '')
+		{
+			return;
+		}
+
+		$existingProjectIds = [];
+		$deletedProjectIds = [];
+		foreach ($missingProjectIds as $projectId)
+		{
+			if ($this->existsCache[$projectId] === true)
+			{
+				$existingProjectIds[] = $projectId;
+			}
+			elseif ($this->existsCache[$projectId] === false)
+			{
+				$deletedProjectIds[] = $projectId;
+			}
+		}
+
+		if ($deletedProjectIds !== [])
+		{
+			try
+			{
+				$this->deletedProjectAccessSnapshotRepository ??= new DeletedProjectAccessSnapshotRepository();
+				$access = $this->deletedProjectAccessSnapshotRepository->hasAccessBatch($deletedProjectIds, $userId, $siteId);
+				foreach ($access as $projectId => $visible)
+				{
+					$this->visibleCache[$this->getVisibleCacheKey($projectId, $userId)]
+						= $visible;
+				}
+			}
+			catch (\Throwable)
+			{
+				// A missing snapshot never confirms access.
+			}
+		}
+
+		if ($existingProjectIds === [] || !Loader::includeModule('ui'))
+		{
+			return;
+		}
+
+		$projectProvider = new ProjectProvider(['siteId' => $siteId]);
+		foreach (array_chunk($existingProjectIds, self::PROJECT_STATE_BATCH_SIZE) as $chunk)
 		{
 			foreach ($projectProvider->getItems($chunk) as $item)
 			{

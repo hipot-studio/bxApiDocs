@@ -12,23 +12,24 @@ use Bitrix\Bizproc\Controller\Base;
 use Bitrix\Bizproc\Error;
 use Bitrix\Bizproc\Internal\Service\Document\DocumentsResolver;
 use Bitrix\Bizproc\Internal\Service\Document\Dto\ResolvedDocumentDto;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartTemplateAvailabilityService;
 use Bitrix\Bizproc\Starter\Template\Start\CollectRequest;
 use Bitrix\Bizproc\Starter\Template\Start\CollectorService;
 use Bitrix\Bizproc\Starter\Template\Start\StartableTemplate;
+use Bitrix\Bizproc\Public\Dto\ManualStartContext;
 use Bitrix\Bizproc\Public\Entity\Document\Workflow;
+use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\ManualStartNodeProvider;
 use Bitrix\Bizproc\Public\Service\Workflow\StarterService;
 use Bitrix\Bizproc\Starter\Dto\ContextDto;
 use Bitrix\Bizproc\Starter\Dto\DocumentDto;
-use Bitrix\Bizproc\Starter\Dto\EventDto;
 use Bitrix\Bizproc\Starter\Dto\MetaDataDto;
-use Bitrix\Bizproc\Starter\Enum\Face;
 use Bitrix\Bizproc\Starter\Enum\ManualStartSurface;
 use Bitrix\Main\Localization\Loc;
-use CBPDocumentEventType;
 
 class Starter extends Base
 {
 	private ?DocumentsResolver $documentResolver = null;
+	private ?ManualStartNodeProvider $manualStartNodeProvider = null;
 
 	/**
 	 * @deprecated Use the `bizproc.workflow.start.list` component instead.
@@ -63,7 +64,12 @@ class Starter extends Base
 
 		return [
 			'templates' => (
-				\CBPDocument::getTemplatesForStart($this->getCurrentUserId(), $complexDocumentType, $complexDocumentId)
+				\CBPDocument::getTemplatesForStart(
+					$this->getCurrentUserId(),
+					$complexDocumentType,
+					$complexDocumentId,
+					manualStartContext: $this->manualStartContextOf(null),
+				)
 			),
 		];
 	}
@@ -77,6 +83,43 @@ class Starter extends Base
 		if (!$this->checkBizprocFeature())
 		{
 			return null;
+		}
+
+		$provider = $this->getManualStartNodeProvider();
+		$isNodeTrigger = $triggerType === $provider->getTriggerType();
+
+		// the node never runs on a document: a request naming one would bypass the checks of the provider
+		if ($isNodeTrigger && $this->hasStartDocumentInRequest())
+		{
+			$this->addError(new Error(
+				Loc::getMessage('BIZPROC_LIB_API_CONTROLLER_WORKFLOW_STARTER_ERROR_ACCESS_DENIED') ?? ''
+			));
+
+			return null;
+		}
+
+		if (!$this->hasStartDocumentInRequest())
+		{
+			$complexDocumentType = $this->getComplexDocumentTypeWithoutDocument();
+			if (!$complexDocumentType)
+			{
+				return null;
+			}
+
+			$userId = $this->getCurrentUserId();
+			if ($provider->isDocumentlessStartAllowed($userId, $templateId, $complexDocumentType, $triggerType))
+			{
+				return $this->startWorkflowWithoutDocument($templateId, (string)$triggerType, $startDuration);
+			}
+
+			if ($isNodeTrigger)
+			{
+				$this->addError(new Error(
+					Loc::getMessage('BIZPROC_LIB_API_CONTROLLER_WORKFLOW_STARTER_ERROR_ACCESS_DENIED') ?? ''
+				));
+
+				return null;
+			}
 		}
 
 		$complexDocumentType = $this->getComplexDocumentType();
@@ -96,7 +139,17 @@ class Starter extends Base
 			return null;
 		}
 
+		if ($triggerType && !$this->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType))
+		{
+			$this->addError(new Error(
+				Loc::getMessage('BIZPROC_LIB_API_CONTROLLER_WORKFLOW_STARTER_ERROR_ACCESS_DENIED') ?? ''
+			));
+
+			return null;
+		}
+
 		$userId = $this->getCurrentUserId();
+		$manualStartContext = $this->manualStartContextOf($triggerType);
 
 		$accessRequest = new CheckStartWorkflowRequest(
 			userId: $userId,
@@ -105,6 +158,8 @@ class Starter extends Base
 				\CBPDocument::PARAM_TAGRET_USER => 'user_' . $userId,
 				'WorkflowTemplateId' => $templateId,
 			],
+			complexDocumentType: $complexDocumentType,
+			manualStartContext: $this->manualStartAccessContextOf($triggerType),
 		);
 
 		$accessResponse = (new WorkflowAccessService())->checkStartWorkflow($accessRequest);
@@ -141,10 +196,69 @@ class Starter extends Base
 		}
 
 		$starter =
-			$this->getStarter($templateId, $workflowParameters->getParameters(), $triggerType, $startDuration)
+			$this
+				->getStarter(
+					$templateId,
+					$workflowParameters->getParameters(),
+					$triggerType,
+					$startDuration,
+					$manualStartContext,
+				)
 				->setValidateParameters(false)
 		;
 
+		return $this->runStarter($starter);
+	}
+
+	/**
+	 * The start of a template by the node of the manual start from the Automation section: no document is
+	 * chosen, the process runs on the service document of a process and only the branch of the node starts.
+	 * The provider has already decided the employee may start the template this way.
+	 */
+	private function startWorkflowWithoutDocument(int $templateId, string $triggerType, ?int $startDuration): ?array
+	{
+		$userId = $this->getCurrentUserId();
+		$provider = $this->getManualStartNodeProvider();
+
+		$workflowParameters = (new WorkflowTemplateService())->prepareStartParameters(
+			new PrepareStartParametersRequest(
+				templateId: $templateId,
+				complexDocumentType: $provider->getDocumentType(),
+				requestParameters: array_merge(
+					$this->getRequest()->toArray(),
+					$this->getRequest()->getFileList()->toArray()
+				),
+				targetUserId: $userId,
+				manualStartSurface: $this->manualStartSurfaceOf($triggerType),
+			)
+		);
+
+		if (!$workflowParameters->isSuccess())
+		{
+			$this->addErrors($workflowParameters->getErrors());
+
+			return null;
+		}
+
+		$starter =
+			(new StarterService())
+				->getStarterForManualTrigger(
+					templateId: $templateId,
+					triggerType: $triggerType,
+					context: $this->manualStartContextOf($triggerType),
+					userId: $userId,
+					parameters: $workflowParameters->getParameters(),
+					metaData: new MetaDataDto($startDuration >= 0 ? $startDuration : null),
+					triggerName: $provider->resolveTriggerName($userId, $templateId),
+				)
+				->setValidateParameters(false)
+		;
+
+		return $this->runStarter($starter);
+	}
+
+	private function runStarter(\Bitrix\Bizproc\Starter\Starter $starter): ?array
+	{
 		$result = $starter->start();
 		if (!$result->isSuccess())
 		{
@@ -156,47 +270,42 @@ class Starter extends Base
 		return ['workflowId' => current($result->getWorkflowIds())];
 	}
 
+	private function getManualStartNodeProvider(): ManualStartNodeProvider
+	{
+		return $this->manualStartNodeProvider ??= new ManualStartNodeProvider();
+	}
+
 	private function getStarter(
 		int $templateId,
 		array $workflowParameters,
 		?string $triggerType,
-		?int $startDuration
+		?int $startDuration,
+		ContextDto $context,
 	): \Bitrix\Bizproc\Starter\Starter
 	{
 		$currentUserId = $this->getCurrentUserId();
 
-		$context = new ContextDto(
-			'bizproc',
-			Face::WEB,
-			manualStartSurface: $this->manualStartSurfaceOf($triggerType),
-		);
 		$metaData = new MetaDataDto($startDuration >= 0 ? $startDuration : null);
 		$documentId = $this->getComplexDocumentId();
 		$documentType = $this->getComplexDocumentType();
 
-		// the values are already prepared against the parameters of the version that acts for this
-		// employee, so they are handed over keyed by the template: a flat set would be matched against the
-		// live row once more and would lose the fields the pilot version of the template has of its own
-		$workflowParameters = [$templateId => $workflowParameters];
-
 		if ($triggerType)
 		{
-			return (new StarterService())->getStarterForManualEventScenario(
-				templateIds: [$templateId],
+			return (new StarterService())->getStarterForManualTrigger(
+				templateId: $templateId,
+				triggerType: $triggerType,
 				context: $context,
-				events: [
-					new EventDto(
-						code: $triggerType,
-						documents: [new DocumentDto($documentId, $documentType)],
-						eventType: CBPDocumentEventType::Manual,
-						userId: $currentUserId,
-					),
-				],
+				document: new DocumentDto($documentId, $documentType),
 				userId: $currentUserId,
 				parameters: $workflowParameters,
 				metaData: $metaData,
 			);
 		}
+
+		// the values are already prepared against the parameters of the version that acts for this
+		// employee, so they are handed over keyed by the template: a flat set would be matched against the
+		// live row once more and would lose the fields the pilot version of the template has of its own
+		$workflowParameters = [$templateId => $workflowParameters];
 
 		return (new StarterService())->getStarterForManualDocumentScenario(
 			templateIds: [$templateId],
@@ -212,6 +321,19 @@ class Starter extends Base
 	}
 
 	/**
+	 * The trigger branch is the button of a manual start, so the code of the request must name a manual
+	 * start trigger of this very template on this document. Any other code - an automatic trigger of the
+	 * same scheme included - is refused whatever the model of the rights and the right of the employee:
+	 * there is no right to start an automatic branch by hand.
+	 */
+	private function isManualStartTriggerOf(int $templateId, array $complexDocumentType, string $triggerType): bool
+	{
+		return (new ManualStartTemplateAvailabilityService())
+			->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType)
+		;
+	}
+
+	/**
 	 * Every start of this action is a start an employee performs by hand, and the two branches of the
 	 * action are two different surfaces of the product: the start form and the trigger button of the
 	 * scheme. The form and the start it confirms must name the same one, otherwise the set of the fields
@@ -220,6 +342,16 @@ class Starter extends Base
 	private function manualStartSurfaceOf(?string $triggerType): ManualStartSurface
 	{
 		return $triggerType ? ManualStartSurface::TriggerButton : ManualStartSurface::StartForm;
+	}
+
+	private function manualStartContextOf(?string $triggerType): ContextDto
+	{
+		return ContextDto::manualWebEntry('bizproc', $this->manualStartSurfaceOf($triggerType));
+	}
+
+	private function manualStartAccessContextOf(?string $triggerType): ManualStartContext
+	{
+		return ManualStartContext::webEntry('bizproc', $this->manualStartSurfaceOf($triggerType));
 	}
 
 	public function checkParametersAction(int $autoExecuteType): ?array
@@ -569,6 +701,36 @@ class Starter extends Base
 		}
 
 		return $this->buildRequestDocumentPayload($withDocumentId);
+	}
+
+	/**
+	 * The start names its document by one identifier, plain or signed; an empty one names no document.
+	 */
+	private function hasStartDocumentInRequest(): bool
+	{
+		$request = $this->getRequest();
+
+		return
+			!$this->isEmptyRequestValue($request->get('documentId'))
+			|| !$this->isEmptyRequestValue($request->get('signedDocumentId'))
+		;
+	}
+
+	private function isEmptyRequestValue(mixed $value): bool
+	{
+		return $value === null || $value === '' || $value === [];
+	}
+
+	/**
+	 * The type of the document of a start that names no document: the empty identifier is not handed to the
+	 * resolver, which would take it for an identifier and refuse it.
+	 */
+	private function getComplexDocumentTypeWithoutDocument(): ?array
+	{
+		$payload = $this->buildRequestDocumentPayload();
+		unset($payload['documentId'], $payload['signedDocumentId']);
+
+		return $this->resolveSingleDocumentFromPayload($payload)?->complexDocumentType->toArray();
 	}
 
 	private function hasDocumentIdInRequest(): bool

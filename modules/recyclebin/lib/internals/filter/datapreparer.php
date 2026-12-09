@@ -9,6 +9,43 @@ class DataPreparer
 
 	}
 
+	// A digits only query is also an entity number, which lives outside NAME.
+	public function prepareSearchField(array &$filter): void
+	{
+		// The truthy check runs on the raw value: trimming first would extend the '0' case to '0 '.
+		$search = (string)$this->getFieldData('FIND');
+		if (!$search)
+		{
+			return;
+		}
+
+		$trimmed = trim($search);
+		if ($trimmed === '')
+		{
+			// A whitespace only query keeps the name condition it had before: dropping it
+			// would widen the grid, and the mass action with it, to the whole module.
+			$filter['*%NAME'] = $search;
+
+			return;
+		}
+
+		$search = $trimmed;
+
+		// ctype extension is disabled on the cloud, PCRE is always available.
+		if (preg_match('/^[0-9]+$/D', $search) === 1)
+		{
+			$filter[] = [
+				'LOGIC' => 'OR',
+				['*%NAME' => $search],
+				['=ENTITY_ID' => $search],
+			];
+
+			return;
+		}
+
+		$filter['*%NAME'] = $search;
+	}
+
 	public function prepareFilterFields(array &$filter, array $fields): void
 	{
 		foreach ($fields as $item)
@@ -28,9 +65,9 @@ class DataPreparer
 			{
 				$this->prepareListTypeField($filter, $id);
 			}
-			elseif ($type === 'custom_entity')
+			elseif ($type === 'entity_selector')
 			{
-				$this->prepareCustomEntityTypeField($filter, $id);
+				$this->prepareEntitySelectorTypeField($filter, $id);
 			}
 			else
 			{
@@ -91,12 +128,16 @@ class DataPreparer
 		}
 	}
 
-	private function prepareCustomEntityTypeField(array &$filter, string $id): void
+	private function prepareEntitySelectorTypeField(array &$filter, string $id): void
 	{
-		if ($this->getFieldData($id))
+		$field = $this->getFieldData($id);
+		if (!$field)
 		{
-			$filter[$id] = $this->getFieldData($id);
+			return;
 		}
+
+		// The dialog gives back ids, so nothing but ids goes into the condition.
+		$filter[$id] = is_array($field) ? array_map('intval', $field) : (int)$field;
 	}
 
 	public function getFieldData($field, $default = null): mixed

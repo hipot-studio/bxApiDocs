@@ -99,14 +99,24 @@ abstract class JsGridAction extends BaseAction
 	{
 		if (!$this->isUserAdmin())
 		{
-			return Loc::getMessage('BIZPROC_AI_AGENTS_GRID_NO_ACCESS_RIGHTS') ?? '';
+			return $this->getNoAccessTitleMessage();
 		}
 
 		if ($this->isSystemTemplate($rawFields))
 		{
-			return Loc::getMessage('BIZPROC_AI_AGENTS_GRID_CAN_NOT_EDIT_SYSTEM_AGENT') ?? '';
+			return $this->getSystemTemplateTitleMessage();
 		}
 
 		return '';
+	}
+
+	protected function getNoAccessTitleMessage(): string
+	{
+		return Loc::getMessage('BIZPROC_AI_AGENTS_GRID_NO_ACCESS_RIGHTS') ?? '';
+	}
+
+	protected function getSystemTemplateTitleMessage(): string
+	{
+		return Loc::getMessage('BIZPROC_AI_AGENTS_GRID_CAN_NOT_EDIT_SYSTEM_AGENT') ?? '';
 	}
 }

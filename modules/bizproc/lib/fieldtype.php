@@ -453,7 +453,7 @@ class FieldType
 		{
 			$result = $typeClass::extractValueSingle($this, $field, $request);
 		}
-		$errors = $typeClass::getErrors();
+		$errors = array_merge(is_array($errors) ? $errors : [], $typeClass::getErrors());
 
 		return $result;
 	}

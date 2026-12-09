@@ -9,7 +9,10 @@ use Bitrix\Main\Command\Exception\CommandValidationException;
 use Bitrix\Tasks\Control\Exception\TaskNotExistsException;
 use Bitrix\Tasks\Control\Exception\TaskUpdateException;
 use Bitrix\Tasks\Control\Exception\WrongTaskIdException;
+use Bitrix\Tasks\V2\Internal\Access\Context\Context;
+use Bitrix\Tasks\V2\Internal\Access\Task\Mark\Permission\Set;
 use Bitrix\Tasks\V2\Internal\Entity\Task;
+use Bitrix\Tasks\V2\Internal\Exception\Task\TaskMarkValidationException;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\Consistency\ConsistencyResolverInterface;
 use Bitrix\Tasks\V2\Internal\Service\Esg\EgressController;
@@ -27,6 +30,8 @@ use Bitrix\Tasks\V2\Public\Command\Task\UpdateTaskCommand;
 
 class UpdateTaskService
 {
+	private const VALID_MARK_VALUES = ['N', 'P', 'positive', 'negative', 'none'];
+
 	public function __construct(
 		private readonly UpdateService $updateService,
 		private readonly ConsistencyResolverInterface $consistencyResolver,
@@ -137,5 +142,36 @@ class UpdateTaskService
 		));
 
 		return $task;
+	}
+
+	public function validateMark(array $fields): void
+	{
+		if (!array_key_exists('mark', $fields) || $fields['mark'] === null)
+		{
+			return;
+		}
+
+		if (!is_string($fields['mark']))
+		{
+			throw new TaskMarkValidationException('Mark must be a string.', TaskMarkValidationException::INVALID_TYPE);
+		}
+
+		if (!in_array($fields['mark'], self::VALID_MARK_VALUES, true))
+		{
+			throw new TaskMarkValidationException(
+				'The mark must be one of: N, P, positive, negative, none or null.',
+				TaskMarkValidationException::INVALID_VALUE,
+			);
+		}
+	}
+
+	public function canUpdateMark(Task $task, array $fields, Context $context): bool
+	{
+		if (!array_key_exists('mark', $fields))
+		{
+			return true;
+		}
+
+		return (new Set())->check($task, $context);
 	}
 }

@@ -17,12 +17,13 @@ class CExtra extends CAllExtra
 
 		$strSql = "INSERT INTO b_catalog_extra(".$arInsert[0].") VALUES(".$arInsert[1].")";
 		$DB->Query($strSql);
+		$id = (int)$DB->LastID();
 
 		static::ClearCache();
 		Catalog\ExtraTable::cleanCache();
 		Catalog\Model\Price::clearSettings();
 
-		return (int)$DB->LastID();
+		return $id;
 	}
 
 	/**

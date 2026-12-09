@@ -3,7 +3,13 @@
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
+use Bitrix\Bizproc\Integration\AiAssistant\ActivityAiAutoDescriber;
 use Bitrix\Bizproc\Internal\Service\Container;
+use Bitrix\Bizproc\Internal\Service\ProcessControl\LoopGuard;
+use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
+use Bitrix\Bizproc\Public\Activity\Mixins\NodeFailureReporting;
+use Bitrix\Bizproc\Public\Dto\ManualStartTrigger;
+use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\ManualStartTriggerProvider;
 use Bitrix\Bizproc\Public\Service\Workflow\StarterService;
 use Bitrix\Bizproc\Starter\Dto\ContextDto;
 use Bitrix\Bizproc\Starter\Dto\DocumentDto;
@@ -13,7 +19,10 @@ use Bitrix\Bizproc\Starter\Result\StartResult;
 
 use Bitrix\Crm\Integration\Analytics\Dictionary;
 
+use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\Collection;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
@@ -21,8 +30,14 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
-class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, IBPActivityExternalEventListener
+class CBPStartWorkflowActivity extends CBPActivity implements
+	IBPEventActivity,
+	IBPActivityExternalEventListener,
+	IBPConfigurableActivity,
+	NodeFailureReporter
 {
+	use NodeFailureReporting;
+
 	private static $templatesCache = [];
 	protected $wfId = null;
 
@@ -33,6 +48,7 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 			'Title' => '',
 			'DocumentId' => null,
 			'TemplateId' => 0,
+			'TriggerName' => '',
 			'TemplateParameters' => [],
 			'UseSubscription' => 'N',
 
@@ -104,6 +120,8 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 	{
 		if (!$this->TemplateId)
 		{
+			$this->failWithMessage('BPSWFA_ERROR_TEMPLATE');
+
 			return CBPActivityExecutionStatus::Closed;
 		}
 
@@ -121,11 +139,7 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 				]));
 			}
 
-			$this->WriteToTrackingService(
-				Bitrix\Main\Localization\Loc::getMessage('BPSWFA_TEMPLATE_NOT_FOUND_ERROR'),
-				0,
-				CBPTrackingType::Error
-			);
+			$this->failWithMessage('BPSWFA_TEMPLATE_NOT_FOUND_ERROR');
 
 			return CBPActivityExecutionStatus::Closed;
 		}
@@ -143,11 +157,7 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 		{
 			$this->writeDebugInfo($logMap);
 
-			$this->WriteToTrackingService(
-				Bitrix\Main\Localization\Loc::getMessage('BPSWFA_ERROR_DOCUMENT_ID'),
-				0,
-				CBPTrackingType::Error
-			);
+			$this->failWithMessage('BPSWFA_ERROR_DOCUMENT_ID');
 
 			return CBPActivityExecutionStatus::Closed;
 		}
@@ -162,17 +172,31 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 			{
 				$this->writeDebugInfo($logMap);
 
-				$this->WriteToTrackingService(
-					GetMessage("BPSWFA_SELFSTART_ERROR"),
-					0,
-					CBPTrackingType::Error
-				);
+				$this->failWithMessage('BPSWFA_SELFSTART_ERROR');
 
 				return CBPActivityExecutionStatus::Closed;
 			}
 		}
 
-		$documentId = $template['DOCUMENT_TYPE'];
+		$trigger = null;
+		$targetDocumentType = $template['DOCUMENT_TYPE'];
+		$triggerName = (string)$this->TriggerName;
+		if (!CBPHelper::isEmptyValue($triggerName))
+		{
+			$trigger = (new ManualStartTriggerProvider())->findTrigger((int)$this->TemplateId, $triggerName);
+			if (!$trigger)
+			{
+				$this->writeDebugInfo($logMap);
+
+				$this->failWithMessage('BPSWFA_TRIGGER_NOT_FOUND_ERROR');
+
+				return CBPActivityExecutionStatus::Closed;
+			}
+
+			$targetDocumentType = $trigger->documentType;
+		}
+
+		$documentId = $targetDocumentType;
 		$documentId[2] = $this->DocumentId;
 
 		//if Multiple, take only first Id
@@ -183,16 +207,16 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 
 		/** @var CBPDocumentService $documentService */
 		$documentService = CBPRuntime::GetRuntime()->GetService('DocumentService');
-		$documentId = $documentService->normalizeDocumentId($documentId, $template['DOCUMENT_TYPE'][2]);
+		$documentId = $documentService->normalizeDocumentId($documentId, $targetDocumentType[2]);
 
 		//hotfix 141709
 		if (
 			preg_match('/^_[0-9]+$/', $documentId[2])
 			&& $documentId[0] === 'crm'
-			&& strpos($template['DOCUMENT_TYPE'][2], 'DYNAMIC_') === 0
+			&& strpos($targetDocumentType[2], 'DYNAMIC_') === 0
 		)
 		{
-			$documentId[2] = $template['DOCUMENT_TYPE'][2] . $documentId[2];
+			$documentId[2] = $targetDocumentType[2] . $documentId[2];
 		}
 
 		//check Document type
@@ -205,18 +229,12 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 			$realDocumentType = null;
 		}
 
-		if (!$realDocumentType || $realDocumentType != $template['DOCUMENT_TYPE'][2])
+		if (!$realDocumentType || $realDocumentType != $targetDocumentType[2])
 		{
 			$this->writeDebugInfo($logMap);
 
-			$this->WriteToTrackingService(
-				$realDocumentType
-					? GetMessage("BPSWFA_DOCTYPE_ERROR_1")
-					: GetMessage("BPSWFA_DOCTYPE_NOT_FOUND_ERROR")
-				,
-				0,
-				CBPTrackingType::Error
-			);
+			$mismatchCode = $trigger ? 'BPSWFA_TRIGGER_DOCTYPE_ERROR' : 'BPSWFA_DOCTYPE_ERROR_1';
+			$this->failWithMessage($realDocumentType ? $mismatchCode : 'BPSWFA_DOCTYPE_NOT_FOUND_ERROR');
 
 			return CBPActivityExecutionStatus::Closed;
 		}
@@ -253,7 +271,11 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 			$this->writeDebugInfo($this->getDebugInfo($parameters, $template['PARAMETERS']));
 		}
 
-		$result = $this->startWorkflow($template, $documentId, $parameters);
+		$result =
+			$trigger
+				? $this->startWorkflowByTrigger($template, $trigger, $documentId, $parameters)
+				: $this->startWorkflow($template, $documentId, $parameters)
+		;
 		$errors = $result->getErrors();
 		$workflowIds = $result->getWorkflowIds();
 		$this->wfId = (string)($workflowIds[0] ?? '');
@@ -276,11 +298,9 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 				throw new Exception($errorMessage);
 			}
 
-			$this->WriteToTrackingService(
-				Bitrix\Main\Localization\Loc::getMessage('BPSWFA_START_ERROR', ['#MESSAGE#' => $errorMessage]),
-				0,
-				CBPTrackingType::Error,
-			);
+			$this->fail(new Error(
+				Loc::getMessage('BPSWFA_START_ERROR', ['#MESSAGE#' => $errorMessage]) ?? $errorMessage
+			));
 
 			return CBPActivityExecutionStatus::Closed;
 		}
@@ -314,6 +334,30 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 		return CBPActivityExecutionStatus::Executing;
 	}
 
+	private function failWithMessage(string $messageId): void
+	{
+		$this->fail(new Error(Loc::getMessage($messageId) ?? '', $messageId));
+	}
+
+	protected function getShownFailureCodes(): array
+	{
+		return [
+			'BPSWFA_ERROR_TEMPLATE',
+			'BPSWFA_TEMPLATE_NOT_FOUND_ERROR',
+			'BPSWFA_ERROR_DOCUMENT_ID',
+			'BPSWFA_SELFSTART_ERROR',
+			'BPSWFA_DOCTYPE_NOT_FOUND_ERROR',
+			'BPSWFA_DOCTYPE_ERROR_1',
+			'BPSWFA_TRIGGER_NOT_FOUND_ERROR',
+			'BPSWFA_TRIGGER_DOCTYPE_ERROR',
+		];
+	}
+
+	protected function getFailureMessage(): string
+	{
+		return Loc::getMessage('BPSWFA_NODE_START_FAILED') ?? 'Could not start the workflow';
+	}
+
 	protected function startWorkflow(
 		array $template,
 		array $documentId,
@@ -334,13 +378,7 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 			return new StartResult();
 		}
 
-		$rootActivity = $this->getRootActivity();
-		$targetUser = $rootActivity->{CBPDocument::PARAM_TAGRET_USER} ?? null;
-		$parentTemplateId =
-			method_exists($rootActivity, 'getWorkflowTemplateId')
-				? (int)$rootActivity->getWorkflowTemplateId()
-				: 0
-		;
+		$parameters = $this->addTrustedParameters($parameters);
 
 		return (new StarterService())
 			->getStarterForManualDocumentScenario(
@@ -352,12 +390,84 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 				),
 				parameters: [(int)$template['ID'] => $parameters],
 			)
-			->setUser($this->extractTargetUserId($targetUser))
-			->setParentWorkflow(new ParentWorkflowDto($this->getWorkflowInstanceId(), $parentTemplateId))
+			->setUser($this->getTargetUserId())
+			->setParentWorkflow($this->createParentWorkflow())
 			->setValidateParameters(false)
 			->setCheckConstants(false)
 			->start()
 		;
+	}
+
+	protected function startWorkflowByTrigger(
+		array $template,
+		ManualStartTrigger $trigger,
+		array $documentId,
+		array $parameters,
+	): StartResult
+	{
+		return (new StarterService())
+			->getStarterForManualTrigger(
+				templateId: (int)$template['ID'],
+				triggerType: $trigger->type,
+				context: new ContextDto('bizproc', Face::BIZPROC),
+				document: new DocumentDto(
+					complexDocumentId: $documentId,
+					complexDocumentType: $trigger->documentType,
+				),
+				userId: $this->getTargetUserId(),
+				parameters: $this->addTrustedParameters($parameters),
+				triggerName: $trigger->name,
+			)
+			->setParentWorkflow($this->createParentWorkflow())
+			->setValidateParameters(false)
+			->setCheckConstants(false)
+			->start()
+		;
+	}
+
+	private function getTargetUserId(): int
+	{
+		return $this->extractTargetUserId($this->getRootActivity()->{CBPDocument::PARAM_TAGRET_USER} ?? null);
+	}
+
+	private function createParentWorkflow(): ParentWorkflowDto
+	{
+		$rootActivity = $this->getRootActivity();
+		$parentTemplateId =
+			method_exists($rootActivity, 'getWorkflowTemplateId')
+				? (int)$rootActivity->getWorkflowTemplateId()
+				: 0
+		;
+
+		return new ParentWorkflowDto($this->getWorkflowInstanceId(), $parentTemplateId);
+	}
+
+	/**
+	 * The parameters the child may trust because they are set here and never by the settings of the node.
+	 */
+	protected function addTrustedParameters(array $parameters): array
+	{
+		// a workflow started by a stage automation keeps acting on behalf of its initiator
+		$initiatorId = $this->getAutomationInitiatorId();
+		if ($initiatorId > 0)
+		{
+			$parameters[CBPDocument::PARAM_AUTOMATION_INITIATOR] = 'user_' . $initiatorId;
+		}
+		else
+		{
+			// an explicit null: neither the robot settings nor a same-named template parameter may set it
+			$parameters[CBPDocument::PARAM_AUTOMATION_INITIATOR] = null;
+		}
+		// the value above is set here and not by the robot settings, so the child may trust it
+		$parameters[CBPDocument::PARAM_AUTOMATION_INITIATOR_TRUSTED] = true;
+
+		// a run started by a process control handler, at any depth, is heard by no process control node;
+		// an explicit null keeps the settings of the node from marking the child
+		$parameters[CBPDocument::PARAM_PROCESS_CONTROL_GUARD] =
+			(new LoopGuard())->getOriginWorkflowId($this->getRootActivity())
+		;
+
+		return $parameters;
 	}
 
 	protected function extractTargetUserId(mixed $targetUser): int
@@ -534,6 +644,12 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 			'UseSubscription' => isset($currentValues['use_subscription']) && $currentValues['use_subscription'] == 'Y' ? 'Y' : 'N',
 			'TemplateParameters' => self::extractTemplateParameterValues($documentType, $currentValues['template_id'], $currentValues, $errors),
 		];
+		$isNewDesignerForm = array_key_exists('trigger_name', $currentValues);
+		if ($isNewDesignerForm)
+		{
+			$triggerName = $currentValues['trigger_name'];
+			$properties['TriggerName'] = is_scalar($triggerName) ? (string)$triggerName : '';
+		}
 
 		if (count($errors) > 0)
 		{
@@ -541,6 +657,18 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 		}
 
 		$errors = self::ValidateProperties($properties, new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser));
+		if (
+			$isNewDesignerForm
+			&& CBPHelper::isEmptyValue($properties['TriggerName'])
+			&& (new ManualStartTriggerProvider())->isTriggerChoiceRequired((int)$properties['TemplateId'])
+		)
+		{
+			$errors[] = [
+				'code' => 'NotExist',
+				'parameter' => 'TriggerName',
+				'message' => Loc::getMessage('BPSWFA_TRIGGER_REQUIRED_ERROR') ?? '',
+			];
+		}
 		if (count($errors) > 0)
 		{
 			return false;
@@ -552,7 +680,7 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 		return true;
 	}
 
-	public static function ValidateProperties($testProperties = [], CBPWorkflowTemplateUser $user = null)
+	public static function ValidateProperties($testProperties = [], ?CBPWorkflowTemplateUser $user = null)
 	{
 		$errors = [];
 
@@ -582,7 +710,7 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 		{
 			foreach ($template['PARAMETERS'] as $key => $parameter)
 			{
-				$value = isset($testProperties['TemplateParameters'][$key]) ? $testProperties['TemplateParameters'][$key] : null;
+				$value = $testProperties['TemplateParameters'][$key] ?? null;
 				if (CBPHelper::getBool($parameter['Required']) && CBPHelper::isEmptyValue($value))
 				{
 					$errors[] = [
@@ -592,6 +720,20 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 					];
 				}
 			}
+		}
+
+		$triggerName = (string)($testProperties['TriggerName'] ?? '');
+		if (
+			$template
+			&& !CBPHelper::isEmptyValue($triggerName)
+			&& !(new ManualStartTriggerProvider())->findTrigger((int)($testProperties['TemplateId'] ?? 0), $triggerName)
+		)
+		{
+			$errors[] = [
+				'code' => 'NotExist',
+				'parameter' => 'TriggerName',
+				'message' => Loc::getMessage('BPSWFA_TRIGGER_NOT_FOUND_ERROR') ?? '',
+			];
 		}
 
 		return array_merge($errors, parent::ValidateProperties($testProperties, $user));
@@ -634,6 +776,28 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 			}
 		}
 
+		if (!empty($request['template_triggers']))
+		{
+			$result = self::getTemplateTriggerSettings((int)$request['template_triggers']);
+		}
+
+		if (!empty($request['template_parameters']))
+		{
+			$result = ['parameters' => [], 'warning' => null];
+
+			$formDocumentType = $request['document_type'] ?? null;
+			$isDocumentType =
+				is_array($formDocumentType)
+				&& count($formDocumentType) === 3
+				&& count(array_filter($formDocumentType, 'is_string')) === 3
+			;
+			$template = $isDocumentType ? self::getTemplate($request['template_parameters']) : null;
+			if ($template)
+			{
+				$result = self::buildTemplateParameterControls(array_values($formDocumentType), $template, null);
+			}
+		}
+
 		return $result;
 	}
 
@@ -644,7 +808,7 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 			'activityName' => $dialog['activityName'],
 			'workflowTemplate' => $dialog['workflowTemplate'] ?? [],
 			'workflowParameters' => $dialog['workflowParameters'] ?? [],
-			'currentValues' => isset($dialog['currentValues']) ? $dialog['currentValues'] : [],
+			'currentValues' => $dialog['currentValues'] ?? [],
 			'formName' => $dialog['formName'],
 			'siteId' => $dialog['siteId'],
 		]);
@@ -801,7 +965,7 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 				foreach ($template['PARAMETERS'] as $key => $parameter)
 				{
 					$parameterKeyExt = 'bpswfatemplate_' . $key;
-					$parameterValue = isset($currentValues[$key]) ? $currentValues[$key] : $parameter['Default'];
+					$parameterValue = $currentValues[$key] ?? $parameter['Default'];
 					$dt = $parameter['Type'] == FieldType::USER ? $documentType : $template['DOCUMENT_TYPE'];
 
 					$result .= '<tr>
@@ -829,6 +993,11 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 		$template = self::getTemplate($templateId);
 		if ($template)
 		{
+			if ($dialog->getDocumentType() === null)
+			{
+				$dialog->setDocumentType($template['DOCUMENT_TYPE']);
+			}
+
 			if (!empty($template['PARAMETERS']))
 			{
 				$result .= '<div class="bizproc-automation-popup-settings">';
@@ -853,12 +1022,200 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 
 	protected static function getPropertiesMap(array $documentType, array $context = []): array
 	{
+		if (($context[ActivityAiAutoDescriber::CONTEXT_AI_DESCRIPTION] ?? false) === true)
+		{
+			return self::getChainPropertiesMap(
+				$documentType,
+				$context['currentEntity'] ?? null,
+				$context['currentType'] ?? null,
+			);
+		}
+
+		// Only the form passes the slice of the template: the other readers of the map get the schema alone.
+		$isForm = array_key_exists('Template', $context);
+
+		if ($isForm && !static::checkAdminPermissions())
+		{
+			return [
+				'AccessWarning' => [
+					'Name' => '',
+					'FieldName' => 'access_warning',
+					'Type' => FieldType::CUSTOM,
+					'CustomType' => 'StartWorkflowAccessWarning',
+					'Settings' => ['message' => Loc::getMessage('BPSWFA_ACCESS_DENIED_1')],
+				],
+			];
+		}
+
+		$parametersSettings = [];
+		$triggerSettings = [];
+		if ($isForm)
+		{
+			$properties = $context['Properties'];
+			$template = self::getTemplate($properties['TemplateId'] ?? 0);
+			$triggerSettings = self::getTemplateTriggerSettings($template ? (int)$template['ID'] : 0) + [
+				'placeholder' => Loc::getMessage('BPSWFA_RPD_TRIGGER_EMPTY'),
+				'loadErrorMessage' => Loc::getMessage('BPSWFA_TEMPLATE_TRIGGERS_LOAD_ERROR'),
+				'requiredErrorMessage' => Loc::getMessage('BPSWFA_TRIGGER_REQUIRED_ERROR') ?? '',
+			];
+			$savedValues = is_array($properties['TemplateParameters'] ?? null) ? $properties['TemplateParameters'] : [];
+
+			$parametersSettings = [
+				'documentType' => $documentType,
+				'loadErrorMessage' => Loc::getMessage('BPSWFA_TEMPLATE_PARAMETERS_LOAD_ERROR'),
+			] + (
+				$template
+					? self::buildTemplateParameterControls($documentType, $template, $savedValues)
+					: ['parameters' => [], 'warning' => null]
+			);
+		}
+
+		return [
+			'DocumentId' => [
+				'Name' => Loc::getMessage('BPSWFA_RPD_DOCUMENT_ID'),
+				'FieldName' => 'document_id',
+				'Type' => FieldType::STRING,
+				'Required' => true,
+			],
+			'TemplateId' => [
+				'Name' => Loc::getMessage('BPSWFA_RPD_TEMPLATE'),
+				'FieldName' => 'template_id',
+				'Type' => FieldType::CUSTOM,
+				'CustomType' => 'StartWorkflowTemplate',
+				'Required' => true,
+				// A template that is gone is shown empty, as the old dialog does.
+				'Getter' => static fn($dialog, $property, $activity) =>
+					(($t = self::getTemplate($activity['Properties']['TemplateId'] ?? 0)) ? (string)$t['ID'] : '')
+				,
+			],
+			'TriggerName' => [
+				'Name' => Loc::getMessage('BPSWFA_RPD_TRIGGER'),
+				'FieldName' => 'trigger_name',
+				'Type' => FieldType::CUSTOM,
+				'CustomType' => 'StartWorkflowTrigger',
+				'Required' => false,
+				'Settings' => $triggerSettings,
+			],
+			'UseSubscription' => [
+				'Name' => Loc::getMessage('BPSWFA_RPD_USE_SUBSCRIPTION'),
+				'FieldName' => 'use_subscription',
+				'Type' => FieldType::BOOL,
+				'Required' => false,
+				'AllowSelection' => false,
+			],
+			'TemplateParameters' => [
+				'Name' => Loc::getMessage('BPSWFA_TEMPLATE_PARAMETERS'),
+				'FieldName' => 'template_parameters',
+				'Type' => FieldType::CUSTOM,
+				'CustomType' => 'StartWorkflowParameters',
+				'Settings' => $parametersSettings,
+			],
+		];
+	}
+
+	/**
+	 * @return array{triggers: list<array{name: string, title: string}>, isRequired: bool}
+	 */
+	private static function getTemplateTriggerSettings(int $templateId): array
+	{
+		$provider = new ManualStartTriggerProvider();
+		$options = [];
+		foreach ($provider->getTriggers($templateId) as $trigger)
+		{
+			$options[] = ['name' => $trigger->name, 'title' => $trigger->title];
+		}
+
+		return [
+			'triggers' => $options,
+			'isRequired' => $options && $provider->isTriggerChoiceRequired($templateId),
+		];
+	}
+
+	/**
+	 * The parameters of the template as the form renders them. The user parameters are rendered under the
+	 * document type of the form and the rest under the one of the template, the way the parsing reads them; the
+	 * parameters of a document type the user may not view are left out and the warning is given instead.
+	 *
+	 * @param array|null $savedValues Null gives every parameter its default.
+	 *
+	 * @return array{parameters: list<array{key: string, property: array, value: mixed, documentType: array}>,
+	 *     warning: string|null}
+	 */
+	private static function buildTemplateParameterControls(
+		array $formDocumentType,
+		array $template,
+		?array $savedValues,
+	): array
+	{
+		$parameters = [];
+		$isAnyWithheld = false;
+		$canRender = [];
+
+		foreach ((is_array($template['PARAMETERS'] ?? null) ? $template['PARAMETERS'] : []) as $key => $parameter)
+		{
+			$isUser = ($parameter['Type'] ?? null) == FieldType::USER;
+			$documentType = $isUser ? $formDocumentType : $template['DOCUMENT_TYPE'];
+
+			$batch = $isUser ? 'form' : 'template';
+			$canRender[$batch] ??= self::canRenderUnderDocumentType($documentType);
+			if (!$canRender[$batch])
+			{
+				$isAnyWithheld = true;
+
+				continue;
+			}
+
+			$property = $parameter;
+			$property['FieldName'] = 'bpswfatemplate_' . $key;
+			$property['Required'] = CBPHelper::getBool($parameter['Required'] ?? false);
+
+			$parameters[] = [
+				'key' => (string)$key,
+				'property' => $property,
+				'value' =>
+					$savedValues !== null && isset($savedValues[$key])
+						? $savedValues[$key]
+						: ($parameter['Default'] ?? null)
+				,
+				'documentType' => $documentType,
+			];
+		}
+
+		return [
+			'parameters' => $parameters,
+			'warning' => $isAnyWithheld ? Loc::getMessage('BPSWFA_TEMPLATE_PARAMETERS_ACCESS_WARNING') : null,
+		];
+	}
+
+	/**
+	 * The right the engine of the fields renders the controls under ({@see \Bitrix\Bizproc\Controller\FieldType}):
+	 * an administrator of the portal is not asked, anyone else needs to view the workflows of the document type.
+	 */
+	private static function canRenderUnderDocumentType(array $documentType): bool
+	{
+		$user = CurrentUser::get();
+		if ($user->isAdmin())
+		{
+			return true;
+		}
+
+		return (bool)CBPDocument::canUserOperateDocumentType(
+			CBPCanUserOperateOperation::ViewWorkflow,
+			(int)$user->getId(),
+			$documentType,
+		);
+	}
+
+	/** The chain entity - document type - template the debug log and the AI describer read. */
+	private static function getChainPropertiesMap(
+		array $documentType,
+		?string $currentEntity,
+		?string $currentType,
+	): array
+	{
 		$runtime = CBPRuntime::GetRuntime();
 		/** @var CBPDocumentService $documentService */
 		$documentService = $runtime->GetService("DocumentService");
-
-		$currentEntity = $context['currentEntity'] ?? null;
-		$currentType = $context['currentType'] ?? null;
 
 		return [
 			'DocumentId' => [
@@ -906,12 +1263,10 @@ class CBPStartWorkflowActivity extends CBPActivity implements IBPEventActivity, 
 
 		if (empty($map))
 		{
-			$map = static::getPropertiesMap(
+			$map = self::getChainPropertiesMap(
 				$this->getDocumentType(),
-				[
-					'currentEntity' => $values['Entity'],
-					'currentType' => $values['DocumentType'],
-				]
+				$values['Entity'],
+				$values['DocumentType'],
 			);
 
 			$types = [];

@@ -67,9 +67,18 @@ class CheckList extends Controller
 						}
 					}
 
-					$items = [];
-					foreach ($nodes as $id => $item)
+					$itemsByNodeId = [];
+					foreach ($nodes as $item)
 					{
+						if (
+							!is_array($item)
+							|| !is_scalar($item['NODE_ID'] ?? null)
+							|| (string)$item['NODE_ID'] === ''
+						)
+						{
+							return $this->buildErrorResponse('Access denied');
+						}
+
 						$item['ID'] = ((int)($item['ID'] ?? null) === 0 ? null : (int)$item['ID']);
 
 						$item['IS_COMPLETE'] = (
@@ -81,12 +90,16 @@ class CheckList extends Controller
 							|| ((int)$item['IS_IMPORTANT'] > 0)
 						);
 
-						$items[$item['NODE_ID']] = $item;
-						unset($items[$id]);
+						$itemsByNodeId[$item['NODE_ID']] = $item;
+					}
+
+					if (count($itemsByNodeId) !== count($nodes))
+					{
+						return $this->buildErrorResponse('Access denied');
 					}
 
 					/** @var $className Nodes */
-					$nodes = $className::createFromArray($items);
+					$nodes = $className::createFromArray($itemsByNodeId);
 					$nodes->validate();
 
 					return $nodes;
@@ -104,7 +117,7 @@ class CheckList extends Controller
 	 */
 	public function saveAction(int $taskId, Nodes $nodes): ?array
 	{
-		if (!TaskAccessController::can($this->userId, ActionDictionary::ACTION_CHECKLIST_SAVE, $taskId, $nodes->toArray()))
+		if (!TaskCheckListFacade::canMerge($taskId, $this->userId, $nodes->toArray()))
 		{
 			return $this->buildErrorResponse('Access denied');
 		}

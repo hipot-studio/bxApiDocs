@@ -27,9 +27,10 @@ final class Copy extends Base
 
 		$this->assertTaskReadPermission($taskId, $userId);
 
-		return $this->convertKeysToCamelCase([
-			'CHECKLIST' => (new ChecklistProvider())->getChecklistV2($taskId, Type::Task, true),
-		]);
+		// V2 items are camelCase already; convertKeysToCamelCase would lowercase nodeId, parentNodeId...
+		return [
+			'checklist' => (new ChecklistProvider())->getChecklistV2($taskId, Type::Task, true),
+		];
 	}
 
 	/**

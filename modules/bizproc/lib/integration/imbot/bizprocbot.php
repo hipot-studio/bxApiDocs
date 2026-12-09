@@ -127,6 +127,7 @@ class BizprocBot extends Base
 			$botId = Bot::register([
 				'CODE' => $code,
 				'TYPE' => Bot::TYPE_BOT,
+				'INSTALL_TYPE' => Bot::INSTALL_TYPE_SILENT,
 				'MODULE_ID' => self::MODULE_ID,
 				'CLASS' => self::class,
 				'METHOD_MESSAGE_ADD' => 'onMessageAdd',/** @see BizprocBot::onMessageAdd */

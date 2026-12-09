@@ -8,6 +8,8 @@ use Bitrix\Main\Errorable;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\RandomSequence;
+use Bitrix\Tasks\Access\ActionDictionary;
+use Bitrix\Tasks\Access\TaskAccessController;
 use Bitrix\Tasks\CheckList\CheckListFacade;
 use Bitrix\Tasks\Integration\SocialNetwork\Group;
 use Bitrix\Tasks\Internals\TaskTable;
@@ -270,6 +272,19 @@ class DefinitionOfDoneService implements Errorable
 		}
 
 		return $results;
+	}
+
+	public function canSaveItemList(int $taskId): bool
+	{
+		if ($this->executiveUserId <= 0 || $taskId <= 0)
+		{
+			return false;
+		}
+
+		return (
+			TaskAccessController::can($this->executiveUserId, ActionDictionary::ACTION_TASK_COMPLETE, $taskId)
+			|| TaskAccessController::can($this->executiveUserId, ActionDictionary::ACTION_TASK_EDIT, $taskId)
+		);
 	}
 
 	public function getTypes(int $groupId): array

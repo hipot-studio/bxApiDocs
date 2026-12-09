@@ -8,6 +8,8 @@ use Bitrix\Main\ORM\Data\DeleteResult;
 use Bitrix\Main\ORM\Data\UpdateResult;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Query\Query;
+use Bitrix\Main\SystemException;
+use Bitrix\StaffTrack\Dictionary\OfficeStaffVisibility;
 use Bitrix\StaffTrack\Internal\Geo\Distance;
 use Bitrix\StaffTrack\Internal\Model\Office;
 use Bitrix\StaffTrack\Internal\Model\OfficeTable;
@@ -50,12 +52,62 @@ class OfficeRepository
 	public function findCardVersion(int $id): ?string
 	{
 		$office = OfficeTable::query()
-			->setSelect(['TITLE', 'LATITUDE', 'LONGITUDE', 'GEO_RADIUS', 'ADDRESS', 'WORK_TIME_FROM', 'WORK_TIME_TO'])
+			->setSelect([
+				'TITLE',
+				'LATITUDE',
+				'LONGITUDE',
+				'GEO_RADIUS',
+				'ADDRESS',
+				'WORK_TIME_FROM',
+				'WORK_TIME_TO',
+				'DESCRIPTION',
+				'OFFICE_MANAGER_ID',
+				'WORK_DAYS',
+			])
 			->where('ID', $id)
 			->fetchObject()
 		;
 
 		return $office === null ? null : OfficeCardVersion::versionOf($office);
+	}
+
+	/**
+	 * Read anew on every call: a right decided by it in the same request as a write has to see the write.
+	 *
+	 * @return int|null Null when the office is gone or has no office manager.
+	 */
+	public function findOfficeManagerId(int $id): ?int
+	{
+		$row = OfficeTable::query()
+			->setSelect(['OFFICE_MANAGER_ID'])
+			->where('ID', $id)
+			->exec()
+			->fetch()
+		;
+
+		$officeManagerId = (int)($row['OFFICE_MANAGER_ID'] ?? 0);
+
+		return $officeManagerId > 0 ? $officeManagerId : null;
+	}
+
+	/**
+	 * @return int[] The offices the person is the office manager of, ascending, read by the index of the column.
+	 */
+	public function getIdsByOfficeManagerId(int $userId): array
+	{
+		if ($userId <= 0)
+		{
+			return [];
+		}
+
+		$rows = OfficeTable::query()
+			->setSelect(['ID'])
+			->where('OFFICE_MANAGER_ID', $userId)
+			->setOrder(['ID' => 'ASC'])
+			->fetchAll()
+		;
+
+		return array_map(static fn (array $row): int => (int)$row['ID'], $rows);
 	}
 
 	/**
@@ -146,6 +198,36 @@ class OfficeRepository
 	}
 
 	/**
+	 * Who sees the staff of each of the given offices, read by one query. A stored value the dictionary does
+	 * not know reads as the request mode, the narrower of the two.
+	 *
+	 * @param int[] $ids
+	 * @return array<int, OfficeStaffVisibility> office id => mode; an office that is gone is left out
+	 */
+	public function getStaffVisibilityByIds(array $ids): array
+	{
+		if ($ids === [])
+		{
+			return [];
+		}
+
+		$rows = OfficeTable::query()
+			->setSelect(['ID', 'STAFF_VISIBILITY'])
+			->whereIn('ID', $ids)
+			->fetchAll()
+		;
+
+		$modes = [];
+		foreach ($rows as $row)
+		{
+			$modes[(int)$row['ID']] = OfficeStaffVisibility::tryFrom((string)$row['STAFF_VISIBILITY'])
+				?? OfficeStaffVisibility::REQUEST;
+		}
+
+		return $modes;
+	}
+
+	/**
 	 * The offices of a band of latitude: every one whose latitude stands no further than $meters from
 	 * the given one, measured along the meridian by {@see Distance} - the very arithmetic that weighs the
 	 * distance over the answer afterwards, so sieve and verdict measure the Earth alike. A rough sieve of
@@ -204,6 +286,23 @@ class OfficeRepository
 	public function update(int $id, array $fields): UpdateResult
 	{
 		return OfficeTable::update($id, $fields);
+	}
+
+	/**
+	 * Writes the mode alone: the mode is no part of the card the forms edit, so the date of the update and
+	 * the version of the card stay as they are.
+	 *
+	 * @param int $id
+	 * @param OfficeStaffVisibility $mode
+	 * @return void
+	 */
+	public function setStaffVisibility(int $id, OfficeStaffVisibility $mode): void
+	{
+		$result = OfficeTable::update($id, ['STAFF_VISIBILITY' => $mode->value]);
+		if (!$result->isSuccess())
+		{
+			throw new SystemException('The staff visibility of an office was not written');
+		}
 	}
 
 	public function delete(int $id): DeleteResult

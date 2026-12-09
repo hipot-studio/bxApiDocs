@@ -48,6 +48,8 @@ class FileField extends BaseField
 			{
 				\CFile::Delete($fileId);
 			}
+
+			return;
 		}
 
 		$registry = ManualUploadRegistry::getInstance();

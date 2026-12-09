@@ -113,18 +113,16 @@ final class SectionService
 			$triggerSections = [];
 			foreach ($triggers as $trigger)
 			{
-				$section = ($trigger['CONFIGURATION'] ?? null)?->getSection();
-				if ($section === null)
+				$sections = ($trigger['CONFIGURATION'] ?? null)?->getSections() ?? [];
+				foreach ($sections as $section)
 				{
-					continue;
+					$triggerSection = [
+						'TRIGGER_TYPE' => $trigger['TRIGGER_TYPE'] ?? null,
+						'SECTION_ID' => $section->id,
+						'SECTION_PATH' => $section->path,
+					];
+					$triggerSections[$this->buildTriggerSectionCacheKey($triggerSection)] = $triggerSection;
 				}
-
-				$triggerSection = [
-					'TRIGGER_TYPE' => $trigger['TRIGGER_TYPE'] ?? null,
-					'SECTION_ID' => $section->id,
-					'SECTION_PATH' => $section->path,
-				];
-				$triggerSections[$this->buildTriggerSectionCacheKey($triggerSection)] = $triggerSection;
 			}
 
 			$this->templateTriggerSectionsMap[$templateId] = array_values($triggerSections);
@@ -136,7 +134,7 @@ final class SectionService
 	/**
 	 * @param int $templateId
 	 *
-	 * @return Section[]
+	 * @return array<string, list<Section>>
 	 * @throws ArgumentException
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
@@ -154,7 +152,7 @@ final class SectionService
 				continue;
 			}
 
-			$result[$triggerType] = new Section(
+			$result[$triggerType][] = new Section(
 				$triggerSection['SECTION_ID'],
 				$triggerSection['SECTION_PATH'] ?? null,
 			);

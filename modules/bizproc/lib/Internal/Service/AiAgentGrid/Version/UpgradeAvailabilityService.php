@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\AiAgentGrid\Version;
 
-use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\AiAgentRepository;
+use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\Query\ReferenceTemplateQuery;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Main\Type\DateTime;
 
@@ -37,6 +37,9 @@ class UpgradeAvailabilityService
 	/** @var array<int, array{code: ?string, version: ?string}> template id => batch-preloaded origin settings */
 	private array $originSettingsCache = [];
 
+	/** @var array<int, string|null> template id => revision of its logic, seeded by the caller */
+	private array $seededRevisions = [];
+
 	public function __construct(
 		private readonly AiAgentRepository $aiAgentRepository = new AiAgentRepository(),
 		private readonly TemplateRevisionService $templateRevisionService = new TemplateRevisionService(),
@@ -49,7 +52,8 @@ class UpgradeAvailabilityService
 	 * settings reads (NFR P95 <= 500 ms). It does not batch the rest: getAvailabilityForRow() still
 	 * reads the reference row and revision from the database (getReferenceRow/getReferenceRevision,
 	 * each computed once per distinct system code and cached for the service-instance lifetime) and
-	 * still hashes the current logic of every modified copy (isCopyCustomized), per row.
+	 * still hashes the current logic of every modified copy (isCopyCustomized), per row - unless the caller
+	 * batches them too with preloadReferenceRows() and seedRevisions().
 	 *
 	 * Only launched copies (SYSTEM_CODE IS NULL) can be linked to a reference; system-template
 	 * rows are skipped, since getAvailabilityForRow() early-returns for them without reading
@@ -82,6 +86,59 @@ class UpgradeAvailabilityService
 				'code' => $settings[$copyId]['code'] ?? null,
 				'version' => $settings[$copyId]['version'] ?? null,
 			];
+		}
+	}
+
+	/**
+	 * Finds the references of every origin code preloaded by preloadOriginSettings() with a single query and
+	 * seeds the reference cache, a code without a reference included.
+	 *
+	 * @return array<int, DateTime|null> reference template id => its MODIFIED
+	 */
+	public function preloadReferenceRows(): array
+	{
+		$systemCodes = [];
+		foreach ($this->originSettingsCache as $settings)
+		{
+			$code = $settings['code'];
+			if (is_string($code) && $code !== '' && !array_key_exists($code, $this->referenceRowCache))
+			{
+				$systemCodes[$code] = $code;
+			}
+		}
+
+		$references = ReferenceTemplateQuery::findFirstByCodes(array_values($systemCodes));
+		foreach ($systemCodes as $code)
+		{
+			$reference = $references[$code] ?? null;
+			$this->referenceRowCache[$code] = $reference === null ? null : [
+				'id' => $reference['ID'],
+				'modified' => $reference['MODIFIED'],
+			];
+		}
+
+		$modifiedById = [];
+		foreach ($this->referenceRowCache as $referenceRow)
+		{
+			if ($referenceRow !== null)
+			{
+				$modifiedById[$referenceRow['id']] = $referenceRow['modified'];
+			}
+		}
+
+		return $modifiedById;
+	}
+
+	/**
+	 * Revisions the caller already holds, so the revisions of these templates are not read from their bodies.
+	 *
+	 * @param array<int, string|null> $revisionById template id => revision of its logic, null for no logic
+	 */
+	public function seedRevisions(array $revisionById): void
+	{
+		foreach ($revisionById as $templateId => $revision)
+		{
+			$this->seededRevisions[(int)$templateId] = $revision;
 		}
 	}
 
@@ -157,7 +214,7 @@ class UpgradeAvailabilityService
 			return false;
 		}
 
-		$currentRevision = $this->templateRevisionService->getTemplateRevision($templateId);
+		$currentRevision = $this->getTemplateRevision($templateId);
 		if ($currentRevision === null)
 		{
 			return null;
@@ -204,10 +261,8 @@ class UpgradeAvailabilityService
 			return $this->referenceRowCache[$systemCode];
 		}
 
-		$row = WorkflowTemplateTable::query()
+		$row = ReferenceTemplateQuery::applyTo(WorkflowTemplateTable::query(), $systemCode)
 			->setSelect(['ID', 'MODIFIED'])
-			->where('SYSTEM_CODE', $systemCode)
-			->where('TYPE', WorkflowTemplateType::Nodes->value)
 			->setLimit(1)
 			->fetch()
 		;
@@ -232,9 +287,17 @@ class UpgradeAvailabilityService
 			return $this->referenceRevisionCache[$systemCode];
 		}
 
-		return $this->referenceRevisionCache[$systemCode] =
-			$this->templateRevisionService->getTemplateRevision($referenceId)
-		;
+		return $this->referenceRevisionCache[$systemCode] = $this->getTemplateRevision($referenceId);
+	}
+
+	private function getTemplateRevision(int $templateId): ?string
+	{
+		if (array_key_exists($templateId, $this->seededRevisions))
+		{
+			return $this->seededRevisions[$templateId];
+		}
+
+		return $this->templateRevisionService->getTemplateRevision($templateId);
 	}
 
 	/**

@@ -6,34 +6,50 @@ namespace Bitrix\Bizproc\Infrastructure\Controller\Integration\AiAgent;
 
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Result\AiAgentStartResult;
 use CBPWorkflowTemplateUser;
+use Bitrix\Bizproc\Public\Service\Analytics\Agents\AgentAnalyticsReporter;
+use Bitrix\Main\Engine\Action;
 
 use Bitrix\Main\Engine\ActionFilter\HttpMethod;
+use Bitrix\Main\Engine\AutoWire\ExactParameter;
 use Bitrix\Main\Engine\JsonController;
 use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Request;
 use Bitrix\Main\Result;
+use Bitrix\Main\Validation\ValidationService;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\DI\ServiceLocator;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Api\Enum\Template\CreateSource;
+use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateSection;
 
+use Bitrix\Bizproc\Infrastructure\Controller\Integration\AiAgent\Request\AgentTemplateRequest;
+use Bitrix\Bizproc\Internal\AiAgent\Access\Dto\AccessState;
+use Bitrix\Bizproc\Internal\AiAgent\Access\Service\AccessRequestService;
 use Bitrix\Bizproc\Internal\Entity\Activity\SetupTemplateActivity\ItemType;
+use Bitrix\Bizproc\Internal\Event\SetupTemplateUserInputEvent;
 use Bitrix\Bizproc\Internal\Grid\AiAgents\AiAgentsGridHelper;
 use Bitrix\Bizproc\Internal\Integration\Tasks\DocumentFieldTypes\ProjectFieldStateResolver;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\AiAgentRepository;
 use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\AiAgentProvider;
 use Bitrix\Bizproc\Public\Service\AiAgent\RegionAvailabilityServiceInterface;
+use Bitrix\Bizproc\Internal\Service\AiAgentGrid\CopyLaunchAccessService;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\ExistingRunsWarningPolicy;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\LaunchableTemplateResolver;
-use Bitrix\Bizproc\Internal\Service\AiAgentGrid\OwnershipTransferService;
+use Bitrix\Bizproc\Internal\Service\AiAgentGrid\LaunchConfirmationService;
+use Bitrix\Bizproc\Public\Command\AiAgent\TransferAiAgentOwnershipCommand;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Result\TemplateCreatedResult;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\SystemTemplateActivationService;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\TemplateDeleteService;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Upgrade\AgentUpgradeService;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Upgrade\UpgradeStatus;
+use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Version\VersionChangelogReader;
 use Bitrix\Bizproc\Internal\Service\Feature\AiAgentsFeature;
+use Bitrix\Bizproc\Internal\Service\Feature\BaseFeature;
 use Bitrix\Bizproc\Internal\Service\SetupTemplate\SetupTemplateService;
+use Bitrix\Bizproc\SchedulerEventTable;
+use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 
 
@@ -60,12 +76,26 @@ class Template extends BaseController
 	private readonly RegionAvailabilityServiceInterface $regionAvailabilityService;
 	private readonly SetupTemplateService $setupTemplateService;
 	private readonly LaunchableTemplateResolver $launchableTemplateResolver;
+	private readonly CopyLaunchAccessService $copyLaunchAccessService;
 	private readonly ExistingRunsWarningPolicy $existingRunsWarningPolicy;
-	private readonly OwnershipTransferService $ownershipTransferService;
+	private readonly VersionChangelogReader $versionChangelogReader;
+	private readonly AccessRequestService $accessRequestService;
+	private readonly BaseFeature $accessFeature;
+	private readonly ValidationService $validationService;
 
-	public function __construct(Request $request = null)
+	public function __construct(
+		Request $request = null,
+		?BaseFeature $accessFeature = null,
+		?AccessRequestService $accessRequestService = null,
+	)
 	{
 		parent::__construct($request);
+
+		// The two dependencies of the access request are passed in, because the tariff gate of that action
+		// has to be answerable in a test: AiAgentsFeature is final and cannot be doubled by inheritance.
+		$this->accessFeature = $accessFeature ?? ServiceLocator::getInstance()->get(AiAgentsFeature::class);
+		$this->accessRequestService = $accessRequestService ?? new AccessRequestService();
+		$this->validationService = ServiceLocator::getInstance()->get('main.validation.service');
 
 		$this->activationService = ServiceLocator::getInstance()->get(SystemTemplateActivationService::class);
 		$this->templateDeleteService = ServiceLocator::getInstance()->get(TemplateDeleteService::class);
@@ -79,8 +109,9 @@ class Template extends BaseController
 		;
 		$this->setupTemplateService = ServiceLocator::getInstance()->get(SetupTemplateService::class);
 		$this->launchableTemplateResolver = ServiceLocator::getInstance()->get(LaunchableTemplateResolver::class);
+		$this->copyLaunchAccessService = ServiceLocator::getInstance()->get(CopyLaunchAccessService::class);
 		$this->existingRunsWarningPolicy = ServiceLocator::getInstance()->get(ExistingRunsWarningPolicy::class);
-		$this->ownershipTransferService = ServiceLocator::getInstance()->get(OwnershipTransferService::class);
+		$this->versionChangelogReader = ServiceLocator::getInstance()->get(VersionChangelogReader::class);
 	}
 
 	/**
@@ -89,12 +120,25 @@ class Template extends BaseController
 	 * HttpMethod filter allows GET+POST, this stricter one rejects GET. Other actions keep the
 	 * framework defaults untouched. The frontend already calls upgrade over POST (both the grid
 	 * action request and the constants submit); checkExistingRuns is here because it spends the
-	 * personal right to see the warning, so it is not a safe method.
+	 * personal right to see the warning, so it is not a safe method. copyAndStart creates and starts a copy.
+	 * fetchSetupData reads, and is listed all the same: the wizard it answers is asked for over POST by the
+	 * only client there is, so the narrower declaration costs nothing and keeps the actions of the feature
+	 * answering one method.
 	 */
 	public function configureActions()
 	{
 		return [
+			'copyAndStart' => [
+				'+prefilters' => [
+					new HttpMethod([HttpMethod::METHOD_POST]),
+				],
+			],
 			'upgrade' => [
+				'+prefilters' => [
+					new HttpMethod([HttpMethod::METHOD_POST]),
+				],
+			],
+			'fetchVersionChangelog' => [
 				'+prefilters' => [
 					new HttpMethod([HttpMethod::METHOD_POST]),
 				],
@@ -109,7 +153,96 @@ class Template extends BaseController
 					new HttpMethod([HttpMethod::METHOD_POST]),
 				],
 			],
+			'abandonLaunch' => [
+				'+prefilters' => [
+					new HttpMethod([HttpMethod::METHOD_POST]),
+				],
+			],
+			'requestAccess' => [
+				'+prefilters' => [
+					new HttpMethod([HttpMethod::METHOD_POST]),
+				],
+			],
+			'fetchSetupData' => [
+				'+prefilters' => [
+					new HttpMethod([HttpMethod::METHOD_POST]),
+				],
+			],
 		];
+	}
+
+	protected function processBeforeAction(Action $action)
+	{
+		$allowed = parent::processBeforeAction($action);
+		if (!$allowed && $action->getName() === 'copyAndStart')
+		{
+			foreach ($this->getErrors() as $error)
+			{
+				if ($error->getCode() === self::ERROR_CODE_UNAVAILABLE_BY_REGION)
+				{
+					$userId = (int)CurrentUser::get()->getId();
+					$reporter = AgentAnalyticsReporter::get();
+					$reporter->connectAttempted('unknown', '', $userId);
+					$reporter->connectRefused('unknown', '', $userId, (string)$error->getCode());
+
+					break;
+				}
+			}
+		}
+
+		return $allowed;
+	}
+
+	public function getAutoWiredParameters(): array
+	{
+		return [
+			new ExactParameter(
+				AgentTemplateRequest::class,
+				'agentRequest',
+				// The binder maps the parameter of the closure to the one of the request by its name, so the
+				// id arrives the standard way instead of being read out of the request by hand.
+				fn($className, ?int $templateId = null) => AgentTemplateRequest::fromRequest($templateId),
+			),
+		];
+	}
+
+	/**
+	 * Asks the owner of a launched copy for access to the agent (API C2).
+	 *
+	 * The order of the gates repeats the one of the neighbours: region (inherited from BaseController),
+	 * tariff, then the operation. Every refusal of the service keeps its own code and reveals no
+	 * identifiers: asking about an agent of somebody else must not tell who owns what.
+	 *
+	 * @return array{accessState?: string} the state the row goes to; empty on any refusal
+	 */
+	public function requestAccessAction(AgentTemplateRequest $agentRequest): array
+	{
+		$validation = $this->validationService->validate($agentRequest);
+		if (!$validation->isSuccess())
+		{
+			$this->addErrors($validation->getErrors());
+
+			return [];
+		}
+
+		if (!$this->accessFeature->isAvailable())
+		{
+			$this->addError($this->accessFeature->makeUnavailableByTariffError());
+
+			return [];
+		}
+
+		$currentUserId = (int)(new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser))->getId();
+
+		$result = $this->accessRequestService->request($agentRequest->templateId, $currentUserId);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return [];
+		}
+
+		return ['accessState' => AccessState::Requested->value];
 	}
 
 	/**
@@ -159,9 +292,9 @@ class Template extends BaseController
 	 * assembled. The request carries the template id only — restartRunId/previousRunId/initiatorId/
 	 * timestamp and the resolved agent instance are all server-side, never from the body (IDOR guard).
 	 *
-	 * Check order (server-side only, ALG-01): tariff/region -> owner/admin -> data actuality.
+	 * Check order (server-side only, ALG-01): tariff/region -> launch right on the original -> data actuality.
 	 *   - tariff/region unavailable -> restartUnavailable (AiAgentsFeature error);
-	 *   - not owner/admin of an existing launched copy -> accessDenied;
+	 *   - no launch right on the original of the launched copy -> accessDenied;
 	 *   - the launched copy no longer exists / is no longer restartable -> templateStale (ERR-002),
 	 *     no start, no silent fallback.
 	 *
@@ -176,10 +309,18 @@ class Template extends BaseController
 			return [];
 		}
 
-		if (!$this->canCurrentUserManageLaunchedTemplate($templateId, requireStarted: true))
+		if (
+			!$this->copyLaunchAccessService->canRestart($templateId)
+			|| !$this->aiAgentProvider->isRestartableLaunchedTemplate($templateId)
+		)
 		{
 			$this->addLaunchedTemplateDenial($templateId);
 
+			return [];
+		}
+
+		if ($this->denyPendingLaunch($templateId))
+		{
 			return [];
 		}
 
@@ -199,50 +340,21 @@ class Template extends BaseController
 	}
 
 	/**
-	 * Hands a launched AI-agent copy over to another employee (API-01 changeOwner).
+	 * Delegates a launched AI-agent ownership transfer to the public command.
 	 *
-	 * The acting user is resolved server-side; the request carries only the copy, the owner the caller
-	 * saw and the recipient. The expected owner is a write condition, not a right: a copy whose owner
-	 * changed after the grid was rendered is refused as templateStale instead of being handed over on
-	 * top of somebody else's ownership.
+	 * Raw identifiers are validated by the command; the actor comes only from the server session.
+	 * Admission and locked checks share the same path as other callers of the public command.
 	 *
-	 * Check order mirrors startAction: tariff/region -> transfer right -> operation. The right is asked
-	 * here only to answer with a precise error code; OwnershipTransferService asks it again and stays
-	 * the source of truth for every other caller of the operation.
-	 *   - tariff/region unavailable -> the codes AiAgentsFeature and BaseController already established;
-	 *   - no right against a still launched copy the caller still sees the owner of -> accessDenied;
-	 *   - the launched copy is gone, no longer started, or owned by somebody else by now -> templateStale
-	 *     (ERR-002).
-	 *
-	 * @return array{ownerId: int} Owner the copy ended up with; empty on any refusal.
+	 * @return array{ownerId?: int} Validated owner on success; empty on refusal.
 	 */
-	public function changeOwnerAction(int $templateId, int $expectedOwnerId, int $newOwnerId): array
+	public function changeOwnerAction($templateId = null, $expectedOwnerId = null, $newOwnerId = null): array
 	{
-		if (!$this->isRestartAvailable($templateId))
-		{
-			return [];
-		}
-
-		$currentUser = new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser);
-		$canTransfer = $this->aiAgentProvider->canTransferOwnership(
-			$templateId,
-			(int)$currentUser->getId(),
-			$currentUser->isAdmin(),
-		);
-
-		if (!$canTransfer)
-		{
-			$this->addTransferDenial($templateId, $expectedOwnerId);
-
-			return [];
-		}
-
-		$transferResult = $this->ownershipTransferService->transfer(
+		$transferResult = (new TransferAiAgentOwnershipCommand(
 			$templateId,
 			$expectedOwnerId,
 			$newOwnerId,
-			$currentUser,
-		);
+			CurrentUser::get()->getId(),
+		))->run();
 
 		if (!$transferResult->isSuccess())
 		{
@@ -251,39 +363,72 @@ class Template extends BaseController
 			return [];
 		}
 
-		return ['ownerId' => $newOwnerId];
+		return ['ownerId' => (int)$newOwnerId];
 	}
 
 	/**
 	 * Copies a launchable AI-agent template and starts the copy.
 	 *
 	 * Admission is the shared launchable predicate (PRED-01), the same one the pre-flight check
-	 * uses, so the two paths cannot diverge: a system template of the catalogue is copied as a
-	 * product feature with no role ACL involved, while a user-created one (added via the designer)
-	 * additionally asks the template ACL for the edit right on the source. A launched copy, a
-	 * template of another type/section, a missing template, a system template hidden by the registry
-	 * and a user-created one the user may not edit are all rejected as the same accessDenied.
+	 * uses, so the two paths cannot diverge: a system template of the catalogue and a user-created
+	 * one (added via the designer) alike ask the dedicated launch permission on the source, on every
+	 * request and before any pending cleanup, copying or starting. A launched copy, a template of
+	 * another type/section, a missing template, a system template hidden by the registry and a source
+	 * the user may not launch are all rejected as the same accessDenied.
+	 *
+	 * $awaitSetupConfirmation is sent by the grid of AI agents only: the client promises to wait for the setup
+	 * wizard and to call abandonLaunch after it is closed. Then the unconfirmed launches of the user from the same
+	 * catalogue template, and those beyond the newest ones, are dropped first, and the copy is marked as an
+	 * unconfirmed launch as soon as it exists. A start that suspended for the setup wizard switches the copy off
+	 * and leaves it so until the setup activity switches it on and confirms it or abandonLaunch deletes it; a
+	 * start that needs no wizard confirms it right away, active. A launch whose copy can be neither held nor
+	 * confirmed fails. Without the flag (the onboarding, an old client) nothing is marked and the copy stays
+	 * active, as before the feature. The answer is the grid row in both cases.
+	 *
+	 * @param mixed $awaitSetupConfirmation enabled only by true, 'Y' or '1'. The parameter is left untyped on
+	 *   purpose: the engine binder refuses every value of a parameter declared as mixed, and a bool one would
+	 *   coerce 'N' to true.
+	 * @param LaunchConfirmationService $launchConfirmationService bound by the engine out of the service locator,
+	 *   not out of the request
 	 */
-	public function copyAndStartAction(int $templateId): array
+	public function copyAndStartAction(
+		int $templateId,
+		LaunchConfirmationService $launchConfirmationService,
+		$awaitSetupConfirmation = false,
+	): array
 	{
+		$awaitLaunchConfirmation = self::isEnabledFlag($awaitSetupConfirmation);
+		$userId = (int)CurrentUser::get()->getId();
 		$launchable = $this->launchableTemplateResolver->resolve($templateId);
+		$reporter = AgentAnalyticsReporter::get();
 		if (!$launchable->isSuccess())
 		{
 			$this->addErrors($launchable->getErrors());
+			$reporter->connectAttempted('unknown', '', $userId);
+			$reporter->connectRefused('unknown', '', $userId, self::ERROR_CODE_ACCESS_DENIED);
 
 			return [];
 		}
 
 		// SYSTEM_CODE is null for a user-created agent; every code that reaches this point is copied
 		// as CreateSource::User, because the only scenario-sourced one is hidden by the resolver
-		$createSource = $this->resolveCopyCreateSource(
-			$launchable->getData()[LaunchableTemplateResolver::SYSTEM_CODE] ?? null,
-		);
+		$sourceSystemCode = $launchable->getData()[LaunchableTemplateResolver::SYSTEM_CODE] ?? null;
+		$kind = $sourceSystemCode === null ? 'user' : 'system';
+		$originCode = (string)$sourceSystemCode;
+		$method = $sourceSystemCode === null ? 'copy' : 'system-agent';
+		$reporter->connectAttempted($kind, $originCode, $userId);
+		$refuse = function () use ($reporter, $kind, $originCode, $userId): void {
+			$error = $this->getErrors()[0] ?? null;
+			$reporter->connectRefused($kind, $originCode, $userId, (string)($error?->getCode() ?? 0));
+		};
+		$createSource = $this->resolveCopyCreateSource($sourceSystemCode);
 		if (
 			$createSource === CreateSource::User
 			 && !$this->isAgentsFeatureAvailable()
 		)
 		{
+			$refuse();
+
 			return [];
 		}
 
@@ -293,21 +438,40 @@ class Template extends BaseController
 		{
 			$this->addErrors($includeResult->getErrors());
 
+			$refuse();
+
 			return [];
 		}
 
-		$userId = (int)CurrentUser::get()->getId();
 		if ($userId <= 0)
 		{
 			$this->addError(ErrorMessage::ACCESS_DENIED->getError());
 
+			$refuse();
+
 			return [];
 		}
 
-		$copyResult = $this->activationService->copyTemplate($templateId, $userId, $createSource);
+		if ($awaitLaunchConfirmation)
+		{
+			if ($sourceSystemCode !== null)
+			{
+				$launchConfirmationService->discardPendingLaunchesFrom($userId, (string)$sourceSystemCode);
+			}
+			$launchConfirmationService->enforceUserLimit($userId);
+		}
+
+		$copyResult = $this->activationService->copyTemplate(
+			$templateId,
+			$userId,
+			$createSource,
+			awaitLaunchConfirmation: $awaitLaunchConfirmation,
+		);
 		if (!$copyResult instanceof TemplateCreatedResult)
 		{
 			$this->addErrors($copyResult->getErrors());
+
+			$refuse();
 
 			return [];
 		}
@@ -322,10 +486,78 @@ class Template extends BaseController
 			);
 			$this->addErrors($deleteResult->getErrors());
 
+			$refuse();
+
 			return [];
 		}
 
+		$confirmedNow = !$awaitLaunchConfirmation && $startResult->setupTemplateEvent === null;
+		if ($awaitLaunchConfirmation)
+		{
+			$confirmationResult = $startResult->setupTemplateEvent === null
+				? $launchConfirmationService->confirmStartedWithoutSetup($copyResult->templateId)
+				: $launchConfirmationService->holdUntilConfirmed($copyResult->templateId)
+			;
+			if (!$confirmationResult->isSuccess())
+			{
+				$this->addErrors($confirmationResult->getErrors());
+
+				$refuse();
+
+				return [];
+			}
+			$confirmedNow = (bool)($confirmationResult->getData()['confirmedNow'] ?? false);
+		}
+		elseif ($startResult->setupTemplateEvent !== null)
+		{
+			$this->aiAgentRepository->markLegacyActivationPending(
+				$copyResult->templateId,
+				(string)$startResult->setupTemplateEvent->getInstanceId(),
+			);
+		}
+
+		$reporter->connectSucceeded($kind, $originCode, $userId, $copyResult->templateId, $method);
+		if ($confirmedNow)
+		{
+			$reporter->agentActivated($kind, $originCode, $userId, $copyResult->templateId, $method);
+		}
+
 		return $this->prepareCopyAndStartResponseData($copyResult, $startResult);
+	}
+
+	/**
+	 * The strict reading of a flag of the request: anything but true, 'Y' and '1' is off.
+	 */
+	private static function isEnabledFlag(mixed $value): bool
+	{
+		return $value === true || $value === 'Y' || $value === '1';
+	}
+
+	/**
+	 * The user left the setup wizard of a launch without finishing it (API-02): the copy made by copyAndStart
+	 * is deleted in this very request, whatever its age. Only the user who launched it and only while the
+	 * launch is unconfirmed, so a configured agent and a copy of somebody else are kept - deleted: false,
+	 * not an error, since an exit is reported more than once. No tariff check: abandoning is always allowed.
+	 *
+	 * @param LaunchConfirmationService $launchConfirmationService bound by the engine out of the service locator,
+	 *   not out of the request
+	 *
+	 * @return array{deleted: bool}
+	 */
+	public function abandonLaunchAction(int $templateId, LaunchConfirmationService $launchConfirmationService): array
+	{
+		$userId = (int)CurrentUser::get()->getId();
+		if ($userId <= 0)
+		{
+			$this->addError(ErrorMessage::ACCESS_DENIED->getError());
+
+			return [];
+		}
+
+		$result = $launchConfirmationService->abandon($templateId, $userId);
+		$this->addErrors($result->getErrors());
+
+		return ['deleted' => (bool)($result->getData()['deleted'] ?? false)];
 	}
 
 	/**
@@ -362,34 +594,12 @@ class Template extends BaseController
 	 */
 	public function upgradeAction(int $templateId, ?array $constantValues = null): array
 	{
-		if (!$this->isAgentsFeatureAvailable())
+		if (!$this->isUpgradeAllowedForCurrentUser($templateId))
 		{
-			return [];
-		}
-
-		if (!$this->regionAvailabilityService->isAvailable())
-		{
-			$this->addError(ErrorMessage::ACCESS_DENIED->getError());
-
 			return [];
 		}
 
 		$currentUser = new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser);
-
-		// Admin-only: tightened over the generic launched-template guard (403 on the frontend).
-		if (!$currentUser->isAdmin())
-		{
-			$this->addError(ErrorMessage::ACCESS_DENIED->getError());
-
-			return [];
-		}
-
-		if (!$this->canCurrentUserManageLaunchedTemplate($templateId))
-		{
-			$this->addError(ErrorMessage::ACCESS_DENIED->getError());
-
-			return [];
-		}
 
 		$trustedProjectConstantValues = $this->getTrustedProjectConstantValuesForUpgradeReview(
 			$constantValues,
@@ -442,6 +652,46 @@ class Template extends BaseController
 		return [
 			'status' => UpgradeStatus::Updated->value,
 			'row' => $this->aiAgentGridHelper->getRowFieldsByTemplateId($templateId),
+		];
+	}
+
+	/**
+	 * Changelog of the version available to a launched copy (API-02).
+	 *
+	 * The list is shipped inside the package of the reference agent (DTO-12) and read from disk on
+	 * every call (ALG-11), so a list added to a package shows up without reinstalling the agent.
+	 *
+	 * Guarded by exactly the same gates as upgradeAction() and in the same order: what the dialog
+	 * shows must not reach anyone who may not upgrade. A copy that is not linked to a reference
+	 * agent has nothing to show, and so does a package without the file - an empty list is a
+	 * successful answer, and the dialog then opens without the block.
+	 *
+	 * The language is the current language of the interface and is never taken from the request:
+	 * it ends up in the path of an included PHP file, so an externally supplied one would be a path
+	 * traversal.
+	 *
+	 * @return array{items?: list<string>} API-02; the lines are data, escaping belongs to the client.
+	 *   A refused call answers no list at all - the key is absent, and the errors carry the reason.
+	 */
+	public function fetchVersionChangelogAction(int $templateId): array
+	{
+		if (!$this->isUpgradeAllowedForCurrentUser($templateId))
+		{
+			return [];
+		}
+
+		$systemCode = $this->aiAgentRepository->getOriginSystemCode($templateId);
+		if ($systemCode === null)
+		{
+			return ['items' => []];
+		}
+
+		return [
+			'items' => $this->versionChangelogReader->read(
+				WorkflowTemplateSection::AiAgent->value,
+				$systemCode,
+				Loc::getCurrentLang(),
+			),
 		];
 	}
 
@@ -680,7 +930,7 @@ class Template extends BaseController
 	public function deleteAction(array $agentIds, bool $deleteChatbots = false): array
 	{
 		$currentUser = new CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser);
-		$deleteResult = $this->templateDeleteService->deleteTemplates(
+		$deleteResult = $this->templateDeleteService->deleteTemplatesByDeleteRight(
 			templateIds: $agentIds,
 			initiator: $currentUser,
 			deleteChatbots: $deleteChatbots,
@@ -699,6 +949,158 @@ class Template extends BaseController
 		}
 
 		return $this->aiAgentGridHelper->getRowFieldsByTemplateId($templateId);
+	}
+
+	/**
+	 * The data the wizard of settings of a launched copy opens on (API C4).
+	 *
+	 * The link of a notification brings the owner to the list of agents with the copy named in the address,
+	 * and the list asks this action for the wizard of that very copy. The answer carries the payload the
+	 * start of an agent hands the wizard today, so the client opens the panel by the same call.
+	 *
+	 * Reading alone: nothing is started and nothing is written, which is why the restart with its own
+	 * tariff question does not stand here. The gate is the right to dispose of the copy, the same one the
+	 * write of the constants stands on - a member of the composition is deliberately refused, because the
+	 * composition says that the person uses the agent and never that he settles it.
+	 *
+	 * The instance is the session of setup the copy is waiting in, if it is waiting in one: the submit of
+	 * the wizard reaches a running step and there is nothing to name when no step waits.
+	 *
+	 * @return array{setupTemplateData?: array} empty on any refusal
+	 */
+	public function fetchSetupDataAction(AgentTemplateRequest $agentRequest): array
+	{
+		$validation = $this->validationService->validate($agentRequest);
+		if (!$validation->isSuccess())
+		{
+			$this->addErrors($validation->getErrors());
+
+			return [];
+		}
+
+		if (!$this->isAgentsFeatureAvailable())
+		{
+			return [];
+		}
+
+		$templateId = $agentRequest->templateId;
+		$currentUser = new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser);
+		if (!$this->copyLaunchAccessService->canUseSetupWizard(
+			$templateId,
+			(int)$currentUser->getId(),
+			$currentUser->isAdmin(),
+		))
+		{
+			$this->addLaunchedTemplateDenial($templateId);
+
+			return [];
+		}
+
+		$template = WorkflowTemplateTable::query()
+			->setSelect(['NAME', 'DESCRIPTION'])
+			->where('ID', $templateId)
+			->setLimit(1)
+			->fetch()
+		;
+		if (!is_array($template))
+		{
+			$this->addLaunchedTemplateDenial($templateId);
+
+			return [];
+		}
+
+		$userId = (int)$currentUser->getId();
+		$constantValues = $this->getStoredTemplateConstantValues($templateId);
+
+		return [
+			AiAgentStartResult::SETUP_TEMPLATE_DATA => [
+				'userId' => $userId,
+				'blocks' => $this->buildSetupBlocks($templateId, $constantValues, $userId),
+				'templateName' => (string)($template['NAME'] ?? ''),
+				'templateDescription' => (string)($template['DESCRIPTION'] ?? ''),
+				'templateId' => $templateId,
+				'instanceId' => $this->findWaitingSetupInstanceId($templateId, $userId),
+			],
+		];
+	}
+
+	/**
+	 * The form of the wizard of a launched copy: every setup constant of the copy, each one carrying the
+	 * value the copy holds now.
+	 *
+	 * @param array<string, mixed> $constantValues
+	 */
+	private function buildSetupBlocks(int $templateId, array $constantValues, int $userId): array
+	{
+		$blocks = $this->setupTemplateService->getRequiredConstantBlocks(
+			$templateId,
+			array_keys($constantValues),
+		);
+
+		return $this->setupTemplateService->enrichProjectConstantBlocks(
+			$this->withCurrentConstantValues($blocks, $constantValues),
+			$constantValues,
+			$userId,
+		);
+	}
+
+	/**
+	 * Puts the value the copy carries into the field the wizard pre-fills from, the way the step of setup
+	 * does it while the agent runs: a constant the copy never filled keeps the value declared in the
+	 * template. Emptiness is read by the same definition the apply path uses, so a legitimate zero counts
+	 * as a value here too.
+	 *
+	 * @param array<string, mixed> $constantValues
+	 */
+	private function withCurrentConstantValues(array $blocks, array $constantValues): array
+	{
+		foreach ($blocks as $blockIndex => $block)
+		{
+			foreach ((array)($block['items'] ?? []) as $itemIndex => $item)
+			{
+				$code = $item['id'] ?? null;
+				if (
+					($item['itemType'] ?? null) !== ItemType::Constant->value
+					|| $code === null
+					|| !array_key_exists($code, $constantValues)
+					|| \CBPHelper::isEmptyValue($constantValues[$code])
+				)
+				{
+					continue;
+				}
+
+				$blocks[$blockIndex]['items'][$itemIndex]['default'] = $constantValues[$code];
+			}
+		}
+
+		return $blocks;
+	}
+
+	/**
+	 * The instance of the copy that waits for the input of the wizard, or null when none waits.
+	 *
+	 * The step of setup subscribes the instance it runs in to the event of the user input, so a live
+	 * subscription of that event is the session the submit of the wizard reaches. Nothing is started here:
+	 * a copy that already went past its setup opens the wizard for reading and names no session.
+	 */
+	private function findWaitingSetupInstanceId(int $templateId, int $userId): ?string
+	{
+		$row = SchedulerEventTable::query()
+			->setSelect(['WORKFLOW_ID'])
+			->where('EVENT_MODULE', SetupTemplateUserInputEvent::MODULE_ID)
+			->where('EVENT_TYPE', SetupTemplateUserInputEvent::EVENT_NAME)
+			->whereIn(
+				'WORKFLOW_ID',
+				WorkflowInstanceTable::query()
+					->setSelect(['ID'])
+					->where('WORKFLOW_TEMPLATE_ID', $templateId)
+					->where('STARTED_BY', $userId),
+			)
+			->setLimit(1)
+			->fetch()
+		;
+
+		return is_array($row) ? (string)$row['WORKFLOW_ID'] : null;
 	}
 
 	private function prepareCopyAndStartResponseData(Result $copyResult, AiAgentStartResult $startResult): array
@@ -731,6 +1133,71 @@ class Template extends BaseController
 		$this->addError($error);
 
 		return false;
+	}
+
+	/**
+	 * The upgrade gates, in their order: tariff, region, administrator, ownership of the copy. Kept
+	 * in one place so that the changelog of a version is shown to exactly those who may apply it -
+	 * a second list of checks would drift away from this one the day the rules change.
+	 */
+	private function isUpgradeAllowedForCurrentUser(int $templateId): bool
+	{
+		if (!$this->isAgentsFeatureAvailable())
+		{
+			return false;
+		}
+
+		if (!$this->regionAvailabilityService->isAvailable())
+		{
+			$this->addError(ErrorMessage::ACCESS_DENIED->getError());
+
+			return false;
+		}
+
+		// Admin-only: tightened over the generic launched-template guard (403 on the frontend).
+		if (!(new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser))->isAdmin())
+		{
+			$this->addError(ErrorMessage::ACCESS_DENIED->getError());
+
+			return false;
+		}
+
+		if (!$this->canCurrentUserManageLaunchedTemplate($templateId))
+		{
+			$this->addError(ErrorMessage::ACCESS_DENIED->getError());
+
+			return false;
+		}
+
+		if ($this->denyPendingLaunch($templateId))
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * A copy whose launch is not confirmed yet is not an agent: it may still go with an exit of the wizard, and
+	 * a new owner would break the owner check of abandonLaunch. Handing it over, restarting and upgrading it by
+	 * a direct id is answered as templateStale (ERR-002), the way a gone copy is. Asked only after the tariff and
+	 * the rights: a user who may not manage the copy gets the usual denial and learns nothing about the marker.
+	 */
+	private function denyPendingLaunch(int $templateId): bool
+	{
+		if ($this->aiAgentRepository->findLaunchPending($templateId) === null)
+		{
+			return false;
+		}
+
+		$this->addError(
+			ErrorMessage::TEMPLATE_NOT_FOUND->getError(
+				['#ID#' => $templateId],
+				self::ERROR_CODE_TEMPLATE_STALE,
+			),
+		);
+
+		return true;
 	}
 
 	private function canCurrentUserManageLaunchedTemplate(int $templateId, bool $requireStarted = false): bool
@@ -795,10 +1262,7 @@ class Template extends BaseController
 	}
 
 	/**
-	 * "This employee already owns the agent" (Q-1) keeps its own wording but has no code of its own in
-	 * API-01: what was wrong is the choice of recipient, so it reaches the client under the recipient
-	 * code. Every other refusal already carries either an API-01 code of the operation or the code its
-	 * own layer established, the same way the tariff and region denials do.
+	 * Keeps safe public wording and tariff context, mapping alreadyOwner to the grid's recipient code.
 	 *
 	 * @param array<Error> $errors
 	 *
@@ -809,14 +1273,12 @@ class Template extends BaseController
 		$mapped = [];
 		foreach ($errors as $error)
 		{
-			$mapped[] = $error->getCode() === OwnershipTransferService::ERROR_CODE_ALREADY_OWNER
-				? new Error(
-					$error->getMessage(),
-					OwnershipTransferService::ERROR_CODE_INVALID_RECIPIENT,
-					$error->getCustomData(),
-				)
-				: $error
-			;
+			$code = $error->getCode();
+			$mapped[] = new Error(
+				$error->getMessage(),
+				$code === 'alreadyOwner' ? 'invalidRecipient' : $code,
+				$code === 'AI_AGENTS_UNAVAILABLE_BY_TARIFF' ? $error->getCustomData() : null,
+			);
 		}
 
 		return $mapped;

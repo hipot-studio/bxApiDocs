@@ -9,6 +9,8 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 
 use Bitrix\Bizproc\Public\Activity\Interface\ActivityContentBlockProviderInterface;
 use Bitrix\Bizproc\Public\Activity\Interface\ContentBlockScopeConsumerInterface;
+use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
+use Bitrix\Bizproc\Public\Activity\Mixins\NodeFailureReporting;
 use Bitrix\Bizproc\Activity\Dto\ContentBlock;
 use Bitrix\Bizproc\Automation\Engine\ConditionGroup;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
@@ -39,9 +41,10 @@ use Bitrix\Bizproc\BaseType\Value\DateTime;
  * @property-write ?array OutputFields
  * @property-write string IsExpanded
  */
-class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurableActivity, ActivityContentBlockProviderInterface, ContentBlockScopeConsumerInterface
+class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurableActivity, ActivityContentBlockProviderInterface, ContentBlockScopeConsumerInterface, NodeFailureReporter
 {
 	use \Bitrix\Bizproc\Activity\Mixins\EntityFilter;
+	use NodeFailureReporting;
 
 	private const RETURN_MODE_SINGLE = 'single';
 	private const RETURN_MODE_COLLECTION = 'collection';
@@ -153,11 +156,11 @@ class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurable
 
 	private function findStorageId(): int
 	{
-		$storageId = $this->StorageId;
-		$rawStorageCode = $this->StorageCode;
-		$storageCode = CBPHelper::hasStringRepresentation($rawStorageCode) ? (string)$rawStorageCode : '';
-
-		return StorageActivityService::resolveStorageId($storageId, $storageCode);
+		return StorageActivityService::resolveNodeStorageId(
+			$this->getRawProperty('StorageId'),
+			$this->StorageId,
+			$this->StorageCode,
+		);
 	}
 
 	protected function checkProperties(): \Bitrix\Main\ErrorCollection
@@ -166,12 +169,12 @@ class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurable
 
 		if ($this->ItemId <= 0 && !$this->isEmptyResult)
 		{
-			$errors->setError(new Error(Loc::getMessage('BIZPROC_SRA_ITEM_NOT_FOUND')));
+			$errors->setError(new Error(Loc::getMessage('BIZPROC_SRA_ITEM_NOT_FOUND'), 'BIZPROC_SRA_ITEM_NOT_FOUND'));
 		}
 
 		if (!in_array($this->ReturnMode, [self::RETURN_MODE_SINGLE, self::RETURN_MODE_COLLECTION], true))
 		{
-			$errors->setError(new Error(Loc::getMessage('BIZPROC_SRA_RETURN_MODE_WRONG')));
+			$errors->setError(new Error(Loc::getMessage('BIZPROC_SRA_RETURN_MODE_WRONG'), 'BIZPROC_SRA_RETURN_MODE_WRONG'));
 		}
 
 		return $errors;
@@ -216,6 +219,16 @@ class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurable
 		}
 
 		return $errors;
+	}
+
+	protected function getShownFailureCodes(): array
+	{
+		return ['BIZPROC_SRA_ITEM_NOT_FOUND', 'BIZPROC_SRA_RETURN_MODE_WRONG'];
+	}
+
+	protected function getFailureMessage(): string
+	{
+		return Loc::getMessage('BIZPROC_SRA_NODE_READ_FAILED') ?? 'Failed to read data from storage';
 	}
 
 	private function logDiskLimitWarningOnce(): void
@@ -495,7 +508,9 @@ class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurable
 		if ($result->isSuccess())
 		{
 			$currentValues = $result->getData();
-			$storageId = (int)$currentValues['StorageId'];
+			$storageId = StorageActivityService::isPersistedStorageId($currentValues['StorageId'] ?? null)
+				? (int)$currentValues['StorageId']
+				: 0;
 
 			$currentValues['DynamicFilterFields'] = static::extractFilterFromProperties($dialog, $fieldsMap)->getData();
 			$currentValues['ReturnFields'] = $dialog->getCurrentValue('return_fields', []);
@@ -654,6 +669,20 @@ class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurable
 		$properties = is_array($context['Properties'] ?? null) ? $context['Properties'] : [];
 		$dynamicFilterFields = $properties['DynamicFilterFields'] ?? null;
 		$returnFields = $properties['ReturnFields'] ?? null;
+		$storageVisibility = [
+			'Version' => 1,
+			'Inputs' => [
+				'StorageId' => ['Kind' => 'id', 'FieldName' => 'storage_id', 'Default' => 0],
+				'StorageCode' => ['Kind' => 'string', 'FieldName' => 'storage_code', 'Default' => ''],
+			],
+			'When' => [
+				'any' => [
+					['Property' => 'StorageId', 'Op' => 'selected'],
+					['Property' => 'StorageCode', 'Op' => 'selected'],
+				],
+			],
+			'History' => false,
+		];
 
 		// Only the currently selected storage is preloaded, the rest is fetched by the dialog on demand.
 		$storageId = StorageActivityService::resolveStorageId(
@@ -711,6 +740,7 @@ class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurable
 			],
 			'DynamicFilterFields' => [
 				'Name' => Loc::getMessage('BIZPROC_SRA_FILTER_FIELDS_PROPERTY'),
+				'Visibility' => $storageVisibility,
 				'ShowFieldLabel' => false,
 				'FieldName' => 'filter_fields',
 				'Type' => \Bitrix\Bizproc\FieldType::CUSTOM,
@@ -740,6 +770,7 @@ class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurable
 			],
 			'ReturnFields' => [
 				'Name' => Loc::getMessage('BIZPROC_SRA_RETURN_FIELDS_SELECTION'),
+				'Visibility' => $storageVisibility,
 				'FieldName' => 'return_fields',
 				'Type' => FieldType::SELECT,
 				'Options' => [],
@@ -751,6 +782,7 @@ class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurable
 			],
 			'ReturnFieldsByStorageCode' => [
 				'Name' => Loc::getMessage('BIZPROC_SRA_RETURN_FIELDS_SELECTION'),
+				'Visibility' => $storageVisibility,
 				'FieldName' => 'return_fields_by_storage_code',
 				'Type' => FieldType::STRING,
 				'Multiple' => true,
@@ -765,6 +797,12 @@ class CBPReadDataStorageActivity extends BaseActivity implements IBPConfigurable
 	{
 		// Persisted but not typable via getPropertiesMap(): CUSTOM filter tree and the dynamic output field map.
 		return ['DynamicFilterFields', 'OutputFields'];
+	}
+
+	/** The storage converters read the serialized date together with its offset and do not read a date object. */
+	protected function isDateFilterValueObject(): bool
+	{
+		return false;
 	}
 
 	/**

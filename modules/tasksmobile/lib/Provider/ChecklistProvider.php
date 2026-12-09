@@ -19,6 +19,7 @@ use Bitrix\Tasks\Internals\Task\CheckListTable;
 use Bitrix\Tasks\Internals\Task\CheckListTreeTable;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity\CheckList\Type;
+use Bitrix\Tasks\V2\Public\Provider\CheckListViewOptionProvider;
 use Bitrix\TasksMobile\Dto\ChecklistAttachmentDto;
 
 final class ChecklistProvider
@@ -52,6 +53,11 @@ final class ChecklistProvider
 			$this->userId,
 			CheckListFacade::ACTION_ADD,
 		);
+	}
+
+	public function isCompletedHidden(): bool
+	{
+		return (new CheckListViewOptionProvider())->isTaskCompletedHidden((int)$this->userId);
 	}
 
 	/**
@@ -355,7 +361,7 @@ final class ChecklistProvider
 		int $plainId,
 		array $plainChildIdsByParentId,
 		array $plainItemsById,
-		array &$completeCache
+		array &$completeCache,
 	): bool
 	{
 		if (array_key_exists($plainId, $completeCache))

@@ -11,10 +11,17 @@ use Bitrix\Recyclebin\Internals\Models\RecyclebinTable;
 use Bitrix\Main\UserField\Internal\UserFieldHelper;
 use Bitrix\Main\Application;
 use Bitrix\Recyclebin\Internals\Models\RecyclebinUfTable;
+use Bitrix\Recyclebin\Internals\UserFieldManager\BaseField;
+use Bitrix\Recyclebin\Internals\UserFieldManager\DiskRichTextField;
 use Bitrix\Recyclebin\Internals\UserFieldManager\Factory;
+use Bitrix\Recyclebin\Internals\UserFieldManager\RichTextField;
+use Bitrix\Recyclebin\Internals\UserFieldManager\RichTextRestorePlan;
 
 class Entity
 {
+	/** A save that has failed is rolled back, so it has no record to tell: the id is null. */
+	private const FAILED_SAVE_DATA = ['ID' => null];
+
 	private $id;
 	private $siteId;
 	private $entityId;
@@ -27,6 +34,8 @@ class Entity
 	private $files = [];
 	private ?string $userFieldEntityId = null;
 	private ?array $userFieldsValues = null;
+	private array $richTextRestorePlans = [];
+	private array $diskErasePlans = [];
 
 	public function __construct($entityId, $entityType, $moduleId)
 	{
@@ -40,7 +49,11 @@ class Entity
 	 */
 	public function save()
 	{
-		$result = new Result;
+		$result = new Result();
+		$resultData = [];
+		$cleanupPlans = [];
+		$connection = Application::getConnection();
+		$this->setId(null);
 
 		$data = [
 			'NAME' => $this->getTitle(),
@@ -51,72 +64,119 @@ class Entity
 			'USER_ID' => $this->getOwnerId(),
 		];
 
+		$connection->startTransaction();
 		try
 		{
 			$recyclebin = RecyclebinTable::add($data);
-			$resultData = [ 'ID'=>$recyclebin->getId() ];
+			$resultData = ['ID'=>$recyclebin->getId()];
 
 			if (!$recyclebin->isSuccess())
 			{
 				$result->addErrors($recyclebin->getErrors());
+				$this->rollbackSave($connection, $cleanupPlans);
+
+				return $result->setData(self::FAILED_SAVE_DATA);
 			}
-			else
+
+			$this->setId($recyclebin->getId());
+
+			foreach ($this->getData() as $action => $data)
 			{
-				$this->setId($recyclebin->getId());
-
-				foreach ($this->getData() as $action => $data)
+				$dataResult = DataStorage::add((int)$this->getId(), (string)$action, serialize($data));
+				if (!$dataResult->isSuccess())
 				{
-					$dataResult = RecyclebinDataTable::add(
-						[
-							'RECYCLEBIN_ID' => $this->getId(),
-							'ACTION'        => $action,
-							'DATA'          => serialize($data)
-						]
-					);
+					$result->addErrors($dataResult->getErrors());
+					$this->rollbackSave($connection, $cleanupPlans);
 
-					if($dataResult->isSuccess())
-					{
-						if(!isset($resultData['DATA']))
-						{
-							$resultData['DATA'] = [];
-						}
-						$resultData['DATA'][$action] = $dataResult->getId();
-					}
+					return $result->setData(self::FAILED_SAVE_DATA);
 				}
 
-				foreach ($this->getFiles() as $fileId => $storageType)
+				if(!isset($resultData['DATA']))
 				{
-					RecyclebinFileTable::add(
-						[
-							'RECYCLEBIN_ID' => $this->getId(),
-							'FILE_ID'       => $fileId,
-							'STORAGE_TYPE'  => $storageType['STORAGE_TYPE']
-						]
-					);
+					$resultData['DATA'] = [];
 				}
-
-				$userFields = $this->getUserFieldsValuesToSave();
-				if (!empty($userFields))
-				{
-					$ufResult = RecyclebinUfTable::add([
-						'RECYCLEBIN_ID' => $this->getId(),
-						'UF_ENTITY_ID' => $this->getUserFieldEntityId(),
-						'DATA' => $userFields
-					]);
-					if ($ufResult->isSuccess())
-					{
-						$resultData['UF'] = $ufResult->getId();
-					}
-				}
+				$resultData['DATA'][$action] = $dataResult->getId();
 			}
+
+			foreach ($this->getFiles() as $fileId => $storageType)
+			{
+				RecyclebinFileTable::add(
+					[
+						'RECYCLEBIN_ID' => $this->getId(),
+						'FILE_ID'       => $fileId,
+						'STORAGE_TYPE'  => $storageType['STORAGE_TYPE'],
+					],
+				);
+			}
+
+			$userFieldsResult = $this->getUserFieldsValuesToSave();
+			$userFieldsData = $userFieldsResult->getData();
+			$cleanupPlans = $userFieldsData['cleanupPlans'] ?? [];
+			if (!$userFieldsResult->isSuccess())
+			{
+				$result->addErrors($userFieldsResult->getErrors());
+				$this->rollbackSave($connection, $cleanupPlans);
+
+				return $result->setData(self::FAILED_SAVE_DATA);
+			}
+
+			$userFields = $userFieldsData['values'] ?? null;
+			if (!empty($userFields))
+			{
+				$ufResult = $this->addUserFieldsRow([
+					'RECYCLEBIN_ID' => $this->getId(),
+					'UF_ENTITY_ID' => $this->getUserFieldEntityId(),
+					'DATA' => $userFields,
+				]);
+				if (!$ufResult->isSuccess())
+				{
+					$result->addErrors($ufResult->getErrors());
+					$this->rollbackSave($connection, $cleanupPlans);
+
+					return $result->setData(self::FAILED_SAVE_DATA);
+				}
+				$resultData['UF'] = $ufResult->getId();
+			}
+
+			$connection->commitTransaction();
 			$result->setData($resultData);
 		}
-		catch (\Exception $e)
+		catch (\Throwable $e)
 		{
-			$result->addError(new Error($e->getMessage(), $e->getCode()));
+			$this->rollbackSave($connection, $cleanupPlans);
+			$result
+				->setData(self::FAILED_SAVE_DATA)
+				->addError(new Error($e->getMessage(), (string)$e->getCode()))
+			;
 		}
 
 		return $result;
+	}
+
+	public function commitUserFieldsRestore(): Result
+	{
+		return $this->finalizeUserFieldsRestore('commitRestore');
+	}
+
+	public function rollbackUserFieldsRestore(): Result
+	{
+		return $this->finalizeUserFieldsRestore('rollbackRestore');
+	}
+
+	public function hasOnlyDiskUserFieldsRestorePlans(): bool
+	{
+		$hasRestorableField = false;
+		foreach ($this->richTextRestorePlans as $restore)
+		{
+			if (!$restore['manager'] instanceof DiskRichTextField)
+			{
+				return false;
+			}
+			$hasRestorableField = $hasRestorableField
+				|| $restore['plan']->action === RichTextRestorePlan::ACTION_RESTORE;
+		}
+
+		return $hasRestorableField;
 	}
 
 	/**
@@ -321,8 +381,11 @@ class Entity
 		return $this->userFieldsValues;
 	}
 
-	public function onMoveFromRecyclebin(): void
+	public function onMoveFromRecyclebin(): Result
 	{
+		$result = new Result();
+		$restorePlans = [];
+		$this->richTextRestorePlans = [];
 		$userFields = $this->getUserFieldsValues();
 		if (is_array($userFields))
 		{
@@ -331,15 +394,54 @@ class Entity
 				$field['FIELD_NAME'] = $fieldName;
 				$field['ENTITY_ID'] = $this->getUserFieldEntityId();
 				$field['VALUE'] ??= null;
-				Factory::getManager($field)->onRestoreFromRecycleBin($field['VALUE']);
+				$manager = $this->getUserFieldManager($field);
+				if ($manager instanceof RichTextField && array_key_exists(RichTextField::SNAPSHOT_KEY, $field))
+				{
+					$snapshot = $field[RichTextField::SNAPSHOT_KEY];
+					$fieldId = (int)($snapshot['field']['id'] ?? 0);
+					$prepared = $manager->prepareRestore($snapshot, $this->loadUserFieldById($fieldId));
+					$plan = $prepared->getData()['plan'] ?? null;
+					if (!$prepared->isSuccess() || !$plan instanceof RichTextRestorePlan)
+					{
+						if ($prepared->isSuccess())
+						{
+							$prepared->addError(new Error('Rich text restore plan is invalid.', 'RECYCLEBIN_RTF_SNAPSHOT_INVALID'));
+						}
+						foreach ($restorePlans as $restore)
+						{
+							$restore['manager']->rollbackRestore($restore['plan']);
+						}
+
+						return $result->addErrors($prepared->getErrors());
+					}
+					$restorePlans[] = ['manager' => $manager, 'plan' => $plan];
+					$restoredField = $manager->applyPreparedValue($plan, $userFields[$fieldName]);
+					if ($restoredField === null)
+					{
+						unset($userFields[$fieldName]);
+					}
+					else
+					{
+						$userFields[$fieldName] = $restoredField;
+					}
+
+					continue;
+				}
+
+				$manager->onRestoreFromRecycleBin($field['VALUE']);
 				$userFields[$fieldName]['VALUE'] = $field['VALUE'];
 			}
 			$this->setUserFieldsValues($userFields);
 		}
+		$this->richTextRestorePlans = $restorePlans;
+
+		return $result;
 	}
 
-	public function onRemoveFromRecyclebin(): void
+	public function onRemoveFromRecyclebin(): Result
 	{
+		$result = new Result();
+		$this->diskErasePlans = [];
 		$userFields = $this->getUserFieldsValues();
 		if (is_array($userFields))
 		{
@@ -348,33 +450,106 @@ class Entity
 				$field['FIELD_NAME'] = $fieldName;
 				$field['ENTITY_ID'] = $this->getUserFieldEntityId();
 				$field['VALUE'] ??= null;
-				Factory::getManager($field)->onEraseFromRecycleBin($field['VALUE']);
+				$manager = $this->getUserFieldManager($field);
+				if ($manager instanceof RichTextField && array_key_exists(RichTextField::SNAPSHOT_KEY, $field))
+				{
+					if ($manager instanceof DiskRichTextField)
+					{
+						$this->diskErasePlans[] = [
+							'manager' => $manager,
+							'snapshot' => $field[RichTextField::SNAPSHOT_KEY],
+						];
+
+						continue;
+					}
+					$erased = $manager->eraseSnapshot($field[RichTextField::SNAPSHOT_KEY]);
+					if (!$erased->isSuccess())
+					{
+						return $result->addErrors($erased->getErrors());
+					}
+
+					continue;
+				}
+
+				$manager->onEraseFromRecycleBin($field['VALUE']);
 			}
 		}
+
+		return $result;
 	}
 
-	private function getUserFieldsValuesToSave(): ?array
+	public function commitDiskUserFieldsErase(): Result
 	{
+		$result = new Result();
+		foreach ($this->diskErasePlans as $plan)
+		{
+			$erased = $plan['manager']->eraseSnapshot($plan['snapshot']);
+			if (!$erased->isSuccess())
+			{
+				return $result->addErrors($erased->getErrors());
+			}
+		}
+		$this->diskErasePlans = [];
+
+		return $result;
+	}
+
+	protected function getUserFieldsValuesToSave(): Result
+	{
+		$result = new Result();
 		$ufEntityId = $this->getUserFieldEntityId();
 		if ($ufEntityId === null)
 		{
-			return null;
+			return $result->setData(['values' => null, 'cleanupPlans' => []]);
 		}
 
-		$fieldTypeManager = UserFieldHelper::getInstance()->getManager();
-		$languageId = Application::getInstance()->getContext()->getLanguage();
-
-		$userFields = $fieldTypeManager?->GetUserFields(
-			$ufEntityId,
-			$this->getEntityId(),
-			$languageId,
-		);
-
 		$recyclebinUserFields = [];
-		foreach ($userFields as $field)
+		$cleanupPlans = [];
+		foreach ($this->loadUserFieldsToSave() as $field)
 		{
 			$field['VALUE'] ??= null;
-			Factory::getManager($field)->onMoveToRecycleBin($field['VALUE']);
+			if ($field['VALUE'] === false)
+			{
+				// GetUserFields() leaves false on every field of an entity without a row of values
+				$field['VALUE'] = null;
+			}
+			$manager = $this->getUserFieldManager($field);
+			if ($manager instanceof RichTextField)
+			{
+				if ($field['VALUE'] === null || $field['VALUE'] === '' || $field['VALUE'] === [])
+				{
+					continue;
+				}
+
+				$prepared = $manager->prepareSnapshot(
+					$field['VALUE'],
+					'recyclebin-' . $this->getId() . '-' . (int)$field['ID'],
+				);
+				$preparedData = $prepared->getData();
+				$cleanupValues = $preparedData['cleanupValues'] ?? [];
+				if ($cleanupValues !== [])
+				{
+					$cleanupPlans[] = ['manager' => $manager, 'values' => $cleanupValues];
+				}
+				if (!$prepared->isSuccess())
+				{
+					return $result
+						->setData(['values' => null, 'cleanupPlans' => $cleanupPlans])
+						->addErrors($prepared->getErrors())
+					;
+				}
+
+				$recyclebinUserFields[$field['FIELD_NAME']] = [
+					'USER_TYPE_ID' => $field['USER_TYPE_ID'],
+					'MULTIPLE' => $field['MULTIPLE'],
+					'VALUE' => $preparedData['VALUE'],
+					RichTextField::SNAPSHOT_KEY => $preparedData[RichTextField::SNAPSHOT_KEY],
+				];
+
+				continue;
+			}
+
+			$manager->onMoveToRecycleBin($field['VALUE']);
 			if (
 				$field['VALUE'] === null
 				|| $field['VALUE'] === ''
@@ -391,6 +566,111 @@ class Entity
 			];
 		}
 
-		return $recyclebinUserFields;
+		return $result->setData([
+			'values' => $recyclebinUserFields,
+			'cleanupPlans' => $cleanupPlans,
+		]);
+	}
+
+	protected function loadUserFieldsToSave(): array
+	{
+		$fieldTypeManager = UserFieldHelper::getInstance()->getManager();
+		$languageId = Application::getInstance()->getContext()->getLanguage();
+
+		return $fieldTypeManager?->GetUserFields(
+			$this->getUserFieldEntityId(),
+			$this->getEntityId(),
+			$languageId,
+		) ?? [];
+	}
+
+	protected function getUserFieldManager(array $field): BaseField
+	{
+		return Factory::getManager($field);
+	}
+
+	protected function loadUserFieldById(int $fieldId): ?array
+	{
+		$field = \CUserTypeEntity::GetByID($fieldId);
+
+		return is_array($field) ? $field : null;
+	}
+
+	protected function addUserFieldsRow(array $fields): Result
+	{
+		return RecyclebinUfTable::add($fields);
+	}
+
+	private function rollbackSave($connection, array $cleanupPlans): void
+	{
+		try
+		{
+			$connection->rollbackTransaction();
+		}
+		catch (\Throwable)
+		{
+		}
+
+		foreach ($cleanupPlans as $plan)
+		{
+			try
+			{
+				$plan['manager']->deleteCreatedFiles($plan['values']);
+			}
+			catch (\Throwable)
+			{
+			}
+		}
+
+		if (!$this->getId())
+		{
+			return;
+		}
+
+		try
+		{
+			RecyclebinDataTable::deleteByRecyclebinId($this->getId());
+			RecyclebinFileTable::deleteByRecyclebinId($this->getId());
+			RecyclebinUfTable::deleteByRecyclebinId($this->getId());
+			RecyclebinTable::delete($this->getId());
+		}
+		catch (\Throwable)
+		{
+		}
+	}
+
+	private function finalizeUserFieldsRestore(string $method): Result
+	{
+		$result = new Result();
+		$restorePlans = $this->richTextRestorePlans;
+		if ($method === 'rollbackRestore')
+		{
+			$this->richTextRestorePlans = [];
+		}
+		foreach ($restorePlans as $restore)
+		{
+			try
+			{
+				$finalized = $restore['manager']->{$method}($restore['plan']);
+			}
+			catch (\Throwable)
+			{
+				return $result->addError(new Error(
+					'Rich text restore finalization failed.',
+					'RECYCLEBIN_RTF_RESTORE_FINALIZE_FAILED',
+				));
+			}
+			if (!$finalized instanceof Result || !$finalized->isSuccess())
+			{
+				return $finalized instanceof Result
+					? $result->addErrors($finalized->getErrors())
+					: $result->addError(new Error(
+						'Rich text restore finalization failed.',
+						'RECYCLEBIN_RTF_RESTORE_FINALIZE_FAILED',
+					));
+			}
+		}
+
+		return $result;
 	}
 }

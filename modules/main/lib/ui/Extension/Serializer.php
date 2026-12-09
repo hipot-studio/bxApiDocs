@@ -265,8 +265,8 @@ class Serializer
 	 * first, then main.core with its dependency graph. Extensions bundled inside
 	 * core.js (`includes`) are marked as visited so they are not served twice.
 	 * Their asset URLs are attached to the core entry as `coreIncludes` so the
-	 * client can register them as already loaded (legacy registerAssetsAsLoaded
-	 * parity: BX.setJSList/BX.setCSSList after core.js), preventing a later direct
+	 * client can register them as already loaded (registerAssetsAsLoaded parity:
+	 * the assets/loaded block after core.js), preventing a later direct
 	 * BX.load from re-fetching or re-executing the bundled files.
 	 */
 	private function visitCore(): void
@@ -435,13 +435,14 @@ class Serializer
 
 	private function buildEntry(string $name, array $config): array
 	{
-		$messages = $this->collectMessages($config);
+		[$langPaths, $langJs] = $this->splitLang($config);
+		$messages = $this->collectMessages($config, $langPaths);
 		$settings = $this->collectSettings($config);
 
 		return [
 			'extension' => $name,
 			'namespace' => $this->getNamespace($name),
-			'js' => $this->collectJs($config),
+			'js' => array_merge($langJs, $this->collectJs($config)),
 			'css' => $this->collectCss($config),
 			'messages' => $messages === [] ? null : $messages,
 			'settings' => $settings === [] ? null : $settings,
@@ -502,12 +503,43 @@ class Serializer
 	}
 
 	/**
+	 * JS lang files are loaded as scripts before the extension js. If any lang path must be read
+	 * on the server, all of them stay messages to keep the order of applying.
+	 *
+	 * @return array [lang paths for messages, full URLs of JS lang files]
+	 */
+	private function splitLang(array $config): array
+	{
+		$paths = $this->assetList($config, 'lang');
+		$js = [];
+		foreach ($paths as $path)
+		{
+			$files = $this->getStaticLangFiles($path);
+			if (empty($files))
+			{
+				return [$paths, []];
+			}
+
+			foreach ($files as $file)
+			{
+				$fullPath = $this->getFullAssetPath($file);
+				if (is_string($fullPath) && $fullPath !== '')
+				{
+					$js[] = $fullPath;
+				}
+			}
+		}
+
+		return [[], $js];
+	}
+
+	/**
 	 * Merges language phrases as data: `lang_additional` is applied first, file
 	 * phrases override it on key collision (mirroring _loadLang).
 	 *
 	 * @return array<string, string>
 	 */
-	private function collectMessages(array $config): array
+	private function collectMessages(array $config, array $langPaths): array
 	{
 		$messages = [];
 
@@ -516,7 +548,7 @@ class Serializer
 			$messages = $config['lang_additional'];
 		}
 
-		foreach ($this->assetList($config, 'lang') as $path)
+		foreach ($langPaths as $path)
 		{
 			$fileMessages = $this->loadLanguageFile($path);
 			if (!empty($fileMessages))
@@ -641,6 +673,16 @@ class Serializer
 	protected function cssFileExists(string $path): bool
 	{
 		return file_exists(Application::getDocumentRoot() . $path);
+	}
+
+	/**
+	 * JS lang files of the lang path or null if its messages are read on the server. I/O seam for tests.
+	 *
+	 * @return string[]|null
+	 */
+	protected function getStaticLangFiles(string $path): ?array
+	{
+		return Loc::getPublicJsLanguageFiles(Application::getDocumentRoot() . $path);
 	}
 
 	/**

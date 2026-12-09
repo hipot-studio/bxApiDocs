@@ -1791,10 +1791,32 @@ class Asset
 	}
 
 	/**
-	 * Insert JS code to sets assets included in page.
+	 * Returns an inert block with the lists of JS and CSS files already loaded to the page.
+	 * The block body is a JSON object {"js": [...], "css": [...]}, both keys are always present.
+	 * @param array $js Paths of JS files.
+	 * @param array $css Paths of CSS files.
+	 * @return string Empty string if both lists are empty.
+	 */
+	public static function getLoadedAssetsBlock(array $js, array $css): string
+	{
+		if (empty($js) && empty($css))
+		{
+			return '';
+		}
+
+		$data = [
+			'js' => array_values($js),
+			'css' => array_values($css),
+		];
+
+		return '<script type="assets/loaded">' . Json::encode($data) . '</script>';
+	}
+
+	/**
+	 * Returns an inert block with the source files of bundles included in page.
 	 * @return string
 	 */
-	public function showFilesList()
+	public function showFilesList(): string
 	{
 		$res = '';
 		if (!\CJSCore::IsCoreLoaded())
@@ -1802,29 +1824,23 @@ class Asset
 			return $res;
 		}
 
+		$js = [];
 		if (!empty($this->assetList['JS']))
 		{
-			$assets = [];
 			foreach ($this->getTargetList('JS') as $set)
 			{
 				if ($this->mode & $set['MODE']
 					&& isset($this->assetList['SOURCE_JS'][$set['PARENT_NAME']][$set['NAME']])
 					&& is_array($this->assetList['SOURCE_JS'][$set['PARENT_NAME']][$set['NAME']]))
 				{
-					$assets = array_merge($assets, $this->assetList['SOURCE_JS'][$set['PARENT_NAME']][$set['NAME']]);
+					$js = array_merge($js, $this->assetList['SOURCE_JS'][$set['PARENT_NAME']][$set['NAME']]);
 				}
-			}
-
-			if (!empty($assets))
-			{
-				$res .= '<script>BX.setJSList(' . Json::encode($assets) . ');</script>';
-				$res .= "\n";
 			}
 		}
 
+		$css = [];
 		if (!empty($this->assetList['CSS']))
 		{
-			$assets = [];
 			foreach ($this->getTargetList('CSS') as $set)
 			{
 				if ($this->mode & $set['MODE']
@@ -1832,16 +1848,17 @@ class Asset
 					&& is_array($this->assetList['SOURCE_CSS'][$set['PARENT_NAME']][$set['NAME']])
 				)
 				{
-					$assets = array_merge($assets, $this->assetList['SOURCE_CSS'][$set['PARENT_NAME']][$set['NAME']]);
+					$css = array_merge($css, $this->assetList['SOURCE_CSS'][$set['PARENT_NAME']][$set['NAME']]);
 				}
 			}
-
-			if (!empty($assets))
-			{
-				$res .= '<script>BX.setCSSList(' . Json::encode($assets) . ');</script>';
-				$res .= "\n";
-			}
 		}
+
+		$block = self::getLoadedAssetsBlock($js, $css);
+		if ($block !== '')
+		{
+			$res .= $block . "\n";
+		}
+
 		return $res;
 	}
 

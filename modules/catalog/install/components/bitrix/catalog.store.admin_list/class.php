@@ -424,6 +424,7 @@ class CatalogStoreAdminList extends CBitrixComponent
 			$settingsButton->setMenu([
 				'items' => $menuItems,
 			]);
+			$settingsButton->addAttribute('aria-label', (string)Loc::getMessage('STORE_LIST_SETTINGS_BUTTON_ARIA'));
 
 			\Bitrix\UI\Toolbar\Facade\Toolbar::addButton($settingsButton, ButtonLocation::RIGHT);
 		}

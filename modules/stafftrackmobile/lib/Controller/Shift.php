@@ -30,6 +30,7 @@ use Bitrix\StaffTrack\Provider\CounterProvider;
 use Bitrix\StaffTrack\Provider\OptionProvider;
 use Bitrix\StaffTrack\Provider\ShiftProvider;
 use Bitrix\StaffTrack\Provider\UserProvider;
+use Bitrix\StaffTrack\Public\Provider\DialogSelectionProvider;
 use Bitrix\StaffTrack\Service\CounterService;
 use Bitrix\StaffTrack\Service\OptionService;
 use Bitrix\StaffTrack\Trait\CurrentUserTrait;
@@ -188,8 +189,7 @@ class Shift extends Controller
 	 */
 	private function getDialogInfo(int $userId): array
 	{
-		$optionProvider = OptionProvider::getInstance();
-		$dialogId = $optionProvider->getOption($userId, Option::LAST_SELECTED_DIALOG_ID)?->getValue();
+		$dialogId = (new DialogSelectionProvider())->getLastSelectedDialogIds($userId)[0] ?? null;
 
 		return (new MessageService($userId))->getDialogInfo($dialogId);
 	}

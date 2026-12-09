@@ -84,8 +84,12 @@ final class Configuration
 	/** Returns connection metadata without credential material. */
 	public function getManagedState(): ?array
 	{
-		$managed = $this->getManagedValues();
-		if ($managed === null)
+		return $this->connectionMetadata($this->getManagedValues());
+	}
+
+	private function connectionMetadata(?array $managed): ?array
+	{
+		if (!$managed)
 		{
 			return null;
 		}
@@ -99,7 +103,7 @@ final class Configuration
 	/** Updates metadata under the administrator operation lock, preserving credentials. */
 	public function saveManagedState(array $patch): void
 	{
-		$managed = $this->getManagedValues() ?? [];
+		$managed = $this->readGlobalManagedValues();
 		$managed = array_replace($managed, array_intersect_key($patch, array_flip(self::STATE_KEYS)));
 		$managed['previous'] = $this->getPreviousCredentials($managed);
 		$this->storeManagedValues($managed);
@@ -194,6 +198,100 @@ final class Configuration
 		return false;
 	}
 
+	/**
+	 * Tells that nothing of a previous VibeOffice connection is stored on the box: no managed connection of any
+	 * shape, no legacy credential, no departing source or confirmation, no site value even an empty one, and no file
+	 * override.
+	 * Reads the primary database past the option cache: a cached absence must never pass for an empty box.
+	 * The webhook binding and the initial namespace survive a reinstall on purpose and are not leftovers.
+	 * A caller that has verified the current client, host and platform may ignore the global legacy credentials.
+	 *
+	 * @throws \Bitrix\Main\DB\SqlQueryException when the options cannot be read: the answer is unknown.
+	 */
+	public function hasNoStoredConnection(bool $ignoreGlobalLegacyCredentials = false): bool
+	{
+		if ($this->hasLocalCredentialOverride())
+		{
+			return false;
+		}
+		$departing = [Connection\DepartingSources::OPTION, Connection\DepartingConfirmations::OPTION];
+		$names = array_merge($this->connectionOptionNames(), $departing);
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$connection = Application::getConnection();
+			// The uninstaller removes every option of the module, so a departing row, even an empty one, is left of a
+			// connection. An empty credential or managed value reads as absent and is not counted; emptiness is measured
+			// in bytes, since a PAD SPACE collation takes a value of spaces for ''.
+			$query = new SqlExpression(
+				'SELECT 1 FROM b_option WHERE MODULE_ID = ?s'
+				. " AND (NAME IN (?@) OR (NAME IN (?@) AND OCTET_LENGTH(VALUE) > 0))",
+				'disk', $departing, $ignoreGlobalLegacyCredentials ? [self::MANAGED_OPTION] : $names,
+			);
+			if ($connection->query($query->compile() . ' LIMIT 1')->fetch())
+			{
+				return false;
+			}
+			return !$this->siteOptionsExist($names);
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	/** A global recovery cannot replace a site's explicitly configured connection. */
+	public function hasStoredSiteConnection(): bool
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			return $this->siteOptionsExist(array_merge(
+				$this->connectionOptionNames(), \Bitrix\Disk\Document\OnlyOffice\Configuration::CLOUD_REGISTRATION_OPTIONS,
+				['disk_onlyoffice_server', 'disk_onlyoffice_secret_key'],
+			));
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	private function siteOptionsExist(array $names): bool
+	{
+		$connection = Application::getConnection();
+		$query = new SqlExpression(
+			'SELECT 1 FROM b_option_site WHERE MODULE_ID = ?s AND NAME IN (?@) LIMIT 1', 'disk', $names,
+		);
+		try
+		{
+			return (bool)$connection->query($query->compile())->fetch();
+		}
+		catch (\Bitrix\Main\DB\SqlQueryException $exception)
+		{
+			if ($connection->isTableExists('b_option_site'))
+			{
+				throw $exception;
+			}
+
+			return false;
+		}
+	}
+
+	private function connectionOptionNames(): array
+	{
+		$names = [self::MANAGED_OPTION];
+		foreach (array_keys(self::CREDENTIAL_KEYS) as $key)
+		{
+			$names[] = 'disk_vibeoffice_' . $key;
+		}
+
+		return $names;
+	}
+
+
 	/** Checks whether all four effective credential values are present. */
 	public function hasReadableCredentials(): bool
 	{
@@ -243,6 +341,36 @@ final class Configuration
 	public function getKeyId(): ?string
 	{
 		return $this->getValue('key_id', 'disk_vibeoffice_key_id');
+	}
+
+	/**
+	 * Effective credentials and metadata must come from the same primary database read.
+	 * The agent can decide whether to recover the connection without receiving its secrets.
+	 *
+	 * @return array{managed: ?array, complete: bool, identity: string, server: ?string, keyId: ?string}
+	 */
+	public function getStoredConnectionState(bool $lock = false): array
+	{
+		[$managed, $credentials] = $this->getPublicationSource($lock);
+		$complete = true;
+		foreach ($credentials as $value)
+		{
+			if (trim((string)$value) === '')
+			{
+				$complete = false;
+				break;
+			}
+		}
+
+		return [
+			'managed' => $this->connectionMetadata($managed),
+			'complete' => $complete,
+			'identity' => OpenRecoveryBinding::calculateConnectionIdentity(
+				(string)$credentials['server'], (string)$credentials['keyId'],
+			),
+			'server' => $credentials['server'],
+			'keyId' => $credentials['keyId'],
+		];
 	}
 
 	public function getConnectionIdentity(bool $lock = false): string
@@ -470,6 +598,50 @@ final class Configuration
 		}
 	}
 
+	public function isActivatedOnMaster(): bool
+	{
+		try
+		{
+			return (bool)($this->readGlobalManagedValues()['activated'] ?? false);
+		}
+		catch (ArgumentException)
+		{
+			return false;
+		}
+	}
+
+	/** Read the same global option that storeManagedValues() writes, even in a site context. */
+	private function readGlobalManagedValues(): array
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$row = Application::getConnection()->query((new SqlExpression(
+				'SELECT VALUE FROM b_option WHERE MODULE_ID = ?s AND NAME = ?s',
+				Driver::INTERNAL_MODULE_ID, self::MANAGED_OPTION,
+			))->compile())->fetch();
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+
+		$raw = (string)($row['VALUE'] ?? '');
+		if ($raw === '')
+		{
+			return [];
+		}
+
+		$value = Json::decode($raw);
+		if (!is_array($value))
+		{
+			throw new ArgumentException('Invalid stored VibeOffice connection.');
+		}
+
+		return $value;
+	}
+
 	private function getManagedValues(): ?array
 	{
 		$value = Option::get(Driver::INTERNAL_MODULE_ID, self::MANAGED_OPTION, '');
@@ -513,11 +685,7 @@ final class Configuration
 		$pool->useMasterOnly(true);
 		try
 		{
-			$names = [self::MANAGED_OPTION];
-			foreach (array_keys(self::CREDENTIAL_KEYS) as $key)
-			{
-				$names[] = 'disk_vibeoffice_' . $key;
-			}
+			$names = $this->connectionOptionNames();
 			$query = new SqlExpression('SELECT NAME, VALUE FROM b_option WHERE MODULE_ID = ?s AND NAME IN (?@)',
 				'disk', $names);
 			$values = array_column(Application::getConnection()->query(
@@ -540,7 +708,7 @@ final class Configuration
 				}
 				catch (\Bitrix\Main\DB\SqlQueryException $exception)
 				{
-					if ($lock)
+					if ($lock || Application::getConnection()->isTableExists('b_option_site'))
 					{
 						throw $exception;
 					}

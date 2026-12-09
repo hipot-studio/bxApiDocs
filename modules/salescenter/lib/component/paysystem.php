@@ -126,6 +126,12 @@ class PaySystem
 			}
 		}
 
+		if ($this->isSberB2bDisconnected($paySystemActions))
+		{
+			// Without the Sber Business sign-in the tile starts a new connection, which reuses the switched-off pay system.
+			unset($paySystemActions[\Bitrix\Sale\PaySystem\SberB2b\Connection::ACTION_FILE]['ITEMS']);
+		}
+
 		foreach ($paySystemPanel as $handler => $psModeList)
 		{
 			$isPaySystemAvailableResult = $this->isPaySystemAvailable($handler);
@@ -318,6 +324,8 @@ class PaySystem
 						;
 					}
 
+					$directLink = $this->getSingleConnectionLink($handler, $paySystem['ITEMS']);
+
 					$paySystemItems[] = [
 						'id' => $handler,
 						'sort' => $this->getPaySystemSort($paySystemList, $handler),
@@ -330,9 +338,9 @@ class PaySystem
 						'itemSelectedImage' => $itemSelectedImage,
 						'data' => [
 							'type' => 'paysystem',
-							'connectPath' => $paySystemPath->getLocator(),
-							'menuItems' => $paySystem['ITEMS'],
-							'showMenu' => !empty($paySystem['ITEMS']),
+							'connectPath' => $directLink ?? $paySystemPath->getLocator(),
+							'menuItems' => $directLink === null ? $paySystem['ITEMS'] : [],
+							'showMenu' => $directLink === null && !empty($paySystem['ITEMS']),
 							'paySystemType' => $type,
 							'recommendation' => $this->isPaySystemRecommendation($paySystemList, $handler),
 						],
@@ -373,6 +381,50 @@ class PaySystem
 		return $result->setData($paySystemItems);
 	}
 
+	/**
+	 * Link of the only pay system of a single-connection handler: the tile opens its settings without a menu.
+	 *
+	 * @param string $handler
+	 * @param array $items
+	 * @return string|null
+	 */
+	private function getSingleConnectionLink(string $handler, array $items): ?string
+	{
+		if ($handler !== \Bitrix\Sale\PaySystem\SberB2b\Connection::ACTION_FILE || count($items) !== 1)
+		{
+			return null;
+		}
+
+		$link = reset($items)['LINK'] ?? null;
+
+		return is_string($link) && $link !== '' ? $link : null;
+	}
+
+	/**
+	 * The Sber B2B pay system is switched off and the Sber Business sign-in is gone: the connection is disconnected.
+	 *
+	 * @param array $paySystemActions
+	 * @return bool
+	 */
+	private function isSberB2bDisconnected(array $paySystemActions): bool
+	{
+		$sberB2b = $paySystemActions[\Bitrix\Sale\PaySystem\SberB2b\Connection::ACTION_FILE] ?? null;
+		if (!is_array($sberB2b) || empty($sberB2b['ITEMS']) || $sberB2b['ACTIVE'] !== false)
+		{
+			return false;
+		}
+
+		if (
+			!Main\Config\Feature::isEnabled(\Bitrix\Sale\PaySystem\SberB2b\FeatureFlag::class)
+			|| !Loader::includeModule('seo')
+		)
+		{
+			return false;
+		}
+
+		return !\Bitrix\Seo\Checkout\Service::getAuthAdapter(\Bitrix\Seo\Checkout\Service::TYPE_SBER_B2B)->hasAuth();
+	}
+
 	private function getPaySystemComponentPath(): Main\Web\Uri
 	{
 		$paySystemPath = \CComponentEngine::makeComponentPath('bitrix:salescenter.paysystem');
@@ -388,6 +440,12 @@ class PaySystem
 		foreach ($paySystemActions as $handler => $paySystems)
 		{
 			if (!$paySystems || empty($paySystems['ITEMS']))
+			{
+				continue;
+			}
+
+			// A portal has a single Sber B2B connection: there is nothing to add next to the existing pay system.
+			if ($handler === \Bitrix\Sale\PaySystem\SberB2b\Connection::ACTION_FILE)
 			{
 				continue;
 			}

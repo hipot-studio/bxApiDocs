@@ -31,9 +31,16 @@ class NotifyChecklistDeleted extends AbstractNotify
 
 	public function getMessageData(): array
 	{
+		$titlePresenter = new ChecklistTitlePresenter(
+			bbCodeFormatter: new ChecklistTitleBbCodeFormatter(
+				preserveVisibleDelimiters: true,
+				decodeStoredDelimiters: true,
+			),
+		);
+
 		return [
 			'#USER#' => $this->formatUser($this->triggeredBy),
-			'#CHECKLIST_NAME#' => $this->getNonClickablePlainChecklistTitle($this->checklistName),
+			'#CHECKLIST_NAME#' => $titlePresenter->toNonClickablePlainText($this->checklistName),
 		];
 	}
 }

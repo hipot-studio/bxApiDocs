@@ -237,7 +237,7 @@ class CCloudStorageService_GoogleStorage extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed $arFile
 	 * @param bool $encoded
 	 * @return string
@@ -270,7 +270,7 @@ class CCloudStorageService_GoogleStorage extends CCloudStorageService
 			}
 		}
 
-		/* @var \Bitrix\Main\HttpRequest $request */
+		/** @var \Bitrix\Main\HttpRequest $request */
 		$request = \Bitrix\Main\Context::getCurrent()->getRequest();
 		$proto = $request->isHttps() ? 'https' : 'http';
 
@@ -452,6 +452,11 @@ class CCloudStorageService_GoogleStorage extends CCloudStorageService
 
 	public function ListFiles($arBucket, $filePath, $bRecursive = false)
 	{
+		return $this->ListFilesEx($arBucket, $filePath, $bRecursive);
+	}
+
+	public function ListFilesEx($arBucket, $filePath, $bRecursive = false, $pageSize = 0, $pageMarker = '')
+	{
 		global $APPLICATION;
 
 		$result = [
@@ -478,7 +483,7 @@ class CCloudStorageService_GoogleStorage extends CCloudStorageService
 		}
 		$filePath = str_replace(' ', '+', $filePath);
 
-		$marker = '';
+		$marker = $pageSize > 0 ? $filePath . $pageMarker : '';
 		while (true)
 		{
 			$response = $this->SendRequest(
@@ -492,8 +497,6 @@ class CCloudStorageService_GoogleStorage extends CCloudStorageService
 			if (
 				$this->status == 200
 				&& is_array($response)
-				&& isset($response['ListBucketResult'])
-				&& is_array($response['ListBucketResult'])
 				&& isset($response['ListBucketResult']['#'])
 				&& is_array($response['ListBucketResult']['#'])
 			)
@@ -523,6 +526,10 @@ class CCloudStorageService_GoogleStorage extends CCloudStorageService
 						$result['file_mtime'][] = mb_substr($a['#']['LastModified'][0]['#'], 0, 19);
 						$result['file_hash'][] = trim($a['#']['ETag'][0]['#'], '"');
 						$result['last_key'] = $file_name;
+						if ($pageSize > 0 && count($result['file']) >= $pageSize)
+						{
+							return $result;
+						}
 					}
 				}
 

@@ -2,6 +2,7 @@
 
 namespace Bitrix\Tasks\Access\Model;
 
+use Bitrix\Main\Access\AccessCode;
 use Bitrix\Main\Access\User\AccessibleUser;
 use Bitrix\Tasks\Access\Permission\PermissionDictionary;
 use Bitrix\Tasks\Access\Permission\PermissionRegistry;
@@ -25,6 +26,8 @@ class UserModel extends \Bitrix\Main\Access\User\UserModel
 	private
 		$isEmail,
 		$isExtranet;
+
+	private ?array $preloadedUserAccessCodes = null;
 
 	public function getAllSubordinates(): array
 	{
@@ -63,6 +66,37 @@ class UserModel extends \Bitrix\Main\Access\User\UserModel
 		return $this->roles;
 	}
 
+	/**
+	 * The preload methods take what a batch load found for many users at once, so that the model does
+	 * not ask the database user by user. A value the model has already worked out itself is kept.
+	 */
+	public function preloadAdmin(bool $isAdmin): self
+	{
+		$this->isAdmin ??= $isAdmin;
+
+		return $this;
+	}
+
+	/**
+	 * @param string[] $userAccessCodes the rows of b_user_access the model would read itself
+	 */
+	public function preloadUserAccessCodes(array $userAccessCodes): self
+	{
+		$this->preloadedUserAccessCodes ??= $userAccessCodes;
+
+		return $this;
+	}
+
+	/**
+	 * @param int[] $roleIds
+	 */
+	public function preloadRoles(array $roleIds): self
+	{
+		$this->roles ??= $roleIds;
+
+		return $this;
+	}
+
 	public function getPermission(string $permissionId): ?int
 	{
 		$permissions = $this->getPermissions();
@@ -90,6 +124,28 @@ class UserModel extends \Bitrix\Main\Access\User\UserModel
 			$this->isExtranet = !Intranet\User::isIntranet($this->userId);
 		}
 		return $this->isExtranet;
+	}
+
+	protected function buildAccessCodes(): array
+	{
+		if ($this->preloadedUserAccessCodes === null)
+		{
+			return parent::buildAccessCodes();
+		}
+
+		// the same codes the parent builds from the rows it reads
+		$codes = [];
+		foreach ($this->preloadedUserAccessCodes as $code)
+		{
+			$codes[] = $code;
+			$signature = (new AccessCode($code))->getSignature();
+			if ($signature)
+			{
+				$codes[$signature] = $signature;
+			}
+		}
+
+		return array_unique(array_values($codes));
 	}
 
 	private function getPermissions(): array

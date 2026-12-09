@@ -489,7 +489,7 @@ class DepartmentProvider
 		$adminIds = [];
 		if (Loader::includeModule('bitrix24'))
 		{
-			$adminIds = \CBitrix24::getAllAdminId();
+			$adminIds = array_map('intval', \CBitrix24::getAllAdminId());
 		}
 		else
 		{

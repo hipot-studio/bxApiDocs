@@ -6,6 +6,7 @@ use Bitrix\Main\Engine\ActionFilter\Attribute\Rule\CloseSession;
 use Bitrix\StaffTrack\Feature as StaffTrackFeature;
 use Bitrix\StaffTrackMobile\Public\Features\AutoCheckInFeature;
 use Bitrix\StaffTrackMobile\Public\Features\CheckInFeature;
+use Bitrix\StaffTrackMobile\Public\Providers\CheckIn\CheckInSectionProvider;
 use Bitrix\StaffTrackMobile\Public\Providers\CheckIn\OfficesTabProvider;
 
 class Feature extends Base
@@ -41,5 +42,14 @@ class Feature extends Base
 	public function isAutoCheckInFeatureEnabledAction(): bool
 	{
 		return (new AutoCheckInFeature())->isEnabled();
+	}
+
+	/**
+	 * @ajaxAction stafftrackmobile.v2.Feature.getCheckInSection
+	 */
+	#[CloseSession]
+	public function getCheckInSectionAction(): ?array
+	{
+		return (new CheckInSectionProvider())->get();
 	}
 }

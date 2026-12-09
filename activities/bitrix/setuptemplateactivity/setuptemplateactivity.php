@@ -32,10 +32,13 @@ use Bitrix\Bizproc\Internal\Integration\Rag\DocumentFieldTypes\RagKnowledgeBaseT
 use Bitrix\Bizproc\Internal\Integration\Tasks\DocumentFieldTypes\ProjectFieldStateResolver;
 use Bitrix\Bizproc\Internal\Integration\Tasks\DocumentFieldTypes\ProjectType;
 use Bitrix\Bizproc\Internal\Integration\UI\UploaderHelper;
+use Bitrix\Bizproc\Internal\Service\AiAgentGrid\LaunchConfirmationService;
 use Bitrix\Bizproc\Internal\Service\DocumentField\AccessValidationService;
 use Bitrix\Bizproc\Internal\Service\Pilot\SettingsFreezeGate;
 use Bitrix\Bizproc\Internal\Service\SetupTemplate\DescriptionMarkup;
 use Bitrix\Bizproc\Internal\Service\SetupTemplate\SetupTemplateConstantsService;
+use Bitrix\Bizproc\Internal\Service\SetupTemplate\TrustedSetupTemplateConstantsAccessPolicy;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplatePersistAccessService;
 use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\SetupBlocksParseResult;
 use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\SetupConstantDeclaration;
 use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\SetupParseError;
@@ -54,7 +57,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
-class CBPSetupTemplateActivity extends CBPActivity implements IBPEventActivity, IBPActivityExternalEventListener, ActivityContentBlockProviderInterface
+class CBPSetupTemplateActivity extends CBPActivity implements IBPConfigurableActivity, IBPEventActivity, IBPActivityExternalEventListener, ActivityContentBlockProviderInterface
 {
 	private const PARAM_BLOCKS = 'blocks';
 	private const PARAM_BLOCK_ITEMS = 'items';
@@ -280,6 +283,13 @@ class CBPSetupTemplateActivity extends CBPActivity implements IBPEventActivity, 
 				'Name' => Loc::getMessage('BIZPROC_SETUP_TEMPLATE_ACTIVITY_PROPERTY_BLOCKS'),
 				'FieldName' => self::PARAM_BLOCKS,
 				'Type' => FieldType::CUSTOM,
+				'CustomType' => 'setupTemplateActivity',
+				'Options' => [
+					'constantConfigurationList' => array_map(
+						static fn(ConstantConfiguration $configuration): array => $configuration->toArray(),
+						self::getConstantConfigurationList($documentType),
+					),
+				],
 				'Getter' => static function($dialog, $property, $currentActivity)
 				{
 					$value = $currentActivity['Properties'][self::PARAM_BLOCKS] ?? null;
@@ -479,11 +489,19 @@ class CBPSetupTemplateActivity extends CBPActivity implements IBPEventActivity, 
 		$this->workflow->closeActivity($this);
 	}
 
-	private function setConstants(array $constantValues, BlockCollection $blocks): SetConstantsResponse
+	private function setConstants(
+		array $constantValues,
+		BlockCollection $blocks,
+		bool $skipAccessValidation = false,
+	): SetConstantsResponse
 	{
 		[$preparedValues, $allTempFileIds] = $this->getFileConstantsFilesIds($constantValues, $blocks);
+		$accessPolicy = $skipAccessValidation
+			? new TrustedSetupTemplateConstantsAccessPolicy(new TemplatePersistAccessService())
+			: null
+		;
 
-		$result = (new SetupTemplateConstantsService())
+		$result = (new SetupTemplateConstantsService($accessPolicy))
 			->setConstants(
 				new SetConstantsRequest(
 					templateId: $this->getWorkflowTemplateId(),
@@ -1753,6 +1771,41 @@ class CBPSetupTemplateActivity extends CBPActivity implements IBPEventActivity, 
 		return $allConstantValues;
 	}
 
+	/**
+	 * The server side of the visibility the form applies (item-visibility.js): a field hidden by its
+	 * condition is neither shown nor sent, so it cannot be asked for. A condition the server cannot
+	 * evaluate, such as what the value of a report provides, leaves the field shown, as the form does
+	 * while that answer has not come.
+	 */
+	private static function isShownOnTheForm(Constant $item, array $constants): bool
+	{
+		$condition = $item->settings['visibleWhen'] ?? null;
+		$leadingId = is_array($condition) ? (string)($condition['constantId'] ?? '') : '';
+		if ($leadingId === '')
+		{
+			return true;
+		}
+
+		$leadingValue = $constants[$leadingId] ?? null;
+		if (CBPHelper::isEmptyValue($leadingValue))
+		{
+			return false;
+		}
+
+		if (($condition['state'] ?? '') === 'equals')
+		{
+			$expected = (string)($condition['value'] ?? '');
+
+			return in_array(
+				$expected,
+				array_map(static fn($value): string => (string)$value, CBPHelper::flatten((array)$leadingValue)),
+				true,
+			);
+		}
+
+		return true;
+	}
+
 	private function validateConstants(
 		array $constants,
 		int $userId,
@@ -1777,7 +1830,11 @@ class CBPSetupTemplateActivity extends CBPActivity implements IBPEventActivity, 
 				$customDataError = [self::ERROR_CONSTANT => $item->id];
 
 				// the same definition of emptiness the prefill and apply paths use, so a zero is a value here too
-				if ($item->required === true && CBPHelper::isEmptyValue($constantValue))
+				if (
+					$item->required === true
+					&& CBPHelper::isEmptyValue($constantValue)
+					&& self::isShownOnTheForm($item, $constants)
+				)
 				{
 					$errors[] = new Error(
 						Loc::getMessage('BIZPROC_CONSTANT_EMPTY_PROP', ['#PROPERTY#' => $item->name]),
@@ -2523,10 +2580,41 @@ class CBPSetupTemplateActivity extends CBPActivity implements IBPEventActivity, 
 			return false;
 		}
 
-		$result = $this->setConstants($constantValues, $blocks);
+		$result = $this->setConstants($constantValues, $blocks, $skipAccessValidation);
+		if ($result->isSuccess())
+		{
+			$this->confirmAiAgentLaunch();
+		}
 		$this->sendValidationEvent($result->getErrorCollection());
 
 		return $result->isSuccess();
+	}
+
+	/**
+	 * An accepted setup confirms the launch of an AI-agent copy: the copy, kept inactive while it waited for the
+	 * wizard, is switched on with its triggers and schedules - after setConstants, so the schedules are built from
+	 * the values just set - and the launch marker is taken away, so neither the abandonment nor the cleanup deletes
+	 * the copy. A template without the marker is not touched. A failure does not stop the step: the marker stays,
+	 * and the fill notices it and reports the launch as failed; so does a claim lost to the abandonment
+	 * ({@see LaunchConfirmationService::ensureConfirmedAfterFill()}). The switch is the same template update
+	 * setConstants has just made from inside this very step.
+	 *
+	 * The runtime creates an activity by its name and passes it no services, so the activity is the composition
+	 * root of this call: the service comes out of the service locator, the same instance the fill of this request
+	 * is bound with and reads the outcome of the claim from.
+	 */
+	private function confirmAiAgentLaunch(): void
+	{
+		try
+		{
+			ServiceLocator::getInstance()
+				->get(LaunchConfirmationService::class)
+				->confirmBySetup((int)$this->getWorkflowTemplateId())
+			;
+		}
+		catch (\Throwable)
+		{
+		}
 	}
 
 	private function sendCurrentDataEvent(

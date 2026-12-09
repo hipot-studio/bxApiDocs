@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Document\Vibeoffice;
 
+use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolHttpClient;
+use Bitrix\Disk\Document\Vibeoffice\Clients\SavedDownloadHttpClient;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Security\Random;
@@ -15,8 +17,21 @@ use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\HttpHeaders;
 use Psr\Http\Message\StreamInterface;
 
+/**
+ * Downloads a saved document into a temporary file. A refused download names its cause in the error's
+ * custom data (key "download"): the failure kind, the HTTP status the server answered with and the
+ * framework transport code, never the URL, so the webhook diagnostic can tell a proxy refusal from a
+ * lost connection without exposing the signed address.
+ */
 final class SavedFileDownloader
 {
+	public const FAILURE_TRANSPORT = 'transport';
+	public const FAILURE_HTTP_STATUS = 'http_status';
+	public const FAILURE_CONTENT_LENGTH = 'content_length';
+	public const FAILURE_BODY_WRITE = 'body_write';
+	public const FAILURE_TEMP_FILE = 'temp_file';
+	public const FAILURE_CLIENT = 'client';
+
 	public function __construct(private readonly ?\Closure $httpClientFactory = null)
 	{
 	}
@@ -26,13 +41,13 @@ final class SavedFileDownloader
 		$tmpFile = \CTempFile::getFileName(Random::getString(16));
 		if (!CheckDirPath($tmpFile))
 		{
-			return $this->failure($tmpFile);
+			return $this->failure($tmpFile, self::FAILURE_TEMP_FILE);
 		}
 
-		$created = $this->httpClientFactory ? ($this->httpClientFactory)() : new HttpClient();
+		$created = $this->httpClientFactory ? ($this->httpClientFactory)() : new SavedDownloadHttpClient();
 		if (!$created instanceof HttpClient)
 		{
-			return $this->failure($tmpFile);
+			return $this->failure($tmpFile, self::FAILURE_CLIENT);
 		}
 		$httpClient = $created;
 		$httpClient->setRedirect(false);
@@ -78,7 +93,28 @@ final class SavedFileDownloader
 
 		if (!$accepted)
 		{
-			return $this->failure($tmpFile);
+			// An aborted body leaves the client without a status. The headers of this attempt still carry it;
+			// cURL builds no response before the first body byte, so then only the transport knows it.
+			$clientStatus = $httpClient->getStatus();
+			$transportStatus = $httpClient instanceof SavedDownloadHttpClient ? $httpClient->getTransportStatus() : null;
+			$status = $clientStatus >= 100 ? $clientStatus : ($attempt->responseStatus ?? $transportStatus ?? 0);
+
+			return $this->failure(
+				$tmpFile,
+				// A refused length or body write aborts the transfer itself, so those causes are named first.
+				match (true)
+				{
+					$attempt->headerError !== null => self::FAILURE_CONTENT_LENGTH,
+					$attempt->writeFailed || $attempt->copyFailed => self::FAILURE_BODY_WRITE,
+					$status < 100 || (!$attempt->responseCreated && $transportStatus === null) => self::FAILURE_TRANSPORT,
+					$status !== 200 => self::FAILURE_HTTP_STATUS,
+					$clientStatus < 100 => self::FAILURE_TRANSPORT,
+					!$lengthMatches => self::FAILURE_CONTENT_LENGTH,
+					default => self::FAILURE_TEMP_FILE,
+				},
+				$status >= 100 && $status <= 599 ? $status : null,
+				$httpClient->getError(),
+			);
 		}
 
 		$result = new Result();
@@ -92,14 +128,35 @@ final class SavedFileDownloader
 		return $result;
 	}
 
-	private function failure(string $tmpFile): Result
+	/**
+	 * The diagnostic fields of a refused download: kind, observed HTTP status and transport code, or none.
+	 *
+	 * @return array{download_failure?: mixed, observed_http_status?: mixed, transport_framework_code?: mixed}
+	 */
+	public static function failureDiagnostic(Result $download): array
+	{
+		$fields = ($download->getErrors()[0] ?? null)?->getCustomData()['download'] ?? null;
+
+		return is_array($fields)
+			? array_intersect_key($fields, array_flip(['download_failure', 'observed_http_status', 'transport_framework_code']))
+			: [];
+	}
+
+	private function failure(string $tmpFile, string $kind, ?int $status = null, array $errors = []): Result
 	{
 		if (is_file($tmpFile))
 		{
 			unlink($tmpFile);
 		}
 
-		return (new Result())->addError(new Error('Could not download the saved document.', 'download_failed'));
+		return (new Result())->addError(new Error('Could not download the saved document.', 'download_failed', [
+			'download' => [
+				'download_failure' => $kind,
+				'observed_http_status' => $status,
+				'transport_framework_code' => ProtocolHttpClient::unavailableDiagnostics($errors, true)
+					['transport_framework_code'],
+			],
+		]));
 	}
 }
 
@@ -113,6 +170,8 @@ final class DownloadAttempt
 	}
 
 	public bool $responseCreated = false;
+
+	public ?int $responseStatus = null;
 
 	public int $receivedBytes = 0;
 
@@ -137,6 +196,7 @@ final class CountingResponseBuilder implements ResponseBuilderInterface
 	public function createFromString(string $response): Response
 	{
 		$this->attempt->responseCreated = true;
+		$this->attempt->responseStatus = null;
 		$this->attempt->receivedBytes = 0;
 		$this->attempt->expectedBytes = null;
 		$this->attempt->headerError = null;
@@ -150,6 +210,7 @@ final class CountingResponseBuilder implements ResponseBuilderInterface
 		}
 
 		$built = $this->delegate->createFromString($response);
+		$this->attempt->responseStatus = $built->getStatusCode();
 		if ($this->attempt->headerError !== null && $built->hasHeader('Content-Length'))
 		{
 			$built = $this->asResponse($built->withHeader('Content-Length', '0'));
@@ -265,7 +326,16 @@ final class CountingStream extends Stream
 			throw new \RuntimeException('The content length is not usable.');
 		}
 
-		$written = $this->innerBody->write($string);
+		try
+		{
+			$written = $this->innerBody->write($string);
+		}
+		catch (\Throwable $exception)
+		{
+			// The client reports a throwing write as a network failure; the flag keeps it a local one.
+			$this->attempt->writeFailed = true;
+			throw $exception;
+		}
 		if ($written !== strlen($string))
 		{
 			$this->attempt->writeFailed = true;

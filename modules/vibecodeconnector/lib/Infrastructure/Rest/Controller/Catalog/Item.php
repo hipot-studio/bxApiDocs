@@ -57,6 +57,7 @@ final class Item extends RestController
 			chatId: $this->getOptionalRequestValue($request, 'chatId'),
 			externalId: $this->getOptionalRequestValue($request, 'externalId'),
 			iss: $this->pairedIssuerResolver->resolve($this->getServer(), $userId),
+			externalApiUrl: $this->getOptionalRequestValue($request, 'externalApiUrl'),
 		));
 		$item = $result->getData()['item'];
 

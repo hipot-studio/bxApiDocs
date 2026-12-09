@@ -82,12 +82,22 @@ class ScheduledTriggerAgentSyncService
 	 */
 	private function addAgent(DateTime $nextExec): false|int|null
 	{
-		return \CAgent::AddAgent(
+		return self::normalizeAgentId(\CAgent::AddAgent(
 			name: ScheduledTriggerAgent::getName(),
 			module: self::MODULE_ID,
 			interval: self::DEFAULT_INTERVAL_SECONDS,
 			next_exec: $nextExec,
 			existError: false,
-		);
+		));
+	}
+
+	private static function normalizeAgentId(false|int|string|null $agentId): false|int|null
+	{
+		if (is_string($agentId) && preg_match('/^[0-9]+$/D', $agentId) === 1)
+		{
+			return (int)$agentId;
+		}
+
+		return $agentId;
 	}
 }

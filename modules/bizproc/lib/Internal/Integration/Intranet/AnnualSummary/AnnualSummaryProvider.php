@@ -32,11 +32,13 @@ final class AnnualSummaryProvider implements SummaryProviderInterface
 	public const ID = 'bizproc.annual_summary';
 
 	/**
-	 * Employees per batch. Deliberately smaller than the hundred of tasks: a manager with
-	 * automation set up starts thousands of workflows a year, and a batch of a hundred would read
-	 * hundreds of thousands of rows within a single step of the agent.
+	 * Employees per batch. The grouped query enters by ix_bp_ws_started_by, so a season reads the rows
+	 * of the table once whatever the batch is; what the batch does change is the number of agent steps,
+	 * and every step is paid for by intranet. Kept well below the share of the employees of a portal -
+	 * about a quarter - at which the optimizer gives up the index and scans the whole table on each
+	 * step, and equal to the write batch of the receiver, so that a step still writes in one query.
 	 */
-	private const USER_ID_LIMIT = 25;
+	private const USER_ID_LIMIT = 500;
 
 	private const LOGGER_ID = 'bizproc.annual_summary';
 

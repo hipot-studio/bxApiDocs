@@ -220,7 +220,10 @@ class RequestMarkupPackageImages extends AbstractAiImageRequest
 			}
 			catch (GenerationException $exception)
 			{
-				if ($exception->getErrorCode() !== GenerationErrors::requestQuotaExceeded)
+				if (
+					$exception->getErrorCode() !== GenerationErrors::requestQuotaExceeded
+					|| isset($exception->getParams()['companyQuotaError'])
+				)
 				{
 					throw $exception;
 				}

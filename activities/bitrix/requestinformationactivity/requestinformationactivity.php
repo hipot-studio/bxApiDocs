@@ -716,7 +716,10 @@ class CBPRequestInformationActivity extends CBPCompositeActivity implements
 				{
 					$fieldTypeObject->setDocumentId($task["PARAMETERS"]["DOCUMENT_ID"]);
 
-					$value = $values[$propertyId] ?? null;
+					$value = array_key_exists($propertyId, $values)
+						? $values[$propertyId]
+						: ($property['Default'] ?? null)
+					;
 					if ($fieldTypeObject->getBaseType() === Bizproc\FieldType::FILE)
 					{
 						$value = static::acceptTaskFileValue($task, $propertyId, $value);

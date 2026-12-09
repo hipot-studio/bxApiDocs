@@ -16,8 +16,8 @@ use Bitrix\Rest\V3\Dto\DtoCollection;
  * Block of the agent-facing workflow graph (DTO-01).
  *
  * Property order mirrors AgentBlock::toArray(). Conditionally emitted fields (rules, returnProperties,
- * the frame overlay trio) are left uninitialized unless the domain entity emits them, while description
- * and presetId are always emitted, even as null - exactly as the domain does.
+ * the frame overlay fields, poolLanes) are left uninitialized unless the domain entity emits them, while
+ * description and presetId are always emitted, even as null - exactly as the domain does.
  */
 #[MappedBy(AgentBlockMapper::class)]
 class AgentBlockDto extends Dto
@@ -57,4 +57,27 @@ class AgentBlockDto extends Dto
 
 	#[Editable(['add'])]
 	public ?string $frameContent;
+
+	#[Editable(['add'])]
+	#[Description(
+		'Frame only, optional: whether the frame is folded into its header plate. Absent means expanded. '
+		. 'Comes back true for a folded frame; send it back to keep the frame folded.'
+	)]
+	public ?bool $frameCollapsed;
+
+	#[Editable(['add'])]
+	#[Description(
+		'Frame only, optional: stacking position of the frame, a negative number below the blocks, a positive one '
+		. 'above them; 0 and values beyond 64 either way are refused. Absent means -1. '
+		. 'Comes back when it is not -1; send it back to keep the order of frames.'
+	)]
+	public ?int $frameZOrder;
+
+	/** Untyped on purpose, as rules: any shape passes the form of the request and is judged by the domain. */
+	#[Editable(['add'])]
+	#[Description(
+		'Lanes of a pool in the order of the template: [{id, title, activityIds}]. '
+		. 'Read-only: sent back, they are not applied, and a change of them comes back as a warning.'
+	)]
+	public mixed $poolLanes;
 }

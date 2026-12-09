@@ -16,10 +16,10 @@ use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\AccessRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\HiddenRepository;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\IconStorageService;
-use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ViewedRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Access\HiddenAccessCleaner;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Icon\IconFileResolver;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\NewAppsCountInvalidator;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Origin\ExternalApiUrlPolicy;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Writer\EntryWriter;
 
 final class UpdateCatalogItemCommandHandler
@@ -31,11 +31,11 @@ final class UpdateCatalogItemCommandHandler
 		private readonly IconFileResolver $iconFileResolver = new IconFileResolver(),
 		private readonly IconStorageService $iconStorage = new IconStorageService(),
 		private readonly HiddenRepository $hiddenRepository = new HiddenRepository(),
-		private readonly ViewedRepository $viewedRepository = new ViewedRepository(),
 		private readonly HiddenAccessCleaner $hiddenAccessCleaner = new HiddenAccessCleaner(),
 		private readonly CatalogItemEmbeddingAccessSynchronizer $embeddingAccessSynchronizer =
 			new CatalogItemEmbeddingAccessSynchronizer(),
 		private readonly NewAppsCountInvalidator $newAppsCountInvalidator = new NewAppsCountInvalidator(),
+		private readonly ExternalApiUrlPolicy $externalApiUrlPolicy = new ExternalApiUrlPolicy(),
 	)
 	{
 	}
@@ -43,7 +43,8 @@ final class UpdateCatalogItemCommandHandler
 	public function __invoke(UpdateCatalogItemCommand $command): UpdateCatalogItemCommandResult
 	{
 		$resolvedIconFileId = null;
-		if (array_key_exists('iconUrl', $command->fields))
+		$externalApiUrl = null;
+		if (array_key_exists('iconUrl', $command->fields) || array_key_exists('externalApiUrl', $command->fields))
 		{
 			$preloaded = $this->repository->getById($command->catalogItemId);
 			if ($preloaded === null)
@@ -56,12 +57,23 @@ final class UpdateCatalogItemCommandHandler
 				throw new NotOwnerException();
 			}
 
-			$rawIconUrl = is_string($command->fields['iconUrl']) ? $command->fields['iconUrl'] : null;
-			$resolvedIconFileId = $this->iconFileResolver->resolve($rawIconUrl, $preloaded->getPairingIss());
+			if (array_key_exists('externalApiUrl', $command->fields))
+			{
+				$externalApiUrl = $this->externalApiUrlPolicy->assertAllowed(
+					$this->normalizeNullableString($command->fields['externalApiUrl']),
+					$preloaded->getPairingIss(),
+				);
+			}
+
+			if (array_key_exists('iconUrl', $command->fields))
+			{
+				$rawIconUrl = is_string($command->fields['iconUrl']) ? $command->fields['iconUrl'] : null;
+				$resolvedIconFileId = $this->iconFileResolver->resolve($rawIconUrl, $preloaded->getPairingIss());
+			}
 		}
 
 		$accessTypeChanged = false;
-		$result = $this->updateInTransaction($command, $resolvedIconFileId, $accessTypeChanged);
+		$result = $this->updateInTransaction($command, $resolvedIconFileId, $externalApiUrl, $accessTypeChanged);
 
 		if ($accessTypeChanged)
 		{
@@ -82,6 +94,7 @@ final class UpdateCatalogItemCommandHandler
 	private function updateInTransaction(
 		UpdateCatalogItemCommand $command,
 		?int $resolvedIconFileId,
+		?string $externalApiUrl,
 		bool &$accessTypeChanged,
 	): UpdateCatalogItemCommandResult
 	{
@@ -95,6 +108,7 @@ final class UpdateCatalogItemCommandHandler
 				return $this->updateLockedItem(
 					$command,
 					$resolvedIconFileId,
+					$externalApiUrl,
 					$iconPersisted,
 					$displacedIconFileId,
 					$accessTypeChanged,
@@ -109,6 +123,7 @@ final class UpdateCatalogItemCommandHandler
 				$result = $this->updateLockedItem(
 					$command,
 					$resolvedIconFileId,
+					$externalApiUrl,
 					$iconPersisted,
 					$displacedIconFileId,
 					$accessTypeChanged,
@@ -147,6 +162,7 @@ final class UpdateCatalogItemCommandHandler
 	private function updateLockedItem(
 		UpdateCatalogItemCommand $command,
 		?int $resolvedIconFileId,
+		?string $externalApiUrl,
 		bool &$iconPersisted,
 		?int &$displacedIconFileId,
 		bool &$accessTypeChanged,
@@ -199,6 +215,11 @@ final class UpdateCatalogItemCommandHandler
 			$item->setExternalId($this->normalizeNullableString($fields['externalId']));
 		}
 
+		if (array_key_exists('externalApiUrl', $fields))
+		{
+			$item->setExternalApiUrl($externalApiUrl);
+		}
+
 		if (array_key_exists('accessType', $fields))
 		{
 			$accessType = CatalogItemAccessType::tryFrom((string)$fields['accessType']);
@@ -231,7 +252,6 @@ final class UpdateCatalogItemCommandHandler
 			if ($item->getAccessType() === CatalogItemAccessType::Private)
 			{
 				$this->hiddenRepository->deleteAllForCatalogItem($command->catalogItemId);
-				$this->viewedRepository->deleteAllForCatalogItem($command->catalogItemId);
 			}
 		}
 		elseif ($previousAccessType !== CatalogItemAccessType::ACL)

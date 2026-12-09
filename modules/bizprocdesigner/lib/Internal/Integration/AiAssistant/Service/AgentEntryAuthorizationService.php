@@ -93,8 +93,8 @@ final class AgentEntryAuthorizationService
 	 * whose rights would be judged does not exist yet.
 	 *
 	 * The rights question is therefore the plain CreateWorkflow of the type
-	 * ({@see DocumentAccessService::canCreate()}), never canManageDocument: the latter answers about an
-	 * existing launched copy, and passing it a zero id would ask about a template that is not there.
+	 * ({@see DocumentAccessService::legacyCreationGateAllows()}), never canManageDocument: the latter answers about
+	 * an existing template, and passing it a zero id would ask about a template that is not there.
 	 *
 	 * Two rights, not one, because the two answer about different things and the entry may be no wider
 	 * than the editor. The legacy operation answers whether workflows may be authored on THIS document
@@ -103,6 +103,10 @@ final class AgentEntryAuthorizationService
 	 * ({@see \Bitrix\BizprocDesigner\Infrastructure\Controller\Diagram::publishAction()}), and what
 	 * this action always creates is a Nodes template. The two matrices are administered apart and do
 	 * diverge, so asking only the first lets a user the editor refuses create through the entry.
+	 *
+	 * The WORKFLOW pseudo type asks the Nodes CREATE alone: its legacy CreateWorkflow is admin-only and the editor
+	 * never asks it for a Nodes template, so the legacy half answers yes there and the matrix decides. What gets
+	 * created is the same empty Nodes template with no auto-execution; making a graph live stays with PUBLISH.
 	 *
 	 * @throws CircularDependencyException
 	 * @throws ObjectNotFoundException
@@ -114,7 +118,7 @@ final class AgentEntryAuthorizationService
 			return AgentEntryVerdict::FeatureUnavailable;
 		}
 
-		$allowed = $this->documentAccessService->canCreate($userId, $documentType)
+		$allowed = $this->documentAccessService->legacyCreationGateAllows($userId, $documentType)
 			&& $this->templateAccessService->canCreate($userId, $documentType->toBizprocComplexType())
 		;
 

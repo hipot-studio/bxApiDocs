@@ -2,6 +2,11 @@
 
 use Bitrix\Bizproc\Api\Request\WorkflowAccessService\CanViewTimelineRequest;
 use Bitrix\Bizproc\Api\Service\WorkflowAccessService;
+use Bitrix\Bizproc\Integration\Im\Chat;
+use Bitrix\Bizproc\Integration\Im\WorkflowChatFeature;
+use Bitrix\Bizproc\UI\WorkflowChatView;
+use Bitrix\Bizproc\Internal\Config\AirDesignFeature;
+use Bitrix\Bizproc\Internal\Config\WorkflowObserversFeature;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
 use Bitrix\Bizproc\Internal\Model\TaskArchive\TaskArchiveTasksTable;
 use Bitrix\Bizproc\Workflow\Task\TaskTable;
@@ -19,7 +24,6 @@ Loc::loadMessages(__FILE__);
 
 class BizprocWorkflowInfo extends \CBitrixComponent
 {
-
 	protected $workflowId;
 
 	/**
@@ -114,7 +118,9 @@ class BizprocWorkflowInfo extends \CBitrixComponent
 
 		if ($this->getTemplateName() === 'slider')
 		{
-			$this->prepareSliderResult();
+			$useAirDesign = AirDesignFeature::isEnabled();
+			$this->prepareSliderResult($useAirDesign);
+			$this->fillViewData($useAirDesign);
 			$this->includeComponentTemplate(empty($this->arResult['errors']) ? '' : 'error');
 
 			return;
@@ -177,8 +183,9 @@ class BizprocWorkflowInfo extends \CBitrixComponent
 		}
 	}
 
-	private function prepareSliderResult(): void
+	private function prepareSliderResult(?bool $useAirDesign = null): void
 	{
+		$useAirDesign ??= AirDesignFeature::isEnabled();
 		$this->arResult['pageTitle'] = $this->arParams['SET_TITLE'] ? Loc::getMessage('BPWFI_PAGE_TITLE') : '';
 
 		$workflowId = $this->getWorkflowId();
@@ -250,7 +257,16 @@ class BizprocWorkflowInfo extends \CBitrixComponent
 			}
 		}
 
+		if ($useAirDesign && WorkflowObserversFeature::isEnabled())
+		{
+			$workflowView->withObservers($currentUserId);
+		}
+
 		$this->arResult['workflow'] = $workflowView->toArray();
+		if (isset($this->arResult['workflow']['observers']))
+		{
+			$this->arResult['viewedUserId'] = $userId;
+		}
 
 		$documentType = $this->getDocumentType($workflowState->getComplexDocumentId());
 		if (!$documentType && isset($this->arResult['workflow']['task']['controls']['fields']))
@@ -261,9 +277,39 @@ class BizprocWorkflowInfo extends \CBitrixComponent
 		}
 
 		$this->arResult['documentType'] = $documentType;
+
+		// Asked once per card: while it is off the discussion stays where it was, so nothing of the chat is
+		// built here - neither its identifier nor its dialog - and no chat gets created by opening the card.
+		$this->arResult['isWorkflowChatEnabled'] = WorkflowChatFeature::isAvailable();
+		if ($this->arResult['isWorkflowChatEnabled'])
+		{
+			// The discussion is mounted in the browser of the one looking at the card, so it is that user the
+			// chat and its numbers are answered about - even when the card itself is built for a subordinate.
+			//
+			// The card opens by a wider rule than the discussion does: reading the timeline of the process is
+			// enough for it, and for the documents of crm that comes down to the plain right to read the
+			// entity. Whoever the discussion refuses receives its payload empty - the chat would not open for
+			// them anyway, and where it is held, whether the process carries accumulated comments and how
+			// much was written are as much a part of the discussion as the messages themselves.
+			$chatView = Chat::hasAccess($workflowId, $currentUserId)
+				? new WorkflowChatView($workflowId, $currentUserId)
+				: WorkflowChatView::hidden()
+			;
+			$this->arResult['workflowChat'] = $chatView->toArray();
+		}
+
 		$this->arResult['isMyTask'] = $currentUserId === $userId;
 		$this->arResult['isAdmin'] = $isAdmin;
 		$this->arResult['fastClose'] = $fastClose;
+	}
+
+	/**
+	 * Both pages of the template, the card and the error, are drawn in the view the gate answers.
+	 */
+	private function fillViewData(?bool $useAirDesign = null): void
+	{
+		$useAirDesign ??= AirDesignFeature::isEnabled();
+		$this->arResult['viewData']['useAirDesign'] = $useAirDesign;
 	}
 
 	private function getCurrentUserId()

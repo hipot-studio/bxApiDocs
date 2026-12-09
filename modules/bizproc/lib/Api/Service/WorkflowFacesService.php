@@ -11,6 +11,7 @@ use Bitrix\Bizproc\Api\Request\WorkflowFacesService\GetDataRequest;
 use Bitrix\Bizproc\Api\Response\Error;
 use Bitrix\Bizproc\Api\Response\WorkflowFacesService\GetDataResponse;
 use Bitrix\Bizproc\Api\Response\WorkflowFacesService\GetDataByStepsResponse;
+use Bitrix\Bizproc\Public\Provider\Approval\AutoDecisionProvider;
 use Bitrix\Bizproc\Public\Service\Task\UnArchiveTaskService;
 use Bitrix\Bizproc\UI\Helpers\DurationFormatter;
 use Bitrix\Bizproc\Internal\Model\TaskArchive\TaskArchiveTable;
@@ -140,6 +141,8 @@ final class WorkflowFacesService
 			$response->setCompletedTask($completedTask);
 		}
 
+		$this->fillAutoDecisions($response, [$runningTask, $completedTask, $doneTask]);
+
 		$authorDuration = $workflow->getMeta()?->getStartDuration() ?? 0;
 		$runningDuration = (
 			$response->getWorkflowIsFinished()
@@ -265,6 +268,42 @@ final class WorkflowFacesService
 		}
 
 		return $taskUserIdsMap;
+	}
+
+	/**
+	 * Keeps the decisions of the automation of the avatars faces show, read by one query for the shown tasks.
+	 *
+	 * @param array<array|false|null> $shownTasks
+	 */
+	private function fillAutoDecisions(GetDataResponse $response, array $shownTasks): void
+	{
+		$taskIds = [];
+		foreach ($shownTasks as $task)
+		{
+			if ($task)
+			{
+				$taskIds[] = (int)$task['ID'];
+			}
+		}
+
+		if (!$taskIds)
+		{
+			return;
+		}
+
+		$shownDecisions = [];
+		foreach ((new AutoDecisionProvider())->getByTaskIds($taskIds) as $taskId => $decisions)
+		{
+			foreach ($response->getTaskUserIds((int)$taskId) as $userId)
+			{
+				if (isset($decisions[$userId]))
+				{
+					$shownDecisions[(int)$taskId][$userId] = $decisions[$userId];
+				}
+			}
+		}
+
+		$response->setTasksAutoDecisions($shownDecisions);
 	}
 
 	private function getRunningDuration(WorkflowState $workflow, ?array $runningTask, ?array $completedTask): int
@@ -422,6 +461,7 @@ final class WorkflowFacesService
 		return (
 			(new Step(WorkflowFacesStep::Completed))
 				->setAvatars($data->getTaskUserIds($completedTaskId))
+				->setAutoDecisions($data->getTaskAutoDecisions($completedTaskId))
 				->setDuration((int)($duration?->getRoundedCompletedDuration()))
 				->setSuccess($data->isCompletedTaskStatusSuccess())
 				->setTaskId($completedTaskId)
@@ -437,6 +477,7 @@ final class WorkflowFacesService
 		return (
 			(new Step(WorkflowFacesStep::Done))
 				->setAvatars($doneTaskId ? $data->getTaskUserIds($doneTaskId) : [])
+				->setAutoDecisions($doneTaskId ? $data->getTaskAutoDecisions($doneTaskId) : [])
 				->setDuration((int)($duration?->getRoundedDoneDuration()))
 				->setSuccess(!$doneTask || $data->isDoneTaskStatusSuccess())
 				->setTaskId($doneTaskId ?: 0)
@@ -452,6 +493,7 @@ final class WorkflowFacesService
 		return (
 			(new Step(WorkflowFacesStep::Running))
 				->setAvatars($runningTaskId ? $data->getTaskUserIds($runningTaskId) : [])
+				->setAutoDecisions($runningTaskId ? $data->getTaskAutoDecisions((int)$runningTaskId) : [])
 				->setDuration((int)($duration?->getRoundedRunningDuration()))
 				->setTaskId($runningTaskId ? : 0)
 		);

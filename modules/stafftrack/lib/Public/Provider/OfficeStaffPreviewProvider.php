@@ -7,6 +7,7 @@ use Bitrix\Main\Result;
 use Bitrix\StaffTrack\Access\Model\OfficeModel;
 use Bitrix\StaffTrack\Access\OfficeAccessController;
 use Bitrix\StaffTrack\Access\OfficeAction;
+use Bitrix\StaffTrack\Access\OfficeCustody;
 use Bitrix\StaffTrack\Dictionary\OfficeEmployeeErrorCode;
 use Bitrix\StaffTrack\Dictionary\OfficeErrorCode;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\SelectorEntityNormalizer;
@@ -24,7 +25,9 @@ use Bitrix\StaffTrack\Provider\UserProvider;
  * the plan is relative to that office, and the removed are echoed while they are still on it.
  *
  * The people are picked from the whole structure: whoever may create or edit an office may staff it with
- * anyone.
+ * anyone. The circle of custody may move anyone, while for an office manager of the edited office a mover
+ * whose profile he may not see is left out of the plan: he is neither listed nor counted nor in the
+ * fingerprint, the same as in the save.
  */
 class OfficeStaffPreviewProvider
 {
@@ -209,6 +212,11 @@ class OfficeStaffPreviewProvider
 		;
 	}
 
+	protected function isCustodyMember(int $userId): bool
+	{
+		return OfficeCustody::getInstance()->isMember($userId);
+	}
+
 	/**
 	 * @param int[] $userIds
 	 * @return array<int, string> user id => formatted name
@@ -228,7 +236,8 @@ class OfficeStaffPreviewProvider
 
 	/**
 	 * The right first, the codes second and the plan last, each refusing before the next one is asked.
-	 * An edit may come without codes: its removals alone are a plan too.
+	 * An edit may come without codes: its removals alone are a plan too. An editor outside the circle of
+	 * custody is the viewer the plan is made for.
 	 *
 	 * @param int[] $removedUserIds
 	 * @return Result data of a success: {plan: OfficeStaffPlan}
@@ -260,7 +269,9 @@ class OfficeStaffPreviewProvider
 
 		if ($isEdit)
 		{
-			return $this->staffPlanService->buildForOffice($selection, $officeId, $removedUserIds);
+			$viewerId = $this->isCustodyMember($userId) ? 0 : $userId;
+
+			return $this->staffPlanService->buildForOffice($selection, $officeId, $removedUserIds, $viewerId);
 		}
 
 		return $this->staffPlanService->build($selection);

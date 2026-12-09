@@ -1,4 +1,4 @@
-<?
+<?php
 
 namespace Bitrix\UI\Controller;
 
@@ -14,7 +14,7 @@ class Feedback extends JsonController
 			new ActionFilter\Authentication(),
 			new ActionFilter\HttpMethod([ActionFilter\HttpMethod::METHOD_POST]),
 			new ActionFilter\Csrf(),
-			new ActionFilter\CloseSession()
+			new ActionFilter\CloseSession(),
 		];
 	}
 
@@ -27,6 +27,7 @@ class Feedback extends JsonController
 		$feedbackForm->setFormParams($request['forms']??[]);
 
 		$feedbackForm->setPresets(is_array($request['presets']) ? $request['presets'] : []);
+		$feedbackForm->setPreserveBusiness(($request['preserveBusiness'] ?? false) === true);
 		if (isset($request['title']))
 		{
 			$feedbackForm->setTitle($request['title']);

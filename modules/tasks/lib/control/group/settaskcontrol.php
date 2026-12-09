@@ -2,14 +2,18 @@
 
 namespace Bitrix\Tasks\Control\Group;
 
-use Bitrix\Tasks\Control\Task;
-
 class SetTaskControl
 {
+	public function __construct(
+		private readonly TaskControlFactory $taskControlFactory = new TaskControlFactory(),
+	)
+	{
+	}
+
 	public function runBatch(int $userId, array $taskIds, string $state): array
 	{
 		$result = [];
-		$control = (new Task($userId))->useConsistency();
+		$control = $this->taskControlFactory->create($userId)->useConsistency();
 
 		foreach ($taskIds as $id)
 		{

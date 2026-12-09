@@ -5,7 +5,10 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
-use Bitrix\Disk;
+use Bitrix\Bizproc\Internal\Integration\Disk\DiskFileAccess;
+use Bitrix\Bizproc\Internal\Service\Activity\FileAttachmentOrigin;
+use Bitrix\Bizproc\Public\Service\File\DiskAttachmentValueResolver;
+use Bitrix\Bizproc\Public\Service\File\FileAttachmentValueClassifier;
 
 use Bitrix\Mail;
 
@@ -427,15 +430,10 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 
 		if ($properties['FileType'] === static::FILE_TYPE_DISK)
 		{
-			$properties['File'] = [];
-			foreach ((array)$arCurrentValues["file"] as $attachmentId)
-			{
-				$attachmentId = (int)$attachmentId;
-				if ($attachmentId > 0)
-				{
-					$properties['File'][] = $attachmentId;
-				}
-			}
+			$properties['File'] = DiskAttachmentValueResolver::normalizeStoredValues(array_merge(
+				(array)($arCurrentValues['file'] ?? []),
+				(array)($arCurrentValues['file_disk_expression'] ?? []),
+			));
 		}
 		else
 		{
@@ -461,8 +459,11 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 			$properties['MailSeparator'] = static::DEFAULT_SEPARATOR;
 		}
 
+		[$mailUserFromUsers, $mailUserFromAddresses] = static::splitMailUserFrom(
+			$arCurrentValues['mail_user_from'] ?? ''
+		);
 		[$mailUserFromArray, $mailUserFrom] = CBPHelper::UsersStringToArray(
-			$arCurrentValues['mail_user_from'],
+			$mailUserFromUsers,
 			$documentType,
 			$arErrors,
 			[__CLASS__, 'CheckEmailUserValue']
@@ -472,7 +473,7 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 			return false;
 		}
 
-		$properties['MailUserFrom'] = implode(', ', $mailUserFrom);
+		$properties['MailUserFrom'] = implode(', ', array_merge($mailUserFrom, $mailUserFromAddresses));
 		$properties['MailUserFromArray'] = $mailUserFromArray;
 
 		[$mailUserToArray, $mailUserTo] = CBPHelper::UsersStringToArray(
@@ -531,36 +532,42 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 
 	private function getFiles()
 	{
+		$userId = (int)$this->getTemplateUserId();
 		$files = [];
 		if ($this->FileType === static::FILE_TYPE_DISK)
 		{
-			if (Loader::includeModule('disk'))
+			$ids = (new DiskAttachmentValueResolver())->resolve($this, $this->getRawProperty('File'));
+			$access = new DiskFileAccess();
+			// an id from the data of the process goes out only by the right of the user who started the process
+			$diskFiles = array_merge(
+				$access->filterDownloadable($ids->trusted, $userId),
+				$access->filterDownloadable($ids->untrusted, (int)$this->workflow->getStartedBy()),
+			);
+			foreach ($diskFiles as $file)
 			{
-				$diskFiles = \CBPHelper::MakeArrayFlat((array)$this->File);
-				foreach ($diskFiles as $diskFileId)
-				{
-					/** @var Disk\File $file */
-					$file = Disk\File::loadById($diskFileId);
-					if ($file)
-					{
-						$id = (int)$file->getFileId();
-						$name = $file->getName();
-
-						$files[$id] = ['id' => $id, 'name' => $name];
-					}
-				}
+				$id = (int)$file->getFileId();
+				$files[$id] = ['id' => $id, 'name' => $file->getName()];
 			}
 		}
 		else
 		{
-			$fileIds = \CBPHelper::MakeArrayFlat(
-				(array)$this->ParseValue($this->getRawProperty('File'), 'file')
-			);
-			$fileIds = array_filter($fileIds);
+			$values = (new FileAttachmentValueClassifier())->classify($this, $this->getRawProperty('File'));
+
+			$fileIds = array_filter($values->otherValues);
+			// without a known author only the files of the document are vouched for
+			$fileIds = (new FileAttachmentOrigin())->filterAllowed($this, $fileIds, $userId <= 0);
 
 			foreach ($fileIds as $id)
 			{
 				$files[$id] = ['id' => $id];
+			}
+
+			// ids of Disk objects are never ids of b_file: they pass by the right of the «Disk» mode
+			$diskFiles = (new DiskFileAccess())->filterDownloadable($values->diskObjectIds, $userId);
+			foreach ($diskFiles as $file)
+			{
+				$id = (int)$file->getFileId();
+				$files[$id] ??= ['id' => $id, 'name' => $file->getName()];
 			}
 		}
 
@@ -604,6 +611,44 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 		}
 
 		return $attachments;
+	}
+
+	/**
+	 * Splits the «From» value the way CBPHelper::UsersStringToArray does and takes out the parts that are addresses:
+	 * the user search matches an address by prefix of e-mail, login or name, so it is ambiguous or replaces
+	 * the address by a similar user.
+	 *
+	 * @return array{0: mixed, 1: string[]} the value left for the user search and the addresses
+	 */
+	private static function splitMailUserFrom($value): array
+	{
+		if (!is_string($value) || CBPActivity::isExpression($value))
+		{
+			return [$value, []];
+		}
+
+		$users = [];
+		$addresses = [];
+		foreach (explode(',', str_replace(';', ',', $value)) as $part)
+		{
+			$part = trim($part);
+			if ($part === '')
+			{
+				continue;
+			}
+
+			$address = static::CheckEmailUserValue($part);
+			if ($address !== null)
+			{
+				$addresses[] = $address;
+			}
+			else
+			{
+				$users[] = $part;
+			}
+		}
+
+		return [implode(', ', $users), $addresses];
 	}
 
 	public static function CheckEmailUserValue($user)
@@ -773,17 +818,12 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 			}
 		}
 
-		$mailUserFromTmp = str_replace(', ', $separator, $this->MailUserFrom);
-		if ($mailUserFromTmp <> '')
+		foreach ($this->getMailUserFromAddresses($separator) as $address)
 		{
-			$address = new Main\Mail\Address($mailUserFromTmp);
-			if ($address->validate())
-			{
-				$fromList[] = [
-					'name' => $address->getName(),
-					'email' => $address->getEmail(),
-				];
-			}
+			$fromList[] = [
+				'name' => $address->getName(),
+				'email' => $address->getEmail(),
+			];
 		}
 
 		if (!empty($mailUserFromArrayString))
@@ -802,6 +842,50 @@ class CBPMailActivity extends CBPActivity implements IBPConfigurableActivity
 		}
 
 		return $this->filterFromList($fromList);
+	}
+
+	/**
+	 * The dialog keeps the typed addresses joined by ', '. A list of addresses gives a sender each; anything else
+	 * is read as one address, as before, so a name with a comma keeps working.
+	 *
+	 * @return Main\Mail\Address[]
+	 */
+	private function getMailUserFromAddresses($separator): array
+	{
+		$mailUserFrom = $this->MailUserFrom;
+
+		if (is_string($mailUserFrom) && str_contains($mailUserFrom, ', '))
+		{
+			$addresses = [];
+			foreach (explode(', ', $mailUserFrom) as $part)
+			{
+				$address = new Main\Mail\Address(trim($part));
+				if (!$address->validate())
+				{
+					$addresses = [];
+					break;
+				}
+
+				$addresses[] = $address;
+			}
+
+			if ($addresses)
+			{
+				return $addresses;
+			}
+		}
+
+		$mailUserFromTmp = str_replace(', ', $separator, $mailUserFrom);
+		if ($mailUserFromTmp <> '')
+		{
+			$address = new Main\Mail\Address($mailUserFromTmp);
+			if ($address->validate())
+			{
+				return [$address];
+			}
+		}
+
+		return [];
 	}
 
 	private function filterFromList(array $fromList): array

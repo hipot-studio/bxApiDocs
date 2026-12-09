@@ -2,8 +2,13 @@
 
 if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED!==true)die();
 
-class CBPStateMachineWorkflowActivity extends CBPCompositeActivity implements IBPActivityEventListener
+use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceHolder;
+use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceMarkTrait;
+
+class CBPStateMachineWorkflowActivity extends CBPCompositeActivity implements IBPActivityEventListener, TasksPresenceHolder
 {
+	use TasksPresenceMarkTrait;
+
 	private $documentId = array();
 	private $workflowTemplateId = null;
 	private $templateUserId = null;

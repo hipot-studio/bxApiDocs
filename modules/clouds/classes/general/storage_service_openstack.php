@@ -3,6 +3,8 @@ IncludeModuleLangFile(__FILE__);
 
 class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 {
+	protected $port = 0;
+
 	public function GetObject()
 	{
 		return new CCloudStorageService_OpenStackStorage();
@@ -149,20 +151,6 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 				$this->errstr = '';
 				$this->result = '';
 
-				$stime = 0;
-				$logRequest = false;
-				if (defined('BX_CLOUDS_TRACE') && $this->verb !== 'GET' && $this->verb !== 'HEAD')
-				{
-					$stime = microtime(1);
-					$logRequest = [
-						'request_id' => md5((string)mt_rand()),
-						'portal' => $_SERVER['HTTP_HOST'],
-						'verb' => $this->verb,
-						'url' => $this->url,
-					];
-					AddMessage2Log(json_encode($logRequest), 'clouds', 20);
-				}
-
 				$request = new Bitrix\Main\Web\HttpClient([
 					'redirect' => false,
 					'streamTimeout' => $this->streamTimeout,
@@ -180,14 +168,6 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 				$this->errno = $this->errstr ? 255 : 0;
 				$this->result = $request->getResult();
 
-				if ($logRequest)
-				{
-					$logRequest['status'] = $this->status;
-					$logRequest['time'] = round(microtime(true) - $stime, 6);
-					$logRequest['headers'] = $this->headers;
-					AddMessage2Log(json_encode($logRequest), 'clouds', 0);
-				}
-
 				if ($this->status == 412)
 				{
 					$APPLICATION->ResetException();
@@ -200,19 +180,6 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 					$this->errno = 0;
 					$this->errstr = '';
 					$this->result = '';
-
-					$logRequest = false;
-					if (defined('BX_CLOUDS_TRACE') && $this->verb !== 'GET' && $this->verb !== 'HEAD')
-					{
-						$stime = microtime(1);
-						$logRequest = [
-							'request_id' => md5((string)mt_rand()),
-							'portal' => $_SERVER['HTTP_HOST'],
-							'verb' => $this->verb,
-							'url' => $this->url,
-						];
-						AddMessage2Log(json_encode($logRequest), 'clouds', 20);
-					}
 
 					$request = new Bitrix\Main\Web\HttpClient([
 						'redirect' => false,
@@ -230,14 +197,6 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 					$this->errstr = implode("\n", $request->getError());
 					$this->errno = $this->errstr ? 255 : 0;
 					$this->result = $request->getResult();
-
-					if ($logRequest)
-					{
-						$logRequest['status'] = $this->status;
-						$logRequest['time'] = round(microtime(true) - $stime, 6);
-						$logRequest['headers'] = $this->headers;
-						AddMessage2Log(json_encode($logRequest), 'clouds', 0);
-					}
 				}
 
 				if ($this->status == 204 || $this->status == 200)
@@ -448,7 +407,7 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed $arFile
 	 * @param bool $encoded
 	 * @return string
@@ -462,7 +421,7 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 		}
 		else
 		{
-			/* @var \Bitrix\Main\HttpRequest $request */
+			/** @var \Bitrix\Main\HttpRequest $request */
 			$request = \Bitrix\Main\Context::getCurrent()->getRequest();
 			$proto = $request->isHttps() ? 'https' : 'http';
 		}
@@ -698,6 +657,11 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 
 	public function ListFiles($arBucket, $filePath, $bRecursive = false)
 	{
+		return $this->ListFilesEx($arBucket, $filePath, $bRecursive);
+	}
+
+	public function ListFilesEx($arBucket, $filePath, $bRecursive = false, $pageSize = 0, $pageMarker = '')
+	{
 		$result = [
 			'dir' => [],
 			'file' => [],
@@ -722,7 +686,7 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 		}
 		$filePath = str_replace(' ', '+', $filePath);
 
-		$marker = '';
+		$marker = $pageSize > 0 ? $filePath . $pageMarker : '';
 		$new_marker = false;
 		while (true)
 		{
@@ -742,9 +706,7 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 				{
 					$arXML = $obXML->GetArray();
 					if (
-						isset($arXML['container'])
-						&& is_array($arXML['container'])
-						&& isset($arXML['container']['#'])
+						isset($arXML['container']['#'])
 						&& is_array($arXML['container']['#'])
 						&& !empty($arXML['container']['#'])
 					)
@@ -774,6 +736,10 @@ class CCloudStorageService_OpenStackStorage extends CCloudStorageService
 										$result['file_mtime'][] = mb_substr($a['#']['last_modified'][0]['#'], 0, 19);
 										$result['file_hash'][] = $a['#']['hash'][0]['#'];
 										$result['last_key'] = $file_name;
+										if ($pageSize > 0 && count($result['file']) >= $pageSize)
+										{
+											return $result;
+										}
 									}
 								}
 							}

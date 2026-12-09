@@ -25,7 +25,7 @@ class DocumentDto extends Dto
 	public string $docType;
 
 	#[Editable(['add', 'update'])]
-	#[Filterable]
+	#[Filterable, Sortable]
 	public ?string $siteId;
 
 	#[Required(['add'])]
@@ -48,11 +48,11 @@ class DocumentDto extends Dto
 
 	#[Required(['add'])]
 	#[Editable(['add'])]
-	#[Filterable]
+	#[Filterable, Sortable]
 	public string $currency;
 
 	#[Filterable, Sortable]
-	public ?string $status;
+	public ?bool $status;
 
 	#[Filterable, Sortable]
 	public ?DateTime $dateStatus;
@@ -62,7 +62,7 @@ class DocumentDto extends Dto
 	public ?DateTime $dateDocument;
 
 	#[Editable(['add', 'update'])]
-	#[Filterable]
+	#[Filterable, Sortable]
 	public ?int $statusBy;
 
 	#[Editable(['add', 'update'])]
@@ -70,6 +70,7 @@ class DocumentDto extends Dto
 	public ?float $total;
 
 	#[Editable(['add', 'update'])]
+	#[Filterable, Sortable]
 	public ?string $commentary;
 
 	#[Editable(['add', 'update'])]

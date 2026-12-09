@@ -9,24 +9,23 @@ use Bitrix\Bizproc\Activity\Dto\ExpressionLabelDictionary;
 use Bitrix\Bizproc\Activity\ExpressionLabelDictionaryBuilder;
 use Bitrix\Bizproc\Activity\ReadableExpressionResolverProvider;
 use Bitrix\Bizproc\Public\Service\WorkflowTemplate\PilotEditorStateService;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockEditService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Workflow\Template\WorkflowTemplateDraftTable;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Service\TemplateEditAccess;
 use Bitrix\Main\Application;
 use Bitrix\Main\Engine\CurrentUser;
 
 /**
- * The single place the editor builds the resolution context of the readable form of an expression in: the
- * one place that asks the rollout option of the feature, and the one place that reads the schema its label
- * dictionary is built from.
+ * The single place the editor builds the resolution context of the readable form of an expression in, and
+ * the one place that reads the schema its label dictionary is built from.
  *
  * One instance belongs to one request: the read of the schema and the dictionary built on it are shared by
  * every construction of that request, so the instance lives in a field of the controller and not in a static.
  * A schema is read only under a reference that really occurred.
  *
- * Fail-closed: a feature that is off, a refused access and any raise inside answer with no context at all,
- * which leaves the consumer showing exactly what it showed before the feature existed.
+ * Fail-closed: a refused access and any raise inside answer with no context at all, which leaves the consumer
+ * without the readable form.
  *
  * Not final on purpose: {@see self::resolveAuthorizedDocumentType()}, {@see self::readActingSchema()} and
  * the three reads it composes are the seams a test replaces.
@@ -52,6 +51,10 @@ class ReadableExpressionContextFactory
 	 * described, so the two schemas of one template describe a step they both carry once.
 	 */
 	private ?ExpressionLabelDictionaryBuilder $dictionaryBuilder = null;
+	private ?string $currentActivityName = null;
+
+	/** Admission of a Nodes template: a foreign type of a node is admitted by it instead of CreateWorkflow. */
+	private ?NodeSettingsGrant $grant = null;
 
 	public function __construct(?int $userId = null)
 	{
@@ -73,14 +76,14 @@ class ReadableExpressionContextFactory
 	 */
 	public function createForAuthorizedSchema(array $schema, array $documentType): ?ContentBlockContext
 	{
+		$currentActivityName = $this->currentActivityName;
 		try
 		{
-			if (!$this->isAvailable())
-			{
-				return null;
-			}
-
-			return $this->createContext($documentType, $this->buildDeferredLabels(static fn(): array => $schema));
+			return $this->createContext(
+				$documentType,
+				$this->buildDeferredLabels(static fn(): array => $schema, $currentActivityName),
+				$this->grant,
+			);
 		}
 		catch (\Throwable $e)
 		{
@@ -101,17 +104,14 @@ class ReadableExpressionContextFactory
 	 */
 	public function createForTemplate(int $templateId, array $documentType): ?ContentBlockContext
 	{
+		$currentActivityName = $this->currentActivityName;
 		try
 		{
-			if (!$this->isAvailable())
-			{
-				return null;
-			}
-
-			$cacheKey = self::makeTemplateKey($templateId, $documentType);
+			$scopeKey = $currentActivityName === null ? 'all' : 'activity:' . $currentActivityName;
+			$cacheKey = self::makeTemplateKey($templateId, $documentType) . ':' . $scopeKey;
 			if (!array_key_exists($cacheKey, $this->contexts))
 			{
-				$this->contexts[$cacheKey] = $this->buildForTemplate($templateId, $documentType);
+				$this->contexts[$cacheKey] = $this->buildForTemplate($templateId, $documentType, $currentActivityName);
 			}
 
 			return $this->contexts[$cacheKey];
@@ -119,6 +119,42 @@ class ReadableExpressionContextFactory
 		catch (\Throwable $e)
 		{
 			return $this->refuse($e);
+		}
+	}
+
+	public function createForAuthorizedActivitySchema(
+		array $schema,
+		array $documentType,
+		string $currentActivityName,
+	): ?ContentBlockContext
+	{
+		return $this->withActivityName(
+			$currentActivityName, fn(): ?ContentBlockContext => $this->createForAuthorizedSchema($schema, $documentType),
+		);
+	}
+
+	public function createForTemplateActivity(
+		int $templateId,
+		array $documentType,
+		string $currentActivityName,
+	): ?ContentBlockContext
+	{
+		return $this->withActivityName(
+			$currentActivityName, fn(): ?ContentBlockContext => $this->createForTemplate($templateId, $documentType),
+		);
+	}
+
+	private function withActivityName(string $name, \Closure $create): ?ContentBlockContext
+	{
+		$previous = $this->currentActivityName;
+		$this->currentActivityName = $name;
+		try
+		{
+			return $create();
+		}
+		finally
+		{
+			$this->currentActivityName = $previous;
 		}
 	}
 
@@ -137,6 +173,20 @@ class ReadableExpressionContextFactory
 	): void
 	{
 		$this->authorizedDocumentTypes[self::makeTemplateKey($templateId, $documentType)] = $authorizedDocumentType;
+	}
+
+	/**
+	 * The admission the request path has been given by NodeSettingsAccess: its template is told authorized in
+	 * the type of the grant, and a foreign type of a node is admitted by the grant and not by CreateWorkflow.
+	 */
+	public function useGrant(NodeSettingsGrant $grant, array $requestDocumentType): void
+	{
+		$this->grant = $grant;
+		$this->declareAuthorizedDocumentType(
+			$grant->getTemplateId(),
+			$requestDocumentType,
+			$grant->getDocumentType(),
+		);
 	}
 
 	/**
@@ -226,7 +276,11 @@ class ReadableExpressionContextFactory
 		return (new PilotEditorStateService())->getEditorState($templateId)->executableFields;
 	}
 
-	private function buildForTemplate(int $templateId, array $documentType): ?ContentBlockContext
+	private function buildForTemplate(
+		int $templateId,
+		array $documentType,
+		?string $currentActivityName,
+	): ?ContentBlockContext
 	{
 		$authorizedDocumentType = $this->authorizedDocumentType($templateId, $documentType);
 		if ($authorizedDocumentType === null)
@@ -234,16 +288,19 @@ class ReadableExpressionContextFactory
 			return null;
 		}
 
+		$grant = $this->grant?->getTemplateId() === $templateId ? $this->grant : null;
+
 		if ($templateId <= 0)
 		{
-			return $this->createContext($authorizedDocumentType, new ExpressionLabelDictionary());
+			return $this->createContext($authorizedDocumentType, new ExpressionLabelDictionary(), $grant);
 		}
 
 		$readSchema = fn(): array => $this->schemas[$templateId] ??= $this->readActingSchema($templateId);
 
 		return $this->createContext(
 			$authorizedDocumentType,
-			$this->buildDeferredLabels($readSchema),
+			$this->buildDeferredLabels($readSchema, $currentActivityName),
+			$grant,
 		);
 	}
 
@@ -264,7 +321,11 @@ class ReadableExpressionContextFactory
 		return $templateId . ':' . implode('|', $documentType);
 	}
 
-	private function createContext(array $documentType, ExpressionLabelDictionary $labels): ContentBlockContext
+	private function createContext(
+		array $documentType,
+		ExpressionLabelDictionary $labels,
+		?NodeSettingsGrant $grant,
+	): ContentBlockContext
 	{
 		// A node of the schema may work in a document type of its own, so the context carries the resolvers of
 		// the request by type and not one resolver alone. A foreign type reaches the very gate the panel paths
@@ -272,7 +333,7 @@ class ReadableExpressionContextFactory
 		$provider = new ReadableExpressionResolverProvider(
 			$documentType,
 			$labels,
-			$this->canCreateWorkflow(...),
+			$grant !== null ? $grant->allowsForeignDocumentType(...) : $this->canCreateWorkflow(...),
 		);
 
 		// The scope stays the business of the pass that walks the activities and is not assembled here.
@@ -289,17 +350,33 @@ class ReadableExpressionContextFactory
 	 *
 	 * @param callable(): array $readSchema Blocks of the schema: TEMPLATE, PARAMETERS, VARIABLES, CONSTANTS.
 	 */
-	private function buildDeferredLabels(callable $readSchema): ExpressionLabelDictionary
+	private function buildDeferredLabels(
+		callable $readSchema,
+		?string $currentActivityName,
+	): ExpressionLabelDictionary
 	{
-		return $this->dictionaryBuilder()->buildDeferredDictionary(function () use ($readSchema): array {
+		$readLabels = function () use ($readSchema, $currentActivityName): array {
 			try
 			{
 				$schema = $readSchema();
 
-				return [
-					$schema,
-					iterator_to_array($this->walkActivities((array)($schema['TEMPLATE'] ?? [])), false),
-				];
+				$template = (array)($schema['TEMPLATE'] ?? []);
+				$service = new TemplateBlockEditService();
+				$activities = iterator_to_array($this->walkActivities($template), false);
+				foreach ($service->definitionActivities($template, $currentActivityName) as $activity)
+				{
+					array_push($activities, ...iterator_to_array($this->walkActivities([$activity]), false));
+				}
+				$inputs = $currentActivityName === null ? [] : $service->definitionInputs($template, $currentActivityName);
+				if ($inputs !== [])
+				{
+					// Display-only output descriptors let the standard resolver name the scoped input marker.
+					$activities[] = ['Type' => 'NodeSubWorkflowActivity', 'Name' => 'TemplateBlockInput',
+						'Properties' => ['Outputs' => $inputs],
+					];
+				}
+
+				return [$schema, $activities];
 			}
 			catch (\Throwable $e)
 			{
@@ -308,7 +385,9 @@ class ReadableExpressionContextFactory
 
 				return [[], []];
 			}
-		});
+		};
+
+		return $this->dictionaryBuilder()->buildDeferredDictionary($readLabels);
 	}
 
 	private function dictionaryBuilder(): ExpressionLabelDictionaryBuilder
@@ -338,11 +417,6 @@ class ReadableExpressionContextFactory
 				yield from $this->walkActivities($activity['Children']);
 			}
 		}
-	}
-
-	private function isAvailable(): bool
-	{
-		return Feature::instance()->isReadableExpressionsAvailable();
 	}
 
 	/**

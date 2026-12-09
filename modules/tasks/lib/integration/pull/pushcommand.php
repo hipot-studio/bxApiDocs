@@ -13,6 +13,7 @@ abstract class PushCommand
 	public const TASK_STAGE_UPDATED = 'stage_change';
 	public const TASK_PULL_UNSUBSCRIBE = 'task_pull_unsubscribe';
 	public const TASK_REGULAR_TEMPLATE_ADDED = 'task_regular_template_add';
+	public const CHECKLIST_LINK_UPDATED = 'checklist_link_update';
 
 	public const TEMPLATE_ADDED = 'template_add';
 	public const TEMPLATE_UPDATED = 'template_update';

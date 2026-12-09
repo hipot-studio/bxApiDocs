@@ -54,6 +54,15 @@ class Money extends UserFieldBase
 	{
 		$formatted = parent::formatValuePrintable($fieldType, $value);
 		$formatted = str_replace('&nbsp;', ' ', $formatted);
+		$formatted = preg_replace_callback(
+			'/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i',
+			static function (array $matches): string {
+				$decoded = html_entity_decode($matches[0], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
+				return preg_match('/^\p{Sc}$/u', $decoded) === 1 ? $decoded : $matches[0];
+			},
+			$formatted,
+		);
 
 		return $formatted;
 	}

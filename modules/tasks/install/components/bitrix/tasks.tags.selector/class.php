@@ -252,7 +252,8 @@ class TasksTagsSelector extends \CBitrixComponent implements Errorable, Controll
 		$items = [];
 		foreach ($this->tags as $tag)
 		{
-			$encodedTag = urlencode(htmlspecialcharsback($tag));
+			$rawTag = htmlspecialcharsback($tag);
+			$encodedTag = urlencode($rawTag);
 			$type = 'href';
 			if ($this->templateContext)
 			{
@@ -263,7 +264,11 @@ class TasksTagsSelector extends \CBitrixComponent implements Errorable, Controll
 				$action = "{$this->arResult['PATH_TO_TASKS']}?apply_filter=Y&TAG={$encodedTag}";
 			}
 
-			$items[] = "<a data-slider-ignore-autobinding=\"true\" target=\"_top\" {$type}='{$action}' style='cursor: pointer;'>{$tag}</a>";
+			$encodedAction = htmlspecialcharsbx($action, ENT_QUOTES);
+			$encodedName = htmlspecialcharsbx($rawTag, ENT_QUOTES);
+
+			$items[] = "<a data-slider-ignore-autobinding=\"true\" target=\"_top\" {$type}='{$encodedAction}'"
+				. " style='cursor: pointer;'>{$encodedName}</a>";
 		}
 
 		$this->arResult['TAGS'] = implode(', ', $items);

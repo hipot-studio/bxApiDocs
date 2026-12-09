@@ -2,8 +2,12 @@
 
 namespace Bitrix\Bizproc\Service\Entity;
 
+use Bitrix\Bizproc\Workflow\Template\UpdateByFilterTrait;
+use Bitrix\Main\Application;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Entity;
 use Bitrix\Main\ORM\Data\DataManager;
+use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\ORM\Fields\Validators\LengthValidator;
 
 /**
@@ -24,9 +28,22 @@ use Bitrix\Main\ORM\Fields\Validators\LengthValidator;
  */
 class TrackingTable extends DataManager
 {
+	use DeleteByFilterTrait;
+	use UpdateByFilterTrait;
+
 	public static function getTableName()
 	{
 		return 'b_bp_tracking';
+	}
+
+	/**
+	 * Query cache is not used for this table, so skip managed cache cleaning on every write.
+	 *
+	 * @return bool
+	 */
+	public static function isCacheable(): bool
+	{
+		return false;
 	}
 
 	public static function getMap()
@@ -41,7 +58,12 @@ class TrackingTable extends DataManager
 
 			new Entity\IntegerField('TYPE'),
 
-			new Entity\DatetimeField('MODIFIED'),
+			(new Entity\DatetimeField('MODIFIED'))
+				->configureDefaultValue(
+					static fn() => new SqlExpression(
+						Application::getConnection()->getSqlHelper()->getCurrentDateTimeFunction()
+					)
+				),
 
 			(new Entity\StringField('ACTION_NAME'))
 				->addValidator(new LengthValidator(0, 128)),

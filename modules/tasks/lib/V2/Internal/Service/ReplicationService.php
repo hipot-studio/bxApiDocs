@@ -56,7 +56,11 @@ class ReplicationService
 	 * @throws TemplateUpdateException
 	 * @throws WrongTaskIdException
 	 */
-	public function createTemplate(Entity\Task $task, int $userId): int
+	public function createTemplate(
+		Entity\Task $task,
+		int $userId,
+		bool $validateReplicationParams = true,
+	): int
 	{
 		if ($task->replicateParams === null)
 		{
@@ -87,27 +91,34 @@ class ReplicationService
 					throw new TemplateAddException('ReplicationService: template already exists for this task');
 				}
 
-				$templateToUpdate = new Entity\Template(id: $templateId);
+				$templateToUpdate = new Entity\Template(
+					id: $templateId,
+					matchesWorkTime: $task->matchesWorkTime,
+					requireResult: $task->requireResult,
+					replicate: true,
+					replicateParams: $task->replicateParams,
+					regularityType: $task->regularityType,
+				);
 				if (!$this->templateAccessService->canSave($userId, $templateToUpdate))
 				{
 					throw new TemplateAddException('ReplicationService: no permissions to update template');
 				}
 
 				$this->updateTemplateService->update(
-					template: new Entity\Template(
-						id: $templateId,
-						matchesWorkTime: $task->matchesWorkTime,
-						requireResult: $task->requireResult,
-						replicate: true,
-						replicateParams: $task->replicateParams,
-						regularityType: $task->regularityType,
+					template: $templateToUpdate,
+					config: new Template\Action\Update\Config\UpdateConfig(
+						userId: $userId,
+						validateReplicationParams: $validateReplicationParams,
 					),
-					config: new Template\Action\Update\Config\UpdateConfig(userId: $userId),
 				);
 			}
 			else
 			{
-				$config = new AddConfig(userId: $userId, withReplication: true);
+				$config = new AddConfig(
+					userId: $userId,
+					withReplication: true,
+					validateReplicationParams: $validateReplicationParams,
+				);
 				$template = $this->templateFromTaskCreator->create($task, $config);
 				$templateId = (int)$template->getId();
 			}

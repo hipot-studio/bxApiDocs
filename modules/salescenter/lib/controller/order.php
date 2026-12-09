@@ -117,8 +117,23 @@ class Order extends Base
 		return $result;
 	}
 
-	public function refreshBasketAction($orderId, array $basketItems = [])
+	public function refreshBasketAction(CrmManager $crmManager, $orderId, array $basketItems = [])
 	{
+		// The access check and the builder must resolve the request value to the same order.
+		$orderId = is_scalar($orderId) ? (int)$orderId : 0;
+		if ($orderId > 0)
+		{
+			// Checked before the build: the builder already works with the order data (coupons, discounts, errors).
+			$existingOrder = Crm\Order\Order::load($orderId);
+			if ($existingOrder && !$crmManager->canReadOrder($existingOrder))
+			{
+				$this->addOrderPermissionDeniedError(false);
+
+				// Callers read `items` from the response unconditionally, so the shape is kept.
+				return ['items' => []];
+			}
+		}
+
 		// Canonicalize tax coordinates before building the order, symmetrically with
 		// the save paths (createPaymentAction/createTerminalPaymentAction/createShipmentAction).
 		// The live slider recalc must not trust netto slots that may carry gross values
@@ -1008,9 +1023,20 @@ class Order extends Base
 		$entityTypeId = (int)($options['ownerTypeId'] ?? 0);
 		if (
 			$entityTypeId > 0
+			&& $documentGenerator->isEnabled()
 			&& $documentGenerator->isEntitySupportsPaymentDocumentBinding($entityTypeId)
 		)
 		{
+			// options come from the request, so the owner must be the one the payment order is bound to
+			$entityId = (int)($options['ownerId'] ?? 0);
+			if (!$this->canUsePaymentDocumentOwner($paymentId, $entityTypeId, $entityId))
+			{
+				return $result->addError(
+					new Error('Could not process document: access to the payment owner is denied')
+				);
+			}
+			$owner = new Crm\ItemIdentifier($entityTypeId, $entityId);
+
 			$boundDocumentId = (int)($options['boundDocumentId'] ?? 0);
 			if (!$boundDocumentId)
 			{
@@ -1019,17 +1045,15 @@ class Order extends Base
 				{
 					return $result->addError(new Error('Could not create new document: selectedTemplateId is not specified'));
 				}
-				$entityId = (int)($options['ownerId'] ?? 0);
-				if (!$entityId)
+				if (!$this->canCreateDocumentOnTemplate($selectedTemplateId))
 				{
-					return $result->addError(new Error('Could not create new document: ownerId is not specified'));
+					return $result->addError(
+						new Error('Could not create new document: access to the template is denied')
+					);
 				}
 
 				$createDocumentResult = $documentGenerator->createDocumentForItem(
-					new Crm\ItemIdentifier(
-						$entityTypeId,
-						$entityId,
-					),
+					$owner,
 					$selectedTemplateId,
 					$paymentId,
 				);
@@ -1042,6 +1066,13 @@ class Order extends Base
 					return $result->addErrors($createDocumentResult->getErrors());
 				}
 			}
+			elseif (!$this->isPaymentDocumentOfOwner($owner, $paymentId, $boundDocumentId))
+			{
+				return $result->addError(
+					new Error('Could not bind document: the document does not belong to the payment')
+				);
+			}
+
 			if ($boundDocumentId > 0)
 			{
 				return $documentGenerator->bindDocumentToPayment($boundDocumentId, $paymentId);
@@ -1049,6 +1080,52 @@ class Order extends Base
 		}
 
 		return $result;
+	}
+
+	private function canUsePaymentDocumentOwner(int $paymentId, int $ownerTypeId, int $ownerId): bool
+	{
+		if ($ownerId <= 0)
+		{
+			return false;
+		}
+
+		$order = PaymentRepository::getInstance()->getById($paymentId)?->getOrder();
+		$binding = $order instanceof Crm\Order\Order ? $order->getEntityBinding() : null;
+		if (
+			!$binding
+			|| (int)$binding->getOwnerTypeId() !== $ownerTypeId
+			|| (int)$binding->getOwnerId() !== $ownerId
+		)
+		{
+			return false;
+		}
+
+		return CrmManager::getInstance()->canReadOwnerEntity($ownerId, $ownerTypeId);
+	}
+
+	private function isPaymentDocumentOfOwner(Crm\ItemIdentifier $owner, int $paymentId, int $documentId): bool
+	{
+		$documents = Crm\Integration\DocumentGeneratorManager::getInstance()->getDocumentsByIdentifier(
+			$owner,
+			$paymentId,
+		);
+		foreach ($documents as $document)
+		{
+			if ($document->getId() === $documentId)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private function canCreateDocumentOnTemplate(int $templateId): bool
+	{
+		return \Bitrix\DocumentGenerator\Driver::getInstance()
+			->getUserPermissions()
+			->canCreateDocumentOnTemplate($templateId)
+		;
 	}
 
 	/**

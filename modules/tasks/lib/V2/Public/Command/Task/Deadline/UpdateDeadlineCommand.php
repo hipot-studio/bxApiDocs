@@ -27,6 +27,7 @@ class UpdateDeadlineCommand extends AbstractCommand
 		public readonly int $deadlineTs,
 		public readonly UpdateConfig $updateConfig,
 		public readonly ?string $reason = null,
+		public readonly ?int $prefetchedDeadlineChangeCount = null,
 	)
 	{
 
@@ -50,7 +51,7 @@ class UpdateDeadlineCommand extends AbstractCommand
 		}
 
 		$userId = $this->updateConfig->getUserId();
-		$isCreator = $task->getCreatorId() === $userId;
+		$isCreator = $task->creator?->getId() === $userId;
 		$user = UserModel::createFromId($userId);
 		$canEdit = TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_EDIT, $task->getId());
 

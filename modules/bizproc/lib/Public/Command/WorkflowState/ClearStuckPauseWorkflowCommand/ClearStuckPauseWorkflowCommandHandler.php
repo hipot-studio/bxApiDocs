@@ -22,8 +22,13 @@ class ClearStuckPauseWorkflowCommandHandler
 {
 	private const SWEEP_WINDOW_START_OPTION = 'clear_stuck_pause_sweep_from';
 	private const SWEPT_UNTIL_OPTION = 'clear_stuck_pause_swept_until';
+	private const UNREGISTERED_FROM_OPTION = 'clear_stuck_pause_unregistered_from';
 	private const LOGGER_ID = 'bizproc.workflow.stuckPause';
 	private const WORKFLOW_LOCK_PREFIX = 'bizproc_';
+	private const NANOSECONDS_PER_SECOND = 1_000_000_000;
+	private const REMOVED = 'removed';
+	private const ALIVE = 'alive';
+	private const LOCK_BUSY = 'lockBusy';
 
 	private ?LoggerInterface $logger = null;
 
@@ -36,39 +41,85 @@ class ClearStuckPauseWorkflowCommandHandler
 
 	public function __invoke(ClearStuckPauseWorkflowCommand $command): ClearStuckPauseWorkflowResult
 	{
+		$startedAt = hrtime(true);
+
 		$graceDays = max(1, (int)Option::get('bizproc', 'clear_stuck_pause_grace_days', StuckPauseWorkflowDetector::DEFAULT_GRACE_DAYS));
 		$modifiedBefore = DateTime::createFromTimestamp(time() - $graceDays * 86400);
 		$modifiedFrom = DateTime::createFromTimestamp($this->getSweepWindowStart($modifiedBefore));
 
 		$candidateRegistry = new StuckPauseCandidateRegistry();
 
-		$cursor = $command->cursor ?? StuckPauseSweepCursor::start();
-		$budget = $command->limit;
-		while ($budget > 0 && $cursor !== null)
+		$unregisteredFrom = $this->getUnregisteredFrom();
+		if ($command->cursor === null && $unregisteredFrom !== null)
 		{
-			$rows = $this->fetchCandidatesPage($cursor, $modifiedFrom, $modifiedBefore, $budget);
+			$this->deleteUnregisteredFrom();
+			$unregisteredFrom = null;
+		}
+		$storedUnregisteredFrom = $unregisteredFrom;
+
+		$cursor = $command->cursor ?? StuckPauseSweepCursor::start();
+		$limitLeft = $command->limit;
+		$isRunOver = false;
+
+		foreach ($candidateRegistry->getConfirmedIds($limitLeft) as $workflowId)
+		{
+			$this->deleteIfConfirmedStuck($workflowId, $candidateRegistry);
+
+			$limitLeft--;
+			$isRunOver = $this->isRunOver($limitLeft, $startedAt, $command->timeBudgetSeconds);
+			if ($isRunOver)
+			{
+				break;
+			}
+		}
+
+		while (!$isRunOver && $cursor !== null)
+		{
+			$rows = $this->fetchCandidatesPage($cursor, $modifiedFrom, $modifiedBefore, $limitLeft);
 			foreach ($rows as $row)
 			{
-				$this->deleteIfConfirmedStuck((string)$row['ID'], $candidateRegistry);
-				$cursor = $cursor->withPosition($row['MODIFIED']->getTimestamp(), (string)$row['ID']);
+				$workflowId = (string)$row['ID'];
+				$modifiedTimestamp = $row['MODIFIED']->getTimestamp();
+				if (!$this->deleteIfConfirmedStuck($workflowId, $candidateRegistry))
+				{
+					$unregisteredFrom = min($unregisteredFrom ?? $modifiedTimestamp, $modifiedTimestamp);
+				}
+				$cursor = $cursor->withPosition($modifiedTimestamp, $workflowId);
+
+				$limitLeft--;
+				$isRunOver = $this->isRunOver($limitLeft, $startedAt, $command->timeBudgetSeconds);
+				if ($isRunOver)
+				{
+					break;
+				}
 			}
 
-			if (count($rows) < $budget)
+			if (!$isRunOver)
 			{
 				$cursor = $cursor->nextStage();
 			}
-
-			$budget -= count($rows);
 		}
 
 		$candidateRegistry->save();
 
 		if ($cursor === null)
 		{
-			$this->closeSweepWindow($modifiedBefore);
+			$this->closeSweepWindow($modifiedBefore, $unregisteredFrom);
+		}
+		elseif ($unregisteredFrom !== $storedUnregisteredFrom)
+		{
+			Option::set('bizproc', self::UNREGISTERED_FROM_OPTION, (string)$unregisteredFrom);
 		}
 
 		return new ClearStuckPauseWorkflowResult($cursor);
+	}
+
+	private function isRunOver(int $limitLeft, int $startedAt, int $timeBudgetSeconds): bool
+	{
+		return
+			$limitLeft <= 0
+			|| hrtime(true) - $startedAt >= $timeBudgetSeconds * self::NANOSECONDS_PER_SECOND
+		;
 	}
 
 	/**
@@ -100,47 +151,57 @@ class ClearStuckPauseWorkflowCommandHandler
 		};
 	}
 
-	private function deleteIfConfirmedStuck(string $workflowId, StuckPauseCandidateRegistry $candidateRegistry): void
+	/**
+	 * @return bool false for a stuck candidate that is neither confirmed nor taken by the full registry
+	 */
+	private function deleteIfConfirmedStuck(string $workflowId, StuckPauseCandidateRegistry $candidateRegistry): bool
 	{
 		if (!$this->stuckPauseWorkflowDetector->isStuck($workflowId))
 		{
 			$candidateRegistry->forget($workflowId);
 
-			return;
+			return true;
 		}
 
 		if (!$candidateRegistry->isConfirmed($workflowId))
 		{
-			$candidateRegistry->remember($workflowId);
-
-			return;
+			return $candidateRegistry->remember($workflowId);
 		}
 
-		// A workflow that revived is forgotten by the next pass: its outer check above sees it alive.
-		if ($this->killStillStuckUnderLock($workflowId))
+		if ($this->killStillStuckUnderLock($workflowId) === self::LOCK_BUSY)
 		{
+			$candidateRegistry->postpone($workflowId);
+		}
+		else
+		{
+			// A workflow that revived under the lock is forgotten too: being stuck again takes two new
+			// sightings at least twelve hours apart.
 			$candidateRegistry->forget($workflowId);
 		}
+
+		return true;
 	}
 
 	/**
 	 * The runtime takes ownership of an instance under the same named lock (CBPWorkflowPersister), so a
 	 * verdict reached outside of it may be stale by the moment of the removal: the instance is checked
-	 * again under the lock. A busy lock means the instance is executing right now - alive by definition.
+	 * again under the lock. A busy lock means the instance is executing right now, and its recheck waits.
+	 *
+	 * @return string one of self::REMOVED, self::ALIVE, self::LOCK_BUSY
 	 */
-	private function killStillStuckUnderLock(string $workflowId): bool
+	private function killStillStuckUnderLock(string $workflowId): string
 	{
 		$connection = Application::getConnection();
 		if (!$connection->lock(self::WORKFLOW_LOCK_PREFIX . $workflowId))
 		{
-			return false;
+			return self::LOCK_BUSY;
 		}
 
 		try
 		{
 			if (!$this->stuckPauseWorkflowDetector->isStuck($workflowId))
 			{
-				return false;
+				return self::ALIVE;
 			}
 
 			$this->logRemoval($workflowId);
@@ -151,7 +212,7 @@ class ClearStuckPauseWorkflowCommandHandler
 			SchedulerEventTable::deleteByWorkflow($workflowId);
 			$this->deletePendingResumeMessages($workflowId);
 
-			return true;
+			return self::REMOVED;
 		}
 		finally
 		{
@@ -160,9 +221,9 @@ class ClearStuckPauseWorkflowCommandHandler
 	}
 
 	/**
-	 * A candidate has to stay selectable long enough to be sighted by one pass and confirmed by a later one,
-	 * so the window is never narrower than the lifetime of a sighting. Raising the grace period moves the
-	 * ceiling of the window back, below the floor the previous pass left behind, and would close it.
+	 * The window only has to sight a candidate: a recorded one is confirmed by its recheck by id, whatever
+	 * the window. It is never narrower than the lifetime of a sighting below its ceiling, since raising the
+	 * grace period moves the ceiling back, below the floor the previous pass left behind, and would close it.
 	 */
 	private function getSweepWindowStart(DateTime $modifiedBefore): int
 	{
@@ -172,21 +233,36 @@ class ClearStuckPauseWorkflowCommandHandler
 	}
 
 	/**
-	 * The next pass starts where the pass before the finished one ended (0 for the very first one), so every
-	 * MODIFIED value stays inside the window for several consecutive passes. Confirmation needs two sightings
-	 * of the same candidate, and a window advanced right up to the finished ceiling would drop candidates out
-	 * of the selection before the second one - starting with the whole backlog of already stuck workflows.
+	 * The next pass starts a sighting lifetime below the ceiling of the pass before the finished one (0 for
+	 * the very first one). A stuck candidate the full registry did not take during the finished pass has
+	 * nothing but the window to be sighted again, so the next pass starts no higher than its MODIFIED; the
+	 * bound belongs to the finished pass and is dropped with it.
 	 */
-	private function closeSweepWindow(DateTime $sweptUntil): void
+	private function closeSweepWindow(DateTime $sweptUntil, ?int $unregisteredFrom): void
 	{
 		$previousSweptUntil = (int)Option::get('bizproc', self::SWEPT_UNTIL_OPTION, '0');
+		$sweepFrom = max(0, $previousSweptUntil - StuckPauseCandidateRegistry::SIGHTING_TTL);
 
-		Option::set(
-			'bizproc',
-			self::SWEEP_WINDOW_START_OPTION,
-			(string)max(0, $previousSweptUntil - StuckPauseCandidateRegistry::SIGHTING_TTL),
-		);
+		if ($unregisteredFrom !== null)
+		{
+			$sweepFrom = min($sweepFrom, $unregisteredFrom);
+			$this->deleteUnregisteredFrom();
+		}
+
+		Option::set('bizproc', self::SWEEP_WINDOW_START_OPTION, (string)$sweepFrom);
 		Option::set('bizproc', self::SWEPT_UNTIL_OPTION, (string)$sweptUntil->getTimestamp());
+	}
+
+	private function getUnregisteredFrom(): ?int
+	{
+		$value = Option::get('bizproc', self::UNREGISTERED_FROM_OPTION, '');
+
+		return \CBPHelper::isEmptyValue($value) ? null : (int)$value;
+	}
+
+	private function deleteUnregisteredFrom(): void
+	{
+		Option::delete('bizproc', ['name' => self::UNREGISTERED_FROM_OPTION]);
 	}
 
 	private function deletePendingResumeMessages(string $workflowId): void
@@ -208,8 +284,8 @@ class ClearStuckPauseWorkflowCommandHandler
 		;
 
 		$this->getLogger()->warning(
-			'Bizproc stuck pause sweep removed workflow {workflowId} confirmed stuck on two passes:'
-			. ' template {templateId}, document {moduleId}/{entity}/{documentId},'
+			'Bizproc stuck pause sweep removed workflow {workflowId} confirmed stuck by two sightings'
+			. ' at least twelve hours apart: template {templateId}, document {moduleId}/{entity}/{documentId},'
 			. ' status {status}, modified {modified}',
 			[
 				'workflowId' => $workflowId,

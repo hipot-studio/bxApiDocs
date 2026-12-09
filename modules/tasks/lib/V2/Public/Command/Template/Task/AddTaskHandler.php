@@ -35,7 +35,6 @@ class AddTaskHandler
 			relatedTasks: false,
 			permissions: false,
 			parent: false,
-			checkTemplateAccess: false,
 		));
 
 		if ($template === null)

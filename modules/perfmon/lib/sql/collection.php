@@ -8,7 +8,7 @@ namespace Bitrix\Perfmon\Sql;
  */
 class Collection
 {
-	/** @var array[BaseObject] */
+	/** @var BaseObject[] */
 	private $list = [];
 
 	/**
@@ -79,7 +79,7 @@ class Collection
 	/**
 	 * Returns all collection objects.
 	 *
-	 * @return array[BaseObject]
+	 * @return BaseObject[]
 	 */
 	public function getList()
 	{

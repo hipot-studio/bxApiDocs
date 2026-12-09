@@ -6,6 +6,7 @@ namespace Bitrix\Bizproc\Internal\Service\StorageField\Converter;
 
 use Bitrix\Bizproc\BaseType\Value;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Main\ArgumentOutOfRangeException;
 
 class ValueFieldConverter
 {
@@ -89,14 +90,37 @@ class ValueFieldConverter
 	/**
 	 * Converts the whole field value (single or multiple) into a flat array of read-ready values.
 	 * The viewer offset is stripped first: a value read for a viewer carries it, storage does not.
+	 * An element that is out of range reads as null and does not hide the other elements.
 	 *
 	 * @return array<mixed>
 	 */
 	public static function toReadValues(mixed $value, string $type, bool $isMultiple): array
 	{
-		$stored = self::toStorageValues(self::stripViewerOffset($value), $type, $isMultiple);
+		$value = self::stripViewerOffset($value);
+		$chunks = $isMultiple
+			? array_map(static fn (mixed $element): array => [$element], is_array($value) ? $value : [$value])
+			: [$value]
+		;
+		$result = [];
 
-		return array_map(static fn (mixed $element): mixed => self::fromStorageForRead($element, $type), $stored);
+		foreach ($chunks as $chunk)
+		{
+			try
+			{
+				$stored = self::toStorageValues($chunk, $type, $isMultiple);
+			}
+			catch (ArgumentOutOfRangeException)
+			{
+				$stored = [null];
+			}
+
+			foreach ($stored as $element)
+			{
+				$result[] = self::fromStorageForRead($element, $type);
+			}
+		}
+
+		return $result;
 	}
 
 	/**

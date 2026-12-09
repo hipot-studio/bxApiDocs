@@ -4,12 +4,21 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\AiAgentGrid;
 
+use Bitrix\Bizproc\Internal\AiAgent\Access\Service\MembershipMutationLock;
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
+use Bitrix\Bizproc\Internal\AiAgent\Access\Service\AccessRequestService;
+use Bitrix\Bizproc\Internal\AiAgent\Access\Service\MembershipService;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Service\SystemAiAgentLifecycleService;
 use Bitrix\Bizproc\Internal\Container;
 use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstance;
+use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstanceState;
+use Bitrix\Bizproc\Internal\Repository\AiAgent\AgentMembershipRepository;
+use Bitrix\Bizproc\Internal\Repository\AiAgent\AgentMembershipRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\AiAgent\ManagedAgentInstanceRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\AiAgentRepository;
+use Bitrix\Bizproc\Internal\Service\Feature\AiAgentsFeature;
+use Bitrix\Bizproc\Public\Command\AiAgent\Enum\SystemAiAgentErrorCode;
+use Bitrix\Bizproc\Public\Service\AiAgent\RegionAvailabilityServiceInterface;
 
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\Connection;
@@ -34,9 +43,9 @@ use CBPWorkflowTemplateUser;
  * named lock, which is taken before the transaction opens: a lock released while writes are still
  * uncommitted would let a background pass of the same instance in before the commit.
  *
- * Everything the transfer changes is written in one transaction, so a refusal at any step leaves the copy
- * with the owner it had. A transfer that went through leaves no journal record of its own; only a refusal by
- * an unforeseen cause writes the class of that cause, the way the lifecycle layer does.
+ * Transactional changes share one transaction. Only a confirmed rollback before the commit attempt proves
+ * that a refused write was taken back; a thrown commit leaves its outcome unknown. Callers must finish
+ * their external transaction before invoking this service. Post-commit failures do not undo ownership.
  */
 final class OwnershipTransferService
 {
@@ -54,8 +63,12 @@ final class OwnershipTransferService
 	/** The recipient chosen in the selector already owns the agent; a refusal of its own (Q-1). */
 	public const ERROR_CODE_ALREADY_OWNER = 'alreadyOwner';
 
-	/** The transfer could not be carried out at all: no reconciliation path or a failed write. */
+	/** A transfer failure; the separate commit fact determines whether a write may have survived. */
 	public const ERROR_CODE_TRANSFER_FAILED = 'transferFailed';
+
+	public const ERROR_CODE_COMMIT_UNKNOWN = 'commitUnknown';
+
+	public const ERROR_CODE_POST_COMMIT_FAILED = 'postCommitFailed';
 
 	private const LOG_MESSAGE = 'AI agent ownership transfer';
 
@@ -63,10 +76,23 @@ final class OwnershipTransferService
 
 	private readonly ?SystemAiAgentLifecycleService $lifecycleService;
 
+	/**
+	 * The access layer of the agent is resolved lazily and kept nullable on purpose: a caller may build this
+	 * service without the constructor at all, and a transfer must not break over a dependency it has not
+	 * reached yet.
+	 */
+	private ?AgentMembershipRepositoryInterface $members = null;
+
+	private ?AccessRequestService $accessRequests = null;
+
+	private ?MembershipService $membership = null;
+
 	public function __construct(
 		private readonly AiAgentRepository $aiAgentRepository = new AiAgentRepository(),
 		?ManagedAgentInstanceRepositoryInterface $instanceRepository = null,
 		?SystemAiAgentLifecycleService $lifecycleService = null,
+		?AccessRequestService $accessRequests = null,
+		?MembershipService $membership = null,
 	)
 	{
 		$locator = ServiceLocator::getInstance();
@@ -77,6 +103,23 @@ final class OwnershipTransferService
 				? $locator->get(SystemAiAgentLifecycleService::SERVICE_CODE)
 				: null
 		);
+		$this->accessRequests = $accessRequests;
+		$this->membership = $membership;
+	}
+
+	private function members(): AgentMembershipRepositoryInterface
+	{
+		return $this->members ??= Container::getAgentMembershipRepository() ?? new AgentMembershipRepository();
+	}
+
+	private function membership(): MembershipService
+	{
+		return $this->membership ??= new MembershipService($this->members());
+	}
+
+	private function accessRequests(): AccessRequestService
+	{
+		return $this->accessRequests ??= new AccessRequestService(null, $this->members(), $this->membership());
 	}
 
 	/**
@@ -85,82 +128,215 @@ final class OwnershipTransferService
 	 * @param int $expectedOwnerId Owner the caller saw. A transfer of a copy that has another owner by
 	 *   now is refused as out of date and never silently applied to whoever owns it at the moment.
 	 * @param CBPWorkflowTemplateUser $initiator Actor of the operation, resolved server-side.
+	 * @param ?bool $committed false for no write or confirmed pre-commit rollback, true after commit returns.
+	 *   null means that the write outcome could not be confirmed. Call after the caller's external commit.
 	 */
 	public function transfer(
 		int $templateId,
 		int $expectedOwnerId,
 		int $newOwnerId,
 		CBPWorkflowTemplateUser $initiator,
+		?bool &$committed = false,
 	): Result
 	{
+		$committed = false;
 		$result = new Result();
+		$cleanupFailed = false;
 
-		if (!$this->canInitiatorTransfer($templateId, $initiator))
+		try
 		{
-			// A caller whose expectation of the owner is already out of date is told so instead of being
-			// told it has no right: the copy did change hands, and the right it lacks is the right of the
-			// owner it no longer sees. The refusal of the right itself is left for a copy whose owner is
-			// still the one the caller saw.
-			return $result->addError($this->denialError($templateId, $expectedOwnerId));
+			$copy = $this->aiAgentRepository->findStartedLaunchedCopy($templateId);
+			if ($copy === null || (int)$copy['ACTIVATED_BY'] !== $expectedOwnerId)
+			{
+				return $result->addError(self::staleError());
+			}
+
+			$error = $this->admissionError($copy, $newOwnerId, $initiator);
+			if ($error !== null)
+			{
+				return $result->addError($error);
+			}
+
+			if ($this->instanceRepository === null)
+			{
+				return $result->addError(self::transferError());
+			}
+
+			$instance = $this->instanceRepository->findByTemplateId($templateId);
+			if ($instance !== null)
+			{
+				$error = self::managedAdmissionError($instance, $templateId, $expectedOwnerId);
+				if ($error !== null)
+				{
+					return $result->addError($error);
+				}
+			}
+
+			$body = function () use (
+				$templateId, $expectedOwnerId, $newOwnerId, $instance, $initiator, &$committed, &$result,
+			): Result {
+				$result = $this->apply($templateId, $expectedOwnerId, $newOwnerId, $instance, $initiator, $committed);
+				if ($committed === true)
+				{
+					$result = $this->handOverAccess($templateId, $result);
+				}
+
+				return $result;
+			};
+
+			if ($instance === null)
+			{
+				$scope = MembershipMutationLock::run($templateId, $body, $cleanupFailed);
+			}
+			else
+			{
+				if ($this->lifecycleService === null)
+				{
+					return $result->addError(self::transferError());
+				}
+
+				$scope = $this->lifecycleService->runOwnerTransferUnderLock(
+					$instance,
+					static function () use ($templateId, $body, &$cleanupFailed): Result {
+						return MembershipMutationLock::run($templateId, $body, $cleanupFailed);
+					},
+				);
+			}
+
+			if ($scope !== $result)
+			{
+				$result->addErrors($scope->getErrors());
+			}
+
+			return self::normalizeOutcome($result, $committed, $cleanupFailed);
+		}
+		catch (\Throwable $exception)
+		{
+			$result->addError(self::transferError());
+			self::journalCause($templateId, $exception);
+
+			return self::normalizeOutcome($result, $committed, $cleanupFailed);
+		}
+	}
+
+	public function transferManaged(
+		ManagedAgentInstance $instance,
+		int $newOwnerId,
+		array $expectedConstants,
+		?bool &$committed = false,
+	): Result
+	{
+		$committed = false;
+		$result = new Result();
+		$cleanupFailed = false;
+		$templateId = (int)$instance->getTemplateId();
+
+		try
+		{
+			if ($this->lifecycleService === null)
+			{
+				return $result->addError(self::transferError());
+			}
+
+			$copy = $this->aiAgentRepository->findStartedLaunchedCopy($templateId);
+			if ($copy === null)
+			{
+				return $result->addError(SystemAiAgentErrorCode::ConfigurationConflict->createError());
+			}
+
+			$expectedOwnerId = (int)$copy['ACTIVATED_BY'];
+			$error = self::managedAdmissionError($instance, $templateId, $expectedOwnerId);
+			if ($error !== null)
+			{
+				return $result->addError($error);
+			}
+
+			if ($newOwnerId === $expectedOwnerId)
+			{
+				return $result->addError(
+					ErrorMessage::AI_AGENT_TRANSFER_ALREADY_OWNER->getError([], self::ERROR_CODE_ALREADY_OWNER),
+				);
+			}
+
+			$body = function () use (
+				$templateId, $expectedOwnerId, $newOwnerId, $instance, $expectedConstants, &$committed, &$result,
+			): Result {
+				$result = $this->apply(
+					$templateId,
+					$expectedOwnerId,
+					$newOwnerId,
+					$instance,
+					null,
+					$committed,
+					$expectedConstants,
+				);
+				if ($committed === true)
+				{
+					$result = $this->handOverAccess($templateId, $result);
+				}
+
+				return $result;
+			};
+
+			$scope = MembershipMutationLock::run($templateId, $body, $cleanupFailed);
+			if ($scope !== $result)
+			{
+				$result->addErrors($scope->getErrors());
+			}
+
+			return self::normalizeOutcome($result, $committed, $cleanupFailed);
+		}
+		catch (\Throwable $exception)
+		{
+			$result->addError(self::transferError());
+			self::journalCause($templateId, $exception);
+
+			return self::normalizeOutcome($result, $committed, $cleanupFailed);
+		}
+	}
+
+	/**
+	 * Hands the buttons of the undecided requests over to the new owner and takes the value of the new
+	 * owner out of the audience of the agent, once the copy has really changed hands.
+	 *
+	 * Both after the commit on purpose: a notification is not taken back by a rollback, and the previous
+	 * owner would lose the buttons of a transfer that never happened, while the write of the constants
+	 * opens a transaction of its own and has no place inside the one of the transfer.
+	 */
+	private function handOverAccess(int $templateId, Result $result): Result
+	{
+		try
+		{
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
+
+			$this->accessRequests()->revokeNotifications($result->getData()['closedRequestIds'] ?? []);
+			$renotified = $this->accessRequests()->renotifyPendingRequests($templateId);
+			$result->addErrors($renotified->getErrors());
+
+			$synced = $this->membership()->syncAudience($templateId);
+			if (!$synced->isSuccess())
+			{
+				$result->addErrors($synced->getErrors());
+				(new LoggerFactory(alwaysReturnLogger: false))
+					->createById(MembershipService::LOGGER_ID)
+					?->error(self::LOG_MESSAGE, [
+						'operation' => 'audienceSyncAfterOwnerTransfer',
+						'templateId' => $templateId,
+						'errors' => $synced->getErrorMessages(),
+					])
+				;
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			$result->addError(self::transferError());
+			self::journalCause($templateId, $exception);
 		}
 
-		// Asked before the eligibility of the recipient: an employee who already owns the agent is a
-		// perfectly usable one, and the answer the caller needs is that this is not a transfer at all.
-		//
-		// The expected owner is a condition of the write and not a statement of fact, so the refusal is
-		// decided against the owner the copy really carries: a caller whose expectation is out of date
-		// gets the out of date answer of the conditional write instead of being told that the recipient
-		// already owns an agent it does not own. The owner is read only when the two ids coincide, so the
-		// transfer path of the grid pays nothing for it.
-		if ($newOwnerId === $expectedOwnerId && $this->aiAgentRepository->getActivatedBy($templateId) === $newOwnerId)
-		{
-			return $result->addError(
-				ErrorMessage::AI_AGENT_TRANSFER_ALREADY_OWNER->getError([], self::ERROR_CODE_ALREADY_OWNER),
-			);
-		}
-
-		// The choice made in the selector is not a permission: whether the recipient may own an agent is
-		// decided here, at the moment of the operation.
-		if (!$this->isUsableRecipient($newOwnerId))
-		{
-			return $result->addError(
-				ErrorMessage::AI_AGENT_TRANSFER_INVALID_RECIPIENT->getError(
-					[],
-					self::ERROR_CODE_INVALID_RECIPIENT,
-				),
-			);
-		}
-
-		if ($this->instanceRepository === null)
-		{
-			// Whether the copy is a managed one is unknown without the repository of instances, and an
-			// unrecognized managed copy is exactly the one that must not be transferred by halves.
-			return $result->addError(
-				ErrorMessage::AI_AGENT_TRANSFER_ERROR->getError([], self::ERROR_CODE_TRANSFER_FAILED),
-			);
-		}
-
-		$instance = $this->instanceRepository->findByTemplateId($templateId);
-		if ($instance === null)
-		{
-			// An ordinary copy carries no managed instance and has nothing to reconcile, so it is handed
-			// over even when the lifecycle service is not there at all.
-			return $this->apply($templateId, $expectedOwnerId, $newOwnerId, null, $initiator);
-		}
-
-		if ($this->lifecycleService === null)
-		{
-			// Without the managed lifecycle a managed copy would be transferred by halves: the copy would
-			// get a new owner while its instance and configuration signature kept the previous one.
-			return $result->addError(
-				ErrorMessage::AI_AGENT_TRANSFER_ERROR->getError([], self::ERROR_CODE_TRANSFER_FAILED),
-			);
-		}
-
-		return $this->lifecycleService->runOwnerTransferUnderLock(
-			$instance,
-			fn(): Result => $this->apply($templateId, $expectedOwnerId, $newOwnerId, $instance, $initiator),
-		);
+		return $result;
 	}
 
 	/**
@@ -169,59 +345,73 @@ final class OwnershipTransferService
 	 * The right of the initiator is asked again here, against the row locked by this transaction: the
 	 * answer given before it was an answer about a state another transfer of the same copy may have moved
 	 * since. Only then does the conditional update run, which doubles as the actuality check, so nothing is
-	 * written into the managed instance before the copy itself has changed hands. A partial result is not
-	 * allowed: any refusal takes the whole transaction back.
+	 * written into the managed instance before the copy itself has changed hands. A confirmed pre-commit
+	 * rollback takes all transactional changes back; a failed rollback or commit attempt remains unknown.
 	 */
 	private function apply(
 		int $templateId,
 		int $expectedOwnerId,
 		int $newOwnerId,
 		?ManagedAgentInstance $instance,
-		CBPWorkflowTemplateUser $initiator,
+		?CBPWorkflowTemplateUser $initiator,
+		?bool &$committed,
+		array $expectedConstants = [],
 	): Result
 	{
 		$result = new Result();
 		$connection = Application::getConnection();
 
-		// Taking back a transaction that was never opened - a failed start - or one the commit has already
-		// closed would take the transaction of the caller instead of this one, so the rollback of an
-		// unforeseen cause is asked for only while the transaction of the transfer is really open.
 		$transactionOpen = false;
+		$commitAttempted = false;
 
 		try
 		{
 			$connection->startTransaction();
 			$transactionOpen = true;
 
-			$lockedOwner = $this->aiAgentRepository->lockStartedLaunchedCopyOwner($templateId);
-			if ($lockedOwner !== $expectedOwnerId)
+			$copy = $this->aiAgentRepository->lockStartedLaunchedCopy($templateId);
+			if ($copy === null || (int)$copy['ACTIVATED_BY'] !== $expectedOwnerId)
 			{
+				$transactionOpen = false;
+				self::rollbackQuietly($connection);
+
+				return $result->addError(self::staleError());
+			}
+
+			$lockedInstance = $this->lockMatchingInstance($instance, $templateId, $expectedOwnerId);
+			if ($lockedInstance instanceof Error)
+			{
+				$transactionOpen = false;
+				self::rollbackQuietly($connection);
+
+				return $result->addError($lockedInstance);
+			}
+
+			$error = $initiator === null ? null : $this->admissionError($copy, $newOwnerId, $initiator);
+			if ($error !== null)
+			{
+				$transactionOpen = false;
+				self::rollbackQuietly($connection);
+
+				return $result->addError($error);
+			}
+
+			if ($newOwnerId === $expectedOwnerId)
+			{
+				$transactionOpen = false;
 				self::rollbackQuietly($connection);
 
 				return $result->addError(
-					ErrorMessage::TEMPLATE_NOT_FOUND->getError(
-						['#ID#' => $templateId],
-						self::ERROR_CODE_TEMPLATE_STALE,
-					),
+					ErrorMessage::AI_AGENT_TRANSFER_ALREADY_OWNER->getError([], self::ERROR_CODE_ALREADY_OWNER),
 				);
 			}
 
-			if (!$this->canInitiatorTransfer($templateId, $initiator))
-			{
-				// The right held when the operation started and is gone now belonged to an owner this copy
-				// no longer has: a concurrent transfer moved it while this one was on its way. Refusing
-				// here is what keeps a transfer irreversible for the owner who has just given the agent
-				// away, whatever expectation the request carries.
-				self::rollbackQuietly($connection);
-
-				return $result->addError(
-					ErrorMessage::ACCESS_DENIED->getError([], self::ERROR_CODE_ACCESS_DENIED),
-				);
-			}
-
+			$committed = null;
 			if (!$this->aiAgentRepository->changeOwnerIfCurrent($templateId, $expectedOwnerId, $newOwnerId))
 			{
+				$transactionOpen = false;
 				self::rollbackQuietly($connection);
+				$committed = false;
 
 				return $result->addError(
 					ErrorMessage::TEMPLATE_NOT_FOUND->getError(
@@ -231,29 +421,71 @@ final class OwnershipTransferService
 				);
 			}
 
-			if ($instance !== null)
+			if ($lockedInstance !== null)
 			{
-				$reconciled = $this->lifecycleService->transferOwner($instance, $newOwnerId);
+				$reconciled = $this->lifecycleService->transferOwner(
+					$lockedInstance,
+					$newOwnerId,
+					$expectedConstants,
+					$initiator !== null,
+				);
 				if (!$reconciled->isSuccess())
 				{
-					self::rollbackQuietly($connection);
+					$transactionOpen = false;
+					if (self::rollbackQuietly($connection))
+					{
+						$committed = false;
+					}
 
 					return $result->addErrors($reconciled->getErrors());
 				}
 			}
 
-			$transactionOpen = false;
+			// The new owner disposes of the copy, so a membership and a request of his to it have no
+			// subject left: the undecided requests of everybody else stay as they are, because what they
+			// wait for is the owner of the copy and not a person.
+			$closedRequestIds = $this->accessRequests()->moveToNewOwner($templateId, $newOwnerId);
+
+			if ($this->members()->findMember($templateId, $newOwnerId) !== null)
+			{
+				// The audience of the agent is left alone here: the write of the constants opens a
+				// transaction of its own, so the row goes to the delayed removal and the value leaves the
+				// audience after the commit, in handOverAccess().
+				$retired = $this->membership()->remove(
+					$templateId,
+					$newOwnerId,
+					(int)$initiator?->getId(),
+					syncAudience: false,
+				);
+				if (!$retired->isSuccess())
+				{
+					$transactionOpen = false;
+					if (self::rollbackQuietly($connection))
+					{
+						$committed = false;
+					}
+
+					return $result->addErrors($retired->getErrors());
+				}
+			}
+
+			$commitAttempted = true;
+			$committed = null;
 			$connection->commitTransaction();
+			$committed = true;
+			$transactionOpen = false;
+			$result->setData($result->getData() + ['closedRequestIds' => $closedRequestIds]);
 		}
 		catch (\Throwable $exception)
 		{
-			// A failure of the write itself - the commit included - leaves the operation with the stable
-			// refusal of the transfer and nothing half written: an exception must not leave the transaction
-			// open for the lock scope above to close, because the scope only releases the lock and would
-			// leave the copy half transferred.
 			if ($transactionOpen)
 			{
-				self::rollbackQuietly($connection);
+				$transactionOpen = false;
+				$rolledBack = self::rollbackQuietly($connection);
+				if (!$commitAttempted && $rolledBack)
+				{
+					$committed = false;
+				}
 			}
 
 			self::journalCause($templateId, $exception);
@@ -266,83 +498,182 @@ final class OwnershipTransferService
 		return $result;
 	}
 
+	private static function normalizeOutcome(Result $result, ?bool $committed, bool $cleanupFailed): Result
+	{
+		$code = null;
+		if ($committed === null)
+		{
+			$code = self::ERROR_CODE_COMMIT_UNKNOWN;
+		}
+		elseif ($committed === true && ($cleanupFailed || !$result->isSuccess()))
+		{
+			$code = self::ERROR_CODE_POST_COMMIT_FAILED;
+		}
+		elseif ($committed === false && $result->isSuccess())
+		{
+			$code = self::ERROR_CODE_TRANSFER_FAILED;
+		}
+
+		if ($code !== null)
+		{
+			$result->addError(ErrorMessage::AI_AGENT_TRANSFER_ERROR->getError([], $code));
+		}
+
+		return $result;
+	}
+
 	/**
 	 * Writes the class of the cause a transfer was refused with, the same way the lifecycle layer writes
 	 * one: only the name of the code reaches the journal and no value of it, and the record goes into the
-	 * channel of the same agent. What leaves the operation is unchanged - "try again" and transferFailed -
-	 * so an infrastructure refusal stays traceable while the caller learns nothing about the internals.
+	 * channel of the same agent. A logger failure cannot replace the operation's original failure.
 	 */
 	private static function journalCause(int $templateId, \Throwable $exception): void
 	{
-		$logger = (new LoggerFactory(alwaysReturnLogger: false))
-			->createById(SystemAiAgentLifecycleService::LOGGER_ID)
-		;
-
-		$logger?->warning(self::LOG_MESSAGE, [
-			'operation' => SystemAiAgentLifecycleService::OPERATION_TRANSFER_OWNER,
-			'templateId' => $templateId,
-			'cause' => $exception::class,
-		]);
-	}
-
-	/**
-	 * Whether $initiator may hand this copy over: its owner, an administrator or a holder of the edit
-	 * right on it. Asked both before the transaction, to refuse early and cheaply, and inside it, where
-	 * the row is locked and the answer is the one the write is made against.
-	 */
-	private function canInitiatorTransfer(int $templateId, CBPWorkflowTemplateUser $initiator): bool
-	{
-		return $this->aiAgentRepository->canTransferOwnership(
-			$templateId,
-			(int)$initiator->getId(),
-			$initiator->isAdmin(),
-		);
-	}
-
-	/**
-	 * Tells a refusal of the right apart from data that is out of date (ERR-002). A copy that is no longer
-	 * owned by $expectedOwnerId - handed over meanwhile, or gone as a started launched copy - is out of
-	 * date, and saying so is what makes the grid reload the row instead of showing a denial for an agent
-	 * the caller no longer holds.
-	 */
-	private function denialError(int $templateId, int $expectedOwnerId): Error
-	{
-		// The same existence-only predicate the section already answers ERR-002 with: owner aside, is this
-		// still a started launched copy at all.
-		$isStartedLaunchedCopy = $this->aiAgentRepository->canManageLaunchedTemplate(
-			$templateId,
-			0,
-			isUserAdmin: true,
-			requireStarted: true,
-		);
-
-		if (!$isStartedLaunchedCopy || $this->aiAgentRepository->getActivatedBy($templateId) !== $expectedOwnerId)
+		try
 		{
-			return ErrorMessage::TEMPLATE_NOT_FOUND->getError(
-				['#ID#' => $templateId],
-				self::ERROR_CODE_TEMPLATE_STALE,
-			);
+			$logger = (new LoggerFactory(alwaysReturnLogger: false))
+				->createById(SystemAiAgentLifecycleService::LOGGER_ID)
+			;
+
+			$logger?->warning(self::LOG_MESSAGE, [
+				'operation' => SystemAiAgentLifecycleService::OPERATION_TRANSFER_OWNER,
+				'templateId' => $templateId,
+				'cause' => $exception::class,
+			]);
+		}
+		catch (\Throwable)
+		{
+		}
+	}
+
+	private function admissionError(array $copy, int $newOwnerId, CBPWorkflowTemplateUser $initiator): ?Error
+	{
+		$locator = ServiceLocator::getInstance();
+		$region = $locator->get(RegionAvailabilityServiceInterface::class);
+		if (!$region instanceof RegionAvailabilityServiceInterface)
+		{
+			return self::transferError();
 		}
 
-		return ErrorMessage::ACCESS_DENIED->getError([], self::ERROR_CODE_ACCESS_DENIED);
+		if (!$region->isAvailable())
+		{
+			return ErrorMessage::UNKNOWN_ERROR->getError([], 'AI_AGENTS_UNAVAILABLE_BY_REGION');
+		}
+
+		$feature = $locator->get(AiAgentsFeature::class);
+		if (!$feature instanceof AiAgentsFeature)
+		{
+			return self::transferError();
+		}
+
+		if (!$feature->isRestartAvailable((int)$copy['ID']))
+		{
+			return $feature->makeUnavailableByTariffError();
+		}
+
+		if (!(new OwnershipTransferAccessService($copy))->canTransfer((int)$initiator->getId()))
+		{
+			return ErrorMessage::ACCESS_DENIED->getError([], self::ERROR_CODE_ACCESS_DENIED);
+		}
+
+		if ($newOwnerId !== (int)$copy['ACTIVATED_BY'] && !$this->isUsableRecipient($newOwnerId))
+		{
+			return ErrorMessage::AI_AGENT_TRANSFER_INVALID_RECIPIENT->getError([], self::ERROR_CODE_INVALID_RECIPIENT);
+		}
+
+		return null;
 	}
 
 	/**
-	 * Takes the writes of a refused transfer back and lets nothing of the rollback itself leave.
-	 *
-	 * A caller is free to run the transfer inside a transaction of its own, and a rollback of a nested
-	 * transaction returns the rows to its savepoint and throws afterwards. That throw is swallowed on
-	 * purpose: what leaves this method has to be the refusal being reported, and answering the throw with
-	 * a second rollback would close the transaction of the caller instead of this one.
+	 * A classification or identity change cannot be followed under the lock discovered before the transaction.
 	 */
-	private static function rollbackQuietly(Connection $connection): void
+	private function lockMatchingInstance(
+		?ManagedAgentInstance $discovered,
+		int $templateId,
+		int $expectedOwnerId,
+	): ManagedAgentInstance|Error|null
+	{
+		if ($this->instanceRepository === null)
+		{
+			return self::transferError();
+		}
+
+		$current = $this->instanceRepository->findByTemplateId($templateId);
+		if ($discovered === null && $current === null)
+		{
+			return null;
+		}
+
+		if ($discovered === null || $current === null || !self::sameInstanceIdentity($discovered, $current))
+		{
+			return SystemAiAgentErrorCode::ConfigurationConflict->createError();
+		}
+
+		$locked = $this->instanceRepository->lockById((int)$current->getId());
+		if ($locked === null || !self::sameInstanceIdentity($discovered, $locked))
+		{
+			return SystemAiAgentErrorCode::ConfigurationConflict->createError();
+		}
+
+		return self::managedAdmissionError($locked, $templateId, $expectedOwnerId) ?? $locked;
+	}
+
+	private static function sameInstanceIdentity(ManagedAgentInstance $first, ManagedAgentInstance $second): bool
+	{
+		return $first->getId() === $second->getId()
+			&& $first->getTemplateId() === $second->getTemplateId()
+			&& $first->getIdentityHash() === $second->getIdentityHash()
+			&& $first->getSystemCode() === $second->getSystemCode()
+			&& $first->getContextNamespace() === $second->getContextNamespace()
+			&& $first->getContextType() === $second->getContextType()
+			&& $first->getContextId() === $second->getContextId();
+	}
+
+	private static function managedAdmissionError(
+		ManagedAgentInstance $instance,
+		int $templateId,
+		int $expectedOwnerId,
+	): ?Error
+	{
+		if (
+			(int)$instance->getId() <= 0
+			|| $instance->getTemplateId() !== $templateId
+			|| $instance->getUserId() !== $expectedOwnerId
+		)
+		{
+			return SystemAiAgentErrorCode::ConfigurationConflict->createError();
+		}
+
+		return $instance->getState() === ManagedAgentInstanceState::Enabled
+			? null
+			: SystemAiAgentErrorCode::OperationConflict->createError();
+	}
+
+	private static function staleError(): Error
+	{
+		return ErrorMessage::TEMPLATE_NOT_FOUND->getError([], self::ERROR_CODE_TEMPLATE_STALE);
+	}
+
+	private static function transferError(): Error
+	{
+		return ErrorMessage::AI_AGENT_TRANSFER_ERROR->getError([], self::ERROR_CODE_TRANSFER_FAILED);
+	}
+
+	/**
+	 * Reports whether rollback returned without throwing. It cannot resolve an attempted commit.
+	 * A thrown rollback is not retried: it may have already rolled back a nested savepoint.
+	 */
+	private static function rollbackQuietly(Connection $connection): bool
 	{
 		try
 		{
 			$connection->rollbackTransaction();
+
+			return true;
 		}
 		catch (\Throwable)
 		{
+			return false;
 		}
 	}
 
@@ -357,24 +688,27 @@ final class OwnershipTransferService
 			return false;
 		}
 
-		$row = UserTable::query()
-			->setSelect(['ID'])
-			->where('ID', $userId)
-			->where('ACTIVE', 'Y')
-			// Rejects a bot and every other technical account in one condition, by the very list the
-			// kernel keeps of them.
-			->where('IS_REAL_USER', 'Y')
-			->setLimit(1)
-			->fetch()
-		;
+		try
+		{
+			if (!Loader::includeModule('intranet'))
+			{
+				return false;
+			}
 
-		if (!is_array($row))
+			$row = UserTable::query()
+				->setSelect(['ID'])
+				->where('ID', $userId)
+				->where('ACTIVE', 'Y')
+				->where('IS_REAL_USER', 'Y')
+				->setLimit(1)
+				->fetch()
+			;
+
+			return is_array($row) && \Bitrix\Intranet\Util::isIntranetUser($userId);
+		}
+		catch (\Throwable)
 		{
 			return false;
 		}
-
-		// An agent belongs to an employee: an extranet participant sees neither the grid nor the agent.
-		// A portal without the intranet module has no employees to tell apart at all.
-		return !Loader::includeModule('intranet') || \Bitrix\Intranet\Util::isIntranetUser($userId);
 	}
 }

@@ -3114,7 +3114,9 @@ class CSaleOrderLoader
 							$price = Sale\PriceMaths::roundPrecision($priceAll / $quantity);
 							$priceone = Sale\PriceMaths::roundPrecision($priceone);
 
-							if(isset($val[GetMessage("CC_BSC1_DISCOUNTS")]) && $val[GetMessage("CC_BSC1_DISCOUNTS")][0]["#"][GetMessage("CC_BSC1_DISCOUNT")][0]["#"][GetMessage("CC_BSC1_SUMM")][0]['#']<>'')
+							$discount = $val[GetMessage("CC_BSC1_DISCOUNTS")][0]["#"][GetMessage("CC_BSC1_DISCOUNT")][0]["#"] ?? null;
+							if (is_array($discount)
+								&& $discount[GetMessage("CC_BSC1_SUMM")][0]['#'] <> '')
 							{
 								if ($priceone != $price)
 									$discountPrice = DoubleVal($priceone - $price);

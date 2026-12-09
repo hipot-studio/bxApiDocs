@@ -169,7 +169,7 @@ class ProjectAnalytics extends Analytics
 			$analyticsEvent->setP3($this->resolveProjectType($isOpened));
 		}
 
-		$analyticsEvent->send();
+		$this->sendEvent($analyticsEvent);
 	}
 
 	/**
@@ -185,7 +185,7 @@ class ProjectAnalytics extends Analytics
 		$analyticsEvent->setP2($this->resolveUserType($userId));
 		$analyticsEvent->setP5($this->formatProjectProperties($properties));
 
-		$analyticsEvent->send();
+		$this->sendEvent($analyticsEvent);
 	}
 
 	public function trackEditSettings(
@@ -197,14 +197,16 @@ class ProjectAnalytics extends Analytics
 		?string $errorCode = null,
 	): void
 	{
-		$this->buildEditSettingsEvent(
+		$analyticsEvent = $this->buildEditSettingsEvent(
 			$groupId,
 			$userId,
 			$wasListsActive,
 			$isListsActive,
 			$isOpened,
 			$errorCode,
-		)->send();
+		);
+
+		$this->sendEvent($analyticsEvent);
 	}
 
 	public function trackAddProjectUser(int $groupId, int $userId, ?string $origin = null): void
@@ -238,7 +240,12 @@ class ProjectAnalytics extends Analytics
 			$analyticsEvent->setP3($origin);
 		}
 
-		$analyticsEvent->send();
+		$this->sendEvent($analyticsEvent);
+	}
+
+	protected function sendEvent(AnalyticsEvent $event): void
+	{
+		$event->send();
 	}
 
 	private function sendConvertEvent(
@@ -251,7 +258,7 @@ class ProjectAnalytics extends Analytics
 	): void
 	{
 		$analyticsEvent = $this->buildBaseEvent($event, $groupId);
-		$analyticsEvent->setType($sourceType === Type::Collab ? 'collab' : 'project');
+		$analyticsEvent->setType('project');
 		$analyticsEvent->setStatus($this->resolveStatus($errorCode));
 		$analyticsEvent->setP2($this->resolveUserType($userId));
 
@@ -260,7 +267,7 @@ class ProjectAnalytics extends Analytics
 			$analyticsEvent->setP3($this->resolveProjectType($isOpened));
 		}
 
-		$analyticsEvent->send();
+		$this->sendEvent($analyticsEvent);
 	}
 
 	private function buildEditSettingsEvent(

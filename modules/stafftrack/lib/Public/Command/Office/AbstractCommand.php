@@ -7,12 +7,17 @@ use Bitrix\Main\Result;
 use Bitrix\StaffTrack\Access\Model\OfficeModel;
 use Bitrix\StaffTrack\Access\OfficeAccessController;
 use Bitrix\StaffTrack\Dictionary\OfficeErrorCode;
+use Bitrix\StaffTrack\Internal\Integration\Intranet\EmployeeEligibility;
+use Bitrix\StaffTrack\Internal\Integration\Intranet\EmployeeStanding;
 use Bitrix\StaffTrack\Internal\Repository\OfficeRepository;
 use Bitrix\StaffTrack\Internal\Service\Office\GeoProviderAddressGeocoder;
 use Bitrix\StaffTrack\Internal\Service\Office\GeoZoneOverlapService;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficeAddress;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficeAddressResolver;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficeChangeNotifier;
+use Bitrix\StaffTrack\Internal\Service\Office\OfficeManagerNotifier;
+use Bitrix\StaffTrack\Internal\Service\Office\OfficeStaffNotifier;
+use Bitrix\StaffTrack\Internal\Service\Office\OfficeWorkDays;
 use Bitrix\StaffTrack\Internal\Service\Office\PhotoService;
 use Bitrix\StaffTrack\Internals\Exception\InvalidDtoException;
 
@@ -33,6 +38,8 @@ abstract class AbstractCommand
 	protected GeoZoneOverlapService $geoZoneOverlapService;
 	protected OfficeChangeNotifier $changeNotifier;
 	protected OfficeAddressResolver $addressResolver;
+	protected OfficeManagerNotifier $officeManagerNotifier;
+	protected OfficeStaffNotifier $staffNotifier;
 
 	public function __construct(protected readonly int $userId)
 	{
@@ -48,6 +55,8 @@ abstract class AbstractCommand
 		$this->geoZoneOverlapService = new GeoZoneOverlapService($this->officeRepository);
 		$this->changeNotifier = new OfficeChangeNotifier();
 		$this->addressResolver = new OfficeAddressResolver(new GeoProviderAddressGeocoder());
+		$this->officeManagerNotifier = new OfficeManagerNotifier();
+		$this->staffNotifier = new OfficeStaffNotifier();
 	}
 
 	/**
@@ -58,8 +67,9 @@ abstract class AbstractCommand
 	 * card is saved, and a second attempt would leave two offices behind or run into its own version.
 	 *
 	 * @param string[] $photoTokens
+	 * @param bool $isRightAsked The command asked the right to edit the office on the row it held.
 	 */
-	protected function attachPhotos(int $officeId, array $photoTokens): Result
+	protected function attachPhotos(int $officeId, array $photoTokens, bool $isRightAsked = false): Result
 	{
 		$result = new Result();
 
@@ -70,7 +80,7 @@ abstract class AbstractCommand
 
 		try
 		{
-			$photoResult = $this->photoService->addPhotos($officeId, $photoTokens, $this->userId);
+			$photoResult = $this->photoService->addPhotos($officeId, $photoTokens, $this->userId, $isRightAsked);
 		}
 		catch (\Throwable $exception)
 		{
@@ -87,6 +97,26 @@ abstract class AbstractCommand
 		}
 
 		return $result;
+	}
+
+	/**
+	 * @param int[] $userIds
+	 */
+	protected function notifyStaffAssigned(int $officeId, string $title, array $userIds): void
+	{
+		if ($userIds === [])
+		{
+			return;
+		}
+
+		try
+		{
+			$this->staffNotifier->notifyAssigned($officeId, $title, $userIds, $this->userId);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->logFailureQuietly(__FUNCTION__, $this->describeThrowable($exception));
+		}
 	}
 
 	/**
@@ -142,6 +172,31 @@ abstract class AbstractCommand
 	}
 
 	/**
+	 * The office manager is held to the rule of the staff: an active employee of the intranet. A refusal is
+	 * an error of the field, and its code tells a dismissed person from an external one.
+	 */
+	protected function checkOfficeManager(int $userId): ?Error
+	{
+		return match ($this->getOfficeManagerStanding($userId))
+		{
+			EmployeeStanding::Eligible => null,
+			EmployeeStanding::Inactive => new Error(
+				'The office manager is not an active employee',
+				OfficeErrorCode::OFFICE_MANAGER_INACTIVE,
+			),
+			EmployeeStanding::External => new Error(
+				'The office manager is an external user',
+				OfficeErrorCode::OFFICE_MANAGER_EXTERNAL,
+			),
+		};
+	}
+
+	protected function getOfficeManagerStanding(int $userId): EmployeeStanding
+	{
+		return (new EmployeeEligibility())->standingOf($userId);
+	}
+
+	/**
 	 * {@see OfficeDto} raises its exceptions with a machine code of the card contract as the message.
 	 */
 	protected function getInvalidDtoError(InvalidDtoException $exception): Error
@@ -190,6 +245,9 @@ abstract class AbstractCommand
 			'ADDRESS' => $address->address,
 			'WORK_TIME_FROM' => $officeDto->workTimeFrom,
 			'WORK_TIME_TO' => $officeDto->workTimeTo,
+			'DESCRIPTION' => $officeDto->description === '' ? null : $officeDto->description,
+			'OFFICE_MANAGER_ID' => $officeDto->officeManagerId > 0 ? $officeDto->officeManagerId : null,
+			'WORK_DAYS' => OfficeWorkDays::toMask($officeDto->getWorkDays() ?? []),
 		];
 	}
 }

@@ -3,13 +3,19 @@
 namespace Bitrix\Bizproc\Internal\Grid\WorkflowTemplates;
 
 use Bitrix\Bizproc\Internal\Config\PilotPublicationFeature;
+use Bitrix\Bizproc\Internal\Diagnostics\TemplateJournal\TemplateJournalGuard;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository;
 use Bitrix\Bizproc\Internal\Service\Pilot\PilotPresence;
+use Bitrix\Bizproc\Internal\Service\Pilot\PilotTemplateSettings;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\TemplateTrackingService;
+use Bitrix\Bizproc\Public\Service\Analytics\EditorLink;
+use Bitrix\Bizproc\Public\Service\Analytics\EntryPoint;
 use Bitrix\Bizproc\UI\UserView;
 use Bitrix\Bizproc\Workflow\Template\Entity\EO_WorkflowTemplate;
 use Bitrix\Bizproc\Workflow\Template\Entity\EO_WorkflowTemplate_Collection;
 use Bitrix\Main\EO_User;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Web\Uri;
 use Bitrix\UI\Buttons\AirButtonStyle;
 use Bitrix\UI\Buttons\Button;
@@ -25,6 +31,9 @@ final class WorkflowTemplateGridHelper
 	public function __construct(
 		private readonly PilotVersionRepository $pilotRepository = new PilotVersionRepository(),
 		private readonly PilotPresence $pilotPresence = new PilotPresence(),
+		private readonly PilotTemplateSettings $settings = new PilotTemplateSettings(),
+		private readonly TemplateJournalGuard $journalGuard = new TemplateJournalGuard(),
+		private readonly TemplateTrackingService $tracking = new TemplateTrackingService(),
 	)
 	{
 	}
@@ -32,6 +41,9 @@ final class WorkflowTemplateGridHelper
 	public function createGridData(EO_WorkflowTemplate_Collection $collection): array
 	{
 		$pilotTemplateIds = $this->findPilotTemplateIds($collection);
+		$commonVersionTemplateIds = $this->findTemplateIdsWithCommonVersion($collection);
+		$isJournalOpen = $this->journalGuard->isOpen();
+		$isTermShown = $isJournalOpen && $this->tracking->isRestricted();
 		$data = [];
 
 		foreach ($collection as $template)
@@ -41,37 +53,75 @@ final class WorkflowTemplateGridHelper
 			/** @var EO_User $creator */
 			$creator = $template->getCreatedUser() ?? $template->getUser();
 			/** @var EO_WorkflowTemplate $template */
+			$trackingTill = $isTermShown ? $this->tracking->getActiveTill((int)$template->getId()) : null;
 			$data[] = [
 				'ID' => $template->getId(),
-				'NAME' => $this->createNameCell($template, isset($pilotTemplateIds[$template->getId()])),
+				'NAME' => $this->createNameCell($template, $trackingTill),
+				'STATUS' => $this->createStatusCell(
+					isset($pilotTemplateIds[$template->getId()]),
+					isset($commonVersionTemplateIds[$template->getId()]),
+				),
 				'ACTIONS' => $this->createActionCell($template),
 				'MODIFIED' => CBPViewHelper::formatDateTime($template->getModified()),
 				'EDITOR' => $editor != null ? $this->createUserCell($editor) : null,
 				'CREATOR' => $creator != null ? $this->createUserCell($creator) : null,
+				'JOURNAL' => $isJournalOpen,
 			];
 		}
 
 		return $data;
 	}
 
-	private function createNameCell(EO_WorkflowTemplate $template, bool $hasPilot): array
+	private function createNameCell(EO_WorkflowTemplate $template, ?int $trackingTill): array
 	{
 		return [
 			'templateId' => $template->getId(),
 			'name' => $template->getName(),
 			'description' => $template->getDescription(),
-			'pilotLabel' => $hasPilot ? $this->createPilotLabel() : null,
+			'trackingLabel' => $trackingTill !== null ? $this->createTrackingLabel($trackingTill) : null,
 		];
 	}
 
 	/**
-	 * The mark of a running pilot. The audience is not shown here: the list tells that the template lives
-	 * in a pilot version, and who it acts on is answered by the editor.
+	 * Whom the template acts for, in words and nothing else. A publication for a chosen audience covers the
+	 * common one instead of standing beside it: the audience is what tells this template from an ordinary
+	 * published one, and who exactly is in it is answered by the editor.
+	 *
+	 * The three states are told apart by their wording alone - no colour, no fill, no badge. Almost every
+	 * row of the list carries one and the same state, and a coloured column would have been the loudest
+	 * thing on the page while saying the least.
 	 */
-	private function createPilotLabel(): string
+	private function createStatusCell(bool $hasPilot, bool $hasCommonVersion): string
+	{
+		if ($hasPilot)
+		{
+			return $this->createStatusText('BIZPROC_TEMPLATE_GRID_STATUS_PILOT');
+		}
+
+		if ($hasCommonVersion)
+		{
+			return $this->createStatusText('BIZPROC_TEMPLATE_GRID_STATUS_PUBLISHED');
+		}
+
+		return $this->createStatusText('BIZPROC_TEMPLATE_GRID_STATUS_NOT_PUBLISHED');
+	}
+
+	private function createStatusText(string $phraseId): string
+	{
+		return (string)Loc::getMessage($phraseId);
+	}
+
+	/**
+	 * The end of the journaling term of the template. A text, not a link: the journal is entered from the menu
+	 * of the row.
+	 */
+	private function createTrackingLabel(int $till): string
 	{
 		$label = new Label\Label([
-			'value' => (string)Loc::getMessage('BIZPROC_TEMPLATE_GRID_PILOT_LABEL'),
+			'value' => (string)Loc::getMessage(
+				'BIZPROC_TEMPLATE_GRID_TRACKING_LABEL',
+				['#DATE#' => CBPViewHelper::formatDateTime(DateTime::createFromTimestamp($till))],
+			),
 			'style' => Label\Style::TINTED,
 			'size' => Label\Size::SM,
 		]);
@@ -95,13 +145,56 @@ final class WorkflowTemplateGridHelper
 			return [];
 		}
 
+		return array_fill_keys(
+			$this->pilotRepository->findTemplateIdsWithPilot($this->templateIdsOf($collection)),
+			true,
+		);
+	}
+
+	/**
+	 * The templates of the whole page having a common version, asked in a single query.
+	 *
+	 * A template written before the feature existed has no revision stored, and its answer here is "the
+	 * common version is there": back then publishing a template was what saving it did. The alternative
+	 * would be to compute the fingerprint of the scheme, hashing the whole activity tree once per row.
+	 *
+	 * The price of that reading is a window: until `MarkStubsWithNoCommonVersionStepper` has walked the
+	 * portal, a template created and never published has no revision either, and this column calls it
+	 * published. `CommonRevisionWriter::hasCommonVersion()` answers such a stub correctly because it pays
+	 * for the hash; here the answer of a whole page must cost one query.
+	 *
+	 * @return array<int, true> keyed by template id
+	 */
+	private function findTemplateIdsWithCommonVersion(EO_WorkflowTemplate_Collection $collection): array
+	{
+		$templateIds = $this->templateIdsOf($collection);
+		$settings = $this->settings->getByTemplateIds($templateIds);
+
+		$found = [];
+		foreach ($templateIds as $templateId)
+		{
+			$revision = $settings[$templateId][PilotTemplateSettings::COMMON_SCHEME_REVISION] ?? null;
+			if ($revision !== '')
+			{
+				$found[$templateId] = true;
+			}
+		}
+
+		return $found;
+	}
+
+	/**
+	 * @return int[]
+	 */
+	private function templateIdsOf(EO_WorkflowTemplate_Collection $collection): array
+	{
 		$templateIds = [];
 		foreach ($collection as $template)
 		{
 			$templateIds[] = (int)$template->getId();
 		}
 
-		return array_fill_keys($this->pilotRepository->findTemplateIdsWithPilot($templateIds), true);
+		return $templateIds;
 	}
 
 	private function createActionCell(EO_WorkflowTemplate $template): string
@@ -112,7 +205,7 @@ final class WorkflowTemplateGridHelper
 			'size' => Size::SMALL,
 			'className' => 'ui-text-underline-none bizproc-template-processes-grid-edit-link',
 			'text' => Loc::getMessage('BIZPROC_TEMPLATE_PROCESSES_CHANGE_BUTTON'),
-			'link' => "/bizprocdesigner/editor/?ID={$template->getId()}",
+			'link' => EditorLink::url(EntryPoint::Templates, ['ID' => $template->getId()]),
 			'air' => true,
 			'style' => AirButtonStyle::FILLED,
 			'target' => LinkTarget::LINK_TARGET_BLANK,

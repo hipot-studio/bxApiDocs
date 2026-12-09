@@ -10,18 +10,23 @@ use Bitrix\Bizproc\Public\Entity\Trigger\Section;
 final class Configurator implements \Bitrix\Main\Type\Contract\Arrayable
 {
 	public const SECTION_ARRAY_KEY = 'section';
+	public const SECTIONS_ARRAY_KEY = 'sections';
 	public const DOCUMENT_TYPE_ARRAY_KEY = 'documentComplexType';
 	public const ACTIVITY_TYPE_KEY = 'activityType';
 	public const PROPERTIES_MAP_KEY = 'propertiesMap';
 
 	protected array $propertiesMap = [];
 
+	protected array $sections = [];
+
 	public function __construct(
 		protected string $activityType = '',
 		protected ?DocumentComplexType $documentComplexType = null,
-		protected ?Section $section = null,
+		?Section $section = null,
 	)
-	{}
+	{
+		$this->setSection($section);
+	}
 
 	public function setPropertiesMap(array $map): Configurator
 	{
@@ -88,23 +93,37 @@ final class Configurator implements \Bitrix\Main\Type\Contract\Arrayable
 		return null;
 	}
 
+	public function getSections(): array
+	{
+		return $this->sections;
+	}
+
+	public function setSections(Section ...$sections): Configurator
+	{
+		$this->sections = array_values($sections);
+
+		return $this;
+	}
+
 	public function getSection(): ?Section
 	{
-		return $this->section;
+		return $this->sections[0] ?? null;
 	}
 
 	public function setSection(?Section $section): Configurator
 	{
-		$this->section = $section;
-
-		return $this;
+		return $section === null ? $this->setSections() : $this->setSections($section);
 	}
 
 	public function toArray(): array
 	{
 		return [
 			self::DOCUMENT_TYPE_ARRAY_KEY => $this->documentComplexType?->toArray(),
-			self::SECTION_ARRAY_KEY => $this->section?->toArray(),
+			self::SECTION_ARRAY_KEY => $this->getSection()?->toArray(),
+			self::SECTIONS_ARRAY_KEY => array_map(
+				static fn(Section $section): array => $section->toArray(),
+				$this->sections,
+			),
 			self::ACTIVITY_TYPE_KEY => $this->activityType,
 			self::PROPERTIES_MAP_KEY => $this->propertiesMap,
 		];

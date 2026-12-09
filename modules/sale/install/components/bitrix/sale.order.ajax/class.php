@@ -939,22 +939,14 @@ class SaleOrderAjax extends \CBitrixComponent
 
 			if (empty($curVal))
 			{
-				// getting default value for all properties except LOCATION
-				// (LOCATION - just for first load or person type change or new profile)
-				if ($property['TYPE'] !== 'LOCATION' || !$willUseProfile)
-				{
-					global $USER;
+				global $USER;
 
-					if ($shouldUseProfile && $USER->IsAuthorized())
-					{
-						$curVal = $this->getValueFromCUser($property);
-					}
-
-					if (empty($curVal) && !empty($property['DEFAULT_VALUE']))
-					{
-						$curVal = $property['DEFAULT_VALUE'];
-					}
-				}
+				$curVal = $this->getEmptyPropertyFallbackValue(
+					$property,
+					$curVal,
+					$shouldUseProfile && $USER->IsAuthorized(),
+					$willUseProfile
+				);
 			}
 
 			if ($property['TYPE'] === 'LOCATION')
@@ -1020,6 +1012,38 @@ class SaleOrderAjax extends \CBitrixComponent
 				}
 			}
 		}
+	}
+
+	/**
+	 * Returns a value for an order property that has no value from the request, profile or GeoIP.
+	 * A LOCATION property filled from a profile is not taken from the user data,
+	 * but still gets the default value of the property.
+	 *
+	 * @param array $property
+	 * @param mixed $value Current empty value of the property.
+	 * @param bool $canUseUserData
+	 * @param bool $willUseProfile
+	 *
+	 * @return mixed
+	 */
+	private function getEmptyPropertyFallbackValue(
+		array $property,
+		mixed $value,
+		bool $canUseUserData,
+		bool $willUseProfile
+	): mixed
+	{
+		if ($canUseUserData && ($property['TYPE'] !== 'LOCATION' || !$willUseProfile))
+		{
+			$value = $this->getValueFromCUser($property);
+		}
+
+		if (empty($value) && !empty($property['DEFAULT_VALUE']))
+		{
+			$value = $property['DEFAULT_VALUE'];
+		}
+
+		return $value;
 	}
 
 	/**

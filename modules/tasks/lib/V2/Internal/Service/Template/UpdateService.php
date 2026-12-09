@@ -169,8 +169,8 @@ class UpdateService
 			return false;
 		}
 
-		return (Options::validate($paramsBefore ?? [])['DEADLINE_TYPE'] ?? null)
-			!== (Options::validate($paramsAfter ?? [])['DEADLINE_TYPE'] ?? null)
+		return (Options::normalize($paramsBefore ?? [])['DEADLINE_TYPE'] ?? null)
+			!== (Options::normalize($paramsAfter ?? [])['DEADLINE_TYPE'] ?? null)
 		;
 	}
 
@@ -486,8 +486,8 @@ class UpdateService
 			unset($before[$key], $after[$key]);
 		}
 
-		$before = Options::validate($before);
-		$after = Options::validate($after);
+		$before = Options::normalize($before);
+		$after = Options::normalize($after);
 
 		foreach ($ignoredKeys as $key)
 		{

@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Controller;
 
+use Bitrix\Bizproc\BaseType;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Script\Entity\ScriptTable;
 use Bitrix\Bizproc\Script\Queue;
@@ -220,7 +221,7 @@ class Script extends Base
 			];
 		}
 
-		if ($userId !== $queue->getStartedBy() && !Manager::canUserStartScript($queue->getScriptId(), $userId))
+		if (!Manager::canUserManageQueue($queue, $userId))
 		{
 			return [
 				'error' => Loc::getMessage('BIZPROC_CONTROLLER_SCRIPT_CANT_TERMINATE')
@@ -250,7 +251,7 @@ class Script extends Base
 			];
 		}
 
-		if ($userId !== $queue->getStartedBy() && !Manager::canUserStartScript($queue->getScriptId(), $userId))
+		if (!Manager::canUserManageQueue($queue, $userId))
 		{
 			return [
 				'error' => Loc::getMessage('BIZPROC_CONTROLLER_SCRIPT_CANT_START')
@@ -278,7 +279,7 @@ class Script extends Base
 			];
 		}
 
-		if ($userId !== $queue->getStartedBy() && !Manager::canUserStartScript($queue->getScriptId(), $userId))
+		if (!Manager::canUserManageQueue($queue, $userId))
 		{
 			return [
 				'error' => Loc::getMessage('BIZPROC_CONTROLLER_SCRIPT_CANT_DELETE_QUEUE')
@@ -302,6 +303,11 @@ class Script extends Base
 				$parameter['Default'] = \CBPHelper::UsersArrayToString(
 					$parameter['Default'], [], $documentType
 				);
+			}
+			elseif (self::hasTimeZoneSelector($parameters, $id, $parameter))
+			{
+				$parameter['Settings'] = (array)($parameter['Settings'] ?? []);
+				$parameter['Settings']['timezones'] = BaseType\Datetime::getZones();
 			}
 
 			$result[] = $parameter;
@@ -355,6 +361,56 @@ class Script extends Base
 			}
 		}
 
+		foreach ($templateParameters as $paramId => $parameter)
+		{
+			if (!self::hasTimeZoneSelector($templateParameters, $paramId, $parameter))
+			{
+				continue;
+			}
+
+			$timeZoneKey = 'tz_' . $paramId;
+			$postedTimeZone = $this->request->getPost($timeZoneKey);
+			if (!array_key_exists($timeZoneKey, $parameters) && $postedTimeZone !== null)
+			{
+				$parameters[$timeZoneKey] = $postedTimeZone;
+			}
+			if (array_key_exists($timeZoneKey, $parameters))
+			{
+				$parameters[$timeZoneKey] = self::filterTimeZones($parameters[$timeZoneKey]);
+			}
+		}
+
 		return $parameters;
+	}
+
+	/**
+	 * A date-time parameter gets the time zone field tz_<parameter>,
+	 * unless the template declares a parameter with the same name.
+	 */
+	private static function hasTimeZoneSelector(array $templateParameters, $paramId, array $parameter): bool
+	{
+		return
+			FieldType::normalizeProperty($parameter)['Type'] === FieldType::DATETIME
+			&& !array_key_exists('tz_' . $paramId, $templateParameters)
+		;
+	}
+
+	/**
+	 * Replaces identifiers missing from the offered zones with the server time:
+	 * an unknown identifier would fail the parameter parsing with an exception.
+	 *
+	 * @param mixed $timeZones
+	 * @return string|string[]
+	 */
+	private static function filterTimeZones($timeZones)
+	{
+		static $allowed = null;
+		$allowed ??= array_column(BaseType\Datetime::getZones(), 'value');
+
+		$filter = static fn($zone): string =>
+			is_string($zone) && in_array($zone, $allowed, true) ? $zone : ''
+		;
+
+		return is_array($timeZones) ? array_map($filter, $timeZones) : $filter($timeZones);
 	}
 }

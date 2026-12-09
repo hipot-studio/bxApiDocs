@@ -6,9 +6,10 @@ namespace Bitrix\Disk\Document\Vibeoffice\Box;
 
 use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Document\BitrixHandler;
+use Bitrix\Disk\Document\Vibeoffice\Feature;
 use Bitrix\Disk\Document\OnlyOffice\OnlyOfficeHandler;
-use Bitrix\Disk\Internal\Enum\CustomServerTypes;
 use Bitrix\Main\Application;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\SystemException;
@@ -33,15 +34,50 @@ final class CloudDocumentsSelection
 
 		return [
 			'service' => ($values[self::SERVICE] ?? '') !== '' ? $values[self::SERVICE] : BitrixHandler::getCode(),
-			'custom' => $custom === '' ? null : (CustomServerTypes::tryFrom($custom)?->value),
-			'enabled' => $values[self::ENABLED] ?? 'N',
+			'custom' => $custom === '' ? null : $custom,
+			'enabled' => $values[self::ENABLED] ?? '',
 		];
+	}
+
+	/** The same choice from the option cache of this process: a cheap pre-check before a background attempt. */
+	public static function readCached(): array
+	{
+		$value = static fn (string $name): string => (string)(Option::getRealValue('disk', $name, '') ?? '');
+		$service = $value(self::SERVICE);
+		$custom = $value(Configuration::OPTION_DEFAULT_VIEWER_CUSTOM_CONFIG_TYPE);
+
+		return [
+			'service' => $service !== '' ? $service : BitrixHandler::getCode(),
+			'custom' => $custom === '' ? null : $custom,
+			'enabled' => $value(self::ENABLED),
+		];
+	}
+
+	public static function getLegacyVibeofficeSwitch(): ?bool
+	{
+		$value = self::readOptions([Feature::LEGACY_OPTION])[Feature::LEGACY_OPTION] ?? null;
+		return $value === null ? null : $value === 'Y';
 	}
 
 	/** @param array{service: string, custom: ?string, enabled: string} $selection */
 	public static function isCloudDocuments(array $selection): bool
 	{
 		return $selection['service'] === OnlyOfficeHandler::getCode() && $selection['custom'] === null
+			&& $selection['enabled'] === 'Y';
+	}
+
+	/** An absent documents option can follow a reinstall. An explicit refusal always wins. */
+	public static function allowsAutoConnect(array $selection): bool
+	{
+		return $selection['custom'] === null && in_array($selection['enabled'], ['Y', ''], true)
+			&& in_array($selection['service'], [OnlyOfficeHandler::getCode(), BitrixHandler::getCode()], true);
+	}
+
+	/** @param array{service: string, custom: ?string, enabled: string} $selection */
+	public static function isBuiltInWithDocuments(array $selection): bool
+	{
+		return $selection['service'] === BitrixHandler::getCode()
+			&& ($selection['custom'] === null || $selection['custom'] === '')
 			&& $selection['enabled'] === 'Y';
 	}
 

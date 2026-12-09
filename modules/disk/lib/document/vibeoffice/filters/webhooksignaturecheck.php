@@ -28,6 +28,13 @@ class WebhookSignatureCheck extends ActionFilter\Base
 	public const HEADER_DELIVERY = 'X-VO-Delivery';
 	public const HEADER_TIMESTAMP = 'X-VO-Timestamp';
 	public const HEADER_SIGNATURE = 'X-VO-Signature';
+	public const HEADER_REFUSAL = 'X-VO-Refusal';
+
+	public const REFUSAL_EMPTY_SECRET = 'empty_secret';
+	public const REFUSAL_BAD_HEADERS = 'bad_headers';
+	public const REFUSAL_TIMESTAMP = 'timestamp';
+	public const REFUSAL_VERSION_REJECTED = 'version_rejected';
+	public const REFUSAL_BAD_SIGNATURE = 'bad_signature';
 
 	private const SIGNATURE_PREFIX = 'v1=';
 
@@ -62,7 +69,7 @@ class WebhookSignatureCheck extends ActionFilter\Base
 		if ($this->secret === ''
 			&& !isset($headers[strtolower(DepartingWindow::KEY_ID_HEADER)], $headers[strtolower(DepartingWindow::PROOF_HEADER)]))
 		{
-			return $this->deny('Vibeoffice webhook is not configured (empty webhook secret).');
+			return $this->deny('Vibeoffice webhook is not configured (empty webhook secret).', self::REFUSAL_EMPTY_SECRET);
 		}
 
 		try
@@ -75,19 +82,19 @@ class WebhookSignatureCheck extends ActionFilter\Base
 		}
 		catch (\UnexpectedValueException)
 		{
-			return $this->deny('Ambiguous webhook signature headers.');
+			return $this->deny('Ambiguous webhook signature headers.', self::REFUSAL_BAD_HEADERS);
 		}
 		$timestamp = (int)$timestampValue;
 		$now = $this->now();
 
 		if ($timestamp <= 0 || $signature === null)
 		{
-			return $this->deny('Missing webhook signature headers.');
+			return $this->deny('Missing webhook signature headers.', self::REFUSAL_BAD_HEADERS);
 		}
 
 		if (abs($now - $timestamp) > self::MAX_SKEW)
 		{
-			return $this->deny('Webhook timestamp is out of the allowed window.');
+			return $this->deny('Webhook timestamp is out of the allowed window.', self::REFUSAL_TIMESTAMP);
 		}
 
 		// Signature is computed over the RAW body BEFORE any parsing/re-encoding.
@@ -99,7 +106,7 @@ class WebhookSignatureCheck extends ActionFilter\Base
 			if ($timestampValue === null || $eventValue === null || $deliveryValue === null
 				|| !SignatureV2::validMetadata($timestampValue, $eventValue, $deliveryValue, $ack))
 			{
-				return $this->deny('Invalid webhook metadata.');
+				return $this->deny('Invalid webhook metadata.', self::REFUSAL_BAD_HEADERS);
 			}
 			$sign = static fn(string $key): string => SignatureV2::sign(
 				$key, $timestampValue, $eventValue, $deliveryValue, $ack, $rawBody,
@@ -112,7 +119,7 @@ class WebhookSignatureCheck extends ActionFilter\Base
 		}
 		else
 		{
-			return $this->deny('Unsupported webhook signature version.');
+			return $this->deny('Unsupported webhook signature version.', self::REFUSAL_BAD_HEADERS);
 		}
 		$sources = [];
 		$signatureMatched = false;
@@ -146,7 +153,7 @@ class WebhookSignatureCheck extends ActionFilter\Base
 				}
 				catch (\UnexpectedValueException)
 				{
-					return $this->deny('Ambiguous webhook confirmation header.');
+					return $this->deny('Ambiguous webhook confirmation header.', self::REFUSAL_BAD_HEADERS);
 				}
 				$deliveryId = self::deliveryId($deliveryValue);
 				if ($keyId !== null && $proof !== null && $deliveryId !== null && (string)$timestamp === $timestampValue
@@ -164,7 +171,7 @@ class WebhookSignatureCheck extends ActionFilter\Base
 		}
 		catch (SignatureVersionRejected)
 		{
-			return $this->deny('This webhook signature version is no longer accepted.');
+			return $this->deny('This webhook signature version is no longer accepted.', self::REFUSAL_VERSION_REJECTED);
 		}
 		catch (\Throwable $exception)
 		{
@@ -186,12 +193,12 @@ class WebhookSignatureCheck extends ActionFilter\Base
 		{
 			if ($this->secret === '')
 			{
-				return $this->deny('Vibeoffice webhook is not configured (empty webhook secret).');
+				return $this->deny('Vibeoffice webhook is not configured (empty webhook secret).', self::REFUSAL_EMPTY_SECRET);
 			}
 
-			return $this->deny($signatureMatched
-				? 'This webhook signature version is no longer accepted.'
-				: 'Invalid webhook signature.'
+			return $this->deny(
+				$signatureMatched ? 'This webhook signature version is no longer accepted.' : 'Invalid webhook signature.',
+				$signatureMatched ? self::REFUSAL_VERSION_REJECTED : self::REFUSAL_BAD_SIGNATURE,
 			);
 		}
 		VerifiedWebhookRequest::publish($request, new VerifiedWebhookRequest(
@@ -291,9 +298,10 @@ class WebhookSignatureCheck extends ActionFilter\Base
 		return self::SIGNATURE_PREFIX . hash_hmac('sha256', $canonical, $secret);
 	}
 
-	private function deny(string $message): EventResult
+	private function deny(string $message, string $refusal): EventResult
 	{
 		Context::getCurrent()->getResponse()->setStatus('401 Unauthorized');
+		Context::getCurrent()->getResponse()->getHeaders()->set(self::HEADER_REFUSAL, $refusal);
 		$this->addError(new Error($message, 'bad_signature'));
 
 		return new EventResult(EventResult::ERROR, null, null, $this);

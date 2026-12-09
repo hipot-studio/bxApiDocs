@@ -5,6 +5,7 @@ use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\Service\Document\DocumentEntityChecker;
 use Bitrix\Bizproc\Public\Entity\Document\DocumentComplexId;
 use Bitrix\Bizproc\Public\Entity\Document\DocumentService\DocumentNameAndUrlDto;
+use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 
 class CBPDocumentService extends CBPRuntimeService
 {
@@ -15,8 +16,11 @@ class CBPDocumentService extends CBPRuntimeService
 	private $documentTypesCache = [];
 	private $documentFieldsCache = [];
 	private $typesMapCache = [];
+	private ?string $lastAddDocumentFieldError = null;
 
 	private $tzFlag;
+
+	private ?TemplateAccessService $templateAccess = null;
 
 	public function getEntityName($moduleId, $entity)
 	{
@@ -62,6 +66,20 @@ class CBPDocumentService extends CBPRuntimeService
 		}
 
 		return null;
+	}
+
+	public function invalidateDocumentCache(array $complexDocumentId): void
+	{
+		[$moduleId, $entity, $documentId] = CBPHelper::ParseDocumentId($complexDocumentId);
+		$key = $moduleId . '@' . $entity . '@' . $documentId;
+		$prefix = $key . '@';
+		foreach (array_keys($this->arDocumentsCache) as $cachedKey)
+		{
+			if ($cachedKey === $key || str_starts_with($cachedKey, $prefix))
+			{
+				unset($this->arDocumentsCache[$cachedKey]);
+			}
+		}
 	}
 
 	public function isDocumentExists(array $parameterDocumentId): bool
@@ -138,15 +156,45 @@ class CBPDocumentService extends CBPRuntimeService
 		return null;
 	}
 
-	public function publishDocument($parameterDocumentId)
+	public static function createDocumentOperationContext(CBPWorkflow $workflow): array
+	{
+		$context = ['workflowId' => null, 'templateName' => null, 'initiatorId' => null];
+		try
+		{
+			$context['workflowId'] = $workflow->getInstanceId() ?: null;
+			$context['initiatorId'] = $workflow->getStartedBy();
+			$templateId = $workflow->getTemplateId();
+			if ($templateId > 0)
+			{
+				$template = Bizproc\Workflow\Template\Entity\WorkflowTemplateTable::query()
+					->setSelect(['NAME'])
+					->where('ID', $templateId)
+					->setLimit(1)
+					->fetch()
+				;
+				$context['templateName'] = ($template['NAME'] ?? null) ?: null;
+			}
+		}
+		catch (\Throwable)
+		{
+		}
+
+		return $context;
+	}
+
+	public function publishDocument($parameterDocumentId, ?array $executionContext = null)
 	{
 		[$moduleId, $entity, $documentId] = CBPHelper::ParseDocumentId($parameterDocumentId);
 
 		$this->clearCache();
 
-		if ($this->isCallable($moduleId, $entity, 'PublishDocument'))
+		$method = $executionContext && $this->isCallable($moduleId, $entity, 'publishDocumentWithContext')
+			? 'publishDocumentWithContext' : 'PublishDocument';
+		if ($this->isCallable($moduleId, $entity, $method))
 		{
-			$newId = $this->call($entity, 'PublishDocument', $documentId);
+			$newId = $method === 'publishDocumentWithContext'
+				? $this->call($entity, $method, $documentId, $executionContext)
+				: $this->call($entity, $method, $documentId);
 			if ($newId)
 			{
 				$newId = [$moduleId, $entity, $newId];
@@ -158,15 +206,19 @@ class CBPDocumentService extends CBPRuntimeService
 		return false;
 	}
 
-	public function unpublishDocument($parameterDocumentId)
+	public function unpublishDocument($parameterDocumentId, ?array $executionContext = null)
 	{
 		[$moduleId, $entity, $documentId] = CBPHelper::ParseDocumentId($parameterDocumentId);
 
 		$this->clearCache();
 
-		if ($this->isCallable($moduleId, $entity, 'UnpublishDocument'))
+		$method = $executionContext && $this->isCallable($moduleId, $entity, 'unpublishDocumentWithContext')
+			? 'unpublishDocumentWithContext' : 'UnpublishDocument';
+		if ($this->isCallable($moduleId, $entity, $method))
 		{
-			return $this->call($entity, 'UnpublishDocument', $documentId);
+			return $method === 'unpublishDocumentWithContext'
+				? $this->call($entity, $method, $documentId, $executionContext)
+				: $this->call($entity, $method, $documentId);
 		}
 
 		return false;
@@ -229,18 +281,116 @@ class CBPDocumentService extends CBPRuntimeService
 	public function subscribeOnUnlockDocument($parameterDocumentId, $workflowId,  $eventName)
 	{
 		[$moduleId, $entity, $documentId] = CBPHelper::ParseDocumentId($parameterDocumentId);
-		RegisterModuleDependences($moduleId, $entity."_OnUnlockDocument", "bizproc", "CBPDocumentService", "OnUnlockDocument", 100, "", array($workflowId,  $eventName));
+		$arguments = static::getUnlockSubscriptionArguments($workflowId, $eventName, $documentId);
+		if ($arguments === null)
+		{
+			// Arguments do not fit the handler storage: subscribe without the document id, woken by any unlock.
+			RegisterModuleDependences($moduleId, $entity."_OnUnlockDocument", "bizproc", "CBPDocumentService", "OnUnlockDocument", 100, "", array($workflowId,  $eventName));
+
+			return;
+		}
+
+		RegisterModuleDependences(
+			$moduleId,
+			$entity . '_OnUnlockDocument',
+			'bizproc',
+			'CBPDocumentService',
+			'onUnlockSubscribedDocument',
+			100,
+			'',
+			$arguments
+		);
 	}
 
 	public function unsubscribeOnUnlockDocument($parameterDocumentId, $workflowId, $eventName)
 	{
 		[$moduleId, $entity, $documentId] = CBPHelper::ParseDocumentId($parameterDocumentId);
+		$arguments = static::getUnlockSubscriptionArguments($workflowId, $eventName, $documentId);
+		if ($arguments !== null)
+		{
+			UnRegisterModuleDependences(
+				$moduleId,
+				$entity . '_OnUnlockDocument',
+				'bizproc',
+				'CBPDocumentService',
+				'onUnlockSubscribedDocument',
+				'',
+				$arguments
+			);
+		}
+		// Subscriptions without the document id: made before the filtering or with too long arguments.
 		UnRegisterModuleDependences($moduleId, $entity."_OnUnlockDocument", "bizproc", "CBPDocumentService", "OnUnlockDocument", "", array($workflowId,  $eventName));
+	}
+
+	/**
+	 * The event name already defines the module and the entity, so the subscription keeps only the document id.
+	 * Returns null when the serialized arguments exceed b_module_to_module.TO_METHOD_ARG (varchar 255).
+	 */
+	private static function getUnlockSubscriptionArguments($workflowId, $eventName, $documentId): ?array
+	{
+		$arguments = [$workflowId, $eventName, (string)$documentId];
+
+		return strlen(serialize($arguments)) <= 255 ? $arguments : null;
+	}
+
+	public static function onUnlockSubscribedDocument($workflowId, $eventName, $subscribedDocumentId, ...$eventParameters)
+	{
+		// Modules pass the unlocked document id as one array argument, webdav as three separate arguments.
+		$unlockedDocumentId = is_array($eventParameters[0] ?? null) ? $eventParameters[0] : $eventParameters;
+
+		if (
+			isset($unlockedDocumentId[2])
+			&& is_scalar($unlockedDocumentId[2])
+			&& (string)$unlockedDocumentId[2] !== (string)$subscribedDocumentId
+		)
+		{
+			return;
+		}
+
+		static::onUnlockDocument($workflowId, $eventName, $unlockedDocumentId);
 	}
 
 	public static function onUnlockDocument($workflowId, $eventName, $documentId = [])
 	{
-		CBPRuntime::SendExternalEvent($workflowId, $eventName, []);
+		global $BX_MODULE_EVENT_LAST;
+		$lastEvent = $BX_MODULE_EVENT_LAST;
+
+		try
+		{
+			CBPRuntime::SendExternalEvent($workflowId, $eventName, []);
+		}
+		catch (Exception $e)
+		{
+			$isMissingWorkflow =
+				$e instanceof Bizproc\Exception\EmptyWorkflowInstanceException
+				|| $e->getCode() === CBPRuntime::EXCEPTION_CODE_INSTANCE_NOT_FOUND
+			;
+			if (!$isMissingWorkflow)
+			{
+				throw $e;
+			}
+
+			// A workflow terminated while waiting for the lock leaves its subscription behind.
+			// The fired event names it: $documentId may belong to another module (lists fires the iblock event too).
+			if (
+				is_array($lastEvent)
+				&& $lastEvent['TO_MODULE_ID'] == 'bizproc'
+				&& $lastEvent['TO_CLASS'] == 'CBPDocumentService'
+				&& is_array($lastEvent['TO_METHOD_ARG'])
+				&& $lastEvent['TO_METHOD_ARG'][0] == $workflowId
+			)
+			{
+				UnRegisterModuleDependences(
+					$lastEvent['FROM_MODULE_ID'],
+					$lastEvent['MESSAGE_ID'],
+					'bizproc',
+					'CBPDocumentService',
+					$lastEvent['TO_METHOD'],
+					'',
+					$lastEvent['TO_METHOD_ARG']
+				);
+			}
+		}
 	}
 
 	public function getBizprocEditorUrl($parameterDocumentType): ?string
@@ -356,21 +506,53 @@ class CBPDocumentService extends CBPRuntimeService
 
 	public function addDocumentField($parameterDocumentType, $arFields)
 	{
+		$this->lastAddDocumentFieldError = null;
+
 		[$moduleId, $entity, $documentType] = CBPHelper::ParseDocumentId($parameterDocumentType);
 
 		if ($this->isCallable($moduleId, $entity, 'AddDocumentField'))
 		{
-			$result = $this->call($entity, 'AddDocumentField', $documentType, $arFields);
+			$fields = $arFields;
+			$result = $this->callArray($entity, 'AddDocumentField', [$documentType, &$fields]);
 			if ($result)
 			{
 				$k = $moduleId."@".$entity."@".$documentType;
 				unset($this->documentFieldsCache[$k]);
+			}
+			else
+			{
+				$this->lastAddDocumentFieldError = $this->getAddDocumentFieldError($moduleId, $entity, $fields);
 			}
 
 			return $result;
 		}
 
 		return false;
+	}
+
+	public function getLastAddDocumentFieldError(): ?string
+	{
+		return $this->lastAddDocumentFieldError;
+	}
+
+	private function getAddDocumentFieldError(string $moduleId, string $entity, array $fields): ?string
+	{
+		$error = $fields['ERROR'] ?? null;
+		if (is_string($error) && $error !== '')
+		{
+			return $error;
+		}
+
+		if ($this->isCallable($moduleId, $entity, 'GetLastAddDocumentFieldError'))
+		{
+			$error = $this->call($entity, 'GetLastAddDocumentFieldError');
+			if (is_string($error) && $error !== '')
+			{
+				return $error;
+			}
+		}
+
+		return null;
 	}
 
 	public function updateDocumentField($parameterDocumentType, $arFields)
@@ -559,21 +741,20 @@ $objectName.GetFieldInputControlInternal = function(type, value, name, func, als
 	if (typeof name != "object")
 		name = {'Field' : name, 'Form' : null};
 
-	BX.ajax.post(
-		'/bitrix/tools/bizproc_get_field.php',
-		{
-			'DocumentType' : $documentTypeString,
-			'Field' : name,
-			'Value' : value,
-			'Type' : type,
-			'Als' : als ? 1 : 0,
-			'rnd' : Math.random(),
-			'Mode' : mode,
-			'Func' : subtypeFunctionName,
-			'sessid' : '$bitrixSessId'
-		},
-		func
-	);
+	var data = {
+		'DocumentType' : $documentTypeString,
+		'Field' : name,
+		'Value' : value,
+		'Type' : type,
+		'Als' : als ? 1 : 0,
+		'rnd' : Math.random(),
+		'Mode' : mode,
+		'Func' : subtypeFunctionName,
+		'sessid' : '$bitrixSessId'
+	};
+	data = BX.Reflection.getClass('BX.Bizproc.EditorTemplateContext')?.appendTo(data) ?? data;
+
+	BX.ajax.post('/bitrix/tools/bizproc_get_field.php', data, func);
 }
 
 $objectName.GetFieldValueByTagName = function(tag, name, form)
@@ -743,6 +924,8 @@ $objectName.GetFieldInputValue = function(type, name, func)
 		for (var v in ar)
 			s[v] = ar[v];
 	}
+
+	s = BX.Reflection.getClass('BX.Bizproc.EditorTemplateContext')?.appendTo(s) ?? s;
 
 	BX.ajax.post('/bitrix/tools/bizproc_set_field.php', s, function(v){v = $objectName._PrepareResponse(v); func(v);});
 }
@@ -1594,12 +1777,82 @@ EOS;
 	{
 		[$moduleId, $entity, $documentType] = CBPHelper::ParseDocumentId($parameterDocumentType);
 
+		$templateAnswer = $this->answerByWorkflowTemplate(
+			(int)$operation,
+			(int)$userId,
+			[$moduleId, $entity, $documentType],
+			is_array($arParameters) ? $arParameters : [],
+		);
+		if ($templateAnswer !== null)
+		{
+			return $templateAnswer;
+		}
+
 		if ($this->isCallable($moduleId, $entity, 'CanUserOperateDocumentType'))
 		{
 			return $this->call($entity, 'CanUserOperateDocumentType', $operation, $userId, $documentType, $arParameters);
 		}
 
 		return false;
+	}
+
+	/**
+	 * Authoring of a Nodes template is answered by the right on that template, whatever document type its
+	 * nodes are bound to; viewing is only widened by it, except for the editor itself. Null leaves the question
+	 * to the document module.
+	 */
+	private function answerByWorkflowTemplate(int $operation, int $userId, array $documentType, array $parameters): ?bool
+	{
+		$editorTemplateId = (int)($parameters['EditorTemplateId'] ?? 0);
+		if ($operation === CBPCanUserOperateOperation::ViewWorkflow && $editorTemplateId > 0)
+		{
+			return $this->answerEditorView($editorTemplateId, $userId, $documentType);
+		}
+
+		$templateId = (int)($parameters['WorkflowTemplateId'] ?? 0);
+		if ($templateId <= 0)
+		{
+			return null;
+		}
+
+		if ($operation === CBPCanUserOperateOperation::ViewWorkflow)
+		{
+			return $this->templateAccess()->canEditNodeSettings($templateId, $documentType, $userId) ?: null;
+		}
+
+		if (
+			$operation !== CBPCanUserOperateOperation::CreateWorkflow
+			&& $operation !== CBPCanUserOperateOperation::CreateAutomation
+		)
+		{
+			return null;
+		}
+
+		$activityType = (string)($parameters['ActivityType'] ?? '');
+
+		return $activityType !== ''
+			? $this->templateAccess()->canEditActivityNodeSettings($templateId, $activityType, $documentType, $userId)
+			: $this->templateAccess()->canEditNodeSettings($templateId, $documentType, $userId)
+		;
+	}
+
+	/**
+	 * The editor of a Nodes template sees fields by the right on that template; lacking it, it sees nothing.
+	 */
+	private function answerEditorView(int $templateId, int $userId, array $documentType): ?bool
+	{
+		$templateAccess = $this->templateAccess();
+		if ($templateAccess->canEditNodeSettings($templateId, $documentType, $userId) === true)
+		{
+			return true;
+		}
+
+		return $templateAccess->canEditNodesTemplate($templateId, $userId) === false ? false : null;
+	}
+
+	protected function templateAccess(): TemplateAccessService
+	{
+		return $this->templateAccess ??= new TemplateAccessService();
 	}
 
 	public function getUserGroups(array $parameterDocumentType, array $parameterDocumentId, int $userId)
@@ -1612,6 +1865,12 @@ EOS;
 		}
 
 		return null;
+	}
+
+	/** For a caller that knows a document may have changed behind the service, e.g. by another activity. */
+	public function resetDocumentCache(): void
+	{
+		$this->clearCache();
 	}
 
 	private function clearCache()

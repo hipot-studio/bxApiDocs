@@ -134,6 +134,7 @@ final class SavedDocumentWriter implements SavedDocumentWriterInterface
 		{
 			return $this->failure(
 				'Could not download the saved document.', 'download_failed', $delivery, 'download', 'download_failed',
+				static fn(): array => SavedFileDownloader::failureDiagnostic($download),
 			);
 		}
 		$tmp = (string)$download->getData()['file'];

@@ -3,6 +3,7 @@ namespace Bitrix\Landing\PublicAction;
 
 use \Bitrix\Landing\PublicActionResult;
 use \Bitrix\Landing\Chat\Chat as ChatCore;
+use \Bitrix\Main\Localization\Loc;
 
 class Chat
 {
@@ -38,9 +39,19 @@ class Chat
 		static $internal = true;
 
 		$result = new PublicActionResult();
-		$result->setResult(
-			ChatCore::joinChat(intval($internalId))
-		);
+		$chatId = ChatCore::joinChat(intval($internalId));
+		if (!$chatId)
+		{
+			$error = new \Bitrix\Landing\Error;
+			$error->addError(
+				'ACCESS_DENIED',
+				Loc::getMessage('LANDING_ACCESS_DENIED2')
+			);
+			$result->setError($error);
+
+			return $result;
+		}
+		$result->setResult($chatId);
 
 		return $result;
 	}

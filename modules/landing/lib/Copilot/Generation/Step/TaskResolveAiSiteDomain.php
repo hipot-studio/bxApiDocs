@@ -8,6 +8,8 @@ use Bitrix\Landing\AI\SiteBuilder\Domain\AiSiteDomainPicker;
 use Bitrix\Landing\AI\SiteBuilder\Dto\EnhancedInputDto;
 use Bitrix\Landing\Copilot\Generation\Log;
 use Bitrix\Landing\Copilot\Generation\Scenario\CreateAiSiteState;
+use Bitrix\Landing\Copilot\Generation\Scenario\CreateMarkupSite;
+use Bitrix\Landing\Copilot\Generation\Scenario\MarkupSiteState;
 use Bitrix\Landing\Copilot\Generation\Step\Base\TaskStep;
 use Bitrix\Landing\Manager;
 use Bitrix\Landing\PublicAction\Domain;
@@ -35,16 +37,28 @@ class TaskResolveAiSiteDomain extends TaskStep
 			return true;
 		}
 
-		$enhanced = EnhancedInputDto::fromArray(CreateAiSiteState::getEnhancedInput($this->generation));
-		if ($enhanced === null)
+		$isMarkup = $this->generation->getScenario() instanceof CreateMarkupSite;
+		if ($isMarkup)
 		{
-			$this->persistDomainPick(true, null, [], 0);
-			$this->logFallback(self::FALLBACK_INVALID_INPUT);
+			$reference = (new MarkupSiteState($this->generation))->getPackageReference();
+			$title = $reference['meta']['title'] ?? null;
+			$candidate = is_string($title) ? AiSiteDomainPicker::buildTitleCandidate($title, self::CANDIDATE_TYPE) : null;
+			$candidates = $candidate === null ? [] : [$candidate];
+		}
+		else
+		{
+			$enhanced = EnhancedInputDto::fromArray(CreateAiSiteState::getEnhancedInput($this->generation));
+			if ($enhanced === null)
+			{
+				$this->persistDomainPick(true, null, [], 0);
+				$this->logFallback(self::FALLBACK_INVALID_INPUT);
 
-			return true;
+				return true;
+			}
+
+			$candidates = $this->buildCandidates($enhanced);
 		}
 
-		$candidates = $this->buildCandidates($enhanced);
 		$chosen = null;
 		$checks = 0;
 		$timeIsOver = false;
@@ -53,7 +67,7 @@ class TaskResolveAiSiteDomain extends TaskStep
 		{
 			// No readable option left after this one, and Site::add() re-checks the name anyway,
 			// falling back to a random technical domain on collision.
-			if ($index === $lastCandidateIndex)
+			if (!$isMarkup && $index === $lastCandidateIndex)
 			{
 				$chosen = $candidate;
 

@@ -8,6 +8,7 @@ use Bitrix\Bizproc\Internal\Entity\EntityInterface;
 
 final class DebugTrace implements EntityInterface
 {
+	public const PERSISTENCE_TOKEN_CONTEXT_KEY = '_nodeInputPersistenceToken';
 	private ?int $id = null;
 	private ?int $debugSessionId = null;
 	private ?string $key = null;
@@ -16,13 +17,14 @@ final class DebugTrace implements EntityInterface
 	private ?array $data = null;
 	private ?array $context = null;
 	private ?Timestamp $timestamp = null;
+	private ?string $persistenceToken = null;
 
 	public static function create(TraceType $type, string $key, string $message): self
 	{
 		$trace = new self();
 		$trace->key = $key;
 		$trace->type = $type;
-		$trace->message = $message;
+		$trace->setMessage($message);
 		$trace->timestamp = Timestamp::now();
 
 		return $trace;
@@ -54,7 +56,7 @@ final class DebugTrace implements EntityInterface
 
 		if (isset($props['message']))
 		{
-			$trace->message = (string)$props['message'];
+			$trace->setMessage((string)$props['message']);
 		}
 
 		if (isset($props['data']) && is_array($props['data']))
@@ -78,6 +80,17 @@ final class DebugTrace implements EntityInterface
 	public function getId(): ?int
 	{
 		return $this->id;
+	}
+
+	/** @internal Identity requested only for an input START that remains open after the batch. */
+	public function preparePersistenceIdentity(): void
+	{
+		$this->persistenceToken = bin2hex(random_bytes(16));
+	}
+
+	public function getPersistenceToken(): ?string
+	{
+		return $this->persistenceToken;
 	}
 
 	public function setId(?int $id): self
@@ -128,7 +141,7 @@ final class DebugTrace implements EntityInterface
 
 	public function setMessage(?string $message): self
 	{
-		$this->message = $message;
+		$this->message = $message === null ? null : mb_substr($message, 0, 255, 'UTF-8');
 
 		return $this;
 	}

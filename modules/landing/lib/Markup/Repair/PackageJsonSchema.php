@@ -38,14 +38,14 @@ class PackageJsonSchema
 				'files' => [
 					'type' => 'array',
 					'description' => 'Every remaining asset of the package. A changed text file carries "content"; '
-						. 'an unchanged file carries "hash" copied from the input and no "content"; '
+						. 'an unchanged file carries "hash" copied from the input and null "content"; '
 						. 'a deleted file is omitted.',
 					'items' => [
 						'type' => 'object',
 						'properties' => [
 							'path' => ['type' => 'string'],
-							'content' => ['type' => 'string'],
-							'hash' => ['type' => 'string'],
+							'content' => ['type' => ['string', 'null']],
+							'hash' => ['type' => ['string', 'null']],
 						],
 						'required' => ['path'],
 						'additionalProperties' => false,
@@ -75,7 +75,12 @@ class PackageJsonSchema
 				'forms' => $this->getFormsSchema(),
 				'meta' => [
 					'type' => 'object',
-					'description' => 'Page meta fields, unchanged unless an error code points at them.',
+					'description' => 'Echo the page title. The portal keeps the original page metadata.',
+					'properties' => [
+						'title' => ['type' => ['string', 'null']],
+					],
+					'required' => ['title'],
+					'additionalProperties' => false,
 				],
 			],
 			'required' => ['entry', 'files', 'images', 'forms', 'meta'],
@@ -266,7 +271,7 @@ class PackageJsonSchema
 			$package->addForm($form);
 		}
 
-		$package->setMeta($answer['meta']);
+		$package->setMeta($current->getMeta());
 
 		return $package;
 	}

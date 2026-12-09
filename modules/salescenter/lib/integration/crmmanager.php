@@ -361,6 +361,50 @@ class CrmManager extends Base
 		;
 	}
 
+	/**
+	 * Checks whether the current user may edit automation of the entity category, as the automation designer does.
+	 *
+	 * @param int $entityId
+	 * @param int $entityTypeId
+	 * @return bool
+	 */
+	public function canEditAutomation(int $entityId, int $entityTypeId): bool
+	{
+		if ($entityId <= 0 || !CCrmOwnerType::isCorrectEntityTypeId($entityTypeId))
+		{
+			return false;
+		}
+
+		$factory = Crm\Service\Container::getInstance()->getFactory($entityTypeId);
+		if (!$factory || !$this->isBizprocAvailable())
+		{
+			return false;
+		}
+
+		if ((new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser))->isAdmin())
+		{
+			return true;
+		}
+
+		$documentType = \CCrmBizProcHelper::ResolveDocumentType($entityTypeId);
+		if (!$documentType)
+		{
+			return false;
+		}
+
+		return (bool)\CBPDocument::CanUserOperateDocumentType(
+			\CBPCanUserOperateOperation::CreateAutomation,
+			(int)Main\Engine\CurrentUser::get()->getId(),
+			$documentType,
+			['DocumentCategoryId' => $factory->getItemCategoryId($entityId)]
+		);
+	}
+
+	protected function isBizprocAvailable(): bool
+	{
+		return Loader::includeModule('bizproc');
+	}
+
 	public function canReadContact(int $contactId): bool
 	{
 		return $this->canReadOwnerEntity($contactId, CCrmOwnerType::Contact);

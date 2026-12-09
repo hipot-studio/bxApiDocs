@@ -84,6 +84,7 @@ final class PermissionMatrixProvider
 	public function getOptions(string $component, string $containerId): Options
 	{
 		$builder = $this->displayBuilder();
+		$provider = $this->displayProvider();
 		$options = new Options($component, $containerId);
 		$options
 			->setModuleId(self::MODULE_ID)
@@ -95,7 +96,7 @@ final class PermissionMatrixProvider
 			// One render, one answer: the same provider that withheld the value from the cells says whether this
 			// page could express it, and the save obeys that instead of re-reading the switches.
 			->setAdditionalSaveParams([
-				self::SAVE_PARAM_OWN_SENTINEL_EXPRESSIBLE => $this->displayProvider()->isOwnSentinelExpressible(),
+				self::SAVE_PARAM_OWN_SENTINEL_EXPRESSIBLE => $provider->isOwnSentinelExpressible(),
 			])
 		;
 

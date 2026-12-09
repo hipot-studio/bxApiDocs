@@ -4222,7 +4222,6 @@ abstract class Base extends \CBitrixComponent
 		$this->initCatalogDiscountCache();
 		$this->processProducts();
 		$this->processOffers();
-		$this->makeOutputResult();
 		$this->clearItems();
 	}
 

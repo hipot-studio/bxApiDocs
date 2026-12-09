@@ -7,12 +7,15 @@ use Bitrix\Catalog\v2\Property\Property;
 use Bitrix\Currency\CurrencyManager;
 use Bitrix\Main\Component\ParameterSigner;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Text\HtmlFilter;
+use Bitrix\Main\Web\Json;
 use Bitrix\Catalog;
 
 class VariationForm extends BaseForm
 {
 	/** @var \Bitrix\Catalog\v2\Sku\BaseSku */
 	protected $entity;
+	private ?array $imageDescriptions = null;
 
 	public static function formatFieldName($name): string
 	{
@@ -239,6 +242,28 @@ class VariationForm extends BaseForm
 		return parent::getFieldValue($field);
 	}
 
+	protected function getImagePropertyEditHtml(array $property, $value): string
+	{
+		$html = parent::getImagePropertyEditHtml($property, $value);
+		if (($property['propertyCode'] ?? null) !== self::MORE_PHOTO || !empty($property['settings']['GRID_MODE']))
+		{
+			return $html;
+		}
+
+		if ($this->imageDescriptions === null)
+		{
+			$gallery = $this->entity->getPropertyCollection()->findByCode(self::MORE_PHOTO);
+			$this->imageDescriptions = array_filter($gallery?->getVariationImageDescriptions() ?? [], 'is_string');
+		}
+		if (!$this->imageDescriptions)
+		{
+			return $html;
+		}
+
+		return $html . '<span hidden data-variation-image-descriptions="'
+			. HtmlFilter::encode(Json::encode($this->imageDescriptions)) . '"></span>';
+	}
+
 	protected function getHiddenPropertyCodes(): array
 	{
 		return [self::MORE_PHOTO];
@@ -294,6 +319,7 @@ class VariationForm extends BaseForm
 
 	protected function getAdditionalValues(array $values, array $descriptions = []): array
 	{
+		$this->imageDescriptions = null;
 		$additionalValues = parent::getAdditionalValues($values, $descriptions);
 		foreach ($descriptions as $description)
 		{

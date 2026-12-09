@@ -27,6 +27,7 @@ class CTaskTemplates
 	 * @use \Bitrix\Tasks\V2\Internal\Entity\Template\TypeDictionary
 	 */
 	const TYPE_FOR_NEW_USER =		0x01;
+	const SKIP_REPLICATION_VALIDATION = 'SKIP_REPLICATION_VALIDATION';
 
 	/**
 	 * Server-side parameter: only an AuthorAssignmentSubject object is accepted as a value.
@@ -470,12 +471,25 @@ class CTaskTemplates
 		}
 
 		$manager = new Bitrix\Tasks\Control\Template($userId);
+		if (($arParams[self::SKIP_REPLICATION_VALIDATION] ?? false) === true)
+		{
+			$manager->withSkipReplicationValidation();
+		}
 
 		$this->applyAuthorAssignmentSubject($manager, $arParams);
 
 		try
 		{
 			$template = $manager->add($arFields);
+		}
+		catch (\Bitrix\Tasks\V2\Internal\Exception\Template\InvalidReplicationParamsException $e)
+		{
+			$this->_errors[] = [
+				'text' => $e->getMessage(),
+				'id' => \Bitrix\Tasks\V2\Internal\Exception\Template\InvalidReplicationParamsException::ERROR_CODE,
+			];
+
+			return false;
 		}
 		catch (\Bitrix\Tasks\Control\Exception\TemplateAddException $e)
 		{
@@ -523,6 +537,10 @@ class CTaskTemplates
 		}
 
 		$manager = new \Bitrix\Tasks\Control\Template($userId);
+		if (($arParams[self::SKIP_REPLICATION_VALIDATION] ?? false) === true)
+		{
+			$manager->withSkipReplicationValidation();
+		}
 
 		if (isset($arParams['SKIP_AGENT_PROCESSING']))
 		{
@@ -534,6 +552,15 @@ class CTaskTemplates
 		try
 		{
 			$template = $manager->update($id, $arFields);
+		}
+		catch (\Bitrix\Tasks\V2\Internal\Exception\Template\InvalidReplicationParamsException $e)
+		{
+			$this->_errors[] = [
+				'text' => $e->getMessage(),
+				'id' => \Bitrix\Tasks\V2\Internal\Exception\Template\InvalidReplicationParamsException::ERROR_CODE,
+			];
+
+			return false;
 		}
 		catch(\Bitrix\Tasks\Control\Exception\TemplateUpdateException $e)
 		{
@@ -810,6 +837,6 @@ class CTaskTemplates
 	 */
 	public static function parseReplicationParams(array $params = []): array
 	{
-		return Options::validate($params);
+		return Options::normalize($params);
 	}
 }

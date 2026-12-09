@@ -131,13 +131,13 @@ class TaskCompletionService
 		try
 		{
 			$this->statusService->approve($taskId, $config);
-
-			return $result;
 		}
 		catch (\Throwable $exception)
 		{
 			return $result->addError(Error::createFromThrowable($exception));
 		}
+
+		return $result;
 	}
 
 	public function canCompleteWithChecklist(int $taskId, int $userId): bool
@@ -158,13 +158,13 @@ class TaskCompletionService
 		try
 		{
 			$this->statusService->complete($taskId, $config);
-
-			return $result;
 		}
 		catch (\Throwable $exception)
 		{
 			return $result->addError(Error::createFromThrowable($exception));
 		}
+
+		return $result;
 	}
 
 	private function getAccessError(): Error

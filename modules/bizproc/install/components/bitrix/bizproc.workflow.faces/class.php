@@ -117,7 +117,145 @@ class BizprocWorkflowFaces extends \CBitrixComponent
 			$this->setSiteTemplateId($this->arParams['SITE_TEMPLATE_ID']);
 		}
 
+		if ($this->isAirDesign())
+		{
+			if (!empty($this->arResult['WORKFLOW_ID']))
+			{
+				$this->arResult['AIR_DATA'] = $this->prepareAirData();
+			}
+
+			$this->includeComponentTemplate('air');
+
+			return;
+		}
+
 		$this->includeComponentTemplate();
+	}
+
+	public function isAirDesign(): bool
+	{
+		return ($this->arParams['AIR_DESIGN'] ?? '') === 'Y';
+	}
+
+	public function prepareAirData(): array
+	{
+		Main\Localization\Loc::loadMessages(__DIR__ . '/templates/.default/template.php');
+
+		$author = !empty($this->arResult['STARTED_BY']) && is_array($this->arResult['STARTED_BY'])
+			? $this->prepareAirAuthor($this->arResult['STARTED_BY'])
+			: null
+		;
+		$lastUserStatus = (int)($this->arResult['LAST_USER_STATUS'] ?? 0);
+		$tasks = $this->arResult['TASKS'] ?? [];
+
+		return [
+			'workflowId' => (string)$this->arResult['WORKFLOW_ID'],
+			'stateTitle' => (string)($this->arResult['STATE_TITLE'] ?? ''),
+			'finishedReady' => $lastUserStatus === CBPTaskUserStatus::Yes || $lastUserStatus === CBPTaskUserStatus::Ok,
+			'author' => $author,
+			'documentType' => $author === null ? $this->getAirDocumentType() : null,
+			'completed' => $this->prepareAirCompleted($tasks),
+			'running' => $this->prepareAirRunning($tasks),
+		];
+	}
+
+	private function prepareAirAuthor(array $user): array
+	{
+		return [
+			'id' => (int)$user['ID'],
+			'name' => (string)CBPViewHelper::getUserFullName($user),
+			'photo' => $this->encodeAirPhoto((string)CBPViewHelper::getUserPhotoSrc($user)),
+			'status' => CBPTaskUserStatus::Waiting,
+		];
+	}
+
+	private function getAirDocumentType(): string
+	{
+		$entity = $this->arResult['DOCUMENT_ID'][0] ?? null;
+
+		return in_array($entity, ['crm', 'disk', 'lists', 'tasks'], true) ? $entity : 'other';
+	}
+
+	private function prepareAirCompleted(array $tasks): ?array
+	{
+		if (empty($tasks['COMPLETED'][0]))
+		{
+			return null;
+		}
+
+		$task = $tasks['COMPLETED'][0];
+		$completedCount = (int)($tasks['COMPLETED_CNT'] ?? 0);
+		$usersCount = (int)($task['USERS_CNT'] ?? 0);
+
+		$collapsed = $tasks['COMPLETED'];
+		array_shift($collapsed);
+
+		return [
+			'name' => (string)($task['~NAME'] ?? $task['NAME'] ?? ''),
+			'user' => $this->prepareAirUser($task['USERS'][0] ?? null),
+			'moreText' => $completedCount >= 2 ? $this->getAirMessage('BPWLFC_MORE_1', $completedCount - 1) : '',
+			'morePopup' => $completedCount >= 2 ? self::prepareTasksForJs($collapsed) : null,
+			'totalText' => $usersCount > 1 ? $this->getAirMessage('BPWLFC_TOTAL_1', $usersCount) : '',
+			'totalPopup' => $usersCount > 1 ? self::prepareTasksForJs([$task]) : null,
+		];
+	}
+
+	private function prepareAirRunning(array $tasks): ?array
+	{
+		if (empty($tasks['RUNNING'][0]))
+		{
+			return null;
+		}
+
+		$allUsers = $tasks['RUNNING_ALL_USERS'] ?? [];
+		$allCount = count($allUsers);
+
+		return [
+			'user' => $this->prepareAirUser(
+				$this->findCurrentUser($allUsers) ?? $tasks['RUNNING'][0]['USERS'][0] ?? null
+			),
+			'totalText' => $allCount >= 2 ? $this->getAirMessage('BPWLFC_TOTAL_1', $allCount) : '',
+			'totalPopup' => $allCount >= 2 ? self::prepareTasksForJs($tasks['RUNNING']) : null,
+		];
+	}
+
+	private function findCurrentUser(array $users): ?array
+	{
+		$currentUserId = (int)Main\Engine\CurrentUser::get()->getId();
+		if ($currentUserId <= 0 || count($users) < 2)
+		{
+			return null;
+		}
+
+		foreach ($users as $user)
+		{
+			if ((int)$user['USER_ID'] === $currentUserId)
+			{
+				return $user;
+			}
+		}
+
+		return null;
+	}
+
+	private function prepareAirUser(?array $user): array
+	{
+		return [
+			'id' => (int)($user['USER_ID'] ?? 0),
+			'name' => (string)($user['FULL_NAME'] ?? ''),
+			'photo' => $this->encodeAirPhoto((string)($user['PHOTO_SRC'] ?? '')),
+			'status' => (int)($user['STATUS'] ?? CBPTaskUserStatus::Waiting),
+		];
+	}
+
+	private function encodeAirPhoto(string $src): string
+	{
+		return $src !== '' ? Main\Web\Uri::urnEncode($src) : '';
+	}
+
+	private function getAirMessage(string $code, int $count): string
+	{
+		return (string)Main\Localization\Loc::getMessage($code, ['#N#' => $count]);
 	}
 
 	public static function prepareTasksForJs($tasks)

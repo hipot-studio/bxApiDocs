@@ -13,6 +13,7 @@ use Bitrix\Bizproc\Public\ProcessData\Dto\ProcessDataCatalog;
 use Bitrix\Bizproc\Public\ProcessData\Dto\ProcessDataElement;
 use Bitrix\Bizproc\Public\ProcessData\Enum\DataElementPurpose;
 use Bitrix\Bizproc\Public\Service\Template\ActivityUsageAnalyzer;
+use Bitrix\Bizproc\Public\Service\Template\TemplateBlockMetadataPolicy;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
 use Bitrix\Main\Result;
 
@@ -643,7 +644,11 @@ final class ProcessDataWriteService
 	{
 		$rewrite = fn(mixed $value): mixed => $this->rewriteValue($value, $objects, $key, $targetKey, $targetObject);
 
-		$fields['TEMPLATE'] = $rewrite($this->templateActivities($fields));
+		$fields['TEMPLATE'] = TemplateBlockMetadataPolicy::mapExecutableValues(
+			$this->templateActivities($fields),
+			'template',
+			$rewrite,
+		);
 
 		foreach (self::BLOCKS as $block)
 		{
@@ -805,6 +810,22 @@ final class ProcessDataWriteService
 					$key,
 					$newKey,
 				);
+			}
+			if (
+				($activity['Type'] ?? '') === 'NodeWorkflowActivity'
+				&& is_array($activity['Properties']['TemplateBlocks'] ?? null)
+			)
+			{
+				foreach ($activity['Properties']['TemplateBlocks'] as &$definition)
+				{
+					if (is_array($definition['Children'] ?? null))
+					{
+						$definition['Children'] = $this->rewriteWriterTargets(
+							$definition['Children'], $sourceType, $key, $newKey,
+						);
+					}
+				}
+				unset($definition);
 			}
 
 			$activities[$index] = $activity;

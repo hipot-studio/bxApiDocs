@@ -14,4 +14,5 @@ enum ActivityNodeType: string
 	case TOOL = 'tool';
 	case SERVICE = 'services';
 	case OPERATORS = 'operators';
+	case COMMENT = 'comment';
 }

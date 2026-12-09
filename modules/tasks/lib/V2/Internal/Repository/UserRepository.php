@@ -22,6 +22,28 @@ class UserRepository implements UserRepositoryInterface
 
 	public function getByIds(array $userIds): Entity\UserCollection
 	{
+		return $this->getByIdsInternal($userIds);
+	}
+
+	public function getActiveByIds(array $userIds): Entity\UserCollection
+	{
+		return $this->getByIdsInternal($userIds, true);
+	}
+
+	public function getTimeZoneId(int $userId): ?string
+	{
+		$timeZone = UserTable::query()
+			->setSelect(['TIME_ZONE'])
+			->where('ID', $userId)
+			->where('ACTIVE', 'Y')
+			->fetch()['TIME_ZONE'] ?? null
+		;
+
+		return is_string($timeZone) && $timeZone !== '' ? $timeZone : null;
+	}
+
+	private function getByIdsInternal(array $userIds, bool $activeOnly = false): Entity\UserCollection
+	{
 		if (empty($userIds))
 		{
 			return new UserCollection();
@@ -47,11 +69,16 @@ class UserRepository implements UserRepositoryInterface
 			'LOGIN',
 		];
 
-		$users = UserTable::query()
+		$query = UserTable::query()
 			->setSelect($select)
 			->whereIn('ID', $userIds)
-			->exec()
-			->fetchAll();
+		;
+		if ($activeOnly)
+		{
+			$query->where('ACTIVE', 'Y');
+		}
+
+		$users = $query->fetchAll();
 
 		$fileIds = array_column($users, 'PERSONAL_PHOTO');
 

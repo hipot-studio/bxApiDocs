@@ -24,6 +24,8 @@ use Bitrix\Main\ORM\Fields\ExpressionField;
  */
 class ScriptQueueTable extends Main\Entity\DataManager
 {
+	public const FILE_METADATA_KEY = '__bizproc_script_queue_files__';
+
 	/**
 	 * @return string
 	 */
@@ -144,6 +146,7 @@ class ScriptQueueTable extends Main\Entity\DataManager
 		$docIds = array_column($docResult->fetchAll(), 'ID');
 
 		ScriptQueueDocumentTable::updateMulti($docIds, ['STATUS' => Status::TERMINATED], true);
+		static::releaseOwnedFiles($queueId);
 	}
 
 	public static function markExecuting(int $queueId)
@@ -154,6 +157,21 @@ class ScriptQueueTable extends Main\Entity\DataManager
 	public static function markCompleted(int $queueId)
 	{
 		static::update($queueId, ['STATUS' => Status::COMPLETED]);
+		static::releaseOwnedFiles($queueId);
+	}
+
+	private static function releaseOwnedFiles(int $queueId): void
+	{
+		$parameters = static::getById($queueId)->fetchObject()?->getWorkflowParameters();
+		foreach (($parameters[self::FILE_METADATA_KEY]['ownedIds'] ?? []) as $fileId)
+		{
+			\CFile::Delete($fileId);
+		}
+	}
+
+	public static function onBeforeDelete(Main\ORM\Event $event): void
+	{
+		static::releaseOwnedFiles((int)$event->getParameter('primary')['ID']);
 	}
 
 	public static function deleteByScript(int $scriptId)

@@ -31,7 +31,13 @@ final class UserAbsence
 			return [];
 		}
 
-		return (new AbsenceProvider())->getTypes()->map(fn(AbsenceType $type): string => $type->xmlId);
+		$types = (new AbsenceProvider())->getTypes();
+		if ($types === null)
+		{
+			return [];
+		}
+
+		return $types->map(fn(AbsenceType $type): string => $type->xmlId);
 	}
 
 	/**

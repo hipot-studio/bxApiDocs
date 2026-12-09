@@ -17,40 +17,59 @@ class TemplateModelAdapter implements EntityModelAdapterInterface
 
 	}
 
+	/**
+	 * The stored template is named by $current, and only its id is taken from it. A caller that already
+	 * knows the id passes it to {@see transformOver()} instead; without $current the fields describe a
+	 * creation, so the id the request carries selects nothing.
+	 */
 	public function transform(?Entity\EntityInterface $current = null): ?AccessibleItem
+	{
+		return $this->transformOver($current instanceof Entity\Template ? (int)$current->getId() : 0);
+	}
+
+	/**
+	 * The state the operation results in: the fields the request carries patch the stored template
+	 * $storedTemplateId, a field left out keeps its stored value. A non-positive id means a creation, which
+	 * inherits nothing. Only the identifier is accepted, so no field of a request entity can pass for
+	 * stored state.
+	 */
+	public function transformOver(int $storedTemplateId): ?AccessibleItem
 	{
 		if (!$this->entity instanceof Entity\Template)
 		{
 			return null;
 		}
 
-		$data['ID'] = (int)$this->entity->getId();
+		$data = [];
 
-		$data['GROUP_ID'] = (int)$this->entity->group?->getId();
+		if ($this->entity->group !== null)
+		{
+			$data['GROUP_ID'] = (int)$this->entity->group->getId();
+		}
 
-		$hasMembers = false;
+		if ($this->entity->replicate !== null)
+		{
+			$data['REPLICATE'] = $this->entity->replicate;
+		}
+
 		if ($this->entity->creator !== null)
 		{
 			$data['CREATED_BY'] = $this->entity->creator->getId();
-			$hasMembers = true;
 		}
 
 		if ($this->entity->responsibleCollection !== null)
 		{
 			$data['RESPONSIBLES'] = $this->entity->responsibleCollection->getIds();
-			$hasMembers = true;
 		}
 
 		if ($this->entity->accomplices !== null)
 		{
 			$data['ACCOMPLICES'] = $this->entity->accomplices->getIds();
-			$hasMembers = true;
 		}
 
 		if ($this->entity->auditors !== null)
 		{
 			$data['AUDITORS'] = $this->entity->auditors->getIds();
-			$hasMembers = true;
 		}
 
 		if ($this->entity->base?->id !== null)
@@ -63,26 +82,28 @@ class TemplateModelAdapter implements EntityModelAdapterInterface
 			$data['PARENT_ID'] = (int)$this->entity->parent->getId();
 		}
 
-		$model = Model\TemplateModel::createFromArray($data);
-
-		if (!$hasMembers)
+		if ($this->entity->task?->id !== null)
 		{
-			if ($current instanceof Entity\Template && $current->getId() > 0)
-			{
-				/** @var Model\TemplateModel $currentModel */
-				$currentModel = Model\TemplateModel::createFromId($current->getId());
-
-				return $model->setMembers($currentModel->getMembers());
-			}
-
-			return $model->setMembers(null);
+			$data['TASK_ID'] = (int)$this->entity->task->id;
 		}
 
-		return $model;
+		return Model\TemplateModel::createFromArray($data, $this->getStoredModel($storedTemplateId));
 	}
 
 	public function create(): AccessibleItem
 	{
 		return Model\TemplateModel::createFromId($this->entity->getId());
+	}
+
+	private function getStoredModel(int $storedTemplateId): ?Model\TemplateModel
+	{
+		if ($storedTemplateId <= 0)
+		{
+			return null;
+		}
+
+		$model = Model\TemplateModel::createFromId($storedTemplateId);
+
+		return $model instanceof Model\TemplateModel ? $model : null;
 	}
 }

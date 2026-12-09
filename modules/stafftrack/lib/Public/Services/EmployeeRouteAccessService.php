@@ -49,6 +49,16 @@ class EmployeeRouteAccessService
 		return DepartmentProvider::isAccessibleEmployee($viewerId, $employeeId);
 	}
 
+	public function canViewRoute(int $viewerId, int $employeeId): bool
+	{
+		if (!$this->isIntranetUser($viewerId) || !$this->isActiveEmployee($employeeId))
+		{
+			return false;
+		}
+
+		return $viewerId === $employeeId || $this->isAccessibleEmployee($viewerId, $employeeId);
+	}
+
 	public function getTimezoneOffset(int $employeeId): int
 	{
 		return (int)\CTimeZone::GetOffset($employeeId, true);

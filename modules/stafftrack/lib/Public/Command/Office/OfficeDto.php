@@ -29,6 +29,9 @@ use Bitrix\StaffTrack\Internals\Exception\InvalidDtoException;
  * @method self setAddress(?string $address)
  * @method self setWorkTimeFrom(?int $workTimeFrom)
  * @method self setWorkTimeTo(?int $workTimeTo)
+ * @method self setDescription(?string $description)
+ * @method self setOfficeManagerId(?int $officeManagerId)
+ * @method self setWorkDays(?array $workDays)
  * @method self setTargetOfficeId(int $targetOfficeId)
  */
 final class OfficeDto extends AbstractDto
@@ -39,9 +42,21 @@ final class OfficeDto extends AbstractDto
 	public const ERROR_INVALID_RADIUS = 'STAFFTRACK_OFFICE_INVALID_RADIUS';
 	public const ERROR_INVALID_ADDRESS = 'STAFFTRACK_OFFICE_INVALID_ADDRESS';
 	public const ERROR_INVALID_WORK_TIME = 'STAFFTRACK_OFFICE_INVALID_WORK_TIME';
+	public const ERROR_INVALID_DESCRIPTION = 'STAFFTRACK_OFFICE_INVALID_DESCRIPTION';
+	public const ERROR_INVALID_WORK_DAYS = 'STAFFTRACK_OFFICE_INVALID_WORK_DAYS';
 
 	/** Answer of last resort, for a field added to the card without a code of its own. */
 	private const ERROR_INVALID_FIELD = 'STAFFTRACK_OFFICE_INVALID_FIELD';
+
+	/**
+	 * The spaces cut off the edges of a description: the ones trim() knows and the ones a client trims beside
+	 * them - Unicode separators and the byte order mark.
+	 */
+	private const DESCRIPTION_EDGES_PATTERN = '/^[\s\x{0}\p{Z}\x{FEFF}]+|[\s\x{0}\p{Z}\x{FEFF}]+$/u';
+
+	private const MONDAY = 1;
+	private const SUNDAY = 7;
+	private const WORK_DAY_TEXT_PATTERN = '/^[1-7]$/D';
 
 	private const ERROR_CODE_BY_PROPERTY = [
 		'id' => self::ERROR_INVALID_ID,
@@ -52,6 +67,8 @@ final class OfficeDto extends AbstractDto
 		'address' => self::ERROR_INVALID_ADDRESS,
 		'workTimeFrom' => self::ERROR_INVALID_WORK_TIME,
 		'workTimeTo' => self::ERROR_INVALID_WORK_TIME,
+		'description' => self::ERROR_INVALID_DESCRIPTION,
+		'workDays' => self::ERROR_INVALID_WORK_DAYS,
 		'targetOfficeId' => OfficeErrorCode::INVALID_TRANSFER_TARGET,
 	];
 
@@ -88,6 +105,30 @@ final class OfficeDto extends AbstractDto
 	public ?int $workTimeTo = null;
 
 	/**
+	 * Plain text kept as it was typed. Null - the card came without one; the limit is counted in code points
+	 * on the text the office would keep, see normalizeDescription().
+	 */
+	#[Nullable]
+	#[MaxLength(1000)]
+	public ?string $description = null;
+
+	/**
+	 * Zero names nobody. Null is a card sent without the field: a creation writes no office manager, and an
+	 * edit keeps the stored one - only an explicit zero takes him off.
+	 */
+	#[Nullable]
+	#[Min(0)]
+	public ?int $officeManagerId = null;
+
+	/**
+	 * ISO days 1-7 in any order, whole numbers or their text; an empty list or an empty string is no days.
+	 * Null is a card sent without the field: an edit keeps the stored days. Mixed, so that a value of
+	 * another type reaches validateWorkDays() instead of being dropped by createFromArray().
+	 */
+	#[Nullable]
+	public mixed $workDays = null;
+
+	/**
 	 * Not a field of the card: the office the whole staff of a removed one goes to. Zero leaves the staff
 	 * without an office, and a creation or an edit passes it at its default.
 	 */
@@ -99,6 +140,8 @@ final class OfficeDto extends AbstractDto
 	 */
 	public function validateAdd(): void
 	{
+		$this->normalizeDescription();
+
 		if ($this->id > 0)
 		{
 			throw new InvalidDtoException(self::ERROR_INVALID_ID);
@@ -106,6 +149,8 @@ final class OfficeDto extends AbstractDto
 
 		$this->validateAddProperties();
 		$this->validateWorkTimePair();
+		$this->validateWorkTimeLength();
+		$this->validateWorkDays();
 	}
 
 	/**
@@ -115,9 +160,22 @@ final class OfficeDto extends AbstractDto
 	 */
 	public function validateUpdate(): void
 	{
+		$this->normalizeDescription();
 		$this->validatePrimary();
 		$this->validateAddProperties();
 		$this->validateWorkTimePair();
+		$this->validateWorkTimeLength();
+		$this->validateWorkDays();
+	}
+
+	/**
+	 * Returns the working days of a validated card: ISO days ascending, or null when the card did not send them.
+	 *
+	 * @return int[]|null
+	 */
+	public function getWorkDays(): ?array
+	{
+		return is_array($this->workDays) ? $this->workDays : null;
 	}
 
 	/**
@@ -150,6 +208,19 @@ final class OfficeDto extends AbstractDto
 	}
 
 	/**
+	 * A description that is not text is not made into text of its own: the card is taken as one without it.
+	 */
+	protected function setValue(\ReflectionProperty $property, mixed $value): void
+	{
+		if ($property->getName() === 'description' && !is_string($value))
+		{
+			return;
+		}
+
+		parent::setValue($property, $value);
+	}
+
+	/**
 	 * @throws InvalidDtoException
 	 */
 	protected function validateProperty(string $propertyName): void
@@ -165,6 +236,23 @@ final class OfficeDto extends AbstractDto
 	}
 
 	/**
+	 * One form of a line break, and no spaces or line breaks around the text. A description of nothing else
+	 * becomes empty.
+	 */
+	private function normalizeDescription(): void
+	{
+		if ($this->description === null)
+		{
+			return;
+		}
+
+		$description = str_replace(["\r\n", "\r"], "\n", $this->description);
+
+		// The pattern gives null on text that is not valid UTF-8, and such text keeps the trim() it always had.
+		$this->description = preg_replace(self::DESCRIPTION_EDGES_PATTERN, '', $description) ?? trim($description);
+	}
+
+	/**
 	 * Working hours are a pair: an office either states both ends of its day or states none.
 	 *
 	 * @throws InvalidDtoException
@@ -175,5 +263,76 @@ final class OfficeDto extends AbstractDto
 		{
 			throw new InvalidDtoException(self::ERROR_INVALID_WORK_TIME);
 		}
+	}
+
+	/**
+	 * An end earlier than the start is not an error: the working day then ends on the next day
+	 * (a night shift such as 20:00-02:00). Only equal ends are refused - such a day has no length at all.
+	 *
+	 * @throws InvalidDtoException
+	 */
+	private function validateWorkTimeLength(): void
+	{
+		if ($this->workTimeFrom !== null && $this->workTimeFrom === $this->workTimeTo)
+		{
+			throw new InvalidDtoException(self::ERROR_INVALID_WORK_TIME);
+		}
+	}
+
+	/**
+	 * Leaves the days as ISO days ascending. A type of value the contract does not name is an error here,
+	 * not a field left unsent.
+	 *
+	 * @throws InvalidDtoException
+	 */
+	private function validateWorkDays(): void
+	{
+		if ($this->workDays === null)
+		{
+			return;
+		}
+
+		// An empty array does not survive a form-urlencoded request, so a form sends no days as an empty string.
+		if ($this->workDays === '')
+		{
+			$this->workDays = [];
+
+			return;
+		}
+
+		if (!is_array($this->workDays) || !array_is_list($this->workDays))
+		{
+			throw new InvalidDtoException(self::ERROR_INVALID_WORK_DAYS);
+		}
+
+		$days = [];
+		foreach ($this->workDays as $value)
+		{
+			$day = $this->parseWorkDay($value);
+			if ($day === null || isset($days[$day]))
+			{
+				throw new InvalidDtoException(self::ERROR_INVALID_WORK_DAYS);
+			}
+
+			$days[$day] = $day;
+		}
+
+		ksort($days);
+		$this->workDays = array_values($days);
+	}
+
+	private function parseWorkDay(mixed $value): ?int
+	{
+		if (is_int($value))
+		{
+			return $value >= self::MONDAY && $value <= self::SUNDAY ? $value : null;
+		}
+
+		if (is_string($value) && preg_match(self::WORK_DAY_TEXT_PATTERN, $value) === 1)
+		{
+			return (int)$value;
+		}
+
+		return null;
 	}
 }

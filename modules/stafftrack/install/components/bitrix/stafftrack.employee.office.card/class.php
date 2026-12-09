@@ -11,6 +11,7 @@ use Bitrix\StaffTrack\Dictionary\EmployeeLocationBlockMode;
 use Bitrix\StaffTrack\Item\EmployeeLocationBlock;
 use Bitrix\StaffTrack\Public\Provider\EmployeeLocationBlockProvider;
 use Bitrix\StaffTrack\Public\Provider\EmployeeOfficeProvider;
+use Bitrix\StaffTrack\Public\Provider\OfficesOnboardingProvider;
 
 Loc::loadMessages(__FILE__);
 
@@ -45,12 +46,21 @@ class StaffTrackEmployeeOfficeCardComponent extends \CBitrixComponent
 			return $this->getEmptyResult($employeeId);
 		}
 
-		if ($block->mode === EmployeeLocationBlockMode::ROUTE)
-		{
-			return $this->getRouteResult($block, $employeeId);
-		}
+		$result = $block->mode === EmployeeLocationBlockMode::ROUTE
+			? $this->getRouteResult($block, $employeeId)
+			: $this->getOfficeResult($block, $employeeId)
+		;
+		$result['IS_ONBOARDING_PROFILE_POPUP'] = $result['IS_VISIBLE']
+			&& $viewerId !== $employeeId
+			&& $this->isOnboardingProfilePopupPossible($viewerId)
+		;
 
-		return $this->getOfficeResult($block, $employeeId);
+		return $result;
+	}
+
+	protected function isOnboardingProfilePopupPossible(int $viewerId): bool
+	{
+		return (new OfficesOnboardingProvider())->isProfilePopupPossible($viewerId);
 	}
 
 	protected function getBlock(int $viewerId, int $employeeId): ?EmployeeLocationBlock
@@ -126,6 +136,7 @@ class StaffTrackEmployeeOfficeCardComponent extends \CBitrixComponent
 	{
 		return [
 			'IS_VISIBLE' => false,
+			'IS_ONBOARDING_PROFILE_POPUP' => false,
 			'MODE' => null,
 			'EMPLOYEE_ID' => $employeeId,
 			'SNAPSHOT_URL' => null,

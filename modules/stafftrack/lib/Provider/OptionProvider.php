@@ -41,7 +41,7 @@ class OptionProvider
 	public function getUserOptions(int $userId): array
 	{
 		$cachedOptions = $this->getFromCache($userId);
-		if (!empty($cachedOptions))
+		if ($cachedOptions !== null)
 		{
 			return $cachedOptions;
 		}
@@ -59,7 +59,7 @@ class OptionProvider
 			$result[$option->getName()] = $option;
 		}
 
-		$this->saveInCache($result);
+		$this->saveInCache($userId, $result);
 
 		return $result;
 	}
@@ -70,7 +70,7 @@ class OptionProvider
 	 */
 	public function invalidateCache(int $userId): void
 	{
-		self::$cache[$userId] = [];
+		unset(self::$cache[$userId]);
 	}
 
 	/**
@@ -83,16 +83,12 @@ class OptionProvider
 	}
 
 	/**
-	 * @param array $options
+	 * @param int $userId
+	 * @param array<string, Option> $options
 	 * @return void
 	 */
-	private function saveInCache(array $options): void
+	private function saveInCache(int $userId, array $options): void
 	{
-		/** @var Option $option */
-		foreach ($options as $option)
-		{
-			self::$cache[$option->getUserId()] ??= [];
-			self::$cache[$option->getUserId()][$option->getName()] = $option;
-		}
+		self::$cache[$userId] = $options;
 	}
 }

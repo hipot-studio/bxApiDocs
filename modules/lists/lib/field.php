@@ -3,6 +3,9 @@
 namespace Bitrix\Lists;
 
 use Bitrix\Crm\UserField\Types\ElementType;
+use Bitrix\Lists\Infrastructure\FileUploader\ElementFieldUploaderController;
+use Bitrix\Lists\Integration\UI\EntitySelector\ElistElementProvider;
+use Bitrix\Lists\Internal\Integration\UI\FileUploader\FileTileRenderer;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Loader;
@@ -370,9 +373,10 @@ class Field
 	 * Method of preparing a data structure for the filter.
 	 *
 	 * @param array $field Field structure in the CListField format.
+	 * @param array $listContext Context of the list the field belongs to: iblockId, socnetGroupId, sectionId.
 	 * @return array
 	 */
-	public static function prepareFieldDataForFilter(array $field)
+	public static function prepareFieldDataForFilter(array $field, array $listContext = [])
 	{
 		$customEntityType = array('employee');
 		if($field['TYPE'] == 'SORT' || $field['TYPE'] == 'N')
@@ -441,30 +445,7 @@ class Field
 		}
 		elseif($field['TYPE'] == 'E:EList')
 		{
-			$items = [];
-			if (!empty($field['LINK_IBLOCK_ID']))
-			{
-				$queryObject = \CIBlockElement::getList(
-					array('SORT' => 'ASC'),
-					array('IBLOCK_ID' => $field['LINK_IBLOCK_ID']),
-					false,
-					false,
-					array('ID', 'NAME', 'SORT')
-				);
-				while ($queryResult = $queryObject->fetch())
-				{
-					$items[$queryResult['ID']] = $queryResult['NAME'];
-				}
-			}
-
-			$result = array(
-				'id' => $field['FIELD_ID'],
-				'name' => $field['NAME'],
-				'type' => 'list',
-				'items' => $items,
-				'params' => array('multiple' => 'Y'),
-				'filterable' => ''
-			);
+			$result = self::prepareElistFieldDataForFilter($field, $listContext);
 		}
 		elseif($field['TYPE'] == 'G')
 		{
@@ -600,6 +581,58 @@ class Field
 		return $result;
 	}
 
+	/**
+	 * The values of an "E:EList" field are loaded by the entity selector on demand instead of being listed here.
+	 * A field without an existing linked list keeps the former empty list: the selector could not resolve
+	 * the labels of the values saved in presets.
+	 */
+	private static function prepareElistFieldDataForFilter(array $field, array $listContext): array
+	{
+		$linkIblockId = (int)($field['LINK_IBLOCK_ID'] ?? 0);
+		if ($linkIblockId <= 0 || !is_array(\CIBlock::GetArrayByID($linkIblockId)))
+		{
+			return [
+				'id' => $field['FIELD_ID'],
+				'name' => $field['NAME'],
+				'type' => 'list',
+				'items' => [],
+				'params' => ['multiple' => 'Y'],
+				'filterable' => '',
+			];
+		}
+
+		// The provider class extends a class of the ui module, which the entity selector filter requires anyway.
+		Loader::includeModule('ui');
+		$iblockId = max(0, (int)($listContext['iblockId'] ?? 0));
+		$fieldId = (string)$field['FIELD_ID'];
+
+		return [
+			'id' => $field['FIELD_ID'],
+			'name' => $field['NAME'],
+			'type' => 'entity_selector',
+			'filterable' => '',
+			'params' => [
+				'multiple' => true,
+				'dialogOptions' => [
+					'context' => 'LISTS_ELIST_FILTER_' . $iblockId . '_' . $fieldId,
+					'entities' => [
+						[
+							'id' => ElistElementProvider::ENTITY_ID,
+							'dynamicLoad' => true,
+							'dynamicSearch' => true,
+							'options' => [
+								'iblockId' => $iblockId,
+								'fieldId' => $fieldId,
+								'socnetGroupId' => max(0, (int)($listContext['socnetGroupId'] ?? 0)),
+								'sectionId' => max(0, (int)($listContext['sectionId'] ?? 0)),
+							],
+						],
+					],
+				],
+			],
+		];
+	}
+
 	protected static function renderFieldByTypeS(array $field)
 	{
 		if($field['MULTIPLE'] == 'Y' && is_array($field['VALUE']))
@@ -620,8 +653,10 @@ class Field
 
 	protected static function renderFieldByTypeN(array $field)
 	{
-		if(empty($field['VALUE']))
+		if (empty($field['VALUE']) && !is_numeric($field['VALUE'] ?? null))
+		{
 			return '';
+		}
 
 		if($field['MULTIPLE'] == 'Y' && is_array($field['VALUE']))
 		{
@@ -1230,9 +1265,12 @@ class Field
 			{
 				if($field['READ'] == 'Y')
 				{
-					if(empty($value['VALUE'])) continue;
+					if (!isset($value['VALUE']) || $value['VALUE'] === '')
+					{
+						continue;
+					}
 					$result['customHtml'] .= '<input type="hidden" name="'.$field['FIELD_ID'].
-						'['.$key.'][VALUE]" value="'.$value['VALUE'].'">';
+						'['.$key.'][VALUE]" value="'.HtmlFilter::encode($value['VALUE']).'">';
 				}
 				$html .= '<tr><td class="bx-field-value"><input '.$disabled.' type="text" name="'.$field['FIELD_ID'].
 					'['.$key.'][VALUE]" value="'.HtmlFilter::encode($value["VALUE"]).'"></td></tr>';
@@ -1253,9 +1291,12 @@ class Field
 					'['.$key.'][VALUE]" value="'.HtmlFilter::encode($value["VALUE"]).'">';
 				if($field['READ'] == 'Y')
 				{
-					if(empty($value['VALUE'])) continue;
+					if (!isset($value['VALUE']) || $value['VALUE'] === '')
+					{
+						continue;
+					}
 					$result['customHtml'] .= '<input type="hidden" name="'.$field['FIELD_ID'].
-						'['.$key.'][VALUE]" value="'.$value["VALUE"].'">';
+						'['.$key.'][VALUE]" value="'.HtmlFilter::encode($value['VALUE']).'">';
 				}
 			}
 		}
@@ -1453,6 +1494,11 @@ class Field
 
 	protected static function prepareEditFieldByFieldPreviewPicture(array $field)
 	{
+		if (!empty($field['FILE_TILE']))
+		{
+			return self::prepareEditFieldByFileTile($field);
+		}
+
 		$result = array(
 			'id' => $field['FIELD_ID'],
 			'name' => $field['NAME'],
@@ -1467,6 +1513,11 @@ class Field
 
 	protected static function prepareEditFieldByFieldDetailPicture(array $field)
 	{
+		if (!empty($field['FILE_TILE']))
+		{
+			return self::prepareEditFieldByFileTile($field);
+		}
+
 		$result = array(
 			'id' => $field['FIELD_ID'],
 			'name' => $field['NAME'],
@@ -1670,6 +1721,11 @@ class Field
 
 	protected static function prepareEditFieldByTypeF(array $field)
 	{
+		if (!empty($field['FILE_TILE']))
+		{
+			return self::prepareEditFieldByFileTile($field);
+		}
+
 		$html = '';
 		if(!is_array($field['VALUE']))
 			$field['VALUE'] = array($field['VALUE']);
@@ -1744,6 +1800,47 @@ class Field
 			'value' => $html
 		);
 		return $result;
+	}
+
+	/**
+	 * The tile uploader in place of the legacy file control of a process form.
+	 *
+	 * @param array $field Field with FILE_TILE: controllerOptions of ElementFieldUploaderController,
+	 *   readonly and files metadata from FileTileMetadata.
+	 */
+	protected static function prepareEditFieldByFileTile(array $field): array
+	{
+		$fileTile = $field['FILE_TILE'];
+		$isRequired = ($field['IS_REQUIRED'] ?? 'N') === 'Y';
+		$isReadonly = !empty($fileTile['readonly']);
+		$files = array_filter(
+			is_array($fileTile['files'] ?? null) ? $fileTile['files'] : [],
+			static fn($file): bool => is_array($file) && $file !== [],
+		);
+
+		// an empty read-only field of a saved element says so, as the legacy control does
+		$value =
+			($isReadonly && empty($files) && (int)($field['ELEMENT_ID'] ?? 0) > 0)
+				? Loc::getMessage('LISTS_FIELD_NOT_DATA')
+				: FileTileRenderer::render(
+					(string)$field['FIELD_ID'],
+					new ElementFieldUploaderController((array)($fileTile['controllerOptions'] ?? [])),
+					($field['MULTIPLE'] ?? 'N') === 'Y',
+					$isRequired,
+					$isReadonly,
+					$files,
+					is_string($field['NAME'] ?? null) ? $field['NAME'] : null,
+				)
+		;
+
+		return [
+			'id' => $field['FIELD_ID'],
+			'name' => $field['NAME'],
+			'required' => $isRequired,
+			'type' => 'custom',
+			'show' => $field['SHOW'],
+			'value' => $value,
+		];
 	}
 
 	protected static function prepareDateEditField(array $field)

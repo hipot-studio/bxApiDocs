@@ -16,6 +16,8 @@ use Bitrix\Tasks\V2\Internal\EventDispatcher\EventDispatcher;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Update\Config\UpdateConfig;
 use Bitrix\Tasks\V2\Internal\Repository\Mapper\Trait\CastTrait;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Repository\UserRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Exception\User\UserNotFoundException;
 use Bitrix\Tasks\V2\Internal\Service\UpdateTaskService;
 use Bitrix\Tasks\V2\Internal\Service\Task\Mutation\TaskMutationLock;
 use Bitrix\Tasks\V2\Internal\Service\Task\Mutation\TaskMutationRegistry;
@@ -29,6 +31,7 @@ class MemberService
 		private readonly UpdateTaskService $updateService,
 		private readonly TaskRepositoryInterface $taskRepository,
 		private readonly EventDispatcher $eventDispatcher,
+		private readonly UserRepositoryInterface $userRepository,
 		private readonly TaskMutationRegistry $mutationRegistry,
 		private readonly TaskMutationLock $mutationLock,
 	)
@@ -58,6 +61,11 @@ class MemberService
 		UpdateConfig $config,
 	): Task
 	{
+		if (!$this->userRepository->isExists($creatorId))
+		{
+			throw new UserNotFoundException('Creator not found');
+		}
+
 		return $this->mutate($taskId, function () use ($taskId, $creatorId, $responsibleId, $config): Task {
 			$task = $this->taskRepository->getById($taskId);
 			if ($task === null)
@@ -67,7 +75,6 @@ class MemberService
 
 			return $this->updateService->update(Task::mapFromArray([
 				'id' => $taskId,
-				'creatorId' => $creatorId,
 				'creator' => $this->castMember($creatorId),
 				'responsible' => $this->castMember($responsibleId),
 			]), $config);

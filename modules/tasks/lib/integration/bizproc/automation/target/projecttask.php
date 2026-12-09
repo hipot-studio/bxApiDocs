@@ -32,7 +32,9 @@ class ProjectTask extends Base
 	{
 		$task = new \CTasks();
 
-		$result = $task->update($this->getDocumentId(), ['STAGE_ID' => $statusId]);
+		$result = $task->update($this->getDocumentId(), ['STAGE_ID' => $statusId], [
+			'SPAWNED_BY_WORKFLOW' => true,
+		]);
 
 		if ($result)
 		{

@@ -80,10 +80,14 @@ class AddObserverService
 				),
 			);
 
-			if ($this->isAuditor($taskId, $candidateId))
+			if (!$this->isAuditor($taskId, $candidateId))
 			{
-				$this->accessRequestService->clearAccessRequest($candidateId, $taskId);
+				throw new \RuntimeException(
+					'Unable to persist the observer for task ' . $taskId . ' and candidate ' . $candidateId,
+				);
 			}
+
+			$this->accessRequestService->clearAccessRequest($candidateId, $taskId);
 
 			return AddObserverOutcome::Success;
 		}

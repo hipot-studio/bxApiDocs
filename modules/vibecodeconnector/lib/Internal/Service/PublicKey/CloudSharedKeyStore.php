@@ -50,6 +50,18 @@ final class CloudSharedKeyStore
 		return (int)$this->options->get(self::FETCHED_AT_OPTION_NAME, '0');
 	}
 
+	public function getStatus(): CloudSharedKeyStatus
+	{
+		if ($this->getFetchedAt() > 0)
+		{
+			return CloudSharedKeyStatus::FETCHED;
+		}
+
+		return $this->get() !== ''
+			? CloudSharedKeyStatus::DELIVERED
+			: CloudSharedKeyStatus::NOT_FETCHED;
+	}
+
 	private static function hash(string $pem): string
 	{
 		return hash('sha256', $pem);

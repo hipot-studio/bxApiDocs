@@ -44,9 +44,18 @@ trait ChecksResolvedTargetAccessTrait
 		return $this->getRootStartedByUserId();
 	}
 
+	/**
+	 * A stage automation is started by System, there the user to check is its initiator.
+	 */
 	protected function getRootStartedByUserId(): int
 	{
 		/** @var \CBPActivity $this */
+		$initiatorId = $this->getAutomationInitiatorId();
+		if ($initiatorId > 0)
+		{
+			return $initiatorId;
+		}
+
 		$rootActivity = $this->getRootActivity();
 
 		return (int)\CBPHelper::stripUserPrefix(

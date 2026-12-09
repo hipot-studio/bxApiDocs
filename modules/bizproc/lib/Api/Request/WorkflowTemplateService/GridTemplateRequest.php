@@ -2,6 +2,8 @@
 
 namespace Bitrix\Bizproc\Api\Request\WorkflowTemplateService;
 
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+
 final class GridTemplateRequest
 {
 	private int $limit = 0;
@@ -11,6 +13,7 @@ final class GridTemplateRequest
 	private array $filter = [];
 	private ?string $filterSearchQuery = null;
 	private array $order = ['MODIFIED' => 'DESC'];
+	private ?ConditionTree $templateCondition = null;
 
 	public function getOrder(): array
 	{
@@ -105,5 +108,21 @@ final class GridTemplateRequest
 	public function getOrmFilter(): array
 	{
 		return $this->filter;
+	}
+
+	/**
+	 * A condition on the templates kept apart from the array filter: that one goes into setFilter(),
+	 * which cannot carry an object.
+	 */
+	public function setTemplateCondition(?ConditionTree $condition): static
+	{
+		$this->templateCondition = $condition;
+
+		return $this;
+	}
+
+	public function getTemplateCondition(): ?ConditionTree
+	{
+		return $this->templateCondition;
 	}
 }

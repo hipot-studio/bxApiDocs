@@ -20,10 +20,15 @@ use Bitrix\Tasks\Integration\Socialnetwork\Context\Context;
 
 Loc::loadMessages(__FILE__);
 
-CBitrixComponent::includeComponentClass("bitrix:tasks.task.list");
+if (!class_exists(TasksTaskListComponent::class, false))
+{
+	CBitrixComponent::includeComponentClass("bitrix:tasks.task.list");
+}
 
 class TasksTaskGanttComponent extends TasksTaskListComponent
 {
+	private const EXPORT_STEP = 100;
+
 	public function configureActions()
 	{
 		if (!Loader::includeModule('tasks'))
@@ -224,6 +229,10 @@ class TasksTaskGanttComponent extends TasksTaskListComponent
 
 		$this->arParams['DEFAULT_ROLEID'] = $this->filter->getDefaultRoleId();
 		parent::doPreAction();
+		if ($this->exportAs !== false)
+		{
+			$this->exportStep = self::EXPORT_STEP;
+		}
 
 		$this->arResult['IS_COLLAB'] = isset($this->arResult['CONTEXT']) && $this->arResult['CONTEXT'] === Context::getCollab();
 		if ($this->arResult['IS_COLLAB'])
@@ -238,23 +247,50 @@ class TasksTaskGanttComponent extends TasksTaskListComponent
 
 	protected function getPageSize()
 	{
+		if ($this->exportAs)
+		{
+			return parent::getPageSize();
+		}
+
 		return 50;
+	}
+
+	protected function needGroupBySubTasks(): bool
+	{
+		return $this->exportAs === false && parent::needGroupBySubTasks();
 	}
 
 	protected function getData()
 	{
 		parent::getData();
 
+		if ($this->exportAs)
+		{
+			return;
+		}
+
 		$taskIds = [];
 		$this->arResult['TASKS_LINKS'] = [];
+
+		foreach ($this->arResult['LIST'] as $task)
+		{
+			$taskIds[] = (int)$task['ID'];
+		}
+
+		$parametersByTaskId = [];
+		if (!empty($taskIds))
+		{
+			foreach (ParameterTable::getList(['filter' => ['@TASK_ID' => $taskIds]])->fetchAll() as $parameter)
+			{
+				$parametersByTaskId[(int)$parameter['TASK_ID']][] = $parameter;
+			}
+		}
 
 		foreach ($this->arResult['LIST'] as $key => $task)
 		{
 			$taskId = (int)$task['ID'];
-			$taskIds[] = $taskId;
 
-			$taskParameters = ParameterTable::getList(['filter' => ['TASK_ID' => $taskId]])->fetchAll();
-			$task['SE_PARAMETER'] = $taskParameters;
+			$task['SE_PARAMETER'] = $parametersByTaskId[$taskId] ?? [];
 
 			$this->arResult['GROUP_IDS'][] = $task['GROUP_ID'];
 			$this->arResult['LIST'][$key] = $this->prepareRow($task);
@@ -288,7 +324,10 @@ class TasksTaskGanttComponent extends TasksTaskListComponent
 	 */
 	private function prepareRow(array $item): array
 	{
-		$item['TITLE'] = $this->prepareTitle($item);
+		if (!$this->exportAs)
+		{
+			$item['TITLE'] = $this->prepareTitle($item);
+		}
 		$item['GROUP_NAME'] = htmlspecialcharsbx($item['GROUP_NAME'] ?? null);
 
 		$item['RESPONSIBLE_NAME'] = htmlspecialcharsbx($item['RESPONSIBLE_NAME']);

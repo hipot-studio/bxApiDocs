@@ -20,6 +20,7 @@ class OrdinaryTask extends Task
 		if ($this->targetGroupId)
 		{
 			$fields['GROUP_ID'] = $this->targetGroupId;
+			$fields = $this->moveStageToTargetGroup($fields);
 		}
 
 		if (!empty($container->getParentId()))

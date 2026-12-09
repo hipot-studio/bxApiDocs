@@ -23,5 +23,15 @@ interface TaskReadRepositoryInterface
 		?Filter $filter = null,
 	): Entity\TaskCollection;
 
+	/**
+	 * Statuses and deadlines of many tasks in one read, for a read model that shows the state of a task it does not
+	 * carry itself. A task in the graveyard is absent from the answer, just as one that never was.
+	 *
+	 * @param int[] $taskIds
+	 *
+	 * @return array<int, Entity\Task> taskId => task holding its status and deadline and nothing else
+	 */
+	public function findStatusAndDeadlineByTaskIds(array $taskIds): array;
+
 	public function getCount(?Filter $filter = null): int;
 }

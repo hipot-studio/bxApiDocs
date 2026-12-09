@@ -7,8 +7,6 @@ namespace Bitrix\Bizproc\Public\Service\TestRun;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 
-Loc::loadMessages(__DIR__ . '/TestRunService.php');
-
 /**
  * Stable reason why a test run of a trigger node was rejected.
  *
@@ -25,18 +23,29 @@ enum ErrorCode: string
 	case DocumentCreateFailed = 'DOCUMENT_CREATE_FAILED';
 	case DocumentNotFound = 'DOCUMENT_NOT_FOUND';
 	case StartFailed = 'START_FAILED';
+	case UnsafeConfiguration = 'UNSAFE_CONFIGURATION';
 	case SessionNotFound = 'SESSION_NOT_FOUND';
 	case InvalidValues = 'INVALID_VALUES';
 	case FinishFailed = 'FINISH_FAILED';
+	case NoSavedRun = 'NO_SAVED_RUN';
+	case WaitNotFound = 'WAIT_NOT_FOUND';
+	case PlanChanged = 'PLAN_CHANGED';
+	case SettingsChanged = 'SETTINGS_CHANGED';
+	case NodeSettingsTooLarge = 'NODE_SETTINGS_TOO_LARGE';
+	case TaskNotWaiting = 'TASK_NOT_WAITING';
+	case TaskAnswerFailed = 'TASK_ANSWER_FAILED';
+	case TaskFormRequired = 'TASK_FORM_REQUIRED';
 
 	public function getMessage(): string
 	{
+		Loc::loadMessages(__DIR__ . '/TestRunService.php');
+
 		return Loc::getMessage($this->getPhraseId()) ?? '';
 	}
 
-	public function createError(mixed $customData = null): Error
+	public function createError(mixed $customData = null, ?string $message = null): Error
 	{
-		return new Error($this->getMessage(), $this->value, $customData);
+		return new Error($message ?? $this->getMessage(), $this->value, $customData);
 	}
 
 	private function getPhraseId(): string
@@ -51,9 +60,18 @@ enum ErrorCode: string
 			self::DocumentCreateFailed => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_DOCUMENT_CREATE_FAILED',
 			self::DocumentNotFound => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_DOCUMENT_NOT_FOUND',
 			self::StartFailed => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_START_FAILED',
+			self::UnsafeConfiguration => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_UNSAFE_CONFIGURATION',
 			self::SessionNotFound => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_SESSION_NOT_FOUND',
 			self::InvalidValues => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_INVALID_VALUES',
 			self::FinishFailed => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_FINISH_FAILED',
+			self::NoSavedRun => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_NO_SAVED_RUN',
+			self::WaitNotFound => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_WAIT_NOT_FOUND',
+			self::PlanChanged => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_PLAN_CHANGED',
+			self::SettingsChanged => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_SETTINGS_CHANGED',
+			self::NodeSettingsTooLarge => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_NODE_SETTINGS_TOO_LARGE',
+			self::TaskNotWaiting => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_TASK_NOT_WAITING',
+			self::TaskAnswerFailed => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_TASK_ANSWER_FAILED',
+			self::TaskFormRequired => 'BIZPROC_PUBLIC_SERVICE_TEST_RUN_ERROR_TASK_FORM_REQUIRED',
 		};
 	}
 }

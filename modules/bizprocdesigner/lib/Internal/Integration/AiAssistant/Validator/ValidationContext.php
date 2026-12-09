@@ -59,6 +59,32 @@ final class ValidationContext
 	public readonly bool $hasPublishedBaseline;
 
 	/**
+	 * Whether a draft was handed out at all, which is what decides WHICH graph counts as the one the agent holds
+	 * ({@see self::carriesAnotherNodeAt()}). Not promoted for the same reason the flag above is not: an assembler
+	 * that says nothing leaves it to be read off {@see self::$handed}, and only the factory knows the difference
+	 * between a draft carrying no block and no draft at all.
+	 */
+	public readonly bool $hasHandedDraft;
+
+	/**
+	 * Whether the question of an occupied identifier is put on this context at all
+	 * ({@see self::carriesAnotherNodeAt()}). Every entry puts it; the preliminary passes of the graph do not, and
+	 * they are the only readers that lower it ({@see AgentBlocksValidator::scanSetupTemplateNodes()},
+	 * {@see AgentBlocksValidator::contextWithOwnedStorageCodes()}): they read a block with a probe whose errors
+	 * are dropped, and a block dropped there is a block their sets lose - the storage codes it declares and the
+	 * constant codes it counts towards. The refusal belongs to the main pass, which answers the agent with it
+	 * once.
+	 */
+	public readonly bool $judgesOccupiedBlockIds;
+
+	/**
+	 * The comparison the question above rests on, handed over by the entry and memoised on the first use when it
+	 * was not. Not readonly for that memo alone: the searcher it wraps has to be assembled, and assembling it
+	 * eagerly would charge every context for it, including those never asked the question.
+	 */
+	private ?BlockIdentity $blockIdentity;
+
+	/**
 	 * How strictly this graph is judged (TPL-02). Derived from the source once, here at the entry, and read by the
 	 * validators in place of the source itself: strictness is the only thing the source ever meant to them, and a
 	 * condition on it spread across the catalog is what let the two entries drift apart.
@@ -180,7 +206,7 @@ final class ValidationContext
 	 *        published is let through the option check and only a NEW value is held to the current list. Every part
 	 *        of the key is a part the list is built from
 	 *        ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\BlockDescriptionService},
-	 *        {@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\ComplexBlockDetailFactory::describeSubAction()}):
+	 *        {@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\SubActionDescriber::describe()}):
 	 *        without the preset a funnel id published in the deal variant of a trigger would unlock the same id in
 	 *        the lead variant of the same trigger, and without the document type a status published in the sub-step
 	 *        of a deal complex node would unlock it in the sub-step of a lead one. Keyed by neither node id nor node
@@ -235,6 +261,31 @@ final class ValidationContext
 	 *        at ({@see self::carriesRestrictedSettingReference()}). Without it the value half would let a draft
 	 *        condition back while the graph pass refused the node it stands on, and the round-trip would break on a
 	 *        template whose published version carries a restricted setting of its own
+	 * @param bool|null $hasHandedDraft whether a draft was handed out, as the assembler of the context knows it. It
+	 *        tells a draft carrying no block from no draft at all, and the two answer differently: an empty draft is
+	 *        the graph the agent holds and carries nothing, while without a draft the published version is that
+	 *        graph. null is "the assembler did not say", which reads the flag off the emptiness of
+	 *        {@see self::$handed} - the coarse reading a context built by hand keeps
+	 * @param bool|null $judgesOccupiedBlockIds whether this context puts the question of an occupied identifier at
+	 *        all ({@see self::carriesAnotherNodeAt()}); null is what every entry means, which is that it does. It
+	 *        is lowered for the preliminary passes of the graph alone ({@see self::withoutOccupiedBlockIdRule()})
+	 * @param BlockIdentity|null $blockIdentity the single account of "these two blocks are one node", assembled by
+	 *        the entry once for the whole request; null leaves it to be assembled the very same way at the first
+	 *        comparison, which is what a context built by hand relies on
+	 * @param array<string, true> $handedPoolIds ids of the pools the HANDED graph carries - the draft when one was
+	 *        handed out, the published version otherwise, the very graph {@see self::carriesAnotherNodeAt()} judges -
+	 *        narrowed to those the bound graph keeps a snapshot of, the one predicate the write restores a pool by.
+	 *        A block of the pool class under one of these ids is no payload of the agent: the pool is restored from
+	 *        the bound graph on write. Under any other id it is a new pool ({@see self::$poolAuthoringAvailable})
+	 * @param array<string, true> $handedUnrestorablePoolIds ids of the pools the handed graph carries that the bound
+	 *        graph keeps no snapshot of - a pool spoilt by an earlier write, saved under another spelling of its
+	 *        class or with a plain node. There is nothing to restore it from, so a block of the pool class under such
+	 *        an id is judged as the node it was saved as, through the catalog and its EXCLUDED barrier, as before
+	 * @param bool $poolAuthoringAvailable whether a block of the pool class under an id no pool of the handed graph
+	 *        carries is accepted as a new pool. The entry raises it for the external agent alone and from the rollout
+	 *        flag of the pool itself, not from the cache of descriptions: that cache lifts EXCLUDED by the published
+	 *        version, which would let a new pool into a template that has a published pool. Lowered, such a block is
+	 *        refused as an unknown type
 	 */
 	public function __construct(
 		public readonly DocumentDescription $documentType,
@@ -263,12 +314,21 @@ final class ValidationContext
 		public readonly BaselineProjection $handed = new BaselineProjection(),
 		public readonly array $handedRestrictedSettingFingerprints = [],
 		public readonly array $handedRestrictedSettingReferences = [],
+		?bool $hasHandedDraft = null,
+		?bool $judgesOccupiedBlockIds = null,
+		?BlockIdentity $blockIdentity = null,
+		public readonly array $handedPoolIds = [],
+		public readonly array $handedUnrestorablePoolIds = [],
+		public readonly bool $poolAuthoringAvailable = false,
 	)
 	{
+		$this->judgesOccupiedBlockIds = $judgesOccupiedBlockIds ?? true;
+		$this->blockIdentity = $blockIdentity;
 		$this->profile = ValidationProfile::fromSource($source);
 		$this->hasPublishedBaseline = $hasPublishedBaseline
 			?? ($baselineConstants !== [] || $baselineWizardCodes !== [])
 		;
+		$this->hasHandedDraft = $hasHandedDraft ?? !$handed->isEmpty();
 		$this->baselineBlockTypes = $baselineBlockTypes ?? $baseline->blockTypes();
 		$this->baselineVerbatimStartTriggerReferences = $baselineVerbatimStartTriggerReferences
 			?? $baseline->verbatimStartTriggerReferences()
@@ -315,6 +375,88 @@ final class ValidationContext
 		return $this->baseline->match($blockId, $blockType) !== null
 			|| $this->handed->match($blockId, $blockType) !== null
 		;
+	}
+
+	/**
+	 * Whether the graph the agent was HANDED already stands a node of another type or preset under this id - an
+	 * identifier addresses one node of one type, and a block sent under a taken one would replace that node while
+	 * every expression and connection goes on addressing the name.
+	 *
+	 * The graph judged is the one that was handed out and not the union of the two projections: a template with a
+	 * draft hands out the draft ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\AgentWorkflowResolverService::getAgentTemplate()}),
+	 * so an id the published version alone carries is free - the agent was never shown it. Without a draft the
+	 * published version IS what was handed out. An empty draft carries nothing, and the published version does not
+	 * stand in for it.
+	 *
+	 * Unlike {@see self::carriesBlockIdentity()}, which asks whether the server wrote this very id on this very
+	 * type, this asks what stands under the id whatever its type - so it reads the index of the projection rather
+	 * than its matching rule, and an id two blocks share is answered by both of them.
+	 *
+	 * An id or a type the check has nothing to judge is no occupation: the block is refused for the missing field
+	 * itself, and one port is judged once.
+	 */
+	public function carriesAnotherNodeAt(?string $blockId, ?string $blockType, ?string $presetId): bool
+	{
+		foreach ($this->handedBlocksAt($blockId, $blockType) as $block)
+		{
+			if (!$this->blockIdentity()->same($block->type, $block->presetId, $blockType, $presetId))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The same question about a block that carries no preset of its own to be compared: the entry node and the
+	 * node admitted for being published under a type the catalog does not describe (AC-35) are refused for
+	 * sending a preset at all, while the node standing under the id may well have one saved - the reverse path
+	 * hands it out carrying that preset. So the preset is taken from that node and what is left of the identity
+	 * is the type; asking about a preset the branch forbids would leave such a node no way through at all.
+	 */
+	public function carriesAnotherNodeTypeAt(?string $blockId, ?string $blockType): bool
+	{
+		foreach ($this->handedBlocksAt($blockId, $blockType) as $block)
+		{
+			if (!$this->blockIdentity()->same($block->type, null, $blockType, null))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The blocks the handed graph stands under this id, for the questions above: the draft when one was handed
+	 * out, the published version otherwise, and nothing at all for a context the rule is not put on.
+	 *
+	 * @return list<AgentBlock>
+	 */
+	private function handedBlocksAt(?string $blockId, ?string $blockType): array
+	{
+		if (
+			!$this->judgesOccupiedBlockIds
+			|| $blockId === null
+			|| $blockId === ''
+			|| $blockType === null
+			|| $blockType === ''
+		)
+		{
+			return [];
+		}
+
+		return ($this->hasHandedDraft ? $this->handed : $this->baseline)->blocksAt($blockId);
+	}
+
+	/**
+	 * Assembled the one way the entry assembles it ({@see BlockIdentity::overCatalogSearcher()}), so a context
+	 * built by hand canonicalises a type exactly as a context from the entry does.
+	 */
+	private function blockIdentity(): BlockIdentity
+	{
+		return $this->blockIdentity ??= BlockIdentity::overCatalogSearcher();
 	}
 
 	/**
@@ -450,6 +592,25 @@ final class ValidationContext
 	 */
 	public function withOwnedStorageCodes(array $codes): self
 	{
+		return $this->copy(ownedStorageCodes: $codes);
+	}
+
+	/**
+	 * The copy the preliminary passes of the graph read a block with: everything this context knows, except that
+	 * the question of an occupied identifier is not put ({@see self::$judgesOccupiedBlockIds}). The handed graph
+	 * itself stays where it is - the helps that rest on it keep a block of the draft readable there, exactly as
+	 * the main pass reads it.
+	 */
+	public function withoutOccupiedBlockIdRule(): self
+	{
+		return $this->copy(judgesOccupiedBlockIds: false);
+	}
+
+	/**
+	 * @param list<string>|null $ownedStorageCodes
+	 */
+	private function copy(?array $ownedStorageCodes = null, ?bool $judgesOccupiedBlockIds = null): self
+	{
 		return new self(
 			documentType: $this->documentType,
 			templateId: $this->templateId,
@@ -461,7 +622,7 @@ final class ValidationContext
 			baselineStorageCodes: $this->baselineStorageCodes,
 			baselineRestrictedSettingFingerprints: $this->baselineRestrictedSettingFingerprints,
 			baselineCreatorStorageCodes: $this->baselineCreatorStorageCodes,
-			ownedStorageCodes: $codes,
+			ownedStorageCodes: $ownedStorageCodes ?? $this->ownedStorageCodes,
 			baselineConstants: $this->baselineConstants,
 			baselineWizardCodes: $this->baselineWizardCodes,
 			draftWizardCodes: $this->draftWizardCodes,
@@ -477,6 +638,12 @@ final class ValidationContext
 			handed: $this->handed,
 			handedRestrictedSettingFingerprints: $this->handedRestrictedSettingFingerprints,
 			handedRestrictedSettingReferences: $this->handedRestrictedSettingReferences,
+			hasHandedDraft: $this->hasHandedDraft,
+			judgesOccupiedBlockIds: $judgesOccupiedBlockIds ?? $this->judgesOccupiedBlockIds,
+			blockIdentity: $this->blockIdentity,
+			handedPoolIds: $this->handedPoolIds,
+			handedUnrestorablePoolIds: $this->handedUnrestorablePoolIds,
+			poolAuthoringAvailable: $this->poolAuthoringAvailable,
 		);
 	}
 
@@ -538,7 +705,7 @@ final class ValidationContext
 	 * block of the request, so it names none and the part carries {@see self::OWN_DOCUMENT_TYPE_MARK}: the whole map
 	 * belongs to one request and one template. The sub-step of a complex node is described for the EFFECTIVE
 	 * document type of its host node instead - the type the host class fixes, the template's when it fixes none
-	 * ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\ComplexBlockDetailFactory::describeSubAction()},
+	 * ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\SubActionDescriber::describe()},
 	 * {@see \Bitrix\BizprocDesigner\Internal\Service\Activity\NodeFilterAvailability::resolveEffectiveDocumentType()}) -
 	 * and one template may well hold complex nodes of two different fixed types, the same sub-step under both. So
 	 * that level names its type, and the deal variant of a sub-step unlocks nothing in the lead one.

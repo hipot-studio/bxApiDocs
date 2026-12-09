@@ -25,12 +25,22 @@ final class VersionCellDto
 		public readonly ?VersionCellState $state = null,
 		/** Timestamp of the system template revision date; null when there is no date. */
 		public readonly ?int $date = null,
+		/** Id of the launched copy the status acts on; null for a system template row. */
+		public readonly ?int $templateId = null,
+		/**
+		 * The status is clickable: the feature is on, the row is a launched copy and the viewer is an
+		 * admin. Whether a new version exists is not part of it - that is what the state says, and the
+		 * client makes the status clickable on the two states that offer an upgrade.
+		 */
+		public readonly bool $canUpgrade = false,
 	) {}
 
 	/**
 	 * @return array{
 	 *     state: string|null,
 	 *     date: int|null,
+	 *     templateId: int|null,
+	 *     canUpgrade: bool,
 	 * }
 	 */
 	public function toArray(): array
@@ -38,6 +48,8 @@ final class VersionCellDto
 		return [
 			'state' => $this->state?->value,
 			'date' => $this->date,
+			'templateId' => $this->templateId,
+			'canUpgrade' => $this->canUpgrade,
 		];
 	}
 }

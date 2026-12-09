@@ -15,7 +15,6 @@ use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Mobile\Provider\CommonUserDto;
 use Bitrix\Mobile\Provider\UserRepository;
-use Bitrix\Timeman\Security\UserPermissionsManager;
 use Bitrix\Timeman\Service\DependencyManager;
 use Bitrix\Timeman\V2\Public\Dto\Record\RecordCollection;
 use Bitrix\Timeman\V2\Public\Provider\Params\ListParams;
@@ -40,8 +39,16 @@ final class WorkDays extends Base
 
 	private function canReadWorktime(int $userId): bool
 	{
+		global $USER;
+
+		// timeman denies everything to a manager without a user, so there is nothing to ask it
+		if (!$USER instanceof \CUser)
+		{
+			return false;
+		}
+
 		return $this->canReadWorktimeCache[$userId]
-			??= $this->getAccessManager()->canReadWorktime($userId);
+			??= DependencyManager::getInstance()->getUserPermissionsManager($USER)->canReadWorktime($userId);
 	}
 
 	private function isWorkTimeToolAvailable(): bool
@@ -163,15 +170,6 @@ final class WorkDays extends Base
 		}
 
 		return UserRepository::getByIds([$userId])[0] ?? null;
-	}
-
-	private function getAccessManager(): UserPermissionsManager
-	{
-		global $USER;
-
-		return DependencyManager::getInstance()->getUserPermissionsManager(
-			$USER instanceof \CUser ? $USER : null,
-		);
 	}
 
 	private function getRecords(int $userId, int $dateFrom, int $dateTo): RecordCollection

@@ -78,7 +78,7 @@ final class SharedValueUsageService
 
 		foreach (self::SEARCHED_FIELDS as $field)
 		{
-			if ($this->hasReference($row[$field] ?? null, $sourceType, $key))
+			if ($this->hasReference($row[$field] ?? null, $sourceType, $key, $field))
 			{
 				return true;
 			}
@@ -89,7 +89,7 @@ final class SharedValueUsageService
 			'filter' => ['=TEMPLATE_ID' => $templateId],
 		]);
 
-		return $this->hasReference($pilot['TEMPLATE_DATA'] ?? null, $sourceType, $key);
+		return $this->hasReference($pilot['TEMPLATE_DATA'] ?? null, $sourceType, $key, 'TEMPLATE_DATA');
 	}
 
 	/** The readings share one budget: the caller waits for all of them as for one. */
@@ -192,7 +192,7 @@ final class SharedValueUsageService
 
 				foreach ($fields as $field)
 				{
-					if ($this->hasReference($row[$field] ?? null, $sourceType, $key))
+					if ($this->hasReference($row[$field] ?? null, $sourceType, $key, $field))
 					{
 						return SharedValueUsage::Used;
 					}
@@ -211,9 +211,16 @@ final class SharedValueUsageService
 		}
 	}
 
-	private function hasReference(mixed $value, string $sourceType, string $key): bool
+	private function hasReference(mixed $value, string $sourceType, string $key, string $field): bool
 	{
-		return ExpressionReferenceScanner::hasReference($value, [$sourceType], $key)
+		$context = match ($field)
+		{
+			'TEMPLATE' => 'template',
+			'TEMPLATE_DATA' => 'template-data',
+			default => '',
+		};
+
+		return ExpressionReferenceScanner::hasReferenceInContext($value, [$sourceType], $key, $context)
 			|| $this->isWriteTarget($value, $sourceType, $key)
 		;
 	}

@@ -8,6 +8,7 @@ use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\StaffTrack\Dictionary\OfficeAccessGrantMethod;
 
 /**
  * Class OfficeAccessRequestTable
@@ -16,6 +17,7 @@ use Bitrix\Main\Type\DateTime;
  * and, once approved, the granted access itself. The unique key on the pair holds "one request until the
  * decision"; a request repeated after a refusal or an annulment moves the same row back to pending under
  * the next revision. STATUS holds the values of {@see \Bitrix\StaffTrack\Dictionary\OfficeAccessRequestStatus}.
+ * GRANT_METHOD holds the values of {@see OfficeAccessGrantMethod}.
  *
  * No object class and no collection: the storage reads and writes flat arrays.
  *
@@ -70,6 +72,17 @@ class OfficeAccessRequestTable extends DataManager
 				->configureNullable()
 			,
 			(new DatetimeField('DECIDED_AT'))
+				->configureNullable()
+			,
+			(new StringField('GRANT_METHOD'))
+				->configureRequired(true)
+				->configureSize(16)
+				->configureDefaultValue(OfficeAccessGrantMethod::REQUEST->value)
+			,
+			(new IntegerField('REVOKED_BY'))
+				->configureNullable()
+			,
+			(new DatetimeField('REVOKED_AT'))
 				->configureNullable()
 			,
 		];

@@ -156,13 +156,15 @@ class CheckInProvider
 	 * @param int $timestamp
 	 * @param int $timezoneOffset
 	 * @param bool $withFlatList whether the answer carries the flat point list read by the v2 client
+	 * @param int $dayOfCheckInId
 	 * @return array{route?: array<int, array>, track: array<int, array{id: int, lat: float, lon: float, time: int, gapBefore: bool, address: string, gapBeforeSec?: int, pausedBeforeSec?: int}>, markers: array<int, array>, isDayClosed: bool, stats?: array<int, int>, checkInRolloutEnabled: bool, serverNow: int, isDayLive: bool, dayStartTimestamp: ?int, dayCloseTimestamp: ?int, headGapSec: int, headPausedSec: int, tailPausedSec: int, tailPauseOpen: bool, durationsSuppressed: bool}
 	 */
 	public function getEmployeeRoute(
 		int $userId,
 		int $timestamp,
 		int $timezoneOffset,
-		bool $withFlatList = true
+		bool $withFlatList = true,
+		int $dayOfCheckInId = 0
 	): array
 	{
 		$currentUserId = (int)CurrentUser::get()->getId();
@@ -178,7 +180,8 @@ class CheckInProvider
 		}
 
 		$this->subscribeToPush($currentUserId);
-		$requestedDate = $this->getRequestedDate($timestamp, $timezoneOffset);
+		$requestedDate = $this->getCheckInLocalDate($userId, $dayOfCheckInId)
+			?? $this->getRequestedDate($timestamp, $timezoneOffset);
 		[$dateStart, $dateEnd] = $this->getWideDayBoundaries($requestedDate);
 
 		$dayRows = $this->filterDayRows(
@@ -547,6 +550,29 @@ class CheckInProvider
 		}
 
 		return date('Y-m-d', $timestamp + $requesterTimezoneOffset);
+	}
+
+	/**
+	 * @return string|null 'Y-m-d'
+	 */
+	private function getCheckInLocalDate(int $userId, int $checkInId): ?string
+	{
+		if ($checkInId <= 0)
+		{
+			return null;
+		}
+
+		$checkIn = $this->repository->getCheckInsByIds([$checkInId])[0] ?? null;
+		if (
+			$checkIn === null
+			|| (int)$checkIn['USER_ID'] !== $userId
+			|| !($checkIn['DATE_CREATE'] instanceof DateTime)
+		)
+		{
+			return null;
+		}
+
+		return date('Y-m-d', $checkIn['DATE_CREATE']->getTimestamp() + (int)($checkIn['USER_TIMEZONE'] ?? 0));
 	}
 
 	/**
@@ -1123,7 +1149,7 @@ class CheckInProvider
 
 			// only a gap carries a duration: the answer already grows by every point of the day, and
 			// silence the line draws as solid has nothing to sign
-			if ($gapBefore && $gapSec > 0 && $withDurations)
+			if ($prev !== null && $gapBefore && $gapSec > 0 && $withDurations)
 			{
 				$point['gapBeforeSec'] = $gapSec;
 				$point['pausedBeforeSec'] = self::pausedSecondsWithin(

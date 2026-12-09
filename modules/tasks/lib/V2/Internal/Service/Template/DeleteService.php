@@ -39,7 +39,9 @@ class DeleteService
 
 		$compatabilityRepository = Container::getInstance()->getTemplateCompatabilityRepository();
 
-		$fullTemplateData = $compatabilityRepository->getTemplateData($templateId);
+		$fullTemplateData = $config->isRecyclebinDelete()
+			? $compatabilityRepository->getRecyclebinTemplateData($templateId)
+			: $compatabilityRepository->getTemplateData($templateId);
 
 		$isCanceled = !(new RunBeforeDeleteEvent())($fullTemplateData);
 		if ($isCanceled)

@@ -149,6 +149,13 @@ class CAllSaleOrderUserProps
 				$curVal = serialize($curVal);
 			}
 
+			if (isset($curVal) && is_array($curVal))
+			{
+				// Profile values are stored as strings; array values without a storage format are not saved.
+				unset($curVal);
+				continue;
+			}
+
 			if (isset($curVal))
 			{
 				if ($profileId <= 0)

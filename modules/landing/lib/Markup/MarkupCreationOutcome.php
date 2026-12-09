@@ -12,12 +12,14 @@ use Bitrix\Landing\Domain;
 use Bitrix\Landing\Integration\AiAssistant\AiSiteGenerationHelper;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiPromptHandoffService;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteBindingService;
+use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteEditOrigin;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteChatNotice;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteChatNoticeService;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteFailedGenerationReaction;
 use Bitrix\Landing\Integration\AiAssistant\Service\ImageRefusalNoticePublisher;
 use Bitrix\Landing\Internals\SiteTable;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Web\Uri;
 
 /**
  * The one reaction of the markup creation on how it ended, owned by the scenario rather than by the
@@ -31,9 +33,9 @@ use Bitrix\Main\Loader;
  *
  * Every method is idempotent on the generation id: the reservation is released by a conditional write on
  * GENERATION_ID, and a chat already pinned to its site (OWNED) is never released nor its site removed.
- * The reaction never throws - the terminal hook runs before the failure of the generation is saved, and an
- * exception from here would cost the run the record of what happened; a failed removal keeps the
- * reservation, so the sweeper retries it.
+ * The reaction never throws: terminal hooks may run before the failure of the generation is saved.
+ * A failed removal keeps the reservation, so the sweeper retries it. Company quota refusals reach
+ * the database before the terminal reaction.
  *
  * The chat of the creation is told how it ended (ADR § 3.2): «Site created» by the finish step that pinned
  * the chat, «Could not create the site» by the terminal reaction that released it. A cancel and a start that
@@ -260,10 +262,22 @@ class MarkupCreationOutcome
 	{
 		try
 		{
+			$editorUrl = new Uri(rtrim(Domain::getHostUrl(), '/') . '/sites/site/' . $siteId . '/view/' . $pageId . '/');
+			if ($generation->isFromAgentHandoff())
+			{
+				$editorUrl->addParams([
+					AiSiteEditOrigin::CREATED_EDITOR_URL_PARAM => AiSiteEditOrigin::signCreatedEditor(
+						$generation->getAuthorId(),
+						$siteId,
+						(int)$binding['ID'],
+					),
+				]);
+			}
+
 			$this->publish($binding, new AiSiteChatNotice(
 				AiSiteChatNotice::TYPE_CREATED,
 				$this->resolveSiteTitle($generation, $siteId),
-				rtrim(Domain::getHostUrl(), '/') . '/sites/site/' . $siteId . '/view/' . $pageId . '/',
+				$editorUrl->getUri(),
 			));
 		}
 		catch (\Throwable $exception)
@@ -288,9 +302,13 @@ class MarkupCreationOutcome
 		// checked before the retry link: a token issued for a message that cannot be posted takes the hourly limit
 		$this->assertChatModule();
 
+		$companyQuotaError = $generation->getCompanyQuotaError();
 		$this->publish($binding, new AiSiteChatNotice(
 			AiSiteChatNotice::TYPE_FAILED,
-			buttonUrl: $isTopicRefusal ? null : $this->issueRetryLink($generation, $binding),
+			buttonUrl: $isTopicRefusal || $companyQuotaError !== null
+				? null
+				: $this->issueRetryLink($generation, $binding),
+			failureMessage: $companyQuotaError['customData']['msgForIm'] ?? null,
 		));
 	}
 

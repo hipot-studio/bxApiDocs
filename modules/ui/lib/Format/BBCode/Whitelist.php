@@ -4,7 +4,26 @@ namespace Bitrix\UI\Format\BBCode;
 
 final class Whitelist
 {
-	private const TAGS = ['b', 'i', 'u', 's', 'url', 'img', 'video', 'list', '*', 'p'];
+	private const TAGS = [
+		'b',
+		'i',
+		'u',
+		's',
+		'url',
+		'img',
+		'video',
+		'list',
+		'*',
+		'p',
+		'icode',
+		'h1',
+		'h2',
+		'h3',
+		'h4',
+		'h5',
+		'h6',
+	];
+	private const HEADING_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
 	private const MEDIA_TAGS = ['img', 'video'];
 	/** Block half of the forbidden tags: the rest of them are inline and must not add a space. */
 	private const FORBIDDEN_BLOCK_TAGS = ['quote', 'code', 'table', 'tr', 'td', 'th', 'spoiler', 'align'];
@@ -34,13 +53,37 @@ final class Whitelist
 	/**
 	 * Matches a single tag of the given list in one of the real markup forms:
 	 * `[tag]`, `[tag=value]`, `[tag attr=value]` or the closing `[/tag]`.
+	 * Headings only accept `[hN]` and `[/hN]`, without attributes or spaces.
 	 * Free text after the tag name is not markup, so `[p.s.]` or `[b 2024]` stay untouched.
 	 * The `[*]` list marker is handled apart by the callers.
 	 * Returns a pattern without delimiters, the enclosing pattern must add the `iu` modifiers.
 	 */
 	public static function getTagPattern(array $tags): string
 	{
-		return '\\[/?(?:' . self::getTagAlternation($tags) . ')' . self::TAG_TAIL_PATTERN;
+		$headings = [];
+		$otherTags = [];
+		foreach ($tags as $tag)
+		{
+			if (in_array(strtolower($tag), self::HEADING_TAGS, true))
+			{
+				$headings[] = $tag;
+			}
+			elseif ($tag !== '*')
+			{
+				$otherTags[] = $tag;
+			}
+		}
+		$patterns = [];
+		if ($headings !== [])
+		{
+			$patterns[] = '\\[/?(?:' . self::getTagAlternation($headings) . ')\\]';
+		}
+		if ($otherTags !== [])
+		{
+			$patterns[] = '\\[/?(?:' . self::getTagAlternation($otherTags) . ')' . self::TAG_TAIL_PATTERN;
+		}
+
+		return $patterns === [] ? '(?!)' : '(?:' . implode('|', $patterns) . ')';
 	}
 
 	/**
@@ -79,6 +122,7 @@ final class Whitelist
 			'VIDEO' => 'Y',
 			'LIST' => 'Y',
 			'P' => 'Y',
+			'HEADINGS' => 'Y',
 			'SMILES' => 'Y',
 		];
 	}
@@ -91,8 +135,15 @@ final class Whitelist
 			'i' => ['class'],
 			'u' => ['class'],
 			's' => ['class'],
+			'code' => ['class'],
 			'br' => [],
 			'p' => ['class', 'style'],
+			'h1' => ['class'],
+			'h2' => ['class'],
+			'h3' => ['class'],
+			'h4' => ['class'],
+			'h5' => ['class'],
+			'h6' => ['class'],
 			'ul' => ['class'],
 			'ol' => ['class', 'type'],
 			'li' => ['class'],
@@ -126,7 +177,9 @@ final class Whitelist
 			return '';
 		}
 
-		return (string)preg_replace(self::getStripForbiddenPattern(), '', $value);
+		$value = preg_replace(self::getStripForbiddenPattern(), '', $value) ?? $value;
+
+		return $value;
 	}
 
 	private static function getStripForbiddenPattern(): string
@@ -148,7 +201,7 @@ final class Whitelist
 			return '';
 		}
 
-		return (string)preg_replace_callback(
+		$value = preg_replace_callback(
 			self::getEscapeBracketsPattern(),
 			static function (array $matches): string {
 				return match ($matches[0])
@@ -158,8 +211,10 @@ final class Whitelist
 					default => $matches[0],
 				};
 			},
-			$value
-		);
+			$value,
+		) ?? $value;
+
+		return $value;
 	}
 
 	private static function getEscapeBracketsPattern(): string

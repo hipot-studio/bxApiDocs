@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Internal\Service\Task;
 
 use Bitrix\Main\Localization\Loc;
+use Throwable;
 use Bitrix\Tasks\Control\Exception\TaskNotExistsException;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddGanttLinks;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddParent;
@@ -21,11 +22,13 @@ use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddLegacyFiles;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddMembers;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddParameters;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddScenario;
+use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddScrumItem;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddSearchIndex;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddSync;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddTags;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddUserOptions;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddWebDavFiles;
+use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\CleanupUnattachedFiles;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\CleanCache;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\Config\AddConfig;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\Pin;
@@ -37,9 +40,12 @@ use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\SendNotification;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\SendPush;
 use Bitrix\Tasks\V2\Internal\LoggerInterface;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Repository\UserRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Exception\User\UserNotFoundException;
 use Bitrix\Tasks\V2\Internal\Service\Counter;
 use Bitrix\Tasks\V2\Internal\Service\Esg\EgressInterface;
 use Bitrix\Tasks\V2\Internal\Service\Task\Prepare\Add\EntityFieldService;
+use Bitrix\Tasks\V2\Internal\Service\Task\Stage\StageCompatibilityService;
 use Bitrix\Tasks\Internals\Task\ViewedTable;
 
 class AddService
@@ -49,6 +55,8 @@ class AddService
 		private readonly EgressInterface $egressController,
 		private readonly Counter\Service $counterService,
 		private readonly LoggerInterface $logger,
+		private readonly UserRepositoryInterface $userRepository,
+		private readonly StageCompatibilityService $stageCompatibilityService,
 	)
 	{
 	}
@@ -68,11 +76,39 @@ class AddService
 
 		$source = $task->source;
 
-		[$task, $fields] = (new EntityFieldService())->prepare($task, $config);
+		try
+		{
+			[$task, $fields] = (new EntityFieldService())->prepare($task, $config);
+			$creatorId = $task->creator?->getId() ?? 0;
+			if (!$config->isAllowDeletedCreator() && !$this->userRepository->isExists($creatorId))
+			{
+				throw new UserNotFoundException('Creator not found');
+			}
 
-		$id = $this->repository->save($task);
+			if (array_key_exists('STAGE_ID', $fields))
+			{
+				$stageId = $this->stageCompatibilityService->normalizeStageId($fields['STAGE_ID']);
+				if ($stageId !== null)
+				{
+					$this->stageCompatibilityService->validateStageId(
+						$stageId,
+						$task->group?->id ?? 0,
+						requireActiveSprint: true,
+					);
+				}
+			}
+			$id = $this->repository->save($task);
+		}
+		catch (Throwable $exception)
+		{
+			(new CleanupUnattachedFiles($config, $this->logger))();
+
+			throw $exception;
+		}
 
 		$fields['ID'] = $id;
+
+		(new AddScrumItem($config))($fields);
 
 		(new AddMembers($config))($fields);
 

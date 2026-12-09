@@ -13,8 +13,8 @@ class InMemoryDiskFileRepository implements DiskFileRepositoryInterface
 
 	private DiskFileCollection $cache;
 
-	/** @var array<int, int> objectId => attachmentId */
-	private array $objectToAttachmentCache = [];
+	/** @var array<int, int> attachmentId => objectId */
+	private array $attachmentToObjectCache = [];
 
 	public function __construct(DiskFileRepository $diskFileRepository)
 	{
@@ -45,18 +45,27 @@ class InMemoryDiskFileRepository implements DiskFileRepositoryInterface
 	{
 		Collection::normalizeArrayValuesByInt($attachmentIds, false);
 
-		$notStored = array_diff($attachmentIds, $this->objectToAttachmentCache);
+		$notStored = array_diff($attachmentIds, array_keys($this->attachmentToObjectCache));
 
 		if (!empty($notStored))
 		{
 			$attachmentMap = $this->diskFileRepository->getObjectIdsByAttachmentIds($notStored);
-			$this->objectToAttachmentCache += $attachmentMap;
+			foreach ($attachmentMap as $objectId => $attachmentId)
+			{
+				$this->attachmentToObjectCache[(int)$attachmentId] = (int)$objectId;
+			}
 		}
 
-		return array_filter(
-			$this->objectToAttachmentCache,
-			static fn (int $attachmentId): bool => in_array($attachmentId, $attachmentIds, true)
-		);
+		$objectToAttachmentMap = [];
+		foreach ($attachmentIds as $attachmentId)
+		{
+			if (isset($this->attachmentToObjectCache[$attachmentId]))
+			{
+				$objectToAttachmentMap[$this->attachmentToObjectCache[$attachmentId]] = $attachmentId;
+			}
+		}
+
+		return $objectToAttachmentMap;
 	}
 
 	public function getOwnerIdsByFileIds(array $fileIds, int $taskId): array

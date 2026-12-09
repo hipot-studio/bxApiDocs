@@ -49,6 +49,8 @@ class Task extends Base
 
 	protected $targetGroupId;
 
+	protected $mapIdsCopiedStages = [];
+
 	protected $executiveUserId;
 
 	protected $projectTerm = [];
@@ -112,6 +114,16 @@ class Task extends Base
 	public function setTargetGroupId(int $targetGroupId): void
 	{
 		$this->targetGroupId = $targetGroupId;
+	}
+
+	/**
+	 * Writes the map of the copied kanban stages to move the task to the stage of the target group.
+	 *
+	 * @param array $mapIdsCopiedStages Map ids.
+	 */
+	public function setMapIdsCopiedStages(array $mapIdsCopiedStages): void
+	{
+		$this->mapIdsCopiedStages = $mapIdsCopiedStages;
 	}
 
 	/**
@@ -245,6 +257,7 @@ class Task extends Base
 		if ($this->targetGroupId)
 		{
 			$fields["GROUP_ID"] = $this->targetGroupId;
+			$fields = $this->moveStageToTargetGroup($fields);
 		}
 
 		if (!empty($container->getParentId()))
@@ -434,6 +447,34 @@ class Task extends Base
 	protected function cleanFlow(array $fields): array
 	{
 		unset($fields['FLOW_ID']);
+
+		return $fields;
+	}
+
+	/**
+	 * Replaces the source stage with its copy in the target group.
+	 * A stage without a known copy is dropped: the target group assigns its own default stage.
+	 *
+	 * @param array $fields The task fields.
+	 * @return array
+	 */
+	protected function moveStageToTargetGroup(array $fields): array
+	{
+		$stageId = (int)($fields["STAGE_ID"] ?? 0);
+		if ($stageId <= 0)
+		{
+			return $fields;
+		}
+
+		$copiedStageId = (int)($this->mapIdsCopiedStages[$stageId] ?? 0);
+		if ($copiedStageId > 0)
+		{
+			$fields["STAGE_ID"] = $copiedStageId;
+		}
+		else
+		{
+			unset($fields["STAGE_ID"]);
+		}
 
 		return $fields;
 	}

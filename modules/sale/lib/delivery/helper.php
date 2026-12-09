@@ -98,7 +98,7 @@ class Helper
 			$groups[$group["ID"]] = $group;
 
 		//$groups = self::createTreeFromGroups($groups);
-		$result = '<select name='.$name.' id="sale_delivery_group_choose"'.$addParams.'>';
+		$result = '<select name="'.$name.'" id="sale_delivery_group_choose"'.$addParams.'>';
 
 		if($anyGroup)
 			$result .= '<option value="-1"'.($selectedGroupId == "-1" ? ' selected' : '').'>'.Loc::getMessage('SALE_DELIVERY_HELPER_ANY_LEVEL').'</option>';

@@ -23,6 +23,7 @@ use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\TaskAccessController;
 use Bitrix\Tasks\CheckList\Internals\CheckList;
 use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
+use Bitrix\Tasks\Control\Exception\TaskStageValidationException;
 use Bitrix\Tasks\FileUploader\TaskController;
 use Bitrix\Tasks\Helper;
 use Bitrix\Tasks\Integration\Bitrix24;
@@ -78,12 +79,18 @@ use TasksTaskListComponent;
 final class Task extends Base
 {
 	/**
-	 * Legacy params that switch off access control. They are meant for trusted in-process callers
+	 * Legacy params that switch off access control are meant for trusted in-process callers
 	 * ({@see CTaskItem::add()}, {@see CTaskItem::checkAccessIfRequired()},
-	 * {@see \Bitrix\Tasks\Provider\Query\TaskQuery::needAccessCheck()}) and must never be honored
-	 * when they come from a client request.
+	 * {@see \Bitrix\Tasks\Provider\Query\TaskQuery::needAccessCheck()}).
+	 * `SPAWNED_BY_WORKFLOW` marks a trusted workflow update in the legacy layer. None of these
+	 * parameters must be honored when they come from a client request.
 	 */
-	private const ACCESS_CONTROL_PARAMS = ['CHECK_ACCESS', 'SKIP_ACCESS_CONTROL', 'MAKE_ACCESS_FILTER'];
+	private const ACCESS_CONTROL_PARAMS = [
+		'CHECK_ACCESS',
+		'SKIP_ACCESS_CONTROL',
+		'MAKE_ACCESS_FILTER',
+		'SPAWNED_BY_WORKFLOW',
+	];
 
 	/**
 	 * Legacy param naming the user the rights are checked for ({@see CTasks::GetByID()}). A client must
@@ -95,6 +102,9 @@ final class Task extends Base
 	private const PERMISSION_SUBJECT_PARAM = 'USER_ID';
 
 	private ?TaskDurationPresenter $taskDurationPresenter = null;
+
+	/** @var string[] */
+	private array $newAttachmentIds = [];
 
 	public function configureActions(): array
 	{
@@ -323,7 +333,7 @@ final class Task extends Base
 	public function addAction(array $fields, array $params = []): ?array
 	{
 		$params = $this->sanitizeParams($params);
-
+		$this->newAttachmentIds = [];
 		$fields = $this->filterFields($fields);
 		$fields = $this->formatDateFieldsForInput($fields);
 		$fields = $this->processFiles(0, $fields);
@@ -351,6 +361,13 @@ final class Task extends Base
 			{
 				$errors = unserialize($exception->getMessage(), ['allowed_classes' => false]);
 				$error = $errors[0];
+				if (in_array($error['id'], [
+					TaskStageValidationException::ERROR_NOT_FOUND,
+					TaskStageValidationException::ERROR_DIFFERENT_STAGES,
+				], true))
+				{
+					Disk::deleteUnattachedFiles($this->newAttachmentIds, $this->getCurrentUser()->getId());
+				}
 				$this->addError(new Error($error['text'], $error['id']));
 			}
 			else
@@ -1187,7 +1204,7 @@ final class Task extends Base
 	/**
 	 * @restMethod tasks.task.getGridRows
 	 */
-	public function getGridRowsAction(array $taskIds = [], array $navigation = [], array $arParams = []): ?array
+	public function getGridRowsAction(array $taskIds = [], array $navigation = [], array $arParams = [], array $context = []): ?array
 	{
 		// USER_ID of the component params names the owner of the requested list, not the subject of a
 		// rights check: the list of another user is a regular view, and the component checks the rights
@@ -1198,7 +1215,7 @@ final class Task extends Base
 		{
 			/** @var TasksTaskListComponent $componentClassName */
 			$componentClassName = CBitrixComponent::includeComponentClass('bitrix:tasks.task.list');
-			return $componentClassName::getGridRows($taskIds, $arParams);
+			return $componentClassName::getGridRows($taskIds, $arParams, $context);
 		}
 		catch (Exception $exception)
 		{
@@ -1210,7 +1227,7 @@ final class Task extends Base
 	/**
 	 * @restMethod tasks.task.getNearTasks
 	 */
-	public function getNearTasksAction(array $taskIds, array $navigation, array $arParams = []): ?array
+	public function getNearTasksAction(array $taskIds, array $navigation, array $arParams = [], array $context = []): ?array
 	{
 		$arParams = $this->dropAccessControlParams($arParams);
 
@@ -1218,7 +1235,7 @@ final class Task extends Base
 		{
 			/** @var TasksTaskListComponent $componentClassName */
 			$componentClassName = CBitrixComponent::includeComponentClass('bitrix:tasks.task.list');
-			return $componentClassName::getNearTasks($taskIds, $navigation, $arParams);
+			return $componentClassName::getNearTasks($taskIds, $navigation, $arParams, $context);
 		}
 		catch (Exception $exception)
 		{
@@ -1496,7 +1513,9 @@ final class Task extends Base
 			$addingResult = Disk::addFile($fileId);
 			if ($addingResult->isSuccess())
 			{
-				$fields[$filesUfCode][] = $addingResult->getData()['ATTACHMENT_ID'];
+				$attachmentId = $addingResult->getData()['ATTACHMENT_ID'];
+				$fields[$filesUfCode][] = $attachmentId;
+				$this->newAttachmentIds[] = $attachmentId;
 			}
 		}
 		$pendingFiles->makePersistent();

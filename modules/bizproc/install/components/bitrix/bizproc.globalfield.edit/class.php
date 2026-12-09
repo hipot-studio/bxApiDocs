@@ -37,11 +37,11 @@ class BizprocGlobalFieldEditComponent extends CBitrixComponent
 		return $arParams;
 	}
 
-	private function getTitle(string $id): ?string
+	private function getTitle(bool $isNew): ?string
 	{
 		if ($this->mode === self::VAR_MODE)
 		{
-			if (!Bizproc\Workflow\Type\GlobalVar::getById($id))
+			if ($isNew)
 			{
 				return Loc::getMessage('BIZPROC_GLOBALFIELDS_EDIT_TITLE_VARIABLE_CREATE');
 			}
@@ -51,7 +51,7 @@ class BizprocGlobalFieldEditComponent extends CBitrixComponent
 
 		if ($this->mode === self::CONST_MODE)
 		{
-			if (!Bizproc\Workflow\Type\GlobalConst::getById($id))
+			if ($isNew)
 			{
 				return Loc::getMessage('BIZPROC_GLOBALFIELDS_EDIT_TITLE_CONSTANT_CREATE');
 			}
@@ -82,21 +82,73 @@ class BizprocGlobalFieldEditComponent extends CBitrixComponent
 		}
 
 		$this->initMode();
+		if (!$this->mode)
+		{
+			return false;
+		}
+
+		$manager = $this->mode === self::VAR_MODE
+			? Bizproc\Workflow\Type\GlobalVar::class
+			: Bizproc\Workflow\Type\GlobalConst::class
+		;
+		$documentType = $this->arParams['DOCUMENT_TYPE'];
+		$userId = (int)\Bitrix\Main\Engine\CurrentUser::get()->getId();
+		$id = (string)($this->arParams['~FIELD_ID'] ?? '');
+		$property = null;
+		if ($id !== '')
+		{
+			$property = $manager::getReadableById($id, $documentType, $userId);
+			if ($property === null)
+			{
+				static::showError(Bizproc\Api\Enum\ErrorMessage::ACCESS_DENIED->getError()->getMessage());
+
+				return false;
+			}
+		}
+
+		$visibilityTypes = $this->getVisibilityTypes();
+		if ($id === '')
+		{
+			$visibilityTypes = array_filter(
+				$visibilityTypes,
+				static fn(string $visibility): bool => $manager::canUserCreate($documentType, $userId, $visibility),
+				ARRAY_FILTER_USE_KEY,
+			);
+			if (!$visibilityTypes)
+			{
+				static::showError(Bizproc\Api\Enum\ErrorMessage::ACCESS_DENIED->getError()->getMessage());
+
+				return false;
+			}
+		}
+		$canWrite = $id === '' || $manager::canUserUpdate($documentType, $userId, $id);
+		$fieldValue = '';
+		if (!$canWrite)
+		{
+			$fieldType = CBPRuntime::getRuntime()->getDocumentService()->getFieldTypeObject($documentType, $property);
+			if ($fieldType)
+			{
+				$fieldValue = $fieldType->formatValue(
+					$property['Default'], $property['Type'] === 'user' ? 'friendly' : 'printable',
+				);
+			}
+		}
 
 		if ($this->arParams['SET_TITLE'] === 'Y')
 		{
-			$id = (string)$this->arParams['~FIELD_ID'];
-			$title = $this->getTitle($id);
+			$title = $this->getTitle($id === '');
 			$APPLICATION->SetTitle($title);
 		}
 
 		$this->arResult = [
 			'fieldTypes' => $this->getFieldsTypes(),
-			'fieldInfo' => $this->getFieldInfo(),
-			'visibilityTypes' => $this->getVisibilityTypes(),
+			'fieldInfo' => $this->getFieldInfo($property),
+			'fieldValue' => $fieldValue,
+			'visibilityTypes' => $visibilityTypes,
 			'visibilityNames' => $this->getVisibilityFullNames(),
 			'disabled' => $this->arParams['FIELD_ID'] ? 'disabled' : '',
 			'mode' => $this->mode,
+			'canWrite' => $canWrite,
 		];
 
 		return $this->includeComponentTemplate();
@@ -197,7 +249,7 @@ HTML;
 		return [];
 	}
 
-	private function getFieldInfo(): array
+	private function getFieldInfo(?array $property): array
 	{
 		$id = (string)$this->arParams['~FIELD_ID'];
 		if (!$id)
@@ -215,38 +267,16 @@ HTML;
 			return $newProperty;
 		}
 
-		if ($this->mode === self::VAR_MODE)
+		if ($property['Type'] === 'user')
 		{
-			$table = \Bitrix\Bizproc\Workflow\Type\GlobalVar::class;
-		}
-		elseif ($this->mode === self::CONST_MODE)
-		{
-			$table = \Bitrix\Bizproc\Workflow\Type\GlobalConst::class;
-		}
-		else
-		{
-			return [];
+			$property['Default'] = CBPHelper::UsersArrayToString(
+				$property['Default'],
+				null,
+				$this->arParams['DOCUMENT_TYPE']
+			);
 		}
 
-		if (method_exists($table, 'getById'))
-		{
-			$property = $table::getById($id);
-			if ($property)
-			{
-				if ($property['Type'] === 'user')
-				{
-					$property['Default'] = CBPHelper::UsersArrayToString(
-						$property['Default'],
-						null,
-						$this->arParams['DOCUMENT_TYPE']
-					);
-				}
-
-				return array_merge($property, ['id' => $id]);
-			}
-		}
-
-		return [];
+		return array_merge($property, ['id' => $id]);
 	}
 
 	private function getVisibilityFullNames(): array
@@ -265,4 +295,3 @@ HTML;
 		return [];
 	}
 }
-

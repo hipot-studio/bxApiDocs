@@ -4,15 +4,20 @@ declare(strict_types=1);
 
 namespace Bitrix\BizprocDesigner\Infrastructure\Controller;
 
-use Bitrix\Bizproc\Internal\Service\Container;
-use Bitrix\Bizproc\Public\Activity\Interface\NodeFilterMetadataProvider;
-use Bitrix\Bizproc\Public\Activity\Registry\NodeFilterSourceRegistry;
+use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Public\Activity\ActivityControlDto;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockEditService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Workflow\Template\WorkflowTemplateDraftTable;
-use Bitrix\BizprocDesigner\Internal\Config\Feature;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\NodeSettingsAccess;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\NodeSettingsAccessMode;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\NodeSettingsDecision;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\NodeSettingsGrant;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\ReadableExpressionContextFactory;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\SettingsAccess;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\SettingsControlsBuilder;
+use Bitrix\BizprocDesigner\Internal\Service\NodeFilter\NodeFilterMetadataReader;
 use Bitrix\BizprocDesigner\Internal\Trait\ActivitySettingsDecoder;
 use Bitrix\BizprocDesigner\Public\Command;
 use Bitrix\Main\Engine\ActionFilter\Attribute\Rule\CloseSession;
@@ -25,8 +30,14 @@ class Activity extends JsonController
 	use ActivitySettingsDecoder;
 
 	private ?TemplateAccessService $accessService = null;
+	private ?SettingsAccess $settingsAccess = null;
 
 	private ?ReadableExpressionContextFactory $readableExpressionContextFactory = null;
+
+	private ?NodeSettingsAccess $nodeSettingsAccess = null;
+
+	/** The grant the current settings form was admitted by, for the gate of the own document of its node. */
+	private ?NodeSettingsGrant $nodeDocumentGrant = null;
 
 	protected function init()
 	{
@@ -43,6 +54,43 @@ class Activity extends JsonController
 		return $this->readableExpressionContextFactory ??= new ReadableExpressionContextFactory();
 	}
 
+	/** One instance per request, so the template row and the rights are read once for all its operations. */
+	protected function nodeSettingsAccess(): NodeSettingsAccess
+	{
+		return $this->nodeSettingsAccess ??= new NodeSettingsAccess();
+	}
+
+	/**
+	 * The fork of a node settings operation by its template: null means refused and the error is set, a
+	 * decision without a grant means the operation runs its existing code.
+	 *
+	 * @param string[] $activityTypes Activities the operation configures: the template right admits only those
+	 *   of the Nodes catalog.
+	 */
+	private function decideNodeSettingsAccess(
+		int $templateId,
+		array $documentType,
+		int $userId,
+		NodeSettingsAccessMode $mode,
+		array $activityTypes = [],
+	): ?NodeSettingsDecision
+	{
+		$decision = $this->nodeSettingsAccess()->decide($templateId, $documentType, $userId, $mode, $activityTypes);
+		if ($decision->refused)
+		{
+			$this->errorCollection->setError(ErrorMessage::ACCESS_DENIED->getCodedError());
+
+			return null;
+		}
+
+		if ($decision->grant !== null)
+		{
+			$this->readableExpressionContextFactory()->useGrant($decision->grant, $documentType);
+		}
+
+		return $decision;
+	}
+
 	#[CloseSession]
 	public function getNodeFilterMetadataAction(
 		string $activityType,
@@ -50,140 +98,59 @@ class Activity extends JsonController
 		bool $onlyDynamicEntities = false,
 		bool $includeRelatedEntityTypes = false,
 		?string $contextActivityType = null,
+		int $templateId = 0,
+		int $draftId = 0,
+		array $authoringDocumentType = [],
 	): ?array
 	{
 		$user = new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser);
-		$canWrite = \CBPDocument::CanUserOperateDocumentType(
-			\CBPCanUserOperateOperation::CreateWorkflow,
-			$user->getId(),
+		$decision = $this->decideNodeSettingsAccess(
+			$templateId,
 			$documentType,
+			(int)$user->getId(),
+			NodeSettingsAccessMode::NodeDocument,
 		);
-		if (!$canWrite)
+		if ($decision === null)
 		{
-			$this->errorCollection->setError(ErrorMessage::ACCESS_DENIED->getError());
-
 			return null;
 		}
 
-		if (!Container::instance()->getActivitySearcherService()->includeActivityFile($activityType))
+		if ($this->authorizeSettingsContext(
+			$templateId, $draftId, $authoringDocumentType, $documentType, (int)$user->getId(), $decision->grant,
+		) === null)
 		{
-			$this->errorCollection->setError(ErrorMessage::ACTIVITY_NOT_FOUND->getError());
-
 			return null;
 		}
 
-		$className = 'CBP' . $activityType;
-		if (!is_a($className, NodeFilterMetadataProvider::class, true))
-		{
-			$this->errorCollection->setError(ErrorMessage::ACTIVITY_NOT_FOUND->getError());
+		return $this->buildNodeFilterMetadata(
+			$activityType, $documentType, $onlyDynamicEntities, $includeRelatedEntityTypes, $contextActivityType,
+		);
+	}
 
-			return null;
-		}
-
-		$metadata = self::requestNodeFilterMetadata(
-			$className,
+	/** Builds metadata after the calling read route has authorized its document context. */
+	public function buildNodeFilterMetadata(
+		string $activityType,
+		array $documentType,
+		bool $onlyDynamicEntities,
+		bool $includeRelatedEntityTypes,
+		?string $contextActivityType,
+	): ?array
+	{
+		$metadata = (new NodeFilterMetadataReader())->read(
+			$activityType,
 			$documentType,
 			$onlyDynamicEntities,
 			$includeRelatedEntityTypes,
 			$contextActivityType,
 		);
-
-		return self::withExternalSources(
-			[
-				'entityTypeOptions' => $metadata['entityTypeOptions'] ?? [],
-				'filterFieldsMap' => $metadata['filterFieldsMap'] ?? [],
-				'documentTypeMap' => $metadata['documentTypeMap'] ?? [],
-				// Optional part of the provider contract: an implementation that names no badge for its
-				// types answers the same as before, and the client reads the absence as an empty map.
-				'entityTypeBadges' => $metadata['entityTypeBadges'] ?? [],
-			],
-			$documentType,
-		);
-	}
-
-	/**
-	 * Sources other modules declare for the document type of the node itself. A key the provider named
-	 * is left alone: the node was built around its own source of that key. Badges stay a CRM notion, so
-	 * an external source gets none.
-	 */
-	private static function withExternalSources(array $response, array $documentType): array
-	{
-		if (!Feature::instance()->areNodeFilterExternalSourcesAvailable())
+		if ($metadata === null)
 		{
-			return $response;
-		}
+			$this->errorCollection->setError(ErrorMessage::ACTIVITY_NOT_FOUND->getError());
 
-		$registry = self::findNodeFilterSourceRegistry();
-		if ($registry === null)
-		{
-			return $response;
-		}
-
-		foreach ($registry->getSourcesForContext($documentType) as $sourceKey)
-		{
-			if (array_key_exists($sourceKey, $response['entityTypeOptions']))
-			{
-				continue;
-			}
-
-			$sourceMetadata = $registry->getProvider($sourceKey)?->getMetadata($documentType);
-			if ($sourceMetadata === null)
-			{
-				continue;
-			}
-
-			$response['entityTypeOptions'][$sourceKey] = $sourceMetadata['title'] ?? '';
-			$response['filterFieldsMap'][$sourceKey] = $sourceMetadata['fields'] ?? [];
-			$response['documentTypeMap'][$sourceKey] = $sourceMetadata['documentType'] ?? [];
-		}
-
-		return $response;
-	}
-
-	/**
-	 * The registry came with this feature, and bizproc is released independently of this module: a portal
-	 * whose bizproc is older than it knows no such contract at all, and the node is answered the metadata of
-	 * its own provider instead of failing every filter card with an undefined method.
-	 */
-	private static function findNodeFilterSourceRegistry(): ?NodeFilterSourceRegistry
-	{
-		if (!method_exists(Container::class, 'getNodeFilterSourceRegistry'))
-		{
 			return null;
 		}
 
-		return Container::instance()->getNodeFilterSourceRegistry();
-	}
-
-	private static function requestNodeFilterMetadata(
-		string $className,
-		array $documentType,
-		bool $onlyDynamicEntities,
-		bool $includeRelatedEntityTypes,
-		?string $contextActivityType,
-	): array
-	{
-		$parametersCount = (new \ReflectionMethod($className, 'getNodeFilterMetadata'))->getNumberOfParameters();
-		if ($parametersCount >= 4)
-		{
-			return $className::getNodeFilterMetadata(
-				$documentType,
-				$onlyDynamicEntities,
-				$includeRelatedEntityTypes,
-				$contextActivityType,
-			);
-		}
-
-		if ($parametersCount >= 3)
-		{
-			return $className::getNodeFilterMetadata(
-				$documentType,
-				$onlyDynamicEntities,
-				$includeRelatedEntityTypes,
-			);
-		}
-
-		return $className::getNodeFilterMetadata($documentType, $onlyDynamicEntities);
+		return $metadata;
 	}
 
 	public function getSettingsControlsAction(
@@ -193,24 +160,36 @@ class Activity extends JsonController
 		array $options = [],
 	): ?array
 	{
-		// Same object authorization as the sibling actions: the client-supplied documentType reaches
-		// getPropertiesMap(), whose controls expose document metadata (categories, stages) in Options.
 		$user = new \CBPWorkflowTemplateUser(\CBPWorkflowTemplateUser::CurrentUser);
-		$canWrite = \CBPDocument::CanUserOperateDocumentType(
-			\CBPCanUserOperateOperation::CreateWorkflow,
-			$user->getId(),
+		$decision = $this->decideNodeSettingsAccess(
+			(int)($options['templateId'] ?? 0),
 			$documentType,
+			(int)$user->getId(),
+			NodeSettingsAccessMode::NodeDocument,
+			[is_string($activity['Type'] ?? null) ? $activity['Type'] : ''],
 		);
-		if (!$canWrite)
+		if ($decision === null)
 		{
-			$this->errorCollection->setError(ErrorMessage::ACCESS_DENIED->getError());
+			return null;
+		}
 
+		$trustedDocumentType = $this->authorizeSettingsContext(
+			(int)($options['templateId'] ?? 0),
+			(int)($options['draftId'] ?? 0),
+			is_array($options['authoringDocumentType'] ?? null) ? $options['authoringDocumentType'] : [],
+			$documentType,
+			(int)$user->getId(),
+			$decision->grant,
+		);
+		if ($trustedDocumentType === null)
+		{
 			return null;
 		}
 
 		$activityName = (string)($activity['Name'] ?? '');
 
-		return $this->settingsControlsBuilder((int)$user->getId())->build(
+		$this->nodeDocumentGrant = $decision->grant;
+		$result = $this->settingsControlsBuilder((int)$user->getId())->build(
 			$documentType,
 			$activity,
 			$workflow,
@@ -218,15 +197,37 @@ class Activity extends JsonController
 			fn(): array => $this->loadTrustedProjectContext(
 				$options,
 				$activityName,
-				$documentType,
+				$trustedDocumentType,
 				(int)$user->getId(),
 			),
 		);
+
+		if ($decision->grant !== null && is_array($result['controls'] ?? null))
+		{
+			$result['controls'] = $this->withDocumentTypeSelectorTemplate(
+				$result['controls'],
+				(int)$options['templateId'],
+			);
+		}
+
+		return $result;
 	}
 
 	protected function settingsControlsBuilder(int $userId): SettingsControlsBuilder
 	{
-		return new SettingsControlsBuilder($userId, $this->canCreateWorkflowOnDocumentType(...));
+		return new SettingsControlsBuilder($userId, $this->canDiscloseNodeDocumentFields(...));
+	}
+
+	/**
+	 * The gate the fields of the own document of a node are disclosed by: the grant of the template when
+	 * the operation was admitted by it, otherwise the right to author workflows on that document type.
+	 */
+	private function canDiscloseNodeDocumentFields(int $userId, array $nodeDocumentType): bool
+	{
+		return $this->nodeDocumentGrant !== null
+			? $this->nodeDocumentGrant->allowsForeignDocumentType($nodeDocumentType)
+			: $this->canCreateWorkflowOnDocumentType($userId, $nodeDocumentType)
+		;
 	}
 
 	public function saveSettingsAction(): ?array
@@ -235,17 +236,30 @@ class Activity extends JsonController
 
 		$json = $this->getRequest()->getJsonList();
 		$currentRequest = $json->toArray();
-		$documentType = (array)$currentRequest['documentType'];
-		$canWrite = \CBPDocument::CanUserOperateDocumentType(
-			\CBPCanUserOperateOperation::CreateWorkflow,
-			$user->getId(),
-			$documentType
+		$documentType = (array)($currentRequest['documentType'] ?? []);
+		$decision = $this->decideNodeSettingsAccess(
+			(int)($currentRequest['templateId'] ?? 0),
+			$documentType,
+			(int)$user->getId(),
+			NodeSettingsAccessMode::Strict,
+			[is_string($currentRequest['activityType'] ?? null) ? $currentRequest['activityType'] : ''],
 		);
-
-		if (!$canWrite)
+		if ($decision === null)
 		{
-			$this->errorCollection->setError(ErrorMessage::ACCESS_DENIED->getError());
+			return null;
+		}
 
+		if ($this->authorizeSettingsContext(
+			(int)($currentRequest['templateId'] ?? 0),
+			(int)($currentRequest['draftId'] ?? 0),
+			is_array($currentRequest['authoringDocumentType'] ?? null)
+				? $currentRequest['authoringDocumentType']
+				: [],
+			$documentType,
+			(int)$user->getId(),
+			$decision->grant,
+		) === null)
+		{
 			return null;
 		}
 
@@ -280,7 +294,8 @@ class Activity extends JsonController
 				),
 				// The schema is the one the save produced, and the document type is the argument authorized
 				// above, so the labels of the signature are read under the very access this request checked.
-				$this->readableExpressionContextFactory()->createForAuthorizedSchema(...),
+				fn(array $schema, array $type) => $this->readableExpressionContextFactory()
+					->createForAuthorizedActivitySchema($schema, $type, $activityName),
 			))
 				->run()
 		;
@@ -312,9 +327,112 @@ class Activity extends JsonController
 		}
 	}
 
+	/**
+	 * The document type selector asks its provider with the template of the editor, so that the types are
+	 * listed by the right on the template.
+	 *
+	 * @param ActivityControlDto[] $controls
+	 * @return ActivityControlDto[]
+	 */
+	private function withDocumentTypeSelectorTemplate(array $controls, int $templateId): array
+	{
+		return array_map(
+			static function (ActivityControlDto $control) use ($templateId): ActivityControlDto
+			{
+				$data = $control->toArray();
+				$property = $data['property'];
+				if (($property['Type'] ?? null) !== FieldType::DOCUMENT_TYPE)
+				{
+					return $control;
+				}
+
+				$settings = is_array($property['Settings'] ?? null) ? $property['Settings'] : [];
+				$entity = is_array($settings['entity'] ?? null) ? $settings['entity'] : [];
+				$entityOptions = is_array($entity['options'] ?? null) ? $entity['options'] : [];
+				if ($entityOptions === [])
+				{
+					$entityOptions = is_array($property['Options'] ?? null) ? $property['Options'] : [];
+				}
+
+				$entity['options'] = array_merge($entityOptions, ['templateId' => $templateId]);
+				$settings['entity'] = $entity;
+				$property['Settings'] = $settings;
+
+				return new ActivityControlDto($property, $data['value'], $data['meta'] ?? []);
+			},
+			$controls,
+		);
+	}
+
 	protected function accessService(): TemplateAccessService
 	{
 		return $this->accessService ??= new TemplateAccessService();
+	}
+
+	protected function settingsAccess(): SettingsAccess
+	{
+		return $this->settingsAccess ??= new SettingsAccess();
+	}
+
+	private function authorizeSettingsContext(
+		int $templateId,
+		int $draftId,
+		array $authoringDocumentType,
+		array $documentType,
+		int $userId,
+		?NodeSettingsGrant $grant = null,
+	): ?array
+	{
+		if ($grant === null && $draftId === 0 && $authoringDocumentType === [])
+		{
+			if (!$this->canCreateWorkflowOnDocumentType($userId, $documentType))
+			{
+				$this->addError(ErrorMessage::ACCESS_DENIED->getCodedError());
+
+				return null;
+			}
+
+			return $documentType;
+		}
+
+		if ($templateId === 0 && $authoringDocumentType === [])
+		{
+			$authoringDocumentType = $documentType;
+		}
+
+		if ($grant !== null && $draftId === 0 && $authoringDocumentType === [])
+		{
+			return $grant->getDocumentType();
+		}
+
+		if ($grant !== null && $authoringDocumentType === [])
+		{
+			$metadata = $this->loadTemplateMetadata($templateId);
+			$authoringDocumentType = is_array($metadata)
+				? [$metadata['MODULE_ID'], $metadata['ENTITY'], $metadata['DOCUMENT_TYPE']]
+				: [];
+		}
+
+		$access = $this->settingsAccess()->authorize($templateId, $userId, $authoringDocumentType, $draftId);
+		if (!$access->isSuccess())
+		{
+			$this->addErrors($access->getErrors());
+
+			return null;
+		}
+
+		$trustedDocumentType = $access->getData()['documentType'];
+		if (
+			$grant === null
+			&& !$this->canCreateWorkflowOnDocumentType($userId, $documentType)
+		)
+		{
+			$this->addError(ErrorMessage::ACCESS_DENIED->getCodedError());
+
+			return null;
+		}
+
+		return $trustedDocumentType;
 	}
 
 	private function loadTrustedProjectContext(
@@ -347,6 +465,17 @@ class Activity extends JsonController
 		}
 
 		$activity = \CBPWorkflowTemplateLoader::findActivityByName($template, $activityName);
+		if (!is_array($activity))
+		{
+			try
+			{
+				$activity = (new TemplateBlockEditService())->findInnerActivity($template, $activityName);
+			}
+			catch (\Bitrix\Main\ArgumentException)
+			{
+				return $emptyContext;
+			}
+		}
 		if (!is_array($activity))
 		{
 			return $emptyContext;

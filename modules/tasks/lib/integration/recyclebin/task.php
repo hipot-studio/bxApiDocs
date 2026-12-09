@@ -210,11 +210,10 @@ class Task implements Recyclebinable
 			];
 		}
 
-		$res = CTaskReminders::GetList([], ['TASK_ID' => $taskId]);
-		while ($row = $res->Fetch())
-		{
-			$data['REMINDERS'][] = $row;
-		}
+		$data['REMINDERS'] = Container::getInstance()
+			->getReminderRepository()
+			->getAggregatesByTaskId($taskId)
+		;
 
 		$res = CTaskTemplates::GetList([], ['TASK_ID' => $taskId], [], [], ['ID']);
 		while ($row = $res->Fetch())
@@ -327,6 +326,17 @@ class Task implements Recyclebinable
 			if (!$taskData)
 			{
 				return false;
+			}
+
+			if (TaskIdCollision::detected($taskId, self::extractTaskSnapshot($entity)))
+			{
+				self::logIdCollision($taskId, 'restore');
+
+				$result->addError(
+					new Error(Loc::getMessage('TASKS_RECYCLEBIN_TASK_ID_TAKEN'), 'TASK_ID_TAKEN'),
+				);
+
+				return $result;
 			}
 
 			self::checkTaskShouldCreateTaskChat($taskId, $entity);
@@ -448,8 +458,17 @@ class Task implements Recyclebinable
 	 */
 	private static function restoreAdditionalData(int $taskId, $value): Result
 	{
-		$data = unserialize($value['DATA'],
-			['allowed_classes' => ['Bitrix\Tasks\Util\Type\DateTime', 'Bitrix\Main\Type\DateTime', 'DateTime']]);
+		$data = unserialize(
+			$value['DATA'],
+			[
+				'allowed_classes' => [
+					'Bitrix\Tasks\Util\Type\DateTime',
+					'Bitrix\Main\Type\DateTime',
+					'Bitrix\Main\Type\Date',
+					'DateTime',
+				],
+			],
+		);
 		$action = $value['ACTION'];
 
 		$result = new Result();
@@ -469,16 +488,20 @@ class Task implements Recyclebinable
 					'VALUE' => 'DEPENDS_ON_ID',
 					'CLASS' => CTaskDependence::class,
 				],
-				'REMINDERS' => [
-					'VALUE' => '',
-					'CLASS' => CTaskReminders::class,
-				],
 			];
 
 			switch ($action)
 			{
 				case 'TASK':
+					$cachedTask = TaskRegistry::getInstance()->get($taskId);
 					static::insert($data);
+					if (
+						is_array($cachedTask)
+						&& (!array_key_exists('CREATED_BY', $cachedTask) || !array_key_exists('RESPONSIBLE_ID', $cachedTask))
+					)
+					{
+						TaskRegistry::getInstance()->drop($taskId);
+					}
 					break;
 				case 'STAGES':
 					foreach ($data as $value)
@@ -495,7 +518,6 @@ class Task implements Recyclebinable
 					break;
 
 				case 'MEMBERS':
-				case 'REMINDERS':
 				case 'DEPENDENCE_ON':
 				case 'DEPENDENCE_TASK':
 					foreach ($data as $value)
@@ -510,6 +532,9 @@ class Task implements Recyclebinable
 						$class = new $currentMap['CLASS'];
 						$class->Add($value);
 					}
+					break;
+				case 'REMINDERS':
+					Container::getInstance()->getReminderRepository()->restoreAggregates($taskId, $data);
 					break;
 
 				case 'ACTIVITIES':
@@ -629,28 +654,19 @@ class Task implements Recyclebinable
 
 		$result = new Result;
 
-		$taskData = null;
-		foreach ($entity->getData() as $data)
-		{
-			if (
-				is_array($data)
-				&& array_key_exists('ACTION', $data)
-				&& $data['ACTION'] === 'TASK'
-			)
-			{
-				$taskData = unserialize($data['DATA'], [
-					'allowed_classes' => [
-						'Bitrix\Tasks\Util\Type\DateTime',
-						'Bitrix\Main\Type\DateTime',
-						'DateTime',
-					],
-				]);
-			}
-		}
+		$taskId = $entity->getEntityId();
+		$taskData = self::extractTaskSnapshot($entity);
 
 		try
 		{
-			$taskId = $entity->getEntityId();
+			if (TaskIdCollision::detected($taskId, $taskData))
+			{
+				self::logIdCollision($taskId, 'purge');
+				self::deleteForumTopic($taskData);
+
+				return $result;
+			}
+
 			$tablesToClear = [
 				ViewedTable::class => ['TASK_ID', 'USER_ID'],
 				ParameterTable::class => ['ID'],
@@ -665,6 +681,7 @@ class Task implements Recyclebinable
 			UserOption::deleteByTaskId($taskId);
 			Container::getInstance()->getTaskStageRepository()->deleteByTaskId($taskId);
 			TaskCheckListFacade::deleteByEntityIdOnLowLevel($taskId);
+			Container::getInstance()->getCheckListTaskLinkRepository()->deleteBySourceTaskId($taskId);
 
 			foreach ($tablesToClear as $table => $select)
 			{
@@ -697,13 +714,13 @@ class Task implements Recyclebinable
 			TaskTable::delete($taskId);
 
 			Container::getInstance()->get(Chat::class)->deleteChatByTaskId($taskId);
+
+			Integration\SocialNetwork\Log::deleteLogByTaskId($taskId);
 		}
 		catch (Exception $e)
 		{
 			$result->addError(new Error($e->getMessage(), $e->getCode()));
 		}
-
-		Integration\SocialNetwork\Log::deleteLogByTaskId($taskId);
 
 		return $result;
 	}
@@ -855,6 +872,62 @@ class Task implements Recyclebinable
 				->getLogger()
 				->logError($e);
 		}
+	}
+
+	private static function extractTaskSnapshot(Entity $entity): ?array
+	{
+		$snapshot = null;
+
+		foreach ($entity->getData() as $data)
+		{
+			if (
+				is_array($data)
+				&& array_key_exists('ACTION', $data)
+				&& $data['ACTION'] === 'TASK'
+			)
+			{
+				$snapshot = unserialize($data['DATA'], [
+					'allowed_classes' => [
+						'Bitrix\Tasks\Util\Type\DateTime',
+						'Bitrix\Main\Type\DateTime',
+						'DateTime',
+					],
+				]);
+			}
+		}
+
+		return is_array($snapshot) ? $snapshot : null;
+	}
+
+	/**
+	 * The topic is addressed by FORUM_TOPIC_ID of the snapshot, so it is removed even when the task number
+	 * has been taken by another task. The purge must report success, otherwise the recycle bin record stays
+	 * forever, hence the swallowed exception.
+	 */
+	private static function deleteForumTopic(?array $taskData): void
+	{
+		if (!$taskData)
+		{
+			return;
+		}
+
+		try
+		{
+			Integration\Forum\Task\Topic::delete($taskData['FORUM_TOPIC_ID']);
+		}
+		catch (Exception $e)
+		{
+			LogFacade::logThrowable($e);
+		}
+	}
+
+	private static function logIdCollision(int $taskId, string $operation): void
+	{
+		LogFacade::log(
+			'Tasks RecycleBin: task ' . $taskId . ' in the bin is not the task holding this id now, '
+			. $operation
+			. ' skipped',
+		);
 	}
 
 	private static function restoreTaskChatMembers(int $taskId): void

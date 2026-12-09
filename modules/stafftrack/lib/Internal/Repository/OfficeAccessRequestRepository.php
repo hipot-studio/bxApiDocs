@@ -4,8 +4,11 @@ namespace Bitrix\StaffTrack\Internal\Repository;
 
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\DuplicateEntryException;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\ORM\Query\Query;
+use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\StaffTrack\Dictionary\OfficeAccessGrantMethod;
 use Bitrix\StaffTrack\Dictionary\OfficeAccessRequestStatus;
 use Bitrix\StaffTrack\Internal\Model\OfficeAccessRequestTable;
 
@@ -15,8 +18,9 @@ use Bitrix\StaffTrack\Internal\Model\OfficeAccessRequestTable;
  *
  * Every change of a status is a conditional transition - one UPDATE naming the row, its revision and the
  * status the caller saw - and wins only when it meets exactly that row. A lost race comes back as an
- * answer rather than as an exception, and nothing is locked around a transition. The annulment of many
- * requests at once is the one exception: it locks the rows it annuls (see {@see cancelPending()}).
+ * answer rather than as an exception, and nothing is locked around a transition. The changes of many rows
+ * at once are the exception: they lock the rows they change (see {@see cancelPending()}, {@see grant()} and
+ * {@see closePendingOfOffice()}).
  *
  * A request is answered as array{id: int, officeId: int, userId: int, status: OfficeAccessRequestStatus,
  * revision: int}.
@@ -26,6 +30,13 @@ class OfficeAccessRequestRepository
 	private const COLUMNS = ['ID', 'OFFICE_ID', 'USER_ID', 'STATUS', 'REVISION'];
 	private const FIRST_REVISION = 1;
 	private const CHUNK_SIZE = 500;
+
+	/** The statuses a request is asked again from and a grant reopens: neither waiting nor granted. */
+	private const REOPENABLE_STATUSES = [
+		OfficeAccessRequestStatus::REJECTED,
+		OfficeAccessRequestStatus::CANCELLED,
+		OfficeAccessRequestStatus::REVOKED,
+	];
 
 	/**
 	 * Returns the request of a person to an office, or null when there is none.
@@ -151,8 +162,8 @@ class OfficeAccessRequestRepository
 	}
 
 	/**
-	 * Opens a request: inserts a pending one, or moves a refused or annulled one back to pending under the
-	 * next revision. Returns null when the pair already has a pending request or a grant, and when a
+	 * Opens a request: inserts a pending one, or moves a refused, annulled or closed one back to pending under
+	 * the next revision. Returns null when the pair already has a pending request or a grant, and when a
 	 * parallel request opened it first.
 	 *
 	 * @param int $officeId
@@ -175,10 +186,7 @@ class OfficeAccessRequestRepository
 			return $this->insertPending($officeId, $userId);
 		}
 
-		if (
-			$request['status'] !== OfficeAccessRequestStatus::REJECTED
-			&& $request['status'] !== OfficeAccessRequestStatus::CANCELLED
-		)
+		if (!in_array($request['status'], self::REOPENABLE_STATUSES, true))
 		{
 			return null;
 		}
@@ -236,8 +244,9 @@ class OfficeAccessRequestRepository
 	}
 
 	/**
-	 * Decides a pending request of the given revision. Returns false when the request is no longer pending
-	 * under that revision: somebody decided it first, or it was asked again since.
+	 * Decides a pending request of the given revision; an approval is stored as an access granted on request.
+	 * Returns false when the request is no longer pending under that revision: somebody decided it first, or
+	 * it was asked again since.
 	 *
 	 * @param int $id
 	 * @param int $revision
@@ -247,18 +256,130 @@ class OfficeAccessRequestRepository
 	 */
 	public function decide(int $id, int $revision, bool $approve, int $deciderId): bool
 	{
-		$status = $approve ? OfficeAccessRequestStatus::APPROVED : OfficeAccessRequestStatus::REJECTED;
+		$fields = [
+			'STATUS' => OfficeAccessRequestStatus::REJECTED->value,
+			'DECIDED_BY' => $deciderId,
+			'DECIDED_AT' => new DateTime(),
+		];
 
-		return $this->transit(
-			$id,
-			$revision,
-			OfficeAccessRequestStatus::PENDING,
+		if ($approve)
+		{
+			$fields['STATUS'] = OfficeAccessRequestStatus::APPROVED->value;
+			$fields['GRANT_METHOD'] = OfficeAccessGrantMethod::REQUEST->value;
+		}
+
+		return $this->transit($id, $revision, OfficeAccessRequestStatus::PENDING, $fields);
+	}
+
+	/**
+	 * Opens the access of the given people to an office, decided by the one who opens it. A pending request
+	 * is approved as an access granted on request under its own revision; a refused, annulled or closed one
+	 * becomes a manual grant under the next revision; a person without a row gets a new manual grant; an open
+	 * access stays as it is.
+	 *
+	 * Meant to run inside the transaction of the caller: the rows of a chunk of the people are read FOR UPDATE
+	 * and every kind of change of the chunk is one statement, so a decision taken meanwhile waits for the
+	 * caller and then finds the request no longer pending. A first request of one of the people inserted
+	 * meanwhile may break the unique key of the pair, and its exception takes the whole call back.
+	 *
+	 * @param int $officeId
+	 * @param int[] $userIds
+	 * @param int $grantorId
+	 * @return array{
+	 *     approved: list<array{id: int, userId: int, revision: int}>,
+	 *     granted: int[],
+	 *     alreadyGranted: int[],
+	 * } approved - the pending requests this call approved; granted - everyone whose access this call opened,
+	 *     the approved included, ascending; alreadyGranted - the people whose access was open already, ascending
+	 */
+	public function grant(int $officeId, array $userIds, int $grantorId): array
+	{
+		$approved = [];
+		$granted = [];
+		$alreadyGranted = [];
+		$decision = [
+			'DECIDED_BY' => $grantorId,
+			'DECIDED_AT' => new DateTime(),
+		];
+
+		foreach (array_chunk($this->normalizeIds($userIds), self::CHUNK_SIZE) as $chunk)
+		{
+			$pending = [];
+			$reopened = [];
+			$withoutRow = array_fill_keys($chunk, true);
+
+			foreach ($this->lockRequestsOfPeople($officeId, $chunk) as $request)
+			{
+				unset($withoutRow[$request['userId']]);
+
+				if ($request['status'] === OfficeAccessRequestStatus::APPROVED)
+				{
+					$alreadyGranted[] = $request['userId'];
+				}
+				elseif ($request['status'] === OfficeAccessRequestStatus::PENDING)
+				{
+					$pending[] = $request;
+				}
+				else
+				{
+					$reopened[] = $request;
+				}
+			}
+
+			$this->approvePending($pending, $decision);
+			$this->reopenAsManualGrants($reopened, $decision);
+			$this->insertManualGrants($officeId, array_keys($withoutRow), $decision);
+
+			foreach ($pending as $request)
+			{
+				$approved[] = $this->toTransition($request);
+			}
+
+			array_push(
+				$granted,
+				...array_column($pending, 'userId'),
+				...array_column($reopened, 'userId'),
+				...array_keys($withoutRow),
+			);
+		}
+
+		sort($granted);
+		sort($alreadyGranted);
+
+		return [
+			'approved' => $approved,
+			'granted' => $granted,
+			'alreadyGranted' => $alreadyGranted,
+		];
+	}
+
+	/**
+	 * Closes an open access of the given revision to the given office: the row stays, closed under the next
+	 * revision with the one who closed it and the moment. Returns false when the access is not open under that
+	 * revision in that office: somebody closed it first, or it was granted again since.
+	 *
+	 * @param int $id
+	 * @param int $revision
+	 * @param int $officeId
+	 * @param int $revokerId
+	 * @return bool
+	 */
+	public function revoke(int $id, int $revision, int $officeId, int $revokerId): bool
+	{
+		$filter = $this->transitionFilter($id, $revision, OfficeAccessRequestStatus::APPROVED);
+		$filter['=OFFICE_ID'] = $officeId;
+
+		$changed = $this->update(
 			[
-				'STATUS' => $status->value,
-				'DECIDED_BY' => $deciderId,
-				'DECIDED_AT' => new DateTime(),
+				'STATUS' => OfficeAccessRequestStatus::REVOKED->value,
+				'REVISION' => $revision + 1,
+				'REVOKED_BY' => $revokerId,
+				'REVOKED_AT' => new DateTime(),
 			],
+			$filter,
 		);
+
+		return $changed === 1;
 	}
 
 	/**
@@ -329,6 +450,63 @@ class OfficeAccessRequestRepository
 	}
 
 	/**
+	 * Annuls every pending request to an office; the rows stay, and so do the grants and the refusals. Meant to
+	 * run inside the transaction of the caller: the pending rows are locked a page at a time and annulled by
+	 * one statement, so a decision taken meanwhile waits for the caller and then finds the request no longer
+	 * pending.
+	 *
+	 * @param int $officeId
+	 * @return list<array{id: int, userId: int, revision: int}> the requests this call annulled, in the order
+	 *     of their identifiers
+	 */
+	public function closePendingOfOffice(int $officeId): array
+	{
+		$pending = $this->lockPending('OFFICE_ID', $officeId);
+		if ($pending === [])
+		{
+			return [];
+		}
+
+		$this->update(
+			['STATUS' => OfficeAccessRequestStatus::CANCELLED->value],
+			[
+				'=OFFICE_ID' => $officeId,
+				'=STATUS' => OfficeAccessRequestStatus::PENDING->value,
+			],
+		);
+
+		return array_map(fn(array $request): array => $this->toTransition($request), $pending);
+	}
+
+	/**
+	 * Returns a page of the offices that hold a pending request, those after the given identifier, in the
+	 * order of the identifiers.
+	 *
+	 * @param int $afterOfficeId
+	 * @param int $limit
+	 * @return int[]
+	 */
+	public function findOfficeIdsWithPending(int $afterOfficeId, int $limit): array
+	{
+		if ($limit <= 0)
+		{
+			return [];
+		}
+
+		$rows = OfficeAccessRequestTable::query()
+			->setSelect(['OFFICE_ID'])
+			->setDistinct()
+			->where('STATUS', OfficeAccessRequestStatus::PENDING->value)
+			->where('OFFICE_ID', '>', $afterOfficeId)
+			->setOrder(['OFFICE_ID' => 'ASC'])
+			->setLimit($limit)
+			->fetchAll()
+		;
+
+		return array_map(static fn(array $row): int => (int)$row['OFFICE_ID'], $rows);
+	}
+
+	/**
 	 * Removes every request to an office and returns the ones that were pending. Meant to run inside the
 	 * transaction of the caller, which the removal belongs to.
 	 *
@@ -394,18 +572,31 @@ class OfficeAccessRequestRepository
 	}
 
 	/**
-	 * Only the pending rows are read, FOR UPDATE: a decision taken between this read and the removal waits
-	 * for the transaction of the caller instead of being reported as a pending request. They are read a page
-	 * at a time, so the storage never hands the whole set over in one piece; what comes back is what their
-	 * requesters and deciders are told past the commit. The grants and the refusals leave with the removal
-	 * unread - nobody decides on them any more, and an office may hold one of them for every person of the
-	 * portal.
+	 * Only the pending rows are read ({@see lockPending()}): what comes back is what their requesters and
+	 * deciders are told past the commit. The grants and the refusals leave with the removal unread - nobody
+	 * decides on them any more, and an office may hold one of them for every person of the portal.
 	 */
 	private function take(string $column, int $value): array
 	{
+		$taken = $this->lockPending($column, $value);
+
+		OfficeAccessRequestTable::deleteByFilter(['=' . $column => $value]);
+
+		return $taken;
+	}
+
+	/**
+	 * The pending rows are read FOR UPDATE: a decision taken between this read and the change of the caller
+	 * waits for the transaction of the caller instead of being reported as a pending request. They are read
+	 * a page at a time, so the storage never hands the whole set over in one piece.
+	 *
+	 * @return list<array{id: int, officeId: int, userId: int, status: OfficeAccessRequestStatus, revision: int}>
+	 */
+	private function lockPending(string $column, int $value): array
+	{
 		$connection = Application::getConnection();
 		$pageSize = $this->getPageSize();
-		$taken = [];
+		$pending = [];
 		$lastId = 0;
 
 		do
@@ -423,15 +614,118 @@ class OfficeAccessRequestRepository
 
 			foreach ($rows as $row)
 			{
-				$taken[] = $this->toRequest($row);
+				$pending[] = $this->toRequest($row);
 				$lastId = (int)$row['ID'];
 			}
 		}
 		while (count($rows) === $pageSize);
 
-		OfficeAccessRequestTable::deleteByFilter(['=' . $column => $value]);
+		return $pending;
+	}
 
-		return $taken;
+	/**
+	 * @param int[] $userIds
+	 * @return array<array{id: int, officeId: int, userId: int, status: OfficeAccessRequestStatus, revision: int}>
+	 */
+	private function lockRequestsOfPeople(int $officeId, array $userIds): array
+	{
+		$query = OfficeAccessRequestTable::query()
+			->setSelect(self::COLUMNS)
+			->where('OFFICE_ID', $officeId)
+			->whereIn('USER_ID', $userIds)
+			->setOrder(['ID' => 'ASC'])
+		;
+
+		$connection = OfficeAccessRequestTable::getEntity()->getConnection();
+		$rows = $connection->query($query->getQuery() . ' FOR UPDATE')->fetchAll();
+
+		return array_map(fn(array $row): array => $this->toRequest($row), $rows);
+	}
+
+	/**
+	 * @param array<array{id: int}> $requests
+	 * @param array{DECIDED_BY: int, DECIDED_AT: DateTime} $decision
+	 */
+	private function approvePending(array $requests, array $decision): void
+	{
+		if ($requests === [])
+		{
+			return;
+		}
+
+		$this->update(
+			[
+				'STATUS' => OfficeAccessRequestStatus::APPROVED->value,
+				'GRANT_METHOD' => OfficeAccessGrantMethod::REQUEST->value,
+				...$decision,
+			],
+			[
+				'@ID' => array_column($requests, 'id'),
+				'=STATUS' => OfficeAccessRequestStatus::PENDING->value,
+			],
+		);
+	}
+
+	/**
+	 * @param array<array{id: int}> $requests
+	 * @param array{DECIDED_BY: int, DECIDED_AT: DateTime} $decision
+	 */
+	private function reopenAsManualGrants(array $requests, array $decision): void
+	{
+		if ($requests === [])
+		{
+			return;
+		}
+
+		$this->update(
+			[
+				'STATUS' => OfficeAccessRequestStatus::APPROVED->value,
+				'GRANT_METHOD' => OfficeAccessGrantMethod::MANUAL->value,
+				'REVISION' => new SqlExpression('?# + 1', 'REVISION'),
+				...$decision,
+			],
+			[
+				'@ID' => array_column($requests, 'id'),
+				'@STATUS' => array_map(
+					static fn(OfficeAccessRequestStatus $status): string => $status->value,
+					self::REOPENABLE_STATUSES,
+				),
+			],
+		);
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @param array{DECIDED_BY: int, DECIDED_AT: DateTime} $decision
+	 */
+	private function insertManualGrants(int $officeId, array $userIds, array $decision): void
+	{
+		if ($userIds === [])
+		{
+			return;
+		}
+
+		$rows = [];
+
+		foreach ($userIds as $userId)
+		{
+			$rows[] = [
+				'OFFICE_ID' => $officeId,
+				'USER_ID' => $userId,
+				'STATUS' => OfficeAccessRequestStatus::APPROVED->value,
+				'GRANT_METHOD' => OfficeAccessGrantMethod::MANUAL->value,
+				'REVISION' => self::FIRST_REVISION,
+				'REQUESTED_AT' => $decision['DECIDED_AT'],
+				...$decision,
+			];
+		}
+
+		// events are ignored, so the rows go in one statement: the table has no handlers
+		$result = OfficeAccessRequestTable::addMulti($rows, true);
+		if (!$result->isSuccess())
+		{
+			throw new SystemException('The grants of an office were not written');
+		}
 	}
 
 	private function transit(int $id, int $revision, OfficeAccessRequestStatus $from, array $fields): bool
@@ -478,6 +772,19 @@ class OfficeAccessRequestRepository
 			'userId' => (int)$row['USER_ID'],
 			'status' => OfficeAccessRequestStatus::from((string)$row['STATUS']),
 			'revision' => (int)$row['REVISION'],
+		];
+	}
+
+	/**
+	 * @param array{id: int, userId: int, revision: int} $request
+	 * @return array{id: int, userId: int, revision: int}
+	 */
+	private function toTransition(array $request): array
+	{
+		return [
+			'id' => $request['id'],
+			'userId' => $request['userId'],
+			'revision' => $request['revision'],
 		];
 	}
 

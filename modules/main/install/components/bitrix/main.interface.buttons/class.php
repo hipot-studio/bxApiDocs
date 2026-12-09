@@ -510,6 +510,13 @@ class CMainInterfaceButtons
 		return $result;
 	}
 
+	protected function prepareItemKeepUrlWithMenu(array $item): bool
+	{
+		$value = $item['KEEP_URL_WITH_MENU'] ?? false;
+
+		return $value === true || $value === 'true' || $value === 'Y';
+	}
+
 	protected function prepareItemIsPassive($item)
 	{
 		return isset($item['IS_PASSIVE']) && $item['IS_PASSIVE'] === true;
@@ -617,10 +624,19 @@ class CMainInterfaceButtons
 		$item["HAS_MENU"] = isset($item['ITEMS']) && is_array($item['ITEMS']) && !empty($item['ITEMS']);
 		if ($item["HAS_MENU"])
 		{
-			$item["URL"] = '';
 			$item["ON_CLICK"] = '';
-			$item["IS_ACTIVE"] = false;
-			$item["IS_CURRENT"] = false;
+			$item["KEEP_URL_WITH_MENU"] = $this->prepareItemKeepUrlWithMenu($item);
+			if ($item["KEEP_URL_WITH_MENU"])
+			{
+				$item["IS_CURRENT"] = $item["IS_ACTIVE"];
+				$item["IS_OWN_ACTIVE"] = $item["IS_ACTIVE"];
+			}
+			else
+			{
+				$item["URL"] = '';
+				$item["IS_ACTIVE"] = false;
+				$item["IS_CURRENT"] = false;
+			}
 
 			$this->prepareSubItems($item, $item['ITEMS']);
 		}
@@ -672,7 +688,9 @@ class CMainInterfaceButtons
 			}
 		}
 
-		if (!$hasVisibleSubItems)
+		// A parent with its own page stays as a plain link when all its sub-items are pinned away
+		$keepsOwnLink = ($item['KEEP_URL_WITH_MENU'] ?? false) === true && $item['URL'] !== '';
+		if (!$hasVisibleSubItems && !$keepsOwnLink)
 		{
 			$item['IS_DISBANDED'] = true;
 		}

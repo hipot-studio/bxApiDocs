@@ -7,7 +7,10 @@ use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\FloatField;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
+use Bitrix\Main\ORM\Fields\TextField;
+use Bitrix\Main\Text\Emoji;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\StaffTrack\Dictionary\OfficeStaffVisibility;
 
 /**
  * Class OfficeTable
@@ -89,6 +92,28 @@ class OfficeTable extends DataManager
 				->configureNullable()
 			,
 			(new IntegerField('SNAPSHOT_FILE_ID'))
+				->configureNullable()
+			,
+			// Emoji are kept encoded: a portal connected in utf8 of three bytes would turn them into question marks.
+			(new TextField('DESCRIPTION'))
+				->configureNullable()
+				->addSaveDataModifier(
+					static fn(?string $value): ?string => $value === null ? null : Emoji::encode($value),
+				)
+				->addFetchDataModifier(
+					static fn(?string $value): ?string => $value === null ? null : Emoji::decode($value),
+				)
+			,
+			(new IntegerField('OFFICE_MANAGER_ID'))
+				->configureNullable()
+			,
+			(new StringField('STAFF_VISIBILITY'))
+				->configureRequired(true)
+				->configureSize(16)
+				->configureDefaultValue(OfficeStaffVisibility::ALL->value)
+			,
+			// ISO days of the week as a bit mask, Monday = 1 ... Sunday = 64; no days at all are NULL, never 0.
+			(new IntegerField('WORK_DAYS'))
 				->configureNullable()
 			,
 		];

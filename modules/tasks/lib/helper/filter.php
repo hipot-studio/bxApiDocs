@@ -26,6 +26,7 @@ use Bitrix\Tasks\Internals\Counter\Deadline;
 use Bitrix\Tasks\Internals\Counter\Role;
 use Bitrix\Tasks\Internals\Counter\Type;
 use Bitrix\Tasks\Internals\SearchIndex;
+use Bitrix\Tasks\Internals\Task\Priority;
 use Bitrix\Tasks\Internals\Task\Status;
 use Bitrix\Tasks\Item\Task;
 use Bitrix\Tasks\Kanban\StagesTable;
@@ -1710,6 +1711,16 @@ class Filter extends Common
 				if ($field !== null && $field !== '' && $field !== false && $field !== [])
 				{
 					$filter['REPLICATE_TYPE'] = $field;
+				}
+				break;
+			case 'PRIORITY':
+				if ((int)$field === Priority::AVERAGE)
+				{
+					$filter[$rowId] = [Priority::LOW, Priority::AVERAGE];
+				}
+				elseif ($field)
+				{
+					$filter[$rowId] = $field;
 				}
 				break;
 			case 'REGULARITY':

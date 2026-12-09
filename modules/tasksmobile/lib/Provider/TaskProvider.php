@@ -5,17 +5,25 @@ namespace Bitrix\TasksMobile\Provider;
 use Bitrix\Crm\Integration\UI\EntitySelector\DynamicMultipleProvider;
 use Bitrix\Crm\Service\Display;
 use Bitrix\Crm\Service\Display\Field;
+use Bitrix\Mail\Helper\Message as MailMessageHelper;
+use Bitrix\Mail\Internal\Service\Message\QuoteTrimmer;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Entity\ExpressionField;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Mail\Converter;
 use Bitrix\Tasks\Util\User;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\UI\Filter\Options;
 use Bitrix\Main\UI\PageNavigation;
+use Bitrix\Mobile\Filter\AppliedFilterPointer;
+use Bitrix\Mobile\Filter\SavedFilterStorage;
 use Bitrix\Mobile\Provider\UserRepository;
 use Bitrix\Mobile\Provider\ReactionProvider;
+use Bitrix\TasksMobile\Filter\RolePresets;
+use Bitrix\TasksMobile\Filter\TaskFilterState;
 use Bitrix\Socialnetwork\Item\UserContentView;
 use Bitrix\Tasks\Integration\SocialNetwork\Group;
 use Bitrix\Socialnetwork\Item\Workgroup;
@@ -52,12 +60,15 @@ use Bitrix\Tasks\Kanban\TaskStageTable;
 use Bitrix\Tasks\Manager;
 use Bitrix\Tasks\Provider\Exception\TaskListException;
 use Bitrix\Tasks\Scrum\Service\DefinitionOfDoneService;
-use Bitrix\Tasks\Scrum\Service\TaskService;
 use Bitrix\Tasks\UI;
 use Bitrix\Tasks\Util\Type\DateTime;
 use Bitrix\Tasks\V2\FormV2Feature;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Repository\DeadlineChangeLogRepository;
+use Bitrix\Tasks\V2\Internal\Service\Interaction\InteractionOrigin;
+use Bitrix\Tasks\V2\Internal\Service\Ranking\EventType;
+use Bitrix\Tasks\V2\Internal\Service\Ranking\RelationKind;
+use Bitrix\Tasks\V2\Public\Command\Interaction\RecordInteractionCommand;
 use Bitrix\Tasks\V2\Public\Command\Task\Stakeholder\AddAuditorsCommand;
 use Bitrix\Tasks\V2\Public\Command\Task\Stakeholder\DeleteAuditorsCommand;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Update\Config\UpdateConfig;
@@ -69,9 +80,11 @@ use Bitrix\Tasks\V2\Public\Command\Task\Kanban\MoveTaskCommand;
 use Bitrix\Tasks\V2\Public\Command\Task\ReadTaskMessagesCommand;
 use Bitrix\Tasks\V2\Internal\Entity\Task\Scenario;
 use Bitrix\Tasks\V2\Public\Provider\DeadlineProvider;
+use Bitrix\Tasks\V2;
 use Bitrix\TasksMobile\Dto\DiskFileDto;
 use Bitrix\TasksMobile\Dto\TaskDto;
 use Bitrix\TasksMobile\Dto\TaskRequestFilter;
+use Bitrix\TasksMobile\Public\Features\TaskEmailFeature;
 use Bitrix\TasksMobile\UserField\Provider\TaskUserFieldProvider;
 use Bitrix\TasksMobile\UserField\Type;
 use Bitrix\UI\FileUploader\Uploader;
@@ -84,9 +97,13 @@ use Bitrix\Tasks\Provider\Query\TaskQuery;
 use Bitrix\Tasks\Provider\TaskList;
 use Bitrix\Main\Type\Collection;
 use Bitrix\Tasks\V2\Internal\Repository\InMemoryTaskParameterRepository;
+use Throwable;
 
 final class TaskProvider
 {
+	private const EMAIL_PREVIEW_MAX_LENGTH = 160;
+	private const EMAIL_PREVIEW_ELLIPSIS = '…';
+
 	public const COUNTER_NONE = 'none';
 	public const COUNTER_EXPIRED = 'expired';
 	public const COUNTER_NEW_COMMENTS = 'new_comments';
@@ -95,6 +112,8 @@ final class TaskProvider
 	public const ORDER_ACTIVITY = 'ACTIVITY';
 	public const ORDER_DEADLINE = 'DEADLINE';
 	public const ORDER_NAME = 'NAME';
+	public const ORDER_CREATED_DATE = 'CREATED_DATE';
+	public const ORDER_PRIORITY = 'PRIORITY';
 
 	private int $userId;
 	private string $order;
@@ -102,6 +121,9 @@ final class TaskProvider
 	private ?PageNavigation $pageNavigation;
 	private ?TaskRequestFilter $searchParams;
 	private ?bool $isASC;
+	private ?bool $filterStateUnread = null;
+	private ?V2\Internal\Integration\Mail\Repository\EmailRepositoryInterface $emailRepository;
+	private ?V2\Internal\Integration\Mail\Service\EmailAccessService $emailAccessService;
 
 	/**
 	 * @param int $userId
@@ -110,6 +132,8 @@ final class TaskProvider
 	 * @param array $extra
 	 * @param TaskRequestFilter|null $searchParams
 	 * @param PageNavigation|null $pageNavigation
+	 * @param V2\Internal\Integration\Mail\Repository\EmailRepositoryInterface|null $emailRepository
+	 * @param V2\Internal\Integration\Mail\Service\EmailAccessService|null $emailAccessService
 	 */
 	public function __construct(
 		int $userId,
@@ -118,6 +142,8 @@ final class TaskProvider
 		array $extra = [],
 		?TaskRequestFilter $searchParams = null,
 		?PageNavigation $pageNavigation = null,
+		?V2\Internal\Integration\Mail\Repository\EmailRepositoryInterface $emailRepository = null,
+		?V2\Internal\Integration\Mail\Service\EmailAccessService $emailAccessService = null,
 	)
 	{
 		$this->userId = $userId;
@@ -126,6 +152,8 @@ final class TaskProvider
 		$this->isASC = $isASC;
 		$this->extra = $extra;
 		$this->pageNavigation = $pageNavigation;
+		$this->emailRepository = $emailRepository;
+		$this->emailAccessService = $emailAccessService;
 	}
 
 	public function getUserListTasks(): array
@@ -272,11 +300,10 @@ final class TaskProvider
 			'END_DATE_PLAN',
 			'DATE_START',
 			'CLOSED_DATE',
+			'CREATED_DATE',
 
 			'COUNTERS',
 			'STAGE_ID',
-			'COMMENTS_COUNT',
-			'SERVICE_COMMENTS_COUNT',
 			'MARK',
 			'CHAT_ID',
 
@@ -308,20 +335,49 @@ final class TaskProvider
 		$filter = $this->addFlowToFilter($filter, $this->searchParams->flowId);
 		$filter = $this->addCreatorToFilter($filter, $this->searchParams->creatorId);
 		$filter = $this->addMemberToFilter($filter, $this->searchParams->ownerId, $projectId, $workMode);
-		$filter = $this->addSearchStringToFilter($filter);
+
+		// the request shape picks the path: app builds without the unified filter send preset and search,
+		// while counters come from the list menu in both shapes
+		$hasFilterValues = $this->hasFilterValues();
+		if (!$hasFilterValues)
+		{
+			$filter = $this->addSearchStringToFilter($filter);
+		}
 		$filter = $this->addCounterToFilter($filter, $projectId);
+
+		// both stay ahead of the stage filter, which is allowed to override the keys they set
 		$filter = $this->applyExtraFilter($filter);
 		$filter = $this->applyStagesAdditionalFilter($filter, $workMode, $stageId, $projectId);
-		$filter = $this->applyFilterPreset(
-			$filter,
-			[
-				'userId' => $this->searchParams->ownerId,
-				'projectId' => ($projectId ?? 0),
-				'presetId' => ($this->searchParams->presetId ?? TaskProvider::PRESET_NONE),
-			],
-		);
 
-		return $filter;
+		if ($hasFilterValues)
+		{
+			return $this->applyFilterValues($filter, $projectId);
+		}
+
+		return $this->applyFilterPreset($filter, $projectId);
+	}
+
+	/**
+	 * Presence of the object and the flag of the module, not the contents of the object: an empty
+	 * filter must not fall back to the preset path, which resolves presets across every filter
+	 * context on each request, while a portal with the unified filter off answers by the preset the
+	 * request names whatever the client sent (TaskFilterState).
+	 *
+	 * The one exception is the payload of a unified filter that has read nothing yet, see
+	 * isFilterStateUnread(): there the values are empty because the client has no state, not
+	 * because the user cleared the filter.
+	 */
+	private function hasFilterValues(): bool
+	{
+		return TaskFilterState::usesFilterValues($this->searchParams->filter);
+	}
+
+	private function isFilterStateUnread(): bool
+	{
+		// asked twice while one list is served, and the answer cannot change in between
+		$this->filterStateUnread ??= TaskFilterState::isStateUnread($this->searchParams->filter);
+
+		return $this->filterStateUnread;
 	}
 
 	private function addFlowToFilter(array $filter, ?int $flowId): array
@@ -364,15 +420,24 @@ final class TaskProvider
 		return $filter;
 	}
 
+	/**
+	 * Full text search of the preset path. The tariff limit the web filter applies to its FIND field
+	 * is not applied here: the search bar of the preset client has never been behind it, and a portal
+	 * with the unified filter off has to keep answering the way it did before the filter existed. The
+	 * search of the unified filter travels among the values of the form and is limited by the web
+	 * filter itself (Tasks\Helper\Filter).
+	 */
 	private function addSearchStringToFilter(array $filter): array
 	{
-		if (isset($this->searchParams->searchString))
+		if ($this->searchParams->searchString === '')
 		{
-			$searchValue = SearchIndex::prepareStringToSearch($this->searchParams->searchString);
-			if ($searchValue !== '')
-			{
-				$filter['::SUBFILTER-FULL_SEARCH_INDEX']['*FULL_SEARCH_INDEX'] = $searchValue;
-			}
+			return $filter;
+		}
+
+		$searchValue = SearchIndex::prepareStringToSearch($this->searchParams->searchString);
+		if ($searchValue !== '')
+		{
+			$filter['::SUBFILTER-FULL_SEARCH_INDEX']['*FULL_SEARCH_INDEX'] = $searchValue;
 		}
 
 		return $filter;
@@ -438,88 +503,160 @@ final class TaskProvider
 		$prevWorkMode = StagesTable::getWorkMode();
 		StagesTable::setWorkMode($workMode);
 
-		$stagesEntityId = ($workMode == StagesTable::WORK_MODE_GROUP ? $projectId : $this->searchParams->ownerId);
-		$stages = StagesTable::getStages($stagesEntityId);
-		foreach ($stages as $column)
+		try
 		{
-			$stageId = StagesTable::getStageIdByCode($column['ID'], $stagesEntityId);
-			if (
-				(is_array($stageId) && in_array($selectedStageId, $stageId))
-				|| $selectedStageId === (int)$stageId
-			)
+			$stagesEntityId = ($workMode == StagesTable::WORK_MODE_GROUP ? $projectId : $this->searchParams->ownerId);
+			$stages = StagesTable::getStages($stagesEntityId);
+			foreach ($stages as $column)
 			{
-				if ($column['ADDITIONAL_FILTER'])
+				$stageId = StagesTable::getStageIdByCode($column['ID'], $stagesEntityId);
+				if (
+					(is_array($stageId) && in_array($selectedStageId, $stageId))
+					|| $selectedStageId === (int)$stageId
+				)
 				{
-					return array_merge(
-						$filter,
-						$column['ADDITIONAL_FILTER']
-					);
-				}
-				else
-				{
-					if ($workMode == StagesTable::WORK_MODE_USER)
+					if ($column['ADDITIONAL_FILTER'])
 					{
-						return array_merge(
-							$filter,
-							[
-								'STAGES_ID' => $stageId,
-							]
-						);
+						return array_merge($filter, $column['ADDITIONAL_FILTER']);
 					}
 
-					return array_merge(
-						$filter,
-						[
-							'STAGE_ID' => $stageId,
-						]
-					);
+					if ($workMode == StagesTable::WORK_MODE_USER)
+					{
+						return array_merge($filter, ['STAGES_ID' => $stageId]);
+					}
+
+					return array_merge($filter, ['STAGE_ID' => $stageId]);
 				}
 			}
 		}
-		StagesTable::setWorkMode($prevWorkMode);
+		finally
+		{
+			StagesTable::setWorkMode($prevWorkMode);
+		}
 
 		return $filter;
 	}
 
-	private function applyFilterPreset(array $filter, array $presetConfig): array
+	/**
+	 * Feeds a saved web filter preset to the web tasks filter. An unknown preset id
+	 * (including PRESET_NONE) leaves the filter empty, which the web filter turns into
+	 * the "my list" default (MEMBER = owner).
+	 */
+	private function applyFilterPreset(array $filter, ?int $projectId): array
 	{
-		/** @var Filter $filterInstance */
-		$isSprintKanban = (($presetConfig['isSprintKanban'] ?? null) === 'Y');
-		if ($isSprintKanban)
+		$filterInstance = Filter::getInstance($this->searchParams->ownerId, ($projectId ?? 0));
+
+		RolePresets::enableForMobile();
+
+		if ($this->isFilterStateUnread())
 		{
-			$taskService = new TaskService($presetConfig['userId']);
-			$filterInstance = $taskService->getFilterInstance(
-				$presetConfig['projectId'],
-				($presetConfig['isCompletedSprint'] === 'Y' ? 'complete' : 'active')
+			// by the pointer and not among the presets: the current filter may be the temporary one,
+			// a condition the user applied in the web without saving it as a preset
+			$filterOptions = $filterInstance->getOptions();
+			$storedSettings = $filterOptions->getFilterSettings((string)$filterOptions->getCurrentFilterId());
+
+			// the magnifier works before the drawer of the screen is loaded, so its string reaches the
+			// list among the values of a payload that has read no state; it narrows the stored filter
+			// instead of standing in for it (TaskFilterState::narrowStoredSettings)
+			$storedSettings = TaskFilterState::narrowStoredSettings(
+				$storedSettings ?? [],
+				$this->searchParams->filter,
 			);
-		}
-		else
-		{
-			$filterInstance = Filter::getInstance($presetConfig['userId'], $presetConfig['projectId']);
+
+			return $this->processWebFilter($filter, $filterInstance, $storedSettings);
 		}
 
-		if (method_exists(Filter::class, 'setRolePresetsEnabledForMobile'))
-		{
-			Filter::setRolePresetsEnabledForMobile(true);
-		}
+		$presetId = $this->searchParams->presetId;
 
-		$filterValues = [];
-		if (array_key_exists($presetConfig['presetId'], $filterInstance->getAllPresets()))
+		$filterSettings = [];
+		if (array_key_exists($presetId, $filterInstance->getAllPresets()))
 		{
 			$filterOptions = $filterInstance->getOptions();
 			$filterSettings = (
-				$filterOptions->getFilterSettings($presetConfig['presetId'])
-				?? $filterOptions->getDefaultPresets()[$presetConfig['presetId']]
+				$filterOptions->getFilterSettings($presetId)
+				?? $filterOptions->getDefaultPresets()[$presetId]
 			);
-			$sourceFields = $filterInstance->getFilters();
-			$filterValues = Options::fetchFieldValuesFromFilterSettings($filterSettings, [], $sourceFields);
 		}
+
+		return $this->processWebFilter($filter, $filterInstance, $filterSettings);
+	}
+
+	/**
+	 * Feeds the mobile filter field values to the web tasks filter, which translates
+	 * them into a getList-compatible filter.
+	 *
+	 * The empty filter falls back to the "my list" default (MEMBER = owner) provided
+	 * by the web filter's ROLEID default. ONLY_ROOT_TASKS is dropped because the mobile
+	 * list shows subtasks.
+	 */
+	private function applyFilterValues(array $filter, ?int $projectId): array
+	{
+		$filterInstance = Filter::getInstance($this->searchParams->ownerId, ($projectId ?? 0))->setGanttMode(false);
+
+		RolePresets::enableForMobile();
+
+		// fetchFieldValuesFromFilterSettings() reads `fields` only
+		$filterSettings = ['fields' => $this->getFilterFieldsFromRequest()];
+
+		$this->rememberAppliedFilter($filterInstance);
+
+		return $this->processWebFilter($filter, $filterInstance, $filterSettings);
+	}
+
+	/**
+	 * The client names the filter its list is under, and the next request of the same screen names none:
+	 * it is answered by the pointer of the storage shared with the web (isFilterStateUnread). Without
+	 * this the pointer never learns of a filter applied on the phone - coming back to the list brings
+	 * back the one before it, while the drawer goes on showing what the user chose.
+	 */
+	private function rememberAppliedFilter(Filter $filterInstance): void
+	{
+		$values = $this->searchParams->filter;
+
+		if ($values === null)
+		{
+			return;
+		}
+
+		AppliedFilterPointer::forList($filterInstance->getOptions())
+			->remember($values->currentFilterId, $this->getFilterFieldsFromRequest())
+		;
+	}
+
+	/**
+	 * The tail both paths share: whatever named the values - a stored preset or the fields of the
+	 * mobile form - the web filter is what turns them into a getList filter.
+	 */
+	private function processWebFilter(array $filter, Filter $filterInstance, array $filterSettings): array
+	{
+		$filterValues = ($filterSettings === [] ? [] : Options::fetchFieldValuesFromFilterSettings(
+			$filterSettings,
+			[],
+			$filterInstance->getFilters(),
+		));
 		$filterInstance->setFilterData($filterValues);
 
 		$filter = array_merge($filter, $filterInstance->process());
 		unset($filter['ONLY_ROOT_TASKS']);
 
 		return $filter;
+	}
+
+	private function getFilterFieldsFromRequest(): array
+	{
+		$filterValues = $this->searchParams->filter;
+		if ($filterValues === null)
+		{
+			return [];
+		}
+
+		$fields = $filterValues->tmpFields;
+		if ($filterValues->search !== '')
+		{
+			$fields[SavedFilterStorage::SEARCH_FIELD] = $filterValues->search;
+		}
+
+		return $fields;
 	}
 
 	private function getOrder(?string $workMode, ?int $projectId): array
@@ -544,6 +681,8 @@ final class TaskProvider
 		{
 			TaskProvider::ORDER_DEADLINE => $order['DEADLINE'] = $ASC.',NULLS',
 			TaskProvider::ORDER_NAME => $order['TITLE'] = $ASC,
+			TaskProvider::ORDER_CREATED_DATE => $order['CREATED_DATE'] = $ASC,
+			TaskProvider::ORDER_PRIORITY => $order['PRIORITY'] = $ASC,
 			default => $order['ACTIVITY_DATE'] = $ASC,
 		};
 
@@ -637,6 +776,7 @@ final class TaskProvider
 	{
 		$task = $this->getTaskData($taskId, true);
 		$task = $this->fillUserFieldsData([$task], true)[0];
+		$email = $this->getTaskEmail($taskId);
 
 		$projectId = !empty($task['GROUP_ID']) ? (int)$task['GROUP_ID'] : 0;
 		$relatedTaskIds = $this->getRelatedTaskIds($taskId);
@@ -663,8 +803,14 @@ final class TaskProvider
 
 		$allTasks[] = $task;
 
+		// the main task is appended last, and prepareItems keeps the order of what it is given
+		$preparedTasks = $this->prepareItems($allTasks);
+		$mainTask = $preparedTasks[array_key_last($preparedTasks)];
+		$mainTask->email = $email;
+		$mainTask->includeEmailInResponse();
+
 		return [
-			'tasks' => $this->prepareItems($allTasks),
+			'tasks' => $preparedTasks,
 			'users' => $this->getUsersData($allTasks),
 			'groups' => $this->getGroupsData($allTasks),
 			'flows' => $this->getFlowsData($allTasks),
@@ -675,6 +821,156 @@ final class TaskProvider
 			'taskStage' => $taskStage,
 			'kanban' => $kanban,
 		];
+	}
+
+	/**
+	 * The email is taken from its own repository of tasks and not from the card provider: access to the
+	 * task is already checked by the caller, and building the card a second time for one panel costs the
+	 * whole matrix of rights, the chat, the timers and a write of the task chat on the read path.
+	 */
+	private function getTaskEmail(int $taskId): ?array
+	{
+		if (!Feature::isEnabled(TaskEmailFeature::class))
+		{
+			return null;
+		}
+
+		try
+		{
+			$email = $this->getEmailRepository()->getByTaskId($taskId);
+			// the same source gate the web card applies before it asks for rights
+			$hasSource = ($email?->getId() ?? 0) > 0 || ($email?->getSourceId() ?? 0) > 0;
+			if ($email === null || !$hasSource)
+			{
+				return null;
+			}
+
+			[$canRead, $access] = $this->getEmailAccessService()->canRead($email, $this->userId);
+			if (!$canRead)
+			{
+				return null;
+			}
+
+			if (is_array($access))
+			{
+				$email = $this->getEmailAccessService()->getWithToken($email, $access, $this->userId);
+			}
+
+			// the panel is built out of mail helpers this provider itself does not trust: a throw
+			// from there costs the card its email block, never the whole card
+			return $this->mapTaskEmail($taskId, $email);
+		}
+		catch (Throwable)
+		{
+			return null;
+		}
+	}
+
+	private function getEmailRepository(): V2\Internal\Integration\Mail\Repository\EmailRepositoryInterface
+	{
+		return $this->emailRepository ??= Container::getInstance()
+			->get(V2\Internal\Integration\Mail\Repository\EmailRepositoryInterface::class)
+		;
+	}
+
+	private function getEmailAccessService(): V2\Internal\Integration\Mail\Service\EmailAccessService
+	{
+		return $this->emailAccessService ??= Container::getInstance()
+			->get(V2\Internal\Integration\Mail\Service\EmailAccessService::class)
+		;
+	}
+
+	private function mapTaskEmail(
+		int $taskId,
+		?V2\Internal\Integration\Mail\Entity\Email $email,
+	): ?array
+	{
+		// The list of source types belongs to mail: an unknown one arrives here with neither a readable
+		// source nor a link, so the entity and its link are what the panel is decided by.
+		if ($email === null || trim((string)$email->link) === '')
+		{
+			return null;
+		}
+
+		$id = $email->id !== null && $email->id > 0 ? $email->id : null;
+		$sourceId = (int)($email->sourceId ?? $id);
+		if ($sourceId <= 0)
+		{
+			return null;
+		}
+
+		return [
+			'id' => $id,
+			'taskId' => $taskId,
+			'sourceType' => $email->sourceType,
+			'sourceId' => $sourceId,
+			'title' => (string)$email->title,
+			'preview' => $this->buildEmailPreview((string)$email->body, (string)$email->title),
+			'from' => (string)$email->from,
+			'dateTs' => $email->dateTs,
+			'link' => $email->link,
+		];
+	}
+
+	private function buildEmailPreview(string $body, string $title): string
+	{
+		$preview = $this->normalizeEmailBody($body, $title);
+
+		if (mb_strlen($preview) <= self::EMAIL_PREVIEW_MAX_LENGTH)
+		{
+			return $preview;
+		}
+
+		$textLength = self::EMAIL_PREVIEW_MAX_LENGTH - mb_strlen(self::EMAIL_PREVIEW_ELLIPSIS);
+		$truncated = mb_substr($preview, 0, $textLength);
+		$wordBoundary = mb_strrpos($truncated, ' ');
+		if ($wordBoundary !== false && $wordBoundary > 0)
+		{
+			$truncated = mb_substr($truncated, 0, $wordBoundary);
+		}
+
+		return rtrim($truncated) . self::EMAIL_PREVIEW_ELLIPSIS;
+	}
+
+	/**
+	 * The body is prepared by mail itself: the quote of the thread, the subject repeated at the top of the
+	 * letter and the markup are what it knows about its own letters. Without the module the panel keeps
+	 * the plain text of the body rather than losing the preview.
+	 */
+	private function normalizeEmailBody(string $body, string $title): string
+	{
+		if (!Loader::includeModule('mail') || !method_exists(MailMessageHelper::class, 'getDisplaySnippet'))
+		{
+			return $this->normalizeEmailBodyWithoutMail($body);
+		}
+
+		$body = MailMessageHelper::getDisplaySnippet($this->stripQuotedHistory($body), $title);
+
+		// getDisplaySnippet answers with the body untouched when the subject is not the head of it
+		return MailMessageHelper::normalizeBodyText($body);
+	}
+
+	private function stripQuotedHistory(string $body): string
+	{
+		if (!class_exists(QuoteTrimmer::class))
+		{
+			return $body;
+		}
+
+		// Each trimmer knows a quote of its own shape: a blockquote element in markup, prefixed lines and
+		// history separators in plain text.
+		return stripos($body, '<blockquote') === false
+			? QuoteTrimmer::stripQuotedPlain($body)
+			: QuoteTrimmer::stripQuotedHtml($body)
+		;
+	}
+
+	private function normalizeEmailBodyWithoutMail(string $body): string
+	{
+		$body = preg_replace('/<\/(?:p|div|li|tr|h[1-6])\s*>/iu', ' ', $body) ?? $body;
+		$preview = Converter::htmlToText($body);
+
+		return trim(preg_replace('/\s+/u', ' ', $preview) ?? '');
 	}
 
 	public function areAllScrumSubtasksCompleted(int $parentTaskId, int $groupId, int $excludeSubtaskId = 0): bool
@@ -1453,6 +1749,8 @@ final class TaskProvider
 			}
 		}
 
+		$this->recordRelationInteractions($updatedNewSubTasks, RelationKind::Subtask);
+
 		if (!empty($updatedNewSubTasks))
 		{
 			$updatedNewSubTasksQuery = (new TaskQuery($this->userId))
@@ -1521,6 +1819,8 @@ final class TaskProvider
 				}
 			}
 		}
+
+		$this->recordRelationInteractions($updatedNewRelatedTasks, RelationKind::Related);
 
 		$updatedNewRelatedTasksData = [];
 
@@ -1693,8 +1993,6 @@ final class TaskProvider
 					'flowId' => $task['FLOW_ID'] ?? 0,
 					'timeElapsed' => $task['TIME_SPENT_IN_LOGS'] + $task['TIMER_RUN_TIME'],
 					'timeEstimate' => $task['TIME_ESTIMATE'],
-					'commentsCount' => $task['COMMENTS_COUNT'],
-					'serviceCommentsCount' => $task['SERVICE_COMMENTS_COUNT'],
 					'newCommentsCount' => $task['NEW_COMMENTS_COUNT'],
 					'viewsCount' => $task['VIEWS_COUNT'] ?? 0,
 					'resultsCount' => $task['RESULTS_COUNT'],
@@ -1747,6 +2045,7 @@ final class TaskProvider
 					'endDatePlan' => strtotime($task['END_DATE_PLAN']) ?: null,
 					'startDate' => strtotime($task['DATE_START']) ?: null,
 					'endDate' => strtotime($task['CLOSED_DATE']) ?: null,
+					'createdDate' => strtotime($task['CREATED_DATE']) ?: null,
 
 					'checklist' => $task['CHECKLIST'] ?? null,
 					'checklistDetails' => $task['CHECKLIST_DETAILS'] ?? null,
@@ -2188,7 +2487,53 @@ final class TaskProvider
 		$this->updateStage($task, $stageId);
 		$this->saveChecklist($task, $fields);
 
+		// Mobile UI is a legitimate `ui` origin; the legacy CTasks path underneath
+		// stays `system`, so there is exactly one record.
+		$this->recordInteraction($task->getId(), EventType::Create);
+
 		return $task->getId();
+	}
+
+	private function recordInteraction(
+		int $taskId,
+		EventType $eventType,
+		?RelationKind $relationKind = null,
+	): void
+	{
+		try
+		{
+			(new RecordInteractionCommand(
+				userId: (int)$this->userId,
+				taskId: $taskId,
+				eventType: $eventType,
+				relationKind: $relationKind,
+				origin: InteractionOrigin::Ui,
+			))->run();
+		}
+		catch (\Throwable)
+		{
+			// Ranking capture is best-effort and must never break create/update.
+		}
+	}
+
+	/**
+	 * Targets = the tasks the user picked in the mobile link dialog, same as on web.
+	 *
+	 * @param int[] $taskIds
+	 */
+	private function recordRelationInteractions(array $taskIds, RelationKind $relationKind): void
+	{
+		foreach ($taskIds as $taskId)
+		{
+			$this->recordInteraction((int)$taskId, EventType::Relation, $relationKind);
+		}
+	}
+
+	private function getParentId(int $taskId): int
+	{
+		$parentIds = Container::getInstance()->getParentService()->getParentIds([$taskId]);
+
+		return (int)($parentIds[$taskId] ?? 0);
 	}
 
 	private function hasFlowTaskCreationRestrictions(array $fields): bool
@@ -2292,8 +2637,20 @@ final class TaskProvider
 
 		if (!empty($fields))
 		{
+			$parentId = (int)($fields['PARENT_ID'] ?? 0);
+			$previousParentId = ($parentId > 0 ? $this->getParentId($taskId) : 0);
+
 			$task = new \CTaskItem($taskId, $this->userId);
 			$task->update($fields);
+
+			$this->recordInteraction($taskId, EventType::Update);
+
+			// PARENT_ID comes with the whole field set, so only a changed value means
+			// the user has just picked that parent.
+			if ($parentId > 0 && $parentId !== $previousParentId)
+			{
+				$this->recordInteraction($parentId, EventType::Relation, RelationKind::Parent);
+			}
 		}
 
 		return true;
@@ -2351,6 +2708,7 @@ final class TaskProvider
 			taskId: $taskId,
 			userId: $this->userId,
 			fileIds: $fileIds,
+			origin: InteractionOrigin::Ui,
 		))->run();
 	}
 
@@ -2361,13 +2719,17 @@ final class TaskProvider
 			return null;
 		}
 
-		$attachments = Container::getInstance()->getDiskFileRepository()->getByIds($fileIds);
+		$diskFileRepository = Container::getInstance()->getDiskFileRepository();
+		$attachments = $diskFileRepository->getByIds($fileIds);
 		if (!TaskAccessController::can(
 			$this->userId,
 			ActionDictionary::ACTION_TASK_DETACH_FILE,
 			$taskId,
-			['attachments' => $attachments->toArray()])
-		)
+			[
+				'attachments' => $attachments->toArray(),
+				'attachmentsCreatedByMap' => $diskFileRepository->getOwnerIdsByFileIds($fileIds, $taskId),
+			]
+		))
 		{
 			return null;
 		}
@@ -2376,6 +2738,7 @@ final class TaskProvider
 			taskId: $taskId,
 			userId: $this->userId,
 			fileIds: $fileIds,
+			origin: InteractionOrigin::Ui,
 		))->run();
 	}
 

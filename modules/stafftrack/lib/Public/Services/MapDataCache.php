@@ -5,18 +5,20 @@ namespace Bitrix\StaffTrack\Public\Services;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Data\Cache;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\ORM\Fields\CryptoField;
 use Bitrix\Main\Security\Cipher;
 use Bitrix\Main\Security\SecurityException;
 use Bitrix\StaffTrack\Feature;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\IdNormalizer;
+use Bitrix\StaffTrack\Public\Provider\CheckInTargetPortalProvider;
 use Bitrix\StaffTrack\Public\Provider\DepartmentProvider;
 
 class MapDataCache
 {
 	private const CACHE_TTL = 2592000;
 	private const CACHE_DIR = '/stafftrack/map_data';
-	private const CACHE_VERSION = 'v3';
+	private const CACHE_VERSION = 'v4';
 	private const CACHE_TAG = 'stafftrack_map_data';
 	private const OPTION_MODULE = 'stafftrack';
 	private const GENERATION_OPTION = 'map_data_cache_generation';
@@ -259,13 +261,22 @@ class MapDataCache
 		$normalized = array_unique(array_map('intval', $contributorUserIds));
 		sort($normalized);
 
-		return 'map_' . self::CACHE_VERSION . '_' . self::getGeneration()
+		return 'map_' . self::CACHE_VERSION . '_' . self::getGeneration() . '_' . self::getTargetPortalMark()
 			. '_' . $currentUserId . '_' . $localDate . '_' . md5(implode(',', $normalized));
 	}
 
 	private static function getGeneration(): int
 	{
 		return (int)Option::get(self::OPTION_MODULE, self::GENERATION_OPTION, '1');
+	}
+
+	/**
+	 * The payload keeps the rollout of every employee it shows, and the rollout nobody has set reads by the verdict
+	 * of the portal: a cloud moving to or off Pro and Enterprise must not read the entries of its former verdict.
+	 */
+	private static function getTargetPortalMark(): string
+	{
+		return ServiceLocator::getInstance()->get(CheckInTargetPortalProvider::class)->isTargetPortal() ? 't1' : 't0';
 	}
 
 	private static function getViewerTag(int $viewerId): string

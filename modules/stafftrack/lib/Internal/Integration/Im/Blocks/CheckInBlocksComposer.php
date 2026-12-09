@@ -17,6 +17,8 @@ final class CheckInBlocksComposer
 		string $snapshotUrl,
 		array $galleryFileIds,
 		array $fileBlockFileIds,
+		?CheckInMapAction $mapAction = null,
+		?string $mapBlockId = null,
 	): array
 	{
 		$blocks = [
@@ -55,7 +57,12 @@ final class CheckInBlocksComposer
 			$blocks[] = CheckInBlock::lineDivider();
 		}
 
-		$blocks[] = CheckInBlock::map($snapshotUrl, $address === '' ? null : $address);
+		$blocks[] = CheckInBlock::map(
+			$snapshotUrl,
+			$address === '' ? null : $address,
+			$mapAction,
+			$mapAction !== null ? CheckInMapAction::BLOCK_ID : $mapBlockId,
+		);
 
 		return $blocks;
 	}

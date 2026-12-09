@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Internal\Service\Consistency\Strategy;
 
 use Bitrix\Main\Application;
+use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\TransactionException;
+use Bitrix\Tasks\Kanban\StageMutationLock;
 use Throwable;
 
 class TaskAddTransaction implements ConsistencyStrategyInterface
@@ -16,13 +18,25 @@ class TaskAddTransaction implements ConsistencyStrategyInterface
 	{
 		$connection = Application::getConnection();
 
+		return StageMutationLock::runInTransaction(
+			$connection,
+			fn (): mixed => $this->executeTransaction($connection, $callable, $parameters),
+		);
+	}
+
+	private function executeTransaction(
+		Connection $connection,
+		callable $callable,
+		array $parameters,
+	): mixed
+	{
 		$connection->startTransaction();
 
 		try
 		{
 			$result = $callable(...$parameters);
 
-			$connection->commitTransaction();
+			StageMutationLock::commitTransaction($connection);
 
 			return $result;
 		}

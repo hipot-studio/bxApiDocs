@@ -80,6 +80,7 @@ class SaveWorkflowValidator
 			blockPortsMap: $this->blocksValidator->getBlockPortsMap(),
 			blockLoopbackInputPortsMap: $this->blocksValidator->getBlockLoopbackInputPortsMap(),
 			frameBlockIds: $this->blocksValidator->getFrameBlockIds(),
+			poolBlockIds: $this->blocksValidator->getPoolBlockIds(),
 		);
 
 		// Frame membership is an overlay of the external contour; for the internal assistant frames are already

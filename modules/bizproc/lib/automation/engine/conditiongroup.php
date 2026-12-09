@@ -4,6 +4,7 @@ namespace Bitrix\Bizproc\Automation\Engine;
 use Bitrix\Bizproc;
 use Bitrix\Bizproc\Activity\Enum\Operator;
 use Bitrix\Bizproc\Automation\Target\BaseTarget;
+use Bitrix\Bizproc\Internal\Factory\Workflow\TriggerStageWorkflowFactory;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Bizproc\Automation\Helper;
 use Bitrix\Main\NotSupportedException;
@@ -137,6 +138,74 @@ class ConditionGroup
 		}
 
 		return (count(array_filter($result)) > 0);
+	}
+
+	/**
+	 * Evaluates the group with the workflow engine on a stub workflow bound to the template, so that
+	 * the conditions of any type (template constants, global constants and variables) can be resolved.
+	 *
+	 * @param array $documentId Complex document id.
+	 * @param int $templateId Workflow template the constants are read from.
+	 * @return bool
+	 * @throws NotSupportedException
+	 */
+	public function evaluateByWorkflow(array $documentId, int $templateId = 0): bool
+	{
+		if (empty($this->items))
+		{
+			return true;
+		}
+
+		if (!\CBPRuntime::getRuntime()->includeActivityFile('MixedCondition'))
+		{
+			throw new NotSupportedException('Mixed condition evaluator is not available');
+		}
+
+		$workflow = (new TriggerStageWorkflowFactory())->create($templateId, $documentId);
+		$rootActivity = $workflow->getRootActivity();
+		$mixedCondition = $this->toBizprocMixedCondition($rootActivity->getDocumentType());
+
+		return (bool)(new \CBPMixedCondition($mixedCondition))->evaluate($rootActivity);
+	}
+
+	private function toBizprocMixedCondition(array $documentType): array
+	{
+		$mixedCondition = [];
+		$bizprocJoiner = 0;
+
+		/** @var Condition $condition */
+		foreach ($this->getItems() as [$condition, $joiner])
+		{
+			$mixedCondition[] = [
+				'object' => $condition->getObject(),
+				'field' => $condition->getField(),
+				'operator' => $condition->getOperator(),
+				'value' => self::unConvertStringExpressions($condition->getValue(), $documentType),
+				'joiner' => $bizprocJoiner,
+			];
+			$bizprocJoiner = ($joiner === static::JOINER_OR) ? 1 : 0;
+		}
+
+		return $mixedCondition;
+	}
+
+	/**
+	 * Values of document field conditions may already be internalized into typed scalars, which a string
+	 * conversion would corrupt, so only the strings are converted.
+	 */
+	private static function unConvertStringExpressions(mixed $value, array $documentType): mixed
+	{
+		if (is_array($value))
+		{
+			foreach ($value as $key => $item)
+			{
+				$value[$key] = self::unConvertStringExpressions($item, $documentType);
+			}
+
+			return $value;
+		}
+
+		return is_string($value) ? Helper::unConvertExpressions($value, $documentType) : $value;
 	}
 
 	/**

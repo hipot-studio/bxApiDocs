@@ -24,6 +24,7 @@ class DayPlanBotSyncService
 	private const IM_BOT_NEW_MESSAGE_TRIGGER = 'ImBotNewMessageTrigger';
 	private const IM_BOT_PARAM_BOT_ID = 'BotId';
 	private const IM_BOT_PARAM_BOT_CODE = 'BotCode';
+	private const IM_BOT_CANONICAL_CODE_PREFIX = 'BOT_';
 	private const TRACKED_USERS_CONSTANT = 'TrackedUsers';
 
 	private DayPlanBotRepository $repository;
@@ -197,21 +198,36 @@ class DayPlanBotSyncService
 
 	public function resolveBotId(int $templateId): ?int
 	{
+		if (!$this->canResolveBotForTemplate($templateId))
+		{
+			return null;
+		}
+
 		$triggerRow = $this->findImBotTrigger($templateId);
-		if ($triggerRow === null)
+		if ($triggerRow !== null)
 		{
-			return null;
+			$properties = $triggerRow['APPLY_RULES']['Properties'] ?? [];
+			if (!empty($properties))
+			{
+				$botId = $this->resolveBotIdByDirectValue($properties)
+					?? $this->resolveBotIdByCode($properties)
+					?? $this->resolveBotIdViaActivity($properties, $triggerRow, $templateId)
+				;
+
+				if ($botId !== null)
+				{
+					return $botId;
+				}
+			}
 		}
 
-		$properties = $triggerRow['APPLY_RULES']['Properties'] ?? [];
-		if (empty($properties))
-		{
-			return null;
-		}
+		return $this->resolveBotIdByCanonicalCode($templateId);
+	}
 
-		return $this->resolveBotIdByDirectValue($properties)
-			?? $this->resolveBotIdByCode($properties)
-			?? $this->resolveBotIdViaActivity($properties, $triggerRow, $templateId)
+	private function canResolveBotForTemplate(int $templateId): bool
+	{
+		return self::isDayPlanTemplate($templateId)
+			&& $this->repository->findActiveTemplateConstants($templateId) !== null
 		;
 	}
 
@@ -282,6 +298,18 @@ class DayPlanBotSyncService
 			$botCode = (string)$activity->{self::IM_BOT_PARAM_BOT_CODE};
 			$botId = (int)BizprocBot::getBotIdByCode($botCode);
 		}
+
+		return $botId > 0 ? $botId : null;
+	}
+
+	private function resolveBotIdByCanonicalCode(int $templateId): ?int
+	{
+		if (!Loader::includeModule('imbot'))
+		{
+			return null;
+		}
+
+		$botId = (int)BizprocBot::getBotIdByCode(self::IM_BOT_CANONICAL_CODE_PREFIX . $templateId);
 
 		return $botId > 0 ? $botId : null;
 	}

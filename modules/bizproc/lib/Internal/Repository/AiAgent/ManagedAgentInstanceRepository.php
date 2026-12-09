@@ -6,6 +6,7 @@ namespace Bitrix\Bizproc\Internal\Repository\AiAgent;
 
 use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstance;
 use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstanceState;
+use Bitrix\Bizproc\Internal\Helper\RowLockHelper;
 use Bitrix\Bizproc\Internal\Model\AiAgent\ManagedAgentInstanceTable;
 use Bitrix\Bizproc\Internal\Repository\Mapper\ManagedAgentInstanceMapper;
 use Bitrix\Main\Application;
@@ -125,18 +126,12 @@ class ManagedAgentInstanceRepository implements ManagedAgentInstanceRepositoryIn
 			return null;
 		}
 
-		// The query builder cannot emit FOR UPDATE, and a plain reread after the lock may still answer from the
-		// transaction snapshot, so the locking read itself has to bring the row back.
-		$sql = (new SqlExpression(
-			'SELECT * FROM ?# WHERE ?# = ?i FOR UPDATE',
-			ManagedAgentInstanceTable::getTableName(),
-			'ID',
-			$id,
-		))->compile();
-
+		// A plain reread after the lock may still answer from the transaction snapshot, so the locking read itself
+		// has to bring the whole row back.
 		try
 		{
-			$row = Application::getConnection()->query($sql)->fetch();
+			$select = array_keys(ManagedAgentInstanceTable::getEntity()->getScalarFields());
+			$row = RowLockHelper::lockRows(ManagedAgentInstanceTable::class, ['=ID' => $id], $select)[0] ?? null;
 		}
 		catch (\Throwable $exception)
 		{

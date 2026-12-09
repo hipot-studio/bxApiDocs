@@ -10,8 +10,9 @@ use Bitrix\HumanResources\Type\NodeEntityType;
 use Bitrix\Main\DB\ConnectionException;
 use Bitrix\Main\DB\SqlException;
 use Bitrix\Main\Loader;
-use Bitrix\Vibecodeconnector\Internal\Exception\LiveDepartmentAccessUnavailableException;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\UserTable;
+use Bitrix\Vibecodeconnector\Internal\Exception\LiveDepartmentAccessUnavailableException;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\AudienceCodeSet;
 
 class StructureGate
@@ -214,6 +215,33 @@ class StructureGate
 	}
 
 	/**
+	 * Active users who are direct members of any department the user is a direct member of,
+	 * the user included. The query selects a single USER_ID column and is meant to be used as a subquery.
+	 */
+	public function departmentColleaguesQuery(int $userId): Query
+	{
+		if ($userId <= 0 || !$this->isAvailable())
+		{
+			return $this->nobodyQuery();
+		}
+
+		$nodeIds = Container::getNodeService()->findAllByMemberEntityId($userId)->getIds();
+		if ($nodeIds === [])
+		{
+			return $this->nobodyQuery();
+		}
+
+		$query = UserTable::query()
+			->setSelect(['USER_ID' => 'ID'])
+			->setDistinct()
+			->where('ACTIVE', 'Y')
+			->where('IS_REAL_USER', 'Y')
+		;
+
+		return Container::getNodeMemberService()->injectUserNodeSubquery($query, nodeIds: $nodeIds);
+	}
+
+	/**
 	 * @return int[]
 	 */
 	public function enumerateMembers(AudienceCodeSet $codes, int $limit, int $afterUserId = 0): array
@@ -259,6 +287,14 @@ class StructureGate
 		sort($userIds, SORT_NUMERIC);
 
 		return $userIds;
+	}
+
+	private function nobodyQuery(): Query
+	{
+		return UserTable::query()
+			->setSelect(['USER_ID' => 'ID'])
+			->whereExpr('1 = 0', [])
+		;
 	}
 
 	/**

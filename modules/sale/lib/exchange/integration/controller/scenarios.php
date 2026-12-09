@@ -6,10 +6,19 @@ namespace Bitrix\Sale\Exchange\Integration\Controller;
 
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Error;
+use Bitrix\Sale\Controller\Engine\ActionFilter\CheckReadPermission;
 use Bitrix\Sale\Exchange\Integration;
 
 class Scenarios extends Controller
 {
+	protected function getDefaultPreFilters()
+	{
+		return [
+			...parent::getDefaultPreFilters(),
+			new CheckReadPermission(),
+		];
+	}
+
 	public function activityAddsFromOrderListAction(array $params)
 	{
 		$scenario = new Integration\Service\Scenarios\Controller\ActivityAdd();

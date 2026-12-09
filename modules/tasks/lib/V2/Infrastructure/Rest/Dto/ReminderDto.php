@@ -20,8 +20,12 @@ class ReminderDto extends Dto
 	public ?string $remindBy = null;
 	public ?string $remindVia = null;
 	public ?string $recipient = null;
+	public array $recipients = [];
 	public ?array $rrule = null;
 	public ?int $before = null;
+	public ?array $recurrence = null;
+	public ?array $series = null;
+	public string $compatibilityMode = 'native';
 
 	public static function fromEntity(?Reminder $reminder, ?Request $request = null): ?self
 	{
@@ -59,6 +63,13 @@ class ReminderDto extends Dto
 		{
 			$dto->recipient = $reminder->recipient?->value;
 		}
+		if (empty($select) || in_array('recipients', $select, true))
+		{
+			$dto->recipients = array_map(
+				static fn (Reminder\Recipient $recipient): string => $recipient->value,
+				$reminder->recipients ?? array_filter([$reminder->recipient]),
+			);
+		}
 		if (empty($select) || in_array('rrule', $select, true))
 		{
 			$dto->rrule = $reminder->rrule;
@@ -66,6 +77,18 @@ class ReminderDto extends Dto
 		if (empty($select) || in_array('before', $select, true))
 		{
 			$dto->before = $reminder->before;
+		}
+		if (empty($select) || in_array('recurrence', $select, true))
+		{
+			$dto->recurrence = $reminder->recurrence;
+		}
+		if (empty($select) || in_array('series', $select, true))
+		{
+			$dto->series = $reminder->series;
+		}
+		if (empty($select) || in_array('compatibilityMode', $select, true))
+		{
+			$dto->compatibilityMode = $reminder->compatibilityMode ?? 'native';
 		}
 
 		return $dto;

@@ -15,4 +15,5 @@ final class TaskRequestFilter extends Dto
 	public string $searchString = '';
 	public string $presetId = TaskProvider::PRESET_NONE;
 	public string $counterId = TaskProvider::COUNTER_NONE;
+	public ?TaskFilterValues $filter = null;
 }

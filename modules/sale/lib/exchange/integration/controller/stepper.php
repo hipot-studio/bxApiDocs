@@ -7,6 +7,7 @@ namespace Bitrix\Sale\Exchange\Integration\Controller;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Sale\Controller\Engine\ActionFilter\CheckReadPermission;
 use Bitrix\Sale\OrderTable;
 use Bitrix\Sale\Result;
 
@@ -15,6 +16,14 @@ Loc::loadMessages(__FILE__);
 class Stepper extends Controller
 {
 	const BATCH_LENGTH = 50;
+
+	protected function getDefaultPreFilters()
+	{
+		return [
+			...parent::getDefaultPreFilters(),
+			new CheckReadPermission(),
+		];
+	}
 
 	public function activityBatchAction(array $list, $total=0, $start=0)
 	{

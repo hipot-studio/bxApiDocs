@@ -83,6 +83,7 @@ class CollabMemberFacade extends AbstractMemberService
 			->setInitiatorId($command->getInitiatorId())
 			->setId($command->getGroupId())
 			->setDeleteMembers($command->getMembers())
+			->setInitiatedByType($command->getInitiatedByType())
 		;
 
 		return $this->collabService->update($updateCommand);

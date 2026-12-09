@@ -11,6 +11,7 @@ use Bitrix\Main\Result;
 use Bitrix\StaffTrack\Dictionary\OfficeEmployeeErrorCode;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\IdNormalizer;
 use Bitrix\StaffTrack\Internal\Integration\Intranet\EmployeeEligibility;
+use Bitrix\StaffTrack\Internal\Integration\Intranet\ProfileVisibility;
 use Bitrix\StaffTrack\Internal\Repository\OfficeEmployeeRepository;
 use Bitrix\StaffTrack\Item\OfficeStaffPlan;
 use Bitrix\StaffTrack\Item\OfficeStaffSelection;
@@ -23,6 +24,10 @@ use Bitrix\StaffTrack\Item\OfficeStaffSelection;
  * who are not on it yet and not removed, and the limit counts them alone; the selection itself is held
  * to the ceiling of the expansion instead.
  *
+ * An edit is planned for a viewer when its editor is outside the circle of custody: a mover whose profile
+ * he may not see drops out of the plan whole, as if he was never chosen, so the preview, the pages of the
+ * movers and the save of one editor agree on the same people.
+ *
  * The codes the parse could not take are not looked at here: refusing them, and in what shape, is the
  * business of the caller, and this service expands only what the selection holds.
  */
@@ -34,16 +39,19 @@ class StaffPlanService
 	private EmployeeSetResolver $employeeSetResolver;
 	private EmployeeEligibility $employeeEligibility;
 	private OfficeEmployeeRepository $officeEmployeeRepository;
+	private ProfileVisibility $profileVisibility;
 
 	public function __construct(
 		?EmployeeSetResolver $employeeSetResolver = null,
 		?EmployeeEligibility $employeeEligibility = null,
 		?OfficeEmployeeRepository $officeEmployeeRepository = null,
+		?ProfileVisibility $profileVisibility = null,
 	)
 	{
 		$this->employeeSetResolver = $employeeSetResolver ?? new EmployeeSetResolver();
 		$this->employeeEligibility = $employeeEligibility ?? new EmployeeEligibility();
 		$this->officeEmployeeRepository = $officeEmployeeRepository ?? new OfficeEmployeeRepository();
+		$this->profileVisibility = $profileVisibility ?? new ProfileVisibility();
 	}
 
 	/**
@@ -66,9 +74,15 @@ class StaffPlanService
 	 * The plan of an edited office.
 	 *
 	 * @param int[] $removedUserIds
+	 * @param int $viewerId the editor outside the circle of custody, 0 for the circle; see {@see self::planFor()}
 	 * @return Result data of a success: {plan: OfficeStaffPlan}
 	 */
-	public function buildForOffice(OfficeStaffSelection $selection, int $officeId, array $removedUserIds): Result
+	public function buildForOffice(
+		OfficeStaffSelection $selection,
+		int $officeId,
+		array $removedUserIds,
+		int $viewerId = 0,
+	): Result
 	{
 		$expandResult = $this->expandForOffice($selection);
 		if (!$expandResult->isSuccess())
@@ -76,7 +90,7 @@ class StaffPlanService
 			return $expandResult;
 		}
 
-		return $this->planFor($expandResult->getData()['userIds'], $officeId, $removedUserIds);
+		return $this->planFor($expandResult->getData()['userIds'], $officeId, $removedUserIds, $viewerId);
 	}
 
 	/**
@@ -113,13 +127,22 @@ class StaffPlanService
 
 	/**
 	 * Without a target office this is the plan of a new office: everyone is added and no limit is
-	 * checked, the expansion has held the staff to it already.
+	 * checked, the expansion has held the staff to it already, and no viewer is looked at.
+	 *
+	 * The limit of an edit counts the whole selection and comes before the viewer: the right to see a
+	 * profile is asked of no more movers than the limit lets through.
 	 *
 	 * @param int[] $userIds the expanded selection
 	 * @param int[] $removedUserIds
+	 * @param int $viewerId the editor outside the circle of custody, 0 for the circle
 	 * @return Result data of a success: {plan: OfficeStaffPlan}
 	 */
-	public function planFor(array $userIds, int $targetOfficeId = 0, array $removedUserIds = []): Result
+	public function planFor(
+		array $userIds,
+		int $targetOfficeId = 0,
+		array $removedUserIds = [],
+		int $viewerId = 0,
+	): Result
 	{
 		$result = new Result();
 
@@ -158,6 +181,14 @@ class StaffPlanService
 				OfficeEmployeeErrorCode::TOO_MANY,
 				['limit' => self::STAFF_LIMIT],
 			));
+		}
+
+		$hiddenMovers = $isEdit && $viewerId > 0 ? $this->findHiddenMovers($moves, $viewerId) : [];
+		if ($hiddenMovers !== [])
+		{
+			$userIds = $this->withoutPeople($userIds, $hiddenMovers);
+			$addedUserIds = $this->withoutPeople($addedUserIds, $hiddenMovers);
+			$moves = array_diff_key($moves, $hiddenMovers);
 		}
 
 		return $result->setData([
@@ -306,6 +337,32 @@ class StaffPlanService
 		sort($members);
 
 		return $members;
+	}
+
+	/**
+	 * @param array<int, int> $moves user id => the office they are assigned to right now
+	 * @return array<int, int> the moves of the people whose profile the viewer may not see
+	 */
+	private function findHiddenMovers(array $moves, int $viewerId): array
+	{
+		if ($moves === [])
+		{
+			return [];
+		}
+
+		$visibleUserIds = $this->profileVisibility->filterVisible($viewerId, array_keys($moves));
+
+		return array_diff_key($moves, array_flip($visibleUserIds));
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @param array<int, mixed> $left keyed by the people to leave out
+	 * @return int[]
+	 */
+	private function withoutPeople(array $userIds, array $left): array
+	{
+		return array_values(array_filter($userIds, static fn (int $userId): bool => !isset($left[$userId])));
 	}
 
 	/**

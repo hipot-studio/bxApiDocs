@@ -11,11 +11,13 @@ use Bitrix\Im\V2\Permission\Action;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Builder;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\SpaceDividerSize;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\TitleSize;
+use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
 use Bitrix\StaffTrack\Internal\Integration\Im\MessageService;
+use Bitrix\StaffTrack\Internal\Service\Office\OfficesAvailability;
 use Bitrix\StaffTrack\Public\Command\CheckInDto;
 
 class CheckInBlocksMessageSender
@@ -114,12 +116,15 @@ class CheckInBlocksMessageSender
 			self::log('attachments were not copied', $context + ['fileIds' => implode('|', $notCopiedFileIds)]);
 		}
 
+		$isMapActionAvailable = $this->isMapActionAvailable();
 		$blocks = CheckInBlocksComposer::compose(
 			$checkInDto->description,
 			$checkInDto->address,
 			(string)$checkInDto->snapshotUrl,
 			self::toChatFileIds($plan->galleryFileIds, $copies),
 			self::toChatFileIds($plan->fileBlockFileIds, $copies),
+			$isMapActionAvailable ? CheckInMapAction::fromCheckIn($checkInDto) : null,
+			$isMapActionAvailable && CheckInMapAction::hasPoint($checkInDto) ? CheckInMapAction::BLOCK_ID : null,
 		);
 
 		$builderResult = self::applyBlocks($blocks, new Builder($chat))->build();
@@ -186,6 +191,16 @@ class CheckInBlocksMessageSender
 		$messageId = MessageService::sendPlainToDialog($checkInDto, $dialogId, $userId, $fileIds);
 
 		return $messageId > 0 ? $messageId : null;
+	}
+
+	protected function isMapActionAvailable(): bool
+	{
+		return class_exists(Field\Action::class) && $this->areOfficesAvailable();
+	}
+
+	protected function areOfficesAvailable(): bool
+	{
+		return (new OfficesAvailability())->isAvailable();
 	}
 
 	protected function canSendToChat(Chat $chat): bool
@@ -369,11 +384,37 @@ class CheckInBlocksMessageSender
 				CheckInBlockType::Gallery => $builder->addGalleryBlock($block->data['fileIds']),
 				CheckInBlockType::File => $builder->addFileBlock($block->data['fileIds']),
 				CheckInBlockType::LineDivider => $builder->addLineDividerBlock(),
-				CheckInBlockType::Map => $builder->addMapBlock($block->data['imageUrl'], $block->data['text']),
+				CheckInBlockType::Map => self::addMapBlock($builder, $block),
 			};
 		}
 
 		return $builder;
+	}
+
+	private static function addMapBlock(Builder $builder, CheckInBlock $block): Builder
+	{
+		$action = $block->data['action'] ?? null;
+		$id = $block->data['id'] ?? null;
+		if (!$action instanceof CheckInMapAction)
+		{
+			if ($id === null)
+			{
+				return $builder->addMapBlock($block->data['imageUrl'], $block->data['text']);
+			}
+
+			return $builder->addMapBlock(
+				imageUrl: $block->data['imageUrl'],
+				text: $block->data['text'],
+				id: $id,
+			);
+		}
+
+		return $builder->addMapBlock(
+			imageUrl: $block->data['imageUrl'],
+			text: $block->data['text'],
+			id: CheckInMapAction::BLOCK_ID,
+			action: Field\Action::createLink($action->getUrl()),
+		);
 	}
 
 	private static function toTitleSize(string $size): TitleSize

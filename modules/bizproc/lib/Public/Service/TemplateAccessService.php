@@ -4,11 +4,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Service;
 
+use Bitrix\Bizproc\Activity\Enum\ActivityType;
+use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Internal\Access\AccessController;
 use Bitrix\Bizproc\Internal\Access\Model\TemplateItem;
 use Bitrix\Bizproc\Internal\Access\Model\UserModel;
 use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
 use Bitrix\Bizproc\Internal\Container;
+use Bitrix\Bizproc\Internal\Service\Container as ServiceContainer;
+use Bitrix\Bizproc\Internal\Service\Document\DocumentsResolver;
+use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
+use Bitrix\Bizproc\Workflow\Template\Tpl;
 
 /**
  * Single public entry point for workflow-template ACL checks. Every channel (chart editor, template
@@ -25,12 +31,37 @@ use Bitrix\Bizproc\Internal\Container;
  */
 class TemplateAccessService
 {
+	/** @var array<int, ?Tpl> */
+	private array $nodeSettingsTemplates = [];
+	/** @var array<string, ?bool> */
+	private array $nodeSettingsRights = [];
+	/** @var array<string, ?bool> */
+	private array $nodesTemplateRights = [];
+
 	public function canAccessTemplates(?int $userId = null): bool
 	{
 		$controller = $this->controller($userId);
 
 		return $controller->check((string)PermissionDictionary::BIZPROC_TEMPLATE_CREATE)
 			|| $controller->check((string)PermissionDictionary::BIZPROC_TEMPLATE_EDIT)
+			|| $controller->check((string)PermissionDictionary::BIZPROC_TEMPLATE_PUBLISH);
+	}
+
+	/**
+	 * Whether the user edits workflow templates at all - the capability, not a permission on a row: the
+	 * rights are asked without a template item, so the rule answers "granted with any scope"
+	 * {@see \Bitrix\Bizproc\Internal\Access\Rule\BaseRule::checkScope()}.
+	 *
+	 * The disjunction is the one canEdit() evaluates per template (publish dominates edit), and creation
+	 * takes no part in it, which is what tells this capability from canAccessTemplates(). A caller that
+	 * holds a concrete template asks canEdit() instead; this one exists for a template no scope can name -
+	 * a system template of the catalogue, which has no author either.
+	 */
+	public function canEditTemplates(?int $userId = null): bool
+	{
+		$controller = $this->controller($userId);
+
+		return $controller->check((string)PermissionDictionary::BIZPROC_TEMPLATE_EDIT)
 			|| $controller->check((string)PermissionDictionary::BIZPROC_TEMPLATE_PUBLISH);
 	}
 
@@ -144,6 +175,24 @@ class TemplateAccessService
 	 */
 	public function canEditBatch(int $templateId, array $userIds): array
 	{
+		return $this->checkBatch($templateId, $userIds, $this->canEdit(...));
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @return array<int, bool>
+	 */
+	public function canPublishBatch(int $templateId, array $userIds): array
+	{
+		return $this->checkBatch($templateId, $userIds, $this->canPublish(...));
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @return array<int, bool>
+	 */
+	private function checkBatch(int $templateId, array $userIds, callable $check): array
+	{
 		$askedIds = [];
 		foreach ($userIds as $userId)
 		{
@@ -166,7 +215,7 @@ class TemplateAccessService
 		{
 			foreach ($askedIds as $userId)
 			{
-				$rights[$userId] = $this->canEdit($templateId, $userId);
+				$rights[$userId] = $check($templateId, $userId);
 			}
 		}
 		finally
@@ -191,6 +240,182 @@ class TemplateAccessService
 		UserModel::preloadAccessCodes($repository->getUserAccessCodes($userIds));
 	}
 
+	/**
+	 * The right to configure nodes of a Nodes template, a document type of any node included: null - no
+	 * template, a system or not a Nodes one, the caller keeps its own check; false - the template is missing,
+	 * the user may not edit it, or the foreign document type is not registered; true otherwise. A system
+	 * template is no subject of the template rights, so they neither grant nor refuse it.
+	 */
+	public function canEditNodeSettings(int $templateId, array $documentType = [], ?int $userId = null): ?bool
+	{
+		if ($templateId <= 0)
+		{
+			return null;
+		}
+
+		$userId ??= $this->currentUserId();
+		$key = implode('|', [$templateId, $userId, self::documentTypeKey($documentType)]);
+
+		if (!array_key_exists($key, $this->nodeSettingsRights))
+		{
+			$this->nodeSettingsRights[$key] = $this->decideNodeSettings($templateId, $documentType, $userId);
+		}
+
+		return $this->nodeSettingsRights[$key];
+	}
+
+	/**
+	 * The rule of canEditNodeSettings() asked about the settings of one activity: the template right answers only
+	 * for an activity of the Nodes catalog (a node, a node action, a trigger). Any other activity, an unknown or
+	 * an empty type included, is left to the check of the caller (null) wherever the rule would grant it, so the
+	 * right on a template never opens the settings of an activity outside that catalog.
+	 */
+	public function canEditActivityNodeSettings(
+		int $templateId,
+		string $activityType,
+		array $documentType = [],
+		?int $userId = null,
+	): ?bool
+	{
+		$right = $this->canEditNodeSettings($templateId, $documentType, $userId);
+		if ($right === true && !$this->isNodesCatalogActivity($activityType))
+		{
+			return null;
+		}
+
+		return $right;
+	}
+
+	/**
+	 * Answered by the description of the one activity: the catalog itself is not built.
+	 */
+	protected function isNodesCatalogActivity(string $activityType): bool
+	{
+		if ($activityType === '')
+		{
+			return false;
+		}
+
+		$description = ServiceContainer::instance()->getActivitySearcherService()->searchByCode($activityType);
+		if ($description === null)
+		{
+			return false;
+		}
+
+		$types = array_map(static fn($type): string => mb_strtolower(trim((string)$type)), $description->getType());
+		$catalogTypes = [ActivityType::NODE->value, ActivityType::NODE_ACTION->value, ActivityType::TRIGGER->value];
+
+		return array_intersect($catalogTypes, $types) !== [];
+	}
+
+	/**
+	 * The right on a Nodes template itself, no document type involved: null - no template, a missing, system
+	 * or non-Nodes one; otherwise whether the user may edit or publish it.
+	 */
+	public function canEditNodesTemplate(int $templateId, ?int $userId = null): ?bool
+	{
+		if ($templateId <= 0)
+		{
+			return null;
+		}
+
+		$userId ??= $this->currentUserId();
+		$key = $templateId . '|' . $userId;
+
+		if (!array_key_exists($key, $this->nodesTemplateRights))
+		{
+			$tpl = $this->nodeSettingsTemplate($templateId);
+			$this->nodesTemplateRights[$key] =
+				$tpl !== null
+				&& !self::isSystemTemplate($tpl)
+				&& $tpl->getType() === WorkflowTemplateType::Nodes->value
+					? $this->canEdit($templateId, $userId, $tpl->getDocumentComplexType())
+					: null
+			;
+		}
+
+		return $this->nodesTemplateRights[$key];
+	}
+
+	/**
+	 * Registration as a document: the resolver accepts an empty module id, a registered document always has one.
+	 */
+	protected function isRegisteredDocumentType(array $documentType): bool
+	{
+		try
+		{
+			$result = (new DocumentsResolver())->resolveFromPayload(['documentType' => $documentType]);
+		}
+		catch (\Throwable)
+		{
+			return false;
+		}
+		$document = $result->isSuccess() ? ($result->getDocuments()?->documents[0] ?? null) : null;
+
+		return $document !== null && $document->complexDocumentType->moduleId !== '';
+	}
+
+	private function decideNodeSettings(int $templateId, array $documentType, int $userId): ?bool
+	{
+		$tpl = $this->nodeSettingsTemplate($templateId);
+		if ($tpl === null)
+		{
+			return false;
+		}
+
+		if (self::isSystemTemplate($tpl) || $tpl->getType() !== WorkflowTemplateType::Nodes->value)
+		{
+			return null;
+		}
+
+		$templateType = $tpl->getDocumentComplexType();
+		if (!$this->canEdit($templateId, $userId, $templateType))
+		{
+			return false;
+		}
+
+		return !$documentType
+			|| self::documentTypeKey($documentType) === self::documentTypeKey($templateType)
+			|| $this->isRegisteredDocumentType($documentType)
+		;
+	}
+
+	private function nodeSettingsTemplate(int $templateId): ?Tpl
+	{
+		if (!array_key_exists($templateId, $this->nodeSettingsTemplates))
+		{
+			$this->nodeSettingsTemplates[$templateId] = WorkflowTemplateTable::query()
+				->where('ID', $templateId)
+				->setSelect(['ID', 'TYPE', 'SYSTEM_CODE', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
+				->setLimit(1)
+				->exec()
+				->fetchObject()
+			;
+		}
+
+		return $this->nodeSettingsTemplates[$templateId];
+	}
+
+	/**
+	 * The ORM reads a NULL system code as an empty string, so an empty code is an ordinary template too.
+	 */
+	private static function isSystemTemplate(Tpl $tpl): bool
+	{
+		return (string)$tpl->getSystemCode() !== '';
+	}
+
+	private function currentUserId(): int
+	{
+		global $USER;
+
+		return isset($USER) && $USER instanceof \CUser ? (int)$USER->GetID() : 0;
+	}
+
+	private static function documentTypeKey(array $documentType): string
+	{
+		return implode('|', array_map(strval(...), array_values($documentType)));
+	}
+
 	public function canPublish(int $templateId, ?int $userId = null, array $documentType = []): bool
 	{
 		return $this->check(PermissionDictionary::BIZPROC_TEMPLATE_PUBLISH, $templateId, $userId);
@@ -199,6 +424,129 @@ class TemplateAccessService
 	public function canDelete(int $templateId, ?int $userId = null, array $documentType = []): bool
 	{
 		return $this->check(PermissionDictionary::BIZPROC_TEMPLATE_DELETE, $templateId, $userId);
+	}
+
+	public function canManualStart(int $templateId, ?int $userId = null, array $documentType = []): bool
+	{
+		return $this->check(PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START, $templateId, $userId);
+	}
+
+	public function canLaunchAiAgent(int $templateId, ?int $userId = null): bool
+	{
+		return $this->check(PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH, $templateId, $userId);
+	}
+
+	/**
+	 * @param list<int> $templateIds
+	 * @return array<int, bool>
+	 */
+	public function canLaunchAiAgentBatch(array $templateIds, ?int $userId = null): array
+	{
+		$templateIds = array_values(array_unique(array_filter(
+			array_map(intval(...), $templateIds),
+			static fn(int $templateId): bool => $templateId > 0,
+		)));
+		if (!$templateIds)
+		{
+			return [];
+		}
+
+		$controller = $this->controller($userId);
+		if ($this->needsAuthorship($controller, PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH))
+		{
+			$controller->agentLaunchAuthorship()->warmup($templateIds);
+		}
+
+		$rights = [];
+		foreach ($templateIds as $templateId)
+		{
+			$rights[$templateId] = $this->canLaunchAiAgent($templateId, $userId);
+		}
+
+		return $rights;
+	}
+
+	public function canDeleteBatch(array $templateIds, ?int $userId = null): array
+	{
+		$templateIds = array_values(array_unique(array_filter(
+			array_map(intval(...), $templateIds),
+			static fn(int $templateId): bool => $templateId > 0,
+		)));
+		if (!$templateIds)
+		{
+			return [];
+		}
+
+		$controller = $this->controller($userId);
+		if ($this->needsAuthorship($controller, PermissionDictionary::BIZPROC_TEMPLATE_DELETE))
+		{
+			$controller->authorship()->warmup($templateIds);
+		}
+
+		$rights = [];
+		foreach ($templateIds as $templateId)
+		{
+			$rights[$templateId] = $this->canDelete($templateId, $userId);
+		}
+
+		return $rights;
+	}
+
+	public function hasAiAgentLaunchAllScope(?int $userId = null): bool
+	{
+		$controller = $this->controller($userId);
+		if ($controller->isAdmin())
+		{
+			return true;
+		}
+
+		$scope = $controller->getUser()->getPermissionMulti(
+			(string)PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH,
+		) ?? [];
+
+		return in_array(PermissionDictionary::VALUE_VARIATION_ALL, $scope, true);
+	}
+
+	/**
+	 * Whether the user holds the manual start right on at least one template, with no template named: any
+	 * scope counts ("all", selected templates, "own" even before the user authors one); "no access" does not.
+	 * Answered off the roles alone, so no template row is read.
+	 */
+	public function canManualStartAny(?int $userId = null): bool
+	{
+		return $this->controller($userId)->check((string)PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START);
+	}
+
+	public function canManualStartBatch(array $templateIds, ?int $userId = null): array
+	{
+		$askedIds = [];
+		foreach ($templateIds as $templateId)
+		{
+			$templateId = (int)$templateId;
+			if ($templateId > 0)
+			{
+				$askedIds[$templateId] = $templateId;
+			}
+		}
+
+		if (!$askedIds)
+		{
+			return [];
+		}
+
+		$this->warmupAuthorshipForPermission(
+			$askedIds,
+			PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START,
+			$userId,
+		);
+
+		$rights = [];
+		foreach ($askedIds as $templateId)
+		{
+			$rights[$templateId] = $this->canManualStart($templateId, $userId);
+		}
+
+		return $rights;
 	}
 
 	/**
@@ -243,7 +591,14 @@ class TemplateAccessService
 			return;
 		}
 
-		$controller->authorship()->warmup($templateIds);
+		if ($permission === PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH)
+		{
+			$controller->agentLaunchAuthorship()->warmup($templateIds);
+		}
+		else
+		{
+			$controller->authorship()->warmup($templateIds);
+		}
 	}
 
 	/**

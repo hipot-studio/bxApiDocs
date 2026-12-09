@@ -9,7 +9,7 @@ use Bitrix\Main;
 use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
 
-abstract class BaseConnector implements IConnector, UserAwareConnectorInterface
+abstract class BaseConnector implements IConnector, UserAwareConnectorInterface, QuotaAwareConnectorInterface
 {
 	protected const CATEGORY = 'text';
 
@@ -76,6 +76,26 @@ abstract class BaseConnector implements IConnector, UserAwareConnectorInterface
 				static::CATEGORY
 			);
 		}
+	}
+
+	public function markLandingAgentRequest(): void
+	{
+		if (isset($this->engine) && method_exists(Context::class, 'markLandingAgentRequest'))
+		{
+			$this->engine->getIEngine()->getContext()->markLandingAgentRequest();
+		}
+	}
+
+	public function usesExternalQuota(): bool
+	{
+		if (!isset($this->engine) || !method_exists($this->engine->getIEngine(), 'getCompanyQuotaMode'))
+		{
+			return false;
+		}
+
+		$mode = $this->engine->getIEngine()->getCompanyQuotaMode();
+
+		return method_exists($mode, 'usesExternalQuota') && $mode->usesExternalQuota();
 	}
 
 	protected function canRequest(): bool

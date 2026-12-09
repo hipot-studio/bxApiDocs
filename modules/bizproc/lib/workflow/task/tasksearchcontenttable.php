@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Workflow\Task;
 
+use Bitrix\Bizproc\Workflow\Template\DeleteByFilterAndCountTrait;
 use Bitrix\Main\ORM;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\Search\Content;
@@ -24,6 +25,8 @@ use Bitrix\Main\Search\Content;
  */
 class TaskSearchContentTable extends DataManager
 {
+	use DeleteByFilterAndCountTrait;
+
 	public static function getTableName(): string
 	{
 		return 'b_bp_task_search_content';

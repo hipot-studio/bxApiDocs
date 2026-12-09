@@ -86,6 +86,7 @@ class RegularTemplateTaskRepeater implements RepeaterInterface
 
 		$handler = new Template($userId);
 		$handler->withSkipAgent();
+		$handler->withSkipReplicationValidation();
 		try
 		{
 			$handler->update($template->getId(), [

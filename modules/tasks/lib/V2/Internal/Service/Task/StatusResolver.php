@@ -27,7 +27,7 @@ class StatusResolver
 			throw new TaskNotExistsException();
 		}
 
-		$creatorId = $task->getCreatorId();
+		$creatorId = $task->creator?->getId();
 		$responsibleId = $task->responsible?->getId();
 
 		if (
@@ -39,9 +39,7 @@ class StatusResolver
 			return Status::Completed;
 		}
 
-		// Mapper leaves creator null when the profile is gone; creatorId still holds the ghost id.
-		// Without a living creator, admin finishes TASK_CONTROL in one step, not only from SupposedlyCompleted.
-		if ($task->creator === null && $this->userRoleChecker->isSuper($userId))
+		if ($task->creator?->isDeleted === true && $this->userRoleChecker->isSuper($userId))
 		{
 			return Status::Completed;
 		}

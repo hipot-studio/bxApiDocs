@@ -7,7 +7,7 @@ namespace Bitrix\Bizproc\Infrastructure\Stepper;
 use Bitrix\Bizproc\Starter\Dto\TriggerUpgradeDto;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTriggerTable;
 use Bitrix\Main\Application;
-use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\Update\Stepper;
 
 /**
@@ -184,12 +184,11 @@ class TriggerApplyRulesResyncStepper extends Stepper
 	 */
 	private function selectDocumentTypes(): array
 	{
-		$sql = (new SqlExpression(
-			'SELECT DISTINCT MODULE_ID, ENTITY, DOCUMENT_TYPE FROM ?#',
-			WorkflowTemplateTriggerTable::getTableName(),
-		))->compile();
-
-		$iterator = Application::getConnection()->query($sql);
+		$iterator = WorkflowTemplateTriggerTable::query()
+			->setSelect(['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
+			->setDistinct()
+			->exec()
+		;
 
 		$documentTypes = [];
 		while ($row = $iterator->fetch())
@@ -211,19 +210,22 @@ class TriggerApplyRulesResyncStepper extends Stepper
 	 * Templates, not rows: the base Stepper draws the progress bar as steps/count, and a step processes one
 	 * template regardless of how many matching rows it owns.
 	 *
+	 * What counts as rules never built belongs to the table: the repair writes a row only while it still
+	 * matches the very condition the row was selected by.
+	 *
 	 * @param list<string> $triggerTypes
 	 */
 	private function countTemplatesToResync(array $triggerTypes): int
 	{
-		[$condition, $parameters] = $this->buildSelectionCondition($triggerTypes);
+		$row = WorkflowTemplateTriggerTable::query()
+			->registerRuntimeField(new ExpressionField('CNT', 'COUNT(DISTINCT %s)', 'TEMPLATE_ID'))
+			->setSelect(['CNT'])
+			->whereIn('TRIGGER_TYPE', array_values($triggerTypes))
+			->where(WorkflowTemplateTriggerTable::getEmptyApplyRulesFilter())
+			->fetch()
+		;
 
-		$sql = (new SqlExpression(
-			'SELECT COUNT(DISTINCT TEMPLATE_ID) FROM ?# WHERE ' . $condition,
-			WorkflowTemplateTriggerTable::getTableName(),
-			...$parameters,
-		))->compile();
-
-		return (int)Application::getConnection()->queryScalar($sql);
+		return (int)($row['CNT'] ?? 0);
 	}
 
 	/**
@@ -238,17 +240,17 @@ class TriggerApplyRulesResyncStepper extends Stepper
 			return [];
 		}
 
-		[$condition, $parameters] = $this->buildSelectionCondition($triggerTypes);
-
 		// DISTINCT is required: one template can own several matching rows, while the cursor walks templates
-		$sql = (new SqlExpression(
-			'SELECT DISTINCT TEMPLATE_ID FROM ?# WHERE ' . $condition
-			. ' AND TEMPLATE_ID > ?i ORDER BY TEMPLATE_ID ASC',
-			WorkflowTemplateTriggerTable::getTableName(),
-			...[...$parameters, $lastId],
-		))->compile();
-
-		$iterator = Application::getConnection()->query($sql, self::STEP_TEMPLATES_LIMIT);
+		$iterator = WorkflowTemplateTriggerTable::query()
+			->setSelect(['TEMPLATE_ID'])
+			->setDistinct()
+			->whereIn('TRIGGER_TYPE', array_values($triggerTypes))
+			->where(WorkflowTemplateTriggerTable::getEmptyApplyRulesFilter())
+			->where('TEMPLATE_ID', '>', $lastId)
+			->setOrder(['TEMPLATE_ID' => 'ASC'])
+			->setLimit(self::STEP_TEMPLATES_LIMIT)
+			->exec()
+		;
 
 		$templateIds = [];
 		while ($row = $iterator->fetch())
@@ -257,22 +259,5 @@ class TriggerApplyRulesResyncStepper extends Stepper
 		}
 
 		return $templateIds;
-	}
-
-	/**
-	 * What counts as rules never built belongs to the table: the repair writes a row only while it still
-	 * matches the very condition the row was selected by.
-	 *
-	 * @param list<string> $triggerTypes
-	 *
-	 * @return array{0: string, 1: list<string>}
-	 */
-	private function buildSelectionCondition(array $triggerTypes): array
-	{
-		$placeholders = implode(', ', array_fill(0, count($triggerTypes), '?s'));
-		[$emptyRulesCondition, $emptyRulesParameters] = WorkflowTemplateTriggerTable::getEmptyApplyRulesCondition();
-		$condition = 'TRIGGER_TYPE IN (' . $placeholders . ') AND ' . $emptyRulesCondition;
-
-		return [$condition, [...array_values($triggerTypes), ...$emptyRulesParameters]];
 	}
 }

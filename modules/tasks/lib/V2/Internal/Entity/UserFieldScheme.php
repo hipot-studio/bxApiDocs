@@ -22,6 +22,7 @@ class UserFieldScheme extends AbstractEntity
 		public readonly ?array $settings = null,
 		public readonly ?string $editFormLabel = null,
 		public readonly mixed $value = null,
+		public readonly bool $hidden = false,
 	)
 	{
 
@@ -46,6 +47,7 @@ class UserFieldScheme extends AbstractEntity
 			settings: static::mapArray($props, 'SETTINGS'),
 			editFormLabel: static::mapString($props, 'EDIT_FORM_LABEL'),
 			value: static::mapMixed($props, 'VALUE'),
+			hidden: static::mapBool($props, 'TASKS_HIDDEN', false) ?? false,
 		);
 	}
 
@@ -63,6 +65,7 @@ class UserFieldScheme extends AbstractEntity
 			'settings' => $this->settings,
 			'editFormLabel' => $this->editFormLabel,
 			'value' => $this->value,
+			'hidden' => $this->hidden,
 		];
 	}
 }

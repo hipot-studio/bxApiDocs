@@ -43,6 +43,8 @@ class CheckInRepository
 	// no single read buffers more than a few heavy days.
 	private const AROUND_AGGREGATED_READ_ROWS = 4;
 
+	private const FOLDED_DAYS_BEFORE_MESSAGE = 3;
+
 	private const ALL_FIELDS = [
 		'ID',
 		'USER_ID',
@@ -384,7 +386,7 @@ class CheckInRepository
 	 * not free: LENGTH() over a LONGTEXT reads the value and not a header, so the row cap bounds what one
 	 * weighing may read. The newest day comes first and the budget cuts the far end - cutting the old end
 	 * can only drop the evidence that admits a point past the window, never the evidence that refuses it,
-	 * so a cut slice decides no softer than a whole one. The first day goes in whatever it weighs.
+	 * so a cut slice decides no softer than a whole one.
 	 *
 	 * @param array<int, array{0: int, 1: int}> $spans
 	 * @return int[]
@@ -402,13 +404,25 @@ class CheckInRepository
 			->fetchAll()
 		;
 
+		return self::idsWithinBudget($sizes, self::AROUND_AGGREGATED_BYTES);
+	}
+
+	/**
+	 * Takes the days in the order given while their weight fits the budget and stops at the first one that
+	 * does not. The first day goes in whatever it weighs.
+	 *
+	 * @param array<int, array{ID: int|string, GEO_LEN: int|string|null}> $sizes
+	 * @return int[]
+	 */
+	private static function idsWithinBudget(array $sizes, int $budget): array
+	{
 		$ids = [];
 		$bytes = 0;
 
 		foreach ($sizes as $size)
 		{
 			$rowBytes = (int)($size['GEO_LEN'] ?? 0);
-			if (!empty($ids) && ($bytes + $rowBytes) > self::AROUND_AGGREGATED_BYTES)
+			if (!empty($ids) && ($bytes + $rowBytes) > $budget)
 			{
 				break;
 			}
@@ -1162,6 +1176,45 @@ class CheckInRepository
 			->exec()
 			->fetchAll()
 		;
+	}
+
+	/**
+	 * @return array<string, mixed>|null
+	 */
+	public function findAggregatedCheckIn(int $userId, int $checkInId, int $notAfterTimestamp): ?array
+	{
+		if ($userId <= 0 || $checkInId <= 0 || $notAfterTimestamp <= 0)
+		{
+			return null;
+		}
+
+		$routes = CheckInByDayTable::query()
+			->setSelect(['ID', 'GEO_DATA'])
+			->where('USER_ID', $userId)
+			->where('DATE_CREATE', '<=', DateTime::createFromTimestamp($notAfterTimestamp))
+			->setOrder(['DATE_CREATE' => 'DESC'])
+			->setLimit(self::FOLDED_DAYS_BEFORE_MESSAGE)
+			->exec()
+		;
+
+		while ($route = $routes->fetch())
+		{
+			$geoData = json_decode((string)($route['GEO_DATA'] ?? ''), true);
+			if (!is_array($geoData))
+			{
+				continue;
+			}
+
+			foreach ($geoData as $point)
+			{
+				if (is_array($point) && (int)($point['ID'] ?? 0) === $checkInId)
+				{
+					return $point;
+				}
+			}
+		}
+
+		return null;
 	}
 
 	public function updateAddressById(int $checkInId, string $address): void

@@ -19,18 +19,13 @@ use Bitrix\Main\Error;
 final class ExportRightsService
 {
 	/**
-	 * Rights of the current user while the chart data export feature is on.
+	 * Rights of the current user.
 	 *
-	 * @return array|null Null when the feature is off, there is no user, or the rights cannot be resolved:
+	 * @return array|null Null when there is no user or the rights cannot be resolved:
 	 *         without rights Superset shows no export at all.
 	 */
 	public function getForCurrentUser(): ?array
 	{
-		if (!Feature::isChartDataExportEnabled())
-		{
-			return null;
-		}
-
 		$userId = (int)CurrentUser::get()->getId();
 
 		return $userId > 0 ? $this->getForUser($userId) : null;

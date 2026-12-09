@@ -26,8 +26,14 @@ class Reminder extends AbstractEntity
 		public readonly ?RemindBy $remindBy = null,
 		public readonly ?RemindVia $remindVia = null,
 		public readonly ?Recipient $recipient = null,
+		/** @var Recipient[]|null */
+		public readonly ?array $recipients = null,
 		public readonly ?array $rrule = null,
 		public readonly ?int $before = null,
+		public readonly ?array $recurrence = null,
+		public readonly ?array $series = null,
+		public readonly ?array $seriesState = null,
+		public readonly ?string $compatibilityMode = null,
 	)
 	{
 
@@ -36,6 +42,15 @@ class Reminder extends AbstractEntity
 	public function getId(): ?int
 	{
 		return $this->id;
+	}
+
+	public function cloneWith(array $props): static
+	{
+		return static::mapFromArray([
+			...$this->toArray(),
+			'seriesState' => $this->seriesState,
+			...$props,
+		]);
 	}
 
 	public static function mapFromArray(array $props): static
@@ -48,8 +63,13 @@ class Reminder extends AbstractEntity
 			remindBy: static::mapBackedEnum($props, 'remindBy', RemindBy::class),
 			remindVia: static::mapBackedEnum($props, 'remindVia', RemindVia::class),
 			recipient: static::mapBackedEnum($props, 'recipient', Recipient::class),
+			recipients: static::mapRecipients($props),
 			rrule: static::mapArray($props, 'rrule'),
 			before: static::mapInteger($props, 'before'),
+			recurrence: static::mapArray($props, 'recurrence'),
+			series: static::mapArray($props, 'series'),
+			seriesState: static::mapArray($props, 'seriesState'),
+			compatibilityMode: static::mapString($props, 'compatibilityMode'),
 		);
 	}
 
@@ -63,8 +83,34 @@ class Reminder extends AbstractEntity
 			'remindBy' => $this->remindBy?->value,
 			'remindVia' => $this->remindVia?->value,
 			'recipient' => $this->recipient?->value,
+			'recipients' => $this->recipients === null
+				? null
+				: array_map(static fn (Recipient $recipient): string => $recipient->value, $this->recipients),
 			'rrule' => $this->rrule,
 			'before' => $this->before,
+			'recurrence' => $this->recurrence,
+			'series' => $this->series,
+			'compatibilityMode' => $this->compatibilityMode,
 		];
+	}
+
+	private static function mapRecipients(array $props): ?array
+	{
+		if (!array_key_exists('recipients', $props) || $props['recipients'] === null)
+		{
+			return null;
+		}
+
+		$recipients = [];
+		foreach ((array)$props['recipients'] as $recipient)
+		{
+			$recipient = $recipient instanceof Recipient ? $recipient : Recipient::tryFrom((string)$recipient);
+			if ($recipient !== null)
+			{
+				$recipients[$recipient->value] = $recipient;
+			}
+		}
+
+		return array_values($recipients);
 	}
 }

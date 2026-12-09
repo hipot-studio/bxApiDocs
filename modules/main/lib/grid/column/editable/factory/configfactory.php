@@ -127,6 +127,11 @@ final class ConfigFactory
 			);
 		}
 
+		if ($type === Types::TEXTAREA && ($params['ALLOW_LINE_BREAKS'] ?? null) === true)
+		{
+			$config->setAllowLineBreaks(true);
+		}
+
 		return $config;
 	}
 

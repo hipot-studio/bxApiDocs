@@ -763,9 +763,10 @@ class Livefeed extends Landing\Source\DataLoader
 					$res = \Bitrix\Disk\AttachedObject::getList(array(
 						'filter' => array(
 							'=ENTITY_TYPE' => \Bitrix\Disk\Uf\BlogPostConnector::className(),
-							'ENTITY_ID' => $row
+							'=ENTITY_ID' => $row['ID']
 						),
-						'select' => array('ID', 'OBJECT_ID', 'FILENAME' => 'OBJECT.NAME')
+						'select' => array('ID', 'OBJECT_ID', 'FILENAME' => 'OBJECT.NAME'),
+						'order' => array('ID' => 'ASC')
 					));
 					foreach ($res as $attachedObjectFields)
 					{
@@ -836,6 +837,22 @@ class Livefeed extends Landing\Source\DataLoader
 							'alt' => '',
 							'src' => $matches[1][0]
 						];
+					}
+				}
+
+				if (empty($picture))
+				{
+					// fallback: the first image attached to the post but not inserted into its text
+					foreach ($attachedFilesList as $attachedFile)
+					{
+						if (!empty($attachedFile['URL']))
+						{
+							$picture = [
+								'alt' => (!empty($attachedFile['FILENAME']) ? $attachedFile['FILENAME'] : ''),
+								'src' => $attachedFile['URL']
+							];
+							break;
+						}
 					}
 				}
 
@@ -915,6 +932,13 @@ class Livefeed extends Landing\Source\DataLoader
 					'AUTHOR_AVATAR' => $authorAvatar,
 					'AUTHOR_NAME_FORMATTED' => $authorName,
 					'LOG_DATE' => $logDate,
+					'LINK' => \CComponentEngine::makePathFromTemplate(
+						\Bitrix\Socialnetwork\Helper\Path::get('userblogpost_page'),
+						[
+							'user_id' => (int)$row['AUTHOR_ID'],
+							'post_id' => (int)$row['ID'],
+						],
+					),
 				];
 			}
 			if (!empty($result))

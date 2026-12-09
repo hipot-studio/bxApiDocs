@@ -77,6 +77,11 @@ abstract class UserFieldAccess
 		];
 	}
 
+	public function getRestrictedTypesForEntity(?string $entityId = null): array
+	{
+		return $this->getRestrictedTypes();
+	}
+
 	public function getDefaultSettings(array $field): array
 	{
 		return [];
@@ -130,9 +135,11 @@ abstract class UserFieldAccess
 			return null;
 		}
 
-		$filter['=ENTITY_ID'] = $filterEntityIds;
-
-		return $filter;
+		return [
+			'LOGIC' => 'AND',
+			'=ENTITY_ID' => $filterEntityIds,
+			$filter,
+		];
 	}
 
 	public function canRead(int $id): bool
@@ -173,7 +180,8 @@ abstract class UserFieldAccess
 
 	protected function isRestrictedType(array $field): bool
 	{
-		$restrictedTypes = $this->getRestrictedTypes();
+		$entityId = $field['ENTITY_ID'] ?? null;
+		$restrictedTypes = $this->getRestrictedTypesForEntity(is_string($entityId) ? $entityId : null);
 
 		return isset($field['USER_TYPE_ID']) && in_array($field['USER_TYPE_ID'], $restrictedTypes, true);
 	}

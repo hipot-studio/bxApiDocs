@@ -29,6 +29,9 @@ class DocumentType extends EntitySelector
 
 		$settings = [
 			'entity' => array_merge($defaultEntity, $entitySettings),
+			'dialogOptions' => [
+				'hideOnSelect' => false,
+			],
 		];
 
 		return

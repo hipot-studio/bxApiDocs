@@ -1878,6 +1878,13 @@ class Site extends \Bitrix\Landing\Internals\BaseTable
 	 */
 	public static function publication(int $id, bool $mark = true, ?Metrika\FieldsDto $metrikaFields = null): \Bitrix\Main\Result
 	{
+		$publish = static fn () => self::setPublicationState($id, $mark, $metrikaFields);
+
+		return $mark ? Internals\SiteTable::withDeferredDomainActivation($publish) : $publish();
+	}
+
+	private static function setPublicationState(int $id, bool $mark, ?Metrika\FieldsDto $metrikaFields): \Bitrix\Main\Result
+	{
 		$return = new \Bitrix\Main\Result;
 
 		$metrikaParams =

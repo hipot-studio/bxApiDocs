@@ -64,7 +64,8 @@ class UpdateConfig
 		$this->skipPush = $skipPush;
 		$this->skipBP = $skipBP;
 		$this->useConsistency = $useConsistency;
-		$this->eventGuid = $eventGuid;
+		$legacyEventGuid = $byPassParameters['META::EVENT_GUID'] ?? null;
+		$this->eventGuid = $eventGuid ?? (is_string($legacyEventGuid) ? $legacyEventGuid : null);
 		$this->runtime = $runtime;
 		$this->analyticsData = $analyticsData;
 		$this->fromAi = $fromAi;
@@ -76,7 +77,7 @@ class UpdateConfig
 		array $parameters = [
 			'CORRECT_DATE_PLAN_DEPENDENT_TASKS' => true,
 			'CORRECT_DATE_PLAN' => true,
-			'THROTTLE_MESSAGES' => false
+			'THROTTLE_MESSAGES' => false,
 		],
 	): static
 	{

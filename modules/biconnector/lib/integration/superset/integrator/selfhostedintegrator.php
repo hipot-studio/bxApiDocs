@@ -5,6 +5,7 @@ namespace Bitrix\BIConnector\Integration\Superset\Integrator;
 use Bitrix\BIConnector\Access\Table\ExportRightsService;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\CultureFormatter;
+use Bitrix\BIConnector\Integration\Superset\SupersetUserLogin;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\SqlExecutionContext;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\User;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Logger\IntegratorEventLogger;
@@ -1265,10 +1266,14 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 				);
 			}
 
-			$result = (new UserProvider($server))->getLoginUrl(
-				$supersetUser,
-				exportRights: (new ExportRightsService())->getForCurrentUser(),
-			);
+			$exportRights = (new ExportRightsService())->getForCurrentUser();
+			$result = self::acceptsEmployeeLogin()
+				? (new UserProvider($server))->getLoginUrl(
+					$supersetUser,
+					exportRights: $exportRights,
+					employeeLogin: SupersetUserLogin::getLogin((int)$userId),
+				)
+				: (new UserProvider($server))->getLoginUrl($supersetUser, exportRights: $exportRights);
 			if (!$result->isSuccess())
 			{
 				return $this->buildErrorResponse($result);
@@ -1282,6 +1287,24 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 			->setHandler($handler)
 			->perform()
 		;
+	}
+
+	/**
+	 * The superset module of an earlier version takes no login of the employee: the modules may be updated
+	 * in any order. With it, an account that keeps a login of the old format is moved to this one.
+	 */
+	private static function acceptsEmployeeLogin(): bool
+	{
+		static $accepts = null;
+
+		if ($accepts === null)
+		{
+			$parameters = (new \ReflectionMethod(UserProvider::class, 'getLoginUrl'))->getParameters();
+			$names = array_map(static fn(\ReflectionParameter $item): string => $item->getName(), $parameters);
+			$accepts = in_array('employeeLogin', $names, true);
+		}
+
+		return $accepts;
 	}
 
 	/**

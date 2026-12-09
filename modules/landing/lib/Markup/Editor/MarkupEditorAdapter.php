@@ -14,6 +14,8 @@ use Bitrix\Landing\Markup\Package;
 use Bitrix\Landing\Markup\RetouchSeries;
 use Bitrix\Landing\Markup\Validator;
 use Bitrix\Landing\Rights;
+use Bitrix\Main\Application;
+use Bitrix\Main\Context;
 use Bitrix\Main\Error;
 use Bitrix\Main\FileTable;
 use Bitrix\Main\Localization\Loc;
@@ -67,6 +69,8 @@ final class MarkupEditorAdapter implements
 
 	// the default maximum of the retouch editor itself
 	private const MAX_OPS = 500;
+	private const UPLOAD_ALIASES_SESSION = 'landing.markup.retouch-upload-aliases';
+	private const MAX_UPLOAD_ALIASES = 100;
 	private const UPLOAD_EXTENSIONS = [
 		IMAGETYPE_PNG => 'png',
 		IMAGETYPE_JPEG => 'jpg',
@@ -80,6 +84,7 @@ final class MarkupEditorAdapter implements
 	private FileLinkSigner $signer;
 	private EditorViewSnapshot $snapshots;
 	private EditorUploadStore $uploads;
+	private UploadImageProcessor $imageProcessor;
 
 	/** @var \Closure(int): bool */
 	private \Closure $canEdit;
@@ -98,6 +103,7 @@ final class MarkupEditorAdapter implements
 	 *  the rights by default.
 	 * @param EditorUploadStore|null $uploads The store of the pictures uploaded in the editor.
 	 * @param callable(): int|null $now The clock of the retouch series in unix seconds; time() by default.
+	 * @param UploadImageProcessor|null $imageProcessor The processing of an uploaded picture before it is stored.
 	 */
 	public function __construct(
 		?EntryView $entryView = null,
@@ -109,12 +115,14 @@ final class MarkupEditorAdapter implements
 		?callable $currentUserId = null,
 		?EditorUploadStore $uploads = null,
 		?callable $now = null,
+		?UploadImageProcessor $imageProcessor = null,
 	)
 	{
 		$this->snapshots = $snapshots ?? new EditorViewSnapshot();
 		$this->entryView = $entryView ?? new EntryView();
 		$this->packageBuilder = $packageBuilder ?? new EditorPackageBuilder();
 		$this->uploads = $uploads ?? new EditorUploadStore();
+		$this->imageProcessor = $imageProcessor ?? new UploadImageProcessor();
 		$this->intake = $intake ?? new Intake();
 		$this->signer = $signer ?? new FileLinkSigner();
 		$this->canEdit = $canEdit
@@ -308,7 +316,11 @@ final class MarkupEditorAdapter implements
 	/**
 	 * A picture chosen in the editor as a file of the package outside of the version: the signed link of the
 	 * view for the holder and the package path the save maps the link back to. Bytes of a picture of the
-	 * version or of a live upload of the holder give that file again; a refusal writes and binds nothing.
+	 * version or of a live upload of the holder - the stored ones or the ones they were made of - give that file
+	 * again; a refusal writes and binds nothing. Other bytes are processed before the limits
+	 * (UploadImageProcessor): processed bytes of such a file give it again before the limits, the limit of a file
+	 * and the ones of the package apply to the bytes stored, a picture over its pixels is refused before decoding.
+	 * A source within the limit of a file whose result is over it is stored as it is.
 	 * @return Result Data: ['ok' => true, 'src' => string, 'path' => string].
 	 */
 	public function upload(array $context, string $page, UploadedImage $file): Result
@@ -328,7 +340,58 @@ final class MarkupEditorAdapter implements
 		{
 			return $this->writeRejected((string)Loc::getMessage('LANDING_MARKUP_EDITOR_UPLOAD_NOT_IMAGE'));
 		}
-		$size = strlen($bytes);
+		$manifest = $target['manifest'];
+		$blockId = $target['block']->getId();
+		$userId = $target['userId'];
+		$expiresAt = $this->getViewExpiresAt($target);
+		$sourceHash = FileStore::hash($bytes);
+		$known = $this->findAssetByHash($manifest, $sourceHash);
+		$uploads = $known === null ? $this->uploads->findLive($blockId, $userId) : [];
+		$known ??= $this->findUploadByHash($uploads, $sourceHash);
+		$known ??= $this->findAssetBySourceHash($manifest, $sourceHash);
+		$aliasKey = $blockId . ':' . $userId . ':' . $sourceHash;
+		if ($known === null)
+		{
+			$known = $this->findUploadAlias($aliasKey, $manifest, $uploads);
+		}
+		if ($known !== null)
+		{
+			// known bytes give their file again: they are not processed, the limits are not checked and nothing
+			// is stored a second time
+			return $this->giveUpload($blockId, (int)$known['fileId'], (string)$known['path'], $expiresAt, $userId);
+		}
+
+		$processed = $this->imageProcessor->process($bytes, Validator::LIMIT_FILE_SIZE);
+		foreach ($processed->getErrors() as $error)
+		{
+			if ($error->getCode() === UploadImageProcessor::ERROR_TOO_MANY_PIXELS)
+			{
+				$megapixels = (int)($error->getCustomData()['megapixels'] ?? 0);
+				$separator = Context::getCurrent()?->getCulture()?->getNumberThousandsSeparator();
+				return $this->writeRejected((string)Loc::getMessage(
+					'LANDING_MARKUP_EDITOR_UPLOAD_TOO_MANY_PIXELS',
+					['#MEGAPIXELS#' => number_format($megapixels, 0, '', (string)$separator)],
+				));
+			}
+		}
+		$stored = $processed->getData()['bytes'] ?? null;
+		$stored = is_string($stored) && $stored !== '' ? $stored : $bytes;
+
+		$hash = FileStore::hash($stored);
+		if ($hash !== $sourceHash)
+		{
+			// the processing may give the bytes of a file the page or the holder has already: it is given again
+			// before the limits, as it passed them and takes nothing more of the package
+			$known = $this->findAssetByHash($manifest, $hash) ?? $this->findUploadByHash($uploads, $hash);
+			if ($known !== null)
+			{
+				$this->rememberUploadAlias($aliasKey, (int)$known['fileId']);
+
+				return $this->giveUpload($blockId, (int)$known['fileId'], (string)$known['path'], $expiresAt, $userId);
+			}
+		}
+
+		$size = strlen($stored);
 		if ($size > Validator::LIMIT_FILE_SIZE)
 		{
 			return $this->writeRejected((string)Loc::getMessage(
@@ -337,21 +400,13 @@ final class MarkupEditorAdapter implements
 			));
 		}
 
-		$manifest = $target['manifest'];
-		$blockId = $target['block']->getId();
-		$userId = $target['userId'];
-		$expiresAt = $this->getViewExpiresAt($target);
-		$hash = FileStore::hash($bytes);
-		$known = $this->findAssetByHash($manifest, $hash);
-		$uploads = $known === null ? $this->uploads->findLive($blockId, $userId) : [];
-		$known ??= $this->findUploadByHash($uploads, $hash);
-		if ($known !== null)
+		$availableBytes = $this->getAvailablePackageBytes($manifest, $uploads);
+		if ($availableBytes !== null && $size > $availableBytes && strlen($bytes) <= $availableBytes)
 		{
-			// known bytes give their file again: the limits are not checked and nothing is stored a second time
-			return $this->giveUpload($blockId, (int)$known['fileId'], (string)$known['path'], $expiresAt, $userId);
+			$stored = $bytes;
+			$size = strlen($bytes);
 		}
-
-		if (!$this->fitsPackageLimits($manifest, $uploads, $size))
+		if ($availableBytes === null || $size > $availableBytes)
 		{
 			return $this->writeRejected((string)Loc::getMessage(
 				'LANDING_MARKUP_EDITOR_UPLOAD_PACKAGE_LIMIT',
@@ -360,7 +415,7 @@ final class MarkupEditorAdapter implements
 		}
 
 		$path = $this->generateUploadPath($extension, $manifest, $uploads);
-		$saved = $this->uploads->save($blockId, $userId, $path, $bytes);
+		$saved = $this->uploads->save($blockId, $userId, $path, $stored, $sourceHash);
 		$fileId = (int)($saved->getData()['upload']['fileId'] ?? 0);
 		if (!$saved->isSuccess() || $fileId <= 0)
 		{
@@ -368,6 +423,45 @@ final class MarkupEditorAdapter implements
 		}
 
 		return $this->giveUpload($blockId, $fileId, $path, $expiresAt, $userId);
+	}
+
+	/**
+	 * An alias only points to a file the current page or holder can still use.
+	 * @param list<array{fileId: int, path: string}> $uploads
+	 * @return array{fileId: int, path: string}|null
+	 */
+	private function findUploadAlias(string $key, Manifest $manifest, array $uploads): ?array
+	{
+		$session = Application::getInstance()->getLocalSession(self::UPLOAD_ALIASES_SESSION);
+		$fileId = $session[$key] ?? null;
+		if ($fileId === null)
+		{
+			return null;
+		}
+
+		foreach ([$uploads, $manifest->getAssets()] as $files)
+		{
+			foreach ($files as $file)
+			{
+				if ((int)$file['fileId'] === $fileId)
+				{
+					return $file;
+				}
+			}
+		}
+
+		unset($session[$key]);
+
+		return null;
+	}
+
+	private function rememberUploadAlias(string $key, int $fileId): void
+	{
+		$session = Application::getInstance()->getLocalSession(self::UPLOAD_ALIASES_SESSION);
+		$aliases = $session->getData();
+		unset($aliases[$key]);
+		$aliases[$key] = $fileId;
+		$session->setData(array_slice($aliases, -self::MAX_UPLOAD_ALIASES, preserve_keys: true));
 	}
 
 	/**
@@ -510,15 +604,51 @@ final class MarkupEditorAdapter implements
 	}
 
 	/**
-	 * A live upload of the holder with the bytes of the hash.
-	 * @param list<array{fileId: int, path: string, hash: string}> $uploads
-	 * @return array{fileId: int, path: string, hash: string}|null
+	 * A picture of the version stored from the bytes of the hash by an upload that processed them: the
+	 * description of its file keeps the hash of the source. Belonging to the version is enough, the block
+	 * and the holder of the description are not checked - as for a picture of the version by its own hash.
+	 * @return array{fileId: int, path: string}|null
+	 */
+	private function findAssetBySourceHash(Manifest $manifest, string $sourceHash): ?array
+	{
+		$pictures = [];
+		foreach ($manifest->getAssets() as $asset)
+		{
+			$fileId = (int)$asset['fileId'];
+			if (
+				$fileId > 0
+				&& in_array(Manifest::typeByPath((string)$asset['path']), EditorUploadStore::TYPES, true)
+			)
+			{
+				$pictures[$fileId] ??= $asset;
+			}
+		}
+		if (!$pictures)
+		{
+			return null;
+		}
+
+		foreach ($this->uploads->findSourceHashes(array_keys($pictures)) as $fileId => $hash)
+		{
+			if ($hash === $sourceHash && isset($pictures[$fileId]))
+			{
+				return $pictures[$fileId];
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * A live upload of the holder with the bytes of the hash, stored as they are or made of them.
+	 * @param list<array{fileId: int, path: string, hash: string, sourceHash: string}> $uploads
+	 * @return array{fileId: int, path: string, hash: string, sourceHash: string}|null
 	 */
 	private function findUploadByHash(array $uploads, string $hash): ?array
 	{
 		foreach ($uploads as $upload)
 		{
-			if ($upload['hash'] === $hash)
+			if ($upload['hash'] === $hash || $upload['sourceHash'] === $hash)
 			{
 				return $upload;
 			}
@@ -530,9 +660,10 @@ final class MarkupEditorAdapter implements
 	/**
 	 * Whether the version, the live uploads of the holder outside of it and the new file of the size stay
 	 * within the limits of the package the validator of the intake applies.
+	 * Null means there is no slot for another file.
 	 * @param list<array{fileId: int, size: int}> $uploads
 	 */
-	private function fitsPackageLimits(Manifest $manifest, array $uploads, int $size): bool
+	private function getAvailablePackageBytes(Manifest $manifest, array $uploads): ?int
 	{
 		$entryFileId = $manifest->getEntryFileId();
 		$versionFileIds = array_merge(
@@ -541,7 +672,7 @@ final class MarkupEditorAdapter implements
 		);
 		$sizeByFileId = $this->readFileSizes($versionFileIds);
 		$count = count($versionFileIds) + 1;
-		$total = $size;
+		$total = 0;
 		foreach ($versionFileIds as $fileId)
 		{
 			$total += $sizeByFileId[$fileId] ?? 0;
@@ -555,7 +686,9 @@ final class MarkupEditorAdapter implements
 			}
 		}
 
-		return $count <= Validator::LIMIT_FILES_COUNT && $total <= Validator::LIMIT_PACKAGE_SIZE;
+		return $count <= Validator::LIMIT_FILES_COUNT
+			? Validator::LIMIT_PACKAGE_SIZE - $total
+			: null;
 	}
 
 	/**

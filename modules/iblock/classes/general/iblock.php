@@ -2628,8 +2628,21 @@ REQ
 		$arIn = Array(); //This will gather equality number conditions
 		$bWasNull = false;
 		$res = Array();
+		// Values are escaped as strings, so unsupported nested values are skipped.
+		// The number type casts values and keeps its legacy behavior.
+		$checkValues = $type !== 'number';
+		$isBetween = $cOperationType === 'B' || $cOperationType === 'NB';
+		$allowFlatList =
+			($type === 'fulltext' && in_array($cOperationType, ['FT', 'FTI', 'FTL'], true))
+			|| ($type === 'string' && $cOperationType === 'FTL')
+		;
 		foreach($vals as $val)
 		{
+			if ($checkValues && !self::isSupportedFilterValue($val, $isBetween, $allowFlatList))
+			{
+				continue;
+			}
+
 			if(
 				!$bSkipEmpty
 				|| (is_array($strOperation) && is_array($val))
@@ -2885,6 +2898,50 @@ REQ
 	 * @param mixed $value
 	 * @return string|float
 	 */
+	private static function isSupportedFilterValue(mixed $value, bool $isBetween, bool $allowFlatList): bool
+	{
+		if (!is_array($value))
+		{
+			return self::isScalarFilterValue($value);
+		}
+
+		if ($isBetween)
+		{
+			return
+				count($value) === 2
+				&& array_key_exists(0, $value)
+				&& array_key_exists(1, $value)
+				&& self::isBetweenBoundValue($value[0])
+				&& self::isBetweenBoundValue($value[1])
+			;
+		}
+
+		if ($allowFlatList)
+		{
+			foreach ($value as $item)
+			{
+				if (!self::isScalarFilterValue($item))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		return false;
+	}
+
+	private static function isBetweenBoundValue(mixed $value): bool
+	{
+		return is_scalar($value) || $value instanceof \Stringable;
+	}
+
+	private static function isScalarFilterValue(mixed $value): bool
+	{
+		return !is_array($value) && (!is_object($value) || $value instanceof \Stringable);
+	}
+
 	private static function getNumberValueForSql(mixed $value): string|float
 	{
 		$value = (float)$value;

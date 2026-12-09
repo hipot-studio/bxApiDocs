@@ -6,6 +6,7 @@ namespace Bitrix\Bizproc\Internal\Service\AiAgentGrid\Upgrade;
 
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\AiAgentRepository;
+use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\Query\ReferenceTemplateQuery;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Version\TemplateRevisionService;
 use Bitrix\Bizproc\Internal\Service\SetupTemplate\SetupTemplateService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
@@ -294,13 +295,11 @@ class AgentUpgradeService
 	 */
 	private function loadSystemTemplateByCode(string $systemCode): ?array
 	{
-		$row = WorkflowTemplateTable::query()
+		$query = WorkflowTemplateTable::query()
 			->setSelect(['ID', 'TEMPLATE', 'CONSTANTS'])
-			->where('SYSTEM_CODE', $systemCode)
-			->where('TYPE', WorkflowTemplateType::Nodes->value)
 			->setLimit(1)
-			->fetch()
 		;
+		$row = ReferenceTemplateQuery::applyTo($query, $systemCode)->fetch();
 
 		if (!$row || empty($row['TEMPLATE']))
 		{

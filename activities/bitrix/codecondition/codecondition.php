@@ -30,7 +30,7 @@ class CBPCodeCondition extends CBPActivityCondition
 	{
 		$arErrors = [];
 
-		if ($user == null || !$user->isAdmin())
+		if ($user === null || !$user->canWriteExecutableCode())
 		{
 			$arErrors[] = [
 				'code' => 'perm',

@@ -25,10 +25,18 @@ class EntityFieldService
 	{
 		$mapper = Container::getInstance()->getOrmTaskMapper();
 		$fields = $mapper->mapFromEntity($task);
-
+		$isStageAutoPrepared = $this->isEmptyStage($fields);
 		$fields = (new PrepareFields($config))($fields);
+		$preparedStageId = $fields['STAGE_ID'] ?? null;
 		$fields = (new RunBeforeAddEvent($config))($fields);
-		$fields = (new ReconcileStage($config))($fields);
+		$isStageAutoPrepared =
+			$this->isEmptyStage($fields)
+			|| ($isStageAutoPrepared && ($fields['STAGE_ID'] ?? null) === $preparedStageId)
+		;
+		if ($isStageAutoPrepared)
+		{
+			$fields = (new ReconcileStage($config))($fields);
+		}
 
 		(new CheckUserFields($config))($fields);
 
@@ -41,6 +49,18 @@ class EntityFieldService
 		$dbFields = $this->getFieldsToDb($fields, $config->getSkipTimeZoneFields());
 
 		return [$mapper->mapToEntity($dbFields), $fields];
+	}
+
+	private function isEmptyStage(array $fields): bool
+	{
+		if (!array_key_exists('STAGE_ID', $fields))
+		{
+			return true;
+		}
+
+		$stageId = Container::getInstance()->getStageCompatibilityService()->normalizeStageId($fields['STAGE_ID']);
+
+		return $stageId === null || $stageId === 0;
 	}
 
 	private function applyRestrictions(array $fields): array

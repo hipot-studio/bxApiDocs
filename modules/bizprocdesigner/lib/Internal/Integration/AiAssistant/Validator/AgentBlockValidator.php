@@ -8,9 +8,11 @@ use Bitrix\Bizproc\Public\Service\Storage\StorageReferenceGuard;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
 use Bitrix\BizprocDesigner\Internal\Entity\BlockTypeDetail;
 use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
+use Bitrix\BizprocDesigner\Internal\Entity\FrameData;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Cache\BlockDescriptionCache;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlock;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentSettingCollection;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\PoolLanesView;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\GraphErrorCode;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\RequestSource;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Error\GraphError;
@@ -23,6 +25,7 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\RestrictedSe
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\StorageColumnSchemaResolver;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\StorageNodeClassifier;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\StorageNodeFingerprint;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\SubActionDescriber;
 use Bitrix\Main\DI\Exception\CircularDependencyException;
 use Bitrix\Main\DI\Exception\ServiceNotFoundException;
 use Bitrix\Main\Error;
@@ -31,7 +34,7 @@ use Bitrix\Main\Result;
 
 final class AgentBlockValidator
 {
-	// Sanitary length caps, kept in sync with the tool input schema (SaveWorkflowTool::getInputSchema).
+	// Sanitary length caps of the block fields (the REST shape of a block is AgentBlockDto).
 	private const TITLE_MAX_LENGTH = 255;
 	private const DESCRIPTION_MAX_LENGTH = 1000;
 	private const PRESET_ID_MAX_LENGTH = 255;
@@ -40,7 +43,13 @@ final class AgentBlockValidator
 	private const ALLOWED_FRAME_COLOR_NAMES = ['grey', 'orange', 'green', 'blue', 'purple', 'pink'];
 
 	/** Fields only a frame overlay carries, in the order the block resource declares them {@see validateFrame}. */
-	private const FRAME_ONLY_FIELDS = ['memberBlockIds', 'frameColorName', 'frameContent'];
+	private const FRAME_ONLY_FIELDS = [
+		'memberBlockIds',
+		'frameColorName',
+		'frameContent',
+		'frameCollapsed',
+		'frameZOrder',
+	];
 
 	/** Opening of a bizproc reference; text without it never reaches the parse {@see judgeExpressionsIn}. */
 	private const EXPRESSION_OPENING = '{=';
@@ -102,6 +111,7 @@ final class AgentBlockValidator
 		?AncestorIndex $ancestorIndex = null,
 		?BlockOutputResolver $outputResolver = null,
 		?StorageColumnSchemaResolver $storageColumns = null,
+		?SubActionDescriber $subActionDescriber = null,
 	) {
 		$this->ancestorIndex = $ancestorIndex;
 		$this->outputResolver = $outputResolver;
@@ -119,9 +129,10 @@ final class AgentBlockValidator
 		$this->storageReferenceGuard = $storageReferenceGuard ?? new StorageReferenceGuard();
 		$this->restrictedSettings = $restrictedSettings ?? new RestrictedSettingRegistry();
 		// The nested level is judged by the same barrier as this one, so it is handed the same context and the same
-		// memoized registry rather than resolving restricted names of its own.
+		// memoized registry rather than resolving restricted names of its own; the sub-action describer is the one of
+		// the run when the graph pass hands it, a describer of the nested validator's own otherwise.
 		$this->complexRulesValidator = $complexRulesValidator
-			?? new AgentComplexRulesValidator($context, $this->restrictedSettings)
+			?? new AgentComplexRulesValidator($context, $this->restrictedSettings, $subActionDescriber)
 		;
 	}
 
@@ -145,6 +156,28 @@ final class AgentBlockValidator
 		$this->validBlockDetail = null;
 		$this->id = null;
 
+		// Judged ahead of the branches: the lanes belong to a pool alone and no branch reads them. A pool takes its
+		// lanes from the bound graph, and a change of them is a warning of the graph pass, not a refusal here.
+		$poolLanesRefusal = $this->refusePoolLanesOutsidePool($block, $path);
+
+		// A pool carries no settings of the agent: the write restores the one the bound graph carries and builds a
+		// new one from the description of the activity, so the block is judged by its id (and the title of a new
+		// pool) and nothing else it carries is read - its settings included, which is why the branch stands ahead
+		// of the expression check. Under the internal profile it is skipped, and the pool is refused by the
+		// catalog as before.
+		if ($this->profile->allowsFrameOverlay() && $this->isCarriedPool($block))
+		{
+			$this->id = $block['id'] ?? null;
+
+			return $this->validatePool(
+				$block['id'] ?? null,
+				$block['type'],
+				$block['title'] ?? null,
+				$path,
+				$blackListIds,
+			);
+		}
+
 		// Judged before the branches part, because every one of them carries settings an expression may stand in
 		// and the question is about the graph rather than about the kind of node asking.
 		$expressionResult = $this->validateExpressionReferences($block, $path);
@@ -164,6 +197,7 @@ final class AgentBlockValidator
 		{
 			$frameResult = $this->validateFrame($block, $id, $title, $type, $presetId, $path, $blackListIds);
 			$frameResult->addErrors($expressionResult->getErrors());
+			$frameResult->addErrors($poolLanesRefusal->getErrors());
 			$this->id = $id;
 
 			return $frameResult;
@@ -192,6 +226,7 @@ final class AgentBlockValidator
 				$blackListIds,
 			);
 			$triggerResult->addErrors($expressionResult->getErrors());
+			$triggerResult->addErrors($poolLanesRefusal->getErrors());
 			$this->id = $id;
 
 			return $triggerResult;
@@ -199,13 +234,13 @@ final class AgentBlockValidator
 
 		$result = new Result();
 		$result->addErrors($expressionResult->getErrors());
-		$result->addErrors($this->validateId($id, $path, $blackListIds, $type)->getErrors());
-		$result->addErrors($this->validateTitle($title, $path)->getErrors());
-		$result->addErrors($this->validateDescription($description, $path)->getErrors());
-		$result->addErrors($this->validatePresetId($presetId, $path)->getErrors());
+		$normalizedPresetId = is_string($presetId) && $presetId !== '' ? $presetId : null;
+		// The type and the preset are judged before the identifier, because the question of an occupied one is only
+		// asked of a pair the catalog accepted (ADR § 3). Their problems are held here and added below, where they
+		// stood before: the order of the problems of a block is what the reports of this contour are read by.
+		$presetIdResult = $this->validatePresetId($presetId, $path);
 		$typeValidationResult = $this->validateType($type, $path, $documentType, is_string($presetId) ? $presetId : null);
 		$blockDetail = $typeValidationResult instanceof BlockSettingsResult ? $typeValidationResult->blockDetail : null;
-		$result->addErrors($typeValidationResult->getErrors());
 		$storageContextFailure = null;
 		if ($blockDetail !== null && is_string($type))
 		{
@@ -236,28 +271,47 @@ final class AgentBlockValidator
 			}
 		}
 
+		$identityResult = new Result();
+		$identityKnown = false;
 		if ($blockDetail !== null)
 		{
 			try
 			{
-				$result->addErrors($this->validateSystemName($type, $presetId, $path)->getErrors());
-				if (is_string($type) && is_string($presetId) && $presetId !== '' && !$this->metadataResolver->hasPreset($type, $presetId))
+				$identityResult->addErrors($this->validateSystemName($type, $presetId, $path)->getErrors());
+				if (
+					is_string($type)
+					&& $normalizedPresetId !== null
+					&& !$this->metadataResolver->hasPreset($type, $normalizedPresetId)
+				)
 				{
-					$result->addError(GraphError::at(
+					$identityResult->addError(GraphError::at(
 						"{$path}.presetId",
 						"{$path}.presetId is not a valid preset for this block type",
 						GraphErrorCode::PresetIdInvalid,
 					));
 				}
+				// The pair is one the catalog accepted: the block is described, its system name resolves and the
+				// preset is one the type offers. An outage of the lookup leaves it unknown, below.
+				$identityKnown = $identityResult->isSuccess() && $presetIdResult->isSuccess();
 			}
 			catch (ServiceNotFoundException | CircularDependencyException | ObjectNotFoundException)
 			{
-				$result->addError(GraphError::at(
+				$identityResult->addError(GraphError::at(
 					"{$path}.type",
 					"{$path}.type block system name cannot be resolved (catalog unavailable)",
 				));
 			}
 		}
+
+		$result->addErrors(
+			$this->validateId($id, $path, $blackListIds, $type, $normalizedPresetId, $identityKnown)->getErrors(),
+		);
+		$result->addErrors($this->validateTitle($title, $path)->getErrors());
+		$result->addErrors($this->validateDescription($description, $path)->getErrors());
+		$result->addErrors($presetIdResult->getErrors());
+		$result->addErrors($typeValidationResult->getErrors());
+		$result->addErrors($identityResult->getErrors());
+
 		$settingValidationResult = $this->settingsValidator->validate(
 			$settings,
 			"$path.settings",
@@ -332,6 +386,7 @@ final class AgentBlockValidator
 				));
 			}
 		}
+		$result->addErrors($poolLanesRefusal->getErrors());
 
 		$result->addErrors($storageAuthorizationResult->getErrors());
 
@@ -656,8 +711,9 @@ final class AgentBlockValidator
 
 	/**
 	 * Validates a frame overlay's own shape (id + styling allowlist), sanitises its free-text styling and
-	 * builds the valid frame block. Membership (memberBlockIds) and member connectivity are delegated to
-	 * {@see AgentFrameMembershipValidator}, which runs once over the whole graph in the workflow validator.
+	 * builds the valid frame block. Content the cleaning could not finish refuses the field, as a template
+	 * description does, and no block is built. Membership (memberBlockIds) and member connectivity are delegated
+	 * to {@see AgentFrameMembershipValidator}, which runs once over the whole graph in the workflow validator.
 	 */
 	private function validateFrame(
 		array $block,
@@ -670,7 +726,18 @@ final class AgentBlockValidator
 	): Result
 	{
 		$result = new Result();
-		$result->addErrors($this->validateId($id, $path, $blackListIds, $type)->getErrors());
+		// The pair is known here without asking the catalog: the matcher recognised both the type and the preset
+		// of a frame overlay to reach this branch at all.
+		$result->addErrors(
+			$this->validateId(
+				$id,
+				$path,
+				$blackListIds,
+				$type,
+				is_string($presetId) ? $presetId : null,
+				identityKnown: true,
+			)->getErrors(),
+		);
 		$result->addErrors($this->validateTitle($title, $path)->getErrors());
 
 		$frameColorName = $block['frameColorName'] ?? null;
@@ -685,8 +752,23 @@ final class AgentBlockValidator
 			)->getErrors(),
 		);
 
+		$frameCollapsed = $block['frameCollapsed'] ?? null;
+		$result->addErrors($this->validateFrameCollapsed($frameCollapsed, $path)->getErrors());
+
+		$frameZOrder = $block['frameZOrder'] ?? null;
+		$result->addErrors($this->validateFrameZOrder($frameZOrder, $path)->getErrors());
+
 		if ($result->isSuccess())
 		{
+			$cleanFrameContent = is_string($frameContent) ? BbCodeSanitizer::sanitizeFrameContent($frameContent) : null;
+			if (is_string($frameContent) && $cleanFrameContent === null)
+			{
+				return $result->addError(GraphError::at(
+					"{$path}.frameContent",
+					"{$path}.frameContent could not be cleaned up",
+				));
+			}
+
 			$this->validBlock = new AgentBlock(
 				type: (string)$type,
 				// The frontend escapes the title at render time, so encoding it here would double-escape it
@@ -700,7 +782,114 @@ final class AgentBlockValidator
 				returnProperties: [],
 				memberBlockIds: $this->parseMemberBlockIds($block),
 				frameColorName: is_string($frameColorName) ? $frameColorName : null,
-				frameContent: is_string($frameContent) ? BbCodeSanitizer::sanitizeFrameContent($frameContent) : null,
+				frameContent: $cleanFrameContent,
+				frameCollapsed: is_bool($frameCollapsed) ? $frameCollapsed : null,
+				frameZOrder: is_int($frameZOrder) ? $frameZOrder : null,
+			);
+		}
+
+		return $result;
+	}
+
+	/**
+	 * The lanes of a pool on a block that is no pool are refused rather than dropped without a word, as the overlay
+	 * fields of a frame on a plain block are. An empty field names no lane at all and is let through, so a block
+	 * echoed back with an empty list is not refused for it.
+	 */
+	private function refusePoolLanesOutsidePool(array $block, string $path): Result
+	{
+		$poolLanes = $block[PoolLanesView::FIELD] ?? null;
+		if ($poolLanes === null || $poolLanes === [] || PoolBlockMatcher::matches($block['type'] ?? null))
+		{
+			return new Result();
+		}
+
+		$lanesPath = "{$path}." . PoolLanesView::FIELD;
+
+		return (new Result())->addError(GraphError::at(
+			$lanesPath,
+			"{$lanesPath} is only allowed for pool blocks",
+			GraphErrorCode::GraphElementNotAllowed,
+		));
+	}
+
+	/**
+	 * Whether the block takes the branch of the pool. A pool of the handed graph the bound graph keeps no snapshot
+	 * of ({@see ValidationContext::$handedUnrestorablePoolIds}) does not: the write has nothing to restore it from,
+	 * so it is judged as the node it was saved as - through the catalog and its EXCLUDED barrier, as before.
+	 */
+	private function isCarriedPool(array $block): bool
+	{
+		if (!PoolBlockMatcher::matches($block['type'] ?? null))
+		{
+			return false;
+		}
+
+		$id = $block['id'] ?? null;
+
+		return !is_string($id) || !isset($this->context?->handedUnrestorablePoolIds[$id]);
+	}
+
+	/**
+	 * Accepts a pool under the id of a pool of the graph the agent was handed
+	 * ({@see ValidationContext::$handedPoolIds}). Such a block is carried rather than authored - the write takes the
+	 * pool from the bound graph whole - so its title, settings and description are not judged and not kept, and
+	 * neither the catalog nor its EXCLUDED barrier is asked: the pool the agent was handed is the one it sends back
+	 * whatever the rollout flag says and whether or not it was ever published. Under any other id the agent authors
+	 * a new pool, which only the rollout flag allows ({@see ValidationContext::$poolAuthoringAvailable}); without it
+	 * the block is refused as a type it cannot use.
+	 */
+	private function validatePool(mixed $id, string $type, mixed $title, string $path, array $blackListIds): Result
+	{
+		if (!is_string($id) || !isset($this->context?->handedPoolIds[$id]))
+		{
+			if ($this->context?->poolAuthoringAvailable === true)
+			{
+				return $this->validateNewPool($id, $type, $title, $path, $blackListIds);
+			}
+
+			$typePath = "{$path}.type";
+
+			return (new Result())->addError(
+				GraphError::at($typePath, "{$typePath} is incorrect type", GraphErrorCode::BlockTypeUnknown),
+			);
+		}
+
+		// The pool carries no preset the agent could send back, so the identity is judged by the type alone.
+		$result = $this->validateId($id, $path, $blackListIds, $type, null, identityKnown: true, judgesPreset: false);
+		if ($result->isSuccess())
+		{
+			$this->validBlock = new AgentBlock(
+				type: $type,
+				title: '',
+				id: $id,
+				settings: new AgentSettingCollection(),
+			);
+		}
+
+		return $result;
+	}
+
+	/**
+	 * A pool the agent adds. The server builds it from the description of the activity - its size and one empty
+	 * lane - so only the id and the title are the agent's: the id is judged by the rules of any block, the occupied
+	 * id rule included, and the title as the title of any block. Settings, description and preset are not read, and
+	 * neither the cache of descriptions nor its lifting of EXCLUDED is asked: the rollout flag has already answered.
+	 * The mark on the block is what layout, converter and frame check tell a new pool by.
+	 */
+	private function validateNewPool(mixed $id, string $type, mixed $title, string $path, array $blackListIds): Result
+	{
+		$result = $this->validateId($id, $path, $blackListIds, $type, null, identityKnown: true, judgesPreset: false);
+		$result->addErrors($this->validateTitle($title, $path)->getErrors());
+		if ($result->isSuccess())
+		{
+			$this->validBlock = new AgentBlock(
+				type: $type,
+				// The frontend escapes the title at render time, as it does for a frame.
+				title: $title ?? '',
+				id: $id,
+				settings: new AgentSettingCollection(),
+				authoredPool: true,
 			);
 		}
 
@@ -734,10 +923,33 @@ final class AgentBlockValidator
 		$description = $block['description'] ?? null;
 
 		$result = new Result();
-		$result->addErrors($this->validateId($id, $path, $blackListIds, $type)->getErrors());
+		// The entry node carries no preset, so the pair is known exactly when none came with the block: a preset
+		// sent here is a refusal of its own below, and the identity question is not asked beside it. The value is
+		// normalised the way the ordinary path normalises it (the empty preset is no preset) and judged by its own
+		// check as well, so neither a blank preset - which nothing else here refuses - nor a value that is no
+		// string at all can buy the identity question off. Held above the check of the id because the problems of
+		// a block keep the order the reports of this contour are read by.
+		//
+		// What the question judges here is the type alone: the node standing under this id may carry a preset the
+		// template saved, and a node admitted for being published under a type the catalog does not describe
+		// (AC-35) is handed out with it while this branch refuses any preset sent back - asking about a preset the
+		// branch forbids would leave such a node no way through at all.
+		$presetIdResult = $this->validatePresetId($presetId, $path);
+		$normalizedPresetId = is_string($presetId) && $presetId !== '' ? $presetId : null;
+		$result->addErrors(
+			$this->validateId(
+				$id,
+				$path,
+				$blackListIds,
+				$type,
+				null,
+				identityKnown: $normalizedPresetId === null && $presetIdResult->isSuccess(),
+				judgesPreset: false,
+			)->getErrors(),
+		);
 		$result->addErrors($this->validateTitle($title, $path)->getErrors());
 		$result->addErrors($this->validateDescription($description, $path)->getErrors());
-		$result->addErrors($this->validatePresetId($presetId, $path)->getErrors());
+		$result->addErrors($presetIdResult->getErrors());
 
 		if (is_string($presetId) && $presetId !== '')
 		{
@@ -937,6 +1149,53 @@ final class AgentBlockValidator
 	}
 
 	/**
+	 * The folded state of a frame, as {@see FrameData} reads it: anything but a boolean is refused rather than read
+	 * as an expanded frame, so a caller that meant to keep a frame folded learns that it would not be.
+	 */
+	private function validateFrameCollapsed(mixed $frameCollapsed, string $path): Result
+	{
+		if ($frameCollapsed === null || is_bool($frameCollapsed))
+		{
+			return new Result();
+		}
+
+		$collapsedPath = "{$path}.frameCollapsed";
+
+		return (new Result())->addError(GraphError::at(
+			$collapsedPath,
+			"{$collapsedPath} should be boolean",
+			GraphErrorCode::GraphElementInvalid,
+		));
+	}
+
+	/**
+	 * The stacking position of a frame, in the range {@see FrameData} keeps: a value it would silently read as the
+	 * default (0, beyond the limit, not an integer) is refused instead, and the refusal names the range.
+	 */
+	private function validateFrameZOrder(mixed $frameZOrder, string $path): Result
+	{
+		if ($frameZOrder === null)
+		{
+			return new Result();
+		}
+
+		if (is_int($frameZOrder) && $frameZOrder !== 0 && abs($frameZOrder) <= FrameData::Z_ORDER_LIMIT)
+		{
+			return new Result();
+		}
+
+		$zOrderPath = "{$path}.frameZOrder";
+		$limit = FrameData::Z_ORDER_LIMIT;
+
+		return (new Result())->addError(GraphError::at(
+			$zOrderPath,
+			"{$zOrderPath} should be a non-zero integer from -{$limit} to {$limit}: negative below the blocks, "
+				. 'positive above them',
+			GraphErrorCode::GraphElementInvalid,
+		));
+	}
+
+	/**
 	 * @return list<string>
 	 */
 	private function parseMemberBlockIds(array $block): array
@@ -965,8 +1224,25 @@ final class AgentBlockValidator
 	 * An identifier the published version already carries is accepted as it stands, and only at the very same
 	 * point: the pair id+type is the identity of ALG-02, so an old name cannot be copied onto a block of another
 	 * type, while a block that merely came back unchanged keeps its round trip whatever the name looks like.
+	 *
+	 * @param bool $identityKnown whether the pair type+preset of the block is one the catalog accepted. The rule of
+	 *        an occupied identifier is asked of such a pair alone (ADR § 3): under a misspelling the agent would be
+	 *        told two things at once whose next steps contradict each other - repair the type, and do not send this
+	 *        node at all - so it is answered with the misspelling and judged again on the graph it sends next.
+	 * @param bool $judgesPreset whether the preset of the INCOMING block takes part in the identity. The verbatim
+	 *        branch carries none to compare - a preset sent there is refused outright - while the node standing
+	 *        under the id may carry one saved, so there the type alone is judged
+	 *        ({@see ValidationContext::carriesAnotherNodeTypeAt()}).
 	 */
-	private function validateId(mixed $id, string $path, array $blackListIds, mixed $type): Result
+	private function validateId(
+		mixed $id,
+		string $path,
+		array $blackListIds,
+		mixed $type,
+		?string $presetId,
+		bool $identityKnown,
+		bool $judgesPreset = true,
+	): Result
 	{
 		$idPath = "{$path}.id";
 
@@ -985,6 +1261,20 @@ final class AgentBlockValidator
 				$idPath,
 				"{$idPath} should be unique value",
 				GraphErrorCode::BlockIdDuplicated,
+			));
+		}
+
+		// Ahead of the grammar: an identifier standing on another node is a more concrete cause than the shape of
+		// the identifier, and one port is judged once.
+		if ($identityKnown && $this->standsOnAnotherNode($id, $type, $presetId, $judgesPreset))
+		{
+			return (new Result())->addError(GraphError::at(
+				$idPath,
+				"{$idPath} is taken by a node of another type or preset in the graph you were handed: an identifier"
+				. ' addresses one node of one type. Do not send that node back and add the new one under an'
+				. ' identifier of its own; if you did not replace it, that graph has changed since you read it -'
+				. ' read the template again (template.get) before sending it',
+				GraphErrorCode::BlockIdTaken,
 			));
 		}
 
@@ -1020,6 +1310,21 @@ final class AgentBlockValidator
 	private function isCarriedByPublishedVersionAt(string $id, mixed $type): bool
 	{
 		return is_string($type) && $this->context?->carriesBlockIdentity($id, $type) === true;
+	}
+
+	/**
+	 * Whether the graph the agent was handed stands another node under this identifier, asked the way the branch
+	 * of the block allows: with the preset the block carries, or by the type alone where the block carries none of
+	 * its own ({@see self::validateId()}).
+	 */
+	private function standsOnAnotherNode(string $id, mixed $type, ?string $presetId, bool $judgesPreset): bool
+	{
+		$blockType = is_string($type) ? $type : null;
+
+		return $judgesPreset
+			? $this->context?->carriesAnotherNodeAt($id, $blockType, $presetId) === true
+			: $this->context?->carriesAnotherNodeTypeAt($id, $blockType) === true
+		;
 	}
 
 	private function validateTitle(mixed $title, string $path): Result

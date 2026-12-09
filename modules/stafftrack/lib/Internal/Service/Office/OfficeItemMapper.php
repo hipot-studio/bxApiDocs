@@ -6,10 +6,17 @@ use Bitrix\StaffTrack\Access\Model\OfficeModel;
 use Bitrix\StaffTrack\Access\OfficeAccessController;
 use Bitrix\StaffTrack\Access\OfficeAction;
 use Bitrix\StaffTrack\Access\OfficeCustody;
+use Bitrix\StaffTrack\Access\OfficeStewardship;
 use Bitrix\StaffTrack\Dictionary\OfficeAccessRequestStatus;
+use Bitrix\StaffTrack\Dictionary\OfficeManagerRelease;
+use Bitrix\StaffTrack\Dictionary\OfficeStaffVisibility;
+use Bitrix\StaffTrack\Internal\Integration\HumanResources\StructureViewAccess;
 use Bitrix\StaffTrack\Internal\Model\Office;
+use Bitrix\StaffTrack\Internal\Repository\OfficeAccessListRepository;
 use Bitrix\StaffTrack\Internal\Repository\OfficeAccessRequestRepository;
+use Bitrix\StaffTrack\Internal\Repository\OfficeEmployeeRepository;
 use Bitrix\StaffTrack\Item;
+use Bitrix\StaffTrack\Provider\UserProvider;
 
 /**
  * Turns a row of the office table into the office a client sees. The shape of the answer was released
@@ -25,19 +32,31 @@ use Bitrix\StaffTrack\Item;
  *
  * The card holds its page for the viewer {@see EmployeeListVisibility} lets in; anyone else is answered
  * with the numbers alone, as a directory is, and neither the staff nor their presence is assembled for
- * them.
+ * them. The card hands the rule the mode of its own row, so the rule does not read the office again.
  *
  * Only a card closed to its viewer tells them where their request to see the staff stands: none, pending
- * or rejected. An annulled request reads as none, since nothing keeps the viewer from asking again. An
- * open card and a directory carry no status, and the request is not read for them.
+ * or rejected. An annulled request and a closed access read as none, since nothing keeps the viewer from
+ * asking again. An open card and a directory carry no status, and the request is not read for them unless
+ * the office manager of an office on request is told what he would keep.
  *
- * Whether the viewer may edit an office is answered by the circle of custody {@see OfficeCustody} - the
- * same predicate the rule of editing stands on, asked directly and not through the access controller
- * and its events. The answer does not depend on the office, so a directory asks it once before the
- * offices are walked.
+ * Whether the viewer may edit an office and manage the access to its staff is answered by the circle of
+ * custody {@see OfficeCustody} - the same predicate the rules of editing and of managing the access stand
+ * on, asked directly and not through the access controller and its events. The answer does not depend on
+ * the office, so a directory asks it once before the offices are walked. Only the circle is told how many
+ * requests wait for a decision: a card and a whole directory count them by one read, and for anyone else
+ * nothing is counted and the count is null.
  *
  * Whether the viewer may delete an office is the answer of the rule of removal, asked through the access
- * controller. It does not depend on the office either and is asked once per answer the same way.
+ * controller for the office zero. It does not depend on the office either and is asked once per answer
+ * the same way.
+ *
+ * On top of both, the office manager of an office may edit and delete that one {@see OfficeStewardship}.
+ * The right is asked only of an office whose row names the viewer, with the office manager of the row, so
+ * a directory of offices managed by others costs nothing more. The access to the staff stays with the
+ * circle: the office manager does not manage it and is not told the count.
+ *
+ * Only the card carries the office manager - as none when he is no longer an active employee - and, to
+ * the office manager himself, what he would keep on the office after giving it up.
  */
 class OfficeItemMapper
 {
@@ -45,15 +64,27 @@ class OfficeItemMapper
 
 	private PhotoService $photoService;
 	private EmployeeService $employeeService;
+	private EmployeeTabService $employeeTabService;
 	private EmployeeListVisibility $employeeListVisibility;
+	private OfficeEmployeeRepository $officeEmployeeRepository;
 	private OfficeAccessRequestRepository $officeAccessRequestRepository;
+	private OfficeAccessListRepository $officeAccessListRepository;
+
+	/** @var array<int, OfficeStaffVisibility> office id => the mode of the row of the card being built */
+	private array $modeOfCard = [];
 
 	public function __construct()
 	{
 		$this->photoService = new PhotoService();
 		$this->employeeService = new EmployeeService();
+		$this->employeeTabService = new EmployeeTabService(
+			employeeService: $this->employeeService,
+			structureAccess: new StructureViewAccess(),
+		);
 		$this->employeeListVisibility = new EmployeeListVisibility();
+		$this->officeEmployeeRepository = new OfficeEmployeeRepository();
 		$this->officeAccessRequestRepository = new OfficeAccessRequestRepository();
+		$this->officeAccessListRepository = new OfficeAccessListRepository();
 	}
 
 	/**
@@ -68,18 +99,33 @@ class OfficeItemMapper
 
 		$photosByOffice = $this->loadPhotosByOfficeIds($officeIds);
 		$countsByOffice = $this->loadEmployeeCountsByOfficeIds($officeIds);
-		$canEdit = $this->isCustodian($viewerId);
+		$isCustodian = $this->isCustodian($viewerId);
 		$canDelete = $this->canDeleteOffices($viewerId);
+		$pendingByOffice = $isCustodian ? $this->loadPendingAccessRequestCounts($officeIds) : [];
 
 		return new Item\Collection\OfficeCollection(array_map(
-			fn (Office $office): Item\Office => $this->build(
-				$office,
-				$photosByOffice[(int)$office->getId()] ?? new Item\Collection\OfficePhotoCollection([]),
-				$countsByOffice[(int)$office->getId()] ?? 0,
-				null,
-				$canEdit,
+			function (Office $office) use (
+				$photosByOffice,
+				$countsByOffice,
+				$isCustodian,
 				$canDelete,
-			),
+				$pendingByOffice,
+				$viewerId,
+			): Item\Office {
+				$managesOffice = $this->isManagedByViewer($office, $viewerId);
+
+				return $this->build(
+					$office,
+					$photosByOffice[(int)$office->getId()] ?? new Item\Collection\OfficePhotoCollection([]),
+					$countsByOffice[(int)$office->getId()] ?? 0,
+					null,
+					$isCustodian || $managesOffice,
+					$canDelete || $managesOffice,
+					null,
+					isCustodian: $isCustodian,
+					pendingAccessRequestCount: $isCustodian ? ($pendingByOffice[(int)$office->getId()] ?? 0) : null,
+				);
+			},
 			$offices,
 		));
 	}
@@ -87,29 +133,48 @@ class OfficeItemMapper
 	public function map(Office $office, int $viewerId): Item\Office
 	{
 		$officeId = (int)$office->getId();
+		$this->modeOfCard = [$officeId => $this->readStaffVisibility($office)];
+		$storedManagerId = $office->getOfficeManagerId();
+		$officeManagerId = $storedManagerId === null ? 0 : (int)$storedManagerId;
+		$isCustodian = $this->isCustodian($viewerId);
+		$managesOffice = $this->isManagedByViewer($office, $viewerId);
 
 		$photos = $this->loadPhotos($officeId);
 		$assignedCount = $this->loadEmployeeCount($officeId);
-		$employees =
-			$this->isEmployeeListVisibleTo($officeId, $viewerId)
-				? $this->loadFirstEmployeePage($officeId)
-				: null
-		;
+		$isEmployeeListVisible = $this->isEmployeeListVisibleTo($officeId, $viewerId);
+		$employees = $isEmployeeListVisible ? $this->loadFirstEmployeePage($officeId) : null;
+		$employeeTabs = $isEmployeeListVisible ? $this->loadEmployeeTabs($officeId, $viewerId) : null;
+		$description = $office->getDescription();
 
 		return $this->build(
 			$office,
 			$photos,
 			$assignedCount,
 			$employees,
-			$this->isCustodian($viewerId),
-			$this->canDeleteOffices($viewerId),
+			$isCustodian || $managesOffice,
+			$this->canDeleteOffices($viewerId) || $managesOffice,
+			$description === null ? '' : (string)$description,
+			true,
+			$officeManagerId > 0 ? $this->loadOfficeManager($officeManagerId) : null,
+			$managesOffice ? $this->getReleaseOf($officeId, $viewerId, $isCustodian) : null,
 			$employees === null ? $this->getAccessRequestStatus($officeId, $viewerId) : null,
+			isCustodian: $isCustodian,
+			pendingAccessRequestCount: $isCustodian
+				? ($this->loadPendingAccessRequestCounts([$officeId])[$officeId] ?? 0)
+				: null,
+			employeeTabs: $employeeTabs,
+			carriesEmployeeTabs: true,
 		);
 	}
 
+	/**
+	 * Asked about the card being built, the rule is handed the mode of its row and reads nothing more for the
+	 * office. The mode travels beside the question rather than in it: the question keeps the two parameters
+	 * the subclasses answer it by.
+	 */
 	protected function isEmployeeListVisibleTo(int $officeId, int $viewerId): bool
 	{
-		return $this->employeeListVisibility->isVisibleTo($officeId, $viewerId);
+		return $this->employeeListVisibility->isVisibleTo($officeId, $viewerId, $this->modeOfCard[$officeId] ?? null);
 	}
 
 	protected function isCustodian(int $viewerId): bool
@@ -122,6 +187,38 @@ class OfficeItemMapper
 		return OfficeAccessController::getInstance($viewerId)
 			->check(OfficeAction::DELETE, OfficeModel::createFromId(0))
 		;
+	}
+
+	protected function managesOffice(int $viewerId, int $officeId, int $officeManagerId): bool
+	{
+		return OfficeStewardship::getInstance()->isManagerOf($viewerId, $officeId, $officeManagerId);
+	}
+
+	/**
+	 * An office manager who is no longer eligible is shown as none, the same way the right ignores him.
+	 */
+	protected function loadOfficeManager(int $userId): ?Item\OfficeManager
+	{
+		if (!OfficeStewardship::getInstance()->isEligible($userId))
+		{
+			return null;
+		}
+
+		foreach (UserProvider::getInstance()->getUsers([$userId]) as $user)
+		{
+			return new Item\OfficeManager(
+				id: $user->id,
+				name: $user->name,
+				avatar: $user->avatar,
+			);
+		}
+
+		return null;
+	}
+
+	protected function isAssignedTo(int $officeId, int $userId): bool
+	{
+		return ($this->officeEmployeeRepository->getOfficeIdsByUserIds([$userId])[$userId] ?? null) === $officeId;
 	}
 
 	protected function loadPhotos(int $officeId): Item\Collection\OfficePhotoCollection
@@ -167,6 +264,47 @@ class OfficeItemMapper
 		return $this->employeeService->getPage($officeId)['employees'];
 	}
 
+	protected function loadEmployeeTabs(int $officeId, int $viewerId): ?Item\OfficeEmployeeTabs
+	{
+		return $this->employeeTabService->buildTabs($officeId, $viewerId);
+	}
+
+	private function isManagedByViewer(Office $office, int $viewerId): bool
+	{
+		$storedManagerId = $office->getOfficeManagerId();
+		$officeManagerId = $storedManagerId === null ? 0 : (int)$storedManagerId;
+
+		return $officeManagerId > 0
+			&& $officeManagerId === $viewerId
+			&& $this->managesOffice($viewerId, (int)$office->getId(), $officeManagerId)
+		;
+	}
+
+	/**
+	 * What stays with the office manager once he gives the office up: the edit by the circle, or the staff the
+	 * rule of visibility opens to him without the role - as to any employee in an office open to all, by his row
+	 * of assignment or an access granted to him in an office on request - or nothing. The rule itself is not
+	 * asked: while he holds the role, it opens the staff to him by the role.
+	 */
+	private function getReleaseOf(int $officeId, int $viewerId, bool $isCustodian): OfficeManagerRelease
+	{
+		if ($isCustodian)
+		{
+			return OfficeManagerRelease::KeepsEdit;
+		}
+
+		if (
+			($this->modeOfCard[$officeId] ?? null) === OfficeStaffVisibility::ALL
+			|| $this->isAssignedTo($officeId, $viewerId)
+			|| $this->loadAccessRequestStatus($officeId, $viewerId) === OfficeAccessRequestStatus::APPROVED->value
+		)
+		{
+			return OfficeManagerRelease::KeepsList;
+		}
+
+		return OfficeManagerRelease::LosesAll;
+	}
+
 	/**
 	 * @return string the stored status of the viewer's request to the office, 'none' when there is none
 	 */
@@ -175,6 +313,15 @@ class OfficeItemMapper
 		$request = $this->officeAccessRequestRepository->find($officeId, $viewerId);
 
 		return $request === null ? self::NO_ACCESS_REQUEST : $request['status']->value;
+	}
+
+	/**
+	 * @param int[] $officeIds
+	 * @return array<int, int> office id => how many requests to see its staff wait for a decision
+	 */
+	protected function loadPendingAccessRequestCounts(array $officeIds): array
+	{
+		return $this->officeAccessListRepository->countPendingByOfficeIds($officeIds);
 	}
 
 	/**
@@ -193,6 +340,8 @@ class OfficeItemMapper
 
 	/**
 	 * @param ?Item\Collection\OfficeEmployeeCollection $employees Null when the staff was not assembled.
+	 * @param ?string $description Null for a directory, which does not carry it.
+	 * @param bool $isCustodian Whether the viewer is of the circle, the one that manages the access to the staff.
 	 */
 	private function build(
 		Office $office,
@@ -201,7 +350,15 @@ class OfficeItemMapper
 		?Item\Collection\OfficeEmployeeCollection $employees,
 		bool $canEdit,
 		bool $canDelete,
+		?string $description,
+		bool $carriesOfficeManager = false,
+		?Item\OfficeManager $officeManager = null,
+		?OfficeManagerRelease $officeManagerRelease = null,
 		?string $accessRequestStatus = null,
+		bool $isCustodian = false,
+		?int $pendingAccessRequestCount = null,
+		?Item\OfficeEmployeeTabs $employeeTabs = null,
+		bool $carriesEmployeeTabs = false,
 	): Item\Office
 	{
 		return new Item\Office(
@@ -219,8 +376,27 @@ class OfficeItemMapper
 			workingHours: $this->buildWorkingHours($office),
 			version: OfficeCardVersion::versionOf($office),
 			canDelete: $canDelete,
+			carriesOfficeManager: $carriesOfficeManager,
+			officeManager: $officeManager,
+			officeManagerRelease: $officeManagerRelease,
 			accessRequestStatus: $accessRequestStatus,
+			description: $description,
+			staffVisibility: $this->readStaffVisibility($office),
+			canManageAccess: $isCustodian,
+			pendingAccessRequestCount: $pendingAccessRequestCount,
+			employeeTabs: $employeeTabs,
+			carriesEmployeeTabs: $carriesEmployeeTabs,
+			workingDays: $this->buildWorkingDays($office),
 		);
+	}
+
+	/**
+	 * A stored value the dictionary does not know reads as the request mode, the narrower of the two.
+	 */
+	private function readStaffVisibility(Office $office): OfficeStaffVisibility
+	{
+		return OfficeStaffVisibility::tryFrom((string)$office->getStaffVisibility())
+			?? OfficeStaffVisibility::REQUEST;
 	}
 
 	private function buildAddress(Office $office): Item\OfficeAddress
@@ -241,5 +417,15 @@ class OfficeItemMapper
 			$from === null ? null : (int)$from,
 			$to === null ? null : (int)$to,
 		);
+	}
+
+	/**
+	 * @return int[]
+	 */
+	private function buildWorkingDays(Office $office): array
+	{
+		$mask = $office->getWorkDays();
+
+		return OfficeWorkDays::toDays($mask === null ? null : (int)$mask);
 	}
 }

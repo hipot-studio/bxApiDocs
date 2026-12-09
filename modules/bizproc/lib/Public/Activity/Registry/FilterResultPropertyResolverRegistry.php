@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Activity\Registry;
 
+use Bitrix\Bizproc\Internal\Service\IntegrationClassLocator;
 use Bitrix\Bizproc\Public\Activity\Interface\FilterResultPropertyResolver;
 use Bitrix\Bizproc\Public\Activity\Interface\FixedDocumentComplexActivity;
-use Bitrix\Main\Loader;
 
 final class FilterResultPropertyResolverRegistry
 {
 	/** @var array<string, FilterResultPropertyResolver|null> */
 	private array $resolversByModule = [];
+
+	public function __construct(private readonly IntegrationClassLocator $locator = new IntegrationClassLocator())
+	{
+	}
 
 	public function register(string $documentModule, FilterResultPropertyResolver $resolver): void
 	{
@@ -65,18 +69,12 @@ final class FilterResultPropertyResolverRegistry
 
 	private function loadResolver(string $module): ?FilterResultPropertyResolver
 	{
-		$className = sprintf(
-			'Bitrix\\%s\\Integration\\BizProc\\NodeFilter\\FilterResultPropertyResolver',
-			ucfirst($module),
+		$resolver = $this->locator->locate(
+			$module,
+			'NodeFilter\\FilterResultPropertyResolver',
+			FilterResultPropertyResolver::class,
 		);
 
-		if (!Loader::includeModule($module) || !class_exists($className))
-		{
-			return null;
-		}
-
-		$instance = new $className();
-
-		return $instance instanceof FilterResultPropertyResolver ? $instance : null;
+		return $resolver instanceof FilterResultPropertyResolver ? $resolver : null;
 	}
 }

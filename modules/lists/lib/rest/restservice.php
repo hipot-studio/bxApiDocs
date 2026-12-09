@@ -114,6 +114,12 @@ class RestService extends \IRestService
 			$iblockId = false;
 			$errors[] = new Error('Internal error adding list. Try adding again.');
 		}
+		catch (\Throwable $exception)
+		{
+			$conn->rollbackTransaction();
+
+			throw $exception;
+		}
 		if ($iblockId)
 		{
 			$conn->commitTransaction();
@@ -202,6 +208,12 @@ class RestService extends \IRestService
 			$success = false;
 			$errors[] = new Error('Internal error updating the list. Try updating again.');
 		}
+		catch (\Throwable $exception)
+		{
+			$conn->rollbackTransaction();
+
+			throw $exception;
+		}
 		if ($success)
 		{
 			$conn->commitTransaction();
@@ -257,6 +269,12 @@ class RestService extends \IRestService
 		{
 			$success = false;
 			$errors[] = new Error('Internal error deleting list. Try deleting again.');
+		}
+		catch (\Throwable $exception)
+		{
+			$conn->rollbackTransaction();
+
+			throw $exception;
 		}
 		if ($success)
 		{
@@ -321,6 +339,12 @@ class RestService extends \IRestService
 		{
 			$sectionId = false;
 			$errors[] = new Error('Internal error adding list section. Try adding again.');
+		}
+		catch (\Throwable $exception)
+		{
+			$conn->rollbackTransaction();
+
+			throw $exception;
 		}
 		if ($sectionId)
 		{
@@ -439,6 +463,12 @@ class RestService extends \IRestService
 			$success = false;
 			$errors[] = new Error('Internal error updating the list section. Try updating again.');
 		}
+		catch (\Throwable $exception)
+		{
+			$conn->rollbackTransaction();
+
+			throw $exception;
+		}
 		if ($success)
 		{
 			$conn->commitTransaction();
@@ -496,6 +526,12 @@ class RestService extends \IRestService
 		{
 			$success = false;
 			$errors[] = new Error('Internal error deleting list section. Try deleting again.');
+		}
+		catch (\Throwable $exception)
+		{
+			$conn->rollbackTransaction();
+
+			throw $exception;
 		}
 		if ($success)
 		{
@@ -738,6 +774,12 @@ class RestService extends \IRestService
 			$elementId = false;
 			$errors[] = new Error('Internal error adding list element. Try adding again.');
 		}
+		catch (\Throwable $exception)
+		{
+			$conn->rollbackTransaction();
+
+			throw $exception;
+		}
 		if ($elementId)
 		{
 			$conn->commitTransaction();
@@ -874,6 +916,12 @@ class RestService extends \IRestService
 			$success = false;
 			$errors[] = new Error('Internal error updating list element. Try updating again.');
 		}
+		catch (\Throwable $exception)
+		{
+			$conn->rollbackTransaction();
+
+			throw $exception;
+		}
 		if ($success)
 		{
 			$conn->commitTransaction();
@@ -943,6 +991,12 @@ class RestService extends \IRestService
 		{
 			$success = false;
 			$errors[] = new Error('Internal error deleting list element. Try deleting again.');
+		}
+		catch (\Throwable $exception)
+		{
+			$conn->rollbackTransaction();
+
+			throw $exception;
 		}
 		if ($success)
 		{

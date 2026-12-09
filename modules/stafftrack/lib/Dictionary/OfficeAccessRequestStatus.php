@@ -8,4 +8,5 @@ enum OfficeAccessRequestStatus: string
 	case APPROVED = 'approved';
 	case REJECTED = 'rejected';
 	case CANCELLED = 'cancelled';
+	case REVOKED = 'revoked';
 }

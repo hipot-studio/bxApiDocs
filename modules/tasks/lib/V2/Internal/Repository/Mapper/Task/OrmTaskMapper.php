@@ -107,7 +107,7 @@ class OrmTaskMapper
 
 		if (isset($fields['CREATED_BY']))
 		{
-			$entityFields['creatorId'] = (int)$fields['CREATED_BY'];
+			$entityFields['creator'] = ['id' => (int)$fields['CREATED_BY']];
 		}
 
 		if (isset($fields['STATUS_CHANGED_DATE']))
@@ -526,7 +526,7 @@ class OrmTaskMapper
 			$fields['END_DATE_PLAN'] = $task->endPlanTs;
 		}
 
-		$creatorId = $task->getCreatorId();
+		$creatorId = $task->creator?->getId();
 		if ($creatorId !== null)
 		{
 			$fields['CREATED_BY'] = $creatorId;

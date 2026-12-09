@@ -10,9 +10,11 @@ use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\PortRuleDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ActionExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ConditionExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ConstructionDto;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\LoopExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\OutputExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Enum\ConstructionType;
 use Bitrix\BizprocDesigner\Internal\Entity\AgentPortDefault;
+use Bitrix\BizprocDesigner\Internal\Entity\FrameData;
 use Bitrix\BizprocDesigner\Internal\Entity\NodeType;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlock;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlockCollection;
@@ -24,11 +26,15 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentConnecti
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentSetting;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentSettingCollection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentTemplate;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\PoolLanesView;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\RequestSource;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Graph\UndirectedConnectivity;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Layout\AgentBlockGeometry;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Layout\FrameGeometry;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Layout\FrameOwnership;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\FrameBlockMatcher;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\PoolBlockMatcher;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\LoopActivityData;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
@@ -126,6 +132,8 @@ final class AiAssistantWorkflowTemplateConverterService
 	private ?AgentConnectionCollection $agentConnections = null;
 	private ?ActivityRegistry $activityRegistry = null;
 	private ?ComplexActivityService $complexActivityService = null;
+	/** @var array<string, list<string>> {@see self::getPanelServicePropertyNames()} by the type of the node */
+	private array $panelServicePropertyNamesByType = [];
 
 	public function __construct(?AgentBlockMetadataResolver $metadataResolver = null)
 	{
@@ -214,6 +222,20 @@ final class AiAssistantWorkflowTemplateConverterService
 			: []
 		;
 
+		// Frames may overlap and may be collapsed, so membership is decided for all of them at once before the
+		// children are walked: a block covered by several frames goes to one of them only.
+		$frameCandidates = $source === RequestSource::Rest
+			? $this->collectFrameCandidates($rootElementChildren, $blockRects)
+			: []
+		;
+
+		// The lanes of a pool show only the actions the agent reads in the same scheme, so the ids of the read
+		// blocks are gathered once up front. Marta never sees the lanes and skips this pass.
+		$readIds = $source === RequestSource::Rest
+			? $this->collectReadBlockIds($rootElementChildren)
+			: []
+		;
+
 		$agentBlocks = new AgentBlockCollection();
 		foreach ($rootElementChildren as $child)
 		{
@@ -232,7 +254,13 @@ final class AiAssistantWorkflowTemplateConverterService
 			{
 				if ($source === RequestSource::Rest)
 				{
-					$frameBlock = $this->makeFrameAgentBlock($child, (string)$type, (string)$id, $blockRects, $memberAdjacency);
+					$frameBlock = $this->makeFrameAgentBlock(
+						$child,
+						(string)$type,
+						(string)$id,
+						$frameCandidates[(string)$id] ?? [],
+						$memberAdjacency,
+					);
 					if ($frameBlock !== null)
 					{
 						$agentBlocks->add($frameBlock);
@@ -261,19 +289,22 @@ final class AiAssistantWorkflowTemplateConverterService
 			$agentBlocks->add(
 				new AgentBlock(
 					type: $this->toCanonicalBlockType($type),
-					// Ручной редактор кладёт системное имя (caption) в Properties.Title даже для
-					// непереименованных нод. Отдаём агенту пустой title, когда пользовательское имя
-					// совпадает с системным (нормализованно) — симметрично прямому пути, где override
-					// не пишется.
+					// The editor stores the system caption in Properties.Title even for nodes that were not renamed.
+					// Return an empty title when the normalized names match, mirroring draft conversion,
+					// which writes Title only for overrides.
 					title: $this->isSameNodeName($title, $systemName) ? '' : $title,
 					id: $id,
 					settings: $complexRules !== null
 						? $this->convertComplexPropertiesToAgentSettings($properties, $complexRulePropertyName)
-						: $this->convertPropertiesToAgentSettings($properties),
+						: $this->convertPropertiesToAgentSettings($properties, (string)$type),
 					description: $this->extractDescription($properties),
 					presetId: $presetId,
 					rules: $complexRules,
-					returnProperties: $this->buildReturnPropertiesProjection($type, $properties),
+					returnProperties: [
+						...$this->buildReturnPropertiesProjection($type, $properties),
+						...$this->buildLoopReturnPropertiesProjection($complexRules),
+					],
+					poolLanes: $source === RequestSource::Rest ? $this->readPoolLanes($child, $readIds) : null,
 				),
 			);
 		}
@@ -296,43 +327,94 @@ final class AiAssistantWorkflowTemplateConverterService
 	}
 
 	/**
+	 * Lanes of a pool for the REST agent ({@see PoolLanesView}); null for any other block. A pool is the child
+	 * {@see PoolBlockMatcher::isSavedPool()} accepts, the same predicate the write path takes its snapshot by, so a
+	 * pool saved with a plain node is read as before.
+	 *
+	 * @param array<string, true> $readIds
+	 * @return list<array{id: string, title: string, activityIds: list<string>}>|null
+	 */
+	private function readPoolLanes(array $child, array $readIds): ?array
+	{
+		if (!PoolBlockMatcher::isSavedPool($child))
+		{
+			return null;
+		}
+
+		$node = $child[self::NODE_ELEMENT];
+		$poolNode = is_array($node['node'] ?? null) ? $node['node'] : [];
+
+		return PoolLanesView::fromSavedLanes($poolNode[PoolLanesView::FIELD] ?? null, $readIds);
+	}
+
+	/**
+	 * @param array<int, mixed> $children
+	 * @return array<string, true>
+	 */
+	private function collectReadBlockIds(array $children): array
+	{
+		$ids = [];
+		foreach ($children as $child)
+		{
+			if (!is_array($child) || $this->isFrameChild($child))
+			{
+				continue;
+			}
+
+			$id = $child[NodesToTemplate::ELEMENT_NAME] ?? null;
+			if (is_string($id) && $id !== '')
+			{
+				$ids[$id] = true;
+			}
+		}
+
+		return $ids;
+	}
+
+	/**
 	 * Builds the agent-facing frame overlay. Its logical membership is recomputed from the saved geometry
-	 * (ALG-03, the single centre-inside criterion shared with {@see FramePostLayoutChecker}), and its styling
-	 * comes from the saved `node.frame*` section. The frame keeps the same identity as any other block: its id
+	 * (the full-containment ownership rule of {@see FrameOwnership}), and its styling, folded state and stacking
+	 * position come from the saved `node.frame*` section. The frame keeps the same identity as any other block: its id
 	 * is the child `Name` verbatim, and it re-declares the {@see FrameBlockMatcher::FRAME_PRESET_ID} preset so a
 	 * naive re-send of `template.get` is recognised as a frame again by the forward path (idempotent round-trip).
 	 *
 	 * Returns null for a degenerate frame whose computed membership is empty (unreadable geometry, or no block
-	 * captured centre-inside): such a frame would reach the agent without `memberBlockIds` ({@see AgentBlock::toArray}
+	 * owned by it): such a frame would reach the agent without `memberBlockIds` ({@see AgentBlock::toArray}
 	 * suppresses the empty list) and fail the forward membership validator on a verbatim re-send
 	 * ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\AgentFrameMembershipValidator}:
 	 * 'memberBlockIds is empty'). It is dropped (graceful skip) so the round-trip stays idempotent, symmetric to
 	 * the orphan-link guard in {@see self::convertTemplateArrayToAgentConnections}.
 	 *
 	 * Round-trip idempotency is guaranteed only for frames produced by the forward path. A frame authored outside
-	 * the agent (drawn in the UI) with overlapping frames, geometrically disconnected groups, or content beyond the
-	 * length bound may still be rejected by the forward validator on a verbatim re-send: the reverse projection
-	 * normalises what it safely can (connectivity filter, degenerate-frame skip), not arbitrary hand-drawn geometry.
+	 * the agent (drawn in the UI) with geometrically disconnected groups or content beyond the length bound may
+	 * still be rejected by the forward validator on a verbatim re-send: the reverse projection normalises what it
+	 * safely can (single owner per block, connectivity filter, degenerate-frame skip), not arbitrary hand-drawn
+	 * geometry.
 	 *
-	 * @param array<string, array{x: int, y: int, width: int, height: int}> $blockRects
+	 * @param list<string> $candidateIds members before the connectivity filter ({@see self::collectFrameCandidates})
 	 * @param array<string, list<string>> $memberAdjacency undirected block graph, for the connectivity filter
 	 */
 	private function makeFrameAgentBlock(
 		array $child,
 		string $type,
 		string $id,
-		array $blockRects,
+		array $candidateIds,
 		array $memberAdjacency,
 	): ?AgentBlock
 	{
 		$node = is_array($child[self::NODE_ELEMENT] ?? null) ? $child[self::NODE_ELEMENT] : [];
 		$style = is_array($node['node'] ?? null) ? $node['node'] : [];
 
-		$memberBlockIds = $this->computeFrameMembers($node, $blockRects, $id, $memberAdjacency);
+		$memberBlockIds = UndirectedConnectivity::largestConnectedComponent($candidateIds, $memberAdjacency);
 		if ($memberBlockIds === [])
 		{
 			return null;
 		}
+
+		// The folded state and the stacking position go out only where they differ from the defaults, so a frame
+		// the editor never folded or reordered reads exactly as before, and sent back they are kept on the write.
+		$frameData = FrameData::createFromNode($style);
+		$zOrder = $frameData->zOrder ?? FrameData::DEFAULT_Z_ORDER;
 
 		return new AgentBlock(
 			type: $this->toCanonicalBlockType($type),
@@ -343,52 +425,117 @@ final class AiAssistantWorkflowTemplateConverterService
 			memberBlockIds: $memberBlockIds,
 			frameColorName: $this->readNonEmptyString($style, 'frameColorName'),
 			frameContent: $this->readNonEmptyString($style, 'frameContent'),
+			frameCollapsed: $frameData->collapsed === true ? true : null,
+			frameZOrder: $zOrder !== FrameData::DEFAULT_Z_ORDER ? $zOrder : null,
 		);
 	}
 
 	/**
-	 * Members of a frame: every non-frame block whose saved top-left position places its centre inside the
-	 * frame rectangle (ALG-03, {@see FrameGeometry::contains} - the same predicate the post-layout checker
-	 * uses, so the round-trip stays idempotent). A frame with no readable geometry degrades to no members
-	 * instead of failing (criterion 9). The frame never groups itself.
+	 * Members of every frame before the connectivity filter, keyed by frame id.
+	 *
+	 * Ownership follows the editor's rule ({@see FrameOwnership}): a collapsed frame hides its members and its
+	 * saved dimensions are the folded header, so it reports the members stored when it was folded, minus the
+	 * blocks deleted since and the blocks an earlier collapsed frame already stores; these blocks go to no other
+	 * frame. An expanded frame drawn below the nodes takes the remaining blocks lying entirely inside it, the
+	 * nested frame before its container and the lower frame in a shared area; a collapsed one still occupies its
+	 * unfolded rectangle there. A frame raised above the nodes owns nothing and reports the free blocks lying
+	 * entirely under it, so it is not dropped as empty; a collapsed one with no stored list does the same by its
+	 * unfolded rectangle. Every block therefore lands in one frame at most -
+	 * the forward membership validator rejects a block in two frames. A frame with no readable geometry degrades
+	 * to no members instead of failing (criterion 9).
 	 *
 	 * The geometric hit-test can capture blocks that are not linked to each other, which the forward
-	 * membership validator rejects as disconnected. So the result is filtered to the largest connected
+	 * membership validator rejects as disconnected. So the caller filters the result to the largest connected
 	 * component over the block graph ({@see UndirectedConnectivity}, the same criterion the validator applies),
 	 * keeping the reverse output always re-sendable. A fully connected set (an agent-built frame) is a no-op.
 	 *
+	 * @param array<int, mixed> $children
 	 * @param array<string, array{x: int, y: int, width: int, height: int}> $blockRects
-	 * @param array<string, list<string>> $memberAdjacency
-	 * @return list<string>
+	 * @return array<string, list<string>>
 	 */
-	private function computeFrameMembers(
-		array $frameNode,
-		array $blockRects,
-		string $frameId,
-		array $memberAdjacency,
-	): array
+	private function collectFrameCandidates(array $children, array $blockRects): array
 	{
-		$rect = $this->extractFrameRect($frameNode);
-		if ($rect === null)
+		$frames = [];
+		$collapsedMembers = [];
+		$nonFrameIds = [];
+		foreach (array_values($children) as $index => $child)
 		{
-			return [];
-		}
-
-		$members = [];
-		foreach ($blockRects as $blockId => $blockRect)
-		{
-			if ($blockId === $frameId)
+			if (!is_array($child))
 			{
 				continue;
 			}
 
-			if (FrameGeometry::contains($rect, $blockRect['x'], $blockRect['y'], $blockRect['width'], $blockRect['height']))
+			$id = $child[NodesToTemplate::ELEMENT_NAME] ?? null;
+			if (!is_string($id) || $id === '')
 			{
-				$members[] = $blockId;
+				continue;
+			}
+
+			if (!$this->isFrameChild($child))
+			{
+				$nonFrameIds[$id] = true;
+
+				continue;
+			}
+
+			$node = $child[self::NODE_ELEMENT];
+			$frameData = FrameData::createFromNode(is_array($node['node'] ?? null) ? $node['node'] : []);
+			$isCollapsed = $frameData->collapsed === true;
+			if ($isCollapsed)
+			{
+				$collapsedMembers[$id] = $frameData->collapsedMembers ?? [];
+			}
+
+			$rect = $this->extractFrameRect($node, $isCollapsed ? $frameData->expandedSize : null);
+			if ($rect !== null)
+			{
+				$frames[] = [
+					'id' => $id,
+					'rect' => $rect,
+					'zOrder' => $frameData->zOrder ?? FrameData::DEFAULT_Z_ORDER,
+					'index' => $index,
+				];
 			}
 		}
 
-		return UndirectedConnectivity::largestConnectedComponent($members, $memberAdjacency);
+		$owners = FrameOwnership::assign($frames, $blockRects, $collapsedMembers);
+		// A collapsed raised frame hides nothing and stores no list, so it groups the free blocks under its
+		// unfolded rectangle like an expanded raised frame; dropped as empty, it would be deleted by the next push.
+		$coverFrames = array_values(array_filter(
+			$frames,
+			static fn(array $frame): bool => ($collapsedMembers[$frame['id']] ?? []) === [],
+		));
+		$covers = FrameOwnership::assignCovers($coverFrames, $blockRects, $owners);
+
+		$candidates = [];
+		foreach ($owners + $covers as $blockId => $frameId)
+		{
+			if (!isset($collapsedMembers[$frameId]) || isset($covers[$blockId]))
+			{
+				$candidates[$frameId][] = (string)$blockId;
+			}
+		}
+
+		$claimedIds = [];
+		foreach ($collapsedMembers as $frameId => $memberIds)
+		{
+			if (isset($candidates[$frameId]))
+			{
+				continue;
+			}
+
+			$candidates[$frameId] = [];
+			foreach ($memberIds as $memberId)
+			{
+				if (isset($nonFrameIds[$memberId]) && !isset($claimedIds[$memberId]))
+				{
+					$claimedIds[$memberId] = true;
+					$candidates[$frameId][] = $memberId;
+				}
+			}
+		}
+
+		return $candidates;
 	}
 
 	/**
@@ -428,10 +575,11 @@ final class AiAssistantWorkflowTemplateConverterService
 
 	/**
 	 * Real rectangles of every non-frame block, keyed by block id (the child `Name`): the saved top-left
-	 * `Node.position` sized by the block's widget type ({@see AgentBlockGeometry::hitTestSizeForType}), so the
-	 * centre-inside membership hit-test reasons about the same block centre the forward post-layout checker
-	 * uses. The type-only size keeps the reverse projection independent of the saved port/rule counts, so the
-	 * round-trip stays idempotent. Read strictly null-safe; blocks with no readable geometry are skipped.
+	 * `Node.position` sized by the block's widget type ({@see AgentBlockGeometry::hitTestSizeForType}). That
+	 * rectangle lies within the member's full rectangle, so a frame built by the forward path around its members
+	 * contains it entirely. The type-only size keeps the reverse projection independent of the saved port/rule
+	 * counts, so the round-trip stays idempotent. Read strictly null-safe; blocks with no readable geometry are
+	 * skipped.
 	 *
 	 * @param array<int, mixed> $children
 	 * @return array<string, array{x: int, y: int, width: int, height: int}>
@@ -474,14 +622,16 @@ final class AiAssistantWorkflowTemplateConverterService
 
 	/**
 	 * Frame rectangle from the saved `Node.position`/`Node.dimensions`, strictly null-safe. Returns null when
-	 * either is missing/malformed so the caller degrades to an empty membership without failing.
+	 * either is missing/malformed so the caller degrades to an empty membership without failing. A collapsed
+	 * frame passes its unfolded size, which then replaces the saved (folded) dimensions.
 	 *
+	 * @param array{width: int, height: int}|null $size
 	 * @return array{x: int, y: int, width: int, height: int}|null
 	 */
-	private function extractFrameRect(array $frameNode): ?array
+	private function extractFrameRect(array $frameNode, ?array $size = null): ?array
 	{
 		$position = $frameNode['position'] ?? null;
-		$dimensions = $frameNode['dimensions'] ?? null;
+		$dimensions = $size ?? $frameNode['dimensions'] ?? null;
 		if (!is_array($position) || !is_array($dimensions))
 		{
 			return null;
@@ -597,20 +747,29 @@ final class AiAssistantWorkflowTemplateConverterService
 		return new Result();
 	}
 
-	private function convertPropertiesToAgentSettings(array $properties): AgentSettingCollection
+	/**
+	 * A node the unified panel serves carries the service properties of the panel (rules, condition, child
+	 * graph, filter, `NotFilled`) in its `Properties` once the panel saved it. They belong to the panel and
+	 * not to the settings of the activity: surfaced as plain settings they fail
+	 * {@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Validator\AgentSettingNameValidator}
+	 * ('name is incorrect') on a naive re-send of `template.get`. The node is recognized by the set of service
+	 * properties the provider declares for it, not by its code.
+	 */
+	private function convertPropertiesToAgentSettings(array $properties, string $type): AgentSettingCollection
 	{
 		$excluded = [
 			NodesToTemplate::PROPERTY_TITLE,
 			...self::DERIVED_SERVICE_PROPERTY_NAMES,
 			...self::EDITOR_SERVICE_PROPERTY_NAMES,
+			...$this->getPanelServicePropertyNames($type),
 		];
 
 		$settings = new AgentSettingCollection();
 
 		foreach ($properties as $name => $value)
 		{
-			// Title/EditorComment уходят агенту отдельными полями (title/description), а Return — служебный
-			// дескриптор редактора; ни то, ни другое не дублируется в общей куче настроек блока.
+			// Title/EditorComment are sent as title/description; Return is an internal editor descriptor.
+			// These properties are excluded from block settings.
 			if (in_array((string)$name, $excluded, true))
 			{
 				continue;
@@ -713,6 +872,39 @@ final class AiAssistantWorkflowTemplateConverterService
 				'multiple' => (bool)($property['Multiple'] ?? false),
 				'default' => $property['Default'] ?? null,
 			];
+		}
+
+		return $projection;
+	}
+
+	/**
+	 * The variables of the loops a complex node carries, in the shape of {@see self::buildReturnPropertiesProjection()}
+	 * plus `activityName`: they belong to the loop activity, not to the node, so a node after it addresses them as
+	 * `{=<activityName>:<id>}`. Read from the loop activity description, as the editor reads them.
+	 *
+	 * @return list<array{id: string, name: string, type: string, multiple: bool, default: mixed, activityName: string}>
+	 */
+	private function buildLoopReturnPropertiesProjection(?AgentComplexRules $rules): array
+	{
+		$projection = [];
+		foreach ($rules?->portRules ?? [] as $portRuleList)
+		{
+			foreach ($portRuleList as $rule)
+			{
+				foreach ($rule->constructions as $construction)
+				{
+					$loopName = $construction->getLoopName();
+					if ($loopName === null)
+					{
+						continue;
+					}
+
+					foreach ($this->buildReturnPropertiesProjection(LoopActivityData::ACTIVITY_TYPE, []) as $property)
+					{
+						$projection[] = [...$property, 'activityName' => $loopName];
+					}
+				}
+			}
 		}
 
 		return $projection;
@@ -854,7 +1046,55 @@ final class AiAssistantWorkflowTemplateConverterService
 			);
 		}
 
+		if ($type === ConstructionType::LOOP && $expression instanceof LoopExpressionDto)
+		{
+			return new AgentComplexConstruction(
+				AgentComplexConstruction::TYPE_LOOP,
+				$this->mapLoopExpressionToProjection($expression),
+			);
+		}
+
 		return null;
+	}
+
+	/**
+	 * Loop projection `{name?, limit?, interval, endAt?, conditions}`. `name` is the name of the loop activity,
+	 * the object nodes after it address as `{=<name>:Iteration}`; carried like `filterId` of a filter, so a re-forward
+	 * keeps it instead of generating a new one. The exit condition rows use the condition projection (DTO-03).
+	 */
+	private function mapLoopExpressionToProjection(LoopExpressionDto $expression): array
+	{
+		$projection = [];
+
+		$name = $expression->activityData['Name'] ?? null;
+		if (is_string($name) && $name !== '')
+		{
+			$projection['name'] = $name;
+		}
+
+		if ($expression->limit !== null && $expression->limit !== '')
+		{
+			$projection['limit'] = $expression->limit;
+		}
+
+		$projection['interval'] = $expression->interval;
+		if ($expression->endAt !== null && $expression->endAt !== '')
+		{
+			$projection['endAt'] = $expression->endAt;
+		}
+
+		$projection['conditions'] = array_map(
+			fn(ConstructionDto $condition): array => $this->mapConditionExpressionToProjection(
+				$condition->expression,
+				$condition->constructionType,
+			),
+			array_values(array_filter(
+				$expression->getConditionConstructions(),
+				static fn(ConstructionDto $condition): bool => $condition->expression instanceof ConditionExpressionDto,
+			)),
+		);
+
+		return $projection;
 	}
 
 	/**
@@ -998,15 +1238,44 @@ final class AiAssistantWorkflowTemplateConverterService
 		return $this->activityRegistry ??= new ActivityRegistry();
 	}
 
+	/**
+	 * Remembered per type of the node, as the provider expects of a caller asking for every node of a template
+	 * (`getServicePropertiesForActivity()` of
+	 * {@see \Bitrix\Bizproc\Internal\Service\Activity\UnifiedPanelDescriptorProvider}).
+	 *
+	 * @return list<string> Names of the service properties of the unified panel when the panel serves the node,
+	 *     an empty list otherwise.
+	 */
+	private function getPanelServicePropertyNames(string $type): array
+	{
+		if ($type === '')
+		{
+			return [];
+		}
+
+		return $this->panelServicePropertyNamesByType[$type] ??= $this->resolvePanelServicePropertyNames($type);
+	}
+
+	/** @return list<string> */
+	private function resolvePanelServicePropertyNames(string $type): array
+	{
+		$provider = BizprocContainer::instance()->getUnifiedPanelDescriptorProvider();
+		if ($provider->getServicePropertiesForActivity($type) === [])
+		{
+			return [];
+		}
+
+		return $provider->getServicePropertyNames();
+	}
+
 	private function getComplexActivityService(): ComplexActivityService
 	{
 		return $this->complexActivityService ??= BizprocContainer::instance()->getComplexActivityService();
 	}
 
 	/**
-	 * Разбирает конец связи "blockId:portId" за один проход. portId возвращается только для
-	 * нестандартных портов — дефолт (o0/i0) заменяется на null, чтобы round-trip линейных
-	 * цепочек оставался симметричным прямому пути (BC).
+	 * Parses a "blockId:portId" link endpoint in one pass. Returns null for default ports (o0/i0),
+	 * preserving compatibility with draft conversion when linear chains are converted back and forth.
 	 *
 	 * @return array{0: ?string, 1: ?string} [$blockId, $portId]
 	 */

@@ -12,7 +12,6 @@ use Bitrix\Vibecodeconnector\Internal\Integration\Main\AccessCodes;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\UserNameResolver;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\LastOpenedRepository;
-use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ViewedRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatOnDemandService;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\NewAppsCountCache;
 
@@ -22,7 +21,6 @@ final class LaunchService
 		private readonly CatalogItemRepository $repository = new CatalogItemRepository(),
 		private readonly AccessCodes $accessCodes = new AccessCodes(),
 		private readonly LastOpenedRepository $lastOpenedRepository = new LastOpenedRepository(),
-		private readonly ViewedRepository $viewedRepository = new ViewedRepository(),
 		private readonly UserNameResolver $userNameResolver = new UserNameResolver(),
 		private readonly NewAppsCountCache $newAppsCountCache = new NewAppsCountCache(),
 		private readonly AppChatOnDemandService $appChatOnDemandService = new AppChatOnDemandService(),
@@ -69,10 +67,15 @@ final class LaunchService
 		$this->markOpened($userId, (int)$item->getId());
 	}
 
-	private function markOpened(int $userId, int $catalogItemId): void
+	/**
+	 * An open never takes novelty away, but it can bring it back: an app older than the
+	 * novelty window with no recent opens becomes new again once anyone opens it. The
+	 * opener's cached count is dropped so it does not lag behind the New selection.
+	 * Every path that records an open goes through here.
+	 */
+	public function markOpened(int $userId, int $catalogItemId): void
 	{
 		$this->lastOpenedRepository->recordOpen($userId, $catalogItemId);
-		$this->viewedRepository->markViewed($userId, [$catalogItemId]);
 		$this->newAppsCountCache->forget($userId);
 	}
 

@@ -123,6 +123,7 @@ class Action
 				'id' => 'addFavorite',
 				'text' => GetMessageJS('TASKS_GRID_TASK_ROW_ACTION_ADD_TO_FAVORITES'),
 				'onclick' => 'BX.Tasks.GridActions.action("addFavorite", '.$taskId.');',
+				'dataset' => ['testid' => 'tasks-grid-row-menu-add-favorite'],
 			];
 		}
 		if ($actions['DELETE_FAVORITE'])
@@ -131,6 +132,7 @@ class Action
 				'id' => 'deleteFavorite',
 				'text' => GetMessageJS('TASKS_GRID_TASK_ROW_ACTION_REMOVE_FROM_FAVORITES'),
 				'onclick' => 'BX.Tasks.GridActions.action("deleteFavorite", '.$taskId.');',
+				'dataset' => ['testid' => 'tasks-grid-row-menu-delete-favorite'],
 			];
 		}
 		if ($actions['COMPLETE'])

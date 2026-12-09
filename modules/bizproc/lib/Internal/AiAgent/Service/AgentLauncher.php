@@ -10,6 +10,8 @@ use Bitrix\Bizproc\Internal\Service\AiAgentGrid\SystemTemplateActivationService;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\TemplateDeleteService;
 use Bitrix\Bizproc\Internal\Service\SetupTemplate\SetupTemplateService;
 use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\AiAgentRepository;
+use Bitrix\Bizproc\Public\Service\Analytics\Agents\AgentAnalyticsReporter;
 
 final class AgentLauncher
 {
@@ -66,6 +68,34 @@ final class AgentLauncher
 				{
 					$startResult->addErrors($fillResult->getErrors());
 					$this->rollbackCreatedTemplate($templateId);
+				}
+			}
+
+			if ($startResult->isSuccess())
+			{
+				try
+				{
+					$originCode = (string)(new AiAgentRepository())->getOriginSystemCode($templateId);
+
+					AgentAnalyticsReporter::get()->agentActivated(
+						$originCode === '' ? 'user' : 'system',
+						$originCode,
+						$request->userId,
+						$templateId,
+						'scenario',
+						'scenario',
+					);
+				}
+				catch (\Throwable $error)
+				{
+					try
+					{
+						\CEventLog::Log('WARNING', 'bizproc_ai_agent_activation_analytics', 'bizproc',
+							(string)$templateId, $error->getMessage());
+					}
+					catch (\Throwable)
+					{
+					}
 				}
 			}
 

@@ -64,6 +64,9 @@ if (Main\Loader::includeModule('sale'))
 		private const QUANTITY_FORMAT_STORE = 1;
 		private const QUANTITY_FORMAT_SHIPMENT = 2;
 
+		private const MISSING_STORE_QUANTITY = 'MISSING_STORE_QUANTITY';
+		private const STORE_CHECK_BATCH_SIZE = 500;
+
 		/**
 		 * @param array $products
 		 *
@@ -401,7 +404,13 @@ if (Main\Loader::includeModule('sale'))
 
 			$priceResultList = static::createProductPriceList($products, $productPriceList, $discountList);
 
-			$resultList = static::createProductResult($products, $resultData, $priceResultList, $productQuantityList);
+			$resultList = static::createProductResult(
+				$products,
+				$resultData,
+				$priceResultList,
+				$productQuantityList,
+				$catalogDataEnabled
+			);
 
 			$resultList = $resultList + $resultProductList;
 
@@ -1127,6 +1136,7 @@ if (Main\Loader::includeModule('sale'))
 			$availableItems = $this->createProductsListWithCatalogData($products);
 
 			$productStoreDataList = [];
+			$missingStoreIds = [];
 			if (Catalog\Config\State::isUsedInventoryManagement())
 			{
 				$r = $this->getProductListStores($products);
@@ -1140,10 +1150,23 @@ if (Main\Loader::includeModule('sale'))
 					unset($data);
 				}
 				unset($r);
+
+				$missingStoreIds = self::getMissingStoreIds($availableItems);
 			}
 
 			foreach ($availableItems as $productId => $productData)
 			{
+				if (!empty($missingStoreIds))
+				{
+					$productData = self::excludeMissingStores($productData, $missingStoreIds);
+					if ($productData === null)
+					{
+						$resultList[$productId] = true;
+
+						continue;
+					}
+				}
+
 				$r = static::shipProduct(
 					$productData,
 					(!empty($productStoreDataList[$productId])
@@ -1168,6 +1191,128 @@ if (Main\Loader::includeModule('sale'))
 		}
 
 		// private function
+
+		private static function isStoreReturn(array $productData): bool
+		{
+			return
+				!empty($productData['PRODUCT']['USED_STORE_INVENTORY'])
+				&& !empty($productData['STORE_DATA_LIST'])
+				&& is_array($productData['STORE_DATA_LIST'])
+				&& self::getTotalAmountFromQuantityList($productData) > 0
+			;
+		}
+
+		/**
+		 * Returns the stores of returned products that no longer exist.
+		 *
+		 * @param array $products
+		 * @return int[]
+		 */
+		private static function getMissingStoreIds(array $products): array
+		{
+			$storeIds = [];
+			foreach ($products as $productData)
+			{
+				if (!self::isStoreReturn($productData))
+				{
+					continue;
+				}
+				foreach ($productData['STORE_DATA_LIST'] as $storeList)
+				{
+					if (!is_array($storeList))
+					{
+						continue;
+					}
+					foreach (array_keys($storeList) as $storeId)
+					{
+						$storeId = (int)$storeId;
+						if ($storeId > 0)
+						{
+							$storeIds[$storeId] = $storeId;
+						}
+					}
+				}
+			}
+
+			if (empty($storeIds))
+			{
+				return [];
+			}
+
+			$existingStoreIds = [];
+			foreach (array_chunk($storeIds, self::STORE_CHECK_BATCH_SIZE) as $pageIds)
+			{
+				$iterator = Catalog\StoreTable::getList([
+					'select' => ['ID'],
+					'filter' => ['@ID' => $pageIds],
+				]);
+				while ($row = $iterator->fetch())
+				{
+					$existingStoreIds[(int)$row['ID']] = true;
+				}
+			}
+
+			return array_values(array_diff_key($storeIds, $existingStoreIds));
+		}
+
+		/**
+		 * Removes missing stores from the return of a product. Returns null if no store of the product exists.
+		 *
+		 * @param array $productData
+		 * @param int[] $missingStoreIds
+		 * @return array|null
+		 */
+		private static function excludeMissingStores(array $productData, array $missingStoreIds): ?array
+		{
+			if (!self::isStoreReturn($productData))
+			{
+				return $productData;
+			}
+
+			$missingStoreMap = array_fill_keys($missingStoreIds, true);
+			$missingQuantity = 0.0;
+			$isMissingStoreFound = false;
+			$isExistingStoreFound = false;
+			foreach ($productData['STORE_DATA_LIST'] as $index => $storeList)
+			{
+				if (!is_array($storeList))
+				{
+					continue;
+				}
+				foreach ($storeList as $storeId => $store)
+				{
+					if (!isset($missingStoreMap[(int)$storeId]))
+					{
+						$isExistingStoreFound = true;
+
+						continue;
+					}
+					$isMissingStoreFound = true;
+					$missingQuantity += abs((float)($store['QUANTITY'] ?? 0));
+					unset($productData['STORE_DATA_LIST'][$index][$storeId]);
+					if (
+						isset($productData['NEED_RESERVE_BY_STORE_LIST'][$index])
+						&& is_array($productData['NEED_RESERVE_BY_STORE_LIST'][$index])
+					)
+					{
+						unset($productData['NEED_RESERVE_BY_STORE_LIST'][$index][$storeId]);
+					}
+				}
+			}
+
+			if (!$isMissingStoreFound)
+			{
+				return $productData;
+			}
+			if (!$isExistingStoreFound)
+			{
+				return null;
+			}
+
+			$productData[self::MISSING_STORE_QUANTITY] = $missingQuantity;
+
+			return $productData;
+		}
 
 		/**
 		 * @param array $quantityList
@@ -1331,6 +1476,18 @@ if (Main\Loader::includeModule('sale'))
 			$isNeedShip = ($productQuantity < 0);
 
 			$productQuantity = abs($productQuantity);
+			if (!$isNeedShip && isset($productData[self::MISSING_STORE_QUANTITY]))
+			{
+				$productQuantity = max(0.0, $productQuantity - (float)$productData[self::MISSING_STORE_QUANTITY]);
+				if ($productQuantity <= 0)
+				{
+					$result->setData([
+						'IS_UPDATED' => false,
+					]);
+
+					return $result;
+				}
+			}
 
 			$fields = [];
 
@@ -4771,10 +4928,17 @@ if (Main\Loader::includeModule('sale'))
 		 * @param array $items
 		 * @param array $priceList
 		 * @param array $productQuantityList
+		 * @param bool $catalogDataEnabled
 		 *
 		 * @return array
 		 */
-		private static function createProductResult(array $products, array $items, array $priceList, array $productQuantityList): array
+		private static function createProductResult(
+			array $products,
+			array $items,
+			array $priceList,
+			array $productQuantityList,
+			bool $catalogDataEnabled
+		): array
 		{
 			$resultList = [];
 			foreach ($products as $productId => $productData)
@@ -4800,8 +4964,18 @@ if (Main\Loader::includeModule('sale'))
 
 				if (!empty($productData[Base::FLAT_QUANTITY_LIST]))
 				{
+					if ($catalogDataEnabled)
+					{
+						$resultList[$productId]['QUANTITY'] = 0.0;
+					}
+
 					foreach($productData[Base::FLAT_QUANTITY_LIST] as $basketCode => $quantity)
 					{
+						if ($catalogDataEnabled)
+						{
+							$resultList[$productId]['QUANTITY'] += $productQuantityList[$basketCode]['QUANTITY'];
+						}
+
 						QuantityControl::addQuantity($productId, $productQuantityList[$basketCode]['QUANTITY']);
 						QuantityControl::addAvailableQuantity($productId, $productQuantityList[$basketCode]['AVAILABLE_QUANTITY']);
 

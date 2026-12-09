@@ -73,6 +73,7 @@ class CheckListMapper
 				collapsed: (bool)($item['COLLAPSED'] ?? null) === true,
 				expanded: (bool)($item['EXPANDED'] ?? null) === true,
 				copiedId: (int)($item['COPIED_ID'] ?? 0),
+				link: $this->mapItemLink($item['LINK'] ?? null),
 			);
 		}
 
@@ -188,6 +189,19 @@ class CheckListMapper
 	private function mapActions(?array $actions): ?array
 	{
 		return Converter::toJson()->process($actions);
+	}
+
+	/**
+	 * An item with no link gets null, never an empty object.
+	 */
+	private function mapItemLink(null|array|Entity\CheckList\ItemLink $link): ?Entity\CheckList\ItemLink
+	{
+		if ($link === null)
+		{
+			return null;
+		}
+
+		return $link instanceof Entity\CheckList\ItemLink ? $link : Entity\CheckList\ItemLink::mapFromArray($link);
 	}
 
 	private function mapMembers(array $members, string $type): array

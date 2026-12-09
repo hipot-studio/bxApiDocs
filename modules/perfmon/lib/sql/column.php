@@ -9,6 +9,7 @@ class Column extends BaseObject
 	public $parent = null;
 	public $type = '';
 	public $typeAddition = '';
+	public $stored = '';
 	public $unsigned = false;
 	public $length = '';
 	public $precision = 0;
@@ -174,7 +175,7 @@ class Column extends BaseObject
 	 * @param Tokenizer $tokenizer Tokens collection.
 	 * @param Table $parent Column owner Table object.
 	 *
-	 * @return Column
+	 * @return Column|null
 	 * @throws NotSupportedException
 	 */
 	public static function create(Tokenizer $tokenizer, $parent = null)
@@ -222,7 +223,44 @@ class Column extends BaseObject
 
 			$columnDefinition .= $token->text;
 
-			if ($token->upper === 'NOT')
+			if (
+				($token->upper === 'GENERATED' && !in_array(($tokenizer->nextNotWhiteSpaceToken() ?? $token)->upper, ['BY', 'ALWAYS']))
+				|| ($token->upper === 'AS' && ($tokenizer->nextNotWhiteSpaceToken() ?? $token)->upper !== 'IDENTITY')
+			)
+			{
+				$storedLevel = $token->level;
+				while (!$tokenizer->endOfInput())
+				{
+					$column->stored .= $token->text;
+					$token = $tokenizer->nextToken();
+					$columnDefinition .= $token->text;
+					if ($token->text === '(')
+					{
+						break;
+					}
+				}
+
+				while (!$tokenizer->endOfInput())
+				{
+					$column->stored .= $token->text;
+					$token = $tokenizer->nextToken();
+					$columnDefinition .= $token->text;
+					if ($token->level === $storedLevel)
+					{
+						break;
+					}
+				}
+
+				$token = $tokenizer->nextToken();
+				$tokenizer->skipWhiteSpace();
+				$token = $tokenizer->getCurrentToken();
+				if ($token->upper !== 'STORED' && $token->upper !== 'VIRTUAL')
+				{
+					throw new NotSupportedException('VIRTUAL or STORED expected but [' . $token->text . '] found. line: ' . $token->line);
+				}
+				$columnDefinition .= ' ' . $token->text;
+			}
+			elseif ($token->upper === 'NOT')
 			{
 				$column->nullable = false;
 			}
@@ -401,7 +439,7 @@ class Column extends BaseObject
 	 */
 	public function getModifyDdl(BaseObject $target, $dbType = '')
 	{
-		/** @var $target Column */
+		/** @var Column $target */
 		switch ($dbType)
 		{
 		case 'MYSQL':
@@ -476,7 +514,7 @@ class Column extends BaseObject
 			)
 			{
 				$sql = [];
-				/** @var $index Index */
+				/** @var Index $index */
 				foreach ($this->parent->indexes->getList() as $index)
 				{
 					if (in_array($this->name, $index->columns, true))
@@ -485,6 +523,7 @@ class Column extends BaseObject
 					}
 				}
 				$sql[] = 'ALTER TABLE ' . $this->parent->name . ' ALTER COLUMN ' . $this->name . ' ' . $target->body . $nullDdl;
+				/** @var Index $index */
 				foreach ($this->parent->indexes->getList() as $index)
 				{
 					if (in_array($this->name, $index->columns, true))
@@ -505,7 +544,7 @@ class Column extends BaseObject
 			}
 			else
 			{
-				return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . "] not implemented. Change requested from [${this}->body] to [${target}->body].";
+				return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . "] not implemented. Change requested from [' . $this->body . '] to [' . $target->body . '].";
 			}
 		case 'ORACLE':
 			if (
@@ -545,10 +584,10 @@ class Column extends BaseObject
 			}
 			else
 			{
-				return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . "] not implemented. Change requested from [${this}->body] to [${target}->body].";
+				return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . "] not implemented. Change requested from [' . $this->body . '] to [' . $target->body . '].";
 			}
 		default:
-			return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . "] not implemented. Change requested from [${this}->body] to [${target}->body].";
+			return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . "] not implemented. Change requested from [' . $this->body . '] to [' . $target->body . '].";
 		}
 	}
 }

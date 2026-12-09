@@ -6,6 +6,7 @@ namespace Bitrix\Vibecodeconnector\Internal\Repository\Catalog;
 
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\ORM\Entity;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
@@ -13,6 +14,7 @@ use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Repository\Exception\PersistenceException;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\Main\UserTable;
 use Bitrix\Main\Web\Json;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemAccessType;
@@ -21,11 +23,11 @@ use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemForUserCollectio
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 use Bitrix\Vibecodeconnector\Internal\Model\Catalog\AccessTable;
 use Bitrix\Vibecodeconnector\Internal\Model\Catalog\CatalogItemTable;
+use Bitrix\Vibecodeconnector\Internal\Model\Catalog\CatalogUserTable;
 use Bitrix\Vibecodeconnector\Internal\Model\Catalog\FavoriteTable;
 use Bitrix\Vibecodeconnector\Internal\Model\Catalog\HiddenTable;
 use Bitrix\Vibecodeconnector\Internal\Model\Catalog\LastOpenedTable;
 use Bitrix\Vibecodeconnector\Internal\Model\Catalog\PinTable;
-use Bitrix\Vibecodeconnector\Internal\Model\Catalog\ViewedTable;
 use Bitrix\Vibecodeconnector\Internal\Repository\Mapper\Catalog\CatalogItemMapper;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Identity\AppIdentityHash;
 
@@ -42,6 +44,289 @@ class CatalogItemRepository
 	public function __construct(
 		private readonly CatalogItemMapper $mapper = new CatalogItemMapper(),
 	) {}
+
+	public function countDiscoveryItems(CatalogItemFilter $filter, string $query = ''): int
+	{
+		return (int)$this->buildDiscoveryQuery($filter, $query)->queryCountTotal();
+	}
+
+	public function countNewDiscoveryItems(CatalogItemFilter $filter, int $userId, DateTime $now): int
+	{
+		return (int)$this->buildDiscoveryQuery($filter, '')
+			->whereIn('ID', (new AvailabilityRepository())->newItemsQuery($userId, $now))
+			->queryCountTotal()
+		;
+	}
+
+	/** @return array<string, int> */
+	public function countDiscoveryShelves(
+		CatalogItemFilter $filter,
+		int $userId,
+		Query $departmentUserIds,
+		DateTime $now,
+	): array
+	{
+		$counts = [];
+		foreach (['department', 'new', 'popular'] as $selection)
+		{
+			$counts[$selection] = $this->countDiscoveryShelf($filter, $userId, $departmentUserIds, $now, $selection);
+		}
+
+		return $counts;
+	}
+
+	public function countDiscoveryShelf(
+		CatalogItemFilter $filter,
+		int $userId,
+		Query $departmentUserIds,
+		DateTime $now,
+		string $selection,
+	): int
+	{
+		return (int)$this->buildShelfQuery($filter, $userId, $departmentUserIds, $now, $selection)
+			->queryCountTotal();
+	}
+
+	/** @return array{items: CatalogItemForUserCollection, ranks: array<int, int>, usage: array<int, int>} */
+	public function getDiscoveryShelfPage(
+		CatalogItemFilter $filter,
+		int $userId,
+		Query $departmentUserIds,
+		DateTime $now,
+		string $selection,
+		?array $position,
+		int $limit,
+	): array
+	{
+		$rankField = match ($selection)
+		{
+			'new' => 'SHELF_AVAILABILITY.FIRST_AVAILABLE_AT',
+			'department' => 'SHELF_DEPARTMENT_COUNT',
+			default => 'SHELF_USAGE_COUNT',
+		};
+		$query = $this->buildShelfQuery($filter, $userId, $departmentUserIds, $now, $selection)
+			->setSelect([
+				'*',
+				'IS_PINNED',
+				'IS_OWNED_BY_USER',
+				'IS_LAST_OPENED',
+				'IS_HIDDEN',
+				'IS_FAVORITE',
+				'DISCOVERY_SHELF_RANK' => $rankField,
+				'DISCOVERY_USAGE_COUNT' => 'SHELF_USAGE_COUNT',
+			])
+			->setOrder([
+				$rankField => 'DESC',
+				'ID' => 'ASC',
+			])
+			->setLimit(max(1, min(201, $limit)))
+		;
+		if ($position !== null)
+		{
+			$rank = $selection === 'new' ? DateTime::createFromTimestamp($position['rank']) : $position['rank'];
+			$query->where(Query::filter()->logic('or')
+				->where($rankField, '<', $rank)
+				->where(Query::filter()->where($rankField, $rank)->where('ID', '>', $position['after'])));
+		}
+
+		$items = [];
+		$ranks = [];
+		$usage = [];
+		foreach ($query->fetchAll() as $row)
+		{
+			$id = (int)$row['ID'];
+			$rank = $row['DISCOVERY_SHELF_RANK'];
+			$ranks[$id] = $rank instanceof DateTime ? $rank->getTimestamp() : (int)$rank;
+			$usage[$id] = (int)$row['DISCOVERY_USAGE_COUNT'];
+			$items[] = $this->mapper->fromRowForUser($row);
+		}
+
+		return ['items' => new CatalogItemForUserCollection(...$items), 'ranks' => $ranks, 'usage' => $usage];
+	}
+
+	private function buildShelfQuery(
+		CatalogItemFilter $filter,
+		int $userId,
+		Query $departmentUserIds,
+		DateTime $now,
+		string $selection,
+	): Query
+	{
+		$usage = new LastOpenedRepository();
+		$departmentOpens = $usage->usageOpensQuery($now)
+			->whereIn('USER_ID', $departmentUserIds)
+		;
+		$query = $this->buildFilterQuery($filter);
+		$this->joinOpensAggregate(
+			$query,
+			'SHELF_USAGE',
+			$usage->usageOpensQuery($now),
+			$usage->usageCountField('USER_COUNT'),
+		);
+		$this->joinOpensAggregate($query, 'SHELF_DEPARTMENT', $departmentOpens, $usage->usageCountField('USER_COUNT'));
+		$query
+			->registerRuntimeField(new ExpressionField(
+				'SHELF_USAGE_COUNT',
+				'COALESCE(%s, 0)',
+				['SHELF_USAGE.USER_COUNT'],
+				['data_type' => 'integer'],
+			))
+			->registerRuntimeField(new ExpressionField(
+				'SHELF_DEPARTMENT_COUNT',
+				'COALESCE(%s, 0)',
+				['SHELF_DEPARTMENT.USER_COUNT'],
+				['data_type' => 'integer'],
+			))
+		;
+		$availability = new AvailabilityRepository();
+		$alive = $availability->aliveCondition($query, 'ID', 'CREATED_AT', $now);
+
+		if ($selection === 'department')
+		{
+			return $query->where('SHELF_DEPARTMENT_COUNT', '>=', 2)->where($alive);
+		}
+		$query->where('SHELF_DEPARTMENT_COUNT', '<', 2);
+		$newItems = $availability->newItemsQuery($userId, $now);
+		if ($selection === 'new')
+		{
+			$query->registerRuntimeField(new Reference('SHELF_AVAILABILITY', CatalogUserTable::class,
+				['=this.ID' => 'ref.CATALOG_ITEM_ID', '=ref.USER_ID' => new SqlExpression('?i', $userId)],
+				['join_type' => Join::TYPE_INNER]));
+
+			// New items are alive by definition of newItemsQuery().
+			return $query->whereIn('ID', $newItems);
+		}
+
+		return $query->where('SHELF_USAGE_COUNT', '>=', 2)->whereNotIn('ID', $newItems)->where($alive);
+	}
+
+	/**
+	 * Joins per-item open statistics as a grouped derived table, so they are computed once per query
+	 * instead of once per catalog row.
+	 */
+	private function joinOpensAggregate(Query $query, string $name, Query $opens, ExpressionField $statistic): void
+	{
+		$aggregate = $opens
+			->setSelect(['CATALOG_ITEM_ID', $statistic])
+			->setGroup(['CATALOG_ITEM_ID'])
+		;
+		$query->registerRuntimeField(new Reference(
+			$name,
+			Entity::getInstanceByQuery($aggregate),
+			['=this.ID' => 'ref.CATALOG_ITEM_ID'],
+			['join_type' => Join::TYPE_LEFT],
+		));
+	}
+
+	/** @return array{items: CatalogItemForUserCollection, positions: array<int, array>} */
+	public function getDiscoveryItems(
+		CatalogItemFilter $filter,
+		string $query,
+		?array $position,
+		int $limit,
+	): array
+	{
+		$order = (new CatalogItemSort())
+			->byPinned()->byPinnedAt()->byOwnedByUser()->byLastOpened()->byLastOpenedAt()->byCreatedAt()->byId()
+			->toArray()
+		;
+		$listQuery = $this->buildDiscoveryQuery($filter, $query)
+			->setSelect([
+				'*',
+				'IS_PINNED',
+				'IS_OWNED_BY_USER',
+				'IS_LAST_OPENED',
+				'IS_HIDDEN',
+				'IS_FAVORITE',
+				'DISCOVERY_PINNED_AT' => 'USER_PIN.PINNED_AT',
+				'DISCOVERY_OPENED_AT' => 'USER_LAST_OPENED.OPENED_AT',
+			])
+			->setOrder($order)
+			->setLimit(max(1, min(201, $limit)))
+		;
+		if ($position !== null)
+		{
+			$after = Query::filter()->logic('or');
+			$equal = Query::filter();
+			foreach ($order as $field => $direction)
+			{
+				$value = $position[$field];
+				if (is_string($value))
+				{
+					$value = new DateTime($value, 'Y-m-d H:i:s');
+				}
+				if ($value !== null)
+				{
+					$after->where((clone $equal)->where($field, $direction === 'ASC' ? '>' : '<', $value));
+					$equal->where($field, $value);
+				}
+				else
+				{
+					$equal->whereNull($field);
+				}
+			}
+			$listQuery->where($after);
+		}
+		$rows = $listQuery->exec();
+		$items = [];
+		$positions = [];
+		while ($row = $rows->fetch())
+		{
+			$items[] = $this->mapper->fromRowForUser($row);
+			$positions[(int)$row['ID']] = [
+				'IS_PINNED' => (int)$row['IS_PINNED'],
+				'USER_PIN.PINNED_AT' => $row['DISCOVERY_PINNED_AT']?->format('Y-m-d H:i:s'),
+				'IS_OWNED_BY_USER' => (int)$row['IS_OWNED_BY_USER'],
+				'IS_LAST_OPENED' => (int)$row['IS_LAST_OPENED'],
+				'USER_LAST_OPENED.OPENED_AT' => $row['DISCOVERY_OPENED_AT']?->format('Y-m-d H:i:s'),
+				'CREATED_AT' => $row['CREATED_AT']->format('Y-m-d H:i:s'),
+				'ID' => (int)$row['ID'],
+			];
+		}
+
+		return ['items' => new CatalogItemForUserCollection(...$items), 'positions' => $positions];
+	}
+
+	private function buildDiscoveryQuery(CatalogItemFilter $filter, string $search): Query
+	{
+		$query = $this->buildFilterQuery($filter);
+		if ($search === '')
+		{
+			return $query;
+		}
+
+		$pattern = '%' . strtr(mb_strtolower($search), ['\\' => '\\\\', '%' => '\\%', '_' => '\\_']) . '%';
+		$owners = UserTable::query()
+			->setSelect(['ID'])
+			->where('ACTIVE', 'Y')
+		;
+		$helper = Application::getConnection()->getSqlHelper();
+		$owners->registerRuntimeField(new ExpressionField(
+			'DISCOVERY_NAME',
+			$helper->getConcatFunction("COALESCE(%s, '')", "' '", "COALESCE(%s, '')"),
+			['NAME', 'LAST_NAME'],
+		));
+		$owners->registerRuntimeField(new ExpressionField(
+			'DISCOVERY_REVERSE_NAME',
+			$helper->getConcatFunction("COALESCE(%s, '')", "' '", "COALESCE(%s, '')"),
+			['LAST_NAME', 'NAME'],
+		));
+		$ownerCondition = Query::filter()->logic('or');
+		foreach (['NAME', 'LAST_NAME', 'SECOND_NAME', 'LOGIN', 'DISCOVERY_NAME', 'DISCOVERY_REVERSE_NAME'] as $field)
+		{
+			$ownerCondition->whereLike(Query::expr()->lower($field), $pattern);
+		}
+		$owners->where($ownerCondition);
+		$query->where(
+			Query::filter()
+				->logic('or')
+				->whereLike(Query::expr()->lower('TITLE'), $pattern)
+				->whereLike(Query::expr()->lower('DESCRIPTION'), $pattern)
+				->whereIn('OWNER_ID', $owners),
+		);
+
+		return $query;
+	}
 
 	public function getById(int $id): ?CatalogItem
 	{
@@ -187,6 +472,7 @@ class CatalogItemRepository
 	public function setLastReleaseVersion(int $catalogItemId, int $versionNumber): void
 	{
 		$result = CatalogItemTable::update($catalogItemId, ['LAST_RELEASE_VERSION' => $versionNumber]);
+		$this->forgetAppLinks();
 		if (!$result->isSuccess())
 		{
 			throw new PersistenceException(implode('; ', $result->getErrorMessages()));
@@ -216,8 +502,10 @@ class CatalogItemRepository
 			. ' WHERE ' . $helper->quote('ID') . ' = ' . $catalogItemId
 			. ' AND ' . $expected,
 		);
+		$changed = $connection->getAffectedRowsCount() > 0;
+		$this->forgetAppLinks();
 
-		if ($connection->getAffectedRowsCount() > 0)
+		if ($changed)
 		{
 			return true;
 		}
@@ -268,8 +556,10 @@ class CatalogItemRepository
 			. ' AND ' . $externalIdCondition
 			. ' AND ' . $helper->quote('DEACTIVATED_AT') . ' IS NULL',
 		);
+		$changed = $connection->getAffectedRowsCount() > 0;
+		$this->forgetAppLinks();
 
-		return $connection->getAffectedRowsCount() > 0;
+		return $changed;
 	}
 
 	public function getByAppChatId(int $chatId): ?CatalogItem
@@ -609,20 +899,9 @@ class CatalogItemRepository
 						'=ref.USER_ID' => new SqlExpression('?i', $userContextId),
 					],
 					['join_type' => Join::TYPE_LEFT],
-				)
-			);
-			$query->registerRuntimeField($this->isFavoriteExpression());
-			$query->registerRuntimeField(
-				new Reference(
-					'USER_VIEWED',
-					ViewedTable::class,
-					[
-						'=this.ID' => 'ref.CATALOG_ITEM_ID',
-						'=ref.USER_ID' => new SqlExpression('?i', $userContextId),
-					],
-					['join_type' => Join::TYPE_LEFT],
 				),
 			);
+			$query->registerRuntimeField($this->isFavoriteExpression());
 
 			$hiddenState = $filter->getHiddenState();
 			if ($hiddenState === true)
@@ -642,16 +921,6 @@ class CatalogItemRepository
 			elseif ($favoriteState === false)
 			{
 				$query->whereNull('USER_FAVORITE.FAVORITED_AT');
-			}
-
-			$notViewedByUser = $filter->getNotViewedByUser();
-			if ($notViewedByUser === true)
-			{
-				$query->where($this->notViewedCondition($filter->getViewSession()));
-			}
-			elseif ($notViewedByUser === false)
-			{
-				$query->whereNotNull('USER_VIEWED.VIEWED_AT');
 			}
 		}
 
@@ -761,6 +1030,28 @@ class CatalogItemRepository
 			$query->where('EXTERNAL_ID', $filter->getExternalId());
 		}
 
+		$appIds = $filter->getAppIds();
+		if ($appIds !== null)
+		{
+			$query
+				->where('TYPE', CatalogItemType::Application->value)
+				->whereIn('ID', $appIds)
+				->where('EXTERNAL_ID', '!=', '')
+			;
+			if (!$filter->getAppsOnCloudSlot())
+			{
+				$query->where('PAIRING_ISS', '!=', '');
+			}
+		}
+
+		if ($filter->getWithExternalApi())
+		{
+			$query
+				->whereNotNull('EXTERNAL_API_URL')
+				->where('EXTERNAL_API_URL', '!=', '')
+			;
+		}
+
 		if ($filter->getNeedsAppChatTeardown())
 		{
 			$this->whereAppChatTeardownPending($query);
@@ -782,26 +1073,6 @@ class CatalogItemRepository
 		}
 
 		return $query;
-	}
-
-	/**
-	 * Not viewed yet, plus everything marked since the given view session started.
-	 * Marking happens right after a page is served, so without the session the served
-	 * page would drop out of the New state and the next offset would skip exactly as
-	 * many apps as were shown.
-	 */
-	private function notViewedCondition(?DateTime $viewSession): ConditionTree
-	{
-		$condition = Query::filter()
-			->logic('or')
-			->whereNull('USER_VIEWED.VIEWED_AT')
-		;
-		if ($viewSession !== null)
-		{
-			$condition->where('USER_VIEWED.VIEWED_AT', '>=', $viewSession);
-		}
-
-		return $condition;
 	}
 
 	private function whereAppChatTeardownPending(Query $query): void
@@ -883,6 +1154,7 @@ class CatalogItemRepository
 			. ', ' . $pendingColumn . ' = 1'
 			. ' WHERE ' . $helper->quote('ID') . ' IN (' . implode(', ', $catalogItemIds) . ')',
 		);
+		$this->forgetAppLinks();
 	}
 
 	public function markAppChatSyncedRevision(int $catalogItemId, int $revision): void
@@ -906,6 +1178,7 @@ class CatalogItemRepository
 			. ' THEN 1 ELSE NULL END'
 			. ' WHERE ' . $helper->quote('ID') . ' = ' . $catalogItemId,
 		);
+		$this->forgetAppLinks();
 	}
 
 	public function getIdsNeedingAppChatSync(int $afterId, int $limit): array
@@ -999,14 +1272,14 @@ class CatalogItemRepository
 	 * @param int[]|null $restrictToIds
 	 * @return int[]
 	 */
-	public function getNewAppItemIds(int $userId, array $userCodes, DateTime $baseline, ?array $restrictToIds = null): array
+	public function getNewAppItemIds(int $userId, array $userCodes, ?array $restrictToIds = null): array
 	{
 		if ($restrictToIds !== null && $restrictToIds === [])
 		{
 			return [];
 		}
 
-		$query = $this->newAppItemsQuery($userId, $userCodes, $baseline)->setSelect(['ID']);
+		$query = $this->newAppItemsQuery($userId, $userCodes)->setSelect(['ID']);
 		if ($restrictToIds !== null)
 		{
 			$query->whereIn('ID', $restrictToIds);
@@ -1018,9 +1291,9 @@ class CatalogItemRepository
 	/**
 	 * @param string[] $userCodes
 	 */
-	public function getNewAppCount(int $userId, array $userCodes, DateTime $baseline): int
+	public function getNewAppCount(int $userId, array $userCodes): int
 	{
-		return (int)$this->newAppItemsQuery($userId, $userCodes, $baseline)
+		return (int)$this->newAppItemsQuery($userId, $userCodes)
 			->queryCountTotal()
 		;
 	}
@@ -1028,43 +1301,22 @@ class CatalogItemRepository
 	/**
 	 * @param string[] $userCodes
 	 */
-	private function newAppItemsQuery(int $userId, array $userCodes, DateTime $baseline): Query
+	private function newAppItemsQuery(int $userId, array $userCodes): Query
 	{
 		$filter = (new CatalogItemFilter())
 			->accessibleToUser($userId, $userCodes)
 			->type(CatalogItemType::Application)
 			->ownerUserNotId($userId)
-			->notViewedByUser(true)
 			->hiddenState(false)
 		;
 		$filter->userContext($userId);
 
-		return $this->buildFilterQuery($filter)->where($this->noveltyCondition($userCodes, $baseline));
+		return $this->buildFilterQuery($filter)->where($this->noveltyCondition($userId));
 	}
 
-	/**
-	 * "New for the user" predicate: created after the baseline, or an ACL grant
-	 * received after it. Reused by the count/id queries and by the paginated
-	 * New-state list so the criterion has a single source of truth.
-	 *
-	 * @param string[] $userCodes
-	 */
-	private function noveltyCondition(array $userCodes, DateTime $baseline): ConditionTree
+	private function noveltyCondition(int $userId): ConditionTree
 	{
-		$novelty = Query::filter()
-			->logic('or')
-			->where('CREATED_AT', '>', $baseline)
-		;
-		if ($userCodes !== [])
-		{
-			$novelty->where(
-				Query::filter()
-					->where('ACCESS_TYPE', CatalogItemAccessType::ACL->value)
-					->whereIn('ID', $this->itemIdsGrantedAfter($userCodes, $baseline)),
-			);
-		}
-
-		return $novelty;
+		return Query::filter()->whereIn('ID', (new AvailabilityRepository())->newItemsQuery($userId, new DateTime()));
 	}
 
 	/**
@@ -1076,7 +1328,6 @@ class CatalogItemRepository
 	public function getNewAppListForUser(
 		int $userId,
 		array $userCodes,
-		DateTime $baseline,
 		CatalogItemFilter $filter,
 		?CatalogItemSort $sort = null,
 		?CatalogItemPager $pager = null,
@@ -1089,7 +1340,7 @@ class CatalogItemRepository
 			$pager,
 			['*', 'IS_PINNED', 'IS_OWNED_BY_USER', 'IS_LAST_OPENED', 'IS_HIDDEN', 'IS_FAVORITE'],
 		);
-		$query->where($this->noveltyCondition($userCodes, $baseline));
+		$query->where($this->noveltyCondition($userId));
 
 		$views = [];
 		foreach ($query->fetchAll() as $row)
@@ -1098,18 +1349,6 @@ class CatalogItemRepository
 		}
 
 		return new CatalogItemForUserCollection(...$views);
-	}
-
-	/**
-	 * @param string[] $userCodes
-	 */
-	private function itemIdsGrantedAfter(array $userCodes, DateTime $baseline): Query
-	{
-		return AccessTable::query()
-			->setSelect(['CATALOG_ITEM_ID'])
-			->whereIn('ACCESS_CODE', $userCodes)
-			->where('GRANTED_AT', '>', $baseline)
-		;
 	}
 
 	/**
@@ -1136,6 +1375,7 @@ class CatalogItemRepository
 			{
 				throw new PersistenceException($e->getMessage(), previous: $e);
 			}
+			$this->forgetAppLinks();
 
 			if (!$result->isSuccess())
 			{
@@ -1156,6 +1396,7 @@ class CatalogItemRepository
 		{
 			throw new PersistenceException($e->getMessage(), previous: $e);
 		}
+		$this->forgetAppLinks();
 
 		if (!$result->isSuccess())
 		{
@@ -1249,7 +1490,9 @@ class CatalogItemRepository
 					: '(' . $column . ' IS NULL OR ' . $column . ' <> ' . $next . ')')
 				: ''),
 		);
-		if ($connection->getAffectedRowsCount() > 0)
+		$changed = $connection->getAffectedRowsCount() > 0;
+		$this->forgetAppLinks();
+		if ($changed)
 		{
 			return new CompareAndSetAppChatResult(true, true);
 		}
@@ -1326,8 +1569,10 @@ class CatalogItemRepository
 			. ' SET ' . $set
 			. ' WHERE ' . Query::buildFilterSql($entity, $filter),
 		);
+		$changed = $connection->getAffectedRowsCount() > 0;
+		$this->forgetAppLinks();
 
-		return $connection->getAffectedRowsCount() > 0;
+		return $changed;
 	}
 
 	private function readAppChatId(int $catalogItemId): int
@@ -1362,8 +1607,10 @@ class CatalogItemRepository
 			. ' WHERE ' . $helper->quote('PAIRING_ISS') . " = '" . $helper->forSql($iss) . "'"
 			. ' AND ' . $helper->quote('DEACTIVATED_AT') . ' IS NULL',
 		);
+		$count = $connection->getAffectedRowsCount();
+		$this->forgetAppLinks();
 
-		return $connection->getAffectedRowsCount();
+		return $count;
 	}
 
 	/**
@@ -1379,10 +1626,16 @@ class CatalogItemRepository
 		{
 			throw new PersistenceException($e->getMessage(), previous: $e);
 		}
+		$this->forgetAppLinks();
 
 		if (!$result->isSuccess())
 		{
 			throw new PersistenceException('Unable to delete catalog item');
 		}
+	}
+
+	private function forgetAppLinks(): void
+	{
+		(new AppLinkCache())->forgetAll();
 	}
 }

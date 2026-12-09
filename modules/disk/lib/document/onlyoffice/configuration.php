@@ -16,9 +16,15 @@ use Bitrix\Main\ModuleManager;
 
 final class Configuration
 {
+	private const DOMAIN_CHECK_DIAGNOSTICS_OPTION = 'disk_onlyoffice_domain_check_diagnostics';
+
+	private ?string $emptyTempSecretRow = null;
+
 	public const DEFAULT_MAX_FILESIZE = 104857600;
 	public const MODE_CLOUD = 2;
 	public const MODE_LOCAL = 3;
+
+	public const CLOUD_REGISTRATION_OPTIONS = ['disk_onlyoffice_b24_clientid', 'disk_onlyoffice_b24_secretkey', 'disk_onlyoffice_b24_serverhost'];
 
 	protected ?string $originalServer = null;
 	protected ?string $customServer = null;
@@ -81,12 +87,22 @@ final class Configuration
 	}
 
 	/**
+	 * Reads from the master past the option cache. The agent may write the secret in another process or on another node.
+	 *
 	 * @see \Bitrix\DocumentProxy\Controller\Registration::registerClientAction()
 	 * @return string|null
 	 */
 	public function getTempSecretForDomainVerification(): ?string
 	{
-		return Option::get(Driver::INTERNAL_MODULE_ID, 'disk_onlyoffice_temp_secret', null);
+		$row = $this->readTempSecretRowFromMaster();
+		$this->emptyTempSecretRow = match (true)
+		{
+			$row === false => 'missing',
+			(string)$row['VALUE'] === '' => 'empty',
+			default => null,
+		};
+
+		return $row === false ? null : $row['VALUE'];
 	}
 
 	public function resetTempSecretForDomainVerification(): void
@@ -100,22 +116,76 @@ final class Configuration
 	 */
 	public function resetTempSecretForDomainVerificationIfSame(string $secret): void
 	{
+		$row = $this->readTempSecretRowFromMaster();
+		if ($row !== false && hash_equals($secret, (string)$row['VALUE']))
+		{
+			$this->resetTempSecretForDomainVerification();
+		}
+	}
+
+	/**
+	 * Remembers how the last failed domain check went on the registering side: whether the temporary secret came,
+	 * when, and whether it was stored. Durations and enumerations only, never the secret.
+	 */
+	public function storeDomainCheckDiagnostics(string $operation, string $store, ?int $headerMs, int $totalMs): void
+	{
+		Option::set(Driver::INTERNAL_MODULE_ID, self::DOMAIN_CHECK_DIAGNOSTICS_OPTION, Main\Web\Json::encode([
+			'operation' => $operation, 'store' => $store, 'headerMs' => $headerMs, 'totalMs' => $totalMs, 'time' => time(),
+		]));
+	}
+
+	/**
+	 * What the portal can tell the proxy about an empty temporary secret, to find out why the domain check fails:
+	 * the state of the secret row and the outcome of the previous failed attempt.
+	 * Call it after getTempSecretForDomainVerification() returned nothing.
+	 */
+	public function describeEmptyTempSecret(): array
+	{
+		// The state seen by the very read that found no secret: a second read could already see a late one.
+		$data = $this->emptyTempSecretRow === null ? [] : ['row' => $this->emptyTempSecretRow];
+		$row = $this->readOptionRowFromMaster(self::DOMAIN_CHECK_DIAGNOSTICS_OPTION);
+		try
+		{
+			$last = $row === false || (string)$row['VALUE'] === '' ? null : Main\Web\Json::decode((string)$row['VALUE']);
+		}
+		catch (ArgumentException)
+		{
+			// A damaged note must not hide the row state.
+			$last = null;
+		}
+		if (is_array($last) && is_int($last['time'] ?? null))
+		{
+			$data['last'] = [
+				'operation' => (string)($last['operation'] ?? ''),
+				'store' => (string)($last['store'] ?? ''),
+				'headerMs' => is_int($last['headerMs'] ?? null) ? $last['headerMs'] : null,
+				'totalMs' => (int)($last['totalMs'] ?? 0),
+				'ageSec' => max(0, time() - $last['time']),
+			];
+		}
+
+		return $data;
+	}
+
+	private function readTempSecretRowFromMaster(): array|false
+	{
+		return $this->readOptionRowFromMaster('disk_onlyoffice_temp_secret');
+	}
+
+	private function readOptionRowFromMaster(string $name): array|false
+	{
 		$pool = Main\Application::getInstance()->getConnectionPool();
 		$pool->useMasterOnly(true);
 		try
 		{
-			$row = Main\Application::getConnection()->query((new Main\DB\SqlExpression(
+			return Main\Application::getConnection()->query((new Main\DB\SqlExpression(
 				'SELECT VALUE FROM b_option WHERE MODULE_ID = ?s AND NAME = ?s',
-				Driver::INTERNAL_MODULE_ID, 'disk_onlyoffice_temp_secret',
+				Driver::INTERNAL_MODULE_ID, $name,
 			))->compile())->fetch();
 		}
 		finally
 		{
 			$pool->useMasterOnly(false);
-		}
-		if ($row !== false && hash_equals($secret, (string)$row['VALUE']))
-		{
-			$this->resetTempSecretForDomainVerification();
 		}
 	}
 
@@ -172,20 +242,98 @@ final class Configuration
 	/**
 	 * @return null|array{clientId: string, secretKey: string, serverHost: string}
 	 */
-	public function getStoredCloudRegistrationData(): ?array
+	public function getStoredCloudRegistrationData(bool $fresh = false): ?array
 	{
-		$data = array_filter([
-			'clientId' => Option::get(Driver::INTERNAL_MODULE_ID, 'disk_onlyoffice_b24_clientId'),
-			'secretKey' => Option::get(Driver::INTERNAL_MODULE_ID, 'disk_onlyoffice_b24_secretKey'),
-			'serverHost' => Option::get(Driver::INTERNAL_MODULE_ID, 'disk_onlyoffice_b24_serverHost'),
-		]);
-
-		if (count($data) === 3)
+		$fields = ['clientId', 'secretKey', 'serverHost'];
+		$values = $fresh ? $this->readCloudRegistrationOptions() : [];
+		$data = [];
+		foreach ($fields as $field)
 		{
-			return $data;
+			$name = 'disk_onlyoffice_b24_' . $field;
+			$value = $fresh ? ($values[strtolower($name)] ?? null) : Option::get(Driver::INTERNAL_MODULE_ID, $name);
+			if (!is_string($value) || trim($value) === '')
+			{
+				return null;
+			}
+			$data[$field] = $value;
 		}
 
-		return null;
+		return $data;
+	}
+
+	/** Returns primary registration metadata, including a partial installation, without exposing the secret. */
+	public function getStoredCloudRegistrationHints(): array
+	{
+		$values = $this->readCloudRegistrationOptions();
+		$clientId = $values['disk_onlyoffice_b24_clientid'] ?? '';
+		$serverHost = $values['disk_onlyoffice_b24_serverhost'] ?? '';
+		$secret = $values['disk_onlyoffice_b24_secretkey'] ?? '';
+		$hasSecret = trim($secret) !== '';
+
+		return [
+			'clientId' => trim($clientId) !== '' ? $clientId : null,
+			'serverHost' => trim($serverHost) !== '' ? $serverHost : null,
+			'secretIdentity' => $hasSecret ? hash('sha256', $secret) : null,
+			'complete' => trim($clientId) !== '' && trim($serverHost) !== '' && $hasSecret,
+		];
+	}
+
+	/** Keys rows by lowercase option name; the row already stored in lowercase wins over a legacy spelling. */
+	private static function mapOptionRowsByLowercaseName(array $rows): array
+	{
+		$values = [];
+		foreach ($rows as $row)
+		{
+			$name = strtolower((string)$row['NAME']);
+			if (!array_key_exists($name, $values) || $row['NAME'] === $name)
+			{
+				$values[$name] = $row['VALUE'];
+			}
+		}
+
+		return $values;
+	}
+
+	private function readCloudRegistrationOptions(): array
+	{
+		$pool = Main\Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$connection = Main\Application::getConnection();
+			$names = self::CLOUD_REGISTRATION_OPTIONS;
+			// Portals registered before the kernel started lowercasing option names keep rows like disk_onlyoffice_b24_clientId.
+			$query = new Main\DB\SqlExpression('SELECT NAME, VALUE FROM b_option WHERE MODULE_ID = ?s AND LOWER(NAME) IN (?@)',
+				Driver::INTERNAL_MODULE_ID, $names);
+			$values = self::mapOptionRowsByLowercaseName($connection->query($query->compile())->fetchAll());
+			$site = Main\Application::getInstance()->getContext()?->getSite();
+			if ($site)
+			{
+				// Site rows keep the exact match: hasStoredSiteConnection() finds a site registration the same way.
+				$query = new Main\DB\SqlExpression(
+					'SELECT NAME, VALUE FROM b_option_site WHERE MODULE_ID = ?s AND SITE_ID = ?s AND NAME IN (?@)',
+					Driver::INTERNAL_MODULE_ID, $site, $names,
+				);
+				try
+				{
+					$values = array_replace($values,
+						self::mapOptionRowsByLowercaseName($connection->query($query->compile())->fetchAll()));
+				}
+				catch (Main\DB\SqlQueryException $exception)
+				{
+					if ($connection->isTableExists('b_option_site'))
+					{
+						throw $exception;
+					}
+				}
+			}
+
+			return $values;
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
 	}
 
 	public function getServer(bool $original = false): ?string

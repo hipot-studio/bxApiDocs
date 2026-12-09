@@ -90,14 +90,13 @@ class CBPIfElseBranchActivity extends CBPSequenceActivity
 		$arErrors = [];
 
 		$runtime = CBPRuntime::GetRuntime();
-		$arActivities = $runtime->SearchActivitiesByType("condition");
+		$propertyCodes = is_array($arTestProperties) ? array_keys($arTestProperties) : [];
+		$arActivities = $runtime->searchConditionActivities($propertyCodes);
 
 		foreach ($arTestProperties as $key => $value)
 		{
-			if (array_key_exists(mb_strtolower($key), $arActivities))
+			if (array_key_exists(mb_strtolower($key), $arActivities) && $runtime->IncludeActivityFile($key))
 			{
-				$runtime->IncludeActivityFile($key);
-
 				$arErrors = array_merge(
 					CBPActivityCondition::CallStaticMethod(
 						$key,

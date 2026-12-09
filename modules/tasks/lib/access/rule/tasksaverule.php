@@ -139,7 +139,6 @@ class TaskSaveRule extends AbstractRule
 		// user can change director (if director has been changed)
 		if (
 			$this->changedDirector()
-			&& !in_array($this->user->getUserId(), $this->newTask->getMembers(RoleDictionary::ROLE_RESPONSIBLE))
 			&& !$this->controller->check(ActionDictionary::ACTION_TASK_CHANGE_DIRECTOR, $task, $params)
 		)
 		{
@@ -275,34 +274,23 @@ class TaskSaveRule extends AbstractRule
 			return false;
 		}
 
+		if ($this->oldTask->getId())
+		{
+			$oldDirectors = $this->oldTask->getMembers(RoleDictionary::ROLE_DIRECTOR);
+
+			return empty($oldDirectors) || $directors[0] !== $oldDirectors[0];
+		}
+
 		if ($directors[0] === $this->user->getUserId())
 		{
 			return false;
 		}
 
-		$responsibles = $this->newTask->getMembers(RoleDictionary::ROLE_RESPONSIBLE);
-
-		// new task
-		if (
-			!$this->oldTask->getId()
-			&& count($responsibles) === 1
-			&& $responsibles[0] === $this->user->getUserId()
-		)
-		{
-			return false;
-		}
-
-		// director hasn't changed
-		if (
-			$this->oldTask->getId()
-			&& !empty($this->oldTask->getMembers(RoleDictionary::ROLE_DIRECTOR))
-			&& $directors[0] === $this->oldTask->getMembers(RoleDictionary::ROLE_DIRECTOR)[0]
-		)
-		{
-			return false;
-		}
-
-		return true;
+		return !in_array(
+			$this->user->getUserId(),
+			$this->newTask->getMembers(RoleDictionary::ROLE_RESPONSIBLE),
+			true,
+		);
 	}
 
 	private function canUpdateTask()

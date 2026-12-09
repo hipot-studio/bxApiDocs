@@ -592,7 +592,12 @@ class Uri implements \JsonSerializable, UriInterface
 
 			if ($port !== null)
 			{
-				if (($this->scheme == 'http' && $port != 80) || ($this->scheme == 'https' && $port != 443))
+				static $standardPorts = [
+					'http' => 80,
+					'https' => 443,
+					'ftp' => 21,
+				];
+				if ($port !== ($standardPorts[$this->getScheme()] ?? null))
 				{
 					$authority .= ':' . $port;
 				}
@@ -624,7 +629,7 @@ class Uri implements \JsonSerializable, UriInterface
 	public function withScheme(string $scheme): UriInterface
 	{
 		$new = clone $this;
-		$new->scheme = $scheme;
+		$new->scheme = strtolower($scheme);
 
 		return $new;
 	}

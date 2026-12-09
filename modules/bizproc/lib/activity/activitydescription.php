@@ -15,6 +15,7 @@ final class ActivityDescription implements \JsonSerializable
 	private string $name;
 	private string $description;
 	private string $aiDescription;
+	private string $nodeDescription = '';
 	private array $type;
 	private ?string $class = null;
 	private ?string $jsClass = null;
@@ -39,6 +40,7 @@ final class ActivityDescription implements \JsonSerializable
 	private ?string $presetId = null;
 	private bool $excluded = false;
 	private bool $deprecated = false;
+	private bool $nodeFailureReporter = false;
 	private bool $aiAutoDescriptionAllowed = true;
 	private array $rawData = [];
 
@@ -62,6 +64,18 @@ final class ActivityDescription implements \JsonSerializable
 	public function getDescription(): string
 	{
 		return $this->description;
+	}
+
+	public function setNodeDescription(string $nodeDescription): self
+	{
+		$this->nodeDescription = $nodeDescription;
+
+		return $this;
+	}
+
+	public function getNodeDescription(): string
+	{
+		return $this->nodeDescription !== '' ? $this->nodeDescription : $this->getDescription();
 	}
 
 	public function getType(): array
@@ -376,6 +390,7 @@ final class ActivityDescription implements \JsonSerializable
 		if (!empty($preset['DESCRIPTION']))
 		{
 			$data['DESCRIPTION'] = $preset['DESCRIPTION'];
+			unset($data['NODE_DESCRIPTION']);
 		}
 
 		if (!empty($preset['PROPERTIES']))
@@ -433,6 +448,22 @@ final class ActivityDescription implements \JsonSerializable
 	public function getDeprecated(): bool
 	{
 		return $this->deprecated;
+	}
+
+	/**
+	 * Marks a node implementing {@see \Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter}, so its
+	 * failure field can be built from the description without including the activity class.
+	 */
+	public function setNodeFailureReporter(bool $value = true): self
+	{
+		$this->nodeFailureReporter = $value;
+
+		return $this;
+	}
+
+	public function isNodeFailureReporter(): bool
+	{
+		return $this->nodeFailureReporter;
 	}
 
 	public function set(string $key, mixed $value): self
@@ -493,6 +524,9 @@ final class ActivityDescription implements \JsonSerializable
 			case 'DEPRECATED':
 				$this->setDeprecated($value);
 				break;
+			case 'NODE_FAILURE_REPORTER':
+				$this->setNodeFailureReporter((bool)$value);
+				break;
 			case 'FILTER':
 				$this->setFilter($value);
 				break;
@@ -517,6 +551,9 @@ final class ActivityDescription implements \JsonSerializable
 			case 'AI_AUTO_DESCRIPTION':
 				$this->setAiAutoDescription($value);
 				break;
+			case 'NODE_DESCRIPTION':
+				$this->setNodeDescription((string)$value);
+				break;
 			default:
 				$this->rawData[$key] = $value;
 		}
@@ -531,6 +568,7 @@ final class ActivityDescription implements \JsonSerializable
 			'NAME' => $this->getName(),
 			'DESCRIPTION' => $this->getDescription(),
 			'AI_DESCRIPTION' => $this->getAiDescription(),
+			'NODE_DESCRIPTION' => $this->nodeDescription,
 			'TYPE' => $this->getType(),
 			'CLASS' => $this->getClass(),
 			'JSCLASS' => $this->getJsClass(),
@@ -548,6 +586,7 @@ final class ActivityDescription implements \JsonSerializable
 			'ROBOT_SETTINGS' => $this->getRobotSettings(),
 			'EXCLUDED' => $this->getExcluded(),
 			'DEPRECATED' => $this->getDeprecated(),
+			'NODE_FAILURE_REPORTER' => $this->isNodeFailureReporter(),
 			'FILTER' => $this->getFilter(),
 			'NODE_ACTION_SETTINGS' => $this->getNodeActionSettings(),
 			'COMPLEX_ACTIVITY_SETTINGS' => $this->getComplexActivitySettings(),
@@ -593,7 +632,7 @@ final class ActivityDescription implements \JsonSerializable
 
 		foreach ($activity as $key => $value)
 		{
-			if (!empty($value))
+			if ($key === 'SIDE_EFFECT' || !empty($value))
 			{
 				$instance->set($key, $value);
 			}
@@ -698,6 +737,11 @@ final class ActivityDescription implements \JsonSerializable
 			$description['DEPRECATED'] = $this->getDeprecated();
 		}
 
+		if ($this->isNodeFailureReporter())
+		{
+			$description['NODE_FAILURE_REPORTER'] = true;
+		}
+
 		if ($this->getPresets())
 		{
 			$description['PRESETS'] = $this->getPresets();
@@ -726,6 +770,11 @@ final class ActivityDescription implements \JsonSerializable
 		if ($this->getAiDescription())
 		{
 			$description['AI_DESCRIPTION'] = $this->getAiDescription();
+		}
+
+		if ($this->nodeDescription !== '')
+		{
+			$description['NODE_DESCRIPTION'] = $this->nodeDescription;
 		}
 
 		if (!$this->isAiAutoDescriptionAllowed())

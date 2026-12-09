@@ -25,7 +25,7 @@ use Bitrix\UI\AccessRights\V2\Options\RightSection\RightItem;
 /**
  * ui.accessrights.v2 provider for the bizproc template ACL matrix. Pure UI layer: it never
  * persists (the write path is {@see \Bitrix\Bizproc\Public\Command\SaveRolePermissionsCommand}); it only
- * exposes the single template entity with its five rights and the roles with their matrix and access codes.
+ * exposes the template and workflow categories and the roles with their matrix and access codes.
  *
  * Template variables are loaded only for the display path; the save/decode path does not query templates.
  *
@@ -36,6 +36,8 @@ use Bitrix\UI\AccessRights\V2\Options\RightSection\RightItem;
 final class AccessRightsProvider implements Provider
 {
 	public const ENTITY_ID = 'bizproc-template';
+	public const WORKFLOW_ENTITY_ID = 'bizproc-workflow';
+	public const AI_AGENT_ENTITY_ID = 'bizproc-ai-agent';
 
 	private ?array $entities = null;
 	private ?array $variablesMap = null;
@@ -66,19 +68,38 @@ final class AccessRightsProvider implements Provider
 				$this->getAllSelectableByPermission(),
 				$this->hasVariablesSource(),
 			),
+			new Template(
+				$this->getVariablesMap(),
+				$this->getAllSelectableByPermission(),
+				$this->hasManualStartVariablesSource(),
+				self::WORKFLOW_ENTITY_ID,
+			),
+			new Template(
+				$this->getVariablesMap(),
+				$this->getAllSelectableByPermission(),
+				false,
+				self::AI_AGENT_ENTITY_ID,
+				[PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH => $this->hasVariablesSource()],
+			),
 		];
 
 		return $this->entities;
 	}
 
+	public static function getEntityIdByPermissionId(int $permissionId): string
+	{
+		if ($permissionId === PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH)
+		{
+			return self::AI_AGENT_ENTITY_ID;
+		}
+
+		return PermissionDictionary::isManualStartScoped($permissionId)
+			? self::WORKFLOW_ENTITY_ID
+			: self::ENTITY_ID;
+	}
+
 	/**
 	 * The matrix cell of every role, with one value withheld whenever the page has no element for it: the
-	 * "own templates" sentinel gets an element of its own only in the source mode of the page and only while
-	 * the portal switch of the value is on {@see self::ownTemplatesVariables()}. In the static mode the client
-	 * collapses the pick into "all" by the number of variables, and a value it can neither show nor deselect
-	 * still counts towards that number, so leaving it in would hand the role every future template one pick
-	 * early; with the switch off the client has no element to sign the value with and captions the cell as an
-	 * unrecognized template. Withheld from the page, not from the matrix: the granted value keeps acting, and
 	 * a save from that page carries it over instead of deleting it
 	 * ({@see \Bitrix\Bizproc\Internal\Service\RolePermissionService::withUnexpressedValues()}) - the two halves
 	 * read the same pair of switches and have to keep reading it together.
@@ -101,7 +122,6 @@ final class AccessRightsProvider implements Provider
 		$touchable = array_fill_keys($roleIds, true);
 		$permissionsByRole = $snapshot['permissionsByRole'];
 		$accessCodesByRole = Container::getAccessRepository()->getAccessCodesByRoleIds($roleIds);
-		$withholdOwnValue = !$this->isOwnSentinelExpressible();
 
 		$models = [];
 		foreach ($snapshot['roles'] as $role)
@@ -121,13 +141,20 @@ final class AccessRightsProvider implements Provider
 
 			foreach ($permissionsByRole[$roleId] ?? [] as $permission)
 			{
-				if ($withholdOwnValue && (int)$permission['value'] === PermissionDictionary::VALUE_VARIATION_OWN)
+				if (
+					(int)$permission['value'] === PermissionDictionary::VALUE_VARIATION_OWN
+					&& !$this->offersOwnTemplates((int)$permission['id'])
+				)
 				{
 					continue;
 				}
 
 				$model->addAccessRightModel(
-					new RightModel(self::ENTITY_ID, (string)$permission['id'], $permission['value']),
+					new RightModel(
+						self::getEntityIdByPermissionId((int)$permission['id']),
+						(string)$permission['id'],
+						$permission['value'],
+					),
 				);
 			}
 
@@ -235,14 +262,26 @@ final class AccessRightsProvider implements Provider
 			? $this->collectVariablesFromMatrix()
 			: $this->allNodesTemplatesByPermission()
 		;
+		if ($this->hasManualStartVariablesSource())
+		{
+			foreach ([
+				PermissionDictionary::VALUE_VARIATION_DOCUMENT_READ,
+				PermissionDictionary::VALUE_VARIATION_DOCUMENT_WRITE,
+			] as $value)
+			{
+				$this->variablesMap[PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START][] = [
+					'id' => $value,
+					'title' => AccessTemplateProvider::makeDocumentModeTitle($value),
+				];
+			}
+		}
 
 		return $this->variablesMap;
 	}
 
 	/**
 	 * The ids come from the values of the multivariables rights, the threshold cuts every right down to
-	 * its first ITEMS_LIMIT ids, and one indexed query loads the titles of what is left. One query for every
-	 * right and every role, never one per cell.
+	 * its first ITEMS_LIMIT ids. Titles are loaded once per distinct permission scope, never once per cell.
 	 *
 	 * The threshold runs before the query on purpose. Its cost then depends on the shown ids alone
 	 * (ITEMS_LIMIT per right), not on how many templates the portal granted by name. And a single query keeps
@@ -254,8 +293,11 @@ final class AccessRightsProvider implements Provider
 	private function collectVariablesFromMatrix(): array
 	{
 		// A right with no granted value keeps its key with the sentinel alone (or an empty list once the portal
-		// switch is off): the client tells that state apart from "no source given".
-		$variables = array_fill_keys($this->getMultivariablesPermissionIds(), $this->ownTemplatesVariables());
+		$variables = [];
+		foreach ($this->getMultivariablesPermissionIds() as $permissionId)
+		{
+			$variables[$permissionId] = $this->ownTemplatesVariables($permissionId);
+		}
 
 		$idsByPermission = [];
 		foreach ($this->loadRolePermissions()['permissionsByRole'] as $cells)
@@ -281,7 +323,6 @@ final class AccessRightsProvider implements Provider
 		}
 
 		$shownIdsByPermission = [];
-		$shownIds = [];
 		foreach ($idsByPermission as $permissionId => $idSet)
 		{
 			$ids = array_keys($idSet);
@@ -291,19 +332,19 @@ final class AccessRightsProvider implements Provider
 			// hundreds of unresolvable ids would otherwise bring the payload back to what it was.
 			$shown = array_slice($ids, 0, AccessTemplateProvider::ITEMS_LIMIT);
 			$shownIdsByPermission[$permissionId] = $shown;
-			$shownIds += array_fill_keys($shown, true);
 		}
 
-		if (!$shownIds)
+		if (!$shownIdsByPermission)
 		{
 			return $variables;
 		}
 
-		$titles = $this->selectTemplateTitles(array_keys($shownIds));
+		$titlesByPermission = $this->selectTemplateTitlesByPermission($shownIdsByPermission);
 		$withPostfix = $this->isTemplateAdmin();
 
 		foreach ($shownIdsByPermission as $permissionId => $ids)
 		{
+			$titles = $titlesByPermission[$permissionId];
 			foreach ($ids as $id)
 			{
 				if (isset($titles[$id]))
@@ -321,57 +362,92 @@ final class AccessRightsProvider implements Provider
 		return $variables;
 	}
 
-	/**
-	 * The "own templates" option every multivariables right opens with, or nothing while the portal switch is
-	 * off. It is a scope value and no template, so it is built here instead of coming out of the matrix cells:
-	 * that keeps it out of the ITEMS_LIMIT threshold and out of the title query, and it is offered on a right
-	 * nobody was granted it on yet.
-	 *
-	 * Only the source mode has it. With the static list the client collapses the pick into "all" by the number
-	 * of variables, and an extra element would break that collapsing in both directions; the cells follow the
-	 * same pair of switches, so the value cannot be left counting where the element is missing
-	 * {@see self::loadUserGroupModels()}.
-	 *
-	 * @return array<int, array{id: int, title: string}>
-	 */
-	private function ownTemplatesVariables(): array
+	private function offersOwnTemplates(int $permissionId): bool
 	{
-		// The same answer the cells obey, and not the switch alone: inside this branch the two are one and the
-		// same reading, and under the answer of another render they have to stay one.
-		if (!$this->isOwnSentinelExpressible())
-		{
-			return [];
-		}
+		return PermissionDictionary::admitsOwnScope($permissionId) && $this->isOwnSentinelExpressible();
+	}
 
-		return [[
-			'id' => PermissionDictionary::VALUE_VARIATION_OWN,
-			// one caption in both places: the same phrase names the item of the scope dialog
-			'title' => AccessTemplateProvider::makeOwnTemplatesTitle(),
-		]];
+	/** @return array<int, array{id: int, title: string}> */
+	private function ownTemplatesVariables(int $permissionId): array
+	{
+		return $this->offersOwnTemplates($permissionId)
+			? [[
+				'id' => PermissionDictionary::VALUE_VARIATION_OWN,
+				'title' => AccessTemplateProvider::makeOwnTemplatesTitle(),
+			]]
+			: [];
 	}
 
 	/**
-	 * Every Nodes template of the portal in every multivariables right: the behaviour before the lazy scope,
-	 * kept as the branch of the static mode.
-	 *
 	 * @return array<int, array<int, array{id: int, title: string}>>
 	 */
 	private function allNodesTemplatesByPermission(): array
 	{
+		$scopes = [];
+		$variables = [];
+		foreach ($this->getMultivariablesPermissionIds() as $permissionId)
+		{
+			$scopeId = $this->templateScopeId($permissionId);
+			$scopes[$scopeId] ??= $this->selectScopeTemplates($permissionId);
+			$variables[$permissionId] = [
+				...$this->ownTemplatesVariables($permissionId),
+				...$scopes[$scopeId],
+			];
+		}
+
+		return $variables;
+	}
+
+	private function templateScopeId(int $permissionId): int
+	{
+		return PermissionDictionary::isManualStartScoped($permissionId)
+			|| $permissionId === PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH
+			? $permissionId
+			: 0;
+	}
+
+	/** @return array<int, array<int, string>> */
+	private function selectTemplateTitlesByPermission(array $idsByPermission): array
+	{
+		$idsByScope = [];
+		$permissionByScope = [];
+		foreach ($idsByPermission as $permissionId => $ids)
+		{
+			$scopeId = $this->templateScopeId($permissionId);
+			$idsByScope[$scopeId] ??= [];
+			$idsByScope[$scopeId] += array_fill_keys($ids, true);
+			$permissionByScope[$scopeId] = $permissionId;
+		}
+
+		$titlesByScope = [];
+		foreach ($idsByScope as $scopeId => $ids)
+		{
+			$titlesByScope[$scopeId] = $this->selectTemplateTitles(array_keys($ids), $permissionByScope[$scopeId]);
+		}
+
+		$result = [];
+		foreach ($idsByPermission as $permissionId => $ids)
+		{
+			$result[$permissionId] = $titlesByScope[$this->templateScopeId($permissionId)];
+		}
+
+		return $result;
+	}
+
+	private function selectScopeTemplates(int $permissionId): array
+	{
 		$rows =
-			AccessTemplateProvider::makeScopeQuery()
+			AccessTemplateProvider::makeScopeQueryForPermission($permissionId)
 				->setSelect(['ID', 'NAME'])
 				->setOrder(['ID' => 'ASC'])
 				->exec()
 				->fetchAll()
 		;
 
-		$templates = array_map(
+		return array_map(
 			static fn (array $row): array => ['id' => (int)$row['ID'], 'title' => (string)$row['NAME']],
 			$rows,
 		);
-
-		return array_fill_keys($this->getMultivariablesPermissionIds(), $templates);
 	}
 
 	/**
@@ -381,7 +457,7 @@ final class AccessRightsProvider implements Provider
 	 * @param int[] $ids
 	 * @return array<int, string> template id => name
 	 */
-	private function selectTemplateTitles(array $ids): array
+	private function selectTemplateTitles(array $ids, int $permissionId): array
 	{
 		if (!$ids)
 		{
@@ -389,7 +465,7 @@ final class AccessRightsProvider implements Provider
 		}
 
 		$rows =
-			AccessTemplateProvider::makeScopeQuery()
+			AccessTemplateProvider::makeScopeQueryForPermission($permissionId)
 				->setSelect(['ID', 'NAME'])
 				->whereIn('ID', $ids)
 				->exec()
@@ -443,6 +519,12 @@ final class AccessRightsProvider implements Provider
 	private function hasVariablesSource(): bool
 	{
 		return $this->withVariables && $this->isLazyTemplatesUsable();
+	}
+
+	private function hasManualStartVariablesSource(): bool
+	{
+		return $this->withVariables
+			&& LazyTemplatesOption::isContractAvailable($this->uiValueSourceClass, $this->uiRightItemClass);
 	}
 
 	/**

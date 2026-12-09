@@ -1297,10 +1297,27 @@ class CatalogProductDetailsComponent
 
 							if ($this->copyProduct)
 							{
-								$field = $this->prepareFileValuesForCopy($field, $this->getPropertySavedValues($index));
+								$field = $this->prepareFileValuesForCopy(
+									$field,
+									$this->getPropertySavedValues($index),
+									$this->getFileDescriptions($this->copyProduct, $index),
+								);
 							}
 
 							unset($fields[$name . '_tile_widget']);
+						}
+						else
+						{
+							$savedValues = $this->getPropertySavedValues($index);
+							$field = $this->filterEditorFilePropertyValues($field, $savedValues);
+							if ($this->copyProduct)
+							{
+								$field = $this->prepareFileValuesForCopy(
+									$field,
+									$savedValues,
+									$this->getFileDescriptions($this->copyProduct, $index),
+								);
+							}
 						}
 					}
 
@@ -1439,9 +1456,11 @@ class CatalogProductDetailsComponent
 			}
 			if ($this->copyProduct)
 			{
+				$copySku = $copySkuId ? $this->copyProduct->getSkuCollection()->findById((int)$copySkuId) : $entity;
 				$field = $this->prepareFileValuesForCopy(
 					$field,
 					$this->getSkuPropertySavedValues($entity, $index, $copySkuId),
+					$this->getFileDescriptions($copySku, $index),
 				);
 			}
 		}
@@ -1449,21 +1468,26 @@ class CatalogProductDetailsComponent
 		return $field;
 	}
 
-	private function prepareFileValuesForCopy(array $values, array $savedValues): array
+	private function prepareFileValuesForCopy(array $values, array $savedValues, array $descriptions = []): array
 	{
 		$preparedValues = [];
 		foreach ($values as $value)
 		{
 			if (in_array($value, $savedValues))
 			{
+				$description = is_scalar($value) ? ($descriptions[(int)$value] ?? null) : null;
 				$fileArray = CIBlock::makeFileArray(
 					$value,
 					false,
-					null,
+					$description,
 					['allow_file_id' => true]
 				);
 				$fileArray['COPY_FILE'] = 'Y';
-				$preparedValues[] = $fileArray;
+				$preparedValues[] =
+					$description === null
+						? $fileArray
+						: ['VALUE' => $fileArray, 'DESCRIPTION' => $description]
+				;
 			}
 			else
 			{
@@ -1472,6 +1496,190 @@ class CatalogProductDetailsComponent
 		}
 
 		return $preparedValues;
+	}
+
+	/**
+	 * Returns the descriptions of the saved files of the property, indexed by file id.
+	 */
+	private function getFileDescriptions(?BaseIblockElementEntity $entity, string $index): array
+	{
+		if ($entity === null)
+		{
+			return [];
+		}
+
+		$propertyCollection = $entity->getPropertyCollection();
+		$property =
+			$index === BaseForm::MORE_PHOTO
+				? $propertyCollection->findByCode($index)
+				: $propertyCollection->findById((int)$index)
+		;
+		if ($property === null || $property->getPropertyType() !== PropertyTable::TYPE_FILE)
+		{
+			return [];
+		}
+
+		$descriptions = [];
+		foreach ($property->getPropertyValueCollection() as $propertyValue)
+		{
+			$fileId = (int)$propertyValue->getValue();
+			$description = $propertyValue->getDescription();
+			if ($fileId > 0 && $description !== null && $description !== '')
+			{
+				$descriptions[$fileId] = (string)$description;
+			}
+		}
+
+		return $descriptions;
+	}
+
+	/**
+	 * Keeps uploaded files and only those file ids that are already saved in the property.
+	 */
+	private function filterEditorFilePropertyValues(mixed $field, array $savedValues): array
+	{
+		if (
+			!is_array($field)
+			|| array_key_exists('tmp_name', $field)
+			|| array_key_exists('VALUE', $field)
+		)
+		{
+			$field = [$field];
+		}
+
+		$filteredValues = [];
+		foreach ($field as $value)
+		{
+			$fileId = $value;
+			if (is_array($value))
+			{
+				if (!array_key_exists('VALUE', $value))
+				{
+					$value = $this->prepareUploadedFileArray($value);
+					if ($value !== null)
+					{
+						$filteredValues[] = $value;
+					}
+
+					continue;
+				}
+				if (is_array($value['VALUE']))
+				{
+					$value['VALUE'] = $this->prepareUploadedFileArray($value['VALUE']);
+					if ($value['VALUE'] !== null)
+					{
+						$filteredValues[] = $value;
+					}
+
+					continue;
+				}
+				$fileId = $value['VALUE'];
+			}
+
+			if (is_numeric($fileId) && in_array($fileId, $savedValues))
+			{
+				$filteredValues[] = $value;
+			}
+		}
+
+		return $filteredValues;
+	}
+
+	/**
+	 * Keeps an uploaded file or a file id only: a path or url in VALUE would take a file from another place.
+	 */
+	private function prepareFileArrayValue(array $value): ?array
+	{
+		if (!array_key_exists('VALUE', $value))
+		{
+			return $this->prepareUploadedFileArray($value);
+		}
+
+		if (is_array($value['VALUE']))
+		{
+			$value['VALUE'] = $this->prepareUploadedFileArray($value['VALUE']);
+
+			return $value['VALUE'] === null ? null : $value;
+		}
+
+		return is_numeric($value['VALUE']) ? $value : null;
+	}
+
+	/**
+	 * Keeps a file uploaded in this request only: its tmp_name is an uploaded or temporary file,
+	 * and it can neither delete a file (del, old_file) nor take a file from another place.
+	 */
+	private function prepareUploadedFileArray(array $file): ?array
+	{
+		if (isset($file['del']) && $file['del'] !== '')
+		{
+			return null;
+		}
+		unset($file['old_file']);
+
+		$tmpName = $file['tmp_name'] ?? null;
+		if (!is_string($tmpName) || $tmpName === '')
+		{
+			return null;
+		}
+
+		$file = CIBlock::makeFileArray($file);
+
+		return empty($file['tmp_name']) ? null : $file;
+	}
+
+	/**
+	 * Replaces the file ids copied from the source entity with new copies of these files.
+	 */
+	private function prepareCopiedFilePropertyValues(
+		BaseIblockElementEntity $target,
+		BaseIblockElementEntity $source
+	): void
+	{
+		$propertyValues = [];
+		foreach ($source->getPropertyCollection() as $property)
+		{
+			if ($property->getPropertyType() !== PropertyTable::TYPE_FILE)
+			{
+				continue;
+			}
+
+			$fileValues = [];
+			foreach ($property->getPropertyValueCollection() as $propertyValue)
+			{
+				$fileId = (int)$propertyValue->getValue();
+				if ($fileId <= 0)
+				{
+					continue;
+				}
+
+				$fileArray = CIBlock::makeFileArray(
+					$fileId,
+					false,
+					$propertyValue->getDescription(),
+					['allow_file_id' => true]
+				);
+				if (empty($fileArray['tmp_name']))
+				{
+					continue;
+				}
+
+				$fileValues[] = [
+					'VALUE' => $fileArray + ['COPY_FILE' => 'Y'],
+					'DESCRIPTION' => $propertyValue->getDescription(),
+				];
+			}
+
+			if (!empty($fileValues))
+			{
+				$propertyValues[$property->getId()] = $fileValues;
+			}
+		}
+
+		if (!empty($propertyValues))
+		{
+			$target->getPropertyCollection()->setValues($propertyValues);
+		}
 	}
 
 	private function parseFilePropertyValues(array $fields): array
@@ -1791,7 +1999,11 @@ class CatalogProductDetailsComponent
 			$description = $descriptions[$key] ?? null;
 			if (is_array($value))
 			{
-				$parsedValues[] = \CIBlock::makeFilePropArray($value, false, $description);
+				$value = $this->prepareFileArrayValue($value);
+				if ($value !== null)
+				{
+					$parsedValues[] = \CIBlock::makeFilePropArray($value, false, $description);
+				}
 			}
 			elseif (is_numeric($value))
 			{
@@ -1843,7 +2055,11 @@ class CatalogProductDetailsComponent
 
 			if (is_array($value))
 			{
-				$fileProp[] = \CIBlock::makeFilePropArray($value, false, $description);
+				$value = $this->prepareFileArrayValue($value);
+				if ($value !== null)
+				{
+					$fileProp[] = \CIBlock::makeFilePropArray($value, false, $description);
+				}
 			}
 			elseif (is_numeric($value))
 			{
@@ -1993,6 +2209,11 @@ class CatalogProductDetailsComponent
 		elseif (!$this->checkEditPermissions())
 		{
 			return null;
+		}
+
+		if ($this->copyProduct && $product->isNew())
+		{
+			$this->prepareCopiedFilePropertyValues($product, $this->copyProduct);
 		}
 
 		$isSkuProduct = $this->parseIsSkuProduct($fields, $product);
@@ -2288,6 +2509,7 @@ class CatalogProductDetailsComponent
 				{
 					$sku->getPropertyCollection()->setValues($propertyValues);
 				}
+				$this->prepareCopiedFilePropertyValues($sku, $copySku);
 
 				$sku->getPriceCollection()->setValues($copySku->getPriceCollection()->getValues());
 

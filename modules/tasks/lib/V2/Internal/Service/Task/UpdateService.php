@@ -57,6 +57,7 @@ class UpdateService
 		private readonly EgressInterface $egressController,
 		private readonly ValidationService $validationService,
 		private readonly Counter\Service $counterService,
+		private readonly RunInternalEvent $runInternalEvent,
 		private readonly StageCompatibilityService $stageCompatibilityService,
 	)
 	{
@@ -120,8 +121,8 @@ class UpdateService
 		$fields['ID'] = $id;
 		$commandTask = Entity\Task::mapFromArray([
 			'id' => $task->id,
-			'creatorId' => $fullTaskData['CREATED_BY'] ?? null,
-			'responsibleId' => $fullTaskData['RESPONSIBLE_ID'] ?? null,
+			'creator' => ['id' => $fullTaskData['CREATED_BY'] ?? null],
+			'responsible' => ['id' => $fullTaskData['RESPONSIBLE_ID'] ?? null],
 		]);
 
 		$changes = $this->getChanges($fields, $fullTaskData);
@@ -234,7 +235,7 @@ class UpdateService
 			taskChangesContext: $taskChangesContext,
 		));
 
-		(new RunInternalEvent())($entityBefore, $taskAfterUpdate);
+		($this->runInternalEvent)($entityBefore, $taskAfterUpdate);
 
 		if ($task->responsible || $entityBefore->responsible?->id !== $taskAfterUpdate->responsible?->id)
 		{

@@ -14,6 +14,8 @@ use Bitrix\Tasks\Deadline\Controllers\Dto\DeadlineDto;
 use Bitrix\Tasks\Deadline\Entity\DeadlineUserOption;
 use Bitrix\Tasks\Flow\Control\Exception\InvalidCommandException;
 use Bitrix\Tasks\Rest\Controllers\Trait\ErrorResponseTrait;
+use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Service\Task\StateService;
 use InvalidArgumentException;
 
 class Deadline extends Controller
@@ -96,6 +98,7 @@ class Deadline extends Controller
 			$deadlineData->validate();
 
 			$userId = (int)CurrentUser::get()->getId();
+			$matchWorkTime = Container::getInstance()->get(StateService::class)->getMatchesWorkTime($userId);
 
 			$deadlineUserOption = new DeadlineUserOption(
 				userId: $userId,
@@ -105,6 +108,7 @@ class Deadline extends Controller
 				maxDeadlineChangeDate: $deadlineData->maxDeadlineChangeDate,
 				maxDeadlineChanges: $deadlineData->maxDeadlineChanges,
 				requireDeadlineChangeReason: $deadlineData->requireDeadlineChangeReason,
+				matchWorkTime: $matchWorkTime,
 			);
 
 			$setDefaultDeadlineCommand = new SetDefaultDeadlineCommand($deadlineUserOption);

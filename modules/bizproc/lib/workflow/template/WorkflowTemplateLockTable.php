@@ -8,7 +8,6 @@ use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
-use Bitrix\Main\ORM\Query\Query;
 
 /**
  * Class WorkflowTemplateLockTable
@@ -44,32 +43,12 @@ class WorkflowTemplateLockTable extends DataManager
 	use DeleteByFilterTrait;
 	// a lease that changed hands in between is never overwritten by whoever held it before
 	use UpdateByFilterTrait;
+	// a release counts the rows it took, so a release that had nothing to take is told apart
+	use DeleteByFilterAndCountTrait;
 
 	public static function getTableName(): string
 	{
 		return 'b_bp_workflow_template_lock';
-	}
-
-	/**
-	 * Conditional release: the row is dropped only while the filter still matches. The count is what tells a
-	 * release that happened from a release that had nothing to take.
-	 *
-	 * @return int number of rows actually deleted
-	 */
-	public static function deleteByFilterAndCount(array $filter): int
-	{
-		$entity = static::getEntity();
-		$connection = $entity->getConnection();
-		$where = Query::buildFilterSql($entity, $filter);
-
-		if ($where === '')
-		{
-			return 0;
-		}
-
-		$connection->queryExecute('DELETE FROM ' . static::getTableName() . " WHERE {$where}");
-
-		return $connection->getAffectedRowsCount();
 	}
 
 	public static function getMap(): array

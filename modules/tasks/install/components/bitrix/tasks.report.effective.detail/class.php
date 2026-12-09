@@ -37,17 +37,35 @@ class TasksReportEffectiveDetailComponent extends TasksBaseComponent
 											   Collection $errors, array $auxParams = array())
 	{
 		$currentUser = User::getId();
-		$viewedUser = $arParams['USER_ID'];
+		$isAuthenticated = User::isAuthorized();
+		$hasExplicitTarget = array_key_exists('USER_ID', $arParams);
+		$viewedUser = $hasExplicitTarget ? (int)$arParams['USER_ID'] : $currentUser;
+
+		if (
+			$currentUser <= 0
+			|| !$isAuthenticated
+			|| $viewedUser <= 0
+		)
+		{
+			$errors->add('TASKS_MODULE_ACCESS_DENIED', Loc::getMessage("TASKS_COMMON_ACCESS_DENIED"));
+
+			return $errors->checkNoFatals();
+		}
 
 		$isAccessible =
-			$currentUser == $viewedUser ||
-		  	User::isSuper($currentUser) ||
-		  	User::isBossRecursively($currentUser, $viewedUser);
+			$currentUser === $viewedUser
+			|| User::isSuper($currentUser)
+			|| User::isBossRecursively($currentUser, $viewedUser)
+		;
 
 		if (!$isAccessible)
 		{
 			$errors->add('TASKS_MODULE_ACCESS_DENIED', Loc::getMessage("TASKS_COMMON_ACCESS_DENIED"));
+
+			return $errors->checkNoFatals();
 		}
+
+		$arParams['USER_ID'] = $viewedUser;
 
 		return $errors->checkNoFatals();
 	}

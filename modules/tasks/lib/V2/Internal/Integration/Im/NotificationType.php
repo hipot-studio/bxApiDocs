@@ -31,6 +31,8 @@ enum NotificationType: string
 	case ChecklistCompleted = 'checklist_completed';
 	case ChecklistAdded = 'checklist_added';
 	case ChecklistDeleted = 'checklist_deleted';
+	case CheckListItemTaskCreated = 'checklist_item_task_created';
+	case CheckListTaskLinksRemoved = 'checklist_task_links_removed';
 	case TaskStatusPinged = 'task_status_pinged';
 	case ResultAdded = 'result_added';
 	case ResultModified = 'result_modified';

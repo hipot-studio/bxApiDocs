@@ -259,6 +259,16 @@ namespace Bitrix\Recyclebin\Internals\Models {
 	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData resetData()
 	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData unsetData()
 	 * @method \string fillData()
+	 * @method null|\string getDataCompressed()
+	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData setDataCompressed(null|\string|\Bitrix\Main\DB\SqlExpression $dataCompressed)
+	 * @method bool hasDataCompressed()
+	 * @method bool isDataCompressedFilled()
+	 * @method bool isDataCompressedChanged()
+	 * @method null|\string remindActualDataCompressed()
+	 * @method null|\string requireDataCompressed()
+	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData resetDataCompressed()
+	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData unsetDataCompressed()
+	 * @method null|\string fillDataCompressed()
 	 * @method \Bitrix\Recyclebin\Internals\Models\RecyclebinEntity getRecyclebin()
 	 * @method \Bitrix\Recyclebin\Internals\Models\RecyclebinEntity remindActualRecyclebin()
 	 * @method \Bitrix\Recyclebin\Internals\Models\RecyclebinEntity requireRecyclebin()
@@ -291,12 +301,12 @@ namespace Bitrix\Recyclebin\Internals\Models {
 	 * @method void removeFrom($fieldName, $value)
 	 * @method void removeAll($fieldName)
 	 * @method \Bitrix\Main\ORM\Data\Result delete()
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
 	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
 	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
 	 * @method static \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData wakeUp($data)
 	 */
-	class EO_RecyclebinData {
+	class EO_RecyclebinData extends \Bitrix\Main\ORM\Objectify\EntityObject {
 		/* @var \Bitrix\Recyclebin\Internals\Models\RecyclebinDataTable */
 		static public $dataClass = '\Bitrix\Recyclebin\Internals\Models\RecyclebinDataTable';
 		/**
@@ -319,6 +329,8 @@ namespace Bitrix\Recyclebin\Internals\Models {
 	 * @method \string[] fillAction()
 	 * @method \string[] getDataList()
 	 * @method \string[] fillData()
+	 * @method null|\string[] getDataCompressedList()
+	 * @method null|\string[] fillDataCompressed()
 	 * @method \Bitrix\Recyclebin\Internals\Models\RecyclebinEntity[] getRecyclebinList()
 	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData_Collection getRecyclebinCollection()
 	 * @method \Bitrix\Recyclebin\Internals\Models\RecyclebinEntityCollection fillRecyclebin()
@@ -334,7 +346,7 @@ namespace Bitrix\Recyclebin\Internals\Models {
 	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData[] getAll()
 	 * @method bool remove(\Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData $object)
 	 * @method void removeByPrimary($primary)
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
 	 * @method static \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData_Collection wakeUp($data)
 	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
 	 * @method void offsetSet() ArrayAccess
@@ -347,10 +359,13 @@ namespace Bitrix\Recyclebin\Internals\Models {
 	 * @method void next() Iterator
 	 * @method bool valid() Iterator
 	 * @method int count() Countable
-	 * @method EO_RecyclebinData_Collection merge(?EO_RecyclebinData_Collection $collection)
+	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData_Collection merge(?\Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData_Collection $collection)
 	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData|null find(callable $callback)
+	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData_Collection filter(callable $callback)
 	 */
-	class EO_RecyclebinData_Collection implements \ArrayAccess, \Iterator, \Countable {
+	class EO_RecyclebinData_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
 		/* @var \Bitrix\Recyclebin\Internals\Models\RecyclebinDataTable */
 		static public $dataClass = '\Bitrix\Recyclebin\Internals\Models\RecyclebinDataTable';
 	}
@@ -363,10 +378,6 @@ namespace Bitrix\Recyclebin\Internals\Models {
 	 * @method EO_RecyclebinData_Result exec()
 	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData fetchObject()
 	 * @method \Bitrix\Recyclebin\Internals\Models\EO_RecyclebinData_Collection fetchCollection()
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
 	 */
 	class EO_RecyclebinData_Query extends \Bitrix\Main\ORM\Query\Query {}
 	/**

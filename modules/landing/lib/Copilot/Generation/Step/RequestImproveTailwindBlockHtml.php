@@ -237,6 +237,11 @@ class RequestImproveTailwindBlockHtml extends AbstractRequestTailwindBlockHtml
 			}
 			catch (GenerationException $exception)
 			{
+				if (isset($exception->getParams()['companyQuotaError']))
+				{
+					throw $exception;
+				}
+
 				$reason = trim($exception->getMessage());
 			}
 		}

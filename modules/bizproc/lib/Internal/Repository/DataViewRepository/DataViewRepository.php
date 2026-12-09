@@ -72,6 +72,19 @@ class DataViewRepository implements DataViewRepositoryInterface
 		);
 	}
 
+	public function getOwnerActivityNames(int $templateId): array
+	{
+		$rows = StorageDataViewTable::query()
+			->setSelect(['OWNER_ACTIVITY_NAME'])
+			->setDistinct()
+			->where('OWNER_TEMPLATE_ID', $templateId)
+			->whereNotNull('OWNER_ACTIVITY_NAME')
+			->fetchAll()
+		;
+
+		return array_map(static fn (array $row): string => (string)$row['OWNER_ACTIVITY_NAME'], $rows);
+	}
+
 	public function getStorageTypeIds(): array
 	{
 		$rows = StorageDataViewTable::query()

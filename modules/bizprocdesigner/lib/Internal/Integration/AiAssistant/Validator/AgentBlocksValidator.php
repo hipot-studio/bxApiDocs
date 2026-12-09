@@ -18,6 +18,7 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlockCol
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentComplexConstruction;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentSetting;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentSettingCollection;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\PoolLanesView;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\GraphErrorCode;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\RequestSource;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Error\GraphError;
@@ -31,16 +32,20 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\SetupTemplat
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\StorageColumnSchemaResolver;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\StorageNodeClassifier;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\StorageNodeFingerprint;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\SubActionDescriber;
+use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 final class AgentBlocksValidator
 {
 	/**
 	 * Server-side DoS guard, not a business limit: layout is polynomial in the block count (see
-	 * TopologyLayoutEngine). Single source of truth for the bound the Marta tool schema advertises via maxItems
-	 * ({@see \Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Tool\SaveWorkflowTool::getInputSchema()}),
-	 * enforced here so the REST path is guarded too, not only the schema-validated Marta one.
+	 * TopologyLayoutEngine). Single source of truth for the bound on the blocks of one save
+	 * ({@see \Bitrix\BizprocDesigner\Infrastructure\Rest\Dto\AgentBlockDto}), enforced here so every entry
+	 * of the shared pipeline is guarded.
 	 */
 	public const MAX_BLOCKS = 256;
 
@@ -72,6 +77,17 @@ final class AgentBlocksValidator
 	 */
 	private const LOOP_AUTHORABLE_CONDITION = 'fieldcondition';
 
+	/**
+	 * The diagnostic channel of the identity of a block. A refusal of an occupied identifier is a graph the agent
+	 * believed it had written and did not, so how often one arrives is what the team has to be able to read.
+	 */
+	private const LOGGER_ID = 'bizprocdesigner.aiassistant.block_identity';
+
+	/** Longest agent-authored value a diagnostic record keeps; the fields it names are bounded by nothing. */
+	private const LOG_VALUE_MAX_LENGTH = 128;
+
+	private ?LoggerInterface $logger;
+
 	private readonly ?AgentBlockValidator $injectedBlockValidator;
 	private readonly ?ValidationContext $context;
 	private readonly RequestSource $source;
@@ -100,9 +116,12 @@ final class AgentBlocksValidator
 
 	/**
 	 * Catalog lookups shared by the probe pass and the main pass of one validate() call. Both walk the same
-	 * activity catalog with the same source, and a catalog walk is not memoised inside
-	 * {@see \Bitrix\Bizproc\Runtime\ActivitySearcher\Searcher::searchByType()}, so a private cache per pass
-	 * means every walk is paid twice. Sharing is safe: BlockDescriptionCache keys on block type, source, preset
+	 * activity catalog with the same source. Every search of
+	 * {@see \Bitrix\Bizproc\Runtime\ActivitySearcher\Searcher::searchByType()} lists the activity folders and
+	 * filters by type; it includes each `.description.php` that returns a description once per Searcher instance
+	 * while the document type stays the same. The shared cache saves the second pass the filtering and the
+	 * post-processing.
+	 * Sharing is safe: BlockDescriptionCache keys on block type, source, preset
 	 * and document type, and AgentBlockMetadataResolver depends on the source alone, while the passes differ only
 	 * by black list and context. Both are dropped at the start of every validate() all the same: the metadata
 	 * resolver has no document type in its key, and a run keeps nothing of the previous one.
@@ -138,6 +157,18 @@ final class AgentBlocksValidator
 	 *      from the ordinary connections/connectivity check {@see AgentConnectionsValidator}.
 	 */
 	private array $frameBlockIds = [];
+
+	/**
+	 * @var list<string> ids of the pools accepted under the id of a pool of the handed graph or added as new ones
+	 *      (REST only). Like frames they carry no ports and stand behind the graph rather than in its flow.
+	 */
+	private array $poolBlockIds = [];
+
+	/**
+	 * @var array<int|string, AgentBlock> the accepted blocks of the pool class by their key in the submitted array,
+	 *      whose lanes are compared with the handed ones once the pass is over ({@see self::addPoolLanesWarnings()})
+	 */
+	private array $poolBlocksByKey = [];
 
 	/**
 	 * @var array<string, array{input: list<string>, output: list<string>, dynamic?: bool}>
@@ -333,18 +364,29 @@ final class AgentBlocksValidator
 	 */
 	private ?StorageColumnSchemaResolver $storageColumns = null;
 
+	/**
+	 * The describer of complex-node sub-actions handed to the catalog of every run. Without one each run builds a
+	 * catalog with a describer of its own, so a describer lives one run; an injected one outlives the runs - a seam
+	 * the reads of a run are counted through.
+	 */
+	private readonly ?SubActionDescriber $injectedSubActionDescriber;
+
 	public function __construct(
 		?AgentBlockValidator $blockValidator = null,
 		?ValidationContext $context = null,
 		?CreateStorageNodePolicy $createStorageNodePolicy = null,
+		?LoggerInterface $logger = null,
+		?SubActionDescriber $subActionDescriber = null,
 	)
 	{
+		$this->logger = $logger;
 		$this->context = $context;
 		// Fail-closed like ValidationContext itself: no context at all means the least permissive source.
 		$this->source = $context?->source ?? RequestSource::Marta;
 		$this->profile = ValidationProfile::of($context);
 		$this->validBlocks = new AgentBlockCollection();
 		$this->injectedBlockValidator = $blockValidator;
+		$this->injectedSubActionDescriber = $subActionDescriber;
 		$this->createStorageNodePolicy = $createStorageNodePolicy ?? new CreateStorageNodePolicy();
 		$this->setupTemplateNodePolicy = new SetupTemplateNodePolicy();
 	}
@@ -368,6 +410,8 @@ final class AgentBlocksValidator
 	{
 		$this->blockIds = [];
 		$this->frameBlockIds = [];
+		$this->poolBlockIds = [];
+		$this->poolBlocksByKey = [];
 		$this->blockPortsMap = [];
 		$this->complexOutputPorts = [];
 		$this->complexOutputExemptions = [];
@@ -462,6 +506,7 @@ final class AgentBlocksValidator
 				path: "{$path}.{$key}",
 			);
 			$result->addErrors($blockValidateResult->getErrors());
+			$this->reportTakenIdentifiers($blockValidateResult, $block);
 			// Read off the main pass alone: the probe pass judges the same node with the errors dropped, and a
 			// risk collected there would be named twice for one node.
 			$this->warnings = [...$this->warnings, ...$blockValidator->getWarnings()];
@@ -496,9 +541,26 @@ final class AgentBlocksValidator
 					$this->frameBlockIds[] = $validBlock->id;
 				}
 
+				if (PoolBlockMatcher::matches($validBlock->type))
+				{
+					$this->poolBlocksByKey[$key] = $validBlock;
+				}
+
 				$blockDetail = $blockValidator->getValidBlockDetail();
 				$this->collectRoutingNode($validBlock, $blockDetail, $documentType, "{$path}.{$key}");
-				if ($blockDetail !== null)
+				if (
+					$blockDetail === null
+					&& PoolBlockMatcher::matches($validBlock->type)
+					&& ($validBlock->authoredPool || isset($this->context?->handedPoolIds[$validBlock->id]))
+				)
+				{
+					// A pool accepted under the id of the handed pool or added as a new one has no catalog passport
+					// and no ports. The port set is declared exhaustive, so a link into or out of the pool is refused
+					// rather than passed through as one to a block whose topology is unknown.
+					$this->blockPortsMap[$validBlock->id] = ['input' => [], 'output' => [], 'dynamic' => true];
+					$this->poolBlockIds[] = $validBlock->id;
+				}
+				elseif ($blockDetail !== null)
 				{
 					if ($validBlock->rules !== null)
 					{
@@ -545,8 +607,66 @@ final class AgentBlocksValidator
 		$this->collectLoopRisks($connections);
 		$this->collectBranchConditionRisks($connections);
 		$this->collectUnnamedComplexOutputRisks($connections);
+		$this->addPoolLanesWarnings($blocks, $path);
 
 		return $result;
+	}
+
+	/**
+	 * The lanes of a pool are read-only: the write takes the pool from the bound graph and a new one from the
+	 * description of the activity, so lanes the agent changed are not applied, and it is told so by a warning rather
+	 * than an error - the graph stays valid. What it sent is compared with the lanes of the same block of the graph
+	 * it was handed (none for a new pool) through the formula the read projected them by, both sides cut down to the
+	 * blocks of this graph: an action deleted from the graph, still named in a lane or dropped from it, is no change.
+	 * A pool sent without the field is not compared at all.
+	 *
+	 * @param array<int|string, mixed> $blocks
+	 */
+	private function addPoolLanesWarnings(array $blocks, string $path): void
+	{
+		if ($this->poolBlocksByKey === [])
+		{
+			return;
+		}
+
+		$presentIds = [];
+		foreach ($this->validBlocks as $block)
+		{
+			/** @var AgentBlock $block */
+			$presentIds[$block->id] = true;
+		}
+
+		// The graph the agent was handed, as the rule of an occupied id reads it: the draft when one was handed out,
+		// the published version otherwise.
+		$context = $this->context;
+		$handed = $context === null ? null : ($context->hasHandedDraft ? $context->handed : $context->baseline);
+
+		foreach ($this->poolBlocksByKey as $key => $pool)
+		{
+			$sent = $blocks[$key][PoolLanesView::FIELD] ?? null;
+			if ($sent === null)
+			{
+				continue;
+			}
+
+			$expected = PoolLanesView::prunedTo($handed?->match($pool->id, $pool->type)?->poolLanes ?? [], $presentIds);
+			$sentLanes = PoolLanesView::readSent($sent);
+			if (
+				$sentLanes !== false
+				&& PoolLanesView::same($expected, PoolLanesView::prunedTo($sentLanes, $presentIds))
+			)
+			{
+				continue;
+			}
+
+			$lanesPath = "{$path}.{$key}." . PoolLanesView::FIELD;
+			$this->warnings[] = GraphError::at(
+				$lanesPath,
+				"{$lanesPath} is read-only: the lanes of pool '{$pool->id}' are kept as they are and the change was not"
+				. ' applied',
+				GraphErrorCode::GraphElementNotAllowed,
+			);
+		}
 	}
 
 	/**
@@ -850,6 +970,11 @@ final class AgentBlocksValidator
 	 * A node the baseline carries verbatim contributes its codes to the graph-wide uniqueness check, but its parsed
 	 * declarations stay out of setupNodeForms. It remains admitted before the policy is consulted and never reaches
 	 * the write path.
+	 *
+	 * The probe is handed a context the rule of an occupied identifier is not put on
+	 * ({@see ValidationContext::withoutOccupiedBlockIdRule()}): a node refused for its identifier would drop out of
+	 * the count, and a second node declaring the same code would then be a duplicate of nothing. The refusal is the
+	 * main pass's to answer the agent with, once.
 	 */
 	private function scanSetupTemplateNodes(array $blocks, DocumentDescription $documentType, string $path): void
 	{
@@ -869,7 +994,7 @@ final class AgentBlocksValidator
 				continue;
 			}
 
-			$probe ??= $this->createBlockValidator($context);
+			$probe ??= $this->createBlockValidator($context->withoutOccupiedBlockIdRule());
 			if (!$probe->validate($block, $documentType, [], $path)->isSuccess())
 			{
 				continue;
@@ -1700,6 +1825,10 @@ final class AgentBlocksValidator
 	 * The policy is asked with the ORIGINAL context, never with the growing set, or two forged create nodes
 	 * would legitimise each other. The enriched copy is assembled once and never mutated afterwards, or the
 	 * verdict would start depending on the order of the blocks.
+	 *
+	 * The probe is handed a context without the rule of an occupied identifier, as the wizard pass is: the storage
+	 * a node standing under a taken id declares is still the storage this graph creates, and a consumer of it
+	 * answered with a denial of its own would report two problems where the graph has one.
 	 */
 	private function contextWithOwnedStorageCodes(
 		array $blocks,
@@ -1723,7 +1852,7 @@ final class AgentBlocksValidator
 				continue;
 			}
 
-			$probe ??= $this->createBlockValidator($context);
+			$probe ??= $this->createBlockValidator($context->withoutOccupiedBlockIdRule());
 			if (!$probe->validate($block, $documentType, [], $path)->isSuccess())
 			{
 				continue;
@@ -1785,6 +1914,7 @@ final class AgentBlocksValidator
 		return $this->blockDescriptionCache ??= new BlockDescriptionCache(
 			source: $this->source,
 			baselineBlockTypes: $context?->baselineBlockTypes ?? [],
+			subActionDescriber: $this->injectedSubActionDescriber,
 		);
 	}
 
@@ -1806,6 +1936,7 @@ final class AgentBlocksValidator
 			ancestorIndex: $this->ancestorIndex,
 			outputResolver: $this->outputResolver,
 			storageColumns: $this->storageColumns,
+			subActionDescriber: $blockDescriptionCache->getSubActionDescriber(),
 		);
 	}
 
@@ -1828,6 +1959,14 @@ final class AgentBlocksValidator
 	public function getFrameBlockIds(): array
 	{
 		return $this->frameBlockIds;
+	}
+
+	/**
+	 * @return list<string> ids of the accepted pools (empty unless a REST agent sent a pool)
+	 */
+	public function getPoolBlockIds(): array
+	{
+		return $this->poolBlockIds;
 	}
 
 	/**
@@ -1865,5 +2004,74 @@ final class AgentBlocksValidator
 	public function getWarnings(): array
 	{
 		return $this->warnings;
+	}
+
+	/**
+	 * Writes every refusal of an occupied identifier this block collected to the channel of the contour. The agent
+	 * is answered with the problem either way; the record is what makes the case countable, and it is put here
+	 * because this pass owns the walk over the graph and already reports the refusal of the wizard policy.
+	 *
+	 * What it carries is the template, the entry and the identity of the block that was sent - never its settings,
+	 * its title or the graph: those are the payload the agent authored, and a diagnostic channel is no place for
+	 * them.
+	 */
+	private function reportTakenIdentifiers(Result $blockResult, mixed $block): void
+	{
+		foreach ($blockResult->getErrors() as $error)
+		{
+			$customData = $error->getCustomData();
+			$code = is_array($customData) ? ($customData['errorCode'] ?? null) : null;
+			if ($code !== GraphErrorCode::BlockIdTaken->value)
+			{
+				continue;
+			}
+
+			// The fields ride in the message as placeholders, not in the context alone: the formatter of a file
+			// channel substitutes what the message names and drops the rest, so a record without them would
+			// reach the log naming no template and no block ({@see \Bitrix\Main\Diag\LogFormatter::format()}).
+			$this->getLogger()->warning(
+				'AI reverse entry: block id taken by a node of another type refused:'
+				. ' template {templateId}, source {source}, block {blockId}, type {type}, preset {presetId}',
+				[
+					'templateId' => $this->context?->templateId,
+					'source' => $this->source->value,
+					'blockId' => self::forLog(is_array($block) ? ($block['id'] ?? null) : null),
+					'type' => self::forLog(is_array($block) ? ($block['type'] ?? null) : null),
+					'presetId' => self::forLog(is_array($block) ? ($block['presetId'] ?? null) : null),
+				],
+			);
+		}
+	}
+
+	/**
+	 * The fields are authored by the agent and bounded by nothing, while one entry carries up to 256 blocks:
+	 * written as they came, a value with newlines would forge records of its own inside the channel and a
+	 * kilobyte-long one would push the real records out of it. Control characters collapse into a single space
+	 * and the value is cut to a length that still names the node. A value that is no string at all is recorded as
+	 * absent: its own refusal says what was wrong with it. So is one the collapse could not be applied to at all:
+	 * an engine failure must not be the path on which the raw value reaches the channel, and the record names the
+	 * template, the entry and the rest of the identity either way.
+	 */
+	private static function forLog(mixed $value): ?string
+	{
+		if (!is_string($value))
+		{
+			return null;
+		}
+
+		$singleLine = preg_replace('/[[:cntrl:]]+/', ' ', $value);
+		if ($singleLine === null)
+		{
+			return null;
+		}
+
+		return mb_strlen($singleLine) > self::LOG_VALUE_MAX_LENGTH
+			? mb_substr($singleLine, 0, self::LOG_VALUE_MAX_LENGTH) . '...'
+			: $singleLine;
+	}
+
+	private function getLogger(): LoggerInterface
+	{
+		return $this->logger ??= (new LoggerFactory())->createById(self::LOGGER_ID) ?? new NullLogger();
 	}
 }

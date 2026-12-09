@@ -32,14 +32,14 @@ final class PaginationSupport
 	/**
 	 * The single rule for a selection limit, shared with the cursor ({@see TailSupport}).
 	 *
-	 * Both structures of the platform check the sign of the limit *before* casting it to int
-	 * (`Rest\V3\Structure\PaginationStructure::create()` refuses `<= 0`,
-	 * `Rest\V3\Structure\CursorStructure::create()` refuses `== 0`, and both then take
-	 * `min((int)$limit, MAX_LIMIT)`), so a fractional limit such as 0.5 passes their check and
-	 * arrives here as 0, and a negative cursor limit arrives intact. A limit that is not positive
-	 * leaves the ORM query without a LIMIT at all (`Main\ORM\Query\Query::buildQuery()` adds the
-	 * top clause only when the limit is positive), handing out the whole table — and the offset
-	 * with it. The check therefore belongs on this side, after the cast the platform already made.
+	 * `Rest\V3\Structure\PaginationStructure::create()` itself refuses a limit whose integer part is
+	 * below 1, so a page parsed from a request never arrives here with such a limit. The cursor still
+	 * does: `Rest\V3\Structure\CursorStructure::create()` refuses only `== 0` *before* casting to int
+	 * and then takes `min((int)$limit, MAX_LIMIT)`, so a fractional cursor limit such as 0.5 arrives
+	 * here as 0, and a negative one arrives intact. A limit that is not positive leaves the ORM query
+	 * without a LIMIT at all (`Main\ORM\Query\Query::buildQuery()` adds the top clause only when the
+	 * limit is positive), handing out the whole table — and the offset with it. The rule therefore
+	 * stays on this side, one for the cursor and for any structure assembled by code.
 	 */
 	public static function isAcceptableLimit(int $limit): bool
 	{

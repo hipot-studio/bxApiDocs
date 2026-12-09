@@ -26,11 +26,13 @@ class CBPMixedCondition extends CBPActivityCondition
 		$this->conditionGroupToArray();
 
 		$rootActivity = $ownerActivity->getRootActivity();
+		// The root still decides documents and conversion, while outputs are read as this pass of the owner saw them.
+		$reader = $rootActivity->withFlowAdmissionOf($ownerActivity);
 
 		$items = [];
 		foreach ($this->condition as $cond)
 		{
-			[$property, $value] = $ownerActivity->getRuntimeProperty($cond['object'], $cond['field'], $rootActivity);
+			[$property, $value] = $ownerActivity->getRuntimeProperty($cond['object'], $cond['field'], $reader);
 			$fieldTypeObject = $this->getFieldTypeObject($rootActivity, $property);
 
 			$conditionValue = self::additionalExtractValue($fieldTypeObject, $cond['value']);
@@ -40,7 +42,7 @@ class CBPMixedCondition extends CBPActivityCondition
 				'operator' => $cond['operator'],
 				'valueToCheck' => $value,
 				'fieldType' => $fieldTypeObject,
-				'value' => $cond['object'] ? $rootActivity->parseValue($conditionValue, $property['Type'] ?? 'string') : null,
+				'value' => $cond['object'] ? $reader->parseValue($conditionValue, $property['Type'] ?? 'string') : null,
 				'fieldName' => $property['Name'] ?? $cond['field'],
 			];
 		}

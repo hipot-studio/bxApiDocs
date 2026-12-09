@@ -3434,6 +3434,14 @@ class CIBlockDocument implements \IBPWorkflowDocument
 			}
 		}
 
+		// CIBlockRights::SetRights keeps the first right of a group code, so an inherited one would drop the new one
+		$inheritedCodes = array();
+		foreach ($documentRights as $i => $arRight)
+		{
+			if (($arRight["IS_INHERITED"] ?? "N") === "Y")
+				$inheritedCodes[$arRight["GROUP_CODE"]][] = $i;
+		}
+
 		$i = 0;
 		$l = mb_strlen("user_");
 		foreach ($arPermissions as $taskId => $arUsers)
@@ -3464,6 +3472,9 @@ class CIBlockDocument implements \IBPWorkflowDocument
 
 					if (isset($overrideCodes[$gc]))
 						unset($documentRights[$overrideCodes[$gc]]);
+
+					foreach ($inheritedCodes[$gc] ?? array() as $inheritedIndex)
+						unset($documentRights[$inheritedIndex]);
 				}
 			}
 		}

@@ -27,9 +27,9 @@ Loc::loadMessages(__FILE__);
  *
  * <<< ORMENTITYANNOTATION
  * @method static EO_FileHash_Query query()
- * @method static EO_FileHash_Result getByPrimary($primary, array $parameters = array())
+ * @method static EO_FileHash_Result getByPrimary($primary, array $parameters = [])
  * @method static EO_FileHash_Result getById($id)
- * @method static EO_FileHash_Result getList(array $parameters = array())
+ * @method static EO_FileHash_Result getList(array $parameters = [])
  * @method static EO_FileHash_Entity getEntity()
  * @method static \Bitrix\Clouds\EO_FileHash createObject($setDefaultValues = true)
  * @method static \Bitrix\Clouds\EO_FileHash_Collection createCollection()
@@ -138,6 +138,7 @@ class FileHashTable extends DataManager
 	public static function addList($bucketId, array $files)
 	{
 		$bucketId = intval($bucketId);
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 		$values = [];
@@ -179,6 +180,7 @@ class FileHashTable extends DataManager
 	{
 		$result = null;
 		$bucketId = intval($bucketId);
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -263,6 +265,7 @@ class FileHashTable extends DataManager
 	public static function syncEnd($bucketId, $path, $prevLastKey)
 	{
 		$bucketId = intval($bucketId);
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$sqlHelper = $connection->getSqlHelper();
 		$delete = '
@@ -282,7 +285,7 @@ class FileHashTable extends DataManager
 	 * @param string $path Path to the file.
 	 * @param array $fileInfo File info as it returned by CCloudStorageBucket::GetFileInfo.
 	 *
-	 * @return null|\Bitrix\Main\DB\Result
+	 * @return \Bitrix\Main\ORM\Data\Result
 	 * @see \CCloudStorageBucket::GetFileInfo
 	 */
 	public static function addFile($bucketId, $path, array $fileInfo)
@@ -306,6 +309,7 @@ class FileHashTable extends DataManager
 	public static function getLastKey($bucketId)
 	{
 		$bucketId = intval($bucketId);
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$sql = 'SELECT max(FILE_PATH) LAST_KEY from ' . static::getTableName() . ' WHERE BUCKET_ID=' . $bucketId;
 		$last = $connection->query($sql)->fetch();
@@ -322,6 +326,7 @@ class FileHashTable extends DataManager
 	public static function deleteAll($bucketId)
 	{
 		$bucketId = intval($bucketId);
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$delete = 'DELETE from ' . static::getTableName() . ' WHERE BUCKET_ID=' . $bucketId;
 		$result = $connection->query($delete);
@@ -339,6 +344,7 @@ class FileHashTable extends DataManager
 	public static function deleteByFilePath($bucketId, $filePath)
 	{
 		$bucketId = intval($bucketId);
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$sqlHelper = $connection->getSqlHelper();
 		$delete = '
@@ -362,6 +368,7 @@ class FileHashTable extends DataManager
 	 */
 	public static function dirList($bucketId, $path, $order, $filter)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$sqlHelper = $connection->getSqlHelper();
 
@@ -416,6 +423,7 @@ class FileHashTable extends DataManager
 	 */
 	public static function duplicateList($bucketId, $filter, $order, $limit = 0)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 		$query = \Bitrix\Main\File\Internal\FileHashTable::query();
@@ -501,6 +509,7 @@ class FileHashTable extends DataManager
 	public static function getDuplicatesStat($bucketId)
 	{
 		$bucketId = intval($bucketId);
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 		$sql = '
@@ -538,6 +547,7 @@ class FileHashTable extends DataManager
 	public static function copyToFileHash($lastKey, $pageSize)
 	{
 		global $DB;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 

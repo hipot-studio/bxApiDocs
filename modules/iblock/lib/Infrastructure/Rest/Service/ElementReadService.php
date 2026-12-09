@@ -7,6 +7,7 @@ use Bitrix\Iblock\ORM\ElementEntity;
 use Bitrix\Iblock\ORM\Fields\PropertyRelation;
 use Bitrix\Iblock\ORM\ValueStorageEntity;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Engine\Response\Converter;
 use Bitrix\Main\Error;
 use Bitrix\Main\Infrastructure\Rest\Support\LegacyQueryConverter;
@@ -18,6 +19,7 @@ use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Objectify\EntityObject;
 use Bitrix\Main\ORM\Objectify\Values;
 use Bitrix\Main\ORM\Query\Chain;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Rest\V3\Exception\EntityNotFoundException;
 use Bitrix\Rest\V3\Exception\Validation\RequestValidationException;
 use Bitrix\Rest\V3\Structure\Filtering\FilterStructure;
@@ -136,11 +138,6 @@ class ElementReadService
 		$query = $elementDataClass::query();
 		$query->addSelect(new ExpressionField('DISTINCT_ID', 'DISTINCT %s', 'ID'));
 
-		if ($elementId !== null)
-		{
-			$query->where('ID', $elementId);
-		}
-
 		if ($filter !== null)
 		{
 			// Associative legacy filter (['=NAME' => ...]) goes to setFilter, not ConditionTree::createFromArray.
@@ -148,9 +145,16 @@ class ElementReadService
 			if ($legacyFilter !== [])
 			{
 				$this->assertAllowedDefinitions($this->extractFilterDefinitions($legacyFilter), $elementEntity, 'filter');
-				$query->setFilter($legacyFilter);
+				$query->setFilter([$legacyFilter]);
 			}
 		}
+
+		if ($elementId !== null)
+		{
+			$query->where('ID', $elementId);
+		}
+
+		$this->applyReadAccess($query, $iblockId);
 
 		$qOrder = LegacyQueryConverter::orderToLegacy($order);
 		if ($qOrder !== [])
@@ -161,12 +165,6 @@ class ElementReadService
 
 		$qLimit = $pagination?->getLimit() ?? PaginationStructure::DEFAULT_LIMIT;
 		$qOffset = $pagination?->getOffset() ?? 0;
-		if ($qLimit <= 0 || $qOffset < 0)
-		{
-			throw new RequestValidationException([
-				new Error('Pagination limit must be positive and offset must be non-negative.', 'pagination'),
-			]);
-		}
 
 		$result = $query
 			->setLimit($qLimit)
@@ -209,6 +207,90 @@ class ElementReadService
 		}
 
 		return $elements;
+	}
+
+	private function applyReadAccess(Query $query, int $iblockId): void
+	{
+		global $USER;
+
+		$access = new \CAccess();
+		$access->UpdateCodes();
+		if (!is_object($USER))
+		{
+			$query->where('ID', 0);
+
+			return;
+		}
+
+		if ($USER->IsAdmin())
+		{
+			return;
+		}
+
+		if (\CIBlock::GetArrayByID($iblockId, 'RIGHTS_MODE') !== IblockTable::RIGHTS_EXTENDED)
+		{
+			$operations = \CIBlockRights::LetterToOperations(\CIBlock::GetPermission($iblockId));
+			if (!isset($operations['element_read']))
+			{
+				$query->where('ID', 0);
+			}
+
+			return;
+		}
+
+		$userId = (int)$USER->GetID();
+		$isAuthorized = $USER->IsAuthorized();
+		if ($userId > 0)
+		{
+			$access->UpdateCodes(['USER_ID' => $userId]);
+		}
+
+		$connection = $query->getEntity()->getConnection();
+		$helper = $connection->getSqlHelper();
+		$column = static fn(string $alias, string $name): string =>
+			$helper->quote($alias) . '.' . $helper->quote($name);
+		$table = static fn(string $name, string $alias): string =>
+			$helper->quote($name) . ' ' . $helper->quote($alias);
+		// ACL conditions follow \CIBlockElementRights::GetUserOperations().
+		// EXISTS filters inaccessible elements before pagination without loading all accessible IDs.
+		$sql = 'SELECT 1 FROM ' . $table('b_iblock_element', 'E')
+			. ' INNER JOIN ' . $table('b_iblock_element_right', 'ER')
+			. ' ON ' . $column('ER', 'ELEMENT_ID') . ' = ' . $column('E', 'ID')
+			. ' INNER JOIN ' . $table('b_iblock_right', 'IBR')
+			. ' ON ' . $column('IBR', 'ID') . ' = ' . $column('ER', 'RIGHT_ID')
+			. ' INNER JOIN ' . $table('b_task_operation', 'T')
+			. ' ON ' . $column('T', 'TASK_ID') . ' = ' . $column('IBR', 'TASK_ID')
+			. ' INNER JOIN ' . $table('b_operation', 'O')
+			. ' ON ' . $column('O', 'ID') . ' = ' . $column('T', 'OPERATION_ID')
+			. ($userId > 0 ? ' LEFT' : ' INNER') . ' JOIN ' . $table('b_user_access', 'UA')
+			. ' ON ' . $column('UA', 'ACCESS_CODE') . ' = ' . $column('IBR', 'GROUP_CODE')
+			. ' AND ' . $column('UA', 'USER_ID') . ' = ?i'
+			. ' WHERE ' . $column('E', 'ID') . ' = ?#.?#'
+			. ' AND ' . $column('ER', 'IBLOCK_ID') . ' = ?i'
+			. ' AND ' . $column('O', 'NAME') . ' = ?s'
+		;
+		$arguments = [$userId, $query->getInitAlias(), 'ID', $iblockId, 'element_read'];
+		if ($isAuthorized || $userId > 0)
+		{
+			$conditions = [$column('UA', 'USER_ID') . ' IS NOT NULL'];
+			if ($isAuthorized)
+			{
+				$conditions[] = $column('IBR', 'GROUP_CODE') . ' = ?s';
+				$arguments[] = 'AU';
+			}
+			if ($userId > 0)
+			{
+				$conditions[] = '(' . $column('IBR', 'GROUP_CODE') . ' = ?s AND '
+					. $column('E', 'CREATED_BY') . ' = ?i)';
+				$arguments[] = 'CR';
+				$arguments[] = $userId;
+			}
+			$sql .= ' AND (' . implode(' OR ', $conditions) . ')';
+		}
+
+		$expression = new SqlExpression($sql, ...$arguments);
+		$expression->setConnection($connection);
+		$query->whereExists($expression);
 	}
 
 	private function prepareSelect(?SelectStructure $select, Entity $entity): array

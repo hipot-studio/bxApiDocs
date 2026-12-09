@@ -58,6 +58,10 @@ class AiSiteBindingTable extends DataManager
 			(new Fields\IntegerField('MODERATION_BLOCK_COUNT'))
 				->configureDefaultValue(0)
 			,
+			(new Fields\BooleanField('FROM_AGENT_HANDOFF'))
+				->configureValues('N', 'Y')
+				->configureDefaultValue(false)
+			,
 			(new Fields\DatetimeField('DATE_CREATE'))
 				->configureNullable()
 			,

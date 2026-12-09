@@ -2,18 +2,23 @@
 
 namespace Bitrix\Tasks\Control\Group;
 
-use Bitrix\Tasks\Control\Task;
 use Bitrix\Tasks\Integration\SocialNetwork\GroupProvider;
 use Bitrix\Tasks\V2\Internal\Entity\Analytics;
 use Bitrix\Tasks\V2\Internal\Entity\Analytics\AnalyticsData;
 
 class Delete
 {
+	public function __construct(
+		private readonly TaskControlFactory $taskControlFactory = new TaskControlFactory(),
+	)
+	{
+	}
+
 	public function runBatch(int $userId, array $taskIds, int $groupId = 0): array
 	{
 		$result = [];
 		$control =
-			(new Task($userId))
+			$this->taskControlFactory->create($userId)
 				->useConsistency()
 				->withAnalyticsData($this->getAnalyticsData($groupId))
 		;

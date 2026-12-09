@@ -16,6 +16,7 @@ use Bitrix\Rest\V3\Interaction\Request\DeleteRequest;
 use Bitrix\Rest\V3\Structure\Filtering\Condition;
 use Bitrix\Rest\V3\Structure\Filtering\FilterStructure;
 use Bitrix\Rest\V3\Structure\Filtering\Operator;
+use Bitrix\Sale\Infrastructure\Rest\Exception\EntityKeyNotFoundException;
 use Bitrix\Sale\Infrastructure\Rest\Service\RestErrorCode;
 use Bitrix\Sale\Infrastructure\Rest\Support\IdentifierSupport;
 
@@ -49,6 +50,11 @@ abstract class AbstractController extends RestController
 			if ($code === RestErrorCode::NOT_FOUND)
 			{
 				$customData = $error->getCustomData();
+				if (is_array($customData) && is_string($customData['key'] ?? null))
+				{
+					throw new EntityKeyNotFoundException($customData['key']);
+				}
+
 				$id = is_array($customData) ? (int)($customData['id'] ?? 0) : 0;
 
 				throw new EntityNotFoundException($id);

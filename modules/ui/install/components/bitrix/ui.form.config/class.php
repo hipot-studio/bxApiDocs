@@ -9,6 +9,7 @@ use Bitrix\Main\Grid\Panel\Actions;
 use Bitrix\Main\Grid\Panel\Snippet\Onchange;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\ObjectNotFoundException;
 use Bitrix\Main\UI\Extension;
 use Bitrix\Ui\EntityForm\FormConfigData;
 use Bitrix\Ui\EntityForm\Scope;
@@ -31,13 +32,23 @@ class UiFormConfig extends CBitrixComponent
 			return;
 		}
 
+		$moduleId = preg_replace('/\W/', '', (string)$this->arParams['MODULE_ID']);
+		try
+		{
+			$scopeAccess = ScopeAccess::getInstance($moduleId);
+		}
+		catch (ObjectNotFoundException)
+		{
+			// Card views are supported only by modules with the entityFormScope setting.
+			$GLOBALS['APPLICATION']->IncludeComponent('bitrix:ui.info.error', '', []);
+
+			return;
+		}
+
 		$request = $this->request;
 
 		if ($request->isPost() && check_bitrix_sessid())
 		{
-			$moduleId = $request->get('MODULE_ID');
-			$scopeAccess = ScopeAccess::getInstance($moduleId);
-
 			if ($request->getPost('action_button_editor_scopes') === 'edit')
 			{
 				foreach ($request->getPost('FIELDS') as $scopeId => $row)
@@ -80,7 +91,7 @@ class UiFormConfig extends CBitrixComponent
 
 		$data = FormConfigData::getInstance(
 			$this->navParamName,
-			preg_replace('/\W/', '', $this->arParams['MODULE_ID']),
+			$moduleId,
 			preg_replace('/\W/', '', $this->arParams['ENTITY_TYPE_ID']),
 		)->prepare();
 

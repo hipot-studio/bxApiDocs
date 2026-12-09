@@ -137,7 +137,30 @@ class AiSiteChatNoticeService
 
 		$entityId ??= $candidates[0] ?? $this->bindingService->getChatEntityId($bindingId, false);
 
-		return $this->notify($userId, $entityId, $notice);
+		$isSent = $this->notify($userId, $entityId, $notice);
+		$siteId = (int)($row['SITE_ID'] ?? 0);
+		if ($notice->type === AiSiteChatNotice::TYPE_DELETED && $siteId > 0)
+		{
+			try
+			{
+				foreach ([
+					$bindingId . ':editor',
+					AiSiteEditOrigin::getAgentChatEntityId($bindingId, $userId, $siteId),
+				] as $editorEntityId)
+				{
+					if ($this->bindingService->findFirstMappedChatEntityId($userId, [$editorEntityId]) !== null)
+					{
+						$isSent = $this->notify($userId, $editorEntityId, $notice) || $isSent;
+					}
+				}
+			}
+			catch (\Throwable)
+			{
+				// Additional editor chats must not change the outcome of the original notice.
+			}
+		}
+
+		return $isSent;
 	}
 
 	protected function includeAiAssistantModule(): bool

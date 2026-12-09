@@ -37,7 +37,7 @@ class EmployeeEligibility
 
 		foreach (array_chunk($userIds, self::QUERY_CHUNK_SIZE) as $chunk)
 		{
-			$rows = $this->prepareQuery()
+			$rows = $this->buildEligibleUsersQuery()
 				->setSelect(['ID'])
 				->whereIn('ID', $chunk)
 				->where('ACTIVE', 'Y')
@@ -53,16 +53,46 @@ class EmployeeEligibility
 		return array_values(array_filter($userIds, static fn (int $userId): bool => isset($eligible[$userId])));
 	}
 
+	/**
+	 * The same rule for one person, with the reason of a refusal. Inactivity is told first: a dismissed
+	 * guest of the extranet is inactive, and a removed account is inactive too, not external.
+	 */
+	public function standingOf(int $userId): EmployeeStanding
+	{
+		if ($userId <= 0)
+		{
+			return EmployeeStanding::Inactive;
+		}
+
+		$hasIntranet = $this->hasIntranet();
+		/** @var Query $query */
+		$query = $hasIntranet ? IntranetUserTable::query() : UserTable::query();
+
+		$row = $query
+			->setSelect(['ACTIVE', $hasIntranet ? 'USER_TYPE' : 'IS_REAL_USER'])
+			->where('ID', $userId)
+			->fetch()
+		;
+
+		if (!$row || $row['ACTIVE'] !== 'Y')
+		{
+			return EmployeeStanding::Inactive;
+		}
+
+		$isEmployee = $hasIntranet
+			? $row['USER_TYPE'] === self::EMPLOYEE_USER_TYPE
+			: $row['IS_REAL_USER'] === 'Y'
+		;
+
+		return $isEmployee ? EmployeeStanding::Eligible : EmployeeStanding::External;
+	}
+
 	protected function hasIntranet(): bool
 	{
 		return Loader::includeModule('intranet');
 	}
 
-	/**
-	 * Without the intranet there is no extranet to tell apart either, and the flag of a real user is the
-	 * best the portal knows.
-	 */
-	private function prepareQuery(): Query
+	public function buildEligibleUsersQuery(): Query
 	{
 		if ($this->hasIntranet())
 		{

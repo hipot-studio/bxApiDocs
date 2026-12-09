@@ -16,7 +16,10 @@ class CBPPublishDocumentActivity
 		$documentId = $rootActivity->GetDocumentId();
 
 		$documentService = $this->workflow->GetService("DocumentService");
-		$newDocumentId = $documentService->PublishDocument($documentId);
+		$newDocumentId = $documentService->PublishDocument(
+			$documentId,
+			CBPDocumentService::createDocumentOperationContext($this->workflow)
+		);
 
 		if ($newDocumentId)
 			$this->SetDocumentId($newDocumentId);

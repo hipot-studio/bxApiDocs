@@ -39,6 +39,7 @@ class CCloudFileHash
 
 	public static function setFileHashAgent($bucket_id, $last_file_id, $step_size = 1000)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 

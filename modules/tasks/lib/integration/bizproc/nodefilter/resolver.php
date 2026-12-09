@@ -10,6 +10,8 @@ use Bitrix\Tasks\Internals\TaskTable;
 
 final class Resolver
 {
+	public const DOCUMENT_TYPE = ['tasks', Task::class, 'TASK'];
+
 	private const TARGET_FILTER_ID_PROPERTY = 'TargetFilterId';
 	private const FILTER_SETTINGS_PROPERTY = 'FilterSettings';
 	private const TASK_ENTITY_TYPE_ID = 1;
@@ -41,8 +43,6 @@ final class Resolver
 			return null;
 		}
 
-		$settingsById = self::indexSettingsById($settings);
-
 		$documentIdFromParent = self::findDocumentIdInParentProperties($activity, $targetFilterId);
 		if (is_array($documentIdFromParent))
 		{
@@ -55,7 +55,7 @@ final class Resolver
 			return null;
 		}
 
-		return self::resolveDocumentIdByFilterChain($targetFilterId, $settingsById, $resolved);
+		return $resolved[$targetFilterId]['documentId'] ?? null;
 	}
 
 	public static function validateSettings(mixed $settings): void
@@ -71,6 +71,21 @@ final class Resolver
 		}
 
 		self::normalizeSettings($settings);
+	}
+
+	public static function buildConditionsFilter(array $conditions): array
+	{
+		if (empty($conditions['items']))
+		{
+			return [];
+		}
+
+		$conditionGroup = new ConditionGroup($conditions);
+		$conditionGroup->internalizeValues(self::DOCUMENT_TYPE);
+
+		return (new OrmFilterAdapter(self::DOCUMENT_TYPE))
+			->getOrmFilter($conditionGroup, self::DOCUMENT_TYPE)
+		;
 	}
 
 	private static function getFilterSettings(\CBPActivity $activity): array
@@ -153,20 +168,6 @@ final class Resolver
 		return $resolved;
 	}
 
-	private static function indexSettingsById(array $settings): array
-	{
-		$indexed = [];
-		foreach ($settings as $filter)
-		{
-			if (isset($filter['id']))
-			{
-				$indexed[(string)$filter['id']] = $filter;
-			}
-		}
-
-		return $indexed;
-	}
-
 	private static function resolveTargetFilterId(\CBPActivity $activity): ?string
 	{
 		$filterId = trim((string)($activity->{self::TARGET_FILTER_ID_PROPERTY} ?? ''));
@@ -183,40 +184,6 @@ final class Resolver
 			{
 				return $documentId;
 			}
-		}
-
-		return null;
-	}
-
-	private static function resolveDocumentIdByFilterChain(
-		string $filterId,
-		array $settingsById,
-		array $resolved,
-	): ?array
-	{
-		$visited = [];
-		$currentFilterId = $filterId;
-
-		while ($currentFilterId !== '' && !isset($visited[$currentFilterId]))
-		{
-			$visited[$currentFilterId] = true;
-			$filter = $settingsById[$currentFilterId] ?? null;
-			if (!is_array($filter))
-			{
-				return null;
-			}
-
-			if (isset($resolved[$currentFilterId]))
-			{
-				return $resolved[$currentFilterId]['documentId'];
-			}
-
-			if (($filter['sourceMode'] ?? null) !== 'filter')
-			{
-				break;
-			}
-
-			$currentFilterId = (string)($filter['sourceFilterId'] ?? '');
 		}
 
 		return null;
@@ -252,26 +219,27 @@ final class Resolver
 
 	private static function resolveFilter(\CBPActivity $activity, array $filter, array $resolved): ?array
 	{
-		$documentType = ['tasks', Task::class, 'TASK'];
-
 		$candidateIds = self::resolveCandidateIds($activity, $filter, $resolved);
 		if (is_array($candidateIds) && empty($candidateIds))
 		{
 			return null;
 		}
 
-		$conditionGroup = new ConditionGroup($filter['conditions']);
-		$conditionGroup->internalizeValues($documentType);
-		$ormFilter = (new OrmFilterAdapter($documentType))->getOrmFilter($conditionGroup, $documentType);
-
 		$queryFilter = [];
 		if (is_array($candidateIds))
 		{
 			$queryFilter[] = ['@ID' => array_values(array_unique($candidateIds))];
 		}
-		if (!empty($filter['conditions']['items']))
+
+		$conditionsFilter = self::buildConditionsFilter($filter['conditions']);
+		if (!empty($filter['conditions']['items']) && !self::hasConditionFilters($conditionsFilter))
 		{
-			$queryFilter[] = $ormFilter;
+			return null;
+		}
+
+		if ($conditionsFilter)
+		{
+			$queryFilter[] = $conditionsFilter;
 		}
 
 		if (count($queryFilter) > 1)
@@ -315,6 +283,19 @@ final class Resolver
 			'entityTypeId' => self::TASK_ENTITY_TYPE_ID,
 			'entityIds' => $entityIds,
 		];
+	}
+
+	private static function hasConditionFilters(array $conditionsFilter): bool
+	{
+		foreach ($conditionsFilter as $key => $filter)
+		{
+			if ($key !== 'LOGIC' && !empty($filter))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private static function resolveCandidateIds(\CBPActivity $activity, array $filter, array $resolved): ?array

@@ -14,6 +14,9 @@ final class FieldTypeRegistry
 	/** @var list<string> unique, stable-ordered extension names */
 	private static array $extensions = [];
 
+	/** @var list<string> unique, stable-ordered names from the extensions[] lists only */
+	private static array $standaloneExtensions = [];
+
 	/**
 	 * Returns a flat list of unique JS extension names collected from all modules.
 	 *
@@ -24,6 +27,19 @@ final class FieldTypeRegistry
 		self::load();
 
 		return self::$extensions;
+	}
+
+	/**
+	 * Returns a flat list of unique JS extension names declared in the extensions[] lists of all modules,
+	 * whether or not a types[] entry names them too.
+	 *
+	 * @return list<string>
+	 */
+	public static function getStandaloneExtensions(): array
+	{
+		self::load();
+
+		return self::$standaloneExtensions;
 	}
 
 	/**
@@ -48,6 +64,7 @@ final class FieldTypeRegistry
 	protected static function aggregate(array $perModuleConfigs): void
 	{
 		$extensionsSeen = [];
+		$standaloneExtensionsSeen = [];
 
 		foreach ($perModuleConfigs as $config)
 		{
@@ -97,6 +114,12 @@ final class FieldTypeRegistry
 					{
 						$extensionsSeen[$extension] = true;
 						self::$extensions[] = $extension;
+					}
+
+					if (!isset($standaloneExtensionsSeen[$extension]))
+					{
+						$standaloneExtensionsSeen[$extension] = true;
+						self::$standaloneExtensions[] = $extension;
 					}
 				}
 			}

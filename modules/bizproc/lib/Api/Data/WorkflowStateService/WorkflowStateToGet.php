@@ -2,15 +2,13 @@
 
 namespace Bitrix\Bizproc\Api\Data\WorkflowStateService;
 
-use Bitrix\Bizproc\Api\Service\WorkflowStateService;
-use Bitrix\Bizproc\Workflow\Entity\WorkflowUserCommentTable;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowUserTable;
 use Bitrix\Bizproc\Workflow\Task\TaskSearchContentTable;
+use Bitrix\Bizproc\Workflow\WorkflowUserCounters;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query;
-use Bitrix\Main\Type\DateTime;
 
 class WorkflowStateToGet
 {
@@ -30,6 +28,9 @@ class WorkflowStateToGet
 	private ?int $selectTaskLimit = 50;
 
 	private bool $countTotal = false;
+
+	/** @var list<string>|null */
+	private ?array $workflowIdsWithUnreadChat = null;
 
 	public function setAdditionalSelectFields(array $additionalSelect): static
 	{
@@ -115,6 +116,7 @@ class WorkflowStateToGet
 	public function setFilterUserId(int $userId): static
 	{
 		$this->filterUserId = $userId;
+		$this->workflowIdsWithUnreadChat = null;
 
 		return $this;
 	}
@@ -235,7 +237,33 @@ class WorkflowStateToGet
 		}
 		elseif ($filterPresetId === WorkflowStateFilter::PRESET_COMMENT)
 		{
-			$filter['!=COMMENTS.UNREAD_CNT'] = null;
+			$chatWorkflowIds = $this->getWorkflowIdsWithUnreadChat();
+			if ($chatWorkflowIds)
+			{
+				$filter[] = [
+					'LOGIC' => 'OR',
+					'!=COMMENTS.UNREAD_CNT' => null,
+					'@WORKFLOW_ID' => $chatWorkflowIds,
+				];
+			}
+			else
+			{
+				$filter['!=COMMENTS.UNREAD_CNT'] = null;
+			}
+		}
+		elseif ($filterPresetId === WorkflowStateFilter::PRESET_FORGOTTEN)
+		{
+			$filter = array_replace($filter, WorkflowStateFilter::getForgottenOrmFilter());
+			$filter['!=WORKFLOW_STATE.INSTANCE.ID'] = null;
+		}
+		elseif ($filterPresetId === WorkflowStateFilter::PRESET_IN_WORK)
+		{
+			$filter[] = [
+				'LOGIC' => 'OR',
+				'=IS_AUTHOR' => new SqlExpression('?i', 0),
+				'=WORKFLOW_STATUS' => WorkflowUserTable::WORKFLOW_STATUS_COMPLETED,
+				'>MODIFIED' => WorkflowStateFilter::getForgottenThreshold(),
+			];
 		}
 
 		if (!empty($this->filterSearchQuery))
@@ -246,6 +274,20 @@ class WorkflowStateToGet
 		}
 
 		return $filter;
+	}
+
+	/**
+	 * The processes the user has something unread in the chat of. The frozen storage the presets of the
+	 * comments read holds only the remainder of the forum, so the chat of a process picks it as well.
+	 * Asked once for the user of the request.
+	 *
+	 * @return list<string>
+	 */
+	public function getWorkflowIdsWithUnreadChat(): array
+	{
+		return $this->workflowIdsWithUnreadChat ??= WorkflowUserCounters::getWorkflowIdsWithUnreadChat(
+			$this->filterUserId,
+		);
 	}
 
 	/**

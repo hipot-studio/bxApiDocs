@@ -47,6 +47,28 @@ abstract class AbstractController extends RestController
 	}
 
 	/**
+	 * Map a single ORM array row to DTO: stored values, NULL kept as null, Y/N → bool for bool properties.
+	 *
+	 * @param class-string<Dto> $dtoClass
+	 * @param array<string, mixed> $row
+	 */
+	protected function mapOrmRow(string $dtoClass, array $row): Dto
+	{
+		return (new CatalogOrmRepository($dtoClass))->mapRow($row);
+	}
+
+	/**
+	 * Map ORM array rows to DTO collection, see {@see mapOrmRow()}.
+	 *
+	 * @param class-string<Dto> $dtoClass
+	 * @param list<array<string, mixed>> $rows
+	 */
+	protected function mapOrmRows(string $dtoClass, array $rows): DtoCollection
+	{
+		return (new CatalogOrmRepository($dtoClass))->mapRows($rows);
+	}
+
+	/**
 	 * Unwrap Internal Rest service Result for V3 transport.
 	 *
 	 * @return array<string, mixed>

@@ -66,7 +66,7 @@ class Tokenizer
 {
 	protected $index = 0;
 	protected $bookmark = 0;
-	/** @var array[Token] */
+	/** @var Token[] */
 	protected $tokens = [];
 
 	/**
@@ -88,7 +88,7 @@ class Tokenizer
 	/**
 	 * Creates new Tokenizer objects and sets its tokens into given.
 	 *
-	 * @param array[Token] $tokens New tokens.
+	 * @param Token[] $tokens New tokens.
 	 *
 	 * @return Tokenizer
 	 */
@@ -102,7 +102,7 @@ class Tokenizer
 	/**
 	 * Returns all the tokens.
 	 *
-	 * @return array[Token]
+	 * @return Token[]
 	 */
 	public function getTokens()
 	{
@@ -166,7 +166,7 @@ class Tokenizer
 	 * <p>
 	 * Leaves position intact.
 	 *
-	 * @return Token
+	 * @return Token|null
 	 */
 	public function getPrevToken()
 	{
@@ -180,7 +180,7 @@ class Tokenizer
 	 * <p>
 	 * Leaves position intact.
 	 *
-	 * @return Token
+	 * @return Token|null
 	 */
 	public function getCurrentToken()
 	{
@@ -194,7 +194,7 @@ class Tokenizer
 	 * <p>
 	 * Advances position one step forward.
 	 *
-	 * @return Token
+	 * @return Token|null
 	 */
 	public function nextToken()
 	{
@@ -207,7 +207,7 @@ class Tokenizer
 	/**
 	 * Skips all whitespace and commentaries.
 	 *
-	 * @return Token
+	 * @return Token|null
 	 */
 	public function nextNotWhiteSpaceToken()
 	{
@@ -340,10 +340,7 @@ class Tokenizer
 				if (
 					$rawToken === "'"
 					&& preg_match("/(\\\\)*'\$/", $prevToken->text, $match)
-					&& (
-						mb_strlen($match[0]) === 0
-						|| (mb_strlen($match[0]) % 2) === 1
-					)
+					&& (mb_strlen($match[0]) % 2) === 1
 				)
 				{
 					$isInSingleQuote = false;

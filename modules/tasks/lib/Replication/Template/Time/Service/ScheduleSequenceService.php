@@ -99,7 +99,7 @@ class ScheduleSequenceService
 
 		$repository = TemplateRepository::getInstance((int)$template->getId())->inject($template);
 		$parameter = new ReplicateParameter($repository);
-		$options = Options::validate($parameter->getData());
+		$options = Options::normalize($parameter->getData());
 		$limit = $this->applyRepetitionLimit($template, $options, $limit, 0);
 		if ($limit < 1)
 		{
@@ -244,7 +244,7 @@ class ScheduleSequenceService
 		}
 
 		$repository = TemplateRepository::getInstance((int)$template->getId())->inject($template);
-		$options = Options::validate((new ReplicateParameter($repository))->getData());
+		$options = Options::normalize((new ReplicateParameter($repository))->getData());
 
 		if (($options['REPEAT_TILL'] ?? null) === RepeatType::TIMES)
 		{

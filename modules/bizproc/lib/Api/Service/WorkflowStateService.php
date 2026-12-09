@@ -27,6 +27,7 @@ use Bitrix\Bizproc\Workflow\Task\TaskTable;
 use Bitrix\Bizproc\Workflow\Timeline;
 use Bitrix\Bizproc\Workflow\WorkflowState;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\DateTime;
 
@@ -64,7 +65,7 @@ class WorkflowStateService
 			;
 
 			$query
-				->setFilter($this->applyCommentsFilter($query->getFilter()))
+				->setFilter($this->applyCommentsFilter($query->getFilter(), $toGet->getWorkflowIdsWithUnreadChat()))
 				->union($unionQuery)
 				->setUnionOrder($toGet->getOrder())
 				->setUnionLimit($toGet->getLimit())
@@ -137,9 +138,16 @@ class WorkflowStateService
 		return $filter;
 	}
 
-	private function applyCommentsFilter(array $filter): array
+	/**
+	 * The branch of the preset "In work" that keeps a process for its new comments: the unread of the frozen
+	 * storage, and - since the discussion lives in a chat - the processes whose chat holds something the
+	 * user has not read.
+	 *
+	 * @param list<string> $chatWorkflowIds
+	 */
+	private function applyCommentsFilter(array $filter, array $chatWorkflowIds = []): array
 	{
-		$filter[] = [
+		$legacyComments = [
 			'!=COMMENTS.UNREAD_CNT' => null,
 			0 => [
 				'LOGIC' => 'OR',
@@ -150,6 +158,11 @@ class WorkflowStateService
 				],
 			],
 		];
+
+		$filter[] = $chatWorkflowIds
+			? ['LOGIC' => 'OR', 0 => $legacyComments, '@WORKFLOW_ID' => $chatWorkflowIds]
+			: $legacyComments
+		;
 
 		return $filter;
 	}
@@ -163,9 +176,11 @@ class WorkflowStateService
 				->setSelect($taskFields)
 				->setFilter([
 					'=WORKFLOW_ID' => $workflowState->getId(),
-					'=TASK_USERS.USER_ID' => $toGet->getFilterUserId(),
-					'=TASK_USERS.STATUS' => \CBPTaskUserStatus::Waiting,
 				])
+				// where() and not a filter array: CSQLWhere widens `= 0` of an integer column into
+				// `(STATUS IS NULL OR STATUS = 0)`, which keeps the optimizer away from the column
+				->where('TASK_USERS.USER_ID', $toGet->getFilterUserId())
+				->where('TASK_USERS.STATUS', \CBPTaskUserStatus::Waiting)
 				->setOrder(['ID' => 'DESC'])
 			;
 
@@ -192,12 +207,15 @@ class WorkflowStateService
 				->setSelect($taskFields)
 				->setFilter([
 					'=WORKFLOW_ID' => $workflowState->getId(),
-					[
-						'LOGIC' => 'OR',
-						'!=TASK_USERS.USER_ID' => $toGet->getFilterUserId(),
-						'!=TASK_USERS.STATUS' => \CBPTaskUserStatus::Waiting,
-					],
 				])
+				// the same disjunction as before, built as a condition tree: CSQLWhere widens `!= 0` of an
+				// integer column into `(STATUS IS NOT NULL AND STATUS <> 0)`
+				->where(
+					Query::filter()
+						->logic('or')
+						->where('TASK_USERS.USER_ID', '!=', $toGet->getFilterUserId())
+						->where('TASK_USERS.STATUS', '!=', \CBPTaskUserStatus::Waiting)
+				)
 				->setOrder(['ID' => 'DESC'])
 			;
 

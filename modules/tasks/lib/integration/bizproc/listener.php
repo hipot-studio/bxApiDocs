@@ -10,15 +10,23 @@ use Bitrix\Bizproc\Starter\Starter;
 use Bitrix\Main;
 use Bitrix\Main\Application;
 use Bitrix\Main\Type\Date;
+use Bitrix\Main\Type\DateTime;
 use Bitrix\Socialnetwork\Item\Workgroup;
 use Bitrix\Tasks\Integration\Bizproc\Document\Task;
 use Bitrix\Tasks\Integration\Bizproc\Starter\TasksCreateTriggerFeature;
 use Bitrix\Tasks\Internals\Counter\Event\EventDictionary;
+use Bitrix\Tasks\Internals\Log\LogFacade;
 use Bitrix\Tasks\Internals\Task\EO_Member_Collection;
+use Bitrix\Tasks\Internals\Task\Priority;
 use Bitrix\Tasks\Internals\Task\Status;
 use Bitrix\Tasks\Internals\TaskTable;
 use Bitrix\Tasks\UI;
 use Bitrix\Tasks\Util\Restriction\Bitrix24Restriction\Limit\TaskLimit;
+use Bitrix\Tasks\V2\Internal\Integration\Bizproc\ChangedTrigger;
+use Bitrix\Tasks\V2\Internal\Integration\Bizproc\ResultAddedTrigger;
+use Bitrix\Tasks\V2\Internal\Integration\Bizproc\StatusChangedTrigger;
+use Bitrix\Tasks\V2\Internal\Integration\Bizproc\TaskExpiredSoonTrigger;
+use Throwable;
 
 /**
  * @method static onTaskAdd($id, array $fields)
@@ -27,7 +35,9 @@ use Bitrix\Tasks\Util\Restriction\Bitrix24Restriction\Limit\TaskLimit;
  * @method static onTaskDeleteExecute($id)
  * @method static onTaskExpired($id, array $fields)
  * @method static onTaskExpiredSoon($id, array $fields)
+ * @method static onTaskExpiredSoonTrigger(int $taskId, int $templateId, string $triggerName, ?DateTime $deadline)
  * @method static onTaskFieldChanged($id, array $fields, array $previousFields)
+ * @method static onTaskResultAdded($taskId, $resultText, $eventTimestamp, $isFirstResult, $authorId)
  */
 
 class Listener
@@ -36,6 +46,32 @@ class Listener
 	public const EVENT_TASK_EXPIRED_SOON = EventDictionary::EVENT_TASK_EXPIRED_SOON;
 
 	private const USE_BACKGROUND_KEY = 'tasks_bizproc_background';
+
+	private const CHANGED_TRIGGER_DOCUMENT_FIELDS = [
+		'TITLE',
+		'DESCRIPTION',
+		'IS_IMPORTANT',
+		'STATUS',
+		'RESPONSIBLE_ID',
+		'ACCOMPLICES',
+		'AUDITORS',
+		'DEADLINE',
+		'START_DATE_PLAN',
+		'END_DATE_PLAN',
+		'TIME_ESTIMATE',
+		'GROUP_ID',
+		'PARENT_ID',
+		'MARK',
+		'TAGS',
+		'ALLOW_CHANGE_DEADLINE',
+		'ALLOW_TIME_TRACKING',
+		'TASK_CONTROL',
+		'ADD_IN_REPORT',
+	];
+
+	private const CHANGED_TRIGGER_FIELD_ALIASES = [
+		'PRIORITY' => 'IS_IMPORTANT',
+	];
 
 	public function __construct()
 	{
@@ -110,7 +146,13 @@ class Listener
 		}
 
 		//Run create document trigger
-		if (TasksCreateTriggerFeature::isEnabled() && $this->hasCreateTrigger())
+		if (
+			TasksCreateTriggerFeature::isEnabled()
+			&& $this->hasStartTrigger(
+				'TasksCreateTrigger',
+				\Bitrix\Bizproc\Public\Entity\Document\Workflow::getComplexType(),
+			)
+		)
 		{
 			$starter = $this->getStarterOnEvent();
 			if ($starter)
@@ -221,6 +263,8 @@ class Listener
 				$this->runOnUpdatePersonalTask((int)$id, $memberId, $fields, $changedFields);
 			}
 		}
+
+		$this->runOnUpdateTriggers((int)$id, $fields, $previousFields, $statusChanged, $changedFields);
 	}
 
 	public function onPlanTaskStageUpdateExecute($memberId, $taskId, $stageId)
@@ -368,6 +412,67 @@ class Listener
 		$starter?->start();
 	}
 
+	/**
+	 * A moment the schedule was waiting for has come: the event is offered to one node of one template,
+	 * the pair the schedule addressed, and every other node stands aside by its own apply rules.
+	 *
+	 * The row is already gone by the time this runs, so a start that fails is not tried again - the
+	 * journal is the only place it is left.
+	 */
+	public function onTaskExpiredSoonTriggerExecute(
+		int $taskId,
+		int $templateId,
+		string $triggerName,
+		?DateTime $deadline,
+	): void
+	{
+		if (TaskLimit::isLimitExceeded() || !$this->loadBizproc())
+		{
+			return;
+		}
+
+		$starter = $this->getStarterOnEvent();
+		if (!$starter)
+		{
+			return;
+		}
+
+		try
+		{
+			$result = $starter
+				->setTemplateIds([$templateId])
+				->addEvent(
+					TaskExpiredSoonTrigger::TRIGGER_TYPE,
+					[new DocumentDto(Task::resolveDocumentId($taskId), Task::resolveDocumentType())],
+					[
+						TaskExpiredSoonTrigger::FIELD_TASK_ID => $taskId,
+						TaskExpiredSoonTrigger::FIELD_DEADLINE => $deadline,
+						TaskExpiredSoonTrigger::FIELD_TRIGGER_NAME => $triggerName,
+					],
+				)
+				->start()
+			;
+
+			// Errors alone are not a failure here: the nodes of the template that were not addressed
+			// report their mismatch the same way, and the addressed one runs next to them.
+			if (!$result->isTriggerApplied() && !$result->isSuccess())
+			{
+				$this->logExpiredSoonTriggerFailure(
+					$taskId,
+					$templateId,
+					$triggerName,
+					implode('; ', $result->getErrorMessages()),
+				);
+			}
+		}
+		catch (Throwable $exception)
+		{
+			// A moment that cannot be raised - a task deleted right before it, for one - is one moment
+			// lost, and letting it out would cost the rest of the portion, whose rows are gone as well.
+			$this->logExpiredSoonTriggerFailure($taskId, $templateId, $triggerName, $exception->getMessage());
+		}
+	}
+
 	public function onTaskFieldChangedExecute($id, array $fields, array $previousFields): Main\Result
 	{
 		$result = new Main\Result();
@@ -434,6 +539,66 @@ class Listener
 		$starter?->start();
 
 		return $result;
+	}
+
+	public function onTaskResultAddedExecute(
+		int $taskId,
+		string $resultText,
+		int $eventTimestamp,
+		bool $isFirstResult,
+		int $authorId,
+	)
+	{
+		if (TaskLimit::isLimitExceeded() || !$this->loadBizproc())
+		{
+			return false;
+		}
+
+		$eventDocumentType = Task::resolveDocumentType();
+		if (!$this->hasStartTrigger('TasksResultAddedTrigger', $eventDocumentType))
+		{
+			return false;
+		}
+
+		$starter = $this->getStarterOnEvent();
+		if (!$starter)
+		{
+			return false;
+		}
+
+		$eventDocumentId = Task::resolveDocumentId($taskId);
+		$eventDateTime = \Bitrix\Main\Type\DateTime::createFromTimestamp($eventTimestamp)
+			->format(\Bitrix\Main\Type\DateTime::getFormat())
+		;
+
+		$starter->addEvent(
+			'TasksResultAddedTrigger',
+			[new DocumentDto($eventDocumentId, $eventDocumentType)],
+			[
+				ResultAddedTrigger::FIELD_RESULT_TEXT => $resultText,
+				ResultAddedTrigger::FIELD_IS_FIRST_RESULT => $isFirstResult ? 'Y' : 'N',
+				ResultAddedTrigger::FIELD_AUTHOR_ID => $authorId,
+				ResultAddedTrigger::FIELD_EVENT_DATE_TIME => $eventDateTime,
+			],
+			\CBPDocumentEventType::Edit,
+		);
+
+		$starter->start();
+	}
+
+	private function logExpiredSoonTriggerFailure(
+		int $taskId,
+		int $templateId,
+		string $triggerName,
+		string $reason,
+	): void
+	{
+		LogFacade::log([
+			'message' => 'TaskExpiredSoonTrigger is not started: ' . $reason,
+			'taskId' => $taskId,
+			'templateId' => $templateId,
+			'triggerName' => $triggerName,
+		]);
 	}
 
 	/**
@@ -570,6 +735,106 @@ class Listener
 		}
 
 		return $diff;
+	}
+
+	private function runOnUpdateTriggers(
+		int $taskId,
+		array $fields,
+		array $previousFields,
+		bool $statusChanged,
+		array $changedFields,
+	): void
+	{
+		$eventDocumentType = Task::resolveDocumentType();
+		$documentChangedFields = $this->resolveDocumentChangedFields($changedFields, $fields, $previousFields);
+
+		$publishStatusChanged =
+			$statusChanged
+			&& $this->hasStartTrigger('TasksStatusChangedTrigger', $eventDocumentType)
+		;
+		$publishChanged =
+			$documentChangedFields !== []
+			&& $this->hasStartTrigger('TasksChangedTrigger', $eventDocumentType)
+		;
+
+		if (!$publishStatusChanged && !$publishChanged)
+		{
+			return;
+		}
+
+		$starter = $this->getStarterOnEvent();
+		if (!$starter)
+		{
+			return;
+		}
+
+		$eventDocumentId = Task::resolveDocumentId($taskId);
+		$eventDateTime = (new \Bitrix\Main\Type\DateTime())->format(\Bitrix\Main\Type\DateTime::getFormat());
+
+		if ($publishStatusChanged)
+		{
+			$statusInitiatorId = (int)($fields['STATUS_CHANGED_BY'] ?? $fields['CHANGED_BY'] ?? 0);
+			$starter->addEvent(
+				'TasksStatusChangedTrigger',
+				[new DocumentDto($eventDocumentId, $eventDocumentType)],
+				[
+					StatusChangedTrigger::FIELD_STATUS => (int)($fields['STATUS'] ?? 0),
+					StatusChangedTrigger::FIELD_PREVIOUS_STATUS => (int)($previousFields['STATUS'] ?? 0),
+					StatusChangedTrigger::FIELD_INITIATOR_USER_ID => $statusInitiatorId,
+					StatusChangedTrigger::FIELD_EVENT_DATE_TIME => $eventDateTime,
+				],
+				\CBPDocumentEventType::Edit,
+			);
+		}
+
+		if ($publishChanged)
+		{
+			$starter->addEvent(
+				'TasksChangedTrigger',
+				[new DocumentDto($eventDocumentId, $eventDocumentType)],
+				[
+					'Fields' => $documentChangedFields,
+					'initiatorUserId' => (int)($fields['CHANGED_BY'] ?? 0),
+					ChangedTrigger::FIELD_EVENT_DATE_TIME => $eventDateTime,
+				],
+				\CBPDocumentEventType::Edit,
+			);
+		}
+
+		$starter->start();
+	}
+
+	private function resolveDocumentChangedFields(array $changedFields, array $fields, array $previousFields): array
+	{
+		$documentFields = [];
+		foreach ($changedFields as $fieldName)
+		{
+			$documentField = self::CHANGED_TRIGGER_FIELD_ALIASES[$fieldName] ?? $fieldName;
+			if (!in_array($documentField, self::CHANGED_TRIGGER_DOCUMENT_FIELDS, true))
+			{
+				continue;
+			}
+
+			// IS_IMPORTANT is derived from PRIORITY, and two of the three priorities give the same value.
+			if ($documentField === 'IS_IMPORTANT' && !$this->isImportanceChanged($fields, $previousFields))
+			{
+				continue;
+			}
+
+			$documentFields[] = $documentField;
+		}
+
+		return array_values(array_unique($documentFields));
+	}
+
+	private function isImportanceChanged(array $fields, array $previousFields): bool
+	{
+		return $this->isImportantTask($fields) !== $this->isImportantTask($previousFields);
+	}
+
+	private function isImportantTask(array $fields): bool
+	{
+		return (int)($fields['PRIORITY'] ?? Priority::AVERAGE) > Priority::AVERAGE;
 	}
 
 	private function runOnAdd(int $taskId, string $documentType, array $fields): void
@@ -799,17 +1064,14 @@ class Listener
 		return null;
 	}
 
-	private function hasCreateTrigger(): bool
+	private function hasStartTrigger(string $triggerCode, array $complexDocumentType): bool
 	{
 		if (!class_exists(TriggerService::class))
 		{
 			return false;
 		}
 
-		return (new TriggerService())->hasStartTrigger(
-			'TasksCreateTrigger',
-			\Bitrix\Bizproc\Public\Entity\Document\Workflow::getComplexType(),
-		);
+		return (new TriggerService())->hasStartTrigger($triggerCode, $complexDocumentType);
 	}
 
 	private function isStarterEnabled(): bool

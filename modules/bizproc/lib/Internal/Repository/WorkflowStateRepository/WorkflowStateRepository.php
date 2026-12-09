@@ -132,6 +132,7 @@ class WorkflowStateRepository
 		}
 
 		$afterModified = DateTime::createFromTimestamp($afterModifiedTimestamp);
+		$query->where('MODIFIED', '>=', $afterModified);
 
 		return $query->where(
 			Query::filter()
@@ -140,8 +141,8 @@ class WorkflowStateRepository
 				->where(
 					Query::filter()
 						->where('MODIFIED', $afterModified)
-						->where('ID', '>', $afterWorkflowId)
-				)
+						->where('ID', '>', $afterWorkflowId),
+				),
 		);
 	}
 }

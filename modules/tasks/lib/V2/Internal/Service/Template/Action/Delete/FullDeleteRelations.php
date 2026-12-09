@@ -19,7 +19,10 @@ class FullDeleteRelations
 	{
 		(new DeleteSystemLog())($template);
 
-		(new DeleteLegacyFiles())($template);
+		if (!$this->config->isRecyclebinDelete())
+		{
+			(new DeleteLegacyFiles())($template);
+		}
 
 		(new DeleteChecklists())($template);
 

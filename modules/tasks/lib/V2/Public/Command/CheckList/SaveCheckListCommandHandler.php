@@ -36,6 +36,7 @@ class SaveCheckListCommandHandler
 					skipNotification: $command->skipNotification,
 					baseRevision: $command->baseRevision,
 					fromAi: $command->fromAi,
+					strictV2: $command->strictV2,
 				)
 			);
 		}
@@ -47,6 +48,7 @@ class SaveCheckListCommandHandler
 			skipNotification: $command->skipNotification,
 			baseRevision: $command->baseRevision,
 			fromAi: $command->fromAi,
+			strictV2: $command->strictV2,
 		);
 	}
 }

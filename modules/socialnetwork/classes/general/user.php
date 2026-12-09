@@ -744,7 +744,7 @@ class CAllSocNetUser
 			|| (int)$userId <= 0
 			|| !is_array($arContext)
 			|| empty($arContext["ENTITY_TYPE"])
-			|| empty($arContext["ENTITY_ID"])
+			|| (int)($arContext["ENTITY_ID"] ?? 0) <= 0
 		)
 		{
 			return false;
@@ -752,6 +752,58 @@ class CAllSocNetUser
 
 		if ($arContext["ENTITY_TYPE"] === "LOG_ENTRY")
 		{
+			$currentUserId = (int)$currentUserId;
+			$userId = (int)$userId;
+			$logId = (int)$arContext['ENTITY_ID'];
+			$log = \Bitrix\Socialnetwork\LogTable::query()
+				->setSelect([
+					'ID', 'USER_ID', 'EVENT_ID', 'SOURCE_ID', 'RATING_TYPE_ID', 'RATING_ENTITY_ID', 'INACTIVE',
+				])
+				->where('ID', $logId)
+				->setLimit(1)
+				->fetch()
+			;
+			if (!$log || $log['INACTIVE'] === 'Y')
+			{
+				return false;
+			}
+
+			CAccess::getUserCodesArray($currentUserId);
+			$canReadLog = CSocNetLogRights::CheckForUser($logId, $currentUserId);
+			$post = self::getProfileContextPost($currentUserId, $log);
+			if ($post === false)
+			{
+				return false;
+			}
+
+			if ($log['EVENT_ID'] === 'tasks')
+			{
+				$taskId = (int)$log['SOURCE_ID'];
+				if (
+					$taskId <= 0
+					|| !Loader::includeModule('tasks')
+					|| !CTasks::getByID($taskId, false, ['select' => ['ID'], 'bSkipExtraData' => true])->fetch()
+					|| !\Bitrix\Tasks\Access\TaskAccessController::can(
+						$currentUserId,
+						\Bitrix\Tasks\Access\ActionDictionary::ACTION_TASK_READ,
+						$taskId,
+					)
+				)
+				{
+					return false;
+				}
+			}
+
+			$isVerifiedPostAuthor = (
+				!empty($post)
+				&& $currentUserId === (int)$log['USER_ID']
+				&& $currentUserId === (int)$post['AUTHOR_ID']
+			);
+			if (!$canReadLog && !$isVerifiedPostAuthor)
+			{
+				return false;
+			}
+
 			$dbRes = CSocNetLogRights::GetList(
 				array(),
 				array(
@@ -761,6 +813,7 @@ class CAllSocNetUser
 
 			$arLogEntryUserId = $arSonetGroupId = $arDepartmentId = array();
 			$bIntranetInstalled = ModuleManager::IsModuleInstalled('intranet');
+			$hasPublicRight = false;
 
 			while ($arRes = $dbRes->Fetch())
 			{
@@ -784,18 +837,35 @@ class CAllSocNetUser
 				{
 					$arDepartmentId[] = $matches[1];
 				}
-				elseif ($arRes["GROUP_CODE"] === 'G2')
+				elseif ($arRes['GROUP_CODE'] === 'G2')
 				{
-					if (!empty($arContext['SITE_ID']))
+					$hasPublicRight = true;
+				}
+			}
+
+			if (!$canReadLog)
+			{
+				return $isVerifiedPostAuthor && in_array($userId, $arLogEntryUserId);
+			}
+
+			if ($hasPublicRight && !empty($arContext['SITE_ID']))
+			{
+				$sites = CSocNetLog::GetSite($logId);
+				while ($site = $sites->Fetch())
+				{
+					if ($site['SITE_ID'] === $arContext['SITE_ID'])
 					{
-						$arLogSite = array();
-						$rsSite = CSocNetLog::GetSite((int)$arContext["ENTITY_ID"]);
-						while ($arSite = $rsSite->Fetch())
+						if (
+							$userId === (int)$log['USER_ID']
+							|| (!empty($post) && $userId === (int)$post['AUTHOR_ID'])
+							|| in_array($userId, $arLogEntryUserId)
+							|| self::hasProfileContextComment($currentUserId, $userId, $log, $post)
+						)
 						{
-							$arLogSite[] = $arSite["SITE_ID"];
+							return true;
 						}
 
-						return in_array($arContext['SITE_ID'], $arLogSite);
+						break;
 					}
 				}
 			}
@@ -814,7 +884,8 @@ class CAllSocNetUser
 				{
 					foreach($arSonetGroupId as $groupId)
 					{
-						if (CSocNetUserToGroup::GetUserRole($currentUserId, $groupId) <= SONET_ROLES_USER)
+						$role = CSocNetUserToGroup::GetUserRole($currentUserId, $groupId);
+						if (in_array($role, [SONET_ROLES_OWNER, SONET_ROLES_MODERATOR, SONET_ROLES_USER], true))
 						{
 							return true;
 						}
@@ -848,32 +919,236 @@ class CAllSocNetUser
 				}
 			}
 
-			$rsLog = CSocNetLog::GetList(
-				array(),
-				array(
-					"ID" => (int)$arContext["ENTITY_ID"]
-				),
-				false,
-				false,
-				array(
-					"USER_ID"
-				)
+			return (
+				(in_array($currentUserId, $arLogEntryUserId) && $userId === (int)$log['USER_ID'])
+				|| (in_array($userId, $arLogEntryUserId) && $currentUserId === (int)$log['USER_ID'])
 			);
-			if ($arLog = $rsLog->Fetch())
-			{
-				return (
-					(
-						in_array($currentUserId, $arLogEntryUserId)
-						&& ($userId == $arLog["USER_ID"])
-					)
-					|| (
-						in_array($userId, $arLogEntryUserId)
-						&& ($currentUserId == $arLog["USER_ID"])
-					)
-				);
-			}
 		}
 
 		return false;
+	}
+
+	private static function getProfileContextPost(int $actorId, array $log): array|false
+	{
+		$blogEvents = [
+			'blog_post', 'blog_post_important', 'blog_post_micro', 'blog_post_grat', 'blog_post_vote', 'idea',
+		];
+		if (!in_array($log['EVENT_ID'], $blogEvents, true) && $log['RATING_TYPE_ID'] !== 'BLOG_POST')
+		{
+			return [];
+		}
+
+		$postId = (int)$log['SOURCE_ID'];
+		if ($postId <= 0 && $log['RATING_TYPE_ID'] === 'BLOG_POST')
+		{
+			$postId = (int)$log['RATING_ENTITY_ID'];
+		}
+		if ($postId <= 0 || !Loader::includeModule('blog'))
+		{
+			return false;
+		}
+
+		$post = CBlogPost::getById($postId);
+		if (!$post)
+		{
+			return false;
+		}
+
+		$blog = CBlog::getById($post['BLOG_ID']);
+		$blogGroup = $blog ? CBlogGroup::getById($blog['GROUP_ID']) : false;
+		$isIdea = (
+			$log['EVENT_ID'] === 'idea'
+			|| ($blogGroup && $blog['URL'] === 'idea_' . $blogGroup['SITE_ID'])
+		);
+		if ($isIdea)
+		{
+			if (!$blog || !$blogGroup || $blog['ACTIVE'] !== 'Y')
+			{
+				return false;
+			}
+
+			$permission = self::getProfileContextIdeaPermission($actorId, $post, $blogGroup['SITE_ID']);
+		}
+		else
+		{
+			$permission = CBlogPost::GetSocNetPostPerms([
+				'POST_ID' => (int)$post['ID'],
+				'NEED_FULL' => true,
+				'USER_ID' => $actorId,
+				'POST_AUTHOR_ID' => (int)$post['AUTHOR_ID'],
+				'PUBLIC' => false,
+				'LOG_ID' => false,
+			]);
+		}
+
+		if (empty($permission) || $permission < BLOG_PERMS_READ)
+		{
+			return false;
+		}
+		if (
+			$post['PUBLISH_STATUS'] !== BLOG_PUBLISH_STATUS_PUBLISH
+			&& $actorId !== (int)$post['AUTHOR_ID']
+			&& $permission < BLOG_PERMS_FULL
+			&& !($post['PUBLISH_STATUS'] === BLOG_PUBLISH_STATUS_READY && $permission >= BLOG_PERMS_MODERATE)
+		)
+		{
+			return false;
+		}
+
+		return $post;
+	}
+
+	private static function getProfileContextIdeaPermission(int $actorId, array $post, string $siteId): string
+	{
+		if (
+			CMain::GetGroupRight('blog', CUser::GetUserGroup($actorId), 'Y', 'Y', [$siteId, false]) >= BLOG_PERMS_FULL
+			|| CBlog::IsBlogOwner($post['BLOG_ID'], $actorId)
+		)
+		{
+			return BLOG_PERMS_FULL;
+		}
+
+		$groups = CBlogUser::GetUserGroups($actorId, $post['BLOG_ID'], 'Y', BLOG_BY_USER_ID);
+		if ($actorId > 0 && !in_array(2, $groups, true))
+		{
+			$groups[] = 2;
+		}
+		$permission = CBlogUser::GetUserPerms($groups, $post['BLOG_ID'], $post['ID'], BLOG_PERMS_POST, BLOG_BY_USER_ID);
+		if (empty($permission))
+		{
+			return BLOG_PERMS_DENY;
+		}
+
+		$blogUser = CBlogUser::GetByID($actorId, BLOG_BY_USER_ID);
+		if ($blogUser && $blogUser['ALLOW_POST'] !== 'Y')
+		{
+			$permission = min(BLOG_PERMS_READ, $permission);
+		}
+
+		return $permission;
+	}
+
+	private static function hasProfileContextComment(int $actorId, int $targetId, array $log, array $post): bool
+	{
+		$commentFilter = ['LOG_ID' => (int)$log['ID'], 'USER_ID' => $targetId];
+		if (empty($post))
+		{
+			return (bool)CSocNetLogComments::GetList([], $commentFilter, false, ['nTopCount' => 1], ['ID'])->Fetch();
+		}
+
+		$permission = self::getProfileContextCommentPermission($actorId, $log, $post);
+		if (empty($permission) || $permission < BLOG_PERMS_READ)
+		{
+			return false;
+		}
+
+		$sourceQuery = \Bitrix\Blog\CommentTable::query()
+			->setSelect(['ID'])
+			->where('POST_ID', (int)$post['ID'])
+			->where('AUTHOR_ID', $targetId)
+		;
+		$blog = CBlog::getById($post['BLOG_ID']);
+		$blogGroup = $blog ? CBlogGroup::getById($blog['GROUP_ID']) : false;
+		if (
+			$log['EVENT_ID'] === 'idea'
+			|| ($blogGroup && $blog['URL'] === 'idea_' . $blogGroup['SITE_ID'])
+			|| ($permission < \Bitrix\Blog\Item\Permissions::MODERATE && $actorId !== $targetId)
+		)
+		{
+			$sourceQuery->where('PUBLISH_STATUS', BLOG_PUBLISH_STATUS_PUBLISH);
+		}
+
+		return (bool)\Bitrix\Socialnetwork\LogCommentTable::query()
+			->setSelect(['ID'])
+			->where('LOG_ID', (int)$log['ID'])
+			->where('USER_ID', $targetId)
+			->where('SOURCE_ID', '>', 0)
+			->whereIn('SOURCE_ID', $sourceQuery)
+			->setLimit(1)
+			->fetch()
+		;
+	}
+
+	private static function getProfileContextCommentPermission(int $actorId, array $log, array $post): string
+	{
+		$blog = CBlog::getById($post['BLOG_ID']);
+		$blogGroup = $blog ? CBlogGroup::getById($blog['GROUP_ID']) : false;
+		$isIdea = (
+			$log['EVENT_ID'] === 'idea'
+			|| ($blogGroup && $blog['URL'] === 'idea_' . $blogGroup['SITE_ID'])
+		);
+		if ($isIdea)
+		{
+			if (!$blog || !$blogGroup || $blog['ACTIVE'] !== 'Y' || $post['ENABLE_COMMENTS'] !== 'Y')
+			{
+				return BLOG_PERMS_DENY;
+			}
+			if (
+				CMain::GetGroupRight('blog', CUser::GetUserGroup($actorId), 'Y', 'Y', [$blogGroup['SITE_ID'], false])
+					>= BLOG_PERMS_FULL
+			)
+			{
+				return BLOG_PERMS_FULL;
+			}
+			if ($blog['ENABLE_COMMENTS'] !== 'Y')
+			{
+				return BLOG_PERMS_DENY;
+			}
+			if (CBlog::IsBlogOwner($post['BLOG_ID'], $actorId))
+			{
+				return BLOG_PERMS_FULL;
+			}
+
+			$groups = CBlogUser::GetUserGroups($actorId, $post['BLOG_ID'], 'Y', BLOG_BY_USER_ID);
+			if ($actorId > 0 && !in_array(2, $groups, true))
+			{
+				$groups[] = 2;
+			}
+			$permission = CBlogUser::GetUserPerms(
+				$groups,
+				$post['BLOG_ID'],
+				$post['ID'],
+				BLOG_PERMS_COMMENT,
+				BLOG_BY_USER_ID,
+			);
+			if (empty($permission))
+			{
+				return BLOG_PERMS_DENY;
+			}
+
+			$blogUser = CBlogUser::GetByID($actorId, BLOG_BY_USER_ID);
+			if ($blogUser && $blogUser['ALLOW_POST'] !== 'Y')
+			{
+				$permission = min(BLOG_PERMS_READ, $permission);
+			}
+
+			return $permission;
+		}
+
+		if (
+			self::IsUserModuleAdmin($actorId)
+			|| CMain::GetGroupRight('blog', CUser::GetUserGroup($actorId)) >= BLOG_PERMS_FULL
+		)
+		{
+			return BLOG_PERMS_FULL;
+		}
+
+		if (ModuleManager::isModuleInstalled('intranet'))
+		{
+			if ($actorId === (int)$post['AUTHOR_ID'])
+			{
+				return BLOG_PERMS_FULL;
+			}
+			if (
+				($post['HAS_SOCNET_ALL'] ?? null) === 'Y'
+				|| in_array('G2', CBlogPost::GetSocNetPermsCode((int)$post['ID']), true)
+			)
+			{
+				return BLOG_PERMS_WRITE;
+			}
+		}
+
+		return CBlogComment::GetSocNetUserPermsNew((int)$post['ID'], (int)$post['AUTHOR_ID'], $actorId)
+			?: BLOG_PERMS_DENY;
 	}
 }

@@ -206,26 +206,22 @@ final class Loc
 			$defaultLang = self::getDefaultLang($language);
 			if ($defaultLang <> $language)
 			{
-				$langFile = $langDir . '/' . $defaultLang . $fileName;
+				$langFile = LangFile::get($langDir . '/' . $defaultLang . $fileName, $defaultLang, false);
 
-				$langFile = Translation::convertLangPath($langFile, $defaultLang);
-
-				if (file_exists($langFile))
+				if ($langFile->exists())
 				{
-					$mess = self::includeFile($langFile);
-					$loadedLangFile = $langFile;
+					$mess = self::includeLangFile($langFile);
+					$loadedLangFile = $langFile->getPath();
 				}
 			}
 
 			//then load messages for specified lang
-			$langFile = $langDir . '/' . $language . $fileName;
+			$langFile = LangFile::get($langDir . '/' . $language . $fileName, $language, false);
 
-			$langFile = Translation::convertLangPath($langFile, $language);
-
-			if (file_exists($langFile))
+			if ($langFile->exists())
 			{
-				$mess = array_merge($mess, self::includeFile($langFile));
-				$loadedLangFile = $langFile;
+				$mess = array_merge($mess, self::includeLangFile($langFile));
+				$loadedLangFile = $langFile->getPath();
 			}
 		}
 
@@ -294,6 +290,102 @@ final class Loc
 		}
 
 		return $mess;
+	}
+
+	/**
+	 * Returns JS lang files of the file in the order of applying: default language first.
+	 * The files can be loaded by the browser as is, without reading them on the server.
+	 * Returns an empty array if there are no lang files at all.
+	 * Returns null if any language level is a PHP file, is read from the translation or developer repository,
+	 * or the messages are changed on the server (BX_MESS_CODE, custom messages, user_lang),
+	 * so they must be read by loadLanguageFile().
+	 *
+	 * @param string $file File path to look for language translation for its, e.g. <ext>/config.php.
+	 * @param string|null $language Language code.
+	 * @return string[]|null
+	 */
+	public static function getJsLanguageFiles(string $file, ?string $language = null): ?array
+	{
+		$language ??= self::getCurrentLang();
+
+		if (defined('BX_MESS_CODE') || !empty(self::$customMessages[$language]))
+		{
+			return null;
+		}
+
+		if (!isset(self::$userMessages[$language]))
+		{
+			self::$userMessages[$language] = self::loadUserMessages($language);
+		}
+
+		$file = Path::normalize($file);
+		if (!str_ends_with($file, '.php'))
+		{
+			return null;
+		}
+
+		$langDir = Path::getDirectory($file) . '/lang/';
+		$fileName = '/' . Path::getName($file);
+
+		$jsFiles = [];
+		foreach (array_unique([self::getDefaultLang($language), $language]) as $lang)
+		{
+			$langFile = LangFile::get($langDir . $lang . $fileName, $lang, false);
+
+			// the server reads another source than the browser would get
+			if ($langFile->isInRepository())
+			{
+				return null;
+			}
+
+			$format = $langFile->getFormat();
+			if ($format === null)
+			{
+				continue;
+			}
+			if ($format !== LangFileFormat::Js || self::hasUserMessages($langFile->getPhysicalPath()))
+			{
+				return null;
+			}
+			$jsFiles[] = $langFile->getPhysicalPath();
+		}
+
+		return $jsFiles;
+	}
+
+	/**
+	 * Same as getJsLanguageFiles(), but the files are paths from the site root and are served by the web server
+	 * from the extension folders. Returns null if a file is out of them.
+	 *
+	 * @param string $file Absolute file path to look for language translation for its.
+	 * @param string|null $language Language code.
+	 * @return string[]|null
+	 */
+	public static function getPublicJsLanguageFiles(string $file, ?string $language = null): ?array
+	{
+		static $publicRoots = ['/bitrix/js/', '/local/js/'];
+
+		$files = self::getJsLanguageFiles($file, $language);
+		if ($files === null)
+		{
+			return null;
+		}
+
+		$documentRoot = Path::normalize(Main\Application::getDocumentRoot());
+		$result = [];
+		foreach ($files as $jsFile)
+		{
+			$path = mb_substr($jsFile, mb_strlen($documentRoot));
+			$isPublic = str_starts_with($jsFile, $documentRoot . '/')
+				&& array_filter($publicRoots, static fn($root) => str_starts_with($path, $root));
+			if (!$isPublic)
+			{
+				return null;
+			}
+			$result[] = $path;
+		}
+
+		return $result;
 	}
 
 	/**
@@ -415,31 +507,45 @@ final class Loc
 		$documentRoot = Main\Application::getDocumentRoot();
 		if (($fname = Main\Loader::getLocal("php_interface/user_lang/" . $lang . "/lang.php", $documentRoot)) !== false)
 		{
-			$mess = self::includeFile($fname);
+			self::$includedFiles[$fname] = $fname;
+			$mess = self::includePhpFile($fname);
 
 			// typical call is Loc::loadMessages(__FILE__)
 			// __FILE__ can differ from path used in the user file
 			foreach ($mess as $key => $val)
 			{
-				$userMess[str_replace("\\", "/", realpath($documentRoot . $key))] = $val;
+				$path = realpath($documentRoot . $key);
+				if ($path === false)
+				{
+					// the user file names a lang file stored as JS by its PHP path
+					$path = realpath(LangFile::get($documentRoot . $key, $lang)->getPhysicalPath());
+				}
+				$userMess[str_replace("\\", "/", $path)] = $val;
 			}
 		}
 		return $userMess;
 	}
 
 	/**
-	 * Reads messages from lang file.
+	 * Reads messages from lang file and applies messages of the user lang file to them.
 	 *
-	 * @param string $path
+	 * @param LangFile $langFile
 	 * @return array
 	 */
-	private static function includeFile($path)
+	private static function includeLangFile(LangFile $langFile): array
 	{
-		self::$includedFiles[$path] = $path;
+		self::$includedFiles[$langFile->getPath()] = $langFile->getPath();
 
-		//the name $MESS is predefined in language files
-		$MESS = [];
-		include($path);
+		$path = $langFile->getPhysicalPath();
+		if ($langFile->getFormat() === LangFileFormat::Php)
+		{
+			// included, not parsed, to be cached by the accelerator
+			$MESS = self::includePhpFile($path);
+		}
+		else
+		{
+			$MESS = $langFile->read() ?? [];
+		}
 
 		//redefine messages from user lang file
 		if (!empty(self::$userMessages))
@@ -460,6 +566,29 @@ final class Loc
 		}
 
 		return $MESS;
+	}
+
+	private static function includePhpFile(string $path): array
+	{
+		//the name $MESS is predefined in language files
+		$MESS = [];
+		include($path);
+
+		return $MESS;
+	}
+
+	private static function hasUserMessages(string $path): bool
+	{
+		$path = str_replace("\\", "/", realpath($path));
+		foreach (self::$userMessages as $messages)
+		{
+			if (!empty($messages[$path]))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

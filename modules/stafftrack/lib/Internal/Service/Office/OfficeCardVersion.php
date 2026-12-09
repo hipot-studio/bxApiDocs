@@ -29,6 +29,9 @@ final class OfficeCardVersion
 			'ADDRESS' => $office->getAddress(),
 			'WORK_TIME_FROM' => $office->getWorkTimeFrom(),
 			'WORK_TIME_TO' => $office->getWorkTimeTo(),
+			'DESCRIPTION' => $office->getDescription(),
+			'OFFICE_MANAGER_ID' => $office->getOfficeManagerId(),
+			'WORK_DAYS' => $office->getWorkDays(),
 		]);
 	}
 
@@ -42,6 +45,8 @@ final class OfficeCardVersion
 	{
 		$workTimeFrom = $cardFields['WORK_TIME_FROM'] ?? null;
 		$workTimeTo = $cardFields['WORK_TIME_TO'] ?? null;
+		// The storage keeps nobody as NULL and the card names nobody by zero.
+		$officeManagerId = (int)($cardFields['OFFICE_MANAGER_ID'] ?? 0);
 
 		$parts = [
 			(string)($cardFields['TITLE'] ?? ''),
@@ -51,7 +56,16 @@ final class OfficeCardVersion
 			(string)($cardFields['ADDRESS'] ?? ''),
 			$workTimeFrom === null ? '' : (string)(int)$workTimeFrom,
 			$workTimeTo === null ? '' : (string)(int)$workTimeTo,
+			(string)($cardFields['DESCRIPTION'] ?? ''),
+			$officeManagerId > 0 ? (string)$officeManagerId : '',
 		];
+
+		// An office without days keeps the fingerprint it had before the days existed.
+		$workDaysMask = (int)($cardFields['WORK_DAYS'] ?? 0);
+		if ($workDaysMask > 0)
+		{
+			$parts[] = (string)$workDaysMask;
+		}
 
 		return md5(json_encode($parts, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
 	}

@@ -7,6 +7,7 @@ namespace Bitrix\Vibecodeconnector\Internal\Integration\Main\EventHandler;
 use Bitrix\HumanResources\Item\NodeMember;
 use Bitrix\HumanResources\Type\MemberEntityType;
 use Bitrix\Main\Application;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\AvailabilityScheduler;
 use Bitrix\Main\Diag\ExceptionHandlerLog;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Event;
@@ -16,6 +17,7 @@ use Bitrix\Vibecodeconnector\Internal\Entity\User\UserEventChange;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemFilter;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogUserRepository;
+use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ExternalTokenRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatMembershipService;
 use Bitrix\Vibecodeconnector\Internal\Service\User\UserAttributesResolver;
 use Bitrix\Vibecodeconnector\Internal\Service\User\UserEventPublisher;
@@ -24,7 +26,50 @@ use Bitrix\Vibecodeconnector\Internal\Service\User\UserEventsAvailability;
 class UserEventHandler
 {
 	private static array $appReconciliationUsers = [];
+	private static array $availabilityUsers = [];
 	private static ?bool $hasRelevantApplications = null;
+
+	public static function onAfterUserAdd(array $fields): void
+	{
+		try
+		{
+			if ((int)($fields['RESULT'] ?? 0) <= 0 || !self::isRealUserFields($fields))
+			{
+				return;
+			}
+
+			self::scheduleAvailability((int)$fields['ID']);
+		}
+		catch (\Throwable $exception)
+		{
+			static::logException($exception);
+		}
+	}
+
+	private static function isRealUserFields(array $fields): bool
+	{
+		$externalAuthId = $fields['EXTERNAL_AUTH_ID'] ?? null;
+
+		return
+			!is_string($externalAuthId)
+			|| $externalAuthId === ''
+			|| !in_array($externalAuthId, \Bitrix\Main\UserTable::getExternalUserTypes(), true)
+		;
+	}
+
+	/**
+	 * Failures reach the caller: every entry point logs them once at its boundary.
+	 */
+	private static function scheduleAvailability(int $userId): void
+	{
+		if ($userId <= 0 || isset(self::$availabilityUsers[$userId]))
+		{
+			return;
+		}
+
+		static::scheduleUserAvailability($userId);
+		self::$availabilityUsers[$userId] = true;
+	}
 
 	public static function onBeforeUserUpdate(array &$fields): void
 	{
@@ -85,6 +130,7 @@ class UserEventHandler
 			if ($userId > 0 && ($organizationChanged || $activeChanged))
 			{
 				self::scheduleAudienceReevaluation($userId, coalesce: !$activeChanged);
+				self::scheduleAvailability($userId);
 			}
 
 		}
@@ -121,6 +167,15 @@ class UserEventHandler
 		try
 		{
 			(new CatalogUserRepository())->deleteAllForUser($userId);
+		}
+		catch (\Throwable $exception)
+		{
+			static::logException($exception);
+		}
+
+		try
+		{
+			(new ExternalTokenRepository())->deleteAllForUser($userId);
 		}
 		catch (\Throwable $exception)
 		{
@@ -168,6 +223,7 @@ class UserEventHandler
 			}
 
 			self::scheduleAudienceReevaluation((int)$member->entityId);
+			self::scheduleAvailability((int)$member->entityId);
 		}
 		catch (\Throwable $exception)
 		{
@@ -255,6 +311,11 @@ class UserEventHandler
 		{
 			static::logException($exception);
 		}
+	}
+
+	protected static function scheduleUserAvailability(int $userId): void
+	{
+		(new AvailabilityScheduler())->scheduleUser($userId);
 	}
 
 	protected static function hasRelevantApplications(): bool

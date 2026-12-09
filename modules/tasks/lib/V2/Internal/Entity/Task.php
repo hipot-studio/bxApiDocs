@@ -6,7 +6,6 @@ namespace Bitrix\Tasks\V2\Internal\Entity;
 
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Validation\Rule\NotEmpty;
-use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Main\Validation\Rule\Recursive\Validatable;
 use Bitrix\Tasks\Replication\Template\Enum\RegularityType;
 use Bitrix\Tasks\V2\Internal\Entity\Task\Duration;
@@ -33,16 +32,13 @@ class Task extends AbstractEntity
 {
 	use MapTypeTrait;
 
-	#[PositiveNumber]
-	public readonly ?int $creatorId;
-
 	public function __construct(
 		public readonly ?int $id = null,
 		#[NotEmpty(allowZero: true)]
 		public readonly ?string $title = null,
 		public readonly ?string $description = null,
 		public readonly ?string $descriptionChecksum = null,
-		?int $creatorId = null,
+		#[NotEmpty]
 		#[Validatable]
 		public readonly ?User $creator = null,
 		public readonly ?int $createdTs = null,
@@ -170,17 +166,11 @@ class Task extends AbstractEntity
 		public ?bool $isPinnedInGroup = null,
 		public ?GanttLinkCollection $links = null,
 	) {
-		$this->creatorId = $creatorId ?? $creator?->getId();
 	}
 
 	public function getId(): ?int
 	{
 		return $this->id;
-	}
-
-	public function getCreatorId(): ?int
-	{
-		return $this->creatorId ?? $this->creator?->getId();
 	}
 
 	public function getChangedById(): ?int
@@ -234,8 +224,6 @@ class Task extends AbstractEntity
 			title: static::mapString($props, 'title'),
 			description: static::mapString($props, 'description'),
 			descriptionChecksum: static::mapString($props, 'descriptionChecksum'),
-			creatorId: static::mapEntityId($props, 'creator'),
-			// Without isset, mapEntity() would rebuild a User stub from creatorId and hide a missing profile.
 			creator: isset($props['creator']) ? static::mapEntity($props, 'creator', User::class) : null,
 			createdTs: static::mapInteger($props, 'createdTs'),
 			responsible: static::mapEntity($props, 'responsible', User::class),
@@ -343,7 +331,6 @@ class Task extends AbstractEntity
 			'title' => $this->title,
 			'description' => $this->description,
 			'descriptionChecksum' => $this->descriptionChecksum,
-			'creatorId' => $this->creatorId,
 			'creator' => $this->creator?->toArray(),
 			'createdTs' => $this->createdTs,
 			'responsible' => $this->responsible?->toArray(),

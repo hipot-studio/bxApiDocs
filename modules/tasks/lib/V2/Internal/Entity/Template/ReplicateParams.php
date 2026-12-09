@@ -44,8 +44,14 @@ class ReplicateParams implements ValueObjectInterface
 		public readonly ?int $completionDelay = null,
 		public readonly ?string $offsetDayType = null,
 		public readonly ?string $deadlineType = null,
+		private readonly ?string $invalidRepeatTill = null,
 	)
 	{
+	}
+
+	public function getInvalidRepeatTill(): ?string
+	{
+		return $this->invalidRepeatTill;
 	}
 
 	public function toArray(): array
@@ -72,7 +78,7 @@ class ReplicateParams implements ValueObjectInterface
 			'time' => $this->time,
 			'timezoneOffset' => $this->timezoneOffset,
 			'startDate' => $this->startDate,
-			'repeatTill' => $this->repeatTill?->value,
+			'repeatTill' => $this->invalidRepeatTill ?? $this->repeatTill?->value,
 			'endDate' => $this->endDate,
 			'times' => $this->times,
 			'nextExecutionTime' => $this->nextExecutionTime,
@@ -86,6 +92,13 @@ class ReplicateParams implements ValueObjectInterface
 
 	public static function mapFromArray(array $props): static
 	{
+		$repeatTill = static::mapBackedEnum($props, 'repeatTill', RepeatTill::class);
+		$invalidRepeatTill = null;
+		if (array_key_exists('repeatTill', $props) && $props['repeatTill'] !== null && $repeatTill === null)
+		{
+			$invalidRepeatTill = is_scalar($props['repeatTill']) ? (string)$props['repeatTill'] : '';
+		}
+
 		$deadlineType = null;
 		if (array_key_exists('deadlineType', $props) && $props['deadlineType'] !== null)
 		{
@@ -114,7 +127,7 @@ class ReplicateParams implements ValueObjectInterface
 			time: static::mapString($props, 'time'),
 			timezoneOffset: static::mapString($props, 'timezoneOffset'),
 			startDate: static::mapString($props, 'startDate'),
-			repeatTill: static::mapBackedEnum($props, 'repeatTill', RepeatTill::class),
+			repeatTill: $repeatTill,
 			endDate: static::mapString($props, 'endDate'),
 			times: static::mapInteger($props, 'times'),
 			nextExecutionTime: static::mapString($props, 'nextExecutionTime'),
@@ -123,6 +136,7 @@ class ReplicateParams implements ValueObjectInterface
 			completionDelay: static::mapInteger($props, 'completionDelay'),
 			offsetDayType: static::mapString($props, 'offsetDayType'),
 			deadlineType: $deadlineType,
+			invalidRepeatTill: $invalidRepeatTill,
 		);
 	}
 }

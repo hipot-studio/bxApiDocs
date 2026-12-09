@@ -11,6 +11,12 @@ use CUserTypeManager;
 
 class SetCrmItems
 {
+	public function __construct(
+		private readonly TaskControlFactory $taskControlFactory = new TaskControlFactory(),
+	)
+	{
+	}
+
 	/**
 	 * Adds a single CRM element to every task in the chunk (ADD, not overwrite), reusing the validated
 	 * AddItemsCommand path (CrmItemService::add -> UpdateTaskService::update). Access is checked by the
@@ -40,6 +46,7 @@ class SetCrmItems
 					userId: $userId,
 					crmItemIds: $crmItemIds,
 					useConsistency: true,
+					eventGuid: $this->taskControlFactory->getEventGuid(),
 				))->run(),
 				'taskId' => $id,
 			];

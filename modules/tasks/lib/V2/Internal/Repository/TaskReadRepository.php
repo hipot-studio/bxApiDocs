@@ -23,6 +23,7 @@ use Bitrix\Tasks\V2\Internal\Integration\CRM\Repository\CrmItemRepositoryInterfa
 use Bitrix\Tasks\V2\Internal\Integration\Mail\Repository\EmailRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Integration\Rest\Service\PlacementService;
 use Bitrix\Tasks\V2\Internal\Repository\Mapper\TaskMapper;
+use Bitrix\Tasks\V2\Internal\Repository\Mapper\TaskStatusMapper;
 use Bitrix\Tasks\V2\Internal\Repository\Task\Filter;
 use Bitrix\Tasks\V2\Internal\Repository\Task\ListSelect;
 use Bitrix\Tasks\V2\Internal\Repository\Task\Order;
@@ -62,6 +63,7 @@ class TaskReadRepository implements TaskReadRepositoryInterface
 		private readonly TaskLegacyFeatureService $taskLegacyFeatureService,
 		private readonly TaskMemberRepositoryInterface $taskMemberRepository,
 		private readonly TemplateReplicateParamsRepositoryInterface $templateReplicateParamsRepository,
+		private readonly TaskStatusMapper $taskStatusMapper,
 	)
 	{
 	}
@@ -110,6 +112,41 @@ class TaskReadRepository implements TaskReadRepositoryInterface
 			$this->getTaskIds($pagination, $order, $filter),
 			$select,
 		);
+	}
+
+	/**
+	 * @param int[] $taskIds
+	 *
+	 * @return array<int, Entity\Task> taskId => task holding its status and deadline and nothing else
+	 */
+	public function findStatusAndDeadlineByTaskIds(array $taskIds): array
+	{
+		$taskIds = array_values(array_filter(array_unique(array_map('intval', $taskIds))));
+		if ($taskIds === [])
+		{
+			return [];
+		}
+
+		$rows = TaskTable::query()
+			->setSelect(['ID', 'STATUS', 'DEADLINE'])
+			->whereIn('ID', $taskIds)
+			->where('ZOMBIE', 'N')
+			->fetchAll()
+		;
+
+		$tasks = [];
+		foreach ($rows as $row)
+		{
+			$taskId = (int)$row['ID'];
+
+			$tasks[$taskId] = new Entity\Task(
+				id: $taskId,
+				deadlineTs: $row['DEADLINE']?->getTimestamp(),
+				status: $this->taskStatusMapper->mapToEnum((int)$row['STATUS']),
+			);
+		}
+
+		return $tasks;
 	}
 
 	/**
@@ -377,6 +414,7 @@ class TaskReadRepository implements TaskReadRepositoryInterface
 			email: $email,
 			scenarios: $scenarios,
 			templateReplication: $templateReplication,
+			membersAreComplete: true,
 		);
 	}
 
@@ -488,7 +526,10 @@ class TaskReadRepository implements TaskReadRepositoryInterface
 			: new Entity\Task\GanttLinkCollection();
 
 		$taskMembers = $this->taskMemberRepository->getByTaskIds($taskIds);
-		$userIds = array_unique($taskMembers->map(fn (Entity\TaskMember $taskMember) => $taskMember->userId));
+		$userIds = array_unique(array_merge(
+			$taskMembers->map(fn (Entity\TaskMember $taskMember) => $taskMember->userId),
+			array_column($tasks, 'CREATED_BY'),
+		));
 		$taskUsers = $this->userRepository->getByIds($userIds);
 
 		$taskMembersByTaskId = [];
@@ -539,6 +580,7 @@ class TaskReadRepository implements TaskReadRepositoryInterface
 				groups: $groupCollection,
 				flows: $flowCollection,
 				links: new Entity\Task\GanttLinkCollection(...($linksByTaskId[$taskId] ?? [])),
+				membersAreComplete: true,
 			);
 
 			$taskCollection->add($task);

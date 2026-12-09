@@ -11,6 +11,7 @@ class AddConfig
 		public readonly bool $withReplication = false,
 		public readonly bool $withCheckLists = true,
 		public readonly bool $withRelatedTasks = true,
+		public readonly bool $validateReplicationParams = true,
 	)
 	{
 	}

@@ -26,11 +26,20 @@ class DeadlineProvider
 		return $this->deadlineChangeLogRepository->countUserChanges($userId, $taskId);
 	}
 
+	/**
+	 * @param int[] $taskIds
+	 * @return array<int, int> change count by task id; tasks without records are absent
+	 */
+	public function getDeadlineChangeCountBatch(int $userId, array $taskIds): array
+	{
+		return $this->deadlineChangeLogRepository->countUserChangesBatch($userId, $taskIds);
+	}
+
 	public function canChangeDeadline(int $userId, Task $task): Result
 	{
 		$result = new Result();
 
-		$isCreator = $task->getCreatorId() === $userId;
+		$isCreator = $task->creator?->getId() === $userId;
 		$user = UserModel::createFromId($userId);
 		$canEdit = TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_EDIT, $task->getId());
 

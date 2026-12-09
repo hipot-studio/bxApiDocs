@@ -155,12 +155,9 @@ class Template extends Base
 			];
 		}
 
+		// V2 checklist items are camelCase already; convertKeysToCamelCase would lowercase nodeId, parentNodeId...
 		$dtoFactory = new TemplateDtoFactory();
-		$dtoResult = $dtoFactory->make(
-			$templateEntity,
-			$taskTemplateDataBuilder,
-			fn(?array $checklist): ?array => $this->convertKeysToCamelCase($checklist),
-		);
+		$dtoResult = $dtoFactory->make($templateEntity, $taskTemplateDataBuilder);
 
 		/** @var TaskTemplateDto $template */
 		$template = $dtoResult['template'];

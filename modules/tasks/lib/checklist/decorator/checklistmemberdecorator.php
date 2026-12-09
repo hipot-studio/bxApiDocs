@@ -19,9 +19,9 @@ class CheckListMemberDecorator extends CheckListDecorator
 	 * @throws TaskNotFoundException
 	 * @throws TaskUpdateException
 	 */
-	public function mergeNodes(int $entityId, Nodes $nodes): Nodes
+	public function mergeNodes(int $entityId, Nodes $nodes, array $parameters = [], ?array $trustedPlan = null): Nodes
 	{
-		$mergeResult = $this->source::merge($entityId, $this->userId, $nodes->toArray());
+		$mergeResult = $this->source::merge($entityId, $this->userId, $nodes->toArray(), $parameters, $trustedPlan);
 		if (!$mergeResult->isSuccess())
 		{
 			$message = $mergeResult->getErrors()?->getMessages()[0] ?? null;

@@ -6,7 +6,7 @@ namespace Bitrix\Bizproc\Internal\Grid\AiAgents\Visibility;
 
 use Bitrix\Main\Application;
 
-final class HiddenAiAgentsRegistry
+class HiddenAiAgentsRegistry
 {
 	/**
 	 * @return array<string, AiAgentVisibility>

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Activity\Mixins;
 
+use Bitrix\Bizproc\Internal\Entity\Activity\Interface\FlowOutputMultiplicity;
 use Bitrix\Bizproc\Internal\Entity\Port\PortType;
+use Bitrix\Bizproc\Internal\Entity\Workflow\ExecutionPayload;
 use CBPActivity;
 use CBPActivityExecutionResult;
 use CBPActivityExecutionStatus;
@@ -93,6 +95,20 @@ trait ChildFlowTraversal
 	 */
 	protected function executeByNames(CBPActivity $sender, array $names): bool
 	{
+		return $this->executeWithFrame($sender, $names, $this->createAdmissionFrame($sender));
+	}
+
+	private function createAdmissionFrame(CBPActivity $sender): ExecutionPayload
+	{
+		return (new ExecutionPayload())
+			->setParentName($sender->getName())
+			->setParentPort($sender->getOutputPortId())
+			->setPropertyContextFrom($sender->getFlowAdmission())
+		;
+	}
+
+	private function executeWithFrame(CBPActivity $sender, array $names, ExecutionPayload $frame): bool
+	{
 		foreach ($names as $activityName)
 		{
 			$inputPort = 0;
@@ -112,12 +128,22 @@ trait ChildFlowTraversal
 			if (CBPActivityExecutionStatus::isInProgress($activity->executionStatus))
 			{
 				$this->subscribeActivity($activity);
-				$this->pendingQueue[$activity->getName()][] = [$sender, [$originalActivityName]];
+				$this->pendingQueue[$activity->getName()][] = [$sender, [$originalActivityName], clone $frame];
 
 				continue;
 			}
 
-			$this->executeActivity($sender, $activity, $inputPort);
+			$admission = clone $frame;
+			$admission->setInputPort($inputPort);
+			$activity->prepareFlowAdmission($admission);
+			try
+			{
+				$this->executeActivity($sender, $activity, $inputPort);
+			}
+			finally
+			{
+				$activity->prepareFlowAdmission(null);
+			}
 		}
 
 		return !empty($this->activityQueue);
@@ -129,10 +155,12 @@ trait ChildFlowTraversal
 		$activity->reInitialize();
 		$payload = $this->workflow->executeActivity($activity);
 
+		$frame = $activity->getFlowAdmission() ?? $this->createAdmissionFrame($sender);
 		$payload
-			->setParentName($sender->getName())
-			->setParentPort($sender->getOutputPortId())
+			->setParentName($frame->getParentName() ?? $sender->getName())
+			->setParentPort($frame->getParentPort())
 			->setInputPort($inputPort)
+			->setPropertyContextFrom($frame)
 		;
 	}
 
@@ -152,6 +180,12 @@ trait ChildFlowTraversal
 
 		if ($sender->executionResult === CBPActivityExecutionResult::Succeeded)
 		{
+			$multiplicity = $sender instanceof FlowOutputMultiplicity ? $sender->getOutputMultiplicity() : 1;
+			$frames = $sender instanceof FlowOutputMultiplicity ? $sender->getOutputFrames() : [];
+			if ($frames === [])
+			{
+				$frames = array_fill(0, $multiplicity, $this->createAdmissionFrame($sender));
+			}
 			$next = $this->getOutputNames($sender->getName(), [$sender->getOutputPortId()]);
 			if (!$next)
 			{
@@ -160,7 +194,10 @@ trait ChildFlowTraversal
 
 			if ($next)
 			{
-				$this->executeByNames($sender, $next);
+				foreach ($frames as $frame)
+				{
+					$this->executeWithFrame($sender, $next, $frame);
+				}
 			}
 		}
 
@@ -177,9 +214,11 @@ trait ChildFlowTraversal
 		$queue = $this->pendingQueue[$name] ?? [];
 		unset($this->pendingQueue[$name]);
 
-		foreach ($queue as [$sender, $names])
+		foreach ($queue as $admission)
 		{
-			$this->executeByNames($sender, $names);
+			[$sender, $names] = $admission;
+			$frame = $admission[2] ?? $this->createAdmissionFrame($sender);
+			$this->executeWithFrame($sender, $names, $frame);
 		}
 	}
 

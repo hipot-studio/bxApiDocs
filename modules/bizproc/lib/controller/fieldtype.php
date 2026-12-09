@@ -2,18 +2,28 @@
 
 namespace Bitrix\Bizproc\Controller;
 
+use Bitrix\Main\Engine\Response\Component;
 use Bitrix\Main\Engine\Response\HtmlContent;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Bizproc;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartAccessService;
+use Bitrix\Bizproc\Starter\Dto\ContextDto;
+use Bitrix\Bizproc\Starter\Enum\ManualStartSurface;
 
 class FieldType extends Base
 {
+	private const PRINTABLE_FIELD_TYPES = [
+		'UF:iblock_element' => true,
+		'E:EList' => true,
+	];
+
 	protected function inputAndAccessCheck(
 		array &$documentType,
 		array &$type,
 		int $operation = \CBPCanUserOperateOperation::ViewWorkflow,
 		?array $documentId = null,
+		int $editorTemplateId = 0,
 	): bool
 	{
 		$operationParameters = [];
@@ -40,16 +50,17 @@ class FieldType extends Base
 				$operation,
 				$user->getId(),
 				$documentId,
-				$operationParameters
+				$operationParameters,
 			);
 		}
 		else
 		{
+			$operationParameters['EditorTemplateId'] = $editorTemplateId;
 			$hasAccess = \CBPDocument::canUserOperateDocumentType(
 				$operation,
 				$user->getId(),
 				$documentType,
-				$operationParameters
+				$operationParameters,
 			);
 		}
 
@@ -63,10 +74,52 @@ class FieldType extends Base
 		return true;
 	}
 
-	//TODO: useful?
-	private function renderControlOptionsAction(array $documentType, array $type, array $params)
+	/**
+	 * Decides the start form fields of a node template once per request by the manual start policy;
+	 * null when the policy does not apply and the former right decides every field.
+	 */
+	private function decideStartFormAccessByPolicy(array $documentType, array $documentId, int $templateId): ?bool
 	{
-		if (!$this->inputAndAccessCheck($documentType, $type))
+		$documentType = \CBPHelper::parseDocumentId($documentType);
+		$policy = new ManualStartAccessService();
+		$context = ContextDto::manualWebEntry('bizproc', ManualStartSurface::StartForm);
+
+		if (!$policy->isPolicyApplied($templateId, $documentType, $context))
+		{
+			return null;
+		}
+
+		$canStart = $policy->canStart(
+			(int)$this->getCurrentUser()->getId(),
+			$templateId,
+			$documentType,
+			\CBPHelper::parseDocumentId($documentId),
+			['WorkflowTemplateId' => $templateId],
+		);
+
+		if (!$canStart)
+		{
+			$this->addError(new Error(Loc::getMessage('BIZPROC_ACCESS_DENIED')));
+		}
+
+		return $canStart;
+	}
+
+	private function normalizeInput(array &$documentType, array &$type): void
+	{
+		$documentType = \CBPHelper::ParseDocumentId($documentType);
+		$type = Bizproc\FieldType::normalizeProperty($type);
+	}
+
+	//TODO: useful?
+	private function renderControlOptionsAction(
+		array $documentType,
+		array $type,
+		array $params,
+		int $editorTemplateId = 0,
+	)
+	{
+		if (!$this->inputAndAccessCheck($documentType, $type, editorTemplateId: $editorTemplateId))
 		{
 			return null;
 		}
@@ -81,7 +134,8 @@ class FieldType extends Base
 				'WFSSwitchSubTypeControlP',
 			])
 			->setDefault('Value', '')
-			->getPureValues();
+			->getPureValues()
+		;
 
 		$runtime = \CBPRuntime::GetRuntime();
 		$runtime->StartRuntime();
@@ -116,6 +170,7 @@ class FieldType extends Base
 		}
 
 		$controlsData = $this->request->getJsonList()->get('controlsData');
+		$editorTemplateId = (int)$this->request->getJsonList()->get('editorTemplateId');
 
 		$accessCheckOperation = \CBPCanUserOperateOperation::ViewWorkflow;
 
@@ -133,29 +188,50 @@ class FieldType extends Base
 		if (!is_array($documentType))
 		{
 			$this->addError(
-				$createInternalError('Wrong request format. Expected documentType in request json body.')
+				$createInternalError('Wrong request format. Expected documentType in request json body.'),
 			);
 		}
 		if (!is_array($controlsData))
 		{
 			$this->addError(
-				$createInternalError('Wrong request format. Expected controlsData in request json body.')
+				$createInternalError('Wrong request format. Expected controlsData in request json body.'),
 			);
 		}
 		$renderer = new Bizproc\Controller\Response\RenderControlCollectionContent();
 
+		$templateId = (int)($context['templateId'] ?? 0);
+		$policyAccess =
+			$accessCheckOperation === \CBPCanUserOperateOperation::StartWorkflow
+			&& is_array($documentType)
+			&& $templateId > 0
+				? $this->decideStartFormAccessByPolicy($documentType, $documentId, $templateId)
+				: null
+		;
+
 		foreach ($controlsData as $data)
 		{
-			if (
-				is_array($data['property'] ?? null)
-				&& is_array($data['params'] ?? null)
-				&& $this->inputAndAccessCheck(
+			if (!is_array($data['property'] ?? null) || !is_array($data['params'] ?? null))
+			{
+				continue;
+			}
+
+			if ($policyAccess === null)
+			{
+				$hasAccess = $this->inputAndAccessCheck(
 					$documentType,
 					$data['property'],
 					$accessCheckOperation,
-					$documentId
-				)
-			)
+					$documentId,
+					$editorTemplateId,
+				);
+			}
+			else
+			{
+				$this->normalizeInput($documentType, $data['property']);
+				$hasAccess = $policyAccess;
+			}
+
+			if ($hasAccess)
 			{
 				$property = $this->normalizeProperty($data['property']);
 
@@ -178,9 +254,14 @@ class FieldType extends Base
 		return new HtmlContent($renderer);
 	}
 
-	public function renderControlAction(array $documentType, array $property, array $params)
+	public function renderControlAction(
+		array $documentType,
+		array $property,
+		array $params,
+		int $editorTemplateId = 0,
+	)
 	{
-		if (!$this->inputAndAccessCheck($documentType, $property))
+		if (!$this->inputAndAccessCheck($documentType, $property, editorTemplateId: $editorTemplateId))
 		{
 			return null;
 		}
@@ -194,11 +275,103 @@ class FieldType extends Base
 			->validateNumeric('Als')
 			->validateEnum('RenderMode', ['public', 'designer', ''])
 			->setDefault('RenderMode', '')
-			->getPureValues();
+			->getPureValues()
+		;
 
 		$property = $this->normalizeProperty($property);
 
 		return new HtmlContent(new Response\RenderControlContent($documentType, $property, $params));
+	}
+
+	public function getMailConfirmFormAction(): Component
+	{
+		return new Component('bitrix:main.mail.confirm', '', []);
+	}
+
+	public function formatValuePrintableAction(
+		array $documentType,
+		array $property,
+		mixed $value = null,
+		int $editorTemplateId = 0,
+	): ?array
+	{
+		if (!$this->inputAndAccessCheck($documentType, $property, editorTemplateId: $editorTemplateId))
+		{
+			return null;
+		}
+
+		$runtime = \CBPRuntime::GetRuntime();
+		$runtime->StartRuntime();
+		$documentService = $runtime->GetService('DocumentService');
+
+		$property = $this->getPrintablePropertyFromDocumentFields($documentService, $documentType, $property);
+		if ($property === null)
+		{
+			return null;
+		}
+
+		if ($this->isEmptyPrintableValue($value))
+		{
+			return ['label' => ''];
+		}
+
+		try
+		{
+			$label = $documentService->getFieldInputValuePrintable($documentType, $property, $value);
+		}
+		catch (\Throwable)
+		{
+			$label = $this->getPrintableFallback($value);
+		}
+
+		return ['label' => $label !== '' ? (string)$label : $this->getPrintableFallback($value)];
+	}
+
+	private function getPrintablePropertyFromDocumentFields(
+		\CBPDocumentService $documentService,
+		array $documentType,
+		array $requestedProperty,
+	): ?array
+	{
+		$requestedProperty = Bizproc\FieldType::normalizeProperty($requestedProperty);
+		if (!isset(self::PRINTABLE_FIELD_TYPES[$requestedProperty['Type']]))
+		{
+			$this->addError(new Error('Unsupported field type.'));
+
+			return null;
+		}
+
+		$fieldId = (string)$requestedProperty['Id'];
+		if ($fieldId === '')
+		{
+			$this->addError(new Error('Field id is required.'));
+
+			return null;
+		}
+
+		$documentFields = $documentService->getDocumentFields($documentType);
+		if (!is_array($documentFields) || !isset($documentFields[$fieldId]) || !is_array($documentFields[$fieldId]))
+		{
+			$this->addError(new Error('Field is not available for the document type.'));
+
+			return null;
+		}
+
+		$property = $documentFields[$fieldId];
+		$property['Id'] ??= $fieldId;
+		$property = Bizproc\FieldType::normalizeProperty($property);
+
+		if (
+			$property['Type'] !== $requestedProperty['Type']
+			|| !isset(self::PRINTABLE_FIELD_TYPES[$property['Type']])
+		)
+		{
+			$this->addError(new Error('Field type does not match document metadata.'));
+
+			return null;
+		}
+
+		return $this->normalizeProperty($property);
 	}
 
 	private function normalizeProperty(array $property): array
@@ -217,6 +390,7 @@ class FieldType extends Base
 				if (!isset($property['Options'][$optionKey]))
 				{
 					$sortSuccess = false;
+
 					break;
 				}
 				$sortedOptions[$optionKey] = $property['Options'][$optionKey];
@@ -228,5 +402,34 @@ class FieldType extends Base
 		}
 
 		return $property;
+	}
+
+	private function isEmptyPrintableValue(mixed $value): bool
+	{
+		return $value === null || $value === '' || $value === [];
+	}
+
+	private function getPrintableFallback(mixed $value): string
+	{
+		if (is_scalar($value))
+		{
+			return (string)$value;
+		}
+
+		if (is_array($value))
+		{
+			$items = [];
+			foreach ($value as $item)
+			{
+				if (is_scalar($item) && (string)$item !== '')
+				{
+					$items[] = (string)$item;
+				}
+			}
+
+			return implode(', ', $items);
+		}
+
+		return '';
 	}
 }

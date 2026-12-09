@@ -33,6 +33,7 @@ final class Registry
 	 */
 	private const CURRENT_SITE_OPTIONS = [
 		'call_reactions_enabled',
+		'sync_call_enabled',
 	];
 
 	private const READ_CAST = 'cast';
@@ -60,6 +61,7 @@ final class Registry
 		'call_qos_enabled_mobile' => [MobileQosFlag::class, 'N', self::READ_ALLOWLIST],
 		'call_cloud_record' => [CloudRecordFlag::class, false, self::READ_CAST],
 		'call_reactions_enabled' => [ReactionsFlag::class, false, self::READ_ALLOWLIST],
+		'sync_call_enabled' => [SyncCallFlag::class, false, self::READ_CAST],
 	];
 
 	/**

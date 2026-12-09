@@ -150,7 +150,10 @@ class Sender extends Controller
 			return null;
 		}
 
-		$result = Mail\Sender::prepareSmtpConfigForSender($smtp);
+		$authState = new Mail\Sender\AuthStateService();
+		$baseline = $authState->captureNativeSaveBaseline(0, null);
+		$observed = Mail\Smtp\AuthCheckResult::Unknown;
+		$result = Mail\Sender::prepareSmtpConfigForSender($smtp, $observed);
 		if (!$result->isSuccess())
 		{
 			$error = $result->getErrors()[0];
@@ -165,7 +168,8 @@ class Sender extends Controller
 		$fields['OPTIONS']['smtp'] = $smtp;
 		$fields['OPTIONS']['useSenderName'] = $useName;
 
-		$result = Main\Mail\Sender::add($fields);
+		$writtenGeneration = null;
+		$result = Main\Mail\Sender::add($fields, $writtenGeneration);
 
 		if (!empty($result['error']))
 		{
@@ -182,6 +186,26 @@ class Sender extends Controller
 		}
 
 		$senderId = (int)($result['senderId'] ?? 0);
+		if ($senderId <= 0)
+		{
+			$this->addError(new Error(Loc::getMessage('MAIN_CONTROLLER_MAIL_SENDER_AJAX_ERROR'), 'ERR_EMAIL'));
+
+			return null;
+		}
+		if (
+			$baseline !== null
+			&& $observed !== Mail\Smtp\AuthCheckResult::Unknown
+			&& $writtenGeneration !== null
+		)
+		{
+			try
+			{
+				$authState->recordNativeSave($senderId, $writtenGeneration, $smtp, $observed, $baseline);
+			}
+			catch (\Throwable)
+			{
+			}
+		}
 
 		return [
 			'senderId' => $senderId,

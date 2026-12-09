@@ -83,17 +83,15 @@ class EditAction extends JsGridAction
 	{
 		if ($this->isSystemTemplate($rawFields))
 		{
-			return Loc::getMessage('BIZPROC_AI_AGENTS_GRID_CAN_NOT_EDIT_SYSTEM_AGENT') ?? '';
+			return $this->getSystemTemplateTitleMessage();
 		}
 
-		return Loc::getMessage('BIZPROC_AI_AGENTS_GRID_NO_ACCESS_RIGHTS') ?? '';
+		return $this->getNoAccessTitleMessage();
 	}
 
 	protected function prepareEditUri(int $templateId): string
 	{
-		$baseBizprocDesignerUri = (new AiAgentsGridHelper())->getBaseBizprocDesignerUri();
-
-		return $baseBizprocDesignerUri->withQuery('ID=' . $templateId);
+		return (string)(new AiAgentsGridHelper())->getBizprocDesignerUri(['ID' => $templateId]);
 	}
 
 	protected function getActionParams(array $rawFields): array

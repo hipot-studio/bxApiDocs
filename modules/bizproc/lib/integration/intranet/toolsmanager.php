@@ -14,6 +14,8 @@ final class ToolsManager
 	private const BIZPROC_TOOL_ID = 'bizproc';
 	private const ROBOTS_TOOL_ID = 'robots';
 	private const SCRIPTS_TOOL_ID = 'bizproc_script';
+	private const AI_AGENTS_TOOL_ID = 'ai_agents';
+	private const AI_AGENTS_UNAVAILABLE_SLIDER_CODE = 'limit_v2_bizproc_ai_agents_off';
 
 	public static function getInstance(): self
 	{
@@ -53,19 +55,19 @@ final class ToolsManager
 		return $this->check(self::SCRIPTS_TOOL_ID) && $this->isAutomationAvailable();
 	}
 
+	public function isAiAgentsAvailable(): bool
+	{
+		return $this->check(self::AI_AGENTS_TOOL_ID);
+	}
+
 	public function getBizprocUnavailableContent()
 	{
-		ob_start();
-		global $APPLICATION;
-		$APPLICATION->IncludeComponent(
-			'bitrix:intranet.tool.inaccessibility',
-			'',
-			[
-				'SLIDER_CODE' => 'limit_automation_off',
-			],
-		);
+		return $this->renderToolInaccessibility('limit_automation_off');
+	}
 
-		return ob_get_clean();
+	public function getAiAgentsUnavailableContent(): string
+	{
+		return $this->renderToolInaccessibility(self::AI_AGENTS_UNAVAILABLE_SLIDER_CODE);
 	}
 
 	public function getBizprocUnavailableSliderCode()
@@ -76,6 +78,21 @@ final class ToolsManager
 	public function getRobotsUnavailableSliderCode()
 	{
 		return 'limit_crm_rules_off';
+	}
+
+	private function renderToolInaccessibility(string $sliderCode): string
+	{
+		ob_start();
+		global $APPLICATION;
+		$APPLICATION->IncludeComponent(
+			'bitrix:intranet.tool.inaccessibility',
+			'',
+			[
+				'SLIDER_CODE' => $sliderCode,
+			],
+		);
+
+		return ob_get_clean();
 	}
 
 	private function check(string $toolId): bool

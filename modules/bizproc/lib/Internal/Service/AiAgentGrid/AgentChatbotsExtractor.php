@@ -264,7 +264,10 @@ class AgentChatbotsExtractor
 	private function buildResolvedRootActivity(int $templateId, array $row): ?CBPActivity
 	{
 		$loader = CBPWorkflowTemplateLoader::getLoader();
-		[$rootActivity, $variablesTypes, $parametersTypes] = $loader->loadWorkflowFromArray($row);
+		[$rootActivity, $variablesTypes, $parametersTypes] = $loader->loadWorkflowFromArray(
+			$row,
+			withAnalyticsContext: false,
+		);
 		if (!$rootActivity instanceof CBPActivity)
 		{
 			return null;

@@ -23,10 +23,21 @@ final class UfConverter implements ConverterInterface
 		$ufScheme = $ufTaskController::getScheme();
 		foreach ($ufScheme as $fieldName => $fieldData)
 		{
-			// plus all user fields
 			if ($ufTemplateController::isFieldExist($fieldName))
 			{
-				$taskFields[$fieldName] = $template->get($fieldName);
+				$fieldValue = $template->get($fieldName);
+				if (!$ufTemplateController::isValueEmpty($fieldValue))
+				{
+					$taskFields[$fieldName] = $fieldValue;
+				}
+			}
+		}
+
+		foreach ($ufScheme as $fieldName => $fieldData)
+		{
+			if (($fieldData['MANDATORY'] ?? 'N') === 'Y' && !array_key_exists($fieldName, $taskFields))
+			{
+				$taskFields[$fieldName] = null;
 			}
 		}
 

@@ -11,7 +11,10 @@ use Bitrix\Bizproc\Api\Service\WorkflowTemplateService;
 use Bitrix\Bizproc\Api\Service\WorkflowStateService;
 use Bitrix\Bizproc\Internal\Service\Document\DocumentsResolver;
 use Bitrix\Bizproc\Internal\Service\Pilot\StartFormParameters;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartAccessService;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartTemplateAvailabilityService;
 use Bitrix\Bizproc\Public\Provider\PilotVisibilityProvider;
+use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\ManualStartNodeProvider;
 use Bitrix\Bizproc\Public\Service\Workflow\StarterService;
 use Bitrix\Bizproc\Starter\Dto\ContextDto;
 use Bitrix\Bizproc\Starter\Dto\DocumentDto;
@@ -37,6 +40,13 @@ class BizprocWorkflowStart extends \CBitrixComponent
 	private const ERROR_CODE_EDIT_CONSTANTS_ACCESS_DENIED = 'edit_constants_access_denied';
 	private const ERROR_CODE_START_WORKFLOW = 'StartWorkflowError';
 	private const ERROR_CODE_CHECK_WORKFLOW_PARAMETERS = 'CheckWorkflowParameters';
+
+	private ?ManualStartAccessService $manualStartAccess = null;
+	private ?ManualStartTemplateAvailabilityService $manualStartAvailability = null;
+	private ?array $documentStates = null;
+	private ?string $startAllowedDocumentKey = null;
+	private ?ManualStartNodeProvider $manualStartNodeProvider = null;
+	private ?bool $isDocumentlessStart = null;
 
 	public function onPrepareComponentParams($arParams)
 	{
@@ -204,7 +214,7 @@ class BizprocWorkflowStart extends \CBitrixComponent
 			$GLOBALS['APPLICATION']->SetTitle(Loc::getMessage('BPABS_TITLE'));
 		}
 
-		if (!$this->canUserStartWorkflowOnDocument($complexDocumentId))
+		if (!$this->canUserReachStartsOfDocument($complexDocumentType, $complexDocumentId))
 		{
 			return $this->showErrorMessages([$this->getErrorByCode(self::ERROR_CODE_ACCESS_DENIED)]);
 		}
@@ -254,8 +264,12 @@ class BizprocWorkflowStart extends \CBitrixComponent
 		{
 			$complexDocumentType = $this->getComplexDocumentType();
 			$complexDocumentId = $this->getComplexDocumentId();
+			$isDocumentlessStart = $this->isDocumentlessStart();
 
-			if (!$this->canUserStartWorkflowOnDocument($complexDocumentId))
+			if (
+				!$isDocumentlessStart
+				&& !$this->canUserReachStartsOfDocument($complexDocumentType, $complexDocumentId)
+			)
 			{
 				$this->arResult = ['errors' => [$this->getErrorByCode(self::ERROR_CODE_ACCESS_DENIED)]];
 
@@ -265,7 +279,11 @@ class BizprocWorkflowStart extends \CBitrixComponent
 			$templateId = (int)$this->arParams['TEMPLATE_ID'];
 			$triggerType = $this->arParams['TRIGGER_TYPE'] ?? null;
 
-			$template = $this->getTemplateById($templateId, $complexDocumentType, $triggerType);
+			$template =
+				$isDocumentlessStart
+					? $this->getTemplateById($templateId, $complexDocumentType, $triggerType)
+					: $this->getTemplateToStart($templateId, $complexDocumentType, $complexDocumentId, $triggerType)
+			;
 			if (!$template)
 			{
 				$this->arResult = ['errors' => [$this->getErrorByCode(self::ERROR_CODE_TEMPLATE_NOT_FOUND)]];
@@ -291,7 +309,7 @@ class BizprocWorkflowStart extends \CBitrixComponent
 				'duration' => $averageDuration->isSuccess() ? $averageDuration->getRoundedAverageDuration() : null,
 				'documentType' => $complexDocumentType,
 				'signedDocumentType' => CBPDocument::signDocumentType($complexDocumentType),
-				'signedDocumentId' => CBPDocument::signDocumentType($complexDocumentId),
+				'signedDocumentId' => $isDocumentlessStart ? '' : CBPDocument::signDocumentType($complexDocumentId),
 				'triggerType' => $triggerType,
 			];
 
@@ -361,6 +379,21 @@ class BizprocWorkflowStart extends \CBitrixComponent
 		$this->arResult = ['errors' => [$this->getErrorByCode(self::ERROR_CODE_ACCESS_DENIED)]];
 	}
 
+	private function getTemplateToStart(
+		int $templateId,
+		array $complexDocumentType,
+		array $complexDocumentId,
+		?string $triggerType = null,
+	): ?array
+	{
+		if (!$this->canStartTemplateOnDocument($templateId, $complexDocumentType, $complexDocumentId))
+		{
+			return null;
+		}
+
+		return $this->getTemplateById($templateId, $complexDocumentType, $triggerType);
+	}
+
 	/**
 	 * The identifier comes from the link the slider is opened by, so the templates a pilot acts on are asked
 	 * about here one by one: the narrowing of the lists is not on this path at all. The question is asked
@@ -381,7 +414,7 @@ class BizprocWorkflowStart extends \CBitrixComponent
 			'<AUTO_EXECUTE' => CBPDocumentEventType::Automation,
 		];
 
-		if (!$triggerType)
+		if (!$triggerType || !$this->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType))
 		{
 			$filter['DOCUMENT_TYPE'] = $complexDocumentType;
 		}
@@ -402,6 +435,13 @@ class BizprocWorkflowStart extends \CBitrixComponent
 		$template['PARAMETERS'] = $this->getStartFormParameters($templateId, $template['PARAMETERS'] ?? []);
 
 		return $template;
+	}
+
+	private function isManualStartTriggerOf(int $templateId, array $complexDocumentType, string $triggerType): bool
+	{
+		$this->manualStartAvailability ??= new ManualStartTemplateAvailabilityService();
+
+		return $this->manualStartAvailability->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType);
 	}
 
 	private function startParametersAction(int $templateId, array $complexDocumentType, array $complexDocumentId): void
@@ -530,14 +570,6 @@ class BizprocWorkflowStart extends \CBitrixComponent
 
 	private function getTemplatesForStart(array $complexDocumentType, array $complexDocumentId): array
 	{
-		// todo: use?
-		// CBPDocument::getTemplatesForStart(
-		// 	$this->getCurrentUserId(),
-		// 	$complexDocumentType,
-		// 	$complexDocumentId,
-		// 	['UserGroups' => $this->arParams['USER_GROUPS'] ?? $this->getUserGroupArray()],
-		// );
-
 		$dbWorkflowTemplate = CBPWorkflowTemplateLoader::getList(
 			['SORT' => 'ASC', 'NAME' => 'ASC'],
 			array_merge(
@@ -554,12 +586,38 @@ class BizprocWorkflowStart extends \CBitrixComponent
 			),
 			false,
 			false,
-			['ID', 'NAME', 'DESCRIPTION', 'MODIFIED', 'USER_ID', 'PARAMETERS', 'AUTO_EXECUTE']
+			['ID', 'NAME', 'DESCRIPTION', 'MODIFIED', 'USER_ID', 'PARAMETERS', 'AUTO_EXECUTE', 'TYPE']
+		);
+
+		$rows = [];
+		while ($template = $dbWorkflowTemplate->GetNext())
+		{
+			$rows[] = $template;
+		}
+
+		$this->getManualStartAccess()->prewarm(
+			$this->getCurrentUserId(),
+			array_column($rows, 'TYPE', 'ID'),
+			$complexDocumentType,
+			$this->getManualStartContext(),
 		);
 
 		$templates = [];
-		while ($template = $dbWorkflowTemplate->GetNext())
+		foreach ($rows as $template)
 		{
+			$templateId = (int)$template['ID'];
+			if (
+				!$this->canStartTemplateOnDocument(
+					$templateId,
+					$complexDocumentType,
+					$complexDocumentId,
+					(string)($template['TYPE'] ?? ''),
+				)
+			)
+			{
+				continue;
+			}
+
 			$templates[$template['ID']] = $template;
 			$templates[$template['ID']]['URL'] = htmlspecialcharsbx(
 				$GLOBALS['APPLICATION']->GetCurPageParam(
@@ -569,33 +627,7 @@ class BizprocWorkflowStart extends \CBitrixComponent
 			);
 		}
 
-		if ($templates && mb_strtolower((string)($complexDocumentType[0] ?? '')) === 'webdav')
-		{
-			return $this->filterTemplatesByStartWorkflowAccess($templates, $complexDocumentType, $complexDocumentId);
-		}
-
 		return $templates;
-	}
-
-	private function filterTemplatesByStartWorkflowAccess(
-		array $templates,
-		array $complexDocumentType,
-		array $complexDocumentId
-	): array
-	{
-		$states = CBPDocument::GetDocumentStates($complexDocumentType, $complexDocumentId);
-
-		$result = [];
-		foreach ($templates as $key => $template)
-		{
-			$checkAccessParameters = ['WorkflowTemplateId' => $key, 'DocumentStates' => $states];
-			if ($this->canUserStartWorkflowOnDocument($complexDocumentId, $checkAccessParameters))
-			{
-				$result[$key] = $template;
-			}
-		}
-
-		return $result;
 	}
 
 	private function startWorkflow(
@@ -605,6 +637,17 @@ class BizprocWorkflowStart extends \CBitrixComponent
 		array $workflowParameters = []
 	): array
 	{
+		if (
+			!$this->isDocumentlessStart()
+			&& $this->isManualStartRefused($templateId, $complexDocumentType, $complexDocumentId)
+		)
+		{
+			return [
+				'errors' => [$this->getErrorByCode(self::ERROR_CODE_ACCESS_DENIED)],
+				'workflowId' => null,
+			];
+		}
+
 		$starter = $this->getStarter($templateId, $complexDocumentType, $complexDocumentId, $workflowParameters);
 		$starter->setValidateParameters(false);
 		$result = $starter->start();
@@ -644,15 +687,24 @@ class BizprocWorkflowStart extends \CBitrixComponent
 
 		if ($triggerType)
 		{
+			$documents = [new DocumentDto($complexDocumentId, $complexDocumentType)];
+			$triggerName = null;
+			if ($this->isDocumentlessStart())
+			{
+				$documents = [];
+				$triggerName = $this->getManualStartNodeProvider()->resolveTriggerName($currentUserId, $templateId);
+			}
+
 			return (new StarterService())->getStarterForManualEventScenario(
 				templateIds: [$templateId],
 				context: $context,
 				events: [
 					new EventDto(
 						code: $triggerType,
-						documents: [new DocumentDto($complexDocumentId, $complexDocumentType)],
+						documents: $documents,
 						eventType: CBPDocumentEventType::Manual,
 						userId: $currentUserId,
+						triggerName: $triggerName,
 					),
 				],
 				userId: $currentUserId,
@@ -703,6 +755,45 @@ class BizprocWorkflowStart extends \CBitrixComponent
 	private function isSingleStart(): bool
 	{
 		return $this->arParams['TEMPLATE_ID'] > 0 && $this->arParams['ACTION'] === null;
+	}
+
+	/**
+	 * The single start of the slider without a document: a template started by the node of the manual start from
+	 * the Automation section runs on the service document of a process. The provider of such templates is the one
+	 * to decide, every other start requires a document.
+	 */
+	private function isDocumentlessStart(): bool
+	{
+		if ($this->isDocumentlessStart !== null)
+		{
+			return $this->isDocumentlessStart;
+		}
+
+		$complexDocumentType = $this->getComplexDocumentTypeOrNull();
+		$triggerType = $this->arParams['TRIGGER_TYPE'] ?? null;
+
+		return $this->isDocumentlessStart =
+			$this->getTemplateName() === 'slider'
+			&& $this->isSingleStart()
+			&& empty($this->arParams['DOCUMENT_ID'])
+			&& $complexDocumentType !== null
+			&& $this->getManualStartNodeProvider()->isDocumentlessStartAllowed(
+				$this->getCurrentUserId(),
+				(int)$this->arParams['TEMPLATE_ID'],
+				$complexDocumentType,
+				is_string($triggerType) && $triggerType !== '' ? $triggerType : null,
+			)
+		;
+	}
+
+	private function getManualStartNodeProvider(): ManualStartNodeProvider
+	{
+		return $this->manualStartNodeProvider ??= new ManualStartNodeProvider();
+	}
+
+	private function isManualStartNodeTrigger(): bool
+	{
+		return ($this->arParams['TRIGGER_TYPE'] ?? null) === $this->getManualStartNodeProvider()->getTriggerType();
 	}
 
 	private function isConstantAction(): bool
@@ -876,9 +967,16 @@ class BizprocWorkflowStart extends \CBitrixComponent
 		if (
 			empty($this->arParams['DOCUMENT_ID'])
 			&& ($this->arParams['AUTO_EXECUTE_TYPE'] === null && $this->arParams['ACTION'] === null)
+			&& !$this->isDocumentlessStart()
 		)
 		{
 			$errors[] = $this->getErrorByCode(self::ERROR_CODE_EMPTY_DOCUMENT_ID);
+		}
+
+		// the node never runs on a document: a request naming one would bypass the checks of the provider
+		if (!empty($this->arParams['DOCUMENT_ID']) && $this->isManualStartNodeTrigger())
+		{
+			$errors[] = $this->getErrorByCode(self::ERROR_CODE_ACCESS_DENIED);
 		}
 
 		if ($this->arParams['AUTO_EXECUTE_TYPE'] === null && !check_bitrix_sessid())
@@ -923,6 +1021,101 @@ class BizprocWorkflowStart extends \CBitrixComponent
 			$complexDocumentId,
 			$parameters
 		);
+	}
+
+	private function canUserReachStartsOfDocument(array $complexDocumentType, array $complexDocumentId): bool
+	{
+		if ($this->canUserStartWorkflowOnDocument($complexDocumentId))
+		{
+			$this->startAllowedDocumentKey = implode('|', $complexDocumentId);
+
+			return true;
+		}
+
+		return $this->getManualStartAccess()->canReachManualStarts(
+			$this->getCurrentUserId(),
+			$complexDocumentType,
+			$complexDocumentId,
+			$this->getManualStartContext(),
+			['UserGroups' => $this->arParams['USER_GROUPS'] ?? []],
+		);
+	}
+
+	private function isManualStartRefused(int $templateId, array $complexDocumentType, array $complexDocumentId): bool
+	{
+		return !$this->canStartTemplateOnDocument($templateId, $complexDocumentType, $complexDocumentId);
+	}
+
+	private function canStartTemplateOnDocument(
+		int $templateId,
+		array $complexDocumentType,
+		array $complexDocumentId,
+		?string $templateType = null,
+	): bool
+	{
+		// the trigger branch is the button of a manual start: a code that names no manual start trigger of
+		// this template on this document is refused whatever the model and the right of the employee
+		$triggerType = (string)($this->arParams['TRIGGER_TYPE'] ?? '');
+		if ($triggerType !== '' && !$this->isManualStartTriggerOf($templateId, $complexDocumentType, $triggerType))
+		{
+			return false;
+		}
+
+		$manualStartAccess = $this->getManualStartAccess();
+		$isPolicyApplied = $manualStartAccess->isPolicyApplied(
+			$templateId,
+			$complexDocumentType,
+			$this->getManualStartContext(),
+			$templateType,
+		);
+
+		if ($isPolicyApplied)
+		{
+			return $manualStartAccess->canStart(
+				$this->getCurrentUserId(),
+				$templateId,
+				$complexDocumentType,
+				$complexDocumentId,
+				['WorkflowTemplateId' => $templateId],
+			);
+		}
+
+		// the former check answers by the document alone, except webdav, whose answer depends on the template
+		if (
+			$this->startAllowedDocumentKey === implode('|', $complexDocumentId)
+			&& !$this->isWebdavDocument($complexDocumentType)
+		)
+		{
+			return true;
+		}
+
+		return $this->canUserStartWorkflowOnDocument(
+			$complexDocumentId,
+			[
+				'WorkflowTemplateId' => $templateId,
+				'DocumentStates' => $this->getDocumentStates($complexDocumentType, $complexDocumentId),
+			],
+		);
+	}
+
+	private function isWebdavDocument(array $complexDocumentType): bool
+	{
+		return mb_strtolower((string)($complexDocumentType[0] ?? '')) === 'webdav';
+	}
+
+	private function getDocumentStates(array $complexDocumentType, array $complexDocumentId): array
+	{
+		return $this->documentStates ??= CBPDocument::getDocumentStates($complexDocumentType, $complexDocumentId);
+	}
+
+	private function getManualStartAccess(): ManualStartAccessService
+	{
+		return $this->manualStartAccess ??= new ManualStartAccessService();
+	}
+
+	private function getManualStartContext(): ContextDto
+	{
+		return ContextDto::manualWebEntry('bizproc', $this->getManualStartSurface());
 	}
 
 	private function canUserStartWorkflowOnDocumentType(array $complexDocumentType, array $parameters = []): bool

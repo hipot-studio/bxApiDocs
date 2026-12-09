@@ -3,8 +3,10 @@
 namespace Bitrix\BizprocMobile\Controller;
 
 use Bitrix\Bizproc\Api\Data\WorkflowStateService\WorkflowStateFilter;
+use Bitrix\Bizproc\Api\Request\WorkflowAccessService\CanViewTimelineRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateService\PrepareParametersRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowStateService\GetTimelineRequest;
+use Bitrix\Bizproc\Api\Service\WorkflowAccessService;
 use Bitrix\Bizproc\Api\Service\WorkflowStateService;
 use Bitrix\Bizproc\Api\Service\WorkflowTemplateService;
 use Bitrix\Bizproc\Public\Service\Workflow\StarterService;
@@ -16,6 +18,7 @@ use Bitrix\Bizproc\Starter\Enum\Face;
 use Bitrix\BizprocMobile\EntityEditor\Converter;
 use Bitrix\BizprocMobile\Trait\AddPublicErrorsTrait;
 use Bitrix\BizprocMobile\UI\BbCodeView;
+use Bitrix\BizprocMobile\UI\CommentCounterView;
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
@@ -61,6 +64,11 @@ class Workflow extends BaseController
 					new ActionFilter\CloseSession(),
 				],
 			],
+			'getCommentCounter' => [
+				'+prefilters' => [
+					new ActionFilter\CloseSession(),
+				],
+			],
 		];
 	}
 
@@ -97,6 +105,35 @@ class Workflow extends BaseController
 		$data['workflowResult'] = $this->getWorkflowResult($workflowId);
 
 		return $data;
+	}
+
+	/**
+	 * The numbers of the floating button of comments, asked anew by an open screen of a process or of a task
+	 * when the discussions were read wholesale: that push names no process, so the screen asks for its own.
+	 * Behind the same rule of the discussion as the screens themselves, and in the shape they are loaded with.
+	 */
+	public function getCommentCounterAction(string $workflowId): ?CommentCounterView
+	{
+		$currentUserId = (int)$this->getCurrentUser()?->getId();
+
+		$canViewComments =
+			$workflowId !== ''
+			&& $currentUserId > 0
+			&& (new WorkflowAccessService())
+				->canViewLegacyComments(new CanViewTimelineRequest($workflowId, $currentUserId))
+				->isSuccess()
+		;
+
+		if (!$canViewComments)
+		{
+			$this->addErrorsAsPublic([
+				new Error(Loc::getMessage('M_BP_LIB_CONTROLLER_WORKFLOW_TIMELINE_DOCUMENT_ERROR_ACCESS_DENIED')),
+			]);
+
+			return null;
+		}
+
+		return new CommentCounterView($workflowId, $currentUserId);
 	}
 
 	private function getDiskDocumentFile(int $fileId): ?array

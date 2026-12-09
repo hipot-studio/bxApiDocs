@@ -6,6 +6,7 @@ namespace Bitrix\Bizproc\Public\Service\Template;
 
 use Bitrix\Bizproc\BaseType\NodeReference;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Internal\Entity\TemplateBlock\TemplateBlockDefinition;
 use CBPActivity;
 use CBPHelper;
 use CBPRuntime;
@@ -22,6 +23,7 @@ class ActivityUsageAnalyzer
 	protected array $globalConstants = [];
 	protected array $globalVariables = [];
 	protected array $documentFields = [];
+	private array $templateBlockInputs = [];
 	private ?\Closure $returnDocumentFieldsResolver = null;
 
 	private const FIELD_SUFFIXES = ['', '_printable', '_PRINTABLE'];
@@ -86,6 +88,31 @@ class ActivityUsageAnalyzer
 		return $this;
 	}
 
+	/**
+	 * Accepts input descriptors for reference hints only; these never authorize template changes.
+	 *
+	 * @param mixed $inputs
+	 * @return static
+	 */
+	public function setTemplateBlockInputs(mixed $inputs): static
+	{
+		$this->templateBlockInputs = [];
+		foreach (is_array($inputs) ? $inputs : [] as $id => $descriptor)
+		{
+			if (
+				is_string($id)
+				&& preg_match('/^In_[0-9]+$/D', $id) === 1
+				&& is_array($descriptor)
+				&& is_string($descriptor['Type'] ?? null)
+			)
+			{
+				$this->templateBlockInputs[$id] = $descriptor;
+			}
+		}
+
+		return $this;
+	}
+
 	public function analyzeUsages(string $activityName): array
 	{
 		$brokenLinks = [];
@@ -110,11 +137,10 @@ class ActivityUsageAnalyzer
 					$object = 'Template';
 				}
 
-				$link =
-					$object === SourceType::Activity
+				$link
+					= $object === SourceType::Activity
 						? $this->buildFieldLink($field, $returnField)
-						: $this->buildFieldLink($object, $field)
-				;
+						: $this->buildFieldLink($object, $field);
 
 				$brokenLinks[$link] = $link;
 			}
@@ -162,6 +188,14 @@ class ActivityUsageAnalyzer
 	 */
 	private function usesDataElement(array $activity, array $sourceTypes, string $key): bool
 	{
+		if ($activity === ($this->template[0] ?? null) && ($activity['Type'] ?? null) === 'NodeWorkflowActivity')
+		{
+			$activity['Properties'] = TemplateBlockMetadataPolicy::withoutLiteralMetadata(
+				$activity['Properties'] ?? null,
+				'activity-properties',
+			);
+		}
+
 		foreach ($this->getActivityUsages($this->activityInstanceResolver($activity)) as $usage)
 		{
 			if (!is_array($usage))
@@ -371,6 +405,12 @@ class ActivityUsageAnalyzer
 
 	private function isActivityReturnFieldMissing(string $activityName, string $returnField): bool
 	{
+		if ($activityName === TemplateBlockDefinition::INPUT_OBJECT)
+		{
+			return $this->isFieldMissing($returnField, $this->templateBlockInputs)
+				&& $this->isDocumentReturnFieldMissing($returnField, $this->templateBlockInputs);
+		}
+
 		$runtime = CBPRuntime::getRuntime();
 
 		$activityUsage = CBPWorkflowTemplateLoader::findActivityByName($this->template, $activityName);
@@ -424,7 +464,7 @@ class ActivityUsageAnalyzer
 		{
 			$documentFields = $this->resolveReturnDocumentFields($documentType);
 
-			return (!$documentFields || $this->isFieldMissing($fieldName, $documentFields));
+			return !$documentFields || $this->isFieldMissing($fieldName, $documentFields);
 		}
 
 		return true;

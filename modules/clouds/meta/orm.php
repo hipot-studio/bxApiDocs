@@ -1,6 +1,6 @@
 <?php
 
-/* ORMENTITYANNOTATION:Bitrix\Clouds\CopyQueueTable:clouds/lib/copyqueue.php:d7dd9335c99db06c388752ce9a4e2cd8 */
+/* ORMENTITYANNOTATION:Bitrix\Clouds\CopyQueueTable:clouds/lib/copyqueue.php */
 namespace Bitrix\Clouds {
 	/**
 	 * EO_CopyQueue
@@ -104,16 +104,16 @@ namespace Bitrix\Clouds {
 	 * @method \Bitrix\Clouds\EO_CopyQueue resetFailCounter()
 	 * @method \Bitrix\Clouds\EO_CopyQueue unsetFailCounter()
 	 * @method \int fillFailCounter()
-	 * @method \string getStatus()
-	 * @method \Bitrix\Clouds\EO_CopyQueue setStatus(\string|\Bitrix\Main\DB\SqlExpression $status)
+	 * @method \boolean getStatus()
+	 * @method \Bitrix\Clouds\EO_CopyQueue setStatus(\boolean|\Bitrix\Main\DB\SqlExpression $status)
 	 * @method bool hasStatus()
 	 * @method bool isStatusFilled()
 	 * @method bool isStatusChanged()
-	 * @method \string remindActualStatus()
-	 * @method \string requireStatus()
+	 * @method \boolean remindActualStatus()
+	 * @method \boolean requireStatus()
 	 * @method \Bitrix\Clouds\EO_CopyQueue resetStatus()
 	 * @method \Bitrix\Clouds\EO_CopyQueue unsetStatus()
-	 * @method \string fillStatus()
+	 * @method \boolean fillStatus()
 	 * @method \string getErrorMessage()
 	 * @method \Bitrix\Clouds\EO_CopyQueue setErrorMessage(\string|\Bitrix\Main\DB\SqlExpression $errorMessage)
 	 * @method bool hasErrorMessage()
@@ -166,22 +166,20 @@ namespace Bitrix\Clouds {
 	 * @method void removeFrom($fieldName, $value)
 	 * @method void removeAll($fieldName)
 	 * @method \Bitrix\Main\ORM\Data\Result delete()
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
 	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
 	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
 	 * @method static \Bitrix\Clouds\EO_CopyQueue wakeUp($data)
 	 */
-	class EO_CopyQueue {
+	class EO_CopyQueue extends \Bitrix\Main\ORM\Objectify\EntityObject {
 		/* @var \Bitrix\Clouds\CopyQueueTable */
 		static public $dataClass = '\Bitrix\Clouds\CopyQueueTable';
-
 		/**
 		 * @param bool|array $setDefaultValues
 		 */
 		public function __construct($setDefaultValues = true) {}
 	}
 }
-
 namespace Bitrix\Clouds {
 	/**
 	 * EO_CopyQueue_Collection
@@ -208,8 +206,8 @@ namespace Bitrix\Clouds {
 	 * @method \int[] fillFilePos()
 	 * @method \int[] getFailCounterList()
 	 * @method \int[] fillFailCounter()
-	 * @method \string[] getStatusList()
-	 * @method \string[] fillStatus()
+	 * @method \boolean[] getStatusList()
+	 * @method \boolean[] fillStatus()
 	 * @method \string[] getErrorMessageList()
 	 * @method \string[] fillErrorMessage()
 	 * @method \Bitrix\Clouds\EO_FileBucket[] getSourceBucketList()
@@ -230,7 +228,7 @@ namespace Bitrix\Clouds {
 	 * @method \Bitrix\Clouds\EO_CopyQueue[] getAll()
 	 * @method bool remove(\Bitrix\Clouds\EO_CopyQueue $object)
 	 * @method void removeByPrimary($primary)
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
 	 * @method static \Bitrix\Clouds\EO_CopyQueue_Collection wakeUp($data)
 	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
 	 * @method void offsetSet() ArrayAccess
@@ -243,13 +241,17 @@ namespace Bitrix\Clouds {
 	 * @method void next() Iterator
 	 * @method bool valid() Iterator
 	 * @method int count() Countable
+	 * @method \Bitrix\Clouds\EO_CopyQueue_Collection merge(?\Bitrix\Clouds\EO_CopyQueue_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Clouds\EO_CopyQueue|null find(callable $callback)
+	 * @method \Bitrix\Clouds\EO_CopyQueue_Collection filter(callable $callback)
 	 */
-	class EO_CopyQueue_Collection implements \ArrayAccess, \Iterator, \Countable {
+	class EO_CopyQueue_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
 		/* @var \Bitrix\Clouds\CopyQueueTable */
 		static public $dataClass = '\Bitrix\Clouds\CopyQueueTable';
 	}
 }
-
 namespace Bitrix\Clouds {
 	/**
 	 * Common methods:
@@ -258,10 +260,6 @@ namespace Bitrix\Clouds {
 	 * @method EO_CopyQueue_Result exec()
 	 * @method \Bitrix\Clouds\EO_CopyQueue fetchObject()
 	 * @method \Bitrix\Clouds\EO_CopyQueue_Collection fetchCollection()
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
 	 */
 	class EO_CopyQueue_Query extends \Bitrix\Main\ORM\Query\Query {}
 	/**
@@ -277,177 +275,7 @@ namespace Bitrix\Clouds {
 	 */
 	class EO_CopyQueue_Entity extends \Bitrix\Main\ORM\Entity {}
 }
-
-/* ORMENTITYANNOTATION:Bitrix\Clouds\DeleteQueueTable:clouds/lib/deletequeue.php:caa32fb4bf1178fd850b0a1078c1bfaf */
-namespace Bitrix\Clouds {
-	/**
-	 * EO_DeleteQueue
-	 * @see \Bitrix\Clouds\DeleteQueueTable
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 * @method \int getId()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue setId(\int|\Bitrix\Main\DB\SqlExpression $id)
-	 * @method bool hasId()
-	 * @method bool isIdFilled()
-	 * @method bool isIdChanged()
-	 * @method \Bitrix\Main\Type\DateTime getTimestampX()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue setTimestampX(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $timestampX)
-	 * @method bool hasTimestampX()
-	 * @method bool isTimestampXFilled()
-	 * @method bool isTimestampXChanged()
-	 * @method \Bitrix\Main\Type\DateTime remindActualTimestampX()
-	 * @method \Bitrix\Main\Type\DateTime requireTimestampX()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue resetTimestampX()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue unsetTimestampX()
-	 * @method \Bitrix\Main\Type\DateTime fillTimestampX()
-	 * @method \int getBucketId()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue setBucketId(\int|\Bitrix\Main\DB\SqlExpression $bucketId)
-	 * @method bool hasBucketId()
-	 * @method bool isBucketIdFilled()
-	 * @method bool isBucketIdChanged()
-	 * @method \int remindActualBucketId()
-	 * @method \int requireBucketId()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue resetBucketId()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue unsetBucketId()
-	 * @method \int fillBucketId()
-	 * @method \string getFilePath()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue setFilePath(\string|\Bitrix\Main\DB\SqlExpression $filePath)
-	 * @method bool hasFilePath()
-	 * @method bool isFilePathFilled()
-	 * @method bool isFilePathChanged()
-	 * @method \string remindActualFilePath()
-	 * @method \string requireFilePath()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue resetFilePath()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue unsetFilePath()
-	 * @method \string fillFilePath()
-	 * @method \Bitrix\Clouds\EO_FileBucket getBucket()
-	 * @method \Bitrix\Clouds\EO_FileBucket remindActualBucket()
-	 * @method \Bitrix\Clouds\EO_FileBucket requireBucket()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue setBucket(\Bitrix\Clouds\EO_FileBucket $object)
-	 * @method \Bitrix\Clouds\EO_DeleteQueue resetBucket()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue unsetBucket()
-	 * @method bool hasBucket()
-	 * @method bool isBucketFilled()
-	 * @method bool isBucketChanged()
-	 * @method \Bitrix\Clouds\EO_FileBucket fillBucket()
-	 *
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @property-read \Bitrix\Main\ORM\Entity $entity
-	 * @property-read array $primary
-	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
-	 * @property-read \Bitrix\Main\Type\Dictionary $customData
-	 * @property \Bitrix\Main\Authentication\Context $authContext
-	 * @method mixed get($fieldName)
-	 * @method mixed remindActual($fieldName)
-	 * @method mixed require($fieldName)
-	 * @method bool has($fieldName)
-	 * @method bool isFilled($fieldName)
-	 * @method bool isChanged($fieldName)
-	 * @method \Bitrix\Clouds\EO_DeleteQueue set($fieldName, $value)
-	 * @method \Bitrix\Clouds\EO_DeleteQueue reset($fieldName)
-	 * @method \Bitrix\Clouds\EO_DeleteQueue unset($fieldName)
-	 * @method void addTo($fieldName, $value)
-	 * @method void removeFrom($fieldName, $value)
-	 * @method void removeAll($fieldName)
-	 * @method \Bitrix\Main\ORM\Data\Result delete()
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
-	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
-	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
-	 * @method static \Bitrix\Clouds\EO_DeleteQueue wakeUp($data)
-	 */
-	class EO_DeleteQueue {
-		/* @var \Bitrix\Clouds\DeleteQueueTable */
-		static public $dataClass = '\Bitrix\Clouds\DeleteQueueTable';
-
-		/**
-		 * @param bool|array $setDefaultValues
-		 */
-		public function __construct($setDefaultValues = true) {}
-	}
-}
-
-namespace Bitrix\Clouds {
-	/**
-	 * EO_DeleteQueue_Collection
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 * @method \int[] getIdList()
-	 * @method \Bitrix\Main\Type\DateTime[] getTimestampXList()
-	 * @method \Bitrix\Main\Type\DateTime[] fillTimestampX()
-	 * @method \int[] getBucketIdList()
-	 * @method \int[] fillBucketId()
-	 * @method \string[] getFilePathList()
-	 * @method \string[] fillFilePath()
-	 * @method \Bitrix\Clouds\EO_FileBucket[] getBucketList()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection getBucketCollection()
-	 * @method \Bitrix\Clouds\EO_FileBucket_Collection fillBucket()
-	 *
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @property-read \Bitrix\Main\ORM\Entity $entity
-	 * @method void add(\Bitrix\Clouds\EO_DeleteQueue $object)
-	 * @method bool has(\Bitrix\Clouds\EO_DeleteQueue $object)
-	 * @method bool hasByPrimary($primary)
-	 * @method \Bitrix\Clouds\EO_DeleteQueue getByPrimary($primary)
-	 * @method \Bitrix\Clouds\EO_DeleteQueue[] getAll()
-	 * @method bool remove(\Bitrix\Clouds\EO_DeleteQueue $object)
-	 * @method void removeByPrimary($primary)
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
-	 * @method static \Bitrix\Clouds\EO_DeleteQueue_Collection wakeUp($data)
-	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
-	 * @method void offsetSet() ArrayAccess
-	 * @method void offsetExists() ArrayAccess
-	 * @method void offsetUnset() ArrayAccess
-	 * @method void offsetGet() ArrayAccess
-	 * @method void rewind() Iterator
-	 * @method \Bitrix\Clouds\EO_DeleteQueue current() Iterator
-	 * @method mixed key() Iterator
-	 * @method void next() Iterator
-	 * @method bool valid() Iterator
-	 * @method int count() Countable
-	 */
-	class EO_DeleteQueue_Collection implements \ArrayAccess, \Iterator, \Countable {
-		/* @var \Bitrix\Clouds\DeleteQueueTable */
-		static public $dataClass = '\Bitrix\Clouds\DeleteQueueTable';
-	}
-}
-
-namespace Bitrix\Clouds {
-	/**
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @method EO_DeleteQueue_Result exec()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue fetchObject()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection fetchCollection()
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 */
-	class EO_DeleteQueue_Query extends \Bitrix\Main\ORM\Query\Query {}
-	/**
-	 * @method \Bitrix\Clouds\EO_DeleteQueue fetchObject()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection fetchCollection()
-	 */
-	class EO_DeleteQueue_Result extends \Bitrix\Main\ORM\Query\Result {}
-	/**
-	 * @method \Bitrix\Clouds\EO_DeleteQueue createObject($setDefaultValues = true)
-	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection createCollection()
-	 * @method \Bitrix\Clouds\EO_DeleteQueue wakeUpObject($row)
-	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection wakeUpCollection($rows)
-	 */
-	class EO_DeleteQueue_Entity extends \Bitrix\Main\ORM\Entity {}
-}
-
-/* ORMENTITYANNOTATION:Bitrix\Clouds\FileBucketTable:clouds/lib/filebucket.php:702ecfe46f3f0c5a25903eabfafc18e8 */
+/* ORMENTITYANNOTATION:Bitrix\Clouds\FileBucketTable:clouds/lib/filebucket.php */
 namespace Bitrix\Clouds {
 	/**
 	 * EO_FileBucket
@@ -673,22 +501,20 @@ namespace Bitrix\Clouds {
 	 * @method void removeFrom($fieldName, $value)
 	 * @method void removeAll($fieldName)
 	 * @method \Bitrix\Main\ORM\Data\Result delete()
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
 	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
 	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
 	 * @method static \Bitrix\Clouds\EO_FileBucket wakeUp($data)
 	 */
-	class EO_FileBucket {
+	class EO_FileBucket extends \Bitrix\Main\ORM\Objectify\EntityObject {
 		/* @var \Bitrix\Clouds\FileBucketTable */
 		static public $dataClass = '\Bitrix\Clouds\FileBucketTable';
-
 		/**
 		 * @param bool|array $setDefaultValues
 		 */
 		public function __construct($setDefaultValues = true) {}
 	}
 }
-
 namespace Bitrix\Clouds {
 	/**
 	 * EO_FileBucket_Collection
@@ -748,7 +574,7 @@ namespace Bitrix\Clouds {
 	 * @method \Bitrix\Clouds\EO_FileBucket[] getAll()
 	 * @method bool remove(\Bitrix\Clouds\EO_FileBucket $object)
 	 * @method void removeByPrimary($primary)
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
 	 * @method static \Bitrix\Clouds\EO_FileBucket_Collection wakeUp($data)
 	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
 	 * @method void offsetSet() ArrayAccess
@@ -761,13 +587,17 @@ namespace Bitrix\Clouds {
 	 * @method void next() Iterator
 	 * @method bool valid() Iterator
 	 * @method int count() Countable
+	 * @method \Bitrix\Clouds\EO_FileBucket_Collection merge(?\Bitrix\Clouds\EO_FileBucket_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Clouds\EO_FileBucket|null find(callable $callback)
+	 * @method \Bitrix\Clouds\EO_FileBucket_Collection filter(callable $callback)
 	 */
-	class EO_FileBucket_Collection implements \ArrayAccess, \Iterator, \Countable {
+	class EO_FileBucket_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
 		/* @var \Bitrix\Clouds\FileBucketTable */
 		static public $dataClass = '\Bitrix\Clouds\FileBucketTable';
 	}
 }
-
 namespace Bitrix\Clouds {
 	/**
 	 * Common methods:
@@ -776,10 +606,6 @@ namespace Bitrix\Clouds {
 	 * @method EO_FileBucket_Result exec()
 	 * @method \Bitrix\Clouds\EO_FileBucket fetchObject()
 	 * @method \Bitrix\Clouds\EO_FileBucket_Collection fetchCollection()
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
 	 */
 	class EO_FileBucket_Query extends \Bitrix\Main\ORM\Query\Query {}
 	/**
@@ -795,567 +621,7 @@ namespace Bitrix\Clouds {
 	 */
 	class EO_FileBucket_Entity extends \Bitrix\Main\ORM\Entity {}
 }
-
-/* ORMENTITYANNOTATION:Bitrix\Clouds\FileHashTable:clouds/lib/filehash.php:d4ac34d8953167e754bb4c5782f6287a */
-namespace Bitrix\Clouds {
-	/**
-	 * EO_FileHash
-	 * @see \Bitrix\Clouds\FileHashTable
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 * @method \int getBucketId()
-	 * @method \Bitrix\Clouds\EO_FileHash setBucketId(\int|\Bitrix\Main\DB\SqlExpression $bucketId)
-	 * @method bool hasBucketId()
-	 * @method bool isBucketIdFilled()
-	 * @method bool isBucketIdChanged()
-	 * @method \string getFilePath()
-	 * @method \Bitrix\Clouds\EO_FileHash setFilePath(\string|\Bitrix\Main\DB\SqlExpression $filePath)
-	 * @method bool hasFilePath()
-	 * @method bool isFilePathFilled()
-	 * @method bool isFilePathChanged()
-	 * @method \int getFileSize()
-	 * @method \Bitrix\Clouds\EO_FileHash setFileSize(\int|\Bitrix\Main\DB\SqlExpression $fileSize)
-	 * @method bool hasFileSize()
-	 * @method bool isFileSizeFilled()
-	 * @method bool isFileSizeChanged()
-	 * @method \int remindActualFileSize()
-	 * @method \int requireFileSize()
-	 * @method \Bitrix\Clouds\EO_FileHash resetFileSize()
-	 * @method \Bitrix\Clouds\EO_FileHash unsetFileSize()
-	 * @method \int fillFileSize()
-	 * @method \Bitrix\Main\Type\DateTime getFileMtime()
-	 * @method \Bitrix\Clouds\EO_FileHash setFileMtime(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $fileMtime)
-	 * @method bool hasFileMtime()
-	 * @method bool isFileMtimeFilled()
-	 * @method bool isFileMtimeChanged()
-	 * @method \Bitrix\Main\Type\DateTime remindActualFileMtime()
-	 * @method \Bitrix\Main\Type\DateTime requireFileMtime()
-	 * @method \Bitrix\Clouds\EO_FileHash resetFileMtime()
-	 * @method \Bitrix\Clouds\EO_FileHash unsetFileMtime()
-	 * @method \Bitrix\Main\Type\DateTime fillFileMtime()
-	 * @method \string getFileHash()
-	 * @method \Bitrix\Clouds\EO_FileHash setFileHash(\string|\Bitrix\Main\DB\SqlExpression $fileHash)
-	 * @method bool hasFileHash()
-	 * @method bool isFileHashFilled()
-	 * @method bool isFileHashChanged()
-	 * @method \string remindActualFileHash()
-	 * @method \string requireFileHash()
-	 * @method \Bitrix\Clouds\EO_FileHash resetFileHash()
-	 * @method \Bitrix\Clouds\EO_FileHash unsetFileHash()
-	 * @method \string fillFileHash()
-	 *
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @property-read \Bitrix\Main\ORM\Entity $entity
-	 * @property-read array $primary
-	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
-	 * @property-read \Bitrix\Main\Type\Dictionary $customData
-	 * @property \Bitrix\Main\Authentication\Context $authContext
-	 * @method mixed get($fieldName)
-	 * @method mixed remindActual($fieldName)
-	 * @method mixed require($fieldName)
-	 * @method bool has($fieldName)
-	 * @method bool isFilled($fieldName)
-	 * @method bool isChanged($fieldName)
-	 * @method \Bitrix\Clouds\EO_FileHash set($fieldName, $value)
-	 * @method \Bitrix\Clouds\EO_FileHash reset($fieldName)
-	 * @method \Bitrix\Clouds\EO_FileHash unset($fieldName)
-	 * @method void addTo($fieldName, $value)
-	 * @method void removeFrom($fieldName, $value)
-	 * @method void removeAll($fieldName)
-	 * @method \Bitrix\Main\ORM\Data\Result delete()
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
-	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
-	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
-	 * @method static \Bitrix\Clouds\EO_FileHash wakeUp($data)
-	 */
-	class EO_FileHash {
-		/* @var \Bitrix\Clouds\FileHashTable */
-		static public $dataClass = '\Bitrix\Clouds\FileHashTable';
-
-		/**
-		 * @param bool|array $setDefaultValues
-		 */
-		public function __construct($setDefaultValues = true) {}
-	}
-}
-
-namespace Bitrix\Clouds {
-	/**
-	 * EO_FileHash_Collection
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 * @method \int[] getBucketIdList()
-	 * @method \string[] getFilePathList()
-	 * @method \int[] getFileSizeList()
-	 * @method \int[] fillFileSize()
-	 * @method \Bitrix\Main\Type\DateTime[] getFileMtimeList()
-	 * @method \Bitrix\Main\Type\DateTime[] fillFileMtime()
-	 * @method \string[] getFileHashList()
-	 * @method \string[] fillFileHash()
-	 *
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @property-read \Bitrix\Main\ORM\Entity $entity
-	 * @method void add(\Bitrix\Clouds\EO_FileHash $object)
-	 * @method bool has(\Bitrix\Clouds\EO_FileHash $object)
-	 * @method bool hasByPrimary($primary)
-	 * @method \Bitrix\Clouds\EO_FileHash getByPrimary($primary)
-	 * @method \Bitrix\Clouds\EO_FileHash[] getAll()
-	 * @method bool remove(\Bitrix\Clouds\EO_FileHash $object)
-	 * @method void removeByPrimary($primary)
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
-	 * @method static \Bitrix\Clouds\EO_FileHash_Collection wakeUp($data)
-	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
-	 * @method void offsetSet() ArrayAccess
-	 * @method void offsetExists() ArrayAccess
-	 * @method void offsetUnset() ArrayAccess
-	 * @method void offsetGet() ArrayAccess
-	 * @method void rewind() Iterator
-	 * @method \Bitrix\Clouds\EO_FileHash current() Iterator
-	 * @method mixed key() Iterator
-	 * @method void next() Iterator
-	 * @method bool valid() Iterator
-	 * @method int count() Countable
-	 */
-	class EO_FileHash_Collection implements \ArrayAccess, \Iterator, \Countable {
-		/* @var \Bitrix\Clouds\FileHashTable */
-		static public $dataClass = '\Bitrix\Clouds\FileHashTable';
-	}
-}
-
-namespace Bitrix\Clouds {
-	/**
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @method EO_FileHash_Result exec()
-	 * @method \Bitrix\Clouds\EO_FileHash fetchObject()
-	 * @method \Bitrix\Clouds\EO_FileHash_Collection fetchCollection()
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 */
-	class EO_FileHash_Query extends \Bitrix\Main\ORM\Query\Query {}
-	/**
-	 * @method \Bitrix\Clouds\EO_FileHash fetchObject()
-	 * @method \Bitrix\Clouds\EO_FileHash_Collection fetchCollection()
-	 */
-	class EO_FileHash_Result extends \Bitrix\Main\ORM\Query\Result {}
-	/**
-	 * @method \Bitrix\Clouds\EO_FileHash createObject($setDefaultValues = true)
-	 * @method \Bitrix\Clouds\EO_FileHash_Collection createCollection()
-	 * @method \Bitrix\Clouds\EO_FileHash wakeUpObject($row)
-	 * @method \Bitrix\Clouds\EO_FileHash_Collection wakeUpCollection($rows)
-	 */
-	class EO_FileHash_Entity extends \Bitrix\Main\ORM\Entity {}
-}
-
-/* ORMENTITYANNOTATION:Bitrix\Clouds\FileResizeTable:clouds/lib/fileresize.php:90d8fef504afcfd054d55550fb5df15f */
-namespace Bitrix\Clouds {
-	/**
-	 * EO_FileResize
-	 * @see \Bitrix\Clouds\FileResizeTable
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 * @method \int getId()
-	 * @method \Bitrix\Clouds\EO_FileResize setId(\int|\Bitrix\Main\DB\SqlExpression $id)
-	 * @method bool hasId()
-	 * @method bool isIdFilled()
-	 * @method bool isIdChanged()
-	 * @method \Bitrix\Main\Type\DateTime getTimestampX()
-	 * @method \Bitrix\Clouds\EO_FileResize setTimestampX(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $timestampX)
-	 * @method bool hasTimestampX()
-	 * @method bool isTimestampXFilled()
-	 * @method bool isTimestampXChanged()
-	 * @method \Bitrix\Main\Type\DateTime remindActualTimestampX()
-	 * @method \Bitrix\Main\Type\DateTime requireTimestampX()
-	 * @method \Bitrix\Clouds\EO_FileResize resetTimestampX()
-	 * @method \Bitrix\Clouds\EO_FileResize unsetTimestampX()
-	 * @method \Bitrix\Main\Type\DateTime fillTimestampX()
-	 * @method \string getErrorCode()
-	 * @method \Bitrix\Clouds\EO_FileResize setErrorCode(\string|\Bitrix\Main\DB\SqlExpression $errorCode)
-	 * @method bool hasErrorCode()
-	 * @method bool isErrorCodeFilled()
-	 * @method bool isErrorCodeChanged()
-	 * @method \string remindActualErrorCode()
-	 * @method \string requireErrorCode()
-	 * @method \Bitrix\Clouds\EO_FileResize resetErrorCode()
-	 * @method \Bitrix\Clouds\EO_FileResize unsetErrorCode()
-	 * @method \string fillErrorCode()
-	 * @method \int getFileId()
-	 * @method \Bitrix\Clouds\EO_FileResize setFileId(\int|\Bitrix\Main\DB\SqlExpression $fileId)
-	 * @method bool hasFileId()
-	 * @method bool isFileIdFilled()
-	 * @method bool isFileIdChanged()
-	 * @method \int remindActualFileId()
-	 * @method \int requireFileId()
-	 * @method \Bitrix\Clouds\EO_FileResize resetFileId()
-	 * @method \Bitrix\Clouds\EO_FileResize unsetFileId()
-	 * @method \int fillFileId()
-	 * @method \string getParams()
-	 * @method \Bitrix\Clouds\EO_FileResize setParams(\string|\Bitrix\Main\DB\SqlExpression $params)
-	 * @method bool hasParams()
-	 * @method bool isParamsFilled()
-	 * @method bool isParamsChanged()
-	 * @method \string remindActualParams()
-	 * @method \string requireParams()
-	 * @method \Bitrix\Clouds\EO_FileResize resetParams()
-	 * @method \Bitrix\Clouds\EO_FileResize unsetParams()
-	 * @method \string fillParams()
-	 * @method \string getFromPath()
-	 * @method \Bitrix\Clouds\EO_FileResize setFromPath(\string|\Bitrix\Main\DB\SqlExpression $fromPath)
-	 * @method bool hasFromPath()
-	 * @method bool isFromPathFilled()
-	 * @method bool isFromPathChanged()
-	 * @method \string remindActualFromPath()
-	 * @method \string requireFromPath()
-	 * @method \Bitrix\Clouds\EO_FileResize resetFromPath()
-	 * @method \Bitrix\Clouds\EO_FileResize unsetFromPath()
-	 * @method \string fillFromPath()
-	 * @method \string getToPath()
-	 * @method \Bitrix\Clouds\EO_FileResize setToPath(\string|\Bitrix\Main\DB\SqlExpression $toPath)
-	 * @method bool hasToPath()
-	 * @method bool isToPathFilled()
-	 * @method bool isToPathChanged()
-	 * @method \string remindActualToPath()
-	 * @method \string requireToPath()
-	 * @method \Bitrix\Clouds\EO_FileResize resetToPath()
-	 * @method \Bitrix\Clouds\EO_FileResize unsetToPath()
-	 * @method \string fillToPath()
-	 * @method \Bitrix\Main\EO_File getFile()
-	 * @method \Bitrix\Main\EO_File remindActualFile()
-	 * @method \Bitrix\Main\EO_File requireFile()
-	 * @method \Bitrix\Clouds\EO_FileResize setFile(\Bitrix\Main\EO_File $object)
-	 * @method \Bitrix\Clouds\EO_FileResize resetFile()
-	 * @method \Bitrix\Clouds\EO_FileResize unsetFile()
-	 * @method bool hasFile()
-	 * @method bool isFileFilled()
-	 * @method bool isFileChanged()
-	 * @method \Bitrix\Main\EO_File fillFile()
-	 *
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @property-read \Bitrix\Main\ORM\Entity $entity
-	 * @property-read array $primary
-	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
-	 * @property-read \Bitrix\Main\Type\Dictionary $customData
-	 * @property \Bitrix\Main\Authentication\Context $authContext
-	 * @method mixed get($fieldName)
-	 * @method mixed remindActual($fieldName)
-	 * @method mixed require($fieldName)
-	 * @method bool has($fieldName)
-	 * @method bool isFilled($fieldName)
-	 * @method bool isChanged($fieldName)
-	 * @method \Bitrix\Clouds\EO_FileResize set($fieldName, $value)
-	 * @method \Bitrix\Clouds\EO_FileResize reset($fieldName)
-	 * @method \Bitrix\Clouds\EO_FileResize unset($fieldName)
-	 * @method void addTo($fieldName, $value)
-	 * @method void removeFrom($fieldName, $value)
-	 * @method void removeAll($fieldName)
-	 * @method \Bitrix\Main\ORM\Data\Result delete()
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
-	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
-	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
-	 * @method static \Bitrix\Clouds\EO_FileResize wakeUp($data)
-	 */
-	class EO_FileResize {
-		/* @var \Bitrix\Clouds\FileResizeTable */
-		static public $dataClass = '\Bitrix\Clouds\FileResizeTable';
-
-		/**
-		 * @param bool|array $setDefaultValues
-		 */
-		public function __construct($setDefaultValues = true) {}
-	}
-}
-
-namespace Bitrix\Clouds {
-	/**
-	 * EO_FileResize_Collection
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 * @method \int[] getIdList()
-	 * @method \Bitrix\Main\Type\DateTime[] getTimestampXList()
-	 * @method \Bitrix\Main\Type\DateTime[] fillTimestampX()
-	 * @method \string[] getErrorCodeList()
-	 * @method \string[] fillErrorCode()
-	 * @method \int[] getFileIdList()
-	 * @method \int[] fillFileId()
-	 * @method \string[] getParamsList()
-	 * @method \string[] fillParams()
-	 * @method \string[] getFromPathList()
-	 * @method \string[] fillFromPath()
-	 * @method \string[] getToPathList()
-	 * @method \string[] fillToPath()
-	 * @method \Bitrix\Main\EO_File[] getFileList()
-	 * @method \Bitrix\Clouds\EO_FileResize_Collection getFileCollection()
-	 * @method \Bitrix\Main\EO_File_Collection fillFile()
-	 *
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @property-read \Bitrix\Main\ORM\Entity $entity
-	 * @method void add(\Bitrix\Clouds\EO_FileResize $object)
-	 * @method bool has(\Bitrix\Clouds\EO_FileResize $object)
-	 * @method bool hasByPrimary($primary)
-	 * @method \Bitrix\Clouds\EO_FileResize getByPrimary($primary)
-	 * @method \Bitrix\Clouds\EO_FileResize[] getAll()
-	 * @method bool remove(\Bitrix\Clouds\EO_FileResize $object)
-	 * @method void removeByPrimary($primary)
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
-	 * @method static \Bitrix\Clouds\EO_FileResize_Collection wakeUp($data)
-	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
-	 * @method void offsetSet() ArrayAccess
-	 * @method void offsetExists() ArrayAccess
-	 * @method void offsetUnset() ArrayAccess
-	 * @method void offsetGet() ArrayAccess
-	 * @method void rewind() Iterator
-	 * @method \Bitrix\Clouds\EO_FileResize current() Iterator
-	 * @method mixed key() Iterator
-	 * @method void next() Iterator
-	 * @method bool valid() Iterator
-	 * @method int count() Countable
-	 */
-	class EO_FileResize_Collection implements \ArrayAccess, \Iterator, \Countable {
-		/* @var \Bitrix\Clouds\FileResizeTable */
-		static public $dataClass = '\Bitrix\Clouds\FileResizeTable';
-	}
-}
-
-namespace Bitrix\Clouds {
-	/**
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @method EO_FileResize_Result exec()
-	 * @method \Bitrix\Clouds\EO_FileResize fetchObject()
-	 * @method \Bitrix\Clouds\EO_FileResize_Collection fetchCollection()
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 */
-	class EO_FileResize_Query extends \Bitrix\Main\ORM\Query\Query {}
-	/**
-	 * @method \Bitrix\Clouds\EO_FileResize fetchObject()
-	 * @method \Bitrix\Clouds\EO_FileResize_Collection fetchCollection()
-	 */
-	class EO_FileResize_Result extends \Bitrix\Main\ORM\Query\Result {}
-	/**
-	 * @method \Bitrix\Clouds\EO_FileResize createObject($setDefaultValues = true)
-	 * @method \Bitrix\Clouds\EO_FileResize_Collection createCollection()
-	 * @method \Bitrix\Clouds\EO_FileResize wakeUpObject($row)
-	 * @method \Bitrix\Clouds\EO_FileResize_Collection wakeUpCollection($rows)
-	 */
-	class EO_FileResize_Entity extends \Bitrix\Main\ORM\Entity {}
-}
-
-/* ORMENTITYANNOTATION:Bitrix\Clouds\FileSaveTable:clouds/lib/filesave.php:14eb9a250d9e7026d3e9d10fc638fa1c */
-namespace Bitrix\Clouds {
-	/**
-	 * EO_FileSave
-	 * @see \Bitrix\Clouds\FileSaveTable
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 * @method \int getId()
-	 * @method \Bitrix\Clouds\EO_FileSave setId(\int|\Bitrix\Main\DB\SqlExpression $id)
-	 * @method bool hasId()
-	 * @method bool isIdFilled()
-	 * @method bool isIdChanged()
-	 * @method \Bitrix\Main\Type\DateTime getTimestampX()
-	 * @method \Bitrix\Clouds\EO_FileSave setTimestampX(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $timestampX)
-	 * @method bool hasTimestampX()
-	 * @method bool isTimestampXFilled()
-	 * @method bool isTimestampXChanged()
-	 * @method \Bitrix\Main\Type\DateTime remindActualTimestampX()
-	 * @method \Bitrix\Main\Type\DateTime requireTimestampX()
-	 * @method \Bitrix\Clouds\EO_FileSave resetTimestampX()
-	 * @method \Bitrix\Clouds\EO_FileSave unsetTimestampX()
-	 * @method \Bitrix\Main\Type\DateTime fillTimestampX()
-	 * @method \int getBucketId()
-	 * @method \Bitrix\Clouds\EO_FileSave setBucketId(\int|\Bitrix\Main\DB\SqlExpression $bucketId)
-	 * @method bool hasBucketId()
-	 * @method bool isBucketIdFilled()
-	 * @method bool isBucketIdChanged()
-	 * @method \int remindActualBucketId()
-	 * @method \int requireBucketId()
-	 * @method \Bitrix\Clouds\EO_FileSave resetBucketId()
-	 * @method \Bitrix\Clouds\EO_FileSave unsetBucketId()
-	 * @method \int fillBucketId()
-	 * @method \string getSubdir()
-	 * @method \Bitrix\Clouds\EO_FileSave setSubdir(\string|\Bitrix\Main\DB\SqlExpression $subdir)
-	 * @method bool hasSubdir()
-	 * @method bool isSubdirFilled()
-	 * @method bool isSubdirChanged()
-	 * @method \string remindActualSubdir()
-	 * @method \string requireSubdir()
-	 * @method \Bitrix\Clouds\EO_FileSave resetSubdir()
-	 * @method \Bitrix\Clouds\EO_FileSave unsetSubdir()
-	 * @method \string fillSubdir()
-	 * @method \string getFileName()
-	 * @method \Bitrix\Clouds\EO_FileSave setFileName(\string|\Bitrix\Main\DB\SqlExpression $fileName)
-	 * @method bool hasFileName()
-	 * @method bool isFileNameFilled()
-	 * @method bool isFileNameChanged()
-	 * @method \string remindActualFileName()
-	 * @method \string requireFileName()
-	 * @method \Bitrix\Clouds\EO_FileSave resetFileName()
-	 * @method \Bitrix\Clouds\EO_FileSave unsetFileName()
-	 * @method \string fillFileName()
-	 * @method \string getExternalId()
-	 * @method \Bitrix\Clouds\EO_FileSave setExternalId(\string|\Bitrix\Main\DB\SqlExpression $externalId)
-	 * @method bool hasExternalId()
-	 * @method bool isExternalIdFilled()
-	 * @method bool isExternalIdChanged()
-	 * @method \string remindActualExternalId()
-	 * @method \string requireExternalId()
-	 * @method \Bitrix\Clouds\EO_FileSave resetExternalId()
-	 * @method \Bitrix\Clouds\EO_FileSave unsetExternalId()
-	 * @method \string fillExternalId()
-	 * @method \int getFileSize()
-	 * @method \Bitrix\Clouds\EO_FileSave setFileSize(\int|\Bitrix\Main\DB\SqlExpression $fileSize)
-	 * @method bool hasFileSize()
-	 * @method bool isFileSizeFilled()
-	 * @method bool isFileSizeChanged()
-	 * @method \int remindActualFileSize()
-	 * @method \int requireFileSize()
-	 * @method \Bitrix\Clouds\EO_FileSave resetFileSize()
-	 * @method \Bitrix\Clouds\EO_FileSave unsetFileSize()
-	 * @method \int fillFileSize()
-	 *
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @property-read \Bitrix\Main\ORM\Entity $entity
-	 * @property-read array $primary
-	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
-	 * @property-read \Bitrix\Main\Type\Dictionary $customData
-	 * @property \Bitrix\Main\Authentication\Context $authContext
-	 * @method mixed get($fieldName)
-	 * @method mixed remindActual($fieldName)
-	 * @method mixed require($fieldName)
-	 * @method bool has($fieldName)
-	 * @method bool isFilled($fieldName)
-	 * @method bool isChanged($fieldName)
-	 * @method \Bitrix\Clouds\EO_FileSave set($fieldName, $value)
-	 * @method \Bitrix\Clouds\EO_FileSave reset($fieldName)
-	 * @method \Bitrix\Clouds\EO_FileSave unset($fieldName)
-	 * @method void addTo($fieldName, $value)
-	 * @method void removeFrom($fieldName, $value)
-	 * @method void removeAll($fieldName)
-	 * @method \Bitrix\Main\ORM\Data\Result delete()
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
-	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
-	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
-	 * @method static \Bitrix\Clouds\EO_FileSave wakeUp($data)
-	 */
-	class EO_FileSave {
-		/* @var \Bitrix\Clouds\FileSaveTable */
-		static public $dataClass = '\Bitrix\Clouds\FileSaveTable';
-
-		/**
-		 * @param bool|array $setDefaultValues
-		 */
-		public function __construct($setDefaultValues = true) {}
-	}
-}
-
-namespace Bitrix\Clouds {
-	/**
-	 * EO_FileSave_Collection
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 * @method \int[] getIdList()
-	 * @method \Bitrix\Main\Type\DateTime[] getTimestampXList()
-	 * @method \Bitrix\Main\Type\DateTime[] fillTimestampX()
-	 * @method \int[] getBucketIdList()
-	 * @method \int[] fillBucketId()
-	 * @method \string[] getSubdirList()
-	 * @method \string[] fillSubdir()
-	 * @method \string[] getFileNameList()
-	 * @method \string[] fillFileName()
-	 * @method \string[] getExternalIdList()
-	 * @method \string[] fillExternalId()
-	 * @method \int[] getFileSizeList()
-	 * @method \int[] fillFileSize()
-	 *
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @property-read \Bitrix\Main\ORM\Entity $entity
-	 * @method void add(\Bitrix\Clouds\EO_FileSave $object)
-	 * @method bool has(\Bitrix\Clouds\EO_FileSave $object)
-	 * @method bool hasByPrimary($primary)
-	 * @method \Bitrix\Clouds\EO_FileSave getByPrimary($primary)
-	 * @method \Bitrix\Clouds\EO_FileSave[] getAll()
-	 * @method bool remove(\Bitrix\Clouds\EO_FileSave $object)
-	 * @method void removeByPrimary($primary)
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
-	 * @method static \Bitrix\Clouds\EO_FileSave_Collection wakeUp($data)
-	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
-	 * @method void offsetSet() ArrayAccess
-	 * @method void offsetExists() ArrayAccess
-	 * @method void offsetUnset() ArrayAccess
-	 * @method void offsetGet() ArrayAccess
-	 * @method void rewind() Iterator
-	 * @method \Bitrix\Clouds\EO_FileSave current() Iterator
-	 * @method mixed key() Iterator
-	 * @method void next() Iterator
-	 * @method bool valid() Iterator
-	 * @method int count() Countable
-	 */
-	class EO_FileSave_Collection implements \ArrayAccess, \Iterator, \Countable {
-		/* @var \Bitrix\Clouds\FileSaveTable */
-		static public $dataClass = '\Bitrix\Clouds\FileSaveTable';
-	}
-}
-
-namespace Bitrix\Clouds {
-	/**
-	 * Common methods:
-	 * ---------------
-	 *
-	 * @method EO_FileSave_Result exec()
-	 * @method \Bitrix\Clouds\EO_FileSave fetchObject()
-	 * @method \Bitrix\Clouds\EO_FileSave_Collection fetchCollection()
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
-	 */
-	class EO_FileSave_Query extends \Bitrix\Main\ORM\Query\Query {}
-	/**
-	 * @method \Bitrix\Clouds\EO_FileSave fetchObject()
-	 * @method \Bitrix\Clouds\EO_FileSave_Collection fetchCollection()
-	 */
-	class EO_FileSave_Result extends \Bitrix\Main\ORM\Query\Result {}
-	/**
-	 * @method \Bitrix\Clouds\EO_FileSave createObject($setDefaultValues = true)
-	 * @method \Bitrix\Clouds\EO_FileSave_Collection createCollection()
-	 * @method \Bitrix\Clouds\EO_FileSave wakeUpObject($row)
-	 * @method \Bitrix\Clouds\EO_FileSave_Collection wakeUpCollection($rows)
-	 */
-	class EO_FileSave_Entity extends \Bitrix\Main\ORM\Entity {}
-}
-
-/* ORMENTITYANNOTATION:Bitrix\Clouds\FileUploadTable:clouds/lib/fileupload.php:ee9c972b70ee447c2dbe0c8ab97298d8 */
+/* ORMENTITYANNOTATION:Bitrix\Clouds\FileUploadTable:clouds/lib/fileupload.php */
 namespace Bitrix\Clouds {
 	/**
 	 * EO_FileUpload
@@ -1459,16 +725,6 @@ namespace Bitrix\Clouds {
 	 * @method \Bitrix\Clouds\EO_FileUpload resetNextStep()
 	 * @method \Bitrix\Clouds\EO_FileUpload unsetNextStep()
 	 * @method \string fillNextStep()
-	 * @method \Bitrix\Clouds\EO_FileBucket getBucket()
-	 * @method \Bitrix\Clouds\EO_FileBucket remindActualBucket()
-	 * @method \Bitrix\Clouds\EO_FileBucket requireBucket()
-	 * @method \Bitrix\Clouds\EO_FileUpload setBucket(\Bitrix\Clouds\EO_FileBucket $object)
-	 * @method \Bitrix\Clouds\EO_FileUpload resetBucket()
-	 * @method \Bitrix\Clouds\EO_FileUpload unsetBucket()
-	 * @method bool hasBucket()
-	 * @method bool isBucketFilled()
-	 * @method bool isBucketChanged()
-	 * @method \Bitrix\Clouds\EO_FileBucket fillBucket()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -1491,22 +747,20 @@ namespace Bitrix\Clouds {
 	 * @method void removeFrom($fieldName, $value)
 	 * @method void removeAll($fieldName)
 	 * @method \Bitrix\Main\ORM\Data\Result delete()
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
 	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
 	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
 	 * @method static \Bitrix\Clouds\EO_FileUpload wakeUp($data)
 	 */
-	class EO_FileUpload {
+	class EO_FileUpload extends \Bitrix\Main\ORM\Objectify\EntityObject {
 		/* @var \Bitrix\Clouds\FileUploadTable */
 		static public $dataClass = '\Bitrix\Clouds\FileUploadTable';
-
 		/**
 		 * @param bool|array $setDefaultValues
 		 */
 		public function __construct($setDefaultValues = true) {}
 	}
 }
-
 namespace Bitrix\Clouds {
 	/**
 	 * EO_FileUpload_Collection
@@ -1533,9 +787,6 @@ namespace Bitrix\Clouds {
 	 * @method \int[] fillPartFailCounter()
 	 * @method \string[] getNextStepList()
 	 * @method \string[] fillNextStep()
-	 * @method \Bitrix\Clouds\EO_FileBucket[] getBucketList()
-	 * @method \Bitrix\Clouds\EO_FileUpload_Collection getBucketCollection()
-	 * @method \Bitrix\Clouds\EO_FileBucket_Collection fillBucket()
 	 *
 	 * Common methods:
 	 * ---------------
@@ -1548,7 +799,7 @@ namespace Bitrix\Clouds {
 	 * @method \Bitrix\Clouds\EO_FileUpload[] getAll()
 	 * @method bool remove(\Bitrix\Clouds\EO_FileUpload $object)
 	 * @method void removeByPrimary($primary)
-	 * @method void fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
 	 * @method static \Bitrix\Clouds\EO_FileUpload_Collection wakeUp($data)
 	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
 	 * @method void offsetSet() ArrayAccess
@@ -1561,13 +812,17 @@ namespace Bitrix\Clouds {
 	 * @method void next() Iterator
 	 * @method bool valid() Iterator
 	 * @method int count() Countable
+	 * @method \Bitrix\Clouds\EO_FileUpload_Collection merge(?\Bitrix\Clouds\EO_FileUpload_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Clouds\EO_FileUpload|null find(callable $callback)
+	 * @method \Bitrix\Clouds\EO_FileUpload_Collection filter(callable $callback)
 	 */
-	class EO_FileUpload_Collection implements \ArrayAccess, \Iterator, \Countable {
+	class EO_FileUpload_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
 		/* @var \Bitrix\Clouds\FileUploadTable */
 		static public $dataClass = '\Bitrix\Clouds\FileUploadTable';
 	}
 }
-
 namespace Bitrix\Clouds {
 	/**
 	 * Common methods:
@@ -1576,10 +831,6 @@ namespace Bitrix\Clouds {
 	 * @method EO_FileUpload_Result exec()
 	 * @method \Bitrix\Clouds\EO_FileUpload fetchObject()
 	 * @method \Bitrix\Clouds\EO_FileUpload_Collection fetchCollection()
-	 *
-	 * Custom methods:
-	 * ---------------
-	 *
 	 */
 	class EO_FileUpload_Query extends \Bitrix\Main\ORM\Query\Query {}
 	/**
@@ -1594,4 +845,738 @@ namespace Bitrix\Clouds {
 	 * @method \Bitrix\Clouds\EO_FileUpload_Collection wakeUpCollection($rows)
 	 */
 	class EO_FileUpload_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\Clouds\DeleteQueueTable:clouds/lib/deletequeue.php */
+namespace Bitrix\Clouds {
+	/**
+	 * EO_DeleteQueue
+	 * @see \Bitrix\Clouds\DeleteQueueTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \Bitrix\Main\Type\DateTime getTimestampX()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue setTimestampX(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $timestampX)
+	 * @method bool hasTimestampX()
+	 * @method bool isTimestampXFilled()
+	 * @method bool isTimestampXChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualTimestampX()
+	 * @method \Bitrix\Main\Type\DateTime requireTimestampX()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue resetTimestampX()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue unsetTimestampX()
+	 * @method \Bitrix\Main\Type\DateTime fillTimestampX()
+	 * @method \int getBucketId()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue setBucketId(\int|\Bitrix\Main\DB\SqlExpression $bucketId)
+	 * @method bool hasBucketId()
+	 * @method bool isBucketIdFilled()
+	 * @method bool isBucketIdChanged()
+	 * @method \int remindActualBucketId()
+	 * @method \int requireBucketId()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue resetBucketId()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue unsetBucketId()
+	 * @method \int fillBucketId()
+	 * @method \string getFilePath()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue setFilePath(\string|\Bitrix\Main\DB\SqlExpression $filePath)
+	 * @method bool hasFilePath()
+	 * @method bool isFilePathFilled()
+	 * @method bool isFilePathChanged()
+	 * @method \string remindActualFilePath()
+	 * @method \string requireFilePath()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue resetFilePath()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue unsetFilePath()
+	 * @method \string fillFilePath()
+	 * @method \Bitrix\Clouds\EO_FileBucket getBucket()
+	 * @method \Bitrix\Clouds\EO_FileBucket remindActualBucket()
+	 * @method \Bitrix\Clouds\EO_FileBucket requireBucket()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue setBucket(\Bitrix\Clouds\EO_FileBucket $object)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue resetBucket()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue unsetBucket()
+	 * @method bool hasBucket()
+	 * @method bool isBucketFilled()
+	 * @method bool isBucketChanged()
+	 * @method \Bitrix\Clouds\EO_FileBucket fillBucket()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue set($fieldName, $value)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue reset($fieldName)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\Clouds\EO_DeleteQueue wakeUp($data)
+	 */
+	class EO_DeleteQueue extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\Clouds\DeleteQueueTable */
+		static public $dataClass = '\Bitrix\Clouds\DeleteQueueTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\Clouds {
+	/**
+	 * EO_DeleteQueue_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \Bitrix\Main\Type\DateTime[] getTimestampXList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillTimestampX()
+	 * @method \int[] getBucketIdList()
+	 * @method \int[] fillBucketId()
+	 * @method \string[] getFilePathList()
+	 * @method \string[] fillFilePath()
+	 * @method \Bitrix\Clouds\EO_FileBucket[] getBucketList()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection getBucketCollection()
+	 * @method \Bitrix\Clouds\EO_FileBucket_Collection fillBucket()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\Clouds\EO_DeleteQueue $object)
+	 * @method bool has(\Bitrix\Clouds\EO_DeleteQueue $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue getByPrimary($primary)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue[] getAll()
+	 * @method bool remove(\Bitrix\Clouds\EO_DeleteQueue $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\Clouds\EO_DeleteQueue_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\Clouds\EO_DeleteQueue current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection merge(?\Bitrix\Clouds\EO_DeleteQueue_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue|null find(callable $callback)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection filter(callable $callback)
+	 */
+	class EO_DeleteQueue_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\Clouds\DeleteQueueTable */
+		static public $dataClass = '\Bitrix\Clouds\DeleteQueueTable';
+	}
+}
+namespace Bitrix\Clouds {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_DeleteQueue_Result exec()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue fetchObject()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection fetchCollection()
+	 */
+	class EO_DeleteQueue_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\Clouds\EO_DeleteQueue fetchObject()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection fetchCollection()
+	 */
+	class EO_DeleteQueue_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\Clouds\EO_DeleteQueue createObject($setDefaultValues = true)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection createCollection()
+	 * @method \Bitrix\Clouds\EO_DeleteQueue wakeUpObject($row)
+	 * @method \Bitrix\Clouds\EO_DeleteQueue_Collection wakeUpCollection($rows)
+	 */
+	class EO_DeleteQueue_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\Clouds\FileHashTable:clouds/lib/filehash.php */
+namespace Bitrix\Clouds {
+	/**
+	 * EO_FileHash
+	 * @see \Bitrix\Clouds\FileHashTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\Clouds\EO_FileHash setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getBucketId()
+	 * @method \Bitrix\Clouds\EO_FileHash setBucketId(\int|\Bitrix\Main\DB\SqlExpression $bucketId)
+	 * @method bool hasBucketId()
+	 * @method bool isBucketIdFilled()
+	 * @method bool isBucketIdChanged()
+	 * @method \int remindActualBucketId()
+	 * @method \int requireBucketId()
+	 * @method \Bitrix\Clouds\EO_FileHash resetBucketId()
+	 * @method \Bitrix\Clouds\EO_FileHash unsetBucketId()
+	 * @method \int fillBucketId()
+	 * @method \string getFilePath()
+	 * @method \Bitrix\Clouds\EO_FileHash setFilePath(\string|\Bitrix\Main\DB\SqlExpression $filePath)
+	 * @method bool hasFilePath()
+	 * @method bool isFilePathFilled()
+	 * @method bool isFilePathChanged()
+	 * @method \string remindActualFilePath()
+	 * @method \string requireFilePath()
+	 * @method \Bitrix\Clouds\EO_FileHash resetFilePath()
+	 * @method \Bitrix\Clouds\EO_FileHash unsetFilePath()
+	 * @method \string fillFilePath()
+	 * @method \int getFileSize()
+	 * @method \Bitrix\Clouds\EO_FileHash setFileSize(\int|\Bitrix\Main\DB\SqlExpression $fileSize)
+	 * @method bool hasFileSize()
+	 * @method bool isFileSizeFilled()
+	 * @method bool isFileSizeChanged()
+	 * @method \int remindActualFileSize()
+	 * @method \int requireFileSize()
+	 * @method \Bitrix\Clouds\EO_FileHash resetFileSize()
+	 * @method \Bitrix\Clouds\EO_FileHash unsetFileSize()
+	 * @method \int fillFileSize()
+	 * @method \Bitrix\Main\Type\DateTime getFileMtime()
+	 * @method \Bitrix\Clouds\EO_FileHash setFileMtime(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $fileMtime)
+	 * @method bool hasFileMtime()
+	 * @method bool isFileMtimeFilled()
+	 * @method bool isFileMtimeChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualFileMtime()
+	 * @method \Bitrix\Main\Type\DateTime requireFileMtime()
+	 * @method \Bitrix\Clouds\EO_FileHash resetFileMtime()
+	 * @method \Bitrix\Clouds\EO_FileHash unsetFileMtime()
+	 * @method \Bitrix\Main\Type\DateTime fillFileMtime()
+	 * @method \string getFileHash()
+	 * @method \Bitrix\Clouds\EO_FileHash setFileHash(\string|\Bitrix\Main\DB\SqlExpression $fileHash)
+	 * @method bool hasFileHash()
+	 * @method bool isFileHashFilled()
+	 * @method bool isFileHashChanged()
+	 * @method \string remindActualFileHash()
+	 * @method \string requireFileHash()
+	 * @method \Bitrix\Clouds\EO_FileHash resetFileHash()
+	 * @method \Bitrix\Clouds\EO_FileHash unsetFileHash()
+	 * @method \string fillFileHash()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\Clouds\EO_FileHash set($fieldName, $value)
+	 * @method \Bitrix\Clouds\EO_FileHash reset($fieldName)
+	 * @method \Bitrix\Clouds\EO_FileHash unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\Clouds\EO_FileHash wakeUp($data)
+	 */
+	class EO_FileHash extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\Clouds\FileHashTable */
+		static public $dataClass = '\Bitrix\Clouds\FileHashTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\Clouds {
+	/**
+	 * EO_FileHash_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getBucketIdList()
+	 * @method \int[] fillBucketId()
+	 * @method \string[] getFilePathList()
+	 * @method \string[] fillFilePath()
+	 * @method \int[] getFileSizeList()
+	 * @method \int[] fillFileSize()
+	 * @method \Bitrix\Main\Type\DateTime[] getFileMtimeList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillFileMtime()
+	 * @method \string[] getFileHashList()
+	 * @method \string[] fillFileHash()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\Clouds\EO_FileHash $object)
+	 * @method bool has(\Bitrix\Clouds\EO_FileHash $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\Clouds\EO_FileHash getByPrimary($primary)
+	 * @method \Bitrix\Clouds\EO_FileHash[] getAll()
+	 * @method bool remove(\Bitrix\Clouds\EO_FileHash $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\Clouds\EO_FileHash_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\Clouds\EO_FileHash current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\Clouds\EO_FileHash_Collection merge(?\Bitrix\Clouds\EO_FileHash_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Clouds\EO_FileHash|null find(callable $callback)
+	 * @method \Bitrix\Clouds\EO_FileHash_Collection filter(callable $callback)
+	 */
+	class EO_FileHash_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\Clouds\FileHashTable */
+		static public $dataClass = '\Bitrix\Clouds\FileHashTable';
+	}
+}
+namespace Bitrix\Clouds {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_FileHash_Result exec()
+	 * @method \Bitrix\Clouds\EO_FileHash fetchObject()
+	 * @method \Bitrix\Clouds\EO_FileHash_Collection fetchCollection()
+	 */
+	class EO_FileHash_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\Clouds\EO_FileHash fetchObject()
+	 * @method \Bitrix\Clouds\EO_FileHash_Collection fetchCollection()
+	 */
+	class EO_FileHash_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\Clouds\EO_FileHash createObject($setDefaultValues = true)
+	 * @method \Bitrix\Clouds\EO_FileHash_Collection createCollection()
+	 * @method \Bitrix\Clouds\EO_FileHash wakeUpObject($row)
+	 * @method \Bitrix\Clouds\EO_FileHash_Collection wakeUpCollection($rows)
+	 */
+	class EO_FileHash_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\Clouds\FileResizeTable:clouds/lib/fileresize.php */
+namespace Bitrix\Clouds {
+	/**
+	 * EO_FileResize
+	 * @see \Bitrix\Clouds\FileResizeTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\Clouds\EO_FileResize setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \Bitrix\Main\Type\DateTime getTimestampX()
+	 * @method \Bitrix\Clouds\EO_FileResize setTimestampX(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $timestampX)
+	 * @method bool hasTimestampX()
+	 * @method bool isTimestampXFilled()
+	 * @method bool isTimestampXChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualTimestampX()
+	 * @method \Bitrix\Main\Type\DateTime requireTimestampX()
+	 * @method \Bitrix\Clouds\EO_FileResize resetTimestampX()
+	 * @method \Bitrix\Clouds\EO_FileResize unsetTimestampX()
+	 * @method \Bitrix\Main\Type\DateTime fillTimestampX()
+	 * @method \int getErrorCode()
+	 * @method \Bitrix\Clouds\EO_FileResize setErrorCode(\int|\Bitrix\Main\DB\SqlExpression $errorCode)
+	 * @method bool hasErrorCode()
+	 * @method bool isErrorCodeFilled()
+	 * @method bool isErrorCodeChanged()
+	 * @method \int remindActualErrorCode()
+	 * @method \int requireErrorCode()
+	 * @method \Bitrix\Clouds\EO_FileResize resetErrorCode()
+	 * @method \Bitrix\Clouds\EO_FileResize unsetErrorCode()
+	 * @method \int fillErrorCode()
+	 * @method \int getFileId()
+	 * @method \Bitrix\Clouds\EO_FileResize setFileId(\int|\Bitrix\Main\DB\SqlExpression $fileId)
+	 * @method bool hasFileId()
+	 * @method bool isFileIdFilled()
+	 * @method bool isFileIdChanged()
+	 * @method \int remindActualFileId()
+	 * @method \int requireFileId()
+	 * @method \Bitrix\Clouds\EO_FileResize resetFileId()
+	 * @method \Bitrix\Clouds\EO_FileResize unsetFileId()
+	 * @method \int fillFileId()
+	 * @method \string getParams()
+	 * @method \Bitrix\Clouds\EO_FileResize setParams(\string|\Bitrix\Main\DB\SqlExpression $params)
+	 * @method bool hasParams()
+	 * @method bool isParamsFilled()
+	 * @method bool isParamsChanged()
+	 * @method \string remindActualParams()
+	 * @method \string requireParams()
+	 * @method \Bitrix\Clouds\EO_FileResize resetParams()
+	 * @method \Bitrix\Clouds\EO_FileResize unsetParams()
+	 * @method \string fillParams()
+	 * @method \string getFromPath()
+	 * @method \Bitrix\Clouds\EO_FileResize setFromPath(\string|\Bitrix\Main\DB\SqlExpression $fromPath)
+	 * @method bool hasFromPath()
+	 * @method bool isFromPathFilled()
+	 * @method bool isFromPathChanged()
+	 * @method \string remindActualFromPath()
+	 * @method \string requireFromPath()
+	 * @method \Bitrix\Clouds\EO_FileResize resetFromPath()
+	 * @method \Bitrix\Clouds\EO_FileResize unsetFromPath()
+	 * @method \string fillFromPath()
+	 * @method \string getToPath()
+	 * @method \Bitrix\Clouds\EO_FileResize setToPath(\string|\Bitrix\Main\DB\SqlExpression $toPath)
+	 * @method bool hasToPath()
+	 * @method bool isToPathFilled()
+	 * @method bool isToPathChanged()
+	 * @method \string remindActualToPath()
+	 * @method \string requireToPath()
+	 * @method \Bitrix\Clouds\EO_FileResize resetToPath()
+	 * @method \Bitrix\Clouds\EO_FileResize unsetToPath()
+	 * @method \string fillToPath()
+	 * @method \Bitrix\Main\EO_File getFile()
+	 * @method \Bitrix\Main\EO_File remindActualFile()
+	 * @method \Bitrix\Main\EO_File requireFile()
+	 * @method \Bitrix\Clouds\EO_FileResize setFile(\Bitrix\Main\EO_File $object)
+	 * @method \Bitrix\Clouds\EO_FileResize resetFile()
+	 * @method \Bitrix\Clouds\EO_FileResize unsetFile()
+	 * @method bool hasFile()
+	 * @method bool isFileFilled()
+	 * @method bool isFileChanged()
+	 * @method \Bitrix\Main\EO_File fillFile()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\Clouds\EO_FileResize set($fieldName, $value)
+	 * @method \Bitrix\Clouds\EO_FileResize reset($fieldName)
+	 * @method \Bitrix\Clouds\EO_FileResize unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\Clouds\EO_FileResize wakeUp($data)
+	 */
+	class EO_FileResize extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\Clouds\FileResizeTable */
+		static public $dataClass = '\Bitrix\Clouds\FileResizeTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\Clouds {
+	/**
+	 * EO_FileResize_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \Bitrix\Main\Type\DateTime[] getTimestampXList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillTimestampX()
+	 * @method \int[] getErrorCodeList()
+	 * @method \int[] fillErrorCode()
+	 * @method \int[] getFileIdList()
+	 * @method \int[] fillFileId()
+	 * @method \string[] getParamsList()
+	 * @method \string[] fillParams()
+	 * @method \string[] getFromPathList()
+	 * @method \string[] fillFromPath()
+	 * @method \string[] getToPathList()
+	 * @method \string[] fillToPath()
+	 * @method \Bitrix\Main\EO_File[] getFileList()
+	 * @method \Bitrix\Clouds\EO_FileResize_Collection getFileCollection()
+	 * @method \Bitrix\Main\EO_File_Collection fillFile()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\Clouds\EO_FileResize $object)
+	 * @method bool has(\Bitrix\Clouds\EO_FileResize $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\Clouds\EO_FileResize getByPrimary($primary)
+	 * @method \Bitrix\Clouds\EO_FileResize[] getAll()
+	 * @method bool remove(\Bitrix\Clouds\EO_FileResize $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\Clouds\EO_FileResize_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\Clouds\EO_FileResize current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\Clouds\EO_FileResize_Collection merge(?\Bitrix\Clouds\EO_FileResize_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Clouds\EO_FileResize|null find(callable $callback)
+	 * @method \Bitrix\Clouds\EO_FileResize_Collection filter(callable $callback)
+	 */
+	class EO_FileResize_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\Clouds\FileResizeTable */
+		static public $dataClass = '\Bitrix\Clouds\FileResizeTable';
+	}
+}
+namespace Bitrix\Clouds {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_FileResize_Result exec()
+	 * @method \Bitrix\Clouds\EO_FileResize fetchObject()
+	 * @method \Bitrix\Clouds\EO_FileResize_Collection fetchCollection()
+	 */
+	class EO_FileResize_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\Clouds\EO_FileResize fetchObject()
+	 * @method \Bitrix\Clouds\EO_FileResize_Collection fetchCollection()
+	 */
+	class EO_FileResize_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\Clouds\EO_FileResize createObject($setDefaultValues = true)
+	 * @method \Bitrix\Clouds\EO_FileResize_Collection createCollection()
+	 * @method \Bitrix\Clouds\EO_FileResize wakeUpObject($row)
+	 * @method \Bitrix\Clouds\EO_FileResize_Collection wakeUpCollection($rows)
+	 */
+	class EO_FileResize_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\Clouds\FileSaveTable:clouds/lib/filesave.php */
+namespace Bitrix\Clouds {
+	/**
+	 * EO_FileSave
+	 * @see \Bitrix\Clouds\FileSaveTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\Clouds\EO_FileSave setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \Bitrix\Main\Type\DateTime getTimestampX()
+	 * @method \Bitrix\Clouds\EO_FileSave setTimestampX(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $timestampX)
+	 * @method bool hasTimestampX()
+	 * @method bool isTimestampXFilled()
+	 * @method bool isTimestampXChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualTimestampX()
+	 * @method \Bitrix\Main\Type\DateTime requireTimestampX()
+	 * @method \Bitrix\Clouds\EO_FileSave resetTimestampX()
+	 * @method \Bitrix\Clouds\EO_FileSave unsetTimestampX()
+	 * @method \Bitrix\Main\Type\DateTime fillTimestampX()
+	 * @method \int getBucketId()
+	 * @method \Bitrix\Clouds\EO_FileSave setBucketId(\int|\Bitrix\Main\DB\SqlExpression $bucketId)
+	 * @method bool hasBucketId()
+	 * @method bool isBucketIdFilled()
+	 * @method bool isBucketIdChanged()
+	 * @method \int remindActualBucketId()
+	 * @method \int requireBucketId()
+	 * @method \Bitrix\Clouds\EO_FileSave resetBucketId()
+	 * @method \Bitrix\Clouds\EO_FileSave unsetBucketId()
+	 * @method \int fillBucketId()
+	 * @method \string getSubdir()
+	 * @method \Bitrix\Clouds\EO_FileSave setSubdir(\string|\Bitrix\Main\DB\SqlExpression $subdir)
+	 * @method bool hasSubdir()
+	 * @method bool isSubdirFilled()
+	 * @method bool isSubdirChanged()
+	 * @method \string remindActualSubdir()
+	 * @method \string requireSubdir()
+	 * @method \Bitrix\Clouds\EO_FileSave resetSubdir()
+	 * @method \Bitrix\Clouds\EO_FileSave unsetSubdir()
+	 * @method \string fillSubdir()
+	 * @method \string getFileName()
+	 * @method \Bitrix\Clouds\EO_FileSave setFileName(\string|\Bitrix\Main\DB\SqlExpression $fileName)
+	 * @method bool hasFileName()
+	 * @method bool isFileNameFilled()
+	 * @method bool isFileNameChanged()
+	 * @method \string remindActualFileName()
+	 * @method \string requireFileName()
+	 * @method \Bitrix\Clouds\EO_FileSave resetFileName()
+	 * @method \Bitrix\Clouds\EO_FileSave unsetFileName()
+	 * @method \string fillFileName()
+	 * @method \string getExternalId()
+	 * @method \Bitrix\Clouds\EO_FileSave setExternalId(\string|\Bitrix\Main\DB\SqlExpression $externalId)
+	 * @method bool hasExternalId()
+	 * @method bool isExternalIdFilled()
+	 * @method bool isExternalIdChanged()
+	 * @method \string remindActualExternalId()
+	 * @method \string requireExternalId()
+	 * @method \Bitrix\Clouds\EO_FileSave resetExternalId()
+	 * @method \Bitrix\Clouds\EO_FileSave unsetExternalId()
+	 * @method \string fillExternalId()
+	 * @method \int getFileSize()
+	 * @method \Bitrix\Clouds\EO_FileSave setFileSize(\int|\Bitrix\Main\DB\SqlExpression $fileSize)
+	 * @method bool hasFileSize()
+	 * @method bool isFileSizeFilled()
+	 * @method bool isFileSizeChanged()
+	 * @method \int remindActualFileSize()
+	 * @method \int requireFileSize()
+	 * @method \Bitrix\Clouds\EO_FileSave resetFileSize()
+	 * @method \Bitrix\Clouds\EO_FileSave unsetFileSize()
+	 * @method \int fillFileSize()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\Clouds\EO_FileSave set($fieldName, $value)
+	 * @method \Bitrix\Clouds\EO_FileSave reset($fieldName)
+	 * @method \Bitrix\Clouds\EO_FileSave unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\Clouds\EO_FileSave wakeUp($data)
+	 */
+	class EO_FileSave extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\Clouds\FileSaveTable */
+		static public $dataClass = '\Bitrix\Clouds\FileSaveTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\Clouds {
+	/**
+	 * EO_FileSave_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \Bitrix\Main\Type\DateTime[] getTimestampXList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillTimestampX()
+	 * @method \int[] getBucketIdList()
+	 * @method \int[] fillBucketId()
+	 * @method \string[] getSubdirList()
+	 * @method \string[] fillSubdir()
+	 * @method \string[] getFileNameList()
+	 * @method \string[] fillFileName()
+	 * @method \string[] getExternalIdList()
+	 * @method \string[] fillExternalId()
+	 * @method \int[] getFileSizeList()
+	 * @method \int[] fillFileSize()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\Clouds\EO_FileSave $object)
+	 * @method bool has(\Bitrix\Clouds\EO_FileSave $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\Clouds\EO_FileSave getByPrimary($primary)
+	 * @method \Bitrix\Clouds\EO_FileSave[] getAll()
+	 * @method bool remove(\Bitrix\Clouds\EO_FileSave $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\Clouds\EO_FileSave_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\Clouds\EO_FileSave current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\Clouds\EO_FileSave_Collection merge(?\Bitrix\Clouds\EO_FileSave_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Clouds\EO_FileSave|null find(callable $callback)
+	 * @method \Bitrix\Clouds\EO_FileSave_Collection filter(callable $callback)
+	 */
+	class EO_FileSave_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\Clouds\FileSaveTable */
+		static public $dataClass = '\Bitrix\Clouds\FileSaveTable';
+	}
+}
+namespace Bitrix\Clouds {
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_FileSave_Result exec()
+	 * @method \Bitrix\Clouds\EO_FileSave fetchObject()
+	 * @method \Bitrix\Clouds\EO_FileSave_Collection fetchCollection()
+	 */
+	class EO_FileSave_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\Clouds\EO_FileSave fetchObject()
+	 * @method \Bitrix\Clouds\EO_FileSave_Collection fetchCollection()
+	 */
+	class EO_FileSave_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\Clouds\EO_FileSave createObject($setDefaultValues = true)
+	 * @method \Bitrix\Clouds\EO_FileSave_Collection createCollection()
+	 * @method \Bitrix\Clouds\EO_FileSave wakeUpObject($row)
+	 * @method \Bitrix\Clouds\EO_FileSave_Collection wakeUpCollection($rows)
+	 */
+	class EO_FileSave_Entity extends \Bitrix\Main\ORM\Entity {}
 }

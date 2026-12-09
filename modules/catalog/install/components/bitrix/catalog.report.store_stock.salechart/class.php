@@ -46,8 +46,9 @@ final class CatalogReportStoreStockSaleChartComponent extends StoreChart
 	{
 		return
 			"<a 
+			href=\"#\"
 			class=\"stores-stock-chart-label-link\"
-			onclick=\"BX.Catalog.Report.StoreStockChartManager.Instance.openDetailSlider()\"
+			onclick=\"BX.Catalog.Report.StoreStockChartManager.Instance.openDetailSlider(); return false;\"
 		 >
 		 {$linkContent}
 		 </a>"

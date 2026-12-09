@@ -785,6 +785,7 @@ class Product extends Entity
 		Catalog\MeasureRatioTable::deleteByProduct($id);
 		Catalog\ProductGroupAccessTable::deleteByProduct($id);
 		Catalog\StoreProductTable::deleteByProduct($id);
+		Catalog\StoreBatchTable::deleteUnusedByProduct($id);
 		Catalog\SubscribeTable::onIblockElementDelete($id);
 		//TODO: replace this code
 		$conn = Main\Application::getConnection();

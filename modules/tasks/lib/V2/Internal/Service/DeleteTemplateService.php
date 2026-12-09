@@ -18,17 +18,15 @@ class DeleteTemplateService
 
 	}
 
-	public function delete(int $templateId, DeleteConfig $config, bool $useConsistency = true): void
+	public function delete(int $templateId, DeleteConfig $config, bool $useConsistency = true): bool
 	{
 		if ($useConsistency)
 		{
-			$this->consistencyResolver->resolve('template.delete')->wrap(
-				fn () => $this->deleteService->delete($templateId, $config)
+			return $this->consistencyResolver->resolve('template.delete')->wrap(
+				fn () => $this->deleteService->delete($templateId, $config),
 			);
 		}
-		else
-		{
-			$this->deleteService->delete($templateId, $config);
-		}
+
+		return $this->deleteService->delete($templateId, $config);
 	}
 }

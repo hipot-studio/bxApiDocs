@@ -33,7 +33,7 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @return array[string]string|false
+	 * @return array|false
 	*/
 	public function GetLocationList()
 	{
@@ -41,7 +41,7 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param bool $bServiceSet
 	 * @param string $cur_SERVICE_ID
 	 * @param bool $bVarsFromForm
@@ -92,11 +92,6 @@ class CCloudStorageService_S3 extends CCloudStorageService
 		return $result;
 	}
 
-	/**
-	 * @param array[string]string $arBucket
-	 * @param array[string]string & $arSettings
-	 * @return bool
-	*/
 	public function CheckSettings($arBucket, &$arSettings)
 	{
 		global $APPLICATION;
@@ -166,15 +161,15 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arSettings
+	 * @param array $arSettings
 	 * @param string $RequestMethod
 	 * @param string $bucket
 	 * @param string $RequestURI
 	 * @param string $ContentType
-	 * @param array[string]string $additional_headers
+	 * @param array $additional_headers
 	 * @param string $params
 	 * @param string|resource $content
-	 * @return array[string]string
+	 * @return array
 	*/
 	public function SignRequest($arSettings, $RequestMethod, $bucket, $RequestURI, $ContentType, $additional_headers, $params = '', $content = '', $Service = 's3')
 	{
@@ -329,7 +324,7 @@ class CCloudStorageService_S3 extends CCloudStorageService
 			&& (($arSettings['USE_HTTPS'] ?? 'Y') === 'N')
 		);
 		$scheme = $useHttp ? 'http' : 'https';
-		$clientHost = (string)$parts['host'];
+		$clientHost = trim($parts['host']);
 
 		// Re-normalize each path segment via rawurlencode(rawurldecode(...)) so the
 		// canonical URI is always RFC 3986 (e.g. unreserved characters never come
@@ -524,13 +519,13 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arSettings
+	 * @param array $arSettings
 	 * @param string $verb
 	 * @param string $bucket
 	 * @param string $file_name
 	 * @param string $params
 	 * @param string $content
-	 * @param array[string]string $additional_headers
+	 * @param array $additional_headers
 	 * @return mixed
 	*/
 	public function SendRequest($arSettings, $verb, $bucket, $file_name='/', $params='', $content='', $additional_headers=/*.(array[string]string).*/[])
@@ -743,20 +738,13 @@ class CCloudStorageService_S3 extends CCloudStorageService
 
 			if (
 				$this->status == 200
-				&& is_array($response)
-				&& isset($response['ListAllMyBucketsResult'])
-				&& is_array($response['ListAllMyBucketsResult'])
 				&& isset($response['ListAllMyBucketsResult']['#'])
 				&& is_array($response['ListAllMyBucketsResult']['#'])
 			)
 			{
 				$ListAllMyBucketsResult = $response['ListAllMyBucketsResult']['#'];
 				if (
-					isset($ListAllMyBucketsResult['Buckets'])
-					&& is_array($ListAllMyBucketsResult['Buckets'])
-					&& isset($ListAllMyBucketsResult['Buckets'][0])
-					&& is_array($ListAllMyBucketsResult['Buckets'][0])
-					&& isset($ListAllMyBucketsResult['Buckets'][0]['#'])
+					isset($ListAllMyBucketsResult['Buckets'][0]['#'])
 					&& is_array($ListAllMyBucketsResult['Buckets'][0]['#'])
 				)
 				{
@@ -789,14 +777,14 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @return bool
 	*/
 	public function CreateBucket($arBucket)
 	{
 		global $APPLICATION;
 
-		$arFiles = $this->ListFiles($arBucket, '/', false, 1);
+		$arFiles = $this->ListFilesEx($arBucket, '/', false, 1);
 		if (is_array($arFiles))
 		{
 			return true;
@@ -855,7 +843,7 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @return bool
 	*/
 	public function IsEmptyBucket($arBucket)
@@ -902,7 +890,7 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @return bool
 	*/
 	public function DeleteBucket($arBucket)
@@ -953,7 +941,7 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed $arFile
 	 * @param bool $encoded
 	 * @return string
@@ -966,7 +954,7 @@ class CCloudStorageService_S3 extends CCloudStorageService
 		}
 		else
 		{
-			/* @var \Bitrix\Main\HttpRequest $request */
+			/** @var \Bitrix\Main\HttpRequest $request */
 			$request = \Bitrix\Main\Context::getCurrent()->getRequest();
 			$proto = $request->isHttps() ? 'https' : 'http';
 		}
@@ -1015,9 +1003,9 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param string $filePath
-	 * @return bool
+	 * @return bool|int
 	*/
 	public function FileExists($arBucket, $filePath)
 	{
@@ -1187,15 +1175,6 @@ class CCloudStorageService_S3 extends CCloudStorageService
 
 			if (
 				$this->status == 200
-				&& is_array($response)
-				&& isset($response['InitiateMultipartUploadResult'])
-				&& is_array($response['InitiateMultipartUploadResult'])
-				&& isset($response['InitiateMultipartUploadResult']['#'])
-				&& is_array($response['InitiateMultipartUploadResult']['#'])
-				&& isset($response['InitiateMultipartUploadResult']['#']['UploadId'])
-				&& is_array($response['InitiateMultipartUploadResult']['#']['UploadId'])
-				&& isset($response['InitiateMultipartUploadResult']['#']['UploadId'][0])
-				&& is_array($response['InitiateMultipartUploadResult']['#']['UploadId'][0])
 				&& isset($response['InitiateMultipartUploadResult']['#']['UploadId'][0]['#'])
 				&& is_string($response['InitiateMultipartUploadResult']['#']['UploadId'][0]['#'])
 			)
@@ -1233,15 +1212,6 @@ class CCloudStorageService_S3 extends CCloudStorageService
 
 				if (
 					$this->status == 200
-					&& is_array($response)
-					&& isset($response['CopyPartResult'])
-					&& is_array($response['CopyPartResult'])
-					&& isset($response['CopyPartResult']['#'])
-					&& is_array($response['CopyPartResult']['#'])
-					&& isset($response['CopyPartResult']['#']['ETag'])
-					&& is_array($response['CopyPartResult']['#']['ETag'])
-					&& isset($response['CopyPartResult']['#']['ETag'][0])
-					&& is_array($response['CopyPartResult']['#']['ETag'][0])
 					&& isset($response['CopyPartResult']['#']['ETag'][0]['#'])
 					&& is_string($response['CopyPartResult']['#']['ETag'][0]['#'])
 				)
@@ -1436,7 +1406,12 @@ class CCloudStorageService_S3 extends CCloudStorageService
 		}
 	}
 
-	public function ListFiles($arBucket, $filePath, $bRecursive = false, $pageSize = 0, $pageMarker = '')
+	public function ListFiles($arBucket, $filePath, $bRecursive = false)
+	{
+		return $this->ListFilesEx($arBucket, $filePath, $bRecursive);
+	}
+
+	public function ListFilesEx($arBucket, $filePath, $bRecursive = false, $pageSize = 0, $pageMarker = '')
 	{
 		static $search = ['%7E'];
 		static $replace = ['~'];
@@ -1478,9 +1453,6 @@ class CCloudStorageService_S3 extends CCloudStorageService
 
 			if (
 				$this->status == 200
-				&& is_array($response)
-				&& isset($response['ListBucketResult'])
-				&& is_array($response['ListBucketResult'])
 				&& isset($response['ListBucketResult']['#'])
 				&& is_array($response['ListBucketResult']['#'])
 			)
@@ -1648,15 +1620,6 @@ class CCloudStorageService_S3 extends CCloudStorageService
 
 		if (
 			$this->status == 200
-			&& is_array($response)
-			&& isset($response['InitiateMultipartUploadResult'])
-			&& is_array($response['InitiateMultipartUploadResult'])
-			&& isset($response['InitiateMultipartUploadResult']['#'])
-			&& is_array($response['InitiateMultipartUploadResult']['#'])
-			&& isset($response['InitiateMultipartUploadResult']['#']['UploadId'])
-			&& is_array($response['InitiateMultipartUploadResult']['#']['UploadId'])
-			&& isset($response['InitiateMultipartUploadResult']['#']['UploadId'][0])
-			&& is_array($response['InitiateMultipartUploadResult']['#']['UploadId'][0])
 			&& isset($response['InitiateMultipartUploadResult']['#']['UploadId'][0]['#'])
 			&& is_string($response['InitiateMultipartUploadResult']['#']['UploadId'][0]['#'])
 		)
@@ -1730,7 +1693,7 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed & $NS
 	 * @param string $data
 	 * @return bool
@@ -1741,7 +1704,7 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed & $NS
 	 * @return bool
 	*/
@@ -1814,9 +1777,9 @@ class CCloudStorageService_S3 extends CCloudStorageService
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed & $NS
-	 * @return bool
+	 * @return void
 	*/
 	public function CancelMultipartUpload($arBucket, &$NS)
 	{

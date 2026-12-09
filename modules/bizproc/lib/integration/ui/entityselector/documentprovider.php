@@ -19,6 +19,8 @@ class DocumentProvider extends BaseProvider
 	public function __construct(array $options = [])
 	{
 		parent::__construct();
+
+		$this->options['templateId'] = (int)($options['templateId'] ?? 0);
 	}
 
 	public function isAvailable(): bool
@@ -115,7 +117,8 @@ class DocumentProvider extends BaseProvider
 			return \CBPDocument::canUserOperateDocumentType(
 				\CBPCanUserOperateOperation::ViewWorkflow,
 				$userId,
-				$complexDocumentType
+				$complexDocumentType,
+				['EditorTemplateId' => $this->getTemplateId()],
 			);
 		}
 		catch (\CBPArgumentNullException $exception)
@@ -123,6 +126,11 @@ class DocumentProvider extends BaseProvider
 		}
 
 		return false;
+	}
+
+	protected function getTemplateId(): int
+	{
+		return (int)($this->getOptions()['templateId'] ?? 0);
 	}
 
 	protected function isUserWorkflowTemplateAdmin(int $userId): bool

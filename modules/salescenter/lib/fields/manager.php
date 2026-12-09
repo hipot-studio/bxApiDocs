@@ -11,6 +11,8 @@ class Manager
 	protected $entities = [];
 	protected $data = [];
 	protected $ids = [];
+	/** @var \Closure(Entity, int): bool|null */
+	protected ?\Closure $accessChecker = null;
 
 	public function __construct()
 	{
@@ -36,6 +38,20 @@ class Manager
 		return $this;
 	}
 
+	/**
+	 * Sets a callback that decides whether data of the entity may be read.
+	 * Without a callback the data is read with no access checks.
+	 *
+	 * @param \Closure(Entity, int): bool|null $accessChecker
+	 * @return Manager
+	 */
+	public function setAccessChecker(?\Closure $accessChecker): Manager
+	{
+		$this->accessChecker = $accessChecker;
+
+		return $this;
+	}
+
 	public function getValue(string $param, ?int $id = null)
 	{
 		$chain = explode('.', $param);
@@ -49,7 +65,7 @@ class Manager
 		{
 			if($id === null)
 			{
-				$id = $this->ids[$entityName];
+				$id = $this->ids[$entityName] ?? null;
 			}
 			if(!$id && $entity instanceof Entity\CurrentUser)
 			{
@@ -60,6 +76,10 @@ class Manager
 				return null;
 			}
 			$data = $this->getEntityData($entity, $id);
+			if ($data === null)
+			{
+				return null;
+			}
 			array_shift($chain);
 			if(count($chain) === 1)
 			{
@@ -85,6 +105,11 @@ class Manager
 	{
 		if($id > 0)
 		{
+			if ($this->accessChecker !== null && !($this->accessChecker)($entity, $id))
+			{
+				return null;
+			}
+
 			if(!isset($this->data[$entity->getCode()][$id]))
 			{
 				$this->data[$entity->getCode()][$id] = $entity->loadData($id);

@@ -7,6 +7,8 @@ use Bitrix\Catalog\Access\ActionDictionary;
 use Bitrix\Iblock\PropertyTable;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Loader;
+use Bitrix\UI\FileUploader\UploadRequest;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\UploaderController;
@@ -81,7 +83,7 @@ class PropertyController extends UploaderController
 		return array_map(static fn ($extension) => '.' . trim($extension), $imageExtensions);
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		if (Loader::includeModule('catalog'))
 		{

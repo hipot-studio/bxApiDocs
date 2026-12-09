@@ -71,6 +71,10 @@ class WorkflowUserCommentTable extends DataManager
 		];
 	}
 
+	/**
+	 * Reached only while the chat of a process is unavailable: a portal that holds the discussion in a chat
+	 * counts the unread from the chat itself, and the storage below is frozen to what it already holds.
+	 */
 	public static function incrementUnreadCounter(
 		string $workflowId,
 		array $userIds,
@@ -113,6 +117,11 @@ class WorkflowUserCommentTable extends DataManager
 		}
 	}
 
+	/**
+	 * The counterpart of incrementUnreadCounter() and reached in the same one state. It takes the unread off
+	 * by the date the row was last modified, so a comment deleted while its neighbours share that date takes
+	 * their unread off with it - the behaviour of the old mechanism, kept whole where the old mechanism runs.
+	 */
 	public static function decrementUnreadCounterByDate(string $workflowId, DateTime $modified): array
 	{
 		$rows = static::getList([
@@ -165,6 +174,37 @@ class WorkflowUserCommentTable extends DataManager
 			'=USER_ID' => $userId,
 			'@WORKFLOW_ID' => $workflowIds,
 		]);
+	}
+
+	/**
+	 * The same sum for a whole list of users, taken in one query. A user the storage holds nothing for is
+	 * in the answer all the same, with a zero.
+	 *
+	 * @param array<int, int> $userIds
+	 * @return array<int, int> user => unread left in the old storage
+	 */
+	public static function getCountUsersUnread(array $userIds): array
+	{
+		$userIds = array_values(array_unique(array_filter(array_map('intval', $userIds), static fn($id) => $id > 0)));
+		if (!$userIds)
+		{
+			return [];
+		}
+
+		$rows = static::query()
+			->whereIn('USER_ID', $userIds)
+			->setSelect(['USER_ID', new ExpressionField('SUM', 'SUM(%s)', 'UNREAD_CNT')])
+			->setGroup(['USER_ID'])
+			->fetchAll()
+		;
+
+		$unread = array_fill_keys($userIds, 0);
+		foreach ($rows as $row)
+		{
+			$unread[(int)$row['USER_ID']] = (int)$row['SUM'];
+		}
+
+		return $unread;
 	}
 
 	public static function getCountUserUnread(int $userId): int

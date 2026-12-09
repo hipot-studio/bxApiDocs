@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Service;
 
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
+use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Integration\ImBot\BizprocBot;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Cleanup\ManagedResourceCleanupBudget;
 use Bitrix\Bizproc\Internal\AiAgent\Lifecycle\Cleanup\ManagedResourceCleanupInterface;
@@ -17,9 +18,11 @@ use Bitrix\Bizproc\Internal\Entity\Activity\SetupTemplateActivity\Constant;
 use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstance;
 use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentInstanceState;
 use Bitrix\Bizproc\Internal\Entity\AiAgent\ManagedAgentResourceType;
+use Bitrix\Bizproc\Internal\Helper\RowLockHelper;
 use Bitrix\Bizproc\Internal\Repository\AiAgent\ManagedAgentInstanceRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\AiAgent\ManagedAgentResourceRepositoryInterface;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\AgentChatbotsExtractor;
+use Bitrix\Bizproc\Internal\Service\AiAgentGrid\OwnershipTransferService;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Result\AiAgentStartResult;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Result\TemplateCreatedResult;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\SystemTemplateActivationService;
@@ -37,7 +40,6 @@ use Bitrix\Im\Model\BotTable;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DB\Connection;
-use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Error;
@@ -141,6 +143,10 @@ final class SystemAiAgentLifecycleService
 	private const CODE_USER_UNUSABLE = 'AI_AGENT_USER_UNUSABLE';
 
 	private const CODE_COPY_ABSENT = 'AI_AGENT_COPY_ABSENT';
+
+	private const CODE_INSTANCE_ABSENT = 'AI_AGENT_INSTANCE_ABSENT';
+
+	private const CODE_EXPECTED_CONSTANT_MISMATCH = 'AI_AGENT_EXPECTED_CONSTANT_MISMATCH';
 
 	private const CODE_COPY_INVARIANT_BROKEN = 'AI_AGENT_COPY_INVARIANT_BROKEN';
 
@@ -368,13 +374,17 @@ final class SystemAiAgentLifecycleService
 	 * that order: the instance row is reread and held by this method, while the row of the copy is already held by
 	 * the conditional update that changed its owner a moment earlier.
 	 *
-	 * The identity of the instance does not change - a transfer never moves the agent into another context - and
-	 * a copy whose integrity was already broken before the transfer is refused instead of being silently repaired
-	 * by a recalculated signature.
+	 * The identity does not change. The graph and copy invariants are always checked; compareConfiguration=false
+	 * allows edited settings and makes them the new fingerprint baseline for subsequent strict transfers.
 	 *
 	 * @param int $newOwnerId owner the copy of the instance already carries
 	 */
-	public function transferOwner(ManagedAgentInstance $instance, int $newOwnerId): SystemAiAgentLifecycleResult
+	public function transferOwner(
+		ManagedAgentInstance $instance,
+		int $newOwnerId,
+		array $expectedConstants = [],
+		bool $compareConfiguration = true,
+	): SystemAiAgentLifecycleResult
 	{
 		$identity = self::buildIdentity($instance);
 		if ($identity === null)
@@ -453,7 +463,13 @@ final class SystemAiAgentLifecycleService
 			);
 		}
 
-		return $this->reassignInstance($identity, $stored, $newOwnerId);
+		return $this->reassignInstance(
+			$identity,
+			$stored,
+			$newOwnerId,
+			$expectedConstants,
+			$compareConfiguration,
+		);
 	}
 
 	/**
@@ -467,6 +483,8 @@ final class SystemAiAgentLifecycleService
 		ManagedAgentIdentity $identity,
 		ManagedAgentInstance $instance,
 		int $newOwnerId,
+		array $expectedConstants,
+		bool $compareConfiguration,
 	): SystemAiAgentLifecycleResult
 	{
 		$copy = $this->readCopy($instance->getTemplateId());
@@ -506,6 +524,8 @@ final class SystemAiAgentLifecycleService
 			$source->getData(),
 			$origin,
 			copyOwnerId: $newOwnerId,
+			allowStoppedCopy: true,
+			compareConfiguration: $compareConfiguration,
 		);
 		if ($brokenInvariant !== null)
 		{
@@ -519,12 +539,21 @@ final class SystemAiAgentLifecycleService
 		}
 
 		$installedRevision = (string)$origin['version'];
-		$fingerprint = self::calculateActualFingerprint(
-			$identity,
-			$newOwnerId,
-			$installedRevision,
-			self::describeCopy($copy, $source->getData(), $installedRevision),
-		);
+		$descriptor = self::describeCopy($copy, $source->getData(), $installedRevision);
+
+		$mismatch = $this->checkExpectedConstants($identity, $newOwnerId, $descriptor, $expectedConstants);
+		if ($mismatch !== null)
+		{
+			return $this->fail(
+				self::OPERATION_TRANSFER_OWNER,
+				$identity,
+				$mismatch,
+				self::CODE_EXPECTED_CONSTANT_MISMATCH,
+				instanceId: $instance->getId(),
+			);
+		}
+
+		$fingerprint = self::calculateActualFingerprint($identity, $newOwnerId, $installedRevision, $descriptor);
 		if ($fingerprint === null)
 		{
 			return $this->fail(
@@ -592,11 +621,59 @@ final class SystemAiAgentLifecycleService
 			);
 		}
 
+		return $this->runTransferUnderLock($identity, self::FOREGROUND_LOCK_TIMEOUT_SECONDS, $body);
+	}
+
+	public function transferOwnership(
+		string $systemCode,
+		SystemAiAgentContext $context,
+		int $newOwnerId,
+		array $expectedConstants,
+		?bool &$committed = false,
+	): Result
+	{
+		$committed = false;
+
+		try
+		{
+			$identity = ManagedAgentIdentity::create($systemCode, $context);
+		}
+		catch (ArgumentException $exception)
+		{
+			return $this->rejectInput(self::OPERATION_TRANSFER_OWNER, $exception);
+		}
+
+		if (!self::isLaunchingUserUsable($newOwnerId))
+		{
+			return $this->fail(
+				self::OPERATION_TRANSFER_OWNER,
+				$identity,
+				SystemAiAgentErrorCode::InvalidUser,
+				self::CODE_USER_UNUSABLE,
+			);
+		}
+
+		return $this->runTransferUnderLock(
+			$identity,
+			self::BACKGROUND_LOCK_TIMEOUT_SECONDS,
+			function () use ($identity, $newOwnerId, $expectedConstants, &$committed): Result
+			{
+				return $this->runTransferOwnership($identity, $newOwnerId, $expectedConstants, $committed);
+			},
+		);
+	}
+
+	private function runTransferUnderLock(
+		ManagedAgentIdentity $identity,
+		int $lockTimeoutSeconds,
+		callable $body,
+	): Result
+	{
 		$passed = null;
 		$scope = $this->runUnderLock(
 			self::OPERATION_TRANSFER_OWNER,
 			$identity,
-			self::FOREGROUND_LOCK_TIMEOUT_SECONDS,
+			$lockTimeoutSeconds,
 			function () use ($body, &$passed): SystemAiAgentLifecycleResult
 			{
 				$passed = $body();
@@ -607,7 +684,157 @@ final class SystemAiAgentLifecycleService
 			},
 		);
 
-		return $passed ?? $scope;
+		if ($passed === null)
+		{
+			return $scope;
+		}
+
+		if (!$scope->isSuccess())
+		{
+			$passed->addErrors($scope->getErrors());
+		}
+
+		return $passed;
+	}
+
+	private function runTransferOwnership(
+		ManagedAgentIdentity $identity,
+		int $newOwnerId,
+		array $expectedConstants,
+		?bool &$committed,
+	): Result
+	{
+		$instance = $this->instanceRepository->findByIdentityHash($identity->getHash());
+		if ($instance === null)
+		{
+			return $this->fail(
+				self::OPERATION_TRANSFER_OWNER,
+				$identity,
+				SystemAiAgentErrorCode::AgentNotAvailable,
+				self::CODE_INSTANCE_ABSENT,
+			);
+		}
+
+		if (!$identity->matchesStoredComponents($instance))
+		{
+			return $this->fail(
+				self::OPERATION_TRANSFER_OWNER,
+				$identity,
+				SystemAiAgentErrorCode::ConfigurationConflict,
+				self::CODE_IDENTITY_MISMATCH,
+				instanceId: $instance->getId(),
+			);
+		}
+
+		if ($instance->getState() !== ManagedAgentInstanceState::Enabled)
+		{
+			return $this->fail(
+				self::OPERATION_TRANSFER_OWNER,
+				$identity,
+				SystemAiAgentErrorCode::OperationConflict,
+				$instance->getState() === ManagedAgentInstanceState::Enabling
+					? self::CODE_ENABLING_IN_PROGRESS
+					: self::CODE_CLEANUP_IN_PROGRESS,
+				instanceId: $instance->getId(),
+			);
+		}
+
+		if ($instance->getUserId() !== $newOwnerId)
+		{
+			$refusal = $this->checkCopyBeforeTransfer($identity, $instance, $newOwnerId, $expectedConstants);
+			if ($refusal !== null)
+			{
+				return $refusal;
+			}
+		}
+
+		return $this->getOwnershipTransferService()->transferManaged(
+			$instance,
+			$newOwnerId,
+			$expectedConstants,
+			$committed,
+		);
+	}
+
+	private function checkCopyBeforeTransfer(
+		ManagedAgentIdentity $identity,
+		ManagedAgentInstance $instance,
+		int $newOwnerId,
+		array $expectedConstants,
+	): ?SystemAiAgentLifecycleResult
+	{
+		$source = $this->resolver->resolve($identity);
+		if (!$source->isSuccess())
+		{
+			return $this->fail(
+				self::OPERATION_TRANSFER_OWNER,
+				$identity,
+				SystemAiAgentErrorCode::AgentNotAvailable,
+				self::firstErrorCode($source),
+				instanceId: $instance->getId(),
+			);
+		}
+
+		$copy = $this->readCopy($instance->getTemplateId());
+		if ($copy === null)
+		{
+			return $this->fail(
+				self::OPERATION_TRANSFER_OWNER,
+				$identity,
+				SystemAiAgentErrorCode::ConfigurationConflict,
+				self::CODE_COPY_ABSENT,
+				instanceId: $instance->getId(),
+			);
+		}
+
+		$origin = self::readOriginSettings((int)$copy['ID']);
+		$brokenInvariant = $this->verifyCopy(
+			$identity,
+			$instance,
+			$copy,
+			$source->getData(),
+			$origin,
+			allowStoppedCopy: true,
+			compareConfiguration: false,
+		);
+		if ($brokenInvariant !== null)
+		{
+			return $this->fail(
+				self::OPERATION_TRANSFER_OWNER,
+				$identity,
+				SystemAiAgentErrorCode::ConfigurationConflict,
+				$brokenInvariant,
+				instanceId: $instance->getId(),
+			);
+		}
+
+		$mismatch = $this->checkExpectedConstants(
+			$identity,
+			$newOwnerId,
+			self::describeCopy(
+				$copy,
+				$source->getData(),
+				(string)$origin['version'],
+			),
+			$expectedConstants,
+		);
+		if ($mismatch !== null)
+		{
+			return $this->fail(
+				self::OPERATION_TRANSFER_OWNER,
+				$identity,
+				$mismatch,
+				self::CODE_EXPECTED_CONSTANT_MISMATCH,
+				instanceId: $instance->getId(),
+			);
+		}
+
+		return null;
+	}
+
+	private function getOwnershipTransferService(): OwnershipTransferService
+	{
+		return ServiceLocator::getInstance()->get(OwnershipTransferService::class);
 	}
 
 	/**
@@ -646,58 +873,104 @@ final class SystemAiAgentLifecycleService
 			);
 		}
 
-		$connection = Application::getConnection();
 		$lockName = ManagedAgentResourceRegistry::buildLockName($identity);
+		$connection = null;
+		$owned = false;
+		$acquired = false;
+		$operationEntered = false;
+		$borrowed = false;
+		$cleanupFailed = false;
 
 		try
 		{
-			$locked = $connection->lock($lockName, $lockTimeoutSeconds);
-		}
-		catch (\Throwable)
-		{
-			// A lock that could not be requested is an infrastructure failure and not a busy lock.
-			return $this->fail($operation, $identity, SystemAiAgentErrorCode::OperationFailed, self::CODE_LOCK_FAILED);
-		}
+			$borrowed = $this->registry->hasIdentityLock($identity) || $this->registry->hasOperation($identity);
+			if (!$borrowed)
+			{
+				$primary = Application::getConnection();
+				$connection = (new IdentityLockConnectionFactory())->create($primary);
+				$owned = $connection !== $primary;
+				$acquired = $connection->lock($lockName, $lockTimeoutSeconds);
+			}
 
-		if (!$locked)
-		{
-			return $this->fail($operation, $identity, SystemAiAgentErrorCode::OperationConflict, self::CODE_LOCK_BUSY);
-		}
+			if (!$borrowed && !$acquired)
+			{
+				$result = $this->fail(
+					$operation,
+					$identity,
+					SystemAiAgentErrorCode::OperationConflict,
+					self::CODE_LOCK_BUSY,
+				);
+			}
+			else
+			{
+				if (!$this->registry->hasOperation($identity))
+				{
+					$this->registry->enterOperation($identity);
+					$operationEntered = true;
+				}
 
-		$this->registry->enterOperation($identity);
-
-		try
-		{
-			return $body();
+				$result = $body();
+			}
 		}
 		catch (\Throwable $exception)
 		{
-			// Only the class of the cause reaches the journal, exactly as a compensation reports one: an
-			// unforeseen defect of the pass would otherwise arrive without a single sign to look it up by.
-			return $this->fail(
+			$result = $this->fail(
 				$operation,
 				$identity,
 				SystemAiAgentErrorCode::OperationFailed,
-				self::CODE_STORAGE_FAILED,
+				$acquired || $borrowed ? self::CODE_STORAGE_FAILED : self::CODE_LOCK_FAILED,
 				cause: $exception::class,
 			);
 		}
 		finally
 		{
-			$this->registry->leaveOperation($identity);
-
-			// Releasing the lock is best effort: unlock() runs SQL of its own, and an exception thrown here
-			// would replace the result of an operation that has already changed the state, so the caller would
-			// read a failure after a completed enabling or removal and repeat it. A lock left behind is
-			// released with the connection anyway.
 			try
 			{
-				$connection->unlock($lockName);
+				if ($operationEntered)
+				{
+					$this->registry->leaveOperation($identity);
+				}
 			}
 			catch (\Throwable)
 			{
+				$cleanupFailed = true;
+			}
+			finally
+			{
+				try
+				{
+					if ($acquired && $connection->unlock($lockName) === false)
+					{
+						$cleanupFailed = true;
+					}
+				}
+				catch (\Throwable)
+				{
+					$cleanupFailed = true;
+				}
+				finally
+				{
+					try
+					{
+						if ($owned)
+						{
+							$connection->disconnect();
+						}
+					}
+					catch (\Throwable)
+					{
+						$cleanupFailed = true;
+					}
+				}
 			}
 		}
+
+		if ($cleanupFailed && $operation === self::OPERATION_TRANSFER_OWNER)
+		{
+			$result->addError(SystemAiAgentErrorCode::OperationFailed->createError());
+		}
+
+		return $result;
 	}
 
 	/**
@@ -1576,7 +1849,21 @@ final class SystemAiAgentLifecycleService
 	{
 		try
 		{
-			\CBPWorkflowTemplateLoader::delete($templateId);
+			$row = WorkflowTemplateTable::query()
+				->setSelect(['ID'])
+				->where('ID', $templateId)
+				->setLimit(1)
+				->fetch()
+			;
+
+			if (is_array($row))
+			{
+				\CBPWorkflowTemplateLoader::delete($templateId);
+			}
+			else
+			{
+				\CBPWorkflowTemplateLoader::resumeDelete($templateId);
+			}
 
 			$row = WorkflowTemplateTable::query()
 				->setSelect(['ID'])
@@ -1584,13 +1871,13 @@ final class SystemAiAgentLifecycleService
 				->setLimit(1)
 				->fetch()
 			;
+
+			return !is_array($row) && !\CBPWorkflowTemplateLoader::hasDeletionRemainders($templateId);
 		}
 		catch (\Throwable)
 		{
 			return false;
 		}
-
-		return !is_array($row);
 	}
 
 	/**
@@ -1832,8 +2119,8 @@ final class SystemAiAgentLifecycleService
 	}
 
 	/**
-	 * Checks the ownership and lifecycle invariants of the managed copy and its actual configuration against the
-	 * stored signature of the instance.
+	 * Checks the ownership, graph and lifecycle invariants of the managed copy. With compareConfiguration=true,
+	 * also checks its actual configuration against the stored signature of the instance.
 	 *
 	 * @param array{code: ?string, codeCount: int, version: ?string, versionCount: int} $origin
 	 * @param int|null $copyOwnerId owner the row of the copy is expected to carry, the stored owner of the instance
@@ -1848,6 +2135,8 @@ final class SystemAiAgentLifecycleService
 		array $source,
 		array $origin,
 		?int $copyOwnerId = null,
+		bool $allowStoppedCopy = false,
+		bool $compareConfiguration = true,
 	): ?string
 	{
 		$copyOwnerId ??= $instance->getUserId();
@@ -1855,7 +2144,7 @@ final class SystemAiAgentLifecycleService
 		if (
 			$copy['TYPE'] !== WorkflowTemplateType::Nodes->value
 			|| (string)($copy['SYSTEM_CODE'] ?? '') !== ''
-			|| $copy['ACTIVE'] !== 'Y'
+			|| ($copy['ACTIVE'] !== 'Y' && (!$allowStoppedCopy || $copy['ACTIVE'] !== 'N'))
 			|| (int)($copy['ACTIVATED_BY'] ?? 0) !== $copyOwnerId
 			|| $copy['ACTIVATED_AT'] === null
 			|| $origin['codeCount'] !== 1
@@ -1871,6 +2160,11 @@ final class SystemAiAgentLifecycleService
 		if ($this->revisionService->calculateRevision((array)$copy['TEMPLATE']) !== $installedRevision)
 		{
 			return self::CODE_COPY_CUSTOMIZED;
+		}
+
+		if (!$compareConfiguration)
+		{
+			return null;
 		}
 
 		$actual = self::calculateActualFingerprint(
@@ -1938,6 +2232,84 @@ final class SystemAiAgentLifecycleService
 	private function createBudget(): ManagedResourceCleanupBudget
 	{
 		return new ManagedResourceCleanupBudget($this->cleanupRowLimit, $this->cleanupPassSeconds);
+	}
+
+	private function checkExpectedConstants(
+		ManagedAgentIdentity $identity,
+		int $userId,
+		array $descriptor,
+		array $expectedConstants,
+	): ?SystemAiAgentErrorCode
+	{
+		if ($expectedConstants === [])
+		{
+			return null;
+		}
+
+		$stored = self::readStoredValues($descriptor);
+		$storedParameters = $stored[SystemAiAgentActivationParameters::SECTION_PARAMETERS];
+		$storedConstants = $stored[SystemAiAgentActivationParameters::SECTION_CONSTANTS];
+
+		$actual = $this->configurationResolver->resolve(
+			$identity,
+			$userId,
+			new SystemAiAgentActivationParameters(parameters: $storedParameters, constants: $storedConstants),
+			$descriptor,
+		);
+		if (!$actual->isSuccess())
+		{
+			return SystemAiAgentErrorCode::ConfigurationConflict;
+		}
+
+		$expected = $this->configurationResolver->resolve(
+			$identity,
+			$userId,
+			new SystemAiAgentActivationParameters(
+				parameters: $storedParameters,
+				constants: array_replace($storedConstants, $expectedConstants),
+			),
+			$descriptor,
+		);
+		if (!$expected->isSuccess())
+		{
+			return self::mapConfigurationFailure($expected);
+		}
+
+		$sections = $descriptor[SystemAiAgentResolver::DATA_SECTIONS];
+		$field = $sections[SystemAiAgentActivationParameters::SECTION_CONSTANTS][SystemAiAgentResolver::SECTION_FIELD];
+		$actualField = $actual->getData()[SystemAiAgentConfigurationResolver::DATA_FIELDS][$field] ?? [];
+		$expectedField = $expected->getData()[SystemAiAgentConfigurationResolver::DATA_FIELDS][$field] ?? [];
+
+		foreach (array_keys($expectedConstants) as $name)
+		{
+			if (($actualField[$name]['Default'] ?? null) !== ($expectedField[$name]['Default'] ?? null))
+			{
+				return SystemAiAgentErrorCode::ConfigurationConflict;
+			}
+		}
+
+		return null;
+	}
+
+	private static function readStoredValues(array $descriptor): array
+	{
+		$values = [
+			SystemAiAgentActivationParameters::SECTION_PARAMETERS => [],
+			SystemAiAgentActivationParameters::SECTION_CONSTANTS => [],
+		];
+
+		foreach ($descriptor[SystemAiAgentResolver::DATA_SECTIONS] as $name => $section)
+		{
+			foreach ($section[SystemAiAgentResolver::SECTION_DECLARATIONS] as $declarationName => $declaration)
+			{
+				if (is_array($declaration))
+				{
+					$values[$name][$declarationName] = FieldType::normalizeProperty($declaration)['Default'];
+				}
+			}
+		}
+
+		return $values;
 	}
 
 	/**
@@ -2122,23 +2494,8 @@ final class SystemAiAgentLifecycleService
 	 */
 	private static function lockCopyRows(int $templateId): void
 	{
-		$connection = Application::getConnection();
-
-		$connection->query((new SqlExpression(
-			'SELECT ?# FROM ?# WHERE ?# = ?i FOR UPDATE',
-			'ID',
-			WorkflowTemplateTable::getTableName(),
-			'ID',
-			$templateId,
-		))->compile())->fetchAll();
-
-		$connection->query((new SqlExpression(
-			'SELECT ?# FROM ?# WHERE ?# = ?i FOR UPDATE',
-			'ID',
-			WorkflowTemplateSettingsTable::getTableName(),
-			'TEMPLATE_ID',
-			$templateId,
-		))->compile())->fetchAll();
+		RowLockHelper::lockRows(WorkflowTemplateTable::class, ['=ID' => $templateId], ['ID']);
+		RowLockHelper::lockRows(WorkflowTemplateSettingsTable::class, ['=TEMPLATE_ID' => $templateId], ['ID']);
 	}
 
 	/**

@@ -5,8 +5,10 @@ namespace Bitrix\Catalog\UI\FileUploader;
 use Bitrix\Catalog\Access\AccessController;
 use Bitrix\Catalog\Access\ActionDictionary;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\Configuration;
+use Bitrix\UI\FileUploader\UploadRequest;
 use Bitrix\UI\FileUploader\UploaderController;
 
 class DocumentController extends UploaderController
@@ -26,7 +28,7 @@ class DocumentController extends UploaderController
 		return new Configuration();
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return AccessController::getCurrent()->check(ActionDictionary::ACTION_STORE_VIEW);
 	}

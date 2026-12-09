@@ -56,8 +56,10 @@ class VibeofficeHandler extends DocumentHandler implements FileCreatable, IViewe
 	{
 		return [
 			'csv',
+			'doc',
 			'docm',
 			'docx',
+			'dot',
 			'dotm',
 			'dotx',
 			'epub',
@@ -70,18 +72,22 @@ class VibeofficeHandler extends DocumentHandler implements FileCreatable, IViewe
 			'ots',
 			'ott',
 			'pdf',
+			'pot',
 			'potm',
 			'potx',
 			'ppsm',
 			'ppsx',
+			'ppt',
 			'pptm',
 			'pptx',
 			'rtf',
 			'tsv',
 			'txt',
+			'xls',
 			'xlsb',
 			'xlsm',
 			'xlsx',
+			'xlt',
 			'xltm',
 			'xltx',
 		];
@@ -91,7 +97,7 @@ class VibeofficeHandler extends DocumentHandler implements FileCreatable, IViewe
 	{
 		return array_merge(
 			self::listEditableExtensions(),
-			['doc', 'xls', 'xlt', 'ppt', 'xodt', 'dot', 'pot'],
+			['xodt'],
 		);
 	}
 

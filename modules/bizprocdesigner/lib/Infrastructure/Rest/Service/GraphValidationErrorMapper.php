@@ -12,7 +12,8 @@ use Bitrix\Main\Result;
 use Bitrix\Rest\V3\Dto\DtoCollection;
 
 /**
- * Turns the verdict of the graph validators into the report of template.validate.
+ * Turns the verdict of the graph validators into the report of template.validate, and the risks of an
+ * accepted graph into the warnings template.draft.add answers with.
  *
  * Almost everything the report carries is already in the error: the address in Error::code, the class of
  * the failure in customData['errorCode'], the server-side dictionaries in customData['details']. The block
@@ -56,6 +57,17 @@ final class GraphValidationErrorMapper
 		$report->warnings = self::toIssues(self::warningsOf($result), $blocks);
 
 		return $report;
+	}
+
+	/**
+	 * The risks of an accepted graph alone, for the answer of template.draft.add: the very list toReport() gives
+	 * the dry run, so a write and a validation of one graph name the same risks. A refused graph has none.
+	 *
+	 * @param array $blocks blocks as the caller submitted them - the addresses count their positions here
+	 */
+	public static function toWarnings(Result $result, array $blocks): DtoCollection
+	{
+		return self::toIssues(self::warningsOf($result), $blocks);
 	}
 
 	/**

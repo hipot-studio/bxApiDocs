@@ -175,7 +175,41 @@ class TasksWidgetCheckListNewComponent extends TasksBaseComponent
 			$items = [];
 		}
 
-		if (!TaskAccessController::can($this->userId, ActionDictionary::ACTION_CHECKLIST_SAVE, $taskId, $items))
+		$itemsByNodeId = [];
+		foreach ($items as $item)
+		{
+			if (!is_array($item) || !is_scalar($item['NODE_ID'] ?? null) || (string)$item['NODE_ID'] === '')
+			{
+				$this->addForbiddenError();
+				return null;
+			}
+
+			$item['ID'] = ((int)($item['ID'] ?? null) === 0 ? null : (int)$item['ID']);
+			$item['IS_COMPLETE'] = ($item['IS_COMPLETE'] === true) || ((int)$item['IS_COMPLETE'] > 0);
+			$item['IS_IMPORTANT'] = ($item['IS_IMPORTANT'] === true) || ((int)$item['IS_IMPORTANT'] > 0);
+
+			if (is_array($item['MEMBERS'] ?? null))
+			{
+				$members = [];
+
+				foreach ($item['MEMBERS'] as $member)
+				{
+					$members[key($member)] = current($member);
+				}
+
+				$item['MEMBERS'] = $members;
+			}
+
+			$itemsByNodeId[$item['NODE_ID']] = $item;
+		}
+
+		if (count($itemsByNodeId) !== count($items))
+		{
+			$this->addForbiddenError();
+			return null;
+		}
+
+		if (!TaskCheckListFacade::canMerge($taskId, $this->userId, $itemsByNodeId))
 		{
 			$this->addForbiddenError();
 			return null;
@@ -208,29 +242,17 @@ class TasksWidgetCheckListNewComponent extends TasksBaseComponent
 			}
 		}
 
-		foreach ($items as $id => $item)
+		$result = \Bitrix\Tasks\CheckList\Task\TaskCheckListFacade::merge(
+			$taskId,
+			$this->userId,
+			$itemsByNodeId,
+			$params,
+		);
+		if (!$result->isSuccess())
 		{
-			$item['ID'] = ((int)($item['ID'] ?? null) === 0 ? null : (int)$item['ID']);
-			$item['IS_COMPLETE'] = ($item['IS_COMPLETE'] === true) || ((int)$item['IS_COMPLETE'] > 0) ;
-			$item['IS_IMPORTANT'] = ($item['IS_IMPORTANT'] === true) || ((int)$item['IS_IMPORTANT'] > 0);
-
-			if (is_array($item['MEMBERS'] ?? null))
-			{
-				$members = [];
-
-				foreach ($item['MEMBERS'] as $member)
-				{
-					$members[key($member)] = current($member);
-				}
-
-				$item['MEMBERS'] = $members;
-			}
-
-			$items[$item['NODE_ID']] = $item;
-			unset($items[$id]);
+			$this->errorCollection->load($result->getErrors());
+			return null;
 		}
-
-		$result = \Bitrix\Tasks\CheckList\Task\TaskCheckListFacade::merge($taskId, $this->userId, $items, $params);
 
 		$result = array_merge(
 			($result->getData() ?? []),
@@ -239,7 +261,11 @@ class TasksWidgetCheckListNewComponent extends TasksBaseComponent
 
 		$analytics = Analytics::getInstance($this->userId);
 
-		$checkListPointsCount = array_reduce($items, static fn($carry, $item) => $carry + ($item['IS_COMPLETE'] === 'Y' ? 1 : 0), 0);
+		$checkListPointsCount = array_reduce(
+			$itemsByNodeId,
+			static fn($carry, $item) => $carry + ($item['IS_COMPLETE'] === 'Y' ? 1 : 0),
+			0,
+		);
 
 		$analytics->onTaskUpdate(
 			event: Analytics::EVENT['add_checklist'],

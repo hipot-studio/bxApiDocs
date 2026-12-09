@@ -18,4 +18,14 @@ final class ContextDto
 		public readonly ?ManualStartSurface $manualStartSurface = null,
 	)
 	{}
+
+	public static function manualWebEntry(string $moduleId, ManualStartSurface $manualStartSurface): self
+	{
+		return new self($moduleId, Face::WEB, manualStartSurface: $manualStartSurface);
+	}
+
+	public function isManualWebEntry(): bool
+	{
+		return $this->face === Face::WEB && $this->manualStartSurface !== null;
+	}
 }

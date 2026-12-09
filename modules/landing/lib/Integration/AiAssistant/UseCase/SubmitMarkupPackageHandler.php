@@ -16,6 +16,7 @@ use Bitrix\Landing\Integration\AiAssistant\Dto\AiSiteChatAvailabilityResult;
 use Bitrix\Landing\Integration\AiAssistant\Dto\SubmitMarkupPackageDto;
 use Bitrix\Landing\Integration\AiAssistant\Exception\AiSiteModeDisabledException;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteBindingService;
+use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteEditOrigin;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteModeGuard;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteRuntimeAvailabilityGuard;
 use Bitrix\Landing\Markup\FileStore;
@@ -116,6 +117,11 @@ class SubmitMarkupPackageHandler extends AbstractSiteHandler
 		}
 
 		$generation = $this->createGeneration($dto, $package, $userId);
+		$binding = $this->getAiSiteBindingService()->getByIdForUser($dto->bindingId, $userId);
+		if ($binding['FROM_AGENT_HANDOFF'] ?? false)
+		{
+			$generation->markFromAgentHandoff();
+		}
 		$this->storePackageTransport($generation, $reference, $packageHash, $uploadId);
 
 		// The package assembly takes time: the selection is asked again right before the generation is saved.
@@ -213,6 +219,8 @@ class SubmitMarkupPackageHandler extends AbstractSiteHandler
 		}
 		/** @var SubmissionTarget $target */
 		$target = $resolved->getData()['target'];
+		$editOrigin = new AiSiteEditOrigin();
+		$editOrigin->assertCompatible();
 
 		// An inline package is stored into a new buffer by the assembly - the first saved effect of the call.
 		$this->assertMarkupModeSelected();
@@ -249,6 +257,12 @@ class SubmitMarkupPackageHandler extends AbstractSiteHandler
 		}
 
 		$generation = $this->createUpdateGeneration($target, $userId);
+		$editOrigin->captureGenerationContext(
+			$generation,
+			$userId,
+			$target->pageId,
+			$dto->bindingId,
+		);
 		$this->storePackageTransport($generation, $reference, $packageHash, $uploadId);
 		(new MarkupSiteState($generation))->setEditBindingId($dto->bindingId);
 

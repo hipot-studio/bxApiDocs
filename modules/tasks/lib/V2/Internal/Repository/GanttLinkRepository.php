@@ -18,6 +18,8 @@ use Exception;
 
 class GanttLinkRepository implements GanttLinkRepositoryInterface
 {
+	private const TASK_ID_CHUNK = 300;
+
 	public function __construct(
 		private readonly GanttLinkMapper $ganttLinkMapper,
 		private readonly LinkTypeMapper $linkTypeMapper,
@@ -106,6 +108,29 @@ class GanttLinkRepository implements GanttLinkRepositoryInterface
 		return $this->ganttLinkMapper->mapToCollection($rows);
 	}
 
+	public function filterTaskIdsWithLinks(array $taskIds): array
+	{
+		if (empty($taskIds))
+		{
+			return [];
+		}
+
+		$taskIds = array_values(array_unique(array_map('intval', $taskIds)));
+
+		$linkedIds = [];
+
+		// TASK_ID and DEPENDS_ON_ID have separate indexes; grouping keeps a hub task from returning all of its rows.
+		foreach (['TASK_ID', 'DEPENDS_ON_ID'] as $role)
+		{
+			foreach ($this->fetchLinkedIdsByRole($role, $taskIds) as $linkedId)
+			{
+				$linkedIds[$linkedId] = true;
+			}
+		}
+
+		return array_keys($linkedIds);
+	}
+
 	public function update(GanttLink $ganttLink): void
 	{
 		$primary = [
@@ -130,6 +155,9 @@ class GanttLinkRepository implements GanttLinkRepositoryInterface
 		}
 	}
 
+	/**
+	 * @inheritDoc
+	 */
 	public function containsLinks(int $taskId): bool
 	{
 		$result = ProjectDependenceTable::query()
@@ -140,5 +168,33 @@ class GanttLinkRepository implements GanttLinkRepositoryInterface
 		;
 
 		return $result !== false;
+	}
+
+	/**
+	 * @param int[] $taskIds
+	 * @return int[]
+	 */
+	private function fetchLinkedIdsByRole(string $role, array $taskIds): array
+	{
+		$linkedIds = [];
+
+		foreach (array_chunk($taskIds, self::TASK_ID_CHUNK) as $chunk)
+		{
+			$rows = ProjectDependenceTable::query()
+				->setSelect([$role])
+				->where('DIRECT', 1)
+				->whereColumn('TASK_ID', '!=', 'DEPENDS_ON_ID')
+				->whereIn($role, $chunk)
+				->setGroup([$role])
+				->exec()
+			;
+
+			while ($row = $rows->fetch())
+			{
+				$linkedIds[] = (int)$row[$role];
+			}
+		}
+
+		return $linkedIds;
 	}
 }

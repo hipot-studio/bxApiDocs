@@ -4,6 +4,7 @@ namespace Bitrix\Bizproc\Automation\Engine;
 
 use Bitrix\Main;
 use Bitrix\Bizproc;
+use Bitrix\Bizproc\Public\Service\TestRun\TestRunService;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
 use Bitrix\Bizproc\Automation\Target\BaseTarget;
@@ -149,14 +150,32 @@ class Runtime
 			$documentType = $this->getTarget()->getDocumentType();
 			$documentId = $this->getTarget()->getDocumentId();
 			$documentComplexId = [$documentType[0], $documentType[1], $documentId];
+
+			$guard = new ExternalModifiedTemplateGuard();
+			if (!$isDebug && $guard->isStartForbidden($this->getTarget(), $template))
+			{
+				$this->setStarted($documentType[2], $documentId, $documentStatus);
+				// like a started automation, the record has no starter
+				$guard->recordNotStarted(
+					$template->getId(),
+					$documentComplexId,
+					$preGeneratedWorkflowId ?? \CBPRuntime::generateWorkflowId(),
+					0,
+				);
+
+				return false;
+			}
+
 			$useForcedTracking = $this->canUseForcedTracking() && !$template->isExternalModified();
 
-			// When the initiator (the user who changed the status) is known, the
-			// workflow is started on their behalf so the history author resolves
-			// to them; otherwise it stays started by System (null) as before.
+			// The workflow is always started by System: its starter is shown as the author of
+			// the workflow and its tasks. The user who changed the status travels separately,
+			// so that robots attribute their changes to that user.
 			$startParameters = [
-				\CBPDocument::PARAM_TAGRET_USER =>
+				\CBPDocument::PARAM_TAGRET_USER => null,
+				\CBPDocument::PARAM_AUTOMATION_INITIATOR =>
 					($initiatorUserId !== null && $initiatorUserId > 0) ? 'user_' . $initiatorUserId : null,
+				\CBPDocument::PARAM_AUTOMATION_INITIATOR_TRUSTED => true,
 				\CBPDocument::PARAM_USE_FORCED_TRACKING => $isDebug || $useForcedTracking,
 				\CBPDocument::PARAM_IGNORE_SIMULTANEOUS_PROCESSES_LIMIT => true,
 				\CBPDocument::PARAM_DOCUMENT_TYPE => $documentType,
@@ -173,6 +192,15 @@ class Runtime
 
 			foreach ($template->getParameters() as $parameterId => $parameter)
 			{
+				// a template parameter of the same name must not stand in for the starter or the initiator
+				if (
+					$parameterId === \CBPDocument::PARAM_TAGRET_USER
+					|| $parameterId === \CBPDocument::PARAM_AUTOMATION_INITIATOR
+				)
+				{
+					continue;
+				}
+
 				if (!isset($startParameters[$parameterId]) && isset($parameter['Default']))
 				{
 					$startParameters[$parameterId] = $parameter['Default'];
@@ -255,6 +283,11 @@ class Runtime
 	 */
 	public function onDocumentAdd(?Context $context = null)
 	{
+		if ((new TestRunService())->isTestRunDocument($this->getTarget()->getComplexDocumentId()))
+		{
+			return null;
+		}
+
 		$preGeneratedWorkflowId = \CBPRuntime::generateWorkflowId();
 		$isManualAdd = $context && $context->isManualOperation();
 
@@ -287,6 +320,11 @@ class Runtime
 	 */
 	public function onDocumentStatusChanged(?int $initiatorUserId = null)
 	{
+		if ((new TestRunService())->isTestRunDocument($this->getTarget()->getComplexDocumentId()))
+		{
+			return null;
+		}
+
 		$preGeneratedWorkflowId = \CBPRuntime::generateWorkflowId();
 		if ($this->isDebug())
 		{

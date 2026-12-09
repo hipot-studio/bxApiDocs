@@ -17,6 +17,10 @@ class TaskManager
 	public const TASKS_FILTER_HAS_TASKS_VALUE = 'has_tasks';
 	public const TASKS_FILTER_NO_TASKS_VALUE = 'no_tasks';
 
+	private const TOTAL_COUNTER_CACHE_ID_PREFIX = 'rpa_tasks_cnt_';
+	// a task whose document is not resolved does not reach rpa, so the cache must not live long
+	private const TOTAL_COUNTER_CACHE_TTL = 3600;
+
 	public function __construct()
 	{
 		if (!Main\Loader::includeModule('bizproc'))
@@ -313,8 +317,18 @@ class TaskManager
 			$userId = Main\Engine\CurrentUser::get()->getId();
 		}
 
-		$cnt = \CBPTaskService::getCounters($userId);
-		$cnt = isset($cnt[Driver::MODULE_ID]) ? (int) $cnt[Driver::MODULE_ID]['*'] : 0;
+		$userId = (int)$userId;
+		$cache = Main\Application::getInstance()->getManagedCache();
+		$cacheId = self::TOTAL_COUNTER_CACHE_ID_PREFIX . $userId;
+		if ($cache->read(self::TOTAL_COUNTER_CACHE_TTL, $cacheId))
+		{
+			$cnt = (int)$cache->get($cacheId);
+		}
+		else
+		{
+			$cnt = $this->countUserIncompleteTasks($userId);
+			$cache->set($cacheId, $cnt);
+		}
 
 		$currentCounter = (int)\CUserCounter::GetValue($userId, 'rpa_tasks', '**');
 		if ($currentCounter !== $cnt)
@@ -323,6 +337,49 @@ class TaskManager
 		}
 
 		return $cnt;
+	}
+
+	/**
+	 * Drops the cached total counters of the users; the cache of bizproc counters is dropped on a change of any task,
+	 * so rpa keeps its own one, dropped on changes of rpa tasks only.
+	 *
+	 * @param array $userIds
+	 */
+	public static function cleanUserTotalIncompleteCounterCache(array $userIds): void
+	{
+		$cache = Main\Application::getInstance()->getManagedCache();
+		foreach (array_unique(array_map('intval', $userIds)) as $userId)
+		{
+			$cache->clean(self::TOTAL_COUNTER_CACHE_ID_PREFIX . $userId);
+		}
+	}
+
+	protected function countUserIncompleteTasks(int $userId): int
+	{
+		$row = Bizproc\Workflow\Task\TaskTable::query()
+			->registerRuntimeField(
+				(new Main\ORM\Fields\Relations\Reference(
+					'TASK_USER',
+					Bizproc\Workflow\Task\TaskUserTable::class,
+					Main\ORM\Query\Join::on('this.ID', 'ref.TASK_ID'),
+				))->configureJoinType(Main\ORM\Query\Join::TYPE_INNER)
+			)
+			->registerRuntimeField(
+				(new Main\ORM\Fields\Relations\Reference(
+					'INSTANCE',
+					WorkflowInstanceTable::class,
+					Main\ORM\Query\Join::on('this.WORKFLOW_ID', 'ref.ID'),
+				))->configureJoinType(Main\ORM\Query\Join::TYPE_INNER)
+			)
+			->registerRuntimeField(new Main\ORM\Fields\ExpressionField('CNT', 'COUNT(1)'))
+			->setSelect(['CNT'])
+			->where('TASK_USER.STATUS', \CBPTaskUserStatus::Waiting)
+			->where('TASK_USER.USER_ID', $userId)
+			->where('INSTANCE.MODULE_ID', Driver::MODULE_ID)
+			->fetch()
+		;
+
+		return (int)($row['CNT'] ?? 0);
 	}
 
 	public function getUserItemIncompleteCounter(Item $item, int $userId = null): int

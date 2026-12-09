@@ -2,6 +2,7 @@
 
 namespace Bitrix\UI\FeaturePromoter;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
 use Bitrix\UI\Helpdesk;
 use Bitrix\Bitrix24;
@@ -12,8 +13,10 @@ class Slider extends BaseProvider
 
 	public function getRendererParameters(): array
 	{
+		$region = Application::getInstance()->getLicense()->getRegion();
 		$requestHelpdesk = new Helpdesk\Request(self::PATH_HELPDESK, [
 			'url' => $this->configuration->currentUrl,
+			'languageId' => in_array($region, ['ru', 'by'], true) ? 'ru' : LANGUAGE_ID,
 			'featurePromoterVersion' => 2,
 			'isPromoEditionAvailable' => $this->isPromoEditionAvailable(),
 		]);

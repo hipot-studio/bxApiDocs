@@ -15,6 +15,7 @@ use Bitrix\Tasks\Access\Model\UserModel;
 use Bitrix\Tasks\Access\Role\RoleDictionary;
 use Bitrix\Tasks\Access\Rule\Traits\AssignTrait;
 use Bitrix\Tasks\Access\Rule\Traits\GroupTrait;
+use Bitrix\Tasks\Access\Rule\Traits\TaskBindingTrait;
 use Bitrix\Tasks\Access\TaskAccessController;
 use Bitrix\Tasks\Access\TemplateAccessController;
 
@@ -25,6 +26,7 @@ class TemplateSaveRule extends AbstractRule
 {
 	use AssignTrait;
 	use GroupTrait;
+	use TaskBindingTrait;
 
 	/**
 	 * @property TemplateAccessController $controller
@@ -81,6 +83,13 @@ class TemplateSaveRule extends AbstractRule
 			return false;
 		}
 
+		if (!$this->checkTaskBinding($oldTemplate, $newTemplate))
+		{
+			$this->controller->addError(static::class, 'Access to bind template to task denied');
+
+			return false;
+		}
+
 		if (!$this->canAssignMembersByExtranetPolicy($oldTemplate, $newTemplate))
 		{
 			$this->controller->addError(static::class, 'Access to assign members denied by extranet policy');
@@ -119,7 +128,7 @@ class TemplateSaveRule extends AbstractRule
 		$responsibleList = $members[RoleDictionary::ROLE_RESPONSIBLE] ?? [];
 		foreach ($responsibleList as $responsibleId)
 		{
-			if (!$this->canAssign($director, $responsibleId, [], $item->getGroupId()))
+			if (!$this->canAssign($director, $responsibleId, [], $newTemplate->getGroupId()))
 			{
 				$this->controller->addError(static::class, 'Access to assign responsible denied');
 
@@ -130,7 +139,7 @@ class TemplateSaveRule extends AbstractRule
 		$accompliceList = $members[RoleDictionary::ROLE_ACCOMPLICE] ?? [];
 		foreach ($accompliceList as $accompliceId)
 		{
-			if (!$this->canAssign($director, $accompliceId, [], $item->getGroupId()))
+			if (!$this->canAssign($director, $accompliceId, [], $newTemplate->getGroupId()))
 			{
 				$this->controller->addError(static::class, 'Access to assign accomplice denied');
 

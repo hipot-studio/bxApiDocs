@@ -11,7 +11,13 @@ use Bitrix\Main\Config\Option;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 use Bitrix\Main\SystemException;
+use Bitrix\Rag\Internal\Enum\SectionKind;
+use Bitrix\Rag\Internal\Repository\SourceRegistryRepository;
+use Bitrix\Rag\Internal\Repository\SourceSectionRepository;
+use Bitrix\Rag\Public\Dto\SectionRefDto;
 use Bitrix\Rag\Public\Service\FileKnowledgeBasePublicService;
+use Bitrix\Rag\Public\Service\KnowledgeBasePublicService;
+use Bitrix\Rag\Public\Service\SourceSyncPublicService;
 
 class RagService
 {
@@ -26,6 +32,18 @@ class RagService
 			&& Loader::includeModule(self::RAG_MODULE_ID)
 			&& class_exists('\Bitrix\Rag\Public\Service\KnowledgeBasePublicService')
 		;
+	}
+
+	public function isSourceSyncAvailable(): bool
+	{
+		return $this->isAvailable()
+			&& method_exists(SourceSyncPublicService::class, 'start')
+			&& class_exists(SectionRefDto::class)
+			&& enum_exists(SectionKind::class)
+			&& defined(SectionKind::class . '::Collection')
+			&& method_exists(KnowledgeBasePublicService::class, 'getBaseInfo')
+			&& method_exists(SourceRegistryRepository::class, 'findByKnowledgeBaseId')
+			&& method_exists(SourceSectionRepository::class, 'getEntityIdsByRegistrations');
 	}
 
 	public function createErrorModuleResult(): Result

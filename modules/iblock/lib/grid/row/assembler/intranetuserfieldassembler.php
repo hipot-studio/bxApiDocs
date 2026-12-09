@@ -28,7 +28,6 @@ final class IntranetUserFieldAssembler extends UserFieldAssembler
 		$userName = parent::loadUserName($userId);
 		if (!empty($userName))
 		{
-			$userName = htmlspecialcharsbx($userName);
 			$profilePath = htmlspecialcharsbx($this->getProfilePath($userId));
 
 			return "<a href=\"{$profilePath}\" target='_blank' bx-tooltip-user-id='{$userId}'>{$userName}</a>";

@@ -25,6 +25,9 @@ use Bitrix\Main\Web\Json;
  */
 class MarkupRepairNode implements IConnector
 {
+	public const PERSONAL_BILLING_FEATURE = 'bitrixgpt.chat.landing_site_text';
+	public const COMPANY_BILLING_FEATURE = 'ai.landing.landing_site_copilot_text';
+
 	public function request(Prompt $prompt): Main\Result
 	{
 		$result = new Main\Result();
@@ -50,14 +53,29 @@ class MarkupRepairNode implements IConnector
 
 		try
 		{
+			$node = MartaNodeDto::createWithJsonSchema(
+				RepairNodePrompt::NODE_NAME,
+				RepairNodePrompt::getSystemPrompt(),
+				(new PackageJsonSchema())->getSchema(),
+			);
+			$billingFeature = $markers['billingFeature'] ?? null;
+			if ($billingFeature !== null)
+			{
+				if (!$this->supportsBillingFeature())
+				{
+					return $result->addError(new Main\Error(
+						'The aiassistant module cannot preserve the requested markup repair billing feature.',
+						'AI_BILLING_UNAVAILABLE',
+					));
+				}
+
+				$node = $node->withBillingFeature($billingFeature);
+			}
+
 			$request = (new MartaRequestBuilder())
 				->setUserId($userId)
 				->setQuery(Json::encode($payload))
-				->setNode(MartaNodeDto::createWithJsonSchema(
-					RepairNodePrompt::NODE_NAME,
-					RepairNodePrompt::getSystemPrompt(),
-					(new PackageJsonSchema())->getSchema(),
-				))
+				->setNode($node)
 				->build()
 			;
 			/** @var MartaAiClient $client */
@@ -80,5 +98,10 @@ class MarkupRepairNode implements IConnector
 		$result->setData(['hash' => $uuid]);
 
 		return $result;
+	}
+
+	protected function supportsBillingFeature(): bool
+	{
+		return method_exists(MartaNodeDto::class, 'withBillingFeature');
 	}
 }

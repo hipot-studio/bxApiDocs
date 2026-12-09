@@ -73,7 +73,13 @@ class IpAddress
 	 */
 	public function isPrivate(): bool
 	{
-		return (filter_var($this->ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_IPV6 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false);
+		return (
+			filter_var(
+				$this->ip,
+				FILTER_VALIDATE_IP,
+				FILTER_FLAG_IPV4 | FILTER_FLAG_IPV6 | FILTER_FLAG_GLOBAL_RANGE
+			) === false
+		);
 	}
 
 	/**

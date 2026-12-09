@@ -5,14 +5,33 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Internal\Service\Template\Action\Add\Prepare;
 
 use Bitrix\Tasks\Replication\Template\Option\Options;
+use Bitrix\Tasks\Replication\Template\Option\StrictOptionsValidator;
 use Bitrix\Tasks\Util\Type;
+use Bitrix\Tasks\V2\Internal\Exception\Template\InvalidReplicationParamsException;
 
 class PrepareReplication implements PrepareFieldInterface
 {
+	public function __construct(
+		private readonly bool $validateReplicationParams = false,
+	)
+	{
+	}
+
 	public function __invoke(array $fields): array
 	{
 		if (empty($fields['REPLICATE_PARAMS']))
 		{
+			if (
+				$this->validateReplicationParams
+				&& ($fields['REPLICATE'] ?? false) === true
+				&& !(new StrictOptionsValidator(['operation' => 'template.add']))
+					->validate($fields['REPLICATE_PARAMS'] ?? [])
+					->isSuccess()
+			)
+			{
+				throw new InvalidReplicationParamsException();
+			}
+
 			unset($fields['REPLICATE_PARAMS']);
 
 			return $fields;
@@ -33,7 +52,17 @@ class PrepareReplication implements PrepareFieldInterface
 			$fields['REPLICATE_PARAMS']['DEADLINE_OFFSET'] = (int)$fields['DEADLINE_AFTER'];
 		}
 
-		$fields['REPLICATE_PARAMS'] = Options::validate($fields['REPLICATE_PARAMS']);
+		if (
+			$this->validateReplicationParams
+			&& !(new StrictOptionsValidator(['operation' => 'template.add']))
+				->validate($fields['REPLICATE_PARAMS'])
+				->isSuccess()
+		)
+		{
+			throw new InvalidReplicationParamsException();
+		}
+
+		$fields['REPLICATE_PARAMS'] = Options::normalize($fields['REPLICATE_PARAMS']);
 
 		if (!$isDeadlineAfterProvided && $hasDeadlineOffset)
 		{

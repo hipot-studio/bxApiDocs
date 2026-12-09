@@ -21,6 +21,11 @@ class Update extends Command
 	{
 		$result = new Result();
 
+		if($this->item->isChanged('STAGE_ID') && !$this->isTargetStageInType())
+		{
+			return $result->addError($this->getStageNotFoundError());
+		}
+
 		$userPermissions = Driver::getInstance()->getUserPermissions($this->userId);
 		if($this->item->isChanged('STAGE_ID'))
 		{
@@ -71,6 +76,11 @@ class Update extends Command
 	{
 		$result = new Result();
 
+		if($this->item->isChanged('STAGE_ID') && !$this->isTargetStageInType())
+		{
+			return $result->addError($this->getStageNotFoundError());
+		}
+
 		if($this->item->isChanged('STAGE_ID'))
 		{
 			$userPermissions = Driver::getInstance()->getUserPermissions($this->userId);
@@ -81,6 +91,21 @@ class Update extends Command
 		}
 
 		return $result;
+	}
+
+	protected function isTargetStageInType(): bool
+	{
+		if(!$this->item->isChanged('STAGE_ID'))
+		{
+			return true;
+		}
+
+		return $this->item->getType()->getStage((int)$this->item->getStageId()) !== null;
+	}
+
+	protected function getStageNotFoundError(): Error
+	{
+		return new Error(Loc::getMessage('RPA_COMMAND_UPDATE_ITEM_STAGE_NOT_FOUND'), static::ERROR_CODE_WRONG_STAGE);
 	}
 
 	protected function save(): Result

@@ -53,6 +53,7 @@ class File
 		$res = \CFile::GetList([], ['@ID' => implode(',', $fileIds)]);
 		while ($file = $res->Fetch())
 		{
+			$file['SRC'] = \CFile::GetFileSRC($file);
 			$fileInfo = \CFile::ResizeImageGet(
 				$file,
 				[

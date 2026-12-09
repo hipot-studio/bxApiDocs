@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Grid\AiAgents;
 
+use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureBranch;
+use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureDirectory;
+use Bitrix\Bizproc\Internal\Feature\AiAgent\TemplateDigestFlag;
 use Bitrix\Bizproc\Internal\Integration\Rag\DocumentFieldTypes\RagKnowledgeBaseType;
 use Bitrix\Bizproc\Internal\Integration\Rag\Dto\KnowledgeBaseFileStatusDtoCollection;
 use Bitrix\Bizproc\Internal\Integration\Rag\FileStatus;
@@ -11,17 +14,12 @@ use Bitrix\Bizproc\Internal\Integration\Rag\Result\KnowledgeBaseGetInfoResult;
 use Bitrix\Bizproc\Internal\Integration\Rag\Service\KnowledgeBaseFileCacheService;
 use Bitrix\Bizproc\Internal\Integration\Rag\Service\KnowledgeBaseFileService;
 use Bitrix\Bizproc\Internal\Integration\Rag\Service\KnowledgeBaseService;
+use Bitrix\Main\Config\Feature;
+use Bitrix\Main\DB\SqlException;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\FileTable;
 use Bitrix\Main\Engine\CurrentUser;
 use CBPHelper;
-
-use Bitrix\HumanResources\Enum\DepthLevel;
-use Bitrix\HumanResources\Enum\Direction;
-use Bitrix\HumanResources\Builder\Structure\Filter\Column\Node\NodeTypeFilter;
-use Bitrix\HumanResources\Builder\Structure\NodeDataBuilder;
-use Bitrix\HumanResources\Builder\Structure\Filter\NodeFilter;
-use Bitrix\HumanResources\Builder\Structure\Filter\Column\IdFilter;
 
 use Bitrix\Main\Loader;
 use Bitrix\Main\ORM\Query\Query;
@@ -32,17 +30,32 @@ use Bitrix\Main\Engine\Response\Converter;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateSection;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
+use Bitrix\Bizproc\Internal\AiAgent\Access\Dto\AccessState;
+use Bitrix\Bizproc\Internal\AiAgent\Access\Service\AgentAudienceService;
+use Bitrix\Bizproc\Internal\Container;
 use Bitrix\Bizproc\Internal\Grid\AiAgents\Filter\AiAgentsFilter;
 use Bitrix\Bizproc\Internal\Grid\AiAgents\Filter\AiAgentsFilterSettings;
+use Bitrix\Bizproc\Internal\Grid\AiAgents\Row\Action\ViewAction;
 use Bitrix\Bizproc\Internal\Grid\AiAgents\Service\TemplateBotUsageService;
 use Bitrix\Bizproc\Internal\Grid\AiAgents\Service\TemplateProjectUsageService;
 use Bitrix\Bizproc\Internal\Grid\AiAgents\Settings\AiAgentsSettings;
 use Bitrix\Bizproc\Internal\Grid\AiAgents\Visibility\HiddenAiAgentsRegistry;
+use Bitrix\Bizproc\Internal\Repository\AiAgent\AgentAccessRequestRepository;
+use Bitrix\Bizproc\Internal\Repository\AiAgent\AgentAccessRequestRepositoryInterface;
+use Bitrix\Bizproc\Internal\Repository\AiAgent\AgentMembershipRepository;
+use Bitrix\Bizproc\Internal\Repository\AiAgent\AgentMembershipRepositoryInterface;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\Query\LaunchedCopyQuery;
+use Bitrix\Bizproc\Internal\Service\AiAgentGrid\CopyLaunchAccessService;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Upgrade\UpgradeFeatureToggle;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Version\UpgradeAvailabilityService;
 use Bitrix\Bizproc\Internal\Service\SetupTemplate\SetupTemplateService;
+use Bitrix\Bizproc\Internal\Service\TemplateDigest\TemplateDigest;
+use Bitrix\Bizproc\Internal\Service\TemplateDigest\TemplateDigestParser;
+use Bitrix\Bizproc\Internal\Service\TemplateDigest\TemplateDigestProvider;
 use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\AiAgentProvider;
+use Bitrix\Bizproc\Public\Service\AiAgent\SystemTemplateViewService;
+use Bitrix\Bizproc\Public\Service\Analytics\EditorLink;
+use Bitrix\Bizproc\Public\Service\Analytics\EntryPoint;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateSectionTable;
@@ -56,6 +69,12 @@ class AiAgentsGridHelper
 {
 	private const GRID_ID = 'BIZPROC_AI_AGENTS_GRID';
 	private const DEFAULT_PAGE_SIZE = 20;
+	public const INITIAL_LAUNCH_STATE_ALLOWED = 'allowed';
+	public const INITIAL_LAUNCH_STATE_DENIED = 'denied';
+	public const INITIAL_LAUNCH_STATE_NONE = 'none';
+
+	/** How many users the page reads at a time: the list it builds is bounded by no maximum of its own. */
+	private const USER_READ_CHUNK_SIZE = 300;
 	private string $navParamName;
 	private ?AiAgentsGrid $grid = null;
 	private HiddenAiAgentsRegistry $hiddenAiAgents;
@@ -65,6 +84,13 @@ class AiAgentsGridHelper
 	private AiAgentProvider $aiAgentProvider;
 	private TemplateAccessService $templateAccessService;
 	private TemplateProjectUsageService $templateProjectUsageService;
+	private ?SystemTemplateViewService $systemTemplateViewService;
+	private StructureDirectory $structureDirectory;
+	private AgentAudienceService $agentAudienceService;
+	private AgentMembershipRepositoryInterface $agentMembershipRepository;
+	private AgentAccessRequestRepositoryInterface $agentAccessRequestRepository;
+	private CopyLaunchAccessService $copyLaunchAccessService;
+	private ?bool $isTemplateDigestEnabled = null;
 
 	public function __construct(
 		?HiddenAiAgentsRegistry $hiddenAiAgents = null,
@@ -74,6 +100,12 @@ class AiAgentsGridHelper
 		?AiAgentProvider $aiAgentProvider = null,
 		?TemplateAccessService $templateAccessService = null,
 		?TemplateProjectUsageService $templateProjectUsageService = null,
+		?SystemTemplateViewService $systemTemplateViewService = null,
+		?StructureDirectory $structureDirectory = null,
+		?AgentAudienceService $agentAudienceService = null,
+		?AgentMembershipRepositoryInterface $agentMembershipRepository = null,
+		?AgentAccessRequestRepositoryInterface $agentAccessRequestRepository = null,
+		?CopyLaunchAccessService $copyLaunchAccessService = null,
 	)
 	{
 		$this->navParamName = self::GRID_ID . '_nav';
@@ -86,6 +118,23 @@ class AiAgentsGridHelper
 		$this->aiAgentProvider = $aiAgentProvider ?? ServiceLocator::getInstance()->get(AiAgentProvider::class);
 		$this->templateAccessService = $templateAccessService ?? new TemplateAccessService();
 		$this->templateProjectUsageService = $templateProjectUsageService ?? new TemplateProjectUsageService();
+		$this->systemTemplateViewService = $systemTemplateViewService;
+		$this->structureDirectory = $structureDirectory ?? ServiceLocator::getInstance()->get(StructureDirectory::class);
+		$this->agentAudienceService = $agentAudienceService ?? new AgentAudienceService();
+		$this->agentMembershipRepository =
+			$agentMembershipRepository
+			?? Container::getAgentMembershipRepository()
+			?? new AgentMembershipRepository()
+		;
+		$this->agentAccessRequestRepository =
+			$agentAccessRequestRepository
+			?? Container::getAgentAccessRequestRepository()
+			?? new AgentAccessRequestRepository()
+		;
+		$this->copyLaunchAccessService =
+			$copyLaunchAccessService
+			?? ServiceLocator::getInstance()->get(CopyLaunchAccessService::class)
+		;
 
 		Loader::requireModule('humanresources');
 	}
@@ -173,6 +222,16 @@ class AiAgentsGridHelper
 		return new Uri("/bizprocdesigner/editor/");
 	}
 
+	/**
+	 * A link into the new editor from the section of agents.
+	 *
+	 * @param array<string, string|int> $params
+	 */
+	public function getBizprocDesignerUri(array $params = []): Uri
+	{
+		return new Uri(EditorLink::url(EntryPoint::Agents, $params));
+	}
+
 	public function prepareGridRowDataFromTemplateFields(array $templateFields): array
 	{
 		$result = [
@@ -224,7 +283,10 @@ class AiAgentsGridHelper
 	public function getRowFieldsByTemplateId(int $templateId): array
 	{
 		$query = $this->getAiAgentsTemplatesQuery();
-		$query->addSelect('TEMPLATE');
+		if (!$this->isTemplateDigestEnabled())
+		{
+			$query->addSelect('TEMPLATE');
+		}
 		$query->where('ID', $templateId);
 		$templateFields = $query->fetchAll();
 
@@ -295,6 +357,9 @@ class AiAgentsGridHelper
 			])
 		;
 
+		// a copy the setup wizard has not confirmed yet is not shown: not in the page, the counter or a single row
+		LaunchedCopyQuery::excludePendingLaunch($query);
+
 		$hiddenSystemCodes = $this->hiddenAiAgents->getHiddenSystemCodes();
 		if ($hiddenSystemCodes)
 		{
@@ -322,9 +387,12 @@ class AiAgentsGridHelper
 	private function getAiAgentsTemplates(int $limit, int $offset, array $filterData): array
 	{
 		$query = $this->getAiAgentsTemplatesQuery($limit, $offset);
-		// TEMPLATE body is needed to detect "chatbot setup" activities; it is added only to the
-		// page fetch (not to the shared query reused by the unbounded total-count calculator).
-		$query->addSelect('TEMPLATE');
+		// Without the prepared data the TEMPLATE body is needed to detect "chatbot setup" activities; it is
+		// added only to the page fetch (not to the shared query reused by the unbounded total-count calculator).
+		if (!$this->isTemplateDigestEnabled())
+		{
+			$query->addSelect('TEMPLATE');
+		}
 		$this->applyFilterToQuery($query, $filterData);
 		$templates = $query->fetchAll();
 
@@ -351,18 +419,41 @@ class AiAgentsGridHelper
 		$ragFileIds = [];
 		$templateIds = [];
 		$projectIdsByTemplate = [];
+		$audienceByTemplate = [];
+
+		$isUpgradeEnabled = UpgradeFeatureToggle::isEnabled();
+		$digests = $this->isTemplateDigestEnabled() ? $this->loadTemplateDigests($templates, $isUpgradeEnabled) : null;
 
 		foreach ($templates as $template)
 		{
 			$templateId = (int)$template['ID'];
 			$templateIds[] = $templateId;
+			if ($digests === null)
+			{
+				// The body and the constants of the copy answer whether it has an addressable audience, and the
+				// body is dropped from the rows further down the pass - so it is kept aside while it is here.
+				$audienceByTemplate[$templateId] = [
+					'TEMPLATE' => $template['TEMPLATE'] ?? [],
+					'CONSTANTS' => $template['CONSTANTS'] ?? [],
+				];
+				$extractedIds = $this->extractIdsFromConstants($template);
+			}
+			else
+			{
+				// The constants normalized by the setup of the body answer both the users and the audience.
+				$audienceByTemplate[$templateId] = $this->setupTemplateService->normalizeConstantsByActiveSetupIds(
+					($digests[$templateId] ?? TemplateDigest::empty())->activeSetupConstantIds,
+					(array)($template['CONSTANTS'] ?? []),
+				);
+				$extractedIds = $this->extractIdsFromConstants($template, $audienceByTemplate[$templateId]);
+			}
+
 			$launchedById = $this->getUserIdFromString($template['ACTIVATED_BY']);
 			if ($launchedById)
 			{
 				$allUserIds[] = $launchedById;
 			}
 
-			$extractedIds = $this->extractIdsFromConstants($template);
 			if ($extractedIds['projectIds'] !== [])
 			{
 				$projectIdsByTemplate[$templateId] = $extractedIds['projectIds'];
@@ -397,7 +488,39 @@ class AiAgentsGridHelper
 			$allUserIds = [...$allUserIds, ...$userIds];
 		}
 
-		$templateBotIdMap = $this->templateBotUsageService->getBotIdsByTemplate($templateIds, $templates);
+		// Members join the values of the constants instead of replacing them: the composition is the source
+		// of truth of the feature, and a member whose value has not reached the audience yet still uses the
+		// agent. One query for the whole page, as the state of the row below.
+		$memberIdsByTemplate = $this->agentMembershipRepository->getMemberIdsByTemplates($templateIds);
+		$reader = $this->describeReader();
+		foreach ($memberIdsByTemplate as $templateId => $userIds)
+		{
+			if (!isset($idMapByTemplate[$templateId]))
+			{
+				continue;
+			}
+
+			$visibleIds = $this->filterVisibleMemberIds(
+				$userIds,
+				(int)($idMapByTemplate[$templateId]['launchedById'] ?? 0),
+				$reader,
+			);
+			if ($visibleIds === [])
+			{
+				continue;
+			}
+
+			$idMapByTemplate[$templateId]['usedByUserIds'] = array_values(array_unique([
+				...$idMapByTemplate[$templateId]['usedByUserIds'],
+				...$visibleIds,
+			]));
+			$allUserIds = [...$allUserIds, ...$visibleIds];
+		}
+
+		$templateBotIdMap = $digests === null
+			? $this->templateBotUsageService->getBotIdsByTemplate($templateIds, $templates)
+			: $this->templateBotUsageService->getBotIdsByTemplateDigests($templateIds, $templates, $digests)
+		;
 
 		$allBotIds = array_merge(...array_values($templateBotIdMap));
 		$allUserIds = [...$allUserIds, ...$allBotIds];
@@ -434,8 +557,315 @@ class AiAgentsGridHelper
 
 		$this->warmupTemplateEditRights($templateIds);
 		$this->warmupTransferRights($templateIds);
+		$this->warmupViewRights($templateIds);
 
-		return $this->attachVersionAvailabilityToTemplates($enriched);
+		return $this->attachVersionAvailabilityToTemplates(
+			$this->attachCopyActionRightsToTemplates(
+				$this->attachInitialLaunchRightsToTemplates(
+					$this->attachMembershipStateToTemplates(
+						$enriched,
+						$audienceByTemplate,
+						$digests !== null,
+						$memberIdsByTemplate,
+					),
+				),
+			),
+			$digests !== null && $isUpgradeEnabled,
+		);
+	}
+
+	private function attachInitialLaunchRightsToTemplates(array $templates): array
+	{
+		$originalIds = [];
+		foreach ($templates as $template)
+		{
+			$templateId = (int)($template['ID'] ?? 0);
+			if ($templateId > 0 && ($template['ACTIVATED_AT'] ?? null) === null)
+			{
+				$originalIds[$templateId] = $templateId;
+			}
+		}
+
+		$rights = $this->templateAccessService->canLaunchAiAgentBatch($this->selectAiAgentOriginalIds($originalIds));
+		foreach ($templates as &$template)
+		{
+			$templateId = (int)($template['ID'] ?? 0);
+			$state = self::INITIAL_LAUNCH_STATE_NONE;
+			if (($template['ACTIVATED_AT'] ?? null) === null && array_key_exists($templateId, $rights))
+			{
+				$state = $rights[$templateId] ? self::INITIAL_LAUNCH_STATE_ALLOWED : self::INITIAL_LAUNCH_STATE_DENIED;
+			}
+			$template['INITIAL_LAUNCH_STATE'] = $state;
+			$template['CAN_LAUNCH_INITIAL'] = $state === self::INITIAL_LAUNCH_STATE_ALLOWED;
+		}
+		unset($template);
+
+		return $templates;
+	}
+
+	private function attachCopyActionRightsToTemplates(array $templates): array
+	{
+		$copyIds = [];
+		$deletableIds = [];
+		foreach ($templates as $template)
+		{
+			$templateId = (int)($template['ID'] ?? 0);
+			if ($templateId <= 0 || !empty($template['SYSTEM_CODE']))
+			{
+				continue;
+			}
+
+			$deletableIds[$templateId] = $templateId;
+			if (($template['ACTIVATED_AT'] ?? null) !== null)
+			{
+				$copyIds[$templateId] = $templateId;
+			}
+		}
+
+		$restartRights = $this->copyLaunchAccessService->canRestartBatch(array_values($copyIds));
+		$deleteRights = $this->templateAccessService->canDeleteBatch(array_values($deletableIds));
+
+		foreach ($templates as &$template)
+		{
+			$templateId = (int)($template['ID'] ?? 0);
+			$template['CAN_RESTART'] = $restartRights[$templateId] ?? false;
+			$template['CAN_DELETE'] = $deleteRights[$templateId] ?? false;
+		}
+		unset($template);
+
+		return $templates;
+	}
+
+	private function selectAiAgentOriginalIds(array $templateIds): array
+	{
+		if (!$templateIds)
+		{
+			return [];
+		}
+
+		$query = WorkflowTemplateTable::query()
+			->setSelect(['ID'])
+			->whereIn('ID', array_values($templateIds))
+		;
+		LaunchedCopyQuery::applyAiAgentOriginal($query, $this->hiddenAiAgents->getHiddenSystemCodes());
+		$originalIds = array_flip(array_map(intval(...), array_column($query->fetchAll(), 'ID')));
+
+		return array_values(array_intersect_key($templateIds, $originalIds));
+	}
+
+	/**
+	 * One read of the prepared data for a hit: the rows of the page and, with the upgrade toggle on, the
+	 * references of their origin codes, whose revisions the version cell compares. A row that brings its body
+	 * along (the copy response) is parsed in memory and not asked of the database.
+	 *
+	 * @return array<int, TemplateDigest> templateId => digest of its body
+	 */
+	private function loadTemplateDigests(array $templates, bool $isUpgradeEnabled): array
+	{
+		$digests = [];
+		$modifiedById = [];
+		foreach ($templates as $template)
+		{
+			$templateId = (int)($template['ID'] ?? 0);
+			$digest = is_array($template['TEMPLATE'] ?? null) ? $this->parseTemplateBody($template['TEMPLATE']) : null;
+			if ($digest !== null)
+			{
+				$digests[$templateId] = $digest;
+			}
+			elseif ($templateId > 0)
+			{
+				$modifiedById[$templateId] = $template['MODIFIED'] ?? null;
+			}
+		}
+
+		if ($isUpgradeEnabled)
+		{
+			$this->upgradeAvailabilityService->preloadOriginSettings($templates);
+			$modifiedById += array_diff_key($this->upgradeAvailabilityService->preloadReferenceRows(), $digests);
+		}
+
+		if ($modifiedById !== [])
+		{
+			$provider = ServiceLocator::getInstance()->get(TemplateDigestProvider::class);
+			$digests += $provider->getByTemplates($modifiedById);
+		}
+
+		if ($isUpgradeEnabled)
+		{
+			$this->upgradeAvailabilityService->seedRevisions(array_map(
+				static fn(TemplateDigest $digest): ?string => $digest->revision,
+				$digests,
+			));
+		}
+
+		return $digests;
+	}
+
+	/**
+	 * A body that cannot be parsed in memory leaves the row to the provider, like a row without a body.
+	 */
+	private function parseTemplateBody(array $body): ?TemplateDigest
+	{
+		try
+		{
+			return ServiceLocator::getInstance()->get(TemplateDigestParser::class)->parse($body);
+		}
+		catch (SqlException $exception)
+		{
+			throw $exception;
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+	}
+
+	/**
+	 * The rollback flag of the prepared data is read once for the hit, so the page never mixes both paths.
+	 */
+	private function isTemplateDigestEnabled(): bool
+	{
+		return $this->isTemplateDigestEnabled ??= Feature::isEnabled(TemplateDigestFlag::class);
+	}
+
+	/**
+	 * Who is looking at the page, asked once for the whole pass: the answer costs the groups of the user
+	 * and the portal-administrator check, and the filter of the composition needs it for every row.
+	 *
+	 * @return array{id: int, isAdmin: bool}
+	 */
+	private function describeReader(): array
+	{
+		$currentUser = new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser);
+
+		return ['id' => (int)$currentUser->getId(), 'isAdmin' => (bool)$currentUser->isAdmin()];
+	}
+
+	/**
+	 * The members of the copy the reader is allowed to see in the column of users. The same invariant the
+	 * composition of the wizard stands on - listAction() of the membership controller - whoever disposes of
+	 * the copy sees the whole composition, and everybody else sees himself alone.
+	 *
+	 * The row is not asked for a right of its own: disposal of a launched copy is the owner and the
+	 * administrator, both already answered by the page, so the filter costs no query.
+	 *
+	 * @param list<int> $memberIds
+	 * @param array{id: int, isAdmin: bool} $reader
+	 * @return list<int>
+	 */
+	private function filterVisibleMemberIds(array $memberIds, int $ownerId, array $reader): array
+	{
+		if ($reader['isAdmin'] || ($ownerId > 0 && $ownerId === $reader['id']))
+		{
+			return array_values($memberIds);
+		}
+
+		return in_array($reader['id'], $memberIds, true) ? [$reader['id']] : [];
+	}
+
+	/**
+	 * Writes the state of access into every row of the page in one batch pass, beside
+	 * {@see self::attachVersionAvailabilityToTemplates()} and for the same reason: the cell of the column
+	 * and the action of the row read the answer, and neither may ask a query of its own.
+	 *
+	 * Three sources answer for the whole page: the audience of the copy, the composition and the requests
+	 * of the current user. The first two arrive from the pass of the page - the audience is read from the
+	 * bodies it kept or from the constants it has normalized by the prepared data, and the composition from
+	 * the query it has already made for the column of users - so this pass itself asks one query, the one for
+	 * the requests.
+	 *
+	 * @param array<int, array> $audienceByTemplate templateId => {TEMPLATE, CONSTANTS} or normalized constants
+	 * @param array<int, list<int>> $memberIdsByTemplate
+	 */
+	private function attachMembershipStateToTemplates(
+		array $templates,
+		array $audienceByTemplate,
+		bool $isAudienceNormalized,
+		array $memberIdsByTemplate,
+	): array
+	{
+		$currentUser = new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser);
+		$currentUserId = (int)$currentUser->getId();
+
+		$foreignAudience = [];
+		foreach ($templates as $template)
+		{
+			$templateId = (int)($template['ID'] ?? 0);
+			if ($templateId <= 0 || !$this->isForeignLaunchedCopy($template, $currentUserId))
+			{
+				continue;
+			}
+
+			$foreignAudience[$templateId] = $audienceByTemplate[$templateId] ?? [];
+		}
+
+		$acceptsMembers = $isAudienceNormalized
+			? $this->agentAudienceService->acceptsMembersByNormalizedConstants($foreignAudience)
+			: $this->agentAudienceService->acceptsMembersByRows($foreignAudience)
+		;
+		$addressableIds = array_keys(array_filter($acceptsMembers));
+
+		// A page of own copies asks nothing: the repository answers an empty list of ids without a query.
+		$requestsByTemplate = $this->agentAccessRequestRepository->listByUserAndTemplates(
+			$currentUserId,
+			$addressableIds,
+		);
+
+		foreach ($templates as &$template)
+		{
+			$templateId = (int)($template['ID'] ?? 0);
+			$template['ACCESS_STATE'] = $this->resolveAccessState(
+				isset($foreignAudience[$templateId]),
+				$acceptsMembers[$templateId] ?? false,
+				in_array($currentUserId, $memberIdsByTemplate[$templateId] ?? [], true),
+				$requestsByTemplate[$templateId] ?? null,
+			);
+		}
+		unset($template);
+
+		return $templates;
+	}
+
+	/**
+	 * The two conditions arrive apart on purpose: a member keeps his state - and with it his leave - at an
+	 * agent whose audience is gone, while a stranger at the same agent gets no state at all.
+	 *
+	 * @param array{STATUS: string}|null $request
+	 */
+	private function resolveAccessState(
+		bool $isForeignLaunchedCopy,
+		bool $hasAudience,
+		bool $isMember,
+		?array $request,
+	): string
+	{
+		return AccessState::resolve(
+			$isForeignLaunchedCopy,
+			$hasAudience,
+			$isMember,
+			$request['STATUS'] ?? null,
+		)->value;
+	}
+
+	/**
+	 * A row somebody else is using the agent of: a started launched copy (TYPE=Nodes is the whole list,
+	 * SYSTEM_CODE IS NULL and ACTIVATED_AT set) owned by another employee. Everything else carries no state
+	 * to ask about - an own copy included, because its owner uses the agent by owning it.
+	 *
+	 * The definition is the one of {@see LaunchedCopyQuery::applyActive()}, which the service behind the
+	 * request asks the database for. Its third condition, ACTIVE = 'Y', separates copies from system rows
+	 * and is already answered by SYSTEM_CODE here: no path of the product switches a copy off.
+	 */
+	private function isForeignLaunchedCopy(array $template, int $currentUserId): bool
+	{
+		if (!empty($template['SYSTEM_CODE']) || empty($template['ACTIVATED_AT']))
+		{
+			return false;
+		}
+
+		$ownerId = $this->getUserIdFromString($template['ACTIVATED_BY'] ?? null);
+
+		return $ownerId !== null && $ownerId > 0 && $ownerId !== $currentUserId;
 	}
 
 	/**
@@ -468,18 +898,39 @@ class AiAgentsGridHelper
 	}
 
 	/**
-	 * Enriches launched copies with the DTO-01 fields the version cell and the upgrade action read
-	 * off the row: hasNewVersion, isCustomized, isComparable, hasSystemOrigin, currentVersionLabel,
-	 * newVersionLabel.
+	 * Warms the view item of every row at once, the same way as the transfer right above.
 	 *
-	 * Both readers of those fields are closed by the same flag, so a disabled feature skips the
+	 * @param list<int> $templateIds
+	 */
+	private function warmupViewRights(array $templateIds): void
+	{
+		if (!ViewAction::isBpEditorOpen())
+		{
+			return;
+		}
+
+		// The very instance the view item asks, so the warmup reaches it.
+		$this->systemTemplateViewService ??= ServiceLocator::getInstance()->get(SystemTemplateViewService::class);
+		$currentUser = new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser);
+
+		$this->systemTemplateViewService->warmupViewRights($templateIds, (int)$currentUser->getId());
+	}
+
+	/**
+	 * Enriches launched copies with the DTO-01 fields the version cell reads off the row -
+	 * hasNewVersion, isCustomized, isComparable, hasSystemOrigin, currentVersionLabel,
+	 * newVersionLabel - plus canUpgrade, the predicate that makes the version status clickable.
+	 *
+	 * Every reader of those fields is closed by the same flag, so a disabled feature skips the
 	 * whole enrichment here rather than at the call sites: the decision stays in one place, and a
-	 * future caller cannot walk around it. Every reader takes the fields as optional.
+	 * future caller cannot walk around it. Every reader takes the fields as optional, so a row
+	 * left without canUpgrade is not clickable - which is exactly the answer for a disabled feature.
 	 *
 	 * @param array $templates
+	 * @param bool $isPreloaded The pass of the prepared data has already preloaded the settings and references.
 	 * @return array
 	 */
-	private function attachVersionAvailabilityToTemplates(array $templates): array
+	private function attachVersionAvailabilityToTemplates(array $templates, bool $isPreloaded = false): array
 	{
 		if (!UpgradeFeatureToggle::isEnabled())
 		{
@@ -489,11 +940,21 @@ class AiAgentsGridHelper
 		// Batch-load ORIGIN_SYSTEM_CODE/VERSION for the whole page in a single query up front, so
 		// the per-row getAvailabilityForRow() below reads them from the service cache instead of
 		// issuing two settings lookups per launched copy (grid hot-path N+1, NFR P95).
-		$this->upgradeAvailabilityService->preloadOriginSettings($templates);
+		if (!$isPreloaded)
+		{
+			$this->upgradeAvailabilityService->preloadOriginSettings($templates);
+		}
+
+		// The upgrade is admin-only and the controller enforces the same guard; the answer holds for
+		// the whole page, so the rights are read once here and not per row or per cell.
+		$isCurrentUserAdmin = (new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser))->isAdmin();
 
 		foreach ($templates as &$template)
 		{
 			$template += $this->upgradeAvailabilityService->getAvailabilityForRow($template)->toArray();
+
+			// DTO-10: whether a new version exists is not part of the predicate - the cell state says it.
+			$template['canUpgrade'] = $isCurrentUserAdmin && empty($template['SYSTEM_CODE']);
 		}
 		unset($template);
 
@@ -504,6 +965,8 @@ class AiAgentsGridHelper
 	 * Extracts user, department and project IDs from a template's constants.
 	 *
 	 * @param array $template A single template data array.
+	 * @param array|null $normalizedConstants Constants already normalized by the setup of the body; null - the
+	 *   constants are normalized by the TEMPLATE body of the row.
 	 * @return array{
 	 *     userIds: list<int>,
 	 *     departmentIds: list<int>,
@@ -511,7 +974,7 @@ class AiAgentsGridHelper
 	 *     projectIds: list<int>
 	 * }
 	 */
-	private function extractIdsFromConstants(array $template): array
+	private function extractIdsFromConstants(array $template, ?array $normalizedConstants = null): array
 	{
 		if (!is_null($template['SYSTEM_CODE']) || empty($template['CONSTANTS']))
 		{
@@ -530,7 +993,7 @@ class AiAgentsGridHelper
 
 		$documentType = $this->getTemplateDocumentType($template);
 
-		$constants = $this->setupTemplateService->normalizeConstantsByTemplate(
+		$constants = $normalizedConstants ?? $this->setupTemplateService->normalizeConstantsByTemplate(
 			is_array($template['TEMPLATE'] ?? null) ? $template['TEMPLATE'] : [],
 			(array)($template['CONSTANTS'] ?? []),
 		);
@@ -685,22 +1148,27 @@ class AiAgentsGridHelper
 			return [];
 		}
 
-		$usersList = UserTable::query()
-			->setSelect([
-				'ID',
-				'PERSONAL_PHOTO',
-				'NAME',
-				'SECOND_NAME',
-				'LAST_NAME',
-			])
-			->whereIn('ID', $userIds)
-			->fetchAll()
-		;
-
+		// The list joins the values of the constants, the owners and the compositions of the whole page, and
+		// no maximum bounds what it adds up to, so it is read in portions instead of one IN of any length.
 		$userMap = [];
-		foreach ($usersList as $user)
+		foreach (array_chunk($userIds, self::USER_READ_CHUNK_SIZE) as $chunk)
 		{
-			$userMap[$user['ID']] = $user;
+			$usersList = UserTable::query()
+				->setSelect([
+					'ID',
+					'PERSONAL_PHOTO',
+					'NAME',
+					'SECOND_NAME',
+					'LAST_NAME',
+				])
+				->whereIn('ID', $chunk)
+				->fetchAll()
+			;
+
+			foreach ($usersList as $user)
+			{
+				$userMap[$user['ID']] = $user;
+			}
 		}
 
 		return $userMap;
@@ -714,32 +1182,7 @@ class AiAgentsGridHelper
 	 */
 	private function fetchDepartmentsByIds(array $departmentIds): array
 	{
-		if (empty($departmentIds))
-		{
-			return [];
-		}
-
-		$departmentCollection = NodeDataBuilder::createWithFilter(
-			new NodeFilter(
-				idFilter: IdFilter::fromIds($departmentIds),
-				entityTypeFilter: NodeTypeFilter::createForDepartment(),
-				direction: Direction::ROOT,
-				depthLevel: DepthLevel::NONE,
-			),
-		)
-			->getAll()
-		;
-
-		/**
-		 * @var $departmentNameByIdMap array<int, string>
-		 */
-		$departmentNameByIdMap = [];
-		foreach ($departmentCollection as $department)
-		{
-			$departmentNameByIdMap[$department->id] = $department->name;
-		}
-
-		return $departmentNameByIdMap;
+		return $this->structureDirectory->getNodeNames($departmentIds, StructureBranch::Department);
 	}
 
 	/**
@@ -750,49 +1193,7 @@ class AiAgentsGridHelper
 	 */
 	private function fetchChildDepartmentMap(array $parentDepartmentIds): array
 	{
-		/**
-		 * @var $childDepartmentIdsByIdMap array<int, list<int>>
-		 */
-		$childDepartmentIdsByIdMap = [];
-		foreach ($parentDepartmentIds as $id)
-		{
-			$childDepartmentCollection = NodeDataBuilder::createWithFilter(
-				new NodeFilter(
-					idFilter: IdFilter::fromId($id),
-					entityTypeFilter: NodeTypeFilter::createForDepartment(),
-					direction: Direction::CHILD,
-					depthLevel: DepthLevel::FULL,
-				),
-			)
-				->getAll()
-			;
-
-			if (!$childDepartmentCollection->empty())
-			{
-				if (empty($childDepartmentIdsByIdMap[$id] ?? null))
-				{
-					$childDepartmentIdsByIdMap[$id] = [];
-				}
-
-				foreach ($childDepartmentCollection as $childDepartment)
-				{
-					$departmentId = filter_var($childDepartment->id, FILTER_VALIDATE_INT, [
-						'options' => [
-							'min_range' => 0,
-						],
-					]);
-
-					if (!$departmentId)
-					{
-						continue;
-					}
-
-					$childDepartmentIdsByIdMap[$id][] = $departmentId;
-				}
-			}
-		}
-
-		return $childDepartmentIdsByIdMap;
+		return $this->structureDirectory->getDescendantNodeIds($parentDepartmentIds, StructureBranch::Department);
 	}
 
 	/**
@@ -917,6 +1318,8 @@ class AiAgentsGridHelper
 		}
 
 		$cache = ServiceLocator::getInstance()->get(KnowledgeBaseFileCacheService::class);
+		$user = new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser);
+		$knowledgeBaseService = ServiceLocator::getInstance()->get(KnowledgeBaseService::class);
 		foreach ((array)$template['CONSTANTS'] as $constantInfo)
 		{
 			if (
@@ -929,6 +1332,17 @@ class AiAgentsGridHelper
 
 			foreach ((array)($constantInfo['Default'] ?? []) as $value)
 			{
+				$result = $knowledgeBaseService->getInfoForUser(
+					(string)$value,
+					(int)$template['ID'],
+					$user->getId(),
+					$user->isAdmin(),
+				);
+				if (!$result instanceof KnowledgeBaseGetInfoResult)
+				{
+					continue;
+				}
+
 				if ($cacheItem = $cache->getCacheInfoUploadFiles($value))
 				{
 					if ($cacheItem->getStatus() == FileStatus::Success)
@@ -937,16 +1351,6 @@ class AiAgentsGridHelper
 					}
 
 					return $cacheItem;
-				}
-
-				$result = ServiceLocator::getInstance()
-					->get(KnowledgeBaseService::class)
-					->getInfo($value)
-				;
-
-				if (!$result instanceof KnowledgeBaseGetInfoResult)
-				{
-					continue;
 				}
 
 				$info = ServiceLocator::getInstance()

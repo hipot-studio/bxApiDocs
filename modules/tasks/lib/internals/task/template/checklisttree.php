@@ -67,6 +67,21 @@ class CheckListTreeTable extends DataManager
 	public static function deleteByCheckListsIds($ids)
 	{
 		global $DB;
+		if (!is_string($ids) || preg_match('/^\(([1-9][0-9]*(?:,[1-9][0-9]*)*)\)$/D', $ids) !== 1)
+		{
+			throw new \InvalidArgumentException('Invalid checklist IDs');
+		}
+		$integerIds = [];
+		foreach (explode(',', substr($ids, 1, -1)) as $id)
+		{
+			$integerId = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+			if ($integerId === false)
+			{
+				throw new \InvalidArgumentException('Invalid checklist IDs');
+			}
+			$integerIds[] = $integerId;
+		}
+		$ids = '(' . implode(',', $integerIds) . ')';
 
 		$tableName = static::getTableName();
 

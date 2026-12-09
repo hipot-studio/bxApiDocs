@@ -231,7 +231,7 @@ class CCloudStorageService_RackSpaceCloudFiles extends CCloudStorageService_Open
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed $arFile
 	 * @param bool $encoded
 	 * @return string

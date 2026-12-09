@@ -13,6 +13,7 @@ final class ElapsedTimeModel implements AccessibleItem
 {
 	private int $id = 0;
 	private ?int $userId = null;
+	private ?int $taskId = null;
 
 	public static function createFromArray(array|Arrayable $data): self
 	{
@@ -53,6 +54,13 @@ final class ElapsedTimeModel implements AccessibleItem
 		$this->userId ??= (int)$this->getObject()?->getUserId();
 
 		return $this->userId;
+	}
+
+	public function getTaskId(): int
+	{
+		$this->taskId ??= (int)$this->getObject()?->getTaskId();
+
+		return $this->taskId;
 	}
 
 	private function getObject(): ?ElapsedTimeObject

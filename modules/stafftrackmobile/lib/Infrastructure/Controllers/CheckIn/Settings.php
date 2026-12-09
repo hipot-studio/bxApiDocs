@@ -128,10 +128,11 @@ final class Settings extends Base
 	}
 
 	/**
-	 * stafftrack and stafftrackmobile are updated independently, and the popup state is what the client
-	 * picks the generation of the check-in by: an error there hands the session over to v2, which then
-	 * reads auto check-ins as disabled for the whole portal. So a stafftrack build without the decision
-	 * is read as one with no limit, the same way the client reads a server that does not send the key.
+	 * stafftrack and stafftrackmobile are updated independently, and the popup state is what the background
+	 * of the check-in on the device starts by: an error there leaves it without the state, and without the
+	 * state it starts nothing - no auto check-in, no onboarding, no popup - and keeps asking. So a stafftrack
+	 * build without the decision is read as one with no limit, the same way the client reads a server that
+	 * does not send the key.
 	 */
 	private function isPostponementLimitReached(int $userId): bool
 	{

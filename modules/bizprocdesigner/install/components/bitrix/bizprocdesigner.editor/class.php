@@ -15,6 +15,9 @@ use Bitrix\Bizproc\Api;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Internal\Service\Feature\BpDesignerFeature;
 use Bitrix\Bizproc\Public\Service\AiAgent\SystemTemplateViewService;
+use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
+use Bitrix\Bizproc\Public\Service\Analytics\Dictionary;
+use Bitrix\Bizproc\Public\Service\Analytics\EntryPoint;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 
 use Bitrix\Main\DI\ServiceLocator;
@@ -64,6 +67,10 @@ class BizprocdesignerEditorComponent extends \CBitrixComponent implements Errora
 	 */
 	public function onPrepareComponentParams($params): array
 	{
+		// Read before the default type and the row of the template fill the document in: only a document the page
+		// was given makes the opening one from a document.
+		$hasDocumentParams = isset($params['MODULE_ID'], $params['ENTITY'], $params['DOCUMENT_TYPE']);
+
 		$params['SET_TITLE'] = (($params['SET_TITLE'] ?? '') !== 'N');
 		$params['BACK_URL'] = (
 			!empty($_REQUEST['back_url'])
@@ -81,7 +88,13 @@ class BizprocdesignerEditorComponent extends \CBitrixComponent implements Errora
 		// Only the exact value opens the view: anything else is the editor as it always was.
 		$params['MODE'] = ($_REQUEST['mode'] ?? null) === self::MODE_VIEW ? self::MODE_VIEW : self::MODE_EDIT;
 
-		if (!isset($params['MODULE_ID'], $params['ENTITY'], $params['DOCUMENT_TYPE']))
+		$params['ENTRY_POINT'] = EntryPoint::resolve(
+			$_REQUEST['from'] ?? null,
+			$hasDocumentParams,
+			$params['NOTE_ID'] !== null,
+		)->value;
+
+		if (!$hasDocumentParams)
 		{
 			[
 				$params['MODULE_ID'],
@@ -200,6 +213,15 @@ class BizprocdesignerEditorComponent extends \CBitrixComponent implements Errora
 		// The view opens no discussions.
 		$this->arResult['noteId'] = $isViewMode ? null : ($this->arParams['NOTE_ID'] ?? null);
 
+		AnalyticsReporter::get()->editorOpened(
+			true,
+			self::openingMode($isViewMode, $templateId),
+			EntryPoint::tryFrom((string)($this->arParams['ENTRY_POINT'] ?? '')) ?? EntryPoint::Direct,
+			$templateId,
+			$this->arResult['startTrigger'] ?? null,
+			$currentUserId,
+		);
+
 		$this->includeComponentTemplate();
 	}
 
@@ -271,5 +293,15 @@ class BizprocdesignerEditorComponent extends \CBitrixComponent implements Errora
 	private function fillStartTrigger(?string $startTrigger): void
 	{
 		$this->arResult['startTrigger'] = StartTrigger::tryFrom($startTrigger)?->value;
+	}
+
+	private static function openingMode(bool $isViewMode, int $templateId): string
+	{
+		if ($isViewMode)
+		{
+			return Dictionary::TYPE_VIEW;
+		}
+
+		return $templateId > 0 ? Dictionary::TYPE_EDIT : Dictionary::TYPE_CREATE;
 	}
 }

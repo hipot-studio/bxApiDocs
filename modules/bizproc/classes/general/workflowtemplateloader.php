@@ -1,6 +1,10 @@
 <?php
 
 use Bitrix\Bizproc\BaseType\ValueRule;
+use Bitrix\Bizproc\Internal\Entity\Workflow\TemplateContext;
+use Bitrix\Bizproc\Internal\Model\AiAgent\AgentAccessRequestTable;
+use Bitrix\Bizproc\Internal\Model\AiAgent\AgentMemberTable;
+use Bitrix\Bizproc\Storage\Entity\ActivityStorageTable;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowDurationStatTable;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
 use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\PilotVersionRepository;
@@ -10,12 +14,19 @@ use Bitrix\Bizproc\Internal\Service\Pilot\PilotPresence;
 use Bitrix\Bizproc\Internal\Service\Pilot\RestrictedTemplateArea;
 use Bitrix\Bizproc\Internal\Service\Pilot\SettingsFreezeGate;
 use Bitrix\Bizproc\Internal\Service\ProcessData\ProcessDataPublicationValidator;
+use Bitrix\Bizproc\Internal\Service\LastValues\LoadedTemplateContext;
 use Bitrix\Bizproc\Internal\Service\Template\FirstPublicationWriter;
+use Bitrix\Bizproc\Internal\Service\Template\PublicationKind;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\AutoExecuteFilter;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\NonTransferablePropertyStripper;
 use Bitrix\Bizproc\Public\ProcessData\Service\ProcessDataMechanicsResolver;
+use Bitrix\Bizproc\Public\Activity\BaseComplexActivity;
 use Bitrix\Bizproc\Public\Provider\PilotVisibilityProvider;
+use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
+use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTriggerTable;
+use Bitrix\Bizproc\Api\Enum\Template\CreationMethod;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Workflow\Template\WorkflowTemplateSettingsTable;
 use Bitrix\Main\Engine\CurrentUser;
@@ -44,6 +55,9 @@ class CBPWorkflowTemplateLoader
 	public const MAX_PARAMETERS_LENGTH = 65535;
 	public const MAX_VARIABLES_LENGTH = 65535;
 	public const MAX_CONSTANTS_LENGTH = 16777215;
+
+	/** The characters a setting name of a template may be spelled with {@see self::isWritableSettingName()}. */
+	private const SETTING_NAME_CHARS = '/^[A-Za-z0-9_.\-]+$/D';
 
 	private function __construct()
 	{
@@ -107,6 +121,7 @@ class CBPWorkflowTemplateLoader
 		&$activityNames = null,
 		$isBranchActive = true,
 		?array $documentType = null,
+		?\Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockValueService $templateBlockValues = null,
 	)
 	{
 		if ($activityNames === null)
@@ -133,7 +148,8 @@ class CBPWorkflowTemplateLoader
 			$errors = array_merge($errors, CBPActivity::callStaticMethod(
 				$arActivity['Type'],
 				'ValidateProperties',
-				[$arActivity['Properties'], $user]
+				($arActivity['Type'] === 'NodeSubWorkflowActivity'
+					? [$arActivity['Properties'], $user, $templateBlockValues] : [$arActivity['Properties'], $user])
 			));
 		}
 
@@ -148,7 +164,16 @@ class CBPWorkflowTemplateLoader
 
 		foreach ($errors as $i => $e)
 		{
-			$errors[$i]['message'] = $pref . $e['message'];
+			if (($e['completeMessage'] ?? false) === true)
+			{
+				$errors[$i]['messageWithoutPrefix'] = $e['messageWithoutPrefix'] ?? $e['message'];
+				unset($errors[$i]['completeMessage']);
+			}
+			else
+			{
+				$errors[$i]['messageWithoutPrefix'] = $e['message'];
+				$errors[$i]['message'] = $pref . $e['message'];
+			}
 			$errors[$i]['activityName'] = $arActivity['Name'];
 		}
 
@@ -168,15 +193,22 @@ class CBPWorkflowTemplateLoader
 					// ({@see \Bitrix\Bizproc\Internal\Service\Activity\ChildValidationContext}).
 					$childErrors = ChildValidationContext::withDocumentType(
 						$activityDocumentType,
-						static fn() => CBPActivity::callStaticMethod(
-							$arActivity['Type'],
-							'ValidateChild',
-							[$arChildActivity['Type'], $bFirst, $arChildActivity]
-						),
+						static fn() => [
+							...CBPActivity::callStaticMethod(
+								$arActivity['Type'],
+								'ValidateChild',
+								[$arChildActivity['Type'], $bFirst, $arChildActivity]
+							),
+							...BaseComplexActivity::validateLoopChildrenOfNode(
+								(string)$arActivity['Type'],
+								$arChildActivity,
+							),
+						],
 					);
 
 					foreach ($childErrors as $i => $e)
 					{
+						$childErrors[$i]['messageWithoutPrefix'] = $e['message'];
 						$childErrors[$i]['message'] = $pref . $e['message'];
 						$childErrors[$i]['activityName'] = $arActivity['Name'];
 					}
@@ -195,6 +227,7 @@ class CBPWorkflowTemplateLoader
 					$activityNames,
 					($isBranchActive && (!isset($arChildActivity['Activated']) || $arChildActivity['Activated'] !== 'N')),
 					$documentType,
+					$templateBlockValues,
 				);
 				if ($validateErrors)
 				{
@@ -269,6 +302,14 @@ class CBPWorkflowTemplateLoader
 		;
 	}
 
+	public function validateFieldsForPublication(array $fields, int $templateId, CBPWorkflowTemplateUser $actor): void
+	{
+		$fieldsToValidate = $fields;
+		$fieldsToValidate['MODIFIER_USER'] = $actor;
+
+		$this->parseFields($fieldsToValidate, $templateId, false, true);
+	}
+
 	protected function parseFields(&$arFields, $id = 0, $systemImport = false, $validationRequired = true)
 	{
 		$id = intval($id);
@@ -334,6 +375,8 @@ class CBPWorkflowTemplateLoader
 					{
 						$activityNames = [];
 						$documentType = $this->resolveTemplateDocumentType($arFields, $id);
+						$templateBlockValues = (new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService())
+							->createValueService((int)$id, $arFields['TEMPLATE'], $arFields + ['DOCUMENT_TYPE' => $documentType]);
 						foreach ($arFields['TEMPLATE'] as $rawTemplate)
 						{
 							array_push(
@@ -344,6 +387,7 @@ class CBPWorkflowTemplateLoader
 									$activityNames,
 									true,
 									$documentType,
+									$templateBlockValues,
 								),
 							);
 						}
@@ -794,12 +838,16 @@ class CBPWorkflowTemplateLoader
 	 *
 	 * $markFirstPublication says whether this creation is an act of publishing a process; null leaves the
 	 * answer to $systemImport. See {@see FirstPublicationWriter}.
+	 *
+	 * $creationMethod is the way the template comes into being, kept for the product analytics: a stored one
+	 * marks a process template, see {@see self::addCreationMethodMark()}; null leaves the template unmarked.
 	 */
 	public static function add(
 		$fields,
 		$systemImport = false,
 		?int $actorId = null,
 		?bool $markFirstPublication = null,
+		?CreationMethod $creationMethod = null,
 	)
 	{
 		$loader = CBPWorkflowTemplateLoader::GetLoader();
@@ -815,21 +863,105 @@ class CBPWorkflowTemplateLoader
 		$fields['CREATED_BY'] = $authorId;
 		$fields['UPDATED_BY'] = $authorId;
 
-		$id = $loader->AddTemplate($fields, $systemImport);
-		$loader->addTemplateSettings($id, $fields);
+		$connection = \Bitrix\Main\Application::getConnection();
+		$connection->startTransaction();
+		try
+		{
+			$writeService = new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService();
+			if (is_array($fields['TEMPLATE'] ?? null))
+			{
+				$prepared = $writeService->prepare(0, $fields['TEMPLATE'], false, context: $fields);
+				if (!$prepared->isSuccess())
+				{
+					$errors = array_map(static fn($error): array => (array)$error->getCustomData() + [
+						'message' => $error->getMessage(), 'code' => $error->getCode(),
+					], $prepared->getErrors());
+					throw new CBPWorkflowTemplateValidationException(implode('; ', $prepared->getErrorMessages()), $errors);
+				}
+				$fields['TEMPLATE'] = $prepared->getData()['template'];
+			}
+			$id = $loader->AddTemplate($fields, $systemImport);
+			$loader->addTemplateSettings($id, $fields);
+			$loader->addCreationMethodMark($id, $templateType, $creationMethod);
+			if (is_array($fields['TEMPLATE'] ?? null))
+			{
+				(new \Bitrix\Bizproc\Internal\Service\TemplateBlock\IdReservationRegistry($id, $fields['TEMPLATE']))
+					->merge($fields['TEMPLATE'], $fields['TEMPLATE']);
+			}
+			$connection->commitTransaction();
 
-		return $id;
+			return $id;
+		}
+		catch (\Throwable $exception)
+		{
+			try
+			{
+				$connection->rollbackTransaction();
+			}
+			catch (\Bitrix\Main\DB\TransactionException)
+			{
+			}
+			throw $exception;
+		}
+	}
+
+	/**
+	 * The mark serves the analytics alone: a failure to write it leaves the template created without it, and
+	 * the savepoint of the write keeps the transaction of the caller as it was. A robot gets no mark.
+	 */
+	private function addCreationMethodMark(
+		int $templateId,
+		?string $templateType,
+		?CreationMethod $creationMethod,
+	): void
+	{
+		$processTypes = [WorkflowTemplateType::Nodes->value, WorkflowTemplateType::Default->value];
+		if (
+			$templateId <= 0
+			|| $creationMethod === null
+			|| !$creationMethod->isStored()
+			|| !in_array($templateType, $processTypes, true)
+		)
+		{
+			return;
+		}
+
+		$connection = \Bitrix\Main\Application::getConnection();
+		$connection->startTransaction();
+		try
+		{
+			$isWritten = WorkflowTemplateSettingsTable::add([
+				'TEMPLATE_ID' => $templateId,
+				'NAME' => WorkflowTemplateSettingsTable::CREATION_METHOD,
+				'VALUE' => $creationMethod->value,
+			])->isSuccess();
+		}
+		catch (\Throwable)
+		{
+			$isWritten = false;
+		}
+
+		if ($isWritten)
+		{
+			$connection->commitTransaction();
+		}
+		else
+		{
+			self::rollbackTransaction($connection);
+		}
 	}
 
 	public function addTemplateSettings(int $templateId, array $templateFields): void
 	{
+		$settings = $this->dropReservedSettings($templateFields['TEMPLATE_SETTINGS'] ?? null);
+
 		if (
 			isset($templateFields['DOCUMENT_TYPE'])
-			&& !empty($templateFields['TEMPLATE_SETTINGS'])
+			&& !empty($settings)
 		)
 		{
 			$rows = [];
-			foreach ($templateFields['TEMPLATE_SETTINGS'] as $option => $value)
+			foreach ($settings as $option => $value)
 			{
 				$rows[] = [
 					'TEMPLATE_ID' => $templateId,
@@ -840,6 +972,67 @@ class CBPWorkflowTemplateLoader
 
 			WorkflowTemplateSettingsTable::addMultiSettings($rows);
 		}
+	}
+
+	/**
+	 * The single gate every writer of a template goes through, so the names the server reserves are dropped
+	 * here and unconditionally: a system import is no more trusted than a request, both carry a file or a JSON
+	 * the user composed. The names of {@see WorkflowTemplateSettingsTable::RESERVED_NAMES} are written by the
+	 * server alone, straight into the store and past this loader.
+	 */
+	private function dropReservedSettings(mixed $settings): array
+	{
+		if (!is_array($settings))
+		{
+			return [];
+		}
+
+		$writable = [];
+		foreach ($settings as $name => $value)
+		{
+			if (self::isWritableSettingName($name) && self::isWritableSettingValue($value))
+			{
+				$writable[$name] = $value;
+			}
+		}
+
+		return $writable;
+	}
+
+	/**
+	 * Deny-by-default: a name reaches the store only when it is spelled with the safe set and is not reserved
+	 * ({@see WorkflowTemplateSettingsTable::isReservedName()}). Dropping the prefix alone would not be enough,
+	 * because the store compares the name in the collation of the column, which is insensitive to case, to
+	 * diacritics and to the width of a letter - the prefix and its lookalikes are one name to it. A name the column cannot hold is dropped by
+	 * the same gate: it would otherwise be refused by the validator, and that refusal arrives as an exception
+	 * nothing on the way of the save catches.
+	 */
+	private static function isWritableSettingName(mixed $name): bool
+	{
+		// a name made of digits alone arrives as an int key and carries no character to be unsafe
+		if (is_int($name))
+		{
+			return true;
+		}
+
+		if (!is_string($name) || preg_match(self::SETTING_NAME_CHARS, $name) !== 1)
+		{
+			return false;
+		}
+
+		// the safe set holds single-byte characters alone, so the bytes here are the length the store counts
+		if (strlen($name) > WorkflowTemplateSettingsTable::NAME_MAX_LENGTH)
+		{
+			return false;
+		}
+
+		return !WorkflowTemplateSettingsTable::isReservedName($name);
+	}
+
+	/** An array or an object reaches the driver escaping the column as a TypeError, killing the whole save. */
+	private static function isWritableSettingValue(mixed $value): bool
+	{
+		return is_scalar($value);
 	}
 
 	private function deleteTemplateSettings(int $templateId)
@@ -857,7 +1050,12 @@ class CBPWorkflowTemplateLoader
 		return $actorId > 0 ? $actorId : (int)CurrentUser::get()->getId();
 	}
 
-	/** $actorId - see {@see self::add()}: the already authorized user wins over the global one. */
+	/**
+	 * $actorId - see {@see self::add()}: the already authorized user wins over the global one.
+	 * $publicationKind - the verdict about the publication its writer has already taken under the row lock of the
+	 * same transaction ({@see FirstPublicationWriter::prepareForUpdate()}); null leaves it to the loader.
+	 * $rowLocked - the caller already holds the row lock of the template in the same transaction.
+	 */
 	public static function update(
 		$id,
 		$fields,
@@ -866,6 +1064,9 @@ class CBPWorkflowTemplateLoader
 		bool $deferCacheInvalidation = false,
 		bool $publishesCommonVersion = false,
 		?int $actorId = null,
+		bool $publishesPilotVersion = false,
+		?PublicationKind $publicationKind = null,
+		bool $rowLocked = false,
 	)
 	{
 		$loader = CBPWorkflowTemplateLoader::GetLoader();
@@ -890,19 +1091,54 @@ class CBPWorkflowTemplateLoader
 		$connection->startTransaction();
 		try
 		{
-			if (!(new PilotVersionRepository())->lockTemplateForUpdate($templateId))
+			if (
+				$publicationKind === null
+				&& !$rowLocked
+				&& !(new PilotVersionRepository())->lockTemplateForUpdate($templateId)
+			)
 			{
 				throw new PersistenceException("Workflow template {$templateId} was not found");
 			}
 
-			self::guardFrozenSettings($templateId, $fields, $publishesCommonVersion);
+			// The row is locked by now, by the loader or by its caller, so the boundary does not lock it again.
+			$write = (new \Bitrix\Bizproc\Internal\Service\TemplateBlock\WriteBoundary())
+				->withinLockedTemplate($templateId, rowLocked: true, operation: static function () use (
+					$templateId, &$fields, $publishesCommonVersion, $publishesPilotVersion, $publicationKind,
+					$loader, $systemImport, $validationRequired,
+				): \Bitrix\Main\Result {
+					if (is_array($fields['TEMPLATE'] ?? null))
+					{
+						$prepared = (new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService())
+							->prepare($templateId, $fields['TEMPLATE'],
+								!$publishesCommonVersion && (new \Bitrix\Bizproc\Internal\Service\Pilot\PilotTemplateSettings())
+									->getCommonSchemeRevision($templateId) === '', context: $fields,
+								pilotPromotion: $publishesCommonVersion && $publishesPilotVersion);
+						if (!$prepared->isSuccess())
+						{
+							$errors = array_map(static fn($error): array => (array)$error->getCustomData() + [
+								'message' => $error->getMessage(), 'code' => $error->getCode(),
+							], $prepared->getErrors());
+							throw new CBPWorkflowTemplateValidationException(implode('; ', $prepared->getErrorMessages()), $errors);
+						}
+						$fields['TEMPLATE'] = $prepared->getData()['template'];
+					}
 
-			$fields = (new FirstPublicationWriter())
-				->prepareForUpdate($templateId, $fields, $publishesCommonVersion)
-			;
+					self::guardFrozenSettings($templateId, $fields, $publishesCommonVersion);
 
-			$returnId = $loader->UpdateTemplate($templateId, $fields, $systemImport, $validationRequired);
-			$loader->updateTemplateSettings($templateId, $fields);
+					$fields = (new FirstPublicationWriter())
+						->prepareForUpdate($templateId, $fields, $publishesCommonVersion, $publicationKind)
+					;
+
+					$returnId = $loader->writeTemplateUpdate($templateId, $fields, $systemImport, $validationRequired);
+					$loader->updateTemplateSettings($templateId, $fields);
+
+					return (new \Bitrix\Main\Result())->setData(['id' => $returnId]);
+				}, keepsBody: !array_key_exists('TEMPLATE', $fields));
+			if (!$write->isSuccess())
+			{
+				throw new PersistenceException("Workflow template {$templateId} was not found");
+			}
+			$returnId = $write->getData()['id'];
 
 			$connection->commitTransaction();
 		}
@@ -958,12 +1194,18 @@ class CBPWorkflowTemplateLoader
 		if (array_key_exists('TEMPLATE', $fields))
 		{
 			$presence = new PilotPresence();
-			$presence->synchronize();
-			$presence->invalidate();
+			if ($presence->hasAnyPilot())
+			{
+				$presence->synchronize();
+				$presence->invalidate();
+			}
 
 			$restrictedArea = new RestrictedTemplateArea();
-			$restrictedArea->synchronize();
-			$restrictedArea->invalidate();
+			if (!$fields['TEMPLATE'] || $restrictedArea->hasAnyRestrictedTemplate())
+			{
+				$restrictedArea->synchronize();
+				$restrictedArea->invalidate();
+			}
 		}
 	}
 
@@ -988,14 +1230,16 @@ class CBPWorkflowTemplateLoader
 
 	private function updateTemplateSettings(int $templateId, array $templateFields)
 	{
+		$settings = $this->dropReservedSettings($templateFields['TEMPLATE_SETTINGS'] ?? null);
+
 		if (
 			isset($templateFields['DOCUMENT_TYPE'])
-			&& !empty($templateFields['TEMPLATE_SETTINGS'])
+			&& !empty($settings)
 		)
 		{
 			$filter = [];
 			$filter['LOGIC'] = 'OR';
-			foreach ($templateFields['TEMPLATE_SETTINGS'] as $option => $value)
+			foreach ($settings as $option => $value)
 			{
 				$filter[] =  ['=NAME' => $option, '=TEMPLATE_ID' => $templateId];
 			}
@@ -1010,7 +1254,7 @@ class CBPWorkflowTemplateLoader
 				$existSettings[$row['NAME']] = $row['ID'];
 			}
 
-			foreach ($templateFields['TEMPLATE_SETTINGS'] as $option => $value)
+			foreach ($settings as $option => $value)
 			{
 				if (isset($existSettings[$option]))
 				{
@@ -1133,10 +1377,98 @@ class CBPWorkflowTemplateLoader
 	{
 		$loader = CBPWorkflowTemplateLoader::GetLoader();
 		$loader->DeleteTemplate($id);
-		$loader->deleteTemplateSettings($id);
-		self::cleanTemplateCache($id);
+		self::finishTemplateDeletion((int)$id);
+	}
 
+	/** Finishes native cleanup after the template row has already been deleted. */
+	public static function resumeDelete(int $id): void
+	{
+		if ($id <= 0)
+		{
+			throw new Exception('id');
+		}
+
+		if (WorkflowTemplateTable::getRow(['select' => ['ID'], 'filter' => ['=ID' => $id]]))
+		{
+			self::delete($id);
+
+			return;
+		}
+
+		if (WorkflowInstanceTable::getRow(['select' => ['ID'], 'filter' => ['=WORKFLOW_TEMPLATE_ID' => $id]]))
+		{
+			throw new CBPInvalidOperationException(GetMessage('BPCGWTL_CANT_DELETE'));
+		}
+
+		$notify = self::hasDeletionEventRemainders($id);
+		WorkflowTemplateTable::cleanupDeletedTemplate($id);
+		self::GetLoader()->completeTemplateDeletion($id, $notify);
+		self::finishTemplateDeletion($id);
+	}
+
+	private static function finishTemplateDeletion(int $id): void
+	{
+		// asked before the settings go: a cold cache read after them may already find the last hidden template gone
+		$restrictedArea = new RestrictedTemplateArea();
+		$hadRestrictedArea = $restrictedArea->hasAnyRestrictedTemplate();
+
+		self::GetLoader()->deleteTemplateSettings($id);
+
+		// the settings define the area, so it is answered anew only after them and only where there was one:
+		// a portal with nothing hidden pays nothing for a deletion
+		if ($hadRestrictedArea)
+		{
+			$restrictedArea->synchronize();
+			$restrictedArea->invalidate();
+		}
+
+		self::cleanTemplateCache($id);
 		\Bitrix\Bizproc\Storage\Factory::getInstance()->onAfterTemplateDelete($id);
+	}
+
+	private static function hasDeletionEventRemainders(int $id): bool
+	{
+		foreach ([
+			WorkflowTemplateSettingsTable::class,
+			AgentMemberTable::class,
+			AgentAccessRequestTable::class,
+		] as $table)
+		{
+			$row = $table::query()
+				->setSelect(['TEMPLATE_ID'])
+				->where('TEMPLATE_ID', $id)
+				->setLimit(1)
+				->fetch()
+			;
+			if (is_array($row))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	public static function hasDeletionRemainders(int $id): bool
+	{
+		if (WorkflowTemplateTable::hasDeletionRemainders($id) || self::hasDeletionEventRemainders($id))
+		{
+			return true;
+		}
+
+		foreach ([
+			[ActivityStorageTable::class, 'WORKFLOW_TEMPLATE_ID'],
+			[WorkflowDurationStatTable::class, 'TEMPLATE_ID'],
+		] as [$table, $field])
+		{
+			$row = $table::query()->setSelect([$field])->where($field, $id)->setLimit(1)->fetch();
+			if (is_array($row))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	protected static function cleanTemplateCache($id)
@@ -1162,18 +1494,7 @@ class CBPWorkflowTemplateLoader
 		if (!$hasInstance)
 		{
 			WorkflowTemplateTable::delete($id);
-
-			$event = new Event(
-				'bizproc',
-				'onAfterWorkflowTemplateDelete',
-				[
-					'ID' => $id,
-				]
-			);
-			EventManager::getInstance()->send($event);
-
-			WorkflowDurationStatTable::deleteAllByTemplateId($id);
-			Bitrix\Main\Config\Option::delete('bizproc', ['name' => 'tpl_track_on_' . $id]);
+			$this->completeTemplateDeletion($id);
 		}
 		else
 		{
@@ -1181,7 +1502,19 @@ class CBPWorkflowTemplateLoader
 		}
 	}
 
-	public function loadWorkflow($workflowTemplateId)
+	private function completeTemplateDeletion(int $id, bool $notify = true): void
+	{
+		if ($notify)
+		{
+			$event = new Event('bizproc', 'onAfterWorkflowTemplateDelete', ['ID' => $id]);
+			EventManager::getInstance()->send($event);
+		}
+
+		WorkflowDurationStatTable::deleteAllByTemplateId($id);
+		\Bitrix\Main\Config\Option::delete('bizproc', ['name' => 'tpl_track_on_' . $id]);
+	}
+
+	public function loadWorkflow($workflowTemplateId, bool $withAnalyticsContext = true)
 	{
 		$workflowTemplateId = intval($workflowTemplateId);
 		if ($workflowTemplateId <= 0)
@@ -1189,26 +1522,17 @@ class CBPWorkflowTemplateLoader
 			throw new CBPArgumentOutOfRangeException("workflowTemplateId", $workflowTemplateId);
 		}
 
-		$dbTemplatesList = $this->GetTemplatesList(
-			[],
-			['ID' => $workflowTemplateId],
-			false,
-			false,
-			['TEMPLATE', 'VARIABLES', 'PARAMETERS']
-		);
-		$arTemplatesListItem = $dbTemplatesList->Fetch();
+		$arTemplatesListItem = LoadedTemplateContext::loadRow($workflowTemplateId, ['ACTIVATED_AT', 'SYSTEM_CODE']);
 
 		if (!$arTemplatesListItem)
 		{
 			throw new Exception(str_replace('#ID#', $workflowTemplateId, GetMessage('BPCGWTL_INVALID_WF_ID')));
 		}
 
-		$arTemplatesListItem['ID'] = $workflowTemplateId;
-
-		return $this->loadWorkflowFromArray($arTemplatesListItem);
+		return $this->loadWorkflowFromArray($arTemplatesListItem, $withAnalyticsContext);
 	}
 
-	public function loadWorkflowFromArray($templatesListItem): array
+	public function loadWorkflowFromArray($templatesListItem, bool $withAnalyticsContext = true): array
 	{
 		$wfId = $templatesListItem['ID'];
 		$wfTemplate = $templatesListItem['TEMPLATE'];
@@ -1222,6 +1546,18 @@ class CBPWorkflowTemplateLoader
 
 		$activityNames = [];
 		$rootActivity = $this->parseWorkflowTemplate($wfTemplate, $activityNames);
+		// Only the runtime events of the new editor read the context, so no other root and no start without the
+		// markup pays for the walk over its triggers.
+		if (
+			$withAnalyticsContext
+			&& $rootActivity instanceof CBPCompositeActivity
+			&& $rootActivity->getType() === NodesToTemplate::ROOT_NODE_TYPE
+			&& AnalyticsReporter::get()->isActive()
+		)
+		{
+			$rootActivity->setTemplateContext(TemplateContext::of($templatesListItem, $rootActivity));
+		}
+		LoadedTemplateContext::attach($rootActivity, $templatesListItem);
 
 		return [$rootActivity, $wfVariablesTypes, $wfParametersTypes];
 	}
@@ -1885,7 +2221,7 @@ class CBPWorkflowTemplateLoader
 			"AUTO_EXECUTE" => $autoExecute,
 			"NAME" => $name,
 			"DESCRIPTION" => $description,
-			"TEMPLATE" => $templateFields["TEMPLATE"],
+			'TEMPLATE' => (new NonTransferablePropertyStripper())->strip($templateFields['TEMPLATE']),
 			"PARAMETERS" => $templateFields["PARAMETERS"],
 			"VARIABLES" => $templateFields["VARIABLES"],
 			"CONSTANTS" => $templateFields["CONSTANTS"],
@@ -1905,10 +2241,21 @@ class CBPWorkflowTemplateLoader
 			$templateData['TEMPLATE_SETTINGS'] = $settingsForImport;
 		}
 
-		if ($id > 0)
+		// a system import is how a module installs a template of its own: nobody creates it
+		$creationMethod = $systemImport ? null : CreationMethod::Import;
+
+		if ($id > 0 && !$systemImport)
+		{
+			self::importOverTemplate($id, $templateData);
+		}
+		elseif ($id > 0)
+		{
 			self::Update($id, $templateData, $systemImport);
+		}
 		else
-			$id = self::Add($templateData, $systemImport, markFirstPublication: false);
+		{
+			$id = self::Add($templateData, $systemImport, markFirstPublication: false, creationMethod: $creationMethod);
+		}
 
 		if ($templateFields['DOCUMENT_FIELDS'] && is_array($templateFields['DOCUMENT_FIELDS']))
 		{
@@ -1916,6 +2263,28 @@ class CBPWorkflowTemplateLoader
 		}
 
 		return $id;
+	}
+
+	/**
+	 * Every path importing a file over an existing template meets here, so the journal of the template learns
+	 * of the import whichever of them the user took.
+	 * See {@see \Bitrix\Bizproc\Api\Service\WorkflowTemplateService::importCommonVersion()}.
+	 */
+	private static function importOverTemplate(int $templateId, array $templateData): void
+	{
+		$response = (new \Bitrix\Bizproc\Api\Service\WorkflowTemplateService())->importCommonVersion(
+			$templateId,
+			$templateData,
+			(int)CurrentUser::get()->getId(),
+		);
+
+		if (!$response->isSuccess())
+		{
+			throw new PersistenceException(
+				implode(' ', $response->getErrorMessages()),
+				errors: $response->getErrors(),
+			);
+		}
 	}
 
 	public static function importDocumentFields(array $documentType, array $fields)
@@ -2172,6 +2541,7 @@ class CBPWorkflowTemplateLoader
 
 		unset($fields['ID']);
 
+		WorkflowTemplateTriggerTable::validateTemplateApplyRules($fields['TEMPLATE'] ?? []);
 		$tplFields = $this->prepareTplFields($fields);
 		$result = WorkflowTemplateTable::add($tplFields);
 
@@ -2212,8 +2582,54 @@ class CBPWorkflowTemplateLoader
 		{
 			throw new CBPArgumentNullException('id');
 		}
+		$connection = \Bitrix\Main\Application::getConnection();
+		$connection->startTransaction();
+		try
+		{
+			if (!(new PilotVersionRepository())->lockTemplateForUpdate($id))
+			{
+				throw new PersistenceException(Loc::getMessage('BPCGWTL_INVALID_WF_ID', ['#ID#' => $id]));
+			}
+			$result = $this->writeTemplateUpdate($id, $fields, $systemImport, $validationRequired);
+			$connection->commitTransaction();
+
+			return $result;
+		}
+		catch (\Throwable $exception)
+		{
+			self::rollbackTransaction($connection);
+
+			throw $exception;
+		}
+	}
+
+	private function writeTemplateUpdate(
+		int $id,
+		array $fields,
+		bool $systemImport,
+		bool $validationRequired,
+	): int
+	{
+		$id = (int)$id;
+		if ($id <= 0)
+		{
+			throw new CBPArgumentNullException('id');
+		}
 
 		self::ParseFields($fields, $id, $systemImport, $validationRequired);
+
+		if (array_key_exists('TEMPLATE', $fields))
+		{
+			WorkflowTemplateTriggerTable::validateTemplateApplyRules($fields['TEMPLATE']);
+		}
+		elseif (($fields['ACTIVE'] ?? null) === 'Y')
+		{
+			$stored = WorkflowTemplateTable::getRow([
+				'select' => ['TEMPLATE'],
+				'filter' => ['=ID' => $id],
+			]);
+			WorkflowTemplateTriggerTable::validateTemplateApplyRules($stored['TEMPLATE'] ?? []);
+		}
 
 		$tplFields = $this->prepareTplFields($fields);
 		$result = WorkflowTemplateTable::update($id, $tplFields);
@@ -2269,10 +2685,10 @@ class CBPWorkflowTemplateLoader
 	{
 		if (self::useGZipCompression())
 		{
-			return mb_strlen(gzcompress(serialize($field), 9));
+			return strlen(gzcompress(serialize($field), 9));
 		}
 
-		return mb_strlen(serialize($field));
+		return strlen(serialize($field));
 	}
 
 	private function prepareFieldsForTemplate(array $fields): array
@@ -2443,6 +2859,25 @@ class CBPWorkflowTemplateUser
 	public function isAdmin()
 	{
 		return ($this->isAdmin || self::isBpAdmin($this->userId));
+	}
+
+	/**
+	 * The declared author comes from the caller and can be forged, so an authorized session must be an admin too.
+	 */
+	public function canWriteExecutableCode(): bool
+	{
+		if (!$this->isAdmin())
+		{
+			return false;
+		}
+
+		global $USER;
+		if (!($USER instanceof CUser) || !$USER->IsAuthorized())
+		{
+			return true;
+		}
+
+		return (new self(self::CurrentUser))->isAdmin();
 	}
 
 	public function getFullName()

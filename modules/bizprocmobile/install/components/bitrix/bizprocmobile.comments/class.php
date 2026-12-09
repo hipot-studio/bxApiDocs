@@ -57,6 +57,9 @@ class BizprocMobileCommentsComponent extends CBitrixComponent
 				: str_replace(['#NOBR#','#/NOBR#'], ['', ''], $this->arParams['NAME_TEMPLATE'])
 		);
 		$this->arResult['DATE_TIME_FORMAT'] = $this->arParams['DATE_TIME_FORMAT'] ?? FORMAT_DATETIME;
+		// The page decides whether the discussion still takes comments, and the block of the forum is the one
+		// that shows the form: the value is passed on and not decided here a second time.
+		$this->arResult['SHOW_POST_FORM'] = ($this->arParams['SHOW_POST_FORM'] ?? 'Y') === 'N' ? 'N' : 'Y';
 		$this->arResult['GUID'] = $this->arParams['GUID'] ?? null;
 		$this->arResult['PATH_TEMPLATE_TO_USER_PROFILE'] =
 			$this->arParams['PATH_TEMPLATE_TO_USER_PROFILE']

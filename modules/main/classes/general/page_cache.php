@@ -11,6 +11,7 @@ use Bitrix\Main\Application;
 use Bitrix\Main\Data\Cache;
 use Bitrix\Main\Data\CacheEngineStatInterface;
 use Bitrix\Main\Diag\CacheTracker;
+use Bitrix\Main\Diag\Helper;
 
 class CPageCache
 {
@@ -112,6 +113,7 @@ class CPageCache
 			return false;
 		}
 
+		$startTime = Cache::getShowCacheStat() ? Helper::getCurrentMicrotime() : null;
 		if (!$this->_cache->read($this->content, $this->basedir, $this->initdir, $this->filename, $this->ttl))
 		{
 			return false;
@@ -128,7 +130,7 @@ class CPageCache
 			}
 
 			CacheTracker::addCacheStatBytes($read);
-			CacheTracker::add($read, $path, $this->basedir, $this->initdir, $this->filename, "R");
+			CacheTracker::add($read, $path, $this->basedir, $this->initdir, $this->filename, "R", $startTime);
 		}
 		return true;
 	}
@@ -176,6 +178,7 @@ class CPageCache
 
 		$this->bStarted = false;
 		$arAllVars = ob_get_contents();
+		$startTime = Cache::getShowCacheStat() ? Helper::getCurrentMicrotime() : null;
 		$this->_cache->write($arAllVars, $this->basedir, $this->initdir, $this->filename, $this->ttl);
 
 		if (Cache::getShowCacheStat())
@@ -189,7 +192,7 @@ class CPageCache
 			}
 
 			CacheTracker::addCacheStatBytes($written);
-			CacheTracker::add($written, $path, $this->basedir, $this->initdir, $this->filename, "W");
+			CacheTracker::add($written, $path, $this->basedir, $this->initdir, $this->filename, "W", $startTime);
 		}
 
 		if ($arAllVars <> '')

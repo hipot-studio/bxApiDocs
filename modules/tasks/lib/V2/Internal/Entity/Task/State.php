@@ -22,10 +22,6 @@ class State extends AbstractEntity
 		public readonly ?bool $allowsTimeTracking = null,
 	)
 	{
-		if ($defaultDeadline)
-		{
-			$defaultDeadline->matchWorkTime = (bool)$this->matchesWorkTime;
-		}
 	}
 
 	public function getId(): ?int

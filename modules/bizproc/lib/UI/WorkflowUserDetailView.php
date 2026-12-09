@@ -2,14 +2,19 @@
 
 namespace Bitrix\Bizproc\UI;
 
+use Bitrix\Bizproc\Public\Provider\Approval\AutoDecisionProvider;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowUserTable;
+use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Type\DateTime;
 
 class WorkflowUserDetailView extends WorkflowUserView
 {
+	private const OBSERVERS_LOGGER_ID = 'bizproc.workflow_observer';
+
 	protected ?array $task = null;
 	private int $taskId = 0;
 	protected ?DateTime $modified = null;
+	private ?int $observersActingUserId = null;
 
 	public function setTaskId(int $taskId): static
 	{
@@ -18,11 +23,23 @@ class WorkflowUserDetailView extends WorkflowUserView
 		return $this;
 	}
 
+	/**
+	 * Adds the observers of the process to the payload, with the right of the acting user to edit them.
+	 * The feature flag of the observers is checked by the caller.
+	 * A failure to read them is logged and leaves the key out, the rest of the payload stays.
+	 */
+	public function withObservers(int $actingUserId): static
+	{
+		$this->observersActingUserId = $actingUserId;
+
+		return $this;
+	}
+
 	public function jsonSerialize(): array
 	{
 		$userView = \Bitrix\Bizproc\UI\UserView::createFromId($this->userId);
 
-		return [
+		$payload = [
 			'workflowId' => $this->getId(),
 			'typeName' => $this->getTypeName(),
 			'name' => $this->getName(),
@@ -34,6 +51,37 @@ class WorkflowUserDetailView extends WorkflowUserView
 			'status' => $this->getStatusText(),
 			'result' => $this->getIsCompleted() ? $this->getWorkflowResult() : null,
 		];
+
+		if ($this->observersActingUserId !== null)
+		{
+			$observers = $this->serializeObservers($this->observersActingUserId);
+			if ($observers !== null)
+			{
+				$payload['observers'] = $observers;
+			}
+		}
+
+		return $payload;
+	}
+
+	private function serializeObservers(int $actingUserId): ?array
+	{
+		try
+		{
+			return (new WorkflowObserversView($this->getId(), $actingUserId))->jsonSerialize();
+		}
+		catch (\Throwable $exception)
+		{
+			(new LoggerFactory(alwaysReturnLogger: false))->createById(self::OBSERVERS_LOGGER_ID)?->error(
+				'Reading the observers of the process {workflowId} for the card failed',
+				[
+					'workflowId' => $this->getId(),
+					'exception' => $exception,
+				]
+			);
+
+			return null;
+		}
 	}
 
 	public function getTime(): string
@@ -68,7 +116,7 @@ class WorkflowUserDetailView extends WorkflowUserView
 	{
 		return \CBPViewHelper::prepareTaskDescription(
 			\CBPHelper::convertBBtoText(
-				preg_replace('|\n+|', "\n", trim($this->getClearDescription()))
+				preg_replace("|\n{3,}|", "\n\n", trim($this->getClearDescription()))
 			)
 		);
 	}
@@ -140,8 +188,33 @@ class WorkflowUserDetailView extends WorkflowUserView
 				'saveVariables' => $task['~PARAMETERS']['SaveVariables'] ?? false,
 				'commentRequired' => $task['~PARAMETERS']['CommentRequired'] ?? 'N',
 				'delegationType' => $task['~DELEGATION_TYPE'] ?? null,
+				'autoDecision' => null,
 			];
 		}
+
+		return $this->fillAutoDecisions($tasks);
+	}
+
+	private function fillAutoDecisions(array $tasks): array
+	{
+		$doneTaskIds = [];
+		foreach ($tasks as $task)
+		{
+			if (!$task['isRunning'])
+			{
+				$doneTaskIds[] = $task['id'];
+			}
+		}
+
+		$decisions = (new AutoDecisionProvider())->getByTaskIds($doneTaskIds);
+		foreach ($tasks as &$task)
+		{
+			if (!$task['isRunning'])
+			{
+				$task['autoDecision'] = $decisions[$task['id']][$this->userId] ?? null;
+			}
+		}
+		unset($task);
 
 		return $tasks;
 	}

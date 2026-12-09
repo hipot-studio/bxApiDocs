@@ -189,7 +189,7 @@ class CPerfQueryTable
 class CPerfQueryFrom
 {
 	public $sql = '';
-	/** @var array[]CPerfQueryTable */
+	/** @var CPerfQueryTable[] */
 	public $tables = [];
 	public $joins = [];
 

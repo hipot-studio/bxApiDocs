@@ -77,6 +77,12 @@ class Request
 		{
 			return false;
 		}
+		$error = self::findCompanyQuotaError($this->generationId)
+			?? \Bitrix\Landing\Agent::getPendingCompanyQuotaRefusal($this->generationId);
+		if ($error !== null)
+		{
+			Generation\Error::fromArray($error)->throwIfCompanyQuotaExceeded();
+		}
 
 		if ($this->status->value >= Type\RequestStatus::Sent->value)
 		{
@@ -197,6 +203,8 @@ class Request
 		{
 			throw new GenerationException(GenerationErrors::notSendRequest);
 		}
+
+		Generation\Error::fromArray($error->jsonSerialize())->throwIfCompanyQuotaExceeded();
 
 		$isLimit = $this->getRequestLimiter()->checkError($error);
 		if ($isLimit)
@@ -471,6 +479,42 @@ class Request
 		return self::getExists($filter);
 	}
 
+	public static function throwIfStepHasCompanyQuotaError(int $generationId, int $stepId): void
+	{
+		$errors = RequestsTable::query()
+			->setSelect(['ERROR'])
+			->where('GENERATION_ID', $generationId)
+			->where('STEP_REF.STEP', $stepId)
+			->where('DELETED', 'N')
+			->whereNotNull('ERROR')
+			->exec()
+		;
+		while ($row = $errors->fetch())
+		{
+			Generation\Error::fromArray($row['ERROR'])->throwIfCompanyQuotaExceeded();
+		}
+	}
+
+	public static function findCompanyQuotaError(int $generationId): ?array
+	{
+		$errors = RequestsTable::query()
+			->setSelect(['ERROR'])
+			->where('GENERATION_ID', $generationId)
+			->whereNotNull('ERROR')
+			->exec()
+		;
+		while ($row = $errors->fetch())
+		{
+			$error = Generation\Error::fromArray($row['ERROR']);
+			if ($error->isCompanyQuota())
+			{
+				return $error->toArray();
+			}
+		}
+
+		return null;
+	}
+
 	/**
 	 * Returns the request by its hash, or null if not found.
 	 *
@@ -478,13 +522,13 @@ class Request
 	 *
 	 * @return Request|null The found Request object or null.
 	 */
-	public static function getByHash(string $hash): ?self
+	public static function getByHash(string $hash, bool $includeDeleted = false): ?self
 	{
-		$filter =
-			Query::filter()
-				->where('HASH', '=', $hash)
-				->where('DELETED', '=', 'N')
-		;
+		$filter = Query::filter()->where('HASH', $hash);
+		if (!$includeDeleted)
+		{
+			$filter->where('DELETED', 'N');
+		}
 		$exists = self::getExists($filter);
 
 		return array_shift($exists);

@@ -11,6 +11,7 @@ use Bitrix\Bizproc\Api\Request\WorkflowService\TerminateByTemplateRequest;
 use Bitrix\Bizproc\Api\Response\Error;
 use Bitrix\Bizproc\Api\Response\WorkflowService\StartWorkflowResponse;
 use Bitrix\Bizproc\Api\Response\WorkflowService\TerminateWorkflowResponse;
+use Bitrix\Bizproc\Public\Entity\WorkflowRun\WorkflowStopCause;
 use Bitrix\Bizproc\Workflow\Entity\EO_WorkflowMetadata;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowMetadataTable;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
@@ -158,7 +159,12 @@ class WorkflowService
 			return $response;
 		}
 
-		$this->terminateWorkflowById($request->workflowId, $documentId, $response);
+		$this->terminateWorkflowById(
+			$request->workflowId,
+			$documentId,
+			$response,
+			WorkflowStopCause::manual($request->userId),
+		);
 
 		return $response;
 	}
@@ -193,9 +199,10 @@ class WorkflowService
 			));
 		}
 
+		$cause = WorkflowStopCause::manual($request->userId);
 		foreach ($instanceIds as $instanceId)
 		{
-			$this->terminateWorkflowById($instanceId, $request->documentId, $response);
+			$this->terminateWorkflowById($instanceId, $request->documentId, $response, $cause);
 		}
 
 		return $response;
@@ -217,10 +224,15 @@ class WorkflowService
 		return array_column($ids, 'ID');
 	}
 
-	private function terminateWorkflowById(string $workflowId, array $documentId, TerminateWorkflowResponse $response)
+	private function terminateWorkflowById(
+		string $workflowId,
+		array $documentId,
+		TerminateWorkflowResponse $response,
+		WorkflowStopCause $cause,
+	)
 	{
 		$errors = [];
-		\CBPDocument::TerminateWorkflow($workflowId, $documentId, $errors);
+		\CBPDocument::TerminateWorkflow($workflowId, $documentId, $errors, '', $cause);
 
 		if (!empty($errors))
 		{

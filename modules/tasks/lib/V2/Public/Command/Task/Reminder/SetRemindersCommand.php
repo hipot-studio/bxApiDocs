@@ -9,7 +9,10 @@ use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Main\Validation\ValidationResult;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity\Task\ReminderCollection;
+use Bitrix\Tasks\V2\Internal\Exception\Task\ReminderException;
 use Bitrix\Tasks\V2\Internal\Result\Result;
+use Bitrix\Tasks\V2\Internal\Service\Reminder\ReminderBatchValidator;
+use Bitrix\Tasks\V2\Internal\Service\Reminder\ReminderError;
 use Bitrix\Tasks\V2\Public\Command\AbstractCommand;
 use Exception;
 
@@ -41,7 +44,9 @@ class SetRemindersCommand extends AbstractCommand
 
 		$reminders = $this->reminders->cloneWith(['userId' => $this->userId, 'taskId' => $this->taskId]);
 
-		return Container::getInstance()->getValidationService()->validate($reminders);
+		$result = Container::getInstance()->getValidationService()->validate($reminders);
+
+		return ReminderBatchValidator::validate($reminders, $result);
 	}
 
 	protected function executeInternal(): Result
@@ -58,6 +63,11 @@ class SetRemindersCommand extends AbstractCommand
 		}
 		catch (Exception $e)
 		{
+			if ($e instanceof ReminderException && $e->getReminderErrorCode() !== null)
+			{
+				return $result->addError(ReminderError::create($e->getReminderErrorCode(), $e->getField()));
+			}
+
 			return $result->addError(Error::createFromThrowable($e));
 		}
 	}

@@ -37,6 +37,11 @@ final class Block implements EntityInterface, Arrayable
 		public bool $shouldShowAuxPorts = false,
 		public bool $relationsAvailable = false,
 		public ?string $defaultTitle = null,
+		/**
+		 * The saved `node` section of a pool, carried opaquely: the lanes and any field the server does not know
+		 * reach the storage and the pull exactly as they were loaded.
+		 */
+		public ?array $poolNode = null,
 	)
 	{
 	}
@@ -58,6 +63,7 @@ final class Block implements EntityInterface, Arrayable
 			? FrameData::createFromNode((array)($data['node'] ?? []))
 			: null
 		;
+		$poolNode = $type === NodeType::Pool ? (array)($data['node'] ?? []) : null;
 
 		return new self(
 			(string)($data['id'] ?? ''),
@@ -77,6 +83,7 @@ final class Block implements EntityInterface, Arrayable
 			(bool)($data['node']['shouldShowAuxPorts'] ?? false),
 			(bool)($data['node']['relationsAvailable'] ?? false),
 			self::readDefaultTitle($data['node']['defaultTitle'] ?? null),
+			$poolNode,
 		);
 	}
 
@@ -109,6 +116,11 @@ final class Block implements EntityInterface, Arrayable
 		if ($this->type === NodeType::Frame)
 		{
 			$node += ($this->frameData ?? new FrameData())->toNodeArray();
+		}
+
+		if ($this->type === NodeType::Pool)
+		{
+			$node = ['type' => NodeType::Pool->value] + ($this->poolNode ?? []) + $node;
 		}
 
 		return [

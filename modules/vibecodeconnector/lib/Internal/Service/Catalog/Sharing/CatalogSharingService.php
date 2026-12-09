@@ -12,6 +12,7 @@ use Bitrix\Vibecodeconnector\Internal\Dto\Catalog\Sharing\CatalogShareState;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatAutoAddPolicy;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Vibecode\CatalogItemSender;
 
 final class CatalogSharingService
@@ -43,6 +44,7 @@ final class CatalogSharingService
 		private readonly CatalogItemSender $sender = new CatalogItemSender(),
 		?\Closure $nowProvider = null,
 		private readonly ShareDepartmentCodes $departmentCodes = new ShareDepartmentCodes(),
+		private readonly AppChatAutoAddPolicy $autoAddPolicy = new AppChatAutoAddPolicy(),
 	) {
 		$this->nowProvider = $nowProvider ?? static fn(): int => time();
 	}
@@ -429,6 +431,8 @@ final class CatalogSharingService
 		{
 			return $this->invalidPlatformResponse();
 		}
+
+		$share['portalAutoAddEnabled'] = $this->autoAddPolicy->isPortalAutoAddEnabled();
 
 		$result = new Result();
 		$result->setData(['share' => $share]);

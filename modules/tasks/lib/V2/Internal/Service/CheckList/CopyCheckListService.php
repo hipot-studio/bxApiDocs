@@ -6,6 +6,7 @@ namespace Bitrix\Tasks\V2\Internal\Service\CheckList;
 
 use Bitrix\Tasks\CheckList\Internals\CheckList;
 use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
+use Bitrix\Tasks\Util\Result;
 use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Service\Task\UpdateService;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Update\Config\UpdateConfig;
@@ -33,10 +34,13 @@ class CopyCheckListService
 				return;
 			}
 
-			$this->checkListService->save(
-				checklists: $checkLists,
-				taskId: $toTaskId,
-				userId: $userId,
+			(new TaskCheckListMutationScope())->run(
+				$toTaskId,
+				fn () => $this->checkListService->save(
+					checklists: $checkLists,
+					taskId: $toTaskId,
+					userId: $userId,
+				),
 			);
 
 			return;
@@ -63,23 +67,41 @@ class CopyCheckListService
 			$userId,
 		);
 
-		$copiedIds = [];
+		$copyResult = (new TaskCheckListMutationScope())->run(
+			$toTaskId,
+			static function () use ($roots): Result {
+				$copiedIds = [];
+				foreach ($roots as $checkList)
+				{
+					/** @var CheckList $checkList */
+					$result = $checkList->save();
+					if (!$result->isSuccess())
+					{
+						return $result;
+					}
 
-		foreach ($roots as $checkList)
+					$copiedCheckList = $result->getData()['ITEM'] ?? null;
+					if (!$copiedCheckList instanceof CheckList)
+					{
+						$result->addError('CHECKLIST_COPY_FAILED', 'Checklist copy failed');
+
+						return $result;
+					}
+
+					$copiedIds[] = $copiedCheckList->getFields()['ID'];
+				}
+
+				$copyResult = new Result();
+				$copyResult->setData(['COPIED_IDS' => $copiedIds]);
+
+				return $copyResult;
+			},
+		);
+		if (!$copyResult->isSuccess())
 		{
-			/** @var CheckList $checkList */
-			$result = $checkList->save();
-
-			$checkListData = $result->getData();
-			if ($checkListData === null)
-			{
-				return;
-			}
-
-			/** @var CheckList $copiedCheckList */
-			$copiedCheckList = $checkListData['ITEM'];
-			$copiedIds[] = $copiedCheckList->getFields()['ID'];
+			throw new TaskCheckListMutationResultException($copyResult);
 		}
+		$copiedIds = $copyResult->getData()['COPIED_IDS'];
 
 		$task = new Entity\Task(id: $toTaskId, checklist: $copiedIds);
 		$config = new UpdateConfig($userId);

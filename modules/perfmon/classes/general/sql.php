@@ -3,9 +3,9 @@
 class CPerfomanceSQL
 {
 	/**
-	 * @param array $arSelect
-	 * @param array $arFilter
-	 * @param array $arOrder
+	 * @param array|false $arSelect
+	 * @param array|false $arFilter
+	 * @param array|false $arOrder
 	 * @param bool $bGroup
 	 * @param bool|array $arNavStartParams
 	 *
@@ -47,6 +47,7 @@ class CPerfomanceSQL
 			{
 			case 'ID':
 			case 'HIT_ID':
+			case 'AGENT_ID':
 			case 'NN':
 			case 'MODULE_NAME':
 			case 'COMPONENT_NAME':
@@ -85,6 +86,7 @@ class CPerfomanceSQL
 			{
 			case 'ID':
 			case 'HIT_ID':
+			case 'AGENT_ID':
 			case 'NN':
 			case 'MODULE_NAME':
 			case 'COMPONENT_NAME':
@@ -136,6 +138,12 @@ class CPerfomanceSQL
 			'COMPONENT_ID' => [
 				'TABLE_ALIAS' => 's',
 				'FIELD_NAME' => 's.COMPONENT_ID',
+				'FIELD_TYPE' => 'int',
+				'JOIN' => false,
+			],
+			'AGENT_ID' => [
+				'TABLE_ALIAS' => 's',
+				'FIELD_NAME' => 's.AGENT_ID',
 				'FIELD_TYPE' => 'int',
 				'JOIN' => false,
 			],
@@ -209,6 +217,7 @@ class CPerfomanceSQL
 
 		if (is_array($arNavStartParams) && isset($arNavStartParams['nOffset']) && isset($arNavStartParams['nTopCount']))
 		{
+			/** @var \Bitrix\Main\DB\Connection $connection */
 			$connection = \Bitrix\Main\Application::getConnection();
 			$sqlHelper = $connection->getSqlHelper();
 			$strSql = '

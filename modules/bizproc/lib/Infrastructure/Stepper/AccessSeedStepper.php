@@ -28,7 +28,11 @@ final class AccessSeedStepper extends Stepper
 			return self::FINISH_EXECUTION;
 		}
 
-		AccessInstaller::install();
+		if (!AccessInstaller::install())
+		{
+			return self::CONTINUE_EXECUTION;
+		}
+
 		PermissionCache::getInstance()->clearGlobal();
 
 		return self::FINISH_EXECUTION;

@@ -4,9 +4,12 @@ namespace Bitrix\Bizproc\Internal\Service\Activity;
 
 use Bitrix\Bizproc\Activity\ActivityDescription;
 use Bitrix\Bizproc\Activity\BaseTrigger;
+use Bitrix\Bizproc\Activity\Dto\Complex\BlockAvailability;
 use Bitrix\Bizproc\Activity\Dto\Complex\NodeAction;
 use Bitrix\Bizproc\Activity\Dto\Complex\Settings;
+use Bitrix\Bizproc\Activity\Enum\ActivityNodeType;
 use Bitrix\Bizproc\Activity\Enum\ActivityType;
+use Bitrix\Bizproc\Activity\Enum\NodeBlockType;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Internal\Service\Container;
 use Bitrix\Bizproc\Public\Activity\Configurator;
@@ -91,6 +94,13 @@ class ComplexActivityService
 	];
 
 	/**
+	 * Service activity of a loop: a child of a complex node offering the loop block alone, since only such a node
+	 * answers for what is inside the loop by the same list
+	 * ({@see \Bitrix\Bizproc\Public\Activity\BaseComplexActivity::validateChild()}).
+	 */
+	private const LOOP_ACTIVITY = 'NodeLoopActivity';
+
+	/**
 	 * Methods whose presence on a class declares the channel of the condition document: "the condition of this
 	 * node is decided not on the document of the process, but on the record of its own event".
 	 *
@@ -141,6 +151,10 @@ class ComplexActivityService
 	private function resolveUnifiedPanelChildCodes(string $activityCode, ?array $documentType): array
 	{
 		$classes = self::UNIFIED_PANEL_SERVICE_CHILDREN;
+		if ($this->isLoopBlockAvailable($activityCode))
+		{
+			$classes[] = self::LOOP_ACTIVITY;
+		}
 
 		foreach ($this->getCorrespondingNodeActionActivityByName($activityCode, $documentType) as $nodeAction)
 		{
@@ -162,6 +176,26 @@ class ComplexActivityService
 			),
 			true,
 		);
+	}
+
+	/**
+	 * Whether a complex node offers the loop block: a node without a declaration gets the default set, the loop
+	 * included, the same way the settings panel reads it.
+	 */
+	private function isLoopBlockAvailable(string $activityCode): bool
+	{
+		$description = $this->getActivityDescriptionByCode($activityCode);
+		$isComplexNode = mb_strtolower((string)$description?->getNodeType()) === ActivityNodeType::COMPLEX->value;
+		if (!$isComplexNode)
+		{
+			return false;
+		}
+
+		$availableBlocks = $description->getComplexActivitySettings()?->availableBlocks
+			?? BlockAvailability::legacyDefault()
+		;
+
+		return $availableBlocks->isAvailable(NodeBlockType::LOOP);
 	}
 
 	public function getActivityDescriptionByCode(string $complexActivityCode): ?ActivityDescription

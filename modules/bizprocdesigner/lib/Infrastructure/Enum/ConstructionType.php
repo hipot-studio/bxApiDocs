@@ -13,6 +13,7 @@ enum ConstructionType: string
 	case ACTION = 'action';
 	case FILTER = 'filter';
 	case OUTPUT = 'output';
+	case LOOP = 'loop';
 
 	case BASE_SETTINGS = 'base-settings';
 

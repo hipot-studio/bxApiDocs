@@ -31,6 +31,8 @@ class BacklogService implements Errorable
 			if ($result->isSuccess())
 			{
 				$backlog->setId($result->getId());
+
+				EntityService::drop($backlog->getId());
 			}
 			else
 			{
@@ -60,6 +62,8 @@ class BacklogService implements Errorable
 
 			if ($result->isSuccess())
 			{
+				EntityService::drop($backlog->getId());
+
 				return true;
 			}
 			else

@@ -14,6 +14,12 @@ class StartWorkflowTemplateProvider extends TemplateProvider
 {
 	protected const ENTITY_ID = 'bizproc-start-workflow-template';
 
+	public function __construct(array $options = [])
+	{
+		parent::__construct($options);
+		$this->options['anyManualTrigger'] = ($options['anyManualTrigger'] ?? false) === true;
+	}
+
 	protected function filterTemplates(EO_WorkflowTemplate_Collection $templates): EO_WorkflowTemplate_Collection
 	{
 		$nodeDocumentTypes = [];
@@ -25,9 +31,10 @@ class StartWorkflowTemplateProvider extends TemplateProvider
 			}
 		}
 
-		$availableNodeTemplateIds = Container::instance()
-			->getManualStartTemplateAvailabilityService()
-			->getAvailableTemplateIds($nodeDocumentTypes)
+		$availabilityService = Container::instance()->getManualStartTemplateAvailabilityService();
+		$availableNodeTemplateIds = $this->options['anyManualTrigger']
+			? $availabilityService->getTemplateIdsWithManualTrigger(array_keys($nodeDocumentTypes))
+			: $availabilityService->getAvailableTemplateIds($nodeDocumentTypes)
 		;
 		Collection::normalizeArrayValuesByInt($availableNodeTemplateIds, false);
 		$availableNodeTemplateIdSet = array_fill_keys($availableNodeTemplateIds, true);
@@ -65,34 +72,21 @@ class StartWorkflowTemplateProvider extends TemplateProvider
 				$complexDocumentTypes[implode('|', $documentType)] = $documentType;
 			}
 
-			$nodeDocumentTypes = [];
-			$nodeTemplates = WorkflowTemplateTable::query()
-				->setSelect(['ID', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
+			$nodeQuery = WorkflowTemplateTable::query()
+				->setDistinct()
+				->setSelect(['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'])
 				->where($this->getDefaultTemplateFilter())
 				->where('TYPE', WorkflowTemplateType::Nodes->value)
-				->exec()
 			;
+			$availabilityService = Container::instance()->getManualStartTemplateAvailabilityService();
+			$nodeQuery = $this->options['anyManualTrigger']
+				? $availabilityService->restrictToManualStart($nodeQuery)
+				: $availabilityService->prepareDocumentTypeDiscoveryQuery($nodeQuery)
+			;
+			$nodeTemplates = $nodeQuery->exec();
 			while ($template = $nodeTemplates->fetch())
 			{
-				$nodeDocumentTypes[(int)$template['ID']] = [
-					$template['MODULE_ID'],
-					$template['ENTITY'],
-					$template['DOCUMENT_TYPE'],
-				];
-			}
-
-			$availableNodeTemplateIds = Container::instance()
-				->getManualStartTemplateAvailabilityService()
-				->getAvailableTemplateIds($nodeDocumentTypes)
-			;
-			foreach ($availableNodeTemplateIds as $templateId)
-			{
-				$documentType = $nodeDocumentTypes[(int)$templateId] ?? null;
-				if ($documentType === null)
-				{
-					continue;
-				}
-
+				$documentType = [$template['MODULE_ID'], $template['ENTITY'], $template['DOCUMENT_TYPE']];
 				$complexDocumentTypes[implode('|', $documentType)] = $documentType;
 			}
 

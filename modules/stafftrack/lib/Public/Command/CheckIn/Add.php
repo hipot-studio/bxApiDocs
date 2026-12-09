@@ -20,6 +20,7 @@ use Bitrix\StaffTrack\Internal\Integration\Pull;
 use Bitrix\StaffTrack\Internal\Integration\Timeman\WorkDayService;
 use Bitrix\Main\Text\Emoji;
 use Bitrix\StaffTrack\Internal\Geo\Geohash;
+use Bitrix\StaffTrack\Internal\Service\CheckIn\DialogSelectionCodec;
 use Bitrix\StaffTrack\Internal\Service\Office\PresenceService;
 use Bitrix\StaffTrack\Public\Services\AddressCache;
 use Bitrix\StaffTrack\Public\Services\DailyStatsUpdater;
@@ -145,6 +146,7 @@ class Add extends AbstractCommand
 			$this->resolveAddressFromCache();
 
 			$this->checkInDto->messageIds = [];
+			$this->normalizeDialogIds();
 
 			if ($this->checkInDto->dialogIds && $this->checkInDto->snapshotUrl)
 			{
@@ -171,13 +173,32 @@ class Add extends AbstractCommand
 			$this->unlockAcceptanceOfAutomatic($lockName);
 		}
 
+		if ($this->checkInDto->messageIds !== [])
+		{
+			try
+			{
+				$this->tryToAppendMapAction();
+			}
+			catch (\Throwable $e)
+			{
+				AddMessage2Log(
+					'Add::tryToAppendMapAction error: checkInId=' . (int)$this->checkInDto->id
+					. ', exception=' . $e::class . ', code=' . $e->getCode(),
+				);
+			}
+		}
+
 		$this->applyOfficePresence();
 
 		// Before the push: a client told of the point asks the map for its day straight away, and a map
 		// answered from an entry this write has not dropped yet is the very staleness this closes.
 		$this->invalidateMapOfClosedDates($this->checkInDto->userId, [$this->writtenLocalDate]);
 
-		MessageService::saveLastSelectedDialogId($this->checkInDto->userId, $this->checkInDto->dialogIds ?? []);
+		if (!$this->checkInDto->skipDialogSelectionSave)
+		{
+			MessageService::saveLastSelectedDialogId($this->checkInDto->userId, $this->checkInDto->dialogIds);
+		}
+
 		if (
 			$this->checkInDto->entityType === CheckInType::MANUAL->value
 			&& !$this->checkInDto->skipWorkDayStart
@@ -234,6 +255,19 @@ class Add extends AbstractCommand
 	protected function tryToSendMessage(): Result
 	{
 		return MessageService::send($this->checkInDto);
+	}
+
+	protected function tryToAppendMapAction(): void
+	{
+		MessageService::appendMapAction($this->checkInDto);
+	}
+
+	private function normalizeDialogIds(): void
+	{
+		if ($this->checkInDto->dialogIds !== null)
+		{
+			$this->checkInDto->dialogIds = (new DialogSelectionCodec())->normalize($this->checkInDto->dialogIds);
+		}
 	}
 
 	private function normalizeFileIds(): void

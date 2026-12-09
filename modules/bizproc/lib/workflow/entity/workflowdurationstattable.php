@@ -2,13 +2,14 @@
 
 namespace Bitrix\Bizproc\Workflow\Entity;
 
+use Bitrix\Bizproc\Workflow\Template\DeleteByFilterAndCountTrait;
 use Bitrix\Main;
-use Bitrix\Main\Application;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Event;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\Validators\LengthValidator;
+use Bitrix\Main\ORM\Query\Query;
 
 /**
  * Class WorkflowDurationStatTable
@@ -28,7 +29,10 @@ use Bitrix\Main\ORM\Fields\Validators\LengthValidator;
  */
 class WorkflowDurationStatTable extends DataManager
 {
+	use DeleteByFilterAndCountTrait;
+
 	private const DURATION_ROWS_LIMIT = 20;
+	private const DURATION_TEMPLATE_BATCH_SIZE = 300;
 	private const AVERAGE_DURATION_DEVIATION_PERCENT = 16;
 	private const AVERAGE_DURATIONS_CACHE_TTL = 86400; // 60 * 60 * 24
 	private const THREE_DAYS_IN_SECONDS = 259200; // 3600 * 24 *3
@@ -76,25 +80,98 @@ class WorkflowDurationStatTable extends DataManager
 					// ->setCacheTtl(static::AVERAGE_DURATIONS_CACHE_TTL)
 			;
 			$duration = $query->exec()->fetchCollection()->getDurationList();
-			$total = count($duration);
-
-			if ($total > 0)
-			{
-				$deviationCount = (int)(($total * self::AVERAGE_DURATION_DEVIATION_PERCENT) / 200);
-				$length = $total - 2 * $deviationCount;
-
-				$slicedDuration = $duration;
-				if ($deviationCount !== 0)
-				{
-					sort($duration, SORT_NUMERIC);
-					$slicedDuration = array_slice($duration, $deviationCount, $length);
-				}
-
-				$averageDuration = (int)(array_sum($slicedDuration) / $length);
-			}
+			$averageDuration = self::calculateAverageDuration($duration);
 		}
 
 		return $averageDuration;
+	}
+
+	/**
+	 * The average of every template by the same latest rows and the same formula as
+	 * {@see self::getAverageDurationByTemplateId()}, read by a single query.
+	 *
+	 * @param int[] $templateIds
+	 *
+	 * @return array<int, int> template id => average duration, a template without rows is absent
+	 */
+	public static function getAverageDurationsByTemplateIds(array $templateIds): array
+	{
+		$templateIds = array_values(array_unique(array_filter(
+			array_map('intval', $templateIds),
+			static fn(int $templateId): bool => $templateId > 0,
+		)));
+		if (!$templateIds)
+		{
+			return [];
+		}
+
+		$durations = [];
+		foreach (array_chunk($templateIds, self::DURATION_TEMPLATE_BATCH_SIZE) as $templateIdBatch)
+		{
+			$query = null;
+			foreach ($templateIdBatch as $templateId)
+			{
+				$templateQuery = static::query()
+					->setSelect(['TEMPLATE_ID', 'DURATION'])
+					->where('TEMPLATE_ID', $templateId)
+					->addOrder('ID', 'DESC')
+					->setLimit(self::DURATION_ROWS_LIMIT)
+				;
+				if ($query === null)
+				{
+					$query = $templateQuery;
+				}
+				else
+				{
+					$query->unionAll($templateQuery);
+				}
+			}
+
+			$rows = $query->exec();
+			while ($row = $rows->fetch())
+			{
+				$templateId = (int)$row['TEMPLATE_ID'];
+				$durations[$templateId][] = (int)$row['DURATION'];
+			}
+		}
+
+		$averageDurations = [];
+		foreach ($durations as $templateId => $templateDurations)
+		{
+			$averageDuration = self::calculateAverageDuration($templateDurations);
+			if ($averageDuration !== null)
+			{
+				$averageDurations[$templateId] = $averageDuration;
+			}
+		}
+
+		return $averageDurations;
+	}
+
+	/**
+	 * The mean of the durations without the shortest and the longest of them.
+	 *
+	 * @param int[] $duration
+	 */
+	private static function calculateAverageDuration(array $duration): ?int
+	{
+		$total = count($duration);
+		if ($total === 0)
+		{
+			return null;
+		}
+
+		$deviationCount = (int)(($total * self::AVERAGE_DURATION_DEVIATION_PERCENT) / 200);
+		$length = $total - 2 * $deviationCount;
+
+		$slicedDuration = $duration;
+		if ($deviationCount !== 0)
+		{
+			sort($duration, SORT_NUMERIC);
+			$slicedDuration = array_slice($duration, $deviationCount, $length);
+		}
+
+		return (int)(array_sum($slicedDuration) / $length);
 	}
 
 	public static function getWorkflowEfficiency(int $currentDuration, ?int $averageDuration): string
@@ -139,12 +216,7 @@ class WorkflowDurationStatTable extends DataManager
 
 	public static function deleteAllByTemplateId(int $templateId)
 	{
-		$connection = Application::getConnection();
-		$sqlHelper = $connection->getSqlHelper();
-
-		$tableName = $sqlHelper->quote(static::getTableName());
-
-		$connection->queryExecute("DELETE FROM {$tableName} WHERE TEMPLATE_ID = {$templateId}");
+		static::deleteByFilterAndCount(Query::filter()->where('TEMPLATE_ID', $templateId));
 	}
 
 	public static function onAfterAdd(Event $event)
@@ -169,9 +241,6 @@ class WorkflowDurationStatTable extends DataManager
 
 	public static function doBackgroundDurationStatCut()
 	{
-		$connection = Application::getConnection();
-		$tableName = $connection->getSqlHelper()->quote(static::getTableName());
-
 		$templateIds = array_keys(self::$cutDurationStatQueue);
 		self::$cutDurationStatQueue = [];
 
@@ -180,12 +249,7 @@ class WorkflowDurationStatTable extends DataManager
 			$ids = static::getOutdatedIds((int)$templateId);
 			if ($ids)
 			{
-				$connection->query(
-					sprintf(
-						"DELETE FROM {$tableName} WHERE ID IN (%s)",
-						implode(',', $ids)
-					),
-				);
+				static::deleteByFilterAndCount(Query::filter()->whereIn('ID', $ids));
 			}
 		}
 	}

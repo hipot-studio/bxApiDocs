@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Event;
 
+use Bitrix\Bizproc\Public\Event\Payload\WorkflowCommentInfo;
 use Bitrix\Main\Event;
 
 class WorkflowCommentEvent extends Event
@@ -16,8 +17,19 @@ class WorkflowCommentEvent extends Event
 
 	public const PARAMETER_WORKFLOW_ID = 'workflowId';
 	public const PARAMETER_USER_ID = 'userId';
+	public const PARAMETER_COMMENT_INFO = 'commentInfo';
 
-	public function __construct(string $eventName, string $workflowId, int $userId)
+	/**
+	 * The workflow and the user are what the signal has always carried and they keep their meaning: the
+	 * author of the comment, or the one who read the discussion. The info answers about whatever user the
+	 * subscriber asks about instead, and null means the signal was published without it.
+	 */
+	public function __construct(
+		string $eventName,
+		string $workflowId,
+		int $userId,
+		?WorkflowCommentInfo $commentInfo = null,
+	)
 	{
 		parent::__construct(
 			self::MODULE_ID,
@@ -25,6 +37,7 @@ class WorkflowCommentEvent extends Event
 			[
 				self::PARAMETER_WORKFLOW_ID => $workflowId,
 				self::PARAMETER_USER_ID => $userId,
+				self::PARAMETER_COMMENT_INFO => $commentInfo,
 			],
 		);
 	}
@@ -37,5 +50,10 @@ class WorkflowCommentEvent extends Event
 	public function getUserId(): int
 	{
 		return $this->getParameter(self::PARAMETER_USER_ID);
+	}
+
+	public function getCommentInfo(): ?WorkflowCommentInfo
+	{
+		return $this->getParameter(self::PARAMETER_COMMENT_INFO);
 	}
 }

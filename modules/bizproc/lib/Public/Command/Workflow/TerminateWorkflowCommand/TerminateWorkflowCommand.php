@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Command\Workflow\TerminateWorkflowCommand;
 
+use Bitrix\Bizproc\Public\Entity\WorkflowRun\WorkflowStopCause;
 use Bitrix\Main\Command\AbstractCommand;
 
 /**
@@ -24,10 +25,16 @@ class TerminateWorkflowCommand extends AbstractCommand
 	 *     itself, so it is not a boundary. The command lives in the public layer next to the other write
 	 *     commands, and the operation it performs is authorized where it is started - the right to publish
 	 *     a template - while the batch itself walks documents the publisher may have no access to.
+	 * @param string|null $stateTitle the status the terminated processes are left with, cut to the width of
+	 *     the column it is stored in. Null and an empty string alike leave the default status of the platform.
+	 * @param WorkflowStopCause|null $cause why the processes are stopped and who stopped them, as the end of each
+	 *     run tells it; null - by the system.
 	 */
 	public function __construct(
 		public readonly string|array $workflowId,
 		public readonly bool $authorizedByCaller,
+		public readonly ?string $stateTitle = null,
+		public readonly ?WorkflowStopCause $cause = null,
 	)
 	{
 	}

@@ -9,6 +9,7 @@ use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\Model\TaskModel;
 use Bitrix\Tasks\Access\TaskAccessController;
 use Bitrix\Tasks\CheckList\Node\Nodes;
+use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Access\AttributeAccessInterface;
 use Bitrix\Tasks\V2\Internal\Entity;
@@ -33,12 +34,21 @@ class Save implements AttributeAccessInterface
 		}
 
 		$nodes = $checkListMapper->mapToNodes($entity->checklist);
+		$planResult = TaskCheckListFacade::prepareMergePlan(
+			$entity->getId(),
+			$context->getUserId(),
+			$nodes->toArray(),
+		);
+		if (!$planResult->isSuccess())
+		{
+			return false;
+		}
 
 		if (!TaskAccessController::can(
 			userId: $context->getUserId(),
 			action: ActionDictionary::ACTION_CHECKLIST_SAVE,
 			itemId: $entity->getId(),
-			params: array_values($nodes->toArray()),
+			params: array_values($planResult->getData()['PLAN']['FINAL_ITEMS']),
 		))
 		{
 			return false;

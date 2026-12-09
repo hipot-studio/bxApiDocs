@@ -1011,6 +1011,40 @@ abstract class ElementList extends Base
 		}
 	}
 
+	/**
+	 * Returns the parsed custom filter with raw values.
+	 * Component parameter preparation HTML-escapes top-level string values of the CUSTOM_FILTER array.
+	 * A value is restored from the raw copy only while it still equals the escaped raw value,
+	 * so changes made to the parameter after preparation are kept.
+	 *
+	 * @return array
+	 */
+	protected function getCustomFilter(): array
+	{
+		$filter = $this->arParams['CUSTOM_FILTER'] ?? [];
+		if (!is_array($filter))
+		{
+			return [];
+		}
+
+		$rawFilter = $this->arParams['~CUSTOM_FILTER'] ?? null;
+		if (!is_array($rawFilter))
+		{
+			return $filter;
+		}
+
+		foreach ($filter as $key => $value)
+		{
+			$rawValue = $rawFilter[$key] ?? null;
+			if (is_string($value) && is_string($rawValue) && htmlspecialcharsEx($rawValue) === $value)
+			{
+				$filter[$key] = $rawValue;
+			}
+		}
+
+		return $filter;
+	}
+
 	protected function getFilter()
 	{
 		$filterFields = parent::getFilter();
@@ -1021,9 +1055,10 @@ abstract class ElementList extends Base
 			$filterFields['AVAILABLE'] = 'Y';
 		}
 
-		if (!empty($this->arParams['CUSTOM_FILTER']))
+		$customFilter = $this->getCustomFilter();
+		if (!empty($customFilter))
 		{
-			$filterFields[] = $this->arParams['CUSTOM_FILTER'];
+			$filterFields[] = $customFilter;
 		}
 
 		if (!empty($this->arParams['FILTER_IDS']))
@@ -1267,7 +1302,7 @@ abstract class ElementList extends Base
 
 		if (!$this->isMultiIblockMode())
 		{
-			$filter = $this->getOffersPropFilter($this->arParams['CUSTOM_FILTER']);
+			$filter = $this->getOffersPropFilter($this->getCustomFilter());
 			if (!empty($filter))
 			{
 				$catalog = $this->storage['CATALOGS'][$iblockId];

@@ -11,6 +11,7 @@ use Bitrix\Crm\Requisite\DefaultRequisite;
 use Bitrix\Crm\Requisite\EntityLink;
 use Bitrix\Main;
 use Bitrix\Main\Application;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Json;
@@ -18,6 +19,7 @@ use Bitrix\Sale\PaySystem;
 use Bitrix\Sale\BusinessValue;
 use Bitrix\Sale\Cashbox;
 use Bitrix\Sale\Helpers\Admin;
+use Bitrix\Sale\PaySystem\SberB2b;
 use Bitrix\SalesCenter\Integration\SaleManager;
 use Bitrix\Seo;
 use Bitrix\Sale\Internals\Input;
@@ -110,8 +112,26 @@ class SalesCenterPaySystemComponent extends CBitrixComponent implements Main\Eng
 			return;
 		}
 
+		if ($this->isSberB2bDisabled())
+		{
+			$this->showError(Loc::getMessage('SP_SALESCENTER_SALE_ACCESS_DENIED'));
+			return;
+		}
+
 		$this->prepareResultArray();
 		$this->includeComponentTemplate();
+	}
+
+	private function isSberB2bDisabled(): bool
+	{
+		$handler = (string)$this->arResult['PAYSYSTEM_HANDLER'];
+		if ($this->arResult['PAYSYSTEM_ID'] > 0)
+		{
+			$paySystem = PaySystem\Manager::getById($this->arResult['PAYSYSTEM_ID']);
+			$handler = is_array($paySystem) ? (string)$paySystem['ACTION_FILE'] : $handler;
+		}
+
+		return $handler === SberB2b\Connection::ACTION_FILE && !Feature::isEnabled(SberB2b\FeatureFlag::class);
 	}
 
 	/**
@@ -247,11 +267,45 @@ class SalesCenterPaySystemComponent extends CBitrixComponent implements Main\Eng
 				$this->arResult['AUTH']['CAN_AUTH'] = true;
 			}
 		}
+		elseif ($lowerClassName === mb_strtolower(\Sale\Handlers\PaySystem\SberB2bHandler::class))
+		{
+			$this->initSberB2bAuth();
+
+			if ($this->arResult['AUTH']['HAS_AUTH'] === true)
+			{
+				$this->initSberB2bProfile();
+
+				if (
+					empty($this->arResult['AUTH']['PROFILE'])
+					&& !$this->arResult['AUTH']['REAUTH_REQUIRED']
+					&& !$this->arResult['AUTH']['ERROR']
+				)
+				{
+					if (Seo\Checkout\Services\AccountSberB2b::isProfileMissing())
+					{
+						Seo\Checkout\Services\AccountSberB2b::removeAuth();
+						$this->arResult['AUTH']['HAS_AUTH'] = false;
+						$this->arResult['AUTH']['PROFILE'] = false;
+					}
+					else
+					{
+						// The client info could not be read from seoproxy: the sign-in is kept for a retry.
+						$this->arResult['AUTH']['ERROR'] = true;
+					}
+				}
+			}
+
+			if (!$this->arResult['AUTH']['HAS_AUTH'])
+			{
+				$this->arResult['AUTH']['CAN_AUTH'] = true;
+			}
+		}
 
 		$externalConnectionHandlers = [
 			mb_strtolower(\Sale\Handlers\PaySystem\YandexCheckoutHandler::class),
 			mb_strtolower(\Sale\Handlers\PaySystem\RoboxchangeHandler::class),
 			mb_strtolower(\Sale\Handlers\PaySystem\TBankBusinessHandler::class),
+			mb_strtolower(\Sale\Handlers\PaySystem\SberB2bHandler::class),
 		];
 
 		if (
@@ -285,7 +339,10 @@ class SalesCenterPaySystemComponent extends CBitrixComponent implements Main\Eng
 
 		$this->arResult['IS_CASHBOX_ENABLED'] = \Bitrix\SalesCenter\Driver::getInstance()->isCashboxEnabled();
 
-		if ($lowerClassName === mb_strtolower(\Sale\Handlers\PaySystem\TBankBusinessHandler::class))
+		if (
+			$lowerClassName === mb_strtolower(\Sale\Handlers\PaySystem\TBankBusinessHandler::class)
+			|| $lowerClassName === mb_strtolower(\Sale\Handlers\PaySystem\SberB2bHandler::class)
+		)
 		{
 			$this->arResult['IS_CASHBOX_ENABLED'] = false;
 		}
@@ -360,6 +417,59 @@ class SalesCenterPaySystemComponent extends CBitrixComponent implements Main\Eng
 			'INN' => $this->arResult['AUTH']['PROFILE']['INN'],
 			'KPP' => $this->arResult['AUTH']['PROFILE']['KPP'],
 		]);
+	}
+
+	private function initSberB2bAuth(): void
+	{
+		$authAdapter = Seo\Checkout\Service::getAuthAdapter(Seo\Checkout\Service::TYPE_SBER_B2B);
+		$this->arResult['AUTH']['TYPE'] = Seo\Checkout\Service::TYPE_SBER_B2B;
+		// The template must not read the seo constant: it is absent in seo versions without Sber B2B.
+		$this->arResult['AUTH']['IS_SBER_B2B'] = true;
+		$this->arResult['AUTH']['URL'] = $authAdapter->getAuthUrl();
+		$this->arResult['AUTH']['HAS_AUTH'] = $authAdapter->hasAuth();
+		$this->arResult['AUTH']['REAUTH_REQUIRED'] = false;
+		$this->arResult['AUTH']['ERROR'] = false;
+	}
+
+	private function initSberB2bProfile(): void
+	{
+		/** @var Seo\Checkout\Services\AccountSberB2b $sberB2b */
+		$sberB2b = Seo\Checkout\Services\Factory::createService(Seo\Checkout\Service::TYPE_SBER_B2B);
+
+		$authState = self::getSberB2bAuthState(
+			$sberB2b->refreshProfile(),
+			Seo\Checkout\Services\AccountSberB2b::isReauthRequired()
+		);
+
+		$this->arResult['AUTH']['REAUTH_REQUIRED'] = $authState['REAUTH_REQUIRED'];
+		$this->arResult['AUTH']['ERROR'] = $authState['ERROR'];
+		$this->arResult['AUTH']['PROFILE'] = $sberB2b->getProfile() ?? false;
+	}
+
+	/**
+	 * Sign-in state of the Sber B2B slider after the profile refresh.
+	 * A refused refresh or a revoked consent requires a new sign-in; other failures keep the stored profile.
+	 *
+	 * @param Main\Result $refreshResult
+	 * @param bool $isReauthMarked
+	 * @return array{REAUTH_REQUIRED: bool, ERROR: bool}
+	 */
+	private static function getSberB2bAuthState(Main\Result $refreshResult, bool $isReauthMarked): array
+	{
+		$errorCodes = array_map(
+			static fn(Main\Error $error): string => (string)$error->getCode(),
+			$refreshResult->getErrors()
+		);
+
+		$isReauthRequired =
+			$isReauthMarked
+			|| in_array(Seo\Checkout\Services\ResponseSberb2b::ERROR_REAUTH_REQUIRED, $errorCodes, true)
+		;
+
+		return [
+			'REAUTH_REQUIRED' => $isReauthRequired,
+			'ERROR' => !$isReauthRequired && !$refreshResult->isSuccess(),
+		];
 	}
 
 	private function removeAuth(string $type): void
@@ -866,6 +976,7 @@ class SalesCenterPaySystemComponent extends CBitrixComponent implements Main\Eng
 			\Sale\Handlers\PaySystem\RoboxchangeHandler::class => '17168072',
 			\Sale\Handlers\PaySystem\PlatonHandler::class => '13920167',
 			\Sale\Handlers\PaySystem\TBankBusinessHandler::class => '24689844',
+			\Sale\Handlers\PaySystem\SberB2bHandler::class => $defaultCode,
 		];
 
 		return $helpdeskHandlerCodeMap[$className] ?? $defaultCode;

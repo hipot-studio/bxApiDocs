@@ -14,6 +14,8 @@ use Bitrix\Main\Text\Emoji;
  */
 class Address
 {
+	private const GMAIL_DOMAINS = ['gmail.com', 'googlemail.com'];
+
 	/** @var string|null $name Name. */
 	protected $name = null;
 
@@ -30,6 +32,27 @@ class Address
 	public static function isValid($address)
 	{
 		return (new static($address))->validate();
+	}
+
+	/**
+	 * Return true for a personal Gmail address, including the legacy googlemail.com domain.
+	 *
+	 * @param string|null $address Address, optionally with a display name.
+	 * @return bool
+	 */
+	public static function isGmail($address): bool
+	{
+		$email = (new static($address))->getEmail();
+		if ($email === null)
+		{
+			return false;
+		}
+
+		$separatorPosition = strrpos($email, '@');
+
+		return $separatorPosition !== false
+			&& in_array(substr($email, $separatorPosition + 1), self::GMAIL_DOMAINS, true)
+		;
 	}
 
 	/**

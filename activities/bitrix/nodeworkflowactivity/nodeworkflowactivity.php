@@ -8,13 +8,26 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 }
 
 use Bitrix\Bizproc\Internal\Entity\Activity\Interface\FlowCompositeActivity;
+use Bitrix\Bizproc\Internal\Entity\Workflow\RunFaultHolder;
+use Bitrix\Bizproc\Internal\Entity\Workflow\RunFaultMarkTrait;
+use Bitrix\Bizproc\Internal\Exception\Workflow\ExecLimitExceededException;
+use Bitrix\Bizproc\Internal\Service\WorkflowState\IterationBudgetHolder;
+use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceHolder;
+use Bitrix\Bizproc\Internal\Service\WorkflowState\TasksPresenceMarkTrait;
 use Bitrix\Bizproc\Public\Activity\Structure\FlowDirectedActivity;
 use Bitrix\Bizproc\Public\Activity\Structure\FlowStateRouterTrait;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Localization\Loc;
 
-final class CBPNodeWorkflowActivity extends FlowDirectedActivity implements IBPRootActivity
+final class CBPNodeWorkflowActivity extends FlowDirectedActivity implements
+	IBPRootActivity,
+	TasksPresenceHolder,
+	IterationBudgetHolder,
+	RunFaultHolder
 {
 	use FlowStateRouterTrait;
+	use TasksPresenceMarkTrait;
+	use RunFaultMarkTrait;
 
 	private array $documentId = [];
 	private ?int $workflowTemplateId = null;
@@ -29,6 +42,11 @@ final class CBPNodeWorkflowActivity extends FlowDirectedActivity implements IBPR
 
 	private const EXEC_LIMIT = 1000;
 	private int $execCounter = 0;
+	/** Renewed together with the execution counter, so nested flows can renew their own counters as well. */
+	private int $executionCycle = 0;
+
+	/** Unlike the execution counter, it is never renewed: the budget is spent over the whole life of the process. */
+	private int $iterationBudgetSpent = 0;
 
 	public function getDocumentId()
 	{
@@ -65,6 +83,29 @@ final class CBPNodeWorkflowActivity extends FlowDirectedActivity implements IBPR
 		return $this->workflowStatus;
 	}
 
+	/** The number of the run of the process: every start and every resume begins a new one. */
+	public function getExecutionCycle(): int
+	{
+		return $this->executionCycle;
+	}
+
+	public function consumeIterationBudget(int $count = 1): void
+	{
+		$this->iterationBudgetSpent += $count;
+	}
+
+	public function isIterationBudgetExhausted(): bool
+	{
+		$limit = $this->getIterationBudgetLimit();
+
+		return $limit > 0 && $this->iterationBudgetSpent >= $limit;
+	}
+
+	public function getIterationBudgetLimit(): int
+	{
+		return (int)Option::get('bizproc', 'limit_while_iterations', 1000);
+	}
+
 	public function initialize()
 	{
 		if (!$this->hasStates())
@@ -89,6 +130,7 @@ final class CBPNodeWorkflowActivity extends FlowDirectedActivity implements IBPR
 		if ($status === CBPWorkflowStatus::Running)
 		{
 			$this->execCounter = 0;
+			$this->executionCycle++;
 		}
 
 		if ($status === CBPWorkflowStatus::Completed || $status === CBPWorkflowStatus::Terminated)
@@ -202,6 +244,12 @@ final class CBPNodeWorkflowActivity extends FlowDirectedActivity implements IBPR
 				return $activity->getName();
 			}
 
+			// the Automation section node starts only by an event naming it: its access checks live on that path
+			if ($activity instanceof CBPAutomationManualStartTrigger)
+			{
+				continue;
+			}
+
 			// fall back to the first compatible subclass (e.g. CRM trigger) when no generic exists
 			if ($subclassName === null && $activity instanceof $className)
 			{
@@ -214,6 +262,12 @@ final class CBPNodeWorkflowActivity extends FlowDirectedActivity implements IBPR
 
 	protected function executeActivity(CBPActivity $sender, CBPActivity $activity, int $inputPort): void
 	{
+		// A comment is a note: a link to it, built outside the editor, must neither run it nor continue the branch
+		if ($activity instanceof CBPCommentNode)
+		{
+			return;
+		}
+
 		$this->tryNextExecution();
 
 		parent::executeActivity($sender, $activity, $inputPort);
@@ -275,7 +329,7 @@ final class CBPNodeWorkflowActivity extends FlowDirectedActivity implements IBPR
 		++$this->execCounter;
 		if ($this->execCounter > self::EXEC_LIMIT)
 		{
-			throw new \CBPInvalidOperationException(Loc::getMessage('BPNWA_EXECUTE_ERROR_EXEC_LIMIT'));
+			throw new ExecLimitExceededException(Loc::getMessage('BPNWA_EXECUTE_ERROR_EXEC_LIMIT'));
 		}
 	}
 

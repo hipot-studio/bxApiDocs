@@ -5,7 +5,7 @@ namespace Bitrix\StaffTrack\Service\CheckIn;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Type\DateTime;
-use Bitrix\StaffTrack\Integration\Im\MessageService;
+use Bitrix\StaffTrack\Internal\Integration\Im\MessageService;
 use Bitrix\StaffTrack\Internal\Repository\CheckInByDayRepository;
 use Bitrix\StaffTrack\Internal\Repository\CheckInRepository;
 use Bitrix\StaffTrack\Public\Services\MapDataCache;

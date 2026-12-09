@@ -53,17 +53,20 @@ use Bitrix\Tasks\Flow\Grid\Preload\ProjectPreloader;
 use Bitrix\Tasks\Flow\Grid\Preload\TasksCountPreloader;
 use Bitrix\Tasks\Flow\Grid\Preload\UserPreloader;
 use Bitrix\Tasks\Flow\Grid\Row;
+use Bitrix\Tasks\Flow\Grid\Stub;
 use Bitrix\Tasks\Flow\Provider\Exception\ProviderException;
 use Bitrix\Tasks\Flow\Provider\FlowProvider;
 use Bitrix\Tasks\Flow\Provider\Query\FlowQuery;
 use Bitrix\Tasks\Flow\Provider\TaskProvider;
 use Bitrix\Tasks\Integration\Pull\PushCommand;
+use Bitrix\Tasks\Internals\Log\LogFacade;
 use Bitrix\Tasks\Internals\Routes\RouteDictionary;
 use Bitrix\Tasks\Integration\Extranet\User;
 
 final class TasksFlowListComponent extends CBitrixComponent implements Controllerable, Errorable
 {
 	public const GRID_ID = 'tasks-flow-list';
+	private const ERROR_FLOWS_NOT_LOADED = 'TASKS_FLOW_LIST_FLOWS_NOT_LOADED';
 
 	private ErrorCollection $errorCollection;
 	private CMain $application;
@@ -160,7 +163,7 @@ final class TasksFlowListComponent extends CBitrixComponent implements Controlle
 
 		$this->arResult['gridId'] = self::GRID_ID;
 		$this->arResult['columns'] = $this->prepareColumns();
-		[$this->arResult['rows'], $this->arResult['totalRowsCount']] = $this->prepareRows(
+		[$this->arResult['rows'], $this->arResult['totalRowsCount']] = $this->prepareRowsOfFullRender(
 			$grid,
 			$navigation,
 		);
@@ -196,6 +199,8 @@ final class TasksFlowListComponent extends CBitrixComponent implements Controlle
 
 		$this->arResult['guidePhotoClass'] = $this->getGuidePhotoClass();
 
+		$this->arResult['errors'] = $this->getErrors();
+
 		$this->sendAnalytics();
 
 		$this->includeComponentTemplate();
@@ -226,10 +231,12 @@ final class TasksFlowListComponent extends CBitrixComponent implements Controlle
 
 	private function setTitle(): void
 	{
+		$title = (string)Loc::getMessage('TASKS_FLOW_LIST_TITLE');
+
+		$this->arResult['title'] = $title;
+
 		if ($this->arParams['SET_TITLE'])
 		{
-			$title = Loc::getMessage('TASKS_FLOW_LIST_TITLE');
-
 			$this->application->setTitle($title);
 		}
 	}
@@ -285,7 +292,37 @@ final class TasksFlowListComponent extends CBitrixComponent implements Controlle
 	}
 
 	/**
+	 * The error collection is the source of the read failure message of a full render: the template prints it.
+	 * A grid read rethrows, and its failure reaches the grid script through the transport.
+	 * The list query throws ProviderException, the count query and the preloaders SystemException or
+	 * SqlQueryException; the failure stays in the exception log.
+	 *
 	 * @throws ProviderException
+	 * @throws SystemException
+	 */
+	private function prepareRowsOfFullRender(Grid $grid, PageNavigation $navigation): array
+	{
+		try
+		{
+			return $this->prepareRows($grid, $navigation);
+		}
+		catch (ProviderException|SystemException $exception)
+		{
+			if (\Bitrix\Main\Grid\Context::isInternalRequest())
+			{
+				throw $exception;
+			}
+
+			LogFacade::handle($exception);
+			$this->errorCollection->setError(new Error('Flows cannot be loaded.', self::ERROR_FLOWS_NOT_LOADED));
+
+			return [[], 0];
+		}
+	}
+
+	/**
+	 * @throws ProviderException
+	 * @throws SystemException
 	 */
 	private function prepareRows(Grid $grid, PageNavigation $navigation): array
 	{
@@ -420,28 +457,23 @@ final class TasksFlowListComponent extends CBitrixComponent implements Controlle
 		}
 	}
 
-	private function getStub(): array
+	// The grid escapes an array stub and prints only a string one as markup.
+	private function getStub(): string
 	{
-		if ($this->filter->isUserFilterApplied())
-		{
-			return [
-				'title' => Loc::getMessage('TASKS_FLOW_LIST_STUB_NO_DATA_TITLE'),
-				'description' => Loc::getMessage('TASKS_FLOW_LIST_STUB_NO_DATA_DESCRIPTION'),
-			];
-		}
+		/** @var PageNavigation $navigation */
+		$navigation = $this->arResult['navigation'];
+		$hasRecords = $navigation->getRecordCount() > 0;
+		$isPageBeyondRange = $hasRecords && $navigation->getCurrentPage() > $navigation->getPageCount();
 
-		if (User::isExtranet($this->userId))
+		$branch = match (true)
 		{
-			return [
-				'title' => Loc::getMessage('TASKS_FLOW_LIST_STUB_DESCRIPTION'),
-				'description' => '',
-			];
-		}
+			$isPageBeyondRange => Stub::PageEmpty,
+			$this->filter->isUserFilterApplied() => Stub::FilterEmpty,
+			User::isExtranet($this->userId) => Stub::EmptyExtranet,
+			default => Stub::Empty,
+		};
 
-		return [
-			'title' => Loc::getMessage('TASKS_FLOW_LIST_STUB_TITLE'),
-			'description' => Loc::getMessage('TASKS_FLOW_LIST_STUB_DESCRIPTION'),
-		];
+		return $branch->render();
 	}
 
 	private function prepareFilter(): ConditionTree

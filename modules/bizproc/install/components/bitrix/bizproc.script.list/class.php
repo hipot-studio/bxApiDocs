@@ -13,7 +13,7 @@ class BizprocScriptListComponent extends \CBitrixComponent
 
 	public function onPrepareComponentParams($params)
 	{
-		if (isset($params['DOCUMENT_TYPE_SIGNED']) && Main\Loader::includeModule('bizproc'))
+		if (is_string($params['DOCUMENT_TYPE_SIGNED'] ?? null) && Main\Loader::includeModule('bizproc'))
 		{
 			$params['DOCUMENT_TYPE_SIGNED'] = htmlspecialcharsback($params['DOCUMENT_TYPE_SIGNED']);
 			$params['DOCUMENT_TYPE'] = CBPDocument::unSignDocumentType($params['DOCUMENT_TYPE_SIGNED']);

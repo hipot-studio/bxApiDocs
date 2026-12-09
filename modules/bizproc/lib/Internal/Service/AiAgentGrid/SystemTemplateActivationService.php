@@ -3,6 +3,7 @@
 namespace Bitrix\Bizproc\Internal\Service\AiAgentGrid;
 
 use Bitrix\Bizproc\Internal\Event\SetupTemplateCurrentDataEvent;
+use Bitrix\Bizproc\Internal\Integration\Rag\DocumentFieldTypes\RagKnowledgeBaseType;
 use Bitrix\Bizproc\Internal\Service\AiAgentGrid\Result\AiAgentStartResult;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\EventManager;
@@ -34,10 +35,27 @@ class SystemTemplateActivationService
 
 	private const RESTART_FALLBACK_ACTION_NAME = 'RESTART_FALLBACK_TO_START';
 
+	private ?string $analyticsActivationSection = null;
+
 	public function __construct(
 		private readonly AiAgentRepository $aiAgentRepository,
 		private readonly TemplateRevisionService $templateRevisionService = new TemplateRevisionService(),
 	) {}
+
+	/**
+	 * Returns a copy of the service that, after a successful start of a template with a setup step, stores
+	 * the setup instance as the one-shot analytics activation of the section. The service itself stays as is.
+	 *
+	 * @param string $section
+	 * @return static
+	 */
+	public function withAnalyticsActivationPending(string $section): static
+	{
+		$service = clone $this;
+		$service->analyticsActivationSection = $section;
+
+		return $service;
+	}
 
 	public function includeModuleAi(Result $result = new Result()): Result
 	{
@@ -65,10 +83,16 @@ class SystemTemplateActivationService
 		return defined(AiListenerParameters::class . '::RUN_TYPE_RESTART');
 	}
 
+	/**
+	 * @param bool $awaitLaunchConfirmation The launch is confirmed later, by the setup wizard: the copy is
+	 *   marked as an unconfirmed launch right after it is added, so a copy the wizard never confirms is
+	 *   hidden from the grid and cleaned up. The launcher, BI and Restart keep the default.
+	 */
 	public function copyTemplate(
 		int $templateId,
 		int $userId,
 		CreateSource $source = CreateSource::User,
+		bool $awaitLaunchConfirmation = false,
 	): Result|TemplateCreatedResult
 	{
 		$copier = new \Bitrix\Bizproc\Copy\Implement\WorkflowTemplate();
@@ -81,6 +105,9 @@ class SystemTemplateActivationService
 		$fields = $copier->prepareFieldsToCopy($fields);
 
 		$originSystemCode = $fields['SYSTEM_CODE'] ?? null;
+		$isUserOriginal = (string)$originSystemCode === ''
+			&& !$this->aiAgentRepository->isActivatedTemplate($templateId)
+		;
 
 		$fields['USER_ID'] = $userId;
 		$fields['IS_SYSTEM'] = 'N';
@@ -89,11 +116,18 @@ class SystemTemplateActivationService
 		$fields['ACTIVATED_BY'] = $userId;
 		$fields['ACTIVATED_AT'] = new DateTime();
 		$fields['CREATE_SOURCE'] = $source->value;
+		$fields = $this->clearKnowledgeBaseConstants($fields);
 
 		$newTemplateId = (int)$copier->add($fields);
 		if ($newTemplateId <= 0)
 		{
 			return (new Result())->addError(ErrorMessage::CREATE_WORKFLOW->getError());
+		}
+
+		if ($awaitLaunchConfirmation)
+		{
+			$this->aiAgentRepository->markLaunchPending($newTemplateId, new DateTime());
+			$this->aiAgentRepository->markLaunchBotFloor($newTemplateId);
 		}
 
 		if ($originSystemCode !== null)
@@ -107,6 +141,11 @@ class SystemTemplateActivationService
 			}
 		}
 
+		if ($isUserOriginal)
+		{
+			$this->aiAgentRepository->saveOriginTemplateId($newTemplateId, $templateId);
+		}
+
 		$result = new TemplateCreatedResult($newTemplateId);
 
 		$fields['ID'] = $newTemplateId;
@@ -118,6 +157,30 @@ class SystemTemplateActivationService
 		$result->setData($resultData);
 
 		return $result;
+	}
+
+	/**
+	 * A copy of an agent starts with an empty knowledge base selector. The binding of a base to a template is
+	 * never copied - \CBPWorkflowTemplateLoader::add() drops the reserved setting names that hold it - so an
+	 * inherited uid names a base the copy may not reach, and left in place it shows a load error where an
+	 * empty field belongs. Constants of other types keep their values.
+	 */
+	private function clearKnowledgeBaseConstants(array $fields): array
+	{
+		if (!is_array($fields['CONSTANTS'] ?? null))
+		{
+			return $fields;
+		}
+
+		foreach ($fields['CONSTANTS'] as $name => $constant)
+		{
+			if (is_array($constant) && ($constant['Type'] ?? null) === RagKnowledgeBaseType::getType())
+			{
+				$fields['CONSTANTS'][$name]['Default'] = '';
+			}
+		}
+
+		return $fields;
 	}
 
 	/**
@@ -194,6 +257,7 @@ class SystemTemplateActivationService
 		)
 		{
 			$this->markAsActivatedNow($templateId);
+			$this->markAnalyticsActivationPending($templateId, $setupTemplateDataEvent);
 
 			return (new AiAgentStartResult($setupTemplateDataEvent))
 				->setData($this->decorateWithRunInfo($startResult->getData(), $parameters, $isRestartRun))
@@ -364,6 +428,27 @@ class SystemTemplateActivationService
 	{
 		$nowDateTime = new DateTime();
 		return $this->aiAgentRepository->updateActivationTimestamp($templateId, $nowDateTime);
+	}
+
+	private function markAnalyticsActivationPending(int $templateId, ?SetupTemplateCurrentDataEvent $setupEvent): void
+	{
+		if ($this->analyticsActivationSection === null || $setupEvent === null)
+		{
+			return;
+		}
+
+		try
+		{
+			$this->aiAgentRepository->markLegacyActivationPending(
+				$templateId,
+				(string)$setupEvent->getInstanceId(),
+				$this->analyticsActivationSection,
+			);
+		}
+		catch (\Throwable)
+		{
+			// The agent is started: a lost analytics marker must not turn the start into a failure.
+		}
 	}
 
 	/**

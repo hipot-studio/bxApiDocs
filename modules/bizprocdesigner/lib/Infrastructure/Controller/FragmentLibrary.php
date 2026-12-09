@@ -10,24 +10,31 @@ use Bitrix\Bizproc\Api\Request\TemplateFragmentService\CreateFragmentRequest;
 use Bitrix\Bizproc\Api\Request\TemplateFragmentService\DeleteFragmentRequest;
 use Bitrix\Bizproc\Api\Request\TemplateFragmentService\GetFragmentsRequest;
 use Bitrix\Bizproc\Api\Request\TemplateFragmentService\PrepareInsertRequest;
+use Bitrix\Bizproc\Api\Request\TemplateFragmentService\PrepareStockInsertRequest;
 use Bitrix\Bizproc\Api\Request\TemplateFragmentService\UpdateFragmentRequest;
 use Bitrix\Bizproc\Api\Response\TemplateFragmentService\CreateFragmentResponse;
 use Bitrix\Bizproc\Api\Response\TemplateFragmentService\GetFragmentsResponse;
+use Bitrix\Bizproc\Api\Response\TemplateFragmentService\GetStockFragmentsResponse;
 use Bitrix\Bizproc\Api\Response\TemplateFragmentService\PrepareInsertResponse;
+use Bitrix\Bizproc\Api\Response\TemplateFragmentService\PrepareStockInsertResponse;
 use Bitrix\Bizproc\Api\Response\TemplateFragmentService\UpdateFragmentResponse;
 use Bitrix\Bizproc\Api\Service\TemplateFragmentService;
 use Bitrix\Bizproc\Internal\Service\Feature\BpDesignerFeature;
 use Bitrix\Bizproc\Public\Service\Storage\StorageAuthorizationContext;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Workflow\Template\Fragment\Limits;
+use Bitrix\Bizproc\Workflow\Template\Fragment\Stock\StockFragment;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\FragmentLibrary\FragmentListItemDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\FragmentLibrary\PreparedInsertDto;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\FragmentLibrary\PreparedStockInsertDto;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\FragmentLibrary\StockFragmentListItemDto;
 use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\RequestSource;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\ValidationContextFactory;
 use Bitrix\BizprocDesigner\Internal\Service\Container;
 use Bitrix\BizprocDesigner\Internal\Service\TemplateEditAccess;
+use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\CurrentUser;
@@ -36,9 +43,10 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
 
 /**
- * The library of the reusable assemblies of the scheme (API-01 ... API-05). Every action is a thin wrapper:
- * it answers for the form of the request and for the gates of the surface, hands the work to the single
- * service of the fragments and shapes a success into the structure of the contract (DTO-01). No right to a
+ * The library of the reusable assemblies of the scheme (API-01 ... API-05, API-11, API-12). Every action is a
+ * thin wrapper: it answers for the form of the request and for the gates of the surface, hands the work to the
+ * single service of the fragments and shapes a success into the structure of the contract (DTO-01, DTO-02,
+ * DTO-11, DTO-12). No right to a
  * FRAGMENT is counted here - those are the rules of the service, and a copy of them would drift apart from
  * it. The right to the template the insertion is prepared for is the one exception: the recipient is a
  * template of the editor, and the editor is where its ACL is asked, exactly as every other action of the
@@ -52,6 +60,10 @@ use Bitrix\Main\Result;
  * The row of the source template is read for one field, its document type, by the same rule the recipient of
  * an insertion is read by - a type arriving with the request would let the caller name a source the fragment
  * was never cut from - and the right to cut a fragment out of it stays with the service.
+ *
+ * The stock fragments the module ships have two actions of their own and none of the operations on a row:
+ * a stock fragment is named by the code of its package, while update and delete bind a numeric identifier
+ * only, so none of them can rename, share or remove a stock fragment.
  */
 class FragmentLibrary extends JsonController
 {
@@ -83,6 +95,8 @@ class FragmentLibrary extends JsonController
 			'update' => $postOnly,
 			'delete' => $postOnly,
 			'prepareInsert' => $postOnly,
+			'listStock' => $postOnly,
+			'prepareStockInsert' => $postOnly,
 		];
 	}
 
@@ -236,6 +250,69 @@ class FragmentLibrary extends JsonController
 			)),
 			static fn(PrepareInsertResponse $response): array
 				=> PreparedInsertDto::fromResponse($response)->jsonSerialize(),
+		);
+	}
+
+	/**
+	 * API-11. The stock fragments this portal can show, the whole set at once and in the language of the
+	 * reader. Like the pages of the library, the set does not depend on the document type: a package is left
+	 * out only when one of its nodes is out of reach of the portal as a whole.
+	 */
+	public function listStockAction(): ?array
+	{
+		if ($this->refuseUnavailableSurface())
+		{
+			return null;
+		}
+
+		return $this->answer(
+			$this->fragmentService()->getStockFragments($this->getUserId(), $this->getLanguageId()),
+			static fn(GetStockFragmentsResponse $response): array => [
+				'items' => array_map(
+					static fn(StockFragment $fragment): StockFragmentListItemDto
+						=> StockFragmentListItemDto::fromStockFragment($fragment),
+					$response->getFragments(),
+				),
+			],
+		);
+	}
+
+	/**
+	 * API-12. A stock fragment turned into blocks and connections for the canvas of the recipient, by the
+	 * rules of {@see prepareInsertAction()}: the same gates, the same right to edit the recipient, and nothing
+	 * written. The published baseline of the recipient takes no part in it - the only storage a stock fragment
+	 * is trusted with is the one its own copy creates, and the service binds that one itself.
+	 *
+	 * A code the module does not ship is a success with an empty fragment, which the editor tells as "nothing
+	 * to insert".
+	 *
+	 * @param string $code the code of the package, the identifier of a stock item (DTO-11)
+	 * @param string $documentTypeSigned the type of a template that is not saved yet; an existing template
+	 *        answers with the type it carries itself, and the signed one is not read at all
+	 */
+	public function prepareStockInsertAction(string $code, int $templateId, string $documentTypeSigned): ?array
+	{
+		if ($this->refuseUnavailableSurface())
+		{
+			return null;
+		}
+
+		$documentType = $this->resolveTargetDocumentType($templateId, $documentTypeSigned);
+		if ($documentType === null)
+		{
+			return null;
+		}
+
+		return $this->answer(
+			$this->fragmentService()->prepareStockInsert(new PrepareStockInsertRequest(
+				code: $code,
+				userId: $this->getUserId(),
+				languageId: $this->getLanguageId(),
+				targetDocumentType: $documentType,
+				complexNodeConnectionsAvailable: Feature::instance()->areComplexNodeConnectionsAvailable(),
+			)),
+			static fn(PrepareStockInsertResponse $response): array
+				=> PreparedStockInsertDto::fromResponse($response)->jsonSerialize(),
 		);
 	}
 
@@ -504,5 +581,11 @@ class FragmentLibrary extends JsonController
 	private function getUserId(): int
 	{
 		return (int)CurrentUser::get()->getId();
+	}
+
+	/** The language the phrases of a stock fragment are put in: the one of the hit, that is of the user. */
+	private function getLanguageId(): string
+	{
+		return (string)Application::getInstance()->getContext()->getLanguage();
 	}
 }

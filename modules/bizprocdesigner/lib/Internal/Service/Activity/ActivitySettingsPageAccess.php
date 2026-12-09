@@ -59,6 +59,29 @@ class ActivitySettingsPageAccess
 		);
 	}
 
+	public function isNestedActionDocumentTypeAllowed(
+		?array $fixedDocumentType,
+		array $templateDocumentType,
+		array $dialogDocumentType,
+		bool $handlesDocument,
+	): bool
+	{
+		return ($fixedDocumentType ?? $templateDocumentType) === $dialogDocumentType
+			|| ($fixedDocumentType === null && $handlesDocument);
+	}
+
+	public function isBaseSettingsActionAllowed(
+		string $declaredAction,
+		string $dialogActivityType,
+		array $hostDocumentType,
+		array $dialogDocumentType,
+	): bool
+	{
+		return $declaredAction !== ''
+			&& strcasecmp($declaredAction, $dialogActivityType) === 0
+			&& $hostDocumentType === $dialogDocumentType;
+	}
+
 	/** A view request is refused any save, whatever it was admitted by. */
 	public function canSave(array $post): bool
 	{

@@ -11,6 +11,11 @@ abstract class MysqlCommonConnection extends Connection
 	protected $engine = "";
 	protected int $transactionLevel = 0;
 
+	public function isTransactionActive(): bool
+	{
+		return $this->transactionLevel > 0;
+	}
+
 	/**
 	 * @inheritDoc
 	 */

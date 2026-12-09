@@ -71,6 +71,14 @@ final class AiSiteDomainPicker
 		return array_values(array_unique($candidates));
 	}
 
+	public static function buildTitleCandidate(string $title, string $type = 'PAGE'): ?string
+	{
+		$suffix = Domain::getBitrix24Postfix($type);
+		$root = self::fit(self::normalizeSlug(self::translit($title)), self::MAX_LENGTH - mb_strlen($suffix));
+
+		return $root === '' ? null : $root . $suffix;
+	}
+
 	private static function translit(string $text): string
 	{
 		$params = [

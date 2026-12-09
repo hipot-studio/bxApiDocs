@@ -16,7 +16,10 @@ class CBPUnpublishDocumentActivity
 		$documentId = $rootActivity->GetDocumentId();
 
 		$documentService = $this->workflow->GetService("DocumentService");
-		$documentService->UnpublishDocument($documentId);
+		$documentService->UnpublishDocument(
+			$documentId,
+			CBPDocumentService::createDocumentOperationContext($this->workflow)
+		);
 
 		return CBPActivityExecutionStatus::Closed;
 	}

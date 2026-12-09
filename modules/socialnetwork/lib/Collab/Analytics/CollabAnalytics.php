@@ -22,6 +22,7 @@ class CollabAnalytics extends Analytics
 	public const TOOL_INVITATION = 'invitation';
 
 	public const CATEGORY_COLLAB = 'collab';
+	public const CATEGORY_PROJECT = 'project';
 
 	public const CATEGORY_INVITATION = 'invitation';
 
@@ -47,12 +48,12 @@ class CollabAnalytics extends Analytics
 		$analyticsEvent = new AnalyticsEvent(
 			static::EVENT_SETTINGS_CHANGED,
 			static::TOOL_IM,
-			static::CATEGORY_COLLAB,
+			static::CATEGORY_PROJECT,
 		);
 
 		$parameters = [
 			'p2' => $this->getUserTypeParameter($userId),
-			'p4' => $this->getCollabParameter($collabId),
+			'p4' => 'projectId_' . $collabId,
 		];
 
 		$this->sendAnalytics(
@@ -68,13 +69,16 @@ class CollabAnalytics extends Analytics
 		$analyticsEvent = new AnalyticsEvent(
 			static::EVENT_USER_ADDED,
 			static::TOOL_IM,
-			static::CATEGORY_COLLAB,
+			static::CATEGORY_PROJECT,
 		);
 
 		$this->sendAnalytics(
 			analyticsEvent: $analyticsEvent,
 			section: static::SECTION_EDITOR,
-			params: $this->getParameters($userId, $collabId),
+			params: [
+				'p2' => $this->getUserTypeParameter($userId),
+				'p4' => 'projectId_' . $collabId,
+			],
 		);
 	}
 
@@ -83,13 +87,16 @@ class CollabAnalytics extends Analytics
 		$analyticsEvent = new AnalyticsEvent(
 			static::EVENT_USER_DELETED,
 			static::TOOL_IM,
-			static::CATEGORY_COLLAB,
+			static::CATEGORY_PROJECT,
 		);
 
 		$this->sendAnalytics(
 			analyticsEvent: $analyticsEvent,
 			section: static::SECTION_EDITOR,
-			params: $this->getParameters($userId, $collabId),
+			params: [
+				'p2' => $this->getUserTypeParameter($userId),
+				'p4' => 'projectId_' . $collabId,
+			],
 		);
 	}
 
@@ -100,7 +107,7 @@ class CollabAnalytics extends Analytics
 			return '';
 		}
 
-		$user = new User($userId);
+		$user = $this->createUser($userId);
 
 		if ($user->isIntranet())
 		{
@@ -109,10 +116,15 @@ class CollabAnalytics extends Analytics
 
 		if ($user->isCollaber())
 		{
-			return 'user_collaber';
+			return 'user_project';
 		}
 
 		return 'user_extranet';
+	}
+
+	protected function createUser(int $userId): User
+	{
+		return new User($userId);
 	}
 
 	public function getCollabParameter(int $collabId): string
@@ -143,13 +155,13 @@ class CollabAnalytics extends Analytics
 
 		$parameters = [
 			'p2' => $this->getUserTypeParameter($userId),
-			'p4' => $this->getCollabParameter($collabId),
+			'p4' => 'projectId_' . $collabId,
 			'p5' => $this->getUserParameter($userId),
 		];
 
 		$this->sendAnalytics(
 			analyticsEvent: $analyticsEvent,
-			section: static::SECTION_COLLAB,
+			section: 'project',
 			params: $parameters,
 		);
 	}
@@ -164,13 +176,13 @@ class CollabAnalytics extends Analytics
 
 		$parameters = [
 			'p2' => $this->getUserTypeParameter($userId),
-			'p4' => $this->getCollabParameter($collabId),
+			'p4' => 'projectId_' . $collabId,
 			'p5' => $this->getUserParameter($userId),
 		];
 
 		$this->sendAnalytics(
 			analyticsEvent: $analyticsEvent,
-			section: static::SECTION_COLLAB,
+			section: 'project',
 			subSection: $type,
 			params: $parameters,
 		);

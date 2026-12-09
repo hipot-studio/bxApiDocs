@@ -44,6 +44,17 @@ final class FrameGeometry
 	public const MIN_HEIGHT = 380;
 
 	/**
+	 * Size of the header plate a collapsed frame is folded into. Mirrors getFramePlateSize() of the editor
+	 * (use-frame-collapse.js in the chart extension): about one average character width per letter of the title
+	 * plus a fixed part for the counter and the button, never narrower than the minimum, and never wider than the
+	 * frame itself, so the plate stays within the rectangle the frame took.
+	 */
+	public const PLATE_HEIGHT = 56;
+	public const PLATE_MIN_WIDTH = 200;
+	private const PLATE_FIXED_WIDTH = 150;
+	private const PLATE_CHAR_WIDTH = 8;
+
+	/**
 	 * ALG-02: the frame rectangle is the bounding box of the member rectangles (each member's top-left
 	 * position sized by its widget type, {@see AgentBlockGeometry}) grown by PADDING on every side.
 	 *
@@ -97,6 +108,22 @@ final class FrameGeometry
 	}
 
 	/**
+	 * The plate of a collapsed frame titled $title whose expanded rectangle is $frameWidth wide.
+	 *
+	 * @return array{width: int, height: int}
+	 */
+	public static function plateSize(string $title, int $frameWidth): array
+	{
+		$width = max(self::PLATE_MIN_WIDTH, self::PLATE_FIXED_WIDTH + mb_strlen($title) * self::PLATE_CHAR_WIDTH);
+		$maxWidth = $frameWidth > 0 ? max(self::PLATE_MIN_WIDTH, $frameWidth) : $width;
+
+		return [
+			'width' => min($width, $maxWidth),
+			'height' => self::PLATE_HEIGHT,
+		];
+	}
+
+	/**
 	 * ALG-03 membership hit-test: a node belongs to a frame iff the node's centre lies within the frame
 	 * rectangle (inclusive). The centre is derived from the node's type-only base size ({@see
 	 * AgentBlockGeometry::hitTestSizeForType}), the single criterion shared with the reverse projection
@@ -117,6 +144,26 @@ final class FrameGeometry
 			&& $centerX <= $frame['x'] + $frame['width']
 			&& $centerY >= $frame['y']
 			&& $centerY <= $frame['y'] + $frame['height'];
+	}
+
+	/**
+	 * Full containment: the whole node rectangle lies within the frame rectangle (inclusive), the rule the editor
+	 * applies to decide which frame owns a node. A node the frame covers only partly is not contained.
+	 *
+	 * @param array{x: int, y: int, width: int, height: int} $frame
+	 */
+	public static function containsEntirely(
+		array $frame,
+		int $blockX,
+		int $blockY,
+		int $blockWidth,
+		int $blockHeight,
+	): bool
+	{
+		return $blockX >= $frame['x']
+			&& $blockY >= $frame['y']
+			&& $blockX + $blockWidth <= $frame['x'] + $frame['width']
+			&& $blockY + $blockHeight <= $frame['y'] + $frame['height'];
 	}
 
 	/**

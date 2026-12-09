@@ -30,6 +30,7 @@ use Bitrix\Vibecodeconnector\Infrastructure\Service\Catalog\OpenApp\OpenAppLayou
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogListState;
+use Bitrix\Vibecodeconnector\Internal\Exception\CatalogDiscoveryException;
 use Bitrix\Vibecodeconnector\Internal\Exception\CatalogItemNotFoundException;
 use Bitrix\Vibecodeconnector\Internal\Exception\CatalogSyncFailedException;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\AccessCodes;
@@ -38,9 +39,7 @@ use Bitrix\Vibecodeconnector\Internal\Integration\Rest\CatalogItemEmbeddingAcces
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\AccessRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemFilter;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
-use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\LastOpenedRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\PinRepository;
-use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ViewedRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Access\AccessChangeHandler;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Access\AccessWriter;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Access\HiddenAccessCleaner;
@@ -49,6 +48,7 @@ use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatWriteAccess
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Item\CatalogItemSettings;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Launch\LaunchService;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\NewAppsCountInvalidator;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Preview\BlackholeAppLinkDetector;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Icon\IconUpdateIntent;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Icon\UploadedIconProcessor;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Sharing\CatalogSharingService;
@@ -56,6 +56,8 @@ use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Vibecode\CatalogItemSender
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Vibecode\CatalogItemUpdateSender;
 use Bitrix\Vibecodeconnector\Public\Dto\CatalogItemCollection;
 use Bitrix\Vibecodeconnector\Public\Service\AvailabilityService;
+use Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\DeleteCatalogApplicationCommand;
+use Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\DeleteCatalogApplicationCommandHandler;
 use Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\Favorite\FavoriteCatalogItemCommand;
 use Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\Favorite\FavoriteCatalogItemCommandHandler;
 use Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\Favorite\UnfavoriteCatalogItemCommand;
@@ -66,6 +68,7 @@ use Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\Hide\UnhideCatalogItemC
 use Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\Hide\UnhideCatalogItemCommandHandler;
 use Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\UpdateCatalogItemCommand;
 use Bitrix\Vibecodeconnector\Public\Provider\CatalogProvider;
+use Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\Reaction\SetCatalogItemReactionCommand;
 
 Loc::loadMessages(__FILE__);
 
@@ -80,8 +83,6 @@ final class Catalog extends Controller
 	private CatalogItemDtoMapper $mapper;
 	private CatalogItemRepository $itemRepository;
 	private PinRepository $pinRepository;
-	private LastOpenedRepository $lastOpenedRepository;
-	private ViewedRepository $viewedRepository;
 	private AccessRepository $accessRepository;
 	private AccessWriter $accessWriter;
 	private AccessCodes $accessCodes;
@@ -91,11 +92,13 @@ final class Catalog extends Controller
 	private CatalogItemEmbeddingAccessSynchronizer $embeddingAccessSynchronizer;
 	private LaunchService $launchService;
 	private OpenAppLayoutService $openAppLayoutService;
+	private BlackholeAppLinkDetector $blackholeAppLinkDetector;
 	private CatalogItemUpdateSender $catalogItemSender;
 	private IconStorageService $iconStorage;
 	private UploadedIconProcessor $uploadedIconProcessor;
 	private CatalogSharingService $sharingService;
 	private AppChatOnDemandService $appChatOnDemandService;
+	private DeleteCatalogApplicationCommandHandler $deleteApplicationHandler;
 
 	public function init(): void
 	{
@@ -104,8 +107,6 @@ final class Catalog extends Controller
 		$this->mapper = new CatalogItemDtoMapper();
 		$this->itemRepository = new CatalogItemRepository();
 		$this->pinRepository = new PinRepository();
-		$this->lastOpenedRepository = new LastOpenedRepository();
-		$this->viewedRepository = new ViewedRepository();
 		$this->accessRepository = new AccessRepository();
 		$this->accessWriter = new AccessWriter($this->accessRepository, $this->itemRepository);
 		$this->accessCodes = new AccessCodes();
@@ -115,11 +116,13 @@ final class Catalog extends Controller
 		$this->embeddingAccessSynchronizer = new CatalogItemEmbeddingAccessSynchronizer();
 		$this->launchService = ServiceLocator::getInstance()->get(LaunchService::class);
 		$this->openAppLayoutService = ServiceLocator::getInstance()->get(OpenAppLayoutService::class);
+		$this->blackholeAppLinkDetector = ServiceLocator::getInstance()->get(BlackholeAppLinkDetector::class);
 		$this->catalogItemSender = ServiceLocator::getInstance()->get(CatalogItemSender::class);
 		$this->iconStorage = new IconStorageService();
 		$this->uploadedIconProcessor = new UploadedIconProcessor($this->iconStorage);
 		$this->sharingService = ServiceLocator::getInstance()->get(CatalogSharingService::class);
 		$this->appChatOnDemandService = ServiceLocator::getInstance()->get(AppChatOnDemandService::class);
+		$this->deleteApplicationHandler = new DeleteCatalogApplicationCommandHandler();
 	}
 
 	protected function processBeforeAction(Action $action)
@@ -154,6 +157,7 @@ final class Catalog extends Controller
 			// single place the availability service is assembled in
 			new CheckCatalogAvailability(
 				ServiceLocator::getInstance()->get(AvailabilityService::class),
+				$this->getCatalogAvailabilityErrors(),
 			),
 		];
 	}
@@ -189,6 +193,17 @@ final class Catalog extends Controller
 				new ActionFilter\HttpMethod([ActionFilter\HttpMethod::METHOD_POST]),
 			],
 		];
+		foreach (['catalogOverview', 'catalogSelection', 'setReaction', 'resolveAppLink'] as $action)
+		{
+			$configureActions[$action] = [
+				'-prefilters' => [
+					ActionFilter\HttpMethod::class,
+				],
+				'+prefilters' => [
+					new ActionFilter\HttpMethod([ActionFilter\HttpMethod::METHOD_POST]),
+				],
+			];
+		}
 		$configureActions['openAppPage'] = [
 			'-prefilters' => [
 				ActionFilter\Csrf::class,
@@ -199,7 +214,7 @@ final class Catalog extends Controller
 				new ActionFilter\Csrf(false),
 			],
 		];
-		foreach (['launch', 'getShare', 'setShare', 'getLink', 'setLink'] as $action)
+		foreach (['launch', 'getShare', 'setShare', 'getLink', 'setLink', 'deleteApplication'] as $action)
 		{
 			$configureActions[$action] = [
 				'-prefilters' => [
@@ -224,6 +239,92 @@ final class Catalog extends Controller
 		}
 
 		return $configureActions;
+	}
+
+	/**
+	 * @param mixed $withFirstPage untyped on purpose, as withTotal of catalogSelection: true adds firstPages,
+	 *                             the pages of the start tab that catalogSelection serves without a total
+	 * @param int $limit the size of each first page, bounded as in catalogSelection
+	 */
+	public function catalogOverviewAction(
+		CurrentUser $currentUser,
+		?int $previewUserId = null,
+		$withFirstPage = false,
+		int $limit = 20,
+	): ?array
+	{
+		$withFirstPage = $this->readFormBoolean($withFirstPage, 'withFirstPage');
+
+		$overview = $this->catalog->catalogOverview(
+			$this->resolveListUserId($currentUser, $previewUserId),
+			$withFirstPage ? $limit : null,
+			viewerId: (int)$currentUser->getId(),
+		);
+
+		if (isset($overview['firstPages']))
+		{
+			foreach ($overview['firstPages'] as $selection => $page)
+			{
+				$overview['firstPages'][$selection] = [
+					'items' => $this->mapper->toArrayList($page['items'], $currentUser->isAdmin()),
+					'nextCursor' => $page['nextCursor'],
+					'total' => $page['total'],
+				];
+			}
+		}
+
+		return $overview;
+	}
+
+	/**
+	 * @param mixed $withTotal untyped on purpose: a form sends 'false', which a bool parameter would read as true
+	 */
+	public function catalogSelectionAction(
+		CurrentUser $currentUser,
+		string $selection,
+		?string $q = null,
+		?string $cursor = null,
+		int $limit = 20,
+		?int $previewUserId = null,
+		$withTotal = true,
+	): ?array
+	{
+		$withTotal = $this->readFormBoolean($withTotal, 'withTotal');
+
+		try
+		{
+			$result = $this->catalog->catalogSelection(
+				userId: $this->resolveListUserId($currentUser, $previewUserId),
+				selection: $selection,
+				query: $q,
+				cursor: $cursor,
+				limit: $limit,
+				withTotal: $withTotal,
+				viewerId: (int)$currentUser->getId(),
+			);
+		}
+		catch (CatalogDiscoveryException $exception)
+		{
+			return $this->addCatalogError(
+				$exception->getErrorCode() ?? CatalogDiscoveryException::CODE_INVALID_CURSOR,
+			);
+		}
+
+		return [
+			'items' => $this->mapper->toArrayList($result['items'], $currentUser->isAdmin()),
+			'nextCursor' => $result['nextCursor'],
+			'total' => $result['total'],
+			'itemClickOpensChat' => (new CatalogItemSettings())->isClickOpensChatEnabled(),
+		];
+	}
+
+	private function readFormBoolean(mixed $value, string $name): bool
+	{
+		return match ($value) {
+			true, 1, 'true', '1', 'Y' => true,
+			false, 0, 'false', '0', 'N' => false,
+			default => throw new ArgumentException('Boolean value expected', $name),
+		};
 	}
 
 	public function vibe24ListAction(
@@ -279,6 +380,11 @@ final class Catalog extends Controller
 		return ['count' => $count];
 	}
 
+	/**
+	 * Legacy listing kept for the mobile catalog of the mobile module.
+	 *
+	 * @deprecated Use catalogOverviewAction() and catalogSelectionAction() instead.
+	 */
 	public function myListAction(
 		CurrentUser $currentUser,
 		?string $q = null,
@@ -295,16 +401,11 @@ final class Catalog extends Controller
 		$listState = CatalogListState::fromRequest($state);
 		$isSelfListing = $userId === $selfId && $userId > 0;
 
-		// Order matters: the stamp and the count describe the state before this page is
-		// marked, so a client switching to the New state by this very response still finds
-		// the apps it has just been shown.
 		$session = $isSelfListing ? $this->resolveViewSession($viewSession, $offset) : null;
 		// The count does not depend on the search query, and the client decides on its
 		// starting selection by the first response without one. Unlike the stamp it is
 		// reported in preview too — for the employee whose catalog is shown, the same way
-		// the standalone count action does it. Computed without the cache: the starting
-		// selection must not be decided by a value that may be up to the cache TTL old.
-		// The price is a COUNT on every first page, so also on each selection switch inside
+		// the standalone count action does it. The price is a COUNT on every first page, so also on each selection switch inside
 		// an open catalog, not just on opening it — paging itself pays nothing. Telling the
 		// two apart needs a bootstrap flag in the request; the flag was not added because
 		// the count is cheap next to the listing query it travels with.
@@ -319,16 +420,9 @@ final class Catalog extends Controller
 			offset: $offset,
 			limit: $limit + 1,
 			state: $listState,
-			markViewing: $isSelfListing,
-			viewSession: $session,
 			pageSize: $limit,
 		);
 		[$collection, $hasNext] = $this->slicePaginationCollection($collection, $limit);
-
-		if ($isSelfListing)
-		{
-			$this->catalog->markCatalogOpenedForUser($userId);
-		}
 
 		$response = [
 			'itemClickOpensChat' => (new CatalogItemSettings())->isClickOpensChatEnabled(),
@@ -354,16 +448,10 @@ final class Catalog extends Controller
 	}
 
 	/**
-	 * The stamp is issued by the server: the client echoes it back while paging so items
-	 * marked as viewed by the pages it already got stay in the New selection. A malformed
-	 * stamp (not a positive integer or in the future) is replaced with a fresh one instead
-	 * of being rejected.
-	 *
-	 * The age limit applies to the first page only. Replacing a stale stamp mid-paging
-	 * would shrink the selection to items the earlier pages have not marked yet, while the
-	 * offset keeps counting the whole one — the pages in between would be skipped. Paging
-	 * therefore keeps the stamp it was started with, however old, and the limit takes
-	 * effect on the next opening, which starts from the first page.
+	 * The stamp no longer affects the listing: novelty does not depend on views anymore.
+	 * It is still issued and echoed because legacy clients keep it between requests. A
+	 * malformed stamp (not a positive integer or in the future) is replaced with a fresh
+	 * one instead of being rejected; the age limit applies to the first page only.
 	 */
 	private function resolveViewSession(?int $viewSession, int $offset = 0): DateTime
 	{
@@ -488,6 +576,15 @@ final class Catalog extends Controller
 		));
 	}
 
+	public function deleteApplicationAction(CurrentUser $currentUser, int $catalogItemId): ?array
+	{
+		return $this->sharingResult(($this->deleteApplicationHandler)(new DeleteCatalogApplicationCommand(
+			userId: (int)$currentUser->getId(),
+			isAdmin: $currentUser->isAdmin(),
+			catalogItemId: $catalogItemId,
+		)));
+	}
+
 	private function sharingResult(Result $result): ?array
 	{
 		if (!$result->isSuccess())
@@ -529,6 +626,11 @@ final class Catalog extends Controller
 			(int)$currentUser->getId(),
 			$placementFields,
 		);
+	}
+
+	public function resolveAppLinkAction(string $url): array
+	{
+		return ['catalogItemId' => $this->blackholeAppLinkDetector->findCatalogItemId($url)];
 	}
 
 	public function launchAction(CurrentUser $currentUser, int $catalogItemId): AjaxJson
@@ -576,6 +678,37 @@ final class Catalog extends Controller
 		return $previewUserId;
 	}
 
+	private function addCatalogError(string $code): ?array
+	{
+		$this->addError(new Error($this->getCatalogErrorMessage($code), $code));
+
+		return null;
+	}
+
+	private function getCatalogErrorMessage(string $code): string
+	{
+		return (string)Loc::getMessage(match ($code)
+		{
+			CheckCatalogAvailability::ERROR_CODE_UNAVAILABLE => 'VIBECODECONNECTOR_CATALOG_ERROR_UNAVAILABLE',
+			CatalogDiscoveryException::CODE_INVALID_SELECTION => 'VIBECODECONNECTOR_CATALOG_ERROR_INVALID_SELECTION',
+			CatalogDiscoveryException::CODE_INVALID_CURSOR => 'VIBECODECONNECTOR_CATALOG_ERROR_INVALID_CURSOR',
+		});
+	}
+
+	/**
+	 * @return array<string, array{code: string, message: string}>
+	 */
+	private function getCatalogAvailabilityErrors(): array
+	{
+		return array_fill_keys(
+			['catalogOverview', 'catalogSelection', 'setReaction'],
+			[
+				'code' => CheckCatalogAvailability::ERROR_CODE_UNAVAILABLE,
+				'message' => $this->getCatalogErrorMessage(CheckCatalogAvailability::ERROR_CODE_UNAVAILABLE),
+			],
+		);
+	}
+
 	public function createChatAction(
 		CurrentUser $currentUser,
 		int $catalogItemId,
@@ -611,7 +744,7 @@ final class Catalog extends Controller
 			throw new AccessDeniedException('User has no access to this catalog item');
 		}
 
-		$chatId = $this->appChatOnDemandService->ensureUserChatBestEffort($catalogItemId, $userId);
+		$chatId = $this->appChatOnDemandService->joinUserChatBestEffort($catalogItemId, $userId);
 
 		return ['ok' => $chatId > 0, 'chatId' => $chatId];
 	}
@@ -718,6 +851,25 @@ final class Catalog extends Controller
 		return ['ok' => true];
 	}
 
+	public function setReactionAction(CurrentUser $currentUser, int $catalogItemId, $selected): ?array
+	{
+		$selected = match ($selected) {
+			true, 1, 'true', '1' => true,
+			false, 0, 'false', '0' => false,
+			default => throw new ArgumentException('Boolean value expected', 'selected'),
+		};
+
+		$result = (new SetCatalogItemReactionCommand((int)$currentUser->getId(), $catalogItemId, $selected))->run();
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
 	public function favoriteAction(
 		CurrentUser $currentUser,
 		int $catalogItemId,
@@ -770,9 +922,7 @@ final class Catalog extends Controller
 			$this->appChatOnDemandService->ensureUserChatBestEffort((int)$item->getId(), $userId);
 		}
 
-		$this->lastOpenedRepository->recordOpen($userId, $catalogItemId);
-		$this->viewedRepository->markViewed($userId, [$catalogItemId]);
-		$this->catalog->forgetNewAppsCount($userId);
+		$this->launchService->markOpened($userId, $catalogItemId);
 
 		return AjaxJson::createSuccess(['ok' => true]);
 	}

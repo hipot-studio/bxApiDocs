@@ -24,6 +24,7 @@ class AiSiteBindingService
 		'USER_ID',
 		'SITE_ID',
 		'GENERATION_ID',
+		'FROM_AGENT_HANDOFF',
 		'DATE_CREATE',
 		'DATE_MODIFY',
 	];
@@ -68,14 +69,67 @@ class AiSiteBindingService
 					return $handoffBindingId;
 				}
 
-				if (!$forceNew && $this->takeOwnFreeDraft($rememberedBindingId, $userId))
+				if (
+					!$forceNew
+					&& !$this->isAgentBinding($rememberedBindingId, $userId)
+					&& $this->takeOwnFreeDraft($rememberedBindingId, $userId)
+				)
 				{
 					return $rememberedBindingId;
 				}
 
-				return $this->addSitesAiDraft($userId);
+				$fromAgent = $forceNew
+					&& ($handoffBindingId === 0 || $this->isAgentBinding($handoffBindingId, $userId))
+				;
+
+				return $this->addSitesAiDraft($userId, $fromAgent);
 			},
 		);
+	}
+
+	public function resumeAgentDraft(int $bindingId, int $userId): int
+	{
+		return $this->withDbLock(
+			$this->getDraftLockName($userId),
+			function () use ($bindingId, $userId): int
+			{
+				$binding = $this->getByIdForUser($bindingId, $userId);
+				if (!($binding['FROM_AGENT_HANDOFF'] ?? false) || ($binding['SITE_ID'] ?? null) !== null)
+				{
+					return 0;
+				}
+
+				return ($binding['GENERATION_ID'] ?? null) !== null || $this->takeOwnFreeDraft($bindingId, $userId)
+					? $bindingId
+					: 0
+				;
+			},
+		);
+	}
+
+	public function isAgentBinding(int $bindingId, int $userId): bool
+	{
+		return $this->getByIdForUser($bindingId, $userId)['FROM_AGENT_HANDOFF'] ?? false;
+	}
+
+	/**
+	 * Resume the draft of one tab, including a generation reserved or completed since the page was opened.
+	 */
+	public function restoreSitesAiDraft(int $bindingId, int $userId): ?array
+	{
+		if ($bindingId <= 0 || $userId <= 0)
+		{
+			return null;
+		}
+
+		$this->touchOwnFreeDraft($bindingId, $userId);
+		$row = $this->getByIdForUser($bindingId, $userId);
+		if ($row === null || (!empty($row['SITE_ID']) && empty($row['GENERATION_ID'])))
+		{
+			return null;
+		}
+
+		return $row;
 	}
 
 	/**
@@ -99,14 +153,13 @@ class AiSiteBindingService
 	}
 
 	/**
-	 * Reads a chat key made by getChatEntityId(): the binding id, bare or with the markup suffix. Any other
-	 * string is not a key of a binding. Like the key itself, the result is not an authorization.
+	 * Reads the binding id from a creation or editor chat key. The result is not an authorization.
 	 *
 	 * @return array{bindingId: int, isMarkupGeneration: bool}|null
 	 */
 	public function parseChatEntityId(string $entityId): ?array
 	{
-		$pattern = '/^([1-9][0-9]*)(' . preg_quote(self::MARKUP_CHAT_ENTITY_ID_SUFFIX, '/') . ')?$/D';
+		$pattern = '/^([1-9][0-9]*)(:markup|:editor|:agent:[0-9a-f]{32})?$/D';
 		if (preg_match($pattern, $entityId, $matches) !== 1)
 		{
 			return null;
@@ -120,7 +173,7 @@ class AiSiteBindingService
 
 		return [
 			'bindingId' => $bindingId,
-			'isMarkupGeneration' => ($matches[2] ?? '') !== '',
+			'isMarkupGeneration' => ($matches[2] ?? '') === self::MARKUP_CHAT_ENTITY_ID_SUFFIX,
 		];
 	}
 
@@ -647,6 +700,13 @@ class AiSiteBindingService
 			return false;
 		}
 
+		$this->touchOwnFreeDraft($bindingId, $userId);
+
+		return true;
+	}
+
+	private function touchOwnFreeDraft(int $bindingId, int $userId): void
+	{
 		$this->executeConditionalUpdate(
 			[
 				'DATE_MODIFY' => new DateTime(),
@@ -659,17 +719,16 @@ class AiSiteBindingService
 				'MODERATION_BLOCK_COUNT < ' . self::MODERATION_BLOCK_LIMIT,
 			],
 		);
-
-		return true;
 	}
 
-	private function addSitesAiDraft(int $userId): int
+	private function addSitesAiDraft(int $userId, bool $fromAgentHandoff): int
 	{
 		$now = new DateTime();
 		$fields = [
 			'USER_ID' => $userId,
 			'SITE_ID' => null,
 			'GENERATION_ID' => null,
+			'FROM_AGENT_HANDOFF' => $fromAgentHandoff,
 			'DATE_CREATE' => $now,
 			'DATE_MODIFY' => $now,
 		];
@@ -727,6 +786,7 @@ class AiSiteBindingService
 		$row = AiSiteBindingTable::query()
 			->setSelect(self::SELECT_FIELDS)
 			->where('USER_ID', '=', $userId)
+			->where('FROM_AGENT_HANDOFF', '=', false)
 			->whereNull('SITE_ID')
 			->whereNull('GENERATION_ID')
 			->setOrder(['ID' => 'ASC'])
@@ -873,6 +933,7 @@ class AiSiteBindingService
 			'USER_ID' => (int)($row['USER_ID'] ?? 0),
 			'SITE_ID' => AiSiteBindingTable::normalizeNullableId($row['SITE_ID'] ?? null),
 			'GENERATION_ID' => AiSiteBindingTable::normalizeNullableId($row['GENERATION_ID'] ?? null),
+			'FROM_AGENT_HANDOFF' => ($row['FROM_AGENT_HANDOFF'] ?? 'N') === 'Y',
 			'DATE_CREATE' => $row['DATE_CREATE'] ?? null,
 			'DATE_MODIFY' => $row['DATE_MODIFY'] ?? null,
 		];

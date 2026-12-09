@@ -2,9 +2,10 @@
 
 namespace Bitrix\Bizproc\UI;
 
+use Bitrix\Bizproc\Api\Service\WorkflowCommentService;
+use Bitrix\Bizproc\Api\Service\WorkflowLegacyCommentService;
 use Bitrix\Bizproc\Public\Entity\Document\DocumentComplexId;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
-use Bitrix\Bizproc\Workflow\Entity\WorkflowUserCommentTable;
 use Bitrix\Bizproc\Workflow\WorkflowState;
 use Bitrix\Bizproc\WorkflowInstanceTable;
 use Bitrix\Main\EO_User;
@@ -69,6 +70,7 @@ class WorkflowUserView implements \JsonSerializable
 				'tasks' => $this->getTasks(),
 				'authorId' => $this->getAuthorId(),
 				'newCommentsCounter' => $this->getCommentCounter(),
+				'hasLegacyComments' => $this->hasLegacyComments(),
 				'result' => $this->getIsCompleted() ? $this->getWorkflowResult() : null,
 			],
 		];
@@ -146,22 +148,59 @@ class WorkflowUserView implements \JsonSerializable
 		return $this->isCompleted;
 	}
 
+	/**
+	 * The badge of new comments beside the process. Counted from the discussion itself - the chat of the
+	 * process plus whatever the old storage still holds - and through the service, so that the badge of the
+	 * list and the numbers of the card answer with one and the same number at any moment.
+	 */
 	public function getCommentCounter(): int
 	{
-		$row = WorkflowUserCommentTable::getList([
-			'filter' => [
-				'=WORKFLOW_ID' => $this->getId(),
-				'=USER_ID' => $this->userId,
-			],
-			'select' => ['UNREAD_CNT'],
-		])->fetch();
+		return (new WorkflowCommentService())->getUnreadCount($this->getId(), $this->userId);
+	}
 
-		return $row ? (int)$row['UNREAD_CNT'] : 0;
+	/**
+	 * Whether the process carries comments from before the discussion moved to the chat: the entry to the
+	 * read-only slider of the old storage is shown by this and disappears with the history itself.
+	 */
+	public function hasLegacyComments(): bool
+	{
+		return (new WorkflowLegacyCommentService())->hasLegacyComments($this->getId());
 	}
 
 	public function getTasks(): array
 	{
 		return $this->myRunningTasks;
+	}
+
+	/**
+	 * Draws the view around one of the named tasks: the first of them this person is waiting on in this
+	 * process leads the running tasks from here on, and the name, the description, the faces and the
+	 * overdue date of the view follow it.
+	 *
+	 * A view stands for a process and shows one task of it, while a process may hold several tasks
+	 * waiting for the person at once. A surface opened for a set of tasks - the offer of the similar ones
+	 * shows its set as the list of processes - has to name the very task its decision will reach, or the
+	 * person reads one task and another is performed.
+	 *
+	 * Nothing outside the tasks the person is waiting on is ever named: a task of another process, or one
+	 * this person has already answered, leaves the view as it was.
+	 *
+	 * @param int[] $taskIds The tasks the surface was opened for; the view takes its own out of them.
+	 */
+	public function putRunningTaskFirst(array $taskIds): static
+	{
+		foreach ($this->myRunningTasks as $at => $task)
+		{
+			if (in_array((int)$task['id'], $taskIds, true))
+			{
+				unset($this->myRunningTasks[$at]);
+				array_unshift($this->myRunningTasks, $task);
+
+				break;
+			}
+		}
+
+		return $this;
 	}
 
 	public function getTaskById(int $taskId): ?array

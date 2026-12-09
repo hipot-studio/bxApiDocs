@@ -18,7 +18,8 @@ class CCloudStorageUpload
 	protected /*.string.*/ $_ID = '';
 	protected /*.CCloudStorageBucket.*/ $obBucket;
 	protected /*.int.*/ $_max_retries = 3;
-	protected /*.array[string]string.*/ $_cache = null;
+	/** @property null|array|false $_cache */
+	protected $_cache = null;
 
 	/**
 	 * @param string $filePath
@@ -31,7 +32,7 @@ class CCloudStorageUpload
 	}
 
 	/**
-	 * @return array[string]string
+	 * @return array
 	*/
 	public function GetArray()
 	{
@@ -55,7 +56,7 @@ class CCloudStorageUpload
 	*/
 	public function isStarted()
 	{
-		return is_array($this->GetArray());
+		return !empty($this->GetArray());
 	}
 
 	/**
@@ -66,7 +67,7 @@ class CCloudStorageUpload
 		global $DB;
 		//TODO: clean up temp files in Clodo
 		$DB->Query("DELETE FROM b_clouds_file_upload WHERE ID = '" . $this->_ID . "'");
-		unset($this->_cache);
+		$this->_cache = null;
 	}
 
 	/**
@@ -79,7 +80,7 @@ class CCloudStorageUpload
 	}
 
 	/**
-	 * @param int $bucket_id
+	 * @param CCloudStorageBucket|int $bucket_id
 	 * @param float $fileSize
 	 * @param string $ContentType
 	 * @return bool
@@ -105,7 +106,7 @@ class CCloudStorageUpload
 
 		if (!$this->isStarted())
 		{
-			$arUploadInfo = /*.(array[string]string).*/[];
+			$arUploadInfo = /*.(array).*/[];
 			$bStarted = $obBucket->getService()->InitiateMultipartUpload(
 				$obBucket->getBucketArray(),
 				$arUploadInfo,
@@ -138,7 +139,7 @@ class CCloudStorageUpload
 					'PART_FAIL_COUNTER' => 0,
 					'NEXT_STEP' => serialize($arUploadInfo),
 				], ['NEXT_STEP']);
-				unset($this->_cache);
+				$this->_cache = null;
 
 				return $bAdded !== false;
 			}
@@ -288,6 +289,7 @@ class CCloudStorageUpload
 		}
 
 		$lockId = $this->getProgressLockName();
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		if (!$connection->lock($lockId, self::PROGRESS_LOCK_TIMEOUT))
 		{
@@ -337,7 +339,7 @@ class CCloudStorageUpload
 		finally
 		{
 			$connection->unlock($lockId);
-			unset($this->_cache);
+			$this->_cache = null;
 		}
 	}
 
@@ -443,7 +445,7 @@ class CCloudStorageUpload
 	{
 		$ar = $this->GetArray();
 
-		if (is_array($ar))
+		if ($ar)
 		{
 			return intval($ar['PART_NO']);
 		}
@@ -460,7 +462,7 @@ class CCloudStorageUpload
 	{
 		$ar = $this->GetArray();
 
-		if (is_array($ar))
+		if ($ar)
 		{
 			return intval($ar['PART_NO']) * doubleval($ar['PART_SIZE']);
 		}
@@ -477,7 +479,7 @@ class CCloudStorageUpload
 	{
 		$ar = $this->GetArray();
 
-		if (is_array($ar))
+		if ($ar)
 		{
 			return intval($ar['PART_SIZE']);
 		}
@@ -493,7 +495,7 @@ class CCloudStorageUpload
 	public function hasRetries()
 	{
 		$ar = $this->GetArray();
-		return is_array($ar) && (intval($ar['PART_FAIL_COUNTER']) < $this->_max_retries);
+		return $ar && (intval($ar['PART_FAIL_COUNTER']) < $this->_max_retries);
 	}
 
 	/**
@@ -502,7 +504,8 @@ class CCloudStorageUpload
 	public function getTempFileName()
 	{
 		$ar = $this->GetArray();
-		if (is_array($ar))
+
+		if ($ar)
 		{
 			return $ar['TMP_FILE'];
 		}
@@ -520,6 +523,7 @@ class CCloudStorageUpload
 	protected function UpdateProgress($arUploadInfo, $bSuccess)
 	{
 		global $DB;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$lockId = '';
 		$locked = false;
@@ -529,7 +533,7 @@ class CCloudStorageUpload
 			$lockId = $this->getProgressLockName();
 			if (!$connection->lock($lockId, self::PROGRESS_LOCK_TIMEOUT))
 			{
-				unset($this->_cache);
+				$this->_cache = null;
 
 				return false;
 			}
@@ -580,12 +584,13 @@ class CCloudStorageUpload
 			{
 				$connection->unlock($lockId);
 			}
-			unset($this->_cache);
+			$this->_cache = null;
 		}
 	}
 
 	public static function CleanUp($ID = '')
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 		$rs = false;

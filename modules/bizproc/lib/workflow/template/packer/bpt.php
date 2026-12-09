@@ -2,7 +2,9 @@
 
 namespace Bitrix\Bizproc\Workflow\Template\Packer;
 
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\NonTransferablePropertyStripper;
 use Bitrix\Bizproc\Public\ProcessData\Service\ProcessDataMechanicsResolver;
+use Bitrix\Bizproc\Public\Service\Template\TemplateBlockMetadataPolicy;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Bizproc\Workflow\Template\Tpl;
 use Bitrix\Main;
@@ -55,7 +57,7 @@ class Bpt extends BasePacker
 
 		$package = [
 			"VERSION" => 2,
-			"TEMPLATE" => $tplData["TEMPLATE"],
+			'TEMPLATE' => (new NonTransferablePropertyStripper())->strip($tplData['TEMPLATE']),
 			"PARAMETERS" => $tplData["PARAMETERS"],
 			"VARIABLES" => $tplData["VARIABLES"],
 			"CONSTANTS" => $tplData["CONSTANTS"],
@@ -132,26 +134,34 @@ class Bpt extends BasePacker
 		return $result;
 	}
 
-	private static function replaceTemplateDocumentFieldsAliases(&$template, $aliases)
+	private static function replaceTemplateDocumentFieldsAliases(&$template, $aliases, bool $isRootTemplate = true)
 	{
-		foreach ($template as &$activity)
+		foreach ($template as $index => &$activity)
 		{
-			self::replaceActivityDocumentFieldsAliases($activity, $aliases);
+			$isRootActivity = $isRootTemplate
+				&& $index === 0
+				&& ($activity['Type'] ?? null) === 'NodeWorkflowActivity';
+			self::replaceActivityDocumentFieldsAliases($activity, $aliases, $isRootActivity);
 			if (is_array($activity["Children"] ?? null))
 			{
-				self::replaceTemplateDocumentFieldsAliases($activity['Children'], $aliases);
+				self::replaceTemplateDocumentFieldsAliases($activity['Children'], $aliases, false);
 			}
 		}
 	}
 
-	private static function replaceActivityDocumentFieldsAliases(&$activity, $aliases)
+	private static function replaceActivityDocumentFieldsAliases(&$activity, $aliases, bool $isRootActivity = false)
 	{
 		if (!is_array($activity['Properties']))
 			return;
 
 		foreach ($activity['Properties'] as $key => $value)
 		{
-			$activity['Properties'][$key] = self::replaceValueDocumentFieldsAliases($value, $aliases);
+			$mapped = TemplateBlockMetadataPolicy::mapExecutableValues(
+				[$key => $value],
+				$isRootActivity ? 'activity-properties' : '',
+				static fn($item) => self::replaceValueDocumentFieldsAliases($item, $aliases),
+			);
+			$activity['Properties'][$key] = reset($mapped);
 			// Replace field conditions
 			if ($activity['Type'] === 'IfElseBranchActivity' && $key === 'fieldcondition')
 			{

@@ -21,7 +21,7 @@ use Bitrix\Main\UserTable;
  * A reusable assembly of scheme nodes saved on the portal. The fragment itself is one envelope in
  * FRAGMENT: the document type of its source and the format number live inside it, because no selection
  * asks about them. NODE_COUNT is the exception - it is the only thing the list tells about the content
- * of a fragment, and it saves unpacking the envelope per row.
+ * of a fragment, and it saves unpacking the envelope per row. It counts top-level nodes only.
  *
  * A fragment names no template: it outlives the scheme it was cut from, and deleting that template
  * leaves it untouched.

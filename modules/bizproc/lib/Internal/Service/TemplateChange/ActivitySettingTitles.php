@@ -4,47 +4,34 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service\TemplateChange;
 
-use Bitrix\Bizproc\Internal\Service\Activity\ActivityPropertyPassports;
-
-/**
- * The names an activity gives its own settings, the ones a person reads in the settings window.
- *
- * Where those declarations are read from is the business of {@see ActivityPropertyPassports}; what is read
- * out of them - the name of a setting - is the business of this class.
- */
 final class ActivitySettingTitles
 {
-	/**
-	 * Named parts of a block of their own, so they are not settings of it.
-	 */
 	private const SERVICE_PROPERTIES = ['Title', 'EditorComment'];
 
-	/** @var array<string, array<string, string>> */
-	private array $cache = [];
+	private readonly ActivitySettingDescriptors $descriptors;
 
-	public function __construct(private readonly array $documentType)
-	{}
-
-	/**
-	 * @return array<string, string> title of a setting, by the key it is stored under
-	 */
-	public function get(string $activityType): array
+	public function __construct(array $documentType, ?ActivitySettingDescriptors $descriptors = null)
 	{
-		return $this->cache[$activityType] ??= $this->read($activityType);
+		$this->descriptors = $descriptors ?? new ActivitySettingDescriptors($documentType);
 	}
 
-	private function read(string $activityType): array
+	public function get(string $activityType): array
 	{
-		return ActivityPropertyPassports::read(
-			$activityType,
-			$this->documentType,
-			static fn(mixed $map): array => self::readTitles($map),
-		);
+		return self::readTitles(array_map(
+			static fn(array $descriptor): array => [
+				'Name' => $descriptor['title'],
+				'HistoryProperties' => $descriptor['historyProperties'] ?? null,
+				'Hidden' => $descriptor['hidden'] ?? false,
+			],
+			$this->descriptors->get($activityType),
+		));
 	}
 
 	private static function readTitles(mixed $map): array
 	{
 		$titles = [];
+		$aliases = [];
+		$conflicts = [];
 		foreach (is_array($map) ? $map : [] as $key => $field)
 		{
 			$title = is_array($field) ? ($field['Name'] ?? null) : null;
@@ -57,10 +44,61 @@ final class ActivitySettingTitles
 			;
 			if ($isSetting)
 			{
+				$hidden = ($field['Hidden'] ?? null) === true || ($field['Settings']['Hidden'] ?? null) === true;
+				$titles[$key] = $title;
+
+				$linkedKeys = $field['HistoryProperties'] ?? null;
+				if ($hidden || trim($title) === '' || !self::isValidHistoryProperties($linkedKeys))
+				{
+					continue;
+				}
+
+				foreach (array_unique($linkedKeys) as $linkedKey)
+				{
+					if (in_array($linkedKey, self::SERVICE_PROPERTIES, true))
+					{
+						continue;
+					}
+
+					if (isset($aliases[$linkedKey]) && $aliases[$linkedKey] !== $title)
+					{
+						$conflicts[$linkedKey] = true;
+					}
+					$aliases[$linkedKey] = $title;
+				}
+			}
+		}
+
+		foreach ($aliases as $key => $title)
+		{
+			if (isset($conflicts[$key]))
+			{
+				unset($titles[$key]);
+			}
+			else
+			{
 				$titles[$key] = $title;
 			}
 		}
 
 		return $titles;
+	}
+
+	private static function isValidHistoryProperties(mixed $keys): bool
+	{
+		if (!is_array($keys) || !array_is_list($keys) || $keys === [])
+		{
+			return false;
+		}
+
+		foreach ($keys as $key)
+		{
+			if (!is_string($key) || trim($key) === '')
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 }

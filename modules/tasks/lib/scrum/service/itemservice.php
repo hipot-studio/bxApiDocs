@@ -36,6 +36,25 @@ class ItemService implements Errorable
 	private const MIN_SORT_STEP = 0.001;
 	private const QUERY_CHUNK_SIZE = 300;
 
+	/**
+	 * The lowest SORT_FLOAT the entity of a move may keep before its sort is renumbered.
+	 *
+	 * moveItemsToEntity() puts the moved items at the head of the target list with
+	 * firstSort / (2 * count), so every move halves the minimum SORT_FLOAT of the target entity,
+	 * starting from ItemForm::DEFAULT_SORT_VALUE. Renumbering the entity is the protection from
+	 * that degeneration, but it reads and rewrites every item of the entity, so it is amortized:
+	 * it runs only once the room left to divide is used up. From 1024.0 that allows 20 single
+	 * moves in a row (1024.0 / 2^20 = 0.0009765625, the first value below the bound).
+	 *
+	 * A move of n > 1 items at once spends the room faster in two ways: the lowest value it assigns
+	 * is firstSort / (2 * n), and the values it assigns to the neighbours of the head are squeezed
+	 * geometrically, down to a gap of firstSort / (2 * n * (n - 1)) at the tail. Both are
+	 * measured against the bound, because sortItems() places a dragged item by dividing the gap
+	 * between its neighbours, not by dividing their values. The bound repeats MIN_SORT_STEP: it is
+	 * the smallest gap the sorting arithmetic of this service agrees to work with.
+	 */
+	private const MIN_SORT_WITHOUT_NORMALIZATION = self::MIN_SORT_STEP;
+
 	private $errorCollection;
 
 	private static $taskIdsByEpicId = [];
@@ -514,6 +533,10 @@ class ItemService implements Errorable
 	/**
 	 * Moves up the items in entity.
 	 *
+	 * The sort of the target entity is renumbered only when the head of its list has no room left
+	 * to divide, neither as a value nor as a gap between two neighbours, see
+	 * MIN_SORT_WITHOUT_NORMALIZATION. An empty list of items is a request to renumber it.
+	 *
 	 * @param array $itemIds Items list id.
 	 * @param int $entityId Entity id.
 	 * @param PushService|null $pushService For push.
@@ -540,6 +563,11 @@ class ItemService implements Errorable
 			$sortWhens = [];
 			$entityWhens = [];
 			$count = 1;
+			$lowestSortValue = $firstSortValue;
+			// The head of the list before the move is the upper neighbour of the highest value the
+			// move assigns, so starting from it covers the gaps of the whole rewritten head.
+			$previousSortValue = $firstSortValue;
+			$lowestSortGap = $firstSortValue;
 			foreach (array_reverse($itemIds) as $itemId)
 			{
 				$sort = $firstSortValue / (2 * $count);
@@ -550,6 +578,9 @@ class ItemService implements Errorable
 				$sortWhens[] = 'WHEN ID = ' . $itemId . ' THEN ' . $sort;
 				$entityWhens[] = 'WHEN ID = ' . $itemId . ' THEN ' . $entityId;
 
+				$lowestSortValue = min($lowestSortValue, $sort);
+				$lowestSortGap = min($lowestSortGap, $previousSortValue - $sort);
+				$previousSortValue = $sort;
 				$count++;
 			}
 
@@ -567,7 +598,18 @@ class ItemService implements Errorable
 				$pushService->sendSortItemEvent($updatedItems);
 			}
 
-			$this->normalizeEntitySort($entityId);
+			// The moved items take the head of the list, so the minimum SORT_FLOAT of the entity is
+			// the lowest value just assigned, and a move of several items at once also squeezes the
+			// gaps between the neighbours it assigns. Renumbering all the items of the entity is
+			// needed once either of them has no room left to be divided by the next move. For a
+			// single item the two are the same value, so the amortization of the hot path is kept.
+			if (
+				$lowestSortValue <= self::MIN_SORT_WITHOUT_NORMALIZATION
+				|| $lowestSortGap <= self::MIN_SORT_WITHOUT_NORMALIZATION
+			)
+			{
+				$this->normalizeEntitySort($entityId);
+			}
 		}
 		catch (\Exception $exception)
 		{

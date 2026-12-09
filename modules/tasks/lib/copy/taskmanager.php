@@ -163,6 +163,7 @@ class TaskManager
 		$taskImplementer->setUserFieldManager($USER_FIELD_MANAGER);
 		$taskImplementer->setExecutiveUserId($this->executiveUserId);
 		$taskImplementer->setTargetGroupId($this->targetGroupId);
+		$taskImplementer->setMapIdsCopiedStages($this->mapIdsCopiedStages);
 		$taskImplementer->setProjectTerm($this->projectTerm);
 		$taskImplementer->setTemplateCopier($this->getTemplateCopier());
 		$taskImplementer->setParamsCopier($this->getParamsCopier());

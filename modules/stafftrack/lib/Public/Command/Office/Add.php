@@ -12,6 +12,7 @@ use Bitrix\StaffTrack\Internal\Repository\OfficeEmployeeRepository;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficeAddress;
 use Bitrix\StaffTrack\Internal\Service\Office\StaffPlanService;
 use Bitrix\StaffTrack\Internal\Service\Office\StaffWriter;
+use Bitrix\StaffTrack\Internal\Service\OfficesOnboarding\StageService;
 use Bitrix\StaffTrack\Internals\Exception\InvalidDtoException;
 use Bitrix\StaffTrack\Item\OfficeStaffPlan;
 use Bitrix\StaffTrack\Item\OfficeStaffSelection;
@@ -30,6 +31,7 @@ class Add extends AbstractCommand
 	protected OfficeEmployeeRepository $officeEmployeeRepository;
 	protected StaffPlanService $staffPlanService;
 	protected OfficeStaffPreviewProvider $staffPreviewProvider;
+	protected StageService $stageService;
 
 	protected function init(): void
 	{
@@ -41,6 +43,7 @@ class Add extends AbstractCommand
 			staffPlanService: $this->staffPlanService,
 			officeRepository: $this->officeRepository,
 		);
+		$this->stageService = new StageService();
 	}
 
 	/**
@@ -77,6 +80,15 @@ class Add extends AbstractCommand
 			return $result->addError($this->getInvalidDtoError($exception));
 		}
 
+		if ($officeDto->officeManagerId > 0)
+		{
+			$officeManagerError = $this->checkOfficeManager($officeDto->officeManagerId);
+			if ($officeManagerError !== null)
+			{
+				return $result->addError($officeManagerError);
+			}
+		}
+
 		$selection = null;
 		if ($staff !== null && !$staff->isEmpty())
 		{
@@ -107,9 +119,9 @@ class Add extends AbstractCommand
 
 		$address = $this->resolveAddress($officeDto, $addressEdited);
 
-		$saveResult = $selection === null
-			? $this->save($officeDto, $address)
-			: $this->saveWithStaff($officeDto, $address, $selection, $staff)
+		$saveResult = $selection !== null && $staff !== null
+			? $this->saveWithStaff($officeDto, $address, $selection, $staff)
+			: $this->save($officeDto, $address)
 		;
 		if (!$saveResult->isSuccess())
 		{
@@ -117,6 +129,7 @@ class Add extends AbstractCommand
 		}
 
 		OfficesCountProvider::clearCache();
+		$this->notifyOnboarding();
 
 		$officeId = (int)$saveResult->getData()['id'];
 
@@ -128,11 +141,33 @@ class Add extends AbstractCommand
 
 		$this->changeNotifier->notifyAdded($officeId);
 
+		$this->officeManagerNotifier->notifyChange(
+			$officeId,
+			$officeDto->title,
+			0,
+			(int)$officeDto->officeManagerId,
+			$this->userId,
+		);
+
+		$this->notifyStaffAssigned($officeId, $officeDto->title, $saveResult->getData()['members'] ?? []);
+
 		return $saveResult->setData([
 			'id' => $officeId,
 			'assigned' => (int)$saveResult->getData()['assigned'],
 			'photoErrors' => $photoErrors,
 		]);
+	}
+
+	protected function notifyOnboarding(): void
+	{
+		try
+		{
+			$this->stageService->onOfficeAdded();
+		}
+		catch (\Throwable $exception)
+		{
+			$this->logFailureQuietly(__FUNCTION__, $this->describeThrowable($exception));
+		}
 	}
 
 	/**
@@ -273,6 +308,7 @@ class Add extends AbstractCommand
 			return $result->setData([
 				'id' => $officeId,
 				'assigned' => count($members),
+				'members' => $members,
 			]);
 		}
 		catch (\Throwable $exception)

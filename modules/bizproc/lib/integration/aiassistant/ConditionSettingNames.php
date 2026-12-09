@@ -34,9 +34,11 @@ final class ConditionSettingNames
 	/**
 	 * Every installed condition kind, by property key. Taken from the same source as the graph.
 	 *
-	 * Memoised per document type: resolving them walks the whole activity catalog, which
-	 * {@see \Bitrix\Bizproc\Runtime\ActivitySearcher\Searcher::searchByType()} does not memoise, while one
-	 * reverse AI entry asks for them once per node that carries a condition.
+	 * Memoised per document type for the process, while one reverse AI entry asks for them once per node that
+	 * carries a condition. {@see \Bitrix\Bizproc\Runtime\ActivitySearcher\Searcher::searchByType()} lists the
+	 * activity folders and filters by type on every search; it includes a description that is not empty once per
+	 * instance until the document type changes, remembering only the last one. This memo saves the listing and
+	 * the filtering for every document type.
 	 *
 	 * @return list<string>
 	 */

@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Starter;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
+use Bitrix\Bizproc\Automation\Engine\ExternalModifiedTemplateGuard;
 use Bitrix\Bizproc\Automation\Target\BaseTarget;
 use Bitrix\Bizproc\Automation\Trigger\BaseTrigger;
+use Bitrix\Bizproc\Error;
+use Bitrix\Bizproc\Public\Service\TestRun\TestRunService;
 use Bitrix\Bizproc\Runtime\Starter\Context;
 use Bitrix\Bizproc\Starter\Enum\Scenario;
 
@@ -59,6 +62,35 @@ final class AutomationStarter extends BaseTypeStarter
 		];
 
 		return $this->runMultiWorkflows($startParameters);
+	}
+
+	protected function runWorkflow(array $template, array $startParameters = []): ?string
+	{
+		// only the REST scenario selects AUTO_EXECUTE=Automation templates, the script ones are never forbidden
+		$target =
+			$this->config->scenario === Scenario::onRest && $this->document?->complexId
+				? $this->getTarget()
+				: null
+		;
+		if ($target)
+		{
+			$templateId = (int)$template['ID'];
+			$guard = new ExternalModifiedTemplateGuard();
+			if ($guard->isTemplateStartForbidden($target, $templateId))
+			{
+				$guard->recordNotStarted(
+					$templateId,
+					$this->document->complexId,
+					\CBPRuntime::generateWorkflowId(),
+					$this->userId,
+				);
+				$this->errorCollection->add([new Error($guard->getNotStartedReason(), ExternalModifiedTemplateGuard::ERROR_CODE)]);
+
+				return null;
+			}
+		}
+
+		return parent::runWorkflow($template, $startParameters);
 	}
 
 	protected function runManualScenario(): bool
@@ -172,6 +204,11 @@ final class AutomationStarter extends BaseTypeStarter
 			$allDocuments = $moduleSettings?->getTriggerRelatedDocuments($event->getCode(), $event->getDocument()) ?? [];
 			foreach ($allDocuments as $document)
 			{
+				if ($this->isRelatedTestRunDocument($event->getDocument(), $document))
+				{
+					continue;
+				}
+
 				if (!$this->checkFeatureAndLimitForDocument($document))
 				{
 					$result = false;
@@ -213,6 +250,15 @@ final class AutomationStarter extends BaseTypeStarter
 		}
 
 		return $result;
+	}
+
+	private function isRelatedTestRunDocument(Document $eventDocument, Document $document): bool
+	{
+		return
+			in_array($this->config->scenario, Starter::AUTOMATIC_SCENARIOS, true)
+			&& !\CBPHelper::isEqualDocument($eventDocument->complexId, $document->complexId)
+			&& (new TestRunService())->isTestRunDocument($document->complexId)
+		;
 	}
 
 	private function checkFeatureAndLimitForDocument(Document $document): bool

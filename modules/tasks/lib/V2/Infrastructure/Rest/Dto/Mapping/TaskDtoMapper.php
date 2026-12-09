@@ -51,7 +51,7 @@ class TaskDtoMapper
 		}
 		if (empty($select) || in_array('creatorId', $select, true))
 		{
-			$creatorId = $task->getCreatorId();
+			$creatorId = $task->creator?->getId();
 			if ($creatorId !== null)
 			{
 				$dto->creatorId = $creatorId;
@@ -59,7 +59,10 @@ class TaskDtoMapper
 		}
 		if ($request?->getRelation('creator') !== null)
 		{
-			$dto->creator = UserDto::fromEntity($task->creator ?? null, $request?->getRelation('creator')?->getRequest());
+			$dto->creator = UserDto::fromEntity(
+				$task->creator?->isDeleted === true ? null : $task->creator,
+				$request?->getRelation('creator')?->getRequest(),
+			);
 		}
 		if ($request?->getRelation('responsible') !== null)
 		{
@@ -422,6 +425,17 @@ class TaskDtoMapper
 		foreach ($dtoArray as $key => $value)
 		{
 			$taskKey = $fieldMap[$key] ?? $key;
+			if ($taskKey === 'mark')
+			{
+				$value = match ($value)
+				{
+					'N' => \Bitrix\Tasks\V2\Internal\Entity\Task\Mark::Negative->value,
+					'P' => \Bitrix\Tasks\V2\Internal\Entity\Task\Mark::Positive->value,
+					null => \Bitrix\Tasks\V2\Internal\Entity\Task\Mark::None->value,
+					default => $value,
+				};
+			}
+
 			if ($value instanceof Date)
 			{
 				$data[$taskKey] = $value->getTimestamp();
@@ -430,6 +444,12 @@ class TaskDtoMapper
 			{
 				$data[$taskKey] = $value;
 			}
+		}
+
+		if (array_key_exists('creatorId', $data))
+		{
+			$data['creator'] = ['id' => $data['creatorId']];
+			unset($data['creatorId']);
 		}
 
 		return Task::mapFromArray($data);
@@ -499,14 +519,14 @@ class TaskDtoMapper
 			if ($isFieldRequested('creator'))
 			{
 				$taskDto->creator = UserDto::fromEntity(
-					$task->creator,
+					$task->creator?->isDeleted === true ? null : $task->creator,
 					$request?->getRelation('creator')?->getRequest()
 				);
 			}
 
 			if ($isFieldRequested('creatorId'))
 			{
-				$creatorId = $task->getCreatorId();
+				$creatorId = $task->creator?->getId();
 				if ($creatorId !== null)
 				{
 					$taskDto->creatorId = $creatorId;

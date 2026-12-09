@@ -6,6 +6,8 @@ namespace Bitrix\BizprocDesigner\Infrastructure\Rest\Controller;
 
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateService\SaveTemplateRequest;
 use Bitrix\Bizproc\Api\Service\WorkflowTemplateService;
+use Bitrix\Bizproc\Public\Entity\WorkflowTemplate\TemplatePublicationIntent;
+use Bitrix\Bizproc\Public\Service\Analytics\Agents\AgentAnalyticsReporter;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Public\Service\WorkflowTemplate\PilotEditorStateService;
 use Bitrix\BizprocDesigner\Infrastructure\Rest\Controller\ActionFilter\AgentTokenFilter;
@@ -23,6 +25,7 @@ use Bitrix\BizprocDesigner\Internal\Service\Container;
 use Bitrix\BizprocDesigner\Internal\Service\WorkflowTemplate\EmptyTemplateCreationService;
 use Bitrix\BizprocDesigner\Internal\Service\WorkflowTemplate\PublicationMark;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Main\Loader;
 use Bitrix\BizprocDesigner\Infrastructure\Rest\Request\TemplateValidateRequest;
 use Bitrix\BizprocDesigner\Infrastructure\Rest\Response\ValidateResponse;
 use Bitrix\BizprocDesigner\Infrastructure\Rest\Service\GraphValidationErrorMapper;
@@ -154,6 +157,11 @@ final class Template extends AbstractAgentRestController
 		}
 
 		$templateId = (int)$result->getData()['templateId'];
+		if (Loader::includeModule('bizproc'))
+		{
+			AgentAnalyticsReporter::get()->agentCreated($templateId, $userId);
+		}
+
 		$identifier = Container::getAgentWorkflowResolverService()->resolveByTemplateId($templateId, $userId);
 		if ($identifier === null)
 		{
@@ -298,8 +306,10 @@ final class Template extends AbstractAgentRestController
 	 * this contour.
 	 *
 	 * That right is per template and strictly stronger than the right to edit: a holder of EDIT saves drafts
-	 * and publishes nothing. The guard of the contour asks CreateWorkflow on the document type and never
-	 * asks this one, so the pre-gate duplicates nothing. checkAccess of the write below stays authoritative -
+	 * and publishes nothing. The guard of the contour asks the right to author the template (CreateWorkflow on a
+	 * real document type; on the WORKFLOW pseudo type admin, the owner of a started copy or the matrix canEdit,
+	 * which EDIT alone satisfies) and never asks this one, so the pre-gate duplicates nothing and is what keeps
+	 * a holder of EDIT from making a draft live. checkAccess of the write below stays authoritative -
 	 * the pre-gate settles the ORDER of the refusals and gives a refusal by right a code of its own instead
 	 * of the code 0 every failed write carries.
 	 *
@@ -371,6 +381,7 @@ final class Template extends AbstractAgentRestController
 				],
 				$fields,
 				new \CBPWorkflowTemplateUser($userId),
+				publicationIntent: TemplatePublicationIntent::rest(),
 			),
 		);
 

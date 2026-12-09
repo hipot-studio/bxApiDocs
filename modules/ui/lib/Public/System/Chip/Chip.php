@@ -11,6 +11,9 @@ use Bitrix\Ui\Public\Enum\IconSet\Outline;
 
 final class Chip
 {
+	/** Mirrors IMAGE_STACK_LIMIT of the JS component: the stack shows the first images, the rest is counted by the caller. */
+	public const IMAGE_STACK_LIMIT = 3;
+
 	private string $text = '';
 	private Design $design = Design::OUTLINE;
 	private Size $size = Size::LG;
@@ -19,6 +22,8 @@ final class Chip
 	private ?string $iconBackground = null;
 	private ?string $imageSrc = null;
 	private ?string $imageAlt = null;
+	/** @var list<array{src: string, alt: string}> */
+	private array $images = [];
 	private bool $rounded = false;
 	private bool $withClear = false;
 	private bool $dropdown = false;
@@ -120,13 +125,20 @@ final class Chip
 
 	private function renderIcon(): string
 	{
+		if ($this->images !== [])
+		{
+			$stack = '';
+			foreach (array_slice($this->images, 0, self::IMAGE_STACK_LIMIT) as $image)
+			{
+				$stack .= $this->renderImage($image['src'], $image['alt']);
+			}
+
+			return '<div class="ui-chip-icon-stack">' . $stack . '</div>';
+		}
+
 		if ($this->imageSrc !== null)
 		{
-			return sprintf(
-				'<img class="ui-chip-icon --image" src="%s" alt="%s">',
-				htmlspecialcharsbx($this->imageSrc),
-				htmlspecialcharsbx($this->imageAlt ?? ''),
-			);
+			return $this->renderImage($this->imageSrc, $this->imageAlt ?? '');
 		}
 
 		if ($this->icon !== null)
@@ -164,6 +176,15 @@ final class Chip
 		}
 
 		return '';
+	}
+
+	private function renderImage(string $src, string $alt): string
+	{
+		return sprintf(
+			'<img class="ui-chip-icon --image" src="%s" alt="%s">',
+			htmlspecialcharsbx($src),
+			htmlspecialcharsbx($alt),
+		);
 	}
 
 	private function renderText(): string
@@ -264,6 +285,31 @@ final class Chip
 		return $this;
 	}
 
+	/**
+	 * A stack of images in place of the single image: the first IMAGE_STACK_LIMIT are shown overlapping.
+	 * An empty list falls back to the single image or the icon.
+	 *
+	 * @param list<array{src: string, alt?: string}> $images
+	 */
+	public function setImages(array $images): self
+	{
+		$this->images = [];
+		foreach ($images as $image)
+		{
+			if (!is_array($image) || !isset($image['src']) || (string)$image['src'] === '')
+			{
+				continue;
+			}
+
+			$this->images[] = [
+				'src' => (string)$image['src'],
+				'alt' => isset($image['alt']) ? (string)$image['alt'] : '',
+			];
+		}
+
+		return $this;
+	}
+
 	public function setRounded(bool $rounded = true): self
 	{
 		$this->rounded = $rounded;
@@ -358,6 +404,11 @@ final class Chip
 				(string)($params['image']['src'] ?? ''),
 				isset($params['image']['alt']) ? (string)$params['image']['alt'] : null,
 			);
+		}
+
+		if (isset($params['images']) && is_array($params['images']))
+		{
+			$this->setImages($params['images']);
 		}
 
 		if (isset($params['rounded']))

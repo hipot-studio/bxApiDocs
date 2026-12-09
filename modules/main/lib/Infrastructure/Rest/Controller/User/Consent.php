@@ -2,15 +2,18 @@
 
 namespace Bitrix\Main\Infrastructure\Rest\Controller\User;
 
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Infrastructure\Rest\Controller\AbstractController;
 use Bitrix\Main\Infrastructure\Rest\Dto\ConsentDto;
 use Bitrix\Main\Infrastructure\Rest\Service\ConsentService;
+use Bitrix\Main\UserConsent\ConsentAccess;
 use Bitrix\Main\UserConsent\ConsentUrl;
 use Bitrix\Rest\RestException as LegacyRestException;
 use Bitrix\Rest\V3\Attribute\DtoType;
 use Bitrix\Rest\V3\Attribute\RequiredGroup;
 use Bitrix\Rest\V3\Attribute\Scope;
+use Bitrix\Rest\V3\Exception\AccessDeniedException;
 use Bitrix\Rest\V3\Exception\Validation\RequestValidationException;
 use Bitrix\Rest\V3\Interaction\Request\AddRequest;
 use Bitrix\Rest\V3\Interaction\Response\GetResponse;
@@ -22,6 +25,12 @@ class Consent extends AbstractController
 	public function addAction(AddRequest $request, ConsentService $consentService): GetResponse
 	{
 		$dto = $request->fields->convertToDto(RequiredGroup::Add->value);
+
+		$userId = $this->getInitializedDtoValue($dto, 'userId');
+		if (!ConsentAccess::canAddForUser((int)($userId ?? 0), CurrentUser::get()))
+		{
+			throw new AccessDeniedException();
+		}
 
 		try
 		{

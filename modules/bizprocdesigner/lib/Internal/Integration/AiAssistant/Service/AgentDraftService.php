@@ -11,7 +11,6 @@ use Bitrix\Bizproc\Api\Response\WorkflowTemplateService\SaveTemplateDraftRespons
 use Bitrix\Bizproc\Api\Service\WorkflowTemplateService;
 use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\SetupConstantDeclaration;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
-use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentBlockCollection;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentConnectionCollection;
@@ -142,6 +141,8 @@ final class AgentDraftService
 			documentType: $identifier->documentDescription->toBizprocComplexType(),
 			source: $source,
 			boundBlocks: $this->resolverService->getBoundBlocks($identifier),
+			// Only the external agent can be handed a pool: the graph of Marta with a pool is refused before this.
+			boundPools: $source === RequestSource::Rest ? $this->resolverService->getBoundPools($identifier) : [],
 		);
 
 		$persistResult = $this->persist(
@@ -260,7 +261,7 @@ final class AgentDraftService
 			'AUTO_EXECUTE' => \CBPDocumentEventType::None,
 		];
 
-		$published = $this->getPublishedTemplateFields((int)($identifier->templateId ?? 0));
+		$published = $this->resolverService->getPublishedTemplateFields((int)($identifier->templateId ?? 0));
 		$draftData = $this->resolverService->getDraftTemplateData((int)($identifier->draftId ?? 0));
 		$submitted = $templateMetadata->toTemplateFields();
 
@@ -528,11 +529,16 @@ final class AgentDraftService
 	 * forge records of its own inside the channel and a kilobyte-long one would push the real records out of it.
 	 *
 	 * A null is PCRE giving up, not a cleaned value: casting it to a string would leave the entry naming nothing,
-	 * so the code is logged as it stands - a record that reads awkwardly still beats a record that says nothing.
+	 * and the code as it came would carry its control characters into the channel. So each of them is replaced
+	 * with a space without the engine - a record that reads awkwardly still beats a record that says nothing.
 	 */
 	private static function forLog(string $value): string
 	{
-		$singleLine = preg_replace('/[[:cntrl:]]+/', ' ', $value) ?? $value;
+		$singleLine = preg_replace('/[[:cntrl:]]+/', ' ', $value);
+		if ($singleLine === null)
+		{
+			$singleLine = str_replace(array_map(chr(...), [...range(0x00, 0x1F), 0x7F]), ' ', $value);
+		}
 
 		return mb_strlen($singleLine) > self::LOG_VALUE_MAX_LENGTH
 			? mb_substr($singleLine, 0, self::LOG_VALUE_MAX_LENGTH) . '...'
@@ -542,27 +548,5 @@ final class AgentDraftService
 	private function getLogger(): LoggerInterface
 	{
 		return $this->logger ??= (new LoggerFactory())->createById(self::LOGGER_ID) ?? new NullLogger();
-	}
-
-	/**
-	 * @throws ObjectPropertyException
-	 * @throws SystemException
-	 * @throws ArgumentException
-	 */
-	private function getPublishedTemplateFields(int $templateId): array
-	{
-		if ($templateId <= 0)
-		{
-			return [];
-		}
-
-		$row = WorkflowTemplateTable::query()
-			->where('ID', $templateId)
-			->setSelect(['NAME', 'DESCRIPTION', 'PARAMETERS', 'VARIABLES', 'CONSTANTS', 'AUTO_EXECUTE'])
-			->setLimit(1)
-			->fetch()
-		;
-
-		return is_array($row) ? $row : [];
 	}
 }

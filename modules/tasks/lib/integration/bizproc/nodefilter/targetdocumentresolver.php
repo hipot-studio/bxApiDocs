@@ -19,7 +19,17 @@ final class TargetDocumentResolver implements TargetDocumentResolverInterface
 	{
 		$documentId = Resolver::resolveDocumentId($activity);
 
-		return is_array($documentId) ? $documentId : self::resolveFallbackDocumentId($activity);
+		if (is_array($documentId))
+		{
+			return $documentId;
+		}
+
+		if (trim((string)($activity->TargetFilterId ?? '')) !== '')
+		{
+			return [];
+		}
+
+		return self::resolveFallbackDocumentId($activity);
 	}
 
 	public function resolveDocumentType(array $documentId, array $fallbackDocumentType): array

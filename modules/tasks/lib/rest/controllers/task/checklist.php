@@ -114,17 +114,18 @@ class Checklist extends Base
 			}
 		}
 
-		if (!TaskAccessController::can($userId, ActionDictionary::ACTION_CHECKLIST_SAVE, $taskId, $items))
+		$itemsByNodeId = [];
+		foreach ($items as $item)
 		{
-			$this->errorCollection->add(
-				[new Error(Loc::getMessage('TASKS_REST_TASK_CHECKLIST_ACCESS_DENIED'))]
-			);
+			if (!is_array($item) || !is_scalar($item['NODE_ID'] ?? null) || (string)$item['NODE_ID'] === '')
+			{
+				$this->errorCollection->add(
+					[new Error(Loc::getMessage('TASKS_REST_TASK_CHECKLIST_ACCESS_DENIED'))]
+				);
 
-			return null;
-		}
+				return null;
+			}
 
-		foreach ($items as $id => $item)
-		{
 			$item['ID'] = ((int)($item['ID'] ?? null) === 0 ? null : (int)$item['ID']);
 
 			$item['IS_COMPLETE'] = (
@@ -136,12 +137,28 @@ class Checklist extends Base
 				|| ((int) $item['IS_IMPORTANT'] > 0)
 			);
 
-			$items[$item['NODE_ID']] = $item;
-
-			unset($items[$id]);
+			$itemsByNodeId[$item['NODE_ID']] = $item;
 		}
 
-		$result = TaskCheckListFacade::merge($taskId, $userId, $items, $parameters);
+		if (count($itemsByNodeId) !== count($items))
+		{
+			$this->errorCollection->add(
+				[new Error(Loc::getMessage('TASKS_REST_TASK_CHECKLIST_ACCESS_DENIED'))]
+			);
+
+			return null;
+		}
+
+		if (!TaskCheckListFacade::canMerge($taskId, $userId, $itemsByNodeId))
+		{
+			$this->errorCollection->add(
+				[new Error(Loc::getMessage('TASKS_REST_TASK_CHECKLIST_ACCESS_DENIED'))]
+			);
+
+			return null;
+		}
+
+		$result = TaskCheckListFacade::merge($taskId, $userId, $itemsByNodeId, $parameters);
 
 		return $this->getReturn($result);
 	}

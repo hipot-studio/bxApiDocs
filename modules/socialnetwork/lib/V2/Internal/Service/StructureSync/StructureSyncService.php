@@ -205,7 +205,7 @@ class StructureSyncService
 			Workgroup::disconnectDepartment(['groupId' => $collabId, 'departmentId' => $departmentId]);
 		}
 
-		$departmentSyncDiff = WorkgroupDeptSync::getUsers($collabId, useCache: false);
+		$departmentSyncDiff = $this->getLegacyDepartmentSyncDiff($collabId);
 
 		$orphanedUserIds = $departmentSyncDiff['MINUS'] ?? [];
 		Collection::normalizeArrayValuesByInt($orphanedUserIds, false);
@@ -265,6 +265,11 @@ class StructureSyncService
 		$message->sendToQueue();
 	}
 
+	protected function getLegacyDepartmentSyncDiff(int $collabId): array
+	{
+		return WorkgroupDeptSync::getUsers($collabId, useCache: false);
+	}
+
 	private function detachFromAutoMembership(array $userIds, array $oldRelations): void
 	{
 		foreach ($userIds as $userId)
@@ -290,7 +295,7 @@ class StructureSyncService
 		foreach ($relations as $relation)
 		{
 			$result->addErrors(
-				$this->addMembers($relation->entityId, $relation->createdBy, $convertedMembers)->getErrors()
+				$this->addMembers($relation->entityId, $relation->createdBy, $convertedMembers)->getErrors(),
 			);
 		}
 
@@ -348,11 +353,12 @@ class StructureSyncService
 			return new Result();
 		}
 
-		$command =
-			(new MembersCommand())
+		$command
+			= (new MembersCommand())
 				->setMembers($convertedMembers)
 				->setInitiatorId($initiatorId)
 				->setGroupId($groupId)
+				->setInitiatedByType(UserToGroupTable::INITIATED_BY_STRUCTURE)
 		;
 
 		return $this->memberFacade->delete($command);

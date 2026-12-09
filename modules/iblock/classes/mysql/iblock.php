@@ -385,7 +385,7 @@ class CIBlock extends CAllIBlock
 				primary key (IBLOCK_ELEMENT_ID)
 			)
 		';
-		$rs = $DB->DDL($strSql, false, $err_mess.__LINE__);
+		$rs = $DB->DDL($strSql);
 		$strSql = '
 			CREATE TABLE IF NOT EXISTS b_iblock_element_prop_m' . $ID . ' (
 				ID bigint not null auto_increment,
@@ -403,7 +403,7 @@ class CIBlock extends CAllIBlock
 		';
 		if ($rs)
 		{
-			$rs = $DB->DDL($strSql, false, $err_mess . __LINE__);
+			$rs = $DB->DDL($strSql);
 		}
 
 		return $rs;

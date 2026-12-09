@@ -41,8 +41,36 @@ function perfmonErrorHandler($errno, $errstr, $errfile, $errline)
 	return false;
 }
 
+function perfmonAgentLog(array $arAgent, string $type, $result = null, $e = null): void
+{
+	if ($type === 'start')
+	{
+		CPerfomanceKeeper::logAgentStart($arAgent);
+	}
+	elseif ($type === 'finish')
+	{
+		CPerfomanceKeeper::logAgentFinish($arAgent, $e);
+	}
+	else
+	{
+		// not_callable: the core flagged the agent's result as suspicious. This phase
+		// arrives after finish, so downgrade the already-recorded run to unsuccessful.
+		// Any unexpected phase falls back to dropping the still-open run.
+		CPerfomanceKeeper::logAgentNotCallable($arAgent);
+	}
+}
+
 class CPerfomanceKeeper
 {
+	// Agent currently between start and finish (null when none); see perfmonAgentLog().
+	public static ?array $agentPending = null;
+
+	// Captured agent runs (timing + tracker key range) awaiting the trailing writer.
+	public static array $agentRuns = [];
+
+	// Hit row id saved by writeToDatabase() so the trailing writer can attach agents.
+	public static int $agentHitId = 0;
+
 	public static function OnPageStart()
 	{
 		if (!defined('PERFMON_STOP'))
@@ -59,6 +87,12 @@ class CPerfomanceKeeper
 			else
 			{
 				self::setDebugModeOn();
+
+				if (COption::GetOptionString('perfmon', 'agent_log') === 'Y')
+				{
+					// Early definition for cron agents (check_agents=N run before the epilog).
+					self::defineAgentLogFunction();
+				}
 
 				global $perfmonErrors;
 				$perfmonErrors = [];
@@ -120,6 +154,7 @@ class CPerfomanceKeeper
 		{
 			self::restoreDebugMode();
 			CPerfomanceKeeper::writeToDatabase();
+			self::setupAgentLogging();
 		}
 	}
 
@@ -170,10 +205,9 @@ class CPerfomanceKeeper
 		}
 
 		$cache_count = [];
-		/** @var \Bitrix\Main\Diag\CacheTracker $arCacheDebug */
-		$arCacheDebug = null;
 		if ($cache_log)
 		{
+			/** @var \Bitrix\Main\Diag\CacheTracker $arCacheDebug */
 			$arCacheDebug = \Bitrix\Main\Diag\CacheTracker::getCacheTracking();
 
 			if ($large_cache_log)
@@ -237,18 +271,19 @@ class CPerfomanceKeeper
 			$HIT_ID = false;
 		}
 
+		self::$agentHitId = (int)$HIT_ID;
+
 		$NN = 0;
 		if ($HIT_ID && $cache_log)
 		{
 			self::saveCaches($HIT_ID, false, $arCacheDebug, $NN);
 		}
 
-		$MM = 0;
 		if ($HIT_ID && $sql_log)
 		{
 			if (is_array($arQueryDebug))
 			{
-				self::saveQueries($HIT_ID, false, $arQueryDebug, $MM);
+				self::saveQueries($HIT_ID, false, $arQueryDebug);
 			}
 		}
 
@@ -284,7 +319,7 @@ class CPerfomanceKeeper
 
 				if ($sql_log && is_array($ar['QUERIES']))
 				{
-					self::saveQueries($HIT_ID, $COMP_ID, $ar['QUERIES'], $MM);
+					self::saveQueries($HIT_ID, $COMP_ID, $ar['QUERIES']);
 				}
 
 				if ($cache_log && is_array($ar['CACHE']))
@@ -312,13 +347,11 @@ class CPerfomanceKeeper
 
 		if (defined('START_EXEC_PROLOG_BEFORE_1'))
 		{
-			$PROLOG_BEFORE_1 = (float)START_EXEC_PROLOG_BEFORE_1;
+			$PROLOG_BEFORE_1 = START_EXEC_PROLOG_BEFORE_1;
 
 			if (defined('START_EXEC_AGENTS_1') && defined('START_EXEC_AGENTS_2'))
 			{
-				$AGENTS_2 = (float)constant('START_EXEC_AGENTS_2');
-				$AGENTS_1 = (float)constant('START_EXEC_AGENTS_1');
-				$arFields['~AGENTS_TIME'] = $AGENTS_2 - $AGENTS_1;
+				$arFields['~AGENTS_TIME'] = START_EXEC_AGENTS_2 - START_EXEC_AGENTS_1;
 			}
 			else
 			{
@@ -327,11 +360,7 @@ class CPerfomanceKeeper
 
 			if (defined('START_EXEC_EVENTS_1') && defined('START_EXEC_EVENTS_2'))
 			{
-				list($usec, $sec) = explode(' ', constant('START_EXEC_EVENTS_2'));
-				$EVENTS_2 = (float)$sec + (float)$usec;
-				list($usec, $sec) = explode(' ', constant('START_EXEC_EVENTS_1'));
-				$EVENTS_1 = (float)$sec + (float)$usec;
-				$arFields['~EVENTS_TIME'] = $EVENTS_2 - $EVENTS_1;
+				$arFields['~EVENTS_TIME'] = START_EXEC_EVENTS_2 - START_EXEC_EVENTS_1;
 			}
 			else
 			{
@@ -340,8 +369,8 @@ class CPerfomanceKeeper
 
 			if (defined('START_EXEC_PROLOG_AFTER_1') && defined('START_EXEC_PROLOG_AFTER_2'))
 			{
-				$PROLOG_AFTER_1 = (float)START_EXEC_PROLOG_AFTER_1;
-				$PROLOG_AFTER_2 = (float)START_EXEC_PROLOG_AFTER_2;
+				$PROLOG_AFTER_1 = START_EXEC_PROLOG_AFTER_1;
+				$PROLOG_AFTER_2 = START_EXEC_PROLOG_AFTER_2;
 				$arFields['~PROLOG_AFTER_TIME'] = $PROLOG_AFTER_2 - $PROLOG_AFTER_1;
 
 				$arFields['~PROLOG_BEFORE_TIME'] = $PROLOG_AFTER_1 - $PROLOG_BEFORE_1;
@@ -350,13 +379,13 @@ class CPerfomanceKeeper
 
 				if (defined('START_EXEC_EPILOG_BEFORE_1'))
 				{
-					$EPILOG_BEFORE_1 = (float)START_EXEC_EPILOG_BEFORE_1;
+					$EPILOG_BEFORE_1 = START_EXEC_EPILOG_BEFORE_1;
 
 					$arFields['~WORK_AREA_TIME'] = $EPILOG_BEFORE_1 - $PROLOG_AFTER_2;
 
 					if (defined('START_EXEC_EPILOG_AFTER_1'))
 					{
-						$EPILOG_AFTER_1 = (float)START_EXEC_EPILOG_AFTER_1;
+						$EPILOG_AFTER_1 = START_EXEC_EPILOG_AFTER_1;
 						$arFields['~EPILOG_BEFORE_TIME'] = $EPILOG_AFTER_1 - $EPILOG_BEFORE_1;
 						$arFields['~EPILOG_AFTER_TIME'] = $CURRENT_TIME - $EPILOG_AFTER_1 - $arFields['~EVENTS_TIME'];
 					}
@@ -577,9 +606,12 @@ class CPerfomanceKeeper
 		}
 	}
 
-	public static function saveQueries($HIT_ID, $COMP_ID, $arQueryDebug, &$NN)
+	public static function saveQueries($HIT_ID, $COMP_ID, $arQueryDebug, $AGENT_ID = false)
 	{
 		global $DB;
+
+		static $hitCounters = [];
+		$hitCounters[$HIT_ID] ??= 0;
 
 		foreach ($arQueryDebug as $arQueryInfo)
 		{
@@ -588,7 +620,7 @@ class CPerfomanceKeeper
 			$arFields = [
 				'HIT_ID' => $HIT_ID,
 				'COMPONENT_ID' => $COMP_ID,
-				'NN' => ++$NN,
+				'NN' => ++$hitCounters[$HIT_ID],
 				'QUERY_TIME' => $arQueryInfo['TIME'],
 				'NODE_ID' => intval($arQueryInfo['NODE_ID']),
 				'MODULE_NAME' => $module_id,
@@ -600,6 +632,11 @@ class CPerfomanceKeeper
 				'FETCHED_LENGTH' => $arQueryInfo->getLength(),
 				'HAS_BIG_FIELDS' => $arQueryInfo->hasBigFields() ? 'Y' : 'N',
 			];
+
+			if ($AGENT_ID)
+			{
+				$arFields['AGENT_ID'] = (int)$AGENT_ID;
+			}
 
 			$SQL_ID = $DB->Add('b_perf_sql', $arFields, ['SQL_TEXT']);
 
@@ -685,6 +722,156 @@ class CPerfomanceKeeper
 				UnRegisterModuleDependences('main', 'OnAfterEpilog', 'perfmon', 'CPerfomanceKeeper', 'OnAfterAfterEpilog');
 				UnRegisterModuleDependences('main', 'OnLocalRedirect', 'perfmon', 'CPerfomanceKeeper', 'OnAfterAfterEpilog');
 			}
+		}
+	}
+
+	public static function logAgentStart(array $arAgent): void
+	{
+		// A previous run without finish is discarded: only closed runs are logged.
+		self::$agentPending = null;
+
+		/** @var \Bitrix\Main\DB\Connection $connection */
+		$connection = \Bitrix\Main\Application::getConnection();
+		$tracker = $connection->getTracker();
+
+		self::$agentPending = [
+			'MAIN_AGENT_ID' => (int)$arAgent['ID'],
+			'AGENT_NAME' => $arAgent['NAME'],
+			'MODULE_ID' => $arAgent['MODULE_ID'],
+			'startMicro' => microtime(true),
+			'startKey' => $tracker ? $tracker->getCounter() : null,
+		];
+	}
+
+	public static function logAgentFinish(array $arAgent, $e = null): void
+	{
+		$pending = self::$agentPending;
+		if ($pending === null || $pending['MAIN_AGENT_ID'] !== (int)$arAgent['ID'])
+		{
+			return;
+		}
+
+		/** @var \Bitrix\Main\DB\Connection $connection */
+		$connection = \Bitrix\Main\Application::getConnection();
+		$tracker = $connection->getTracker();
+
+		$pending['duration'] = microtime(true) - $pending['startMicro'];
+		$pending['endKey'] = $tracker ? $tracker->getCounter() : $pending['startKey'];
+		$pending['success'] = ($e === false) ? 'N' : 'Y';
+
+		self::$agentRuns[] = $pending;
+		self::$agentPending = null;
+	}
+
+	public static function logAgentNotCallable(array $arAgent): void
+	{
+		// finish already recorded this run just before not_callable; mark it unsuccessful.
+		$lastKey = array_key_last(self::$agentRuns);
+		if ($lastKey !== null && self::$agentRuns[$lastKey]['AGENT_ID'] === (int)$arAgent['ID'])
+		{
+			self::$agentRuns[$lastKey]['success'] = 'N';
+		}
+		else
+		{
+			// finish did not arrive (or an unexpected phase): drop the still-open run.
+			self::$agentPending = null;
+		}
+	}
+
+	public static function setupAgentLogging(): void
+	{
+		if (COption::GetOptionString('perfmon', 'agent_log') !== 'Y' || self::$agentHitId <= 0)
+		{
+			return;
+		}
+
+		self::defineAgentLogFunction();
+
+		$checkAgents = COption::GetOptionString('main', 'check_agents', 'Y') === 'Y';
+		$sqlLog = COption::GetOptionString('perfmon', 'sql_log') === 'Y';
+		if ($checkAgents && $sqlLog)
+		{
+			// Fresh key window: agent SQL runs later (background job), after the hit snapshot.
+			/** @var \Bitrix\Main\DB\Connection $connection */
+			$connection = \Bitrix\Main\Application::getConnection();
+			$connection->startTracker(true);
+		}
+
+		\Bitrix\Main\Application::getInstance()->addBackgroundJob(
+			['CPerfomanceKeeper', 'writeAgentsToDatabase'],
+			[],
+			\Bitrix\Main\Application::JOB_PRIORITY_LOW - 2
+		);
+	}
+
+	public static function writeAgentsToDatabase(): void
+	{
+		global $DB;
+
+		/** @var \Bitrix\Main\DB\Connection $connection */
+		$connection = \Bitrix\Main\Application::getConnection();
+
+		// No hit row to attach agents to: just close the tracker window.
+		if (self::$agentHitId <= 0)
+		{
+			$connection->stopTracker();
+
+			return;
+		}
+
+		$threshold = (float)COption::GetOptionString('perfmon', 'slow_agent_time');
+		$sqlLog = COption::GetOptionString('perfmon', 'sql_log') === 'Y';
+		// Cron mode (check_agents=N): agents ran before the epilog, so their SQL is already
+		// stored as hit rows; per-row AGENT_ID is not set and rows are not duplicated.
+		$cron = COption::GetOptionString('main', 'check_agents', 'Y') !== 'Y';
+
+		$tracker = $connection->getTracker();
+		$all = $tracker ? $tracker->getQueries() : [];
+
+		foreach (self::$agentRuns as $run)
+		{
+			// Only slow agents (over the threshold) are materialized.
+			if ($run['duration'] < $threshold)
+			{
+				continue;
+			}
+
+			$hasRange = $run['startKey'] !== null && $run['endKey'] > $run['startKey'];
+			$slice = $hasRange ? array_slice($all, $run['startKey'], $run['endKey'] - $run['startKey']) : [];
+
+			$sqlCount = count($slice);
+			$sqlTime = 0.0;
+			foreach ($slice as $query)
+			{
+				$sqlTime += $query['TIME'];
+			}
+
+			$agentRecordId = $DB->Add('b_perf_agent', [
+				'HIT_ID' => self::$agentHitId,
+				'MAIN_AGENT_ID' => $run['MAIN_AGENT_ID'],
+				'AGENT_NAME' => $run['AGENT_NAME'],
+				'MODULE_ID' => $run['MODULE_ID'],
+				'DURATION' => $run['duration'],
+				'QUERIES' => $sqlCount,
+				'~QUERIES_TIME' => $sqlTime,
+				'SUCCESS' => $run['success'],
+				'~DATE_LOG' => $DB->GetNowFunction(),
+			]);
+
+			if ($sqlLog && !$cron && $slice)
+			{
+				self::saveQueries(self::$agentHitId, false, $slice, $agentRecordId);
+			}
+		}
+
+		$connection->stopTracker();
+	}
+
+	private static function defineAgentLogFunction(): void
+	{
+		if (!defined('BX_AGENTS_LOG_FUNCTION'))
+		{
+			define('BX_AGENTS_LOG_FUNCTION', 'perfmonAgentLog');
 		}
 	}
 }

@@ -2,6 +2,10 @@
 
 namespace Bitrix\BizprocMobile\Controller;
 
+use Bitrix\Bizproc\Api\Request\WorkflowAccessService\CanViewTimelineRequest;
+use Bitrix\Bizproc\Api\Service\WorkflowAccessService;
+use Bitrix\Bizproc\Integration\Im\WorkflowChatFeature;
+use Bitrix\Bizproc\UI\WorkflowChatView;
 use Bitrix\BizprocMobile\EntityEditor\Converter;
 use Bitrix\BizprocMobile\EntityEditor\TaskProvider;
 use Bitrix\BizprocMobile\Trait\AddPublicErrorsTrait;
@@ -70,7 +74,32 @@ class Task extends BaseController
 			$provider = new TaskProvider((int)$task['ID'], $converter->toMobile()->getConvertedProperties());
 		}
 
-		$commentCounter = new CommentCounterView($task['WORKFLOW_ID'], $currentUserId);
+		// The screen of a task opens by a wider rule than the discussion of the process does - the boss of a
+		// performer reaches a task of their subordinate - so nothing of the discussion is collected for a
+		// user the rule of it refuses: neither where it is held nor how much of it there is.
+		//
+		// Asked the way the page of the accumulated comments asks it, so that two ways into one discussion
+		// answer the same: a portal that has moved the discussion to the chat answers by the rule of the
+		// chat, and one that has not keeps the check of the old storage the numbers are still counted from.
+		$canViewComments = (new WorkflowAccessService())
+			->canViewLegacyComments(new CanViewTimelineRequest($task['WORKFLOW_ID'], $currentUserId))
+			->isSuccess()
+		;
+		$commentCounter = $canViewComments
+			? new CommentCounterView($task['WORKFLOW_ID'], $currentUserId)
+			: CommentCounterView::hidden()
+		;
+
+		// Nothing is created here: a process nobody has written about answers with no chat, and the chat
+		// appears on the first reading of the discussion, by the action bizproc.Workflow.Chat.get. The
+		// screen of a task reads two things of the discussion - whether the portal holds it in a chat and
+		// which chat that is - so nothing else is asked of the payload: the numbers come from
+		// commentCounter, and the entry to the accumulated comments belongs to the screen of the process.
+		$isChatEnabled = WorkflowChatFeature::isAvailable();
+		$chat = $isChatEnabled && $canViewComments
+			? new WorkflowChatView($task['WORKFLOW_ID'], $currentUserId)
+			: null
+		;
 
 		return [
 			'task' => new TaskView($task),
@@ -86,6 +115,8 @@ class Task extends BaseController
 					&& (((int)$task['DELEGATION_TYPE'] !== \CBPTaskDelegationType::None) || $this->isCurrentUserAdmin()),
 			],
 			'commentCounter' => $commentCounter,
+			'isWorkflowChatEnabled' => $isChatEnabled,
+			'chatId' => $chat?->getChatId(),
 		];
 	}
 

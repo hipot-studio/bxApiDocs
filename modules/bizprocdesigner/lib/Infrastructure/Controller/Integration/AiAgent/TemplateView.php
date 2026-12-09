@@ -6,7 +6,12 @@ namespace Bitrix\BizprocDesigner\Infrastructure\Controller\Integration\AiAgent;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Public\Service\AiAgent\SystemTemplateViewService;
+use Bitrix\BizprocDesigner\Infrastructure\Controller\Activity;
+use Bitrix\BizprocDesigner\Infrastructure\Controller\Activity\Complex;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\CapabilityCatalogResponseDto;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\LoadSettingsResponseDto;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\SettingsControlsBuilder;
+use Bitrix\BizprocDesigner\Internal\Service\ServerTimeZone;
 use Bitrix\BizprocDesigner\Internal\Service\SystemTemplateView\SystemTemplateSchemeReader;
 use Bitrix\BizprocDesigner\Internal\Service\SystemTemplateView\SystemTemplateViewServiceProvider;
 use Bitrix\Main\DI\ServiceLocator;
@@ -32,6 +37,7 @@ class TemplateView extends JsonController
 
 	private ?SystemTemplateViewService $viewService;
 	private ?SystemTemplateSchemeReader $schemeReader;
+	private ?ServerTimeZone $serverTimeZone = null;
 
 	public function __construct(
 		?Request $request = null,
@@ -74,6 +80,7 @@ class TemplateView extends JsonController
 				'templateId' => $systemTemplateId,
 			],
 			$scheme,
+			['serverTimeZone' => $this->serverTimeZone()->getName()],
 		);
 	}
 
@@ -119,6 +126,118 @@ class TemplateView extends JsonController
 		return new SettingsControlsBuilder();
 	}
 
+	public function loadComplexNodeSettingsAction(int $templateId, string $activityName): ?LoadSettingsResponseDto
+	{
+		$context = $this->resolveActivityContext($templateId, $activityName);
+		if ($context === null)
+		{
+			return null;
+		}
+
+		$reader = $this->complexSettingsReader();
+		$result = $reader->loadSystemTemplateSettings($context);
+		$this->addErrors($reader->getErrors());
+
+		return $result;
+	}
+
+	public function getComplexNodeCapabilityCatalogAction(
+		int $templateId,
+		string $activityName,
+	): ?CapabilityCatalogResponseDto
+	{
+		$context = $this->resolveActivityContext($templateId, $activityName);
+		if ($context === null)
+		{
+			return null;
+		}
+
+		$reader = $this->complexSettingsReader();
+		$result = $reader->getSystemTemplateCapabilityCatalog($context);
+		$this->addErrors($reader->getErrors());
+
+		return $result;
+	}
+
+	protected function complexSettingsReader(): Complex
+	{
+		$reader = new Complex();
+		$reader->setCurrentUser($this->getCurrentUser());
+
+		return $reader;
+	}
+
+	public function getComplexNodeFilterMetadataAction(int $templateId, string $activityName): ?array
+	{
+		$context = $this->resolveActivityContext($templateId, $activityName);
+		if ($context === null)
+		{
+			return null;
+		}
+
+		$reader = $this->complexSettingsReader();
+		$settings = $reader->loadSystemTemplateSettings($context);
+		$this->addErrors($reader->getErrors());
+		if ($settings === null)
+		{
+			return null;
+		}
+		if (!$settings->filterSupported)
+		{
+			$this->denyAccess();
+
+			return null;
+		}
+
+		$documentType = $settings->fixedDocumentType ?? $context['documentType'];
+		$activityType = match ($documentType[0] ?? '')
+		{
+			'crm' => 'CrmGetDynamicInfoActivity',
+			'tasks' => 'TasksComplexActivity',
+			'booking' => 'BookingComplexActivity',
+			'note' => 'NoteComplexActivity',
+			default => '',
+		};
+		if ($activityType === '')
+		{
+			$this->denyAccess();
+
+			return null;
+		}
+
+		$metadataReader = new Activity();
+		$metadataReader->setCurrentUser($this->getCurrentUser());
+		$result = $metadataReader->buildNodeFilterMetadata(
+			$activityType,
+			$documentType,
+			!in_array($settings->fixedDocumentType[2] ?? '', [
+				'LEAD', 'DEAL', 'CONTACT', 'COMPANY', 'QUOTE', 'SMART_INVOICE',
+			], true),
+			true,
+			$context['activity']['Type'],
+		);
+		$this->addErrors($metadataReader->getErrors());
+
+		return $result;
+	}
+
+	private function resolveActivityContext(int $templateId, string $activityName): ?array
+	{
+		$systemTemplateId = $this->resolveSystemTemplateId($templateId);
+		if ($systemTemplateId === null)
+		{
+			return null;
+		}
+
+		$context = $this->schemeReader()->readActivityContext($systemTemplateId, $activityName);
+		if ($context === null)
+		{
+			$this->denyAccess();
+		}
+
+		return $context;
+	}
+
 	private function resolveSystemTemplateId(int $rowTemplateId): ?int
 	{
 		$viewService = $this->viewService();
@@ -159,5 +278,10 @@ class TemplateView extends JsonController
 	private function schemeReader(): SystemTemplateSchemeReader
 	{
 		return $this->schemeReader ??= new SystemTemplateSchemeReader();
+	}
+
+	private function serverTimeZone(): ServerTimeZone
+	{
+		return $this->serverTimeZone ??= new ServerTimeZone();
 	}
 }

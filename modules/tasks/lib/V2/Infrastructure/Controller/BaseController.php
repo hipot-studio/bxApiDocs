@@ -28,6 +28,8 @@ use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Entity\State\StateFlags;
 use Bitrix\Tasks\V2\Internal\Integration\Im\Entity\Message;
 use Bitrix\Tasks\V2\Internal\Repository\TaskLogRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Repository\ReminderReadRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\Template\TemplateRepositoryInterface;
 use Bitrix\Tasks\V2\Public\Provider\Params\Relation\RelationTaskSelect;
 use Bitrix\Tasks\V2\Public\Provider\Params\TaskParams;
@@ -206,6 +208,12 @@ abstract class BaseController extends JsonController
 				fn (string $className, array $reminder): ?EntityInterface => $this->getWithAccess($this, 'reminder', Entity\Task\Reminder::mapFromArray($reminder)),
 			),
 			new ExactParameter(
+				Entity\Task\ReminderCollection::class,
+				'reminders',
+				fn (string $className, array $reminders): ?EntityCollectionInterface
+				=> $this->getWithAccess($this, 'reminders', Entity\Task\ReminderCollection::mapFromArray($reminders)),
+			),
+			new ExactParameter(
 				Entity\Task\ElapsedTime::class,
 				'elapsedTime',
 				fn (string $className, array $elapsedTime): ?EntityInterface => $this->getWithAccess($this, 'elapsedTime', Entity\Task\ElapsedTime::mapFromArray($elapsedTime)),
@@ -241,6 +249,12 @@ abstract class BaseController extends JsonController
 				fn (string $className, array $ganttLink): ?EntityInterface => $this->getWithAccess($this, 'ganttLink', Entity\Task\GanttLink::mapFromArray($ganttLink)),
 			),
 			new ExactParameter(
+				Entity\CheckList\CheckListItem::class,
+				'item',
+				fn (string $className, int $itemId): ?EntityInterface
+				=> $this->getWithAccess($this, 'item', new Entity\CheckList\CheckListItem(id: $itemId)),
+			),
+			new ExactParameter(
 				Entity\Task\State::class,
 				'state',
 				fn (string $className, array $state): ?EntityInterface => Entity\Task\State::mapFromArray($state),
@@ -267,6 +281,8 @@ abstract class BaseController extends JsonController
 		return [
 			$this->getInjectionParameter(TemplateRepositoryInterface::class),
 			$this->getInjectionParameter(TaskLogRepositoryInterface::class),
+			$this->getInjectionParameter(ReminderReadRepositoryInterface::class),
+			$this->getInjectionParameter(TaskRepositoryInterface::class),
 		];
 	}
 

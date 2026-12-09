@@ -24,7 +24,7 @@ use Throwable;
  * Тонкая обёртка над существующими per-item операциями: смена участников/постановщика
  * и перенос в проект — через {@see UpdateTemplateService::update()}; удаление — через
  * {@see DeleteTemplateService::delete()}. Логику per-item сервисов не дублирует — только
- * цикл + per-row права (AC-S-065) + агрегация результата.
+ * цикл + пакетная проверка прав по каждому шаблону (AC-S-065) + агрегация результата.
  *
  * Изменения влияют только на будущие постановки; созданные экземпляры не трогаются
  * (AC-S-041). Удаление снимает шаблон и прекращает будущие постановки, экземпляры
@@ -74,48 +74,92 @@ class BatchTemplateActionService
 		}
 
 		$templateIds = $this->normalizeIds($templateIds);
-		$allowed = [];
-		foreach ($templateIds as $templateId)
-		{
-			$allowed[$templateId] = $this->hasRights($templateId, $action, $payload, $userId);
-		}
+		$entities = $this->buildUpdateEntities($templateIds, $action, $payload);
+
+		// Rights come in one batch: a save check reads the stored members of a template, and a per-template
+		// call would spend that read again for every row of the batch (AC-S-065).
+		$allowed = $action === self::ACTION_DELETE
+			? $this->templateAccessService->canRemoveBatch($userId, $templateIds)
+			: $this->templateAccessService->canSaveBatch($userId, $entities)
+		;
 
 		$results = [];
 		foreach ($templateIds as $templateId)
 		{
-			$results[] = $allowed[$templateId]
-				? $this->applyOne($templateId, $action, $payload, $userId, $authorSubject)
-				: ['id' => $templateId, 'status' => 'denied'];
+			if (!($allowed[$templateId] ?? false))
+			{
+				$results[] = ['id' => $templateId, 'status' => 'denied'];
+
+				continue;
+			}
+
+			$results[] = $action === self::ACTION_DELETE
+				? $this->deleteOne($templateId, $userId)
+				: $this->updateOne($entities[$templateId], $userId, $authorSubject)
+			;
 		}
 
 		return $results;
 	}
 
 	/**
+	 * @param int[] $templateIds
 	 * @param array<string, mixed> $payload
+	 * @return array<int, Entity\Template>
+	 */
+	private function buildUpdateEntities(array $templateIds, string $action, array $payload): array
+	{
+		if ($action === self::ACTION_DELETE)
+		{
+			return [];
+		}
+
+		$entities = [];
+		foreach ($templateIds as $templateId)
+		{
+			$entities[$templateId] = $this->buildUpdateEntity($templateId, $action, $payload);
+		}
+
+		return $entities;
+	}
+
+	/**
 	 * @return array{id:int, status:string, message?:string}
 	 */
-	private function applyOne(
-		int $templateId,
-		string $action,
-		array $payload,
+	private function deleteOne(int $templateId, int $userId): array
+	{
+		return $this->apply(
+			$templateId,
+			fn () => $this->deleteTemplateService->delete($templateId, new DeleteConfig(userId: $userId)),
+		);
+	}
+
+	/**
+	 * @return array{id:int, status:string, message?:string}
+	 */
+	private function updateOne(
+		Entity\Template $entity,
 		int $userId,
 		?AuthorAssignmentSubject $authorSubject,
 	): array
 	{
+		return $this->apply(
+			(int)$entity->getId(),
+			fn () => $this->updateTemplateService->update(
+				$entity,
+				new UpdateConfig(userId: $userId, authorSubject: $authorSubject),
+			),
+		);
+	}
+
+	/**
+	 * @return array{id:int, status:string, message?:string}
+	 */
+	private function apply(int $templateId, callable $operation): array
+	{
 		try
 		{
-			if ($action === self::ACTION_DELETE)
-			{
-				$this->deleteTemplateService->delete($templateId, new DeleteConfig(userId: $userId));
-			}
-			else
-			{
-				$this->updateTemplateService->update(
-					$this->buildUpdateEntity($templateId, $action, $payload),
-					new UpdateConfig(userId: $userId, authorSubject: $authorSubject),
-				);
-			}
+			$operation();
 
 			$this->cacheService->clearByTagMulti(ScheduleProjectionService::CACHE_TAG_PREFIX, [$templateId]);
 
@@ -169,23 +213,6 @@ class BatchTemplateActionService
 			],
 			default => [],
 		};
-	}
-
-	/**
-	 * @param array<string, mixed> $payload
-	 */
-	private function hasRights(int $templateId, string $action, array $payload, int $userId): bool
-	{
-		if ($action === self::ACTION_DELETE)
-		{
-			// Удаление требует прав владельца/администратора (AC-S-065).
-			return $this->templateAccessService->canRemove($userId, $templateId);
-		}
-
-		return $this->templateAccessService->canSave(
-			$userId,
-			$this->buildUpdateEntity($templateId, $action, $payload),
-		);
 	}
 
 	/**

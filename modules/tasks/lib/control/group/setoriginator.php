@@ -2,7 +2,6 @@
 
 namespace Bitrix\Tasks\Control\Group;
 
-use Bitrix\Tasks\Control\Task;
 use Bitrix\Tasks\V2\FormV2Feature;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Event\Task\OnCreatorUpdatedEvent;
@@ -11,19 +10,18 @@ use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
 
 class SetOriginator
 {
-	public function runBatch(int $userId, array $taskIds, int $originatorId, ?int $responsibleId = null): array
+	public function __construct(
+		private readonly TaskControlFactory $taskControlFactory = new TaskControlFactory(),
+	)
+	{
+	}
+
+	public function runBatch(int $userId, array $taskIds, int $originatorId): array
 	{
 		$result = [];
-		$control = (new Task($userId))->useConsistency();
+		$control = $this->taskControlFactory->create($userId)->useConsistency();
 
-		$fields = [
-			'CREATED_BY' => $originatorId,
-		];
-
-		if ($responsibleId !== null)
-		{
-			$fields['RESPONSIBLE_ID'] = $responsibleId;
-		}
+		$fields = ['CREATED_BY' => $originatorId];
 
 		foreach ($taskIds as $id)
 		{

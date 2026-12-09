@@ -78,7 +78,7 @@ class JsonHelper
 
 		foreach ($element['properties'] as $key => $value)
 		{
-			$fullKey = $parentPath === '' ? $key : "$parentPath.$key";
+			$fullKey = $parentPath === '' ? (string)$key : "$parentPath.$key";
 
 			if (is_array($value) && isset($value['properties']))
 			{

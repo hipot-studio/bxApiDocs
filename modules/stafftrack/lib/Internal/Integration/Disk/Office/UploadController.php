@@ -7,7 +7,10 @@ use Bitrix\Main\Loader;
 use Bitrix\StaffTrack\Access\Model\OfficeModel;
 use Bitrix\StaffTrack\Access\OfficeAccessController;
 use Bitrix\StaffTrack\Access\OfficeAction;
+use Bitrix\StaffTrack\Access\OfficeStewardship;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficesAvailability;
+use Bitrix\UI\FileUploader\UploadRequest;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\UploaderController;
@@ -19,7 +22,9 @@ use Bitrix\UI\FileUploader\UploaderController;
  * This is a separate entrance, so the barriers of the ajax controller do not cover it and are repeated
  * here: the same availability of the directory the prefilter of the controller asks about, and the
  * same right the creation of an office asks about - at the moment of the upload the office may not
- * exist yet.
+ * exist yet. An office manager uploads for the office he manages: the entrance does not know which
+ * office the files go to, so it lets in anyone managing one, and the right on the office the tokens
+ * are handed to is checked by the photo service.
  */
 class UploadController extends UploaderController
 {
@@ -49,9 +54,9 @@ class UploadController extends UploaderController
 		;
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
-		return $this->isAvailable() && $this->canAddOffice();
+		return $this->isAvailable() && ($this->canAddOffice() || $this->managesAnyOffice());
 	}
 
 	public function verifyFileOwner(FileOwnershipCollection $files): void
@@ -88,5 +93,10 @@ class UploadController extends UploaderController
 		return OfficeAccessController::getInstance($this->getUserId())
 			->check(OfficeAction::ADD, OfficeModel::createFromId(0))
 		;
+	}
+
+	protected function managesAnyOffice(): bool
+	{
+		return OfficeStewardship::getInstance()->getManagedOfficeIds($this->getUserId()) !== [];
 	}
 }

@@ -12,6 +12,8 @@ final class StartRequest
 	 * @param string $documentSource One of `create`, `select`, `none`.
 	 * @param array $documentFields Values of the fields of the document to create, for `create`.
 	 * @param string|null $documentId Id of the existing document, for `select`.
+	 * @param string|null $planToken Token of the plan the author confirmed, while the plan of a test run is shown.
+	 * @param SavedRun|null $repeatedRun Normalized saved run a repeat starts with: its plan token covers it.
 	 */
 	public function __construct(
 		public readonly int $userId,
@@ -23,6 +25,8 @@ final class StartRequest
 		public readonly string $documentSource,
 		public readonly array $documentFields = [],
 		public readonly ?string $documentId = null,
+		public readonly ?string $planToken = null,
+		public readonly ?SavedRun $repeatedRun = null,
 	)
 	{
 	}

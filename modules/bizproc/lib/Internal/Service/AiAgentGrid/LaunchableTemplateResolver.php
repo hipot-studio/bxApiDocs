@@ -19,9 +19,8 @@ use Bitrix\Main\Result;
  * been activated yet - whose system code is not hidden by HiddenAiAgentsRegistry. The resolved
  * system code is returned in the result data, so consumers never need a second lookup.
  *
- * Admission then splits by system code. A system template of the catalogue stays a product feature:
- * copying it is how an agent is activated, and no role ACL takes part. A user-created agent is an
- * ordinary designer template, so copying it asks the template ACL for the write right.
+ * Admission then asks the dedicated launch permission, for a system template of the catalogue and
+ * a user-created agent alike. Editing the source is an independent right and takes no part.
  */
 final class LaunchableTemplateResolver
 {
@@ -64,10 +63,7 @@ final class LaunchableTemplateResolver
 			return $this->denyAccess();
 		}
 
-		// canEdit, not authorship: a colleague who built an agent may let others copy it. The denial
-		// keeps the single accessDenied code, so a foreign agent stays indistinguishable from a
-		// missing one.
-		if ($systemCode === null && !$this->templateAccessService->canEdit($templateId))
+		if (!$this->templateAccessService->canLaunchAiAgent($templateId))
 		{
 			return $this->denyAccess();
 		}

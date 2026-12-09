@@ -28,4 +28,24 @@ class PortalUserProvider
 
 		return $email !== '' ? $email : null;
 	}
+
+	public function isActive(int $userId): bool
+	{
+		if ($userId <= 0)
+		{
+			return false;
+		}
+
+		$row = UserTable::getRow([
+			'select' => [
+				'ID',
+			],
+			'filter' => [
+				'=ID' => $userId,
+				'=ACTIVE' => 'Y',
+			],
+		]);
+
+		return $row !== null;
+	}
 }

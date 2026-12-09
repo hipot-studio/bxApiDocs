@@ -14,6 +14,7 @@ use Bitrix\Main\LoaderException;
 use Bitrix\Main\ORM\Entity;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\UserTable;
@@ -51,6 +52,7 @@ use Bitrix\Tasks\Scrum\Form\EntityForm;
 use Bitrix\Tasks\Scrum\Internal\EntityTable;
 use Bitrix\Tasks\Scrum\Internal\ItemTable;
 use Bitrix\Tasks\V2\Internal\Model\TaskChatTable;
+use Bitrix\Socialnetwork\UserToGroupTable;
 use CUserTypeEntity;
 
 class TaskQueryBuilder implements QueryBuilderInterface
@@ -67,6 +69,7 @@ class TaskQueryBuilder implements QueryBuilderInterface
 	public const ALIAS_TASK_MEMBER_ACCOMPLICE = 'TMA';
 	public const ALIAS_TASK_MEMBER_SORT = 'TMS';
 	public const ALIAS_TASK_ACCESS = 'TMACCESS';
+	private const ALIAS_TASK_USER_GROUP = 'TUG';
 	public const ALIAS_TASK_COUNTERS = 'TSC';
 	public const ALIAS_SEARCH_FULL = 'TSIF';
 	public const ALIAS_TASK_DEPENDS = 'TD';
@@ -126,6 +129,7 @@ class TaskQueryBuilder implements QueryBuilderInterface
 	private ?array $roles;
 	private ?array $permissions = null;
 	private bool $memberLastNameCandidateSqlBuilt = false;
+	private bool $collaberGroupMembershipJoinAdded = false;
 	private ?string $memberLastNameCandidateSql = null;
 	private ?PersonalKanbanUnplannedFilter $personalKanbanUnplannedFilter = null;
 	private static string $lastBuiltSql;
@@ -259,12 +263,23 @@ class TaskQueryBuilder implements QueryBuilderInterface
 		}
 
 		$permissions = $this->getPermissions();
+		$isCollaber = Loader::includeModule('socialnetwork')
+			&& \Bitrix\Socialnetwork\Integration\Extranet\User::isCollaber($this->taskQuery->getUserId());
 
 		$accessFilter = Query::filter()
 			->logic('or');
 
 		// user in tasks
-		$accessFilter->where(self::ALIAS_TASK_ACCESS . '.USER_ID', $this->taskQuery->getUserId());
+		if ($isCollaber)
+		{
+			$accessFilter->where($this->getTaskMemberExistsFilter(
+				Query::filter()->where('USER_ID', $this->taskQuery->getUserId()),
+			));
+		}
+		else
+		{
+			$accessFilter->where(self::ALIAS_TASK_ACCESS . '.USER_ID', $this->taskQuery->getUserId());
+		}
 
 		// user can view all non department tasks
 		if (in_array(PermissionDictionary::TASK_NON_DEPARTMENT_VIEW, $permissions))
@@ -272,17 +287,37 @@ class TaskQueryBuilder implements QueryBuilderInterface
 			$departmentMembers = $this->getDepartmentMembers();
 			if (empty($departmentMembers))
 			{
-				// view all tasks
-				return $this;
-			}
+				if (!$isCollaber)
+				{
+					// view all tasks
+					return $this;
+				}
 
-			$accessFilter->where(
-				Query::filter()
-					->whereIn(self::ALIAS_TASK_ACCESS . '.TYPE', [RoleDictionary::ROLE_RESPONSIBLE,
-						RoleDictionary::ROLE_DIRECTOR,
-						RoleDictionary::ROLE_ACCOMPLICE])
-					->whereNotIn(self::ALIAS_TASK_ACCESS . '.USER_ID', $departmentMembers)
-			);
+				$accessFilter->where($this->getCollaberTaskScopeFilter());
+			}
+			else
+			{
+				$nonDepartmentFilter = $isCollaber
+					? $this->getTaskMemberExistsFilter(
+						Query::filter()
+							->whereIn('TYPE', [RoleDictionary::ROLE_RESPONSIBLE,
+								RoleDictionary::ROLE_DIRECTOR,
+								RoleDictionary::ROLE_ACCOMPLICE])
+							->whereNotIn('USER_ID', $departmentMembers),
+					)
+					: Query::filter()
+						->whereIn(self::ALIAS_TASK_ACCESS . '.TYPE', [RoleDictionary::ROLE_RESPONSIBLE,
+							RoleDictionary::ROLE_DIRECTOR,
+							RoleDictionary::ROLE_ACCOMPLICE])
+						->whereNotIn(self::ALIAS_TASK_ACCESS . '.USER_ID', $departmentMembers)
+				;
+				if ($isCollaber)
+				{
+					$nonDepartmentFilter->where($this->getCollaberTaskScopeFilter());
+				}
+
+				$accessFilter->where($nonDepartmentFilter);
+			}
 
 		}
 
@@ -292,13 +327,26 @@ class TaskQueryBuilder implements QueryBuilderInterface
 			$departmentMembers = $this->getDepartmentMembers();
 			if (!empty($departmentMembers))
 			{
-				$accessFilter->where(
-					Query::filter()
+				$departmentFilter = $isCollaber
+					? $this->getTaskMemberExistsFilter(
+						Query::filter()
+							->whereIn('TYPE', [RoleDictionary::ROLE_RESPONSIBLE,
+								RoleDictionary::ROLE_DIRECTOR,
+								RoleDictionary::ROLE_ACCOMPLICE])
+							->whereIn('USER_ID', $departmentMembers),
+					)
+					: Query::filter()
 						->whereIn(self::ALIAS_TASK_ACCESS . '.TYPE', [RoleDictionary::ROLE_RESPONSIBLE,
 							RoleDictionary::ROLE_DIRECTOR,
 							RoleDictionary::ROLE_ACCOMPLICE])
 						->whereIn(self::ALIAS_TASK_ACCESS . '.USER_ID', $departmentMembers)
-				);
+				;
+				if ($isCollaber)
+				{
+					$departmentFilter->where($this->getCollaberTaskScopeFilter());
+				}
+
+				$accessFilter->where($departmentFilter);
 			}
 		}
 
@@ -306,7 +354,16 @@ class TaskQueryBuilder implements QueryBuilderInterface
 		// user can view subordinate tasks
 		if (!empty($subordinate))
 		{
-			$accessFilter->whereIn(self::ALIAS_TASK_ACCESS . '.USER_ID', $subordinate);
+			$subordinateFilter = $isCollaber
+				? $this->getTaskMemberExistsFilter(Query::filter()->whereIn('USER_ID', $subordinate))
+				: Query::filter()->whereIn(self::ALIAS_TASK_ACCESS . '.USER_ID', $subordinate)
+			;
+			if ($isCollaber)
+			{
+				$subordinateFilter->where($this->getCollaberTaskScopeFilter());
+			}
+
+			$accessFilter->where($subordinateFilter);
 		}
 
 		// user can view group tasks
@@ -317,6 +374,8 @@ class TaskQueryBuilder implements QueryBuilderInterface
 		}
 
 		if (
+			!$isCollaber
+			&&
 			count($accessFilter->getConditions()) === 1
 			&& ($this->taskQuery->getWhere()['::SUBFILTER-MEMBER_UNION']['::LOGIC'] ?? null) === 'OR'
 			&& $this->taskQuery->getDistinct()
@@ -338,17 +397,56 @@ class TaskQueryBuilder implements QueryBuilderInterface
 			return $this;
 		}
 
-		$this->query->registerRuntimeField(self::ALIAS_TASK_ACCESS,
-			(new ReferenceField(
-				self::ALIAS_TASK_ACCESS,
-				MemberTable::getEntity(),
-				Join::on('this.ID', 'ref.TASK_ID')
-			))->configureJoinType('inner')
-		);
+		if (!$isCollaber)
+		{
+			$this->query->registerRuntimeField(self::ALIAS_TASK_ACCESS,
+				(new ReferenceField(
+					self::ALIAS_TASK_ACCESS,
+					MemberTable::getEntity(),
+					Join::on('this.ID', 'ref.TASK_ID')
+				))->configureJoinType('inner')
+			);
+		}
 
 		$this->query->where($accessFilter);
 
 		return $this;
+	}
+
+	private function getCollaberTaskScopeFilter(): ConditionTree
+	{
+		if (!$this->collaberGroupMembershipJoinAdded)
+		{
+			$this->query->registerRuntimeField(
+				self::ALIAS_TASK_USER_GROUP,
+				(new ReferenceField(
+					self::ALIAS_TASK_USER_GROUP,
+					UserToGroupTable::getEntity(),
+					Join::on('this.GROUP_ID', 'ref.GROUP_ID')
+						->where('ref.USER_ID', $this->taskQuery->getUserId())
+						->whereIn('ref.ROLE', UserToGroupTable::getRolesMember())
+				))->configureJoinType('left'),
+			);
+			$this->collaberGroupMembershipJoinAdded = true;
+		}
+
+		return Query::filter()
+			->logic('or')
+			->whereNull('GROUP_ID')
+			->where('GROUP_ID', 0)
+			->whereNotNull(self::ALIAS_TASK_USER_GROUP . '.ID')
+		;
+	}
+
+	private function getTaskMemberExistsFilter(ConditionTree $memberFilter): ConditionTree
+	{
+		$accessQuery = self::createQuery(self::ALIAS_TASK_ACCESS, MemberTable::getEntity())
+			->setSelect([new ExpressionField('MEMBER_ACCESS_EXISTS', '/*+ NO_SEMIJOIN(LOOSESCAN) */ 1')])
+			->where('TASK_ID', new SqlExpression('%s'))
+			->where($memberFilter)
+		;
+
+		return Query::filter()->whereExpr("EXISTS({$accessQuery->getQuery()})", ['ID']);
 	}
 
 	private function buildMemberUnionPage(): self

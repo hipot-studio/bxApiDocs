@@ -8,7 +8,7 @@ final class CompletionConfig
 {
 	public function __construct(
 		public readonly bool $completeCheckListForFinalTask = true,
-		public readonly bool $useBatchCheckListCompletion = false,
+		public readonly bool $useBatchCheckListCompletion = true,
 	)
 	{
 	}

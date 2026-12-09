@@ -5,6 +5,7 @@ namespace Bitrix\UI\EntitySelector;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\Type\Dictionary;
+use Bitrix\Main\UI\EntitySelector\EntityUsageRetention;
 use Bitrix\Main\UI\EntitySelector\EntityUsageTable;
 
 class Dialog implements \JsonSerializable
@@ -57,6 +58,7 @@ class Dialog implements \JsonSerializable
 	protected $customData;
 
 	protected const MAX_RECENT_ITEMS_LIMIT = 50;
+	protected const MAX_RECENT_ITEMS_TO_SAVE = 100;
 
 	public function __construct(array $options)
 	{
@@ -565,6 +567,10 @@ class Dialog implements \JsonSerializable
 			return;
 		}
 
+		// the last selected items are at the end, one request must not bloat the pair
+		$recentItems = array_slice(array_values($recentItems), -static::MAX_RECENT_ITEMS_TO_SAVE);
+
+		$savedEntityIds = [];
 		foreach ($recentItems as $recentItemOptions)
 		{
 			if (!is_array($recentItemOptions))
@@ -580,14 +586,29 @@ class Dialog implements \JsonSerializable
 				$entity->getProvider()->handleBeforeItemSave($recentItem);
 				if ($recentItem->isSaveable())
 				{
-					EntityUsageTable::merge([
-						'USER_ID' => $GLOBALS['USER']->getId(),
+					$merged = EntityUsageTable::merge([
+						'USER_ID' => $this->getCurrentUserId(),
 						'CONTEXT' => $this->getContext(),
 						'ENTITY_ID' => $recentItem->getEntityId(),
 						'ITEM_ID' => $recentItem->getId(),
 					]);
+					if ($merged === true)
+					{
+						$savedEntityIds[$recentItem->getEntityId()] = true;
+					}
 				}
 			}
+		}
+
+		// the service may be missing in an older main module, then recent items are saved without trimming
+		if (!empty($savedEntityIds) && class_exists(EntityUsageRetention::class))
+		{
+			// one check per saved entity type keeps it within the limit between the runs of the cleanup agent
+			(new EntityUsageRetention())->trimContextAfterWrite(
+				$this->getCurrentUserId(),
+				$this->getContext(),
+				array_keys($savedEntityIds),
+			);
 		}
 	}
 

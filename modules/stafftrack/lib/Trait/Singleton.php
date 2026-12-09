@@ -4,19 +4,19 @@ namespace Bitrix\StaffTrack\Trait;
 
 trait Singleton
 {
-	protected static $instance = null;
+	protected static ?self $instance = null;
 
 	protected function __construct(){}
 	public function __wakeup(){}
 	protected function __clone(){}
 
-	public static function getInstance(): static
+	public static function getInstance(): self
 	{
-		if (static::$instance === null)
+		if (self::$instance === null)
 		{
-			static::$instance = new static();
+			self::$instance = new self();
 		}
 
-		return static::$instance;
+		return self::$instance;
 	}
 }

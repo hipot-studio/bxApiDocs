@@ -7,7 +7,6 @@ namespace Bitrix\Tasks\V2\Internal\Service\Task;
 use Bitrix\Main\Type\Collection;
 use Bitrix\Tasks\V2\Internal\Entity\Task;
 use Bitrix\Tasks\V2\Internal\Entity\TaskCollection;
-use Bitrix\Tasks\V2\Internal\Entity\UserCollection;
 use Bitrix\Tasks\V2\Internal\Repository\RelatedTaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Copy\Config\CopyConfig;
 

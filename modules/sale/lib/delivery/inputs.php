@@ -49,6 +49,14 @@ class Period extends Input\Base
 			];
 		}
 
+		if (!empty($input['ARIA-LABELLEDBY']))
+		{
+			foreach (['FROM', 'TO', 'TYPE'] as $key)
+			{
+				$input['ITEMS'][$key]['ARIA-LABELLEDBY'] ??= $input['ARIA-LABELLEDBY'];
+			}
+		}
+
 		return
 			$input["ITEMS"]["FROM"]["NAME"]
 			. Input\Manager::getEditHtml($name . "[FROM]", $input["ITEMS"]["FROM"], $values["FROM"] ?? null)
@@ -231,10 +239,25 @@ class MultiControlString extends Input\Base
 		$result = "";
 
 		foreach($input["ITEMS"] as $key => $item)
+		{
+			if (!empty($input['ARIA-LABELLEDBY']))
+			{
+				// The label of a subitem is not printed: it names the subitem itself, the row caption would hide it
+				if (!empty($item['LABEL']) && !isset($item['ARIA-LABEL']))
+				{
+					$item['ARIA-LABEL'] = $item['LABEL'];
+				}
+				elseif (!isset($item['ARIA-LABEL']))
+				{
+					$item['ARIA-LABELLEDBY'] ??= $input['ARIA-LABELLEDBY'];
+				}
+			}
+
 			$result .=
 				isset($item["NAME"]) ? $item["NAME"] : "".
 				Input\Manager::getEditHtml($name."[".$key."]", $item, isset($values[$key]) ? $values[$key] : null).
 				" ";
+		}
 
 		return $result;
 	}

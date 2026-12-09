@@ -81,12 +81,17 @@ class Chat extends \Bitrix\Landing\Source\DataLoader
 						{
 							if (isset($chantEntity['ID']))
 							{
-								$chatId = $chantEntity['ID'];
+								$chatId = (int)$chantEntity['ID'];
 								unset($chantEntity['ID']);
-								$res = \Bitrix\Landing\Chat\Chat::update(
-									$chatId,
-									$chantEntity
-								);
+								$res = null;
+								// only a member manages the chat, the others would change a foreign one
+								if (\Bitrix\Landing\Chat\Chat::isMember($chatId))
+								{
+									$res = \Bitrix\Landing\Chat\Chat::update(
+										$chatId,
+										$chantEntity
+									);
+								}
 							}
 							else
 							{
@@ -94,7 +99,7 @@ class Chat extends \Bitrix\Landing\Source\DataLoader
 									$chantEntity
 								);
 							}
-							if ($res->isSuccess())
+							if ($res && $res->isSuccess())
 							{
 								$return['CHAT_ID'] = $res->getId();
 								$resultNode->setAttribute(
@@ -108,8 +113,18 @@ class Chat extends \Bitrix\Landing\Source\DataLoader
 					{
 						unset($return['CHAT_ID']);
 					}
-					$return['CHAT_ID'] = (int)$return['CHAT_ID'];
-					if ($return['CHAT_ID'])
+					$return['CHAT_ID'] = (int)($return['CHAT_ID'] ?? 0);
+					// the block shows the chat it is bound to; a new binding opens the chat to the readers
+					// of the page, so only a member of the chat binds it
+					if (
+						$return['CHAT_ID']
+						&& !\Bitrix\Landing\Chat\Chat::isBoundToBlock($return['CHAT_ID'], $block->getId())
+						&& !\Bitrix\Landing\Chat\Chat::isMember($return['CHAT_ID'])
+					)
+					{
+						$return = [];
+					}
+					elseif ($return['CHAT_ID'])
 					{
 						\Bitrix\Landing\Chat\Binding::bindingBlock(
 							$return['CHAT_ID'], $block->getId()

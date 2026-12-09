@@ -11,6 +11,8 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Socialnetwork\Integration\UI\EntitySelector\ProjectProvider;
 
+Loc::loadMessages(__FILE__);
+
 class ProjectType extends IntType implements UserAccess
 {
 	public static function getName(): string

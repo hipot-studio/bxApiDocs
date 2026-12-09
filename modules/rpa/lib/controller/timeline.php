@@ -173,9 +173,7 @@ class Timeline extends Base
 		$list = \Bitrix\Rpa\Model\TimelineTable::getListByItem($type->getId(), $itemId, $parameters);
 		foreach($list as $item)
 		{
-			$result['timeline'][] = $item->preparePublicData([
-				'withFiles' => false,
-			]);
+			$result['timeline'][] = $item->preparePublicData();
 		}
 
 		return $result;

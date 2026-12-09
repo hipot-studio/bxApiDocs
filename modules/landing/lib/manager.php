@@ -46,6 +46,8 @@ class Manager
 	const FEATURE_ALLOW_EXPORT = 'allow_export';
 	const FEATURE_ALLOW_VIEW_PAGE = 'allow_view_page';
 
+	private static string $externalSiteController = '';
+
 	/**
 	 * If true, that self::isB24() returns false always.
 	 * @var bool
@@ -1429,28 +1431,26 @@ class Manager
 	 */
 	public static function getExternalSiteController()
 	{
-		static $class = '';
-
-		if (!$class)
+		if (!self::$externalSiteController)
 		{
 			if (class_exists('\LandingSiteController'))
 			{
-				$class = '\LandingSiteController';
+				self::$externalSiteController = '\LandingSiteController';
 			}
 			else if (
 				Loader::includeModule('bitrix24') &&
 				class_exists('\Bitrix\Bitrix24\SiteController')
 			)
 			{
-				$class = '\Bitrix\Bitrix24\SiteController';
+				self::$externalSiteController = '\Bitrix\Bitrix24\SiteController';
 			}
 			else if (class_exists('\Bitrix\Landing\External\Site24'))
 			{
-				$class = '\Bitrix\Landing\External\Site24';
+				self::$externalSiteController = '\Bitrix\Landing\External\Site24';
 			}
 		}
 
-		return $class;
+		return self::$externalSiteController;
 	}
 
 	/**

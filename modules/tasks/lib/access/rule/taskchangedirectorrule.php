@@ -23,7 +23,7 @@ class TaskChangeDirectorRule extends AbstractRule
 
 	public function execute(?AccessibleItem $task = null, $params = null): bool
 	{
-		if (!$task)
+		if (!($task instanceof TaskModel))
 		{
 			$this->controller->addError(static::class, 'Incorrect task');
 
@@ -45,7 +45,10 @@ class TaskChangeDirectorRule extends AbstractRule
 		/** @var TaskModel $newTask */
 		$newTask = $params;
 
-		if (!in_array($this->user->getUserId(), $newTask->getMembers(RoleDictionary::ROLE_RESPONSIBLE), true))
+		if (
+			!in_array($this->user->getUserId(), $task->getMembers(RoleDictionary::ROLE_RESPONSIBLE), true)
+			|| !in_array($this->user->getUserId(), $newTask->getMembers(RoleDictionary::ROLE_RESPONSIBLE), true)
+		)
 		{
 			$this->controller->addError(static::class, 'Access to change director denied');
 

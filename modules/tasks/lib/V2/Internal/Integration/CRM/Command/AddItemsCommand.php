@@ -22,6 +22,7 @@ class AddItemsCommand extends AbstractCommand
 		#[CrmItems]
 		public readonly array $crmItemIds,
 		public readonly bool $useConsistency = false,
+		public readonly ?string $eventGuid = null,
 	)
 	{
 

@@ -57,6 +57,9 @@ class Config
 	 */
 	protected bool $isOauth = false;
 
+	protected bool $hasOAuthAccessToken = false;
+	protected bool $requirePublicEndpoint = false;
+
 	protected ?CloudOAuthRefreshData $cloudOAuthRefreshData = null;
 
 	public function __construct(?array $params = null)
@@ -84,6 +87,14 @@ class Config
 		return $this;
 	}
 
+	/** @internal */
+	public function setRequirePublicEndpoint(bool $required): self
+	{
+		$this->requirePublicEndpoint = $required;
+
+		return $this;
+	}
+
 	public function setPort($port)
 	{
 		$this->port = (int) $port;
@@ -105,6 +116,15 @@ class Config
 	public function setPassword($password)
 	{
 		$this->password = $password;
+		$this->hasOAuthAccessToken = false;
+		return $this;
+	}
+
+	/** @internal */
+	public function setOAuthAccessToken(string $token): self
+	{
+		$this->setPassword($token);
+		$this->hasOAuthAccessToken = true;
 		return $this;
 	}
 
@@ -178,48 +198,152 @@ class Config
 		return Main\Loader::includeModule('mail') && class_exists('Bitrix\Mail\Smtp');
 	}
 
-	public function check(&$error = null, ?Main\ErrorCollection &$errors = null)
+	public function check(
+		&$error = null,
+		?Main\ErrorCollection &$errors = null,
+		?AuthCheckResult &$observed = null
+	)
 	{
 		$error = null;
 		$errors = null;
+		$observed = AuthCheckResult::Unknown;
 
 		if (!$this->canCheck())
 		{
 			return null;
 		}
 
-		if (Main\ModuleManager::isModuleInstalled('bitrix24'))
+		$client = $this->isHostAllowedByName() ? $this->createAuthCheckClient() : null;
+		if ($client === null || !$this->isPinnedEndpointAllowed($client))
 		{
-			// Private addresses can't be used in the cloud
-			$ip = Main\Web\IpAddress::createByName($this->host);
-			if ($ip->isPrivate())
+			$error = 'SMTP server address is invalid';
+			$errors = new Main\ErrorCollection([new Main\Error($error)]);
+			return false;
+		}
+
+		$authenticated = $client->authenticate($error);
+		if (enum_exists(Mail\Smtp\AuthOutcome::class) && method_exists($client, 'getLastAuthOutcome'))
+		{
+			$observed = match ($client->getLastAuthOutcome())
 			{
-				$error = 'SMTP server address is invalid';
-				$errors = new Main\ErrorCollection([new Main\Error($error)]);
-				return false;
-			}
+				Mail\Smtp\AuthOutcome::Success => AuthCheckResult::Success,
+				Mail\Smtp\AuthOutcome::Failure => AuthCheckResult::Failure,
+				default => AuthCheckResult::Unknown,
+			};
 		}
-
-		$client = new Mail\Smtp(
-			$this->host,
-			$this->port,
-			('smtps' === $this->protocol || ('smtp' !== $this->protocol && 465 === $this->port)),
-			true,
-			$this->login,
-			$this->password
-		);
-		if (method_exists($client, 'setIsOauth'))
+		if ($authenticated && $observed === AuthCheckResult::Failure)
 		{
-			$client->setIsOauth($this->getIsOauth());
+			$observed = AuthCheckResult::Unknown;
 		}
-
-		if (!$client->authenticate($error))
+		elseif (!$authenticated && $observed === AuthCheckResult::Success)
+		{
+			$observed = AuthCheckResult::Unknown;
+		}
+		if (!$authenticated)
 		{
 			$errors = $client->getErrors();
 			return false;
 		}
 
 		return true;
+	}
+
+	/**
+	 * Returns the proven result of a bounded SMTP AUTH check.
+	 *
+	 * @param int $timeoutSeconds Total network I/O budget in seconds; system DNS resolution may outlive it.
+	 * @return AuthCheckResult
+	 */
+	public function checkAuthOutcome(int $timeoutSeconds = 2): AuthCheckResult
+	{
+		if (!$this->canCheck()
+			|| !enum_exists(Mail\Smtp\AuthOutcome::class)
+			|| !method_exists(Mail\Smtp::class, 'authenticateOutcome'))
+		{
+			return AuthCheckResult::Unknown;
+		}
+
+		try
+		{
+			if (!$this->isHostAllowedByName())
+			{
+				return AuthCheckResult::Unknown;
+			}
+
+			$client = $this->createAuthCheckClient();
+			if (!$this->isPinnedEndpointAllowed($client))
+			{
+				return AuthCheckResult::Unknown;
+			}
+
+			if ($this->isOauth && $this->hasOAuthAccessToken && method_exists($client, 'setOAuthAccessToken'))
+			{
+				$client->setOAuthAccessToken($this->password);
+			}
+			return match ($client->authenticateOutcome($timeoutSeconds))
+			{
+				Mail\Smtp\AuthOutcome::Success => AuthCheckResult::Success,
+				Mail\Smtp\AuthOutcome::Failure => AuthCheckResult::Failure,
+				default => AuthCheckResult::Unknown,
+			};
+		}
+		catch (\Throwable)
+		{
+			return AuthCheckResult::Unknown;
+		}
+	}
+
+	/*
+	 * In the cloud an ordinary sender is checked by the single address of the name before any connection.
+	 * A mailbox sender is checked by its client instead: it resolves every address of the server and pins
+	 * the connection to them, so an early lookup would only repeat it and reject a server that has IPv6 alone.
+	 */
+	private function isHostAllowedByName(): bool
+	{
+		return $this->requirePublicEndpoint
+			|| !$this->isCloudInstallation()
+			|| !Main\Web\IpAddress::createByName($this->host)->isPrivate()
+		;
+	}
+
+	// A client of a mail module released before the policy does not report it and gets the check by name.
+	private function isPinnedEndpointAllowed(Mail\Smtp $client): bool
+	{
+		if (!$this->requirePublicEndpoint)
+		{
+			return true;
+		}
+
+		$accepted = method_exists($client, 'isPublicEndpointAccepted') ? $client->isPublicEndpointAccepted() : null;
+
+		return $accepted
+			?? (!$this->isCloudInstallation() || !Main\Web\IpAddress::createByName($this->host)->isPrivate());
+	}
+
+	protected function isCloudInstallation(): bool
+	{
+		return Main\ModuleManager::isModuleInstalled('bitrix24');
+	}
+
+	protected function createAuthCheckClient(): Mail\Smtp
+	{
+		$client = new Mail\Smtp(
+			$this->host,
+			$this->port,
+			('smtps' === $this->protocol || ('smtp' !== $this->protocol && 465 === $this->port)),
+			true,
+			$this->login,
+			$this->password,
+			null,
+			null,
+			$this->requirePublicEndpoint,
+		);
+		if (method_exists($client, 'setIsOauth'))
+		{
+			$client->setIsOauth($this->getIsOauth());
+		}
+
+		return $client;
 	}
 
 }

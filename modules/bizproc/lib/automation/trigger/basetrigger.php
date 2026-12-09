@@ -2,6 +2,7 @@
 namespace Bitrix\Bizproc\Automation\Trigger;
 
 use Bitrix\Bizproc\Automation\Engine\ConditionGroup;
+use Bitrix\Bizproc\Automation\Engine\Template;
 use Bitrix\Bizproc\Automation\Target\BaseTarget;
 use Bitrix\Bizproc\Workflow\Template\WorkflowTemplateSettingsTable;
 use Bitrix\Main;
@@ -179,6 +180,11 @@ class BaseTrigger
 		if ($conditionRules)
 		{
 			$conditionGroup = new ConditionGroup($conditionRules);
+			if ($conditionGroup->getType() === ConditionGroup::TYPE_MIXED)
+			{
+				return $this->evaluateMixedCondition($conditionGroup, $trigger);
+			}
+
 			$target = $this->getTarget();
 			$result = $conditionGroup->evaluate($target);
 
@@ -191,6 +197,25 @@ class BaseTrigger
 		}
 
 		return true;
+	}
+
+	private function evaluateMixedCondition(ConditionGroup $conditionGroup, array $trigger): bool
+	{
+		$target = $this->getTarget();
+
+		// the check runs inside a foreign hit (an activity add, a call), so a broken condition must not break it
+		try
+		{
+			$template = new Template($target->getDocumentType(), $trigger['DOCUMENT_STATUS'] ?? null);
+
+			return $conditionGroup->evaluateByWorkflow($target->getComplexDocumentId(), $template->getId());
+		}
+		catch (\Throwable $exception)
+		{
+			Main\Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return false;
+		}
 	}
 
 	public function getReturnValues(): ?array

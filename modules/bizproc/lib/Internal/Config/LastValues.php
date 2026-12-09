@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Config;
 
 use Bitrix\Bizproc\Public\Feature\Template\LastValuesCaptureFlag;
+use Bitrix\Bizproc\Public\Feature\Debugger\ProcessDebuggerFlag;
 use Bitrix\Main\Config\Option;
 
 /**
@@ -20,12 +21,14 @@ class LastValues
 	private const SNAPSHOT_LIMIT_OPTION = 'last_values_snapshot_limit';
 	private const KEY_LIMIT_OPTION = 'last_values_key_limit';
 	private const RETENTION_OPTION = 'last_values_retention';
+	private const PENDING_TTL_OPTION = 'last_values_pending_ttl';
 
 	private const DEFAULT_THROTTLE_INTERVAL = 3600;
 	private const DEFAULT_VALUE_SIZE_LIMIT = 1024;
 	private const DEFAULT_SNAPSHOT_SIZE_LIMIT = 32768;
 	private const DEFAULT_KEY_LIMIT = 500;
 	private const DEFAULT_RETENTION_DAYS = 30;
+	private const DEFAULT_PENDING_TTL = 86400;
 
 	/**
 	 * Capacity of the VALUES_DATA column of the snapshot: TEXT holds 65535 bytes in MySQL, and a limit
@@ -36,6 +39,18 @@ class LastValues
 	public function isCaptureEnabled(): bool
 	{
 		return \Bitrix\Main\Config\Feature::isEnabled(LastValuesCaptureFlag::class);
+	}
+
+	public function isEarlyCaptureEnabled(): bool
+	{
+		return $this->isCaptureEnabled()
+			|| \Bitrix\Main\Config\Feature::isEnabled(ProcessDebuggerFlag::class)
+		;
+	}
+
+	public function getPendingTtl(): int
+	{
+		return $this->getIntOption(self::PENDING_TTL_OPTION, self::DEFAULT_PENDING_TTL, 1);
 	}
 
 	/**

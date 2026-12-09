@@ -6,6 +6,7 @@ namespace Bitrix\Vibecodeconnector\Internal\Service\Catalog\Icon;
 
 use Bitrix\Main\ArgumentException;
 use Bitrix\Vibecodeconnector\Internal\Repository\Pairing\PairingRepository;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Origin\CatalogItemOrigin;
 use Bitrix\Vibecodeconnector\Internal\Service\Endpoint\BaseEndpointProvider;
 
 /**
@@ -14,49 +15,20 @@ use Bitrix\Vibecodeconnector\Internal\Service\Endpoint\BaseEndpointProvider;
  */
 final class IconOriginPolicy
 {
+	private readonly CatalogItemOrigin $origin;
+
 	public function __construct(
-		private readonly BaseEndpointProvider $baseEndpointProvider = new BaseEndpointProvider(),
-		private readonly PairingRepository $pairingRepository = new PairingRepository(),
+		BaseEndpointProvider $baseEndpointProvider = new BaseEndpointProvider(),
+		PairingRepository $pairingRepository = new PairingRepository(),
 	) {
+		$this->origin = new CatalogItemOrigin($baseEndpointProvider, $pairingRepository);
 	}
 
 	public function assertAllowed(string $iconUrl, ?string $pairingIss): void
 	{
-		$allowedEndpoint = $this->resolveAllowedEndpoint($pairingIss);
-		if ($this->origin($iconUrl) !== $this->origin($allowedEndpoint))
+		if (!$this->origin->isSameOrigin($iconUrl, $pairingIss))
 		{
 			throw new ArgumentException('Icon URL origin is not allowed', 'iconUrl');
 		}
-	}
-
-	private function resolveAllowedEndpoint(?string $pairingIss): string
-	{
-		if ($pairingIss === null || $pairingIss === '')
-		{
-			return $this->baseEndpointProvider->getBaseUrl();
-		}
-
-		$pairing = $this->pairingRepository->findByIss($pairingIss);
-		if ($pairing === null || $pairing->endpointUrl === '')
-		{
-			return $this->baseEndpointProvider->getBaseUrl();
-		}
-
-		return $pairing->endpointUrl;
-	}
-
-	private function origin(string $url): string
-	{
-		$parts = parse_url($url);
-		$scheme = strtolower((string)($parts['scheme'] ?? ''));
-		$host = strtolower((string)($parts['host'] ?? ''));
-		$port = $parts['port'] ?? $this->defaultPort($scheme);
-
-		return $scheme . '://' . $host . ':' . $port;
-	}
-
-	private function defaultPort(string $scheme): int
-	{
-		return $scheme === 'https' ? 443 : 80;
 	}
 }

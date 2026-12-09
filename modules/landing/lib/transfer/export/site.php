@@ -9,6 +9,7 @@ use \Bitrix\Landing\Hook;
 use \Bitrix\Landing\Template;
 use \Bitrix\Landing\TemplateRef;
 use \Bitrix\Landing\PublicAction;
+use \Bitrix\Landing\Connector\Crm;
 use \Bitrix\Landing\Site\Type;
 use \Bitrix\Landing\Transfer\AppConfiguration;
 use \Bitrix\Rest\Marketplace;
@@ -261,6 +262,10 @@ class Site
 		$site['DATE_MODIFY'] = (string)$site['DATE_MODIFY'];
 		$site['SYS_PAGES'] = \Bitrix\Landing\Syspage::get($siteId);
 		$site['FOLDERS_NEW'] = $this->getFolders($siteId);
+		if (($site['TYPE'] ?? null) === 'STORE')
+		{
+			$site['CRM_COMPANY_TITLE'] = Crm::getContacts($siteId)['COMPANY'] ?? '';
+		}
 
 		// layout templates
 		$site['TEMPLATES'] = [];

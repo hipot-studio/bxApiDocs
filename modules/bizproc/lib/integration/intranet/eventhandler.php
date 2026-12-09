@@ -29,13 +29,7 @@ class EventHandler
 		$providers = $event->getParameter('providers');
 		$provider = new Integration\Intranet\Settings\AutomationSettingsPageProvider();
 
-		$employeeProvider = array_values(
-			array_filter(
-				$providers ?? [],
-				fn($item) => $item->getType() === 'employee'
-			)
-		)[0] ?? null;
-
+		$employeeProvider = self::findEmployeeProvider($providers);
 		if ($employeeProvider)
 		{
 			$provider->setSort($employeeProvider->getSort() + 5);
@@ -44,6 +38,16 @@ class EventHandler
 		$providers[$provider->getType()] = $provider;
 
 		$event->addResult(new Main\EventResult(Main\EventResult::SUCCESS, ['providers' => $providers]));
+	}
+
+	private static function findEmployeeProvider(?array $providers): ?object
+	{
+		return array_values(
+			array_filter(
+				$providers ?? [],
+				fn($item) => $item->getType() === 'employee'
+			)
+		)[0] ?? null;
 	}
 
 	public static function onAddAbsence(Main\Event $event)

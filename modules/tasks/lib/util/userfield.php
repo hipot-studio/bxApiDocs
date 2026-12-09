@@ -302,6 +302,7 @@ abstract class UserField // todo: extends Dictionary, to iterate over user field
 		foreach($scheme as $field => $desc)
 		{
 			if(
+				array_key_exists($field, $data) && // source field has a value
 				array_key_exists($field, $toScheme) && // field exists in the destination entity
 				!empty($scheme[$field]['USER_TYPE_ID']) &&
 				$toScheme[$field]['USER_TYPE_ID'] == $scheme[$field]['USER_TYPE_ID'] && // types are equal

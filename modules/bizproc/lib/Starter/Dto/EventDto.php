@@ -12,6 +12,7 @@ final class EventDto
 		public readonly array $documents = [],
 		public readonly int $eventType = \CBPDocumentEventType::Trigger,
 		public readonly int $userId = 0,
+		public readonly ?string $triggerName = null,
 	)
 	{}
 }

@@ -9,6 +9,7 @@ use Bitrix\Bizproc\Internal\Service\Activity\UnifiedPanelDescriptorProvider;
 use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartTemplateAvailabilityService;
 use Bitrix\Bizproc\Internal\Trait\SingletonTrait;
 use Bitrix\Bizproc\Public\Activity\Registry\FilterResultPropertyResolverRegistry;
+use Bitrix\Bizproc\Public\Activity\Registry\NodeFilterSourceRegistry;
 use Bitrix\Bizproc\Public\Activity\Registry\RelationFieldResolverRegistry;
 use Bitrix\Bizproc\Public\Activity\Registry\TargetDocumentAccessGuardRegistry;
 use Bitrix\Bizproc\Public\Activity\Registry\TargetDocumentResolverRegistry;
@@ -97,6 +98,11 @@ class Container
 	public function getFilterResultPropertyResolverRegistry(): FilterResultPropertyResolverRegistry
 	{
 		return static::getService('bizproc.service.activity.filterResultPropertyResolverRegistry');
+	}
+
+	public function getNodeFilterSourceRegistry(): NodeFilterSourceRegistry
+	{
+		return static::getService('bizproc.service.activity.nodeFilterSourceRegistry');
 	}
 
 	public function getRelationFieldResolverRegistry(): RelationFieldResolverRegistry

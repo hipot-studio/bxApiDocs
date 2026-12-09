@@ -178,6 +178,9 @@ class Extension
 	}
 
 	/**
+	 * Returns the namespace the extension bundle is exported to. It is taken from the `namespace` key of config.php,
+	 * which chef writes on build; for an extension built without it the namespace is read from bundle.config.
+	 *
 	 * @param $extName
 	 * @return array|null
 	 * @throws \Bitrix\Main\IO\FileNotFoundException
@@ -189,6 +192,15 @@ class Extension
 		if ($extensionPath === null)
 		{
 			return null;
+		}
+
+		// config.php is already included and cached on registration of the extension, unlike bundle.config
+		$config = static::getConfig($extName);
+		if (isset($config['namespace']) && is_string($config['namespace']))
+		{
+			return [
+				'namespace' => $config['namespace'],
+			];
 		}
 
 		$basePath = Application::getDocumentRoot() . $extensionPath;

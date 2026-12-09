@@ -11,7 +11,7 @@ class CheckInMarkerNormalizer
 	 * @param array<int, array> $rawRowsById
 	 * @param array $files
 	 * @param int $timezoneOffset
-	 * @return array{id: int, kind: string, lat: ?float, lon: ?float, address: string, time: int, duration: ?int, observedDuration: ?int, description: string, files: array, auto: ?array, userId: int, entityType: int, dateCreate: string}
+	 * @return array{id: int, checkInId: int, kind: string, lat: ?float, lon: ?float, address: string, time: int, duration: ?int, observedDuration: ?int, description: string, files: array, auto: ?array, userId: int, entityType: int, dateCreate: string}
 	 */
 	public static function normalize(array $marker, array $rawRowsById, array $files, int $timezoneOffset): array
 	{
@@ -28,6 +28,7 @@ class CheckInMarkerNormalizer
 
 		return [
 			'id' => (int)($reference['id'] ?? 0),
+			'checkInId' => $leadingId,
 			'kind' => $marker['kind'],
 			'lat' => isset($reference['latitude']) && $reference['latitude'] !== null ? (float)$reference['latitude'] : null,
 			'lon' => isset($reference['longitude']) && $reference['longitude'] !== null ? (float)$reference['longitude'] : null,

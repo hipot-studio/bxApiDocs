@@ -3,10 +3,13 @@
 use Bitrix\Bizproc\Activity\Mixins\ChecksResolvedTargetAccessTrait;
 use Bitrix\Bizproc\Activity\Mixins\TargetDocumentResolverTrait;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Public\Activity\Interface\DocumentFieldsPropertyProvider;
+use Bitrix\Bizproc\Public\Entity\Document\DocumentComplexType;
 
 use Bitrix\Main\Loader;
 use Bitrix\Bizproc\Integration\AiAssistant\ActivityAiPropertyConverter;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Result;
 
 use Bitrix\Crm\Integration\Analytics\Dictionary;
 
@@ -16,7 +19,9 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 }
 
 /** @property-write string|null ErrorMessage */
-class CBPSetFieldActivity extends CBPActivity implements IBPActivityExternalEventListener
+class CBPSetFieldActivity extends CBPActivity implements
+	IBPActivityExternalEventListener,
+	DocumentFieldsPropertyProvider
 {
 	use TargetDocumentResolverTrait;
 	use ChecksResolvedTargetAccessTrait;
@@ -76,18 +81,15 @@ class CBPSetFieldActivity extends CBPActivity implements IBPActivityExternalEven
 				$this->writeDebugInfo($this->getDebugInfo($resultFields));
 			}
 
-			$documentService->UpdateDocument($documentId, $resultFields, $this->getModifiedByOrStarter());
+			$updateResult = $documentService->UpdateDocument(
+				$documentId,
+				$resultFields,
+				$this->getModifiedByOrStarter(),
+			);
 
-			if (
-				Loader::includeModule('crm')
-				&& method_exists(CCrmBizProcHelper::class, 'sendOperationsAnalytics')
-			)
+			if (!$this->trackUpdateRefusal($updateResult))
 			{
-				\CCrmBizProcHelper::sendOperationsAnalytics(
-					Dictionary::EVENT_ENTITY_EDIT,
-					$this,
-					$documentType[2] ?? '',
-				);
+				$this->sendEditAnalytics($documentType);
 			}
 		}
 		catch (Exception $e)
@@ -97,6 +99,60 @@ class CBPSetFieldActivity extends CBPActivity implements IBPActivityExternalEven
 		}
 
 		return CBPActivityExecutionStatus::Closed;
+	}
+
+	protected function sendEditAnalytics(array $documentType): void
+	{
+		if (
+			Loader::includeModule('crm')
+			&& method_exists(CCrmBizProcHelper::class, 'sendOperationsAnalytics')
+		)
+		{
+			\CCrmBizProcHelper::sendOperationsAnalytics(
+				Dictionary::EVENT_ENTITY_EDIT,
+				$this,
+				$documentType[2] ?? '',
+			);
+		}
+	}
+
+	/**
+	 * Reports a refusal returned by UpdateDocument (a non-empty string or a failed Result with error texts).
+	 *
+	 * @return bool true if a refusal was reported
+	 */
+	private function trackUpdateRefusal(mixed $updateResult): bool
+	{
+		$errorText = $this->extractUpdateRefusalText($updateResult);
+		if ($errorText === '')
+		{
+			return false;
+		}
+
+		$this->writeToTrackingService($errorText, 0, CBPTrackingType::Error);
+		$this->ErrorMessage = $errorText;
+
+		return true;
+	}
+
+	private function extractUpdateRefusalText(mixed $updateResult): string
+	{
+		if (is_string($updateResult))
+		{
+			return $updateResult;
+		}
+
+		if ($updateResult instanceof Result && !$updateResult->isSuccess())
+		{
+			$messages = array_filter(
+				$updateResult->getErrorMessages(),
+				static fn($message) => (string)$message !== '',
+			);
+
+			return implode('; ', $messages);
+		}
+
+		return '';
 	}
 
 	protected function getResolvedTargetAccessActorId(): int
@@ -202,7 +258,12 @@ class CBPSetFieldActivity extends CBPActivity implements IBPActivityExternalEven
 						$this->resolveTargetDocumentType($documentId),
 						$fieldValue,
 					);
-					$documentService->UpdateDocument($documentId, $resultFields, $this->getModifiedByOrStarter());
+					$updateResult = $documentService->UpdateDocument(
+						$documentId,
+						$resultFields,
+						$this->getModifiedByOrStarter(),
+					);
+					$this->trackUpdateRefusal($updateResult);
 				}
 				else
 				{
@@ -214,6 +275,22 @@ class CBPSetFieldActivity extends CBPActivity implements IBPActivityExternalEven
 			$this->workflow->removeEventHandler($this->name, $this);
 			$this->workflow->CloseActivity($this);
 		}
+	}
+
+	protected static function resolveUpdatedDocumentType(): ?array
+	{
+		return null;
+	}
+
+	public static function getDocumentFieldsProperties(DocumentComplexType $targetDocumentType): array
+	{
+		$updatedDocumentType = static::resolveUpdatedDocumentType();
+
+		return [
+			'FieldValue' => CBPHelper::isEmptyValue($updatedDocumentType)
+				? $targetDocumentType
+				: new DocumentComplexType(...$updatedDocumentType),
+		];
 	}
 
 	public static function validateProperties($arTestProperties = [], CBPWorkflowTemplateUser $user = null)
@@ -428,7 +505,38 @@ class CBPSetFieldActivity extends CBPActivity implements IBPActivityExternalEven
 					'options' => $arCurrentValues['new_field_options'][$k] ?? null,
 				];
 
-				$newCode = $documentService->AddDocumentField($documentType, $arFieldsTmp);
+				try
+				{
+					$newCode = $documentService->AddDocumentField($documentType, $arFieldsTmp);
+				}
+				catch (\Bitrix\Main\SystemException $exception)
+				{
+					$errors[] = [
+						'code' => $exception->getCode(),
+						'parameter' => $code,
+						'message' => $exception->getMessage(),
+					];
+
+					return false;
+				}
+
+				if (!is_string($newCode) || $newCode === '')
+				{
+					$error = $documentService->getLastAddDocumentFieldError();
+					if (is_string($error) && $error !== '')
+					{
+						$errors[] = [
+							'code' => 0,
+							'parameter' => $code,
+							'message' => $error,
+						];
+
+						return false;
+					}
+
+					continue;
+				}
+
 				$property = FieldType::normalizeProperty($arFieldsTmp);
 				$property['Code'] = $newCode;
 				$property['Name'] = $arFieldsTmp['name'];
@@ -445,22 +553,19 @@ class CBPSetFieldActivity extends CBPActivity implements IBPActivityExternalEven
 				continue;
 			}
 
-			$fieldKey = array_key_exists($value, $arNewFieldsMap) ? $arNewFieldsMap[(string)$value]['Code'] : $value;
-			if (!isset($arDocumentFields[$fieldKey]) || !$arDocumentFields[$fieldKey]['Editable'])
+			$dialogFieldKey = (string)$value;
+			$property = static::resolveDialogFieldProperty($dialogFieldKey, $arDocumentFields, $arNewFieldsMap);
+			if ($property === null)
 			{
 				continue;
 			}
 
-			$property =
-				array_key_exists($value, $arNewFieldsMap)
-					? $arNewFieldsMap[(string)$value]
-					: $arDocumentFields[$fieldKey]
-			;
+			$fieldKey = $property['Code'];
 
 			$r = $documentService->GetFieldInputValue(
 				$documentType,
 				$property,
-				$value,
+				$dialogFieldKey,
 				$arCurrentValues,
 				$errors
 			);
@@ -516,6 +621,40 @@ class CBPSetFieldActivity extends CBPActivity implements IBPActivityExternalEven
 		$currentActivity['Properties'] = $properties;
 
 		return true;
+	}
+
+	protected static function resolveDialogFieldProperty(
+		string $dialogFieldKey,
+		array $documentFields,
+		array $newFieldsMap
+	): ?array
+	{
+		if (array_key_exists($dialogFieldKey, $newFieldsMap))
+		{
+			$property = $newFieldsMap[$dialogFieldKey];
+			$fieldKey = $property['Code'] ?? null;
+			if (!is_string($fieldKey) || $fieldKey === '')
+			{
+				return null;
+			}
+
+			if (isset($documentFields[$fieldKey]) && !$documentFields[$fieldKey]['Editable'])
+			{
+				return null;
+			}
+
+			return $property;
+		}
+
+		if (!isset($documentFields[$dialogFieldKey]) || !$documentFields[$dialogFieldKey]['Editable'])
+		{
+			return null;
+		}
+
+		$property = $documentFields[$dialogFieldKey];
+		$property['Code'] = $dialogFieldKey;
+
+		return $property;
 	}
 
 	public function collectUsages()

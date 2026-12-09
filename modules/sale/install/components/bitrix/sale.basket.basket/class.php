@@ -26,6 +26,9 @@ class CBitrixBasketComponent extends CBitrixComponent
 	const IMAGE_SIZE_STANDARD = 110;
 	const IMAGE_SIZE_ADAPTIVE = 320;
 
+	protected const RESTORE_SNAPSHOT_SESSION_KEY = 'SALE_BASKET_RESTORE_SNAPSHOTS';
+	protected const RESTORE_SNAPSHOT_LIMIT = 50;
+
 	/** @var Sale\Basket\Storage $basketStorage */
 	protected $basketStorage;
 
@@ -35,6 +38,8 @@ class CBitrixBasketComponent extends CBitrixComponent
 	protected $storage = [];
 	/** @var ErrorCollection $errorCollection */
 	protected $errorCollection;
+	/** @var array $usedRestoreSnapshots snapshots of the items restored by the current hit and not saved yet */
+	protected $usedRestoreSnapshots = [];
 
 	public $arCustomSelectFields = [];
 	public $arIblockProps = [];
@@ -399,6 +404,24 @@ class CBitrixBasketComponent extends CBitrixComponent
 		if (!isset($params['GIFTS_PAGE_ELEMENT_COUNT']))
 		{
 			$params['GIFTS_PAGE_ELEMENT_COUNT'] = 4;
+		}
+
+		$params['GIFTS_CONVERT_CURRENCY'] = (
+			isset($params['GIFTS_CONVERT_CURRENCY']) && $params['GIFTS_CONVERT_CURRENCY'] === 'Y'
+				? 'Y'
+				: 'N'
+		);
+		$params['GIFTS_CURRENCY_ID'] = (
+			isset($params['GIFTS_CURRENCY_ID']) && is_string($params['GIFTS_CURRENCY_ID'])
+				? trim($params['GIFTS_CURRENCY_ID'])
+				: ''
+		);
+		if ($params['GIFTS_CONVERT_CURRENCY'] === 'Y' && $params['GIFTS_CURRENCY_ID'] === '')
+		{
+			// Gifts follow the currency the basket itself is shown in.
+			$params['GIFTS_CURRENCY_ID'] = (string)Sale\Internals\SiteCurrencyTable::getSiteCurrency(
+				(string)$this->getSiteId()
+			);
 		}
 
 		if ($params['BASKET_WITH_ORDER_INTEGRATION'] === 'Y')
@@ -1295,7 +1318,7 @@ class CBitrixBasketComponent extends CBitrixComponent
 		{
 			if (!isset($compareList[$basketCode]) || $itemQuantity != $compareList[$basketCode])
 			{
-				$this->errorCollection->setError(new Error(Loc::getMessage('SBB_PRODUCT_QUANTITY_CHANGED'), $basketCode));
+				$this->addQuantityChangedError($basketCode);
 			}
 		}
 	}
@@ -1410,8 +1433,11 @@ class CBitrixBasketComponent extends CBitrixComponent
 			if (!$res->isSuccess())
 			{
 				$this->errorCollection->add($res->getErrors());
+				$this->returnUnsavedRestoreSnapshots();
 			}
 		}
+
+		$this->usedRestoreSnapshots = [];
 	}
 
 	protected function getBasketResult()
@@ -2057,7 +2083,7 @@ class CBitrixBasketComponent extends CBitrixComponent
 				if ((mb_strpos($key, 'PROPERTY_', 0) === 0) && (mb_strrpos($key, '_VALUE') == mb_strlen($key) - 6))
 				{
 					$iblockId = $productsData[$productId]['IBLOCK_ID'];
-					$code = mb_strtoupper(str_replace(['PROPERTY_', '_VALUE'], '', $key));
+					$code = mb_strtoupper(mb_substr($key, 9, -6));
 
 					$propData = $this->arIblockProps[$iblockId][$code]
 						??
@@ -3520,9 +3546,10 @@ class CBitrixBasketComponent extends CBitrixComponent
 
 				foreach ($itemsActionData as $id => $itemActionData)
 				{
-					if (!empty($itemActionData['POST_RESTORE']) && $this->arParams['SHOW_RESTORE'] === 'Y')
+					if (!empty($itemActionData['POST_RESTORE']) && $this->isRestoreAllowed())
 					{
-						$this->processRestore($result, $id, $itemActionData['POST_RESTORE']);
+						// request data only signals which item to restore, its fields are never used
+						$this->processRestore($result, $id, []);
 					}
 					else
 					{
@@ -3613,7 +3640,7 @@ class CBitrixBasketComponent extends CBitrixComponent
 					$itemsData[$id] = [];
 				}
 
-				$itemsData[$id]['POST_RESTORE'] = $value;
+				$itemsData[$id]['POST_RESTORE'] = !empty($value);
 			}
 			elseif (mb_strpos($key, 'DELAY_') !== false)
 			{
@@ -3682,15 +3709,56 @@ class CBitrixBasketComponent extends CBitrixComponent
 		return $ratioData;
 	}
 
+	/**
+	 * Restores a basket item deleted earlier in the same session.
+	 *
+	 * @param array $result Ajax answer.
+	 * @param int $id Identifier of the deleted basket item.
+	 * @param array $restoreFields Ignored: the item is restored from the server-side snapshot only.
+	 * @return void
+	 */
 	protected function processRestore(&$result, $id, $restoreFields)
 	{
-		$res = $this->addProductToBasket($restoreFields);
+		$id = (int)$id;
+
+		$snapshot = $this->getRestoreSnapshot($id);
+		if ($snapshot === null)
+		{
+			$this->addErrors([new Error(Loc::getMessage('SBB_BASKET_ITEM_RESTORE_UNAVAILABLE'))], $id);
+
+			return;
+		}
+
+		if ($this->getBasketStorage()->getBasket()->getItemByBasketCode($id))
+		{
+			// deleting was not stored, the item is still in the basket: nothing to restore
+			$this->deleteRestoreSnapshot($id);
+
+			return;
+		}
+
+		$res = $this->addProductToBasket($snapshot);
 		if ($res->isSuccess())
 		{
 			$resultData = $res->getData();
 			if (!empty($resultData['BASKET_ITEM']))
 			{
+				$this->deleteRestoreSnapshot($id);
+
+				if ($resultData['BASKET_ITEM'] instanceof Sale\BasketItemBase)
+				{
+					$this->usedRestoreSnapshots[$id] = [
+						'BASKET_ITEM' => $resultData['BASKET_ITEM'],
+						'FIELDS' => $snapshot,
+					];
+				}
+
 				$result['RESTORED_BASKET_ITEMS'][$id] = $resultData['BASKET_ITEM'];
+			}
+			else
+			{
+				// adding was declined without an error, the snapshot stays for another attempt
+				$this->addErrors([new Error(Loc::getMessage('SBB_BASKET_ITEM_RESTORE_UNAVAILABLE'))], $id);
 			}
 		}
 		else
@@ -3701,11 +3769,18 @@ class CBitrixBasketComponent extends CBitrixComponent
 
 	protected function processDelete(&$result, Sale\BasketItemBase $item)
 	{
+		$snapshot = $this->isRestoreAllowed() ? $this->createRestoreSnapshot($item) : null;
+
 		$res = $item->delete();
 		if ($res->isSuccess())
 		{
 			$result['DELETE_ORIGINAL'] = 'Y';
 			$result['DELETED_BASKET_ITEMS'][] = $item->getId();
+
+			if ($snapshot !== null)
+			{
+				$this->saveRestoreSnapshot((int)$item->getId(), $snapshot);
+			}
 
 			// compatibility
 			$userId = $this->getUserId() ?? 0;
@@ -3730,13 +3805,251 @@ class CBitrixBasketComponent extends CBitrixComponent
 		}
 	}
 
+	protected function isRestoreAllowed(): bool
+	{
+		return ($this->arParams['SHOW_RESTORE'] ?? null) === 'Y';
+	}
+
+	/**
+	 * Collects the fields required to put a deleted basket item back.
+	 * Prices and service flags are not stored: the price of a restored item is calculated by the provider.
+	 *
+	 * @param Sale\BasketItemBase $item
+	 * @return array|null
+	 */
+	protected function createRestoreSnapshot(Sale\BasketItemBase $item): ?array
+	{
+		$productId = (int)$item->getProductId();
+		$quantity = (float)$item->getQuantity();
+		if ((int)$item->getId() <= 0 || $productId <= 0 || $quantity <= 0)
+		{
+			return null;
+		}
+
+		$properties = [];
+		$propertyCollection = $item->getPropertyCollection();
+		if ($propertyCollection)
+		{
+			foreach ($propertyCollection->getPropertyValues() as $property)
+			{
+				$properties[] = [
+					'NAME' => (string)($property['NAME'] ?? ''),
+					'CODE' => (string)($property['CODE'] ?? ''),
+					'VALUE' => (string)($property['VALUE'] ?? ''),
+					'SORT' => (int)($property['SORT'] ?? 0),
+				];
+			}
+		}
+
+		$snapshot = [
+			'PRODUCT_ID' => $productId,
+			'QUANTITY' => $quantity,
+			'PROPS' => $properties,
+			'SORT' => (int)$item->getField('SORT'),
+			'MODULE' => (string)$item->getField('MODULE'),
+		];
+
+		$providerClass = (string)$item->getField('PRODUCT_PROVIDER_CLASS');
+		if ($providerClass !== '')
+		{
+			$snapshot['PRODUCT_PROVIDER_CLASS'] = $providerClass;
+		}
+
+		return $snapshot;
+	}
+
+	protected function saveRestoreSnapshot(int $id, array $snapshot): void
+	{
+		if ($id <= 0)
+		{
+			return;
+		}
+
+		$snapshots = $this->getRestoreSnapshots();
+
+		unset($snapshots[$id]);
+		$snapshots[$id] = [
+			'SITE_ID' => (string)$this->getSiteId(),
+			'FIELDS' => $snapshot,
+		];
+
+		if (count($snapshots) > static::RESTORE_SNAPSHOT_LIMIT)
+		{
+			$snapshots = array_slice($snapshots, -static::RESTORE_SNAPSHOT_LIMIT, null, true);
+		}
+
+		$this->setRestoreSnapshots($snapshots);
+	}
+
+	protected function getRestoreSnapshot(int $id): ?array
+	{
+		if ($id <= 0)
+		{
+			return null;
+		}
+
+		$snapshot = $this->getRestoreSnapshots()[$id] ?? null;
+
+		if (
+			!is_array($snapshot)
+			|| ($snapshot['SITE_ID'] ?? null) !== (string)$this->getSiteId()
+			|| !isset($snapshot['FIELDS'])
+			|| !is_array($snapshot['FIELDS'])
+			|| empty($snapshot['FIELDS']['PRODUCT_ID'])
+		)
+		{
+			return null;
+		}
+
+		return $snapshot['FIELDS'];
+	}
+
+	protected function deleteRestoreSnapshot(int $id): void
+	{
+		$snapshots = $this->getRestoreSnapshots();
+		if (isset($snapshots[$id]))
+		{
+			unset($snapshots[$id]);
+			$this->setRestoreSnapshots($snapshots);
+		}
+	}
+
+	/**
+	 * Returns snapshots of the current buyer for all sites, the oldest first.
+	 *
+	 * @return array
+	 */
+	protected function getRestoreSnapshots(): array
+	{
+		$data = $this->readRestoreSnapshotData();
+
+		if (
+			!isset($data['FUSER_ID'], $data['ITEMS'])
+			|| !is_array($data['ITEMS'])
+			|| (int)$data['FUSER_ID'] !== (int)$this->getFuserId()
+		)
+		{
+			return [];
+		}
+
+		return $data['ITEMS'];
+	}
+
+	protected function setRestoreSnapshots(array $snapshots): void
+	{
+		$data = [];
+
+		if (!empty($snapshots))
+		{
+			$data = [
+				'FUSER_ID' => (int)$this->getFuserId(),
+				'ITEMS' => $snapshots,
+			];
+		}
+
+		$this->writeRestoreSnapshotData($data);
+	}
+
+	/**
+	 * Gives back the snapshots of the restored items that were not stored by a failed basket saving,
+	 * so that restoring can be repeated.
+	 *
+	 * @return void
+	 */
+	protected function returnUnsavedRestoreSnapshots(): void
+	{
+		foreach ($this->usedRestoreSnapshots as $id => $usedSnapshot)
+		{
+			if ((int)$usedSnapshot['BASKET_ITEM']->getId() <= 0)
+			{
+				$this->saveRestoreSnapshot((int)$id, $usedSnapshot['FIELDS']);
+			}
+		}
+	}
+
+	protected function readRestoreSnapshotData(): array
+	{
+		$session = Main\Application::getInstance()->getSession();
+		if (!$session->isAccessible())
+		{
+			return [];
+		}
+
+		$data = $session->get(static::RESTORE_SNAPSHOT_SESSION_KEY);
+
+		return is_array($data) ? $data : [];
+	}
+
+	protected function writeRestoreSnapshotData(array $data): void
+	{
+		$session = Main\Application::getInstance()->getSession();
+		if (!$session->isAccessible())
+		{
+			return;
+		}
+
+		if (empty($data))
+		{
+			$session->remove(static::RESTORE_SNAPSHOT_SESSION_KEY);
+		}
+		else
+		{
+			$session->set(static::RESTORE_SNAPSHOT_SESSION_KEY, $data);
+		}
+	}
+
 	protected function processChangeOffer(&$result, $id, $offerProps)
 	{
+		$basket = $this->getBasketStorage()->getBasket();
+		$item = $basket->getItemByBasketCode($id);
+		$quantityBefore = $item ? (float)$item->getQuantity() : null;
+		$canBuyBefore = $item && $item->canBuy();
+
 		$res = $this->changeProductOfferWithoutSave($id, self::SEARCH_OFFER_BY_PROPERTIES, $offerProps, false);
 		if (!$res->isSuccess())
 		{
 			$this->addErrors($res->getErrors(), $id);
+
+			return;
 		}
+
+		if ($quantityBefore === null)
+		{
+			return;
+		}
+
+		// Basket refresh silently reduces the quantity to the available stock of the new offer
+		$item = $basket->getItemByBasketCode($id);
+		if (!$item)
+		{
+			return;
+		}
+
+		$canBuyAfter = $item->canBuy();
+		$quantityReduced =
+			roundEx((float)$item->getQuantity(), SALE_VALUE_PRECISION)
+			< roundEx($quantityBefore, SALE_VALUE_PRECISION)
+		;
+		if (($canBuyBefore && !$canBuyAfter) || ($canBuyAfter && $quantityReduced))
+		{
+			$this->addQuantityChangedError($id);
+		}
+	}
+
+	protected function addQuantityChangedError($basketCode): void
+	{
+		$message = Loc::getMessage('SBB_PRODUCT_QUANTITY_CHANGED');
+
+		/** @var Error $error */
+		foreach ($this->errorCollection as $error)
+		{
+			if ((string)$error->getCode() === (string)$basketCode && $error->getMessage() === $message)
+			{
+				return;
+			}
+		}
+
+		$this->errorCollection->setError(new Error($message, $basketCode));
 	}
 
 	protected function processMergeOffer(&$result, $id)
@@ -3997,6 +4310,8 @@ class CBitrixBasketComponent extends CBitrixComponent
 				unset($parentData);
 			}
 
+			$originalState = $this->getBasketItemState($currentBasketItem);
+
 			$result = $currentBasketItem->setFields([
 				'PRODUCT_ID' => $newProduct['ID'],
 				'NAME' => $newProduct['NAME'],
@@ -4007,7 +4322,11 @@ class CBitrixBasketComponent extends CBitrixComponent
 
 			$result = $basket->refresh(Basket\RefreshFactory::createSingle($currentBasketItem->getBasketCode()));
 			if (!$result->isSuccess())
+			{
+				$this->restoreBasketItemOffer($currentBasketItem, $originalState, $result);
+
 				return $result;
+			}
 
 			$newProperties = CIBlockPriceTools::GetOfferProperties(
 				$newProduct['ID'],
@@ -4064,6 +4383,75 @@ class CBitrixBasketComponent extends CBitrixComponent
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Returns the basket item state that a refresh can change: field values, calculated fields and custom marks.
+	 */
+	protected function getBasketItemState(Sale\BasketItemBase $basketItem): array
+	{
+		$calculatedFields = [];
+		foreach ($basketItem::getCalculatedFields() as $name)
+		{
+			$calculatedFields[$name] = $basketItem->getField($name);
+		}
+
+		$customFields = [];
+		foreach ($basketItem::getCustomizableFields() as $name)
+		{
+			$customFields[$name] = $basketItem->isMarkedFieldCustom($name);
+		}
+
+		return [
+			'FIELDS' => $basketItem->getFieldValues(),
+			'CALCULATED_FIELDS' => $calculatedFields,
+			'CUSTOM_FIELDS' => $customFields,
+		];
+	}
+
+	/**
+	 * Returns the basket item to the original offer after a failed refresh with the new offer.
+	 * The failed refresh may have already applied the new offer provider data (price, discount, availability),
+	 * so the original state is restored first and then the item is refreshed again with the original offer.
+	 */
+	protected function restoreBasketItemOffer(
+		Sale\BasketItemBase $basketItem,
+		array $originalState,
+		Sale\Result $result
+	): void
+	{
+		foreach ($basketItem->getFieldValues() as $name => $value)
+		{
+			$originalValue = $originalState['FIELDS'][$name] ?? null;
+			if ($value !== $originalValue)
+			{
+				$basketItem->setFieldNoDemand($name, $originalValue);
+			}
+		}
+
+		foreach ($originalState['CALCULATED_FIELDS'] as $name => $value)
+		{
+			$basketItem->setFieldNoDemand($name, $value);
+		}
+
+		foreach ($originalState['CUSTOM_FIELDS'] as $name => $isCustom)
+		{
+			if ($isCustom)
+			{
+				$basketItem->markFieldCustom($name);
+			}
+			else
+			{
+				$basketItem->unmarkFieldCustom($name);
+			}
+		}
+
+		$basket = $basketItem->getBasket();
+		$refreshResult = $basket->refresh(Basket\RefreshFactory::createSingle($basketItem->getBasketCode()));
+		if (!$refreshResult->isSuccess())
+		{
+			$result->addErrors($refreshResult->getErrors());
+		}
 	}
 
 	public function changeProductOffer($basketId, $searchType, $searchData, $useMerge = true)

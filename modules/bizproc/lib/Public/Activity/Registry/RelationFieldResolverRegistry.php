@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Activity\Registry;
 
+use Bitrix\Bizproc\Internal\Service\IntegrationClassLocator;
 use Bitrix\Bizproc\Public\Activity\Interface\RelationFieldResolver;
-use Bitrix\Main\Loader;
 
 final class RelationFieldResolverRegistry
 {
 	/** @var array<string, RelationFieldResolver|null> */
 	private array $resolversByModule = [];
+
+	public function __construct(private readonly IntegrationClassLocator $locator = new IntegrationClassLocator())
+	{
+	}
 
 	public function register(string $documentModule, RelationFieldResolver $resolver): void
 	{
@@ -43,18 +47,12 @@ final class RelationFieldResolverRegistry
 
 	private function loadResolver(string $module): ?RelationFieldResolver
 	{
-		$className = sprintf(
-			'Bitrix\\%s\\Integration\\BizProc\\NodeFilter\\RelationFieldResolver',
-			ucfirst($module),
+		$resolver = $this->locator->locate(
+			$module,
+			'NodeFilter\\RelationFieldResolver',
+			RelationFieldResolver::class,
 		);
 
-		if (!Loader::includeModule($module) || !class_exists($className))
-		{
-			return null;
-		}
-
-		$instance = new $className();
-
-		return $instance instanceof RelationFieldResolver ? $instance : null;
+		return $resolver instanceof RelationFieldResolver ? $resolver : null;
 	}
 }

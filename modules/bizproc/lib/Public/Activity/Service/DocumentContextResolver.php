@@ -27,7 +27,7 @@ final class DocumentContextResolver
 	 */
 	public function resolveDocumentId(\CBPActivity $activity, string $contextExpression): ?array
 	{
-		$value = $activity->getRootActivity()->parseValue($contextExpression);
+		$value = $activity->getRootActivity()->parseValueForActivity($contextExpression, $activity);
 
 		if (is_array($value))
 		{

@@ -34,5 +34,8 @@ final class CatalogItem
 		public readonly ?int $appChatId = null,
 		public readonly bool $isDescriptionDefault = false,
 		public readonly bool $isFavorite = false,
+		public readonly int $usageCount = 0,
+		public readonly int $reactionCount = 0,
+		public readonly bool $isReacted = false,
 	) {}
 }

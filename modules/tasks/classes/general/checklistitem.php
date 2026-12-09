@@ -45,6 +45,8 @@ use Bitrix\Main\SystemException;
 use Bitrix\Tasks\CheckList\CheckListFacade;
 use Bitrix\Tasks\CheckList\Internals\CheckList;
 use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
+use Bitrix\Tasks\Util\Result;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskCheckListMutationScope;
 
 /**
  * Class CTaskCheckListItem
@@ -134,25 +136,36 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 		$taskId = $task->getId();
 		$userId = $task->getExecutiveUserId();
 
-		/** @noinspection PhpDeprecationInspection */
-		$fields = static::fillFieldsForCompatibility($taskId, $userId, $fields);
+		$result = (new TaskCheckListMutationScope())->run(
+			(int)$taskId,
+			static function () use ($task, $taskId, $userId, $fields): self|Result {
+				/** @noinspection PhpDeprecationInspection */
+				$fields = static::fillFieldsForCompatibility($taskId, $userId, $fields);
 
-		$addResult = TaskCheckListFacade::add($taskId, $userId, $fields);
-		if (!$addResult->isSuccess() && $addResult->getErrors())
+				$addResult = TaskCheckListFacade::add($taskId, $userId, $fields);
+				if (!$addResult->isSuccess())
+				{
+					return $addResult;
+				}
+
+				/** @var CheckList $newItem */
+				$newItem = $addResult->getData()['ITEM'];
+
+				/** @noinspection PhpDeprecationInspection */
+				return new self($task, $newItem->getFields()['ID']);
+			},
+		);
+
+		if ($result instanceof Result && !$result->isSuccess())
 		{
 			/** @noinspection PhpDeprecationInspection */
 			throw new TasksException(
-				$addResult->getErrors()->getMessages()[0],
+				$result->getErrors()->getMessages()[0],
 				TasksException::TE_ACTION_FAILED_TO_BE_PROCESSED
 			);
 		}
 
-		/** @var CheckList $newItem */
-		$newItem = $addResult->getData()['ITEM'];
-		$newItemId = $newItem->getFields()['ID'];
-
-		/** @noinspection PhpDeprecationInspection */
-		return new self($task, $newItemId);
+		return $result;
 	}
 
 	/**
@@ -243,6 +256,14 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 			'SORT_INDEX' => 0,
 		]);
 		$checkListSaveResult = $checkList->save();
+		if (!$checkListSaveResult->isSuccess())
+		{
+			/** @noinspection PhpDeprecationInspection */
+			throw new TasksException(
+				$checkListSaveResult->getErrors()->getMessages()[0],
+				TasksException::TE_ACTION_FAILED_TO_BE_PROCESSED
+			);
+		}
 
 		/** @var CheckList $checkList */
 		$checkList = $checkListSaveResult->getData()['ITEM'];
@@ -285,16 +306,35 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 	{
 		$this->resetCache();
 
-		$id = $this->getId();
 		$userId = $this->getExecutiveUserId();
-		$currentFields = TaskCheckListFacade::getList([], ['ID' => $id])[$id];
+		try
+		{
+			$task = CTasks::GetByID($this->taskId, true, [
+				'USER_ID' => $userId,
+				'select' => ['ID'],
+				'returnAsArray' => true,
+				'bSkipExtraData' => true,
+			]);
+			if (!$task)
+			{
+				throw new SystemException();
+			}
+
+			$currentFields = self::fetchDataFromDb($this->taskId, $this->itemId);
+		}
+		catch (Exception $exception)
+		{
+			throw new TasksException(
+				'Check listitem not found or not accessible',
+				TasksException::TE_ITEM_NOT_FOUND_OR_NOT_ACCESSIBLE,
+			);
+		}
 
 		/** @var TaskCheckListFacade $facade */
 		$facade = TaskCheckListFacade::class;
 		$checkList = new CheckList(0, $userId, $facade, $currentFields);
-		$checkList->setFields($fields);
 
-		$saveResult = $checkList->save();
+		$saveResult = TaskCheckListFacade::update($this->taskId, $userId, $checkList, $fields);
 		if (!$saveResult->isSuccess() && $saveResult->getErrors())
 		{
 			/** @noinspection PhpDeprecationInspection */
@@ -1088,7 +1128,7 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 	 */
 	protected static function fetchDataFromDb($taskId, $itemId)
 	{
-		$itemData = TaskCheckListFacade::getList([], ['ID' => $itemId, 'TASK_ID' => $taskId])[$itemId];
+		$itemData = TaskCheckListFacade::getList([], ['ID' => $itemId, 'TASK_ID' => $taskId])[$itemId] ?? null;
 
 		if (!$itemData)
 		{

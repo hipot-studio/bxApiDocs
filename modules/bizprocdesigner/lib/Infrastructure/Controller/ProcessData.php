@@ -18,6 +18,7 @@ use Bitrix\Bizproc\Public\ProcessData\Service\ProcessDataMechanicsResolver;
 use Bitrix\Bizproc\Public\ProcessData\Service\ProcessDataWriteService;
 use Bitrix\Bizproc\Public\ProcessData\Service\SharedValueUsageService;
 use Bitrix\Bizproc\Public\Service\TemplateAccessService;
+use Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockEditService;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\Converter\TemplateToNodes;
@@ -599,16 +600,34 @@ class ProcessData extends JsonController
 			return null;
 		}
 
+		$templateBlocks = $json->get('templateBlocks');
+		try
+		{
+			if ($templateBlocks !== null && !is_array($templateBlocks))
+			{
+				throw new \Bitrix\Main\ArgumentException('Invalid templateBlocks');
+			}
+			$template = (new NodesToTemplate(
+				(array)$json->get('blocks'), (array)$json->get('connections'), $templateBlocks,
+				purpose: 'structuralDraft',
+			))->convert();
+		}
+		catch (\Bitrix\Main\ArgumentException)
+		{
+			$this->addError(ErrorMessage::INVALID_PARAM_ARG->getCodedError([
+				'#PARAM#' => 'templateBlocks', '#VALUE#' => '',
+			]));
+
+			return null;
+		}
+
 		return [
 			'templateId' => $templateId,
 			'userId' => $userId,
 			'draftId' => $this->resolveDraftId((int)$json->get('draftId'), $templateId, $userId),
 			'documentType' => $documentType,
 			'fields' => $this->prepareFields($json, $templateId, $tpl),
-			'template' => static fn(): array => (new NodesToTemplate(
-				(array)$json->get('blocks'),
-				(array)$json->get('connections'),
-			))->convert(),
+			'template' => static fn(): array => $template,
 			'canEdit' => $canEdit,
 		];
 	}
@@ -714,14 +733,30 @@ class ProcessData extends JsonController
 	{
 		$fields = $context['fields'];
 
-		return (new ProcessDataCatalogService())->findUsages(
-			$this->readTemplate($context),
+		$template = $this->readTemplate($context);
+		$executable = $template;
+		unset($executable[0]['Properties']['TemplateBlocks']);
+		$usages = (new ProcessDataCatalogService())->findUsages(
+			$executable,
 			$sourceType,
 			$key,
 			$fields['PARAMETERS'],
 			$fields['VARIABLES'],
 			$fields['CONSTANTS'],
 		);
+		$blocks = new TemplateBlockEditService();
+		foreach ($usages as &$usage)
+		{
+			$location = $blocks->locateUsage($template, $usage['activityName']);
+			if ($location !== null)
+			{
+				$usage['activityName'] = $location['usage'];
+				$usage['innerActivityName'] = $location['inner'];
+			}
+		}
+		unset($usage);
+
+		return $usages;
 	}
 
 	/**
@@ -754,7 +789,7 @@ class ProcessData extends JsonController
 
 		if ($withNodes)
 		{
-			[$blocks, $connections] = (new TemplateToNodes(
+			[$blocks, $connections, $templateBlocks] = (new TemplateToNodes(
 				$fields['TEMPLATE'],
 				Feature::instance()->areComplexNodeConnectionsAvailable(),
 				// Named by the scheme the write has just produced, so a renamed declaration is named in the
@@ -762,10 +797,15 @@ class ProcessData extends JsonController
 				baseContentBlockContext: $this->readableExpressionContextFactory()
 					->createForAuthorizedSchema($fields, $documentType)
 				,
+				purpose: 'structuralDraft',
 			))->convert();
 
 			$answer['blocks'] = $blocks;
 			$answer['connections'] = $connections;
+			if (array_key_exists('TemplateBlocks', $fields['TEMPLATE'][0]['Properties'] ?? []))
+			{
+				$answer['templateBlocks'] = $templateBlocks;
+			}
 		}
 
 		return $answer;

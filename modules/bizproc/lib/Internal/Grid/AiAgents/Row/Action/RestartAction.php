@@ -42,7 +42,7 @@ class RestartAction extends JsGridAction
 			return null;
 		}
 
-		if (!$this->isEnabled($rawFields))
+		if ($this->isSystemTemplate($rawFields) || empty($rawFields['ACTIVATED_AT']))
 		{
 			return null;
 		}
@@ -52,16 +52,12 @@ class RestartAction extends JsGridAction
 
 	protected function isEnabled(array $rawFields): bool
 	{
-		$isNotSystemTemplate = !$this->isSystemTemplate($rawFields);
-		$startedByCurrentUser = $this->isStartedByCurrentUser($rawFields['ACTIVATED_BY'] ?? null);
-		$isStarted = !empty($rawFields['ACTIVATED_AT']);
-		$isCurrentUserAdmin = $this->isUserAdmin();
+		return ($rawFields['CAN_RESTART'] ?? false) === true;
+	}
 
-		return
-			$isNotSystemTemplate
-			&& ($isCurrentUserAdmin || $startedByCurrentUser)
-			&& $isStarted
-		;
+	protected function getActionTitleMessage(array $rawFields): string
+	{
+		return Loc::getMessage('BIZPROC_AI_AGENTS_ACTION_RESTART_ACCESS_DENIED_HINT') ?? '';
 	}
 
 	protected function getActionParams(array $rawFields): array

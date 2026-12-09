@@ -14,6 +14,7 @@ class IblockRight implements RightEntity, Errorable
 
 	const READ = "canRead";
 	const EDIT = "canEdit";
+	public const READ_ELEMENTS = 'canReadElements';
 
 	private $listsPermission;
 	private $rightParam;
@@ -49,6 +50,37 @@ class IblockRight implements RightEntity, Errorable
 					$this->rightParam->getIblockId(),
 					$this->rightParam->getIblockId(),
 					'element_read'
+				)
+			)
+		)
+		{
+			$this->errorCollection->setError(new Error('Access denied', self::ACCESS_DENIED));
+
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Checks the read access to the elements of the list the same way as the grid of the list does.
+	 *
+	 * @return bool
+	 */
+	public function canReadElements(): bool
+	{
+		$iblockId = (int)$this->rightParam->getIblockId();
+		$isWrongAccess = is_int($this->listsPermission) && $this->listsPermission < 0;
+		if (
+			$iblockId <= 0
+			|| $isWrongAccess
+			|| (
+				$this->listsPermission < \CListPermissions::CAN_READ
+				&& !\CIBlockRights::userHasRightTo($iblockId, $iblockId, 'element_read')
+				&& !\CIBlockSectionRights::userHasRightTo(
+					$iblockId,
+					$this->rightParam->getSectionId() ?? 0,
+					'section_element_bind'
 				)
 			)
 		)

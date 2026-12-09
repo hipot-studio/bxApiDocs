@@ -2,8 +2,10 @@
 
 namespace Bitrix\Bizproc\Worker\Task;
 
+use Bitrix\Bizproc\Workflow\Entity\WorkflowUserTable;
+use Bitrix\Bizproc\Workflow\Task\TaskUserTable;
 use Bitrix\Main;
-use Bitrix\Main\Application;
+use Bitrix\Main\Type\DateTime;
 
 class UserToWorkflowStepper extends Main\Update\Stepper
 {
@@ -15,47 +17,72 @@ class UserToWorkflowStepper extends Main\Update\Stepper
 	{
 		$userId = (int)$this->getOuterParams()[0];
 		$lastId = (int)($this->getOuterParams()[1] ?? 0);
-		$limit = self::STEP_ROWS_LIMIT;
 
-		$connection = Application::getConnection();
+		$query = TaskUserTable::query()
+			->setSelect([
+				'ID',
+				'STATUS',
+				'DATE_UPDATE',
+				'WORKFLOW_ID' => 'USER_TASKS.WORKFLOW_ID',
+				'INSTANCE_ID' => 'USER_TASKS.WORKFLOW_INSTANCE.ID',
+			])
+			->where('USER_ID', $userId)
+			->setOrder(['ID' => 'DESC'])
+			->setLimit(self::STEP_ROWS_LIMIT)
+		;
+		if ($lastId > 0)
+		{
+			$query->where('ID', '<', $lastId);
+		}
 
-		$idCondition = $lastId > 0 ? " AND tu.ID < {$lastId} " : '';
-		$queryRows = $connection->query(
-			<<<SQL
-				select tu.ID from b_bp_task_user tu
-				where tu.USER_ID = {$userId} {$idCondition} order by tu.ID DESC LIMIT {$limit}
-			SQL
-		)->fetchAll();
+		$tasks = $query->fetchAll();
 
-		$ids = array_column($queryRows, 'ID');
-
-		if (empty($ids))
+		if (empty($tasks))
 		{
 			return self::FINISH_EXECUTION;
 		}
 
-		$this->setOuterParams([$userId, end($ids)]);
+		$this->setOuterParams([$userId, (int)end($tasks)['ID']]);
 
-		$idsSql = implode(',', $ids);
-
-		$connection->query(
-			<<<SQL
-				INSERT INTO b_bp_workflow_user
-				(USER_ID, WORKFLOW_ID, IS_AUTHOR, WORKFLOW_STATUS, TASK_STATUS, MODIFIED)
-				(
-					select tu.USER_ID, t.WORKFLOW_ID, 0, case when wi.id is null then 1 else 0 end,
-						case when tu.STATUS = '0' then 2 else 1 end,
-						case when tu.DATE_UPDATE is null then now() else tu.DATE_UPDATE end
-					from b_bp_task_user tu
-					inner join b_bp_task t on (t.ID = tu.TASK_ID)
-					left join b_bp_workflow_instance wi on (t.WORKFLOW_ID = wi.ID)
-					where tu.ID IN ({$idsSql})
-				)
-				ON DUPLICATE KEY UPDATE WORKFLOW_STATUS = VALUES(WORKFLOW_STATUS), TASK_STATUS = VALUES(TASK_STATUS), MODIFIED = VALUES(MODIFIED)
-			SQL
-		);
+		WorkflowUserTable::mergeUserRows($userId, $this->collapseTasksByWorkflow($tasks));
 
 		return self::CONTINUE_EXECUTION;
+	}
+
+	/**
+	 * One row per workflow: an active task outweighs a completed one, the latest date wins.
+	 * IS_AUTHOR is not set, so a stored row keeps its authorship. A row written from the tasks of an earlier
+	 * step is collapsed the same way by WorkflowUserTable::mergeUserRows().
+	 */
+	private function collapseTasksByWorkflow(array $tasks): array
+	{
+		$rows = [];
+		foreach ($tasks as $task)
+		{
+			$workflowId = (string)$task['WORKFLOW_ID'];
+			if ($workflowId === '')
+			{
+				continue;
+			}
+
+			$taskStatus = (int)$task['STATUS'] === \CBPTaskUserStatus::Waiting
+				? WorkflowUserTable::TASK_STATUS_ACTIVE
+				: WorkflowUserTable::TASK_STATUS_COMPLETED
+			;
+			$modified = $task['DATE_UPDATE'] instanceof DateTime ? $task['DATE_UPDATE'] : new DateTime();
+			$collapsed = $rows[$workflowId] ?? null;
+
+			$rows[$workflowId] = [
+				'WORKFLOW_STATUS' => $task['INSTANCE_ID'] === null
+					? WorkflowUserTable::WORKFLOW_STATUS_COMPLETED
+					: WorkflowUserTable::WORKFLOW_STATUS_ACTIVE
+				,
+				'TASK_STATUS' => max($taskStatus, $collapsed['TASK_STATUS'] ?? $taskStatus),
+				'MODIFIED' => WorkflowUserTable::getLaterDate($collapsed['MODIFIED'] ?? null, $modified),
+			];
+		}
+
+		return $rows;
 	}
 
 	public static function bindUser(int $userId): void

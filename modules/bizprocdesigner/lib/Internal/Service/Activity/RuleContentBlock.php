@@ -7,14 +7,18 @@ namespace Bitrix\BizprocDesigner\Internal\Service\Activity;
 use Bitrix\Bizproc\Activity\ContentBlockResolver;
 use Bitrix\Bizproc\Activity\Dto\ContentBlock;
 use Bitrix\Bizproc\Activity\Dto\ContentBlockContext;
+use Bitrix\Bizproc\BaseType\Value;
 use Bitrix\Bizproc\Internal\Service\Container;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\PortRuleDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ActionExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\BaseSettingsExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ConstructionDto;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\LoopExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\RuleDto;
 use Bitrix\BizprocDesigner\Infrastructure\Enum\ConstructionType;
 use Bitrix\BizprocDesigner\Internal\Trait\NodeActionResolver;
+use Bitrix\Main\Context;
+use Bitrix\Main\Localization\Loc;
 
 /**
  * The single owner of the derived content block of the rules of a node: the one place that walks the rule
@@ -33,6 +37,21 @@ final class RuleContentBlock
 
 	/** Key the block travels under, both in the transport of the rules and in a template that still carries one. */
 	private const CONTENT_BLOCK_KEY = 'ContentBlock';
+
+	/** Key of the display-only summary of a base-settings construction, never kept in a saved template. */
+	private const SUMMARY_KEY = 'summary';
+
+	private const LOOP_INTERVAL_MESSAGES = [
+		'm' => 'BIZPROCDESIGNER_RULE_CONTENT_BLOCK_LOOP_INTERVAL_MINUTES',
+		'h' => 'BIZPROCDESIGNER_RULE_CONTENT_BLOCK_LOOP_INTERVAL_HOURS',
+		'd' => 'BIZPROCDESIGNER_RULE_CONTENT_BLOCK_LOOP_INTERVAL_DAYS',
+	];
+
+	/** Plural form for a fractional count, such as "1.5 minutes". */
+	private const FRACTION_PLURAL_FORM = 1;
+
+	/** A count resolved at runtime uses the plural form: "every {=Variable:Pause} minutes". */
+	private const UNKNOWN_COUNT_PLURAL_VALUE = 5;
 
 	/**
 	 * How many action constructions of one request may be recalculated. Each recalculation loads the file of
@@ -141,8 +160,9 @@ final class RuleContentBlock
 
 	/**
 	 * Cuts the client copy of the block out of the raw rules payload of a save request, whatever construction
-	 * carries it. Nothing else of the nested activity is touched: its type, document, name, return properties
-	 * and own properties reach the node exactly as they were submitted.
+	 * carries it, together with the client copy of the summary of a construction expression - unconditionally,
+	 * whatever the state of the summary feature. Nothing else of the nested activity is touched: its type,
+	 * document, name, return properties and own properties reach the node exactly as they were submitted.
 	 *
 	 * @param array<string, mixed> $rawRuleDictionary Rules as the request carries them, i.e. nested arrays of
 	 *     the shape {portId, ruleCards[].constructions[].expression.activityData}.
@@ -166,11 +186,13 @@ final class RuleContentBlock
 
 				foreach ($ruleCard['constructions'] as &$construction)
 				{
-					if (
-						is_array($construction)
-						&& is_array($construction['expression'] ?? null)
-						&& is_array($construction['expression']['activityData'] ?? null)
-					)
+					if (!is_array($construction) || !is_array($construction['expression'] ?? null))
+					{
+						continue;
+					}
+
+					unset($construction['expression'][self::SUMMARY_KEY]);
+					if (is_array($construction['expression']['activityData'] ?? null))
 					{
 						unset($construction['expression']['activityData'][self::CONTENT_BLOCK_KEY]);
 					}
@@ -272,6 +294,8 @@ final class RuleContentBlock
 				=> $construction->expression instanceof ActionExpressionDto,
 			ConstructionType::BASE_SETTINGS
 				=> $construction->expression instanceof BaseSettingsExpressionDto,
+			ConstructionType::LOOP
+				=> $construction->expression instanceof LoopExpressionDto,
 			default => false,
 		};
 	}
@@ -313,7 +337,15 @@ final class RuleContentBlock
 					// has since cleared must not outlive the recalculation.
 					unset($activityData[self::CONTENT_BLOCK_KEY]);
 
-					if ($construction->constructionType === ConstructionType::ACTION)
+					if ($construction->expression instanceof LoopExpressionDto)
+					{
+						$contentBlock = $this->resolveLoopContentBlock($construction->expression);
+						if ($contentBlock !== null)
+						{
+							$activityData[self::CONTENT_BLOCK_KEY] = $contentBlock->toArray();
+						}
+					}
+					elseif ($construction->constructionType === ConstructionType::ACTION)
 					{
 						$contentBlock = $this->resolveContentBlock($activityData, $isTypeAdmitted);
 						if ($contentBlock !== null)
@@ -326,6 +358,103 @@ final class RuleContentBlock
 				}
 			}
 		}
+	}
+
+	/**
+	 * The line of a loop, built here and not by a provider: the loop has no nested activity of its own yet. It
+	 * takes a share of the budget all the same, so the number of blocks of a request stays bounded.
+	 */
+	private function resolveLoopContentBlock(LoopExpressionDto $expression): ?ContentBlock
+	{
+		if ($this->remainingConstructions <= 0)
+		{
+			return null;
+		}
+		$this->remainingConstructions--;
+
+		$intervalValue = trim((string)($expression->interval['value'] ?? ''));
+		$isIntervalExpression = \CBPActivity::isExpression($intervalValue);
+		if (!$isIntervalExpression && (!is_numeric($intervalValue) || (float)$intervalValue <= 0))
+		{
+			return null;
+		}
+
+		$settings = [];
+
+		$limit = is_numeric($expression->limit) ? (int)$expression->limit : 0;
+		if ($limit > 0)
+		{
+			$settings[] = (string)Loc::getMessagePlural(
+				'BIZPROCDESIGNER_RULE_CONTENT_BLOCK_LOOP_LIMIT',
+				$limit,
+				['#COUNT#' => $limit],
+			);
+		}
+
+		$intervalMessage = self::LOOP_INTERVAL_MESSAGES[$expression->interval['unit'] ?? '']
+			?? self::LOOP_INTERVAL_MESSAGES['m'];
+		$settings[] = $isIntervalExpression
+			? $this->formatLoopIntervalExpression($intervalMessage, $intervalValue)
+			: $this->formatLoopIntervalNumber($intervalMessage, (float)$intervalValue);
+
+		$endAt = trim((string)$expression->endAt);
+		if ($endAt !== '')
+		{
+			$settings[] = (string)Loc::getMessage(
+				'BIZPROCDESIGNER_RULE_CONTENT_BLOCK_LOOP_END_AT',
+				['#DATE#' => $this->formatLoopEndAt($endAt)],
+			);
+		}
+
+		$text = Loc::getMessage('BIZPROCDESIGNER_RULE_CONTENT_BLOCK_LOOP', ['#SETTINGS#' => implode(', ', $settings)]);
+
+		return is_string($text) && $text !== '' ? new ContentBlock($text) : null;
+	}
+
+	/**
+	 * A literal in the date format of the portal, at the time of the zone of the current user: a literal with
+	 * the offset of an author from another zone is the same moment, shown on the clock of the reader.
+	 * An expression in its readable form.
+	 */
+	private function formatLoopEndAt(string $endAt): string
+	{
+		if (\CBPActivity::isExpression($endAt))
+		{
+			return $this->context?->readableExpressionResolver?->resolve($endAt)->text ?? $endAt;
+		}
+
+		$date = LoopActivityData::resolveEndAtDate($endAt);
+
+		return $date === null
+			? $endAt
+			: (string)new Value\DateTime($date->getTimestamp(), (int)\CTimeZone::GetOffset())
+		;
+	}
+
+	private function formatLoopIntervalExpression(string $messageCode, string $expression): string
+	{
+		$readable = $this->context?->readableExpressionResolver?->resolve($expression)->text;
+
+		return (string)Loc::getMessagePlural(
+			$messageCode,
+			self::UNKNOWN_COUNT_PLURAL_VALUE,
+			['#COUNT#' => $readable ?? $expression],
+		);
+	}
+
+	private function formatLoopIntervalNumber(string $messageCode, float $value): string
+	{
+		if ($value === floor($value))
+		{
+			return (string)Loc::getMessagePlural($messageCode, (int)$value, ['#COUNT#' => (int)$value]);
+		}
+
+		$separator = Context::getCurrent()?->getCulture()?->getNumberDecimalSeparator() ?? '.';
+
+		return (string)Loc::getMessage(
+			$messageCode . '_PLURAL_' . self::FRACTION_PLURAL_FORM,
+			['#COUNT#' => str_replace('.', $separator, (string)$value)],
+		);
 	}
 
 	/**

@@ -25,7 +25,7 @@ class CBPSocnetBlogPostActivity extends CBPActivity
 			'PostTitle' => '',
 			'PostMessage' => '',
 			'PostSite' => '',
-			'AttachmentType' => static::ATTACHMENT_TYPE_FILE,
+			'AttachmentType' => self::ATTACHMENT_TYPE_FILE,
 			'Attachment' => null,
 			'Tags' => [],
 			//Return
@@ -232,11 +232,11 @@ class CBPSocnetBlogPostActivity extends CBPActivity
 		}
 
 		$fileIds = [];
-		if ($attachmentType === static::ATTACHMENT_TYPE_DISK)
+		if ($attachmentType === self::ATTACHMENT_TYPE_DISK)
 		{
 			$fileIds = $this->copyDiskFiles($attachments);
 		}
-		elseif ($attachmentType === static::ATTACHMENT_TYPE_FILE)
+		elseif ($attachmentType === self::ATTACHMENT_TYPE_FILE)
 		{
 			$fileIds = $this->uploadFilesToDisk($attachments);
 		}
@@ -648,7 +648,7 @@ class CBPSocnetBlogPostActivity extends CBPActivity
 				);
 			}
 
-			if ($arProperties['AttachmentType'] === static::ATTACHMENT_TYPE_DISK)
+			if ($arProperties['AttachmentType'] === self::ATTACHMENT_TYPE_DISK)
 			{
 				foreach ((array)$arCurrentValues['attachment'] as $attachmentId)
 				{
@@ -756,8 +756,8 @@ class CBPSocnetBlogPostActivity extends CBPActivity
 				'FieldName' => 'attachment_type',
 				'Type' => \Bitrix\Bizproc\FieldType::SELECT,
 				'Options' => [
-					static::ATTACHMENT_TYPE_FILE => Loc::getMessage('SNBPA_ATTACHMENT_FILE_1'),
-					static::ATTACHMENT_TYPE_DISK => Loc::getMessage('SNBPA_ATTACHMENT_DISK'),
+					self::ATTACHMENT_TYPE_FILE => Loc::getMessage('SNBPA_ATTACHMENT_FILE_1'),
+					self::ATTACHMENT_TYPE_DISK => Loc::getMessage('SNBPA_ATTACHMENT_DISK'),
 				],
 			];
 			$map['Attachment'] = [

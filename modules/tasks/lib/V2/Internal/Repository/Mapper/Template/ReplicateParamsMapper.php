@@ -115,7 +115,12 @@ class ReplicateParamsMapper
 			$data['TIMEZONE_OFFSET'] = '0';
 		}
 
-		if ($params->repeatTill !== null)
+		$invalidRepeatTill = $params->getInvalidRepeatTill();
+		if ($invalidRepeatTill !== null)
+		{
+			$data['REPEAT_TILL'] = $invalidRepeatTill;
+		}
+		elseif ($params->repeatTill !== null)
 		{
 			$data['REPEAT_TILL'] = $params->repeatTill->value;
 		}

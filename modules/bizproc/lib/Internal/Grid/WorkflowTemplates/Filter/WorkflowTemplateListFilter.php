@@ -18,6 +18,10 @@ class WorkflowTemplateListFilter
 	private const FIELD_NAME = 'NAME';
 	private const FIELD_CREATED_BY = 'CREATED_BY';
 	private const FIELD_SEARCH_QUERY = 'FIND';
+	private const FIELD_START_POINT = 'START_POINT';
+
+	/** Keys of start points beyond this many are not read at all, so the condition stays bounded. */
+	private const START_POINT_KEYS_LIMIT = 100;
 
 	/** Not a field of the filter: whom a row without an author of its own is listed under, see getAuthorCondition(). */
 	private const COLUMN_LEGACY_AUTHOR = 'USER_ID';
@@ -28,9 +32,17 @@ class WorkflowTemplateListFilter
 	private const PRESET_DEFAULT = 'filter_default';
 	private const PRESET_MY_TEMPLATES = 'filter_my_templates';
 
-	public function getFields(): array
+	public function __construct(private readonly bool $isStartPointEnabled = false)
 	{
-		return [
+	}
+
+	/**
+	 * @param array<string, string>|null $startPointItems Labels of the start point sections by their keys, raw:
+	 * main.ui.filter escapes the name of a list item itself, so escaped here it would show its entities.
+	 */
+	public function getFields(?array $startPointItems = null): array
+	{
+		$fields = [
 			self::FIELD_NAME => [
 				'id' => self::FIELD_NAME,
 				'name' => Loc::getMessage('BIZPROC_WORKFLOW_TEMPLATE_LIST_FILTER_FIELD_NAME'),
@@ -59,6 +71,33 @@ class WorkflowTemplateListFilter
 				],
 			],
 		];
+
+		if ($this->isStartPointEnabled)
+		{
+			$fields[self::FIELD_START_POINT] = $this->getStartPointField($startPointItems);
+		}
+
+		return $fields;
+	}
+
+	private function getStartPointField(?array $items): array
+	{
+		$field = [
+			'id' => self::FIELD_START_POINT,
+			'name' => Loc::getMessage('BIZPROC_WORKFLOW_TEMPLATE_LIST_FILTER_FIELD_START_POINT'),
+			'type' => 'list',
+			'default' => true,
+			'params' => [
+				'multiple' => 'Y',
+			],
+		];
+
+		if ($items !== null)
+		{
+			$field['items'] = $items;
+		}
+
+		return $field;
 	}
 
 	public function getPresets(int $userId, string $userName): array
@@ -129,6 +168,43 @@ class WorkflowTemplateListFilter
 				'=' . self::COLUMN_LEGACY_AUTHOR => $authorId,
 			],
 		];
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	public function getStartPointKeys(array $values): array
+	{
+		if (!$this->isStartPointEnabled)
+		{
+			return [];
+		}
+
+		$value = $values[self::FIELD_START_POINT] ?? null;
+		$candidates = is_array($value) ? $value : [$value];
+
+		$keys = [];
+		foreach ($candidates as $candidate)
+		{
+			if (!is_scalar($candidate))
+			{
+				continue;
+			}
+
+			$key = trim((string)$candidate);
+			if ($key === '' || isset($keys[$key]))
+			{
+				continue;
+			}
+
+			$keys[$key] = $key;
+			if (count($keys) >= self::START_POINT_KEYS_LIMIT)
+			{
+				break;
+			}
+		}
+
+		return array_values($keys);
 	}
 
 	public function getSearchQuery(array $values): string

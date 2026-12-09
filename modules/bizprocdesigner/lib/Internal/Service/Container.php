@@ -9,8 +9,6 @@ use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\AgentWorkflo
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\AiAssistantDraftConverterService;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\AiAssistantDraftCreatorService;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\AiAssistantWorkflowTemplateConverterService;
-use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\LastWorkflowService;
-use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\UserBlockService;
 use Bitrix\BizprocDesigner\Internal\Integration\Pull\BizprocDesignerPullManager;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Repository\AiAssistantDraftRepository;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\NodeFilterAvailability;
@@ -108,11 +106,6 @@ class Container
 		return self::getService('bizprocdesigner.ai.assistant.workflow.converter.service');
 	}
 
-	public static function getAiAssistantLastWorkflowService(): LastWorkflowService
-	{
-		return self::getService('bizprocdesigner.ai.assistant.last.workflow.service');
-	}
-
 	public static function getAgentWorkflowResolverService(): AgentWorkflowResolverService
 	{
 		return self::getService('bizprocdesigner.ai.assistant.agent.workflow.resolver.service');
@@ -121,11 +114,6 @@ class Container
 	public static function getAgentDraftService(): AgentDraftService
 	{
 		return self::getService('bizprocdesigner.ai.assistant.agent.draft.service');
-	}
-
-	public static function getAiAssistantUserBlockService(): UserBlockService
-	{
-		return self::getService('bizprocdesigner.ai.assistant.user.block.service');
 	}
 
 	/**

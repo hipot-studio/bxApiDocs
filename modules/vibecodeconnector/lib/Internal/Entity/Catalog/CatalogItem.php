@@ -28,6 +28,7 @@ final class CatalogItem implements EntityInterface
 		private ?DateTime $deactivatedAt = null,
 		private ?DateTime $createdAt = null,
 		private ?DateTime $updatedAt = null,
+		private ?string $externalApiUrl = null,
 	) {}
 
 	public function getId(): ?int
@@ -161,6 +162,18 @@ final class CatalogItem implements EntityInterface
 	public function setViewUrl(?string $viewUrl): self
 	{
 		$this->viewUrl = $viewUrl;
+
+		return $this;
+	}
+
+	public function getExternalApiUrl(): ?string
+	{
+		return $this->externalApiUrl;
+	}
+
+	public function setExternalApiUrl(?string $externalApiUrl): self
+	{
+		$this->externalApiUrl = $externalApiUrl;
 
 		return $this;
 	}

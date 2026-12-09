@@ -460,16 +460,13 @@ class LandingSitesComponent extends LandingBaseComponent
 					&& \Bitrix\Landing\Copilot\Manager::isAvailable()
 				)
 				{
-					$generation = new Bitrix\Landing\Copilot\Generation();
-					if ($generation->initBySiteId((int)$item['ID'], new \Bitrix\Landing\Copilot\Generation\Scenario\CreateAiSite()))
+					foreach (CreateAiSiteChecker::getAiSiteScenarios() as $scenarioClass)
 					{
-						$item['COPILOT_PROCESS'] = true;
-						if (
-							$generation->isFinished()
-							|| $generation->isError()
-						)
+						$generation = new Bitrix\Landing\Copilot\Generation();
+						if ($generation->initBySiteId((int)$item['ID'], new $scenarioClass()))
 						{
-							$item['COPILOT_PROCESS'] = false;
+							$item['COPILOT_PROCESS'] = !$generation->isFinished() && !$generation->isError();
+							break;
 						}
 					}
 				}

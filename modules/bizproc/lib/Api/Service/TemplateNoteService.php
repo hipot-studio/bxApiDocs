@@ -135,11 +135,11 @@ class TemplateNoteService
 
 		// The template is checked for being there and not only for being allowed: the quota of the notes is
 		// counted per template, so an id of a template that never was would carry a quota of its own, and the
-		// cascade of a deletion reaches the notes of a template that exists alone. A template that is not
-		// there answers exactly as a foreign one does (ALG-04).
+		// cascade of a deletion reaches the notes of a template that exists alone. A system template takes no
+		// discussions: it is only viewed. Either answers exactly as a foreign one does (ALG-04).
 		if (
 			!$this->canEditTemplate($request->templateId, $request->userId)
-			|| !$this->templateExists($request->templateId)
+			|| !$this->isDiscussableTemplate($request->templateId)
 		)
 		{
 			$this->denyAccess($response);
@@ -209,7 +209,11 @@ class TemplateNoteService
 		$response = new ReplyToNoteResponse();
 
 		$note = $this->findNote($request->noteId);
-		if ($note === null || !$this->canEditTemplate($note->getTemplateId(), $request->userId))
+		if (
+			$note === null
+			|| !$this->canEditTemplate($note->getTemplateId(), $request->userId)
+			|| $this->isSystemTemplate($note->getTemplateId())
+		)
 		{
 			$this->denyAccess($response);
 
@@ -254,7 +258,12 @@ class TemplateNoteService
 
 		$message = $this->findMessage($request->messageId);
 		$note = $message === null ? null : $this->findNote($message->getNoteId());
-		if ($message === null || $note === null || !$this->isOwnMessageEditable($message, $note, $request->userId))
+		if (
+			$message === null
+			|| $note === null
+			|| !$this->isOwnMessageEditable($message, $note, $request->userId)
+			|| $this->isSystemTemplate($note->getTemplateId())
+		)
 		{
 			$this->denyAccess($response);
 
@@ -312,7 +321,11 @@ class TemplateNoteService
 		}
 
 		$note = $this->findNote($message->getNoteId());
-		if ($note === null || !$this->isOwnMessageEditable($message, $note, $request->userId))
+		if (
+			$note === null
+			|| !$this->isOwnMessageEditable($message, $note, $request->userId)
+			|| $this->isSystemTemplate($note->getTemplateId())
+		)
 		{
 			$this->denyAccess($response);
 
@@ -365,6 +378,7 @@ class TemplateNoteService
 		if (
 			!$this->canEditTemplate($templateId, $request->userId)
 			|| ($note->getAuthorId() !== $request->userId && !$this->isPortalAdmin($request->userId))
+			|| $this->isSystemTemplate($templateId)
 		)
 		{
 			$this->denyAccess($response);
@@ -468,29 +482,18 @@ class TemplateNoteService
 	 */
 	private function rewriteMessage(int $messageId, int $userId, int $revision, string $text): bool
 	{
-		$connection = Application::getConnection();
-		$helper = $connection->getSqlHelper();
-		$tableName = TemplateNoteMessageTable::getTableName();
-
-		// the text is already escaped by prepareUpdate() and cannot go through a SqlExpression template:
-		// a question mark of the author would be read there as a placeholder of its own
-		[$assignments] = $helper->prepareUpdate($tableName, ['MESSAGE' => $text, 'MODIFIED' => new DateTime()]);
-
-		$revisionColumn = $helper->quote('REVISION');
-		$condition = new SqlExpression(
-			'?# = ?i AND ?# = ?i AND ?# = ?i',
-			'ID', $messageId,
-			'AUTHOR_ID', $userId,
-			'REVISION', $revision,
-		);
-
-		$connection->queryExecute(
-			'UPDATE ' . $helper->quote($tableName)
-			. ' SET ' . $assignments . ', ' . $revisionColumn . ' = ' . $revisionColumn . ' + 1'
-			. ' WHERE ' . $condition->compile()
-		);
-
-		$isRewritten = $connection->getAffectedRowsCount() > 0;
+		$isRewritten = TemplateNoteMessageTable::updateByFilter(
+			Query::filter()
+				->where('ID', $messageId)
+				->where('AUTHOR_ID', $userId)
+				->where('REVISION', $revision)
+			,
+			[
+				'MESSAGE' => $text,
+				'MODIFIED' => new DateTime(),
+				'REVISION' => new SqlExpression('?# + 1', 'REVISION'),
+			],
+		) > 0;
 
 		if ($isRewritten)
 		{
@@ -775,11 +778,30 @@ class TemplateNoteService
 		return $templateId > 0 && $userId > 0 && $this->templateAccessService->canEdit($templateId, $userId);
 	}
 
-	private function templateExists(int $templateId): bool
+	private function isDiscussableTemplate(int $templateId): bool
 	{
 		$row = WorkflowTemplateTable::query()
 			->setSelect(['ID'])
 			->where('ID', $templateId)
+			->whereNull('SYSTEM_CODE')
+			->setLimit(1)
+			->fetch()
+		;
+
+		return $row !== false;
+	}
+
+	/**
+	 * A note of a system template is one written before the template became system: it is reached by its
+	 * id alone and is refused here, whatever the rights. A note whose template is gone is not refused by
+	 * this predicate - the right to edit decides it.
+	 */
+	private function isSystemTemplate(int $templateId): bool
+	{
+		$row = WorkflowTemplateTable::query()
+			->setSelect(['ID'])
+			->where('ID', $templateId)
+			->whereNotNull('SYSTEM_CODE')
 			->setLimit(1)
 			->fetch()
 		;

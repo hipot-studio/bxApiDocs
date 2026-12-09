@@ -2,7 +2,8 @@
 
 namespace Bitrix\TasksMobile\Controller;
 
-use Bitrix\TasksMobile\Feature\ChatFeature;
+use Bitrix\Main\Config\Feature;
+use Bitrix\TasksMobile\Public\Feature\UnifiedFiltersFlag;
 
 class Settings extends Base
 {
@@ -11,7 +12,7 @@ class Settings extends Base
 		return [
 			'isBetaAvailable',
 			'isBetaActive',
-			'isChatFeatureEnabled',
+			'isUnifiedFiltersEnabled',
 		];
 	}
 
@@ -36,11 +37,11 @@ class Settings extends Base
 	}
 
 	/**
-	 * @ajaxAction tasksmobile.Settings.isChatFeatureEnabled
+	 * @ajaxAction tasksmobile.Settings.isUnifiedFiltersEnabled
 	 * @return bool
 	 */
-	public function isChatFeatureEnabledAction(): bool
+	public function isUnifiedFiltersEnabledAction(): bool
 	{
-		return (new ChatFeature())->isEnabled();
+		return Feature::isEnabled(UnifiedFiltersFlag::class);
 	}
 }

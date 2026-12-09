@@ -31,5 +31,5 @@ class PriceTypeGroupDto extends Dto
 	#[Required(['add'])]
 	#[Editable(['add'])]
 	#[Filterable, Sortable]
-	public string $access;
+	public bool $access;
 }

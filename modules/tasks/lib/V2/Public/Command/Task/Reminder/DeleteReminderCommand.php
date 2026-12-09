@@ -7,7 +7,9 @@ namespace Bitrix\Tasks\V2\Public\Command\Task\Reminder;
 use Bitrix\Main\Error;
 use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Exception\Task\ReminderException;
 use Bitrix\Tasks\V2\Internal\Result\Result;
+use Bitrix\Tasks\V2\Internal\Service\Reminder\ReminderError;
 use Bitrix\Tasks\V2\Public\Command\AbstractCommand;
 use Exception;
 
@@ -15,7 +17,10 @@ class DeleteReminderCommand extends AbstractCommand
 {
 	public function __construct(
 		#[PositiveNumber]
-		public readonly int $id
+		public readonly int $id,
+		public readonly string $scope = 'series',
+		public readonly ?string $occurrenceId = null,
+		public readonly ?int $expectedSeriesVersion = null,
 	)
 	{
 	}
@@ -32,6 +37,11 @@ class DeleteReminderCommand extends AbstractCommand
 		}
 		catch (Exception $e)
 		{
+			if ($e instanceof ReminderException && $e->getReminderErrorCode() !== null)
+			{
+				return $result->addError(ReminderError::create($e->getReminderErrorCode(), $e->getField()));
+			}
+
 			return $result->addError(Error::createFromThrowable($e));
 		}
 

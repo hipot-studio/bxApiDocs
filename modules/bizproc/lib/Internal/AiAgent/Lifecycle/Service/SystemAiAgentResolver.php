@@ -260,6 +260,16 @@ final class SystemAiAgentResolver
 	}
 
 	/**
+	 * Whether the identity names exactly one copyable system template: the lookup {@see self::resolve()} starts
+	 * with, without loading the graph or checking the region, nodes and dependencies. Enough to offer an entry
+	 * point; whether the agent may actually run is answered by the full resolution on launch.
+	 */
+	public function hasSource(ManagedAgentIdentity $identity): bool
+	{
+		return $this->findSourceTemplateId($identity->getSystemCode()) !== null;
+	}
+
+	/**
 	 * Id of the only copyable system template that carries the code, or null when there is none or more
 	 * than one. Letter case is left to the database here on purpose: a case insensitive collation returns
 	 * every variant of the code, which is a duplicate and is rejected, while the exact match of the

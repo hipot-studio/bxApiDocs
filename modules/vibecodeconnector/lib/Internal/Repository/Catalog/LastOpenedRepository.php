@@ -4,59 +4,80 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Internal\Repository\Catalog;
 
-use Bitrix\Main\Application;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\Main\ORM\Fields\ExpressionField;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
+use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\ORM\Query\Query;
+use Bitrix\Main\UserTable;
+use Bitrix\Main\Repository\Exception\PersistenceException;
 use Bitrix\Vibecodeconnector\Internal\Model\Catalog\LastOpenedTable;
 
 final class LastOpenedRepository
 {
+	private const USAGE_WINDOW_SECONDS = 30 * 86400;
+
 	public function recordOpen(int $userId, int $catalogItemId): void
 	{
-		$now = new DateTime();
-		$connection = Application::getConnection();
-		$helper = $connection->getSqlHelper();
-		$tableName = LastOpenedTable::getTableName();
-
-		[$mergeSql] = $helper->prepareMerge(
-			$tableName,
-			['USER_ID', 'CATALOG_ITEM_ID'],
-			['USER_ID' => $userId, 'CATALOG_ITEM_ID' => $catalogItemId, 'OPENED_AT' => $now],
-			['OPENED_AT' => $now],
-		);
-
-		if ($mergeSql !== '')
+		$result = LastOpenedTable::addMerge([
+			'USER_ID' => $userId,
+			'CATALOG_ITEM_ID' => $catalogItemId,
+			'OPENED_AT' => new DateTime(),
+		]);
+		if (!$result->isSuccess())
 		{
-			$connection->queryExecute($mergeSql);
-
-			return;
+			throw new PersistenceException(implode('; ', $result->getErrorMessages()));
 		}
+	}
 
-		// Fallback for drivers where prepareMerge returns no SQL
-		$existing = $this->findId($userId, $catalogItemId);
-		if ($existing !== null)
+	/**
+	 * Usage of the given items for flat pages; shelves read the same figure from their own query.
+	 *
+	 * @param int[] $catalogItemIds
+	 * @return array<int, int> usage count by item ID
+	 */
+	public function getUsage(array $catalogItemIds, DateTime $now): array
+	{
+		$itemIds = array_values(array_unique(array_map('intval', $catalogItemIds)));
+		$result = array_fill_keys($itemIds, 0);
+		foreach (array_chunk($itemIds, 1000) as $chunk)
 		{
-			LastOpenedTable::update($existing, ['OPENED_AT' => $now]);
-
-			return;
-		}
-
-		try
-		{
-			LastOpenedTable::add([
-				'USER_ID' => $userId,
-				'CATALOG_ITEM_ID' => $catalogItemId,
-				'OPENED_AT' => $now,
-			]);
-		}
-		catch (\Throwable $e)
-		{
-			$existing = $this->findId($userId, $catalogItemId);
-			if ($existing === null)
+			$rows = $this->usageOpensQuery($now)
+				->setSelect(['CATALOG_ITEM_ID', $this->usageCountField('USAGE_COUNT')])
+				->whereIn('CATALOG_ITEM_ID', $chunk)
+				->setGroup(['CATALOG_ITEM_ID'])
+				->exec()
+			;
+			while ($row = $rows->fetch())
 			{
-				throw $e;
+				$result[(int)$row['CATALOG_ITEM_ID']] = (int)$row['USAGE_COUNT'];
 			}
-			LastOpenedTable::update($existing, ['OPENED_AT' => $now]);
 		}
+
+		return $result;
+	}
+
+	/**
+	 * Openings that count as usage: by active users within the usage window.
+	 * Usage is the number of distinct users among them, see {@see self::usageCountField()}.
+	 */
+	public function usageOpensQuery(DateTime $now): Query
+	{
+		return LastOpenedTable::query()
+			->registerRuntimeField(new Reference(
+				'OPENED_BY',
+				UserTable::class,
+				['=this.USER_ID' => 'ref.ID'],
+				['join_type' => Join::TYPE_INNER],
+			))
+			->where('OPENED_AT', '>=', DateTime::createFromTimestamp($now->getTimestamp() - self::USAGE_WINDOW_SECONDS))
+			->where('OPENED_BY.ACTIVE', 'Y')
+		;
+	}
+
+	public function usageCountField(string $name): ExpressionField
+	{
+		return new ExpressionField($name, 'COUNT(DISTINCT %s)', ['USER_ID'], ['data_type' => 'integer']);
 	}
 
 	public function deleteAllForCatalogItem(int $catalogItemId): void
@@ -64,15 +85,4 @@ final class LastOpenedRepository
 		LastOpenedTable::deleteByFilter(['=CATALOG_ITEM_ID' => $catalogItemId]);
 	}
 
-	private function findId(int $userId, int $catalogItemId): ?int
-	{
-		$row = LastOpenedTable::query()
-			->setSelect(['ID'])
-			->where('USER_ID', $userId)
-			->where('CATALOG_ITEM_ID', $catalogItemId)
-			->setLimit(1)
-			->fetch();
-
-		return $row !== false ? (int)$row['ID'] : null;
-	}
 }

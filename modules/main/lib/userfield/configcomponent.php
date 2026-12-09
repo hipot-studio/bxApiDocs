@@ -51,7 +51,8 @@ abstract class ConfigComponent extends \CBitrixComponent
 		{
 			global $USER_FIELD_MANAGER;
 			$this->userTypes = $USER_FIELD_MANAGER->GetUserType();
-			$restrictedTypes = $this->access->getRestrictedTypes();
+			$entityId = is_string($this->entityId) && $this->entityId !== '' ? $this->entityId : null;
+			$restrictedTypes = $this->access->getRestrictedTypesForEntity($entityId);
 			foreach($restrictedTypes as $typeId)
 			{
 				unset($this->userTypes[$typeId]);

@@ -5,13 +5,17 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Workflow\Template;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
+use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Main\Result;
 
 final class AgentOwnedMetadataService
 {
-	/** @param list<string> $fieldsToRelease */
-	public function release(int $templateId, array $fieldsToRelease): Result
+	/**
+	 * @param list<string> $fieldsToRelease
+	 * @param null|callable(): Result $beforeWrite
+	 */
+	public function release(int $templateId, array $fieldsToRelease, ?callable $beforeWrite = null): Result
 	{
 		$result = new Result();
 		$fields = AgentOwnedMetadata::onlyKnownFields($fieldsToRelease);
@@ -27,11 +31,35 @@ final class AgentOwnedMetadataService
 		}
 
 		$templateData = is_array($draft['TEMPLATE_DATA']) ? $draft['TEMPLATE_DATA'] : [];
+		$nextTemplateData = $templateData;
+		if (WorkflowTemplateDraftTable::hasRestoredMetadata($draft))
+		{
+			$live = WorkflowTemplateTable::getByPrimary($templateId, ['select' => ['TYPE', ...$fields]])->fetch();
+			if ($live !== false && $live['TYPE'] === WorkflowTemplateType::Nodes->value)
+			{
+				// Restored fields overlay the live row on reload and publication; keep only the submitted
+				// metadata in sync with the live write made by the caller in the existing transaction.
+				foreach ($fields as $field)
+				{
+					$nextTemplateData[$field] = $live[$field];
+				}
+			}
+		}
+
 		$ownedFields = AgentOwnedMetadata::readFrom($templateData);
 		$remainingFields = array_values(array_diff($ownedFields, $fields));
-		if ($remainingFields === $ownedFields)
+		if ($remainingFields === $ownedFields && $nextTemplateData === $templateData)
 		{
 			return $result;
+		}
+
+		if ($beforeWrite !== null)
+		{
+			$guard = $beforeWrite();
+			if (!$guard->isSuccess())
+			{
+				return $guard;
+			}
 		}
 
 		$draftId = (int)$draft['ID'];
@@ -43,7 +71,7 @@ final class AgentOwnedMetadataService
 			],
 			[
 				'TEMPLATE_DATA' => WorkflowTemplateTable::toSerializedForm(
-					AgentOwnedMetadata::applyTo($templateData, $remainingFields),
+					AgentOwnedMetadata::applyTo($nextTemplateData, $remainingFields),
 				),
 				'REVISION' => $nextRevision,
 			],

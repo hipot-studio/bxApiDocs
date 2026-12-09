@@ -5,12 +5,20 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Internal\Service\Template\Action\Update\Prepare;
 
 use Bitrix\Tasks\Replication\Template\Option\Options;
+use Bitrix\Tasks\Replication\Template\Option\StrictOptionsValidator;
 use Bitrix\Tasks\Util\Type;
+use Bitrix\Tasks\V2\Internal\Exception\Template\InvalidReplicationParamsException;
 
 class PrepareReplication implements PrepareFieldInterface
 {
 	/** Internal: OFFSET restored from DEADLINE_AFTER; not a DB column. */
 	public const DEADLINE_OFFSET_HEALED = '__DEADLINE_OFFSET_HEALED';
+
+	public function __construct(
+		private readonly bool $validateReplicationParams = false,
+	)
+	{
+	}
 
 	public function __invoke(array $fields, array $fullTemplateData): array
 	{
@@ -151,7 +159,19 @@ class PrepareReplication implements PrepareFieldInterface
 			$fields[self::DEADLINE_OFFSET_HEALED] = true;
 		}
 
-		$fields['REPLICATE_PARAMS'] = Options::validate($fields['REPLICATE_PARAMS']);
+		if (
+			$this->validateReplicationParams
+			&& ($isReplicateParamsProvided || ($fields['REPLICATE'] ?? false) === true || $isReplicateTypeProvided)
+			&& !(new StrictOptionsValidator([
+				'operation' => 'template.update',
+				'templateId' => $fullTemplateData['ID'] ?? null,
+			]))->validate($fields['REPLICATE_PARAMS'])->isSuccess()
+		)
+		{
+			throw new InvalidReplicationParamsException();
+		}
+
+		$fields['REPLICATE_PARAMS'] = Options::normalize($fields['REPLICATE_PARAMS']);
 
 		if ($isCanonicalClear || $isLegacyOffsetClear)
 		{

@@ -1,7 +1,12 @@
 <?php
 
+use Bitrix\Bizproc;
+use Bitrix\Bizproc\Internal\Entity\Debugger\TraceType;
+use Bitrix\Bizproc\Service\Entity\TrackingTable;
 use Bitrix\Main;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\ORM\Fields\ExpressionField;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Text\Emoji;
 
 class CBPTrackingService extends CBPRuntimeService
@@ -32,6 +37,7 @@ class CBPTrackingService extends CBPRuntimeService
 	protected static $userGroupsCache = [];
 
 	private $cutQueue = [];
+	private ?Bizproc\Internal\Service\RunDiagnostics\DiagnosticTrackingPolicy $diagnosticTrackingPolicy = null;
 
 	public const DEBUG_TRACK_TYPES = [
 		\CBPTrackingType::Debug,
@@ -58,19 +64,26 @@ class CBPTrackingService extends CBPRuntimeService
 
 	public static function dumpWorkflow($workflowId)
 	{
-		global $DB;
-
 		$workflowId = trim($workflowId);
 		if ($workflowId == '')
 			throw new Exception("workflowId");
 
-		$dbResult = $DB->Query(
-			"SELECT ID, TYPE, MODIFIED, ACTION_NAME, ACTION_TITLE, EXECUTION_STATUS, EXECUTION_RESULT, ACTION_NOTE, MODIFIED_BY ".
-			"FROM b_bp_tracking ".
-			"WHERE WORKFLOW_ID = '".$DB->ForSql($workflowId)."' ".
-			"ORDER BY ID "
-		);
-		$dbResult = new CBPTrackingServiceResult($dbResult);
+		$query = TrackingTable::query()
+			->setSelect([
+				'ID',
+				'TYPE',
+				'MODIFIED',
+				'ACTION_NAME',
+				'ACTION_TITLE',
+				'EXECUTION_STATUS',
+				'EXECUTION_RESULT',
+				'ACTION_NOTE',
+				'MODIFIED_BY',
+			])
+			->where('WORKFLOW_ID', $workflowId)
+			->setOrder(['ID' => 'ASC'])
+		;
+		$dbResult = self::createResult($query, ['MODIFIED']);
 
 		$r = array();
 		$level = 0;
@@ -128,37 +141,23 @@ class CBPTrackingService extends CBPRuntimeService
 
 	public static function deleteByWorkflow($workflowId)
 	{
-		$connection = \Bitrix\Main\Application::getConnection();
-		$helper = $connection->getSqlHelper();
-
 		$workflowId = trim($workflowId);
 		if (!$workflowId)
 		{
 			throw new Exception("workflowId");
 		}
 
-		$queryString = sprintf(
-			"SELECT ID FROM b_bp_tracking t WHERE WORKFLOW_ID = '%s'",
-			$helper->forSql($workflowId)
+		$ids = self::fetchIds(
+			TrackingTable::query()
+				->setSelect(['ID'])
+				->where('WORKFLOW_ID', $workflowId)
 		);
 
-		$ids = $connection->query($queryString)->fetchAll();
-
-		while ($partIds = array_splice($ids, 0, static::CLEAR_LOG_DELETE_LIMIT))
-		{
-			$connection->query(
-				sprintf(
-					'DELETE from b_bp_tracking WHERE ID IN(%s)',
-					implode(',', array_column($partIds, 'ID'))
-				)
-			);
-		}
+		self::deleteByIds($ids);
 	}
 
 	public function setCompletedByWorkflow($workflowId, $flag = true)
 	{
-		global $DB;
-
 		$workflowId = trim($workflowId);
 
 		if (!$workflowId)
@@ -166,11 +165,9 @@ class CBPTrackingService extends CBPRuntimeService
 			throw new Exception("workflowId");
 		}
 
-		$value1 = $flag ? 'Y' : 'N';
-		$value2 = $DB->ForSql($workflowId, 32);
-
-		$DB->Query(
-			"UPDATE b_bp_tracking SET COMPLETED = '{$value1}' WHERE WORKFLOW_ID = '{$value2}'"
+		TrackingTable::updateByFilter(
+			['=WORKFLOW_ID' => mb_substr($workflowId, 0, 32)],
+			['COMPLETED' => $flag ? 'Y' : 'N']
 		);
 	}
 
@@ -203,31 +200,11 @@ class CBPTrackingService extends CBPRuntimeService
 	 */
 	public static function clearB24(): bool
 	{
-		$connection = \Bitrix\Main\Application::getConnection();
-		$helper = $connection->getSqlHelper();
-		$limit = static::CLEAR_LOG_SELECT_LIMIT;
-		$partLimit = static::CLEAR_LOG_DELETE_LIMIT;
-		$sqlInterval = $helper->addDaysToDateTime(-90);
-
-		$strSql = "SELECT ID FROM b_bp_tracking t WHERE t.MODIFIED < {$sqlInterval} LIMIT {$limit}";
-		$result = $connection->query($strSql);
-		$ids = $result->fetchAll();
-
-		if ($ids)
-		{
-			while ($partIds = array_splice($ids, 0, $partLimit))
-			{
-				$connection->query(
-					sprintf(
-						'DELETE from b_bp_tracking WHERE ID IN(%s)',
-						implode(',', array_column($partIds, 'ID'))
-					)
-				);
-			}
-		}
+		$ids = self::selectExpiredIds(90, null, null);
+		self::deleteByIds($ids);
 
 		global $pPERIOD;
-		if ($result->getSelectedRowsCount() === $limit)
+		if (count($ids) === static::CLEAR_LOG_SELECT_LIMIT)
 		{
 			$pPERIOD = 900; // 15 min
 		}
@@ -330,6 +307,37 @@ class CBPTrackingService extends CBPRuntimeService
 		return $result;
 	}
 
+	/**
+	 * Takes the raw note (`~ACTION_NOTE` of GetNext() or `ACTION_NOTE` of fetch()) and returns ready HTML:
+	 * entities stored by older versions are decoded once, so the result must not be escaped again.
+	 */
+	public static function formatActionNoteHtml($note, $documentType = null): string
+	{
+		if (!is_string($note) || $note === '')
+		{
+			return '';
+		}
+
+		$note = self::decodeActionNoteEntities($note);
+		$note = self::parseStringParameter($note, $documentType, false);
+		$note = htmlspecialcharsbx($note, ENT_COMPAT | ENT_SUBSTITUTE);
+
+		return nl2br(str_replace("\r\n", "\n", $note), false);
+	}
+
+	private static function decodeActionNoteEntities(string $note): string
+	{
+		return str_replace(
+			['&#039;', '&#39;', '&#34;'],
+			["'", "'", '"'],
+			str_ireplace(
+				['&#x27;', '&#x22;'],
+				["'", '"'],
+				htmlspecialcharsback($note)
+			)
+		);
+	}
+
 	public function setForcedMode($workflowId)
 	{
 		$this->forcedModeWorkflows[] = $workflowId;
@@ -348,7 +356,22 @@ class CBPTrackingService extends CBPRuntimeService
 			return false;
 		}
 
-		return (!$this->isSkippedType($type) || $this->isForcedMode($workflowId));
+		return (
+			!$this->isSkippedType($type)
+			|| $this->getDiagnosticTrackingPolicy()->allows((int)$type, (string)$workflowId, $this->runtime)
+			|| $this->isForcedMode($workflowId)
+		);
+	}
+
+	/**
+	 * The node progress of a run of the new editor is kept for the diagnostics of the run past the skip types,
+	 * the skip record included even while the execution record it stands in for is skipped.
+	 */
+	private function getDiagnosticTrackingPolicy(): Bizproc\Internal\Service\RunDiagnostics\DiagnosticTrackingPolicy
+	{
+		$this->diagnosticTrackingPolicy ??= new Bizproc\Internal\Service\RunDiagnostics\DiagnosticTrackingPolicy();
+
+		return $this->diagnosticTrackingPolicy;
 	}
 
 	/**
@@ -428,7 +451,23 @@ class CBPTrackingService extends CBPRuntimeService
 		bool $isForcedWrite,
 	): ?int
 	{
-		global $DB;
+		// Before the masking of a protected test run: the trace keeps the identity of the node, and saving the run
+		// turns it into the opaque alias its start and outcome get.
+		$this->traceError($workflowId, $type, $actionName);
+
+		$safeTracking = $this->runtime?->getDebugSessionService()?->sanitizeTestRunTrackingForWorkflow(
+			(string)$workflowId,
+			(int)$type,
+			(string)$actionName,
+			is_string($actionTitle) ? $actionTitle : '',
+			is_string($actionNote) ? $actionNote : '',
+		);
+		if ($safeTracking !== null)
+		{
+			$actionName = $safeTracking['name'];
+			$actionTitle = $safeTracking['title'];
+			$actionNote = $safeTracking['note'];
+		}
 
 		if (!$isForcedWrite && !$this->canWrite($type, $workflowId))
 		{
@@ -452,11 +491,21 @@ class CBPTrackingService extends CBPRuntimeService
 
 		$actionTitle = is_string($actionTitle) ? $actionTitle : '';
 
-		$DB->Query(
-			"INSERT INTO b_bp_tracking(WORKFLOW_ID, TYPE, MODIFIED, ACTION_NAME, ACTION_TITLE, EXECUTION_STATUS, EXECUTION_RESULT, ACTION_NOTE, MODIFIED_BY) ".
-			"VALUES('".$DB->ForSql($workflowId, 32)."', ".intval($type).", ".$DB->CurrentTimeFunction().", '".$DB->ForSql($actionName, 128)."', '".$DB->ForSql($actionTitle, 255)."', ".intval($executionStatus).", ".intval($executionResult).", ".($actionNote <> '' ? "'".$DB->ForSql($actionNote)."'" : "NULL").", ".($modifiedBy > 0 ? $modifiedBy : "NULL").")"
-		);
-		$id = $DB->LastID();
+		$result = TrackingTable::add([
+			'WORKFLOW_ID' => mb_substr($workflowId, 0, 32),
+			'TYPE' => $type,
+			'ACTION_NAME' => mb_substr($actionName, 0, 128),
+			'ACTION_TITLE' => mb_substr($actionTitle, 0, 255),
+			'EXECUTION_STATUS' => $executionStatus,
+			'EXECUTION_RESULT' => $executionResult,
+			'ACTION_NOTE' => $actionNote !== '' ? $actionNote : null,
+			'MODIFIED_BY' => $modifiedBy > 0 ? $modifiedBy : null,
+		]);
+		if (!$result->isSuccess())
+		{
+			throw new Main\SystemException(implode('; ', $result->getErrorMessages()));
+		}
+		$id = (int)$result->getId();
 
 		if (self::getLogSizeLimit() && !$isForcedWrite && !$this->isForcedMode($workflowId))
 		{
@@ -464,6 +513,37 @@ class CBPTrackingService extends CBPRuntimeService
 		}
 
 		return $id;
+	}
+
+	/**
+	 * An activity that reports a failure through the journal alone closes normally, so the engine has no
+	 * exception to trace: without this the debug journal of the run stays silent and its node looks passed.
+	 * The note and the title are free text of the activity: the trace names the node and nothing more.
+	 */
+	private function traceError($workflowId, $type, $actionName): void
+	{
+		if ((int)$type !== CBPTrackingType::Error)
+		{
+			return;
+		}
+
+		$debugSessionService = $this->runtime?->getDebugSessionService();
+		if ($debugSessionService?->findDebugSession()?->getWorkflowId() !== trim((string)$workflowId))
+		{
+			return;
+		}
+
+		$context = ['name' => trim((string)$actionName)];
+		$debugSessionService->addTrace(
+			TraceType::Error,
+			'CBPTrackingService::write',
+			Bizproc\Internal\Service\Debugger\TraceMessageCatalog::forTrace(
+				TraceType::Error,
+				'CBPTrackingService::write',
+				$context,
+			),
+			$context,
+		);
 	}
 
 	public static function getList(
@@ -474,9 +554,7 @@ class CBPTrackingService extends CBPRuntimeService
 		$arSelectFields = []
 	)
 	{
-		global $DB;
-
-		if (count($arSelectFields) <= 0)
+		if (is_array($arSelectFields) && count($arSelectFields) <= 0)
 		{
 			$arSelectFields = [
 				"ID",
@@ -506,144 +584,268 @@ class CBPTrackingService extends CBPRuntimeService
 		];
 
 		$arSqls = CBPHelper::PrepareSql($arFields, $arOrder, $arFilter, $arGroupBy, $arSelectFields);
+		$where = (string)$arSqls["WHERE"];
 
-		$arSqls["SELECT"] = str_replace("%%_DISTINCT_%%", "", $arSqls["SELECT"]);
-
-		if (is_array($arGroupBy) && count($arGroupBy)==0)
+		// The filter of the list is the WHERE condition CBPHelper::prepareSql builds over the alias T.
+		$createQuery = static function () use ($where): Query
 		{
-			$strSql =
-				"SELECT ".$arSqls["SELECT"]." ".
-				"FROM b_bp_tracking T ".
-				"	".$arSqls["FROM"]." ";
-			if ($arSqls["WHERE"] <> '')
-				$strSql .= "WHERE ".$arSqls["WHERE"]." ";
-			if ($arSqls["GROUPBY"] <> '')
-				$strSql .= "GROUP BY ".$arSqls["GROUPBY"]." ";
-
-			$dbRes = $DB->Query($strSql);
-			if ($arRes = $dbRes->Fetch())
+			$query = TrackingTable::query()->setCustomBaseTableAlias('T');
+			if ($where !== '')
 			{
-				return $arRes["CNT"];
+				$query->whereExpr('%s', [static fn() => new \Bitrix\Main\DB\SqlExpression($where)]);
 			}
 
-			return false;
+			return $query;
+		};
+
+		if (is_array($arGroupBy) && count($arGroupBy) == 0)
+		{
+			$row = $createQuery()
+				->registerRuntimeField(new ExpressionField('CNT', 'COUNT(%s)', 'ID'))
+				->setSelect(['CNT'])
+				->fetch()
+			;
+
+			return $row ? (string)$row['CNT'] : false;
 		}
 
-		$strSql =
-			"SELECT ".$arSqls["SELECT"]." ".
-			"FROM b_bp_tracking T ".
-			"	".$arSqls["FROM"]." ";
-		if ($arSqls["WHERE"] <> '')
-			$strSql .= "WHERE ".$arSqls["WHERE"]." ";
-		if ($arSqls["GROUPBY"] <> '')
-			$strSql .= "GROUP BY ".$arSqls["GROUPBY"]." ";
-		if ($arSqls["ORDERBY"] <> '')
-			$strSql .= "ORDER BY ".$arSqls["ORDERBY"]." ";
+		$fieldTypes = array_map(static fn(array $field): string => $field['TYPE'], $arFields);
 
-		if (is_array($arNavStartParams) && intval($arNavStartParams["nTopCount"]) <= 0)
+		$query = $createQuery();
+		[$rawDateKeys, $aliases] = self::applyListShape($query, $fieldTypes, $arOrder, $arGroupBy, $arSelectFields);
+
+		if (!is_array($arNavStartParams))
 		{
-			$strSql_tmp =
-				"SELECT COUNT('x') as CNT ".
-				"FROM b_bp_tracking T ".
-				"	".$arSqls["FROM"]." ";
-			if ($arSqls["WHERE"] <> '')
-				$strSql_tmp .= "WHERE ".$arSqls["WHERE"]." ";
-			if ($arSqls["GROUPBY"] <> '')
-				$strSql_tmp .= "GROUP BY ".$arSqls["GROUPBY"]." ";
+			return self::createResult($query, $rawDateKeys, aliases: $aliases);
+		}
 
-			$dbRes = $DB->Query($strSql_tmp);
-			$cnt = 0;
-			if ($arSqls["GROUPBY"] == '')
+		$topCount = (int)($arNavStartParams['nTopCount'] ?? 0);
+		if ($topCount > 0)
+		{
+			$query->setLimit($topCount);
+
+			return self::createResult($query, $rawDateKeys, aliases: $aliases);
+		}
+
+		// A limit of one row keeps the rows unread: past it ORM counts them (or the groups) over a derived table.
+		$countQuery = $createQuery();
+		self::applyListShape($countQuery, $fieldTypes, $arOrder, $arGroupBy, $arSelectFields);
+		$total = (int)$countQuery->setOrder([])->setLimit(1)->countTotal(true)->exec()->getCount();
+
+		return self::createResult($query, $rawDateKeys, $arNavStartParams, $total, $aliases);
+	}
+
+	/**
+	 * Puts the fields, the groups and the order of getList into the query by the rules of the legacy list: keys in
+	 * any case, unknown fields ignored, a date in the order is also given raw under the key with the "_X1" suffix.
+	 * In an aggregated query a field outside of the groups is taken as its maximum, so that the query stays valid
+	 * where every column has to be grouped or aggregated.
+	 *
+	 * @param array<string, string> $fieldTypes field => type
+	 * @return array{list<string>, array<string, string>} keys of the dates given raw; aliases of the query => keys
+	 *     of the rows
+	 */
+	private static function applyListShape(Query $query, array $fieldTypes, $order, $groupBy, $selectFields): array
+	{
+		$aggregates = ['COUNT', 'AVG', 'MIN', 'MAX', 'SUM'];
+		$order = array_change_key_case($order, CASE_UPPER);
+
+		$groups = [];
+		if (is_array($groupBy) && $groupBy)
+		{
+			$selectFields = $groupBy;
+			foreach ($groupBy as $key => $value)
 			{
-				if ($arRes = $dbRes->Fetch())
+				$value = mb_strtoupper((string)$value);
+				if (isset($fieldTypes[$value]) && !in_array(mb_strtoupper((string)$key), $aggregates, true))
 				{
-					$cnt = $arRes["CNT"];
+					$groups[$value] = true;
 				}
 			}
-			else
-			{
-				// only for MySQL
-				$cnt = $dbRes->SelectedRowsCount();
-			}
+		}
 
-			$dbRes = new CDBResult();
-			$dbRes->NavQuery($strSql, $cnt, $arNavStartParams);
+		if (is_string($selectFields) && isset($fieldTypes[$selectFields]))
+		{
+			$selectFields = [$selectFields];
+		}
+
+		if (!is_array($selectFields) || !$selectFields || in_array('*', $selectFields))
+		{
+			$selectFields = array_keys($fieldTypes);
 		}
 		else
 		{
-			if (is_array($arNavStartParams) && intval($arNavStartParams["nTopCount"]) > 0)
-				$strSql .= "LIMIT ".intval($arNavStartParams["nTopCount"]);
-
-			$dbRes = $DB->Query($strSql);
+			foreach ($order as $by => $direction)
+			{
+				if (
+					($fieldTypes[$by] ?? null) === 'datetime'
+					&& !in_array($by, $selectFields)
+				)
+				{
+					$selectFields[] = $by;
+				}
+			}
 		}
 
-		return new CBPTrackingServiceResult($dbRes);
+		// alias => [aggregate function or null, field]
+		$columns = [];
+		foreach ($selectFields as $key => $value)
+		{
+			$value = mb_strtoupper((string)$value);
+			$key = mb_strtoupper((string)$key);
+			if (!isset($fieldTypes[$value]))
+			{
+				continue;
+			}
+
+			if (in_array($key, $aggregates, true))
+			{
+				$columns[$value] = [$key, $value];
+				continue;
+			}
+
+			$columns[$value] = [null, $value];
+			if ($fieldTypes[$value] === 'datetime' && array_key_exists($value, $order))
+			{
+				$columns[$value . '_X1'] = [null, $value];
+			}
+		}
+
+		$isAggregated = (bool)$groups;
+		foreach ($columns as [$function])
+		{
+			$isAggregated = $isAggregated || $function !== null;
+		}
+
+		$rawDateKeys = [];
+		$aliases = [];
+		foreach ($columns as $alias => [$function, $field])
+		{
+			// A date under an aggregate of the list is given as the database gives it.
+			if ($alias !== $field || ($function !== null && $fieldTypes[$field] === 'datetime'))
+			{
+				$rawDateKeys[] = $alias;
+			}
+
+			if ($function === null && $isAggregated && !isset($groups[$field]))
+			{
+				$function = 'MAX';
+				$name = self::registerMaxOutsideGroups($query, $field, $fieldTypes[$field]);
+			}
+			elseif ($function !== null)
+			{
+				$name = 'LIST_' . $function . '_' . $field;
+				if (!$query->getEntity()->hasField($name))
+				{
+					$query->registerRuntimeField(new ExpressionField($name, $function . '(%s)', $field));
+				}
+			}
+
+			if ($function === null)
+			{
+				$query->addSelect($field, $alias === $field ? '' : $alias);
+			}
+			else
+			{
+				// ORM denies an alias equal to a field of the entity: the key is given its name back in the rows.
+				$aliases['LIST_COLUMN_' . $alias] = $alias;
+				$query->addSelect($name, 'LIST_COLUMN_' . $alias);
+			}
+		}
+
+		if ($groups)
+		{
+			$query->setGroup(array_keys($groups));
+			$query->registerRuntimeField(new ExpressionField('CNT', 'COUNT(%s)', 'ID'));
+			$query->addSelect('CNT');
+		}
+
+		foreach ($order as $by => $direction)
+		{
+			if (!isset($fieldTypes[$by]))
+			{
+				continue;
+			}
+
+			$direction = $direction ? mb_strtoupper($direction) : '';
+			$direction = $direction === 'ASC' ? 'ASC' : 'DESC';
+
+			if ($isAggregated && !isset($groups[$by]))
+			{
+				$query->addOrder(self::registerMaxOutsideGroups($query, $by, $fieldTypes[$by]), $direction);
+			}
+			else
+			{
+				$query->addOrder($by, $direction);
+			}
+		}
+
+		return [$rawDateKeys, $aliases];
+	}
+
+	/**
+	 * @return string name of the runtime field with the maximum of the field, a date one keeps its type
+	 */
+	private static function registerMaxOutsideGroups(Query $query, string $field, string $type): string
+	{
+		$name = 'LIST_GROUP_MAX_' . $field;
+		if (!$query->getEntity()->hasField($name))
+		{
+			$expression = new ExpressionField($name, 'MAX(%s)', $field);
+			if ($type === 'datetime')
+			{
+				$expression->configureValueType(Main\ORM\Fields\DatetimeField::class);
+			}
+			$query->registerRuntimeField($expression);
+		}
+
+		return $name;
 	}
 
 	public static function clearOld($days = 0)
 	{
-		$connection = \Bitrix\Main\Application::getConnection();
-		$helper = $connection->getSqlHelper();
 		$days = (int)$days;
 		if ($days <= 0)
 		{
 			$days = 90;
 		}
 
-		$completed = self::shouldClearCompletedTracksOnly() ? "= 'Y'" : "IN ('N', 'Y')";
-		$limit = static::CLEAR_LOG_SELECT_LIMIT;
-		$partLimit = static::CLEAR_LOG_DELETE_LIMIT;
-		$sqlInterval = $helper->addDaysToDateTime(-1 * $days);
-
-		$strSql = "SELECT ID FROM b_bp_tracking t WHERE t.COMPLETED {$completed} "
-			. " AND t.MODIFIED < {$sqlInterval}"
-			. " AND t.TYPE IN (" . self::getClearLogTypesSql() . ") LIMIT {$limit}"
-		;
-
-		$ids = $connection->query($strSql)->fetchAll();
-
-		while ($partIds = array_splice($ids, 0, $partLimit))
-		{
-			$connection->query(
-				sprintf(
-					'DELETE from b_bp_tracking WHERE ID IN(%s)',
-					implode(',', array_column($partIds, 'ID'))
-				)
-			);
-		}
+		$completed = self::shouldClearCompletedTracksOnly() ? ['Y'] : ['N', 'Y'];
+		self::deleteByIds(self::selectExpiredIds($days, static::CLEAR_LOG_TYPES, $completed));
 
 		return true;
 	}
 
 	private function cutLogSize(string $workflowId, int $size): bool
 	{
-		global $DB;
-
-		$queryResult = $DB->Query(
-			sprintf(
-				"SELECT ID FROM b_bp_tracking"
-				. " WHERE WORKFLOW_ID = '%s' AND " . $DB->quote('TYPE')
-				. " IN (" . self::getClearLogTypesSql() . ") ORDER BY ID DESC LIMIT %d,100",
-				$DB->ForSql($workflowId),
-				$size
-			)
-		);
+		// The limit is set through ORM without an offset: the MySQL form of LIMIT with an offset is rejected
+		// by PostgreSQL, so the first $size rows (the kept ones) are skipped while reading.
+		$result = TrackingTable::query()
+			->setSelect(['ID'])
+			->where('WORKFLOW_ID', $workflowId)
+			->whereIn('TYPE', static::CLEAR_LOG_TYPES)
+			->setOrder(['ID' => 'DESC'])
+			->setLimit($size + 100)
+			->exec()
+		;
 
 		$ids = [];
-		while ($row = $queryResult->fetch())
+		$position = 0;
+		while (($row = $result->fetch()) && count($ids) < 100)
 		{
-			$ids[] = $row['ID'];
+			if ($position++ >= $size)
+			{
+				$ids[] = (int)$row['ID'];
+			}
 		}
 
-		if ($ids)
+		try
 		{
-			$DB->Query(
-				sprintf(
-					'DELETE FROM b_bp_tracking WHERE ID IN (%s)',
-					implode(',', $ids)
-				),
-				true
-			);
+			self::deleteByIds($ids);
+		}
+		catch (Main\DB\SqlQueryException)
+		{
+			// The journal is cut again on the next write of the process.
 		}
 
 		return true;
@@ -652,6 +854,84 @@ class CBPTrackingService extends CBPRuntimeService
 	private static function getClearLogTypesSql(): string
 	{
 		return implode(',', array_map('intval', static::CLEAR_LOG_TYPES));
+	}
+
+	/**
+	 * Rows older than the given number of days, at most CLEAR_LOG_SELECT_LIMIT of them.
+	 *
+	 * @param list<int>|null $types null - of any type
+	 * @param list<string>|null $completed values of COMPLETED, null - any
+	 * @return list<int>
+	 */
+	private static function selectExpiredIds(int $days, ?array $types, ?array $completed): array
+	{
+		$helper = Main\Application::getConnection()->getSqlHelper();
+
+		$query = TrackingTable::query()
+			->setSelect(['ID'])
+			->registerRuntimeField(new ExpressionField('CLEAR_BORDER', $helper->addDaysToDateTime(-$days)))
+			->whereColumn('MODIFIED', '<', 'CLEAR_BORDER')
+			->setLimit(static::CLEAR_LOG_SELECT_LIMIT)
+		;
+
+		if ($types !== null)
+		{
+			$query->whereIn('TYPE', $types);
+		}
+		if ($completed !== null)
+		{
+			$query->whereIn('COMPLETED', $completed);
+		}
+
+		return self::fetchIds($query);
+	}
+
+	/**
+	 * @return list<int>
+	 */
+	private static function fetchIds(Query $query): array
+	{
+		return array_map('intval', array_column($query->fetchAll(), 'ID'));
+	}
+
+	private static function deleteByIds(array $ids): void
+	{
+		foreach (array_chunk($ids, static::CLEAR_LOG_DELETE_LIMIT) as $partIds)
+		{
+			TrackingTable::deleteByFilter(['@ID' => $partIds]);
+		}
+	}
+
+	/**
+	 * The result of a TrackingTable query with rows as CDBResult gave them. The factory of the result is private,
+	 * so it is called in the scope of the result class.
+	 *
+	 * @param list<string> $rawDateKeys date keys given in the database format, without the time zone shift
+	 * @param array|false $nav navigation parameters of getList, false - without navigation
+	 * @param int|null $total number of rows for the navigation
+	 * @param array<string, string> $aliases aliases of the query => keys of the rows
+	 */
+	private static function createResult(
+		Query $query,
+		array $rawDateKeys,
+		array|false $nav = false,
+		?int $total = null,
+		array $aliases = []
+	): CBPTrackingServiceResult
+	{
+		$factory = \Closure::bind(
+			static fn(): CBPTrackingServiceResult => CBPTrackingServiceResult::fromOrmQuery(
+				$query,
+				$rawDateKeys,
+				$nav,
+				$total,
+				$aliases
+			),
+			null,
+			CBPTrackingServiceResult::class
+		);
+
+		return $factory();
 	}
 
 	private function cutLogSizeDeferred(string $workflowId)
@@ -760,6 +1040,188 @@ class CBPTrackingServiceResult extends CDBResult
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Rows are read from the query result as a stream.
+	 *
+	 * @param list<string> $rawDateKeys date keys given in the database format, without the time zone shift
+	 * @param array|false $nav navigation parameters of getList, false - without navigation
+	 * @param int|null $total number of rows for the navigation
+	 * @param array<string, string> $aliases aliases of the query => keys of the rows
+	 */
+	private static function fromOrmQuery(
+		Query $query,
+		array $rawDateKeys,
+		array|false $nav = false,
+		?int $total = null,
+		array $aliases = []
+	): self
+	{
+		if ($nav !== false)
+		{
+			$result = new self();
+			$result->applyNavigation($query, (int)$total, $nav, $rawDateKeys, $aliases);
+
+			return $result;
+		}
+
+		$ormResult = $query->exec();
+		$ormResult->addFetchDataModifier(
+			static fn(array $row): array => self::toLegacyRow($row, $rawDateKeys, $aliases)
+		);
+
+		return new self($ormResult);
+	}
+
+	/**
+	 * The page of the query as CDBResult::NavQuery() gives it: the same navigation parameters, counters and rows
+	 * of the page in arResult, the rows over the page size (iNavAddRecords) in arResultAdd.
+	 *
+	 * @param int $total number of rows (groups) of the query
+	 * @param list<string> $rawDateKeys date keys given in the database format, without the time zone shift
+	 * @param array<string, string> $aliases aliases of the query => keys of the rows
+	 * @return bool false - the rows were not read: a substitution function or a page out of range
+	 */
+	private function applyNavigation(
+		Query $query,
+		int $total,
+		array $nav,
+		array $rawDateKeys,
+		array $aliases = []
+	): bool
+	{
+		if (isset($nav['SubstitutionFunction']))
+		{
+			$nav['SubstitutionFunction']($this, $query->getQuery(), $total, $nav);
+
+			return false;
+		}
+
+		$descPageNumbering = $nav['bDescPageNumbering'] ?? false;
+
+		$this->InitNavStartVars($nav);
+		$this->NavRecordCount = $total;
+
+		if ($this->NavShowAll)
+		{
+			$this->NavPageSize = $this->NavRecordCount;
+		}
+
+		$this->NavPageCount = ($this->NavPageSize > 0 ? floor($this->NavRecordCount / $this->NavPageSize) : 0);
+		if ($descPageNumbering)
+		{
+			$makeweight = 0;
+			if ($this->NavPageSize > 0)
+			{
+				$makeweight = ($this->NavRecordCount % $this->NavPageSize);
+			}
+			if ($this->NavPageCount == 0 && $makeweight > 0)
+			{
+				$this->NavPageCount = 1;
+			}
+
+			$this->calculatePageNumber($this->NavPageCount);
+
+			$firstRecord = 0;
+			if ($this->NavPageNomer != $this->NavPageCount)
+			{
+				$firstRecord += $makeweight;
+			}
+
+			$firstRecord += ($this->NavPageCount - $this->NavPageNomer) * $this->NavPageSize;
+			$lastRecord = $makeweight + ($this->NavPageCount - $this->NavPageNomer + 1) * $this->NavPageSize;
+		}
+		else
+		{
+			if ($this->NavPageSize > 0 && ($this->NavRecordCount % $this->NavPageSize > 0))
+			{
+				$this->NavPageCount++;
+			}
+
+			$this->calculatePageNumber(1, true, (bool)($nav['checkOutOfRange'] ?? false));
+			if ($this->NavPageNomer === null)
+			{
+				return false;
+			}
+
+			$firstRecord = $this->NavPageSize * ($this->NavPageNomer - 1);
+			$lastRecord = $this->NavPageSize * $this->NavPageNomer;
+		}
+
+		$additionalRecords = (int)($nav['iNavAddRecords'] ?? 0);
+
+		if (!$this->NavShowAll)
+		{
+			$query->setLimit((int)($lastRecord - $firstRecord + $additionalRecords))->setOffset((int)$firstRecord);
+		}
+
+		$ormResult = $query->exec();
+		$this->result = $ormResult->getResource();
+
+		$rows = [];
+		$addRows = [];
+		$count = 0;
+		while ($row = $ormResult->fetch())
+		{
+			$row = self::toLegacyRow($row, $rawDateKeys, $aliases);
+			$count++;
+			if ((int)($lastRecord - $firstRecord) > 0 && $count > ($lastRecord - $firstRecord))
+			{
+				$addRows[] = $row;
+			}
+			else
+			{
+				$rows[] = $row;
+			}
+		}
+
+		$this->arResult = ($rows ?: false);
+		$this->arResultAdd = ($addRows ?: false);
+		$this->nSelectedCount = $total;
+		$this->bDescPageNumbering = $descPageNumbering;
+		$this->bFromLimited = true;
+
+		return true;
+	}
+
+	/**
+	 * Values as CDBResult gave them: numbers as strings, MODIFIED in the site format shifted by CTimeZone.
+	 *
+	 * @param array<string, string> $aliases aliases of the query => keys of the rows
+	 */
+	private static function toLegacyRow(array $row, array $rawDateKeys, array $aliases = []): array
+	{
+		if ($aliases)
+		{
+			$renamed = [];
+			foreach ($row as $key => $value)
+			{
+				$renamed[$aliases[$key] ?? $key] = $value;
+			}
+			$row = $renamed;
+		}
+
+		foreach ($row as $key => $value)
+		{
+			if (is_int($value) || is_float($value))
+			{
+				$row[$key] = (string)$value;
+			}
+			elseif ($value instanceof Main\Type\DateTime)
+			{
+				if (in_array($key, $rawDateKeys, true))
+				{
+					$row[$key] = $value->format('Y-m-d H:i:s');
+				}
+				elseif ($key === 'MODIFIED')
+				{
+					$row[$key] = $value->toString();
+				}
+			}
+		}
+
+		return $row;
 	}
 
 	private static function convertTimestampTag($string): string

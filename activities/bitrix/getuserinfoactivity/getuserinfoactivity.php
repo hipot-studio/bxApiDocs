@@ -49,7 +49,6 @@ class CBPGetUserInfoActivity extends CBPActivity
 		{
 			$this->arProperties[$uf] = null;
 		}
-
 		$this->SetPropertiesTypes($this->userFields);
 	}
 
@@ -85,7 +84,6 @@ class CBPGetUserInfoActivity extends CBPActivity
 			$this->WriteToTrackingService(GetMessage('BPGUIA_ERROR_USER_NOT_FOUND', ['#ID#' => $userId]), 0, CBPTrackingType::Error);
 			return CBPActivityExecutionStatus::Closed;
 		}
-
 		foreach (array_keys($this->userFields) as $key)
 		{
 			$fieldId = str_replace('USER_', '', $key);

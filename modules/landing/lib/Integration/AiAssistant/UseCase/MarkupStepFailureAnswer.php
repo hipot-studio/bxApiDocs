@@ -26,7 +26,7 @@ use Bitrix\Landing\Integration\AiAssistant\Dto\FailedGenerationContextDto;
 trait MarkupStepFailureAnswer
 {
 	/**
-	 * @return array{errorType: string, errorCode: string|null, error: string, sliderCode: string|null}
+	 * @return array{errorType: string, errorCode: ?string, error: string, sliderCode: ?string, companyQuotaError?: array}
 	 */
 	protected function buildStepFailureFields(Generation $generation, string $details): array
 	{
@@ -35,7 +35,7 @@ trait MarkupStepFailureAnswer
 		$type = (string)($failure['type'] ?? AiSiteGenerationHelper::ERROR_TYPE_TECHNICAL);
 		$isTechnical = $type === AiSiteGenerationHelper::ERROR_TYPE_TECHNICAL;
 
-		return [
+		$response = [
 			'errorType' => $type,
 			// a build the file store refused names its reason by code: the skill resubmits a lost asset
 			// and asks the user to free the disk on an exhausted quota (ADR § 3.5)
@@ -49,6 +49,12 @@ trait MarkupStepFailureAnswer
 				: $this->resolveFailureText($generation, $context),
 			'sliderCode' => AiSiteGenerationHelper::extractLimitError($generation)['sliderCode'] ?? null,
 		];
+		if ($generation->getCompanyQuotaError() !== null)
+		{
+			$response['companyQuotaError'] = $generation->getCompanyQuotaError();
+		}
+
+		return $response;
 	}
 
 	/**

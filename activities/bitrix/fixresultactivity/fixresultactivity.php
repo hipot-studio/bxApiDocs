@@ -10,6 +10,8 @@ use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Result\RenderedResult;
 use Bitrix\Bizproc\Result\ResultDto;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
+use Bitrix\Bizproc\Integration\AiAssistant\ActivityAiAutoDescriber;
+use Bitrix\Bizproc\Internal\Service\Container;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowUserTable;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
@@ -19,7 +21,7 @@ use Bitrix\Main\UserTable;
 /**
  * @property-read string $DocumentId
  */
-class CBPFixResultActivity extends BaseActivity
+class CBPFixResultActivity extends BaseActivity implements IBPConfigurableActivity
 {
 	protected int $resultPriority = 2;
 
@@ -29,6 +31,17 @@ class CBPFixResultActivity extends BaseActivity
 	public const ONLY_AUTHOR = 1;
 	public const ALL_PARTICIPANTS = 2;
 	public const SELECTED_USERS = 3;
+
+	private const SOURCE_ACTIVITY_CODES = [
+		'createdocumentactivity',
+		'createcrmcompanydocumentactivity',
+		'createcrmleaddocumentactivity',
+		'createcrmdealdocumentactivity',
+		'createcrmcontactdocumentactivity',
+		'createlistsdocumentactivity',
+		'crmcreatedynamicactivity',
+		'task2activity',
+	];
 
 	public function __construct($name)
 	{
@@ -244,11 +257,217 @@ class CBPFixResultActivity extends BaseActivity
 
 	protected static function getPropertiesMap(array $documentType, array $context = []): array
 	{
-		$map = static::getPropertiesDialogMap();
-		unset($map['ResultFields']);
-		unset($map['AccessFields']);
+		$dialogMap = static::getPropertiesDialogMap();
 
-		return $map;
+		if (($context[ActivityAiAutoDescriber::CONTEXT_AI_DESCRIPTION] ?? false) === true)
+		{
+			return [
+				'ResultType' => $dialogMap['ResultType'],
+				'AccessType' => $dialogMap['AccessType'],
+			];
+		}
+
+		$resultUser = $dialogMap['ResultFields']['Map'][self::RESULT_POSITIVE]['ResultUser'];
+		unset($resultUser['Default']);
+		$resultUser['Getter'] = self::getNestedPropertyGetter('ResultFields', 'ResultUser');
+
+		$allowedUsers = $dialogMap['AccessFields']['Map'][self::SELECTED_USERS]['AllowedUsers'];
+		unset($allowedUsers['Default']);
+		$allowedUsers['Getter'] = self::getNestedPropertyGetter('AccessFields', 'AllowedUsers');
+
+		$resultItemSet = self::getResultItemSet($documentType, $context);
+		$tabs = [
+			'document' => Loc::getMessage('BP_FRA_RESULT_TAB_DOCUMENT'),
+			'activity' => Loc::getMessage('BP_FRA_RESULT_TAB_ACTIVITY'),
+		];
+		$filledTabs = array_column($resultItemSet, 'tab', 'tab');
+		$dialogTabs = [];
+		foreach ($tabs as $id => $title)
+		{
+			if (isset($filledTabs[$id]))
+			{
+				$dialogTabs[] = ['id' => $id, 'title' => $title];
+			}
+		}
+		$dialogItems = [];
+		foreach ($resultItemSet as $item)
+		{
+			$dialogItems[] = [
+				'id' => $item['id'],
+				'entityId' => 'option',
+				'title' => $item['title'],
+				'tabs' => $item['tab'],
+			];
+		}
+
+		return [
+			'ResultType' => $dialogMap['ResultType'],
+			'ResultUser' => $resultUser,
+			'ResultItem' => [
+				'Name' => Loc::getMessage('BP_FRA_RESULT_SELECT_RESULT'),
+				'FieldName' => 'result_item',
+				'Type' => FieldType::ENTITYSELECTOR,
+				'AllowSelection' => false,
+				'Options' => array_column($resultItemSet, 'title', 'id'),
+				'Settings' => [
+					'dialogOptions' => [
+						'tabs' => $dialogTabs,
+						'items' => $dialogItems,
+					],
+				],
+				'Getter' => self::getResultItemGetter(),
+			],
+			'AccessType' => $dialogMap['AccessType'],
+			'AllowedUsers' => $allowedUsers,
+		];
+	}
+
+	private static function getNestedPropertyGetter(string $group, string $name): Closure
+	{
+		return static fn($dialog, $property, $activity) => $activity['Properties'][$group][$name] ?? null;
+	}
+
+	/**
+	 * The saved pair as the value of an item of the selector, or null when the set of the form does not offer it.
+	 */
+	private static function getResultItemGetter(): Closure
+	{
+		return static function($dialog, $property, $activity): ?string {
+			$resultItem = $activity['Properties']['ResultFields']['ResultItem'] ?? null;
+			$object = is_array($resultItem) ? ($resultItem['object'] ?? null) : null;
+			$field = is_array($resultItem) ? ($resultItem['field'] ?? null) : null;
+			if (!is_string($object) || !is_string($field) || $object === '' || $field === '')
+			{
+				return null;
+			}
+
+			$value = self::encodeResultItem($object, $field);
+
+			return array_key_exists($value, $property['Options'] ?? []) ? $value : null;
+		};
+	}
+
+	/**
+	 * The items the selector of the source offers: the fields of the document, then the returns of the source
+	 * nodes of the slice of the template. Without the slice there are no items and no request of the fields.
+	 *
+	 * @return array<array{id: string, title: string, tab: string}>
+	 */
+	private static function getResultItemSet(array $documentType, array $context): array
+	{
+		if (!array_key_exists('Template', $context))
+		{
+			return [];
+		}
+
+		$set = [];
+		$documentFields = CBPRuntime::getRuntime()->getDocumentService()->GetDocumentFields($documentType);
+		foreach ($documentFields ?: [] as $code => $field)
+		{
+			$set[] = [
+				'id' => self::encodeResultItem('Document', (string)$code),
+				'title' => (string)$field['Name'],
+				'tab' => 'document',
+			];
+		}
+
+		if (!is_array($context['Template']))
+		{
+			return $set;
+		}
+
+		$searcher = Container::instance()->getActivitySearcherService();
+		$descriptions = [];
+		foreach (self::SOURCE_ACTIVITY_CODES as $code)
+		{
+			$description = $searcher->searchByCode($code);
+			if ($description)
+			{
+				$descriptions[$code] = $description->toArray();
+			}
+		}
+
+		foreach (self::getSourceNodes($context['Template'], array_keys($descriptions)) as $node)
+		{
+			$description = $descriptions[mb_strtolower($node['Type'])];
+			$nodeTitle = (string)$node['Properties']['Title'] ?: (string)($description['NAME'] ?? '');
+			if ($nodeTitle === '')
+			{
+				continue;
+			}
+
+			foreach ($description['RETURN'] ?? [] as $returnKey => $return)
+			{
+				if ($returnKey === 'ErrorMessage')
+				{
+					continue;
+				}
+
+				$returnName = (string)($return['NAME'] ?? '') ?: (string)($return['Name'] ?? '');
+				$set[] = [
+					'id' => self::encodeResultItem((string)$node['Name'], (string)$returnKey),
+					'title' => "{$returnName} ({$nodeTitle})",
+					'tab' => 'activity',
+				];
+			}
+		}
+
+		return $set;
+	}
+
+	private static function encodeResultItem(string $object, string $field): string
+	{
+		return "{$object}:{$field}";
+	}
+
+	/**
+	 * The pair of a value of the selector: split by the first separator, the code of a field may hold one too.
+	 */
+	private static function decodeResultItem(mixed $value): ?array
+	{
+		if (!is_string($value) || $value === '')
+		{
+			return null;
+		}
+
+		[$object, $field] = array_pad(explode(':', $value, 2), 2, '');
+		if ($object === '' || $field === '')
+		{
+			return null;
+		}
+
+		return ['object' => $object, 'field' => $field];
+	}
+
+	/**
+	 * The nodes of the source types, flattened, with only what the selector builds its menu from.
+	 */
+	private static function getSourceNodes(array $nodes, array $sourceCodes): array
+	{
+		$sourceNodes = [];
+		foreach ($nodes as $node)
+		{
+			if (!is_array($node))
+			{
+				continue;
+			}
+
+			if (in_array(mb_strtolower((string)($node['Type'] ?? '')), $sourceCodes, true))
+			{
+				$sourceNodes[] = [
+					'Name' => $node['Name'] ?? '',
+					'Type' => $node['Type'],
+					'Properties' => ['Title' => $node['Properties']['Title'] ?? ''],
+				];
+			}
+
+			if (is_array($node['Children'] ?? null))
+			{
+				array_push($sourceNodes, ...self::getSourceNodes($node['Children'], $sourceCodes));
+			}
+		}
+
+		return $sourceNodes;
 	}
 
 	public static function getPropertiesDialogMap(?PropertiesDialog $dialog = null): array
@@ -367,14 +586,13 @@ class CBPFixResultActivity extends BaseActivity
 				$extractingResultFields = new Result();
 				$resultItemObject = $dialog->getCurrentValue('result_item_object');
 				$resultItemField = $dialog->getCurrentValue('result_item_field');
-				if ($resultItemObject && $resultItemField)
+				$resultItem = ($resultItemObject && $resultItemField)
+					? ['object' => $resultItemObject, 'field' => $resultItemField]
+					: self::decodeResultItem($dialog->getCurrentValue('result_item'))
+				;
+				if ($resultItem)
 				{
-					$extractingResultFields->setData([
-						'ResultItem' => [
-							'object' => $resultItemObject,
-							'field' => $resultItemField,
-						],
-					]);
+					$extractingResultFields->setData(['ResultItem' => $resultItem]);
 				}
 				else
 				{

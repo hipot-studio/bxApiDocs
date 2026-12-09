@@ -7,6 +7,19 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 
 use Bitrix\Bizproc\Api\Data\WorkflowStateService\WorkflowStateFilter;
 use Bitrix\Bizproc\Api\Service\TaskService;
+use Bitrix\Bizproc\Api\Service\WorkflowCommentService;
+use Bitrix\Bizproc\Internal\Config\AirDesignFeature;
+use Bitrix\Bizproc\Internal\Config\ConsultationFormFeature;
+use Bitrix\Bizproc\Internal\Config\SimilarTasksSuggestionFeature;
+use Bitrix\Bizproc\Internal\Service\Approval\AvailabilityService;
+use Bitrix\Bizproc\Internal\Entity\Document\DocumentComplexType;
+use Bitrix\Bizproc\Internal\Integration\UI\ConsultationButtonFactory;
+use Bitrix\Bizproc\Internal\Service\Consultation\ConsultationFormConfigProvider;
+use Bitrix\Bizproc\Internal\Service\Consultation\ConsultationSource;
+use Bitrix\Bizproc\Internal\Service\Approval\RuleChainCoverage;
+use Bitrix\Bizproc\Internal\Service\Approval\RuleChainProvider;
+use Bitrix\Bizproc\Internal\Service\TaskSuggestion\SuggestionPreferenceService;
+use Bitrix\Bizproc\Public\Service\Approval\RuleSetAccessService;
 use Bitrix\Lists\Api\Service\ServiceFactory\ProcessService;
 use Bitrix\Lists\Api\Service\ServiceFactory\ServiceFactory;
 use Bitrix\Main\Engine\Contract\Controllerable;
@@ -14,10 +27,12 @@ use Bitrix\Main\Errorable;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Error;
 use Bitrix\Main\ErrorCollection;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 use Bitrix\Bizproc\Api\Data\WorkflowStateService\WorkflowStateToGet;
 use Bitrix\Bizproc\Api\Service\WorkflowStateService;
 use Bitrix\Bizproc\Api\Response\WorkflowStateService\GetListResponse;
+use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 
 class BizprocUserProcesses extends CBitrixComponent implements Errorable, Controllerable
 {
@@ -25,12 +40,49 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 	protected const NAVIGATION_ID = 'page';
 	protected const FILTER_ID = self::GRID_ID . '_filter';
 	protected const ACTION_PERFORM_GROUP = 'perform_group';
+	protected const FILTER_OPTIONS_CATEGORY = 'main.ui.filter';
+	protected const PRESET_HASH_OPTION = 'bizproc_user_processes_presets_hash';
+
+	/** The longest list of document types the editor of the rules is offered: a choice, not a catalogue. */
+	private const MAX_APPROVAL_DOCUMENT_TYPES = 100;
 
 	private ErrorCollection $errorCollection;
 	private \Bitrix\Main\UI\Filter\Options $filterOptions;
 	private \Bitrix\Main\Grid\Options $gridOptions;
 
 	private int $targetUserId;
+
+	private ?RuleChainProvider $ruleChain = null;
+
+	/** Whether the rows of this list may carry the mark of automatic approval, once it has been asked for. */
+	private ?bool $isAutoApprovalAvailable = null;
+
+	/**
+	 * The processes the list is limited to. Empty for the list of the section: it shows everything the
+	 * person has. Filled when the list is opened for a group of similar processes - the pass hands the
+	 * group over and the list shows that group and nothing else.
+	 *
+	 * @var string[]
+	 */
+	private array $filterWorkflowIds = [];
+
+	/**
+	 * The tasks the list was opened for. Empty everywhere but the surface of a set of tasks: the offer of
+	 * the similar ones shows its set as this list, and a row of the list is a process. A process holding a
+	 * second task of the person would otherwise name that other task, and the decision of the group would
+	 * reach a task nobody read.
+	 *
+	 * @var int[]
+	 */
+	private array $rowTaskIds = [];
+
+	/**
+	 * The group action the list opens with already chosen, and whether every row of it starts marked.
+	 * Both are filled when the list is opened for a group: the person came from a pass that had already
+	 * picked an action, and the group is what the pass asks about - so nothing has to be picked twice.
+	 */
+	private string $groupAction = '';
+	private bool $preselectAll = false;
 
 	private const WORKFLOW_FIELDS_TO_LOAD = [
 		'STARTED_BY',
@@ -85,7 +137,14 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 		return !$this->errorCollection->isEmpty();
 	}
 
-	public function loadWorkflowsAction(array $ids): ?array
+	/**
+	 * @param string[] $ids The processes the push named.
+	 * @param int[] $taskIds The tasks the rows of those processes stand for, as the list drew them. The
+	 *   parameters of the component do not survive a call of an action, so the surface of a set says it
+	 *   here; a redrawn row would otherwise fall back to the task its list leads with and stop naming the
+	 *   task the decision of the group reaches.
+	 */
+	public function loadWorkflowsAction(array $ids, array $taskIds = []): ?array
 	{
 		$this->init();
 		if (!$this->hasErrors())
@@ -107,17 +166,24 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 			}
 		}
 
+		$workflowIds = $this->narrowToRowsThisListMayGrow($workflowIds);
+
 		if (!$workflowIds)
 		{
 			return null;
 		}
 
+		// the filter of the surface is put first and the rows asked for after it: a list limited to a group
+		// filters by the whole group, and applied last that filter would answer with the group instead of
+		// the rows the push named
 		$request = (new WorkflowStateToGet())
 			->setAdditionalSelectFields(static::WORKFLOW_FIELDS_TO_LOAD)
-			->setFilterWorkflowIds($workflowIds)
-			->setLimit($this->getPageNavigation()->getLimit())
 		;
 		$this->setFilterToRequest($request);
+		$request
+			->setFilterWorkflowIds($workflowIds)
+			->setLimit(count($workflowIds))
+		;
 
 		$service = new WorkflowStateService();
 
@@ -131,7 +197,83 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 		}
 
 		return [
-			'workflows' => $this->getWorkflowsViewData($response),
+			'workflows' => $this->getWorkflowsViewData(
+				$response,
+				static::toTaskIds($taskIds, count($workflowIds)),
+			),
+		];
+	}
+
+	/**
+	 * The rows of a push this list is allowed to answer with. A surface of a group is one step of a group
+	 * action and shows that group alone, so a process outside the group is not a row it may grow. The
+	 * section of the portal answers with no more rows than it draws on a page.
+	 *
+	 * @param string[] $workflowIds Identifiers the push named.
+	 * @return string[]
+	 */
+	private function narrowToRowsThisListMayGrow(array $workflowIds): array
+	{
+		if ($this->isGroupSurface())
+		{
+			return array_values(array_intersect($workflowIds, $this->filterWorkflowIds));
+		}
+
+		return array_slice($workflowIds, 0, $this->getPageNavigation()->getLimit());
+	}
+
+	/**
+	 * The counters as they stand now. The panel of counters is drawn once with the page and lives outside
+	 * the grid, so a grid reloaded after a group action leaves it showing what was true before: the push
+	 * of the portal is what updates it, and a portal without one would keep the old number on the screen
+	 * until the page is reloaded.
+	 *
+	 * A list limited to a group is not asked about: it counts the rows it shows by itself.
+	 */
+	public function loadCountersAction(): ?array
+	{
+		$this->init();
+		if (!$this->hasErrors())
+		{
+			$this->checkRights();
+		}
+
+		if ($this->hasErrors())
+		{
+			return null;
+		}
+
+		$userCounters = new \Bitrix\Bizproc\Workflow\WorkflowUserCounters($this->getCurrentUserId());
+		$userCounters->sync();
+
+		return [
+			'counters' => [
+				'task' => $userCounters->getTask(),
+				'comment' => $userCounters->getComment(),
+			],
+		];
+	}
+
+	/**
+	 * The document types the rules of automatic approval may be written for. Asked for when the editor
+	 * is opened and never with the page: the captions are read from the modules the types belong to,
+	 * and a person who never opens the editor pays for none of them.
+	 */
+	public function getApprovalDocumentTypesAction(): ?array
+	{
+		$this->init();
+		if (!$this->hasErrors())
+		{
+			$this->checkRights();
+		}
+
+		if ($this->hasErrors() || !$this->isApprovalRulesEditorAvailable())
+		{
+			return null;
+		}
+
+		return [
+			'documentTypes' => $this->readApprovalDocumentTypes(),
 		];
 	}
 
@@ -184,9 +326,16 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 	public function executeComponent(): void
 	{
 		global $APPLICATION;
-		$APPLICATION->SetTitle(Loc::getMessage('BIZPROC_USER_PROCESSES_TITLE'));
 
 		$this->init();
+
+		// the surface of a group names the group, not the section of the portal it borrows its list from
+		$APPLICATION->SetTitle(
+			$this->isGroupSurface()
+				? Loc::getMessage('BIZPROC_USER_PROCESSES_SIMILAR_TITLE')
+				: Loc::getMessage('BIZPROC_USER_PROCESSES_TITLE')
+		);
+
 		$this->fillGridInfo();
 
 		if (!$this->hasErrors())
@@ -197,6 +346,7 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 			$this->fillCounters();
 			$this->fillGridData();
 			$this->fillGridActions();
+			$this->fillSuggestionVisibility();
 			$this->subscribeToPushes();
 
 			$this->includeComponentTemplate();
@@ -222,6 +372,114 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 	{
 		$this->checkModules();
 		$this->arResult['viewData'] = [];
+		// the surface of a group is the same list and gets the same view
+		$this->arResult['viewData']['useAirDesign'] = AirDesignFeature::isEnabled();
+		$this->filterWorkflowIds = $this->readWorkflowIdsParam();
+		$this->rowTaskIds = $this->readTaskIdsParam();
+		$this->groupAction = is_string($this->arParams['GROUP_ACTION'] ?? null)
+			? trim($this->arParams['GROUP_ACTION'])
+			: ''
+		;
+		// rows are marked in advance for a group and for nothing else: the section of the portal is opened
+		// to be read, and a request asking for it marked is not the person marking it
+		$this->preselectAll = $this->isGroupSurface() && ($this->arParams['PRESELECT_ALL'] ?? null) === 'Y';
+	}
+
+	/**
+	 * Whether the list was opened as the surface of a group: limited to the processes of that group, with
+	 * the group actions ready. Such a list is one step of a group action and not the section of the
+	 * portal - there is nothing to search in a group the person is already looking at, and nothing to
+	 * start from it.
+	 */
+	private function isGroupSurface(): bool
+	{
+		return $this->filterWorkflowIds !== [];
+	}
+
+	/**
+	 * The group of processes the list was opened for, out of the parameters of the component. Identifiers
+	 * of a process are strings; anything else is not one and is dropped rather than searched for.
+	 *
+	 * The group is no larger than a page of the grid: a group is marked on one page, so a bigger one is
+	 * not something a person could have put together. The group reaches here in the address of the
+	 * slider, and a request line the portal is willing to carry is what bounds it.
+	 *
+	 * @return string[]
+	 */
+	private function readWorkflowIdsParam(): array
+	{
+		$ids = $this->arParams['WORKFLOW_IDS'] ?? null;
+
+		if (is_string($ids))
+		{
+			$ids = explode(',', $ids);
+		}
+
+		if (!is_array($ids))
+		{
+			return [];
+		}
+
+		$prepared = [];
+		foreach ($ids as $id)
+		{
+			$id = is_string($id) ? trim($id) : '';
+			if ($id !== '')
+			{
+				$prepared[] = $id;
+			}
+		}
+
+		return array_slice(array_values(array_unique($prepared)), 0, $this->getMaxGroupSize());
+	}
+
+	/**
+	 * The tasks the rows of the list stand for, out of the parameters of the component. They travel in the
+	 * address of the slider beside the group itself and are bounded the same way; the row takes its own out
+	 * of them by the identifier, so a set shortened on the way costs a row its task and never gives it a
+	 * task of another row.
+	 *
+	 * @return int[]
+	 */
+	private function readTaskIdsParam(): array
+	{
+		$ids = $this->arParams['TASK_IDS'] ?? null;
+
+		if (is_string($ids))
+		{
+			$ids = explode(',', $ids);
+		}
+
+		if (!is_array($ids))
+		{
+			return [];
+		}
+
+		return static::toTaskIds($ids, $this->getMaxGroupSize());
+	}
+
+	/**
+	 * @param mixed[] $ids
+	 * @return int[]
+	 */
+	private static function toTaskIds(array $ids, int $limit): array
+	{
+		$prepared = [];
+		foreach ($ids as $id)
+		{
+			if ((is_string($id) || is_int($id)) && (int)$id > 0)
+			{
+				$prepared[] = (int)$id;
+			}
+		}
+
+		return array_slice(array_values(array_unique($prepared)), 0, $limit);
+	}
+
+	/** The largest page the grid of this list offers: the ceiling of a group it can be limited to. */
+	private function getMaxGroupSize(): int
+	{
+		return max(array_map(static fn(array $size): int => (int)$size['VALUE'], $this->getPageSizes()));
 	}
 
 	private function checkModules(): void
@@ -251,12 +509,40 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 		$this->arResult['filterId'] = static::FILTER_ID;
 		$this->arResult['navigationId'] = static::NAVIGATION_ID;
 		$this->arResult['gridColumns'] = $this->getGridColumns();
-		$this->arResult['pageNavigation'] = $this->getPageNavigation();
+		$this->arResult['pageNavigation'] = $this->getListPageNavigation();
 		$this->arResult['pageSizes'] = $this->getPageSizes();
+		$this->arResult['maxGroupSize'] = $this->getMaxGroupSize();
+	}
+
+	/**
+	 * What the surface has to know about the offer of the similar tasks: whether the portal serves the
+	 * feature at all, and whether this person has anything to bring back. The second one draws the entry
+	 * point of the return - somebody who has silenced no type of task has nothing to return and is shown
+	 * no way to.
+	 *
+	 * The flag is asked first so that a portal the feature is off on pays no read for it. Neither answer
+	 * stands for the gate of the server: every action of the feature asks the flag itself.
+	 */
+	private function fillSuggestionVisibility(): void
+	{
+		$isFeatureEnabled = SimilarTasksSuggestionFeature::isEnabled();
+
+		$this->arResult['viewData']['isSuggestionFeatureEnabled'] = $isFeatureEnabled;
+		$this->arResult['viewData']['hasDisabledSuggestionTypes'] =
+			$isFeatureEnabled
+			&& (new SuggestionPreferenceService())->hasDisabledTypes($this->getCurrentUserId())
+		;
 	}
 
 	private function fillCounters(): void
 	{
+		// the surface of a group counts the group it shows; that count is known from the rows themselves
+		// and is filled in once they are read (`fillGridData`)
+		if ($this->isGroupSurface())
+		{
+			return;
+		}
+
 		$userId = $this->getCurrentUserId();
 		$userCounters = new \Bitrix\Bizproc\Workflow\WorkflowUserCounters($userId);
 		$userCounters->sync();
@@ -362,6 +648,28 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 		];
 	}
 
+	/**
+	 * The navigation of the list as it is drawn. The surface of a group shows the whole group on one page:
+	 * the page size of the grid belongs to the person and is shared with the section of the portal, so a
+	 * group larger than it would be marked and answered by that page alone - and a group action would then
+	 * reach a part of what the person applied it to. The group is already no larger than
+	 * `getMaxGroupSize()`.
+	 *
+	 * The page of a group is wider than the one the person keeps, so it is given to the drawing of the
+	 * list and to nothing else: what answers a push asks for the rows it was named, not for a page.
+	 */
+	private function getListPageNavigation(): \Bitrix\Main\UI\PageNavigation
+	{
+		$pageNavigation = $this->getPageNavigation();
+
+		if ($this->isGroupSurface())
+		{
+			$pageNavigation->setPageSize(max(count($this->filterWorkflowIds), 1));
+		}
+
+		return $pageNavigation;
+	}
+
 	private function getPageNavigation(): \Bitrix\Main\UI\PageNavigation
 	{
 		$navParams = $this->gridOptions->GetNavParams();
@@ -399,7 +707,7 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 		$workflowViews = [];
 		if ($workflowsResponse->isSuccess())
 		{
-			$workflowViews = $this->getWorkflowsViewData($workflowsResponse);
+			$workflowViews = $this->getWorkflowsViewData($workflowsResponse, $this->rowTaskIds);
 			$pageNav->setRecordCount($pageNav->getOffset() + $workflowsResponse->getTotalCount());
 		}
 		else
@@ -407,9 +715,39 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 			$this->addErrors($workflowsResponse->getErrors());
 		}
 
+		$this->arResult['viewData']['preselectAll'] = $this->preselectAll;
+		// the surface of a group answers the pass that opened it instead of walking the group itself
+		$this->arResult['viewData']['returnsSelection'] = $this->isGroupSurface();
 		$this->arResult['viewData']['userId'] = $this->getCurrentUserId();
 		$this->arResult['viewData']['targetUserId'] = $this->getTargetUserId();
 		$this->arResult['viewData']['workflows'] = $workflowViews;
+		$this->arResult['viewData']['approvalRulesEnabled'] = $this->isApprovalRulesEditorAvailable();
+
+		if ($this->isGroupSurface())
+		{
+			$this->arResult['counters'] = static::countRowCounters($workflowViews);
+		}
+	}
+
+	/**
+	 * The counters of the rows shown: how many processes of them wait for the person to do something, and
+	 * how many comments they carry unread. A surface of a group counts itself this way - what waits for
+	 * the person elsewhere is not what such a list is about.
+	 *
+	 * @param array $workflowViews Rows as the grid gets them (`WorkflowUserGridView`).
+	 */
+	private static function countRowCounters(array $workflowViews): array
+	{
+		$taskCount = 0;
+		$commentCount = 0;
+
+		foreach ($workflowViews as $view)
+		{
+			$taskCount += ((int)($view['taskCnt'] ?? 0) > 0) ? 1 : 0;
+			$commentCount += (int)($view['commentCnt'] ?? 0);
+		}
+
+		return ['task' => $taskCount, 'comment' => $commentCount];
 	}
 
 	private function setSortingToRequest(WorkflowStateToGet $workflowsRequest): void
@@ -441,6 +779,17 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 	private function setFilterToRequest(WorkflowStateToGet $workflowsRequest): void
 	{
 		$workflowsRequest->setFilterUserId($this->getTargetUserId());
+
+		// a list opened for a group shows that group whole, and the filter of the section is not applied
+		// to it: this surface draws no filter panel, so a filter left on there could neither be seen nor
+		// taken off, and the group would be decided on in part
+		if ($this->isGroupSurface())
+		{
+			$workflowsRequest->setFilterWorkflowIds($this->filterWorkflowIds);
+
+			return;
+		}
+
 		$userFilter = $this->filterOptions->getFilter($this->getFilterFields());
 		if (empty($userFilter) && $this->filterOptions->getCurrentFilterId() === 'default_filter')
 		{
@@ -484,7 +833,10 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 		];
 	}
 
-	private function getWorkflowsViewData(GetListResponse $workflows): array
+	/**
+	 * @param int[] $rowTaskIds The tasks the rows stand for; a row naming none of them is left as it was.
+	 */
+	private function getWorkflowsViewData(GetListResponse $workflows, array $rowTaskIds = []): array
 	{
 		$workflowViews = [];
 		$userId = $this->getTargetUserId();
@@ -496,20 +848,204 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 		);
 		$usedColumns = $this->gridOptions->getUsedColumns($defaultColumns);
 
-		foreach ($workflows->getWorkflowStatesCollection() as $workflowState)
+		$workflowStates = $workflows->getWorkflowStatesCollection();
+
+		// the badges of the page are counted whole and before the first row asks for one: a row counting
+		// by itself asks the base about the discussion of its process, and the page would pay that per row.
+		// the badge stands in the column of the date of change, so a page drawn without that column reads
+		// nothing of what would be counted here
+		if (in_array('MODIFIED', $usedColumns, true))
+		{
+			(new WorkflowCommentService())->primeUnreadCounters($workflowStates->getIdList(), $userId);
+		}
+		$autoApprovedWorkflows = $this->isAutoApprovalAvailable()
+			? $this->readAutoApprovedWorkflows($workflowStates)
+			: []
+		;
+
+		foreach ($workflowStates as $workflowState)
 		{
 			$workflowId = $workflowState->getId();
 
-			$workflowView = new \Bitrix\Bizproc\UI\WorkflowUserGridView($workflowState, $userId);
+			$workflowView = new \Bitrix\Bizproc\UI\WorkflowUserGridView(
+				$workflowState,
+				$userId,
+				isset($autoApprovedWorkflows[$workflowId]),
+			);
 			$workflowView
 				->setUsedColumns(array_intersect($usedColumns, $allColumns))
 				->setModified($workflows->getUserModified($workflowId))
+				->putRunningTaskFirst($rowTaskIds)
 			;
 
 			$workflowViews[] = $workflowView->toArray();
 		}
 
 		return $workflowViews;
+	}
+
+	/**
+	 * Whether the rows of this page may carry the mark of automatic approval. The answer comes from the
+	 * chain of rule sets of the employee - the same source the automatic run of a task selects by - so a
+	 * set the run would pass by gives no mark. Counted once for a shown list, so no row of it pays for
+	 * the answer.
+	 *
+	 * A list opened for somebody else never carries the mark: the tasks shown there are decided by the
+	 * rules of that person, and the reader of the list is not asked about them.
+	 */
+	private function isAutoApprovalAvailable(): bool
+	{
+		return $this->isAutoApprovalAvailable ??= $this->readAutoApprovalAvailability();
+	}
+
+	private function readAutoApprovalAvailability(): bool
+	{
+		$targetUserId = $this->getTargetUserId();
+		if ($targetUserId !== $this->getCurrentUserId())
+		{
+			return false;
+		}
+
+		return $this->getRuleChainProvider()->hasChain($targetUserId);
+	}
+
+	/**
+	 * The processes of the page whose type of document the chain of the employee has a rule for: a set
+	 * of rules of another type alone takes no task of them, and the mark must not promise otherwise. The
+	 * type is the one of the template of the process, read for the whole page by one query, and the
+	 * chain is read once and answers each type once {@see RuleChainCoverage}.
+	 *
+	 * @param iterable<\Bitrix\Bizproc\Workflow\WorkflowState> $workflowStates
+	 * @return array<string, true> by the id of the process
+	 */
+	private function readAutoApprovedWorkflows(iterable $workflowStates): array
+	{
+		$templateIds = [];
+		foreach ($workflowStates as $workflowState)
+		{
+			$templateId = (int)$workflowState->getWorkflowTemplateId();
+			if ($templateId > 0)
+			{
+				$templateIds[$templateId] = $templateId;
+			}
+		}
+
+		if (!$templateIds)
+		{
+			return [];
+		}
+
+		$documentTypes = [];
+		$rows = WorkflowTemplateTable::getList([
+			'select' => ['ID', 'MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'],
+			'filter' => ['@ID' => array_values($templateIds)],
+		]);
+		while ($row = $rows->fetch())
+		{
+			$documentTypes[(int)$row['ID']] = new DocumentComplexType(
+				(string)$row['MODULE_ID'],
+				(string)$row['ENTITY'],
+				(string)$row['DOCUMENT_TYPE'],
+			);
+		}
+
+		$coverage = new RuleChainCoverage($this->getRuleChainProvider()->getChain($this->getTargetUserId()));
+
+		$covered = [];
+		foreach ($workflowStates as $workflowState)
+		{
+			$documentType = $documentTypes[(int)$workflowState->getWorkflowTemplateId()] ?? null;
+			if ($documentType !== null && $coverage->covers($documentType))
+			{
+				$covered[$workflowState->getId()] = true;
+			}
+		}
+
+		return $covered;
+	}
+
+	private function getRuleChainProvider(): RuleChainProvider
+	{
+		return $this->ruleChain ??= new RuleChainProvider();
+	}
+
+	/**
+	 * Whether this list offers the way into the editor of the rules of automatic approval. The question
+	 * is the feature itself and not the applicability of the mark: an employee with no rules yet has no
+	 * applicable set, and it is exactly that person who needs the editor first. The personal switch is
+	 * not asked about either - an employee who turned the automation off would otherwise have no way of
+	 * turning it back on.
+	 *
+	 * A list opened for somebody else offers nothing: it settles the rules of that person, and the
+	 * reader of the list is not asked about them.
+	 */
+	private function isApprovalRulesEditorAvailable(): bool
+	{
+		return (new AvailabilityService())->isEnabledForPortal()
+			&& $this->getTargetUserId() === $this->getCurrentUserId()
+		;
+	}
+
+	/**
+	 * The document types the editor offers to write rules for: the types of the templates of the portal,
+	 * the only place an approval task ever comes from. A type is signed here - the editor sends it back
+	 * to the server, and the server accepts no unsigned one.
+	 *
+	 * The types of the whole portal are read, so every one of them is asked about the employee: the list
+	 * is the names of the entities of other modules, and the signature it hands out opens the fields of
+	 * the type to whoever holds it. A type the employee may not be shown is left out here and refused
+	 * again where the signature comes back {@see \Bitrix\Bizproc\Controller\ApprovalRules}.
+	 *
+	 * A type whose module names it in no way is left out too: the employee picks by the name, and a
+	 * nameless line of a list is nothing to pick.
+	 *
+	 * The ceiling of the list counts the types that were offered and not the rows that were read: types
+	 * the employee may not be shown must not push out the ones they may. The rows come in a fixed order,
+	 * so a portal over the ceiling offers the same types every time.
+	 *
+	 * @return array<int, array{id: string, name: string}>
+	 */
+	private function readApprovalDocumentTypes(): array
+	{
+		$rows = WorkflowTemplateTable::getList([
+			'select' => ['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'],
+			'filter' => ['=ACTIVE' => 'Y'],
+			'group' => ['MODULE_ID', 'ENTITY', 'DOCUMENT_TYPE'],
+			'order' => ['MODULE_ID' => 'ASC', 'ENTITY' => 'ASC', 'DOCUMENT_TYPE' => 'ASC'],
+		])->fetchAll();
+
+		$documentService = \CBPRuntime::getRuntime(true)->getDocumentService();
+		$access = new RuleSetAccessService($this->getCurrentUserId());
+
+		$types = [];
+		foreach ($rows as $row)
+		{
+			$documentType = [(string)$row['MODULE_ID'], (string)$row['ENTITY'], (string)$row['DOCUMENT_TYPE']];
+			if (!$access->canOperateDocumentType($documentType))
+			{
+				continue;
+			}
+
+			$name = trim((string)$documentService->getDocumentTypeCaption($documentType));
+			if ($name === '')
+			{
+				continue;
+			}
+
+			$types[] = [
+				'id' => \CBPDocument::signDocumentType($documentType),
+				'name' => $name,
+			];
+
+			if (count($types) >= static::MAX_APPROVAL_DOCUMENT_TYPES)
+			{
+				break;
+			}
+		}
+
+		usort($types, static fn(array $one, array $other): int => $one['name'] <=> $other['name']);
+
+		return $types;
 	}
 
 	private function fillGridActions(): void
@@ -519,22 +1055,41 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 		$delegateToContainerId = 'action-user-control-container';
 		$this->arResult['viewData']['actionPanelUserWrapperId'] = $delegateToContainerId;
 
-		$actions = [
-			'set_status_' . CBPTaskUserStatus::Yes => Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_SET_STATUS_YES'),
-			'set_status_' . CBPTaskUserStatus::No => Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_SET_STATUS_NO'),
-			'set_status_' . CBPTaskUserStatus::Ok => Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_SET_STATUS_OK'),
-		];
+		$isOwnTasksList = $this->getTargetUserId() === $this->getCurrentUserId();
+
+		// the own list performs with one action: the pass does all the status "ok" did and more, so the two
+		// would read as the same item. It leads the list, and the browser fits the items to the checked rows
+		$actions = [];
+		if ($isOwnTasksList)
+		{
+			$actions[static::ACTION_PERFORM_GROUP] = Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_SET_STATUS_OK');
+		}
+
+		$actions['set_status_' . CBPTaskUserStatus::Yes] =
+			Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_SET_STATUS_YES')
+		;
+		$actions['set_status_' . CBPTaskUserStatus::No] =
+			Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_SET_STATUS_NO')
+		;
+		if (!$isOwnTasksList)
+		{
+			$actions['set_status_' . CBPTaskUserStatus::Ok] =
+				Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_SET_STATUS_OK')
+			;
+		}
+
 		if (\Bitrix\Main\Loader::includeModule('intranet'))
 		{
 			$actions['delegate_to'] = Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_DELEGATE');
 		}
 
-		$isOwnTasksList = $this->getTargetUserId() === $this->getCurrentUserId();
-		if ($isOwnTasksList)
+		// the panel of the grid selects the first item of the dropdown and knows no other way to be told
+		// what is chosen - so the action the list was opened with leads the list. The list of a group is
+		// one step of that action: another one, performed here, would happen past the pass waiting for it
+		if ($this->groupAction !== '' && isset($actions[$this->groupAction]))
 		{
-			$actions[static::ACTION_PERFORM_GROUP] =
-				Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_PERFORM_GROUP')
-			;
+			$chosenAction = [$this->groupAction => $actions[$this->groupAction]];
+			$actions = $this->isGroupSurface() ? $chosenAction : $chosenAction + $actions;
 		}
 
 		$setStatusButtonItems = [];
@@ -570,20 +1125,7 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 			],
 		];
 
-		if ($isOwnTasksList)
-		{
-			$decisionContainerId = 'action-decision-control-container';
-			$this->arResult['viewData']['actionPanelDecisionWrapperId'] = $decisionContainerId;
-
-			// the client knows the decisions of a homogeneous selection, so it fills the container itself
-			$panelItems[] = [
-				'TYPE' => \Bitrix\Main\Grid\Panel\Types::CUSTOM,
-				'NAME' => static::GRID_ID . '_' . static::ACTION_PERFORM_GROUP,
-				'VALUE' => "<div id = \"{$decisionContainerId}\"></div>",
-			];
-		}
-
-		$panelItems[] = $snippet->getApplyButton([
+		$applyButton = $snippet->getApplyButton([
 			'ONCHANGE' => [
 				[
 					'ACTION' => \Bitrix\Main\Grid\Panel\Actions::CALLBACK,
@@ -595,6 +1137,14 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 				],
 			],
 		]);
+
+		// the list of a group acts on the marked rows of the group, and the button says so
+		if ($this->isGroupSurface())
+		{
+			$applyButton['TEXT'] = Loc::getMessage('BIZPROC_USER_PROCESSES_ACTION_APPLY_SELECTED');
+		}
+
+		$panelItems[] = $applyButton;
 
 		$this->arResult['gridActions'] = [
 			'GROUPS' => [
@@ -620,6 +1170,13 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 
 	private function addToolbar(): void
 	{
+		if ($this->isGroupSurface())
+		{
+			return;
+		}
+
+		$this->syncFilterPresets();
+
 		$filterParams = [
 			'FILTER_ID' => static::FILTER_ID,
 			'GRID_ID' => static::GRID_ID,
@@ -632,6 +1189,9 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 
 		\Bitrix\UI\Toolbar\Facade\Toolbar::addFilter($filterParams);
 		\Bitrix\UI\Toolbar\Facade\Toolbar::addFavoriteStar();
+
+		$this->addConsultationButton();
+		$this->addApprovalRulesButton();
 
 		$listInfo = $this->getListInfo();
 		if (is_array($listInfo))
@@ -656,6 +1216,59 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 				\Bitrix\UI\Toolbar\ButtonLocation::AFTER_TITLE,
 			);
 		}
+	}
+
+	/**
+	 * The button of the partner consultation form. It is added before the rules of automatic approval, so it
+	 * stands to the left of them. Shown only while the rollout flag is on.
+	 */
+	private function addConsultationButton(): void
+	{
+		if (!ConsultationFormFeature::isEnabled())
+		{
+			return;
+		}
+
+		$serviceLocator = ServiceLocator::getInstance();
+		$config = $serviceLocator
+			->get(ConsultationFormConfigProvider::class)
+			->getConfig(ConsultationSource::UserProcesses)
+		;
+
+		\Bitrix\UI\Toolbar\Facade\Toolbar::addButton(
+			$serviceLocator->get(ConsultationButtonFactory::class)->create($config),
+			\Bitrix\UI\Toolbar\ButtonLocation::RIGHT,
+		);
+	}
+
+	/**
+	 * The way into the editor of the rules of automatic approval. The toolbar draws it with the page:
+	 * the container of the right-hand buttons belongs to the toolbar and is rendered only for a page
+	 * that declared one, so a button put there by the list afterwards would have nowhere to stand.
+	 */
+	private function addApprovalRulesButton(): void
+	{
+		if (!$this->isApprovalRulesEditorAvailable())
+		{
+			return;
+		}
+
+		$button = new \Bitrix\UI\Buttons\Button([
+			'text' => Loc::getMessage('BIZPROC_USER_PROCESSES_BUTTON_APPROVAL_RULES'),
+			'color' => \Bitrix\UI\Buttons\Color::LIGHT_BORDER,
+			'icon' => \Bitrix\UI\Buttons\Icon::SETTING,
+			'dataset' => [
+				'testid' => 'bizproc-user-processes-approval-rules',
+			],
+			'click' => new \Bitrix\UI\Buttons\JsCode(
+				'BX.Bizproc.Component.UserProcesses.Instance.openApprovalRules();'
+			),
+		]);
+
+		\Bitrix\UI\Toolbar\Facade\Toolbar::addButton(
+			$button,
+			\Bitrix\UI\Toolbar\ButtonLocation::RIGHT,
+		);
 	}
 
 	private function getListInfo(): ?array
@@ -782,6 +1395,37 @@ class BizprocUserProcesses extends CBitrixComponent implements Errorable, Contro
 				],
 			],
 		];
+	}
+
+	private function syncFilterPresets(): void
+	{
+		$userId = $this->getCurrentUserId();
+		if ($userId <= 0)
+		{
+			return;
+		}
+
+		$presets = $this->getFilterPresets();
+		$presetHash = md5(serialize($presets));
+
+		$options = \CUserOptions::GetOption(static::FILTER_OPTIONS_CATEGORY, static::FILTER_ID, [], $userId);
+		if (!is_array($options))
+		{
+			$options = [];
+		}
+
+		if (($options[static::PRESET_HASH_OPTION] ?? null) === $presetHash)
+		{
+			return;
+		}
+
+		$options[static::PRESET_HASH_OPTION] = $presetHash;
+		$options['update_default_presets'] = true;
+		\CUserOptions::SetOption(static::FILTER_OPTIONS_CATEGORY, static::FILTER_ID, $options, false, $userId);
+
+		(new \Bitrix\Main\UI\Filter\Options(static::FILTER_ID, $presets))->save();
+
+		$this->filterOptions = new \Bitrix\Main\UI\Filter\Options(static::FILTER_ID);
 	}
 
 	private function getFilterPresets(): array

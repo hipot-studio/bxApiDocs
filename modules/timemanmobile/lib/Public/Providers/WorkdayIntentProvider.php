@@ -37,7 +37,7 @@ class WorkdayIntentProvider
 	private const INTENT_WEEKEND = 'WEEKEND';
 	private const ABSENCE_INTENT_IDS = ['LEAVEUNPAYED', 'VACATION', 'LEAVESICK'];
 
-	private ?int $userId;
+	private int $userId;
 	private ServiceLocator $locator;
 	private ?RecordIntentProvider $recordIntentProvider = null;
 	private ?ShiftCollection $nearestShiftCollection = null;
@@ -46,7 +46,7 @@ class WorkdayIntentProvider
 
 	public function __construct()
 	{
-		$this->userId = CurrentUser::get()->getId();
+		$this->userId = (int)CurrentUser::get()->getId();
 		$this->locator = ServiceLocator::getInstance();
 	}
 
@@ -445,8 +445,7 @@ class WorkdayIntentProvider
 				]);
 			},
 		);
-		/** @var Schedule|null $schedule */
-		$schedule = $shiftCollection->getIterator()->current()?->schedule;
+		$schedule = $this->getFirstShiftSchedule($shiftCollection);
 
 		// No schedule on the first shift: fall back to a synthetic flextime shift, same as the
 		// non-shifted / non-fixed (free schedule) branches below.
@@ -487,23 +486,30 @@ class WorkdayIntentProvider
 			throw $this->nearestShiftReadError;
 		}
 
-		if ($this->nearestShiftCollection === null)
+		if ($this->nearestShiftCollection !== null)
 		{
-			try
-			{
-				$this->nearestShiftCollection =
-					$this->locator->get(RecordProvider::class)->getNearestShifts($this->userId)
-				;
-			}
-			catch (\Throwable $error)
-			{
-				$this->nearestShiftReadError = $error;
-
-				throw $error;
-			}
+			return $this->nearestShiftCollection;
 		}
 
-		return $this->nearestShiftCollection;
+		try
+		{
+			$shiftCollection = $this->locator->get(RecordProvider::class)->getNearestShifts($this->userId);
+		}
+		catch (\Throwable $error)
+		{
+			$this->nearestShiftReadError = $error;
+
+			throw $error;
+		}
+
+		return $this->nearestShiftCollection = $shiftCollection;
+	}
+
+	private function getFirstShiftSchedule(ShiftCollection $shiftCollection): ?Schedule
+	{
+		$shift = $shiftCollection->find(static fn(): bool => true);
+
+		return $shift instanceof Shift ? $shift->schedule : null;
 	}
 
 	/**
@@ -613,8 +619,7 @@ class WorkdayIntentProvider
 			return !empty($schedules);
 		}
 
-		/** @var ?Schedule $schedule */
-		$schedule = $shiftCollection->getIterator()->current()?->schedule;
+		$schedule = $this->getFirstShiftSchedule($shiftCollection);
 		if ($schedule === null || (!$schedule->isFixed() && !$schedule->isShifted()))
 		{
 			return false;
@@ -637,7 +642,7 @@ class WorkdayIntentProvider
 	private function hasShiftStartingOnCurrentUserDay(ShiftCollection $shiftCollection): bool
 	{
 		$timeHelper = TimeHelper::getInstance();
-		$timeZone = $timeHelper->getUserDateTimeZone((int)$this->userId);
+		$timeZone = $timeHelper->getUserDateTimeZone($this->userId);
 		$userDay = $timeHelper->getUserDateTimeNow($this->userId)->format('Y-m-d');
 
 		$shiftOnDay = $shiftCollection->find(
@@ -668,7 +673,7 @@ class WorkdayIntentProvider
 	 */
 	private function buildFlextimeShift(): ShiftDto
 	{
-		$timeZone = TimeHelper::getInstance()->getUserDateTimeZone((int)$this->userId);
+		$timeZone = TimeHelper::getInstance()->getUserDateTimeZone($this->userId);
 		$dayStart = (new \DateTime('now', $timeZone))->setTime(0, 0);
 		$dayEnd = (clone $dayStart)->add(new \DateInterval('P1D'));
 

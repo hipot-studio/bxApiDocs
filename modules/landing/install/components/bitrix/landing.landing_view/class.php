@@ -10,11 +10,13 @@ use Bitrix\Landing\AI\SiteBuilder\Tailwind\TailwindRuntimeEligibilityService;
 use Bitrix\Landing\Folder;
 use Bitrix\Landing\Integration\AiAssistant\Contract\AiSiteChatBindingContract;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiPromptHandoffService;
+use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteEditOrigin;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteBindingService;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteChatAvailabilityService;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteChatContextService;
 use Bitrix\Landing\Integration\AiAssistant\WidgetDataProvider;
 use Bitrix\Landing\Manager;
+use Bitrix\Landing\Internals\SiteTable;
 use Bitrix\Landing\Markup\Editor\RetouchEditor;
 use Bitrix\Landing\Markup\Intake;
 use Bitrix\Landing\Markup\Manifest;
@@ -385,50 +387,10 @@ class LandingViewComponent extends LandingBaseComponent
 				subSection: 'from_editor',
 				element: 'manual',
 			);
-			if ($landing->publication(null, $metrikaParams))
+			if (SiteTable::withDeferredDomainActivation(function () use ($landing, &$publicIds, $metrikaParams) {
+				return $this->publishPageAndAreas($landing, $publicIds, $metrikaParams);
+			}))
 			{
-				$publicIds[$id] = true;
-				// current landing is not area
-				$areas = $landing->getAreas();
-				if (!in_array($id, $areas))
-				{
-					foreach ($areas as $aId)
-					{
-						if (isset($publicIds[$aId]))
-						{
-							continue;
-						}
-						$landingArea = Landing::createInstance($aId, [
-							'skip_blocks' => true
-						]);
-						$meta = $landingArea->getMeta();
-						if ($meta['ACTIVE'] != 'Y')
-						{
-							$meta['PUBLIC'] = 'N';
-						}
-						if ($meta['PUBLIC'] == 'Y')
-						{
-							$publicIds[$aId] = true;
-							continue;
-						}
-						if (
-							$landingArea->exist() &&
-							$landingArea->publication()
-						)
-						{
-							$publicIds[$aId] = true;
-						}
-						else
-						{
-							$error = $landingArea->getError()->getFirstError();
-							$this->addError(
-								$error->getCode(),
-								$error->getMessage()
-							);
-							return false;
-						}
-					}
-				}
 				if ($disabledRedirect)
 				{
 					return $publicIds[$id];
@@ -453,13 +415,7 @@ class LandingViewComponent extends LandingBaseComponent
 					return true;
 				}
 			}
-			else
-			{
-				$this->setErrors(
-					$landing->getError()->getErrors()
-				 );
-				return false;
-			}
+			return false;
 		}
 
 		$this->setErrors(
@@ -468,6 +424,61 @@ class LandingViewComponent extends LandingBaseComponent
 
 		$publicIds[$id] = false;
 		return $publicIds[$id];
+	}
+
+	private function publishPageAndAreas(Landing $landing, array &$publicIds, Metrika\FieldsDto $metrikaParams): bool
+	{
+		if (!$landing->publication(null, $metrikaParams))
+		{
+			$this->setErrors($landing->getError()->getErrors());
+			return false;
+		}
+
+		$id = $landing->getId();
+		$publicIds[$id] = true;
+		// current landing is not area
+		$areas = $landing->getAreas();
+		if (!in_array($id, $areas))
+		{
+			foreach ($areas as $aId)
+			{
+				if (isset($publicIds[$aId]))
+				{
+					continue;
+				}
+				$landingArea = Landing::createInstance($aId, [
+					'skip_blocks' => true
+				]);
+				$meta = $landingArea->getMeta();
+				if ($meta['ACTIVE'] != 'Y')
+				{
+					$meta['PUBLIC'] = 'N';
+				}
+				if ($meta['PUBLIC'] == 'Y')
+				{
+					$publicIds[$aId] = true;
+					continue;
+				}
+				if (
+					$landingArea->exist() &&
+					$landingArea->publication()
+				)
+				{
+					$publicIds[$aId] = true;
+				}
+				else
+				{
+					$error = $landingArea->getError()->getFirstError();
+					$this->addError(
+						$error->getCode(),
+						$error->getMessage()
+					);
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -493,32 +504,13 @@ class LandingViewComponent extends LandingBaseComponent
 
 		if ($landing->exist())
 		{
-			$pages = $this->getLandings(array(
-				'filter' => array(
-					'SITE_ID' => $landing->getSiteId(),
-					[
-						'LOGIC' => 'OR',
-						['FOLDER_ID' => null],
-						['!FOLDER_ID' => Folder::getFolderIdsForSite($landing->getSiteId(), ['=DELETED' => 'Y']) ?: [-1]]
-					]
-				)
-			));
-			foreach ($pages as $page)
+			$siteId = $landing->getSiteId();
+			if (!SiteTable::withDeferredDomainActivation(fn () => $this->publishSitePages($siteId)))
 			{
-				if ($page['ACTIVE'] != 'Y')
-				{
-					$page['PUBLIC'] = 'N';
-				}
-				if ($page['PUBLIC'] == 'Y')
-				{
-					continue;
-				}
-				if (!$this->actionPublication($page['ID'], true))
-				{
-					return false;
-				}
+				return false;
 			}
-			if ($this->isNeedFirstPreparePopup($landing->getSiteId()))
+
+			if ($this->isNeedFirstPreparePopup($siteId))
 			{
 				$this->addError(
 					'SITE_IS_NOW_CREATING'
@@ -544,6 +536,62 @@ class LandingViewComponent extends LandingBaseComponent
 		);
 
 		return false;
+	}
+
+	private function publishSitePages(int $siteId): bool
+	{
+		$pages = $this->getLandings(array(
+			'filter' => array(
+				'SITE_ID' => $siteId,
+				[
+					'LOGIC' => 'OR',
+					['FOLDER_ID' => null],
+					['!FOLDER_ID' => Folder::getFolderIdsForSite($siteId, ['=DELETED' => 'Y']) ?: [-1]]
+				]
+			)
+		));
+		foreach ($pages as $page)
+		{
+			if ($page['ACTIVE'] != 'Y')
+			{
+				$page['PUBLIC'] = 'N';
+			}
+			if ($page['PUBLIC'] == 'Y')
+			{
+				continue;
+			}
+			if (!$this->actionPublication($page['ID'], true))
+			{
+				return false;
+			}
+		}
+
+		$inactiveSite = Site::getList([
+			'select' => ['ID'],
+			'filter' => ['=ID' => $siteId, '=ACTIVE' => 'N'],
+		])->fetch();
+		if ($inactiveSite)
+		{
+			// Site publication can update folders before checking the site's publication right.
+			if (Rights::isOn() && !Rights::hasAccessForSite($siteId, Rights::ACCESS_TYPES['public']))
+			{
+				$this->addError('LANDING_ERROR_ACCESS_DENIED');
+				return false;
+			}
+
+			$metrikaParams = new Metrika\FieldsDto(
+				subSection: 'from_editor',
+				element: 'manual',
+			);
+			$result = Site::publication($siteId, true, $metrikaParams);
+			if (!$result->isSuccess())
+			{
+				$this->setErrors($result->getErrors());
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -757,12 +805,13 @@ class LandingViewComponent extends LandingBaseComponent
 				$options['blockControlsEnabled'] = !Copilot\Manager::isAiSitesEnabled() || !$isAiSiteCreated;
 				$options['markupPage'] = $this->isMarkupPageLanding((int)$landing->getId());
 				$options['markupEditor'] = $this->getMarkupEditorOption((int)$landing->getId());
-				// the selected element change is a legacy tool: a legacy page of the selected legacy generation only
+				// the selected element change is a legacy tool: a legacy page of the selected legacy generation only,
+				// and only while the editor chat itself is available to the user
 				$options['aiSiteSelectedElementEditEnabled'] =
-					Copilot\Manager::isAiSiteSelectedElementEditEnabled()
-					&& $isAiSiteCreated
+					$isAiSiteCreated
 					&& !$options['markupPage']
 					&& Copilot\Manager::isAiSitesLegacyEnabled()
+					&& $this->isAiSiteProductAvailable()
 				;
 				$options['tailwindRuntimeEnabled'] = (new TailwindRuntimeEligibilityService())->isLandingSupported((int)$landing->getId());
 				$options['specialType'] = $this->arResult['SPECIAL_TYPE'];
@@ -1291,12 +1340,14 @@ class LandingViewComponent extends LandingBaseComponent
 			return;
 		}
 
-		$bindingId = $this->getAiSiteBindingService()->getOrCreateForSite($userId, $siteId);
+		$bindings = $this->getAiSiteBindingService();
+		$bindingId = $bindings->getOrCreateForSite($userId, $siteId);
 		$this->arResult['AI_SITE_BINDING_ID'] = $bindingId;
 		// The chat follows the work accepted on the binding, not the page and not the selected
 		// generation; a binding of a site without such a work keeps the bare key.
-		$this->arResult['AI_SITE_TRIGGER_ENTITY_ID'] = $this->getAiSiteBindingService()
-			->getAcceptedWorkChatEntityId($bindingId, $userId)
+		$this->arResult['AI_SITE_TRIGGER_ENTITY_ID'] = $bindings->isAgentBinding($bindingId, $userId)
+			? $bindingId . ':editor'
+			: $bindings->getAcceptedWorkChatEntityId($bindingId, $userId)
 		;
 		$this->arResult['AI_SITE_TRIGGER_CONTEXT'] = $this->getAiSiteChatContextService()->getEditorContext(
 			$bindingId,
@@ -1565,13 +1616,38 @@ class LandingViewComponent extends LandingBaseComponent
 
 		$token = $this->request(AiPromptHandoffService::URL_PARAM);
 		$token = is_string($token) ? trim($token) : '';
+		$userId = $this->getCurrentUserId();
+		$proof = $this->request(AiSiteEditOrigin::URL_PARAM);
+		if (
+			($this->arResult['AI_SITE_TRIGGER_ENABLED'] ?? false) === true
+			&& is_string($proof)
+			&& $proof !== ''
+			&& hash_equals(AiSiteEditOrigin::sign($userId, $siteId), $proof)
+		)
+		{
+			$this->selectAgentEditorChat($userId, $siteId);
+		}
 		if ($token === '')
 		{
+			$createdProof = $this->request(AiSiteEditOrigin::CREATED_EDITOR_URL_PARAM);
+			$bindingId = (int)($this->arResult['AI_SITE_BINDING_ID'] ?? 0);
+			if (
+				($this->arResult['AI_SITE_TRIGGER_ENABLED'] ?? false) === true
+				&& is_string($createdProof)
+				&& hash_equals(AiSiteEditOrigin::signCreatedEditor($userId, $siteId, $bindingId), $createdProof)
+			)
+			{
+				$this->arResult['AI_SITE_TRIGGER_ENTITY_ID'] = $this->getAiSiteBindingService()
+					->getAcceptedWorkChatEntityId($bindingId, $userId)
+				;
+
+				return;
+			}
+
 			return;
 		}
 
 		$this->arResult['AI_SITE_HANDOFF_URL_PARAM'] = AiPromptHandoffService::URL_PARAM;
-		$userId = $this->getCurrentUserId();
 		$handoffService = $this->getAiPromptHandoffService();
 		if (($this->arResult['AI_SITE_TRIGGER_ENABLED'] ?? false) !== true)
 		{
@@ -1583,12 +1659,22 @@ class LandingViewComponent extends LandingBaseComponent
 		$handoff = $handoffService->redeem($token, $userId, AiPromptHandoffService::TARGET_EDITOR, $siteId);
 		if ($handoff !== null)
 		{
+			$this->selectAgentEditorChat($userId, $siteId);
 			$this->arResult['AI_SITE_INITIAL_PROMPT'] = mb_substr(
 				trim($handoff['prompt']),
 				0,
 				AiPromptHandoffService::MAX_PROMPT_LENGTH,
 			);
 		}
+	}
+
+	private function selectAgentEditorChat(int $userId, int $siteId): void
+	{
+		$this->arResult['AI_SITE_TRIGGER_ENTITY_ID'] = AiSiteEditOrigin::getAgentChatEntityId(
+			(int)$this->arResult['AI_SITE_BINDING_ID'],
+			$userId,
+			$siteId,
+		);
 	}
 
 	protected function getAiPromptHandoffService(): AiPromptHandoffService

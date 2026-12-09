@@ -13,6 +13,7 @@ use Bitrix\Bizproc\Public\Service\Storage\StorageReferenceGuard;
 use Bitrix\Bizproc\Runtime\ActivitySearcher\Searcher;
 use Bitrix\Bizproc\Workflow\Template\Converter\NodesToTemplate;
 use Bitrix\Bizproc\Workflow\Template\Fragment\Enum\SkipReason;
+use Bitrix\Bizproc\Workflow\Template\Fragment\Stock\StockCopyBinding;
 use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentSetting;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\AgentSettingCollection;
@@ -48,6 +49,12 @@ use Bitrix\Main\Loader;
  * that at the top level only and never descends, so nothing else looks at a nested node - which is why the
  * whole depth of the Children is walked here.
  *
+ * A stock fragment the module ships is prepared with the binding of its copy ({@see StockCopyBinding}), and
+ * rule 2 then trusts the storage of that copy alone: a creator of the top level whose strict per-template code
+ * carries the token issued for this preparation travels, and so does a consumer on any depth addressing such a
+ * creator of the same preparation by its code. The baseline of the recipient is not asked in that mode - the
+ * storage is created by the copy itself and was never published. Rules 1 and 3 do not change.
+ *
  * The barrier is fail-closed by contract - a setting it cannot prove safe is treated as forbidden - so a node
  * whose type is missing, whose settings are unreadable, or which the means above cannot be asked about, is
  * skipped rather than let through. The type of a node is brought to the spelling of the catalog before any of
@@ -67,6 +74,14 @@ final class SettingsBarrier
 	private ?AccessValidationService $accessValidation;
 	private ?Searcher $searcher;
 	private ?ComplexActivityService $complexActivity;
+	private ?StockCopyBinding $stockCopy;
+
+	/**
+	 * The codes of the storage the creators of the copy that passed in the current {@see self::apply()} create.
+	 *
+	 * @var array<string, true>
+	 */
+	private array $copyStorageCodes = [];
 
 	/** The baseline of the recipient, once something has really asked for it. {@see self::storageContext()} */
 	private ?StorageAuthorizationContext $storageContext = null;
@@ -106,6 +121,8 @@ final class SettingsBarrier
 	 *        recipient - and a caller that can assemble the baseline of the recipient hands it in instead of
 	 *        the barrier collecting one of its own. Being late is all the laziness changes: no baseline is a
 	 *        refusal here exactly as it was before, and never a permission by absence.
+	 * @param StockCopyBinding|null $stockCopy the binding of a copy of a stock fragment, handed in by the
+	 *        preparation of a stock fragment only. Left out, a node creating storage never travels.
 	 */
 	public function __construct(
 		?RestrictedSettingRegistry $restrictedSettings = null,
@@ -114,6 +131,7 @@ final class SettingsBarrier
 		StorageAuthorizationContext|\Closure|null $storageContext = null,
 		?Searcher $searcher = null,
 		?ComplexActivityService $complexActivity = null,
+		?StockCopyBinding $stockCopy = null,
 	)
 	{
 		$this->restrictedSettings = $restrictedSettings;
@@ -121,6 +139,7 @@ final class SettingsBarrier
 		$this->accessValidation = $accessValidation;
 		$this->searcher = $searcher;
 		$this->complexActivity = $complexActivity;
+		$this->stockCopy = $stockCopy;
 
 		if ($storageContext instanceof \Closure)
 		{
@@ -144,15 +163,19 @@ final class SettingsBarrier
 	{
 		$kept = [];
 		$skipped = [];
+		$verdicts = $this->judgeCopyCreators($nodes, $targetDocumentType, $userId);
 
-		foreach ($nodes as $node)
+		foreach ($nodes as $index => $node)
 		{
 			if (!is_array($node))
 			{
 				continue;
 			}
 
-			$reason = $this->reasonToSkip($node, $targetDocumentType, $userId);
+			$reason = array_key_exists($index, $verdicts)
+				? $verdicts[$index]
+				: $this->reasonToSkip($node, $targetDocumentType, $userId)
+			;
 			if ($reason === null)
 			{
 				$kept[] = $node;
@@ -171,6 +194,46 @@ final class SettingsBarrier
 			'links' => FragmentGraph::keepLinksBetween($links, $kept),
 			'skipped' => $skipped,
 		];
+	}
+
+	/**
+	 * The first pass of the trusted mode: the creators of the top level are judged before anything else, so
+	 * a consumer is answered by the creators of the copy that really passed, wherever it stands in the order.
+	 *
+	 * @return array<int|string, SkipReason|null> the verdict of every creator of the top level, by its index
+	 */
+	private function judgeCopyCreators(array $nodes, array $documentType, int $userId): array
+	{
+		$this->copyStorageCodes = [];
+		if ($this->stockCopy === null || !Loader::includeModule(self::OWNER_MODULE))
+		{
+			return [];
+		}
+
+		$verdicts = [];
+		foreach ($nodes as $index => $node)
+		{
+			$type = is_array($node)
+				? $this->canonicalTypeOf((string)($node[NodesToTemplate::ELEMENT_TYPE] ?? ''))
+				: null
+			;
+			if ($type === null || !StorageNodeClassifier::isStorageCreator($type))
+			{
+				continue;
+			}
+
+			$verdicts[$index] = $this->reasonToSkip($node, $documentType, $userId);
+			if ($verdicts[$index] === null)
+			{
+				$code = self::storageCodeOf($node[NodesToTemplate::ELEMENT_PROPERTIES] ?? []);
+				if ($code !== null)
+				{
+					$this->copyStorageCodes[$code] = true;
+				}
+			}
+		}
+
+		return $verdicts;
 	}
 
 	/**
@@ -224,7 +287,7 @@ final class SettingsBarrier
 
 		if (
 			!$this->passesRestrictedSettings($type, $properties, $documentType)
-			|| !$this->passesStorageReference($type, $properties)
+			|| !$this->passesStorageReference($type, $properties, $parentType === null)
 			|| !$this->passesValueAccess($type, $properties, $documentType, $userId)
 		)
 		{
@@ -358,12 +421,15 @@ final class SettingsBarrier
 	 * The fingerprint of the node is empty on purpose: it exists to recognise an unchanged node of the
 	 * published template, and a node arriving from the library is part of no published template of the
 	 * recipient.
+	 *
+	 * With the binding of a copy of a stock fragment the storage of that copy is trusted instead
+	 * ({@see self::isCreatorOfTheCopy()}, {@see self::consumesStorageOfTheCopy()}), and nothing else is.
 	 */
-	private function passesStorageReference(string $type, array $properties): bool
+	private function passesStorageReference(string $type, array $properties, bool $isTopLevel): bool
 	{
 		if (StorageNodeClassifier::isStorageCreator($type))
 		{
-			return false;
+			return $isTopLevel && $this->isCreatorOfTheCopy($properties);
 		}
 
 		if (!StorageNodeClassifier::isConsumer($type))
@@ -383,6 +449,11 @@ final class SettingsBarrier
 			return false;
 		}
 
+		if ($this->stockCopy !== null)
+		{
+			return $this->consumesStorageOfTheCopy($settings);
+		}
+
 		return $this->storageGuard()->authorizeReference(
 			new StorageReference(
 				storageCode: StorageNodeClassifier::extractStorageCode($settings),
@@ -392,6 +463,48 @@ final class SettingsBarrier
 			$operationKind,
 			$this->storageContext(),
 		)->allowed;
+	}
+
+	/**
+	 * A creator is the storage of the copy when its code binds the storage to the template strictly - the
+	 * very criterion the publication admits a creator by - and carries the token issued for this preparation.
+	 */
+	private function isCreatorOfTheCopy(array $properties): bool
+	{
+		if ($this->stockCopy === null)
+		{
+			return false;
+		}
+
+		$code = self::storageCodeOf($properties);
+
+		return $code !== null
+			&& StorageReferenceGuard::isStrictTemplateBoundCode($code)
+			&& $this->stockCopy->marks($code)
+		;
+	}
+
+	/**
+	 * A consumer of the trusted mode addresses the storage by the code of a creator of the copy that passed,
+	 * and never by an id: an id bypasses the code, and the runtime prefers it.
+	 */
+	private function consumesStorageOfTheCopy(AgentSettingCollection $settings): bool
+	{
+		if (StorageReferenceGuard::addressesStorageById(StorageNodeClassifier::extractStorageId($settings)))
+		{
+			return false;
+		}
+
+		$code = StorageNodeClassifier::extractStorageCode($settings);
+
+		return $code !== null && isset($this->copyStorageCodes[$code]);
+	}
+
+	private static function storageCodeOf(mixed $properties): ?string
+	{
+		$settings = is_array($properties) ? self::toAgentSettings($properties) : null;
+
+		return $settings === null ? null : StorageNodeClassifier::extractStorageCode($settings);
 	}
 
 	/**

@@ -10,6 +10,7 @@ use Bitrix\Vibecodeconnector\Internal\Integration\HumanResources\DepartmentCodes
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\AudienceCodeSet;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\AccessRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\AvailabilityScheduler;
 
 final class AccessWriter
 {
@@ -108,6 +109,7 @@ final class AccessWriter
 			if ($result->changed)
 			{
 				$this->itemRepository->bumpAppChatSyncRevision($catalogItemId);
+				(new AvailabilityScheduler())->scheduleItem($catalogItemId);
 			}
 			$connection->commitTransaction();
 		}

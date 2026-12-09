@@ -28,20 +28,11 @@ class Document extends Entity\EO_DebuggerSessionDocument
 		]);
 	}
 
-	public function getRealCategoryId()
+	public function getRealCategoryId(): ?int
 	{
-		$runtime = \CBPRuntime::GetRuntime();
-		$runtime->StartRuntime();
-		$documentService = $runtime->GetService('DocumentService');
+		$documentService = \CBPRuntime::GetRuntime(true)->getDocumentService();
 
-		$this->fillSession();
-		$session = $this->getSession();
-
-		return $documentService->getFieldValue(
-			$this->getParameterDocumentId(),
-			'CATEGORY_ID',
-			$session->getParameterDocumentType()
-		);
+		return $documentService->getDocumentCategoryId($this->getParameterDocumentId());
 	}
 
 	public function toArray(): array

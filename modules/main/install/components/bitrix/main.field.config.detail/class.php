@@ -48,6 +48,10 @@ class MainUfDetailComponent extends ConfigComponent implements Engine\Contract\C
 			{
 				$this->errorCollection[] = new Error(Loc::getMessage('MAIN_FIELD_CONFIG_DETAIL_FIELD_NOT_FOUND_ERROR'));
 			}
+			else
+			{
+				$this->entityId = $this->data['ENTITY_ID'];
+			}
 		}
 		else
 		{
@@ -77,9 +81,32 @@ class MainUfDetailComponent extends ConfigComponent implements Engine\Contract\C
 		$this->arResult['field'] = $this->prepareField();
 		$this->arResult['form'] = $this->prepareForm($this->arResult['field']);
 		$this->arResult['types'] = $this->getUserTypes();
+		$userTypeId = $this->arResult['field']['USER_TYPE_ID'];
+		if ($this->arResult['field']['ID'] > 0 && !isset($this->arResult['types'][$userTypeId]))
+		{
+			global $USER_FIELD_MANAGER;
+			$currentType = $USER_FIELD_MANAGER->GetUserType($userTypeId);
+			if (is_array($currentType))
+			{
+				$this->arResult['types'][$userTypeId] = $currentType;
+			}
+		}
+
+		$this->arResult['settingsRendererAvailableByType'] = [];
+		foreach ($this->arResult['types'] as $typeId => $type)
+		{
+			$this->arResult['settingsRendererAvailableByType'][$typeId] =
+				!empty($type['CLASS_NAME']) && is_callable([$type['CLASS_NAME'], 'renderField']);
+		}
+		$this->arResult['settingsRendererAvailable'] =
+			$this->arResult['settingsRendererAvailableByType'][$userTypeId] ?? false;
+		$contextParams = array_key_exists('contextParams', $this->arParams)
+			? $this->arParams['contextParams']
+			: Application::getInstance()->getContext()->getRequest()->get('contextParams');
 		$this->arResult['jsParams'] = [
 			'id' => $this->arResult['field']['ID'],
 			'moduleId' => $this->moduleId,
+			'contextParams' => is_array($contextParams) ? $contextParams : [],
 		];
 
 		if($this->arResult['field']['ID'] > 0)

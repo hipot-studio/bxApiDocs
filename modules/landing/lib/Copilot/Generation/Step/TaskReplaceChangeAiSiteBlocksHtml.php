@@ -12,7 +12,6 @@ use Bitrix\Landing\Copilot\Generation\GenerationException;
 use Bitrix\Landing\Copilot\Generation\Scenario\ChangeAiSiteState;
 use Bitrix\Landing\Copilot\Generation\Step\Helper\ChangeAiSiteActionPolicy;
 use Bitrix\Landing\Copilot\Generation\Type\GenerationErrors;
-use Bitrix\Landing\Debug;
 use Bitrix\Landing\History;
 use Bitrix\Landing\Landing;
 use Bitrix\Landing\Landing\BlockOrderService;
@@ -25,7 +24,6 @@ use Bitrix\Main\Result as MainResult;
 
 class TaskReplaceChangeAiSiteBlocksHtml extends TaskStep
 {
-	private const MOVE_LOG_TYPE = 'change_ai_site.move';
 	private const APPLY_STATUS_SKIPPED = 'skipped';
 	private const APPLY_STATUS_CHANGED = 'changed';
 	private const SKIP_REASON_HTML_EMPTY = 'BLOCK_HTML_EMPTY';
@@ -394,7 +392,6 @@ class TaskReplaceChangeAiSiteBlocksHtml extends TaskStep
 						self::ACTION_ADD => $this->applyAddPlanItem($landingId, $htmlBlocks, $planItem),
 						self::ACTION_DELETE => $this->applyDeletePlanItem($landingId, $planItem),
 						self::ACTION_MOVE => $this->applyMovePlanItem(
-							$landingId,
 							$planItem,
 							$moveLanding,
 							$moveService,
@@ -645,7 +642,6 @@ class TaskReplaceChangeAiSiteBlocksHtml extends TaskStep
 	}
 
 	private function applyMovePlanItem(
-		int $landingId,
 		array $planItem,
 		Landing $landing,
 		BlockOrderService $service,
@@ -658,25 +654,9 @@ class TaskReplaceChangeAiSiteBlocksHtml extends TaskStep
 		}
 
 		$placement = $this->normalizeMovePlacement($planItem['requestedPlacement'] ?? []);
-		$actionId = trim((string)($planItem['actionId'] ?? ''));
-		$this->logMoveAction('requested', [
-			'landingId' => $landingId,
-			'blockId' => $blockId,
-			'actionId' => $actionId,
-			'placement' => $placement,
-		]);
-
 		$policyResult = $this->resolveActionPolicy(self::ACTION_MOVE, $blockId);
 		if (!$policyResult['allowed'])
 		{
-			$this->logMoveAction('skipped', [
-				'landingId' => $landingId,
-				'blockId' => $blockId,
-				'actionId' => $actionId,
-				'placement' => $placement,
-				'reason' => $policyResult['reason'],
-			]);
-
 			return $this->buildSkippedOperation($planItem, $blockId, (string)$policyResult['reason']);
 		}
 
@@ -686,13 +666,6 @@ class TaskReplaceChangeAiSiteBlocksHtml extends TaskStep
 		if (!$moveResult->isSuccess())
 		{
 			$reason = $this->extractActionError($moveResult, BlockOrderService::ERROR_APPLY_FAILED);
-			$this->logMoveAction('failed', [
-				'landingId' => $landingId,
-				'blockId' => $blockId,
-				'actionId' => $actionId,
-				'placement' => $placement,
-				'reason' => $reason,
-			]);
 
 			return $this->buildSkippedOperation($planItem, $blockId, $reason);
 		}
@@ -700,26 +673,10 @@ class TaskReplaceChangeAiSiteBlocksHtml extends TaskStep
 		$data = $moveResult->getData();
 		if (empty($data['changed']))
 		{
-			$this->logMoveAction('skipped', [
-				'landingId' => $landingId,
-				'blockId' => $blockId,
-				'actionId' => $actionId,
-				'placement' => $placement,
-				'reason' => BlockOrderService::ERROR_NO_POSITION_CHANGE,
-			]);
-
 			return $this->buildSkippedOperation($planItem, $blockId, BlockOrderService::ERROR_NO_POSITION_CHANGE);
 		}
 
 		$resolvedPlacement = $this->normalizeMovePlacement($data['placement'] ?? $placement);
-		$this->logMoveAction('applied', [
-			'landingId' => $landingId,
-			'blockId' => $blockId,
-			'actionId' => $actionId,
-			'placement' => $resolvedPlacement,
-			'fromIndex' => $data['fromIndex'] ?? 0,
-			'toIndex' => $data['toIndex'] ?? 0,
-		]);
 
 		return $this->buildAppliedOperation($planItem, [
 			'blockId' => $blockId,
@@ -1112,42 +1069,6 @@ class TaskReplaceChangeAiSiteBlocksHtml extends TaskStep
 			'mode' => $mode,
 			'blockId' => $blockId,
 		];
-	}
-
-	private function logMoveAction(string $status, array $context): void
-	{
-		$payload = [
-			'component' => self::MOVE_LOG_TYPE,
-			'status' => trim($status),
-			'landingId' => max(0, (int)($context['landingId'] ?? 0)),
-			'blockId' => max(0, (int)($context['blockId'] ?? 0)),
-			'actionId' => trim((string)($context['actionId'] ?? '')),
-			'placement' => $this->normalizeMovePlacement($context['placement'] ?? []),
-		];
-		$reason = trim((string)($context['reason'] ?? ''));
-		if ($reason !== '')
-		{
-			$payload['reason'] = $reason;
-		}
-
-		if (isset($context['fromIndex']))
-		{
-			$payload['fromIndex'] = max(0, (int)$context['fromIndex']);
-		}
-		if (isset($context['toIndex']))
-		{
-			$payload['toIndex'] = max(0, (int)$context['toIndex']);
-		}
-
-		$encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-		try
-		{
-			Debug::logToFile(is_string($encoded) ? $encoded : serialize($payload));
-		}
-		catch (\Throwable)
-		{
-			// Logging is best-effort and must not break apply flow in reduced test/runtime contexts.
-		}
 	}
 
 	private function isAppliedContent(string $beforeContent, string $afterContent, string $generatedHtml): bool

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Public\Command\CheckList;
 
 use Bitrix\Main\Error;
+use Bitrix\Main\AccessDeniedException;
+use Bitrix\Main\Validation\ValidationException;
 use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\DI\Container;
@@ -26,6 +28,7 @@ class SaveCheckListCommand extends AbstractCommand
 		public readonly bool $fromAi = false,
 		public readonly ?Entity\CheckList $pushCheckList = null,
 		public readonly ?string $revision = null,
+		public readonly bool $strictV2 = false,
 	)
 	{
 
@@ -55,6 +58,14 @@ class SaveCheckListCommand extends AbstractCommand
 			]);
 
 			return $result;
+		}
+		catch (ValidationException $e)
+		{
+			return $result->addErrors($e->getValidationErrors());
+		}
+		catch (AccessDeniedException $e)
+		{
+			return $result->addError(new Error($e->getMessage(), 'access_denied'));
 		}
 		catch (Exception $e)
 		{

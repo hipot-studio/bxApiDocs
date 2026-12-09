@@ -10,8 +10,8 @@ use Bitrix\Main\Type\Contract\Arrayable;
  *
  * The kind is one of {@see self::TYPES}; conditions collapse the domain
  * `condition:if`/`condition:and`/`condition:or` into a single `condition` whose joiner lives in the
- * expression (DTO-03). `code`/`php` are not expressible in the allowlist by construction. The
- * type-specific payload is kept as a normalized array - the same shape the agent sent - which the
+ * expression (DTO-03). A `loop` carries its exit condition rows in that same condition shape.
+ * `code`/`php` are not expressible in the allowlist by construction. The type-specific payload is kept as a normalized array - the same shape the agent sent - which the
  * forward converter maps to the domain expression DTOs.
  */
 final class AgentComplexConstruction implements Arrayable
@@ -20,6 +20,7 @@ final class AgentComplexConstruction implements Arrayable
 	public const TYPE_ACTION = 'action';
 	public const TYPE_FILTER = 'filter';
 	public const TYPE_OUTPUT = 'output';
+	public const TYPE_LOOP = 'loop';
 
 	/** @var list<string> closed allowlist of construction kinds */
 	public const TYPES = [
@@ -27,11 +28,12 @@ final class AgentComplexConstruction implements Arrayable
 		self::TYPE_ACTION,
 		self::TYPE_FILTER,
 		self::TYPE_OUTPUT,
+		self::TYPE_LOOP,
 	];
 
 	/**
 	 * @param string $type one of {@see self::TYPES}
-	 * @param array $expression type-specific payload: condition (DTO-03) / action / filter / output
+	 * @param array $expression type-specific payload: condition (DTO-03) / action / filter / output / loop
 	 */
 	public function __construct(
 		public readonly string $type,
@@ -69,6 +71,22 @@ final class AgentComplexConstruction implements Arrayable
 		$portId = $this->expression['auxPortId'] ?? null;
 
 		return is_string($portId) && $portId !== '' ? $portId : null;
+	}
+
+	/**
+	 * Name of the loop activity a `loop` construction carries - the object `{=<name>:Iteration}` addresses;
+	 * `null` for any other kind or a new loop the server has not named yet.
+	 */
+	public function getLoopName(): ?string
+	{
+		if ($this->type !== self::TYPE_LOOP)
+		{
+			return null;
+		}
+
+		$name = $this->expression['name'] ?? null;
+
+		return is_string($name) && $name !== '' ? $name : null;
 	}
 
 	public function toArray(): array

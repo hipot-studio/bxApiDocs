@@ -6,6 +6,8 @@ use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Mobile\Config\Feature;
 use Bitrix\StaffTrackMobile\Public\Features\CheckInFeature;
+use Bitrix\UI\FileUploader\UploadRequest;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\UploaderController;
@@ -30,7 +32,7 @@ class CheckInUploadController extends UploaderController
 		return new Configuration();
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return $this->isAvailable();
 	}

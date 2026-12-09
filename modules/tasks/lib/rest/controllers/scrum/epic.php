@@ -10,15 +10,76 @@ namespace Bitrix\Tasks\Rest\Controllers\Scrum;
 
 use Bitrix\Main\Error;
 use Bitrix\Main\UI\PageNavigation;
-use Bitrix\Tasks\Rest\Controllers\Base;
 use Bitrix\Tasks\Scrum\Form\EpicForm;
+use Bitrix\Tasks\Scrum\Internal\EpicTable;
 use Bitrix\Tasks\Scrum\Service\EpicService;
 use Bitrix\Tasks\Scrum\Service\TaskService;
 use Bitrix\Tasks\Util\User;
 
-class Epic extends Base
+class Epic extends BaseController
 {
 	use UserTrait;
+
+	/**
+	 * Epics already read in this request, keyed by id; false means not found.
+	 *
+	 * @var array<int, EpicForm|false>
+	 */
+	private array $resolvedEpics = [];
+
+	protected function getReadOnlyActions(): array
+	{
+		return [
+			'getFields',
+			'get',
+			'list',
+		];
+	}
+
+	protected function resolveGroupId(string $actionName): ?int
+	{
+		return match ($actionName)
+		{
+			'add' => $this->normalizeGroupId($this->findSourceParameter('fields.groupId')),
+			'update', 'delete' => $this->resolveGroupIdByEpic($this->findSourceParameter('id')),
+			default => null,
+		};
+	}
+
+	private function resolveGroupIdByEpic(mixed $epicId): ?int
+	{
+		$epic = $this->findEpic(is_numeric($epicId) ? (int)$epicId : 0);
+
+		return $epic ? $this->normalizeGroupId($epic->getGroupId()) : null;
+	}
+
+	/**
+	 * Epic of the request, null when there is no such epic.
+	 * `EpicService::getEpic()` does not depend on the acting user, so the service is built without it.
+	 */
+	private function findEpic(int $epicId): ?EpicForm
+	{
+		if ($epicId <= 0)
+		{
+			return null;
+		}
+
+		if (!array_key_exists($epicId, $this->resolvedEpics))
+		{
+			$epic = (new EpicService())->getEpic($epicId);
+
+			$this->resolvedEpics[$epicId] = $epic->getId() > 0 ? $epic : false;
+		}
+
+		return $this->resolvedEpics[$epicId] ?: null;
+	}
+
+	private function normalizeGroupId(mixed $groupId): ?int
+	{
+		$groupId = is_numeric($groupId) ? (int)$groupId : 0;
+
+		return $groupId > 0 ? $groupId : null;
+	}
 
 	/**
 	 * Returns available fields.
@@ -138,7 +199,9 @@ class Epic extends Base
 		}
 		$epic->setCreatedBy($createdBy ?? $this->getUserId());
 
-		$epic->setColor($fields['color']);
+		$epic->setColor(
+			$fields['color'] ?? EpicForm::getDefaultColor(),
+		);
 
 		$files = (is_array($fields['files']) ? $fields['files'] : []);
 
@@ -164,6 +227,13 @@ class Epic extends Base
 		}
 
 		$epic = $epicService->createEpic($epic);
+		if ($epicService->getErrorByCode(EpicService::ERROR_ACCESS_DENIED))
+		{
+			$this->errorCollection->add([new Error('Access denied')]);
+
+			return null;
+		}
+
 		if (!empty($epicService->getErrors()))
 		{
 			$this->errorCollection->add([new Error('Epic not created')]);
@@ -202,8 +272,8 @@ class Epic extends Base
 
 		$epicService = new EpicService($this->getUserId());
 
-		$epic = $epicService->getEpic($id);
-		if (!$epic->getId())
+		$epic = $this->findEpic($id);
+		if (!$epic)
 		{
 			$this->errorCollection->add([new Error('Epic not found')]);
 
@@ -220,14 +290,17 @@ class Epic extends Base
 
 		if (array_key_exists('groupId', $fields) && is_numeric($fields['groupId']))
 		{
-			if (!$this->checkAccess($fields['groupId']))
+			$groupId = (int)$fields['groupId'];
+
+			// The gate knows the project of the request, so the target project is asserted here.
+			if (!$this->checkAccess($groupId) || !$this->checkEditAccess($groupId))
 			{
 				$this->errorCollection->add([new Error('Access denied')]);
 
 				return null;
 			}
 
-			$inputEpic->setGroupId($fields['groupId']);
+			$inputEpic->setGroupId($groupId);
 		}
 
 		if (array_key_exists('name', $fields) && is_string($fields['name']))
@@ -274,6 +347,16 @@ class Epic extends Base
 		}
 
 		$epicService->updateEpic($epic->getId(), $inputEpic);
+
+		unset($this->resolvedEpics[$id]);
+
+		if ($epicService->getErrorByCode(EpicService::ERROR_ACCESS_DENIED))
+		{
+			$this->errorCollection->add([new Error('Access denied')]);
+
+			return null;
+		}
+
 		if (!empty($epicService->getErrors()))
 		{
 			$this->errorCollection->add([new Error('Epic not updated')]);
@@ -317,8 +400,8 @@ class Epic extends Base
 
 		$epicService = new EpicService();
 
-		$epic = $epicService->getEpic($id);
-		if (!$epic->getId())
+		$epic = $this->findEpic($id);
+		if (!$epic)
 		{
 			$this->errorCollection->add([new Error('Epic not found')]);
 
@@ -357,6 +440,25 @@ class Epic extends Base
 		PageNavigation $nav = null
 	)
 	{
+		$readableGroupIds = $this->getReadableGroupIds(
+			EpicTable::query()
+				->setSelect(['GROUP_ID'])
+				->setDistinct()
+				->setFilter($filter)
+		);
+		if (empty($readableGroupIds))
+		{
+			$nav?->setRecordCount($nav->getOffset());
+
+			return [];
+		}
+
+		// The filter of the request is nested, so its LOGIC cannot reach the condition next to it.
+		$filter = [
+			$filter,
+			'@GROUP_ID' => $readableGroupIds,
+		];
+
 		$epicService = new EpicService($this->getUserId());
 
 		$queryResult = $epicService->getList($select, $filter, $order, $nav);
@@ -374,7 +476,7 @@ class Epic extends Base
 		while ($data = $queryResult->fetch())
 		{
 			$n++;
-			if ($n > $nav->getPageSize())
+			if ($nav && $n > $nav->getPageSize())
 			{
 				break;
 			}
@@ -385,7 +487,7 @@ class Epic extends Base
 			$epics[] = $epic->toArray();
 		}
 
-		$nav->setRecordCount($nav->getOffset() + $n);
+		$nav?->setRecordCount($nav->getOffset() + $n);
 
 		return $epics;
 	}

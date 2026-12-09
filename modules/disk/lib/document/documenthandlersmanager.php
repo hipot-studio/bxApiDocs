@@ -14,6 +14,7 @@ use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internal\Enum\CustomServerTypes;
 use Bitrix\Disk\Internal\Interface\CustomServerInterface;
 use Bitrix\Disk\Internal\Service\CustomServerConfigsMapper;
+use Bitrix\Disk\Internal\Service\Environment;
 use Bitrix\Disk\Internal\Service\Document\OfficeEditorEntryHandler;
 use Bitrix\Disk\Internal\Service\Document\OfficeEngineRecognizer;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Handlers\CustomOnlyOfficeServerHandler;
@@ -378,23 +379,25 @@ class DocumentHandlersManager
 	}
 
 	/**
-	 * Returns all list of document handlers which can view files.
+	 * Returns the document handlers offered in the viewer settings.
 	 *
 	 * @return DocumentHandler[]
 	 */
 	public function getHandlersForView(): array
 	{
+		$onlyOfficeCode = OnlyOfficeHandler::getCode();
+		$vibeofficeCode = VibeofficeHandler::getCode();
 		$list = array();
 		foreach($this->getHandlers() as $code => $handler)
 		{
 			if(
 				$handler instanceof IViewer &&
 				(
-					$code !== OnlyOfficeHandler::getCode() ||
+					$code !== $onlyOfficeCode ||
 					OnlyOfficeHandler::isEnabled(true)
 				) &&
 				(
-					$code !== VibeofficeHandler::getCode() ||
+					$code !== $vibeofficeCode ||
 					VibeofficeHandler::isEnabled()
 				)
 			)
@@ -403,6 +406,33 @@ class DocumentHandlersManager
 			}
 		}
 		unset($handler);
+
+		if (!isset($list[$vibeofficeCode]) || ServiceLocator::getInstance()->get(Environment::class)->isCloudPortal())
+		{
+			return $list;
+		}
+
+		// Both settings screens submit the selected item's code back as the viewer service.
+		$selectedCode = $this->getDefaultViewerServiceForView();
+		if ($selectedCode === $onlyOfficeCode && !isset($list[$onlyOfficeCode]))
+		{
+			$list[$onlyOfficeCode] = new OfficeEditorEntryHandler($this->userId);
+		}
+
+		// Without a project context, VibeOffice dispatches the entry code only on a portal-wide rollout.
+		if (!isset($list[$onlyOfficeCode]) || !Vibeoffice\Feature::isEnabledForContext(null))
+		{
+			return $list;
+		}
+
+		if ($selectedCode === $vibeofficeCode)
+		{
+			unset($list[$onlyOfficeCode]);
+		}
+		else
+		{
+			unset($list[$vibeofficeCode]);
+		}
 
 		return $list;
 	}

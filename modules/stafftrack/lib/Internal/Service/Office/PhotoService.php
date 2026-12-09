@@ -36,7 +36,9 @@ use CFile;
  * row - the links a client follows are built by the disk on every read.
  *
  * The right to change the photos of an office is asked here rather than at the transport: the ajax
- * controller in front of this service only answers faster, it does not answer instead.
+ * controller in front of this service only answers faster, it does not answer instead. Only a save of the
+ * card hands its photos in with the right already asked - on the row it held, before the office manager
+ * it wrote: asked again, the right would see the office manager of the save and not the one who made it.
  *
  * What a unit test cannot raise - the disk, the storage of the module and the uploader of the
  * interface module - is reached through the protected methods below and replaced there.
@@ -138,12 +140,14 @@ class PhotoService
 	 * the race both end up looking at the same set.
 	 *
 	 * @param string[] $photoTokens Tokens of the uploader, not identifiers of disk files.
+	 * @param bool $isRightAsked The caller asked the right to edit this office itself for the save the photos
+	 *                           belong to; it is not asked again.
 	 */
-	public function addPhotos(int $officeId, array $photoTokens, int $userId): Result
+	public function addPhotos(int $officeId, array $photoTokens, int $userId, bool $isRightAsked = false): Result
 	{
 		$result = new Result();
 
-		if (!$this->canManagePhotos($officeId, $userId))
+		if (!$isRightAsked && !$this->canManagePhotos($officeId, $userId))
 		{
 			return $result->addError($this->getAccessDeniedError());
 		}
@@ -193,12 +197,15 @@ class PhotoService
 	 * The file leaves the storage once its row is gone, so a storage that refuses to let it go is logged
 	 * rather than answered with: the photo is already removed, and a refusal would only send the client
 	 * back for a photo nobody has any more.
+	 *
+	 * @param bool $isRightAsked The caller asked the right to edit this office itself for the save the photo
+	 *                           belongs to; it is not asked again.
 	 */
-	public function deletePhoto(int $officeId, int $photoId, int $userId): Result
+	public function deletePhoto(int $officeId, int $photoId, int $userId, bool $isRightAsked = false): Result
 	{
 		$result = new Result();
 
-		if (!$this->canManagePhotos($officeId, $userId))
+		if (!$isRightAsked && !$this->canManagePhotos($officeId, $userId))
 		{
 			return $result->addError($this->getAccessDeniedError());
 		}

@@ -68,6 +68,10 @@ final class CatalogItemTable extends DataManager
 				->configureSize(self::MAX_URL_LENGTH)
 				->addValidator(new LengthValidator(null, self::MAX_URL_LENGTH)),
 
+			(new StringField('EXTERNAL_API_URL'))
+				->configureSize(self::MAX_URL_LENGTH)
+				->addValidator(new LengthValidator(null, self::MAX_URL_LENGTH)),
+
 			(new EnumField('ACCESS_TYPE'))
 				->configureValues(CatalogItemAccessType::values())
 				->configureRequired(),

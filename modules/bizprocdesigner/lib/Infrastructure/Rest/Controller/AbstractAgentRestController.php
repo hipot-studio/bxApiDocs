@@ -409,11 +409,13 @@ abstract class AbstractAgentRestController extends RestController
 			return $validateResult;
 		}
 
-		// Frame geometry is server-computed after layout, so a frame capturing a non-member or two frames
-		// intersecting can only be seen here, after validation and before persist.
+		// Frame geometry is server-computed after layout, so a frame capturing a non-member, a frame over a pool
+		// or two frames intersecting can only be seen here, after validation and before persist. The pools of the
+		// bound graph are pinned the same way the write pins them, so the dry run and the write judge one geometry.
 		$postLayoutResult = (new FramePostLayoutChecker())->check(
 			$validateResult->blocks,
 			$validateResult->connections,
+			pools: Container::getAgentWorkflowResolverService()->getBoundPools($identifier),
 		);
 
 		return $postLayoutResult->isSuccess() ? $validateResult : $postLayoutResult;

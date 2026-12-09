@@ -6,6 +6,8 @@ namespace Bitrix\Disk\Document\Vibeoffice\Logging;
 
 enum OpenRefusalReason: string
 {
+	public const RESPONSE_FINALIZATION_STAGE = 'response_finalization';
+
 	case ReadDenied = 'read_denied';
 	case EditDenied = 'edit_denied';
 	case AttachmentMismatch = 'attachment_mismatch';
@@ -36,6 +38,11 @@ enum OpenRefusalReason: string
 	case SendAdmissionFailed = 'send_admission_failed';
 	case DeadlineExceeded = 'deadline_exceeded';
 
+	case OpenCompletionFailed = 'open_completion_failed';
+	case OpenConfigAccessDenied = 'open_config_access_denied';
+	case OpenConfigValidationFailed = 'open_config_validation_failed';
+	case OpenStopped = 'open_stopped';
+
 	public function stage(): string
 	{
 		return match ($this)
@@ -49,6 +56,8 @@ enum OpenRefusalReason: string
 			self::FileTooLarge, self::SessionChanged => 'session_content',
 			self::RequestBuildFailed, self::RegistrationFailed, self::RequestBindingFailed,
 			self::SendAdmissionFailed, self::DeadlineExceeded => 'request_preparation',
+			self::OpenCompletionFailed, self::OpenConfigAccessDenied,
+			self::OpenConfigValidationFailed, self::OpenStopped => self::RESPONSE_FINALIZATION_STAGE,
 		};
 	}
 }

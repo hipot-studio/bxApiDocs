@@ -67,6 +67,7 @@ class CopyTemplateService
 			template: $preparedTemplateData,
 			config: new AddConfig(
 				userId: $config->userId,
+				validateReplicationParams: false,
 				authorSubject: $config->authorSubject,
 			),
 		);

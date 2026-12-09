@@ -4,15 +4,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Repository\WorkflowInstanceRepository;
 
+use Bitrix\Bizproc\Api\Data\WorkflowStateService\WorkflowStateFilter;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
+use Bitrix\Bizproc\Workflow\Entity\WorkflowUserTable;
 use Bitrix\Main\ArgumentOutOfRangeException;
+use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\ORM\Fields\ExpressionField;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Type\DateTime;
 
 /**
  * Reads running workflow instances page by page.
- *
- * What makes an instance interesting is the caller's knowledge: the filter arrives as a parameter, and the
- * repository has no notion of a publication, of a cut-off boundary or of any other semantics of the caller.
  *
  * A row of this entity exists only while its process is neither completed nor terminated, so a caller that
  * terminates what it read sees the selection shrink by itself and needs no cursor for that. What does need
@@ -90,6 +92,107 @@ class WorkflowInstanceRepository
 			$lastRow === null ? '' : self::tokenOfRow($lastRow),
 			$lastMoment instanceof DateTime ? $lastMoment->getTimestamp() : 0,
 		);
+	}
+
+	/**
+	 * Counts forgotten running instances for the requested templates.
+	 *
+	 * @param list<int> $templateIds
+	 * @return array<int, int>
+	 */
+	public function getForgottenCountsByTemplateIds(array $templateIds): array
+	{
+		if ($templateIds === [])
+		{
+			return [];
+		}
+
+		$rows = $this->createForgottenQuery($templateIds)
+			->addSelect('WORKFLOW_TEMPLATE_ID', 'TEMPLATE_ID')
+			->addSelect('FORGOTTEN_COUNT')
+			->registerRuntimeField(new ExpressionField('FORGOTTEN_COUNT', 'COUNT(%s)', ['ID']))
+			->setGroup(['WORKFLOW_TEMPLATE_ID'])
+			->fetchAll()
+		;
+
+		$counts = [];
+		foreach ($rows as $row)
+		{
+			$counts[(int)$row['TEMPLATE_ID']] = (int)$row['FORGOTTEN_COUNT'];
+		}
+
+		return $counts;
+	}
+
+	/**
+	 * Returns a page of forgotten running instance IDs for one template.
+	 *
+	 * @param int $templateId
+	 * @param int $offset
+	 * @param int $limit
+	 * @return list<string>
+	 */
+	public function getForgottenWorkflowIdsByTemplateId(int $templateId, int $offset, int $limit): array
+	{
+		$rows = $this->createForgottenQuery([$templateId])
+			->setSelect(['ID'])
+			->setOrder(['STARTED' => 'ASC', 'ID' => 'ASC'])
+			->setOffset($offset)
+			->setLimit($limit)
+			->fetchAll()
+		;
+
+		return array_column($rows, 'ID');
+	}
+
+	/**
+	 * Returns those of the given instance IDs that are forgotten running instances of the template.
+	 *
+	 * @param int $templateId
+	 * @param list<string> $workflowIds
+	 * @return list<string> IDs in no particular order
+	 */
+	public function filterForgottenWorkflowIdsByTemplateId(int $templateId, array $workflowIds): array
+	{
+		if ($workflowIds === [])
+		{
+			return [];
+		}
+
+		$rows = $this->createForgottenQuery([$templateId])
+			->setSelect(['ID'])
+			->whereIn('ID', $workflowIds)
+			->fetchAll()
+		;
+
+		return array_column($rows, 'ID');
+	}
+
+	/** @param list<int> $templateIds */
+	private function createForgottenQuery(array $templateIds): Query
+	{
+		// Keep large integer IDs intact when ORM prepares the IntegerField filter.
+		$templateFilterIds = array_map(
+			static fn(int $templateId): SqlExpression => new SqlExpression('?i', $templateId),
+			$templateIds,
+		);
+
+		$query = WorkflowInstanceTable::query()
+			->whereIn('WORKFLOW_TEMPLATE_ID', $templateFilterIds)
+			->whereNotNull('TEMPLATE.ID')
+		;
+		$authorQuery = WorkflowUserTable::query()
+			->setSelect(['WORKFLOW_ID'])
+			->setFilter(WorkflowStateFilter::getForgottenOrmFilter())
+			->where('WORKFLOW_ID', new SqlExpression('?#.?#', $query->getInitAlias(), 'ID'))
+			->setLimit(1)
+		;
+
+		// A scalar lookup keeps author reads scoped to each selected workflow; EXISTS can become a global semijoin.
+		return $query
+			->registerRuntimeField(new ExpressionField('AUTHOR_WORKFLOW_ID', '(' . $authorQuery->getQuery() . ')'))
+			->whereNotNull('AUTHOR_WORKFLOW_ID')
+		;
 	}
 
 	/**

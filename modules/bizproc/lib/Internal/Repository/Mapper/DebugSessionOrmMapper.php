@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Repository\Mapper;
 
 use Bitrix\Bizproc\Internal\Entity\Debugger\DebugSession;
+use Bitrix\Bizproc\Internal\Exception\Debugger\PersistenceException;
 use Bitrix\Bizproc\Internal\Model\Debugger\DebugSessionTable;
 use Bitrix\Bizproc\Internal\Model\Debugger\EO_DebugSession;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Web\Json;
+use JsonException;
 
 final class DebugSessionOrmMapper
 {
@@ -34,21 +36,43 @@ final class DebugSessionOrmMapper
 
 	public function convertFromOrm(EO_DebugSession $ormModel): DebugSession
 	{
-		return DebugSession::mapFromArray([
-			'id' => $ormModel->getId(),
-			'user_id' => $ormModel->getUserId(),
-			'debug_id' => $ormModel->getDebugId(),
-			'module_id' => $ormModel->getModuleId(),
-			'entity' => $ormModel->getEntity(),
-			'document_id' => $ormModel->getDocumentId(),
-			'workflow_id' => $ormModel->getWorkflowId(),
-			'template_id' => $ormModel->getTemplateId(),
-			'start_time' => $ormModel->getStartTime(),
-			'end_time' => $ormModel->getEndTime(),
-			'metadata' => json_decode((string)$ormModel->getMetadata(), true),
-			'logs' => $ormModel->getLogs(),
-			'metrics' => $ormModel->getMetrics(),
-		]);
+		try
+		{
+			return DebugSession::mapFromArray([
+				'id' => $ormModel->getId(),
+				'user_id' => $ormModel->getUserId(),
+				'debug_id' => $ormModel->getDebugId(),
+				'module_id' => $ormModel->getModuleId(),
+				'entity' => $ormModel->getEntity(),
+				'document_id' => $ormModel->getDocumentId(),
+				'workflow_id' => $ormModel->getWorkflowId(),
+				'template_id' => $ormModel->getTemplateId(),
+				'start_time' => $ormModel->getStartTime(),
+				'end_time' => $ormModel->getEndTime(),
+				'metadata' => json_decode((string)$ormModel->getMetadata(), true),
+				'logs' => $this->decodeBuffer($ormModel->getLogs(), 'LOGS'),
+				'metrics' => $this->decodeBuffer($ormModel->getMetrics(), 'METRICS'),
+			]);
+		}
+		catch (ArgumentException|JsonException $exception)
+		{
+			throw PersistenceException::readError($exception);
+		}
+	}
+
+	private function decodeBuffer(?string $json, string $field): array
+	{
+		if ($json === null || $json === '')
+		{
+			return [];
+		}
+
+		if (!is_array(json_decode($json, false, 512, JSON_THROW_ON_ERROR)))
+		{
+			throw new ArgumentException('Stored debugger buffer must be a JSON array.', $field);
+		}
+
+		return Json::decode($json);
 	}
 
 	/**

@@ -25,6 +25,7 @@ class RemindByMapper
 		return match($remindBy)
 		{
 			ReminderTable::TYPE_COMMON => RemindBy::Date,
+			ReminderTable::TYPE_SERIES => RemindBy::Date,
 			ReminderTable::TYPE_DEADLINE => RemindBy::Deadline,
 			ReminderTable::TYPE_RECURRING => RemindBy::Recurring,
 			default => null,

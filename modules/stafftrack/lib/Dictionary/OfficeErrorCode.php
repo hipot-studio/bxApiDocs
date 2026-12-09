@@ -49,6 +49,18 @@ final class OfficeErrorCode
 	 */
 	public const INVALID_TRANSFER_TARGET = 'STAFFTRACK_OFFICE_INVALID_TRANSFER_TARGET';
 
+	/**
+	 * The person named the office manager is dismissed, deactivated or gone, and nothing was written: a
+	 * client shows the refusal at the field and keeps the rest of the form.
+	 */
+	public const OFFICE_MANAGER_INACTIVE = 'STAFFTRACK_OFFICE_MANAGER_INACTIVE';
+
+	/**
+	 * The person named the office manager is an external user - of the extranet or a collaber - and nothing
+	 * was written. Told apart from an inactive one, so a client names the reason at the field.
+	 */
+	public const OFFICE_MANAGER_EXTERNAL = 'STAFFTRACK_OFFICE_MANAGER_EXTERNAL';
+
 	/** The caller already sees the staff of the office, so there is nothing to request. */
 	public const ACCESS_ALREADY_AVAILABLE = 'STAFFTRACK_OFFICE_ACCESS_ALREADY_AVAILABLE';
 
@@ -60,4 +72,29 @@ final class OfficeErrorCode
 
 	/** The request could not be delivered to anybody, and nothing of it was kept. */
 	public const ACCESS_REQUEST_UNAVAILABLE = 'STAFFTRACK_OFFICE_ACCESS_REQUEST_UNAVAILABLE';
+
+	/**
+	 * A grant or a close of an access came to an office no longer shown on request alone, and nothing was written:
+	 * the screen read anew, when it could be, travels with the refusal.
+	 */
+	public const STAFF_VISIBILITY_CHANGED = 'STAFFTRACK_OFFICE_STAFF_VISIBILITY_CHANGED';
+
+	/**
+	 * The request is not waiting in this office under the revision the caller saw - another member decided on it
+	 * first, or it was closed - and nothing was decided: the screen read anew, when it could be, travels with the
+	 * refusal.
+	 */
+	public const ACCESS_REQUEST_CLOSED = 'STAFFTRACK_OFFICE_ACCESS_REQUEST_CLOSED';
+
+	/**
+	 * The access the caller closes was closed by someone else first: the screen read anew, when it could be,
+	 * travels with the refusal.
+	 */
+	public const ACCESS_ALREADY_REVOKED = 'STAFFTRACK_OFFICE_ACCESS_ALREADY_REVOKED';
+
+	/** The caller decided on his own request, which nobody may, and nothing was decided. */
+	public const ACCESS_REQUEST_OWN = 'STAFFTRACK_OFFICE_ACCESS_REQUEST_OWN';
+
+	/** The mode of the office or the decision on a request is none the module knows, and nothing was written. */
+	public const INVALID_ACCESS_VALUE = 'STAFFTRACK_OFFICE_INVALID_ACCESS_VALUE';
 }

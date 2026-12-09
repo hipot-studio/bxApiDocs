@@ -2,6 +2,8 @@
 
 namespace Bitrix\Bizproc\Api\Request\WorkflowTemplateService;
 
+use Bitrix\Bizproc\Public\Entity\WorkflowTemplate\TemplatePublicationIntent;
+
 final class SaveTemplateRequest
 {
 	public function __construct(
@@ -13,6 +15,7 @@ final class SaveTemplateRequest
 		public readonly int $draftId = 0,
 		public readonly ?int $draftRevision = null,
 		public readonly bool $useEditConflictGuard = false,
+		public readonly ?TemplatePublicationIntent $publicationIntent = null,
 	)
 	{}
 }

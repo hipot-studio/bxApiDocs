@@ -202,6 +202,7 @@ class ResultManager
 		$this->sendPush(self::COMMAND_CREATE, $result);
 		$this->log($result, self::RESULT_ADD);
 		$this->executeAutomationTrigger($task, $result);
+		$this->publishResultAdded($result);
 		$this->sendTimelineEvent($task);
 
 		return $result;
@@ -245,6 +246,7 @@ class ResultManager
 		}
 
 		$pushCommand = self::COMMAND_UPDATE;
+		$isNewResult = false;
 
 		if (!$result)
 		{
@@ -256,6 +258,7 @@ class ResultManager
 			$result->setStatus(ResultTable::STATUS_OPENED);
 
 			$pushCommand = self::COMMAND_CREATE;
+			$isNewResult = true;
 		}
 
 		$result->setText($comment->getPostMessage());
@@ -269,6 +272,11 @@ class ResultManager
 		$this->log($result, self::RESULT_EDIT);
 
 		$this->executeAutomationTrigger($task, $result);
+
+		if ($isNewResult)
+		{
+			$this->publishResultAdded($result);
+		}
 
 		return $result;
 	}
@@ -564,6 +572,34 @@ class ResultManager
 			['COMMENT_RESULT' => $result->getText()],
 			$task->collectValues()
 		);
+	}
+
+	private function publishResultAdded(Result $result): void
+	{
+		$taskId = (int)$result->getTaskId();
+		$createdAt = $result->getCreatedAt();
+
+		Listener::onTaskResultAdded(
+			$taskId,
+			(string)$result->getText(),
+			$createdAt instanceof DateTime ? $createdAt->getTimestamp() : time(),
+			$this->hasSingleResult($taskId),
+			(int)$result->getCreatedBy(),
+		);
+	}
+
+	/** Two rows are enough to tell the only result from the rest, and the whole payload is never needed. */
+	private function hasSingleResult(int $taskId): bool
+	{
+		$rows = ResultTable::getList([
+			'select' => ['ID'],
+			'filter' => [
+				'=TASK_ID' => $taskId,
+			],
+			'limit' => 2,
+		])->fetchAll();
+
+		return count($rows) === 1;
 	}
 
 	/**

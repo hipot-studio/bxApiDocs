@@ -7,7 +7,9 @@
  */
 namespace Bitrix\Main\UserConsent;
 
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
+use Bitrix\Rest\AccessException;
 use Bitrix\Rest\RestException;
 
 /**
@@ -69,6 +71,13 @@ class Rest
 	public static function addConsent($query, $nav = 0, \CRestServer $server)
 	{
 		$query = array_change_key_case($query, CASE_UPPER);
+		// the ORM casts USER_ID the same way on save and then clamps it to int32; a positive value beyond
+		// int32 is not the current user's id, so without edit_all_users it is denied before the clamp matters
+		if (!ConsentAccess::canAddForUser((int)($query['USER_ID'] ?? 0), CurrentUser::get()))
+		{
+			throw new AccessException();
+		}
+
 		$agreementId = $query['AGREEMENT_ID'] ?? null;
 		self::getAgreementById($agreementId);
 

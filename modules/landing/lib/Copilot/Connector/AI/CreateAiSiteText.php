@@ -5,7 +5,7 @@ namespace Bitrix\Landing\Copilot\Connector\AI;
 
 use Bitrix\Main;
 
-final class CreateAiSiteText implements IConnector, UserAwareConnectorInterface
+final class CreateAiSiteText implements IConnector, UserAwareConnectorInterface, QuotaAwareConnectorInterface
 {
 	private Text $connector;
 
@@ -25,5 +25,15 @@ final class CreateAiSiteText implements IConnector, UserAwareConnectorInterface
 	public function setUserId(int $userId): void
 	{
 		$this->connector->setUserId($userId);
+	}
+
+	public function markLandingAgentRequest(): void
+	{
+		$this->connector->markLandingAgentRequest();
+	}
+
+	public function usesExternalQuota(): bool
+	{
+		return $this->connector->usesExternalQuota();
 	}
 }

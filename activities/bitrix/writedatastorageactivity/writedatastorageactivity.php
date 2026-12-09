@@ -12,11 +12,16 @@ use Bitrix\Bizproc\Integration\AiAssistant\ActivityAiAutoDescriber;
 use Bitrix\Bizproc\Internal\Entity\StorageItem\StorageItem;
 use Bitrix\Bizproc\Public\Activity\Interface\ActivityContentBlockProviderInterface;
 use Bitrix\Bizproc\Public\Activity\Interface\ContentBlockScopeConsumerInterface;
+use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
+use Bitrix\Bizproc\Public\Activity\Mixins\NodeFailureReporting;
 use Bitrix\Bizproc\Public\Command\StorageItem\AddStorageItemCommand;
+use Bitrix\Bizproc\Public\Command\StorageItem\DeleteStorageItemCommand;
+use Bitrix\Bizproc\Public\Command\StorageItem\StorageItemResult;
 use Bitrix\Bizproc\Public\Command\StorageItem\UpdateStorageItemCommand;
 use Bitrix\Bizproc\Public\Provider\StorageFieldProvider;
 use Bitrix\Bizproc\Public\Provider\StorageItemProvider;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Application;
 use Bitrix\Main\Result;
 use Bitrix\Bizproc\Automation\Engine\ConditionGroup;
 use Bitrix\Bizproc\Activity\BaseActivity;
@@ -33,18 +38,28 @@ use Bitrix\Bizproc\Internal\Service\StorageActivity\StorageActivityService;
  * @property-write ?int ItemId
  * @property-write ?array DynamicFilterFields
  * @property-write ?string RewriteMode
+ * @property-write ?string CompareField
+ * @property-write ?string ExpectedCompareField
+ * @property-write mixed ExpectedCompareValue
+ * @property-read bool WriteSucceeded
+ * @property-read bool WriteApplied
  * @property-write string IsExpanded
  */
-class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurableActivity, ActivityContentBlockProviderInterface, ContentBlockScopeConsumerInterface
+class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurableActivity, ActivityContentBlockProviderInterface, ContentBlockScopeConsumerInterface, NodeFailureReporter
 {
 	use \Bitrix\Bizproc\Activity\Mixins\EntityFilter;
+	use NodeFailureReporting;
 
 	private array $complexDocumentId = [];
 	private const MODE_NEW_ITEM = 'newItem';
 	private const MODE_MERGE_FIELDS = 'mergeFields';
 	private const MODE_REWRITE_FIELDS = 'rewriteFields';
+	private const MODE_REPLACE_IF_NEWER = 'replaceIfNewer';
+	private const MODE_UPDATE_FIELDS = 'updateFields';
+	private const CONDITIONAL_WRITE_LOCK_TIMEOUT = 10;
 	private const FIELD_CONTROL_PREFIX = 'field_values_';
 	private const FIELD_CONTROL_SUFFIX = '__bpctl';
+	private bool $conditionalWriteApplied = false;
 
 	public function __construct($name)
 	{
@@ -57,8 +72,18 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 			'ItemId' => null,
 			'DynamicFilterFields' => null,
 			'RewriteMode' => null,
+			'CompareField' => null,
+			'ExpectedCompareField' => null,
+			'ExpectedCompareValue' => null,
+			'WriteSucceeded' => false,
+			'WriteApplied' => false,
 			'IsExpanded' => 'Y',
 		];
+		$this->setPropertiesTypes([
+			'WriteSucceeded' => ['Type' => FieldType::BOOL],
+			'WriteApplied' => ['Type' => FieldType::BOOL],
+			'ItemId' => ['Type' => FieldType::INT],
+		]);
 	}
 
 	protected static function getFileName(): string
@@ -68,18 +93,24 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 
 	public function execute()
 	{
+		$this->WriteSucceeded = false;
+		$this->WriteApplied = false;
+		$this->conditionalWriteApplied = false;
 		$fieldValue = $this->FieldValue;
 		$rewriteMode = $this->RewriteMode ?? self::MODE_NEW_ITEM;
-		$storageId = (int)$this->StorageId;
-		if ($storageId <= 0 && empty($this->StorageCode))
+		if (!StorageActivityService::hasNodeStorageReference(
+			$this->getRawProperty('StorageId'),
+			$this->StorageId,
+			$this->StorageCode,
+		))
 		{
-			$this->trackError(Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_WRONG_STORAGE_ID') ?? '');
+			$this->failWithMessage('BIZPROC_WRITE_DATA_ACTIVITY_WRONG_STORAGE_ID');
 
 			return CBPActivityExecutionStatus::Closed;
 		}
 		if (\CBPHelper::isEmptyValue($fieldValue))
 		{
-			$this->trackError(Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_WRONG_FIELD_VALUE') ?? '');
+			$this->failWithMessage('BIZPROC_WRITE_DATA_ACTIVITY_WRONG_FIELD_VALUE');
 
 			return CBPActivityExecutionStatus::Closed;
 		}
@@ -87,26 +118,41 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 		$authorId = CBPHelper::extractFirstUser($this->Author, $this->getComplexDocumentId());
 		if ((int)$authorId <= 0)
 		{
-			$this->trackError(Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_AUTHOR_NOT_FOUND') ?? '');
+			$this->failWithMessage('BIZPROC_WRITE_DATA_ACTIVITY_AUTHOR_NOT_FOUND');
 
 			return CBPActivityExecutionStatus::Closed;
 		}
 
-		$this->findStorageTypeId();
-		if ((int)$this->StorageId <= 0)
+		if (!$this->findStorageTypeId())
 		{
+			$this->failWithMessage('BIZPROC_WRITE_DATA_ACTIVITY_STORAGE_NOT_FOUND');
+
 			return CBPActivityExecutionStatus::Closed;
 		}
 
 		$storageFields = self::getStorageFields((int)$this->StorageId);
 		$storageFieldMap = array_column($storageFields, null, 'FieldName');
 		$fieldsData = $this->filterStorageFields($storageFieldMap, $fieldValue);
+		if ($rewriteMode === self::MODE_REPLACE_IF_NEWER)
+		{
+			$saveResult = $this->replaceIfNewer($fieldsData, $authorId, $storageFieldMap);
+			$this->finalizeConditionalWrite($saveResult);
+			if (!$saveResult->isSuccess())
+			{
+				$this->fail($saveResult->getErrors()[0]);
+			}
+
+			return CBPActivityExecutionStatus::Closed;
+		}
 
 		$this->ItemId = $this->findStorageItemId();
 		$itemId = (int)$this->ItemId;
-		if (($rewriteMode === self::MODE_MERGE_FIELDS || $rewriteMode === self::MODE_REWRITE_FIELDS) && $itemId <= 0)
+		if (
+			in_array($rewriteMode, [self::MODE_MERGE_FIELDS, self::MODE_REWRITE_FIELDS, self::MODE_UPDATE_FIELDS], true)
+			&& $itemId <= 0
+		)
 		{
-			$this->trackError(Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_WRONG_ITEM_ID') ?? '');
+			$this->failWithMessage('BIZPROC_WRITE_DATA_ACTIVITY_WRONG_ITEM_ID');
 
 			return CBPActivityExecutionStatus::Closed;
 		}
@@ -116,34 +162,84 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 			self::MODE_NEW_ITEM => $this->createNewStorageItem($fieldsData, $authorId),
 			self::MODE_MERGE_FIELDS => $this->updateStorageItem($fieldsData, $authorId, $storageFieldMap),
 			self::MODE_REWRITE_FIELDS => $this->updateStorageItem($fieldsData, $authorId, $storageFieldMap, false),
+			self::MODE_UPDATE_FIELDS => $this->updateSelectedFields(
+				$this->filterProvidedStorageFields($storageFieldMap, $fieldValue),
+				$authorId,
+				$storageFieldMap,
+			),
 			default => $this->handleUnknownRewriteMode($rewriteMode)
 		};
 		if (!$saveResult->isSuccess())
 		{
-			$this->trackError($saveResult->getErrorMessages()[0]);
+			$this->fail($saveResult->getErrors()[0]);
+		}
+		if ($rewriteMode === self::MODE_UPDATE_FIELDS && $this->hasExpectedCompareValue())
+		{
+			$this->finalizeConditionalWrite($saveResult);
+		}
+		else
+		{
+			$this->WriteSucceeded = $saveResult->isSuccess();
+			$this->WriteApplied = $this->WriteSucceeded;
 		}
 
 		return CBPActivityExecutionStatus::Closed;
 	}
 
-	private function findStorageTypeId(): void
+	private function failWithMessage(string $messageId): void
 	{
-		$storageId = (int)$this->StorageId;
-		if ($storageId <= 0)
-		{
-			$rawStorageCode = $this->StorageCode;
-			$storageCode = CBPHelper::hasStringRepresentation($rawStorageCode) ? (string)$rawStorageCode : '';
+		$this->fail(new \Bitrix\Main\Error(Loc::getMessage($messageId) ?? '', $messageId));
+	}
 
-			$resolved = StorageActivityService::resolveStorageId(null, $storageCode);
-			if ($resolved > 0)
-			{
-				$this->StorageId = $resolved;
-			}
-			else
-			{
-				$this->trackError(Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_STORAGE_NOT_FOUND') ?? '');
-			}
+	protected function getShownFailureCodes(): array
+	{
+		return [
+			'BIZPROC_WRITE_DATA_ACTIVITY_WRONG_STORAGE_ID',
+			'BIZPROC_WRITE_DATA_ACTIVITY_WRONG_FIELD_VALUE',
+			'BIZPROC_WRITE_DATA_ACTIVITY_AUTHOR_NOT_FOUND',
+			'BIZPROC_WRITE_DATA_ACTIVITY_STORAGE_NOT_FOUND',
+			'BIZPROC_WRITE_DATA_ACTIVITY_WRONG_ITEM_ID',
+		];
+	}
+
+	protected function getFailureMessage(): string
+	{
+		return Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_NODE_WRITE_FAILED') ?? 'Could not write data to storage';
+	}
+
+	/**
+	 * Settles StorageId on the storage the node writes to and tells whether there is one.
+	 *
+	 * A persisted id - or an expression giving one - is kept as it is, so a node running again in a loop
+	 * evaluates it anew. A storage named by a code is resolved and written into StorageId, while a miss
+	 * leaves the property untouched: a dynamic code the unified designer stores under StorageId survives
+	 * for the next pass, and the cast of such a code to INT is never taken for a storage id.
+	 */
+	private function findStorageTypeId(): bool
+	{
+		$templateStorageId = $this->getRawProperty('StorageId');
+		if (
+			StorageActivityService::extractDynamicStorageCode($templateStorageId) === null
+			&& StorageActivityService::isPersistedStorageId($this->StorageId)
+			&& (int)$this->StorageId > 0
+		)
+		{
+			return true;
 		}
+
+		$resolved = StorageActivityService::resolveNodeStorageId(
+			$templateStorageId,
+			$this->StorageId,
+			$this->StorageCode,
+		);
+		if ($resolved <= 0)
+		{
+			return false;
+		}
+
+		$this->StorageId = $resolved;
+
+		return true;
 	}
 
 	private function createNewStorageItem(array $fieldsData, int $author): Result
@@ -164,7 +260,169 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 			storageItem: $item
 		);
 
-		return $addItemCommand->run();
+		$result = $addItemCommand->run();
+		if ($result instanceof StorageItemResult && $result->getStorageItem() !== null)
+		{
+			$this->ItemId = (int)$result->getStorageItem()->getId();
+		}
+
+		return $result;
+	}
+
+	private function replaceIfNewer(array $fieldsData, int $authorId, array $storageFieldMap): Result
+	{
+		$compareField = trim((string)$this->CompareField);
+		if ($compareField === '' || !isset($storageFieldMap[$compareField]))
+		{
+			return (new Result())->addError(new \Bitrix\Main\Error('The storage comparison field is invalid.'));
+		}
+
+		$filter = $this->buildStorageFilter();
+		if ($filter === null)
+		{
+			return (new Result())->addError(new \Bitrix\Main\Error('The storage identity filter is invalid.'));
+		}
+
+		$connection = Application::getConnection();
+		$lockName = $this->buildIdentityLockName($filter);
+		if (!$connection->lock($lockName, self::CONDITIONAL_WRITE_LOCK_TIMEOUT))
+		{
+			return (new Result())->addError(new \Bitrix\Main\Error('The storage record is busy.'));
+		}
+
+		try
+		{
+			$items = $this->findMatchingStorageItems($filter);
+			$current = $this->findNewestItem($items, $compareField);
+			if ($current === null)
+			{
+				$result = $this->createNewStorageItem($fieldsData, $authorId);
+				$this->conditionalWriteApplied = $result->isSuccess();
+
+				return $result;
+			}
+
+			$this->ItemId = (int)$current->getId();
+			$saveResult = new Result();
+			if ($this->canReplace($current->getValueFields(), $fieldsData, $compareField))
+			{
+				$saveResult = $this->updateStorageItem($fieldsData, $authorId, $storageFieldMap, false);
+				$this->conditionalWriteApplied = $saveResult->isSuccess();
+			}
+
+			if ($saveResult->isSuccess())
+			{
+				$duplicateIds = [];
+				foreach ($items as $item)
+				{
+					if ((int)$item->getId() !== (int)$this->ItemId)
+					{
+						$duplicateIds[] = (int)$item->getId();
+					}
+				}
+				if ($duplicateIds !== [])
+				{
+					$deleteResult = (new DeleteStorageItemCommand($duplicateIds))->run();
+					if (!$deleteResult->isSuccess())
+					{
+						return $deleteResult;
+					}
+				}
+			}
+
+			return $saveResult;
+		}
+		finally
+		{
+			$connection->unlock($lockName);
+		}
+	}
+
+	/** The storage converters read the serialized date together with its offset and do not read a date object. */
+	protected function isDateFilterValueObject(): bool
+	{
+		return false;
+	}
+
+	private function buildStorageFilter(): ?array
+	{
+		$conditionGroup = new ConditionGroup((array)($this->DynamicFilterFields ?? []));
+		$documentType = \Bitrix\Bizproc\Public\Entity\Document\Workflow::getComplexType();
+		$fieldsMap = StorageActivityService::getFilteringFieldsMap((int)$this->StorageId);
+		$filter = $this->getOrmFilter($conditionGroup, $documentType, $fieldsMap);
+
+		return $this->isOrmFilterValid() && !StorageActivityService::isOrmFilterEmpty($filter) ? $filter : null;
+	}
+
+	private function findMatchingStorageItems(array $filter): array
+	{
+		$collection = (new StorageItemProvider((int)$this->StorageId))->getItems([
+			'filter' => $filter,
+			'select' => ['*'],
+			'order' => ['ID' => 'DESC'],
+			'limit' => 500,
+		]);
+
+		return $collection === null ? [] : iterator_to_array($collection);
+	}
+
+	private function findNewestItem(array $items, string $compareField): ?StorageItem
+	{
+		$newest = null;
+		$newestTimestamp = PHP_INT_MIN;
+		foreach ($items as $item)
+		{
+			$timestamp = $this->timestamp($item->getValueField($compareField));
+			if (
+				$timestamp > $newestTimestamp
+				|| ($timestamp === $newestTimestamp && (int)$item->getId() > (int)($newest?->getId() ?? 0))
+			)
+			{
+				$newest = $item;
+				$newestTimestamp = $timestamp;
+			}
+		}
+
+		return $newest;
+	}
+
+	private function timestamp(mixed $value): int
+	{
+		if (is_int($value) || (is_string($value) && preg_match('/^[0-9]+$/D', $value) === 1))
+		{
+			return (int)$value;
+		}
+		if ($value instanceof \Bitrix\Bizproc\BaseType\Value\Date)
+		{
+			return $value->getTimestamp();
+		}
+		if ($value instanceof \Bitrix\Main\Type\DateTime)
+		{
+			return $value->getTimestamp();
+		}
+
+		$timestamp = strtotime((string)$value);
+
+		return $timestamp === false ? PHP_INT_MIN : $timestamp;
+	}
+
+	private function canReplace(array $current, array $incoming, string $compareField): bool
+	{
+		$incomingTimestamp = $this->timestamp($incoming[$compareField] ?? null);
+		$currentTimestamp = $this->timestamp($current[$compareField] ?? null);
+
+		return $incomingTimestamp >= $currentTimestamp;
+	}
+
+	private function matchesExpectedCompareValue(array $current, string $compareField, mixed $expectedValue): bool
+	{
+		return $this->timestamp($current[$compareField] ?? null) === $this->timestamp($expectedValue);
+	}
+
+	private function finalizeConditionalWrite(Result $result): void
+	{
+		$this->WriteApplied = $result->isSuccess() && $this->conditionalWriteApplied;
+		$this->WriteSucceeded = $this->WriteApplied;
 	}
 
 	private function updateStorageItem(
@@ -244,6 +502,97 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 		return $updateItemCommand->run();
 	}
 
+	private function updateSelectedFields(array $fieldsData, int $authorId, array $storageFieldMap): Result
+	{
+		$connection = Application::getConnection();
+		$expectedCompareField = trim((string)$this->ExpectedCompareField);
+		$filter = null;
+		if ($expectedCompareField !== '')
+		{
+			if (!isset($storageFieldMap[$expectedCompareField]))
+			{
+				return (new Result())->addError(new \Bitrix\Main\Error('The expected comparison field is invalid.'));
+			}
+			$filter = $this->buildStorageFilter();
+			if ($filter === null)
+			{
+				return (new Result())->addError(new \Bitrix\Main\Error('The storage identity filter is invalid.'));
+			}
+		}
+
+		$lockName = $filter === null
+			? 'bizproc-storage-item:' . (int)$this->StorageId . ':' . (int)$this->ItemId
+			: $this->buildIdentityLockName($filter)
+		;
+		if (!$connection->lock($lockName, self::CONDITIONAL_WRITE_LOCK_TIMEOUT))
+		{
+			return (new Result())->addError(new \Bitrix\Main\Error('The storage record is busy.'));
+		}
+
+		try
+		{
+			$existingItem = $this->findStorageItem();
+			if ($existingItem === null)
+			{
+				return (new Result())->addError(new \Bitrix\Main\Error('The storage item was not found.'));
+			}
+			if ($expectedCompareField !== '')
+			{
+				$current = $this->findNewestItem($this->findMatchingStorageItems($filter), $expectedCompareField);
+				if (
+					$current === null
+					|| (int)$current->getId() !== (int)$existingItem->getId()
+					|| !$this->matchesExpectedCompareValue(
+						$current->getValueFields(),
+						$expectedCompareField,
+						$this->ExpectedCompareValue,
+					)
+				)
+				{
+					return new Result();
+				}
+			}
+
+			$currentData = $existingItem->getValueFields();
+			foreach ($fieldsData as $field => $value)
+			{
+				$currentData[$field] = $value;
+			}
+			$existingItem
+				->setValueFields($currentData)
+				->setDocumentId($this->getComplexDocumentId()[2])
+				->setWorkflowId($this->getWorkflowInstanceId())
+				->setTemplateId($this->getWorkflowTemplateId())
+			;
+
+			$result = (new UpdateStorageItemCommand(
+				updatedBy: $authorId,
+				storageTypeId: (int)$this->StorageId,
+				storageItem: $existingItem,
+			))->run();
+			if ($expectedCompareField !== '')
+			{
+				$this->conditionalWriteApplied = $result->isSuccess();
+			}
+
+			return $result;
+		}
+		finally
+		{
+			$connection->unlock($lockName);
+		}
+	}
+
+	private function hasExpectedCompareValue(): bool
+	{
+		return trim((string)$this->ExpectedCompareField) !== '';
+	}
+
+	private function buildIdentityLockName(array $filter): string
+	{
+		return 'bizproc-storage-write:' . (int)$this->StorageId . ':' . hash('sha256', serialize($filter));
+	}
+
 	private function findStorageItem(): ?StorageItem
 	{
 		return (new StorageItemProvider((int)$this->StorageId))->getById((int)$this->ItemId);
@@ -283,6 +632,21 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 		}
 
 		return $storageFields;
+	}
+
+	private function filterProvidedStorageFields(array $storageFieldMap, array $fieldValue): array
+	{
+		$filtered = [];
+		foreach ($fieldValue as $field => $value)
+		{
+			if (!isset($storageFieldMap[$field]))
+			{
+				continue;
+			}
+			$filtered[$field] = $this->convertDateValue($value, (string)$storageFieldMap[$field]['Type']);
+		}
+
+		return $filtered;
 	}
 
 	private function findTargetField(string $field, array $allowedFieldsMap): ?string
@@ -470,6 +834,33 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 			],
 			'DynamicFilterFields' => [
 				'Name' => Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_FILTER_FIELDS_PROPERTY'),
+				'Visibility' => [
+					'Version' => 1,
+					'Inputs' => [
+						'StorageId' => ['Kind' => 'id', 'FieldName' => 'storage_id', 'Default' => 0],
+						'StorageCode' => ['Kind' => 'string', 'FieldName' => 'StorageCode', 'Default' => ''],
+						'RewriteMode' => [
+							'Kind' => 'enum',
+							'FieldName' => 'RewriteMode',
+							'Default' => self::MODE_NEW_ITEM,
+							'Allowed' => [self::MODE_NEW_ITEM, self::MODE_MERGE_FIELDS, self::MODE_REWRITE_FIELDS],
+						],
+					],
+					'When' => [
+						'all' => [
+							['any' => [
+								['Property' => 'StorageId', 'Op' => 'selected'],
+								['Property' => 'StorageCode', 'Op' => 'selected'],
+							]],
+							[
+								'Property' => 'RewriteMode',
+								'Op' => 'in',
+								'Values' => [self::MODE_MERGE_FIELDS, self::MODE_REWRITE_FIELDS],
+							],
+						],
+					],
+					'History' => true,
+				],
 				'ShowFieldLabel' => false,
 				'FieldName' => 'filter_fields',
 				'Type' => FieldType::CUSTOM,
@@ -487,6 +878,7 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 			],
 			'WriteFields' => [
 				'Name' => Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_WRITE_FIELDS_PROPERTY'),
+				'HistoryProperties' => ['Fields'],
 				'ShowFieldLabel' => false,
 				'FieldName' => 'write_fields',
 				'Type' => FieldType::CUSTOM,
@@ -504,7 +896,7 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 				],
 			],
 			'Fields' => [
-				'Name' => 'Fields',
+				'Name' => Loc::getMessage('BIZPROC_WRITE_DATA_ACTIVITY_WRITE_FIELDS_PROPERTY'),
 				'FieldName' => 'Fields',
 				'Type' => FieldType::SELECT,
 				'Required' => false,
@@ -548,7 +940,15 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 	{
 		// Persisted but not typable via getPropertiesMap(): per-storage field->value maps (FieldValue, Fields)
 		// and the CUSTOM filter tree.
-		return ['FieldValue', 'Fields', 'DynamicFilterFields'];
+		return [
+			'FieldValue',
+			'Fields',
+			'DynamicFilterFields',
+			'CompareField',
+			'ExpectedCompareField',
+			'ExpectedCompareValue',
+			'ItemId',
+		];
 	}
 
 	protected static function extractPropertiesValues(PropertiesDialog $dialog, array $fieldsMap): Result
@@ -698,7 +1098,7 @@ class CBPWriteDataStorageActivity extends BaseActivity implements IBPConfigurabl
 
 	public static function validateProperties(
 		$arTestProperties = [],
-		CBPWorkflowTemplateUser $user = null
+		?CBPWorkflowTemplateUser $user = null
 	): array
 	{
 		$errors = [];

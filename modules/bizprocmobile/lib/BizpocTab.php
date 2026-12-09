@@ -9,12 +9,10 @@ use Bitrix\Mobile\Context;
 use Bitrix\Mobile\Tab\Tabable;
 use Bitrix\Mobile\Tab\Utils;
 use Bitrix\MobileApp\Janative\Manager;
-use Bitrix\MobileApp\Mobile;
 
 class BizpocTab implements Tabable
 {
 	private const INITIAL_COMPONENT = 'bizproc:tab';
-	private const MINIMAL_API_VERSION = 52;
 
 	/** @var Context $context */
 	private $context;
@@ -22,11 +20,6 @@ class BizpocTab implements Tabable
 	public function isAvailable(): bool
 	{
 		if (!Loader::includeModule('bizproc') || !Loader::includeModule('bizprocmobile'))
-		{
-			return false;
-		}
-
-		if (Mobile::getApiVersion() < self::MINIMAL_API_VERSION)
 		{
 			return false;
 		}
@@ -103,7 +96,6 @@ class BizpocTab implements Tabable
 			'section_code' => 'bizproc',
 			'title' => $this->getTitle(),
 			'useLetterImage' => true,
-			'min_api_version' => self::MINIMAL_API_VERSION,
 			'color' => '#00ace3',
 			'imageUrl' => 'favorite/icon-bp.png',
 			'imageName' => $this->getIconId(),
@@ -151,7 +143,7 @@ class BizpocTab implements Tabable
 
 	public function getIconId(): string
 	{
-		return Mobile::getApiVersion() < 56 ?  $this->getId() : 'business_process';
+		return 'business_process';
 	}
 
 	public static function onBeforeTabsGet(): array

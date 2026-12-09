@@ -10,6 +10,7 @@ use Bitrix\BizprocDesigner\Infrastructure\Rest\Dto\TemplateDto;
 use Bitrix\BizprocDesigner\Infrastructure\Rest\Exception\DraftSaveFailedException;
 use Bitrix\BizprocDesigner\Infrastructure\Rest\Exception\GraphValidationException;
 use Bitrix\BizprocDesigner\Infrastructure\Rest\Request\DraftAddRequest;
+use Bitrix\BizprocDesigner\Infrastructure\Rest\Service\GraphValidationErrorMapper;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Entity\WorkflowTemplateIdentifier;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\RequestSource;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Result\AgentWorkflowValidationResult;
@@ -37,6 +38,7 @@ final class Draft extends AbstractAgentRestController
 	 *
 	 * The graph replaces the whole content of the template the call names. A graph the domain rejects is a
 	 * failed request here, unlike in the dry run of template.validate, but the two judge it the same way.
+	 * An accepted graph is answered with the template it became and with the risks the dry run would name.
 	 *
 	 * @restMethod bizprocdesigner.template.draft.add
 	 * @throws AccessDeniedException
@@ -51,7 +53,8 @@ final class Draft extends AbstractAgentRestController
 		$identifier = $subject->toIdentifier();
 		$userId = $subject->userId;
 
-		$limitsResult = $this->validateGraphLimits($this->rawGraph($request->fields));
+		$rawGraph = $this->rawGraph($request->fields);
+		$limitsResult = $this->validateGraphLimits($rawGraph);
 		if (!$limitsResult->isSuccess())
 		{
 			throw new GraphValidationException($limitsResult->getErrors());
@@ -86,8 +89,16 @@ final class Draft extends AbstractAgentRestController
 			throw $refusal;
 		}
 
+		// The risks of the accepted graph come with the template it became, the same list template.validate
+		// would give, and the field is there even when empty: an agent tells "no risks" from "not reported".
 		return new GetResponse(
-			$this->getDtoMapper()->mapOne($this->savedTemplate($identifier->withDraftId($savedDraftId))),
+			$this->getDtoMapper()->mapOne([
+				...$this->savedTemplate($identifier->withDraftId($savedDraftId)),
+				'warnings' => GraphValidationErrorMapper::toWarnings(
+					$validateResult,
+					is_array($rawGraph['blocks']) ? $rawGraph['blocks'] : [],
+				),
+			]),
 		);
 	}
 

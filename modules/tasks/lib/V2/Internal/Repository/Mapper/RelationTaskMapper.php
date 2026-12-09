@@ -42,7 +42,7 @@ class RelationTaskMapper
 			creator: $creator,
 			deadlineTs: ($task['DEADLINE'] ?? null) instanceof DateTime ? $task['DEADLINE']->getTimestamp() : null,
 			group: $group,
-			status: $this->taskStatusMapper->mapToEnum((int)($task['STATUS'] ?? 0)),
+			status: $this->taskStatusMapper->mapToEnum((int)($task['REAL_STATUS'] ?? 0)),
 			subTaskIds: $subTaskIds,
 			changedTs: ($task['CHANGED_DATE'] ?? null) instanceof DateTime ? $task['CHANGED_DATE']->getTimestamp() : null,
 			activityTs: ($task['ACTIVITY_DATE'] ?? null) instanceof DateTime ? $task['ACTIVITY_DATE']->getTimestamp() : null,
@@ -76,7 +76,7 @@ class RelationTaskMapper
 				responsible: $users?->findOneById((int)($task['RESPONSIBLE_ID'] ?? 0)),
 				// SC-005: the frontend needs the creator in relation lists only as an identifier (creator.id).
 				// We return a trimmed-down user (id only) so as not to expose email/externalAuthId and other author fields.
-				creator: $creatorId > 0 ? new User(id: $creatorId) : null,
+				creator: $creatorId > 0 ? new User(id: $creatorId, isDeleted: null) : null,
 				group: $groups?->findOneById((int)($task['GROUP_ID'] ?? 0)),
 				rights: $rights[$taskId] ?? null,
 				subTaskIds: $subTaskIds[$taskId] ?? null,

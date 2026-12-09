@@ -21,7 +21,7 @@ class RecipientMapper
 		};
 	}
 
-	public function mapToEnum(string $recipient): Recipient
+	public function mapToEnum(string $recipient): ?Recipient
 	{
 		return match($recipient)
 		{

@@ -825,6 +825,14 @@ class Service implements RestrictableService
 	}
 
 	/**
+	 * Returns the handler when its payments are polled by Polling\Agent.
+	 */
+	public function getPollableHandler(): ?Polling\IPollable
+	{
+		return $this->handler instanceof Polling\IPollable ? $this->handler : null;
+	}
+
+	/**
 	 * @param Payment $payment
 	 * @return ServiceResult
 	 */
@@ -864,6 +872,10 @@ class Service implements RestrictableService
 					$res = $order->save();
 					if (!$res->isSuccess())
 						$result->addErrors($res->getErrors());
+				}
+				elseif ($checkResult instanceof ServiceResult)
+				{
+					$result->addErrors($checkResult->getErrors());
 				}
 				elseif (!$checkResult)
 				{

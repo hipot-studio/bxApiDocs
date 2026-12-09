@@ -43,6 +43,14 @@ class PageTextExtractor
 	}
 
 	/**
+	 * @return array<int, string>
+	 */
+	public function extractCoverText(Package $package): array
+	{
+		return array_merge($this->extractMeta($package), $this->extractPageText($package));
+	}
+
+	/**
 	 * @return array<int, array<int, string>>
 	 */
 	public function extractChunks(Package $package): array

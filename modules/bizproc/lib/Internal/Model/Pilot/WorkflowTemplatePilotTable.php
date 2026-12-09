@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Model\Pilot;
 
+use Bitrix\Bizproc\Workflow\Template\DeleteByFilterAndCountTrait;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
@@ -38,6 +39,7 @@ use Bitrix\Main\ORM\Fields\StringField;
 final class WorkflowTemplatePilotTable extends DataManager
 {
 	use DeleteByFilterTrait;
+	use DeleteByFilterAndCountTrait;
 
 	public static function getTableName(): string
 	{

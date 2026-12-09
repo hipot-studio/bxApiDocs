@@ -14,6 +14,7 @@ use Bitrix\Main\Text\Emoji;
 use Bitrix\Main\Web\Json;
 use Bitrix\Tasks\Scrum\Form\EntityForm;
 use Bitrix\Tasks\Scrum\Form\EntityInfo;
+use Bitrix\Tasks\Scrum\Service\EntityService;
 
 /**
  * Class EntityTable
@@ -181,11 +182,20 @@ class EntityTable extends Entity\DataManager
 		$queryObjectResult = $connection->query(
 			'SELECT ID FROM '.self::getTableName().' WHERE GROUP_ID = '.(int) $groupId
 		);
+		$entityIds = [];
 		while ($entity = $queryObjectResult->fetch())
 		{
+			$entityIds[] = (int) $entity['ID'];
+
 			ItemTable::deleteByEntityId($entity['ID']);
 		}
 
 		$connection->queryExecute('DELETE FROM '.self::getTableName().' WHERE GROUP_ID = '.(int) $groupId);
+
+		// The deletion above goes around DataManager, so nothing else drops these rows.
+		foreach ($entityIds as $entityId)
+		{
+			EntityService::drop($entityId);
+		}
 	}
 }

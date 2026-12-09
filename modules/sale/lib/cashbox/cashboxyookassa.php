@@ -8,6 +8,7 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\PhoneNumber;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Sale;
+use Bitrix\Sale\Cashbox\Internals\CashboxCheckTable;
 use Bitrix\Seo;
 
 Loc::loadMessages(__FILE__);
@@ -43,6 +44,17 @@ class CashboxYooKassa extends CashboxPaySystem
 
 	// https://yookassa.ru/developers/api mark_mode is needed for product marking. It should take the value equal to 0
 	private const MARK_MODE = '0';
+
+	/**
+	 * The check status agent requests a pending receipt on every run until CNT_FAIL_PRINT reaches this value,
+	 * then only after the delays below (seconds since the print start).
+	 */
+	private const PENDING_FREQUENT_POLL_COUNT = 3;
+	private const PENDING_LAST_POLL = 4;
+	private const PENDING_DELAYED_POLLS = [
+		3 => 1800,
+		4 => 21600,
+	];
 
 	public static function getName(): string
 	{
@@ -269,6 +281,43 @@ class CashboxYooKassa extends CashboxPaySystem
 		return $result;
 	}
 
+	public function getCheckStatusPollFilter(): array
+	{
+		$filter = ['LOGIC' => 'OR', ['<CNT_FAIL_PRINT' => self::PENDING_FREQUENT_POLL_COUNT]];
+		foreach (self::PENDING_DELAYED_POLLS as $pollCount => $delay)
+		{
+			$dueTime = Main\Type\DateTime::createFromTimestamp(time() - $delay);
+			$filter[] = [
+				($pollCount < self::PENDING_LAST_POLL ? '=CNT_FAIL_PRINT' : '>=CNT_FAIL_PRINT') => $pollCount,
+				[
+					'LOGIC' => 'OR',
+					['<=DATE_PRINT_START' => $dueTime],
+					['=DATE_PRINT_START' => null, '<=DATE_CREATE' => $dueTime],
+				],
+			];
+		}
+
+		return [$filter];
+	}
+
+	private static function isPollDue(int $pollCount, mixed $printStart, mixed $created): bool
+	{
+		if ($pollCount < self::PENDING_FREQUENT_POLL_COUNT)
+		{
+			return true;
+		}
+
+		$start = $printStart instanceof Main\Type\DateTime ? $printStart : $created;
+		if (!$start instanceof Main\Type\DateTime)
+		{
+			return true;
+		}
+
+		$delay = self::PENDING_DELAYED_POLLS[min($pollCount, self::PENDING_LAST_POLL)];
+
+		return time() - $start->getTimestamp() >= $delay;
+	}
+
 	protected function processPrintResult(Sale\Result $result): Sale\Result
 	{
 		return new Sale\Result();
@@ -309,7 +358,7 @@ class CashboxYooKassa extends CashboxPaySystem
 	{
 		$onAfterProcessCheckResult = new Sale\Result();
 		$checkList = CheckManager::getList([
-			'select' => ['ID'],
+			'select' => ['ID', 'STATUS', 'CNT_FAIL_PRINT', 'DATE_PRINT_START', 'DATE_CREATE'],
 			'filter' => [
 				'ORDER_ID' => $payment->getOrderId(),
 			],
@@ -341,15 +390,16 @@ class CashboxYooKassa extends CashboxPaySystem
 			foreach ($checkData as $key => $externalCheck)
 			{
 				$checkStatus = $externalCheck['status'] ?? '';
+				if ($checkStatus === 'pending' && isset($checkList[$key]))
+				{
+					$pendingResult = $this->processPendingCheck($checkList[$key], $externalCheck);
+					$onAfterProcessCheckResult->addErrors($pendingResult->getErrors());
+
+					continue;
+				}
+
 				switch ($checkStatus)
 				{
-					case 'pending':
-						$externalCheck['error'] = [
-							'MESSAGE' => Loc::getMessage('SALE_CASHBOX_YOOKASSA_STATUS_CHECK_PENDING'),
-							'TYPE' => Errors\Warning::TYPE,
-						];
-						break;
-
 					case 'canceled':
 						$externalCheck['error'] = [
 							'MESSAGE' => Loc::getMessage('SALE_CASHBOX_YOOKASSA_STATUS_CHECK_CANCELLED'),
@@ -372,6 +422,50 @@ class CashboxYooKassa extends CashboxPaySystem
 		}
 
 		return $onAfterProcessCheckResult;
+	}
+
+	/**
+	 * Keeps a receipt that is still being fiscalized in the printing status.
+	 * Only a scheduled poll of the check status agent moves the receipt to the next poll, so manual status
+	 * requests never change the schedule. The receipt is marked as failed only if it is still pending
+	 * at the last scheduled poll.
+	 */
+	private function processPendingCheck(array $checkRow, array $externalCheck): Sale\Result
+	{
+		$result = new Sale\Result();
+
+		$checkId = (int)$checkRow['ID'];
+		if ($checkRow['STATUS'] !== 'P')
+		{
+			return $result;
+		}
+
+		$pollCount = (int)$checkRow['CNT_FAIL_PRINT'];
+		$isScheduledPoll =
+			$this->isCheckStatusAgentMode()
+			&& self::isPollDue($pollCount, $checkRow['DATE_PRINT_START'], $checkRow['DATE_CREATE'])
+		;
+		$message = Loc::getMessage('SALE_CASHBOX_YOOKASSA_STATUS_CHECK_PENDING');
+
+		if ($isScheduledPoll && $pollCount >= self::PENDING_LAST_POLL)
+		{
+			$externalCheck['checkId'] = $checkId;
+			$externalCheck['error'] = [
+				'MESSAGE' => $message,
+				'TYPE' => Errors\Error::TYPE,
+			];
+
+			return static::applyCheckResult($externalCheck);
+		}
+
+		if ($isScheduledPoll)
+		{
+			CashboxCheckTable::update($checkId, ['CNT_FAIL_PRINT' => $pollCount + 1]);
+		}
+
+		$result->addError(new Errors\Warning($message));
+
+		return $result;
 	}
 
 	protected static function extractCheckData(array $data): array

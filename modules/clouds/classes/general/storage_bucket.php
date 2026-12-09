@@ -16,15 +16,18 @@ IncludeModuleLangFile(__FILE__);
  * @property string $PREFIX
  * @property string $SETTINGS
  * @property string $FILE_RULES
+ * @property string $FAILOVER_ACTIVE
+ * @property int $FAILOVER_DELETE_DELAY
+ * @property int $FAILOVER_BUCKET_ID
  */
 class CCloudStorageBucket
 {
 	protected/*.int.*/$_ID = 0;
-	protected/*.array[string]string.*/$arBucket;
+	protected/*.array.*/$arBucket;
 	protected $enabledFailover = true;
 	protected/*.CCloudStorageBucket.*/$failoverBucket;
 	protected $queueFlag = true;
-	/** @var CCloudStorageService $service */
+	/** @var CCloudStorageService|null $service */
 	protected/*.CCloudStorageService.*/ $service;
 	protected static/*.array[int][string]string.*/$arBuckets;
 
@@ -87,7 +90,7 @@ class CCloudStorageBucket
 	}
 
 	/**
-	 * @return array[string]string
+	 * @return array
 	*/
 	public function getBucketArray()
 	{
@@ -206,7 +209,7 @@ class CCloudStorageBucket
 
 	/**
 	 * @param string $str
-	 * @return array[int][int]double
+	 * @return array
 	*/
 	private static function CompileSizeRule($str)
 	{
@@ -232,8 +235,8 @@ class CCloudStorageBucket
 	}
 
 	/**
-	 * @param array[int][string]string $arRules
-	 * @return array[int][string]string
+	 * @param array|false $arRules
+	 * @return array
 	*/
 	private static function CompileRules($arRules)
 	{
@@ -403,7 +406,7 @@ class CCloudStorageBucket
 	}
 
 	/**
-	 * @param array[string]string $arSettings
+	 * @param array|null $arSettings
 	 * @return bool
 	*/
 	public function CheckSettings(&$arSettings)
@@ -438,7 +441,7 @@ class CCloudStorageBucket
 
 	/**
 	 * @param string $filePath
-	 * @return bool
+	 * @return bool|int
 	*/
 	public function FileExists($filePath)
 	{
@@ -468,7 +471,10 @@ class CCloudStorageBucket
 	 */
 	public function getPresignedMultiPartUrl(array $uploadInfo, int $partNumber, int $expires, ?int $contentLength = null): ?string
 	{
-		$this->service->SetLocation($this->arBucket['LOCATION'] ?? '');
+		if (is_callable([$this->service, 'SetLocation']))
+		{
+			$this->service->SetLocation($this->arBucket['LOCATION'] ?? '');
+		}
 
 		return $this->service->PresignMultiPartUrl($this->getBucketArray(), $uploadInfo, $partNumber, $expires, $contentLength);
 	}
@@ -600,14 +606,14 @@ class CCloudStorageBucket
 	 * @param bool $bRecursive
 	 * @param int $pageSize
 	 * @param string $pageMarker
-	 * @return array[string][int]string
+	 * @return array|false
 	*/
 	public function ListFiles($filePath = '/', $bRecursive = false, $pageSize = 0, $pageMarker = '')
 	{
-		$result = $this->service->ListFiles($this->arBucket, $filePath, $bRecursive, $pageSize, $pageMarker);
+		$result = $this->service->ListFilesEx($this->arBucket, $filePath, $bRecursive, $pageSize, $pageMarker);
 		if (!$result && $this->RenewToken())
 		{
-			$result = $this->service->ListFiles($this->getBucketArray(), $filePath, $bRecursive, $pageSize, $pageMarker);
+			$result = $this->service->ListFilesEx($this->getBucketArray(), $filePath, $bRecursive, $pageSize, $pageMarker);
 		}
 		return $result;
 	}
@@ -672,7 +678,7 @@ class CCloudStorageBucket
 	}
 
 	/**
-	 * @return array[int][string]string
+	 * @return array
 	*/
 	public static function GetAllBuckets()
 	{
@@ -681,7 +687,7 @@ class CCloudStorageBucket
 	}
 
 	/**
-	 * @param array[string]string $arFields
+	 * @param array $arFields
 	 * @param int $ID
 	 * @return bool
 	*/
@@ -806,9 +812,9 @@ class CCloudStorageBucket
 	}
 
 	/**
-	 * @param array[string]string $arOrder
-	 * @param array[string]string $arFilter
-	 * @param array[string]string $arSelect
+	 * @param array|false $arOrder
+	 * @param array|false $arFilter
+	 * @param array|false $arSelect
 	 * @return CDBResult
 	*/
 	public static function GetList($arOrder=[], $arFilter=[], $arSelect=[])
@@ -817,7 +823,7 @@ class CCloudStorageBucket
 
 		if (!is_array($arSelect))
 		{
-			$arSelect = /*.(array[string]string).*/[];
+			$arSelect = /*.(array).*/[];
 		}
 		if (count($arSelect) < 1)
 		{
@@ -846,7 +852,7 @@ class CCloudStorageBucket
 
 		if (!is_array($arOrder))
 		{
-			$arOrder = /*.(array[string]string).*/[];
+			$arOrder = /*.(array).*/[];
 		}
 
 		$arQueryOrder = [];
@@ -957,7 +963,7 @@ class CCloudStorageBucket
 
 		if (!is_array($arFilter))
 		{
-			$arFilter = /*.(array[string]string).*/[];
+			$arFilter = /*.(array).*/[];
 		}
 		$strQueryWhere = $obQueryWhere->GetQuery($arFilter);
 
@@ -991,7 +997,7 @@ class CCloudStorageBucket
 	}
 
 	/**
-	 * @param array[string]string $arFields
+	 * @param array $arFields
 	 * @param bool $createBucket
 	 * @return mixed
 	*/
@@ -1159,7 +1165,7 @@ class CCloudStorageBucket
 	}
 
 	/**
-	 * @param array[string]string $arFields
+	 * @param array $arFields
 	 * @return mixed
 	*/
 	public function Update($arFields)
@@ -1253,8 +1259,8 @@ class CCloudStorageBucket
 	}
 
 	/**
-	 * @param array[string][int]string $arPOST
-	 * @return array[int][string]string
+	 * @param array $arPOST
+	 * @return array
 	*/
 	public static function ConvertPOST($arPOST)
 	{
@@ -1393,7 +1399,7 @@ class CCloudStorageBucket
 	public static function ApplyFileCounter()
 	{
 		global $DB, $CACHE_MANAGER;
-
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		if ($connection->lock('CCloudStorageBucket::ApplyFileCounter'))
 		{

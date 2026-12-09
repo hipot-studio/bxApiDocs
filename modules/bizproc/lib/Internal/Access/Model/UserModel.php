@@ -86,8 +86,7 @@ class UserModel extends MainUserModel
 	 * (`-1` dominates), otherwise the union of `VALUE` rows across the user roles. This is the basis of
 	 * the delegate scope used by the configure-rights validator (Q-002).
 	 *
-	 * The "own" sentinel is subtracted here - at the single source of the scope - when the portal switch is off,
-	 * so both consumers of the scope answer that state identically and cannot drift apart.
+	 * Template scopes lose "own" when the portal switch is off.
 	 */
 	public function getPermissionMulti(string $permissionId): ?array
 	{

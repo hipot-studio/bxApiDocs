@@ -5,10 +5,14 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
+use Bitrix\Bizproc\Public\Activity\Mixins\NodeFailureReporting;
 use Bitrix\Bizproc\Script\Manager;
+use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
+use Bitrix\Bizproc\Integration\AiAssistant\ActivityAiAutoDescriber;
 
 /**
  * @property-read string $DocumentId
@@ -16,8 +20,10 @@ use Bitrix\Bizproc\Activity\PropertiesDialog;
  * @property-read array $StartBy
  * @property-read array $TemplateParameters
  */
-class CBPStartScriptActivity extends CBPActivity
+class CBPStartScriptActivity extends CBPActivity implements NodeFailureReporter, IBPConfigurableActivity
 {
+	use NodeFailureReporting;
+
 	private static array $templatesCache = [];
 	private static array $templateDocumentCache = [];
 
@@ -68,15 +74,11 @@ class CBPStartScriptActivity extends CBPActivity
 			$userId = CBPHelper::extractFirstUser($this->StartBy, $this->getDocumentType());
 			if ($userId === null)
 			{
-				$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_EMPTY_START_BY'));
+				$this->failWithMessage('BP_SSA_ACTIVITY_EMPTY_START_BY');
 			}
-			elseif (!Manager::canUserStartScript($scriptId, $userId))
+			elseif (!$this->canUserStartScript((int)$scriptId, (int)$userId))
 			{
-				// todo: use activity loc message
-				$startScriptResult = new \Bitrix\Bizproc\Script\StartScriptResult();
-				$startScriptResult->addNotEnoughRightsError();
-
-				$this->trackError($startScriptResult->getErrorMessages()[0]);
+				$this->failWithMessage('BP_SSA_ACTIVITY_ACCESS_DENIED');
 			}
 			else
 			{
@@ -89,7 +91,7 @@ class CBPStartScriptActivity extends CBPActivity
 
 				if (!$result->isSuccess())
 				{
-					$this->trackError($result->getErrors()[0]->getMessage());
+					$this->fail($result->getErrors()[0]);
 				}
 			}
 
@@ -104,19 +106,19 @@ class CBPStartScriptActivity extends CBPActivity
 		$templateId = $this->TemplateId;
 		if (!is_numeric($templateId) || (int)$templateId <= 0)
 		{
-			$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_INCORRECT_TEMPLATE_ID'));
+			$this->failWithMessage('BP_SSA_ACTIVITY_INCORRECT_TEMPLATE_ID');
 
 			return false;
 		}
 		if (CBPHelper::isEmptyValue($this->DocumentId))
 		{
-			$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_EMPTY_DOCUMENT_ID'));
+			$this->failWithMessage('BP_SSA_ACTIVITY_EMPTY_DOCUMENT_ID');
 
 			return false;
 		}
 		if (CBPHelper::isEmptyValue($this->StartBy))
 		{
-			$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_EMPTY_START_BY'));
+			$this->failWithMessage('BP_SSA_ACTIVITY_EMPTY_START_BY');
 
 			return false;
 		}
@@ -129,7 +131,7 @@ class CBPStartScriptActivity extends CBPActivity
 		$template = self::getTemplate($this->TemplateId);
 		if ($template === false)
 		{
-			$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_NOT_FOUND_TEMPLATE'));
+			$this->failWithMessage('BP_SSA_ACTIVITY_NOT_FOUND_TEMPLATE');
 
 			return false;
 		}
@@ -186,13 +188,13 @@ class CBPStartScriptActivity extends CBPActivity
 		}
 		if ($realDocumentType === null)
 		{
-			$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_NOT_FOUND_DOCUMENT'));
+			$this->failWithMessage('BP_SSA_ACTIVITY_NOT_FOUND_DOCUMENT');
 
 			return false;
 		}
 		if (!CBPHelper::isEqualDocument($realDocumentType, $template['COMPLEX_DOCUMENT_TYPE']))
 		{
-			$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_NOT_MATCH_DOCUMENT_TYPE'));
+			$this->failWithMessage('BP_SSA_ACTIVITY_NOT_MATCH_DOCUMENT_TYPE');
 
 			return false;
 		}
@@ -209,7 +211,7 @@ class CBPStartScriptActivity extends CBPActivity
 		{
 			if (!Manager::checkDocumentIdsLimit(self::$templateDocumentCache[$templateId]))
 			{
-				$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_LIMIT_DOCUMENT_IDS'));
+				$this->failWithMessage('BP_SSA_ACTIVITY_LIMIT_DOCUMENT_IDS');
 
 				return false;
 			}
@@ -229,7 +231,7 @@ class CBPStartScriptActivity extends CBPActivity
 		{
 			if (!Manager::checkQueuesCount($template['SCRIPT_ID']))
 			{
-				$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_LIMIT_QUEUE'));
+				$this->failWithMessage('BP_SSA_ACTIVITY_LIMIT_QUEUE');
 
 				return false;
 			}
@@ -246,12 +248,43 @@ class CBPStartScriptActivity extends CBPActivity
 			|| in_array($this->complexDocumentId[2], self::$templateDocumentCache[(int)$this->TemplateId], true)
 		)
 		{
-			$this->trackError(Loc::getMessage('BP_SSA_ACTIVITY_LOOPING_ERROR'));
+			$this->failWithMessage('BP_SSA_ACTIVITY_LOOPING_ERROR');
 
 			return false;
 		}
 
 		return true;
+	}
+
+	protected function canUserStartScript(int $scriptId, int $userId): bool
+	{
+		return Manager::canUserStartScript($scriptId, $userId);
+	}
+
+	private function failWithMessage(string $messageId): void
+	{
+		$this->fail(new Error(Loc::getMessage($messageId) ?? '', $messageId));
+	}
+
+	protected function getShownFailureCodes(): array
+	{
+		return [
+			'BP_SSA_ACTIVITY_INCORRECT_TEMPLATE_ID',
+			'BP_SSA_ACTIVITY_EMPTY_DOCUMENT_ID',
+			'BP_SSA_ACTIVITY_EMPTY_START_BY',
+			'BP_SSA_ACTIVITY_NOT_FOUND_TEMPLATE',
+			'BP_SSA_ACTIVITY_NOT_FOUND_DOCUMENT',
+			'BP_SSA_ACTIVITY_NOT_MATCH_DOCUMENT_TYPE',
+			'BP_SSA_ACTIVITY_LIMIT_DOCUMENT_IDS',
+			'BP_SSA_ACTIVITY_LIMIT_QUEUE',
+			'BP_SSA_ACTIVITY_LOOPING_ERROR',
+			'BP_SSA_ACTIVITY_ACCESS_DENIED',
+		];
+	}
+
+	protected function getFailureMessage(): string
+	{
+		return Loc::getMessage('BP_SSA_ACTIVITY_START_FAILED') ?? 'Could not start the smart script';
 	}
 
 	public static function getPropertiesDialog(
@@ -278,7 +311,7 @@ class CBPStartScriptActivity extends CBPActivity
 				'siteId' => $siteId,
 			],
 		);
-		$dialog->setMap(self::getPropertiesMap($documentType));
+		$dialog->setMap(self::getDialogPropertiesMap());
 
 		$currentValues =
 			is_array($request)
@@ -305,6 +338,62 @@ class CBPStartScriptActivity extends CBPActivity
 	}
 
 	protected static function getPropertiesMap(array $documentType, array $context = []): array
+	{
+		$dialogMap = self::getDialogPropertiesMap();
+		if (($context[ActivityAiAutoDescriber::CONTEXT_AI_DESCRIPTION] ?? false) === true)
+		{
+			return $dialogMap;
+		}
+
+		// The parsing reads the users as a string, and the old window shows them as this very string.
+		$startBy = $dialogMap['StartBy'];
+		$startBy['Getter'] = static function (
+			PropertiesDialog $dialog,
+			array $property,
+			array $currentActivity,
+			bool $compatible,
+		) use ($documentType)
+		{
+			$value = $currentActivity['Properties']['StartBy'] ?? null;
+
+			return is_array($value) ? CBPHelper::usersArrayToString($value, null, $documentType) : $value;
+		};
+
+		$savedTemplateId = $context['Properties']['TemplateId'] ?? null;
+		$savedParameters = $context['Properties']['TemplateParameters'] ?? [];
+		$parameters
+			= (is_numeric($savedTemplateId) && (int)$savedTemplateId > 0 && $documentType)
+				? self::describeParameters(
+					$documentType,
+					(int)$savedTemplateId,
+					(new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser))->getId(),
+					is_array($savedParameters) ? $savedParameters : [],
+				)
+				: ['hiddenMessage' => null, 'fields' => []]
+		;
+
+		return [
+			'DocumentId' => $dialogMap['DocumentId'],
+			'StartBy' => $startBy,
+			'TemplateId' => [
+				'Name' => $dialogMap['TemplateId']['Name'],
+				'FieldName' => 'template_id',
+				'Type' => FieldType::CUSTOM,
+				'CustomType' => 'StartScriptTemplate',
+				'Required' => true,
+				'Settings' => ['documentType' => $documentType],
+			],
+			'TemplateParameters' => [
+				'Name' => Loc::getMessage('BP_SSA_ACTIVITY_MAP_PARAMETERS'),
+				'FieldName' => 'template_parameters',
+				'Type' => FieldType::CUSTOM,
+				'CustomType' => 'StartScriptParameters',
+				'Settings' => $parameters,
+			],
+		];
+	}
+
+	private static function getDialogPropertiesMap(): array
 	{
 		return [
 			'DocumentId' => [
@@ -423,6 +512,46 @@ class CBPStartScriptActivity extends CBPActivity
 		return $result;
 	}
 
+	/**
+	 * The parameters of a script as the form by map draws them: the rules of {@see self::renderParametersForm()}
+	 * without its markup. A `null` of values answers the defaults of every parameter.
+	 */
+	private static function describeParameters(array $documentType, int $templateId, int $userId, ?array $values): array
+	{
+		$template = self::getTemplate($templateId);
+		if (!$template || !$template['PARAMETERS'])
+		{
+			return ['hiddenMessage' => null, 'fields' => []];
+		}
+
+		if (!Manager::canUserStartScript($template['SCRIPT_ID'], $userId))
+		{
+			return ['hiddenMessage' => Loc::getMessage('BP_SSA_ACTIVITY_MAP_PARAMETERS_HIDDEN'), 'fields' => []];
+		}
+
+		$fields = [];
+		foreach ($template['PARAMETERS'] as $id => $parameter)
+		{
+			$parameter['Name']
+				= !CBPHelper::isEmptyValue($parameter['Name'])
+					? $parameter['Name']
+					: $parameter['Description']
+			;
+			$fields[] = [
+				'fieldName' => self::getParameterFormKey($id),
+				'documentType'
+					=> $parameter['Type'] === FieldType::USER
+						? $documentType
+						: $template['COMPLEX_DOCUMENT_TYPE']
+				,
+				'property' => $parameter,
+				'value' => ($values !== null && array_key_exists($id, $values)) ? $values[$id] : $parameter['Default'],
+			];
+		}
+
+		return ['hiddenMessage' => null, 'fields' => $fields];
+	}
+
 	public static function getPropertiesDialogValues(
 		$documentType,
 		$activityName,
@@ -479,7 +608,7 @@ class CBPStartScriptActivity extends CBPActivity
 		return true;
 	}
 
-	public static function validateProperties($arTestProperties = [], CBPWorkflowTemplateUser $user = null)
+	public static function validateProperties($arTestProperties = [], ?CBPWorkflowTemplateUser $user = null)
 	{
 		$errors = [];
 
@@ -545,6 +674,16 @@ class CBPStartScriptActivity extends CBPActivity
 
 		if ($isDocumentTypeCorrect && $isFormNameCorrect && $isTemplateIdCorrect)
 		{
+			if (($request['map_form'] ?? '') === 'Y')
+			{
+				return self::describeParameters(
+					$request['document_type'],
+					(int)$request['template_id'],
+					(new CBPWorkflowTemplateUser(CBPWorkflowTemplateUser::CurrentUser))->getId(),
+					null,
+				);
+			}
+
 			$result = self::renderParametersForm(
 				$request['document_type'],
 				$request['form_name'],

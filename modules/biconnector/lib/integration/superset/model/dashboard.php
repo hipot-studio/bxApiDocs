@@ -4,7 +4,6 @@ namespace Bitrix\BIConnector\Integration\Superset\Model;
 
 use Bitrix\BIConnector\Access\Superset\CompanyStructureFullAccessPolicy;
 use Bitrix\BIConnector\Access\Table\ExportRightsService;
-use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Repository\SupersetUserRepository;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
 use Bitrix\BIConnector\ExternalSource\Type;
@@ -508,17 +507,12 @@ final class Dashboard
 	}
 
 	/**
-	 * The current employee as Superset knows them, while the chart data export is on.
+	 * The current employee as Superset knows them.
 	 *
-	 * Without it Superset shows no export items, so the feature flag hides the export completely.
+	 * Without it Superset shows no export items.
 	 */
 	public function getEmployeeExportContext(): ?array
 	{
-		if (!Feature::isChartDataExportEnabled())
-		{
-			return null;
-		}
-
 		$userId = (int)CurrentUser::get()->getId();
 		if ($userId <= 0)
 		{
@@ -530,7 +524,7 @@ final class Dashboard
 	}
 
 	/**
-	 * Chart data export rights of the current employee; null when the export is off or they cannot be resolved.
+	 * Chart data export rights of the current employee; null when they cannot be resolved.
 	 */
 	public function getEmployeeExportRights(): ?array
 	{

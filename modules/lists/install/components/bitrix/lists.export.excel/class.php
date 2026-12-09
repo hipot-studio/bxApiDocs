@@ -280,7 +280,11 @@ class ListExportExcelComponent extends CBitrixComponent
 
 			$this->arResult["ELEMENTS_HEADERS"][$fieldId] = $arField["NAME"];
 
-			$preparedField = Bitrix\Lists\Field::prepareFieldDataForFilter($arField);
+			$preparedField = Bitrix\Lists\Field::prepareFieldDataForFilter($arField, [
+				'iblockId' => (int)$iblockId,
+				'socnetGroupId' => (int)($this->arParams['SOCNET_GROUP_ID'] ?? 0),
+				'sectionId' => (int)$this->arResult['SECTION_ID'],
+			]);
 			$filterable[$preparedField["id"]] = $preparedField["filterable"];
 			if(!empty($preparedField["dateFilter"]))
 				$dateFilter[$preparedField["id"]] = true;

@@ -82,7 +82,7 @@ class BaseDatabase
 		$result = [];
 
 		$table = $this->fillTableIndexes($tableName);
-		/** @var $index \Bitrix\Perfmon\Sql\Index */
+		/** @var \Bitrix\Perfmon\Sql\Index $index */
 		foreach ($table->indexes->getList() as $index)
 		{
 			$result[$index->name] = $index->columns;
@@ -103,7 +103,7 @@ class BaseDatabase
 		$result = [];
 
 		$table = $this->fillTableIndexes($tableName);
-		/** @var $index \Bitrix\Perfmon\Sql\Index */
+		/** @var \Bitrix\Perfmon\Sql\Index $index */
 		foreach ($table->indexes->getList() as $index)
 		{
 			if ($index->unique)
@@ -127,7 +127,7 @@ class BaseDatabase
 		$result = [];
 
 		$table = $this->fillTableIndexes($tableName);
-		/** @var $index \Bitrix\Perfmon\Sql\Index */
+		/** @var \Bitrix\Perfmon\Sql\Index $index */
 		foreach ($table->indexes->getList() as $index)
 		{
 			if ($index->fulltext)
@@ -142,7 +142,7 @@ class BaseDatabase
 	/**
 	 * Returns list of all table fields.
 	 *
-	 * @param string $tableName Table name.
+	 * @param string|false $tableName Table name.
 	 *
 	 * @return array
 	 */

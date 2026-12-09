@@ -40,8 +40,8 @@ class TaskUpdateHandler
 			->getByIds([$command->config->getUserId()])
 			->findOneById($command->config->getUserId())
 		;
-		$creatorChanged = array_key_exists('creatorId', $changes) || array_key_exists('creator', $changes);
-		unset($changes['creatorId'], $changes['creator']);
+		$creatorChanged = array_key_exists('creator', $changes);
+		unset($changes['creator']);
 
 		if ($creatorChanged)
 		{
@@ -183,8 +183,8 @@ class TaskUpdateHandler
 		{
 			$this->eventDispatcher->dispatch(new OnCreatorUpdatedEvent(
 				task: $task,
-				newCreatorId: $task->getCreatorId() ?? 0,
-				previousCreatorId: $taskBeforeUpdate->getCreatorId() ?? 0,
+				newCreatorId: $task->creator?->getId() ?? 0,
+				previousCreatorId: $taskBeforeUpdate->creator?->getId() ?? 0,
 			));
 		}
 	}

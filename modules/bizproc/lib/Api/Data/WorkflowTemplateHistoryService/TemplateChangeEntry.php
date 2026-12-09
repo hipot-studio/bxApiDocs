@@ -17,13 +17,13 @@ final class TemplateChangeEntry
 	public readonly ?string $settingTitle;
 
 	/**
-	 * Texts of a line are bounded here, at the only door of the journal: a title, a value and a name of a
-	 * setting are written by a person and grow as long as the template lets them. The id of an element and
-	 * the key of a setting are left whole: they point at a part of the template rather than read as text,
-	 * and a cut one points at nothing.
+	 * Titles are always bounded; values are bounded by default for journal storage and can stay whole for
+	 * an on-demand comparison. The id of an element and the key of a setting are left whole: they point at a
+	 * part of the template rather than read as text, and a cut one points at nothing.
 	 *
 	 * @param string|null $settingKey place of the setting in its block; a block and an activity its rules
 	 * run may name two settings alike, and only the key tells one line of the journal from the other
+	 * @param int|null $valueLengthLimit null keeps old and new values whole
 	 */
 	public function __construct(
 		public readonly TemplateChangeElementType $elementType,
@@ -35,17 +35,21 @@ final class TemplateChangeEntry
 		?string $settingTitle = null,
 		public readonly ?string $settingKey = null,
 		public readonly ?int $changedTimestamp = null,
+		private readonly ?int $valueLengthLimit = self::TEXT_LENGTH_LIMIT,
 	)
 	{
 		$this->elementTitle = self::boundText($elementTitle);
-		$this->oldValue = self::boundText($oldValue);
-		$this->newValue = self::boundText($newValue);
+		$this->oldValue = self::boundText($oldValue, $this->valueLengthLimit);
+		$this->newValue = self::boundText($newValue, $this->valueLengthLimit);
 		$this->settingTitle = self::boundText($settingTitle);
 	}
 
-	private static function boundText(?string $text): ?string
+	private static function boundText(
+		?string $text,
+		?int $lengthLimit = self::TEXT_LENGTH_LIMIT,
+	): ?string
 	{
-		return $text === null ? null : TruncateText($text, self::TEXT_LENGTH_LIMIT);
+		return $text === null || $lengthLimit === null ? $text : TruncateText($text, $lengthLimit);
 	}
 
 	public function toArray(): array
@@ -123,6 +127,7 @@ final class TemplateChangeEntry
 			$this->settingTitle,
 			$this->settingKey,
 			$timestamp,
+			$this->valueLengthLimit,
 		);
 	}
 }

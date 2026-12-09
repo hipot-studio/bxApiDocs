@@ -51,6 +51,16 @@ class BaseSettingsExpressionDto extends BaseExpressionDto
 
 	public ?string $object;
 
+	/**
+	 * Display-only summary of the values of the base settings, put here by the server on the read and
+	 * save-rule paths
+	 * ({@see \Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsSummary\BaseSettingsSummary}).
+	 * Output only: never read from a request, so a client copy never reaches the template.
+	 *
+	 * @var list<\Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsSummary\SummaryItem>|null
+	 */
+	public ?array $summary = null;
+
 	public function __construct(
 		?array $rawActivityData,
 		?array $activityData,
@@ -86,6 +96,11 @@ class BaseSettingsExpressionDto extends BaseExpressionDto
 			{
 				$data[$field] = $this->{$field};
 			}
+		}
+
+		if ($this->summary !== null)
+		{
+			$data['summary'] = $this->summary;
 		}
 
 		return $data;

@@ -17,7 +17,18 @@ class CreateSearchContentStepper extends Main\Update\Stepper
 		$lastId = (int)($this->getOuterParams()[0] ?? 0); //deprecated
 		$lastModifiedOption = (int)($this->getOuterParams()[1] ?? 0);
 
-		$oldDate = Main\Type\Date::createFromTimestamp(time() - 180 * 86400);
+		$days = 180;
+		if (!Main\ModuleManager::isModuleInstalled('bitrix24'))
+		{
+			$days = (int)Main\Config\Option::get('bizproc', 'search_cleanup_days', 180);
+		}
+
+		if ($days <= 0)
+		{
+			return self::FINISH_EXECUTION;
+		}
+
+		$oldDate = Main\Type\Date::createFromTimestamp(time() - $days * 86400);
 
 		$taskQuery = TaskTable::query();
 		$taskQuery->setSelect(['ID', 'WORKFLOW_ID', 'MODIFIED', 'NAME', 'DESCRIPTION']);

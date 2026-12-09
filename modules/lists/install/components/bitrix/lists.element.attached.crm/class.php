@@ -88,8 +88,32 @@ class ListsElementAttachedCrmComponent extends CBitrixComponent
 		{
 			$params['ENTITY_TYPE'] = $_REQUEST['entityType'];
 		}
+		foreach (['ENTITY_ID', 'ENTITY_TYPE'] as $key)
+		{
+			if (array_key_exists($key, $params))
+			{
+				$params[$key] = $this->normalizePositiveInt($params[$key]);
+			}
+		}
 
 		return $params;
+	}
+
+	protected function normalizePositiveInt(mixed $value): int
+	{
+		if (is_int($value))
+		{
+			return $value > 0 ? $value : 0;
+		}
+
+		if (!is_string($value))
+		{
+			return 0;
+		}
+
+		$result = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+		return $result === false ? 0 : $result;
 	}
 
 	public function executeComponent()

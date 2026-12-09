@@ -4,6 +4,7 @@ namespace Bitrix\TasksMobile\Controller;
 
 use Bitrix\Main\Engine\ActionFilter\CloseSession;
 use Bitrix\Main\Engine\Controller;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\TaskAccessController;
@@ -26,6 +27,18 @@ class Checklist extends Controller
 					new CloseSession(),
 				],
 			],
+		];
+	}
+
+	/**
+	 * @ajaxAction tasksmobile.Checklist.getSettings
+	 */
+	public function getSettingsAction(CurrentUser $currentUser): array
+	{
+		$userId = (int)$currentUser->getId();
+
+		return [
+			'hideCompleted' => (new ChecklistProvider($userId))->isCompletedHidden(),
 		];
 	}
 

@@ -2,9 +2,13 @@
 
 namespace Bitrix\Bizproc\Worker\Workflow;
 
+use Bitrix\Bizproc\Workflow\Entity\WorkflowFilterTable;
+use Bitrix\Bizproc\Workflow\Entity\WorkflowStateTable;
+use Bitrix\Bizproc\Workflow\Entity\WorkflowUserTable;
 use Bitrix\Main;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\Type\DateTime;
 
 class CreateUserFilterStepper extends Main\Update\Stepper
 {
@@ -14,28 +18,24 @@ class CreateUserFilterStepper extends Main\Update\Stepper
 
 	public function execute(array &$option)
 	{
-		$connection = Application::getConnection();
-		if ($connection->getType() !== 'mysql')
-		{
-			return self::FINISH_EXECUTION;
-		}
+		$helper = Application::getConnection()->getSqlHelper();
 
 		$userId = (int)$this->getOuterParams()[0];
 		$lastTs = (int)($this->getOuterParams()[1] ?? 0);
 		$limit = self::STEP_ROWS_LIMIT;
 
-		$oldSql = ' AND wu.MODIFIED > ' . $connection->getSqlHelper()->addDaysToDateTime(-180);
-		$modCondition = '';
+		$query = WorkflowUserTable::query()
+			->setSelect(['WORKFLOW_ID', 'MODIFIED'])
+			->where('USER_ID', $userId)
+			->where('MODIFIED', '>', new SqlExpression($helper->addDaysToDateTime(-180)))
+			->setOrder(['MODIFIED' => 'DESC'])
+			->setLimit($limit)
+		;
 		if ($lastTs > 0)
 		{
-			$modCondition = ' AND wu.MODIFIED <= ' . "'" . date('Y-m-d H:i:s', $lastTs) . "'";
+			$query->where('MODIFIED', '<=', new SqlExpression('?s', date('Y-m-d H:i:s', $lastTs)));
 		}
-		$queryRows = $connection->query(
-			<<<SQL
-				select wu.WORKFLOW_ID, wu.MODIFIED from b_bp_workflow_user wu
-				where wu.USER_ID = {$userId} {$modCondition} {$oldSql} order by wu.MODIFIED DESC LIMIT {$limit}
-			SQL
-		)->fetchAll();
+		$queryRows = $query->fetchAll();
 
 		$ids = array_column($queryRows, 'WORKFLOW_ID');
 
@@ -54,25 +54,7 @@ class CreateUserFilterStepper extends Main\Update\Stepper
 
 		$this->setOuterParams([$userId, $newLastTs]);
 
-		$connection->query(
-			new SqlExpression(
-				<<<SQL
-					INSERT IGNORE INTO b_bp_workflow_filter
-					(WORKFLOW_ID, MODULE_ID, ENTITY, DOCUMENT_ID, TEMPLATE_ID, STARTED)
-					(
-						select ws.ID,
-						case when ws.MODULE_ID is null then '' else ws.MODULE_ID end,
-						ws.ENTITY,
-						ws.DOCUMENT_ID,
-						ws.WORKFLOW_TEMPLATE_ID,
-						case when ws.STARTED is null then now() else ws.STARTED end
-						from b_bp_workflow_state ws
-						where ws.ID IN (?@)
-					)
-				SQL,
-				$ids,
-			)
-		);
+		$this->addFilters($ids);
 
 		if (count($ids) < $limit)
 		{
@@ -80,6 +62,33 @@ class CreateUserFilterStepper extends Main\Update\Stepper
 		}
 
 		return self::CONTINUE_EXECUTION;
+	}
+
+	private function addFilters(array $workflowIds): void
+	{
+		$states = WorkflowStateTable::query()
+			->setSelect(['ID', 'MODULE_ID', 'ENTITY', 'DOCUMENT_ID', 'WORKFLOW_TEMPLATE_ID', 'STARTED'])
+			->whereIn('ID', $workflowIds)
+			->exec()
+		;
+
+		$filters = [];
+		while ($state = $states->fetch())
+		{
+			$filters[] = [
+				'WORKFLOW_ID' => $state['ID'],
+				'MODULE_ID' => $state['MODULE_ID'] ?? '',
+				'ENTITY' => $state['ENTITY'],
+				'DOCUMENT_ID' => $state['DOCUMENT_ID'],
+				'TEMPLATE_ID' => (int)$state['WORKFLOW_TEMPLATE_ID'],
+				'STARTED' => $state['STARTED'] instanceof DateTime ? $state['STARTED'] : new DateTime(),
+			];
+		}
+
+		if ($filters)
+		{
+			WorkflowFilterTable::addInsertIgnoreMulti($filters, true);
+		}
 	}
 
 	public static function bindUser(int $userId): void

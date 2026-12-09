@@ -26,6 +26,8 @@ use Bitrix\Main\ORM\Fields\ArrayField;
 use Bitrix\Tasks\Provider\Exception\InvalidGroupByException;
 use Bitrix\Tasks\Provider\TaskList;
 use Bitrix\Tasks\Provider\Query\TaskQuery;
+use Bitrix\Tasks\Scrum\Form\EntityForm;
+use Bitrix\Tasks\Scrum\Internal\EntityTable;
 use Bitrix\Tasks\Util\User;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use CTaskMembers;
@@ -161,7 +163,23 @@ class StagesTable extends DataManager
 	 */
 	public static function systemDelete(int $id): DeleteResult
 	{
-		return parent::delete($id);
+		try
+		{
+			return (new StageMutationLock())->run(
+				[$id],
+				static fn (): DeleteResult => parent::delete($id),
+			);
+		}
+		catch (StageMutationLockException)
+		{
+			$result = new DeleteResult();
+			$result->addError(new Error(
+				'Stage delete lock could not be acquired.',
+				StageMutationLock::ERROR_LOCK_TIMEOUT,
+			));
+
+			return $result;
+		}
 	}
 
 	/**
@@ -174,74 +192,104 @@ class StagesTable extends DataManager
 	 */
 	public static function delete($primary, int $entityId = 0): DeleteResult|bool|null
 	{
-		$entityType = self::getWorkMode();
-
-		$res = self::getList([
-			'filter' => [
-				'ID' => $primary,
-				'ENTITY_ID' => $entityId,
-				'=ENTITY_TYPE' => $entityType,
-			],
-		]);
-		if ($stage = $res->fetch())
+		$stageId = (int)$primary;
+		$hasEntityId = func_num_args() > 1;
+		if ($stageId <= 0)
 		{
-			// user can't delete first stage
-			if (
-				$stage['SYSTEM_TYPE'] == self::SYS_TYPE_NEW
-				&& $entityType !== self::WORK_MODE_ACTIVE_SPRINT
-			)
-			{
-				$result = new DeleteResult();
-				$result->addError(new Error(
-					Loc::getMessage('TASKS_STAGE_ERROR_CANT_DELETE_FIRST'),
-					'CANT_DELETE_FIRST'
-				));
-				return $result;
-			}
-			$res = parent::delete($stage['ID']);
-			// remove tasks from this stage
-			if ($res->isSuccess())
-			{
-				if ($entityType == self::WORK_MODE_GROUP)
-				{
-					$resT = Task::getList([
-						'select' => ['ID'],
-						'filter' => [
-							'STAGE_ID' => $stage['ID'],
-						],
-					]);
-					while ($row = $resT->fetch())
-					{
-						Task::update($row['ID'], [
-							'STAGE_ID' => 0,
-						]);
-					}
-				}
-				elseif (
-					$entityType === self::WORK_MODE_USER
-					|| $entityType === self::WORK_MODE_ACTIVE_SPRINT
-				)
-				{
-					$rows = TaskStageTable::getList([
-						'filter' => [
-							'STAGE_ID' => $stage['ID'],
-						],
-					])->fetchAll();
-
-					$ids = array_column($rows, 'ID');
-					Collection::normalizeArrayValuesByInt($ids, false);
-
-					if (!empty($ids))
-					{
-						$stageService = Container::getInstance()->getTaskStageService();
-						$stageService->clearRelations($ids);
-					}
-				}
-			}
-			return $res;
+			return false;
 		}
 
-		return false;
+		try
+		{
+			return (new StageMutationLock())->run(
+				[$stageId],
+				static fn (): DeleteResult|bool|null => self::deleteLocked($stageId, $entityId, $hasEntityId),
+			);
+		}
+		catch (StageMutationLockException)
+		{
+			$result = new DeleteResult();
+			$result->addError(new Error(
+				'Stage delete lock could not be acquired.',
+				StageMutationLock::ERROR_LOCK_TIMEOUT,
+			));
+
+			return $result;
+		}
+	}
+
+	private static function deleteLocked(int $stageId, int $entityId, bool $hasEntityId): DeleteResult|bool|null
+	{
+		$entityType = self::getWorkMode();
+		$query = self::query()
+			->setSelect(['ID', 'SYSTEM_TYPE'])
+			->where('ID', $stageId)
+			->where('ENTITY_TYPE', $entityType)
+			->setLimit(1)
+		;
+		if ($hasEntityId)
+		{
+			$query->where('ENTITY_ID', $entityId);
+		}
+
+		$stage = $query->fetch();
+		if (!is_array($stage))
+		{
+			return false;
+		}
+
+		if (
+			$stage['SYSTEM_TYPE'] == self::SYS_TYPE_NEW
+			&& $entityType !== self::WORK_MODE_ACTIVE_SPRINT
+		)
+		{
+			$result = new DeleteResult();
+			$result->addError(new Error(
+				Loc::getMessage('TASKS_STAGE_ERROR_CANT_DELETE_FIRST'),
+				'CANT_DELETE_FIRST',
+			));
+
+			return $result;
+		}
+
+		$result = parent::delete($stage['ID']);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		if ($entityType == self::WORK_MODE_GROUP)
+		{
+			$tasks = Task::query()
+				->setSelect(['ID'])
+				->where('STAGE_ID', $stage['ID'])
+				->exec()
+			;
+			while ($task = $tasks->fetch())
+			{
+				Task::update($task['ID'], ['STAGE_ID' => 0]);
+			}
+		}
+		elseif (
+			$entityType === self::WORK_MODE_USER
+			|| $entityType === self::WORK_MODE_ACTIVE_SPRINT
+		)
+		{
+			$rows = TaskStageTable::query()
+				->setSelect(['ID'])
+				->where('STAGE_ID', $stage['ID'])
+				->fetchAll()
+			;
+			$ids = array_column($rows, 'ID');
+			Collection::normalizeArrayValuesByInt($ids, false);
+
+			if ($ids !== [])
+			{
+				Container::getInstance()->getTaskStageService()->clearRelations($ids);
+			}
+		}
+
+		return $result;
 	}
 
 	/**
@@ -291,14 +339,7 @@ class StagesTable extends DataManager
 			// set default title
 			if ($row['TITLE'] == '')
 			{
-				if ($row['SYSTEM_TYPE'] != '')
-				{
-					$row['TITLE'] = Loc::getMessage('TASKS_STAGE_' . $row['SYSTEM_TYPE']);
-				}
-				else
-				{
-					$row['TITLE'] = Loc::getMessage('TASKS_STAGE_' . self::SYS_TYPE_DEFAULT);
-				}
+				$row['TITLE'] = self::getSystemStageTitle((string)$row['SYSTEM_TYPE'] ?: self::SYS_TYPE_DEFAULT);
 			}
 			if ($row['SYSTEM_TYPE'])
 			{
@@ -518,6 +559,159 @@ class StagesTable extends DataManager
 		}
 
 		return null;
+	}
+
+	/**
+	 * Titles of the given stages, read-only: unlike getStages(), it never creates the default stages
+	 * and does not depend on the current work mode.
+	 *
+	 * Once a group is given for a stage, the title is only read when the stage belongs to that group:
+	 * a project board belongs to its own group, an active sprint board to the group of its sprint. A
+	 * stage of another board is left out, the way the grid leaves the cell of such a task empty.
+	 *
+	 * @param int[] $stageIds
+	 * @param array<int, int> $groupIdByStageId stage id => group the stage has to belong to
+	 * @return array<int, string> stage id => title, without the ids missing from the table
+	 * @throws ArgumentException
+	 * @throws ObjectPropertyException
+	 * @throws SystemException
+	 */
+	public static function getTitlesByIds(array $stageIds, array $groupIdByStageId = []): array
+	{
+		$stageIds = array_values(array_filter(
+			array_unique(array_map('intval', $stageIds)),
+			static function (int $stageId): bool {
+				return $stageId > 0;
+			},
+		));
+		if (empty($stageIds))
+		{
+			return [];
+		}
+
+		$rows = self::getList([
+			'select' => [
+				'ID',
+				'TITLE',
+				'SYSTEM_TYPE',
+				'ENTITY_ID',
+				'ENTITY_TYPE',
+			],
+			'filter' => [
+				'@ID' => $stageIds,
+			],
+		])->fetchAll();
+
+		if (!empty($groupIdByStageId))
+		{
+			$rows = self::filterStagesOfGroups($rows, $groupIdByStageId);
+		}
+
+		$titles = [];
+		foreach ($rows as $row)
+		{
+			$title = (string)$row['TITLE'];
+			$titles[(int)$row['ID']] = ($title === '')
+				? self::getSystemStageTitle((string)$row['SYSTEM_TYPE'] ?: self::SYS_TYPE_DEFAULT)
+				: $title
+			;
+		}
+
+		return $titles;
+	}
+
+	/**
+	 * Stage rows that belong to the group expected of them. Boards of the remaining types - a personal
+	 * kanban, a timeline - belong to no group and are left out.
+	 *
+	 * @param array<int, int> $groupIdByStageId stage id => group the stage has to belong to
+	 * @throws ArgumentException
+	 * @throws ObjectPropertyException
+	 * @throws SystemException
+	 */
+	private static function filterStagesOfGroups(array $rows, array $groupIdByStageId): array
+	{
+		$sprintIds = [];
+		foreach ($rows as $row)
+		{
+			if ((string)$row['ENTITY_TYPE'] === self::WORK_MODE_ACTIVE_SPRINT)
+			{
+				$sprintIds[] = (int)$row['ENTITY_ID'];
+			}
+		}
+
+		$groupIdBySprintId = self::getGroupIdsBySprintIds($sprintIds);
+
+		$filtered = [];
+		foreach ($rows as $row)
+		{
+			$entityId = (int)$row['ENTITY_ID'];
+			$entityType = (string)$row['ENTITY_TYPE'];
+
+			if ($entityType === self::WORK_MODE_GROUP)
+			{
+				$groupId = $entityId;
+			}
+			elseif ($entityType === self::WORK_MODE_ACTIVE_SPRINT)
+			{
+				$groupId = (int)($groupIdBySprintId[$entityId] ?? 0);
+			}
+			else
+			{
+				$groupId = 0;
+			}
+
+			if ($groupId > 0 && $groupId === (int)($groupIdByStageId[(int)$row['ID']] ?? 0))
+			{
+				$filtered[] = $row;
+			}
+		}
+
+		return $filtered;
+	}
+
+	/**
+	 * @param int[] $sprintIds
+	 * @return array<int, int> sprint id => group id, read in one query for the whole page
+	 * @throws ArgumentException
+	 * @throws ObjectPropertyException
+	 * @throws SystemException
+	 */
+	private static function getGroupIdsBySprintIds(array $sprintIds): array
+	{
+		$sprintIds = array_values(array_filter(
+			array_unique($sprintIds),
+			static function (int $sprintId): bool {
+				return $sprintId > 0;
+			},
+		));
+		if (empty($sprintIds))
+		{
+			return [];
+		}
+
+		$groupIds = [];
+		$rows = EntityTable::getList([
+			'select' => [
+				'ID',
+				'GROUP_ID',
+			],
+			'filter' => [
+				'@ID' => $sprintIds,
+				'=ENTITY_TYPE' => EntityForm::SPRINT_TYPE,
+			],
+		]);
+		while ($row = $rows->fetch())
+		{
+			$groupIds[(int)$row['ID']] = (int)$row['GROUP_ID'];
+		}
+
+		return $groupIds;
+	}
+
+	public static function getSystemStageTitle(string $systemType = self::SYS_TYPE_DEFAULT): string
+	{
+		return (string)Loc::getMessage('TASKS_STAGE_' . $systemType);
 	}
 
 	/**
@@ -796,6 +990,108 @@ class StagesTable extends DataManager
 	}
 
 	/**
+	 * Counts tasks of the timeline stages with a single query: one conditional counter per stage.
+	 *
+	 * @param array $stageList Stages in the getStages() form; only the ones with ADDITIONAL_FILTER count.
+	 * @param array $filter Base filter of the view.
+	 * @param mixed $userId The user the board is being shown to; both the query user and the behalf user,
+	 *                      the way the replaced CTasks::GetCountInt() with empty params worked, see
+	 *                      TaskProvider::getCountOrm(). This is not the owner of the plan getStagesCount()
+	 *                      takes: passing that one would change the access filter, and with it the numbers.
+	 *                      Defaults to the current user of the request.
+	 * @return array|null [stage id => count], or null when the counters can not be trusted.
+	 */
+	public static function getTimelineStagesCount(
+		array $stageList,
+		array $filter = [],
+		mixed $userId = false
+	): ?array
+	{
+		if ($userId === false)
+		{
+			$userId = User::getId();
+		}
+		$userId = (int)$userId;
+
+		$counterBuilder = new StageCounterExpression();
+
+		$select = [];
+		$stageIds = [];
+		try
+		{
+			foreach ($stageList as $stage)
+			{
+				$additionalFilter = (array)($stage['ADDITIONAL_FILTER'] ?? []);
+				if (empty($additionalFilter))
+				{
+					continue;
+				}
+
+				// the stage by stage path merges the stage condition over the base filter, so a stage key
+				// replaces the same key of the filter. A single shared WHERE can not reproduce that, so on
+				// such a collision the counters are given up and the caller counts stage by stage
+				if (!empty(array_intersect_key($filter, $additionalFilter)))
+				{
+					return null;
+				}
+
+				$stageId = (int)$stage['ID'];
+				$stageIds[] = $stageId;
+				$select[] = $counterBuilder->buildCounter($stageId, $additionalFilter);
+			}
+		}
+		// an unsupported filter key raises ArgumentException, an unparsable date value ObjectException
+		catch (SystemException $exception)
+		{
+			LogFacade::logThrowable($exception);
+
+			return null;
+		}
+
+		if (empty($select))
+		{
+			return [];
+		}
+
+		$query = new TaskQuery($userId);
+		$query
+			->setBehalfUser($userId)
+			->setSelect($select)
+			->setWhere($filter)
+			// row DISTINCT makes no sense for a row of aggregates, uniqueness is inside the counters.
+			// Best effort only: TaskQueryBuilder::buildJoin() turns it back on as soon as the filter brings
+			// a runtime field, and the numbers do not depend on it while the select is aggregates alone
+			->setDistinct(false);
+
+		try
+		{
+			$rows = (new TaskList())->getList($query);
+		}
+		catch (Exception $exception)
+		{
+			LogFacade::logThrowable($exception);
+
+			return null;
+		}
+
+		$row = (array)(reset($rows) ?: []);
+
+		$res = [];
+		foreach ($stageIds as $stageId)
+		{
+			$alias = StageCounterExpression::ALIAS_PREFIX . $stageId;
+			if (!isset($row[$alias]))
+			{
+				return null;
+			}
+
+			$res[$stageId] = (int)$row[$alias];
+		}
+
+		return $res;
+	}
+
+	/**
 	 * Returns the number of tasks in the combined personal unplanned column.
 	 */
 	public static function getPersonalUnplannedCount(
@@ -907,7 +1203,7 @@ class StagesTable extends DataManager
 				$oldStageId = $row['ID'];
 				if (!$row['TITLE'])
 				{
-					$row['TITLE'] = Loc::getMessage('TASKS_STAGE_' . $row['SYSTEM_TYPE']);
+					$row['TITLE'] = self::getSystemStageTitle((string)$row['SYSTEM_TYPE']);
 				}
 				if (
 					$row['SYSTEM_TYPE']
@@ -975,8 +1271,8 @@ class StagesTable extends DataManager
 			return;
 		}
 
-		$currentUsers[] = $task['RESPONSIBLE_ID'];
-		$currentUsers[] = $task['CREATED_BY'];
+		$currentUsers[] = $task['RESPONSIBLE_ID'] ?? null;
+		$currentUsers[] = $task['CREATED_BY'] ?? null;
 
 		// get current other members
 		$res = CTaskMembers::GetList(
@@ -998,15 +1294,22 @@ class StagesTable extends DataManager
 
 		// pin in personal default stage (if already Kanban exist)
 		$personalDefStages = [];
+		$relationsToUpsert = [];
 		self::setWorkMode(self::WORK_MODE_USER);
 
 		$stageService = Container::getInstance()->getTaskStageService();
 		foreach ($users as $userId)
 		{
+			if ($userId === null)
+			{
+				continue;
+			}
+
 			$checkStages = self::getStages($userId, true);
 			if (!empty($checkStages))
 			{
-				$personalDefStages[$userId] = self::getDefaultStageId($userId);
+				$defaultStageId = self::getDefaultStageId($userId);
+				$personalDefStages[$userId] = $defaultStageId;
 				if (!in_array($userId, self::$disableLink))
 				{
 					$resStg = TaskStageTable::getList([
@@ -1019,7 +1322,7 @@ class StagesTable extends DataManager
 					{
 						$fields = [
 							'TASK_ID' => $taskId,
-							'STAGE_ID' => self::getDefaultStageId($userId),
+							'STAGE_ID' => $defaultStageId,
 						];
 						if (
 							!TaskStageTable::getList([
@@ -1028,17 +1331,24 @@ class StagesTable extends DataManager
 							)->fetch()
 						)
 						{
-							try
-							{
-								$stageService->upsert($taskId, self::getDefaultStageId($userId));
-							}
-							catch (\Exception $e)
-							{
-								Container::getInstance()->getLogger()->logError($e);
-							}
+							$relationsToUpsert[$defaultStageId] = true;
 						}
 					}
 				}
+			}
+		}
+
+		$stageIds = array_keys($relationsToUpsert);
+		sort($stageIds, SORT_NUMERIC);
+		foreach ($stageIds as $stageId)
+		{
+			try
+			{
+				$stageService->upsert($taskId, (int)$stageId);
+			}
+			catch (\Exception $e)
+			{
+				Container::getInstance()->getLogger()->logError($e);
 			}
 		}
 
@@ -1245,7 +1555,7 @@ class StagesTable extends DataManager
 		]);
 		while ($row = $res->fetch())
 		{
-			parent::delete($row['ID']);
+			self::systemDelete((int)$row['ID']);
 		}
 	}
 
@@ -1267,7 +1577,7 @@ class StagesTable extends DataManager
 		]);
 		while ($row = $res->fetch())
 		{
-			parent::delete($row['ID']);
+			self::systemDelete((int)$row['ID']);
 		}
 	}
 

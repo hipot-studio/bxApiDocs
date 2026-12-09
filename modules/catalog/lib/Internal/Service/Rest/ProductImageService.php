@@ -6,7 +6,6 @@ namespace Bitrix\Catalog\Internal\Service\Rest;
 
 use Bitrix\Catalog\Infrastructure\Rest\Dto\ProductImageType;
 use Bitrix\Catalog\Infrastructure\Rest\Support\ApplicationErrors;
-use Bitrix\Catalog\v2\IoC\ServiceContainer;
 use Bitrix\Iblock\ElementTable;
 use Bitrix\Iblock\PropertyTable;
 use Bitrix\Main\Application;
@@ -15,6 +14,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\FileTable;
 use Bitrix\Main\Result;
 use Bitrix\Rest\V3\Structure\PaginationStructure;
+use CCatalogSku;
 use CFile;
 use CIBlock;
 use CIBlockElement;
@@ -307,7 +307,7 @@ final class ProductImageService
 		]);
 
 		// An element of a non catalog iblock is not a product: the catalog scope must not reach it.
-		if ($product === null || !ServiceContainer::getIblockInfo((int)$product['IBLOCK_ID']))
+		if ($product === null || CCatalogSku::GetInfoByIBlock((int)$product['IBLOCK_ID']) === false)
 		{
 			return null;
 		}

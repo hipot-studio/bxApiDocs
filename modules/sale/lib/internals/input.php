@@ -710,7 +710,7 @@ abstract class Base
 
 		static $globalOther = array(
 			'ACCESSKEY'=>1, 'CLASS'=>1, 'CONTEXTMENU'=>1, 'DIR'=>1, 'DROPZONE'=>1, 'LANG'=>1, 'STYLE'=>1, 'TABINDEX'=>1,
-			'TITLE'=>1, 'ID' => 1,
+			'TITLE'=>1, 'ID' => 1, 'ARIA-LABELLEDBY' => 1, 'ARIA-LABEL' => 1,
 			'XML:LANG'=>1, 'XML:SPACE'=>1, 'XML:BASE'=>1
 		);
 
@@ -1016,8 +1016,11 @@ class EitherYN extends Base
 
 		if (isset($input['DISABLED_YN']))
 		{
+			$ariaKeys = ['ARIA-LABELLEDBY' => 1, 'ARIA-LABEL' => 1];
+			$ariaAttributes = static::extractAttributes(array_intersect_key($input, $ariaKeys), [], $ariaKeys, false);
+
 			return '<input type="hidden" name="'.$name.'" value="' . (($input['DISABLED_YN'] == 'Y') ? 'Y' : 'N') . '">'
-				.'<input type="checkbox" '.($input['DISABLED_YN'] == 'Y' ? ' checked' : '').'disabled'.'>';
+				.'<input type="checkbox" '.($input['DISABLED_YN'] == 'Y' ? ' checked' : '').'disabled'.$ariaAttributes.'>';
 		}
 		else
 		{

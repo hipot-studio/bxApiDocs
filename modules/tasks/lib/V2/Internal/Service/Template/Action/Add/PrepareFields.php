@@ -30,6 +30,7 @@ class PrepareFields
 	use ApplicationErrorTrait;
 
 	public function __construct(
+		private readonly bool $validateReplicationParams = false,
 		private readonly ?AuthorAssignmentSubject $authorSubject = null,
 	)
 	{
@@ -63,7 +64,7 @@ class PrepareFields
 			PrepareBBCodes::class,
 			PrepareMembers::class,
 			PrepareTitle::class,
-			PrepareReplication::class,
+			new PrepareReplication($this->validateReplicationParams),
 			PrepareBaseTemplate::class,
 			PrepareParentId::class,
 			PreparePriority::class,

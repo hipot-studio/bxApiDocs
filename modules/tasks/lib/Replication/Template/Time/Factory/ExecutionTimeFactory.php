@@ -46,7 +46,7 @@ final class ExecutionTimeFactory
 
 	private function setReplicateParameter(AbstractParameter $replicateParameter): self
 	{
-		$this->parsedReplicateParameter = Options::validate($replicateParameter->getData());
+		$this->parsedReplicateParameter = Options::normalize($replicateParameter->getData());
 		return $this;
 	}
 

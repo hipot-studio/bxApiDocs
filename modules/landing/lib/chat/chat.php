@@ -3,6 +3,9 @@ namespace Bitrix\Landing\Chat;
 
 use \Bitrix\Landing\Manager;
 use \Bitrix\Landing\File;
+use \Bitrix\Landing\Rights;
+use \Bitrix\Landing\Site\Type;
+use \Bitrix\Landing\Internals\BlockTable;
 
 use \Bitrix\Main\Localization\Loc;
 
@@ -124,7 +127,7 @@ class Chat extends \Bitrix\Landing\Internals\BaseTable
 					'ID' => intval($id)
 				]
 			]);
-			$chats[$id] = $res->fetch();
+			$chats[$id] = $res->fetch() ?: [];
 		}
 
 		return $chats[$id];
@@ -216,27 +219,135 @@ class Chat extends \Bitrix\Landing\Internals\BaseTable
 	}
 
 	/**
-	 * Invite current user to the chat and returns IM chat id.
+	 * Is the current user a member of the chat.
 	 * @param int $internalId Internal chat id.
-	 * @return int
+	 * @return bool
+	 */
+	public static function isMember(int $internalId): bool
+	{
+		$userId = (int)Manager::getUserId();
+		if ($userId <= 0 || !self::getRow($internalId))
+		{
+			return false;
+		}
+
+		return in_array($userId, array_map('intval', self::getMembersId($internalId)), true);
+	}
+
+	/**
+	 * Is the chat bound to the block.
+	 * @param int $internalId Internal chat id.
+	 * @param int $blockId Block id.
+	 * @return bool
+	 */
+	public static function isBoundToBlock(int $internalId, int $blockId): bool
+	{
+		return (bool)Binding::getList([
+			'select' => ['ID'],
+			'filter' => [
+				'INTERNAL_CHAT_ID' => $internalId,
+				'ENTITY_ID' => $blockId,
+				'=ENTITY_TYPE' => Binding::BINDING_TYPE_BLOCK,
+			],
+			'limit' => 1,
+		])->fetch();
+	}
+
+	/**
+	 * The chat is joined from a block showing it, so it is open to whoever reads a page holding such a block.
+	 * @param int $internalId Internal chat id.
+	 * @return bool
+	 */
+	protected static function isShownToCurrentUser(int $internalId): bool
+	{
+		$blockIds = [];
+		$res = Binding::getList([
+			'select' => ['ENTITY_ID'],
+			'filter' => [
+				'INTERNAL_CHAT_ID' => $internalId,
+				'=ENTITY_TYPE' => Binding::BINDING_TYPE_BLOCK,
+			],
+		]);
+		while ($row = $res->fetch())
+		{
+			$blockIds[] = (int)$row['ENTITY_ID'];
+		}
+		if (!$blockIds)
+		{
+			return false;
+		}
+
+		$res = BlockTable::getList([
+			'select' => [
+				'LID',
+				'SITE_TYPE' => 'LANDING.SITE.TYPE',
+			],
+			'filter' => [
+				'@ID' => $blockIds,
+				'=DELETED' => 'N',
+				'=LANDING.DELETED' => 'N',
+				'=LANDING.SITE.DELETED' => 'N',
+			],
+		]);
+		// the join request carries no scope, while the rights of a page are read in the scope of its site
+		$currentScopeId = Type::getCurrentScopeId();
+		try
+		{
+			while ($row = $res->fetch())
+			{
+				Type::setScope($row['SITE_TYPE']);
+				if (
+					Type::isScopeEntered((string)$row['SITE_TYPE'])
+					&& Rights::hasAccessForLanding($row['LID'], Rights::ACCESS_TYPES['read'])
+				)
+				{
+					return true;
+				}
+			}
+		}
+		finally
+		{
+			if ($currentScopeId === null)
+			{
+				// setScope() ignores an empty scope, so it cannot give back "no scope"
+				Type::clearScope();
+			}
+			else
+			{
+				Type::setScope($currentScopeId);
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Invite current user to the chat and returns IM chat id.
+	 * The user is invited only if a block showing the chat stands on a page the user can read.
+	 * @param int $internalId Internal chat id.
+	 * @return int IM chat id, or 0 if the chat is not found or not available.
 	 */
 	public static function joinChat(int $internalId): int
 	{
-		$chatId = 0;
-
 		$chatRow = self::getRow($internalId);
-		if ($chatRow && \Bitrix\Main\Loader::includeModule('im'))
+		if (!$chatRow || !\Bitrix\Main\Loader::includeModule('im'))
 		{
-			$chatId = $chatRow['CHAT_ID'];
-			$userId = Manager::getUserId();
-			$users = self::getMembersId($internalId);
-			if (!in_array($userId, $users))
-			{
-				$chat = new \CIMChat(0);
-				$chat->addUser($chatId, [$userId], false);
-				Binding::clearCache($internalId);
-			}
+			return 0;
 		}
+
+		$chatId = (int)$chatRow['CHAT_ID'];
+		if (self::isMember($internalId))
+		{
+			return $chatId;
+		}
+		if (!self::isShownToCurrentUser($internalId))
+		{
+			return 0;
+		}
+
+		$chat = new \CIMChat(0);
+		$chat->addUser($chatId, [Manager::getUserId()], false);
+		Binding::clearCache($internalId);
 
 		return $chatId;
 	}

@@ -55,6 +55,11 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 		return \CBPActivityExecutionStatus::Closed;
 	}
 
+	public static function getTestRunTimeReturnNames(): array
+	{
+		return [self::RETURN_PROPERTY_SCHEDULED_AT];
+	}
+
 	public static function getPropertiesDialogValues(
 		$documentType,
 		$activityName,
@@ -111,13 +116,27 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 
 	public static function getPropertiesMap(array $documentType, array $context = []): array
 	{
+		$scheduleTypes = self::getScheduleTypes();
+		$allowedScheduleTypes = [
+			\Bitrix\Bizproc\Internal\Service\Trigger\Schedule\ScheduleType::Once->value,
+			...array_keys($scheduleTypes),
+		];
+		$scheduleInput = [
+			'ScheduleType' => [
+				'Kind' => 'enum',
+				'FieldName' => self::PROPERTY_SCHEDULE_TYPE,
+				'Default' => \Bitrix\Bizproc\Internal\Service\Trigger\Schedule\ScheduleType::Once->value,
+				'Allowed' => $allowedScheduleTypes,
+			],
+		];
+
 		return [
 			self::PROPERTY_SCHEDULE_TYPE => [
 				'Name' => Loc::getMessage('BPSCT_SCHEDULE_TYPE'),
 				'FieldName' => self::PROPERTY_SCHEDULE_TYPE,
 				'Type' => FieldType::SELECT,
 				'Required' => true,
-				'Options' => self::getScheduleTypes(),
+				'Options' => $scheduleTypes,
 			],
 			self::PROPERTY_RUN_AT => [
 				'Name' => Loc::getMessage('BPSCT_RUN_AT'),
@@ -133,12 +152,32 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 			],
 			self::PROPERTY_INTERVAL => [
 				'Name' => Loc::getMessage('BPSCT_INTERVAL'),
+				'Visibility' => [
+					'Version' => 1,
+					'Inputs' => $scheduleInput,
+					'When' => [
+						'Property' => self::PROPERTY_SCHEDULE_TYPE,
+						'Op' => 'in',
+						'Values' => array_keys($scheduleTypes),
+					],
+					'History' => false,
+				],
 				'FieldName' => self::PROPERTY_INTERVAL,
 				'Type' => FieldType::SELECT,
 				'Options' => self::getIntervalOptions(),
 			],
 			self::PROPERTY_WEEK_DAYS => [
 				'Name' => Loc::getMessage('BPSCT_WEEK_DAYS'),
+				'Visibility' => [
+					'Version' => 1,
+					'Inputs' => $scheduleInput,
+					'When' => [
+						'Property' => self::PROPERTY_SCHEDULE_TYPE,
+						'Op' => 'eq',
+						'Value' => \Bitrix\Bizproc\Internal\Service\Trigger\Schedule\ScheduleType::Weekly->value,
+					],
+					'History' => false,
+				],
 				'FieldName' => self::PROPERTY_WEEK_DAYS,
 				'Type' => FieldType::SELECT,
 				'Multiple' => true,
@@ -146,12 +185,35 @@ class CBPScheduledTrigger extends \Bitrix\Bizproc\Activity\BaseTrigger
 			],
 			self::PROPERTY_YEAR_MONTH => [
 				'Name' => Loc::getMessage('BPSCT_YEAR_MONTH'),
+				'Visibility' => [
+					'Version' => 1,
+					'Inputs' => $scheduleInput,
+					'When' => [
+						'Property' => self::PROPERTY_SCHEDULE_TYPE,
+						'Op' => 'eq',
+						'Value' => \Bitrix\Bizproc\Internal\Service\Trigger\Schedule\ScheduleType::Yearly->value,
+					],
+					'History' => false,
+				],
 				'FieldName' => self::PROPERTY_YEAR_MONTH,
 				'Type' => FieldType::SELECT,
 				'Options' => \Bitrix\Bizproc\Calc\Libs\DateLib::getMonthFullNames(),
 			],
 			self::PROPERTY_MONTH_DAY => [
 				'Name' => Loc::getMessage('BPSCT_MONTH_DAY'),
+				'Visibility' => [
+					'Version' => 1,
+					'Inputs' => $scheduleInput,
+					'When' => [
+						'Property' => self::PROPERTY_SCHEDULE_TYPE,
+						'Op' => 'in',
+						'Values' => [
+							\Bitrix\Bizproc\Internal\Service\Trigger\Schedule\ScheduleType::Monthly->value,
+							\Bitrix\Bizproc\Internal\Service\Trigger\Schedule\ScheduleType::Yearly->value,
+						],
+					],
+					'History' => false,
+				],
 				'FieldName' => self::PROPERTY_MONTH_DAY,
 				'Type' => FieldType::INT,
 			],

@@ -14,12 +14,28 @@ use Bitrix\Rest\V3\Exception\InvalidFilterException;
 use Bitrix\Rest\V3\Exception\Validation\RequiredFieldInRequestException;
 use Bitrix\Rest\V3\Interaction\Request\AddRequest;
 use Bitrix\Rest\V3\Interaction\Request\DeleteRequest;
+use Bitrix\Rest\V3\Interaction\Request\ListRequest;
 use Bitrix\Rest\V3\Interaction\Response\DeleteResponse;
 use Bitrix\Rest\V3\Interaction\Response\GetResponse;
+use Bitrix\Rest\V3\Interaction\Response\ListResponse;
 
 #[DtoType(PriceTypeGroupDto::class)]
 class Group extends AbstractController
 {
+	public function listAction(ListRequest $request, PriceTypeGroupService $service): ListResponse
+	{
+		$data = $this->requireResultData($service->list(
+			$request->select,
+			$request->filter,
+			$request->order,
+			$request->pagination,
+		));
+
+		return new ListResponse(
+			$this->mapOrmCollection(PriceTypeGroupDto::class, $data['items']),
+		);
+	}
+
 	public function addAction(AddRequest $request, PriceTypeGroupService $service): GetResponse
 	{
 		$dto = $request->fields->convertToDto(RequiredGroup::Add->value);

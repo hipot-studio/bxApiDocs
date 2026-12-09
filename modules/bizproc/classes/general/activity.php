@@ -2,6 +2,8 @@
 
 use Bitrix\Bizproc;
 use Bitrix\Bizproc\Internal\Entity\Workflow\ExecutionPayload;
+use Bitrix\Bizproc\Internal\Service\Analytics\RunFilter;
+use Bitrix\Bizproc\Public\Service\Analytics\AnalyticsReporter;
 use Bitrix\Bizproc\Result\RenderedResult;
 use Bitrix\Main;
 
@@ -9,6 +11,9 @@ abstract class CBPActivity
 {
 	use Bizproc\Debugger\Mixins\WriterDebugTrack;
 	use Bizproc\Runtime\Mixins\ActivityRuntimePropertyGetter;
+	use Bizproc\Runtime\Mixins\LastValuesContextTrait;
+	use Bizproc\Runtime\Mixins\NativeLogicCompletionTrait;
+	use Bizproc\Activity\Mixins\CompletionWithoutExecution;
 
 	/**
 	 * The one traversal of the children, shared with the flow-directed activities: an activity served by the
@@ -32,6 +37,9 @@ abstract class CBPActivity
 	public int $executionResult = CBPActivityExecutionResult::None;
 
 	private array $arStatusChangeHandlers = [];
+	private ?ExecutionPayload $flowAdmission = null;
+	private ?ExecutionPayload $preparedFlowAdmission = null;
+	private ?CBPActivity $debugInputReader = null;
 
 	public const StatusChangedEvent = 0;
 	public const ExecutingEvent = 1;
@@ -71,6 +79,15 @@ abstract class CBPActivity
 
 	/** Meaningful on the root activity alone {@see self::getTestRunContext()}. */
 	private ?Bizproc\Internal\Entity\Workflow\TestRunContext $testRunContext = null;
+
+	/** An official start without debugging must not adopt a session attached later. */
+	private bool $ownDebugSessionDisabled = false;
+
+	/** Meaningful on the root activity alone {@see self::getTestRunOutputs()}. */
+	private array $testRunOutputs = [];
+
+	/** Meaningful on the root activity alone {@see self::getTemplateContext()}. */
+	private ?Bizproc\Internal\Entity\Workflow\TemplateContext $templateContext = null;
 
 	protected string $name = '';
 	protected int $outputPortId = 0;
@@ -134,6 +151,13 @@ abstract class CBPActivity
 	 * the level pairing of the dump.
 	 */
 	protected bool $skippedByEngine = false;
+	private bool $debugTraceExecutionStarted = false;
+
+	/** Whether the current execution of a node with the failure contract has already failed. */
+	private bool $nodeFailed = false;
+
+	/** Whether the failure of the current execution has already been told to the product analytics. */
+	private bool $nodeErrorReported = false;
 
 	/**
 	 * Input port the current execution arrived at, remembered for the addressing of the chain of children
@@ -284,6 +308,10 @@ abstract class CBPActivity
 				->resolveDocumentId($this, (string)$this->documentContext)
 			;
 			$this->isDocumentContextResolved = true;
+		}
+		if ($this->resolvedDocumentContextId !== null)
+		{
+			$this->recordDebugDocumentRead($this->resolvedDocumentContextId);
 		}
 
 		return $this->resolvedDocumentContextId;
@@ -524,7 +552,7 @@ abstract class CBPActivity
 
 	public function setPropertiesTypes($arPropertiesTypes = array())
 	{
-		if (count($arPropertiesTypes) > 0)
+		if ($arPropertiesTypes !== null && count($arPropertiesTypes) > 0)
 		{
 			foreach ($arPropertiesTypes as $key => $value)
 			{
@@ -550,8 +578,9 @@ abstract class CBPActivity
 
 	/**
 	 * Returns the activity's explicit "modified by" value, or — when it is empty —
-	 * the user who started the workflow (getStartedBy). The starter is persisted
-	 * with the workflow instance, so it survives pauses, timers and async resume.
+	 * the user on whose behalf the workflow acts: the initiator of a stage automation,
+	 * otherwise the user who started the workflow (getStartedBy). Both are persisted
+	 * with the workflow instance, so they survive pauses, timers and async resume.
 	 *
 	 * Document-modifying activities use this instead of a bare $this->ModifiedBy so
 	 * that automated changes (e.g. scheduled-trigger workflows) are attributed to a
@@ -567,9 +596,52 @@ abstract class CBPActivity
 			return $modifiedBy;
 		}
 
-		$startedBy = $this->workflow ? $this->workflow->getStartedBy() : null;
+		$actorId = $this->getAutomationInitiatorId();
+		if ($actorId <= 0 && $this->workflow)
+		{
+			$actorId = (int)$this->workflow->getStartedBy();
+		}
 
-		return $startedBy ? ('user_' . $startedBy) : $modifiedBy;
+		return $actorId > 0 ? ('user_' . $actorId) : $modifiedBy;
+	}
+
+	/**
+	 * Returns the user whose action launched the stage automation this activity runs in.
+	 * Such a workflow is started by System, so the initiator is not its starter.
+	 * A workflow started by a robot of the automation inherits the initiator.
+	 *
+	 * @return int 0 when the workflow has no initiator.
+	 */
+	public function getAutomationInitiatorId(): int
+	{
+		$rootActivity = $this->getRootActivity();
+
+		// a template parameter of this name is filled by whoever starts the workflow,
+		// so its value is trusted only when the server itself has set it at the start
+		if (
+			isset($rootActivity->arPropertiesTypes[\CBPDocument::PARAM_AUTOMATION_INITIATOR])
+			&& !$rootActivity->isAutomationInitiatorSetByServer()
+		)
+		{
+			return 0;
+		}
+
+		return (int)CBPHelper::stripUserPrefix(
+			(string)($rootActivity->{\CBPDocument::PARAM_AUTOMATION_INITIATOR} ?? '')
+		);
+	}
+
+	/**
+	 * The stage automation and its robot starting a child workflow put a service mark next to the initiator.
+	 * A start made by a user carries only the keys the template declares, so the mark counts
+	 * only while the template does not declare a parameter of that name.
+	 */
+	private function isAutomationInitiatorSetByServer(): bool
+	{
+		return
+			!isset($this->arPropertiesTypes[\CBPDocument::PARAM_AUTOMATION_INITIATOR_TRUSTED])
+			&& $this->getRawProperty(\CBPDocument::PARAM_AUTOMATION_INITIATOR_TRUSTED) === true
+		;
 	}
 
 	/**********************************************************/
@@ -627,6 +699,11 @@ abstract class CBPActivity
 	{
 		$rootActivity = $this->GetRootActivity();
 		$rootActivity->arVariables[$name] = $value;
+
+		// the journal keeps the writes of a node one by one; setVariables() lays out the values of a start
+		$this->workflow?->getRuntime()
+			->getNodeDataCollector($this->workflow->getInstanceId())?->traceVariable($this, $name, $value)
+		;
 	}
 
 	public function getVariable($name)
@@ -749,6 +826,17 @@ abstract class CBPActivity
 		$this->getRootActivity()->testRunContext = $context;
 	}
 
+	/** {@see Bizproc\Internal\Service\TestRun\ActivityDecisionApplicator::captureOutputs()} */
+	public function getTestRunOutputs(): array
+	{
+		return $this->getRootActivity()->testRunOutputs;
+	}
+
+	public function setTestRunOutputs(array $outputs): void
+	{
+		$this->getRootActivity()->testRunOutputs = $outputs;
+	}
+
 	/**
 	 * Of a root activity read from the saved state before its workflow is restored: the workflow it keeps
 	 * is an empty shell until then, so the root is not looked up through it.
@@ -756,6 +844,27 @@ abstract class CBPActivity
 	public function getOwnTestRunContext(): ?Bizproc\Internal\Entity\Workflow\TestRunContext
 	{
 		return $this->testRunContext;
+	}
+
+	public function disableOwnDebugSession(): void
+	{
+		$this->ownDebugSessionDisabled = true;
+	}
+
+	public function isOwnDebugSessionDisabled(): bool
+	{
+		return $this->ownDebugSessionDisabled;
+	}
+
+	/** {@see Bizproc\Internal\Entity\Workflow\TemplateContext} */
+	public function getTemplateContext(): ?Bizproc\Internal\Entity\Workflow\TemplateContext
+	{
+		return $this->getRootActivity()->templateContext;
+	}
+
+	public function setTemplateContext(?Bizproc\Internal\Entity\Workflow\TemplateContext $context): void
+	{
+		$this->getRootActivity()->templateContext = $context;
 	}
 
 	public function setWorkflow(CBPWorkflow $workflow)
@@ -767,58 +876,16 @@ abstract class CBPActivity
 			return;
 		}
 
-		$debugSessionService = $workflow->getRuntime()->getDebugSessionService();
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('setWorkflow'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_SET_WF', ['#NAME#' => $this->getName()]),
-			[
-				'activity_name' => $this->getName(),
-				'activity_type' => $this->getType(),
-				'nested_activities_count' => count($this->arActivities),
-			],
-		);
-
 		foreach ($this->arActivities as $activity)
 		{
 			if (!method_exists($activity, 'setWorkflow'))
 			{
-				$debugSessionService?->addTrace(
-					Bizproc\Internal\Entity\Debugger\TraceType::Error,
-					$this->getChildContainerTraceKey('setWorkflow'),
-					self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_SET_WF_NO_METHOD'),
-					[
-						'parent_activity' => $this->getName(),
-						'child_activity' => $activity->getName(),
-						'child_type' => $activity->getType(),
-					],
-				);
+				$this->traceChildContainerError('setWorkflow', $activity);
 
 				throw new Exception('ActivitySetWorkflow');
 			}
 			$activity->setWorkflow($workflow);
-
-			$debugSessionService?->addTrace(
-				Bizproc\Internal\Entity\Debugger\TraceType::Log,
-				$this->getChildContainerTraceKey('setWorkflow'),
-				self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_SET_WF_CHILD_DONE'),
-				[
-					'child_activity' => $activity->getName(),
-					'child_type' => $activity->getType(),
-				],
-			);
 		}
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('setWorkflow'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_SET_WF_DONE'),
-			[
-				'parent_activity' => $this->getName(),
-				'processed_count' => count($this->arActivities),
-			],
-		);
 	}
 
 	public function unsetWorkflow()
@@ -830,19 +897,6 @@ abstract class CBPActivity
 			return;
 		}
 
-		$debugSessionService = $this->workflow?->getRuntime()->getDebugSessionService();
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('unsetWorkflow'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_UNSET_WF', ['#NAME#' => $this->getName()]),
-			[
-				'activity_name' => $this->getName(),
-				'activity_type' => $this->getType(),
-				'nested_activities_count' => count($this->arActivities),
-			],
-		);
-
 		$this->workflow = null;
 
 		foreach ($this->arActivities as $activity)
@@ -850,16 +904,6 @@ abstract class CBPActivity
 			if (method_exists($activity, 'SetWorkflow'))
 			{
 				$activity->unsetWorkflow();
-
-				$debugSessionService?->addTrace(
-					Bizproc\Internal\Entity\Debugger\TraceType::Log,
-					$this->getChildContainerTraceKey('unsetWorkflow'),
-					self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_UNSET_WF_CHILD_DONE'),
-					[
-						'child_activity' => $activity->getName(),
-						'child_type' => $activity->getType(),
-					],
-				);
 			}
 		}
 	}
@@ -873,16 +917,11 @@ abstract class CBPActivity
 		return 'CBPActivity::' . $method;
 	}
 
-	/**
-	 * The debug phrases of the child lifecycle keep living next to the composite activity: the mechanics moved
-	 * here, the translations of every locale did not. Reached only inside a debug session - a nullsafe call
-	 * evaluates no argument when there is no debug service.
-	 */
-	protected static function getChildContainerTraceMessage(string $phraseId, array $replace = []): string
+	/** The child the lifecycle of the children failed on, under the key of the class the container belongs to. */
+	private function traceChildContainerError(string $method, CBPActivity $child, ?Throwable $exception = null): void
 	{
-		Main\Localization\Loc::loadMessages(__DIR__ . '/compositeactivity.php');
-
-		return Main\Localization\Loc::getMessage($phraseId, $replace) ?? '';
+		$key = $this->getChildContainerTraceKey($method) . ($exception === null ? '' : '::exception');
+		$this->workflow?->traceLifecycleError($key, $child->getName(), $exception);
 	}
 
 	public function getWorkflowInstanceId()
@@ -1282,6 +1321,33 @@ abstract class CBPActivity
 		return $result;
 	}
 
+	/** Parses with the root conversion context and the read snapshots of one consumer admission. */
+	public function parseValueForActivity(mixed $value, CBPActivity $consumer): mixed
+	{
+		return $this->withFlowAdmissionOf($consumer)->parseValue($value);
+	}
+
+	/**
+	 * This activity as a reader of the snapshots the admission of the consumer carries: itself when there are
+	 * none, otherwise a copy holding that admission and nothing else of the consumer.
+	 *
+	 * @internal engine only, not part of the public activity contract.
+	 */
+	public function withFlowAdmissionOf(CBPActivity $consumer): CBPActivity
+	{
+		$frame = $consumer->getFlowAdmission();
+		if ($frame === null || !$frame->hasPropertyContext())
+		{
+			return $this;
+		}
+
+		$reader = clone $this;
+		$reader->flowAdmission = $frame;
+		$reader->preparedFlowAdmission = null;
+
+		return $reader;
+	}
+
 	public function parseValue($value, $convertToType = null, ?callable $decorator = null)
 	{
 		[$t, $r] = $this->getPropertyValueRecursive($value, $convertToType, $decorator);
@@ -1299,6 +1365,19 @@ abstract class CBPActivity
 	public function getRawPropertyValue($name)
 	{
 		return $this->getRawProperty($name);
+	}
+
+	/**
+	 * Names of the properties the instance carries. Unlike {@see self::pullProperties()} nothing is taken off
+	 * the instance: the debug journal reads the properties of a node that is about to run, and a node whose
+	 * values were nulled would run on nothing.
+	 *
+	 * @internal engine only, not part of the public activity contract.
+	 * @return list<string>
+	 */
+	public function getRawPropertyNames(): array
+	{
+		return array_keys($this->arProperties);
 	}
 
 	protected function getRawProperty($name)
@@ -1321,13 +1400,113 @@ abstract class CBPActivity
 
 	public function __get($name)
 	{
-		$property = $this->getRawProperty($name);
-		if ($property !== null)
+		try
 		{
-			[$t, $r] = $this->GetPropertyValueRecursive($property);
-			return $r;
+			$property = $this->getRawProperty($name);
+			if ($property !== null)
+			{
+				[$t, $r] = $this->GetPropertyValueRecursive($property);
+				$this->captureInputValue((string)$name, $r, $property);
+
+				return $r;
+			}
+			$this->captureInputValue((string)$name, null);
+
+			return null;
 		}
-		return null;
+		catch (\Throwable $exception)
+		{
+			try
+			{
+				if ($this->debugInputReader === null)
+				{
+					$this->workflow?->getRuntime()->getNodeDataCollector($this->workflow->getInstanceId())
+						?->captureInputFailure($this, (string)$name)
+					;
+				}
+			}
+			catch (\Throwable)
+			{
+				// Keep the original engine exception.
+			}
+
+			throw $exception;
+		}
+	}
+
+	/** @internal Cross-node reads evaluate normally without becoming inputs of the target node. */
+	public function getRuntimePropertyValue(string $name, self $reader): mixed
+	{
+		if ($reader === $this)
+		{
+			return $this->__get($name);
+		}
+
+		$previousReader = $this->debugInputReader;
+		$this->debugInputReader = $reader;
+		try
+		{
+			return $this->__get($name);
+		}
+		finally
+		{
+			$this->debugInputReader = $previousReader;
+		}
+	}
+
+	/** Observes a value after the activity's existing parsing and conversion, without evaluating it. */
+	protected function captureInputValue(string $name, mixed $value, mixed $raw = null): void
+	{
+		if ($this->debugInputReader !== null)
+		{
+			return;
+		}
+
+		try
+		{
+			$this->workflow?->getRuntime()
+				->getNodeDataCollector($this->workflow->getInstanceId())?->captureConsumedInput($this, $name, $value, $raw)
+			;
+		}
+		catch (\Throwable)
+		{
+			// The observer must not alter the activity's result.
+		}
+	}
+
+	protected function captureInputItem(string $name, string|int $key, mixed $value, mixed $raw = null): void
+	{
+		if ($this->debugInputReader !== null)
+		{
+			return;
+		}
+
+		try
+		{
+			$this->workflow?->getRuntime()->getNodeDataCollector($this->workflow->getInstanceId())
+				?->captureConsumedInputItem($this, $name, $key, $value, $raw)
+			;
+		}
+		catch (\Throwable)
+		{
+			// The observer must not alter the activity's result.
+		}
+	}
+
+	/** @internal The identity already used by the engine, never an additional context resolution. */
+	public function recordDebugDocumentRead(array $documentId): void
+	{
+		try
+		{
+			$this->workflow?->getRuntime()
+				->getNodeDataCollector($this->workflow->getInstanceId())
+				?->recordSourceDocument($documentId, $this->debugInputReader ?? $this)
+			;
+		}
+		catch (\Throwable)
+		{
+			// The observer must not alter the activity's document access.
+		}
 	}
 
 	public function __isset($name)
@@ -1349,46 +1528,13 @@ abstract class CBPActivity
 			$this->getName() => $this->pullOwnProperties($this->collectUntouchedUnifiedPanelProperties()),
 		];
 
-		$debugSessionService = $this->workflow?->getRuntime()->getDebugSessionService();
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('pullProperties'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_PULL_PROPS', ['#NAME#' => $this->getName()]),
-			[
-				'activity_name' => $this->getName(),
-				'nested_activities_count' => count($this->arActivities),
-			],
-		);
-
 		foreach ($this->arActivities as $activity)
 		{
 			foreach ($activity->pullProperties() as $activityId => $props)
 			{
 				$result[$activityId] = $props;
-
-				$debugSessionService?->addTrace(
-					Bizproc\Internal\Entity\Debugger\TraceType::Log,
-					$this->getChildContainerTraceKey('pullProperties'),
-					self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_PULL_PROPS_CHILD'),
-					[
-						'child_activity' => $activity->getName(),
-						'activity_id' => $activityId,
-						'properties_count' => count($props),
-					],
-				);
 			}
 		}
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('pullProperties'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_PULL_PROPS_DONE'),
-			[
-				'parent_activity' => $this->getName(),
-				'total_activities' => count($result),
-			],
-		);
 
 		return $result;
 	}
@@ -1566,97 +1712,23 @@ abstract class CBPActivity
 			return;
 		}
 
-		$debugSessionService = $this->workflow->getRuntime()->getDebugSessionService();
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('initialize'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_INIT', ['#NAME#' => $this->getName()]),
-			[
-				'activity_name' => $this->getName(),
-				'activity_type' => $this->getType(),
-				'workflow_instance_id' => $this->getWorkflowInstanceId(),
-				'workflow_status_id' => $this->getWorkflowStatus(),
-				'workflow_template_id' => $this->getWorkflowTemplateId(),
-				'nested_activities_count' => count($this->arActivities),
-				'properties' => $this->arProperties,
-				'property_types' => $this->arPropertiesTypes,
-				'read_only_data' => $this->getChildContainerTraceReadOnlyData(),
-			],
-		);
-
+		$activity = null;
 		try
 		{
 			foreach ($this->arActivities as $activity)
 			{
-				$debugSessionService?->addTrace(
-					Bizproc\Internal\Entity\Debugger\TraceType::Log,
-					$this->getChildContainerTraceKey('initialize'),
-					self::getChildContainerTraceMessage(
-						'BPCGCA_DEBUG_TRACE_INIT_CHILD',
-						['#TITLE#' => $activity->getTitle()],
-					),
-					[
-						'parent_activity' => $this->getName(),
-						'child_activity' => $activity->getName(),
-						'child_type' => $activity->getType(),
-						'child_title' => $activity->getTitle(),
-					],
-				);
-
 				$this->workflow->initializeActivity($activity);
-
-				$debugSessionService?->addTrace(
-					Bizproc\Internal\Entity\Debugger\TraceType::Log,
-					$this->getChildContainerTraceKey('initialize'),
-					self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_INIT_CHILD_DONE'),
-					[
-						'child_activity' => $activity->getName(),
-						'child_type' => $activity->getType(),
-						'workflow_instance_id' => $activity->getWorkflowInstanceId(),
-						'workflow_status_id' => $activity->getWorkflowStatus(),
-					],
-				);
 			}
-
-			$debugSessionService?->addTrace(
-				Bizproc\Internal\Entity\Debugger\TraceType::Log,
-				$this->getChildContainerTraceKey('initialize'),
-				self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_INIT_DONE'),
-				[
-					'parent_activity' => $this->getName(),
-					'initialized_count' => count($this->arActivities),
-				],
-			);
 		}
 		catch (Throwable $exception)
 		{
-			$debugSessionService?->addTrace(
-				Bizproc\Internal\Entity\Debugger\TraceType::Error,
-				$this->getChildContainerTraceKey('initialize') . '::exception',
-				self::getChildContainerTraceMessage(
-					'BPCGCA_DEBUG_TRACE_INIT_ERROR',
-					['#MESSAGE#' => $exception->getMessage()],
-				),
-				[
-					'parent_activity' => $this->getName(),
-					'exception_class' => $exception::class,
-					'exception_message' => $exception->getMessage(),
-					'file' => $exception->getFile(),
-					'line' => $exception->getLine(),
-					'code' => $exception->getCode(),
-					'trace' => $exception->getTraceAsString(),
-				],
-			);
+			if ($activity !== null)
+			{
+				$this->traceChildContainerError('initialize', $activity, $exception);
+			}
 
 			throw $exception;
 		}
-	}
-
-	/** Read-only data belongs to the composite activity alone; an ordinary container owner carries none. */
-	protected function getChildContainerTraceReadOnlyData(): array
-	{
-		return [];
 	}
 
 	public function finalize()
@@ -1666,44 +1738,10 @@ abstract class CBPActivity
 			return;
 		}
 
-		$debugSessionService = $this->workflow?->getRuntime()->getDebugSessionService();
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('finalize'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_FINALIZE', ['#NAME#' => $this->getName()]),
-			[
-				'activity_name' => $this->getName(),
-				'activity_type' => $this->getType(),
-				'nested_activities_count' => count($this->arActivities),
-			],
-		);
-
 		foreach ($this->arActivities as $activity)
 		{
-			$debugSessionService?->addTrace(
-				Bizproc\Internal\Entity\Debugger\TraceType::Log,
-				$this->getChildContainerTraceKey('finalize'),
-				self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_FINALIZE_CHILD'),
-				[
-					'parent_activity' => $this->getName(),
-					'child_activity' => $activity->getName(),
-					'child_type' => $activity->getType(),
-				],
-			);
-
 			$this->workflow->finalizeActivity($activity);
 		}
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('finalize'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_FINALIZE_DONE'),
-			[
-				'parent_activity' => $this->getName(),
-				'finalized_count' => count($this->arActivities),
-			],
-		);
 	}
 
 	/**
@@ -1726,17 +1764,19 @@ abstract class CBPActivity
 	 */
 	public function executeWithPayload(ExecutionPayload $payload)
 	{
+		$this->clearNodeErrorMessage();
+
 		if (!$this->childFlowAfterNativeLogic)
 		{
 			// compatible behavior
-			return $this->execute($payload);
+			return $this->executeNativeLogic($payload);
 		}
 
 		// The port the node was reached through addresses its chain, and a node that closes later reads it
 		// long after this payload is gone ({@see self::markCompleted()}).
 		$this->childFlowInputPort = $payload->getInputPort();
 
-		$status = $this->execute($payload);
+		$status = $this->executeNativeLogic($payload);
 		if ($status !== CBPActivityExecutionStatus::Closed)
 		{
 			return $status;
@@ -1778,6 +1818,84 @@ abstract class CBPActivity
 	}
 
 	/**
+	 * The shown text of a controlled failure of a node with the failure contract; the first call of an
+	 * execution marks it failed ({@see self::hasNodeFailed()}).
+	 */
+	protected function setNodeErrorMessage(string $message): void
+	{
+		$this->writeNodeErrorMessage($message);
+		$this->nodeFailed = true;
+		$this->reportNodeError();
+	}
+
+	protected function hasNodeFailed(): bool
+	{
+		return $this->nodeFailed;
+	}
+
+	/**
+	 * Tells the product analytics about the failure of this execution of the node, once: the contract journals
+	 * a failure before it marks the node failed, and a failed node may journal more errors after that. An error
+	 * met outside a reported run - on the stub of a trigger stage the node is bound to for a while, say - does not
+	 * count, so the failure of the node in its process is still reported.
+	 */
+	private function reportNodeError(?string $category = null): void
+	{
+		if ($this->nodeErrorReported)
+		{
+			return;
+		}
+
+		try
+		{
+			$workflow = $this->workflow instanceof CBPWorkflow ? $this->workflow : null;
+			if (RunFilter::isReportable($this->getRootActivity(), $workflow))
+			{
+				$this->nodeErrorReported = true;
+				AnalyticsReporter::get()->nodeFailed($this, $category);
+			}
+		}
+		catch (Throwable)
+		{
+			// the reporter logs everything it can reach on its own
+		}
+	}
+
+	private function addNodeErrorMessageProperty(): void
+	{
+		if (!array_key_exists('ErrorMessage', $this->arProperties))
+		{
+			$this->arProperties['ErrorMessage'] = '';
+		}
+		$this->arPropertiesTypes['ErrorMessage'] ??= ['Type' => Bizproc\FieldType::STRING];
+	}
+
+	protected function clearNodeErrorMessage(): void
+	{
+		$this->nodeFailed = false;
+		$this->nodeErrorReported = false;
+		if ($this instanceof Bizproc\Public\Activity\Interface\NodeFailureReporter)
+		{
+			$this->writeNodeErrorMessage('');
+		}
+	}
+
+	private function writeNodeErrorMessage(string $message): void
+	{
+		$this->addNodeErrorMessageProperty();
+
+		// BaseActivity keeps its prepared copy of the properties in sync only through setProperty()
+		if (method_exists($this, 'setProperty'))
+		{
+			$this->setProperty('ErrorMessage', $message);
+		}
+		else
+		{
+			$this->arProperties['ErrorMessage'] = $message;
+		}
+	}
+
+	/**
 	 * Start of the chain of children of a node served by the unified settings panel, addressed the way the
 	 * template carries it: a node with an input port names its chain by the number of that port, exactly as
 	 * a complex node does, and a portless node - a trigger - keeps its single chain under the reserved key
@@ -1816,13 +1934,31 @@ abstract class CBPActivity
 		$this->runChildFlowClosedEvent($sender);
 	}
 
+	public function prepareFlowAdmission(?ExecutionPayload $payload): void
+	{
+		$this->preparedFlowAdmission = $payload === null ? null : clone $payload;
+	}
+
+	public function getFlowAdmission(): ?ExecutionPayload
+	{
+		return $this->flowAdmission === null ? null : clone $this->flowAdmission;
+	}
+
 	protected function reInitialize()
 	{
+		$this->flowAdmission = $this->preparedFlowAdmission;
+		$this->preparedFlowAdmission = null;
+		if ($this->flowAdmission !== null)
+		{
+			$this->flowAdmission->removePropertyContextEntry($this->getName());
+		}
+		$this->clearNodeErrorMessage();
 		$this->executionStatus = CBPActivityExecutionStatus::Initialized;
 		$this->executionResult = CBPActivityExecutionResult::None;
 		// A skip belongs to one execution: left over from a previous run of a loop it would
 		// suppress the CloseActivity record the new run owes the log.
 		$this->skippedByEngine = false;
+		$this->debugTraceExecutionStarted = false;
 		// The document the context names may differ from pass to pass of a loop.
 		$this->forgetResolvedDocumentContext();
 
@@ -1835,44 +1971,12 @@ abstract class CBPActivity
 		// the new execution has not reached the logic of the node yet.
 		$this->childFlowStarted = false;
 		$this->childFlowInputPort = null;
-
-		$debugSessionService = $this->workflow?->getRuntime()->getDebugSessionService();
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('reInitialize'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_REINIT', ['#NAME#' => $this->getName()]),
-			[
-				'activity_name' => $this->getName(),
-				'activity_type' => $this->getType(),
-				'nested_activities_count' => count($this->arActivities),
-			],
-		);
+		$this->outputPortId = 0;
 
 		foreach ($this->arActivities as $activity)
 		{
 			$activity->reInitialize();
-
-			$debugSessionService?->addTrace(
-				Bizproc\Internal\Entity\Debugger\TraceType::Log,
-				$this->getChildContainerTraceKey('reInitialize'),
-				self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_REINIT_CHILD'),
-				[
-					'child_activity' => $activity->getName(),
-					'child_type' => $activity->getType(),
-				],
-			);
 		}
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('reInitialize'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_REINIT_DONE'),
-			[
-				'parent_activity' => $this->getName(),
-				'processed_count' => count($this->arActivities),
-			],
-		);
 	}
 
 	public function cancel()
@@ -1908,33 +2012,7 @@ abstract class CBPActivity
 			$this->arActivities = [];
 		}
 
-		$debugSessionService = $this->workflow?->getRuntime()->getDebugSessionService();
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('fixUpParentChildRelationship'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_FIX_RELATION'),
-			[
-				'parent_activity' => $this->getName(),
-				'parent_type' => $this->getType(),
-				'child_activity' => $nestedActivity->getName(),
-				'child_type' => $nestedActivity->getType(),
-				'current_children_count' => count($this->arActivities),
-			],
-		);
-
 		$this->arActivities[] = $nestedActivity;
-
-		$debugSessionService?->addTrace(
-			Bizproc\Internal\Entity\Debugger\TraceType::Log,
-			$this->getChildContainerTraceKey('fixUpParentChildRelationship'),
-			self::getChildContainerTraceMessage('BPCGCA_DEBUG_TRACE_FIX_RELATION_DONE'),
-			[
-				'parent_activity' => $this->getName(),
-				'child_activity' => $nestedActivity->getName(),
-				'new_children_count' => count($this->arActivities),
-			],
-		);
 	}
 
 	public static function load($stream)
@@ -2041,6 +2119,12 @@ abstract class CBPActivity
 	public function setStatus($newStatus, $arEventParameters = array())
 	{
 		$this->executionStatus = $newStatus;
+		if ($newStatus === CBPActivityExecutionStatus::Closed && $this->debugTraceExecutionStarted)
+		{
+			// Before the closed handlers: the parent goes on from there, so the outcome precedes what follows.
+			$this->debugTraceExecutionStarted = false;
+			$this->workflow?->traceActivityClosed($this);
+		}
 		$this->fireStatusChangedEvents(self::StatusChangedEvent, $arEventParameters);
 
 		switch ($newStatus)
@@ -2100,6 +2184,10 @@ abstract class CBPActivity
 		if ($activity instanceof self && self::needsUnifiedPanelCompletion($activity, $activityData))
 		{
 			self::completeWithUnifiedPanelProperties((string)$code, $activity);
+		}
+		if ($activity instanceof Bizproc\Public\Activity\Interface\NodeFailureReporter)
+		{
+			$activity->addNodeErrorMessageProperty();
 		}
 
 		return $activity;
@@ -2370,6 +2458,11 @@ abstract class CBPActivity
 			return $configurator;
 		}
 
+		\Bitrix\Bizproc\Internal\Service\Container::instance()
+			->getActivitySearcherService()
+			->includeOwnerModule($activityType)
+		;
+
 		$propertiesMapContext = array_merge($context, ['Properties' => $currentValues]);
 		$propertiesMap = $className::getPropertiesMap($documentType, $propertiesMapContext);
 
@@ -2477,6 +2570,7 @@ abstract class CBPActivity
 	public function markCompleted($arEventParameters = [])
 	{
 		$this->executionResult = CBPActivityExecutionResult::Succeeded;
+		$this->onNativeLogicCompleted();
 
 		if ($this->startChildFlowOnce())
 		{
@@ -2537,6 +2631,7 @@ abstract class CBPActivity
 						// best effort on the fault path, see CBPWorkflow::writeFaultTracking()
 						Main\Application::getInstance()->getExceptionHandler()->writeToLog($trackingException);
 					}
+					Bizproc\Internal\Service\TestRun\ActivityDecisionApplicator::captureOutputs($this);
 				}
 				$this->setStatus(CBPActivityExecutionStatus::Closed, $arEventParameters);
 
@@ -2646,6 +2741,7 @@ abstract class CBPActivity
 		if ($errorMsg)
 		{
 			$this->writeToTrackingService($errorMsg, 0, \CBPTrackingType::Error);
+			$this->reportNodeError();
 		}
 	}
 
@@ -2760,6 +2856,24 @@ abstract class CBPActivity
 	public function isActivated(): bool
 	{
 		return $this->activated;
+	}
+
+	public function markDebugTraceExecutionStarted(): void
+	{
+		$this->debugTraceExecutionStarted = true;
+	}
+
+	/**
+	 * Ends the traced execution of a node that will never close, its process being stopped under it.
+	 *
+	 * @return bool whether the start of the execution was traced, so its outcome is still owed
+	 */
+	public function endDebugTraceExecution(): bool
+	{
+		$wasStarted = $this->debugTraceExecutionStarted;
+		$this->debugTraceExecutionStarted = false;
+
+		return $wasStarted;
 	}
 
 	public function markSkippedByEngine(): void

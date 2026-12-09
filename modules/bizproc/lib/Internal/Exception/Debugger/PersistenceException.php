@@ -65,6 +65,7 @@ class PersistenceException extends DebuggerException
 	public function setResult(Result $result): self
 	{
 		$this->result = $result;
+		$this->errors = $result->getErrorMessages();
 
 		return $this;
 	}

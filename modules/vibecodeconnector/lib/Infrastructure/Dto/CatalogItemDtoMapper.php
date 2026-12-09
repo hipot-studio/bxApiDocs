@@ -39,6 +39,10 @@ final class CatalogItemDtoMapper
 			isNew: $item->isNew,
 			isDescriptionDefault: $item->isDescriptionDefault,
 			canShare: $item->kind === 'application' && ($item->isMine || $isAdmin),
+			canDelete: $item->kind === 'application' && ($item->isMine || $isAdmin),
+			usageCount: $item->usageCount,
+			reactionCount: $item->reactionCount,
+			isReacted: $item->isReacted,
 		);
 	}
 

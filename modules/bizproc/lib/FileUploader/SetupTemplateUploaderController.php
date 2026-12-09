@@ -7,6 +7,8 @@ use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ConstantsFileService;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\UI\FileUploader\UploadRequest;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\UploaderController;
@@ -34,7 +36,7 @@ class SetupTemplateUploaderController extends UploaderController
 		return new Configuration();
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return $this->isAvailable();
 	}

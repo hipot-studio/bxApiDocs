@@ -31,7 +31,15 @@ class GlobalField extends Base
 	private function deleteVariable($variableId, $documentType): array
 	{
 		$userId = (int)($this->getCurrentUser()->getId());
-		$canDelete = \Bitrix\Bizproc\Workflow\Type\GlobalVar::canUserDelete($documentType, $userId);
+		$field = \Bitrix\Bizproc\Workflow\Type\GlobalVar::getFieldAccessDataById($variableId);
+		$visibility = $field['Visibility'] ?? null;
+		$canDelete = is_string($visibility)
+			&& \Bitrix\Bizproc\Workflow\Type\GlobalVar::canUserUpdateByVisibility(
+				$documentType,
+				$userId,
+				$visibility,
+			)
+		;
 		if (!$canDelete)
 		{
 			return [
@@ -41,17 +49,7 @@ class GlobalField extends Base
 			];
 		}
 
-		$field = \Bitrix\Bizproc\Workflow\Type\GlobalVar::getById($variableId);
-		if (!$field)
-		{
-			return [
-				'error' => \Bitrix\Main\Localization\Loc::getMessage(
-					'BIZPROC_CONTROLLER_GLOBALFIELD_NOT_EXISTS_VARIABLE'
-				),
-			];
-		}
-
-		$result = \Bitrix\Bizproc\Workflow\Type\GlobalVar::delete($variableId);
+		$result = \Bitrix\Bizproc\Workflow\Type\GlobalVar::deleteIfVisibility($variableId, $visibility);
 		if (!$result)
 		{
 			return [
@@ -67,7 +65,15 @@ class GlobalField extends Base
 	private function deleteConstant($constantId, $documentType): array
 	{
 		$userId = (int)($this->getCurrentUser()->getId());
-		$canDelete = \Bitrix\Bizproc\Workflow\Type\GlobalConst::canUserDelete($documentType, $userId);
+		$field = \Bitrix\Bizproc\Workflow\Type\GlobalConst::getFieldAccessDataById($constantId);
+		$visibility = $field['Visibility'] ?? null;
+		$canDelete = is_string($visibility)
+			&& \Bitrix\Bizproc\Workflow\Type\GlobalConst::canUserUpdateByVisibility(
+				$documentType,
+				$userId,
+				$visibility,
+			)
+		;
 		if (!$canDelete)
 		{
 			return [
@@ -77,17 +83,7 @@ class GlobalField extends Base
 			];
 		}
 
-		$field = \Bitrix\Bizproc\Workflow\Type\GlobalConst::getById($constantId);
-		if (!$field)
-		{
-			return [
-				'error' => \Bitrix\Main\Localization\Loc::getMessage(
-					'BIZPROC_CONTROLLER_GLOBALFIELD_NOT_EXISTS_CONSTANT'
-				),
-			];
-		}
-
-		$result = \Bitrix\Bizproc\Workflow\Type\GlobalConst::delete($constantId);
+		$result = \Bitrix\Bizproc\Workflow\Type\GlobalConst::deleteIfVisibility($constantId, $visibility);
 		if (!$result)
 		{
 			return [
@@ -102,6 +98,11 @@ class GlobalField extends Base
 
 	public function upsertAction($fieldId, $property, $documentType, $mode): array
 	{
+		if (!is_string($documentType) && $documentType !== null)
+		{
+			return ['error' => ErrorMessage::ACCESS_DENIED->getError()->getMessage()];
+		}
+
 		$documentType = \CBPDocument::unSignDocumentType($documentType);
 		if (!is_array($documentType) || !\CBPHelper::normalizeComplexDocumentId($documentType))
 		{
@@ -123,7 +124,18 @@ class GlobalField extends Base
 	private function upsertVariable($variableId, $property, $documentType): array
 	{
 		$userId = (int)($this->getCurrentUser()->getId());
-		$canUpsert = \Bitrix\Bizproc\Workflow\Type\GlobalVar::canUserUpsert($documentType, $userId);
+		$field = \Bitrix\Bizproc\Workflow\Type\GlobalVar::getFieldAccessDataById($variableId);
+		$visibility = $field['Visibility'] ?? $property['Visibility'] ?? 'GLOBAL';
+		$canUpsert = $field === null
+			? is_string($visibility)
+				&& \Bitrix\Bizproc\Workflow\Type\GlobalVar::canUserCreate($documentType, $userId, $visibility)
+			: is_string($visibility)
+				&& \Bitrix\Bizproc\Workflow\Type\GlobalVar::canUserUpdateByVisibility(
+					$documentType,
+					$userId,
+					$visibility,
+				)
+		;
 		if (!$canUpsert)
 		{
 			return [
@@ -133,6 +145,7 @@ class GlobalField extends Base
 			];
 		}
 
+		$property['Visibility'] = $visibility;
 		$error = [];
 		$value = $this->getDefaultValue($documentType, $property, $error);
 		if ($error)
@@ -142,8 +155,27 @@ class GlobalField extends Base
 		$property['Default'] = $value ?? '';
 		$property['Name'] = trim($property['Name']);
 
-		$userId = (int)($this->getCurrentUser()->getId());
-		$result = \Bitrix\Bizproc\Workflow\Type\GlobalVar::upsertByProperty($variableId, $property, $userId);
+		try
+		{
+			$result = $field === null
+				? \Bitrix\Bizproc\Workflow\Type\GlobalVar::insertByProperty($variableId, $property, $userId)
+				: \Bitrix\Bizproc\Workflow\Type\GlobalVar::updateByPropertyIfVisibility(
+					$variableId,
+					$property,
+					$visibility,
+					$userId,
+				)
+			;
+		}
+		catch (\Bitrix\Main\DB\DuplicateEntryException)
+		{
+			return [
+				'error' => \Bitrix\Main\Localization\Loc::getMessage(
+					'BIZPROC_LIB_WF_TYPE_GLOBALS_MANAGER_CAN_NOT_UPSERT'
+				),
+			];
+		}
+
 		if (!$result->isSuccess())
 		{
 			return [
@@ -157,7 +189,18 @@ class GlobalField extends Base
 	private function upsertConstant($constantId, $property, $documentType): array
 	{
 		$userId = (int)($this->getCurrentUser()->getId());
-		$canUpsert = \Bitrix\Bizproc\Workflow\Type\GlobalConst::canUserUpsert($documentType, $userId);
+		$field = \Bitrix\Bizproc\Workflow\Type\GlobalConst::getFieldAccessDataById($constantId);
+		$visibility = $field['Visibility'] ?? $property['Visibility'] ?? 'GLOBAL';
+		$canUpsert = $field === null
+			? is_string($visibility)
+				&& \Bitrix\Bizproc\Workflow\Type\GlobalConst::canUserCreate($documentType, $userId, $visibility)
+			: is_string($visibility)
+				&& \Bitrix\Bizproc\Workflow\Type\GlobalConst::canUserUpdateByVisibility(
+					$documentType,
+					$userId,
+					$visibility,
+				)
+		;
 		if (!$canUpsert)
 		{
 			return [
@@ -167,6 +210,7 @@ class GlobalField extends Base
 			];
 		}
 
+		$property['Visibility'] = $visibility;
 		$error = [];
 		$value = $this->getDefaultValue($documentType, $property, $error);
 		if ($error)
@@ -176,8 +220,27 @@ class GlobalField extends Base
 		$property['Default'] = $value ?? '';
 		$property['Name'] = trim($property['Name']);
 
-		$userId = (int)($this->getCurrentUser()->getId());
-		$result = \Bitrix\Bizproc\Workflow\Type\GlobalConst::upsertByProperty($constantId, $property, $userId);
+		try
+		{
+			$result = $field === null
+				? \Bitrix\Bizproc\Workflow\Type\GlobalConst::insertByProperty($constantId, $property, $userId)
+				: \Bitrix\Bizproc\Workflow\Type\GlobalConst::updateByPropertyIfVisibility(
+					$constantId,
+					$property,
+					$visibility,
+					$userId,
+				)
+			;
+		}
+		catch (\Bitrix\Main\DB\DuplicateEntryException)
+		{
+			return [
+				'error' => \Bitrix\Main\Localization\Loc::getMessage(
+					'BIZPROC_LIB_WF_TYPE_GLOBALS_MANAGER_CAN_NOT_UPSERT'
+				),
+			];
+		}
+
 		if (!$result->isSuccess())
 		{
 			return [

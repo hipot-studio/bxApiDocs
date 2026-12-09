@@ -28,6 +28,7 @@ use Bitrix\Tasks\V2\Internal\Integration\Socialnetwork\Service\ProjectChatResolv
 use Bitrix\Tasks\V2\Internal\Integration\Intranet\Service\AbsenceService;
 use Bitrix\Tasks\V2\Internal\Integration\Intranet\Service\ToolService;
 use Bitrix\Tasks\V2\Internal\Integration\Intranet\Service\UserUrlService;
+use Bitrix\Tasks\V2\Internal\Repository\CheckListTaskLinkRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\DeadlineChangeLogRepository;
 use Bitrix\Tasks\V2\Internal\Repository\DeadlineChangeLogRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\DuplicateCandidateRepositoryInterface;
@@ -494,6 +495,11 @@ class Container extends AbstractContainer
 	public function getCheckListMapper(): CheckListMapper
 	{
 		return $this->get(CheckListMapper::class);
+	}
+
+	public function getCheckListTaskLinkRepository(): CheckListTaskLinkRepositoryInterface
+	{
+		return $this->get(CheckListTaskLinkRepositoryInterface::class);
 	}
 
 	public function getCounterProjectCollector(): Counter\Collector\ProjectCollector

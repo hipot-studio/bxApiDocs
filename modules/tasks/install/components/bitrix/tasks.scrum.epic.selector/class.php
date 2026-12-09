@@ -65,7 +65,17 @@ class TasksScrumEpicSelectorComponent extends \CBitrixComponent implements Contr
 			$this->arResult['groupId'] = $this->arParams['groupId'];
 			$this->arResult['taskId'] = $this->arParams['taskId'];
 			$this->arResult['epic'] = $this->arParams['epic'];
-			$this->arResult['canEdit'] = $this->arParams['canEdit'] ? 'Y' : 'N';
+			$canEdit = $this->arParams['canEdit'];
+			if ($this->arParams['taskId'] > 0)
+			{
+				$canEdit = TaskAccessController::can(
+					$this->userId,
+					ActionDictionary::ACTION_TASK_EDIT,
+					$this->arParams['taskId']
+				);
+			}
+
+			$this->arResult['canEdit'] = $canEdit ? 'Y' : 'N';
 			$this->arResult['mode'] = $this->arParams['mode'];
 			$this->arResult['inputName'] = $this->arParams['inputName'];
 
@@ -83,7 +93,7 @@ class TasksScrumEpicSelectorComponent extends \CBitrixComponent implements Contr
 
 		$userId = Util\User::getId();
 
-		if (!TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_READ, $taskId))
+		if (!TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_EDIT, $taskId))
 		{
 			$this->errorCollection->setError(new Error('Access denied.'));
 

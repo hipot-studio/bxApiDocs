@@ -5,6 +5,9 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Bizproc\Public\Activity\Interface\DocumentFieldsPropertyProvider;
+use Bitrix\Bizproc\Public\Entity\Document\DocumentComplexType;
+use Bitrix\Bizproc\Public\Service\TestRun\TestRunService;
 use Bitrix\Bizproc\Result\ResultDto;
 use Bitrix\Main\Localization\Loc;
 
@@ -12,7 +15,7 @@ use Bitrix\Main\Localization\Loc;
  * @property-write string|null ErrorMessage
  * @property-write int|null ItemId
  */
-class CBPCreateDocumentActivity extends CBPActivity
+class CBPCreateDocumentActivity extends CBPActivity implements DocumentFieldsPropertyProvider
 {
 	const EXECUTION_MAX_DEPTH = 1;
 	private static $executionDepth = [];
@@ -79,7 +82,25 @@ class CBPCreateDocumentActivity extends CBPActivity
 
 	protected function getCreatedDocumentType(): array
 	{
-		return $this->getDocumentType();
+		$createdDocumentType = static::resolveCreatedDocumentType();
+
+		return CBPHelper::isEmptyValue($createdDocumentType) ? $this->getDocumentType() : $createdDocumentType;
+	}
+
+	protected static function resolveCreatedDocumentType(): ?array
+	{
+		return null;
+	}
+
+	public static function getDocumentFieldsProperties(DocumentComplexType $targetDocumentType): array
+	{
+		$createdDocumentType = static::resolveCreatedDocumentType();
+
+		return [
+			'Fields' => CBPHelper::isEmptyValue($createdDocumentType)
+				? $targetDocumentType
+				: new DocumentComplexType(...$createdDocumentType),
+		];
 	}
 
 	public function makeResultFromId(int $id): ResultDto
@@ -180,13 +201,8 @@ class CBPCreateDocumentActivity extends CBPActivity
 		}
 		else
 		{
-			foreach ($arDocumentFieldsTmp as $key => $value)
+			foreach (static::getEditableDocumentFields($documentType) as $key => $value)
 			{
-				if (empty($value['Editable']))
-				{
-					continue;
-				}
-
 				$arErrors = [];
 				$arCurrentValues[$key] = $documentService->getFieldInputValue(
 					$documentType,
@@ -198,21 +214,8 @@ class CBPCreateDocumentActivity extends CBPActivity
 			}
 		}
 
-		$arDocumentFields = [];
-		$defaultFieldValue = '';
-		foreach ($arDocumentFieldsTmp as $key => $value)
-		{
-			if (empty($value['Editable']))
-			{
-				continue;
-			}
-
-			$arDocumentFields[$key] = $value;
-			if ($defaultFieldValue == '')
-			{
-				$defaultFieldValue = $key;
-			}
-		}
+		$arDocumentFields = static::getEditableDocumentFields($documentType);
+		$defaultFieldValue = array_key_first($arDocumentFields) ?? '';
 
 		$javascriptFunctions = $documentService->getJSFunctionsForFields(
 			$documentType,
@@ -248,33 +251,50 @@ class CBPCreateDocumentActivity extends CBPActivity
 	)
 	{
 		$arErrors = [];
+		$arProperties = ['Fields' => static::parseFieldValues($documentType, (array)$arCurrentValues, $arErrors)];
 
-		$runtime = CBPRuntime::getRuntime();
-
-		$arProperties = ['Fields' => []];
-
-		$documentService = $runtime->GetService('DocumentService');
-		$arDocumentFields = $documentService->getDocumentFields($documentType);
-
-		foreach ($arDocumentFields as $fieldKey => $fieldValue)
+		if (count($arErrors) > 0)
 		{
-			if (empty($fieldValue['Editable']))
-			{
-				continue;
-			}
+			return false;
+		}
 
-			$arFieldErrors = [];
+		$arCurrentActivity = &CBPWorkflowTemplateLoader::FindActivityByName($arWorkflowTemplate, $activityName);
+		$arCurrentActivity['Properties'] = $arProperties;
+
+		return true;
+	}
+
+	protected static function getEditableDocumentFields(array $documentType): array
+	{
+		$documentFields = CBPRuntime::getRuntime()->getDocumentService()->getDocumentFields($documentType) ?? [];
+
+		return array_filter($documentFields, static fn(array $field): bool => !empty($field['Editable']));
+	}
+
+	protected static function parseFieldValues(
+		array $documentType,
+		array $currentValues,
+		array &$errors,
+		?array $documentFields = null,
+	): array
+	{
+		$documentService = CBPRuntime::getRuntime()->getDocumentService();
+		$fields = [];
+
+		foreach ($documentFields ?? static::getEditableDocumentFields($documentType) as $fieldKey => $fieldValue)
+		{
+			$fieldErrors = [];
 			$r = $documentService->getFieldInputValue(
 				$documentType,
 				$fieldValue,
 				$fieldKey,
-				$arCurrentValues,
-				$arFieldErrors
+				$currentValues,
+				$fieldErrors
 			);
 
-			if (is_array($arFieldErrors) && !empty($arFieldErrors))
+			if (is_array($fieldErrors) && !empty($fieldErrors))
 			{
-				$arErrors = array_merge($arErrors, $arFieldErrors);
+				$errors = array_merge($errors, $fieldErrors);
 			}
 
 			if ($fieldValue['BaseType'] == 'user')
@@ -300,33 +320,96 @@ class CBPCreateDocumentActivity extends CBPActivity
 
 			if (!empty($fieldValue['Required']) && ($r == null))
 			{
-				$arErrors[] = [
+				$errors[] = [
 					'code' => 'emptyRequiredField',
-					'message' => Loc::getMessage('BPCDA_FIELD_REQUIED', ['#FIELD#' => $fieldValue['Name']]),
+					'message' => Loc::getMessage('BPCDA_FIELD_REQUIED', ['#FIELD#' => $fieldValue['Name']]) ?? '',
+					'parameter' => $fieldKey,
 				];
 			}
 
 			if ($r != null)
 			{
-				$arProperties['Fields'][$fieldKey] = $r;
+				$fields[$fieldKey] = $r;
 			}
 		}
 
-		if (count($arErrors) > 0)
+		return $fields;
+	}
+
+	/**
+	 * @return array{fields: array<string, mixed>, errors: list<array{code: string, message: string, parameter?: string}>}
+	 */
+	protected static function parseTestRunValues(array $documentType, array $formValues): array
+	{
+		$errors = [];
+		$formFields = TestRunService::keepFieldsTheFormCanFill(
+			$documentType,
+			static::getEditableDocumentFields($documentType),
+		);
+
+		foreach ($formFields as $fieldKey => $field)
 		{
-			return false;
+			$rawValues = \CBPHelper::flatten([
+				$formValues[$fieldKey] ?? null,
+				$formValues[$fieldKey . '_text'] ?? null,
+			]);
+			if (!static::areTestRunRawValuesAllowed($rawValues, ($field['BaseType'] ?? null) === 'user'))
+			{
+				$errors[] = ['code' => 'ErrorValue', 'message' => '', 'parameter' => $fieldKey];
+			}
+			elseif (($field['BaseType'] ?? null) === 'user' && is_array($formValues[$fieldKey] ?? null))
+			{
+				$formValues[$fieldKey] = implode(',', \CBPHelper::flatten($formValues[$fieldKey]));
+			}
 		}
 
-		$arCurrentActivity = &CBPWorkflowTemplateLoader::FindActivityByName($arWorkflowTemplate, $activityName);
-		$arCurrentActivity['Properties'] = $arProperties;
+		if (!$errors)
+		{
+			$fields = static::parseFieldValues($documentType, $formValues, $errors, $formFields);
+		}
+		if (!$errors)
+		{
+			$errors = static::ValidateProperties(['Fields' => $fields]);
+		}
+		if ($errors)
+		{
+			return ['fields' => [], 'errors' => $errors];
+		}
+
+		return ['fields' => static::externalizeFieldValues($documentType, $fields, null), 'errors' => []];
+	}
+
+	private static function areTestRunRawValuesAllowed(array $rawValues, bool $isUserField): bool
+	{
+		foreach ($rawValues as $value)
+		{
+			if (\CBPHelper::isEmptyValue($value))
+			{
+				continue;
+			}
+
+			if (
+				static::isExpression($value)
+				|| ($isUserField && !(is_string($value) && preg_match('/^user_\d+$/', $value)))
+			)
+			{
+				return false;
+			}
+		}
 
 		return true;
 	}
 
 	protected function prepareFieldsValues(array $documentType, array $values): array
 	{
-		$documentService = $this->workflow->getRuntime()->getDocumentService();
 		$documentId = $this->getDocumentId();
+
+		return static::externalizeFieldValues($documentType, $values, is_array($documentId) ? $documentId : null);
+	}
+
+	protected static function externalizeFieldValues(array $documentType, array $values, ?array $documentId): array
+	{
+		$documentService = CBPRuntime::getRuntime()->getDocumentService();
 
 		$documentFields = $documentService->getDocumentFields($documentType);
 		$documentFieldsAliasesMap = CBPDocument::getDocumentFieldsAliasesMap($documentFields);
@@ -346,7 +429,7 @@ class CBPCreateDocumentActivity extends CBPActivity
 				$fieldTypeObject = $documentService->getFieldTypeObject($documentType, $property);
 				if ($fieldTypeObject)
 				{
-					if (is_array($documentId))
+					if ($documentId !== null)
 					{
 						$fieldTypeObject->setDocumentId($documentId);
 					}

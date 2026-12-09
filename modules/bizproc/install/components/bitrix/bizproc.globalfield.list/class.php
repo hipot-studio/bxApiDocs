@@ -250,9 +250,6 @@ HTML;
 
 	private function prepareToolBar()
 	{
-		$filterOption = new \Bitrix\Main\UI\Filter\Options($this->getFilterId());
-		$filterOption->reset();
-
 		$filterParams = [
 			'FILTER_ID' => $this->getFilterId(),
 			'GRID_ID' => $this->getGridId(),
@@ -439,47 +436,39 @@ HTML;
 
 	private function deleteVariables($ids)
 	{
+		$userId = (int)(\Bitrix\Main\Engine\CurrentUser::get()->getId());
+		$fields = \Bitrix\Bizproc\Workflow\Type\GlobalVar::getFieldAccessDataByIds($ids);
 		foreach ($ids as $id)
 		{
-			$property = \Bitrix\Bizproc\Workflow\Type\GlobalVar::getById($id);
-			if (!$property)
+			$visibility = $fields[$id]['Visibility'] ?? null;
+			if (!is_string($visibility)
+				|| !\Bitrix\Bizproc\Workflow\Type\GlobalVar::canUserUpdateByVisibility(
+					$this->arParams['DOCUMENT_TYPE'], $userId, $visibility,
+				))
 			{
 				continue;
 			}
 
-			$visibility = $property['Visibility'];
-			$availableVisibility = \Bitrix\Bizproc\Workflow\Type\GlobalVar::getAvailableVisibility(
-				$this->arParams['DOCUMENT_TYPE']
-			);
-			if (!in_array($visibility, $availableVisibility))
-			{
-				continue;
-			}
-
-			\Bitrix\Bizproc\Workflow\Type\GlobalVar::delete($id);
+			\Bitrix\Bizproc\Workflow\Type\GlobalVar::deleteIfVisibility($id, $visibility);
 		}
 	}
 
 	private function deleteConstants($ids)
 	{
+		$userId = (int)(\Bitrix\Main\Engine\CurrentUser::get()->getId());
+		$fields = \Bitrix\Bizproc\Workflow\Type\GlobalConst::getFieldAccessDataByIds($ids);
 		foreach ($ids as $id)
 		{
-			$property = \Bitrix\Bizproc\Workflow\Type\GlobalConst::getById($id);
-			if (!$property)
+			$visibility = $fields[$id]['Visibility'] ?? null;
+			if (!is_string($visibility)
+				|| !\Bitrix\Bizproc\Workflow\Type\GlobalConst::canUserUpdateByVisibility(
+					$this->arParams['DOCUMENT_TYPE'], $userId, $visibility,
+				))
 			{
 				continue;
 			}
 
-			$visibility = $property['Visibility'];
-			$availableVisibility = \Bitrix\Bizproc\Workflow\Type\GlobalConst::getAvailableVisibility(
-				$this->arParams['DOCUMENT_TYPE']
-			);
-			if (!in_array($visibility, $availableVisibility))
-			{
-				continue;
-			}
-
-			\Bitrix\Bizproc\Workflow\Type\GlobalConst::delete($id);
+			\Bitrix\Bizproc\Workflow\Type\GlobalConst::deleteIfVisibility($id, $visibility);
 		}
 	}
 
@@ -542,15 +531,28 @@ HTML;
 		$fields = $filterOptions->getFilter();
 		$filter = [];
 
+		if (
+			\Bitrix\Main\UI\Filter\Options::isSetFromRequest($this->request)
+			&& strtoupper((string)$this->request->get('clear_filter')) === 'Y'
+		)
+		{
+			$filterOptions->setFilterSettings(
+				\Bitrix\Main\UI\Filter\Options::DEFAULT_FILTER,
+				['fields' => ['FIND' => '']],
+				false,
+				false,
+			);
+		}
+
 		if (!empty($fields['NAME']))
 		{
 			$filter['NAME'] = '%' . $fields['NAME'] . '%';
 		}
 
-		if ($filterOptions->getSearchString())
+		if (!empty($fields['FIND']))
 		{
 			$filter[] = [
-				'NAME' => '%' . $filterOptions->getSearchString() . '%'
+				'NAME' => '%' . $fields['FIND'] . '%',
 			];
 		}
 
@@ -577,7 +579,7 @@ HTML;
 			$gridRow = [
 				'id' => $id,
 				'data' =>$this->convertToUserFriendlyStyle($property, $documentService),
-				'actions' => $this->getGridRowActions($id),
+				'actions' => $this->getGridRowActions($row['ID'], $row['VISIBILITY']),
 			];
 			$gridRow['data']['NAME'] = static::renderLinkTag(
 				$gridRow['data']['NAME'],
@@ -610,7 +612,7 @@ HTML;
 			$gridRow = [
 				'id' => $id,
 				'data' =>$this->convertToUserFriendlyStyle($property, $documentService),
-				'actions' => $this->getGridRowActions($id),
+				'actions' => $this->getGridRowActions($row['ID'], $row['VISIBILITY']),
 			];
 			$gridRow['data']['NAME'] = static::renderLinkTag(
 				$gridRow['data']['NAME'],
@@ -623,21 +625,36 @@ HTML;
 		return $rows;
 	}
 
-	private function getGridRowActions($id): array
+	private function getGridRowActions($id, string $visibility): array
 	{
+		$manager = $this->mode === self::VAR_MODE
+			? \Bitrix\Bizproc\Workflow\Type\GlobalVar::class
+			: \Bitrix\Bizproc\Workflow\Type\GlobalConst::class
+		;
+		$documentType = $this->arParams['DOCUMENT_TYPE'];
+		$userId = (int)(\Bitrix\Main\Engine\CurrentUser::get()->getId());
+		$escapedId = htmlspecialcharsbx(CUtil::JSEscape($id));
 		$jsHandlerEdit = "BX.Bizproc.Component.GlobalFieldListComponent.Instance.editGlobalFieldAction('%s', '%s');";
 		$jsHandlerDelete = "BX.Bizproc.Component.GlobalFieldListComponent.Instance.deleteGlobalFieldAction('%s', '%s');";
 
-		return [
-			[
+		$actions = [];
+		$canWrite = $manager::canUserUpdateByVisibility($documentType, $userId, $visibility);
+		if ($canWrite)
+		{
+			$actions[] = [
 				'text' => \Bitrix\Main\Localization\Loc::getMessage('BIZPROC_GLOBALFIELDS_LIST_EDIT'),
-				'onclick' => sprintf($jsHandlerEdit, $id, $this->mode),
-			],
-			[
+				'onclick' => sprintf($jsHandlerEdit, $escapedId, $this->mode),
+			];
+		}
+		if ($canWrite)
+		{
+			$actions[] = [
 				'text' => \Bitrix\Main\Localization\Loc::getMessage('BIZPROC_GLOBALFIELDS_LIST_DELETE'),
-				'onclick' => sprintf($jsHandlerDelete, $id, $this->mode),
-			],
-		];
+				'onclick' => sprintf($jsHandlerDelete, $escapedId, $this->mode),
+			];
+		}
+
+		return $actions;
 	}
 
 	private static function getPageSizes(): array

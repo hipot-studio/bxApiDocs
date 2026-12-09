@@ -85,7 +85,7 @@ trait ActivityRuntimePropertyGetter
 
 			if ($activity)
 			{
-				return $this->getRuntimeActivityField($field, $activity);
+				return $this->getRuntimeActivityField($field, $activity, $ownerActivity);
 			}
 
 			return [null, null];
@@ -120,6 +120,7 @@ trait ActivityRuntimePropertyGetter
 			}
 		}
 
+		$activity->recordDebugDocumentRead($documentId);
 		$result = $documentService->getFieldValue($documentId, $field, $documentType, $usedDocumentFields);
 
 		if (!$property)
@@ -146,9 +147,30 @@ trait ActivityRuntimePropertyGetter
 			return $this->getRuntimeTemplateActivatedBy($activity);
 		}
 
+		if ($workflowField === 'observers')
+		{
+			return $this->getRuntimeWorkflowObservers($activity);
+		}
+
 		return [
 			['Type' => 'string'],
 			$activity->getWorkflowInstanceId(),
+		];
+	}
+
+	/**
+	 * Read on every calculation: the composition may change within the same hit.
+	 */
+	private function getRuntimeWorkflowObservers(CBPActivity $activity): array
+	{
+		$userIds = (new Bizproc\Public\Provider\WorkflowObserverProvider())
+			->getUserIds((string)$activity->getWorkflowInstanceId())
+		;
+		sort($userIds);
+
+		return [
+			['Type' => Bizproc\FieldType::USER, 'Multiple' => true],
+			array_map(static fn(int $userId): string => 'user_' . $userId, $userIds),
 		];
 	}
 
@@ -238,24 +260,34 @@ trait ActivityRuntimePropertyGetter
 		return [['Type' => Bizproc\FieldType::USER], $result];
 	}
 
-	private function getRuntimeActivityField(string $field, CBPActivity $activity): array
+	private function getRuntimeActivityField(string $field, CBPActivity $activity, CBPActivity $ownerActivity): array
 	{
 		$documentFieldName = null;
-
-		$property = $activity->getPropertyType($field);
+		$admission = $ownerActivity->getFlowAdmission();
+		$generation = $admission?->getPropertyContextGeneration($activity->getName());
+		$isSnapshotStale = $generation !== null
+			&& $activity instanceof Bizproc\Internal\Entity\Activity\Interface\FlowOutputSnapshots
+			&& !$activity->isOutputSnapshotCurrent($generation);
+		$readSnapshot = static fn(string $name): ?array => (
+			$isSnapshotStale ? null : $admission?->getPropertyContextField($activity->getName(), $name)
+		);
+		$snapshot = $readSnapshot($field);
+		$property = $snapshot['type'] ?? $activity->getPropertyType($field);
 		if (!$property && str_contains($field, '.'))
 		{
 			$parts = explode('.', $field);
 			$baseFieldName = array_shift($parts);
-			$property = $activity->getPropertyType($baseFieldName);
+			$baseSnapshot = $readSnapshot($baseFieldName);
+			$property = $baseSnapshot['type'] ?? $activity->getPropertyType($baseFieldName);
 			if ($property)
 			{
 				$documentFieldName = implode('.', $parts);
 				$field = $baseFieldName;
+				$snapshot = $baseSnapshot;
 			}
 		}
 
-		$result = $activity->__get($field);
+		$result = $snapshot !== null ? $snapshot['value'] : $activity->getRuntimePropertyValue($field, $ownerActivity);
 
 		if (
 			($property['Type'] ?? '') === Bizproc\FieldType::DOCUMENT
@@ -268,6 +300,7 @@ trait ActivityRuntimePropertyGetter
 			{
 				$documentService = $activity->workflow->getService('DocumentService');
 				$documentType = $documentService->getDocumentType($docId);
+				$ownerActivity->recordDebugDocumentRead($docId);
 
 				$result = $documentService->getFieldValue(
 					$docId,

@@ -22,6 +22,7 @@ class AddItemsHandler
 			userId: $command->userId,
 			crmItemIds: $command->crmItemIds,
 			useConsistency: $command->useConsistency,
+			eventGuid: $command->eventGuid,
 		);
 	}
 }

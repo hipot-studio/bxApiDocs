@@ -10,17 +10,20 @@ use Bitrix\Main\LoaderException;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\SystemException;
-use Bitrix\Main\UI\Filter\Options;
 use Bitrix\Main\UI\PageNavigation;
+use Bitrix\Mobile\Filter\SavedFilterStorage;
 use Bitrix\Mobile\Provider\UserRepository;
 use Bitrix\Socialnetwork\Collab\Internals\CollabOptionTable;
 use Bitrix\Socialnetwork\Component\WorkgroupList;
+use Bitrix\Socialnetwork\Helper\Workgroup\Access;
 use Bitrix\Socialnetwork\V2\Public\Provider\ProjectProvider as SocialnetworkProjectProvider;
 use Bitrix\Socialnetwork\V2\Feature;
 use Bitrix\Socialnetwork\WorkgroupTable;
+use Bitrix\Tasksmobile\Dto\ProjectListMetaDto;
 use Bitrix\Tasks\Internals\Project\Provider as ProjectProvider;
 use Bitrix\Tasksmobile\Dto\ProjectListItemDto;
 use Bitrix\TasksMobile\Dto\ProjectV2RequestFilter;
+use Bitrix\TasksMobile\Filter\ProjectFilterState;
 
 final class ProjectV2Provider
 {
@@ -44,6 +47,9 @@ final class ProjectV2Provider
 		'IS_PINNED',
 		'SCRUM_MASTER_ID',
 	];
+	/** Reserved filter key: the counter arrives as counterFilterId, not as a field value. */
+	private const COUNTERS_FIELD = 'COUNTERS';
+
 	private const COUNTER_MAP = [
 		'expired' => 'EXPIRED',
 		'new_comments' => 'NEW_COMMENTS',
@@ -70,7 +76,17 @@ final class ProjectV2Provider
 	 */
 	public function loadItems(ProjectV2RequestFilter $filter): array
 	{
-		$presetId = $filter->presetId;
+		$normalizedFilter = $this->normalizeFilter($filter);
+
+		ProjectFilterState::rememberApplied($this->mode, $this->userId, $filter->presetId, $filter->tmpFields);
+
+		$presetId = ProjectFilterState::resolvePresetId(
+			$this->mode,
+			$this->userId,
+			$filter->presetId,
+			$normalizedFilter,
+		);
+
 		$hasCollabersOnly = $this->shouldFilterByCollabers($presetId);
 		if ($hasCollabersOnly)
 		{
@@ -78,7 +94,7 @@ final class ProjectV2Provider
 		}
 
 		$projects = $this->loadProjects(
-			filter: $this->normalizeFilter($filter),
+			filter: $normalizedFilter,
 			presetId: $presetId,
 			hasCollabersOnly: $hasCollabersOnly,
 		);
@@ -118,23 +134,97 @@ final class ProjectV2Provider
 		return $this->buildResult($projects);
 	}
 
+	/**
+	 * The counter the request asks for, whichever client asks. The preset client names it in
+	 * `counterFilterId`; the unified drawer offers the counter as a row of its form, so its value
+	 * arrives among the field values - and a row that cannot narrow anything is worse than no row.
+	 *
+	 * Neither source is trusted as it arrives: the value reaches the query builder, so only the
+	 * counters this list knows are accepted.
+	 */
+	public static function resolveCounter(string $counterFilterId, array $tmpFields): ?string
+	{
+		$explicit = mb_strtolower(trim($counterFilterId));
+		if (isset(self::COUNTER_MAP[$explicit]))
+		{
+			return self::COUNTER_MAP[$explicit];
+		}
+
+		$fieldValue = ($tmpFields[self::COUNTERS_FIELD] ?? null);
+		if (!is_scalar($fieldValue))
+		{
+			return null;
+		}
+
+		$fieldValue = mb_strtolower(trim((string)$fieldValue));
+
+		return (self::COUNTER_MAP[$fieldValue] ?? null);
+	}
+
 	private function normalizeFilter(ProjectV2RequestFilter $filter): array
 	{
-		$normalizedFilter = [];
+		// field values of the unified client are already grid keys, so they seed the filter;
+		// the explicit search and counter parameters are layered on top of them. Values are
+		// not whitelisted here: WorkgroupList\FilterManager builds the query from its own
+		// field list, and the visibility clauses are added before it either way.
+		//
+		// A portal with the unified filter off has none of them: the flag and not the shape of the
+		// request decides, see ProjectFilterState::resolveFieldValues()
+		$fieldValues = ProjectFilterState::resolveFieldValues($filter->tmpFields);
+		$normalizedFilter = $this->normalizeFieldValues($fieldValues);
 
 		$search = trim($filter->searchString);
 		if ($search !== '')
 		{
-			$normalizedFilter['FIND'] = $search;
+			$normalizedFilter[SavedFilterStorage::SEARCH_FIELD] = $search;
 		}
 
-		$counterFilterId = mb_strtolower(trim($filter->counterFilterId));
-		if ($counterFilterId !== '' && isset(self::COUNTER_MAP[$counterFilterId]))
+		$counter = self::resolveCounter($filter->counterFilterId, $fieldValues);
+		if ($counter !== null)
 		{
-			$normalizedFilter['COUNTERS'] = self::COUNTER_MAP[$counterFilterId];
+			$normalizedFilter[self::COUNTERS_FIELD] = $counter;
 		}
 
 		return $normalizedFilter;
+	}
+
+	/**
+	 * Keeps only scalar and list values under non-empty string keys: the map arrives from the
+	 * client, and a nested array under an unexpected key would reach the query builder as is.
+	 *
+	 * COUNTERS is reserved: the counter is a mechanism of its own, arrives as counterFilterId
+	 * and is checked against COUNTER_MAP there. Accepting it here as a field value would let a
+	 * client route the same parameter around that check.
+	 */
+	private function normalizeFieldValues(array $tmpFields): array
+	{
+		$values = [];
+
+		foreach ($tmpFields as $code => $value)
+		{
+			if (!is_string($code) || $code === '' || $code === self::COUNTERS_FIELD)
+			{
+				continue;
+			}
+
+			if (is_array($value))
+			{
+				$list = array_values(array_filter($value, static fn ($item) => is_scalar($item)));
+				if ($list !== [])
+				{
+					$values[$code] = $list;
+				}
+
+				continue;
+			}
+
+			if (is_scalar($value) && $value !== '')
+			{
+				$values[$code] = $value;
+			}
+		}
+
+		return $values;
 	}
 
 	private function getPresets(): array
@@ -152,10 +242,7 @@ final class ProjectV2Provider
 
 	private function preparePresetsForOutput(array $presets, $defaultPresetKey = null): array
 	{
-		unset(
-			$presets[Options::DEFAULT_FILTER],
-			$presets[Options::TMP_FILTER]
-		);
+		$presets = SavedFilterStorage::stripPseudoPresets($presets);
 
 		if ($defaultPresetKey && isset($presets[$defaultPresetKey]))
 		{
@@ -261,9 +348,7 @@ final class ProjectV2Provider
 			'items' => $this->buildItems($projects),
 			'groups' => $this->buildGroups($projects),
 			'users' => $this->buildUsers($projects),
-			'meta' => [
-				'is_portal_projects_empty' => false,
-			],
+			'meta' => $this->buildMeta(false),
 		];
 	}
 
@@ -424,10 +509,16 @@ final class ProjectV2Provider
 			'items' => [],
 			'groups' => [],
 			'users' => [],
-			'meta' => [
-				'is_portal_projects_empty' => $this->isPortalProjectsEmpty(),
-			],
+			'meta' => $this->buildMeta($this->isPortalProjectsEmpty()),
 		];
+	}
+
+	private function buildMeta(bool $isPortalProjectsEmpty): ProjectListMetaDto
+	{
+		return new ProjectListMetaDto(
+			isPortalProjectsEmpty: $isPortalProjectsEmpty,
+			canCreateProject: Access::canCreate(['userId' => $this->userId]),
+		);
 	}
 
 	private function isPortalProjectsEmpty(): bool

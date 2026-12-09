@@ -63,6 +63,9 @@ final class OptionalCatalogItemFields extends AbstractClassValidationAttribute i
 		$this->validateNullableProperty($result, $object, 'externalId', [
 			new LengthValidator(max: 255),
 		]);
+		$this->validateNullableProperty($result, $object, 'externalApiUrl', [
+			new LengthValidator(max: CatalogItemTable::MAX_URL_LENGTH),
+		]);
 
 		return $result;
 	}

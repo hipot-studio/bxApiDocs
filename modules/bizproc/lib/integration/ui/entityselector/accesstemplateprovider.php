@@ -7,7 +7,11 @@ namespace Bitrix\Bizproc\Integration\UI\EntitySelector;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Internal\Access\OwnTemplatesOption;
 use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
+use Bitrix\Bizproc\Internal\Grid\AiAgents\Visibility\HiddenAiAgentsRegistry;
+use Bitrix\Bizproc\Internal\Integration\UI\AccessRights\V2\LazyTemplatesOption;
+use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\Query\LaunchedCopyQuery;
 use Bitrix\Bizproc\Internal\Service\DelegationScopeValidator;
+use Bitrix\Bizproc\Internal\Service\WorkflowTemplate\ManualStartTemplateAvailabilityService;
 use Bitrix\Bizproc\Public\Provider\PermissionMatrixProvider;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
 use Bitrix\Main\Engine\CurrentUser;
@@ -50,24 +54,20 @@ class AccessTemplateProvider extends BaseProvider
 	 */
 	public const MAX_RESOLVE_IDS = 5 * self::RESOLVE_CHUNK_SIZE;
 
+	public const OPTION_PERMISSION_ID = 'permissionId';
+
 	/** The only item container rendered while the dialog is in dropdown mode. */
 	private const TAB_ID = 'recents';
 
-	private const OWN_TEMPLATES_PHRASE = 'BIZPROC_ACCESS_RIGHTS_OWN_TEMPLATES';
-
-	/**
-	 * Lang source of the sentinel caption, relative to the lib directory of the module. The phrase is shared with
-	 * the page variables so the item never gets two different captions in one interface, and it therefore lives in
-	 * the lang file of the permissions page provider. Loc resolves a phrase by the file that asks for it, so this
-	 * one is loaded by hand: this file has no lang file of its own and must not grow a second copy of the phrase.
-	 */
-	private const OWN_TEMPLATES_PHRASE_SOURCE = '/Internal/Integration/UI/AccessRights/V2/AccessRightsProvider.php';
+	private const OWN_TEMPLATES_PHRASE = 'BIZPROC_ENTITY_SELECTOR_ACCESS_TEMPLATE_OWN_TEMPLATES';
 
 	private ?bool $templateAdmin = null;
 
 	public function __construct(
 		array $options = [],
 		private readonly DelegationScopeValidator $scopeValidator = new DelegationScopeValidator(),
+		private readonly ManualStartTemplateAvailabilityService $manualStartAvailability
+			= new ManualStartTemplateAvailabilityService(),
 	)
 	{
 		parent::__construct();
@@ -95,9 +95,13 @@ class AccessTemplateProvider extends BaseProvider
 		// On top of the page, not in place of one of its templates: ITEMS_LIMIT stays the threshold of the
 		// template page. The sentinel comes with the items and not from makeScopeQuery(), which is a query over
 		// templates alone.
-		if (OwnTemplatesOption::isEnabled())
+		if ($this->offersOwnTemplates())
 		{
 			$dialog->addItem($this->makeOwnTemplatesItem());
+		}
+		foreach ($this->documentModeValues() as $value)
+		{
+			$dialog->addItem($this->makeDocumentModeItem($value));
 		}
 
 		// addItems(), not addRecentItem(): the latter fills the recent collection of the dialog, which is the
@@ -139,6 +143,13 @@ class AccessTemplateProvider extends BaseProvider
 		// Before normalizeArrayValuesByInt(): it keeps positive values only and would drop the sentinel without a
 		// word, leaving a granted right impossible to revoke - the dialog would never show the item picked.
 		$items = $this->resolveOwnTemplatesItems($ids);
+		foreach ($this->documentModeValues() as $value)
+		{
+			if (in_array($value, array_map('intval', $ids), true))
+			{
+				$items[] = $this->makeDocumentModeItem($value);
+			}
+		}
 
 		Collection::normalizeArrayValuesByInt($ids, false);
 		if (!$ids)
@@ -182,16 +193,24 @@ class AccessTemplateProvider extends BaseProvider
 		return sprintf(' [%s]', $id);
 	}
 
-	/**
-	 * Caption of the "own templates" sentinel, shared with the page variables so the item never gets two
-	 * different captions in one interface. The phrase lives in the lang file of the permissions page provider
-	 * and Loc resolves a phrase by the file that asks for it, so that file is loaded by hand here.
-	 */
+	/** Caption of the "own templates" sentinel, shared with the page variables. */
 	public static function makeOwnTemplatesTitle(): string
 	{
-		Loc::loadLanguageFile(dirname(__DIR__, 3) . self::OWN_TEMPLATES_PHRASE_SOURCE);
-
 		return (string)Loc::getMessage(self::OWN_TEMPLATES_PHRASE);
+	}
+
+	public static function makeProviderOptions(int $permissionId): array
+	{
+		return [self::OPTION_PERMISSION_ID => $permissionId];
+	}
+
+	public static function makeDocumentModeTitle(int $value): string
+	{
+		return (string)Loc::getMessage(match ($value) {
+			PermissionDictionary::VALUE_VARIATION_DOCUMENT_READ => 'BIZPROC_ACCESS_RIGHTS_DOCUMENT_READ',
+			PermissionDictionary::VALUE_VARIATION_DOCUMENT_WRITE => 'BIZPROC_ACCESS_RIGHTS_DOCUMENT_WRITE',
+			default => '',
+		});
 	}
 
 	/**
@@ -206,6 +225,28 @@ class AccessTemplateProvider extends BaseProvider
 			->where('TYPE', WorkflowTemplateType::Nodes->value)
 			->whereNull('SYSTEM_CODE')
 		;
+	}
+
+	public static function makeScopeQueryForPermission(
+		int $permissionId,
+		ManualStartTemplateAvailabilityService $manualStartAvailability = new ManualStartTemplateAvailabilityService(),
+	): Query
+	{
+		if ($permissionId === PermissionDictionary::BIZPROC_TEMPLATE_AGENT_LAUNCH)
+		{
+			$query = WorkflowTemplateTable::query();
+			LaunchedCopyQuery::applyAiAgentOriginal($query, (new HiddenAiAgentsRegistry())->getHiddenSystemCodes());
+
+			return $query;
+		}
+
+		$query = self::makeScopeQuery();
+		if (!PermissionDictionary::isManualStartScoped($permissionId))
+		{
+			return $query;
+		}
+
+		return $manualStartAvailability->restrictToManualStart($query->where('ACTIVE', 'Y'));
 	}
 
 	protected function isFeatureEnabled(): bool
@@ -285,10 +326,43 @@ class AccessTemplateProvider extends BaseProvider
 
 	private function templateQuery(): Query
 	{
-		return self::makeScopeQuery()
+		return self::makeScopeQueryForPermission($this->permissionId(), $this->manualStartAvailability)
 			->setSelect(['ID', 'NAME'])
 			->setOrder(['ID' => 'DESC'])
 		;
+	}
+
+	private function permissionId(): int
+	{
+		return (int)($this->options[self::OPTION_PERMISSION_ID] ?? 0);
+	}
+
+	private function offersOwnTemplates(): bool
+	{
+		return OwnTemplatesOption::isEnabled() && PermissionDictionary::admitsOwnScope($this->permissionId());
+	}
+
+	private function documentModeValues(): array
+	{
+		return PermissionDictionary::isManualStartScoped($this->permissionId())
+			&& LazyTemplatesOption::isContractAvailable()
+			? [
+				PermissionDictionary::VALUE_VARIATION_DOCUMENT_READ,
+				PermissionDictionary::VALUE_VARIATION_DOCUMENT_WRITE,
+			]
+			: [];
+	}
+
+	private function makeDocumentModeItem(int $value): Item
+	{
+		return new Item([
+			'id' => $value,
+			'entityId' => static::ENTITY_ID,
+			'title' => self::makeDocumentModeTitle($value),
+			'tabs' => [self::TAB_ID],
+			'saveable' => false,
+			'searchable' => false,
+		]);
 	}
 
 	/**
@@ -380,7 +454,7 @@ class AccessTemplateProvider extends BaseProvider
 	 */
 	private function resolveOwnTemplatesItems(array $ids): array
 	{
-		if (!OwnTemplatesOption::isEnabled())
+		if (!$this->offersOwnTemplates())
 		{
 			return [];
 		}

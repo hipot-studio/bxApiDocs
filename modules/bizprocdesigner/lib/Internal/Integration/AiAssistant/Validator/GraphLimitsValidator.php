@@ -12,7 +12,8 @@ use Bitrix\Main\Web\Json;
 
 /**
  * The bounds of a submitted graph: the size of the graph itself, how many blocks and connections it carries,
- * the settings the blocks carry in total and the length of a single setting value.
+ * the frame members the blocks list in total, the settings the blocks carry in total and the length of a single
+ * setting value.
  *
  * Bounds only, no rules: a graph within them is judged by the ordinary validators. They are checked in one
  * pass so the early step of the REST actions and the domain pass read the same constants through the same
@@ -54,6 +55,16 @@ final class GraphLimitsValidator
 	public const MAX_GRAPH_BYTES = 2 * 1024 * 1024;
 
 	/**
+	 * Frame members across all blocks of the graph: the elements of every memberBlockIds list together. A block
+	 * belongs to one frame at most and a frame is never a member, so a legal graph lists at most one less than
+	 * the block bound; the block bound is taken as it is, so the two stay one number.
+	 *
+	 * Counted before the conversion: the conversion copies every list whole and the membership pass answers each
+	 * bad member with a problem of its own, so an unbounded list buys an answer as long as itself.
+	 */
+	public const MAX_FRAME_MEMBERS = AgentBlocksValidator::MAX_BLOCKS;
+
+	/**
 	 * The graph is measured the length it was written, not the length the default encoder would give it:
 	 * the default escapes quotes, ampersands and angle brackets into six characters each, which on the html
 	 * a mail activity carries would count several times what the agent actually sent.
@@ -89,7 +100,18 @@ final class GraphLimitsValidator
 
 		// Blocks that are not a collection carry nothing to count; naming what is wrong with them belongs to
 		// the validators that judge the shape of the graph.
-		return is_array($blocks) ? $this->validateSettings($blocks) : new Result();
+		if (!is_array($blocks))
+		{
+			return new Result();
+		}
+
+		$membersResult = $this->validateFrameMembers($blocks);
+		if (!$membersResult->isSuccess())
+		{
+			return $membersResult;
+		}
+
+		return $this->validateSettings($blocks);
 	}
 
 	private function validateSize(mixed $blocks, mixed $connections): Result
@@ -137,6 +159,50 @@ final class GraphLimitsValidator
 		}
 
 		return new Result();
+	}
+
+	/**
+	 * The frame members the blocks list in total. Counted on any block carrying a list of them, whatever its
+	 * type: the conversion copies the list of every block, so a list on a block that is no frame costs the same.
+	 * A membership field that is not a list is walked past, neither counted nor cast - naming what is wrong with
+	 * it belongs to the validators that judge the shape of the graph.
+	 *
+	 * Only the length of a list is read, never its elements, so the refusal is one problem of the same size for
+	 * a list one member over the bound and for a list of a hundred thousand.
+	 */
+	private function validateFrameMembers(array $blocks): Result
+	{
+		$submittedMembers = 0;
+		$overflowPath = null;
+
+		foreach ($blocks as $blockKey => $block)
+		{
+			$members = is_array($block) ? ($block['memberBlockIds'] ?? null) : null;
+			if (!is_array($members))
+			{
+				continue;
+			}
+
+			$submittedMembers += count($members);
+			if ($overflowPath === null && $submittedMembers > self::MAX_FRAME_MEMBERS)
+			{
+				// As with the settings: the block the count went over on is where an agent shortening the graph
+				// has to start, and the total still names the whole graph.
+				$overflowPath = "blocks.{$blockKey}.memberBlockIds";
+			}
+		}
+
+		if ($overflowPath === null)
+		{
+			return new Result();
+		}
+
+		return (new Result())->addError(GraphError::at(
+			$overflowPath,
+			"{$overflowPath} brings the graph over the limit of " . self::MAX_FRAME_MEMBERS
+				. " frame members, {$submittedMembers} submitted in total",
+			GraphErrorCode::FrameMemberLimitExceeded,
+		));
 	}
 
 	private function validateSettings(array $blocks): Result

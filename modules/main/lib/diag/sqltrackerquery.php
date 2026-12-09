@@ -14,6 +14,8 @@ class SqlTrackerQuery implements \ArrayAccess
 	protected $node = "";
 	/** @var float */
 	protected $startTime = 0.0;
+	/** @var float Moment of startQuery(), not affected by restartQuery(). */
+	protected $queryStartTime = 0.0;
 	/** @var float */
 	protected $finishTime = 0.0;
 	/** @var float */
@@ -48,7 +50,7 @@ class SqlTrackerQuery implements \ArrayAccess
 	{
 		$this->sql = $sql;
 		$this->binds = $binds;
-		$this->startTime = Helper::getCurrentMicrotime();
+		$this->startTime = $this->queryStartTime = Helper::getCurrentMicrotime();
 	}
 
 	/**
@@ -279,6 +281,30 @@ class SqlTrackerQuery implements \ArrayAccess
 	public function setNode($node)
 	{
 		$this->node = (string)$node;
+		return $this;
+	}
+
+	/**
+	 * Returns the query start time.
+	 *
+	 * @return float Unix time with microseconds, 0.0 if the query has not been started.
+	 */
+	public function getQueryStartTime()
+	{
+		return $this->queryStartTime;
+	}
+
+	/**
+	 * Sets the query start time.
+	 * Returns the object for call chaining.
+	 *
+	 * @param float $time Unix time with microseconds.
+	 *
+	 * @return SqlTrackerQuery
+	 */
+	public function setQueryStartTime($time)
+	{
+		$this->queryStartTime = (float)$time;
 		return $this;
 	}
 

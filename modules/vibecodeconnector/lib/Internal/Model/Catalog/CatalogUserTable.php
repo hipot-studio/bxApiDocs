@@ -9,6 +9,7 @@ use Bitrix\Main\ORM\Data\AddStrategy\Merge;
 use Bitrix\Main\ORM\Data\AddStrategy\Trait\AddMergeTrait;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
+use Bitrix\Main\ORM\Fields\BooleanField;
 use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
 
@@ -43,6 +44,12 @@ final class CatalogUserTable extends DataManager
 
 			(new DatetimeField('ARRIVAL_PENDING_AT'))
 				->configureNullable(),
+
+			(new DatetimeField('FIRST_AVAILABLE_AT')),
+
+			// No ORM default: addMerge() would otherwise reset a stored reaction; the column defaults to 'N'.
+			(new BooleanField('IS_REACTED'))
+				->configureStorageValues('N', 'Y'),
 		];
 	}
 

@@ -65,8 +65,8 @@ abstract class BaseScenario implements IScenario
 	 * whose Error mark has reached the database, so no executor is going to continue the generation.
 	 * Not called for the time budget exit nor for a failure the retry agent resumes.
 	 *
-	 * Runs before the failure is saved, so an implementation must not throw: an exception here would cost
-	 * the run the record of what happened. The generation guards the call anyway.
+	 * May run before the failure is saved. Implementations must not throw; the generation guards the call
+	 * to preserve the original failure. Company quota refusals are persisted before this hook.
 	 */
 	public function onTerminalFailure(Generation $generation, \Throwable $e): void
 	{

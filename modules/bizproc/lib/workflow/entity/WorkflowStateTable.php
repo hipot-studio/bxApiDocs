@@ -2,8 +2,11 @@
 
 namespace Bitrix\Bizproc\Workflow\Entity;
 
+use Bitrix\Bizproc\Integration\Im\Chat;
 use Bitrix\Bizproc\Internal\Model\TaskArchive\TaskArchiveTable;
+use Bitrix\Bizproc\Internal\Repository\Approval\AutoDecisionRepository;
 use Bitrix\Bizproc\Workflow\Task\TaskTable;
+use Bitrix\Bizproc\Workflow\Template\UpdateByFilterTrait;
 use Bitrix\Bizproc\Workflow\WorkflowState;
 use Bitrix\Main;
 use Bitrix\Main\ORM;
@@ -27,6 +30,8 @@ use Bitrix\Main\Type\DateTime;
  */
 class WorkflowStateTable extends ORM\Data\DataManager
 {
+	use UpdateByFilterTrait;
+
 	public const ZOMBIE_DOCUMENT_ID = [
 		'bizproc',
 		'zombie',
@@ -39,6 +44,16 @@ class WorkflowStateTable extends ORM\Data\DataManager
 	public static function getTableName()
 	{
 		return 'b_bp_workflow_state';
+	}
+
+	/**
+	 * Query cache is not used for this table, so skip managed cache cleaning on every write.
+	 *
+	 * @return bool
+	 */
+	public static function isCacheable(): bool
+	{
+		return false;
 	}
 
 	/**
@@ -162,28 +177,17 @@ class WorkflowStateTable extends ORM\Data\DataManager
 
 	public static function maskAsZombie(array $documentId)
 	{
-		$connection = Main\Application::getConnection();
-		$sqlHelper = $connection->getSqlHelper();
-		$table = $sqlHelper->quote(static::getTableName());
+		$filter = ORM\Query\Query::filter()
+			->where('DOCUMENT_ID', (string)$documentId[2])
+			->where('ENTITY', (string)$documentId[1])
+			->where('MODULE_ID', (string)$documentId[0])
+		;
 
-		$zombieDocId = $sqlHelper->forSql(static::ZOMBIE_DOCUMENT_ID[2]);
-		$zombieEntity = $sqlHelper->forSql(static::ZOMBIE_DOCUMENT_ID[1]);
-		$zombieModule = $sqlHelper->forSql(static::ZOMBIE_DOCUMENT_ID[0]);
-
-		$origDocId = $sqlHelper->forSql($documentId[2]);
-		$origEntity = $sqlHelper->forSql($documentId[1]);
-		$origModule = $sqlHelper->forSql($documentId[0]);
-
-		$connection->queryExecute("UPDATE {$table} 
-			SET 
-				DOCUMENT_ID = '{$zombieDocId}',
-				ENTITY = '{$zombieEntity}',
-				MODULE_ID = '{$zombieModule}' 
-			WHERE 
-				DOCUMENT_ID = '{$origDocId}' 
-				AND ENTITY = '{$origEntity}' 
-				AND MODULE_ID = '{$origModule}'
-		");
+		static::updateByFilter($filter, [
+			'DOCUMENT_ID' => (string)static::ZOMBIE_DOCUMENT_ID[2],
+			'ENTITY' => (string)static::ZOMBIE_DOCUMENT_ID[1],
+			'MODULE_ID' => (string)static::ZOMBIE_DOCUMENT_ID[0],
+		]);
 	}
 
 	public static function onBeforeUpdate(ORM\Event $event): ORM\EventResult
@@ -221,7 +225,10 @@ class WorkflowStateTable extends ORM\Data\DataManager
 		$id = $event->getParameter('primary')['ID'];
 
 		WorkflowUserTable::deleteByWorkflow($id);
+		WorkflowObserverTable::deleteByWorkflowIds([(string)$id]);
 		WorkflowUserCommentTable::deleteByWorkflow($id);
+		Chat::onWorkflowDeleted($id);
 		WorkflowFilterTable::delete($id);
+		(new AutoDecisionRepository())->deleteByWorkflowId((string)$id);
 	}
 }

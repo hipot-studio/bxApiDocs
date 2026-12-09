@@ -12,6 +12,8 @@ class TaskInfoResponse
 		public readonly ?string $storyPoints = null,
 		public readonly ?Entity\Epic $epic = null,
 		public readonly ?bool $canCreateEpic = null,
+		public readonly Entity\ScrumPlacement $placement = Entity\ScrumPlacement::None,
+		public readonly bool $hasActiveSprint = false,
 		public readonly ?bool $canUpdateScrumFields = null,
 	)
 	{
@@ -23,6 +25,8 @@ class TaskInfoResponse
 			'storyPoints' => $this->storyPoints,
 			'epic' => $this->epic?->toArray(),
 			'canCreateEpic' => $this->canCreateEpic,
+			'placement' => $this->placement->value,
+			'hasActiveSprint' => $this->hasActiveSprint,
 			'canUpdateScrumFields' => $this->canUpdateScrumFields,
 		];
 	}

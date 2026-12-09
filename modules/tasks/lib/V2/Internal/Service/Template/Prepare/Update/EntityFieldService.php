@@ -39,6 +39,7 @@ class EntityFieldService
 		}
 
 		$fields = (new PrepareFields(
+			validateReplicationParams: $config->shouldValidateReplicationParams(),
 			authorSubject: $config->getAuthorSubject(),
 		))($fields, $currentTemplate);
 

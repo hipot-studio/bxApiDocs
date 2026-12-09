@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Bitrix\Landing\Copilot\Generation;
 
 use Bitrix\Landing\Copilot\Generation\Type\Errors;
+use Bitrix\Landing\Copilot\Generation\Type\GenerationErrors;
 use Bitrix\Main\Localization\Loc;
 
 class Error
@@ -13,6 +14,25 @@ class Error
 
 	public string $code = '';
 	public string $message = '';
+	public array $customData = [];
+
+	public function isCompanyQuota(): bool
+	{
+		return $this->code === 'LIMIT_IS_EXCEEDED_BAAS'
+			&& ($this->customData['companyQuota']['scope'] ?? null) === 'company'
+		;
+	}
+
+	public function throwIfCompanyQuotaExceeded(): void
+	{
+		if ($this->isCompanyQuota())
+		{
+			throw new GenerationException(GenerationErrors::requestQuotaExceeded, $this->message, [
+				'errorText' => $this->message,
+				'companyQuotaError' => $this->toArray(),
+			]);
+		}
+	}
 
 	public function getMessage(): string
 	{
@@ -25,10 +45,16 @@ class Error
 	 */
 	public function toArray(): array
 	{
-		return [
+		$data = [
 			'code' => $this->code,
 			'message' => $this->message,
 		];
+		if ($this->customData !== [])
+		{
+			$data['customData'] = $this->customData;
+		}
+
+		return $data;
 	}
 
 	/**
@@ -39,8 +65,9 @@ class Error
 	public static function fromArray(array $data): Error
 	{
 		$dto = new self();
-		$dto->code = $data['code'] ?? '';
+		$dto->code = (string)($data['code'] ?? '');
 		$dto->message = $data['message'] ?? '';
+		$dto->customData = is_array($data['customData'] ?? null) ? $data['customData'] : [];
 
 		return $dto;
 	}

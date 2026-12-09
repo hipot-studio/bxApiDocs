@@ -5,6 +5,8 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Bizproc\Internal\Service\WorkflowState\IterationBudgetHolder;
+
 class CBPWhileActivity extends CBPCompositeActivity implements IBPActivityEventListener
 {
 	/** The one condition kind an AI agent composes for a loop; every other installed kind is carried verbatim. */
@@ -288,15 +290,14 @@ class CBPWhileActivity extends CBPCompositeActivity implements IBPActivityEventL
 		$arErrors = [];
 
 		$runtime = CBPRuntime::GetRuntime();
-		$arActivities = $runtime->SearchActivitiesByType("condition");
+		$propertyCodes = is_array($arTestProperties) ? array_keys($arTestProperties) : [];
+		$arActivities = $runtime->searchConditionActivities($propertyCodes);
 		$conditionFound = false;
 
 		foreach ($arTestProperties as $key => $value)
 		{
-			if (array_key_exists(mb_strtolower($key), $arActivities))
+			if (array_key_exists(mb_strtolower($key), $arActivities) && $runtime->IncludeActivityFile($key))
 			{
-				$runtime->IncludeActivityFile($key);
-
 				$arErrors = array_merge(
 					CBPActivityCondition::CallStaticMethod(
 						$key,
@@ -393,6 +394,21 @@ class CBPWhileActivity extends CBPCompositeActivity implements IBPActivityEventL
 			throw new \CBPInvalidOperationException(GetMessage("BPWA_CYCLE_LIMIT"));
 		}
 
+		$budgetHolder = $this->getRootActivity();
+		if ($budgetHolder instanceof IterationBudgetHolder)
+		{
+			if ($budgetHolder->isIterationBudgetExhausted())
+			{
+				$this->trackError(
+					GetMessage('BPWA_ROOT_CYCLE_LIMIT', ['#LIMIT#' => $budgetHolder->getIterationBudgetLimit()])
+				);
+
+				return false;
+			}
+
+			return true;
+		}
+
 		// root counter
 		static $rootLimit;
 		$rootLimit ??= \Bitrix\Main\Config\Option::get('bizproc', 'limit_while_iterations', 1000);
@@ -414,6 +430,14 @@ class CBPWhileActivity extends CBPCompositeActivity implements IBPActivityEventL
 
 	private function incrementRootIterationsCounter(): void
 	{
+		$budgetHolder = $this->getRootActivity();
+		if ($budgetHolder instanceof IterationBudgetHolder)
+		{
+			$budgetHolder->consumeIterationBudget();
+
+			return;
+		}
+
 		$rootWhile = $this->getRootWhileActivity();
 		$rootWhile->rootCycleCounter++;
 	}

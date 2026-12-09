@@ -98,10 +98,15 @@ class KnowledgeBaseFileService
 		;
 	}
 
-	public function getPendingFiles(array $tempFileIds, string $uid = ''): PendingFileCollection
+	/**
+	 * The files the panel has uploaded. The whole option set of the controller is the salt of the signature of
+	 * an upload token, so the options here are the ones the panel uploaded with - the base and the agent both.
+	 */
+	public function getPendingFiles(array $tempFileIds, string $uid = '', int $templateId = 0): PendingFileCollection
 	{
 		$uploadController = new KnowledgeBaseUploaderController([
 			KnowledgeBaseUploaderController::OPTION_KNOWLEDGE_BASE_UID => $uid,
+			KnowledgeBaseUploaderController::OPTION_TEMPLATE_ID => $templateId,
 		]);
 		$uploader = new Uploader($uploadController);
 

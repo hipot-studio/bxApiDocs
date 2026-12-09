@@ -36,6 +36,7 @@ class CheckListItem extends AbstractEntity
 		public readonly ?bool $collapsed = null,
 		public readonly ?bool $expanded = null,
 		public readonly ?int $copiedId = null,
+		public readonly ?ItemLink $link = null,
 	)
 	{
 
@@ -69,6 +70,7 @@ class CheckListItem extends AbstractEntity
 			collapsed: static::mapBool($props, 'collapsed'),
 			expanded: static::mapBool($props, 'expanded'),
 			copiedId: static::mapInteger($props, 'copiedId'),
+			link: static::mapValueObject($props, 'link', ItemLink::class),
 		);
 	}
 
@@ -95,6 +97,7 @@ class CheckListItem extends AbstractEntity
 			'collapsed' => $this->collapsed,
 			'expanded' => $this->expanded,
 			'copiedId' => $this->copiedId,
+			'link' => $this->link?->toArray(),
 		];
 	}
 }

@@ -48,6 +48,10 @@ class GenerationsTable extends DataManager
 			(new Fields\StringField('SCENARIO'))
 				->configureRequired()
 			,
+			(new Fields\BooleanField('COMPANY_QUOTA_REFUSED'))
+				->configureStorageValues('N', 'Y')
+				->configureDefaultValue(false)
+			,
 			(new Fields\IntegerField('STEP')),
 			(new Fields\IntegerField('SITE_ID'))
 				->configureNullable()

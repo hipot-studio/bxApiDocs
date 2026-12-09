@@ -6,6 +6,7 @@ namespace Bitrix\Bizproc\Infrastructure\Controller;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Bizproc\Internal\Entity\Debugger\Collections\DebugSessionCollection;
+use Bitrix\Bizproc\Internal\Exception\Debugger\DebuggerException;
 use Bitrix\Bizproc\Internal\Exception\ErrorBuilder;
 use Bitrix\Bizproc\Public\Command\DebugSession\DeleteAllDebugSessionsCommand;
 use Bitrix\Bizproc\Public\Feature\Debugger\ProcessDebuggerFlag;
@@ -61,6 +62,13 @@ class DebugSession extends Controller
 				select: new DebugSessionSelect(['*']),
 			));
 		}
+		catch (DebuggerException $e)
+		{
+			$this->addError(ErrorBuilder::build($e->getMessage(), $e->getCode()));
+			Application::getInstance()->getExceptionHandler()->writeToLog($e);
+
+			return null;
+		}
 		catch (Throwable $e)
 		{
 			$this->addError(ErrorBuilder::buildFromException($e));
@@ -98,6 +106,13 @@ class DebugSession extends Controller
 			}
 
 			return $result->getData();
+		}
+		catch (DebuggerException $e)
+		{
+			$this->addError(ErrorBuilder::build($e->getMessage(), $e->getCode()));
+			Application::getInstance()->getExceptionHandler()->writeToLog($e);
+
+			return null;
 		}
 		catch (Throwable $e)
 		{

@@ -19,6 +19,12 @@ use Bitrix\Tasks\Internals\SearchIndex;
 use Bitrix\Tasks\Internals\Task\CheckList\MemberTable;
 use Bitrix\Tasks\Internals\Task\CheckListTable;
 use Bitrix\Tasks\Util;
+use Bitrix\Tasks\Util\Result;
+use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskCheckListMutationScope;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskLink\ItemDeletionBuffer;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskLink\LinkChatNotifier;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskLink\TaskLinkService;
 use CTaskAssert;
 use CTaskItem;
 
@@ -114,6 +120,297 @@ class TaskCheckListFacade extends CheckListFacade
 	public static function getCheckListMemberDataController(): string
 	{
 		return MemberTable::getClass();
+	}
+
+	protected static function mutate(int $taskId, callable $callback): mixed
+	{
+		return (new TaskCheckListMutationScope())->run($taskId, $callback);
+	}
+
+	protected static function missingItemResult(): Result
+	{
+		$result = new Result();
+		$result->addError('ACTION_NOT_ALLOWED', 'Checklist item not found or not accessible');
+
+		return $result;
+	}
+
+	private static function freshItem(int $taskId, int $userId, CheckList $item): ?CheckList
+	{
+		$itemId = (int)($item->getFields()['ID'] ?? 0);
+		if ($itemId <= 0)
+		{
+			return null;
+		}
+
+		$rows = static::getList([], ['ID' => $itemId, 'TASK_ID' => $taskId]);
+		$fields = $rows[$itemId] ?? null;
+		if ($fields === null)
+		{
+			return null;
+		}
+
+		$fields['ENTITY_ID'] = $taskId;
+		$freshItem = new CheckList(0, $userId, static::class, $fields);
+		if ($item->getSkipMembers())
+		{
+			$freshItem->setSkipMembers();
+		}
+
+		return $freshItem;
+	}
+
+	private static function freshSubtree(int $taskId, int $userId, CheckList $item): ?CheckList
+	{
+		$itemId = (int)($item->getFields()['ID'] ?? 0);
+		if ($itemId <= 0)
+		{
+			return null;
+		}
+
+		$items = static::getByEntityId($taskId);
+		$roots = static::getObjectStructuredRoots($items, $taskId, $userId, shouldRecountSortIndexes: false);
+		foreach ($roots as $root)
+		{
+			if ($found = $root->findById($itemId))
+			{
+				return $found;
+			}
+		}
+
+		return null;
+	}
+
+	public static function canMerge(int $taskId, int $userId, array $items): bool
+	{
+		$planResult = static::prepareMergePlan($taskId, $userId, $items);
+		if (!$planResult->isSuccess())
+		{
+			return false;
+		}
+
+		return static::checkAccess(
+			$taskId,
+			$userId,
+			ActionDictionary::ACTION_CHECKLIST_SAVE,
+			array_values($planResult->getData()['PLAN']['FINAL_ITEMS']),
+		);
+	}
+
+	public static function merge($entityId, $userId, $newItems, $parameters = [], ?array $trustedPlan = null)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static fn (): Result => parent::merge($entityId, $userId, $newItems, $parameters, $trustedPlan),
+		);
+	}
+
+	public static function add($entityId, $userId, $fields)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static fn (): Result => parent::add($entityId, $userId, $fields),
+		);
+	}
+
+	public static function update($entityId, $userId, CheckList $checkList, $fields)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $checkList, $fields): Result {
+				$freshItem = static::freshItem((int)$entityId, (int)$userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::update($entityId, $userId, $freshItem, $fields);
+			},
+		);
+	}
+
+	public static function updateComposite(int $entityId, int $userId, CheckList $checkList, array $fields): Result
+	{
+		return static::mutate(
+			$entityId,
+			static function () use ($entityId, $userId, $checkList, $fields): Result {
+				$freshItem = static::freshSubtree($entityId, $userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::updateComposite($entityId, $userId, $freshItem, $fields);
+			},
+		);
+	}
+
+	/**
+	 * The descendant belongs to the subtree the operation has read under the lock it still holds.
+	 */
+	protected static function updateDescendant(int $entityId, int $userId, CheckList $descendant, array $fields): Result
+	{
+		return parent::updateComposite($entityId, $userId, $descendant, $fields);
+	}
+
+	public static function deleteComposite($entityId, $userId, $checkList)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $checkList): Result {
+				$freshItem = static::freshSubtree((int)$entityId, (int)$userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::deleteComposite($entityId, $userId, $freshItem);
+			},
+		);
+	}
+
+	/**
+	 * The descendant belongs to the subtree the operation has read under the lock it still holds.
+	 */
+	protected static function deleteDescendant($entityId, $userId, CheckList $descendant): Result
+	{
+		return parent::deleteComposite($entityId, $userId, $descendant);
+	}
+
+	public static function deleteLeaf($entityId, $userId, $checkList)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $checkList): Result {
+				$freshItem = static::freshItem((int)$entityId, (int)$userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::deleteLeaf($entityId, $userId, $freshItem);
+			},
+		);
+	}
+
+	public static function deleteAll($entityId, $userId)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static fn (): Result => parent::deleteAll($entityId, $userId),
+		);
+	}
+
+	public static function moveItem(
+		$entityId,
+		$userId,
+		$itemToMove,
+		$relatedItemId,
+		$position = self::MOVING_POSITION_AFTER
+	)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $itemToMove, $relatedItemId, $position): Result {
+				$freshItem = static::freshItem((int)$entityId, (int)$userId, $itemToMove);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::moveItem($entityId, $userId, $freshItem, $relatedItemId, $position);
+			},
+		);
+	}
+
+	public static function complete($entityId, $userId, $checkList)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static fn (): Result => parent::complete($entityId, $userId, $checkList),
+		);
+	}
+
+	public static function completeAll(int $entityId, int $userId, CheckList $checkList): Result
+	{
+		return static::mutate(
+			$entityId,
+			static function () use ($entityId, $userId, $checkList): Result {
+				$freshItem = static::freshSubtree($entityId, $userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::updateComposite($entityId, $userId, $freshItem, ['IS_COMPLETE' => 'Y']);
+			},
+		);
+	}
+
+	public static function renew($entityId, $userId, $checkList)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static fn (): Result => parent::renew($entityId, $userId, $checkList),
+		);
+	}
+
+	public static function addMembers($entityId, $userId, $checkList, $members)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $checkList, $members): Result {
+				$freshItem = static::freshItem((int)$entityId, (int)$userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::addMembers($entityId, $userId, $freshItem, $members);
+			},
+		);
+	}
+
+	public static function removeMembers($entityId, $userId, $checkList, $membersIds)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $checkList, $membersIds): Result {
+				$freshItem = static::freshItem((int)$entityId, (int)$userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::removeMembers($entityId, $userId, $freshItem, $membersIds);
+			},
+		);
+	}
+
+	public static function addAttachmentByContent($entityId, $userId, $checkList, $attachmentParameters)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $checkList, $attachmentParameters): Result {
+				$freshItem = static::freshItem((int)$entityId, (int)$userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::addAttachmentByContent($entityId, $userId, $freshItem, $attachmentParameters);
+			},
+		);
+	}
+
+	public static function addAttachmentsFromDisk($entityId, $userId, $checkList, $filesIds)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $checkList, $filesIds): Result {
+				$freshItem = static::freshItem((int)$entityId, (int)$userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::addAttachmentsFromDisk($entityId, $userId, $freshItem, $filesIds);
+			},
+		);
+	}
+
+	public static function removeAttachments($entityId, $userId, $checkList, $attachmentsIds)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $checkList, $attachmentsIds): Result {
+				$freshItem = static::freshItem((int)$entityId, (int)$userId, $checkList);
+
+				return $freshItem === null
+					? static::missingItemResult()
+					: parent::removeAttachments($entityId, $userId, $freshItem, $attachmentsIds);
+			},
+		);
 	}
 
 	/**
@@ -308,6 +605,11 @@ class TaskCheckListFacade extends CheckListFacade
 
 			if ($itemsToLog)
 			{
+				// the whole batch of the merge is here at once, so it needs no operation of its own to wait for
+				$deletionBuffer = static::getItemDeletionBuffer();
+				$deletionBuffer->markDeleted(...array_map('intval', array_column($itemsToLog, 'ID')));
+				$deletionBuffer->flush();
+
 				$checkListLog = new TaskCheckListLog($taskId, $userId);
 				$collectedData = $checkListLog->getActionFields(TaskCheckListLog::ACTION_DELETE, $itemsToLog);
 				$checkListLog->logItemsChanges($collectedData);
@@ -316,6 +618,10 @@ class TaskCheckListFacade extends CheckListFacade
 		else
 		{
 			$checkList = $data['CHECKLIST'];
+
+			// the node by node removal ends here, and only for a node whose row is already gone
+			static::getItemDeletionBuffer()->markDeleted((int)$checkList->getFields()['ID']);
+
 			$checkListLog = new TaskCheckListLog($taskId, $userId, $checkList);
 			$checkListLog->actionRemove($checkList->getFields()['TITLE']);
 
@@ -333,6 +639,113 @@ class TaskCheckListFacade extends CheckListFacade
 	public static function doMergePreActions($taskId, $userId, $data = []): void
 	{
 		static::$collectedData = [];
+
+		// links released earlier belong to another operation and must stay out of the summary of this one
+		static::getTaskLinkService()->takeReleasedItemIds();
+	}
+
+	/**
+	 * Boundary of the node by node removal: the links of everything it has taken away go in one pass.
+	 *
+	 * @return Util\Result
+	 */
+	public static function delete($entityId, $userId, $checkList)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId, $checkList): Result {
+				$freshItem = static::freshSubtree((int)$entityId, (int)$userId, $checkList);
+				if ($freshItem === null)
+				{
+					return static::missingItemResult();
+				}
+
+				$deleteResult = parent::deleteComposite($entityId, $userId, $freshItem);
+				static::getItemDeletionBuffer()->flush();
+
+				return $deleteResult;
+			},
+		);
+	}
+
+	/**
+	 * The same boundary for the removal of every checklist the entity has.
+	 */
+	public static function deleteByEntityId($entityId, $userId)
+	{
+		return static::mutate(
+			(int)$entityId,
+			static function () use ($entityId, $userId): ?Result {
+				$items = static::getByEntityId($entityId);
+				$roots = static::getObjectStructuredRoots($items, $entityId, $userId);
+				foreach ($roots as $root)
+				{
+					$result = parent::deleteComposite($entityId, $userId, $root);
+					if (!$result->isSuccess())
+					{
+						return $result;
+					}
+				}
+
+				static::getItemDeletionBuffer()->flush();
+
+				return null;
+			},
+		);
+	}
+
+	private static function getTaskLinkService(): TaskLinkService
+	{
+		return Container::getInstance()->get(TaskLinkService::class);
+	}
+
+	private static function getItemDeletionBuffer(): ItemDeletionBuffer
+	{
+		return Container::getInstance()->get(ItemDeletionBuffer::class);
+	}
+
+	/**
+	 * One summary message about the links the server released by its own default over the whole operation.
+	 *
+	 * A checklist removed as a whole is left out: there the participants are informed by the existing message
+	 * about the removal of the checklist itself (AC-039g).
+	 */
+	private static function notifyReleasedTaskLinks(int $taskId, int $userId, array $traversedItems): void
+	{
+		$releasedItemIds = static::getTaskLinkService()->takeReleasedItemIds();
+
+		if ($releasedItemIds === [] || static::containsRemovedCheckList($traversedItems))
+		{
+			return;
+		}
+
+		Container::getInstance()->get(LinkChatNotifier::class)->notifyLinksReleased(
+			$taskId,
+			$userId,
+			count($releasedItemIds),
+		);
+	}
+
+	private static function containsRemovedCheckList(array $traversedItems): bool
+	{
+		$keptRootIds = [];
+		foreach ($traversedItems as $item)
+		{
+			if ((int)($item['PARENT_ID'] ?? 0) === 0)
+			{
+				$keptRootIds[] = (int)$item['ID'];
+			}
+		}
+
+		foreach (static::$oldItemsToMerge as $id => $item)
+		{
+			if ((int)($item['PARENT_ID'] ?? 0) === 0 && !in_array((int)$id, $keptRootIds, true))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -360,6 +773,8 @@ class TaskCheckListFacade extends CheckListFacade
 		SearchIndex::setTaskSearchIndex($taskId);
 
 		static::logToAnalyticsFile($data['PARAMETERS']);
+
+		static::notifyReleasedTaskLinks((int)$taskId, (int)$userId, $data['ITEMS'] ?? []);
 	}
 
 	/**

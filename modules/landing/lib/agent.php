@@ -13,6 +13,7 @@ use Bitrix\Landing\Internals\BlockTable;
 use Bitrix\Crm\WebForm;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Web\HttpClient;
+use Bitrix\Main\Web\Json;
 
 /**
  * Service class for agent functions
@@ -687,8 +688,33 @@ class Agent
 	 * @param int $generationId
 	 * @return string
 	 */
-	public static function executeGeneration(int $generationId): string
+	public static function executeGeneration(int $generationId, string $pendingCompanyQuotaError = ''): string
 	{
+		if ($pendingCompanyQuotaError !== '')
+		{
+			$error = self::decodeCompanyQuotaRefusal($pendingCompanyQuotaError);
+			if ($error === null)
+			{
+				return '';
+			}
+
+			$retry = self::createFunctionName('executeGeneration', [$generationId, $pendingCompanyQuotaError]);
+			try
+			{
+				$generation = new Copilot\Generation();
+				if (!$generation->initById($generationId))
+				{
+					return '';
+				}
+
+				return $generation->recoverCompanyQuotaRefusal($error) ? '' : $retry;
+			}
+			catch (\Throwable)
+			{
+				return $retry;
+			}
+		}
+
 		$generation = new Copilot\Generation();
 		if ($generation->initById($generationId))
 		{
@@ -696,5 +722,47 @@ class Agent
 		}
 
 		return '';
+	}
+
+	public static function getPendingCompanyQuotaRefusal(int $generationId): ?array
+	{
+		$prefix = __CLASS__ . '::executeGeneration(' . $generationId . ',';
+		$agents = \CAgent::getList([], ['MODULE_ID' => 'landing', 'NAME' => $prefix . '%']);
+		while ($agent = $agents->fetch())
+		{
+			$name = (string)$agent['NAME'];
+			if (!str_starts_with($name, $prefix . "'") || !str_ends_with($name, "');"))
+			{
+				continue;
+			}
+			$error = self::decodeCompanyQuotaRefusal(substr($name, strlen($prefix) + 1, -3));
+			if ($error !== null)
+			{
+				return $error;
+			}
+		}
+
+		return null;
+	}
+
+	private static function decodeCompanyQuotaRefusal(string $encoded): ?array
+	{
+		try
+		{
+			$decoded = base64_decode($encoded, true);
+			$error = $decoded === false ? null : Json::decode($decoded);
+			if (is_array($error)
+				&& is_string($error['message'] ?? null)
+				&& is_array($error['customData'] ?? null)
+				&& Copilot\Generation\Error::fromArray($error)->isCompanyQuota())
+			{
+				return $error;
+			}
+		}
+		catch (\Throwable)
+		{
+		}
+
+		return null;
 	}
 }

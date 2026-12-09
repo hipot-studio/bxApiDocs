@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Starter;
 
+use Bitrix\Bizproc\Internal\Service\TestRun\ExecutionScope;
 use Bitrix\Bizproc\Public\Service\Document\InspectorService;
+use Bitrix\Bizproc\Public\Service\TestRun\TestRunService;
 use Bitrix\Bizproc\Starter\Constraint\BPDesignerConstraint;
 use Bitrix\Bizproc\Starter\Constraint\ScenarioBPDesignerConstraint;
 use Bitrix\Bizproc\Starter\Dto\ContextDto;
@@ -22,8 +24,19 @@ use Bitrix\Main\ModuleManager;
 
 final class Starter
 {
+	public const AUTOMATIC_SCENARIOS = [
+		Scenario::onDocumentAdd,
+		Scenario::onDocumentUpdate,
+		Scenario::onDocumentInnerAdd,
+		Scenario::onDocumentInnerUpdate,
+		Scenario::onEvent,
+	];
+
 	private ?ProcessStarterStacker $processStarterStacker;
 	private ?AutomationStarter $automationStarter;
+	private ?Scenario $scenario;
+	private ?array $documentId = null;
+	private bool $isSuppressed = false;
 
 	public static function isEnabled(): bool
 	{
@@ -92,6 +105,7 @@ final class Starter
 			])
 			: null;
 		$this->automationStarter = $dto->automation ? new AutomationStarter($dto->automation) : null;
+		$this->scenario = $dto->process?->scenario ?? $dto->automation?->scenario;
 	}
 
 	public function setDocument(DocumentDto $dto): self
@@ -100,6 +114,12 @@ final class Starter
 		if (!$documentId)
 		{
 			return $this;
+		}
+
+		$this->documentId = $documentId;
+		if ($this->isAutomaticScenario())
+		{
+			$this->isSuppressed = (new TestRunService())->isTestRunDocument($documentId);
 		}
 
 		$complexType = null;
@@ -242,6 +262,9 @@ final class Starter
 	 * @param array $parameters
 	 * @param int $eventType
 	 * @param int $userId
+	 * @param string|null $triggerName the node of the trigger to start, every node of the code when null;
+	 *     reaches the process event only, automation has no named nodes
+	 * @param string|null $selectionKey only the process triggers stored with this key are started
 	 *
 	 * @return Starter
 	 */
@@ -251,17 +274,31 @@ final class Starter
 		array $parameters = [],
 		int $eventType = \CBPDocumentEventType::Trigger,
 		int $userId = 0,
+		?string $triggerName = null,
+		?string $selectionKey = null,
 	): self
 	{
 		if (empty($documents))
 		{
-			$this->addProcessEvent($code, $parameters, $eventType, $userId);
+			$this->addProcessEvent(
+				$code,
+				$parameters,
+				$eventType,
+				$userId,
+				triggerName: $triggerName,
+				selectionKey: $selectionKey,
+			);
 
 			return $this;
 		}
 
 		foreach ($documents as $document)
 		{
+			if ($this->isAnotherTestRunDocument($document->complexDocumentId))
+			{
+				continue;
+			}
+
 			$documentType =
 				(new InspectorService())
 					->getValidComplexType($document->complexDocumentId, $document->complexDocumentType)
@@ -273,10 +310,38 @@ final class Starter
 
 			$eventDocument = new Document($document->complexDocumentId, $documentType);
 			$this->addAutomationEvent($code, $parameters, $eventType, $userId, $eventDocument);
-			$this->addProcessEvent($code, $parameters, $eventType, $userId, $eventDocument);
+			$this->addProcessEvent(
+				$code,
+				$parameters,
+				$eventType,
+				$userId,
+				$eventDocument,
+				$triggerName,
+				$selectionKey,
+			);
 		}
 
 		return $this;
+	}
+
+	private function isAnotherTestRunDocument(array $complexDocumentId): bool
+	{
+		if ($this->isSuppressed || !$this->isAutomaticScenario())
+		{
+			return false;
+		}
+
+		if ($this->documentId && \CBPHelper::isEqualDocument($complexDocumentId, $this->documentId))
+		{
+			return false;
+		}
+
+		return (new TestRunService())->isTestRunDocument($complexDocumentId);
+	}
+
+	private function isAutomaticScenario(): bool
+	{
+		return in_array($this->scenario, self::AUTOMATIC_SCENARIOS, true);
 	}
 
 	private function addAutomationEvent(
@@ -311,11 +376,13 @@ final class Starter
 		int $eventType,
 		int $userId,
 		?Document $document = null,
+		?string $triggerName = null,
+		?string $selectionKey = null,
 	): void
 	{
 		if ($this->processStarterStacker)
 		{
-			$event = (new Event($code, $parameters));
+			$event = (new Event($code, $parameters, (string)$triggerName));
 			if ($document)
 			{
 				$event->setDocument($document);
@@ -323,6 +390,7 @@ final class Starter
 
 			$event->setEventType($eventType);
 			$event->setUserId($userId);
+			$event->setSelectionKey($selectionKey);
 
 			$this->processStarterStacker->addEvent($event);
 		}
@@ -332,7 +400,11 @@ final class Starter
 	{
 		$result = new StartResult();
 
-		if (!self::isEnabled())
+		if (
+			!self::isEnabled()
+			|| $this->isSuppressed
+			|| ($this->isAutomaticScenario() && ExecutionScope::suppressesAutomation())
+		)
 		{
 			return $result;
 		}

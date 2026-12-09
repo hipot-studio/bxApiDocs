@@ -3,7 +3,6 @@ namespace Bitrix\BIConnector\Configuration;
 
 use Bitrix\Bitrix24;
 use Bitrix\BIConnector\Configuration\Feature\ChartAnalysisFlag;
-use Bitrix\BIConnector\Configuration\Feature\ChartDataExportFlag;
 use Bitrix\BIConnector\Configuration\Feature\DemoReportsFlag;
 use Bitrix\BIConnector\Configuration\Feature\SourcePermissionsFlag;
 use Bitrix\BIConnector\Configuration\Feature\RowRulesFlag;
@@ -177,17 +176,6 @@ final class Feature
 	public static function isChartAnalysisEnabled(): bool
 	{
 		return Main\Config\Feature::isEnabled(ChartAnalysisFlag::class);
-	}
-
-	/**
-	 * Whether the chart data export is on, see ChartDataExportFlag: the portal passes the employee and the export
-	 * rights to Superset, and the initial export right of the table groups may be granted.
-	 *
-	 * @return bool
-	 */
-	public static function isChartDataExportEnabled(): bool
-	{
-		return Main\Config\Feature::isEnabled(ChartDataExportFlag::class);
 	}
 
 	public static function isBitrixGptBiConstructorEnabled(): bool

@@ -56,25 +56,6 @@ class DebugWorkflow extends \CBPWorkflow
 		Listener::getInstance()->onWorkflowStatusChanged($this->getInstanceId(), $newStatus);
 	}
 
-	public function getDebugEventIds(): array
-	{
-		$ids = [];
-
-		foreach ($this->getEventsMap() as $id => $handlers)
-		{
-			foreach ($handlers as $handler)
-			{
-				if ($handler instanceof \IBPActivityDebugEventListener)
-				{
-					$ids[] = $id;
-					break;
-				}
-			}
-		}
-
-		return $ids;
-	}
-
 	public function addEventHandler($eventName, IBPActivityExternalEventListener $eventHandler)
 	{
 		parent::addEventHandler($eventName, $eventHandler);

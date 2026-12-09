@@ -702,27 +702,45 @@ final class WebhookProcessor
 			if ($event === self::EVENT_SESSION_CLOSED && !$policy['legacy'])
 			{
 				$this->diagnosticStage = 'finalize';
-				return $this->terminalSessionFinalizer->withDocumentTransaction(
+				$terminal = $this->terminalSessionFinalizer->withDocumentTransaction(
 					$key,
 					function () use ($deliveryId, $event, $key, $policy, $payload): Result {
 						$state = $this->documentStateRepository->getByKey($key);
 						$shared = $state && \Bitrix\Disk\Document\Vibeoffice\SharedSessionScope::version($state) === 1;
+						$notModifiedTerminal = ($payload['notmodified'] ?? null) === true
+							&& $policy['identityKnown'] && $policy['retained'] === []
+							&& ($payload['reason'] ?? null) !== 'ds_session_lost';
 						$closed = $this->registry->applyClosed(
 							$key, $policy['terminated'], $policy['retained'],
 							$policy['identityKnown'] ? $policy['editorKey'] : null,
 							$policy['identityKnown'] ? $policy['rev'] : null,
 							$policy['finalSave'],
+							waitForUnboundPlacement: $notModifiedTerminal && !$shared && $state
+								&& array_key_exists('TERMINAL_PROOF', $state)
+								&& (int)$state['SESSION_TYPE'] === DocumentSession::TYPE_EDIT
+								&& (int)$state['VERSION_ID'] === 0,
 						);
 						if (!$closed->isSuccess())
 						{
 							return $closed;
 						}
-						$finalized = $this->terminalSessionFinalizer->finalizeSessions($closed->getData()['sessionIds']);
-						if ($finalized->isSuccess() && ($closed->getData()['placementAccepted'] ?? true)
-							&& !($closed->getData()['addressedOpenReplayPending'] ?? false)
-							&& ($payload['notmodified'] ?? null) === true
-							&& $policy['identityKnown'] && $policy['retained'] === []
-							&& ($payload['reason'] ?? null) !== 'ds_session_lost')
+						$closure = $closed->getData();
+						$finalized = $this->terminalSessionFinalizer->finalizeSessions($closure['sessionIds']);
+						$unboundUnplaced = false;
+						if ($finalized->isSuccess() && ($closure['placementAccepted'] ?? true)
+							&& (($closure['unboundCloseWaiting'] ?? false) || ($closure['unboundClosePending'] ?? false)))
+						{
+							$unboundUnplaced = !$this->documentStateRepository->matchesTerminalPlacement($state, $policy);
+							if ($unboundUnplaced && ($closure['unboundCloseWaiting'] ?? false))
+							{
+								// Keep the closed UUID so a late OPEN cannot reactivate the editor.
+								return (new Result())->setData(['retryTerminalPlacement' => true]);
+							}
+						}
+						// A known placement keeps the ordinary proof path and its retryable debts.
+						if ($finalized->isSuccess() && ($closure['placementAccepted'] ?? true)
+							&& !($closure['addressedOpenReplayPending'] ?? false)
+							&& !(($closure['unboundClosePending'] ?? false) && $unboundUnplaced) && $notModifiedTerminal)
 						{
 							if ($shared)
 							{
@@ -751,6 +769,14 @@ final class WebhookProcessor
 							: $finalized;
 					},
 				);
+				if ($terminal->isSuccess() && ($terminal->getData()['retryTerminalPlacement'] ?? false))
+				{
+					return (new Result())->addError(new Error(
+						'Terminal placement is waiting for an open response.', 'vibeoffice_terminal_proof_busy',
+					));
+				}
+
+				return $terminal;
 			}
 			// An empty placement identifies neither a lost editor generation nor its sessions.
 			// Local timestamps cannot establish that association across retries and clock drift.
@@ -2589,6 +2615,18 @@ final class WebhookProcessor
 		$download = $downloader->download($fileUrl);
 		if (!$download->isSuccess())
 		{
+			try
+			{
+				$this->activeDiagnosticFields = array_replace(
+					$this->activeDiagnosticFields,
+					SavedFileDownloader::failureDiagnostic($download),
+				);
+			}
+			catch (Throwable)
+			{
+				// The download cause only enriches the diagnostic; the refusal stays the same.
+			}
+
 			return $this->observeFailure(
 				(new Result())->addError(new Error(
 					'Could not download the document from the platform.', 'download_failed',

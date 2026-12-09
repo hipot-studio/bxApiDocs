@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Service\Template;
 
+use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\Query\ReferenceTemplateQuery;
+use Bitrix\Bizproc\Internal\Service\Template\NodeMessageResolver;
 use Bitrix\Bizproc\Public\Entity\Template\NodesInstaller;
 use Bitrix\Main\Application;
 use Bitrix\Main\Event;
@@ -104,6 +106,33 @@ class NodesInstallerService
 	}
 
 	/**
+	 * Locates the package directory of a single node by its system code, looking through every
+	 * directory of the section: the one of this module plus the external ones announced by
+	 * bizproc::onGetExternalNodesDirs. That is the same traversal {@see syncSection()} installs from,
+	 * so a package shipped by another module resolves here exactly as it does on install.
+	 *
+	 * @return IO\Directory|null null when neither directory of the section holds such a package
+	 */
+	public function findPackageDir(string $sectionId, string $systemCode): ?IO\Directory
+	{
+		if (preg_match('/[^a-z0-9_\-]/i', $sectionId) || preg_match('/[^a-z0-9_\-]/i', $systemCode))
+		{
+			throw new ArgumentException('Invalid section or system code');
+		}
+
+		foreach ($this->collectSectionDirs($sectionId) as $sectionDir)
+		{
+			$packageDir = $this->findChildDir($sectionDir, $systemCode);
+			if ($packageDir !== null)
+			{
+				return $packageDir;
+			}
+		}
+
+		return null;
+	}
+
+	/**
 	 * @return IO\Directory[]
 	 */
 	private function collectSectionDirs(string $sectionId): array
@@ -166,17 +195,7 @@ class NodesInstallerService
 			return null;
 		}
 
-		$dir = null;
-		foreach ($sectionDir->getChildren() as $child)
-		{
-			if ($child->isDirectory() && $child->getName() === $systemCode)
-			{
-				/** @var IO\DirectoryEntry $child */
-				$dir = $child;
-				break;
-			}
-		}
-
+		$dir = $this->findChildDir($sectionDir, $systemCode);
 		if ($dir === null)
 		{
 			return null;
@@ -457,6 +476,20 @@ PHP;
 		return $connection->lock($name);
 	}
 
+	private function findChildDir(IO\Directory $sectionDir, string $name): ?IO\Directory
+	{
+		foreach ($sectionDir->getChildren() as $child)
+		{
+			if ($child->isDirectory() && $child->getName() === $name)
+			{
+				/** @var IO\Directory $child */
+				return $child;
+			}
+		}
+
+		return null;
+	}
+
 	private function installFromSectionDir(IO\Directory $sectionDir, string $langId): void
 	{
 		foreach ($sectionDir->getChildren() as $child)
@@ -524,13 +557,11 @@ PHP;
 
 		$systemCode = $dir->getName();
 
-		$tpl = WorkflowTemplateTable::query()
+		$query = WorkflowTemplateTable::query()
 			->setSelect(['ID', 'MODIFIED', 'IS_MODIFIED'])
-			->where('SYSTEM_CODE', $systemCode)
-			->where('TYPE',  WorkflowTemplateType::Nodes->value)
 			->setLimit(1)
-			->fetchObject()
 		;
+		$tpl = ReferenceTemplateQuery::applyTo($query, $systemCode)->fetchObject();
 
 		if ($tpl?->getIsModified())
 		{
@@ -666,19 +697,7 @@ PHP;
 			$dir->getPath() . '/' . self::TEMPLATE_LOC_FILE_NAME, $langId
 		);
 
-		array_walk_recursive($template, static function (&$item) use ($messages, $installer) {
-			if (
-				is_string($item)
-				&& str_starts_with($item, '###')
-				&& str_ends_with($item, '###')
-			)
-			{
-				$code = substr($item, 3, -3);
-				$item = $installer->prepareMessage($code, $messages[$code] ?? $code);
-			}
-		});
-
-		return $template;
+		return (new NodeMessageResolver())->resolve($template, $messages, $installer);
 	}
 
 	private function replaceSystemPrompts(IO\DirectoryEntry $dir, array $template, string $langId): array

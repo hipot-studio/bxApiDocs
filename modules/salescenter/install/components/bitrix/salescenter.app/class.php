@@ -16,6 +16,7 @@ use Bitrix\Crm\Service\Container;
 use Bitrix\Currency\CurrencyManager;
 use Bitrix\Main;
 use Bitrix\Main\Application;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Engine\Contract\Controllerable;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -26,6 +27,7 @@ use Bitrix\Sale\Cashbox;
 use Bitrix\Sale\Internals\SiteCurrencyTable;
 use Bitrix\Sale\PaySystem;
 use Bitrix\Sale\PaySystem\ClientType;
+use Bitrix\Sale\PaySystem\SberB2b;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Salescenter\Internal\Service\DiscountFormatter;
 use Bitrix\SalesCenter;
@@ -459,6 +461,7 @@ class CSalesCenterAppComponent extends CBitrixComponent implements Controllerabl
 		}
 
 		$this->arResult['isFrame'] = Application::getInstance()->getContext()->getRequest()->get('IFRAME') === 'Y';
+		$this->arResult['canEditPages'] = SaleManager::getInstance()->isManagerAccess();
 		$this->arResult['isCatalogAvailable'] = (\Bitrix\Main\Config\Option::get('salescenter', 'is_catalog_enabled', 'N') === 'Y');
 		$this->arResult['dialogId'] = $this->arParams['dialogId'];
 		$this->arResult['sessionId'] = $this->arParams['sessionId'];
@@ -1698,7 +1701,73 @@ class CSalesCenterAppComponent extends CBitrixComponent implements Controllerabl
 			];
 		}
 
+		$result['sberB2bPromo'] = $this->getSberB2bPromo();
+
 		return $result;
+	}
+
+	/**
+	 * Promo of the Sber B2B pay system on the pay system connection button.
+	 *
+	 * @return array{isVisible: bool, canConnect: bool, connectLink: string}
+	 */
+	private function getSberB2bPromo(): array
+	{
+		$isFlagEnabled = Feature::isEnabled(SberB2b\FeatureFlag::class);
+		$isHandlerAvailable = $isFlagEnabled && $this->isSberB2bHandlerAvailable();
+		$isConnected = $isHandlerAvailable && $this->isSberB2bConnected();
+
+		$connectLink = $this->getComponentSliderPath('bitrix:salescenter.paysystem');
+		$connectLink->addParams([
+			'lang' => LANGUAGE_ID,
+			'publicSidePanel' => 'Y',
+			'ACTION_FILE' => SberB2b\Connection::ACTION_FILE,
+		]);
+
+		return self::buildSberB2bPromo(
+			$isFlagEnabled,
+			$isHandlerAvailable,
+			$isConnected,
+			(bool)SaleManager::getInstance()->isFullAccess(true),
+			$connectLink->getLocator()
+		);
+	}
+
+	private static function buildSberB2bPromo(
+		bool $isFlagEnabled,
+		bool $isHandlerAvailable,
+		bool $isConnected,
+		bool $canConnect,
+		string $connectLink
+	): array
+	{
+		return [
+			'isVisible' => $isFlagEnabled && $isHandlerAvailable && !$isConnected,
+			'canConnect' => $canConnect,
+			'connectLink' => $connectLink,
+		];
+	}
+
+	private function isSberB2bHandlerAvailable(): bool
+	{
+		// The handler list skips handlers unavailable on the portal by the flag or the region.
+		$handlerList = PaySystem\Manager::getHandlerList();
+
+		return isset($handlerList['SYSTEM'][SberB2b\Connection::ACTION_FILE]);
+	}
+
+	private function isSberB2bConnected(): bool
+	{
+		$paySystem = PaySystem\Manager::getList([
+			'select' => ['ID'],
+			'filter' => [
+				'=ACTION_FILE' => SberB2b\Connection::ACTION_FILE,
+				'=ACTIVE' => 'Y',
+			],
+			'limit' => 1,
+		])->fetch();
+
+		return (bool)$paySystem;
 	}
 
 	/**

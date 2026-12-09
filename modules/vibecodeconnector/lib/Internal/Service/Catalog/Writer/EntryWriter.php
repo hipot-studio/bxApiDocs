@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Vibecodeconnector\Internal\Service\Catalog\Writer;
 
 use Bitrix\Main\Application;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\AvailabilityScheduler;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemAccessType;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemColors;
@@ -18,7 +19,7 @@ use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\FavoriteRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\HiddenRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\LastOpenedRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\PinRepository;
-use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ViewedRepository;
+use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ExternalTokenRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Access\AccessChangeHandler;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatService;
 
@@ -31,13 +32,13 @@ final class EntryWriter
 		private readonly FavoriteRepository $favoriteRepository = new FavoriteRepository(),
 		private readonly AccessRepository $accessRepository = new AccessRepository(),
 		private readonly LastOpenedRepository $lastOpenedRepository = new LastOpenedRepository(),
-		private readonly ViewedRepository $viewedRepository = new ViewedRepository(),
 		private readonly CatalogUserRepository $catalogUserRepository = new CatalogUserRepository(),
 		private readonly IconStorageService $iconStorage = new IconStorageService(),
 		private readonly CatalogItemColors $colors = new CatalogItemColors(),
 		private readonly CatalogItemEmbeddingUnbinder $embeddingUnbinder = new CatalogItemEmbeddingUnbinder(),
 		private readonly AppChatService $appChatService = new AppChatService(),
 		private readonly AccessChangeHandler $accessChangeHandler = new AccessChangeHandler(),
+		private readonly ExternalTokenRepository $externalTokenRepository = new ExternalTokenRepository(),
 	) {}
 
 	/**
@@ -58,6 +59,7 @@ final class EntryWriter
 		?string $externalId = null,
 		?string $pairingIss = null,
 		?int $iconFileId = null,
+		?string $externalApiUrl = null,
 	): CatalogItem {
 		$item = new CatalogItem(
 			title: $title,
@@ -72,6 +74,7 @@ final class EntryWriter
 			editUrl: $editUrl,
 			viewUrl: $viewUrl,
 			pairingIss: $pairingIss,
+			externalApiUrl: $externalApiUrl,
 		);
 		try
 		{
@@ -191,8 +194,8 @@ final class EntryWriter
 				$this->favoriteRepository->deleteAllForCatalogItem($itemId);
 				$this->accessRepository->deleteAllForCatalogItem($itemId);
 				$this->lastOpenedRepository->deleteAllForCatalogItem($itemId);
-				$this->viewedRepository->deleteAllForCatalogItem($itemId);
 				$this->catalogUserRepository->deleteAllForCatalogItem($itemId);
+				$this->externalTokenRepository->deleteAllForCatalogItem($itemId);
 				$this->repository->delete($itemId);
 			}
 			$connection->commitTransaction();
@@ -232,8 +235,13 @@ final class EntryWriter
 		$connection->startTransaction();
 		try
 		{
+			$affectsAvailability = $this->affectsAvailability($item);
 			$this->repository->save($item);
 			$this->repository->bumpAppChatSyncRevision((int)$item->getId());
+			if ($affectsAvailability)
+			{
+				(new AvailabilityScheduler())->scheduleItem((int)$item->getId());
+			}
 			$connection->commitTransaction();
 		}
 		catch (\Throwable $e)
@@ -242,6 +250,27 @@ final class EntryWriter
 
 			throw $e;
 		}
+	}
+
+	/**
+	 * Availability projection depends on the audience of the item, not on its presentation,
+	 * so title, description or icon edits must not schedule a catalog-wide re-projection.
+	 * Audience changes made through the access writer schedule it on their own.
+	 */
+	private function affectsAvailability(CatalogItem $item): bool
+	{
+		$itemId = (int)($item->getId() ?? 0);
+		if ($itemId <= 0)
+		{
+			return true;
+		}
+
+		$stored = $this->repository->getById($itemId);
+
+		return $stored === null
+			|| $stored->getType() !== CatalogItemType::Application
+			|| $stored->getAccessType() !== $item->getAccessType()
+			|| $stored->getOwnerId() !== $item->getOwnerId();
 	}
 
 	private function ensureAppChatBestEffort(CatalogItem $item): void

@@ -44,9 +44,19 @@ class Options
 		'CREATE_OFFSET' => true,
 		'COMPLETION_DELAY' => true,
 		'OFFSET_DAY_TYPE' => true,
+		// legacy deadline value stored inside REPLICATE_PARAMS
+		'DEADLINE_AFTER' => true,
 	];
 
+	/**
+	 * @deprecated Use normalize() instead.
+	 */
 	public static function validate(array $options): array
+	{
+		return static::normalize($options);
+	}
+
+	public static function normalize(array $options): array
 	{
 		foreach ($options as $field => $value)
 		{
@@ -153,8 +163,8 @@ class Options
 
 	public static function isNewAndCurrentOptionsEquals(array $newOptions, array $currentOptions): bool
 	{
-		$newOptions = static::validate($newOptions);
-		$currentOptions = static::validate($currentOptions);
+		$newOptions = static::normalize($newOptions);
+		$currentOptions = static::normalize($currentOptions);
 
 		foreach ($newOptions as $key => $value)
 		{

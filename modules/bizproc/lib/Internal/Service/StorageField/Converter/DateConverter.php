@@ -6,11 +6,15 @@ namespace Bitrix\Bizproc\Internal\Service\StorageField\Converter;
 
 use Bitrix\Bizproc\BaseType\Value;
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Main\ArgumentOutOfRangeException;
 use Bitrix\Main\Type\Date;
+use Bitrix\Main\Type\DateTime;
 
 class DateConverter implements TypeConverterInterface
 {
 	protected const FORMAT = 'Y-m-d';
+	// UTC+14 and UTC-12 are 26 hours apart, and the offset is the user time minus the server time
+	private const MAX_USER_OFFSET = 26 * 3600;
 
 	public static function getType(): string
 	{
@@ -88,31 +92,33 @@ class DateConverter implements TypeConverterInterface
 
 	protected function resolveTimestamp(mixed $value): ?int
 	{
-		if ($value instanceof Value\Date)
+		if ($value instanceof Value\DateTime)
 		{
 			return $value->getTimestamp();
 		}
 
-		if (is_string($value) && preg_match('#(.+)\s\[([0-9\-]+)\]#', $value, $m))
+		if ($value instanceof Value\Date)
 		{
-			$userOffset = (int)$m[2];
-
-			try
-			{
-				$userDateTime = new \Bitrix\Main\Type\DateTime(
-					trim($m[1]),
-					null,
-					new \DateTimeZone(\Bitrix\Main\Type\DateTime::secondsToOffset($userOffset))
-				);
-
-				return $userDateTime->getTimestamp();
-			}
-			catch (\Bitrix\Main\ObjectException)
-			{
-				return null;
-			}
+			return $this->getWallDateTimestamp($value);
 		}
 
+		if (Value\Date::isSerialized($value))
+		{
+			$serialized = $this->normalizeSerialized($value);
+
+			if ($this->hasTimeOfDay($serialized))
+			{
+				return (new Value\DateTime($serialized))->getTimestamp();
+			}
+
+			return $this->getWallDateTimestamp(new Value\Date($serialized));
+		}
+
+		return $this->resolvePlainStringTimestamp($value);
+	}
+
+	protected function resolvePlainStringTimestamp(mixed $value): ?int
+	{
 		if (is_string($value))
 		{
 			$ts = strtotime($value);
@@ -121,5 +127,47 @@ class DateConverter implements TypeConverterInterface
 		}
 
 		return null;
+	}
+
+	/**
+	 * Trims the date part of a serialized value. An offset beyond the widest pair of timezones is not
+	 * a timezone offset and would overflow the timestamp arithmetic of the value objects, so it is rejected.
+	 *
+	 * @throws ArgumentOutOfRangeException
+	 */
+	protected function normalizeSerialized(string $value): string
+	{
+		preg_match(Value\Date::SERIALIZED_PATTERN, $value, $matches);
+		// a cast saturates on overflow, so a huge offset is still rejected here before any arithmetic
+		$offset = (int)$matches[2];
+
+		if ($offset < -self::MAX_USER_OFFSET || $offset > self::MAX_USER_OFFSET)
+		{
+			throw new ArgumentOutOfRangeException('value', -self::MAX_USER_OFFSET, self::MAX_USER_OFFSET);
+		}
+
+		return trim($matches[1]) . ' [' . $offset . ']';
+	}
+
+	/**
+	 * A serialized Value\DateTime names a moment, as the object does. The time of day is told by the
+	 * datetime format, since Main\Type\Date takes a time after the date as tolerated trailing data.
+	 */
+	private function hasTimeOfDay(string $serialized): bool
+	{
+		preg_match(Value\Date::SERIALIZED_PATTERN, $serialized, $matches);
+
+		return date_parse_from_format(DateTime::getFormat(), $matches[1])['hour'] !== false;
+	}
+
+	/**
+	 * The offset of a serialized date is counted from the server, so the date the user sees
+	 * is the server date of the moment shifted by that offset.
+	 */
+	private function getWallDateTimestamp(Value\Date $date): ?int
+	{
+		$timestamp = $date->getTimestamp();
+
+		return $timestamp !== null ? $timestamp + (int)$date->getOffset() : null;
 	}
 }

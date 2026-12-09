@@ -14,6 +14,7 @@ use Bitrix\Tasks\V2\Internal\Repository\TaskStageRepositoryInterface;
 class TaskStageService
 {
 	private readonly SprintService $sprintService;
+
 	public function __construct(
 		private readonly TaskStageRepositoryInterface $taskStageRepository,
 		private readonly GroupRepositoryInterface $groupRepository,
@@ -45,6 +46,11 @@ class TaskStageService
 		{
 			$this->taskStageRepository->deleteById($id);
 		}
+	}
+
+	public function moveBatch(array $ids, int $stageId, ?callable $afterMove = null): void
+	{
+		$this->taskStageRepository->updateBatch($ids, $stageId, $afterMove);
 	}
 
 	public function upsert(int $taskId, int $stageId): int

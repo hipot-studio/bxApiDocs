@@ -24,31 +24,40 @@ class CTasksNotifySchema
 	{
 		return [
 			'tasks' => [
-				'comment' => [
-					'NAME' => Loc::getMessage('TASKS_NS_COMMENT'),
-					'PUSH' => 'Y',
-					'MAIL' => 'N',
-					'XMPP' => 'N',
-					'DISABLED' => [IM_NOTIFY_FEATURE_XMPP],
+				'PRODUCT_SOURCE' => [
+					'ID' => 'tasks',
+					'NAME' => Loc::getMessage('TASKS_NS_PRODUCT_SOURCE_NAME'),
+					'DESCRIPTION' => Loc::getMessage('TASKS_NS_PRODUCT_SOURCE_DESCRIPTION'),
+					'ICON' => ['TYPE' => 'named', 'VALUE' => 'task'],
+					'SORT' => 1200,
 				],
-				'reminder' => [
-					'NAME' => Loc::getMessage('TASKS_NS_REMINDER'),
-					'PUSH' => 'Y',
-				],
-				'manage' => [
-					'NAME' => Loc::getMessage('TASKS_NS_MANAGE_MSGVER_1'),
-					'PUSH' => 'Y',
-				],
-				'task_assigned' => [
-					'NAME' => Loc::getMessage('TASKS_NS_TASK_ASSIGNED_MSGVER_1'),
-					'PUSH' => 'Y',
-				],
-				'task_expired_soon' => [
-					'NAME' => Loc::getMessage('TASKS_NS_TASK_EXPIRED_SOON'),
-					'PUSH' => 'Y',
-					'MAIL' => 'N',
-					'XMPP' => 'N',
-					'DISABLED' => [IM_NOTIFY_FEATURE_XMPP, IM_NOTIFY_FEATURE_MAIL],
+				'NOTIFY' => [
+					'comment' => [
+						'NAME' => Loc::getMessage('TASKS_NS_COMMENT'),
+						'PUSH' => 'Y',
+						'MAIL' => 'N',
+						'XMPP' => 'N',
+						'DISABLED' => [IM_NOTIFY_FEATURE_XMPP],
+					],
+					'reminder' => [
+						'NAME' => Loc::getMessage('TASKS_NS_REMINDER'),
+						'PUSH' => 'Y',
+					],
+					'manage' => [
+						'NAME' => Loc::getMessage('TASKS_NS_MANAGE_MSGVER_1'),
+						'PUSH' => 'Y',
+					],
+					'task_assigned' => [
+						'NAME' => Loc::getMessage('TASKS_NS_TASK_ASSIGNED_MSGVER_1'),
+						'PUSH' => 'Y',
+					],
+					'task_expired_soon' => [
+						'NAME' => Loc::getMessage('TASKS_NS_TASK_EXPIRED_SOON'),
+						'PUSH' => 'Y',
+						'MAIL' => 'N',
+						'XMPP' => 'N',
+						'DISABLED' => [IM_NOTIFY_FEATURE_XMPP, IM_NOTIFY_FEATURE_MAIL],
+					],
 				],
 			],
 		];

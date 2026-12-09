@@ -6,6 +6,8 @@ use Bitrix\Landing\AI\SiteBuilder\Tailwind\TailwindRuntimeInitService;
 use Bitrix\Landing\AI\SiteBuilder\Tailwind\TailwindRuntimeEligibilityService;
 use Bitrix\Landing\AI\SiteBuilder\Tailwind\TailwindRuntimeStateService;
 use Bitrix\Landing;
+use Bitrix\Landing\History\Action\AddBlockAction;
+use Bitrix\Landing\History\Action\RemoveBlockAction;
 use Bitrix\Landing\PublicActionResult;
 use Bitrix\Landing\Rights;
 use Bitrix\Landing\Template;
@@ -311,6 +313,15 @@ class History
 
 	private static function prepareCommandAfterHistory(array $command, string $entityType, int $entityId): array
 	{
+		if (self::isCommandOfPassedBlockStep($command, $entityType, $entityId))
+		{
+			// the step of a block moved to another page was passed: the editor has nothing to apply
+			$command = [
+				'command' => '',
+				'params' => [],
+			];
+		}
+
 		$tailwindRuntime = self::prepareTailwindRuntimeAfterLandingHistory($entityType, $entityId);
 		if ($tailwindRuntime !== [])
 		{
@@ -318,6 +329,19 @@ class History
 		}
 
 		return $command;
+	}
+
+	private static function isCommandOfPassedBlockStep(array $command, string $entityType, int $entityId): bool
+	{
+		return
+			$entityType === Landing\History::ENTITY_TYPE_LANDING
+			&& in_array(
+				$command['command'] ?? '',
+				[AddBlockAction::getJsCommandName(), RemoveBlockAction::getJsCommandName()],
+				true
+			)
+			&& AddBlockAction::isBlockOfAnotherPage((int)($command['params']['block'] ?? 0), $entityId)
+		;
 	}
 
 	private static function prepareTailwindRuntimeAfterLandingHistory(string $entityType, int $entityId): array

@@ -130,7 +130,7 @@ final class AiSiteGenerationHelper
 		$creationJournal = self::extractCreationJournal($generation);
 		$recoverablePartial = self::hasRecoverableDraft($creationJournal);
 
-		return self::buildStatusResponse(
+		$response = self::buildStatusResponse(
 			jobId: $jobId,
 			status: 'failed',
 			message: $recoverablePartial
@@ -141,6 +141,12 @@ final class AiSiteGenerationHelper
 			limitError: self::extractLimitError($generation),
 			failure: $failure,
 		);
+		if ($generation->getCompanyQuotaError() !== null)
+		{
+			$response['companyQuotaError'] = $generation->getCompanyQuotaError();
+		}
+
+		return $response;
 	}
 
 	public static function normalizeLimitError(?array $limitError): array

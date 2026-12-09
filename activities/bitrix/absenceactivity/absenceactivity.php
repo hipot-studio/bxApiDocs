@@ -5,10 +5,11 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Bizproc\FieldType;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 
-class CBPAbsenceActivity extends CBPActivity
+class CBPAbsenceActivity extends CBPActivity implements IBPConfigurableActivity
 {
 	public function __construct($name)
 	{
@@ -299,6 +300,107 @@ class CBPAbsenceActivity extends CBPActivity
 		$arCurrentActivity['Properties'] = $arProperties;
 
 		return true;
+	}
+
+	protected static function getPropertiesMap(array $documentType, array $context = []): array
+	{
+		$siteId = (string)($context['SiteId'] ?? '');
+		$template = is_array($context['Template'] ?? null) ? $context['Template'] : [];
+
+		// getAbsenceTypes() answers with escaped keys and names, and every renderer of the form escapes them again.
+		$typeOptions = [];
+		foreach (self::getAbsenceTypes($siteId) as $key => $name)
+		{
+			$typeOptions[htmlspecialcharsback((string)$key)] = htmlspecialcharsback((string)$name);
+		}
+
+		$absenceType = [
+			'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_TYPE'),
+			'FieldName' => 'absence_type',
+			'Type' => FieldType::SELECT,
+			'Options' => $typeOptions,
+			'Settings' => ['ShowEmptyValue' => true],
+			'AllowSelection' => false,
+			'Getter' => static function ($dialog, $property, $activity) use ($typeOptions) {
+				$properties = $activity['Properties'] ?? [];
+				if (!array_key_exists('AbsenceType', $properties))
+				{
+					return (string)array_key_first($typeOptions);
+				}
+
+				$savedType = $properties['AbsenceType'];
+				if (is_string($savedType) && array_key_exists($savedType, $typeOptions))
+				{
+					return $savedType;
+				}
+
+				return '';
+			},
+		];
+		if ($typeOptions)
+		{
+			$absenceType['Required'] = true;
+			$absenceType['ValidateRequired'] = true;
+		}
+
+		return [
+			'AbsenceUser' => [
+				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_USER'),
+				'FieldName' => 'absence_user',
+				'Type' => FieldType::USER,
+				'Required' => true,
+				'Getter' => static function ($dialog, $property, $activity) use ($template, $documentType) {
+					return CBPHelper::usersArrayToString(
+						$activity['Properties']['AbsenceUser'] ?? [],
+						$template,
+						$documentType,
+					);
+				},
+			],
+			'AbsenceName' => [
+				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_NAME'),
+				'FieldName' => 'absence_name',
+				'Type' => FieldType::STRING,
+				'Required' => true,
+			],
+			'AbsenceDesrc' => [
+				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_DESCRIPTION'),
+				'FieldName' => 'absence_desrc',
+				'Type' => FieldType::TEXT,
+			],
+			'AbsenceFrom' => [
+				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_FROM'),
+				'FieldName' => 'absence_from',
+				'Type' => FieldType::STRING,
+				'Required' => true,
+			],
+			'AbsenceTo' => [
+				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_TO'),
+				'FieldName' => 'absence_to',
+				'Type' => FieldType::STRING,
+				'Required' => true,
+			],
+			'AbsenceType' => $absenceType,
+			'AbsenceState' => [
+				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_STATE'),
+				'FieldName' => 'absence_state',
+				'Type' => FieldType::STRING,
+			],
+			'AbsenceFinishState' => [
+				'Name' => Loc::getMessage('BPAA2_ACTIVITY_MAP_FINISH_STATE'),
+				'FieldName' => 'absence_finish_state',
+				'Type' => FieldType::STRING,
+			],
+			'AbsenceSiteId' => [
+				'Name' => '',
+				'FieldName' => 'absence_site_id',
+				'Type' => FieldType::STRING,
+				'Hidden' => true,
+				'Getter' => static function () use ($siteId) {
+					return $siteId;
+				},
+			],
+		];
 	}
 
 	private static function getAbsenceTypes(mixed $siteId): array

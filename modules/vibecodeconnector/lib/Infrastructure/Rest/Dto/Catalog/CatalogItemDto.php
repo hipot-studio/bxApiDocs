@@ -62,6 +62,11 @@ class CatalogItemDto extends Dto
 	#[Optional]
 	public ?string $externalId;
 
+	#[Title('External API URL')]
+	#[Editable]
+	#[Optional]
+	public ?string $externalApiUrl;
+
 	#[Title('Owner user identifier')]
 	public int $ownerId;
 

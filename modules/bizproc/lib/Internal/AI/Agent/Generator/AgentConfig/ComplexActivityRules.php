@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\AI\Agent\Generator\AgentConfig;
 
+use Bitrix\Bizproc\Activity\Enum\NodeBlockType;
+
 /**
  * The 'Rules' of a complex wrapper as a step writes them out: a map 'port id => rule of that port', a port
  * rule carrying its cards, a card carrying its constructions, and the construction that runs an activity
@@ -33,7 +35,7 @@ final class ComplexActivityRules
 	 */
 	public static function actionExpressions(mixed $rules): \Generator
 	{
-		yield from self::expressions($rules, self::ACTION_CONSTRUCTION);
+		yield from self::expressions($rules, self::isAction(...));
 	}
 
 	/**
@@ -42,7 +44,19 @@ final class ComplexActivityRules
 	 */
 	public static function outputExpressions(mixed $rules): \Generator
 	{
-		yield from self::expressions($rules, self::OUTPUT_CONSTRUCTION);
+		yield from self::expressions($rules, self::isOutput(...));
+	}
+
+	/**
+	 * The activities a person sets up in the window of a wrapper: the actions, and the base settings that run
+	 * an action of their own. Base settings without an action are already properties of the wrapper itself.
+	 *
+	 * @return \Generator<array<string, mixed>> expression of every such construction, in the order the rules
+	 *                                         write them down
+	 */
+	public static function settingExpressions(mixed $rules): \Generator
+	{
+		yield from self::expressions($rules, self::isSetting(...));
 	}
 
 	/**
@@ -126,33 +140,72 @@ final class ComplexActivityRules
 		}
 	}
 
-	/**
-	 * @return \Generator<array<string, mixed>> expression of every construction of the type asked for
-	 */
-	private static function expressions(mixed $rules, string $constructionType): \Generator
+	/** @return \Generator<list<int|string>> relative path of each action expression */
+	public static function actionExpressionPaths(mixed $rules): \Generator
 	{
-		if (!is_array($rules))
+		yield from self::expressionPaths($rules, self::isAction(...));
+	}
+
+	/** @return \Generator<list<int|string>> relative path of each expression of {@see self::settingExpressions()} */
+	public static function settingExpressionPaths(mixed $rules): \Generator
+	{
+		yield from self::expressionPaths($rules, self::isSetting(...));
+	}
+
+	private static function isAction(string $constructionType, array $expression): bool
+	{
+		return $constructionType === self::ACTION_CONSTRUCTION;
+	}
+
+	private static function isOutput(string $constructionType, array $expression): bool
+	{
+		return $constructionType === self::OUTPUT_CONSTRUCTION;
+	}
+
+	private static function isSetting(string $constructionType, array $expression): bool
+	{
+		if ($constructionType === self::ACTION_CONSTRUCTION)
 		{
-			return;
+			return true;
 		}
 
-		foreach ($rules as $portRule)
-		{
-			$cards = is_array($portRule) ? ($portRule['ruleCards'] ?? []) : [];
-			foreach ($cards as $card)
-			{
-				$constructions = is_array($card) ? ($card['constructions'] ?? []) : [];
-				foreach ($constructions as $construction)
-				{
-					if (!is_array($construction) || ($construction['type'] ?? null) !== $constructionType)
-					{
-						continue;
-					}
+		return $constructionType === NodeBlockType::BASE_SETTINGS->value
+			&& !\CBPHelper::isEmptyValue($expression['actionId'] ?? null)
+			&& is_array($expression['activityData'] ?? null);
+	}
 
-					$expression = $construction['expression'] ?? null;
-					if (is_array($expression))
+	/** @param callable(string, array): bool $accepts */
+	private static function expressions(mixed $rules, callable $accepts): \Generator
+	{
+		foreach (self::expressionPaths($rules, $accepts) as $path)
+		{
+			$value = $rules;
+			foreach ($path as $key)
+			{
+				$value = $value[$key];
+			}
+
+			yield $value;
+		}
+	}
+
+	/** @param callable(string, array): bool $accepts */
+	private static function expressionPaths(mixed $rules, callable $accepts): \Generator
+	{
+		foreach (is_array($rules) ? $rules : [] as $portId => $portRule)
+		{
+			$cards = is_array($portRule) ? ($portRule['ruleCards'] ?? null) : null;
+			foreach (is_array($cards) ? $cards : [] as $cardIndex => $card)
+			{
+				$constructions = is_array($card) ? ($card['constructions'] ?? null) : null;
+				foreach (is_array($constructions) ? $constructions : [] as $constructionIndex => $construction)
+				{
+					if (is_array($construction)
+						&& is_string($construction['type'] ?? null)
+						&& is_array($construction['expression'] ?? null)
+						&& $accepts($construction['type'], $construction['expression']))
 					{
-						yield $expression;
+						yield [$portId, 'ruleCards', $cardIndex, 'constructions', $constructionIndex, 'expression'];
 					}
 				}
 			}

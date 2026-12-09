@@ -9,11 +9,16 @@ use Bitrix\StaffTrack\Public\Command\CheckInDto;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Im\V2\Service\Locator;
+use Bitrix\Im\V2\MessageCollection;
+use Bitrix\Im\V2\Message\Delete\DeleteService;
+use Bitrix\Im\V2\Message\Delete\DeletionMode;
 use Bitrix\StaffTrack\Dictionary\Option;
 use Bitrix\StaffTrack\Feature;
 use Bitrix\StaffTrack\Service\OptionService;
 use Bitrix\StaffTrack\Internal\Integration\HumanResources\DepartmentProvider;
 use Bitrix\StaffTrack\Internal\Integration\Im\Blocks\CheckInBlocksMessageSender;
+use Bitrix\StaffTrack\Internal\Integration\Im\Blocks\CheckInMapActionWriter;
+use Bitrix\StaffTrack\Internal\Service\CheckIn\DialogSelectionCodec;
 
 class MessageService
 {
@@ -66,6 +71,16 @@ class MessageService
 		return $result->setData([
 			'messageIds' => $messageIds,
 		]);
+	}
+
+	public static function appendMapAction(CheckInDto $checkInDto): void
+	{
+		if (empty($checkInDto->messageIds) || !Feature::isCheckInV2MessageAvailable())
+		{
+			return;
+		}
+
+		(new CheckInMapActionWriter())->write($checkInDto);
 	}
 
 	public static function createChatWithDepartmentHead(): Result
@@ -212,10 +227,9 @@ class MessageService
 		return (int)$messageId;
 	}
 
-	public static function saveLastSelectedDialogId(int $userId, array $dialogIds): void
+	public static function saveLastSelectedDialogId(int $userId, ?array $dialogIds): void
 	{
-		$dialogId = $dialogIds[0] ?? null;
-		if ($dialogId === null)
+		if ($dialogIds === null)
 		{
 			return;
 		}
@@ -223,7 +237,7 @@ class MessageService
 		OptionService::getInstance()->save(
 			$userId,
 			Option::LAST_SELECTED_DIALOG_ID,
-			$dialogId,
+			(new DialogSelectionCodec())->encode($dialogIds),
 		);
 	}
 
@@ -253,12 +267,17 @@ class MessageService
 
 		if (\Bitrix\Im\Common::isChatId($dialogId))
 		{
-			$dialogName = \Bitrix\Im\Dialog::getTitle($dialogId, $userId);
+			$dialogName = null;
 			$dialogAvatar = '';
-			if ($dialogName !== null)
+			if (\Bitrix\Im\Dialog::hasAccess($dialogId, $userId))
 			{
 				$chatId = (int)\Bitrix\Im\Dialog::getChatId($dialogId, $userId);
-				$dialogAvatar = \Bitrix\Im\V2\Chat::getInstance($chatId)->getAvatar();
+				$chat = \Bitrix\Im\V2\Chat::getInstance($chatId);
+				if ($chat->getId())
+				{
+					$dialogName = $chat->getTitle();
+					$dialogAvatar = $chat->getAvatar();
+				}
 			}
 		}
 		else
@@ -301,9 +320,91 @@ class MessageService
 	}
 
 	/**
+	 * @throws LoaderException
+	 */
+	public static function canSendToDialog(?string $dialogId, int $userId): bool
+	{
+		if (empty($dialogId) || $userId <= 0 || !self::isImModuleLoaded())
+		{
+			return false;
+		}
+
+		$chatId = self::getChatId($dialogId, $userId);
+		if ($chatId <= 0)
+		{
+			return false;
+		}
+
+		$chat = \Bitrix\Im\V2\Chat::getInstance($chatId)->withContextUser($userId);
+		if (empty($chat->getId()))
+		{
+			return false;
+		}
+
+		return $chat->canDo(\Bitrix\Im\V2\Permission\Action::Send);
+	}
+
+	/**
+	 * @param list<string> $dialogIds
+	 * @throws LoaderException
+	 */
+	public static function preloadUserRelations(array $dialogIds, int $userId): void
+	{
+		if ($userId <= 0 || !self::isImModuleLoaded())
+		{
+			return;
+		}
+
+		$chats = [];
+		foreach ($dialogIds as $dialogId)
+		{
+			$chatId = \Bitrix\Im\Common::isChatId($dialogId) ? self::getChatId($dialogId, $userId) : 0;
+			if ($chatId <= 0)
+			{
+				continue;
+			}
+
+			$chat = \Bitrix\Im\V2\Chat::getInstance($chatId);
+			if ($chat->getId())
+			{
+				$chats[] = $chat;
+			}
+		}
+
+		\Bitrix\Im\V2\Chat::fillSelfRelations($chats, $userId);
+	}
+
+	/**
 	 * @return bool
 	 * @throws \Bitrix\Main\LoaderException
 	 */
+	/**
+	 * @param int[] $messageIds
+	 * @throws LoaderException
+	 */
+	public function deleteMessages(array $messageIds): void
+	{
+		if (empty($messageIds) || !self::isImModuleLoaded())
+		{
+			return;
+		}
+
+		$messages = new MessageCollection($messageIds);
+
+		foreach ($messages->getChatIds() as $chatId)
+		{
+			if ((int)$chatId <= 0)
+			{
+				continue;
+			}
+
+			(new DeleteService($messages->filterByChatId((int)$chatId)))
+				->setMode(DeletionMode::Complete)
+				->delete()
+			;
+		}
+	}
+
 	private static function isImModuleLoaded(): bool
 	{
 		return Loader::includeModule('im');

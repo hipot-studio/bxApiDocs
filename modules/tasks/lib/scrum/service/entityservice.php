@@ -25,7 +25,16 @@ class EntityService implements Errorable
 
 	private $errorCollection;
 
-	private static $entitiesById = [];
+	/**
+	 * Rows of the entity table already read in this hit, keyed by id.
+	 *
+	 * A row mirrors the table, so it must be dropped wherever that row is written - added, updated or
+	 * deleted, raw SQL included: a row outliving a write keeps serving the state before it to everyone
+	 * reading through getEntityById().
+	 *
+	 * @var array<int, array>
+	 */
+	private static array $entityRowsById = [];
 
 	private $userId;
 
@@ -131,7 +140,10 @@ class EntityService implements Errorable
 					new ReferenceField(
 						'UG',
 						UserToGroupTable::getEntity(),
-						Join::on('this.GROUP_ID', 'ref.GROUP_ID')->where('ref.USER_ID', $this->userId),
+						Join::on('this.GROUP_ID', 'ref.GROUP_ID')
+							->where('ref.USER_ID', $this->userId)
+							// The relation table keeps bans and pending requests as well.
+							->whereIn('ref.ROLE', UserToGroupTable::getRolesMember()),
 						['join_type' => 'inner']
 					)
 				);
@@ -155,19 +167,24 @@ class EntityService implements Errorable
 	}
 
 	/**
-	 * Returns an object with entity data by entity id.
+	 * Returns an object with entity data by entity id. A row found is read once per hit, a row not
+	 * found is not remembered. The object is built anew on every call, so a caller may change it
+	 * without being seen by the others.
 	 *
 	 * @param int $entityId Entity id.
-	 * @return EntityForm
+	 * @return EntityForm An empty form when there is no such entity.
 	 */
 	public function getEntityById(int $entityId): EntityForm
 	{
-		if (array_key_exists($entityId, self::$entitiesById))
+		if ($entityId <= 0)
 		{
-			return self::$entitiesById[$entityId];
+			return new EntityForm();
 		}
 
-		self::$entitiesById[$entityId] = new EntityForm();
+		if (array_key_exists($entityId, self::$entityRowsById))
+		{
+			return self::buildEntity(self::$entityRowsById[$entityId]);
+		}
 
 		try
 		{
@@ -178,11 +195,9 @@ class EntityService implements Errorable
 			]);
 			if ($entityData = $queryObject->fetch())
 			{
-				$entity = new EntityForm();
+				self::$entityRowsById[$entityId] = $entityData;
 
-				$entity->fillFromDatabase($entityData);
-
-				self::$entitiesById[$entityId] = $entity;
+				return self::buildEntity($entityData);
 			}
 		}
 		catch (\Exception $exception)
@@ -195,7 +210,27 @@ class EntityService implements Errorable
 			);
 		}
 
-		return self::$entitiesById[$entityId];
+		return new EntityForm();
+	}
+
+	/**
+	 * Forgets the row of the entity read in this hit.
+	 *
+	 * Every write of the row has to call this, see the contract of self::$entityRowsById.
+	 *
+	 * @param int $entityId Entity id.
+	 */
+	public static function drop(int $entityId): void
+	{
+		unset(self::$entityRowsById[$entityId]);
+	}
+
+	/**
+	 * Forgets the rows of all the entities read in this hit.
+	 */
+	public static function dropAll(): void
+	{
+		self::$entityRowsById = [];
 	}
 
 	/**
@@ -241,6 +276,8 @@ class EntityService implements Errorable
 
 			if ($result->isSuccess())
 			{
+				self::drop($id);
+
 				return true;
 			}
 			else
@@ -372,6 +409,30 @@ class EntityService implements Errorable
 	public function getErrorByCode($code)
 	{
 		return $this->errorCollection->getErrorByCode($code);
+	}
+
+	/**
+	 * Every object of the row is shared by the forms built from it, so all of them are cloned: a
+	 * caller changing one must not reach the other readers.
+	 *
+	 * @param array $entityData Row of the entity table.
+	 * @return EntityForm
+	 */
+	private static function buildEntity(array $entityData): EntityForm
+	{
+		foreach ($entityData as $fieldName => $value)
+		{
+			if (is_object($value))
+			{
+				$entityData[$fieldName] = clone $value;
+			}
+		}
+
+		$entity = new EntityForm();
+
+		$entity->fillFromDatabase($entityData);
+
+		return $entity;
 	}
 
 	private function setErrors(Result $result, string $code): void

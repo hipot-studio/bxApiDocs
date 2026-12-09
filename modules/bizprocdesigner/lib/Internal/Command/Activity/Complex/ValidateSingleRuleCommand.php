@@ -14,11 +14,13 @@ use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ActionExpres
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\BaseExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\BaseSettingsExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\ConstructionDto;
+use Bitrix\BizprocDesigner\Infrastructure\Dto\Activity\Complex\Rule\LoopExpressionDto;
 use Bitrix\BizprocDesigner\Infrastructure\Enum\ConstructionType;
 use Bitrix\BizprocDesigner\Internal\Command\AbstractCommand;
 use Bitrix\BizprocDesigner\Internal\Config\Feature;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\ActionDocumentValue;
 use Bitrix\BizprocDesigner\Internal\Service\Activity\BaseSettingsPayload;
+use Bitrix\BizprocDesigner\Internal\Service\Activity\LoopActivityData;
 use Bitrix\BizprocDesigner\Internal\Service\Container as DesignerContainer;
 use Bitrix\BizprocDesigner\Internal\Trait\NodeActionResolver;
 use Bitrix\BizprocDesigner\Public\Service\Activity\TriggerUpgradeResolver;
@@ -72,6 +74,11 @@ class ValidateSingleRuleCommand extends AbstractCommand
 		ConstructionType::ACTION,
 	];
 
+	private const LOOP_LIMIT_MIN = 1;
+	private const LOOP_INTERVAL_MIN = 1;
+	/** Units the loop activity counts a duration in; none given, it counts in minutes. */
+	public const LOOP_DURATION_UNITS = ['m', 'h', 'd'];
+
 	private ValidationService $validationService;
 	private readonly Searcher $searcher;
 
@@ -121,7 +128,10 @@ class ValidateSingleRuleCommand extends AbstractCommand
 			$result = $this->validateConstructions($rule->constructions);
 			if (!$result->isSuccess())
 			{
-				return new ValidateSingleRuleCommandResult(isFilled: false);
+				$commandResult = new ValidateSingleRuleCommandResult(isFilled: false);
+				$commandResult->addErrors($result->getErrors());
+
+				return $commandResult;
 			}
 		}
 
@@ -161,6 +171,12 @@ class ValidateSingleRuleCommand extends AbstractCommand
 			}
 		}
 
+		$loopPlacementResult = $this->validateLoopPlacement($constructions);
+		if (!$loopPlacementResult->isSuccess())
+		{
+			return $loopPlacementResult;
+		}
+
 		foreach ($constructions as $construction)
 		{
 			$expression = $construction->expression;
@@ -189,6 +205,17 @@ class ValidateSingleRuleCommand extends AbstractCommand
 				continue;
 			}
 
+			if ($expression instanceof LoopExpressionDto)
+			{
+				$loopResult = $this->validateLoop($construction->id, $expression);
+				if (!$loopResult->isSuccess())
+				{
+					return $loopResult;
+				}
+
+				continue;
+			}
+
 			$result = $this->validateExpression($expression, $construction->constructionType);
 			if (!$result->isSuccess())
 			{
@@ -197,6 +224,218 @@ class ValidateSingleRuleCommand extends AbstractCommand
 		}
 
 		return new Result();
+	}
+
+	/**
+	 * A group holds at most one loop, and the loop repeats what stands below it, so an action has to follow it.
+	 * Loops of different groups are independent and are not counted together.
+	 *
+	 * @param list<ConstructionDto> $constructions Constructions of one group.
+	 */
+	private function validateLoopPlacement(array $constructions): Result
+	{
+		$loopId = null;
+		$hasActionBelowLoop = false;
+
+		foreach ($constructions as $construction)
+		{
+			if ($construction->constructionType === ConstructionType::LOOP)
+			{
+				if ($loopId !== null)
+				{
+					return $this->createLoopError(
+						$construction->id,
+						'ERR-LOOP-SECOND-IN-GROUP',
+						'BIZPROCDESIGNER_COMMAND_VALIDATE_SINGLE_RULE_LOOP_SECOND_IN_GROUP',
+						'Only one loop is allowed per group.',
+					);
+				}
+
+				$loopId = $construction->id;
+			}
+			elseif ($loopId !== null && $construction->constructionType === ConstructionType::ACTION)
+			{
+				$hasActionBelowLoop = true;
+			}
+		}
+
+		if ($loopId !== null && !$hasActionBelowLoop)
+		{
+			return $this->createLoopError(
+				$loopId,
+				'ERR-LOOP-NO-ACTION-BELOW',
+				'BIZPROCDESIGNER_COMMAND_VALIDATE_SINGLE_RULE_LOOP_NO_ACTION_BELOW',
+				'Add an action below the loop.',
+			);
+		}
+
+		return new Result();
+	}
+
+	/**
+	 * The loop checks of every group alone. A rule saved on its own is normalised and not validated whole - an
+	 * unfinished card is kept - while a loop it carries is refused right away, addressed to its construction.
+	 */
+	public function validateLoops(): Result
+	{
+		foreach ($this->portRuleDto->rules as $rule)
+		{
+			$result = $this->validateLoopPlacement($rule->constructions);
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
+
+			foreach ($rule->constructions as $construction)
+			{
+				if ($construction->expression instanceof LoopExpressionDto)
+				{
+					$result = $this->validateLoopSettings($construction->id, $construction->expression);
+					if (!$result->isSuccess())
+					{
+						return $result;
+					}
+				}
+			}
+		}
+
+		return new Result();
+	}
+
+	private function validateLoop(string $constructionId, LoopExpressionDto $expression): Result
+	{
+		$result = $this->validateLoopSettings($constructionId, $expression);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		foreach ($expression->getConditionConstructions() as $condition)
+		{
+			$conditionResult = $this->validateExpression($condition->expression, $condition->constructionType);
+			if (!$conditionResult->isSuccess())
+			{
+				return $conditionResult;
+			}
+		}
+
+		return new Result();
+	}
+
+	private function validateLoopSettings(string $constructionId, LoopExpressionDto $expression): Result
+	{
+		if (!$this->isEmptyLoopValue($expression->limit) && !$this->isValidLoopLimit($expression->limit))
+		{
+			return $this->createLoopError(
+				$constructionId,
+				'ERR-LOOP-LIMIT-INVALID',
+				'BIZPROCDESIGNER_COMMAND_VALIDATE_SINGLE_RULE_LOOP_LIMIT_INVALID',
+				sprintf('Loop limit must be an integer not less than %d.', self::LOOP_LIMIT_MIN),
+				['#MIN#' => self::LOOP_LIMIT_MIN],
+			);
+		}
+
+		$interval = $expression->interval;
+		if (!$this->isValidLoopInterval($interval['value'] ?? null) || !$this->isValidLoopUnit($interval['unit'] ?? null))
+		{
+			return $this->createLoopError(
+				$constructionId,
+				'ERR-LOOP-INTERVAL-INVALID',
+				'BIZPROCDESIGNER_COMMAND_VALIDATE_SINGLE_RULE_LOOP_INTERVAL_INVALID',
+				'Loop interval must be a whole number not less than 1 or an expression.',
+			);
+		}
+
+		if (!$this->isEmptyLoopValue($expression->endAt) && !$this->isValidLoopEndAt($expression->endAt))
+		{
+			return $this->createLoopError(
+				$constructionId,
+				'ERR-LOOP-END-AT-INVALID',
+				'BIZPROCDESIGNER_COMMAND_VALIDATE_SINGLE_RULE_LOOP_END_AT_INVALID',
+				'Loop end date must be a date and time.',
+			);
+		}
+
+		if (
+			$this->isEmptyLoopValue($expression->limit)
+			&& $this->isEmptyLoopValue($expression->endAt)
+			&& $expression->getConditionConstructions() === []
+		)
+		{
+			return $this->createLoopError(
+				$constructionId,
+				'ERR-LOOP-NO-BOUND',
+				'BIZPROCDESIGNER_COMMAND_VALIDATE_SINGLE_RULE_LOOP_NO_BOUND',
+				'Loop needs a limit, an end date or an exit condition.',
+			);
+		}
+
+		return new Result();
+	}
+
+	private function isEmptyLoopValue(int|float|string|null $value): bool
+	{
+		return $value === null || (is_string($value) && trim($value) === '');
+	}
+
+	private function isValidLoopLimit(int|float|string $limit): bool
+	{
+		if (is_string($limit) && preg_match('/^\d+$/', $limit))
+		{
+			$limit = (int)$limit;
+		}
+
+		return is_int($limit) && $limit >= self::LOOP_LIMIT_MIN;
+	}
+
+	/**
+	 * A literal is whole units, as the standard delay counts them. An expression is only known when the process runs,
+	 * so it is left to the loop activity itself.
+	 */
+	private function isValidLoopInterval(?string $value): bool
+	{
+		$value = trim((string)$value);
+		if ($value === '')
+		{
+			return false;
+		}
+
+		if (\CBPActivity::isExpression($value))
+		{
+			return true;
+		}
+
+		return preg_match('/^\d+$/D', $value) === 1 && (int)$value >= self::LOOP_INTERVAL_MIN;
+	}
+
+	private function isValidLoopUnit(?string $unit): bool
+	{
+		return $unit === null || $unit === '' || in_array($unit, self::LOOP_DURATION_UNITS, true);
+	}
+
+	/**
+	 * A literal is parsed the way the loop activity parses it; an expression is only known when the process runs.
+	 */
+	private function isValidLoopEndAt(string $endAt): bool
+	{
+		$endAt = trim($endAt);
+
+		return \CBPActivity::isExpression($endAt) || LoopActivityData::resolveEndAtDate($endAt) !== null;
+	}
+
+	private function createLoopError(
+		string $constructionId,
+		string $code,
+		string $messageCode,
+		string $fallbackMessage,
+		array $replace = [],
+	): Result
+	{
+		return (new Result())->addError(new Error(
+			Loc::getMessage($messageCode, $replace) ?? $fallbackMessage,
+			$code,
+			['constructionId' => $constructionId],
+		));
 	}
 
 	/**
@@ -613,6 +852,7 @@ class ValidateSingleRuleCommand extends AbstractCommand
 			// Blocks a direct payload that sends BASE_SETTINGS on a node where the block
 			// is not declared as available (availableBlocks['base-settings'].available === false).
 			ConstructionType::BASE_SETTINGS => NodeBlockType::BASE_SETTINGS,
+			ConstructionType::LOOP => NodeBlockType::LOOP,
 			default => null,
 		};
 	}

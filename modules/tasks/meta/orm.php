@@ -17582,3 +17582,192 @@ namespace Bitrix\Tasks\Flow\Internal {
 	 */
 	class EO_FlowNotification_Entity extends \Bitrix\Main\ORM\Entity {}
 }
+/* ORMENTITYANNOTATION:Bitrix\Tasks\V2\Internal\Model\CheckListTaskLinkTable:tasks/lib/v2/internal/model/checklisttasklinktable.php */
+namespace Bitrix\Tasks\V2\Internal\Model {
+	/**
+	 * EO_CheckListTaskLink
+	 * @see \Bitrix\Tasks\V2\Internal\Model\CheckListTaskLinkTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
+	 * @method \int getItemId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink setItemId(\int|\Bitrix\Main\DB\SqlExpression $itemId)
+	 * @method bool hasItemId()
+	 * @method bool isItemIdFilled()
+	 * @method bool isItemIdChanged()
+	 * @method \int remindActualItemId()
+	 * @method \int requireItemId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink resetItemId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink unsetItemId()
+	 * @method \int fillItemId()
+	 * @method \int getTaskId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink setTaskId(\int|\Bitrix\Main\DB\SqlExpression $taskId)
+	 * @method bool hasTaskId()
+	 * @method bool isTaskIdFilled()
+	 * @method bool isTaskIdChanged()
+	 * @method \int remindActualTaskId()
+	 * @method \int requireTaskId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink resetTaskId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink unsetTaskId()
+	 * @method \int fillTaskId()
+	 * @method \int getSourceTaskId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink setSourceTaskId(\int|\Bitrix\Main\DB\SqlExpression $sourceTaskId)
+	 * @method bool hasSourceTaskId()
+	 * @method bool isSourceTaskIdFilled()
+	 * @method bool isSourceTaskIdChanged()
+	 * @method \int remindActualSourceTaskId()
+	 * @method \int requireSourceTaskId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink resetSourceTaskId()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink unsetSourceTaskId()
+	 * @method \int fillSourceTaskId()
+	 * @method \int getCreatedBy()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink setCreatedBy(\int|\Bitrix\Main\DB\SqlExpression $createdBy)
+	 * @method bool hasCreatedBy()
+	 * @method bool isCreatedByFilled()
+	 * @method bool isCreatedByChanged()
+	 * @method \int remindActualCreatedBy()
+	 * @method \int requireCreatedBy()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink resetCreatedBy()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink unsetCreatedBy()
+	 * @method \int fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime getCreatedAt()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink setCreatedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $createdAt)
+	 * @method bool hasCreatedAt()
+	 * @method bool isCreatedAtFilled()
+	 * @method bool isCreatedAtChanged()
+	 * @method \Bitrix\Main\Type\DateTime remindActualCreatedAt()
+	 * @method \Bitrix\Main\Type\DateTime requireCreatedAt()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink resetCreatedAt()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink unsetCreatedAt()
+	 * @method \Bitrix\Main\Type\DateTime fillCreatedAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink set($fieldName, $value)
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink reset($fieldName)
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink wakeUp($data)
+	 */
+	class EO_CheckListTaskLink extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\Tasks\V2\Internal\Model\CheckListTaskLinkTable */
+		static public $dataClass = '\Bitrix\Tasks\V2\Internal\Model\CheckListTaskLinkTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\Tasks\V2\Internal\Model {
+	/**
+	 * EO_CheckListTaskLink_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getIdList()
+	 * @method \int[] getItemIdList()
+	 * @method \int[] fillItemId()
+	 * @method \int[] getTaskIdList()
+	 * @method \int[] fillTaskId()
+	 * @method \int[] getSourceTaskIdList()
+	 * @method \int[] fillSourceTaskId()
+	 * @method \int[] getCreatedByList()
+	 * @method \int[] fillCreatedBy()
+	 * @method \Bitrix\Main\Type\DateTime[] getCreatedAtList()
+	 * @method \Bitrix\Main\Type\DateTime[] fillCreatedAt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink $object)
+	 * @method bool has(\Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink getByPrimary($primary)
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink[] getAll()
+	 * @method bool remove(\Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection merge(?\Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink|null find(callable $callback)
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection filter(callable $callback)
+	 */
+	class EO_CheckListTaskLink_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\Tasks\V2\Internal\Model\CheckListTaskLinkTable */
+		static public $dataClass = '\Bitrix\Tasks\V2\Internal\Model\CheckListTaskLinkTable';
+	}
+}
+namespace Bitrix\Tasks\V2\Internal\Model {
+	/**
+	 * @method static EO_CheckListTaskLink_Query query()
+	 * @method static EO_CheckListTaskLink_Result getByPrimary($primary, array $parameters = [])
+	 * @method static EO_CheckListTaskLink_Result getById($id)
+	 * @method static EO_CheckListTaskLink_Result getList(array $parameters = [])
+	 * @method static EO_CheckListTaskLink_Entity getEntity()
+	 * @method static \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink createObject($setDefaultValues = true)
+	 * @method static \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection createCollection()
+	 * @method static \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink wakeUpObject($row)
+	 * @method static \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection wakeUpCollection($rows)
+	 */
+	class CheckListTaskLinkTable extends \Bitrix\Main\ORM\Data\DataManager {}
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_CheckListTaskLink_Result exec()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink fetchObject()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection fetchCollection()
+	 */
+	class EO_CheckListTaskLink_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink fetchObject()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection fetchCollection()
+	 */
+	class EO_CheckListTaskLink_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink createObject($setDefaultValues = true)
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection createCollection()
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink wakeUpObject($row)
+	 * @method \Bitrix\Tasks\V2\Internal\Model\EO_CheckListTaskLink_Collection wakeUpCollection($rows)
+	 */
+	class EO_CheckListTaskLink_Entity extends \Bitrix\Main\ORM\Entity {}
+}

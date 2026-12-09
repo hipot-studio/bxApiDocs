@@ -2,8 +2,10 @@
 
 namespace Bitrix\UI\FileUploader;
 
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Config\Ini;
 use Bitrix\Main\Result;
+use Bitrix\UI\Config\Feature\UploaderMultiChunkFlag;
 
 class Configuration implements \JsonSerializable
 {
@@ -96,8 +98,22 @@ class Configuration implements \JsonSerializable
 		}
 
 		$settings = static::getGlobalSettings();
+		if (isset($settings['parallelChunkUpload']))
+		{
+			return (bool)$settings['parallelChunkUpload'];
+		}
 
-		return isset($settings['parallelChunkUpload']) && (bool)$settings['parallelChunkUpload'];
+		return static::isMultiChunkFeatureEnabled();
+	}
+
+	private static function isMultiChunkFeatureEnabled(): bool
+	{
+		// The Feature API may be absent in older main versions
+		return
+			class_exists(Feature::class)
+			&& class_exists(UploaderMultiChunkFlag::class)
+			&& Feature::isEnabled(UploaderMultiChunkFlag::class)
+		;
 	}
 
 	public static function getMaxParallelChunks(): int
@@ -116,8 +132,12 @@ class Configuration implements \JsonSerializable
 		}
 
 		$settings = static::getGlobalSettings();
+		if (isset($settings['presignedChunkUpload']))
+		{
+			return (bool)$settings['presignedChunkUpload'];
+		}
 
-		return isset($settings['presignedChunkUpload']) && (bool)$settings['presignedChunkUpload'];
+		return static::isMultiChunkFeatureEnabled();
 	}
 
 	public static function getPresignedThreshold(): ?int

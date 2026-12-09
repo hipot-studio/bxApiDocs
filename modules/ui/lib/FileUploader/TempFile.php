@@ -4,6 +4,7 @@ namespace Bitrix\UI\FileUploader;
 
 use Bitrix\Main\Loader;
 use Bitrix\Main\IO;
+use Bitrix\Main\ORM\Data\UpdateResult;
 use Bitrix\Main\Result;
 
 final class TempFile extends EO_TempFile
@@ -397,7 +398,15 @@ final class TempFile extends EO_TempFile
 
 		$this->setFileId($fileId);
 		$this->setUploaded(true);
-		$this->save();
+		$saveResult = $this->save();
+		if ($saveResult instanceof UpdateResult && $saveResult->getAffectedRowsCount() === 0)
+		{
+			// The row was deleted concurrently: do not leave the new b_file orphaned.
+			$this->purgeContent(true);
+
+			return $result->addError(new UploaderError(UploaderError::SAVE_FILE_FAILED));
+		}
+
 		$this->fillFile();
 
 		$this->removeActualTempFile();
@@ -573,11 +582,34 @@ final class TempFile extends EO_TempFile
 
 	public function deleteContent($deleteBFile = true): void
 	{
-		$this->removeActualTempFile();
+		$this->purgeContent((bool)$deleteBFile);
+	}
+
+	/**
+	 * Removes the temp content and, optionally, the linked b_file for a row that is being deleted.
+	 * Does not persist anything: the row itself is about to disappear.
+	 *
+	 * @internal
+	 */
+	public function purgeContent(bool $deleteBFile): void
+	{
+		if (!$this->getDeleted())
+		{
+			$this->deletePhysicalContent();
+		}
+
 		if ($deleteBFile)
 		{
 			\CFile::delete($this->getFileId());
 		}
+	}
+
+	/**
+	 * @internal
+	 */
+	public function useBucket(\CCloudStorageBucket $bucket): void
+	{
+		$this->bucket = $bucket;
 	}
 
 	private function removeActualTempFile(): bool
@@ -587,20 +619,7 @@ final class TempFile extends EO_TempFile
 			return true;
 		}
 
-		$success = false;
-		if ($this->isCloud())
-		{
-			$bucket = $this->getBucket();
-			if ($bucket)
-			{
-				$success = $bucket->deleteFile($this->getPath());
-			}
-		}
-		else
-		{
-			$success = IO\File::deleteFile($this->getAbsolutePath());
-		}
-
+		$success = $this->deletePhysicalContent();
 		if ($success)
 		{
 			$this->setDeleted(true);
@@ -608,6 +627,18 @@ final class TempFile extends EO_TempFile
 		}
 
 		return $success;
+	}
+
+	private function deletePhysicalContent(): bool
+	{
+		if ($this->isCloud())
+		{
+			$bucket = $this->getBucket();
+
+			return $bucket && $bucket->deleteFile($this->getPath());
+		}
+
+		return IO\File::deleteFile($this->getAbsolutePath());
 	}
 
 	private function getAbsoluteCloudPath(): ?string

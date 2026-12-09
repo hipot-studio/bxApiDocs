@@ -73,7 +73,7 @@ class WorkflowFacesView implements \JsonSerializable
 			if ($step)
 			{
 				$stepData = $step->getData();
-				$stepData['avatarsData'] = $this->getStepAvatars($step->getAvatars());
+				$stepData['avatarsData'] = $this->getStepAvatars($step->getAvatars(), $step->getAutoDecisions());
 
 				if ($step->getDuration() <= 0)
 				{
@@ -136,12 +136,21 @@ class WorkflowFacesView implements \JsonSerializable
 		}
 	}
 
-	private function getStepAvatars(array $userIds): array
+	/**
+	 * @param array<int, 'yes'|'no'> $autoDecisions
+	 */
+	private function getStepAvatars(array $userIds, array $autoDecisions = []): array
 	{
 		$result = [];
 		foreach ($userIds as $userId)
 		{
-			$result[] = $this->getUserById((int)$userId);
+			$avatar = $this->getUserById((int)$userId);
+			if ($avatar && isset($autoDecisions[(int)$userId]))
+			{
+				$avatar['autoDecision'] = $autoDecisions[(int)$userId];
+			}
+
+			$result[] = $avatar;
 		}
 
 		return $result;

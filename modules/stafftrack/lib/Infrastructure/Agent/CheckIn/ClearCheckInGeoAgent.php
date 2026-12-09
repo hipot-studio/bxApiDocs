@@ -3,7 +3,7 @@
 namespace Bitrix\StaffTrack\Infrastructure\Agent\CheckIn;
 
 use Bitrix\StaffTrack\Feature;
-use Bitrix\StaffTrack\Integration\Im\MessageService;
+use Bitrix\StaffTrack\Internal\Integration\Im\MessageService;
 use Bitrix\StaffTrack\Internal\Repository\CheckInByDayRepository;
 use Bitrix\StaffTrack\Internal\Repository\CheckInRepository;
 use Bitrix\StaffTrack\Service\CheckIn\CheckInGeoCleanupService;
@@ -58,7 +58,7 @@ class ClearCheckInGeoAgent
 			$service = new CheckInGeoCleanupService(
 				new CheckInRepository(),
 				new CheckInByDayRepository(),
-				new MessageService(0),
+				new MessageService(),
 			);
 
 			$hasMore = $service->run(self::EXECUTION_TIME_LIMIT);

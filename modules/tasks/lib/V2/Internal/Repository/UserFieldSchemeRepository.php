@@ -13,6 +13,7 @@ class UserFieldSchemeRepository implements UserFieldSchemeRepositoryInterface
 {
 	public function __construct(
 		private readonly UserFieldSchemeMapper $userFieldSchemeMapper,
+		private readonly UserFieldSchemeOptionRepositoryInterface $userFieldSchemeOptionRepository,
 	)
 	{
 
@@ -21,7 +22,7 @@ class UserFieldSchemeRepository implements UserFieldSchemeRepositoryInterface
 	public function getCollection(int $userId, string $entityCode): UserFieldSchemeCollection
 	{
 		$scheme = $this->getControllerClass($entityCode)::getScheme($entityCode, $userId);
-		$scheme = $this->sortByUserOption($scheme, $userId, $entityCode);
+		$scheme = $this->applyUserOption($scheme, $userId, $entityCode);
 
 		return $this->userFieldSchemeMapper->mapToCollection($scheme);
 	}
@@ -40,21 +41,22 @@ class UserFieldSchemeRepository implements UserFieldSchemeRepositoryInterface
 		return new $className();
 	}
 
-	private function sortByUserOption(array $scheme, int $userId, string $entityCode): array
+	private function applyUserOption(array $scheme, int $userId, string $entityCode): array
 	{
 		$optionName = $entityCode === 'TASKS_TASK'
 			? 'tasks_component_ufp_state'
 			: 'tc_' . mb_strtolower($entityCode) . '_ufp_st';
-		$state = Type::unSerializeArray(User::getOption($optionName, $userId));
-
-		if ($state === [])
-		{
-			$state = Type::unSerializeArray(User::getOption($optionName, User::getAdminId()));
-		}
+		$state = $this->getUserOptionState($optionName, $userId);
 
 		if ($state === [])
 		{
 			return $scheme;
+		}
+
+		foreach ($scheme as $code => $field)
+		{
+			$scheme[$code]['TASKS_HIDDEN'] = $field['MANDATORY'] !== 'Y'
+				&& ($state[$field['ID']]['D'] ?? true) === false;
 		}
 
 		uasort($scheme, static function (array $left, array $right) use ($state): int {
@@ -65,5 +67,21 @@ class UserFieldSchemeRepository implements UserFieldSchemeRepositoryInterface
 		});
 
 		return $scheme;
+	}
+
+	private function getUserOptionState(string $optionName, int $userId): array
+	{
+		$state = Type::unSerializeArray(
+			$this->userFieldSchemeOptionRepository->get($optionName, $userId),
+		);
+
+		if ($state === [])
+		{
+			$state = Type::unSerializeArray(
+				$this->userFieldSchemeOptionRepository->get($optionName, User::getAdminId()),
+			);
+		}
+
+		return $state;
 	}
 }

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Bitrix\Vibecodeconnector\Internal\Repository\Catalog;
 
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
-use Bitrix\Main\Type\DateTime;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemAccessType;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 
@@ -32,11 +31,12 @@ final class CatalogItemFilter
 	private ?string $pairingIss = null;
 	private ?string $pairingIssOrUnbound = null;
 	private ?string $externalId = null;
+	private ?array $appIds = null;
+	private bool $appsOnCloudSlot = false;
+	private bool $withExternalApi = false;
 	private ?array $appChatIds = null;
 	private ?bool $hiddenState = null;
 	private ?bool $favoriteState = null;
-	private ?bool $notViewedByUser = null;
-	private ?DateTime $viewSession = null;
 	private ?ConditionTree $where = null;
 	private bool $needsAppChatTeardown = false;
 
@@ -173,34 +173,6 @@ final class CatalogItemFilter
 		return $this->favoriteState;
 	}
 
-	public function notViewedByUser(?bool $notViewedByUser): self
-	{
-		$this->notViewedByUser = $notViewedByUser;
-
-		return $this;
-	}
-
-	public function getNotViewedByUser(): ?bool
-	{
-		return $this->notViewedByUser;
-	}
-
-	/**
-	 * Keeps items marked as viewed since the given moment inside the "not viewed"
-	 * predicate, so a listing that marks what it serves stays stable while paging.
-	 */
-	public function viewSession(?DateTime $viewSession): self
-	{
-		$this->viewSession = $viewSession;
-
-		return $this;
-	}
-
-	public function getViewSession(): ?DateTime
-	{
-		return $this->viewSession;
-	}
-
 	public function where(?ConditionTree $where): self
 	{
 		$this->where = $where;
@@ -290,6 +262,36 @@ final class CatalogItemFilter
 	public function getExternalId(): ?string
 	{
 		return $this->externalId;
+	}
+
+	public function appsOnly(?array $ids, bool $cloudSlot = false): self
+	{
+		$this->appIds = $ids === null ? null : array_values(array_unique(array_map('intval', $ids)));
+		$this->appsOnCloudSlot = $cloudSlot;
+
+		return $this;
+	}
+
+	public function getAppsOnCloudSlot(): bool
+	{
+		return $this->appsOnCloudSlot;
+	}
+
+	public function getAppIds(): ?array
+	{
+		return $this->appIds;
+	}
+
+	public function withExternalApi(bool $required = true): self
+	{
+		$this->withExternalApi = $required;
+
+		return $this;
+	}
+
+	public function getWithExternalApi(): bool
+	{
+		return $this->withExternalApi;
 	}
 
 	public function appChatIds(?array $chatIds): self

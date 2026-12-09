@@ -6,6 +6,7 @@ use Bitrix\Crm\Requisite\EntityLink;
 use Bitrix\Crm\Settings\CompanySettings;
 use Bitrix\Landing\Manager;
 use Bitrix\Landing\Sanitizer;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Text\Encoding;
 use Bitrix\SalesCenter\Integration\CrmManager;
@@ -14,6 +15,7 @@ class Crm
 {
 	protected const CACHE_TAG = 'landing_crm_contacts';
 	protected const OPTION_DATA_CODE = 'shop_master_data';
+	private const SITE_OPTION_PREFIX = 'shop_master_data_';
 
 	protected const ID_KEY = 'ID';
 	protected const COMPANY_KEY = 'COMPANY';
@@ -68,13 +70,7 @@ class Crm
 	 */
 	public static function setContacts(int $siteId, array $data): void
 	{
-		$shopStoredData = unserialize(Manager::getOption(self::OPTION_DATA_CODE, ''), ['allowed_classes' => false]);
-		$shopStoredData = is_array($shopStoredData) ? $shopStoredData : [];
-		if (isset($shopStoredData[$siteId]))
-		{
-			unset($shopStoredData[$siteId]);
-		}
-		$shopStoredData[$siteId] = [];
+		$siteContacts = [];
 
 		$contacts = self::getContactsRaw();
 		if (!$contacts)
@@ -93,11 +89,49 @@ class Crm
 			}
 			if ($data[$key] !== ($contacts[$key] ?? ''))
 			{
-				$shopStoredData[$siteId][$key] = $data[$key];
+				$siteContacts[$key] = $data[$key];
 			}
 		}
 
-		Manager::setOption(self::OPTION_DATA_CODE, serialize($shopStoredData));
+		self::saveSiteContacts($siteId, $siteContacts);
+	}
+
+	public static function setSiteCompanyTitle(int $siteId, string $title): void
+	{
+		$siteContacts = self::getSiteContacts($siteId);
+		$siteContacts[self::COMPANY_KEY] = $title;
+		self::saveSiteContacts($siteId, $siteContacts);
+	}
+
+	public static function deleteSiteContacts(int $siteId): void
+	{
+		$optionName = self::SITE_OPTION_PREFIX . $siteId;
+		if (Manager::getOption($optionName, null) !== null)
+		{
+			Option::delete('landing', ['name' => $optionName]);
+		}
+		self::clearContactsCache();
+	}
+
+	private static function getSiteContacts(int $siteId): array
+	{
+		$value = Manager::getOption(self::SITE_OPTION_PREFIX . $siteId, '');
+		if ($value !== '')
+		{
+			$contacts = unserialize($value, ['allowed_classes' => false]);
+
+			return is_array($contacts) ? $contacts : [];
+		}
+
+		$legacyContacts = unserialize(Manager::getOption(self::OPTION_DATA_CODE, ''), ['allowed_classes' => false]);
+		$contacts = $legacyContacts[$siteId] ?? [];
+
+		return is_array($contacts) ? $contacts : [];
+	}
+
+	private static function saveSiteContacts(int $siteId, array $contacts): void
+	{
+		Manager::setOption(self::SITE_OPTION_PREFIX . $siteId, serialize($contacts));
 		self::clearContactsCache();
 	}
 
@@ -182,14 +216,7 @@ class Crm
 			$contacts = self::DEFAULT_CONTACTS;
 		}
 
-		$shopData = unserialize(Manager::getOption(self::OPTION_DATA_CODE, ''), ['allowed_classes' => false]);
-		if (isset($shopData[$siteId]))
-		{
-			$contacts = array_merge(
-				$contacts,
-				$shopData[$siteId]
-			);
-		}
+		$contacts = array_merge($contacts, self::getSiteContacts($siteId));
 
 		foreach ($contacts as &$value)
 		{

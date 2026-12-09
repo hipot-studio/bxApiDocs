@@ -2,8 +2,7 @@
 
 namespace Bitrix\Bizproc\Workflow\Type\Entity;
 
-use Bitrix\Bizproc\BaseType\Value;
-use Bitrix\Main;
+use Bitrix\Bizproc\BaseType\Value\UnserializeAllowedClasses;
 
 trait PropertyValueSerializationTrait
 {
@@ -17,23 +16,26 @@ trait PropertyValueSerializationTrait
 	public static function getPropertyValueFetchModifiers(): array
 	{
 		return [
-			static fn($value) => $value === null
-				? null
-				: unserialize(
-					(string)$value,
-					[
-						'allowed_classes' => [
-							Value\Date::class,
-							Value\DateTime::class,
-							Value\Time::class,
-							Main\Type\Date::class,
-							Main\Type\DateTime::class,
-							\DateTime::class,
-							\DateTimeZone::class,
-						],
-					],
-				)
-			,
+			static fn($value) => $value === null ? null : self::unserializePropertyValue((string)$value),
 		];
+	}
+
+	private static function unserializePropertyValue(string $value): mixed
+	{
+		try
+		{
+			$result = unserialize($value, ['allowed_classes' => UnserializeAllowedClasses::DATE_VALUES]);
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+
+		if ($result === false && $value !== serialize(false))
+		{
+			return null;
+		}
+
+		return $result;
 	}
 }

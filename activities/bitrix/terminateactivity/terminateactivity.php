@@ -5,6 +5,8 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Bizproc\Public\Entity\WorkflowRun\WorkflowStopCause;
+
 class CBPTerminateActivity extends CBPActivity implements IBPConfigurableActivity
 {
 	private const TERMINATE_CURRENT = 'current';
@@ -25,47 +27,60 @@ class CBPTerminateActivity extends CBPActivity implements IBPConfigurableActivit
 	public function Execute()
 	{
 		$killWorkflow = ($this->KillWorkflow === 'Y');
+		$cause = $this->getStopCause();
 
 		if ($killWorkflow)
 		{
-			$this->killWorkflows();
+			$this->killWorkflows($cause);
 		}
 		else
 		{
-			$this->terminateWorkflows();
+			$this->terminateWorkflows($cause);
 		}
 
 		return CBPActivityExecutionStatus::Closed;
 	}
 
 	/**
+	 * The stop of every run this node stops, its own and the others, names this run as the initiator. The title of
+	 * the state goes with the cause in both modes: a kill passes no title of its own down to the runtime.
+	 */
+	private function getStopCause(): WorkflowStopCause
+	{
+		return WorkflowStopCause::terminateNode(
+			(string)$this->getWorkflowInstanceId(),
+			(string)$this->StateTitle,
+		);
+	}
+
+	/**
 	 * @throws Exception
 	 */
-	private function killWorkflows()
+	private function killWorkflows(WorkflowStopCause $cause)
 	{
 		$terminateType = $this->TerminateType;
 
 		switch ($terminateType)
 		{
 			case self::TERMINATE_ALL_EXCEPT_CURRENT_BY_DOC_AND_TMP:
-				$workflowsIds = self::getWFIdsByDocumentAndTemplate(
+				$workflowsIds = $this->getWFIdsByDocumentAndTemplate(
 					$this->GetDocumentId(),
 					$this->GetWorkflowTemplateId()
 				);
-				$this->killWorkflowsByIdsExceptCurrent($workflowsIds);
+				$this->killWorkflowsByIdsExceptCurrent($workflowsIds, $cause);
 				break;
 
 			case self::TERMINATE_ALL_BY_DOC_AND_TMP:
-				$workflowsIds = self::getWFIdsByDocumentAndTemplate(
+				$workflowsIds = $this->getWFIdsByDocumentAndTemplate(
 					$this->GetDocumentId(),
 					$this->GetWorkflowTemplateId()
 				);
-				$this->killWorkflowsByIdsExceptCurrent($workflowsIds);
-				$this->killCurrentWFAndThrowException();
+				$this->killWorkflowsByIdsExceptCurrent($workflowsIds, $cause);
+				$this->killCurrentWFAndThrowException($cause);
 				break;
 
 			default:
-				$this->killCurrentWFAndThrowException();
+				$this->killCurrentWFAndThrowException($cause);
 				break;
 		}
 	}
@@ -73,7 +88,7 @@ class CBPTerminateActivity extends CBPActivity implements IBPConfigurableActivit
 	/**
 	 * @throws Exception
 	 */
-	private function terminateWorkflows()
+	private function terminateWorkflows(WorkflowStopCause $cause)
 	{
 		$terminateType = $this->TerminateType;
 		$stateTitle = (string)$this->StateTitle;
@@ -81,24 +96,24 @@ class CBPTerminateActivity extends CBPActivity implements IBPConfigurableActivit
 		switch ($terminateType)
 		{
 			case self::TERMINATE_ALL_EXCEPT_CURRENT_BY_DOC_AND_TMP:
-				$workflowsIds = self::getWFIdsByDocumentAndTemplate(
+				$workflowsIds = $this->getWFIdsByDocumentAndTemplate(
 					$this->GetDocumentId(),
 					$this->GetWorkflowTemplateId()
 				);
-				$this->terminateWorkflowsByIdsExceptCurrent($workflowsIds, $stateTitle);
+				$this->terminateWorkflowsByIdsExceptCurrent($workflowsIds, $stateTitle, $cause);
 				break;
 
 			case self::TERMINATE_ALL_BY_DOC_AND_TMP:
-				$workflowsIds = self::getWFIdsByDocumentAndTemplate(
+				$workflowsIds = $this->getWFIdsByDocumentAndTemplate(
 					$this->GetDocumentId(),
 					$this->GetWorkflowTemplateId()
 				);
-				$this->terminateWorkflowsByIdsExceptCurrent($workflowsIds, $stateTitle);
-				$this->terminateCurrentWFAndThrowException($stateTitle);
+				$this->terminateWorkflowsByIdsExceptCurrent($workflowsIds, $stateTitle, $cause);
+				$this->terminateCurrentWFAndThrowException($stateTitle, $cause);
 				break;
 
 			default:
-				$this->terminateCurrentWFAndThrowException($stateTitle);
+				$this->terminateCurrentWFAndThrowException($stateTitle, $cause);
 				break;
 		}
 	}
@@ -106,18 +121,18 @@ class CBPTerminateActivity extends CBPActivity implements IBPConfigurableActivit
 	/**
 	 * @throws Exception
 	 */
-	private function killCurrentWFAndThrowException()
+	private function killCurrentWFAndThrowException(WorkflowStopCause $cause)
 	{
-		self::killWorkflow($this->GetWorkflowInstanceId());
+		$this->killWorkflow($this->GetWorkflowInstanceId(), $cause);
 		self::closedException();
 	}
 
 	/**
 	 * @throws Exception
 	 */
-	private function terminateCurrentWFAndThrowException($stateTitle)
+	private function terminateCurrentWFAndThrowException($stateTitle, WorkflowStopCause $cause)
 	{
-		self::terminateWorkflow($this->GetWorkflowInstanceId(), $stateTitle);
+		$this->terminateWorkflow($this->GetWorkflowInstanceId(), $stateTitle, $cause);
 		self::closedException();
 	}
 
@@ -129,21 +144,21 @@ class CBPTerminateActivity extends CBPActivity implements IBPConfigurableActivit
 		throw new Exception('TerminateActivity');
 	}
 
-	private function killWorkflowsByIdsExceptCurrent(array $workflowsId)
+	private function killWorkflowsByIdsExceptCurrent(array $workflowsId, WorkflowStopCause $cause)
 	{
 		$workflowsId = $this->deleteCurrentIdFromWFIds($workflowsId);
 		foreach ($workflowsId as $id)
 		{
-			self::killWorkflow($id);
+			$this->killWorkflow($id, $cause);
 		}
 	}
 
-	private function terminateWorkflowsByIdsExceptCurrent($workflowsIds, $stateTitle)
+	private function terminateWorkflowsByIdsExceptCurrent($workflowsIds, $stateTitle, WorkflowStopCause $cause)
 	{
 		$workflowsIds = $this->deleteCurrentIdFromWFIds($workflowsIds);
 		foreach ($workflowsIds as $id)
 		{
-			self::terminateWorkflow($id, $stateTitle);
+			$this->terminateWorkflow($id, $stateTitle, $cause);
 		}
 	}
 
@@ -158,22 +173,23 @@ class CBPTerminateActivity extends CBPActivity implements IBPConfigurableActivit
 		return $workflowsId;
 	}
 
-	private static function killWorkflow($id)
+	protected function killWorkflow($id, WorkflowStopCause $cause)
 	{
-		CBPDocument::killWorkflow($id);
+		CBPDocument::killWorkflow($id, true, null, $cause);
 	}
 
-	private static function terminateWorkflow($workflowId, $stateTitle)
+	protected function terminateWorkflow($workflowId, $stateTitle, WorkflowStopCause $cause)
 	{
 		CBPDocument::TerminateWorkflow(
 			$workflowId,
 			null,
 			$arErrorsTmp,
-			$stateTitle
+			$stateTitle,
+			$cause,
 		);
 	}
 
-	private static function getWFIdsByDocumentAndTemplate($documentId, $workflowTemplateId): array
+	protected function getWFIdsByDocumentAndTemplate($documentId, $workflowTemplateId): array
 	{
 		$documentId = \CBPHelper::ParseDocumentId($documentId);
 		$result = \Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable::getList([

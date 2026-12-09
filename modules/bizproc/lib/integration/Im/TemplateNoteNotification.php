@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Integration\Im;
 
+use Bitrix\Bizproc\Public\Service\Analytics\EditorLink;
+use Bitrix\Bizproc\Public\Service\Analytics\EntryPoint;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
-use Bitrix\Main\Web\Uri;
 
 /**
  * The personal notification of being mentioned in a note of a template scheme. What is discussed stays
@@ -30,7 +31,6 @@ class TemplateNoteNotification
 
 	private const NOTIFY_MODULE = 'bizproc';
 	private const TAG_PREFIX = 'BIZPROC|TEMPLATE_NOTE|';
-	private const EDITOR_PATH = '/bizprocdesigner/editor/';
 
 	public function isAvailable(): bool
 	{
@@ -92,9 +92,6 @@ class TemplateNoteNotification
 
 	private static function noteUrl(int $templateId, int $noteId): string
 	{
-		$uri = new Uri(self::EDITOR_PATH);
-		$uri->addParams(['ID' => $templateId, 'noteId' => $noteId]);
-
-		return $uri->getUri();
+		return EditorLink::url(EntryPoint::Note, ['ID' => $templateId, 'noteId' => $noteId]);
 	}
 }

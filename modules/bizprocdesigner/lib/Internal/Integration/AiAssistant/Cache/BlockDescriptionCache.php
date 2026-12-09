@@ -7,6 +7,8 @@ use Bitrix\BizprocDesigner\Internal\Entity\DocumentDescription;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Enum\RequestSource;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Result\BlockSettingsResult;
 use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\BlockDescriptionService;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\ComplexBlockDetailFactory;
+use Bitrix\BizprocDesigner\Internal\Integration\AiAssistant\Service\SubActionDescriber;
 
 class BlockDescriptionCache
 {
@@ -26,9 +28,22 @@ class BlockDescriptionCache
 	private readonly array $baselineBlockTypes;
 
 	/**
+	 * The describer of complex-node sub-actions of the run this cache serves: the settings schema of a sub-action
+	 * is described for the codes the rules name, each pair of a code and a document type once while the cache
+	 * lives. Held here rather than by a validator because the cache is what the probe pass and the main pass of
+	 * one run share.
+	 */
+	private readonly SubActionDescriber $subActionDescriber;
+
+	/**
+	 * @param BlockDescriptionService|null $blockDescriptionService taken as it is when given, its mode of the
+	 *        complex-node detail is the caller's; otherwise a service in the validation mode: the readers of this
+	 *        cache never read the schemas of sub-actions, which are described by {@see self::$subActionDescriber}.
 	 * @param array<string, true> $baselineBlockTypes block types of the published bound template, keyed lowercase -
 	 *        what the EXCLUDED bypass of the reverse path is judged against. One cache instance serves one
 	 *        validation run, so the set is fixed for its whole lifetime and needs no place in the cache key.
+	 * @param SubActionDescriber|null $subActionDescriber taken as it is when given; otherwise a describer of its
+	 *        own, living exactly as long as the cache.
 	 */
 	public function __construct(
 		?BlockDescriptionService $blockDescriptionService = null,
@@ -36,11 +51,20 @@ class BlockDescriptionCache
 		// the Marta catalog, where storage stays hidden.
 		RequestSource $source = RequestSource::Marta,
 		array $baselineBlockTypes = [],
+		?SubActionDescriber $subActionDescriber = null,
 	)
 	{
-		$this->blockDescriptionService = $blockDescriptionService ?? new BlockDescriptionService();
+		$this->blockDescriptionService = $blockDescriptionService ?? new BlockDescriptionService(
+			complexDetailFactory: ComplexBlockDetailFactory::forValidation(),
+		);
 		$this->source = $source;
 		$this->baselineBlockTypes = $baselineBlockTypes;
+		$this->subActionDescriber = $subActionDescriber ?? new SubActionDescriber();
+	}
+
+	public function getSubActionDescriber(): SubActionDescriber
+	{
+		return $this->subActionDescriber;
 	}
 
 	/**

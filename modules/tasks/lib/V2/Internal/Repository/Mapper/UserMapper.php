@@ -37,6 +37,7 @@ class UserMapper
 
 			$result[] = new Entity\User(
 				id: $userId,
+				isDeleted: false,
 				name: $this->nameService->format($user),
 				type: $this->getUserType($user),
 				image: $personalPhoto ? $this->photoService->resize($personalPhoto) : null,
@@ -81,6 +82,7 @@ class UserMapper
 
 		return new Entity\User(
 			id: $userObject->getId(),
+			isDeleted: false,
 			name: $userObject->getName(),
 			type: $this->getUserType($userObject->getId()),
 			gender: Entity\User\Gender::tryFrom($userObject->getPersonalGender()) ?? Entity\User\Gender::Male,

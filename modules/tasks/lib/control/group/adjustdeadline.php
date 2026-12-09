@@ -2,19 +2,24 @@
 
 namespace Bitrix\Tasks\Control\Group;
 
-use Bitrix\Tasks\Control\Task;
 use Bitrix\Tasks\Internals\Registry\TaskRegistry;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Tasks\Util\Result;
 
 class AdjustDeadline
 {
+	public function __construct(
+		private readonly TaskControlFactory $taskControlFactory = new TaskControlFactory(),
+	)
+	{
+	}
+
 	public function runBatch(int $userId, array $taskIds, array $adjust): array
 	{
 		$result = [];
 		$registry = TaskRegistry::getInstance();
 		$registry->load($taskIds, true);
-		$control = (new Task($userId))->useConsistency();
+		$control = $this->taskControlFactory->create($userId)->useConsistency();
 
 		$termAdjust = $adjust['num'].' '.$adjust['type'];
 

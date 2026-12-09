@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Service\AiAgentGrid;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
+use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\AiAgentRepository;
+use Bitrix\Bizproc\Internal\Repository\WorkflowTemplate\Query\LaunchedCopyQuery;
 use Bitrix\Bizproc\Public\Provider\WorkflowTemplate\AiAgentProvider;
+use Bitrix\Bizproc\Public\Service\TemplateAccessService;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
 
 use Bitrix\Main\DI\ServiceLocator;
@@ -17,15 +20,21 @@ class TemplateDeleteService
 	private readonly AiAgentProvider $aiAgentProvider;
 	private ChatbotDeleteService $chatbotDeleteService;
 	private AgentChatbotsExtractor $chatbotsExtractor;
+	private readonly AiAgentRepository $aiAgentRepository;
+	private readonly TemplateAccessService $templateAccessService;
 
 	public function __construct(
 		?ChatbotDeleteService $chatbotDeleteService = null,
 		?AgentChatbotsExtractor $chatbotsExtractor = null,
+		?AiAgentRepository $aiAgentRepository = null,
+		?TemplateAccessService $templateAccessService = null,
 	)
 	{
 		$this->aiAgentProvider = ServiceLocator::getInstance()->get(AiAgentProvider::class);
 		$this->chatbotDeleteService = $chatbotDeleteService ?? ServiceLocator::getInstance()->get(ChatbotDeleteService::class);
 		$this->chatbotsExtractor = $chatbotsExtractor ?? ServiceLocator::getInstance()->get(AgentChatbotsExtractor::class);
+		$this->aiAgentRepository = $aiAgentRepository ?? new AiAgentRepository();
+		$this->templateAccessService = $templateAccessService ?? new TemplateAccessService();
 	}
 
 	/**
@@ -84,6 +93,33 @@ class TemplateDeleteService
 		return $this->deleteTemplatesInternal($templateIds, $initiator, $deleteChatbots);
 	}
 
+	public function deleteTemplatesByDeleteRight(
+		array $templateIds,
+		CBPWorkflowTemplateUser $initiator,
+		bool $deleteChatbots = false,
+	): Result
+	{
+		$templateIds = array_values(array_unique(array_filter(
+			array_map('intval', $templateIds),
+			static fn(int $templateId): bool => $templateId > 0,
+		)));
+
+		$allowedIds = $initiator->isAdmin()
+			? $templateIds
+			: array_keys(array_filter($this->templateAccessService->canDeleteBatch(
+				$templateIds,
+				(int)$initiator->getId(),
+			)))
+		;
+
+		if (!$allowedIds)
+		{
+			return (new Result())->addError(ErrorMessage::NO_AVAILABLE_AI_AGENTS_TO_DELETE->getError());
+		}
+
+		return $this->deleteTemplatesInternal($allowedIds, $initiator, $deleteChatbots, ignoreOwner: true);
+	}
+
 	public function rollbackFailedTemplateCopy(
 		int $templateId,
 		CBPWorkflowTemplateUser $initiator,
@@ -104,6 +140,30 @@ class TemplateDeleteService
 	): Result
 	{
 		return $this->deleteTemplatesInternal($templateIds, $initiator, ignoreOwner: true);
+	}
+
+	/**
+	 * Deletes a copy of an AI agent whose launch was never confirmed, together with its processes and the
+	 * chatbots its launch created. The server decides on it alone - on an explicit exit of the wizard or in the
+	 * cleanup - so neither the owner nor $USER is asked. The kind of the template is checked instead: only a
+	 * copy of an AI agent ({@see LaunchedCopyQuery::applyAiAgentCopy()}) may go, whatever marker a template of
+	 * another kind carries.
+	 *
+	 * A bot is found by the code the template names, and a code proves nothing: the owner of the copy may name
+	 * the bot of another agent in an action that has not run yet. So only a bot registered after the copy was
+	 * made goes - its id is above the floor remembered then ({@see AiAgentRepository::markLaunchBotFloor()});
+	 * without the floor no bot goes at all.
+	 */
+	public function deleteAbandonedLaunch(int $templateId): Result
+	{
+		if (!LaunchedCopyQuery::isAiAgentCopy($templateId))
+		{
+			return (new Result())->addError(ErrorMessage::NO_AVAILABLE_AI_AGENTS_TO_DELETE->getError());
+		}
+
+		$botFloor = $this->aiAgentRepository->findLaunchBotFloor($templateId);
+
+		return $this->deleteAgents([$templateId], deleteChatbots: $botFloor !== null, botIdFloor: $botFloor);
 	}
 
 	/**
@@ -134,6 +194,20 @@ class TemplateDeleteService
 			return $result;
 		}
 
+		return $this->deleteAgents($agentIds, $deleteChatbots);
+	}
+
+	/**
+	 * Stops the processes of the agents, then deletes the agents one by one; the chatbots of an agent are read
+	 * before it goes and deleted after the loop. A failed stop keeps every agent in place.
+	 *
+	 * @param list<int> $agentIds already checked by the caller
+	 * @param int|null $botIdFloor only the bots with a greater id go; null keeps no bot of the agents back
+	 */
+	private function deleteAgents(array $agentIds, bool $deleteChatbots, ?int $botIdFloor = null): Result
+	{
+		$result = new Result();
+
 		$killWorkflowErrors = $this->killWorkflow($agentIds);
 		if (!empty($killWorkflowErrors))
 		{
@@ -152,7 +226,7 @@ class TemplateDeleteService
 			foreach ($agentIds as $agentId)
 			{
 				$agentBotIds = $deleteChatbots
-					? $this->chatbotsExtractor->getCreatedBotIds([$agentId])
+					? self::keepBotsAbove($this->chatbotsExtractor->getCreatedBotIds([$agentId]), $botIdFloor)
 					: null;
 
 				\CBPWorkflowTemplateLoader::delete($agentId);
@@ -180,6 +254,28 @@ class TemplateDeleteService
 		}
 
 		return $result;
+	}
+
+	/**
+	 * @param array{bizproc: list<int>, openlines: list<int>} $botIds
+	 * @return array{bizproc: list<int>, openlines: list<int>}
+	 */
+	private static function keepBotsAbove(array $botIds, ?int $floor): array
+	{
+		if ($floor === null)
+		{
+			return $botIds;
+		}
+
+		$above = static fn(array $ids): array => array_values(array_filter(
+			$ids,
+			static fn($id): bool => (int)$id > $floor,
+		));
+
+		return [
+			AgentChatbotsExtractor::KIND_BIZPROC => $above($botIds[AgentChatbotsExtractor::KIND_BIZPROC] ?? []),
+			AgentChatbotsExtractor::KIND_OPENLINES => $above($botIds[AgentChatbotsExtractor::KIND_OPENLINES] ?? []),
+		];
 	}
 
 	/**

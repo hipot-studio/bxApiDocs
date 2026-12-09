@@ -7,6 +7,7 @@ namespace Bitrix\Tasks\Scrum\Service;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\TransactionException;
+use Bitrix\Tasks\Kanban\StageMutationLock;
 use Throwable;
 
 final class PlacementTransaction
@@ -16,29 +17,34 @@ final class PlacementTransaction
 	public static function run(callable $operation): bool
 	{
 		$connection = Application::getConnection();
-		$connection->startTransaction();
 
-		try
-		{
-			$success = $operation();
-		}
-		catch (Throwable $throwable)
-		{
-			self::rollback($connection);
+		return StageMutationLock::runInTransaction(
+			$connection,
+			static function () use ($connection, $operation): bool {
+				$connection->startTransaction();
 
-			throw $throwable;
-		}
+				try
+				{
+					$success = $operation();
+					if (!$success)
+					{
+						self::rollback($connection);
 
-		if (!$success)
-		{
-			self::rollback($connection);
+						return false;
+					}
 
-			return false;
-		}
+					StageMutationLock::commitTransaction($connection);
 
-		$connection->commitTransaction();
+					return true;
+				}
+				catch (Throwable $throwable)
+				{
+					self::rollback($connection);
 
-		return true;
+					throw $throwable;
+				}
+			},
+		);
 	}
 
 	private static function rollback(Connection $connection): void

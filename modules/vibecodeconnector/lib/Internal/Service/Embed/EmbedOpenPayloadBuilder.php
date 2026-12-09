@@ -8,6 +8,7 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Security\Random;
 use Bitrix\Vibecodeconnector\Internal\Dto\Embed\SignedFormPayload;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\MainPortalFieldsProvider;
+use Bitrix\Vibecodeconnector\Internal\Integration\Main\PortalUserProvider;
 use Bitrix\Vibecodeconnector\Internal\Integration\Socialservices\NetworkService;
 use Bitrix\Vibecodeconnector\Internal\Service\Endpoint\BaseEndpointProvider;
 use Bitrix\Vibecodeconnector\Internal\Service\Endpoint\CloudEndpointProvider;
@@ -22,10 +23,11 @@ final class EmbedOpenPayloadBuilder
 		private readonly MainPortalFieldsProvider $portalFieldsProvider = new MainPortalFieldsProvider(),
 		private readonly NetworkService $networkService = new NetworkService(),
 		private readonly UserAttributesResolver $userAttributes = new UserAttributesResolver(),
+		private readonly PortalUserProvider $portalUserProvider = new PortalUserProvider(),
 	) {
 	}
 
-	public function build(EmbedView $view, int $userId): SignedFormPayload
+	public function build(EmbedView $view, int $userId, ?string $initialPrompt = null): SignedFormPayload
 	{
 		$fields = [
 			'BX_TYPE' => $this->portalFieldsProvider->getPortalType(),
@@ -36,9 +38,18 @@ final class EmbedOpenPayloadBuilder
 			'USER_ROLE' => $this->resolveRole($userId),
 			'VIEW' => $view->value,
 			'LOCALE' => $this->portalFieldsProvider->getLocale(),
-			'TS' => (string)time(),
-			'NONCE' => Random::getString(32, true),
 		];
+		$email = $this->portalUserProvider->getEmail($userId);
+		if ($email !== null && !str_contains($email, '|'))
+		{
+			$fields['BX_USER_EMAIL'] = $email;
+		}
+		if ($initialPrompt !== null && trim($initialPrompt) !== '')
+		{
+			$fields['INITIAL_PROMPT'] = $initialPrompt;
+		}
+		$fields['TS'] = (string)time();
+		$fields['NONCE'] = Random::getString(32, true);
 		$fields['BX_HASH'] = $this->portalFieldsProvider->sign($fields);
 
 		return new SignedFormPayload(

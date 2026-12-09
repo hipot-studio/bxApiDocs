@@ -7,6 +7,7 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Mobile\Config\Feature;
+use Bitrix\Mobile\Config\FeatureFlag;
 use Bitrix\Mobile\Context;
 use Bitrix\Mobile\Tab\Tabable;
 use Bitrix\Mobile\Tab\Utils;
@@ -16,6 +17,7 @@ use Bitrix\StaffTrack\Public\Provider\CheckInSettingsProvider;
 use Bitrix\StaffTrackMobile\Internal\WorkReport\WorkReportCounter;
 use Bitrix\StaffTrackMobile\Public\Features\CheckInFeature;
 use Bitrix\StaffTrackMobile\Public\Features\OfficesTabFlag;
+use Bitrix\TimemanMobile\Public\Features\WorkReportsFeature;
 use Bitrix\Main\Config\Option;
 
 class CheckInTab implements Tabable
@@ -24,7 +26,6 @@ class CheckInTab implements Tabable
 	private ?array $tabItems = null;
 	private ?array $timemanDependentTabs = null;
 	private ?bool $isTimemanAvailable = null;
-	private ?bool $isNewCheckInGeneration = null;
 	private ?bool $isGeoFeaturesAvailableByRegion = null;
 	private ?CheckInSettingsProvider $settingsProvider = null;
 	private ?WorkReportCounter $workReportCounter = null;
@@ -154,7 +155,6 @@ class CheckInTab implements Tabable
 		$this->tabItems = null;
 		$this->timemanDependentTabs = null;
 		$this->isTimemanAvailable = null;
-		$this->isNewCheckInGeneration = null;
 		$this->isGeoFeaturesAvailableByRegion = null;
 		$this->settingsProvider = null;
 		$this->workReportCounter = null;
@@ -163,6 +163,19 @@ class CheckInTab implements Tabable
 	public function getIconId(): string
 	{
 		return 'location';
+	}
+
+	public function getSectionComponent(): ?array
+	{
+		if (
+			!$this->isAvailable()
+			|| !in_array('shifts', array_column($this->getTabItems(), 'id'), true)
+		)
+		{
+			return null;
+		}
+
+		return $this->getTabsComponent();
 	}
 
 	private function getDataInternal(): array
@@ -184,9 +197,7 @@ class CheckInTab implements Tabable
 			? []
 			: array_column($this->getTimemanDependentTabs(), 'id');
 
-		$componentCode = $this->isNewCheckInGeneration()
-			? 'stafftrack.check-in-v3.tabs'
-			: 'stafftrack.check-in-v2.tabs';
+		$componentCode = 'stafftrack.check-in-v3.tabs';
 
 		return [
 			'name' => 'JSStackComponent',
@@ -299,7 +310,6 @@ class CheckInTab implements Tabable
 	{
 		if (
 			!$this->isOfficesTabFlagEnabled()
-			|| !$this->isNewCheckInGeneration()
 			|| !$this->isGeoFeaturesAvailableByRegion()
 		)
 		{
@@ -309,6 +319,7 @@ class CheckInTab implements Tabable
 		return [
 			'id' => 'offices',
 			'title' => Loc::getMessage('STAFFTRACKMOBILE_TAB_NAVIGATION_TAB_OFFICES'),
+			'spotlightId' => 'stafftrack-aha-offices-tab',
 			'disableScroll' => true,
 			'widget' => [
 				'name' => 'layout',
@@ -325,13 +336,6 @@ class CheckInTab implements Tabable
 		return CoreFeature::isEnabled(OfficesTabFlag::class);
 	}
 
-	protected function isNewCheckInGeneration(): bool
-	{
-		return $this->isNewCheckInGeneration ??= StaffTrackFeature::isCheckInRolloutEnabled(
-			(int)$this->context->userId
-		);
-	}
-
 	protected function isGeoFeaturesAvailableByRegion(): bool
 	{
 		return $this->isGeoFeaturesAvailableByRegion ??= StaffTrackFeature::isGeoFeaturesAvailableByRegion();
@@ -339,7 +343,7 @@ class CheckInTab implements Tabable
 
 	private function getWorkReportsTab(bool $hasPendingDraftReport = false): array
 	{
-		if (Option::get('timemanmobile', 'work_reports_enabled', 'N') !== 'Y')
+		if (!$this->isWorkReportsOptionEnabled())
 		{
 			return [];
 		}
@@ -357,6 +361,30 @@ class CheckInTab implements Tabable
 				],
 			],
 		];
+	}
+
+	/**
+	 * The option of the work reports as timemanmobile reads it; the check-in is the gate of the section in
+	 * isAvailable(). A timemanmobile that does not tell the option, or none at all, leaves it read as before.
+	 */
+	private function isWorkReportsOptionEnabled(): bool
+	{
+		$flag = $this->getWorkReportsFlag();
+		if ($flag !== null && is_callable([$flag, 'isOptionEnabled']))
+		{
+			return $flag->isOptionEnabled();
+		}
+
+		return Option::get('timemanmobile', 'work_reports_enabled', 'N') === 'Y';
+	}
+
+	protected function getWorkReportsFlag(): ?FeatureFlag
+	{
+		return
+			Loader::includeModule('timemanmobile') && class_exists(WorkReportsFeature::class)
+				? new WorkReportsFeature()
+				: null
+		;
 	}
 
 	private function getWorkDaysTab(): array

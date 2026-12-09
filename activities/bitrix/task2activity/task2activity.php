@@ -6,9 +6,13 @@ if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED !== true)
 }
 
 use Bitrix\Tasks\Integration\BizProc\NodeFilter\TargetDocumentResolverTrait;
+use Bitrix\Bizproc\Activity\Dto\ContentBlock;
+use Bitrix\Bizproc\Activity\Dto\ContentBlockContext;
+use Bitrix\Bizproc\Activity\Dto\ContentBlockItem;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Integration\AiAssistant\ActivityAiPropertyConverter;
+use Bitrix\Bizproc\Public\Activity\Interface\ActivityContentBlockProviderInterface;
 use Bitrix\Bizproc\Result\ResultDto;
 
 use Bitrix\Crm\Activity\Provider\Tasks\Task;
@@ -16,13 +20,14 @@ use Bitrix\Crm\Integration\Analytics\Dictionary;
 
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
-use Bitrix\Main\Engine\UrlManager;
+use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Text\Emoji;
-use Bitrix\Main\Web\Uri;
 
 use Bitrix\Tasks;
+use Bitrix\Tasks\Access\Model\UserModel;
+use Bitrix\Tasks\Flow\Access\FlowModel;
 use Bitrix\Tasks\Flow\Provider\FlowProvider;
 use Bitrix\Tasks\Flow\Provider\Query\ExpandedFlowQuery;
 use Bitrix\Tasks\V2\Internal\Entity\Analytics;
@@ -33,7 +38,8 @@ use Bitrix\Tasks\V2\Internal\Entity\Analytics\AnalyticsData;
 class CBPTask2Activity extends CBPActivity implements
 	IBPEventActivity,
 	IBPActivityExternalEventListener,
-	IBPEventDrivenActivity
+	IBPEventDrivenActivity,
+	ActivityContentBlockProviderInterface
 {
 	use TargetDocumentResolverTrait;
 
@@ -59,7 +65,25 @@ class CBPTask2Activity extends CBPActivity implements
 	public const CHECK_LIST_TITLE_KIND = 'title';
 	public const CHECK_LIST_ITEM_KIND = 'item';
 
-	private const SECURE_FILE_URL_SCHEMES = ['http', 'https', 'ftp', 'ftps'];
+	/**
+	 * Titles longer than this get no content block: a signature longer than the row of the card is nothing
+	 * to display anyway, and the limit settles the question of preg_match() on an abnormal subject along
+	 * with it - a failing match returns false, which the substitution check would read as "nothing found".
+	 */
+	private const MAX_TITLE_LENGTH = 1024;
+
+	/**
+	 * The readable notation of the automation designer, matched anywhere in the title the way the server
+	 * reads it back ({@see \Bitrix\Bizproc\Automation\Helper::unConvertExpressions()}): a field named by
+	 * its caption, or a reference behind `~`. The patterns of the activity cover this notation only when
+	 * it is the whole title, while the editor resolves it inside a text as well.
+	 *
+	 * `[^=]` leaves `{{=` to the calculation pattern checked next to this one.
+	 */
+	private const AUTOMATION_INLINE_PATTERN = '/\{\{[^=].*?\}\}/is';
+
+	/** Prefix of the output property a relation card publishes on its node, owned by the node editor. */
+	private const RELATION_PROPERTY_PREFIX = 'Relation_';
 
 	private static array $arAllowedTasksFieldNames = [
 		'TITLE',
@@ -267,6 +291,11 @@ class CBPTask2Activity extends CBPActivity implements
 			$fields['PARENT_ID'] = (int)$parentId;
 		}
 
+		if (!$this->checkGeneratedDependencies())
+		{
+			return false;
+		}
+
 		$arUnsetFields = [];
 		foreach ($fields as $fieldName => $fieldValue)
 		{
@@ -319,6 +348,12 @@ class CBPTask2Activity extends CBPActivity implements
 							{
 								if ($canUseDisk && !empty($fileId))
 								{
+									// a Disk reference is kept as is, a lookup by XML_ID never finds it
+									if (is_string($fileId) && str_starts_with($fileId, 'n'))
+									{
+										continue;
+									}
+
 									$diskFile = File::load(['STORAGE_ID' => $storage->getId(), 'XML_ID' => (string)$fileId]);
 
 									if ($diskFile !== null && !$diskFile->canRead($securityContext))
@@ -326,12 +361,12 @@ class CBPTask2Activity extends CBPActivity implements
 										continue;
 									}
 
-									if ((!is_string($fileId) || mb_substr($fileId, 0, 1) !== 'n') && is_null($diskFile))
+									if ($diskFile === null)
 									{
 										$filesToUpload[] = $fileId;
 										unset($fields[$fieldName][$key]);
 									}
-									elseif (is_string($fileId) && mb_substr($fileId, 0, 1) !== 'n')
+									elseif (is_string($fileId))
 									{
 										$fields[$fieldName][$key] = 'n' . $diskFile->getId();
 									}
@@ -443,9 +478,47 @@ class CBPTask2Activity extends CBPActivity implements
 		$this->checkPlanDates($arFieldsChecked);
 		$this->checkSeParameter($arFieldsChecked);
 
+		if (array_key_exists('DESCRIPTION', $arFieldsChecked))
+		{
+			$arFieldsChecked['DESCRIPTION'] = CBPHelper::stringify($arFieldsChecked['DESCRIPTION']);
+		}
+
 		if ($fields['ALLOW_TIME_TRACKING'] === 'Y')
 		{
 			$arFieldsChecked['TIME_ESTIMATE'] = (int)$this->TimeEstimateHour * 3600 + (int)$this->TimeEstimateMin * 60;
+		}
+
+		$creatorId = (int)$arFieldsChecked['CREATED_BY'];
+		$groupId = (int)($arFieldsChecked['GROUP_ID'] ?? 0);
+		$flowId = (int)($arFieldsChecked['FLOW_ID'] ?? 0);
+		if (
+			$groupId > 0
+			&& $flowId <= 0
+			&& \Bitrix\Tasks\Integration\Extranet\User::isExtranet($creatorId)
+			&& !\Bitrix\Tasks\Access\Model\UserModel::createFromId($creatorId)->isAdmin()
+			&& (
+				!Loader::includeModule('socialnetwork')
+				|| !in_array(
+					\CSocNetUserToGroup::GetUserRole($creatorId, $groupId),
+					\Bitrix\Socialnetwork\UserToGroupTable::getRolesMember(),
+					true
+				)
+				|| !\CSocNetFeaturesPerms::CanPerformOperation(
+					$creatorId, SONET_ENTITY_GROUP, $groupId, 'tasks', 'create_tasks'
+				)
+			)
+		)
+		{
+			$this->WriteToTrackingService(Loc::getMessage('BPSA_TRACK_ERROR'), 0, CBPTrackingType::Error);
+
+			return false;
+		}
+
+		if ($flowId > 0 && !$this->canCreatorAddTaskToFlow($creatorId, $flowId))
+		{
+			$this->WriteToTrackingService(Loc::getMessage('BPSA_TRACK_ERROR'), 0, CBPTrackingType::Error);
+
+			return false;
 		}
 
 		$prevOccurAsUserId = \Bitrix\Tasks\Util\User::getOccurAsId(); // null or positive integer
@@ -548,6 +621,26 @@ class CBPTask2Activity extends CBPActivity implements
 		return $result > 0;
 	}
 
+	/**
+	 * The task is added with CHECK_ACCESS disabled, which also skips the flow check of TaskSaveRule,
+	 * so the same rule is repeated here for the creator. A flow that does not exist has no members.
+	 */
+	private function canCreatorAddTaskToFlow(int $creatorId, int $flowId): bool
+	{
+		if (UserModel::createFromId($creatorId)->isAdmin())
+		{
+			return true;
+		}
+
+		$flow = FlowModel::createFromId($flowId);
+
+		return
+			$flow->isForAll()
+			|| $flow->isUserMember($creatorId)
+			|| $flow->isInFlowDepartments($creatorId)
+		;
+	}
+
 	public function makeResultFromId(int $id): ResultDto
 	{
 		$resultDocumentId = Tasks\Integration\Bizproc\Document\Task::resolveDocumentId($id);
@@ -607,60 +700,52 @@ class CBPTask2Activity extends CBPActivity implements
 
 	private function resolveFile(mixed $file): ?array
 	{
-		if (is_numeric($file))
-		{
-			$fileArray = CFile::MakeFileArray($file);
-		}
-		elseif (is_string($file))
-		{
-			$fileUrl = self::getSecureFileUrl($file);
-			if ($fileUrl === null)
-			{
-				return null;
-			}
+		$fileId = self::normalizeUploadFileId($file);
 
-			$fileArray = CFile::MakeFileArray($fileUrl);
-		}
-		else
+		// A missing id would send the kernel to its path branch.
+		if ($fileId === null || !CFile::GetFileArray($fileId))
 		{
 			return null;
 		}
+
+		$fileArray = CFile::MakeFileArray($fileId);
 
 		// A failed download still returns an array, but without the file itself.
 		return (is_array($fileArray) && !empty($fileArray['tmp_name'])) ? $fileArray : null;
 	}
 
-	private static function getSecureFileUrl(string $file): ?string
+	private static function normalizeUploadFileId(mixed $value): ?int
 	{
-		$file = trim($file);
-		if ($file === '')
+		if (is_int($value))
+		{
+			return $value > 0 ? $value : null;
+		}
+
+		if (is_float($value))
+		{
+			// (float)PHP_INT_MAX is already out of the int range
+			if (!is_finite($value) || $value <= 0 || $value >= (float)PHP_INT_MAX || floor($value) !== $value)
+			{
+				return null;
+			}
+
+			return (int)$value;
+		}
+
+		if (!is_string($value))
 		{
 			return null;
 		}
 
-		$uri = new Uri($file);
-		$scheme = mb_strtolower($uri->getScheme());
-		if ($scheme !== '' && !in_array($scheme, self::SECURE_FILE_URL_SCHEMES, true))
+		$value = trim($value, " \t\r\n");
+		if (preg_match('/^[0-9]+$/D', $value) !== 1)
 		{
 			return null;
 		}
 
-		if ($uri->getHost() === '')
-		{
-			// The activity runs in agents too, so the portal host comes from the settings, not from the request.
-			$uri = new Uri(UrlManager::getInstance()->getHostUrl() . '/' . ltrim($file, '/'));
-		}
+		$fileId = (int)$value;
 
-		if (
-			$uri->getHost() === ''
-			|| $uri->isPathTraversal()
-			|| !in_array(mb_strtolower($uri->getScheme()), self::SECURE_FILE_URL_SCHEMES, true)
-		)
-		{
-			return null;
-		}
-
-		return $uri->getUri();
+		return $fileId > 0 ? $fileId : null;
 	}
 
 	protected function assertDateField($dateField, $dateFieldValue)
@@ -739,6 +824,90 @@ class CBPTask2Activity extends CBPActivity implements
 		{
 			$fields['SE_PARAMETER'] = $parameters;
 		}
+	}
+
+	/**
+	 * Dependencies the node editor generated from a relation card. They are recognized in the raw field,
+	 * where the expression still stands, and each of them is resolved on its own: the computed list stops
+	 * answering by position as soon as a user expression before it expands into several values or into none.
+	 * Values written by hand keep their previous freedom.
+	 */
+	private function checkGeneratedDependencies(): bool
+	{
+		$rawFields = $this->getRawProperty('Fields');
+		$rawValues = self::toDependencyList(is_array($rawFields) ? ($rawFields['DEPENDS_ON'] ?? null) : null);
+
+		foreach ($rawValues as $rawValue)
+		{
+			if (!self::isGeneratedDependency($rawValue))
+			{
+				continue;
+			}
+
+			$taskId = $this->parseValue($rawValue);
+			if (!is_numeric($taskId) || (int)$taskId <= 0)
+			{
+				$this->WriteToTrackingService(
+					Loc::getMessage('BPTA1A_TASK_DEPENDS_ON_EMPTY_ERROR'),
+					0,
+					CBPTrackingType::Error,
+				);
+
+				return false;
+			}
+
+			if (!$this->isExistingTaskDocument((int)$taskId))
+			{
+				$this->WriteToTrackingService(
+					Loc::getMessage('BPTA1A_TASK_DEPENDS_ON_PRESENCE_ERROR', ['#TASK_ID#' => (int)$taskId]),
+					0,
+					CBPTrackingType::Error,
+				);
+
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private function isExistingTaskDocument(int $taskId): bool
+	{
+		/** @var CBPDocumentService $documentService */
+		$documentService = $this->workflow->getService('DocumentService');
+
+		return $documentService->isDocumentExists(
+			Tasks\Integration\Bizproc\Document\Task::resolveDocumentId($taskId),
+		);
+	}
+
+	/**
+	 * Recognized by the name of the referenced property alone: the expression may resolve to an output of the
+	 * host node as well as to a workflow variable, so the relation map that owns the generated names is not
+	 * reachable from here. A property the user named like a generated one is therefore treated as generated.
+	 */
+	private static function isGeneratedDependency($value): bool
+	{
+		$expression = CBPActivity::parseExpression($value);
+		if ($expression === null)
+		{
+			return false;
+		}
+
+		$field = (string)($expression['field'] ?? '');
+
+		return str_starts_with($field, self::RELATION_PROPERTY_PREFIX)
+			&& mb_strlen($field) > mb_strlen(self::RELATION_PROPERTY_PREFIX);
+	}
+
+	private static function toDependencyList($value): array
+	{
+		if ($value === null)
+		{
+			return [];
+		}
+
+		return array_values(is_array($value) ? $value : [$value]);
 	}
 
 	private function getAnalyticsData(?array $documentType): AnalyticsData
@@ -1795,7 +1964,135 @@ class CBPTask2Activity extends CBPActivity implements
 			}
 		}
 
+		$files = CBPHelper::MakeArrayFlat((array)($testProperties['UF_TASK_WEBDAV_FILES'] ?? []));
+		foreach ($files as $file)
+		{
+			if (CBPHelper::isEmptyValue($file) || (is_string($file) && trim($file) === ''))
+			{
+				continue;
+			}
+
+			if (!self::isAllowedTaskFileValue($file))
+			{
+				$errors[] = [
+					'code' => 'InvalidValue',
+					'parameter' => 'UF_TASK_WEBDAV_FILES',
+					'message' => Loc::getMessage('BPTA1A_TASK_FILES_INVALID'),
+				];
+
+				break;
+			}
+		}
+
 		return array_merge($errors, parent::validateProperties($testProperties, $user));
+	}
+
+	private static function isAllowedTaskFileValue(mixed $value): bool
+	{
+		return
+			self::normalizeUploadFileId($value) !== null
+			|| (is_string($value) && preg_match('/^n[0-9]+$/D', trim($value)) === 1)
+			|| static::isExpression($value)
+			|| self::isDiskXmlId($value)
+		;
+	}
+
+	/**
+	 * The file is looked up by the XML_ID as is, so padding is not trimmed. A digit, a sign or "n" first
+	 * belongs to the strict forms of an id and a Disk reference.
+	 */
+	private static function isDiskXmlId(mixed $value): bool
+	{
+		return
+			is_string($value)
+			&& $value === trim($value)
+			&& preg_match('/^[0-9+\-n]/', $value) !== 1
+			&& !str_contains($value, '..')
+			&& preg_match('/[\/\\\\:\x00-\x1F\x7F]/', $value) !== 1
+		;
+	}
+
+	/**
+	 * Task title shown inside the node's content block on the designer canvas and in the settings summary.
+	 *
+	 * Pure function of the passed properties and context: no queries, no permission checks, no current
+	 * user. It runs on every diagram render and on every settings open, so it must stay cheap.
+	 */
+	public static function getContentBlock(array $properties, ?ContentBlockContext $context = null): ?ContentBlock
+	{
+		$title = self::resolveContentBlockTitle($properties, $context);
+		if ($title === null)
+		{
+			return null;
+		}
+
+		return new ContentBlock(
+			$title,
+			[new ContentBlockItem((string)Loc::getMessage('BPTA1A_TASKNAME'), $title)],
+		);
+	}
+
+	/**
+	 * Title fit for display, or null when there is nothing to show: an empty title, one too long to
+	 * scan for substitutions, or one built from an expression instead of plain text.
+	 *
+	 * A title carrying a substitution is shown in its readable form and only when the whole of it was
+	 * named: shown in part it would read as a real title, and the raw notation is never shown.
+	 */
+	private static function resolveContentBlockTitle(array $properties, ?ContentBlockContext $context): ?string
+	{
+		$fields = $properties['Fields'] ?? null;
+		$rawTitle = is_array($fields) ? ($fields['TITLE'] ?? null) : null;
+
+		// Type checked before trim(): casting an array would emit a warning and display "Array".
+		if (!is_string($rawTitle))
+		{
+			return null;
+		}
+
+		$title = trim($rawTitle);
+		if ($title === '' || mb_strlen($title) > self::MAX_TITLE_LENGTH)
+		{
+			return null;
+		}
+
+		if (self::hasSubstitution($title))
+		{
+			return self::resolveReadableTitle($title, $context);
+		}
+
+		// An expression carrying no substitution has no readable form to show either.
+		return CBPDocument::isExpression($title) ? null : $title;
+	}
+
+	private static function hasSubstitution(string $title): bool
+	{
+		return
+			preg_match(CBPActivity::ValueInlinePattern, $title)
+			|| preg_match(CBPActivity::CalcInlinePattern, $title)
+			|| preg_match(self::AUTOMATION_INLINE_PATTERN, $title)
+		;
+	}
+
+	/**
+	 * Readable form of a title, reached through the context alone: the activity never sees the label
+	 * dictionary behind the resolver. Fail-closed - an absent context, a reference left unnamed or a
+	 * raise all cost the title and nothing else.
+	 */
+	private static function resolveReadableTitle(string $title, ?ContentBlockContext $context): ?string
+	{
+		try
+		{
+			$readable = $context?->readableExpressionResolver?->resolve($title);
+		}
+		catch (\Throwable $e)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($e);
+
+			return null;
+		}
+
+		return $readable !== null && $readable->isFullyResolved ? $readable->text : null;
 	}
 
 	protected static function getPropertiesDialogMap(): array
@@ -2091,7 +2388,9 @@ class CBPTask2Activity extends CBPActivity implements
 			}
 
 			$fields[$field['FIELD_NAME']] = [
-				'Name' => $field['EDIT_FORM_LABEL'] ?: $field['USER_TYPE']['DESCRIPTION'],
+				'Name' => $field['FIELD_NAME'] === 'UF_TASK_WEBDAV_FILES'
+					? Loc::getMessage('BPTA1A_TASK_FILES')
+					: ($field['EDIT_FORM_LABEL'] ?: $field['USER_TYPE']['DESCRIPTION']),
 				'FieldName' => $field['FIELD_NAME'],
 				'Type' => $field['USER_TYPE_ID'] === 'boolean' ? FieldType::BOOL : $field['USER_TYPE_ID'],
 				'Editable' => true,
@@ -2211,11 +2510,6 @@ class CBPTask2Activity extends CBPActivity implements
 
 	protected static function getPropertiesMap(array $documentType, array $context = []): array
 	{
-		$fields = static::getTaskFieldsMap();
-		$fields['TAGS'] = $fields['TAG_NAMES'];
-		unset($fields['TAG_NAMES']);
-		$fields['DEPENDS_ON']['Type'] = FieldType::STRING;
-
 		$bpOptions = [
 			'HoldToClose' => [
 				'Name' => Loc::getMessage('BPTA1A_HOLD_TO_CLOSE'),
@@ -2227,7 +2521,30 @@ class CBPTask2Activity extends CBPActivity implements
 			],
 		];
 
-		return array_merge($fields, $bpOptions);
+		return array_merge(static::getTaskFieldsPropertiesMap(), $bpOptions);
+	}
+
+	/**
+	 * The task fields the properties map publishes flat, as the settings dialog needs them.
+	 */
+	private static function getTaskFieldsPropertiesMap(): array
+	{
+		$fields = static::getTaskFieldsMap();
+		$fields['TAGS'] = $fields['TAG_NAMES'];
+		unset($fields['TAG_NAMES']);
+		$fields['DEPENDS_ON']['Type'] = FieldType::STRING;
+
+		return $fields;
+	}
+
+	/**
+	 * The flat task field names of the properties map. The AI description carries the very same fields inside
+	 * `Fields`, so publishing them flat as well would answer with two copies of one schema. Declared passthrough
+	 * instead of removed: the name stays accepted by name, and a template that already holds it still saves.
+	 */
+	public static function getAiPassthroughSettingNames(array $documentType): array
+	{
+		return array_keys(static::getTaskFieldsPropertiesMap());
 	}
 
 	protected function getDebugInfo(array $values = [], array $map = []): array

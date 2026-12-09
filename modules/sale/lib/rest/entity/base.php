@@ -588,26 +588,10 @@ abstract class Base
 					$value = $hasValue ? (int)$value : null;
 					break;
 				case DataType::TYPE_DATE:
-					if ($hasValue)
-					{
-						$time = strtotime($value);
-						$value = $time ? Date::createFromTimestamp($time) : null;
-					}
-					else
-					{
-						$value = null;
-					}
+					$value = $hasValue ? $this->externalizeDateValue($value) : null;
 					break;
 				case DataType::TYPE_DATETIME:
-					if ($hasValue)
-					{
-						$time = strtotime($value);
-						$value = $time ? DateTime::createFromTimestamp($time) : null;
-					}
-					else
-					{
-						$value = null;
-					}
+					$value = $hasValue ? $this->externalizeDateTimeValue($value) : null;
 					break;
 				case DataType::TYPE_DATATYPE:
 				case DataType::TYPE_LIST:
@@ -627,6 +611,46 @@ abstract class Base
 		}
 
 		return $result;
+	}
+
+	private function externalizeDateValue($value): ?Date
+	{
+		if ($value instanceof DateTime)
+		{
+			return Date::createFromTimestamp($value->getTimestamp());
+		}
+
+		if ($value instanceof Date)
+		{
+			return $value;
+		}
+
+		$time = strtotime($value);
+
+		return $time ? Date::createFromTimestamp($time) : null;
+	}
+
+	private function externalizeDateTimeValue($value): ?DateTime
+	{
+		// String casting of a DateTime yields the user wall-clock time without a zone,
+		// which strtotime would read in the server zone and shift the moment.
+		if ($value instanceof Date)
+		{
+			$time = $value->getTimestamp();
+		}
+		else
+		{
+			$time = strtotime($value);
+		}
+
+		if (!$time)
+		{
+			return null;
+		}
+
+		// The user time is off: CRestUtil::ConvertDateTime then formats the moment as is,
+		// instead of applying the user offset of today to a date of another season.
+		return DateTime::createFromTimestamp($time)->disableUserTime();
 	}
 
 	public function externalizeListFields($list)

@@ -590,21 +590,22 @@ class TasksEmployeePlanComponent extends TasksBaseComponent
 
 			(new \Bitrix\Tasks\Access\AccessCacheLoader())->preload(User::getId(), array_keys($taskIds));
 
-			foreach ($tasks as &$task)
+			$readableTasks = [];
+			foreach ($tasks as $task)
 			{
-				// need to find out if I can view task or not
-				$canRead = TaskAccessController::can(
+				if (!TaskAccessController::can(
 					User::getId(),
 					ActionDictionary::ACTION_TASK_READ,
 					$task['ID']
-				);
-				if (!$canRead)
+				))
 				{
-					$task['TITLE'] = ''; // unable to see TITLE
+					continue;
 				}
-				$task['ACTION']['READ'] = $canRead;
+
+				$task['ACTION']['READ'] = true;
+				$readableTasks[] = $task;
 			}
-			unset($task);
+			$tasks = $readableTasks;
 		}
 		$result['DATA']['TASKS'] = $tasks;
 

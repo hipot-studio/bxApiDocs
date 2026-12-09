@@ -103,6 +103,7 @@ abstract class CheckListFacade
 	];
 
 	public static $oldItemsToMerge = [];
+	public const MERGE_PLAN_PARAMETER = '__checklistMergePlan';
 
 	/**
 	 * Returns class that extends abstract class CheckListTree.
@@ -422,7 +423,7 @@ abstract class CheckListFacade
 			$updateCompositeResult->setData(
 				array_merge(
 					($updateCompositeResult->getData() ?? []),
-					static::updateComposite($entityId, $userId, $descendant, $fields)->getData()
+					static::updateDescendant($entityId, $userId, $descendant, $fields)->getData(),
 				)
 			);
 		}
@@ -446,6 +447,14 @@ abstract class CheckListFacade
 		}
 
 		return $updateCompositeResult;
+	}
+
+	/**
+	 * One step of the updateComposite() recursion: updates the subtree of a descendant.
+	 */
+	protected static function updateDescendant(int $entityId, int $userId, CheckList $descendant, array $fields): Result
+	{
+		return static::updateComposite($entityId, $userId, $descendant, $fields);
 	}
 
 	/**
@@ -505,7 +514,7 @@ abstract class CheckListFacade
 
 		foreach ($checkList->getDescendants() as $descendant)
 		{
-			$deleteCompositeResult->loadErrors(static::deleteComposite($entityId, $userId, $descendant)->getErrors());
+			$deleteCompositeResult->loadErrors(static::deleteDescendant($entityId, $userId, $descendant)->getErrors());
 			if (!$deleteCompositeResult->isSuccess())
 			{
 				return $deleteCompositeResult;
@@ -519,6 +528,14 @@ abstract class CheckListFacade
 		}
 
 		return $deleteCompositeResult;
+	}
+
+	/**
+	 * One step of the deleteComposite() recursion: deletes the subtree of a descendant.
+	 */
+	protected static function deleteDescendant($entityId, $userId, CheckList $descendant): Result
+	{
+		return static::deleteComposite($entityId, $userId, $descendant);
 	}
 
 	/**
@@ -655,7 +672,7 @@ abstract class CheckListFacade
 			return;
 		}
 
-		$checkListsIds = '('.implode(',', $checkLists).')';
+		$checkListsIds = '(' . implode(',', array_map('intval', $checkLists)) . ')';
 
 		$dataControllers = [
 			static::getCheckListDataController(),
@@ -691,39 +708,75 @@ abstract class CheckListFacade
 	 * @param int $userId
 	 * @param array $newItems
 	 * @param array $parameters
+	 * @param array|null $trustedPlan plan of prepareMergePlan() authorized by the server, never taken from a request
 	 * @return Result
 	 * @throws ArgumentException
 	 * @throws NotImplementedException
 	 * @throws ObjectException
 	 * @throws SystemException
 	 */
-	public static function merge($entityId, $userId, $newItems, $parameters = [])
+	public static function merge($entityId, $userId, $newItems, $parameters = [], ?array $trustedPlan = null)
 	{
-		$mergeResult = new Result();
+		$plan = $trustedPlan;
+		unset($parameters[self::MERGE_PLAN_PARAMETER]);
+		if ($plan === null)
+		{
+			$planResult = static::prepareMergePlan($entityId, $userId, $newItems);
+			if (!$planResult->isSuccess())
+			{
+				return $planResult;
+			}
 
-		static::$oldItemsToMerge = static::getList([], [static::$entityIdName => $entityId]);
-		$oldItemsKeys = array_keys(static::$oldItemsToMerge);
+			$plan = $planResult->getData()['PLAN'];
+		}
+		elseif (($plan['ENTITY_ID'] ?? null) !== (int)$entityId || ($plan['USER_ID'] ?? null) !== (int)$userId)
+		{
+			return static::addErrorToResult(new Result(), 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
+		}
 
-		$newItems = static::getFilteredItemsToMerge($newItems);
-		$newItemsTree = static::getArrayStructuredRoots($newItems, 'PARENT_NODE_ID');
-		$checkedItemsCount = 0;
-
+		$removeIds = $plan['REMOVE_IDS'] ?? null;
 		if (
-			!static::checkMergeItemIds($newItemsTree, static::$oldItemsToMerge, $checkedItemsCount)
-			|| $checkedItemsCount !== count($newItems)
+			!is_array($plan['OLD_ITEMS'] ?? null)
+			|| !is_array($plan['ROOTS'] ?? null)
+			|| !is_array($removeIds)
 		)
 		{
-			return static::addErrorToResult($mergeResult, 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
+			return static::addErrorToResult(new Result(), 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
 		}
 
-		$isLimitExceeded = TaskLimit::isLimitExceeded();
-		if ($isLimitExceeded)
+		$checkedRemoveIds = [];
+		foreach ($removeIds as $id)
 		{
-			foreach ($newItems as &$newItem)
+			if (!is_int($id) && !(is_string($id) && preg_match('/^[0-9]+$/D', $id) === 1))
 			{
-				unset($newItem['MEMBERS']);
+				return static::addErrorToResult(new Result(), 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
+			}
+
+			$id = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+			if ($id === false)
+			{
+				return static::addErrorToResult(new Result(), 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
+			}
+
+			$checkedRemoveIds[$id] = $id;
+		}
+
+		if ($checkedRemoveIds)
+		{
+			$ownedItems = static::getList(
+				['ID'],
+				[static::$entityIdName => $entityId, 'ID' => array_values($checkedRemoveIds)],
+			);
+			if (count($ownedItems) !== count($checkedRemoveIds))
+			{
+				return static::addErrorToResult(new Result(), 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
 			}
 		}
+
+		$plan['REMOVE_IDS'] = array_values($checkedRemoveIds);
+
+		$mergeResult = new Result();
+		static::$oldItemsToMerge = $plan['OLD_ITEMS'];
 
 		static::doMergePreActions($entityId, $userId);
 
@@ -731,9 +784,9 @@ abstract class CheckListFacade
 
 		try
 		{
-			if (empty($newItems))
+			if (empty($plan['ROOTS']))
 			{
-				static::deleteByCheckListsIds($oldItemsKeys);
+				static::deleteByCheckListsIds($plan['REMOVE_IDS']);
 				static::doDeletePostActions($entityId, $userId, ['ITEMS' => static::$oldItemsToMerge]);
 
 				static::doMergePostActions($entityId, $userId, ['PARAMETERS' => $parameters]);
@@ -742,16 +795,8 @@ abstract class CheckListFacade
 			}
 
 			$traversedItems = [];
-			$newItems = static::normalizeInvalidSortIndexesByPayloadOrder($newItems, 'PARENT_NODE_ID');
-			$newItemsTree = static::getObjectStructuredRoots(
-				$newItems,
-				$entityId,
-				$userId,
-				'PARENT_NODE_ID',
-				shouldRecountSortIndexes: false,
-			);
 
-			foreach ($newItemsTree as $item)
+			foreach ($plan['ROOTS'] as $item)
 			{
 				/** @var CheckList $item */
 				$saveResult = $item->save();
@@ -770,7 +815,7 @@ abstract class CheckListFacade
 			$traversedItems = array_merge(...$traversedItems);
 			$mergeResult->setData(['TRAVERSED_ITEMS' => $traversedItems]);
 
-			$itemsToRemoveKeys = array_diff($oldItemsKeys, array_column($traversedItems, 'ID'));
+			$itemsToRemoveKeys = $plan['REMOVE_IDS'];
 			$itemsToRemove = array_filter(
 				static::$oldItemsToMerge,
 				static function ($item) use ($itemsToRemoveKeys)
@@ -792,6 +837,83 @@ abstract class CheckListFacade
 		static::onAfterMerge($traversedItems, $userId, $entityId, $parameters);
 
 		return $mergeResult;
+	}
+
+	public static function prepareMergePlan(int $entityId, int $userId, array $newItems): Result
+	{
+		$result = new Result();
+		$oldItems = static::getList([], [static::$entityIdName => $entityId]);
+		$newItems = static::getFilteredItemsToMerge($newItems);
+		$newItemsTree = static::getArrayStructuredRoots($newItems, 'PARENT_NODE_ID');
+		$checkedItemsCount = 0;
+
+		if (
+			!static::checkMergeItemIds($newItemsTree, $oldItems, $checkedItemsCount)
+			|| $checkedItemsCount !== count($newItems)
+		)
+		{
+			return static::addErrorToResult($result, 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
+		}
+
+		if (TaskLimit::isLimitExceeded())
+		{
+			foreach ($newItems as &$newItem)
+			{
+				unset($newItem['MEMBERS']);
+			}
+			unset($newItem);
+		}
+
+		$newItems = static::normalizeInvalidSortIndexesByPayloadOrder($newItems, 'PARENT_NODE_ID');
+		$roots = static::getObjectStructuredRoots(
+			$newItems,
+			$entityId,
+			$userId,
+			'PARENT_NODE_ID',
+			shouldRecountSortIndexes: false,
+		);
+
+		$finalItems = [];
+		$collect = static function (CheckList $item, int $parentId) use (&$collect, &$finalItems): void {
+			$fields = $item->getFields();
+			$fields['PARENT_ID'] = $parentId;
+			$finalItems[$item->getNodeId()] = $fields;
+			$childParentId = (int)($fields['ID'] ?? 0);
+			foreach ($item->getDescendants() as $child)
+			{
+				$collect($child, $childParentId > 0 ? $childParentId : -1);
+			}
+		};
+		foreach ($roots as $root)
+		{
+			$collect($root, 0);
+		}
+		$expectedIds = array_values(array_filter(array_map('intval', array_column($newItems, 'ID')), static fn ($id): bool => $id > 0));
+		$plannedIds = array_values(array_filter(array_map('intval', array_column($finalItems, 'ID')), static fn ($id): bool => $id > 0));
+		sort($expectedIds);
+		sort($plannedIds);
+		if (
+			count($finalItems) !== count($newItems)
+			|| $expectedIds !== $plannedIds
+			|| count($expectedIds) !== count(array_unique($expectedIds))
+		)
+		{
+			return static::addErrorToResult($result, 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
+		}
+
+		$keptIds = array_filter(array_column($finalItems, 'ID'), static fn ($id): bool => (int)$id > 0);
+		$removeIds = array_diff(array_keys($oldItems), $keptIds);
+
+		$result->setData(['PLAN' => [
+			'ENTITY_ID' => $entityId,
+			'USER_ID' => $userId,
+			'OLD_ITEMS' => $oldItems,
+			'ROOTS' => $roots,
+			'FINAL_ITEMS' => $finalItems,
+			'REMOVE_IDS' => $removeIds,
+		]]);
+
+		return $result;
 	}
 
 	/**
@@ -1270,7 +1392,7 @@ abstract class CheckListFacade
 		foreach ($items as $itemKey => $item)
 		{
 			$parentNodeId = (string)($item[$keyToParent] ?? 0);
-			$parentNodeId = $parentNodeId === '' ? '0' : $parentNodeId;
+			$parentNodeId = $parentNodeId === '' || !isset($items[$parentNodeId]) ? '0' : $parentNodeId;
 			$siblingItemKeys[$parentNodeId][] = $itemKey;
 		}
 
@@ -1804,7 +1926,7 @@ abstract class CheckListFacade
 	 * @param mixed $argument
 	 * @return Result
 	 */
-	private static function addErrorToResult($result, $code, $argument = null)
+	protected static function addErrorToResult($result, $code, $argument = null)
 	{
 		$actions = static::ACTIONS['COMMON'] + static::ACTIONS['ITEM'];
 		$replaces = [

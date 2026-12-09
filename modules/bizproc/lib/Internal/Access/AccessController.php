@@ -6,6 +6,7 @@ namespace Bitrix\Bizproc\Internal\Access;
 
 use Bitrix\Bizproc\Internal\Access\Model\UserModel;
 use Bitrix\Bizproc\Internal\Access\Rule\Factory\RuleFactory;
+use Bitrix\Bizproc\Internal\Access\Service\AgentLaunchAuthorshipProvider;
 use Bitrix\Bizproc\Internal\Access\Service\TemplateAuthorshipProvider;
 use Bitrix\Bizproc\Internal\Container;
 use Bitrix\Main\Access\AccessibleItem;
@@ -15,6 +16,7 @@ use Bitrix\Main\Loader;
 class AccessController extends BaseAccessController
 {
 	private ?TemplateAuthorshipProvider $authorshipProvider = null;
+	private ?AgentLaunchAuthorshipProvider $agentLaunchAuthorshipProvider = null;
 
 	public function __construct(int $userId)
 	{
@@ -73,6 +75,13 @@ class AccessController extends BaseAccessController
 		$this->authorshipProvider ??= $this->loadAuthorship();
 
 		return $this->authorshipProvider;
+	}
+
+	final public function agentLaunchAuthorship(): AgentLaunchAuthorshipProvider
+	{
+		$this->agentLaunchAuthorshipProvider ??= new AgentLaunchAuthorshipProvider();
+
+		return $this->agentLaunchAuthorshipProvider;
 	}
 
 	protected function loadItem(?int $itemId = null): ?AccessibleItem

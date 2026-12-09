@@ -546,7 +546,10 @@ final class FromTemplate extends Util\Replicator\Task
 					$template->Update(
 						$templateId,
 						array('REPLICATE_PARAMS' => serialize($replicateParams)),
-						array('SKIP_AGENT_PROCESSING' => true)
+						array(
+							'SKIP_AGENT_PROCESSING' => true,
+							\CTaskTemplates::SKIP_REPLICATION_VALIDATION => true,
+						)
 					);
 
 					// ... but we may set some global var called $pPERIOD
@@ -1144,6 +1147,8 @@ final class FromTemplate extends Util\Replicator\Task
 		$templateInst = new \CTaskTemplates();
 		$templateInst->update($templateId, array(
 			'TPARAM_REPLICATION_COUNT' => intval($template['TPARAM_REPLICATION_COUNT']) + 1
+		), array(
+			\CTaskTemplates::SKIP_REPLICATION_VALIDATION => true,
 		));
 
 		$replicationCount++;

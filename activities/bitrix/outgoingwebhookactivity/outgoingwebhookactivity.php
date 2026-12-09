@@ -3,14 +3,17 @@
 declare(strict_types=1);
 
 use Bitrix\Bizproc\Activity\BaseActivity;
-use Bitrix\Bizproc\Activity\Http\PublicAddressHttpClient;
 use Bitrix\Bizproc\Activity\PropertiesDialog;
+use Bitrix\Bizproc\Controller\WebhookCallback;
 use Bitrix\Bizproc\FieldType;
-use Bitrix\Main\ErrorCollection;
+use Bitrix\Bizproc\Integration\Rest\OAuthServiceRegistrar;
+use Bitrix\Bizproc\Public\Activity\Interface\NodeFailureReporter;
+use Bitrix\Bizproc\Public\Activity\Mixins\NodeFailureReporting;
+use Bitrix\Main\Application;
+use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
-use Bitrix\Main\Web\HttpClient;
-use Bitrix\Main\Web\Json;
+use Bitrix\Main\Security\Random;
 use Bitrix\Main\Web\Uri;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
@@ -20,56 +23,46 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 
 /**
  * @property-write string Title
- * @property-write string Method
  * @property-write string Url
  * @property-write array QueryParams
- * @property-write array Headers
- * @property-write string BodyType
- * @property-write string Body
  * @property-write array BodyParams
  * @property-write int Timeout
  * @property-write string ErrorBehaviour
+ * @property-write string EVENT_ID
  * @property-write string ResponseBody
- * @property-write int ResponseCode
- * @property-write string ResponseHeaders
- * @property-write int IsTransportError
  * @property-write string ErrorMessage
  */
-class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurableActivity
+class CBPOutgoingWebHookActivity extends BaseActivity implements
+	IBPConfigurableActivity,
+	IBPEventActivity,
+	IBPActivityExternalEventListener,
+	NodeFailureReporter
 {
-	private const BODY_TYPE_JSON = 'json';
-	private const BODY_TYPE_FORM = 'form';
+	use NodeFailureReporting;
 
 	private const ERROR_BEHAVIOUR_CONTINUE = 'continue';
 	private const ERROR_BEHAVIOUR_STOP = 'stop';
 
-	private const TIMEOUT_DEFAULT = 10;
-	private const TIMEOUT_MIN = 1;
-	private const TIMEOUT_MAX = 30;
+	public const TIMEOUT_DEFAULT = 10;
+	public const TIMEOUT_MIN = 1;
+	public const TIMEOUT_MAX = 30;
 
-	private const RESPONSE_BODY_LENGTH_MAX = 1048576;
-	private const RESPONSE_HEADERS_LENGTH_MAX = 65536;
+	public const RESPONSE_BODY_LENGTH_MAX = WebhookCallback::RESPONSE_BODY_LENGTH_MAX;
 
-	private const PAIR_PROPERTIES = ['QueryParams', 'Headers', 'BodyParams'];
+	/** The queue service answers the portal itself, so the wait outlives the request timeout. */
+	private const CALLBACK_WAIT_EXTRA = 60;
 
-	private const TRANSPORT_OWNED_HEADERS = [
-		'host',
-		'content-length',
-		'transfer-encoding',
-		'connection',
-		'keep-alive',
-		'te',
-		'trailer',
-		'upgrade',
-		'proxy-authorization',
-		'proxy-connection',
-	];
+	private const PAIR_PROPERTIES = ['QueryParams', 'BodyParams'];
 
-	private const METHODS_WITH_BODY = [
-		HttpClient::HTTP_POST,
-		HttpClient::HTTP_PUT,
-		HttpClient::HTTP_PATCH,
-	];
+	/** The queue worker refuses an empty body, so the node always carries this field of its own. */
+	private const WORKFLOW_TEMPLATE_ID_FIELD = 'workflow_template_id';
+
+	/** The only refusal of the queueing the author can lift by editing the settings of the node. */
+	private const SERVER_ERROR_WRONG_URL = 'WEBHOOK_WRONG_URL';
+
+	protected static $requiredModules = ['rest'];
+
+	protected int $subscriptionId = 0;
 
 	public function __construct($name)
 	{
@@ -77,35 +70,23 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 
 		$this->arProperties = [
 			'Title' => '',
-			'Method' => HttpClient::HTTP_GET,
 			'Url' => '',
 			'QueryParams' => [],
-			'Headers' => [],
-			'BodyType' => self::BODY_TYPE_JSON,
-			'Body' => '',
 			'BodyParams' => [],
 			'Timeout' => self::TIMEOUT_DEFAULT,
 			'ErrorBehaviour' => self::ERROR_BEHAVIOUR_CONTINUE,
 
+			'EVENT_ID' => '',
 			'ResponseBody' => '',
-			'ResponseCode' => 0,
-			'ResponseHeaders' => '',
-			'IsTransportError' => 0,
 			'ErrorMessage' => '',
 		];
 
 		$this->setPropertiesTypes([
 			'Title' => ['Type' => FieldType::STRING],
-			'Method' => ['Type' => FieldType::STRING],
 			'Url' => ['Type' => FieldType::STRING],
-			'BodyType' => ['Type' => FieldType::STRING],
-			'Body' => ['Type' => FieldType::TEXT],
 			'Timeout' => ['Type' => FieldType::INT],
 			'ErrorBehaviour' => ['Type' => FieldType::STRING],
 			'ResponseBody' => ['Type' => FieldType::STRING],
-			'ResponseCode' => ['Type' => FieldType::INT],
-			'ResponseHeaders' => ['Type' => FieldType::STRING],
-			'IsTransportError' => ['Type' => FieldType::INT],
 			'ErrorMessage' => ['Type' => FieldType::STRING],
 		]);
 	}
@@ -114,57 +95,261 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 	{
 		parent::reInitialize();
 
+		$this->setProperty('EVENT_ID', '');
 		$this->setProperty('ResponseBody', '');
-		$this->setProperty('ResponseCode', 0);
-		$this->setProperty('ResponseHeaders', '');
-		$this->setProperty('IsTransportError', 0);
 		$this->setProperty('ErrorMessage', '');
 	}
 
-	protected function internalExecute(): ErrorCollection
+	public function execute()
 	{
+		if (!static::checkModules())
+		{
+			return \CBPActivityExecutionStatus::Closed;
+		}
+
+		$this->prepareProperties();
+
+		$errorCollection = $this->checkProperties();
+		if (!$errorCollection->isEmpty())
+		{
+			$this->failRequestWithErrors(...$errorCollection->getValues());
+
+			return \CBPActivityExecutionStatus::Closed;
+		}
+
 		$url = $this->resolveRequestUrl();
 		if ($url === null)
 		{
-			return $this->fail('BPOWH_ERROR_URL');
+			$this->failRequest('BPOWH_ERROR_URL');
+
+			return \CBPActivityExecutionStatus::Closed;
 		}
 
-		$httpClient = $this->createHttpClient();
-		$failureMessageId = $this->sendRequest($httpClient, $url);
-
-		$this->setProperty('ResponseCode', (int)$httpClient->getStatus());
-		$this->setProperty('ResponseBody', \CBPHelper::stringify($httpClient->getResult()));
-		$this->setProperty('ResponseHeaders', $this->encodeResponseHeaders($httpClient));
-
-		if ($failureMessageId !== null)
+		if (!$this->ensureServiceRegistered())
 		{
-			if ($failureMessageId === 'BPOWH_ERROR_TRANSPORT')
-			{
-				$this->setProperty('IsTransportError', 1);
-			}
+			$this->failRequest('BPOWH_ERROR_SERVICE');
 
-			return $this->fail($failureMessageId);
+			return \CBPActivityExecutionStatus::Closed;
 		}
 
-		$responseCode = (int)$this->ResponseCode;
-		if ($responseCode >= 400)
-		{
-			return $this->fail('BPOWH_ERROR_HTTP_CODE', ['#CODE#' => (string)$responseCode]);
-		}
+		$eventId = Random::getString(32, true);
 
-		if ($responseCode >= 300)
-		{
-			return $this->fail('BPOWH_ERROR_REDIRECT', ['#CODE#' => (string)$responseCode]);
-		}
-
+		$this->setProperty('EVENT_ID', $eventId);
 		$this->logDebug();
+		$this->subscribe($this);
 
-		return new ErrorCollection();
+		$this->publishRequest([
+			'URL' => $url,
+			'BODY' => $this->collectBody(),
+			'URL_RESPONSE' => WebhookCallback::getCallbackUrl(
+				$this->getWorkflowInstanceId(),
+				$this->name,
+				$eventId,
+			),
+			'TIME_OUT' => $this->resolveTimeout(),
+		], $eventId);
+
+		return \CBPActivityExecutionStatus::Executing;
 	}
 
-	protected function createHttpClient(): PublicAddressHttpClient
+	/** Publish after the workflow state is saved. */
+	protected function publishRequest(array $request, string $eventId): void
 	{
-		return new PublicAddressHttpClient();
+		Application::getInstance()->addBackgroundJob(
+			fn() => $this->queueRequest($request, $eventId),
+			[],
+			Application::JOB_PRIORITY_LOW,
+		);
+	}
+
+	protected function queueRequest(array $request, string $eventId): void
+	{
+		try
+		{
+			$response = $this->sendRequest($request);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->reportQueueRefusal($eventId, '');
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return;
+		}
+
+		if (!static::isQueued($response))
+		{
+			$this->reportQueueRefusal($eventId, static::extractServerError($response));
+		}
+	}
+
+	protected function reportQueueRefusal(string $eventId, string $serverError): void
+	{
+		$errors = [];
+		\CBPDocument::SendExternalEvent(
+			$this->getWorkflowInstanceId(),
+			$this->name,
+			[
+				'EVENT_ID' => $eventId,
+				'QUEUE_ERROR' => $serverError,
+			],
+			$errors,
+		);
+	}
+
+	protected function ensureServiceRegistered(): bool
+	{
+		return OAuthServiceRegistrar::ensureRegistered();
+	}
+
+	protected function sendRequest(array $request)
+	{
+		return \Bitrix\Rest\OAuthService::getEngine()->getClient()->sendWebHookRequest($request);
+	}
+
+	public function subscribe(IBPActivityExternalEventListener $eventHandler)
+	{
+		$schedulerService = $this->workflow->GetService('SchedulerService');
+		$this->subscriptionId = $schedulerService->SubscribeOnTime(
+			$this->workflow->GetInstanceId(),
+			$this->name,
+			time() + $this->resolveTimeout() + self::CALLBACK_WAIT_EXTRA,
+		);
+
+		$this->workflow->AddEventHandler($this->name, $eventHandler);
+	}
+
+	public function unsubscribe(IBPActivityExternalEventListener $eventHandler)
+	{
+		if ($this->subscriptionId > 0)
+		{
+			$schedulerService = $this->workflow->GetService('SchedulerService');
+			$schedulerService->UnSubscribeOnTime($this->subscriptionId);
+			$this->subscriptionId = 0;
+		}
+
+		$this->setProperty('EVENT_ID', '');
+		$this->workflow->RemoveEventHandler($this->name, $eventHandler);
+	}
+
+	public function onExternalEvent($eventParameters = [])
+	{
+		if ($this->executionStatus === \CBPActivityExecutionStatus::Closed)
+		{
+			return;
+		}
+
+		$eventParameters = (array)$eventParameters;
+
+		if (($eventParameters['SchedulerService'] ?? null) === 'OnAgent')
+		{
+			$this->closeWithFailure('BPOWH_ERROR_TIMEOUT');
+
+			return;
+		}
+
+		$eventId = \CBPHelper::stringify($this->EVENT_ID);
+		if ($eventId === '' || $eventId !== \CBPHelper::stringify($eventParameters['EVENT_ID'] ?? null))
+		{
+			return;
+		}
+
+		if (array_key_exists('QUEUE_ERROR', $eventParameters))
+		{
+			$queueError = \CBPHelper::stringify($eventParameters['QUEUE_ERROR']);
+
+			match ($queueError)
+			{
+				self::SERVER_ERROR_WRONG_URL => $this->closeWithFailure('BPOWH_ERROR_URL_FORBIDDEN'),
+				'' => $this->closeWithFailure('BPOWH_ERROR_QUEUE'),
+				default => $this->closeWithFailure('BPOWH_ERROR_QUEUE_DETAILED', ['#CODE#' => $queueError]),
+			};
+
+			return;
+		}
+
+		$response = is_array($eventParameters['RESPONSE'] ?? null) ? $eventParameters['RESPONSE'] : [];
+
+		if (($response['ok'] ?? null) !== true)
+		{
+			$serverError = \CBPHelper::stringify($response['error'] ?? null);
+
+			$this->closeWithFailure(
+				$serverError === '' ? 'BPOWH_ERROR_RESPONSE' : 'BPOWH_ERROR_RESPONSE_DETAILED',
+				['#ERROR#' => $serverError],
+			);
+
+			return;
+		}
+
+		$this->setProperty(
+			'ResponseBody',
+			WebhookCallback::truncateResponseBody(\CBPHelper::stringify($response['answer'] ?? null)),
+		);
+		$this->logDebug();
+
+		$this->unsubscribe($this);
+		$this->workflow->CloseActivity($this);
+	}
+
+	public function cancel()
+	{
+		$this->unsubscribe($this);
+
+		return \CBPActivityExecutionStatus::Closed;
+	}
+
+	private function closeWithFailure(string $messageId, array $replacements = []): void
+	{
+		$this->unsubscribe($this);
+		$this->failRequest($messageId, $replacements);
+		$this->workflow->CloseActivity($this);
+	}
+
+	private function failRequest(string $messageId, array $replacements = []): void
+	{
+		$this->failRequestWithErrors(new Error(Loc::getMessage($messageId, $replacements) ?? '', $messageId));
+	}
+
+	/** The first error is the failure of the node, the others reach the journal as ordinary records. */
+	private function failRequestWithErrors(Error ...$errors): void
+	{
+		foreach ($errors as $error)
+		{
+			$this->fail($error);
+		}
+		$this->logDebug();
+
+		if ($this->resolveErrorBehaviour() === self::ERROR_BEHAVIOUR_STOP)
+		{
+			throw new CBPInvalidOperationException(\CBPHelper::stringify($this->ErrorMessage));
+		}
+	}
+
+	protected function getShownFailureCodes(): array
+	{
+		return [
+			'BPOWH_ERROR_URL',
+			'BPOWH_ERROR_SERVICE',
+			'BPOWH_ERROR_TIMEOUT',
+			'BPOWH_ERROR_URL_FORBIDDEN',
+			'BPOWH_ERROR_QUEUE',
+			'BPOWH_ERROR_RESPONSE',
+		];
+	}
+
+	protected function getFailureMessage(): string
+	{
+		return Loc::getMessage('BPOWH_NODE_REQUEST_FAILED') ?? 'Could not complete webhook request';
+	}
+
+	private static function isQueued(mixed $response): bool
+	{
+		return is_array($response) && ($response['result'] ?? false) === true;
+	}
+
+	private static function extractServerError(mixed $response): string
+	{
+		return is_array($response) ? \CBPHelper::stringify($response['error'] ?? null) : '';
 	}
 
 	private function resolveRequestUrl(): ?string
@@ -172,82 +357,6 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 		$url = $this->prepareUrl();
 
 		return $url === null ? null : $this->appendQuery($url, $this->QueryParams);
-	}
-
-	/** @return string|null id of the failure phrase, null when the service answered */
-	private function sendRequest(PublicAddressHttpClient $httpClient, string $url): ?string
-	{
-		$this->configureHttpClient($httpClient);
-
-		try
-		{
-			foreach ($this->collectPairs($this->Headers) as [$name, $value])
-			{
-				// HttpHeaders::validateValue() lets a trailing line feed through: its pattern has no D modifier
-				if (strpbrk($value, "\r\n") !== false)
-				{
-					return 'BPOWH_ERROR_HEADER';
-				}
-
-				if (in_array(strtolower($name), self::TRANSPORT_OWNED_HEADERS, true))
-				{
-					return 'BPOWH_ERROR_HEADER';
-				}
-
-				$httpClient->getRequestHeaders()->add($name, $value);
-			}
-		}
-		catch (\InvalidArgumentException)
-		{
-			return 'BPOWH_ERROR_HEADER';
-		}
-
-		$method = $this->resolveMethod();
-
-		$body = null;
-		if (in_array($method, self::METHODS_WITH_BODY, true))
-		{
-			$body = $this->buildBody();
-			$httpClient->setHeader('Content-Type', $this->resolveContentType(), false);
-		}
-
-		if ($httpClient->query($method, $url, $body))
-		{
-			return null;
-		}
-
-		return array_key_exists('PRIVATE_IP', $httpClient->getError())
-			? 'BPOWH_ERROR_PRIVATE_ADDRESS'
-			: 'BPOWH_ERROR_TRANSPORT'
-		;
-	}
-
-	private function configureHttpClient(PublicAddressHttpClient $httpClient): void
-	{
-		$timeout = $this->resolveTimeout();
-
-		$httpClient->setPrivateIp(false);
-		$httpClient->setRedirect(false);
-		$httpClient->setBodyLengthMax(self::RESPONSE_BODY_LENGTH_MAX);
-		$httpClient->setHeadersLengthMax(self::RESPONSE_HEADERS_LENGTH_MAX);
-		$httpClient->setTimeout($timeout);
-		$httpClient->setStreamTimeout($timeout);
-		$httpClient->setDeadline($timeout);
-	}
-
-	private function fail(string $messageId, array $replacements = []): ErrorCollection
-	{
-		$message = Loc::getMessage($messageId, $replacements) ?? '';
-		$this->setProperty('ErrorMessage', $message);
-		$this->trackError($message);
-		$this->logDebug();
-
-		if ($this->resolveErrorBehaviour() === self::ERROR_BEHAVIOUR_STOP)
-		{
-			throw new CBPInvalidOperationException($message);
-		}
-
-		return new ErrorCollection();
 	}
 
 	private function prepareUrl(): ?string
@@ -325,7 +434,11 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 
 	private function appendQuery(string $url, $queryParams): string
 	{
-		$query = $this->encodePairs($queryParams, rawurlencode(...));
+		$query = [];
+		foreach (self::collectPairs($queryParams) as [$name, $value])
+		{
+			$query[] = rawurlencode($name) . '=' . rawurlencode($value);
+		}
 
 		if (!$query)
 		{
@@ -338,30 +451,29 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 		return $fragment === null ? $target : $target . '#' . $fragment;
 	}
 
-	private function buildBody(): string
+	/** @return list<array{NAME: string, VALUE: string}> */
+	private function collectBody(): array
 	{
-		if ($this->resolveBodyType() === self::BODY_TYPE_FORM)
+		$body = [[
+			'NAME' => self::WORKFLOW_TEMPLATE_ID_FIELD,
+			'VALUE' => (string)$this->getWorkflowTemplateId(),
+		]];
+
+		foreach (self::collectPairs($this->BodyParams) as [$name, $value])
 		{
-			return implode('&', $this->encodePairs($this->BodyParams, urlencode(...)));
+			if (trim($name) === self::WORKFLOW_TEMPLATE_ID_FIELD)
+			{
+				continue;
+			}
+
+			$body[] = ['NAME' => $name, 'VALUE' => $value];
 		}
 
-		return \CBPHelper::stringify($this->Body);
-	}
-
-	/** @return list<string> */
-	private function encodePairs($pairs, callable $encode): array
-	{
-		$encoded = [];
-		foreach ($this->collectPairs($pairs) as [$name, $value])
-		{
-			$encoded[] = $encode($name) . '=' . $encode($value);
-		}
-
-		return $encoded;
+		return $body;
 	}
 
 	/** @return list<array{string, string}> */
-	private function collectPairs($pairs): array
+	private static function collectPairs($pairs): array
 	{
 		$collected = [];
 
@@ -382,55 +494,6 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 		}
 
 		return $collected;
-	}
-
-	private function collectResponseHeaders(HttpClient $httpClient): array
-	{
-		$headers = [];
-		foreach ($httpClient->getHeaders() as $name => $values)
-		{
-			// RFC 7230: Set-Cookie is the one field that must not be joined, its Expires carries a comma of its own
-			$headers[$name] = strtolower($name) === 'set-cookie'
-				? $values
-				: implode(', ', $values)
-			;
-		}
-
-		return $headers;
-	}
-
-	private function encodeResponseHeaders(HttpClient $httpClient): string
-	{
-		try
-		{
-			return Json::encode($this->collectResponseHeaders($httpClient));
-		}
-		catch (\Throwable)
-		{
-			return '{}';
-		}
-	}
-
-	private function resolveContentType(): string
-	{
-		return $this->resolveBodyType() === self::BODY_TYPE_FORM
-			? 'application/x-www-form-urlencoded'
-			: 'application/json'
-		;
-	}
-
-	private function resolveBodyType(): string
-	{
-		$bodyType = mb_strtolower(\CBPHelper::stringify($this->BodyType));
-
-		return $bodyType === self::BODY_TYPE_FORM ? self::BODY_TYPE_FORM : self::BODY_TYPE_JSON;
-	}
-
-	private function resolveMethod(): string
-	{
-		$method = mb_strtoupper(\CBPHelper::stringify($this->Method));
-
-		return isset(static::getMethodOptions()[$method]) ? $method : HttpClient::HTTP_GET;
 	}
 
 	private function resolveErrorBehaviour(): string
@@ -468,29 +531,24 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 
 		$debugInfo = $this->getDebugInfo(
 			[
-				'Method' => $this->resolveMethod(),
 				'Url' => static::hidePasswordOfUrl(\CBPHelper::stringify($this->Url)),
-				'BodyType' => $this->resolveBodyType(),
-				'Body' => $this->buildBody(),
+				'BodyParams' => implode(
+					"\n",
+					array_map(
+						static fn(array $pair): string => $pair[0] . ' = ' . $pair[1],
+						self::collectPairs($this->BodyParams),
+					),
+				),
 				'Timeout' => $this->resolveTimeout(),
 				'ErrorBehaviour' => $this->resolveErrorBehaviour(),
 			],
 			[
-				'Method' => [
-					'Name' => Loc::getMessage('BPOWH_FIELD_METHOD') ?? '',
-					'Type' => FieldType::STRING,
-				],
 				'Url' => [
 					'Name' => Loc::getMessage('BPOWH_FIELD_URL') ?? '',
 					'Type' => FieldType::STRING,
 				],
-				'BodyType' => [
-					'Name' => Loc::getMessage('BPOWH_FIELD_BODY_TYPE') ?? '',
-					'Type' => FieldType::SELECT,
-					'Options' => static::getBodyTypeOptions(),
-				],
-				'Body' => [
-					'Name' => Loc::getMessage('BPOWH_FIELD_BODY') ?? '',
+				'BodyParams' => [
+					'Name' => Loc::getMessage('BPOWH_BODY_PARAMS_NAME') ?? '',
 					'Type' => FieldType::TEXT,
 				],
 				'Timeout' => [
@@ -507,28 +565,13 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 
 		$debugInfo += $this->getDebugInfo(
 			[
-				'ResponseCode' => (int)$this->ResponseCode,
 				'ResponseBody' => \CBPHelper::stringify($this->ResponseBody),
-				'ResponseHeaders' => \CBPHelper::stringify($this->ResponseHeaders),
-				'IsTransportError' => (int)$this->IsTransportError,
 				'ErrorMessage' => \CBPHelper::stringify($this->ErrorMessage),
 			],
 			[
-				'ResponseCode' => [
-					'Name' => Loc::getMessage('BPOWH_RESULT_CODE') ?? '',
-					'Type' => FieldType::INT,
-				],
 				'ResponseBody' => [
 					'Name' => Loc::getMessage('BPOWH_RESULT_BODY') ?? '',
 					'Type' => FieldType::STRING,
-				],
-				'ResponseHeaders' => [
-					'Name' => Loc::getMessage('BPOWH_RESULT_HEADERS') ?? '',
-					'Type' => FieldType::STRING,
-				],
-				'IsTransportError' => [
-					'Name' => Loc::getMessage('BPOWH_RESULT_IS_TRANSPORT_ERROR') ?? '',
-					'Type' => FieldType::INT,
 				],
 				'ErrorMessage' => [
 					'Name' => Loc::getMessage('BPOWH_RESULT_ERROR') ?? '',
@@ -544,32 +587,6 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 	{
 		$properties = is_array($context['Properties'] ?? null) ? $context['Properties'] : [];
 
-		$url = [
-			'Name' => Loc::getMessage('BPOWH_FIELD_URL') ?? '',
-			'FieldName' => 'url',
-			'Type' => FieldType::CUSTOM,
-			'ValueType' => FieldType::STRING,
-			'Required' => true,
-			'AllowSelection' => true,
-		];
-
-		$body = [
-			'Name' => Loc::getMessage('BPOWH_FIELD_BODY') ?? '',
-			'FieldName' => 'body',
-			'Type' => FieldType::CUSTOM,
-			'ValueType' => FieldType::TEXT,
-			'Required' => false,
-			'AllowSelection' => true,
-		];
-
-		$bodyParams = [
-			'Name' => Loc::getMessage('BPOWH_BODY_TYPE_FORM') ?? '',
-			'FieldName' => 'body_params',
-			'Type' => FieldType::CUSTOM,
-			'Required' => false,
-			'AllowSelection' => true,
-		];
-
 		$errorBehaviour = [
 			'Name' => Loc::getMessage('BPOWH_FIELD_ERROR_BEHAVIOUR') ?? '',
 			'FieldName' => 'error_behaviour',
@@ -581,25 +598,13 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 		];
 
 		return [
-			'Method' => [
-				'Name' => Loc::getMessage('BPOWH_FIELD_METHOD') ?? '',
-				'FieldName' => 'method',
-				'Type' => FieldType::CUSTOM,
-				'ShowFieldLabel' => false,
-				'ValueType' => FieldType::SELECT,
-				'CustomType' => 'webhookRequestLine',
+			'Url' => [
+				'Name' => Loc::getMessage('BPOWH_FIELD_URL') ?? '',
+				'FieldName' => 'url',
+				'Type' => FieldType::STRING,
 				'Required' => true,
-				'Default' => HttpClient::HTTP_GET,
-				'Options' => [
-					'fieldName' => 'method',
-					'documentType' => $documentType,
-					'defaultValue' => HttpClient::HTTP_GET,
-					'selectOptions' => static::getMethodOptions(),
-					'fieldErrorCaption' => Loc::getMessage('BPOWH_FIELD_RENDER_ERROR') ?? '',
-					'pairedField' => static::describeRenderableField($url, $properties['Url'] ?? null),
-				],
+				'AllowSelection' => true,
 			],
-			'Url' => $url,
 			'QueryParams' => [
 				'Name' => Loc::getMessage('BPOWH_QUERY_PARAMS_NAME') ?? '',
 				'FieldName' => 'query_params',
@@ -617,53 +622,24 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 					'valueColumnCaption' => Loc::getMessage('BPOWH_PAIR_COLUMN_VALUE') ?? '',
 				],
 			],
-			'Headers' => [
-				'Name' => Loc::getMessage('BPOWH_HEADERS_NAME') ?? '',
-				'FieldName' => 'headers',
+			'BodyParams' => [
+				'Name' => Loc::getMessage('BPOWH_BODY_PARAMS_NAME') ?? '',
+				'Description' => Loc::getMessage('BPOWH_BODY_PARAMS_DESCRIPTION') ?? '',
+				'FieldName' => 'body_params',
 				'Type' => FieldType::CUSTOM,
 				'ShowFieldLabel' => false,
 				'CustomType' => 'webhookParams',
 				'Required' => false,
 				'AllowSelection' => true,
 				'Options' => [
-					'fieldName' => 'headers',
+					'fieldName' => 'body_params',
 					'documentType' => $documentType,
-					'addRowCaption' => Loc::getMessage('BPOWH_HEADERS_ADD') ?? '',
+					'addRowCaption' => Loc::getMessage('BPOWH_BODY_PARAMS_ADD') ?? '',
 					'fieldErrorCaption' => Loc::getMessage('BPOWH_FIELD_RENDER_ERROR') ?? '',
-					'nameColumnCaption' => Loc::getMessage('BPOWH_HEADERS_COLUMN_NAME') ?? '',
+					'nameColumnCaption' => Loc::getMessage('BPOWH_BODY_PARAMS_COLUMN_NAME') ?? '',
 					'valueColumnCaption' => Loc::getMessage('BPOWH_PAIR_COLUMN_VALUE') ?? '',
 				],
 			],
-			'BodyType' => [
-				'Name' => Loc::getMessage('BPOWH_FIELD_BODY_TYPE') ?? '',
-				'FieldName' => 'body_type',
-				'Type' => FieldType::CUSTOM,
-				'ShowFieldLabel' => false,
-				'ValueType' => FieldType::SELECT,
-				'CustomType' => 'webhookBody',
-				'Required' => false,
-				'Default' => self::BODY_TYPE_JSON,
-				'Options' => [
-					'fieldName' => 'body_type',
-					'documentType' => $documentType,
-					'defaultValue' => self::BODY_TYPE_JSON,
-					'selectOptions' => static::getBodyTypeOptions(),
-					'fieldErrorCaption' => Loc::getMessage('BPOWH_FIELD_RENDER_ERROR') ?? '',
-					'pairedField' => static::describeRenderableField($body, $properties['Body'] ?? null),
-					'pairsOptionValue' => self::BODY_TYPE_FORM,
-					'pairsValue' => $properties['BodyParams'] ?? [],
-					'pairsOptions' => [
-						'fieldName' => 'body_params',
-						'documentType' => $documentType,
-						'addRowCaption' => Loc::getMessage('BPOWH_BODY_PARAMS_ADD') ?? '',
-						'fieldErrorCaption' => Loc::getMessage('BPOWH_FIELD_RENDER_ERROR') ?? '',
-						'nameColumnCaption' => Loc::getMessage('BPOWH_BODY_PARAMS_COLUMN_NAME') ?? '',
-						'valueColumnCaption' => Loc::getMessage('BPOWH_PAIR_COLUMN_VALUE') ?? '',
-					],
-				],
-			],
-			'Body' => $body,
-			'BodyParams' => $bodyParams,
 			'Timeout' => [
 				'Name' => Loc::getMessage('BPOWH_FIELD_TIMEOUT') ?? '',
 				'FieldName' => 'timeout',
@@ -687,24 +663,6 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 				],
 			],
 			'ErrorBehaviour' => $errorBehaviour,
-			'TestRequest' => [
-				'Name' => Loc::getMessage('BPOWH_TEST_BUTTON') ?? '',
-				'FieldName' => 'test_request',
-				'Type' => FieldType::CUSTOM,
-				'ShowFieldLabel' => false,
-				'CustomType' => 'webhookTest',
-				'Required' => false,
-				'Options' => [
-					'documentType' => $documentType,
-					'buttonCaption' => Loc::getMessage('BPOWH_TEST_BUTTON') ?? '',
-					'durationCaption' => Loc::getMessage('BPOWH_TEST_DURATION') ?? '',
-					'sizeCaption' => Loc::getMessage('BPOWH_TEST_SIZE') ?? '',
-					'bodyTruncatedCaption' => Loc::getMessage('BPOWH_TEST_BODY_TRUNCATED') ?? '',
-					'expressionWarning' => Loc::getMessage('BPOWH_TEST_ERROR_EXPRESSION') ?? '',
-					'methodsWithBody' => self::METHODS_WITH_BODY,
-					'formBodyType' => self::BODY_TYPE_FORM,
-				],
-			],
 		];
 	}
 
@@ -752,17 +710,20 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 
 		foreach ($fieldsMap as $propertyKey => $fieldProperties)
 		{
-			if (!isset($fieldProperties['ValueType']))
+			if (in_array($propertyKey, self::PAIR_PROPERTIES, true))
 			{
 				continue;
 			}
 
-			$fieldProperties['Type'] = $fieldProperties['ValueType'];
-			if (isset($fieldProperties['Options']['selectOptions']))
+			if (isset($fieldProperties['ValueType']))
 			{
-				$fieldProperties['Options'] = $fieldProperties['Options']['selectOptions'];
+				$fieldProperties['Type'] = $fieldProperties['ValueType'];
+				if (isset($fieldProperties['Options']['selectOptions']))
+				{
+					$fieldProperties['Options'] = $fieldProperties['Options']['selectOptions'];
+				}
+				unset($fieldProperties['CustomType']);
 			}
-			unset($fieldProperties['CustomType']);
 
 			$extractionMap[$propertyKey] = $fieldProperties;
 		}
@@ -794,147 +755,11 @@ class CBPOutgoingWebHookActivity extends BaseActivity implements IBPConfigurable
 		return $pairs;
 	}
 
-	public static function getAjaxResponse($request)
-	{
-		$request = is_array($request) ? $request : [];
-
-		$properties = [
-			'Method' => $request['method'] ?? '',
-			'Url' => $request['url'] ?? '',
-			'QueryParams' => static::extractPairs($request['query_params'] ?? null),
-			'Headers' => static::extractPairs($request['headers'] ?? null),
-			'BodyType' => $request['body_type'] ?? '',
-			'Body' => $request['body'] ?? '',
-			'BodyParams' => static::extractPairs($request['body_params'] ?? null),
-			'Timeout' => $request['timeout'] ?? self::TIMEOUT_DEFAULT,
-		];
-
-		try
-		{
-			$activity = new static('OutgoingWebHookTestRequest');
-			$activity->initializeFromArray($properties);
-
-			return $activity->runTestRequest();
-		}
-		catch (\Throwable)
-		{
-			return static::describeTestRequestFailure('BPOWH_TEST_ERROR_FAILED');
-		}
-	}
-
-	private function runTestRequest(): array
-	{
-		if (static::containsExpression($this->collectPropertiesInUse()))
-		{
-			return static::describeTestRequestFailure('BPOWH_TEST_ERROR_EXPRESSION');
-		}
-
-		$url = $this->resolveRequestUrl();
-		if ($url === null)
-		{
-			return static::describeTestRequestFailure('BPOWH_ERROR_URL');
-		}
-
-		$httpClient = $this->createHttpClient();
-
-		$startedAt = microtime(true);
-		$failureMessageId = $this->sendRequest($httpClient, $url);
-		$durationMs = (int)round((microtime(true) - $startedAt) * 1000);
-
-		$responseBody = \CBPHelper::stringify($httpClient->getResult());
-
-		return [
-			'success' => $failureMessageId === null,
-			'responseCode' => (int)$httpClient->getStatus(),
-			'responseBody' => $responseBody,
-			'responseBodySize' => strlen($responseBody),
-			'responseHeaders' => $this->collectResponseHeaders($httpClient),
-			'durationMs' => $durationMs,
-			'errorMessage' => $failureMessageId === null ? '' : (Loc::getMessage($failureMessageId) ?? ''),
-		];
-	}
-
-	/** Only the properties the request is built from: a body of another type or of a GET is not sent. */
-	private function collectPropertiesInUse(): array
-	{
-		$properties = [
-			'Url' => $this->getRawProperty('Url'),
-			'QueryParams' => $this->getRawProperty('QueryParams'),
-			'Headers' => $this->getRawProperty('Headers'),
-			'Timeout' => $this->getRawProperty('Timeout'),
-		];
-
-		if (in_array($this->resolveMethod(), self::METHODS_WITH_BODY, true))
-		{
-			$properties['Body'] = $this->resolveBodyType() === self::BODY_TYPE_FORM
-				? $this->getRawProperty('BodyParams')
-				: $this->getRawProperty('Body')
-			;
-		}
-
-		return $properties;
-	}
-
-	private static function describeTestRequestFailure(string $messageId): array
-	{
-		return [
-			'success' => false,
-			'responseCode' => 0,
-			'responseBody' => '',
-			'responseBodySize' => 0,
-			'responseHeaders' => [],
-			'durationMs' => 0,
-			'errorMessage' => Loc::getMessage($messageId) ?? '',
-		];
-	}
-
-	private static function containsExpression(mixed $value): bool
-	{
-		if (is_array($value))
-		{
-			foreach ($value as $item)
-			{
-				if (static::containsExpression($item))
-				{
-					return true;
-				}
-			}
-
-			return false;
-		}
-
-		$text = \CBPHelper::stringify($value);
-
-		return static::isExpression($text)
-			|| preg_match(static::ValueInlinePattern, $text)
-			|| preg_match(static::CalcInlinePattern, $text)
-		;
-	}
-
-	private static function getBodyTypeOptions(): array
-	{
-		return [
-			self::BODY_TYPE_JSON => Loc::getMessage('BPOWH_BODY_TYPE_JSON') ?? '',
-			self::BODY_TYPE_FORM => Loc::getMessage('BPOWH_BODY_TYPE_FORM') ?? '',
-		];
-	}
-
 	private static function getErrorBehaviourOptions(): array
 	{
 		return [
 			self::ERROR_BEHAVIOUR_CONTINUE => Loc::getMessage('BPOWH_ERROR_BEHAVIOUR_CONTINUE') ?? '',
 			self::ERROR_BEHAVIOUR_STOP => Loc::getMessage('BPOWH_ERROR_BEHAVIOUR_STOP') ?? '',
-		];
-	}
-
-	private static function getMethodOptions(): array
-	{
-		return [
-			HttpClient::HTTP_GET => HttpClient::HTTP_GET,
-			HttpClient::HTTP_POST => HttpClient::HTTP_POST,
-			HttpClient::HTTP_PUT => HttpClient::HTTP_PUT,
-			HttpClient::HTTP_PATCH => HttpClient::HTTP_PATCH,
-			HttpClient::HTTP_DELETE => HttpClient::HTTP_DELETE,
 		];
 	}
 

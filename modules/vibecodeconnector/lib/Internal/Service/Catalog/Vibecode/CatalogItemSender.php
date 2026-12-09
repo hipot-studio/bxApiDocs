@@ -39,6 +39,7 @@ class CatalogItemSender extends BaseSender implements CatalogItemUpdateSender
 		private readonly PairingRepository $pairingRepository = new PairingRepository(),
 		private readonly NetworkService $networkService = new NetworkService(),
 		private readonly CatalogSharingResponseMapper $sharingResponseMapper = new CatalogSharingResponseMapper(),
+		private array $httpClientParameters = [],
 	) {
 		parent::__construct();
 	}
@@ -206,9 +207,23 @@ class CatalogItemSender extends BaseSender implements CatalogItemUpdateSender
 
 	public function getHttpClientParameters(): array
 	{
-		return array_replace(parent::getHttpClientParameters(), [
+		return array_replace(parent::getHttpClientParameters(), $this->httpClientParameters, [
 			'disableSslVerification' => false,
 		]);
+	}
+
+	public function getShareWithHttpClientParameters(CatalogItem $item, array $parameters): Result
+	{
+		$previous = $this->httpClientParameters;
+		$this->httpClientParameters = array_replace($previous, $parameters);
+		try
+		{
+			return $this->getShare($item);
+		}
+		finally
+		{
+			$this->httpClientParameters = $previous;
+		}
 	}
 
 	protected function createAnswerForJsonResponse($queryResult, $response, $errors, $status): Result

@@ -37,6 +37,72 @@ final class Converter
 		$bb = Whitelist::stripForbiddenBbTags($bb);
 
 		$bb = (string)preg_replace(self::getPlainTextMediaPattern(), ' ', $bb);
+
+		$inlineCodeRanges = [];
+		$inlineCodeStart = null;
+		preg_match_all(
+			'#' . Whitelist::getTagPattern(['icode']) . '#iu',
+			$bb,
+			$inlineCodeTags,
+			PREG_OFFSET_CAPTURE,
+		);
+		foreach ($inlineCodeTags[0] as [$tag, $offset])
+		{
+			if ($tag[1] !== '/')
+			{
+				$inlineCodeStart ??= $offset + strlen($tag);
+			}
+			elseif ($inlineCodeStart !== null && preg_match('#^\\[/icode\\s*]$#iuD', $tag) === 1)
+			{
+				$inlineCodeRanges[] = [$inlineCodeStart, $offset];
+				$inlineCodeStart = null;
+			}
+		}
+		if ($inlineCodeRanges !== [])
+		{
+			$attributeTagPattern = Whitelist::getTagPattern(
+				array_diff(Whitelist::getTags(), ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']),
+			);
+			preg_match_all(
+				'#' . $attributeTagPattern . '#iu',
+				$bb,
+				$attributeTags,
+				PREG_OFFSET_CAPTURE,
+			);
+			$attributeRange = 0;
+			$range = 0;
+			$bb = (string)preg_replace_callback(
+				'#\\[/?h[1-6]]#iu',
+				static function (array $matches) use ($inlineCodeRanges, $attributeTags, &$range, &$attributeRange): string {
+					[$tag, $offset] = $matches[0];
+					while (
+						isset($attributeTags[0][$attributeRange])
+						&& $attributeTags[0][$attributeRange][1] + strlen($attributeTags[0][$attributeRange][0]) <= $offset
+					)
+					{
+						$attributeRange++;
+					}
+					if (isset($attributeTags[0][$attributeRange]) && $attributeTags[0][$attributeRange][1] < $offset)
+					{
+						return $tag;
+					}
+					while (isset($inlineCodeRanges[$range]) && $offset >= $inlineCodeRanges[$range][1])
+					{
+						$range++;
+					}
+					if (isset($inlineCodeRanges[$range]) && $offset >= $inlineCodeRanges[$range][0])
+					{
+						return '&#91;' . substr($tag, 1);
+					}
+
+					return $tag;
+				},
+				$bb,
+				-1,
+				$count,
+				PREG_OFFSET_CAPTURE,
+			);
+		}
 		$bb = (string)preg_replace(self::getPlainTextBlockPattern(), ' ', $bb);
 		$bb = (string)preg_replace(self::getPlainTextTagPattern(), '', $bb);
 		$bb = str_replace(['&#91;', '&#93;'], ['[', ']'], $bb);
@@ -52,7 +118,9 @@ final class Converter
 	{
 		if (self::$plainTextBlockPattern === null)
 		{
-			self::$plainTextBlockPattern = '#' . Whitelist::getTagPattern(['list', 'p']) . '|\\[\\*\\]#iu';
+			self::$plainTextBlockPattern = '#'
+				. Whitelist::getTagPattern(['list', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
+				. '|\\[\\*\\]#iu';
 		}
 
 		return self::$plainTextBlockPattern;

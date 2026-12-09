@@ -4,6 +4,9 @@ namespace Bitrix\Bizproc\Workflow\Entity;
 
 use Bitrix\Main;
 use Bitrix\Main\Entity;
+use Bitrix\Main\ORM\Fields\ScalarField;
+use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+use Bitrix\Main\ORM\Query\Query;
 
 /**
  * Class WorkflowInstanceTable
@@ -162,28 +165,17 @@ class WorkflowInstanceTable extends Entity\DataManager
 		$firstDocumentId = \CBPHelper::parseDocumentId($paramFirstDocumentId);
 		$secondDocumentId = \CBPHelper::parseDocumentId($paramSecondDocumentId);
 
-		$connection = Main\Application::getConnection();
-		$sqlHelper = $connection->getSqlHelper();
-		$table = $sqlHelper->quote(static::getTableName());
+		$filter = Query::filter()
+			->where('DOCUMENT_ID', (string)$secondDocumentId[2])
+			->where('ENTITY', (string)$secondDocumentId[1])
+			->where('MODULE_ID', (string)$secondDocumentId[0])
+		;
 
-		$firstDocId = $sqlHelper->forSql($firstDocumentId[2]);
-		$firstEntity = $sqlHelper->forSql($firstDocumentId[1]);
-		$firstModule = $sqlHelper->forSql($firstDocumentId[0]);
-
-		$secondDocId = $sqlHelper->forSql($secondDocumentId[2]);
-		$secondEntity = $sqlHelper->forSql($secondDocumentId[1]);
-		$secondModule = $sqlHelper->forSql($secondDocumentId[0]);
-
-		$connection->queryExecute("UPDATE {$table} 
-			SET 
-				DOCUMENT_ID = '{$firstDocId}',
-				ENTITY = '{$firstEntity}',
-				MODULE_ID = '{$firstModule}' 
-			WHERE 
-				DOCUMENT_ID = '{$secondDocId}' 
-				AND ENTITY = '{$secondEntity}' 
-				AND MODULE_ID = '{$secondModule}'
-		");
+		static::updateByFilter($filter, [
+			'DOCUMENT_ID' => (string)$firstDocumentId[2],
+			'ENTITY' => (string)$firstDocumentId[1],
+			'MODULE_ID' => (string)$firstDocumentId[0],
+		]);
 
 		return true;
 	}
@@ -193,27 +185,22 @@ class WorkflowInstanceTable extends Entity\DataManager
 		$oldType = \CBPHelper::parseDocumentId($paramOldType);
 		$newType = \CBPHelper::parseDocumentId($paramNewType);
 
-		$connection = Main\Application::getConnection();
-		$sqlHelper = $connection->getSqlHelper();
-		$table = $sqlHelper->quote(static::getTableName());
+		$templateIds = array_map('intval', $workflowTemplateIds);
+		if (empty($templateIds))
+		{
+			return true;
+		}
 
-		$firstEntity = $sqlHelper->forSql($oldType[1]);
-		$firstModule = $sqlHelper->forSql($oldType[0]);
+		$filter = Query::filter()
+			->where('ENTITY', (string)$newType[1])
+			->where('MODULE_ID', (string)$newType[0])
+			->whereIn('WORKFLOW_TEMPLATE_ID', $templateIds)
+		;
 
-		$secondEntity = $sqlHelper->forSql($newType[1]);
-		$secondModule = $sqlHelper->forSql($newType[0]);
-
-		$templates = implode(",", array_map('intval', $workflowTemplateIds));
-
-		$connection->queryExecute("UPDATE {$table} 
-			SET 
-				ENTITY = '{$firstEntity}',
-				MODULE_ID = '{$firstModule}' 
-			WHERE 
-				ENTITY = '{$secondEntity}' 
-				AND MODULE_ID = '{$secondModule}' 
-				AND WORKFLOW_TEMPLATE_ID IN ({$templates})
-		");
+		static::updateByFilter($filter, [
+			'ENTITY' => (string)$oldType[1],
+			'MODULE_ID' => (string)$oldType[0],
+		]);
 
 		return true;
 	}
@@ -231,23 +218,108 @@ class WorkflowInstanceTable extends Entity\DataManager
 	}
 
 	/**
-	 * @param array $data Entity data.
-	 * @throws Main\NotImplementedException
-	 * @return void
+	 * Conditional UPDATE of the instance rows matching an ORM filter, without ORM events.
+	 * Does not clean the entity cache, as the former raw SQL.
+	 *
+	 * @internal Write of an instance row goes through CBPWorkflowPersister.
+	 *
+	 * @param array|ConditionTree $filter Rows to update; an empty filter is refused.
+	 * @param array $data Values of scalar fields of the map.
+	 * @return int Count of the affected rows.
+	 * @throws Main\ArgumentException
 	 */
-	public static function add(array $data)
+	public static function updateByFilter(array|ConditionTree $filter, array $data): int
 	{
-		throw new Main\NotImplementedException("Use CBPStateService class.");
+		$entity = static::getEntity();
+
+		$where = (string)Query::buildFilterSql($entity, $filter);
+		if (trim($where) === '')
+		{
+			throw new Main\ArgumentException('Updating by empty filter is not allowed.', 'filter');
+		}
+
+		if (empty($data))
+		{
+			throw new Main\ArgumentException('Nothing to update.', 'data');
+		}
+
+		$dataToDb = [];
+		foreach ($data as $fieldName => $value)
+		{
+			$field = $entity->hasField($fieldName) ? $entity->getField($fieldName) : null;
+			if (!($field instanceof ScalarField))
+			{
+				throw new Main\ArgumentException("Field {$fieldName} is not a scalar field of the entity.", 'data');
+			}
+
+			$dataToDb[$fieldName] = $field->modifyValueBeforeSave($value, $data);
+		}
+
+		$connection = $entity->getConnection();
+		$helper = $connection->getSqlHelper();
+		$tableName = $entity->getDBTableName();
+
+		$update = $helper->prepareUpdate($tableName, static::replaceFieldName($dataToDb));
+		$connection->queryExecute(
+			'UPDATE ' . $helper->quote($tableName) . ' SET ' . $update[0] . ' WHERE ' . $where,
+			$update[1]
+		);
+
+		return $connection->getAffectedRowsCount();
 	}
 
 	/**
+	 * Conditional DELETE of the instance rows matching an ORM filter, without ORM events.
+	 * Cleans the entity cache after the count is taken.
+	 *
+	 * @internal Write of an instance row goes through CBPWorkflowPersister.
+	 *
+	 * @param array|ConditionTree $filter Rows to remove; an empty filter is refused.
+	 * @return int Count of the removed rows.
+	 * @throws Main\ArgumentException
+	 */
+	public static function deleteByFilterAndCount(array|ConditionTree $filter): int
+	{
+		$entity = static::getEntity();
+
+		$where = (string)Query::buildFilterSql($entity, $filter);
+		if (trim($where) === '')
+		{
+			throw new Main\ArgumentException('Deleting by empty filter is not allowed.', 'filter');
+		}
+
+		$connection = $entity->getConnection();
+		$helper = $connection->getSqlHelper();
+		$tableName = $entity->getDBTableName();
+
+		$connection->queryExecute('DELETE FROM ' . $helper->quote($tableName) . ' WHERE ' . $where);
+		$count = $connection->getAffectedRowsCount();
+
+		static::cleanCache();
+
+		return $count;
+	}
+
+	/**
+	 * @internal Write of an instance row goes through CBPWorkflowPersister.
+	 *
+	 * @param array $data Entity data.
+	 * @return Main\ORM\Data\AddResult
+	 */
+	public static function add(array $data)
+	{
+		return parent::add($data);
+	}
+
+	/**
+	 * @internal Write of an instance row goes through CBPWorkflowPersister.
+	 *
 	 * @param mixed $primary Primary key.
 	 * @param array $data Entity data.
-	 * @throws Main\NotImplementedException
-	 * @return void
+	 * @return Main\ORM\Data\UpdateResult
 	 */
 	public static function update($primary, array $data)
 	{
-		throw new Main\NotImplementedException("Use CBPStateService class.");
+		return parent::update($primary, $data);
 	}
 }

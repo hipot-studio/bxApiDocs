@@ -11,6 +11,8 @@ use Bitrix\TasksMobile\UserField\Dto\UserFieldDto;
 
 final class TaskDto extends Dto
 {
+	private bool $includeEmailInResponse = false;
+
 	public int $id;
 	public string $name;
 	public string $description;
@@ -19,8 +21,6 @@ final class TaskDto extends Dto
 	public int $flowId = 0;
 	public int $timeElapsed;
 	public int $timeEstimate;
-	public int $commentsCount;
-	public int $serviceCommentsCount;
 	public int $newCommentsCount;
 	public int $viewsCount = 0;
 	public int $resultsCount = 0;
@@ -73,6 +73,7 @@ final class TaskDto extends Dto
 	public ?int $endDatePlan = null;
 	public ?int $startDate = null;
 	public ?int $endDate = null;
+	public ?int $createdDate = null;
 	public ?int $activeDodTypeId = null;
 
 	public ChecklistSummaryDto $checklist;
@@ -84,6 +85,7 @@ final class TaskDto extends Dto
 
 	/** @var RelatedCrmItemDto[] */
 	public array $crm = [];
+	public ?array $email = null;
 
 	/** @var DodTypesDto[] */
 	public array $dodTypes = [];
@@ -96,6 +98,11 @@ final class TaskDto extends Dto
 	public array $userFields;
 	public array $userFieldNames;
 	public bool $shouldShowKanbanStages = false;
+
+	public function includeEmailInResponse(): void
+	{
+		$this->includeEmailInResponse = true;
+	}
 
 	public function getCasts(): array
 	{
@@ -117,6 +124,20 @@ final class TaskDto extends Dto
 				{
 					$converter = new Converter(Converter::KEYS | Converter::TO_CAMEL | Converter::LC_FIRST);
 					$fields['actions'] = $converter->process($fields['actions']);
+				}
+
+				return $fields;
+			},
+		];
+	}
+
+	protected function getEncoders(): array
+	{
+		return [
+			function (array $fields): array {
+				if (!$this->includeEmailInResponse && $fields['email'] === null)
+				{
+					unset($fields['email']);
 				}
 
 				return $fields;

@@ -18,16 +18,42 @@ final class AccessSupport
 	private const RIGHT_DENIED = 'D';
 	private const RIGHT_WRITE = 'W';
 
-	/** Reading an order. Parity with Controller::checkReadPermissionEntity(). */
-	public function ensureOrderRead(): Result
+	private readonly \Closure $readModuleRight;
+
+	/**
+	 * @param (\Closure(): string)|null $readModuleRight Reads the `sale` module right of the current user.
+	 */
+	public function __construct(?\Closure $readModuleRight = null)
+	{
+		$this->readModuleRight = $readModuleRight ?? static function (): string {
+			global $APPLICATION;
+
+			return (string)$APPLICATION->GetGroupRight('sale');
+		};
+	}
+
+	/** Reading a resource of the module. Parity with Controller::checkReadPermissionEntity(). */
+	public function ensureModuleRead(): Result
 	{
 		return $this->ensureModuleRight(fn(string $right): bool => $right !== self::RIGHT_DENIED);
 	}
 
-	/** Writing an order, including the exchange methods. Parity with Controller::checkModifyPermissionEntity(). */
-	public function ensureOrderModify(): Result
+	/** Writing a resource of the module. Parity with Controller::checkModifyPermissionEntity(). */
+	public function ensureModuleModify(): Result
 	{
 		return $this->ensureModuleRight(fn(string $right): bool => $right >= self::RIGHT_WRITE);
+	}
+
+	/** Reading an order. */
+	public function ensureOrderRead(): Result
+	{
+		return $this->ensureModuleRead();
+	}
+
+	/** Writing an order, including the exchange methods. */
+	public function ensureOrderModify(): Result
+	{
+		return $this->ensureModuleModify();
 	}
 
 	/**
@@ -36,18 +62,11 @@ final class AccessSupport
 	private function ensureModuleRight(callable $isAllowed): Result
 	{
 		$result = new Result();
-		if (!$isAllowed($this->getSaleModuleRight()))
+		if (!$isAllowed((string)($this->readModuleRight)()))
 		{
 			$result->addError(new Error('Access denied', RestErrorCode::ACCESS_DENIED));
 		}
 
 		return $result;
-	}
-
-	private function getSaleModuleRight(): string
-	{
-		global $APPLICATION;
-
-		return (string)$APPLICATION->GetGroupRight('sale');
 	}
 }

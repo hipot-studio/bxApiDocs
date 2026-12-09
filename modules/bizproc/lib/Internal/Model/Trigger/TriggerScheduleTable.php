@@ -4,17 +4,14 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Model\Trigger;
 
-use Bitrix\Main\ArgumentException;
-use Bitrix\Main\DB\SqlQueryException;
+use Bitrix\Bizproc\Workflow\Template\UpdateByFilterTrait;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\ArrayField;
 use Bitrix\Main\ORM;
-use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\DateTime;
-use Bitrix\Main\ORM\Query\Query;
 
 /**
  * Class TriggerScheduleTable
@@ -50,6 +47,7 @@ use Bitrix\Main\ORM\Query\Query;
 class TriggerScheduleTable extends DataManager
 {
 	use ORM\Data\Internal\DeleteByFilterTrait;
+	use UpdateByFilterTrait;
 
 	public static function getTableName(): string
 	{
@@ -83,29 +81,4 @@ class TriggerScheduleTable extends DataManager
 		];
 	}
 
-	/**
-	 * @param array $filter
-	 * @param array $fields
-	 *
-	 * @return int
-	 * @throws ArgumentException
-	 * @throws SqlQueryException
-	 * @throws SystemException
-	 */
-	public static function updateByFilter(array $filter, array $fields): int
-	{
-		$entity = static::getEntity();
-		$sqlHelper = $entity->getConnection()->getSqlHelper();
-		$update = $sqlHelper->prepareUpdate(static::getTableName(), $fields);
-		$where = Query::buildFilterSql($entity, $filter);
-
-		if ($where !== '' && $update[0] !== '')
-		{
-			$sql = "UPDATE " . static::getTableName() . " SET {$update[0]} WHERE {$where}";
-			$entity->getConnection()->queryExecute($sql);
-			return $entity->getConnection()->getAffectedRowsCount();
-		}
-
-		return 0;
-	}
 }

@@ -11,6 +11,7 @@ use Bitrix\Bizproc\Api\Request\WorkflowStateService\GetAverageWorkflowDurationRe
 use Bitrix\Bizproc\Api\Request\WorkflowStateService\GetTimelineRequest;
 use Bitrix\Bizproc\Api\Service\UserService;
 use Bitrix\Bizproc\Api\Service\WorkflowStateService;
+use Bitrix\Bizproc\Internal\Service\TemplateInstances\TemplateInstancesAccessService;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Bizproc;
 
@@ -188,12 +189,15 @@ class Workflow extends Base
 			return null;
 		}
 
-		$query = Bizproc\Workflow\Entity\WorkflowInstanceTable::query();
-		$query->addFilter('WORKFLOW_TEMPLATE_ID', $templateId)
-			->addSelect('ID')
-			->setOrder(['STARTED' => 'ASC'])
+		$query = (new TemplateInstancesAccessService())->buildQuery(
+			$templateId,
+			(int)$this->getCurrentUser()->getId(),
+			limit: self::PAGE_SIZE + 1,
+			offset: max($offset, 0),
+		);
+		$query->addSelect('ID')
 			->setLimit(self::PAGE_SIZE + 1)
-			->setOffset($offset)
+			->setOffset(max($offset, 0))
 		;
 		$result = $query->exec();
 		$ids = array_column($result->fetchAll(), 'ID');

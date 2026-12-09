@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Entity\Debugger;
 
+use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Type\Contract\Arrayable;
 use Psr\Log\LoggerInterface;
 use Psr\Log\LoggerTrait;
@@ -15,9 +16,39 @@ final class Logs implements LoggerInterface, Arrayable
 	use LoggerTrait;
 
 	/**
-	 * @var array<array-key, array{level: string, message: string, context: array<array-key, mixed>|null, timestamp: float}>
+	 * @var list<array<array-key, mixed>>
 	 */
 	private array $buffer = [];
+
+	public static function fromArray(array $rows): self
+	{
+		if (!array_is_list($rows))
+		{
+			throw new ArgumentException('Logs must be a list of entries.', 'rows');
+		}
+
+		foreach ($rows as $row)
+		{
+			$timestamp = is_array($row) ? ($row['timestamp'] ?? null) : null;
+			if (
+				!is_array($row)
+				|| !isset($row['level'], $row['message'])
+				|| !array_key_exists('context', $row)
+				|| !is_string($row['level'])
+				|| !is_string($row['message'])
+				|| ($row['context'] !== null && !is_array($row['context']))
+				|| (!is_int($timestamp) && (!is_float($timestamp) || !is_finite($timestamp)))
+			)
+			{
+				throw new ArgumentException('Invalid log entry.', 'rows');
+			}
+		}
+
+		$logs = new self();
+		$logs->buffer = $rows;
+
+		return $logs;
+	}
 
 	public function toArray(): array
 	{

@@ -16,12 +16,22 @@ trait ChecklistTrait
 	 * @param $params
 	 * @return bool
 	 */
-	private function isList($params): bool
+	private function isItemSet($params): bool
 	{
-		return
-			is_array($params)
-			&& (array_keys($params)[0] ?? null) === 0
-		;
+		if (!is_array($params))
+		{
+			return false;
+		}
+
+		foreach ($params as $row)
+		{
+			if (!is_array($row))
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -64,7 +74,7 @@ trait ChecklistTrait
 			return $params;
 		}
 
-		if (is_array($params) && !$this->isList($params))
+		if (is_array($params) && !$this->isItemSet($params))
 		{
 			// a plain array reaches the rules from the transport, so it carries no trusted attributes
 			return ChecklistModel::createFromRequest($params);

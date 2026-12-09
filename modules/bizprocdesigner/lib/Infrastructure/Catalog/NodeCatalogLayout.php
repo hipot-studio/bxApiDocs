@@ -9,6 +9,7 @@ final class NodeCatalogLayout
 	private const ORDER = [
 		'starter' => [
 			['ScheduledTrigger'],
+			['AutomationManualStartTrigger'],
 			['CrmEntityCreateTrigger', 'LEAD'],
 			['CrmEntityCreateTrigger', 'DEAL'],
 			['CrmEntityCreateTrigger', 'CONTACT'],
@@ -272,6 +273,7 @@ final class NodeCatalogLayout
 		'workflow' => [
 			['EmptyBlockActivity', 'FRAME'],
 			['PoolNode'],
+			['CommentNode'],
 			['SetupTemplateActivity'],
 			['IfElseBranchActivity'],
 			['SwitchNode'],
@@ -292,6 +294,16 @@ final class NodeCatalogLayout
 			['SetStateNode'],
 			['HandleExternalEventActivity'],
 			['DelayActivity'],
+		],
+		'process_control' => [
+			['ProcessPublishedTrigger'],
+			['ProcessCompletedTrigger'],
+			['ProcessErrorTrigger'],
+			['ProcessStoppedTrigger'],
+			['ProcessStartedTrigger'],
+			['ProcessStallTrigger'],
+			['ProcessRunTooLongTrigger'],
+			['ProcessTaskUnansweredTrigger'],
 		],
 		'storage' => [
 			['CreateStorageNode'],

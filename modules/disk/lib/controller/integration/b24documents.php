@@ -7,18 +7,17 @@ use Bitrix\Disk\Config\Feature\VibeofficeAdministrationFlag;
 use Bitrix\Disk\Document;
 use Bitrix\Disk\Internals\Engine;
 use Bitrix\Disk\Internals\Error\Error;
-use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Config\ConfigurationException;
 use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\ActionFilter;
+use Bitrix\Main\ModuleManager;
 use Bitrix\Main\Result;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Main\Security\Cipher;
 use Bitrix\Main\Security\SecurityException;
 use Bitrix\Main\Security\Sign\Signer;
-use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\Json;
 use Throwable;
 
@@ -72,6 +71,8 @@ final class B24Documents extends Engine\Controller
 		$configuration = new Document\OnlyOffice\Configuration();
 		if ($configuration->getStoredCloudRegistrationData())
 		{
+			$this->wakeBoxAgent();
+
 			return;
 		}
 
@@ -82,20 +83,61 @@ final class B24Documents extends Engine\Controller
 		$result = $cloudRegistration->registerPortal();
 		if ($result->isSuccess() && isset($result->getData()['client']))
 		{
-			(new Disk\Public\Command\ChangeDefaultViewerServiceCommand(
-				code: Document\OnlyOffice\OnlyOfficeHandler::getCode(),
-			))->run();
+			$selection = (new Document\Vibeoffice\Box\CloudDocumentsChoice())->select();
 
-			$configuration->storeCloudRegistration($result->getData()['client']);
+			// The box agent compares and publishes a recovered registration under the same lock, so it can never
+			// overwrite the server an administrator registers while it is recovering.
+			try
+			{
+				Document\Vibeoffice\Box\CloudDocumentsSelection::withLock(static function () use ($configuration, $result): void {
+					$configuration->storeCloudRegistration($result->getData()['client']);
+					Option::set('disk', 'documents_enabled', 'Y');
+					Option::set('disk', 'disk_onlyoffice_server', $result->getData()['documentServer']['host']);
+				}, 10);
+			}
+			catch (\Bitrix\Main\SystemException)
+			{
+				$this->addError(new Error('The document editor selection is being changed. Try again.'));
 
-			Option::set('disk', 'documents_enabled', 'Y');
-			Option::set('disk', 'disk_onlyoffice_server', $result->getData()['documentServer']['host']);
-			// Unregistering cloud documents disabled the VibeOffice agent of the box; registering them again enables it.
-			Document\Vibeoffice\Box\AutoConnectJournal::enable();
+				return;
+			}
+			$this->wakeBoxAgent();
+
+			if (!$selection->isSuccess())
+			{
+				$this->addErrors($selection->getErrors());
+			}
 		}
 		else
 		{
 			$this->addErrors($result->getErrors());
+		}
+	}
+
+	private function wakeBoxAgent(): void
+	{
+		try
+		{
+			if (ModuleManager::isModuleInstalled('bitrix24'))
+			{
+				return;
+			}
+
+			$result = Document\Vibeoffice\Box\AutoConnectJournal::enable();
+			if (!$result->isSuccess())
+			{
+				$this->addErrors($result->getErrors());
+
+				return;
+			}
+			if ($result->getData()['wake'])
+			{
+				Document\Vibeoffice\Cloud\AutoConnectSchedule::runSoon(time());
+			}
+		}
+		catch (Throwable)
+		{
+			// The hourly agent can pick up the saved registration.
 		}
 	}
 
@@ -217,11 +259,19 @@ final class B24Documents extends Engine\Controller
 				if ($enabled === 'Y')
 				{
 					$configuration->enableOnPortal();
+					// Switching VibeOffice back on resumes the hourly check, so a later loss of keys is restored again.
+					// A Docs refusal of the administrator stays: only Docs registration lifts it.
+					if (Document\Vibeoffice\Box\AutoConnectJournal::isDisabledByVibeofficeSwitch())
+					{
+						Document\Vibeoffice\Box\AutoConnectJournal::reset();
+					}
 				}
 				else
 				{
 					$configuration->disableOnPortal();
-					Document\Vibeoffice\Box\AutoConnectJournal::disable();
+					Document\Vibeoffice\Box\AutoConnectJournal::disable(
+						Document\Vibeoffice\Box\AutoConnectJournal::DISABLED_BY_VIBEOFFICE,
+					);
 				}
 			}
 			catch (ConfigurationException)
@@ -348,7 +398,16 @@ final class B24Documents extends Engine\Controller
 		$tempSecretForDomainVerification = $configuration->getTempSecretForDomainVerification();
 		if (!$tempSecretForDomainVerification)
 		{
-			$this->addError(new Error('Empty secret.'));
+			$diagnostics = null;
+			try
+			{
+				$diagnostics = $configuration->describeEmptyTempSecret();
+			}
+			catch (\Throwable)
+			{
+				// Diagnostics must never change the answer.
+			}
+			$this->addError(new Error('Empty secret.', 0, $diagnostics));
 
 			return null;
 		}
@@ -372,67 +431,10 @@ final class B24Documents extends Engine\Controller
 
 	public function listAllowedServersAction(): array
 	{
-		$primarySettings = Configuration::getInstance()->get('b24documents');
-		if (!empty($primarySettings['proxyServers']))
-		{
-			return [
-				'servers' => $primarySettings['proxyServers'],
-			];
-		}
+		$result = Document\OnlyOffice\Cloud\ServerList::get();
+		$this->addErrors($result->getErrors());
 
-		$configuration = new Document\OnlyOffice\Configuration();
-		$serverListUrl = $configuration->getB24DocumentsServerListEndpoint();
-		if (!$serverListUrl)
-		{
-			return [];
-		}
-
-		$http = new HttpClient([
-			'socketTimeout' => 5,
-			'streamTimeout' => 5,
-			'version' => HttpClient::HTTP_1_1,
-		]);
-
-		if ($http->get($serverListUrl) === false)
-		{
-			$this->addError(new Error('Server is not available.'));
-
-			return [];
-		}
-		if ($http->getStatus() !== 200)
-		{
-			$this->addError(new Error('Server is not available. Status ' . $http->getStatus()));
-
-			return [];
-		}
-
-		$response = Json::decode($http->getResult());
-		if (!$response)
-		{
-			$this->addError(new Error('Could not decode response.'));
-
-			return [];
-		}
-
-		if (empty($response['servers']))
-		{
-			$this->addError(new Error('Empty server list.'));
-
-			return [];
-		}
-
-		$servers = [];
-		foreach ($response['servers'] as $server)
-		{
-			$servers[] = [
-				'proxy' => $server['proxy'],
-				'region' => $server['region'] ?? null,
-			];
-		}
-
-		return [
-			'servers' => $servers,
-		];
+		return $result->getData();
 	}
 
 	public function baasServiceStatusAction(string $signedData): void

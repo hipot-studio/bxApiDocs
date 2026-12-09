@@ -102,10 +102,15 @@ if (Loader::includeModule('transformer'))
 						}
 						else
 						{
-							FilePreviewTable::add([
+							$resultAdd = FilePreviewTable::add([
 								'FILE_ID' => $params['fileId'],
 								'PREVIEW_ID' => $previewId,
 							]);
+
+							if ($resultAdd->getId())
+							{
+								$previewLogId = $resultAdd->getId();
+							}
 						}
 
 						self::sendNotifyAboutTransformation($params['fileId']);

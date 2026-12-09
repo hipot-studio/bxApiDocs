@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Landing\Integration\AiAssistant\Service;
 
+use Bitrix\AI\Public\Exception\CompanyQuotaUnavailableException;
 use Bitrix\Landing\Copilot\Manager as CopilotManager;
 use Bitrix\Landing\Integration\AiAssistant\Dto\AiSiteChatAvailabilityResult;
 use Bitrix\Landing\Markup\MarkupPage;
@@ -24,6 +25,7 @@ class AiSiteChatAvailabilityService
 	public const ERROR_PRODUCT_UNAVAILABLE = 'product_unavailable';
 	public const ERROR_FEATURE_DISABLED_BY_OPTION = 'feature_disabled_by_option';
 	public const ERROR_FEATURE_LIMITED = 'feature_limited';
+	public const ERROR_QUOTA_UNAVAILABLE = 'quota_unavailable';
 	public const ERROR_FEATURE_INACTIVE = 'feature_inactive';
 	public const ERROR_PAGE_MODE_MISMATCH = 'ai_sites_page_mode_mismatch';
 
@@ -39,9 +41,16 @@ class AiSiteChatAvailabilityService
 			return AiSiteChatAvailabilityResult::unavailable(self::ERROR_FEATURE_DISABLED_BY_OPTION);
 		}
 
-		if (!$this->isLandingCopilotFeatureEnabled())
+		try
 		{
-			return AiSiteChatAvailabilityResult::unavailable(self::ERROR_FEATURE_LIMITED);
+			if (!$this->isLandingCopilotFeatureEnabled())
+			{
+				return AiSiteChatAvailabilityResult::unavailable(self::ERROR_FEATURE_LIMITED);
+			}
+		}
+		catch (CompanyQuotaUnavailableException)
+		{
+			return AiSiteChatAvailabilityResult::unavailable(self::ERROR_QUOTA_UNAVAILABLE);
 		}
 
 		if (!$this->isLandingCopilotActive())
@@ -260,7 +269,7 @@ class AiSiteChatAvailabilityService
 
 	protected function isLandingCopilotFeatureEnabled(): bool
 	{
-		return CopilotManager::isFeatureEnabled();
+		return CopilotManager::isFeatureEnabled(throwOnQuotaUnavailable: true);
 	}
 
 	protected function isLandingCopilotActive(): bool

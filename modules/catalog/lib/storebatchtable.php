@@ -79,4 +79,35 @@ class StoreBatchTable extends DataManager
 			,
 		];
 	}
+
+	/**
+	 * Delete unbound exact-zero batches after their product has been deleted.
+	 * A single DELETE checks current amounts and bindings without a stale ID list.
+	 * The product guard also protects direct calls while the product still exists.
+	 * Tiny nonzero amounts and NULL are preserved; ORM delete events are not dispatched.
+	 * @internal
+	 */
+	public static function deleteUnusedByProduct(int $productId): void
+	{
+		if ($productId <= 0)
+		{
+			return;
+		}
+
+		$connection = self::getEntity()->getConnection();
+		$helper = $connection->getSqlHelper();
+		$table = $helper->quote(self::getTableName());
+		$bindingTable = $helper->quote(StoreBatchDocumentElementTable::getTableName());
+		$productTable = $helper->quote(ProductTable::getTableName());
+		$connection->queryExecute(
+			'delete from ' . $table
+			. ' where ' . $helper->quote('ELEMENT_ID') . ' = ' . $productId
+			. ' and ' . $helper->quote('AVAILABLE_AMOUNT') . ' = 0'
+			. ' and not exists (select 1 from ' . $bindingTable
+			. ' where ' . $bindingTable . '.' . $helper->quote('PRODUCT_BATCH_ID')
+			. ' = ' . $table . '.' . $helper->quote('ID') . ')'
+			. ' and not exists (select 1 from ' . $productTable
+			. ' where ' . $helper->quote('ID') . ' = ' . $productId . ')'
+		);
+	}
 }

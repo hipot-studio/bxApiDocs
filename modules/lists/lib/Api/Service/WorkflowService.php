@@ -158,7 +158,7 @@ final class WorkflowService
 		$parameters = [];
 		if ($this->isBpEnabled && $elementId >= 0)
 		{
-			$documentStates = $this->getDocumentStates($this->getComplexDocumentId($elementId));
+			$documentStates = $this->getNotRunningDocumentStates($elementId);
 			foreach ($documentStates as $state)
 			{
 				if (empty($state['ID']))
@@ -203,7 +203,7 @@ final class WorkflowService
 		if ($this->isBpEnabled && $response->isSuccess())
 		{
 			$complexDocumentId = $this->getComplexDocumentId($request->elementId);
-			$documentStates = $this->getDocumentStates($request->isNewElement ? null : $complexDocumentId);
+			$documentStates = $this->getNotRunningDocumentStates($request->isNewElement ? 0 : $request->elementId);
 			$timeToStart = (
 				isset($request->timeToStart) && $request->timeToStart >= 0
 					? $request->timeToStart
@@ -392,7 +392,7 @@ final class WorkflowService
 		}
 
 		$states = [];
-		foreach ($this->getDocumentStates($this->getComplexDocumentId($elementId)) as $documentState)
+		foreach ($this->getNotRunningDocumentStates($elementId) as $documentState)
 		{
 			$parameters = $documentState['TEMPLATE_PARAMETERS'] ?? [];
 			if (!empty($parameters))
@@ -424,7 +424,11 @@ final class WorkflowService
 		return $notTuned;
 	}
 
-	public function setConstants(array $request): Response
+	/**
+	 * @param callable|null $onTemplateUpdated fn(int $templateId): void, called after each template is saved.
+	 *   The templates are saved one by one, so a later failure leaves the earlier ones saved.
+	 */
+	public function setConstants(array $request, ?callable $onTemplateUpdated = null): Response
 	{
 		$response = new Response();
 
@@ -472,6 +476,10 @@ final class WorkflowService
 				foreach ($properties as $templateId => $constants)
 				{
 					\CBPWorkflowTemplateLoader::update($templateId, ['CONSTANTS' => $constants]);
+					if ($onTemplateUpdated !== null)
+					{
+						$onTemplateUpdated($templateId);
+					}
 				}
 			}
 		}

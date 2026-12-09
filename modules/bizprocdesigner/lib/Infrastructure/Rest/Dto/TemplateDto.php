@@ -19,7 +19,8 @@ use Bitrix\Rest\V3\Dto\DtoCollection;
  * Read and write share one shape on purpose - resending a template.get response into template.draft.add
  * must not hit an unknown property. Direction is expressed by the #[Editable] groups: the graph and the two
  * metadata fields are writable in the add group, the rest of the resource is read-only and is refused on
- * write by the standard form error.
+ * write by the standard form error. The warnings of a written graph are read-only as well: the answer of
+ * template.draft.add cannot be resent as it is, as its header cannot.
  */
 #[MappedBy(TemplateMapper::class)]
 class TemplateDto extends Dto
@@ -62,4 +63,11 @@ class TemplateDto extends Dto
 	#[Editable(['add'])]
 	#[Description('Connections of the graph. Comes only when the template is read back; on write it carries the graph.')]
 	public DtoCollection $connections;
+
+	#[ElementType(ValidationIssueDto::class)]
+	#[Description(
+		'Non-blocking risks of the graph just written, the same list template.validate gives for it.'
+		. ' Comes only in the answer of adding a draft.'
+	)]
+	public DtoCollection $warnings;
 }

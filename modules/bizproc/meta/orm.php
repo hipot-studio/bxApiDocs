@@ -483,11 +483,21 @@ namespace Bitrix\Bizproc\Internal\Model\LastValues {
 	 * Custom methods:
 	 * ---------------
 	 *
+	 * @method \int getId()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setId(\int|\Bitrix\Main\DB\SqlExpression $id)
+	 * @method bool hasId()
+	 * @method bool isIdFilled()
+	 * @method bool isIdChanged()
 	 * @method \int getTemplateId()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setTemplateId(\int|\Bitrix\Main\DB\SqlExpression $templateId)
 	 * @method bool hasTemplateId()
 	 * @method bool isTemplateIdFilled()
 	 * @method bool isTemplateIdChanged()
+	 * @method \int remindActualTemplateId()
+	 * @method \int requireTemplateId()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetTemplateId()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetTemplateId()
+	 * @method \int fillTemplateId()
 	 * @method \Bitrix\Main\Type\DateTime getVersionKey()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setVersionKey(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $versionKey)
 	 * @method bool hasVersionKey()
@@ -498,6 +508,56 @@ namespace Bitrix\Bizproc\Internal\Model\LastValues {
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetVersionKey()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetVersionKey()
 	 * @method \Bitrix\Main\Type\DateTime fillVersionKey()
+	 * @method \string getBlockId()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setBlockId(\string|\Bitrix\Main\DB\SqlExpression $blockId)
+	 * @method bool hasBlockId()
+	 * @method bool isBlockIdFilled()
+	 * @method bool isBlockIdChanged()
+	 * @method \string remindActualBlockId()
+	 * @method \string requireBlockId()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetBlockId()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetBlockId()
+	 * @method \string fillBlockId()
+	 * @method null|\string getVersionHash()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setVersionHash(null|\string|\Bitrix\Main\DB\SqlExpression $versionHash)
+	 * @method bool hasVersionHash()
+	 * @method bool isVersionHashFilled()
+	 * @method bool isVersionHashChanged()
+	 * @method null|\string remindActualVersionHash()
+	 * @method null|\string requireVersionHash()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetVersionHash()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetVersionHash()
+	 * @method null|\string fillVersionHash()
+	 * @method \string getCaptureKind()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setCaptureKind(\string|\Bitrix\Main\DB\SqlExpression $captureKind)
+	 * @method bool hasCaptureKind()
+	 * @method bool isCaptureKindFilled()
+	 * @method bool isCaptureKindChanged()
+	 * @method \string remindActualCaptureKind()
+	 * @method \string requireCaptureKind()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetCaptureKind()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetCaptureKind()
+	 * @method \string fillCaptureKind()
+	 * @method \string getCaptureState()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setCaptureState(\string|\Bitrix\Main\DB\SqlExpression $captureState)
+	 * @method bool hasCaptureState()
+	 * @method bool isCaptureStateFilled()
+	 * @method bool isCaptureStateChanged()
+	 * @method \string remindActualCaptureState()
+	 * @method \string requireCaptureState()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetCaptureState()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetCaptureState()
+	 * @method \string fillCaptureState()
+	 * @method null|\Bitrix\Main\Type\DateTime getTriggeredAt()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setTriggeredAt(null|\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $triggeredAt)
+	 * @method bool hasTriggeredAt()
+	 * @method bool isTriggeredAtFilled()
+	 * @method bool isTriggeredAtChanged()
+	 * @method null|\Bitrix\Main\Type\DateTime remindActualTriggeredAt()
+	 * @method null|\Bitrix\Main\Type\DateTime requireTriggeredAt()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetTriggeredAt()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetTriggeredAt()
+	 * @method null|\Bitrix\Main\Type\DateTime fillTriggeredAt()
 	 * @method null|\string getWorkflowId()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setWorkflowId(null|\string|\Bitrix\Main\DB\SqlExpression $workflowId)
 	 * @method bool hasWorkflowId()
@@ -548,16 +608,16 @@ namespace Bitrix\Bizproc\Internal\Model\LastValues {
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetStatus()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetStatus()
 	 * @method \int fillStatus()
-	 * @method \Bitrix\Main\Type\DateTime getCompletedAt()
-	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setCompletedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $completedAt)
+	 * @method null|\Bitrix\Main\Type\DateTime getCompletedAt()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setCompletedAt(null|\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $completedAt)
 	 * @method bool hasCompletedAt()
 	 * @method bool isCompletedAtFilled()
 	 * @method bool isCompletedAtChanged()
-	 * @method \Bitrix\Main\Type\DateTime remindActualCompletedAt()
-	 * @method \Bitrix\Main\Type\DateTime requireCompletedAt()
+	 * @method null|\Bitrix\Main\Type\DateTime remindActualCompletedAt()
+	 * @method null|\Bitrix\Main\Type\DateTime requireCompletedAt()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetCompletedAt()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetCompletedAt()
-	 * @method \Bitrix\Main\Type\DateTime fillCompletedAt()
+	 * @method null|\Bitrix\Main\Type\DateTime fillCompletedAt()
 	 * @method \Bitrix\Main\Type\DateTime getUpdatedAt()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setUpdatedAt(\Bitrix\Main\Type\DateTime|\Bitrix\Main\DB\SqlExpression $updatedAt)
 	 * @method bool hasUpdatedAt()
@@ -568,6 +628,46 @@ namespace Bitrix\Bizproc\Internal\Model\LastValues {
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetUpdatedAt()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetUpdatedAt()
 	 * @method \Bitrix\Main\Type\DateTime fillUpdatedAt()
+	 * @method null|\string getTriggerValuesData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setTriggerValuesData(null|\string|\Bitrix\Main\DB\SqlExpression $triggerValuesData)
+	 * @method bool hasTriggerValuesData()
+	 * @method bool isTriggerValuesDataFilled()
+	 * @method bool isTriggerValuesDataChanged()
+	 * @method null|\string remindActualTriggerValuesData()
+	 * @method null|\string requireTriggerValuesData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetTriggerValuesData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetTriggerValuesData()
+	 * @method null|\string fillTriggerValuesData()
+	 * @method null|\string getDocumentData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setDocumentData(null|\string|\Bitrix\Main\DB\SqlExpression $documentData)
+	 * @method bool hasDocumentData()
+	 * @method bool isDocumentDataFilled()
+	 * @method bool isDocumentDataChanged()
+	 * @method null|\string remindActualDocumentData()
+	 * @method null|\string requireDocumentData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetDocumentData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetDocumentData()
+	 * @method null|\string fillDocumentData()
+	 * @method null|\string getSchemaData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setSchemaData(null|\string|\Bitrix\Main\DB\SqlExpression $schemaData)
+	 * @method bool hasSchemaData()
+	 * @method bool isSchemaDataFilled()
+	 * @method bool isSchemaDataChanged()
+	 * @method null|\string remindActualSchemaData()
+	 * @method null|\string requireSchemaData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetSchemaData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetSchemaData()
+	 * @method null|\string fillSchemaData()
+	 * @method null|\string getOmittedData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setOmittedData(null|\string|\Bitrix\Main\DB\SqlExpression $omittedData)
+	 * @method bool hasOmittedData()
+	 * @method bool isOmittedDataFilled()
+	 * @method bool isOmittedDataChanged()
+	 * @method null|\string remindActualOmittedData()
+	 * @method null|\string requireOmittedData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues resetOmittedData()
+	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues unsetOmittedData()
+	 * @method null|\string fillOmittedData()
 	 * @method \string getValuesData()
 	 * @method \Bitrix\Bizproc\Internal\Model\LastValues\EO_WorkflowLastValues setValuesData(\string|\Bitrix\Main\DB\SqlExpression $valuesData)
 	 * @method bool hasValuesData()
@@ -621,9 +721,21 @@ namespace Bitrix\Bizproc\Internal\Model\LastValues {
 	 * Custom methods:
 	 * ---------------
 	 *
+	 * @method \int[] getIdList()
 	 * @method \int[] getTemplateIdList()
+	 * @method \int[] fillTemplateId()
 	 * @method \Bitrix\Main\Type\DateTime[] getVersionKeyList()
 	 * @method \Bitrix\Main\Type\DateTime[] fillVersionKey()
+	 * @method \string[] getBlockIdList()
+	 * @method \string[] fillBlockId()
+	 * @method null|\string[] getVersionHashList()
+	 * @method null|\string[] fillVersionHash()
+	 * @method \string[] getCaptureKindList()
+	 * @method \string[] fillCaptureKind()
+	 * @method \string[] getCaptureStateList()
+	 * @method \string[] fillCaptureState()
+	 * @method null|\Bitrix\Main\Type\DateTime[] getTriggeredAtList()
+	 * @method null|\Bitrix\Main\Type\DateTime[] fillTriggeredAt()
 	 * @method null|\string[] getWorkflowIdList()
 	 * @method null|\string[] fillWorkflowId()
 	 * @method null|\string[] getModuleIdList()
@@ -634,10 +746,18 @@ namespace Bitrix\Bizproc\Internal\Model\LastValues {
 	 * @method null|\string[] fillDocumentId()
 	 * @method \int[] getStatusList()
 	 * @method \int[] fillStatus()
-	 * @method \Bitrix\Main\Type\DateTime[] getCompletedAtList()
-	 * @method \Bitrix\Main\Type\DateTime[] fillCompletedAt()
+	 * @method null|\Bitrix\Main\Type\DateTime[] getCompletedAtList()
+	 * @method null|\Bitrix\Main\Type\DateTime[] fillCompletedAt()
 	 * @method \Bitrix\Main\Type\DateTime[] getUpdatedAtList()
 	 * @method \Bitrix\Main\Type\DateTime[] fillUpdatedAt()
+	 * @method null|\string[] getTriggerValuesDataList()
+	 * @method null|\string[] fillTriggerValuesData()
+	 * @method null|\string[] getDocumentDataList()
+	 * @method null|\string[] fillDocumentData()
+	 * @method null|\string[] getSchemaDataList()
+	 * @method null|\string[] fillSchemaData()
+	 * @method null|\string[] getOmittedDataList()
+	 * @method null|\string[] fillOmittedData()
 	 * @method \string[] getValuesDataList()
 	 * @method \string[] fillValuesData()
 	 *
@@ -14384,4 +14504,163 @@ namespace Bitrix\Bizproc\Internal\Model\StartStat {
 	 * @method \Bitrix\Bizproc\Internal\Model\StartStat\EO_WorkflowStartStat_Collection wakeUpCollection($rows)
 	 */
 	class EO_WorkflowStartStat_Entity extends \Bitrix\Main\ORM\Entity {}
+}
+/* ORMENTITYANNOTATION:Bitrix\Bizproc\Internal\Model\AutomationStat\AutomationDailyStatTable */
+namespace Bitrix\Bizproc\Internal\Model\AutomationStat {
+	/**
+	 * EO_AutomationDailyStat
+	 * @see \Bitrix\Bizproc\Internal\Model\AutomationStat\AutomationDailyStatTable
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int getTemplateId()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat setTemplateId(\int|\Bitrix\Main\DB\SqlExpression $templateId)
+	 * @method bool hasTemplateId()
+	 * @method bool isTemplateIdFilled()
+	 * @method bool isTemplateIdChanged()
+	 * @method \Bitrix\Main\Type\Date getStatDate()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat setStatDate(\Bitrix\Main\Type\Date|\Bitrix\Main\DB\SqlExpression $statDate)
+	 * @method bool hasStatDate()
+	 * @method bool isStatDateFilled()
+	 * @method bool isStatDateChanged()
+	 * @method \int getStartedCnt()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat setStartedCnt(\int|\Bitrix\Main\DB\SqlExpression $startedCnt)
+	 * @method bool hasStartedCnt()
+	 * @method bool isStartedCntFilled()
+	 * @method bool isStartedCntChanged()
+	 * @method \int remindActualStartedCnt()
+	 * @method \int requireStartedCnt()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat resetStartedCnt()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat unsetStartedCnt()
+	 * @method \int fillStartedCnt()
+	 * @method \int getFailedCnt()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat setFailedCnt(\int|\Bitrix\Main\DB\SqlExpression $failedCnt)
+	 * @method bool hasFailedCnt()
+	 * @method bool isFailedCntFilled()
+	 * @method bool isFailedCntChanged()
+	 * @method \int remindActualFailedCnt()
+	 * @method \int requireFailedCnt()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat resetFailedCnt()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat unsetFailedCnt()
+	 * @method \int fillFailedCnt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @property-read array $primary
+	 * @property-read int $state @see \Bitrix\Main\ORM\Objectify\State
+	 * @property-read \Bitrix\Main\Type\Dictionary $customData
+	 * @property \Bitrix\Main\Authentication\Context $authContext
+	 * @method mixed get($fieldName)
+	 * @method mixed remindActual($fieldName)
+	 * @method mixed require($fieldName)
+	 * @method bool has($fieldName)
+	 * @method bool isFilled($fieldName)
+	 * @method bool isChanged($fieldName)
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat set($fieldName, $value)
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat reset($fieldName)
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat unset($fieldName)
+	 * @method void addTo($fieldName, $value)
+	 * @method void removeFrom($fieldName, $value)
+	 * @method void removeAll($fieldName)
+	 * @method \Bitrix\Main\ORM\Data\Result delete()
+	 * @method mixed fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method mixed[] collectValues($valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL)
+	 * @method \Bitrix\Main\ORM\Data\AddResult|\Bitrix\Main\ORM\Data\UpdateResult|\Bitrix\Main\ORM\Data\Result save()
+	 * @method static \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat wakeUp($data)
+	 */
+	class EO_AutomationDailyStat extends \Bitrix\Main\ORM\Objectify\EntityObject {
+		/* @var \Bitrix\Bizproc\Internal\Model\AutomationStat\AutomationDailyStatTable */
+		static public $dataClass = '\Bitrix\Bizproc\Internal\Model\AutomationStat\AutomationDailyStatTable';
+		/**
+		 * @param bool|array $setDefaultValues
+		 */
+		public function __construct($setDefaultValues = true) {}
+	}
+}
+namespace Bitrix\Bizproc\Internal\Model\AutomationStat {
+	/**
+	 * EO_AutomationDailyStat_Collection
+	 *
+	 * Custom methods:
+	 * ---------------
+	 *
+	 * @method \int[] getTemplateIdList()
+	 * @method \Bitrix\Main\Type\Date[] getStatDateList()
+	 * @method \int[] getStartedCntList()
+	 * @method \int[] getFailedCntList()
+	 * @method \int[] fillStartedCnt()
+	 * @method \int[] fillFailedCnt()
+	 *
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @property-read \Bitrix\Main\ORM\Entity $entity
+	 * @method void add(\Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat $object)
+	 * @method bool has(\Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat $object)
+	 * @method bool hasByPrimary($primary)
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat getByPrimary($primary)
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat[] getAll()
+	 * @method bool remove(\Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat $object)
+	 * @method void removeByPrimary($primary)
+	 * @method array|\Bitrix\Main\ORM\Objectify\Collection|null fill($fields = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL) flag or array of field names
+	 * @method static \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection wakeUp($data)
+	 * @method \Bitrix\Main\ORM\Data\Result save($ignoreEvents = false)
+	 * @method void offsetSet() ArrayAccess
+	 * @method void offsetExists() ArrayAccess
+	 * @method void offsetUnset() ArrayAccess
+	 * @method void offsetGet() ArrayAccess
+	 * @method void rewind() Iterator
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat current() Iterator
+	 * @method mixed key() Iterator
+	 * @method void next() Iterator
+	 * @method bool valid() Iterator
+	 * @method int count() Countable
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection merge(?\Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection $collection)
+	 * @method bool isEmpty()
+	 * @method array collectValues(int $valuesType = \Bitrix\Main\ORM\Objectify\Values::ALL, int $fieldsMask = \Bitrix\Main\ORM\Fields\FieldTypeMask::ALL, bool $recursive = false)
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat|null find(callable $callback)
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection filter(callable $callback)
+	 */
+	class EO_AutomationDailyStat_Collection extends \Bitrix\Main\ORM\Objectify\Collection implements \ArrayAccess, \Iterator, \Countable {
+		/* @var \Bitrix\Bizproc\Internal\Model\AutomationStat\AutomationDailyStatTable */
+		static public $dataClass = '\Bitrix\Bizproc\Internal\Model\AutomationStat\AutomationDailyStatTable';
+	}
+}
+namespace Bitrix\Bizproc\Internal\Model\AutomationStat {
+	/**
+	 * @method static EO_AutomationDailyStat_Query query()
+	 * @method static EO_AutomationDailyStat_Result getByPrimary($primary, array $parameters = [])
+	 * @method static EO_AutomationDailyStat_Result getById($id)
+	 * @method static EO_AutomationDailyStat_Result getList(array $parameters = [])
+	 * @method static EO_AutomationDailyStat_Entity getEntity()
+	 * @method static \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat createObject($setDefaultValues = true)
+	 * @method static \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection createCollection()
+	 * @method static \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat wakeUpObject($row)
+	 * @method static \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection wakeUpCollection($rows)
+	 */
+	class AutomationDailyStatTable extends \Bitrix\Main\ORM\Data\DataManager {}
+	/**
+	 * Common methods:
+	 * ---------------
+	 *
+	 * @method EO_AutomationDailyStat_Result exec()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat fetchObject()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection fetchCollection()
+	 */
+	class EO_AutomationDailyStat_Query extends \Bitrix\Main\ORM\Query\Query {}
+	/**
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat fetchObject()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection fetchCollection()
+	 */
+	class EO_AutomationDailyStat_Result extends \Bitrix\Main\ORM\Query\Result {}
+	/**
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat createObject($setDefaultValues = true)
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection createCollection()
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat wakeUpObject($row)
+	 * @method \Bitrix\Bizproc\Internal\Model\AutomationStat\EO_AutomationDailyStat_Collection wakeUpCollection($rows)
+	 */
+	class EO_AutomationDailyStat_Entity extends \Bitrix\Main\ORM\Entity {}
 }

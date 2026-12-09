@@ -75,7 +75,7 @@ class CBPRpaRequestActivity extends CBPRpaApproveActivity
 			$arEventParameters["REAL_USER_ID"] = $arEventParameters["USER_ID"];
 		}
 
-		$taskUsers = \CBPTaskService::getTaskUserIds($this->taskId);
+		$taskUsers = $this->getTaskUserIds();
 
 		$arEventParameters["USER_ID"] = intval($arEventParameters["USER_ID"]);
 		$arEventParameters["REAL_USER_ID"] = intval($arEventParameters["REAL_USER_ID"]);
@@ -91,7 +91,23 @@ class CBPRpaRequestActivity extends CBPRpaApproveActivity
 
 		$taskId = $this->taskId;
 		$this->Unsubscribe($this);
-		$this->ExecuteAction($this->Actions[0], $taskId, 'user_'.$arEventParameters['REAL_USER_ID'], $arEventParameters['FIELDS']);
+		$this->ExecuteAction(
+			$this->Actions[0],
+			$taskId,
+			'user_'.$arEventParameters['REAL_USER_ID'],
+			$this->filterFieldsToSet($arEventParameters['FIELDS'] ?? [])
+		);
+	}
+
+	private function filterFieldsToSet(mixed $fields): array
+	{
+		$fieldsToSet = $this->FieldsToSet;
+		if (!is_array($fields) || !is_array($fieldsToSet) || empty($fieldsToSet))
+		{
+			return [];
+		}
+
+		return array_intersect_key($fields, array_flip($fieldsToSet));
 	}
 
 	public static function PostTaskForm($arTask, $userId, $arRequest, &$arErrors, $userName = "", $realUserId = null)

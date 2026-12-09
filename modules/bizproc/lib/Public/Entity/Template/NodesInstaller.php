@@ -45,4 +45,16 @@ class NodesInstaller
 
 		return $replacements === [] ? $message : strtr($message, $replacements);
 	}
+
+	/**
+	 * Hook for processing a phrase placed inside a longer string - a literal of an expression or a JSON
+	 * of blocks - at install time. Literals of Calc\Parser know no escaping, so the default drops the
+	 * characters that would end the literal or break the JSON.
+	 */
+	public function prepareEmbeddedMessage(string $code, string $message): string
+	{
+		$message = strtr($this->prepareMessage($code, $message), ['"' => '”', "'" => '’', '\\' => '/']);
+
+		return preg_replace('/[\x00-\x1F]/', ' ', $message);
+	}
 }

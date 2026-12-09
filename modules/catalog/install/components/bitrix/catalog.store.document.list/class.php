@@ -853,14 +853,16 @@ class CatalogStoreDocumentListComponent extends CBitrixComponent implements Cont
 					JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_FORCE_OBJECT
 				);
 
-				$columnDescription['events'] = [
-					'click' => 'BX.delegate(function() {BX.Catalog.DocumentGridManager.Instance.applyFilter(' . $encodedFilter . ')})',
+				$column['DOC_TYPE'] = $this->prepareFilterLabelsView([
+					$columnDescription + ['filter' => $encodedFilter],
+				]);
+			}
+			else
+			{
+				$column['DOC_TYPE'] = [
+					'DOC_TYPE_LABEL' => $columnDescription,
 				];
 			}
-
-			$column['DOC_TYPE'] = [
-				'DOC_TYPE_LABEL' => $columnDescription,
-			];
 		}
 
 		if ($column['STATUS'])
@@ -896,15 +898,13 @@ class CatalogStoreDocumentListComponent extends CBitrixComponent implements Cont
 			);
 
 			$labelColor .= ' label-uppercase';
-			$column['STATUS'] = [
-				'STATUS_LABEL' => [
+			$column['STATUS'] = $this->prepareFilterLabelsView([
+				[
 					'text' => $labelText,
 					'color' => $labelColor,
-					'events' => [
-						'click' => 'BX.delegate(function() {BX.Catalog.DocumentGridManager.Instance.applyFilter(' . $encodedFilter . ')})',
-					],
+					'filter' => $encodedFilter,
 				],
-			];
+			]);
 		}
 
 		$column['CONTRACTOR_ID'] = htmlspecialcharsbx($this->getContractorName($column));
@@ -966,25 +966,50 @@ class CatalogStoreDocumentListComponent extends CBitrixComponent implements Cont
 	{
 		$existingStores = $this->getStores();
 
-		$resultColumn = $column;
+		$labels = [];
 		foreach ($stores as $store)
 		{
 			$existingStoreTitle = $existingStores[$store]['TITLE'] ?? '';
 
-			$encodedFilter = Json::encode([
-				$fieldName => [$store],
-				$fieldName . '_label' => [$existingStoreTitle],
-			]);
-			$resultColumn[$fieldName][$fieldName . '_LABEL_' . $store] = [
+			$labels[] = [
 				'text' => $existingStoreTitle ?: Loc::getMessage('DOCUMENT_LIST_EMPTY_STORE_TITLE'),
 				'color' => 'ui-label-light',
-				'events' => [
-					'click' => 'BX.delegate(function() {BX.Catalog.DocumentGridManager.Instance.applyFilter(' . $encodedFilter . ')})',
-				],
+				'filter' => Json::encode([
+					$fieldName => [$store],
+					$fieldName . '_label' => [$existingStoreTitle],
+				]),
 			];
 		}
 
+		$resultColumn = $column;
+		$resultColumn[$fieldName] = $this->prepareFilterLabelsView($labels);
+
 		return $resultColumn;
+	}
+
+	/**
+	 * Renders the labels that apply a filter as buttons, so they are reachable and operable from the keyboard.
+	 * The labels of main.ui.grid are plain spans with a click handler: they take no focus.
+	 *
+	 * @param array $labels Items with the keys `text`, `color` and `filter` (a JSON-encoded filter value).
+	 * @return string
+	 */
+	private function prepareFilterLabelsView(array $labels): string
+	{
+		$result = '';
+		foreach ($labels as $label)
+		{
+			$result .=
+				'<button type="button"'
+				. ' class="ui-label ' . htmlspecialcharsbx($label['color']) . ' ui-label-fill ui-label-link'
+				. ' catalog-store-document-list-filter-label"'
+				. ' data-filter="' . htmlspecialcharsbx($label['filter']) . '">'
+				. '<span class="ui-label-inner">' . htmlspecialcharsbx($label['text']) . '</span>'
+				. '</button>'
+			;
+		}
+
+		return '<div class="main-grid-labels">' . $result . '</div>';
 	}
 
 	private function prepareTitleView($column): string
@@ -1173,6 +1198,7 @@ class CatalogStoreDocumentListComponent extends CBitrixComponent implements Cont
 			];
 
 			$menuButton = new SettingsButton($settingsButtonSettings);
+			$menuButton->addAttribute('aria-label', (string)Loc::getMessage('DOCUMENT_LIST_SETTINGS_BUTTON_ARIA'));
 			Toolbar::addButton($menuButton);
 		}
 	}

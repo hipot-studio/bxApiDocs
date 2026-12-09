@@ -22,7 +22,14 @@ class Detector implements DetectorInterface
 		{
 			if (ini_get('browscap') != '')
 			{
+				// Handle E_WARNING
+				set_error_handler(function () {
+					// noop
+				});
+
 				$info = get_browser($userAgent);
+
+				restore_error_handler();
 
 				if ($info)
 				{

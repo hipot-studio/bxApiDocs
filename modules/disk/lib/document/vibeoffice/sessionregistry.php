@@ -59,6 +59,7 @@ class SessionRegistry
 	/** Leave room for the surrounding context in the portable TEXT column. */
 	private const MAX_OPEN_CONTEXT_BYTES = 58_000;
 	private const OPEN_TOKEN_MAX_AGE_SECONDS = 7 * 24 * 3600;
+	private const UNBOUND_CLOSE_WAIT_SECONDS = 60;
 	private const PARTICIPANT_PATTERN = '/^[a-f0-9]{64}$/D';
 
 	protected array $tokenSessionIds = [];
@@ -2808,6 +2809,7 @@ class SessionRegistry
 		?int $rev = null,
 		?array $finalSave = null,
 		bool $addressed = true,
+		bool $waitForUnboundPlacement = false,
 	): Result
 	{
 		$terminated = $this->normalizeUuids($terminated);
@@ -2821,6 +2823,7 @@ class SessionRegistry
 
 		return $this->stateRepository->withLockedDocument($hostDocKey, function (array $state) use (
 			$hostDocKey, $terminated, $retained, $editorKey, $rev, $hasPlacement, $finalSave, $addressed,
+			$waitForUnboundPlacement,
 		): Result {
 			$adoptPlacement = $hasPlacement
 				&& $this->stateRepository->acceptsPlacement($state, ['editorKey' => $editorKey, 'rev' => $rev]);
@@ -2828,6 +2831,10 @@ class SessionRegistry
 			$sessionIds = [];
 			$closed = false;
 			$replayPending = false;
+			$unboundCloseWaiting = false;
+			$unboundClosePending = false;
+			$hasPendingOpen = null;
+			$legacyAddressed = $addressed && SharedSessionScope::version($state) === 0;
 			foreach ([PlatformSessionTable::STATUS_TERMINATED => $terminated, PlatformSessionTable::STATUS_ACTIVE => $retained] as $status => $uuids)
 			{
 				foreach ($uuids as $uuid)
@@ -2842,10 +2849,36 @@ class SessionRegistry
 					{
 						return $this->failure('Vibeoffice UUID belongs to another document.');
 					}
+					$unboundClose = $legacyAddressed && $status === PlatformSessionTable::STATUS_TERMINATED
+						&& ($row['DOCUMENT_SESSION_ID'] ?? null) === null && ($row['OPEN_TOKEN'] ?? null) === null;
+					if ($unboundClose && (!$row || $waitForUnboundPlacement))
+					{
+						$hasPendingOpen ??= $this->fetchLocked(
+							PlatformSessionTable::query()->setSelect(['ID'])
+								->where('HOST_DOC_KEY', $hostDocKey)
+								->where('STATUS', PlatformSessionTable::STATUS_PENDING)
+								->setLimit(1),
+						) !== null;
+						if ($hasPendingOpen)
+						{
+							// A recorded UUID defers proof only while the webhook cannot match the placement.
+							$replayPending = $replayPending || !$row;
+							$unboundClosePending = $unboundClosePending || ($row && $waitForUnboundPlacement);
+							if ($waitForUnboundPlacement)
+							{
+								// The wait starts when the UUID becomes terminal, not when it was first retained.
+								$created = $row && $row['STATUS'] === PlatformSessionTable::STATUS_TERMINATED
+									? $row['CREATE_TIME'] : new DateTime();
+								$unboundCloseWaiting = $unboundCloseWaiting || ($created instanceof DateTime
+									&& time() - $created->getTimestamp() < self::UNBOUND_CLOSE_WAIT_SECONDS);
+							}
+						}
+					}
 					if ($row)
 					{
 						$fields = [];
-						if ($adoptPlacement && ($row['REV'] === null || (int)$row['REV'] <= $rev))
+						if ($adoptPlacement && !($unboundClose && $waitForUnboundPlacement)
+							&& ($row['REV'] === null || (int)$row['REV'] <= $rev))
 						{
 							$fields = ['EDITOR_KEY' => $editorKey, 'REV' => $rev];
 						}
@@ -2876,9 +2909,14 @@ class SessionRegistry
 							if ($row['STATUS'] !== PlatformSessionTable::STATUS_TERMINATED)
 							{
 								$fields['STATUS'] = $status;
+								if ($unboundClose)
+								{
+									// An unbound terminal row is a tombstone; its age bounds the placement wait.
+									$fields['CREATE_TIME'] = new DateTime();
+								}
 							}
 							$fields += $saveFields;
-							if ($addressed && SharedSessionScope::version($state) === 0
+							if ($legacyAddressed
 								&& !$this->rememberAddressedOpenClosure($row, $replayPending))
 							{
 								return $this->failure('Could not record addressed Vibeoffice close.', self::ERROR_CODE_BUSY);
@@ -2892,17 +2930,6 @@ class SessionRegistry
 					}
 					else
 					{
-						if (
-							$addressed && $status === PlatformSessionTable::STATUS_TERMINATED
-							&& SharedSessionScope::version($state) === 0
-							&& PlatformSessionTable::query()->setSelect(['ID'])
-								->where('HOST_DOC_KEY', $hostDocKey)
-								->where('STATUS', PlatformSessionTable::STATUS_PENDING)
-								->setLimit(1)->fetch()
-						)
-						{
-							$replayPending = true;
-						}
 						$result = PlatformSessionTable::add([
 							'HOST_DOC_KEY' => $hostDocKey,
 							'API_SESSION_ID' => $uuid,
@@ -2930,6 +2957,8 @@ class SessionRegistry
 				'sessionIds' => $this->eligibleSessionIds($sessionIds),
 				'placementAccepted' => !$hasPlacement || $adoptPlacement,
 				'addressedOpenReplayPending' => $replayPending,
+				'unboundCloseWaiting' => $unboundCloseWaiting,
+				'unboundClosePending' => $unboundClosePending,
 			]);
 		});
 	}

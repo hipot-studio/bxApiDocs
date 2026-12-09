@@ -734,6 +734,38 @@ class UserProvider extends BaseProvider
 		return $result->fetchCollection();
 	}
 
+	public function getVisibleUserIds(array $userIds): array
+	{
+		$ids = [];
+		foreach ($userIds as $userId)
+		{
+			if (is_int($userId) && $userId > 0)
+			{
+				$ids[$userId] = $userId;
+			}
+		}
+
+		if ($ids === [])
+		{
+			return [];
+		}
+
+		$visibleIds = [];
+		foreach (array_chunk(array_values($ids), 300) as $chunk)
+		{
+			$query = static::getQuery(['userId' => $chunk, 'order' => ['ID' => 'ASC']]);
+			$query->setSelect(['ID']);
+			$result = $query->exec();
+			while ($user = $result->fetch())
+			{
+				$id = (int)$user['ID'];
+				$visibleIds[$id] = $id;
+			}
+		}
+
+		return array_values($visibleIds);
+	}
+
 	protected static function getQuery(array $options = []): Query
 	{
 		$selectFields = [

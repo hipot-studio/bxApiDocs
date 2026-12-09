@@ -27,6 +27,13 @@ interface DataViewRepositoryInterface
 	 */
 	public function getSummariesByOwner(int $templateId, string $activityName): array;
 
+	/**
+	 * Reads the names of the activities of the template that own a view, each name once.
+	 *
+	 * @return list<string>
+	 */
+	public function getOwnerActivityNames(int $templateId): array;
+
 	public function getStorageTypeIds(): array;
 
 	/**

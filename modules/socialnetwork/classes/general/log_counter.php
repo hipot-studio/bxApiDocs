@@ -478,7 +478,7 @@ class CAllSocNetLogCounter
 					U.ACTIVE = 'Y'
 					AND U.LAST_ACTIVITY_DATE IS NOT NULL
 					AND U.LAST_ACTIVITY_DATE > " . $helper->addDaysToDateTime(-14) . "
-					AND CASE WHEN U.EXTERNAL_AUTH_ID IN ('".implode("','", static::$userTableClass::getExternalUserTypes())."') THEN 'N' ELSE 'Y' END = 'Y'
+					AND " . static::getRealUserConditionSql() . "
 					" .
 					$userWhere . " " .
 					$viewWhere . "
@@ -514,7 +514,7 @@ class CAllSocNetLogCounter
 					U.ACTIVE = 'Y'
 					AND U.LAST_ACTIVITY_DATE IS NOT NULL
 					AND U.LAST_ACTIVITY_DATE > " . $helper->addDaysToDateTime(-14) . "
-					AND CASE WHEN U.EXTERNAL_AUTH_ID IN ('".implode("','", static::$userTableClass::getExternalUserTypes())."') THEN 'N' ELSE 'Y' END = 'Y'
+					AND " . static::getRealUserConditionSql() . "
 					" .
 					$userWhere."
 					".
@@ -524,6 +524,13 @@ class CAllSocNetLogCounter
 		}
 
 		return $strSQL;
+	}
+
+	private static function getRealUserConditionSql(): string
+	{
+		$externalAuthTypes = "'" . implode("','", static::$userTableClass::getExternalUserTypes()) . "'";
+
+		return "(U.EXTERNAL_AUTH_ID IS NULL OR U.EXTERNAL_AUTH_ID NOT IN (" . $externalAuthTypes . "))";
 	}
 
 	private static function isComment(string $type): bool

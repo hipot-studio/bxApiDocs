@@ -5,14 +5,26 @@ namespace Bitrix\Bizproc\Integration;
 use Bitrix\Bizproc\Api\Request\WorkflowCommentService\CommentRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowCommentService\MarkAsReadRequest;
 use Bitrix\Bizproc\Api\Service\WorkflowCommentService;
+use Bitrix\Bizproc\Integration\Im\WorkflowChatFeature;
 use Bitrix\Main\Event;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Type\DateTime;
 
 class CommentListener
 {
+	/**
+	 * The bridge of the forum is not taken off the portal: a portal the chat of a process has not reached
+	 * leads its unread and its signals through it, and one that has keeps it registered and silent. The two
+	 * points of the feed of news below are reachable in the same one state - the feed is handed the callback
+	 * of writing only while the chat is unavailable.
+	 */
 	public static function onAfterCommentAdd(Event $event): void
 	{
+		if (WorkflowChatFeature::isAvailable())
+		{
+			return;
+		}
+
 		[$entityType, $workflowIdInt, $fields] = $event->getParameters();
 
 		if ($entityType !== 'WF' || isset($fields['PARAMS']['SERVICE_TYPE']))
@@ -47,6 +59,11 @@ class CommentListener
 
 	public static function onCommentDelete(Event $event): void
 	{
+		if (WorkflowChatFeature::isAvailable())
+		{
+			return;
+		}
+
 		[$entityType, $workflowIdInt, $fields] = $event->getParameters();
 
 		if ($entityType !== 'WF')
@@ -111,7 +128,10 @@ class CommentListener
 
 		$workflowId = substr($xmlId, 3);
 
+		// The accumulated comments alone: what was seen is a post of the forum, and the live discussion of
+		// the process is another storage the user has not opened. Reading its chat here would take the
+		// unread of messages nobody has shown them and tell the chat they have read them.
 		$service = new WorkflowCommentService();
-		$service->markAsRead(new MarkAsReadRequest($workflowId, (int)$params['userId']));
+		$service->markAsRead(new MarkAsReadRequest($workflowId, (int)$params['userId'], chatIncluded: false));
 	}
 }

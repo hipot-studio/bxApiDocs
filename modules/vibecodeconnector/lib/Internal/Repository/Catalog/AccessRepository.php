@@ -75,10 +75,14 @@ final class AccessRepository
 	/**
 	 * @param int[] $catalogItemIds
 	 *
-	 * @return array<int, string[]>
+	 * @return array<int, string[]> codes by item ID; items without codes are absent
 	 */
 	public function getCodesByItemIds(array $catalogItemIds): array
 	{
+		$catalogItemIds = array_values(array_unique(array_filter(
+			array_map('intval', $catalogItemIds),
+			static fn (int $id): bool => $id > 0,
+		)));
 		if ($catalogItemIds === [])
 		{
 			return [];

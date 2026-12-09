@@ -43,6 +43,16 @@ final class StorageActivityService
 	private static array $storageIdByCodeCache = [];
 
 	/**
+	 * Codes the catalog has no storage for, remembered for the content block alone: a dynamic storage is
+	 * created only when its workflow runs, so every node naming a code not created yet would otherwise ask
+	 * the catalog again. resolveStorageId() keeps not caching a miss - at runtime a CreateStorageNode adds
+	 * the storage within the very request the next node resolves it in.
+	 *
+	 * @var array<string, true>
+	 */
+	private static array $contentBlockMissingStorageCodes = [];
+
+	/**
 	 * Memoized label of the storage name, keyed by the language it was resolved in. A miss is left
 	 * out, so a language switch or a late translation delivery is not frozen into an empty label.
 	 *
@@ -236,6 +246,81 @@ final class StorageActivityService
 	}
 
 	/**
+	 * Whether the raw value round-trips as a decimal integer. Both the classic settings dialog and the
+	 * unified node designer put the same raw item id into a StorageId-shaped field for a real and a
+	 * dynamic storage alike, and a dynamic StorageCode may itself start with digits (e.g. "1storage"). A
+	 * naive `(int)` cast would then read it as a persisted StorageId; the round-trip rejects such a code
+	 * because casting it back to string does not reproduce it.
+	 */
+	public static function isPersistedStorageId(mixed $rawValue): bool
+	{
+		if (!\CBPHelper::hasStringRepresentation($rawValue))
+		{
+			return false;
+		}
+
+		$value = (string)$rawValue;
+
+		return $value !== '' && preg_match('/^[0-9]+$/D', $value) === 1 && (string)(int)$value === $value;
+	}
+
+	/**
+	 * Code of a dynamic storage a node carries under StorageId, as the unified node designer stores it: the
+	 * designer puts the raw item id of the storage selector there and leaves StorageCode empty. Null when
+	 * StorageId holds a persisted id, an expression or nothing at all.
+	 *
+	 * Reads the value as the template carries it: the runtime casts StorageId to its INT type, which turns
+	 * such a code into 0 - or, for a code starting with digits, into the id of a foreign storage.
+	 */
+	public static function extractDynamicStorageCode(mixed $templateStorageId): ?string
+	{
+		if (!is_string($templateStorageId))
+		{
+			return null;
+		}
+
+		$value = trim($templateStorageId);
+		if ($value === '' || self::isPersistedStorageId($value) || \CBPActivity::isExpression($value))
+		{
+			return null;
+		}
+
+		return $value;
+	}
+
+	/**
+	 * Whether a node names any storage at all - by a persisted id, by StorageCode or by a dynamic code stored
+	 * under StorageId.
+	 */
+	public static function hasNodeStorageReference(mixed $templateStorageId, mixed $storageId, mixed $storageCode): bool
+	{
+		return (self::isPersistedStorageId($storageId) && (int)$storageId > 0)
+			|| (\CBPHelper::hasStringRepresentation($storageCode) && (string)$storageCode !== '')
+			|| self::extractDynamicStorageCode($templateStorageId) !== null
+		;
+	}
+
+	/**
+	 * Storage a node addresses at runtime.
+	 *
+	 * @param mixed $templateStorageId StorageId as the template carries it, before the runtime casts it.
+	 * @param mixed $storageId StorageId as the runtime hands it to the node.
+	 * @param mixed $storageCode StorageCode as the runtime hands it to the node.
+	 */
+	public static function resolveNodeStorageId(mixed $templateStorageId, mixed $storageId, mixed $storageCode): int
+	{
+		$code = \CBPHelper::hasStringRepresentation($storageCode) ? (string)$storageCode : '';
+
+		$dynamicCode = self::extractDynamicStorageCode($templateStorageId);
+		if ($dynamicCode !== null)
+		{
+			return self::resolveStorageId(null, $code !== '' ? $code : $dynamicCode);
+		}
+
+		return self::resolveStorageId(self::isPersistedStorageId($storageId) ? (int)$storageId : null, $code);
+	}
+
+	/**
 	 * Exact CODE resolve, never a substring one: a node names the single storage it was configured for, so a
 	 * LIKE '%code%' lookup would answer with any storage whose code merely contains it - and '%' or '_' written
 	 * into the code itself would turn the lookup into a wildcard matching foreign storage, picked by insertion
@@ -290,11 +375,24 @@ final class StorageActivityService
 	{
 		$valueLabel = self::resolveStorageContentBlockLabel();
 
-		$storageId = isset($properties['StorageId']) ? (int)$properties['StorageId'] : 0;
+		$rawStorageId = $properties['StorageId'] ?? null;
 		$storageCode = (string)($properties['StorageCode'] ?? '');
-		if ($storageId <= 0 && $storageCode !== '')
+
+		$storageId = self::isPersistedStorageId($rawStorageId) ? (int)$rawStorageId : 0;
+		if ($storageCode === '')
+		{
+			// The unified node designer submits a dynamic StorageCode straight under StorageId, with
+			// StorageCode left empty.
+			$storageCode = self::extractDynamicStorageCode($rawStorageId) ?? '';
+		}
+
+		if ($storageId <= 0 && $storageCode !== '' && !isset(self::$contentBlockMissingStorageCodes[$storageCode]))
 		{
 			$storageId = self::resolveStorageId(null, $storageCode);
+			if ($storageId <= 0)
+			{
+				self::$contentBlockMissingStorageCodes[$storageCode] = true;
+			}
 		}
 
 		if ($storageId > 0)

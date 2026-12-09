@@ -602,7 +602,7 @@ class TasksTaskComponent extends TasksBaseComponent implements Errorable, Contro
 		// no errors - move task
 		if ($stage['ENTITY_TYPE'] == StagesTable::WORK_MODE_GROUP)
 		{
-			if ((int)($task['STAGE_ID'] ?? 0) !== (int)$stageId)
+			if ((int)($task['STAGE_ID'] ?? 0) !== $stageId)
 			{
 				$taskObj = new CTasks;
 				if ($taskObj->update($task['ID'], [
@@ -719,7 +719,10 @@ class TasksTaskComponent extends TasksBaseComponent implements Errorable, Contro
 			return null;
 		}
 
-		if ($groupId <= 0)
+		if (
+			$groupId <= 0
+			|| !$this->canReadGroupTasks($groupId)
+		)
 		{
 			return true;
 		}
@@ -1251,9 +1254,22 @@ class TasksTaskComponent extends TasksBaseComponent implements Errorable, Contro
 			return null;
 		}
 
+		if (
+			$groupId <= 0
+			|| !$this->canReadGroupTasks($groupId)
+		)
+		{
+			return false;
+		}
+
 		$group = Bitrix\Socialnetwork\Item\Workgroup::getById($groupId);
 
 		return ($group && $group->isScrumProject());
+	}
+
+	protected function canReadGroupTasks(int $groupId): bool
+	{
+		return Group::canReadGroupTasks($this->userId, $groupId);
 	}
 
 	public function needShowEpicFieldAction(int $groupId): ?bool
@@ -2261,19 +2277,21 @@ class TasksTaskComponent extends TasksBaseComponent implements Errorable, Contro
 		$data ??= [];
 		$result = [];
 
+		$mapper = \Bitrix\Tasks\V2\Internal\DI\Container::getInstance()->getReminderMapper();
+
+		// the form only creates reminders, so a stored row is never addressed by an id from the request
+		$reminders = $mapper->mapToCollection($data)->cloneWith(['id' => null]);
+
+		// the rule checks the recipients that are going to be saved, not the fields of the request
 		$oldTask = TaskModel::createFromId($taskId);
 		$isAccess = (new TaskAccessController($this->userId))->check(ActionDictionary::ACTION_TASK_REMINDER, $oldTask,
-			$data);
+			$mapper->mapFromCollection($reminders));
 
 		if (!$isAccess)
 		{
 			$this->addForbiddenError();
 			return $result;
 		}
-
-		$mapper = \Bitrix\Tasks\V2\Internal\DI\Container::getInstance()->getReminderMapper();
-
-		$reminders = $mapper->mapToCollection($data);
 
 		$result = (new \Bitrix\Tasks\V2\Public\Command\Task\Reminder\SetRemindersCommand(
 			userId: (int)$this->userId,
@@ -3388,7 +3406,7 @@ class TasksTaskComponent extends TasksBaseComponent implements Errorable, Contro
 
 			if ($this->formData !== false)
 			{
-				$epic = $epicService->getEpic($data['DATA']['EPIC']);
+				$epic = $epicService->getEpic((int)($data['DATA']['EPIC'] ?? 0));
 				if ($epic->getId())
 				{
 					$this->arResult['DATA']['SCRUM']['EPIC'] = $epic->toArray();
@@ -5282,32 +5300,17 @@ class TasksTaskComponent extends TasksBaseComponent implements Errorable, Contro
 
 	protected function isActiveScrumStage(int $stageId, int $groupId): bool
 	{
-		if ($stageId <= 0 || $groupId <= 0)
+		try
 		{
-			$this->addScrumStageMoveError();
-
-			return false;
+			Container::getInstance()->getStageCompatibilityService()->validateStageId(
+				$stageId,
+				$groupId,
+				requireActiveSprint: true,
+			);
 		}
-
-		$stage = \Bitrix\Tasks\Kanban\StagesTable::getRow([
-			'select' => ['ENTITY_ID'],
-			'filter' => [
-				'=ID' => $stageId,
-				'=ENTITY_TYPE' => \Bitrix\Tasks\Kanban\StagesTable::WORK_MODE_ACTIVE_SPRINT,
-			],
-		]);
-		$sprint = $stage ? \Bitrix\Tasks\Scrum\Internal\EntityTable::getRow([
-			'select' => ['ID'],
-			'filter' => [
-				'=ID' => (int)$stage['ENTITY_ID'],
-				'=GROUP_ID' => $groupId,
-				'=ENTITY_TYPE' => \Bitrix\Tasks\Scrum\Form\EntityForm::SPRINT_TYPE,
-				'=STATUS' => \Bitrix\Tasks\Scrum\Form\EntityForm::SPRINT_ACTIVE,
-			],
-		]) : null;
-		if (!$sprint)
+		catch (\Bitrix\Tasks\Control\Exception\TaskStageValidationException $exception)
 		{
-			$this->addScrumStageMoveError();
+			$this->errorCollection->add(new Error($exception->getMessage(), $exception->getErrorCode()));
 
 			return false;
 		}

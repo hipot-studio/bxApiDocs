@@ -311,6 +311,8 @@ class CAllCatalogStore
 				return false;
 			}
 
+			$productIds = self::getStoreProductIds($id);
+
 			$DB->Query("delete from b_catalog_store_product where STORE_ID = ".$id, true);
 			$DB->Query("delete from b_catalog_store where ID = ".$id, true);
 			if ($store['IMAGE_ID'] !== null)
@@ -325,11 +327,115 @@ class CAllCatalogStore
 			foreach(GetModuleEvents("catalog", "OnCatalogStoreDelete", true) as $arEvent)
 				ExecuteModuleEventEx($arEvent, array($id));
 
-			self::recalculateStoreBalances($id);
+			self::recalculateProductsAfterStoreDelete($productIds);
 			CCatalogStoreControlUtil::clearStoreName($id);
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * Returns ids of products with stock or reserve on the store.
+	 *
+	 * @param int $storeId
+	 * @return int[]
+	 */
+	private static function getStoreProductIds(int $storeId): array
+	{
+		$productIds = [];
+		$iterator = Catalog\StoreProductTable::getList([
+			'select' => ['PRODUCT_ID'],
+			'filter' => [
+				'=STORE_ID' => $storeId,
+				[
+					'LOGIC' => 'OR',
+					'!=AMOUNT' => 0,
+					'!=QUANTITY_RESERVED' => 0,
+				],
+			],
+		]);
+		while ($row = $iterator->fetch())
+		{
+			$productIds[] = (int)$row['PRODUCT_ID'];
+		}
+		unset($row, $iterator);
+
+		if (!empty($productIds))
+		{
+			Main\Type\Collection::normalizeArrayValuesByInt($productIds);
+		}
+
+		return $productIds;
+	}
+
+	/**
+	 * Recalculates reserve and quantity of products after the store is deleted.
+	 *
+	 * @param int[] $productIds
+	 * @return void
+	 */
+	private static function recalculateProductsAfterStoreDelete(array $productIds): void
+	{
+		if (empty($productIds))
+		{
+			return;
+		}
+
+		if (!Catalog\Config\State::isUsedInventoryManagement())
+		{
+			return;
+		}
+
+		Iblock\PropertyIndex\Manager::enableDeferredIndexing();
+		Catalog\Product\Sku::enableDeferredCalculation();
+
+		$iblockIds = [];
+		foreach (array_chunk($productIds, 200) as $pageIds)
+		{
+			self::recalculateProductsBalancesInternal($pageIds, $iblockIds, self::getProductsReserve($pageIds));
+		}
+
+		Catalog\Product\Sku::disableDeferredCalculation();
+		Catalog\Product\Sku::calculate();
+
+		Iblock\PropertyIndex\Manager::disableDeferredIndexing();
+		if (!empty($iblockIds))
+		{
+			foreach ($iblockIds as $iblock)
+			{
+				Iblock\PropertyIndex\Manager::runDeferredIndexing($iblock);
+			}
+		}
+
+		Catalog\Model\Product::clearCache();
+	}
+
+	/**
+	 * Returns product reserves summed over existing stores.
+	 *
+	 * @param int[] $productIds
+	 * @return array<int, float> product id => reserve
+	 */
+	private static function getProductsReserve(array $productIds): array
+	{
+		$reserves = [];
+		$reserveList = Main\Application::getConnection()->query("
+			SELECT
+				SUM(CSP.QUANTITY_RESERVED) AS PRODUCT_RESERVED,
+				CSP.PRODUCT_ID
+			FROM b_catalog_store_product CSP
+			INNER JOIN b_catalog_store CS ON CS.ID = CSP.STORE_ID
+			WHERE
+				CSP.PRODUCT_ID IN (" . implode(',', $productIds) . ")
+			GROUP BY CSP.PRODUCT_ID
+		");
+		while ($row = $reserveList->fetch())
+		{
+			$reserves[(int)$row['PRODUCT_ID']] = max(0, (float)$row['PRODUCT_RESERVED']);
+		}
+		unset($row, $reserveList);
+
+		return $reserves;
 	}
 
 	/**
@@ -437,7 +543,17 @@ class CAllCatalogStore
 		Catalog\Model\Product::clearCache();
 	}
 
-	private static function recalculateProductsBalancesInternal(array $productIds, array &$iblockIds): void
+	/**
+	 * @param int[] $productIds
+	 * @param array $iblockIds
+	 * @param array<int, float>|null $reserves new product reserves (product id => reserve); null keeps current reserves
+	 * @return void
+	 */
+	private static function recalculateProductsBalancesInternal(
+		array $productIds,
+		array &$iblockIds,
+		?array $reserves = null
+	): void
 	{
 		if (empty($productIds))
 		{
@@ -468,7 +584,11 @@ class CAllCatalogStore
 			$iblockId = (int)$row['IBLOCK_ID'];
 			$iblockIds[$iblockId] = $iblockId;
 			$products[$id] = [
-				'QUANTITY_RESERVED' => (float)$row['QUANTITY_RESERVED'],
+				'QUANTITY_RESERVED' => (
+					$reserves === null
+						? (float)$row['QUANTITY_RESERVED']
+						: (float)($reserves[$id] ?? 0)
+				),
 				'IBLOCK_ID' => $iblockId,
 			];
 			$foundedProductIds[] = $id;
@@ -495,12 +615,17 @@ class CAllCatalogStore
 		{
 			$productId = (int)$row['PRODUCT_ID'];
 
+			$fields = [
+				'QUANTITY' => (float)$row['PRODUCT_QUANTITY'] - $products[$productId]['QUANTITY_RESERVED'],
+			];
+			if ($reserves !== null)
+			{
+				$fields['QUANTITY_RESERVED'] = $products[$productId]['QUANTITY_RESERVED'];
+			}
 			Catalog\Model\Product::update(
 				$productId,
 				[
-					'fields' => [
-						'QUANTITY' => (float)$row['PRODUCT_QUANTITY'] - $products[$productId]['QUANTITY_RESERVED'],
-					],
+					'fields' => $fields,
 					'external_fields' => [
 						'IBLOCK_ID' => $products[$productId]['IBLOCK_ID'],
 					],
@@ -516,12 +641,17 @@ class CAllCatalogStore
 		{
 			foreach ($products as $rowId => $rowData)
 			{
+				$fields = [
+					'QUANTITY' => ($rowData['QUANTITY_RESERVED'] != 0 ? -$rowData['QUANTITY_RESERVED'] : 0),
+				];
+				if ($reserves !== null)
+				{
+					$fields['QUANTITY_RESERVED'] = $rowData['QUANTITY_RESERVED'];
+				}
 				Catalog\Model\Product::update(
 					$rowId,
 					[
-						'fields' => [
-							'QUANTITY' => ($rowData['QUANTITY_RESERVED'] != 0 ? -$rowData['QUANTITY_RESERVED'] : 0),
-						],
+						'fields' => $fields,
 						'external_fields' => [
 							'IBLOCK_ID' => $rowData['IBLOCK_ID'],
 						],

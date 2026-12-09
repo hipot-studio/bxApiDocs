@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\DataView\Registry;
 
+use Bitrix\Bizproc\Internal\Service\IntegrationClassLocator;
 use Bitrix\Bizproc\Public\DataView\Interface\DataSourceProvider;
 use Bitrix\Main\DI\ServiceLocator;
-use Bitrix\Main\Loader;
 use Bitrix\Main\ModuleManager;
 
 final class DataSourceProviderRegistry
@@ -15,15 +15,15 @@ final class DataSourceProviderRegistry
 
 	private const NATIVE_SERVICE = 'bizproc.service.dataView.nativeProvider';
 
-	private const CONVENTION_CLASS = 'Bitrix\\%s\\Integration\\BizProc\\DataSource\\DataSourceProvider';
-
-	private const CONVENTION_FILE = '/lib/integration/bizproc/datasource/datasourceprovider.php';
-
 	/** @var array<string, DataSourceProvider|null> */
 	private array $providersByModule = [];
 
 	/** @var string[]|null */
 	private ?array $discoveredModules = null;
+
+	public function __construct(private readonly IntegrationClassLocator $locator = new IntegrationClassLocator())
+	{
+	}
 
 	/** Providers are keyed by this form, so every module id compared with them must go through it. */
 	public static function normalizeModuleId(string $moduleId): string
@@ -101,7 +101,7 @@ final class DataSourceProviderRegistry
 				continue;
 			}
 
-			if (Loader::getLocal('modules/' . $module . self::CONVENTION_FILE) !== false)
+			if ($this->locator->hasConventionFile($module, 'DataSource\\DataSourceProvider'))
 			{
 				$modules[$module] = true;
 			}
@@ -133,15 +133,8 @@ final class DataSourceProviderRegistry
 			return null;
 		}
 
-		$className = sprintf(self::CONVENTION_CLASS, ucfirst($module));
+		$provider = $this->locator->locate($module, 'DataSource\\DataSourceProvider', DataSourceProvider::class);
 
-		if (!Loader::includeModule($module) || !class_exists($className))
-		{
-			return null;
-		}
-
-		$instance = new $className();
-
-		return $instance instanceof DataSourceProvider ? $instance : null;
+		return $provider instanceof DataSourceProvider ? $provider : null;
 	}
 }

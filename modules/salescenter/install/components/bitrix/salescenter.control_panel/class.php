@@ -1086,7 +1086,7 @@ class SalesCenterControlPanelComponent extends CBitrixComponent implements Contr
 				$menu = [
 					[
 						'text' => Loc::getMessage('SALESCENTER_CONTROL_PANEL_USERCONSENT_EDIT'),
-						'onclick' => 'BX.Salescenter.ControlPanel.closeMenu();BX.Salescenter.Manager.openSlider(\''.$userConsentSettingPath.'\').then(BX.Salescenter.ControlPanel.reloadUserConsentTile);',
+						'onclick' => 'BX.Salescenter.ControlPanel.openUserConsentSettings(\''.$userConsentSettingPath.'\');',
 					],
 					[
 						'text' => Loc::getMessage('SALESCENTER_CONTROL_PANEL_USERCONSENT_LIST'),

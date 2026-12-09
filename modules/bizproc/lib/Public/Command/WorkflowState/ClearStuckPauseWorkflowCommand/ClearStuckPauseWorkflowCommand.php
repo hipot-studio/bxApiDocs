@@ -11,9 +11,14 @@ use Bitrix\Main\DI\ServiceLocator;
 class ClearStuckPauseWorkflowCommand extends AbstractCommand
 {
 	private const DEFAULT_LIMIT = 50;
+	private const DEFAULT_TIME_BUDGET_SECONDS = 5;
+
 	public readonly int $limit;
 
-	public function __construct(public readonly ?StuckPauseSweepCursor $cursor = null)
+	public function __construct(
+		public readonly ?StuckPauseSweepCursor $cursor = null,
+		public readonly int $timeBudgetSeconds = self::DEFAULT_TIME_BUDGET_SECONDS,
+	)
 	{
 		$this->limit = max(1, (int)Option::get('bizproc', 'clear_stuck_pause_workflow_limit', self::DEFAULT_LIMIT));
 	}

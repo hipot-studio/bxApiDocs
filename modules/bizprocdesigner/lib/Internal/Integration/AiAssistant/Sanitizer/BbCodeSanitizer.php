@@ -12,7 +12,15 @@ final class BbCodeSanitizer
 	private const TEMPLATE_ALLOWED_TAGS = ['b', 'i', 'u', 's', 'list', '*', 'url'];
 	private const TEMPLATE_ALLOWED_URL_SCHEMES = ['http', 'https', 'mailto'];
 
-	public static function sanitizeFrameContent(string $content): string
+	/**
+	 * Returns the frame content with only editor tags left functional and dangerous URL schemes defused,
+	 * or null when the regular expression engine gave up on any pass: content nobody could inspect is refused
+	 * whole rather than passed on as it came or half cleaned.
+	 *
+	 * @param string $content
+	 * @return string|null
+	 */
+	public static function sanitizeFrameContent(string $content): ?string
 	{
 		$content = self::truncateToSafeBoundary($content, self::MAX_FRAME_CONTENT_LENGTH);
 		$content = self::sanitizeTags(
@@ -20,17 +28,18 @@ final class BbCodeSanitizer
 			self::FRAME_ALLOWED_TAGS,
 			['url', 'img'],
 			false,
-		) ?? $content;
+		);
+		if ($content === null)
+		{
+			return null;
+		}
 
-		$content = preg_replace_callback(
-			'/(\[(?:url|img)(?:\s*=[^\[\]]*)?\])(.*?)(\[\/(?:url|img)\]|$)/is',
-			static fn(array $match): string => $match[1]
-				. self::neutralizeDangerousScheme($match[2])
-				. $match[3],
-			$content,
-		) ?? $content;
+		$content = self::neutralizeSchemesInTagBodies($content);
 
-		return self::truncateToSafeBoundary($content, self::MAX_FRAME_CONTENT_LENGTH);
+		return $content === null
+			? null
+			: self::truncateToSafeBoundary($content, self::MAX_FRAME_CONTENT_LENGTH)
+		;
 	}
 
 	public static function sanitizeTemplateDescription(string $description, int $maxLength): ?string
@@ -71,9 +80,11 @@ final class BbCodeSanitizer
 		bool $allowOnlyTemplateSchemes,
 	): ?string
 	{
-		return preg_replace_callback(
+		// A callback cannot answer null, so a scheme the engine could not defuse is reported through this flag.
+		$refused = false;
+		$content = preg_replace_callback(
 			'/\[(\/?)([a-zA-Z*][a-zA-Z0-9]*)(\s*=[^\[\]]*)?\]/',
-			static function (array $match) use ($allowedTags, $urlTags, $allowOnlyTemplateSchemes): string {
+			static function (array $match) use ($allowedTags, $urlTags, $allowOnlyTemplateSchemes, &$refused): string {
 				$tagName = mb_strtolower($match[2]);
 				$attribute = $match[3] ?? '';
 
@@ -88,12 +99,43 @@ final class BbCodeSanitizer
 						? self::sanitizeTemplateUrlAttribute($attribute)
 						: self::neutralizeDangerousScheme($attribute)
 					;
+					if ($attribute === null)
+					{
+						$refused = true;
+
+						return $match[0];
+					}
 				}
 
 				return '[' . $match[1] . $match[2] . $attribute . ']';
 			},
 			$content,
 		);
+
+		return $refused ? null : $content;
+	}
+
+	private static function neutralizeSchemesInTagBodies(string $content): ?string
+	{
+		// A callback cannot answer null, so a body the engine could not defuse is reported through this flag.
+		$refused = false;
+		$content = preg_replace_callback(
+			'/(\[(?:url|img)(?:\s*=[^\[\]]*)?\])(.*?)(\[\/(?:url|img)\]|$)/is',
+			static function (array $match) use (&$refused): string {
+				$body = self::neutralizeDangerousScheme($match[2]);
+				if ($body === null)
+				{
+					$refused = true;
+
+					return $match[0];
+				}
+
+				return $match[1] . $body . $match[3];
+			},
+			$content,
+		);
+
+		return $refused ? null : $content;
 	}
 
 	private static function sanitizeTemplateUrlBody(string $body): string
@@ -143,11 +185,18 @@ final class BbCodeSanitizer
 		return str_replace($inert, '', $value);
 	}
 
-	private static function neutralizeDangerousScheme(string $value): string
+	/**
+	 * Null is the engine giving up on either step: a value it could not inspect is not handed back as it came.
+	 */
+	private static function neutralizeDangerousScheme(string $value): ?string
 	{
-		$value = preg_replace('/[\x00-\x20]/', '', $value) ?? $value;
+		$value = preg_replace('/[\x00-\x20]/', '', $value);
+		if ($value === null)
+		{
+			return null;
+		}
 
-		return preg_replace('/(javascript|vbscript|data)\s*:/i', '$1_', $value) ?? $value;
+		return preg_replace('/(javascript|vbscript|data)\s*:/i', '$1_', $value);
 	}
 
 	private static function truncateToSafeBoundary(string $content, int $maxLength): string

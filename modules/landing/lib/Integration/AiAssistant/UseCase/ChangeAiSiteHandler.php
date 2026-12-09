@@ -17,6 +17,7 @@ use Bitrix\Landing\Integration\AiAssistant\Dto\AiSiteChatAvailabilityResult;
 use Bitrix\Landing\Integration\AiAssistant\Dto\ChangeAiSiteDto;
 use Bitrix\Landing\Integration\AiAssistant\Dto\FailedGenerationContextDto;
 use Bitrix\Landing\Integration\AiAssistant\Exception\AiSiteModeDisabledException;
+use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteEditOrigin;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteModeGuard;
 use Bitrix\Landing\Integration\AiAssistant\Service\AiSiteRuntimeAvailabilityGuard;
 use Bitrix\Landing\Markup\MarkupPage;
@@ -62,7 +63,10 @@ class ChangeAiSiteHandler
 			throw new \RuntimeException(self::MESSAGE_AI_MODULE_UNAVAILABLE);
 		}
 
+		$editOrigin = new AiSiteEditOrigin();
+		$editOrigin->assertCompatible();
 		$generation = $this->createGeneration($dto, $userId);
+		$editOrigin->captureGenerationContext($generation, $userId, $dto->pageId);
 
 		// The start is the first saved effect: the selection is asked again right before it.
 		$this->assertLegacyModeSelected();
@@ -174,11 +178,6 @@ class ChangeAiSiteHandler
 		return AiSiteChangeGenerationHelper::resolveSiteIdByPageId($pageId);
 	}
 
-	protected function isAiSiteSelectedElementEditEnabled(): bool
-	{
-		return CopilotManager::isAiSiteSelectedElementEditEnabled();
-	}
-
 	protected function createBaseGeneration(): Generation
 	{
 		return (new Generation())
@@ -188,10 +187,7 @@ class ChangeAiSiteHandler
 
 	protected function createGeneration(ChangeAiSiteDto $dto, int $userId): Generation
 	{
-		$selectedElementContext = $this->isAiSiteSelectedElementEditEnabled()
-			? $this->resolveSelectedElementContext($dto->selectedElement)
-			: []
-		;
+		$selectedElementContext = $this->resolveSelectedElementContext($dto->selectedElement);
 		$scenario = $selectedElementContext !== []
 			? new ChangeAiSiteSelectedElement()
 			: new ChangeAiSite()

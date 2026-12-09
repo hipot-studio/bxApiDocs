@@ -745,7 +745,7 @@ class CMainUiFilter extends CBitrixComponent
 					$commonPresets = $this->getCommonPresets();
 					if (is_array($commonPresets))
 					{
-						$this->presets = array_merge($this->presets, $commonPresets);
+						$this->presets = $this->mergeCommonPresets($this->presets, $commonPresets);
 					}
 				}
 
@@ -877,6 +877,25 @@ class CMainUiFilter extends CBitrixComponent
 		}
 
 		return $this->commonPresets;
+	}
+
+	protected function mergeCommonPresets(array $presets, array $commonPresets): array
+	{
+		foreach ($commonPresets as $presetId => $commonPreset)
+		{
+			$userPreset = $presets[$presetId] ?? null;
+			if ($userPreset !== null)
+			{
+				// common preset owns its content, the user owns its placement in own list
+				$commonPreset["SORT"] = $userPreset["SORT"];
+				$commonPreset["IS_PINNED"] = $userPreset["IS_PINNED"];
+				$commonPreset["ADDITIONAL"] = $userPreset["ADDITIONAL"];
+			}
+
+			$presets[$presetId] = $commonPreset;
+		}
+
+		return $presets;
 	}
 
 	protected function getSourcePresets(): array

@@ -254,16 +254,7 @@ class ProjectFieldStateResolver
 		$source = $this->getProjectAvailabilitySource();
 		$source->preloadExistence($projectIds);
 
-		$existingProjectIds = [];
-		foreach ($projectIds as $projectId)
-		{
-			if ($source->projectExists($projectId) === true)
-			{
-				$existingProjectIds[] = $projectId;
-			}
-		}
-
-		$source->preloadVisibility($existingProjectIds, $userId);
+		$source->preloadVisibility($projectIds, $userId);
 	}
 
 	private function buildState(
@@ -292,13 +283,11 @@ class ProjectFieldStateResolver
 			return null;
 		}
 
-		$state = self::STATE_DELETED;
+		$isVisible = $availabilitySource->projectVisible($projectId, $userId);
+		$state = $isVisible ? self::STATE_DELETED : self::STATE_HIDDEN;
 		if ($exists)
 		{
-			$state = $availabilitySource->projectVisible($projectId, $userId)
-				? self::STATE_AVAILABLE
-				: self::STATE_HIDDEN
-			;
+			$state = $isVisible ? self::STATE_AVAILABLE : self::STATE_HIDDEN;
 		}
 
 		$this->stateCache[$cacheKey] = $this->buildProjectState($state, $projectId, $source);

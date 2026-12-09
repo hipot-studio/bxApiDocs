@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Public\Activity\Registry;
 
+use Bitrix\Bizproc\Internal\Service\IntegrationClassLocator;
 use Bitrix\Bizproc\Public\Activity\Interface\TargetDocumentAccessGuard;
-use Bitrix\Main\Loader;
 
 final class TargetDocumentAccessGuardRegistry
 {
 	/** @var array<string, TargetDocumentAccessGuard|null> */
 	private array $guardsByModule = [];
+
+	public function __construct(private readonly IntegrationClassLocator $locator = new IntegrationClassLocator())
+	{
+	}
 
 	public function register(string $documentModule, TargetDocumentAccessGuard $guard): void
 	{
@@ -36,18 +40,12 @@ final class TargetDocumentAccessGuardRegistry
 
 	private function loadGuard(string $module): ?TargetDocumentAccessGuard
 	{
-		$className = sprintf(
-			'Bitrix\\%s\\Integration\\BizProc\\NodeFilter\\TargetDocumentAccessGuard',
-			ucfirst($module),
+		$guard = $this->locator->locate(
+			$module,
+			'NodeFilter\\TargetDocumentAccessGuard',
+			TargetDocumentAccessGuard::class,
 		);
 
-		if (!Loader::includeModule($module) || !class_exists($className))
-		{
-			return null;
-		}
-
-		$instance = new $className();
-
-		return $instance instanceof TargetDocumentAccessGuard ? $instance : null;
+		return $guard instanceof TargetDocumentAccessGuard ? $guard : null;
 	}
 }

@@ -1863,7 +1863,7 @@ class Settings
 	 * Starting a call through the web SDK of syncconnector is available to the current user.
 	 *
 	 * Portal-wide or per-user, off by default: enable with
-	 * Option::set('call', 'sync_call_enabled', true) or
+	 * FeatureFlag::enable(Features\SyncCallFlag::class) or
 	 * \CUserOptions::SetOption('call', 'sync_call_enabled', true, false, $userId).
 	 * Refused outright without syncconnector: the menu item starts a call through its web SDK.
 	 *
@@ -1878,7 +1878,7 @@ class Settings
 			{
 				$cached = false;
 			}
-			elseif ((bool)Option::get('call', 'sync_call_enabled', false))
+			elseif (FeatureFlag::isEnabled(Features\SyncCallFlag::class))
 			{
 				$cached = true;
 			}
@@ -1909,11 +1909,10 @@ class Settings
 	/**
 	 * The list of active calls of Sync under the native ones in the messenger is available to the current user.
 	 *
-	 * Portal-wide or per-user, off by default: enable with
-	 * Option::set('call', 'sync_active_calls_enabled', true) or
-	 * \CUserOptions::SetOption('call', 'sync_active_calls_enabled', true, false, $userId).
+	 * The list has no switch of its own: it follows the ways to start a call of Sync, the menu item
+	 * (isSyncCallEnabled()) or the main button (isSyncPrimaryCallEnabled()), since without them it has no use.
+	 * The former option sync_active_calls_enabled is not read, neither for the portal, a site nor a user.
 	 * Refused outright without syncconnector: the web SDK of syncconnector draws the list.
-	 * Independent of sync_call_enabled, so the list and the start button can be turned on separately.
 	 *
 	 * @return bool
 	 */
@@ -1926,8 +1925,7 @@ class Settings
 	}
 
 	/**
-	 * The uncached reading behind isSyncActiveCallsEnabled(): the process caches the answer, and the suite of the
-	 * module cannot isolate a process, so the reading is pinned on its own.
+	 * The uncached reading behind isSyncActiveCallsEnabled(), whose answer the process caches.
 	 */
 	private static function readSyncActiveCallsEnabled(): bool
 	{
@@ -1936,12 +1934,7 @@ class Settings
 			return false;
 		}
 
-		if ((bool)Option::get('call', 'sync_active_calls_enabled', false))
-		{
-			return true;
-		}
-
-		return (bool)\CUserOptions::GetOption('call', 'sync_active_calls_enabled', false);
+		return self::isSyncCallEnabled() || self::isSyncPrimaryCallEnabled();
 	}
 
 	/**

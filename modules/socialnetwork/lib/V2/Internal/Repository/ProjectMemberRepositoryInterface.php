@@ -29,6 +29,13 @@ interface ProjectMemberRepositoryInterface
 	/**
 	 * @param int $projectId
 	 * @param int[] $userIds
+	 * @return int[] users from $userIds who are members (A/E/K) of the project, whatever the origin of membership
+	 */
+	public function filterMemberIds(int $projectId, array $userIds): array;
+
+	/**
+	 * @param int $projectId
+	 * @param int[] $userIds
 	 * @return int[]
 	 */
 	public function markMembersAsStructureInitiated(int $projectId, array $userIds): array;

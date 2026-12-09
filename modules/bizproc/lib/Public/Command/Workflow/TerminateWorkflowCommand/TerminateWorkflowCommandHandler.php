@@ -10,9 +10,14 @@ use Bitrix\Main\Error;
 
 class TerminateWorkflowCommandHandler
 {
+	/** Width of b_bp_workflow_state.STATE_TITLE, the column the status is stored in. */
+	private const STATE_TITLE_MAX_LENGTH = 255;
+
 	public function __invoke(TerminateWorkflowCommand $command): TerminateWorkflowCommandResult
 	{
 		$workflowIds = is_array($command->workflowId) ? $command->workflowId : [$command->workflowId];
+		// A status longer than the column refuses the write: a lost tail beats a queue left running.
+		$stateTitle = mb_substr($command->stateTitle ?? '', 0, self::STATE_TITLE_MAX_LENGTH);
 
 		$terminatedCount = 0;
 		$errors = [];
@@ -32,7 +37,16 @@ class TerminateWorkflowCommandHandler
 				// The document is passed empty on purpose: the standard termination then skips comparing
 				// the document of the row with the document of the process, and a discrepancy between the
 				// two cannot turn "terminated" into "never terminates".
-				\CBPDocument::terminateWorkflow((string)$workflowId, null, $terminationErrors);
+				//
+				// An empty status is what the standard termination reads as "write the default one", so a
+				// command given no status of its own leaves the behaviour it had before.
+				\CBPDocument::terminateWorkflow(
+					(string)$workflowId,
+					null,
+					$terminationErrors,
+					$stateTitle,
+					$command->cause,
+				);
 			}
 			catch (\Throwable $refusal)
 			{

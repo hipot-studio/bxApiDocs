@@ -45,7 +45,7 @@ class Tpl extends Entity\EO_WorkflowTemplate
 			'TEMPLATE' => $this->getTemplate(),
 			'VARIABLES' => $this->getVariables(),
 			'PARAMETERS' => $this->getParameters(),
-		])[0];
+		], withAnalyticsContext: false)[0];
 
 		$rootActivity->setProperties($this->getParameters());
 		$rootActivity->setVariablesTypes($this->getVariables());

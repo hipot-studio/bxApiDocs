@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Internal\Service\Storage;
 
 use Bitrix\Bizproc\Internal\Model\StorageFieldTable;
+use Bitrix\Bizproc\Internal\Model\StorageRecordDataTable;
+use Bitrix\Bizproc\Internal\Model\StorageRecordFieldTable;
+use Bitrix\Bizproc\Internal\Model\StorageTypeTable;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\DB\MysqlCommonConnection;
-use Bitrix\Main\DB\SqlHelper;
+use Bitrix\Main\DB\SqlExpression;
 
 final class StorageLimitsService
 {
@@ -22,11 +25,12 @@ final class StorageLimitsService
 	private const DEFAULT_DISK_BLOCK_BUFFER_MB = 1024;
 	private const DEFAULT_DISK_WARNING_BUFFER_MB = 2048;
 
+	/** The entities of the storage tables, their size is read by the table names of these classes. */
 	private const STORAGE_TABLE_NAMES = [
-		'b_bp_storage_record_field',
-		'b_bp_storage_record_data',
-		'b_bp_storage_field',
-		'b_bp_storage_type',
+		StorageRecordFieldTable::class,
+		StorageRecordDataTable::class,
+		StorageFieldTable::class,
+		StorageTypeTable::class,
 	];
 
 	private readonly RemainingDiskSpaceProviderInterface $remainingDiskSpaceProvider;
@@ -135,7 +139,7 @@ final class StorageLimitsService
 		{
 			$size = $this->fetchSizeBytes(
 				$connection,
-				$this->getMysqlPerTableSizeSql($connection, $metadataTable),
+				$this->getMysqlPerTableSizeSql($connection, $metadataTable)->compile(),
 			);
 
 			if ($size !== null)
@@ -146,62 +150,69 @@ final class StorageLimitsService
 
 		return $this->fetchSizeBytes(
 			$connection,
-			$this->getMysqlInformationSchemaSizeSql($connection),
+			$this->getMysqlInformationSchemaSizeSql($connection)->compile(),
 		) ?? 0;
 	}
 
-	private function getMysqlPerTableSizeSql(MysqlCommonConnection $connection, string $metadataTable): string
+	private function getMysqlPerTableSizeSql(MysqlCommonConnection $connection, string $metadataTable): SqlExpression
 	{
-		$sqlHelper = $connection->getSqlHelper();
-		$tablesRef = $sqlHelper->quote('information_schema.tables');
-		$metadataRef = $sqlHelper->quote('information_schema.' . $metadataTable);
-		$schemaLiteral = "'" . $sqlHelper->forSql($connection->getDatabase()) . "'";
-		$tablesList = $this->buildStorageTableNamesList($sqlHelper);
+		$expression = new SqlExpression(
+			"
+				SELECT COALESCE(SUM(
+					CASE
+						WHEN ts.NAME IS NOT NULL
+							THEN COALESCE(ts.ALLOCATED_SIZE, ts.FILE_SIZE, 0)
+						ELSE
+							COALESCE(t.DATA_LENGTH, 0) + COALESCE(t.INDEX_LENGTH, 0)
+					END
+				), 0) AS SIZE
+				FROM ?# t
+					LEFT JOIN ?# ts
+						ON ts.NAME = CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME)
+				WHERE t.TABLE_SCHEMA = ?s
+					AND t.ENGINE = 'InnoDB'
+					AND t.TABLE_NAME IN (?@)
+			",
+			'information_schema.tables',
+			'information_schema.' . $metadataTable,
+			$connection->getDatabase(),
+			$this->getStorageTableNames(),
+		);
+		$expression->setConnection($connection);
 
-		return "
-			SELECT COALESCE(SUM(
-				CASE
-					WHEN ts.NAME IS NOT NULL
-						THEN COALESCE(ts.ALLOCATED_SIZE, ts.FILE_SIZE, 0)
-					ELSE
-						COALESCE(t.DATA_LENGTH, 0) + COALESCE(t.INDEX_LENGTH, 0)
-				END
-			), 0) AS SIZE
-			FROM {$tablesRef} t
-				LEFT JOIN {$metadataRef} ts
-					ON ts.NAME = CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME)
-			WHERE t.TABLE_SCHEMA = {$schemaLiteral}
-				AND t.ENGINE = 'InnoDB'
-				AND t.TABLE_NAME IN ({$tablesList})
-		";
+		return $expression;
 	}
 
-	private function getMysqlInformationSchemaSizeSql(MysqlCommonConnection $connection): string
+	private function getMysqlInformationSchemaSizeSql(MysqlCommonConnection $connection): SqlExpression
 	{
-		$sqlHelper = $connection->getSqlHelper();
-		$tablesRef = $sqlHelper->quote('information_schema.tables');
-		$schemaLiteral = "'" . $sqlHelper->forSql($connection->getDatabase()) . "'";
-		$tablesList = $this->buildStorageTableNamesList($sqlHelper);
+		$expression = new SqlExpression(
+			"
+				SELECT COALESCE(SUM(
+					COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0)
+				), 0) AS SIZE
+				FROM ?#
+				WHERE TABLE_SCHEMA = ?s
+					AND ENGINE = 'InnoDB'
+					AND TABLE_NAME IN (?@)
+			",
+			'information_schema.tables',
+			$connection->getDatabase(),
+			$this->getStorageTableNames(),
+		);
+		$expression->setConnection($connection);
 
-		return "
-			SELECT COALESCE(SUM(
-				COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0)
-			), 0) AS SIZE
-			FROM {$tablesRef}
-			WHERE TABLE_SCHEMA = {$schemaLiteral}
-				AND ENGINE = 'InnoDB'
-				AND TABLE_NAME IN ({$tablesList})
-		";
+		return $expression;
 	}
 
-	private function buildStorageTableNamesList(SqlHelper $sqlHelper): string
+	/**
+	 * @return list<string>
+	 */
+	private function getStorageTableNames(): array
 	{
-		$items = array_map(
-			static fn(string $name) => "'" . $sqlHelper->forSql($name) . "'",
+		return array_map(
+			static fn(string $dataClass): string => $dataClass::getTableName(),
 			self::STORAGE_TABLE_NAMES,
 		);
-
-		return implode(', ', $items);
 	}
 
 	private function fetchSizeBytes(MysqlCommonConnection $connection, string $sql): ?int

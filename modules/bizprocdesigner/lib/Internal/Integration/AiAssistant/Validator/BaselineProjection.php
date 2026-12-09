@@ -57,6 +57,9 @@ final class BaselineProjection
 	/** @var array<string, list<AgentBlock>> published blocks keyed by the id+type identity of ALG-02 */
 	private readonly array $blocks;
 
+	/** @var array<string, list<AgentBlock>>|null the index of {@see self::blocksAt()}, built once per projection */
+	private ?array $blocksById = null;
+
 	/** @var array<string, true>|null the answer of {@see self::addressedBlockIds()}, walked once per projection */
 	private ?array $addressedBlockIds = null;
 
@@ -100,6 +103,38 @@ final class BaselineProjection
 		$candidates = $this->blocks[self::identity($blockId, $blockType)] ?? [];
 
 		return count($candidates) === 1 ? $candidates[0] : null;
+	}
+
+	/**
+	 * Every block standing under this id, of whatever type. The matching rule above asks which published block an
+	 * incoming one stands FOR and is anchored to id+type, so it answers nothing at all about a block sent under
+	 * the id of a node of another type - which is the one question an occupied identifier puts
+	 * ({@see ValidationContext::carriesAnotherNodeAt()}).
+	 *
+	 * Ambiguity is answered rather than hidden, unlike in `match()`: there the projection has to pick the block an
+	 * exception would be granted against, while here every candidate is judged by the caller.
+	 *
+	 * The id rides verbatim, exactly as it does in the matching rule.
+	 *
+	 * @return list<AgentBlock>
+	 */
+	public function blocksAt(string $blockId): array
+	{
+		if ($this->blocksById === null)
+		{
+			$index = [];
+			foreach ($this->blocks as $candidates)
+			{
+				foreach ($candidates as $block)
+				{
+					$index[$block->id][] = $block;
+				}
+			}
+
+			$this->blocksById = $index;
+		}
+
+		return $this->blocksById[$blockId] ?? [];
 	}
 
 	/**

@@ -33,7 +33,7 @@ class CBPCodeActivity extends CBPActivity
 	{
 		$arErrors = [];
 
-		if ($user == null || !$user->isAdmin())
+		if ($user === null || !$user->canWriteExecutableCode())
 		{
 			$arErrors[] = [
 				'code' => 'perm',

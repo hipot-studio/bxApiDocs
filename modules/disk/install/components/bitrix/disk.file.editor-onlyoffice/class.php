@@ -139,6 +139,9 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 			return;
 		}
 
+		// Only an opening that passed the checks of access asks to connect: an error page asks for nothing.
+		Disk\Document\Vibeoffice\Box\AutoConnectAgent::scheduleOnDocumentOpen();
+
 		if ($documentSession->isEdit())
 		{
 			if (!$this->canUseEditByScenario())

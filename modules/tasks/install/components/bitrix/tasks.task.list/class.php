@@ -20,6 +20,7 @@ use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\UI\Filter\Options;
 use Bitrix\Tasks\Access;
+use Bitrix\Tasks\Flow\FlowFeature;
 use Bitrix\Tasks\Helper\Filter;
 use Bitrix\Tasks\Helper\FilterRegistry;
 use Bitrix\Tasks\Helper\Grid;
@@ -36,11 +37,13 @@ use Bitrix\Tasks\Internals\Task\MemberTable;
 use Bitrix\Tasks\Internals\Task\Status;
 use Bitrix\Tasks\Internals\TaskTable;
 use Bitrix\Tasks\Internals\UserOption;
+use Bitrix\Tasks\Kanban\StagesTable;
 use Bitrix\Tasks\Manager;
 use Bitrix\Tasks\Grid\Task;
 use Bitrix\Tasks\Onboarding\DI\OnboardingContainer;
 use Bitrix\Tasks\Promotion\TasksNewCard;
 use Bitrix\Tasks\Promotion\TasksNewChatButton;
+use Bitrix\Tasks\Service\Export\CheckListExportService;
 use Bitrix\Tasks\TourGuide;
 use Bitrix\Tasks\Ui;
 use Bitrix\Tasks\Ui\Controls\Column;
@@ -64,8 +67,11 @@ class TasksTaskListComponent extends TasksBaseComponent
 	implements \Bitrix\Main\Errorable, \Bitrix\Main\Engine\Contract\Controllerable
 {
 	private const STORAGE_KEY = 'TASK_LIST_PAGING';
+	private const DEFAULT_EXPORT_STEP = 100;
 
 	private const USER_DATA_CHUNK_SIZE = 300;
+
+	private const STAGE_DATA_CHUNK_SIZE = 500;
 
 	/** Grid column code => row field holding its member ids. */
 	private const MEMBER_COLUMN_FIELDS = ['A' => 'ACCOMPLICES', 'U' => 'AUDITORS'];
@@ -77,7 +83,7 @@ class TasksTaskListComponent extends TasksBaseComponent
 
 	protected $exportAs = false;
 	protected bool $exportAllColumns = false;
-	protected int $exportStep = 100;
+	protected int $exportStep = self::DEFAULT_EXPORT_STEP;
 	protected $getChildRowsAction = false;
 	protected $pageSizes = array(
 		array("NAME" => "5", "VALUE" => "5"),
@@ -200,8 +206,14 @@ class TasksTaskListComponent extends TasksBaseComponent
 			$result = [
 				'PROCESSED_ITEMS' => count($this->arResult['LIST']),
 				'TOTAL_ITEMS' => $totalCount,
-				'LAST_EXPORTED_ID' => end($this->arResult['LIST'])['id'],
+				'LAST_EXPORTED_ID' => 0,
 			];
+
+			$lastExportedItem = end($this->arResult['LIST']);
+			if (is_array($lastExportedItem))
+			{
+				$result['LAST_EXPORTED_ID'] = (int)($lastExportedItem['id'] ?? $lastExportedItem['ID'] ?? 0);
+			}
 		}
 
 		$this->handleAnalytics();
@@ -440,6 +452,12 @@ class TasksTaskListComponent extends TasksBaseComponent
 			return 0;
 		}
 
+		$currentUserId = (int) User::getId();
+		if ($currentUserId <= 0)
+		{
+			return 0;
+		}
+
 		$parameters = \Bitrix\Main\Web\Json::decode($parameters);
 		$relationToId = (int)($parameters['relationToId'] ?? 0);
 		$relationType = $parameters['relationType'] ?? 'subTasks';
@@ -447,13 +465,13 @@ class TasksTaskListComponent extends TasksBaseComponent
 		$gridId = null;
 		if ($relationToId)
 		{
-			$gridId = $this->getRelationGridId($relationType);
+			$gridId = self::getRelationGridId($relationType);
 		}
 
 		$filter = Filter::getInstance($userId, $groupId, $gridId)->process();
 		if ($relationToId)
 		{
-			$relationFilterField = $this->getRelationFilterField($relationType);
+			$relationFilterField = self::getRelationFilterField($relationType);
 			$filter[$relationFilterField] = $relationToId;
 		}
 
@@ -489,6 +507,7 @@ class TasksTaskListComponent extends TasksBaseComponent
 			$parameters['TARGET_USER_ID'] = $userId;
 		}
 
+		$parameters['USER_ID'] = $currentUserId;
 		$count = Manager\Task::getCount($filter, $parameters);
 
 		if ($listStateIsModified)
@@ -508,11 +527,18 @@ class TasksTaskListComponent extends TasksBaseComponent
 	 * @throws Main\ObjectPropertyException
 	 * @throws Main\SystemException
 	 */
-	public static function getGridRows(array $taskIds, array $arParams): array
+	public static function getGridRows(array $taskIds, array $arParams = [], array $context = []): array
 	{
+		self::assertSingleForm($arParams, $context);
+
 		if (empty($taskIds))
 		{
 			return [];
+		}
+
+		if (!empty($context))
+		{
+			$arParams = self::restoreGridRowsParams($context);
 		}
 
 		static::tryParseIntegerParameter($arParams['USER_ID'], User::getId());
@@ -561,14 +587,118 @@ class TasksTaskListComponent extends TasksBaseComponent
 	}
 
 	/**
+	 * Rebuilds the row-markup context from identifiers for the context call form.
+	 * The capability flags (CAN_USE_PIN, CAN_SORT_STAGES) are computed from the current authenticated
+	 * user, not from the context USER_ID which only means "whose list is shown".
+	 */
+	private static function restoreGridRowsParams(array $context): array
+	{
+		$currentUserId = User::getId();
+		$userId = self::normalizeContextUserId($context);
+		$groupId = isset($context['GROUP_ID']) ? (int)$context['GROUP_ID'] : 0;
+
+		$arParams = [
+			'USER_ID' => $userId,
+			'GROUP_ID' => $groupId,
+		];
+
+		if (isset($context['GRID_ID']))
+		{
+			$arParams['GRID_ID'] = $context['GRID_ID'];
+		}
+		if (isset($context['FILTER_ID']))
+		{
+			$arParams['FILTER_ID'] = $context['FILTER_ID'];
+		}
+		if (isset($context['CONTEXT']))
+		{
+			$arParams['CONTEXT'] = $context['CONTEXT'];
+		}
+		if (isset($context['FLOW_MY_TASKS']))
+		{
+			$arParams['FLOW_MY_TASKS'] = $context['FLOW_MY_TASKS'];
+			// The demo mark of the flow travels with FLOW_MY_TASKS and is derived here the same way
+			// result_modifier.php derives it on page render, so it is never taken from the client.
+			$arParams['demoSuffix'] = FlowFeature::isFeatureEnabledByTrial() ? 'Y' : 'N';
+		}
+		if (isset($context['relationToId']))
+		{
+			$arParams['relationToId'] = (int)$context['relationToId'];
+		}
+		if (isset($context['relationType']))
+		{
+			$arParams['relationType'] = $context['relationType'];
+		}
+
+		$arParams['CAN_USE_PIN'] = ($userId === $currentUserId);
+
+		if ($groupId > 0 && Loader::includeModule('socialnetwork'))
+		{
+			$arParams['CAN_SORT_STAGES'] = SocialNetwork\Group::can(
+				$groupId,
+				SocialNetwork\Group::ACTION_SORT_TASKS,
+				$currentUserId
+			);
+		}
+
+		$arParams['UF'] = self::getUFScheme();
+		$arParams['TIMER'] = \CTaskTimerManager::getInstance($userId)->getRunningTask(true);
+		// The snapshot form carried COLUMNS from the page render, and the member cells are gated by them.
+		// Restored from the same grid the page builds its select from, so the context stays identifiers only.
+		$arParams['COLUMNS'] = Grid::getInstance($userId, $groupId, self::getGridIdByContext($context))
+			->getVisibleColumns()
+		;
+
+		return $arParams;
+	}
+
+	/**
+	 * Single normalization point of the context USER_ID for every value derived from it.
+	 * A non-positive or non-numeric value identifies nobody, so the list of the acting user
+	 * is the only meaning it may have.
+	 */
+	private static function normalizeContextUserId(array $context): int
+	{
+		$userId = (int)($context['USER_ID'] ?? 0);
+
+		return $userId > 0 ? $userId : User::getId();
+	}
+
+	/**
+	 * Grid the context call forms work with: a relation view has its own grid, the same one
+	 * the component picks on page render.
+	 */
+	private static function getGridIdByContext(array $context): ?string
+	{
+		$relationToId = (int)($context['relationToId'] ?? 0);
+
+		if ($relationToId)
+		{
+			return self::getRelationGridId($context['relationType'] ?? 'subTasks');
+		}
+
+		return $context['GRID_ID'] ?? null;
+	}
+
+	private static function assertSingleForm(array $arParams, array $context): void
+	{
+		if (!empty($context) && !empty($arParams))
+		{
+			throw new Main\ArgumentException(
+				'Context and arParams cannot be passed together.'
+			);
+		}
+	}
+
+	/**
 	 * @throws Main\LoaderException
 	 * @throws Main\ArgumentException
 	 * @throws Main\ObjectPropertyException
 	 * @throws Main\SystemException
 	 */
-	public function getGridRowsAction(array $taskIds = [], array $arParams = []): array
+	public function getGridRowsAction(array $taskIds = [], array $arParams = [], array $context = []): array
 	{
-		return self::getGridRows($taskIds, $arParams);
+		return self::getGridRows($taskIds, $arParams, $context);
 	}
 
 	/**
@@ -579,18 +709,23 @@ class TasksTaskListComponent extends TasksBaseComponent
 	 * @return array
 	 * @throws Main\LoaderException
 	 */
-	public static function getNearTasks(array $taskIds, array $navigation, array $arParams = []): array
+	public static function getNearTasks(array $taskIds, array $navigation, array $arParams = [], array $context = []): array
 	{
-		$result = [];
-
 		if (!\Bitrix\Main\Loader::includeModule('tasks'))
 		{
 			return [];
 		}
 
+		self::assertSingleForm($arParams, $context);
+
 		if (empty($taskIds))
 		{
 			return [];
+		}
+
+		if (!empty($context))
+		{
+			return self::getNearTasksByContext($taskIds, $navigation, $context);
 		}
 
 		static::tryParseIntegerParameter($arParams['USER_ID'], User::getId());
@@ -606,13 +741,81 @@ class TasksTaskListComponent extends TasksBaseComponent
 		/** @var Filter $filter */
 		$filter = Filter::getInstance($arParams['USER_ID'], $arParams['GROUP_ID']);
 
+		return self::findNeighbours(
+			$taskIds,
+			$filter->process(),
+			$arParams['GET_LIST_PARAMETERS']['order'] ?? null,
+			$navigation,
+			(int)$arParams['USER_ID'],
+		);
+	}
+
+	/**
+	 * Context call form of getNearTasks: filter and sorting are restored on the server from identifiers
+	 * instead of arriving as a snapshot. The access subject is the same in both forms - the current
+	 * authenticated user, see findNeighbours() - and the forms differ only in where the order comes from
+	 * and in the pin sort key, which follows the capability of the current user.
+	 * The context USER_ID means "whose list is shown": it reaches the query as TARGET_USER_ID and only
+	 * selects the per-user joins the order and the filter read (pinning, mute, viewed).
+	 * A relation view keeps its own grid and its own filter field, the same ones the component applies
+	 * on page render - without them the neighbours would be looked up in the whole list instead of the
+	 * relation.
+	 */
+	private static function getNearTasksByContext(array $taskIds, array $navigation, array $context): array
+	{
+		$userId = self::normalizeContextUserId($context);
+		$groupId = isset($context['GROUP_ID']) ? (int)$context['GROUP_ID'] : 0;
+		$gridId = self::getGridIdByContext($context);
+		$relationToId = (int)($context['relationToId'] ?? 0);
+
+		/** @var Filter $filter */
+		$filter = Filter::getInstance($userId, $groupId, $gridId);
+
+		if ($relationToId)
+		{
+			$filter->setContext(FilterRegistry::FILTER_RELATION);
+			$filter->setId($gridId);
+		}
+
+		$legacyFilter = $filter->process();
+
+		if ($relationToId)
+		{
+			$relationFilterField = self::getRelationFilterField($context['relationType'] ?? 'subTasks');
+			$legacyFilter[$relationFilterField] = $relationToId;
+		}
+
+		return self::findNeighbours(
+			$taskIds,
+			$legacyFilter,
+			self::getOrderByContext($context),
+			$navigation,
+			$userId,
+		);
+	}
+
+	/**
+	 * Shared tail of both call forms of getNearTasks: the list query and the neighbour lookup.
+	 * The forms are required to return the same neighbours, so they must not hold two copies
+	 * of this - a divergence would show up as a row placed in the wrong spot, not as a red test.
+	 */
+	private static function findNeighbours(
+		array $taskIds,
+		array $legacyFilter,
+		array|string|null $order,
+		array $navigation,
+		int $targetUserId,
+	): array
+	{
+		$result = [];
+
 		$pageNumber = $navigation['pageNumber'];
 		$pageSize = $navigation['pageSize'];
 
 		$getListParameters = [
 			'select' => ['ID'],
-			'legacyFilter' => $filter->process(),
-			'order' => $arParams['GET_LIST_PARAMETERS']['order'],
+			'legacyFilter' => $legacyFilter,
+			'order' => $order,
 			'NAV_PARAMS' => [
 				'iNumPage' => $pageNumber,
 				'iNumPageSize' => ($pageNumber - 1) * $pageSize,
@@ -623,7 +826,7 @@ class TasksTaskListComponent extends TasksBaseComponent
 			'RETURN_ACCESS' => 'N',
 			'USE_MINIMAL_SELECT_LEGACY' => 'N',
 			'MAKE_ACCESS_FILTER' => true,
-			'TARGET_USER_ID' => (int)$arParams['USER_ID'],
+			'TARGET_USER_ID' => $targetUserId,
 		];
 
 		$falseResult = [
@@ -638,19 +841,19 @@ class TasksTaskListComponent extends TasksBaseComponent
 			if (empty($tasks))
 			{
 				$result[$taskId] = $falseResult;
-			}
-			else
-			{
-				$index = array_search((int)$taskId, $tasks, true);
 
-				$result[$taskId] = $index === false
-					? $falseResult
-					: [
-						'before' => ($index === count($tasks) - 1 ? false : $tasks[$index + 1]),
-						'after' => ($index === 0 ? false : $tasks[$index - 1])
-					]
-				;
+				continue;
 			}
+
+			$index = array_search((int)$taskId, $tasks, true);
+
+			$result[$taskId] = $index === false
+				? $falseResult
+				: [
+					'before' => ($index === count($tasks) - 1 ? false : $tasks[$index + 1]),
+					'after' => ($index === 0 ? false : $tasks[$index - 1]),
+				]
+			;
 		}
 
 		return $result;
@@ -660,12 +863,13 @@ class TasksTaskListComponent extends TasksBaseComponent
 	 * @param $taskId
 	 * @param array $navigation
 	 * @param array $arParams
+	 * @param array $context
 	 * @return array
 	 * @throws Main\LoaderException
 	 */
-	public function getNearTasksAction($taskId, array $navigation, array $arParams = []): array
+	public function getNearTasksAction($taskId, array $navigation, array $arParams = [], array $context = []): array
 	{
-		return self::getNearTasks([$taskId], $navigation, $arParams)[$taskId];
+		return self::getNearTasks([$taskId], $navigation, $arParams, $context)[$taskId];
 	}
 
 	protected static function checkRequiredModules(
@@ -792,9 +996,10 @@ class TasksTaskListComponent extends TasksBaseComponent
 			{
 				$this->exportAllColumns = true;
 			}
-			if ($context->get('EXPORT_STEP') !== null && $context->get('EXPORT_STEP') > $this->exportStep)
+			$exportStep = (int)$context->get('EXPORT_STEP');
+			if ($exportStep > $this->exportStep)
 			{
-				$this->exportStep = $context->get('EXPORT_STEP');
+				$this->exportStep = $exportStep;
 			}
 		}
 		else
@@ -877,6 +1082,11 @@ class TasksTaskListComponent extends TasksBaseComponent
 	 */
 	protected function needGroupBySubTasks(): bool
 	{
+		if ($this->exportAs !== false)
+		{
+			return false;
+		}
+
 		$listState = \CTaskListState::getInstance($this->arParams['USER_ID']);
 		return $listState->isSubmode(\CTaskListState::VIEW_SUBMODE_WITH_SUBTASKS);
 	}
@@ -901,12 +1111,7 @@ class TasksTaskListComponent extends TasksBaseComponent
 	 */
 	private function getDefaultSorting(): array
 	{
-		$sort = $this->request->get('relationToId') ? ['TITLE' => 'asc'] : ['ACTIVITY_DATE' => 'desc'];
-
-		return [
-			'sort' => $sort,
-			'vars' => ['by' => 'by', 'order' => 'order'],
-		];
+		return self::buildDefaultSorting((bool)$this->request->get('relationToId'));
 	}
 
 	protected function loadGrid()
@@ -916,7 +1121,7 @@ class TasksTaskListComponent extends TasksBaseComponent
 		$gridId = null;
 		if ($this->arParams['relationToId'])
 		{
-			$gridId = $this->getRelationGridId($this->arParams['relationType']);
+			$gridId = self::getRelationGridId($this->arParams['relationType']);
 		}
 
 		$this->grid = Grid::getInstance($this->arParams["USER_ID"], $this->arParams["GROUP_ID"] ?? null, $gridId)
@@ -1082,6 +1287,12 @@ class TasksTaskListComponent extends TasksBaseComponent
 			$this->arResult["COLLAB_NAME"] = $group["NAME"] ?? '';
 			$this->arResult["COLLAB_IMAGE"] = $group["IMAGE"] ?? '';
 		}
+
+		$this->arResult['IS_FAVORITE_STAR_ALLOWED'] =
+			$this->arResult['IS_TOOL_AVAILABLE']
+			&& $this->arResult["IS_COLLAB"]
+			&& ($this->arParams['ALLOW_FAVORITE_STAR'] ?? false) === true
+		;
 
 		return true;
 	}
@@ -1250,7 +1461,7 @@ class TasksTaskListComponent extends TasksBaseComponent
 		{
 			$columns = array_merge($this->grid->getAllColumns(), array_keys($this->getUF()));
 			$this->arResult['EXPORT_ALL'] = true;
-			$this->arResult['EXPORT_COLUMNS'] = $columns;
+			$this->arResult['EXPORT_COLUMNS'] = array_merge($columns, ['CHECKLIST_EXPORT']);
 		}
 
 		return array_unique($columns);
@@ -1305,6 +1516,11 @@ class TasksTaskListComponent extends TasksBaseComponent
 	 */
 	private function getUF()
 	{
+		return self::getUFScheme();
+	}
+
+	private static function getUFScheme(): array
+	{
 		$uf = \Bitrix\Tasks\Item\Task::getUserFieldControllerClass();
 
 		$scheme = $uf::getScheme();
@@ -1315,33 +1531,22 @@ class TasksTaskListComponent extends TasksBaseComponent
 
 	protected function getOrder()
 	{
+		$isExport = ($this->exportAs !== false);
+		$baseSort = self::buildBaseSorting(
+			$this->isGroupByProjectMode(),
+			$this->canUsePin(),
+			$this->arParams['GROUP_ID'] ?? null,
+			$isExport
+		);
 		$gridSort = [];
-		$sortResult = [];
-
-		if ($this->isGroupByProjectMode())
-		{
-			$sortResult['GROUP_ID'] = 'asc';
-		}
-
-		if ($this->canUsePin())
-		{
-			if (!$this->arParams['GROUP_ID'])
-			{
-				$sortResult['IS_PINNED'] = 'desc';
-			}
-			else
-			{
-				$sortResult['IS_PINNED_IN_GROUP'] = 'desc';
-			}
-		}
 
 		$request = \Bitrix\Main\Context::getCurrent()->getRequest();
 
 		if ($request->get('SORTF') != null && in_array($request->get('SORTF'), Column::getFieldsForSorting()))
 		{
-			$sortResult[$request->get('SORTF')] = ($request->get('SORTD') ?: 'asc');
+			$baseSort[$request->get('SORTF')] = ($request->get('SORTD') ?: 'asc');
 
-			$this->grid->getOptions()->setSorting($request->get('SORTF'), $sortResult[$request->get('SORTF')]);
+			$this->grid->getOptions()->setSorting($request->get('SORTF'), $baseSort[$request->get('SORTF')]);
 			$this->grid->getOptions()->save();
 		}
 		else
@@ -1349,33 +1554,116 @@ class TasksTaskListComponent extends TasksBaseComponent
 			$gridSort = $this->grid->getOptions()->GetSorting($this->getDefaultSorting())['sort'];
 		}
 
-		if ($this->exportAs)
-		{
-			$sortResult['ID'] = 'asc';
-		}
-		elseif (isset($gridSort['SORTING']))
-		{
-			$sortResult = ['SORTING' => 'asc'];
-		}
-		else
-		{
-			$sortResult = array_merge($sortResult, $gridSort);
+		return self::finalizeSorting($baseSort, $gridSort, $isExport);
+	}
 
-			if (!array_key_exists('ID', $sortResult))
+	private static function buildBaseSorting(
+		bool $isGroupByProject,
+		bool $canUsePin,
+		?int $groupId,
+		bool $isExport
+	): array
+	{
+		// Export must follow the grid order only: grouping and pinning do not reorder the file.
+		if ($isExport)
+		{
+			return [];
+		}
+
+		$sort = [];
+
+		if ($isGroupByProject)
+		{
+			$sort['GROUP_ID'] = 'asc';
+		}
+
+		if ($canUsePin)
+		{
+			$sort[$groupId ? 'IS_PINNED_IN_GROUP' : 'IS_PINNED'] = 'desc';
+		}
+
+		return $sort;
+	}
+
+	private static function finalizeSorting(array $baseSort, array $gridSort, bool $isExport): array
+	{
+		if (!$isExport && isset($gridSort['SORTING']))
+		{
+			return ['SORTING' => 'asc'];
+		}
+
+		$sort = array_merge($baseSort, $gridSort);
+
+		if (!array_key_exists('ID', $sort))
+		{
+			$sort['ID'] = 'asc';
+		}
+
+		if ($isExport)
+		{
+			return $sort;
+		}
+
+		foreach ($sort as $key => &$value)
+		{
+			if ($key === 'DEADLINE')
 			{
-				$sortResult['ID'] = 'asc';
-			}
-
-			foreach ($sortResult as $key => &$value)
-			{
-				if ($key === 'DEADLINE')
-				{
-					$value .= ',nulls';
-				}
+				$value .= ',nulls';
 			}
 		}
 
-		return $sortResult;
+		return $sort;
+	}
+
+	/**
+	 * Reads grid sorting for the near-tasks context form without persisting it,
+	 * restoring grouping and pinning the same way the component does on page render.
+	 */
+	private static function getOrderByContext(array $context): array
+	{
+		$userId = self::normalizeContextUserId($context);
+		$groupId = isset($context['GROUP_ID']) ? (int)$context['GROUP_ID'] : 0;
+		$gridId = self::getGridIdByContext($context);
+
+		$grid = Grid::getInstance($userId, $groupId, $gridId);
+
+		$isGroupByProject = self::isGroupByProjectByContext($context, $userId);
+		$canUsePin = ($userId === User::getId());
+
+		$baseSort = self::buildBaseSorting($isGroupByProject, $canUsePin, $groupId, false);
+		$gridSort = $grid->getOptions()->GetSorting(self::getDefaultSortingByContext($context))['sort'];
+
+		return self::finalizeSorting($baseSort, $gridSort, false);
+	}
+
+	/**
+	 * Repeats disableGrouping() for the context form: the project view switches the grouping submode off
+	 * for the page render only, in request memory, so the stored state alone would add a GROUP_ID sort key
+	 * the page never had. An absent PROJECT_VIEW keeps the prior behaviour of reading the state as is.
+	 */
+	private static function isGroupByProjectByContext(array $context, int $userId): bool
+	{
+		if (($context['PROJECT_VIEW'] ?? null) === 'Y')
+		{
+			return false;
+		}
+
+		return \CTaskListState::getInstance($userId)->isSubmode(\CTaskListState::VIEW_SUBMODE_WITH_GROUPS);
+	}
+
+	private static function getDefaultSortingByContext(array $context): array
+	{
+		return self::buildDefaultSorting(!empty($context['relationToId']));
+	}
+
+	private static function buildDefaultSorting(bool $hasRelation): array
+	{
+		$sort = $hasRelation ? ['TITLE' => 'asc'] : ['ACTIVITY_DATE' => 'desc'];
+
+		return [
+			'sort' => $sort,
+			'vars' => ['by' => 'by', 'order' => 'order'],
+		];
 	}
 
 	/**
@@ -1500,7 +1788,7 @@ class TasksTaskListComponent extends TasksBaseComponent
 		$relationType = $this->arParams['relationType'] ?? 'subTasks';
 		if ($relationToId)
 		{
-			$relationFilterField = $this->getRelationFilterField($relationType);
+			$relationFilterField = self::getRelationFilterField($relationType);
 			$this->listParameters['filter'][$relationFilterField] ??= $relationToId;
 			unset($this->listParameters['filter']['::SUBFILTER-ROLEID']);
 		}
@@ -1628,7 +1916,7 @@ class TasksTaskListComponent extends TasksBaseComponent
 		}
 	}
 
-	private function getRelationGridId(string $relationType): string
+	private static function getRelationGridId(string $relationType): string
 	{
 		return match ($relationType) {
 			default => 'tasks-subtasks-grid',
@@ -1638,7 +1926,7 @@ class TasksTaskListComponent extends TasksBaseComponent
 		};
 	}
 
-	private function getRelationFilterField(string $relationType): string
+	private static function getRelationFilterField(string $relationType): string
 	{
 		return match ($relationType) {
 			default => 'PARENT_ID',
@@ -2199,7 +2487,9 @@ class TasksTaskListComponent extends TasksBaseComponent
 			];
 			$level++;
 
-			$mgrResult = Manager\Task::getList($this->arParams['USER_ID'], $getListParameters);
+			$parameters = $this->arParams['PROVIDER_PARAMETERS'];
+			$parameters['TARGET_USER_ID'] = $this->arParams['USER_ID'];
+			$mgrResult = Manager\Task::getList(User::getId(), $getListParameters, $parameters);
 			if ($mgrResult['DATA'])
 			{
 				if (array_key_exists('TAG', array_flip($getListParameters['select'])))
@@ -2245,6 +2535,26 @@ class TasksTaskListComponent extends TasksBaseComponent
 						}
 					}
 					$this->arResult['LIST'] = $list;
+				}
+
+				if ($this->exportHasStageColumn())
+				{
+					$this->arResult['LIST'] = $this->mergeWithStages($this->arResult['LIST']);
+				}
+
+				if ($this->exportAllColumns)
+				{
+					$taskIds = array_map(
+						static fn(array $task): int => (int)$task['ID'],
+						$this->arResult['LIST'],
+					);
+					$checkLists = (new CheckListExportService())->build($taskIds);
+
+					foreach ($this->arResult['LIST'] as &$task)
+					{
+						$task['CHECKLIST_EXPORT'] = $checkLists[(int)$task['ID']] ?? [];
+					}
+					unset($task);
 				}
 
 				$totalCount = Manager\Task::getCount($this->listParameters['filter'], $this->arParams['PROVIDER_PARAMETERS']);
@@ -2345,6 +2655,104 @@ class TasksTaskListComponent extends TasksBaseComponent
 			}
 
 			$tasks[$task['ID']]['PARENT_TITLE'] = $parentTasks[$task['PARENT_ID']];
+		}
+
+		return $tasks;
+	}
+
+	/**
+	 * Page columns of the export, resolved exactly as export_excel.php resolves them, so that the stage
+	 * titles are only read for the exports that print the column. tasks.task.gantt and tasks.task.calendar
+	 * share this display() but keep export templates of their own, with a fixed column set and no stage.
+	 */
+	private function exportHasStageColumn(): bool
+	{
+		$columns = array_key_exists('EXPORT_ALL', $this->arResult)
+			? ($this->arResult['EXPORT_COLUMNS'] ?? [])
+			: ($this->arParams['COLUMNS'] ?? [])
+		;
+
+		return in_array('STAGE_ID', (array)$columns, true);
+	}
+
+	/**
+	 * Stage title of every exported row, as STAGE_NAME.
+	 *
+	 * STAGE_ID and GROUP_ID are read here by primary key instead of being added to the select: the select
+	 * is what arParams['COLUMNS'] is built from, so any field taken for a calculation becomes an extra
+	 * column of the file.
+	 */
+	private function mergeWithStages(array $tasks): array
+	{
+		if (empty($tasks))
+		{
+			return [];
+		}
+
+		$taskIds = array_map(static function (array $el): int {
+			return (int)$el['ID'];
+		}, $tasks);
+
+		$stageGroupIds = [];
+		$meta = [];
+		// The page size comes from the request, so the id list is chunked instead of going into one IN
+		foreach (array_chunk($taskIds, self::STAGE_DATA_CHUNK_SIZE) as $taskIdsChunk)
+		{
+			$taskRows = TaskTable::getList([
+				'select' => [
+					'ID',
+					'GROUP_ID',
+					'STAGE_ID',
+				],
+				'filter' => [
+					'@ID' => $taskIdsChunk,
+				],
+			]);
+			while ($row = $taskRows->fetch())
+			{
+				$stageId = (int)$row['STAGE_ID'];
+				$groupId = (int)$row['GROUP_ID'];
+				$meta[(int)$row['ID']] = [
+					'GROUP_ID' => $groupId,
+					'STAGE_ID' => $stageId,
+				];
+
+				if ($stageId > 0 && $groupId > 0)
+				{
+					// A stage carried by the tasks of two groups belongs to neither of them for sure
+					$knownGroupId = $stageGroupIds[$stageId] ?? $groupId;
+					$stageGroupIds[$stageId] = $knownGroupId === $groupId ? $groupId : 0;
+				}
+			}
+		}
+
+		// The number of distinct stages grows with the same page size, so this list is chunked too
+		$titles = [];
+		foreach (array_chunk($stageGroupIds, self::STAGE_DATA_CHUNK_SIZE, true) as $stageGroupIdsChunk)
+		{
+			$titles += StagesTable::getTitlesByIds(array_keys($stageGroupIdsChunk), $stageGroupIdsChunk);
+		}
+
+		foreach ($tasks as $key => $task)
+		{
+			$taskId = (int)$task['ID'];
+			$groupId = (int)($meta[$taskId]['GROUP_ID'] ?? 0);
+			$stageId = (int)($meta[$taskId]['STAGE_ID'] ?? 0);
+
+			if ($groupId <= 0)
+			{
+				$tasks[$key]['STAGE_NAME'] = '';
+				continue;
+			}
+
+			if ($stageId <= 0)
+			{
+				$tasks[$key]['STAGE_NAME'] = StagesTable::getSystemStageTitle();
+				continue;
+			}
+
+			// A stage of another board prints nothing: the grid leaves the cell of such a task empty too
+			$tasks[$key]['STAGE_NAME'] = $titles[$stageId] ?? '';
 		}
 
 		return $tasks;

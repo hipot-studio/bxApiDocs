@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Bizproc\Integration\QuickAccessFileParam;
+use Bitrix\Bizproc\Public\Service\File\ShowFileLinkService;
 use Bitrix\Bizproc\Public\Service\Task\UnArchiveTaskService;
 use Bitrix\Bizproc\Internal\Model\TaskArchive\TaskArchiveTable;
 use Bitrix\Disk\AttachedObject;
@@ -316,6 +317,7 @@ class CBPViewHelper
 				'siteId' => SITE_ID,
 				'autoResize' => true,
 				'autoResizeOffset' => 40,
+				'setFocusAfterShow' => false,
 				'saveOnBlur' => true,
 				'controlsMap' => array(
 					array('id' => 'Bold',  'compact' => true, 'sort' => 80),
@@ -405,21 +407,37 @@ class CBPViewHelper
 			$fileId = (int)($query['i'] ?? null);
 			if ($fileId > 0)
 			{
+				$notFoundHint = sprintf(
+					'<a class="bizproc-file-not-found" data-hint="%s" data-hint-no-icon data-hint-center>',
+					Loc::getMessage('BIZPROC_VIEW_HELPER_FILE_NOT_FOUND')
+				);
+
+				$file = \CFile::GetFileArray($fileId);
+				if (!$file)
+				{
+					return $notFoundHint;
+				}
+
+				// the quick access parameter opens the file without the checks of the script, so only a link
+				// signed for this very file gets it
+				$signature = $query[ShowFileLinkService::SIGNATURE_PARAM] ?? null;
+				if (!(new ShowFileLinkService())->isSignatureValid($fileId, $signature))
+				{
+					return $matches[0];
+				}
+
 				try
 				{
 					$url = $matches[1] . $matches[2];
 					$url = self::getQuickAccessFileParam()->add($url, $fileId);
 
-					$attributes = ItemAttributes::buildByFileId($fileId, $url);
+					$attributes = ItemAttributes::buildByFileData($file, $url);
 
-					return "<a href=\"$url\" $attributes>";
+					return '<a href="' . htmlspecialcharsbx($url) . '" ' . $attributes . '>';
 				}
 				catch (ArgumentException $e)
 				{
-					return sprintf(
-						'<a class="bizproc-file-not-found" data-hint="%s" data-hint-no-icon data-hint-center>',
-						Loc::getMessage('BIZPROC_VIEW_HELPER_FILE_NOT_FOUND')
-					);
+					return $notFoundHint;
 				}
 			}
 

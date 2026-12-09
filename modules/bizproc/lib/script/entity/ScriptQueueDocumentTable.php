@@ -2,6 +2,7 @@
 
 namespace Bitrix\Bizproc\Script\Entity;
 
+use Bitrix\Bizproc\Workflow\Template\UpdateByFilterTrait;
 use Bitrix\Main;
 
 /**
@@ -22,6 +23,8 @@ use Bitrix\Main;
  */
 class ScriptQueueDocumentTable extends Main\Entity\DataManager
 {
+	use UpdateByFilterTrait;
+
 	/**
 	 * @return string
 	 */

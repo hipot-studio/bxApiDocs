@@ -39,6 +39,7 @@ class TaskMapper
 		?Entity\GroupCollection $groups = null,
 		?Entity\FlowCollection $flows = null,
 		?Entity\Task\GanttLinkCollection $links = null,
+		bool $membersAreComplete = false,
 	): Entity\Task
 	{
 		$mapBool = static function (?string $string): ?bool {
@@ -64,8 +65,7 @@ class TaskMapper
 			title: static::mapString($taskData, 'TITLE'),
 			description: static::mapString($taskData, 'DESCRIPTION'),
 			descriptionChecksum: isset($taskData['DESCRIPTION']) ? $this->checksumService->calculateChecksum($taskData['DESCRIPTION']) : null,
-			creatorId: static::mapInteger($taskData, 'CREATED_BY'),
-			creator: $mapUser($taskData['CREATED_BY'] ?? null),
+			creator: $this->mapCreator($taskData['CREATED_BY'] ?? null, $members, $membersAreComplete),
 			createdTs: static::mapDateTime($taskData, 'CREATED_DATE')?->getTimestamp(),
 			responsible: $mapUser($taskData['RESPONSIBLE_ID'] ?? null),
 			deadlineTs: static::mapDateTime($taskData, 'DEADLINE')?->getTimestamp(),
@@ -141,6 +141,37 @@ class TaskMapper
 		);
 	}
 
+	private function mapCreator(
+		int|string|null $id,
+		?Entity\UserCollection $members,
+		bool $membersAreComplete,
+	): ?Entity\User
+	{
+		if ($id === null)
+		{
+			return null;
+		}
+
+		$creatorId = (int)$id;
+		if ($members === null)
+		{
+			return new Entity\User(id: $creatorId, isDeleted: null);
+		}
+
+		$creator = $members->findOneById($creatorId);
+		if ($creator !== null)
+		{
+			return $creator;
+		}
+
+		if (!$membersAreComplete)
+		{
+			return new Entity\User(id: $creatorId, isDeleted: null);
+		}
+
+		return new Entity\User(id: $creatorId, isDeleted: true);
+	}
+
 	public function mapToEntity(
 		TaskObject $taskObject,
 		?Entity\Group $group = null,
@@ -159,6 +190,7 @@ class TaskMapper
 		?Email $email = null,
 		?Entity\Task\ScenarioCollection $scenarios = null,
 		?Entity\Template\TemplateReplicateParams $templateReplication = null,
+		bool $membersAreComplete = false,
 	): Entity\Task
 	{
 		$replicateTemplateDeleted = $templateReplication?->templateDeleted;
@@ -168,8 +200,7 @@ class TaskMapper
 			title: $taskObject->getTitle(),
 			description: $taskObject->getDescription(),
 			descriptionChecksum: $checksum,
-			creatorId: $taskObject->getCreatedBy(),
-			creator: $members?->findOneById($taskObject->getCreatedBy()),
+			creator: $this->mapCreator($taskObject->getCreatedBy(), $members, $membersAreComplete),
 			createdTs: $taskObject->getCreatedDate()?->getTimestamp(),
 			responsible: $members?->findOneById($taskObject->getResponsibleId()),
 			deadlineTs: $taskObject->getDeadline()?->getTimestamp(),

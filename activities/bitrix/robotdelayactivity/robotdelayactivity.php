@@ -64,7 +64,7 @@ class CBPRobotDelayActivity extends CBPDelayActivity
 				return;
 			}
 
-			if ($arEventParameters['SchedulerService'] === 'OnAgent')
+			if (($arEventParameters['SchedulerService'] ?? null) === 'OnAgent')
 			{
 				$this->Unsubscribe($this);
 

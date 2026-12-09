@@ -27,6 +27,7 @@ class AddConfig
 	private ?AnalyticsData $analyticsData;
 	private ?bool $manualDeadline;
 	private InteractionOrigin $origin;
+	private bool $allowDeletedCreator;
 
 	public function __construct(
 		int $userId,
@@ -48,6 +49,7 @@ class AddConfig
 		// in which case RunAddEvent falls back to the DEADLINE heuristic.
 		?bool $manualDeadline = null,
 		InteractionOrigin $origin = InteractionOrigin::System,
+		bool $allowDeletedCreator = false,
 	) {
 		$this->userId = $userId;
 		$this->fromAgent = $fromAgent;
@@ -65,6 +67,7 @@ class AddConfig
 		$this->analyticsData = $analyticsData;
 		$this->manualDeadline = $manualDeadline;
 		$this->origin = $origin;
+		$this->allowDeletedCreator = $allowDeletedCreator;
 	}
 
 	// Getter methods
@@ -170,6 +173,11 @@ class AddConfig
 	public function getOrigin(): InteractionOrigin
 	{
 		return $this->origin;
+	}
+
+	public function isAllowDeletedCreator(): bool
+	{
+		return $this->allowDeletedCreator;
 	}
 
 	// Fluent setters

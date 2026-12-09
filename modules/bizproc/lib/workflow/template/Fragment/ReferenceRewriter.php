@@ -30,10 +30,24 @@ use Bitrix\Bizproc\Workflow\Template\SourceType;
  */
 final class ReferenceRewriter
 {
+	private array $nodeReferenceProperties = [];
+
 	private const ELEMENT_NODE = 'Node';
 	private const NODE_ID = 'id';
 	private const EXPRESSION_OPENING = '{=';
 	private const NAME_GROUP_COUNT = 4;
+
+	/**
+	 * Settings that hold names of nodes as they are, so a template block renames them along with the nodes:
+	 * the children a complex node is entered and left through, and the child a loop checks its exit with
+	 * ({@see \CBPNodeLoopActivity}).
+	 */
+	private const STRUCTURAL_PROPERTIES = ['InputNames', 'OutputNames'];
+	/** Keyed by the lower-cased type: the runtime resolves the type of an activity case-insensitively. */
+	private const STRUCTURAL_PROPERTIES_OF_TYPE = ['nodeloopactivity' => ['CheckName']];
+
+	/** Lists of condition entries whose `object` is a node a condition reads, or a source like `Document`. */
+	private const CONDITION_ENTRY_LISTS = ['mixedcondition', 'NodeCondition'];
 
 	/**
 	 * The format the editor issues a name in, reproduced on the server:
@@ -61,13 +75,203 @@ final class ReferenceRewriter
 	 */
 	public function rewrite(array $nodes, array $links): array
 	{
-		$map = $this->issueNames($nodes);
+		return $this->rewriteWithNames($nodes, $links, $this->issueNames($nodes));
+	}
+
+	/**
+	 * Rewrites references using the supplied names, leaving names outside the map unchanged.
+	 *
+	 * @param array $nodes
+	 * @param array $links
+	 * @param array<string, string> $nameMap
+	 * @return array{nodes: array, links: array, unresolved: array}
+	 */
+	public function rewriteWithNames(array $nodes, array $links, array $nameMap): array
+	{
+		return $this->rewriteNodes($nodes, $links, $nameMap);
+	}
+
+	/** Rewrites template-block identities and expressions without treating ordinary data as node names. */
+	public function rewriteTemplateBlock(array $nodes, array $links, ?array $nameMap = null): array
+	{
+		return $this->rewriteNodes($nodes, $links, $nameMap ?? $this->issueNames($nodes), true);
+	}
+
+	/** @return list<array{owner: string, property: string, object: string, field: string, fieldKey: string}> */
+	public function collectTemplateBlockFieldReferences(
+		array $nodes, array $tupleObjects = ['TemplateBlockInput'],
+	): array
+	{
+		$references = [];
+		$this->visitTemplateBlockFields($nodes, static function (
+			array $field,
+			string $key,
+			string $owner,
+			string $property,
+		) use (&$references): array {
+			$references[] = [
+				'owner' => $owner,
+				'property' => $property,
+				'object' => $field['object'],
+				'field' => $field[$key],
+				'fieldKey' => $key,
+			];
+
+			return $field;
+		}, $tupleObjects);
+
+		return $references;
+	}
+
+	/** @param array<string, array{string, string}> $fieldMap */
+	public function rewriteTemplateBlockFieldReferences(
+		array $nodes, array $fieldMap, array $tupleObjects = ['TemplateBlockInput'],
+	): array
+	{
+		return $this->visitTemplateBlockFields($nodes, static function (array $field, string $key) use ($fieldMap): array {
+			$reference = $field['object'] . ':' . $field[$key];
+			$printable = strtolower(substr($field[$key], -10)) === '_printable' ? substr($field[$key], -10) : '';
+			if ($printable !== '')
+			{
+				$reference = substr($reference, 0, -10);
+			}
+			if (isset($fieldMap[$reference]))
+			{
+				[$field['object'], $field[$key]] = $fieldMap[$reference];
+				$field[$key] .= $printable;
+			}
+
+			return $field;
+		}, $tupleObjects);
+	}
+
+	/** Drops the pairs collectTemplateBlockFieldReferences() reports and keeps the rest of the data. */
+	public function withoutTemplateBlockFieldReferences(array $nodes): array
+	{
+		return $this->visitTemplateBlockFields($nodes, static function (array $field, string $key): array {
+			unset($field['object'], $field[$key]);
+
+			return $field;
+		});
+	}
+
+	private function visitTemplateBlockFields(
+		array $nodes, \Closure $visitor, array $tupleObjects = ['TemplateBlockInput'],
+	): array
+	{
+		foreach ($nodes as &$node)
+		{
+			if (!is_array($node))
+			{
+				continue;
+			}
+			$owner = (string)($node['Name'] ?? '');
+			foreach ($node['Properties'] ?? [] as $property => $value)
+			{
+				$node['Properties'][$property] = $this->visitTemplateBlockFieldValue(
+					$value, self::getPropertyContext((string)$property), $visitor, $owner, (string)$property, $tupleObjects,
+				);
+			}
+			if (is_array($node['Children'] ?? null))
+			{
+				$node['Children'] = $this->visitTemplateBlockFields($node['Children'], $visitor, $tupleObjects);
+			}
+		}
+		unset($node);
+
+		return $nodes;
+	}
+
+	private function visitTemplateBlockFieldValue(
+		mixed $value,
+		string $context,
+		\Closure $visitor,
+		string $owner,
+		string $property,
+		array $tupleObjects,
+	): mixed
+	{
+		if (is_string($value) && $context === 'rules')
+		{
+			$decoded = json_decode($value, true);
+			if (is_array($decoded))
+			{
+				$rewritten = $this->visitTemplateBlockFieldValue($decoded, $context, $visitor, $owner, $property, $tupleObjects);
+
+				return $rewritten === $decoded ? $value : $this->encodeRules($rewritten, $value);
+			}
+		}
+		if (!is_array($value))
+		{
+			return $value;
+		}
+		if (array_is_list($value) && count($value) === 2 && is_string($value[0]) && is_string($value[1])
+			&& in_array($value[0], $tupleObjects, true))
+		{
+			$field = $visitor(['object' => $value[0], 'field' => $value[1]], 'field', $owner, $property);
+
+			return isset($field['object'], $field['field']) ? [$field['object'], $field['field']] : [];
+		}
+		$fieldKey = $context === 'ruleField' ? 'fieldId' : 'field';
+		if (
+			in_array($context, ['object', 'ruleField', 'conditionEntry'], true)
+			&& is_string($value['object'] ?? null)
+			&& is_string($value[$fieldKey] ?? null)
+		)
+		{
+			$value = $visitor($value, $fieldKey, $owner, $property);
+		}
+		foreach ($value as $key => $item)
+		{
+			if (
+				in_array($context, ['action', 'loop'], true)
+				&& $key === 'activityData'
+				&& is_array($item)
+				&& isset($item['Name'])
+			)
+			{
+				$value[$key] = $this->visitTemplateBlockFields([$item], $visitor, $tupleObjects)[0];
+			}
+			else
+			{
+				$value[$key] = $this->visitTemplateBlockFieldValue(
+					$item, self::getChildContext($context, $key, $value), $visitor, $owner, $property, $tupleObjects,
+				);
+			}
+		}
+
+		return $value;
+	}
+
+	private function encodeRules(array $rules, string $original): string
+	{
+		return json_encode($this->restoreJsonShape($rules, json_decode($original)), JSON_THROW_ON_ERROR);
+	}
+
+	private function restoreJsonShape(mixed $value, mixed $shape): mixed
+	{
+		if (!is_array($value))
+		{
+			return $value;
+		}
+		foreach ($value as $key => $item)
+		{
+			$childShape = $shape instanceof \stdClass ? ($shape->{$key} ?? null) : ($shape[$key] ?? null);
+			$value[$key] = $this->restoreJsonShape($item, $childShape);
+		}
+
+		return $shape instanceof \stdClass ? (object)$value : $value;
+	}
+
+	private function rewriteNodes(array $nodes, array $links, array $map, bool $preserveLiterals = false): array
+	{
 		$unresolved = [];
 		$rewritten = [];
 
 		foreach ($nodes as $node)
 		{
-			$rewritten[] = is_array($node) ? $this->rewriteActivity($node, $map, $unresolved) : $node;
+			$rewritten[] = is_array($node)
+				? $this->rewriteActivity($node, $map, $unresolved, $preserveLiterals) : $node;
 		}
 
 		return [
@@ -122,7 +326,12 @@ final class ReferenceRewriter
 		return 'A' . implode('_', $groups);
 	}
 
-	private function rewriteActivity(array $activity, array $map, array &$unresolved): array
+	private function rewriteActivity(
+		array $activity,
+		array $map,
+		array &$unresolved,
+		bool $preserveLiterals = false,
+	): array
 	{
 		$name = (string)($activity[NodesToTemplate::ELEMENT_NAME] ?? '');
 		$newName = $map[$name] ?? $name;
@@ -138,8 +347,24 @@ final class ReferenceRewriter
 		$properties = $activity[NodesToTemplate::ELEMENT_PROPERTIES] ?? null;
 		if (is_array($properties))
 		{
+			$type = (string)($activity['Type'] ?? '');
+			$references = $preserveLiterals ? $this->getNodeReferenceProperties($type) : [];
 			foreach ($properties as $key => $value)
 			{
+				if ($preserveLiterals && $key === 'Links' && is_array($value))
+				{
+					$properties[$key] = $this->rewriteLinks($value, $map);
+
+					continue;
+				}
+				if ($preserveLiterals && !isset($references[$key]) && !self::isStructuralProperty($type, (string)$key))
+				{
+					$properties[$key] = $this->rewriteTemplateBlockValue(
+						$value, $map, $newName, (string)$key, $unresolved, self::getPropertyContext((string)$key),
+					);
+
+					continue;
+				}
 				// The key of a property is the name of a setting, never a reference, and it is also the
 				// address a place to review is reported under.
 				$properties[$key] = $this->rewriteValue(
@@ -162,7 +387,7 @@ final class ReferenceRewriter
 			{
 				if (is_array($child))
 				{
-					$children[$index] = $this->rewriteActivity($child, $map, $unresolved);
+					$children[$index] = $this->rewriteActivity($child, $map, $unresolved, $preserveLiterals);
 				}
 			}
 
@@ -170,6 +395,151 @@ final class ReferenceRewriter
 		}
 
 		return $activity;
+	}
+
+	private static function isStructuralProperty(string $type, string $key): bool
+	{
+		return in_array($key, self::STRUCTURAL_PROPERTIES, true)
+			|| in_array($key, self::STRUCTURAL_PROPERTIES_OF_TYPE[strtolower($type)] ?? [], true)
+		;
+	}
+
+	private static function getPropertyContext(string $key): string
+	{
+		if ($key === 'Rules')
+		{
+			return 'rules';
+		}
+
+		return in_array($key, self::CONDITION_ENTRY_LISTS, true) ? 'conditionEntries' : '';
+	}
+
+	/** SDK declarations distinguish a stored node reference from a string with the same contents. */
+	private function getNodeReferenceProperties(string $type): array
+	{
+		if ($type === '')
+		{
+			return [];
+		}
+		if (!array_key_exists($type, $this->nodeReferenceProperties))
+		{
+			$properties = [];
+			try
+			{
+				\CBPActivity::includeActivityFile($type);
+				$activity = \CBPActivity::createInstance($type, '');
+				foreach ($activity?->getPropertiesTypes() ?? [] as $id => $property)
+				{
+					if (($property['Type'] ?? '') === \Bitrix\Bizproc\FieldType::NODEREFERENCE)
+					{
+						$properties[$id] = true;
+					}
+				}
+			}
+			catch (\Exception)
+			{
+				// An unavailable SDK class must not change the existing materialization refusal contract.
+			}
+			$this->nodeReferenceProperties[$type] = $properties;
+		}
+
+		return $this->nodeReferenceProperties[$type];
+	}
+
+	private function rewriteTemplateBlockValue(
+		mixed $value,
+		array $map,
+		string $owner,
+		string $property,
+		array &$unresolved,
+		string $context = '',
+	): mixed
+	{
+		if (is_string($value) && $context === 'rules')
+		{
+			$decoded = json_decode($value, true);
+			if (is_array($decoded))
+			{
+				$rewritten = $this->rewriteTemplateBlockValue($decoded, $map, $owner, $property, $unresolved, $context);
+
+				return $rewritten === $decoded ? $value : $this->encodeRules($rewritten, $value);
+			}
+		}
+		if (!is_array($value))
+		{
+			if ($context === 'object')
+			{
+				return $this->rewriteValue($value, $map, $owner, $property, $unresolved);
+			}
+
+			return is_string($value) ? $this->rewriteExpressions($value, $map, $owner, $property, $unresolved) : $value;
+		}
+		$rewritten = [];
+		foreach ($value as $key => $item)
+		{
+			$newKey = is_string($key) ? $this->rewriteExpressions($key, $map, $owner, $property, $unresolved) : $key;
+			if (
+				in_array($context, ['action', 'loop'], true)
+				&& $key === 'activityData'
+				&& is_array($item)
+				&& isset($item['Name'])
+			)
+			{
+				$rewritten[$newKey] = $this->rewriteActivity($item, $map, $unresolved, true);
+
+				continue;
+			}
+			if (
+				in_array($context, ['object', 'ruleField', 'conditionEntry'], true)
+				&& $key === 'object'
+				&& is_string($item)
+			)
+			{
+				$rewritten[$newKey] = $map[$item] ?? $item;
+
+				continue;
+			}
+			$childContext = self::getChildContext($context, $key, $value);
+			$rewritten[$newKey] = $this->rewriteTemplateBlockValue(
+				$item, $map, $owner, $property, $unresolved, $childContext,
+			);
+		}
+
+		return $rewritten;
+	}
+
+	/**
+	 * Where the walk over the settings of a template block steps next. Inside `Rules` the construction an
+	 * expression belongs to tells what it holds: an action and a loop carry the activity of a child, and a
+	 * condition reads the field of an `object`, which may be a node of the block. The loop keeps the conditions
+	 * of its exit as constructions of its own, so they are walked as rules again.
+	 */
+	private static function getChildContext(string $context, int|string $key, array $value): string
+	{
+		if (in_array($context, ['rules', 'loop'], true))
+		{
+			if ($key !== 'expression')
+			{
+				return 'rules';
+			}
+			$type = (string)($value['type'] ?? '');
+			if (in_array($type, ['action', 'object', 'loop'], true))
+			{
+				return $type;
+			}
+
+			return str_starts_with($type, 'condition:') ? 'condition' : 'rules';
+		}
+		if ($context === 'condition' && $key === 'field')
+		{
+			return 'ruleField';
+		}
+		if ($context === 'conditionEntries')
+		{
+			return 'conditionEntry';
+		}
+
+		return is_string($key) ? self::getPropertyContext($key) : '';
 	}
 
 	/**
@@ -195,8 +565,7 @@ final class ReferenceRewriter
 				// values alone would leave such a node silently broken.
 				$newKey = is_string($key)
 					? (string)$this->rewriteValue($key, $map, $owner, $property, $unresolved, $declaresIdentity)
-					: $key
-				;
+					: $key;
 
 				$rewritten[$newKey] = $this->rewriteValue(
 					$item,
@@ -272,12 +641,11 @@ final class ReferenceRewriter
 				{
 					// Only the object of the match moves: the field, the modifier of the type and the
 					// spacing around them are left exactly as the author of the fragment wrote them.
-					return substr_replace(
-						$expression,
-						$map[$object],
-						$objectOffset - $expressionOffset,
-						strlen($object),
-					);
+					$offset = $objectOffset - $expressionOffset;
+
+					return substr($expression, 0, $offset)
+						. $map[$object]
+						. substr($expression, $offset + strlen($object));
 				}
 
 				if (self::addressesTheSourceTemplate($object, (string)($match['field'][0] ?? '')))
@@ -325,8 +693,7 @@ final class ReferenceRewriter
 		$source = SourceType::getObjectSourceType($object, $field);
 
 		return $source !== null
-			&& !in_array($source[0], [SourceType::System, SourceType::Input], true)
-		;
+			&& !in_array($source[0], [SourceType::System, SourceType::Input], true);
 	}
 
 	private function rewriteLinks(array $links, array $map): array

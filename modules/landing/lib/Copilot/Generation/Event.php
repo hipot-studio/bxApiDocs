@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Bitrix\Landing\Copilot\Generation;
 
 use Bitrix\Landing\Copilot\Generation;
+use Bitrix\Landing\Copilot\Generation\Scenario\CreateAiSiteState;
 use Bitrix\Main\Loader;
 use Bitrix\Pull;
 
@@ -104,7 +105,9 @@ class Event
 				[
 					'module_id' => 'landing',
 					'command' => $command,
-					'params' => $this->getEventParams(),
+					'params' => $this->getEventParams() + [
+						'bindingId' => CreateAiSiteState::getAiSiteBindingId($this->generation),
+					],
 				]
 			);
 

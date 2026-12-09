@@ -5,11 +5,19 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Public\Service\Task;
 
 use Bitrix\Bizproc\Internal\Repository\TaskArchiveRepository\RestoreTaskArchiveRepository;
-use Bitrix\Main\Application;
+use Bitrix\Bizproc\Workflow\Task\TaskTable;
+use Bitrix\Bizproc\Workflow\Task\TaskUserTable;
+use Bitrix\Main\ORM\Data\AddStrategy\InsertIgnore;
 use Bitrix\Main\Type\DateTime;
 
 class RestoreTaskArchiveService
 {
+	/**
+	 * A DESCRIPTION is a text column (up to 64 KB, up to 128 KB escaped): 25 rows stay below
+	 * the 4 MB max_allowed_packet of MySQL 5.6.
+	 */
+	private const INSERT_BATCH_SIZE = 25;
+
 	private RestoreTaskArchiveRepository $repository;
 
 	public function __construct()
@@ -62,17 +70,14 @@ class RestoreTaskArchiveService
 
 	private function insertTasks(array $tasks, string $workflowId): void
 	{
-		$connection = Application::getConnection();
-		$sqlHelper = $connection->getSqlHelper();
-
-		$userValuesList = [];
-		$userColumns = '';
+		$taskRows = [];
+		$userRows = [];
 
 		foreach ($tasks as $taskRaw)
 		{
 			$taskId = (int)$taskRaw[ArchiveTaskService::TASK_ID];
 
-			$taskFields = [
+			$taskRows[] = [
 				'ID' => $taskId,
 				'WORKFLOW_ID' => $workflowId,
 				'ACTIVITY' => 'ARCHIVED',
@@ -89,17 +94,12 @@ class RestoreTaskArchiveService
 				'DELEGATION_TYPE' => 0,
 			];
 
-			[$columns, $values] = $sqlHelper->prepareInsert('b_bp_task', $taskFields);
-			$connection->queryExecute(
-				$sqlHelper->getInsertIgnore('b_bp_task', "({$columns})", "VALUES ({$values})")
-			);
-
 			$users = $taskRaw[ArchiveTaskService::TASK_USERS] ?? [];
 			foreach ($users as $userData)
 			{
 				$userId = (int)($userData[ArchiveTaskService::USER_ID] ?? 0);
 
-				$userFields = [
+				$userRows[] = [
 					'USER_ID' => $userId,
 					'TASK_ID' => $taskId,
 					'STATUS' => (int)($userData[ArchiveTaskService::USER_STATUS] ?? 0),
@@ -110,18 +110,21 @@ class RestoreTaskArchiveService
 					,
 					'ORIGINAL_USER_ID' => $userId,
 				];
-
-				[$userColumns, $values] = $sqlHelper->prepareInsert('b_bp_task_user', $userFields);
-				$userValuesList[] = "({$values})";
 			}
 		}
 
-		if (!empty($userValuesList))
+		if (!empty($taskRows))
 		{
-			$allValues = implode(', ', $userValuesList);
-			$connection->queryExecute(
-				$sqlHelper->getInsertIgnore('b_bp_task_user', "({$userColumns})", "VALUES {$allValues}")
-			);
+			$taskStrategy = new InsertIgnore(TaskTable::getEntity());
+			foreach (array_chunk($taskRows, self::INSERT_BATCH_SIZE) as $batch)
+			{
+				$taskStrategy->addMulti($batch);
+			}
+		}
+
+		if (!empty($userRows))
+		{
+			(new InsertIgnore(TaskUserTable::getEntity()))->addMulti($userRows);
 		}
 	}
 }

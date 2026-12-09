@@ -3,8 +3,7 @@
 namespace Bitrix\UI\Controller;
 
 use Bitrix\Bitrix24\License;
-use Bitrix\Bitrix24\Internal\Service\VibePlus\VibePlusTrialService;
-use Bitrix\Bitrix24\Public\Service\VibePlus\RuntimeStateProvider;
+use Bitrix\Bitrix24\Public\Command\DemoLicense\ActivateDemoLicenseCommand;
 use Bitrix\Main\Application;
 use Bitrix\Bitrix24;
 use Bitrix\Bitrix24\License\Market;
@@ -54,13 +53,9 @@ class InfoHelper extends Engine\Controller
 
 		if (Loader::includeModule('bitrix24') && defined('BX24_HOST_NAME'))
 		{
-			if (
-				class_exists(RuntimeStateProvider::class)
-				&& class_exists(VibePlusTrialService::class)
-				&& (new RuntimeStateProvider())->isVibePlusStartEnabled()
-			)
+			if (class_exists(ActivateDemoLicenseCommand::class))
 			{
-				$res = $this->getVibePlusTrialService()->activateTrial();
+				$res = $this->activateDemoLicense();
 			}
 			else
 			{
@@ -84,9 +79,9 @@ class InfoHelper extends Engine\Controller
 		return $result;
 	}
 
-	protected function getVibePlusTrialService(): VibePlusTrialService
+	protected function activateDemoLicense(): Result
 	{
-		return new VibePlusTrialService();
+		return (new ActivateDemoLicenseCommand())->run();
 	}
 
 	protected function activateTariffDemo(): Result

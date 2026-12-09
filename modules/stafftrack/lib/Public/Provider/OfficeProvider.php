@@ -6,11 +6,13 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\StaffTrack\Access\OfficeCustody;
 use Bitrix\StaffTrack\Dictionary\OfficeErrorCode;
+use Bitrix\StaffTrack\Internal\Integration\HumanResources\StructureViewAccess;
 use Bitrix\StaffTrack\Internal\Integration\Location\MapSourceAvailability;
 use Bitrix\StaffTrack\Internal\Repository\OfficeRepository;
 use Bitrix\StaffTrack\Internal\Service\Office\EmployeeListVisibility;
 use Bitrix\StaffTrack\Internal\Service\Office\EmployeeSearchService;
 use Bitrix\StaffTrack\Internal\Service\Office\EmployeeService;
+use Bitrix\StaffTrack\Internal\Service\Office\EmployeeTabService;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficeItemMapper;
 use Bitrix\StaffTrack\Item\Collection\OfficeCollection;
 use Bitrix\StaffTrack\Item\Collection\OfficeEmployeeCollection;
@@ -71,7 +73,13 @@ class OfficeProvider
 	 *     hasMore: bool,
 	 * }
 	 */
-	public function getEmployeesPage(int $officeId, int $viewerId, int $afterUserId = 0, string $query = ''): Result
+	public function getEmployeesPage(
+		int $officeId,
+		int $viewerId,
+		int $afterUserId = 0,
+		string $query = '',
+		int $departmentId = 0,
+	): Result
 	{
 		$result = new Result();
 
@@ -82,7 +90,35 @@ class OfficeProvider
 			);
 		}
 
+		if ($departmentId > 0)
+		{
+			return $result->setData(
+				$this->getEmployeeTabService()->getTabPage($officeId, $departmentId, $afterUserId, $viewerId),
+			);
+		}
+
 		return $result->setData($this->employeeService->getPage($officeId, $afterUserId, $query));
+	}
+
+	public function getUnassignedEmployeesPage(int $viewerId, int $afterUserId = 0): Result
+	{
+		$result = new Result();
+
+		if (!$this->getOfficeCustody()->isMember($viewerId))
+		{
+			return $result->addError(
+				new Error('Access to the employees without an office denied', OfficeErrorCode::ACCESS_DENIED),
+			);
+		}
+
+		return $result->setData($this->getEmployeeService()->getUnassignedPage(max(0, $afterUserId)));
+	}
+
+	public function hasUnassignedEmployees(int $viewerId): bool
+	{
+		return $this->getOfficeCustody()->isMember($viewerId)
+			&& $this->getEmployeeService()->hasUnassigned()
+		;
 	}
 
 	public function searchEmployees(string $query, int $viewerId): EmployeeSearchResult
@@ -113,6 +149,16 @@ class OfficeProvider
 	protected function getMapSourceAvailability(): MapSourceAvailability
 	{
 		return new MapSourceAvailability();
+	}
+
+	protected function getEmployeeService(): EmployeeService
+	{
+		return $this->employeeService;
+	}
+
+	protected function getEmployeeTabService(): EmployeeTabService
+	{
+		return new EmployeeTabService(structureAccess: new StructureViewAccess());
 	}
 
 	protected function getEmployeeSearchService(): EmployeeSearchService

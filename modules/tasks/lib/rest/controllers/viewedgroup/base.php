@@ -33,6 +33,11 @@ class Base extends Controller\Base
 	public function listAction($select = [], $filter = [], $order = [], PageNavigation $pageNavigation = null)
 	{
 		$filter['TYPE_ID'] = static::VIEWED_TYPE;
+		// The client filter stays a nested group, so its LOGIC cannot lift the restriction to the current user.
+		$filter = [
+			'=USER_ID' => (int)$this->getCurrentUser()?->getId(),
+			$filter,
+		];
 		$order = empty($order) ? ['GROUP_ID' => 'ASC'] : $order;
 
 		return new Page(static::LIST,

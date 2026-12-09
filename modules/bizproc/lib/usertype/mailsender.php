@@ -132,6 +132,31 @@ HTML;
 						mailboxSelectorValue.value = value;
 					};
 			
+					var loadMailConfirm = function()
+					{
+						if (window.BXMainMailConfirm)
+						{
+							return Promise.resolve();
+						}
+			
+						window.BXBizprocMailConfirmLoading = window.BXBizprocMailConfirmLoading || Promise
+							.resolve(BX.ajax.runAction('bizproc.fieldtype.getMailConfirmForm'))
+							.then(function(response)
+							{
+								var container = BX.Tag.render`<div hidden></div>`;
+								BX.Dom.append(container, document.body);
+			
+								return BX.Runtime.html(container, response.data.html);
+							})
+							.finally(function()
+							{
+								window.BXBizprocMailConfirmLoading = null;
+							})
+						;
+			
+						return window.BXBizprocMailConfirmLoading;
+					};
+			
 					var getMenuItems = function()
 					{
 						var i, menuItems = [{
@@ -161,18 +186,18 @@ HTML;
 							});
 						}
 			
-						if (window.BXMainMailConfirm)
-						{
-							if (menuItems.length > 0)
+						menuItems.push({delimiter: true}, {
+							text: '{$textAdd}',
+							onclick: function(e, item)
 							{
-								menuItems.push({delimiter: true});
-							}
-			
-							menuItems.push({
-								text: '{$textAdd}',
-								onclick: function(e, item)
+								this.popupWindow.close();
+								if (window.BXBizprocMailConfirmLoading)
 								{
-									this.popupWindow.close();
+									return;
+								}
+			
+								loadMailConfirm().then(function()
+								{
 									window.BXMainMailConfirm.showForm(function(mailbox)
 									{
 										mailboxes.push(mailbox);
@@ -180,9 +205,9 @@ HTML;
 											? mailbox['name'] + ' <' + mailbox['email'] + '>'
 											: mailbox['email']);
 									});
-								}
-							});
-						}
+								}).catch(function() {});
+							}
+						});
 			
 						return menuItems;
 					};

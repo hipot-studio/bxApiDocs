@@ -339,6 +339,7 @@ class CSocNetLog extends CAllSocNetLog
 	{
 		global $DB, $USER, $USER_FIELD_MANAGER;
 
+		$restDateWindowSelectSupported = $arSelectFields === ['ID', 'SOURCE_ID'];
 		$arSocNetAllowedSubscribeEntityTypesDesc = CSocNetAllowed::GetAllowedEntityTypesDesc();
 
 		$obUserFieldsSql = new CUserTypeSQL;
@@ -722,12 +723,102 @@ class CSocNetLog extends CAllSocNetLog
 		}
 
 		$arFields = array_merge($arFields1, $arFields);
+		$restDateWindowWhere = '';
+		if (
+			($arParams['REST_DATE_WINDOW'] ?? false) === true
+			&& $arGroupBy === false
+			&& $restDateWindowSelectSupported
+			&& ($arSelectFields === ['ID', 'SOURCE_ID'] || $arSelectFields === ['ID', 'SOURCE_ID', 'FOLLOW'])
+			&& ($arOrder === ['ID' => 'ASC'] || $arOrder === ['ID' => 'DESC'])
+			&& is_array($arNavStartParams)
+			&& array_keys($arNavStartParams) === ['nTopCount']
+			&& (int)$arNavStartParams['nTopCount'] > 0
+			&& (int)$arNavStartParams['nTopCount'] <= 200
+			&& isset($arFilter['>=LOG_DATE'], $arFilter['<=LOG_DATE'])
+			&& !isset($arFilter['SOURCE_ID'])
+			&& $arFields['LOG_DATE'] === $arFields1['LOG_DATE']
+		)
+		{
+			$dateFilter = [];
+			$dateFilterSupported = true;
+			foreach ($arFilter as $field => $value)
+			{
+				if (
+					!is_string($field)
+					|| mb_strtoupper($field) === 'LOGIC'
+					|| str_starts_with($field, '__INNER_FILTER')
+				)
+				{
+					$dateFilterSupported = false;
+					break;
+				}
+
+				if ($field === '>=LOG_DATE' || $field === '<=LOG_DATE')
+				{
+					if (!is_scalar($value) || is_bool($value) || (string)$value === '')
+					{
+						$dateFilterSupported = false;
+						break;
+					}
+					$dateFilter[$field] = $value;
+				}
+				elseif (mb_stripos($field, 'LOG_DATE') !== false)
+				{
+					$dateFilterSupported = false;
+					break;
+				}
+			}
+
+			if ($dateFilterSupported && $dateFilter !== [])
+			{
+				$dateFields = ['LOG_DATE' => $arFields['LOG_DATE']];
+				$dateFields['LOG_DATE']['FIELD'] = 'D0.LOG_DATE';
+				$dateSqls = CSocNetGroup::PrepareSql($dateFields, [], $dateFilter, false, ['LOG_DATE']);
+				$restDateWindowWhere = $dateSqls['WHERE'];
+			}
+		}
+
 		$arSqls = CSocNetGroup::PrepareSql($arFields, $arOrder, $arFilter, $arGroupBy, $arSelectFields, $obUserFieldsSql);
+		$restDateWindowState = $restDateWindowWhere !== ''
+			? [$arFields, $arOrder, $arFilter, $arGroupBy, $arSelectFields, $arSqls]
+			: null
+		;
 
 		$listEvents = GetModuleEvents("socialnetwork", "OnBuildSocNetLogSql");
 		while ($arEvent = $listEvents->Fetch())
 		{
 			ExecuteModuleEventEx($arEvent, array(&$arFields, &$arOrder, &$arFilter, &$arGroupBy, &$arSelectFields, &$arSqls));
+		}
+
+		$logSource = 'b_sonet_log L';
+		if (
+			$restDateWindowState !== null
+			&& $arFields === $restDateWindowState[0]
+			&& $arOrder === $restDateWindowState[1]
+			&& $arFilter === $restDateWindowState[2]
+			&& $arGroupBy === $restDateWindowState[3]
+			&& $arSelectFields === $restDateWindowState[4]
+			&& $arSqls === $restDateWindowState[5]
+			&& $arFields['LOG_DATE'] === $arFields1['LOG_DATE']
+		)
+		{
+			$connection = \Bitrix\Main\Application::getConnection();
+			$connectionType = $connection->getType();
+			$dateCandidateLimit = 2048;
+			$dateCandidates = $connection->query(
+				'SELECT D0.ID FROM b_sonet_log D0 WHERE ' . $restDateWindowWhere
+				. ' LIMIT ' . ($dateCandidateLimit + 1),
+			)->fetchAll();
+			if (count($dateCandidates) <= $dateCandidateLimit && $connectionType === 'mysql')
+			{
+				$logSource = '(SELECT D0.* FROM b_sonet_log D0 WHERE ' . $restDateWindowWhere
+					. ' LIMIT 18446744073709551615) L'
+				;
+			}
+			elseif (count($dateCandidates) <= $dateCandidateLimit && $connectionType === 'pgsql')
+			{
+				$logSource = '(SELECT D0.* FROM b_sonet_log D0 WHERE ' . $restDateWindowWhere . ' OFFSET 0) L';
+			}
 		}
 
 		$strSqlUFFilter = "";
@@ -1030,7 +1121,7 @@ class CSocNetLog extends CAllSocNetLog
 		$strSql =
 			"SELECT ".$arSqls["SELECT"]." ".
 			$obUserFieldsSql->GetSelect()." ".
-			"FROM b_sonet_log L ".
+			"FROM ".$logSource." ".
 			$strMinIDJoin.
 			"	".$arSqls["FROM"]." ".
 			$obUserFieldsSql->GetJoin("L.ID")." ";

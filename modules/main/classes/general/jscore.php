@@ -197,26 +197,17 @@ class CJSCore
 	}
 
 	protected static function registerAssetsAsLoaded($assets)
-    {
-        if (is_array($assets))
-        {
-            $result = '';
+	{
+		if (!is_array($assets))
+		{
+			return '';
+		}
 
-            if (!empty($assets['js']) && is_array($assets['js']))
-            {
-                $result .= "BX.setJSList(".Json::encode($assets['js']).");\n";
-            }
+		$js = (!empty($assets['js']) && is_array($assets['js'])) ? $assets['js'] : [];
+		$css = (!empty($assets['css']) && is_array($assets['css'])) ? $assets['css'] : [];
 
-			if (!empty($assets['css']) && is_array($assets['css']))
-			{
-				$result .= "BX.setCSSList(".Json::encode($assets['css']).");";
-			}
-
-            return '<script>'.$result.'</script>';
-        }
-
-        return '';
-    }
+		return Asset::getLoadedAssetsBlock($js, $css);
+	}
 
 	/**
 	 * @param $code - name of extension
@@ -485,6 +476,16 @@ JS;
 			$ret .= self::_loadCSS(self::$arRegisteredExt[$ext]['css'], $bReturn);
 		}
 
+		$lang = self::$arRegisteredExt[$ext]['lang'] ?? null;
+		if ($lang !== null)
+		{
+			[$lang, $langFiles] = self::splitStaticLang($lang);
+			if (!empty($langFiles))
+			{
+				$ret .= self::_loadJS($langFiles, $bReturn);
+			}
+		}
+
 		if (isset(self::$arRegisteredExt[$ext]['js']))
 		{
 			if (!empty(self::$arRegisteredExt[$ext]['bundle_js']))
@@ -498,10 +499,10 @@ JS;
 			$ret .= self::_loadJS(self::$arRegisteredExt[$ext]['js'], $bReturn);
 		}
 
-		if (isset(self::$arRegisteredExt[$ext]['lang']) || isset(self::$arRegisteredExt[$ext]['lang_additional']))
+		if (!empty($lang) || isset(self::$arRegisteredExt[$ext]['lang_additional']))
 		{
 			$ret .= self::_loadLang(
-				self::$arRegisteredExt[$ext]['lang'] ?? null,
+				$lang,
 				$bReturn,
 				!empty(self::$arRegisteredExt[$ext]['lang_additional'])? self::$arRegisteredExt[$ext]['lang_additional']: false
 			);
@@ -641,11 +642,16 @@ JS;
 		return '';
 	}
 
+	/**
+	 * Prints the phrases as one inert data block instead of an inline BX.message call. BX.message reads the blocks
+	 * of the page markup; Runtime.extractAssets and BX.processHTML apply the blocks of a fragment.
+	 */
 	private static function _loadLang($lang, $bReturn, $arAdditionalMess = false)
 	{
 		/** @global CMain $APPLICATION */
 		global $APPLICATION;
 		$jsMsg = '';
+		$messages = is_array($arAdditionalMess) ? $arAdditionalMess : [];
 
 		if (!is_array($lang))
 		{
@@ -659,19 +665,18 @@ JS;
 				$messLang = \Bitrix\Main\Localization\Loc::loadLanguageFile($_SERVER['DOCUMENT_ROOT'].$path);
 				if (!empty($messLang))
 				{
-					$jsMsg .= '(window.BX||top.BX).message('.Json::encode($messLang).');';
+					// not array_merge: it renumbers numeric keys; a phrase of the file overrides an additional one
+					foreach ($messLang as $code => $text)
+					{
+						$messages[$code] = $text;
+					}
 				}
 			}
 		}
 
-		if (is_array($arAdditionalMess))
+		if (!empty($messages))
 		{
-			$jsMsg = '(window.BX||top.BX).message('.Json::encode($arAdditionalMess).');'.$jsMsg;
-		}
-
-		if ($jsMsg !== '')
-		{
-			$jsMsg = '<script>'.$jsMsg.'</script>';
+			$jsMsg = '<script type="extension/messages">'.Json::encode($messages).'</script>';
 			if ($bReturn)
 			{
 				return $jsMsg."\r\n";
@@ -683,6 +688,32 @@ JS;
 		}
 
 		return $jsMsg;
+	}
+
+	/**
+	 * Splits lang files of the extension: JS lang files are loaded as the extension scripts before its js.
+	 * If any lang path must be read by Loc, all of them are output inline to keep the order of applying.
+	 *
+	 * @return array [lang paths to output inline, JS lang files]
+	 */
+	private static function splitStaticLang($lang): array
+	{
+		$paths = is_array($lang) ? $lang : [$lang];
+		$jsFiles = [];
+		foreach ($paths as $path)
+		{
+			$files = is_string($path)
+				? Main\Localization\Loc::getPublicJsLanguageFiles($_SERVER['DOCUMENT_ROOT'].$path)
+				: null;
+			if (empty($files))
+			{
+				return [$paths, []];
+			}
+
+			array_push($jsFiles, ...$files);
+		}
+
+		return [[], $jsFiles];
 	}
 
 	private static function _loadCSS($css, $bReturn)

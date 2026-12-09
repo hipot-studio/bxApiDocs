@@ -17,6 +17,7 @@ class FeedbackForm
 	protected bool $isCloud;
 	protected ?FeedbackFormParams $currentForm = null;
 	protected array $presets = [];
+	protected bool $preserveBusiness = false;
 	protected string $title;
 	protected string $portalUri;
 
@@ -45,6 +46,16 @@ class FeedbackForm
 	public function setPresets(array $presets = []): void
 	{
 		$this->presets = $presets;
+	}
+
+	/**
+	 * Controls whether a string caller business overrides the legacy option.
+	 * @param bool $preserveBusiness
+	 * @return void
+	 */
+	public function setPreserveBusiness(bool $preserveBusiness = false): void
+	{
+		$this->preserveBusiness = $preserveBusiness;
 	}
 
 	public function getPresets(): array
@@ -107,10 +118,13 @@ class FeedbackForm
 		$presets['c_name'] = $name;
 		$presets['c_email'] = $email;
 
-		$business = Option::get('bitrix24', 'CJM-business', null);
-		if (isset($business))
+		if ($this->preserveBusiness !== true || !is_string($this->presets['business'] ?? null))
 		{
-			$presets['business'] = $business;
+			$business = Option::get('bitrix24', 'CJM-business', null);
+			if (isset($business))
+			{
+				$presets['business'] = $business;
+			}
 		}
 
 		return $presets;

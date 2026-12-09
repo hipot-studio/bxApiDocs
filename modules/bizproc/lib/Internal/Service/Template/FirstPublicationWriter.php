@@ -56,25 +56,44 @@ final class FirstPublicationWriter
 	 * Call it under the row lock of the template and before the write itself: the write stores the
 	 * fingerprint of the new common scheme, and afterwards the question whether the template had a
 	 * common version before this publication can no longer be answered.
+	 *
+	 * @param PublicationKind|null $decidedKind The verdict the caller has already taken under the same row
+	 * lock by {@see self::kindForUpdate()}; it is not asked again. Null makes the writer decide itself.
 	 */
-	public function prepareForUpdate(int $templateId, array $fields, bool $publishesCommonVersion): array
+	public function prepareForUpdate(
+		int $templateId,
+		array $fields,
+		bool $publishesCommonVersion,
+		?PublicationKind $decidedKind = null,
+	): array
 	{
 		unset($fields[self::FIELD]);
 
-		if (!$publishesCommonVersion || !$this->hasScheme($fields))
-		{
-			return $fields;
-		}
-
-		$publishedAt = $this->readStoredDate($templateId);
-		$hadCommonVersion = $this->commonRevisionWriter->hasCommonVersionForUpdate($templateId);
-
-		if ($publishedAt === null && !$hadCommonVersion)
+		$kind = $decidedKind ?? $this->kindForUpdate($templateId, $fields, $publishesCommonVersion);
+		if ($kind === PublicationKind::First)
 		{
 			$fields[self::FIELD] = new DateTime();
 		}
 
 		return $fields;
+	}
+
+	/**
+	 * The one verdict about a rewrite of a template: the first publication for everyone - exactly the write the
+	 * date is given to - a repeated one, or no publication when the write carries no scheme or publishes no
+	 * common version. It is asked before the write, as {@see self::prepareForUpdate()} is.
+	 */
+	public function kindForUpdate(int $templateId, array $fields, bool $publishesCommonVersion): PublicationKind
+	{
+		if (!$publishesCommonVersion || !$this->hasScheme($fields))
+		{
+			return PublicationKind::None;
+		}
+
+		$publishedAt = $this->readStoredDate($templateId);
+		$hadCommonVersion = $this->commonRevisionWriter->hasCommonVersionForUpdate($templateId);
+
+		return $publishedAt === null && !$hadCommonVersion ? PublicationKind::First : PublicationKind::Repeat;
 	}
 
 	/**

@@ -9,16 +9,19 @@ use Bitrix\Tasks\V2\Internal\Service\Template\Author\AuthorAssignmentSubject;
 class AddConfig
 {
 	private int $userId;
+	private bool $validateReplicationParams;
 	private ?AuthorAssignmentSubject $authorSubject;
 	private bool $explicitNullCreator;
 
 	public function __construct(
 		int $userId,
+		bool $validateReplicationParams = true,
 		?AuthorAssignmentSubject $authorSubject = null,
 		bool $explicitNullCreator = false,
 	)
 	{
 		$this->userId = $userId;
+		$this->validateReplicationParams = $validateReplicationParams;
 		$this->authorSubject = $authorSubject;
 		$this->explicitNullCreator = $explicitNullCreator;
 	}
@@ -26,6 +29,11 @@ class AddConfig
 	public function getUserId(): int
 	{
 		return $this->userId;
+	}
+
+	public function shouldValidateReplicationParams(): bool
+	{
+		return $this->validateReplicationParams;
 	}
 
 	/**

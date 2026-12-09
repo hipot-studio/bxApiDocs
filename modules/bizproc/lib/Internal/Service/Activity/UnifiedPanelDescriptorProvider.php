@@ -17,8 +17,11 @@ use Bitrix\Bizproc\Internal\Service\Container;
 use Bitrix\Bizproc\Public\Activity\BaseComplexActivity;
 
 /**
- * Completes a trigger and a base node that declares no complex settings of its own with the default
- * unified-panel descriptor. A description declaring its own descriptor is returned untouched.
+ * Completes a trigger, a base node and a node of node type `services` outside
+ * {@see self::SERVICE_NODES_WITHOUT_PANEL} - each of them declaring no complex settings of its own - with
+ * the default unified-panel descriptor, and a node of node type `tool` outside the exclusion list of that type
+ * with a descriptor offering the base settings alone. A description declaring its own descriptor is returned
+ * untouched.
  */
 final class UnifiedPanelDescriptorProvider
 {
@@ -81,16 +84,28 @@ final class UnifiedPanelDescriptorProvider
 		'absenceleavesicktrigger',
 		'absencevacationtrigger',
 		'newemployeetrigger',
+		'structurepositionchangedtrigger',
 		'employeedismissaltrigger',
+		'vibecodeconnectorappeventtrigger',
 		// Excluded on a second ground too: its rule check is occupied by the repeated-start guard.
 		'scheduledtrigger',
 		// Emitters passing the synthetic `Workflow` pseudo-document.
+		'automationmanualstarttrigger',
 		'imbotnewmessagetrigger',
 		'imopenlinesbotnewmessagetrigger',
 		'aiagentstarttrigger',
 		'aiagentrestarttrigger',
 		'taskscreatetrigger',
 		'tasksexpiredtrigger',
+		// Process control nodes: the foundation starts the handler with no document of the source run.
+		'processerrortrigger',
+		'processstoppedtrigger',
+		'processcompletedtrigger',
+		'processpublishedtrigger',
+		'processstartedtrigger',
+		'processstalltrigger',
+		'processtaskunansweredtrigger',
+		'processruntoolongtrigger',
 	];
 
 	/**
@@ -115,6 +130,7 @@ final class UnifiedPanelDescriptorProvider
 		'crmquotemanualstarttrigger',
 		'crmsmartinvoicemanualstarttrigger',
 		'crmsmartmanualstarttrigger',
+		'signb2emanualstarttrigger',
 		'editdocumenttrigger',
 	];
 
@@ -138,6 +154,41 @@ final class UnifiedPanelDescriptorProvider
 	];
 
 	/**
+	 * Nodes of node type `services` left on their legacy settings form. The panel is what the node type means:
+	 * a node declaring `services` is completed with the descriptor unless its code is listed here, so a new one
+	 * reaches the panel without a line in this provider, and keeping it off the panel is what takes a line.
+	 *
+	 * @var list<string> normalized (lower-case) activity codes
+	 */
+	private const SERVICE_NODES_WITHOUT_PANEL = [
+		'setuptemplateactivity',
+	];
+
+	/**
+	 * Nodes of node type `tool` left on their legacy settings form, the default of the exclusion list the
+	 * provider is built with. The panel is what the node type means here as well: a node declaring `tool` is
+	 * completed with the descriptor of the base settings alone unless its code is listed, so a new one reaches
+	 * the panel without a line in this provider, and keeping it off the panel is what takes a line.
+	 *
+	 * @var list<string> normalized (lower-case) activity codes
+	 */
+	private const TOOL_NODES_WITHOUT_PANEL = [];
+
+	/** @var list<string> normalized (lower-case) activity codes */
+	private readonly array $toolNodesWithoutPanel;
+
+	/**
+	 * @param list<string> $toolNodesWithoutPanel Codes of the `tool` nodes left on their legacy settings form;
+	 *     read case-insensitively.
+	 */
+	public function __construct(array $toolNodesWithoutPanel = self::TOOL_NODES_WITHOUT_PANEL)
+	{
+		$this->toolNodesWithoutPanel = array_values(
+			array_map(static fn($code): string => mb_strtolower((string)$code), $toolNodesWithoutPanel),
+		);
+	}
+
+	/**
 	 * @param bool $isTriggerActivity Verdict of the single trigger recognition point
 	 *     ({@see \Bitrix\Bizproc\Runtime\ActivitySearcher\Searcher::isTriggerActivity()}); must not be
 	 *     re-derived here from the code, the name or the class.
@@ -153,9 +204,15 @@ final class UnifiedPanelDescriptorProvider
 			return $description;
 		}
 
-		if (!$this->isTranslatedNode($description, $isTriggerActivity))
+		if (!$this->isTranslatedNode($activityCode, $description, $isTriggerActivity))
 		{
 			return $description;
+		}
+
+		// A tool node has no filter block, so nothing of the filter is added to its additional results.
+		if (!$isTriggerActivity && $this->isToolNode($description))
+		{
+			return $description->setComplexActivitySettings($this->buildToolSettings());
 		}
 
 		return $description
@@ -204,11 +261,12 @@ final class UnifiedPanelDescriptorProvider
 			return true;
 		}
 
-		// A node the completion applies to is recognized by the very same two categories the completion itself
-		// is limited to: a node carrying a descriptor of its own never reaches them - the early exit of
+		// A node the completion applies to is recognized by the very same categories the completion
+		// itself is limited to: a node carrying a descriptor of its own never reaches them - the early exit of
 		// enrich() answers it first - and `UnifiedPanelDescriptorProviderTest` keeps the shipped nodes of such
 		// a descriptor out of them.
 		return !$this->isTranslatedNode(
+			$activityCode,
 			$description,
 			Container::instance()
 				->getActivitySearcherService()
@@ -433,6 +491,28 @@ final class UnifiedPanelDescriptorProvider
 		return self::COMPOSITE_TRANSLATED_NODES;
 	}
 
+	/**
+	 * @internal Exposed for
+	 *     {@see \Bitrix\Bizproc\Tests\Lib\Internal\Service\Activity\UnifiedPanelDescriptorProviderTest},
+	 *     the only consumer: the list itself is applied inside the provider.
+	 * @return list<string> normalized codes of the `services` nodes left on their legacy settings form
+	 */
+	public function getServiceNodeCodesWithoutPanel(): array
+	{
+		return self::SERVICE_NODES_WITHOUT_PANEL;
+	}
+
+	/**
+	 * @internal Exposed for
+	 *     {@see \Bitrix\Bizproc\Tests\Lib\Internal\Service\Activity\UnifiedPanelDescriptorProviderTest},
+	 *     the only consumer: the list itself is applied inside the provider.
+	 * @return list<string> normalized codes of the `tool` nodes left on their legacy settings form
+	 */
+	public function getToolNodeCodesWithoutPanel(): array
+	{
+		return $this->toolNodesWithoutPanel;
+	}
+
 	private function carriesDocument(string $triggerCode): bool
 	{
 		return !in_array(mb_strtolower($triggerCode), self::TRIGGERS_WITHOUT_DOCUMENT, true);
@@ -464,11 +544,17 @@ final class UnifiedPanelDescriptorProvider
 	}
 
 	/**
-	 * The two categories served by the unified panel. A trigger usually declares no node type at all - the
-	 * `trigger` type is substituted later by the editor catalog layer - and a base node is one of node type
-	 * `simple` or of no declared type; specialized and already complex nodes are left out.
+	 * The categories served by the unified panel. A trigger usually declares no node type at all - the
+	 * `trigger` type is substituted later by the editor catalog layer - a base node is one of node type
+	 * `simple` or of no declared type, a node of type `services` is served unless its code is listed in
+	 * {@see self::SERVICE_NODES_WITHOUT_PANEL}, and a node of type `tool` unless its code is in the exclusion
+	 * list of that type the provider is built with; the other specialized and already complex nodes are left out.
 	 */
-	private function isTranslatedNode(ActivityDescription $description, bool $isTriggerActivity): bool
+	private function isTranslatedNode(
+		string $activityCode,
+		ActivityDescription $description,
+		bool $isTriggerActivity,
+	): bool
 	{
 		$nodeType = mb_strtolower((string)$description->getNodeType());
 		$isBaseNodeType = $nodeType === '' || $nodeType === ActivityNodeType::SIMPLE->value;
@@ -478,7 +564,31 @@ final class UnifiedPanelDescriptorProvider
 			return $isBaseNodeType || $nodeType === ActivityNodeType::TRIGGER->value;
 		}
 
-		return $isBaseNodeType && $this->declaresNodeType($description);
+		if (!$this->declaresNodeType($description))
+		{
+			return false;
+		}
+
+		if ($isBaseNodeType)
+		{
+			return true;
+		}
+
+		if ($nodeType === ActivityNodeType::SERVICE->value)
+		{
+			return !in_array(mb_strtolower($activityCode), self::SERVICE_NODES_WITHOUT_PANEL, true);
+		}
+
+		return $nodeType === ActivityNodeType::TOOL->value
+			&& !in_array(mb_strtolower($activityCode), $this->toolNodesWithoutPanel, true)
+		;
+	}
+
+	private function isToolNode(ActivityDescription $description): bool
+	{
+		return $this->declaresNodeType($description)
+			&& mb_strtolower((string)$description->getNodeType()) === ActivityNodeType::TOOL->value
+		;
 	}
 
 	private function declaresNodeType(ActivityDescription $description): bool
@@ -524,8 +634,35 @@ final class UnifiedPanelDescriptorProvider
 				NodeBlockType::GROUP->value => new AvailableBlock(available: false),
 				NodeBlockType::RELATIONS->value => new AvailableBlock(available: false),
 				NodeBlockType::STORAGES->value => new AvailableBlock(available: false),
+				NodeBlockType::LOOP->value => new AvailableBlock(available: false),
 			]),
 			useGlobalActionCatalog: $actionAvailable,
+			conditionInNodeProperty: true,
+		);
+	}
+
+	/**
+	 * The block composition of a `tool` node: the base settings alone. The settings of a tool are read by the
+	 * agent that calls it, which reads none of the rules, so no condition, action or filter is offered and no
+	 * action catalog is opened. The address of the condition stays a property of the node, the same as for every
+	 * other completed node.
+	 */
+	private function buildToolSettings(): Settings
+	{
+		return new Settings(
+			actionDictionary: new NodeActionDictionary(),
+			availableBlocks: BlockAvailability::fromMap([
+				NodeBlockType::BASE_SETTINGS->value => new AvailableBlock(available: true),
+				NodeBlockType::CONDITION->value => new AvailableBlock(available: false),
+				NodeBlockType::ACTION->value => new AvailableBlock(available: false),
+				NodeBlockType::FILTER->value => new AvailableBlock(available: false),
+				NodeBlockType::OUTPUT->value => new AvailableBlock(available: false),
+				NodeBlockType::GROUP->value => new AvailableBlock(available: false),
+				NodeBlockType::RELATIONS->value => new AvailableBlock(available: false),
+				NodeBlockType::STORAGES->value => new AvailableBlock(available: false),
+				NodeBlockType::LOOP->value => new AvailableBlock(available: false),
+			]),
+			useGlobalActionCatalog: false,
 			conditionInNodeProperty: true,
 		);
 	}

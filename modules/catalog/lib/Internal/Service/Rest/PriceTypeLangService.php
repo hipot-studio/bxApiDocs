@@ -13,6 +13,10 @@ use Bitrix\Catalog\Infrastructure\Rest\Support\DtoFieldsConverter;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\LanguageTable;
 use Bitrix\Main\Result;
+use Bitrix\Rest\V3\Structure\Filtering\FilterStructure;
+use Bitrix\Rest\V3\Structure\Ordering\OrderStructure;
+use Bitrix\Rest\V3\Structure\PaginationStructure;
+use Bitrix\Rest\V3\Structure\SelectStructure;
 
 final readonly class PriceTypeLangService
 {
@@ -36,11 +40,18 @@ final readonly class PriceTypeLangService
 			return $access;
 		}
 
+		$languages = LanguageTable::getList([
+			'select' => ['ACTIVE', 'NAME', 'LID'],
+			'order' => ['LID' => 'ASC'],
+		])->fetchAll();
+		foreach ($languages as &$language)
+		{
+			$language['ACTIVE'] = $language['ACTIVE'] === 'Y';
+		}
+		unset($language);
+
 		return ServiceResult::success([
-			'languages' => LanguageTable::getList([
-				'select' => ['ACTIVE', 'NAME', 'LID'],
-				'order' => ['LID' => 'ASC'],
-			])->fetchAll(),
+			'languages' => $languages,
 		]);
 	}
 
@@ -121,7 +132,12 @@ final readonly class PriceTypeLangService
 		return ServiceResult::success(['result' => true]);
 	}
 
-	public function get(int $id): Result
+	/**
+	 * Read as an array row: `NAME` is nullable in storage, and the object path would turn NULL into ''.
+	 *
+	 * @return Result with data key `item` (array row)
+	 */
+	public function get(int $id, ?SelectStructure $select = null): Result
 	{
 		$access = $this->accessSupport->ensurePriceTypeRead();
 		if (!$access->isSuccess())
@@ -129,13 +145,42 @@ final readonly class PriceTypeLangService
 			return $access;
 		}
 
-		$entity = $this->repository->getEntityById($id);
-		if ($entity === null)
+		$row = $this->repository->getRowById($id, $select);
+		if ($row === null)
 		{
 			return ServiceResult::notFound($id);
 		}
 
-		return ServiceResult::success(['item' => $entity]);
+		return ServiceResult::success(['item' => $row]);
+	}
+
+	/**
+	 * The language is not validated here: a record of a deleted or inactive language is found
+	 * by its code as any other one, and an unknown code just matches nothing.
+	 *
+	 * @return Result with data key `items` (list of array rows)
+	 */
+	public function list(
+		?SelectStructure $select,
+		?FilterStructure $filter,
+		?OrderStructure $order,
+		?PaginationStructure $pagination,
+	): Result
+	{
+		$access = $this->accessSupport->ensurePriceTypeRead();
+		if (!$access->isSuccess())
+		{
+			return $access;
+		}
+
+		return ServiceResult::success([
+			'items' => $this->repository->getRowsWithExtraFilters(
+				$select,
+				$filter,
+				$order,
+				$pagination,
+			),
+		]);
 	}
 
 	private function checkFields(array $fields): Result

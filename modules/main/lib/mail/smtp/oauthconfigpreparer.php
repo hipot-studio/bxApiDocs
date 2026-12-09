@@ -41,7 +41,7 @@ class OAuthConfigPreparer
 			return null;
 		}
 
-		$config->setPassword($token);
+		$config->setOAuthAccessToken($token);
 
 		return $config;
 	}

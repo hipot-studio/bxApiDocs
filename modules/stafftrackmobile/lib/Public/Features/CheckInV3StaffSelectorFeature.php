@@ -4,6 +4,7 @@ namespace Bitrix\StaffTrackMobile\Public\Features;
 
 use Bitrix\Main\Config\Option;
 use Bitrix\Mobile\Config\FeatureFlag;
+use Bitrix\StaffTrackMobile\Internal\Integration\StaffTrack\TargetPortal;
 
 final class CheckInV3StaffSelectorFeature extends FeatureFlag
 {
@@ -11,7 +12,14 @@ final class CheckInV3StaffSelectorFeature extends FeatureFlag
 
 	public function isEnabled(): bool
 	{
-		return Option::get('stafftrackmobile', self::OPTION_NAME, 'N') === 'Y';
+		$option = Option::get('stafftrackmobile', self::OPTION_NAME, 'default');
+
+		if ($option === 'default')
+		{
+			return TargetPortal::isTarget();
+		}
+
+		return $option === 'Y';
 	}
 
 	public function enable(): void
@@ -21,6 +29,6 @@ final class CheckInV3StaffSelectorFeature extends FeatureFlag
 
 	public function disable(): void
 	{
-		Option::delete('stafftrackmobile', ['name' => self::OPTION_NAME]);
+		Option::set('stafftrackmobile', self::OPTION_NAME, 'N');
 	}
 }

@@ -6,7 +6,6 @@ namespace Bitrix\Catalog\Infrastructure\Rest\Controller;
 
 use Bitrix\Catalog\Infrastructure\Rest\Dto\DocumentDto;
 use Bitrix\Catalog\Internal\Service\Rest\DocumentService;
-use Bitrix\Main\ORM\Objectify\EntityObject;
 use Bitrix\Rest\V3\Attribute\DtoType;
 use Bitrix\Rest\V3\Attribute\RequiredGroup;
 use Bitrix\Rest\V3\Exception\InvalidFilterException;
@@ -28,10 +27,8 @@ class Document extends AbstractController
 	{
 		$id = $this->requirePositiveId($request->id);
 		$data = $this->requireResultData($service->get($id, $request->select));
-		/** @var EntityObject $item */
-		$item = $data['item'];
 
-		return new GetResponse($this->mapOrmEntity(DocumentDto::class, $item));
+		return new GetResponse($this->mapOrmRow(DocumentDto::class, $data['item']));
 	}
 
 	public function listAction(ListRequest $request, DocumentService $service): ListResponse
@@ -44,7 +41,7 @@ class Document extends AbstractController
 		));
 
 		return new ListResponse(
-			$this->mapOrmCollection(DocumentDto::class, $data['items']),
+			$this->mapOrmRows(DocumentDto::class, $data['items']),
 		);
 	}
 
@@ -57,10 +54,8 @@ class Document extends AbstractController
 		}
 
 		$data = $this->requireResultData($service->add($dto));
-		/** @var EntityObject $item */
-		$item = $data['item'];
 
-		return new GetResponse($this->mapOrmEntity(DocumentDto::class, $item));
+		return new GetResponse($this->mapOrmRow(DocumentDto::class, $data['item']));
 	}
 
 	public function updateAction(UpdateRequest $request, DocumentService $service): GetResponse
@@ -78,10 +73,8 @@ class Document extends AbstractController
 		}
 
 		$data = $this->requireResultData($service->update($id, $dto));
-		/** @var EntityObject $item */
-		$item = $data['item'];
 
-		return new GetResponse($this->mapOrmEntity(DocumentDto::class, $item));
+		return new GetResponse($this->mapOrmRow(DocumentDto::class, $data['item']));
 	}
 
 	/**

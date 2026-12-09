@@ -38,9 +38,20 @@ class BlockDescriptionService
 
 	private readonly AgentBlockMetadataResolver $metadataResolver;
 
-	public function __construct(?AgentBlockMetadataResolver $metadataResolver = null)
+	private readonly ComplexBlockDetailFactory $complexDetailFactory;
+
+	/**
+	 * @param ComplexBlockDetailFactory|null $complexDetailFactory the mode of the complex-node detail is the
+	 *        caller's: the catalog mode by default, the validation mode for the reverse path
+	 *        ({@see ComplexBlockDetailFactory::forValidation()}).
+	 */
+	public function __construct(
+		?AgentBlockMetadataResolver $metadataResolver = null,
+		?ComplexBlockDetailFactory $complexDetailFactory = null,
+	)
 	{
 		$this->metadataResolver = $metadataResolver ?? new AgentBlockMetadataResolver();
+		$this->complexDetailFactory = $complexDetailFactory ?? new ComplexBlockDetailFactory();
 	}
 
 	/**
@@ -245,7 +256,7 @@ class BlockDescriptionService
 			;
 		}
 
-		$complexDetail = (new ComplexBlockDetailFactory())->build(
+		$complexDetail = $this->complexDetailFactory->build(
 			$blockType,
 			$this->resolveNodeType($activity),
 			$documentType->toBizprocComplexType(),

@@ -17,6 +17,7 @@ use Bitrix\Socialnetwork\V2\Feature;
 use Bitrix\Tasks\Internals\Project\Provider;
 use Bitrix\Tasks\Internals\Project\Pull\PullDictionary;
 use Bitrix\TasksMobile\Cache\DeadlineCountersResetTrait;
+use Bitrix\TasksMobile\Filter\ProjectFilterState;
 
 Loader::requireModule('socialnetwork');
 
@@ -54,15 +55,35 @@ class Project extends Controller
 	{
 		$projects = [];
 		$isNewProjectsOn = class_exists(Feature::class) && Feature::isNewProjectsOn();
+		$userId = (int)CurrentUser::get()->getId();
 
 		$provider = new Provider(
-			CurrentUser::get()->getId(),
+			$userId,
 			$params['mode'],
 			$params['mode'] === WorkgroupList::MODE_TASKS_PROJECT && $isNewProjectsOn,
 		);
 
+		$mode = (string)$params['mode'];
+		$requestPresetId = (string)($params['siftThroughFilter']['presetId'] ?? '');
+
+		// the read half of this same request is answered by the pointer of the storage shared with the
+		// web (resolvePresetId), so the filter the client applied is written before it is read: without
+		// this, coming back to the list brings back the filter the user has already replaced
+		ProjectFilterState::rememberApplied(
+			$mode,
+			$userId,
+			$requestPresetId,
+			ProjectFilterState::extractFormValues($filter),
+		);
+
+		$presetId = ProjectFilterState::resolvePresetId($mode, $userId, $requestPresetId, $filter);
+		// the flag of the module decides whether the values of the form narrow the list at all: a client
+		// already built keeps sending them after the flag is switched off, because the value of the flag
+		// is mirrored on the device (the new screen does the same, ProjectV2Provider::normalizeFilter)
+		$filter = ProjectFilterState::resolveRequestFilter($filter);
+
 		$query = $provider->getPrimaryProjectsQuery($select);
-		$query = $provider->getQueryWithFilter($query, $filter, ($params['siftThroughFilter']['presetId'] ?? ''));
+		$query = $provider->getQueryWithFilter($query, $filter, $presetId);
 		$query
 			->setOrder($order)
 			->setOffset($pageNavigation->getOffset())

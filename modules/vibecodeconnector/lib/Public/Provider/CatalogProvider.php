@@ -13,16 +13,21 @@ use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogListState;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\AccessCodes;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\IconStorageService;
+use Bitrix\Vibecodeconnector\Internal\Integration\Main\UserCodeResult;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\UserNameResolver;
 use Bitrix\Vibecodeconnector\Internal\Integration\Intranet\IntranetGate;
+use Bitrix\Vibecodeconnector\Internal\Integration\Ui\EntitySelector\AppProvider;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemFilter;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemPager;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemSort;
-use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ViewedRepository;
+use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ReactionRepository;
+use Bitrix\Vibecodeconnector\Internal\Repository\SortDirection;
+use Bitrix\Vibecodeconnector\Internal\Service\Auth\CloudSharedVerifier;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Discovery\DiscoveryService;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatOwnerFlagsResolver;
-use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\BaselineResolver;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\NewAppsCountCache;
+use Bitrix\Vibecodeconnector\Public\Dto\Catalog\AppFilter;
 use Bitrix\Vibecodeconnector\Public\Dto\CatalogItem;
 use Bitrix\Vibecodeconnector\Public\Dto\CatalogItemCollection;
 
@@ -33,19 +38,101 @@ final class CatalogProvider
 		private readonly AccessCodes $accessCodes = new AccessCodes(),
 		private readonly IconStorageService $iconStorage = new IconStorageService(),
 		private readonly UserNameResolver $userNameResolver = new UserNameResolver(),
-		private readonly BaselineResolver $baselineResolver = new BaselineResolver(),
 		private readonly NewAppsCountCache $countCache = new NewAppsCountCache(),
-		private readonly ViewedRepository $viewedRepository = new ViewedRepository(),
 		private readonly IntranetGate $intranetGate = new IntranetGate(),
 		private readonly AppChatOwnerFlagsResolver $appChatOwnerFlags = new AppChatOwnerFlagsResolver(),
+		private readonly CloudSharedVerifier $cloudSlot = new CloudSharedVerifier(),
 	) {}
 
 	/**
-	 * @param bool $markViewing Whether this listing is the user seeing their own catalog:
-	 *                          only then the served items are marked as viewed.
-	 * @param DateTime|null $viewSession Stamp of the New-state paging session, see CatalogItemFilter::viewSession().
+	 * @param int|null $firstPageLimit null returns the overview alone; a limit adds the first pages of the start tab,
+	 *                                 the same pages and cursors catalogSelection() serves without a total
+	 * @param int|null $viewerId the user whose own reactions are shown, when not $userId (the admin preview)
+	 * @return array{
+	 *     counts: array<string, int>,
+	 *     newCounts: array<string, int>,
+	 *     shelves: list<array{key: string, count: int}>,
+	 *     defaultTab: string,
+	 *     firstPages?: array<string, array{items: CatalogItemCollection, nextCursor: ?string, total: null}>,
+	 * }
+	 */
+	public function catalogOverview(int $userId, ?int $firstPageLimit = null, ?int $viewerId = null): array
+	{
+		$codeResult = $this->accessCodes->getUserCodeResult($userId);
+		$userCodes = $codeResult->codes;
+		$newAppCount = $this->countCache->rememberConditional(
+			$userId,
+			fn (): array => $this->computeNewAppsCount($userId, $codeResult),
+		);
+		// one moment for the counts and the pages: a shelf counted as non-empty is paged by the same clock
+		$discovery = new DiscoveryService($this->itemRepository, now: new DateTime());
+		$overview = $discovery->overview($userId, $userCodes, $newAppCount);
+		if ($firstPageLimit === null)
+		{
+			return $overview;
+		}
+
+		$overview['firstPages'] = array_map(
+			fn(array $page): array => $this->hydrateSelectionPage($userId, $userCodes, $page, $viewerId),
+			$discovery->startTabPages($userId, $userCodes, $overview, $firstPageLimit),
+		);
+
+		return $overview;
+	}
+
+	/**
+	 * @param bool $withTotal false skips counting the selection, and total is null
+	 * @param int|null $viewerId the user whose own reactions are shown, when not $userId (the admin preview)
+	 * @return array{items: CatalogItemCollection, nextCursor: ?string, total: ?int}
+	 */
+	public function catalogSelection(
+		int $userId,
+		string $selection,
+		?string $query = null,
+		?string $cursor = null,
+		int $limit = 20,
+		bool $withTotal = true,
+		?int $viewerId = null,
+	): array
+	{
+		$userCodes = $this->accessCodes->getUserCodes($userId);
+		$result = (new DiscoveryService($this->itemRepository))->selection(
+			$userId,
+			$userCodes,
+			$selection,
+			$query,
+			$cursor,
+			$limit,
+			$withTotal,
+		);
+
+		return $this->hydrateSelectionPage($userId, $userCodes, $result, $viewerId);
+	}
+
+	/**
+	 * @param array{items: CatalogItemForUser[], nextCursor: ?string, total: ?int, usage: array<int, int>} $page
+	 * @return array{items: CatalogItemCollection, nextCursor: ?string, total: ?int}
+	 */
+	private function hydrateSelectionPage(int $userId, array $userCodes, array $page, ?int $viewerId): array
+	{
+		$ids = $this->pageItemIds($page['items'], null);
+		$newIds = $this->itemRepository->getNewAppItemIds($userId, $userCodes, $ids);
+		$page['items'] = $this->toCollection(
+			$page['items'],
+			$userId,
+			$userCodes,
+			$newIds,
+			$page['usage'],
+			$viewerId,
+		);
+		unset($page['usage']);
+
+		return $page;
+	}
+
+	/**
 	 * @param int|null $pageSize How many of the fetched items are actually served; the extra
-	 *                           item callers fetch to detect the next page is never marked.
+	 *                           item callers fetch to detect the next page is left out of the novelty lookup.
 	 */
 	public function listAccessibleToUser(
 		int $userId,
@@ -53,25 +140,20 @@ final class CatalogProvider
 		int $offset = 0,
 		int $limit = 20,
 		CatalogListState $state = CatalogListState::All,
-		bool $markViewing = false,
-		?DateTime $viewSession = null,
 		?int $pageSize = null,
+		?AppFilter $appFilter = null,
 	): CatalogItemCollection
 	{
 		$userCodes = $this->accessCodes->getUserCodes($userId);
-		$baseline = $this->baselineResolver->resolveForUser($userId);
 
 		if ($state === CatalogListState::New)
 		{
 			return $this->listNewApps(
 				userId: $userId,
 				userCodes: $userCodes,
-				baseline: $baseline,
 				query: $query,
 				offset: $offset,
 				limit: $limit,
-				markViewing: $markViewing,
-				viewSession: $viewSession,
 				pageSize: $pageSize,
 			);
 		}
@@ -82,6 +164,11 @@ final class CatalogProvider
 			->query($query)
 			->hiddenState($state->hiddenPredicate())
 			->favoriteState($state->favoritePredicate())
+			->appsOnly(
+				$appFilter?->catalogItemIds,
+				$appFilter !== null && $this->cloudSlot->isSlotAvailable(),
+			)
+			->withExternalApi($appFilter?->requiresExternalApi ?? false)
 		;
 
 		$views = iterator_to_array($this->itemRepository->getListForUser(
@@ -95,10 +182,9 @@ final class CatalogProvider
 		// page size always comes back with isNew = false. That is safe as long as the caller
 		// drops it, which is what the pageSize it passes here means.
 		$pageItemIds = $this->pageItemIds($views, $pageSize);
-		$newAppItemIds = $this->itemRepository->getNewAppItemIds($userId, $userCodes, $baseline, $pageItemIds);
+		$newAppItemIds = $this->itemRepository->getNewAppItemIds($userId, $userCodes, $pageItemIds);
 
 		$collection = $this->toCollection($views, $userId, $userCodes, $newAppItemIds);
-		$this->markViewed($userId, $newAppItemIds, $markViewing);
 
 		return $collection;
 	}
@@ -109,20 +195,15 @@ final class CatalogProvider
 	private function listNewApps(
 		int $userId,
 		array $userCodes,
-		DateTime $baseline,
 		?string $query,
 		int $offset,
 		int $limit,
-		bool $markViewing,
-		?DateTime $viewSession,
 		?int $pageSize,
 	): CatalogItemCollection {
 		$filter = (new CatalogItemFilter())
 			->accessibleToUser($userId, $userCodes)
 			->type(CatalogItemType::Application)
 			->ownerUserNotId($userId)
-			->notViewedByUser(true)
-			->viewSession($viewSession)
 			->hiddenState(false)
 			->query($query)
 		;
@@ -130,19 +211,14 @@ final class CatalogProvider
 		$views = iterator_to_array($this->itemRepository->getNewAppListForUser(
 			$userId,
 			$userCodes,
-			$baseline,
 			$filter,
 			$this->pinAwareSort(),
 			new CatalogItemPager($offset, $limit),
 		));
 
-		// The selection already carries both the novelty predicate and the session-aware
-		// viewed one, so everything it serves is new for this session: a repeated request
-		// of the first page keeps the badge on the cards it has just marked.
 		$pageItemIds = $this->pageItemIds($views, $pageSize);
 
 		$collection = $this->toCollection($views, $userId, $userCodes, $pageItemIds);
-		$this->markViewed($userId, $pageItemIds, $markViewing);
 
 		return $collection;
 	}
@@ -164,38 +240,6 @@ final class CatalogProvider
 		);
 	}
 
-	/**
-	 * The listing is the result the caller asked for, so a failed mark is logged and
-	 * swallowed instead of breaking the response.
-	 *
-	 * @param int[] $newAppItemIds
-	 */
-	private function markViewed(int $userId, array $newAppItemIds, bool $markViewing): void
-	{
-		if (!$markViewing || $newAppItemIds === [])
-		{
-			return;
-		}
-
-		try
-		{
-			$this->viewedRepository->markViewed($userId, $newAppItemIds);
-			$this->countCache->forget($userId);
-		}
-		catch (\Throwable $e)
-		{
-			\AddMessage2Log(
-				'Failed to mark catalog items as viewed: ' . $e->getMessage(),
-				'vibecodeconnector',
-			);
-		}
-	}
-
-	public function markCatalogOpenedForUser(int $userId): void
-	{
-		$this->baselineResolver->markCatalogOpened($userId);
-	}
-
 	public function countNewAppsForUser(int $userId, bool $useCache = true): int
 	{
 		$compute = fn (): array => $this->computeNewAppsCount($userId);
@@ -208,13 +252,12 @@ final class CatalogProvider
 		$this->countCache->forget($userId);
 	}
 
-	private function computeNewAppsCount(int $userId): array
+	private function computeNewAppsCount(int $userId, ?UserCodeResult $result = null): array
 	{
-		$result = $this->accessCodes->getUserCodeResult($userId);
-		$baseline = $this->baselineResolver->resolveForUser($userId);
+		$result ??= $this->accessCodes->getUserCodeResult($userId);
 
 		return [
-			'count' => $this->itemRepository->getNewAppCount($userId, $result->codes, $baseline),
+			'count' => $this->itemRepository->getNewAppCount($userId, $result->codes),
 			'cacheable' => !$result->degraded,
 		];
 	}
@@ -263,6 +306,57 @@ final class CatalogProvider
 		return $this->listAccessibleToUser($userId, null, 0, 1)->isEmpty();
 	}
 
+	public function isAppAccessible(int $appId, int $userId, bool $requiresExternalApi = false): bool
+	{
+		return $appId > 0
+			&& !$this->listAccessibleToUser($userId, appFilter: new AppFilter([$appId], $requiresExternalApi))
+				->isEmpty()
+		;
+	}
+
+	public function getAiAppOptions(int $userId, bool $requiresExternalApi = false): array
+	{
+		$options = [];
+		$offset = 0;
+		do
+		{
+			$apps = $this->listAccessibleToUser(
+				$userId,
+				offset: $offset,
+				limit: CatalogItemPager::MAX_LIMIT,
+				appFilter: new AppFilter(requiresExternalApi: $requiresExternalApi),
+			);
+			foreach ($apps as $app)
+			{
+				$options[] = ['id' => (string)$app->id, 'name' => $app->title];
+			}
+			$offset += CatalogItemPager::MAX_LIMIT;
+		}
+		while ($apps->count() === CatalogItemPager::MAX_LIMIT);
+
+		return $options;
+	}
+
+	public function getAppSelectorSettings(bool $requiresExternalApi = false): array
+	{
+		$entity = [
+			'id' => AppProvider::ENTITY_ID,
+			'dynamicLoad' => true,
+			'dynamicSearch' => true,
+			'searchable' => true,
+		];
+		if ($requiresExternalApi)
+		{
+			$entity['options'] = [AppProvider::OPTION_REQUIRES_EXTERNAL_API => true];
+		}
+
+		return [
+			'entity' => $entity,
+			'enableSearch' => true,
+			'dialogOptions' => ['context' => AppProvider::DIALOG_CONTEXT],
+		];
+	}
+
 	private function pinAwareSort(): CatalogItemSort
 	{
 		return (new CatalogItemSort())
@@ -272,18 +366,23 @@ final class CatalogProvider
 			->byLastOpened()
 			->byLastOpenedAt()
 			->byCreatedAt()
+			->byId(SortDirection::Desc)
 		;
 	}
 
 	/**
 	 * @param iterable<CatalogItemForUser> $views
 	 * @param int[] $newAppItemIds
+	 * @param array<int, int> $usage usage count by item ID
+	 * @param int|null $viewerId the user whose own reactions are shown, $userId by default
 	 */
 	private function toCollection(
 		iterable $views,
 		int $userId,
 		array $userCodes,
 		array $newAppItemIds = [],
+		array $usage = [],
+		?int $viewerId = null,
 	): CatalogItemCollection
 	{
 		$views = is_array($views) ? $views : iterator_to_array($views);
@@ -294,6 +393,7 @@ final class CatalogProvider
 		);
 		$ownerNames = $this->userNameResolver->resolveMany($ownerIds);
 
+		$reactions = (new ReactionRepository())->getStates($this->pageItemIds($views, null), $viewerId ?? $userId);
 		$iconUrls = $this->resolveIconUrls($views);
 		$newAppItemIdSet = array_flip($newAppItemIds);
 		$grantedAclItemIdSet = $this->resolveGrantedAclItemIds($views, $userCodes);
@@ -325,6 +425,9 @@ final class CatalogProvider
 				$iconUrl,
 				$isNew,
 				$appChatAccessible,
+				$usage[$view->item->getId()] ?? 0,
+				$reactions[$view->item->getId()]['reactionCount'] ?? 0,
+				$reactions[$view->item->getId()]['isReacted'] ?? false,
 				$appChatFlags['creatable'] ?? false,
 				$appChatFlags['writingAllowed'] ?? null,
 			);
@@ -427,6 +530,9 @@ final class CatalogProvider
 		?string $iconUrl = null,
 		bool $isNew = false,
 		bool $appChatAccessible = false,
+		int $usageCount = 0,
+		int $reactionCount = 0,
+		bool $isReacted = false,
 		bool $appChatCreatable = false,
 		?bool $appChatWritingAllowed = null,
 	): CatalogItem
@@ -461,6 +567,9 @@ final class CatalogProvider
 			isFavorite: $view->isFavorite,
 			isNew: $isNew,
 			isDescriptionDefault: $isDescriptionDefault,
+			usageCount: $usageCount,
+			reactionCount: $reactionCount,
+			isReacted: $isReacted,
 		);
 	}
 }

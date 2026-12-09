@@ -3,7 +3,7 @@ IncludeModuleLangFile(__FILE__);
 
 class CCloudStorageService_Yandex extends CCloudStorageService_S3
 {
-	protected $set_headers = /*.(array[string]string).*/[];
+	protected $set_headers = /*.(array).*/[];
 	protected $new_end_point = '';
 	protected $_public = true;
 	protected $location = '';
@@ -33,7 +33,7 @@ class CCloudStorageService_Yandex extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @return array[string]string
+	 * @return array
 	*/
 	public function GetLocationList()
 	{
@@ -43,7 +43,7 @@ class CCloudStorageService_Yandex extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param bool $bServiceSet
 	 * @param string $cur_SERVICE_ID
 	 * @param bool $bVarsFromForm
@@ -91,11 +91,6 @@ class CCloudStorageService_Yandex extends CCloudStorageService_S3
 		return $result;
 	}
 
-	/**
-	 * @param array[string]string $arBucket
-	 * @param array[string]string & $arSettings
-	 * @return bool
-	*/
 	public function CheckSettings($arBucket, &$arSettings)
 	{
 		global $APPLICATION;
@@ -168,16 +163,16 @@ class CCloudStorageService_Yandex extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @param array[string]string $arSettings
+	 * @param array $arSettings
 	 * @param string $verb
 	 * @param string $bucket
 	 * @param string $file_name
 	 * @param string $params
 	 * @param string $content
-	 * @param array[string]string $additional_headers
+	 * @param array $additional_headers
 	 * @return mixed
 	*/
-	public function SendRequest($arSettings, $verb, $bucket, $file_name='/', $params='', $content='', $additional_headers=/*.(array[string]string).*/[])
+	public function SendRequest($arSettings, $verb, $bucket, $file_name='/', $params='', $content='', $additional_headers=/*.(array).*/[])
 	{
 		$file_name = str_replace('+', '%20', $file_name);
 		if (isset($additional_headers['x-amz-copy-source']))
@@ -188,14 +183,14 @@ class CCloudStorageService_Yandex extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed $arFile
 	 * @param bool $encoded
 	 * @return string
 	*/
 	public function GetFileSRC($arBucket, $arFile, $encoded = true)
 	{
-		/* @var \Bitrix\Main\HttpRequest $request */
+		/** @var \Bitrix\Main\HttpRequest $request */
 		$request = \Bitrix\Main\Context::getCurrent()->getRequest();
 		$proto = $request->isHttps() ? 'https' : 'http';
 
@@ -248,7 +243,7 @@ class CCloudStorageService_Yandex extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @return bool
 	*/
 	public function DeleteBucket($arBucket)
@@ -269,7 +264,7 @@ class CCloudStorageService_Yandex extends CCloudStorageService_S3
 	}
 
 	/**
-	 * @param array[string]string $arBucket
+	 * @param array $arBucket
 	 * @param mixed & $NS
 	 * @return bool
 	*/

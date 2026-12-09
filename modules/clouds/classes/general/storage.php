@@ -6,6 +6,9 @@ IncludeModuleLangFile(__FILE__);
 
 class CCloudStorage
 {
+	/** b_clouds_file_resize row captured by ResizeImageCleanAgent: treated by the resize routines as a failed one */
+	protected const RESIZE_CODE_CLEANING = 30;
+
 	const FILE_SKIPPED = 0;
 	const FILE_MOVED = 1;
 	const FILE_PARTLY_UPLOADED = 2;
@@ -26,7 +29,7 @@ class CCloudStorage
 	{
 		if (!isset(self::$_services))
 		{
-			/* @var CCloudStorageService $obService */
+			/** @var CCloudStorageService|null $obService */
 			$obService = null;
 			self::$_services = /*.(array[string]CCloudStorageService).*/ [];
 			foreach (GetModuleEvents('clouds', 'OnGetStorageService', true) as $arEvent)
@@ -42,7 +45,7 @@ class CCloudStorage
 
 	/**
 	 * @param string $ID
-	 * @return CCloudStorageService
+	 * @return CCloudStorageService|null
 	 */
 	public static function GetServiceByID($ID)
 	{
@@ -58,7 +61,7 @@ class CCloudStorage
 	}
 
 	/**
-	 * @return array[string]CCloudStorageService
+	 * @return CCloudStorageService[]
 	 */
 	public static function GetServiceList()
 	{
@@ -68,7 +71,7 @@ class CCloudStorage
 
 	/**
 	 * @param string $ID
-	 * @return array[string]string|false
+	 * @return array|false
 	 */
 	public static function GetServiceLocationList($ID)
 	{
@@ -102,9 +105,9 @@ class CCloudStorage
 	}
 
 	/**
-	 * @param array [string]string $arFile
+	 * @param array $arFile
 	 * @param string $strFileName
-	 * @return CCloudStorageBucket
+	 * @return CCloudStorageBucket|null
 	 */
 	public static function FindBucketForFile($arFile, $strFileName)
 	{
@@ -233,12 +236,12 @@ class CCloudStorage
 	}
 
 	/**
-	 * @param array [string]string $arFile
-	 * @param array [string]string $arResizeParams
-	 * @param array [string]mixed $callbackData
+	 * @param array $arFile
+	 * @param array $arResizeParams
+	 * @param array|null $callbackData
 	 * @param bool $bNeedResize
-	 * @param array [string]string $sourceImageFile
-	 * @param array [string]string $cacheImageFileTmp
+	 * @param array|string|null $sourceImageFile
+	 * @param array $cacheImageFileTmp
 	 * @return bool
 	 */
 	public static function OnBeforeResizeImage($arFile, $arResizeParams, &$callbackData, &$bNeedResize, &$sourceImageFile, &$cacheImageFileTmp)
@@ -256,8 +259,7 @@ class CCloudStorage
 			return false;
 		}
 
-		$callbackData = /*.(array[string]mixed).*/
-			[];
+		$callbackData = [];
 		$callbackData['obSourceBucket'] = $obSourceBucket;
 
 		//Assume target bucket same as source
@@ -308,6 +310,7 @@ class CCloudStorage
 			$delayInfo = $bImmediate ? false : CCloudStorage::ResizeImageFileGet($cacheImageFile);
 			if (is_array($delayInfo) && ($delayInfo['ERROR_CODE'] < 10))
 			{
+				static::ResizeImageFileTouch($delayInfo);
 				$callbackData['cacheSTARTED'] = true;
 				if ($arFile['FILE_SIZE'] > 1)
 				{
@@ -466,10 +469,7 @@ class CCloudStorage
 
 					$obTargetBucket->IncFileCounter($iFileSize);
 
-					if (
-						COption::GetOptionString('clouds', 'delayed_resize') === 'Y'
-						&& !is_array(CCloudStorage::ResizeImageFileGet($cacheImageFile))
-					)
+					if (COption::GetOptionString('clouds', 'delayed_resize') === 'Y')
 					{
 						$arDestinationSize = [];
 						CCloudStorage::ResizeImageFileAdd(
@@ -580,7 +580,7 @@ class CCloudStorage
 		global $DB;
 		$destinationFile = preg_replace('/^https?:/i', '', $destinationFile);
 		$destinationFile = CCloudUtil::URLEncode($destinationFile, 'UTF-8', true);
-		$q = $DB->Query('
+		$select = '
 			select
 				ID
 				,ERROR_CODE
@@ -588,13 +588,41 @@ class CCloudStorage
 				,' . $DB->DateToCharFunction('TIMESTAMP_X', 'FULL') . " TIMESTAMP_X
 			from b_clouds_file_resize
 			where TO_PATH = '" . $DB->ForSql($destinationFile) . "'
-		");
+		";
 
-		$a = $q->Fetch();
+		$a = $DB->Query($select)->Fetch();
 		if ($a && $a['ERROR_CODE'] >= 10 && $a['ERROR_CODE'] < 20)
 		{
-			$DB->Query('DELETE from b_clouds_file_resize WHERE ID = ' . $a['ID']);
-			$a = false;
+			$drop = $DB->Query('
+				DELETE from b_clouds_file_resize
+				WHERE ID = ' . $a['ID'] . ' AND ERROR_CODE >= 10 AND ERROR_CODE < 20
+			');
+			// Changed meanwhile: a finished rebuild or a cleanup capture decides from the current state
+			$a = (int)$drop->AffectedRowsCount() === 1 ? false : $DB->Query($select)->Fetch();
+			if ($a && $a['ERROR_CODE'] >= 10 && $a['ERROR_CODE'] < 20)
+			{
+				return;
+			}
+		}
+
+		if ($a && intval($errorCode) === 9)
+		{
+			if ($a['ERROR_CODE'] == 9)
+			{
+				// Direct links to the bucket never reach ResizeImageFileCheck, so issuing such a link counts as usage
+				static::ResizeImageFileTouch($a);
+			}
+			elseif ($a['ERROR_CODE'] < 9 || ($a['ERROR_CODE'] >= 20 && $a['ERROR_CODE'] < static::RESIZE_CODE_CLEANING))
+			{
+				// The object is in place: rebuilt by a direct request after cleanup kept only the recipe,
+				// or left by an earlier failed rebuild. Either way it is used now
+				$DB->Query('
+					UPDATE b_clouds_file_resize
+					SET ERROR_CODE = 9, TIMESTAMP_X = ' . $DB->CurrentTimeFunction() . '
+					WHERE ID = ' . (int)$a['ID'] . '
+						AND (ERROR_CODE < 9 OR (ERROR_CODE >= 20 AND ERROR_CODE < ' . static::RESIZE_CODE_CLEANING . '))
+				');
+			}
 		}
 
 		if (!$a)
@@ -639,11 +667,16 @@ class CCloudStorage
 				&& (MakeTimeStamp($resize['TIMESTAMP_X']) + 300/*5min*/) < (time() + CTimeZone::GetOffset())
 			)
 			{
-				$DB->Query('
+				$retry = $DB->Query('
 					UPDATE b_clouds_file_resize
 					SET ERROR_CODE = 1
-					WHERE ID=' . $resize['ID'] . '
+					WHERE ID=' . $resize['ID'] . ' AND ERROR_CODE = ' . (int)$resize['ERROR_CODE'] . '
 				');
+				// Taken meanwhile by another request or by ResizeImageCleanAgent
+				if ((int)$retry->AffectedRowsCount() !== 1)
+				{
+					return false;
+				}
 				$arResizeParams = unserialize($resize['PARAMS'], ['allowed_classes' => false]);
 				$id = $resize['ID'];
 			}
@@ -721,25 +754,18 @@ class CCloudStorage
 			return false;
 		}
 
+		// Same encoding as TO_PATH: a raw endpoint like host:9000 differs in length and would cut a wrong key
+		$baseURL = preg_replace('/^https?:/i', '', $obBucket->GetFileSRC('/', false));
+		$baseURL = CCloudUtil::URLEncode($baseURL, 'UTF-8', true);
+		if (mb_strpos($task['TO_PATH'], $baseURL) !== 0)
+		{
+			return false;
+		}
+
 		//File in the Sky with Diamonds
 		if ($task['ERROR_CODE'] == 9)
 		{
-			$touchPeriodDays = COption::GetOptionInt('clouds', 'resize_touch_period_days');
-			$touchBefore = time() - ($touchPeriodDays * 86400);
-			$taskTimestamp = MakeTimeStamp($task['TIMESTAMP_X']);
-
-			if ($taskTimestamp > 0 && $taskTimestamp < ($touchBefore + CTimeZone::GetOffset()))
-			{
-				$DB->Query('
-					UPDATE b_clouds_file_resize
-					SET TIMESTAMP_X = ' . $DB->CurrentTimeFunction() . '
-					WHERE ID = ' . (int)$task['ID'] . '
-						AND ERROR_CODE = 9
-						AND TIMESTAMP_X < ' . $DB->CharToDateFunction(
-							ConvertTimeStamp($touchBefore, 'FULL'), 'FULL',
-						) . '
-				');
-			}
+			static::ResizeImageFileTouch($task);
 
 			return true;
 		}
@@ -759,11 +785,24 @@ class CCloudStorage
 			}
 		}
 
-		$DB->Query('
+		// Only the request that captured this recipe rebuilds the object: one upload, one counter increment
+		$capture = $DB->Query('
 			UPDATE b_clouds_file_resize
-			SET ERROR_CODE = 11
-			WHERE ID = ' . $task['ID'] . '
+			SET ERROR_CODE = 11, TIMESTAMP_X = ' . $DB->CurrentTimeFunction() . '
+			WHERE ID = ' . (int)$task['ID'] . '
+				AND (
+					ERROR_CODE < 9
+					OR (
+						ERROR_CODE >= 10 AND ERROR_CODE < 20
+						AND TIMESTAMP_X < '
+							. $DB->CharToDateFunction(ConvertTimeStamp(time() - 300, 'FULL'), 'FULL') . '
+					)
+				)
 		');
+		if ((int)$capture->AffectedRowsCount() !== 1)
+		{
+			return false;
+		}
 
 		$tmpFile = CFile::MakeFileArray($task['FROM_PATH']);
 		// if (!is_array($tmpFile) || !file_exists($tmpFile["tmp_name"]))
@@ -830,7 +869,6 @@ class CCloudStorage
 			$fileToStore['type'] = $arResizeParams['type'];
 		}
 
-		$baseURL = preg_replace('/^https?:/i', '', $obBucket->GetFileSRC('/'));
 		$pathToStore = mb_substr($task['TO_PATH'], mb_strlen($baseURL) - 1);
 		$pathToStore = rawurldecode($pathToStore);
 		if (!$obBucket->SaveFile($pathToStore, $fileToStore))
@@ -846,10 +884,41 @@ class CCloudStorage
 		$DB->Query('
 			UPDATE b_clouds_file_resize
 			SET ERROR_CODE = 9
+				,TIMESTAMP_X = ' . $DB->CurrentTimeFunction() . '
 			WHERE ID = ' . $task['ID']
 		);
 
 		return true;
+	}
+
+	/**
+	 * Moves TIMESTAMP_X of a ready resize (9) or a kept recipe (2, 3) forward,
+	 * at most once per resize_touch_period_days.
+	 * ResizeImageCleanAgent deletes ready resizes whose TIMESTAMP_X is older than resize_cache_max_age_days.
+	 *
+	 * @param array $task Row of b_clouds_file_resize with ID and TIMESTAMP_X in FULL format.
+	 * @return void
+	 */
+	protected static function ResizeImageFileTouch($task)
+	{
+		global $DB;
+
+		$touchPeriodDays = COption::GetOptionInt('clouds', 'resize_touch_period_days');
+		$touchBefore = time() - ($touchPeriodDays * 86400);
+		$taskTimestamp = MakeTimeStamp($task['TIMESTAMP_X']);
+
+		if ($taskTimestamp > 0 && $taskTimestamp < ($touchBefore + CTimeZone::GetOffset()))
+		{
+			$DB->Query('
+				UPDATE b_clouds_file_resize
+				SET TIMESTAMP_X = ' . $DB->CurrentTimeFunction() . '
+				WHERE ID = ' . (int)$task['ID'] . '
+					AND ERROR_CODE IN (2, 3, 9)
+					AND TIMESTAMP_X < ' . $DB->CharToDateFunction(
+						ConvertTimeStamp($touchBefore, 'FULL'), 'FULL',
+					) . '
+			');
+		}
 	}
 
 	public static function OnMakeFileArray($arSourceFile, &$arDestination)
@@ -939,7 +1008,8 @@ class CCloudStorage
 
 		$path = '/resize_cache/' . $arFile['ID'] . '/';
 		$arCloudFiles = $bucket->ListFiles($path, true);
-		if (is_array($arCloudFiles['file']))
+		$resizeLeft = !is_array($arCloudFiles) || !is_array($arCloudFiles['file']);
+		if (!$resizeLeft)
 		{
 			$delete_size = 0;
 			foreach ($arCloudFiles['file'] as $i => $file_name)
@@ -950,6 +1020,10 @@ class CCloudStorage
 					$bucket->DecFileCounter($arCloudFiles['file_size'][$i]);
 					$delete_size += $arCloudFiles['file_size'][$i];
 				}
+				else
+				{
+					$resizeLeft = true;
+				}
 			}
 			/****************************** QUOTA ******************************/
 			if ($delete_size > 0 && COption::GetOptionInt('main', 'disk_space') > 0)
@@ -959,9 +1033,11 @@ class CCloudStorage
 			/****************************** QUOTA ******************************/
 		}
 
+		// Rows of objects that may have survived stay: ResizeImageCleanAgent deletes them later
 		$DB->Query('
 			DELETE FROM b_clouds_file_resize
 			WHERE FILE_ID = ' . intval($arFile['ID']) . '
+			' . ($resizeLeft ? 'AND ERROR_CODE < 3' : '') . '
 		', true);
 
 		\Bitrix\Clouds\FileHashTable::deleteByFilePath($bucket->ID, '/' . $arFile['SUBDIR'] . '/' . $arFile['FILE_NAME']);
@@ -971,105 +1047,265 @@ class CCloudStorage
 
 	public static function ResizeImageCleanAgent()
 	{
+		$agentName = __CLASS__ . '::ResizeImageCleanAgent();';
 		$cutoffDays = COption::GetOptionInt('clouds', 'resize_cache_max_age_days');
-		$batchSize = COption::GetOptionInt('clouds', 'resize_cache_clean_batch');
+		if ($cutoffDays <= 0)
+		{
+			return $agentName;
+		}
 
 		$cutoffDate = new \Bitrix\Main\Type\DateTime();
 		$cutoffDate->add('-' . $cutoffDays . ' days');
+		// Also when the cleanup is switched off: a capture left by a stopped pass must become a recipe again
+		static::ResizeImageCleanRecoverCaptures($cutoffDate);
 
-		$rows = \Bitrix\Clouds\FileResizeTable::query()
-			->setSelect(['ID', 'TO_PATH'])
-			->where('ERROR_CODE', 9)
-			->where('TIMESTAMP_X', '<', $cutoffDate)
-			->setOrder(['TIMESTAMP_X' => 'ASC'])
-			->setLimit($batchSize)
-			->fetchAll()
-		;
+		// Feature::isEnabled() treats an unknown flag as enabled, so an older main must not reach it
+		if (
+			COption::GetOptionString('clouds', 'delayed_resize') !== 'Y'
+			|| !class_exists(\Bitrix\Main\Config\Feature::class)
+			|| !class_exists(\Bitrix\Clouds\ResizeCacheCleanFlag::class)
+			|| !\Bitrix\Main\Config\Feature::isEnabled(\Bitrix\Clouds\ResizeCacheCleanFlag::class)
+		)
+		{
+			return $agentName;
+		}
 
-		$deletedIds = [];
-		$deleteSize = 0;
-		$errorCount = 0;
+		// Two queues, each with its own time and error budget so that one cannot starve the other.
+		// An expired row mostly costs one HEAD, a ready one HEAD and DELETE: 4 and 6 seconds let recipes drain
+		// at least as fast as the ready queue produces them.
+		// Expired: recipes (3) and failed or abandoned rebuilds (10..29) nobody asked for within
+		// resize_cache_row_keep_days. Such a row is dropped only once its object is known to be gone,
+		// so an object left by a failed or interrupted deletion or rebuild never stays without a row.
+		// Ready: resizes (9) unused for resize_cache_max_age_days, their rows are kept as recipes.
+		$queues = [];
+		$keepDays = COption::GetOptionInt('clouds', 'resize_cache_row_keep_days');
+		if ($keepDays > 0)
+		{
+			$queues['expired'] = [
+				'before' => (new \Bitrix\Main\Type\DateTime())->add('-' . $keepDays . ' days'),
+				'filter' => \Bitrix\Main\ORM\Query\Query::filter()
+					->logic('or')
+					->where('ERROR_CODE', 3)
+					->whereBetween('ERROR_CODE', 10, 29),
+				'budget' => 4,
+				'deadline' => null,
+				'errors' => 0,
+			];
+		}
+		$queues['ready'] = [
+			'before' => $cutoffDate,
+			'filter' => \Bitrix\Main\ORM\Query\Query::filter()->where('ERROR_CODE', 9),
+			'budget' => 6,
+			'deadline' => null,
+			'errors' => 0,
+		];
+		$rows = [];
+		foreach ($queues as $queue => $params)
+		{
+			foreach (
+				\Bitrix\Clouds\FileResizeTable::query()
+					->setSelect(['ID', 'TO_PATH', 'ERROR_CODE'])
+					->where($params['filter'])
+					->where('TIMESTAMP_X', '<', $params['before'])
+					->setOrder(['TIMESTAMP_X' => 'ASC', 'ID' => 'ASC'])
+					->setLimit(COption::GetOptionInt('clouds', 'resize_cache_clean_batch'))
+					->fetchAll()
+				as $row
+			)
+			{
+				$rows[] = $row + ['QUEUE' => $queue];
+			}
+		}
+		if (!$rows)
+		{
+			return $agentName;
+		}
 
 		$buckets = [];
 		foreach (CCloudStorageBucket::GetAllBuckets() as $arBucket)
 		{
-			if ($arBucket['ACTIVE'] !== 'Y')
-			{
-				continue;
-			}
-			if ($arBucket['READ_ONLY'] === 'Y')
+			if ($arBucket['ACTIVE'] !== 'Y' || $arBucket['READ_ONLY'] === 'Y')
 			{
 				continue;
 			}
 			$obBucket = new CCloudStorageBucket($arBucket['ID']);
 			if ($obBucket->Init())
 			{
-				$baseURL = preg_replace('/^https?:/i', '', $obBucket->GetFileSRC('/'));
-				$buckets[] = ['bucket' => $obBucket, 'baseURL' => $baseURL];
+				// Same encoding as TO_PATH, see ResizeImageFileAdd
+				$baseURL = preg_replace('/^https?:/i', '', $obBucket->GetFileSRC('/', false));
+				$buckets[] = ['bucket' => $obBucket, 'baseURL' => CCloudUtil::URLEncode($baseURL, 'UTF-8', true)];
 			}
 		}
 
-		foreach ($rows as $task)
+		/** @var \Bitrix\Main\DB\Connection $connection */
+		$connection = \Bitrix\Main\Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$deletedCount = 0;
+		$deleteSize = 0;
+		try
 		{
-			$toPathEncoded = $task['TO_PATH'];
-
-			$bucket = null;
-			$baseURL = '';
-			foreach ($buckets as $item)
+			foreach ($rows as $task)
 			{
-				if (mb_strpos($toPathEncoded, $item['baseURL']) === 0)
+				/** @var array{
+				 *     before: \Bitrix\Main\Type\DateTime,
+				 *     filter: \Bitrix\Main\ORM\Query\Filter\ConditionTree,
+				 *     budget: int,
+				 *     deadline: int|null,
+				 *     errors: int
+				 * } $queue
+				 */
+				$queue = &$queues[$task['QUEUE']];
+				// The budget starts with the first row of the queue: a slow request of one queue never eats the other's
+				$queue['deadline'] ??= time() + $queue['budget'];
+				if (time() >= $queue['deadline'] || $queue['errors'] >= 5)
 				{
-					$bucket = $item['bucket'];
-					$baseURL = $item['baseURL'];
-					break;
+					continue;
 				}
+
+				$id = (int)$task['ID'];
+				$toPath = $task['TO_PATH'];
+				$code = (int)$task['ERROR_CODE'];
+				$before = $queue['before'];
+				$retryDate = (clone $before)->add('1 day');
+				$bucket = null;
+				$pathInBucket = '';
+				foreach ($buckets as $item)
+				{
+					if (mb_strpos($toPath, $item['baseURL']) === 0)
+					{
+						$bucket = $item['bucket'];
+						$pathInBucket = rawurldecode(mb_substr($toPath, mb_strlen($item['baseURL']) - 1));
+						break;
+					}
+				}
+
+				// Disabled, read-only or reconfigured bucket: keep the object, check much later
+				if (!$bucket)
+				{
+					static::ResizeImageCleanPostpone($id, $code, new \Bitrix\Main\Type\DateTime());
+					continue;
+				}
+
+				// Legacy registration can leave several rows for one object: the freshest one decides
+				$keepUntil = null;
+				$duplicates = \Bitrix\Clouds\FileResizeTable::query()
+					->setSelect(['ERROR_CODE', 'TIMESTAMP_X'])
+					->where('TO_PATH', $toPath)
+					->where('ID', '!=', $id)
+					->fetchAll()
+				;
+				foreach ($duplicates as $duplicate)
+				{
+					$duplicateCode = (int)$duplicate['ERROR_CODE'];
+					$timestamp = $duplicate['TIMESTAMP_X'];
+					$age = time() - $timestamp->getTimestamp();
+					// A running rebuild (stale after 5 minutes, see ResizeImageFileCheck) or another cleanup pass
+					if (
+						($duplicateCode >= 10 && $duplicateCode < 20 && $age < 300)
+						|| ($duplicateCode === static::RESIZE_CODE_CLEANING && $age < 3600)
+					)
+					{
+						$keepUntil = $retryDate;
+						break;
+					}
+					if (
+						$duplicateCode === 9
+						&& $timestamp->getTimestamp() >= $cutoffDate->getTimestamp()
+						&& (!$keepUntil || $timestamp->getTimestamp() > $keepUntil->getTimestamp())
+					)
+					{
+						$keepUntil = $timestamp;
+					}
+				}
+				if ($keepUntil)
+				{
+					// Not earlier than the retry date, or the row stays at the head of its queue
+					if ($keepUntil->getTimestamp() < $retryDate->getTimestamp())
+					{
+						$keepUntil = $retryDate;
+					}
+					static::ResizeImageCleanPostpone($id, $code, $keepUntil);
+					continue;
+				}
+
+				// Capture: while the object is being checked and deleted, neither a portal rebuild
+				// nor a direct request may mark the row ready (codes 20+ are left alone by them).
+				// A touched or concurrently taken row is skipped.
+				$connection->query('
+					UPDATE b_clouds_file_resize
+					SET ERROR_CODE = ' . static::RESIZE_CODE_CLEANING . '
+						, TIMESTAMP_X = ' . $helper->getCurrentDateTimeFunction() . '
+					WHERE ID = ' . $id . '
+						AND ERROR_CODE = ' . $code . '
+						AND TIMESTAMP_X < ' . $helper->convertToDbDateTime($before) . '
+				');
+				if ($connection->getAffectedRowsCount() !== 1)
+				{
+					continue;
+				}
+
+				$bucket->FileExists($pathInBucket);
+				$service = $bucket->getService();
+				$status = (int)$service->GetLastRequestStatus();
+				$fileSize = (string)$service->GetLastRequestHeader('Content-Length');
+				$failed = $service->formatError() !== '';
+
+				if ($status === 404 && !$failed)
+				{
+					static::ResizeImageCleanFinish($id, $code, $toPath, $cutoffDate);
+					continue;
+				}
+
+				// 403, 429, 5xx, transport error or unknown size: absence is not proven, retry in a day
+				if ($status !== 200 || $failed || !preg_match('/^\d{1,18}$/D', $fileSize))
+				{
+					static::ResizeImageCleanRelease($id, $code, $retryDate);
+					$queue['errors']++;
+					continue;
+				}
+
+				if (!$bucket->DeleteFile($pathInBucket, (int)$fileSize))
+				{
+					// The outcome is unknown: one more HEAD tells whether the size has to be written off
+					$bucket->FileExists($pathInBucket);
+					$status = (int)$service->GetLastRequestStatus();
+					$failed = $service->formatError() !== '';
+					if ($status === 200 && !$failed)
+					{
+						static::ResizeImageCleanRelease($id, $code, $retryDate);
+						$queue['errors']++;
+						continue;
+					}
+					if ($status !== 404 || $failed)
+					{
+						// The object may be gone already: the recipe lets a request rebuild it,
+						// and its expiry checks the object once more
+						static::ResizeImageCleanKeepRecipe($id, $toPath, $cutoffDate);
+						$queue['errors']++;
+						continue;
+					}
+				}
+
+				$bucket->DecFileCounter((int)$fileSize);
+				$deletedCount++;
+				$deleteSize += (int)$fileSize;
+				static::ResizeImageCleanFinish($id, $code, $toPath, $cutoffDate);
 			}
-
-			if (!$bucket)
-			{
-				$deletedIds[] = (int)$task['ID'];
-
-				continue;
-			}
-
-			$pathInBucket = rawurldecode(mb_substr($toPathEncoded, mb_strlen($baseURL) - 1));
-
-			if (!$bucket->FileExists($pathInBucket))
-			{
-				$deletedIds[] = (int)$task['ID'];
-
-				continue;
-			}
-
-			$fileSize = $bucket->GetFileSize($pathInBucket);
-
-			if ($bucket->DeleteFile($pathInBucket))
-			{
-				$bucket->DecFileCounter($fileSize);
-				$deleteSize += $fileSize;
-				$deletedIds[] = (int)$task['ID'];
-			}
-			else
-			{
-				$errorCount++;
-			}
+			unset($queue);
 		}
-
-		if (!empty($deletedIds))
+		finally
 		{
-			\Bitrix\Clouds\FileResizeTable::deleteByFilter(['@ID' => $deletedIds]);
+			/****************************** QUOTA ******************************/
+			if ($deleteSize > 0 && COption::GetOptionInt('main', 'disk_space') > 0)
+			{
+				CDiskQuota::updateDiskQuota('file', $deleteSize, 'delete');
+			}
+			/****************************** QUOTA ******************************/
 		}
 
-		/****************************** QUOTA ******************************/
-		if ($deleteSize > 0 && COption::GetOptionInt('main', 'disk_space') > 0)
-		{
-			CDiskQuota::updateDiskQuota('file', $deleteSize, 'delete');
-		}
-		/****************************** QUOTA ******************************/
-
+		$errorCount = array_sum(array_column($queues, 'errors'));
 		if (COption::GetOptionString('clouds', 'resize_cache_clean_log', 'N') === 'Y')
 		{
-			$deletedCount = count($deletedIds);
 			if ($deletedCount > 0 || $errorCount > 0)
 			{
 				CEventLog::Log('INFO', 'CLOUDS_RESIZE_CLEAN', 'clouds', $deletedCount,
@@ -1077,7 +1313,116 @@ class CCloudStorage
 			}
 		}
 
-		return __CLASS__ . '::ResizeImageCleanAgent();';
+		return $agentName;
+	}
+
+	/**
+	 * A pass that stopped after the capture left the object state unknown: such rows become recipes after an hour,
+	 * so the object is checked again when the recipe expires.
+	 */
+	protected static function ResizeImageCleanRecoverCaptures(\Bitrix\Main\Type\DateTime $cutoffDate): void
+	{
+		$rows = \Bitrix\Clouds\FileResizeTable::query()
+			->setSelect(['ID', 'TO_PATH'])
+			->where('ERROR_CODE', static::RESIZE_CODE_CLEANING)
+			->where('TIMESTAMP_X', '<', \Bitrix\Main\Type\DateTime::createFromTimestamp(time() - 3600))
+			->setLimit(COption::GetOptionInt('clouds', 'resize_cache_clean_batch'))
+			->fetchAll()
+		;
+		foreach ($rows as $row)
+		{
+			static::ResizeImageCleanKeepRecipe((int)$row['ID'], $row['TO_PATH'], $cutoffDate);
+		}
+	}
+
+	/**
+	 * Moves a cleanup candidate forward in its queue without touching rows changed meanwhile.
+	 */
+	protected static function ResizeImageCleanPostpone(int $id, int $code, \Bitrix\Main\Type\DateTime $timestamp): void
+	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
+		$connection = \Bitrix\Main\Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$connection->query('
+			UPDATE b_clouds_file_resize
+			SET TIMESTAMP_X = ' . $helper->convertToDbDateTime($timestamp) . '
+			WHERE ID = ' . $id . '
+				AND ERROR_CODE = ' . $code . '
+				AND TIMESTAMP_X < ' . $helper->convertToDbDateTime($timestamp) . '
+		');
+	}
+
+	/**
+	 * Returns a captured row to its queue when the object is known to be still in place.
+	 */
+	protected static function ResizeImageCleanRelease(int $id, int $code, \Bitrix\Main\Type\DateTime $timestamp): void
+	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
+		$connection = \Bitrix\Main\Application::getConnection();
+		$connection->query('
+			UPDATE b_clouds_file_resize
+			SET ERROR_CODE = ' . $code . '
+				, TIMESTAMP_X = ' . $connection->getSqlHelper()->convertToDbDateTime($timestamp) . '
+			WHERE ID = ' . $id . ' AND ERROR_CODE = ' . static::RESIZE_CODE_CLEANING . '
+		');
+	}
+
+	/**
+	 * The object is gone: a ready resize keeps its recipe, an expired row is dropped.
+	 */
+	protected static function ResizeImageCleanFinish(
+		int $id,
+		int $code,
+		string $toPath,
+		\Bitrix\Main\Type\DateTime $cutoffDate,
+	): void
+	{
+		if ($code === 9)
+		{
+			static::ResizeImageCleanKeepRecipe($id, $toPath, $cutoffDate);
+
+			return;
+		}
+
+		/** @var \Bitrix\Main\DB\Connection $connection */
+		$connection = \Bitrix\Main\Application::getConnection();
+		$connection->query('
+			DELETE FROM b_clouds_file_resize
+			WHERE ID = ' . $id . ' AND ERROR_CODE = ' . static::RESIZE_CODE_CLEANING . '
+		');
+	}
+
+	/**
+	 * The object is gone: code 3 keeps the recipe so a portal or direct request can rebuild it, and the cached
+	 * resize result is dropped so the object is not reported as ready. Rows refreshed meanwhile are left alone.
+	 */
+	protected static function ResizeImageCleanKeepRecipe(
+		int $id,
+		string $toPath,
+		\Bitrix\Main\Type\DateTime $cutoffDate,
+	): void
+	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
+		$connection = \Bitrix\Main\Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$connection->query('
+			UPDATE b_clouds_file_resize
+			SET ERROR_CODE = 3, TIMESTAMP_X = ' . $helper->getCurrentDateTimeFunction() . '
+			WHERE ID = ' . $id . ' AND ERROR_CODE = ' . static::RESIZE_CODE_CLEANING . '
+		');
+		$connection->query('
+			UPDATE b_clouds_file_resize
+			SET ERROR_CODE = 3, TIMESTAMP_X = ' . $helper->getCurrentDateTimeFunction() . '
+			WHERE TO_PATH = \'' . $helper->forSql($toPath) . '\'
+				AND ERROR_CODE = 9
+				AND TIMESTAMP_X < ' . $helper->convertToDbDateTime($cutoffDate) . '
+		');
+
+		// Same key as OnBeforeResizeImage: fileId/md5(resize params) in the "clouds" cache directory
+		if (preg_match('#/resize_cache/(\d+)/([0-9a-f]{32})/#', $toPath, $match))
+		{
+			(new CPHPCache())->Clean($match[1] . '/' . $match[2], 'clouds');
+		}
 	}
 
 	public static function DeleteDirFilesEx($path)
@@ -1093,7 +1438,7 @@ class CCloudStorage
 			)
 			{
 				$arCloudFiles = $obBucket->ListFiles($path, true);
-				if (is_array($arCloudFiles['file']))
+				if (is_array($arCloudFiles) && is_array($arCloudFiles['file']))
 				{
 					foreach ($arCloudFiles['file'] as $i => $file_name)
 					{
@@ -1155,10 +1500,10 @@ class CCloudStorage
 			}
 
 			\Bitrix\Clouds\FileSaveTable::startFileOperation(
-				$bucket->ID
-				,$arFile['SUBDIR']
-				,$newName
-				,$arFile['EXTERNAL_ID']
+				$bucket->ID,
+				$arFile['SUBDIR'],
+				$newName,
+				$arFile['EXTERNAL_ID']
 			);
 		}
 
@@ -1169,10 +1514,10 @@ class CCloudStorage
 			$copySize = $arFile['FILE_SIZE'];
 			$bucket->IncFileCounter($copySize);
 			\Bitrix\Clouds\FileSaveTable::setFileSize(
-				$bucket->ID
-				,$arFile['SUBDIR']
-				,$newName
-				,$copySize
+				$bucket->ID,
+				$arFile['SUBDIR'],
+				$newName,
+				$copySize
 			);
 
 			if ($newPath !== '')
@@ -1430,7 +1775,7 @@ class CCloudStorage
 
 	public static function OnFileSave(&$arFile, $strFileName, $strSavePath, $bForceMD5 = false, $bSkipExt = false, $dirAdd = '')
 	{
-		if (!$arFile['tmp_name'] && !array_key_exists('content', $arFile))
+		if (empty($arFile['tmp_name']) && !array_key_exists('content', $arFile))
 		{
 			return false;
 		}
@@ -1533,10 +1878,10 @@ class CCloudStorage
 			}
 
 			\Bitrix\Clouds\FileSaveTable::startFileOperation(
-				$bucket->ID
-				,$subDir
-				,$newName
-				,$arFile['external_id']
+				$bucket->ID,
+				$subDir,
+				$newName,
+				$arFile['external_id']
 			);
 
 			$targetPath = $bucket->GetFileSRC('/');
@@ -1661,10 +2006,10 @@ class CCloudStorage
 			{
 				$bucket->IncFileCounter($copySize);
 				\Bitrix\Clouds\FileSaveTable::setFileSize(
-					$bucket->ID
-					,$subDir
-					,$newName
-					,$copySize
+					$bucket->ID,
+					$subDir,
+					$newName,
+					$copySize
 				);
 			}
 		}
@@ -1676,10 +2021,10 @@ class CCloudStorage
 				$fileSize = filesize($arFile['tmp_name']);
 				$bucket->IncFileCounter($fileSize);
 				\Bitrix\Clouds\FileSaveTable::setFileSize(
-					$bucket->ID
-					,$subDir
-					,$newName
-					,$fileSize
+					$bucket->ID,
+					$subDir,
+					$newName,
+					$fileSize
 				);
 			}
 
@@ -1704,9 +2049,9 @@ class CCloudStorage
 	public static function OnAfterFileSave($arFile)
 	{
 		\Bitrix\Clouds\FileSaveTable::endFileOperation(
-			$arFile['HANDLER_ID']
-			,$arFile['SUBDIR']
-			,$arFile['FILE_NAME']
+			$arFile['HANDLER_ID'],
+			$arFile['SUBDIR'],
+			$arFile['FILE_NAME']
 		);
 	}
 
@@ -1733,6 +2078,7 @@ class CCloudStorage
 
 	public static function CleanUp()
 	{
+		/** @var CCloudStorageBucket[] $buckets */
 		$buckets = [];
 		$date = new \Bitrix\Main\Type\DateTime();
 		$date->add('-1D');
@@ -1756,7 +2102,7 @@ class CCloudStorage
 			}
 			else
 			{
-				$bucketId = $saveFile->getBucketId();
+				$bucketId = (int)$saveFile->getBucketId();
 				if (!isset($buckets[$bucketId]))
 				{
 					$buckets[$bucketId] = new \CCloudStorageBucket($bucketId);
@@ -1768,7 +2114,7 @@ class CCloudStorage
 					$filePath = '/' . $saveFile->getSubdir() . '/' . $saveFile->getFileName();
 					if ($bucket->DeleteFile($filePath))
 					{
-						$fileSize = $saveFile->getFileSize();
+						$fileSize = (int)$saveFile->getFileSize();
 						if ($fileSize >= 0)
 						{
 							$bucket->DecFileCounter($fileSize);
@@ -2027,7 +2373,7 @@ class CCloudStorage
 	}
 
 	/**
-	 * @param array [string]string $arFile
+	 * @param array $arFile
 	 * @return void
 	 */
 	public static function FixFileContentType(&$arFile)

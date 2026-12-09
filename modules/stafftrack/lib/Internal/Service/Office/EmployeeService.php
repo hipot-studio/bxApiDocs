@@ -70,13 +70,47 @@ class EmployeeService
 		}
 
 		$page = $this->officeEmployeeRepository->getUserIdsPage($officeId, $afterUserId, self::PAGE_SIZE, $query);
-		$presence = $this->presenceService->getStatuses($officeId, $page['userIds']);
 
 		return [
-			'employees' => $this->buildEmployees($page['userIds'], $presence),
+			'employees' => $this->buildPage($officeId, $page['userIds']),
 			'nextAfterUserId' => $page['nextAfterUserId'],
 			'hasMore' => $page['hasMore'],
 		];
+	}
+
+	/**
+	 * @param int[] $userIds
+	 */
+	public function buildPage(int $officeId, array $userIds): Item\Collection\OfficeEmployeeCollection
+	{
+		$presence = $this->presenceService->getStatuses($officeId, $userIds);
+
+		return $this->buildEmployees($userIds, $presence);
+	}
+
+	/**
+	 * @return array{
+	 *     employees: Item\Collection\UnassignedEmployeeCollection,
+	 *     nextAfterUserId: int,
+	 *     hasMore: bool,
+	 * }
+	 */
+	public function getUnassignedPage(int $afterUserId = 0): array
+	{
+		$page = $this->officeEmployeeRepository->getUnassignedUserIdsPage($afterUserId, self::PAGE_SIZE);
+
+		return [
+			'employees' => $this->buildUnassignedEmployees($page['userIds']),
+			'nextAfterUserId' => $page['nextAfterUserId'],
+			'hasMore' => $page['hasMore'],
+		];
+	}
+
+	public function hasUnassigned(): bool
+	{
+		return UnassignedEmployeesCache::remember(
+			fn (): bool => $this->officeEmployeeRepository->hasUnassignedUsers(),
+		);
 	}
 
 	public function countByOfficeId(int $officeId): int
@@ -110,9 +144,50 @@ class EmployeeService
 	 */
 	private function buildEmployees(array $userIds, array $presence): Item\Collection\OfficeEmployeeCollection
 	{
+		$employees = [];
+		foreach ($this->loadUsersInOrder($userIds) as $user)
+		{
+			$employees[] = new Item\OfficeEmployee(
+				id: $user->id,
+				name: $user->name,
+				avatar: $user->avatar,
+				workPosition: $user->workPosition,
+				// A person the answer above left out is the same silence as a person with no row at all
+				presence: $presence[$user->id] ?? OfficePresence::UNKNOWN,
+			);
+		}
+
+		return new Item\Collection\OfficeEmployeeCollection($employees);
+	}
+
+	/**
+	 * @param int[] $userIds
+	 */
+	private function buildUnassignedEmployees(array $userIds): Item\Collection\UnassignedEmployeeCollection
+	{
+		$employees = [];
+		foreach ($this->loadUsersInOrder($userIds) as $user)
+		{
+			$employees[] = new Item\UnassignedEmployee(
+				id: $user->id,
+				name: $user->name,
+				avatar: $user->avatar,
+				workPosition: $user->workPosition,
+			);
+		}
+
+		return new Item\Collection\UnassignedEmployeeCollection($employees);
+	}
+
+	/**
+	 * @param int[] $userIds
+	 * @return Item\User[]
+	 */
+	private function loadUsersInOrder(array $userIds): array
+	{
 		if ($userIds === [])
 		{
-			return new Item\Collection\OfficeEmployeeCollection([]);
+			return [];
 		}
 
 		$usersById = [];
@@ -121,26 +196,16 @@ class EmployeeService
 			$usersById[$user->id] = $user;
 		}
 
-		$employees = [];
+		$users = [];
 		foreach ($userIds as $userId)
 		{
-			$user = $usersById[$userId] ?? null;
-			if ($user === null)
+			if (isset($usersById[$userId]))
 			{
-				continue;
+				$users[] = $usersById[$userId];
 			}
-
-			$employees[] = new Item\OfficeEmployee(
-				id: $user->id,
-				name: $user->name,
-				avatar: $user->avatar,
-				workPosition: $user->workPosition,
-				// A person the answer above left out is the same silence as a person with no row at all
-				presence: $presence[$userId] ?? OfficePresence::UNKNOWN,
-			);
 		}
 
-		return new Item\Collection\OfficeEmployeeCollection($employees);
+		return $users;
 	}
 
 	private function isSearchable(string $query): bool

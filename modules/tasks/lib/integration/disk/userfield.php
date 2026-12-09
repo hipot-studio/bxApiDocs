@@ -46,7 +46,7 @@ class UserField extends \Bitrix\Tasks\Integration\Disk
 				),
 				'EDIT_FORM_LABEL' => array(
 					'en' => 'Load files',
-					'ru' => 'Load files',
+					'ru' => 'Загрузить файлы',
 					'de' => 'Load files'
 				),
 			)

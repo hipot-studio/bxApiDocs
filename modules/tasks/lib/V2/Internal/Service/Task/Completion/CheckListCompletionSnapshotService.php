@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Internal\Service\Task\Completion;
 
+use Bitrix\Main\ORM\Fields\Relations\Reference;
+use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
+use Bitrix\Tasks\Internals\Task\CheckListTable;
+use Bitrix\Tasks\Internals\Task\CheckListTreeTable;
 
 /**
  * Server-side counterpart of buildCompletionSnapshot() from
@@ -31,6 +35,36 @@ class CheckListCompletionSnapshotService
 	public function getFullItemsByTaskId(int $taskId): array
 	{
 		return TaskCheckListFacade::getByEntityId($taskId);
+	}
+
+	public function getItemsByTaskIds(array $taskIds): array
+	{
+		if ($taskIds === [])
+		{
+			return [];
+		}
+
+		$items = CheckListTable::query()
+			->setSelect([
+				'ID',
+				'TASK_ID',
+				'PARENT_ID' => 'PARENT.PARENT_ID',
+				'TITLE',
+				'IS_COMPLETE',
+				'SORT_INDEX',
+			])
+			->registerRuntimeField(new Reference(
+				'PARENT',
+				CheckListTreeTable::class,
+				Join::on('this.ID', 'ref.CHILD_ID')->where('ref.LEVEL', 1),
+				['join_type' => 'LEFT'],
+			))
+			->whereIn('TASK_ID', $taskIds)
+			->setOrder(['SORT_INDEX' => 'ASC', 'ID' => 'ASC'])
+			->fetchAll()
+		;
+
+		return array_column($items, null, 'ID');
 	}
 
 	public function build(array $items): ?array

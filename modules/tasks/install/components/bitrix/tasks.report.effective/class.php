@@ -111,24 +111,57 @@ class TasksReportEffectiveComponent extends TasksBaseComponent
 
 	protected static function checkPermissions(array &$arParams, array &$arResult, Collection $errors, array $auxParams = [])
 	{
-		$currentUser = User::getId();
-		$viewedUser = $arParams['USER_ID'];
+		$currentUser = (int)User::getId();
+		$viewedUser = static::getViewedUserId($arParams);
 
-		if (!$viewedUser)
+		if (
+			!User::isAuthorized()
+			|| $currentUser <= 0
+			|| $viewedUser <= 0
+		)
 		{
-			$viewedUser = $_REQUEST['ACTION'][0]['ARGUMENTS']['userId']; //TODO 18.0.0 IN NEW REST
+			$errors->add('TASKS_MODULE_ACCESS_DENIED', Loc::getMessage("TASKS_COMMON_ACCESS_DENIED"));
+
+			return $errors->checkNoFatals();
 		}
 
-		$isAccessible = $currentUser === (int)$viewedUser
+		$isAccessible = $currentUser === $viewedUser
 			|| User::isSuper($currentUser)
-			|| User::isBossRecursively($currentUser, $viewedUser);
+			|| User::isBossRecursively($currentUser, $viewedUser)
+		;
 
 		if (!$isAccessible)
 		{
 			$errors->add('TASKS_MODULE_ACCESS_DENIED', Loc::getMessage("TASKS_COMMON_ACCESS_DENIED"));
+
+			return $errors->checkNoFatals();
 		}
 
+		$arParams['USER_ID'] = $viewedUser;
+
 		return $errors->checkNoFatals();
+	}
+
+	private static function getViewedUserId(array $arParams): int
+	{
+		if (array_key_exists('USER_ID', $arParams) && (int)$arParams['USER_ID'] > 0)
+		{
+			return (int)$arParams['USER_ID'];
+		}
+
+		$action = $_REQUEST['ACTION'] ?? null;
+		if (!is_array($action) || !isset($action[0]) || !is_array($action[0]))
+		{
+			return 0;
+		}
+
+		$arguments = $action[0]['ARGUMENTS'] ?? null;
+		if (!is_array($arguments) || !array_key_exists('userId', $arguments))
+		{
+			return 0;
+		}
+
+		return (int)$arguments['userId'];
 	}
 
 	protected static function checkIfToolAvailable(array &$arParams, array &$arResult, Collection $errors, array $auxParams): void

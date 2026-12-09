@@ -22,6 +22,7 @@ use Bitrix\Main\ORM\Query\Filter\Condition;
 use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Text\Emoji;
+use Bitrix\Main\Type\Collection;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Tasks\Comments\Internals\Comment;
@@ -684,6 +685,10 @@ class TaskFilterBuilder
 					}
 					break;
 
+				// the column counters of the «Сроки» view translate a STATUS condition on their own and
+				// lean on this expression giving the real status back on the values 4 and 5 while making
+				// its own values negative. A new branch able to answer 4 or 5 breaks that, so it has to be
+				// mirrored there, see \Bitrix\Tasks\Kanban\StageCounterExpression (Mantis 198415)
 				case "STATUS":
 					$field = new ExpressionField(
 						"STATUS_" . mt_rand(1000, 9999),
@@ -962,18 +967,18 @@ class TaskFilterBuilder
 						$val = [$val];
 					}
 
-					$subQuery = TaskQueryBuilder::createQuery(
-						TaskQueryBuilder::ALIAS_TASK_DEPENDS,
-						RelatedTable::getEntity()
-					);
-					$subQuery->setSelect(['*']);
-					$subQuery->whereIn('TASK_ID', $val);
-					$subQuery->where('DEPENDS_ON_ID', new SqlExpression('%s'));
+					// The link is undirected, so both of its columns are resolved into an id list by a
+					// single query here. An EXISTS per side joined by OR costs the list query its
+					// semi-join: both sub-selects become dependent and run for every candidate row.
+					$relatedTaskIds = $this->resolveRelatedTaskIds($val);
+					if (empty($relatedTaskIds))
+					{
+						// whereIn() drops an empty list without a trace, leaving the list unfiltered
+						$conditionTree->where('ID', 0);
+						break;
+					}
 
-					$subFilter = Query::filter();
-					$subFilter->whereExpr("EXISTS({$subQuery->getQuery()})", ['ID']);
-
-					$conditionTree->where($subFilter);
+					$conditionTree->whereIn('ID', $relatedTaskIds);
 					break;
 
 				case 'DEPENDS_ON_TEMPLATE':
@@ -1897,6 +1902,10 @@ class TaskFilterBuilder
 					}
 					break;
 
+				// the column counters of the «Сроки» view repeat this branch for the DEADLINE condition of
+				// a stage: the emptiness taken for "no date" and the conversion of a string value below.
+				// A change here has to be mirrored in \Bitrix\Tasks\Kanban\StageCounterExpression, or the
+				// numbers above the columns start disagreeing with their contents (Mantis 198415)
 				case self::CAST_DATE:
 				case self::CAST_DATE_STRING:
 					if (empty($value))
@@ -3453,6 +3462,56 @@ class TaskFilterBuilder
 		$subQuery->having('CNT', $tagsCount);
 
 		return $subQuery->getQuery();
+	}
+
+	/**
+	 * Tasks on the other end of a related task link, taken from both of its columns at once.
+	 *
+	 * @return list<int>
+	 */
+	private function resolveRelatedTaskIds(array $taskIds): array
+	{
+		$requested = array_fill_keys(array_map('intval', $taskIds), true);
+		$requestedIds = array_keys($requested);
+
+		$rows = RelatedTable::query()
+			->setSelect(['TASK_ID', 'DEPENDS_ON_ID'])
+			->where(
+				Query::filter()
+					->logic(ConditionTree::LOGIC_OR)
+					->whereIn('TASK_ID', $requestedIds)
+					->whereIn('DEPENDS_ON_ID', $requestedIds)
+			)
+			->fetchAll()
+		;
+
+		$relatedTaskIds = [];
+		foreach ($rows as $row)
+		{
+			$taskId = (int)$row['TASK_ID'];
+			$dependsOnId = (int)$row['DEPENDS_ON_ID'];
+
+			// A loop row would report the task as related to itself
+			if ($taskId === $dependsOnId)
+			{
+				continue;
+			}
+
+			if (isset($requested[$taskId]))
+			{
+				$relatedTaskIds[$dependsOnId] = $dependsOnId;
+			}
+
+			if (isset($requested[$dependsOnId]))
+			{
+				$relatedTaskIds[$taskId] = $taskId;
+			}
+		}
+
+		$relatedTaskIds = array_values($relatedTaskIds);
+		Collection::normalizeArrayValuesByInt($relatedTaskIds, false);
+
+		return $relatedTaskIds;
 	}
 
 	/**

@@ -9,6 +9,8 @@ use Bitrix\Main,
 	Bitrix\SalesCenter\Integration\RestManager,
 	Bitrix\SalesCenter\Integration\Bitrix24Manager,
 	Bitrix\Main\Engine\Contract\Controllerable;
+use Bitrix\Main\Config\Feature;
+use Bitrix\Sale\PaySystem\SberB2b;
 
 Loc::loadMessages(__FILE__);
 
@@ -102,7 +104,7 @@ class SalesCenterPaySystemPanel extends CBitrixComponent implements Controllerab
 	 */
 	public function prepareResult(): array
 	{
-		$this->paySystemList = SaleManager::getSaleshubPaySystemItems();
+		$this->paySystemList = $this->filterDisabledPaySystems(SaleManager::getSaleshubPaySystemItems());
 		$this->paySystemColor = $this->getPaySystemColor();
 
 		$this->arResult['mode'] = $this->mode;
@@ -187,6 +189,16 @@ class SalesCenterPaySystemPanel extends CBitrixComponent implements Controllerab
 		return $this->arResult;
 	}
 
+	private function filterDisabledPaySystems(array $paySystemList): array
+	{
+		if (!Feature::isEnabled(SberB2b\FeatureFlag::class))
+		{
+			unset($paySystemList[SberB2b\Connection::ACTION_FILE]);
+		}
+
+		return $paySystemList;
+	}
+
 	/**
 	 * @param $error
 	 */
@@ -214,6 +226,14 @@ class SalesCenterPaySystemPanel extends CBitrixComponent implements Controllerab
 					'=ACTION_FILE' => $handler,
 					'=PS_MODE' => $psMode,
 				];
+				// a pay system saved without a mode belongs to the mode with an empty code
+				if (in_array('', $psMode, true))
+				{
+					$subFilter[] = [
+						'=ACTION_FILE' => $handler,
+						'=PS_MODE' => null,
+					];
+				}
 			}
 			else
 			{
@@ -297,6 +317,7 @@ class SalesCenterPaySystemPanel extends CBitrixComponent implements Controllerab
 			],
 			'platon' => '#EC6125',
 			'tbankbusiness' => '#FFDD2D',
+			'sberb2b' => '#21A038',
 		];
 	}
 
@@ -457,8 +478,10 @@ class SalesCenterPaySystemPanel extends CBitrixComponent implements Controllerab
 		foreach ($paySystemIterator as $paySystem)
 		{
 			$paySystemHandler = $paySystem['ACTION_FILE'];
-			$psMode = $paySystem['PS_MODE'];
+			$psMode = (string)$paySystem['PS_MODE'];
 			$isActive = $paySystem['ACTIVE'] === 'Y';
+			// the handler, not the pay system, defines the shape: an empty mode code is a mode too
+			$isModeHandler = !empty($userHandlerList[$paySystemHandler]['psMode']);
 
 			$queryParams = [
 				'lang' => LANGUAGE_ID,
@@ -467,7 +490,7 @@ class SalesCenterPaySystemPanel extends CBitrixComponent implements Controllerab
 				'ACTION_FILE' => $paySystem['ACTION_FILE'],
 			];
 
-			if ($psMode)
+			if ($isModeHandler)
 			{
 				$queryParams['PS_MODE'] = $psMode;
 

@@ -53,11 +53,11 @@ class Timeline extends EO_Timeline
 
 		if($this->getAction() === static::ACTION_COMMENT)
 		{
-			$parser = Comment::getCommentParser($isWithFiles ? $this->getId() : 0);
-			$fields['htmlDescription'] = $parser->getHtml($fields['description']);
-			$fields['textDescription'] = $parser->getText($fields['description']);
 			$uiComment = Comment::getUiComment();
 			$files = $uiComment->getFileUserFields($this->getId());
+			$parser = new \Bitrix\UI\Timeline\CommentParser($isWithFiles ? $files : []);
+			$fields['htmlDescription'] = $parser->getHtml($fields['description']);
+			$fields['textDescription'] = $parser->getText($fields['description']);
 			if(isset($files[Comment::USER_FIELD_FILES]['VALUE']))
 			{
 				$fields['data']['files'] = $files[Comment::USER_FIELD_FILES]['VALUE'];

@@ -2,7 +2,9 @@
 
 namespace Bitrix\Bizproc\Result;
 
+use Bitrix\Bizproc\Public\Service\File\ShowFileAccessService;
 use Bitrix\Disk\AttachedObject;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\MimeType;
@@ -128,28 +130,29 @@ class MobileResultHandler implements DeviceResultHandler
 		return function ($matches) use (&$files)
 		{
 			parse_str(htmlspecialcharsback($matches[1]), $query);
-			$fileId = $query['i'] ?? null;
-			if (isset($fileId))
+			$isAuthorized = (int)(CurrentUser::get()?->getId() ?? 0) > 0;
+			$verdict = (new ShowFileAccessService())->resolve($query, $isAuthorized);
+			if (!$verdict->isAllowed())
 			{
-				$fileId = (int)$fileId;
-				$file = \CFile::GetFileArray($fileId);
-				if (!$file)
-				{
-					return $matches[0];
-				}
-				$uri = 'fid://' . $fileId;
-				$fileName = $file['ORIGINAL_NAME'] ?: $file['FILE_NAME'];
-				$files[$uri] = [
-					'id' => (int)$file['ID'],
-					'name' => $fileName,
-					'url' => $file['SRC'],
-					'type' => MimeType::getByFilename($fileName),
-				];
-
-				return '[url=' . $uri . ']';
+				return $matches[0];
 			}
 
-			return $matches[0];
+			$file = is_array($verdict->file) ? $verdict->file : \CFile::GetFileArray($verdict->file);
+			if (empty($file))
+			{
+				return $matches[0];
+			}
+
+			$uri = 'fid://' . (int)$file['ID'];
+			$fileName = $file['ORIGINAL_NAME'] ?: $file['FILE_NAME'];
+			$files[$uri] = [
+				'id' => (int)$file['ID'],
+				'name' => $fileName,
+				'url' => $file['SRC'],
+				'type' => MimeType::getByFilename($fileName),
+			];
+
+			return '[url=' . $uri . ']';
 		};
 	}
 

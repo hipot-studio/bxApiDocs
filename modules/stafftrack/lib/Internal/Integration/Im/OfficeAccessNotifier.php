@@ -8,7 +8,7 @@ use Bitrix\StaffTrack\Provider\UserProvider;
 
 /**
  * Notifications of a request to see the staff of an office: a confirmation with two buttons to every
- * decider and a plain notification of the outcome to the requester.
+ * decider and a plain notification of the outcome to the requester, or of a closed grant to its holder.
  *
  * The tag of a confirmation is unique per recipient, since the messenger removes every confirmation that
  * already carries the tag of a new one; the deciders of one revision of a request share the sub tag, and
@@ -27,6 +27,8 @@ class OfficeAccessNotifier
 	public const RESULT_REJECTED = 'rejected';
 	public const RESULT_OFFICE_DELETED = 'office_deleted';
 	public const RESULT_ASSIGNED = 'assigned';
+	public const RESULT_REVOKED = 'revoked';
+	public const RESULT_OPENED_TO_ALL = 'opened_to_all';
 
 	public const BUTTON_APPROVE = 'Y';
 	public const BUTTON_REJECT = 'N';
@@ -39,6 +41,8 @@ class OfficeAccessNotifier
 		self::RESULT_REJECTED => 'STAFFTRACK_INTEGRATION_IM_OFFICE_ACCESS_REJECTED',
 		self::RESULT_OFFICE_DELETED => 'STAFFTRACK_INTEGRATION_IM_OFFICE_ACCESS_OFFICE_DELETED',
 		self::RESULT_ASSIGNED => 'STAFFTRACK_INTEGRATION_IM_OFFICE_ACCESS_ASSIGNED',
+		self::RESULT_REVOKED => 'STAFFTRACK_INTEGRATION_IM_OFFICE_ACCESS_REVOKED',
+		self::RESULT_OPENED_TO_ALL => 'STAFFTRACK_INTEGRATION_IM_OFFICE_ACCESS_OPENED_TO_ALL',
 	];
 
 	/**
@@ -168,7 +172,8 @@ class OfficeAccessNotifier
 	}
 
 	/**
-	 * Tells the requester the outcome of their request.
+	 * Tells the requester the outcome of their request: a decision, an annulment or the office opened to
+	 * everyone; and tells a person whose grant was closed.
 	 *
 	 * @param string $result one of the RESULT_* constants
 	 * @param int $requesterId

@@ -12,7 +12,7 @@ use Bitrix\Rest\Public\Provider\Dto\Embedding\EmbeddingOpenDto;
 use Bitrix\Rest\Public\Provider\EmbeddingOwnerProviderInterface;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
 use Bitrix\Vibecodeconnector\Internal\Exception\CatalogItemNotFoundException;
-use Bitrix\Vibecodeconnector\Internal\Integration\Bitrix24\VibePlusPolicy;
+use Bitrix\Vibecodeconnector\Internal\Integration\Bitrix24\VibecodeAvailabilityPolicy;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\AccessCodes;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemFilter;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemPager;
@@ -32,7 +32,7 @@ final class CatalogItemEmbeddingOwnerProvider implements EmbeddingOwnerProviderI
 		private readonly CatalogItemRepository $itemRepository = new CatalogItemRepository(),
 		private readonly AccessCodes $accessCodes = new AccessCodes(),
 		private readonly OpenAppSettings $openAppSettings = new OpenAppSettings(),
-		private readonly VibePlusPolicy $vibePlusPolicy = new VibePlusPolicy(),
+		private readonly VibecodeAvailabilityPolicy $vibecodeAvailabilityPolicy = new VibecodeAvailabilityPolicy(),
 		private readonly EmbeddingAccessCodes $embeddingAccessCodes = new EmbeddingAccessCodes(),
 		private readonly CatalogItemOpenability $openability = new CatalogItemOpenability(),
 		private ?LoggerInterface $logger = null,
@@ -90,7 +90,7 @@ final class CatalogItemEmbeddingOwnerProvider implements EmbeddingOwnerProviderI
 	private function isOpenAvailable(): bool
 	{
 		return $this->openAppSettings->isOpenInIframeEnabled()
-			&& $this->vibePlusPolicy->getAvailability() !== false;
+			&& $this->vibecodeAvailabilityPolicy->getAvailability() !== false;
 	}
 
 	/**

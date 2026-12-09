@@ -7,6 +7,7 @@ namespace Bitrix\Socialnetwork\Collab\Control\Handler\Update;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
+use Bitrix\Socialnetwork\Collab\Analytics\CollabAnalytics;
 use Bitrix\Socialnetwork\Collab\Control\Command\CollabUpdateCommand;
 use Bitrix\Socialnetwork\Collab\Control\Handler\Trait\SplitAccessCodesTrait;
 use Bitrix\Socialnetwork\Collab\Integration\IM\ActionMessageBuffer;
@@ -25,6 +26,7 @@ use Bitrix\Socialnetwork\Item\Workgroup;
 use Bitrix\Socialnetwork\UserToGroupTable;
 use Bitrix\Socialnetwork\V2\Internal\DI\Container;
 use Bitrix\Socialnetwork\V2\Internal\Service\Project\MemberService;
+use Bitrix\Socialnetwork\V2\Internal\Service\ProjectAnalytics;
 
 class UpdateMemberHandler implements UpdateHandlerInterface
 {
@@ -33,6 +35,12 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 	use AddMemberLogTrait;
 	use DeleteMemberLogTrait;
 	use SplitAccessCodesTrait;
+
+	public function __construct(
+		private ?ProjectAnalytics $projectAnalytics = null,
+	)
+	{
+	}
 
 	public function update(UpdateCommand $command, Workgroup $entityBefore, Workgroup $entityAfter): HandlerResult
 	{
@@ -51,7 +59,7 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 			return $handlerResult->merge($accessResult);
 		}
 
-		$addResult = $this->addMembersByCommand($command);
+		$addResult = $this->addMembersByCommand($command, $entityAfter);
 		$deleteResult = $this->deleteMembersByCommand($command, $entityAfter);
 
 		return $handlerResult->merge($addResult)->merge($deleteResult);
@@ -73,7 +81,7 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 		;
 	}
 
-	protected function addMembersByCommand(CollabUpdateCommand $command): HandlerResult
+	protected function addMembersByCommand(CollabUpdateCommand $command, Workgroup $entityAfter): HandlerResult
 	{
 		$handlerResult = new HandlerResult();
 
@@ -89,7 +97,8 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 		{
 			$linkResult = Container::getInstance()
 				->getStructureRelationService()
-				->linkNodes($structureCodes, $command->getId(), $command->getInitiatorId());
+				->linkNodes($structureCodes, $command->getId(), $command->getInitiatorId())
+			;
 
 			if (!$linkResult->isSuccess())
 			{
@@ -123,7 +132,7 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 			;
 		}
 
-		$handlerResult = $this->addMembers(
+		$handlerResult = $this->addMemberRelations(
 				$command->getId(),
 				$command->getInitiatorId(),
 				UserToGroupTable::ROLE_USER,
@@ -136,6 +145,34 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 			return $handlerResult;
 		}
 
+		$this->trackStructureMemberChange($command, $entityAfter, true, $membersToAdd);
+
+		return $handlerResult->merge(
+			$this->processAddedMembers($command, $addMembersByCommand, $membersToAdd),
+		);
+	}
+
+	protected function addMemberRelations(
+		int $groupId,
+		int $initiatorId,
+		string $role,
+		?string $initiatedByType,
+		int ...$members,
+	): HandlerResult
+	{
+		return $this->addMembers($groupId, $initiatorId, $role, $initiatedByType, ...$members);
+	}
+
+	/**
+	 * @param int[] $addMembersByCommand
+	 * @param int[] $membersToAdd
+	 */
+	protected function processAddedMembers(
+		CollabUpdateCommand $command,
+		array $addMembersByCommand,
+		array $membersToAdd,
+	): HandlerResult
+	{
 		if (Option::get('socialnetwork', 'temp_anyway_add_chat_member', 'N') === 'Y')
 		{
 			[$employeeIds, $guestIds, $botIds] = EmployeeProvider::getInstance()->splitIntoEmployeesGuestsAndBots($addMembersByCommand);
@@ -181,10 +218,10 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 			$membersToAdd,
 			$command->getId(),
 			$command->getInitiatorId(),
-			UserToGroupTable::ROLE_USER
+			UserToGroupTable::ROLE_USER,
 		);
 
-		return $handlerResult->merge($writeToLogResult);
+		return $writeToLogResult;
 	}
 
 	protected function deleteMembersByCommand(CollabUpdateCommand $command, Workgroup $entityAfter): HandlerResult
@@ -203,7 +240,8 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 		{
 			$unlinkResult = Container::getInstance()
 				->getStructureRelationService()
-				->unlinkNodes($structureCodes, $command->getId(), $command->getInitiatorId());
+				->unlinkNodes($structureCodes, $command->getId(), $command->getInitiatorId())
+			;
 
 			if (!$unlinkResult->isSuccess())
 			{
@@ -224,18 +262,64 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 		// node message the humanresources EventHandler buffers, so they are excluded from the per-user
 		// exclusion message below. Covers both removal paths that reach this handler:
 		// chat-member sync (OnAfterUsersDeleteEvent) and the COLLAB-relation unlink (StructureSyncService).
-		$structureInitiatedIds = Container::getInstance()
-			->getProjectMemberRepository()
-			->getStructureInitiatedMemberIds($command->getId(), $delete)
-		;
+		$structureInitiatedIds = $this->getStructureInitiatedMemberIds($command->getId(), $delete);
 
-		$handlerResult = $this->deleteMembers($command->getId(), ...$delete);
+		$projectMemberIdsToDelete = [];
+		if ($this->isStructureCommandForProject($command, $entityAfter))
+		{
+			$projectMemberIdsToDelete = $this->filterMemberIds($command->getId(), $delete);
+		}
+
+		$handlerResult = $this->deleteMemberRelations($command->getId(), ...$delete);
 
 		if (!$handlerResult->isSuccess())
 		{
 			return $handlerResult;
 		}
 
+		$this->trackStructureMemberChange($command, $entityAfter, false, $projectMemberIdsToDelete);
+
+		return $handlerResult->merge(
+			$this->processDeletedMembers($command, $entityAfter, $delete, $structureCodes, $structureInitiatedIds),
+		);
+	}
+
+	/** @param int[] $memberIds */
+	protected function getStructureInitiatedMemberIds(int $groupId, array $memberIds): array
+	{
+		return Container::getInstance()
+			->getProjectMemberRepository()
+			->getStructureInitiatedMemberIds($groupId, $memberIds)
+		;
+	}
+
+	/** @param int[] $memberIds */
+	protected function filterMemberIds(int $groupId, array $memberIds): array
+	{
+		return Container::getInstance()
+			->getProjectMemberRepository()
+			->filterMemberIds($groupId, $memberIds)
+		;
+	}
+
+	protected function deleteMemberRelations(int $groupId, int ...$members): HandlerResult
+	{
+		return $this->deleteMembers($groupId, ...$members);
+	}
+
+	/**
+	 * @param int[] $delete
+	 * @param string[] $structureCodes
+	 * @param int[] $structureInitiatedIds
+	 */
+	protected function processDeletedMembers(
+		CollabUpdateCommand $command,
+		Workgroup $entityAfter,
+		array $delete,
+		array $structureCodes,
+		array $structureInitiatedIds,
+	): HandlerResult
+	{
 		if (in_array($command->getInitiatorId(), $delete, true))
 		{
 			ActionMessageFactory::getInstance()
@@ -257,8 +341,7 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 				$buffer = ActionMessageBuffer::getInstance();
 				$parameters = $buffer->areMemberMessagesSuppressed($command->getId())
 					? [ActionMessageBuffer::WITHOUT_MESSAGE_PARAMETER => true]
-					: []
-				;
+					: [];
 				$buffer->put(
 					ActionType::ExcludeStructureNode,
 					$command->getId(),
@@ -278,6 +361,36 @@ class UpdateMemberHandler implements UpdateHandlerInterface
 
 		$writeToLogResult = $this->writeDeleteMemberLog($delete, $entityAfter, $command->getInitiatorId());
 
-		return $handlerResult->merge($writeToLogResult);
+		return $writeToLogResult;
+	}
+
+	/** @param int[] $memberIds */
+	private function trackStructureMemberChange(
+		CollabUpdateCommand $command,
+		Workgroup $project,
+		bool $added,
+		array $memberIds,
+	): void
+	{
+		if (empty($memberIds) || !$this->isStructureCommandForProject($command, $project))
+		{
+			return;
+		}
+
+		$this->projectAnalytics ??= new ProjectAnalytics(new CollabAnalytics());
+
+		if ($added)
+		{
+			$this->projectAnalytics->trackAddProjectUser($command->getId(), $command->getInitiatorId());
+
+			return;
+		}
+
+		$this->projectAnalytics->trackDeleteProjectUser($command->getId(), $command->getInitiatorId());
+	}
+
+	private function isStructureCommandForProject(CollabUpdateCommand $command, Workgroup $entity): bool
+	{
+		return $entity->isProject() && $command->getInitiatedByType() === UserToGroupTable::INITIATED_BY_STRUCTURE;
 	}
 }

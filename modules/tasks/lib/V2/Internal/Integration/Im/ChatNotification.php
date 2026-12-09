@@ -11,9 +11,13 @@ use Bitrix\Tasks\V2\Internal\Integration\Im\Action\AbstractNotify;
 use Bitrix\Tasks\V2\Internal\Integration\Im\Action\ChatActionLinkService;
 use Bitrix\Tasks\V2\Internal\Integration\Socialnetwork\Service\FeatureService;
 use Bitrix\Tasks\V2\Internal\Result\Result;
+use Bitrix\Tasks\V2\Internal\Service\Link\LinkService;
+use RuntimeException;
 
 class ChatNotification implements ChatNotificationInterface, MessageSenderInterface
 {
+	private bool $failOnSendError = false;
+
 	/**
 	 * Generic notification method.
 	 * @param NotificationType $type
@@ -189,6 +193,23 @@ class ChatNotification implements ChatNotificationInterface, MessageSenderInterf
 				triggeredBy: $args['triggeredBy'] ?? null,
 				checklistName: $args['checklistName'] ?? ''
 			),
+			NotificationType::CheckListItemTaskCreated => new Action\NotifyTaskCreatedFromCheckListItem(
+				task: $task,
+				sender: $this,
+				triggeredBy: $args['triggeredBy'] ?? null,
+				chatActionLinkService: $this->getChatActionLinkService(),
+				linkService: $this->getLinkService(),
+				itemTitle: $args['itemName'] ?? '',
+				itemId: $args['itemId'] ?? null,
+				checkListId: $args['checkListId'] ?? null,
+				createdTaskId: $args['createdTaskId'] ?? null,
+			),
+			NotificationType::CheckListTaskLinksRemoved => new Action\NotifyCheckListTaskLinksRemoved(
+				task: $task,
+				sender: $this,
+				triggeredBy: $args['triggeredBy'] ?? null,
+				itemsCount: $args['itemCount'] ?? 1,
+			),
 			NotificationType::TaskStatusPinged => new Action\NotifyTaskStatusPinged(
 				task: $task,
 				triggeredBy: $args['triggeredBy'] ?? null,
@@ -304,9 +325,29 @@ class ChatNotification implements ChatNotificationInterface, MessageSenderInterf
 		}
 	}
 
+	public function notifyOrFail(NotificationType $type, Entity\Task $task, array $args = []): void
+	{
+		$previous = $this->failOnSendError;
+		$this->failOnSendError = true;
+		try
+		{
+			$this->notify($type, $task, $args);
+		}
+		finally
+		{
+			$this->failOnSendError = $previous;
+		}
+	}
+
 	public function sendMessage(Entity\Task $task, AbstractNotify $notification): Result
 	{
-		return Container::getInstance()->get(MessageSenderInterface::class)->sendMessage($task, $notification);
+		$result = Container::getInstance()->get(MessageSenderInterface::class)->sendMessage($task, $notification);
+		if ($this->failOnSendError && !$result->isSuccess())
+		{
+			throw new RuntimeException(implode('; ', $result->getErrorMessages()) ?: 'Chat notification could not be sent');
+		}
+
+		return $result;
 	}
 
 	private function loadMessages(): void
@@ -316,5 +357,10 @@ class ChatNotification implements ChatNotificationInterface, MessageSenderInterf
 	private function getChatActionLinkService(): ChatActionLinkService
 	{
 		return Container::getInstance()->get(ChatActionLinkService::class);
+	}
+
+	private function getLinkService(): LinkService
+	{
+		return Container::getInstance()->get(LinkService::class);
 	}
 }

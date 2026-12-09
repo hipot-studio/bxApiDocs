@@ -2,6 +2,7 @@
 
 use Bitrix\Bizproc\Activity\Mixins\ChecksResolvedTargetAccessTrait;
 use Bitrix\Bizproc\Activity\Mixins\TargetDocumentResolverTrait;
+use Bitrix\Bizproc\Public\Entity\WorkflowRun\WorkflowStopCause;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 
@@ -80,12 +81,32 @@ class CBPDeleteDocumentActivity extends CBPActivity implements IBPConfigurableAc
 
 		if ($this->TerminateCurrentWorkflow === 'Y')
 		{
-			$this->workflow->Terminate();
+			$this->workflow->Terminate(null, '', $this->getStopCause($documentId));
 
 			throw new Exception('TerminateActivity');
 		}
 
 		return CBPActivityExecutionStatus::Closed;
+	}
+
+	/**
+	 * The deletion of the document of the run is what stops it. The document of the run is read off the root:
+	 * the own document id of the node is the resolved target here.
+	 */
+	private function getStopCause(array $deletedDocumentId): ?WorkflowStopCause
+	{
+		$runDocumentId = $this->getRootActivity()->getDocumentId();
+		if (
+			$deletedDocumentId
+			&& is_array($runDocumentId)
+			&& $runDocumentId
+			&& CBPHelper::isEqualDocument($deletedDocumentId, $runDocumentId)
+		)
+		{
+			return WorkflowStopCause::documentDeleted();
+		}
+
+		return null;
 	}
 
 	public static function GetPropertiesDialog(

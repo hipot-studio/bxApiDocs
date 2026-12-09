@@ -9,21 +9,18 @@ use Bitrix\Catalog\Integration\Report\Quantity\ProductRowQuantityCalculator;
 use Bitrix\Catalog\Integration\Report\Quantity\QuantityNormalizer;
 use Bitrix\Catalog\ProductTable;
 use Bitrix\Catalog\StoreDocumentElementTable;
-use Bitrix\Catalog\StoreDocumentTable;
 use Bitrix\Catalog\StoreProductTable;
 use Bitrix\Main\Entity\Base;
 use Bitrix\Main\Entity\ReferenceField;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
-use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Sale\Internals\BasketTable;
 use Bitrix\Sale\Internals\ShipmentItemStoreTable;
-use Bitrix\Sale\Internals\ShipmentItemTable;
-use Bitrix\Sale\Internals\ShipmentTable;
 
 abstract class ReportProductList extends ProductList
 {
@@ -292,95 +289,44 @@ abstract class ReportProductList extends ProductList
 		$storeId = $this->storeId;
 
 		$filter = $this->getListFilter();
-		$baseStoreFilterValues = $filter['=STORE_ID'] ?? '';
+		$baseStoreFilterValues = $filter['=STORE_ID'] ?? [];
 		unset($filter['=STORE_ID']);
 		$reportInterval = $filter['REPORT_INTERVAL'] ?? [];
 		unset($filter['REPORT_INTERVAL']);
-
-		$storeDocsFilter = ['=DOCUMENT.STATUS' => 'Y'];
-		$shipmentsFilter = ['=ORDER_DELIVERY.DEDUCTED' => 'Y'];
-
-		if (!empty($reportInterval))
-		{
-			$storeDocsFilter += [
-				'<=DOCUMENT.DATE_STATUS' => new DateTime($reportInterval['TO']),
-			];
-			$shipmentsFilter += [
-				'<=ORDER_DELIVERY.DATE_DEDUCTED' => new DateTime($reportInterval['TO']),
-			];
-		}
+		$incomingFilter = $this->arParams['INCOMING_FILTER'] ?? [];
+		$requestedStoreIds = $incomingFilter['STORES'] ?? [];
+		$movementStoreIds = $this->getMovementStoreIds(
+			$storeId,
+			$baseStoreFilterValues,
+			$requestedStoreIds,
+		);
 
 		if (!$this->isAllStoresGrid())
 		{
-			$storeDocsFilter[] = [
-				'LOGIC' => 'OR',
-				'=DOCS_ELEMENT.STORE_FROM' => $storeId,
-				'=DOCS_ELEMENT.STORE_TO' => $storeId,
-			];
-
-			$shipmentsFilter['=STORE_BARCODE.STORE_ID'] = $storeId;
 			$filter[] = ['=STORE_ID' => $storeId];
 		}
 		elseif (!empty($baseStoreFilterValues))
 		{
-			$storeDocsFilter[] = $baseStoreFilterValues;
-			$shipmentsFilter['=STORE_BARCODE.STORE_ID'] = $baseStoreFilterValues;
 			$filter[] = ['=STORE_ID' => $baseStoreFilterValues];
 		}
 
-		$filter[] = [
-			'LOGIC' => 'OR',
-			$storeDocsFilter,
-			$shipmentsFilter
-		];
-
 		$storeQuery = StoreProductTable::query();
 		$storeQuery->setSelect(['ID' ,'PRODUCT_ID', 'AMOUNT', 'QUANTITY_RESERVED', 'MEASURE_ID' => 'PRODUCT.MEASURE']);
-		$storeQuery->registerRuntimeField(
-			new Reference(
-				'DOCS_ELEMENT',
-				StoreDocumentElementTable::class,
-				Join::on('this.PRODUCT_ID', 'ref.ELEMENT_ID')
-			)
-		);
-		$storeQuery->registerRuntimeField(
-			new Reference(
-				'DOCUMENT',
-				StoreDocumentTable::class,
-				Join::on('this.DOCS_ELEMENT.DOC_ID', 'ref.ID')
-			)
-		);
-		$storeQuery->registerRuntimeField(
-			new Reference(
-				'BASKET',
-				BasketTable::class,
-				Join::on('this.PRODUCT_ID', 'ref.PRODUCT_ID')
-			)
-		);
-		$storeQuery->registerRuntimeField(
-			new Reference(
-				'SHIPMENT_ITEM',
-				ShipmentItemTable::class,
-				Join::on('this.BASKET.ID', 'ref.BASKET_ID')
-			)
-		);
-		$storeQuery->registerRuntimeField(
-			new Reference(
-				'STORE_BARCODE',
-				ShipmentItemStoreTable::class,
-				Join::on('this.SHIPMENT_ITEM.ID', 'ref.ORDER_DELIVERY_BASKET_ID')
-			)
-		);
-		$storeQuery->registerRuntimeField(
-			new Reference(
-				'ORDER_DELIVERY',
-				ShipmentTable::class,
-				Join::on('this.SHIPMENT_ITEM.ORDER_DELIVERY_ID', 'ref.ID')
-			)
-		);
-
 		$storeQuery->setFilter($filter);
-		$storeQuery->setDistinct();
+		$movementFilter = Query::filter()
+			->logic('or')
+			->whereExists(
+				$this->buildStoreDocumentExistsQuery(
+					$storeQuery->getInitAlias(),
+					$this->isAllStoresGrid() ? [] : $movementStoreIds,
+					$reportInterval,
+				)
+			)
+		;
+		$movementFilter->whereExists(
+			$this->buildShipmentQuery($storeQuery->getInitAlias(), $movementStoreIds, $reportInterval),
+		);
+		$storeQuery->where($movementFilter);
 
 		if (!$this->isAllStoresGrid())
 		{
@@ -396,8 +342,6 @@ abstract class ReportProductList extends ProductList
 			{
 				$storeQuery->setOffset($offset);
 			}
-
-			$storeQuery->countTotal(true);
 
 			return $storeQuery;
 		}
@@ -451,9 +395,109 @@ abstract class ReportProductList extends ProductList
 			$allStoreQuery->setOffset($offset);
 		}
 
-		$allStoreQuery->countTotal(true);
-
 		return $allStoreQuery;
+	}
+
+	private function getMovementStoreIds(
+		int $storeId,
+		mixed $baseStoreFilterValues,
+		mixed $requestedStoreIds,
+	): array
+	{
+		if (!$this->isAllStoresGrid())
+		{
+			return [$storeId];
+		}
+
+		$allowedStoreIds = $this->normalizeStoreIds($baseStoreFilterValues);
+		$requestedStoreIds = $this->normalizeStoreIds($requestedStoreIds);
+
+		if (empty($allowedStoreIds))
+		{
+			return $requestedStoreIds;
+		}
+
+		if (empty($requestedStoreIds))
+		{
+			return $allowedStoreIds;
+		}
+
+		return array_values(array_intersect($allowedStoreIds, $requestedStoreIds));
+	}
+
+	private function normalizeStoreIds(mixed $storeIds): array
+	{
+		if (!is_array($storeIds))
+		{
+			$storeIds = [$storeIds];
+		}
+
+		return array_values(array_filter(
+			$storeIds,
+			static fn(mixed $storeFilterValue): bool => $storeFilterValue !== '' && $storeFilterValue !== null,
+		));
+	}
+
+	private function buildStoreDocumentExistsQuery(
+		string $storeProductAlias,
+		array $storeIds,
+		array $reportInterval,
+	): Query
+	{
+		$query = StoreDocumentElementTable::query();
+		$query->setSelect(['ID']);
+		$query
+			->where('ELEMENT_ID', new SqlExpression('?#.?#', $storeProductAlias, 'PRODUCT_ID'))
+			->where('DOCUMENT.STATUS', 'Y')
+		;
+
+		if (!empty($reportInterval))
+		{
+			$query->where('DOCUMENT.DATE_STATUS', '<=', new DateTime($reportInterval['TO']));
+		}
+
+		if (!empty($storeIds))
+		{
+			$query->where(
+				Query::filter()
+					->logic('or')
+					->whereIn('STORE_FROM', $storeIds)
+					->whereIn('STORE_TO', $storeIds)
+			);
+		}
+
+		return $query;
+	}
+
+	private function buildShipmentQuery(
+		string $storeProductAlias,
+		array $storeIds,
+		array $reportInterval,
+	): Query
+	{
+		$query = BasketTable::query();
+		$query->setSelect(['ID']);
+		$query->registerRuntimeField(
+			new Reference(
+				'STORE_BARCODE',
+				ShipmentItemStoreTable::class,
+				Join::on('this.SHIPMENT_ITEM.ID', 'ref.ORDER_DELIVERY_BASKET_ID'),
+			),
+		);
+		$query->where('PRODUCT_ID', new SqlExpression('?#.?#', $storeProductAlias, 'PRODUCT_ID'));
+		$query->where('SHIPMENT.DEDUCTED', 'Y');
+
+		if (!empty($reportInterval))
+		{
+			$query->where('SHIPMENT.DATE_DEDUCTED', '<=', new DateTime($reportInterval['TO']));
+		}
+
+		if (!empty($storeIds))
+		{
+			$query->whereIn('STORE_BARCODE.STORE_ID', $storeIds);
+		}
+
+		return $query;
 	}
 
 	protected function getFormattedFilter(): array
@@ -688,7 +732,7 @@ abstract class ReportProductList extends ProductList
 
 	protected function getTotalCount(): int
 	{
-		return $this->buildDataQuery()->exec()->getCount();
+		return (int)$this->buildDataQuery()->queryCountTotal();
 	}
 
 	protected function getListFilter(): array
@@ -701,18 +745,12 @@ abstract class ReportProductList extends ProductList
 		}
 		else
 		{
-			$filter =
-				AccessController::getCurrent()
-				->getEntityFilter(
-					ActionDictionary::ACTION_STORE_VIEW,
-					StoreProductTable::class
-				)
-			;
+			$filter = $this->getStoreAccessFilter();
 
 			$incomingFilter = $this->arParams['INCOMING_FILTER'] ?? [];
 			if (isset($incomingFilter['STORES']))
 			{
-				$filter['=STORE_ID'] = $incomingFilter['STORES'];
+				$filter[] = ['=STORE_ID' => $incomingFilter['STORES']];
 			}
 		}
 
@@ -746,6 +784,17 @@ abstract class ReportProductList extends ProductList
 		];
 
 		return $filter;
+	}
+
+	protected function getStoreAccessFilter(): array
+	{
+		return
+			AccessController::getCurrent()
+			->getEntityFilter(
+				ActionDictionary::ACTION_STORE_VIEW,
+				StoreProductTable::class
+			)
+		;
 	}
 
 	protected function getStoreTitle(): string

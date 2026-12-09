@@ -13,7 +13,9 @@ use Psr\Log\NullLogger;
  * Authorises a reverse-entry authoring operation (REST validate/push and Marta) through the type-aware document
  * guard and the template ACL (ALG-02). The guard holds no access logic of its own: it forwards the already-resolved
  * subject tuple unchanged and turns both answers into an {@see AuthorizationVerdict}. It never reads the subject
- * from block content and never re-resolves userId/isUserAdmin.
+ * from block content and never re-resolves userId/isUserAdmin. The admin flag comes with the input and reaches both
+ * legs as it is: the template ACL needs it on the WORKFLOW pseudo type, where the matrix knows nothing about an admin
+ * of the bizproc template admins, and the guard does not compute it anew.
  *
  * The delegate must stay canManageDocument, never AiAgentProvider::canManageLaunchedTemplate directly: the
  * requireStarted:true guarantee is wired into canManageDocument, and bypassing it would reopen the unstarted
@@ -47,7 +49,7 @@ final class OperationAuthorizationGuard
 			$documentType,
 			$templateId,
 			$isUserAdmin,
-		) && $this->documentAccessService->canEditTemplate($userId, $documentType, $templateId);
+		) && $this->documentAccessService->canEditTemplate($userId, $documentType, $templateId, $isUserAdmin);
 		if ($allowed)
 		{
 			return AuthorizationVerdict::allow();

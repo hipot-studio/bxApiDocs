@@ -9,7 +9,8 @@ use Bitrix\Bizproc\Internal\Model\TaskArchive\TaskArchiveTable;
 use Bitrix\Bizproc\Internal\Model\TaskArchive\TaskArchiveTasksTable;
 use Bitrix\Bizproc\Internal\Repository\Mapper\TaskMapper;
 use Bitrix\Bizproc\Workflow\Task\TaskTable;
-use Bitrix\Main\Application;
+use Bitrix\Bizproc\Workflow\Task\TaskUserTable;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Type\DateTime;
 
 class TaskRepository
@@ -73,12 +74,10 @@ class TaskRepository
 			return;
 		}
 
-		$connection = Application::getConnection();
 		$ids = array_map('intval', $taskIds);
-		$allIds = implode(', ', $ids);
 
-		$connection->query("DELETE FROM b_bp_task_user WHERE TASK_ID IN ($allIds)");
-		$connection->query("DELETE FROM b_bp_task WHERE ID IN ($allIds)");
+		TaskUserTable::deleteByFilterAndCount(Query::filter()->whereIn('TASK_ID', $ids));
+		TaskTable::deleteByFilterAndCount(Query::filter()->whereIn('ID', $ids));
 	}
 
 	private function getWorkflowsWithRecentTasks(array $workflowIds, DateTime $date): array

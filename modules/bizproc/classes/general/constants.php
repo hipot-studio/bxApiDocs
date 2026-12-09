@@ -193,6 +193,9 @@ class CBPTaskUserStatus
 	public const Ok = 3;
 	public const Cancel = 4;
 
+	/**
+	 * Statuses an answer can arrive under; any other value resolves to null.
+	 */
 	public static function resolveStatus($name): ?int
 	{
 		return match (mb_strtolower((string)$name))

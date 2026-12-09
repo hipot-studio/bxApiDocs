@@ -8,6 +8,7 @@ use Bitrix\StaffTrack\Dictionary\OfficeAccessRequestStatus;
 use Bitrix\StaffTrack\Internal\Integration\Im\OfficeAccessNotifier;
 use Bitrix\StaffTrack\Internal\Repository\OfficeAccessRequestRepository;
 use Bitrix\StaffTrack\Internal\Repository\OfficeRepository;
+use Bitrix\StaffTrack\Internal\Service\Office\AccessRequest\AccessRequestDecider;
 use Bitrix\StaffTrack\Internal\Service\Office\AccessRequest\RecipientResolver;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficeChangeNotifier;
 
@@ -21,10 +22,11 @@ use Bitrix\StaffTrack\Internal\Service\Office\OfficeChangeNotifier;
  * again here: a decider who has lost it decides nothing, and the request goes on to those who decide on
  * it now, or is withdrawn when it reaches none of them.
  *
- * The first decision is final: one conditional transition takes the request out of pending under the
- * revision the confirmation was sent for. Only the decider who won it drops the confirmations of the
- * others, tells the requester the outcome and pushes the office to them; each of these follows the
- * decision and none of them undoes it. A decision that lost changes nothing and tells nobody anything.
+ * The decision is taken by {@see AccessRequestDecider}, the same as on the screen of the access: the first
+ * decision is final under the revision the confirmation was sent for, and only the decision that won drops the
+ * confirmations of the others, tells the requester the outcome and pushes the office to them; each of these
+ * follows the decision and none of them undoes it. A decision that lost changes nothing and tells nobody
+ * anything.
  */
 class DecideAccessRequest
 {
@@ -33,6 +35,7 @@ class DecideAccessRequest
 	protected OfficeAccessNotifier $officeAccessNotifier;
 	protected OfficeChangeNotifier $changeNotifier;
 	protected RecipientResolver $recipientResolver;
+	protected AccessRequestDecider $accessRequestDecider;
 
 	private int $officeId = 0;
 
@@ -48,6 +51,11 @@ class DecideAccessRequest
 		$this->officeAccessNotifier = new OfficeAccessNotifier();
 		$this->changeNotifier = new OfficeChangeNotifier();
 		$this->recipientResolver = new RecipientResolver();
+		$this->accessRequestDecider = new AccessRequestDecider(
+			$this->officeAccessRequestRepository,
+			$this->officeAccessNotifier,
+			$this->changeNotifier,
+		);
 	}
 
 	/**
@@ -90,23 +98,28 @@ class DecideAccessRequest
 		}
 
 		$this->officeId = $request['officeId'];
+		$requesterId = $request['userId'];
 
-		if (!$this->recipientResolver->canDecide($request['userId'], $this->deciderId))
+		if (!$this->recipientResolver->canDecide($requesterId, $this->deciderId))
 		{
 			$this->handOver($request, $revision, (string)$office->getTitle());
 
 			return $result->setData(['decided' => false]);
 		}
 
-		$isDecided = $this->officeAccessRequestRepository->decide($requestId, $revision, $approve, $this->deciderId);
-		if (!$isDecided)
-		{
-			return $result->setData(['decided' => false]);
-		}
+		$isDecided = $this->accessRequestDecider->decide(
+			[
+				'id' => $requestId,
+				'officeId' => $this->officeId,
+				'userId' => $requesterId,
+				'revision' => $revision,
+				'officeTitle' => (string)$office->getTitle(),
+			],
+			$approve,
+			$this->deciderId,
+		);
 
-		$this->announce($request, $revision, $approve, (string)$office->getTitle());
-
-		return $result->setData(['decided' => true]);
+		return $result->setData(['decided' => $isDecided]);
 	}
 
 	/**
@@ -131,31 +144,6 @@ class DecideAccessRequest
 	protected function useMasterOnly(bool $state): void
 	{
 		Application::getInstance()->getConnectionPool()->useMasterOnly($state);
-	}
-
-	/**
-	 * @param array{id: int, officeId: int, userId: int, status: OfficeAccessRequestStatus, revision: int} $request
-	 */
-	private function announce(array $request, int $revision, bool $approve, string $officeTitle): void
-	{
-		$this->runQuietly(
-			'dropRequest',
-			fn () => $this->officeAccessNotifier->dropRequest($request['id'], $revision),
-		);
-		$this->runQuietly(
-			'sendResult',
-			fn () => $this->officeAccessNotifier->sendResult(
-				$approve ? OfficeAccessNotifier::RESULT_APPROVED : OfficeAccessNotifier::RESULT_REJECTED,
-				$request['userId'],
-				$request['officeId'],
-				$officeTitle,
-				$this->deciderId,
-			),
-		);
-		$this->runQuietly(
-			'notifyAccessChanged',
-			fn () => $this->changeNotifier->notifyAccessChanged($request['userId'], $request['officeId']),
-		);
 	}
 
 	/**

@@ -40,7 +40,7 @@ class CacheTracker
 		return self::$cacheStatBytes;
 	}
 
-	public static function add($size, $path, $baseDir, $initDir, $filename, $operation)
+	public static function add($size, $path, $baseDir, $initDir, $filename, $operation, $time = null)
 	{
 		$prev = array();
 		$found = -1;
@@ -60,6 +60,7 @@ class CacheTracker
 					"cache_size" => $size,
 					"callee_func" => $prev["class"].$prev["type"].$prev["function"],
 					"operation" => $operation,
+					"time" => $time ?? Helper::getCurrentMicrotime(),
 				);
 				self::$arCacheDebug[$found]["TRACE"][] = array(
 					"func" => $prev["class"].$prev["type"].$prev["function"],

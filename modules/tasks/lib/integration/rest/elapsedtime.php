@@ -13,7 +13,9 @@ namespace Bitrix\Tasks\Integration\Rest;
 
 use Bitrix\Main\Localization\Loc;
 
-use Bitrix\Tasks\Integration\Report\Internals\TaskTable;
+use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Tasks\Provider\Query\TaskQuery;
+use Bitrix\Tasks\Provider\Query\TaskQueryBuilder;
 use Bitrix\Tasks\Util\Assert;
 use Bitrix\Main\ORM\Query\Result as QueryResult;
 
@@ -45,6 +47,9 @@ final class ElapsedTimeTable extends \Bitrix\Tasks\Internals\Task\ElapsedTimeTab
 	 *
 	 * 	<li> USER_ID integer Current user id, mandatory.
 	 * 	<li> ROW_LIMIT integer Row limit on each rest query, optional
+	 * 	<li> CHECK_TASK_ACCESS boolean Narrow the selection down to the tasks the user may read.
+	 * 		Defaults to true; pass false only when the caller has already verified access to every
+	 * 		task it selects.
 	 *
 	 * @return QueryResult
 	 */
@@ -72,13 +77,9 @@ final class ElapsedTimeTable extends \Bitrix\Tasks\Internals\Task\ElapsedTimeTab
 			static::parseOutSimpleAggregations($parameters['select'], $runtime);
 		}
 
-		$rights = TaskTable::getRuntimeFieldMixins(array('CHECK_RIGHTS'), array('USER_ID' => $behaviour['USER_ID'], 'REF_FIELD' => 'TASK_ID'));
-		if(is_array($rights) && !empty($rights))
+		if (!isset($behaviour['CHECK_TASK_ACCESS']) || $behaviour['CHECK_TASK_ACCESS'])
 		{
-			foreach($rights as $right)
-			{
-				$parameters['runtime'][] = $right;
-			}
+			static::restrictToAccessibleTasks($parameters, (int)$behaviour['USER_ID']);
 		}
 
 		$behaviour['ROW_LIMIT'] = intval($behaviour['ROW_LIMIT']);
@@ -88,6 +89,43 @@ final class ElapsedTimeTable extends \Bitrix\Tasks\Internals\Task\ElapsedTimeTab
 		}
 
 		return parent::getList($parameters);
+	}
+
+	/**
+	 * Narrows the selection down to the tasks the user is allowed to read.
+	 *
+	 * An elapsed time entry has no read rules of its own: it is visible exactly when its task is.
+	 * The subquery comes from the same builder the task list runs on, so the SQL description of
+	 * that visibility stays in one place and is not restated here.
+	 *
+	 * @throws \Bitrix\Main\ArgumentException
+	 * @throws \Bitrix\Main\SystemException
+	 */
+	private static function restrictToAccessibleTasks(array &$parameters, int $userId): void
+	{
+		$taskQuery = (new TaskQuery($userId))
+			->setSelect(['ID'])
+			->addWhere('ZOMBIE', 'N');
+
+		// an admin reads every task, and the builder answers that with an unrestricted subquery
+		if (!$taskQuery->needAccessCheck())
+		{
+			return;
+		}
+
+		$clientFilter = is_array($parameters['filter'] ?? null) ? $parameters['filter'] : [];
+
+		$filter = [
+			'@TASK_ID' => new SqlExpression(TaskQueryBuilder::build($taskQuery)->getQuery()),
+		];
+
+		// the client filter goes in as a subfilter: on its own it may carry LOGIC => OR
+		if (!empty($clientFilter))
+		{
+			$filter[] = $clientFilter;
+		}
+
+		$parameters['filter'] = $filter;
 	}
 
 	protected static function parseOutSimpleAggregations(array $list, array &$runtime)

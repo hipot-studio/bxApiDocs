@@ -131,6 +131,13 @@ class BlogPostCacheInvalidationService
 				'POST_ID' => $postId,
 			]),
 		);
+		BXClearCache(
+			true,
+			ComponentHelper::getBlogPostCacheDir([
+				'TYPE' => 'post_general',
+				'POST_ID' => $postId,
+			]),
+		);
 	}
 
 	private static function invalidatePostCommentsCache(int $postId): void

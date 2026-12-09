@@ -19,8 +19,9 @@ final class OfficeEmployeeErrorCode
 	public const SELECTION_TOO_LARGE = 'STAFFTRACK_OFFICE_EMPLOYEE_SELECTION_TOO_LARGE';
 
 	/**
-	 * The ceiling of the removal, which takes people by identifier rather than by code of the selector:
-	 * a code of the assignment would report a limit this call does not have.
+	 * The ceiling of the calls that take people by identifier rather than by code of the selector - the
+	 * removal and the assignment of the chosen employees without an office: a code of the selector would
+	 * report a limit these calls do not have.
 	 */
 	public const TOO_MANY_USER_IDS = 'STAFFTRACK_OFFICE_EMPLOYEE_TOO_MANY_USER_IDS';
 }

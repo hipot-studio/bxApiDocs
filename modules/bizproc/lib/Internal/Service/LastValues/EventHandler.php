@@ -27,7 +27,7 @@ class EventHandler
 
 		try
 		{
-			WorkflowLastValuesTable::delete($templateId);
+			WorkflowLastValuesTable::deleteByFilter(['=TEMPLATE_ID' => $templateId]);
 		}
 		catch (\Throwable $exception)
 		{

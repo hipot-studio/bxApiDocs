@@ -9,6 +9,11 @@ class User
 {
 	/**
 	 * Returns current user ID
+	 *
+	 * The cast is what makes the promise true: an authorized user answers with a string, because
+	 * CUser::Authorize() puts no USER_ID into the session and GetID() falls through to the
+	 * compatibility branch, which casts the id of the context to a string.
+	 *
 	 * @return integer
 	 */
 	public static function getCurrentUserId()
@@ -20,7 +25,7 @@ class User
 			$userId = $USER->getId();
 			if ($userId > 0)
 			{
-				return $userId;
+				return (int)$userId;
 			}
 		}
 

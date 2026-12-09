@@ -12,8 +12,9 @@ use Bitrix\Main\Error;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Socialnetwork\UserToGroupTable;
-use Bitrix\Tasks\Scrum\Form\EpicForm;
+use Bitrix\Tasks\Integration\SocialNetwork\Group;
 use Bitrix\Tasks\Scrum\Internal\EpicTable;
+use Bitrix\Tasks\Scrum\Form\EpicForm;
 
 class EpicService implements Errorable
 {
@@ -26,6 +27,7 @@ class EpicService implements Errorable
 	const ERROR_COULD_NOT_ADD_FILES = 'TASKS_EPS_07';
 	const ERROR_COULD_NOT_GET_UF_FIELD = 'TASKS_EPS_08';
 	const ERROR_COULD_NOT_REMOVE_FILES = 'TASKS_EPS_09';
+	const ERROR_ACCESS_DENIED = 'TASKS_EPS_10';
 
 	private $userId;
 	private $errorCollection;
@@ -39,8 +41,45 @@ class EpicService implements Errorable
 		$this->errorCollection = new ErrorCollection;
 	}
 
-	public function createEpic(EpicForm $epic, PushService $pushService = null): EpicForm
+	public function canCreateEpic(int $groupId): bool
 	{
+		if ($this->userId <= 0 || $groupId <= 0)
+		{
+			return false;
+		}
+
+		if ($this->isStakeholder($groupId) !== false)
+		{
+			return false;
+		}
+
+		return Group::can($groupId, Group::ACTION_CREATE_TASKS, $this->userId);
+	}
+
+	public function canEditEpic(int $groupId): bool
+	{
+		if ($this->userId <= 0 || $groupId <= 0)
+		{
+			return false;
+		}
+
+		if ($this->isStakeholder($groupId) !== false)
+		{
+			return false;
+		}
+
+		return Group::can($groupId, Group::ACTION_EDIT_TASKS, $this->userId);
+	}
+
+	public function createEpic(EpicForm $epic, ?PushService $pushService = null): EpicForm
+	{
+		if (!$this->canCreateEpic($epic->getGroupId()))
+		{
+			$this->errorCollection->setError(new Error('Access denied', self::ERROR_ACCESS_DENIED));
+
+			return $epic;
+		}
+
 		try
 		{
 			$result = EpicTable::add($epic->getFieldsToCreate());
@@ -49,17 +88,12 @@ class EpicService implements Errorable
 			{
 				$epic->setId($result->getId());
 
-				if ($pushService)
-				{
-					$pushService->sendAddEpicEvent($epic);
-				}
+				$pushService?->sendAddEpicEvent($epic);
 			}
 			else
 			{
 				$this->setErrors($result, self::ERROR_COULD_NOT_ADD_EPIC);
 			}
-
-			return $epic;
 		}
 		catch (\Exception $exception)
 		{
@@ -118,6 +152,14 @@ class EpicService implements Errorable
 	 */
 	public function updateEpic(int $epicId, EpicForm $epic, PushService $pushService = null): bool
 	{
+		$storedEpic = $this->getEpic($epicId);
+		if ($storedEpic->getId() <= 0 || !$this->canEditEpic($storedEpic->getGroupId()))
+		{
+			$this->errorCollection->setError(new Error('Access denied', self::ERROR_ACCESS_DENIED));
+
+			return false;
+		}
+
 		try
 		{
 			$result = EpicTable::update($epicId, $epic->getFieldsToUpdate());
@@ -204,7 +246,10 @@ class EpicService implements Errorable
 				new ReferenceField(
 					'UG',
 					UserToGroupTable::getEntity(),
-					Join::on('this.GROUP_ID', 'ref.GROUP_ID')->where('ref.USER_ID', $this->userId),
+					Join::on('this.GROUP_ID', 'ref.GROUP_ID')
+						->where('ref.USER_ID', $this->userId)
+						// The relation table keeps bans and pending requests as well.
+						->whereIn('ref.ROLE', UserToGroupTable::getRolesMember()),
 					['join_type' => 'inner']
 				)
 			);
@@ -442,6 +487,27 @@ class EpicService implements Errorable
 	public function getErrorByCode($code)
 	{
 		return $this->errorCollection->getErrorByCode($code);
+	}
+
+	private function isStakeholder(int $groupId): ?bool
+	{
+		try
+		{
+			$member = UserToGroupTable::getList([
+				'select' => ['ROLE'],
+				'filter' => [
+					'=USER_ID' => $this->userId,
+					'=GROUP_ID' => $groupId,
+				],
+				'limit' => 1,
+			])->fetch();
+		}
+		catch (\Exception)
+		{
+			return null;
+		}
+
+		return is_array($member) && ($member['ROLE'] ?? null) === UserToGroupTable::ROLE_USER;
 	}
 
 	private function setErrors(Result $result, string $code): void

@@ -4,6 +4,7 @@ namespace Bitrix\BizprocMobile\Controller\Action\Workflow;
 
 use Bitrix\Bizproc;
 use Bitrix\Bizproc\Api\Data\WorkflowStateService\WorkflowStateToGet;
+use Bitrix\Bizproc\Api\Service\WorkflowCommentService;
 use Bitrix\Bizproc\Api\Service\WorkflowStateService;
 use Bitrix\BizprocMobile\UI\WorkflowUserGridView;
 use Bitrix\Main\UI\PageNavigation;
@@ -64,16 +65,23 @@ class LoadListAction extends BaseAction
 
 		$userIds = [];
 		$items = [];
+		$workflowIds = [];
 		foreach ($result->getWorkflowStatesCollection() as $workflowState)
 		{
 			$workflowView = new WorkflowUserGridView($workflowState, $currentUserId);
 			$workflowView->setModified($result->getUserModified($workflowState->getId()));
 
 			$items[] = $workflowView;
+			$workflowIds[] = $workflowState->getId();
 
 			$faces = $workflowView->getFaces();
 			$userIds[] = $faces->getUniqueUserIds();
 		}
+
+		// The badge of a row is counted while the row is serialized, so the whole page is counted before
+		// the answer leaves: a page of twenty then costs what a page of five does. The counting itself
+		// belongs to bizproc, and a row asked about by itself still answers the way it always has.
+		(new WorkflowCommentService())->primeUnreadCounters($workflowIds, (int)$currentUserId);
 
 		return [
 			'items' => $items,

@@ -48,7 +48,7 @@ class TaskModelAdapter implements EntityModelAdapterInterface
 
 		$data['GROUP_ID'] = (int)$entity->group?->getId();
 
-		$creatorId = $entity->getCreatorId();
+		$creatorId = $entity->creator?->getId();
 		if ($creatorId !== null)
 		{
 			$data['CREATED_BY'] = $creatorId;

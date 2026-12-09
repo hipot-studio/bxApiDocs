@@ -17,8 +17,7 @@ use Bitrix\UI\AccessRights\V2\Control\Value\VariablesSource;
 use Bitrix\UI\AccessRights\V2\Dto\AccessRightsBuilder\PermissionDto;
 
 /**
- * The single «workflow template» entity of the rights matrix: five permissions where CREATE and
- * CONFIGURE_RIGHTS are togglers and EDIT / PUBLISH / DELETE are multivariables over the template scope.
+ * A category of the rights matrix, sharing the existing toggler and template scope controls.
  */
 final class Template implements Entity
 {
@@ -28,26 +27,34 @@ final class Template implements Entity
 	private ?array $permissions = null;
 
 	/**
-	 * @param array<int, array<int, array{id: int, title: string}>> $variablesByPermission permission id => templates
+	 * @param array<int, array<int, array{id: int, title: string}>> $variablesByPermission
 	 * @param array<int, bool> $allSelectableByPermission permission id => configuring user may pick "all"
 	 * @param bool $withVariablesSource OPT-01, resolved by the matrix provider: this entity never reads the option
+	 * @param array<int, bool> $variablesSourceByPermission source mode overrides for individual permissions
 	 */
 	public function __construct(
 		private readonly array $variablesByPermission = [],
 		private readonly array $allSelectableByPermission = [],
 		private readonly bool $withVariablesSource = false,
+		private readonly string $entityId = AccessRightsProvider::ENTITY_ID,
+		private readonly array $variablesSourceByPermission = [],
 	)
 	{
 	}
 
 	public function getId(): string
 	{
-		return AccessRightsProvider::ENTITY_ID;
+		return $this->entityId;
 	}
 
 	public function getTitle(): string
 	{
-		return (string)Loc::getMessage('BIZPROC_ACCESS_ENTITY_TEMPLATE_TITLE');
+		return (string)Loc::getMessage(match ($this->entityId)
+		{
+			AccessRightsProvider::WORKFLOW_ENTITY_ID => 'BIZPROC_ACCESS_ENTITY_WORKFLOW_TITLE',
+			AccessRightsProvider::AI_AGENT_ENTITY_ID => 'BIZPROC_ACCESS_ENTITY_AI_AGENT_TITLE',
+			default => 'BIZPROC_ACCESS_ENTITY_TEMPLATE_TITLE',
+		});
 	}
 
 	/**
@@ -73,6 +80,11 @@ final class Template implements Entity
 		foreach (array_keys(PermissionDictionary::getList()) as $permissionId)
 		{
 			$permissionId = (int)$permissionId;
+			if (AccessRightsProvider::getEntityIdByPermissionId($permissionId) !== $this->entityId)
+			{
+				continue;
+			}
+
 			$descriptor = PermissionDictionary::getPermission((string)$permissionId);
 
 			$action = new TemplateAction(
@@ -101,7 +113,8 @@ final class Template implements Entity
 		$variables = [];
 		foreach ($this->variablesByPermission[$permissionId] ?? [] as $template)
 		{
-			$variables[] = new MultiVariable((string)$template['title'], (string)$template['id']);
+			$variable = new MultiVariable((string)$template['title'], (string)$template['id']);
+			$variables[] = $variable;
 		}
 
 		$allSelectable = $this->allSelectableByPermission[$permissionId] ?? false;
@@ -110,12 +123,13 @@ final class Template implements Entity
 			->enableSearch(true)
 		;
 
-		if ($this->withVariablesSource)
+		if ($this->variablesSourceByPermission[$permissionId] ?? $this->withVariablesSource)
 		{
 			$control
 				->variablesSource(new VariablesSource(
 					entityId: AccessTemplateProvider::ENTITY_ID,
 					dynamicSearchMatchMode: self::SEARCH_MATCH_MODE_ALL,
+					providerOptions: AccessTemplateProvider::makeProviderOptions($permissionId),
 					itemEntityId: AccessTemplateProvider::ENTITY_ID,
 				))
 				->allSelectedTitle((string)Loc::getMessage('BIZPROC_ACCESS_ENTITY_TEMPLATE_ALL_SELECTED_TITLE'))

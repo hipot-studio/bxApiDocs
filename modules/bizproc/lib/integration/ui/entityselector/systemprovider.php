@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Integration\UI\EntitySelector;
 
+use Bitrix\Bizproc\Internal\Config\WorkflowObserversFeature;
 use Bitrix\Bizproc\Internal\Service\Feature\AiAgentsFeature;
 use Bitrix\Bizproc\Workflow\Template\SystemValueCatalog;
 
@@ -91,6 +92,11 @@ class SystemProvider extends BaseProvider
 		if (ServiceLocator::getInstance()->get(AiAgentsFeature::class)?->isAvailable())
 		{
 			$systemValues[] = SystemValueCatalog::getAiAgentsSystemValue();
+		}
+
+		if (WorkflowObserversFeature::isEnabled())
+		{
+			$systemValues[] = SystemValueCatalog::getWorkflowObserversSystemValue();
 		}
 
 		$result = [];

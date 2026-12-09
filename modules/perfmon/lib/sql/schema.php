@@ -71,7 +71,7 @@ class Schema
 	 * @param Tokenizer $tokenizer Tokens container.
 	 * @param string $delimiter How to split DDL into statements.
 	 *
-	 * @return array[Tokenizer]
+	 * @return Tokenizer[]
 	 */
 	protected function splitStatements(Tokenizer $tokenizer, $delimiter = ';')
 	{
@@ -79,7 +79,7 @@ class Schema
 		$index = 0;
 		$result[$index] = [];
 
-		/** @var Token $prevToken */
+		/** @var Token|null $prevToken */
 		$prevToken = null;
 		/** @var Token $token */
 		foreach ($tokenizer->getTokens() as $token)
@@ -128,7 +128,6 @@ class Schema
 	 */
 	protected function executeStatement(Tokenizer $tokenizer)
 	{
-		/** @var Table $table */
 		$tokenizer->resetState();
 		$tokenizer->skipWhiteSpace();
 		if ($tokenizer->testUpperText('CREATE'))
@@ -305,7 +304,7 @@ class Schema
 		{
 			$tokenizer->skipWhiteSpace();
 			$tableName = $tokenizer->getCurrentToken()->text;
-			/** @var Table $table */
+			/** @var Table|null $table */
 			$table = $this->tables->search($tableName);
 			if (!$table)
 			{
@@ -384,7 +383,7 @@ class Schema
 		Index::searchTableName($tokenizer);
 		$tableName = $tokenizer->getCurrentToken()->text;
 
-		/** @var Table $table */
+		/** @var Table|null $table */
 		$table = $this->tables->search($tableName);
 		if (!$table)
 		{
@@ -412,7 +411,7 @@ class Schema
 		Trigger::searchTableName($tokenizer);
 		$tableName = $tokenizer->getCurrentToken()->text;
 
-		/** @var Table $table */
+		/** @var Table|null $table */
 		$table = $this->tables->search($tableName);
 		if (!$table)
 		{

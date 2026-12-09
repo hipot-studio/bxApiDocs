@@ -11,6 +11,7 @@ use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Icon\IconFileResolver;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Identity\KnownPairingIss;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\NewApps\NewAppsCountInvalidator;
+use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Origin\ExternalApiUrlPolicy;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Writer\EntryWriter;
 
 final class CreateCatalogItemCommandHandler
@@ -20,6 +21,7 @@ final class CreateCatalogItemCommandHandler
 		private readonly KnownPairingIss $knownPairingIss = new KnownPairingIss(),
 		private readonly IconFileResolver $iconFileResolver = new IconFileResolver(),
 		private readonly NewAppsCountInvalidator $newAppsCountInvalidator = new NewAppsCountInvalidator(),
+		private readonly ExternalApiUrlPolicy $externalApiUrlPolicy = new ExternalApiUrlPolicy(),
 	)
 	{
 	}
@@ -43,6 +45,11 @@ final class CreateCatalogItemCommandHandler
 
 		$pairingIss = $this->resolvePairingIss($command->iss);
 
+		$externalApiUrl = $this->externalApiUrlPolicy->assertAllowed(
+			$this->normalizeNullableString($command->externalApiUrl),
+			$pairingIss,
+		);
+
 		$iconFileId = $this->iconFileResolver->resolve($command->iconUrl, $pairingIss);
 
 		$item = $this->writer->create(
@@ -57,6 +64,7 @@ final class CreateCatalogItemCommandHandler
 			externalId: $this->normalizeNullableString($command->externalId),
 			pairingIss: $pairingIss,
 			iconFileId: $iconFileId,
+			externalApiUrl: $externalApiUrl,
 		);
 
 		$this->newAppsCountInvalidator->forgetAllFor($item);

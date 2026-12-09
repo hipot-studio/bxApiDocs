@@ -6,7 +6,7 @@ namespace Bitrix\Vibecodeconnector\Internal\Service\Embed;
 
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
-use Bitrix\Vibecodeconnector\Internal\Integration\Bitrix24\VibePlusPolicy;
+use Bitrix\Vibecodeconnector\Internal\Integration\Bitrix24\VibecodeAvailabilityPolicy;
 use Bitrix\Vibecodeconnector\Internal\Service\User\UserAttributesResolver;
 use Bitrix\Vibecodeconnector\Public\Service\AvailabilityService;
 
@@ -17,7 +17,7 @@ final class EmbedCreateGuard
 
 	public function __construct(
 		private readonly AvailabilityService $availabilityService = new AvailabilityService(),
-		private readonly VibePlusPolicy $vibePlusPolicy = new VibePlusPolicy(),
+		private readonly VibecodeAvailabilityPolicy $vibecodeAvailabilityPolicy = new VibecodeAvailabilityPolicy(),
 		private readonly UserAttributesResolver $userAttributes = new UserAttributesResolver(),
 	) {
 	}
@@ -34,7 +34,7 @@ final class EmbedCreateGuard
 			return $this->isAdmin($userId) ? null : self::ERROR_ACCESS_DENIED;
 		}
 
-		if ($this->vibePlusPolicy->getAvailability() === false)
+		if ($this->vibecodeAvailabilityPolicy->getAvailability() === false)
 		{
 			return self::ERROR_FEATURE_NOT_AVAILABLE;
 		}

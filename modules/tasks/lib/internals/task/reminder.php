@@ -38,6 +38,7 @@ class ReminderTable extends DataManager
 	public const TYPE_DEADLINE = 'D';
 	public const TYPE_COMMON = 'A';
 	public const TYPE_RECURRING = 'R';
+	public const TYPE_SERIES = 'S';
 
 	public const TRANSPORT_JABBER = 'J';
 	public const TRANSPORT_EMAIL = 'E';
@@ -74,7 +75,12 @@ class ReminderTable extends DataManager
 				->configureRequired(),
 
 			(new EnumField('TYPE'))
-				->configureValues([static::TYPE_DEADLINE, static::TYPE_COMMON, static::TYPE_RECURRING])
+				->configureValues([
+					static::TYPE_DEADLINE,
+					static::TYPE_COMMON,
+					static::TYPE_RECURRING,
+					static::TYPE_SERIES,
+				])
 				->configureRequired(),
 
 			(new EnumField('TRANSPORT'))

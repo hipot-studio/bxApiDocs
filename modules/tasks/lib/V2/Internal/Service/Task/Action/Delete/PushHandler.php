@@ -43,6 +43,7 @@ class PushHandler
 			'command' => PushCommand::TASK_DELETED,
 			'params' => [
 				'TASK_ID' => (int)$fullTaskData['ID'],
+				'USER_ID' => $this->config->getUserId(),
 				'FLOW_ID' => $flowId,
 				'TS' => time(),
 				'event_GUID' => $this->config->getEventGuid(),

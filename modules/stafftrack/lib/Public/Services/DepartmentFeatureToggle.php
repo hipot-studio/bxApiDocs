@@ -44,9 +44,10 @@ class DepartmentFeatureToggle
 		string $moduleId,
 		string $companyOptionKey,
 		string $deptsOptionKey,
+		bool $companyDefault = false,
 	): bool
 	{
-		$map = $this->filterEnabledForUsers([$userId], $moduleId, $companyOptionKey, $deptsOptionKey);
+		$map = $this->filterEnabledForUsers([$userId], $moduleId, $companyOptionKey, $deptsOptionKey, $companyDefault);
 
 		return $map[$userId] ?? false;
 	}
@@ -60,6 +61,7 @@ class DepartmentFeatureToggle
 		string $moduleId,
 		string $companyOptionKey,
 		string $deptsOptionKey,
+		bool $companyDefault = false,
 	): array
 	{
 		$userIds = array_values(array_unique(array_map('intval', $userIds)));
@@ -68,7 +70,7 @@ class DepartmentFeatureToggle
 			return [];
 		}
 
-		if ($this->getCompanyEnabled($moduleId, $companyOptionKey))
+		if ($this->getCompanyEnabled($moduleId, $companyOptionKey, $companyDefault))
 		{
 			return array_fill_keys($userIds, true);
 		}
@@ -129,9 +131,12 @@ class DepartmentFeatureToggle
 		$this->invalidateUserDepartmentsCache();
 	}
 
-	public function getCompanyEnabled(string $moduleId, string $companyOptionKey): bool
+	/**
+	 * Returns whether the feature is on for the whole company; an option nobody has set reads as the default given.
+	 */
+	public function getCompanyEnabled(string $moduleId, string $companyOptionKey, bool $companyDefault = false): bool
 	{
-		return Option::get($moduleId, $companyOptionKey, 'N') === 'Y';
+		return Option::get($moduleId, $companyOptionKey, $companyDefault ? 'Y' : 'N') === 'Y';
 	}
 
 	/**

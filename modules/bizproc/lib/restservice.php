@@ -3,9 +3,12 @@
 namespace Bitrix\Bizproc;
 
 use Bitrix\Bizproc\Api\Enum\ErrorMessage;
+use Bitrix\Bizproc\Automation\Engine\ExternalModifiedTemplateGuard;
+use Bitrix\Bizproc\BaseType\File;
 use Bitrix\Bizproc\Internal\Entity\WorkflowTemplate\VersionChoice;
 use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
 use Bitrix\Bizproc\Internal\Service\Pilot\StartFormParameters;
+use Bitrix\Bizproc\Public\Entity\WorkflowRun\WorkflowStopCause;
 use Bitrix\Bizproc\Public\Provider\PilotVisibilityProvider;
 use Bitrix\Bizproc\Public\Provider\TemplateAccessProvider;
 use Bitrix\Bizproc\Public\Service\Workflow\StarterService;
@@ -13,6 +16,7 @@ use Bitrix\Bizproc\Starter\Dto\ContextDto;
 use Bitrix\Bizproc\Starter\Dto\DocumentDto;
 use Bitrix\Bizproc\Starter\Enum\Face;
 use Bitrix\Bizproc\Starter\Enum\ManualStartSurface;
+use Bitrix\Bizproc\Starter\Result\StartResult;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
 use Bitrix\Main\DB\DuplicateEntryException;
 use Bitrix\Main\Loader;
@@ -40,6 +44,7 @@ class RestService extends \IRestService
 	const ERROR_ACTIVITY_NOT_FOUND = 'ERROR_ACTIVITY_NOT_FOUND';
 	const ERROR_EMPTY_LOG_MESSAGE = 'ERROR_EMPTY_LOG_MESSAGE';
 	const ERROR_WRONG_WORKFLOW_ID = 'ERROR_WRONG_WORKFLOW_ID';
+	const ERROR_WRONG_FILE_PARAMETER = 'ERROR_WRONG_FILE_PARAMETER';
 
 	const ERROR_TEMPLATE_VALIDATION_FAILURE = 'ERROR_TEMPLATE_VALIDATION_FAILURE';
 	const ERROR_TEMPLATE_NOT_FOUND = 'ERROR_TEMPLATE_NOT_FOUND';
@@ -745,7 +750,9 @@ class RestService extends \IRestService
 		$status = isset($params['STATUS']) ? (string)$params['STATUS'] : '';
 		$errors = [];
 
-		if (!\CBPDocument::terminateWorkflow($id, [], $errors, $status))
+		$cause = WorkflowStopCause::manual(self::getCurrentUserId());
+
+		if (!\CBPDocument::terminateWorkflow($id, [], $errors, $status, $cause))
 		{
 			throw new RestException($errors[0]['message']);
 		}
@@ -777,7 +784,7 @@ class RestService extends \IRestService
 		}
 
 		$id = $params['ID'];
-		$errors = \CBPDocument::killWorkflow($id);
+		$errors = \CBPDocument::killWorkflow($id, true, null, WorkflowStopCause::manual(self::getCurrentUserId()));
 
 		if ($errors)
 		{
@@ -851,11 +858,22 @@ class RestService extends \IRestService
 
 		$currentUserId = self::getCurrentUserId();
 		$workflowParameters = isset($params['PARAMETERS']) && is_array($params['PARAMETERS']) ? $params['PARAMETERS'] : [];
-		$workflowParameters = self::matchParametersToStartedVersion(
+		$templateParameters = self::startedVersionParameters(
 			$templateId,
 			$currentUserId,
-			$workflowParameters,
 			is_array($templateInfo['PARAMETERS'] ?? null) ? $templateInfo['PARAMETERS'] : [],
+		);
+		$workflowParameters = self::matchParametersToStartedVersion(
+			$templateId,
+			$templateParameters,
+			$workflowParameters,
+		);
+		$createdFileIds = [];
+		$workflowParameters[$templateId] = self::acceptStartFileParameters(
+			$documentType,
+			$templateParameters,
+			$workflowParameters[$templateId],
+			$createdFileIds,
 		);
 		$starterService = new StarterService();
 		$document = new DocumentDto(complexDocumentId: $documentId, complexDocumentType: $documentType);
@@ -886,10 +904,19 @@ class RestService extends \IRestService
 		;
 
 		$startResult = $starter->start();
+		$workflowId = current($startResult->getWorkflowIds()) ?: null;
+
+		if ($workflowId === null && self::isStartRefusedBeforeWorkflow($startResult))
+		{
+			// no workflow refers to the files of this request; the ids of the default are not among them
+			foreach ($createdFileIds as $fileId)
+			{
+				\CFile::Delete($fileId);
+			}
+		}
 
 		if ($startResult->isSuccess())
 		{
-			$workflowId = current($startResult->getWorkflowIds()) ?: null;
 			if ($workflowId !== null)
 			{
 				return $workflowId;
@@ -898,29 +925,53 @@ class RestService extends \IRestService
 			throw new RestException(ErrorMessage::CREATE_WORKFLOW->get(), self::ERROR_WRONG_WORKFLOW_ID);
 		}
 
-		throw new RestException($startResult->getErrorMessages()[0]);
+		$error = $startResult->getErrors()[0];
+		$code = $error->getCode() === ExternalModifiedTemplateGuard::ERROR_CODE ? $error->getCode() : '';
+
+		throw new RestException($error->getMessage(), $code);
 	}
 
 	/**
-	 * The values of the call are matched against the parameters of the version that will be executed for
-	 * the employee of the calling context : the starter matches them against the live row, and a
-	 * field that exists only in the pilot version would be dropped on the way.
-	 *
+	 * Whether the starter, having returned no workflow, is known to have created none: it started nothing, or
+	 * the guard of templates modified outside the designer refused every start. Any other error may come after
+	 * the workflow was created (CBPDocument::startWorkflow reports its exceptions the same way).
+	 */
+	private static function isStartRefusedBeforeWorkflow(StartResult $startResult): bool
+	{
+		foreach ($startResult->getErrors() as $error)
+		{
+			if ($error->getCode() !== ExternalModifiedTemplateGuard::ERROR_CODE)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * The parameters of the version that will be executed for the employee of the calling context: the
+	 * starter matches the values against the live row, and a field that exists only in the pilot version
+	 * would be dropped on the way.
+	 */
+	private static function startedVersionParameters(int $templateId, int $userId, array $commonParameters): array
+	{
+		return (new StartFormParameters())
+			->pilotParametersFor($templateId, $userId, ManualStartSurface::Rest)
+			?? $commonParameters
+		;
+	}
+
+	/**
 	 * The set is keyed by the template so that the starter takes it as it is instead of matching it a
 	 * second time. The schema token lets the runtime detect a version change before it starts the process.
 	 */
 	private static function matchParametersToStartedVersion(
 		int $templateId,
-		int $userId,
+		array $templateParameters,
 		array $values,
-		array $commonParameters,
 	): array
 	{
-		$templateParameters = (new StartFormParameters())
-			->pilotParametersFor($templateId, $userId, ManualStartSurface::Rest)
-			?? $commonParameters
-		;
-
 		$matched = [];
 		foreach ($templateParameters as $key => $property)
 		{
@@ -929,6 +980,267 @@ class RestService extends \IRestService
 		$matched[VersionChoice::PARAMETER_SCHEMA_TOKEN] = VersionChoice::parameterSchemaToken($templateParameters);
 
 		return [$templateId => $matched];
+	}
+
+	/**
+	 * Unless the caller is the administrator, the value of a file parameter is made only of empty forms,
+	 * the content of a file and the ids of its own default, the ids written as integers. Every parameter is
+	 * checked before anything is written: one refusal refuses the whole call. The content of a file is saved
+	 * for any caller; the files saved here are deleted when the call is refused, and the caller deletes them
+	 * when the starter is known to have created no workflow.
+	 *
+	 * @param array $values name => value, as matched to the started version
+	 * @param-out list<int> $createdFileIds the ids of the files saved here
+	 * @return array the same values, the content of files replaced by the ids of the saved files
+	 * @throws RestException
+	 */
+	private static function acceptStartFileParameters(
+		array $documentType,
+		array $templateParameters,
+		array $values,
+		array &$createdFileIds,
+	): array
+	{
+		$createdFileIds = [];
+		$documentService = \CBPRuntime::getRuntime()->getDocumentService();
+
+		/** @var array<string, FieldType> $fileTypes */
+		$fileTypes = [];
+		foreach ($templateParameters as $name => $property)
+		{
+			if (!is_array($property))
+			{
+				continue;
+			}
+
+			$fieldType = $documentService->getFieldTypeObject($documentType, FieldType::normalizeProperty($property));
+			if ($fieldType?->getBaseType() === FieldType::FILE)
+			{
+				$fileTypes[(string)$name] = $fieldType;
+			}
+		}
+
+		if (!$fileTypes)
+		{
+			return $values;
+		}
+
+		if (!static::isAdmin())
+		{
+			foreach ($fileTypes as $name => $fieldType)
+			{
+				if (array_key_exists($name, $values))
+				{
+					$values[$name] = self::classifyStartFileValue($fieldType, $name, $values[$name]);
+				}
+			}
+		}
+
+		foreach ($fileTypes as $name => $fieldType)
+		{
+			self::mapStartFileContent(
+				$fieldType,
+				$values[$name] ?? null,
+				static function (array $content): void {
+					if (!self::isStartFileContentReadable($content))
+					{
+						self::rejectStartFileParameter(ErrorMessage::INVALID_FILE);
+					}
+				},
+			);
+		}
+
+		/** @var list<int> $savedIds */
+		$savedIds = [];
+		try
+		{
+			foreach ($fileTypes as $name => $fieldType)
+			{
+				if (!array_key_exists($name, $values))
+				{
+					continue;
+				}
+
+				$values[$name] = self::mapStartFileContent(
+					$fieldType,
+					$values[$name],
+					static function (array $content) use ($fieldType, &$savedIds): int {
+						$fileId = static::saveStartFileContent($fieldType, $content);
+						if ($fileId <= 0)
+						{
+							self::rejectStartFileParameter(ErrorMessage::INVALID_FILE);
+						}
+						$savedIds[] = $fileId;
+
+						return $fileId;
+					},
+				);
+			}
+		}
+		catch (\Throwable $throwable)
+		{
+			// only the files of this request go, and only before the starter is called
+			foreach ($savedIds as $fileId)
+			{
+				\CFile::Delete($fileId);
+			}
+
+			throw $throwable;
+		}
+
+		$createdFileIds = $savedIds;
+
+		return $values;
+	}
+
+	/**
+	 * A single parameter is one form, a multiple one is an empty form, an id or a list of forms.
+	 *
+	 * @return mixed the value with the ids of the default as integers
+	 * @throws RestException
+	 */
+	private static function classifyStartFileValue(FieldType $fieldType, string $name, mixed $value): mixed
+	{
+		if (!$fieldType->isMultiple() || !is_array($value))
+		{
+			return self::classifyStartFileForm($fieldType, $name, $value);
+		}
+
+		if (!array_is_list($value))
+		{
+			self::rejectStartFileParameter();
+		}
+
+		foreach ($value as $key => $item)
+		{
+			$value[$key] = self::classifyStartFileForm($fieldType, $name, $item);
+		}
+
+		return $value;
+	}
+
+	/** @throws RestException */
+	private static function classifyStartFileForm(FieldType $fieldType, string $name, mixed $item): mixed
+	{
+		if (self::isEmptyStartFileForm($item) || self::isStartFileContent($item))
+		{
+			return $item;
+		}
+
+		$id = self::startFileIdForm($item);
+		if ($id === null || !File::acceptParametersFileIds($fieldType, ['Field' => $name], null, [$id]))
+		{
+			self::rejectStartFileParameter();
+		}
+
+		return $id;
+	}
+
+	private static function isEmptyStartFileForm(mixed $item): bool
+	{
+		return in_array($item, [null, '', 0, '0', false, []], true);
+	}
+
+	/** @return int|null the id when $item is a positive integer or a string of ASCII digits */
+	private static function startFileIdForm(mixed $item): ?int
+	{
+		if (is_int($item))
+		{
+			return $item > 0 ? $item : null;
+		}
+
+		// the cast saturates beyond PHP_INT_MAX, the comparison keeps such a string out
+		if (
+			is_string($item)
+			&& preg_match('/^[0-9]+$/D', $item) === 1
+			&& (string)(int)$item === ltrim($item, '0')
+			&& (int)$item > 0
+		)
+		{
+			return (int)$item;
+		}
+
+		return null;
+	}
+
+	/** The conditions under which \CRestUtil::saveFile() makes a file of the content. */
+	private static function isStartFileContentReadable(array $content): bool
+	{
+		$bytes = array_values($content)[1] ?? '';
+		if ($bytes === '' || $bytes === 'false')
+		{
+			return false;
+		}
+
+		$decoded = base64_decode($bytes);
+
+		return $decoded !== false && $decoded !== '';
+	}
+
+	/**
+	 * Saves the content of a file the way the REST context of the type does: a new b_file of bizproc.
+	 *
+	 * @return int the id of the file, 0 when nothing was saved
+	 */
+	protected static function saveStartFileContent(FieldType $fieldType, array $content): int
+	{
+		$fileId = $fieldType->getTypeClass()::internalizeValueSingle(
+			$fieldType,
+			FieldType::VALUE_CONTEXT_REST,
+			$content,
+		);
+
+		return is_int($fileId) && $fileId > 0 ? $fileId : 0;
+	}
+
+	/**
+	 * Content of a file stands for the whole value of a single parameter or for an item of the top level of
+	 * a multiple one; the keys of the container are kept.
+	 */
+	private static function mapStartFileContent(FieldType $fieldType, mixed $value, \Closure $map): mixed
+	{
+		if (!$fieldType->isMultiple())
+		{
+			return self::isStartFileContent($value) ? $map($value) : $value;
+		}
+
+		if (!is_array($value))
+		{
+			return $value;
+		}
+
+		foreach ($value as $key => $item)
+		{
+			if (self::isStartFileContent($item))
+			{
+				$value[$key] = $map($item);
+			}
+		}
+
+		return $value;
+	}
+
+	/** The name and the bytes in base64, the way \CRestUtil::saveFile() takes a file. */
+	private static function isStartFileContent(mixed $item): bool
+	{
+		return
+			is_array($item)
+			&& count($item) === 2
+			&& !\CBPHelper::isAssociativeArray($item)
+			// the helper takes the keys n0 and n1 for a list too
+			&& isset($item[0], $item[1])
+			&& is_string($item[0])
+			&& is_string($item[1])
+		;
+	}
+
+	private static function rejectStartFileParameter(?ErrorMessage $message = null): never
+	{
+		throw new RestException(
+			($message ?? ErrorMessage::WRONG_FILE_PARAMETER)->get(),
+			self::ERROR_WRONG_FILE_PARAMETER,
+			\CRestServer::STATUS_WRONG_REQUEST,
+		);
 	}
 
 	private static function checkStartWorkflowPermissions(array $documentId, $templateId)
@@ -1390,7 +1702,7 @@ class RestService extends \IRestService
 
 		foreach ($task['PARAMETERS']['REQUEST'] as $property)
 		{
-			if (!isset($values[$property['Name']]))
+			if (!array_key_exists($property['Name'], $values))
 			{
 				continue;
 			}
@@ -1721,18 +2033,58 @@ class RestService extends \IRestService
 
 					if (in_array($operation, static::$allowedOperations, true) && isset($fields[$field]))
 					{
-						if (in_array($field, $datetimeFieldsList))
-						{
-							$value = \CRestUtil::unConvertDateTime($value);
-						}
+						$isValidValue = true;
+						$value = static::prepareFilterValue(
+							$value,
+							in_array($field, $datetimeFieldsList, true),
+							$isValidValue
+						);
 
-						$filter[$operation.$fields[$field]] = $value;
+						if ($isValidValue)
+						{
+							$filter[$operation.$fields[$field]] = $value;
+						}
 					}
 				}
 			}
 		}
 
 		return $filter;
+	}
+
+	private static function prepareFilterValue($value, bool $convertDateTime, bool &$isValid)
+	{
+		$isValid = true;
+
+		if (is_array($value))
+		{
+			$preparedValues = [];
+			foreach ($value as $item)
+			{
+				if (!is_scalar($item) && $item !== null)
+				{
+					continue;
+				}
+
+				$preparedValues[] = $convertDateTime ? \CRestUtil::unConvertDateTime($item) : $item;
+			}
+
+			if (!$preparedValues)
+			{
+				$isValid = false;
+			}
+
+			return $preparedValues;
+		}
+
+		if (!is_scalar($value) && $value !== null)
+		{
+			$isValid = false;
+
+			return null;
+		}
+
+		return $convertDateTime ? \CRestUtil::unConvertDateTime($value) : $value;
 	}
 
 	private static function checkAdminPermissions()
@@ -2068,7 +2420,9 @@ class RestService extends \IRestService
 
 	private static function prepareTemplateData($data)
 	{
-		if (!empty($data))
+		$fileContent = is_array($data) ? (array_values($data)[1] ?? null) : $data;
+
+		if (!empty($data) && !is_array($fileContent))
 		{
 			$fileFields = \CRestUtil::saveFile($data);
 

@@ -12,6 +12,10 @@ use Bitrix\Catalog\Infrastructure\Rest\Support\DtoFieldsConverter;
 use Bitrix\Main\Error;
 use Bitrix\Main\GroupTable as MainGroupTable;
 use Bitrix\Main\Result;
+use Bitrix\Rest\V3\Structure\Filtering\FilterStructure;
+use Bitrix\Rest\V3\Structure\Ordering\OrderStructure;
+use Bitrix\Rest\V3\Structure\PaginationStructure;
+use Bitrix\Rest\V3\Structure\SelectStructure;
 
 final readonly class PriceTypeGroupService
 {
@@ -32,7 +36,7 @@ final readonly class PriceTypeGroupService
 			return $access;
 		}
 
-		$fields = DtoFieldsConverter::toOrmFields($dto);
+		$fields = $this->toStorageFields(DtoFieldsConverter::toOrmFields($dto));
 		$checkFieldsResult = $this->checkFields($fields);
 		if (!$checkFieldsResult->isSuccess())
 		{
@@ -86,6 +90,45 @@ final readonly class PriceTypeGroupService
 		}
 
 		return ServiceResult::success(['item' => $entity]);
+	}
+
+	public function list(
+		?SelectStructure $select,
+		?FilterStructure $filter,
+		?OrderStructure $order,
+		?PaginationStructure $pagination,
+	): Result
+	{
+		$access = $this->accessSupport->ensurePriceTypeRead();
+		if (!$access->isSuccess())
+		{
+			return $access;
+		}
+
+		return ServiceResult::success([
+			'items' => $this->repository->getCollectionWithExtraFilters(
+				$select,
+				$filter,
+				$order,
+				$pagination,
+			),
+		]);
+	}
+
+	/**
+	 * The table stores the flag as a character: `true` grants buying, `false` only viewing.
+	 *
+	 * @param array<string, mixed> $fields
+	 * @return array<string, mixed>
+	 */
+	private function toStorageFields(array $fields): array
+	{
+		if (is_bool($fields['ACCESS'] ?? null))
+		{
+			$fields['ACCESS'] = $fields['ACCESS'] ? GroupAccessTable::ACCESS_BUY : GroupAccessTable::ACCESS_VIEW;
+		}
+
+		return $fields;
 	}
 
 	private function checkFields(array $fields): Result

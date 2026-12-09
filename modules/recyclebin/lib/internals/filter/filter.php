@@ -34,10 +34,7 @@ final class Filter
 	{
 		$filter = [];
 
-		if ($this->getFieldData('FIND'))
-		{
-			$filter['*%NAME'] = $this->getFieldData('FIND');
-		}
+		$this->getDataPreparer()->prepareSearchField($filter);
 
 		if ($this->moduleId)
 		{
@@ -97,13 +94,20 @@ final class Filter
 			$list['USER_ID'] = [
 				'id' => 'USER_ID',
 				'name' => Loc::getMessage('RECYCLEBIN_FILTER_COLUMN_USER_ID'),
-				'params' => ['multiple' => 'Y'],
-				'type' => 'custom_entity',
-				'selector' => [
-					'TYPE' => 'user',
-					'DATA' => [
-						'ID' => 'user',
-						'FIELD_ID' => 'USER_ID',
+				'type' => 'entity_selector',
+				'params' => [
+					'multiple' => 'Y',
+					'dialogOptions' => [
+						'hideOnSelect' => false,
+						'context' => 'RECYCLEBIN_FILTER_USER_ID',
+						'entities' => [
+							[
+								'id' => 'user',
+								'options' => [
+									'inviteEmployeeLink' => false,
+								],
+							],
+						],
 					],
 				],
 			];

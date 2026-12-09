@@ -15,6 +15,11 @@ class PgsqlConnection extends Connection
 {
 	protected int $transactionLevel = 0;
 
+	public function isTransactionActive(): bool
+	{
+		return $this->transactionLevel > 0;
+	}
+
 	public function connectionErrorHandler($errno, $errstr, $errfile = '', $errline = 0, $errcontext = null)
 	{
 		throw new ConnectionException('Pgsql connect error: ', $errstr);

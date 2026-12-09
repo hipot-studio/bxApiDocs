@@ -43,7 +43,7 @@ class UpdateDeadlineHandler
 			deadlineChangeReason: $updateDeadlineCommand->reason,
 		);
 
-		$userChangesCount = $this->deadlineChangeLogRepository
+		$userChangesCount = $updateDeadlineCommand->prefetchedDeadlineChangeCount ?? $this->deadlineChangeLogRepository
 			->countUserChanges($updateDeadlineCommand->updateConfig->getUserId(), $entity->getId())
 		;
 

@@ -3,8 +3,10 @@
 namespace Bitrix\Bizproc\BaseType;
 
 use Bitrix\Bizproc\Internal\Entity\Activity\SettingType;
+use Bitrix\Bizproc\Internal\Integration\UI\ParametersFileUploaderContext;
 use Bitrix\Bizproc\Internal\Integration\UI\TaskFileTileMetadata;
 use Bitrix\Bizproc\Internal\Integration\UI\TaskFileUploaderContext;
+use Bitrix\Bizproc\Public\Service\File\ShowFileLinkService;
 use Bitrix\Main;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Main\Localization\Loc;
@@ -159,11 +161,7 @@ class File extends Base
 		$iterator = \CFile::getByID($value);
 		if ($file = $iterator->fetch())
 		{
-			return '[url=/bitrix/tools/bizproc_show_file.php?f='.urlencode($file['FILE_NAME']).'&hash='
-				.md5($file['FILE_NAME'])
-				.'&i='.$value.'&h='.md5($file['SUBDIR']).']'
-				.htmlspecialcharsbx($file['ORIGINAL_NAME'])
-				.'[/url]';
+			return (new ShowFileLinkService())->getPrintableLink($file, withNameHash: true);
 		}
 
 		return '';
@@ -502,6 +500,13 @@ HTML;
 			'files' => TaskFileTileMetadata::forFieldValue($taskContext->getFieldValue()),
 		];
 
+		// the label stays out of the controller options: they salt the signature of the uploader tokens
+		$label = trim(\CBPHelper::stringify($fieldType->getName()));
+		if ($label !== '')
+		{
+			$config['label'] = $label;
+		}
+
 		$classNameHtml = htmlspecialcharsbx(static::generateControlClassName($fieldType, $field));
 		$idHtml = htmlspecialcharsbx(static::generateControlId($field));
 		$configHtml = htmlspecialcharsbx(Main\Web\Json::encode($config));
@@ -514,6 +519,8 @@ HTML;
 
 	private static function renderMobileControl(FieldType $fieldType, array $field, $value)
 	{
+		$controlId = static::generateControlId($field);
+
 		/** @var \CMain */
 		global $APPLICATION;
 		ob_start();
@@ -522,15 +529,61 @@ HTML;
 			'mobile',
 			[
 				'MODULE_ID' => 'bizproc',
-				'CONTROL_ID' => static::generateControlId($field),
+				'CONTROL_ID' => $controlId,
 				'ALLOW_UPLOAD' => 'A',
 				'INPUT_NAME' => static::generateControlName($field),
-				'INPUT_VALUE' => $value,
+				'INPUT_VALUE' => static::filterParametersControlValue($fieldType, $controlId, $value),
 				'MULTIPLE' => $fieldType->isMultiple() ? 'Y' : 'N'
 			]
 		);
 
 		return ob_get_clean();
+	}
+
+	/**
+	 * main.file.input registers every file it is shown with as a file of the user for its control, and
+	 * acceptParametersFileIds() takes such a file back from the control of a start form parameter. That
+	 * control is therefore shown with the ids the rule takes already and no other, or a value sent back in
+	 * the request on a repeated show would turn a file of anybody else into a file of the user. A control
+	 * of any other field is shown with its value as it is.
+	 */
+	private static function filterParametersControlValue(
+		FieldType $fieldType,
+		string $controlId,
+		mixed $value
+	): mixed
+	{
+		if (!preg_match('/^id_bizproc(\d+)_([a-z0-9_]+)$/i', $controlId, $matches))
+		{
+			return $value;
+		}
+
+		// the form names the control after the template and the code (ParametersFileUploaderContext);
+		// the document is not known here, so an upload bound to a document is not shown again
+		$context = new ParametersFileUploaderContext((int)$matches[1], (array)$fieldType->getDocumentType());
+		$parameterKey = $matches[2];
+
+		$values = is_array($value) ? $value : [$value];
+		$fileIds = [];
+		foreach ($values as $item)
+		{
+			if (is_numeric($item) && (int)$item > 0)
+			{
+				$fileIds[] = (int)$item;
+			}
+		}
+
+		$accepted = $fileIds
+			? static::acceptParametersFileIds($fieldType, ['Field' => $parameterKey], $context, $fileIds)
+			: []
+		;
+
+		if (is_array($value))
+		{
+			return $accepted;
+		}
+
+		return $accepted[0] ?? null;
 	}
 
 	/**
@@ -575,12 +628,26 @@ HTML;
 		{
 			//It`s OK
 		}
-		elseif (is_numeric($value) && defined('BX_MOBILE'))
+		elseif (is_numeric($value) && static::isMobileRequest())
 		{
-			$file = \CFile::getById($value)->fetch();
-			if (!$file || $file['MODULE_ID'] !== 'bizproc')
+			if (isset($request[TaskFileUploaderContext::REQUEST_TASK_ID_KEY]))
 			{
-				$value = null;
+				// an answer to a task: a file of bizproc is not a file of the field by its module alone
+				$taskContext = TaskFileUploaderContext::createFromRequest(
+					$request,
+					static::generateFieldControlName($field)
+				);
+				$value = $taskContext === null ? null : static::acceptTaskFileId($taskContext, (int)$value);
+			}
+			else
+			{
+				// a file of bizproc is not a file of the field by its module alone either
+				$value = static::acceptParametersFileIds(
+					$fieldType,
+					$field,
+					ParametersFileUploaderContext::fromRequest($request),
+					[(int)$value]
+				)[0] ?? null;
 			}
 		}
 		elseif (is_string($value) && $value !== '')
@@ -618,6 +685,12 @@ HTML;
 		}
 
 		return $value;
+	}
+
+	/** Whether the value comes from the mobile application. */
+	protected static function isMobileRequest(): bool
+	{
+		return defined('BX_MOBILE');
 	}
 
 	/** The name of the control of the field itself, the index of a multiple value left out. */
@@ -710,6 +783,81 @@ HTML;
 		}
 
 		return $accepted;
+	}
+
+	/**
+	 * The rule a bare id of a file is taken by from the mobile application outside of a task - the start form
+	 * of a workflow, where no client-side id names a file of the user by itself. An id is taken where it is
+	 * the default value of the property, an upload of the current user through ParametersUploaderController
+	 * for this start not pinned yet, or a file main.file.input of this control holds as an upload of the
+	 * current user. The control is told by the template of the start, so without a context only the default
+	 * value is taken. main.file.input does not tell the document: its list is filled by the uploads of this
+	 * user and the files the control was shown to this user with, so it gives back nothing but his own files.
+	 *
+	 * @param int[] $fileIds
+	 * @return int[] those of the ids the rule takes, in the order they were given
+	 */
+	public static function acceptParametersFileIds(
+		FieldType $fieldType,
+		array $field,
+		?ParametersFileUploaderContext $context,
+		array $fileIds
+	): array
+	{
+		$candidates = [];
+		foreach ($fileIds as $fileId)
+		{
+			$fileId = (int)$fileId;
+			if ($fileId > 0)
+			{
+				$candidates[$fileId] = $fileId;
+			}
+		}
+
+		$default = [];
+		$property = $fieldType->getProperty();
+		foreach ((array)($property['Default'] ?? []) as $value)
+		{
+			if (is_numeric($value))
+			{
+				$default[(int)$value] = true;
+			}
+		}
+
+		$accepted = array_intersect_key($candidates, $default);
+		$rest = array_diff_key($candidates, $accepted);
+
+		if ($rest && $context !== null)
+		{
+			foreach ($context->filterPendingFileIds(array_values($rest)) as $fileId)
+			{
+				$accepted[$fileId] = $fileId;
+			}
+
+			$rest = array_diff_key($rest, $accepted);
+		}
+
+		if ($rest && $context !== null)
+		{
+			$controlId = $context->getMobileControlId((string)($field['Field'] ?? ''));
+			$sessionIds = Main\UI\FileInputUtility::instance()->checkFiles($controlId, array_values($rest));
+			foreach ((array)$sessionIds as $fileId)
+			{
+				$accepted[(int)$fileId] = (int)$fileId;
+			}
+		}
+
+		$result = [];
+		foreach ($fileIds as $fileId)
+		{
+			$fileId = (int)$fileId;
+			if (isset($accepted[$fileId]))
+			{
+				$result[] = $fileId;
+			}
+		}
+
+		return $result;
 	}
 
 	private static function resolveTaskFileToken(

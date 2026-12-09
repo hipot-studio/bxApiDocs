@@ -578,11 +578,8 @@ final class TaskFileUploaderContext
 	}
 
 	/**
-	 * A field is a file field by the base type its document service gives it and not by the name of its
-	 * type: a virtual document names its file type "F", a list field of the disk - "S:DiskFile", and both
-	 * answer "file" here. It is the same rule the decision itself is read by
-	 * (Controller\Task::getFileControlNames, Api\Service\TaskService::carriesFileFieldValue), so a field
-	 * the one takes for a file field is a field the other takes too.
+	 * File-based types accept uploads, as does S:DiskFile, whose base type is int because it stores disk
+	 * object ids. Other integer-based types do not accept uploads.
 	 *
 	 * Asked of the field the key has already matched and not of every control of the task: resolving a
 	 * type is a walk through the document service.
@@ -599,6 +596,10 @@ final class TaskFileUploaderContext
 
 		$documentService = \CBPRuntime::getRuntime()->getDocumentService();
 
-		return $documentService->getFieldTypeObject($documentType, $field)?->getBaseType() === FieldType::FILE;
+		$fieldType = $documentService->getFieldTypeObject($documentType, $field);
+
+		return $fieldType !== null
+			&& ($fieldType->getBaseType() === FieldType::FILE || $fieldType->getType() === 'S:DiskFile')
+		;
 	}
 }

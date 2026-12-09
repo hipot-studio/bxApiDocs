@@ -22,6 +22,7 @@ final class CreateCatalogItemCommand extends Main\Command\AbstractCommand
 		public readonly ?string $externalId = null,
 		public readonly ?string $iss = null,
 		public readonly ?string $iconUrl = null,
+		public readonly ?string $externalApiUrl = null,
 	)
 	{
 	}

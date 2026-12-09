@@ -6,6 +6,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 }
 
 use Bitrix\Main\Loader;
+use Bitrix\Bizproc\Public\Entity\WorkflowRun\WorkflowStopCause;
 use Bitrix\Bizproc\Workflow\Entity\WorkflowInstanceTable;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Localization\Loc;
@@ -544,9 +545,10 @@ class BizprocWorkflowInstances extends \CBitrixComponent
 			$killIds[] = $idFromAction;
 		}
 
+		$cause = WorkflowStopCause::manual((int)CurrentUser::get()->getId());
 		foreach ($killIds as $id)
 		{
-			CBPDocument::killWorkflow($id);
+			CBPDocument::killWorkflow($id, true, null, $cause);
 		}
 	}
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Bizproc\Runtime\ActivitySearcher;
 
 use Bitrix\Bizproc\Activity\ActivityDescription;
+use Bitrix\Bizproc\Internal\Service\Activity\NodeErrorReturnProperty;
 use Bitrix\Bizproc\Internal\Service\Activity\UnifiedPanelDescriptorProvider;
 use Bitrix\Bizproc\Internal\Service\Container;
 use Bitrix\Bizproc\RestActivityTable;
@@ -13,6 +14,7 @@ use Bitrix\Bizproc\Activity\Mixins\ActivityDescriptionBuilder;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\IO;
 use Bitrix\Main\Loader;
+use Bitrix\Main\ModuleManager;
 use CBPRuntime;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -24,6 +26,7 @@ class Searcher
 	private const DESCRIPTION_FILE_NAME = '.description.php';
 	private const AI_DESCRIPTION_FILE_NAME = '.ai.php';
 	private const LOGGER_ID = 'bizproc.runtime.activity_searcher';
+	private const MODULE_ACTIVITY_DIR = '/install/activities/bitrix/';
 
 	/** Lower-cased: matched against a normalized activity code. {@see self::isNamedAsTrigger()} */
 	private const LEGACY_TRIGGER_CODE_SUFFIX = 'trigger';
@@ -43,6 +46,24 @@ class Searcher
 	private array $fileDescriptions = [];
 
 	private array $includedAiDescriptionFiles = [];
+
+	/** @var array<string, string|null> */
+	private array $ownerModuleIds = [];
+
+	/** The document type the descriptions of searchByType() are remembered for. {@see self::$typeSearchDescriptions} */
+	private ?array $typeSearchDocumentType = null;
+
+	/**
+	 * Descriptions included by searchByType(), as `.description.php` returned them, by the full path of the
+	 * activity folder. One document type at a time: a search for another one forgets them all, because the file
+	 * reads $documentType. A throwing file and a file returning no description are not remembered - they are
+	 * included on every search. An edit of an included file shows on a new instance or after the document type
+	 * changes; until then a description keeps the options and feature flags its file read when included.
+	 * Searches work on a shallow copy, with the caveat of copyOfFileDescription().
+	 *
+	 * @var array<string, ActivityDescription>
+	 */
+	private array $typeSearchDescriptions = [];
 
 	private ?LoggerInterface $logger = null;
 
@@ -91,6 +112,12 @@ class Searcher
 			\CBPHelper::flatten($type),
 		);
 
+		if ($documentType !== $this->typeSearchDocumentType)
+		{
+			$this->typeSearchDescriptions = [];
+			$this->typeSearchDocumentType = $documentType;
+		}
+
 		$activities = new Activities();
 		foreach ($this->folders as $folder)
 		{
@@ -116,7 +143,7 @@ class Searcher
 						continue;
 					}
 
-					$activityDescription = $this->includeActivityDescription($folder, $dirName, $documentType);
+					$activityDescription = $this->copyOfTypeSearchDescription($folder, $dirName, $documentType);
 					if (!$activityDescription)
 					{
 						continue;
@@ -132,7 +159,10 @@ class Searcher
 					{
 						$this->filterPresetsByType($activityDescription, $targetTypes);
 						$activityDescription->setPathToActivity($folder . '/' . $dirName);
-						$activities->add($key, $this->applyUnifiedPanelDescriptor($key, $activityDescription));
+						$activities->add(
+							$key,
+							NodeErrorReturnProperty::apply($this->applyUnifiedPanelDescriptor($key, $activityDescription)),
+						);
 					}
 				}
 			}
@@ -154,6 +184,27 @@ class Searcher
 		}
 
 		return $activities;
+	}
+
+	private function copyOfTypeSearchDescription(
+		string $folder,
+		string $dirName,
+		?array $documentType,
+	): ?ActivityDescription
+	{
+		$path = $folder . '/' . $dirName;
+		if (!isset($this->typeSearchDescriptions[$path]))
+		{
+			$description = $this->includeActivityDescription($folder, $dirName, $documentType);
+			if (!$description)
+			{
+				return null;
+			}
+
+			$this->typeSearchDescriptions[$path] = $description;
+		}
+
+		return clone $this->typeSearchDescriptions[$path];
 	}
 
 	private function filterPresetsByType(ActivityDescription $description, array $targetTypes): void
@@ -218,7 +269,9 @@ class Searcher
 			$this->fileDescriptions[$normalizedCode] = $this->buildFileActivityDescription($normalizedCode);
 		}
 
-		return $this->copyOfFileDescription($normalizedCode);
+		$description = $this->copyOfFileDescription($normalizedCode);
+
+		return $description ? NodeErrorReturnProperty::apply($description) : null;
 	}
 
 	/** The description as it is remembered: read from the file and already completed with the panel descriptor. */
@@ -559,6 +612,48 @@ class Searcher
 		$this->addLoadedActivity($normalizedCode);
 
 		return $normalizedCode;
+	}
+
+	public function includeOwnerModule(string $code): void
+	{
+		$ownerModuleId = $this->findOwnerModuleId($code);
+		if ($ownerModuleId !== null)
+		{
+			Loader::includeModule($ownerModuleId);
+		}
+	}
+
+	/**
+	 * The installed module that ships the activity in its `install/activities/bitrix/<code>`, null for a custom
+	 * activity.
+	 */
+	public function findOwnerModuleId(string $code): ?string
+	{
+		$normalizedCode = $this->normalizeActivityCode($code);
+		if (!$this->isCorrectActivityCode($normalizedCode))
+		{
+			return null;
+		}
+
+		if (!array_key_exists($normalizedCode, $this->ownerModuleIds))
+		{
+			$this->ownerModuleIds[$normalizedCode] = $this->detectOwnerModuleId($normalizedCode);
+		}
+
+		return $this->ownerModuleIds[$normalizedCode];
+	}
+
+	private function detectOwnerModuleId(string $normalizedCode): ?string
+	{
+		foreach (array_keys(ModuleManager::getInstalledModules()) as $moduleId)
+		{
+			if (getLocalPath('modules/' . $moduleId . self::MODULE_ACTIVITY_DIR . $normalizedCode) !== false)
+			{
+				return (string)$moduleId;
+			}
+		}
+
+		return null;
 	}
 
 	public function includeActivityAiDescriptionFile(string $code): bool

@@ -2,6 +2,7 @@
 
 namespace Bitrix\UI\Timeline;
 
+use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Engine\Response\Component;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ModuleManager;
@@ -21,6 +22,12 @@ class Comment
 
 	public function getVisualEditorResponse(string $name, int $id = 0, string $text = ''): Component
 	{
+		// The name becomes a JS object name and part of HTML ids in main.post.form, which outputs it unescaped.
+		if (!preg_match('/^[A-Za-z0-9_]+\z/', $name))
+		{
+			throw new ArgumentException('Visual editor name must contain only latin letters, digits and _', 'name');
+		}
+
 		$formId = 'ui-timeline-comment-'.$name;
 
 		$fileFields = $this->getFileUserFields($id);

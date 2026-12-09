@@ -9,6 +9,7 @@
 
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\Callback;
 use Bitrix\Main\UserFieldTable;
 use Bitrix\Main\UserFieldLangTable;
@@ -32,17 +33,6 @@ IncludeModuleLangFile(__FILE__);
  */
 class CAllUserTypeEntity extends CDBResult
 {
-	public const CREATE_LIMIT_ERROR_CODE = 'MAIN_USER_FIELD_LIMIT_EXCEEDED';
-
-	private const STORAGE_LIMIT_MESSAGE_MARKERS = [
-		'Too many columns',
-		'Row size too large',
-		'tables can have at most 1600 columns',
-		'row is too big',
-		'too many indexes',
-		'too many keys specified',
-	];
-
 	protected static $cache = [];
 
 	protected function CreatePropertyTables($entityId)
@@ -73,31 +63,6 @@ class CAllUserTypeEntity extends CDBResult
 				'VALUE_ID' => new Fields\IntegerField('VALUE_ID'),
 			], ['VALUE_ID']);
 		}
-	}
-
-	private static function hasStorageLimitMarker($message)
-	{
-		foreach (self::STORAGE_LIMIT_MESSAGE_MARKERS as $marker)
-		{
-			if (stripos($message, $marker) !== false)
-			{
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	private static function getCreateLimitErrorMessage($arFields)
-	{
-		\Bitrix\Main\Localization\Loc::loadMessages(__DIR__ . '/../../lib/controller/userfieldconfig.php');
-
-		return \Bitrix\Main\Localization\Loc::getMessage('MAIN_USER_FIELD_CONTROLLER_CREATE_LIMIT_ERROR')
-			?: GetMessage("USER_TYPE_ADD_ERROR", [
-				"#FIELD_NAME#" => htmlspecialcharsbx($arFields["FIELD_NAME"]),
-				"#ENTITY_ID#" => htmlspecialcharsbx($arFields["ENTITY_ID"]),
-			])
-		;
 	}
 
 	/**
@@ -312,6 +277,52 @@ class CAllUserTypeEntity extends CDBResult
 		/** @global CUserTypeManager $USER_FIELD_MANAGER */
 		global $APPLICATION, $USER_FIELD_MANAGER;
 		$aMsg = [];
+		static $columnNames = [
+			'ID' => true,
+			'ENTITY_ID' => true,
+			'FIELD_NAME' => true,
+			'USER_TYPE_ID' => true,
+			'XML_ID' => true,
+			'SORT' => true,
+			'MULTIPLE' => true,
+			'MANDATORY' => true,
+			'SHOW_FILTER' => true,
+			'SHOW_IN_LIST' => true,
+			'EDIT_IN_LIST' => true,
+			'IS_SEARCHABLE' => true,
+			'SETTINGS' => true,
+		];
+
+		foreach ($arFields as $fieldName => $value)
+		{
+			if (!isset($columnNames[$fieldName]))
+			{
+				continue;
+			}
+
+			$isValidType = $fieldName === 'SETTINGS'
+				? (is_array($value) || $value === null)
+				: (is_scalar($value) || $value === null)
+			;
+			if (!$isValidType)
+			{
+				$aMsg[] = [
+					'id' => $fieldName,
+					'text' => GetMessage(
+						'USER_TYPE_FIELD_VALUE_TYPE_INVALID',
+						['#FIELD_NAME#' => htmlspecialcharsbx((string)$fieldName)]
+					),
+				];
+			}
+		}
+
+		if (!empty($aMsg))
+		{
+			$e = new CAdminException($aMsg);
+			$APPLICATION->ThrowException($e);
+			return false;
+		}
+
 		$ID = intval($ID);
 
 		if (($ID <= 0 || array_key_exists("ENTITY_ID", $arFields)) && $arFields["ENTITY_ID"] == '')
@@ -528,96 +539,109 @@ class CAllUserTypeEntity extends CDBResult
 
 		$connection = Application::getConnection();
 
-		// prevents concurrent execution
-		$connection->lock('uf_add_' . $entityId, -1);
-
-		$result = true;
-		if ($commonEventResult['PROVIDE_STORAGE'])
+		$lockName = 'uf_sync_' . $entityId;
+		if (!$connection->lock($lockName, -1))
 		{
-			$strType = $USER_FIELD_MANAGER->getUtsDBColumnType($arFields);
-
-			if (!$strType)
-			{
-				$aMsg = [[
-					"id" => "FIELD_NAME",
-					"text" => GetMessage("USER_TYPE_ADD_ERROR", [
-						"#FIELD_NAME#" => htmlspecialcharsbx($arFields["FIELD_NAME"]),
-						"#ENTITY_ID#" => htmlspecialcharsbx($arFields["ENTITY_ID"]),
-					]),
-				]];
-				$e = new CAdminException($aMsg);
-				$APPLICATION->ThrowException($e);
-
-				return false;
-			}
-
-			$this->CreatePropertyTables($arFields["ENTITY_ID"]);
-
-			$tableName = 'b_uts_' . $entityId;
-			$tableFields = $DB->GetTableFields($tableName, false);
-
-			if (isset($tableFields[$arFields['FIELD_NAME']]))
-			{
-				// delayed drop hasn't finished job yet, call it manually
-				static::syncColumnsAgent($arFields['ENTITY_ID']);
-			}
-
-			$result = (bool)$DB->DDL('ALTER TABLE ' . $tableName . ' ADD ' . $arFields['FIELD_NAME'] . ' ' . $strType, true);
-
-			if (!$result)
-			{
-				$isCreateLimitError = self::hasStorageLimitMarker((string)$DB->db_Error);
-				$errorId = $isCreateLimitError ? self::CREATE_LIMIT_ERROR_CODE : "FIELD_NAME";
-				$errorText = $isCreateLimitError
-					? self::getCreateLimitErrorMessage($arFields)
-					: GetMessage("USER_TYPE_ADD_ERROR", [
-						"#FIELD_NAME#" => htmlspecialcharsbx($arFields["FIELD_NAME"]),
-						"#ENTITY_ID#" => htmlspecialcharsbx($arFields["ENTITY_ID"]),
-					])
-				;
-				$aMsg = [[
-					"id" => $errorId,
-					"text" => $errorText,
-				]];
-				$e = new CAdminException($aMsg);
-				$APPLICATION->ThrowException($e);
-			}
+			throw new SystemException('Could not acquire user field schema lock.');
 		}
 
-		if ($result)
+		try
 		{
-			if ($ID = $DB->Add("b_user_field", $arFields, ["SETTINGS"], '', true))
+			$result = true;
+			if ($commonEventResult['PROVIDE_STORAGE'])
 			{
-				$arLabels = ["EDIT_FORM_LABEL", "LIST_COLUMN_LABEL", "LIST_FILTER_LABEL", "ERROR_MESSAGE", "HELP_MESSAGE"];
-				$arLangs = [];
-				foreach ($arLabels as $label)
+				$strType = $USER_FIELD_MANAGER->getUtsDBColumnType($arFields);
+
+				if (!$strType)
 				{
-					if (isset($arFields[$label]) && is_array($arFields[$label]))
+					$aMsg = [[
+						"id" => "FIELD_NAME",
+						"text" => GetMessage("USER_TYPE_ADD_ERROR", [
+							"#FIELD_NAME#" => htmlspecialcharsbx($arFields["FIELD_NAME"]),
+							"#ENTITY_ID#" => htmlspecialcharsbx($arFields["ENTITY_ID"]),
+						]),
+					]];
+					$e = new CAdminException($aMsg);
+					$APPLICATION->ThrowException($e);
+
+					return false;
+				}
+
+				$this->CreatePropertyTables($arFields["ENTITY_ID"]);
+
+				$tableName = 'b_uts_' . $entityId;
+				$tableFields = $DB->GetTableFields($tableName, false);
+
+				if (isset($tableFields[$arFields['FIELD_NAME']]))
+				{
+					// delayed drop hasn't finished job yet, call it manually
+					static::syncColumns($entityId);
+				}
+
+				$result = (bool)$DB->DDL(
+					'ALTER TABLE ' . $tableName . ' ADD ' . $arFields['FIELD_NAME'] . ' ' . $strType,
+					true,
+				);
+
+				if (!$result)
+				{
+					$aMsg = [[
+						"id" => "FIELD_NAME",
+						"text" => GetMessage("USER_TYPE_ADD_ERROR", [
+							"#FIELD_NAME#" => htmlspecialcharsbx($arFields["FIELD_NAME"]),
+							"#ENTITY_ID#" => htmlspecialcharsbx($arFields["ENTITY_ID"]),
+						]),
+					]];
+					$e = new CAdminException($aMsg);
+					$APPLICATION->ThrowException($e);
+				}
+			}
+
+			if ($result)
+			{
+				if ($ID = $DB->Add("b_user_field", $arFields, ["SETTINGS"], '', true))
+				{
+					$arLabels = [
+						"EDIT_FORM_LABEL",
+						"LIST_COLUMN_LABEL",
+						"LIST_FILTER_LABEL",
+						"ERROR_MESSAGE",
+						"HELP_MESSAGE",
+					];
+					$arLangs = [];
+					foreach ($arLabels as $label)
 					{
-						foreach ($arFields[$label] as $lang => $value)
+						if (isset($arFields[$label]) && is_array($arFields[$label]))
 						{
-							$arLangs[mb_strtolower($lang)][$label] = $value;
+							foreach ($arFields[$label] as $lang => $value)
+							{
+								$arLangs[mb_strtolower($lang)][$label] = $value;
+							}
 						}
 					}
-				}
 
-				foreach ($arLangs as $lang => $arLangFields)
+					foreach ($arLangs as $lang => $arLangFields)
+					{
+						$arLangFields["USER_FIELD_ID"] = $ID;
+						$arLangFields["LANGUAGE_ID"] = $lang;
+						$arInsert = $DB->PrepareInsert("b_user_field_lang", $arLangFields);
+						$DB->Query(
+							"INSERT INTO b_user_field_lang (" . $arInsert[0] . ") VALUES (" . $arInsert[1] . ")"
+						);
+					}
+
+					static::cleanCache($entityId);
+				}
+				else
 				{
-					$arLangFields["USER_FIELD_ID"] = $ID;
-					$arLangFields["LANGUAGE_ID"] = $lang;
-					$arInsert = $DB->PrepareInsert("b_user_field_lang", $arLangFields);
-					$DB->Query("INSERT INTO b_user_field_lang (" . $arInsert[0] . ") VALUES (" . $arInsert[1] . ")");
+					$result = false;
 				}
-
-				static::cleanCache($entityId);
-			}
-			else
-			{
-				$result = false;
 			}
 		}
-
-		$connection->unlock('uf_add_' . $entityId);
+		finally
+		{
+			$connection->unlock($lockName);
+		}
 
 		if (!$result)
 		{
@@ -1066,51 +1090,76 @@ class CAllUserTypeEntity extends CDBResult
 
 	public static function syncColumnsAgent(string $entityId): ?Callback
 	{
-		global $DB;
-
 		$entityId = strtolower($entityId);
-		$table = 'b_uts_' . $entityId;
-
 		$connection = Application::getConnection();
+		$lockName = 'uf_sync_' . $entityId;
 
-		if (!$connection->isTableExists($table))
+		if (!$connection->lock($lockName, -1))
 		{
-			return null;
+			throw new SystemException('Could not acquire user field schema lock.');
 		}
 
-		// prevents concurrent execution
-		$connection->lock('uf_sync_' . $entityId, -1);
-
-		$fields = [];
-		$fieldsResult = UserFieldTable::getList([
-			'select' => ['FIELD_NAME'],
-			'filter' => ['=ENTITY_ID' => strtoupper($entityId)],
-		]);
-		while ($field = $fieldsResult->fetch())
+		try
 		{
-			$fields[$field["FIELD_NAME"]] = 1;
+			static::syncColumns($entityId);
 		}
-
-		$columns = array_keys($DB->GetTableFields($table, false));
-
-		$drops = [];
-		foreach ($columns as $column)
+		finally
 		{
-			if (str_starts_with($column, 'UF_') && !isset($fields[$column]))
-			{
-				$drops[] = 'DROP ' . $column;
-			}
+			$connection->unlock($lockName);
 		}
-
-		if (!empty($drops))
-		{
-			$DB->DDL('ALTER TABLE ' . $table . ' '. implode(', ', $drops));
-		}
-
-		$connection->unlock('uf_sync_' . $entityId);
 
 		// one time agent
 		return null;
+	}
+
+	/**
+	 * Requires the uf_sync_<entityId> lock to be held by the caller.
+	 */
+	protected static function syncColumns(string $entityId): void
+	{
+		global $DB;
+
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+
+		try
+		{
+			$table = 'b_uts_' . $entityId;
+			if (!Application::getConnection()->isTableExists($table))
+			{
+				return;
+			}
+
+			$fields = [];
+			$fieldsResult = UserFieldTable::getList([
+				'select' => ['FIELD_NAME'],
+				'filter' => ['=ENTITY_ID' => strtoupper($entityId)],
+			]);
+			while ($field = $fieldsResult->fetch())
+			{
+				$fields[$field["FIELD_NAME"]] = 1;
+			}
+
+			$columns = array_keys($DB->GetTableFields($table, false));
+
+			$drops = [];
+			foreach ($columns as $column)
+			{
+				if (str_starts_with($column, 'UF_') && !isset($fields[$column]))
+				{
+					$drops[] = 'DROP ' . $column;
+				}
+			}
+
+			if (!empty($drops))
+			{
+				$DB->DDL('ALTER TABLE ' . $table . ' '. implode(', ', $drops));
+			}
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
 	}
 }
 

@@ -20,6 +20,7 @@ use Bitrix\Tasks\Internals\Task\MemberTable;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Tasks\Internals\Task\Priority;
 use Bitrix\Tasks\Internals\Task\Status;
+use Bitrix\Tasks\Internals\TaskTable;
 use Bitrix\Tasks\Slider\Path\TaskPathMaker;
 use Bitrix\Tasks\Util\Restriction\Bitrix24Restriction\Limit\TaskLimit;
 use Bitrix\Socialnetwork;
@@ -483,6 +484,27 @@ class Task implements \IBPWorkflowDocument
 		return $filteredFields;
 	}
 
+	/**
+	 * Answers the same as the getDocument() fallback of the document service, but reads by primary key
+	 * only: a task exists while its b_tasks row does. Deletion removes the row, and the ZOMBIE flag
+	 * never hid a task from CTasks::GetByID(), so it is not part of the answer.
+	 */
+	public static function isDocumentExists($documentId): bool
+	{
+		$taskId = (int)$documentId;
+		if ($taskId <= 0)
+		{
+			return false;
+		}
+
+		return (bool)TaskTable::query()
+			->setSelect(['ID'])
+			->where('ID', $taskId)
+			->setLimit(1)
+			->fetch()
+		;
+	}
+
 	public static function getDocument($documentId, $documentType = null)
 	{
 		//$task = \Bitrix\Tasks\Item\Task::getInstance($documentId, 1);
@@ -806,6 +828,7 @@ class Task implements \IBPWorkflowDocument
 				'CHECK_RIGHTS_ON_FILES' => 'N',
 				'AUTHOR_ID' => $modifiedById ?: 1,
 				'USER_ID' => $modifiedById ?: 1,
+				'SPAWNED_BY_WORKFLOW' => true,
 				'ANALYTICS_DATA' => self::getAnalyticsDataForUpdate($fields),
 			]);
 
@@ -836,20 +859,26 @@ class Task implements \IBPWorkflowDocument
 	}
 
 	/**
-	 * Mirrors CrmAccessService::canChangeCrmItems: only the symmetric difference between the
-	 * requested and the stored set is checked, so both linking and unlinking need access.
+	 * The change is counted the way the save writes it (UpdateRelatedTasks): what is added against
+	 * the undirected set, what is dropped against the rows of the task itself. A business process
+	 * reads DEPENDS_ON on its own side, so a link stored by the other end never reaches this set
+	 * and the save never drops it: asking for read access to it would refuse an update that leaves
+	 * that link alone. Both halves of the change need read access.
 	 *
 	 * @param list<int> $dependsOn
 	 */
 	protected static function canChangeTaskDependencies(array $dependsOn, int $userId, int $taskId): bool
 	{
-		$current = Container::getInstance()->getRelatedTaskRepository()->getRelatedTaskIds($taskId);
+		$repository = Container::getInstance()->getRelatedTaskRepository();
+
+		$current = $repository->getRelatedTaskIds($taskId);
+		$owned = $repository->getOwnedRelatedTaskIds($taskId);
 
 		$changed = array_values(
 			array_unique(
 				array_merge(
 					array_diff($dependsOn, $current),
-					array_diff($current, $dependsOn),
+					array_diff($owned, $dependsOn),
 				)
 			)
 		);

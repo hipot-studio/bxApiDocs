@@ -6,12 +6,16 @@ namespace Bitrix\Landing\Copilot\Generation\Scenario;
 use Bitrix\Landing\Copilot\Connector;
 use Bitrix\Landing\Copilot\Connector\AI\RequestLimiter;
 use Bitrix\Landing\Copilot\Generation;
+use Bitrix\Landing\Copilot\Generation\Step\Base\AIStep;
+use Bitrix\Landing\Copilot\Generation\Step\TaskRepairMarkupPackage;
 use Bitrix\Landing\Copilot\Generation\Step\Base\IStep;
+use Bitrix\Landing\Copilot\Generation\Step\Finish;
 use Bitrix\Landing\Copilot\Generation\Step\Base\RuntimeRequestQuotaProvider;
 use Bitrix\Landing\Copilot\Generation\Type\GenerationErrors;
 use Bitrix\Landing\Copilot\Generation\GenerationAbortedException;
 use Bitrix\Landing\Copilot\Generation\GenerationException;
 use Bitrix\Landing\Copilot\Generation\GenerationTimeSliceException;
+use Bitrix\Landing\Copilot\Generation\Request;
 use Bitrix\Landing\Copilot\Generation\Type\RequestQuotaDto;
 use Bitrix\Landing\Copilot\Generation\Type\ScenarioStepDto;
 use Bitrix\Landing\Copilot\Generation\Type\StepStatuses;
@@ -51,6 +55,7 @@ class Scenarist
 	 *   could not persist the mark must keep an executor for the generation.
 	 */
 	private bool $erroredStepMarkPersisted = true;
+	private ?\Closure $finalizer = null;
 
 	/**
 	 * @var callable|null Callback invoked when the step ID changes and must be saved.
@@ -375,6 +380,13 @@ class Scenarist
 		return $this;
 	}
 
+	public function withFinalizer(\Closure $finalizer): self
+	{
+		$this->finalizer = $finalizer;
+
+		return $this;
+	}
+
 	/**
 	 * Invokes the finish callback if set.
 	 *
@@ -401,6 +413,7 @@ class Scenarist
 	 */
 	public function execute(): void
 	{
+		$finalize = $this->finalizer;
 		if (!$this->scenario->checkStep($this->stepId))
 		{
 			return;
@@ -429,48 +442,106 @@ class Scenarist
 				continue;
 			}
 
-			try
+			if ($finalize !== null && $stepDto->step instanceof Finish && $stepId === array_key_last($this->steps))
 			{
-				$this->executeStep($stepDto);
-			}
-			catch (GenerationTimeSliceException $e)
-			{
-				// cooperative exit by the time budget: the step is still executable, do not mark it as errored
-				if ($this->isAbortedDuringPause())
+				// An async predecessor may still be waiting when the pointer reaches Finish.
+				foreach ($this->steps as $other)
 				{
-					throw new GenerationAbortedException();
+					if ($other !== $stepDto && isset($other->entityId) && $other->status !== StepStatuses::Finished)
+					{
+						return;
+					}
 				}
+				$this->runStep($stepDto, $finalize);
 
-				throw $e;
-			}
-			catch (GenerationAbortedException $e)
-			{
-				// the abort of another process: its Error mark is already adopted, nothing to mark here
-				throw $e;
-			}
-			catch (\Throwable $e)
-			{
-				$this->markStepErroredSafely($stepDto);
-
-				throw $e;
+				return;
 			}
 
-			if (
-				$this->changeStep($stepDto)
-				|| $stepDto->step->isChanged()
-				|| $stepDto->step->isFinished()
-			)
-			{
-				$this->callOnSave();
-			}
-
-			$this->generation->getEvent()->send(self::EVENT_STEP);
+			$this->runStep($stepDto);
 		}
 
 		if ($this->isFinished())
 		{
-			$this->scenario->onFinish($this->generation);
-			$this->callOnFinish();
+			if ($finalize === null)
+			{
+				$this->notifyFinish();
+			}
+			else
+			{
+				$finalize($this->notifyFinish(...));
+			}
+		}
+	}
+
+	private function notifyFinish(): void
+	{
+		$this->scenario->onFinish($this->generation);
+		$this->callOnFinish();
+	}
+
+	private function runStep(ScenarioStepDto $step, ?callable $finalize = null): void
+	{
+		$previousEntityId = $step->entityId;
+		$previousStatus = $step->status;
+		$stepFailure = null;
+		$run = function () use ($step, $finalize, &$stepFailure): void {
+			try
+			{
+				$this->executeStep($step);
+			}
+			catch (\Throwable $exception)
+			{
+				$stepFailure = $exception;
+				throw $exception;
+			}
+
+			if ($this->changeStep($step) || $step->step->isChanged() || $step->step->isFinished())
+			{
+				$this->callOnSave();
+			}
+			$this->generation->getEvent()->send(self::EVENT_STEP);
+			if ($finalize !== null)
+			{
+				if (!$this->isFinished())
+				{
+					throw new \RuntimeException('The final generation step was not persisted.');
+				}
+				$this->notifyFinish();
+			}
+		};
+
+		try
+		{
+			if ($finalize === null)
+			{
+				$run();
+			}
+			else
+			{
+				$finalize($run);
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			if ($finalize !== null)
+			{
+				// The finish transaction rolled back any step insert or status change.
+				$step->entityId = $previousEntityId;
+				$step->status = $previousStatus;
+			}
+			if ($stepFailure instanceof GenerationTimeSliceException)
+			{
+				if ($this->isAbortedDuringPause())
+				{
+					throw new GenerationAbortedException();
+				}
+			}
+			elseif ($stepFailure !== null && !$stepFailure instanceof GenerationAbortedException)
+			{
+				$this->markStepErroredSafely($step);
+			}
+
+			throw $exception;
 		}
 	}
 
@@ -669,6 +740,11 @@ class Scenarist
 			}
 		}
 
+		if ($step->step instanceof AIStep || $step->step instanceof TaskRepairMarkupPackage)
+		{
+			$this->checkStepCompanyQuotaError($step->stepId);
+		}
+
 		$step->step->execute();
 
 		$isStarted = $step->step->isStarted();
@@ -700,6 +776,11 @@ class Scenarist
 				$this->sendMetrikaStepSuccess($step);
 			}
 		}
+	}
+
+	protected function checkStepCompanyQuotaError(int $stepId): void
+	{
+		Request::throwIfStepHasCompanyQuotaError($this->generation->getId(), $stepId);
 	}
 
 	/**
@@ -984,6 +1065,11 @@ class Scenarist
 		foreach ($this->steps as $scenarioStep)
 		{
 			$step = $scenarioStep->step;
+			if ($step instanceof AIStep && $step->usesExternalQuota())
+			{
+				continue;
+			}
+
 			$this->appendQuota(
 				$quotas,
 				$step::getRequestQuota($this->generation->getSiteData())

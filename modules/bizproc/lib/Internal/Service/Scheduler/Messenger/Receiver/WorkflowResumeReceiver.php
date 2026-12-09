@@ -27,7 +27,7 @@ class WorkflowResumeReceiver extends BaseReceiver
 
 		try
 		{
-			\CBPRuntime::sendExternalEvent($message->workflowId, $message->eventName);
+			\CBPRuntime::sendExternalEvent($message->workflowId, $message->eventName, $message->eventParameters);
 		}
 		catch (\Exception $e)
 		{

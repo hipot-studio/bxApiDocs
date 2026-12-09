@@ -9,6 +9,7 @@ use Bitrix\Bizproc\Workflow\Template\Packer\RoboPackage;
 use Bitrix\Bizproc\Workflow\Template\SourceType;
 use Bitrix\Main;
 use Bitrix\Bizproc\Workflow\Template\Entity\WorkflowTemplateTable;
+use Bitrix\Bizproc\Api\Enum\ErrorMessage;
 use Bitrix\Main\Localization\Loc;
 
 class Manager
@@ -368,6 +369,7 @@ class Manager
 		}
 
 		$templateParameters = $template->getParameters();
+		$inputParameters = $parameters;
 		if ($templateParameters)
 		{
 			if (empty($parameters))
@@ -389,6 +391,77 @@ class Manager
 		}
 
 		$documentIds = array_unique($documentIds);
+		$fileNames = [];
+		$ownedIds = [];
+		foreach ((array)$templateParameters as $name => $definition)
+		{
+			if (($definition['Type'] ?? null) !== 'file')
+			{
+				continue;
+			}
+
+			$fileNames[] = $name;
+			$value = $parameters[$name] ?? null;
+			$values = is_array($value) ? $value : [$value];
+			$input = $inputParameters[$name] ?? null;
+			$inputValues = is_array($input) && !isset($input['tmp_name']) ? $input : [$input];
+			$existingIds = [];
+			$uploadCount = 0;
+			foreach ($inputValues as $inputValue)
+			{
+				if (is_array($inputValue) && !empty($inputValue['tmp_name']))
+				{
+					$uploadCount++;
+				}
+				if (is_string($inputValue))
+				{
+					$inputValue = \CBPDocument::unSignParameters($inputValue)[0] ?? $inputValue;
+				}
+				if (is_numeric($inputValue) && (int)$inputValue > 0)
+				{
+					$existingIds[(int)$inputValue] = true;
+				}
+			}
+			$unrecognizedCount = count(array_filter(
+				$values,
+				static fn($fileId) => is_numeric($fileId) && (int)$fileId > 0
+					&& !isset($existingIds[(int)$fileId])
+			));
+			$ownsUploads = $uploadCount > 0 && $uploadCount === $unrecognizedCount;
+			foreach ($values as &$fileId)
+			{
+				if (!is_numeric($fileId) || (int)$fileId <= 0)
+				{
+					continue;
+				}
+				$file = \CFile::GetByID($fileId)->fetch();
+				if (($file['MODULE_ID'] ?? null) !== 'bizproc')
+				{
+					continue;
+				}
+
+				if ($ownsUploads && !isset($existingIds[(int)$fileId]))
+				{
+					$ownedIds[] = (int)$fileId;
+					continue;
+				}
+
+				$cloneId = \CFile::CloneFile((int)$fileId);
+				if (!$cloneId)
+				{
+					foreach ($ownedIds as $ownedId)
+					{
+						\CFile::Delete($ownedId);
+					}
+
+					return $result->addInvalidParameterErrors([['message' => ErrorMessage::CREATE_WORKFLOW->get()]]);
+				}
+				$ownedIds[] = $fileId = $cloneId;
+			}
+			unset($fileId);
+			$parameters[$name] = is_array($value) ? $values : $values[0];
+		}
+		$parameters[ScriptQueueTable::FILE_METADATA_KEY] = ['names' => $fileNames, 'ownedIds' => $ownedIds];
 
 		$addResult = ScriptQueueTable::add([
 			'SCRIPT_ID' => $scriptId,
@@ -415,6 +488,15 @@ class Manager
 				$documentIds
 			);
 			ScriptQueueDocumentTable::addMulti($documentRows, true);
+		}
+		else
+		{
+			foreach ($ownedIds as $ownedId)
+			{
+				\CFile::Delete($ownedId);
+			}
+
+			return $result->addInvalidParameterErrors([['message' => ErrorMessage::CREATE_WORKFLOW->get()]]);
 		}
 
 		Queue\Stepper::bind(1, [$queueId, $scriptId]);
@@ -482,6 +564,16 @@ class Manager
 		$documentType = [$script['MODULE_ID'], $script['ENTITY'], $script['DOCUMENT_TYPE']];
 
 		return static::canUserCreateScript($documentType, $userId);
+	}
+
+	public static function canUserManageQueue(EO_ScriptQueue $queue, int $userId): bool
+	{
+		if ($userId === (int)$queue->getStartedBy())
+		{
+			return true;
+		}
+
+		return static::canUserEditScript((int)$queue->getScriptId(), $userId);
 	}
 
 	public static function canUserCreateScript(array $documentType, int $userId): bool

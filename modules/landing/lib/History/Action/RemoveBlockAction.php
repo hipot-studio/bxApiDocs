@@ -13,6 +13,11 @@ class RemoveBlockAction extends AddBlockAction
 
 	protected function doExecute(bool $undo = true): bool
 	{
+		if ($this->isBlockMovedAway())
+		{
+			return true;
+		}
+
 		$landing = Landing::createInstance($this->params['lid']);
 		if (
 			$landing->exist()

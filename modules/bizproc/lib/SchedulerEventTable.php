@@ -2,7 +2,9 @@
 
 namespace Bitrix\Bizproc;
 
-use Bitrix\Main;;
+use Bitrix\Bizproc\Workflow\Template\DeleteByFilterAndCountTrait;
+use Bitrix\Main;
+use Bitrix\Main\ORM\Query\Query;
 
 /**
  * Class SchedulerEventTable
@@ -22,6 +24,8 @@ use Bitrix\Main;;
  */
 class SchedulerEventTable extends Main\Entity\DataManager
 {
+	use DeleteByFilterAndCountTrait;
+
 	/**
 	 * @return string
 	 */
@@ -65,36 +69,24 @@ class SchedulerEventTable extends Main\Entity\DataManager
 
 	public static function deleteBySubscription($workflowId, $handler, $eventModule, $eventType, $entityId = null)
 	{
-		$connection = Main\Application::getConnection();
-		$sqlHelper = $connection->getSqlHelper();
+		$filter = Query::filter()
+			->where('WORKFLOW_ID', (string)$workflowId)
+			->where('HANDLER', (string)$handler)
+			->where('EVENT_MODULE', (string)$eventModule)
+			->where('EVENT_TYPE', (string)$eventType)
+		;
 
-		$table = $sqlHelper->quote(static::getTableName());
-		$workflowId = $sqlHelper->forSql($workflowId);
-		$handler = $sqlHelper->forSql($handler);
-		$eventModule = $sqlHelper->forSql($eventModule);
-		$eventType = $sqlHelper->forSql($eventType);
-		$entityId = $entityId !== null ? $sqlHelper->forSql($entityId) : null;
+		if ($entityId !== null)
+		{
+			$filter->where('ENTITY_ID', (string)$entityId);
+		}
 
-		$connection->queryExecute("DELETE 
-			FROM {$table} 
-			WHERE 
-				WORKFLOW_ID = '{$workflowId}' 
-				AND HANDLER = '{$handler}' 
-				AND EVENT_MODULE = '{$eventModule}' 
-				AND EVENT_TYPE = '{$eventType}'"
-				.($entityId !== null ? " AND ENTITY_ID = '{$entityId}'" : '')
-		);
+		static::deleteByFilterAndCount($filter);
 	}
 
 	public static function deleteByWorkflow($workflowId)
 	{
-		$connection = Main\Application::getConnection();
-		$sqlHelper = $connection->getSqlHelper();
-
-		$table = $sqlHelper->quote(static::getTableName());
-		$workflowId = $sqlHelper->forSql($workflowId);
-
-		$connection->queryExecute("DELETE FROM {$table} WHERE WORKFLOW_ID = '{$workflowId}'");
+		static::deleteByFilterAndCount(Query::filter()->where('WORKFLOW_ID', (string)$workflowId));
 	}
 
 	public static function isSubscribed($workflowId, $handler, $eventModule, $eventType, $entityId = null)

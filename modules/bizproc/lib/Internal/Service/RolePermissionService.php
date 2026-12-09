@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Service;
 
+use Bitrix\Bizproc\Internal\Access\ManualStartRightsOption;
 use Bitrix\Bizproc\Internal\Access\Permission\PermissionDictionary;
 use Bitrix\Bizproc\Internal\Access\PermissionCache;
 use Bitrix\Bizproc\Internal\Container;
@@ -36,6 +37,8 @@ use Bitrix\Main\Localization\Loc;
  */
 final class RolePermissionService
 {
+	public const ERROR_MANUAL_START_CONFIRMATION_REQUIRED = 'BIZPROC_MANUAL_START_CONFIRMATION_REQUIRED';
+
 	private DelegationScopeValidator $validator;
 	private AccessRepositoryInterface $repository;
 
@@ -63,6 +66,7 @@ final class RolePermissionService
 		array $userGroups,
 		array $deletedUserGroups = [],
 		bool $preserveInexpressibleValues = false,
+		bool $manualStartRightsConfirmed = false,
 	): Result
 	{
 		$result = new Result();
@@ -82,6 +86,19 @@ final class RolePermissionService
 			if (!$validation->isSuccess())
 			{
 				return $validation;
+			}
+
+			$enablesManualStartRights
+				= !ManualStartRightsOption::isEnabled()
+				&& $this->grantsNewManualStart($userGroups);
+			if ($enablesManualStartRights && !$manualStartRightsConfirmed)
+			{
+				$result->addError(new Error(
+					(string)Loc::getMessage('BIZPROC_ACCESS_MANUAL_START_CONFIRMATION_REQUIRED'),
+					self::ERROR_MANUAL_START_CONFIRMATION_REQUIRED,
+				));
+
+				return $result;
 			}
 
 			$affectedRoleIds = [];
@@ -137,8 +154,7 @@ final class RolePermissionService
 				$isNewRole = $roleId <= 0;
 				$saveRole = $isNewRole
 					? $this->saveRole($name, $roleId)
-					: new Result()
-				;
+					: new Result();
 				if (!$saveRole->isSuccess())
 				{
 					$connection->rollbackTransaction();
@@ -175,7 +191,11 @@ final class RolePermissionService
 					);
 				}
 
-				if ($isNewRole || $this->permissionsRequireUpdate($currentPermissions[$roleId] ?? [], $roleId, $desired))
+				if ($isNewRole || $this->permissionsRequireUpdate(
+					$currentPermissions[$roleId] ?? [],
+					$roleId,
+					$desired,
+				))
 				{
 					$this->replacePermissions($roleId, $desired);
 					$affectedRoleIds[$roleId] = $roleId;
@@ -193,6 +213,11 @@ final class RolePermissionService
 						$structural = true;
 					}
 				}
+			}
+
+			if ($enablesManualStartRights)
+			{
+				ManualStartRightsOption::enable();
 			}
 
 			$connection->commitTransaction();
@@ -225,8 +250,7 @@ final class RolePermissionService
 
 		$saveResult = $roleId > 0
 			? $this->repository->updateRoleName($roleId, $name)
-			: $this->repository->addRole($name)
-		;
+			: $this->repository->addRole($name);
 		if (!$saveResult->isSuccess())
 		{
 			$result->addErrors($saveResult->getErrors());
@@ -261,7 +285,11 @@ final class RolePermissionService
 	 *
 	 * @param array<int, int[]> $desired
 	 */
-	private function permissionsRequireUpdate(iterable $current, int $roleId, array $desired): bool
+	private function permissionsRequireUpdate(
+		iterable $current,
+		int $roleId,
+		array $desired,
+	): bool
 	{
 		$current = $this->permissionsByPermission($current);
 		$desired = $this->permissionsByPermission($this->buildRows($roleId, $desired));
@@ -280,8 +308,7 @@ final class RolePermissionService
 		{
 			$permissionId = is_array($permission)
 				? (int)$permission['PERMISSION_ID']
-				: (int)$permission->getPermissionId()
-			;
+				: (int)$permission->getPermissionId();
 			$value = is_array($permission) ? (int)$permission['VALUE'] : (int)$permission->getValue();
 			$result[$permissionId][] = $value;
 		}
@@ -323,10 +350,7 @@ final class RolePermissionService
 				$value = (int)$value;
 				if ($isMultivariables)
 				{
-					// Keep only a sentinel scope value or a real (positive) template id; drop 0 and bogus
-					// negatives. The dictionary answers what a sentinel is, so a new one is admitted here
-					// by adding it there and nowhere else.
-					if (!PermissionDictionary::isSentinelValue($value) && $value <= 0)
+					if (!$this->isStorableScopeValue((int)$permissionId, $value))
 					{
 						continue;
 					}
@@ -336,8 +360,7 @@ final class RolePermissionService
 					// Toggler stores a clean 0/1; any crafted value collapses to grant (>=1) or deny.
 					$value = $value >= PermissionDictionary::VALUE_YES
 						? PermissionDictionary::VALUE_YES
-						: PermissionDictionary::VALUE_NO
-					;
+						: PermissionDictionary::VALUE_NO;
 				}
 
 				$rows[] = [
@@ -349,6 +372,73 @@ final class RolePermissionService
 		}
 
 		return $rows;
+	}
+
+	private function isStorableScopeValue(int $permissionId, int $value): bool
+	{
+		if (in_array($value, [
+			PermissionDictionary::VALUE_VARIATION_DOCUMENT_READ,
+			PermissionDictionary::VALUE_VARIATION_DOCUMENT_WRITE,
+		], true))
+		{
+			return PermissionDictionary::isManualStartScoped($permissionId);
+		}
+
+		if ($value === PermissionDictionary::VALUE_VARIATION_OWN)
+		{
+			return PermissionDictionary::admitsOwnScope($permissionId);
+		}
+
+		return PermissionDictionary::isSentinelValue($value) || $value > 0;
+	}
+
+	private function grantsNewManualStart(array $userGroups): bool
+	{
+		$desiredByRole = [];
+		foreach ($userGroups as $userGroup)
+		{
+			$roleId = (int)($userGroup['id'] ?? 0);
+			$values = $this->manualStartValuesOf(
+				$this->buildRows(max($roleId, 0), $this->desiredByPermission($userGroup)),
+			);
+			if (!$values)
+			{
+				continue;
+			}
+
+			if ($roleId <= 0)
+			{
+				return true;
+			}
+
+			$desiredByRole[$roleId] = $values;
+		}
+
+		if (!$desiredByRole)
+		{
+			return false;
+		}
+
+		$committedRowsByRole = [];
+		foreach ($this->repository->getPermissionsByRoleIds(array_keys($desiredByRole)) as $permission)
+		{
+			$committedRowsByRole[(int)$permission->getRoleId()][] = $permission;
+		}
+
+		foreach ($desiredByRole as $roleId => $values)
+		{
+			if (array_diff($values, $this->manualStartValuesOf($committedRowsByRole[$roleId] ?? [])))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private function manualStartValuesOf(iterable $rows): array
+	{
+		return $this->permissionsByPermission($rows)[PermissionDictionary::BIZPROC_TEMPLATE_MANUAL_START] ?? [];
 	}
 
 	/**
@@ -382,7 +472,10 @@ final class RolePermissionService
 		{
 			$value = (int)$permission->getValue();
 			$permissionId = (int)$permission->getPermissionId();
-			if ($value !== PermissionDictionary::VALUE_VARIATION_OWN || !$this->isMultivariables($permissionId))
+			if (
+				$value !== PermissionDictionary::VALUE_VARIATION_OWN
+				|| !$this->isMultivariables($permissionId)
+			)
 			{
 				continue;
 			}

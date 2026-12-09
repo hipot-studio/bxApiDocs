@@ -2,30 +2,9 @@
 
 namespace Bitrix\Bizproc\Internal\Entity\Activity\SetupTemplateActivity\EntitySelector;
 
-use Bitrix\Main\Type\Contract\Arrayable;
-use JsonSerializable;
+use Bitrix\Bizproc\Public\Entity\Activity\SetupTemplateActivity\EntitySelector\SelectorConfiguration as PublicSelectorConfiguration;
 
-final readonly class SelectorConfiguration implements Arrayable, JsonSerializable
+/** @deprecated Use {@see PublicSelectorConfiguration}. */
+final readonly class SelectorConfiguration extends PublicSelectorConfiguration
 {
-	public function __construct(
-		public string $id,
-		public string $title,
-		public array $dialogOptions,
-	)
-	{
-	}
-
-	public function toArray(): array
-	{
-		return [
-			'id' => $this->id,
-			'title' => $this->title,
-			'dialogOptions' => $this->dialogOptions,
-		];
-	}
-
-	public function jsonSerialize(): array
-	{
-		return $this->toArray();
-	}
 }

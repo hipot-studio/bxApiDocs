@@ -50,7 +50,7 @@ final class DeadlineCreationTimeService
 		AbstractParameter $parameter,
 	): DeadlineCreationTime
 	{
-		$params = Options::validate($parameter->getData());
+		$params = Options::normalize($parameter->getData());
 
 		$createOffset = (int)($params['CREATE_OFFSET'] ?? 0);
 		$offsetDayType = $this->resolveOffsetDayType($parameter, $params);
@@ -113,7 +113,7 @@ final class DeadlineCreationTimeService
 		?callable $transitionObserver,
 	): OccurrenceSearchResult
 	{
-		$params = Options::validate($parameter->getData());
+		$params = Options::normalize($parameter->getData());
 		$offsetDayType = $this->resolveOffsetDayType($parameter, $params);
 		$isDateDependent =
 			$params['PERIOD'] === Period::MONTHLY

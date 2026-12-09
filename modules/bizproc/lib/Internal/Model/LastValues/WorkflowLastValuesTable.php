@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Bizproc\Internal\Model\LastValues;
 
+use Bitrix\Bizproc\Workflow\Template\UpdateByFilterTrait;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
@@ -16,9 +17,8 @@ use Bitrix\Main\SystemException;
 /**
  * Class WorkflowLastValuesTable
  *
- * Values of the last finished run, one row per template: TEMPLATE_ID is the primary key supplied by
- * the capture, so every capture rewrites the row. VALUES_DATA holds the JSON-encoded value map
- * ('VALUES' is a reserved SQL word).
+ * Values of accepted trigger events and finished classic runs. ID orders captures; replay payloads
+ * are frozen after publication, while VALUES_DATA can be enriched by the same workflow.
  *
  * DO NOT WRITE ANYTHING BELOW THIS
  *
@@ -36,6 +36,7 @@ use Bitrix\Main\SystemException;
 class WorkflowLastValuesTable extends DataManager
 {
 	use DeleteByFilterTrait;
+	use UpdateByFilterTrait;
 
 	public static function getTableName(): string
 	{
@@ -49,11 +50,34 @@ class WorkflowLastValuesTable extends DataManager
 	public static function getMap(): array
 	{
 		return [
-			(new IntegerField('TEMPLATE_ID'))
+			(new IntegerField('ID'))
 				->configurePrimary()
+				->configureAutocomplete()
+			,
+			(new IntegerField('TEMPLATE_ID'))
+				->configureRequired()
 			,
 			(new DatetimeField('VERSION_KEY'))
 				->configureRequired()
+			,
+			(new StringField('BLOCK_ID'))
+				->configureSize(255)
+				->configureDefaultValue('')
+			,
+			(new StringField('VERSION_HASH'))
+				->configureSize(64)
+				->configureNullable()
+			,
+			(new StringField('CAPTURE_KIND'))
+				->configureSize(16)
+				->configureDefaultValue('terminal')
+			,
+			(new StringField('CAPTURE_STATE'))
+				->configureSize(16)
+				->configureDefaultValue('ready')
+			,
+			(new DatetimeField('TRIGGERED_AT'))
+				->configureNullable()
 			,
 			(new StringField('WORKFLOW_ID'))
 				->configureNullable()
@@ -75,10 +99,22 @@ class WorkflowLastValuesTable extends DataManager
 				->configureDefaultValue(0)
 			,
 			(new DatetimeField('COMPLETED_AT'))
-				->configureRequired()
+				->configureNullable()
 			,
 			(new DatetimeField('UPDATED_AT'))
 				->configureRequired()
+			,
+			(new TextField('TRIGGER_VALUES_DATA'))
+				->configureNullable()
+			,
+			(new TextField('DOCUMENT_DATA'))
+				->configureNullable()
+			,
+			(new TextField('SCHEMA_DATA'))
+				->configureNullable()
+			,
+			(new TextField('OMITTED_DATA'))
+				->configureNullable()
 			,
 			(new TextField('VALUES_DATA'))
 				->configureRequired()

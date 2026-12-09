@@ -15,6 +15,7 @@ use Bitrix\Bizproc\Api\Enum\Template\TemplatePublicationType;
 use Bitrix\Bizproc\Api\Enum\Template\WorkflowTemplateType;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\GetChangeEventRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\GetChangeEventsRequest;
+use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\GetVersionDifferencesRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\GetVersionRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\GetVersionsRequest;
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RecordChangeRequest;
@@ -22,6 +23,7 @@ use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RecordPublicationR
 use Bitrix\Bizproc\Api\Request\WorkflowTemplateHistoryService\RestoreVersionRequest;
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\GetChangeEventResponse;
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\GetChangeEventsResponse;
+use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\GetVersionDifferencesResponse;
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\GetVersionResponse;
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\GetVersionsResponse;
 use Bitrix\Bizproc\Api\Response\WorkflowTemplateHistoryService\RecordChangeResponse;
@@ -638,17 +640,7 @@ class WorkflowTemplateHistoryService
 
 		try
 		{
-			$version = null;
-			foreach ($this->getAvailableVersions($request->templateId) as $available)
-			{
-				if ($available->id === $request->versionId)
-				{
-					$version = $available;
-
-					break;
-				}
-			}
-
+			$version = $this->findAvailableVersion($request->templateId, $request->versionId);
 			if ($version === null)
 			{
 				$response->addError(ErrorMessage::TEMPLATE_VERSION_NOT_FOUND->getCodedError());
@@ -667,6 +659,85 @@ class WorkflowTemplateHistoryService
 
 			return $response;
 		}
+	}
+
+	private function findAvailableVersion(int $templateId, int $versionId): ?TemplateVersion
+	{
+		foreach ($this->getAvailableVersions($templateId) as $available)
+		{
+			if ($available->id === $versionId)
+			{
+				return $available;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * What the viewed version has that the published template does not: the old value of a line is the
+	 * current one and the new value is the viewed one. Only lines of blocks the version itself carries are
+	 * kept, so a block the version never had and a difference of the template as a whole are left out.
+	 */
+	public function getVersionDifferences(GetVersionDifferencesRequest $request): GetVersionDifferencesResponse
+	{
+		$response = new GetVersionDifferencesResponse();
+
+		$accessError = $this->getAccessError($request->templateId, $request->userId);
+		if ($accessError !== null)
+		{
+			$response->addError($accessError);
+
+			return $response;
+		}
+
+		$template = $this->getPersistedTemplate(
+			$request->templateId,
+			[...self::DOCUMENT_TYPE_FIELDS, ...self::SNAPSHOT_FIELDS],
+		);
+		if ($template === null)
+		{
+			$response->addError(ErrorMessage::TEMPLATE_NOT_FOUND->getCodedError());
+
+			return $response;
+		}
+
+		try
+		{
+			$version = $this->findAvailableVersion($request->templateId, $request->versionId);
+			if ($version === null)
+			{
+				$response->addError(ErrorMessage::TEMPLATE_VERSION_NOT_FOUND->getCodedError());
+
+				return $response;
+			}
+
+			$snapshot = $this->getSnapshot($version->id);
+		}
+		catch (SqlQueryException)
+		{
+			$response->addError(ErrorMessage::TEMPLATE_HISTORY_UNAVAILABLE->getCodedError());
+
+			return $response;
+		}
+
+		$versionBlocks = TemplateChangeDiffBuilder::indexBlocksById(
+			is_array($snapshot['TEMPLATE'] ?? null) ? $snapshot['TEMPLATE'] : [],
+		);
+
+		$differences = array_filter(
+			TemplateChangeDiffBuilder::buildDiff(
+				$template,
+				self::withDocumentType($snapshot, $template),
+				valueLengthLimit: null,
+			),
+			static fn(TemplateChangeEntry $entry): bool => $entry->elementType->isBlockLine()
+				&& $entry->elementId !== null
+				&& isset($versionBlocks[$entry->elementId])
+			,
+		);
+
+		return $response->setDifferences(array_values($differences));
 	}
 
 	/**
@@ -950,6 +1021,15 @@ class WorkflowTemplateHistoryService
 	 */
 	public function restoreVersion(RestoreVersionRequest $request): RestoreVersionResponse
 	{
+		$result = (new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService())
+			->withinLockedTemplate($request->templateId, fn(): RestoreVersionResponse => $this->restoreVersionInternal($request));
+
+		return $result instanceof RestoreVersionResponse
+			? $result : (new RestoreVersionResponse())->addErrors($result->getErrors());
+	}
+
+	private function restoreVersionInternal(RestoreVersionRequest $request): RestoreVersionResponse
+	{
 		$response = new RestoreVersionResponse();
 
 		$versionResponse = $this->getVersion(
@@ -985,6 +1065,15 @@ class WorkflowTemplateHistoryService
 
 		try
 		{
+			$prepared = (new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService())
+				->prepare($request->templateId, $restoredState['TEMPLATE'] ?? [], restoring: true);
+			if (!$prepared->isSuccess())
+			{
+				$this->rollbackTransaction($connection);
+
+				return $response->addErrors($prepared->getErrors());
+			}
+			$restoredState['TEMPLATE'] = $prepared->getData()['template'];
 			$added = WorkflowTemplateDraftTable::add([
 				'MODULE_ID' => $template['MODULE_ID'],
 				'ENTITY' => $template['ENTITY'],
@@ -1093,6 +1182,15 @@ class WorkflowTemplateHistoryService
 	 */
 	public function undoRestore(int $templateId, ?int $userId): RestoreVersionResponse
 	{
+		$result = (new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService())
+			->withinLockedTemplate($templateId, fn(): RestoreVersionResponse => $this->undoRestoreInternal($templateId, $userId));
+
+		return $result instanceof RestoreVersionResponse
+			? $result : (new RestoreVersionResponse())->addErrors($result->getErrors());
+	}
+
+	private function undoRestoreInternal(int $templateId, ?int $userId): RestoreVersionResponse
+	{
 		$response = new RestoreVersionResponse();
 
 		$accessError = $this->getAccessError($templateId, $userId);
@@ -1116,6 +1214,18 @@ class WorkflowTemplateHistoryService
 
 		try
 		{
+			$drafts = WorkflowTemplateDraftTable::getList(['filter' => ['=TEMPLATE_ID' => $templateId,
+				'!=ID' => $restored['ID']], 'order' => ['CREATED' => 'DESC', 'ID' => 'DESC'], 'limit' => 1])->fetch();
+			$next = $drafts['TEMPLATE_DATA']['TEMPLATE']
+				?? ($this->getPersistedTemplate($templateId, ['TEMPLATE'])['TEMPLATE'] ?? []);
+			$prepared = (new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService())
+				->prepare($templateId, $next, restoring: true);
+			if (!$prepared->isSuccess())
+			{
+				$this->rollbackTransaction($connection);
+
+				return $response->addErrors($prepared->getErrors());
+			}
 			$deleted = WorkflowTemplateDraftTable::delete((int)$restored['ID']);
 		}
 		catch (\Throwable)
@@ -1166,6 +1276,15 @@ class WorkflowTemplateHistoryService
 	 * The user keeps the restored draft: the backup copy is not needed anymore.
 	 */
 	public function discardRestoreBackup(int $templateId, ?int $userId): RestoreVersionResponse
+	{
+		$result = (new \Bitrix\Bizproc\Public\Service\TemplateBlock\TemplateBlockWriteService())
+			->withinLockedTemplate($templateId, fn(): RestoreVersionResponse => $this->discardRestoreBackupInternal($templateId, $userId));
+
+		return $result instanceof RestoreVersionResponse
+			? $result : (new RestoreVersionResponse())->addErrors($result->getErrors());
+	}
+
+	private function discardRestoreBackupInternal(int $templateId, ?int $userId): RestoreVersionResponse
 	{
 		$response = new RestoreVersionResponse();
 
@@ -1318,6 +1437,25 @@ class WorkflowTemplateHistoryService
 		}
 
 		return true;
+	}
+
+	/**
+	 * Whether the journal of the template already holds a publication of the type, whoever wrote it.
+	 */
+	public function hasPublication(int $templateId, TemplatePublicationType $type): bool
+	{
+		foreach ($this->getRecordedEvents($templateId) as $row)
+		{
+			if (
+				(int)$row['EVENT_TYPE'] === TemplateChangeEventType::Publication->value
+				&& (int)$row['PUBLICATION_TYPE'] === $type->value
+			)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

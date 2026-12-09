@@ -24,6 +24,7 @@ class User extends AbstractEntity
 		public readonly ?string $email = null,
 		public readonly ?string $externalAuthId = null,
 		public readonly ?array $rights = null,
+		public readonly ?bool $isDeleted = null,
 	)
 	{
 
@@ -43,6 +44,7 @@ class User extends AbstractEntity
 	{
 		return new static(
 			id: static::mapInteger($props, 'id'),
+			isDeleted: static::mapBool($props, 'isDeleted'),
 			name: static::mapString($props, 'name'),
 			role: static::mapString($props, 'role') ?? self::mapBool($props, 'role'),
 			type: static::mapBackedEnum($props, 'type', Type::class),
@@ -58,6 +60,7 @@ class User extends AbstractEntity
 	{
 		return [
 			'id' => $this->id,
+			'isDeleted' => $this->isDeleted,
 			'name' => $this->name,
 			'role' => $this->role,
 			'type' => $this->type,

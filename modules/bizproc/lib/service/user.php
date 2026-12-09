@@ -2,11 +2,11 @@
 namespace Bitrix\Bizproc\Service;
 
 use Bitrix\Bizproc\FieldType;
+use Bitrix\Bizproc\Integration\HumanResources\Structure\LegacyDepartmentMap;
+use Bitrix\Bizproc\Integration\HumanResources\Structure\StructureDirectory;
 use Bitrix\Main;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
-use Bitrix\HumanResources\Service\Container;
-use Bitrix\HumanResources\Item\NodeMember;
-use Bitrix\HumanResources\Compatibility\Utils\DepartmentBackwardAccessCode;
 use Bitrix\Main\UserGroupTable;
 
 class User extends \CBPRuntimeService
@@ -15,6 +15,19 @@ class User extends \CBPRuntimeService
 	protected const DEPARTMENT_OPTION_NAME = 'iblock_structure';
 
 	protected array $users = [];
+
+	private readonly StructureDirectory $structureDirectory;
+	private readonly LegacyDepartmentMap $legacyDepartments;
+
+	public function __construct(
+		?StructureDirectory $structureDirectory = null,
+		?LegacyDepartmentMap $legacyDepartments = null,
+	)
+	{
+		$serviceLocator = ServiceLocator::getInstance();
+		$this->structureDirectory = $structureDirectory ?? $serviceLocator->get(StructureDirectory::class);
+		$this->legacyDepartments = $legacyDepartments ?? $serviceLocator->get(LegacyDepartmentMap::class);
+	}
 
 	public function getUserDepartments(int $userId): array
 	{
@@ -106,6 +119,10 @@ class User extends \CBPRuntimeService
 	public function getUserBaseFields(): array
 	{
 		return [
+			'ID' => [
+				'Name' => Loc::getMessage('BP_SERVICE_USER_ID'),
+				'Type' => 'int',
+			],
 			'ACTIVE' => [
 				'Name' => Loc::getMessage('BP_SERVICE_USER_ACTIVE'),
 				'Type' => 'bool',
@@ -156,6 +173,10 @@ class User extends \CBPRuntimeService
 			],
 			'PERSONAL_CITY' => [
 				'Name' => Loc::getMessage('BP_SERVICE_USER_PERSONAL_CITY'),
+				'Type' => 'string',
+			],
+			'TIME_ZONE' => [
+				'Name' => Loc::getMessage('BP_SERVICE_USER_TIME_ZONE'),
 				'Type' => 'string',
 			],
 			'UF_DEPARTMENT' => [
@@ -209,26 +230,7 @@ class User extends \CBPRuntimeService
 			return $this->getDepartmentChainOld($departmentId);
 		}
 
-		$chain = [];
-		$node = $this->getDepartmentNode($departmentId);
-
-		if ($node)
-		{
-			$nodes = Container::getNodeRepository()->getParentOf(
-				$node,
-				\Bitrix\HumanResources\Enum\DepthLevel::FULL,
-			);
-			foreach ($nodes as $parent)
-			{
-				$idByAccessCode = DepartmentBackwardAccessCode::extractIdFromCode($parent->accessCode);
-				if ($idByAccessCode !== null)
-				{
-					$chain[] = $idByAccessCode;
-				}
-			}
-		}
-
-		return $chain;
+		return $this->legacyDepartments->getDepartmentChain($departmentId);
 	}
 
 	public function getUserHeads(int $userId): array
@@ -262,15 +264,7 @@ class User extends \CBPRuntimeService
 			return $this->getDepartmentHeadOld($departmentId);
 		}
 
-		$node = $this->getDepartmentNode($departmentId);
-		if (!$node)
-		{
-			return null;
-		}
-
-		$head = current(Container::getNodeMemberService()->getDefaultHeadRoleEmployees($node->id)->getItemMap());
-
-		return $head->entityId ?? null;
+		return $this->legacyDepartments->getDepartmentHeadId($departmentId);
 	}
 
 	public function getUserSchedule(int $userId): Sub\UserSchedule
@@ -288,7 +282,7 @@ class User extends \CBPRuntimeService
 
 	private function canUseHumanResources(): bool
 	{
-		return Main\Loader::includeModule('humanresources');
+		return $this->legacyDepartments->isAvailable();
 	}
 
 	private function canUseIblockApi()
@@ -385,7 +379,7 @@ class User extends \CBPRuntimeService
 			return $this->extractUsersFromDepartmentOld($departmentId, $recursive);
 		}
 
-		$node = $this->getDepartmentNode($departmentId);
+		$node = $this->legacyDepartments->findNodeByDepartmentId($departmentId);
 		if (!$node)
 		{
 			return null;
@@ -425,12 +419,10 @@ class User extends \CBPRuntimeService
 			return $this->extractUsersFromAllDepartmentsOld();
 		}
 
-		$rootNode = \Bitrix\HumanResources\Util\StructureHelper::getRootStructureDepartment();
+		$rootNode = $this->structureDirectory->getRootDepartment();
 		if ($rootNode)
 		{
-			$employees = Container::getNodeMemberService()->getAllEmployees($rootNode->id, true);
-
-			$result = array_map(static fn(NodeMember $item) => $item->entityId, [...$employees->getItemMap()]);
+			$result = $this->structureDirectory->getEmployeeIds($rootNode->id, true);
 			Main\Type\Collection::normalizeArrayValuesByInt($result);
 
 			return $result;
@@ -496,19 +488,12 @@ class User extends \CBPRuntimeService
 			return null;
 		}
 
-		$node = Container::getNodeRepository()->getById($nodeId);
-		if (!$node)
+		if (!$this->structureDirectory->getNode($nodeId))
 		{
 			return [];
 		}
 
-		$employeesCollection = Container::getNodeMemberService()->getAllEmployees($nodeId, $recursive);
-
-		return array_values(
-			array_unique(
-				array_map(static fn(NodeMember $item) => (int)$item->entityId, [...$employeesCollection->getItemMap()])
-			)
-		);
+		return array_values(array_unique($this->structureDirectory->getEmployeeIds($nodeId, $recursive)));
 	}
 
 	private function convertValues(array &$values, array $userFields): void
@@ -523,12 +508,34 @@ class User extends \CBPRuntimeService
 			{
 				$values[$id] = $this->convertSelectValue($values[$id], $field);
 			}
+			elseif ($field['Type'] === 'user')
+			{
+				$values[$id] = $this->convertEmployeeValue($values[$id]);
+			}
 		}
 
 		if (!empty($values['UF_DEPARTMENT']))
 		{
 			$values['UF_DEPARTMENT_PRINTABLE'] = $this->loadDepartmentNames($values['UF_DEPARTMENT']);
 		}
+	}
+
+	private function convertEmployeeValue(mixed $value): mixed
+	{
+		if (is_array($value))
+		{
+			return array_map($this->convertEmployeeValue(...), $value);
+		}
+
+		if (
+			(is_int($value) && $value > 0)
+			|| (is_string($value) && preg_match('/^[0-9]+$/D', $value) === 1 && trim($value, '0') !== '')
+		)
+		{
+			return 'user_' . $value;
+		}
+
+		return $value;
 	}
 
 	private function convertSelectValue($value, $field)
@@ -591,6 +598,7 @@ class User extends \CBPRuntimeService
 					'WORK_POSITION',
 					'PERSONAL_WWW',
 					'PERSONAL_CITY',
+					'TIME_ZONE',
 				],
 				'SELECT' => [
 					'UF_DEPARTMENT',
@@ -612,12 +620,7 @@ class User extends \CBPRuntimeService
 		{
 			if ($this->canUseHumanResources())
 			{
-				$user['HR_NODE_IDS'] =
-					array_map(
-						static fn (\Bitrix\HumanResources\Item\Node $node) => $node->id,
-						[...Container::getNodeRepository()->findAllByUserId($userId)->getItemMap()]
-					)
-				;
+				$user['HR_NODE_IDS'] = $this->structureDirectory->getUserNodeIds($userId);
 				$user['HR_NODE'] = array_map(static fn(int $id) => 'group_hr' . $id, $user['HR_NODE_IDS']);
 			}
 
@@ -642,17 +645,7 @@ class User extends \CBPRuntimeService
 			return $this->loadDepartmentNamesOld($ids);
 		}
 
-		$codes = array_map(
-			static fn($id) => DepartmentBackwardAccessCode::makeById($id),
-			$ids
-		);
-
-		$collection = Container::getNodeRepository()->findAllByAccessCodes($codes);
-		$names = [];
-		foreach ($collection as $node)
-		{
-			$names[DepartmentBackwardAccessCode::extractIdFromCode($node->accessCode)] = $node->name;
-		}
+		$names = $this->legacyDepartments->getDepartmentNames($ids);
 
 		return array_values(array_filter(
 			array_map(
@@ -660,11 +653,6 @@ class User extends \CBPRuntimeService
 				$ids
 			)
 		));
-	}
-
-	private function getDepartmentNode(int $departmentId): ?\Bitrix\HumanResources\Item\Node
-	{
-		return Container::getNodeRepository()->getByAccessCode(DepartmentBackwardAccessCode::makeById($departmentId));
 	}
 
 	/**

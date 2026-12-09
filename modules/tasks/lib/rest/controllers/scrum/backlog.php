@@ -3,15 +3,60 @@
 namespace Bitrix\Tasks\Rest\Controllers\Scrum;
 
 use Bitrix\Main\Error;
-use Bitrix\Tasks\Rest\Controllers\Base;
+use Bitrix\Main\Loader;
+use Bitrix\Socialnetwork\Item\Workgroup;
 use Bitrix\Tasks\Scrum\Form\EntityForm;
 use Bitrix\Tasks\Scrum\Service\BacklogService;
 use Bitrix\Tasks\Scrum\Service\EntityService;
 use Bitrix\Tasks\Scrum\Service\ItemService;
+use Bitrix\Tasks\Scrum\Service\SprintService;
 
-class Backlog extends Base
+class Backlog extends BaseController
 {
 	use UserTrait;
+
+	protected function getReadOnlyActions(): array
+	{
+		return [
+			'getFields',
+			'get',
+		];
+	}
+
+	protected function resolveGroupId(string $actionName): ?int
+	{
+		return match ($actionName)
+		{
+			'add' => $this->normalizeGroupId($this->findSourceParameter('fields.groupId')),
+			'update', 'delete' => $this->resolveGroupIdByBacklog($this->findSourceParameter('id')),
+			default => null,
+		};
+	}
+
+	private function resolveGroupIdByBacklog(mixed $backlogId): ?int
+	{
+		$backlog = $this->findBacklog(is_numeric($backlogId) ? (int)$backlogId : 0);
+
+		return $backlog ? $this->normalizeGroupId($backlog->getGroupId()) : null;
+	}
+
+	/**
+	 * Backlog of the request, null when the id belongs to a sprint or to nothing:
+	 * both live in the same table.
+	 */
+	private function findBacklog(int $backlogId): ?EntityForm
+	{
+		$backlog = $this->findEntity($backlogId);
+
+		return $backlog?->getEntityType() === EntityForm::BACKLOG_TYPE ? $backlog : null;
+	}
+
+	private function normalizeGroupId(mixed $groupId): ?int
+	{
+		$groupId = is_numeric($groupId) ? (int)$groupId : 0;
+
+		return $groupId > 0 ? $groupId : null;
+	}
 
 	/**
 	 * Returns available fields.
@@ -196,7 +241,14 @@ class Backlog extends Base
 			return null;
 		}
 
-		if (!$this->checkAccess($backlog->getGroupId()))
+		// Workgroup::getById() loads the whole member list, so it stays behind the permission checks.
+		$sourceGroupId = $backlog->getGroupId();
+		if (
+			!Loader::includeModule('socialnetwork')
+			|| !$this->checkAccess($sourceGroupId)
+			|| !$this->checkEditAccess($sourceGroupId)
+			|| !Workgroup::getById($sourceGroupId)
+		)
 		{
 			$this->errorCollection->add([new Error('Access denied')]);
 
@@ -206,13 +258,32 @@ class Backlog extends Base
 		if (array_key_exists('groupId', $fields) && is_numeric($fields['groupId']))
 		{
 			$groupId = (int) $fields['groupId'];
-			$itemService = new ItemService();
-
-			$isGroupUpdatingAction = ($backlog->getGroupId() !== $groupId);
-			$hasBacklogItems = (!empty($itemService->getItemIdsByEntityId($backlog->getId())));
-
-			if ($isGroupUpdatingAction)
+			if ($sourceGroupId !== $groupId)
 			{
+				$sprintService = new SprintService($this->getUserId());
+				if (
+					$groupId <= 0
+					|| !$this->checkAccess($groupId)
+					|| !$this->checkEditAccess($groupId)
+					|| !$sprintService->canManageSprint($this->getUserId(), $sourceGroupId)
+					|| !$sprintService->canManageSprint($this->getUserId(), $groupId)
+				)
+				{
+					$this->errorCollection->add([new Error('Access denied')]);
+
+					return null;
+				}
+
+				$targetGroup = Workgroup::getById($groupId);
+				if (!$targetGroup || !$targetGroup->isScrumProject())
+				{
+					$this->errorCollection->add([new Error('Access denied')]);
+
+					return null;
+				}
+
+				$itemService = new ItemService();
+				$hasBacklogItems = (!empty($itemService->getItemIdsByEntityId($backlog->getId())));
 				if ($hasBacklogItems)
 				{
 					$this->errorCollection->add([new Error('It is forbidden move a backlog with items')]);

@@ -11,12 +11,13 @@ use Bitrix\StaffTrack\Internal\Repository\OfficeRepository;
 use Bitrix\StaffTrack\Internal\Service\Office\OfficeChangeNotifier;
 
 /**
- * Annuls the requests to see the staff of an office for the three reasons that take them away: the office
- * is removed, the requester is assigned to it, the requester is deactivated.
+ * Annuls the requests to see the staff of an office for the four reasons that take them away: the office
+ * is removed or opened to everyone, the requester is assigned to it, the requester is deactivated.
  *
  * What is written comes first and what people are told follows it: the deciders lose the confirmations of
  * an annulled request, and the requester is told why and pushed the office, except a deactivated one, who
- * is told nothing. A failure of the messenger or of the push channel is logged and takes nothing back.
+ * is told nothing, and one whose office was opened where the requesters are not to be told. A failure of
+ * the messenger or of the push channel is logged and takes nothing back.
  */
 class AccessRequestCanceller
 {
@@ -69,6 +70,68 @@ class AccessRequestCanceller
 		foreach ($pending as $request)
 		{
 			$this->announce($request, $officeId, $officeTitle, OfficeAccessNotifier::RESULT_OFFICE_DELETED);
+		}
+	}
+
+	/**
+	 * Closes every pending request to an office opened to everyone and returns the requests it closed: nobody
+	 * asks to see a staff everybody sees. The rows stay, and so do the grants and the refusals. Runs inside the
+	 * transaction of the change of the mode, on the connection its caller chose, and a failure of the storage
+	 * leaves it to roll back.
+	 *
+	 * @param int $officeId
+	 * @return list<array{id: int, userId: int, revision: int}>
+	 */
+	public function takeForOpenedOffice(int $officeId): array
+	{
+		return $this->requestRepository->closePendingOfOffice($officeId);
+	}
+
+	/**
+	 * Tells about the requests the opening of an office to everyone closed, once the opening is committed, a
+	 * portion at a time: the deciders lose the confirmations of a portion first, then each of its requesters
+	 * learns that everybody sees the staff now and is pushed the office.
+	 *
+	 * @param array<array{id: int, userId: int, revision: int}> $closed what {@see takeForOpenedOffice()} returned
+	 * @param int $officeId
+	 * @param string $title
+	 * @param bool $notifyRequesters false leaves the requesters untold and unpushed, as where the directory of
+	 *     offices is off: the confirmations leave all the same
+	 * @return void
+	 */
+	public function afterOfficeOpened(array $closed, int $officeId, string $title, bool $notifyRequesters): void
+	{
+		foreach (array_chunk($closed, self::CHUNK_SIZE) as $portion)
+		{
+			foreach ($portion as $request)
+			{
+				$this->runQuietly(
+					'dropRequest',
+					fn () => $this->notifier->dropRequest($request['id'], $request['revision']),
+				);
+			}
+
+			if (!$notifyRequesters)
+			{
+				continue;
+			}
+
+			foreach ($portion as $request)
+			{
+				$this->runQuietly(
+					'sendResult',
+					fn () => $this->notifier->sendResult(
+						OfficeAccessNotifier::RESULT_OPENED_TO_ALL,
+						$request['userId'],
+						$officeId,
+						$title,
+					),
+				);
+				$this->runQuietly(
+					'notifyAccessChanged',
+					fn () => $this->changeNotifier->notifyAccessChanged($request['userId'], $officeId),
+				);
+			}
 		}
 	}
 

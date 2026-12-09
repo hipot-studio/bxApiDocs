@@ -24,8 +24,14 @@ class GroupProvider
 		return static::getInstance()?->getGroupType($groupId) === Type::Collab;
 	}
 
+	/**
+	 * Returns whether the container is a legacy project.
+	 *
+	 * @see \Bitrix\Socialnetwork\Item\Workgroup::isCollabProject() the definition of the new Project
+	 */
 	public static function isProject(int $groupId): bool
 	{
 		return static::getInstance()?->getGroupType($groupId) === Type::Project;
 	}
+
 }

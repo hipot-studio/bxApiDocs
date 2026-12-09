@@ -17,9 +17,8 @@ use Bitrix\Bizproc\Internal\Repository\Mapper\AccessPermissionMapper;
 use Bitrix\Bizproc\Internal\Repository\Mapper\AccessRoleMapper;
 use Bitrix\Main\Access\AccessCode;
 use Bitrix\Main\Access\Exception\RoleRelationSaveException;
-use Bitrix\Main\Application;
-use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\ORM\Data\AddResult;
+use Bitrix\Main\ORM\Data\AddStrategy\Insert;
 use Bitrix\Main\ORM\Data\UpdateResult;
 use Bitrix\Main\UserAccessTable;
 
@@ -236,8 +235,6 @@ class AccessRepository implements AccessRepositoryInterface
 			return;
 		}
 
-		$connection = Application::getConnection();
-
 		$values = [];
 		foreach ($rows as $row)
 		{
@@ -249,9 +246,11 @@ class AccessRepository implements AccessRepositoryInterface
 				continue;
 			}
 
-			$expression = new SqlExpression('(?i, ?s, ?i)', $roleId, $permissionId, $value);
-			$expression->setConnection($connection);
-			$values[] = $expression->compile();
+			$values[] = [
+				'ROLE_ID' => $roleId,
+				'PERMISSION_ID' => $permissionId,
+				'VALUE' => $value,
+			];
 		}
 
 		if (empty($values))
@@ -259,17 +258,14 @@ class AccessRepository implements AccessRepositoryInterface
 			return;
 		}
 
+		// Plain insert strategy: no events, field checks or cache cleaning, an SQL failure is thrown as before.
+		$insert = new Insert(PermissionTable::getEntity());
+
 		// Chunked: a wide selective scope produces thousands of rows, one statement would grow past the
 		// DB packet limit and hold the transaction open longer than needed.
 		foreach (array_chunk($values, self::INSERT_BATCH_SIZE) as $chunk)
 		{
-			$expression = new SqlExpression(
-				'INSERT INTO ?# (ROLE_ID, PERMISSION_ID, VALUE) VALUES ' . implode(',', $chunk),
-				PermissionTable::getTableName(),
-			);
-			$expression->setConnection($connection);
-
-			$connection->query($expression->compile());
+			$insert->addMulti($chunk);
 		}
 	}
 
@@ -285,8 +281,6 @@ class AccessRepository implements AccessRepositoryInterface
 
 	public function replaceRoleRelations(int $roleId, array $accessCodes): void
 	{
-		$connection = Application::getConnection();
-
 		RoleRelationTable::deleteList(['=ROLE_ID' => $roleId]);
 
 		$values = [];
@@ -298,9 +292,10 @@ class AccessRepository implements AccessRepositoryInterface
 				throw new RoleRelationSaveException();
 			}
 
-			$expression = new SqlExpression('(?i, ?s)', $roleId, trim($code));
-			$expression->setConnection($connection);
-			$values[] = $expression->compile();
+			$values[] = [
+				'ROLE_ID' => $roleId,
+				'RELATION' => trim($code),
+			];
 		}
 
 		if (empty($values))
@@ -308,15 +303,9 @@ class AccessRepository implements AccessRepositoryInterface
 			return;
 		}
 
-		$expression = new SqlExpression(
-			'INSERT INTO ?# (ROLE_ID, RELATION) VALUES ' . implode(',', $values),
-			RoleRelationTable::getTableName(),
-		);
-		$expression->setConnection($connection);
-
 		try
 		{
-			$connection->query($expression->compile());
+			(new Insert(RoleRelationTable::getEntity()))->addMulti($values);
 		}
 		catch (\Exception $e)
 		{

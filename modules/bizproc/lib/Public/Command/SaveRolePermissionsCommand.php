@@ -31,6 +31,15 @@ use Bitrix\Main\Result;
  */
 final class SaveRolePermissionsCommand extends AbstractCommand
 {
+	public const CONFIRM_PARAM_MANUAL_START_RIGHTS = 'manualStartRightsConfirmed';
+
+	public static function isManualStartConfirmed(array $parameters): bool
+	{
+		$value = $parameters[self::CONFIRM_PARAM_MANUAL_START_RIGHTS] ?? null;
+
+		return $value !== null && filter_var($value, FILTER_VALIDATE_BOOLEAN);
+	}
+
 	/**
 	 * @param array<int, array{
 	 *     id?: int|string,
@@ -46,6 +55,7 @@ final class SaveRolePermissionsCommand extends AbstractCommand
 		public readonly array $userGroups,
 		public readonly array $deletedUserGroups = [],
 		public readonly bool $preserveInexpressibleValues = false,
+		public readonly bool $manualStartRightsConfirmed = false,
 	)
 	{
 	}
@@ -57,6 +67,7 @@ final class SaveRolePermissionsCommand extends AbstractCommand
 			'userGroups' => $this->userGroups,
 			'deletedUserGroups' => $this->deletedUserGroups,
 			'preserveInexpressibleValues' => $this->preserveInexpressibleValues,
+			'manualStartRightsConfirmed' => $this->manualStartRightsConfirmed,
 		];
 	}
 
@@ -67,6 +78,7 @@ final class SaveRolePermissionsCommand extends AbstractCommand
 			userGroups: (array)($props['userGroups'] ?? []),
 			deletedUserGroups: (array)($props['deletedUserGroups'] ?? []),
 			preserveInexpressibleValues: (bool)($props['preserveInexpressibleValues'] ?? false),
+			manualStartRightsConfirmed: (bool)($props['manualStartRightsConfirmed'] ?? false),
 		);
 	}
 
@@ -77,6 +89,7 @@ final class SaveRolePermissionsCommand extends AbstractCommand
 			$this->userGroups,
 			$this->deletedUserGroups,
 			$this->preserveInexpressibleValues,
+			$this->manualStartRightsConfirmed,
 		);
 	}
 }

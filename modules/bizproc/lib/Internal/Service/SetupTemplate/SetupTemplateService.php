@@ -37,7 +37,8 @@ class SetupTemplateService
 	 * @param string $instanceId Identifier of workflow instance
 	 * @param int $templateId Identifier of workflow template
 	 * @param array<string, string> $constantValues [constantId => constantValue, ...]
-	 * @param bool $skipAccessValidation Skip UI-level access checks on constant values (use only for trusted scenario flows).
+	 * @param bool $skipAccessValidation Skip value access checks and the launch-right check for writing constants.
+	 *  Only trusted server-side callers that have already authorized the operation may enable this flag.
 	 * @param bool $applyDefaults Fill setup-block constants that were not passed in $constantValues with their configured defaults (use for scenario/auto-start flows).
 	 *
 	 * @return Result
@@ -264,12 +265,36 @@ class SetupTemplateService
 	 */
 	public function normalizeConstantsByTemplate(array $template, array $constants): array
 	{
+		return $this->normalizeConstantsByActiveSetupIds(
+			$this->collectActiveSetupConstantIds($template),
+			$constants,
+		);
+	}
+
+	/**
+	 * Setup constant codes of all setup activities of a template, or null when the constants must not be
+	 * normalized: the body is empty or a setup activity carries invalid blocks.
+	 *
+	 * @param array $template Workflow template tree.
+	 * @return list<string>|null
+	 */
+	public function collectActiveSetupConstantIds(array $template): ?array
+	{
 		if ($template === [])
 		{
-			return $constants;
+			return null;
 		}
 
-		$activeSetupConstantIds = $this->getActiveSetupConstantIds($template);
+		return $this->getActiveSetupConstantIds($template);
+	}
+
+	/**
+	 * @param list<string>|null $activeSetupConstantIds Result of collectActiveSetupConstantIds().
+	 * @param array<string, mixed> $constants Template constants keyed by constant code.
+	 * @return array<string, mixed>
+	 */
+	public function normalizeConstantsByActiveSetupIds(?array $activeSetupConstantIds, array $constants): array
+	{
 		if ($activeSetupConstantIds === null)
 		{
 			return $constants;

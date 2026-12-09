@@ -7,6 +7,7 @@ namespace Bitrix\Bizproc\Workflow\Template\Entity;
 use Bitrix\Main\Application;
 use Bitrix\Main\ORM;
 use Bitrix\Main\ORM\Data\DataManager;
+use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\ORM\Fields\Validators\LengthValidator;
 use Bitrix\Main\Type\DateTime;
 
@@ -28,6 +29,8 @@ use Bitrix\Main\Type\DateTime;
  */
 class WorkflowTemplateSectionTable extends DataManager
 {
+	use DeleteByFilterTrait;
+
 	public static function getTableName(): string
 	{
 		return 'b_bp_workflow_template_section';
@@ -42,8 +45,8 @@ class WorkflowTemplateSectionTable extends DataManager
 	{
 		return [
 			(new ORM\Fields\IntegerField('ID'))
-				->configureRequired()
 				->configurePrimary()
+				->configureAutocomplete()
 			,
 			(new ORM\Fields\IntegerField('TEMPLATE_ID'))
 				->configureRequired()
@@ -87,20 +90,30 @@ class WorkflowTemplateSectionTable extends DataManager
 		$connection->queryExecute($sql);
 	}
 
+	public static function upsertSections(int $templateId, array $sections): void
+	{
+		if (!$sections)
+		{
+			return;
+		}
+
+		$now = new DateTime();
+		$rows = [];
+		foreach ($sections as $section)
+		{
+			$rows[] = [
+				'TEMPLATE_ID' => $templateId,
+				'SECTION_ID' => $section->id,
+				'PATH' => $section->path,
+				'DATE_MODIFY' => $now,
+			];
+		}
+
+		static::addMulti($rows, true);
+	}
+
 	public static function deleteByTemplate(int $templateId): void
 	{
-		$query = static::query()
-			->setSelect(['ID'])
-			->where('TEMPLATE_ID', $templateId)
-		;
-
-		while ($row = $query->fetch())
-		{
-			static::delete(
-				[
-					'ID' => $row['ID'],
-				],
-			);
-		}
+		static::deleteByFilter(['=TEMPLATE_ID' => $templateId]);
 	}
 }

@@ -2728,6 +2728,7 @@ HTML;
 			'controlId' => $controlId,
 		]);
 		$uploader = new \Bitrix\UI\FileUploader\Uploader($propertyController);
+		$uploadedFileIds = [];
 
 		if (!$isMultiple || !is_array($field))
 		{
@@ -2744,6 +2745,7 @@ HTML;
 				$pendingFiles = $uploader->getPendingFiles([$field]);
 				$pendingFiles->makePersistent();
 				$field = $pendingFiles->getFileIds();
+				$uploadedFileIds = $field;
 			}
 		}
 		else
@@ -2767,8 +2769,13 @@ HTML;
 				$controlId,
 				$savedFiles
 			);
-			$field = array_merge($savedFiles, $pendingFiles->getFileIds());
+			$uploadedFileIds = $pendingFiles->getFileIds();
+			$field = array_merge($savedFiles, $uploadedFileIds);
 		}
+
+		// Only files uploaded in this request are trusted: the session registry of checkFiles() is keyed
+		// by the property control id and also holds files of other products opened in the same session.
+		$property->addTrustedFileIds($uploadedFileIds);
 
 		return $field;
 	}

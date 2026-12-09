@@ -4,6 +4,8 @@ namespace Bitrix\Bizproc\FileUploader;
 
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
+use Bitrix\UI\FileUploader\UploadRequest;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\UploaderController;
@@ -51,7 +53,7 @@ class ParametersUploaderController extends UploaderController
 		return new Configuration();
 	}
 
-	public function canUpload()
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return $this->hasRights();
 	}

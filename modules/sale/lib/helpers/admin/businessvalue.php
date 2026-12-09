@@ -480,7 +480,7 @@ final class BusinessValueControl
 								?>
 								<tr>
 									<td></td>
-									<td style="color:#ff1118; padding: 1em 0 0 13em;">
+									<td style="color:#d9001b; padding: 1em 0 0 13em;">
 										<?
 
 										foreach ($error as $k => $e)
@@ -508,6 +508,8 @@ final class BusinessValueControl
 								.$codeKey.']['
 								.($personTypeId ?: BusinessValueTable::COMMON_PERSON_TYPE_ID).']';
 
+							$labelId = self::getCodeLabelId($consumerKey, $personTypeId, $codeKey);
+
 							ob_start(); // $columnsHTML
 
 							if (isset($consumer['RENDER_COLUMNS']) && is_callable($consumer['RENDER_COLUMNS']))
@@ -517,7 +519,7 @@ final class BusinessValueControl
 							else
 							{
 								?>
-								<td>
+								<td id="<?= htmlspecialcharsbx($labelId) ?>">
 									<?
 
 									if (isset($code['CONSUMERS']) && is_array($code['CONSUMERS']) && count($code['CONSUMERS']) > 1)
@@ -528,6 +530,7 @@ final class BusinessValueControl
 											src="/bitrix/js/main/core/images/hint.gif"
 											style="cursor: help;"
 											title="<?= htmlspecialcharsbx(implode(', ', $code['CONSUMERS'])) ?>"
+											alt=""
 										>
 										<?
 									}
@@ -578,7 +581,15 @@ final class BusinessValueControl
 
 									try
 									{
-										$hideCode = self::renderMapping($mappings, $inputNamePrefix, $providerInput, $providerValueInput, $commonProviderInput, $commonProviderValueInput);
+										$hideCode = self::renderMapping(
+											$mappings,
+											$inputNamePrefix,
+											$providerInput,
+											$providerValueInput,
+											$commonProviderInput,
+											$commonProviderValueInput,
+											$labelId
+										);
 									}
 									catch (SystemException $exception)
 									{
@@ -660,8 +671,30 @@ final class BusinessValueControl
 		self::renderScript();
 	}
 
-	/** @internal */
-	public static function renderMapping(array $mappings, $inputNamePrefix, array $providerInput, array $providerValueInput, ?array $commonProviderInput = null, ?array $commonProviderValueInput = null)
+	private static function getCodeLabelId($consumerKey, $personTypeId, $codeKey): string
+	{
+		$id = 'bizval_label_'
+			. ($personTypeId ?: BusinessValueTable::COMMON_PERSON_TYPE_ID) . '_'
+			. ($consumerKey ?: BusinessValueTable::COMMON_CONSUMER_KEY) . '_'
+			. $codeKey
+		;
+
+		return preg_replace('/[^A-Za-z0-9_-]/', '_', $id);
+	}
+
+	/**
+	 * @internal
+	 * @param string $labelId id of the cell with the name of the code; the controls get it as aria-labelledby
+	 */
+	public static function renderMapping(
+		array $mappings,
+		$inputNamePrefix,
+		array $providerInput,
+		array $providerValueInput,
+		?array $commonProviderInput = null,
+		?array $commonProviderValueInput = null,
+		string $labelId = ''
+	)
 	{
 		foreach ($mappings as &$m)
 			$m = self::correctMapping($providerInput, $providerValueInput, $m);
@@ -735,6 +768,18 @@ final class BusinessValueControl
 		if (! $mappings['EXACT'] && $mappings['COMMON'])
 			$providerInput['DISABLED'] = $valueInput['DISABLED'] = true;
 
+		if ($labelId !== '')
+		{
+			if (empty($providerInput['HIDDEN']))
+			{
+				$providerInput['ARIA-LABELLEDBY'] = $labelId;
+			}
+			if (empty($valueInput['HIDDEN']))
+			{
+				$valueInput['ARIA-LABELLEDBY'] = $labelId;
+			}
+		}
+
 		// !!! Do not change DOM !!!
 		?><span><?=
 
@@ -748,7 +793,7 @@ final class BusinessValueControl
 			<?=Loc::getMessage('BIZVAL_PAGE_DELETE_MAPPING')?>
 			<input
 				type="checkbox"
-				name="<?=$inputNamePrefix?>[DELETE]"'
+				name="<?=$inputNamePrefix?>[DELETE]"
 				<?if (! $mappings['EXACT'] && $mappings['COMMON']):?>
 					checked
 				<?endif?>
@@ -802,6 +847,7 @@ final class BusinessValueControl
 				var	providerKey = keyElement.options[keyElement.selectedIndex].value,
 					wrapElement = keyElement.parentNode.nextSibling,
 					name = wrapElement.firstChild.name,
+					labelledBy = keyElement.getAttribute('aria-labelledby'),
 					personProviderValueInput = <?
 
 						$personProviderValueInput = self::$personProviderValueInput;
@@ -823,6 +869,10 @@ final class BusinessValueControl
 
 				wrapElement.innerHTML = personProviderValueInput[personTypeId][providerKey];
 				wrapElement.firstChild.name = name;
+				if (labelledBy && wrapElement.firstChild.type !== 'hidden')
+				{
+					wrapElement.firstChild.setAttribute('aria-labelledby', labelledBy);
+				}
 
 				if (! filterMode)
 				{

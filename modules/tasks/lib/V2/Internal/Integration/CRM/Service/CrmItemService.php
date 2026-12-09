@@ -43,7 +43,13 @@ class CrmItemService
 		);
 	}
 
-	public function add(int $taskId, int $userId, array $crmItemIds, bool $useConsistency = false): void
+	public function add(
+		int $taskId,
+		int $userId,
+		array $crmItemIds,
+		bool $useConsistency = false,
+		?string $eventGuid = null,
+	): void
 	{
 		if (empty($crmItemIds))
 		{
@@ -69,6 +75,7 @@ class CrmItemService
 		$config = new UpdateConfig(
 			userId: $userId,
 			useConsistency: $useConsistency,
+			eventGuid: $eventGuid,
 		);
 
 		$this->updateTaskService->update(

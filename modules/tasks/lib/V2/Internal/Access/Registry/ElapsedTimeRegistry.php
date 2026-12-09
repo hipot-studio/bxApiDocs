@@ -41,6 +41,7 @@ final class ElapsedTimeRegistry
 		$select = [
 			'ID',
 			'USER_ID',
+			'TASK_ID',
 		];
 
 		$results = ElapsedTimeTable::query()

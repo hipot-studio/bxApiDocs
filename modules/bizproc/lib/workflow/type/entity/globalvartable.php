@@ -26,6 +26,7 @@ use Bitrix\Main\ORM\Event;
  */
 class GlobalVarTable extends Main\ORM\Data\DataManager
 {
+	use ConditionalGlobalFieldMutationTrait;
 	use PropertyValueSerializationTrait;
 
 	public static function getTableName(): string

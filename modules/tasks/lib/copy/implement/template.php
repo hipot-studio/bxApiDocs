@@ -41,7 +41,9 @@ class Template extends Base
 	{
 		$taskTemplates = new \CTaskTemplates();
 
-		$result = $taskTemplates->add($fields);
+		$result = $taskTemplates->add($fields, [
+			\CTaskTemplates::SKIP_REPLICATION_VALIDATION => true,
+		]);
 
 		if (!$result)
 		{
@@ -72,7 +74,9 @@ class Template extends Base
 	public function update($templateId, array $fields)
 	{
 		$taskTemplates = new \CTaskTemplates();
-		$taskTemplates->update($templateId, $fields);
+		$taskTemplates->update($templateId, $fields, [
+			\CTaskTemplates::SKIP_REPLICATION_VALIDATION => true,
+		]);
 	}
 
 	/**

@@ -347,7 +347,7 @@ abstract class Check extends AbstractCheck
 						'currency' => $delivery['CURRENCY'],
 						'quantity' => $delivery['QUANTITY'],
 						'vat' => $delivery['VAT'],
-						'vat_sum' => $delivery['VAT_SUM'],
+						'vat_sum' => $delivery['VAT_SUM'] ?? 0,
 						'payment_object' => $delivery['PAYMENT_OBJECT'],
 					];
 
@@ -624,6 +624,7 @@ abstract class Check extends AbstractCheck
 				'CURRENCY' => $shipment->getCurrency(),
 				'QUANTITY' => 1,
 				'VAT' => $this->getDeliveryVatId($shipment),
+				'VAT_SUM' => $shipment->getVatSum(),
 				'PAYMENT_OBJECT' => static::PAYMENT_OBJECT_SERVICE
 			];
 
@@ -895,16 +896,13 @@ abstract class Check extends AbstractCheck
 	/**
 	 * @param Shipment $shipment
 	 * @return int
-	 * @throws Main\ArgumentNullException
-	 * @throws Main\ArgumentOutOfRangeException
-	 * @throws Main\SystemException
 	 */
 	protected function getDeliveryVatId(Shipment $shipment)
 	{
-		$calcDeliveryTax = Main\Config\Option::get("sale", "COUNT_DELIVERY_TAX", "N");
-		if ($calcDeliveryTax === 'Y' && $service = $shipment->getDelivery())
+		$service = $shipment->getDelivery();
+		if ($service)
 		{
-			return $service->getVatId();
+			return (int)$service->getVatId();
 		}
 
 		return 0;

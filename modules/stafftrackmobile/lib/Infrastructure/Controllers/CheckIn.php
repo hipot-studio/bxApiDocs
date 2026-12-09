@@ -3,6 +3,7 @@
 namespace Bitrix\StaffTrackMobile\Infrastructure\Controllers;
 
 use Bitrix\Main\Application;
+use Bitrix\Main\Config;
 use Bitrix\Main\Engine\ActionFilter\CloseSession;
 use Bitrix\Main\Engine\AutoWire\BinderArgumentException;
 use Bitrix\Main\Engine\AutoWire\ExactParameter;
@@ -231,7 +232,7 @@ final class CheckIn extends Base
 			'isGeoEncryptionAvailable' => Feature::isGeoEncryptionAvailable(),
 			'isCheckInV3StaffSelectorEnabled' => $isStaffSelectorEnabled,
 			// the gate of the presence widget over the map: the client is told of it here and nowhere else
-			'isPresenceListEnabled' => (new PresenceListFeature())->isEnabled(),
+			'isPresenceListEnabled' => Config\Feature::isEnabled(PresenceListFeature::class),
 		];
 	}
 
@@ -240,10 +241,16 @@ final class CheckIn extends Base
 	 * @param int $userId
 	 * @param int $timestamp
 	 * @param string $withFlatList a bundle that reads only `markers` and `track` refuses the flat list
+	 * @param int $checkInId
 	 * @return array
 	 */
 	#[CheckInToolEnabled]
-	public function getEmployeeRouteAction(int $userId, int $timestamp, string $withFlatList = 'Y'): ?array
+	public function getEmployeeRouteAction(
+		int $userId,
+		int $timestamp,
+		string $withFlatList = 'Y',
+		int $checkInId = 0
+	): ?array
 	{
 		if (!$this->canViewEmployee($userId))
 		{
@@ -256,6 +263,7 @@ final class CheckIn extends Base
 			$timestamp,
 			$timezoneOffset,
 			self::wantsFlatList($withFlatList),
+			$checkInId,
 		);
 
 		$this->enqueueTimelineAddressResolve($result, $userId);
@@ -378,16 +386,17 @@ final class CheckIn extends Base
 	}
 
 	/**
-	 * The queue takes the markers of the day and the two ends of the route, whatever generation the viewer
-	 * is on. A marker is a place the day stopped at, and the ends of the route stand on technical moving
-	 * points, which never appear in `markers` - the track is the only path by which those two reach the
-	 * queue. Points that already have an address are dropped by queueCheckIns().
+	 * The queue takes the markers of the day and the two ends of the route, whichever bundle asks: the
+	 * current one, which refuses the flat list, or an older one still on the device, which gets it. A marker
+	 * is a place the day stopped at, and the ends of the route stand on technical moving points, which never
+	 * appear in `markers` - the track is the only path by which those two reach the queue. Points that
+	 * already have an address are dropped by queueCheckIns().
 	 *
-	 * The flat list of the day is never queued, not even for a v2 viewer who draws every point as a row of
-	 * its own. An address cell is a geohash of about 38 by 19 metres, so a moving employee leaves a cell
-	 * per point, and one reading of one day would charge the portal a call to the geo service for each of
-	 * them - a thousand of them on a day of travel, against the few a day stops at. The geo service is
-	 * shared by the whole portal, and this is a read anyone can repeat at will.
+	 * The flat list of the day is never queued, even when the answer carries it. An address cell is a geohash
+	 * of about 38 by 19 metres, so a moving employee leaves a cell per point, and one reading of one day would
+	 * charge the portal a call to the geo service for each of them - a thousand of them on a day of travel,
+	 * against the few a day stops at. The geo service is shared by the whole portal, and this is a read anyone
+	 * can repeat at will.
 	 *
 	 * @param array{markers?: array<int, array>, track?: array<int, array>} $dayResult
 	 */

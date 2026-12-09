@@ -49,7 +49,8 @@ class CBPIfElseActivity extends CBPCompositeActivity
 
 	private function executeLikeNode(): ?int
 	{
-		$conditions = $this->Conditions;
+		// Expressions must not build the list: a substituted value could carry a condition kind nobody validated.
+		$conditions = $this->getRawPropertyValue('Conditions');
 		if (!is_array($conditions))
 		{
 			return null;
@@ -57,7 +58,7 @@ class CBPIfElseActivity extends CBPCompositeActivity
 
 		foreach ($conditions as $i => $condition)
 		{
-			if ($this->checkCondition($condition))
+			if (is_array($condition) && $this->checkCondition($condition))
 			{
 				$this->outputPortId = $i;
 
@@ -139,6 +140,45 @@ class CBPIfElseActivity extends CBPCompositeActivity
 		}
 
 		return array_merge($arErrors, parent::ValidateChild($childActivity, $bFirstChild));
+	}
+
+	public static function ValidateProperties($arTestProperties = [], CBPWorkflowTemplateUser $user = null)
+	{
+		$conditions = $arTestProperties['Conditions'] ?? null;
+		if ($conditions === null || $conditions === [])
+		{
+			return parent::ValidateProperties($arTestProperties, $user);
+		}
+
+		if (!is_array($conditions) || array_filter($conditions, static fn($condition) => !is_array($condition)))
+		{
+			return [[
+				'code' => 'NotInRange',
+				'parameter' => 'Conditions',
+				'message' => (new CBPArgumentOutOfRangeException('Conditions'))->getMessage(),
+			]];
+		}
+
+		$errors = [];
+		$runtime = CBPRuntime::GetRuntime();
+		$conditionCodes = array_merge([], ...array_values(array_map('array_keys', $conditions)));
+		$conditionActivities = $runtime->searchConditionActivities($conditionCodes);
+
+		foreach ($conditions as $conditionProps)
+		{
+			foreach ($conditionProps as $key => $value)
+			{
+				if (array_key_exists(mb_strtolower($key), $conditionActivities) && $runtime->IncludeActivityFile($key))
+				{
+					$errors = array_merge(
+						$errors,
+						CBPActivityCondition::CallStaticMethod($key, 'ValidateProperties', [$value, $user]),
+					);
+				}
+			}
+		}
+
+		return array_merge($errors, parent::ValidateProperties($arTestProperties, $user));
 	}
 
 	public static function GetPropertiesDialog($documentType, $activityName, $arWorkflowTemplate, $arWorkflowParameters,

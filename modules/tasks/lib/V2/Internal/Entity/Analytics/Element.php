@@ -38,4 +38,7 @@ enum Element: string
 	case ContextMenuTemplateTask = 'context_menu_templatetask';
 	case Auto = 'auto';
 	case MultiAction = 'multi_action';
+	case CheckListItemPanel = 'checklist_item_panel';
+	case CheckListItemChip = 'checklist_item_chip';
+	case RelatedTaskBlock = 'related_task_block';
 }

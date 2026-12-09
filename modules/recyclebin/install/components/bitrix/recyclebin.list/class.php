@@ -132,7 +132,7 @@ class RecyclebinListComponent extends RecyclebinBaseComponent implements Errorab
 		$this->arResult['ENTITY_TYPES'] = $this->arResult['ENTITY_TYPES'] ?? [];
 		$this->arResult['ENTITY_ADDITIONAL_DATA'] = $this->arResult['ENTITY_ADDITIONAL_DATA'] ?? [];
 
-		$this->arResult['USE_FOR_ALL_CHECKBOX'] = (($this->arParams['USE_FOR_ALL_CHECKBOX'] ?? 'N') === 'Y');
+		$this->arResult['USE_FOR_ALL_CHECKBOX'] = (($this->arParams['USE_FOR_ALL_CHECKBOX'] ?? 'Y') !== 'N');
 	}
 
 	private function getGridHeaders()

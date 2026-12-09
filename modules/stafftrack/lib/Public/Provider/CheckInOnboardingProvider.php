@@ -2,6 +2,7 @@
 
 namespace Bitrix\StaffTrack\Public\Provider;
 
+use Bitrix\Main\Config;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\StaffTrack\Dictionary\Option;
@@ -288,7 +289,7 @@ class CheckInOnboardingProvider
 			return false;
 		}
 
-		return (new PresenceListFeature())->isEnabled();
+		return Config\Feature::isEnabled(PresenceListFeature::class);
 	}
 
 	/**
@@ -317,7 +318,7 @@ class CheckInOnboardingProvider
 			return false;
 		}
 
-		if (!WorkDayService::isDayStartCheckInEnabled())
+		if (!WorkDayService::isDayStartCheckInEnabled($userId))
 		{
 			return false;
 		}
