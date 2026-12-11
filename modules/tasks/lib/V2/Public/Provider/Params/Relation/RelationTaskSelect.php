@@ -15,6 +15,7 @@ class RelationTaskSelect implements SelectInterface
 		'deadline',
 		'status',
 		'group',
+		'allowChangeDeadline',
 		'activityDate',
 		'changedDate',
 	];
@@ -29,8 +30,7 @@ class RelationTaskSelect implements SelectInterface
 	{
 		return array_filter(
 			$this->select,
-			static fn (mixed $field): bool =>
-				is_string($field) && in_array($field, self::ALLOWED_FIELDS, true),
+			static fn (mixed $field): bool => is_string($field) && in_array($field, self::ALLOWED_FIELDS, true),
 		);
 	}
 }

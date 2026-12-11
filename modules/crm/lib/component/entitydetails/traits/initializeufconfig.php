@@ -2,11 +2,10 @@
 
 namespace Bitrix\Crm\Component\EntityDetails\Traits;
 
-use Bitrix\BIConnector\Integration\Crm\Contact;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
-use Bitrix\Crm\UserField\Router;
+use Bitrix\Main\Web\Uri;
 
 trait InitializeUFConfig
 {
@@ -27,23 +26,21 @@ trait InitializeUFConfig
 
 		$this->arResult['ENABLE_USER_FIELD_CREATION'] = $enableUfCreation;
 		$this->arResult['USER_FIELD_ENTITY_ID'] = $this->userFieldEntityID;
-		$this->arResult['USER_FIELD_CREATE_PAGE_URL'] = \CCrmOwnerType::GetUserFieldEditUrl($this->userFieldEntityID,
-			0);
 		$this->arResult['USER_FIELD_CREATE_SIGNATURE'] =
 			$enableUfCreation
 				? $this->userFieldDispatcher->getCreateSignature(['ENTITY_ID' => $this->userFieldEntityID])
 				: '';
 
-		if ($this->factory->isCategoriesSupported())
-		{
-			$ufCreatePageUrl = (new Router($this->userFieldEntityID))->getEditUrlByCategory($this->getCategoryId());
-		}
-		else
-		{
-			$ufCreatePageUrl = (new Router($this->userFieldEntityID))->getEditUrl();
-		}
-
-		$this->arResult['USER_FIELD_CREATE_PAGE_URL'] = $ufCreatePageUrl;
+		$legacyRouter = new \Bitrix\Crm\UserField\Router($this->userFieldEntityID);
+		$categoryId = $this->factory->isCategoriesSupported() ? $this->getCategoryId() : null;
+		$legacyUrl = $categoryId !== null
+			? $legacyRouter->getEditUrlByCategory($categoryId)
+			: $legacyRouter->getEditUrl();
+		$this->arResult['USER_FIELD_CREATE_PAGE_URL'] = Container::getInstance()
+			->getRouter()
+			->getUserFieldDetailUrl($entityTypeId, 0, new Uri($legacyUrl), $categoryId)
+			?->getUri()
+		;
 		$this->arResult['USER_FIELD_FILE_URL_TEMPLATE'] = $this->getFileUrlTemplate();
 	}
 	//@codingStandardsIgnoreEnd

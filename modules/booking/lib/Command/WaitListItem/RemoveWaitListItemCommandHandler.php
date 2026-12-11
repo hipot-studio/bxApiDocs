@@ -33,6 +33,7 @@ class RemoveWaitListItemCommandHandler
 				$waitListItem = $this->waitListItemProvider->getById(
 					id: $command->id,
 					userId: $command->removedBy,
+					checkPermissions: false,
 				);
 				if (!$waitListItem)
 				{

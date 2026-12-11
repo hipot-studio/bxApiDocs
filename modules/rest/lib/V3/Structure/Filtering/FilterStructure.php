@@ -690,6 +690,9 @@ final class FilterStructure extends Structure implements ReferencesDtoFields
 		return array_unique($fields);
 	}
 
+	/**
+	 * @throws InvalidFilterException
+	 */
 	public function getSimpleFilterConditions(): array
 	{
 		$fields = [];
@@ -711,9 +714,67 @@ final class FilterStructure extends Structure implements ReferencesDtoFields
 				continue;
 			}
 
-			$fields[$condition->getLeftOperand()] = $condition->getRightOperand();
+			$field = $condition->getLeftOperand();
+			// an expression or an ORM field on the left cannot be a key, skipping it would widen the caller's result
+			if (!is_scalar($field) && $field !== null)
+			{
+				throw new InvalidFilterException('The left operand of an equality condition must be a field name.');
+			}
+
+			$fields[$field] = $condition->getRightOperand();
 		}
 
 		return $fields;
+	}
+
+	/**
+	 * Conditions that restrict the whole result: no group on the way from the root is negative
+	 * or joins several items by OR. The field compares with a value, not with an expression.
+	 *
+	 * @return list<Condition>
+	 */
+	public function getConjunctiveConditions(Operator ...$operators): array
+	{
+		if ($operators === [] || !$this->isConjunctive())
+		{
+			return [];
+		}
+
+		$result = [];
+
+		foreach ($this->conditions as $condition)
+		{
+			if ($condition instanceof self)
+			{
+				array_push($result, ...$condition->getConjunctiveConditions(...$operators));
+			}
+			elseif ($condition instanceof Condition && self::comparesFieldWithValue($condition, $operators))
+			{
+				$result[] = $condition;
+			}
+		}
+
+		return $result;
+	}
+
+	private function isConjunctive(): bool
+	{
+		return !$this->isNegative && ($this->logic === Logic::And || count($this->conditions) <= 1);
+	}
+
+	/**
+	 * @param Operator[] $operators
+	 */
+	private static function comparesFieldWithValue(Condition $condition, array $operators): bool
+	{
+		$operator = $condition->getOperator();
+		$value = $condition->getRightOperand();
+
+		return
+			is_string($condition->getLeftOperand())
+			&& in_array($operator, $operators, true)
+			&& !$value instanceof Expressions\Expression
+			&& ($operator !== Operator::In || is_array($value))
+		;
 	}
 }

@@ -10,6 +10,7 @@ use Bitrix\BIConnector\DataSource\Dataset;
 use Bitrix\BIConnector\DataSource\Field\IntegerField;
 use Bitrix\BIConnector\DataSource\Field\StringField;
 use CTaskElapsedItem;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class TaskElapsedTime extends Dataset
 {
@@ -83,8 +84,12 @@ class TaskElapsedTime extends Dataset
 				->setPrimary()
 			,
 			(new IntegerField('TASK_ID')),
-			(new IntegerField('USER_ID')),
+			(new IntegerField('USER_ID'))
+				->setKind(FieldKind::EMPLOYEE)
+			,
 			(new StringField('USER_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('USER_ID')} > 0 THEN
 						concat_ws(
@@ -97,6 +102,8 @@ class TaskElapsedTime extends Dataset
 				->setJoin($authorJoin)
 			,
 			(new StringField('USER'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('USER_ID')} > 0 THEN
 						concat_ws(

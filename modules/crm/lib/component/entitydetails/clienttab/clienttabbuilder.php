@@ -29,17 +29,20 @@ final class ClientTabBuilder
 	 * @param int $ownerEntityId ID of the card, 0 for a new card.
 	 * @param bool $isNew The card is not saved yet (a new card or a copy): the tab is shown disabled.
 	 *
-	 * @return array|null The tab, or null when the card type has no client tab or the feature is off.
+	 * @return array|null The tab, or null when the card type has no client tab, the feature is off or the clients
+	 *     the tab lists are closed to the reader in the card ({@see ClientTabContext::isClosedToReader()}).
 	 */
 	public function build(int $ownerEntityTypeId, int $ownerEntityId, bool $isNew = false): ?array
 	{
-		if (!Feature::enabled(ClientTabs::class))
-		{
-			return null;
-		}
-
-		$childEntityTypeId = self::resolveChildEntityTypeId($ownerEntityTypeId);
-		if ($childEntityTypeId === null)
+		$childEntityTypeId = self::resolveShownChildEntityTypeId($ownerEntityTypeId);
+		if (
+			$childEntityTypeId === null
+			|| (
+				!$isNew
+				&& $ownerEntityId > 0
+				&& ClientTabContext::isClosedToReader($ownerEntityTypeId, $ownerEntityId, $childEntityTypeId)
+			)
+		)
 		{
 			return null;
 		}
@@ -54,7 +57,7 @@ final class ClientTabBuilder
 			),
 		];
 
-		if ($isNew || $ownerEntityId <= 0)
+		if (!self::isEnabledForOwner($ownerEntityId, $isNew))
 		{
 			$tab['enabled'] = false;
 
@@ -88,6 +91,18 @@ final class ClientTabBuilder
 	}
 
 	/**
+	 * The card shows the "Contacts" tab enabled: exactly when {@see self::build()} gives it with `enabled` = true.
+	 * The tab is not built: neither the list parameters are signed nor the loader is prepared.
+	 */
+	public function isContactsTabActive(int $ownerEntityTypeId, int $ownerEntityId, bool $isNew): bool
+	{
+		return self::resolveShownChildEntityTypeId($ownerEntityTypeId) === CCrmOwnerType::Contact
+			&& self::isEnabledForOwner($ownerEntityId, $isNew)
+			&& !ClientTabContext::isClosedToReader($ownerEntityTypeId, $ownerEntityId, CCrmOwnerType::Contact)
+		;
+	}
+
+	/**
 	 * Puts the tab right after "Products". Without "Products" the tab goes first in TABS,
 	 * that is second in the card: the template puts "General" in front of TABS.
 	 */
@@ -107,6 +122,24 @@ final class ClientTabBuilder
 		array_splice($tabs, $position, 0, [$tab]);
 
 		return $tabs;
+	}
+
+	/**
+	 * @return int|null The type the tab of the card lists, or null when the card shows no client tab.
+	 */
+	private static function resolveShownChildEntityTypeId(int $ownerEntityTypeId): ?int
+	{
+		if (!Feature::enabled(ClientTabs::class))
+		{
+			return null;
+		}
+
+		return self::resolveChildEntityTypeId($ownerEntityTypeId);
+	}
+
+	private static function isEnabledForOwner(int $ownerEntityId, bool $isNew): bool
+	{
+		return !$isNew && $ownerEntityId > 0;
 	}
 
 	/**

@@ -19,6 +19,7 @@ use Bitrix\Tasks\Scrum\Form\EntityForm;
 use Bitrix\Tasks\Scrum\Internal\EntityTable;
 use Bitrix\Tasks\Util\User;
 use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Service\Scrum\TaskPlacementService;
 
 class KanbanService implements Errorable
 {
@@ -79,27 +80,22 @@ class KanbanService implements Errorable
 	 */
 	public function getStagesToTask(int $taskId): array
 	{
-		$itemService = new ItemService();
-		$entityService = new EntityService();
-
-		$scrumItem = $itemService->getItemBySourceId($taskId);
-		if ($itemService->getErrors() || $scrumItem->isEmpty())
+		$placement = Container::getInstance()
+			->get(TaskPlacementService::class)
+			->getPlacement($taskId)
+		;
+		if ($placement === null || !$placement->isSprint())
 		{
 			return [];
 		}
 
-		$entity = $entityService->getEntityById($scrumItem->getEntityId());
-		if ($entityService->getErrors() || $entity->isEmpty())
+		$entityId = $this->getTaskEntityId($taskId);
+		if ($entityId <= 0)
 		{
 			return [];
 		}
 
-		if ($entity->getEntityType() === EntityForm::BACKLOG_TYPE)
-		{
-			return [];
-		}
-
-		return $this->getStages($entity->getId());
+		return $this->getStages($entityId);
 	}
 
 	public function getStages(int $sprintId): array
@@ -618,6 +614,16 @@ class KanbanService implements Errorable
 
 	public function moveTask(int $taskId, int $stageId): bool
 	{
+		return $this->moveTaskToStage($taskId, $stageId, useSortPermission: false);
+	}
+
+	public function moveTaskToOrdinaryStage(int $taskId, int $stageId): bool
+	{
+		return $this->moveTaskToStage($taskId, $stageId, useSortPermission: true);
+	}
+
+	private function moveTaskToStage(int $taskId, int $stageId, bool $useSortPermission): bool
+	{
 		$itemService = new ItemService();
 		$entityService = new EntityService();
 
@@ -638,6 +644,21 @@ class KanbanService implements Errorable
 			return false;
 		}
 
+		if ($useSortPermission)
+		{
+			$targetStage = StagesTable::getById($stageId)->fetch();
+			if (
+				!$entity->isActiveSprint()
+				|| !$targetStage
+				|| $targetStage['ENTITY_TYPE'] !== StagesTable::WORK_MODE_ACTIVE_SPRINT
+				|| (int)$targetStage['ENTITY_ID'] !== $entity->getId()
+				|| $targetStage['SYSTEM_TYPE'] === StagesTable::SYS_TYPE_FINISH
+			)
+			{
+				return false;
+			}
+		}
+
 		$queryObject = TaskStageTable::getList([
 			'filter' => [
 				'TASK_ID' => $taskId,
@@ -652,7 +673,11 @@ class KanbanService implements Errorable
 			return false;
 		}
 
-		return $this->updateTaskStageWithRelations($taskId, $stageId, [(int)$taskStage['ID']]);
+		$relationIds = [(int)$taskStage['ID']];
+
+		return $useSortPermission
+			? $this->updateTaskStageWithPermission($taskId, $stageId, $relationIds, ActionDictionary::ACTION_TASK_SORT)
+			: $this->updateTaskStageWithRelations($taskId, $stageId, $relationIds);
 	}
 
 	public function getLastCompletedSprintIdSameGroup(int $sprintId): int
@@ -968,12 +993,27 @@ class KanbanService implements Errorable
 
 	public function updateTaskStageWithRelations(int $taskId, int $stageId, array $relationIds): bool
 	{
+		return $this->updateTaskStageWithPermission(
+			$taskId,
+			$stageId,
+			$relationIds,
+			ActionDictionary::ACTION_TASK_EDIT,
+		);
+	}
+
+	private function updateTaskStageWithPermission(
+		int $taskId,
+		int $stageId,
+		array $relationIds,
+		string $requiredAction,
+	): bool
+	{
 		$userId = $this->getTaskUpdateUserId();
 
 		return Container::getInstance()
 			->getStageCompatibilityService()
-			->runWithValidationCache(function () use ($taskId, $stageId, $relationIds, $userId): bool {
-				if (!$this->validateTaskStageUpdates([$taskId => $stageId], $userId))
+			->runWithValidationCache(function () use ($taskId, $stageId, $relationIds, $userId, $requiredAction): bool {
+				if (!$this->validateTaskStageUpdates([$taskId => $stageId], $userId, requiredAction: $requiredAction))
 				{
 					return false;
 				}
@@ -1250,7 +1290,12 @@ class KanbanService implements Errorable
 		return $taskStageIds;
 	}
 
-	private function validateTaskStageUpdates(array $taskStageIds, int $userId, ?array $taskRows = null): bool
+	private function validateTaskStageUpdates(
+		array $taskStageIds,
+		int $userId,
+		?array $taskRows = null,
+		string $requiredAction = ActionDictionary::ACTION_TASK_EDIT,
+	): bool
 	{
 		$taskRows ??= $this->getTaskStageUpdateRows(array_keys($taskStageIds));
 		$stageCompatibilityService = Container::getInstance()->getStageCompatibilityService();
@@ -1266,7 +1311,7 @@ class KanbanService implements Errorable
 				return false;
 			}
 
-			if (!TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_EDIT, (int)$taskId))
+			if (!TaskAccessController::can($userId, $requiredAction, (int)$taskId))
 			{
 				$this->errorCollection->setError(new Error(
 					Loc::getMessage('TASKS_SCRUM_ACCESS_DENIED') ?? 'Access denied to update task',

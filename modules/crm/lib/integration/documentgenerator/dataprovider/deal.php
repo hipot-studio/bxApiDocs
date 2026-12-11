@@ -103,7 +103,7 @@ class Deal extends ProductsDataProvider implements Filterable
 			$this->fields['OPPORTUNITY']['FORMAT'] = ['CURRENCY_ID' => $this->getCurrencyId()];
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	/**
@@ -127,7 +127,7 @@ class Deal extends ProductsDataProvider implements Filterable
 			return \CCrmDeal::CheckReadPermission(
 				$this->source,
 				$userPermissions
-			);
+			) && !$this->isDocumentClosedTo((int)$userId);
 		}
 
 		return false;

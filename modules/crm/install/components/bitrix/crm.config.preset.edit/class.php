@@ -3,6 +3,7 @@
 namespace Bitrix\Crm;
 
 use Bitrix\Crm\Communication\Validator;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Main\Application;
 use Bitrix\Main\Localization\Loc;
 
@@ -215,8 +216,13 @@ class PresetEditComponent extends \CBitrixComponent
 				break;
 		}
 
-		$this->presetListUrl = isset($this->arParams['PRESET_LIST_URL']) ? $this->arParams['PRESET_LIST_URL'] : '';
-		$this->presetEditUrl = isset($this->arParams['PRESET_EDIT_URL']) ? $this->arParams['PRESET_EDIT_URL'] : '';
+		$router = $this->entityTypeId === EntityPreset::Requisite ? Container::getInstance()->getRouter() : null;
+		$this->presetListUrl = isset($this->arParams['PRESET_LIST_URL'])
+			? $this->arParams['PRESET_LIST_URL']
+			: ($router?->getRequisitePresetListUrl()?->getUri() ?? '');
+		$this->presetEditUrl = isset($this->arParams['PRESET_EDIT_URL'])
+			? $this->arParams['PRESET_EDIT_URL']
+			: ($router?->getRequisitePresetFieldsUrl($this->presetId)?->getUri() ?? '');
 
 		$this->isAjaxCall = (isset($_REQUEST['bxajaxid']) || isset($_REQUEST['AJAX_CALL']));
 		$this->ajaxMode = isset($this->arParams['AJAX_MODE']) ? $this->arParams['AJAX_MODE'] === 'Y' : true;

@@ -35,7 +35,19 @@ final class UpdateStageList implements AIFunction
 		}
 
 		$stagesAsArrays = array_map(
-			static fn(Stage $stage) => ['name' => $stage->name, 'color' => $stage->color],
+			static function (Stage $stage): array {
+				$fields = ['name' => $stage->name];
+				if ($stage->color !== null)
+				{
+				$fields['color'] = $stage->color;
+				}
+				if ($stage->description !== null)
+				{
+					$fields['description'] = $stage->description;
+				}
+
+				return $fields;
+			},
 			$parameters->stages,
 		);
 

@@ -7,7 +7,7 @@ namespace Bitrix\Mobile\Menu\Service;
 use Bitrix\Mobile\Internal\Entity\Marketing\RuleEvaluation;
 use Bitrix\Mobile\Internal\Entity\Marketing\SelectionResult;
 use Bitrix\Mobile\Internal\Entity\Marketing\Verdict;
-use Bitrix\Mobile\Public\Provider\Marketing\SelectionProvider;
+use Bitrix\Mobile\Internal\Provider\Marketing\SelectionProvider;
 
 /**
  * The support banners of the "More" menu, as the shared selection decides them for the signed-in user:

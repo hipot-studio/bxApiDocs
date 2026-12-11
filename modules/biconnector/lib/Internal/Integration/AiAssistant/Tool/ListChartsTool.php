@@ -129,6 +129,7 @@ final class ListChartsTool extends BaseBiTool
 			throw self::unavailableBiException(
 				$response->getErrors(),
 				['stage' => 'list_charts', 'user_id' => $userId],
+				$response->getSourceError(),
 			);
 		}
 

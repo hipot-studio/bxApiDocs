@@ -17,8 +17,6 @@ use Bitrix\Rest\V3\Schema\SchemaManager;
  * to the system controller of the rest module and are left out, as is the catalog itself. The request schema is included so agents can use the exact argument names.
  *
  * A controller the entry point reports closed is left out entirely; the operation does not read flags.
- *
- * Data: `methods` — a list of `{method, error_codes, parameters}` sorted by method name.
  */
 final class CatalogOperation
 {
@@ -68,7 +66,11 @@ final class CatalogOperation
 		}
 		ksort($methods);
 
-		return (new Result())->setData(['methods' => array_values($methods)]);
+		return (new Result())->setData([
+			'methods' => array_values($methods),
+			'scope' => 'portal_rest',
+			'clientRestrictionsApplied' => false,
+		]);
 	}
 
 	/**

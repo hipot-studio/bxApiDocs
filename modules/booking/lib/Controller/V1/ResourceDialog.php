@@ -246,8 +246,8 @@ class ResourceDialog extends BaseController
 
 		$this->bookingProvider
 			->withCounters($bookings, $userId)
-			->withClientsData($bookings)
-			->withExternalData($bookings)
+			->withClientsData($bookings, $userId)
+			->withExternalData($bookings, $userId)
 			->withSkus($bookings)
 		;
 

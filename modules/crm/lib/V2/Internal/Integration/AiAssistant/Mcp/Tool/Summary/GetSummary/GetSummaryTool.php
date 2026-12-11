@@ -18,6 +18,7 @@ use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Tool\AbstractToolDto;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\SummaryRules;
 use Bitrix\Crm\V2\Internal\Service\Summary\ClientSummaryService;
 use Bitrix\Crm\V2\Internal\Service\Summary\DealSummaryService;
+use Bitrix\Crm\V2\Internal\Service\Summary\LeadSummaryService;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use CCrmOwnerType;
@@ -56,6 +57,7 @@ final class GetSummaryTool extends AbstractTool
 		private readonly ?ClientSummaryService $summaryService = null,
 		private readonly SummaryAvailability $availability = new SummaryAvailability(),
 		private readonly ?DealSummaryService $dealSummaryService = null,
+		private readonly ?LeadSummaryService $leadSummaryService = null,
 	)
 	{
 		parent::__construct($tracedLogger);
@@ -94,6 +96,13 @@ final class GetSummaryTool extends AbstractTool
 					->setIsNullable(false)
 					->setMinimum(1)
 				,
+				(new IntegerProperty(
+					id: 'chatId',
+					description: 'Optional open-line chat for a standalone lead; its binding and session access are verified.',
+				))
+					->setIsNullable(false)
+					->setMinimum(1)
+				,
 			])
 		;
 	}
@@ -116,6 +125,14 @@ final class GetSummaryTool extends AbstractTool
 		$entityTypeId = CCrmOwnerType::ResolveID((string)$args->entityType);
 		$entityId = (int)$args->entityId;
 
+		if ($entityTypeId === CCrmOwnerType::Lead)
+		{
+			$collector = $this->leadSummaryService ?? new LeadSummaryService();
+			$result = $collector->collect($entityId, $args->getUserId(), $args->chatId);
+
+			return self::summaryResponse($result);
+		}
+
 		$factory = Container::getInstance()->getFactory($entityTypeId);
 		if ($factory === null)
 		{
@@ -133,7 +150,11 @@ final class GetSummaryTool extends AbstractTool
 			return ToolResult::failNotFound();
 		}
 
-		$result = $this->collect($entityTypeId, $entityId, $args->getUserId());
+		return self::summaryResponse($this->collect($entityTypeId, $entityId, $args->getUserId()));
+	}
+
+	private static function summaryResponse(Result $result): ToolResult
+	{
 		if (!$result->isSuccess())
 		{
 			return self::refusalOf($result);
@@ -173,12 +194,19 @@ final class GetSummaryTool extends AbstractTool
 	private static function description(): string
 	{
 		$lead = <<<LEAD
-		Возвращает структурированные данные для сводки по одному элементу CRM: контакту, компании или
+		Возвращает структурированные данные для сводки по одному элементу CRM: лиду, контакту, компании или
 		сделке. Данные только для чтения и уже отфильтрованы по правам вызывающего пользователя, своего
 		текста инструмент не пишет. В ответе — тип и идентификатор элемента («entityType», «entityId»),
 		признак неполноты («isIncomplete») и разделы данных.
 
-		Из разговоров сводка несёт краткое содержание только последнего звонка. Вопрос про всю историю
+		Самостоятельный лид несёт профиль и статус, дела, комментарии, готовые резюме коммуникаций и
+		ограниченный срез доступных завершённых сессий одного подтверждённого чата открытой линии.
+		chatId выбирает только связанный и доступный чат, без chatId выбирается последний доступный.
+		Для повторного лида ответ относится к основному контакту, иначе компании: ориентируйся на
+		entityType ответа. Только для entityType=lead первый блок называется «Профиль и статус».
+
+		У контакта, компании и сделки из разговоров сводка несёт краткое содержание только последнего звонка.
+		Вопрос про всю историю
 		общения — что звучало в звонках, письмах и диалогах открытых линий, какие были возражения, что
 		мы обещали клиенту — по этим данным не закрывается: за историей зови get_crm_communications, а
 		нужны обе стороны — зови оба инструмента.
@@ -261,6 +289,10 @@ final class GetSummaryTool extends AbstractTool
 
 		foreach ($result->getErrors() as $error)
 		{
+			if ($error->getCode() === LeadSummaryService::ERROR_DISABLED)
+			{
+				return self::refusalOfTheSwitch();
+			}
 			if (in_array($error->getCode(), $toldAsNotFound, true))
 			{
 				return ToolResult::failNotFound();

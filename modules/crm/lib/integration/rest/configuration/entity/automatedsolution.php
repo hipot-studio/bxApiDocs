@@ -100,6 +100,8 @@ class AutomatedSolution
 		{
 			// the description is shown by the hub only and is not a part of the configuration
 			unset($automatedSolution['DESCRIPTION']);
+			// local type ids mean nothing on another portal, and the import does not restore additional bindings
+			unset($automatedSolution['ADDITIONAL_TYPE_IDS']);
 
 			if ($isSingleMode)
 			{

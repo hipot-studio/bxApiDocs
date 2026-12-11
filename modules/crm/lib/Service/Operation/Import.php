@@ -19,6 +19,22 @@ class Import extends Operation\Add
 	public const MESSAGE_FIELD_CRATED_TIME_VALUE_IN_FUTURE = 'CRM_FIELD_CRATED_TIME_VALUE_IN_FUTURE_ERROR';
 	public const MESSAGE_FIELD_VALUE_CAN_NOT_BE_GREATER = 'CRM_FIELD_VALUE_CAN_NOT_BE_GREATER_ERROR';
 	public const MESSAGE_FIELD_ONLY_ADMIN_CAN_SET = 'CRM_FIELD_VALUE_ONLY_ADMIN_CAN_SET_ERROR';
+	private ?array $inputFieldNames = null;
+
+	/** @param string[] $fieldNames Canonical fields processed by the import transport. */
+	public function setInputFieldNames(array $fieldNames): self
+	{
+		$this->inputFieldNames = array_fill_keys(array_intersect($fieldNames, [
+			Item::FIELD_NAME_CREATED_TIME,
+			Item::FIELD_NAME_UPDATED_TIME,
+			Item::FIELD_NAME_MOVED_TIME,
+			Item::FIELD_NAME_CREATED_BY,
+			Item::FIELD_NAME_UPDATED_BY,
+			Item::FIELD_NAME_MOVED_BY,
+		]), true);
+
+		return $this;
+	}
 
 	public function checkAccess(): Result
 	{
@@ -108,7 +124,7 @@ class Import extends Operation\Add
 			$updatedTime = $systemFieldsValues[Item::FIELD_NAME_UPDATED_TIME];
 			$movedTime = $systemFieldsValues[Item::FIELD_NAME_MOVED_TIME];
 
-			if ($createdTime)
+			if ($createdTime && $this->shouldValidateSystemField(Item::FIELD_NAME_CREATED_TIME))
 			{
 				$maxPossibleCreatedTime = $this->getLastAddedItemCreatedTime();
 				if ($maxPossibleCreatedTime && $maxPossibleCreatedTime->getTimestamp() > $createdTime->getTimestamp())
@@ -121,7 +137,7 @@ class Import extends Operation\Add
 				}
 			}
 
-			if ($updatedTime)
+			if ($updatedTime && $this->shouldValidateSystemField(Item::FIELD_NAME_UPDATED_TIME))
 			{
 				$minPossibleUpdatedTime = $createdTime ?? (new DateTime());
 				if ($minPossibleUpdatedTime->getTimestamp() > $updatedTime->getTimestamp())
@@ -137,7 +153,7 @@ class Import extends Operation\Add
 				}
 			}
 
-			if ($movedTime)
+			if ($movedTime && $this->shouldValidateSystemField(Item::FIELD_NAME_MOVED_TIME))
 			{
 				$createdTimeValue = ($createdTime ?? (new DateTime()))->getTimestamp();
 				$updatedTimeValue = $updatedTime ? $updatedTime->getTimestamp() : $createdTimeValue;
@@ -164,7 +180,7 @@ class Import extends Operation\Add
 			] as $fieldName)
 			{
 				$fieldValue = $systemFieldsValues[$fieldName];
-				if ($fieldValue && $fieldValue < 0)
+				if ($fieldValue && $fieldValue < 0 && $this->shouldValidateSystemField($fieldName))
 				{
 					$result->addError(
 						$this->fieldsCollection->getField($fieldName)->getValueNotValidError()
@@ -177,7 +193,7 @@ class Import extends Operation\Add
 			foreach ($systemFieldsValues as $fieldName => $fieldValue)
 			{
 
-				if (!is_null($fieldValue))
+				if (!is_null($fieldValue) && $this->shouldValidateSystemField($fieldName))
 				{
 					$result->addError($this->getOnlyAdminCanSetFieldError($fieldName));
 				}
@@ -185,6 +201,12 @@ class Import extends Operation\Add
 		}
 
 		return $result;
+	}
+
+	private function shouldValidateSystemField(string $fieldName): bool
+	{
+		return $this->inputFieldNames === null
+			|| (isset($this->inputFieldNames[$fieldName]) && $this->fieldsCollection?->hasField($fieldName));
 	}
 
 	protected function getLastAddedItemCreatedTime(): ?DateTime

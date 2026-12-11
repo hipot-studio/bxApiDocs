@@ -4,11 +4,12 @@ namespace Bitrix\Tasks\Rest\Controllers;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\Model\TemplateModel;
-use Bitrix\Tasks\Access\TaskAccessController;
 use Bitrix\Tasks\Access\TemplateAccessController;
+use Bitrix\Tasks\Access\TemplateCreateAccessService;
 use Bitrix\Main\Engine\Response;
 use Bitrix\Tasks\Control\Exception\TemplateAddException;
 use Bitrix\Tasks\Item\Task\Template as TaskTemplate;
@@ -17,11 +18,16 @@ use Bitrix\Tasks\V2\Internal\Service\Template\Author\AuthorAssignmentSubject;
 use Bitrix\Tasks\V2\Internal\Service\Template\Author\AuthorAssignmentPolicy;
 use Bitrix\Tasks\V2\Internal\Service\Template\Author\AuthorAssignmentException;
 use Bitrix\Tasks\V2\Internal\Entity\Template\TypeDictionary;
+use Bitrix\Tasks\V2\Internal\Exception\Template\ChangeRightsDeniedException;
 
 class Template extends Base
 {
 	use ErrorResponseTrait;
 
+	public const ERROR_TEMPLATE_SAVE_ACCESS_DENIED = 'TEMPLATE_SAVE_ACCESS_DENIED';
+	public const ERROR_TEMPLATE_ASSIGN_MEMBERS_DENIED = 'TEMPLATE_ASSIGN_MEMBERS_DENIED';
+
+	private const ACCESS_DENIED_MESSAGE = 'Access denied';
 	private const AUTHOR_ASSIGNMENT_ERROR_CODES = [
 		AuthorAssignmentPolicy::ERROR_SUBJECT_REQUIRED,
 		AuthorAssignmentPolicy::ERROR_CREATOR_INVALID,
@@ -57,16 +63,12 @@ class Template extends Base
 			$fields['CREATED_BY'] = $currentUserId;
 		}
 
-		$templateModel = TemplateModel::createFromArray($fields);
-
-		if (!$this->canCreateTemplate($currentUserId, $templateModel))
+		$accessCheck = (new TemplateCreateAccessService())->check($currentUserId, $fields);
+		if (!$accessCheck->isSuccess())
 		{
-			return $this->buildErrorResponse('Access denied');
-		}
+			$error = $this->makeCreateAccessError((string)$accessCheck->getError()->getCode());
 
-		if (!$this->canSaveRegularTemplate($currentUserId, $templateModel, $fields))
-		{
-			return $this->buildErrorResponse('Access denied');
+			return $this->buildErrorResponse($error->getMessage(), $error->getCode());
 		}
 
 		$params = $this->prepareWriteParams($params);
@@ -132,6 +134,11 @@ class Template extends Base
 
 		$templateManager = new \CTaskTemplates();
 		$result = $templateManager->Update($templateId, $fields, $params);
+		if ($result === false && $this->tryAddChangeRightsError($templateManager))
+		{
+			return null;
+		}
+
 		if ($result === false && $this->tryAddAuthorAssignmentError($templateManager))
 		{
 			return null;
@@ -258,15 +265,12 @@ class Template extends Base
 			}
 		}
 
-		$templateModel = TemplateModel::createFromArray($fields);
-		if (!$this->canCreateTemplate($userId, $templateModel))
+		$accessCheck = (new TemplateCreateAccessService())->check($userId, $fields);
+		if (!$accessCheck->isSuccess())
 		{
-			return $this->buildErrorResponse('Access denied');
-		}
+			$error = $this->makeCreateAccessError((string)$accessCheck->getError()->getCode());
 
-		if (!$this->canSaveRegularTemplate($userId, $templateModel, $fields))
-		{
-			return $this->buildErrorResponse('Access denied');
+			return $this->buildErrorResponse($error->getMessage(), $error->getCode());
 		}
 
 		$template = new \Bitrix\Tasks\Control\Template($userId);
@@ -297,44 +301,20 @@ class Template extends Base
 		return [];
 	}
 
-	private function canCreateTemplate(int $userId, TemplateModel $templateModel): bool
+	private function makeCreateAccessError(string $reason): Error
 	{
-		if (!TemplateAccessController::can($userId, ActionDictionary::ACTION_TEMPLATE_CREATE, null, $templateModel))
+		return match ($reason)
 		{
-			return false;
-		}
-
-		$baseTemplateId = (int)$templateModel->getParentId();
-		if (
-			$baseTemplateId > 0
-			&& !TemplateAccessController::can($userId, ActionDictionary::ACTION_TEMPLATE_READ, $baseTemplateId)
-		)
-		{
-			return false;
-		}
-
-		// a base template drops the task link in the model, so the parent task is checked only when it survives
-		$parentTaskId = (int)$templateModel->getParentTaskId();
-
-		return (
-			$parentTaskId <= 0
-			|| TaskAccessController::can($userId, ActionDictionary::ACTION_TASK_READ, $parentTaskId)
-		);
-	}
-
-	/**
-	 * Regular and new-user templates require a save check of the whole composition.
-	 */
-	private function canSaveRegularTemplate(
-		int $userId,
-		TemplateModel $templateModel,
-		array $fields,
-	): bool
-	{
-		return (
-			(!$templateModel->isRegular() && !self::needsFullSaveCheck($fields))
-			|| TemplateAccessController::can($userId, ActionDictionary::ACTION_TEMPLATE_SAVE, null, $templateModel)
-		);
+			TemplateCreateAccessService::REASON_SAVE_DENIED_REGULAR => new Error(
+				(string)Loc::getMessage('TASKS_TEMPLATE_SAVE_ACCESS_DENIED'),
+				self::ERROR_TEMPLATE_SAVE_ACCESS_DENIED,
+			),
+			TemplateCreateAccessService::REASON_ASSIGN_MEMBERS_DENIED => new Error(
+				(string)Loc::getMessage('TASKS_TEMPLATE_ASSIGN_MEMBERS_DENIED'),
+				self::ERROR_TEMPLATE_ASSIGN_MEMBERS_DENIED,
+			),
+			default => new Error(self::ACCESS_DENIED_MESSAGE),
+		};
 	}
 
 	// The write drops the regular flag of a subtemplate and treats true as 'Y'; the access model must see the same.
@@ -350,6 +330,23 @@ class Template extends Base
 		}
 
 		return $fields;
+	}
+
+	private function tryAddChangeRightsError(\CTaskTemplates $templateManager): bool
+	{
+		foreach ($templateManager->GetErrors() as $error)
+		{
+			if ($error['id'] !== ChangeRightsDeniedException::ERROR_CODE)
+			{
+				continue;
+			}
+
+			$this->addError(new Error($error['text'], $error['id']));
+
+			return true;
+		}
+
+		return false;
 	}
 
 	private function tryAddAuthorAssignmentError(\CTaskTemplates $templateManager): bool
@@ -375,14 +372,6 @@ class Template extends Base
 		$params[\CTaskTemplates::AUTHOR_ASSIGNMENT_SUBJECT] = AuthorAssignmentSubject::fromAuthenticatedUser();
 
 		return $params;
-	}
-
-	private static function needsFullSaveCheck(array $fields): bool
-	{
-		return
-			($fields['REPLICATE'] ?? null) === 'Y'
-			|| self::isNewUsersType($fields)
-		;
 	}
 
 	/**

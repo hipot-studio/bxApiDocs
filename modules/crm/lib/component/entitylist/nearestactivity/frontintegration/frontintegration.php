@@ -2,6 +2,7 @@
 
 namespace Bitrix\Crm\Component\EntityList\NearestActivity\FrontIntegration;
 
+use Bitrix\Crm\Activity\ToDo\ActionMenuSettings\ActionMenuSettingsProvider;
 use Bitrix\Crm\Activity\ToDo\CalendarSettings\CalendarSettingsProvider;
 use Bitrix\Crm\Activity\ToDo\ColorSettings\ColorSettingsProvider;
 use Bitrix\Crm\Activity\TodoPingSettingsProvider;
@@ -63,11 +64,15 @@ abstract class FrontIntegration
 		$pingSettings = $this->getPingSettings($itemIdentifier);
 		$calendarSettings = $this->calendarSettings();
 		$colorSettings = $this->colorSettings();
+		$actionMenuSettings = (new ActionMenuSettingsProvider($itemIdentifier->getEntityTypeId()))
+			->fetchForJsComponent()
+		;
 
 		return CUtil::PhpToJSObject([
 			'pingSettings' => $pingSettings,
 			'calendarSettings' => $calendarSettings,
 			'colorSettings' => $colorSettings,
+			'actionMenuSettings' => $actionMenuSettings,
 		]);
 	}
 

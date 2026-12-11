@@ -4,20 +4,20 @@ declare(strict_types=1);
 
 namespace Bitrix\Booking\Command\Counter;
 
-use Bitrix\Booking\Internals\Integration\Pull\PushEvent;
 use Bitrix\Booking\Internals\Integration\Pull\PushService;
 use Bitrix\Booking\Internals\Container;
 use Bitrix\Booking\Internals\Service\CounterDictionary;
-use Bitrix\Booking\Internals\Service\Journal\EventProcessor\PushPull\PushPullCommandType;
 use Bitrix\Booking\Internals\Repository\CounterRepositoryInterface;
 
 class DropCounterCommandHandler
 {
 	private CounterRepositoryInterface $counterRepository;
+	private PushService $pushService;
 
 	public function __construct()
 	{
 		$this->counterRepository = Container::getCounterRepository();
+		$this->pushService = Container::getPushService();
 	}
 
 	public function __invoke(DropCounterCommand $command): void
@@ -61,13 +61,8 @@ class DropCounterCommandHandler
 			);
 		}
 
-		(new PushService())->sendEvent(
-			new PushEvent(
-				command: PushPullCommandType::CountersUpdated->value,
-				tag: PushPullCommandType::CountersUpdated->getTag(),
-				params: [],
-				entityId: $command->entityId,
-			)
+		$this->pushService->sendEvent(
+			CountersUpdatedPushEventFactory::create($command->entityId, $affectedUserIds)
 		);
 	}
 

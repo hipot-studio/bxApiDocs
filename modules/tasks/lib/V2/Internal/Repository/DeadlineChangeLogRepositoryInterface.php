@@ -18,7 +18,7 @@ interface DeadlineChangeLogRepositoryInterface
 		?string $reason,
 	): void;
 
-	public function clean(int $taskId): bool;
+	public function clean(int $taskId): void;
 
 	/**
 	 * Returns total number of rows by userId and taskId.

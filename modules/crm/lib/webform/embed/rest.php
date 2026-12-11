@@ -39,8 +39,19 @@ class Rest
 	 */
 	public static function register(array &$bindings)
 	{
-		$bindings['crm.site.form.fill'] = [__CLASS__, 'fillForm'];
+		$bindings['crm.site.form.fill'] = [__CLASS__, 'fillFormFromRest'];
 		$bindings['crm.site.form.user.get'] = [__CLASS__, 'getUser'];
+	}
+
+	/**
+	 * Fill form through the legacy REST dispatcher.
+	 *
+	 * @param array $query Query parameters.
+	 * @return array
+	 */
+	public static function fillFormFromRest(array $query): array
+	{
+		return self::fillForm($query);
 	}
 
 	/**
@@ -67,7 +78,9 @@ class Rest
 		$displayedSubmitAgreements = $query['displayedSubmitAgreements'] ?? '';
 		$recaptchaResponse = empty($query['recaptcha']) ? null : $query['recaptcha'];
 		$yandexSmartCaptchaResponse = empty($query['yandexSmartCaptcha']) ? null : $query['yandexSmartCaptcha'];
-		$signString = empty($query['security_sign']) ? null : $query['security_sign'];
+		$signString = empty($query['security_sign']) || !is_string($query['security_sign'])
+			? null
+			: $query['security_sign'];
 		//$entities = empty($query['entities']) ? null : $query['entities'];
 
 		$form = null;

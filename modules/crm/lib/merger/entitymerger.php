@@ -25,6 +25,9 @@ abstract class EntityMerger
 	protected $map = null;
 	protected $isAutomatic = false;
 
+	/** @var array{0: string, 1: list<string>}|null the key of the reader and the records, and their answer */
+	private ?array $closedMultifieldTypeIds = null;
+
 	/**
 	 * @param int $entityTypeID Entity Type ID.
 	 * @param int $userID User ID.
@@ -429,12 +432,16 @@ abstract class EntityMerger
 		$options = array('conflictResolutionMode' => $this->conflictResolutionMode);
 		if(is_array($this->map) && !empty($this->map))
 		{
-			$options['map'] = $this->map;
+			$options['map'] = $this->withClosedMultifieldTypesInMap($this->map, $seedIDs, $targID);
+			// The form never shows a field closed to the user, so its map cannot speak for such a field
+			$options['fieldsOutOfMap'] = $this->getClosedSystemFieldNames([$targ, ...$seeds]);
 		}
 
+		$originalTarg = $targ;
 		$this->mergeEntityFieldsBatch($seeds, $targ, $entityFieldInfos, false, $options);
 		$this->mergeBoundEntitiesBatch($seeds, $targ, false, $options);
 		$this->mergeUserFieldsBatch($seeds, $targ, $userFieldInfos, $options);
+		$this->copySeedSystemFiles(array_values($seedMap), $originalTarg, $targ, $entityFieldInfos);
 
 		$matchMap = array();
 		foreach($seedIDs as $seedID)
@@ -582,8 +589,11 @@ abstract class EntityMerger
 		$userFieldInfos = $this->getEntityUserFieldsInfo();
 
 		$options = array('conflictResolutionMode' => $this->conflictResolutionMode);
+		$originalSeed = $seed;
+		$originalTarg = $targ;
 		$this->innerMergeEntityFields($seed, $targ, $entityFieldInfos, false, $options);
 		$this->mergeUserFields($seed, $targ, $userFieldInfos, $options);
+		$this->copySeedSystemFiles([$originalSeed], $originalTarg, $targ, $entityFieldInfos);
 
 		$matches = $this->getRegisteredEntityMatches($entityTypeID, $seedID);
 
@@ -928,23 +938,16 @@ abstract class EntityMerger
 			$seeds[$seedID] = $this->getEntityFields($seedID, self::ROLE_SEED);
 		}
 
+		$closedFieldNames = $this->getClosedSystemFieldNames([$targ, ...array_values($seeds)]);
+
 		foreach($entityFieldInfos as $fieldID => $fieldInfo)
 		{
-			if(!static::canMergeEntityField($fieldID))
+			if(isset($closedFieldNames[$fieldID]) || !$this->isFieldOfTheScreen($fieldID, $fieldInfo))
 			{
 				continue;
 			}
 
-			// Skip READONLY and PROGRESS fields
 			$fieldAttrs = isset($fieldInfo['ATTRIBUTES']) && is_array($fieldInfo['ATTRIBUTES']) ? $fieldInfo['ATTRIBUTES'] : array();
-			if (in_array(\CCrmFieldInfoAttr::ReadOnly, $fieldAttrs, true)
-				|| in_array(\CCrmFieldInfoAttr::Progress, $fieldAttrs, true)
-				|| in_array(\CCrmFieldInfoAttr::Hidden, $fieldAttrs, true)
-			)
-			{
-				continue;
-			}
-
 			$results[$fieldID] = $this->innerPrepareEntityFieldMergeData(
 				$fieldID,
 				array(
@@ -963,7 +966,10 @@ abstract class EntityMerger
 			$seeds[$seedID]['FM'] = $this->getEntityMultiFields($seedID, self::ROLE_SEED);
 		}
 
-		$multiFieldTypeIDs = array_keys(\CCrmFieldMulti::GetEntityTypeInfos());
+		$multiFieldTypeIDs = array_diff(
+			array_keys(\CCrmFieldMulti::GetEntityTypeInfos()),
+			$this->getClosedMultifieldTypeIds([$targID, ...$seedIDs])
+		);
 		foreach($multiFieldTypeIDs as $multiFieldTypeID)
 		{
 			$results[$multiFieldTypeID] = $this->innerPrepareEntityFieldMergeData(
@@ -1059,23 +1065,27 @@ abstract class EntityMerger
 				return array();
 			}
 
-			// Skip READONLY and PROGRESS fields
-			if(isset($fieldInfo['ATTRIBUTES']) && is_array($fieldInfo['ATTRIBUTES']))
+			$closedFieldNames = $this->getClosedSystemFieldNames([$targ, ...array_values($seeds)]);
+			if (isset($closedFieldNames[$fieldID]))
 			{
-				if (in_array(\CCrmFieldInfoAttr::ReadOnly, $fieldInfo['ATTRIBUTES'], true)
-					|| in_array(\CCrmFieldInfoAttr::Progress, $fieldInfo['ATTRIBUTES'], true)
-					|| in_array(\CCrmFieldInfoAttr::Hidden, $fieldInfo['ATTRIBUTES'], true)
-				)
-				{
-					return array();
-				}
+				return array();
+			}
+
+			// Skip READONLY and PROGRESS fields; a field without attributes has none of them
+			$fieldAttrs = is_array($fieldInfo['ATTRIBUTES'] ?? null) ? $fieldInfo['ATTRIBUTES'] : [];
+			if (in_array(\CCrmFieldInfoAttr::ReadOnly, $fieldAttrs, true)
+				|| in_array(\CCrmFieldInfoAttr::Progress, $fieldAttrs, true)
+				|| in_array(\CCrmFieldInfoAttr::Hidden, $fieldAttrs, true)
+			)
+			{
+				return array();
 			}
 
 			return $this->innerPrepareEntityFieldMergeData(
 				$fieldID,
 				array(
 					'TYPE' => $fieldInfo['TYPE'] ?? 'string',
-					'IS_MULTIPLE' => in_array(\CCrmFieldInfoAttr::Multiple, $fieldInfo['ATTRIBUTES'], true),
+					'IS_MULTIPLE' => in_array(\CCrmFieldInfoAttr::Multiple, $fieldAttrs, true),
 				),
 				$seeds,
 				$targ,
@@ -1087,6 +1097,11 @@ abstract class EntityMerger
 		$multiFieldTypes = \CCrmFieldMulti::GetEntityTypeInfos();
 		if(isset($multiFieldTypes[$fieldID]))
 		{
+			if (in_array($fieldID, $this->getClosedMultifieldTypeIds([$targID, ...$seedIDs]), true))
+			{
+				return array();
+			}
+
 			$targ['FM'] = $this->getEntityMultiFields($targ['ID'], self::ROLE_TARG);
 			foreach($seedIDs as $seedID)
 			{
@@ -1199,6 +1214,18 @@ abstract class EntityMerger
 		}
 		$scope = $criterion->getScope();
 
+		// The group going away would confirm a value closed to the user; the refusal names no record.
+		$isClosed = (new Crm\V2\Internal\Service\SystemField\DuplicateSearchConcealment())->isTheMismatchClosed(
+			(int)$entityTypeID,
+			$criterion,
+			[(int)$leftEntityID, (int)$rightEntityID],
+			(int)$userID,
+		);
+		if ($isClosed)
+		{
+			throw new EntityMergerException($entityTypeID, 0, 0, EntityMergerException::MISMATCH_DENIED);
+		}
+
 		Integrity\DuplicateIndexMismatch::register(
 			$entityTypeID, $leftEntityID, $rightEntityID, $typeID, $matchHash, $userID, $scope
 		);
@@ -1264,6 +1291,8 @@ abstract class EntityMerger
 			$map = $options['map'];
 		}
 		$enableMap = $map !== null && !empty($map);
+		// Fields the map cannot speak for are merged by the default rule, as a merge without a map would do
+		$fieldsOutOfMap = $enableMap && is_array($options['fieldsOutOfMap'] ?? null) ? $options['fieldsOutOfMap'] : [];
 
 		$historyItems = [];
 		foreach($fieldInfos as $fieldID => $fieldInfo)
@@ -1285,7 +1314,8 @@ abstract class EntityMerger
 				}
 			}
 
-			if($enableMap)
+			$isOutOfMap = isset($fieldsOutOfMap[$fieldID]);
+			if($enableMap && !$isOutOfMap)
 			{
 				foreach($seeds as $seed)
 				{
@@ -1323,7 +1353,14 @@ abstract class EntityMerger
 				continue;
 			}
 
-			if($conflictResolutionMode === ConflictResolutionMode::ASK_USER && ($targFlg || count($seedValueMap) > 1))
+			$fieldConflictResolutionMode = $isOutOfMap
+				? static::getDefaultConflictResolutionMode()
+				: $conflictResolutionMode
+			;
+			if(
+				$fieldConflictResolutionMode === ConflictResolutionMode::ASK_USER
+				&& ($targFlg || count($seedValueMap) > 1)
+			)
 			{
 				$currentSeedIDs = array_keys($seedValueMap);
 				$currentTarg = $targFlg ? $targ : $seedMap[array_shift($currentSeedIDs)];
@@ -1474,6 +1511,52 @@ abstract class EntityMerger
 		if (!empty($historyItems))
 		{
 			$targ['HISTORY_ITEMS'] = $historyItems;
+		}
+	}
+
+	/**
+	 * Replaces a seed file ID taken over by the target with a copy of the file:
+	 * a file saved earlier cannot be bound in this hit, and the seed file leaves with the seed.
+	 * @param array $seeds Seed entity fields before the merge.
+	 * @param array $originalTarg Target entity fields before the merge.
+	 * @param array &$targ Merged target entity fields.
+	 * @param array $fieldInfos Entity field infos.
+	 * @return void
+	 */
+	protected function copySeedSystemFiles(array $seeds, array $originalTarg, array &$targ, array $fieldInfos): void
+	{
+		foreach ($fieldInfos as $fieldId => $fieldInfo)
+		{
+			if (($fieldInfo['TYPE'] ?? null) !== 'file' || !isset($targ[$fieldId]) || !is_numeric($targ[$fieldId]))
+			{
+				continue;
+			}
+
+			$fileId = (int)$targ[$fieldId];
+			if ($fileId <= 0 || $fileId === (int)($originalTarg[$fieldId] ?? 0))
+			{
+				continue;
+			}
+
+			$seedFileIds = array_map(static fn(array $seed): int => (int)($seed[$fieldId] ?? 0), $seeds);
+			if (!in_array($fileId, $seedFileIds, true))
+			{
+				continue;
+			}
+
+			$file = null;
+			if (
+				\CCrmFileProxy::TryResolveFile($fileId, $file, ['ENABLE_ID' => true])
+				&& !empty($file['name'])
+				&& (($fieldInfo['VALUE_TYPE'] ?? null) !== 'image' || empty(\CFile::CheckImageFile($file)))
+			)
+			{
+				$targ[$fieldId] = $file;
+			}
+			else
+			{
+				unset($targ[$fieldId]);
+			}
 		}
 	}
 
@@ -1733,12 +1816,15 @@ abstract class EntityMerger
 		}
 
 		$skipMultipleFields = isset($options['SKIP_MULTIPLE_USER_FIELDS']) && $options['SKIP_MULTIPLE_USER_FIELDS'];
+		$preserveTargetBooleanFalse = isset($options['PRESERVE_TARGET_BOOLEAN_FALSE']) && $options['PRESERVE_TARGET_BOOLEAN_FALSE'];
 		foreach($fieldInfos as $fieldID => &$fieldInfo)
 		{
 			$isMultiple = $fieldInfo['MULTIPLE'] === 'Y';
 			$typeID = $fieldInfo['USER_TYPE_ID'];
 
+			//"No" of the target is treated as empty when merging duplicates, but in a copy it is a value chosen by the user
 			if (
+				!$preserveTargetBooleanFalse &&
 				!$isMultiple &&
 				$typeID == 'boolean' &&
 				isset($targ[$fieldID]) &&
@@ -2898,6 +2984,238 @@ abstract class EntityMerger
 		}
 		return $results;
 	}
+
+	/**
+	 * The types of a multifield closed to the user merging, in any of the records (API-30): the form of the
+	 * merge shows one row per type for all the records at once.
+	 *
+	 * The screen, the question about every type and the map of the merge ask about the same records, so the
+	 * answer for the last reader and set of records is kept.
+	 *
+	 * @param int[] $entityIds
+	 * @return list<string>
+	 */
+	protected function getClosedMultifieldTypeIds(array $entityIds): array
+	{
+		if (!Crm\V2\Public\EntityType::isValid($this->entityTypeID))
+		{
+			return [];
+		}
+
+		$userId = (int)$this->getUserID();
+		$sortedIds = array_map('intval', $entityIds);
+		sort($sortedIds);
+		$key = $userId . ':' . implode(',', array_unique($sortedIds));
+		if ($this->closedMultifieldTypeIds !== null && $this->closedMultifieldTypeIds[0] === $key)
+		{
+			return $this->closedMultifieldTypeIds[1];
+		}
+
+		$closedByEntity = Main\DI\ServiceLocator::getInstance()
+			->get(Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability::class)
+			->unavailableTypeIdsByElement(
+				Crm\V2\Public\EntityType::fromId($this->entityTypeID),
+				$entityIds,
+				$userId
+			)
+		;
+		$typeIds = array_values(array_unique(array_merge([], ...array_values($closedByEntity))));
+		$this->closedMultifieldTypeIds = [$key, $typeIds];
+
+		return $typeIds;
+	}
+
+	/**
+	 * The form of the merge never shows a type closed to the user, so the map it sends says nothing about
+	 * it - and a type the map leaves out is not merged at all. A closed type keeps every value of every
+	 * record instead: the result is never poorer than the records it is made of, and a value the user was
+	 * not shown is not theirs to drop.
+	 *
+	 * @param int[] $seedIDs
+	 */
+	protected function withClosedMultifieldTypesInMap(array $map, array $seedIDs, int $targID): array
+	{
+		foreach ($this->getClosedMultifieldTypeIds([$targID, ...$seedIDs]) as $typeId)
+		{
+			$map[$typeId] = ['SOURCE_ENTITY_IDS' => [$targID, ...array_values($seedIDs)]];
+		}
+
+		return $map;
+	}
+
+	/**
+	 * The system fields closed to the user merging (TPL-61), for the reading methods only: the write of a
+	 * merge reads and keeps every field (decision 55).
+	 *
+	 * The form shows one row per field for all the records at once, so the pipelines of every record are
+	 * joined. The legacy mergers name the fields in the dictionary of the entity, the one of a factory in
+	 * the canonical one, so both are asked. A service call - nobody behind it, or the check of the
+	 * permissions off - hides nothing: such a caller is not a reader.
+	 *
+	 * @param array<int, array<string, mixed>> $records the fields of the target and of the seeds
+	 * @return array<string, true>
+	 */
+	protected function getClosedSystemFieldNames(array $records): array
+	{
+		if (
+			!$this->isPermissionCheckEnabled()
+			|| (int)$this->getUserID() <= 0
+			|| !Crm\V2\Public\EntityType::isValid($this->entityTypeID)
+		)
+		{
+			return [];
+		}
+
+		$entityType = Crm\V2\Public\EntityType::fromId($this->entityTypeID);
+		$categoryIds = $this->getCategoryIdsOfRecords($records);
+		$guard = new Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard();
+		$userId = (int)$this->getUserID();
+
+		$names = [];
+		$dictionaries = [
+			Crm\V2\Internal\Entity\SystemField\NameDictionary::Legacy,
+			Crm\V2\Internal\Entity\SystemField\NameDictionary::Canonical,
+		];
+		foreach ($dictionaries as $dictionary)
+		{
+			foreach ($guard->unavailableNames($entityType, $categoryIds, $userId, $dictionary) as $name)
+			{
+				$names[$name] = true;
+			}
+		}
+
+		return $names;
+	}
+
+	/**
+	 * Whether the records hold a field the user merging cannot see, so that the merge would decide its value
+	 * without them: the form of the merge and the lists ask before they merge, and warn.
+	 *
+	 * The answer comes from the settings alone and never from the values: a warning that depended on whether
+	 * the hidden values differ would tell the user something about them. A field counts when the merge
+	 * compares it - the fields of the screen of the merge - and it is closed in the pipeline of any record,
+	 * or when a type of a multifield is closed. A record the user cannot read is closed as a whole.
+	 *
+	 * A service call, an administrator, the switch off and a portal with nothing configured answer false
+	 * without a query.
+	 *
+	 * @param int[] $seedIDs
+	 */
+	public function hasFieldsClosedToReader(array $seedIDs, int $targID): bool
+	{
+		if (
+			!$this->isPermissionCheckEnabled()
+			|| $this->isAdminUser()
+			|| (int)$this->getUserID() <= 0
+			|| !Crm\V2\Public\EntityType::isValid($this->entityTypeID)
+		)
+		{
+			return false;
+		}
+
+		$hasAnySetting = Main\DI\ServiceLocator::getInstance()
+			->get(Crm\V2\Internal\Service\SystemField\AvailabilityService::class)
+			->hasAnySetting(Crm\V2\Public\EntityType::fromId($this->entityTypeID))
+		;
+		if (!$hasAnySetting)
+		{
+			return false;
+		}
+
+		$entityIds = array_values(array_unique(array_map('intval', [$targID, ...$seedIDs])));
+		$userPermissions = $this->getUserPermissions();
+		foreach ($entityIds as $entityId)
+		{
+			if (!$this->checkEntityReadPermission($entityId, $userPermissions))
+			{
+				return true;
+			}
+		}
+
+		$closedFieldNames = $this->getClosedSystemFieldNames($this->getCategoriesOfEntities($entityIds));
+		if ($closedFieldNames !== [])
+		{
+			foreach ($this->getEntityFieldsInfo() as $fieldID => $fieldInfo)
+			{
+				if (isset($closedFieldNames[$fieldID]) && $this->isFieldOfTheScreen($fieldID, $fieldInfo))
+				{
+					return true;
+				}
+			}
+		}
+
+		return $this->getClosedMultifieldTypeIds($entityIds) !== [];
+	}
+
+	/**
+	 * A field the merge compares and the form of the merge shows: not a read-only, progress or hidden one.
+	 */
+	private function isFieldOfTheScreen(string $fieldID, array $fieldInfo): bool
+	{
+		if (!static::canMergeEntityField($fieldID))
+		{
+			return false;
+		}
+
+		$fieldAttrs = is_array($fieldInfo['ATTRIBUTES'] ?? null) ? $fieldInfo['ATTRIBUTES'] : [];
+
+		return !in_array(\CCrmFieldInfoAttr::ReadOnly, $fieldAttrs, true)
+			&& !in_array(\CCrmFieldInfoAttr::Progress, $fieldAttrs, true)
+			&& !in_array(\CCrmFieldInfoAttr::Hidden, $fieldAttrs, true)
+		;
+	}
+
+	/**
+	 * The pipelines of the records, read without their values.
+	 *
+	 * @param int[] $entityIds
+	 * @return list<array{CATEGORY_ID: int}>
+	 */
+	private function getCategoriesOfEntities(array $entityIds): array
+	{
+		$factory = Crm\Service\Container::getInstance()->getFactory($this->entityTypeID);
+		if ($factory === null || !$factory->isCategoriesSupported() || $entityIds === [])
+		{
+			return [];
+		}
+
+		$categoryField = $factory->getEntityFieldNameByMap(Crm\Item::FIELD_NAME_CATEGORY_ID);
+		$rows = $factory->getDataClass()::query()
+			->setSelect(['ID', $categoryField])
+			->whereIn('ID', $entityIds)
+			->fetchAll()
+		;
+
+		return array_map(
+			static fn (array $row): array => ['CATEGORY_ID' => (int)$row[$categoryField]],
+			$rows,
+		);
+	}
+
+	/**
+	 * @param array<int, array<string, mixed>> $records
+	 * @return int[]|null null - the entity type has no pipelines, or no record tells its own
+	 */
+	private function getCategoryIdsOfRecords(array $records): ?array
+	{
+		$factory = Crm\Service\Container::getInstance()->getFactory($this->entityTypeID);
+		if ($factory === null || !$factory->isCategoriesSupported())
+		{
+			return null;
+		}
+
+		$categoryIds = [];
+		foreach ($records as $record)
+		{
+			if (isset($record['CATEGORY_ID']) && is_numeric($record['CATEGORY_ID']))
+			{
+				$categoryIds[(int)$record['CATEGORY_ID']] = (int)$record['CATEGORY_ID'];
+			}
+		}
+
+		return $categoryIds === [] ? null : array_values($categoryIds);
+	}
+
 	/**
 	 * Unbind dependencies from old entity (seed) and bind them to new entity (tagget).
 	 * @param int $seedID Seed entity ID.

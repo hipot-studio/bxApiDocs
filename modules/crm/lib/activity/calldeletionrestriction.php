@@ -22,11 +22,18 @@ final class CallDeletionRestriction
 	 *
 	 * @param int $activityId
 	 * @param array $activityFields Fields as returned by CCrmActivity::GetByID; the array itself does
-	 *   not carry owner bindings, which this method loads separately via CCrmActivity::GetBindings().
+	 *   not carry owner bindings.
 	 * @param int|null $userId
+	 * @param array|null $bindings Current bindings of the activity as CCrmActivity::GetBindings() returns them;
+	 *   null loads them via CCrmActivity::GetBindings(). Without bindings the owner from the fields is used.
 	 * @return bool
 	 */
-	public static function isDeletionRestricted(int $activityId, array $activityFields, ?int $userId): bool
+	public static function isDeletionRestricted(
+		int $activityId,
+		array $activityFields,
+		?int $userId,
+		?array $bindings = null,
+	): bool
 	{
 		if ($userId === null || $userId <= 0)
 		{
@@ -40,7 +47,7 @@ final class CallDeletionRestriction
 
 		$userPermissions = Container::getInstance()->getUserPermissions($userId);
 
-		$owners = CCrmActivity::GetBindings($activityId);
+		$owners = $bindings ?? CCrmActivity::GetBindings($activityId);
 		if (!is_array($owners) || empty($owners))
 		{
 			$owners = [

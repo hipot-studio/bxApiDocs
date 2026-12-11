@@ -109,6 +109,10 @@ class TraceEntityTable extends DataManager
 				return false;
 			}
 		}
+		elseif (self::isEntityExists((int)$entityTypeId, (int)$entityId) === false)
+		{
+			return false;
+		}
 
 		$tags = [];
 		$hasChild = false;
@@ -182,6 +186,35 @@ class TraceEntityTable extends DataManager
 			'ENTITY_TYPE_ID' => $entityTypeId,
 			'ENTITY_ID' => $entityId
 		])->isSuccess();
+	}
+
+	/**
+	 * Check existence of an item of a quote or of a type based on the smart process API.
+	 *
+	 * @param int $entityTypeId Entity type ID.
+	 * @param int $entityId Entity ID.
+	 * @return bool|null Null for the types that are not checked.
+	 */
+	private static function isEntityExists(int $entityTypeId, int $entityId): ?bool
+	{
+		if (
+			$entityTypeId !== \CCrmOwnerType::Quote
+			&& !\CCrmOwnerType::isUseDynamicTypeBasedApproach($entityTypeId)
+		)
+		{
+			return null;
+		}
+
+		$factory = Crm\Service\Container::getInstance()->getFactory($entityTypeId);
+		if (!$factory)
+		{
+			return false;
+		}
+
+		return $factory->getDataClass()::getRow([
+			'select' => ['ID'],
+			'filter' => ['=ID' => $entityId],
+		]) !== null;
 	}
 
 	/**

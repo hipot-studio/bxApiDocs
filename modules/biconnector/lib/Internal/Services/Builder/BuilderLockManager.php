@@ -12,6 +12,7 @@ final class BuilderLockManager extends SqlLabLockManager
 {
 	private const MAX_SESSIONS = 4;
 
+	private readonly int $maxSessions;
 	private ?bool $dedicatedSessions = null;
 	private ?ConnectionPool $pool = null;
 	/** @var array<int, Connection> */
@@ -19,6 +20,15 @@ final class BuilderLockManager extends SqlLabLockManager
 	/** @var array<string, int> */
 	private array $owners = [];
 	private array $retiredSessions = [];
+
+	/**
+	 * @param int $maxSessions How many locks one owner may hold at once on MySQL before 5.7.5,
+	 *        where every lock needs a session of its own.
+	 */
+	public function __construct(int $maxSessions = self::MAX_SESSIONS)
+	{
+		$this->maxSessions = max(1, $maxSessions);
+	}
 
 	public function acquire(string $name, int $timeout = 0): bool
 	{
@@ -124,7 +134,7 @@ final class BuilderLockManager extends SqlLabLockManager
 
 	private function findFreeSession(): int
 	{
-		for ($slot = 0; $slot < self::MAX_SESSIONS; $slot++)
+		for ($slot = 0; $slot < $this->maxSessions; $slot++)
 		{
 			if (!isset($this->retiredSessions[$slot]) && !in_array($slot, $this->owners, true))
 			{

@@ -5,6 +5,7 @@ namespace Bitrix\Crm\Integration\BizProc\Document\ValueCollection;
 use Bitrix\Bizproc\Document\ValueCollection;
 use Bitrix\Crm;
 use Bitrix\Crm\Badge\Model\BadgeTable;
+use Bitrix\Crm\Integration\BizProc\Document\TrackingFields;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
@@ -20,6 +21,8 @@ if (!Loader::includeModule('bizproc'))
 
 abstract class Base extends ValueCollection
 {
+	private const TRACKING_PATH_FIELD_ID = TrackingFields::PREFIX . 'PATH';
+
 	protected $typeId;
 	protected $id;
 	protected array $select = [];
@@ -129,7 +132,7 @@ abstract class Base extends ValueCollection
 		elseif ($fieldId === 'URL_BB')
 		{
 			$url = $this['URL'];
-			$title = \CCrmOwnerType::GetCaption($this->typeId, $this->id, false);
+			$title = $this->wholeCaption();
 			$this->document[$fieldId] = sprintf(
 				'[url=%s]%s[/url]',
 				$url,
@@ -167,6 +170,10 @@ abstract class Base extends ValueCollection
 		elseif ($fieldId === 'TRACKING_SOURCE_ID')
 		{
 			$this->loadTrackingValues();
+		}
+		elseif (TrackingFields::isTrackingField($fieldId))
+		{
+			$this->loadTrackingFieldValues($this->getLazyTrackingFieldIds($fieldId));
 		}
 		else
 		{
@@ -376,7 +383,7 @@ abstract class Base extends ValueCollection
 						}
 					}
 
-					if (!$isFieldMultiple)
+					if (!$isFieldMultiple && !is_array($fieldValue))
 					{
 						$this->document[$userFieldName . '_PRINTABLE'] = \CCrmDocument::prepareCrmUserTypeValueView($fieldValue, $defaultTypeName);
 					}
@@ -388,7 +395,7 @@ abstract class Base extends ValueCollection
 							$views[] = \CCrmDocument::prepareCrmUserTypeValueView($value, $defaultTypeName);
 						}
 
-						$this->document[$userFieldName . '_PRINTABLE'] = $views;
+						$this->document[$userFieldName . '_PRINTABLE'] = $isFieldMultiple ? $views : implode(', ', $views);
 
 					}
 				}
@@ -844,9 +851,57 @@ abstract class Base extends ValueCollection
 
 	protected function loadTrackingValues(): void
 	{
-		$source = Crm\Tracking\Internals\TraceTable::getTraceByEntity($this->typeId, $this->id);
+		$trace = Crm\Tracking\EntityTrace::getActualTrace($this->typeId, $this->id);
 
-		$this->document['TRACKING_SOURCE_ID'] = ($source === null) ? 0 : $source['SOURCE_ID'];
+		// Legacy types of the ORM row: the source ID as a string, null for a cleared source; int 0 without a trace.
+		// The actual trace has the source cast to int, so a zero is read again to tell NULL from the default 0.
+		if ($trace === null)
+		{
+			$sourceId = 0;
+		}
+		elseif ($trace['SOURCE_ID'] > 0)
+		{
+			$sourceId = (string)$trace['SOURCE_ID'];
+		}
+		else
+		{
+			$row = Crm\Tracking\Internals\TraceTable::getRow([
+				'select' => ['SOURCE_ID'],
+				'filter' => ['=ID' => $trace['ID']],
+			]);
+			$sourceId = ($row === null || $row['SOURCE_ID'] === null) ? null : (string)$row['SOURCE_ID'];
+		}
+
+		$this->document['TRACKING_SOURCE_ID'] = $sourceId;
+	}
+
+	/**
+	 * @param string[] $fieldIds TRACKING.* codes.
+	 */
+	protected function loadTrackingFieldValues(array $fieldIds): void
+	{
+		$this->document += TrackingFields::load($this->typeId, $this->id, $fieldIds);
+	}
+
+	/**
+	 * The fields of the trace are read together on the first access to one of them; the path is read only when
+	 * it is the field asked for.
+	 *
+	 * @return string[]
+	 */
+	private function getLazyTrackingFieldIds(string $fieldId): array
+	{
+		$knownFieldIds = array_keys(TrackingFields::getFields());
+		if ($fieldId === self::TRACKING_PATH_FIELD_ID || !in_array($fieldId, $knownFieldIds, true))
+		{
+			return [$fieldId];
+		}
+
+		return array_values(array_diff(
+			$knownFieldIds,
+			[self::TRACKING_PATH_FIELD_ID],
+			array_keys($this->document),
+		));
 	}
 
 	protected function loadTimeCreateValues(): void
@@ -978,6 +1033,15 @@ abstract class Base extends ValueCollection
 			'TRACKING_SOURCE_ID' => fn() => $this->loadTrackingValues(),
 		];
 
+		$trackingFieldIds = array_values(array_filter(
+			$commonFields,
+			static fn(string $field): bool => TrackingFields::isTrackingField($field),
+		));
+		if (!empty($trackingFieldIds))
+		{
+			$this->loadTrackingFieldValues($trackingFieldIds);
+		}
+
 		foreach ($commonFields as $field)
 		{
 			if (isset($handlers[$field]))
@@ -1012,6 +1076,7 @@ abstract class Base extends ValueCollection
 				|| str_starts_with($field, 'FORMS.')
 				|| str_starts_with($field, 'COMMUNICATIONS.')
 				|| str_starts_with($field, 'BADGE.')
+				|| TrackingFields::isTrackingField($field)
 			;
 		});
 	}
@@ -1028,10 +1093,25 @@ abstract class Base extends ValueCollection
 		$this->document['URL'] = call_user_func([$entity, 'GetDocumentAdminPage'], $documentId);
 	}
 
+	/** The caption a workflow keeps and sends on: built for nobody in particular, so it is whole. */
+	private function wholeCaption(): string
+	{
+		if ($this->typeId === \CCrmOwnerType::Deal)
+		{
+			return (string)\Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment::forNoReader(
+				fn () => \CCrmDocumentDeal::getDocumentName('DEAL_' . $this->id),
+			);
+		}
+
+		return (string)\Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment::forNoReader(
+			fn () => \CCrmOwnerType::GetCaption($this->typeId, $this->id, false),
+		);
+	}
+
 	protected function loadUrlBB()
 	{
 		$url = $this['URL'];
-		$title = \CCrmOwnerType::GetCaption($this->typeId, $this->id, false);
+		$title = $this->wholeCaption();
 		$this->document['URL_BB'] = sprintf(
 			'[url=%s]%s[/url]',
 			$url,

@@ -8,6 +8,7 @@ use Bitrix\Booking\Entity\File\File;
 use Bitrix\Booking\Entity\Resource\Resource;
 use Bitrix\Booking\Entity\Resource\ResourceLinkedEntityCollection;
 use Bitrix\Booking\Entity\Resource\ResourceSkuCollection;
+use Bitrix\Booking\Internals\Container;
 use Bitrix\Booking\Internals\Model\EO_Resource;
 use Bitrix\Booking\Internals\Model\EO_ResourceLinkedEntity_Collection;
 use Bitrix\Booking\Internals\Model\EO_ResourceSku_Collection;
@@ -31,6 +32,9 @@ class ResourceMapper
 			->setId($ormResource->getId())
 			->setExternalId($ormResource->getExternalId())
 			->setMain($ormResource->getIsMain())
+			->setOverbookingAllowed($ormResource->getIsOverbookingAllowed())
+			->setDealCreationEnabled($ormResource->getIsDealCreationEnabled())
+			->setDealCategoryId($ormResource->getDealCategoryId())
 		;
 
 		$ormResourceType = $ormResource->getType();
@@ -42,7 +46,7 @@ class ResourceMapper
 		$ormResourceSettings = $ormResource->getSettings();
 		if ($ormResourceSettings)
 		{
-			$resource->setSlotRanges((new ResourceSlotMapper())->convertFromOrm($ormResourceSettings));
+			$resource->setSlotRanges(Container::getResourceSlotRepositoryMapper()->convertFromOrm($ormResourceSettings));
 		}
 
 		$ormEntities = $ormResource->getEntities();
@@ -102,6 +106,8 @@ class ResourceMapper
 				->setCreatedAt($ormResourceData->getCreatedAt()->getTimestamp())
 				->setUpdatedAt($ormResourceData->getUpdatedAt()->getTimestamp())
 				->setDeletedAt($ormResourceData->getDeletedAt()?->getTimestamp())
+				->setUnavailableFrom($ormResourceData->getUnavailableFrom()?->getTimestamp())
+				->setUnavailableUntil($ormResourceData->getUnavailableUntil()?->getTimestamp())
 			;
 
 			if ($ormResourceData->getAvatarId())
@@ -141,6 +147,11 @@ class ResourceMapper
 		}
 
 		$ormResource->setIsMain($resource->isMain());
+		$ormResource->setIsOverbookingAllowed($resource->isOverbookingAllowed());
+
+		// the base row, not the data row: an external resource has no data row and still carries the settings
+		$ormResource->setIsDealCreationEnabled($resource->isDealCreationEnabled());
+		$ormResource->setDealCategoryId($resource->getDealCategoryId());
 
 		return $ormResource;
 	}

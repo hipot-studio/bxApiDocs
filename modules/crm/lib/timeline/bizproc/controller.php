@@ -315,7 +315,7 @@ final class Controller extends Timeline\Controller
 
 	public function onCreateComment(ChangedCommentStatus $request): void
 	{
-		$comments = $this->getResponsibleUserComments($request->documentId, $request->workflow->id);
+		$comments = $this->getResponsibleUserComments($request);
 		if (!$comments)
 		{
 			return;
@@ -326,6 +326,7 @@ final class Controller extends Timeline\Controller
 			'LAST_COMMENT_DATE' => $comments['MODIFIED']?->getTimestamp(),
 			'USERS' => $this->getUsers([$request->authorId]),
 			'COMMENTS_VIEWED' => false,
+			'VIEWED_BY' => [],
 		];
 		$data = $this->prepareWorkflowData($request->workflow->id, $request->authorId, $commentData);
 		$provider = new Provider\Bizproc\Comment();
@@ -340,8 +341,10 @@ final class Controller extends Timeline\Controller
 				),
 			]);
 		}
-		elseif ($request->workflow->isWorkflowShowInTimeline())
+		elseif ((int)$commentData['UNREAD_CNT'] > 0 && $request->workflow->isWorkflowShowInTimeline())
 		{
+			// A row of the frozen storage existed exactly while the responsible had something unread, so the
+			// comment the responsible wrote themselves starts no entry, as before.
 			$this->onCreate($data, CategoryType::COMMENT_ADDED);
 			$this->createActivity($data, $provider, true);
 		}
@@ -349,7 +352,7 @@ final class Controller extends Timeline\Controller
 
 	public function onDeleteComment(ChangedCommentStatus $request): void
 	{
-		$comments = $this->getResponsibleUserComments($request->documentId, $request->workflow->id);
+		$comments = $this->getResponsibleUserComments($request);
 		if (!$comments)
 		{
 			return;
@@ -360,6 +363,7 @@ final class Controller extends Timeline\Controller
 			'LAST_COMMENT_DATE' => $comments['MODIFIED']?->getTimestamp(),
 			'USERS' => $this->getUsers([$request->authorId]),
 			'COMMENTS_VIEWED' => false,
+			'VIEWED_BY' => [],
 		];
 		$data = $this->prepareWorkflowData($request->workflow->id, $request->authorId, $commentData);
 		$provider = new Provider\Bizproc\Comment();
@@ -379,7 +383,7 @@ final class Controller extends Timeline\Controller
 
 	public function onViewedComment(ChangedCommentStatus $request): void
 	{
-		$comments = $this->getResponsibleUserComments($request->documentId, $request->workflow->id);
+		$comments = $this->getResponsibleUserComments($request);
 		if (!$comments)
 		{
 			return;
@@ -389,6 +393,15 @@ final class Controller extends Timeline\Controller
 		$identifier = new ItemIdentifier($data->getEntityTypeId(), $data->getEntityId());
 		$provider = new Provider\Bizproc\Comment();
 		$activity = $provider->find($request->workflow->id, $identifier);
+
+		// A process carrying no activity of the discussion still writes the entry: the activity is started
+		// by a comment the portal hears about after the switch (onCreateComment), so a process switched over
+		// with unread already accumulated has none, and its first reading would otherwise go unrecorded.
+		// An activity viewed before VIEWED_BY was kept has no list of readers, so its next reader of any kind
+		// is written down once rather than lost.
+		$viewedBy = $activity ? $this->getCommentReaders($activity['SETTINGS'] ?? []) : [];
+		$wasViewedByAuthor = in_array($request->authorId, $viewedBy, true);
+
 		if ($activity)
 		{
 			$manager = new Manager();
@@ -396,13 +409,19 @@ final class Controller extends Timeline\Controller
 			\CCrmActivity::Update($activity['ID'], [
 				'SETTINGS' => array_merge(
 					$activity['SETTINGS'],
-					['COMMENTS_VIEWED' => true]
+					[
+						'COMMENTS_VIEWED' => true,
+						'VIEWED_BY' => $wasViewedByAuthor ? $viewedBy : [...$viewedBy, $request->authorId],
+					]
 				),
 				'COMPLETED' => $isWaitForClosure ? 'N' : 'Y',
 			]);
 		}
 
-		if ($request->workflow->isWorkflowShowInTimeline())
+		// The entry follows the turn of each reader from unviewed to viewed and not every signal of reading:
+		// the same reader reading the same discussion again says the same thing, and the timeline of the
+		// element is not to repeat it. Another reader is news of its own, as it always was.
+		if (!$wasViewedByAuthor && $request->workflow->isWorkflowShowInTimeline())
 		{
 			$this->onCreate($data, CategoryType::COMMENT_READ);
 		}
@@ -631,17 +650,48 @@ final class Controller extends Timeline\Controller
 		;
 	}
 
-	private function getResponsibleUserComments(array $documentId, string $workflowId): ?array
+	/**
+	 * Who has read the discussion since its last comment was written or taken back, as kept in the
+	 * settings of the activity of the discussion.
+	 *
+	 * @return list<int>
+	 */
+	private function getCommentReaders(array $settings): array
 	{
-		$responsibleId = $this->getResponsibleId($documentId);
-		$info = $this->getCommentData($workflowId, $responsibleId);
-
-		if (!$info)
+		$viewedBy = $settings['VIEWED_BY'] ?? [];
+		if (!is_array($viewedBy))
 		{
-			return null;
+			return [];
 		}
 
-		return $info;
+		return array_values(array_unique(array_filter(array_map('intval', $viewedBy), static fn($id) => $id > 0)));
+	}
+
+	/**
+	 * What the one responsible for the element has of the discussion of the process: how much of it they
+	 * have not read and when it was last written in. null - they have nothing to do with the discussion,
+	 * and the timeline of the element is left alone, exactly as when b_bp_workflow_user_comment held no row
+	 * for them.
+	 *
+	 * The answer comes with the signal now: bizproc holds the discussion in a chat and its table is frozen.
+	 * The table is still read when the signal carries no answer, because the modules of a portal are
+	 * updated apart and crm may be updated before bizproc.
+	 */
+	private function getResponsibleUserComments(ChangedCommentStatus $request): ?array
+	{
+		$responsibleId = $this->getResponsibleId($request->documentId);
+
+		if ($request->commentInfo)
+		{
+			$unreadCount = $request->commentInfo->getUnreadCount($responsibleId);
+
+			return $unreadCount === null ? null : [
+				'UNREAD_CNT' => $unreadCount,
+				'MODIFIED' => $request->commentInfo->getLastCommentAt($responsibleId),
+			];
+		}
+
+		return $this->getCommentData($request->workflow->id, $responsibleId) ?: null;
 	}
 
 	private function createTimelineEntry(

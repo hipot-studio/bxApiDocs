@@ -46,6 +46,11 @@ class RowRuleMapper
 			->setDateModify($entity->getDateModify())
 		;
 
+		if ($entity->getStoredOperator() !== null)
+		{
+			$ormModel->setOperator($entity->getStoredOperator());
+		}
+
 		return $ormModel;
 	}
 

@@ -12,6 +12,7 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\MessageSender\Channel;
 use Bitrix\Crm\MessageSender\Channel\ChannelRepository;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\Crm\MessageSender\SenderPicker;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
@@ -31,6 +32,13 @@ class GoToChat extends Base
 	public function bindClientAction(Factory $factory, Item $entity, int $clientId, int $clientTypeId): ?array
 	{
 		$clientIdentifier = new ItemIdentifier($clientTypeId, $clientId);
+		if (ToRepository::isClosedRecipient(ItemIdentifier::createByItem($entity), $clientTypeId, $clientId))
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+
 		$clientBinder = Container::getInstance()->getClientBinder();
 		$result = $clientBinder->bind($factory, $entity, $clientIdentifier);
 
@@ -75,6 +83,12 @@ class GoToChat extends Base
 		$connectorId = (string)($params['connectorId'] ?? '');
 
 		$owner = new ItemIdentifier($ownerTypeId, $ownerId);
+		if (ToRepository::isClosedRecipientAddress($owner, $to))
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
 
 		$goToChat = (new \Bitrix\Crm\Integration\ImOpenLines\GoToChat($senderType, $senderChannelId))
 			->setOwner($owner)
@@ -135,8 +149,13 @@ class GoToChat extends Base
 
 	private function hasClients(Item $entity): bool
 	{
+		$closedTypeIds = ToRepository::closedClientTypeIds(ItemIdentifier::createByItem($entity));
+		$isContactClosed = isset($closedTypeIds[\CCrmOwnerType::Contact]);
+		$isCompanyClosed = isset($closedTypeIds[\CCrmOwnerType::Company]);
+
 		if (
-			$entity->hasField(Item::FIELD_NAME_CONTACT_BINDINGS)
+			!$isContactClosed
+			&& $entity->hasField(Item::FIELD_NAME_CONTACT_BINDINGS)
 			&& !empty($entity->getContactIds())
 		)
 		{
@@ -144,8 +163,11 @@ class GoToChat extends Base
 		}
 
 		if (
-			$entity->getEntityTypeId() === \CCrmOwnerType::Contact
-			|| $entity->hasField(Item\Contact::FIELD_NAME_COMPANY_BINDINGS)
+			!$isCompanyClosed
+			&& (
+				$entity->getEntityTypeId() === \CCrmOwnerType::Contact
+				|| $entity->hasField(Item\Contact::FIELD_NAME_COMPANY_BINDINGS)
+			)
 		)
 		{
 			if (!empty($entity->getCompanies()))
@@ -155,7 +177,8 @@ class GoToChat extends Base
 		}
 
 		if (
-			$entity->hasField(Item::FIELD_NAME_COMPANY)
+			!$isCompanyClosed
+			&& $entity->hasField(Item::FIELD_NAME_COMPANY)
 			&& $entity->getCompanyId() > 0
 		)
 		{

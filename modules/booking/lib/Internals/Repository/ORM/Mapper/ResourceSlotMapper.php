@@ -6,6 +6,7 @@ namespace Bitrix\Booking\Internals\Repository\ORM\Mapper;
 
 use Bitrix\Booking\Entity\Slot\Range;
 use Bitrix\Booking\Entity\Slot\RangeCollection;
+use Bitrix\Booking\Internals\Integration\Calendar\CompanyScheduleProvider;
 use Bitrix\Booking\Internals\Model\EO_ResourceSettings;
 use Bitrix\Booking\Internals\Model\EO_ResourceSettings_Collection;
 use Bitrix\Booking\Internals\Model\ResourceSettingsTable;
@@ -13,6 +14,12 @@ use Bitrix\Main\Web\Json;
 
 class ResourceSlotMapper
 {
+	public function __construct(
+		private readonly CompanyScheduleProvider $companyScheduleProvider,
+	)
+	{
+	}
+
 	public function convertFromOrm(EO_ResourceSettings_Collection|null $collection): RangeCollection
 	{
 		$slotRanges = [];
@@ -21,16 +28,7 @@ class ResourceSlotMapper
 		{
 			foreach ($collection as $ormSlotSetting)
 			{
-				$slotRanges[] =
-					(new Range())
-						->setId($ormSlotSetting->getId())
-						->setFrom($ormSlotSetting->getTimeFrom())
-						->setTo($ormSlotSetting->getTimeTo())
-						->setTimezone($ormSlotSetting->getTimezone())
-						->setWeekDays(Json::decode($ormSlotSetting->getWeekdays()))
-						->setSlotSize($ormSlotSetting->getSlotSize())
-						->setResourceId($ormSlotSetting->getResourceId())
-				;
+				$slotRanges[] = $this->convertRangeFromOrm($ormSlotSetting);
 			}
 		}
 
@@ -44,13 +42,65 @@ class ResourceSlotMapper
 
 		$ormSlotRange
 			->setResourceId($range->getResourceId())
-			->setWeekdays(Json::encode($range->getWeekDays()))
-			->setTimeFrom($range->getFrom())
-			->setTimeTo($range->getTo())
 			->setTimezone($range->getTimezone())
 			->setSlotSize($range->getSlotSize())
 		;
 
+		if (!$range->isCompanySchedule())
+		{
+			$ormSlotRange
+				->setWeekdays(Json::encode($range->getWeekDays()))
+				->setTimeFrom($range->getFrom())
+				->setTimeTo($range->getTo())
+			;
+		}
+
 		return $ormSlotRange;
+	}
+
+	private function convertRangeFromOrm(EO_ResourceSettings $ormSlotSetting): Range
+	{
+		$range = (new Range())
+			->setId($ormSlotSetting->getId())
+			->setResourceId($ormSlotSetting->getResourceId())
+			->setTimezone($ormSlotSetting->getTimezone())
+			->setSlotSize($ormSlotSetting->getSlotSize())
+		;
+
+		$timeFrom = $ormSlotSetting->getTimeFrom();
+		$timeTo = $ormSlotSetting->getTimeTo();
+
+		if ($timeFrom === null && $timeTo === null)
+		{
+			$companyWorkTime = $this->companyScheduleProvider->get();
+
+			return $range
+				->setIsCompanySchedule(true)
+				->applyCompanyWorkTime($companyWorkTime)
+			;
+		}
+
+		$range
+			->setFrom((int)$timeFrom)
+			->setTo((int)$timeTo)
+		;
+
+		$weekDays = $this->decodeWeekDays($ormSlotSetting->getWeekdays());
+		if ($weekDays)
+		{
+			$range->setWeekDays($weekDays);
+		}
+
+		return $range;
+	}
+
+	private function decodeWeekDays(string|null $encodedWeekDays): array
+	{
+		if ($encodedWeekDays === null || $encodedWeekDays === '')
+		{
+			return [];
+		}
+
+		return (array)Json::decode($encodedWeekDays);
 	}
 }

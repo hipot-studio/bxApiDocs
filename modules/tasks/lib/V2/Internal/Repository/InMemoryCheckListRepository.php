@@ -112,10 +112,15 @@ class InMemoryCheckListRepository implements CheckListRepositoryInterface
 
 	public function getAttachmentIdsByEntity(int $entityId, Entity\CheckList\Type $type): array
 	{
+		return array_keys($this->getAttachmentEntityMapByEntity($entityId, $type));
+	}
+
+	public function getAttachmentEntityMapByEntity(int $entityId, Entity\CheckList\Type $type): array
+	{
 		$key = "{$entityId}_{$type->value}";
 		if (!isset($this->attachmentCache[$key]))
 		{
-			$this->attachmentCache[$key] = $this->checkListRepository->getAttachmentIdsByEntity($entityId, $type);
+			$this->attachmentCache[$key] = $this->checkListRepository->getAttachmentEntityMapByEntity($entityId, $type);
 		}
 
 		return $this->attachmentCache[$key];

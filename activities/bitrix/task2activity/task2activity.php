@@ -1323,7 +1323,8 @@ class CBPTask2Activity extends CBPActivity implements
 			&& !CBPHelper::isEmptyValue($currentValues['FLOW_ID'])
 		)
 		{
-			foreach ((new \Bitrix\Tasks\Flow\Control\Task\Field\FlowFieldHandler(0))->getModifiedFields() as $field)
+			$flowId = (int)$currentValues['FLOW_ID'];
+			foreach ((new \Bitrix\Tasks\Flow\Control\Task\Field\FlowFieldHandler($flowId))->getModifiedFields() as $field)
 			{
 				$currentValues[$field] = null;
 			}

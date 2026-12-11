@@ -42,6 +42,8 @@ final class ItemSelect implements SelectInterface
 	private array $loadLastCommunicationSelect = [];
 	/** @var array<string, string[]> */
 	private array $loadCustomFieldDataSelect = [];
+	/** @var string[] */
+	private array $requestedKeys = [];
 
 	/**
 	 * @param string ...$fields camelCase standard field names and/or raw `UF_*` custom-field names
@@ -261,6 +263,25 @@ final class ItemSelect implements SelectInterface
 		$this->loadCustomFieldDataSelect = $selectMapByField;
 
 		return $this;
+	}
+
+	/**
+	 * Keys of the answer the caller names that no field of the registry stands behind - the link to a parent
+	 * (`relatedDealId`), the item behind it (`relatedDeal`), the last communication, the utm tags. Their
+	 * loaders are switched on by flags, so a key is the one thing a closed field can be refused by: under an
+	 * active access check the Provider rejects such a key like an unknown field.
+	 */
+	public function withRequestedKeys(string ...$keys): static
+	{
+		$this->requestedKeys = array_values(array_unique(array_merge($this->requestedKeys, $keys)));
+
+		return $this;
+	}
+
+	/** @return string[] */
+	public function getRequestedKeys(): array
+	{
+		return $this->requestedKeys;
 	}
 
 	/**

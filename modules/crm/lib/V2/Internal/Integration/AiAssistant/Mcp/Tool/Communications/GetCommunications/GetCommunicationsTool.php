@@ -18,6 +18,7 @@ use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Tool\AbstractTool;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Tool\AbstractToolDto;
 use Bitrix\Crm\V2\Internal\Service\Communications\CommunicationHistoryLimits;
 use Bitrix\Crm\V2\Internal\Service\Communications\CommunicationHistoryService;
+use Bitrix\Crm\V2\Internal\Service\AiSummary\LeadSummaryTargetResolver;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use CCrmOwnerType;
@@ -120,6 +121,18 @@ final class GetCommunicationsTool extends AbstractTool
 		$entityTypeId = CCrmOwnerType::ResolveID((string)$args->entityType);
 		$entityId = (int)$args->entityId;
 
+		if ($entityTypeId === CCrmOwnerType::Lead)
+		{
+			$resolved = (new LeadSummaryTargetResolver())->resolve($entityId, $args->getUserId());
+			if (!$resolved->isSuccess())
+			{
+				return ToolResult::failNotFound();
+			}
+			$target = $resolved->getData()['target']->item;
+			$entityTypeId = $target->getEntityTypeId();
+			$entityId = $target->getEntityId();
+		}
+
 		$factory = Container::getInstance()->getFactory($entityTypeId);
 		if ($factory === null)
 		{
@@ -151,7 +164,7 @@ final class GetCommunicationsTool extends AbstractTool
 		$truncationReason = $result->getData()['truncationReason'] ?? null;
 
 		return ToolResult::success(
-			entityType: (string)$args->entityType,
+			entityType: mb_strtolower(CCrmOwnerType::ResolveName($entityTypeId)),
 			entityId: $entityId,
 			truncated: $truncationReason !== null,
 			truncationReason: $truncationReason?->value,
@@ -187,11 +200,12 @@ final class GetCommunicationsTool extends AbstractTool
 	private static function description(): string
 	{
 		return <<<'DESCRIPTION'
-		Возвращает историю общения по одному элементу CRM: контакту, компании или сделке. Общение — это
+		Возвращает историю общения по одному элементу CRM: лиду, контакту, компании или сделке. Общение — это
 		звонки, письма и диалоги открытых линий: три вида дел, по которым речевая аналитика CRM пишет
 		резюме. Данные только для чтения и уже отфильтрованы по правам вызывающего пользователя, своего
 		текста инструмент не пишет. По контакту и компании отвечает общением самого клиента и общением
-		его сделок, по сделке — только общением этой сделки.
+		его сделок, по сделке — только общением этой сделки. Самостоятельный лид отвечает только своим
+		общением; повторный лид — общением основного контакта, иначе компании, по entityType ответа.
 
 		Инструмент отдаёт резюме разговора, написанное речевой аналитикой, а не сам разговор:
 		дословных расшифровок, текстов писем и переписки открытых линий в ответе нет и быть не может.
@@ -203,7 +217,8 @@ final class GetCommunicationsTool extends AbstractTool
 		«truncated» равен true, когда в ответе не вся история общения элемента, и «truncationReason»
 		говорит, чего в ней не хватает: «item_limit» — общения нашлось больше, чем запрошено, показаны
 		самые свежие записи; «read_depth» — чтение остановилось на своей глубине, и более давнее общение
-		не прочитано. В обоих случаях не выдавай список за всю историю общения и не считай по нему, сколько
+		не прочитано; «restricted_part» — часть источников недоступна сотруднику.
+		Во всех этих случаях не выдавай список за всю историю общения и не считай по нему, сколько
 		раз с клиентом общались: скажи, что это недавняя часть. Когда «truncated» равен false, список —
 		вся история общения элемента.
 
@@ -243,7 +258,13 @@ final class GetCommunicationsTool extends AbstractTool
 	{
 		try
 		{
-			return $this->historyService()->read($entityTypeId, $entityId, $args->getUserId(), $args->itemsLimit);
+			return $this->historyService()->read(
+				$entityTypeId,
+				$entityId,
+				$args->getUserId(),
+				$args->itemsLimit,
+				leadOrigin: $args->entityType === 'lead',
+			);
 		}
 		catch (Throwable $exception)
 		{

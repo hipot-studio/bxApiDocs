@@ -8,6 +8,7 @@ use Bitrix\Crm\Integration\AI\Dto\ClientSummaryData;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\V2\Internal\Integration\Voximplant\CallClientResolver;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\CallCardSummaryLaunchService;
+use Bitrix\Crm\V2\Internal\Service\AiSummary\CallSummaryTargetResolver;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\ClientSummaryState;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\ClientSummaryStateReader;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\ClientSummaryVisibility;
@@ -39,13 +40,8 @@ use Bitrix\Main\Request;
 final class CallCard extends Controller
 {
 	private const ERROR_INVALID_REQUEST = 'invalid_request';
-	private const ERROR_SUMMARY_UNAVAILABLE = 'summary_unavailable';
-	private const ERROR_CALL_NOT_FOUND = 'call_not_found';
-	private const ERROR_NO_CLIENT = 'no_client';
-	private const ERROR_ACCESS_DENIED = 'access_denied';
 
-	private CallClientResolver $callResolver;
-	private ClientSummaryVisibility $visibility;
+	private CallSummaryTargetResolver $targetResolver;
 	private ClientSummaryStateReader $stateReader;
 	private CallCardSummaryLaunchService $launchService;
 
@@ -60,12 +56,15 @@ final class CallCard extends Controller
 		?ClientSummaryVisibility $visibility = null,
 		?ClientSummaryStateReader $stateReader = null,
 		?CallCardSummaryLaunchService $launchService = null,
+		?CallSummaryTargetResolver $targetResolver = null,
 	)
 	{
 		parent::__construct($request);
 
-		$this->callResolver = $callResolver ?? new CallClientResolver();
-		$this->visibility = $visibility ?? new ClientSummaryVisibility();
+		$this->targetResolver = $targetResolver ?? new CallSummaryTargetResolver(
+			$callResolver ?? new CallClientResolver(),
+			$visibility ?? new ClientSummaryVisibility(),
+		);
 		$this->stateReader = $stateReader ?? new ClientSummaryStateReader();
 		$this->launchService = $launchService ?? new CallCardSummaryLaunchService();
 	}
@@ -91,13 +90,16 @@ final class CallCard extends Controller
 	{
 		$userId = (int)$this->getCurrentUser()?->getId();
 
-		$client = $this->resolveReadableClient($callId, $userId);
-		if ($client === null)
+		$context = $this->resolveReadableClient($callId, $userId);
+		if ($context === null)
 		{
 			return null;
 		}
 
-		['state' => $state, 'summary' => $summary] = $this->stateReader->read($client, $userId);
+		$client = $context['target'];
+		['state' => $state, 'summary' => $summary] = $this->stateReader->readForCall(
+			$client, $userId, $callId, $this->targetResolver,
+		);
 
 		return $this->buildResponse($client, $state, $summary);
 	}
@@ -118,13 +120,21 @@ final class CallCard extends Controller
 	{
 		$userId = (int)$this->getCurrentUser()?->getId();
 
-		$client = $this->resolveReadableClient($callId, $userId);
-		if ($client === null)
+		$context = $this->resolveReadableClient($callId, $userId);
+		if ($context === null)
 		{
 			return null;
 		}
 
-		$this->launchService->launch($userId, $client);
+		$client = $context['target'];
+		if ($context['sourceLeadId'] === null)
+		{
+			$this->launchService->launch($userId, $client);
+		}
+		else
+		{
+			$this->launchService->launchForCall($userId, $client, $context['sourceLeadId'], $callId);
+		}
 
 		return $this->buildResponse($client, ClientSummaryState::Running, null);
 	}
@@ -139,46 +149,17 @@ final class CallCard extends Controller
 	 * right may be gone (AC-015). This is the one place where it is asked at all - the reader of the
 	 * state asks about no rights.
 	 */
-	private function resolveReadableClient(string $callId, int $userId): ?ItemIdentifier
+	private function resolveReadableClient(string $callId, int $userId): ?array
 	{
-		if (trim($callId) === '')
+		$result = $this->targetResolver->resolve($callId, $userId);
+		if (!$result->isSuccess())
 		{
-			$this->addError(new Error('The call is not named.', self::ERROR_INVALID_REQUEST));
+			$this->addErrors($result->getErrors());
 
 			return null;
 		}
 
-		if (!$this->visibility->isAvailableFor($userId))
-		{
-			$this->addError(new Error('The client summary is not available.', self::ERROR_SUMMARY_UNAVAILABLE));
-
-			return null;
-		}
-
-		$call = $this->callResolver->resolve($callId);
-		if ($call === null || !$call->hasParticipant($userId))
-		{
-			$this->addError(new Error('The call is unknown.', self::ERROR_CALL_NOT_FOUND));
-
-			return null;
-		}
-
-		$client = $call->getClient();
-		if ($client === null)
-		{
-			$this->addError(new Error('The call has no client to write a summary of.', self::ERROR_NO_CLIENT));
-
-			return null;
-		}
-
-		if (!$this->visibility->isElementReadable($userId, $client->getEntityTypeId(), $client->getEntityId()))
-		{
-			$this->addError(new Error('Access denied.', self::ERROR_ACCESS_DENIED));
-
-			return null;
-		}
-
-		return $client;
+		return $result->getData();
 	}
 
 	/**

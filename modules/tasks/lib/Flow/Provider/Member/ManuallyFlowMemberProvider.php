@@ -47,7 +47,8 @@ class ManuallyFlowMemberProvider extends AbstractFlowMemberProvider
 			->where('USER.ACTIVE', 'Y')
 			->setGroup(['GROUP_ID'])
 			->exec()
-			->fetchAll();
+			->fetchAll()
+		;
 
 		$flowCounts = [];
 
@@ -107,14 +108,34 @@ class ManuallyFlowMemberProvider extends AbstractFlowMemberProvider
 	 * @throws ProviderException
 	 * @throws LoaderException
 	 */
+	public function getTeamAccessCodesForPagination(int $flowId, int $offset, int $limit): array
+	{
+		$flow = FlowRegistry::getInstance()->get($flowId);
+		if ($flow === null)
+		{
+			return [];
+		}
+
+		$manualDistributorAccessCode = new AccessCode($this->getResponsibleAccessCodes($flowId)[0]);
+		$manualDistributorId = $manualDistributorAccessCode->getEntityId();
+
+		return $this->getGroupMembersAccessCodes($flow->getGroupId(), $offset, $limit, [$manualDistributorId], true);
+	}
+
+	/**
+	 * @return string[]
+	 * @throws ProviderException
+	 * @throws LoaderException
+	 */
 	private function getGroupMembersAccessCodes(
 		int $groupId,
 		?int $offset = null,
 		?int $limit = null,
-		array $excludeUserIds = []
+		array $excludeUserIds = [],
+		bool $stableOrder = false,
 	): array
 	{
-		$memberIdList = $this->getGroupMemberIds($groupId, $offset, $limit, $excludeUserIds);
+		$memberIdList = $this->getGroupMemberIds($groupId, $offset, $limit, $excludeUserIds, $stableOrder);
 
 		return array_map(static fn($memberId) => "U{$memberId}", $memberIdList);
 	}
@@ -128,7 +149,8 @@ class ManuallyFlowMemberProvider extends AbstractFlowMemberProvider
 		int $groupId,
 		?int $offset = null,
 		?int $limit = null,
-		array $excludeUserIds = []
+		array $excludeUserIds = [],
+		bool $stableOrder = false,
 	): array
 	{
 		if (!Loader::includeModule('socialnetwork'))
@@ -146,6 +168,10 @@ class ManuallyFlowMemberProvider extends AbstractFlowMemberProvider
 				->setOffset($offset)
 				->setLimit($limit)
 			;
+			if ($stableOrder)
+			{
+				$query->setOrder(['ID' => 'ASC']);
+			}
 
 			return $query->exec()->fetchCollection()->getUserIdList();
 		}

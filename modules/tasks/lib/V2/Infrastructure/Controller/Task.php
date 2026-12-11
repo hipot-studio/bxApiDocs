@@ -17,6 +17,7 @@ use Bitrix\Tasks\V2\Public\Command\Task\DeleteTaskCommand;
 use Bitrix\Tasks\V2\Public\Command\Task\UpdateTaskCommand;
 use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Access\Task\Permission;
+use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Service\Interaction\InteractionOrigin;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\Config\AddConfig;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\Config\DeleteConfig;
@@ -146,10 +147,37 @@ class Task extends BaseController
 			return null;
 		}
 
+		$taskFields = $this->getRequestParameters()['task'] ?? [];
+		foreach ($this->getSourceParametersList() as $source)
+		{
+			if (is_array($source) && array_key_exists('task', $source))
+			{
+				$taskFields = $source['task'];
+				break;
+			}
+
+			if ($source instanceof \ArrayAccess && $source->offsetExists('task'))
+			{
+				$taskFields = $source['task'];
+				break;
+			}
+		}
+		$hasDeadlineLimit = (
+			$task->maxDeadlineChanges !== null
+			|| $task->maxDeadlineChangeDate !== null
+			|| (
+				is_array($taskFields)
+				&& (
+					array_key_exists('maxDeadlineChanges', $taskFields)
+					|| array_key_exists('maxDeadlineChangeDate', $taskFields)
+				)
+			)
+		);
 		$config = new UpdateConfig(
 			userId: $this->userId,
 			useConsistency: true,
 			origin: InteractionOrigin::Ui,
+			allowDeadlineChangeLogCleanup: $hasDeadlineLimit,
 		);
 
 		$result = (new UpdateTaskCommand(
@@ -164,7 +192,28 @@ class Task extends BaseController
 			return null;
 		}
 
-		return $taskProvider->get(new TaskParams(taskId: $result->getId(), userId: $this->userId));
+		$updatedTask = $taskProvider->get(new TaskParams(taskId: $result->getId(), userId: $this->userId));
+		if ($updatedTask === null || !$hasDeadlineLimit)
+		{
+			return $updatedTask;
+		}
+
+		try
+		{
+			$deadlineChangeCount = Container::getInstance()
+				->getDeadlineLogRepository()
+				->countUserChanges($this->userId, $updatedTask->getId());
+		}
+		catch (\Throwable $exception)
+		{
+			Container::getInstance()->getLogger()->logError($exception);
+
+			return $updatedTask;
+		}
+
+		return $updatedTask->cloneWith([
+			'deadlineChangeCount' => $deadlineChangeCount,
+		]);
 	}
 
 	/**

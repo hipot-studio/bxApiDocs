@@ -38,6 +38,7 @@ class GroupAction
 	public const ACTION_SET_COLLAB = ActionRegistry::ACTION_SET_COLLAB;
 	public const ACTION_SET_FLOW = ActionRegistry::ACTION_SET_FLOW;
 	public const ACTION_BIND_CRM = ActionRegistry::ACTION_BIND_CRM;
+	public const ACTION_ADD_TAG = ActionRegistry::ACTION_ADD_TAG;
 	public const ACTION_DELETE = ActionRegistry::ACTION_DELETE;
 
 	private ActionRegistry $actionRegistry;
@@ -158,6 +159,7 @@ class GroupAction
 			ActionRegistry::ACTION_SET_COLLAB => $this->getGroupConfig($action['id']),
 			ActionRegistry::ACTION_SET_FLOW => $this->getFlowConfig(),
 			ActionRegistry::ACTION_BIND_CRM => $this->getCrmConfig(),
+			ActionRegistry::ACTION_ADD_TAG => $this->getTagConfig(),
 			default => [],
 		};
 	}
@@ -386,6 +388,39 @@ class GroupAction
 				'ACTION' => Actions::CALLBACK,
 				'DATA' => [
 					['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('bindcrm')"],
+				],
+			],
+		];
+	}
+
+	private function getTagConfig(): array
+	{
+		return [
+			[
+				'ACTION' => Actions::CREATE,
+				'DATA' => [
+					[
+						'TYPE' => Types::TEXT,
+						'ID' => 'action_add_tag_search',
+						'NAME' => 'ACTION_ADD_TAG_SEARCH',
+					],
+					[
+						'TYPE' => Types::HIDDEN,
+						'ID' => 'action_add_tag_name',
+						'NAME' => 'ACTION_ADD_TAG_NAME',
+					],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.initPopupBalloon('tag','action_add_tag_search','action_add_tag_name');"],
+				],
+			],
+			[
+				'ACTION' => Actions::CALLBACK,
+				'DATA' => [
+					['JS' => "BX.Tasks.GridActions.setCurrentGroupAction('addtag')"],
 				],
 			],
 		];

@@ -11,6 +11,7 @@ final class EnumValueMapper
 		private readonly string $fieldId,
 		private readonly array $items,
 		private readonly bool $isUseFirstItemIfNotFound = false,
+		private readonly bool $isUseEmptyValueIfNotFound = false,
 	)
 	{
 	}
@@ -40,6 +41,13 @@ final class EnumValueMapper
 		if ($searchResult !== false)
 		{
 			$importItemFields[$this->fieldId] = $searchResult;
+
+			return FieldProcessResult::success();
+		}
+
+		if ($this->isUseEmptyValueIfNotFound)
+		{
+			$importItemFields[$this->fieldId] = null;
 
 			return FieldProcessResult::success();
 		}

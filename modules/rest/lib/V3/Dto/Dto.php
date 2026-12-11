@@ -356,6 +356,13 @@ abstract class Dto implements Arrayable
 			return strtolower($this->getShortName());
 		}
 
-		return $classMeta->typeNamePrefix . '.' . strtolower($classMeta->typeAlias ?? $this->getShortName());
+		if ($classMeta->typeAlias !== null)
+		{
+			return $classMeta->typeNamePrefix . '.' . strtolower($classMeta->typeAlias);
+		}
+
+		$typeNameNamespace = $classMeta->typeNameNamespace === null ? '' : '.' . $classMeta->typeNameNamespace;
+
+		return $classMeta->typeNamePrefix . $typeNameNamespace . '.' . strtolower($this->getShortName());
 	}
 }

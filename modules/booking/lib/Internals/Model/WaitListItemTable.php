@@ -14,7 +14,6 @@ use Bitrix\Main\ORM\Fields\Relations\CascadePolicy;
 use Bitrix\Main\ORM\Fields\Relations\OneToMany;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Join;
-use Bitrix\Main\Type\DateTime;
 
 /**
  * Class WaitListItemTable
@@ -58,10 +57,10 @@ class WaitListItemTable extends DataManager
 				->configureRequired(),
 
 			(new DatetimeField('CREATED_AT'))
-				->configureDefaultValue(new DateTime()),
+				->configureDefaultValueNow(),
 
 			(new DatetimeField('UPDATED_AT'))
-				->configureDefaultValue(new DateTime()),
+				->configureDefaultValueNow(),
 
 			(new BooleanField('IS_DELETED'))
 				->configureValues('N', 'Y')

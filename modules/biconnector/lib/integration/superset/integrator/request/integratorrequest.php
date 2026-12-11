@@ -90,6 +90,7 @@ final class IntegratorRequest
 		$responseData = $requestResult->getData();
 
 		$response->setData($responseData['data'] ?? []);
+		$response->setSourceError($responseData['sourceError'] ?? null);
 		$response->setStatus($responseData['status'] ?? IntegratorResponse::STATUS_UNKNOWN);
 
 		return $response;

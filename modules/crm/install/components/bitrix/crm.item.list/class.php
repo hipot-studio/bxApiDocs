@@ -10,6 +10,7 @@ use Bitrix\Crm\Component\EntityList\ClientField\ClientFieldsPreparer;
 use Bitrix\Crm\Component\EntityList\FieldRestrictionManager;
 use Bitrix\Crm\Component\EntityList\FieldRestrictionManagerTypes;
 use Bitrix\Crm\Component\EntityList\Grid\Panel\ActionPanelItems;
+use Bitrix\Crm\Component\EntityList\ItemMultifieldColumns;
 use Bitrix\Crm\Component\EntityList\NearestActivity;
 use Bitrix\Crm\Component\EntityList\NearestActivity\ManagerFactory;
 use Bitrix\Crm\Component\EntityList\Settings\ImportItem;
@@ -38,13 +39,20 @@ use Bitrix\Crm\Service\Display;
 use Bitrix\Crm\Service\Router;
 use Bitrix\Crm\Service\StartCatalog\CreateByForm;
 use Bitrix\Crm\Settings\HistorySettings;
+use Bitrix\Crm\Tour\Onboarding\DuplicateSearch;
 use Bitrix\Crm\UI\SettingsButtonExtender\SettingsButtonExtenderParams;
 use Bitrix\Crm\UserActivityTable;
 use Bitrix\Crm\UserField\Visibility\VisibilityManager;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\ListRequestSanitizer;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SavedColumnsCleaner;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Crm\WebForm\Internals\PageNavigation;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Grid;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -87,6 +95,8 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 	protected $webForms = [];
 	protected $exportType;
 	protected $notAccessibleFields;
+	/** @var array<string, true>|null */
+	private ?array $unavailableSystemFields = null;
 	protected FieldRestrictionManager $fieldRestrictionManager;
 	protected ?ClientFieldsPreparer $clientFieldsPreparer = null;
 
@@ -96,6 +106,7 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 	private ?array $nearestActivityAnalytics = null;
 	private bool $enableNextPage = false;
 	protected bool $isExportProductFields = false;
+	private bool $isAnySystemFieldConditionDropped = false;
 
 	public function configureActions()
 	{
@@ -314,6 +325,7 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 		$listFilter = $this->getListFilter();
 
 		$this->fieldRestrictionManager->removeRestrictedFields($this->filterOptions, $this->gridOptions);
+		$this->cleanTheSavedColumnsOfClosedSystemFields();
 
 		$pageNavigation = $this->getPageNavigation();
 		$entityTypeName = \CCrmOwnerType::ResolveName($this->entityTypeId);
@@ -323,6 +335,7 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 			$pageNavigation,
 			$this->gridOptions->getSorting(['sort' => $this->defaultGridSort])
 		);
+		$this->arResult['isAnySystemFieldConditionDropped'] = $this->isAnySystemFieldConditionDropped;
 		$this->arResult['interfaceToolbar'] = $this->prepareInterfaceToolbar();
 
 		$settingsButtonExtenderParams = null;
@@ -352,6 +365,7 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 				'c_sub_section' => Dictionary::SUB_SECTION_LIST,
 			],
 		];
+		$this->addDuplicateSearchOnboardingConfig($this->arResult['jsParams']);
 		$this->arResult['entityTypeName'] = $entityTypeName;
 		$this->arResult['categoryId'] = $this->getCategoryId();
 		$this->arResult['entityTypeDescription'] = $this->factory->getEntityDescription();
@@ -394,6 +408,19 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 		$this->includeComponentTemplate();
 	}
 
+	protected function addDuplicateSearchOnboardingConfig(array &$jsParams): void
+	{
+		$jsParams['duplicateSearchOnboarding'] = $this->createDuplicateSearchOnboardingTour()
+			->setEntityTypeId($this->entityTypeId)
+			->buildConfig()
+		;
+	}
+
+	protected function createDuplicateSearchOnboardingTour(): DuplicateSearch
+	{
+		return DuplicateSearch::getInstance();
+	}
+
 	protected function processRequest(): void
 	{
 		\CCrmViewHelper::processGridRequest($this->entityTypeId, $this->getGridId(), $this->getPanel(), $this->request);
@@ -425,10 +452,168 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 	{
 		if ($this->notAccessibleFields === null)
 		{
-			$this->notAccessibleFields = array_flip(VisibilityManager::getNotAccessibleFields($this->entityTypeId));
+			$this->notAccessibleFields = array_merge(
+				array_flip(VisibilityManager::getNotAccessibleFields($this->entityTypeId)),
+				$this->getUnavailableSystemFields(),
+			);
 		}
 
 		return $this->notAccessibleFields;
+	}
+
+	/**
+	 * The system fields closed to the current user, spelled the way the columns of this list are
+	 * (API-08). The answer keys a set for `array_diff_key`, so it holds the names as keys.
+	 *
+	 * Asked once per component and never per row or per field: a call inside the assembly of a row
+	 * would turn one read of the storage into one read per row of the page (rule 6 of the decision).
+	 *
+	 * The pipeline of the list is the argument, and `null` - the view "all items" - asks for the union
+	 * of the restrictions of every pipeline: a page mixing items of several pipelines has no single
+	 * rule to apply, and a column nobody can fill for a part of the rows does not belong on it.
+	 *
+	 * @return array<string, true>
+	 */
+	private function getUnavailableSystemFields(): array
+	{
+		if ($this->unavailableSystemFields !== null)
+		{
+			return $this->unavailableSystemFields;
+		}
+
+		$this->unavailableSystemFields = [];
+		if (!EntityType::isValid($this->entityTypeId))
+		{
+			return $this->unavailableSystemFields;
+		}
+
+		$categoryId = $this->getCategoryId();
+		$names = ServiceLocator::getInstance()->get(SurfaceAvailability::class)->unavailableNames(
+			EntityType::fromId($this->entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			$this->userPermissions->getUserId(),
+			NameDictionary::GridColumn,
+		);
+		$this->unavailableSystemFields = array_fill_keys($names, true);
+
+		return $this->unavailableSystemFields;
+	}
+
+	/**
+	 * The conditions of the filter without the ones addressing a system field closed to the reader
+	 * (API-09).
+	 *
+	 * Called on the values as they come out of the saved state and before any provider turns them into
+	 * a query: taking a closed field off the panel of the filter ([P3.T1]) does not take the condition
+	 * saved under it, and the providers assemble the query out of their own schema of fields rather
+	 * than out of the panel. The export goes through the same {@see self::getListFilter()}, so it is
+	 * covered by this one call.
+	 */
+	private function withoutClosedSystemFieldConditions(array $requestFilter): array
+	{
+		if (!EntityType::isValid($this->entityTypeId))
+		{
+			return $requestFilter;
+		}
+
+		$categoryId = $this->getCategoryId();
+
+		$sanitized = ServiceLocator::getInstance()->get(ListRequestSanitizer::class)->sanitizeFilter(
+			$requestFilter,
+			EntityType::fromId($this->entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			$this->userPermissions->getUserId(),
+		);
+		if (count($sanitized) !== count($requestFilter))
+		{
+			$this->isAnySystemFieldConditionDropped = true;
+		}
+
+		return $sanitized;
+	}
+
+	/**
+	 * Takes the system fields closed to the reader out of the set of the columns they saved for this
+	 * grid (API-10).
+	 *
+	 * Stands next to the same hygiene the restrictions of the tariff do, and after it rather than
+	 * before: both write the option of the grid, and the writer of the sorting saves the snapshot it
+	 * took when the component was built - a write of ours made earlier would be overwritten by it.
+	 *
+	 * Only the columns are cleaned. A condition of the filter and a key of the sorting over a closed
+	 * field are dropped when they are read (API-09) and left on the disk, because a cleaning of the
+	 * disk cannot be undone; a column is the other way round - it changes nothing in the selection, and
+	 * leaving it means an empty column in front of the reader on the next opening of the list.
+	 */
+	private function cleanTheSavedColumnsOfClosedSystemFields(): void
+	{
+		if (!EntityType::isValid($this->entityTypeId))
+		{
+			return;
+		}
+
+		$categoryId = $this->getCategoryId();
+		ServiceLocator::getInstance()->get(SavedColumnsCleaner::class)->cleanColumns(
+			$this->getGridId(),
+			EntityType::fromId($this->entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			$this->userPermissions->getUserId(),
+		);
+	}
+
+	/**
+	 * The sorting of the grid without the keys addressing a system field closed to the reader (API-09).
+	 *
+	 * The keys are cut before they are validated, while they are still spelled the way the grid sent
+	 * them: the validation below renames the keys of the client fields, and a name checked after that
+	 * is no longer the name the reader sorted by.
+	 *
+	 * Cutting the only key the reader had sorted by leaves the page ordered by whatever the database
+	 * happens to return, and that is not what "as if the field were not there" means: a reader who
+	 * never sorted by it gets the default sorting of this list. So the default takes over when the cut
+	 * emptied the sorting - and only then, because a sorting emptied by anything else is a behaviour of
+	 * its own and none of this task.
+	 */
+	private function withoutClosedSystemFieldKeys(array $order): array
+	{
+		if (!EntityType::isValid($this->entityTypeId))
+		{
+			return $order;
+		}
+
+		$categoryId = $this->getCategoryId();
+		$sanitized = ServiceLocator::getInstance()->get(ListRequestSanitizer::class)->sanitizeOrder(
+			$order,
+			EntityType::fromId($this->entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			$this->userPermissions->getUserId(),
+		);
+
+		return $sanitized === [] && $order !== [] ? $this->defaultGridSort : $sanitized;
+	}
+
+	/**
+	 * Drops the closed system fields out of a map keyed by the identifier of a column.
+	 *
+	 * The values of an item are cut where they are read, and that is not enough for a row: the columns
+	 * of a row are filled further by builders that take the value from the item itself rather than from
+	 * the data already cut. The client of a row is assembled out of the contact and the company
+	 * ({@see self::appendOptionalColumns()}), a link to a parent entity comes from a map of its own
+	 * ({@see self::appendParentColumns()}), and the display values are built over the visible columns
+	 * ({@see self::getDisplayFields()}), so a closed field returns as a key of the row even where its
+	 * value is empty. Hence the same cut once more over the assembled row.
+	 *
+	 * Only the system fields are cut here. The fields of the user have a mechanism of visibility of
+	 * their own, and its behaviour on a row is not what this task changes.
+	 *
+	 * @param array<string, mixed> $byColumnId
+	 * @return array<string, mixed>
+	 */
+	private function withoutUnavailableSystemFields(array $byColumnId): array
+	{
+		$unavailable = $this->getUnavailableSystemFields();
+
+		return $unavailable === [] ? $byColumnId : array_diff_key($byColumnId, $unavailable);
 	}
 
 	protected function getClientFieldsPreparer(): ClientFieldsPreparer
@@ -470,6 +655,17 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 			->setGridId($this->getGridId())
 		;
 
+		if (EntityType::isValid($this->entityTypeId))
+		{
+			// A binding to the client closed to the reader takes every column of that client with it.
+			$categoryId = $this->getCategoryId();
+			$clientDataProvider->setOwner(
+				EntityType::fromId($this->entityTypeId),
+				$categoryId === null ? null : [$categoryId],
+				$this->userPermissions->getUserId(),
+			);
+		}
+
 		return $clientDataProvider;
 	}
 
@@ -508,14 +704,16 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 	{
 		$grid = [];
 		$grid['GRID_ID'] = $this->getGridId();
-		$grid['COLUMNS'] = $this->getGridColumns();
+		// The closed columns are dropped in one pass and the keys are renumbered once, at the end. The
+		// previous shape renumbered inside the loop while walking the original keys, so from the second
+		// closed column on it removed a neighbour instead of the column it had found.
 		$notAccessibleFields = $this->getNotAccessibleFieldNames();
-		foreach ($grid['COLUMNS'] as $key => $column)
+		$grid['COLUMNS'] = [];
+		foreach ($this->getGridColumns() as $column)
 		{
-			if (isset($column['id'], $notAccessibleFields[$column['id']]))
+			if (!isset($column['id'], $notAccessibleFields[$column['id']]))
 			{
-				unset($grid['COLUMNS'][$key]);
-				$grid['COLUMNS'] = array_values($grid['COLUMNS']);
+				$grid['COLUMNS'][] = $column;
 			}
 		}
 
@@ -584,7 +782,12 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 		$grid['AJAX_OPTION_HISTORY'] = 'N';
 		$grid['SHOW_PAGESIZE'] = true;
 		$grid['DEFAULT_PAGE_SIZE'] = static::DEFAULT_PAGE_SIZE;
-		$grid['PAGE_SIZES'] = [['NAME' => '10', 'VALUE' => '10'], ['NAME' => '20', 'VALUE' => '20'], ['NAME' => '50', 'VALUE' => '50']];
+		$grid['PAGE_SIZES'] = [
+			['NAME' => '10', 'VALUE' => '10'],
+			['NAME' => '20', 'VALUE' => '20'],
+			['NAME' => '50', 'VALUE' => '50'],
+			['NAME' => '100', 'VALUE' => '100'],
+		];
 		$grid['SHOW_PAGINATION'] = true;
 		$grid['ALLOW_CONTEXT_MENU'] = false;
 		$grid['SHOW_ROW_ACTIONS_MENU'] = true;
@@ -895,7 +1098,9 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 		}
 
 		$filterFields = $this->getDefaultFilterFields();
-		$requestFilter = $this->filterOptions->getFilter($filterFields);
+		$requestFilter = $this->withoutClosedSystemFieldConditions(
+			$this->filterOptions->getFilter($filterFields)
+		);
 		$requestFilter = FieldsTransform\UserBasedField::breakDepartmentsToUsers(
 			$requestFilter,
 			$this->filter->getFields(),
@@ -1188,8 +1393,22 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 				$this->arResult['HEADERS'][] = $grid['COLUMNS'][$columns[$columnId]];
 			}
 		}
+		$this->arResult['HEADERS'] = (new ItemMultifieldColumns($this->factory))
+			->expandExportHeaders($this->arResult['HEADERS'])
+		;
 		$items = array_column($grid['ROWS'], 'columns');
 		$this->arResult['ITEMS'] = $items;
+		$exportMetadata = \Bitrix\Crm\Export\ListCellMetadata::forItem($this->factory);
+		$this->arResult['EXPORT_CELL_METADATA'] = $exportMetadata;
+		$this->arResult['EXPORT_MONEY_CONTEXTS'] = [];
+		$exportFields = array_column($this->arResult['HEADERS'], 'id');
+		foreach (array_values($grid['ROWS']) as $rowIndex => $row)
+		{
+			$this->arResult['EXPORT_MONEY_CONTEXTS'][$rowIndex] = $exportMetadata->getMoneyContexts(
+				$row['data'],
+				$exportFields,
+			);
+		}
 
 		$lastExportedId = end($items)['ID'];
 
@@ -1272,6 +1491,22 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 
 				$this->visibleColumns = array_column($this->visibleColumns, 'id');
 			}
+			if ($this->factory instanceof \Bitrix\Crm\Service\Factory\Dynamic)
+			{
+				$personFields = [
+					Item::FIELD_NAME_LAST_NAME,
+					Item::FIELD_NAME_NAME,
+					Item::FIELD_NAME_SECOND_NAME,
+					Item::FIELD_NAME_HONORIFIC,
+					Item::FIELD_NAME_BIRTHDATE,
+				];
+				$unavailablePersonFields = $this->factory->isPersonEnabled()
+					? [Item::FIELD_NAME_BIRTHDAY_SORT]
+					: [...$personFields, Item::FIELD_NAME_BIRTHDAY_SORT]
+				;
+				$this->visibleColumns = array_values(array_diff($this->visibleColumns, $unavailablePersonFields));
+			}
+
 			$activityBlockColumnIndex = array_search('ACTIVITY_BLOCK', $this->visibleColumns, true);
 			if ($this->isExportMode() && $activityBlockColumnIndex !== false)
 			{
@@ -1360,6 +1595,13 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 				->getAllValues()
 			;
 
+			$multifieldColumns = new ItemMultifieldColumns($this->factory);
+			$typeIds = $multifieldColumns->getVisibleTypeIds($this->getVisibleColumns());
+			$multifieldValues = $this->isExportMode()
+				? $multifieldColumns->prepareExportValues($itemIds, $typeIds)
+				: $multifieldColumns->prepareGridValues($itemIds, $typeIds)
+			;
+
 			$itemColumns = $itemsData;
 			foreach ($displayValues as $itemId => $itemDisplayValues)
 			{
@@ -1440,6 +1682,7 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 				{
 					$this->appendParentColumns($item, $itemColumn);
 					$this->appendOptionalColumns($item, $itemColumn, $display);
+					$itemColumn = array_merge($itemColumn, $multifieldValues[$itemId] ?? []);
 					if (!empty($itemProducts[$item->getId()]))
 					{
 						if ($this->isExportProductFields)
@@ -1470,8 +1713,10 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 
 				$result[] = [
 					'id' => $itemId,
-					'data' => $this->prepareItemDataForEdit($itemData, $fieldsCollection),
-					'columns' => $itemColumn,
+					'data' => $this->withoutUnavailableSystemFields(
+						$this->prepareItemDataForEdit($itemData, $fieldsCollection),
+					),
+					'columns' => $this->withoutUnavailableSystemFields($itemColumn),
 					'actions' => $this->getContextActions($item),
 				];
 			}
@@ -1791,9 +2036,10 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 			)
 			{
 				/** redraw the values so that the ids do not overlap @see \Bitrix\Crm\ItemMiniCard\Builder\MiniCardHtmlBuilder  */
-				$values = $display->processValues([
-					$item->getId() => $item,
-				]);
+				$values = $display->processValuesForFields(
+					[$item->getId() => $item],
+					[Item::FIELD_NAME_CONTACT_ID, Item::FIELD_NAME_COMPANY_ID],
+				);
 				$values = $values[$item->getId()] ?? [];
 
 				if (!empty($values[Item::FIELD_NAME_CONTACT_ID]))
@@ -1940,7 +2186,7 @@ class CrmItemListComponent extends Bitrix\Crm\Component\ItemList implements \Bit
 
 	protected function prepareOrderAndRuntime(?array $order): array
 	{
-		$order = (array)$order;
+		$order = $this->withoutClosedSystemFieldKeys((array)$order);
 		$result = [
 			'order' => [],
 			'runtime' => [],

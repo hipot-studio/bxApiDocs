@@ -17,12 +17,15 @@ final class OperationRefusal
 	{
 		$error = $refused->getErrors()[0] ?? null;
 		$payload = $refused->getData();
-		unset($payload['retryAfter']);
+		unset($payload['retryAfter'], $payload['sourceError']);
 		if ($error === null || $payload === [])
 		{
 			return $refused;
 		}
 
-		return (new Result())->addError(new Error($error->getMessage(), $error->getCode(), $payload));
+		return (new Result())
+			->addError(new Error($error->getMessage(), $error->getCode(), $payload))
+			->setData(array_intersect_key($refused->getData(), ['sourceError' => true]))
+		;
 	}
 }

@@ -12,6 +12,7 @@ use Bitrix\Crm\EntityAddress;
 use Bitrix\Crm\EntityBankDetail;
 use Bitrix\Crm\EntityPreset;
 use Bitrix\Crm\EntityRequisite;
+use Bitrix\Main\Localization\Loc;
 
 final class RequisiteActivityForm
 {
@@ -31,6 +32,7 @@ final class RequisiteActivityForm
 		bool $includeBankDetailName = false,
 		string $bankDetailNameTitle = '',
 		bool $storeAddressWithoutType = false,
+		bool $useRegionLabel = false,
 	): PropertiesDialog
 	{
 		$currentPresetId = (int)$dialog->getCurrentValue('requisite_preset');
@@ -46,7 +48,7 @@ final class RequisiteActivityForm
 				self::getUserFieldsMap(),
 			),
 			'BankDetailFieldsMap' => self::getBankDetailMap($includeBankDetailName, $bankDetailNameTitle),
-			'AddressFieldsMap' => self::getAddressFieldsMap(),
+			'AddressFieldsMap' => self::getAddressFieldsMap($useRegionLabel),
 			'PresetRequisiteFieldNames' => self::getPresetFieldNames(),
 			'StoreAddressWithoutType' => $storeAddressWithoutType,
 		];
@@ -375,7 +377,7 @@ final class RequisiteActivityForm
 		return $map;
 	}
 
-	public static function getAddressFieldsMap(): array
+	public static function getAddressFieldsMap(bool $useRegionLabel = false): array
 	{
 		$addressFields = [];
 		$addressFieldsInfo = EntityAddress::getFieldsInfo();
@@ -390,6 +392,12 @@ final class RequisiteActivityForm
 			)
 			{
 				continue;
+			}
+
+			if ($useRegionLabel && $fieldId === 'PROVINCE' && Loc::getCurrentLang() === 'ru')
+			{
+				Loc::loadMessages(__FILE__);
+				$fieldName = Loc::getMessage('CRM_REQUISITE_ACTIVITY_ADDRESS_PROVINCE');
 			}
 
 			$fieldType = $addressFieldsInfo[$fieldId]['TYPE'] ?? null;

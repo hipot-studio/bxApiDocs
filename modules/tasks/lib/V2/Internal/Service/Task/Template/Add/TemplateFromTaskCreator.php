@@ -11,6 +11,7 @@ use Bitrix\Tasks\V2\Internal\Integration\Disk\Service\Task\CopyFileService;
 use Bitrix\Tasks\V2\Internal\Repository\RelatedTaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\Template\RelatedTaskTemplateRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\Template;
+use Bitrix\Tasks\V2\Internal\Service\Template\TemplateRelationLock;
 use Bitrix\Tasks\V2\Internal\Service\AddTemplateService;
 use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskCheckListToTemplateService;
 use Bitrix\Tasks\V2\Internal\Service\Task\Template\Convert\Config\ConvertConfig;
@@ -26,6 +27,7 @@ class TemplateFromTaskCreator
 		private readonly TaskCheckListToTemplateService $taskCheckListToTemplateService,
 		private readonly RelatedTaskRepositoryInterface $relatedTaskRepository,
 		private readonly RelatedTaskTemplateRepositoryInterface $relatedTaskTemplateRepository,
+		private readonly TemplateRelationLock $templateRelationLock,
 	)
 	{
 	}
@@ -75,7 +77,15 @@ class TemplateFromTaskCreator
 
 			if (!empty($relatedTaskIds))
 			{
-				$this->relatedTaskTemplateRepository->save($templateId, $relatedTaskIds);
+				$this->templateRelationLock->wrap(
+					templateIds: [$templateId],
+					taskIds: $relatedTaskIds,
+					operation: fn () => $this->relatedTaskTemplateRepository->save(
+						$templateId,
+						$relatedTaskIds,
+						true,
+					),
+				);
 			}
 		}
 

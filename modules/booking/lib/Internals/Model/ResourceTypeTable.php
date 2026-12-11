@@ -6,6 +6,7 @@ namespace Bitrix\Booking\Internals\Model;
 
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Fields\IntegerField;
+use Bitrix\Main\ORM\Fields\Relations\CascadePolicy;
 use Bitrix\Main\ORM\Fields\Relations\OneToMany;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Fields\StringField;
@@ -67,8 +68,12 @@ final class ResourceTypeTable extends DataManager
 	private static function getReferenceMap(): array
 	{
 		return [
+			// the default policy blanks TYPE_ID of the resources left on the type, and the column is
+			// required, so a type with hidden resources could not be removed at all; a reference to
+			// a type that is gone is what they are meant to keep, and it reads as an empty type
 			(new OneToMany('RESOURCES', ResourceTable::class, 'TYPE'))
 				->configureJoinType(Join::TYPE_LEFT)
+				->configureCascadeDeletePolicy(CascadePolicy::NO_ACTION)
 			,
 			(new Reference(
 				'NOTIFICATION_SETTINGS',

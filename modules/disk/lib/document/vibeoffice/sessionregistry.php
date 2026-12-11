@@ -189,7 +189,7 @@ class SessionRegistry
 	public static function requiredOwnEditAuthorization(DocumentSession $session): ?string
 	{
 		$row = self::findMatchingBinding($session);
-		if ($row === null || !in_array($row['ACCESS_SOURCE_TYPE'] ?? null, ['internal', 'unified'], true))
+		if ($row === null || !SharedEditingAccess::allowsUnifiedLinkConfirmation($row['ACCESS_SOURCE_TYPE'] ?? null))
 		{
 			return null;
 		}

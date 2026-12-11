@@ -219,12 +219,35 @@ class DoD extends Controller
 		}
 
 		$definitionOfDoneService = new DefinitionOfDoneService($userId);
+		if (!$definitionOfDoneService->canEditSettings($entity->getGroupId()))
+		{
+			$this->errorCollection->setError(
+				new Error(
+					Loc::getMessage('TASKS_SDC_ERROR_ACCESS_DENIED'),
+					self::ERROR_ACCESS_DENIED
+				)
+			);
+
+			return null;
+		}
 
 		$result = $definitionOfDoneService->mergeList(TypeChecklistFacade::class, $type->getId(), $items);
 
 		$result->setData(
 			array_merge(($result->getData() ?? []), ['OPEN_TIME' => (new DateTime())->getTimestamp()])
 		);
+
+		if (!$result->isSuccess())
+		{
+			$this->errorCollection->setError(
+				new Error(
+					'System error',
+					self::ERROR_COULD_NOT_SAVE_SETTINGS
+				)
+			);
+
+			return null;
+		}
 
 		$typeForm = new TypeForm();
 
@@ -241,23 +264,9 @@ class DoD extends Controller
 			}
 		}
 
-		if ($result->isSuccess())
-		{
-			return [
-				'type' => $typeService->getType($type->getId())->toArray(),
-			];
-		}
-		else
-		{
-			$this->errorCollection->setError(
-				new Error(
-					'System error',
-					self::ERROR_COULD_NOT_SAVE_SETTINGS
-				)
-			);
-
-			return null;
-		}
+		return [
+			'type' => $typeService->getType($type->getId())->toArray(),
+		];
 	}
 
 	protected function getListItems(int $groupId, int $taskId, int $typeId): ?array

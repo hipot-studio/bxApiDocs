@@ -29,12 +29,20 @@ final class RolePreset {
 	public static function GetDefaultRolesPreset(): array
 	{
 		$relationHelper = new RoleRelationHelper();
+		$bitrixGptPermissions = [
+			'TRANSCRIBE' => ['-' => 'X'],
+			'SUMMARIZE' => ['-' => 'X'],
+			'FILL_FIELDS' => ['-' => 'X'],
+			'ASSESS_CALL' => ['-' => 'X'],
+			'CREATE_ACTIVITY' => ['-' => 'X'],
+		];
 
 		return [
 			self::MANAGER => [
 				'NAME' => Loc::getMessage('CRM_ROLE_MANAGER'),
 				'CODE' => self::MANAGER,
 				'PERMISSIONS' => [
+					'BITRIXGPT' => $bitrixGptPermissions,
 					'LEAD' => self::getManagerPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Lead)),
 					'DEAL' => self::getManagerPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Deal)),
 					'CONTACT' => self::getManagerPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Contact)),
@@ -66,6 +74,7 @@ final class RolePreset {
 				'NAME' => Loc::getMessage('CRM_ROLE_HEAD'),
 				'CODE' => self::HEAD,
 				'PERMISSIONS' => [
+					'BITRIXGPT' => $bitrixGptPermissions,
 					'LEAD' => self::getHeadPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Lead)),
 					'DEAL' => self::getHeadPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Deal)),
 					'CONTACT' => self::getHeadPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Contact)),
@@ -99,6 +108,7 @@ final class RolePreset {
 				'NAME' => Loc::getMessage('CRM_ROLE_DEPUTY'),
 				'CODE' => self::DEPUTY,
 				'PERMISSIONS' => [
+					'BITRIXGPT' => $bitrixGptPermissions,
 					'LEAD' => self::getDeputyPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Lead)),
 					'DEAL' => self::getDeputyPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Deal)),
 					'CONTACT' => self::getDeputyPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Contact)),
@@ -132,6 +142,7 @@ final class RolePreset {
 				'NAME' => Loc::getMessage('CRM_ROLE_OBSERVER'),
 				'CODE' => self::OBSERVER,
 				'PERMISSIONS' => [
+					'BITRIXGPT' => $bitrixGptPermissions,
 					'LEAD' => self::getObserverPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Lead)),
 					'DEAL' => self::getObserverPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Deal)),
 					'CONTACT' => self::getObserverPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Contact)),
@@ -148,6 +159,7 @@ final class RolePreset {
 				'NAME' => Loc::getMessage('CRM_ROLE_ADMIN'),
 				'CODE' => self::ADMIN,
 				'PERMISSIONS' => [
+					'BITRIXGPT' => $bitrixGptPermissions,
 					'LEAD' => self::getMaxPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Lead)),
 					'DEAL' => self::getMaxPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Deal)),
 					'CONTACT' => self::getMaxPermissionSetForEntity(new CategoryIdentifier(CCrmOwnerType::Contact)),

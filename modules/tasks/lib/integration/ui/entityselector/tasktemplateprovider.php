@@ -8,11 +8,14 @@ use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\TemplateAccessController;
 use Bitrix\Tasks\Slider\Path\PathMaker;
 use Bitrix\Tasks\Slider\Path\TemplatePathMaker;
+use Bitrix\Tasks\V2\Internal\Access\Service\TemplateRightService;
+use Bitrix\Tasks\V2\Internal\Access\Task\ActionDictionary as TaskActionDictionary;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Public\Provider\Template\TemplateRecentProvider;
 use Bitrix\UI\EntitySelector\BaseProvider;
 use Bitrix\UI\EntitySelector\Dialog;
 use Bitrix\UI\EntitySelector\Item;
+use Bitrix\UI\EntitySelector\PreselectedItem;
 use Bitrix\UI\EntitySelector\RecentItem;
 use Bitrix\UI\EntitySelector\SearchQuery;
 use Bitrix\UI\EntitySelector\Tab;
@@ -27,7 +30,11 @@ class TaskTemplateProvider extends BaseProvider
 	protected int $templateId;
 	protected bool $withFooter = true;
 	protected bool $withTab = false;
+	protected bool $checkListCopyTarget = false;
 	protected TemplateRecentProvider $templateRecentProvider;
+
+	/** @var array<int, array> Copy target rights keyed by template id. */
+	private array $checkListCopyRights = [];
 
 	public function __construct(array $options = [])
 	{
@@ -36,6 +43,7 @@ class TaskTemplateProvider extends BaseProvider
 		$this->templateId = $options['templateId'] ?? 0;
 		$this->withFooter = $options['withFooter'] ?? true;
 		$this->withTab = $options['withTab'] ?? false;
+		$this->checkListCopyTarget = !empty($options['checkListCopyTarget']);
 		$this->templateRecentProvider = Container::getInstance()->get(TemplateRecentProvider::class);
 	}
 
@@ -51,7 +59,14 @@ class TaskTemplateProvider extends BaseProvider
 
 	public function getSelectedItems(array $ids): array
 	{
-		return $this->getTemplateItems(['ids' => $ids]);
+		$items = $this->getTemplateItems(['ids' => $ids]);
+
+		if ($this->checkListCopyTarget)
+		{
+			$this->markCheckListCopyTargetItems($items);
+		}
+
+		return $items;
 	}
 
 	public function doSearch(SearchQuery $searchQuery, Dialog $dialog): void
@@ -59,6 +74,8 @@ class TaskTemplateProvider extends BaseProvider
 		$dialog->addItems(
 			$this->getTemplateItems(['searchQuery' => $searchQuery->getQuery()])
 		);
+
+		$this->markCheckListCopyTargets($dialog);
 	}
 
 	public function fillDialog(Dialog $dialog): void
@@ -78,6 +95,7 @@ class TaskTemplateProvider extends BaseProvider
 		}
 
 		$this->addTab($dialog);
+		$this->markCheckListCopyTargets($dialog, withPreselected: true);
 	}
 
 	protected function addTab(Dialog $dialog): void
@@ -281,6 +299,123 @@ class TaskTemplateProvider extends BaseProvider
 			'title' => $title,
 			'tabs' => ['recents', static::ENTITY_ID],
 		]);
+	}
+
+	private function isCheckListCopyTarget(Dialog $dialog): bool
+	{
+		if ($this->checkListCopyTarget)
+		{
+			return true;
+		}
+
+		$entity = $dialog->getEntity(static::ENTITY_ID);
+
+		return $entity !== null && !empty($entity->getOptions()['checkListCopyTarget']);
+	}
+
+	/**
+	 * @param bool $withPreselected Resolve the preselected items of the dialog along with the listed ones.
+	 */
+	private function markCheckListCopyTargets(Dialog $dialog, bool $withPreselected = false): void
+	{
+		if (!$this->isCheckListCopyTarget($dialog))
+		{
+			return;
+		}
+
+		$items = $dialog->getItemCollection()->getEntityItems(static::ENTITY_ID);
+		$templateIds = self::collectItemIds($items);
+
+		if ($withPreselected)
+		{
+			// The dialog loads its preselected items after fillDialog() and marks them through
+			// getSelectedItems(), where the dialog is out of reach. Resolving them here, together with
+			// the listed ones, keeps the dialog at one rights batch.
+			$templateIds = array_merge($templateIds, $this->getPreselectedTemplateIds($dialog));
+		}
+
+		$this->resolveCheckListCopyRights($templateIds);
+
+		$this->markCheckListCopyTargetItems($items);
+	}
+
+	/**
+	 * @param Item[] $items
+	 */
+	private function markCheckListCopyTargetItems(array $items): void
+	{
+		if (empty($items))
+		{
+			return;
+		}
+
+		$rights = $this->resolveCheckListCopyRights(self::collectItemIds($items));
+
+		foreach ($items as $item)
+		{
+			$available = (bool)($rights[(int)$item->getId()]['edit'] ?? false);
+
+			$item->setCustomData(['checkListCopyAvailable' => $available]);
+
+			if (!$available)
+			{
+				$item->setLocked(true);
+			}
+		}
+	}
+
+	/**
+	 * Asks the rights service about the templates no earlier pass has resolved yet and remembers the
+	 * answer, so that the listed and the preselected items of one dialog cost a single batch.
+	 *
+	 * @param int[] $templateIds
+	 * @return array<int, array> Rights keyed by template id.
+	 */
+	private function resolveCheckListCopyRights(array $templateIds): array
+	{
+		$unknownIds = array_values(array_unique(array_diff($templateIds, array_keys($this->checkListCopyRights))));
+		if (empty($unknownIds))
+		{
+			return $this->checkListCopyRights;
+		}
+
+		$rights = Container::getInstance()->get(TemplateRightService::class)->getTemplateRightsBatch(
+			(int)CurrentUser::get()->getId(),
+			$unknownIds,
+			['edit' => TaskActionDictionary::TEMPLATE_ACTIONS['edit']],
+		);
+
+		// A template the service said nothing about is remembered as an empty set of rights: the
+		// marking reads that as a denial anyway, and a later pass over it then asks nothing.
+		$this->checkListCopyRights += array_fill_keys($unknownIds, []);
+		foreach ($rights as $templateId => $templateRights)
+		{
+			$this->checkListCopyRights[(int)$templateId] = $templateRights;
+		}
+
+		return $this->checkListCopyRights;
+	}
+
+	/**
+	 * @param Item[] $items
+	 * @return int[]
+	 */
+	private static function collectItemIds(array $items): array
+	{
+		return array_map(static fn (Item $item): int => (int)$item->getId(), $items);
+	}
+
+	/**
+	 * @return int[]
+	 */
+	private function getPreselectedTemplateIds(Dialog $dialog): array
+	{
+		$ids = array_map(
+			static fn (PreselectedItem $item): int => (int)$item->getId(),
+			$dialog->getPreselectedCollection()->getEntityItems(static::ENTITY_ID),
+		);
+
+		return array_values(array_filter($ids, static fn (int $id): bool => $id > 0));
 	}
 
 	public static function getTemplateUrl(): string

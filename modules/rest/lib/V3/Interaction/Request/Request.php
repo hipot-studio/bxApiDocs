@@ -20,7 +20,9 @@ use Bitrix\Rest\V3\Schema\Scope;
 use Bitrix\Rest\V3\Structure\Aggregation\AggregationSelectStructure;
 use Bitrix\Rest\V3\Structure\Filtering\Attribute\FilterRequired;
 use Bitrix\Rest\V3\Structure\FieldsStructure;
+use Bitrix\Rest\V3\Structure\Filtering\Condition;
 use Bitrix\Rest\V3\Structure\Filtering\FilterStructure;
+use Bitrix\Rest\V3\Structure\Filtering\Operator;
 use Bitrix\Rest\V3\Structure\ReferencesDtoFields;
 use Bitrix\Rest\V3\Structure\SelectStructure;
 use Bitrix\Rest\V3\Structure\Structure;
@@ -189,8 +191,9 @@ abstract class Request
 				$requiredFilterAttributes = $propertyReflection->getAttributes(FilterRequired::class);
 				if (!empty($requiredFilterAttributes))
 				{
-					$requiredFilterFields =	$requiredFilterAttributes[0]->newInstance()->fields;
-					$usedFields = array_keys($request->{$propertyName}->getSimpleFilterConditions());
+					$requiredFilterAttribute = $requiredFilterAttributes[0]->newInstance();
+					$requiredFilterFields = $requiredFilterAttribute->fields;
+					$usedFields = self::getNamedFilterFields($requiredFilterAttribute, $request->{$propertyName});
 					$missingFields = array_diff($requiredFilterFields, $usedFields);
 					$containsAllRequiredFields = ($missingFields === []);
 
@@ -211,6 +214,47 @@ abstract class Request
 		}
 
 		return $request;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	private static function getNamedFilterFields(FilterRequired $attribute, FilterStructure $filter): array
+	{
+		if (!$attribute->acceptsIn)
+		{
+			return self::getRestrictingSimpleFilterFields($filter);
+		}
+
+		return array_map(
+			static fn(Condition $condition): string => $condition->getLeftOperand(),
+			$filter->getConjunctiveConditions(Operator::Equal, Operator::In),
+		);
+	}
+
+	/**
+	 * Fields whose value in getSimpleFilterConditions() comes from "=" restricting the whole result.
+	 *
+	 * @return list<string>
+	 */
+	private static function getRestrictingSimpleFilterFields(FilterStructure $filter): array
+	{
+		$simpleConditions = $filter->getSimpleFilterConditions();
+		$fields = [];
+
+		foreach ($filter->getConjunctiveConditions(Operator::Equal) as $condition)
+		{
+			$field = $condition->getLeftOperand();
+			if (
+				array_key_exists($field, $simpleConditions)
+				&& $simpleConditions[$field] === $condition->getRightOperand()
+			)
+			{
+				$fields[] = $field;
+			}
+		}
+
+		return $fields;
 	}
 
 	/**

@@ -131,7 +131,13 @@ class CAllCrmMailTemplate
 
 		$arFields['EDITOR_ID'] = $arFields['AUTHOR_ID'];
 
-		$ID = $DB->Add(CCrmMailTemplate::TABLE_NAME, $arFields, array('BODY'));
+		$storageFields = self::prepareStorageFields($arFields);
+		if ($storageFields === null)
+		{
+			return false;
+		}
+
+		$ID = $DB->Add(CCrmMailTemplate::TABLE_NAME, $storageFields, array('BODY'));
 		if($ID === false)
 		{
 			self::RegisterError(array('text' => 'DB connection was lost.'));
@@ -171,6 +177,12 @@ class CAllCrmMailTemplate
 		}
 		$ID = (int)$ID;
 
+		$storageFields = self::prepareStorageFields($arFields, $ID);
+		if ($storageFields === null)
+		{
+			return false;
+		}
+
 		self::prepareAttachmentsForOldTemplate($ID);
 
 		if (!self::CheckFields('UPDATE', $arFields, $ID))
@@ -207,14 +219,18 @@ class CAllCrmMailTemplate
 			$arFields['EDITOR_ID'] = $currentUserID;
 		}
 
+		$storageFields = array_replace($arFields, array_intersect_key(
+			$storageFields,
+			array_flip(['SUBJECT', 'BODY'])
+		));
 		$arRecordBindings = array();
-		if(isset($arFields['BODY']))
+		if(isset($storageFields['BODY']))
 		{
-			$arRecordBindings['BODY'] = $arFields['BODY'];
+			$arRecordBindings['BODY'] = $storageFields['BODY'];
 		}
 
 		$tableName = CCrmMailTemplate::TABLE_NAME;
-		$sql = 'UPDATE '.$tableName.' SET '.$DB->PrepareUpdate($tableName, $arFields).' WHERE ID = '.$ID;
+		$sql = 'UPDATE '.$tableName.' SET '.$DB->PrepareUpdate($tableName, $storageFields).' WHERE ID = '.$ID;
 		if(!empty($arRecordBindings))
 		{
 			$DB->QueryBind($sql, $arRecordBindings, false);
@@ -240,6 +256,109 @@ class CAllCrmMailTemplate
 		}
 
 		return true;
+	}
+
+	private static function prepareStorageFields(array $fields, int $id = 0): ?array
+	{
+		foreach (['SUBJECT', 'BODY'] as $field)
+		{
+			if (!isset($fields[$field]) || !is_string($fields[$field]))
+			{
+				continue;
+			}
+
+			$fields[$field] = \Bitrix\Main\Text\Emoji::encode($fields[$field]);
+			$limit = $field === 'SUBJECT' ? 255 : 65535;
+			$tooLong = $field === 'SUBJECT'
+				? mb_strlen($fields[$field], 'UTF-8') > $limit
+				: \Bitrix\Main\Application::getConnection()->getType() === 'mysql'
+					&& self::getFinalBodyStorageLength($fields[$field], $fields, $id) > $limit
+			;
+			if ($tooLong)
+			{
+				self::RegisterError(new CCrmMailTemplateError(
+					CCrmMailTemplateError::EncodedFieldTooLong,
+					['FIELD' => $field, 'LIMIT' => $limit]
+				));
+
+				return null;
+			}
+		}
+
+		return $fields;
+	}
+
+	private static function getFinalBodyStorageLength(string $body, array $fields, int $id): int
+	{
+		global $USER_FIELD_MANAGER;
+
+		$length = strlen($body);
+		if (
+			empty($fields['UF_ATTACHMENT'])
+			|| !str_contains($body, 'bxacid:n')
+			|| !\CModule::includeModule('disk')
+		)
+		{
+			return $length;
+		}
+
+		$files = (array)$fields['UF_ATTACHMENT'];
+		if ($id > 0)
+		{
+			$currentFiles = $USER_FIELD_MANAGER->getUserFieldValue('CRM_MAIL_TEMPLATE', 'UF_ATTACHMENT', $id);
+			$files = array_merge($files, is_array($currentFiles) ? $currentFiles : []);
+		}
+
+		$attachedIds = [];
+		$idWidths = [];
+		foreach ($files as $file)
+		{
+			if (!is_scalar($file))
+			{
+				continue;
+			}
+
+			[$type, $fileId] = \Bitrix\Disk\Uf\FileUserType::detectType($file);
+			if ($type === \Bitrix\Disk\Uf\FileUserType::TYPE_NEW_OBJECT)
+			{
+				// Disk assigns the attached ID only after writing the user field.
+				$idWidths[sprintf('%u', $fileId)] = strlen((string)PHP_INT_MAX);
+			}
+			elseif ($fileId > 0)
+			{
+				$attachedIds[$fileId] = $fileId;
+			}
+		}
+
+		foreach (array_chunk($attachedIds, 300) as $chunk)
+		{
+			$attachments = \Bitrix\Disk\AttachedObject::getList([
+				'select' => ['ID', 'OBJECT_ID'],
+				'filter' => ['@ID' => $chunk],
+			]);
+			while ($attachment = $attachments->fetch())
+			{
+				$objectId = sprintf('%u', $attachment['OBJECT_ID']);
+				$idWidths[$objectId] = max($idWidths[$objectId] ?? 0, strlen((string)$attachment['ID']));
+			}
+		}
+
+		preg_match_all('/bxacid:n([0-9]+)/', $body, $matches);
+		foreach ($matches[1] as $objectIdInBody)
+		{
+			$growth = 0;
+			foreach ($idWidths as $objectId => $width)
+			{
+				// The legacy replacement also matches an object ID before trailing digits.
+				if (str_starts_with($objectIdInBody, (string)$objectId))
+				{
+					$growth = max($growth, $width - strlen((string)$objectId) - 1);
+				}
+			}
+			$length += $growth;
+		}
+
+		return $length;
 	}
 
 	public static function updateUserFields($id, &$fields)
@@ -423,7 +542,13 @@ class CAllCrmMailTemplate
 			self::GetFields()
 		);
 
-		return $lb->Prepare($arOrder, $arFilter, $arGroupBy, $arNavStartParams, $arSelectFields);
+		$result = $lb->Prepare($arOrder, $arFilter, $arGroupBy, $arNavStartParams, $arSelectFields);
+		if ($result instanceof CDBResult)
+		{
+			return new CCrmMailTemplateDbResult($result);
+		}
+
+		return $result;
 	}
 	public static function GetByID($ID)
 	{
@@ -583,12 +708,44 @@ class CAllCrmMailTemplate
 		}
 	}
 }
+
+class CCrmMailTemplateDbResult extends CDBResult
+{
+	public function __construct(CDBResult $result)
+	{
+		foreach (get_object_vars($result) as $property => $value)
+		{
+			$this->{$property} = $value;
+		}
+	}
+
+	public function Fetch()
+	{
+		$result = parent::Fetch();
+		if (!is_array($result))
+		{
+			return false;
+		}
+
+		foreach (['SUBJECT', 'BODY'] as $field)
+		{
+			if (array_key_exists($field, $result) && is_string($result[$field]))
+			{
+				$result[$field] = \Bitrix\Main\Text\Emoji::decode($result[$field]);
+			}
+		}
+
+		return $result;
+	}
+}
+
 class CCrmMailTemplateError
 {
 	// CODES -->
 	const None = 0;
 	const NotExists = 1;
 	const FieldNotSpecified = 2;
+	const EncodedFieldTooLong = 3;
 	// <-- CODES
 	private $code = self::None;
 	private $params = array();
@@ -618,6 +775,15 @@ class CCrmMailTemplateError
 				return GetMessage('CRM_MAIL_TEMPLATE_ERROR_NOT_EXISTS', array('#ID#' => $this->GetParam('ID', 0)));
 			case self::FieldNotSpecified:
 				return GetMessage('CRM_MAIL_TEMPLATE_ERROR_FIELD_NOT_SPECIFIED', array('#FIELD#' => GetMessage('CRM_MAIL_TEMPLATE_FIELD_'.$this->GetParam('FIEILD_ID', ''))));
+			case self::EncodedFieldTooLong:
+				$field = $this->GetParam('FIELD', '');
+				$limit = (int)$this->GetParam('LIMIT', 0);
+				return GetMessage('CRM_MAIL_TEMPLATE_ERROR_ENCODED_FIELD_TOO_LONG', [
+					'#FIELD#' => GetMessage('CRM_MAIL_TEMPLATE_FIELD_' . $field),
+					'#LIMIT#' => GetMessage('CRM_MAIL_TEMPLATE_LIMIT_' . $field, [
+						'#LIMIT#' => number_format($limit, 0, '', ' '),
+					]),
+				]);
 			default:
 				return '';
 		}

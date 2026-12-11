@@ -12,6 +12,8 @@ use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Exception\CheckList\CheckListConflictException;
 use Bitrix\Tasks\V2\Internal\Result\Result;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\Copy\CopyException;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\Copy\CopySource;
 use Bitrix\Tasks\V2\Public\Command\AbstractCommand;
 use Exception;
 
@@ -29,6 +31,7 @@ class SaveCheckListCommand extends AbstractCommand
 		public readonly ?Entity\CheckList $pushCheckList = null,
 		public readonly ?string $revision = null,
 		public readonly bool $strictV2 = false,
+		public readonly ?CopySource $copySource = null,
 	)
 	{
 
@@ -58,6 +61,10 @@ class SaveCheckListCommand extends AbstractCommand
 			]);
 
 			return $result;
+		}
+		catch (CopyException $e)
+		{
+			return $result->addError(new Error($e->getMessage(), $e->getErrorCode()));
 		}
 		catch (ValidationException $e)
 		{

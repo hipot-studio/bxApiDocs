@@ -4,6 +4,8 @@ use Bitrix\Crm\Category\DealCategory;
 use Bitrix\Crm\Integration\DocumentGenerator\DataProvider\Deal;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SystemFieldSettingsPurger;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main;
 use Bitrix\Main\Entity;
 use Bitrix\Main\ORM\Event;
@@ -104,6 +106,24 @@ class DealCategoryTable extends Entity\DataManager
 		{
 			return new Main\ORM\EventResult();
 		}
+	}
+
+	/**
+	 * The single door of the deletion of a deal pipeline. Whatever starts it - the interface, REST, the
+	 * sales tunnels, the import of a configuration - ends here: \Bitrix\Crm\Category\DealCategory::delete()
+	 * is the one caller of the delete of this table, and every path goes through it.
+	 */
+	public static function onAfterDelete(Event $event)
+	{
+		$id = $event->getParameter('id');
+		if (is_array($id))
+		{
+			$id = $id['ID'];
+		}
+
+		(new SystemFieldSettingsPurger())->purgeCategory(EntityType::deal(), (int)$id);
+
+		return new Main\ORM\EventResult();
 	}
 
 	public static function onBeforeDelete(Event $event)

@@ -43,6 +43,16 @@ abstract class AbstractFlowMemberProvider
 	abstract public function getTeamAccessCodes(int $flowId, ?int $offset = null, ?int $limit = null): array;
 
 	/**
+	 * Returns source codes in the provider's stable pagination order.
+	 *
+	 * @return string[]
+	 */
+	public function getTeamAccessCodesForPagination(int $flowId, int $offset, int $limit): array
+	{
+		return $this->getTeamAccessCodes($flowId, $offset, $limit);
+	}
+
+	/**
 	 * Those responsible for progress in completing tasks in the flow.
 	 * @return string[]
 	 */
@@ -56,5 +66,6 @@ abstract class AbstractFlowMemberProvider
 	abstract public function getTeamCount(FlowCollection $flows): array;
 
 	abstract public function getResponsibleRole(): Role;
+
 	abstract public function getDistributionType(): FlowDistributionType;
 }

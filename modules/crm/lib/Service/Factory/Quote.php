@@ -7,6 +7,7 @@ use Bitrix\Crm\Category\Entity\Category;
 use Bitrix\Crm\Conversion\EntityConversionConfig;
 use Bitrix\Crm\Field;
 use Bitrix\Crm\Item;
+use Bitrix\Crm\Kanban\Entity\Deadlines\DeadlinesStageManager;
 use Bitrix\Crm\QuoteTable;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Service\Container;
@@ -408,7 +409,7 @@ class Quote extends Factory
 	{
 		if ($listView === Router::LIST_VIEW_DEADLINES)
 		{
-			return true;
+			return !DeadlinesStageManager::isDateFieldClosedToCurrentUser($this->getEntityTypeId());
 		}
 
 		return parent::isListViewSupported($listView);

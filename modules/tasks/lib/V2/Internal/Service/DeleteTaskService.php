@@ -10,12 +10,14 @@ use Bitrix\Tasks\Control\Exception\WrongTaskIdException;
 use Bitrix\Tasks\V2\Internal\Service\Consistency\ConsistencyResolverInterface;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Delete\Config\DeleteConfig;
 use Bitrix\Tasks\V2\Internal\Service\Task\DeleteService;
+use Bitrix\Tasks\V2\Internal\Service\Template\TemplateRelationLock;
 
 class DeleteTaskService
 {
 	public function __construct(
 		private readonly ConsistencyResolverInterface $consistencyResolver,
 		private readonly DeleteService $deleteService,
+		private readonly TemplateRelationLock $templateRelationLock,
 	)
 	{
 
@@ -28,15 +30,26 @@ class DeleteTaskService
 	 */
 	public function delete(int $taskId, DeleteConfig $config): void
 	{
-		if ($config->isUseConsistency())
+		if ($taskId <= 0)
 		{
-			$this->consistencyResolver->resolve('task.delete')->wrap(
-				fn () => $this->deleteService->delete($taskId, $config)
-			);
+			throw new WrongTaskIdException();
 		}
-		else
-		{
-			$this->deleteService->delete($taskId, $config);
-		}
+
+		$this->templateRelationLock->wrap(
+			templateIds: [],
+			taskIds: [$taskId],
+			operation: function () use ($taskId, $config): void {
+				if ($config->isUseConsistency())
+				{
+					$this->consistencyResolver->resolve('task.delete')->wrap(
+						fn () => $this->deleteService->delete($taskId, $config),
+					);
+				}
+				else
+				{
+					$this->deleteService->delete($taskId, $config);
+				}
+			},
+		);
 	}
 }

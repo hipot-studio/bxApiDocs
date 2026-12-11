@@ -8,6 +8,7 @@ use Bitrix\Main\Application;
 use Bitrix\Tasks\Internals\Log\LogFacade;
 use Bitrix\Tasks\V2\Internal\Integration\Im\ChatNotificationInterface;
 use Bitrix\Tasks\V2\Internal\Integration\Im\NotificationType;
+use Bitrix\Tasks\V2\Internal\Repository\CheckListTaskLinkRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\UserRepositoryInterface;
 use Throwable;
@@ -25,6 +26,7 @@ class LinkChatNotifier
 		private readonly ChatNotificationInterface $chatNotification,
 		private readonly TaskRepositoryInterface $taskRepository,
 		private readonly UserRepositoryInterface $userRepository,
+		private readonly CheckListTaskLinkRepositoryInterface $linkRepository,
 	)
 	{
 	}
@@ -43,12 +45,29 @@ class LinkChatNotifier
 			return;
 		}
 
-		$this->send($sourceTaskId, $userId, NotificationType::CheckListItemTaskCreated, [
-			'itemName' => $itemTitle,
-			'itemId' => $itemId,
-			'checkListId' => $checkListId,
-			'createdTaskId' => $createdTaskId,
-		]);
+		$this->send(
+			$sourceTaskId,
+			$userId,
+			NotificationType::CheckListItemTaskCreated,
+			[
+				'itemName' => $itemTitle,
+				'itemId' => $itemId,
+				'checkListId' => $checkListId,
+				'createdTaskId' => $createdTaskId,
+			],
+			fn (): bool => $this->isLinkStillThere($itemId, $createdTaskId),
+		);
+	}
+
+	/**
+	 * The message names the task born of the item, so it is true only while the link is: a creation taken back
+	 * after the job was queued leaves neither the task nor the row, and the chat must hear nothing of it.
+	 */
+	private function isLinkStillThere(int $itemId, int $createdTaskId): bool
+	{
+		$link = $this->linkRepository->getByItemIds([$itemId])->getFirstEntity();
+
+		return $link !== null && (int)$link->taskId === $createdTaskId;
 	}
 
 	public function notifyLinksReleased(int $sourceTaskId, int $userId, int $itemsCount): void
@@ -68,13 +87,27 @@ class LinkChatNotifier
 		Application::getInstance()?->addBackgroundJob($job);
 	}
 
-	private function send(int $taskId, int $userId, NotificationType $type, array $args): void
+	/**
+	 * @param callable|null $isStillTrue Asked once the transaction is over, right before the sending.
+	 */
+	private function send(
+		int $taskId,
+		int $userId,
+		NotificationType $type,
+		array $args,
+		?callable $isStillTrue = null,
+	): void
 	{
-		$this->schedule(function () use ($taskId, $userId, $type, $args): void {
+		$this->schedule(function () use ($taskId, $userId, $type, $args, $isStillTrue): void {
 			try
 			{
 				$task = $this->taskRepository->getById($taskId);
 				if ($task === null)
+				{
+					return;
+				}
+
+				if ($isStillTrue !== null && !$isStillTrue())
 				{
 					return;
 				}

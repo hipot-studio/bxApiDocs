@@ -1,5 +1,6 @@
 <?php
 
+use Bitrix\Crm\Preview\SystemFieldCut;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
 
@@ -18,14 +19,22 @@ class CrmCompanyPreviewComponent extends \CBitrixComponent
 				'CHECK_PERMISSIONS' => 'N'
 			)
 		)->Fetch();
+		$this->arResult = SystemFieldCut::row(CCrmOwnerType::Company, $this->arResult);
 
 		$dbResMultiFields = CCrmFieldMulti::GetList(
 			array('ID' => 'asc'),
 			array('ENTITY_ID' => 'COMPANY', 'ELEMENT_ID' => $this->arParams['companyId'])
 		);
 
-		$contactInfo = array();
+		$multiFields = [];
 		while($arMultiFields = $dbResMultiFields->Fetch())
+		{
+			$multiFields[] = $arMultiFields;
+		}
+
+		$contactInfo = [];
+		$multiFields = SystemFieldCut::multifieldRows(CCrmOwnerType::Company, $this->arResult, $multiFields);
+		foreach ($multiFields as $arMultiFields)
 		{
 			$contactInfo[$arMultiFields['TYPE_ID']][] = $arMultiFields['VALUE'];
 		}

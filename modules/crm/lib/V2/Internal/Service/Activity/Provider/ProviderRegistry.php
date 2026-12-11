@@ -94,6 +94,7 @@ final class ProviderRegistry implements ProviderRegistryInterface, TimelineParti
 		Provider\RepeatSale::class,
 		Provider\EntityExclusion::class,
 		Provider\Sync::class,
+		Provider\StaffTrack\Visit::class,
 	];
 
 	/** The providers the timeline controller serves - map Nr7, fixed by DTO-03. */
@@ -122,6 +123,7 @@ final class ProviderRegistry implements ProviderRegistryInterface, TimelineParti
 		Provider\RepeatSale::class,
 		Provider\EntityExclusion::class,
 		Provider\Sync::class,
+		Provider\StaffTrack\Visit::class,
 	];
 
 	/**
@@ -155,6 +157,7 @@ final class ProviderRegistry implements ProviderRegistryInterface, TimelineParti
 		Provider\RepeatSale::class,
 		Provider\EntityExclusion::class,
 		Provider\Sync::class,
+		Provider\StaffTrack\Visit::class,
 	];
 
 	private readonly Closure $providerFactory;
@@ -406,6 +409,10 @@ final class ProviderRegistry implements ProviderRegistryInterface, TimelineParti
 			$this->legacyDescriptor(
 				className: Provider\Sync::class,
 				availableWhen: static fn(): bool => Provider\Sync::isAvailable(),
+			),
+			$this->legacyDescriptor(
+				className: Provider\StaffTrack\Visit::class,
+				availableWhen: static fn(): bool => Provider\StaffTrack\Visit::isAvailable(),
 			),
 			// Declared after the providers of the legacy list because it is no member of that list: the wait
 			// belongs to the timeline and to nothing else - both of its lists, and no card of its own.

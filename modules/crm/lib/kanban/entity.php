@@ -30,6 +30,13 @@ use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Crm\Statistics\StatisticEntryManager;
 use Bitrix\Crm\StatusTable;
 use Bitrix\Crm\UserField\Visibility\VisibilityManager;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\ListRequestSanitizer;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DI\ServiceLocator;
@@ -161,9 +168,28 @@ abstract class Entity
 	 */
 	public function setCategoryId(int $categoryId): Entity
 	{
+		if ($categoryId !== (int)$this->categoryId)
+		{
+			$this->forgetTheStateOfThePipeline();
+		}
+
 		$this->categoryId = $categoryId;
 
 		return $this;
+	}
+
+	/**
+	 * One instance serves every pipeline of a request - it is kept by the entity type and the view mode -
+	 * so what it assembled for one pipeline must not answer for the next: the set of the fields of a tile
+	 * and the filter are cut by the rules of the pipeline (TPL-60), and the fields of the user are asked
+	 * again with them.
+	 */
+	private function forgetTheStateOfThePipeline(): void
+	{
+		$this->displayedFields = null;
+		$this->filter = null;
+		$this->filterOptionsFields = [];
+		$this->userFields = null;
 	}
 
 	/**
@@ -559,7 +585,9 @@ abstract class Entity
 	 */
 	public function resetAdditionalSelectFields(bool $canEditCommon): array
 	{
-		$fields = $this->getDefaultAdditionalSelectFields();
+		// Cut by the author of the reset: the board is built from this very set right after it, and the
+		// common set is written for everybody.
+		$fields = $this->withoutClosedFields($this->getDefaultAdditionalSelectFields());
 
 		$isCommon = $this->isEditorConfigScopeCommon() && $canEditCommon;
 
@@ -617,24 +645,97 @@ abstract class Entity
 
 		$this->removeNotVisibleFieldsForUser($fields);
 
+		return $this->withoutClosedFieldsOfTheClient($fields);
+	}
+
+	/**
+	 * A set of fields of a tile, of a quick form or of the dialog of the fields without the system fields
+	 * closed to the current user (TPL-60): the fields of the entity type and the fields of its client, the
+	 * latter told by the type of the client and taken whole once the binding to it is closed.
+	 *
+	 * @param array<string, mixed> $fields field name => anything
+	 * @return array<string, mixed>
+	 */
+	public function withoutClosedFields(array $fields): array
+	{
+		$entityTypeId = $this->getTypeId();
+		if ($fields === [] || !EntityType::isValid($entityTypeId))
+		{
+			return $fields;
+		}
+
+		$closedNames = static::getUnavailableSystemFieldNames(
+			$entityTypeId,
+			$this->getCategoryIdOfAvailability(),
+			NameDictionary::Legacy,
+		);
+
+		return $this->withoutClosedFieldsOfTheClient(array_diff_key($fields, array_flip($closedNames)));
+	}
+
+	/**
+	 * @param array<string, mixed> $fields
+	 * @return array<string, mixed>
+	 */
+	private function withoutClosedFieldsOfTheClient(array $fields): array
+	{
+		if ($fields === [] || !$this->hasClientFields() || !EntityType::isValid($this->getTypeId()))
+		{
+			return $fields;
+		}
+
+		foreach ([$this->getContactDataProvider(), $this->getCompanyDataProvider()] as $provider)
+		{
+			if ($provider instanceof KanbanDataProvider)
+			{
+				$fields = array_diff_key($fields, $provider->getClosedFieldIds());
+			}
+		}
+
 		return $fields;
 	}
 
 	/**
 	 * Remove fields that have visibility settings and are not visible to the current user
 	 *
+	 * The system fields closed to the reader (API-08) are cut here as well, on the way out rather than
+	 * where the columns are chosen: the set of columns comes from the settings of the user, an
+	 * administrator fills the common one for everybody, and a field closed today may well be sitting
+	 * there from before.
+	 *
 	 * @param array $fields
 	 */
 	protected function removeNotVisibleFieldsForUser(array &$fields): void
 	{
 		$visibleUserFields = VisibilityManager::filterNotAccessibleFields($this->getTypeId(), array_keys($fields));
+		$unavailableSystemFields = static::getUnavailableSystemFieldNames(
+			$this->getTypeId(),
+			$this->getCategoryIdOfAvailability(),
+			NameDictionary::Legacy,
+		);
+
 		foreach ($fields as $fieldName => $fieldTitle)
 		{
-			if (!in_array($fieldName, $visibleUserFields))
+			if (
+				!in_array($fieldName, $visibleUserFields)
+				|| in_array($fieldName, $unavailableSystemFields, true)
+			)
 			{
 				unset($fields[$fieldName]);
 			}
 		}
+	}
+
+	/**
+	 * The pipeline the availability of the fields is asked about. A kanban of every pipeline at once
+	 * answers -1 to {@see self::getCategoryId()}, and that is the "pipeline is not known" of API-08:
+	 * the union over every pipeline of the entity type.
+	 */
+	private function getCategoryIdOfAvailability(): ?int
+	{
+		$categoryId = $this->getCategoryId();
+
+		return $categoryId < 0 ? null : $categoryId;
 	}
 
 	/**
@@ -647,6 +748,9 @@ abstract class Entity
 	 */
 	public function saveAdditionalFields(array $fields, string $type, bool $canEditCommon): array
 	{
+		// What the client sent is checked against the author of the record, the common set included.
+		$fields = $this->withoutClosedFields($fields);
+
 		$name =
 			($type === static::VIEW_TYPE_VIEW)
 				? $this->getAdditionalSelectFieldsOptionName($canEditCommon)
@@ -805,6 +909,13 @@ abstract class Entity
 		];
 		$component->setEntityID(0);
 		//@codingStandardsIgnoreEnd
+
+		// The quick form of the board of a pipeline is cut by the rules of that pipeline, not of the first one.
+		$categoryId = $this->getCategoryIdOfAvailability();
+		if ($categoryId !== null && method_exists($component, 'setCategoryID'))
+		{
+			$component->setCategoryID($categoryId);
+		}
 
 		return $component;
 	}
@@ -1032,6 +1143,10 @@ abstract class Entity
 				)
 			);
 			$stagesCollection = $factory->getStages($categoryId);
+			$unavailableSystemFields = static::getUnavailableSystemFieldNames(
+				$factory->getEntityTypeId(),
+				$categoryId,
+			);
 			foreach($stages as $stage)
 			{
 				$stageRequiredFields = FieldAttributeManager::processFieldsForStages(
@@ -1043,6 +1158,7 @@ abstract class Entity
 					$factory->getEntityTypeId(),
 					$stageRequiredFields
 				);
+				$stageRequiredFields = array_diff($stageRequiredFields, $unavailableSystemFields);
 				foreach ($stageRequiredFields as $fieldName)
 				{
 					$requiredFields[$fieldName] = $requiredFields[$fieldName] ?? [];
@@ -1057,6 +1173,41 @@ abstract class Entity
 		}
 
 		return $requiredFields;
+	}
+
+	/**
+	 * System fields the current user may not see, in the dictionary the asking surface speaks (API-08).
+	 * The board does not offer them among the fields a stage requires - the window would have nothing to
+	 * fill in - while the move itself is still refused by the operation if such a field is empty; and the
+	 * tile of a kanban shows none of it.
+	 *
+	 * The dictionary belongs to the caller: the names of the attributes of the fields are those of the
+	 * factory, while the tile and its selector of fields speak the old dictionary of CRM - the one the
+	 * filter builds them out of. Which of the two a surface speaks is pinned by a test of that surface
+	 * and not assumed here.
+	 *
+	 * @return string[]
+	 */
+	protected static function getUnavailableSystemFieldNames(
+		int $entityTypeId,
+		?int $categoryId,
+		NameDictionary $dictionary = NameDictionary::Canonical,
+	): array
+	{
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		return ServiceLocator::getInstance()
+			->get(SurfaceAvailability::class)
+			->unavailableNames(
+				EntityType::fromId($entityTypeId),
+				$categoryId === null ? null : [$categoryId],
+				Container::getInstance()->getContext()->getUserId(),
+				$dictionary,
+			)
+		;
 	}
 
 	/**
@@ -1395,9 +1546,35 @@ abstract class Entity
 
 		$opened = $item['OPENED'] ?? null;
 		$item['OPENED'] = in_array($opened, ['Y', '1', 1, true], true) ? 'Y' : 'N';
-		$item['DATE_FORMATTED'] = $this->dateFormatter->format($item['DATE'] ?? '', (bool)$item['FORMAT_TIME']);
+		$date = $item['DATE'] ?? '';
+		if ($date !== '' && $item['FORMAT_TIME'] && $this->shouldUseListDateTimeFormat())
+		{
+			$timestamp = $date instanceof \DateTime ? $date->getTimestamp() : \MakeTimeStamp($date);
+			$item['DATE_FORMATTED'] = \FormatDate(
+				\CCrmDateTimeHelper::getDefaultDateTimeFormat(),
+				$timestamp,
+				time() + \CTimeZone::GetOffset(),
+			);
+		}
+		else
+		{
+			$item['DATE_FORMATTED'] = $this->dateFormatter->format($date, (bool)$item['FORMAT_TIME']);
+		}
 
 		return $item;
+	}
+
+	private function shouldUseListDateTimeFormat(): bool
+	{
+		$typeId = $this->getTypeId();
+
+		return in_array($typeId, [
+			\CCrmOwnerType::Deal,
+			\CCrmOwnerType::Lead,
+			\CCrmOwnerType::Invoice,
+			\CCrmOwnerType::Quote,
+			\CCrmOwnerType::SmartInvoice,
+		], true) || \CCrmOwnerType::isPossibleDynamicTypeId($typeId);
 	}
 
 	private function getCurrencyFormat(?string $currencyId): string
@@ -1839,10 +2016,52 @@ abstract class Entity
 		$key = $filterOptions->getId() . '-' . $filterOptions->getCurrentFilterPresetId();
 		if (empty($this->filterOptionsFields[$key]))
 		{
-			$this->filterOptionsFields[$key] = $filterOptions->getFilter($sourceFields);
+			$this->filterOptionsFields[$key] = $this->withoutClosedSystemFieldConditions(
+				$filterOptions->getFilter($sourceFields)
+			);
 		}
 
 		return $this->filterOptionsFields[$key];
+	}
+
+	/**
+	 * The saved conditions without the ones addressing a system field closed to the reader (API-09).
+	 *
+	 * This is the one place the code of a kanban reads the raw saved values in, so the cut belongs
+	 * here rather than in a component: the mobile kanban and a board assembled by hand never go
+	 * through one.
+	 *
+	 * The selection of a board is a different path and is already fenced elsewhere: it is built out of
+	 * the descriptors of the fields of the filter ({@see self::getGridFilter()}), and a closed field
+	 * has no descriptor because {@see \Bitrix\Main\Filter\Filter::getField()} reads the composition of
+	 * the panel, which the rule of the availability filters ([P3.T1]). Both halves are asserted by
+	 * tests rather than assumed.
+	 */
+	protected function withoutClosedSystemFieldConditions(array $requestFilter): array
+	{
+		$entityTypeId = $this->getTypeId();
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return $requestFilter;
+		}
+
+		$categoryId = $this->getCategoryIdOfAvailability();
+
+		return ServiceLocator::getInstance()->get(ListRequestSanitizer::class)->sanitizeFilter(
+			$requestFilter,
+			EntityType::fromId($entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			Container::getInstance()->getContext()->getUserId(),
+		);
+	}
+
+	/**
+	 * Whether the saved conditions hold one over a system field closed to the reader: the board then
+	 * applies fewer conditions than the filter the reader chose holds, and tells them so.
+	 */
+	public function hasClosedSystemFieldConditions(array $requestFilter): bool
+	{
+		return count($this->withoutClosedSystemFieldConditions($requestFilter)) !== count($requestFilter);
 	}
 
 	public function getFilterOptions(): Options
@@ -1971,7 +2190,8 @@ abstract class Entity
 			unset($result[$code]);
 		}
 
-		return $result;
+		// The fields listed beside the filter carry no cut of their own.
+		return $this->withoutClosedFields($result);
 	}
 
 	protected function getPopupFieldsBeforeUserFields(): array
@@ -2248,8 +2468,95 @@ abstract class Entity
 	 */
 	public function createPullItem(?array $data = null, ?array $params = null): array
 	{
-		$data = $this->prepareItemCommonFields($data);
+		// The message is read by everybody who watches the list, and the hit is served to the author of the
+		// change: the full item is built for nobody in particular, so a heading cut for the author is not
+		// taken for the whole one.
+		$message = LegacyRowConcealment::forNoReader(
+			fn (): array => $this->buildPullItem($this->prepareItemCommonFields($data)),
+		);
 
+		$configuredKeys = $this->getConfiguredSystemFieldKeys($data['CATEGORY_ID'] ?? null);
+		if ($configuredKeys === [])
+		{
+			return $message;
+		}
+
+		// Emptying a key that carries no value changes no input, so the item is not built a second time:
+		// the message differs from the full one by the configured keys of the raw data alone.
+		$carriedKeys = array_filter(
+			array_intersect_key($data, $configuredKeys),
+			static fn (mixed $value): bool => $value !== null,
+		);
+		if ($carriedKeys === [])
+		{
+			$message['rawData'] = array_diff_key($message['rawData'], $configuredKeys);
+
+			return $message;
+		}
+
+		// The value of a key the cut changed is left out of the message rather than emptied: the client
+		// copies only the keys it gets, so the tile of a reader who may see the field keeps its value.
+		$cutMessage = $this->buildPullItem($this->prepareItemCommonFields(array_merge(
+			$data,
+			array_fill_keys(array_keys($carriedKeys), null),
+		)));
+		foreach ($cutMessage['data'] as $key => $value)
+		{
+			if ($value !== ($message['data'][$key] ?? null))
+			{
+				unset($cutMessage['data'][$key]);
+			}
+		}
+		// A configured key stays out of the raw data so its value reaches no one it is closed to;
+		// the client cannot tell a missing key from an empty one.
+		foreach ($cutMessage['rawData'] as $key => $value)
+		{
+			if (isset($configuredKeys[$key]) || $value !== ($message['rawData'][$key] ?? null))
+			{
+				unset($cutMessage['rawData'][$key]);
+			}
+		}
+
+		return $cutMessage;
+	}
+
+	/**
+	 * The keys of the row of an item whose fields carry a setting of the availability, whoever it closes
+	 * them to (TPL-60, [P3.T3]).
+	 *
+	 * The message of the push channel is built once, before its addressees are known, and the channel of
+	 * an item goes to the watchers of a tag without any list of them - the addressees cannot be grouped by
+	 * what is closed to them. A configured field leaves the message for everybody, and the tile of a reader
+	 * who may see it gets the value with the next ordinary load. An entity type with no setting at all keeps
+	 * the full message.
+	 *
+	 * @return array<string, true>
+	 */
+	private function getConfiguredSystemFieldKeys(mixed $categoryId): array
+	{
+		$entityTypeId = $this->getTypeId();
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		$keys = [];
+		$names = (new LegacySurfaceGuard())->configuredNames(
+			EntityType::fromId($entityTypeId),
+			is_numeric($categoryId) && (int)$categoryId >= 0 ? [(int)$categoryId] : null,
+			NameDictionary::Legacy,
+		);
+		foreach ($names as $name)
+		{
+			$keys[$name] = true;
+			$keys['~' . $name] = true;
+		}
+
+		return $keys;
+	}
+
+	private function buildPullItem(array $data): array
+	{
 		return [
 			'id'=> $data['ID'],
 			'data' => [
@@ -2418,7 +2725,21 @@ abstract class Entity
 			}
 			if (in_array($this->displayedFields[$fieldId]->getType(), ['date', 'datetime']))
 			{
-				$this->displayedFields[$fieldId]->addDisplayParam('DATETIME_FORMAT', $dateFormat);
+				$fieldDateFormat = in_array($fieldId, [
+					'DATE_CREATE',
+					'DATE_MODIFY',
+					'DATE_INSERT',
+					'DATE_UPDATE',
+					'CONTACT_DATE_CREATE',
+					'CONTACT_DATE_MODIFY',
+					'COMPANY_DATE_CREATE',
+					'COMPANY_DATE_MODIFY',
+					Item::FIELD_NAME_CREATED_TIME,
+					Item::FIELD_NAME_UPDATED_TIME,
+				], true) && $this->shouldUseListDateTimeFormat()
+						? \CCrmDateTimeHelper::getDefaultDateTimeFormat()
+						: $dateFormat;
+				$this->displayedFields[$fieldId]->addDisplayParam('DATETIME_FORMAT', $fieldDateFormat);
 			}
 			if ($fieldId === $this->getAssignedByFieldName())
 			{
@@ -2443,6 +2764,11 @@ abstract class Entity
 	private function prepareBaseFields(array &$baseFields): void
 	{
 		$additionalFieldNames = $this->getAdditionalBaseFieldNames();
+		if ($this->shouldUseListDateTimeFormat())
+		{
+			$additionalFieldNames[] = Item::FIELD_NAME_CREATED_TIME;
+			$additionalFieldNames[] = Item::FIELD_NAME_UPDATED_TIME;
+		}
 
 		$map = $this->factory?->getFieldsMap() ?? [];
 
@@ -2450,6 +2776,7 @@ abstract class Entity
 		{
 			if (
 				!in_array($entityFieldName, $additionalFieldNames, true)
+				|| $entityFieldName === $entityTypeFieldName
 				|| !isset($baseFields[$entityFieldName])
 			)
 			{
@@ -2599,6 +2926,13 @@ abstract class Entity
 
 	public function appendMultiFieldData(array &$items, array $allowedTypes): void
 	{
+		if ($this->isOwnerAwareMultiFieldsFormat())
+		{
+			$this->appendOwnerAwareMultiFieldData($items, $allowedTypes);
+
+			return;
+		}
+
 		if ($this->hasOwnMultiFields())
 		{
 			$multifieldValues = $this->loadMultiFields(
@@ -2644,6 +2978,82 @@ abstract class Entity
 		}
 	}
 
+	protected function isOwnerAwareMultiFieldsFormat(): bool
+	{
+		return false;
+	}
+
+	private function appendOwnerAwareMultiFieldData(array &$items, array $allowedTypes): void
+	{
+		if (empty($items) || empty($allowedTypes))
+		{
+			return;
+		}
+
+		$allowedTypes = array_map('strtoupper', $allowedTypes);
+		$entityTypeId = $this->getTypeId();
+		$collections = Container::getInstance()->getMultifieldStorage()->getForMultipleOwners(
+			$entityTypeId,
+			array_keys($items),
+		);
+		foreach ($collections as $itemId => $collection)
+		{
+			$values = $collection->getAll();
+			usort($values, static fn ($left, $right) => $left->getId() <=> $right->getId());
+			foreach ($values as $value)
+			{
+				if (!in_array($value->getTypeId(), $allowedTypes, true))
+				{
+					continue;
+				}
+
+				$code = mb_strtolower($value->getTypeId());
+				$items[$itemId][$code]['own'][] = [
+					'value' => htmlspecialcharsbx($value->getValue()),
+					'title' => \CCrmFieldMulti::GetEntityNameByComplex($value->getComplexId(), false),
+					'owner' => ['entityTypeId' => $entityTypeId, 'id' => (int)$itemId],
+				];
+				$items[$itemId]['required_fm'][$value->getTypeId()] = false;
+			}
+		}
+
+		if (!$this->hasClientFields())
+		{
+			return;
+		}
+
+		$accessItem = Container::getInstance()->getUserPermissions()->item();
+		foreach ([\CCrmOwnerType::Contact => 'contact', \CCrmOwnerType::Company => 'company'] as $typeId => $group)
+		{
+			$clientIds = [];
+			foreach ($items as $itemId => $item)
+			{
+				if (isset($item[$group . 'Id']))
+				{
+					$clientIds[$itemId] = (int)$item[$group . 'Id'];
+				}
+			}
+			$accessItem->preloadPermissionAttributes($typeId, $clientIds);
+			$clientIds = array_filter($clientIds, static fn ($id) => $accessItem->canRead($typeId, $id));
+			$clientValues = $this->loadMultiFields(
+				array_values($clientIds),
+				\CCrmOwnerType::ResolveName($typeId),
+				$allowedTypes,
+			);
+			foreach ($clientIds as $itemId => $clientId)
+			{
+				foreach ($clientValues[$clientId] ?? [] as $code => $values)
+				{
+					foreach ($values as $value)
+					{
+						$value['owner'] = ['entityTypeId' => $typeId, 'id' => $clientId];
+						$items[$itemId][$code][$group][] = $value;
+					}
+				}
+			}
+		}
+	}
+
 	public function getFieldsRestrictionsEngine(): string
 	{
 		return $this->fieldRestrictionManager->fetchRestrictedFieldsEngine(
@@ -2684,7 +3094,27 @@ abstract class Entity
 			$this->contactDataProvider->setGridId($this->getGridId());
 		}
 
-		return $this->contactDataProvider;
+		return $this->withTheOwnerOfTheRows($this->contactDataProvider);
+	}
+
+	/**
+	 * The provider of a client learns whose rows it serves every time it is asked for: the instance lives
+	 * across the pipelines and the readers of a request, and a closed binding takes the client away whole.
+	 */
+	private function withTheOwnerOfTheRows(ClientDataProvider $provider): ClientDataProvider
+	{
+		$entityTypeId = $this->getTypeId();
+		if (EntityType::isValid($entityTypeId))
+		{
+			$categoryId = $this->getCategoryIdOfAvailability();
+			$provider->setOwner(
+				EntityType::fromId($entityTypeId),
+				$categoryId === null ? null : [$categoryId],
+				Container::getInstance()->getContext()->getUserId(),
+			);
+		}
+
+		return $provider;
 	}
 
 	protected function getCompanyDataProvider()
@@ -2695,7 +3125,7 @@ abstract class Entity
 			$this->companyDataProvider->setGridId($this->getGridId());
 		}
 
-		return $this->companyDataProvider;
+		return $this->withTheOwnerOfTheRows($this->companyDataProvider);
 	}
 
 	protected function loadMultiFields(array $elementIds, string $entityTypeName, array $allowedTypes): array
@@ -2707,14 +3137,20 @@ abstract class Entity
 			return $result;
 		}
 
-		$items = \CCrmFieldMulti::GetListEx([], [
+		$items = \CCrmFieldMulti::GetListEx($this->isOwnerAwareMultiFieldsFormat() ? ['ID' => 'ASC'] : [], [
 			'=ENTITY_ID' => $entityTypeName,
 			'@ELEMENT_ID' => $elementIds,
 			'@TYPE_ID' => array_map( 'strtoupper', $allowedTypes),
 		]);
 
+		$closedTypeIdsByElement = $this->getClosedMultifieldTypeIds($entityTypeName, $elementIds);
 		while ($multifield = $items->fetch())
 		{
+			if (in_array($multifield['TYPE_ID'], $closedTypeIdsByElement[(int)$multifield['ELEMENT_ID']] ?? [], true))
+			{
+				continue;
+			}
+
 			$value = $multifield['VALUE'];
 			$elementId = $multifield['ELEMENT_ID'];
 			$complexId = $multifield['COMPLEX_ID'];
@@ -2735,6 +3171,29 @@ abstract class Entity
 		}
 
 		return $result;
+	}
+
+	/**
+	 * The types of a multifield closed to the current user in each of the records, every record by its own
+	 * pipeline (API-30, ALG-32): the owner of the value decides, not the board it is shown on. The desktop
+	 * and the mobile boards both load the values here.
+	 *
+	 * @param int[] $elementIds
+	 * @return array<int, list<string>>
+	 */
+	private function getClosedMultifieldTypeIds(string $entityTypeName, array $elementIds): array
+	{
+		$entityTypeId = \CCrmOwnerType::ResolveID($entityTypeName);
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		return ServiceLocator::getInstance()->get(MultifieldAvailability::class)->unavailableTypeIdsByElement(
+			EntityType::fromId($entityTypeId),
+			$elementIds,
+			Container::getInstance()->getContext()->getUserId(),
+		);
 	}
 
 	protected function addMultiFieldValues(array $items, array $multifieldValues, int $entityTypeId = null): array
@@ -2834,20 +3293,12 @@ abstract class Entity
 
 		$channelNames = \Bitrix\Crm\Tracking\Channel\Factory::getNames();
 
-		// get traces by entity
-		$res = \Bitrix\Crm\Tracking\Internals\TraceEntityTable::getList([
-			'select' => [
-				'ENTITY_ID', 'TRACE_ID',
-			],
-			'filter' => [
-				'ENTITY_TYPE_ID' => $this->getTypeId(),
-				'ENTITY_ID' => $entityIds,
-			],
-		]);
-		while ($row = $res->fetch())
+		// get the actual trace of each entity, the one the details card shows
+		$actualTraceIds = \Bitrix\Crm\Tracking\EntityTrace::getActualTraceIds($this->getTypeId(), $entityIds);
+		foreach ($actualTraceIds as $entityId => $traceId)
 		{
-			$traces[$row['ENTITY_ID']] = $row;
-			$traceEntities[$row['TRACE_ID']] = [];
+			$traces[$entityId] = ['ENTITY_ID' => $entityId, 'TRACE_ID' => $traceId];
+			$traceEntities[$traceId] = [];
 		}
 
 		if (!$traceEntities)

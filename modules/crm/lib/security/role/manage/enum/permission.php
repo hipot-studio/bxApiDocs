@@ -26,6 +26,7 @@ enum Permission: string
 	case ContractorCompany = 'contractorCompany';
 	case CopilotCallAssessment = 'copilotCallAssessment';
 	case RepeatSale = 'repeatSale';
+	case BitrixGpt = 'bitrixGpt';
 	case Event = 'event';
 	case AutomatedSolutionEvent = 'automatedSolutionEvent';
 	case AutomatedSolutionConfig = 'automatedSolutionConfig';

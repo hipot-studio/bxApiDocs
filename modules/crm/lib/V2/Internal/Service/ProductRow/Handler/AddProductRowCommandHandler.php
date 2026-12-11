@@ -30,7 +30,7 @@ final class AddProductRowCommandHandler extends AbstractProductRowCommandHandler
 		$ownerType = $command->getOwnerType();
 		$ownerId = $command->getOwnerId();
 
-		$owner = $this->createOwnerResolver($command)->resolveByOwner($ownerType, $ownerId);
+		$owner = $this->createOwnerResolver($command, $command->shouldCheckOwnerPermissions())->resolveByOwner($ownerType, $ownerId);
 		if (!$owner->isSuccess())
 		{
 			return $owner;

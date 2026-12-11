@@ -10,6 +10,7 @@ use Bitrix\Crm\Integration;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Kanban;
 use Bitrix\Crm\Model\FieldContentTypeTable;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
 use Bitrix\Crm\ProductRowTable;
 use Bitrix\Crm\Pseudoactivity;
 use Bitrix\Crm\Relation;
@@ -41,7 +42,7 @@ final class Cleaner
 		 */
 
 		(new \CCrmFieldMulti())->DeleteByElement(
-			\CCrmOwnerType::ResolveName($this->getEntityTypeId()),
+			OwnerEntityIdConverter::toEntityId($this->getEntityTypeId()),
 			$this->getEntityId()
 		);
 		ProductRowTable::deleteByItem($this->getEntityTypeId(), $this->getEntityId());

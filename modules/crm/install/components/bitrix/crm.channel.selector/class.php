@@ -5,6 +5,7 @@ use Bitrix\Crm\FieldMultiTable;
 use Bitrix\Crm\Integration;
 use Bitrix\Crm\Integration\Bitrix24\Product;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\Crm\Multifield\Type\Email;
 use Bitrix\Crm\Multifield\Type\Phone;
 use Bitrix\Crm\RelationIdentifier;
@@ -27,6 +28,9 @@ Loader::includeModule('crm');
 class CrmChannelSelectorComponent extends Base
 {
 	protected ?ItemIdentifier $itemIdentifier;
+
+	/** @var array<string, true> the types of an address the user is not offered by the visibility of fields */
+	private array $closedChannelTypes = [];
 
 	public function onPrepareComponentParams($arParams): array
 	{
@@ -157,7 +161,7 @@ class CrmChannelSelectorComponent extends Base
 			'type' => Phone::ID,
 			'status' => !empty($communications[Phone::ID])
 				? Loc::getMessage('CRM_CHANNEL_SELECTOR_CHANNEL_STATUS_AVAILABLE')
-				: Loc::getMessage('CRM_CHANNEL_SELECTOR_PHONE_CHANNEL_STATUS_NOT_AVAILABLE'),
+				: $this->statusOfNoAddress(Phone::ID, 'CRM_CHANNEL_SELECTOR_PHONE_CHANNEL_STATUS_NOT_AVAILABLE'),
 			'canBeShown' => true,
 			'isAvailable' => !empty($communications[Phone::ID]),
 			'id' => 'message-sender-editor',
@@ -233,7 +237,7 @@ class CrmChannelSelectorComponent extends Base
 			'type' => Email::ID,
 			'status' => !empty($communications[Email::ID])
 				? Loc::getMessage('CRM_CHANNEL_SELECTOR_CHANNEL_STATUS_AVAILABLE')
-				: Loc::getMessage('CRM_CHANNEL_SELECTOR_EMAIL_CHANNEL_STATUS_NOT_AVAILABLE'),
+				: $this->statusOfNoAddress(Email::ID, 'CRM_CHANNEL_SELECTOR_EMAIL_CHANNEL_STATUS_NOT_AVAILABLE'),
 			'title' => 'E-mail',
 			'canBeShown' => !empty($communications[Email::ID]),
 			'isAvailable' => !empty($communications[Email::ID]),
@@ -264,7 +268,20 @@ class CrmChannelSelectorComponent extends Base
 
 	protected function loadCommunications(): array
 	{
-		$identifiers = $this->collectIdentifiers();
+		// What the reader may write to from the record is the one rule of the recipients: a client closed to him
+		// in the record is not read at all, and an address of a type closed in its holder is no channel.
+		$closedClientTypeIds = ToRepository::closedClientTypeIds($this->itemIdentifier);
+		$allIdentifiers = $this->collectIdentifiers();
+		$identifiers = array_filter(
+			$allIdentifiers,
+			fn (ItemIdentifier $identifier): bool => !isset($closedClientTypeIds[$identifier->getEntityTypeId()])
+				|| $identifier->getHash() === $this->itemIdentifier->getHash()
+			,
+		);
+		$this->closedChannelTypes = $this->closedChannelTypesOf(
+			$identifiers,
+			count($identifiers) < count($allIdentifiers),
+		);
 		$entities = [];
 		foreach ($identifiers as $identifier)
 		{
@@ -273,7 +290,7 @@ class CrmChannelSelectorComponent extends Base
 				'ID' => $identifier->getEntityId(),
 			];
 		}
-		$result = [];
+		$rows = [];
 		$multiFieldsCollection = FieldMultiTable::getList([
 			'filter' => FieldMultiTable::prepareFilter($entities, [
 				Phone::ID,
@@ -283,10 +300,30 @@ class CrmChannelSelectorComponent extends Base
 		]);
 		while ($multiFieldRow = $multiFieldsCollection->fetchObject())
 		{
+			$rows[] = $multiFieldRow;
+		}
+		$closedRows = ToRepository::closedRecipients(
+			$this->itemIdentifier,
+			array_map(
+				static fn ($row): array => [
+					'ENTITY_TYPE_ID' => \CCrmOwnerType::ResolveID($row->getEntityId()),
+					'ENTITY_ID' => (int)$row->getElementId(),
+					'TYPE' => (string)$row->getTypeId(),
+				],
+				$rows,
+			),
+		);
+
+		$result = [];
+		foreach ($rows as $index => $multiFieldRow)
+		{
 			$typeId = $multiFieldRow->getTypeId();
 			if (
-				$typeId === \Bitrix\Crm\Multifield\Type\Im::ID
-				&& !FieldMultiTable::isImOpenLinesValue($multiFieldRow['VALUE'])
+				isset($closedRows[$index])
+				|| (
+					$typeId === \Bitrix\Crm\Multifield\Type\Im::ID
+					&& !FieldMultiTable::isImOpenLinesValue($multiFieldRow['VALUE'])
+				)
 			)
 			{
 				continue;
@@ -311,6 +348,56 @@ class CrmChannelSelectorComponent extends Base
 		}
 
 		return $result;
+	}
+
+	/**
+	 * The types of an address the user is not offered from the record by the visibility of fields, told by the
+	 * types, never by the values: all of them when a client of the record is closed to him, and the types closed
+	 * in the records he sees that hold addresses. Costs nothing to a user nothing is closed to.
+	 *
+	 * @param ItemIdentifier[] $holders
+	 * @return array<string, true>
+	 */
+	private function closedChannelTypesOf(array $holders, bool $isClientClosed): array
+	{
+		if ($isClientClosed)
+		{
+			return [Phone::ID => true, Email::ID => true];
+		}
+
+		$recipients = [];
+		foreach ($holders as $holder)
+		{
+			if (!Service\Communication\Utils\Common::isClientEntityTypeId($holder->getEntityTypeId()))
+			{
+				continue;
+			}
+			foreach ([Phone::ID, Email::ID] as $typeId)
+			{
+				$recipients[] = [
+					'ENTITY_TYPE_ID' => $holder->getEntityTypeId(),
+					'ENTITY_ID' => $holder->getEntityId(),
+					'TYPE' => $typeId,
+				];
+			}
+		}
+
+		$closed = [];
+		foreach (array_keys(ToRepository::closedRecipients($this->itemIdentifier, $recipients)) as $index)
+		{
+			$closed[$recipients[$index]['TYPE']] = true;
+		}
+
+		return $closed;
+	}
+
+	/** Why the user has no address of the type to send to: none in the record, or none he may see. */
+	private function statusOfNoAddress(string $typeId, string $noAddressMessageCode): ?string
+	{
+		return isset($this->closedChannelTypes[$typeId])
+			? Loc::getMessage('CRM_CHANNEL_SELECTOR_CHANNEL_STATUS_CLOSED_' . $typeId)
+			: Loc::getMessage($noAddressMessageCode)
+		;
 	}
 
 	protected function applyConfig(array &$channels): void

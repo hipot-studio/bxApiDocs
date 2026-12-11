@@ -10,6 +10,6 @@ class UpdateDependencies
 {
 	public function __invoke(array $fields): void
 	{
-		(new TemplateDependence($fields['ID']))->set($fields);
+		(new TemplateDependence($fields['ID']))->set($fields, false);
 	}
 }

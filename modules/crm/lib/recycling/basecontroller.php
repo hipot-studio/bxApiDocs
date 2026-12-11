@@ -111,6 +111,37 @@ abstract class BaseController
 	abstract public function erase($entityID, array $params = array());
 	//endregion
 
+	protected function registerRecoveredFile(
+		int $entityTypeId,
+		string $fieldName,
+		array $fields,
+		array $files
+	): void
+	{
+		$fileId = (int)($fields[$fieldName] ?? 0);
+		if ($fileId <= 0)
+		{
+			return;
+		}
+
+		foreach ($files as $file)
+		{
+			if ((int)($file['FILE_ID'] ?? 0) !== $fileId)
+			{
+				continue;
+			}
+
+			$container = Crm\Service\Container::getInstance();
+			$field = $container->getFactory($entityTypeId)?->getFieldsCollection()->getField($fieldName);
+			if ($field !== null)
+			{
+				$container->getFileUploader()->registerFileId($field, $fileId);
+			}
+
+			return;
+		}
+	}
+
 	protected function eraseFiles(array $files)
 	{
 		foreach($files as $file)

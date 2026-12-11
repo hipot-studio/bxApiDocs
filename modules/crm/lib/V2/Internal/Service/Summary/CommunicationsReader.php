@@ -92,6 +92,8 @@ class CommunicationsReader
 	 * that a kind read to the limit is told apart from a kind that had more to tell. The probe record is
 	 * the signal and nothing else - it never reaches the section. Off by default, because the guard of
 	 * the merged count is what a summary of a client has always been answered by.
+	 * @param SummaryConcealment|null $concealment A letter whose content is closed to the reader is no record of
+	 * the section. The calls of such content are left out of the activities by the caller.
 	 */
 	public function read(
 		array $sources,
@@ -100,6 +102,7 @@ class CommunicationsReader
 		int $perKind = SummaryLimits::COMMUNICATIONS_PER_KIND,
 		int $kindLength = SummaryLimits::KIND_LENGTH,
 		bool $isProbingForMore = false,
+		?SummaryConcealment $concealment = null,
 	): SummarySection
 	{
 		[$data, $isItemLimitHit, $isLengthLimitHit] = $this->collect(
@@ -108,6 +111,7 @@ class CommunicationsReader
 			$perKind,
 			$kindLength,
 			$isProbingForMore,
+			$concealment?->mayClose() ? $concealment : null,
 		);
 
 		$isReadDepthHit = false;
@@ -164,12 +168,18 @@ class CommunicationsReader
 		int $perKind,
 		int $kindLength,
 		bool $isProbingForMore,
+		?SummaryConcealment $concealment = null,
 	): array
 	{
 		$this->warmTranscriptsOf($activities->items);
 		$preselected = $activities->areRead ? self::activityIdsByKind($activities->items) : null;
 
 		$probe = $isProbingForMore ? SummaryLimits::PROBE_RECORD : 0;
+		// the letters of all the sources are read ahead, so that the closed ones are asked about in one go
+		$openLetters = $concealment === null
+			? null
+			: $this->openLettersOf($sources, $perKind + $probe, $preselected, $concealment)
+		;
 		$itemLimit = $perKind * count($sources);
 		$records = [];
 		$seen = [];
@@ -189,7 +199,10 @@ class CommunicationsReader
 					continue;
 				}
 
-				$found = self::recordsOf($strategy, $source, $kind, $perKind + $probe, $preselected);
+				$found = $openLetters !== null && $kind === ActivityType::EMAILS->value
+					? $openLetters[self::sourceKey($source)] ?? []
+					: self::recordsOf($strategy, $source, $kind, $perKind + $probe, $preselected)
+				;
 				if ($probe > 0 && count($found) > $perKind)
 				{
 					$isItemLimitHit = true;
@@ -271,6 +284,59 @@ class CommunicationsReader
 		}
 
 		return self::unidentified($strategy->collect($source->getEntityId(), $limit));
+	}
+
+	/**
+	 * The letters of every source without those whose content is closed to the reader, asked of the
+	 * concealment once for all of the sources.
+	 *
+	 * @param ItemIdentifier[] $sources
+	 * @param array<string, array<string, int[]>>|null $preselected
+	 * @return array<string, array<int, array{id: int|null, text: string}>> keyed by the key of the source
+	 */
+	private function openLettersOf(
+		array $sources,
+		int $limit,
+		?array $preselected,
+		SummaryConcealment $concealment,
+	): array
+	{
+		$letters = [];
+		$ids = [];
+		foreach ($sources as $source)
+		{
+			$found = self::recordsOf(
+				$this->strategyFactory->createEmailsStrategy($source->getEntityTypeId()),
+				$source,
+				ActivityType::EMAILS->value,
+				$limit,
+				$preselected,
+			);
+			$letters[self::sourceKey($source)] = $found;
+			foreach ($found as ['id' => $recordId])
+			{
+				if ($recordId !== null)
+				{
+					$ids[] = (int)$recordId;
+				}
+			}
+		}
+
+		$closedIds = $ids === [] ? [] : $concealment->closedLetterIds(array_values(array_unique($ids)));
+		if ($closedIds === [])
+		{
+			return $letters;
+		}
+
+		foreach ($letters as $sourceKey => $found)
+		{
+			$letters[$sourceKey] = array_values(array_filter(
+				$found,
+				static fn (array $record): bool => !isset($closedIds[(int)$record['id']]),
+			));
+		}
+
+		return $letters;
 	}
 
 	/**

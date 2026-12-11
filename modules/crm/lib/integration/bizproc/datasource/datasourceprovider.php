@@ -31,6 +31,9 @@ use Bitrix\Crm\Service\Factory;
 use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Crm\UserField\Visibility\VisibilityManager;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\Application;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Query\Query;
@@ -46,6 +49,31 @@ final class DataSourceProvider implements DataSourceProviderInterface, Aggregati
 	 * at once, so aggregation of wide entities cannot exhaust memory before the engine input limit.
 	 */
 	private const EXTRACT_PAGE_SIZE = 500;
+
+	/**
+	 * The fields of the schema that carry the values of other fields, by the canonical names of what they carry.
+	 *
+	 * @var array<string, list<string>> carrier => the closed codes it goes with
+	 */
+	private const CARRIERS = [
+		Item::FIELD_NAME_CONTACTS => [
+			Item::FIELD_NAME_CONTACT_ID,
+			Item::FIELD_NAME_CONTACT_IDS,
+			Item::FIELD_NAME_CONTACT_BINDINGS,
+		],
+		Item\Contact::FIELD_NAME_COMPANIES => [
+			Item::FIELD_NAME_COMPANY_ID,
+			Item\Contact::FIELD_NAME_COMPANY_IDS,
+			Item\Contact::FIELD_NAME_COMPANY_BINDINGS,
+		],
+		Item::FIELD_NAME_FM => [
+			\CCrmFieldMulti::PHONE,
+			\CCrmFieldMulti::EMAIL,
+			\CCrmFieldMulti::WEB,
+			\CCrmFieldMulti::IM,
+			\CCrmFieldMulti::LINK,
+		],
+	];
 
 	private const FIELD_TYPE_MAP = [
 		Field::TYPE_INTEGER => FieldType::INT,
@@ -276,6 +304,21 @@ final class DataSourceProvider implements DataSourceProviderInterface, Aggregati
 			return;
 		}
 
+		// The pipeline of each record is read along by the factory for its permissions: the values are cut by it.
+		$closedByCategory = $this->closedSystemFieldsByCategory($factory, $actorId);
+		if ($closedByCategory !== [])
+		{
+			$choosingClosed = $this->categoriesClosingAny($factory, $closedByCategory, $this->choosingFields($query));
+			if ($choosingClosed === null)
+			{
+				return;
+			}
+			if ($choosingClosed !== [])
+			{
+				$filter['!@' . Item::FIELD_NAME_CATEGORY_ID] = $choosingClosed;
+			}
+		}
+
 		$remaining = $query->limit;
 		$lastId = 0;
 		while ($remaining > 0)
@@ -297,7 +340,11 @@ final class DataSourceProvider implements DataSourceProviderInterface, Aggregati
 			{
 				$lastId = $item->getId();
 				$fetched++;
-				yield $this->projectRow($factory, $item, $select);
+				$row = $this->projectRow($factory, $item, $select);
+				yield $closedByCategory === []
+					? $row
+					: $this->withoutClosedValues($factory, $item, $row, $closedByCategory)
+				;
 			}
 
 			if ($fetched < $pageSize)
@@ -537,6 +584,22 @@ final class DataSourceProvider implements DataSourceProviderInterface, Aggregati
 		if ($query->hasDateWindow())
 		{
 			$this->applyAggregateDateWindow($ormQuery, $factory, $query, $source->entity);
+
+			// The groups of a window over a creation date closed to the actor would tell that date: the
+			// pipelines it is closed in give no row.
+			$closedByCategory = $this->closedSystemFieldsByCategory($factory, $actorId);
+			$windowClosed = $closedByCategory === []
+				? []
+				: $this->categoriesClosingAny($factory, $closedByCategory, [Item::FIELD_NAME_CREATED_TIME])
+			;
+			if ($windowClosed === null)
+			{
+				return [];
+			}
+			if ($windowClosed !== [])
+			{
+				$ormQuery->whereNotIn($factory->getEntityFieldNameByMap(Item::FIELD_NAME_CATEGORY_ID), $windowClosed);
+			}
 		}
 
 		$ormQuery->setLimit($query->limit + 1);
@@ -559,7 +622,7 @@ final class DataSourceProvider implements DataSourceProviderInterface, Aggregati
 	 */
 	private function accessibleAggregateColumns(Factory $factory, AggregateQuery $query, int $actorId): array
 	{
-		$used = $query->getUsedColumns();
+		$used = $this->withoutSystemFieldsClosedSomewhere($factory, $query->getUsedColumns(), $actorId);
 
 		if (!VisibilityManager::isEnabled())
 		{
@@ -573,6 +636,178 @@ final class DataSourceProvider implements DataSourceProviderInterface, Aggregati
 		);
 
 		return array_fill_keys(array_values($visible), true);
+	}
+
+	/**
+	 * The columns without the system fields closed to the actor in some pipeline of the type: a group or a
+	 * function folds rows of every pipeline at once and knows no record to tell its pipeline.
+	 *
+	 * @param string[] $columns
+	 * @return string[]
+	 */
+	private function withoutSystemFieldsClosedSomewhere(Factory $factory, array $columns, int $actorId): array
+	{
+		$closed = [];
+		foreach ($this->closedSystemFieldsByCategory($factory, $actorId) as $names)
+		{
+			$closed += $names;
+		}
+
+		return $closed === []
+			? $columns
+			: array_values(array_filter(
+				$columns,
+				static fn ($code): bool => !isset($closed[mb_strtoupper((string)$code)]),
+			))
+		;
+	}
+
+	/**
+	 * The system fields closed to the actor by the settings of the visibility of the fields, by pipeline: what the
+	 * slice cuts of the user fields ({@see VisibilityManager}) it cuts of the system fields too (the decision of
+	 * 16.10). Empty where nothing is closed: an administrator, the switch off, a type with no setting.
+	 *
+	 * @return array<int, array<string, true>> categoryId => the codes of the fields
+	 */
+	private function closedSystemFieldsByCategory(Factory $factory, int $actorId): array
+	{
+		$entityTypeId = $factory->getEntityTypeId();
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		$closed = [];
+		$namesByCategory = (new LegacySurfaceGuard())->namesByCategory(
+			EntityType::fromId($entityTypeId),
+			null,
+			$actorId,
+			NameDictionary::Canonical,
+		);
+		foreach ($namesByCategory as $categoryId => $names)
+		{
+			if ($names !== [])
+			{
+				$closed[(int)$categoryId] = self::withTheCarriersOf(
+					array_fill_keys(array_map('mb_strtoupper', $names), true),
+				);
+			}
+		}
+
+		return $closed;
+	}
+
+	/**
+	 * The closed codes with the fields of the schema that carry a closed value in their own way: the collection of the
+	 * bound contacts or companies goes with a closed client - its elements are given as one empty value each, so they
+	 * would tell how many records are bound - and the multifields (`FM`) go with a closed type of them, for the same
+	 * reason: one empty value for each, a closed type among them.
+	 *
+	 * @param array<string, true> $closed
+	 * @return array<string, true>
+	 */
+	private static function withTheCarriersOf(array $closed): array
+	{
+		foreach (self::CARRIERS as $carrier => $carried)
+		{
+			foreach ($carried as $code)
+			{
+				if (isset($closed[$code]))
+				{
+					$closed[$carrier] = true;
+
+					break;
+				}
+			}
+		}
+
+		return $closed;
+	}
+
+	/**
+	 * The fields an extraction chooses its rows by: a row chosen by a value closed to the actor tells that value.
+	 *
+	 * @return string[]
+	 */
+	private function choosingFields(ExtractQuery $query): array
+	{
+		$fields = [];
+		if ($query->hasDateWindow())
+		{
+			$fields[] = Item::FIELD_NAME_CREATED_TIME;
+		}
+		if ($query->hasKeyIn() && (string)$query->getKeyField() !== '')
+		{
+			$fields[] = (string)$query->getKeyField();
+		}
+
+		return $fields;
+	}
+
+	/**
+	 * The pipelines any of the fields is closed in; null when such a field is closed in a type with no pipelines,
+	 * which leaves nothing to choose.
+	 *
+	 * @param array<int, array<string, true>> $closedByCategory
+	 * @param string[] $fields
+	 * @return int[]|null
+	 */
+	private function categoriesClosingAny(Factory $factory, array $closedByCategory, array $fields): ?array
+	{
+		$categoryIds = [];
+		foreach ($closedByCategory as $categoryId => $names)
+		{
+			foreach ($fields as $field)
+			{
+				if (isset($names[mb_strtoupper($field)]))
+				{
+					$categoryIds[] = $categoryId;
+
+					break;
+				}
+			}
+		}
+
+		if ($categoryIds !== [] && !$factory->isCategoriesSupported())
+		{
+			return null;
+		}
+
+		return $categoryIds;
+	}
+
+	/**
+	 * The row without the values of the system fields closed to the actor in the pipeline of its record (in some
+	 * pipeline of a type that has none): the key stays, the value goes.
+	 *
+	 * @param array<string, mixed> $row
+	 * @param array<int, array<string, true>> $closedByCategory
+	 * @return array<string, mixed>
+	 */
+	private function withoutClosedValues(Factory $factory, Item $item, array $row, array $closedByCategory): array
+	{
+		if ($factory->isCategoriesSupported())
+		{
+			$closed = $closedByCategory[(int)$item->getCategoryId()] ?? [];
+		}
+		else
+		{
+			$closed = [];
+			foreach ($closedByCategory as $names)
+			{
+				$closed += $names;
+			}
+		}
+
+		foreach (array_keys($row) as $code)
+		{
+			if ($code !== 'id' && isset($closed[mb_strtoupper((string)$code)]))
+			{
+				$row[$code] = null;
+			}
+		}
+
+		return $row;
 	}
 
 	/**

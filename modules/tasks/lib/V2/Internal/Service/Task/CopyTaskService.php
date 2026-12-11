@@ -11,6 +11,7 @@ use Bitrix\Tasks\V2\Internal\Integration\Disk\Service\Task\CopyFileService;
 use Bitrix\Tasks\V2\Internal\LoggerInterface;
 use Bitrix\Tasks\V2\Internal\Repository\RelatedTaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\SubTaskRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Repository\TaskParameterRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\Template\TemplateReplicateParamsRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\CheckList\CopyCheckListService;
@@ -42,6 +43,7 @@ class CopyTaskService
 		private readonly ReplicationService $replicationService,
 		private readonly TemplateReplicateParamsRepositoryInterface $templateReplicateParamsRepository,
 		private readonly LoggerInterface $logger,
+		private readonly TaskParameterRepositoryInterface $taskParameterRepository,
 	)
 	{
 	}
@@ -121,6 +123,12 @@ class CopyTaskService
 				parentId: $sourceTask->getId(),
 				withMembers: true,
 			);
+			if ($sourceSubTasks->isEmpty())
+			{
+				continue;
+			}
+
+			$this->taskParameterRepository->preload($sourceSubTasks->getIds());
 
 			foreach ($sourceSubTasks as $sourceSubTask)
 			{
@@ -133,6 +141,11 @@ class CopyTaskService
 				{
 					continue;
 				}
+
+				$sourceSubTask = $sourceSubTask->cloneWith([
+					'checklistAutonumbering' => $this->taskParameterRepository
+						->isChecklistAutonumbering($sourceSubTask->getId()),
+				]);
 
 				$copiedSubTask = $this->createTaskCopy($sourceSubTask, $config, $copiedTask->getId(), $copiedRootTask);
 				if (!$copiedSubTask)
@@ -347,6 +360,7 @@ class CopyTaskService
 			userFields: $sourceTask->userFields,
 			crmItemIds: $sourceTask->crmItemIds,
 			requireResult: $sourceTask->requireResult,
+			checklistAutonumbering: $sourceTask->checklistAutonumbering,
 			dependsOn: $dependsOn,
 		);
 	}

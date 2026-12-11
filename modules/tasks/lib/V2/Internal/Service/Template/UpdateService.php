@@ -16,6 +16,7 @@ use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Repository\Template\TemplateReplicateParamsRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\Template\TemplateRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Service\Template\Action\Update\CheckRightsChange;
 use Bitrix\Tasks\V2\Internal\Service\Template\Action\Update\Config\UpdateConfig;
 use Bitrix\Tasks\V2\Internal\Service\Template\Action\Update\EnableReplication;
 use Bitrix\Tasks\V2\Internal\Service\Template\Action\Update\ResetCache;
@@ -60,6 +61,8 @@ class UpdateService
 
 		[$template, $fields] = (new EntityFieldService())->prepare($template, $config, $fullTemplateData);
 
+		(new CheckRightsChange($config))($fields, $fullTemplateData);
+
 		$paramsBefore = $this->normalizeReplicateParams($fullTemplateData['REPLICATE_PARAMS'] ?? null);
 		$paramsAfter = $this->normalizeReplicateParams($fields['REPLICATE_PARAMS'] ?? null);
 		$isReplicateParamsChanged = $this->isReplicationScheduleChanged(
@@ -100,21 +103,25 @@ class UpdateService
 
 		if ($isReplicateParamsChanged || $isDeadlineTypeChanged)
 		{
-			$this->templateReplicateParamsRepository->invalidateByTemplateId($id);
+			$config->executeOrDefer(
+				fn () => $this->templateReplicateParamsRepository->invalidateByTemplateId($id),
+			);
 		}
 
 		if ($taskIdBeforeUpdate !== $taskIdAfterUpdate)
 		{
-			$this->invalidateByTaskIds($taskIdBeforeUpdate, $taskIdAfterUpdate);
+			$config->executeOrDefer(
+				fn () => $this->invalidateByTaskIds($taskIdBeforeUpdate, $taskIdAfterUpdate),
+			);
 		}
 
 		(new UpdateParams())($fields);
 
 		// $this->resetCache();
-		(new ResetCache())($fields);
+		$config->executeOrDefer(fn () => (new ResetCache())($fields));
 
 		// $this->sendUpdatePush($fields);
-		(new SendPush($config))($fields, $fullTemplateData);
+		$config->executeOrDefer(fn () => (new SendPush($config))($fields, $fullTemplateData));
 
 		(new UpdateRights($config))($fields, $fullTemplateData);
 
@@ -128,11 +135,13 @@ class UpdateService
 
 		if ($this->shouldUpdateRecent($entityBefore, $template, $fields, $fullTemplateData))
 		{
-			(new UpdateTemplateRecentMessage(
-				userId: $config->getUserId(),
-				templateId: $id,
-				action: UpdateTemplateRecentMessage::ACTION_ADD,
-			))->sendByInternalQueueId();
+			$config->executeOrDefer(
+				fn () => (new UpdateTemplateRecentMessage(
+					userId: $config->getUserId(),
+					templateId: $id,
+					action: UpdateTemplateRecentMessage::ACTION_ADD,
+				))->sendByInternalQueueId(),
+			);
 		}
 
 		return [$template, $fields];
@@ -301,11 +310,10 @@ class UpdateService
 		array $fullTemplateData,
 	): bool
 	{
-		$isReplicateCountIncreased =
-			$templateBefore->replicateCount !== null
+		$isReplicateCountIncreased
+			= $templateBefore->replicateCount !== null
 			&& $templateAfter->replicateCount !== null
-			&& $templateAfter->replicateCount > $templateBefore->replicateCount
-		;
+			&& $templateAfter->replicateCount > $templateBefore->replicateCount;
 
 		if (!$isReplicateCountIncreased)
 		{
@@ -462,8 +470,7 @@ class UpdateService
 		return $fieldName === PrepareReplication::DEADLINE_OFFSET_HEALED
 			|| $fieldName === 'REPLICATE_PARAMS'
 			|| $fieldName === 'ID'
-			|| $fieldName === 'TPARAM_REPLICATION_COUNT'
-		;
+			|| $fieldName === 'TPARAM_REPLICATION_COUNT';
 	}
 
 	private function isOnlyDeadlineOffsetChanged(array $before, array $after): bool

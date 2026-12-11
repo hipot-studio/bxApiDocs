@@ -55,6 +55,10 @@ final class UpdateStagesTool extends BaseCrmTool
 								'description' => 'Color code in HEX format (e.g., "#FF0000"). Optional.',
 								'type' => 'string',
 							],
+							'description' => [
+								'description' => 'Optional stage description. Omit to keep it; use an empty string to clear it.',
+								'type' => 'string',
+							],
 						],
 						'required' => ['name'],
 					],

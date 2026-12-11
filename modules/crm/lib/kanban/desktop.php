@@ -4,10 +4,15 @@
 namespace Bitrix\Crm\Kanban;
 
 
+use Bitrix\Crm\Activity\ToDo\ActionMenuSettings\ActionMenuSettingsProvider;
 use Bitrix\Crm\Activity\ToDo\CalendarSettings\CalendarSettingsProvider;
 use Bitrix\Crm\Activity\ToDo\ColorSettings\ColorSettingsProvider;
 use Bitrix\Crm\Kanban;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\FieldDescriptionResolver;
+use Bitrix\Crm\V2\Public\EntityType;
+use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
 use CUserOptions;
 
@@ -86,6 +91,8 @@ class Desktop extends Kanban
 					'pingSettings' => $pingSettingsInfo[$params['categoryId']] ?? null,
 					'calendarSettings' => (new CalendarSettingsProvider())->fetchForJsComponent(),
 					'colorSettings' => (new ColorSettingsProvider())->fetchForJsComponent(),
+					'actionMenuSettings' => (new ActionMenuSettingsProvider($entity->getTypeId()))
+						->fetchForJsComponent(),
 					'showLastActivityTime' => isset($fieldsList['LAST_ACTIVITY_BY_TIME']),
 					'showLastActivityUserAvatar' => isset($fieldsList['LAST_ACTIVITY_BY_USER_AVATAR']),
 				],
@@ -102,9 +109,16 @@ class Desktop extends Kanban
 		$inlineFieldTypes = $this->getInlineFieldTypes();
 
 		$fieldCodes = array_keys($this->additionalSelect);
+		$systemFieldHints = $this->getSystemFieldHints($fieldCodes);
 		foreach ($fieldCodes as $code)
 		{
-			$displayedField = $displayedFields[$code];
+			// The set of the tile may name a field the display does not hold - one closed to the reader, say.
+			$displayedField = $displayedFields[$code] ?? null;
+			if ($displayedField === null)
+			{
+				continue;
+			}
+
 			$fields[] = [
 				'code' => $code,
 				'title' => $this->sanitizeString($displayedField->getTitle()),
@@ -113,11 +127,59 @@ class Desktop extends Kanban
 				'icon' => $displayedField->getDisplayParam('icon'),
 				'html' => $displayedField->wasRenderedAsHtml(),
 				'isMultiple' => $displayedField->isMultiple(),
-				'helpMessage' => $displayedField->getUserFieldParams()['HELP_MESSAGE'] ?? '',
+				'helpMessage' => $displayedField->getUserFieldParams()['HELP_MESSAGE']
+					?? $systemFieldHints[$code]
+					?? '',
 			];
 		}
 
 		return $fields;
+	}
+
+	/**
+	 * The description of a system field for the hint of its title on a tile: field code => raw text. A
+	 * field nobody described is absent, and an empty text is never put in its place - the tile keeps the
+	 * value it carried before the release.
+	 *
+	 * Asked once per configuration of the board and never per tile (rule 6 of the decision): the texts
+	 * belong to the set of fields of the entity type, and the tiles of a board share them.
+	 *
+	 * The tile is asked for by the codes the board speaks, and the service folds each of them to the
+	 * field it belongs to (API-04), so a composite field of the card - the client, an amount together
+	 * with its currency - shows the one text written for it on every column that represents it.
+	 *
+	 * **The text goes raw.** The tile writes it into `dataset.hint` without `hintHtml`, so the manager of
+	 * the hints encodes it on show; a text encoded here would reach the reader as `&lt;b&gt;` (ALG-20).
+	 *
+	 * A board of every pipeline at once answers `-1` to {@see Entity::getCategoryId()}, which is the
+	 * "pipeline is not known" of the setting: the descriptions of the level "all pipelines".
+	 *
+	 * @param list<string> $fieldCodes
+	 * @return array<string, string>
+	 */
+	private function getSystemFieldHints(array $fieldCodes): array
+	{
+		$entityTypeId = $this->entity->getTypeId();
+		if ($fieldCodes === [] || !EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		$categoryId = $this->entity->getCategoryId();
+		$descriptions = ServiceLocator::getInstance()->get(FieldDescriptionResolver::class)->getDescriptionsByNames(
+			EntityType::fromId($entityTypeId),
+			$categoryId < 0 ? null : $categoryId,
+			$fieldCodes,
+			Loc::getCurrentLang(),
+		);
+
+		$hints = [];
+		foreach ($descriptions as $code => $description)
+		{
+			$hints[(string)$code] = $description->text;
+		}
+
+		return $hints;
 	}
 
 	private function getUsersData(?array $ids): array

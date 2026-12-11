@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Response;
 
+use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Main\Type\Contract\Arrayable;
 
 final readonly class AutomatedSolution implements \JsonSerializable, Arrayable
@@ -12,6 +13,9 @@ final readonly class AutomatedSolution implements \JsonSerializable, Arrayable
 		private int $id,
 		private string $title,
 		private array $entityTypeIds = [],
+		private string $description = '',
+		private ?string $code = null,
+		private ?string $url = null,
 	)
 	{
 	}
@@ -21,7 +25,10 @@ final readonly class AutomatedSolution implements \JsonSerializable, Arrayable
 		return [
 			'id' => $this->id,
 			'title' => $this->title,
+			'description' => $this->description,
 			'entityTypeIds' => $this->entityTypeIds,
+			'code' => $this->code,
+			'url' => $this->url,
 		];
 	}
 
@@ -50,10 +57,24 @@ final readonly class AutomatedSolution implements \JsonSerializable, Arrayable
 			return null;
 		}
 
+		$code = (string)($automatedSolution['CODE'] ?? '');
+
 		return new self(
 			id: (int)$id,
 			title: $title,
 			entityTypeIds: $entityTypeIds,
+			description: $automatedSolution['DESCRIPTION'] ?? '',
+			code: $code !== '' ? $code : null,
+			url: $code !== '' ? self::getUrl($code) : null,
 		);
+	}
+
+	// the same relative address as the navigation, without the analytics parameter
+	private static function getUrl(string $code): ?string
+	{
+		$customSection = IntranetManager::getCustomSection($code);
+		$url = $customSection ? IntranetManager::getUrlForCustomSection($customSection) : null;
+
+		return $url ? IntranetManager::getCleanUrl($url) : null;
 	}
 }

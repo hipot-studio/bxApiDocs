@@ -2,9 +2,19 @@
 
 namespace Bitrix\Crm\Controller\Timeline\Calendar;
 
+use Bitrix\Calendar\Sharing\Link\CrmDealLink;
 use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar;
 use Bitrix\Crm\Integration\Calendar\EventData;
 use Bitrix\Crm\Integration\Calendar\Helper;
+use Bitrix\Crm\Integration\Calendar\Notification;
+use Bitrix\Crm\Integration\MailManager;
+use Bitrix\Crm\Integration\SmsManager;
+use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel;
+use Bitrix\Crm\MessageSender\Channel\ChannelRepository;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
+use Bitrix\Crm\Multifield\Type\Email;
+use Bitrix\Crm\Multifield\Type\Phone;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Error;
@@ -23,6 +33,16 @@ class Sharing extends Controller
 	): bool
 	{
 		if (!$this->canUpdateDeal($ownerTypeId, $ownerId))
+		{
+			$this->addError(\Bitrix\Crm\Controller\ErrorCode::getAccessDeniedError());
+
+			return false;
+		}
+
+		// A client of a type closed to the reader in the deal is not a recipient he may send anything to.
+		$deal = new ItemIdentifier(\CCrmOwnerType::Deal, $ownerId);
+		$channelOf = static fn (): ?Channel => self::channelOfTheSender($deal, $channelId);
+		if ($this->isClosedRecipient($deal, $contactTypeId, $contactId, $channelOf))
 		{
 			$this->addError(\Bitrix\Crm\Controller\ErrorCode::getAccessDeniedError());
 
@@ -227,6 +247,52 @@ class Sharing extends Controller
 		return [
 			'contactCenterUrl' => \Bitrix\Crm\Service\Container::getInstance()->getRouter()->getContactCenterUrl(),
 		];
+	}
+
+	/**
+	 * Whether the recipient of a link is closed to the reader: a client of a closed type, or a record whose
+	 * address the link goes to is of a closed type - an e-mail by the mail, a phone by every other channel.
+	 *
+	 * @param \Closure(): ?Channel $channelOf asked only when an address of the recipient is closed
+	 */
+	private function isClosedRecipient(
+		ItemIdentifier $deal,
+		int $recipientTypeId,
+		int $recipientId,
+		\Closure $channelOf,
+	): bool
+	{
+		if (ToRepository::isClosedRecipient($deal, $recipientTypeId, $recipientId))
+		{
+			return true;
+		}
+
+		$closedTypeIds = ToRepository::closedAddressTypeIds($recipientTypeId, $recipientId, [Email::ID, Phone::ID]);
+
+		return $closedTypeIds !== []
+			&& isset($closedTypeIds[$channelOf()?->getSender() === MailManager::class ? Email::ID : Phone::ID])
+		;
+	}
+
+	/**
+	 * The channel a link to the slots goes by, told by the one that chooses its sender
+	 * ({@see Notification\Manager::getSenderInstance()}): the address the link is sent to is of that channel,
+	 * whatever another sender names a channel of its own.
+	 */
+	private static function channelOfTheSender(ItemIdentifier $deal, string $channelId): ?Channel
+	{
+		if (!\Bitrix\Main\Loader::includeModule('calendar'))
+		{
+			return Helper::getInstance()->getChannelById($deal, $channelId);
+		}
+
+		$link = (new CrmDealLink())->setEntityId($deal->getEntityId())->setChannelId($channelId);
+		$isByMail = Notification\Manager::getSenderInstance($link) instanceof Notification\MailService;
+
+		return ChannelRepository::create($deal)->getById(
+			$isByMail ? MailManager::getSenderCode() : SmsManager::getSenderCode(),
+			$channelId,
+		);
 	}
 
 	private function canUpdateDeal(int $entityTypeId, int $entityId): bool

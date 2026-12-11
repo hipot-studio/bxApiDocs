@@ -43,6 +43,12 @@ class AiAgentsChatGate
 			return $result->addError(new Error('Copilot chat was not created.', self::CHAT_NOT_CREATED));
 		}
 
+		// A card without a prompt opens an empty chat: the user writes the first message.
+		if ($card['prompt'] === '')
+		{
+			return $result->setData([self::CHAT_ID_KEY => $chatId, self::BOT_ID_KEY => $botId]);
+		}
+
 		try
 		{
 			$messageId = $this->writeMessage($userId, $chatId, $card['prompt'], $pageContext);

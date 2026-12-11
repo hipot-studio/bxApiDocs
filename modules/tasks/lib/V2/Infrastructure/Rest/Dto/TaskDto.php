@@ -284,6 +284,9 @@ class TaskDto extends Dto
 	public ?bool $requireResult;
 
 	#[Editable]
+	public ?bool $checklistAutonumbering;
+
+	#[Editable]
 	public ?bool $matchesSubTasksTime;
 
 	#[Editable]

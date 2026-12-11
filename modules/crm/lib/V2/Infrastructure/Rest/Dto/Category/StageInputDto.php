@@ -42,4 +42,8 @@ final class StageInputDto extends Dto
 	#[Editable]
 	#[RegExp(StageDto::COLOR_PATTERN)]
 	public string $color;
+
+	#[Editable]
+	#[Length(max: \CCrmStatus::DESCRIPTION_MAX_LENGTH)]
+	public string $description;
 }

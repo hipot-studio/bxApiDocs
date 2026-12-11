@@ -89,7 +89,7 @@ class EmailQuoteStripper
 
 		$separatorPatterns = [
 			'/(-----Original Message-----|---+\s*Original Message\s*---+)/isu',
-			'/(<br[^>]*>\s*){1,3}\s*(From|От):\s*[^\r\n]+(<br[^>]*>|<\/p>)/isu',
+			'/(<br[^>]*>\s*){1,3}(From|От):\s*[^\r\n]+(<br[^>]*>|<\/p>)/isu',
 		];
 
 		foreach ($separatorPatterns as $pattern)
@@ -208,7 +208,7 @@ class EmailQuoteStripper
 	private static function normalizeWhitespace(string $text): string
 	{
 		$text = preg_replace('/[ \t]+/', ' ', $text) ?? $text;
-		$text = preg_replace('/(\r?\n){3,}/', "\n\n", $text) ?? $text;
+		$text = preg_replace('/(?:\r?\n){3,}+/', "\n\n", $text) ?? $text;
 
 		return trim($text);
 	}

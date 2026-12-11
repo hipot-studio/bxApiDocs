@@ -10,9 +10,11 @@ use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Chat\SummaryChatMessenger;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\AbstractClientSummaryAction;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\CompanySummaryAction;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\ContactSummaryAction;
+use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\LeadSummaryAction;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Service\SummaryTriggerGateway;
 use Bitrix\Crm\V2\Internal\Integration\Im\Chat\CopilotChatBinder;
 use Bitrix\Crm\V2\Public\OwnerType;
+use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Main\Diag\LoggerFactory;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -61,6 +63,7 @@ final class ClientSummaryLaunchService
 	 * @var array<int, class-string<AbstractClientSummaryAction>>
 	 */
 	private const ACTIONS = [
+		OwnerType::LEAD => LeadSummaryAction::class,
 		OwnerType::CONTACT => ContactSummaryAction::class,
 		OwnerType::COMPANY => CompanySummaryAction::class,
 	];
@@ -108,14 +111,32 @@ final class ClientSummaryLaunchService
 	 */
 	public function launch(int $userId, int $entityTypeId, int $entityId): int
 	{
-		$actionClass = $this->resolveActionClass($entityTypeId);
+		$this->resolveActionClass($entityTypeId);
+		$sourceLeadId = null;
+		if ($entityTypeId === OwnerType::LEAD)
+		{
+			if (!$this->visibility->isAvailableFor($userId))
+			{
+				throw new SummaryUnavailableException();
+			}
+			$resolved = (new LeadSummaryTargetResolver())->resolve($entityId, $userId);
+			if (!$resolved->isSuccess())
+			{
+				throw new ElementNotReadableException($entityTypeId, $entityId);
+			}
+			$sourceLeadId = $entityId;
+			$target = $resolved->getData()['target']->item;
+			$entityTypeId = $target->getEntityTypeId();
+			$entityId = $target->getEntityId();
+		}
 		$this->guardAccess($userId, $entityTypeId, $entityId);
+		$actionClass = $this->resolveActionClass($entityTypeId);
 		$entityIdValue = (string)$entityId;
 
 		$chatId = $this->triggerGateway->execute($actionClass::TRIGGER_CODE, $userId, $entityIdValue);
 
 		$this->bindChat($chatId, $actionClass::CHAT_ENTITY_TYPE, $entityIdValue);
-		$this->deferGeneration($userId, $entityTypeId, $entityId, $chatId);
+		$this->deferGeneration($userId, $entityTypeId, $entityId, $chatId, $sourceLeadId);
 
 		return $chatId;
 	}
@@ -125,13 +146,19 @@ final class ClientSummaryLaunchService
 	 * costs nothing but a line in the log: the chat is open by then, and a refusal of the launch would
 	 * take it away from the person for no reason of theirs.
 	 */
-	private function deferGeneration(int $userId, int $entityTypeId, int $entityId, int $chatId): void
+	private function deferGeneration(
+		int $userId,
+		int $entityTypeId,
+		int $entityId,
+		int $chatId,
+		?int $sourceLeadId = null,
+	): void
 	{
-		$job = function () use ($userId, $entityTypeId, $entityId, $chatId): void
+		$job = function () use ($userId, $entityTypeId, $entityId, $chatId, $sourceLeadId): void
 		{
 			try
 			{
-				$this->startGeneration($userId, $entityTypeId, $entityId, $chatId);
+				$this->startGeneration($userId, $entityTypeId, $entityId, $chatId, $sourceLeadId);
 			}
 			catch (\Throwable $exception)
 			{
@@ -182,8 +209,22 @@ final class ClientSummaryLaunchService
 	 * chat - because the chat is open either way, and silence would leave the person with the stub of
 	 * a summary that is never coming.
 	 */
-	private function startGeneration(int $userId, int $entityTypeId, int $entityId, int $chatId): void
+	private function startGeneration(
+		int $userId,
+		int $entityTypeId,
+		int $entityId,
+		int $chatId,
+		?int $sourceLeadId = null,
+	): void
 	{
+		if ($sourceLeadId !== null && !$this->visibility->isLeadLaunchAllowed(
+			$userId, new ItemIdentifier($entityTypeId, $entityId), $sourceLeadId,
+		))
+		{
+			$this->messenger->sendFailure($chatId);
+
+			return;
+		}
 		if (!$this->jobLauncher->isSummaryGeneratedFor($entityTypeId, $entityId))
 		{
 			$this->getLogger()->error('no summary is generated for this entity type', [
@@ -203,13 +244,12 @@ final class ClientSummaryLaunchService
 			$this->messenger->sendPending($chatId);
 		}
 
-		$status = $this->jobLauncher->queue(
-			$userId,
-			$entityTypeId,
-			$entityId,
-			$chatId,
-			ClientSummaryOrigin::Chat,
-		);
+		$status = $sourceLeadId === null
+			? $this->jobLauncher->queue($userId, $entityTypeId, $entityId, $chatId, ClientSummaryOrigin::Chat)
+			: $this->jobLauncher->queueForLead(
+				$userId, $entityTypeId, $entityId, $chatId, $sourceLeadId, ClientSummaryOrigin::Chat,
+			)
+		;
 
 		match ($status)
 		{

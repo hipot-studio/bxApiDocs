@@ -29,12 +29,13 @@ class WaitListItem extends BaseController
 			return null;
 		}
 
+		$userId = (int)$currentUser->getId();
 		$addWaitListItemCommand = new AddWaitListItemCommand(
-			createdBy: (int)$currentUser->getId(),
+			createdBy: $userId,
 			waitListItem: $waitListItemEntity,
 		);
 
-		$result = $addWaitListItemCommand->run();
+		$result = $this->runCommand($addWaitListItemCommand);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -42,7 +43,7 @@ class WaitListItem extends BaseController
 			return null;
 		}
 
-		return $result->getWaitListItem();
+		return $this->getWaitListItemForResponse((int)$result->getWaitListItem()->getId(), $userId);
 	}
 
 	public function updateAction(CurrentUser $currentUser, array $waitListItem): Entity\WaitListItem\WaitListItem|null
@@ -77,12 +78,13 @@ class WaitListItem extends BaseController
 			return null;
 		}
 
+		$userId = (int)$currentUser->getId();
 		$command = new UpdateWaitListItemCommand(
-			updatedBy: (int)$currentUser->getId(),
+			updatedBy: $userId,
 			waitListItem: $waitListItemEntity,
 		);
 
-		$result = $command->run();
+		$result = $this->runCommand($command);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -90,7 +92,7 @@ class WaitListItem extends BaseController
 			return null;
 		}
 
-		return $result->getWaitListItem();
+		return $this->getWaitListItemForResponse((int)$result->getWaitListItem()->getId(), $userId);
 	}
 
 	public function deleteAction(CurrentUser $currentUser, int $id): array|null
@@ -144,12 +146,13 @@ class WaitListItem extends BaseController
 		int $bookingId
 	): Entity\WaitListItem\WaitListItem|null
 	{
+		$userId = (int)$currentUser->getId();
 		$command = new CreateWaitListItemFromBookingCommand(
 			bookingId: $bookingId,
-			createdBy: (int)$currentUser->getId(),
+			createdBy: $userId,
 		);
 
-		$result = $command->run();
+		$result = $this->runCommand($command);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -157,7 +160,7 @@ class WaitListItem extends BaseController
 			return null;
 		}
 
-		return $result->getWaitListItem();
+		return $this->getWaitListItemForResponse((int)$result->getWaitListItem()->getId(), $userId);
 	}
 
 	public function getAction(CurrentUser $currentUser, int $id): Entity\WaitListItem\WaitListItem|null
@@ -174,6 +177,27 @@ class WaitListItem extends BaseController
 		{
 			$this->addError(ErrorBuilder::buildFromException($e));
 
+		}
+
+		return $waitListItem;
+	}
+
+	/**
+	 * The command hands back the item with crm data loaded without a rights check, so the response
+	 * reads it anew with the rights of the user.
+	 */
+	private function getWaitListItemForResponse(int $id, int $userId): Entity\WaitListItem\WaitListItem|null
+	{
+		$waitListItem = (new WaitListItemProvider())->getById(
+			id: $id,
+			userId: $userId,
+		);
+
+		if (!$waitListItem)
+		{
+			$this->addError(ErrorBuilder::build('Wait list item has not been found.'));
+
+			return null;
 		}
 
 		return $waitListItem;

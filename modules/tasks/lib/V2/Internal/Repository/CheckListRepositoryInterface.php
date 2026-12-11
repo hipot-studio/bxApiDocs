@@ -17,5 +17,7 @@ interface CheckListRepositoryInterface
 
 	public function getAttachmentIdsByEntity(int $entityId, Entity\CheckList\Type $type): array;
 
+	public function getAttachmentEntityMapByEntity(int $entityId, Entity\CheckList\Type $type): array;
+
 	public function getTasksCompletedItemsExistenceMap(array $taskIds): array;
 }

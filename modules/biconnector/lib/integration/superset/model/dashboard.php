@@ -10,6 +10,7 @@ use Bitrix\BIConnector\ExternalSource\Type;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
+use Bitrix\BIConnector\Integration\Superset\Integrator\SourceError;
 use Bitrix\BIConnector\Superset\Dashboard\EmbeddedFilter;
 use Bitrix\BIConnector\Public\Command\Share\DeleteSharesCommand;
 use Bitrix\Main\Engine\CurrentUser;
@@ -242,6 +243,14 @@ final class Dashboard
 		$response = IntegratorFactory::getInstance()->updateDashboard($externalId, ['dashboard_title' => $title]);
 		if ($response->getStatus() !== IntegratorResponse::STATUS_OK || $response->hasErrors())
 		{
+			$sourceError = $response->getSourceError();
+			if ($sourceError !== null)
+			{
+				$data = $result->getData();
+				$data['sourceError'] = SourceError::normalize($sourceError);
+				$result->setData($data);
+			}
+
 			return $result->addError(new Error("Error while changing title in superset"));
 		}
 
@@ -291,6 +300,14 @@ final class Dashboard
 		$response = IntegratorFactory::getInstance()->updateDashboard($externalId, ['published' => true]);
 		if ($response->getStatus() !== IntegratorResponse::STATUS_OK || $response->hasErrors())
 		{
+			$sourceError = $response->getSourceError();
+			if ($sourceError !== null)
+			{
+				$data = $result->getData();
+				$data['sourceError'] = SourceError::normalize($sourceError);
+				$result->setData($data);
+			}
+
 			return $result->addError(new Error("Error while changing publish property in superset"));
 		}
 
@@ -329,13 +346,34 @@ final class Dashboard
 
 		$completed = ['shares_revoked'];
 
-		if (!$this->unpublishRemote($externalId) && !$this->remoteAlreadyDraft($externalId))
+		$failedResponses = [];
+		if (
+			!$this->unpublishRemote($externalId, $failedResponses)
+			&& !$this->remoteAlreadyDraft($externalId, $failedResponses)
+		)
 		{
-			return $result->addError(new Error(
+			$result->addError(new Error(
 				'Error while changing publish property in superset',
 				'remote_unpublish_failed',
 				['completed' => $completed],
 			));
+			$sourceErrors = [];
+			$hasSourceError = false;
+			foreach ($failedResponses as $response)
+			{
+				$sourceError = $response->getSourceError();
+				$hasSourceError = $hasSourceError || $sourceError !== null;
+				$sourceError = SourceError::normalize($sourceError);
+				$sourceErrors[$sourceError['code']] = $sourceError;
+			}
+			if ($hasSourceError)
+			{
+				$data = $result->getData();
+				$data['sourceError'] = SourceError::normalize(count($sourceErrors) === 1 ? reset($sourceErrors) : null);
+				$result->setData($data);
+			}
+
+			return $result;
 		}
 
 		$completed[] = 'remote_unpublished';
@@ -356,11 +394,13 @@ final class Dashboard
 	/**
 	 * Whether superset confirmed the dashboard is not published anymore.
 	 */
-	private function unpublishRemote(int $externalId): bool
+	private function unpublishRemote(int $externalId, array &$failedResponses): bool
 	{
 		$response = IntegratorFactory::getInstance()->updateDashboard($externalId, ['published' => false]);
 		if ($response->getStatus() !== IntegratorResponse::STATUS_OK || $response->hasErrors())
 		{
+			$failedResponses[] = $response;
+
 			return false;
 		}
 
@@ -372,7 +412,7 @@ final class Dashboard
 		;
 	}
 
-	private function remoteAlreadyDraft(int $externalId): bool
+	private function remoteAlreadyDraft(int $externalId, array &$failedResponses): bool
 	{
 		$response = IntegratorFactory::getInstance()->getDashboardById(
 			$externalId,
@@ -380,6 +420,8 @@ final class Dashboard
 		);
 		if ($response->getStatus() !== IntegratorResponse::STATUS_OK || $response->hasErrors())
 		{
+			$failedResponses[] = $response;
+
 			return false;
 		}
 

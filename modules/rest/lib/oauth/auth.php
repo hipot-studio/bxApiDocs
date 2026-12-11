@@ -17,7 +17,6 @@ use Bitrix\Rest\Engine\Access\HoldEntity;
 use Bitrix\Rest\Event\Session;
 use Bitrix\Rest\Internal\Access\UserAccessChecker;
 use Bitrix\Rest\Internal\Exception\Payment\FeatureNotAvailableOnCurrentPlanExceptionInterface;
-use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
 use Bitrix\Rest\OAuthService;
 use Bitrix\Rest\Public\Provider\ApplicationProvider;
 use Bitrix\Main\SystemException;
@@ -95,7 +94,6 @@ class Auth
 
 				if (!$error)
 				{
-					$upsellUserId = (int)($tokenInfo['user_id'] ?? 0);
 					try
 					{
 						Access::ensureIsAvailable($tokenInfo['client_id']);
@@ -134,10 +132,6 @@ class Auth
 								$tokenInfo['exception'] = $accessException;
 							}
 						}
-						$tokenInfo = static::appendUpsellProjection(
-							$tokenInfo,
-							userId: $upsellUserId,
-						);
 						$error = true;
 					}
 				}
@@ -225,28 +219,6 @@ class Auth
 		}
 
 		return null;
-	}
-
-	private static function appendUpsellProjection(
-		array $tokenInfo,
-		?\Closure $projectionResolver = null,
-		int $userId = 0,
-	): array
-	{
-		$projectionResolver ??= static fn(int $resolvedUserId) => (new TariffAccessService())
-			->getUpsellProjection($resolvedUserId)
-		;
-
-		try
-		{
-			$projection = $projectionResolver($userId);
-		}
-		catch (\Throwable)
-		{
-			return $tokenInfo;
-		}
-
-		return $projection === null ? $tokenInfo : array_replace($tokenInfo, $projection->toArray());
 	}
 
 	public static function getAuthKey(array $query)

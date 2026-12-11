@@ -70,6 +70,16 @@ final class User extends \Bitrix\Tasks\Integration\SocialNetwork
 		]);
 	}
 
+	public static function getVisibleUserIds(array $userIds): array
+	{
+		if (!static::includeModule())
+		{
+			return [];
+		}
+
+		return (new UserProvider())->getVisibleUserIds($userIds);
+	}
+
 	public static function getUserRole($userId, $groupId): ?array
 	{
 		if(!static::includeModule())

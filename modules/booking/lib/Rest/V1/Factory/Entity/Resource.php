@@ -95,6 +95,13 @@ class Resource extends EntityFactory
 			$validationResult->addError(ErrorCode::getInvalidArgumentError($templateTypeDelayedKey));
 		}
 
+		$dealCategoryKey = 'DEAL_CATEGORY_ID';
+		if (array_key_exists($dealCategoryKey, $fields) && !$this->isCategoryIdValue($fields[$dealCategoryKey]))
+		{
+			// zero is a real funnel, so a value that is no identifier is refused rather than read as zero
+			$validationResult->addError(ErrorCode::getInvalidArgumentError($dealCategoryKey));
+		}
+
 		return $validationResult;
 	}
 
@@ -235,6 +242,22 @@ class Resource extends EntityFactory
 			$resource->setMain(true);
 		}
 
+		if (isset($fields['IS_OVERBOOKING_ALLOWED']))
+		{
+			$resource->setOverbookingAllowed((bool)$fields['IS_OVERBOOKING_ALLOWED']);
+		}
+
+		if (isset($fields['IS_DEAL_CREATION_ENABLED']))
+		{
+			$resource->setDealCreationEnabled((bool)$fields['IS_DEAL_CREATION_ENABLED']);
+		}
+
+		// zero is a real funnel, so the key is looked for rather than its value: null means nothing chosen
+		if (array_key_exists('DEAL_CATEGORY_ID', $fields))
+		{
+			$resource->setDealCategoryId($this->readCategoryId($fields['DEAL_CATEGORY_ID']));
+		}
+
 		return $resource;
 	}
 
@@ -283,5 +306,18 @@ class Resource extends EntityFactory
 		}
 
 		return $resourceCollection;
+	}
+
+	private function readCategoryId(mixed $value): int|null
+	{
+		return $value === null ? null : (int)$value;
+	}
+
+	private function isCategoryIdValue(mixed $value): bool
+	{
+		return $value === null
+			|| is_int($value)
+			|| (is_string($value) && preg_match('/^-?\d+$/D', $value) === 1)
+		;
 	}
 }

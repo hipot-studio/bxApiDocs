@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\Integration\BizProc\NodeFilter;
 
+use Bitrix\Bizproc\Automation\Engine\ConditionGroup;
 use Bitrix\Bizproc\Automation\Helper;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Public\Activity\Interface\NodeFilterSourceProvider;
@@ -21,6 +22,9 @@ final class CrmTaskSourceProvider implements NodeFilterSourceProvider
 	private const DEAL_NORMALIZED_OPERATORS = ['=', '!=', 'in', '!in'];
 	private const DEAL_ANCHOR_OPERATORS = ['=', 'in'];
 	private const MULTI_VALUE_OPERATORS = ['in', '!in'];
+	private const MAX_MULTIPLE_CONDITION_VALUES = 500;
+	private const MAX_MULTIPLE_CONDITION_VALUE_LENGTH = 255;
+	private const MAX_MULTIPLE_CONDITION_JSON_LENGTH = 65535;
 
 	public function getMetadata(array $contextDocumentType): ?array
 	{
@@ -52,12 +56,22 @@ final class CrmTaskSourceProvider implements NodeFilterSourceProvider
 			return [];
 		}
 
+		if (self::hasOversizedDealList($conditions))
+		{
+			return [];
+		}
+
 		$conditions = self::normalizeDealConditions($conditions);
 
 		$anchor = self::buildAnchorFilter($rootDocumentId, $conditions);
 		if (!$anchor)
 		{
 			return [];
+		}
+
+		if (isset($anchor['@' . self::CRM_FIELD_ID]))
+		{
+			$conditions = self::withoutConditionCoveredByAnchor($conditions);
 		}
 
 		$filter = [...$anchor, '=ZOMBIE' => 'N'];
@@ -121,6 +135,99 @@ final class CrmTaskSourceProvider implements NodeFilterSourceProvider
 		$dealBindings = self::extractDealBindings($normalizedConditions);
 
 		return $dealBindings ? ['@' . self::CRM_FIELD_ID => $dealBindings] : [];
+	}
+
+	private static function hasOversizedDealList(array $conditions): bool
+	{
+		foreach (self::getConditionItems($conditions) as $item)
+		{
+			$condition = $item[0] ?? null;
+			if (
+				self::isDealCondition($condition, self::MULTI_VALUE_OPERATORS)
+				&& self::isMultiValueOversized($condition['operator'], $condition['value'] ?? null)
+			)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static function isMultiValueOversized(string $operator, mixed $value): bool
+	{
+		if (is_string($value))
+		{
+			if (mb_strlen($value) > self::MAX_MULTIPLE_CONDITION_JSON_LENGTH)
+			{
+				return true;
+			}
+
+			$value = self::unserializeMultiValue($operator, $value);
+		}
+
+		if (!is_array($value))
+		{
+			return false;
+		}
+
+		if (count($value) > self::MAX_MULTIPLE_CONDITION_VALUES)
+		{
+			return true;
+		}
+
+		foreach ($value as $element)
+		{
+			if (!is_scalar($element) || mb_strlen((string)$element) > self::MAX_MULTIPLE_CONDITION_VALUE_LENGTH)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static function withoutConditionCoveredByAnchor(array $normalizedConditions): array
+	{
+		$items = self::getConditionItems($normalizedConditions);
+		$dealItems = array_filter(
+			$items,
+			static fn(mixed $item): bool => is_array($item[0] ?? null)
+				&& ($item[0]['field'] ?? null) === self::CRM_FIELD_ID,
+		);
+		if (count($dealItems) !== 1)
+		{
+			return $normalizedConditions;
+		}
+
+		foreach ($items as $item)
+		{
+			if (($item[1] ?? null) === ConditionGroup::JOINER_OR)
+			{
+				return $normalizedConditions;
+			}
+		}
+
+		$index = array_key_first($dealItems);
+		if (self::isConditionCoveredByAnchor($dealItems[$index][0]))
+		{
+			unset($normalizedConditions['items'][$index]);
+		}
+
+		return $normalizedConditions;
+	}
+
+	private static function isConditionCoveredByAnchor(array $condition): bool
+	{
+		if (!self::isDealCondition($condition, self::DEAL_ANCHOR_OPERATORS))
+		{
+			return false;
+		}
+
+		$value = $condition['value'] ?? null;
+		$values = $condition['operator'] === 'in' && is_array($value) ? $value : [$value];
+
+		return $values === array_filter($values, self::isDealBinding(...));
 	}
 
 	private static function normalizeDealConditions(array $conditions): array

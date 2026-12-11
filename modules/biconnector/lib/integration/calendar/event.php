@@ -12,6 +12,7 @@ use Bitrix\Calendar\Core\Event\Tools\Dictionary;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class Event extends Dataset
 {
@@ -180,27 +181,37 @@ class Event extends Dataset
 			,
 			(new IntegerField('OWNER_ID')),
 			(new IntegerField('CREATED_BY_ID'))
+				->setKind(FieldKind::EMPLOYEE)
 				->setName($this->getAliasFieldName('CREATED_BY'))
 			,
 			(new StringField('CREATED_BY_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName($this->getUserNameExpression($this->getAliasFieldName('CREATED_BY'), $creatorJoin))
 				->setJoin($creatorJoin)
 			,
 			// The same join as the name above: both fields read one user, and the builder prints the
 			// join once however many of the two a request asks for.
 			(new StringField('CREATED_BY'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName($this->getUserNameExpression($this->getAliasFieldName('CREATED_BY'), $creatorJoin, true))
 				->setJoin($creatorJoin)
 			,
 			(new IntegerField('MEETING_HOST_ID'))
+				->setKind(FieldKind::EMPLOYEE)
 				->setName($this->getAliasFieldName('MEETING_HOST'))
 			,
 			(new StringField('MEETING_HOST_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName($this->getUserNameExpression($this->getAliasFieldName('MEETING_HOST'), $hostJoin))
 				->setJoin($hostJoin)
 			,
 			// The same join as the name above, the way the three fields of the author share theirs.
 			(new StringField('MEETING_HOST'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName($this->getUserNameExpression($this->getAliasFieldName('MEETING_HOST'), $hostJoin, true))
 				->setJoin($hostJoin)
 			,

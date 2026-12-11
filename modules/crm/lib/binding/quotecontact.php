@@ -8,6 +8,8 @@
 namespace Bitrix\Crm\Binding;
 
 use Bitrix\Crm\QuoteTable;
+use Bitrix\Crm\Feature;
+use Bitrix\Crm\Feature\ClientBlockFields;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main;
 use Bitrix\Main\ORM\Data\DataManager;
@@ -145,10 +147,11 @@ class QuoteContactTable extends DataManager
 		{
 			throw new Main\ArgumentException('Must be greater than zero', 'quoteID');
 		}
+		$orderBy = Feature::enabled(ClientBlockFields::class) ? 'SORT ASC, CONTACT_ID ASC' : 'SORT ASC';
 
 		$dbResult = Main\Application::getConnection()->query(
 			/** @lang text*/
-			"SELECT CONTACT_ID FROM b_crm_quote_contact WHERE QUOTE_ID = {$quoteID} ORDER BY SORT ASC"
+			"SELECT CONTACT_ID FROM b_crm_quote_contact WHERE QUOTE_ID = {$quoteID} ORDER BY {$orderBy}"
 		);
 
 		$results = array();
@@ -171,10 +174,12 @@ class QuoteContactTable extends DataManager
 		{
 			throw new Main\ArgumentException('Must be greater than zero', 'quoteID');
 		}
+		$orderBy = Feature::enabled(ClientBlockFields::class) ? 'SORT, CONTACT_ID' : 'SORT';
 
 		$dbResult = Main\Application::getConnection()->query(
 			/** @lang text*/
-			"SELECT CONTACT_ID, SORT, ROLE_ID, IS_PRIMARY FROM b_crm_quote_contact WHERE QUOTE_ID = {$quoteID} ORDER BY SORT"
+			"SELECT CONTACT_ID, SORT, ROLE_ID, IS_PRIMARY FROM b_crm_quote_contact
+				WHERE QUOTE_ID = {$quoteID} ORDER BY {$orderBy}"
 		);
 
 		$results = array();
@@ -209,12 +214,17 @@ class QuoteContactTable extends DataManager
 		{
 			$bindingMap[$quoteID] = array();
 		}
+		$order = array('QUOTE_ID' => 'ASC', 'SORT' => 'ASC');
+		if (Feature::enabled(ClientBlockFields::class))
+		{
+			$order['CONTACT_ID'] = 'ASC';
+		}
 
 		$dbResult = self::getList(
 			array(
 				'filter' => array('@QUOTE_ID' => $quoteIDs),
 				'select' => array('QUOTE_ID', 'CONTACT_ID', 'SORT', 'ROLE_ID', 'IS_PRIMARY'),
-				'order' => array('QUOTE_ID' => 'ASC', 'SORT' => 'ASC')
+				'order' => $order
 			)
 		);
 		while($ary = $dbResult->fetch())
@@ -434,10 +444,12 @@ class QuoteContactTable extends DataManager
 	/**
 	 * Unbind specified contact from all quotes.
 	 * @param int $contactID Contact ID.
+	 * @param bool $updateOwnerField Update the legacy owner field.
+	 * @param bool $deleteBindings Delete contact bindings.
 	 * @return void
 	 * @throws Main\ArgumentException
 	 */
-	public static function unbindAllQuotes($contactID)
+	public static function unbindAllQuotes($contactID, bool $updateOwnerField = true, bool $deleteBindings = true)
 	{
 		$contactID = (int)$contactID;
 		if($contactID <= 0)
@@ -446,18 +458,24 @@ class QuoteContactTable extends DataManager
 		}
 
 		$connection = Main\Application::getConnection();
-		$connection->queryExecute(
-		/** @lang text */
-			"DELETE FROM b_crm_quote_contact WHERE CONTACT_ID = {$contactID}"
-		);
+		if ($deleteBindings)
+		{
+			$connection->queryExecute(
+			/** @lang text */
+				"DELETE FROM b_crm_quote_contact WHERE CONTACT_ID = {$contactID}"
+			);
+		}
 
-		$connection->queryExecute(
-		/** @lang text */
-			"UPDATE b_crm_quote SET CONTACT_ID =
-			(SELECT MIN(CONTACT_ID) FROM b_crm_quote_contact t WHERE t.QUOTE_ID = b_crm_quote.ID)
-			WHERE CONTACT_ID = {$contactID}"
-		);
-		Container::getInstance()->getQuoteBroker()->resetAllCache();
+		if ($updateOwnerField)
+		{
+			$connection->queryExecute(
+			/** @lang text */
+				"UPDATE b_crm_quote SET CONTACT_ID =
+				(SELECT MIN(CONTACT_ID) FROM b_crm_quote_contact t WHERE t.QUOTE_ID = b_crm_quote.ID)
+				WHERE CONTACT_ID = {$contactID}"
+			);
+			Container::getInstance()->getQuoteBroker()->resetAllCache();
+		}
 	}
 	/**
 	 * Prepage SQL join filter condition for specified entity.

@@ -97,6 +97,7 @@ final class CreateChartOperation
 					'viz_type' => (string)($config['vizType'] ?? ''),
 					'name' => (string)($config['name'] ?? ''),
 				],
+				$response->getSourceError(),
 			);
 		}
 

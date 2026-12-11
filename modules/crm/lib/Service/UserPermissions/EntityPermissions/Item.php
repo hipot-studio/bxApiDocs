@@ -22,6 +22,10 @@ class Item
 {
 	use UserPermissions\AutomatedSolutionEntityLockedTrait;
 
+	private ?array $batchPermissionAttributes = null;
+	private array $batchPermissionAttributesStack = [];
+	private array $batchPermissionCategories = [];
+
 	public function __construct(
 		private readonly PermissionsManager $permissionsManager,
 		private readonly Admin $admin,
@@ -339,6 +343,20 @@ class Item
 		return array_merge($attributes, $assignedBasedEntityAttributes);
 	}
 
+	/** Keep empty attribute results only for the duration of a batch, including nested batches. */
+	public function startPermissionAttributesBatch(): void
+	{
+		$this->batchPermissionAttributesStack[] = [$this->batchPermissionAttributes, $this->batchPermissionCategories];
+		$this->batchPermissionCategories = [];
+		$this->batchPermissionAttributes = [];
+	}
+
+	public function stopPermissionAttributesBatch(): void
+	{
+		[$this->batchPermissionAttributes, $this->batchPermissionCategories]
+			= array_pop($this->batchPermissionAttributesStack);
+	}
+
 	/**
 	 * Preload data for permission attributes to increase performance in group mode permission checks
 	 *
@@ -355,9 +373,67 @@ class Item
 		{
 			return;
 		}
+		$entityTypeId = $entityTypeId === \CCrmOwnerType::DealRecurring ? \CCrmOwnerType::Deal : $entityTypeId;
 		$permissionEntity = (new PermissionEntityTypeHelper($entityTypeId))->getPermissionEntityTypeForCategory(0);
+		$controller = \Bitrix\Crm\Security\Manager::resolveController($permissionEntity);
+		if (
+			$controller instanceof \Bitrix\Crm\Security\Controller\Compatible
+			&& $this->batchPermissionAttributes !== null
+		)
+		{
+			$this->preloadCompatiblePermissionAttributes($entityTypeId, $ids);
 
-		\Bitrix\Crm\Security\Manager::resolveController($permissionEntity)->getPermissionAttributes($permissionEntity, $ids); // just preload
+			return;
+		}
+		$attributes = $controller->getPermissionAttributes($permissionEntity, $ids);
+		if ($this->batchPermissionAttributes !== null)
+		{
+			foreach ($ids as $id)
+			{
+				if (empty($attributes[$id]))
+				{
+					$this->batchPermissionAttributes[$entityTypeId][$id] = [];
+				}
+			}
+		}
+	}
+
+	private function preloadCompatiblePermissionAttributes(int $entityTypeId, array $ids): void
+	{
+		$categories = array_fill_keys($ids, 0);
+		$factory = Container::getInstance()->getFactory($entityTypeId);
+		if ($factory && $factory->isCategoriesSupported())
+		{
+			$idField = $factory->getEntityFieldNameByMap(\Bitrix\Crm\Item::FIELD_NAME_ID);
+			$categoryField = $factory->getEntityFieldNameByMap(\Bitrix\Crm\Item::FIELD_NAME_CATEGORY_ID);
+			$rows = $factory->getDataClass()::query()
+				->setSelect([$idField, $categoryField])
+				->whereIn($idField, $ids)
+				->exec()
+			;
+			while ($row = $rows->fetch())
+			{
+				$categories[(int)$row[$idField]] = (int)$row[$categoryField];
+			}
+		}
+
+		$idsByCategory = [];
+		foreach ($categories as $id => $categoryId)
+		{
+			$this->batchPermissionCategories[$entityTypeId][$id] = $categoryId;
+			$idsByCategory[$categoryId][] = $id;
+		}
+		$helper = new PermissionEntityTypeHelper($entityTypeId);
+		foreach ($idsByCategory as $categoryId => $categoryIds)
+		{
+			$permissionEntity = $helper->getPermissionEntityTypeForCategory($categoryId);
+			$attributes = \Bitrix\Crm\Security\Manager::resolveController($permissionEntity)
+				->getPermissionAttributes($permissionEntity, $categoryIds);
+			foreach ($categoryIds as $id)
+			{
+				$this->batchPermissionAttributes[$entityTypeId][$id] = $attributes[$id] ?? [];
+			}
+		}
 	}
 
 	private function hasPermissions(ItemIdentifier $itemIdentifier, string $permissionType): bool
@@ -389,8 +465,12 @@ class Item
 			return false;
 		}
 
-		$entityAttrs = $securityController->getPermissionAttributes($permissionEntity, [$entityId]);
-		$entityAttrs = $entityAttrs[$entityId] ?? [];
+		$entityAttrs = $this->batchPermissionAttributes[$itemIdentifier->getEntityTypeId()][$entityId] ?? null;
+		if ($entityAttrs === null)
+		{
+			$entityAttrs = $securityController->getPermissionAttributes($permissionEntity, [$entityId]);
+			$entityAttrs = $entityAttrs[$entityId] ?? [];
+		}
 
 		$hasPermissionWithoutAttributes =
 			$this->permissionsManager->hasPermission($permissionEntity, $permissionType)
@@ -417,8 +497,23 @@ class Item
 
 	private function getPreloadedPermissionCategoryAttribute(int $entityTypeId, int $entityId): ?int
 	{
+		if ($this->batchPermissionAttributes !== null && $entityTypeId === \CCrmOwnerType::DealRecurring)
+		{
+			$entityTypeId = \CCrmOwnerType::Deal;
+		}
+		if (isset($this->batchPermissionCategories[$entityTypeId][$entityId]))
+		{
+			return $this->batchPermissionCategories[$entityTypeId][$entityId];
+		}
 		$permissionEntity = (new PermissionEntityTypeHelper($entityTypeId))->getPermissionEntityTypeForCategory(0);
 
-		return \Bitrix\Crm\Security\Manager::resolveController($permissionEntity)?->getPreloadedPermissionCategoryAttribute($entityId);
+		$controller = \Bitrix\Crm\Security\Manager::resolveController($permissionEntity);
+		$categoryId = $controller?->getPreloadedPermissionCategoryAttribute($entityId);
+		if ($categoryId === null && isset($this->batchPermissionAttributes[$entityTypeId][$entityId]))
+		{
+			return 0;
+		}
+
+		return $categoryId;
 	}
 }

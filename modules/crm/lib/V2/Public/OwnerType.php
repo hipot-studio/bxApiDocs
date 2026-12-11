@@ -49,6 +49,7 @@ class OwnerType
 	public const CALL_LIST = 12;
 	public const DEAL_RECURRING = 13;
 	public const COPILOT_CALL_ASSESSMENT = 41;
+	public const BINDING = 42;
 
 	// System
 	public const SYSTEM = 1024;
@@ -79,6 +80,7 @@ class OwnerType
 	public const AGENT_CONTRACT_NAME = 'AGENT_CONTRACT';
 	public const SMART_B2E_DOCUMENT_NAME = 'SMART_B2E_DOC';
 	public const COPILOT_CALL_ASSESSMENT_NAME = 'COPILOT_CALL_ASSESSMENT';
+	public const BINDING_NAME = 'BINDING';
 	public const SYSTEM_NAME = 'SYSTEM';
 
 	// Dynamic name prefix
@@ -114,6 +116,7 @@ class OwnerType
 		self::AGENT_CONTRACT_DOCUMENT => self::AGENT_CONTRACT_NAME,
 		self::SMART_B2E_DOCUMENT => self::SMART_B2E_DOCUMENT_NAME,
 		self::COPILOT_CALL_ASSESSMENT => self::COPILOT_CALL_ASSESSMENT_NAME,
+		self::BINDING => self::BINDING_NAME,
 		self::SYSTEM => self::SYSTEM_NAME,
 	];
 
@@ -144,6 +147,7 @@ class OwnerType
 		self::AGENT_CONTRACT_DOCUMENT => 'AgentContractDocument',
 		self::SMART_B2E_DOCUMENT => 'SmartB2eDocument',
 		self::COPILOT_CALL_ASSESSMENT => 'CopilotCallAssessment',
+		self::BINDING => 'Binding',
 		self::SYSTEM => 'System',
 	];
 

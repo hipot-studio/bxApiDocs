@@ -13,8 +13,10 @@ use Bitrix\Crm\Integration\Intranet\CustomSectionProvider;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Context;
 use Bitrix\Crm\Service\Operation;
+use Bitrix\Crm\Service\Operation\Action\SaveTrackingSource;
 use Bitrix\Crm\Service\Operation\Add;
 use Bitrix\Crm\Service\Operation\Update;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ArgumentNullException;
@@ -189,6 +191,7 @@ class Item extends \CCrmDocument implements \IBPWorkflowDocument
 
 		$factory = Container::getInstance()->getFactory($entityTypeId);
 		$newItem = $factory->createItem([]);
+		$saveTrackingSource = self::extractTrackingSource($factory, $fields, true);
 
 		$fieldsCaster = new Crm\Automation\Fields\ItemFieldsCaster($newItem, static::getEntityFields($entityTypeId));
 		$compatibleFields = $fieldsCaster->externalize($fields);
@@ -204,7 +207,7 @@ class Item extends \CCrmDocument implements \IBPWorkflowDocument
 		}
 		if ($result->isSuccess())
 		{
-			$result = static::launchOperation($addOperation);
+			$result = static::launchOperation($addOperation, $saveTrackingSource);
 		}
 		$errorMessages = $result->getErrorMessages();
 
@@ -252,12 +255,13 @@ class Item extends \CCrmDocument implements \IBPWorkflowDocument
 			throw new ArgumentException($errorMessage);
 		}
 
+		$saveTrackingSource = self::extractTrackingSource($factory, $fields, false);
 		$fieldCaster = new Crm\Automation\Fields\ItemFieldsCaster($item, static::getEntityFields($entityTypeId));
 		$item->setFromCompatibleData($fieldCaster->externalize($fields));
 
 		$updateOperation = $factory->getUpdateOperation($item, static::getContext($modifiedBy));
 
-		$result = static::launchOperation($updateOperation);
+		$result = static::launchOperation($updateOperation, $saveTrackingSource);
 		$errorMessages = $result->getErrorMessages();
 
 		return $result->isSuccess() ?: end($errorMessages);
@@ -287,7 +291,37 @@ class Item extends \CCrmDocument implements \IBPWorkflowDocument
 		return static::launchOperation($deleteOperation->disableBizProc());
 	}
 
-	protected static function launchOperation(Operation $operation): Result
+	/**
+	 * Takes the source and the TRACKING.* fields out of the fields of the item: the TRACKING.* fields are never
+	 * written, the source is written by the returned action after the item.
+	 *
+	 * @param array $fields Fields of the document; the source and the TRACKING.* keys are removed.
+	 * @param bool $isNew Creation: an empty source writes nothing. Update: a present key writes, an empty value
+	 * clears the source.
+	 */
+	private static function extractTrackingSource(
+		Crm\Service\Factory $factory,
+		array &$fields,
+		bool $isNew,
+	): ?SaveTrackingSource
+	{
+		$hasSource = array_key_exists('TRACKING_SOURCE_ID', $fields);
+		$sourceId = $fields['TRACKING_SOURCE_ID'] ?? null;
+		unset($fields['TRACKING_SOURCE_ID']);
+		$fields = TrackingFields::removeFrom($fields);
+
+		if (!$hasSource || !$factory->isCrmTrackingEnabled() || ($isNew && empty($sourceId)))
+		{
+			return null;
+		}
+
+		return new SaveTrackingSource($sourceId);
+	}
+
+	protected static function launchOperation(
+		Operation $operation,
+		?SaveTrackingSource $saveTrackingSource = null,
+	): Result
 	{
 		$dbConnection = Application::getConnection();
 		if (static::shouldUseTransaction())
@@ -300,7 +334,18 @@ class Item extends \CCrmDocument implements \IBPWorkflowDocument
 
 		// BizProc is disabled because it will be launched differently further
 		$operation->disableBizProc()->disableCheckFields()->disableCheckAccess();
+		if ($saveTrackingSource)
+		{
+			// a changed item gets the source after the save, before its robots
+			$operation->addAction(Operation::ACTION_AFTER_SAVE, $saveTrackingSource);
+		}
 		$operationResult = $operation->launch();
+
+		// an unchanged item is not saved and runs no after-save actions
+		if ($saveTrackingSource && $operationResult->isSuccess() && !$saveTrackingSource->isProcessed())
+		{
+			$saveTrackingSource->process($operation->getItem());
+		}
 
 		if ($isBizProcEnabled && $isInnerDocumentOperation && $operationResult->isSuccess())
 		{
@@ -392,7 +437,8 @@ class Item extends \CCrmDocument implements \IBPWorkflowDocument
 		$factory = Container::getInstance()->getFactory($documentInfo['TYPE_ID']);
 		$item = isset($factory) ? $factory->getItem($documentInfo['ID']) : null;
 
-		return isset($item) ? $item->getHeading() : '';
+		// The name of a document is kept by the workflows and shown to their participants.
+		return isset($item) ? (string)LegacyRowConcealment::forNoReader(static fn () => $item->getHeading()) : '';
 	}
 
 	public static function normalizeDocumentId($documentId, string $docType = null)
@@ -493,11 +539,34 @@ class Item extends \CCrmDocument implements \IBPWorkflowDocument
 			static::getCommunicationFields(),
 			static::getBadgeFields(),
 			static::getUserFieldsMap($factory),
+			self::getTrackingFields($factory),
 			static::getUtmFields(),
 			static::getSiteFormFields($factory->getEntityTypeId()),
 		);
 
 		return $entityFields;
+	}
+
+	/**
+	 * The source and the TRACKING.* fields, declared only for a type with the end-to-end analytics.
+	 */
+	private static function getTrackingFields(Crm\Service\Factory $factory): array
+	{
+		if (!$factory->isCrmTrackingEnabled())
+		{
+			return [];
+		}
+
+		return [
+			'TRACKING_SOURCE_ID' => [
+				'Name' => Crm\Tracking\UI\Details::getFieldCaption('TRACKING_SOURCE_ID'),
+				'Type' => 'select',
+				'Options' => array_column(Crm\Tracking\Provider::getActualSources(), 'NAME', 'ID'),
+				'Filterable' => true,
+				'Editable' => true,
+				'Required' => false,
+			],
+		] + TrackingFields::getFields();
 	}
 
 	/**

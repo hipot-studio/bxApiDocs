@@ -25,6 +25,7 @@ final class MeasureDataProvider extends DataProvider
 		Settings $settings,
 		private readonly MeasureAccess $access,
 		private readonly MeasureMutationService $mutationService,
+		private readonly string $routingMode = 'legacy',
 	)
 	{
 		parent::__construct($settings);
@@ -45,9 +46,10 @@ final class MeasureDataProvider extends DataProvider
 
 	private function createEditAction(): Action
 	{
-		return new class($this->getSettings()) extends BaseAction {
+		return new class($this->getSettings(), $this->routingMode) extends BaseAction {
 			public function __construct(
 				private readonly Settings $settings,
+				private readonly string $routingMode,
 			)
 			{
 			}
@@ -79,9 +81,12 @@ final class MeasureDataProvider extends DataProvider
 				}
 
 				$this->href = $href;
-				$safeGridId = \CUtil::JSEscape($this->settings->getID());
-				$safeHref = \CUtil::JSEscape($href);
-				$this->onclick = "return BX.Crm.Config.MeasureGrid.handleEditAction('{$safeGridId}', '{$safeHref}');";
+				if ($this->routingMode === 'legacy')
+				{
+					$safeGridId = \CUtil::JSEscape($this->settings->getID());
+					$safeHref = \CUtil::JSEscape($href);
+					$this->onclick = "return BX.Crm.Config.MeasureGrid.handleEditAction('{$safeGridId}', '{$safeHref}');";
+				}
 
 				return parent::getControl($rawFields);
 			}

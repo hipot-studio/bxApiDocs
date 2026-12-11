@@ -5,8 +5,8 @@ namespace Bitrix\BIConnector\Internal\Operation\Builder;
 /**
  * Machine-readable reason of a refused builder operation, shared by every entry point.
  *
- * RateLimit is never returned by an operation: both rate limiters live in the entry points,
- * the code is declared for the method catalog.
+ * RateLimit is returned only by ExecuteSqlOperation, which asks the shared limiter of SQL Lab; the other rate
+ * limiters live in the entry points, the code is declared for the method catalog.
  *
  * Unavailable is a transient state of the dashboard (loading, failed, not synced yet), retrying
  * may help; FeatureDisabled is the builder switched off on the portal plan, retrying does not.

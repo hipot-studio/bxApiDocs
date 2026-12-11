@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Internal\Integration\Disk\Repository;
 
+use Closure;
 use Bitrix\Main\Type\Collection;
 use Bitrix\Tasks\V2\Internal\Integration\Disk\Entity\DiskFileCollection;
 
@@ -24,6 +25,19 @@ class InMemoryDiskFileRepository implements DiskFileRepositoryInterface
 
 	public function getByIds(array $ids): DiskFileCollection
 	{
+		return $this->getFromCache(
+			$ids,
+			fn (array $ids): DiskFileCollection => $this->diskFileRepository->getByIds($ids),
+		);
+	}
+
+	public function getByAttachmentContext(AttachmentContext $context): DiskFileCollection
+	{
+		return $this->diskFileRepository->getByAttachmentContext($context);
+	}
+
+	private function getFromCache(array $ids, Closure $loader): DiskFileCollection
+	{
 		$files = DiskFileCollection::mapFromIds(ids: $ids, idKey: 'serverFileId');
 		$stored = $this->cache->findAllByIds($ids);
 
@@ -34,7 +48,7 @@ class InMemoryDiskFileRepository implements DiskFileRepositoryInterface
 			return $stored;
 		}
 
-		$files = $this->diskFileRepository->getByIds($notStoredIds);
+		$files = $loader($notStoredIds);
 
 		$this->cache->merge($files);
 

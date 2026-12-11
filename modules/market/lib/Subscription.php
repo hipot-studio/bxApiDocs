@@ -24,4 +24,11 @@ class Subscription
 
 		return $result;
 	}
+
+	public static function isTrialUsed(): bool
+	{
+		$module = ModuleManager::isModuleInstalled('bitrix24') ? 'bitrix24' : 'main';
+
+		return Option::get($module, '~mp24_used_trial', 'N') === 'Y';
+	}
 }

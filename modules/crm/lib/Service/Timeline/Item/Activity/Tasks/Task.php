@@ -21,8 +21,10 @@ use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\Text;
 use Bitrix\Crm\Service\Timeline\Layout\Common\Icon;
 use Bitrix\Crm\Service\Timeline\Layout\Common\Logo;
 use Bitrix\Crm\Service\Timeline\Layout\Footer\Button;
+use Bitrix\Crm\Service\Timeline\Layout\Header\ChangeStreamButton;
 use Bitrix\Crm\Service\Timeline\Layout\Header\Tag;
 use Bitrix\Crm\Service\Timeline\Layout\Menu\MenuItem;
+use Bitrix\Crm\Service\Timeline\TaskPinning;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\DateTime;
@@ -127,14 +129,25 @@ class Task extends Activity
 	{
 		$model = $this->getAssociatedEntityModel();
 		$task = $this->getTask($model);
+		$menuItems = [];
 
-		if (is_null($task))
+		if (
+			!$this->isScheduled()
+			&& ($this->getModel()->isFixed() || (new TaskPinning())->isTaskCompleted($task?->getId() ?? 0))
+		)
 		{
-			return [];
+			$this->addPinMenuItems($menuItems);
+			($menuItems['pin'] ?? null)?->setSort(-1);
+			($menuItems['unpin'] ?? null)?->setSort(-1);
+			($menuItems['pin'] ?? null)?->setScopeWeb();
+			($menuItems['unpin'] ?? null)?->setScopeWeb();
 		}
 
-		$menuItems['edit'] =  $this->createEditTaskMenuItem($task);
-		$menuItems['delete'] =  $this->createDeleteTaskMenuItem($task);
+		if ($task !== null)
+		{
+			$menuItems['edit'] = $this->createEditTaskMenuItem($task);
+			$menuItems['delete'] = $this->createDeleteTaskMenuItem($task);
+		}
 
 		return $menuItems;
 	}

@@ -39,6 +39,7 @@ class Client extends Controller
 				->getById(
 					id: $waitListId,
 					userId: $this->getUserId(),
+					checkPermissions: false,
 				)
 		;
 		if (!$waitListItem)
@@ -69,6 +70,7 @@ class Client extends Controller
 				->getById(
 					id: $waitListId,
 					userId: $this->getUserId(),
+					checkPermissions: false,
 				)
 		;
 		if (!$waitListItem)
@@ -111,6 +113,7 @@ class Client extends Controller
 				->getById(
 					id: $waitListId,
 					userId: $this->getUserId(),
+					checkPermissions: false,
 				)
 		;
 		if (!$waitListItem)

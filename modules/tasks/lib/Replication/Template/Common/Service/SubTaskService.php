@@ -26,11 +26,12 @@ class SubTaskService
 		$result = new Result();
 		$template = $this->repository->getEntity();
 		$responsibleMemberIds = $template->getResponsibleMemberId();
+		$containerResponsibleId = (int)($this->fields['RESPONSIBLE_ID'] ?? 0);
 		try
 		{
 			foreach ($responsibleMemberIds as $responsibleMemberId)
 			{
-				if ($responsibleMemberId === $template->getCreatedBy())
+				if ($responsibleMemberId === $containerResponsibleId)
 				{
 					continue; // already created, skip
 				}

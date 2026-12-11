@@ -13,6 +13,7 @@ use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Rest\Internal\Entity\Application\AppInstallCompletionMode;
 use Bitrix\Rest\HandlerHelper;
+use Bitrix\Rest\Internal\Repository\Application\AppLimitAccessCache;
 use Bitrix\Rest\RestException;
 
 /**
@@ -38,6 +39,13 @@ class AppTable extends DataManager
 	public static function getTableName(): string
 	{
 		return 'b_rest_app';
+	}
+
+	public static function cleanCache(): void
+	{
+		AppLimitAccessCache::onTableCacheClean();
+
+		parent::cleanCache();
 	}
 
 	public static function getMap(): array

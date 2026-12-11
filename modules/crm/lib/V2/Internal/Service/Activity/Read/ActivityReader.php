@@ -8,6 +8,8 @@ use Bitrix\Crm\ActivityTable;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\V2\Internal\Access\Activity\ActivityAccess;
 use Bitrix\Crm\V2\Internal\Entity\Activity\Activity;
+use Bitrix\Crm\V2\Internal\Entity\Activity\ActivityBinding;
+use Bitrix\Crm\V2\Internal\Entity\Activity\ActivityCommunication;
 use Bitrix\Crm\V2\Internal\Entity\Activity\ValueObject\ActivityFile;
 use Bitrix\Crm\V2\Internal\Integration\Disk\ActivityStorageElements;
 use Bitrix\Crm\V2\Internal\Repository\Activity\ActivityBindingRepository;
@@ -110,9 +112,16 @@ final class ActivityReader
 		}
 
 		$activity = self::hydrate($row, $columns);
+		$concealment = FormActivityConcealment::forHitReader($userId);
+		$storedBindings = [];
 		if ($context !== null || isset($selected[Activity::bindings]))
 		{
-			$this->loadBindings($activity);
+			// The context admits by the bindings the reader is given: a client closed to him binds nothing.
+			$storedBindings[$activityId] = $this->getAccess()->getBindings($activityId);
+			$activity->internalSet(
+				Activity::bindings,
+				self::bindingsGivenTo($concealment, $storedBindings[$activityId]),
+			);
 		}
 
 		if ($context !== null && !$context->admits($activity))
@@ -120,7 +129,21 @@ final class ActivityReader
 			return self::notFound();
 		}
 
-		$files = $this->enrich($userId, [$activityId => $activity], [$activityId => $row], $selected);
+		// Cut after the refusal: a read the context refuses reads nothing but the bindings. The bindings are the
+		// ones the right was decided on, so they cost no second read.
+		if (!isset($storedBindings[$activityId]) && $concealment->mayClose())
+		{
+			$storedBindings[$activityId] = $this->getAccess()->getBindings($activityId);
+		}
+
+		$files = $this->enrich(
+			$userId,
+			[$activityId => $activity],
+			[$activityId => $row],
+			$selected,
+			$concealment,
+			$storedBindings,
+		);
 
 		return (new Result())->setData([
 			self::DATA_ACTIVITY => $activity,
@@ -155,7 +178,15 @@ final class ActivityReader
 		{
 			$activities[$activityId] = self::hydrate($row, $columns);
 		}
-		$files = $this->enrich($userId, $activities, $rows, $selected);
+		// No right is asked here, but the values closed to the user are cut as a single read cuts them.
+		$files = $this->enrich(
+			$userId,
+			$activities,
+			$rows,
+			$selected,
+			FormActivityConcealment::forHitReader($userId),
+			[],
+		);
 
 		$items = [];
 		foreach ($activities as $activityId => $activity)
@@ -174,13 +205,24 @@ final class ActivityReader
 	 * soon as they are read, so an address the user may not see never reaches the model it is handed. Bindings
 	 * an activity already carries, the ones a single read took from the check of the right, are not read again.
 	 *
+	 * The stored bindings of the set are read once, where the select names them or something may be closed to
+	 * the user: the concealment is asked by them, and the user is given them without the clients closed to him.
+	 *
 	 * @param array<int, Activity> $activities by activity id
 	 * @param array<int, array<string, mixed>> $rows by activity id
 	 * @param array<string, true> $selected
+	 * @param array<int, ActivityBinding[]> $storedBindings the bindings the caller has read already, by activity id
 	 * @return array<int, ActivityFile[]>|null the metadata of the files by activity id, null where they were not
 	 *         selected.
 	 */
-	private function enrich(int $userId, array $activities, array $rows, array $selected): ?array
+	private function enrich(
+		int $userId,
+		array $activities,
+		array $rows,
+		array $selected,
+		FormActivityConcealment $concealment,
+		array $storedBindings,
+	): ?array
 	{
 		if ($activities === [])
 		{
@@ -188,32 +230,89 @@ final class ActivityReader
 		}
 
 		$activityIds = array_keys($activities);
+		$mayClose = $concealment->mayClose();
+
+		if ($mayClose || isset($selected[Activity::bindings]))
+		{
+			$unreadIds = array_values(array_diff($activityIds, array_keys($storedBindings)));
+			$readBindings = $unreadIds === [] ? [] : $this->getBindingRepository()->getByActivityIds($unreadIds);
+			foreach ($unreadIds as $activityId)
+			{
+				$storedBindings[$activityId] = $readBindings[$activityId] ?? [];
+			}
+		}
+
+		$communications = isset($selected[Activity::communications])
+			? $this->getCommunicationRepository()->getByActivityIds($activityIds)
+			: []
+		;
+
+		$closedContentIds = [];
+		if ($mayClose)
+		{
+			// The pipelines of every record the page is bound to and of every holder of its addresses are read at
+			// once, not activity by activity.
+			$bindingRows = [];
+			foreach ($activityIds as $activityId)
+			{
+				$bindingRows[$activityId] = self::bindingRowsOf($storedBindings[$activityId] ?? []);
+			}
+			$concealment->rememberBindingsOfPage($bindingRows, self::holdersOf($communications));
+			$this->concealForms($concealment, $activities);
+			// A letter or a call of a record whose client is closed to the user keeps its kind, dates and direction.
+			$contentRows = [];
+			foreach ($rows as $activityId => $row)
+			{
+				$contentRows[] = ['ID' => $activityId] + $row;
+			}
+			$closedContentIds = $concealment->closedContentIdsAmong($contentRows);
+			foreach (array_keys($closedContentIds) as $activityId)
+			{
+				// The description is a column of the read projection: it is read whatever the select.
+				$activities[$activityId]->internalSet(Activity::description, '');
+			}
+		}
 
 		if (isset($selected[Activity::description]))
 		{
-			$this->getMailBodyLoader()->fill(...array_values($activities));
+			$this->getMailBodyLoader()->fill(...array_values(array_diff_key($activities, $closedContentIds)));
 		}
 
 		if (isset($selected[Activity::bindings]))
 		{
-			$unboundIds = array_keys(
-				array_filter($activities, static fn(Activity $activity): bool => $activity->getBindings() === null)
-			);
-			$bindings = $unboundIds === [] ? [] : $this->getBindingRepository()->getByActivityIds($unboundIds);
-			foreach ($unboundIds as $activityId)
+			foreach ($activities as $activityId => $activity)
 			{
-				$activities[$activityId]->internalSet(Activity::bindings, $bindings[$activityId] ?? []);
+				if ($activity->getBindings() === null)
+				{
+					$activity->internalSet(
+						Activity::bindings,
+						self::bindingsGivenTo($concealment, $storedBindings[$activityId] ?? []),
+					);
+				}
 			}
 		}
 
 		if (isset($selected[Activity::communications]))
 		{
-			$communications = $this->getCommunicationRepository()->getByActivityIds($activityIds);
 			foreach ($activities as $activityId => $activity)
 			{
-				$activity->internalSet(Activity::communications, $communications[$activityId] ?? []);
+				$activity->internalSet(
+					Activity::communications,
+					isset($closedContentIds[$activityId]) ? [] : ($communications[$activityId] ?? []),
+				);
 			}
 			$this->getCommunicationMasker()->mask($userId, ...array_values($activities));
+			// A contact or a company is the value of the client field of the records the activity is bound to.
+			$closedClientTypeIds = $mayClose ? $concealment->closedClientTypeIdsOfActivities($activityIds) : [];
+			foreach ($activities as $activityId => $activity)
+			{
+				$this->getCommunicationMasker()->maskClientsOfTypes($activity, $closedClientTypeIds[$activityId] ?? []);
+			}
+			// An address of a type closed to the reader in the record that holds it is no value he is given.
+			$this->getCommunicationMasker()->maskAddressesOfClosedTypesOfActivities(
+				$concealment,
+				...array_values($activities),
+			);
 		}
 
 		if (isset($selected[Activity::isIncomingChannel]))
@@ -232,15 +331,138 @@ final class ActivityReader
 			$storageTypeIds[$activityId] = (int)($rows[$activityId][self::STORAGE_TYPE_COLUMN] ?? 0);
 		}
 
-		return $this->getStorageElements()->getFilesOfActivities(
+		$files = $this->getStorageElements()->getFilesOfActivities(
 			$storageTypeIds,
 			$this->getStorageElementRepository()->getElementIdsByActivityIds($activityIds),
 		);
+		foreach (array_keys($closedContentIds) as $activityId)
+		{
+			$files[$activityId] = [];
+		}
+
+		return $files;
 	}
 
-	private function loadBindings(Activity $activity): void
+	/**
+	 * An activity of a CRM form names the form of its record in the subject and in the identifier of its type:
+	 * both go when the form is closed to the user in any record the activity is bound to. An activity of another
+	 * kind loses a subject the product made of a client hidden from the user. Nothing is asked where nothing may
+	 * be closed to the user. The page is cut at once ({@see FormActivityConcealment::ofActivities()}), its bindings
+	 * remembered by the concealment before.
+	 *
+	 * @param array<int, Activity> $activities by activity id
+	 */
+	private function concealForms(FormActivityConcealment $concealment, array $activities): void
 	{
-		$activity->internalSet(Activity::bindings, $this->getAccess()->getBindings((int)$activity->getId()));
+		if (!$concealment->mayClose())
+		{
+			return;
+		}
+
+		$fieldsById = [];
+		foreach ($activities as $activityId => $activity)
+		{
+			$type = $activity->getType();
+			$direction = $activity->getDirection();
+			$fieldsById[$activityId] = [
+				'ID' => (int)$activity->getId(),
+				'TYPE_ID' => $type instanceof \BackedEnum ? (int)$type->value : 0,
+				'DIRECTION' => $direction instanceof \BackedEnum ? (int)$direction->value : 0,
+				'PROVIDER_ID' => $activity->getProviderId(),
+				'PROVIDER_TYPE_ID' => (string)$activity->getProviderTypeId(),
+				'SUBJECT' => (string)$activity->getSubject(),
+				'OWNER_TYPE_ID' => (int)$activity->getOwnerTypeId(),
+				'OWNER_ID' => (int)$activity->getOwnerId(),
+			];
+		}
+
+		$cuts = $concealment->ofActivities($fieldsById);
+		foreach ($fieldsById as $activityId => $fields)
+		{
+			foreach ([Activity::subject => 'SUBJECT', Activity::providerTypeId => 'PROVIDER_TYPE_ID'] as $name => $key)
+			{
+				if (($cuts[$activityId][$key] ?? null) !== $fields[$key])
+				{
+					$activities[$activityId]->internalSet($name, $cuts[$activityId][$key] ?? null);
+				}
+			}
+		}
+	}
+
+	/**
+	 * The bindings the reader is given: the stored ones without those to a client (a contact, a company) closed
+	 * to him in a record the activity is bound to. The one rule of the read of an activity and of the list of its
+	 * bindings ({@see \Bitrix\Crm\V2\Public\Provider\Activity\ActivityProvider::readableBindings()}).
+	 *
+	 * @internal
+	 * @param ActivityBinding[] $bindings the stored bindings of one activity
+	 * @return ActivityBinding[]
+	 */
+	public static function bindingsGivenTo(FormActivityConcealment $concealment, array $bindings): array
+	{
+		if ($bindings === [] || !$concealment->mayClose())
+		{
+			return $bindings;
+		}
+
+		$left = [];
+		foreach ($concealment->bindingsOfActivity(self::bindingRowsOf($bindings)) as $row)
+		{
+			$left[$row['OWNER_TYPE_ID'] . '|' . $row['OWNER_ID']] = true;
+		}
+
+		return array_values(array_filter(
+			$bindings,
+			static fn ($binding): bool => isset(
+				$left[$binding->getOwnerType()->getId() . '|' . $binding->getOwnerId()],
+			),
+		));
+	}
+
+	/**
+	 * The records that hold the addresses of the communications.
+	 *
+	 * @param array<int, ActivityCommunication[]> $communications by activity id
+	 * @return list<array{ENTITY_TYPE_ID: int, ENTITY_ID: int}>
+	 */
+	private static function holdersOf(array $communications): array
+	{
+		$holders = [];
+		foreach ($communications as $communicationsOfActivity)
+		{
+			foreach ($communicationsOfActivity as $communication)
+			{
+				if ($communication->getEntityId() > 0)
+				{
+					$holders[] = [
+						'ENTITY_TYPE_ID' => (int)$communication->getEntityType()->getId(),
+						'ENTITY_ID' => (int)$communication->getEntityId(),
+					];
+				}
+			}
+		}
+
+		return $holders;
+	}
+
+	/**
+	 * The stored bindings of an activity as the rows the concealment is asked by.
+	 *
+	 * @param ActivityBinding[] $bindings
+	 * @return list<array{OWNER_TYPE_ID: int, OWNER_ID: int}>
+	 */
+	private static function bindingRowsOf(array $bindings): array
+	{
+		$rows = [];
+		foreach ($bindings as $binding)
+		{
+			$rows[] = [
+				'OWNER_TYPE_ID' => (int)$binding->getOwnerType()->getId(),
+				'OWNER_ID' => (int)$binding->getOwnerId(),
+			];
+		}
+
+		return $rows;
 	}
 
 	private static function notFound(): Result

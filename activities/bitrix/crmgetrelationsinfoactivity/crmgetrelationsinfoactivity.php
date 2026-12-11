@@ -7,6 +7,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\Relation\EntityRelationTable;
 use Bitrix\Crm\RelationIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main\Error;
@@ -112,17 +113,44 @@ class CBPCrmGetRelationsInfoActivity extends \Bitrix\Bizproc\Activity\BaseActivi
 		return $result;
 	}
 
-	protected function getParentElements(ItemIdentifier $child): ?array
+	protected function getParentElements(ItemIdentifier $item): ?array
 	{
-		if ($this->ParentTypeId === $child->getEntityTypeId())
+		if ($this->ParentTypeId === $item->getEntityTypeId())
 		{
 			return null;
 		}
 
-		$relationIdentifier = new RelationIdentifier($this->ParentTypeId, $child->getEntityTypeId());
-		$relation = Container::getInstance()->getRelationManager()->getRelation($relationIdentifier);
+		$relationManager = Container::getInstance()->getRelationManager();
+		$relation = $relationManager->getRelation(new RelationIdentifier($this->ParentTypeId, $item->getEntityTypeId()));
+		if ($relation)
+		{
+			return $relation->getParentElements($item);
+		}
 
-		return isset($relation) ? $relation->getParentElements($child) : null;
+		$relation = $relationManager->getRelation(new RelationIdentifier($item->getEntityTypeId(), $this->ParentTypeId));
+
+		if ($relation === null)
+		{
+			return null;
+		}
+
+		if ($relation->isPredefined())
+		{
+			return $relation->getChildElements($item);
+		}
+
+		$child = EntityRelationTable::getList([
+			'select' => ['DST_ENTITY_ID'],
+			'filter' => [
+				'=SRC_ENTITY_TYPE_ID' => $item->getEntityTypeId(),
+				'=SRC_ENTITY_ID' => $item->getEntityId(),
+				'=DST_ENTITY_TYPE_ID' => $this->ParentTypeId,
+			],
+			'order' => ['DST_ENTITY_ID' => 'ASC'],
+			'limit' => 1,
+		])->fetch();
+
+		return $child ? [new ItemIdentifier($this->ParentTypeId, (int)$child['DST_ENTITY_ID'])] : [];
 	}
 
 	protected static function extractPropertiesValues(\Bitrix\Bizproc\Activity\PropertiesDialog $dialog, array $fieldsMap): \Bitrix\Main\Result
@@ -214,6 +242,11 @@ class CBPCrmGetRelationsInfoActivity extends \Bitrix\Bizproc\Activity\BaseActivi
 			$parentEntityTypeId = $relation->getParentEntityTypeId();
 			$parentOptions[$parentEntityTypeId] = CCrmOwnerType::GetDescription($parentEntityTypeId);
 		}
+		foreach (static::getCustomChildRelations($entityTypeId) as $relation)
+		{
+			$childEntityTypeId = $relation->getChildEntityTypeId();
+			$parentOptions[$childEntityTypeId] = CCrmOwnerType::GetDescription($childEntityTypeId);
+		}
 
 		return $parentOptions;
 	}
@@ -223,5 +256,12 @@ class CBPCrmGetRelationsInfoActivity extends \Bitrix\Bizproc\Activity\BaseActivi
 		$relationManager = Container::getInstance()->getRelationManager();
 
 		return $relationManager->getParentRelations($entityTypeId)->filterOutPredefinedRelations();
+	}
+
+	protected static function getCustomChildRelations(int $entityTypeId): \Bitrix\Crm\Relation\Collection
+	{
+		$relationManager = Container::getInstance()->getRelationManager();
+
+		return $relationManager->getChildRelations($entityTypeId)->filterOutPredefinedRelations();
 	}
 }

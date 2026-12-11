@@ -19,6 +19,8 @@ class SaveCheckListCommandHandler
 			checkLists: (array)$command->template->checklist,
 			templateId: (int)$command->template->getId(),
 			userId: $command->updatedBy,
+			copySource: $command->copySource,
+			resolveCurrentState: $command->resolveCurrentState,
 		);
 	}
 }

@@ -116,6 +116,74 @@ final class CatalogProvider
 		return (new ReadRepository())->getDocument($userId, $documentId);
 	}
 
+	/** @param list<int> $documentIds */
+	public function getCardsByIds(int $userId, array $documentIds): RegistryResult
+	{
+		$availability = FeatureGate::requireEnabled();
+		if (!$availability->isSuccess())
+		{
+			return $availability;
+		}
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			return (new ReadRepository())->getDocumentsByIds($userId, $documentIds);
+		}
+		catch (\Throwable)
+		{
+			return self::error('STORAGE_ERROR');
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	/** @param list<int> $documentIds */
+	public function getExportProjection(int $userId, array $documentIds, array $fields): \Bitrix\Main\Result
+	{
+		$availability = FeatureGate::requireEnabled();
+		if (!$availability->isSuccess())
+		{
+			return $availability;
+		}
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			return (new ReadRepository())->getCatalogExportProjection($userId, $documentIds, $fields);
+		}
+		catch (\Throwable)
+		{
+			return self::error('STORAGE_ERROR');
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	/**
+	 * Reads names and exact version membership, including archived historical pairs.
+	 *
+	 * @param list<array{documentId: int, versionId: int}> $pairs At most 100 exact pairs.
+	 * @return \Bitrix\Main\Result Data: documents[documentId] = {name: string, versionIds: array<int, true>}.
+	 */
+	public function getDocumentMetadataByPairs(int $userId, array $pairs): \Bitrix\Main\Result
+	{
+		$availability = FeatureGate::requireEnabled();
+		if (!$availability->isSuccess()) { return $availability; }
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			return (new ReadRepository())->getDocumentMetadataByPairs($userId, $pairs);
+		}
+		catch (\Throwable) { return self::error('STORAGE_ERROR'); }
+		finally { $pool->useMasterOnly(false); }
+	}
+
 	/** Searches documents by ID, name fragment, responsible user and tag. */
 	public function getList(int $userId, GridParams $params, string $query = '', bool $includeTotalCount = true)
 		: RegistryResult

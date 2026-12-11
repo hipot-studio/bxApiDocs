@@ -129,6 +129,7 @@ final class ListDatasetsTool extends BaseBiTool
 			throw self::unavailableBiException(
 				$response->getErrors(),
 				['stage' => 'list_datasets', 'user_id' => $userId],
+				$response->getSourceError(),
 			);
 		}
 

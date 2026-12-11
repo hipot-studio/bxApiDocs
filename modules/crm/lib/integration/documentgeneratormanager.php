@@ -12,8 +12,10 @@ use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Settings\InvoiceSettings;
 use Bitrix\Crm\Timeline\DocumentController;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\DocumentGenerator\Body\PlainText;
 use Bitrix\DocumentGenerator\CreationMethod;
+use Bitrix\DocumentGenerator\DataProviderManager;
 use Bitrix\DocumentGenerator\DataProvider\Filterable;
 use Bitrix\DocumentGenerator\Document;
 use Bitrix\DocumentGenerator\Driver;
@@ -48,7 +50,15 @@ class DocumentGeneratorManager
 
 	public const VALUE_PAYMENT_ID = '_paymentId';
 
+	public const PLACEHOLDER_STREAMING_METHODS = [
+		'iterateDefaultTemplateFields',
+		'resolveProviderPlaceholders',
+		'getProviderNodeChildren',
+	];
+
 	protected $isEnabled;
+
+	private ?bool $isPlaceholderStreamingAvailable = null;
 
 	public function __construct()
 	{
@@ -79,6 +89,33 @@ class DocumentGeneratorManager
 	}
 
 	/**
+	 * Returns true if the placeholder selectors can read the fields of documentgenerator by slices:
+	 * the installed documentgenerator has every method of PLACEHOLDER_STREAMING_METHODS.
+	 *
+	 * @return bool
+	 */
+	public function isPlaceholderStreamingAvailable(): bool
+	{
+		if ($this->isPlaceholderStreamingAvailable === null)
+		{
+			$isAvailable = (bool)$this->isEnabled;
+			foreach (static::PLACEHOLDER_STREAMING_METHODS as $methodName)
+			{
+				$isAvailable = $isAvailable && $this->hasDataProviderManagerMethod($methodName);
+			}
+
+			$this->isPlaceholderStreamingAvailable = $isAvailable;
+		}
+
+		return $this->isPlaceholderStreamingAvailable;
+	}
+
+	protected function hasDataProviderManagerMethod(string $methodName): bool
+	{
+		return method_exists(DataProviderManager::class, $methodName);
+	}
+
+	/**
 	 * Returns true if current user can access to some actions with documents.
 	 *
 	 * @return bool
@@ -94,6 +131,37 @@ class DocumentGeneratorManager
 	}
 
 	/**
+	 * Whether the "Documents" button is shown on the record: not for a reader the documents of the record are closed
+	 * to ({@see DataProvider\CrmEntityDataProvider::isDocumentClosedTo()}) - he neither opens nor makes them.
+	 *
+	 * @param string|null $className - FQN of a provider
+	 * @param mixed $value
+	 */
+	public function isDocumentButtonAvailableFor($className, $value): bool
+	{
+		if (!$this->isDocumentButtonAvailable())
+		{
+			return false;
+		}
+
+		$userId = (int)Container::getInstance()->getContext()->getUserId();
+		if (
+			!is_string($className)
+			|| !is_scalar($value)
+			|| (int)$value <= 0
+			|| !is_a($className, DataProvider\CrmEntityDataProvider::class, true)
+			|| !(new LegacyHistoryGuard())->mayCloseAnythingTo($userId)
+		)
+		{
+			return true;
+		}
+
+		$provider = \Bitrix\DocumentGenerator\DataProviderManager::getInstance()->getDataProvider($className, $value);
+
+		return !($provider instanceof DataProvider\CrmEntityDataProvider && $provider->isDocumentClosedTo($userId));
+	}
+
+	/**
 	 * Returns parameters for "Documents" button.
 	 *
 	 * @param string $className - FQN of a provider
@@ -102,7 +170,7 @@ class DocumentGeneratorManager
 	 */
 	public function getDocumentButtonParameters($className, $value): array
 	{
-		if(!$this->isDocumentButtonAvailable())
+		if(!$this->isDocumentButtonAvailableFor($className, $value))
 		{
 			return [];
 		}
@@ -940,11 +1008,12 @@ class DocumentGeneratorManager
 				$document->setPlaceholderForFieldEmptyValue($placeholderForEmptyValue);
 			}
 
-			$result = $document
-				->setCheckFields($isCheckFields)
-				->setIsCheckAccess(true)
-				->getProcessedResult()
-			;
+			$result = DataProvider\CrmEntityDataProvider::whileFillingText(
+				static fn () => $document
+					->setCheckFields($isCheckFields)
+					->setIsCheckAccess(true)
+					->getProcessedResult()
+			);
 			if ($result->isSuccess())
 			{
 				$content = $result->getData()['BODY']->getContent();
@@ -954,6 +1023,106 @@ class DocumentGeneratorManager
 		}
 
 		return null;
+	}
+
+	/**
+	 * Fills the placeholders of an existing record of CRM in a text on behalf of the system, as a robot of CRM fills
+	 * its message: the text is the same whoever the user of the hit is.
+	 *
+	 * The contract:
+	 * - no access to the document or to the records is checked;
+	 * - nothing is cut for a reader or for an author, also inside
+	 *   {@see DataProvider\CrmEntityDataProvider::forReader()}/{@see DataProvider\CrmEntityDataProvider::forSender()};
+	 * - every field is seen, the user fields hidden by their visibility included, whoever the user of the hit is;
+	 * - the aliases of the fields (`COPY`) are always filled.
+	 *
+	 * The way the module of the documents fills a text, as it is:
+	 * - an empty text is an empty string;
+	 * - an unknown placeholder is an empty string (`documentgenerator/lib/body.php`, `Body::getReplaceValue()`);
+	 * - $placeholderForEmptyValue replaces an empty value only when it is true as a boolean: '0' replaces nothing
+	 *   (`documentgenerator/lib/document.php`, `Document::processInContext()`);
+	 * - the values are formatted as by {@see self::replacePlaceholdersInText()}.
+	 *
+	 * @return string|null null when the generator of the documents is not available, the id is not positive, the
+	 *     type is unknown or has no provider of the documents, or the document is not built
+	 */
+	public function replacePlaceholdersInTextAsService(
+		int $entityTypeId,
+		int $entityId,
+		string $text,
+		?string $placeholderForEmptyValue = null,
+	): ?string
+	{
+		if (!$this->isEnabled() || $entityId <= 0 || !\CCrmOwnerType::isCorrectEntityTypeId($entityTypeId))
+		{
+			return null;
+		}
+
+		$providerClassName = $this->getCrmOwnerTypeProvider($entityTypeId, false);
+		if (!$providerClassName)
+		{
+			return null;
+		}
+
+		if ($text === '')
+		{
+			return '';
+		}
+
+		$template = \Bitrix\DocumentGenerator\Template::loadFromArray([
+			'BODY_TYPE' => PlainText::class,
+			'BODY_CONTENT' => (string)Encoding::convertToUtf($text),
+		]);
+		$template->setSourceType($providerClassName);
+		$body = $template->getBody();
+		if (!$body)
+		{
+			return null;
+		}
+
+		$placeholders = $body->getPlaceholders();
+		if (empty($placeholders))
+		{
+			return $text;
+		}
+
+		$document = VirtualDocument::createByTemplate($template, $entityId);
+		if (!$document)
+		{
+			return null;
+		}
+
+		Driver::getInstance()->getDefaultNumerator(); // previously setup default numerator
+
+		if ($placeholderForEmptyValue !== null)
+		{
+			$document->setPlaceholderForFieldEmptyValue($placeholderForEmptyValue);
+		}
+
+		// The placeholders are resolved by the providers of the service text, not by the ones the hit keeps: its
+		// values mark a provider only while it is filled.
+		$result = DataProvider\CrmEntityDataProvider::fillServiceText(
+			static function (array $values) use ($document, $providerClassName, $placeholders) {
+				$fields = DataProviderManager::getInstance()->getDefaultTemplateFields(
+					$providerClassName,
+					$placeholders,
+					['VALUES' => $values],
+					true,
+					true,
+				);
+				$document->setValues($values)->setFields($fields);
+
+				return DataProvider\CrmEntityDataProvider::whileFillingText(
+					static fn () => $document->setIsCheckAccess(false)->getProcessedResult()
+				);
+			}
+		);
+		if (!$result->isSuccess())
+		{
+			return null;
+		}
+
+		return Encoding::convertEncodingToCurrent($result->getData()['BODY']->getContent());
 	}
 
 	/**

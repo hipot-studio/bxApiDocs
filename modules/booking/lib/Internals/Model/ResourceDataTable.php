@@ -11,7 +11,6 @@ use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\Validators\LengthValidator;
-use Bitrix\Main\Type\DateTime;
 
 /**
  * Class ResourceTable
@@ -64,10 +63,10 @@ class ResourceDataTable extends DataManager
 				->configureRequired(),
 
 			(new DatetimeField('CREATED_AT'))
-				->configureDefaultValue(new DateTime()),
+				->configureDefaultValueNow(),
 
 			(new DatetimeField('UPDATED_AT'))
-				->configureDefaultValue(new DateTime()),
+				->configureDefaultValueNow(),
 
 			(new BooleanField('IS_DELETED'))
 				->configureValues('N', 'Y')
@@ -75,6 +74,12 @@ class ResourceDataTable extends DataManager
 				->configureRequired(),
 
 			(new DatetimeField('DELETED_AT'))
+				->configureDefaultValue(null),
+
+			(new DatetimeField('UNAVAILABLE_FROM'))
+				->configureDefaultValue(null),
+
+			(new DatetimeField('UNAVAILABLE_UNTIL'))
 				->configureDefaultValue(null),
 
 			(new IntegerField('AVATAR_ID'))

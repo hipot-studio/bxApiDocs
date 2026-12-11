@@ -150,6 +150,7 @@ class CrmDocumentNumeratorsListComponent extends \Bitrix\Crm\Component\Base impl
 					->logic('or')
 					->where([
 						['NAME', 'like', "%{$gridFilter['FIND']}%",],
+						['NUMERATOR.NAME', 'like', "%{$gridFilter['FIND']}%"],
 					])
 				);
 		}
@@ -199,6 +200,18 @@ class CrmDocumentNumeratorsListComponent extends \Bitrix\Crm\Component\Base impl
 				$numeratorsBaseQuery = $numeratorsBaseQuery
 					->addUnionOrder('N_NUMERATOR_NAME', $this->arResult['SORT']['NAME'] == 'desc' ? 'DESC' : 'ASC')
 					->addUnionOrder('TEMPLATE_NAME');
+			}
+			elseif (isset($this->arResult['SORT']['ID']))
+			{
+				$direction = $this->arResult['SORT']['ID'] === 'desc' ? 'DESC' : 'ASC';
+				if ($numeratorSubQuery)
+				{
+					$numeratorsBaseQuery->addUnionOrder('N_NUMERATOR_ID', $direction);
+				}
+				else
+				{
+					$numeratorsBaseQuery->addOrder('N_NUMERATOR_ID', $direction);
+				}
 			}
 		}
 

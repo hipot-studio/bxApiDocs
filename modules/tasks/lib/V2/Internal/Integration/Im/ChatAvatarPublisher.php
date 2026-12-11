@@ -7,6 +7,7 @@ namespace Bitrix\Tasks\V2\Internal\Integration\Im;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Error;
 use Bitrix\Main\File\ContentReplacer;
@@ -44,7 +45,7 @@ class ChatAvatarPublisher
 		}
 
 		$pool = Application::getInstance()->getConnectionPool();
-		$connection = Application::getConnection();
+		$connection = $this->createLockConnection();
 		$locked = false;
 		$pool->useMasterOnly(true);
 
@@ -154,7 +155,14 @@ class ChatAvatarPublisher
 			}
 			finally
 			{
-				$pool->useMasterOnly(false);
+				try
+				{
+					$this->disconnectLockConnection($connection);
+				}
+				finally
+				{
+					$pool->useMasterOnly(false);
+				}
 			}
 		}
 	}
@@ -173,7 +181,7 @@ class ChatAvatarPublisher
 		}
 
 		$pool = Application::getInstance()->getConnectionPool();
-		$connection = Application::getConnection();
+		$connection = $this->createLockConnection();
 		$locked = false;
 		$pool->useMasterOnly(true);
 
@@ -246,8 +254,39 @@ class ChatAvatarPublisher
 			}
 			finally
 			{
-				$pool->useMasterOnly(false);
+				try
+				{
+					$this->disconnectLockConnection($connection);
+				}
+				finally
+				{
+					$pool->useMasterOnly(false);
+				}
 			}
+		}
+	}
+
+	private function createLockConnection(): Connection
+	{
+		$connection = Application::getConnection();
+		if ($connection->getType() !== 'mysql')
+		{
+			return $connection;
+		}
+
+		$configuration = $connection->getConfiguration();
+		$configuration['name'] = 'tasks-chat-avatar-publish-lock';
+		$configuration['options'] = (int)($configuration['options'] ?? Connection::DEFERRED) & ~Connection::PERSISTENT;
+		$className = $connection::class;
+
+		return new $className($configuration);
+	}
+
+	private function disconnectLockConnection(Connection $connection): void
+	{
+		if ($connection->getType() === 'mysql')
+		{
+			$connection->disconnect();
 		}
 	}
 

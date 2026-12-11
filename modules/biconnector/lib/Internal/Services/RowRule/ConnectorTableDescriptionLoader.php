@@ -33,6 +33,10 @@ final class ConnectorTableDescriptionLoader implements TableDescriptionLoaderInt
 			return null;
 		}
 
-		return ['FIELDS' => $connector->rawInfo['FIELDS'] ?? []];
+		// GROUP decides which fields a condition applies to, as it does for the catalog loader.
+		return [
+			'FIELDS' => $connector->rawInfo['FIELDS'] ?? [],
+			'GROUP' => $connector->rawInfo['GROUP'] ?? [],
+		];
 	}
 }

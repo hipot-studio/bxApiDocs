@@ -9,6 +9,7 @@ use Bitrix\BIConnector\DataSource\Field\StringField;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class TaskHistory extends Dataset
 {
@@ -132,8 +133,12 @@ class TaskHistory extends Dataset
 			,
 			(new IntegerField('TASK_ID')),
 			(new DateTimeField('CREATED_DATE')),
-			(new IntegerField('USER_ID')),
+			(new IntegerField('USER_ID'))
+				->setKind(FieldKind::EMPLOYEE)
+			,
 			(new StringField('USER_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('USER_ID')} > 0 THEN
 						concat_ws(
@@ -146,6 +151,8 @@ class TaskHistory extends Dataset
 				->setJoin($authorJoin)
 			,
 			(new StringField('USER'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('USER_ID')} > 0 THEN
 						concat_ws(

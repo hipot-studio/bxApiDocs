@@ -31,9 +31,11 @@ use Bitrix\Main\Result;
  *
  * ### Rights and result
  *
- * The right to write a row is the right to **update** its owner, and it is checked always: neither
- * {@see AbstractItemCommand::setScope()} nor {@see AbstractItemCommand::withoutPermissionCheck()}
- * can switch that check off - they reach only the owner update pipeline behind it.
+ * The right to write a row is the right to **update** its owner, and it is checked unless the caller
+ * asks otherwise with {@see withoutOwnerPermissionCheck()}: neither {@see AbstractItemCommand::setScope()}
+ * nor {@see AbstractItemCommand::withoutPermissionCheck()} switch that check off - they reach only
+ * the owner update pipeline behind it. The request is for internal callers that act without a user,
+ * such as a workflow activity; the REST layer never makes it.
  *
  * On success {@see run()} answers with the added row under {@see DATA_PRODUCT_ROW}. On failure the
  * errors carry structured codes; an absent or unreadable owner is reported with
@@ -52,6 +54,8 @@ use Bitrix\Main\Result;
  */
 final class AddCommand extends AbstractItemCommand
 {
+	private bool $checkOwnerPermissions = true;
+
 	/** Result data key - the added {@see ProductRow}. */
 	public const DATA_PRODUCT_ROW = ProductRowProvider::DATA_PRODUCT_ROW;
 
@@ -66,6 +70,18 @@ final class AddCommand extends AbstractItemCommand
 	)
 	{
 		parent::__construct($userId);
+	}
+
+	public function withoutOwnerPermissionCheck(bool $without = true): static
+	{
+		$this->checkOwnerPermissions = !$without;
+
+		return $this;
+	}
+
+	public function shouldCheckOwnerPermissions(): bool
+	{
+		return $this->checkOwnerPermissions;
 	}
 
 	public function getOwnerType(): EntityType

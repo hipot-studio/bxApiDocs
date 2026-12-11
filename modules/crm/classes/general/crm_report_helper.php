@@ -133,6 +133,11 @@ abstract class CCrmReportHelperBase extends CReportHelper
 
 	protected static $urlBuilder;
 
+	private static array $exportMoneyContexts = [];
+	private static string $exportContextHelper = '';
+	private static ?Crm\Export\OutputCellMetadata $exportCellMetadata = null;
+
+
 	protected static function prepareUFInfo()
 	{
 		if (!is_array(self::$arUFId) || count(self::$arUFId) <= 0 || is_array(self::$ufInfo))
@@ -806,8 +811,75 @@ abstract class CCrmReportHelperBase extends CReportHelper
 		}
 		parent::fillFilterReferenceColumn($filterElement, $field);
 	}
+
+	/** Applies CRM cell semantics after the report template has joined multiple values. */
+	public static function formatExportCell($value, $column, $context = [])
+	{
+		$isHeader = ($context['isHeader'] ?? false) === true;
+		$kind = Crm\Export\CellKind::Text;
+		$money = null;
+		$customValue = $context['customValueInfo'] ?? [];
+		$aggregate = $column['aggr'] ?? '';
+		$isMultiple = !empty($context['wasArray']) || !empty($customValue['multiple'])
+			|| $aggregate === 'GROUP_CONCAT';
+
+		if (!$isHeader && !$isMultiple)
+		{
+			$field = $column['field'] ?? null;
+			$type = $field ? static::getFieldDataType($field) : ($column['dataType'] ?? '');
+			$fieldName = $column['fieldName'] ?? $column['name'] ?? $column['resultName'] ?? '';
+			$customTypes = $context['customColumnTypes'] ?? static::getCustomColumnTypes();
+			$type = $customTypes[$fieldName] ?? $type;
+			if ($aggregate === '' && in_array($fieldName, [
+				'ORIGINATOR_BY.ID', 'DEAL_OWNER.ORIGINATOR_BY.ID',
+			], true))
+			{
+				$type = 'string';
+			}
+			if (in_array($aggregate, ['COUNT', 'COUNT_DISTINCT'], true))
+			{
+				$type = 'integer';
+			}
+			elseif (($column['ufInfo']['MULTIPLE'] ?? 'N') === 'Y' && $aggregate === '')
+			{
+				$type = 'string';
+			}
+			if (in_array($type, ['integer', 'float', 'double'], true))
+			{
+				$kind = Crm\Export\CellKind::Number;
+			}
+			elseif ($type === 'money')
+			{
+				$kind = Crm\Export\CellKind::FormattedMoney;
+				$saved = self::$exportMoneyContexts[$context['rowIndex'] ?? -1][$column['resultName'] ?? ''] ?? null;
+				if (self::$exportContextHelper === static::class && $saved && $saved['value'] === $value)
+				{
+					$money = $saved['context'];
+				}
+				elseif (
+					isset($customValue[0]['value'], $column['currencyId'])
+					&& in_array($customValue[0]['type'] ?? '', ['integer', 'float'], true)
+				)
+				{
+					self::$exportCellMetadata ??= new Crm\Export\OutputCellMetadata();
+					$money = self::$exportCellMetadata->getMoneyContext(
+						$customValue[0]['value'],
+						(string)$column['currencyId'],
+						false,
+					);
+				}
+			}
+		}
+
+		return Crm\Export\CellPolicy::prepareHtmlCell((string)$value, $kind, $money, $isHeader);
+	}
+
 	public static function formatResults(&$rows, &$columnInfo, $total, &$customChartData = null)
 	{
+		self::$exportMoneyContexts = [];
+		self::$exportContextHelper = static::class;
+		self::$exportCellMetadata = new Crm\Export\OutputCellMetadata();
+
 		self::$CURRENT_RESULT_ROWS = $rows;
 		foreach ($rows as $rowNum => &$row)
 		{
@@ -844,8 +916,21 @@ abstract class CCrmReportHelperBase extends CReportHelper
 				}
 				else
 				{
+					$moneyContext = null;
+					if (
+						($cInfo['ufInfo']['USER_TYPE_ID'] ?? '') === 'money'
+						&& ($cInfo['ufInfo']['MULTIPLE'] ?? 'N') !== 'Y'
+						&& empty($cInfo['aggr']) && empty($cInfo['prcnt'])
+					)
+					{
+						$moneyContext = self::$exportCellMetadata->getStoredMoneyContext($v);
+					}
 					$customChartValue = is_null($customChartData) ? null : array();
 					static::formatResultValue($k, $v, $row, $cInfo, $total, $customChartValue);
+					if ($moneyContext)
+					{
+						self::$exportMoneyContexts[$rowNum][$k] = ['context' => $moneyContext, 'value' => $v];
+					}
 					if (is_array($customChartValue)
 						&& isset($customChartValue['exist']) && $customChartValue['exist'] = true)
 					{

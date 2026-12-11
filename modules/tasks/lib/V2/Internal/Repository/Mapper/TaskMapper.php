@@ -271,6 +271,7 @@ class TaskMapper
 			crmItemIds: $crmItemIds,
 			numberOfElapsedTimes: $aggregates['numberOfElapsedTimes'] ?? null,
 			requireResult: $taskParameters['requireResult'] ?? null,
+			checklistAutonumbering: $taskParameters['checklistAutonumbering'] ?? null,
 			matchesSubTasksTime: $taskParameters['matchesSubTasksTime'] ?? null,
 			autocompleteSubTasks: $taskParameters['autocompleteSubTasks'] ?? null,
 			allowsChangeDatePlan: $taskParameters['allowsChangeDatePlan'] ?? null,

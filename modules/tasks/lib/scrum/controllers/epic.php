@@ -481,7 +481,7 @@ class Epic extends BaseController
 			}
 			if (in_array('STORY_POINTS', $gridVisibleColumns))
 			{
-				$columns['STORY_POINTS'] = $itemsStoryPoints[$taskId] ?? '';
+				$columns['STORY_POINTS'] = $this->getStoryPointsColumn((string)($itemsStoryPoints[$taskId] ?? ''));
 			}
 			if (in_array('RESPONSIBLE', $gridVisibleColumns))
 			{
@@ -1060,15 +1060,32 @@ class Epic extends BaseController
 		';
 	}
 
+	/**
+	 * Story points are free text up to 255 characters, and the grid prints a column as markup.
+	 */
+	private function getStoryPointsColumn(string $storyPoints): string
+	{
+		return HtmlFilter::encode($storyPoints);
+	}
+
 	private function getTaskNameColumn(int $taskId, string $name): string
 	{
+		$escapedName = HtmlFilter::encode($name);
+		$accessibleName = HtmlFilter::encode(Loc::getMessage(
+			'TASKS_SCRUM_EPIC_J4_OPEN_TASK',
+			['#NAME#' => $name]
+		));
+
 		return '
-			<div
-				class="tasks-scrum-epic-grid-tasks-completed"
-				onclick="BX.Tasks.Scrum.Epic.showTask(\'' . $taskId . '\')"
+			<button
+				type="button"
+				class="tasks-scrum-epic-task-name"
+				data-task-id="' . $taskId . '"
+				data-action="open-task"
+				aria-label="' . $accessibleName . '"
 			>
-				' . HtmlFilter::encode($name) . '
-			</div>
+				' . $escapedName . '
+			</button>
 		';
 	}
 

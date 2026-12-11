@@ -10,6 +10,7 @@ use Bitrix\BIConnector\DataSource\Field\DateTimeField;
 use Bitrix\BIConnector\DataSource\Field\IntegerField;
 use Bitrix\BIConnector\DataSource\Field\StringField;
 use Bitrix\Tasks\Internals\Task\Result\ResultTable;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class TaskResult extends Dataset
 {
@@ -79,9 +80,12 @@ class TaskResult extends Dataset
 				])
 			,
 			(new IntegerField('CREATED_BY_ID'))
+				->setKind(FieldKind::EMPLOYEE)
 				->setName($this->getAliasFieldName('CREATED_BY'))
 			,
 			(new StringField('CREATED_BY_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CREATED_BY')} > 0 THEN
 						concat_ws(
@@ -94,6 +98,8 @@ class TaskResult extends Dataset
 				->setJoin($authorJoin)
 			,
 			(new StringField('CREATED_BY'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CREATED_BY')} > 0 THEN
 						concat_ws(

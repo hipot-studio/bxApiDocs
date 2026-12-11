@@ -29,6 +29,7 @@ abstract class RestToolSetProvider extends BaseToolSet implements ToolProviderDe
 	private const CACHE_TOOL_DESCRIPTIONS = 'toolDescriptions';
 	private const CACHE_METHOD_DESCRIPTIONS = 'methodDescriptions';
 	private const CACHE_BUILT_AT = 'builtAt';
+	private const CACHE_REBUILD_AFTER = 'rebuildAfter';
 	private const CACHE_VERSION = 'version';
 	private const TOOL_MAPS_CACHE_VERSION = 7;
 
@@ -203,6 +204,9 @@ abstract class RestToolSetProvider extends BaseToolSet implements ToolProviderDe
 				self::CACHE_TOOL_DESCRIPTIONS => $toolDescriptions,
 				self::CACHE_METHOD_DESCRIPTIONS => $methodDescriptionsByToolName,
 				self::CACHE_BUILT_AT => time(),
+				self::CACHE_REBUILD_AFTER => $this->getSchemaManager()->getDerivedCacheRebuildAfter(
+					$this->getOwnerModuleId(),
+				),
 				self::CACHE_VERSION => self::TOOL_MAPS_CACHE_VERSION,
 			],
 			CacheManager::ONE_HOUR_TTL,
@@ -221,6 +225,8 @@ abstract class RestToolSetProvider extends BaseToolSet implements ToolProviderDe
 	/**
 	 * The maps carry the enabled state of the routes they were built from, so they must not outlive the schema:
 	 * the build time is stored and checked here, because CacheManager reads every entry with its own long TTL.
+	 * Maps built from incomplete data or without the owner module also carry the time they are built again after;
+	 * maps cached without it are read as complete.
 	 */
 	private function fillToolMapsFromCacheData(mixed $cached): bool
 	{
@@ -236,6 +242,12 @@ abstract class RestToolSetProvider extends BaseToolSet implements ToolProviderDe
 
 		$builtAt = $cached[self::CACHE_BUILT_AT] ?? null;
 		if (!is_int($builtAt) || $builtAt < time() - CacheManager::ONE_HOUR_TTL)
+		{
+			return false;
+		}
+
+		$rebuildAfter = $cached[self::CACHE_REBUILD_AFTER] ?? null;
+		if ($rebuildAfter !== null && (!is_int($rebuildAfter) || $rebuildAfter <= time()))
 		{
 			return false;
 		}
@@ -256,8 +268,9 @@ abstract class RestToolSetProvider extends BaseToolSet implements ToolProviderDe
 	 */
 	private function getExportedMethodDescriptions(): array
 	{
-		$methodDescriptions = $this->getAllMethodDescriptions();
-		$this->getSchemaManager()->ensureGeneratedDtoClassesLoadedFromMethodDescriptions($methodDescriptions);
+		$methodDescriptions = $this->getSchemaManager()->ensureGeneratedDtoClassesLoadedByModule(
+			$this->getAllMethodDescriptions(),
+		);
 		$exportedMethods = [];
 		$entityPrefixes = [];
 		$entityMetadata = [];

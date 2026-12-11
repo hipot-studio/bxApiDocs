@@ -2,7 +2,9 @@
 
 namespace Bitrix\BIConnector\Integration\Crm;
 
+use Bitrix\BIConnector\DataSource\FieldEntity;
 use Bitrix\BIConnector\DataSource\FieldKind;
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Localization\Loc;
 
 class Lead
@@ -37,6 +39,33 @@ class Lead
 		$connection = $manager->getDatabaseConnection();
 		/** @var \Bitrix\Main\DB\SqlHelper&\Bitrix\BIConnector\DB\BiSqlHelperInterface $helper */
 		$helper = $connection->getSqlHelper();
+		$hasCategoryId = false;
+		foreach ($connection->getTableFields('b_crm_lead') as $field)
+		{
+			if (strtoupper($field->getName()) === 'CATEGORY_ID')
+			{
+				$hasCategoryId = true;
+				break;
+			}
+		}
+		$leadCategoriesEnabled = class_exists(\Bitrix\Main\Config\Feature::class)
+			&& class_exists(\Bitrix\Crm\Feature\LeadCategories::class)
+			&& \Bitrix\Main\Config\Feature::isEnabled(\Bitrix\Crm\Feature\LeadCategories::class);
+		$hasLeadCategoryFields = $hasCategoryId && $leadCategoriesEnabled;
+
+		$statusJoin = 'INNER JOIN b_crm_status S ON S.ENTITY_ID = \'STATUS\' and S.STATUS_ID = L.STATUS_ID';
+		$statusLeftJoin = 'LEFT JOIN b_crm_status S ON S.ENTITY_ID = \'STATUS\' and S.STATUS_ID = L.STATUS_ID';
+		if ($hasLeadCategoryFields)
+		{
+			$statusEntityId = 'CASE WHEN L.CATEGORY_ID = 0 THEN \'STATUS\' ELSE '
+				. $helper->getConcatFunction(
+					"'LEAD_STAGE_'",
+					$helper->castNumericToChar('L.CATEGORY_ID'),
+				) . ' END';
+			$statusJoin = 'LEFT JOIN b_crm_status S ON S.ENTITY_ID = ' . $statusEntityId
+				. ' and S.STATUS_ID = L.STATUS_ID';
+			$statusLeftJoin = $statusJoin;
+		}
 
 		$statusSemanticsForSql = [];
 		$statusSemantics = \Bitrix\Crm\PhaseSemantics::getAllDescriptions();
@@ -64,6 +93,7 @@ class Lead
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'L.ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::LEAD,
 				],
 				//DATE_MODIFY DATETIME NULL,
 				'DATE_MODIFY' => [
@@ -83,11 +113,14 @@ class Lead
 					'FIELD_NAME' => 'L.CREATED_BY_ID',
 					'FIELD_TYPE' => 'int',
 					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldEntity::KEY => FieldEntity::USER,
 				],
 				'CREATED_BY' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'L.CREATED_BY_ID', "']'") . ', nullif(UC.NAME, \'\'), nullif(UC.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UC',
 					'JOIN' => 'INNER JOIN b_user UC ON UC.ID = L.CREATED_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UC ON UC.ID = L.CREATED_BY_ID',
@@ -98,11 +131,14 @@ class Lead
 					'FIELD_NAME' => 'L.MODIFY_BY_ID',
 					'FIELD_TYPE' => 'int',
 					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldEntity::KEY => FieldEntity::USER,
 				],
 				'MODIFIED_BY_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN L.MODIFY_BY_ID is null THEN null ELSE concat_ws(\' \', nullif(UM.NAME, \'\'), nullif(UM.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UM',
 					'JOIN' => 'INNER JOIN b_user UM ON UM.ID = L.MODIFY_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UM ON UM.ID = L.MODIFY_BY_ID',
@@ -111,6 +147,8 @@ class Lead
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN L.MODIFY_BY_ID is null THEN null ELSE concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'L.MODIFY_BY_ID', "']'") . ', nullif(UM.NAME, \'\'), nullif(UM.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UM',
 					'JOIN' => 'INNER JOIN b_user UM ON UM.ID = L.MODIFY_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UM ON UM.ID = L.MODIFY_BY_ID',
@@ -121,11 +159,14 @@ class Lead
 					'FIELD_NAME' => 'L.ASSIGNED_BY_ID',
 					'FIELD_TYPE' => 'int',
 					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldEntity::KEY => FieldEntity::USER,
 				],
 				'ASSIGNED_BY_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN L.ASSIGNED_BY_ID is null THEN null ELSE concat_ws(\' \', nullif(UA.NAME, \'\'), nullif(UA.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UA',
 					'JOIN' => 'INNER JOIN b_user UA ON UA.ID = L.ASSIGNED_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UA ON UA.ID = L.ASSIGNED_BY_ID',
@@ -134,6 +175,8 @@ class Lead
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN L.ASSIGNED_BY_ID is null THEN null ELSE concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'L.ASSIGNED_BY_ID', "']'") . ', nullif(UA.NAME, \'\'), nullif(UA.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UA',
 					'JOIN' => 'INNER JOIN b_user UA ON UA.ID = L.ASSIGNED_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UA ON UA.ID = L.ASSIGNED_BY_ID',
@@ -159,6 +202,7 @@ class Lead
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'L.COMPANY_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::COMPANY,
 				],
 				'COMPANY_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
@@ -181,6 +225,7 @@ class Lead
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'L.CONTACT_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::CONTACT,
 				],
 				'CONTACT_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
@@ -210,16 +255,16 @@ class Lead
 					'FIELD_NAME' => 'S.NAME',
 					'FIELD_TYPE' => 'string',
 					'TABLE_ALIAS' => 'S',
-					'JOIN' => 'INNER JOIN b_crm_status S ON S.ENTITY_ID = \'STATUS\' and S.STATUS_ID = L.STATUS_ID',
-					'LEFT_JOIN' => 'LEFT JOIN b_crm_status S ON S.ENTITY_ID = \'STATUS\' and S.STATUS_ID = L.STATUS_ID',
+					'JOIN' => $statusJoin,
+					'LEFT_JOIN' => $statusLeftJoin,
 				],
 				'STATUS' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN L.STATUS_ID is null THEN null ELSE concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'L.STATUS_ID', "']'") . ', nullif(S.NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
 					'TABLE_ALIAS' => 'S',
-					'JOIN' => 'INNER JOIN b_crm_status S ON S.ENTITY_ID = \'STATUS\' and S.STATUS_ID = L.STATUS_ID',
-					'LEFT_JOIN' => 'LEFT JOIN b_crm_status S ON S.ENTITY_ID = \'STATUS\' and S.STATUS_ID = L.STATUS_ID',
+					'JOIN' => $statusJoin,
+					'LEFT_JOIN' => $statusLeftJoin,
 				],
 				//STATUS_DESCRIPTION TEXT DEFAULT NULL,
 				'STATUS_DESCRIPTION' => [
@@ -509,6 +554,7 @@ class Lead
 					'FIELD_NAME' => 'L.MOVED_BY_ID',
 					'FIELD_TYPE' => 'int',
 					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldEntity::KEY => FieldEntity::USER,
 				],
 				//MOVED_TIME DATETIME NULL,
 				'MOVED_TIME' => [
@@ -625,6 +671,53 @@ class Lead
 			],
 		];
 
+		if ($hasCategoryId && !$leadCategoriesEnabled)
+		{
+			$result['crm_lead']['FILTER'] = ['=CATEGORY_ID' => 0];
+			$result['crm_lead']['FILTER_FIELDS'] = [
+				'CATEGORY_ID' => [
+					'FIELD_NAME' => 'L.CATEGORY_ID',
+					'FIELD_TYPE' => 'int',
+				],
+			];
+		}
+
+		if ($hasLeadCategoryFields)
+		{
+			$defaultCategoryName = $helper->forSql(static::getDefaultLeadCategoryName($languageId));
+			$categoryName = 'CASE WHEN L.CATEGORY_ID = 0 THEN \'' . $defaultCategoryName . '\' '
+				. 'ELSE nullif(LC.NAME, \'\') END';
+			$categoryJoin = 'LEFT JOIN b_crm_item_category LC ON LC.ID = L.CATEGORY_ID AND LC.ENTITY_TYPE_ID = '
+				. \CCrmOwnerType::Lead;
+			$result['crm_lead']['FIELDS'] = array_merge(
+				$result['crm_lead']['FIELDS'],
+				[
+					'CATEGORY_ID' => [
+						'IS_METRIC' => 'N',
+						'FIELD_NAME' => 'L.CATEGORY_ID',
+						'FIELD_TYPE' => 'int',
+					],
+					'CATEGORY_NAME' => [
+						'IS_METRIC' => 'N',
+						'FIELD_NAME' => 'CASE WHEN L.CATEGORY_ID is null THEN null ELSE ' . $categoryName . ' END',
+						'FIELD_TYPE' => 'string',
+						'TABLE_ALIAS' => 'LC',
+						'JOIN' => $categoryJoin,
+						'LEFT_JOIN' => $categoryJoin,
+					],
+					'CATEGORY' => [
+						'IS_METRIC' => 'N',
+						'FIELD_NAME' => 'CASE WHEN L.CATEGORY_ID is null THEN null ELSE concat_ws(\' \', '
+							. $helper->getConcatFunction("'['", 'L.CATEGORY_ID', "']'") . ', ' . $categoryName . ') END',
+						'FIELD_TYPE' => 'string',
+						'TABLE_ALIAS' => 'LC',
+						'JOIN' => $categoryJoin,
+						'LEFT_JOIN' => $categoryJoin,
+					],
+				],
+			);
+		}
+
 		if (\Bitrix\BIConnector\DictionaryManager::isAvailable(\Bitrix\BIConnector\Dictionary::USER_DEPARTMENT))
 		{
 			$result['crm_lead']['DICTIONARY'] = [
@@ -650,5 +743,25 @@ class Lead
 			$fieldInfo['FIELD_DESCRIPTION_FULL'] = !empty($messages['CRM_BIC_LEAD_FIELD_' . $fieldCode . '_FULL']) ? $messages['CRM_BIC_LEAD_FIELD_' . $fieldCode . '_FULL'] : '';
 		}
 		unset($fieldInfo);
+	}
+
+	private static function getDefaultLeadCategoryName(string $languageId): string
+	{
+		$name = Option::get('crm', 'default_lead_category_name', '', '');
+		if ($name !== '')
+		{
+			return $name;
+		}
+
+		$languageFile = $_SERVER['DOCUMENT_ROOT'] . '/bitrix/modules/crm/lib/Service/Localization.php';
+		$messages = Loc::loadLanguageFile($languageFile, $languageId);
+		$name = $messages['CRM_TYPE_CATEGORY_DEFAULT_NAME'] ?? '';
+		if ($name === '')
+		{
+			$messages = Loc::loadLanguageFile($languageFile, 'en');
+			$name = $messages['CRM_TYPE_CATEGORY_DEFAULT_NAME'] ?? '';
+		}
+
+		return $name;
 	}
 }

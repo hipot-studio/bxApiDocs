@@ -7,6 +7,7 @@ namespace Bitrix\Tasks\V2\Internal\Service\Task\Action\Update;
 
 use Bitrix\Tasks\Internals\Task\Status;
 use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Repository\UserRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Update\Trait\ConfigTrait;
 
 class StartTimer
@@ -36,9 +37,18 @@ class StartTimer
 		}
 
 		$taskId = (int)$fullTaskData['ID'];
-		$responsibleId = (int)$fullTaskData['RESPONSIBLE_ID'];
+		$responsibleId = (int)($fullTaskData['RESPONSIBLE_ID'] ?? 0);
+		if ($responsibleId <= 0)
+		{
+			return;
+		}
 
 		$container = Container::getInstance();
+
+		if (!$container->get(UserRepositoryInterface::class)->isExists($responsibleId))
+		{
+			return;
+		}
 
 		$trackingUserIds = array_map('intval', [
 			$fullTaskData['CREATED_BY'] ?? 0,

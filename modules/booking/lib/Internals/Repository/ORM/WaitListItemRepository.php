@@ -13,9 +13,11 @@ use Bitrix\Booking\Internals\Model\WaitListItemTable;
 use Bitrix\Booking\Internals\Repository\ORM\Mapper\WaitListItemMapper;
 use Bitrix\Booking\Internals\Repository\ORM\Trait\NoteTrait;
 use Bitrix\Booking\Internals\Repository\WaitListItemRepositoryInterface;
+use Bitrix\Booking\Provider\Params\FilterInterface;
 use Bitrix\Booking\Provider\Params\WaitListItem\WaitListItemFilter;
 use Bitrix\Booking\Provider\Params\WaitListItem\WaitListItemSelect;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\ORM\Query\QueryHelper;
 
 class WaitListItemRepository implements WaitListItemRepositoryInterface
@@ -27,6 +29,19 @@ class WaitListItemRepository implements WaitListItemRepositoryInterface
 	public function __construct(WaitListItemMapper $mapper)
 	{
 		$this->mapper = $mapper;
+	}
+
+	public function getQuery(FilterInterface|null $filter = null): Query
+	{
+		$query = WaitListItemTable::query();
+
+		if ($filter !== null)
+		{
+			$filter->prepareQuery($query);
+			$query->where($filter->prepareFilter());
+		}
+
+		return $query;
 	}
 
 	public function getList(

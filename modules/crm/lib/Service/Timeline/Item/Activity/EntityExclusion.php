@@ -92,11 +92,18 @@ final class EntityExclusion extends Activity
 			->setColor(Text::COLOR_BASE_0)
 		;
 
-		return [
+		$result = [
 			'groupOfBlocks' => $this->buildGroupBlocks(),
 			'explanation' => $explanationBlock,
 			'baseActivity' => $this->buildBaseActivityBlock(),
 		];
+		$webBlock = $this->buildBaseActivityWebBlock();
+		if ($webBlock !== null)
+		{
+			$result['baseActivityWeb'] = $webBlock;
+		}
+
+		return $result;
 	}
 
 	public function getButtons(): array

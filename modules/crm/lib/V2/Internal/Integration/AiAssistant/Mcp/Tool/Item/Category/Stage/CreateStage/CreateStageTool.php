@@ -83,6 +83,13 @@ final class CreateStageTool extends AbstractTool
 							->setPattern(HexColorField::PATTERN)
 						,
 						(new StringProperty(
+							id: 'description',
+							description: 'Optional stage description. Omit for an empty description; an empty string is allowed.',
+						))
+							->setIsRequired(false)
+							->setIsNullable(false)
+						,
+						(new StringProperty(
 							id: 'semantics',
 							description: <<<HEREDOC
 								Required semantic group of the CRM kanban stage: P = in-progress stage, F = failed final stage.

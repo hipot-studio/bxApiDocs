@@ -27,11 +27,9 @@ use Bitrix\Main\Result;
  * name the type does not have. A row left without a single writable field fails the command too:
  * silently dropping it out of the set would mean deleting it.
  *
- * Row identifiers do not survive a change, and that is an observable part of this contract: rows are
- * matched against the ones already stored by equality of their fields, so a row that changed in any
- * of them is removed and created anew with a new id, only an exactly repeated row keeps its id, and
- * two identical rows sent against one stored row collapse into one. A row holding a reservation is
- * never recognised as repeated and is replaced together with its reservation.
+ * Every incoming row is kept separately. Stored rows are reused one-to-one by the common Item setter
+ * using ProductRow::isEqualTo(), including its reservation fields. A row that differs is removed and
+ * created anew with a new id; a reserved row that does not match is replaced with its reservation.
  *
  * ### Rights and result
  *

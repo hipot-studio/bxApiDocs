@@ -136,7 +136,7 @@ final class DeleteDashboardOperation
 				return self::deleted($dashboardId, $title, true);
 			}
 
-			return Refusal::unavailableBi($response->getErrors(), $context);
+			return Refusal::unavailableBi($response->getErrors(), $context, $response->getSourceError());
 		}
 
 		$this->deleteLocalRow($dashboard, ['stage' => 'delete_dashboard.local_delete'] + $context);

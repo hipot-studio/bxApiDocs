@@ -4,6 +4,7 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Error;
+use Bitrix\Main\Web\Uri;
 
 use Bitrix\Crm\UI\Webpack;
 use Bitrix\Crm\Tracking;
@@ -83,7 +84,14 @@ class CrmTrackingChannelSiteComponent extends \CBitrixComponent
 			$emails[] = $item;
 		}
 
-		$address = (new \Bitrix\Main\Web\Uri($this->request->get('ADDRESS')));
+		$address = $this->parseHttpAddress($this->request->get('ADDRESS'));
+		if (!$address)
+		{
+			$this->errors->setError(new Error(Loc::getMessage('CRM_TRACKING_SITE_ERROR_ADDRESS_SCHEME')));
+
+			return;
+		}
+
 		$name = $address->getHost();
 		$address = $address->getLocator();
 
@@ -117,6 +125,19 @@ class CrmTrackingChannelSiteComponent extends \CBitrixComponent
 		}
 	}
 
+	protected function parseHttpAddress(mixed $address): ?Uri
+	{
+		if (!is_string($address))
+		{
+			return null;
+		}
+
+		$uri = new Uri($address);
+		$isHttp = in_array($uri->getScheme(), ['http', 'https'], true) && $uri->getHost() !== '';
+
+		return $isHttp ? $uri : null;
+	}
+
 	protected function finalizePost()
 	{
 		Webpack\CallTracker::rebuildEnabled();
@@ -147,6 +168,11 @@ class CrmTrackingChannelSiteComponent extends \CBitrixComponent
 		if ($this->request->isPost() && check_bitrix_sessid())
 		{
 			$this->preparePost();
+		}
+
+		if (isset($this->arResult['ROW']['ADDRESS']) && !$this->parseHttpAddress($this->arResult['ROW']['ADDRESS']))
+		{
+			$this->arResult['ROW']['ADDRESS'] = '';
 		}
 
 		$this->arResult['PHONES'] = array_map(

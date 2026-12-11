@@ -6,7 +6,9 @@ use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderAccessDenied
 use Bitrix\BIConnector\Infrastructure\Rest\Support\BuilderRestExceptionFactory;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
 use Bitrix\BIConnector\Internal\Operation\Builder\Channel;
+use Bitrix\BIConnector\Internal\Operation\Builder\Dataset\WriteDatasetOperations;
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
+use Bitrix\BIConnector\Internal\Operation\Builder\Refusal;
 use Bitrix\Main\Result;
 
 /**
@@ -50,8 +52,7 @@ trait BuilderOperationSupport
 
 	/**
 	 * Data of a successful operation. A refusal is rebuilt from the code and the text of its first error
-	 * only, plus the allowed access reason or retryAfter of an Unavailable refusal. Other operation data
-	 * never reaches the client.
+	 * only, plus the allowed access reason, retryAfter, or unavailable table details.
 	 *
 	 * @param int|null $entityId The record the request addresses; a NotFound lookup may name a related record.
 	 */
@@ -72,12 +73,19 @@ trait BuilderOperationSupport
 		{
 			$entityId = $missingId;
 		}
-		$retryAfter = $result->getData()['retryAfter'] ?? null;
-		if ($retryAfter !== null && $result->getErrors()[0]->getCode() === FailureCode::Unavailable->value)
+		$data = $result->getData();
+		$reason = $data['reason'] ?? null;
+		if ($result->getErrors()[0]->getCode() === FailureCode::Unavailable->value)
 		{
-			$refusal->setData(['retryAfter' => $retryAfter]);
+			if ($reason === WriteDatasetOperations::TABLE_UNAVAILABLE_REASON)
+			{
+				$refusal->setData(array_intersect_key($data, ['reason' => true, 'tableName' => true, 'retryAfter' => true]));
+			}
+			elseif (isset($data['retryAfter']))
+			{
+				$refusal->setData(['retryAfter' => $data['retryAfter']]);
+			}
 		}
-		$reason = $result->getData()['reason'] ?? null;
 		if (
 			$result->getErrors()[0]->getCode() === FailureCode::AccessDenied->value
 			&& BuilderAccessDeniedException::isPublicReason($reason)
@@ -92,6 +100,6 @@ trait BuilderOperationSupport
 			$refusal->setData(['argumentPath' => $path]);
 		}
 
-		return $this->requireResultData($refusal, $entityId);
+		return $this->requireResultData(Refusal::withSourceError($refusal, $data['sourceError'] ?? null), $entityId);
 	}
 }

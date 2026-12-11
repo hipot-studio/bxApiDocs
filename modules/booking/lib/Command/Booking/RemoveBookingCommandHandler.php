@@ -40,6 +40,7 @@ class RemoveBookingCommandHandler
 		$existBooking = $this->bookingProvider->getById(
 			userId: $command->removedBy,
 			id: $command->id,
+			checkPermissions: false,
 		);
 		if (!$existBooking)
 		{

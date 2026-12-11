@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Service\Activity\Pipeline\Step\Update;
 
-use Bitrix\Crm\Integration\Bitrix24Manager;
 use Bitrix\Crm\V2\Internal\Entity\Activity\ProviderPayload;
 use Bitrix\Crm\V2\Internal\Entity\Activity\StorageFieldTransit;
+use Bitrix\Crm\V2\Internal\Integration\Bitrix24\CalendarLocationFeature;
 use Bitrix\Crm\V2\Internal\Integration\Calendar\ActivityCalendarSync;
 use Bitrix\Crm\V2\Internal\Service\Activity\Pipeline\PipelineContext;
 use Bitrix\Crm\V2\Internal\Service\Activity\Pipeline\PipelineStepInterface;
@@ -65,12 +65,6 @@ final class SyncCalendarEvent implements PipelineStepInterface
 	 * is bound to an activity, so there is nothing to bring in step.
 	 */
 	public const ERROR_NO_ID = 'CRM_ACTIVITY_HAS_NO_ID';
-
-	/**
-	 * The feature of the portal the location of an activity is allowed by. Switched off, legacy keeps the location
-	 * the activity already had instead of the one the caller named (:1046-1053).
-	 */
-	private const FEATURE_LOCATION = 'calendar_location';
 
 	private const COLUMN_CALENDAR_EVENT_ID = 'CALENDAR_EVENT_ID';
 
@@ -287,8 +281,12 @@ final class SyncCalendarEvent implements PipelineStepInterface
 		;
 	}
 
+	/**
+	 * The feature of the portal the location of an activity is allowed by. Switched off, legacy keeps the location
+	 * the activity already had instead of the one the caller named (:1046-1053).
+	 */
 	private static function isLocationAllowed(): bool
 	{
-		return Bitrix24Manager::isFeatureEnabled(self::FEATURE_LOCATION);
+		return CalendarLocationFeature::getInstance()->isEnabled();
 	}
 }

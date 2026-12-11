@@ -22,6 +22,7 @@ use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock;
 use Bitrix\Crm\Service\Timeline\Layout\Body\Logo;
 use Bitrix\Crm\Service\Timeline\Layout\Common;
 use Bitrix\Crm\Service\Timeline\Layout\Footer\Button;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Query\Query;
@@ -480,15 +481,25 @@ final class RepeatSale extends AIActivity
 
 		// Every deal of the selection becomes a row linking to it - product names included, because
 		// the selection already holds nothing the viewer may not read.
+		// The date of a row is the date of creation of its deal: closed to the viewer in the pipeline of that
+		// deal, it is not shown, and the row stays.
+		$guard = new LegacyHistoryGuard();
+		$viewerId = $this->getReaderId();
 		$rows = [];
 		foreach ($items as $item)
 		{
 			$url = $router->getItemDetailUrl(\CCrmOwnerType::Deal, $item->getId());
+			$isDateClosed = $guard->isFieldClosed(
+				\CCrmOwnerType::Deal,
+				$this->getReaderPipeline($item->getCategoryId()),
+				Item::FIELD_NAME_CREATED_TIME,
+				$viewerId,
+			);
 			$rows[$item->getId()] = self::historyRowName(
 				$productNames[$item->getId()] ?? [],
 				(string)$item->get(Item::FIELD_NAME_TITLE),
 			) + [
-				'date' => $this->formatPurchaseDate($item->get(Item::FIELD_NAME_CREATED_TIME)),
+				'date' => $isDateClosed ? '' : $this->formatPurchaseDate($item->get(Item::FIELD_NAME_CREATED_TIME)),
 				'sum' => $this->historySum($item),
 				'url' => $url ? (string)$url : '',
 			];
@@ -618,6 +629,7 @@ final class RepeatSale extends AIActivity
 			Item::FIELD_NAME_OPPORTUNITY,
 			Item::FIELD_NAME_CURRENCY_ID,
 			Item::FIELD_NAME_CREATED_TIME,
+			Item::FIELD_NAME_CATEGORY_ID,
 		];
 	}
 

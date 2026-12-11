@@ -227,6 +227,26 @@ class HistoryItem
 					return new Item\LogMessage\RepeatSaleCreated($context, $model);
 				case LogMessageType::COPIED:
 					return new Item\LogMessage\Copied($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_CREATED:
+					return new Item\LogMessage\StaffTrack\VisitCreated($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_ISSUED:
+					return new Item\LogMessage\StaffTrack\VisitIssued($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_EXCLUDED:
+					return new Item\LogMessage\StaffTrack\VisitExcluded($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_DATE_CHANGED:
+					return new Item\LogMessage\StaffTrack\VisitDateChanged($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_WINDOW_CHANGED:
+					return new Item\LogMessage\StaffTrack\VisitWindowChanged($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_MARKED:
+					return new Item\LogMessage\StaffTrack\VisitMarked($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_COMPLETED:
+					return new Item\LogMessage\StaffTrack\VisitCompleted($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_CANCELLED:
+					return new Item\LogMessage\StaffTrack\VisitCancelled($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_RESTORED:
+					return new Item\LogMessage\StaffTrack\VisitRestored($context, $model);
+				case LogMessageType::STAFFTRACK_VISIT_CHANGED:
+					return new Item\LogMessage\StaffTrack\VisitChanged($context, $model);
 			}
 		}
 

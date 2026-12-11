@@ -16,6 +16,14 @@ use Bitrix\Main\Web\Uri;
 
 class Creation extends LogMessage
 {
+	protected function getRecordActivityId(): ?int
+	{
+		return $this->getModel()->getAssociatedEntityTypeId() === \CCrmOwnerType::Activity
+			? $this->getModel()->getAssociatedEntityId()
+			: null
+		;
+	}
+
 	public function getType(): string
 	{
 		return $this->getModel()->getAssociatedEntityTypeId() === \CCrmOwnerType::Activity

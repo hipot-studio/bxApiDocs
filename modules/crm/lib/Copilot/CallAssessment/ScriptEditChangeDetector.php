@@ -36,12 +36,13 @@ final class ScriptEditChangeDetector
 	}
 
 	/**
-	 * @param int[] $list
+	 * @param array<int|string> $list
 	 * @return int[]
 	 */
 	private static function normalizeIntSet(array $list): array
 	{
-		$ints = array_values(array_unique($list));
+		// The editor posts the ids as form strings, the stored ones are integers.
+		$ints = array_values(array_unique(array_map('intval', $list)));
 		sort($ints);
 
 		return $ints;

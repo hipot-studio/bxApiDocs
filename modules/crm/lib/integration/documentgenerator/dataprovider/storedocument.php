@@ -26,6 +26,9 @@ use Bitrix\Main\Type\DateTime;
  */
 abstract class StoreDocument extends ProductsDataProvider implements Nameable
 {
+	/** The values the provider makes beside the row of the document ({@see self::fetchAdditionalData()}). */
+	private const ADDITIONAL_DATA = ['DOCUMENT_STORE_FROM_TITLE', 'DOCUMENT_STORE_TO_TITLE', 'CURRENCY_ID'];
+
 	abstract protected function getDocumentType(): string;
 
 	/**
@@ -35,7 +38,7 @@ abstract class StoreDocument extends ProductsDataProvider implements Nameable
 	{
 		if (!is_null($this->fields))
 		{
-			return $this->fields;
+			return $this->fieldsOfReader($this->fields);
 		}
 
 		$fields = [
@@ -71,7 +74,7 @@ abstract class StoreDocument extends ProductsDataProvider implements Nameable
 			$this->fields['PRODUCTS']['OPTIONS']['ITEM_PROVIDER'] = Element::class;
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	/**
@@ -174,8 +177,35 @@ abstract class StoreDocument extends ProductsDataProvider implements Nameable
 		if ($this->data === null)
 		{
 			parent::fetchData();
-			$this->fetchAdditionalData();
+			if (!$this->takeFromTheViewedProvider(self::ADDITIONAL_DATA))
+			{
+				$this->fetchAdditionalData();
+			}
 		}
+	}
+
+	/**
+	 * In a view: the values its provider made beside the row are taken from it, not read anew.
+	 *
+	 * @param string[] $names
+	 * @return bool whether the provider is a view
+	 */
+	protected function takeFromTheViewedProvider(array $names): bool
+	{
+		foreach ($names as $name)
+		{
+			$viewed = $this->valueOfTheViewedProvider($name);
+			if ($viewed === null)
+			{
+				return false;
+			}
+			if ($viewed[0])
+			{
+				$this->data[$name] = $viewed[1];
+			}
+		}
+
+		return true;
 	}
 
 	/**

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Mobile\Internal\Service\Marketing;
 
-use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\Date;
@@ -15,6 +14,8 @@ use Bitrix\Mobile\Internal\Entity\Marketing\FactDefinition;
 use Bitrix\Mobile\Internal\Entity\Marketing\FactType;
 use Bitrix\Mobile\Internal\Entity\Marketing\Operator;
 use Bitrix\Mobile\Internal\Entity\Marketing\RuleDefinition;
+use Bitrix\Mobile\Internal\Service\Marketing\Banner\BannerPlacement;
+use Bitrix\Mobile\Internal\Service\Marketing\Rule\ManifestBannerRuleSet;
 use Psr\Container\ContainerInterface;
 
 /**
@@ -23,9 +24,16 @@ use Psr\Container\ContainerInterface;
  * names is registered and serves its channel, with an operator that fits the type of the fact and
  * parameters of that type.
  * A wrong definition is turned away alone, reported in the Result, and changes nothing registered; the
- * sources and sets of the configuration have their refusals written down in the journal as well. A
- * source or a set that throws while it declares itself, or that the container throws on while building
- * it, is turned away whole and written down in the journal, and the others are plugged in as usual.
+ * sources and sets built by fromSection have their refusals written down in the journal as well.
+ * A source or a set that throws while it declares itself,
+ * or that the container throws on while building it, is turned away whole and written down in the
+ * journal, and the others are plugged in as usual.
+ *
+ * A set that names its channel (ChannelRuleSet) is put aside when plugged in and asked for its rules only
+ * when its channel or an unregistered code is first asked about, once. Its rules are judged then, and its
+ * refusals are written down in the journal in the same words as those of fromSection; a rule of
+ * another channel in it is turned away. So a question about one channel, or about registered codes, never
+ * reads the rules of another set.
  */
 final class Registry
 {
@@ -39,9 +47,6 @@ final class Registry
 	public const ERROR_INVALID_PARAMS = 'MARKETING_INVALID_PARAMS';
 	public const ERROR_FACT_OUTSIDE_CHANNEL = 'MARKETING_FACT_OUTSIDE_CHANNEL';
 
-	private const MODULE_ID = 'mobile';
-	private const CONFIGURATION_SECTION = 'marketing';
-
 	/** @var array<string, FactDefinition> */
 	private array $facts = [];
 
@@ -51,6 +56,9 @@ final class Registry
 	/** @var array<string, RuleDefinition> */
 	private array $rules = [];
 
+	/** @var array<string, ChannelRuleSet[]> channel => sets put aside until the channel is asked about */
+	private array $pending = [];
+
 	private readonly SelectionLog $log;
 
 	public function __construct(?SelectionLog $log = null)
@@ -59,21 +67,33 @@ final class Registry
 	}
 
 	/**
+	 * @param MarketingFacts|MarketingRules ...$excluded the cases the caller builds itself
+	 * @return array{facts: list<class-string<FactSource>>, rules: list<class-string<RuleSet>>}
+	 */
+	public static function sharedSection(MarketingFacts|MarketingRules ...$excluded): array
+	{
+		$pick = static fn(array $cases): array => array_values(array_column(
+			array_filter($cases, static fn(MarketingFacts|MarketingRules $case): bool => !in_array($case, $excluded, true)),
+			'value',
+		));
+
+		return [
+			'facts' => $pick(MarketingFacts::cases()),
+			'rules' => $pick(MarketingRules::cases()),
+		];
+	}
+
+	/**
 	 * The section names sources under "facts" and rule sets under "rules" by class, and the container
 	 * builds them; facts go first, since rules are judged against them. An entry that is not a source
 	 * or a set is skipped, and one the container cannot build is skipped and written down.
-	 *
-	 * @param array|null $section the "marketing" section of the module configuration when null
 	 */
-	public static function fromConfiguration(
+	public static function fromSection(
 		ContainerInterface $services,
-		?array $section = null,
+		array $section,
 		?SelectionLog $log = null,
 	): self
 	{
-		$section ??= Configuration::getInstance(self::MODULE_ID)->get(self::CONFIGURATION_SECTION);
-		$section = is_array($section) ? $section : [];
-
 		$registry = new self($log);
 		foreach ($registry->build($section['facts'] ?? [], FactSource::class, $services) as $source)
 		{
@@ -149,7 +169,26 @@ final class Registry
 		return $result;
 	}
 
+	/**
+	 * A set that names its channel is put aside, and the result says nothing of its rules: they are judged,
+	 * and their refusals written down, when the channel is first asked about.
+	 */
 	public function addRuleSet(RuleSet $ruleSet): Result
+	{
+		if ($ruleSet instanceof ChannelRuleSet)
+		{
+			$this->pending[$ruleSet->getChannel()][] = $ruleSet;
+
+			return new Result();
+		}
+
+		return $this->registerRules($ruleSet, null);
+	}
+
+	/**
+	 * @param string|null $channel the channel every rule of the set must belong to; any when null
+	 */
+	private function registerRules(RuleSet $ruleSet, ?string $channel): Result
 	{
 		$result = new Result();
 		try
@@ -173,7 +212,15 @@ final class Registry
 				continue;
 			}
 
-			$error = $this->checkRule($rule);
+			$error = $channel !== null && $rule->channel !== $channel
+				? new Error(
+					'Rule "' . $rule->code . '" of channel "' . $rule->channel . '" is given by a set of channel "'
+						. $channel . '"',
+					self::ERROR_INVALID_DEFINITION,
+					['rule' => $rule->code],
+				)
+				: $this->checkRule($rule)
+			;
 			if ($error !== null)
 			{
 				$result->addError($error);
@@ -187,8 +234,20 @@ final class Registry
 		return $result;
 	}
 
+	/**
+	 * A code that is not registered loads every set put aside before the answer, so a code of such a set
+	 * is never reported unknown.
+	 */
 	public function getRule(string $code): ?RuleDefinition
 	{
+		if (!isset($this->rules[$code]))
+		{
+			foreach (array_keys($this->pending) as $channel)
+			{
+				$this->loadChannel($channel);
+			}
+		}
+
 		return $this->rules[$code] ?? null;
 	}
 
@@ -198,11 +257,29 @@ final class Registry
 	 */
 	public function getRulesFor(string $channel, ?string $placement): array
 	{
+		$this->loadChannel($channel);
+
 		return array_values(array_filter(
 			$this->rules,
-			static fn(RuleDefinition $rule): bool => $rule->channel === $channel
-				&& ($placement === null || $rule->placements === [] || in_array($placement, $rule->placements, true)),
+			static fn(RuleDefinition $rule): bool => self::actsIn($rule, $channel, $placement),
 		));
+	}
+
+	/**
+	 * Whether the rule acts in the channel and the placement: a rule bound to no placement acts in every
+	 * placement of its channel, and no placement asks about the whole channel.
+	 */
+	public static function actsIn(RuleDefinition $rule, string $channel, ?string $placement): bool
+	{
+		return $rule->channel === $channel
+			&& (
+				$placement === null
+				|| $rule->placements === []
+				|| ($channel === ManifestBannerRuleSet::CHANNEL
+					? BannerPlacement::matches($rule->placements, $placement)
+					: in_array($placement, $rule->placements, true))
+			)
+		;
 	}
 
 	public function getFact(string $code): ?FactDefinition
@@ -217,6 +294,37 @@ final class Registry
 
 	public function hasChannel(string $channel): bool
 	{
+		return $this->answerLoading($channel, fn(): bool => $this->hasRegisteredChannel($channel));
+	}
+
+	/**
+	 * A placement is known once a rule of the channel names it; a rule bound to no placement names none.
+	 */
+	public function hasPlacement(string $channel, string $placement): bool
+	{
+		return $this->answerLoading($channel, fn(): bool => $this->hasRegisteredPlacement($channel, $placement));
+	}
+
+	/**
+	 * Answers by the registered rules first and loads the channel only when they say no.
+	 *
+	 * @param \Closure(): bool $answer
+	 */
+	private function answerLoading(string $channel, \Closure $answer): bool
+	{
+		$known = $answer();
+		if ($known || !isset($this->pending[$channel]))
+		{
+			return $known;
+		}
+
+		$this->loadChannel($channel);
+
+		return $answer();
+	}
+
+	private function hasRegisteredChannel(string $channel): bool
+	{
 		foreach ($this->rules as $rule)
 		{
 			if ($rule->channel === $channel)
@@ -228,20 +336,32 @@ final class Registry
 		return false;
 	}
 
-	/**
-	 * A placement is known once a rule of the channel names it; a rule bound to no placement names none.
-	 */
-	public function hasPlacement(string $channel, string $placement): bool
+	private function hasRegisteredPlacement(string $channel, string $placement): bool
 	{
 		foreach ($this->rules as $rule)
 		{
-			if ($rule->channel === $channel && in_array($placement, $rule->placements, true))
+			if ($rule->placements !== [] && self::actsIn($rule, $channel, $placement))
 			{
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Asks the sets put aside for the channel for their rules, once: a set is taken off the list before it is
+	 * asked, so a set that throws is not asked again.
+	 */
+	private function loadChannel(string $channel): void
+	{
+		$sets = $this->pending[$channel] ?? [];
+		unset($this->pending[$channel]);
+
+		foreach ($sets as $ruleSet)
+		{
+			$this->writeDownRefusals($ruleSet, $this->registerRules($ruleSet, $channel));
+		}
 	}
 
 	private function checkRule(RuleDefinition $rule): ?Error

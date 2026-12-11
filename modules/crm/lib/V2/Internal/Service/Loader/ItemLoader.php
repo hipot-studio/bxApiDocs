@@ -316,9 +316,12 @@ class ItemLoader
 				'im' => $relatedSelect->withIms(),
 			};
 		}
+		// The keys a loader fills are named to the provider of the related items too, so that a closed one is
+		// refused there the way a closed field of the related item is.
 		if ($loadUtm)
 		{
 			$relatedSelect->withUtm();
+			$relatedSelect->withRequestedKeys('utm');
 		}
 		if ($dictionariesSelect !== [])
 		{
@@ -327,6 +330,7 @@ class ItemLoader
 		if ($lastCommunicationSelect !== [] || $this->hasWholeRelationSelected($select, $entityTypeId, 'lastCommunication'))
 		{
 			$relatedSelect->withLastCommunication(array_values(array_unique($lastCommunicationSelect)));
+			$relatedSelect->withRequestedKeys('lastCommunication');
 		}
 		if ($customFieldDataSelect !== [])
 		{

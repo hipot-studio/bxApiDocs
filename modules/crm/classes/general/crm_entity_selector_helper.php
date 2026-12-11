@@ -9,8 +9,13 @@ use Bitrix\Crm\Order\Order;
 use Bitrix\Crm\RequisiteAddress;
 use Bitrix\Crm\Service;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\AiSummary\ClientSummaryVisibility;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Location\Entity\Address;
 use Bitrix\Main\Application;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\PhoneNumber\Parser;
 
@@ -77,6 +82,7 @@ class CCrmEntitySelectorHelper
 		);
 
 		$entityTypeId = \CCrmOwnerType::ResolveID($entityTypeName);
+		$readerId = (int)$userPermissions->GetUserID();
 		$serviceUserPermissions = Container::getInstance()->getUserPermissions($userPermissions->GetUserID());
 		$isMyCompany = (int)$entityTypeId === CCrmOwnerType::Company && CCrmCompany::isMyCompany((int)$entityID);
 		if (!$isHidden)
@@ -124,6 +130,10 @@ class CCrmEntitySelectorHelper
 			$result['typeNameTitle'] = \CCrmOwnerType::GetDescription($entityTypeId);
 			$result['place'] = $result['type'];
 			$result['hidden'] = $isHidden;
+			if (in_array($entityTypeId, [CCrmOwnerType::Contact, CCrmOwnerType::Company], true))
+			{
+				$result['isSummaryLaunchable'] = false;
+			}
 		}
 
 		$titleKey = $bEntityEditorFormat ? 'title' : 'TITLE';
@@ -184,10 +194,26 @@ class CCrmEntitySelectorHelper
 				array('=ID'=> $entityID, 'CHECK_PERMISSIONS' => 'N'),
 				false,
 				false,
-				array('HONORIFIC', 'NAME', 'SECOND_NAME', 'LAST_NAME', 'COMPANY_TITLE', 'POST', 'PHOTO', 'TYPE_ID')
+				array(
+					'HONORIFIC',
+					'NAME',
+					'SECOND_NAME',
+					'LAST_NAME',
+					'COMPANY_TITLE',
+					'POST',
+					'PHOTO',
+					'TYPE_ID',
+					'CATEGORY_ID',
+				)
 			);
 			if($arRes = $obRes->Fetch())
 			{
+				$arRes = self::withoutClosedValues(
+					$arRes,
+					CCrmOwnerType::Contact,
+					isset($arRes['CATEGORY_ID']) ? (int)$arRes['CATEGORY_ID'] : null,
+					$readerId
+				);
 				$photoID = intval($arRes['PHOTO']);
 				if ($photoID > 0 && !isset($arImages[$photoID]))
 				{
@@ -262,12 +288,19 @@ class CCrmEntitySelectorHelper
 				if ($requireMultifields)
 				{
 					// advanced info - phone number, e-mail
+					$categoryId = isset($arRes['CATEGORY_ID']) ? (int)$arRes['CATEGORY_ID'] : null;
 					$obRes = CCrmFieldMulti::GetList(['ID' => 'asc'], ['ENTITY_ID' => 'CONTACT', 'ELEMENT_ID' => $entityID]);
 					$multifields = [];
 					while ($arRes = $obRes->Fetch())
 					{
 						$multifields[$arRes['ID']] = $arRes;
 					}
+					$multifields = self::withoutClosedMultifields(
+						$multifields,
+						$entityTypeId,
+						$categoryId,
+						$userPermissions
+					);
 					$phoneCountryList = CCrmFieldMulti::GetPhoneCountryList(array_keys($multifields));
 					foreach ($multifields as $arRes)
 					{
@@ -365,11 +398,18 @@ class CCrmEntitySelectorHelper
 					'COMPANY_TYPE',
 					'INDUSTRY',
 					'LOGO',
+					'CATEGORY_ID',
 				]
 			);
 
 			if ($arRes = $obRes->fetch())
 			{
+				$arRes = self::withoutClosedValues(
+					$arRes,
+					CCrmOwnerType::Company,
+					isset($arRes['CATEGORY_ID']) ? (int)$arRes['CATEGORY_ID'] : null,
+					$readerId
+				);
 				$result[$titleKey] = $arRes['TITLE'];
 
 				$result[$urlKey] = CComponentEngine::MakePathFromTemplate(
@@ -379,8 +419,15 @@ class CCrmEntitySelectorHelper
 					)
 				);
 
-				$category = Container::getInstance()->getFactory(CCrmOwnerType::Company)
-					->getItemCategory((int)$arRes['ID']);
+				$companyFactory = Container::getInstance()->getFactory(CCrmOwnerType::Company);
+				$companyCategoryId = array_key_exists('CATEGORY_ID', $arRes)
+					? (int)$arRes['CATEGORY_ID']
+					: (int)$companyFactory->getItemCategoryId((int)$arRes['ID'])
+				;
+				$category = $companyCategoryId > 0 && $companyFactory->isCategoriesSupported()
+					? $companyFactory->getCategory($companyCategoryId)
+					: null
+				;
 				$categoryDependentDisabledFields = $category ? $category->getDisabledFieldNames() : [];
 
 				$arDesc = [];
@@ -436,12 +483,19 @@ class CCrmEntitySelectorHelper
 				if ($requireMultifields)
 				{
 					// advanced info - phone number, e-mail
+					$categoryId = isset($arRes['CATEGORY_ID']) ? (int)$arRes['CATEGORY_ID'] : null;
 					$obRes = CCrmFieldMulti::GetList(['ID' => 'asc'], ['ENTITY_ID' => 'COMPANY', 'ELEMENT_ID' => $entityID]);
 					$multifields = [];
 					while ($arRes = $obRes->Fetch())
 					{
 						$multifields[$arRes['ID']] = $arRes;
 					}
+					$multifields = self::withoutClosedMultifields(
+						$multifields,
+						$entityTypeId,
+						$categoryId,
+						$userPermissions
+					);
 					$phoneCountryList = CCrmFieldMulti::GetPhoneCountryList(array_keys($multifields));
 					foreach ($multifields as $arRes)
 					{
@@ -564,6 +618,8 @@ class CCrmEntitySelectorHelper
 					{
 						$multifields[$arRes['ID']] = $arRes;
 					}
+					// A lead has no pipelines, so the rule of the level of all of them is the only one.
+					$multifields = self::withoutClosedMultifields($multifields, $entityTypeId, null, $userPermissions);
 					$phoneCountryList = CCrmFieldMulti::GetPhoneCountryList(array_keys($multifields));
 					foreach ($multifields as $arRes)
 					{
@@ -623,10 +679,16 @@ class CCrmEntitySelectorHelper
 				['=ID'=> $entityID, 'CHECK_PERMISSIONS' => 'N'],
 				false,
 				false,
-				['TITLE', 'COMPANY_TITLE', 'CONTACT_FULL_NAME']
+				['TITLE', 'COMPANY_TITLE', 'CONTACT_FULL_NAME', 'CATEGORY_ID']
 			);
 			if ($arRes = $obRes->Fetch())
 			{
+				$arRes = self::withoutClosedValues(
+					$arRes,
+					CCrmOwnerType::Deal,
+					isset($arRes['CATEGORY_ID']) ? (int)$arRes['CATEGORY_ID'] : null,
+					$readerId
+				);
 				$result[$titleKey] = $arRes['TITLE'];
 				$result[$urlKey] = CComponentEngine::MakePathFromTemplate(
 					COption::GetOptionString('crm', $enableSlider ? 'path_to_deal_details' : 'path_to_deal_show'),
@@ -653,6 +715,7 @@ class CCrmEntitySelectorHelper
 			);
 			if($arRes = $obRes->Fetch())
 			{
+				$arRes = self::withoutClosedValues($arRes, CCrmOwnerType::Quote, null, $readerId);
 				$result[$titleKey] = \Bitrix\Crm\Item\Quote::getTitlePlaceholderFromData($arRes);
 				$result[$urlKey] = Container::getInstance()->getRouter()->getItemDetailUrl(\CCrmOwnerType::Quote, $entityID);
 
@@ -719,6 +782,13 @@ class CCrmEntitySelectorHelper
 			;
 		}
 
+		if (array_key_exists('isSummaryLaunchable', $result) && empty($result['notFound']))
+		{
+			$result['isSummaryLaunchable'] = ServiceLocator::getInstance()->get(ClientSummaryVisibility::class)
+				->isElementLaunchable($userPermissions->GetUserID(), $entityTypeId, $entityID)
+			;
+		}
+
 		return $result;
 	}
 
@@ -757,6 +827,7 @@ class CCrmEntitySelectorHelper
 			}
 		}
 
+		$readerId = Container::getInstance()->getContext()->getUserId();
 		$arItems = array();
 		$i = 0;
 		foreach($entityTypeNames as $typeName)
@@ -781,6 +852,7 @@ class CCrmEntitySelectorHelper
 
 					while ($arRes = $dbResult->Fetch())
 					{
+						$arRes = self::withoutClosedValues($arRes, CCrmOwnerType::Contact, 0, $readerId);
 						$arImg = array();
 						if (!empty($arRes['PHOTO']) && !isset($arFiles[$arRes['PHOTO']]))
 						{
@@ -838,11 +910,13 @@ class CCrmEntitySelectorHelper
 					}
 
 					// advanced info - phone number, e-mail
+					$closedTypeIds = self::getClosedMultifieldTypeIds(CCrmOwnerType::Contact, 0);
 					$obRes = CCrmFieldMulti::GetList(array('ID' => 'asc'), array('ENTITY_ID' => 'CONTACT', 'ELEMENT_ID' => array_keys($contactIndex)));
 					while($arRes = $obRes->Fetch())
 					{
 						if (isset($contactIndex[$arRes['ELEMENT_ID']])
-							&& ($arRes['TYPE_ID'] === 'PHONE' || $arRes['TYPE_ID'] === 'EMAIL'))
+							&& ($arRes['TYPE_ID'] === 'PHONE' || $arRes['TYPE_ID'] === 'EMAIL')
+							&& !in_array($arRes['TYPE_ID'], $closedTypeIds, true))
 						{
 							$item = &$contactIndex[$arRes['ELEMENT_ID']];
 							if (!is_array($item['advancedInfo']))
@@ -900,6 +974,7 @@ class CCrmEntitySelectorHelper
 					$arFiles = array();
 					while ($arRes = $dbResult->Fetch())
 					{
+						$arRes = self::withoutClosedValues($arRes, CCrmOwnerType::Company, 0, $readerId);
 						$arImg = array();
 						if (!empty($arRes['LOGO']) && !isset($arFiles[$arRes['LOGO']]))
 						{
@@ -943,11 +1018,13 @@ class CCrmEntitySelectorHelper
 					}
 
 					// advanced info - phone number, e-mail
+					$closedTypeIds = self::getClosedMultifieldTypeIds(CCrmOwnerType::Company, 0);
 					$obRes = CCrmFieldMulti::GetList(array('ID' => 'asc'), array('ENTITY_ID' => 'COMPANY', 'ELEMENT_ID' => array_keys($companyIndex)));
 					while($arRes = $obRes->Fetch())
 					{
 						if (isset($companyIndex[$arRes['ELEMENT_ID']])
-							&& ($arRes['TYPE_ID'] === 'PHONE' || $arRes['TYPE_ID'] === 'EMAIL'))
+							&& ($arRes['TYPE_ID'] === 'PHONE' || $arRes['TYPE_ID'] === 'EMAIL')
+							&& !in_array($arRes['TYPE_ID'], $closedTypeIds, true))
 						{
 							$item = &$companyIndex[$arRes['ELEMENT_ID']];
 							if (!is_array($item['advancedInfo']))
@@ -1009,11 +1086,13 @@ class CCrmEntitySelectorHelper
 					}
 
 					// advanced info - phone number, e-mail
+					$closedTypeIds = self::getClosedMultifieldTypeIds(CCrmOwnerType::Lead, null);
 					$obRes = CCrmFieldMulti::GetList(array('ID' => 'asc'), array('ENTITY_ID' => 'LEAD', 'ELEMENT_ID' => array_keys($leadIndex)));
 					while($arRes = $obRes->Fetch())
 					{
 						if (isset($leadIndex[$arRes['ELEMENT_ID']])
-							&& ($arRes['TYPE_ID'] === 'PHONE' || $arRes['TYPE_ID'] === 'EMAIL'))
+							&& ($arRes['TYPE_ID'] === 'PHONE' || $arRes['TYPE_ID'] === 'EMAIL')
+							&& !in_array($arRes['TYPE_ID'], $closedTypeIds, true))
 						{
 							$item = &$leadIndex[$arRes['ELEMENT_ID']];
 							if (!is_array($item['advancedInfo']))
@@ -1042,10 +1121,22 @@ class CCrmEntitySelectorHelper
 						array('@ID' => $entityIDs, 'CHECK_PERMISSIONS' => 'N'),
 						false,
 						false,
-						array('ID', 'TITLE', 'STAGE_ID', 'COMPANY_TITLE', 'CONTACT_FULL_NAME')
+						array('ID', 'TITLE', 'STAGE_ID', 'COMPANY_TITLE', 'CONTACT_FULL_NAME', 'CATEGORY_ID')
 					);
 
+					$rows = [];
 					while ($arRes = $dbResult->Fetch())
+					{
+						$rows[] = $arRes;
+					}
+
+					// The rows are cut by the pipelines of their own, read at once for the whole popup.
+					$rows = (new LegacyRowConcealment())->withoutClosedValuesOfRows(
+						$rows,
+						CCrmOwnerType::Deal,
+						$readerId,
+					);
+					foreach ($rows as $arRes)
 					{
 						$arRes['SID'] = $addPrefix ? 'D_'.$arRes['ID']: $arRes['ID'];
 
@@ -1082,6 +1173,7 @@ class CCrmEntitySelectorHelper
 
 					while ($arRes = $dbResult->Fetch())
 					{
+						$arRes = self::withoutClosedValues($arRes, CCrmOwnerType::Quote, null, $readerId);
 						$arRes['SID'] = $addPrefix ? CCrmQuote::OWNER_TYPE.'_'.$arRes['ID']: $arRes['ID'];
 
 						$clientTitle = (!empty($arRes['COMPANY_TITLE'])) ? $arRes['COMPANY_TITLE'] : '';
@@ -1108,6 +1200,70 @@ class CCrmEntitySelectorHelper
 		unset($typeName);
 
 		return $arItems;
+	}
+
+	/**
+	 * Rows of `b_crm_field_multi` of one record without the types closed to the reader in the pipeline of
+	 * that record (API-30). One point for the hints of the selector and the client block of a card.
+	 *
+	 * The pipeline comes from the row of the record this method is called about: the caller has just read
+	 * it, and the method itself runs once per record inside a loop of somebody else - reading the pipeline
+	 * here would be a query per record. `null` means the record carries no pipeline and asks for the union
+	 * over the ones of the entity type, which closes at least as much.
+	 *
+	 * @param array<int|string, array> $rows
+	 * @return array<int|string, array>
+	 */
+	private static function withoutClosedMultifields(
+		array $rows,
+		int $entityTypeId,
+		?int $categoryId,
+		\CCrmPerms $permissions
+	): array
+	{
+		if ($rows === [] || !EntityType::isValid($entityTypeId))
+		{
+			return $rows;
+		}
+
+		return ServiceLocator::getInstance()->get(MultifieldAvailability::class)->filterRows(
+			$rows,
+			EntityType::fromId($entityTypeId),
+			$categoryId,
+			(int)$permissions->GetUserID(),
+		);
+	}
+
+	/**
+	 * The types of a multifield closed to the current user in one pipeline of the entity type (API-30), for
+	 * a popup listing the records of that pipeline.
+	 *
+	 * @return list<string>
+	 */
+	private static function getClosedMultifieldTypeIds(int $entityTypeId, ?int $categoryId): array
+	{
+		return ServiceLocator::getInstance()->get(MultifieldAvailability::class)->unavailableTypeIds(
+			EntityType::fromId($entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			Container::getInstance()->getContext()->getUserId(),
+		);
+	}
+
+	/**
+	 * A row of the legacy query of a record with the values of the fields closed to the reader emptied before
+	 * any of them becomes a part of the answer: the description, the image, the type of a contact. The keys
+	 * stay, because the assembly reads them directly. The legacy dictionary carries the aliases of the row as
+	 * well, so the title of the company of a deal goes together with its company.
+	 *
+	 * `null` for the pipeline means the record carries none and asks for the union over the pipelines of the
+	 * entity type, which closes at least as much.
+	 *
+	 * @param array<string, mixed> $row
+	 * @return array<string, mixed>
+	 */
+	private static function withoutClosedValues(array $row, int $entityTypeId, ?int $categoryId, int $readerId): array
+	{
+		return (new LegacyRowConcealment())->withoutClosedValues($row, $entityTypeId, $categoryId, $readerId);
 	}
 
 	public static function PrepareListItems($arSource)

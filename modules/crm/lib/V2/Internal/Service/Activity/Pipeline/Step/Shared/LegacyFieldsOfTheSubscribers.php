@@ -663,7 +663,7 @@ final class LegacyFieldsOfTheSubscribers
 	}
 
 	/**
-	 * A row is dropped for its channel and never for its entity, the same rule the projection of the input of
+	 * A row is dropped neither for its channel nor for its entity, the same rule the projection of the input of
 	 * the caller states
 	 * ({@see \Bitrix\Crm\V2\Internal\Service\Activity\Mapper\LegacyInputMapper::communicationsOf()}): what a
 	 * subscriber may leave behind is what a caller may hand in, and legacy stores both alike.
@@ -680,12 +680,6 @@ final class LegacyFieldsOfTheSubscribers
 				continue;
 			}
 
-			$type = (string)($row['TYPE'] ?? '');
-			if ($type === '')
-			{
-				continue;
-			}
-
 			$entityTypeId = (int)($row['ENTITY_TYPE_ID'] ?? 0);
 			$entityId = (int)($row['ENTITY_ID'] ?? 0);
 			if ($entityTypeId <= 0 || $entityId <= 0)
@@ -695,7 +689,7 @@ final class LegacyFieldsOfTheSubscribers
 			}
 
 			$communications[] = new ActivityCommunication(
-				$type,
+				(string)($row['TYPE'] ?? ''),
 				(string)($row['VALUE'] ?? ''),
 				OwnerType::fromId($entityTypeId),
 				$entityId,

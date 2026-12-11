@@ -15,10 +15,13 @@ final class Logger extends Base
 	/**
 	 * @param int[] $refusalStatuses Statuses of an expected refusal (a closed or missing object, a query
 	 *        Superset could not run): journaled as INFO, since nothing is wrong with the service.
+	 * @param string[] $silentErrorCodes Error codes of a temporary refusal the caller repeats (a busy person):
+	 *        an answer whose errors all carry one of them is not journaled, since a record per repeat says nothing.
 	 */
 	public function __construct(
 		private readonly IntegratorLogger $logger,
 		private readonly array $refusalStatuses = [],
+		private readonly array $silentErrorCodes = [],
 	)
 	{}
 
@@ -29,7 +32,7 @@ final class Logger extends Base
 
 	public function afterRequest(IntegratorRequest $request, IntegratorResponse $response): IntegratorResponse
 	{
-		if ($response->hasErrors())
+		if ($response->hasErrors() && !$this->isSilent($response))
 		{
 			if (in_array($response->getStatus(), $this->refusalStatuses, true))
 			{
@@ -47,5 +50,23 @@ final class Logger extends Base
 		}
 
 		return parent::afterRequest($request, $response);
+	}
+
+	private function isSilent(IntegratorResponse $response): bool
+	{
+		if ($this->silentErrorCodes === [])
+		{
+			return false;
+		}
+
+		foreach ($response->getErrors() as $error)
+		{
+			if (!in_array($error->getCode(), $this->silentErrorCodes, true))
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 }

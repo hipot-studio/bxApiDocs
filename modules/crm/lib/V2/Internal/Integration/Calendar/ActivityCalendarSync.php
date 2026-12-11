@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Integration\Calendar;
 
+use Bitrix\Calendar\Internals\EventTable;
 use Bitrix\Calendar\Rooms;
 use Bitrix\Crm\Activity\Provider\ToDo\BlocksManager;
 use Bitrix\Crm\Activity\Provider\ToDo\ToDo;
@@ -101,6 +102,13 @@ final class ActivityCalendarSync
 	 */
 	public const INPUT_ADDITIONAL_DESCRIPTION_DATA = 'additionalDescriptionData';
 
+	/**
+	 * The ping offsets, in minutes, the reminders of the event are rebuilt from, an existing event included; an
+	 * empty list takes the reminders off. Without the key only a new event is reminded, of the ping offsets of the
+	 * activity.
+	 */
+	public const INPUT_PING_OFFSETS = 'pingOffsets';
+
 	/** The meeting room a place names, zero when it names none - see {@see parsedLocationOf()}. */
 	public const LOCATION_ROOM_ID = 'roomId';
 
@@ -115,6 +123,7 @@ final class ActivityCalendarSync
 		self::INPUT_DESCRIPTION,
 		self::INPUT_PREVIOUS_DESCRIPTION,
 		self::INPUT_ADDITIONAL_DESCRIPTION_DATA,
+		self::INPUT_PING_OFFSETS,
 	];
 
 	private const MODULE_ID = 'calendar';
@@ -124,6 +133,16 @@ final class ActivityCalendarSync
 	private const SETTING_ADDRESS = 'ADDRESS_FORMATTED';
 
 	private const SETTING_COLOR = 'COLOR';
+
+	/**
+	 * @param bool $isCalendarSwitchedOff answers as a portal without the module does, whether it is installed or
+	 *        not: how a test describes such a portal.
+	 */
+	public function __construct(
+		private readonly bool $isCalendarSwitchedOff = false,
+	)
+	{
+	}
 
 	/**
 	 * Creates the event of an activity that has just been stored.
@@ -203,6 +222,40 @@ final class ActivityCalendarSync
 		);
 
 		return true;
+	}
+
+	/**
+	 * What the events say of themselves, for a whole set at once: one query whatever the number of the events. The
+	 * events are read without the permissions of any user, as {@see self::readEvent()} reads one.
+	 *
+	 * @param int[] $calendarEventIds
+	 * @return array<int, array{hostId: int}> by the id of the event; an event that is gone or deleted is left out,
+	 *         and a portal without the module answers nothing.
+	 */
+	public function eventsOf(array $calendarEventIds): array
+	{
+		$calendarEventIds = array_values(array_unique(array_filter(
+			array_map('intval', $calendarEventIds),
+			static fn(int $id): bool => $id > 0,
+		)));
+		if ($calendarEventIds === [] || !$this->isCalendarAvailable())
+		{
+			return [];
+		}
+
+		$events = [];
+		$rows = EventTable::query()
+			->setSelect(['ID', 'MEETING_HOST'])
+			->whereIn('ID', $calendarEventIds)
+			->where('DELETED', 'N')
+			->exec()
+		;
+		while ($row = $rows->fetch())
+		{
+			$events[(int)$row['ID']] = ['hostId' => (int)($row['MEETING_HOST'] ?? 0)];
+		}
+
+		return $events;
 	}
 
 	/**
@@ -427,7 +480,13 @@ final class ActivityCalendarSync
 		}
 
 		$offsets = $activity->getPingOffsets() ?? [];
-		if ($isCreation && $offsets !== [])
+		if (array_key_exists(self::INPUT_PING_OFFSETS, $calendarInput))
+		{
+			$fields['REMIND'] = self::remindersOfOffsets(
+				array_map('intval', (array)$calendarInput[self::INPUT_PING_OFFSETS]),
+			);
+		}
+		elseif ($isCreation && $offsets !== [])
 		{
 			$fields['REMIND'] = self::remindersOfOffsets($offsets);
 		}
@@ -586,7 +645,7 @@ final class ActivityCalendarSync
 
 	private function isCalendarAvailable(): bool
 	{
-		return Loader::includeModule(self::MODULE_ID);
+		return !$this->isCalendarSwitchedOff && Loader::includeModule(self::MODULE_ID);
 	}
 
 	/**

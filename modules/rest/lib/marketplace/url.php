@@ -1,10 +1,10 @@
 <?php
+
 namespace Bitrix\Rest\Marketplace\Urls
 {
 
 	use Bitrix\Main\Config\Option;
 	use Bitrix\Main\ModuleManager;
-	use Bitrix\Rest\Marketplace\Client;
 
 	class Templates
 	{
@@ -33,8 +33,7 @@ namespace Bitrix\Rest\Marketplace\Urls
 		{
 			return $this->adminSectionMode && !empty($this->pageListAdmin[$code])
 				? $this->directoryAdmin . $this->pageListAdmin[$code]
-				: $this->getDir() . $this->pages[$code]
-			;
+				: $this->getDir() . $this->pages[$code];
 		}
 
 		final public static function getInstance()
@@ -93,7 +92,7 @@ namespace Bitrix\Rest\Marketplace\Urls
 
 		public function getDir()
 		{
-			if (null === self::$localDir)
+			if (self::$localDir === null)
 			{
 				self::$localDir = \Bitrix\Main\IO\Path::DIRECTORY_SEPARATOR;
 				$site = \Bitrix\Main\Context::getCurrent()->getSiteObject();
@@ -111,22 +110,25 @@ namespace Bitrix\Rest\Marketplace\Urls
 			$res = \Bitrix\Main\IO\Path::combine([self::$localDir, $this->directory]);
 			if (mb_substr($res, 0, -1) !== \Bitrix\Main\IO\Path::DIRECTORY_SEPARATOR)
 				$res .= \Bitrix\Main\IO\Path::DIRECTORY_SEPARATOR;
+
 			return $res;
 		}
 
 		protected function getReplacedId(string $url, $id = null)
 		{
-			$url = $this->getDir().$url;
+			$url = $this->getDir() . $url;
 			if (!is_null($id))
 				$url = str_replace("#ID#", $id, $url);
+
 			return $url;
 		}
 
 		protected function getReplaced(string $url, $replace = null, $subject = null)
 		{
-			$url = $this->getDir().$url;
+			$url = $this->getDir() . $url;
 			if (!is_null($replace) && !is_null($subject))
 				$url = str_replace($replace, $subject, $url);
+
 			return $url;
 		}
 	}
@@ -142,7 +144,7 @@ namespace Bitrix\Rest\Marketplace\Urls
 			"category_placement" => "?placement=#CODE#",
 			"placement_view" => "view/#APP#/",
 			"placement" => "placement/#PLACEMENT_ID#/",
-			"booklet" => "booklet/#CODE#/"
+			"booklet" => "booklet/#CODE#/",
 		];
 
 		public function getCategoryUrl($id = null, $from = '')
@@ -166,7 +168,7 @@ namespace Bitrix\Rest\Marketplace\Urls
 			return $this->addUrlFrom($url, $from);
 		}
 
-		public function getSubscriptionBuyUrl()
+		public static function getSubscriptionBuyUrl()
 		{
 			$result = '';
 			if (ModuleManager::isModuleInstalled('bitrix24'))
@@ -198,10 +200,10 @@ namespace Bitrix\Rest\Marketplace\Urls
 			if ($placementId > 0)
 			{
 				$replace = [
-					'#PLACEMENT_ID#'
+					'#PLACEMENT_ID#',
 				];
 				$subject = [
-					$placementId
+					$placementId,
 				];
 			}
 			$url = $this->getReplaced($this->pages["placement"], $replace, $subject);
@@ -211,11 +213,12 @@ namespace Bitrix\Rest\Marketplace\Urls
 				$uri = new \Bitrix\Main\Web\Uri($url);
 				$uri->addParams(
 					[
-						'params' => $params
-					]
+						'params' => $params,
+					],
 				);
 				$url = $uri->getUri();
 			}
+
 			return $url;
 		}
 
@@ -226,10 +229,10 @@ namespace Bitrix\Rest\Marketplace\Urls
 			if (!is_null($code))
 			{
 				$replace = [
-					"#CODE#"
+					"#CODE#",
 				];
 				$subject = [
-					$code
+					$code,
 				];
 			}
 			$url = $this->getReplaced($this->pages["booklet"], $replace, $subject);
@@ -246,10 +249,10 @@ namespace Bitrix\Rest\Marketplace\Urls
 			if ($appCode)
 			{
 				$replace = [
-					'#APP#'
+					'#APP#',
 				];
 				$subject = [
-					$appCode
+					$appCode,
 				];
 			}
 			$url = $this->getReplaced($this->pages["placement_view"], $replace, $subject);
@@ -259,8 +262,8 @@ namespace Bitrix\Rest\Marketplace\Urls
 				$uri = new \Bitrix\Main\Web\Uri($url);
 				$uri->addParams(
 					[
-						'params' => $params
-					]
+						'params' => $params,
+					],
 				);
 				$url = $uri->getUri();
 			}
@@ -275,7 +278,7 @@ namespace Bitrix\Rest\Marketplace\Urls
 			"index" => "",
 			"list" => "",
 			"detail" => "#ID#/",
-			"edit" => "edit/#ID#/"
+			"edit" => "edit/#ID#/",
 		];
 	}
 
@@ -292,7 +295,7 @@ namespace Bitrix\Rest\Marketplace\Urls
 			'import_zip' => 'import_zip/#ZIP_ID#/',
 			'import_manifest' => 'import_#MANIFEST_CODE#/',
 			'export' => 'export_#MANIFEST_CODE#/',
-			'export_element' => 'export_#MANIFEST_CODE#/#ITEM_CODE#/'
+			'export_element' => 'export_#MANIFEST_CODE#/#ITEM_CODE#/',
 		];
 
 		protected $pageListAdmin = [
@@ -306,10 +309,10 @@ namespace Bitrix\Rest\Marketplace\Urls
 			if (!is_null($code))
 			{
 				$replace = [
-					'#PLACEMENT_CODE#'
+					'#PLACEMENT_CODE#',
 				];
 				$subject = [
-					$code
+					$code,
 				];
 			}
 			$url = $this->getReplaced($this->getPage('placement'), $replace, $subject);
@@ -319,11 +322,12 @@ namespace Bitrix\Rest\Marketplace\Urls
 				$uri = new \Bitrix\Main\Web\Uri($url);
 				$uri->addParams(
 					[
-						"from" => $context
-					]
+						"from" => $context,
+					],
 				);
 				$url = $uri->getUri();
 			}
+
 			return $url;
 		}
 
@@ -334,12 +338,13 @@ namespace Bitrix\Rest\Marketplace\Urls
 			if (!is_null($manifestCode))
 			{
 				$replace = [
-					'#MANIFEST_CODE#'
+					'#MANIFEST_CODE#',
 				];
 				$subject = [
-					$manifestCode
+					$manifestCode,
 				];
 			}
+
 			return $this->getReplaced($this->getPage('section'), $replace, $subject);
 		}
 
@@ -355,12 +360,13 @@ namespace Bitrix\Rest\Marketplace\Urls
 			if (!is_null($manifestCode))
 			{
 				$replace = [
-					'#MANIFEST_CODE#'
+					'#MANIFEST_CODE#',
 				];
 				$subject = [
-					$manifestCode
+					$manifestCode,
 				];
 			}
+
 			return $this->getReplaced($this->getPage('import_manifest'), $replace, $subject);
 		}
 
@@ -371,22 +377,23 @@ namespace Bitrix\Rest\Marketplace\Urls
 			if (!is_null($code))
 			{
 				$replace = [
-					'#APP_CODE#'
+					'#APP_CODE#',
 				];
 				$subject = [
-					$code
+					$code,
 				];
 			}
+
 			return $this->getReplaced($this->getPage('import_app'), $replace, $subject);
 		}
 
 		public function getImportRollback($appCode)
 		{
 			$replace = [
-				'#APP#'
+				'#APP#',
 			];
 			$subject = [
-				$appCode
+				$appCode,
 			];
 
 			return $this->getReplaced($this->getPage('import_rollback'), $replace, $subject);
@@ -395,10 +402,10 @@ namespace Bitrix\Rest\Marketplace\Urls
 		public function getImportZip($zipId, $from)
 		{
 			$replace = [
-				'#ZIP_ID#'
+				'#ZIP_ID#',
 			];
 			$subject = [
-				(int) $zipId
+				(int)$zipId,
 			];
 			$url = $this->getReplaced($this->getPage('import_zip'), $replace, $subject);
 
@@ -412,12 +419,13 @@ namespace Bitrix\Rest\Marketplace\Urls
 			if (!is_null($manifestCode))
 			{
 				$replace = [
-					'#MANIFEST_CODE#'
+					'#MANIFEST_CODE#',
 				];
 				$subject = [
-					$manifestCode
+					$manifestCode,
 				];
 			}
+
 			return $this->getReplaced($this->getPage('export'), $replace, $subject);
 		}
 
@@ -429,13 +437,14 @@ namespace Bitrix\Rest\Marketplace\Urls
 			{
 				$replace = [
 					'#MANIFEST_CODE#',
-					'#ITEM_CODE#'
+					'#ITEM_CODE#',
 				];
 				$subject = [
 					$manifestCode,
-					$itemCode
+					$itemCode,
 				];
 			}
+
 			return $this->getReplaced($this->getPage('export_element'), $replace, $subject);
 		}
 
@@ -474,10 +483,12 @@ namespace Bitrix\Rest\Marketplace
 		{
 			return MarketplaceUrls::getInstance()->getDetailUrl($id, $from);
 		}
+
 		public static function getApplicationUrl($id = null)
 		{
 			return ApplicationUrls::getInstance()->getDetailUrl($id);
 		}
+
 		public static function getWidgetAddUrl()
 		{
 			return "";
@@ -562,8 +573,7 @@ namespace Bitrix\Rest\Marketplace
 
 		public static function getSubscriptionBuyUrl() : string
 		{
-			return MarketplaceUrls::getInstance()->getSubscriptionBuyUrl();
+			return MarketplaceUrls::getSubscriptionBuyUrl();
 		}
 	}
 }
-

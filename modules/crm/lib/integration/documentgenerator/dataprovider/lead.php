@@ -114,7 +114,7 @@ class Lead extends ProductsDataProvider
 			$this->fields['OPPORTUNITY']['FORMAT'] = ['CURRENCY_ID' => $this->getCurrencyId()];
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	public function getNameData(): array
@@ -139,7 +139,9 @@ class Lead extends ProductsDataProvider
 		if($this->isLoaded())
 		{
 			$userPermissions = new \CCrmPerms($userId);
-			return \CCrmLead::CheckReadPermission($this->source, $userPermissions);
+			return \CCrmLead::CheckReadPermission($this->source, $userPermissions)
+				&& !$this->isDocumentClosedTo((int)$userId)
+			;
 		}
 
 		return false;
@@ -203,7 +205,16 @@ class Lead extends ProductsDataProvider
 		parent::fetchData();
 
 		$this->honorific = $this->data['HONORIFIC'] ?? null;
-		if(empty($this->data['ADDRESS']))
+		$viewed = empty($this->data['ADDRESS']) ? $this->valueOfTheViewedProvider('ADDRESS') : null;
+		if ($viewed !== null)
+		{
+			// A view takes the address its provider has read.
+			if ($viewed[0])
+			{
+				$this->data['ADDRESS'] = $viewed[1];
+			}
+		}
+		elseif(empty($this->data['ADDRESS']))
 		{
 			// for lead there is only one available type
 			$address = LeadAddress::getByOwner(LeadAddress::Primary, $this->getCrmOwnerType(), $this->source);
@@ -338,6 +349,7 @@ class Lead extends ProductsDataProvider
 					{
 						$this->multiFields[$multiField['TYPE_ID']][] = $multiField;
 					}
+					$this->multiFields = $this->multiFieldsOfReader($this->multiFields, $entityId, $elementId);
 				}
 			}
 			$result = $this->multiFields;

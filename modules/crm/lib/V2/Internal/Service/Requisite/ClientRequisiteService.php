@@ -6,6 +6,7 @@ namespace Bitrix\Crm\V2\Internal\Service\Requisite;
 
 use Bitrix\Crm\RequisiteTable;
 use Bitrix\Crm\V2\Internal\Access\Requisite\EntityLinkAccess;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Crm\V2\Public\Entity\Requisite\ClientRequisite;
 use Bitrix\Crm\V2\Public\Entity\Requisite\ClientRequisiteError;
 use Bitrix\Crm\V2\Public\EntityType;
@@ -21,7 +22,8 @@ use Bitrix\Main\Error;
  * client's, and the user has to be allowed to read the client itself.
  *
  * A read answers an empty pair rather than a refusal when the client is out of reach, a refusal there
- * would say that a client is named at all.
+ * would say that a client is named at all. A client held in a field of the entity closed to the user is
+ * out of reach for a read as well.
  *
  * @extends AbstractOwnerRequisitePairService<ClientRequisite>
  *
@@ -90,9 +92,17 @@ final class ClientRequisiteService extends AbstractOwnerRequisitePairService
 		;
 	}
 
+	/**
+	 * A client the user may read is still out of reach where the field of the entity holding it is closed to
+	 * the user - the pair would tell the client the field hides.
+	 */
 	protected function isStoredPairVisible(EntityType $ownerType, int $ownerId): bool
 	{
-		return $this->canReadClient($this->resolveClient($ownerType, $ownerId));
+		$client = $this->resolveClient($ownerType, $ownerId);
+
+		return $this->canReadClient($client)
+			&& !$this->isClientFieldClosed($ownerType, $ownerId, $client)
+		;
 	}
 
 	/**
@@ -133,6 +143,16 @@ final class ClientRequisiteService extends AbstractOwnerRequisitePairService
 	{
 		return self::ownerHasClient($client)
 			&& $this->access->canReadOwnerEntity($client['typeId'], $client['id'])
+		;
+	}
+
+	/** @param array{typeId: int, id: int} $client */
+	private function isClientFieldClosed(EntityType $ownerType, int $ownerId, array $client): bool
+	{
+		$guard = new LegacyHistoryGuard();
+
+		return $guard->mayCloseAnythingTo($this->userId)
+			&& $guard->isClientClosedThrough($ownerType->getId(), $ownerId, $client['typeId'], $this->userId)
 		;
 	}
 

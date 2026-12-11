@@ -85,6 +85,11 @@ final class File implements FieldImplementation
 	{
 		foreach ($this->fileFields as $field)
 		{
+			if ($field instanceof Field\Photo && $field->isDiskManaged())
+			{
+				continue;
+			}
+
 			$fileIds = (array)$this->get($field->getName());
 			foreach ($fileIds as $fileId)
 			{
@@ -97,12 +102,21 @@ final class File implements FieldImplementation
 
 		foreach ($this->previousFileIds as $commonFieldName => $arrayOfPreviousFileIds)
 		{
+			$field = $this->fileFields->getField($commonFieldName);
+			if ($field instanceof Field\Photo && $field->isDiskManaged())
+			{
+				continue;
+			}
+
 			$currentFileIds = (array)$this->get($commonFieldName);
 			$deletedFiles = array_diff($arrayOfPreviousFileIds, $currentFileIds);
 
 			foreach ($deletedFiles as $deletedFileId)
 			{
-				$this->fileUploader->deleteFilePersistently((int)$deletedFileId);
+				if ($field->isUserField() || $this->fileUploader->isCrmModuleFile((int)$deletedFileId))
+				{
+					$this->fileUploader->deleteFilePersistently((int)$deletedFileId);
+				}
 			}
 		}
 		$this->previousFileIds = [];
@@ -298,6 +312,11 @@ final class File implements FieldImplementation
 
 	private function fileArrayToFileId(Field $field, array $value): ?int
 	{
+		if ($field instanceof Field\Photo && $field->isDiskManaged())
+		{
+			return null;
+		}
+
 		if (!$this->fileUploader->checkFile($field, $value)->isSuccess())
 		{
 			return null;

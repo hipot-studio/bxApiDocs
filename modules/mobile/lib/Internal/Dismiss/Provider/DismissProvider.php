@@ -29,7 +29,7 @@ final class DismissProvider
 	}
 
 	/**
-	 * @return array{codes: string[], revision: int}
+	 * @return array{codes: string[], until: array<array-key, int>, revision: int}
 	 */
 	public function getDismissedState(?int $userId = null): array
 	{

@@ -7,6 +7,7 @@ use Bitrix\Crm\Controller\ErrorCode;
 use Bitrix\Crm\Integration\AI\AIManager;
 use Bitrix\Crm\Integration\AI\JobRepository;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 
 class Call extends Base
 {
@@ -58,6 +59,15 @@ class Call extends Base
 		if (!$hasAccess)
 		{
 			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+
+		// The transcript of a call closed to the user (its client is hidden from him) is answered as of no call.
+		$readerId = (int)Container::getInstance()->getContext()->getUserId();
+		if (FormActivityConcealment::forHitReader($readerId)->closedContentIdsOf([$activityId]) !== [])
+		{
+			$this->addError(ErrorCode::getNotFoundError());
 
 			return null;
 		}

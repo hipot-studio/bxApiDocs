@@ -71,6 +71,7 @@ final class ListBiTablesOperation
 			return Refusal::unavailableBi(
 				$response->getErrors(),
 				['stage' => 'list_bi_tables', 'user_id' => $userId, 'schema' => $schema],
+				$response->getSourceError(),
 			);
 		}
 

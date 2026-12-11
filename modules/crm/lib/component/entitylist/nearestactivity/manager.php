@@ -6,6 +6,7 @@ use Bitrix\Crm\Activity\Entity\EntityUncompletedActivityTable;
 use Bitrix\Crm\Component\EntityList\NearestActivity\FrontIntegration\FrontIntegration;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 
 class Manager
 {
@@ -29,7 +30,15 @@ class Manager
 			return $items;
 		}
 		$ids = array_column($items, 'ID');
-		$activitiesData = $this->getActivitiesData($ids);
+		// An activity of a CRM form names the form in its subject, a call or a chat - its client: cut by every
+		// record the activity is bound to. The records of the list are named by the reader himself.
+		$namedRecords = array_map(
+			fn ($id): array => ['ENTITY_TYPE_ID' => $this->entityTypeId, 'ENTITY_ID' => (int)$id],
+			$ids,
+		);
+		$activitiesData = FormActivityConcealment::forHitReader($this->userId)
+			->ofActivities($this->getActivitiesData($ids), $namedRecords)
+		;
 		$entitiesWithoutActivities = array_diff($ids, array_keys($activitiesData));
 		$waitsData = $this->getWaitData($entitiesWithoutActivities);
 
@@ -39,9 +48,11 @@ class Manager
 			$categoryId = isset($item['CATEGORY_ID']) ? (int)$item['CATEGORY_ID'] : null;
 			$allowEdit = $item['EDIT'] ?? false;
 
+			$activity = $activitiesData[$entityId] ?? null;
+
 			$block = new Block(
 				new ItemIdentifier($this->entityTypeId, $entityId, $categoryId),
-				$activitiesData[$entityId] ?? null,
+				$activity,
 				$allowEdit,
 				FrontIntegration::make($isItemListMode, $allowEdit),
 				$analyticsContext,

@@ -7,8 +7,8 @@ namespace Bitrix\Booking\Controller\V1\Response;
 class MainPageGetCountersResponse implements \JsonSerializable
 {
 	public function __construct(
-		public readonly int $totalClients,
 		public readonly int $totalClientsToday,
+		public readonly int|null $totalClients = null,
 		public readonly array $counters = [],
 		public readonly array $moneyStatistics = [],
 	)
@@ -17,11 +17,18 @@ class MainPageGetCountersResponse implements \JsonSerializable
 
 	public function jsonSerialize(): array
 	{
+		$clientStatistics = [
+			'totalToday' => $this->totalClientsToday,
+		];
+
+		// the total is optional: the client tells the states apart by the presence of the key
+		if ($this->totalClients !== null)
+		{
+			$clientStatistics['total'] = $this->totalClients;
+		}
+
 		return [
-			'clientStatistics' => [
-				'total' => $this->totalClients,
-				'totalToday' => $this->totalClientsToday,
-			],
+			'clientStatistics' => $clientStatistics,
 			'moneyStatistics' => $this->moneyStatistics,
 			'counters' => $this->counters,
 		];

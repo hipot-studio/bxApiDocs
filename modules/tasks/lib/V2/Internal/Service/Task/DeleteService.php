@@ -102,7 +102,7 @@ class DeleteService
 				taskId: $taskId,
 				config: $config,
 				taskBefore: $entity,
-			)
+			),
 		);
 
 		(new MoveToRecyclebin($config))($fullTaskData);
@@ -129,7 +129,9 @@ class DeleteService
 			(new DeleteViews())($fullTaskData);
 			(new DeleteParameters())($fullTaskData);
 			(new DeleteSearchIndex())($fullTaskData);
-			(new DeleteTemplateDependencies())($fullTaskData);
+			(new DeleteTemplateDependencies(
+				useConsistency: !$config->isUseConsistency(),
+			))($fullTaskData);
 			(new DeleteTopics())($fullTaskData);
 			(new DeleteUserFields())($fullTaskData);
 			(new DeleteLivefeedLogs())($fullTaskData);
@@ -167,7 +169,7 @@ class DeleteService
 			new OnTaskDeletedEvent(
 				task: $entity,
 				triggeredBy: $this->userRepository->getByIds([$config->getUserId()])->getFirstEntity(),
-			)
+			),
 		);
 	}
 

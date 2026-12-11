@@ -40,6 +40,7 @@ use Bitrix\Tasks\Control\Group\Favorite;
 use Bitrix\Tasks\Control\Group\SetGroup;
 use Bitrix\Tasks\Control\Group\SetFlow;
 use Bitrix\Tasks\Control\Group\SetCrmItems;
+use Bitrix\Tasks\Control\Group\AddTag;
 use Bitrix\Tasks\Control\Group\Delete;
 use Bitrix\Tasks\Control\Group\SetStage;
 use Bitrix\Tasks\Control\Group\Stage\MoveAndDeleteStage;
@@ -196,7 +197,8 @@ class Group extends Controller
 		);
 
 		$setDeadline = new SetDeadline($this->taskControlFactory);
-		$setDeadline->runBatch($this->userId, $accessedTaskIds, $deadline);
+		$results = $setDeadline->runBatch($this->userId, $accessedTaskIds, $deadline);
+		$this->checkErrors($results);
 
 		return $this->processAnswer(count($taskIds));
 	}
@@ -455,6 +457,28 @@ class Group extends Controller
 
 		$setCrmItems = new SetCrmItems($this->taskControlFactory);
 		$results = $setCrmItems->runBatch($this->userId, $accessedTaskIds, [$crmItemId]);
+
+		$this->checkErrors($results);
+
+		return $this->processAnswer(count($taskIds));
+	}
+
+	public function addTagAction(array $data): array
+	{
+		$taskIds = $this->checkTaskParams($data);
+		$tagName = $data['tagName'] ?? '';
+		if (!is_string($tagName) || trim($tagName) === '')
+		{
+			$this->errors->add(
+				'ACTION_NOT_ALLOWED.RESTRICTED',
+				Loc::getMessage('TASKS_ACTION_TAG_CANNOT_BE_EMPTY'),
+			);
+
+			return $this->preformProcessAnswer();
+		}
+
+		$accessedTaskIds = $this->tasksAccessCheck($taskIds, ActionRegistry::ACTION_ADD_TAG);
+		$results = (new AddTag($this->taskControlFactory))->runBatch($this->userId, $accessedTaskIds, $tagName);
 
 		$this->checkErrors($results);
 
@@ -1295,6 +1319,21 @@ class Group extends Controller
 						['#TASK_LIST#' => $taskIdsError]
 					)
 				);
+			}
+		}
+
+		if ($action === ActionRegistry::ACTION_ADD_TAG)
+		{
+			foreach ($ids as $id)
+			{
+				if (TaskAccessController::can($this->userId, ActionDictionary::ACTION_TASK_EDIT, (int)$id))
+				{
+					$result[] = $id;
+				}
+				else
+				{
+					$this->actionNotAvailable[] = $id;
+				}
 			}
 		}
 

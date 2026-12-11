@@ -9,7 +9,6 @@ use Bitrix\Crm;
 use Bitrix\Crm\Category\PermissionEntityTypeHelper;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\Integration\Analytics\Builder\FunnelAnalytics;
-use Bitrix\Crm\Integration\PullManager;
 use Bitrix\Crm\Integration\Sender\Rc;
 use Bitrix\Crm\PhaseSemantics;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
@@ -878,8 +877,6 @@ HTML;
 			return null;
 		}
 
-		$this->sendStagePullEvent('STAGE_ADDED', $stage);
-
 		return [
 			'stage' => $stage,
 		];
@@ -906,9 +903,8 @@ HTML;
 				return null;
 			}
 
-			$id = $status->Add(
-				$this->buildNewStageFields($data, (int)$stages[$afterStageIndex]['SORT'] + 1),
-			);
+			$addedSort = (int)$stages[$afterStageIndex]['SORT'] + 1;
+			$id = $status->Add($this->buildNewStageFields($data, $addedSort));
 			if (!$id)
 			{
 				$this->rollbackStageTransaction($connection);
@@ -920,27 +916,31 @@ HTML;
 				'ID' => $id,
 				'SORT' => 0,
 			]]);
-			$sort = 10;
-			foreach ($stages as $stage)
+			$stagePullEventsQueue = Crm\Service\Container::getInstance()->getStagePullEventsQueue();
+			$errorMessage = $stagePullEventsQueue->withoutRecording(
+				static fn(): ?string => self::renumberStageSorts($status, $stages),
+			);
+			if ($errorMessage !== null)
 			{
-				if ((int)$stage['SORT'] !== $sort)
-				{
-					$updatedId = $status->Update((int)$stage['ID'], ['SORT' => $sort]);
-					$errorMessage = trim((string)$status->GetLastError());
-					if (!$updatedId || $errorMessage !== '')
-					{
-						$this->rollbackStageTransaction($connection);
-						$this->addError(new Error(
-							$errorMessage !== ''
-								? $errorMessage
-								: Loc::getMessage('CRM_SALES_STAGE_UPDATE_ERROR'),
-						));
+				$this->rollbackStageTransaction($connection);
+				$this->addError(new Error($errorMessage));
 
-						return null;
-					}
-				}
+				return null;
+			}
 
-				$sort += 10;
+			// Shifted neighbours get no events of their own; the added stage keeps the sort it got
+			// before renumbering, so the board places the column by it and renumbers the rest itself.
+			$addedStage = Crm\StatusTable::getList([
+				'select' => ['STATUS_ID'],
+				'filter' => ['=ID' => (int)$id],
+			])->fetch();
+			if ($addedStage)
+			{
+				$stagePullEventsQueue->onStageUpdated(
+					(string)$data['entityId'],
+					(string)$addedStage['STATUS_ID'],
+					$addedSort,
+				);
 			}
 
 			$connection->commitTransaction();
@@ -953,6 +953,30 @@ HTML;
 
 			throw $exception;
 		}
+	}
+
+	/**
+	 * @return string|null Error message, or null on success.
+	 */
+	private static function renumberStageSorts(CCrmStatus $status, array $stages): ?string
+	{
+		$sort = 10;
+		foreach ($stages as $stage)
+		{
+			if ((int)$stage['SORT'] !== $sort)
+			{
+				$updatedId = $status->Update((int)$stage['ID'], ['SORT' => $sort]);
+				$errorMessage = trim((string)$status->GetLastError());
+				if (!$updatedId || $errorMessage !== '')
+				{
+					return $errorMessage !== '' ? $errorMessage : Loc::getMessage('CRM_SALES_STAGE_UPDATE_ERROR');
+				}
+			}
+
+			$sort += 10;
+		}
+
+		return null;
 	}
 
 	private function buildNewStageFields(array $data, int $sort): array
@@ -1054,8 +1078,6 @@ HTML;
 
 			$response['success'] = true;
 			$response['stage'] = $this->getStageById($id);
-
-			$this->sendStagePullEvent('STAGE_UPDATED', $response['stage']);
 		}
 		else
 		{
@@ -1139,8 +1161,6 @@ HTML;
 				return;
 			}
 
-			$this->sendStagePullEvent('STAGE_DELETED', $stage->collectValues());
-
 			return;
 		}
 		$this->addError(new Error(Loc::getMessage('CRM_SALES_TUNNELS_STAGE_NOT_FOUND')));
@@ -1165,60 +1185,6 @@ HTML;
 			return null;
 		}
 		return $this->getCategories();
-	}
-
-	protected function sendStagePullEvent(string $eventName, array $stage): void
-	{
-		$allowedEvents = [
-			'STAGE_ADDED',
-			'STAGE_UPDATED',
-			'STAGE_DELETED',
-		];
-
-		if (!in_array($eventName, $allowedEvents, true))
-		{
-			return;
-		}
-
-		$entityTypeName = $this->factory->getEntityName();
-		$item =
-			Crm\Kanban\Entity::getInstance($entityTypeName)
-				?->createPullStage($stage)
-		;
-
-		switch ($eventName)
-		{
-			case 'STAGE_ADDED':
-				PullManager::getInstance()->sendStageAddedEvent(
-					$item,
-					[
-						'TYPE' => $entityTypeName,
-						'CATEGORY_ID' => (int)($stage['CATEGORY_ID'] ?? 0),
-					],
-				);
-
-				break;
-			case 'STAGE_UPDATED':
-				PullManager::getInstance()->sendStageUpdatedEvent(
-					$item,
-					[
-						'TYPE' => $entityTypeName,
-						'CATEGORY_ID' => (int)($stage['CATEGORY_ID'] ?? 0),
-					],
-				);
-
-				break;
-			case 'STAGE_DELETED':
-				PullManager::getInstance()->sendStageDeletedEvent(
-					$item,
-					[
-						'TYPE' => $entityTypeName,
-						'CATEGORY_ID' => (int)($stage['CATEGORY_ID'] ?? 0),
-					],
-				);
-
-				break;
-		}
 	}
 
 	protected function getToolbarParameters(): array

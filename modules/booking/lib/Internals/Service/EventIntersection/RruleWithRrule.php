@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Booking\Internals\Service\EventIntersection;
 
-use Bitrix\Booking\Internals\Service\Recurr;
 use Bitrix\Booking\Internals\Service\Rrule;
 
 class RruleWithRrule

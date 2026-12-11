@@ -16,6 +16,7 @@ use Bitrix\Main\Result;
  * the rows leave the rights of the role and become its `tableCells`, written by the save of the roles.
  * Values `R<id>` of a row are the rules of the cell: they become `tableRules` of the role
  * while the row rules are on; with them off the role gets no `tableRules`, so the stored links stay as they are.
+ * A group drawn before the save has rows `new_T<N>:<code>`: they count only for a group the request declares.
  */
 final class TableCellPayload
 {
@@ -23,6 +24,7 @@ final class TableCellPayload
 	public const RULE_VALUE_PREFIX = 'R';
 	// Parameter of the save: 'Y' when the slider was drawn with the row rules on and its cells hold them.
 	public const PARAMETER_ROW_RULES_SHOWN = 'rowRulesShown';
+	private const PLACEHOLDER_PATTERN = '/^new_T(0|[1-9]\d*)$/D';
 
 	public function __construct(private readonly ?bool $isRowRulesOn = null)
 	{
@@ -48,15 +50,42 @@ final class TableCellPayload
 	}
 
 	/**
+	 * Placeholders of the groups the request declares: heads `new_T<N>` that carry the group to create.
+	 *
+	 * @param array $accessRights Rights of the save request.
+	 *
+	 * @return string[]
+	 */
+	public static function getDeclaredPlaceholders(array $accessRights): array
+	{
+		$placeholders = [];
+		foreach ($accessRights as $accessRight)
+		{
+			$permissionId = is_array($accessRight) ? (string)($accessRight['id'] ?? '') : '';
+			if (
+				preg_match(self::PLACEHOLDER_PATTERN, $permissionId) === 1
+				&& is_array($accessRight['additionalRightData']['group'] ?? null)
+			)
+			{
+				$placeholders[] = $permissionId;
+			}
+		}
+
+		return array_values(array_unique($placeholders));
+	}
+
+	/**
 	 * @param array[] $userGroups Roles of the save request.
+	 * @param string[] $declaredPlaceholders Placeholders of the groups the save creates, see getDeclaredPlaceholders().
 	 *
 	 * @return Result Data: ['userGroups' => array[]] - the roles without table rows, a role that had them
 	 * carries `tableCells` - code of the table to TableRights, null for a table that follows its groups,
 	 * and, while the row rules are on, `tableRules` - code of the table to the ids of its rules, ascending.
 	 */
-	public function extract(array $userGroups): Result
+	public function extract(array $userGroups, array $declaredPlaceholders = []): Result
 	{
 		$result = new Result();
+		$declaredPlaceholders = array_fill_keys(array_map('strval', $declaredPlaceholders), true);
 
 		foreach ($userGroups as &$userGroup)
 		{
@@ -77,7 +106,10 @@ final class TableCellPayload
 			$accessRights = [];
 			foreach ($userGroup['accessRights'] as $accessRight)
 			{
-				$parsed = PermissionDictionary::parseTableRowPermissionId((string)($accessRight['id'] ?? ''));
+				$permissionId = (string)($accessRight['id'] ?? '');
+				$parsed = PermissionDictionary::parseTableRowPermissionId($permissionId)
+					?? self::parsePlaceholderRowId($permissionId)
+				;
 				if ($parsed === null)
 				{
 					$accessRights[] = $accessRight;
@@ -85,9 +117,16 @@ final class TableCellPayload
 					continue;
 				}
 
-				$rowValues[$parsed['tableCode']][(string)$accessRight['id']][] = (string)($accessRight['value'] ?? '');
+				if (isset($parsed['placeholder']) && !isset($declaredPlaceholders[$parsed['placeholder']]))
+				{
+					// the group was removed before the save, its rows were left behind by the screen
+					continue;
+				}
+
+				$rowValues[$parsed['tableCode']][$permissionId][] = (string)($accessRight['value'] ?? '');
 			}
 
+			$userGroup['accessRights'] = $accessRights;
 			if (empty($rowValues))
 			{
 				continue;
@@ -119,7 +158,6 @@ final class TableCellPayload
 				$tableRules[$tableCode] = $ruleIds;
 			}
 
-			$userGroup['accessRights'] = $accessRights;
 			$userGroup['tableCells'] = $tableCells;
 			if ($this->isRowRulesOn ?? Feature::isRowRulesEnabled())
 			{
@@ -150,9 +188,37 @@ final class TableCellPayload
 			$accessRights,
 			static fn($accessRight): bool => !(
 				is_array($accessRight)
-				&& PermissionDictionary::isTableRowPermission((string)($accessRight['id'] ?? ''))
+				&& (
+					PermissionDictionary::isTableRowPermission((string)($accessRight['id'] ?? ''))
+					|| self::parsePlaceholderRowId((string)($accessRight['id'] ?? '')) !== null
+				)
 			),
 		));
+	}
+
+	/**
+	 * Row of a table under a group drawn before the save. Recognized here only: the stored rows are read by
+	 * PermissionDictionary on every path, and a placeholder must not pass where a real group id is needed.
+	 *
+	 * @return array{placeholder: string, tableCode: string}|null
+	 */
+	private static function parsePlaceholderRowId(string $permissionId): ?array
+	{
+		if (preg_match('/^(new_T(?:0|[1-9]\d*)):(.+)$/sD', $permissionId, $matches) !== 1)
+		{
+			return null;
+		}
+
+		// the same bound as for the rows of a stored group: the code column of the bindings holds 250 characters
+		if (mb_strlen($matches[2]) > 250)
+		{
+			return null;
+		}
+
+		return [
+			'placeholder' => $matches[1],
+			'tableCode' => $matches[2],
+		];
 	}
 
 	/**

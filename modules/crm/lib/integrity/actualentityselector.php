@@ -1186,6 +1186,14 @@ class ActualEntitySelector
 			}
 
 			$criterion->sortDescendingByEntityTypeId();
+			if ($criterion instanceof DuplicateCommunicationCriterion)
+			{
+				$criterion->setAllowedEntityTypeIds([
+					\CCrmOwnerType::Lead,
+					\CCrmOwnerType::Contact,
+					\CCrmOwnerType::Company,
+				]);
+			}
 			$duplicate = $criterion->find(\CCrmOwnerType::Undefined, 250);
 			if($duplicate !== null)
 			{

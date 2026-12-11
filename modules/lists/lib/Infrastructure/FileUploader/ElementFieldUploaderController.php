@@ -89,7 +89,7 @@ final class ElementFieldUploaderController extends UploaderController
 		);
 	}
 
-	public function canUpload(?UploadRequest $uploadRequest = null): bool|CanUploadResult
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		if (!$this->hasRights())
 		{

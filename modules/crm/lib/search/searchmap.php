@@ -3,6 +3,8 @@
 namespace Bitrix\Crm\Search;
 
 use Bitrix\Crm\Integrity\DuplicateCommunicationCriterion;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\SearchProjection;
+use Bitrix\Main\Loader;
 use Bitrix\Main\NotSupportedException;
 use Bitrix\Main\UserTable;
 use CCrmFieldMulti;
@@ -314,6 +316,21 @@ class SearchMap
 		global $USER_FIELD_MANAGER;
 
 		$userTypeId = $userField['USER_TYPE_ID'] ?? '';
+		if ($userTypeId === 'rich_text')
+		{
+			if (Loader::includeModule('ui'))
+			{
+				foreach ((array)($userField['VALUE'] ?? []) as $value)
+				{
+					if (is_string($value))
+					{
+						$this->addText(SearchProjection::fromValue($value), 1024);
+					}
+				}
+			}
+
+			return;
+		}
 		if (
 			in_array($userTypeId, self::EMPTY_VALUE_SKIPPABLE_USER_TYPE_IDS, true)
 			&& self::isEmptyUserFieldValue($userField['VALUE'] ?? null)

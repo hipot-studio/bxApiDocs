@@ -6,11 +6,16 @@ namespace Bitrix\Booking\Command\Booking;
 
 use Bitrix\Booking\Entity\Booking\Booking;
 use Bitrix\Booking\Entity\Booking\BookingCollection;
+use Bitrix\Booking\Entity\Booking\BookingDealFailReason;
 use Bitrix\Booking\Entity\ExternalData\ItemType\CrmDealItemType;
 use Bitrix\Booking\Internals\Container;
 use Bitrix\Booking\Internals\Exception\Booking\BookingNotFoundException;
+use Bitrix\Booking\Internals\Exception\Booking\DealCategoryNotFoundException;
 use Bitrix\Booking\Internals\Exception\Exception;
 use Bitrix\Booking\Internals\Exception\InvalidArgumentException;
+use Bitrix\Booking\Internals\Exception\PermissionDenied;
+use Bitrix\Booking\Internals\Integration\Crm\DealCreationResult;
+use Bitrix\Booking\Internals\Integration\Crm\DealCreationTrigger;
 use Bitrix\Booking\Internals\Repository\BookingRepositoryInterface;
 use Bitrix\Booking\Internals\Repository\TransactionHandlerInterface;
 use Bitrix\Booking\Internals\Service\BookingService;
@@ -64,8 +69,19 @@ class CreateDealForBookingCommandHandler
 					throw new InvalidArgumentException('Deal is already linked to the booking');
 				}
 
-				$this->dealForBookingService->createAndLinkDeal($booking, $command->updatedBy);
-				(new BookingProvider())->withExternalData(new BookingCollection($booking));
+				$this->checkDealCreationResult(
+					$this->dealForBookingService->createAndLinkDeal(
+						$booking,
+						$command->updatedBy,
+						$command->categoryId,
+						DealCreationTrigger::Manual,
+					),
+				);
+				(new BookingProvider())->withExternalData(
+					new BookingCollection($booking),
+					$command->updatedBy,
+					checkPermissions: false,
+				);
 
 				$this->journalService->append(
 					new JournalEvent(
@@ -78,7 +94,11 @@ class CreateDealForBookingCommandHandler
 							'currentUserId' => $command->updatedBy,
 							'prevBooking' => $booking->toArray(),
 							'isOverbooking' => $this->bookingService
-								->checkIntersection($booking, true)
+								->checkIntersection(
+									booking: $booking,
+									allowOverbooking: true,
+									canCreateNewIntersection: false,
+								)
 								->hasIntersections(),
 						],
 					),
@@ -87,6 +107,28 @@ class CreateDealForBookingCommandHandler
 				return $booking;
 			},
 		);
+	}
+
+	/**
+	 * A deal asked for by hand and not created is always an error of the action: the user pressed the button
+	 * and nothing appeared. Only the wording differs, and only the missing funnel gets a code of its own.
+	 */
+	private function checkDealCreationResult(DealCreationResult $result): void
+	{
+		if ($result->isCreated())
+		{
+			return;
+		}
+
+		throw match ($result->getReason())
+		{
+			BookingDealFailReason::NoDealPermission, BookingDealFailReason::NoCategoryPermission
+				=> new PermissionDenied('can not create deal'),
+			BookingDealFailReason::CategoryNotFound
+				=> new DealCategoryNotFoundException(),
+			default
+				=> new Exception('Deal has not been created'),
+		};
 	}
 
 	private function checkFeatures(): void

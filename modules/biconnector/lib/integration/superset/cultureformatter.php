@@ -36,18 +36,24 @@ final class CultureFormatter
 		return self::resolveLanguageCode(Option::get(self::OPTION_MODULE, self::LOCALIZATION_LANGUAGE_CODE_OPTION));
 	}
 
-	/**
-	 * Resolves a stored language code: an empty one falls back to the portal language and is saved back.
-	 */
 	public static function resolveLanguageCode(string $storedLanguageCode): string
 	{
-		if (!empty($storedLanguageCode))
+		$language = $storedLanguageCode;
+		if (empty($language))
 		{
-			return $storedLanguageCode;
+			$language = self::getPortalLanguageCode();
 		}
 
-		$language = self::getPortalLanguageCode();
-		self::setLanguageCode($language);
+		$languages = self::getLanguageList();
+		if ($languages !== [] && !array_key_exists($language, $languages))
+		{
+			$language = 'en';
+		}
+
+		if ($language !== $storedLanguageCode)
+		{
+			self::setLanguageCode($language);
+		}
 
 		return $language;
 	}

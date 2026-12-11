@@ -204,6 +204,7 @@ final class File implements \JsonSerializable
 		return $info;
 	}
 
+	#[\ReturnTypeWillChange]
 	public function jsonSerialize()
 	{
 		return $this->getInfo();

@@ -14,6 +14,7 @@ class EntityMergerException extends Main\SystemException
 	const NOT_FOUND                                 = 50;
 	const UPDATE_FAILED                             = 60;
 	const DELETE_FAILED                             = 70;
+	const MISMATCH_DENIED                           = 80;
 	const CONFLICT_RESOLUTION_NOT_SUPPORTED         = 300;
 	const CONFLICT_OCCURRED                         = 310;
 	//RESERVED BY DealMergerException: 600, 610
@@ -92,6 +93,10 @@ class EntityMergerException extends Main\SystemException
 			elseif($code === self::DELETE_FAILED)
 			{
 				$message = "{$name} [{$entityID}] delete operation failed.";
+			}
+			elseif($code === self::MISMATCH_DENIED)
+			{
+				$message = 'The records may not be marked as no duplicates.';
 			}
 			else
 			{
@@ -172,6 +177,8 @@ class EntityMergerException extends Main\SystemException
 						'#TITLE#' => \CCrmOwnerType::GetCaption($this->getEntityTypeID(), $this->getEntityID())
 					)
 				);
+			case self::MISMATCH_DENIED:
+				return Main\Localization\Loc::getMessage('CRM_ENTITY_MERGER_EXCEPTION_MISMATCH_DENIED');
 		}
 
 		return Main\Localization\Loc::getMessage(

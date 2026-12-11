@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Crm;
+use Bitrix\Crm\Integration\BizProc\Document\TrackingFields;
 use Bitrix\Crm\V2\Internal\Integration\Bizproc\WorkflowDocument;
 
 if (!\Bitrix\Main\Loader::includeModule('bizproc'))
@@ -21,7 +22,36 @@ class CCrmDocumentLead extends CCrmDocument
 
 		$arResult = self::getEntityFields($arDocumentID['TYPE']);
 
+		self::appendClientTrackingSourceField(
+			$arResult,
+			\CCrmDocumentContact::getEntityFields(\CCrmOwnerType::ContactName),
+			\CCrmOwnerType::Contact
+		);
+		self::appendClientTrackingSourceField(
+			$arResult,
+			\CCrmDocumentCompany::getEntityFields(\CCrmOwnerType::CompanyName),
+			\CCrmOwnerType::Company
+		);
+
 		return $arResult;
+	}
+
+	private static function appendClientTrackingSourceField(
+		array &$thisFields,
+		array $clientFields,
+		int $entityTypeId
+	): void
+	{
+		if (!isset($clientFields['TRACKING_SOURCE_ID']))
+		{
+			return;
+		}
+
+		$field = $clientFields['TRACKING_SOURCE_ID'];
+		$field['Filterable'] = $field['Editable'] = false;
+		$field['Name'] = \CCrmOwnerType::GetDescription($entityTypeId) . ': ' . $field['Name'];
+
+		$thisFields[\CCrmOwnerType::ResolveName($entityTypeId) . '.TRACKING_SOURCE_ID'] = $field;
 	}
 
 	public static function GetDocument($documentId)
@@ -347,7 +377,7 @@ class CCrmDocumentLead extends CCrmDocument
 				'Editable' => true,
 				'Required' => false,
 			],
-		];
+		] + TrackingFields::getFields();
 
 		if (!class_exists(\Bitrix\Bizproc\BaseType\EntitySelector::class))
 		{
@@ -438,6 +468,8 @@ class CCrmDocumentLead extends CCrmDocument
 			throw new Exception("Entity fields must be array");
 		}
 
+		$arFields = TrackingFields::removeFrom($arFields);
+
 		global $DB;
 		$arFields = (new WorkflowDocument())->castFields(\CCrmOwnerType::Lead, $arFields);
 
@@ -468,7 +500,7 @@ class CCrmDocumentLead extends CCrmDocument
 			throw new Exception($CCrmEntity->LAST_ERROR);
 		}
 
-		if (isset($arFields['TRACKING_SOURCE_ID']))
+		if (!empty($arFields['TRACKING_SOURCE_ID']))
 		{
 			Crm\Tracking\UI\Details::saveEntityData(\CCrmOwnerType::Lead, $id, $arFields);
 		}
@@ -506,6 +538,7 @@ class CCrmDocumentLead extends CCrmDocument
 	{
 		global $DB;
 
+		$arFields = is_array($arFields) ? TrackingFields::removeFrom($arFields) : $arFields;
 		if(empty($arFields))
 		{
 			return;
@@ -614,6 +647,16 @@ class CCrmDocumentLead extends CCrmDocument
 
 		$updatedFields = $arFields;
 
+		$actualSourceFields = [];
+		$previousSourceFields = [];
+		Crm\Tracking\UI\Details::appendSourceComparison(
+			\CCrmOwnerType::Lead,
+			(int)$arDocumentID['ID'],
+			$arFields,
+			$actualSourceFields,
+			$previousSourceFields,
+		);
+
 		$CCrmEntity = new CCrmLead(false);
 		$res = $CCrmEntity->Update(
 			$arDocumentID['ID'],
@@ -636,7 +679,7 @@ class CCrmDocumentLead extends CCrmDocument
 			throw new Exception($CCrmEntity->LAST_ERROR);
 		}
 
-		if (isset($arFields['TRACKING_SOURCE_ID']))
+		if (array_key_exists('TRACKING_SOURCE_ID', $arFields))
 		{
 			Crm\Tracking\UI\Details::saveEntityData(
 				\CCrmOwnerType::Lead,
@@ -652,8 +695,8 @@ class CCrmDocumentLead extends CCrmDocument
 			->setContextModuleId('bizproc')
 			->runOnInnerDocumentUpdate(
 				new Crm\Integration\BizProc\Starter\Dto\RunDataDto(
-					actualFields: $updatedFields,
-					previousFields: $arPresentFields,
+					actualFields: $actualSourceFields + $updatedFields,
+					previousFields: $previousSourceFields + ($arPresentFields ?: []),
 				)
 			)
 		;

@@ -4,19 +4,30 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Internal\Service\State;
 
+use Bitrix\Main\Application;
+use Bitrix\Main\DB\Connection;
+use Bitrix\Main\SystemException;
 use Bitrix\Main\Validation\Validator\JsonValidator;
 use Bitrix\Main\Web\Json;
 use Bitrix\Tasks\V2\Internal\Entity\State\StateFlagKey;
 use Bitrix\Tasks\V2\Internal\Entity\State\StateFlags;
 use Bitrix\Tasks\V2\Internal\Repository\UserOptionRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\OptionDictionary;
+use Throwable;
 
 class StateFlagsService
 {
+	private const LOCK_PREFIX = 'tasks.state.flags.';
+	private const LOCK_TIMEOUT = 10;
+
+	private readonly Connection $connection;
+
 	public function __construct(
 		private readonly UserOptionRepositoryInterface $userOptionRepository,
+		?Connection $connection = null,
 	)
 	{
+		$this->connection = $connection ?? Application::getConnection();
 	}
 
 	public function get(OptionDictionary $option, int $userId): StateFlags
@@ -33,6 +44,40 @@ class StateFlagsService
 		if (!empty($value))
 		{
 			$this->userOptionRepository->add($option, $userId, Json::encode($value));
+		}
+	}
+
+	public function merge(StateFlags $flags, OptionDictionary $option, int $userId): void
+	{
+		$lockName = self::LOCK_PREFIX . $option->value . '.' . $userId;
+		if (!$this->connection->lock($lockName, self::LOCK_TIMEOUT))
+		{
+			throw new SystemException('Unable to acquire the state flags lock.');
+		}
+
+		try
+		{
+			$stored = $this->get($option, $userId);
+			$this->set(
+				new StateFlags(
+					needsControl: $flags->needsControl ?? $stored->needsControl,
+					matchesWorkTime: $flags->matchesWorkTime ?? $stored->matchesWorkTime,
+					defaultRequireResult: $flags->defaultRequireResult ?? $stored->defaultRequireResult,
+					allowsTimeTracking: $flags->allowsTimeTracking ?? $stored->allowsTimeTracking,
+				),
+				$option,
+				$userId,
+			);
+		}
+		finally
+		{
+			try
+			{
+				$this->connection->unlock($lockName);
+			}
+			catch (Throwable)
+			{
+			}
 		}
 	}
 

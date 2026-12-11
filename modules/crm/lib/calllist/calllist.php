@@ -9,6 +9,9 @@ use Bitrix\Crm\CallList\Internals\CallListItemTable;
 use Bitrix\Crm\CallList\Internals\CallListTable;
 use Bitrix\Crm\CompanyAddress;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Service\UserPermissions\EntityPermissions\Item as ItemPermissions;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
@@ -107,7 +110,11 @@ final class CallList
 				$itemIds[] = $item->getElementId();
 			}
 
-			$itemFields = self::resolveItemFields($callList->getEntityTypeId(), $itemIds);
+			$itemFields = self::resolveItemFields(
+				$callList->getEntityTypeId(),
+				$itemIds,
+				$checkPermissions ? $userId : null,
+			);
 
 			foreach ($callList->items as $key => $item)
 			{
@@ -812,10 +819,18 @@ final class CallList
 	/**
 	 * @param int $entityTypeId
 	 * @param array $itemIds
+	 * @param int|null $readerId The user the list is shown to; null - nobody reads it.
 	 * @return array
 	 */
-	protected static function resolveItemFields($entityTypeId, array $itemIds)
+	protected static function resolveItemFields($entityTypeId, array $itemIds, ?int $readerId = null)
 	{
+		// The client of a record is the one the list calls: closed to the reader in the pipeline of the record,
+		// it is neither shown nor called from the record.
+		$closedClients = $readerId === null
+			? []
+			: self::closedClientTypeIds((int)$entityTypeId, $itemIds, $readerId)
+		;
+
 		$filter = array(
 			'=ID' => $itemIds,
 			'CHECK_PERMISSIONS' => 'Y'
@@ -827,13 +842,33 @@ final class CallList
 				$cursor = \CCrmLead::getListEx(array(), $filter, false, false, array('ID', 'HONORIFIC', 'NAME', 'SECOND_NAME', 'LAST_NAME', 'COMPANY_TITLE', 'POST', 'TITLE'));
 				break;
 			case \CCrmOwnerType::Contact:
-				$cursor = \CCrmContact::getListEx(array(), $filter, false, false, array('ID', 'HONORIFIC', 'NAME', 'SECOND_NAME', 'LAST_NAME', 'COMPANY_TITLE', 'POST'));
+				$cursor = \CCrmContact::getListEx(
+					array(),
+					$filter,
+					false,
+					false,
+					array(
+						'ID', 'HONORIFIC', 'NAME', 'SECOND_NAME', 'LAST_NAME', 'COMPANY_TITLE', 'POST', 'CATEGORY_ID',
+					),
+				);
 				break;
 			case \CCrmOwnerType::Company:
-				$cursor = \CCrmCompany::getListEx(array(), $filter, false, false, array('ID', 'TITLE', 'ADDRESS', 'COMMENTS'));
+				$cursor = \CCrmCompany::getListEx(
+					array(),
+					$filter,
+					false,
+					false,
+					array('ID', 'TITLE', 'ADDRESS', 'COMMENTS', 'CATEGORY_ID'),
+				);
 				break;
 			case \CCrmOwnerType::Deal:
-				$cursor = \CCrmDeal::getListEx(array(), $filter, false, false, array('ID', 'TITLE', 'CONTACT_ID', 'COMPANY_ID'));
+				$cursor = \CCrmDeal::getListEx(
+					array(),
+					$filter,
+					false,
+					false,
+					array('ID', 'TITLE', 'CONTACT_ID', 'COMPANY_ID', 'CATEGORY_ID'),
+				);
 				break;
 			case \CCrmOwnerType::Quote:
 				$cursor = \CCrmQuote::getList(array(), $filter, false, false, array('ID', 'TITLE', 'CONTACT_ID', 'COMPANY_ID'));
@@ -848,9 +883,22 @@ final class CallList
 		$result = array();
 		$companyIds = array();
 		$contactIds = array();
+		// A row is shown to the reader of the list: the values closed to him in the pipeline of the record go.
+		$rowConcealment = $readerId === null ? null : new LegacyRowConcealment();
 		while($row = $cursor->Fetch())
 		{
+			if ($rowConcealment !== null)
+			{
+				$row = $rowConcealment->withoutClosedValues(
+					$row,
+					(int)$entityTypeId,
+					isset($row['CATEGORY_ID']) ? (int)$row['CATEGORY_ID'] : null,
+					$readerId,
+				);
+			}
 			$formattedName = '';
+			$isContactOpen = !isset($closedClients[(int)$row['ID']][\CCrmOwnerType::Contact]);
+			$isCompanyOpen = !isset($closedClients[(int)$row['ID']][\CCrmOwnerType::Company]);
 			switch ($entityTypeId)
 			{
 				case \CCrmOwnerType::Lead:
@@ -887,12 +935,12 @@ final class CallList
 					break;
 				case \CCrmOwnerType::Deal:
 					$formattedName = $row['TITLE'];
-					if($row['CONTACT_ID'] > 0)
+					if($row['CONTACT_ID'] > 0 && $isContactOpen)
 					{
 						$result[$row['ID']]['CONTACT_ID'] = (int)$row['CONTACT_ID'];
 						$contactIds[$row['CONTACT_ID']] = true;
 					}
-					else if($row['COMPANY_ID'] > 0)
+					else if($row['COMPANY_ID'] > 0 && $isCompanyOpen)
 					{
 						$result[$row['ID']]['COMPANY_ID'] = (int)$row['COMPANY_ID'];
 						$companyIds[$row['COMPANY_ID']] = true;
@@ -901,12 +949,12 @@ final class CallList
 					break;
 				case \CCrmOwnerType::Quote:
 					$formattedName = $row['TITLE'];
-					if($row['CONTACT_ID'] > 0)
+					if($row['CONTACT_ID'] > 0 && $isContactOpen)
 					{
 						$result[$row['ID']]['CONTACT_ID'] = (int)$row['CONTACT_ID'];
 						$contactIds[$row['CONTACT_ID']] = true;
 					}
-					else if($row['COMPANY_ID'] > 0)
+					else if($row['COMPANY_ID'] > 0 && $isCompanyOpen)
 					{
 						$result[$row['ID']]['COMPANY_ID'] = (int)$row['COMPANY_ID'];
 						$companyIds[$row['COMPANY_ID']] = true;
@@ -915,12 +963,12 @@ final class CallList
 					break;
 				case \CCrmOwnerType::Invoice:
 					$formattedName = $row['ORDER_TOPIC'];
-					if($row['UF_CONTACT_ID'] > 0)
+					if($row['UF_CONTACT_ID'] > 0 && $isContactOpen)
 					{
 						$result[$row['ID']]['CONTACT_ID'] = (int)$row['UF_CONTACT_ID'];
 						$contactIds[$row['UF_CONTACT_ID']] = true;
 					}
-					else if($row['UF_COMPANY_ID'] > 0)
+					else if($row['UF_COMPANY_ID'] > 0 && $isCompanyOpen)
 					{
 						$result[$row['ID']]['COMPANY_ID'] = (int)$row['UF_COMPANY_ID'];
 						$companyIds[$row['UF_COMPANY_ID']] = true;
@@ -952,24 +1000,26 @@ final class CallList
 		}
 
 		$itemPermissions = Container::getInstance()->getUserPermissions()->item();
+		$itemPermissions->startPermissionAttributesBatch();
+		try
+		{
+			$contactIds = self::filterReadableIds($itemPermissions, CCrmOwnerType::Contact, $contactIds);
+			$companyIds = self::filterReadableIds($itemPermissions, CCrmOwnerType::Company, $companyIds);
+		}
+		finally
+		{
+			$itemPermissions->stopPermissionAttributesBatch();
+		}
 
-		$contactIds = array_filter(
-			$contactIds,
-			static fn($contactId) => $itemPermissions->canRead(CCrmOwnerType::Contact, $contactId),
-		);
 		$contactFields =
 			count($contactIds) > 0
-				? self::resolveItemFields(\CCrmOwnerType::Contact, array_keys($contactIds))
+				? self::resolveItemFields(\CCrmOwnerType::Contact, array_keys($contactIds), $readerId)
 				: []
 		;
 
-		$companyIds = array_filter(
-			$companyIds,
-			static fn($companyId) => $itemPermissions->canRead(CCrmOwnerType::Company, $companyId),
-		);
 		$companyFields =
 			count($companyIds) > 0
-				? self::resolveItemFields(\CCrmOwnerType::Company, array_keys($companyIds))
+				? self::resolveItemFields(\CCrmOwnerType::Company, array_keys($companyIds), $readerId)
 				: []
 		;
 
@@ -997,6 +1047,59 @@ final class CallList
 		}
 
 		return $result;
+	}
+
+	/**
+	 * @param array<int, true> $ids entity ids as keys
+	 * @return array<int, true>
+	 */
+	private static function filterReadableIds(ItemPermissions $permissions, int $entityTypeId, array $ids): array
+	{
+		if (empty($ids))
+		{
+			return [];
+		}
+
+		$permissions->preloadPermissionAttributes($entityTypeId, array_map('intval', array_keys($ids)));
+
+		return array_filter(
+			$ids,
+			static fn($id) => $permissions->canRead($entityTypeId, (int)$id),
+			ARRAY_FILTER_USE_KEY,
+		);
+	}
+
+	/**
+	 * The clients (a contact, a company) closed to the reader in the records of a list, by the record: the
+	 * pipelines of the records are read at once, and nothing is read for a reader nothing is hidden from.
+	 *
+	 * @param int[] $itemIds
+	 * @return array<int, array<int, true>> the record => the entity types of its closed clients
+	 */
+	private static function closedClientTypeIds(int $entityTypeId, array $itemIds, int $readerId): array
+	{
+		$guard = new LegacyHistoryGuard();
+		if (!$guard->mayCloseAnythingTo($readerId))
+		{
+			return [];
+		}
+
+		$itemIds = array_map('intval', $itemIds);
+		$guard->readPipelinesOfRecords(
+			array_map(
+				static fn (int $itemId): array => ['ENTITY_TYPE_ID' => $entityTypeId, 'ENTITY_ID' => $itemId],
+				$itemIds,
+			),
+			$readerId,
+		);
+
+		$closed = [];
+		foreach ($itemIds as $itemId)
+		{
+			$closed[$itemId] = $guard->closedClientTypeIdsOfRecord($entityTypeId, $itemId, $readerId);
+		}
+
+		return array_filter($closed);
 	}
 
 	/**

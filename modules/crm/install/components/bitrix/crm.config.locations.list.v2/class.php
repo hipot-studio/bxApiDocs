@@ -115,10 +115,23 @@ class CBitrixCrmConfigLocationList2Component extends CBitrixComponent
 	 */
 	protected function checkParameters()
 	{
+		$router = \Bitrix\Crm\Service\Container::getInstance()->getRouter();
+		$importUrl = $router->getLocationImportUrl();
+		if ($importUrl === null)
+		{
+			$this->errors['FATAL'][] = Loc::getMessage('CRM_CLL2_IMPORT_URL_UNAVAILABLE');
+
+			return false;
+		}
+
+		$this->arParams['PATH_TO_LOCATIONS_ADD'] ??= $router->getLocationAddUrl()->getUri();
+		$this->arParams['PATH_TO_LOCATIONS_EDIT'] ??= $router->getLocationEditUrlTemplate()->getUri();
+		$this->arParams['PATH_TO_LOCATIONS_IMPORT'] ??= $importUrl->getUri();
 		$this->arParams['PATH_TO_LOCATIONS_LIST'] = CrmCheckPath('PATH_TO_LOCATIONS_LIST', $this->arParams['PATH_TO_LOCATIONS_LIST'], '');
 		$this->arParams['PATH_TO_LOCATIONS_ADD'] = CrmCheckPath('PATH_TO_LOCATIONS_ADD', $this->arParams['PATH_TO_LOCATIONS_ADD'], '?add');
 		$this->arParams['PATH_TO_LOCATIONS_EDIT'] = CrmCheckPath('PATH_TO_LOCATIONS_EDIT', $this->arParams['PATH_TO_LOCATIONS_EDIT'], '?loc_id=#loc_id#&edit');
 		$this->arParams['PATH_TO_LOCATIONS_IMPORT'] = CrmCheckPath('PATH_TO_LOCATIONS_IMPORT', $this->arParams['PATH_TO_LOCATIONS_IMPORT'], '?import');
+		$this->dbResult['IMPORT_URL'] = $importUrl->getUri();
 
 		return true;
 	}
@@ -236,7 +249,7 @@ class CBitrixCrmConfigLocationList2Component extends CBitrixComponent
 			'filterId' => self::GRID_ID,
 			'addUrl' => $this->arParams['PATH_TO_LOCATIONS_ADD'],
 			'editUrlTemplate' => $this->arParams['PATH_TO_LOCATIONS_EDIT'],
-			'importUrl' => $this->arParams['PATH_TO_LOCATIONS_IMPORT'],
+			'importUrl' => $this->dbResult['IMPORT_URL'],
 			'batchController' => self::BATCH_CONTROLLER,
 		];
 	}

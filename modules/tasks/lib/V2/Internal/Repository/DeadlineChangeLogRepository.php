@@ -34,19 +34,12 @@ class DeadlineChangeLogRepository implements DeadlineChangeLogRepositoryInterfac
 		}
 	}
 
-	public function clean(int $taskId): bool
+	public function clean(int $taskId): void
 	{
-		$changes = DeadlineChangeLogTable::getList([
-			'select' => ['ID'],
-			'filter' => ['TASK_ID' => $taskId],
-		])->fetchAll();
-
-		foreach ($changes as $change)
-		{
-			DeadlineChangeLogTable::delete($change['ID']);
-		}
-
-		return true;
+		$connection = DeadlineChangeLogTable::getEntity()->getConnection();
+		$tableName = DeadlineChangeLogTable::getTableName();
+		$connection->queryExecute("DELETE FROM {$tableName} WHERE TASK_ID = {$taskId}");
+		DeadlineChangeLogTable::cleanCache();
 	}
 
 	/**

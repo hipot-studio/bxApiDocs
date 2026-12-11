@@ -27,6 +27,7 @@ use Bitrix\Crm\Security\QueryBuilder\OptionsBuilder;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Tracking;
 use Bitrix\Crm\UtmTable;
+use Bitrix\Crm\V2\Internal\Service\SystemField\HiddenRequiredFieldGuard;
 use Bitrix\Main;
 use Bitrix\Main\Text\HtmlFilter;
 
@@ -296,8 +297,7 @@ class CAllCrmCompany
 			),
 			'INDUSTRY' => array(
 				'TYPE' => 'crm_status',
-				'CRM_STATUS_TYPE' => 'INDUSTRY',
-				'ATTRIBUTES' => [CCrmFieldInfoAttr::HasDefaultValue]
+				'CRM_STATUS_TYPE' => 'INDUSTRY'
 			),
 			'EMPLOYEES' => array(
 				'TYPE' => 'crm_status',
@@ -1272,6 +1272,13 @@ class CAllCrmCompany
 		return !empty($result) ? $result : false;
 	}
 
+	private static function getLogoField(): ?Crm\Field
+	{
+		return Container::getInstance()->getFactory(CCrmOwnerType::Company)
+			?->getFieldsCollection()->getField(Item\Company::FIELD_NAME_LOGO)
+		;
+	}
+
 	public function Add(array &$arFields, $bUpdateSearch = true, $options = array())
 	{
 		global $DB;
@@ -1421,12 +1428,36 @@ class CAllCrmCompany
 			}
 			//<-- Statistics & History
 
-			if(isset($arFields['LOGO'])
-				&& is_array($arFields['LOGO'])
-				&& CFile::CheckImageFile($arFields['LOGO']) == '')
+			$fileUploader = Container::getInstance()->getFileUploader();
+			if (isset($arFields['LOGO']) && is_scalar($arFields['LOGO']) && $arFields['LOGO'] !== '')
 			{
-				$arFields['LOGO']['MODULE_ID'] = 'crm';
-				CFile::SaveForDB($arFields, 'LOGO', 'crm');
+				$arFields['LOGO'] = (int)$arFields['LOGO'];
+			}
+			if (isset($arFields['LOGO']) && is_numeric($arFields['LOGO']) && $arFields['LOGO'] > 0)
+			{
+				$logoField = self::getLogoField();
+				if ($logoField === null || !$fileUploader->canBindFile($logoField, (int)$arFields['LOGO']))
+				{
+					$this->LAST_ERROR = Crm\Controller\ErrorCode::getFileNotAllowedError(
+						$logoField?->getTitle() ?? GetMessage('CRM_COMPANY_FIELD_LOGO'),
+					)->getMessage();
+					$arFields['RESULT_MESSAGE'] = &$this->LAST_ERROR;
+
+					return false;
+				}
+			}
+			elseif (isset($arFields['LOGO']) && is_array($arFields['LOGO']))
+			{
+				$arFields['LOGO'] = $fileUploader->sanitizeFileData($arFields['LOGO']);
+				if (empty($arFields['LOGO']['name']))
+				{
+					unset($arFields['LOGO']);
+				}
+				elseif (CFile::CheckImageFile($arFields['LOGO']) == '')
+				{
+					$arFields['LOGO']['MODULE_ID'] = 'crm';
+					CFile::SaveForDB($arFields, 'LOGO', 'crm');
+				}
 			}
 
 			//region Setup HAS_EMAIL & HAS_PHONE & HAS_IMOL fields
@@ -1928,31 +1959,82 @@ class CAllCrmCompany
 				$permissionAttributesHelper->setConcernedUserIds($originalObserverIDs);
 			}
 
-			if(isset($arFields['LOGO']))
+			if (isset($arFields['LOGO']))
 			{
-				if(is_numeric($arFields['LOGO']) && $arFields['LOGO'] > 0)
+				$fileUploader = Container::getInstance()->getFileUploader();
+				$currentLogoId = (int)($arRow['LOGO'] ?? 0);
+				if (is_scalar($arFields['LOGO']) && $arFields['LOGO'] !== '')
 				{
-					//New file editor (file is already saved)
-					if(isset($arFields['LOGO_del']) && $arFields['LOGO_del'] > 0)
+					$arFields['LOGO'] = (int)$arFields['LOGO'];
+				}
+				if (is_numeric($arFields['LOGO']) && $arFields['LOGO'] > 0)
+				{
+					$logoId = (int)$arFields['LOGO'];
+					$logoField = self::getLogoField();
+					if (
+						$logoId !== $currentLogoId
+						&& ($logoField === null || !$fileUploader->canBindFile($logoField, $logoId))
+					)
 					{
-						CFile::Delete($arFields['LOGO_del']);
-						if($arFields['LOGO'] == $arFields['LOGO_del'])
+						$this->LAST_ERROR = Crm\Controller\ErrorCode::getFileNotAllowedError(
+							$logoField?->getTitle() ?? GetMessage('CRM_COMPANY_FIELD_LOGO'),
+						)->getMessage();
+						$arFields['RESULT_MESSAGE'] = &$this->LAST_ERROR;
+
+						return false;
+					}
+
+					if (
+						isset($arFields['LOGO_del'])
+						&& is_numeric($arFields['LOGO_del'])
+						&& (int)$arFields['LOGO_del'] === $currentLogoId
+						&& $currentLogoId > 0
+					)
+					{
+						if ($fileUploader->isCrmModuleFile($currentLogoId))
+						{
+							CFile::Delete($currentLogoId);
+						}
+						if ($logoId === $currentLogoId)
 						{
 							$arFields['LOGO'] = '';
 						}
 					}
 				}
-				elseif(is_array($arFields['LOGO']) && CFile::CheckImageFile($arFields['LOGO']) == '')
+				elseif (is_array($arFields['LOGO']))
 				{
-					//todo some strange file replacement logic
-					//Old file editor (file id is not saved yet)
-					$arFields['LOGO']['MODULE_ID'] = 'crm';
-					if($arFields['LOGO_del'] == 'Y' && !empty($arRow['LOGO']))
-						CFile::Delete($arRow['LOGO']);
-					CFile::SaveForDB($arFields, 'LOGO', 'crm');
-					if($arFields['LOGO_del'] == 'Y' && !isset($arFields['LOGO']))
-						$arFields['LOGO'] = '';
+					$arFields['LOGO'] = $fileUploader->sanitizeFileData($arFields['LOGO']);
+					if (empty($arFields['LOGO']['name']) || CFile::CheckImageFile($arFields['LOGO']) == '')
+					{
+						$deleteLogo = ($arFields['LOGO_del'] ?? null) === 'Y';
+						if ($deleteLogo && $currentLogoId > 0 && $fileUploader->isCrmModuleFile($currentLogoId))
+						{
+							CFile::Delete($currentLogoId);
+						}
+						if (empty($arFields['LOGO']['name']))
+						{
+							unset($arFields['LOGO']);
+						}
+						else
+						{
+							$arFields['LOGO']['MODULE_ID'] = 'crm';
+							CFile::SaveForDB($arFields, 'LOGO', 'crm');
+						}
+						if ($deleteLogo && !isset($arFields['LOGO']))
+						{
+							$arFields['LOGO'] = '';
+						}
+					}
 				}
+			}
+			elseif (($arFields['LOGO_del'] ?? null) === 'Y')
+			{
+				$currentLogoId = (int)($arRow['LOGO'] ?? 0);
+				if ($currentLogoId > 0 && Container::getInstance()->getFileUploader()->isCrmModuleFile($currentLogoId))
+				{
+					CFile::Delete($currentLogoId);
+				}
+				$arFields['LOGO'] = '';
 			}
 
 			//region Observers
@@ -2606,6 +2688,12 @@ class CAllCrmCompany
 			$bizproc->processDeletion($ID);
 		}
 
+		// the right to read the company is not observable once its row is gone
+		$pullItemTagUserIds = Crm\Integration\PullManager::getInstance()->getItemTagEventRecipients(
+			['id' => $ID],
+			['TYPE' => self::$TYPE_NAME],
+		);
+
 		$enableRecycleBin = \Bitrix\Crm\Recycling\CompanyController::isEnabled()
 			&& \Bitrix\Crm\Settings\CompanySettings::getCurrent()->isRecycleBinEnabled();
 
@@ -2768,7 +2856,9 @@ class CAllCrmCompany
 				'SKIP_CURRENT_USER' => false,
 				'EVENT_ID' => ($arOptions['eventId'] ?? null),
 				'CATEGORY_ID' => ($arFields['CATEGORY_ID'] ?? 0),
-			]
+			],
+			null,
+			$pullItemTagUserIds,
 		);
 
 		return true;
@@ -2877,18 +2967,25 @@ class CAllCrmCompany
 					$ID,
 					$fieldsToCheck,
 					Crm\Attribute\FieldOrigin::UNDEFINED,
-					isset($options['FIELD_CHECK_OPTIONS']) && is_array($options['FIELD_CHECK_OPTIONS'])
-						? $options['FIELD_CHECK_OPTIONS']
-						: []
+					(
+						isset($options['FIELD_CHECK_OPTIONS']) && is_array($options['FIELD_CHECK_OPTIONS'])
+							? $options['FIELD_CHECK_OPTIONS']
+							: []
+					)
+					+ [Crm\Attribute\FieldAttributeManager::OPTION_SEPARATE_HIDDEN_SYSTEM_FIELDS => true]
 				);
 
 				$requiredSystemFields = $requiredFields[Crm\Attribute\FieldOrigin::SYSTEM] ?? [];
+				$hiddenRequiredFields = $requiredFields[Crm\Attribute\FieldAttributeManager::HIDDEN_SYSTEM_FIELDS]
+					?? [];
 
-				if (!empty($requiredSystemFields))
+				if (!empty($requiredSystemFields) || !empty($hiddenRequiredFields))
 				{
 					$validator = new Crm\Entity\CompanyValidator($ID, $fieldsToCheck);
 					$validationErrors = [];
-					foreach($requiredSystemFields as $fieldName)
+					$hiddenValidationErrors = [];
+					$isHiddenFieldEmpty = false;
+					foreach(array_merge($requiredSystemFields, $hiddenRequiredFields) as $fieldName)
 					{
 						if (
 							!$isUpdate
@@ -2900,7 +2997,14 @@ class CAllCrmCompany
 							)
 						)
 						{
-							$validator->checkFieldPresence($fieldName, $validationErrors);
+							if (!in_array($fieldName, $hiddenRequiredFields, true))
+							{
+								$validator->checkFieldPresence($fieldName, $validationErrors);
+							}
+							elseif (!$validator->checkFieldPresence($fieldName, $hiddenValidationErrors))
+							{
+								$isHiddenFieldEmpty = true;
+							}
 						}
 					}
 
@@ -2909,6 +3013,13 @@ class CAllCrmCompany
 						$e = new CAdminException($validationErrors);
 						$this->checkExceptions[] = $e;
 						$this->LAST_ERROR .= $e->GetString();
+					}
+
+					// A required field hidden from the user is refused without its name and without a check
+					// exception: the exception would open the window of a field the user cannot see.
+					if ($isHiddenFieldEmpty)
+					{
+						$this->LAST_ERROR .= HiddenRequiredFieldGuard::getMessage() . '<br>';
 					}
 				}
 			}
@@ -3659,7 +3770,7 @@ class CAllCrmCompany
 			return $result;
 		}
 
-		return new class($result) extends \CDBResult
+		return new class($result, self::TABLE_NAME) extends \Bitrix\Crm\Entity\CommentsResult
 		{
 			protected function AfterFetch(&$res)
 			{

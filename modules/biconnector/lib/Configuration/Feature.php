@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Configuration;
 use Bitrix\Bitrix24;
 use Bitrix\BIConnector\Configuration\Feature\ChartAnalysisFlag;
 use Bitrix\BIConnector\Configuration\Feature\DemoReportsFlag;
+use Bitrix\BIConnector\Configuration\Feature\TableLinksFlag;
 use Bitrix\BIConnector\Configuration\Feature\SourcePermissionsFlag;
 use Bitrix\BIConnector\Configuration\Feature\RowRulesFlag;
 use Bitrix\BIConnector\Configuration\Feature\TablePermissionsFlag;
@@ -28,7 +29,6 @@ final class Feature
 	public const CHECK_PERMISSION_BY_GROUP_OPTION = 'check_permissions_by_group';
 	public const BITRIXGPT_BI_CONSTRUCTOR = 'bitrixgpt_bi_constructor';
 	public const BI_AI_AGENTS_SECTION = 'bi_ai_agents_section';
-	public const BI_AI_AGENTS_CARDS = 'bi_ai_agents_cards';
 	public const AGGREGATION_PUSHDOWN = 'aggregation_pushdown';
 	public const BI_DEMO_REPORTS = 'bi_demo_reports';
 	public const REST_AGGREGATION_PUSHDOWN = 'rest_aggregation_pushdown';
@@ -173,6 +173,20 @@ final class Feature
 		;
 	}
 
+	/**
+	 * Links between table rows work only on top of the rules on rows.
+	 * Turned on after the rules on rows are released and never turned off.
+	 *
+	 * @return bool
+	 */
+	public static function isTableLinksEnabled(): bool
+	{
+		return
+			self::isRowRulesEnabled()
+			&& Main\Config\Feature::isEnabled(TableLinksFlag::class)
+		;
+	}
+
 	public static function isChartAnalysisEnabled(): bool
 	{
 		return Main\Config\Feature::isEnabled(ChartAnalysisFlag::class);
@@ -186,11 +200,6 @@ final class Feature
 	public static function isAiAgentsSectionEnabled(): bool
 	{
 		return Main\Config\Feature::isEnabled(Features\AiAgentsSection::class);
-	}
-
-	public static function isAiAgentsCardsEnabled(): bool
-	{
-		return Main\Config\Feature::isEnabled(Features\AiAgentsCards::class);
 	}
 
 	/**

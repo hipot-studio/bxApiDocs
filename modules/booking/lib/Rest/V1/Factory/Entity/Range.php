@@ -60,11 +60,22 @@ class Range extends EntityFactory
 	{
 		$range = new \Bitrix\Booking\Entity\Slot\Range();
 
-		$range->setFrom((int)$fields['FROM']);
-		$range->setTo((int)$fields['TO']);
+		$range->setIsCompanySchedule((bool)($fields['IS_COMPANY_SCHEDULE'] ?? false));
 		$range->setTimezone((string)$fields['TIMEZONE']);
-		$range->setWeekDays((array)$fields['WEEK_DAYS']);
 		$range->setSlotSize((int)$fields['SLOT_SIZE']);
+
+		if ($range->isCompanySchedule())
+		{
+			return $range;
+		}
+
+		if (!isset($fields['FROM'], $fields['TO'], $fields['WEEK_DAYS']))
+		{
+			throw new InvalidArgumentException('Hours and week days are required without the company schedule');
+		}
+
+		$range->setTime((int)$fields['FROM'], (int)$fields['TO']);
+		$range->setWeekDays((array)$fields['WEEK_DAYS']);
 
 		return $range;
 	}

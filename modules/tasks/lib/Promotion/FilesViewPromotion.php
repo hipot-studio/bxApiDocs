@@ -17,26 +17,36 @@ class FilesViewPromotion extends AbstractPromotion
 
 	public function shouldShow(int $userId): bool
 	{
-		if (!Loader::includeModule('intranet'))
+		if ($this->isViewed($userId) || $this->isNotSuitable($userId))
 		{
 			return false;
 		}
 
-		if ($this->isViewed($userId) || !$this->isSuitableRegion())
+		if (!$this->isIntranetInstalled() || !$this->isSuitableRegion())
 		{
 			return false;
 		}
 
-		$portalCreateDate = (new Portal())->getCreationDateTime();
+		$suitableTimestamp = $this->getMinimumSuitablePortalCreationDate()->getTimestamp();
+
+		$portalCreationDate = $this->getPortalCreationDate();
+		if ($portalCreationDate !== null && $portalCreationDate->getTimestamp() >= $suitableTimestamp)
+		{
+			return false;
+		}
+
 		$userDateRegister = $this->getUserDateRegister($userId);
-		$suitablePortalCreationDate = $this->getMinimumSuitablePortalCreationDate();
+		if ($userDateRegister !== null && $userDateRegister->getTimestamp() > $suitableTimestamp)
+		{
+			$this->markNotSuitable($userId);
 
-		return ($portalCreateDate?->getTimestamp() < $suitablePortalCreationDate->getTimestamp())
-			&& (!$userDateRegister || $userDateRegister->getTimestamp() <= $suitablePortalCreationDate->getTimestamp())
-		;
+			return false;
+		}
+
+		return true;
 	}
 
-	private function getUserDateRegister(int $userId): ?DateTime
+	protected function getUserDateRegister(int $userId): ?DateTime
 	{
 		$row = UserTable::query()
 			->setSelect(['DATE_REGISTER'])
@@ -55,10 +65,44 @@ class FilesViewPromotion extends AbstractPromotion
 		;
 	}
 
-	private function isSuitableRegion(): bool
+	protected function isSuitableRegion(): bool
 	{
 		$region = Application::getInstance()->getLicense()->getRegion();
 
 		return $region !== 'cn';
+	}
+
+	protected function isIntranetInstalled(): bool
+	{
+		return Loader::includeModule('intranet');
+	}
+
+	protected function getPortalCreationDate(): ?DateTime
+	{
+		return (new Portal())->getCreationDateTime();
+	}
+
+	protected function isNotSuitable(int $userId): bool
+	{
+		$option = \CUserOptions::GetOption('tasks', $this->getNotSuitableOptionName(), false, $userId);
+
+		return $option === true;
+	}
+
+	protected function markNotSuitable(int $userId): bool
+	{
+		return
+			\CUserOptions::SetOption(
+				'tasks',
+				$this->getNotSuitableOptionName(),
+				true,
+				false,
+				$userId
+			);
+	}
+
+	protected function getNotSuitableOptionName(): string
+	{
+		return 'promo_' . $this->getPromotionType()->value . '_not_suitable';
 	}
 }

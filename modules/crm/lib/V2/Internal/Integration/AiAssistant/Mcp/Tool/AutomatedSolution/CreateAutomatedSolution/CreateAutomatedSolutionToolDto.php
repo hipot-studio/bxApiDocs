@@ -14,7 +14,24 @@ final class CreateAutomatedSolutionToolDto extends AbstractToolDto
 {
 	public const MAX_TITLE_LENGTH = 255;
 
+	public const MAX_CODE_LENGTH = 255;
+
 	public ?string $title = null;
+	public ?string $code = null;
+
+	private bool $isCodeProvided = false;
+
+	public function isCodeProvided(): bool
+	{
+		return $this->isCodeProvided;
+	}
+
+	protected function initProperties(array $fields)
+	{
+		parent::initProperties($fields);
+
+		$this->isCodeProvided = array_key_exists('code', $fields);
+	}
 
 	protected function getValidators(array $fields): array
 	{
@@ -23,6 +40,8 @@ final class CreateAutomatedSolutionToolDto extends AbstractToolDto
 			new StringField($this, 'title'),
 			new NotEmptyField($this, 'title'),
 			new StringLengthField($this, 'title', max: self::MAX_TITLE_LENGTH),
+			// an explicit null is not a string; the format and the uniqueness are checked when the address is saved
+			new StringField($this, 'code'),
 		];
 	}
 }

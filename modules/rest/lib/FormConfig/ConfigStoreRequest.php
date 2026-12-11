@@ -19,6 +19,11 @@ class ConfigStoreRequest implements ConfigStoreInterface
 	{
 		$request = Application::getInstance()->getContext()->getRequest();
 		$jsonConfig = $request->getPost('config');
+		if (!is_string($jsonConfig) || $jsonConfig === '')
+		{
+			return [];
+		}
+
 		try
 		{
 			$config = Json::decode($jsonConfig);
@@ -28,6 +33,6 @@ class ConfigStoreRequest implements ConfigStoreInterface
 			return [];
 		}
 
-		return $config;
+		return is_array($config) ? $config : [];
 	}
 }

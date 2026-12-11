@@ -67,7 +67,12 @@ class Payment extends CrmEntityDataProvider
 			{
 				return;
 			}
-			$this->payment = PaymentRepository::getInstance()->getById($paymentId);
+			// A view of a reader reads no payment: it takes the one of its provider.
+			$viewed = $this->viewedProvider();
+			$this->payment = $viewed instanceof self
+				? $viewed->payment
+				: PaymentRepository::getInstance()->getById($paymentId)
+			;
 			if ($this->payment)
 			{
 				$this->data = $this->processData($this->payment->getFields()->getValues());
@@ -182,7 +187,7 @@ class Payment extends CrmEntityDataProvider
 			];
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	public function getResponsibleId(): ?int
@@ -233,7 +238,7 @@ class Payment extends CrmEntityDataProvider
 			return Service\Container::getInstance()->getUserPermissions($userId)->item()->canRead(
 				\CCrmOwnerType::Order,
 				(int)$orderId
-			);
+			) && !$this->isDocumentClosedTo((int)$userId);
 		}
 
 		return false;
@@ -281,6 +286,11 @@ class Payment extends CrmEntityDataProvider
 		}
 
 		return $result;
+	}
+
+	protected function getRecordOfClients(): ?ItemIdentifier
+	{
+		return self::recordOfOrder($this->getOrderId());
 	}
 
 	public function getTimelineItemIdentifier(): ?ItemIdentifier

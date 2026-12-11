@@ -7,6 +7,7 @@ use Bitrix\Crm\Integrity\DuplicateVolatileCriterion;
 use Bitrix\Crm\Integrity\Volatile\FieldCategory;
 use Bitrix\Crm\Model\FieldMultiPhoneCountryTable;
 use Bitrix\Crm\Multifield;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
 use Bitrix\Main;
 use Bitrix\Main\Web\Json;
 
@@ -251,6 +252,12 @@ class CCrmFieldMulti
 						'TEMPLATE' => '#VALUE_HTML#',
 						'LINK' => '#VALUE_URL#',
 					],
+					Multifield\Type\Im::VALUE_TYPE_WHATSAPP_BSUID => [
+						'FULL' => GetMessage('CRM_FM_ENTITY_IM_WHATSAPP_BSUID'),
+						'SHORT' => GetMessage('CRM_FM_ENTITY_IM_WHATSAPP_BSUID_SHORT'),
+						'TEMPLATE' => '#VALUE_HTML#',
+						'LINK' => '#VALUE_URL#',
+					],
 					Multifield\Type\Im::VALUE_TYPE_ICQ => [
 						'FULL' => GetMessage('CRM_FM_ENTITY_IM_ICQ'),
 						'SHORT' => GetMessage('CRM_FM_ENTITY_IM_ICQ_SHORT'),
@@ -319,7 +326,7 @@ class CCrmFieldMulti
 
 		if(is_array($options) && (!isset($options['ENABLE_NOTIFICATION']) || $options['ENABLE_NOTIFICATION']))
 		{
-			$entityTypeId = CCrmOwnerType::ResolveID($arFields_i['ENTITY_ID']);
+			$entityTypeId = OwnerEntityIdConverter::toEntityTypeId((string)$arFields_i['ENTITY_ID']);
 
 			//region Register volatile duplicate criterion fields
 			DuplicateCommunicationCriterion::processMultifieldsChange($entityTypeId, $arFields_i['ELEMENT_ID']);
@@ -374,7 +381,7 @@ class CCrmFieldMulti
 			$info = $this->GetOwerInfo($ID);
 			if(is_array($info) && isset($info['ENTITY_ID']) && isset($info['ELEMENT_ID']))
 			{
-				$entityTypeId = CCrmOwnerType::ResolveID($info['ENTITY_ID']);
+				$entityTypeId = OwnerEntityIdConverter::toEntityTypeId((string)$info['ENTITY_ID']);
 				$entityId = (int)$info['ELEMENT_ID'];
 
 				//region Register volatile duplicate criterion fields
@@ -435,7 +442,7 @@ class CCrmFieldMulti
 		$result = $this->cdb->Query("DELETE FROM b_crm_field_multi WHERE ID={$ID}");
 		if(is_array($info) && isset($info['ENTITY_ID']) && isset($info['ELEMENT_ID']))
 		{
-			$entityTypeId = CCrmOwnerType::ResolveID($info['ENTITY_ID']);
+			$entityTypeId = OwnerEntityIdConverter::toEntityTypeId((string)$info['ENTITY_ID']);
 			$entityId = (int)$info['ELEMENT_ID'];
 
 			//region Register volatile duplicate criterion fields
@@ -472,7 +479,7 @@ class CCrmFieldMulti
 			. "WHERE ENTITY_ID = '" . $this->cdb->ForSql($entityId) . "' AND ELEMENT_ID = '" . $elementId . "'"
 		);
 
-		$entityTypeId = CCrmOwnerType::ResolveID($entityId);
+		$entityTypeId = OwnerEntityIdConverter::toEntityTypeId((string)$entityId);
 
 		//region Register volatile duplicate criterion fields
 		DuplicateCommunicationCriterion::processMultifieldsChange($entityTypeId, $elementId);
@@ -572,7 +579,7 @@ class CCrmFieldMulti
 			return false;
 		}
 
-		$entityTypeId = \CCrmOwnerType::ResolveID($entityId);
+		$entityTypeId = OwnerEntityIdConverter::toEntityTypeId((string)$entityId);
 		if (!\CCrmOwnerType::IsDefined($entityTypeId) || (int)$elementId < 0)
 		{
 			return false;
@@ -682,7 +689,7 @@ class CCrmFieldMulti
 
 		if (!empty($toAdd) || !empty($toUpdate) || !empty($idsToDelete))
 		{
-			$entityTypeId = \CCrmOwnerType::ResolveID($entityId);
+			$entityTypeId = OwnerEntityIdConverter::toEntityTypeId($entityId);
 
 			//region Register volatile duplicate criterion fields
 			DuplicateCommunicationCriterion::processMultifieldsChange($entityTypeId, $elementId);
@@ -1036,7 +1043,8 @@ class CCrmFieldMulti
 
 	public static function ParseComplexName($complexName, $enableCheck = true)
 	{
-		$ary = explode('_', $complexName);
+		// Only the type id is separated: a value type may contain an underscore itself.
+		$ary = explode('_', (string)$complexName, 2);
 		if (count($ary) !== 2)
 		{
 			return [];
@@ -1745,12 +1753,12 @@ class CCrmFieldMulti
 		");
 
 		DuplicateCommunicationCriterion::processMultifieldsChange(
-			CCrmOwnerType::ResolveID($srcEntityID),
+			OwnerEntityIdConverter::toEntityTypeId($srcEntityID),
 			$srcElementID
 		);
 
 		DuplicateCommunicationCriterion::processMultifieldsChange(
-			CCrmOwnerType::ResolveID($dstEntityID),
+			OwnerEntityIdConverter::toEntityTypeId($dstEntityID),
 			$dstElementID
 		);
 	}

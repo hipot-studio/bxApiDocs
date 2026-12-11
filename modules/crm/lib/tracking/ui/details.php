@@ -169,52 +169,61 @@ class Details
 			return;
 		}
 
-		$sourceId = isset($data[self::SourceId]) ? $data[self::SourceId] : null;
+		Tracking\EntityTrace::setSource(
+			(int)$entityTypeId,
+			(int)$entityId,
+			self::normalizeSourceId($data[self::SourceId] ?? null),
+			(bool)$isNew,
+		);
+	}
+
+	/**
+	 * The source a write of the value sets: an empty, unknown or archived source is none.
+	 *
+	 * @param mixed $value Source ID as it comes from the form, the document or the API.
+	 * @return int|null
+	 */
+	public static function normalizeSourceId(mixed $value): ?int
+	{
+		if (!$value || !is_scalar($value))
+		{
+			return null;
+		}
+
 		$actualSources = Tracking\Provider::getActualSources();
 		$actualSources = array_combine(
 			array_column($actualSources, 'ID'),
 			array_values($actualSources)
 		);
-		if (!$sourceId || !isset($actualSources[$sourceId]))
-		{
-			$sourceId = null;
-		}
 
-		$row = Tracking\Internals\TraceEntityTable::getRowByEntity($entityTypeId, $entityId);
-		if ($row && !$isNew)
-		{
-			$trace = Tracking\Internals\TraceTable::getRow([
-				'select' => ['ID', 'SOURCE_ID'],
-				'filter' => ['=ID' => $row['TRACE_ID']]
-			]);
-			if ($trace)
-			{
-				if ($trace['SOURCE_ID'] == $sourceId)
-				{
-					return;
-				}
+		return isset($actualSources[$value]) ? (int)$value : null;
+	}
 
-				Tracking\Internals\TraceTable::update($trace['ID'], ['SOURCE_ID' => $sourceId]);
-				return;
-			}
-		}
-
-		if (!$sourceId)
-		{
-			return;
-		}
-
-		$traceId = Tracking\Trace::create()->setSource($sourceId)->save();
-		if (!$traceId)
+	/**
+	 * Puts the source before and after the write into the fields the changed fields are compared on.
+	 * Called before saveEntityData(); does nothing when the data has no source.
+	 *
+	 * @param int $entityTypeId Entity type ID.
+	 * @param int $entityId Entity ID.
+	 * @param array $data Data to be written.
+	 * @param array &$actualFields Fields after the write.
+	 * @param array &$previousFields Fields before the write.
+	 * @return void
+	 */
+	public static function appendSourceComparison(
+		int $entityTypeId,
+		int $entityId,
+		array $data,
+		array &$actualFields,
+		array &$previousFields,
+	): void
+	{
+		if (!array_key_exists(self::SourceId, $data))
 		{
 			return;
 		}
 
-		if ($row)
-		{
-			return;
-		}
-
-		Tracking\Trace::appendEntity($traceId, $entityTypeId, $entityId);
+		$previousFields[self::SourceId] = Tracking\EntityTrace::getActualSourceId($entityTypeId, $entityId);
+		$actualFields[self::SourceId] = self::normalizeSourceId($data[self::SourceId]);
 	}
 }

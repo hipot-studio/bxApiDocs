@@ -22,6 +22,38 @@ use Bitrix\Sale;
  */
 class Entity
 {
+	/** How many of the last bindings of an entity the tracking block of the details card reads the paths of. */
+	public const CARD_PATH_LIMIT = 4;
+
+	/**
+	 * The paths the tracking block of the details card shows: for each shown trace, in its order, the path of
+	 * getPaths() with the limit of the card. A shown trace without a path there is skipped.
+	 *
+	 * @param int $entityTypeId Entity type ID.
+	 * @param int $entityId Entity ID.
+	 * @return list<list<array{NAME: string, IS_SOURCE: bool}>> Items of each path: the source, then the channels.
+	 */
+	public static function getCardPaths(int $entityTypeId, int $entityId): array
+	{
+		$traceIds = EntityTrace::getShownTraceIds($entityTypeId, $entityId);
+		if (empty($traceIds))
+		{
+			return [];
+		}
+
+		$paths = array_column(self::getPaths($entityTypeId, $entityId, self::CARD_PATH_LIMIT), 'LIST', 'TRACE_ID');
+		$result = [];
+		foreach ($traceIds as $traceId)
+		{
+			if (isset($paths[$traceId]))
+			{
+				$result[] = $paths[$traceId];
+			}
+		}
+
+		return $result;
+	}
+
 	/**
 	 * Get paths.
 	 *
@@ -373,17 +405,18 @@ class Entity
 	 * @param int $fromEntityId From entity ID.
 	 * @param int $toEntityTypeId To entity type ID.
 	 * @param int $toEntityId To entity ID.
-	 * @return void
+	 * @return bool True if the entity is bound to the trace.
 	 */
 	public static function copyTrace($fromEntityTypeId, $fromEntityId, $toEntityTypeId, $toEntityId)
 	{
-		$row = Internals\TraceEntityTable::getRowByEntity($fromEntityTypeId, $fromEntityId);
-		if (!$row)
+		// Without an actual trace (only archived sources) the newest trace keeps the historical attribution.
+		$traceId = EntityTrace::getWriteTarget((int)$fromEntityTypeId, (int)$fromEntityId)['ID'] ?? null;
+		if (!$traceId)
 		{
-			return;
+			return false;
 		}
 
-		Internals\TraceEntityTable::addEntity($row['TRACE_ID'], $toEntityTypeId, $toEntityId);
+		return (bool)Internals\TraceEntityTable::addEntity($traceId, $toEntityTypeId, $toEntityId);
 	}
 
 	/**

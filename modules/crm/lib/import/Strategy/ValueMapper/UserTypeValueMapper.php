@@ -11,6 +11,9 @@ final class UserTypeValueMapper
 {
 	private const MULTIPLE_VALUE_DELIMITER = ',';
 
+	/** @see \Bitrix\Crm\Field::isValueEmpty() treats "0" as a value only for these types */
+	private const ZERO_AWARE_USER_TYPE_IDS = ['string', 'integer', 'double', 'boolean'];
+
 	private static array $enumerationCache = [];
 
 	public function __construct(
@@ -43,22 +46,50 @@ final class UserTypeValueMapper
 
 	private function hasImportValue(mixed $value): bool
 	{
-		if ($this->isEnumerationField())
+		if ($this->isEnumerationField() || $this->isZeroAwareField())
 		{
 			return ValuePresence::isPresent($value);
 		}
 
-		return !empty($value);
+		return !empty($value) || ($value === '0' && $this->isSingleDealMoneyField());
 	}
 
 	private function internalizeValue(mixed $value): mixed
 	{
+		if ($this->isSingleDealMoneyField() && is_string($value))
+		{
+			if (preg_match('/^-?[0-9]+,[0-9]*(\|[A-Z]{3})?$/D', $value) === 1)
+			{
+				$value = str_replace(',', '.', $value);
+			}
+			// Keep a bare zero non-empty for the money field's required-value check.
+			if ($value === '0')
+			{
+				$value = '0.0';
+			}
+		}
+
 		if ($this->isMultipleEnumerationField())
 		{
 			return $this->internalizeMultipleEnumeration($value);
 		}
 
+		if ($this->isMultipleZeroAwareField() && is_string($value))
+		{
+			return $this->internalize($this->splitMultipleValue($value));
+		}
+
 		return $this->internalize($value);
+	}
+
+	/**
+	 * Splits by the delimiter only, like CCrmUserType::Internalize, but keeps "0" parts
+	 */
+	private function splitMultipleValue(string $value): array
+	{
+		$parts = array_map('trim', explode(self::MULTIPLE_VALUE_DELIMITER, $value));
+
+		return array_values(array_filter($parts, static fn(string $part): bool => $part !== ''));
 	}
 
 	private function internalize(mixed $value): mixed
@@ -69,6 +100,14 @@ final class UserTypeValueMapper
 			self::MULTIPLE_VALUE_DELIMITER,
 			$this->userFieldInfo,
 		);
+	}
+
+	private function isSingleDealMoneyField(): bool
+	{
+		return
+			($this->userFieldInfo['USER_TYPE']['USER_TYPE_ID'] ?? null) === 'money'
+			&& ($this->userFieldInfo['MULTIPLE'] ?? null) === 'N'
+			&& $this->userType->sEntityID === 'CRM_DEAL';
 	}
 
 	private function internalizeMultipleEnumeration(mixed $value): array
@@ -148,6 +187,20 @@ final class UserTypeValueMapper
 		return
 			$this->isEnumerationField()
 			&& ($this->userFieldInfo['MULTIPLE'] ?? null) === 'Y';
+	}
+
+	private function isMultipleZeroAwareField(): bool
+	{
+		return
+			$this->isZeroAwareField()
+			&& ($this->userFieldInfo['MULTIPLE'] ?? null) === 'Y';
+	}
+
+	private function isZeroAwareField(): bool
+	{
+		return
+			$this->userFieldInfo !== null
+			&& in_array($this->userFieldInfo['USER_TYPE']['USER_TYPE_ID'] ?? null, self::ZERO_AWARE_USER_TYPE_IDS, true);
 	}
 
 	private function isEnumerationField(): bool

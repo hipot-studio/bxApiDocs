@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Internal\Service\Template\Action\Update\Config;
 
+use Bitrix\Tasks\V2\Internal\Service\Consistency\PostCommitActionCollection;
 use Bitrix\Tasks\V2\Internal\Service\Template\Author\AuthorAssignmentSubject;
+use Closure;
 
 class UpdateConfig
 {
@@ -13,6 +15,7 @@ class UpdateConfig
 	private bool $validateReplicationParams;
 	private ?AuthorAssignmentSubject $authorSubject;
 	private bool $explicitNullCreator;
+	private ?PostCommitActionCollection $postCommitActions;
 
 	public function __construct(
 		int $userId,
@@ -20,6 +23,7 @@ class UpdateConfig
 		bool $validateReplicationParams = true,
 		?AuthorAssignmentSubject $authorSubject = null,
 		bool $explicitNullCreator = false,
+		?PostCommitActionCollection $postCommitActions = null,
 	)
 	{
 		$this->userId = $userId;
@@ -27,6 +31,7 @@ class UpdateConfig
 		$this->validateReplicationParams = $validateReplicationParams;
 		$this->authorSubject = $authorSubject;
 		$this->explicitNullCreator = $explicitNullCreator;
+		$this->postCommitActions = $postCommitActions;
 	}
 
 	public function getUserId(): int
@@ -55,5 +60,17 @@ class UpdateConfig
 	public function hasExplicitNullCreator(): bool
 	{
 		return $this->explicitNullCreator;
+	}
+
+	public function executeOrDefer(Closure $action): void
+	{
+		if ($this->postCommitActions === null)
+		{
+			$action();
+
+			return;
+		}
+
+		$this->postCommitActions->add($action);
 	}
 }

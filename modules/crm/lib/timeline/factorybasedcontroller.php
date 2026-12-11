@@ -6,6 +6,7 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\ArgumentOutOfRangeException;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\NotImplementedException;
@@ -372,12 +373,15 @@ abstract class FactoryBasedController extends EntityController
 			return null;
 		}
 
-		return $this->prepareHistoryDataModel(
+		$timelineEntry = self::withoutValuesClosedToAnybody($timelineEntry, $this->getEntityTypeID());
+
+		// The heading of the record is built for everybody who listens, not for the author of the hit.
+		return LegacyRowConcealment::forUnknownReader(fn (): array => $this->prepareHistoryDataModel(
 			$timelineEntry,
 			[
 				'ENABLE_USER_INFO' => true,
 			]
-		);
+		));
 	}
 
 	/**

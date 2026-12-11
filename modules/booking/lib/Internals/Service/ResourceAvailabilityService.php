@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Bitrix\Booking\Internals\Service;
 
-use Bitrix\Booking\Entity\Booking\BookingCollection;
 use Bitrix\Booking\Entity\DatePeriod;
 use Bitrix\Booking\Entity\Resource\Resource;
 use Bitrix\Booking\Entity\Resource\ResourceCollection;
 use Bitrix\Booking\Internals\Repository\BookingRepositoryInterface;
+use Bitrix\Booking\Internals\Service\Resource\ResourceUnavailabilityLoader;
+use Bitrix\Booking\Internals\Service\Resource\ResourceUnavailabilityService;
+use Bitrix\Booking\Provider\OccupancyProvider;
 use Bitrix\Booking\Provider\Params\Booking\BookingFilter;
 use Bitrix\Booking\Provider\Params\Booking\BookingSelect;
 use Bitrix\Booking\Provider\TimeProvider;
@@ -19,6 +21,9 @@ class ResourceAvailabilityService
 {
 	public function __construct(
 		private readonly BookingRepositoryInterface $bookingRepository,
+		private readonly OccupancyProvider $occupancyProvider = new OccupancyProvider(),
+		private readonly ResourceUnavailabilityService $unavailabilityService = new ResourceUnavailabilityService(),
+		private readonly ResourceUnavailabilityLoader $unavailabilityLoader = new ResourceUnavailabilityLoader(),
 	)
 	{
 	}
@@ -28,6 +33,8 @@ class ResourceAvailabilityService
 		ResourceCollection $resourceCollection,
 	): array
 	{
+		$this->unavailabilityLoader->load($resourceCollection);
+
 		foreach ($resourceCollection as $resource)
 		{
 			$datePeriod = $this->getAvailableDatePeriodForResource($dateFrom, $resource);
@@ -48,6 +55,8 @@ class ResourceAvailabilityService
 		Resource $resource,
 	): DatePeriod|null
 	{
+		$this->unavailabilityLoader->load(new ResourceCollection($resource));
+
 		foreach ($resource->getSlotRanges() as $slotRange)
 		{
 			if (!in_array($dateFrom->format('D'), $slotRange->getWeekDays(), true))
@@ -61,6 +70,11 @@ class ResourceAvailabilityService
 			);
 
 			if (!$slotRange->makeDatePeriod($dateFrom)->contains($datePeriod))
+			{
+				continue;
+			}
+
+			if ($this->unavailabilityService->hits($datePeriod, $resource, time()))
 			{
 				continue;
 			}
@@ -117,10 +131,10 @@ class ResourceAvailabilityService
 
 		$foundDatesResponse = (new TimeProvider())->getMultiResourceEachDayFirstOccurrence(
 			resourceCollections: $resourcesCollections,
-			eventCollection: $this->getBookingsForPeriod(
-				$resourceCollection,
-				$searchPeriod,
-				$rescheduleBooking?->getId()
+			eventCollection: $this->occupancyProvider->getOccupancy(
+				resourceCollection: $resourceCollection,
+				searchPeriod: $searchPeriod,
+				excludeBookingId: $rescheduleBooking?->getId(),
 			),
 			searchDates: $searchPeriod->getDateTimeCollection(),
 			sizeInMinutes: $rescheduleBooking?->getDatePeriod()?->diffMinutes(),
@@ -132,36 +146,14 @@ class ResourceAvailabilityService
 		);
 	}
 
-	private function getBookingsForPeriod(
-		ResourceCollection $resourceCollection,
-		DatePeriod $searchPeriod,
-		int|null $excludeBookingId = null
-	): BookingCollection
-	{
-		$filter = [
-			'RESOURCE_ID' => $resourceCollection->getEntityIds(),
-			'WITHIN' => [
-				'DATE_FROM' => $searchPeriod->getDateFrom()->getTimestamp(),
-				'DATE_TO' => $searchPeriod->getDateTo()->getTimestamp(),
-			],
-		];
-		if ($excludeBookingId)
-		{
-			$filter['!ID'] = $excludeBookingId;
-		}
-
-		return $this->bookingRepository->getList(
-			filter: new BookingFilter($filter),
-			select: (new BookingSelect(['RESOURCES']))->prepareSelect(),
-		);
-	}
-
 	public function getAvailableSlotsForResourceCollection(
 		ResourceCollection $resourceCollection,
 		DateTimeImmutable $date,
 		int|null $rescheduleBookingId = null,
 	): array
 	{
+		$this->unavailabilityLoader->load($resourceCollection);
+
 		$from = $date->setTime(0, 0);
 		$to = $from->add(new DateInterval('P1D'));
 
@@ -173,10 +165,10 @@ class ResourceAvailabilityService
 		{
 			$occurrencesDatePeriodCollection = (new TimeProvider())->getOccurrences(
 				slotRanges: $resource->getSlotRanges(),
-				bookingCollection: $this->getBookingsForPeriod(
-					new ResourceCollection($resource),
-					$searchPeriod,
-					$rescheduleBookingId,
+				bookingCollection: $this->occupancyProvider->getOccupancy(
+					resourceCollection: new ResourceCollection($resource),
+					searchPeriod: $searchPeriod,
+					excludeBookingId: $rescheduleBookingId,
 				),
 				searchPeriod: $searchPeriod,
 				stepSize: 30,
@@ -205,6 +197,14 @@ class ResourceAvailabilityService
 		int $bookingId,
 	): bool
 	{
+		$this->unavailabilityLoader->load($resourceCollection);
+
+		// the same rule the write path applies: one closed resource refuses the whole booking
+		if ($this->unavailabilityService->hitsAny($datePeriod, $resourceCollection, time()))
+		{
+			return false;
+		}
+
 		/** @var Resource $resource */
 		foreach ($resourceCollection as $resource)
 		{

@@ -39,7 +39,11 @@ class WaitList extends Controller
 	 */
 	public function getAction(int $id): ?array
 	{
-		$waitListItem = $this->waitListItemProvider->getById($id, $this->getUserId());
+		$waitListItem = $this->waitListItemProvider->getById(
+			$id,
+			$this->getUserId(),
+			checkPermissions: false,
+		);
 		if (!$waitListItem)
 		{
 			return $this->responseWithError(
@@ -124,7 +128,11 @@ class WaitList extends Controller
 	 */
 	public function updateAction(int $id, array $fields): ?bool
 	{
-		$waitList = $this->waitListItemProvider->getById($id, $this->getUserId());
+		$waitList = $this->waitListItemProvider->getById(
+			$id,
+			$this->getUserId(),
+			checkPermissions: false,
+		);
 		if (!$waitList)
 		{
 			return $this->responseWithError(

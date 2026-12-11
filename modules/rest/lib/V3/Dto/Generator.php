@@ -62,7 +62,7 @@ class Generator
 		}
 		catch (\ParseError $e)
 		{
-			throw new \RuntimeException('Failed to evaluate generated class code: ' . $e->getMessage());
+			throw new \RuntimeException('Failed to evaluate generated class code: ' . $e->getMessage(), 0, $e);
 		}
 
 		return $fqcn;

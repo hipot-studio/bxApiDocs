@@ -8,6 +8,7 @@ use Bitrix\Crm\Security\Role\Manage\Entity\ContractorConfig;
 use Bitrix\Crm\Security\Role\Manage\Entity\Contractor;
 use Bitrix\Crm\Security\Role\Manage\Entity\AutomatedSolutionConfig;
 use Bitrix\Crm\Security\Role\Manage\Entity\AutomatedSolutionList;
+use Bitrix\Crm\Security\Role\Manage\Entity\BitrixGpt;
 use Bitrix\Crm\Security\Role\Manage\Entity\Button;
 use Bitrix\Crm\Security\Role\Manage\Entity\ButtonConfig;
 use Bitrix\Crm\Security\Role\Manage\Entity\Company;
@@ -96,6 +97,7 @@ final class PermissionEntityBuilder
 			Permission::ContractorCompany => new Contractor(CCrmOwnerType::Company),
 			Permission::CopilotCallAssessment => new CopilotCallAssessment(),
 			Permission::RepeatSale => new RepeatSale(),
+			Permission::BitrixGpt => new BitrixGpt(),
 			Permission::AutomatedSolutionConfig => new AutomatedSolutionConfig(),
 			Permission::AutomatedSolutionList => new AutomatedSolutionList(),
 			Permission::Event => new Event(),

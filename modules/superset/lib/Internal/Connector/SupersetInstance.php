@@ -67,6 +67,30 @@ class SupersetInstance extends BaseConnector
 		return $copy;
 	}
 
+	/**
+	 * Returns a copy of the connector that waits for an answer up to the given number of seconds.
+	 * The copy keeps everything else of the connector: the server, the token persister and the act-as login.
+	 */
+	public function withStreamTimeout(int $seconds): static
+	{
+		$copy = clone $this;
+		$copy->httpClientOptions = ['streamTimeout' => $seconds] + $this->httpClientOptions;
+
+		return $copy;
+	}
+
+	/**
+	 * Returns a copy of the connector that waits for a connection up to the given number of seconds.
+	 * The copy keeps everything else of the connector: the server, the token persister and the act-as login.
+	 */
+	public function withSocketTimeout(int $seconds): static
+	{
+		$copy = clone $this;
+		$copy->httpClientOptions = ['socketTimeout' => $seconds] + $this->httpClientOptions;
+
+		return $copy;
+	}
+
 	public function getActAsLogin(): ?string
 	{
 		return $this->actAsLogin;

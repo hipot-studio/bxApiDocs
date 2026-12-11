@@ -37,6 +37,7 @@ final class Stage implements EntityInterface
 	public const categoryId = 'categoryId';
 	public const name = 'name';
 	public const color = 'color';
+	public const description = 'description';
 	public const semantics = 'semantics';
 	public const sort = 'sort';
 	public const isSystem = 'isSystem';
@@ -47,6 +48,7 @@ final class Stage implements EntityInterface
 	private ?int $categoryId = null;
 	private ?string $name = null;
 	private ?string $color = null;
+	private ?string $description = null;
 	private ?StageSemantics $semantics = null;
 	private ?int $sort = null;
 	private ?bool $isSystem = null;
@@ -109,6 +111,19 @@ final class Stage implements EntityInterface
 	{
 		$this->color = $color;
 		$this->markChanged(self::color);
+
+		return $this;
+	}
+
+	public function getDescription(): ?string
+	{
+		return $this->description;
+	}
+
+	public function setDescription(?string $description): self
+	{
+		$this->description = $description;
+		$this->markChanged(self::description);
 
 		return $this;
 	}

@@ -613,9 +613,13 @@ class Order extends \CCrmDocument implements \IBPWorkflowDocument
 	{
 		$userPermissions = Crm\Service\Container::getInstance()->getUserPermissions($userId);
 
+		if ($operation == \CBPCanUserOperateOperation::CreateAutomation)
+		{
+			return $userPermissions->automation()->canEdit(\CCrmOwnerType::Order);
+		}
+
 		if (
 			$operation == \CBPCanUserOperateOperation::CreateWorkflow
-			|| $operation == \CBPCanUserOperateOperation::CreateAutomation
 			|| $operation === \CBPCanUserOperateOperation::DebugAutomation
 		)
 		{

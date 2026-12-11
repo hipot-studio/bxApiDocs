@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Infrastructure\Rest\Dto;
 
+use Bitrix\Rest\V3\Attribute\Editable;
 use Bitrix\Rest\V3\Attribute\Filterable;
 use Bitrix\Rest\V3\Attribute\Sortable;
 use Bitrix\Rest\V3\Dto\Dto;
@@ -12,6 +13,7 @@ use Bitrix\Tasks\V2\Internal\Entity\User;
 
 class UserDto extends Dto
 {
+	#[Editable(['add', 'update', 'save'])]
 	#[Filterable, Sortable]
 	public ?int $id;
 	public ?string $name;

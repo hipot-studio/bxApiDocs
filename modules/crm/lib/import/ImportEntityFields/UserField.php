@@ -45,6 +45,12 @@ final readonly class UserField implements ImportEntityFieldInterface, Arrayable
 		return false;
 	}
 
+	/** Returns original user-field metadata before grid header conversion. */
+	public function getUserFieldInfo(): ?array
+	{
+		return $this->userFieldInfo;
+	}
+
 	public function process(array &$importItemFields, FieldBindings $fieldBindings, array $row): FieldProcessResult
 	{
 		return (new UserTypeValueMapper($this->getId(), $this->userType, $this->userFieldInfo))

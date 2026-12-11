@@ -2,13 +2,19 @@
 
 namespace Bitrix\Crm\Entity;
 
+use Bitrix\Crm\CompanyTable;
+use Bitrix\Crm\ContactTable;
+use Bitrix\Crm\DealTable;
 use Bitrix\Crm\Field;
 use Bitrix\Crm\Format\TextHelper;
 use Bitrix\Crm\Integration\AI\AIManager;
 use Bitrix\Crm\Integration\AI\CopilotFeatureCode;
 use Bitrix\Crm\Integration\AI\EventHandler;
+use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\LeadTable;
 use Bitrix\Crm\Model\FieldContentTypeTable;
+use Bitrix\Crm\QuoteTable;
 use Bitrix\Crm\Service\Container;
 
 /**
@@ -163,6 +169,10 @@ final class CommentsHelper
 				continue;
 			}
 
+			if (is_string($fields[$fieldName]))
+			{
+				$fields[$fieldName] = self::decodeStoredComment($entityTypeId, $fieldName, $fields[$fieldName]);
+			}
 			$contentTypeId = $contentTypes[$fieldName] ?? FieldContentTypeTable::getContentTypeIdForAbsentEntry();
 
 			if ($contentTypeId === \CCrmContentType::BBCode)
@@ -261,6 +271,11 @@ final class CommentsHelper
 			{
 				$fields[$fieldName] = TextHelper::convertHtmlToBbCode($fields[$fieldName]);
 			}
+
+			if (is_string($fields[$fieldName]))
+			{
+				$fields[$fieldName] = self::decodeStoredComment($entityTypeId, $fieldName, $fields[$fieldName]);
+			}
 		}
 
 		return $fields;
@@ -289,8 +304,36 @@ final class CommentsHelper
 			{
 				$fields[$fieldName] = self::normalizeComment($fields[$fieldName]);
 			}
+
+			if (isset($fields[$fieldName]) && is_string($fields[$fieldName]))
+			{
+				$fields[$fieldName] = self::decodeStoredComment($entityTypeId, $fieldName, $fields[$fieldName]);
+			}
 		}
 
 		return $fields;
+	}
+
+	private static function decodeStoredComment(int $entityTypeId, string $fieldName, string $value): string
+	{
+		if ($fieldName !== Item::FIELD_NAME_COMMENTS)
+		{
+			return $value;
+		}
+
+		$tableName = match ($entityTypeId) {
+			\CCrmOwnerType::Lead => LeadTable::getTableName(),
+			\CCrmOwnerType::Deal => DealTable::getTableName(),
+			\CCrmOwnerType::Contact => ContactTable::getTableName(),
+			\CCrmOwnerType::Company => CompanyTable::getTableName(),
+			\CCrmOwnerType::Quote => QuoteTable::getTableName(),
+			default => null,
+		};
+		if ($tableName === null)
+		{
+			return $value;
+		}
+
+		return CommentsStorage::decode($value, $tableName) ?? $value;
 	}
 }

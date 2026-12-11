@@ -2,6 +2,7 @@
 
 namespace Bitrix\Market;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Localization\Loc;
 
 class PricePolicy
@@ -34,6 +35,19 @@ class PricePolicy
 			return '';
 		}
 
+		if ($pricePolicy === self::FREE)
+		{
+			return self::getWesternFreeName() ?? Loc::getMessage('MARKET_PRICE_POLICY_FREE');
+		}
+
 		return Loc::getMessage('MARKET_PRICE_POLICY_' . $pricePolicy);
+	}
+
+	public static function getWesternFreeName(): ?string
+	{
+		return Application::getInstance()->getLicense()->isCis()
+			? null
+			: Loc::getMessage('MARKET_PRICE_POLICY_ALWAYS_AVAILABLE')
+		;
 	}
 }

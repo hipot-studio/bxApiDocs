@@ -14,6 +14,7 @@ use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\ORM\Query\Query;
+use Bitrix\Main\Type\DateTime;
 
 class ResourceFilter extends Filter
 {
@@ -86,6 +87,11 @@ class ResourceFilter extends Filter
 			$result->where('IS_MAIN', '=', (bool)$this->filter['IS_MAIN']);
 		}
 
+		if (isset($this->filter['IS_OVERBOOKING_ALLOWED']))
+		{
+			$result->where('IS_OVERBOOKING_ALLOWED', '=', (bool)$this->filter['IS_OVERBOOKING_ALLOWED']);
+		}
+
 		$includeDeleted = (
 			isset($this->filter['INCLUDE_DELETED'])
 			&& $this->filter['INCLUDE_DELETED'] === true
@@ -94,6 +100,11 @@ class ResourceFilter extends Filter
 		if (!$includeDeleted)
 		{
 			$result->where('DATA.IS_DELETED', '=', false);
+		}
+
+		if ($this->filter['AVAILABLE_ONLY'] ?? false)
+		{
+			$this->applyAvailableOnlyFilter($result);
 		}
 
 		if (isset($this->filter['TYPE_ID']))
@@ -162,6 +173,26 @@ class ResourceFilter extends Filter
 
 		$this->applyWithSkusFilter($result, 'WITH_SKUS_YANDEX', ResourceSkuYandexTable::class);
 		$this->applyHasSkusFilter($result, 'HAS_SKUS_YANDEX', ResourceSkuYandexTable::class);
+	}
+
+	/**
+	 * A resource whose period has not begun yet stays in: it works today, and the occupancy closes its period.
+	 */
+	private function applyAvailableOnlyFilter(ConditionTree $result): void
+	{
+		$now = new DateTime();
+
+		$result->where(
+			Query::filter()
+				->logic('OR')
+				->whereNull('DATA.UNAVAILABLE_UNTIL')
+				->where('DATA.UNAVAILABLE_UNTIL', '<=', $now)
+				->where(
+					Query::filter()
+						->whereNotNull('DATA.UNAVAILABLE_FROM')
+						->where('DATA.UNAVAILABLE_FROM', '>', $now)
+				)
+		);
 	}
 
 	protected function getLongSlotResourceIds(array $resourceIds): array

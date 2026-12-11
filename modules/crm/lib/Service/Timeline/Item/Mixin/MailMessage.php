@@ -14,8 +14,22 @@ use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\ContentBlockFactory;
 
 trait MailMessage
 {
+	/**
+	 * Whether the letter of the entry is closed to the reader: a client (a contact, a company) is closed to him in a
+	 * record the entry is bound to. The entry stays; the subject of the letter and the way to open it do not.
+	 */
+	private function isLetterClosed(): bool
+	{
+		return $this->isClientHidden(\CCrmOwnerType::Contact) || $this->isClientHidden(\CCrmOwnerType::Company);
+	}
+
 	public function getOpenMessageAction(int $activityId): ?Action
 	{
+		if ($this->isLetterClosed())
+		{
+			return null;
+		}
+
 		return (new JsEvent('Email::OpenMessage'))
 			->addActionParamInt('threadId', $activityId)
 			->addActionParamString('componentTitle', Loc::getMessage('CRM_TIMELINE_MAIL_MESSAGE_COMPONENT_TITLE'))
@@ -24,6 +38,11 @@ trait MailMessage
 
 	public function getSubjectContentBlock(int $activityId): ?ContentBlock
 	{
+		if ($this->isLetterClosed())
+		{
+			return null;
+		}
+
 		$messageSubject = Message::getSubjectById($activityId);
 		$subjectLink = ContentBlockFactory::createTextOrLink($messageSubject, $this->getOpenMessageAction($activityId));
 

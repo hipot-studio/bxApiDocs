@@ -233,6 +233,14 @@ class OrmTemplateMapper
 				'VALUE' => $template->requireResult === true ? 'Y' : 'N',
 			];
 		}
+		if ($template->checklistAutonumbering !== null)
+		{
+			$params[] = [
+				'TEMPLATE_ID' => $template->getId(),
+				'CODE' => TemplateParameter::ChecklistAutonumbering->value,
+				'VALUE' => $template->checklistAutonumbering === true ? 'Y' : 'N',
+			];
+		}
 		if (!empty($params))
 		{
 			$fields['PARAMS'] = $params;
@@ -267,11 +275,15 @@ class OrmTemplateMapper
 
 		if (isset($fields['RESPONSIBLES']) && is_array($fields['RESPONSIBLES']))
 		{
-			$templateFields['responsibleCollection'] = $this->castMembers($fields['RESPONSIBLES']);
+			$templateFields['responsibleCollection'] = $this->castMembers(
+				$this->filterMemberIds($fields['RESPONSIBLES']),
+			);
 		}
 		elseif (isset($fields['RESPONSIBLE_ID']))
 		{
-			$templateFields['responsibleCollection'] = $this->castMembers([$fields['RESPONSIBLE_ID']]);
+			$templateFields['responsibleCollection'] = $this->castMembers(
+				$this->filterMemberIds([$fields['RESPONSIBLE_ID']]),
+			);
 		}
 
 		if (isset($fields['MULTITASK']))
@@ -330,12 +342,12 @@ class OrmTemplateMapper
 
 		if (isset($fields['ACCOMPLICES']) && is_array($fields['ACCOMPLICES']))
 		{
-			$templateFields['accomplices'] = $this->castMembers($fields['ACCOMPLICES']);
+			$templateFields['accomplices'] = $this->castMembers($this->filterMemberIds($fields['ACCOMPLICES']));
 		}
 
 		if (isset($fields['AUDITORS']) && is_array($fields['AUDITORS']))
 		{
-			$templateFields['auditors'] = $this->castMembers($fields['AUDITORS']);
+			$templateFields['auditors'] = $this->castMembers($this->filterMemberIds($fields['AUDITORS']));
 		}
 
 		if (isset($fields['PARENT_ID']))
@@ -448,6 +460,8 @@ class OrmTemplateMapper
 				match ($param['CODE'] ?? null)
 				{
 					TemplateParameter::RequireResult->value => $templateFields['requireResult'] = $param['VALUE'] === 'Y',
+					TemplateParameter::ChecklistAutonumbering->value => $templateFields['checklistAutonumbering']
+						= $param['VALUE'] === 'Y',
 					default => null,
 				};
 			}
@@ -460,5 +474,16 @@ class OrmTemplateMapper
 		}
 
 		return Entity\Template::mapFromArray($templateFields);
+	}
+
+	/**
+	 * Mirrors the member parsing of the access model TemplateModel: an element that is no id at all -
+	 * a nested array or an object - stays invisible both to the check and to the storage, so it is
+	 * dropped instead of being cast to user 1. A non positive scalar is kept: '0' is the service
+	 * responsible of a template for new users, and the check counts it as no member either.
+	 */
+	private function filterMemberIds(array $members): array
+	{
+		return array_values(array_filter($members, static fn (mixed $member): bool => is_scalar($member)));
 	}
 }

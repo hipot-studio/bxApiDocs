@@ -40,6 +40,7 @@ class ExternalData extends Controller
 				->getById(
 					userId: $this->getUserId(),
 					id: $bookingId,
+					checkPermissions: false,
 				)
 		;
 		if (!$booking)
@@ -72,6 +73,7 @@ class ExternalData extends Controller
 				->getById(
 					userId: $this->getUserId(),
 					id: $bookingId,
+					checkPermissions: false,
 				)
 		;
 		if (!$booking)
@@ -116,6 +118,7 @@ class ExternalData extends Controller
 				->getById(
 					userId: $this->getUserId(),
 					id: $bookingId,
+					checkPermissions: false,
 				)
 		;
 		if (!$booking)

@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Entity\Compatibility\Adapter;
 
 use Bitrix\Crm\Comparer\ComparerBase;
 use Bitrix\Crm\Entity\Compatibility\Adapter;
+use Bitrix\Crm\Item;
 use Bitrix\Crm\Service;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main\Error;
@@ -14,6 +15,12 @@ use Bitrix\Main\Result;
 
 final class Operation extends Adapter
 {
+	/**
+	 * Update option of an entity card: a required field present in the request is checked for emptiness
+	 * even when its value did not change (an empty field the card sends again stays empty).
+	 */
+	public const OPTION_CHECK_REQUIRED_SUBMITTED_FIELDS = 'CHECK_REQUIRED_SUBMITTED_FIELDS';
+
 	/** @var Service\Factory */
 	private $factory;
 
@@ -154,6 +161,7 @@ final class Operation extends Adapter
 				$compatibleOptions + ['__OPERATION' => $operation],
 				$operation->getRequiredFields(),
 			);
+			$result = $operation->withHiddenRequiredFieldsConcealed($result);
 			if (!$result->isSuccess())
 			{
 				Service\Operation\Action\Compatible\SendEvent::detachProvidedFields($item);
@@ -411,6 +419,11 @@ final class Operation extends Adapter
 
 		$this->prepareOperation($operation, $compatibleOptions);
 
+		if (($compatibleOptions[self::OPTION_CHECK_REQUIRED_SUBMITTED_FIELDS] ?? false) === true)
+		{
+			$operation->setSubmittedFieldNames($this->getSubmittedFieldNames($fields));
+		}
+
 		if ($operation->isCheckFieldsEnabled() && $operation->isCheckRequiredUserFields())
 		{
 			$result = $this->checkRequiredFields(
@@ -420,6 +433,7 @@ final class Operation extends Adapter
 				$id,
 				$this->factory->isStagesEnabled() && $item->isChangedStageId(),
 			);
+			$result = $operation->withHiddenRequiredFieldsConcealed($result);
 			if (!$result->isSuccess())
 			{
 				Service\Operation\Action\Compatible\SendEvent::detachProvidedFields($item);
@@ -441,6 +455,23 @@ final class Operation extends Adapter
 		$fields = $this->exposeFieldsAfterUpdate($previousFields, $item->getCompatibleData(), $fields);
 
 		return $this->returnSuccess(true);
+	}
+
+	/**
+	 * @param Array<string, mixed> $fields
+	 * @return string[] - names of the provided fields, a multifield type (PHONE, EMAIL...) instead of FM
+	 */
+	private function getSubmittedFieldNames(array $fields): array
+	{
+		$fieldNames = array_keys($fields);
+
+		$multifields = $fields[Item::FIELD_NAME_FM] ?? null;
+		if (is_array($multifields))
+		{
+			$fieldNames = array_merge($fieldNames, array_keys($multifields));
+		}
+
+		return array_values(array_diff(array_map('strval', $fieldNames), [Item::FIELD_NAME_FM]));
 	}
 
 	protected function doPerformDelete(int $id, array $compatibleOptions): Result

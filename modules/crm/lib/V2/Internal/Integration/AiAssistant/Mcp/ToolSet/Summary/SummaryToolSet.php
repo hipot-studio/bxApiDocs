@@ -50,7 +50,7 @@ final class SummaryToolSet extends BaseToolSet
 	{
 		return new DefinitionMetadataDto(
 			'CRM entity summary and communication history',
-			'Tools that return structured data about one CRM entity: a contact, a company or a deal.'
+			'Tools that return structured data about one CRM entity: a lead, a contact, a company or a deal.'
 				. ' One of them answers a summary of the entity - what it is, what happened with it and what'
 				. ' deserves attention; the other answers the history of the communication with it - the'
 				. ' calls, the letters and the dialogues of the open lines - with what the speech analysis'

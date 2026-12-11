@@ -26,17 +26,24 @@ final class PaginationStructure extends Structure
 				throw new InvalidPaginationException(['limit' => $value['limit']]);
 			}
 
-			$structure->limit = min((int)$value['limit'], self::MAX_LIMIT);
+			$limit = $value['limit'] > self::MAX_LIMIT ? self::MAX_LIMIT : self::toInteger($value['limit']);
+			if ($limit === null || $limit < 1)
+			{
+				throw new InvalidPaginationException(['limit' => $value['limit']]);
+			}
+
+			$structure->limit = $limit;
 		}
 
 		if (isset($value['offset']))
 		{
-			if (!is_numeric($value['offset']) || $value['offset'] < 0)
+			$offset = is_numeric($value['offset']) && $value['offset'] >= 0 ? self::toInteger($value['offset']) : null;
+			if ($offset === null)
 			{
 				throw new InvalidPaginationException(['offset' => $value['offset']]);
 			}
 
-			$structure->offset = (int)$value['offset'];
+			$structure->offset = $offset;
 		}
 
 		if (isset($value['page']))
@@ -46,10 +53,33 @@ final class PaginationStructure extends Structure
 				throw new InvalidPaginationException(['page' => $value['page']]);
 			}
 
-			$structure->offset = (int)($value['page'] > 0 ? $value['page'] - 1 : 0) * $structure->limit;
+			$page = $value['page'] > 0 ? self::toInteger($value['page']) : 0;
+			if ($page === null || $page - 1 > intdiv(PHP_INT_MAX, $structure->limit))
+			{
+				throw new InvalidPaginationException(['page' => $value['page']]);
+			}
+
+			$structure->offset = $page > 1 ? ($page - 1) * $structure->limit : 0;
 		}
 
 		return $structure;
+	}
+
+	private static function toInteger(int|float|string $value): ?int
+	{
+		$number = is_string($value) ? $value + 0 : $value;
+		if (is_int($number))
+		{
+			return $number;
+		}
+
+		// (float)PHP_INT_MAX rounds up to 2^63, which is already beyond int
+		if (!is_finite($number) || $number < (float)PHP_INT_MIN || $number >= (float)PHP_INT_MAX)
+		{
+			return null;
+		}
+
+		return (int)$number;
 	}
 
 	public function getLimit(): int

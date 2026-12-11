@@ -5,6 +5,11 @@ namespace Bitrix\Crm\Component\EntityList;
 use Bitrix\Crm\Component\EntityList\UserField\GridHeaders;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Display\Field;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Main\Web\Uri;
@@ -28,6 +33,12 @@ abstract class ClientDataProvider
 	private const CACHE_DIR = '/crm/entity_list/client_data_provider/';
 
 	protected UserPermissions $userPermissionsService;
+
+	/** The binding of the owner of the rows to this client is closed to the reader: no column of the client. */
+	protected bool $isBindingClosed = false;
+
+	/** @var array<string, true>|null */
+	private ?array $closedSystemFieldIds = null;
 
 	public function __construct(int $clientEntityTypeId)
 	{
@@ -61,6 +72,179 @@ abstract class ClientDataProvider
 				? \CCrmOwnerType::Company
 				: \CCrmOwnerType::Contact
 		;
+	}
+
+	/**
+	 * The entity type the rows of the list belong to, and its reader. Every column of the client is a view of
+	 * the binding of the row to that client, so once the binding is a system field closed to the reader
+	 * (API-08) the client goes whole: its headers, its values, its display fields and its export columns.
+	 *
+	 * The binding is named by the key of the row the client is read through (`CONTACT_ID`, `COMPANY_ID`), which
+	 * is the name of the binding in the dictionary of the legacy surfaces - no list of names of its own.
+	 *
+	 * @param int[]|null $categoryIds the pipelines of the list; null - every pipeline of the entity type
+	 */
+	public function setOwner(EntityType $ownerType, ?array $categoryIds, int $readerId): self
+	{
+		$closedNames = ServiceLocator::getInstance()->get(SurfaceAvailability::class)->unavailableNames(
+			$ownerType,
+			$categoryIds,
+			$readerId,
+			NameDictionary::Legacy,
+		);
+		$this->isBindingClosed = in_array($this->fieldHelper->addPrefixToFieldId(self::ID_FIELD), $closedNames, true);
+
+		return $this;
+	}
+
+	public function isBindingClosed(): bool
+	{
+		return $this->isBindingClosed;
+	}
+
+	/**
+	 * The fields of the client a row or a tile of its owner may not carry for the current user, prefixed the
+	 * way the columns name them (TPL-60). A system field of the client is told by the type of the client, not
+	 * by the entity type of the owner; a closed binding of the owner to the client takes every field of the
+	 * client. The values of the multifields are not decided here - see {@see self::getClosedMultifieldTypeIds()}.
+	 *
+	 * @return array<string, true>
+	 */
+	public function getClosedFieldIds(): array
+	{
+		if ($this->isBindingClosed())
+		{
+			$closed = [];
+			$headers = [...$this->getBaseHeaders(), ...$this->getUfHeaders(), ...$this->getMultifieldsHeaders()];
+			foreach ($headers as $header)
+			{
+				$closed[(string)$header['id']] = true;
+			}
+
+			return $closed;
+		}
+
+		return $this->closedSystemFieldIds ??= $this->loadClosedSystemFieldIds();
+	}
+
+	/**
+	 * @return array<string, true>
+	 */
+	private function loadClosedSystemFieldIds(): array
+	{
+		$closedIds = self::closedSystemFieldIdsOf(
+			$this->clientEntityTypeId,
+			Container::getInstance()->getContext()->getUserId(),
+		);
+		if ($closedIds === [])
+		{
+			return [];
+		}
+
+		$closed = [];
+		foreach (array_keys($this->getBaseFields()) as $fieldId)
+		{
+			$fieldIdWithPrefix = $this->fieldHelper->addPrefixToFieldId((string)$fieldId);
+			if (isset($closedIds[$fieldIdWithPrefix]))
+			{
+				$closed[$fieldIdWithPrefix] = true;
+			}
+		}
+
+		return $closed;
+	}
+
+	/**
+	 * The system fields of a client closed to the reader, prefixed the way the columns and the filter of its
+	 * owner name them (`CONTACT_SOURCE_ID`, `COMPANY_TYPE`). A system field of the client is told by the type of
+	 * the client, whatever the owner, and over every category of the client: the category of the client of a row
+	 * is not known before the row is read (TPL-60). The one source of the columns, the filter and the parsing of
+	 * a list request, so the three never disagree.
+	 *
+	 * @return array<string, true>
+	 */
+	public static function closedSystemFieldIdsOf(int $clientEntityTypeId, int $readerId): array
+	{
+		if (!EntityType::isValid($clientEntityTypeId))
+		{
+			return [];
+		}
+
+		$closedNames = ServiceLocator::getInstance()->get(SurfaceAvailability::class)->unavailableNames(
+			EntityType::fromId($clientEntityTypeId),
+			null,
+			$readerId,
+			NameDictionary::Legacy,
+		);
+		if ($closedNames === [])
+		{
+			return [];
+		}
+
+		$fieldHelper = new ClientFieldHelper($clientEntityTypeId);
+		$closed = [];
+		foreach ($closedNames as $name)
+		{
+			$closed[$fieldHelper->addPrefixToFieldId((string)$name)] = true;
+		}
+
+		return $closed;
+	}
+
+	/**
+	 * What the filter and the sorting of an owner may neither offer nor apply of the fields of its clients: the
+	 * closed system fields of each client, and the whole client once the binding of the owner to it is closed
+	 * (see {@see self::setOwner()}). A field of a client is addressed in two spellings - the prefixed one of the
+	 * panel and the columns (`CONTACT_SOURCE_ID`) and the relation one a list renames it into (`CONTACT.SOURCE_ID`) -
+	 * so both are answered.
+	 *
+	 * @param array<string, true> $closedOwnerNames the names of the owner closed to the reader, legacy dictionary
+	 * @return array{0: array<string, true>, 1: list<string>} the closed field ids and the prefixes of a closed client
+	 */
+	public static function closedClientFieldsOf(array $closedOwnerNames, int $readerId): array
+	{
+		$closedIds = [];
+		$closedPrefixes = [];
+		foreach ([\CCrmOwnerType::Contact, \CCrmOwnerType::Company] as $clientEntityTypeId)
+		{
+			$fieldHelper = new ClientFieldHelper($clientEntityTypeId);
+			if (isset($closedOwnerNames[$fieldHelper->addPrefixToFieldId(self::ID_FIELD)]))
+			{
+				$closedPrefixes[] = $fieldHelper->getFieldPrefix();
+				$closedPrefixes[] = $fieldHelper->addRelationToFieldId('');
+
+				continue;
+			}
+
+			foreach (array_keys(self::closedSystemFieldIdsOf($clientEntityTypeId, $readerId)) as $fieldId)
+			{
+				$closedIds[$fieldId] = true;
+				$closedIds[$fieldHelper->addRelationToFieldId($fieldHelper->getFieldIdWithoutPrefix($fieldId))] = true;
+			}
+		}
+
+		return [$closedIds, $closedPrefixes];
+	}
+
+	/**
+	 * Whether the lists of an entity type carry the fields of its clients - in the filter, the columns and the
+	 * sorting. Mirrors {@see \Bitrix\Crm\Filter\EntitySettings::isClientFilterSupported()} for a caller that knows
+	 * the entity type only: a deal, and an item of the new engine with the client fields on. Elsewhere a name with
+	 * the prefix of a client is a field of the owner itself (the name of the company of a lead, say).
+	 */
+	public static function isClientFieldsOwner(int $entityTypeId): bool
+	{
+		if ($entityTypeId === \CCrmOwnerType::Deal)
+		{
+			return true;
+		}
+
+		if ($entityTypeId === \CCrmOwnerType::Quote || !\CCrmOwnerType::isUseDynamicTypeBasedApproach($entityTypeId))
+		{
+			return false;
+		}
+
+		return (bool)Container::getInstance()->getFactory($entityTypeId)?->isClientFieldsEnabled();
 	}
 
 	/**
@@ -98,12 +282,25 @@ abstract class ClientDataProvider
 		}
 		$clientFieldId = $this->fieldHelper->addPrefixToFieldId(self::ID_FIELD);
 
+		if ($this->isBindingClosed)
+		{
+			// A column of the client saved before the binding was closed selects nothing of the client.
+			$prefix = $this->fieldHelper->getFieldPrefix();
+			$select = array_values(array_filter(
+				$select,
+				static fn ($fieldId): bool => $fieldId === $clientFieldId || mb_strpos((string)$fieldId, $prefix) !== 0,
+			));
+
+			return;
+		}
+
 		if (!in_array($clientFieldId, $select, true))
 		{
 			$select[] = $clientFieldId;
 		}
 
 		$prefix = $this->fieldHelper->getFieldPrefix();
+		$closedFieldIds = $this->getClosedFieldIds();
 
 		// remove all client fields from $select except $clientFieldId
 		// because they will be loaded separately in $this->appendResult():
@@ -114,6 +311,12 @@ abstract class ClientDataProvider
 				&& $fieldId !== $clientFieldId
 			)
 			{
+				unset($select[$i]);
+				if (isset($closedFieldIds[$fieldId]))
+				{
+					continue;
+				}
+
 				$fieldIdWithoutPrefix = $this->fieldHelper->getFieldIdWithoutPrefix($fieldId);
 				if ($fieldIdWithoutPrefix === self::RAW_ID_FIELD)
 				{
@@ -123,7 +326,6 @@ abstract class ClientDataProvider
 				{
 					$this->realSelectFields[] = $fieldIdWithoutPrefix;
 				}
-				unset($select[$i]);
 			}
 		}
 	}
@@ -135,6 +337,11 @@ abstract class ClientDataProvider
 	 */
 	public function addFieldsToSelect(array $fields): void
 	{
+		$closedFieldIds = $this->getClosedFieldIds();
+		$fields = array_filter(
+			$fields,
+			fn ($fieldId): bool => !isset($closedFieldIds[$this->fieldHelper->addPrefixToFieldId((string)$fieldId)]),
+		);
 		$this->realSelectFields = array_merge(
 			$this->realSelectFields,
 			$fields
@@ -149,11 +356,37 @@ abstract class ClientDataProvider
 	 */
 	public function prepareExportHeaders(array &$headers): void
 	{
+		if ($this->isBindingClosed)
+		{
+			$prefix = $this->fieldHelper->getFieldPrefix();
+			$clientFieldId = $this->fieldHelper->addPrefixToFieldId(self::ID_FIELD);
+			$headers = array_values(array_filter(
+				$headers,
+				static fn ($fieldId): bool => $fieldId === $clientFieldId || mb_strpos((string)$fieldId, $prefix) !== 0,
+			));
+
+			return;
+		}
+
+		$closedFieldIds = $this->getClosedFieldIds();
+		if ($closedFieldIds !== [])
+		{
+			$headers = array_values(array_filter(
+				$headers,
+				static fn ($fieldId): bool => !isset($closedFieldIds[(string)$fieldId]),
+			));
+		}
+
 		$aliases = [];
+		$closedTypeIds = $this->getClosedMultifieldTypeIds();
 		foreach (\CCrmFieldMulti::GetEntityTypeList() as $fieldId => $types)
 		{
 			$fieldIdWithPrefix = $this->fieldHelper->addPrefixToFieldId($fieldId);
 			$aliases[$fieldIdWithPrefix] = [];
+			if (in_array($fieldId, $closedTypeIds, true))
+			{
+				continue;
+			}
 
 			foreach ($types as $typeId => $typeName)
 			{
@@ -174,6 +407,11 @@ abstract class ClientDataProvider
 	 */
 	public function getDisplayFields()
 	{
+		if ($this->isBindingClosed)
+		{
+			return [];
+		}
+
 		$rawIdFieldId = $this->fieldHelper->addPrefixToFieldId(self::RAW_ID_FIELD);
 		$result = [
 			$rawIdFieldId =>
@@ -476,13 +714,14 @@ abstract class ClientDataProvider
 	protected function getMultifieldsHeaders(): array
 	{
 		$result = [];
+		$closedTypeIds = $this->getClosedMultifieldTypeIds();
 		if ($this->isExportMode)
 		{
-			$this->multifieldsManager->ListAddHeaders($result);
+			$this->multifieldsManager->ListAddHeaders($result, $closedTypeIds);
 		}
 		else
 		{
-			$this->multifieldsManager->PrepareListHeaders($result, ['LINK']);
+			$this->multifieldsManager->PrepareListHeaders($result, ['LINK', ...$closedTypeIds]);
 		}
 		foreach ($result as &$field)
 		{
@@ -551,6 +790,17 @@ abstract class ClientDataProvider
 			'=ENTITY_ID' => $entityName,
 			'@ELEMENT_ID' => $clientIds,
 		];
+
+		// Cut here and not in the preparation below: the mobile kanban overrides the preparation.
+		$closedTypeIdsByClient = $this->getMultifieldAvailability()?->unavailableTypeIdsByElement(
+			EntityType::fromId($this->clientEntityTypeId),
+			$clientIds,
+			$this->userPermissionsService->getUserId(),
+		);
+		if (!empty($closedTypeIdsByClient))
+		{
+			$filter[] = self::visibleMultifieldsCondition($clientIds, $closedTypeIdsByClient);
+		}
 
 		$items = \Bitrix\Crm\FieldMultiTable::getList([
 			'order' => [
@@ -627,6 +877,60 @@ abstract class ClientDataProvider
 	public function prepareFieldValue(string $fieldId, string $value): string
 	{
 		return htmlspecialcharsbx($value);
+	}
+
+	/**
+	 * The types of a multifield of the client closed to the reader in any pipeline of the client - the set
+	 * of the columns is one for every row (ALG-32).
+	 *
+	 * @return list<string>
+	 */
+	protected function getClosedMultifieldTypeIds(): array
+	{
+		return $this->getMultifieldAvailability()?->unavailableTypeIds(
+			EntityType::fromId($this->clientEntityTypeId),
+			null,
+			$this->userPermissionsService->getUserId(),
+		) ?? [];
+	}
+
+	private function getMultifieldAvailability(): ?MultifieldAvailability
+	{
+		return EntityType::isValid($this->clientEntityTypeId)
+			? ServiceLocator::getInstance()->get(MultifieldAvailability::class)
+			: null
+		;
+	}
+
+	/**
+	 * The values of every client without the types closed in its own pipeline: one group of clients per set
+	 * of closed types, so the storage is asked once.
+	 *
+	 * @param int[] $clientIds
+	 * @param array<int, list<string>> $closedTypeIdsByClient
+	 */
+	private static function visibleMultifieldsCondition(array $clientIds, array $closedTypeIdsByClient): array
+	{
+		$groups = [];
+		foreach ($clientIds as $clientId)
+		{
+			$closedTypeIds = $closedTypeIdsByClient[(int)$clientId] ?? [];
+			sort($closedTypeIds);
+			$groups[implode(',', $closedTypeIds)][] = (int)$clientId;
+		}
+
+		$condition = ['LOGIC' => 'OR'];
+		foreach ($groups as $closedKey => $ids)
+		{
+			$group = ['@ELEMENT_ID' => $ids];
+			if ((string)$closedKey !== '')
+			{
+				$group['!@TYPE_ID'] = explode(',', (string)$closedKey);
+			}
+			$condition[] = $group;
+		}
+
+		return $condition;
 	}
 
 	protected function isDictionaryField(string $fieldId): bool

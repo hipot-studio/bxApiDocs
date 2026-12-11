@@ -67,7 +67,6 @@ class ExternalDatasetDataProvider extends DataProvider
 				->setName(Loc::getMessage('BICONNECTOR_SUPERSET_EXTERNAL_DATASET_GRID_COLUMN_TITLE_DATE_CREATE'))
 				->setAlign('left')
 				->setDefault(true)
-				->setSort('DATE_CREATE')
 				->setWidth(180)
 		;
 
@@ -85,7 +84,6 @@ class ExternalDatasetDataProvider extends DataProvider
 				->setName(Loc::getMessage('BICONNECTOR_SUPERSET_EXTERNAL_DATASET_GRID_COLUMN_TITLE_DATE_UPDATE'))
 				->setAlign('left')
 				->setDefault(true)
-				->setSort('DATE_UPDATE')
 				->setWidth(180)
 		;
 
@@ -96,7 +94,6 @@ class ExternalDatasetDataProvider extends DataProvider
 				->setAlign('left')
 				->setDefault(false)
 				->setWidth(80)
-				->setSort('ID')
 		;
 
 		return $result;

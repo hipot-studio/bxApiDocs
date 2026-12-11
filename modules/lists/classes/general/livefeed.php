@@ -212,6 +212,30 @@ class CListsLiveFeed
 
 	public static function onFillSocNetLogEvents(&$socnetLogEvents)
 	{
+		$commentEvent = array(
+			'MODULE_ID' => 'lists_new_element',
+			'EVENT_ID' => 'lists_new_element_comment',
+			'OPERATION' => 'view',
+			'OPERATION_ADD' => 'log_rights',
+			'ADD_CALLBACK' => array('CListsLiveFeed', 'addCommentLists'),
+			'UPDATE_CALLBACK' => array('CSocNetLogTools', 'UpdateComment_Forum'),
+			'DELETE_CALLBACK' => array('CListsLiveFeed', 'deleteCommentLists'),
+			'CLASS_FORMAT' => 'CSocNetLogTools',
+			'METHOD_FORMAT' => 'FormatComment_Forum',
+			"RATING_TYPE_ID" => "FORUM_POST",
+		);
+
+		if (self::isWorkflowChatAvailable())
+		{
+			// The discussion of a process is held in its chat, so the feed neither writes a comment of a
+			// process, nor takes one away, nor rewrites one: what the old storage accumulated is history and
+			// is shown as before, read only. The callback of editing goes with the other two because it does
+			// not go through the entity of the old storage at all - CSocNetLogTools::UpdateComment_Forum
+			// writes the message of the forum itself with the rights of a moderator - so the read-only mode
+			// of that entity would not stand between the feed and the accumulated discussion.
+			unset($commentEvent['ADD_CALLBACK'], $commentEvent['UPDATE_CALLBACK'], $commentEvent['DELETE_CALLBACK']);
+		}
+
 		$socnetLogEvents['lists_new_element'] = array(
 			'ENTITIES' => array(
 				SONET_LISTS_NEW_POST_ENTITY => array(),
@@ -221,18 +245,46 @@ class CListsLiveFeed
 			'METHOD_FORMAT' => 'formatListsElement',
 			'HAS_CB' => 'Y',
 			'FULL_SET' => array('lists_new_element', 'lists_new_element_comment'),
-			'COMMENT_EVENT' => array(
-				'MODULE_ID' => 'lists_new_element',
-				'EVENT_ID' => 'lists_new_element_comment',
-				'OPERATION' => 'view',
-				'OPERATION_ADD' => 'log_rights',
-				'ADD_CALLBACK' => array('CListsLiveFeed', 'addCommentLists'),
-				'UPDATE_CALLBACK' => array('CSocNetLogTools', 'UpdateComment_Forum'),
-				'DELETE_CALLBACK' => array('CListsLiveFeed', 'deleteCommentLists'),
-				'CLASS_FORMAT' => 'CSocNetLogTools',
-				'METHOD_FORMAT' => 'FormatComment_Forum',
-				"RATING_TYPE_ID" => "FORUM_POST",
-			),
+			'COMMENT_EVENT' => $commentEvent,
+		);
+	}
+
+	/**
+	 * The feed still draws the form of a comment beneath the entry of a process: socialnetwork has no way
+	 * to keep the accumulated comments in sight and take the right to write away. Once the discussion of
+	 * a process is held in its chat, what the form sends is refused here, so it lands in no storage at all.
+	 *
+	 * @param array $fields
+	 * @return bool|null false refuses the comment
+	 */
+	public static function onBeforeSocNetLogCommentAdd(&$fields)
+	{
+		if (
+			is_array($fields)
+			&& ($fields['EVENT_ID'] ?? null) === 'lists_new_element_comment'
+			&& self::isWorkflowChatAvailable()
+		)
+		{
+			return false;
+		}
+
+		return null;
+	}
+
+	/**
+	 * Whether the discussion of a process has moved to the chat. There is no chat of a process without
+	 * bizproc, and a bizproc that does not know the mark of the feature at all is a portal the feature has
+	 * not reached yet: both answer as a portal with the feature turned off does, and the feed keeps writing
+	 * comments of processes the way it always has.
+	 *
+	 * @return bool
+	 */
+	private static function isWorkflowChatAvailable()
+	{
+		return (
+			Loader::includeModule('bizproc')
+			&& class_exists(\Bitrix\Bizproc\Integration\Im\WorkflowChatFeature::class)
+			&& \Bitrix\Bizproc\Integration\Im\WorkflowChatFeature::isAvailable()
 		);
 	}
 

@@ -8,6 +8,7 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\QuoteTable;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Settings\QuoteSettings;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ORM\Objectify\Values;
 use Bitrix\Main\Type\Date;
@@ -98,9 +99,26 @@ class Quote extends Item
 		return static::getTitlePlaceholderFromData($this->getCompatibleData());
 	}
 
+	/**
+	 * The number and the date of the heading are values of the fields of the quote: a part closed to the one
+	 * the hit is served to is left out, and with both closed the heading is the one without the number.
+	 */
 	public static function getTitlePlaceholderFromData(array $data): ?string
 	{
-		if (!QuoteSettings::getCurrent()->isUseNumberInTitlePlaceholder())
+		$isNumberUsed = QuoteSettings::getCurrent()->isUseNumberInTitlePlaceholder();
+		$concealment = new LegacyRowConcealment();
+		$isNumberClosed = $isNumberUsed && $concealment->isClosedInHeading(
+			\CCrmOwnerType::Quote,
+			null,
+			static::FIELD_NAME_NUMBER,
+		);
+		$isDateClosed = $isNumberUsed && $concealment->isClosedInHeading(
+			\CCrmOwnerType::Quote,
+			null,
+			static::FIELD_NAME_BEGIN_DATE,
+		);
+
+		if (!$isNumberUsed || ($isNumberClosed && $isDateClosed))
 		{
 			$id = (int)($data[static::FIELD_NAME_ID] ?? 0);
 
@@ -110,6 +128,13 @@ class Quote extends Item
 		}
 
 		Container::getInstance()->getLocalization()->loadMessages();
+		if ($isDateClosed)
+		{
+			return Loc::getMessage('CRM_QUOTE_TITLE_WITHOUT_DATE', [
+				'#QUOTE_NUMBER#' => $data['QUOTE_NUMBER'] ?? '',
+			]);
+		}
+
 		$beginDate = $data['BEGINDATE'] ?? null;
 		if ($beginDate)
 		{
@@ -121,6 +146,13 @@ class Quote extends Item
 			{
 				$beginDate = \CCrmComponentHelper::TrimDateTimeString(ConvertTimeStamp(MakeTimeStamp($beginDate), 'SHORT', SITE_ID));
 			}
+		}
+
+		if ($isNumberClosed)
+		{
+			return Loc::getMessage('CRM_QUOTE_TITLE_WITHOUT_NUMBER', [
+				'#BEGINDATE#' => $beginDate ?? '-',
+			]);
 		}
 
 		return Loc::getMessage('CRM_QUOTE_TITLE_MSGVER_1', [

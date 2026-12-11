@@ -6,11 +6,11 @@ use Bitrix\Crm\Integration\AI\Contract\AIFunction;
 use Bitrix\Crm\Integration\AI\Function\Category\Dto\Stage\RenameParameters;
 use Bitrix\Crm\Integration\Analytics\Builder\FunnelAnalytics\Stage\RenameEvent;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
-use Bitrix\Crm\Integration\PullManager;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Crm\Result;
+use CCrmStatus;
 
 final class Rename implements AIFunction
 {
@@ -40,6 +40,13 @@ final class Rename implements AIFunction
 		{
 			return Result::failAccessDenied();
 		}
+		foreach ($parameters->names as $item)
+		{
+			if ($item->description !== null && strlen($item->description) > CCrmStatus::DESCRIPTION_MAX_LENGTH)
+			{
+				return Result::fail('Stage description exceeds ' . CCrmStatus::DESCRIPTION_MAX_LENGTH . ' bytes.');
+			}
+		}
 
 		/** @var Factory $factory */
 		$factory = Container::getInstance()->getFactory($parameters->entityTypeId);
@@ -48,30 +55,19 @@ final class Rename implements AIFunction
 		$stageCollection = $factory->getStages($parameters->categoryId);
 		foreach ($stageCollection->getAll() as $stage)
 		{
-			$newName = $parameters->getRenameValue($stage->getStatusId());
-			if ($newName !== null)
+			$item = $parameters->getRenameItem($stage->getStatusId());
+			if ($item !== null)
 			{
-				$stage->setName($newName);
+				$stage->setName($item->name);
+				if ($item->description !== null)
+				{
+					$stage->setDescription($item->description);
+				}
 				$renamedStagesCount++;
 			}
 		}
 
 		$result = $stageCollection->save();
-
-		if ($result->isSuccess())
-		{
-			$entityTypeName = Container::getInstance()->getFactory($parameters->entityTypeId)?->getEntityName();
-			if ($entityTypeName !== null)
-			{
-				PullManager::getInstance()->sendStageUpdatedEvent(
-					[],
-					[
-						'TYPE' => $entityTypeName,
-						'CATEGORY_ID' => $parameters->categoryId,
-					],
-				);
-			}
-		}
 
 		(new RenameEvent(section: Dictionary::SECTION_AI, count: $renamedStagesCount))
 			->setStatus($result->isSuccess() ? Dictionary::STATUS_SUCCESS : Dictionary::STATUS_ERROR)

@@ -7,7 +7,11 @@ namespace Bitrix\Booking\Internals\Service;
 use Bitrix\Booking\Entity;
 use Bitrix\Booking\Internals\Exception\Exception;
 use Bitrix\Booking\Internals\Exception\Resource\ExternalResourceException;
+use Bitrix\Booking\Internals\Exception\Resource\ResourceCalendarAccessDeniedException;
+use Bitrix\Booking\Internals\Integration\Calendar\CalendarAccess;
+use Bitrix\Booking\Internals\Integration\Crm\DealCategoryValidator;
 use Bitrix\Booking\Internals\Model\Enum\ResourceLinkedEntityType;
+use Bitrix\Booking\Internals\Model\ResourceLinkedEntityData\CalendarData;
 use Bitrix\Booking\Internals\Repository\ORM\BookingResourceRepository;
 use Bitrix\Booking\Internals\Repository\ORM\ResourceLinkedEntityRepository;
 use Bitrix\Booking\Internals\Repository\ResourceRepositoryInterface;
@@ -16,6 +20,9 @@ use Bitrix\Booking\Internals\Service\DelayedTask\Data\ResourceLinkedEntitiesChan
 use Bitrix\Booking\Internals\Service\DelayedTask\Data\ResourceLinkedEntityDiff\ResourceLinkedEntityCollectionDiff;
 use Bitrix\Booking\Provider\Params\Resource\ResourceFilter;
 use Bitrix\Booking\Provider\Params\Resource\ResourceSelect;
+use Bitrix\Main\Localization\Loc;
+
+Loc::loadMessages(__FILE__);
 
 class ResourceService
 {
@@ -24,6 +31,8 @@ class ResourceService
 		private readonly ResourceRepositoryInterface $resourceRepository,
 		private readonly ResourceTypeRepositoryInterface $resourceTypeRepository,
 		private readonly ResourceLinkedEntityRepository $resourceLinkedEntityRepository,
+		private readonly CalendarAccess $calendarAccess,
+		private readonly DealCategoryValidator $dealCategoryValidator,
 	)
 	{
 	}
@@ -37,9 +46,50 @@ class ResourceService
 		$booking->setResourceCollection($resourceCollection);
 	}
 
+	/**
+	 * Rooms are verified here and not while linking: TransactionHandler repacks anything thrown
+	 * inside the transaction, so the error code would never reach the client.
+	 *
+	 * @throws ResourceCalendarAccessDeniedException
+	 */
+	public function checkResourceEntitiesAccess(
+		Entity\Resource\ResourceLinkedEntityCollection $newEntities,
+		int $userId,
+		Entity\Resource\ResourceLinkedEntityCollection|null $linkedEntities = null,
+	): void
+	{
+		foreach ($newEntities as $entity)
+		{
+			$data = $entity->getData();
+			if ($entity->getEntityType() !== ResourceLinkedEntityType::Calendar || !$data instanceof CalendarData)
+			{
+				continue;
+			}
+
+			// Both answers are remembered for the hit: a room repeated across entities is asked about
+			// once, and keepLinkableCalendar reads the filtered list back inside the transaction.
+			// An entity left without employees is dropped there anyway, so its room is not asked about.
+			$locationId = $data->getLocationId();
+			if (
+				!$locationId
+				|| $locationId === $this->getLinkedLocationId($entity, $linkedEntities)
+				|| $this->calendarAccess->filterEmployees($data->getUserIds()) === []
+				|| $this->calendarAccess->canBookRoom($locationId, $userId)
+			)
+			{
+				continue;
+			}
+
+			throw new ResourceCalendarAccessDeniedException(
+				(string)Loc::getMessage('BOOKING_RESOURCE_SERVICE_CALENDAR_ROOM_ACCESS_DENIED'),
+				$locationId,
+			);
+		}
+	}
+
 	public function handleResourceEntities(
 		Entity\Resource\Resource $resource,
-		Entity\Resource\ResourceLinkedEntityCollection $newEntities
+		Entity\Resource\ResourceLinkedEntityCollection $newEntities,
 	): ResourceLinkedEntitiesChangedData|null
 	{
 		$currentEntities = $resource->getEntityCollection();
@@ -56,15 +106,19 @@ class ResourceService
 
 		return new ResourceLinkedEntitiesChangedData(
 			resourceId: $resource->getId(),
-			diffResult: ResourceLinkedEntityCollectionDiff::fromCollections($currentEntities, $newEntities),
+			diffResult: ResourceLinkedEntityCollectionDiff::fromCollections($currentEntities, $filteredEntitiesToLink),
 		);
 	}
 
+	/**
+	 * An external resource the collection names for the first time is created here, on behalf of $userId.
+	 */
 	public function loadResourceCollection(
 		Entity\Resource\ResourceCollection $resourceCollection,
+		int $userId,
 	): Entity\Resource\ResourceCollection
 	{
-		$resourceIds = $this->getExternalResourceIds($resourceCollection) ?? [];
+		$resourceIds = $this->getExternalResourceIds($resourceCollection, $userId) ?? [];
 		/** @var Resource $resource */
 		foreach ($resourceCollection as $resource)
 		{
@@ -105,7 +159,7 @@ class ResourceService
 		return $resources;
 	}
 
-	private function getExternalResourceIds(Entity\Resource\ResourceCollection $resourceCollection): array
+	private function getExternalResourceIds(Entity\Resource\ResourceCollection $resourceCollection, int $userId): array
 	{
 		if ($resourceCollection->isEmpty())
 		{
@@ -168,6 +222,8 @@ class ResourceService
 
 				if ($foundResource === null)
 				{
+					$this->checkDealCategoryOfNewResource($externalResource, $userId);
+
 					$externalResource->setType($externalTypes[$externalTypeId]);
 					$savedResourceId = $this->resourceRepository->save($externalResource);
 					$externalResourceIds[] = $savedResourceId;
@@ -180,6 +236,19 @@ class ResourceService
 		}
 
 		return $externalResourceIds;
+	}
+
+	/**
+	 * A resource created along with a booking is still a new resource, so the funnel it names passes the same
+	 * check the resource commands apply: otherwise any booking action would save a funnel the user may not use.
+	 */
+	private function checkDealCategoryOfNewResource(Entity\Resource\Resource $resource, int $userId): void
+	{
+		$result = $this->dealCategoryValidator->validate($resource->getDealCategoryId(), null, $userId);
+		if (!$result->isSuccess())
+		{
+			throw new ExternalResourceException($result->getErrors()[0]->getMessage());
+		}
 	}
 
 	private function getResourceExternalType(
@@ -216,7 +285,7 @@ class ResourceService
 	}
 
 	private function filterResourceEntitiesToLink(
-		Entity\Resource\ResourceLinkedEntityCollection $entityCollection
+		Entity\Resource\ResourceLinkedEntityCollection $entityCollection,
 	): Entity\Resource\ResourceLinkedEntityCollection
 	{
 		$entitiesToLink = new Entity\Resource\ResourceLinkedEntityCollection();
@@ -225,7 +294,7 @@ class ResourceService
 			switch ($entity->getEntityType())
 			{
 				case ResourceLinkedEntityType::Calendar:
-					if (!$entity->getData())
+					if (!$entity->getData() || !$this->keepLinkableCalendar($entity))
 					{
 						continue 2;
 					}
@@ -239,5 +308,36 @@ class ResourceService
 		}
 
 		return $entitiesToLink;
+	}
+
+	/**
+	 * Users are not checked for access, only sanitized: an unknown, inactive or external user is
+	 * incorrect data, not a denial. A calendar left without employees is not linked at all.
+	 */
+	private function keepLinkableCalendar(Entity\Resource\ResourceLinkedEntity $entity): bool
+	{
+		$data = $entity->getData();
+		if (!$data instanceof CalendarData)
+		{
+			return true;
+		}
+
+		$data->setUserIds($this->calendarAccess->filterEmployees($data->getUserIds()));
+
+		return $data->getUserIds() !== [];
+	}
+
+	private function getLinkedLocationId(
+		Entity\Resource\ResourceLinkedEntity $entity,
+		Entity\Resource\ResourceLinkedEntityCollection|null $linkedEntities,
+	): int|null
+	{
+		$linked = $linkedEntities
+			?->getByTypeAndId($entity->getEntityType(), $entity->getEntityId())
+			->getFirstCollectionItem()
+			?->getData()
+		;
+
+		return $linked instanceof CalendarData ? $linked->getLocationId() : null;
 	}
 }

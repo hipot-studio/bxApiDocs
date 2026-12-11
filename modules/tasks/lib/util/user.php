@@ -680,7 +680,8 @@ final class User
 			return false;
 		}
 
-		if (empty($realUserIds = static::parseRealUsers($userIds)))
+		$realUserIds = array_values(array_unique(static::parseRealUsers($userIds)));
+		if ($realUserIds === [])
 		{
 			return [];
 		}
@@ -692,23 +693,34 @@ final class User
 		$dateTimeFrom = Main\Type\DateTime::createFromTimestamp(MakeTimeStamp($dateNow));
 		$dateTimeTo = Main\Type\DateTime::createFromTimestamp(MakeTimeStamp($dateNow));
 
-		$absenceData = $absenceService->getAbsenceData($realUserIds, $dateTimeFrom, $dateTimeTo);
+		$absenceDtos = [];
+		$absenceUserIds = [];
+		foreach (array_chunk($realUserIds, 300) as $chunk)
+		{
+			$absenceData = $absenceService->getAbsenceData($chunk, $dateTimeFrom, $dateTimeTo);
+			foreach ($absenceData as $dto)
+			{
+				$absenceDtos[] = $dto;
+				$absenceUserIds[$dto->userId] = $dto->userId;
+			}
+			unset($absenceData);
+		}
 
-		if ($absenceData->isEmpty())
+		if ($absenceDtos === [])
 		{
 			return [];
 		}
 
+		usort(
+			$absenceDtos,
+			static fn($left, $right): int =>
+				($left->dateTimeFrom->getTimestamp() <=> $right->dateTimeFrom->getTimestamp())
+				?: ($left->dateTimeTo->getTimestamp() <=> $right->dateTimeTo->getTimestamp()),
+		);
+
+		$userNames = static::getUserName(array_values($absenceUserIds));
 		$list = [];
-		$userIds = [];
-		foreach ($absenceData as $dto)
-		{
-			$userIds[$dto->userId] = true;
-		}
-
-		$userNames = static::getUserName(array_keys($userIds));
-
-		foreach ($absenceData as $dto)
+		foreach ($absenceDtos as $dto)
 		{
 			$absenceFrom = $dto->dateTimeFrom->getTimestamp();
 			$absenceTo = $dto->dateTimeTo->getTimestamp();

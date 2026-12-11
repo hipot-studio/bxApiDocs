@@ -31,9 +31,47 @@ abstract class UserFieldDataset extends Dataset
 
 		$this->userFields = $this->getRawUserFields();
 
-		if (empty($this->userFields))
+		if (empty($this->userFields) && !$this->isPublishedWithoutUserFields())
 		{
 			$result->addError(new Error('`User fields` not found'));
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Whether the dataset stays in the catalog while the entity has no user fields.
+	 *
+	 * @return bool
+	 */
+	protected function isPublishedWithoutUserFields(): bool
+	{
+		return false;
+	}
+
+	/**
+	 * Source of a dataset without user fields when the value storage, created with the first field, is missing.
+	 *
+	 * @return string
+	 */
+	protected function getEmptySourceTable(): string
+	{
+		return $this->getConnectionTableName();
+	}
+
+	/**
+	 * @return array
+	 */
+	protected function getResult(): array
+	{
+		$result = parent::getResult();
+
+		if (
+			empty($this->userFields)
+			&& !$this->getDataConnection()->isTableExists($this->getConnectionTableName())
+		)
+		{
+			$result['TABLE_NAME'] = $this->getEmptySourceTable();
 		}
 
 		return $result;

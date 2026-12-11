@@ -76,7 +76,12 @@ class Shipment extends CrmEntityDataProvider
 			{
 				return;
 			}
-			$this->shipment = ShipmentRepository::getInstance()->getById($shipmentId);
+			// A view of a reader reads no shipment: it takes the one of its provider.
+			$viewed = $this->viewedProvider();
+			$this->shipment = $viewed instanceof self
+				? $viewed->shipment
+				: ShipmentRepository::getInstance()->getById($shipmentId)
+			;
 			if ($this->shipment)
 			{
 				$this->data = $this->processData($this->shipment->getFields()->getValues());
@@ -205,7 +210,7 @@ class Shipment extends CrmEntityDataProvider
 			];
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	public function getEmpAllowDelivery()
@@ -276,7 +281,7 @@ class Shipment extends CrmEntityDataProvider
 			return Service\Container::getInstance()->getUserPermissions($userId)->item()->canRead(
 				\CCrmOwnerType::Order,
 				(int)$orderId
-			);
+			) && !$this->isDocumentClosedTo((int)$userId);
 		}
 
 		return false;
@@ -345,6 +350,11 @@ class Shipment extends CrmEntityDataProvider
 		}
 
 		return $result;
+	}
+
+	protected function getRecordOfClients(): ?ItemIdentifier
+	{
+		return self::recordOfOrder($this->getOrderId());
 	}
 
 	public function getTimelineItemIdentifier(): ?ItemIdentifier

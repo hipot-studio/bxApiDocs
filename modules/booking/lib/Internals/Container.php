@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Booking\Internals;
 
+use Bitrix\Booking\Internals\Integration\Calendar\CompanyScheduleProvider;
 use Bitrix\Booking\Internals\Integration\Catalog\SkuDataLoader;
 use Bitrix\Booking\Internals\Integration\Catalog\ServiceSkuProvider;
 use Bitrix\Booking\Internals\Integration\Crm\ContactSearcher\ContactSearcherService;
@@ -22,6 +23,8 @@ use Bitrix\Booking\Internals\Integration\Crm\ExternalDataItemExtractor;
 use Bitrix\Booking\Internals\Integration\Crm\ClientExtractor;
 use Bitrix\Booking\Internals\Integration\Crm\DealClientSynchronizer;
 use Bitrix\Booking\Internals\Integration\Crm\CrmMessageSender;
+use Bitrix\Booking\Internals\Integration\Crm\DealCategoryProvider;
+use Bitrix\Booking\Internals\Integration\Crm\DealCategoryValidator;
 use Bitrix\Booking\Internals\Integration\Crm\DealService;
 use Bitrix\Booking\Internals\Integration\Crm\DataLoader\ProductRowDataLoader;
 use Bitrix\Booking\Internals\Integration\Intranet\BookingTool;
@@ -63,7 +66,9 @@ use Bitrix\Booking\Internals\Repository\ORM\Mapper\ClientMapper;
 use Bitrix\Booking\Internals\Repository\ORM\Mapper\ExternalDataItemMapper;
 use Bitrix\Booking\Internals\Repository\ORM\Mapper\ResourceDataMapper;
 use Bitrix\Booking\Internals\Repository\ORM\Mapper\ResourceMapper;
+use Bitrix\Booking\Internals\Repository\ORM\Mapper\ResourceSlotMapper;
 use Bitrix\Booking\Internals\Repository\ORM\Mapper\ResourceTypeMapper;
+use Bitrix\Booking\Internals\Repository\ResourceOrderRepositoryInterface;
 use Bitrix\Booking\Internals\Repository\ResourceRepositoryInterface;
 use Bitrix\Booking\Internals\Repository\ResourceSlotRepositoryInterface;
 use Bitrix\Booking\Internals\Repository\ResourceTypeRepositoryInterface;
@@ -80,8 +85,13 @@ use Bitrix\Booking\Internals\Service\Overbooking\DateChangeAvailabilityService;
 use Bitrix\Booking\Internals\Service\Overbooking\OverbookingService;
 use Bitrix\Booking\Internals\Service\Overbooking\OverlapPolicy;
 use Bitrix\Booking\Internals\Service\ResourceService;
+use Bitrix\Booking\Internals\Service\ResourceType\ResourceTypeLock;
+use Bitrix\Booking\Internals\Service\ResourceType\ResourceTypeNameService;
 use Bitrix\Booking\Internals\Service\ResourceAvatarService;
+use Bitrix\Booking\Internals\Service\Resource\ResourceTransferClassifier;
+use Bitrix\Booking\Internals\Service\Resource\ResourceUnavailabilityService;
 use Bitrix\Booking\Internals\Service\ResourceSkuService;
+use Bitrix\Booking\Internals\Service\ResourceSlotService;
 use Bitrix\Booking\Internals\Service\SkuService;
 use Bitrix\Booking\Internals\Service\Timezone;
 use Bitrix\Booking\Internals\Service\WaitListItemService;
@@ -176,6 +186,16 @@ class Container
 		return self::getService('booking.resource.type.repository');
 	}
 
+	public static function getResourceTypeNameService(): ResourceTypeNameService
+	{
+		return self::getService('booking.service.resourceTypeName');
+	}
+
+	public static function getResourceTypeLock(): ResourceTypeLock
+	{
+		return self::getService('booking.service.resourceTypeLock');
+	}
+
 	public static function getAdvertisingTypeRepository(): AdvertisingResourceTypeRepository
 	{
 		return self::getService('booking.advertising.type.repository');
@@ -201,6 +221,11 @@ class Container
 		return self::getService('booking.resource.slot.repository');
 	}
 
+	public static function getResourceSlotRepositoryMapper(): ResourceSlotMapper
+	{
+		return self::getService('booking.resource.slot.repository.mapper');
+	}
+
 	public static function getBookingResourceRepository(): BookingResourceRepository
 	{
 		return self::getService('booking.booking.resource.repository');
@@ -209,6 +234,11 @@ class Container
 	public static function getFavoritesRepository(): FavoritesRepositoryInterface
 	{
 		return self::getService('booking.favorites.repository');
+	}
+
+	public static function getResourceOrderRepository(): ResourceOrderRepositoryInterface
+	{
+		return self::getService('booking.resource.order.repository');
 	}
 
 	public static function getBookingClientRepository(): BookingClientRepositoryInterface
@@ -289,6 +319,16 @@ class Container
 	public static function getResourceAvatarService(): ResourceAvatarService
 	{
 		return self::getService('booking.internals.resource.avatar.service');
+	}
+
+	public static function getResourceUnavailabilityService(): ResourceUnavailabilityService
+	{
+		return self::getService('booking.internals.resource.unavailability.service');
+	}
+
+	public static function getResourceTransferClassifier(): ResourceTransferClassifier
+	{
+		return self::getService('booking.internals.resource.transfer.classifier');
 	}
 
 	public static function getWaitListItemService(): WaitListItemService
@@ -384,6 +424,16 @@ class Container
 	public static function getCrmDealService(): DealService
 	{
 		return self::getService('booking.internals.integration.crm.deal.service');
+	}
+
+	public static function getCrmDealCategoryProvider(): DealCategoryProvider
+	{
+		return self::getService('booking.internals.integration.crm.deal.category.provider');
+	}
+
+	public static function getCrmDealCategoryValidator(): DealCategoryValidator
+	{
+		return self::getService('booking.internals.integration.crm.deal.category.validator');
 	}
 
 	public static function getCatalogServiceSkuProvider(): ServiceSkuProvider
@@ -699,5 +749,15 @@ class Container
 	public static function getAiAssistantBookingMapper(): \Bitrix\Booking\Internals\Service\AiAssistant\Mapper\BookingMapper
 	{
 		return self::getService(\Bitrix\Booking\Internals\Service\AiAssistant\Mapper\BookingMapper::class);
+	}
+
+	public static function getCompanyScheduleProvider(): CompanyScheduleProvider
+	{
+		return self::getService(CompanyScheduleProvider::class);
+	}
+
+	public static function getResourceSlotService(): ResourceSlotService
+	{
+		return self::getService(ResourceSlotService::class);
 	}
 }

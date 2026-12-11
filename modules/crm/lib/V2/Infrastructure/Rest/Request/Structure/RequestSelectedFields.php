@@ -99,7 +99,9 @@ final class RequestSelectedFields
 	 *
 	 * @return array<string, string[]>
 	 */
-	private static function nestedFieldsOf(?SelectStructure $select): array
+	private static function nestedFieldsOf(
+		SelectStructure|\Bitrix\Rest\V3\Structure\SelectStructure|null $select,
+	): array
 	{
 		$nestedFields = [];
 		foreach ($select?->getStructuredList() ?? [] as $fieldName => $nestedFieldNames)

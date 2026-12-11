@@ -3,8 +3,10 @@
 namespace Bitrix\Crm;
 
 use Bitrix\Crm\Comparer\ProductRowComparer;
+use Bitrix\Crm\Service\Accounting;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ORM\Fields\FieldTypeMask;
 use Bitrix\Main\ORM\Objectify\EntityObject;
 use Bitrix\Main\ORM\Objectify\Values;
@@ -21,6 +23,7 @@ class ProductRow extends EO_ProductRow implements \JsonSerializable
 	public const ERROR_CODE_NORMALIZATION_DISCOUNT_RATE_REQUIRED = 'CRM_PRODUCTROW_NORMALIZATION_DISCOUNT_RATE_REQUIRED';
 	public const ERROR_CODE_NORMALIZATION_DISCOUNT_SUM_REQUIRED = 'CRM_PRODUCTROW_NORMALIZATION_DISCOUNT_SUM_REQUIRED';
 	public const ERROR_CODE_NORMALIZATION_COMMON_ERROR = 'CRM_PRODUCTROW_NORMALIZATION_CODE_NORMALIZATION_COMMON_ERROR';
+	public const ERROR_CODE_TAX_RATE_INVALID = 'CRM_PRODUCTROW_TAX_RATE_INVALID';
 
 	protected const REFERENCE_FIELD_NAME = 'IBLOCK_ELEMENT';
 	public const REFERENCE_PRODUCT_ROW_RESERVATION_NAME = 'PRODUCT_ROW_RESERVATION';
@@ -164,11 +167,56 @@ class ProductRow extends EO_ProductRow implements \JsonSerializable
 	{
 		$normalizationResult = new Result();
 
+		if ($this->isNew() || $this->isChanged('TAX_RATE'))
+		{
+			$normalizationResult->addErrors(
+				static::checkTaxRate($this->getTaxRate())->getErrors(),
+			);
+		}
+
 		$this->normalizeTax();
 		$this->normalizeMeasure($normalizationResult);
 		$this->normalizePrices($normalizationResult, $currencyId, $exchRate);
 
 		return $normalizationResult;
+	}
+
+	public static function checkTaxRate(?float $taxRate): Result
+	{
+		$result = new Result();
+		if ($taxRate === null || $taxRate === 0.0)
+		{
+			return $result;
+		}
+
+		$taxRate = Accounting::round($taxRate, Accounting::getRatePrecision());
+		if (Loader::includeModule('catalog'))
+		{
+			$vats = VatTable::getList([
+				'select' => ['RATE'],
+				'filter' => ['=EXCLUDE_VAT' => 'N'],
+				'cache' => ['ttl' => 86400],
+			]);
+			while ($vat = $vats->fetch())
+			{
+				if (Accounting::round((float)$vat['RATE'], Accounting::getRatePrecision()) === $taxRate)
+				{
+					return $result;
+				}
+			}
+		}
+
+		Loc::loadMessages(__DIR__ . '/field.php');
+		Loc::loadMessages(__DIR__ . '/../classes/general/crm_product_row.php');
+		$result->addError(new Error(
+			Loc::getMessage(Field::MESSAGE_FIELD_VALUE_NOT_VALID, [
+				'#FIELD#' => Loc::getMessage('CRM_PRODUCT_ROW_FIELD_TAX_RATE'),
+			]),
+			static::ERROR_CODE_TAX_RATE_INVALID,
+			['field' => 'taxRate'],
+		));
+
+		return $result;
 	}
 
 	protected function normalizeTax(): void

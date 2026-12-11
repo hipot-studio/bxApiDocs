@@ -34,7 +34,8 @@ final class LayoutConfigurationService
 			return $authorizationResult;
 		}
 
-		$configurationResult = $this->gateway->get(
+		$gateway = $this->gateway->actingAs($actorUserId);
+		$configurationResult = $gateway->get(
 			$context,
 			(int)$authorizationResult->getData()['configurationUserId'],
 			$scope,
@@ -44,7 +45,7 @@ final class LayoutConfigurationService
 			return $configurationResult;
 		}
 
-		return $this->gateway->getDefault(
+		return $gateway->getDefault(
 			$context,
 			(int)$authorizationResult->getData()['configurationUserId'],
 			$scope,
@@ -68,7 +69,7 @@ final class LayoutConfigurationService
 			return $authorizationResult;
 		}
 
-		return FailureResultFactory::normalizePartialMutationFailure($this->gateway->set(
+		return FailureResultFactory::normalizePartialMutationFailure($this->gateway->actingAs($actorUserId)->set(
 			$context,
 			(int)$authorizationResult->getData()['configurationUserId'],
 			$scope,

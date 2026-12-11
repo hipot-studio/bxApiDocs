@@ -65,6 +65,55 @@ class WaitListItemFilter implements FilterInterface
 			;
 		}
 
+		if (isset($this->filter['SEARCH_QUERY']) && is_string($this->filter['SEARCH_QUERY']))
+		{
+			$searchClients = $this->filter['SEARCH_CLIENTS'] ?? [];
+
+			$result->where(
+				$this->getSearchConditionTree(
+					$this->filter['SEARCH_QUERY'],
+					is_array($searchClients) ? $searchClients : [],
+				)
+			);
+		}
+
+		return $result;
+	}
+
+	/**
+	 * @param array<int, int[]> $clientIdsByTypeId ids of the clients found by the same query, by type
+	 */
+	private function getSearchConditionTree(string $query, array $clientIdsByTypeId): ConditionTree
+	{
+		$query = trim($query);
+		$pattern = '%' . addcslashes($query, '%_\\') . '%';
+
+		$result = Query::filter()
+			->logic('OR')
+			->whereLike('NOTE.DESCRIPTION', $pattern)
+			->whereLike('CLIENT_NOTE.DESCRIPTION', $pattern)
+		;
+
+		if ($query !== '' && (string)(int)$query === $query)
+		{
+			$result->where('ID', '=', (int)$query);
+		}
+
+		foreach ($clientIdsByTypeId as $clientTypeId => $clientIds)
+		{
+			$clientIds = array_filter(array_map('intval', (array)$clientIds));
+			if ($clientIds === [])
+			{
+				continue;
+			}
+
+			$result->where(
+				Query::filter()
+					->where('CLIENTS.CLIENT_TYPE_ID', '=', (int)$clientTypeId)
+					->whereIn('CLIENTS.CLIENT_ID', $clientIds)
+			);
+		}
+
 		return $result;
 	}
 

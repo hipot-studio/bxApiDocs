@@ -697,6 +697,7 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 		$this->arResult['BITRIX_GPT_CHAT'] = [
 			'IS_AVAILABLE' => $isAvailable,
 			'NAME' => $isAvailable ? BitrixGptChat::getName() : '',
+			'IS_AGENT_RENAMED' => $isAvailable && BitrixGptChat::isAgentRenamed(),
 		];
 	}
 
@@ -716,6 +717,7 @@ class ApacheSupersetDashboardDetailComponent extends CBitrixComponent
 			'state' => $availability->state,
 			'promoterCode' => $availability->promoterCode,
 			'bitrixGptName' => $this->arResult['BITRIX_GPT_CHAT']['NAME'],
+			'isAgentRenamed' => $this->arResult['BITRIX_GPT_CHAT']['IS_AGENT_RENAMED'] ?? false,
 		];
 	}
 

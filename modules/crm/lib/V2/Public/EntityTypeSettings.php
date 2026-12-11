@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Public;
 
+use Bitrix\Crm\Feature\SmartProcessPerson;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
+use Bitrix\Crm\Model\Dynamic\MultifieldsSchema;
 use Bitrix\Crm\Recurring\Manager as RecurringManager;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Settings\CompanySettings;
@@ -30,6 +32,10 @@ class EntityTypeSettings
 	 * access; an explicitly constructed instance keeps the values it was given.
 	 */
 	private bool $readClientFlagsFromType = false;
+
+	// The multifields capability of a smart process follows the saved flag of its Type row and the readiness of
+	// its schema, read on access like the client flags; the V2 contract keeps the constructor value.
+	private bool $readMultifieldsFromType = false;
 
 	/**
 	 * @param array<int, EntityType> $parentEntityTypesMap
@@ -364,7 +370,7 @@ class EntityTypeSettings
 			hasObservers: $type?->getIsObserversEnabled() ?? false,
 			hasCompanyBindings: false, // smart-* are not Contact
 			hasMyCompany: $type?->getIsMycompanyEnabled() ?? false,
-			hasMultifields: false, // Dynamic doesn't override; base default false
+			hasMultifields: false, // V2 contract; the capability is read on access, see $readMultifieldsFromType
 			hasCrmTracking: false, // Dynamic::isCrmTrackingEnabled is final → false
 			hasDocumentGeneration: $type?->getIsDocumentsEnabled() ?? false,
 			isDocumentGenerationSupported: DocumentGeneratorManager::getInstance()
@@ -382,6 +388,7 @@ class EntityTypeSettings
 			isLastActivitySupported: $isLastActivitySupported,
 		);
 		$settings->readClientFlagsFromType = true;
+		$settings->readMultifieldsFromType = true;
 
 		return $settings;
 	}
@@ -560,6 +567,35 @@ class EntityTypeSettings
 		return $this->hasClientCompany;
 	}
 
+	/**
+	 * Whether this custom smart process can use the person capability.
+	 *
+	 * @return bool
+	 */
+	public function isPersonAvailable(): bool
+	{
+		return SmartProcessPerson::isEnabled()
+			&& $this->entityType->isSmartProcess()
+			&& MultifieldsSchema::getInstance()->isPersonReady($this->entityType->getId());
+	}
+
+	/**
+	 * Whether the person capability is enabled for this custom smart process.
+	 *
+	 * @return bool
+	 */
+	public function isPersonEnabled(): bool
+	{
+		if (!$this->isPersonAvailable())
+		{
+			return false;
+		}
+
+		$type = Container::getInstance()->getTypeByEntityTypeId($this->entityType->getId());
+
+		return $type?->getIsPersonEnabled() ?? false;
+	}
+
 	private function isClientEnabledInType(): bool
 	{
 		$type = Container::getInstance()->getTypeByEntityTypeId($this->entityType->getId());
@@ -568,6 +604,36 @@ class EntityTypeSettings
 	}
 
 	public function hasMultifields(): bool
+	{
+		if ($this->readMultifieldsFromType)
+		{
+			return $this->isMultifieldsEnabledInType();
+		}
+
+		return $this->hasMultifields;
+	}
+
+	private function isMultifieldsEnabledInType(): bool
+	{
+		$entityTypeId = $this->entityType->getId();
+		if (!EntityType::isPossibleSmartProcessTypeId($entityTypeId))
+		{
+			return false;
+		}
+
+		// The saved value, not the current one: a value not saved yet or refused on save must not switch it on.
+		$type = Container::getInstance()->getTypeByEntityTypeId($entityTypeId);
+
+		return ($type?->remindActualIsMultifieldsEnabled() ?? false)
+			&& MultifieldsSchema::getInstance()->isReady($entityTypeId)
+		;
+	}
+
+	/**
+	 * Whether V2 and REST v3 carry multifields of the entity type. Unlike {@see self::hasMultifields}, it never
+	 * follows the capability of a smart process: it keeps the value the instance was built with.
+	 */
+	public function hasMultifieldsInV2Contract(): bool
 	{
 		return $this->hasMultifields;
 	}

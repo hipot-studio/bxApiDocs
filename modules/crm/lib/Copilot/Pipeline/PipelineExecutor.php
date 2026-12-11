@@ -7,6 +7,11 @@ namespace Bitrix\Crm\Copilot\Pipeline;
 use Bitrix\Bizproc\Starter\Dto\ContextDto;
 use Bitrix\Bizproc\Starter\Enum;
 use Bitrix\Bizproc\Starter\Starter;
+use Bitrix\Crm\Activity\Provider\Call;
+use Bitrix\Crm\Copilot\ManualLaunch\Availability;
+use Bitrix\Crm\Copilot\ManualLaunch\LaunchPlanBuilder;
+use Bitrix\Crm\Copilot\ManualLaunch\PermissionMap;
+use Bitrix\Crm\Copilot\ManualLaunch\SnapshotCodec;
 use Bitrix\Crm\Integration\AI\AIManager;
 use Bitrix\Crm\Integration\AI\ErrorCode;
 use Bitrix\Crm\Integration\AI\JobRepository;
@@ -17,6 +22,7 @@ use Bitrix\Crm\Integration\AI\Operation\ScoreCallV2;
 use Bitrix\Crm\Integration\AI\Operation\SelectCallScoreScript;
 use Bitrix\Crm\Integration\AI\Operation\SummarizeCallTranscription;
 use Bitrix\Crm\Integration\AI\Result;
+use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\MultiValueStoreService;
 use Bitrix\Crm\Service\Container;
@@ -44,6 +50,17 @@ final readonly class PipelineExecutor
 	 */
 	public function startOrResume(StepContext $context): ?Result
 	{
+		if ($context->hasLaunchSnapshot())
+		{
+			$context = $context
+				->withExtra('crmAiCompletedResults', [])
+				->withExtra('crmAiWorkflowOwner', null)
+				->withExtra('crmAiSelectedResult', null)
+			;
+
+			return $this->executeAdmittedPlan($context, true);
+		}
+
 		$scenario = $this->scenarioRegistry->getByName($context->getScenarioName());
 		if (!$scenario)
 		{
@@ -122,6 +139,50 @@ final readonly class PipelineExecutor
 		array $contextExtra = [],
 	): void
 	{
+		$restored = JobRepository::getInstance()->getLaunchContextByJobId($completedResult->getJobId());
+		if (!$restored->isSuccess())
+		{
+			return;
+		}
+		$savedContext = $restored->getData()['context'];
+		if ($savedContext !== null)
+		{
+			if ($savedContext->getExtra('crmAiWorkflowOwner') !== null)
+			{
+				return;
+			}
+			$completedJobs = $savedContext->getExtra('crmAiCompletedResults', []);
+			if (!is_array($completedJobs))
+			{
+				return;
+			}
+			$persistedResult = JobRepository::getInstance()->getLaunchResultById($completedResult->getJobId() ?? 0);
+			if ($persistedResult === null || !$persistedResult->isSuccess() || $persistedResult->isPending())
+			{
+				return;
+			}
+			$completedJobs[$persistedResult->getTypeId()] = [
+				'jobId' => $persistedResult->getJobId(),
+				'fingerprint' => LaunchPlanBuilder::fingerprint($persistedResult),
+			];
+			$launchResult = $this->executeAdmittedPlan(
+				$savedContext->withExtra('crmAiCompletedResults', $completedJobs), false,
+			);
+			if ($launchResult !== null && !$launchResult->isSuccess())
+			{
+				$this->logger->error(
+					'{date}: PipelineExecutor: Admitted continuation failed: {errors}' . PHP_EOL,
+					['errors' => $launchResult->getErrorMessages()],
+				);
+			}
+
+			return;
+		}
+		if (array_key_exists('crmAiLaunch', $contextExtra) || array_key_exists('crmAiLaunchVersion', $contextExtra))
+		{
+			return;
+		}
+
 		if ($completedResult->getTypeId() === SummarizeCallTranscription::TYPE_ID)
 		{
 			$waitResult = $this->coordinateManualCallAssessmentSummary($completedResult);
@@ -200,6 +261,95 @@ final readonly class PipelineExecutor
 		}
 	}
 
+	public function startWorkflowPrerequisites(StepContext $context, bool $beforeFirstDispatch = false): ?Result
+	{
+		if (!$context->hasLaunchSnapshot() || !is_string($context->getExtra('crmAiWorkflowOwner')))
+		{
+			return (new Result(0))->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+		}
+
+		return $this->executeAdmittedPlan($context, $beforeFirstDispatch);
+	}
+
+	private function executeAdmittedPlan(StepContext $context, bool $beforeFirstDispatch): ?Result
+	{
+		$failure = new Result(0);
+		if (!is_string($context->getLaunchSnapshot()))
+		{
+			return $failure->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+		}
+		$restored = (new SnapshotCodec())->restore($context->getLaunchSnapshot());
+		if (!$restored->isSuccess())
+		{
+			return $failure->addErrors($restored->getErrors());
+		}
+		$data = $restored->getData()['snapshot']->toArray();
+		$steps = array_map(PermissionMap::operationForType(...), $data['approvedSteps']);
+		foreach ($steps as $operation)
+		{
+			$validation = $context->validateLaunchSnapshot($operation, $beforeFirstDispatch);
+			if (!$validation->isSuccess())
+			{
+				return $failure->addErrors($validation->getErrors());
+			}
+		}
+
+		$context = $context->withScenarioName($data['effectiveScenario']);
+		if ($data['effectiveScenario'] === Scenario::CALL_SCORING_V2_SCENARIO
+			&& $context->getExtra('crmAiWorkflowOwner') === null)
+		{
+			return $this->launchCallAssessment($context);
+		}
+		$repository = JobRepository::getInstance();
+		$repository->cleanRuntimeCache();
+		$lastResult = null;
+		foreach ($steps as $index => $operation)
+		{
+			if ($context->getExtra('crmAiWorkflowOwner') !== null
+				&& in_array($operation, [SelectCallScoreScript::class, ScoreCallV2::class], true))
+			{
+				return $lastResult;
+			}
+			$existing = $repository->getLaunchStepResult($operation, $context);
+			$completed = $context->getExtra('crmAiCompletedResults', []);
+			$hasRecordedResult = isset($data['reusableResults'][$operation::TYPE_ID])
+				|| (is_array($completed) && isset($completed[$operation::TYPE_ID]))
+			;
+			if ($hasRecordedResult && $existing === null)
+			{
+				return $failure->addErrors(Availability::result('', [Availability::RESULT_CHANGED])->getErrors());
+			}
+			if ($existing !== null)
+			{
+				if ($existing->isPending() || !$operation::canProceedToNextStep($existing, $context))
+				{
+					return $existing;
+				}
+				$lastResult = $existing;
+
+				continue;
+			}
+
+			$pending = $this->resultResolver->resolve($operation, $context);
+			if ($pending?->isPending())
+			{
+				$pendingContext = $repository->getLaunchContextByJobId($pending->getJobId());
+				$saved = $pendingContext->isSuccess() ? $pendingContext->getData()['context'] : null;
+				if ($saved !== null && $saved->getLaunchSnapshot() === $context->getLaunchSnapshot()
+					&& $saved->getExtra('crmAiWorkflowOwner') === $context->getExtra('crmAiWorkflowOwner'))
+				{
+					return $pending;
+				}
+
+				return $failure->addErrors(Availability::result('', [Availability::RESULT_CHANGED])->getErrors());
+			}
+
+			return $this->launchStep($operation, $context, $steps, $index);
+		}
+
+		return $lastResult;
+	}
+
 	/**
 	 * Launch a step, or skip it if StepFactory cannot create the operation
 	 * (e.g., CallAssessment disabled for ScoreCall). On skip, advances to the next step.
@@ -211,7 +361,20 @@ final readonly class PipelineExecutor
 		int $stepIndex,
 	): ?Result
 	{
-		if ($operationClass === ScoreCallV2::class && $this->isManualCallAssessment($context))
+		if ($context->hasLaunchSnapshot())
+		{
+			$validation = $context->validateLaunchSnapshot($operationClass);
+			if (!$validation->isSuccess())
+			{
+				return (new Result($operationClass::TYPE_ID))->addErrors($validation->getErrors());
+			}
+			if (in_array($operationClass, [SelectCallScoreScript::class, ScoreCallV2::class], true)
+				&& $context->getScenarioName() === Scenario::CALL_SCORING_V2_SCENARIO)
+			{
+				return $this->launchCallAssessment($context);
+			}
+		}
+		elseif ($operationClass === ScoreCallV2::class && $this->isManualCallAssessment($context))
 		{
 			return $this->launchCallAssessment($context);
 		}
@@ -224,6 +387,12 @@ final readonly class PipelineExecutor
 		$operation = $this->stepFactory->create($operationClass, $context);
 		if (!$operation)
 		{
+			if ($context->hasLaunchSnapshot())
+			{
+				return (new Result($operationClass::TYPE_ID))->addErrors(
+					Availability::result('', [Availability::UNSUPPORTED])->getErrors(),
+				);
+			}
 			$this->logger->info(
 				'{date}: PipelineExecutor: Skipping step {step} in scenario {scenario} (StepFactory returned null)' . PHP_EOL,
 				['step' => $operationClass, 'scenario' => $context->getScenarioName()],
@@ -266,12 +435,22 @@ final readonly class PipelineExecutor
 
 	private function forwardContextExtras(AbstractOperation $operation, StepContext $context): void
 	{
+		if ($context->hasLaunchSnapshot())
+		{
+			$operation->setLaunchContext($context);
+		}
 		foreach ([
+			'originalActivityId',
+			'sourceOwnerTypeId',
+			'sourceOwnerId',
+			'assessmentSettingsId',
+			'crmAiCompletedResults',
 			'targetOwnerTypeId',
 			'targetOwnerId',
 			'triggerDirection',
 			'fillFieldsEntityAllowed',
 			'manualCallAssessment',
+			'analyticsSource',
 		] as $key)
 		{
 			$value = $context->getExtra($key);
@@ -284,7 +463,7 @@ final readonly class PipelineExecutor
 
 	private function isManualCallAssessment(StepContext $context): bool
 	{
-		return $context->isManualLaunch()
+		return ($context->hasLaunchSnapshot() || $context->isManualLaunch())
 			&& $context->getScenarioName() === Scenario::CALL_SCORING_V2_SCENARIO
 			&& $context->getExtra('manualCallAssessment') === true;
 	}
@@ -297,14 +476,44 @@ final readonly class PipelineExecutor
 			return $result->addError(ErrorCode::getAIEngineNotFoundError());
 		}
 
+		$templateId = null;
+		$parameters = [
+			'ActivityId' => $context->getActivityId(),
+			'AssessmentSettingsId' => (int)$context->getExtra('assessmentSettingsId', 0),
+			'UserId' => $context->getUserId(),
+		];
+		if ($context->hasLaunchSnapshot())
+		{
+			$validation = $context->validateLaunchSnapshot(ScoreCallV2::class, true);
+			if (!$validation->isSuccess())
+			{
+				return $result->addErrors($validation->getErrors());
+			}
+			$capability = (new \Bitrix\Crm\Integration\BizProc\CallAssessmentAiAgent())->checkManualLaunchTransport();
+			if (!$capability->isSuccess())
+			{
+				return $result->addErrors($capability->getErrors());
+			}
+			$templateId = $capability->getData()['templateId'];
+			$data = $validation->getData()['snapshot']->toArray();
+			$parameters['AssessmentSettingsId'] = $data['scriptId'] ?? 0;
+			$parameters['CrmAiLaunch'] = $context->getLaunchSnapshot();
+			$parameters['CrmAiLaunchVersion'] = $context->getLaunchSnapshotVersion();
+			$parameters['CrmAiLaunchState'] = $context->getWorkflowState();
+		}
+		elseif ($context->getExtra('analyticsSource') === Dictionary::ELEMENT_DROP_MENU)
+		{
+			$parameters['CrmAiLaunchState'] = StepContext::getLegacyWorkflowState(Dictionary::ELEMENT_DROP_MENU);
+		}
+
 		// Script selection and scoring belong to the workflow; start it only after the prerequisites.
-		$triggerResult = Starter::getByScenario(Enum\Scenario::onEvent)
-			->setContext(new ContextDto('crm'))
-			->addEvent('CrmCallAssessmentTrigger', [], [
-				'ActivityId' => $context->getActivityId(),
-				'AssessmentSettingsId' => 0,
-				'UserId' => $context->getUserId(),
-			])
+		$starter = Starter::getByScenario(Enum\Scenario::onEvent)->setContext(new ContextDto('crm'));
+		if ($templateId !== null)
+		{
+			$starter->setTemplateIds([$templateId]);
+		}
+		$triggerResult = $starter
+			->addEvent('CrmCallAssessmentTrigger', [], $parameters)
 			->start()
 		;
 		if (!$triggerResult->isSuccess())
@@ -341,7 +550,7 @@ final readonly class PipelineExecutor
 		{
 			$jobId = $result?->getJobId();
 			$value = $store->getFirstValue($key);
-			[$waitingJobId, $userId] = array_map('intval', explode(':', $value ?? '0:0'));
+			$waiting = $value === null ? null : $this->restoreManualCallAssessmentWait($value, $activityId);
 			if ($request !== null)
 			{
 				if ($jobId === null)
@@ -351,18 +560,21 @@ final readonly class PipelineExecutor
 					return null;
 				}
 
-				if ($waitingJobId !== $jobId)
+				$requestValue = $this->encodeManualCallAssessmentWait($jobId, $request);
+				if ($requestValue === null)
 				{
-					$userId = $request->getUserId();
-					$info = JobRepository::getInstance()->getContextAdditionalInfoByJobId($jobId);
-					if (($info['manualCallAssessment'] ?? null) === true)
-					{
-						$userId = $result->getUserId() ?? $userId;
-					}
-					$value = $jobId . ':' . $userId;
-					$store->set($key, $value);
-					$waitingJobId = $jobId;
+					return (new Result(SummarizeCallTranscription::TYPE_ID))
+						->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
 				}
+				if ($waiting === null || $waiting['jobId'] !== $jobId
+					|| $waiting['context']->getUserId() !== $request->getUserId()
+					|| $waiting['context']->getExtra('assessmentSettingsId', 0)
+						!== $request->getExtra('assessmentSettingsId', 0))
+				{
+					$store->set($key, $requestValue);
+					$value = $requestValue;
+				}
+				$waiting = $this->restoreManualCallAssessmentWait($value, $activityId, $request);
 
 				JobRepository::getInstance()->cleanRuntimeCache();
 				$result = JobRepository::getInstance()->getSummarizeCallTranscriptionResultByActivity($activityId, $jobId);
@@ -384,7 +596,7 @@ final readonly class PipelineExecutor
 				}
 			}
 
-			if ($waitingJobId !== $jobId || $value === null)
+			if ($waiting === null || $waiting['jobId'] !== $jobId || $value === null)
 			{
 				return null;
 			}
@@ -394,12 +606,7 @@ final readonly class PipelineExecutor
 			}
 
 			$store->delete($key, $value);
-			$context = new StepContext(
-				activityId: $activityId,
-				userId: $userId,
-				scenarioName: Scenario::CALL_SCORING_V2_SCENARIO,
-				isManualLaunch: true,
-			);
+			$context = $waiting['context'];
 			if ($result === null)
 			{
 				return (new Result(SummarizeCallTranscription::TYPE_ID))->addError(ErrorCode::getNotFoundError());
@@ -419,6 +626,69 @@ final readonly class PipelineExecutor
 		{
 			$connection->unlock($key);
 		}
+	}
+
+	private function encodeManualCallAssessmentWait(int $jobId, StepContext $request): ?string
+	{
+		$scriptId = $request->getExtra('assessmentSettingsId', 0);
+		if ($jobId <= 0 || $request->getActivityId() <= 0 || $request->getUserId() <= 0
+			|| !$this->isManualCallAssessment($request) || $request->hasLaunchSnapshot()
+			|| !is_int($scriptId) || $scriptId < 0)
+		{
+			return null;
+		}
+
+		return $jobId . ':' . $request->getUserId() . ':' . $scriptId
+			. ($request->getExtra('analyticsSource') === Dictionary::ELEMENT_DROP_MENU
+				? ':' . Dictionary::ELEMENT_DROP_MENU : '');
+	}
+
+	private function restoreManualCallAssessmentWait(
+		string $value,
+		int $activityId,
+		?StepContext $request = null,
+	): ?array
+	{
+		$parts = explode(':', $value);
+		$analyticsSource = count($parts) === 4 ? array_pop($parts) : null;
+		if ($activityId <= 0 || strlen($value) > 255 || !in_array(count($parts), [2, 3], true)
+			|| ($analyticsSource !== null && $analyticsSource !== Dictionary::ELEMENT_DROP_MENU))
+		{
+			return null;
+		}
+		foreach ($parts as $part)
+		{
+			if (preg_match('/^(0|[1-9][0-9]*)$/D', $part) !== 1 || (string)(int)$part !== $part)
+			{
+				return null;
+			}
+		}
+		[$jobId, $userId, $scriptId] = array_map('intval', $parts + [2 => '0']);
+		if ($jobId <= 0 || $userId <= 0)
+		{
+			return null;
+		}
+		if ($request !== null && ($request->getActivityId() !== $activityId
+			|| $this->encodeManualCallAssessmentWait($jobId, $request) === null
+			|| $request->getUserId() !== $userId || $request->getExtra('assessmentSettingsId', 0) !== $scriptId))
+		{
+			return null;
+		}
+
+		$context = $request ?? new StepContext(
+			activityId: $activityId,
+			userId: $userId,
+			scenarioName: Scenario::CALL_SCORING_V2_SCENARIO,
+			isManualLaunch: true,
+			activityProvider: Call::getId(),
+			extra: ['manualCallAssessment' => true, 'assessmentSettingsId' => $scriptId],
+		);
+		if ($context->getExtra('analyticsSource') !== $analyticsSource)
+		{
+			$context = $context->withExtra('analyticsSource', $analyticsSource);
+		}
+
+		return ['jobId' => $jobId, 'context' => $context];
 	}
 
 	/**
@@ -518,13 +788,10 @@ final readonly class PipelineExecutor
 			$extra['fillFieldsEntityAllowed'] = $fillFieldsEntityAllowed;
 		}
 
-		if ($includeOwnerKeys)
-		{
-			$extra = array_replace(
-				$this->recoverExtraFromJob($completedResult->getJobId(), true),
-				$extra,
-			);
-		}
+		$extra = array_replace(
+			$this->recoverExtraFromJob($completedResult->getJobId(), $includeOwnerKeys),
+			$extra,
+		);
 
 		$context = new StepContext(
 			activityId: $activityId,
@@ -557,6 +824,20 @@ final readonly class PipelineExecutor
 	private function filterContextExtra(array $additionalInfo, bool $includeOwnerKeys): array
 	{
 		$extra = [];
+		foreach ([
+			'crmAiLaunch', 'crmAiLaunchVersion', 'crmAiCompletedResults', 'originalActivityId',
+			'sourceOwnerTypeId', 'sourceOwnerId', 'assessmentSettingsId',
+		] as $key)
+		{
+			if (array_key_exists($key, $additionalInfo))
+			{
+				$extra[$key] = $additionalInfo[$key];
+			}
+		}
+		if (($additionalInfo['analyticsSource'] ?? null) === Dictionary::ELEMENT_DROP_MENU)
+		{
+			$extra['analyticsSource'] = Dictionary::ELEMENT_DROP_MENU;
+		}
 		if (array_key_exists('fillFieldsEntityAllowed', $additionalInfo))
 		{
 			$extra['fillFieldsEntityAllowed'] = (bool)$additionalInfo['fillFieldsEntityAllowed'];

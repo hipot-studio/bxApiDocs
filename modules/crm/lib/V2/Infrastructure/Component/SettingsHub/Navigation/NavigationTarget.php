@@ -14,11 +14,16 @@ final readonly class NavigationTarget
 		private ?string $url,
 		private ?string $disabledReason,
 		private ?string $restrictionSliderCode,
+		private NavigationMetadata $metadata,
 	)
 	{
 	}
 
-	public static function unavailable(string $disabledReason, ?string $restrictionSliderCode = null): self
+	public static function unavailable(
+		string $disabledReason,
+		?string $restrictionSliderCode,
+		NavigationMetadata $metadata,
+	): self
 	{
 		if (trim($disabledReason) === '')
 		{
@@ -30,31 +35,32 @@ final readonly class NavigationTarget
 			throw new InvalidArgumentException('Navigation restriction slider code must not be empty.');
 		}
 
-		return new self(false, null, $disabledReason, $restrictionSliderCode);
+		return new self(false, null, $disabledReason, $restrictionSliderCode, $metadata);
 	}
 
-	public static function available(string $url): self
+	public static function available(string $url, NavigationMetadata $metadata): self
 	{
 		if (trim($url) === '')
 		{
 			throw new InvalidArgumentException('Navigation URL must not be empty.');
 		}
 
-		return new self(true, $url, null, null);
+		return new self(true, $url, null, null, $metadata);
 	}
 
 	/**
-	 * @return array{available: false, disabledReason: string, restrictionSliderCode: ?string}
-	 *  |array{available: true, url: string}
+	 * @return array{available: false, disabledReason: string, restrictionSliderCode: ?string, meta: array}
+	 *  |array{available: true, url: string, meta: array}
 	 */
 	public function toArray(): array
 	{
 		return $this->available
-			? ['available' => true, 'url' => $this->url]
+			? ['available' => true, 'url' => $this->url, 'meta' => $this->metadata->toArray()]
 			: [
 				'available' => false,
 				'disabledReason' => $this->disabledReason,
 				'restrictionSliderCode' => $this->restrictionSliderCode,
+				'meta' => $this->metadata->toArray(),
 			];
 	}
 }

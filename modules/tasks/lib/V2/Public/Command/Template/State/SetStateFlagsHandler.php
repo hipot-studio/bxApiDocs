@@ -18,7 +18,7 @@ class SetStateFlagsHandler
 
 	public function __invoke(SetStateFlagsCommand $command): void
 	{
-		$this->stateFlagsService->set(
+		$this->stateFlagsService->merge(
 			$command->flags,
 			OptionDictionary::StateFlagsTemplate,
 			$command->userId,

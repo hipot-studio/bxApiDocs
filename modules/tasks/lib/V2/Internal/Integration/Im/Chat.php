@@ -247,6 +247,11 @@ class Chat
 		}
 
 		$chat = $this->getImChat($task->chatId);
+		if (($chat->getChatId() ?? 0) <= 0)
+		{
+			return;
+		}
+
 		$dialogId = $chat->getDialogId();
 
 		$relations = $chat->getRelations();
@@ -277,7 +282,13 @@ class Chat
 			return;
 		}
 
-		$this->getImChat($task->chatId)->addUsers($membersToAdd, new AddUsersConfig(hideHistory: false, withMessage: false));
+		$chat = $this->getImChat($task->chatId);
+		if (($chat->getChatId() ?? 0) <= 0)
+		{
+			return;
+		}
+
+		$chat->addUsers($membersToAdd, new AddUsersConfig(hideHistory: false, withMessage: false));
 	}
 
 	public function renameChat(Task $task, Task $taskBeforeUpdate): void
@@ -312,6 +323,10 @@ class Chat
 		}
 
 		$chat = $this->getImChat($task->chatId);
+		if (($chat->getChatId() ?? 0) <= 0)
+		{
+			return;
+		}
 
 		$usersWithAccess = Container::getInstance()
 			->getTaskAccessService()

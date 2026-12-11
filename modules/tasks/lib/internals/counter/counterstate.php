@@ -73,6 +73,11 @@ abstract class CounterState implements \Iterator
 		return $this->loader->getClearedDate();
 	}
 
+	public function isTruncated(): bool
+	{
+		return $this->loader->isTruncated();
+	}
+
 	public function resetCache(): void
 	{
 		$this->loader->resetCache();

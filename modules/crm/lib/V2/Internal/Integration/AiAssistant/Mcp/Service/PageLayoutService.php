@@ -19,6 +19,8 @@ use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
 use Bitrix\Crm\V2\Infrastructure\Component\Details\PageLayout\PageLayoutId;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Request;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Response;
+use Bitrix\Crm\V2\Internal\Service\SystemField\EditorLayoutConcealment;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -94,7 +96,7 @@ final readonly class PageLayoutService
 
 		$config = EntityEditorConfig::createWithCurrentScope($entityTypeId, $extras);
 
-		$configuration = $config->getConfiguration(useDefaultIfNotExists: true);
+		$configuration = self::configurationFor($config, $userId);
 		if ($configuration === null)
 		{
 			return Result::failEntityTypeNotSupported($entityTypeId);
@@ -285,6 +287,15 @@ final readonly class PageLayoutService
 			return Result::fail(self::INVALID_PAGE_LAYOUT_ERROR_MESSAGE);
 		}
 
+		try
+		{
+			$pageLayoutConfig = $config->withClosedElementsKept($pageLayoutConfig, $userId);
+		}
+		catch (SystemException $exception)
+		{
+			return Result::fail($exception->getMessage());
+		}
+
 		if ($customPageLayout !== null)
 		{
 			$updateResult = Scope::getInstance($userId)->updateScope(
@@ -352,7 +363,7 @@ final readonly class PageLayoutService
 		$pageLayouts = [];
 
 		$commonConfig = new EntityEditorConfig($entityTypeId, $userId, EntityEditorConfigScope::COMMON, $extras);
-		$commonConfiguration = $commonConfig->getConfiguration(useDefaultIfNotExists: true);
+		$commonConfiguration = self::configurationFor($commonConfig, $userId);
 		if ($commonConfiguration !== null)
 		{
 			$pageLayouts[] = Response\PageLayout::fromConfiguration(
@@ -365,7 +376,7 @@ final readonly class PageLayoutService
 		}
 
 		$personalConfig = new EntityEditorConfig($entityTypeId, $userId, EntityEditorConfigScope::PERSONAL, $extras);
-		$personalConfiguration = $personalConfig->getConfiguration(useDefaultIfNotExists: true);
+		$personalConfiguration = self::configurationFor($personalConfig, $userId);
 		if ($personalConfiguration !== null)
 		{
 			$pageLayouts[] = Response\PageLayout::fromConfiguration(
@@ -381,7 +392,9 @@ final readonly class PageLayoutService
 		$userScopes = $scope->getUserScopeConfigs($guid, 'crm');
 		foreach ($userScopes->getAll() as $userScope)
 		{
-			$customConfiguration = Configuration::fromArray($userScope->getConfig());
+			$customConfiguration = Configuration::fromArray(
+				$commonConfig->forReader((array)$userScope->getConfig(), $userId),
+			);
 
 			$pageLayouts[] = Response\PageLayout::fromConfiguration(
 				$customConfiguration,
@@ -420,9 +433,27 @@ final readonly class PageLayoutService
 
 		$elements = [];
 
+		// The fields closed to the user are not named, the same as in the layouts handed to them.
+		$closed = EntityType::isValid($entityTypeId)
+			? array_fill_keys(
+				(new EditorLayoutConcealment())->closedNames(
+					EntityType::fromId($entityTypeId),
+					EditorLayoutConcealment::pipelineOf($entityTypeId, $categoryId),
+					$userId,
+				),
+				true,
+			)
+			: []
+		;
+
 		$fields = $factory->getFieldsCollection();
 		foreach ($fields as $field)
 		{
+			if (isset($closed[$field->getName()]))
+			{
+				continue;
+			}
+
 			$elements[] = new Response\PageLayout\Element($field->getName(), $field->getTitle());
 		}
 
@@ -509,6 +540,21 @@ final readonly class PageLayoutService
 		}
 
 		return Result::success();
+	}
+
+	/**
+	 * The layout the tools hand to the user: the stored one or, when there is none, the default one, without
+	 * the elements of the system fields closed to that user.
+	 */
+	private static function configurationFor(EntityEditorConfig $config, int $userId): ?Configuration
+	{
+		$layout = $config->getForReader($userId) ?? $config->getDefaultForReader($userId);
+		if ($layout === null)
+		{
+			return null;
+		}
+
+		return Configuration::fromArray($layout)->setEntityEditorConfig($config);
 	}
 
 	private function getGuid(int $entityTypeId, ?int $categoryId = null): ?string

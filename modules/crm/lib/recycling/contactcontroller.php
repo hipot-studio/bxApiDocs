@@ -354,6 +354,13 @@ class ContactController extends BaseController
 		}
 		//endregion
 
+		$this->registerRecoveredFile(
+			\CCrmOwnerType::Contact,
+			'PHOTO',
+			$fields,
+			is_array($params['FILES'] ?? null) ? $params['FILES'] : []
+		);
+
 		$entity = new \CCrmContact(false);
 		$newEntityID = $entity->Add(
 			$fields,

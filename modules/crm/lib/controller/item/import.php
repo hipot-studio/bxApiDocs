@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Controller\Item;
 
 use Bitrix\Crm\Controller\Base;
 use Bitrix\Crm\Controller\ErrorCode;
+use Bitrix\Crm\Export\ImportCellMetadata;
 use Bitrix\Crm\Import\Builder\DownloadFileUrlBuilder;
 use Bitrix\Crm\Import\Contract\ImportEntityInterface;
 use Bitrix\Crm\Import\Contract\ImportEntityFieldInterface;
@@ -18,6 +19,7 @@ use Bitrix\Crm\Import\Enum\DuplicateControl\DuplicateControlBehavior;
 use Bitrix\Crm\Import\Factory\ImportEntityFactory;
 use Bitrix\Crm\Import\Factory\ErrorFactory;
 use Bitrix\Crm\Import\Factory\FileFactory;
+use Bitrix\Crm\Import\File\Reader\CSVReader;
 use Bitrix\Crm\Import\ImportOperation;
 use Bitrix\Crm\Requisite\ImportHelper;
 use Bitrix\Crm\Service\Container;
@@ -385,13 +387,27 @@ final class Import extends Base
 		$errorsPreviewTable = null;
 		$downloadFailImportFileUrl = null;
 		$downloadDuplicateImportFileUrl = null;
+		// Built only when an output CSV is actually written, so the import progress never depends on it.
+		$csvCellMetadata = null;
+		$getCsvCellMetadata = static function () use (&$csvCellMetadata, $reader, $entity): ?ImportCellMetadata {
+			if ($csvCellMetadata === null && $reader instanceof CSVReader)
+			{
+				$csvCellMetadata = ImportCellMetadata::forFields($entity->getFields())
+					->setFieldBindings($entity->getSettings()->getFieldBindings()->getFieldIdColumnIndexMap());
+			}
+
+			return $csvCellMetadata;
+		};
 
 		if (!$importResult->isSuccess())
 		{
 			$errorsPreviewTable = Table::byReader($reader);
+			$csvCellMetadata = $getCsvCellMetadata();
 
 			$failImportWriter = $this->fileFactory->getFailImportWriter($entity->getSettings());
-			$failImportWriter->writeHeaders($reader->getHeaders());
+			$failImportWriter->writeHeaders(
+				$csvCellMetadata?->protectHeaders($reader->getHeaders()) ?? $reader->getHeaders(),
+			);
 
 			foreach ($importResult->getErrorPackList() as $pack)
 			{
@@ -409,7 +425,7 @@ final class Import extends Base
 					// show errors into the first row
 					$errorMessages = [];
 
-					$failImportWriter->write($row);
+					$failImportWriter->write($csvCellMetadata?->protectRow($row) ?? $row);
 				}
 			}
 
@@ -429,14 +445,17 @@ final class Import extends Base
 		)
 		{
 			$duplicateWriter = $this->fileFactory->getDuplicateImportWriter($importSettings);
-			$duplicateWriter->writeHeaders($reader->getHeaders());
+			$csvCellMetadata = $getCsvCellMetadata();
+			$duplicateWriter->writeHeaders(
+				$csvCellMetadata?->protectHeaders($reader->getHeaders()) ?? $reader->getHeaders(),
+			);
 
 			foreach ($importResult->getDuplicateRowIndexes() as $duplicateRowIndex)
 			{
 				$row = $reader->readRow($duplicateRowIndex);
 				if ($row !== null)
 				{
-					$duplicateWriter->write($row);
+					$duplicateWriter->write($csvCellMetadata?->protectRow($row) ?? $row);
 				}
 			}
 

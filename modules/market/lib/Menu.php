@@ -2,6 +2,7 @@
 
 namespace Bitrix\Market;
 
+use Bitrix\Market\Application\ApplicationLimit;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Market\Infrastructure\Menu\MenuApplicationAdapter;
 use Bitrix\Rest\Marketplace\Client;
@@ -18,42 +19,33 @@ class Menu
 		$menu = [];
 
 		if (CRestUtil::isAdmin()) {
-			$menu[] = Menu::getItem(
-				Loc::getMessage('MARKET_MENU_INSTALLED_APPS'),
-				SITE_DIR . 'market/installed/',
-				[
-					Menu::PARAM_DATASET => [
-						Menu::PARAM_LOAD_CONTENT => 'list',
-						Menu::PARAM_IGNORE_AUTOBINDING => 'true',
-					],
-					'INSTALLED_LIST' => 'Y',
-				]
-			);
+			$projection = (new ApplicationLimit())->getProjection();
+			$menu[] = self::createInstalledListItem(ApplicationLimit::getUiStatus($projection));
 
 			$numUpdates = Client::getAvailableUpdateNum();
 			if ($numUpdates > 0) {
-				$menu[] = Menu::getItem(
+				$menu[] = self::getItem(
 					Loc::getMessage('MARKET_MENU_REQUIRE_UPDATE', ['#NUM_UPDATES#' => $numUpdates]),
 					SITE_DIR . 'market/installed/?updates=Y',
 					[
-						Menu::PARAM_DATASET => [
-							Menu::PARAM_LOAD_CONTENT => 'list',
-							Menu::PARAM_IGNORE_AUTOBINDING => 'true',
+						self::PARAM_DATASET => [
+							self::PARAM_LOAD_CONTENT => 'list',
+							self::PARAM_IGNORE_AUTOBINDING => 'true',
 						],
 						'NEED_UPDATE_LIST' => 'Y',
-					]
+					],
 				);
 			}
 		}
 
-		$menu[] = Menu::getItem(
+		$menu[] = self::getItem(
 			Loc::getMessage('MARKET_MENU_MY_REVIEWS'),
 			SITE_DIR . 'market/reviews/',
 		);
 
-		$apps = Menu::getInstalledApps();
+		$apps = self::getInstalledApps();
 		if (!empty($apps)) {
-			$menu[] = Menu::getItem(
+			$menu[] = self::getItem(
 				'',
 				'',
 				[
@@ -67,6 +59,27 @@ class Menu
 		}
 
 		return $menu;
+	}
+
+	private static function createInstalledListItem(?array $applicationLimitStatus): array
+	{
+		$params = [
+			self::PARAM_DATASET => [
+				self::PARAM_LOAD_CONTENT => 'list',
+				self::PARAM_IGNORE_AUTOBINDING => 'true',
+			],
+			'INSTALLED_LIST' => 'Y',
+		];
+		if ($applicationLimitStatus !== null)
+		{
+			$params['APPLICATION_LIMIT_STATUS'] = $applicationLimitStatus;
+		}
+
+		return self::getItem(
+			Loc::getMessage('MARKET_MENU_INSTALLED_APPS'),
+			SITE_DIR . 'market/installed/',
+			$params,
+		);
 	}
 
 	private static function getItem(string $name, string $path, array $params = []): array

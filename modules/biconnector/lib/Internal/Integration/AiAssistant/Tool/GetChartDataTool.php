@@ -16,6 +16,7 @@ use Bitrix\BIConnector\Internal\Integration\AiAssistant\UrlParameter\UrlParamete
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
 use Bitrix\BIConnector\Internal\Operation\Builder\Argument\BuilderArgumentContract;
 use Bitrix\BIConnector\Internal\Operation\Builder\Channel;
+use Bitrix\BIConnector\Integration\Superset\Integrator\SourceError;
 use Bitrix\BIConnector\Internal\Operation\Builder\Chart\GetChartDataOperation;
 use Bitrix\BIConnector\Internal\Operation\Builder\Chart\GetChartDataQuery;
 use Bitrix\Main\DI\ServiceLocator;
@@ -70,11 +71,9 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 			. 'get_dashboard_meta already carries per-chart stats sufficient for that. '
 			. 'If the user needs row-level detail from more than ' . self::MAX_CHARTS_PER_CALL
 			. ' charts, ask them which ones to expand instead of calling this tool repeatedly. '
-			. 'Reuse the exact same `appliedFilters` that were passed to the preceding '
-			. 'get_dashboard_meta call. If the user did not specify a period, OMIT `period` '
-			. 'from appliedFilters entirely — the server applies the dashboard\'s native '
-			. 'default (same range the user sees in the UI). Never hardcode "current month" '
-			. 'as a fallback; that silently narrows the range and hides data. '
+			. 'Pass an explicit `period` in `appliedFilters`. If the user did not specify dates, '
+			. 'choose a short range using `skill-data`. Use the same `appliedFilters` for '
+			. 'get_dashboard_meta and get_chart_data. '
 			. 'Use `sortBy`+`sortOrder` when the user asks for top/bottom-N by a specific column — '
 			. 'column names come from `column_descriptions` in the preceding get_dashboard_meta. '
 			. '`no_access_chart_ids` lists requested charts closed by the access rights of the user: '
@@ -98,8 +97,8 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 					. 'For period: name="period", value={"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}. '
 					. 'For column filters: column name from available_filters '
 					. '(e.g. name="finish_status", value=["Y"]). '
-					. 'If the user did not specify a period, OMIT the period entry — the server '
-					. 'applies the dashboard\'s native default.',
+					. 'Always pass an explicit period. If the user did not specify dates, '
+					. 'choose a short range using `skill-data`.',
 				'appliedFilters[].name' => 'Filter name: "period" for date range, '
 					. 'or column name for column-level filters.',
 				'appliedFilters[].value' => 'Filter value. For period: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}. '
@@ -378,6 +377,7 @@ final class GetChartDataTool extends BaseSubjectAwareBiTool
 						'chart_id' => $chartId,
 						'chart_name' => $chart['name'] ?? $chart['slice_name'] ?? '',
 					],
+					SourceError::normalize($chart['reason'] ?? null),
 				);
 			}
 

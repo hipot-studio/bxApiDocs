@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Service;
 
 use Bitrix\Crm\AutomatedSolution\AutomatedSolutionManager;
+use Bitrix\Crm\AutomatedSolution\Support\Address;
+use Bitrix\Crm\Integration\IntranetManager;
+use Bitrix\Crm\Model\Dynamic\Type;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Result;
 use Bitrix\Crm\Service\Container;
@@ -15,6 +18,7 @@ final readonly class SmartProcessService
 	public function __construct(
 		private AutomatedSolutionManager $automatedSolutionManager,
 		private RestrictionManager $restrictionManager,
+		private SmartProcessSettingsService $settingsService = new SmartProcessSettingsService(),
 	)
 	{
 	}
@@ -23,6 +27,7 @@ final readonly class SmartProcessService
 		int $userId,
 		string $title,
 		?int $automatedSolutionId = null,
+		?string $pageCode = null,
 	): Result
 	{
 		$permissions = Container::getInstance()->getUserPermissions($userId);
@@ -80,6 +85,30 @@ final readonly class SmartProcessService
 			->setIsUseInUserfieldEnabled(true)
 		;
 
+		// an explicit address of the page is checked before the type is saved, so a refused one leaves nothing
+		$saveResult = $this->settingsService->runWithPageAddress(
+			(int)$automatedSolutionId,
+			$pageCode,
+			null,
+			fn(): Result => $this->saveSmartProcess($smartProcess, $automatedSolutionId, $pageCode),
+		);
+		if (!$saveResult->isSuccess())
+		{
+			return Result::fail($saveResult->getErrorCollection());
+		}
+
+		$responseSmartProcess = Response\EntityType::fromDynamicType($smartProcess);
+		$pageAddress = IntranetManager::getCustomSectionPageAddress((int)$smartProcess->getEntityTypeId());
+
+		return Result::success(
+			smartProcess: $responseSmartProcess,
+			pageCode: $pageAddress['code'],
+			pageUrl: $pageAddress['url'],
+		);
+	}
+
+	private function saveSmartProcess(Type $smartProcess, ?int $automatedSolutionId, ?string $pageCode): Result
+	{
 		$saveResult = $smartProcess->save();
 		if (!$saveResult->isSuccess())
 		{
@@ -90,12 +119,21 @@ final readonly class SmartProcessService
 		{
 			$bindResult = $this
 				->automatedSolutionManager
-				->bindTypeToAutomatedSolution($smartProcess, $automatedSolutionId)
+				->bindTypeToAutomatedSolution(
+					$smartProcess,
+					$automatedSolutionId,
+					$pageCode === null ? [] : [Address::FIELD_PAGE_CODE => $pageCode],
+				)
 			;
 
 			if (!$bindResult->isSuccess())
 			{
 				$smartProcess->delete();
+
+				if (Address::hasAddressErrors($bindResult))
+				{
+					return Result::fail($bindResult->getErrorCollection());
+				}
 
 				return Result::fail(
 					"Smart process was created but could not be bound to automated solution {$automatedSolutionId}."
@@ -103,8 +141,6 @@ final readonly class SmartProcessService
 			}
 		}
 
-		$responseSmartProcess = Response\EntityType::fromDynamicType($smartProcess);
-
-		return Result::success(smartProcess: $responseSmartProcess);
+		return Result::success();
 	}
 }

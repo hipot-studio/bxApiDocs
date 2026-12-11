@@ -28,12 +28,15 @@ class ChatNotification implements ChatNotificationInterface, MessageSenderInterf
 	{
 		$this->loadMessages();
 
+		if ($type === NotificationType::TaskHasForumComments)
+		{
+			Container::getInstance()->get(ForumCommentsMessageRetrySchedulerInterface::class)->notifyNewChat($task);
+
+			return;
+		}
+
 		$notification = match ($type) {
 			NotificationType::ChatCreatedForExistingTask => new Action\NotifyChatCreatedForExistingTask(
-				task: $task,
-				sender: $this,
-			),
-			NotificationType::TaskHasForumComments => new Action\NotifyTaskHasForumComments(
 				task: $task,
 				sender: $this,
 			),

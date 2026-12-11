@@ -20,6 +20,7 @@ class RenewCheckListItemsHandler
 		return $this->checkListService->renew(
 			ids: $command->ids,
 			userId: $command->userId,
+			templateId: $command->templateId,
 		);
 	}
 }

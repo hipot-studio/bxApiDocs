@@ -8,10 +8,14 @@ use Bitrix\Booking\Internals\Container;
 use Bitrix\Booking\Internals\Service\Journal\EventProcessor\Counter\CounterEventProcessor;
 use Bitrix\Booking\Internals\Service\Journal\EventProcessor\EventProcessor;
 use Bitrix\Booking\Internals\Service\Journal\EventProcessor\PushPull\PushPullEventProcessor;
+use Bitrix\Booking\Internals\Service\Journal\EventProcessor\Bizproc\BizprocEventProcessor;
 use Bitrix\Booking\Internals\Service\Journal\EventProcessor\Booking\BookingEventProcessor;
 use Bitrix\Booking\Internals\Service\Journal\EventProcessor\Resource\ResourceEventProcessor;
 use Bitrix\Booking\Internals\Service\Journal\EventProcessor\ResourceType\ResourceTypeEventProcessor;
 use Bitrix\Booking\Internals\Service\Journal\EventProcessor\WaitListItem\WaitListItemEventProcessor;
+use Bitrix\Booking\Internals\Integration\Bizproc\BookingTriggerStarter;
+use Bitrix\Booking\Internals\Integration\Bizproc\ProcessStarter;
+use Bitrix\Booking\Internals\Service\Logger\EventLogger;
 use Bitrix\Main\Application;
 
 final class JournalService implements JournalServiceInterface
@@ -111,6 +115,10 @@ final class JournalService implements JournalServiceInterface
 			new WaitListItemEventProcessor(),
 			new CounterEventProcessor(),
 			new PushPullEventProcessor(),
+			new BizprocEventProcessor(
+				new BookingTriggerStarter(Container::getBookingRepository(), new ProcessStarter()),
+				new EventLogger(),
+			),
 			// other event processors ...
 		];
 	}

@@ -4,12 +4,18 @@ namespace Bitrix\Crm\Conversion;
 
 use Bitrix\Crm\Integration\Analytics\ConvertEventsContainer;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyFromFields;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyIntent;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyPlan;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Merger\EntityMerger;
+use Bitrix\Crm\Service\Container;
+use RuntimeException;
 
 class LeadConversionWizard extends EntityConversionWizard
 {
 	private ?ConvertEventsContainer $convertEventsContainer = null;
+	private ?DiskCopyPlan $preparedDiskCopy = null;
 
 	public function isNewApi(): bool
 	{
@@ -28,6 +34,11 @@ class LeadConversionWizard extends EntityConversionWizard
 		$converter->setEntityID($entityID);
 
 		parent::__construct($converter);
+	}
+
+	public function __destruct()
+	{
+		$this->discardPreparedDiskCopy();
 	}
 	/**
 	 * Check if completion of lead activities is enabled.
@@ -199,6 +210,7 @@ class LeadConversionWizard extends EntityConversionWizard
 	 */
 	public function prepareDataForSave($entityTypeID, array &$fields)
 	{
+		$this->discardPreparedDiskCopy();
 		$dstUserFields = LeadConversionMapper::getUserFields($entityTypeID);
 		foreach($dstUserFields as $dstName => $dstField)
 		{
@@ -225,6 +237,7 @@ class LeadConversionWizard extends EntityConversionWizard
 					'SKIP_MULTIPLE_USER_FIELDS' => $this->isSkipMultipleUserFields(),
 				]
 			);
+			$this->prepareDiskCopy((int)$entityTypeID, $fields);
 		}
 		$this->converter?->log(
 			'prepareDataForSave',
@@ -233,6 +246,58 @@ class LeadConversionWizard extends EntityConversionWizard
 					'fields' => $fields,
 				],
 			\Psr\Log\LogLevel::DEBUG
+		);
+	}
+
+	public function runWithPreparedDiskCopy(callable $save): mixed
+	{
+		$plan = $this->preparedDiskCopy;
+		$this->preparedDiskCopy = null;
+		if ($plan === null)
+		{
+			return $save();
+		}
+
+		$id = 0;
+		try
+		{
+			$id = DiskCopyIntent::run($plan, $save);
+
+			return $id;
+		}
+		finally
+		{
+			if ((int)$id <= 0)
+			{
+				$plan->cleanup();
+			}
+		}
+	}
+
+	private function discardPreparedDiskCopy(): void
+	{
+		if ($this->preparedDiskCopy !== null)
+		{
+			$this->preparedDiskCopy->cleanup();
+			$this->preparedDiskCopy = null;
+		}
+	}
+
+	private function prepareDiskCopy(int $entityTypeId, array &$fields): void
+	{
+		$sourceFactory = Container::getInstance()->getFactory(\CCrmOwnerType::Lead);
+		$targetFactory = Container::getInstance()->getFactory($entityTypeId);
+		if ($sourceFactory === null || $targetFactory === null)
+		{
+			return;
+		}
+		$source = $sourceFactory->getItem((int)$this->getEntityID());
+		if ($source === null)
+		{
+			throw new RuntimeException('The source lead for rich text conversion no longer exists.');
+		}
+		$this->preparedDiskCopy = (new DiskCopyFromFields())->prepareForLeadConversion(
+			$source, $fields, $targetFactory, $this->converter->getUserID(),
 		);
 	}
 	/**

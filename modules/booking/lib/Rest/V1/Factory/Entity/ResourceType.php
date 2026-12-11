@@ -70,8 +70,18 @@ class ResourceType extends EntityFactory
 		$resourceType = new Entity\ResourceType\ResourceType();
 
 		$resourceType->setModuleId('booking');
-		$resourceType->setCode((string)$fields['CODE']);
-		$resourceType->setName((string)$fields['NAME']);
+
+		// read like every other field: an update names only what it changes, and the code and the
+		// name of the stored type are not among them
+		if (isset($fields['CODE']))
+		{
+			$resourceType->setCode((string)$fields['CODE']);
+		}
+
+		if (isset($fields['NAME']))
+		{
+			$resourceType->setName((string)$fields['NAME']);
+		}
 
 		if (isset($fields['IS_INFO_NOTIFICATION_ON']))
 		{

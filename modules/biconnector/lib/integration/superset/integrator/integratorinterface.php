@@ -702,6 +702,41 @@ interface IntegratorInterface
 
 	// endregion
 
+	// region Chart image
+
+	/**
+	 * Renders a PNG picture of a chart of a dashboard with the filters of the dashboard applied.
+	 * The right of the person to the dashboard is checked by the caller.
+	 *
+	 * A refusal keeps the status and the code of Superset (`CHART_IMAGE_*`, act-as codes, `table_access_denied`):
+	 * 429 `CHART_IMAGE_BUSY` means a picture of the same person is being rendered.
+	 *
+	 * @param User|null $user The person the picture is rendered for, as in getDashboardOverview().
+	 * @param array $params Keys as in Bitrix\Superset\Public\Providers\ChartImageProvider::getWidgetImage():
+	 *        `applied_filters`, `extra_form_data`, `url_params`, `width`, `height`, `pixel_ratio`, `locale`, `force`.
+	 * @return IntegratorResponse<Dto\ChartImage>
+	 */
+	public function getDashboardChartImage(
+		?User $user,
+		int $dashboardId,
+		int $chartId,
+		array $params = [],
+	): IntegratorResponse;
+
+	/**
+	 * Renders a PNG picture of a chart drawn from the given data; no data of Superset is read, yet the picture
+	 * is rendered under the same identity as getDashboardChartImage().
+	 *
+	 * @param User|null $user The person the picture is rendered for, as in getDashboardOverview().
+	 * @param array $chart Keys as in Bitrix\Superset\Public\Providers\ChartImageProvider::getFreeImage():
+	 *        `type`, `title`, `x`, `series`, `palette_id`.
+	 * @param array $view Keys `width`, `height`, `pixel_ratio`, `locale`.
+	 * @return IntegratorResponse<Dto\ChartImage>
+	 */
+	public function getFreeChartImage(?User $user, array $chart, array $view = []): IntegratorResponse;
+
+	// endregion
+
 	// region Unused elements
 
 	/**
@@ -805,4 +840,14 @@ interface IntegratorInterface
 	 * Sets Superset data timezone.
 	 */
 	public function setTimezone(string $timezone): IntegratorResponse;
+
+	/**
+	 * Sends the map of table fields that hold entity IDs, with the card URL templates of the entities.
+	 *
+	 * @param string $mapJson JSON object:
+	 *     {version, entities: {<type>: {title, url}}, fields: {<table>: {<field>: <type>}}}.
+	 *
+	 * @return IntegratorResponse
+	 */
+	public function setEntityLinks(string $mapJson): IntegratorResponse;
 }

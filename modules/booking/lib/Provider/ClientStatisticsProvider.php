@@ -7,8 +7,11 @@ namespace Bitrix\Booking\Provider;
 use Bitrix\Booking\Internals\Container;
 use Bitrix\Booking\Internals\Model\Enum\EntityType;
 use Bitrix\Booking\Internals\Repository\BookingClientRepositoryInterface;
+use Bitrix\Booking\Internals\Repository\BookingRepositoryInterface;
+use Bitrix\Booking\Internals\Repository\WaitListItemRepositoryInterface;
+use Bitrix\Booking\Internals\Service\ModuleOptions;
 use Bitrix\Booking\Provider\Params\Booking\BookingFilter;
-use Bitrix\Booking\Provider\Params\GridParams;
+use Bitrix\Booking\Provider\Params\Client\ClientFilter;
 use Bitrix\Booking\Provider\Params\WaitListItem\WaitListItemFilter;
 use Bitrix\Main\Type\DateTime;
 use CTimeZone;
@@ -16,15 +19,22 @@ use DateTimeImmutable;
 
 class ClientStatisticsProvider
 {
-	private BookingProvider $bookingProvider;
+	private BookingRepositoryInterface $bookingRepository;
+	private WaitListItemRepositoryInterface $waitListItemRepository;
 	private BookingClientRepositoryInterface $clientRepository;
-	private WaitListItemProvider $waitListItemProvider;
+	private bool $isTotalClientsEnabled;
 
-	public function __construct()
+	public function __construct(
+		BookingRepositoryInterface|null $bookingRepository = null,
+		WaitListItemRepositoryInterface|null $waitListItemRepository = null,
+		BookingClientRepositoryInterface|null $clientRepository = null,
+		bool|null $isTotalClientsEnabled = null,
+	)
 	{
-		$this->bookingProvider = new BookingProvider();
-		$this->clientRepository = Container::getBookingClientRepository();
-		$this->waitListItemProvider = new WaitListItemProvider();
+		$this->bookingRepository = $bookingRepository ?? Container::getBookingRepository();
+		$this->waitListItemRepository = $waitListItemRepository ?? Container::getWaitListItemRepository();
+		$this->clientRepository = $clientRepository ?? Container::getBookingClientRepository();
+		$this->isTotalClientsEnabled = $isTotalClientsEnabled ?? ModuleOptions::isTotalClientsInCountersEnabled();
 	}
 
 	public function getTotalClients(): int
@@ -32,69 +42,102 @@ class ClientStatisticsProvider
 		return $this->clientRepository->getTotalClients();
 	}
 
+	/**
+	 * The same count for the counters response, where it is optional: the switch is off by default, so
+	 * the scan is not performed at all instead of being performed and dropped.
+	 */
+	public function getTotalClientsForCounters(): int|null
+	{
+		if (!$this->isTotalClientsEnabled)
+		{
+			return null;
+		}
+
+		return $this->clientRepository->getTotalClients();
+	}
+
+	/**
+	 * $userId is decorative: neither query depends on it. Kept to leave the callers untouched.
+	 */
 	public function getTotalClientsToday(int $userId): int
 	{
 		$filter = [];
 
-		$bookingIds = $this->getTodayBookingIds($userId);
+		$bookingIds = $this->getTodayBookingIds();
 		if ($bookingIds)
 		{
 			$filter[EntityType::Booking->value] = $bookingIds;
 		}
 
-		$waitListItemIds = $this->getTodayWaitListItemIds($userId);
+		$waitListItemIds = $this->getTodayWaitListItemIds();
 		if ($waitListItemIds)
 		{
 			$filter[EntityType::WaitList->value] = $waitListItemIds;
 		}
 
 		return $this->clientRepository->getTotalNewClientsToday(
-			(new Params\Client\ClientFilter([
+			new ClientFilter([
 				'ENTITY_TYPE_IDS' => $filter,
-			]))
+			]),
 		);
 	}
 
-	private function getTodayBookingIds(int $userId): array
+	/**
+	 * @return int[]
+	 */
+	private function getTodayBookingIds(): array
 	{
-		return $this->bookingProvider->getList(
-			new GridParams(
-				filter: new BookingFilter([
-					'INCLUDE_DELETED' => true,
-					'CREATED_WITHIN' => [
-						'FROM' => DateTime::createFromTimestamp(
-							$this->getTodayStartDate()->getTimestamp() - CTimeZone::GetOffset()
-						),
-						'TO' => DateTime::createFromTimestamp(
-							$this->getTodayEndDate()->getTimestamp() - CTimeZone::GetOffset()
-						),
-					],
-				]),
-			),
-			userId: $userId,
-		)->getEntityIds();
+		$rows = $this->bookingRepository
+			->getQuery(new BookingFilter([
+				'INCLUDE_DELETED' => true,
+				'CREATED_WITHIN' => $this->getTodayCreatedWithin(),
+			]))
+			->setSelect(['ID'])
+			->fetchAll()
+		;
+
+		return $this->extractIds($rows);
 	}
 
-	private function getTodayWaitListItemIds(int $userId): array
+	/**
+	 * @return int[]
+	 */
+	private function getTodayWaitListItemIds(): array
 	{
-		return $this->waitListItemProvider->getList(
-			(
-				new GridParams(
-					filter: new WaitListItemFilter([
-						'INCLUDE_DELETED' => true,
-						'CREATED_WITHIN' => [
-							'FROM' => DateTime::createFromTimestamp(
-								$this->getTodayStartDate()->getTimestamp() - CTimeZone::GetOffset()
-							),
-							'TO' => DateTime::createFromTimestamp(
-								$this->getTodayEndDate()->getTimestamp() - CTimeZone::GetOffset()
-							),
-						],
-					]),
-				)
+		$rows = $this->waitListItemRepository
+			->getQuery(new WaitListItemFilter([
+				'INCLUDE_DELETED' => true,
+				'CREATED_WITHIN' => $this->getTodayCreatedWithin(),
+			]))
+			->setSelect(['ID'])
+			->fetchAll()
+		;
+
+		return $this->extractIds($rows);
+	}
+
+	/**
+	 * @return array{FROM: DateTime, TO: DateTime}
+	 */
+	private function getTodayCreatedWithin(): array
+	{
+		return [
+			'FROM' => DateTime::createFromTimestamp(
+				$this->getTodayStartDate()->getTimestamp() - CTimeZone::GetOffset()
 			),
-			userId: $userId,
-		)->getEntityIds();
+			'TO' => DateTime::createFromTimestamp(
+				$this->getTodayEndDate()->getTimestamp() - CTimeZone::GetOffset()
+			),
+		];
+	}
+
+	/**
+	 * @param array<int, array{ID: int|string}> $rows
+	 * @return int[]
+	 */
+	private function extractIds(array $rows): array
+	{
+		return array_map(static fn (array $row): int => (int)$row['ID'], $rows);
 	}
 
 	private function getTodayStartDate(): DateTimeImmutable

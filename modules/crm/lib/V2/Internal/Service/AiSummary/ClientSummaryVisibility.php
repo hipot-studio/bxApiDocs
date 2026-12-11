@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Service\AiSummary;
 
+use Bitrix\Crm\Integration\AI\Operation\GenerateClientSummary;
+use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\UserPermissions\EntityPermissions\Item as ItemPermissions;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Access\SummaryAvailability;
@@ -58,6 +60,23 @@ final class ClientSummaryVisibility
 	public function isElementReadable(int $userId, int $entityTypeId, int $entityId): bool
 	{
 		return $this->itemPermissions($userId)->canRead($entityTypeId, $entityId);
+	}
+
+	public function isElementLaunchable(int $userId, int $entityTypeId, int $entityId): bool
+	{
+		return $entityId > 0
+			&& $this->isLaunchable($userId, $entityTypeId)
+			&& $this->isElementReadable($userId, $entityTypeId, $entityId)
+		;
+	}
+
+	/**
+	 * Whether the lead a launch came from still leads to this client, asked with the same measure as
+	 * every other question here rather than with one of its own.
+	 */
+	public function isLeadLaunchAllowed(int $userId, ItemIdentifier $target, int $sourceLeadId): bool
+	{
+		return GenerateClientSummary::isLeadLaunchAllowed($userId, $target, $sourceLeadId, $this->availability);
 	}
 
 	/**

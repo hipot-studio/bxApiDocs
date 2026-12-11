@@ -10,6 +10,8 @@ use Bitrix\Lists\Service\Param;
 use Bitrix\Main\Copy\Container;
 use Bitrix\Main\Copy\ContainerCollection;
 use Bitrix\Main\Copy\EntityCopier;
+use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 
 class Element extends Entity
 {
@@ -56,6 +58,18 @@ class Element extends Entity
 		if ($right->hasErrors())
 		{
 			$this->addErrors($right->getErrors());
+
+			return;
+		}
+
+		$elementId = $rightParam->getEntityId();
+		$iblockId = (int)$rightParam->getIblockId();
+		if ($elementId <= 0 || $iblockId <= 0 || (int)\CIBlockElement::GetIBlockByID($elementId) !== $iblockId)
+		{
+			Loc::loadMessages(dirname(__DIR__) . '/Security/Right.php');
+			$this->addError(
+				new Error(Loc::getMessage('LISTS_LIB_SECURITY_RIGHT_ERROR_ACCESS_DENIED'), ElementRight::ACCESS_DENIED)
+			);
 		}
 	}
 }

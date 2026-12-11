@@ -19,8 +19,18 @@ class AddUserFields
 
 	}
 
-	public function __invoke(array $fields): void
+	public function __invoke(array $fields): bool
 	{
-		$this->getUfManager()->Update(UserField::TEMPLATE, $fields['ID'], $fields, $this->config->getUserId());
+		if (!$this->checkContainsUfKeys($fields))
+		{
+			return true;
+		}
+
+		return $this->getUfManager()->Update(
+			UserField::TEMPLATE,
+			$fields['ID'],
+			$fields,
+			$this->config->getUserId(),
+		);
 	}
 }

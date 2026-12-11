@@ -132,6 +132,11 @@ class RoleManagementModelBuilder
 			new Transition(),
 			new Permissions\CopilotCallAssessment\Write(),
 			new Permissions\CopilotCallAssessment\Read(),
+			new Permissions\BitrixGpt\Transcribe(),
+			new Permissions\BitrixGpt\Summarize(),
+			new Permissions\BitrixGpt\FillFields(),
+			new Permissions\BitrixGpt\AssessCall(),
+			new Permissions\BitrixGpt\CreateActivity(),
 		];
 
 		return $all;

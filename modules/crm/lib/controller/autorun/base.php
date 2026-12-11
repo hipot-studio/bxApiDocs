@@ -4,6 +4,9 @@ namespace Bitrix\Crm\Controller\Autorun;
 
 use Bitrix\Crm\Component\EntityList\ClientFieldHelper;
 use Bitrix\Crm\Controller\Autorun\Access\ReadableIdsFilter;
+use Bitrix\Crm\Controller\Autorun\Contract\BatchOperationHandler;
+use Bitrix\Crm\Controller\Autorun\Contract\IncrementalPreparationHandler;
+use Bitrix\Crm\Controller\Autorun\Contract\OperationHandler;
 use Bitrix\Crm\Controller\Autorun\Dto\PreparedData;
 use Bitrix\Crm\Controller\Autorun\Dto\Progress;
 use Bitrix\Crm\Controller\ErrorCode;
@@ -16,6 +19,7 @@ use Bitrix\Crm\Service\Operation\TransactionWrapper;
 use Bitrix\Crm\Service\Router;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Main\Application;
+use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Data\LocalStorage\SessionLocalStorage;
 use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\SqlQueryException;
@@ -24,6 +28,7 @@ use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Error;
 use Bitrix\Main\InvalidOperationException;
 use Bitrix\Main\Result;
+use Bitrix\Main\Session\SessionConfigurationResolver;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Text\StringHelper;
 use Bitrix\Main\Type\Collection;
@@ -31,6 +36,7 @@ use Bitrix\Main\Type\Collection;
 abstract class Base extends \Bitrix\Crm\Controller\Base
 {
 	private const STEP_LIMIT = 10;
+	private const MAX_OPERATION_ERRORS = 100;
 
 	/** MySQL errors that ask to retry the transaction: a changed table definition and a deadlock. */
 	private const RETRYABLE_SQL_ERROR_CODES = [1412, 1213];
@@ -48,6 +54,7 @@ abstract class Base extends \Bitrix\Crm\Controller\Base
 	private SessionLocalStorage $progressStorage;
 	protected Progress $progress;
 	private PreparedData $data;
+	private ?OperationHandler $operationHandler = null;
 
 	/** The wrapper the current attempt of an item launched its operation in, see launchInTransactionWrapper() */
 	private ?TransactionWrapper $itemTransactionWrapper = null;
@@ -64,12 +71,50 @@ abstract class Base extends \Bitrix\Crm\Controller\Base
 	{
 		parent::init();
 
-		$prefix = 'crm_batch_' . $this->getSessionKeyPrefix();
-
-		$this->dataStorage = Application::getInstance()->getLocalSession("{$prefix}_data");
-		$this->progressStorage = Application::getInstance()->getLocalSession("{$prefix}_progress");
 		$this->connection = Application::getConnection();
 		$this->router = Container::getInstance()->getRouter();
+	}
+
+	private function initStorage(): void
+	{
+		$prefix = 'crm_batch_' . $this->getSessionKeyPrefix();
+		$this->dataStorage = Application::getInstance()->getLocalSession("{$prefix}_data");
+		$this->progressStorage = Application::getInstance()->getLocalSession("{$prefix}_progress");
+	}
+
+	protected function createOperationHandler(): ?OperationHandler
+	{
+		return null;
+	}
+
+	private function getOperationHandler(): ?OperationHandler
+	{
+		return $this->operationHandler ??= $this->createOperationHandler();
+	}
+
+	private function initOperationStorage(): bool
+	{
+		// Keep the general session lock through epilog, including the local-storage save.
+		$config = (new SessionConfigurationResolver(Configuration::getInstance()))->getSessionConfig();
+		if (
+			(defined('BX_SECURITY_SESSION_READONLY') && BX_SECURITY_SESSION_READONLY)
+			|| !empty($config['handlers']['general']['readOnly'])
+		)
+		{
+			$this->addOperationError('OPERATION_UNAVAILABLE');
+
+			return false;
+		}
+		$session = Application::getInstance()->getSession();
+		if (!$session->isStarted() && !$session->start())
+		{
+			$this->addOperationError('OPERATION_UNAVAILABLE');
+
+			return false;
+		}
+		$this->initStorage();
+
+		return true;
 	}
 
 	private function getSessionKeyPrefix(): string
@@ -82,6 +127,13 @@ abstract class Base extends \Bitrix\Crm\Controller\Base
 
 	final public function prepareAction(array $params): ?array
 	{
+		$handler = $this->getOperationHandler();
+		if ($handler !== null)
+		{
+			return $this->initOperationStorage() ? $this->prepareOperation($handler, $params) : null;
+		}
+		$this->initStorage();
+
 		$entityTypeId = (int)($params['entityTypeId'] ?? null);
 		$factory = Container::getInstance()->getFactory($entityTypeId);
 		if (!$factory || !\CCrmOwnerType::isUseFactoryBasedApproach($entityTypeId) || !$this->isEntityTypeSupported($factory))
@@ -230,6 +282,13 @@ abstract class Base extends \Bitrix\Crm\Controller\Base
 
 	final public function processAction(array $params): ?array
 	{
+		$handler = $this->getOperationHandler();
+		if ($handler !== null)
+		{
+			return $this->initOperationStorage() ? $this->processOperation($handler, $params) : null;
+		}
+		$this->initStorage();
+
 		$hash = (string)($params['hash'] ?? '');
 		if (empty($hash))
 		{
@@ -789,6 +848,13 @@ abstract class Base extends \Bitrix\Crm\Controller\Base
 
 	final public function cancelAction(array $params): ?array
 	{
+		$handler = $this->getOperationHandler();
+		if ($handler !== null)
+		{
+			return $this->initOperationStorage() ? $this->cancelOperation($handler, $params) : null;
+		}
+		$this->initStorage();
+
 		$hash = $params['hash'] ?? '';
 		if (empty($hash))
 		{
@@ -803,5 +869,303 @@ abstract class Base extends \Bitrix\Crm\Controller\Base
 
 	protected function sendAnalyticsData(PreparedData $data, array $response): void
 	{
+	}
+
+	private function prepareOperation(OperationHandler $handler, array $params): ?array
+	{
+		$userId = (int)$this->getCurrentUser()?->getId();
+		$requestId = $params['requestId'] ?? null;
+		if ($userId <= 0 || !is_string($requestId) || $requestId === '' || strlen($requestId) > 128)
+		{
+			return $this->addOperationError('INVALID_ARGUMENT');
+		}
+		$requestKey = 'request_' . hash('sha256', $userId . ':' . $requestId);
+		$fingerprint = hash('sha256', serialize($this->canonicalizeOperationParams($params)));
+		$previous = $this->dataStorage->get($requestKey);
+		if (is_array($previous))
+		{
+			if ($previous['fingerprint'] !== $fingerprint || !$this->loadOperation($previous['hash']))
+			{
+				return $this->addOperationError('INVALID_ARGUMENT');
+			}
+			if (!$this->validateOperation($handler, $userId))
+			{
+				return null;
+			}
+
+			return $this->continueOperationPreparation($handler);
+		}
+		try
+		{
+			$data = $handler->prepare($userId, $params);
+			if ($data->hasValidationErrors())
+			{
+				return $this->addOperationError('INVALID_ARGUMENT');
+			}
+			$this->data = $data;
+			if (!$this->validateOperation($handler, $userId))
+			{
+				return null;
+			}
+			$data->hash = bin2hex(random_bytes(24));
+			$this->progress = new Progress();
+			$this->progress->totalCount = $handler instanceof IncrementalPreparationHandler ? 0 : $handler->count($data);
+			$this->progress->status = $handler instanceof IncrementalPreparationHandler ? 'PREPARING' : 'PREPARED';
+			$this->dataStorage->set($data->hash, ['ownerId' => $userId, 'payload' => $data->toArray()]);
+			$this->dataStorage->set($requestKey, ['hash' => $data->hash, 'fingerprint' => $fingerprint]);
+			$this->saveOperationProgress();
+
+			return $this->continueOperationPreparation($handler);
+		}
+		catch (\InvalidArgumentException)
+		{
+			return $this->addOperationError('INVALID_ARGUMENT');
+		}
+		catch (\Throwable)
+		{
+			return $this->addOperationError('OPERATION_FAILED');
+		}
+	}
+
+	private function canonicalizeOperationParams(array $params): array
+	{
+		if (!array_is_list($params))
+		{
+			ksort($params);
+		}
+		foreach ($params as &$value)
+		{
+			if (is_array($value))
+			{
+				$value = $this->canonicalizeOperationParams($value);
+			}
+		}
+		unset($value);
+
+		return $params;
+	}
+
+	private function preparedOperationResponse(): array
+	{
+		return [
+			'hash' => $this->data->hash,
+			'preparedCount' => $this->progress->totalCount,
+			'status' => $this->progress->status,
+		];
+	}
+
+	private function continueOperationPreparation(OperationHandler $handler): ?array
+	{
+		try
+		{
+			if ($handler instanceof IncrementalPreparationHandler && $this->progress->status === 'PREPARING')
+			{
+				$this->progress->status = $handler->countStep($this->data, $this->progress) ? 'PREPARED' : 'PREPARING';
+				$this->saveOperationProgress();
+			}
+
+			return $this->preparedOperationResponse();
+		}
+		catch (\Throwable)
+		{
+			return $this->addOperationError('OPERATION_FAILED');
+		}
+	}
+
+	private function loadOperation(mixed $hash): bool
+	{
+		if (!is_string($hash) || !preg_match('/^[a-f0-9]{48}$/D', $hash))
+		{
+			$this->addOperationError('OPERATION_NOT_FOUND');
+
+			return false;
+		}
+		$stored = $this->dataStorage->get($hash);
+		if (!is_array($stored) || ($stored['ownerId'] ?? null) !== (int)$this->getCurrentUser()?->getId())
+		{
+			$this->addOperationError('OPERATION_NOT_FOUND');
+
+			return false;
+		}
+		$class = $this->getPreparedDataDtoClass();
+		$this->data = new $class($stored['payload']);
+		$this->progress = new Progress($this->progressStorage->get($hash));
+		if ($this->data->hasValidationErrors() || $this->progress->hasValidationErrors())
+		{
+			$this->addOperationError('OPERATION_NOT_FOUND');
+
+			return false;
+		}
+
+		return true;
+	}
+
+	private function validateOperation(OperationHandler $handler, int $userId): bool
+	{
+		$result = $handler->validate($this->data, $userId);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return false;
+		}
+
+		return true;
+	}
+
+	private function processOperation(OperationHandler $handler, array $params): ?array
+	{
+		if (array_diff(array_keys($params), ['hash', 'sequence']) !== [] || !$this->loadOperation($params['hash'] ?? null))
+		{
+			return $this->addOperationError('INVALID_ARGUMENT');
+		}
+		$sequence = $params['sequence'] ?? null;
+		if (
+			is_string($sequence)
+			&& preg_match('/^[1-9][0-9]*$/D', $sequence) === 1
+			&& (string)(int)$sequence === $sequence
+		)
+		{
+			$sequence = (int)$sequence;
+		}
+		if (!is_int($sequence) || $sequence <= 0)
+		{
+			return $this->addOperationError('INVALID_ARGUMENT');
+		}
+		if ($this->progress->status === 'PREPARING')
+		{
+			return $this->addOperationError('INVALID_ARGUMENT');
+		}
+		$userId = (int)$this->getCurrentUser()?->getId();
+		if (in_array($this->progress->status, ['COMPLETED', 'STOPPED'], true))
+		{
+			$handler->validate($this->data, $userId);
+
+			return $this->operationResponse($handler);
+		}
+		if ($sequence === $this->progress->sequence && $sequence > 0)
+		{
+			$handler->validate($this->data, $userId);
+
+			return $this->operationResponse($handler);
+		}
+		if ($sequence !== $this->progress->sequence + 1 || $this->progress->totalCount === 0)
+		{
+			return $this->addOperationError('INVALID_ARGUMENT');
+		}
+		if (!$this->validateOperation($handler, $userId))
+		{
+			return null;
+		}
+		try
+		{
+			$page = $handler->fetch($this->data, $this->progress, self::STEP_LIMIT);
+			$finishedPage = true;
+			if ($handler instanceof BatchOperationHandler && $page['items'] !== [])
+			{
+				$results = $handler->processBatch($page['items'], $this->data);
+				foreach ($page['items'] as $item)
+				{
+					$this->progress->processedCount++;
+					$this->progress->lastId = $item->getId();
+					$result = $results[$item->getId()] ?? (new Result())->addError(ErrorCode::getGeneralError());
+					$this->recordOperationResult($item, $result);
+				}
+			}
+			else
+			{
+				foreach ($page['items'] as $item)
+				{
+					if (!$handler->validate($this->data, $userId)->isSuccess())
+					{
+						$finishedPage = false;
+						break;
+					}
+					$this->progress->processedCount++;
+					$this->progress->lastId = $item->getId();
+					try
+					{
+						$result = $handler->process($item, $this->data);
+					}
+					catch (\Throwable)
+					{
+						$result = (new Result())->addError(ErrorCode::getGeneralError());
+					}
+					$this->recordOperationResult($item, $result);
+				}
+			}
+			$this->progress->handlerState['scanCursor'] = $finishedPage ? $page['nextScanId'] : $this->progress->lastId;
+			$this->progress->sequence = $sequence;
+			$this->progress->status = !$finishedPage ? 'STOPPED' : ($page['hasMore'] ? 'PROGRESS' : 'COMPLETED');
+			$this->saveOperationProgress();
+
+			return $this->operationResponse($handler);
+		}
+		catch (\Throwable)
+		{
+			$this->progress->sequence = $sequence;
+			$this->progress->status = 'STOPPED';
+			$this->progress->handlerState['scanCursor'] = max(
+				$this->progress->handlerState['scanCursor'] ?? 0, $this->progress->lastId,
+			);
+			$this->saveOperationProgress();
+
+			return $this->addOperationError('OPERATION_FAILED');
+		}
+	}
+
+	private function recordOperationResult(Item $item, Result $result): void
+	{
+		if ($result->isSuccess())
+		{
+			$this->progress->succeededCount++;
+
+			return;
+		}
+
+		$this->progress->failedCount++;
+		if (count($this->progress->operationErrors) < self::MAX_OPERATION_ERRORS)
+		{
+			$this->progress->operationErrors[] = [
+				'entityId' => $item->getId(),
+				'code' => (string)($result->getErrors()[0]?->getCode() ?? 'OPERATION_FAILED'),
+			];
+		}
+	}
+
+	private function cancelOperation(OperationHandler $handler, array $params): ?array
+	{
+		if (array_diff(array_keys($params), ['hash']) !== [] || !$this->loadOperation($params['hash'] ?? null))
+		{
+			return $this->addOperationError('INVALID_ARGUMENT');
+		}
+		$handler->validate($this->data, (int)$this->getCurrentUser()?->getId());
+		if (!in_array($this->progress->status, ['COMPLETED', 'STOPPED'], true))
+		{
+			$this->progress->status = 'STOPPED';
+			$this->saveOperationProgress();
+		}
+
+		return $this->operationResponse($handler);
+	}
+
+	private function operationResponse(OperationHandler $handler): array
+	{
+		$response = $handler->sanitizeResponse($this->data, $this->progress, $this->progress->status);
+		$this->saveOperationProgress();
+
+		return $response;
+	}
+
+	private function saveOperationProgress(): void
+	{
+		$this->progressStorage->set($this->data->hash, $this->progress->toArray());
+	}
+
+	private function addOperationError(string $code): ?array
+	{
+		$this->addError(new Error(ErrorCode::getGeneralError()->getMessage(), $code));
+
+		return null;
 	}
 }

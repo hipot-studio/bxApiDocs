@@ -11,6 +11,19 @@ abstract class AbstractCrmFlag extends AbstractFlag
 {
 	abstract public function getName(): string;
 
+	public function isManagedByFeatureRepository(): bool
+	{
+		return true;
+	}
+
+	/**
+	 * Optional note shown under the name of the flag. An empty string draws nothing.
+	 */
+	public function getNote(): string
+	{
+		return '';
+	}
+
 	public function getCategory(): BaseCategory
 	{
 		return Common::getInstance();

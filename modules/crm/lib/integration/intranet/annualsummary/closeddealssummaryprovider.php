@@ -77,6 +77,9 @@ final class ClosedDealsSummaryProvider implements SummaryProviderInterface
 			{
 				$collection->add(new ClosedDealSummary($userId, $metrics[$userId]['total']));
 				$collection->add(new ClosedDealBestMonthSummary($userId, $metrics[$userId]['bestMonth']));
+				$collection->add(
+					new ClosedDealBestMonthTotalSummary($userId, $metrics[$userId]['bestMonthTotal']),
+				);
 			}
 
 			return $collection;
@@ -141,7 +144,7 @@ final class ClosedDealsSummaryProvider implements SummaryProviderInterface
 
 	/**
 	 * @param int[] $userIds
-	 * @param array<int, array{total: int, bestMonth: int}> $metrics
+	 * @param array<int, array{total: int, bestMonth: int, bestMonthTotal: int}> $metrics
 	 */
 	private function validateMetrics(array $userIds, array $metrics): void
 	{
@@ -154,22 +157,32 @@ final class ClosedDealsSummaryProvider implements SummaryProviderInterface
 			}
 			if (
 				!is_array($metric)
-				|| count($metric) !== 2
+				|| count($metric) !== 3
 				|| !array_key_exists('total', $metric)
 				|| !array_key_exists('bestMonth', $metric)
+				|| !array_key_exists('bestMonthTotal', $metric)
 				|| !is_int($metric['total'])
 				|| $metric['total'] < 0
 				|| !is_int($metric['bestMonth'])
+				|| !is_int($metric['bestMonthTotal'])
 			)
 			{
-				throw new \UnexpectedValueException('The calculator returned an invalid metric pair');
+				throw new \UnexpectedValueException('The calculator returned an invalid metric set');
 			}
 			if (
-				($metric['total'] === 0 && $metric['bestMonth'] !== 0)
-				|| ($metric['total'] > 0 && ($metric['bestMonth'] < 1 || $metric['bestMonth'] > 12))
+				($metric['total'] === 0 && ($metric['bestMonth'] !== 0 || $metric['bestMonthTotal'] !== 0))
+				|| (
+					$metric['total'] > 0
+					&& (
+						$metric['bestMonth'] < 1
+						|| $metric['bestMonth'] > 12
+						|| $metric['bestMonthTotal'] < 1
+						|| $metric['bestMonthTotal'] > $metric['total']
+					)
+				)
 			)
 			{
-				throw new \UnexpectedValueException('The calculator returned an inconsistent metric pair');
+				throw new \UnexpectedValueException('The calculator returned an inconsistent metric set');
 			}
 		}
 

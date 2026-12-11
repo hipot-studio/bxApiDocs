@@ -39,6 +39,10 @@ class CategoryCreateWithStages extends BaseCrmTool
 								'description' => 'Stage color in HEX format',
 								'type' => 'string',
 							],
+							'description' => [
+								'description' => 'Optional stage description',
+								'type' => 'string',
+							],
 						],
 						'required' => ['name'],
 					],

@@ -4,26 +4,45 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Internal\Repository\Template;
 
-use Bitrix\Main\DB\SqlException;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\Type\Collection;
+use Bitrix\Tasks\Control\TemplateDependence;
 use Bitrix\Tasks\Internals\Task\Template\TemplateDependenceTable;
 
 class RelatedTaskTemplateRepository implements RelatedTaskTemplateRepositoryInterface
 {
 	public function getRelatedTaskIds(int $templateId): array
 	{
+		return $this->getRelatedTaskIdsByTemplateIds([$templateId])[$templateId] ?? [];
+	}
+
+	public function getRelatedTaskIdsByTemplateIds(array $templateIds): array
+	{
+		Collection::normalizeArrayValuesByInt($templateIds, false);
+		if (empty($templateIds))
+		{
+			return [];
+		}
+
+		$relatedTaskIdsByTemplateId = array_fill_keys($templateIds, []);
 		$rows = TemplateDependenceTable::query()
-			->setSelect(['DEPENDS_ON_ID'])
-			->where('TEMPLATE_ID', $templateId)
+			->setSelect(['TEMPLATE_ID', 'DEPENDS_ON_ID'])
+			->whereIn('TEMPLATE_ID', $templateIds)
+			->setOrder(['TEMPLATE_ID' => 'ASC', 'DEPENDS_ON_ID' => 'ASC'])
 			->fetchAll()
 		;
 
-		$ids = array_column($rows, 'DEPENDS_ON_ID');
+		foreach ($rows as $row)
+		{
+			$templateId = (int)$row['TEMPLATE_ID'];
+			$relatedTaskId = (int)$row['DEPENDS_ON_ID'];
+			if ($templateId > 0 && $relatedTaskId > 0)
+			{
+				$relatedTaskIdsByTemplateId[$templateId][] = $relatedTaskId;
+			}
+		}
 
-		Collection::normalizeArrayValuesByInt($ids, false);
-
-		return $ids;
+		return $relatedTaskIdsByTemplateId;
 	}
 
 	public function containsRelatedTasks(int $templateId): bool
@@ -37,7 +56,7 @@ class RelatedTaskTemplateRepository implements RelatedTaskTemplateRepositoryInte
 		return $result !== false;
 	}
 
-	public function save(int $templateId, array $relatedTaskIds): void
+	public function save(int $templateId, array $relatedTaskIds, bool $useConsistency): void
 	{
 		Collection::normalizeArrayValuesByInt($relatedTaskIds, false);
 		if (empty($relatedTaskIds))
@@ -45,23 +64,14 @@ class RelatedTaskTemplateRepository implements RelatedTaskTemplateRepositoryInte
 			return;
 		}
 
-		$rows = [];
-		foreach ($relatedTaskIds as $relatedTaskId)
-		{
-			$rows[] = [
-				'TEMPLATE_ID' => $templateId,
-				'DEPENDS_ON_ID' => $relatedTaskId,
-			];
-		}
-
-		$result = TemplateDependenceTable::addInsertIgnoreMulti($rows);
-		if (!$result->isSuccess())
-		{
-			throw new SqlException($result->getError()?->getMessage());
-		}
+		(new TemplateDependence($templateId))->addDependencies($relatedTaskIds, $useConsistency);
 	}
 
-	public function deleteByRelatedTaskIds(int $templateId, array $relatedTaskIds): void
+	public function deleteByRelatedTaskIds(
+		int $templateId,
+		array $relatedTaskIds,
+		bool $useConsistency,
+	): void
 	{
 		Collection::normalizeArrayValuesByInt($relatedTaskIds, false);
 		if (empty($relatedTaskIds))
@@ -69,6 +79,6 @@ class RelatedTaskTemplateRepository implements RelatedTaskTemplateRepositoryInte
 			return;
 		}
 
-		TemplateDependenceTable::deleteByFilter(['TEMPLATE_ID' => $templateId, 'DEPENDS_ON_ID' => $relatedTaskIds]);
+		(new TemplateDependence($templateId))->deleteDependencies($relatedTaskIds, $useConsistency);
 	}
 }

@@ -29,6 +29,7 @@ abstract class Badge
 	public const AI_CALL_SCORING_STATUS = 'ai_call_scoring_status';
 	public const BOOKING_STATUS_TYPE = 'booking_status';
 	public const ENTITY_EXCLUSION_STATUS = 'entity_exclusion_status';
+	public const STAFFTRACK_VISIT_STATUS_TYPE = 'stafftrack_visit_status';
 
 	public static function createByType(string $type, string $value): Badge
 	{

@@ -66,12 +66,12 @@ class Booking extends BaseController
 
 		if ($withClientData)
 		{
-			$provider->withClientsData($bookings);
+			$provider->withClientsData($bookings, $userId);
 		}
 
 		if ($withExternalData)
 		{
-			$provider->withExternalData($bookings);
+			$provider->withExternalData($bookings, $userId);
 		}
 
 		if ($withSkus)
@@ -150,13 +150,14 @@ class Booking extends BaseController
 			return null;
 		}
 
+		$userId = (int)CurrentUser::get()->getId();
 		$addBookingCommand = new AddBookingCommand(
-			createdBy: (int)CurrentUser::get()->getId(),
+			createdBy: $userId,
 			booking: $booking,
 			allowOverbooking: true,
 		);
 
-		$result = $addBookingCommand->run();
+		$result = $this->runCommand($addBookingCommand);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -164,11 +165,12 @@ class Booking extends BaseController
 			return null;
 		}
 
-		return $result->getBooking();
+		return $this->getBookingForResponse($result->getBooking(), $userId);
 	}
 
 	public function addListAction(array $bookingList): Entity\Booking\BookingCollection|null
 	{
+		$userId = (int)CurrentUser::get()->getId();
 		$collection = new Entity\Booking\BookingCollection();
 		$errors = [];
 
@@ -196,12 +198,12 @@ class Booking extends BaseController
 			}
 
 			$addBookingCommand = new AddBookingCommand(
-				createdBy: (int)CurrentUser::get()->getId(),
+				createdBy: $userId,
 				booking: $booking,
 				allowOverbooking: true,
 			);
 
-			$result = $addBookingCommand->run();
+			$result = $this->runCommand($addBookingCommand);
 			if (!$result->isSuccess())
 			{
 				array_push($errors, ...$result->getErrors());
@@ -220,12 +222,14 @@ class Booking extends BaseController
 		 * A batch where at least one booking was created stays a success: the client drops the data of
 		 * a response that carries errors, and the bookings already created would go with it.
 		 */
-		if ($collection->isEmpty() && !empty($errors))
+		if ($collection->isEmpty())
 		{
 			$this->addErrors($errors);
+
+			return $collection;
 		}
 
-		return $collection;
+		return $this->getBookingsForResponse($collection, $userId);
 	}
 
 	public function updateAction(array $booking): Entity\Booking\Booking|null
@@ -247,7 +251,10 @@ class Booking extends BaseController
 
 		try
 		{
-			$booking = Entity\Booking\Booking::mapFromArray([...$entity->toArray(), ...$booking]);
+			$booking = Entity\Booking\Booking::mapFromArray([
+				...$entity->toArray(),
+				...$booking,
+			]);
 		}
 		catch (Exception $exception)
 		{
@@ -266,13 +273,14 @@ class Booking extends BaseController
 			return null;
 		}
 
+		$userId = (int)CurrentUser::get()->getId();
 		$command = new UpdateBookingCommand(
-			updatedBy: (int)CurrentUser::get()->getId(),
+			updatedBy: $userId,
 			booking: $booking,
 			allowOverbooking: true,
 		);
 
-		$result = $command->run();
+		$result = $this->runCommand($command);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -280,7 +288,7 @@ class Booking extends BaseController
 			return null;
 		}
 
-		return $result->getBooking();
+		return $this->getBookingForResponse($result->getBooking(), $userId);
 	}
 
 	public function canChangeDateAction(int $bookingId, int $dateFromTs, int $dateToTs): bool|null
@@ -353,15 +361,16 @@ class Booking extends BaseController
 			return null;
 		}
 
+		$userId = (int)$currentUser->getId();
 		$createFromWaitListItemCommand = new CreateBookingFromWaitListItemCommand(
 			waitListItemId: $waitListItemId,
 			resources: $resources,
 			datePeriod: $datePeriod,
-			createdBy: (int)$currentUser->getId(),
+			createdBy: $userId,
 			allowOverbooking: true,
 		);
 
-		$result = $createFromWaitListItemCommand->run();
+		$result = $this->runCommand($createFromWaitListItemCommand);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -369,17 +378,18 @@ class Booking extends BaseController
 			return null;
 		}
 
-		return $result->getBooking();
+		return $this->getBookingForResponse($result->getBooking(), $userId);
 	}
 
 	public function confirmAction(int $id, bool $isConfirmed): Entity\Booking\Booking|null
 	{
+		$userId = (int)CurrentUser::get()->getId();
 		$command = $isConfirmed
-			? new ConfirmBookingCommand(id: $id, updatedBy: (int)CurrentUser::get()->getId())
-			: new UnconfirmBookingCommand(id: $id, updatedBy: (int)CurrentUser::get()->getId())
+			? new ConfirmBookingCommand(id: $id, updatedBy: $userId)
+			: new UnconfirmBookingCommand(id: $id, updatedBy: $userId)
 		;
 
-		$result = $command->run();
+		$result = $this->runCommand($command);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -387,20 +397,23 @@ class Booking extends BaseController
 			return null;
 		}
 
-		return $result->getBooking();
+		return $this->getBookingForResponse($result->getBooking(), $userId);
 	}
 
 	public function createDealAction(
 		CurrentUser $currentUser,
 		int $bookingId,
+		int|null $categoryId = null,
 	): Entity\Booking\Booking|null
 	{
+		$userId = (int)$currentUser->getId();
 		$createDealForBookingCommand = new CreateDealForBookingCommand(
 			bookingId: $bookingId,
-			updatedBy: (int)$currentUser->getId(),
+			updatedBy: $userId,
+			categoryId: $categoryId,
 		);
 
-		$result = $createDealForBookingCommand->run();
+		$result = $this->runCommand($createDealForBookingCommand);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -408,6 +421,62 @@ class Booking extends BaseController
 			return null;
 		}
 
-		return $result->getBooking();
+		return $this->getBookingForResponse($result->getBooking(), $userId);
+	}
+
+	/**
+	 * The command hands back the booking with crm data loaded without a rights check, so the response
+	 * reads it anew with the rights of the user and keeps the counters the command answered with.
+	 */
+	private function getBookingForResponse(
+		Entity\Booking\Booking $commandBooking,
+		int $userId,
+	): Entity\Booking\Booking|null
+	{
+		$booking = $this
+			->getBookingsForResponse(new Entity\Booking\BookingCollection($commandBooking), $userId)
+			->getFirstCollectionItem()
+		;
+		if (!$booking)
+		{
+			$this->addError(ErrorBuilder::build('Booking has not been found.'));
+
+			return null;
+		}
+
+		return $booking;
+	}
+
+	/**
+	 * Bookings gone before the read are skipped.
+	 */
+	private function getBookingsForResponse(
+		Entity\Booking\BookingCollection $commandBookings,
+		int $userId,
+	): Entity\Booking\BookingCollection
+	{
+		$bookings = (new BookingProvider())->getByIds(
+			userId: $userId,
+			ids: $commandBookings->getEntityIds(),
+			withCounters: false,
+		);
+
+		$orderedBookings = new Entity\Booking\BookingCollection();
+		/** @var Entity\Booking\Booking $commandBooking */
+		foreach ($commandBookings as $commandBooking)
+		{
+			/** @var Entity\Booking\Booking|null $booking */
+			$booking = $bookings->getByEntityId((int)$commandBooking->getId());
+			if ($booking)
+			{
+				$booking
+					->setCounter($commandBooking->getCounter())
+					->setCounters($commandBooking->getCounters())
+				;
+				$orderedBookings->add($booking);
+			}
+		}
+
+		return $orderedBookings;
 	}
 }

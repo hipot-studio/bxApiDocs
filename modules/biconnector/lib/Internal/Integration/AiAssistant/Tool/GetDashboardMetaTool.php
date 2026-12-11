@@ -13,6 +13,7 @@ use Bitrix\BIConnector\Internal\Integration\AiAssistant\UrlParameter\UrlParamete
 use Bitrix\BIConnector\Internal\Operation\Builder\Argument\BuilderArgumentContract;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
 use Bitrix\BIConnector\Internal\Operation\Builder\Channel;
+use Bitrix\BIConnector\Internal\Operation\Builder\Refusal;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\GetDashboardOperation;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
@@ -21,7 +22,7 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 {
 	private const CHART_FIELDS = [
 		'id', 'name', 'kind', 'viz_label', 'tab_path', 'description', 'stats', 'stats_omitted', 'column_descriptions',
-		'no_access',
+		'no_access', 'error',
 	];
 
 	private const FILTER_FIELDS = [
@@ -42,6 +43,11 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 	{
 		return 'Fetches a BI dashboard SKELETON — structure, chart list with semantic tags and '
 			. 'numeric aggregates (stats), and the list of available filters. No row-level data. '
+			. 'Aggregates read data. On the first call, even to inspect structure, pass '
+			. 'appliedFilters=[{"name":"period","value":{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}}]. '
+			. 'If the user gave no dates, use one day for this call, without a SQL period ladder. '
+			. 'Tell the user the chosen period; it may differ from the period in the interface. '
+			. 'If it has no data, say so and offer another period; do not widen it automatically. '
 			. 'Use this as the FIRST call after list_dashboards to decide what to drill into. '
 			. 'Each chart carries: `id`, `name`, `kind` (one of scalar/gauge/timeseries/categorical/'
 			. 'ranked_list/geo/other), `tab_path` (breadcrumb like "По исполнителям / Сотрудники"), '
@@ -53,8 +59,9 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 			. 'get_filter_values to fetch actual values. If the user needs concrete rows (names, '
 			. 'top-N items) — pick chart ids from the response and call get_chart_data. '
 			. 'Do NOT call this tool for row-level data (use get_chart_data), for filter-value '
-			. 'discovery (use get_filter_values), or repeatedly in the same turn — the skeleton '
-			. 'is stable for the session, cache it in your reasoning. '
+			. 'discovery (use get_filter_values). Reuse the structure; stats depend on the period, '
+			. 'appliedFilters and urlParams. Do not repeat calls with identical arguments. '
+			. 'After changing arguments, read fresh stats instead of reusing previous numbers. '
 			. 'A chart with `no_access: true` is closed by the access rights of the user: answer by the '
 			. 'other charts, say this one is not available to the user, and do not request its data. '
 			. 'Chart `error`, when present, contains {`code`, `message`}: the chart could not be loaded and has no stats. '
@@ -281,9 +288,22 @@ final class GetDashboardMetaTool extends BaseSubjectAwareBiTool
 	{
 		foreach ($charts as $key => $chart)
 		{
-			if (is_array($chart) && ActAsFailure::isChartAccessDenied($chart))
+			if (!is_array($chart))
+			{
+				continue;
+			}
+			unset($charts[$key]['error']);
+			if (ActAsFailure::isChartAccessDenied($chart))
 			{
 				$charts[$key]['no_access'] = true;
+				continue;
+			}
+			$error = Refusal::chartError($chart, [
+				'stage' => 'get_dashboard_meta.chart_error', 'chart_id' => $chart['id'] ?? 0,
+			]);
+			if ($error !== null)
+			{
+				$charts[$key]['error'] = $error;
 			}
 		}
 

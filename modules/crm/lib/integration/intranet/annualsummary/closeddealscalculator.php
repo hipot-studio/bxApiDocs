@@ -24,7 +24,7 @@ final class ClosedDealsCalculator
 	{
 	}
 
-	/** @return array<int, array{total: int, bestMonth: int}> */
+	/** @return array<int, array{total: int, bestMonth: int, bestMonthTotal: int}> */
 	public function calculate(Date $from, Date $to, array $userIds): array
 	{
 		if ($from->format('Y-m-d') >= $to->format('Y-m-d'))
@@ -122,7 +122,7 @@ final class ClosedDealsCalculator
 
 	/**
 	 * @param array<int, int> $monthlyTotals month => closed deals
-	 * @return array{total: int, bestMonth: int}
+	 * @return array{total: int, bestMonth: int, bestMonthTotal: int}
 	 */
 	private function summarize(array $monthlyTotals): array
 	{
@@ -137,7 +137,11 @@ final class ClosedDealsCalculator
 			}
 		}
 
-		return ['total' => array_sum($monthlyTotals), 'bestMonth' => $bestMonth];
+		return [
+			'total' => array_sum($monthlyTotals),
+			'bestMonth' => $bestMonth,
+			'bestMonthTotal' => $bestMonthTotal,
+		];
 	}
 
 	private function monthExpression(SqlHelper $sqlHelper): string

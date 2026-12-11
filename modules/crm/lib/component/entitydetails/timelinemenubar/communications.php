@@ -56,9 +56,11 @@ final class Communications
 			$entityTypeId = $addressSource->getEntityTypeId();
 			$entityId = $addressSource->getEntityId();
 
+			// holders are already filtered by ToRepository, the caption is not a second access check
 			$captions[$hash] ??= CCrmOwnerType::GetCaption(
 				$entityTypeId,
 				$entityId,
+				false,
 			);
 			if (empty($captions[$hash]))
 			{

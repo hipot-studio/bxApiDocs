@@ -157,6 +157,11 @@ class Sprint extends BaseController
 		}
 
 		$name = array_key_exists('name', $fields) ? (string) $fields['name'] : '';
+		if ($name !== '' && trim($name) === '')
+		{
+			$this->errorCollection->add([new Error('Sprint name is required')]);
+			return null;
+		}
 		$sort = array_key_exists('sort', $fields) ? (int) $fields['sort'] : 0;
 
 		$createdBy = 0;
@@ -345,6 +350,12 @@ class Sprint extends BaseController
 
 		if (array_key_exists('name', $fields) && is_string($fields['name']))
 		{
+			if (trim($fields['name']) === '')
+			{
+				$this->errorCollection->add([new Error('Sprint name is required')]);
+				return null;
+			}
+
 			$sprint->setName($fields['name']);
 		}
 

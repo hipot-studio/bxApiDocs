@@ -19,6 +19,7 @@ class Header extends Base
 	 */
 	protected array $tags = [];
 	protected ?User $user = null;
+	protected bool $isUserHidden = false;
 	protected ?InfoHelper $infoHelper = null;
 	protected ?array $colorSettings = null;
 
@@ -130,6 +131,19 @@ class Header extends Base
 		return $this;
 	}
 
+	public function isUserHidden(): bool
+	{
+		return $this->isUserHidden;
+	}
+
+	/** The author is hidden from the viewer by a setting of the fields: no user, and a hint that one is hidden. */
+	public function setIsUserHidden(bool $isUserHidden): self
+	{
+		$this->isUserHidden = $isUserHidden;
+
+		return $this;
+	}
+
 	public function getInfoHelper(): ?InfoHelper
 	{
 		return $this->infoHelper;
@@ -151,7 +165,7 @@ class Header extends Base
 
 	public function toArray(): array
 	{
-		return [
+		$result = [
 			'changeStreamButton' => $this->getChangeStreamButton(),
 			'title' => $this->getTitle(),
 			'titleAction' => $this->getTitleAction(),
@@ -162,5 +176,11 @@ class Header extends Base
 			'infoHelper' => $this->getInfoHelper(),
 			'colorSettings' => $this->colorSettings,
 		];
+		if ($this->isUserHidden() && $this->getUser() === null)
+		{
+			$result['isUserHidden'] = true;
+		}
+
+		return $result;
 	}
 }

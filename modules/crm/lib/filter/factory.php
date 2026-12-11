@@ -3,11 +3,16 @@
 namespace Bitrix\Crm\Filter;
 
 use Bitrix\Crm;
+use Bitrix\Crm\Component\EntityList;
 use Bitrix\Crm\Component\EntityList\GridId;
 use Bitrix\Crm\Filter\FieldsTransform\UserBasedField;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Tracking;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Filter\DataProvider;
 
 class Factory
@@ -245,7 +250,109 @@ class Factory
 		array $params = null
 	): Filter
 	{
-		return new Filter($ID, $entityDataProvider, (array)$extraDataProviders, (array)$params);
+		$params = (array)$params;
+		$params['filterFieldsCallback'] = $this->composeFilterFieldsCallback(
+			$entityDataProvider,
+			$params['filterFieldsCallback'] ?? null,
+		);
+
+		return new Filter($ID, $entityDataProvider, (array)$extraDataProviders, $params);
+	}
+
+	/**
+	 * The composition of a filter is cut by two independent rules, and they are joined here rather than
+	 * in {@see self::getFilter()}: the list of items and the kanban of a dynamic type build their filter
+	 * by calling this method straight away, so a rule living one level above would never reach them.
+	 *
+	 * The rules stay independent on purpose. The old one - the fields switched off in a pipeline - needs
+	 * a pipeline and is built by the caller; the new one - the system fields closed to the reader
+	 * (API-08) - holds whether a pipeline is known or not, so dropping the category must not drop it.
+	 *
+	 * A filter that offers the fields of the clients loses the closed system fields of each client and, with
+	 * the binding to a client closed, the whole client - from the source the columns of the client read
+	 * ({@see \Bitrix\Crm\Component\EntityList\ClientDataProvider::closedClientFieldsOf()}). Only such a filter
+	 * is asked: elsewhere the prefix of a client may start a field of the record itself (the name of the
+	 * company of a lead).
+	 *
+	 * The closed names are read once per filter and never inside the callback: the callback runs on
+	 * every field, and a read in there would turn one read of the storage into one per field (rule 6 of
+	 * the decision).
+	 */
+	private function composeFilterFieldsCallback(
+		DataProvider $entityDataProvider,
+		?callable $categoryRule
+	): ?callable
+	{
+		$unavailableNames = array_fill_keys($this->getUnavailableSystemFieldNames($entityDataProvider), true);
+
+		$closedClientPrefixes = [];
+		$settings = $entityDataProvider->getSettings();
+		if ($settings instanceof EntitySettings && $settings->isClientFilterSupported())
+		{
+			[$closedClientIds, $closedClientPrefixes] = EntityList\ClientDataProvider::closedClientFieldsOf(
+				$unavailableNames,
+				Container::getInstance()->getContext()->getUserId(),
+			);
+			$unavailableNames += $closedClientIds;
+		}
+
+		if ($unavailableNames === [] && $closedClientPrefixes === [])
+		{
+			return $categoryRule;
+		}
+
+		return static function ($code) use ($unavailableNames, $closedClientPrefixes, $categoryRule): bool
+		{
+			if (isset($unavailableNames[$code]))
+			{
+				return false;
+			}
+
+			foreach ($closedClientPrefixes as $prefix)
+			{
+				if (str_starts_with((string)$code, $prefix))
+				{
+					return false;
+				}
+			}
+
+			return $categoryRule === null || (bool)$categoryRule($code);
+		};
+	}
+
+	/**
+	 * The system fields closed to the current user, spelled the way the fields of a filter are (API-08).
+	 *
+	 * The dictionary is the one of the old surfaces of CRM: the filter is the surface that speaks it,
+	 * and the selector of the fields of a tile of a kanban is built out of these very fields. A settings
+	 * object that names no pipeline - and the view "all items", which answers a negative one - asks for
+	 * the union of the restrictions of every pipeline: resolving a name in a filter happens before any
+	 * row is read, so there is no single pipeline to apply.
+	 *
+	 * @return list<string>
+	 */
+	private function getUnavailableSystemFieldNames(DataProvider $entityDataProvider): array
+	{
+		$settings = $entityDataProvider->getSettings();
+		if (!($settings instanceof EntitySettings))
+		{
+			return [];
+		}
+
+		$entityTypeId = (int)$settings->getEntityTypeID();
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		$categoryId = $settings instanceof ISettingsSupportsCategory ? $settings->getCategoryId() : null;
+
+		return ServiceLocator::getInstance()->get(SurfaceAvailability::class)->unavailableNames(
+			EntityType::fromId($entityTypeId),
+			($categoryId === null || $categoryId < 0) ? null : [$categoryId],
+			Container::getInstance()->getContext()->getUserId(),
+			NameDictionary::Legacy,
+		);
 	}
 
 	protected function getNotSupportedException($entityTypeName): Main\NotSupportedException

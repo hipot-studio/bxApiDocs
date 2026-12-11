@@ -9,6 +9,8 @@ use Bitrix\Crm\Copilot\CallAssessment\CriteriaLoader;
 use Bitrix\Crm\Copilot\CallAssessment\Entity\CopilotCallAssessmentTable;
 use Bitrix\Crm\Integration\AI\Model\QueueTable;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
@@ -139,7 +141,7 @@ final class ManagerSummaryDataProvider
 	 * window, and total_calls (count of the fetched rows) must equal countAssessedCalls().
 	 * A truncating limit would understate the statistics and break that invariant.
 	 *
-	 * @return list<array{id:int, jobId:int, scriptId:int, scriptName:string, createdAt:?DateTime}>
+	 * @return list<array{id:int, activityId:int, jobId:int, scriptId:int, scriptName:string, createdAt:?DateTime}>
 	 */
 	private function fetchRatedCalls(int $managerId, DateTime $from, DateTime $to): array
 	{
@@ -157,6 +159,7 @@ final class ManagerSummaryDataProvider
 			))
 			->setSelect([
 				'ID',
+				'ACTIVITY_ID',
 				'JOB_ID',
 				'ASSESSMENT_SETTING_ID',
 				'CREATED_AT',
@@ -172,6 +175,7 @@ final class ManagerSummaryDataProvider
 			$createdAt = $row['CREATED_AT'] ?? null;
 			$calls[] = [
 				'id' => (int)$row['ID'],
+				'activityId' => (int)($row['ACTIVITY_ID'] ?? 0),
 				'jobId' => (int)($row['JOB_ID'] ?? 0),
 				'scriptId' => (int)($row['ASSESSMENT_SETTING_ID'] ?? 0),
 				'scriptName' => (string)($row['SCRIPT_NAME'] ?? ''),
@@ -183,7 +187,8 @@ final class ManagerSummaryDataProvider
 	}
 
 	/**
-	 * @param list<array{id:int, jobId:int, scriptId:int, scriptName:string, createdAt:?DateTime}> $calls
+	 * @param list<array{id:int, activityId:int, jobId:int, scriptId:int, scriptName:string,
+	 *     createdAt:?DateTime}> $calls
 	 * @param array<int, array{verdicts: array<string, bool>, recommendations: string}> $jobResults
 	 * @return list<array{script_id:int, script_name:string, calls_count:int, criteria: list<array{criterion_id:int, criterion_name:string, score_pct:int, applicable_count:int}>}>
 	 */
@@ -280,7 +285,8 @@ final class ManagerSummaryDataProvider
 	 * Loads and decodes each call's ScoreCallV2 job RESULT once, exposing both the
 	 * per-criterion verdicts and the recommendations text keyed by jobId.
 	 *
-	 * @param list<array{id:int, jobId:int, scriptId:int, scriptName:string, createdAt:?DateTime}> $calls
+	 * @param list<array{id:int, activityId:int, jobId:int, scriptId:int, scriptName:string,
+	 *     createdAt:?DateTime}> $calls
 	 * @return array<int, array{verdicts: array<string, bool>, recommendations: string}>
 	 */
 	private function loadJobResults(array $calls): array
@@ -371,7 +377,8 @@ final class ManagerSummaryDataProvider
 	}
 
 	/**
-	 * @param list<array{id:int, jobId:int, scriptId:int, scriptName:string, createdAt:?DateTime}> $calls
+	 * @param list<array{id:int, activityId:int, jobId:int, scriptId:int, scriptName:string,
+	 *     createdAt:?DateTime}> $calls
 	 * @param array<int, array{verdicts: array<string, bool>, recommendations: string}> $jobResults
 	 * @return list<array{script_id:int, date:string, summary:string}>
 	 */
@@ -379,13 +386,25 @@ final class ManagerSummaryDataProvider
 	{
 		$summaries = [];
 		$totalChars = 0;
-		foreach ($calls as $call)
+		$withRecommendations = array_filter(
+			$calls,
+			static fn (array $call): bool => ($jobResults[$call['jobId']]['recommendations'] ?? '') !== '',
+		);
+		// The summary is built once for whoever asks: the recommendations on a call closed to the most closed
+		// reader are not told (the decision of 14.10.2026), as the summaries of the bot do not tell its theme.
+		$closedIds = $withRecommendations === []
+			? []
+			: (new FormActivityConcealment(LegacyHistoryGuard::READER_UNKNOWN))
+				->closedContentIdsOf(array_column($withRecommendations, 'activityId'))
+		;
+		foreach ($withRecommendations as $call)
 		{
-			$recommendations = $jobResults[$call['jobId']]['recommendations'] ?? '';
-			if ($recommendations === '')
+			if (isset($closedIds[$call['activityId']]))
 			{
 				continue;
 			}
+
+			$recommendations = $jobResults[$call['jobId']]['recommendations'];
 
 			$summary = $this->truncateSummary($recommendations);
 			$summaryChars = mb_strlen($summary);

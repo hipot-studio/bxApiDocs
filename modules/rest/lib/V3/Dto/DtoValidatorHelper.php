@@ -32,17 +32,12 @@ class DtoValidatorHelper
 				}
 			}
 
-			$fieldRequired = self::isFieldRequired($field);
-
-			if ($fieldRequired)
+			$validateRequiredResult = $validateRequired->validate($field);
+			if (!$validateRequiredResult->isSuccess())
 			{
-				$validateRequiredResult = $validateRequired->validate($field);
-				if (!$validateRequiredResult->isSuccess())
-				{
-					$result->addErrors($validateRequiredResult->getErrors());
+				$result->addErrors($validateRequiredResult->getErrors());
 
-					continue;
-				}
+				continue;
 			}
 
 			if (!$field->isInitialized())
@@ -50,15 +45,12 @@ class DtoValidatorHelper
 				continue;
 			}
 
-			if (!$fieldRequired)
+			$validateEditableResult = $validateEditable->validate($field);
+			if (!$validateEditableResult->isSuccess())
 			{
-				$validateEditableResult = $validateEditable->validate($field);
-				if (!$validateEditableResult->isSuccess())
-				{
-					$result->addErrors($validateEditableResult->getErrors());
+				$result->addErrors($validateEditableResult->getErrors());
 
-					continue;
-				}
+				continue;
 			}
 
 			$validateTypeResult = $validateType->validate($field);
@@ -136,20 +128,5 @@ class DtoValidatorHelper
 		}
 
 		return $result;
-	}
-
-	private static function isFieldRequired(DtoField $field): bool
-	{
-		if ($field->getRequiredGroups() === null)
-		{
-			return false;
-		}
-
-		if (empty($field->getRequiredGroups()) && $field->isInitialized())
-		{
-			return false;
-		}
-
-		return true;
 	}
 }

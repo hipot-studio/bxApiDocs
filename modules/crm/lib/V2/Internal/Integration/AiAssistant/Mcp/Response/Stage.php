@@ -17,6 +17,7 @@ final readonly class Stage implements JsonSerializable, Arrayable
 		private string $color,
 		private int $sort,
 		private string $semantics,
+		private string $description,
 	)
 	{
 	}
@@ -29,6 +30,7 @@ final readonly class Stage implements JsonSerializable, Arrayable
 			color: ($stage->getColor() ?? ''),
 			sort: $stage->getSort(),
 			semantics: ($stage->getSemantics() ?? PhaseSemantics::PROCESS),
+			description: ($stage->getDescription() ?? ''),
 		);
 	}
 
@@ -40,6 +42,7 @@ final readonly class Stage implements JsonSerializable, Arrayable
 			'color' => $this->color,
 			'sort' => $this->sort,
 			'semantics' => $this->semantics,
+			'description' => $this->description,
 		];
 	}
 

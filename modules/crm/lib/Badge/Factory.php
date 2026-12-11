@@ -15,6 +15,7 @@ use Bitrix\Crm\Badge\Type\OpenLineStatus;
 use Bitrix\Crm\Badge\Type\PaymentStatus;
 use Bitrix\Crm\Badge\Type\RestAppStatus;
 use Bitrix\Crm\Badge\Type\SmsStatus;
+use Bitrix\Crm\Badge\Type\StaffTrackVisitStatus;
 use Bitrix\Crm\Badge\Type\TaskStatus;
 use Bitrix\Crm\Badge\Type\TodoStatus;
 use Bitrix\Crm\Badge\Type\WorkflowCommentStatus;
@@ -42,6 +43,7 @@ final class Factory
 			Badge::AI_CALL_SCORING_STATUS => AiCallScoringStatus::class,
 			Badge::BOOKING_STATUS_TYPE => BookingStatus::class,
 			Badge::ENTITY_EXCLUSION_STATUS => EntityExclusionStatus::class,
+			Badge::STAFFTRACK_VISIT_STATUS_TYPE => StaffTrackVisitStatus::class,
 			default => throw new ArgumentException('Unknown badge type: ' . $type),
 		};
 

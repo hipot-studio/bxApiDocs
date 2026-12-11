@@ -5,6 +5,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Crm\AutomatedSolution\Support\Address;
 use Bitrix\Crm\Component\Base;
 use Bitrix\Crm\Feature;
 use Bitrix\Crm\Feature\AutomatedSolutionVibe;
@@ -106,6 +107,8 @@ class CrmAutomatedSolutionDetailsComponent extends Base
 			'canMoveSmartProcessFromAnotherAutomatedSolution' => $this->userPermissions->automatedSolution()->canEdit(),
 		];
 		$vibeState = $this->prepareVibeState();
+		// the version capability only, the right to edit is the readOnly flag
+		$isAddressEditingSupported = Address::isEditingSupported();
 
 		if (!$this->automatedSolution)
 		{
@@ -117,18 +120,26 @@ class CrmAutomatedSolutionDetailsComponent extends Base
 				'permissions' => $permissions,
 				'isPermissionsLayoutV2Enabled' => true,
 				'intranetCustomSectionUrl' => null,
+				'isAddressEditingSupported' => $isAddressEditingSupported,
 			];
 		}
 
 		return [
-			'automatedSolution' => Container::getInstance()->getAutomatedSolutionConverter()->toJson($this->automatedSolution),
-			'dynamicTypesTitles' => $this->getTitlesOfDynamicTypes($this->automatedSolution['TYPE_IDS']),
+			'automatedSolution' => [
+				...Container::getInstance()->getAutomatedSolutionConverter()->toJson($this->automatedSolution),
+				'code' => $this->automatedSolution['CODE'] ?? null,
+			],
+			'dynamicTypesTitles' => $this->getTitlesOfDynamicTypes([
+				...$this->automatedSolution['TYPE_IDS'],
+				...($this->automatedSolution['ADDITIONAL_TYPE_IDS'] ?? []),
+			]),
 			...$vibeState,
 			'readOnly' => $this->arResult['readOnly'],
 			'permissions' => $permissions,
 			'isPermissionsLayoutV2Enabled' => true,
 			// Only the hub passport shows the address, so .default does not load intranet sections for it.
 			'intranetCustomSectionUrl' => $isHubTemplate ? $this->resolveCustomSectionUrl() : null,
+			'isAddressEditingSupported' => $isAddressEditingSupported,
 		];
 	}
 

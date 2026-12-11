@@ -31,14 +31,14 @@ class TemplateRepository
 
 	public function getTemplatesByNotificationType(NotificationType $notificationType): array
 	{
-		$this->loadTemplates();
-
 		$notificationToTemplateTypeMap = self::getNotificationToTemplateTypeMap();
 
 		if (!isset($notificationToTemplateTypeMap[$notificationType->value]))
 		{
 			return [];
 		}
+
+		$this->loadTemplates();
 
 		$result = [];
 
@@ -187,6 +187,8 @@ class TemplateRepository
 			return;
 		}
 
+		$this->templates = [];
+
 		$langId = $this->notificationsLanguageProvider->getLanguageId();
 
 		$cache = Cache::createInstance();
@@ -234,8 +236,6 @@ class TemplateRepository
 		{
 			return;
 		}
-
-		$this->templates = [];
 
 		foreach ($translationsResultData as $item)
 		{

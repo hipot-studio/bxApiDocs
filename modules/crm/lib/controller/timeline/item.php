@@ -17,6 +17,12 @@ class Item extends Base
 		{
 			return;
 		}
+		if (!(new Service\Timeline\TaskPinning())->canPinHistoryItem($id))
+		{
+			$this->addError(\Bitrix\Crm\Controller\ErrorCode::getAccessDeniedError());
+
+			return;
+		}
 		if (\Bitrix\Crm\Timeline\TimelineEntry::isPinnedLimitReached($ownerTypeId, $ownerId))
 		{
 			$this->addError(new Error(Loc::getMessage('CRM_TIMELINE_FASTEN_LIMIT_MESSAGE_MSGVER_1')));

@@ -84,6 +84,11 @@ final class CallScoringResult extends Base
 
 	public function getContentBlocks(): ?array
 	{
+		if ($this->isClosedCall())
+		{
+			return parent::getContentBlocks();
+		}
+
 		$result = [];
 
 		$block = $this->buildCallScoringBlock();
@@ -98,6 +103,10 @@ final class CallScoringResult extends Base
 	public function getButtons(): ?array
 	{
 		$buttons = parent::getButtons();
+		if ($this->isClosedCall())
+		{
+			return $buttons;
+		}
 
 		$scoringResult = $this->getScoringResult();
 		if (isset($scoringResult['ASSESSMENT_SETTING_ID']))
@@ -118,7 +127,7 @@ final class CallScoringResult extends Base
 
 	public function getTags(): ?array
 	{
-		$scoringResult = $this->getScoringResult();
+		$scoringResult = $this->isClosedCall() ? null : $this->getScoringResult();
 		if (!$scoringResult)
 		{
 			return null;

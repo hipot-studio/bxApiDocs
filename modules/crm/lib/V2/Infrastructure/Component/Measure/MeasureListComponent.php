@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Crm\V2\Infrastructure\Component\Measure;
 
 use Bitrix\Crm\Component\Base;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\V2\Infrastructure\Component\Measure\Grid\MeasureGrid;
 use Bitrix\Crm\V2\Internal\Access\Measure\MeasureAccess;
 use Bitrix\Crm\V2\Internal\Service\Measure\BatchDeleteService;
@@ -16,6 +17,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Grid\Component\ComponentParams;
 use Bitrix\Main\Grid\Settings;
 use Bitrix\Main\LoaderException;
+use Bitrix\Main\Context;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 
@@ -257,21 +259,31 @@ class MeasureListComponent extends Base implements Controllerable
 
 	private function prepareParameters(): void
 	{
-		$this->arParams['PATH_TO_MEASURE_LIST'] = \CrmCheckPath(
-			'PATH_TO_MEASURE_LIST',
-			(string)($this->arParams['PATH_TO_MEASURE_LIST'] ?? ''),
-			'',
-		);
-		$this->arParams['PATH_TO_MEASURE_EDIT'] = \CrmCheckPath(
-			'PATH_TO_MEASURE_EDIT',
-			(string)($this->arParams['PATH_TO_MEASURE_EDIT'] ?? ''),
-			'',
-		);
+		$router = Container::getInstance()->getRouter();
+		$listUrl = (string)($this->arParams['PATH_TO_MEASURE_LIST'] ?? '');
+		$editUrl = (string)($this->arParams['PATH_TO_MEASURE_EDIT'] ?? '');
+		$this->arParams['PATH_TO_MEASURE_LIST'] = $listUrl === ''
+			? $router->getMeasureGridUrl()->getUri()
+			: \CrmCheckPath('PATH_TO_MEASURE_LIST', $listUrl, '')
+		;
+		$this->arParams['PATH_TO_MEASURE_EDIT'] = $editUrl === ''
+			? $router->getMeasureDetailUrlTemplate()
+			: \CrmCheckPath('PATH_TO_MEASURE_EDIT', $editUrl, '')
+		;
 
-		$isSidePanel = in_array($this->arParams['IS_SIDE_PANEL'] ?? false, [true, 'Y'], true);
+		$routingMode = $this->isRouterEditUrl(
+			$this->arParams['PATH_TO_MEASURE_EDIT'],
+			$router->getMeasureDetailUrlTemplate(),
+		) ? 'page' : 'legacy';
+		$request = Context::getCurrent()->getRequest();
+		$isSidePanel = array_key_exists('IS_SIDE_PANEL', $this->arParams)
+			? in_array($this->arParams['IS_SIDE_PANEL'], [true, 'Y'], true)
+			: ($request->getQuery('IFRAME') === 'Y' && $request->getQuery('IFRAME_TYPE') === 'SIDE_SLIDER')
+		;
 
 		$this->arResult['GRID_ID'] = MeasureGrid::ID;
 		$this->arResult['IS_SIDE_PANEL'] = $isSidePanel;
+		$this->arResult['ROUTING_MODE'] = $routingMode;
 		$this->arResult['PATH_TO_MEASURE_LIST'] = $this->arParams['PATH_TO_MEASURE_LIST'];
 		$this->arResult['PATH_TO_MEASURE_EDIT'] = $this->arParams['PATH_TO_MEASURE_EDIT'];
 	}
@@ -283,6 +295,7 @@ class MeasureListComponent extends Base implements Controllerable
 				'ID' => MeasureGrid::ID,
 			]),
 			$this->arParams['PATH_TO_MEASURE_EDIT'],
+			routingMode: $this->arResult['ROUTING_MODE'],
 		);
 		$readService = $this->getMeasureReadService();
 
@@ -299,5 +312,31 @@ class MeasureListComponent extends Base implements Controllerable
 			'AJAX_MODE' => 'Y',
 			'USE_CHECKBOX_LIST_FOR_SETTINGS_POPUP' => \Bitrix\Main\ModuleManager::isModuleInstalled('ui'),
 		]);
+	}
+
+	private function isRouterEditUrl(string $candidate, string $routerTemplate): bool
+	{
+		$marker = 'MEASURE_ID_PLACEHOLDER';
+		$parse = static function(string $url) use ($marker): ?array {
+			$url = str_replace('#measure_id#', $marker, html_entity_decode($url, ENT_QUOTES));
+			$parts = parse_url($url);
+			if ($parts === false)
+			{
+				return null;
+			}
+
+			parse_str($parts['query'] ?? '', $query);
+
+			return [
+				'path' => $parts['path'] ?? '',
+				'component' => $query['c'] ?? null,
+				'measureId' => $query['cp']['measureId'] ?? null,
+			];
+		};
+
+		$actual = $parse($candidate);
+		$expected = $parse($routerTemplate);
+
+		return $actual !== null && $actual === $expected;
 	}
 }

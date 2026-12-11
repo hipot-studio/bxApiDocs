@@ -3,6 +3,7 @@
 namespace Bitrix\Rest\V3\Realisation\Controller;
 
 use Bitrix\Main\Composite\Internals\Locker;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\LocalizableMessage;
 use Bitrix\Main\SystemException;
 use Bitrix\Rest\V3\Attribute\Description;
@@ -15,6 +16,7 @@ use Bitrix\Rest\V3\DefaultLanguage;
 use Bitrix\Rest\V3\Documentation\DocumentationManager;
 use Bitrix\Rest\V3\Dto\DynamicEnum\DynamicEnumRegistry;
 use Bitrix\Rest\V3\Interaction\Response\ArrayResponse;
+use Bitrix\Rest\V3\Schema\SchemaManager;
 
 final class Documentation extends RestController
 {
@@ -45,9 +47,12 @@ final class Documentation extends RestController
 				{
 					$manager = new DocumentationManager($this->responseLanguage ?: DefaultLanguage::get());
 					$result = $manager->generateDataForJson();
+					/** @var SchemaManager $schemaManager */
+					$schemaManager = ServiceLocator::getInstance()->get(SchemaManager::class);
 					CacheManager::set($cacheKey, [
 						'dynamicEnumGeneration' => $generation,
 						'openApi' => $result,
+						'rebuildAfter' => $schemaManager->getDerivedCacheRebuildAfter(),
 					], CacheManager::ONE_HOUR_TTL);
 				}
 			}
@@ -60,13 +65,19 @@ final class Documentation extends RestController
 		return (new ArrayResponse($result))->setShowDebugInfo(false)->setShowRawData(true);
 	}
 
+	/**
+	 * A document built from incomplete data is a miss once its deadline has passed,
+	 * a document without a deadline is complete.
+	 */
 	private function getCachedOpenApi(string $cacheKey, int $generation): ?array
 	{
-		$cached = CacheManager::get($cacheKey);
+		$cached = CacheManager::get($cacheKey, CacheManager::ONE_HOUR_TTL);
+		$rebuildAfter = is_array($cached) ? ($cached['rebuildAfter'] ?? null) : null;
 
 		return is_array($cached)
 			&& ($cached['dynamicEnumGeneration'] ?? null) === $generation
 			&& is_array($cached['openApi'] ?? null)
+			&& ($rebuildAfter === null || (is_int($rebuildAfter) && $rebuildAfter > time()))
 				? $cached['openApi']
 				: null;
 	}

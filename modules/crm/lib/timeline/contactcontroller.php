@@ -85,7 +85,7 @@ class ContactController extends EntityController
 				if(is_array($historyFields))
 				{
 					$pushParams['HISTORY_ITEM'] = $this->prepareHistoryDataModel(
-						$historyFields,
+						self::withoutValuesClosedToAnybody($historyFields, \CCrmOwnerType::Contact),
 						array('ENABLE_USER_INFO' => true)
 					);
 				}
@@ -178,7 +178,7 @@ class ContactController extends EntityController
 				if(is_array($historyFields))
 				{
 					$pushParams['HISTORY_ITEM'] = $this->prepareHistoryDataModel(
-						$historyFields,
+						self::withoutValuesClosedToAnybody($historyFields, \CCrmOwnerType::Contact),
 						array('ENABLE_USER_INFO' => true)
 					);
 				}

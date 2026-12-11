@@ -13,6 +13,7 @@ use Bitrix\Crm\ItemMiniCard\Layout\Field\PhoneField;
 use Bitrix\Crm\ItemMiniCard\Layout\Field\ProductField;
 use Bitrix\Crm\ItemMiniCard\Layout\Field\StageField;
 use Bitrix\Crm\ItemMiniCard\Layout\Field\Value;
+use Bitrix\Crm\Multifield;
 use Bitrix\Crm\Multifield\Type\Email;
 use Bitrix\Crm\Multifield\Type\Phone;
 use Bitrix\Crm\Multifield\Type\Web;
@@ -20,6 +21,9 @@ use Bitrix\Crm\Multifield\TypeRepository;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
 use Bitrix\Crm\Service\Router;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\PhoneNumber\Parser;
 use CCrmCallToUrl;
 use CCrmFieldMulti;
@@ -112,7 +116,7 @@ final class FieldFactory
 			return [];
 		}
 
-		$multiFields = $this->item->getFm();
+		$multiFields = self::withoutClosedMultifields($this->item);
 		if ($multiFields->isEmpty())
 		{
 			return [];
@@ -284,6 +288,26 @@ final class FieldFactory
 
 		return (new CommonField($title))
 			->addValue($value);
+	}
+
+	/**
+	 * The values of the item without the types of a multifield closed to the current user in the pipeline
+	 * of the item (API-30).
+	 */
+	public static function withoutClosedMultifields(Item $item): Multifield\Collection
+	{
+		$multiFields = $item->getFm();
+		if (!EntityType::isValid($item->getEntityTypeId()))
+		{
+			return $multiFields;
+		}
+
+		return ServiceLocator::getInstance()->get(MultifieldAvailability::class)->filterCollection(
+			$multiFields,
+			EntityType::fromId($item->getEntityTypeId()),
+			$item->isCategoriesSupported() ? $item->getCategoryId() : null,
+			Container::getInstance()->getContext()->getUserId(),
+		);
 	}
 
 	private function isAvailable(string $fieldId): bool

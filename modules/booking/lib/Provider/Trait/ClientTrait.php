@@ -9,7 +9,11 @@ use Bitrix\Booking\Internals\Container;
 
 trait ClientTrait
 {
-	public function withClientsData(BaseEntityCollection $entityCollection): self
+	public function withClientsData(
+		BaseEntityCollection $entityCollection,
+		int $userId,
+		bool $checkPermissions = true,
+	): self
 	{
 		$clientCollections = [];
 
@@ -18,7 +22,7 @@ trait ClientTrait
 			$clientCollections[] = $entity->getClientCollection();
 		}
 
-		Container::getCrmClientDataLoader()->loadDataForCollection(...$clientCollections);
+		Container::getCrmClientDataLoader()->loadDataForCollection($userId, $checkPermissions, ...$clientCollections);
 
 		return $this;
 	}

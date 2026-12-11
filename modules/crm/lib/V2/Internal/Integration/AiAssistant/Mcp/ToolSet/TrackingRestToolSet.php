@@ -54,7 +54,10 @@ final class TrackingRestToolSet extends AbstractRestToolSet
 				. ' visited pages, and UTM tags that attribute CRM items. Read the base channels; read, create,'
 				. ' set up, archive, and unarchive the sources of the traces; list, add, and delete the manual'
 				. ' expenses of a source. Manage advertising account bindings, browse campaign trees, build and'
-				. ' monitor existing advertising reports, and read source analytics.',
+				. ' monitor existing advertising reports, and read source analytics. Read, add, change, and delete'
+				. ' the external sites of the call tracker; read the sites and stores of Bitrix24 and exclude them'
+				. ' from tracking; read, add, and remove the phone numbers and emails of the pool, and give them to'
+				. ' the sources; read and change the settings of the end-to-end analytics.',
 		);
 	}
 

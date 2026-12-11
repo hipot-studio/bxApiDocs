@@ -7,6 +7,8 @@ use Bitrix\Crm\Integration\UI\EntityEditor\DefaultEntityConfigFactory;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
+use Bitrix\Crm\V2\Internal\Service\SystemField\EditorLayoutConcealment;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main;
 use Bitrix\Ui\EntityForm\Scope;
 
@@ -20,6 +22,7 @@ class EntityEditorConfig
 	protected $userScopeId;
 	protected $configuration;
 	protected $extras = null;
+	private ?EditorLayoutConcealment $layoutConcealment = null;
 
 	public function __construct($entityTypeID, $userID, $scope, array $extras)
 	{
@@ -227,12 +230,112 @@ class EntityEditorConfig
 			$result = $this->configuration->get($this->getConfigId(), $this->getScope());
 		}
 
-		return is_array($result) ? $this->normalize($result) : $result;
+		if (!is_array($result))
+		{
+			return $result;
+		}
+
+		return $this->normalize(
+			$this->layoutConcealment()->restore($result, $this->entityTypeID, $this->resolveOptionName()),
+		);
 	}
 
 	public function getDefault(): ?array
 	{
 		return DefaultEntityConfigFactory::create($this->entityTypeID)?->get();
+	}
+
+	/**
+	 * The stored layout the way a reader may be handed it: without the elements of the system fields closed
+	 * to that reader. {@see self::get()} is for the code of the server alone - it names every field.
+	 */
+	public function getForReader(int $readerId): ?array
+	{
+		$layout = $this->get();
+		if (!is_array($layout))
+		{
+			return null;
+		}
+
+		return $this->layoutConcealment()->withoutNames($layout, $this->namesClosedTo($readerId));
+	}
+
+	public function getDefaultForReader(int $readerId): ?array
+	{
+		$layout = $this->getDefault();
+		if ($layout === null)
+		{
+			return null;
+		}
+
+		return $this->layoutConcealment()->withoutNames($layout, $this->namesClosedTo($readerId));
+	}
+
+	/**
+	 * A layout of this card - stored, default or the one of a custom view - the way a reader may be handed it.
+	 */
+	public function forReader(array $layout, int $readerId): array
+	{
+		$concealment = $this->layoutConcealment();
+
+		return $concealment->withoutNames(
+			$concealment->restore($layout, $this->entityTypeID, $this->resolveOptionName()),
+			$this->namesClosedTo($readerId),
+		);
+	}
+
+	/**
+	 * The layout a writer puts in place of the stored one, completed with the elements closed to that writer:
+	 * the writer was not handed them, so a layout written without them must not lose them. Without a stored
+	 * layout they are taken from the default one, the layout the writer was handed instead.
+	 *
+	 * @param array|null $stored the layout being replaced, when it is not the one this configuration stores
+	 */
+	public function withClosedElementsKept(array $layout, int $writerId, ?array $stored = null): array
+	{
+		$names = $this->namesClosedTo($writerId);
+		if ($names === [])
+		{
+			return $layout;
+		}
+
+		$concealment = $this->layoutConcealment();
+		if ($stored !== null)
+		{
+			$stored = $concealment->restore($stored, $this->entityTypeID, $this->resolveOptionName());
+		}
+		else
+		{
+			$stored = $this->get();
+			if (!is_array($stored))
+			{
+				$stored = $this->getDefault() ?? [];
+			}
+		}
+
+		return $concealment->keepNames($layout, $stored, $names);
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	private function namesClosedTo(int $userId): array
+	{
+		if (!EntityType::isValid($this->entityTypeID))
+		{
+			return [];
+		}
+
+		return $this->layoutConcealment()->closedNames(
+			EntityType::fromId($this->entityTypeID),
+			EditorLayoutConcealment::pipelineOf((int)$this->entityTypeID, $this->categoryId()),
+			$userId,
+		);
+	}
+
+	private function layoutConcealment(): EditorLayoutConcealment
+	{
+		return $this->layoutConcealment ??= new EditorLayoutConcealment();
 	}
 
 	public function getConfiguration(bool $useDefaultIfNotExists = false): ?Configuration

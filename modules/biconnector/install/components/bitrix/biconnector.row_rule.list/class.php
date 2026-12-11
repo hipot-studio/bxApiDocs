@@ -27,6 +27,7 @@ use Bitrix\UI\Toolbar\Facade\Toolbar;
 class BIConnectorRowRuleListComponent extends CBitrixComponent
 {
 	private const STUB_IMAGE_PATH = '/bitrix/images/biconnector/workspace-analytic-grid/empty-state-icon.svg';
+	private const EMPTY_STUB_IMAGE_PATH = '/bitrix/images/biconnector/workspace-analytic-grid/row-rules-empty-state.webp';
 	private const CREATE_ONCLICK = 'BX.BIConnector.RowRulesGrid.Instance.create()';
 	private const RELOAD_ONCLICK = 'BX.BIConnector.RowRulesGrid.Instance.reload()';
 	// The filter stands outside the grid: a reload of the grid would leave it without the tables.
@@ -221,7 +222,7 @@ class BIConnectorRowRuleListComponent extends CBitrixComponent
 		$button->getAttributeCollection()['onclick'] = self::CREATE_ONCLICK;
 
 		return GridStubRenderer::render(
-			self::STUB_IMAGE_PATH,
+			self::EMPTY_STUB_IMAGE_PATH,
 			(string)Loc::getMessage('BICONNECTOR_ROW_RULE_LIST_STUB_TITLE'),
 			null,
 			$button,

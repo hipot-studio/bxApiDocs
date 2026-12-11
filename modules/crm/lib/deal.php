@@ -300,7 +300,7 @@ class DealTable extends Main\ORM\Data\DataManager
 				->configureTitle(Loc::getMessage('CRM_DEAL_ENTITY_PROBABILITY_FIELD'))
 			,
 
-			$fieldRepository->getComments(),
+			$fieldRepository->getComments('COMMENTS', static::getTableName()),
 
 			$fieldRepository->getBeginDate(),
 

@@ -130,6 +130,7 @@ final class ListBiTablesTool extends BaseBiTool
 			throw self::unavailableBiException(
 				$response->getErrors(),
 				['stage' => 'list_bi_tables', 'user_id' => $userId, 'schema' => $schema],
+				$response->getSourceError(),
 			);
 		}
 

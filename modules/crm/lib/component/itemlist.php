@@ -27,8 +27,13 @@ use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
 use Bitrix\Crm\Settings\InvoiceSettings;
 use Bitrix\Crm\UI\Tools\NavigationBar;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Intranet\CustomSection\Entity\CustomSectionTable;
 use Bitrix\Main\Application;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -101,7 +106,11 @@ abstract class ItemList extends Base
 
 		$this->entityTypeId = $type->getEntityTypeId();
 
-		$this->router->setCurrentListView($this->entityTypeId, $this->getListViewType());
+		// a list embedded in a card tab is not the section, so it must not change the view the user chose there
+		if (!$this->isEmbedded())
+		{
+			$this->router->setCurrentListView($this->entityTypeId, $this->getListViewType());
+		}
 
 		$this->factory = Service\Container::getInstance()->getFactory($this->entityTypeId);
 
@@ -531,6 +540,23 @@ abstract class ItemList extends Base
 				],
 			];
 		}
+		$type = Container::getInstance()->getTypeByEntityTypeId($this->entityTypeId);
+		$automatedSolutionId = (int)$type?->getCustomSectionId();
+		if ($automatedSolutionId > 0 && $userPermissions->automatedSolution()->canEdit($automatedSolutionId))
+		{
+			$automatedSolutionUrl = $this->router->getAutomatedSolutionDetailUrl($automatedSolutionId);
+			if ($automatedSolutionUrl)
+			{
+				$settingsItems[] = [
+					'text' => Loc::getMessage('CRM_COMPONENT_ITEM_LIST_WORKSPACE_SETTINGS_ITEM'),
+					'href' => $automatedSolutionUrl,
+					'onclick' => new Buttons\JsHandler('BX.Crm.Router.Instance.closeSettingsMenu'),
+					'dataset' => [
+						'testid' => 'crm-item-list-settings-automated-solution',
+					],
+				];
+			}
+		}
 		$configuration = $userPermissions->configuration();
 		$scope = ConfigurationScope::ofEntityType((int)$this->entityTypeId);
 		if (
@@ -633,7 +659,23 @@ abstract class ItemList extends Base
 
 	protected function getHeaderSections(): array
 	{
-		return HeaderSections::getInstance()->sections($this->factory);
+		$sections = HeaderSections::getInstance()->sections($this->factory);
+		if (!EntityType::isValid((int)$this->entityTypeId))
+		{
+			return $sections;
+		}
+
+		// The groups of a client whose binding is closed to the reader have neither columns nor fields left.
+		// The availability is read from the locator, as the columns and the client providers of the list read it.
+		$categoryId = $this->getCategoryId();
+		$closedNames = ServiceLocator::getInstance()->get(SurfaceAvailability::class)->unavailableNames(
+			EntityType::fromId((int)$this->entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			$this->userPermissions->getUserId(),
+			NameDictionary::Legacy,
+		);
+
+		return LegacySurfaceGuard::withoutSectionsOfClosedClients($sections, $closedNames);
 	}
 
 	protected function getToolbarViews(): array

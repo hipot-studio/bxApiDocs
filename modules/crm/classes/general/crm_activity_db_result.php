@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Crm\Activity\LightCounter\ActCounterLightTimeRepo;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\DI\ServiceLocator;
 
 class CCrmActivityDbResult extends CDBResult
@@ -11,7 +12,22 @@ class CCrmActivityDbResult extends CDBResult
 	private ?array $records = null;
 	private int $currentRecordsIndex = 0;
 
-	public function __construct($res, $selectFields = [])
+	/** The rows the cut of the communications reads ahead and cuts at once. */
+	private const CONCEALMENT_BATCH_SIZE = 100;
+
+	/** The cut of the communications of the page; null when nothing may be closed to its reader. */
+	private ?FormActivityConcealment $communicationsConcealment = null;
+
+	/** @var list<array>|null the rows read ahead and cut, not handed over yet; null while nothing is read ahead */
+	private ?array $concealmentBatch = null;
+	private bool $isStreamOver = false;
+
+	/**
+	 * @param FormActivityConcealment|null $concealment the cut of the reader of a selection under the check
+	 * of the permissions, when something may be closed to him; the rows are then read ahead by batches of
+	 * {@see self::CONCEALMENT_BATCH_SIZE} and every batch is cut at once
+	 */
+	public function __construct($res, $selectFields = [], ?FormActivityConcealment $concealment = null)
 	{
 		parent::__construct($res);
 
@@ -21,6 +37,10 @@ class CCrmActivityDbResult extends CDBResult
 		}
 		$this->selectFields = $selectFields;
 		$this->selectCommunications = in_array('COMMUNICATIONS', $selectFields, true);
+		if ($this->selectCommunications && $concealment?->mayClose())
+		{
+			$this->communicationsConcealment = $concealment;
+		}
 	}
 
 	public function Fetch()
@@ -38,7 +58,71 @@ class CCrmActivityDbResult extends CDBResult
 			return $this->getNextFetchedRecord();
 		}
 
+		if ($this->communicationsConcealment !== null)
+		{
+			return $this->getNextRecordOfTheBatch();
+		}
+
 		return $this->fetchOneRecord();
+	}
+
+	/**
+	 * The next row of the batch the cut read ahead; the next batch is read once the batch is handed over. Rows
+	 * are handed over in the order of the stream, every one of them, with the identifier or without it.
+	 */
+	private function getNextRecordOfTheBatch()
+	{
+		if ($this->concealmentBatch === null || $this->concealmentBatch === [])
+		{
+			$this->concealmentBatch = $this->readTheNextBatch();
+		}
+
+		return $this->concealmentBatch === [] ? false : array_shift($this->concealmentBatch);
+	}
+
+	/** @return list<array> */
+	private function readTheNextBatch(): array
+	{
+		$records = [];
+		while (!$this->isStreamOver && count($records) < self::CONCEALMENT_BATCH_SIZE)
+		{
+			$record = $this->fetchOneRecord();
+			if (!$record)
+			{
+				$this->isStreamOver = true;
+				break;
+			}
+			$records[] = $record;
+		}
+
+		return $records === [] ? [] : array_values($this->withoutClosedClients($records));
+	}
+
+	/**
+	 * The communications of the rows a user reads, with the clients closed to him named as hidden ones: asked
+	 * about all the rows given at once - a batch read ahead, or the whole page the additional fields keep.
+	 */
+	private function withoutClosedClients(array $records): array
+	{
+		$communications = [];
+		foreach ($records as $record)
+		{
+			if (isset($record['ID']) && is_array($record['COMMUNICATIONS'] ?? null))
+			{
+				$communications[(int)$record['ID']] = $record['COMMUNICATIONS'];
+			}
+		}
+
+		$cut = $this->communicationsConcealment->communicationsOfActivities($communications);
+		foreach ($records as $index => $record)
+		{
+			if (isset($record['ID'], $cut[(int)$record['ID']]))
+			{
+				$records[$index]['COMMUNICATIONS'] = $cut[(int)$record['ID']];
+			}
+		}
+
+		return $records;
 	}
 
 	private function getNextFetchedRecord()
@@ -56,7 +140,15 @@ class CCrmActivityDbResult extends CDBResult
 		$this->currentRecordsIndex = 0;
 		while ($record = $this->fetchOneRecord())
 		{
-			$this->records[$record['ID']] = $record;
+			// A selection without the identifier keeps every row: the rows are not told apart by a key they lack.
+			if (isset($record['ID']))
+			{
+				$this->records[$record['ID']] = $record;
+			}
+			else
+			{
+				$this->records[] = $record;
+			}
 		}
 		if (empty($this->records))
 		{
@@ -73,7 +165,13 @@ class CCrmActivityDbResult extends CDBResult
 			$this->records = $this->appendLightTimeFieldToRecords($this->records);
 		}
 
-		return $this->records;
+		if ($this->communicationsConcealment !== null)
+		{
+			$this->records = $this->withoutClosedClients($this->records);
+		}
+
+		// The rows are handed over by their place in the page.
+		return $this->records = array_values($this->records);
 	}
 
 	private function appendIncomingChannelFieldToRecords(array $records): array

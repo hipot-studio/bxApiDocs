@@ -11,11 +11,13 @@ final class AutomatedSolution extends Converter
 		'ID',
 		'TITLE',
 		'TYPE_IDS',
+		'ADDITIONAL_TYPE_IDS',
 	];
 	private const NOT_REST_KEYS = [
 		'ID',
 		'TITLE',
 		'TYPE_IDS',
+		'ADDITIONAL_TYPE_IDS',
 		'INTRANET_CUSTOM_SECTION_ID',
 		'IS_VIBE_ENABLED',
 		'VIBE_ID',

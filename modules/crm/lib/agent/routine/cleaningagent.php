@@ -2,6 +2,7 @@
 namespace Bitrix\Crm\Agent\Routine;
 
 use Bitrix\Crm;
+use Bitrix\Crm\V2\Internal\Service\Item\Binding\PrimaryContactTransactionException;
 
 class CleaningAgent extends Crm\Agent\AgentBase
 {
@@ -23,6 +24,13 @@ class CleaningAgent extends Crm\Agent\AgentBase
 			$entityTypeID = (int)$item['ENTITY_TYPE_ID'];
 			$entityID = (int)$item['ENTITY_ID'];
 			$forceUserId = isset($item['FORCE_USER_ID']) ? (int)$item['FORCE_USER_ID'] : null;
+			$retainOnFailure = $entityTypeID === \CCrmOwnerType::Contact
+				&& \Bitrix\Main\Config\Feature::isEnabled(
+					Crm\Feature\ClientBlockFields::class,
+					new \Bitrix\Main\Config\Feature\Context($forceUserId),
+				);
+			$retain = false;
+			$stop = false;
 
 			if (\CCrmOwnerType::isUseFactoryBasedApproach($entityTypeID))
 			{
@@ -32,10 +40,20 @@ class CleaningAgent extends Crm\Agent\AgentBase
 
 				try
 				{
-					$cleaner->cleanup();
+					$result = $cleaner->cleanup();
+					$retain = $retainOnFailure && $result->getErrorCollection()->getErrorByCode(
+						Crm\Cleaning\CleaningManager::PRIMARY_CONTACT_CLEANUP_FAILED,
+					) !== null;
 				}
 				catch (\Throwable $throwable)
 				{
+					$retain = $retainOnFailure;
+					$stop = $retainOnFailure
+						&& $throwable instanceof PrimaryContactTransactionException;
+					if ($retainOnFailure)
+					{
+						\Bitrix\Main\Application::getInstance()->getExceptionHandler()->writeToLog($throwable);
+					}
 				}
 			}
 			else
@@ -54,10 +72,13 @@ class CleaningAgent extends Crm\Agent\AgentBase
 				}
 			}
 
-			Crm\Cleaning\CleaningManager::unregister($entityTypeID, $entityID);
+			if (!$retain)
+			{
+				Crm\Cleaning\CleaningManager::unregister($entityTypeID, $entityID);
+			}
 			$end = microtime(true);
 
-			if(($end - $start) >= 1.0)
+			if(($end - $start) >= 1.0 || $stop)
 			{
 				break;
 			}

@@ -4,6 +4,12 @@ namespace Bitrix\Crm\Integration\AI;
 
 use Bitrix\AI\Context;
 use Bitrix\AI\Model\QueueTable as AIQueueTable;
+use Bitrix\Crm\Copilot\ManualLaunch\Availability;
+use Bitrix\Crm\Copilot\ManualLaunch\LaunchPlanBuilder;
+use Bitrix\Crm\Copilot\ManualLaunch\LaunchSnapshot;
+use Bitrix\Crm\Copilot\ManualLaunch\PermissionMap;
+use Bitrix\Crm\Copilot\ManualLaunch\SnapshotCodec;
+use Bitrix\Crm\Copilot\Pipeline\StepContext;
 use Bitrix\Crm\Integration\AI\Dto\AnalyzeCommunicationPayload;
 use Bitrix\Crm\Integration\AI\Dto\FillItemFieldsFromCallTranscriptionPayload;
 use Bitrix\Crm\Integration\AI\Dto\RepeatSale\FillRepeatSaleTipsPayload;
@@ -18,6 +24,8 @@ use Bitrix\Crm\Integration\AI\Operation\ExtractScoringCriteria;
 use Bitrix\Crm\Integration\AI\Operation\FillItemFieldsFromCallTranscription;
 use Bitrix\Crm\Integration\AI\Operation\FillRepeatSaleTips;
 use Bitrix\Crm\Integration\AI\Operation\GenerateClientSummary;
+use Bitrix\Crm\Integration\AI\Operation\Scenario;
+use Bitrix\Crm\Integration\AI\Operation\SelectCallScoreScript;
 use Bitrix\Crm\Integration\AI\Operation\ScoreCall;
 use Bitrix\Crm\Integration\AI\Operation\ScoreCallV2;
 use Bitrix\Crm\Integration\AI\Operation\SummarizeCallTranscription;
@@ -61,6 +69,9 @@ class JobRepository
 	private array $jobOwnerCache = [];
 	/** @var Array<int, ItemIdentifier|null> */
 	private array $summarizeTargetOwnerCache = [];
+
+	private array $summaryMetadataCache = [];
+	private array $summaryResultsByJobIdCache = [];
 
 	private EventManager $ormEventManager;
 	private array $eventKeys = [
@@ -810,9 +821,17 @@ class JobRepository
 
 	public function getContextAdditionalInfoByJobId(?int $jobId): array
 	{
+		$context = $this->getPersistedEngineContextByJobId($jobId);
+		$additionalInfo = $context?->getParameters()['additionalInfo'] ?? [];
+
+		return is_array($additionalInfo) ? $additionalInfo : [];
+	}
+
+	private function getPersistedEngineContextByJobId(?int $jobId): ?Context
+	{
 		if (!$jobId)
 		{
-			return [];
+			return null;
 		}
 
 		$job = QueueTable::query()
@@ -823,7 +842,7 @@ class JobRepository
 		$hash = $job?->getHash();
 		if (!$hash)
 		{
-			return [];
+			return null;
 		}
 
 		$row = AIQueueTable::query()
@@ -835,7 +854,7 @@ class JobRepository
 		$contextJson = $row['CONTEXT'] ?? null;
 		if (!is_string($contextJson) || $contextJson === '')
 		{
-			return [];
+			return null;
 		}
 
 		try
@@ -844,12 +863,214 @@ class JobRepository
 		}
 		catch (\Throwable)
 		{
-			return [];
+			return null;
 		}
 
-		$additionalInfo = $context->getParameters()['additionalInfo'] ?? [];
+		return $context;
+	}
 
-		return is_array($additionalInfo) ? $additionalInfo : [];
+	public function getLaunchJobHash(int $jobId): ?string
+	{
+		$row = QueueTable::query()->setSelect(['HASH'])->where('ID', $jobId)->fetch();
+
+		return is_string($row['HASH'] ?? null) ? $row['HASH'] : null;
+	}
+
+	public function getLaunchResultById(int $jobId): ?Result
+	{
+		if ($jobId <= 0)
+		{
+			return null;
+		}
+		$job = QueueTable::query()->setSelect(['*'])->where('ID', $jobId)->fetchObject();
+		$operation = $job === null ? null : PermissionMap::operationForType((int)$job->requireTypeId());
+
+		return $operation === null ? null : $operation::constructResult($job);
+	}
+
+	public function getLaunchContextByJobId(?int $jobId): \Bitrix\Main\Result
+	{
+		$outcome = new \Bitrix\Main\Result();
+		$outcome->setData(['context' => null, 'engineContext' => null]);
+		if (!$jobId)
+		{
+			return $outcome;
+		}
+		$job = QueueTable::query()->setSelect(['*'])->where('ID', $jobId)->fetchObject();
+		if ($job === null)
+		{
+			return Availability::result('', [Availability::UNSUPPORTED]);
+		}
+		$engineContext = $this->getPersistedEngineContextByJobId($jobId);
+		$parameters = $engineContext?->getParameters() ?? [];
+		$info = $parameters['additionalInfo'] ?? [];
+		$info = is_array($info) ? $info : [];
+		$marked = array_key_exists('crmAiLaunch', $info) || array_key_exists('crmAiLaunchVersion', $info);
+		if (!$marked)
+		{
+			try
+			{
+				$payload = Json::decode($job->getResult() ?: '{}');
+			}
+			catch (\Bitrix\Main\ArgumentException)
+			{
+				$payload = [];
+			}
+			if (is_array($payload) && array_key_exists('crmAiLaunchVersion', $payload))
+			{
+				return Availability::result('', [Availability::UNSUPPORTED]);
+			}
+
+			return $outcome;
+		}
+		if (($info['crmAiLaunchVersion'] ?? null) !== LaunchSnapshot::VERSION
+			|| !is_string($info['crmAiLaunch'] ?? null))
+		{
+			return Availability::result('', [Availability::UNSUPPORTED]);
+		}
+		$restored = (new SnapshotCodec())->restore($info['crmAiLaunch']);
+		if (!$restored->isSuccess())
+		{
+			return $restored;
+		}
+		$data = $restored->getData()['snapshot']->toArray();
+		$operation = PermissionMap::operationForType((int)$job->requireTypeId());
+		$isFill = $operation === FillItemFieldsFromCallTranscription::class;
+		$expectedTarget = $isFill ? ($data['target'] ?? $data['targetOwner']) : [CCrmOwnerType::Activity, $data['anchorId']];
+		if (
+			$operation === null || (int)$job->requireUserId() !== $data['initiatorId']
+			|| [(int)$job->requireEntityTypeId(), (int)$job->requireEntityId()] !== $expectedTarget
+			|| ($info['scenario'] ?? null) !== $data['effectiveScenario']
+			|| ($parameters['userId'] ?? null) !== $data['initiatorId']
+			|| [
+				$parameters['target']['ENTITY_TYPE_ID'] ?? null,
+				$parameters['target']['ENTITY_ID'] ?? null,
+			] !== $expectedTarget
+			|| (int)($parameters['parentJobId'] ?? 0) !== (int)$job->requireParentId()
+		)
+		{
+			return Availability::result('', [Availability::UNSUPPORTED]);
+		}
+		$workflowContext = StepContext::fromWorkflowState(
+			$info['crmAiLaunch'], $info['crmAiLaunchVersion'], Json::encode([
+				'completedResults' => $info['crmAiCompletedResults'] ?? null,
+				'continuationOwner' => $info['crmAiWorkflowOwner'] ?? null,
+				'selectedResult' => $info['crmAiSelectedResult'] ?? null,
+				'triggerDirection' => $info['triggerDirection'] ?? null,
+				...(array_key_exists('analyticsSource', $info) ? ['analyticsSource' => $info['analyticsSource']] : []),
+			]),
+		);
+		if (!$workflowContext->isSuccess())
+		{
+			return $workflowContext;
+		}
+		if ($data['effectiveScenario'] === Scenario::CALL_SCORING_V2_SCENARIO
+			&& $workflowContext->getData()['context']->getExtra('crmAiWorkflowOwner') === null)
+		{
+			return Availability::result('', [Availability::UNSUPPORTED]);
+		}
+		$effectiveScriptId = $operation === ScoreCallV2::class
+			? $workflowContext->getData()['context']->getEffectiveAssessmentSettingsId() : $data['scriptId']
+		;
+		if ($operation === ScoreCallV2::class
+			&& ($effectiveScriptId === null || ($info['assessment_settings_id'] ?? null) !== $effectiveScriptId))
+		{
+			return Availability::result('', [Availability::UNSUPPORTED]);
+		}
+		$expectedInfo = [
+			'originalActivityId' => $data['activityId'],
+			'sourceOwnerTypeId' => $data['sourceOwner'][0],
+			'sourceOwnerId' => $data['sourceOwner'][1],
+			'targetOwnerTypeId' => $data['targetOwner'][0],
+			'targetOwnerId' => $data['targetOwner'][1],
+			'assessmentSettingsId' => $effectiveScriptId,
+			'fillFieldsEntityAllowed' => $data['settings']['fillFieldsEntityAllowed'],
+		];
+		foreach ($expectedInfo as $key => $value)
+		{
+			if ($key === 'fillFieldsEntityAllowed' && !array_key_exists($key, $info))
+			{
+				continue;
+			}
+			if (!array_key_exists($key, $info) || $info[$key] !== $value)
+			{
+				return Availability::result('', [Availability::UNSUPPORTED]);
+			}
+		}
+		$fillTarget = $info['fillTarget'] ?? null;
+		$expectedFillTarget = $data['target'] === null ? null : [
+			'entityTypeId' => $data['target'][0], 'entityId' => $data['target'][1],
+		];
+		if ($fillTarget !== $expectedFillTarget || !is_array($info['crmAiCompletedResults'] ?? null))
+		{
+			return Availability::result('', [Availability::UNSUPPORTED]);
+		}
+		foreach ($info['crmAiCompletedResults'] as $typeId => $completed)
+		{
+			if (!in_array($typeId, $data['approvedSteps'], true) || !is_array($completed)
+				|| array_keys($completed) !== ['jobId', 'fingerprint']
+				|| !is_int($completed['jobId']) || $completed['jobId'] <= 0
+				|| !is_string($completed['fingerprint'])
+				|| preg_match('/^[a-f0-9]{64}$/D', $completed['fingerprint']) !== 1)
+			{
+				return Availability::result('', [Availability::UNSUPPORTED]);
+			}
+		}
+		$extra = $expectedInfo;
+		foreach ([
+			'triggerDirection', 'manualCallAssessment', 'crmAiCompletedResults',
+			'crmAiWorkflowOwner', 'crmAiSelectedResult', 'analyticsSource',
+		] as $key)
+		{
+			if (array_key_exists($key, $info))
+			{
+				$extra[$key] = $info[$key];
+			}
+		}
+		$target = $data['target'] === null ? null : new ItemIdentifier(...$data['target']);
+		$context = new StepContext(
+			$data['anchorId'], $data['initiatorId'], $data['effectiveScenario'], $job->requireIsManualLaunch(),
+			$data['provider'], $target, $extra, $info['crmAiLaunch'], $info['crmAiLaunchVersion'],
+		);
+		$validated = $context->validateLaunchSnapshot($operation);
+		if (!$validated->isSuccess())
+		{
+			return $validated;
+		}
+		$outcome->setData(['context' => $context, 'engineContext' => $engineContext]);
+
+		return $outcome;
+	}
+
+	public function getLaunchStepResult(string $operation, StepContext $context): ?Result
+	{
+		$validated = $context->validateLaunchSnapshot($operation);
+		if (!$validated->isSuccess())
+		{
+			return null;
+		}
+		$data = $validated->getData()['snapshot']->toArray();
+		$reusable = $data['reusableResults'][$operation::TYPE_ID] ?? null;
+		$completed = $context->getExtra('crmAiCompletedResults', []);
+		$expected = $reusable ?? (is_array($completed) ? ($completed[$operation::TYPE_ID] ?? null) : null);
+		if (!is_array($expected) || !is_int($expected['jobId'] ?? null)
+			|| !is_string($expected['fingerprint'] ?? null))
+		{
+			return null;
+		}
+		$result = $this->getLaunchResultById($expected['jobId']);
+		if ($result === null || $result->getTypeId() !== $operation::TYPE_ID
+			|| $result->isPending() || !$result->isSuccess()
+			|| !hash_equals($expected['fingerprint'], LaunchPlanBuilder::fingerprint($result)))
+		{
+			return null;
+		}
+		if ($reusable === null && $result->getUserId() !== $data['initiatorId'])
+		{
+			return null;
+		}
+
+		return $result;
 	}
 
 	public function getCallAssessmentJobByActivity(int $activityId, int $assessmentSettingsId): ?EO_Queue
@@ -1492,6 +1713,94 @@ class JobRepository
 		return $owners;
 	}
 
+	/** @return array<int, array{jobId: int, owner: ?ItemIdentifier, ownerKnown: bool}> */
+	public function getSummarizeJobMetadataByActivity(array $activityIds): array
+	{
+		$activityIds = self::normalizedActivityIds($activityIds);
+		$missing = array_values(array_filter($activityIds,
+			fn(int $id): bool => !array_key_exists($id, $this->summaryMetadataCache)));
+		if ($missing !== [])
+		{
+			foreach ($missing as $id)
+			{
+				$this->summaryMetadataCache[$id] = null;
+			}
+			$latest = QueueTable::query()
+				->registerRuntimeField('MAX_ID', new ExpressionField('MAX_ID', 'MAX(%s)', ['ID']))
+				->setSelect(['MAX_ID'])
+				->where('ENTITY_TYPE_ID', CCrmOwnerType::Activity)
+				->whereIn('ENTITY_ID', $missing)
+				->where('TYPE_ID', SummarizeCallTranscription::TYPE_ID)
+				->setGroup(['ENTITY_ID'])
+			;
+			$jobs = QueueTable::query()->setSelect([
+				'ID', 'ENTITY_ID', 'HASH', 'RESULT',
+			])
+				->whereIn('ID', $latest)->fetchAll()
+			;
+			$contexts = [];
+			$hashes = array_values(array_filter(array_column($jobs, 'HASH')));
+			if ($hashes !== [] && AIManager::isAvailable())
+			{
+				$contexts = array_column(AIQueueTable::query()->setSelect(['HASH', 'CONTEXT'])
+					->whereIn('HASH', $hashes)->fetchAll(), 'CONTEXT', 'HASH');
+			}
+			foreach ($jobs as $job)
+			{
+				$pair = SummaryOwnerMetadata::resolve(
+					$job['RESULT'],
+					SummaryOwnerMetadata::fromPackedContext($contexts[$job['HASH']] ?? null),
+					array_key_exists($job['HASH'], $contexts),
+				);
+				$owner = $pair !== null && $pair[0] > 0 ? new ItemIdentifier($pair[0], $pair[1]) : null;
+				$known = $pair !== null;
+				$this->summaryMetadataCache[(int)$job['ENTITY_ID']] = [
+					'jobId' => (int)$job['ID'],
+					'owner' => $owner,
+					'ownerKnown' => $known,
+				];
+			}
+		}
+
+		return array_filter(array_intersect_key($this->summaryMetadataCache, array_flip($activityIds)),
+			static fn(?array $metadata): bool => $metadata !== null);
+	}
+
+	/** @return array<int, ?Result> */
+	public function getSummarizeResultsByJobIds(array $jobIds): array
+	{
+		$jobIds = self::normalizedActivityIds($jobIds);
+		$missing = array_values(array_filter($jobIds,
+			fn(int $id): bool => !array_key_exists($id, $this->summaryResultsByJobIdCache)));
+		if ($missing !== [])
+		{
+			foreach ($missing as $id)
+			{
+				$this->summaryResultsByJobIdCache[$id] = null;
+			}
+			$jobs = QueueTable::query()->setSelect(['*'])->whereIn('ID', $missing)
+				->where('ENTITY_TYPE_ID', CCrmOwnerType::Activity)
+				->where('TYPE_ID', SummarizeCallTranscription::TYPE_ID)->fetchCollection()
+			;
+			foreach ($jobs as $job)
+			{
+				if ($job->getResult() !== null && $job->getResult() !== '')
+				{
+					$this->summaryResultsByJobIdCache[(int)$job->getId()] = SummarizeCallTranscription::constructResult($job);
+				}
+			}
+		}
+		$results = [];
+		foreach ($jobIds as $id)
+		{
+			$result = $this->summaryResultsByJobIdCache[$id];
+			$results[$id] = $result === null ? null : clone $result;
+		}
+
+		return $results;
+	}
+
+
 	/**
 	 * @param int[] $activityIds
 	 * @return int[]
@@ -1572,5 +1881,7 @@ class JobRepository
 		$this->summarizeTranscriptionDataCache = [];
 		$this->jobOwnerCache = [];
 		$this->summarizeTargetOwnerCache = [];
+		$this->summaryMetadataCache = [];
+		$this->summaryResultsByJobIdCache = [];
 	}
 }

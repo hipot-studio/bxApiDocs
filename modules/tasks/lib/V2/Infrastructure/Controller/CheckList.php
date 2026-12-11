@@ -9,11 +9,13 @@ use Bitrix\Main\Error;
 use Bitrix\Tasks\Access\AccessCacheLoader;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\TaskAccessController;
+use Bitrix\Tasks\V2\Infrastructure\Controller\Response\CheckList\SaveCheckListResponse;
 use Bitrix\Tasks\V2\Public\Command\CheckList\CollapseCheckListCommand;
 use Bitrix\Tasks\V2\Public\Command\CheckList\CompleteCheckListItemsCommand;
 use Bitrix\Tasks\V2\Public\Command\CheckList\ExpandCheckListCommand;
 use Bitrix\Tasks\V2\Public\Command\CheckList\RenewCheckListItemsCommand;
 use Bitrix\Tasks\V2\Public\Command\CheckList\SaveCheckListCommand;
+use Bitrix\Tasks\V2\Public\Command\CheckList\SetAutonumberingCommand;
 use Bitrix\Tasks\V2\Public\Command\CheckList\SetHideCompletedCommand;
 use Bitrix\Tasks\V2\Internal\Access\CheckList\Permission;
 use Bitrix\Tasks\V2\Internal\Access\CheckList\Validation;
@@ -26,6 +28,39 @@ use Bitrix\Tasks\V2\Public\Provider\CheckListProvider;
 class CheckList extends BaseController
 {
 	private const BATCH_LIMIT = 50;
+
+	/**
+	 * @ajaxAction tasks.V2.CheckList.setAutonumbering
+	 */
+	#[CloseSession]
+	public function setAutonumberingAction(
+		#[Permission\Add]
+		Entity\Task $task,
+	): ?bool
+	{
+		if ($task->checklistAutonumbering === null)
+		{
+			$this->addError(new Error('Checklist autonumbering value is required', 'INVALID_ARGUMENT'));
+
+			return null;
+		}
+
+		$commandResult = (new SetAutonumberingCommand(
+			taskId: $task->id,
+			userId: $this->userId,
+			enabled: $task->checklistAutonumbering,
+			useConsistency: true,
+		))->run();
+
+		if (!$commandResult->isSuccess())
+		{
+			$this->addErrors($commandResult->getErrors());
+
+			return null;
+		}
+
+		return true;
+	}
 
 	/**
 	 * @ajaxAction tasks.V2.CheckList.get
@@ -145,19 +180,6 @@ class CheckList extends BaseController
 			strictV2: true,
 		))->run();
 
-		if ((bool)$result->getDataByKey('conflict'))
-		{
-			/** @var Entity\CheckList $conflictCheckList */
-			$conflictCheckList = $result->getDataByKey('conflictCheckList');
-			$conflictRevision = (string)$result->getDataByKey('conflictRevision');
-
-			return [
-				'status' => 'conflict',
-				'revision' => $conflictRevision,
-				'checklist' => $conflictCheckList->toArray(),
-			];
-		}
-
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());
@@ -165,29 +187,12 @@ class CheckList extends BaseController
 			return null;
 		}
 
-		$nodeIdByServerId = [];
-		foreach (($result->getObject()?->checklist ?? []) as $mergedItem)
-		{
-			$serverId = (int)($mergedItem['id'] ?? 0);
-			$nodeId = (string)($mergedItem['nodeId'] ?? '');
-			if ($serverId > 0 && $nodeId !== '')
-			{
-				$nodeIdByServerId[$serverId] = $nodeId;
-			}
-		}
-
-		$savedCheckList = $checkListProvider->getByEntity(
-			$task->getId(),
-			$this->userId,
-			Entity\CheckList\Type::Task,
-			$nodeIdByServerId,
-		);
-
-		return [
-			'status' => 'success',
-			'revision' => (string)$result->getDataByKey('revision'),
-			'checklist' => $savedCheckList->toArray(),
-		];
+		return (new SaveCheckListResponse(
+			result: $result,
+			taskId: (int)$task->getId(),
+			userId: $this->userId,
+			checkListProvider: $checkListProvider,
+		))->toArray();
 	}
 
 	/**

@@ -135,7 +135,7 @@ class CompanyTable extends DataManager
 				->configureTitle(Loc::getMessage('CRM_COMPANY_ENTITY_BANKING_DETAILS_FIELD'))
 			,
 
-			$fieldRepository->getComments(),
+			$fieldRepository->getComments('COMMENTS', static::getTableName()),
 
 			$fieldRepository->getTypeId('COMPANY_TYPE', StatusTable::ENTITY_ID_COMPANY_TYPE)
 				->configureTitle(Loc::getMessage('CRM_COMPANY_ENTITY_COMPANY_TYPE_BY_FIELD'))
@@ -152,6 +152,7 @@ class CompanyTable extends DataManager
 			,
 
 			$fieldRepository->getTypeId('INDUSTRY', StatusTable::ENTITY_ID_INDUSTRY)
+				->configureDefaultValue(null)
 				->configureTitle(Loc::getMessage('CRM_COMPANY_ENTITY_INDUSTRY_BY_FIELD'))
 			,
 

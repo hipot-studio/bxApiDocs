@@ -369,6 +369,10 @@ class DuplicateList
 					$query->addOrder("ROOT_ENTITY_{$typeName}", $order);
 				}
 			}
+
+			// The rest of the primary key: groups equal by the sorting keep one place between pages.
+			$query->addOrder('TYPE_ID', $order);
+			$query->addOrder('MATCH_HASH', $order);
 		}
 		elseif ($this->isNaturalSortEnabled())
 		{

@@ -277,7 +277,8 @@ class TimelineManager
 						'ORIGIN_ID',
 						'SETTINGS',
 						'RESULT_MARK',
-						'CALENDAR_EVENT_ID'
+						'CALENDAR_EVENT_ID',
+						'IS_INCOMING_CHANNEL',
 					]
 				);
 

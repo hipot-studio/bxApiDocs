@@ -8,10 +8,8 @@ use Bitrix\Main\Application;
 use Bitrix\Rest\Internal\Access\User\Model\RestUserModel;
 use Bitrix\Rest\Internal\Entity\CurrentUser;
 use Bitrix\Rest\Internal\Repository\Application\AppRepository;
-use Bitrix\Rest\Internal\Repository\Application\AppSelect;
 use Bitrix\Rest\Internal\Repository\EmbeddingAccessRepository;
 use Bitrix\Rest\Internal\Service\Embedding\ApplicationOnlyPlacements;
-use Bitrix\Rest\Internal\Service\Embedding\LegacyNonAppEmbeddingsAvailability;
 use Bitrix\Rest\PlacementTable;
 
 final class HandlerReader
@@ -20,7 +18,6 @@ final class HandlerReader
 	private const OWNER_AWARE_ACCESS_CACHE_FORMAT = '|owner_access_rows_v1';
 
 	public function __construct(
-		private readonly LegacyNonAppEmbeddingsAvailability $availability = new LegacyNonAppEmbeddingsAvailability(),
 		private readonly EmbeddingAccessRepository $accessRepository = new EmbeddingAccessRepository(),
 		private readonly LegacyHandlerAdapter $adapter = new LegacyHandlerAdapter(),
 		private readonly ApplicationOnlyPlacements $applicationOnlyPlacements = new ApplicationOnlyPlacements(),
@@ -37,11 +34,6 @@ final class HandlerReader
 	public function readHandlers(string $placement, bool $skipInstallCheck, ?int $userId): array
 	{
 		$userId = self::resolveUserId($userId);
-		if (!$this->availability->isEnabled())
-		{
-			return $this->getLegacyHandlers($placement, $skipInstallCheck, $userId);
-		}
-
 		$rows = $this->getOwnerAwareRows($placement, $userId);
 
 		return $this->adapter->makeHandlers(
@@ -56,11 +48,6 @@ final class HandlerReader
 	public function readAccessibleIds(string $placement, ?int $userId): array
 	{
 		$userId = self::resolveUserId($userId);
-		if (!$this->availability->isEnabled())
-		{
-			return $this->getLegacyAccessibleIds($placement, $userId);
-		}
-
 		$rows = $this->getOwnerAwareAccessRows($placement, $userId);
 
 		return $this->adapter->makeAccessibleIds(
@@ -79,49 +66,6 @@ final class HandlerReader
 	private function getAccessibleHandlerCacheId(string $placement, int $userId): string
 	{
 		return 'rest_placement_access_ids_v2|' . $placement . '|user_' . $userId;
-	}
-
-	private function getLegacyHandlers(string $placement, bool $skipInstallCheck, int $userId): array
-	{
-		$query = new HandlerQuery();
-		$mapper = new HandlerCacheRowMapper();
-		$handlers = $this->getHandlerCache()->get(
-			$this->getPlacementCacheId($placement, $userId),
-			static function () use ($query, $mapper, $placement, $userId): array {
-				$result = [];
-				$collection = $query->getLegacyHandlers($placement, $userId)->fetchCollection();
-				$collection->fillLangAll();
-				foreach ($collection as $handler)
-				{
-					$result[] = $mapper->mapLegacyHandler($handler);
-				}
-
-				return self::withAppAccessData($result);
-			},
-		);
-
-		return $this->adapter->makeHandlers($handlers, $placement, $skipInstallCheck, [], $userId);
-	}
-
-	private function getLegacyAccessibleIds(string $placement, int $userId): array
-	{
-		$query = new HandlerQuery();
-		$mapper = new HandlerCacheRowMapper();
-		$candidates = $this->getHandlerCache()->get(
-			$this->getAccessibleHandlerCacheId($placement, $userId),
-			static function () use ($query, $mapper, $placement, $userId): array {
-				$result = [];
-				$queryResult = $query->getLegacyHandlers($placement, $userId);
-				while ($handler = $queryResult->fetch())
-				{
-					$result[] = $mapper->mapLegacyAccessCandidate($handler);
-				}
-
-				return self::withAppAccessData($result);
-			},
-		);
-
-		return $this->adapter->makeAccessibleIds($candidates, $placement, $userId, []);
 	}
 
 	private function getOwnerAwareRows(string $placement, int $userId): array
@@ -179,18 +123,7 @@ final class HandlerReader
 		$repository = new AppRepository();
 		foreach (array_chunk(array_values($appIds), 300) as $appIdChunk)
 		{
-			$apps = $repository->getByIds($appIdChunk, (new AppSelect())->attributes());
-			foreach ($apps as $app)
-			{
-				$appId = (int)$app->getId();
-				$access = $app->getAccess();
-				$accessData[$appId] = [
-					'ID' => $appId,
-					'INSTALLED' => $app->isInstalled(),
-					'OWNER_USER_ID' => $app->getOwnerUserId(),
-					'ACCESS_CODES' => $access === null || $access === '' ? [] : explode(',', $access),
-				];
-			}
+			$accessData += $repository->getAccessDataByIds($appIdChunk);
 		}
 
 		foreach ($rows as &$row)

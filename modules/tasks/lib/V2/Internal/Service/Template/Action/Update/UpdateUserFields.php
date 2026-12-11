@@ -26,6 +26,6 @@ class UpdateUserFields
 			return $this->getUfManager()->Update(UserField::TEMPLATE, $fields['ID'], $fields, $this->config->getUserId());
 		}
 
-		return false;
+		return true;
 	}
 }

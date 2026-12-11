@@ -165,7 +165,7 @@ class ResourceProvider extends BaseProvider
 					'id' => $resource->getId(),
 					'entityId' => EntityId::Resource->value,
 					'title' => $resource->getName(),
-					'subtitle' => $resource->getType()->getName(),
+					'subtitle' => $resource->getType()?->getName() ?? '',
 					'avatar' => $resource->getAvatar()?->getUrl()
 						?? '/bitrix/js/booking/images/sku-resources-editor/resource-icon.svg',
 				]);

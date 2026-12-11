@@ -29,6 +29,7 @@ use Bitrix\Crm\Integration\AI\Operation\Payload\PayloadFactory;
 use Bitrix\Crm\Integration\AI\Result;
 use Bitrix\Crm\Integration\Analytics\Builder\AI\AIBaseEvent;
 use Bitrix\Crm\Integration\Analytics\Builder\AI\CallScoringV2;
+use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\MultiValueStoreService;
 use Bitrix\Crm\Service\Container;
@@ -537,6 +538,7 @@ final class ScoreCallV2 extends AbstractOperation
 				$assessmentSettings?->getId() ?? 0,
 				$assessment,
 				$activityId,
+				$result->getAnalyticsSource(),
 			);
 
 			if ($prevRatedItemIdList)
@@ -561,6 +563,7 @@ final class ScoreCallV2 extends AbstractOperation
 		int $callAssessmentId,
 		int $callScore,
 		int $activityId,
+		?string $analyticsSource = null,
 	): void
 	{
 		$event = (new CallScoringEvent())
@@ -568,6 +571,10 @@ final class ScoreCallV2 extends AbstractOperation
 			->setCallScore((string)$callScore)
 			->setActivityId($activityId)
 		;
+		if ($analyticsSource === Dictionary::ELEMENT_DROP_MENU)
+		{
+			$event->setElement($analyticsSource);
+		}
 
 		if ($jobId > 0)
 		{

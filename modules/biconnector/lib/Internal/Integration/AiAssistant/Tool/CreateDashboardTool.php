@@ -202,6 +202,7 @@ final class CreateDashboardTool extends BaseBiTool
 					'name' => $title,
 					'dashboard_id' => $dashboardId,
 				],
+				$response->getSourceError(),
 			);
 		}
 

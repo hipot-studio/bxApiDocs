@@ -6,6 +6,8 @@ namespace Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item;
 
 use Bitrix\Booking\Service\BookingFeature;
 use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item;
+use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main\Loader;
 
@@ -56,7 +58,15 @@ class Booking extends Item
 				?->getContactIds()
 			;
 
-			if (!empty($contacts))
+			// A company not stored yet has no contacts and no identifier to ask by.
+			if (
+				!empty($contacts)
+				&& !ToRepository::isClosedRecipient(
+					new ItemIdentifier($this->getEntityTypeId(), $this->getEntityId()),
+					\CCrmOwnerType::Contact,
+					(int)$contacts[0],
+				)
+			)
 			{
 				return [
 					'entities' => [

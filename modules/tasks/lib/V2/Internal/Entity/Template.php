@@ -59,6 +59,7 @@ class Template extends AbstractEntity
 		public readonly ?array $rights = null,
 		public readonly ?bool $multitask = null,
 		public readonly ?bool $requireResult = null,
+		public readonly ?bool $checklistAutonumbering = null,
 		public readonly ?int $baseTemplateId = null,
 		public readonly ?int $groupId = null,
 		public readonly ?SubTemplateCollection $subTemplates = null,
@@ -73,6 +74,7 @@ class Template extends AbstractEntity
 		public readonly ?bool $descriptionInBbcode = null,
 		public readonly ?int $stageId = null,
 		public readonly ?bool $regularityTypeSpecified = null,
+		public readonly ?string $responsibleLastName = null,
 	)
 	{
 
@@ -129,6 +131,7 @@ class Template extends AbstractEntity
 			'rights' => $this->rights,
 			'multitask' => $this->multitask,
 			'requireResult' => $this->requireResult,
+			'checklistAutonumbering' => $this->checklistAutonumbering,
 			'groupId' => $this->groupId,
 			'baseTemplateId' => $this->baseTemplateId,
 			'subTemplates' => $this->subTemplates?->toArray(),
@@ -142,6 +145,7 @@ class Template extends AbstractEntity
 			'parentId' => $this->parentId,
 			'descriptionInBbcode' => $this->descriptionInBbcode,
 			'stageId' => $this->stageId,
+			'responsibleLastName' => $this->responsibleLastName,
 		];
 	}
 
@@ -191,6 +195,7 @@ class Template extends AbstractEntity
 			rights: static::mapArray($props, 'rights'),
 			multitask: static::mapBool($props, 'multitask'),
 			requireResult: static::mapBool($props, 'requireResult'),
+			checklistAutonumbering: static::mapBool($props, 'checklistAutonumbering'),
 			baseTemplateId: static::mapInteger($props, 'baseTemplateId'),
 			groupId: static::mapInteger($props, 'groupId'),
 			subTemplates: static::mapEntityCollection($props, 'subTemplates', SubTemplateCollection::class),
@@ -204,6 +209,7 @@ class Template extends AbstractEntity
 			parentId: static::mapInteger($props, 'parentId'),
 			descriptionInBbcode: static::mapBool($props, 'descriptionInBbcode'),
 			stageId: static::mapInteger($props, 'stageId'),
+			responsibleLastName: static::mapString($props, 'responsibleLastName'),
 		);
 	}
 }

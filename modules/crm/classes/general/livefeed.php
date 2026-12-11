@@ -10,6 +10,11 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Context;
 use Bitrix\Crm\Settings;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
+use Bitrix\Crm\V2\Internal\Service\SystemField\AvailabilityService;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
+use Bitrix\Crm\V2\Public\Service\SystemField\SystemFieldFeature;
 use Bitrix\Main;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
@@ -393,6 +398,9 @@ class CCrmLiveFeed
 {
 	const UntitledMessageStub = '__EMPTY__';
 
+	/** The entries one cut of the feed serves before it is renewed with an empty memory. */
+	private const ENTRIES_OF_ONE_CUT = 500;
+
 	public static function OnFillSocNetAllowedSubscribeEntityTypes(&$entityTypes)
 	{
 		$typeNames =  CCrmLiveFeedEntity::GetAll();
@@ -490,6 +498,32 @@ class CCrmLiveFeed
 			}
 		}
 	}
+	/**
+	 * The cut of the entries of a page of the feed, one for a hit: what it asked about one entry - whether
+	 * anything may be closed, the pipelines of the records - it does not ask about the next. It lives as long
+	 * as the memory of the availability and the state of the switch it is derived from, and no longer than a
+	 * number of entries: a long process does not keep the bindings of every entry it ever formatted.
+	 */
+	private static function concealmentOfTheFeed(): FormActivityConcealment
+	{
+		static $concealment = null;
+		static $state = null;
+		static $served = 0;
+
+		$actual = AvailabilityService::memoryGeneration()
+			. '|' . ((new SystemFieldFeature())->isAvailabilityEnabled() ? 'Y' : 'N')
+		;
+		if ($concealment === null || $state !== $actual || $served >= self::ENTRIES_OF_ONE_CUT)
+		{
+			$concealment = new FormActivityConcealment(LegacyHistoryGuard::READER_UNKNOWN);
+			$state = $actual;
+			$served = 0;
+		}
+		$served++;
+
+		return $concealment;
+	}
+
 	public static function FormatEvent($arFields, $arParams, $bMail = false)
 	{
 		global $APPLICATION, $CACHE_MANAGER;
@@ -498,6 +532,9 @@ class CCrmLiveFeed
 		{
 			if ($arActivity = CCrmActivity::GetByID($arFields["ENTITY_ID"], false))
 			{
+				// The formatted entry is cached for everybody who reads the feed: the form is cut for no one of them.
+				$arActivity = self::concealmentOfTheFeed()->ofActivity($arActivity);
+
 				if(defined("BX_COMP_MANAGED_CACHE"))
 				{
 					$CACHE_MANAGER->RegisterTag("CRM_ACTIVITY_".$arFields["ENTITY_ID"]);
@@ -776,7 +813,16 @@ class CCrmLiveFeed
 			&& $arActivity["DIRECTION"] === CCrmActivityDirection::Incoming
 		)
 		{
-			$arResult['CREATED_BY']['FORMATTED'] = htmlspecialcharsbx(CCrmOwnerType::GetCaption($arActivity['OWNER_TYPE_ID'], $arActivity['OWNER_ID'], false));
+			// The formatted entry is cached for everybody who reads the feed: the caption is built for no one of them.
+			$arResult['CREATED_BY']['FORMATTED'] = htmlspecialcharsbx(
+				\Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment::forUnknownReader(
+					static fn () => CCrmOwnerType::GetCaption(
+						$arActivity['OWNER_TYPE_ID'],
+						$arActivity['OWNER_ID'],
+						false,
+					),
+				),
+			);
 		}
 		else
 		{
@@ -2464,6 +2510,11 @@ class CCrmLiveFeed
 			case "crm_activity_add":
 				if ($arActivity = CCrmActivity::GetByID($arLogFields["ENTITY_ID"]))
 				{
+					// The title goes to the author of the entry, who is the reader of the notification.
+					$arActivity = (new FormActivityConcealment((int)($arLogFields['USER_ID'] ?? 0)))
+						->ofActivity($arActivity)
+					;
+
 					switch ($arActivity["TYPE_ID"])
 					{
 						case CCrmActivityType::Meeting:
@@ -3867,7 +3918,7 @@ class CCrmLiveFeed
 				foreach($entityPermissions as $entityPermission)
 				{
 					$perm = $entityPermission['ATTR'];
-					$relation = $entityPermission['RELATION'];
+					$relation = $DB->ForSql($entityPermission['RELATION']);
 
 					switch ($perm)
 					{
@@ -5255,11 +5306,16 @@ class CCrmLiveFeed
 			$entityTypeName = \CCrmOwnerType::ResolveName($item->getEntityTypeId());
 			$previousStage = $factory->getStage($itemBeforeSave->remindActual(Item::FIELD_NAME_STAGE_ID));
 			$currentStage = $factory->getStage($item->getStageId());
+			// The notification is read by the responsible and not by the one who moved the item.
+			$heading = (string)LegacyRowConcealment::forReader(
+				(int)$item->getAssignedById(),
+				static fn () => $item->getHeading(),
+			);
 
 			$getMessageCallback = static fn (string $url) =>
 				(new MessageBuilder\ProcessEntityStage($item->getEntityTypeId()))
 					->getMessageCallback([
-						'#TITLE#' => htmlspecialcharsbx($item->getHeading()),
+						'#TITLE#' => htmlspecialcharsbx($heading),
 						'#START_STAGE_CAPTION#' => $previousStage ? htmlspecialcharsbx($previousStage->getName()) : '',
 						'#FINAL_STAGE_CAPTION#' => $currentStage ? htmlspecialcharsbx($currentStage->getName()) : '',
 						'#URL#' => $url,
@@ -5309,7 +5365,7 @@ class CCrmLiveFeed
 					'COMPONENT_PARAMS' => [
 						'SUBJECT' => $notifyMessageSubjectCallback,
 						'ENTITY' => [
-							'TITLE' => htmlspecialcharsbx($item->getHeading()),
+							'TITLE' => htmlspecialcharsbx($heading),
 							'HREF' => $url,
 							'ENTITY_TYPE' => mb_strtolower($factory->getEntityName()),
 							'CONTENT_TYPE' => 'changed',

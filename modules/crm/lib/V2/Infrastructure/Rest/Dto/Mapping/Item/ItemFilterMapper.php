@@ -20,6 +20,9 @@ use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Item\Common\AddressDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Item\ItemDtoGenerator;
 use Bitrix\Crm\V2\Infrastructure\Rest\Request\Structure\ItemListFilterStructure;
 use Bitrix\Crm\V2\Infrastructure\Rest\Provider\Item\RestItemProvider;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
 use Bitrix\Crm\V2\Public\Entity\Item\Item;
 use Bitrix\Crm\V2\Public\EntityTypeSettings;
 use Bitrix\Crm\V2\Public\EntityType;
@@ -28,6 +31,7 @@ use Bitrix\Crm\V2\Public\Provider\Item\Param\ItemFilter;
 use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\LocalizableMessage;
 use Bitrix\Main\ORM\Data\DataManager;
@@ -38,6 +42,7 @@ use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Rest\V3\Dto\Dto;
 use Bitrix\Rest\V3\Dto\DtoField;
 use Bitrix\Rest\V3\Exception\InvalidFilterException;
+use Bitrix\Rest\V3\Exception\UnknownDtoPropertyException;
 use Bitrix\Rest\V3\Exception\Validation\RequestValidationException;
 use Bitrix\Rest\V3\Structure\Structure;
 use Bitrix\Rest\V3\Structure\Filtering\Condition as RestCondition;
@@ -74,6 +79,12 @@ final class ItemFilterMapper
 	];
 
 	private const LATER_BINDING_ALIAS = 'later_trace_binding';
+
+	/** @var list<string>|null */
+	private ?array $unavailableMultifieldTypeIds = null;
+
+	/** @var array<string, true>|null */
+	private ?array $unavailableSystemFieldNames = null;
 
 	public function __construct(
 		private readonly EntityTypeSettings $entityTypeSettings,
@@ -115,6 +126,7 @@ final class ItemFilterMapper
 				continue;
 			}
 
+			$this->rejectUnavailableSystemField((string)$condition->getLeftOperand(), $dto);
 			if ($isInsideOr && $this->isTrackingSourceCondition($condition))
 			{
 				$this->throwUnsupportedTrackingSourceFilter();
@@ -146,7 +158,7 @@ final class ItemFilterMapper
 
 		foreach ($multifieldConditions as $fieldName => $conditions)
 		{
-			$tree->addCondition($this->mapMultifieldConditions($fieldName, $conditions));
+			$tree->addCondition($this->mapMultifieldConditions($fieldName, $conditions, $dto));
 		}
 
 		foreach ($crmRelationConditions as $relationName => $conditions)
@@ -237,6 +249,7 @@ final class ItemFilterMapper
 			$this->isMultifieldCondition($condition) => $this->mapMultifieldConditions(
 				explode('.', $fieldName, 2)[0],
 				[$condition],
+				$dto,
 			),
 			$fieldName === 'contactId' => $this->mapContactCondition($fieldName, $operator, $value, true),
 			$fieldName === 'contactsId' => $this->mapContactCondition($fieldName, $operator, $value, false),
@@ -334,6 +347,7 @@ final class ItemFilterMapper
 		$multifieldConditions = [];
 		foreach ($conditions as $condition)
 		{
+			$this->rejectUnavailableSystemField((string)$condition->getLeftOperand(), $dto);
 			if ($this->isMultifieldCondition($condition))
 			{
 				[$fieldName] = explode('.', (string)$condition->getLeftOperand(), 2);
@@ -347,7 +361,7 @@ final class ItemFilterMapper
 
 		foreach ($multifieldConditions as $fieldName => $fieldConditions)
 		{
-			$tree->addCondition($this->mapMultifieldConditions($fieldName, $fieldConditions));
+			$tree->addCondition($this->mapMultifieldConditions($fieldName, $fieldConditions, $dto));
 		}
 
 		return $tree;
@@ -664,12 +678,14 @@ final class ItemFilterMapper
 	/**
 	 * @param RestCondition[] $conditions
 	 */
-	private function mapMultifieldConditions(string $fieldName, array $conditions): OrmCondition
+	private function mapMultifieldConditions(string $fieldName, array $conditions, Dto $dto): OrmCondition
 	{
-		if (!$this->entityTypeSettings->hasMultifields())
+		if (!$this->entityTypeSettings->hasMultifieldsInV2Contract())
 		{
 			$this->throwUnsupportedFilter($fieldName, Operator::Equal, null);
 		}
+
+		$this->rejectUnavailableMultifield($fieldName, $dto);
 
 		foreach ($conditions as $condition)
 		{
@@ -738,6 +754,54 @@ final class ItemFilterMapper
 		}
 
 		return new OrmCondition('id', 'in', $query);
+	}
+
+	/**
+	 * A type of a multifield closed to the reader answers the way a DTO without the field does (API-30):
+	 * the condition would become a subquery over the storage and confirm values the reader may not see.
+	 * The mapper serves REST alone, and REST has no system reader: a zero reader is an unidentified one,
+	 * and everything configured is closed to it, as it is in the provider the filter is handed to.
+	 */
+	private function rejectUnavailableMultifield(string $fieldName, Dto $dto): void
+	{
+		$this->unavailableMultifieldTypeIds ??= ServiceLocator::getInstance()
+			->get(MultifieldAvailability::class)
+			->unavailableTypeIds($this->entityTypeSettings->getEntityType(), null, $this->userId)
+		;
+
+		if (in_array(self::MULTIFIELD_TYPES[$fieldName] ?? null, $this->unavailableMultifieldTypeIds, true))
+		{
+			throw new UnknownDtoPropertyException($dto->getShortName(), $fieldName);
+		}
+	}
+
+	/**
+	 * A condition on a system field closed to the reader answers the way a DTO without the field does,
+	 * and it has to be refused here: a nested key (`utm.source`, `company.title`, `lastCommunication.*`)
+	 * and a key of a binding (`contactsId`) become a subquery over the identifiers of the items, and the
+	 * provider the filter is handed to sees nothing but the identifiers. A nested key goes with the object
+	 * it is a key of, the way the object goes out of the select. The reader is the one of
+	 * {@see self::rejectUnavailableMultifield()}.
+	 */
+	private function rejectUnavailableSystemField(string $fieldName, Dto $dto): void
+	{
+		$this->unavailableSystemFieldNames ??= array_fill_keys(
+			ServiceLocator::getInstance()->get(SurfaceAvailability::class)->unavailableNames(
+				$this->entityTypeSettings->getEntityType(),
+				null,
+				$this->userId,
+				NameDictionary::RestV3,
+			),
+			true,
+		);
+
+		foreach (array_unique([$fieldName, explode('.', $fieldName, 2)[0]]) as $name)
+		{
+			if (isset($this->unavailableSystemFieldNames[$name]))
+			{
+				throw new UnknownDtoPropertyException($dto->getShortName(), $name);
+			}
+		}
 	}
 
 	private function addPhoneValueCondition(

@@ -5,6 +5,10 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Lists\Security\IblockRight;
+use Bitrix\Lists\Security\Right;
+use Bitrix\Lists\Security\RightParam;
+use Bitrix\Lists\Service\Param;
 use Bitrix\Main\Localization\Loc;
 
 CBPRuntime::getRuntime()->includeActivityFile('SetFieldActivity');
@@ -377,13 +381,98 @@ class CBPUpdateListsDocumentActivity extends CBPSetFieldActivity
 	{
 		if (!empty($request['lists_document_type']) && !empty($request['form_name']))
 		{
-			$documentType = explode('@', $request['lists_document_type']);
+			if (!\Bitrix\Main\Loader::includeModule('lists'))
+			{
+				return null;
+			}
+
+			$listDocumentType = $request['lists_document_type'];
+			$isFieldControlRequest = isset($request['field_id']);
+			$emptyResponse = $isFieldControlRequest ? '' : ['fields' => []];
+			if ($isFieldControlRequest && (!is_string($request['field_id']) || !is_string($request['form_name'])))
+			{
+				return $emptyResponse;
+			}
+
+			if (!is_string($listDocumentType) || !preg_match('/@iblock_([1-9][0-9]*)$/D', $listDocumentType, $matches))
+			{
+				return $emptyResponse;
+			}
+
+			$iblockId = (int)$matches[1];
+			if (
+				!array_key_exists($listDocumentType, self::getDocumentTypeField($iblockId)['Options'])
+				|| !self::canReadList($iblockId)
+			)
+			{
+				return $emptyResponse;
+			}
+
+			$documentType = explode('@', $listDocumentType);
+			$fields = self::getDocumentFields($documentType);
+			if ($isFieldControlRequest)
+			{
+				$fieldId = $request['field_id'];
+				if (!isset($fields[$fieldId]))
+				{
+					return '';
+				}
+
+				return CBPRuntime::getRuntime()->getDocumentService()->getFieldInputControl(
+					$documentType,
+					$fields[$fieldId],
+					['Field' => 'fields__' . $fieldId, 'Form' => $request['form_name']],
+					$request['field_value'] ?? '',
+					true
+				);
+			}
+
 			return [
-				'fields' => self::prepareFieldsToJs(self::getDocumentFields($documentType)),
+				'fields' => self::prepareFieldsToJs($fields),
 			];
 		}
 
 		return null;
+	}
+
+	private static function canReadList(int $iblockId): bool
+	{
+		$user = $GLOBALS['USER'] ?? null;
+		$iblock = CIBlock::GetArrayByID($iblockId);
+		if (!$user instanceof CUser || !$user->isAuthorized() || !is_array($iblock))
+		{
+			return false;
+		}
+
+		$groupId = (int)($iblock['SOCNET_GROUP_ID'] ?? 0);
+		if (
+			$groupId > 0
+			&& (
+				!\Bitrix\Main\Loader::includeModule('socialnetwork')
+				|| !CSocNetFeaturesPerms::CanPerformOperation(
+					(int)$user->GetID(),
+					SONET_ENTITY_GROUP,
+					$groupId,
+					'group_lists',
+					'view',
+					$user->IsAdmin() || CSocNetUser::IsUserModuleAdmin((int)$user->GetID(), SITE_ID),
+				)
+			)
+		)
+		{
+			return false;
+		}
+
+		$rightParam = new RightParam(new Param([
+			'IBLOCK_ID' => $iblockId,
+			'IBLOCK_TYPE_ID' => $iblock['IBLOCK_TYPE_ID'],
+			'SOCNET_GROUP_ID' => $groupId,
+		]));
+		$rightParam->setUser($user);
+
+		$right = new Right($rightParam, new IblockRight($rightParam));
+
+		return $right->checkPermission(IblockRight::READ);
 	}
 
 	private static function prepareFieldsToJs(array $fields)
@@ -439,7 +528,7 @@ class CBPUpdateListsDocumentActivity extends CBPSetFieldActivity
 		return $result;
 	}
 
-	private static function getDocumentTypeField()
+	private static function getDocumentTypeField(?int $iblockId = null)
 	{
 		$field = [
 			'Name' => Loc::getMessage('BPULDA_DOC_TYPE'),
@@ -463,11 +552,17 @@ class CBPUpdateListsDocumentActivity extends CBPSetFieldActivity
 			$groups[$typeRow['IBLOCK_TYPE_ID']] = ['name' => $typeRow['NAME'], 'items' => []];
 		}
 
-		$iterator = CIBlock::GetList(['SORT' => 'ASC', 'NAME' => 'ASC'], [
+		$filter = [
 			'ACTIVE' => 'Y',
 			'TYPE' => array_keys($groups),
 			'CHECK_PERMISSIONS' => 'N',
-		]);
+		];
+		if ($iblockId !== null)
+		{
+			$filter['ID'] = $iblockId;
+		}
+
+		$iterator = CIBlock::GetList(['SORT' => 'ASC', 'NAME' => 'ASC'], $filter);
 
 		while ($row = $iterator->fetch())
 		{

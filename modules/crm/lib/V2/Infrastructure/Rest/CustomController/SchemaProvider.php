@@ -22,8 +22,8 @@ use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Item\Item;
 use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Item\MyCompany;
 use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Item\ProductRow\Field as ProductRowField;
 use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Item\ProductRow\ProductRow;
+use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Item\ProductRow\ProductRowList;
 use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Lead\Address;
-use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Product\Product;
 use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Requisite\Address as RequisiteAddress;
 use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Requisite\BankRequisite;
 use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Requisite\ClientRequisite;
@@ -35,6 +35,7 @@ use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Timeline\Activity\Email\E
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Activity\ActivityDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Address\OwnerAddressDtoGenerator;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Address\PortalAddressDto;
+use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Dictionary\ActivityProviderDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Dictionary\AddressTypeDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Dictionary\CommunicationTypeDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Dictionary\DictionaryValueDto;
@@ -55,8 +56,8 @@ use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Form\FormDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Item\DeleteItemDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Item\ItemDtoGenerator;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Item\ProductRow\ProductRowDto;
+use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Item\ProductRow\ProductRowListItemDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Address\Lead\AddressDto;
-use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Product\ProductDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Address\Requisite\RequisiteAddressDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Requisite\BankRequisiteDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Requisite\ClientRequisiteDto;
@@ -73,6 +74,11 @@ use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Tracking\ExpensesPackDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Tracking\SourceAnalyticsDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Tracking\SourceDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Tracking\TraceDto;
+use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Tracking\SiteDto;
+use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Tracking\B24SiteDto;
+use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Tracking\PoolItemDto;
+use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Tracking\DistributionDto;
+use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Tracking\TrackingSettingsDto;
 use Bitrix\Crm\V2\Internal\Entity\Dictionary\DictionaryType;
 use Bitrix\Crm\V2\Internal\Repository\ProductRow\ProductEnabledTypeRepository;
 use Bitrix\Crm\V2\Internal\Service\Item\Binding\PrimaryContactSupport;
@@ -130,7 +136,7 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 	protected const MCP_TRACKING_TOOL_SET_CODE = 'crm_rest_v3_tracking';
 	protected const MCP_FIELD_REQUIREMENT_TOOL_SET_CODE = 'crm_rest_v3_field_requirement';
 
-	protected const LEAD_CONTROLLER_METHODS = ['isEnabled', 'enable', 'disable'];
+	protected const LEAD_CONTROLLER_METHODS = ['isEnabled', 'enable', 'disable', 'convert'];
 	protected const MY_COMPANY_BASIC_CONTROLLER_METHODS = ['get', 'list'];
 	protected const CUSTOM_FIELD_ACTIONS = ['list', 'get', 'add', 'update', 'delete'];
 	protected const CUSTOM_FIELD_STATIC_ENTITY_SEGMENTS = [
@@ -265,6 +271,8 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 		'crm.dictionary.imType.list' => RestV3CrudDeal::class,
 		'crm.dictionary.webType.get' => RestV3CrudDeal::class,
 		'crm.dictionary.webType.list' => RestV3CrudDeal::class,
+		'crm.dictionary.activityProvider.get' => RestV3CrudDeal::class,
+		'crm.dictionary.activityProvider.list' => RestV3CrudDeal::class,
 		'crm.address.list' => RestV3CrudDeal::class,
 		'crm.contact.address.add' => RestV3CrudDeal::class,
 		'crm.contact.address.update' => RestV3CrudDeal::class,
@@ -279,6 +287,7 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 		'crm.lead.address.get' => RestV3CrudDeal::class,
 		'crm.lead.address.set' => RestV3CrudDeal::class,
 		'crm.lead.address.delete' => RestV3CrudDeal::class,
+		'crm.productRow.list' => RestV3CrudDeal::class,
 		'crm.lead.productRow.add' => RestV3CrudDeal::class,
 		'crm.lead.productRow.update' => RestV3CrudDeal::class,
 		'crm.lead.productRow.get' => RestV3CrudDeal::class,
@@ -306,7 +315,7 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 		'crm.deal.productRow.field.get' => RestV3CrudDeal::class,
 		'crm.quote.productRow.field.list' => RestV3CrudDeal::class,
 		'crm.quote.productRow.field.get' => RestV3CrudDeal::class,
-		'crm.product.list' => RestV3CrudDeal::class,
+		// 'crm.product.list' => RestV3CrudDeal::class, // withheld, see the routes config
 		'crm.contact.requisite.bankRequisite.add' => RestV3CrudDeal::class,
 		'crm.contact.requisite.bankRequisite.update' => RestV3CrudDeal::class,
 		'crm.contact.requisite.bankRequisite.get' => RestV3CrudDeal::class,
@@ -350,10 +359,10 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 		'crm.quote.clientRequisite.set' => RestV3CrudDeal::class,
 		'crm.smartInvoice.clientRequisite.get' => RestV3CrudDeal::class,
 		'crm.smartInvoice.clientRequisite.set' => RestV3CrudDeal::class,
-		'crm.deal.requisite.getMyCompanyRequisite' => RestV3CrudDeal::class,
-		'crm.deal.requisite.setMyCompanyRequisite' => RestV3CrudDeal::class,
-		'crm.smartInvoice.requisite.getMyCompanyRequisite' => RestV3CrudDeal::class,
-		'crm.smartInvoice.requisite.setMyCompanyRequisite' => RestV3CrudDeal::class,
+		'crm.deal.myCompanyRequisite.get' => RestV3CrudDeal::class,
+		'crm.deal.myCompanyRequisite.set' => RestV3CrudDeal::class,
+		'crm.smartInvoice.myCompanyRequisite.get' => RestV3CrudDeal::class,
+		'crm.smartInvoice.myCompanyRequisite.set' => RestV3CrudDeal::class,
 		'crm.form.get' => RestV3WebForm::class,
 		'crm.form.list' => RestV3WebForm::class,
 		'crm.form.add' => RestV3WebForm::class,
@@ -386,6 +395,20 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 		'crm.tracking.expenses.list' => RestV3Tracking::class,
 		'crm.tracking.expenses.add' => RestV3Tracking::class,
 		'crm.tracking.expenses.delete' => RestV3Tracking::class,
+		'crm.tracking.site.list' => RestV3Tracking::class,
+		'crm.tracking.site.get' => RestV3Tracking::class,
+		'crm.tracking.site.add' => RestV3Tracking::class,
+		'crm.tracking.site.update' => RestV3Tracking::class,
+		'crm.tracking.site.delete' => RestV3Tracking::class,
+		'crm.tracking.b24site.list' => RestV3Tracking::class,
+		'crm.tracking.b24site.update' => RestV3Tracking::class,
+		'crm.tracking.pool.list' => RestV3Tracking::class,
+		'crm.tracking.pool.add' => RestV3Tracking::class,
+		'crm.tracking.pool.remove' => RestV3Tracking::class,
+		'crm.tracking.distribution.list' => RestV3Tracking::class,
+		'crm.tracking.distribution.set' => RestV3Tracking::class,
+		'crm.tracking.settings.get' => RestV3Tracking::class,
+		'crm.tracking.settings.set' => RestV3Tracking::class,
 		'crm.tracking.ad.account.authorization' => RestV3Tracking::class,
 		'crm.tracking.ad.account.list' => RestV3Tracking::class,
 		'crm.tracking.ad.account.connect' => RestV3Tracking::class,
@@ -449,7 +472,7 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 	/**
 	 * The scope of the group of the requisite of my company. Written out for the same reason the group
 	 * of the client writes its own out: the scopes built from the segments of the name would offer
-	 * `crm.deal.requisite` and `crm.deal.requisite.getMyCompanyRequisite` as scopes of the portal, and
+	 * `crm.deal.myCompanyRequisite` and `crm.deal.myCompanyRequisite.get` as scopes of the portal, and
 	 * the choice of a requisite is no resource of its own - the right it follows is the right on its
 	 * owner.
 	 */
@@ -1698,6 +1721,31 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 				'descriptionOverride' => 'List website address types.',
 			],
 		],
+		// A segment of mixed case like `activityProvider` is out of reach of the scanning of controllers, so
+		// the dictionary of activity providers is registered by configuration. It describes the providers
+		// rather than any data of CRM, so the scope of the module is all it asks for.
+		'crm.dictionary.activityProvider.get' => [
+			'controller' => Dictionary\ActivityProvider::class,
+			'method' => 'get',
+			'dtoFqcn' => ActivityProviderDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_DICTIONARY_TOOL_SET_CODE,
+				'descriptionOverride' => 'Get an activity provider by ID.',
+			],
+		],
+		'crm.dictionary.activityProvider.list' => [
+			'controller' => Dictionary\ActivityProvider::class,
+			'method' => 'list',
+			'dtoFqcn' => ActivityProviderDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_DICTIONARY_TOOL_SET_CODE,
+				'descriptionOverride' => 'List activity providers.',
+			],
+		],
 		// The addresses of the whole portal, so the route names no owner and carries no service parameter.
 		// The scopes are written out rather than taken from `self::ADDRESS_SCOPES`: that constant justifies
 		// the scope of the module by the right on the owner of the address, and this method has the
@@ -1973,6 +2021,17 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 			'method' => 'send',
 			'dtoFqcn' => EmailActivityDto::class,
 			'entityTypeId' => OwnerType::COMPANY,
+		],
+		'crm.productRow.list' => [
+			'controller' => ProductRowList::class,
+			'method' => 'list',
+			'dtoFqcn' => ProductRowListItemDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_PRODUCT_ROW_TOOL_SET_CODE,
+				'descriptionOverride' => ProductRowList::DESCRIPTION,
+			],
 		],
 		'crm.lead.productRow.add' => [
 			'controller' => ProductRow::class,
@@ -2279,16 +2338,19 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 		// segments of the name would offer `crm.product` and `crm.product.list` as if the catalog were an
 		// ordinary resource of the CRM; the method is an administrator's and answers to the scope of the
 		// module alone.
-		'crm.product.list' => [
-			'controller' => Product::class,
-			'method' => 'list',
-			'dtoFqcn' => ProductDto::class,
-			'scopes' => ['crm'],
-			'mcp' => [
-				'export' => true,
-				'toolSetCode' => self::MCP_PRODUCT_TOOL_SET_CODE,
-			],
-		],
+		// WITHHELD from the schema unconditionally (decision of 2026-10-26): the subject of the method -
+		// cards of the catalog against product rows - is being reconsidered, so nothing is published
+		// under this name, feature flag or not, until the question is settled.
+		// 'crm.product.list' => [
+		// 	'controller' => \Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Product\Product::class,
+		// 	'method' => 'list',
+		// 	'dtoFqcn' => \Bitrix\Crm\V2\Infrastructure\Rest\Dto\Product\ProductDto::class,
+		// 	'scopes' => ['crm'],
+		// 	'mcp' => [
+		// 		'export' => true,
+		// 		'toolSetCode' => self::MCP_PRODUCT_TOOL_SET_CODE,
+		// 	],
+		// ],
 		// The requisites of the whole portal, so the route names no owner and carries no service
 		// parameter. The scopes are written out for the same reason the catalog ones are: the ones built
 		// from the segments of the name would offer `crm.requisite` and `crm.requisite.list`, and an
@@ -2699,9 +2761,8 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 		],
 		// The group of the requisite of my company: one controller, the entity type of the method name
 		// as its trusted invariant. Only the two types the specification publishes are served, so there
-		// is no route built per type here. The actions of {@see MyCompanyRequisite} are named after what
-		// they do to the pair, and the segment of the method name says which pair it is about.
-		'crm.deal.requisite.getMyCompanyRequisite' => [
+		// is no route built per type here. Named as the group of the client requisite is.
+		'crm.deal.myCompanyRequisite.get' => [
 			'controller' => MyCompanyRequisite::class,
 			'method' => 'get',
 			'dtoFqcn' => MyCompanyRequisiteDto::class,
@@ -2713,7 +2774,7 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 				'descriptionOverride' => 'Get the own company requisites of a CRM deal.',
 			],
 		],
-		'crm.deal.requisite.setMyCompanyRequisite' => [
+		'crm.deal.myCompanyRequisite.set' => [
 			'controller' => MyCompanyRequisite::class,
 			'method' => 'set',
 			'dtoFqcn' => MyCompanyRequisiteDto::class,
@@ -2725,7 +2786,7 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 				'descriptionOverride' => 'Set the own company requisites of a CRM deal.',
 			],
 		],
-		'crm.smartInvoice.requisite.getMyCompanyRequisite' => [
+		'crm.smartInvoice.myCompanyRequisite.get' => [
 			'controller' => MyCompanyRequisite::class,
 			'method' => 'get',
 			'dtoFqcn' => MyCompanyRequisiteDto::class,
@@ -2737,7 +2798,7 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 				'descriptionOverride' => 'Get the own company requisites of a CRM smart invoice.',
 			],
 		],
-		'crm.smartInvoice.requisite.setMyCompanyRequisite' => [
+		'crm.smartInvoice.myCompanyRequisite.set' => [
 			'controller' => MyCompanyRequisite::class,
 			'method' => 'set',
 			'dtoFqcn' => MyCompanyRequisiteDto::class,
@@ -3138,6 +3199,189 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 					. ' the advertising integrations are not deleted here; no filter is taken.',
 			],
 		],
+		// The tracking points: the external sites and the sites of Bitrix24 the call tracker serves, the pool of
+		// numbers and emails, its distribution over the sources and the settings. The action of a route names the
+		// Editable and Required groups of its DTO, so the schema of MCP publishes the fields a write takes.
+		'crm.tracking.site.list' => [
+			'controller' => Tracking\Site::class,
+			'method' => 'list',
+			'dtoFqcn' => SiteDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'List the external sites the call tracker of the end-to-end analytics'
+					. ' serves, active or not, in the order of id with pagination only; no filter, no order.',
+			],
+		],
+		'crm.tracking.site.get' => [
+			'controller' => Tracking\Site::class,
+			'method' => 'get',
+			'dtoFqcn' => SiteDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Get an external site of the call tracker by id: its address and host,'
+					. ' whether it is active and the tracker is installed on it, the phone numbers and emails it'
+					. ' replaces and its text options.',
+			],
+		],
+		'crm.tracking.site.add' => [
+			'controller' => Tracking\Site::class,
+			'method' => 'add',
+			'dtoFqcn' => SiteDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Add an external site to the call tracker: fields.address, a URL whose host'
+					. ' no other site has, is required; isActive, replaceText, enrichText and resolveDuplicates are'
+					. ' true unless passed, phones and emails are empty unless passed.',
+			],
+		],
+		'crm.tracking.site.update' => [
+			'controller' => Tracking\Site::class,
+			'method' => 'update',
+			'dtoFqcn' => SiteDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Change an external site of the call tracker by id: only the passed fields'
+					. ' change, phones and emails are replaced as a whole, and a new address makes the site not'
+					. ' installed.',
+			],
+		],
+		'crm.tracking.site.delete' => [
+			'controller' => Tracking\Site::class,
+			'method' => 'delete',
+			'dtoFqcn' => SiteDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Delete an external site from the call tracker by id; no filter is taken.',
+			],
+		],
+		'crm.tracking.b24site.list' => [
+			'controller' => Tracking\B24Site::class,
+			'method' => 'list',
+			'dtoFqcn' => B24SiteDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'List the active sites and stores of Bitrix24 with a domain that the current'
+					. ' user reads in the sites module, each with its type, channel code and whether it is excluded'
+					. ' from the call tracker; no filter, no order.',
+			],
+		],
+		'crm.tracking.b24site.update' => [
+			'controller' => Tracking\B24Site::class,
+			'method' => 'update',
+			'dtoFqcn' => B24SiteDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Exclude a site or a store of Bitrix24 from the call tracker or return it,'
+					. ' by its id from the list and the required fields.isExcluded; the other sites keep theirs.',
+			],
+		],
+		'crm.tracking.pool.list' => [
+			'controller' => Tracking\Pool::class,
+			'method' => 'list',
+			'dtoFqcn' => PoolItemDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'List the pool of the call tracker: the numbers of the telephony lines, the'
+					. ' own phone numbers and the emails the sources can be given; the only filter is'
+					. ' [["type", "=", "phone"|"email"]], no order.',
+			],
+		],
+		'crm.tracking.pool.add' => [
+			'controller' => Tracking\Pool::class,
+			'method' => 'add',
+			'dtoFqcn' => PoolItemDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Add a phone number or an email to the pool of the call tracker:'
+					. ' fields.type (phone or email) and fields.value are required, the value is normalized, and a'
+					. ' value already in the pool, a number of a line included, is answered without a write.',
+			],
+		],
+		'crm.tracking.pool.remove' => [
+			'controller' => Tracking\Pool::class,
+			'method' => 'remove',
+			'dtoFqcn' => PoolItemDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Remove a value from the pool of the call tracker by type (phone or email)'
+					. ' and value passed at the top level, not in fields; a number of a telephony line and a value an'
+					. ' active source holds are refused, a value out of the pool changes nothing.',
+			],
+		],
+		'crm.tracking.distribution.list' => [
+			'controller' => Tracking\Distribution::class,
+			'method' => 'list',
+			'dtoFqcn' => DistributionDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'List the phone numbers and the emails of the pool that each active source'
+					. ' of the end-to-end analytics holds, the sources with a record in the order of id; no filter,'
+					. ' no order.',
+			],
+		],
+		'crm.tracking.distribution.set' => [
+			'controller' => Tracking\Distribution::class,
+			'method' => 'set',
+			'dtoFqcn' => DistributionDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Give the phone numbers or the emails of the pool to active sources of the'
+					. ' end-to-end analytics: type is phone or email and items is [{"sourceId": <id of an active'
+					. ' source, integer>, "values": [<strings>]}], both at the top level, not in fields; that kind of'
+					. ' each passed source is replaced, an empty values clears it, the other sources keep theirs, and'
+					. ' every value must be in the pool and held by at most one active source after the request.',
+			],
+		],
+		'crm.tracking.settings.get' => [
+			'controller' => Tracking\Settings::class,
+			'method' => 'get',
+			'dtoFqcn' => TrackingSettingsDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Get the settings of the end-to-end analytics: the attribution window in'
+					. ' days, whether offline attribution and the social referral domains are used, and the user'
+					. ' field of the deal the orders are bound by.',
+			],
+		],
+		'crm.tracking.settings.set' => [
+			'controller' => Tracking\Settings::class,
+			'method' => 'set',
+			'dtoFqcn' => TrackingSettingsDto::class,
+			'scopes' => ['crm'],
+			'mcp' => [
+				'export' => true,
+				'toolSetCode' => self::MCP_TRACKING_TOOL_SET_CODE,
+				'descriptionOverride' => 'Change the settings of the end-to-end analytics: only the passed fields'
+					. ' are written and the rest is kept; attributionWindow is an integer from 1 to 180, and'
+					. ' orderFieldCode as null or an empty string resets the field of the orders.',
+			],
+		],
 		'crm.tracking.ad.account.authorization' => [
 			'controller' => Tracking\Ad\Account::class,
 			'method' => 'authorization',
@@ -3427,7 +3671,8 @@ class SchemaProvider extends \Bitrix\Rest\V3\Schema\SchemaProvider
 			}
 		}
 
-		$activityRoutes = $this->createActivityRouteBuilder()->buildRoutes();
+		$activityRouteBuilder = $this->createActivityRouteBuilder();
+		$activityRoutes = [...$activityRouteBuilder->buildRoutes(), ...$activityRouteBuilder->buildGlobalRoutes()];
 		$routesConfig = array_merge($routesConfig, $activityRoutes);
 		foreach (array_keys($activityRoutes) as $actionUri)
 		{

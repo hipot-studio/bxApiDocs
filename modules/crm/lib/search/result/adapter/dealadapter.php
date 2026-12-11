@@ -12,7 +12,16 @@ class DealAdapter extends \Bitrix\Crm\Search\Result\Adapter
 			['@ID' => $ids, 'CHECK_PERMISSIONS' => 'N'],
 			false,
 			false,
-			['ID', 'TITLE', 'COMPANY_TITLE', 'CONTACT_HONORIFIC', 'CONTACT_NAME', 'CONTACT_SECOND_NAME', 'CONTACT_LAST_NAME']
+			[
+				'ID',
+				'TITLE',
+				'CATEGORY_ID',
+				'COMPANY_TITLE',
+				'CONTACT_HONORIFIC',
+				'CONTACT_NAME',
+				'CONTACT_SECOND_NAME',
+				'CONTACT_LAST_NAME',
+			]
 		);
 		while ($deal = $deals->Fetch())
 		{
@@ -35,18 +44,18 @@ class DealAdapter extends \Bitrix\Crm\Search\Result\Adapter
 	protected function prepareSubTitle(array $item): string
 	{
 		$descriptions = [];
-		if (isset($deal['COMPANY_TITLE']) && $deal['COMPANY_TITLE'] != '')
+		if (isset($item['COMPANY_TITLE']) && $item['COMPANY_TITLE'] != '')
 		{
-			$descriptions[] = $deal['COMPANY_TITLE'];
+			$descriptions[] = $item['COMPANY_TITLE'];
 		}
 
 		$descriptions[] = \CCrmContact::PrepareFormattedName(
 			[
 				'LOGIN' => '',
-				'HONORIFIC' => $deal['CONTACT_HONORIFIC'] ?? '',
-				'NAME' => $deal['CONTACT_NAME'] ?? '',
-				'SECOND_NAME' => $deal['CONTACT_SECOND_NAME'] ?? '',
-				'LAST_NAME' => $deal['CONTACT_LAST_NAME'] ?? '',
+				'HONORIFIC' => $item['CONTACT_HONORIFIC'] ?? '',
+				'NAME' => $item['CONTACT_NAME'] ?? '',
+				'SECOND_NAME' => $item['CONTACT_SECOND_NAME'] ?? '',
+				'LAST_NAME' => $item['CONTACT_LAST_NAME'] ?? '',
 			]
 		);
 

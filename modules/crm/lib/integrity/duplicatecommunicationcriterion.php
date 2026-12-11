@@ -2,6 +2,9 @@
 namespace Bitrix\Crm\Integrity;
 use Bitrix\Main;
 use Bitrix\Crm\CommunicationType;
+use Bitrix\Crm\CompanyTable;
+use Bitrix\Crm\ContactTable;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
 
 class DuplicateCommunicationCriterion extends DuplicateCriterion
 {
@@ -9,6 +12,7 @@ class DuplicateCommunicationCriterion extends DuplicateCriterion
 	protected $entityTypeID = 0;
 	protected $communicationType = '';
 	protected $value = '';
+	private array $allowedEntityTypeIds = [];
 
 	private static $entityMultiFields = array();
 
@@ -43,6 +47,13 @@ class DuplicateCommunicationCriterion extends DuplicateCriterion
 			throw new Main\ArgumentTypeException('value', 'string');
 		}
 		$this->value = $value;
+	}
+
+	public function setAllowedEntityTypeIds(array $entityTypeIds): static
+	{
+		$this->allowedEntityTypeIds = array_values(array_unique(array_map('intval', $entityTypeIds)));
+
+		return $this;
 	}
 
 	public static function getMultifieldsValues(array $multifields, $communicationType)
@@ -162,7 +173,7 @@ class DuplicateCommunicationCriterion extends DuplicateCriterion
 		$dbResult = \CCrmFieldMulti::GetListEx(
 			array(),
 			array(
-				'=ENTITY_ID' => \CCrmOwnerType::ResolveName($entityTypeID),
+				'=ENTITY_ID' => OwnerEntityIdConverter::toEntityId((int)$entityTypeID),
 				'=ELEMENT_ID' => $entityID,
 				'@TYPE_ID' => CommunicationType::getMultiFieldTypeIDs()
 			),
@@ -199,7 +210,7 @@ class DuplicateCommunicationCriterion extends DuplicateCriterion
 		$dbResult = \CCrmFieldMulti::GetListEx(
 			array(),
 			array(
-				'=ENTITY_ID' => \CCrmOwnerType::ResolveName($entityTypeID),
+				'=ENTITY_ID' => OwnerEntityIdConverter::toEntityId((int)$entityTypeID),
 				'@ELEMENT_ID' => $entityIDs,
 				'@TYPE_ID' => CommunicationType::getMultiFieldTypeIDs()
 			)
@@ -793,6 +804,10 @@ class DuplicateCommunicationCriterion extends DuplicateCriterion
 		{
 			$filter['ENTITY_TYPE_ID'] = $entityTypeID;
 		}
+		elseif(!empty($this->allowedEntityTypeIds))
+		{
+			$filter['@ENTITY_TYPE_ID'] = $this->allowedEntityTypeIds;
+		}
 
 		$listParams = $this->applyEntityCategoryFilter($entityTypeID, [
 			'select' => ['ENTITY_TYPE_ID', 'ENTITY_ID'],
@@ -804,6 +819,83 @@ class DuplicateCommunicationCriterion extends DuplicateCriterion
 			'limit' => $limit,
 		]);
 
+		return $this->fetchDuplicate($listParams);
+	}
+
+	/**
+	 * The search of {@see self::find()} within a scope: only the records of the entity types and of the
+	 * pipelines of the scope are looked for, so that the limit counts them alone. An empty scope is answered
+	 * with nothing, the index not asked.
+	 *
+	 * @param array<int, int[]|null> $scope entity type => the pipelines to look in, null for every one of them;
+	 *     only a contact and a company have pipelines to look in
+	 */
+	public function findWithin(array $scope, int $limit = 50): ?Duplicate
+	{
+		if ($this->communicationType === '' || $this->value === '')
+		{
+			return null;
+		}
+
+		$categoryTables = [
+			\CCrmOwnerType::Contact => ContactTable::class,
+			\CCrmOwnerType::Company => CompanyTable::class,
+		];
+		$runtime = [];
+		$byEntityType = [];
+		foreach ($scope as $entityTypeId => $categoryIds)
+		{
+			$entityTypeId = (int)$entityTypeId;
+			$condition = ['=ENTITY_TYPE_ID' => $entityTypeId];
+			if ($categoryIds !== null)
+			{
+				if ($categoryIds === [] || !isset($categoryTables[$entityTypeId]))
+				{
+					continue;
+				}
+
+				$alias = 'SCOPE_' . $entityTypeId;
+				$runtime[] = new Main\Entity\ReferenceField(
+					$alias,
+					$categoryTables[$entityTypeId]::getEntity(),
+					[
+						'=ref.ID' => 'this.ENTITY_ID',
+						'=this.ENTITY_TYPE_ID' => new Main\DB\SqlExpression('?i', $entityTypeId),
+					],
+					['join_type' => Main\ORM\Query\Join::TYPE_LEFT]
+				);
+				$condition['@' . $alias . '.CATEGORY_ID'] = array_map('intval', $categoryIds);
+			}
+			$byEntityType[] = $condition;
+		}
+		if ($byEntityType === [])
+		{
+			return null;
+		}
+
+		$listParams = [
+			'select' => ['ENTITY_TYPE_ID', 'ENTITY_ID'],
+			'order' => [
+				'ENTITY_TYPE_ID' => $this->sortDescendingByEntityTypeId ? 'DESC' : 'ASC',
+				'ENTITY_ID' => 'ASC'
+			],
+			'filter' => [
+				'=TYPE' => $this->communicationType,
+				'=VALUE' => self::prepareCode($this->communicationType, $this->value),
+				['LOGIC' => 'OR', ...$byEntityType],
+			],
+			'limit' => $limit > 0 ? $limit : 50,
+		];
+		if ($runtime !== [])
+		{
+			$listParams['runtime'] = $runtime;
+		}
+
+		return $this->fetchDuplicate($listParams);
+	}
+
+	private function fetchDuplicate(array $listParams): ?Duplicate
+	{
 		$dbResult = DuplicateCommunicationMatchCodeTable::getList($listParams);
 		$entities = array();
 		while($fields = $dbResult->fetch())

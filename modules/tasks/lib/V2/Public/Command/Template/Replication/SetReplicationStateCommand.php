@@ -10,6 +10,7 @@ use Bitrix\Main\Validation\ValidationResult;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Exception\Template\InvalidReplicationParamsException;
 use Bitrix\Tasks\V2\Internal\Entity\Template;
+use Bitrix\Tasks\V2\Internal\Exception\Template\ReplicationParametersNotConfiguredException;
 use Bitrix\Tasks\V2\Internal\Result\Result;
 use Bitrix\Tasks\V2\Public\Command\AbstractCommand;
 use Exception;
@@ -35,6 +36,13 @@ class SetReplicationStateCommand extends AbstractCommand
 			$handler($this);
 
 			return $result;
+		}
+		catch (ReplicationParametersNotConfiguredException $e)
+		{
+			return $result->addError(new Error(
+				$e->getMessage(),
+				'TEMPLATE_REPLICATION_PARAMETERS_NOT_CONFIGURED',
+			));
 		}
 		catch (InvalidReplicationParamsException $e)
 		{

@@ -42,4 +42,15 @@ final class LogMessageType
 	public const REPEAT_SALE_CREATED = 34;
 	public const BOOKING_CREATION_ERROR = 35;
 	public const COPIED = 36;
+
+	public const STAFFTRACK_VISIT_CREATED = 37;
+	public const STAFFTRACK_VISIT_ISSUED = 38;
+	public const STAFFTRACK_VISIT_EXCLUDED = 39;
+	public const STAFFTRACK_VISIT_DATE_CHANGED = 40;
+	public const STAFFTRACK_VISIT_WINDOW_CHANGED = 41;
+	public const STAFFTRACK_VISIT_MARKED = 42;
+	public const STAFFTRACK_VISIT_COMPLETED = 43;
+	public const STAFFTRACK_VISIT_CANCELLED = 44;
+	public const STAFFTRACK_VISIT_RESTORED = 45;
+	public const STAFFTRACK_VISIT_CHANGED = 46;
 }

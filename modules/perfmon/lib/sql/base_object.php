@@ -41,11 +41,11 @@ abstract class BaseObject
 	 * <p>
 	 * For example Table for Column.
 	 *
-	 * @param BaseObject $parent Parent object.
+	 * @param BaseObject|null $parent Parent object.
 	 *
 	 * @return BaseObject
 	 */
-	public function setParent(BaseObject $parent = null)
+	public function setParent(?BaseObject $parent = null)
 	{
 		$this->parent = $parent;
 		return $this;

@@ -17,6 +17,7 @@ class MenuListCache implements MenuListCacheInterface
 	private int $defaultTtl;
 	private int $apiVersion;
 	private string $portalDefaultPresetVersion;
+	private string $legacyKnowledgeCacheVariant;
 
 	public function __construct(
 		int $userId,
@@ -33,6 +34,19 @@ class MenuListCache implements MenuListCacheInterface
 			? 'managed:on:' . ($portalDefaultPresetCacheVersion ?? new PortalDefaultPresetCacheVersion())
 				->get($siteId ?? $this->getSiteId())
 			: 'managed:off';
+		if (!\Bitrix\Main\Loader::includeModule('landing'))
+		{
+			$this->legacyKnowledgeCacheVariant = 'legacy-knowledge:v2:unavailable';
+		}
+		elseif (is_callable([\Bitrix\Landing\Mobile\LegacyKnowledgeAccess::class, 'isMenuAllowed']))
+		{
+			$this->legacyKnowledgeCacheVariant = 'legacy-knowledge:v2:'
+				. (int)\Bitrix\Landing\Mobile\LegacyKnowledgeAccess::isMenuAllowed();
+		}
+		else
+		{
+			$this->legacyKnowledgeCacheVariant = 'legacy-knowledge:legacy';
+		}
 	}
 
 	public function get(): ?array
@@ -85,6 +99,7 @@ class MenuListCache implements MenuListCacheInterface
 			LANGUAGE_ID,
 			$this->apiVersion,
 			$this->portalDefaultPresetVersion,
+			$this->legacyKnowledgeCacheVariant,
 		];
 
 		return self::CACHE_KEY_PREFIX . md5(implode('_', $keyParts));
@@ -101,6 +116,8 @@ class MenuListCache implements MenuListCacheInterface
 		$taggedCache->registerTag('crm_initiated');
 		$taggedCache->registerTag('USER_CARD_' . (int)($this->userId / TAGGED_user_card_size));
 		$taggedCache->registerTag('sonet_user2group_U' . $this->userId);
+		// Neighbour modules reset the menu of every user at once through the shared tag
+		$taggedCache->registerTag('mobile_custom_menu');
 		$taggedCache->registerTag('mobile_custom_menu' . $this->userId);
 		$taggedCache->registerTag('crm_change_role');
 		$taggedCache->registerTag('bitrix24_left_menu');

@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Timeline\Entity;
 
 use Bitrix\Main\DB\Connection;
 use Bitrix\Main\ORM\Data\DataManager;
+use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\TextField;
@@ -40,6 +41,8 @@ use Bitrix\Main\ORM\Query\Query;
 
 class RestAppLayoutBlocksTable extends DataManager
 {
+	use DeleteByFilterTrait;
+
 	public const ACTIVITY_ITEM_TYPE = 1;
 	public const TIMELINE_ITEM_TYPE = 2;
 	public const SUSPENDED_ACTIVITY_TYPE = 3;

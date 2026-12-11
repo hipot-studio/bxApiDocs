@@ -121,6 +121,7 @@ final class GetBiTableSchemaTool extends BaseBiTool
 					'table' => $tableName,
 					'schema' => $schema,
 				],
+				$response->getSourceError(),
 			);
 		}
 

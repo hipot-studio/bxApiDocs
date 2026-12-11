@@ -2,6 +2,7 @@
 
 namespace Bitrix\Crm\Timeline\Bizproc\Dto;
 
+use Bitrix\Bizproc\Public\Event\Payload\WorkflowCommentInfo;
 use Bitrix\Crm\Timeline\Bizproc\Data\CommentStatus;
 
 final class CommentStatusChangedDto
@@ -11,6 +12,7 @@ final class CommentStatusChangedDto
 		public readonly array $documentId,
 		public readonly int $authorId,
 		public readonly CommentStatus $status,
+		public readonly ?WorkflowCommentInfo $commentInfo = null,
 	)
 	{}
 }

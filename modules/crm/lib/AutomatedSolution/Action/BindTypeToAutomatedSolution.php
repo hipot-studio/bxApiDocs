@@ -4,6 +4,7 @@ namespace Bitrix\Crm\AutomatedSolution\Action;
 
 use Bitrix\Crm\AutomatedSolution\AutomatedSolutionManager;
 use Bitrix\Crm\AutomatedSolution\Entity\AutomatedSolutionTable;
+use Bitrix\Crm\AutomatedSolution\Support\Address;
 use Bitrix\Crm\AutomatedSolution\Support\IntranetQueries;
 use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Model\Dynamic\Type;
@@ -17,16 +18,22 @@ final class BindTypeToAutomatedSolution implements Action
 {
 	private const MODULE_ID = AutomatedSolutionManager::MODULE_ID;
 
+	/**
+	 * @param array $pageFields with the key CUSTOM_SECTION_PAGE_CODE if the code of the page is set explicitly
+	 */
 	public function __construct(
 		private readonly Type $type,
 		private readonly int $automatedSolutionId,
+		private readonly array $pageFields = [],
 	)
 	{
 	}
 
 	public function execute(): Result
 	{
-		if ($this->type->getCustomSectionId() === $this->automatedSolutionId)
+		$isSameSection = $this->type->getCustomSectionId() === $this->automatedSolutionId;
+		$isPageCodeProvided = Address::isProvided($this->pageFields, Address::FIELD_PAGE_CODE);
+		if ($isSameSection && !$isPageCodeProvided)
 		{
 			// nothing to change
 			return new Result();
@@ -37,33 +44,6 @@ final class BindTypeToAutomatedSolution implements Action
 			return new Result();
 		}
 
-		$overallResult = new Result();
-
-		$intranetUpdateResult = $this->updateIntranetPage();
-		if (!$intranetUpdateResult->isSuccess())
-		{
-			return $overallResult->addErrors($intranetUpdateResult->getErrors());
-		}
-
-		$typeUpdateResult = $this->type
-			->setCustomSectionId($this->automatedSolutionId)
-			->save()
-		;
-
-		if ($typeUpdateResult->isSuccess())
-		{
-			$overallResult->setData(['isCustomSectionChanged' => true]);
-		}
-		else
-		{
-			$overallResult->addErrors($typeUpdateResult->getErrors());
-		}
-
-		return $overallResult;
-	}
-
-	private function updateIntranetPage(): Result
-	{
 		$intranetCustomSectionId = $this->getIntranetCustomSectionId();
 		if ($intranetCustomSectionId <= 0)
 		{
@@ -78,19 +58,95 @@ final class BindTypeToAutomatedSolution implements Action
 			);
 		}
 
-		$page = IntranetQueries::getPageByEntityTypeId($this->type->getEntityTypeId()) ?? new EO_CustomSectionPage();
+		$page = IntranetQueries::getPageByEntityTypeId($this->type->getEntityTypeId());
+		if (
+			$isSameSection
+			&& $page?->getCustomSectionId() === $intranetCustomSectionId
+			&& $page->getCode() === $this->pageFields[Address::FIELD_PAGE_CODE]
+		)
+		{
+			// the same address, nothing to change
+			return new Result();
+		}
 
-		// actualize all data
-		$page
-			->setTitle($this->type->getTitle())
-			->setCode('') // empty string to provoke CODE regeneration
-			->setModuleId(self::MODULE_ID)
-			->setCustomSectionId($intranetCustomSectionId)
-			->setSettings($this->getPageSettingsValue())
-			->setSort($page->getSort() ?: $this->calculateSortForNewPage($intranetCustomSectionId))
+		// the generated code of a moved page is taken under the same lock as an explicit one
+		return (new Address())->run(
+			Address::getPagesLockName($intranetCustomSectionId),
+			Address::FIELD_PAGE_CODE,
+			fn(): Result => $this->save($intranetCustomSectionId, $page, $isSameSection, $isPageCodeProvided),
+		);
+	}
+
+	private function save(
+		int $intranetCustomSectionId,
+		?EO_CustomSectionPage $page,
+		bool $isSameSection,
+		bool $isPageCodeProvided,
+	): Result
+	{
+		$pageCode = '';
+		if ($isPageCodeProvided)
+		{
+			$validationResult = Address::validatePage(
+				$this->pageFields[Address::FIELD_PAGE_CODE],
+				$intranetCustomSectionId,
+				$page?->getId(),
+			);
+			if (!$validationResult->isSuccess())
+			{
+				return $validationResult;
+			}
+
+			$pageCode = $this->pageFields[Address::FIELD_PAGE_CODE];
+		}
+
+		// a new address in the same section is not a move: the type and its permissions are not touched
+		if ($isSameSection && $page?->getCustomSectionId() === $intranetCustomSectionId)
+		{
+			return $page->setCode($pageCode)->save();
+		}
+
+		$intranetUpdateResult = $this->updateIntranetPage($intranetCustomSectionId, $page, $pageCode);
+		if (!$intranetUpdateResult->isSuccess())
+		{
+			return (new Result())->addErrors($intranetUpdateResult->getErrors());
+		}
+
+		$typeUpdateResult = $this->type
+			->setCustomSectionId($this->automatedSolutionId)
+			->save()
 		;
+		if (!$typeUpdateResult->isSuccess())
+		{
+			return (new Result())->addErrors($typeUpdateResult->getErrors());
+		}
 
-		return $page->save();
+		return (new Result())->setData(['isCustomSectionChanged' => true]);
+	}
+
+	private function updateIntranetPage(
+		int $intranetCustomSectionId,
+		?EO_CustomSectionPage $page,
+		string $pageCode,
+	): Result
+	{
+		// actualize all data, an empty code provokes its generation
+		$fields = [
+			'TITLE' => $this->type->getTitle(),
+			'CODE' => $pageCode,
+			'MODULE_ID' => self::MODULE_ID,
+			'CUSTOM_SECTION_ID' => $intranetCustomSectionId,
+			'SETTINGS' => $this->getPageSettingsValue(),
+			'SORT' => $page?->getSort() ?: $this->calculateSortForNewPage($intranetCustomSectionId),
+		];
+
+		if ($page === null)
+		{
+			return CustomSectionPageTable::add($fields);
+		}
+
+		// the array API passes an unchanged TITLE to the ORM event, so the code is generated from it, not randomly
+		return CustomSectionPageTable::update($page->getId(), $fields);
 	}
 
 	private function getIntranetCustomSectionId(): ?int

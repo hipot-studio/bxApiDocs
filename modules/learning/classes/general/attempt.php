@@ -405,13 +405,15 @@ abstract class CAllTestAttempt
 			)
 		);
 
+		if (!$res)
+			return false;
+
+		$result = CTestAttempt::OnAttemptChange($ATTEMPT_ID);
+
 		foreach(GetModuleEvents('learning', 'OnAfterAttemptFinished', true) as $arEvent)
 			ExecuteModuleEventEx($arEvent, array($ATTEMPT_ID));
 
-		if($res)
-			return CTestAttempt::OnAttemptChange($ATTEMPT_ID);
-		else
-			return false;
+		return $result;
 	}
 
 
@@ -707,6 +709,9 @@ abstract class CAllTestAttempt
 		 *       in the course (unilesson_id in QUESTIONS_FROM_ID)
 		 */
 
+		// Counted from inserted rows: a separate SELECT COUNT(*) may hit a lagging replica and return 0
+		$questionsCount = 0;
+
 		if ($arTest["QUESTIONS_FROM"] == "C" || $arTest["QUESTIONS_FROM"] == "L")
 		{
 			$courseId = $arTest['COURSE_ID'] + 0;
@@ -786,6 +791,7 @@ abstract class CAllTestAttempt
 				}
 			}
 			$DB->Commit();
+			$questionsCount = count($Values);
 		}
 		elseif (($arTest["QUESTIONS_FROM"] == "H" || $arTest["QUESTIONS_FROM"] == "S" || $arTest["QUESTIONS_FROM"] == "R") && $arTest["QUESTIONS_FROM_ID"])
 		{
@@ -843,7 +849,10 @@ abstract class CAllTestAttempt
 				{
 					$rc = $DB->Query($strSql);
 					if ($rc && intval($rc->AffectedRowsCount()) > 0)
+					{
+						$questionsCount = count($arSqlSubstrings);
 						$success = true;
+					}
 				}
 			}
 
@@ -893,7 +902,10 @@ abstract class CAllTestAttempt
 				{
 					$rc = $DB->Query($strSql);
 					if ($rc && intval($rc->AffectedRowsCount()) > 0)
+					{
+						$questionsCount = count($arSqlSubstrings);
 						$success = true;
+					}
 				}
 			}
 
@@ -906,7 +918,7 @@ abstract class CAllTestAttempt
 		else
 			return (false);
 
-		$strSql = "UPDATE b_learn_attempt SET QUESTIONS = '".CTestResult::GetCount($ATTEMPT_ID)."' WHERE ID = ".$ATTEMPT_ID;
+		$strSql = "UPDATE b_learn_attempt SET QUESTIONS = ".$questionsCount." WHERE ID = ".$ATTEMPT_ID;
 		$DB->Query($strSql);
 
 		return true;

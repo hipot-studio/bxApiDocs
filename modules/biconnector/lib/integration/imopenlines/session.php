@@ -9,6 +9,7 @@ use Bitrix\BIConnector\DataSource\Dataset;
 use Bitrix\BIConnector\DataSource\Field\DateTimeField;
 use Bitrix\BIConnector\DataSource\Field\IntegerField;
 use Bitrix\BIConnector\DataSource\Field\StringField;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class Session extends Dataset
 {
@@ -149,8 +150,12 @@ class Session extends Dataset
 				)
 				->setJoin($clientJoin)
 			,
-			(new IntegerField('OPERATOR_ID')),
+			(new IntegerField('OPERATOR_ID'))
+				->setKind(FieldKind::EMPLOYEE)
+			,
 			(new StringField('OPERATOR_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('OPERATOR_ID')} > 0 THEN
 						concat_ws(
@@ -163,6 +168,8 @@ class Session extends Dataset
 				->setJoin($operatorJoin)
 			,
 			(new StringField('OPERATOR'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('OPERATOR_ID')} > 0 THEN
 						concat_ws(

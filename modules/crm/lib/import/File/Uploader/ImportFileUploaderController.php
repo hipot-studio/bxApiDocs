@@ -6,10 +6,12 @@ use Bitrix\Crm\Import\Enum\Encoding;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Main\Config\Ini;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\FileInfo;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\UploaderController;
+use Bitrix\UI\FileUploader\UploadRequest;
 use Bitrix\UI\FileUploader\UploadResult;
 use CCrmOwnerType;
 use CFile;
@@ -42,7 +44,7 @@ final class ImportFileUploaderController extends UploaderController
 		return $configuration;
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return $this->canImport();
 	}

@@ -3,7 +3,6 @@
 namespace Bitrix\Rest\V3\Documentation;
 
 use Bitrix\Main\DI\ServiceLocator;
-use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\LocalizableMessage;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
@@ -32,6 +31,7 @@ use Bitrix\Rest\V3\Schema\MethodDescription;
 use Bitrix\Rest\V3\Schema\TypeAliasRegistry;
 use Bitrix\Rest\V3\Schema\ControllerData;
 use Bitrix\Rest\V3\Schema\ModuleManager;
+use Bitrix\Rest\V3\Schema\SchemaIsolationException;
 use Bitrix\Rest\V3\Schema\SchemaManager;
 use Bitrix\Rest\V3\Structure\Aggregation\AggregationType;
 use ReflectionClass;
@@ -59,6 +59,13 @@ class DocumentationManager
 	 */
 	private static array $contollersReflections = [];
 
+	/**
+	 * The first DTO that could not be created while the current module was documented, with its error.
+	 *
+	 * @var array{string, \Throwable}|null
+	 */
+	private ?array $dtoFailure = null;
+
 	private const AVAILABLE_DEFAULT_RESPONSES = [
 		ArrayResponse::class,
 		GetResponse::class,
@@ -71,8 +78,7 @@ class DocumentationManager
 	];
 
 	private array $formatTypes = [
-		'float' => ['type' => 'float'],
-		'array' => ['type' => 'array'],
+		'float' => ['type' => 'number', 'format' => 'double'],
 		'bool' => ['type' => 'boolean'],
 		'int' => ['type' => 'integer', 'format' => 'int64'],
 		'string' => ['type' => 'string'],
@@ -88,10 +94,12 @@ class DocumentationManager
 
 	/**
 	 * @throws ReflectionException
+	 * @throws DtoSchemaNameCollisionException when two DTO classes get the same schema name
 	 */
 	public function generateDataForJson(): array
 	{
 		$dtoSchemas = [];
+		$schemaNameRegistry = new DtoSchemaNameRegistry();
 
 		$file = [
 			'openapi' => '3.0.0',
@@ -112,11 +120,31 @@ class DocumentationManager
 			$this->schemaManager->getMethodDescriptions(),
 			static fn(MethodDescription $methodDescription): bool => $methodDescription->isEnabled && !$methodDescription->isHidden,
 		);
-		$this->schemaManager->ensureGeneratedDtoClassesLoadedFromMethodDescriptions($methodDescriptions);
+		$preparedMethodDescriptions = $this->schemaManager->ensureGeneratedDtoClassesLoadedByModule(
+			$methodDescriptions,
+		);
+		// a module whose generated DTOs could not be prepared is left out with its controllers
+		$skippedModules = array_diff(
+			array_column($methodDescriptions, 'module'),
+			array_column($preparedMethodDescriptions, 'module'),
+		);
+		$methodDescriptions = $preparedMethodDescriptions;
 		$moduleControllers = $this->schemaManager->getControllersByModules();
+		// paths of the methods kept by a controller of another module, as the field methods by the system controllers
+		// of rest: they are left out with their module
+		$foreignPathUris = [];
 
 		foreach ($moduleControllers as $moduleId => $controllers)
 		{
+			if (in_array($moduleId, $skippedModules, true))
+			{
+				continue;
+			}
+
+			$fileBeforeModule = $file;
+			$dtoSchemasBeforeModule = $dtoSchemas;
+			$schemaNameRegistryBeforeModule = clone $schemaNameRegistry;
+
 			$file['tags'][] = [
 				'name' => $moduleId,
 				'description' => $moduleId . ' module methods',
@@ -135,12 +163,21 @@ class DocumentationManager
 					{
 						continue;
 					}
-					$this->collectDtoSchemas($dto, $customModuleSchemas[$moduleId] ?? [], $dtoSchemas);
+					$this->collectDtoSchemas(
+						$dto,
+						$customModuleSchemas[$moduleId] ?? [],
+						$dtoSchemas,
+						$schemaNameRegistry,
+					);
 				}
 
 				foreach ($controllerData->getMethods() as $controllerMethodDescription)
 				{
-					if (!$controllerMethodDescription->isEnabled || $controllerMethodDescription->isHidden)
+					if (
+						!$controllerMethodDescription->isEnabled
+						|| $controllerMethodDescription->isHidden
+						|| in_array($controllerMethodDescription->module, $skippedModules, true)
+					)
 					{
 						continue;
 					}
@@ -151,6 +188,7 @@ class DocumentationManager
 							$methodDto,
 							$customModuleSchemas[$moduleId] ?? [],
 							$dtoSchemas,
+							$schemaNameRegistry,
 						);
 					}
 					if (isset($customModuleMethods[$controllerData->module][$controllerMethodDescription->actionUri]))
@@ -185,7 +223,12 @@ class DocumentationManager
 									$extraDto = $this->getDtoByClass($extraResponseProperty);
 									if ($extraDto !== null)
 									{
-										$this->collectDtoSchemas($extraDto, $customModuleSchemas[$moduleId] ?? [], $dtoSchemas);
+										$this->collectDtoSchemas(
+											$extraDto,
+											$customModuleSchemas[$moduleId] ?? [],
+											$dtoSchemas,
+											$schemaNameRegistry,
+										);
 									}
 								}
 							}
@@ -203,7 +246,37 @@ class DocumentationManager
 						$file['paths'][$this->getPathUri($controllerMethodDescription->actionUri)]['get'] = $methodData;
 						unset($file['paths'][$this->getPathUri($controllerMethodDescription->actionUri)]['get']['requestBody']);
 					}
+					if ($controllerMethodDescription->module !== $moduleId)
+					{
+						$foreignPathUris[$controllerMethodDescription->module][]
+							= $this->getPathUri($controllerMethodDescription->actionUri);
+					}
 				}
+			}
+
+			if ($this->dtoFailure !== null)
+			{
+				// a module whose DTO cannot be created is left out with everything documented for it
+				[$dtoFqcn, $exception] = $this->dtoFailure;
+				$this->dtoFailure = null;
+				$this->schemaManager->markModuleUnavailable(
+					$moduleId,
+					SchemaIsolationException::STAGE_DTO_PREPARATION,
+					$dtoFqcn,
+					$exception,
+				);
+				$file = $fileBeforeModule;
+				$dtoSchemas = $dtoSchemasBeforeModule;
+				$schemaNameRegistry = $schemaNameRegistryBeforeModule;
+				$skippedModules[] = $moduleId;
+				foreach ($foreignPathUris[$moduleId] ?? [] as $pathUri)
+				{
+					unset($file['paths'][$pathUri]);
+				}
+				$methodDescriptions = array_filter(
+					$methodDescriptions,
+					static fn(MethodDescription $methodDescription): bool => $methodDescription->module !== $moduleId,
+				);
 			}
 		}
 
@@ -232,10 +305,15 @@ class DocumentationManager
 		return $file;
 	}
 
-	private function collectDtoSchemas(Dto $dto, array $customSchemas, array &$dtoSchemas): void
+	private function collectDtoSchemas(
+		Dto $dto,
+		array $customSchemas,
+		array &$dtoSchemas,
+		DtoSchemaNameRegistry $schemaNameRegistry,
+	): void
 	{
 		$dtoSchemaName = TypeAliasRegistry::toPublicType($dto);
-		if (isset($dtoSchemas[$dtoSchemaName]))
+		if (!$schemaNameRegistry->register($dtoSchemaName, $dto::class))
 		{
 			return;
 		}
@@ -259,12 +337,16 @@ class DocumentationManager
 				{
 					continue;
 				}
-				$this->collectDtoSchemas($dto, $customSchemas, $dtoSchemas);
+				$this->collectDtoSchemas($dto, $customSchemas, $dtoSchemas, $schemaNameRegistry);
 			}
 			elseif ($type === DtoCollection::class && TypeHelper::isDto($field->getElementType()))
 			{
 				$dto = $this->getDtoByClass($field->getElementType());
-				$this->collectDtoSchemas($dto, $customSchemas, $dtoSchemas);
+				if ($dto === null)
+				{
+					continue;
+				}
+				$this->collectDtoSchemas($dto, $customSchemas, $dtoSchemas, $schemaNameRegistry);
 			}
 		}
 	}
@@ -277,17 +359,32 @@ class DocumentationManager
 		{
 			if (!empty($moduleConfig->documentation['schemas']) && is_array($moduleConfig->documentation['schemas']))
 			{
-				if (!Loader::includeModule($moduleId))
+				if (!$this->schemaManager->tryIncludeModule($moduleId))
 				{
 					continue;
 				}
 
 				foreach ($moduleConfig->documentation['schemas'] as $schemaObject => $schemaClass)
 				{
-					if (is_subclass_of($schemaClass, SchemaProvider::class))
+					try
 					{
-						$class = new $schemaClass();
-						$documentationSchemas[$moduleId][$schemaObject] = $class->getDocumentation();
+						if (is_subclass_of($schemaClass, SchemaProvider::class))
+						{
+							$class = new $schemaClass();
+							$documentationSchemas[$moduleId][$schemaObject] = $class->getDocumentation();
+						}
+					}
+					catch (\Throwable $exception)
+					{
+						unset($documentationSchemas[$moduleId]);
+						$this->schemaManager->markModuleUnavailable(
+							$moduleId,
+							SchemaIsolationException::STAGE_DOCUMENTATION,
+							$schemaClass,
+							$exception,
+						);
+
+						continue 2;
 					}
 				}
 			}
@@ -304,17 +401,32 @@ class DocumentationManager
 		{
 			if (!empty($moduleConfig->documentation['methods']) && is_array($moduleConfig->documentation['methods']))
 			{
-				if (!Loader::includeModule($moduleId))
+				if (!$this->schemaManager->tryIncludeModule($moduleId))
 				{
 					continue;
 				}
 
 				foreach ($moduleConfig->documentation['methods'] as $methodUri => $methodDocumentationClass)
 				{
-					if (is_subclass_of($methodDocumentationClass, MethodProvider::class))
+					try
 					{
-						$class = new $methodDocumentationClass($this->language);
-						$documentationMethods[$moduleId][$methodUri] = $class->getDocumentation();
+						if (is_subclass_of($methodDocumentationClass, MethodProvider::class))
+						{
+							$class = new $methodDocumentationClass($this->language);
+							$documentationMethods[$moduleId][$methodUri] = $class->getDocumentation();
+						}
+					}
+					catch (\Throwable $exception)
+					{
+						unset($documentationMethods[$moduleId]);
+						$this->schemaManager->markModuleUnavailable(
+							$moduleId,
+							SchemaIsolationException::STAGE_DOCUMENTATION,
+							$methodDocumentationClass,
+							$exception,
+						);
+
+						continue 2;
 					}
 				}
 			}
@@ -347,7 +459,7 @@ class DocumentationManager
 								'type' => 'array',
 								'items' => $dto ? [
 									'$ref' => '#/components/schemas/' . TypeAliasRegistry::toPublicType($dto),
-								] : [],
+								] : $this->getArrayItemsFormat(null),
 							],
 						],
 					];
@@ -361,7 +473,7 @@ class DocumentationManager
 							'type' => 'array',
 							'items' => $dto ? [
 								'$ref' => '#/components/schemas/' . TypeAliasRegistry::toPublicType($dto),
-							] : [],
+							] : $this->getArrayItemsFormat(null),
 						],
 						'hasMore' => [
 							'type' => 'boolean',
@@ -403,7 +515,7 @@ class DocumentationManager
 			};
 		};
 
-		$baseResponse = function (array $result = []) {
+		$baseResponse = function (array|\stdClass $result = []) {
 			return [
 				'type' => 'object',
 				'properties' => [
@@ -411,6 +523,12 @@ class DocumentationManager
 				],
 			];
 		};
+
+		if ($returnTypeClass === ArrayResponse::class)
+		{
+			// any PHP array: a list or an empty array is encoded as a JSON list
+			return $baseResponse(new \stdClass());
+		}
 
 		if (in_array($returnTypeClass, self::AVAILABLE_DEFAULT_RESPONSES, true))
 		{
@@ -479,13 +597,54 @@ class DocumentationManager
 					'$ref' => '#/components/schemas/' . TypeAliasRegistry::toPublicType($extraProperty),
 				];
 			}
-			elseif (isset($this->formatTypes[$extraPropertyType]))
+			elseif (($typeFormat = $this->getTypeFormat($extraPropertyType)) !== null)
 			{
-				$properties[$extraPropertyName] = $this->formatTypes[$extraPropertyType];
+				$properties[$extraPropertyName] = $typeFormat;
 			}
 		}
 
 		return $properties;
+	}
+
+	private function getTypeFormat(string $type, ?string $elementType = null): ?array
+	{
+		if ($type === 'array')
+		{
+			return [
+				'type' => 'array',
+				'items' => $this->getArrayItemsFormat($elementType),
+			];
+		}
+
+		return $this->formatTypes[$type] ?? null;
+	}
+
+	/**
+	 * OpenAPI 3.0 requires items for every array; an empty schema allows elements of any type.
+	 */
+	private function getArrayItemsFormat(?string $elementType): array|\stdClass
+	{
+		if ($elementType === 'object')
+		{
+			return ['type' => 'object'];
+		}
+
+		if ($elementType === 'array')
+		{
+			return ['type' => 'array', 'items' => new \stdClass()];
+		}
+
+		if ($elementType !== null && isset($this->formatTypes[$elementType]))
+		{
+			return $this->formatTypes[$elementType];
+		}
+
+		if ($elementType !== null && TypeHelper::isBackedEnum($elementType))
+		{
+			return $this->getBackedEnumFormat($elementType);
+		}
+
+		return new \stdClass();
 	}
 
 	private function getExtraResponseProperties(string $returnTypeClass): array
@@ -539,6 +698,16 @@ class DocumentationManager
 			$result = $this->getFormatByType($field);
 		}
 
+		if (
+			$field->isNullable()
+			&& !isset($result['$ref'])
+			&& !isset($result['enum'])
+			&& in_array($result['type'] ?? null, ['string', 'integer', 'number', 'boolean', 'object', 'array'], true)
+		)
+		{
+			$result['nullable'] = true;
+		}
+
 		if ($field->getTitle() !== null)
 		{
 			$result['title'] = $field->getTitle() instanceof LocalizableMessage ? $field->getTitle()->localize($this->language) : $field->getTitle();
@@ -565,9 +734,10 @@ class DocumentationManager
 			];
 		}
 
-		if (isset($this->formatTypes[$field->getPropertyType()]))
+		$typeFormat = $this->getTypeFormat($field->getPropertyType(), $field->getElementType());
+		if ($typeFormat !== null)
 		{
-			return $this->formatTypes[$field->getPropertyType()];
+			return $typeFormat;
 		}
 
 		if ($field->getPropertyType() === DtoCollection::class)
@@ -636,16 +806,14 @@ class DocumentationManager
 		return $result;
 	}
 
-	private function getRequestTypeProperties(ReflectionParameter $parameter): array
+	private function getRequestTypeProperties(ReflectionParameter $parameter): array|\stdClass
 	{
-		if (!$parameter->getType() instanceof ReflectionNamedType)
+		$type = $parameter->getType();
+		$result = $type instanceof ReflectionNamedType ? $this->getPropertyTypeProperties($type->getName()) : null;
+		if ($result === null)
 		{
-			return [
-				'type' => 'unknown',
-			];
+			return $this->getNonScalarTypeFormat($type);
 		}
-
-		$result = $this->getPropertyTypeProperties($parameter->getType()->getName());
 
 		if ($parameter->isDefaultValueAvailable() && $parameter->getDefaultValue() !== null)
 		{
@@ -668,16 +836,15 @@ class DocumentationManager
 				'example' => 'string',
 			],
 			'float' => [
-				'type' => 'float',
+				'type' => 'number',
+				'format' => 'double',
 				'example' => 1.0,
 			],
 			'bool' => [
 				'type' => 'boolean',
 				'example' => true,
 			],
-			'array' => [
-				'type' => 'array',
-			],
+			'array' => $this->getTypeFormat('array'),
 			default => null,
 		};
 
@@ -694,7 +861,24 @@ class DocumentationManager
 		return null;
 	}
 
-	private function getExamplesByDtoClass(\ReflectionProperty $property, ?DtoExample $dtoExample, MethodDescription $methodDescription): array
+	/**
+	 * Describes a type without a scalar format: a class is an object, while mixed and union types allow any value.
+	 */
+	private function getNonScalarTypeFormat(?\ReflectionType $type): array|\stdClass
+	{
+		if ($type instanceof ReflectionNamedType && ($type->getName() === 'object' || !$type->isBuiltin()))
+		{
+			return $this->formatTypes[$type->getName()] ?? ['type' => 'object'];
+		}
+
+		return new \stdClass();
+	}
+
+	private function getExamplesByDtoClass(
+		\ReflectionProperty $property,
+		?DtoExample $dtoExample,
+		MethodDescription $methodDescription,
+	): array|\stdClass
 	{
 		return match ($property->getName())
 		{
@@ -711,9 +895,7 @@ class DocumentationManager
 				],
 			],
 			'filter' => call_user_func(function () use ($methodDescription) {
-				$result = [
-					'type' => 'array',
-				];
+				$result = $this->getTypeFormat('array');
 				if ($methodDescription->method !== 'tail')
 				{
 					$result['example'] = [['id', '>=', 1], ['id', 1], ['id', 'in', [1, 2, 3]]];
@@ -782,10 +964,14 @@ class DocumentationManager
 				],
 			],
 			default => call_user_func(function () use ($methodDescription, $property) {
-				$propertyType = $this->getPropertyTypeProperties($property->getType()->getName());
+				$type = $property->getType();
+				$propertyType = $type instanceof ReflectionNamedType
+					? $this->getPropertyTypeProperties($type->getName())
+					: null
+				;
 				if ($propertyType === null)
 				{
-					return ['type' => 'unknown'];
+					return $this->getNonScalarTypeFormat($type);
 				}
 
 				if ($property->getType()->getName() === 'array' && !empty($property->getAttributes(ElementType::class)))
@@ -898,7 +1084,7 @@ class DocumentationManager
 					$requestTypeReflection = new ReflectionClass($parameter->getType()->getName());
 					if ($requestTypeReflection->isSubclassOf(Request::class))
 					{
-						$dto = $methodDescription->dtoFqcn ? $methodDescription->dtoFqcn::create() : null;
+						$dto = $this->getDtoByClass($methodDescription->dtoFqcn);
 						foreach ($requestTypeReflection->getProperties(\ReflectionProperty::IS_PUBLIC) as $property)
 						{
 							$hiddenAttributes = $property->getAttributes(Hidden::class);
@@ -991,6 +1177,9 @@ class DocumentationManager
 		return new DtoExample(get_class($dto), $selectable, $editable, $sortable, $required);
 	}
 
+	/**
+	 * Returns null for a DTO that throws while it is created and remembers the first one to leave its module out.
+	 */
 	private function getDtoByClass(?string $dtoFqcn): ?Dto
 	{
 		if ($dtoFqcn === null)
@@ -1004,8 +1193,10 @@ class DocumentationManager
 			{
 				$dto = $dtoFqcn::create();
 			}
-			catch (\Exception $e)
+			catch (\Throwable $exception)
 			{
+				$this->dtoFailure ??= [$dtoFqcn, $exception];
+
 				return null;
 			}
 

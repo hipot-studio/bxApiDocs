@@ -30,6 +30,7 @@ use Bitrix\Crm\Service\Sign\B2e\StageService;
 use Bitrix\Crm\Service\Sign\B2e\StatusService;
 use Bitrix\Crm\Service\Sign\B2e\TriggerService;
 use Bitrix\Crm\Service\Sign\B2e\TypeService;
+use Bitrix\Crm\Service\Timeline\OriginActivity\BindingResolver;
 use Bitrix\Crm\Summary\SummaryFactory;
 use Bitrix\Crm\Timeline;
 use Bitrix\Crm\V2\Internal\Access\Activity\ActivityAccess;
@@ -617,6 +618,11 @@ class Container
 		return ServiceLocator::getInstance()->get('crm.timeline.factory.activityItem');
 	}
 
+	public function getTimelineOriginActivityBindingResolver(): BindingResolver
+	{
+		return ServiceLocator::getInstance()->get('crm.timeline.originActivity.bindingResolver');
+	}
+
 	public function getRestEventManager(): Integration\Rest\EventManager
 	{
 		return ServiceLocator::getInstance()->get('crm.integration.rest.eventManager');
@@ -774,9 +780,31 @@ class Container
 		}
 	}
 
+	public function invalidateTypeRuntimeCache(int $typeId, int $entityTypeId): void
+	{
+		$serviceLocator = ServiceLocator::getInstance();
+		$serviceLocator->addInstance(
+			static::getIdentifierByClassName(Type::class, ['id', $typeId]),
+			null
+		);
+		$serviceLocator->addInstance(
+			static::getIdentifierByClassName(Type::class, ['entityTypeId', $entityTypeId]),
+			null
+		);
+		$serviceLocator->addInstance(
+			static::getIdentifierByClassName(static::$dynamicFactoriesClassName, [$entityTypeId]),
+			null
+		);
+	}
+
 	public function getPullEventsQueue(): PullEventsQueue
 	{
 		return ServiceLocator::getInstance()->get('crm.service.pullEventsQueue');
+	}
+
+	public function getStagePullEventsQueue(): StagePullEventsQueue
+	{
+		return ServiceLocator::getInstance()->get('crm.service.stagePullEventsQueue');
 	}
 
 	public function getLastActivity(): LastActivity

@@ -15,6 +15,7 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Provider\Params\SelectInterface;
 use Bitrix\Main\Validation\Engine\AutoWire\ValidationParameter;
 use Bitrix\Tasks\DI\Container;
+use Bitrix\Tasks\V2\Infrastructure\Controller\AutoWire\MissingEntityParameter;
 use Bitrix\Tasks\V2\Infrastructure\Controller\Request\TaskListRequest;
 use Bitrix\Tasks\V2\Internal\Access\AccessUserErrorInterface;
 use Bitrix\Tasks\V2\Internal\Access\AttributeAccessInterface;
@@ -37,6 +38,7 @@ use Bitrix\Tasks\V2\Public\Provider\Params\Template\Relation\RelationTemplateSel
 use Bitrix\Tasks\V2\Public\Provider\Params\Template\TemplateParams;
 use ReflectionAttribute;
 use ReflectionMethod;
+use ReflectionParameter;
 
 abstract class BaseController extends JsonController
 {
@@ -49,6 +51,7 @@ abstract class BaseController extends JsonController
 		return array_merge(
 			$this->getExactParameters(),
 			$this->getInjectionParameters(),
+			$this->getFallbackParameters(),
 		);
 	}
 
@@ -114,6 +117,11 @@ abstract class BaseController extends JsonController
 			),
 			new ExactParameter(
 				Entity\Task::class,
+				'sourceTask',
+				fn (string $className, array $sourceTask): ?EntityInterface => $this->getWithAccess($this, 'sourceTask', Entity\Task::mapFromArray($sourceTask)),
+			),
+			new ExactParameter(
+				Entity\Task::class,
 				'relatedTask',
 				fn (string $className, array $relatedTask): ?EntityInterface => $this->getWithAccess($this, 'relatedTask', Entity\Task::mapFromArray($relatedTask)),
 			),
@@ -151,6 +159,11 @@ abstract class BaseController extends JsonController
 				Entity\Template::class,
 				'template',
 				fn (string $className, array $template): ?EntityInterface => $this->getWithAccess($this, 'template', Entity\Template::mapFromArray($template)),
+			),
+			new ExactParameter(
+				Entity\Template::class,
+				'sourceTemplate',
+				fn (string $className, array $sourceTemplate): ?EntityInterface => $this->getWithAccess($this, 'sourceTemplate', Entity\Template::mapFromArray($sourceTemplate)),
 			),
 			new ExactParameter(
 				Entity\Template\TemplateCollection::class,
@@ -272,6 +285,21 @@ abstract class BaseController extends JsonController
 			new ValidationParameter(
 				TaskListRequest::class,
 				fn() => TaskListRequest::createFromRequest($this->getRequest()),
+			),
+		];
+	}
+
+	/**
+	 * Closes the autowire chain for entity arguments: without it the binder builds a bare entity
+	 * through the service locator, skipping both the id check and the access attributes.
+	 */
+	protected function getFallbackParameters(): array
+	{
+		return [
+			new MissingEntityParameter(
+				fn (ReflectionParameter $parameter): bool => $this->attributesRequireExistingId(
+					$this->getArgumentAccessAttributes($this, $parameter->getName()),
+				),
 			),
 		];
 	}

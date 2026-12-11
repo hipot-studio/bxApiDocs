@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Controller\Timeline\Layout;
 
 use Bitrix\Crm\Controller\Base;
 use Bitrix\Crm\Controller\ErrorCode;
+use Bitrix\Crm\Controller\Validator\Entity\ReadPermission;
 use Bitrix\Crm\Controller\Validator\Timeline\BindingExists;
 use Bitrix\Crm\Engine\ActionFilter\CheckRestApplicationContext;
 use Bitrix\Crm\ItemIdentifier;
@@ -15,6 +16,7 @@ use Bitrix\Crm\Service\Timeline\Item\LogMessage;
 use Bitrix\Crm\Timeline\Controller;
 use Bitrix\Crm\Timeline\Entity\Object\TimelineBinding;
 use Bitrix\Crm\Timeline\Entity\Repository\RestAppLayoutBlocksRepository;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\Error;
 
 class Blocks extends Base
@@ -38,7 +40,6 @@ class Blocks extends Base
 
 	public function getAction(\CRestServer $server, int $entityTypeId, int $entityId, int $timelineId): ?array
 	{
-		$bindings = [$timelineId, $entityTypeId, $entityId];
 		$itemIdentifier = ItemIdentifier::createByParams($entityTypeId, $entityId);
 		if ($itemIdentifier === null)
 		{
@@ -47,10 +48,7 @@ class Blocks extends Base
 			return null;
 		}
 
-		if (
-			!$this->validateBindings(...$bindings)
-			|| !$this->validateReadPermission($itemIdentifier)
-		)
+		if (!$this->validateRequest($itemIdentifier, $timelineId, false, false))
 		{
 			return null;
 		}
@@ -81,11 +79,7 @@ class Blocks extends Base
 			return null;
 		}
 
-		if (
-			!$this->validateBindings(...$bindings)
-			|| !$this->validateTimelineItem(...$bindings)
-			|| !$this->validateUpdatePermission($itemIdentifier)
-		)
+		if (!$this->validateRequest($itemIdentifier, $timelineId, true, true))
 		{
 			return null;
 		}
@@ -123,10 +117,7 @@ class Blocks extends Base
 			return null;
 		}
 
-		if (
-			!$this->validateBindings(...$bindings)
-			|| !$this->validateUpdatePermission($itemIdentifier)
-		)
+		if (!$this->validateRequest($itemIdentifier, $timelineId, true, false))
 		{
 			return null;
 		}
@@ -154,6 +145,46 @@ class Blocks extends Base
 		return [
 			'success' => true,
 		];
+	}
+
+	/**
+	 * Whether a record is bound to a timeline entry is told to the one who may read the record. To a reader a client
+	 * may be closed to, a record he may not read is refused the same way bound or not: the two answers apart would
+	 * name the hidden client of the record the entry is of.
+	 */
+	private function validateRequest(
+		ItemIdentifier $itemIdentifier,
+		int $timelineId,
+		bool $isWrite,
+		bool $isOfConfigurableItem,
+	): bool
+	{
+		$bindings = [$timelineId, $itemIdentifier->getEntityTypeId(), $itemIdentifier->getEntityId()];
+		$validatePermission = fn (): bool => $isWrite
+			? $this->validateUpdatePermission($itemIdentifier)
+			: $this->validateReadPermission($itemIdentifier)
+		;
+
+		if (!$this->isBindingToldToReader($itemIdentifier) && !$validatePermission())
+		{
+			return false;
+		}
+
+		return $this->validateBindings(...$bindings)
+			&& (!$isOfConfigurableItem || $this->validateTimelineItem(...$bindings))
+			&& $validatePermission()
+		;
+	}
+
+	private function isBindingToldToReader(ItemIdentifier $itemIdentifier): bool
+	{
+		$readerId = (int)Container::getInstance()->getContext()->getUserId();
+		if (!FormActivityConcealment::forHitReader($readerId)->mayClose())
+		{
+			return true;
+		}
+
+		return (new ReadPermission())->validate($itemIdentifier)->isSuccess();
 	}
 
 	private function validateBindings(

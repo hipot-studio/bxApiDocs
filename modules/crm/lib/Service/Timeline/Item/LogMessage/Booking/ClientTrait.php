@@ -45,6 +45,14 @@ trait ClientTrait
 			return null;
 		}
 
+		if ($this->isClientHidden($clientEntityTypeId, (int)$primaryClient->getId()))
+		{
+			return (new Client(['TITLE' => $this->getHiddenClientTitle(), 'IS_HIDDEN' => true], $options))
+				->setTitle($blockTitle)
+				->build()
+			;
+		}
+
 		$phoneNumber = $this->getPhoneNumber();
 		$parsedPhoneNumber =
 			$phoneNumber

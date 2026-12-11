@@ -19,6 +19,7 @@ use Bitrix\Crm\V2\Public\Provider\Item\Param\ItemFilter;
 use Bitrix\Crm\V2\Public\Provider\Item\Param\ItemSort;
 use Bitrix\Crm\V2\Public\Provider\MyCompany\MyCompanyBasicProvider;
 use Bitrix\Main\Engine\Action;
+use Bitrix\Main\Error;
 use Bitrix\Main\Provider\Params\Pager;
 use Bitrix\Main\Result;
 use Bitrix\Rest\V3\Attribute\DtoType;
@@ -29,6 +30,7 @@ use Bitrix\Rest\V3\Exception\InvalidOrderException;
 use Bitrix\Rest\V3\Exception\InvalidPaginationException;
 use Bitrix\Rest\V3\Exception\Internal\InternalException;
 use Bitrix\Rest\V3\Exception\MethodNotFoundException;
+use Bitrix\Rest\V3\Exception\UnknownDtoPropertyException;
 use Bitrix\Rest\V3\Exception\Validation\RequestValidationException;
 use Bitrix\Rest\V3\Interaction\Response\GetResponse;
 use Bitrix\Rest\V3\Interaction\Response\ListResponse;
@@ -91,7 +93,12 @@ final class Basic extends RestController
 
 	private function getProvider(): MyCompanyBasicProvider
 	{
-		return new MyCompanyBasicProvider((int)$this->getCurrentUser()->getId());
+		return new MyCompanyBasicProvider($this->getReaderId());
+	}
+
+	private function getReaderId(): int
+	{
+		return (int)$this->getCurrentUser()->getId();
 	}
 
 	/** @return string[] */
@@ -146,7 +153,7 @@ final class Basic extends RestController
 		$settings = EntityTypeSettings::of(EntityType::company());
 		$itemDtoMapper = new ItemDtoMapper($settings);
 
-		return new ItemFilter((new ItemFilterMapper($settings, $itemDtoMapper))->map(
+		return new ItemFilter((new ItemFilterMapper($settings, $itemDtoMapper, userId: $this->getReaderId()))->map(
 			$request->filter,
 			$request->getDtoClass()::create(),
 		));
@@ -213,6 +220,8 @@ final class Basic extends RestController
 					throw new MyCompanyEntityNotFoundException($id);
 				case 'CRM_MY_COMPANY_ACCESS_DENIED':
 					throw new AccessDeniedException();
+				case 'CRM_MY_COMPANY_UNKNOWN_FIELD':
+					throw self::unknownField($error);
 				case 'CRM_MY_COMPANY_VALIDATION':
 					throw new RequestValidationException($result->getErrors());
 			}
@@ -234,12 +243,25 @@ final class Basic extends RestController
 			{
 				case 'CRM_MY_COMPANY_ACCESS_DENIED':
 					throw new AccessDeniedException();
+				case 'CRM_MY_COMPANY_UNKNOWN_FIELD':
+					throw self::unknownField($error);
 				case 'CRM_MY_COMPANY_VALIDATION':
 					throw new RequestValidationException($result->getErrors());
 			}
 		}
 
 		$this->throwInternalReadError($result);
+	}
+
+	/**
+	 * A field the provider refuses for this reader answers the way a field the DTO does not have does.
+	 */
+	private static function unknownField(Error $error): UnknownDtoPropertyException
+	{
+		return new UnknownDtoPropertyException(
+			BasicCompanyDto::create()->getShortName(),
+			(string)($error->getCustomData()['field'] ?? ''),
+		);
 	}
 
 	private function throwInternalReadError(Result $result): never

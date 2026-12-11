@@ -105,11 +105,11 @@ final class AiAgentsScenarioLauncher
 	}
 
 	/**
-	 * @return array{id: string, group: string, title: string, description: string, prompt: string}|null
+	 * @return array{id: string, title: string, prompt: string}|null
 	 */
 	private function findCard(string $cardId): ?array
 	{
-		foreach (AiAgentsScenarioCatalog::getCards() as $card)
+		foreach (AiAgentsPresetCatalog::getChatCards() as $card)
 		{
 			if ($card['id'] === $cardId)
 			{

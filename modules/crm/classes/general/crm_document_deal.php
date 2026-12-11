@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Crm;
+use Bitrix\Crm\Integration\BizProc\Document\TrackingFields;
 use Bitrix\Crm\V2\Internal\Integration\Bizproc\WorkflowDocument;
 use Bitrix\Crm\Category\DealCategory;
 use Bitrix\Crm\Integration\BizProc\Starter\CrmStarter;
@@ -363,7 +364,7 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 				"Multiple" => true,
 			],
 			"PRODUCT_IDS_PRINTABLE" => [
-				"Name" => GetMessage("CRM_DOCUMENT_FIELD_PRODUCT_IDS") . $printableFieldNameSuffix,
+				"Name" => GetMessage("CRM_DOCUMENT_FIELD_PRODUCT_IDS_PRINTABLE"),
 				"Type" => "text",
 			],
 			'TRACKING_SOURCE_ID' => [
@@ -378,7 +379,7 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 				'Editable' => true,
 				'Required' => false,
 			],
-		];
+		] + TrackingFields::getFields();
 
 		if (!class_exists(\Bitrix\Bizproc\BaseType\EntitySelector::class))
 		{
@@ -440,6 +441,8 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 			throw new Exception('Entity fields must be array');
 		}
 
+		$arFields = TrackingFields::removeFrom($arFields);
+
 		global $DB;
 		$document = new WorkflowDocument();
 		$arFields = $document->castFields(\CCrmOwnerType::Deal, $arFields);
@@ -473,7 +476,7 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 			throw new Exception($CCrmEntity->LAST_ERROR);
 		}
 
-		if (isset($arFields['TRACKING_SOURCE_ID']))
+		if (!empty($arFields['TRACKING_SOURCE_ID']))
 		{
 			Crm\Tracking\UI\Details::saveEntityData(\CCrmOwnerType::Deal, $id, $arFields);
 		}
@@ -510,6 +513,7 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 	{
 		global $DB;
 
+		$arFields = is_array($arFields) ? TrackingFields::removeFrom($arFields) : $arFields;
 		if(empty($arFields))
 		{
 			return;
@@ -539,7 +543,8 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 		}
 
 		$document = new WorkflowDocument();
-		$arFields = $document->castFields(\CCrmOwnerType::Deal, $arFields, (int)$arDocumentID['ID']);
+		$castResult = new \Bitrix\Main\Result();
+		$arFields = $document->castFields(\CCrmOwnerType::Deal, $arFields, (int)$arDocumentID['ID'], $castResult);
 
 		//region Category & Stage
 		$categoryID = isset($arPresentFields['CATEGORY_ID']) ? (int)$arPresentFields['CATEGORY_ID'] : 0;
@@ -554,7 +559,7 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 
 		if(empty($arFields))
 		{
-			return;
+			return $castResult->isSuccess() ? null : $castResult;
 		}
 
 		$useTransaction = static::shouldUseTransaction();
@@ -573,6 +578,16 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 		{
 			$arFields['IS_MANUAL_OPPORTUNITY'] = $arFields['OPPORTUNITY'] > 0 ? 'Y' : 'N';
 		}
+
+		$actualSourceFields = [];
+		$previousSourceFields = [];
+		Crm\Tracking\UI\Details::appendSourceComparison(
+			\CCrmOwnerType::Deal,
+			(int)$arDocumentID['ID'],
+			$arFields,
+			$actualSourceFields,
+			$previousSourceFields,
+		);
 
 		$CCrmEntity = new CCrmDeal(false);
 		$res = $CCrmEntity->Update(
@@ -596,7 +611,7 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 			throw new Exception($CCrmEntity->LAST_ERROR);
 		}
 
-		if (isset($arFields['TRACKING_SOURCE_ID']))
+		if (array_key_exists('TRACKING_SOURCE_ID', $arFields))
 		{
 			Crm\Tracking\UI\Details::saveEntityData(
 				\CCrmOwnerType::Deal,
@@ -611,8 +626,8 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 				->setContextModuleId('bizproc')
 				->runOnInnerDocumentUpdate(
 					new RunDataDto(
-						actualFields: $arFields,
-						previousFields: $arPresentFields,
+						actualFields: $actualSourceFields + $arFields,
+						previousFields: $previousSourceFields + $arPresentFields,
 					)
 				)
 		;
@@ -630,6 +645,7 @@ class CCrmDocumentDeal extends CCrmDocument implements IBPWorkflowDocument
 				throw new Exception(CBPHelper::stringify($result->getErrorMessages()));
 			}
 		}
+		return $castResult->isSuccess() ? null : $castResult;
 	}
 
 	public static function getDocumentName($documentId)

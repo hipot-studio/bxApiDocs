@@ -3,7 +3,9 @@
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool;
 
 use Bitrix\AiAssistant\Definition\Tool\Contract\SubjectAwareToolContract;
+use Bitrix\AiAssistant\Exceptions\AccessDeniedException;
 use Bitrix\AiAssistant\Exceptions\McpException;
+use Bitrix\AiAssistant\Exceptions\ValidationException;
 use Bitrix\AiAssistant\Request\Dto\RequestSubjectDto;
 use Bitrix\BIConnector\Integration\Superset\SupersetInitializer;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Operation\ImpactAwareTool;
@@ -35,21 +37,28 @@ abstract class BaseSubjectAwareBiTool extends SubjectAwareToolContract implement
 	 */
 	public function run(int $userId, ?RequestSubjectDto $subject, array $args = []): array
 	{
-		$this->assertAiToolsEnabled();
-		$this->callerUserId = $userId;
-		$this->enforceRateLimit($userId);
-		$args = (new PinnedArgumentResolver())->apply($this, $subject, $args);
-		if (BuilderArgumentContract::methodForTool($this->getName()) !== null)
+		try
 		{
-			$result = BuilderToolArguments::prepare($this->getName(), $args);
-			if (!$result->isSuccess())
+			$this->assertAiToolsEnabled();
+			$this->callerUserId = $userId;
+			$this->enforceRateLimit($userId);
+			$args = (new PinnedArgumentResolver())->apply($this, $subject, $args);
+			if (BuilderArgumentContract::methodForTool($this->getName()) !== null)
 			{
-				throw $this->toMcpException($result);
+				$result = BuilderToolArguments::prepare($this->getName(), $args);
+				if (!$result->isSuccess())
+				{
+					throw $this->toMcpException($result);
+				}
+				$args = $result->getData()['business'] + $result->getData()['control'];
 			}
-			$args = $result->getData()['business'] + $result->getData()['control'];
-		}
 
-		return parent::run($userId, $subject, $args);
+			return parent::run($userId, $subject, $args);
+		}
+		catch (McpException|ValidationException|AccessDeniedException $exception)
+		{
+			throw McpErrorFormatter::format($exception);
+		}
 	}
 
 	public function canList(int $userId, ?RequestSubjectDto $subject): bool

@@ -180,6 +180,7 @@ class CrmMessageSender extends BaseMessageSender
 		$booking = (new BookingProvider())->getById(
 			(int)CurrentUser::get()->getId(),
 			$bookingMessage->getBookingId(),
+			checkPermissions: false,
 		)?->toArray();
 
 		// booking may be deleted already

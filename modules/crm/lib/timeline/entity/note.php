@@ -7,6 +7,7 @@ use Bitrix\Main\Entity;
 use Bitrix\Main\ORM\Data\AddStrategy\Contract\AddStrategy;
 use Bitrix\Main\ORM\Data\AddStrategy\Merge;
 use Bitrix\Main\ORM\Data\AddStrategy\Trait\MergeByDefaultTrait;
+use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\ORM\Fields\DateTimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
@@ -29,6 +30,7 @@ use Bitrix\Main\ORM\Fields\StringField;
  */
 class NoteTable extends Entity\DataManager
 {
+	use DeleteByFilterTrait;
 	use MergeByDefaultTrait;
 
 	public const NOTE_TYPE_HISTORY = 1;

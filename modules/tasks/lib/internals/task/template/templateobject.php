@@ -32,6 +32,7 @@ class TemplateObject extends EO_Template implements Arrayable
 		catch (SystemException $exception)
 		{
 			LogFacade::logThrowable($exception);
+
 			return [];
 		}
 
@@ -55,6 +56,7 @@ class TemplateObject extends EO_Template implements Arrayable
 				$data[$fieldName] = $data[$fieldName]->getTimestamp();
 			}
 		}
+
 		return $data;
 	}
 
@@ -66,7 +68,7 @@ class TemplateObject extends EO_Template implements Arrayable
 			['BASE_TEMPLATE_ID' => $this->getId()],
 			false,
 			['INCLUDE_TEMPLATE_SUBTREE' => true],
-			['*', 'UF_*', 'BASE_TEMPLATE_ID']
+			['*', 'UF_*', 'BASE_TEMPLATE_ID'],
 		);
 		while ($item = $res->fetch())
 		{
@@ -104,14 +106,21 @@ class TemplateObject extends EO_Template implements Arrayable
 
 	public function getTags(): array
 	{
-		return $this->getTagList()?->map(
-			fn ($tag) => ['ID' => $tag->getId(), 'NAME' => $tag->getName()]
-		) ?? [];
+		return array_map(
+			static fn($tag) => [
+				'ID' => $tag->getId(),
+				'TEMPLATE_ID' => $tag->getTemplateId(),
+				'USER_ID' => $tag->getUserId(),
+				'NAME' => $tag->getName(),
+			],
+			$this->getTagList()?->getAll() ?? [],
+		);
 	}
 
 	public function getBaseTemplateId(): ?int
 	{
 		$baseTemplate = $this->get('DIRECT_PARENT');
+
 		return $baseTemplate ? $baseTemplate->getParentTemplateId() : null;
 	}
 
@@ -121,7 +130,7 @@ class TemplateObject extends EO_Template implements Arrayable
 			array_filter(
 				$this->getSubTemplatesArray(),
 				fn($data) => $data['DIRECT'] ?? false,
-			)
+			),
 		);
 	}
 }

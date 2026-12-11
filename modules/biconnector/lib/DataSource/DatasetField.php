@@ -21,6 +21,7 @@ abstract class DatasetField
 	protected ?string $collation = null;
 	protected ?string $kind = null;
 	protected ?string $ownerField = null;
+	protected ?string $personFormat = null;
 
 	public function __construct(
 		protected readonly string $code,
@@ -329,6 +330,20 @@ abstract class DatasetField
 	}
 
 	/**
+	 * Declares how an `employee` string field spells the person, one of the FieldKind person formats.
+	 *
+	 * @param string $personFormat
+	 *
+	 * @return $this
+	 */
+	public function setPersonFormat(string $personFormat): static
+	{
+		$this->personFormat = $personFormat;
+
+		return $this;
+	}
+
+	/**
 	 * Return field code
 	 *
 	 * @return string
@@ -372,6 +387,11 @@ abstract class DatasetField
 		if ($this->ownerField !== null)
 		{
 			$result[FieldKind::KEY_OWNER] = $this->ownerField;
+		}
+
+		if ($this->personFormat !== null)
+		{
+			$result[FieldKind::KEY_PERSON_FORMAT] = $this->personFormat;
 		}
 
 		if ($this->isPrimary)

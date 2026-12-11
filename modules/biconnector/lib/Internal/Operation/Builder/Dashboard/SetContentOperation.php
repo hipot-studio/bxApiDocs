@@ -100,6 +100,7 @@ final class SetContentOperation
 						$hasFilters ? 'filters' : null,
 					])),
 				],
+				$response->getSourceError(),
 			);
 		}
 

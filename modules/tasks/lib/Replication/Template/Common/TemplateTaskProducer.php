@@ -10,6 +10,7 @@ use Bitrix\Main\Result;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\Model\TaskModel;
 use Bitrix\Tasks\Access\TaskAccessController;
+use Bitrix\Tasks\Access\TemplateAccessController;
 use Bitrix\Tasks\Control\Task;
 use Bitrix\Tasks\Control\Template;
 use Bitrix\Tasks\Integration\Disk\UserField;
@@ -28,6 +29,7 @@ use Bitrix\Tasks\Replication\Template\Repetition\Time\Service\ExecutionService;
 use Bitrix\Tasks\Util\Type\DateTime;
 use Bitrix\Tasks\Util\User;
 use Bitrix\Tasks\V2\Internal\Entity\Analytics\AnalyticsData;
+use Bitrix\Tasks\V2\Internal\Service\Template\Task\Add\TaskCreatorPolicy;
 use CUserTypeManager;
 use Exception;
 
@@ -43,10 +45,36 @@ class TemplateTaskProducer implements ProducerInterface
 	protected int $userId;
 	protected int $parentTaskId = 0;
 	protected int $perHitUserId = 0;
+	private ?int $actingUserId = null;
 
 	public function __construct(protected RepositoryInterface $repository)
 	{
 		$this->init();
+	}
+
+	public function setActingUserId(int $userId): static
+	{
+		$this->actingUserId = $userId;
+		$this->accessController = new TaskAccessController($userId);
+		$isMultitask = (bool)$this->repository->getEntity()?->getMultitask();
+		$this->fields['CREATED_BY'] = $this->getCreatorPolicy()->resolveCreatorId(
+			userId: $userId,
+			templateCreatorId: (int)($this->fields['CREATED_BY'] ?? 0),
+			responsibleId: (int)($this->fields['RESPONSIBLE_ID'] ?? 0),
+			hasSeveralResponsibles: $isMultitask,
+		);
+		if ($isMultitask)
+		{
+			$this->fields['RESPONSIBLE_ID'] = $this->fields['CREATED_BY'];
+		}
+		$this->userId = (int)$this->fields['CREATED_BY'];
+
+		return $this;
+	}
+
+	protected function getCreatorPolicy(): TaskCreatorPolicy
+	{
+		return new TaskCreatorPolicy();
 	}
 
 	public function setParentTaskId(int $taskId): static
@@ -201,8 +229,7 @@ class TemplateTaskProducer implements ProducerInterface
 		// matching the value the already-produced check looks for and the guard lets duplicates in
 		$priority = RegularTemplateTaskReplicator::isTimePriorityEnabled()
 			? ExecutionService::PRIORITY_AGENT
-			: ExecutionService::PRIORITY_TEMPLATE
-		;
+			: ExecutionService::PRIORITY_TEMPLATE;
 
 		$executionDate = (new ExecutionService($this->repository))->getTemplateCurrentExecutionDateTime($priority);
 		$this->fields['CREATED_DATE'] = $executionDate ?? new DateTime();
@@ -237,6 +264,7 @@ class TemplateTaskProducer implements ProducerInterface
 			if (!empty($errors))
 			{
 				$this->writeFileErrorToTemplateHistory($fileId);
+
 				continue;
 			}
 
@@ -310,8 +338,8 @@ class TemplateTaskProducer implements ProducerInterface
 
 		try
 		{
-			$this->task =
-				(new Task($this->userId))
+			$this->task
+				= (new Task($this->userId))
 					->withCloneAttachments()
 					->skipDeadlineTimeZone()
 					->fromAgent()
@@ -347,8 +375,14 @@ class TemplateTaskProducer implements ProducerInterface
 		foreach ($tree[$template->getId()] as $templateId)
 		{
 			$producer = new static(new TemplateRepository($templateId));
+			if ($this->actingUserId !== null)
+			{
+				$producer->setActingUserId($this->actingUserId);
+			}
+
 			$result = $producer->setParentTaskId($this->task->getId())->setCreatedDate($this->task->getCreatedDate())
-			                   ->produceTask();
+				->produceTask()
+			;
 			if (!$result->isSuccess())
 			{
 				return $result;
@@ -360,22 +394,79 @@ class TemplateTaskProducer implements ProducerInterface
 
 	protected function checkCanCreateTask(): Result
 	{
-		$result = new Result();
-		$model = TaskModel::createFromArray($this->fields);
-		if (!$this->accessController->check(ActionDictionary::ACTION_TASK_SAVE, null, $model))
+		$result = $this->checkCanReadTemplate();
+		if ($result->isSuccess())
 		{
-			$result->addErrors($this->accessController->getErrorCollection()->toArray());
+			foreach ($this->getFieldsToCheckSave() as $fields)
+			{
+				$model = TaskModel::createFromArray($fields);
+				if (!$this->accessController->check(ActionDictionary::ACTION_TASK_SAVE, null, $model))
+				{
+					$result->addErrors($this->accessController->getErrorCollection()->toArray());
 
+					break;
+				}
+			}
+		}
+
+		if (!$result->isSuccess())
+		{
 			$message = Loc::getMessage('TASKS_REGULAR_TEMPLATE_TASK_PRODUCER_TASK_WAS_NOT_CREATED');
 			if ($message)
 			{
 				$this->templateHistoryService->write($message, $result);
 			}
-
-			return $result;
 		}
 
 		return $result;
+	}
+
+	private function getFieldsToCheckSave(): array
+	{
+		$fieldsToCheck = [$this->fields];
+		$template = $this->repository->getEntity();
+		if ($this->actingUserId === null || !$template?->getMultitask())
+		{
+			return $fieldsToCheck;
+		}
+
+		$checkedResponsibleIds = [(int)($this->fields['RESPONSIBLE_ID'] ?? 0) => true];
+		foreach ($template->getResponsibleMemberId() as $responsibleId)
+		{
+			$responsibleId = (int)$responsibleId;
+			if ($responsibleId <= 0 || isset($checkedResponsibleIds[$responsibleId]))
+			{
+				continue;
+			}
+
+			$checkedResponsibleIds[$responsibleId] = true;
+			$fieldsToCheck[] = array_merge($this->fields, ['RESPONSIBLE_ID' => $responsibleId]);
+		}
+
+		return $fieldsToCheck;
+	}
+
+	protected function checkCanReadTemplate(): Result
+	{
+		$result = new Result();
+		if ($this->actingUserId === null)
+		{
+			return $result;
+		}
+
+		$templateId = (int)$this->repository->getEntity()?->getId();
+		$accessController = $this->createTemplateAccessController($this->actingUserId);
+		if (!$accessController->checkByItemId(ActionDictionary::ACTION_TEMPLATE_READ, $templateId))
+		{
+			$result->addError(new Error('Access to template denied'));
+		}
+
+		return $result;
+	}
+
+	protected function createTemplateAccessController(int $userId): TemplateAccessController
+	{
+		return new TemplateAccessController($userId);
 	}
 
 	protected function writeReplicationResultToTemplateHistory(): void
@@ -404,9 +495,9 @@ class TemplateTaskProducer implements ProducerInterface
 			$message,
 			(new Result())->addError(
 				new Error(
-					Loc::getMessage('TASKS_REGULAR_TEMPLATE_TASK_PRODUCER_FILE_NOT_FOUND') . ' (#' . $fileId . ')'
-				)
-			)
+					Loc::getMessage('TASKS_REGULAR_TEMPLATE_TASK_PRODUCER_FILE_NOT_FOUND') . ' (#' . $fileId . ')',
+				),
+			),
 		);
 	}
 

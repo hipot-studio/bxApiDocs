@@ -25,6 +25,7 @@ use Bitrix\Bizproc\Starter\Starter;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Web\Json;
 
 Loc::loadMessages(
@@ -158,12 +159,18 @@ class AiCallMessageSender extends BaseMessageSender
 	{
 		$notificationType = $bookingMessage->getNotificationType()->value;
 		$contextData = $this->contextProvider->getContext($booking->getId());
+		$bookingDateFrom = $booking->getDatePeriod()?->getDateFrom();
 
 		$primaryClient = $booking->getPrimaryClient();
 
 		return [
 			'Scenario' => $notificationType,
+			'EventDateTime' => $bookingMessage->getSentAt() !== null
+				? DateTime::createFromTimestamp($bookingMessage->getSentAt())->format(DateTime::getFormat())
+				: null,
 			'PhoneNumber' => $phoneNumber,
+			'BookingId' => $booking->getId(),
+			'BookingDateFrom' => $bookingDateFrom?->format(DateTime::getFormat()),
 			'BookingMessageId' => $bookingMessage->getId(),
 			'PromptContext' => $contextData ? Json::encode($contextData) : '',
 			'PromptScenario' => 'booking.notification.' . $notificationType,
@@ -194,7 +201,11 @@ class AiCallMessageSender extends BaseMessageSender
 		$this->aiCallAnalytics->sendSuccess($bookingMessage);
 	}
 
-	public function markFailed(int $bookingMessageId, int $retryAfterSeconds = self::FAILURE_RETRY_AFTER_SECONDS): void
+	public function markFailed(
+		int $bookingMessageId,
+		int $retryAfterSeconds = self::FAILURE_RETRY_AFTER_SECONDS,
+		string|null $callResultCode = null,
+	): void
 	{
 		$bookingMessage = $this->bookingMessageRepository->getById($bookingMessageId);
 		if ($bookingMessage === null)
@@ -208,7 +219,7 @@ class AiCallMessageSender extends BaseMessageSender
 		;
 		$this->bookingMessageRepository->save($bookingMessage);
 
-		$this->aiCallAnalytics->sendError($bookingMessage);
+		$this->aiCallAnalytics->sendError($bookingMessage, $callResultCode);
 	}
 
 	private function processStartResult(StartResult $startResult): MessageSendResult

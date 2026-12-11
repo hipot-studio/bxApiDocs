@@ -51,6 +51,13 @@ final class RenameStageTool extends AbstractTool
 					->setIsRequired(true)
 					->setIsNullable(false)
 				,
+				(new StringProperty(
+					id: 'description',
+					description: 'Optional stage description. Omit to keep it unchanged; pass an empty string to clear it.',
+				))
+					->setIsRequired(false)
+					->setIsNullable(false)
+				,
 			])
 		;
 	}
@@ -66,6 +73,7 @@ final class RenameStageTool extends AbstractTool
 			entityTypeId: $args->entityTypeId,
 			stageId: $args->stageId,
 			title: $args->title,
+			description: $args->description,
 		);
 
 		if (!$result->isSuccess())

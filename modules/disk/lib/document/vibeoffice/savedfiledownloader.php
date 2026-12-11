@@ -6,6 +6,7 @@ namespace Bitrix\Disk\Document\Vibeoffice;
 
 use Bitrix\Disk\Document\Vibeoffice\Clients\ProtocolHttpClient;
 use Bitrix\Disk\Document\Vibeoffice\Clients\SavedDownloadHttpClient;
+use Bitrix\Disk\Document\Vibeoffice\Clients\DeadlineAwareHttpClient;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Security\Random;
@@ -31,6 +32,7 @@ final class SavedFileDownloader
 	public const FAILURE_BODY_WRITE = 'body_write';
 	public const FAILURE_TEMP_FILE = 'temp_file';
 	public const FAILURE_CLIENT = 'client';
+	public const FAILURE_DEADLINE = 'deadline';
 
 	public function __construct(private readonly ?\Closure $httpClientFactory = null)
 	{
@@ -38,19 +40,88 @@ final class SavedFileDownloader
 
 	public function download(string $url, ?int $requiredBytes = null, ?float $deadline = null): Result
 	{
+		if ($deadline !== null && !is_finite($deadline))
+		{
+			return $this->failure('', self::FAILURE_CLIENT);
+		}
+		if ($this->deadlineExpired($deadline))
+		{
+			return $this->failure('', self::FAILURE_DEADLINE);
+		}
+		try
+		{
+			$httpClient = $this->httpClientFactory ? ($this->httpClientFactory)() : new SavedDownloadHttpClient();
+		}
+		catch (\Throwable)
+		{
+			return $this->failure('', self::FAILURE_CLIENT);
+		}
+		if ($this->deadlineExpired($deadline))
+		{
+			return $this->failure('', self::FAILURE_DEADLINE);
+		}
+		if (!$httpClient instanceof HttpClient
+			|| ($deadline !== null && !$httpClient instanceof DeadlineAwareHttpClient))
+		{
+			return $this->failure('', self::FAILURE_CLIENT);
+		}
+
+		$previousDeadline = $httpClient instanceof DeadlineAwareHttpClient ? $httpClient->getRequestDeadline() : null;
+		if ($previousDeadline !== null)
+		{
+			if (!is_finite($previousDeadline))
+			{
+				return $this->failure('', self::FAILURE_CLIENT);
+			}
+			$deadline = $deadline === null ? $previousDeadline : min($deadline, $previousDeadline);
+		}
+		if ($this->deadlineExpired($deadline))
+		{
+			return $this->failure('', self::FAILURE_DEADLINE);
+		}
+
+		try
+		{
+			if ($httpClient instanceof DeadlineAwareHttpClient)
+			{
+				$httpClient->setRequestDeadline($deadline);
+			}
+
+			return $this->downloadWithClient($httpClient, $url, $requiredBytes, $deadline);
+		}
+		finally
+		{
+			if ($httpClient instanceof DeadlineAwareHttpClient)
+			{
+				$httpClient->setRequestDeadline($previousDeadline);
+			}
+		}
+	}
+
+	private function deadlineExpired(?float $deadline): bool
+	{
+		return $deadline !== null && hrtime(true) / 1e9 >= $deadline;
+	}
+
+	private function downloadWithClient(
+		HttpClient $httpClient,
+		string $url,
+		?int $requiredBytes,
+		?float $deadline,
+	): Result
+	{
 		$tmpFile = \CTempFile::getFileName(Random::getString(16));
 		if (!CheckDirPath($tmpFile))
 		{
 			return $this->failure($tmpFile, self::FAILURE_TEMP_FILE);
 		}
 
-		$created = $this->httpClientFactory ? ($this->httpClientFactory)() : new SavedDownloadHttpClient();
-		if (!$created instanceof HttpClient)
-		{
-			return $this->failure($tmpFile, self::FAILURE_CLIENT);
-		}
-		$httpClient = $created;
 		$httpClient->setRedirect(false);
+		$previousResponse = $httpClient->getResponse();
+		if ($httpClient instanceof ProtocolHttpClient)
+		{
+			$httpClient->resetRequestDiagnostics();
+		}
 
 		$property = new \ReflectionProperty(HttpClient::class, 'responseBuilder');
 		$previousBuilder = $property->isInitialized($httpClient) ? $property->getValue($httpClient) : null;
@@ -59,7 +130,11 @@ final class SavedFileDownloader
 			$previousBuilder = null;
 		}
 		$attempt = new DownloadAttempt($requiredBytes, $deadline);
-		$decorator = new CountingResponseBuilder($previousBuilder ?? new ResponseBuilder(), $attempt);
+		$decorator = new CountingResponseBuilder(
+			$previousBuilder ?? new ResponseBuilder(),
+			$attempt,
+			$httpClient instanceof ProtocolHttpClient ? $httpClient : null,
+		);
 
 		$downloaded = false;
 		try
@@ -79,25 +154,36 @@ final class SavedFileDownloader
 			$httpClient->setResponseBuilder($previousBuilder ?? new ResponseBuilder());
 		}
 
-		$lengthMatches = $attempt->expectedBytes === null || $attempt->receivedBytes === $attempt->expectedBytes;
-		$accepted = $downloaded
-			&& $httpClient->getStatus() === 200
+		$clientStatus = $httpClient->getStatus();
+		$protocolHttpClient = $httpClient instanceof ProtocolHttpClient ? $httpClient : null;
+		$transportStatus = $protocolHttpClient?->getTransportStatus();
+		$finalStatus = $transportStatus !== null && $transportStatus >= 200
+			? $transportStatus : $clientStatus;
+		$lengthMatches = ($attempt->expectedBytes === null || $attempt->receivedBytes === $attempt->expectedBytes)
+			&& ($requiredBytes === null || $attempt->receivedBytes === $requiredBytes);
+		$validDownload = $downloaded
+			&& $finalStatus === 200
 			&& $attempt->responseCreated
 			&& $attempt->headerError === null
 			&& !$attempt->writeFailed
 			&& !$attempt->copyFailed
 			&& $lengthMatches
-			&& ($requiredBytes === null || $attempt->receivedBytes === $requiredBytes)
-			&& ($deadline === null || hrtime(true) / 1e9 <= $deadline)
 			&& is_file($tmpFile);
+		$deadlineExpired = $attempt->deadlineExpired
+			|| ($httpClient instanceof DeadlineAwareHttpClient && $httpClient->hasRequestDeadlineExpired())
+			|| ($validDownload && $this->deadlineExpired($deadline));
 
-		if (!$accepted)
+		if (!$validDownload || $deadlineExpired)
 		{
 			// An aborted body leaves the client without a status. The headers of this attempt still carry it;
 			// cURL builds no response before the first body byte, so then only the transport knows it.
-			$clientStatus = $httpClient->getStatus();
-			$transportStatus = $httpClient instanceof SavedDownloadHttpClient ? $httpClient->getTransportStatus() : null;
-			$status = $clientStatus >= 100 ? $clientStatus : ($attempt->responseStatus ?? $transportStatus ?? 0);
+			if (!$downloaded && $previousResponse !== null && $httpClient->getResponse() === $previousResponse)
+			{
+				$clientStatus = 0;
+			}
+			$status = $transportStatus !== null && $transportStatus >= 200
+				? $transportStatus
+				: ($clientStatus >= 100 ? $clientStatus : ($attempt->responseStatus ?? $transportStatus ?? 0));
 
 			return $this->failure(
 				$tmpFile,
@@ -106,8 +192,9 @@ final class SavedFileDownloader
 				{
 					$attempt->headerError !== null => self::FAILURE_CONTENT_LENGTH,
 					$attempt->writeFailed || $attempt->copyFailed => self::FAILURE_BODY_WRITE,
-					$status < 100 || (!$attempt->responseCreated && $transportStatus === null) => self::FAILURE_TRANSPORT,
-					$status !== 200 => self::FAILURE_HTTP_STATUS,
+					$status >= 200 && $status !== 200 => self::FAILURE_HTTP_STATUS,
+					$deadlineExpired => self::FAILURE_DEADLINE,
+					$status < 200 || (!$attempt->responseCreated && $transportStatus === null) => self::FAILURE_TRANSPORT,
 					$clientStatus < 100 => self::FAILURE_TRANSPORT,
 					!$lengthMatches => self::FAILURE_CONTENT_LENGTH,
 					default => self::FAILURE_TEMP_FILE,
@@ -182,6 +269,8 @@ final class DownloadAttempt
 	public bool $writeFailed = false;
 
 	public bool $copyFailed = false;
+
+	public bool $deadlineExpired = false;
 }
 
 final class CountingResponseBuilder implements ResponseBuilderInterface
@@ -189,12 +278,25 @@ final class CountingResponseBuilder implements ResponseBuilderInterface
 	public function __construct(
 		private readonly ResponseBuilderInterface $delegate,
 		private readonly DownloadAttempt $attempt,
+		private readonly ?ProtocolHttpClient $transport = null,
 	)
 	{
 	}
 
 	public function createFromString(string $response): Response
 	{
+		// The core cURL handler can concatenate interim and final headers without a blank line.
+		if (!$this->transport?->selectedHandlerProvidesFinalResponseHeaders()
+			&& preg_match_all(
+				'/^HTTP\/\d+(?:\.\d+)?[ \t]+[1-5][0-9]{2}(?:[ \t][^\r\n]*)?\r?$/m',
+				$response,
+				$statusLines,
+				PREG_OFFSET_CAPTURE,
+			) > 1)
+		{
+			$response = substr($response, $statusLines[0][array_key_last($statusLines[0])][1]);
+		}
+
 		$this->attempt->responseCreated = true;
 		$this->attempt->responseStatus = null;
 		$this->attempt->receivedBytes = 0;
@@ -209,7 +311,7 @@ final class CountingResponseBuilder implements ResponseBuilderInterface
 			$this->attempt->headerError = 'unexpected_length';
 		}
 
-		$built = $this->delegate->createFromString($response);
+		$built = $this->delegate->createFromString($this->headersForBuilder($response));
 		$this->attempt->responseStatus = $built->getStatusCode();
 		if ($this->attempt->headerError !== null && $built->hasHeader('Content-Length'))
 		{
@@ -221,6 +323,19 @@ final class CountingResponseBuilder implements ResponseBuilderInterface
 		}
 
 		return $this->asResponse($built->withBody(new CountingStream($built->getBody(), $this->attempt)));
+	}
+
+	private function headersForBuilder(string $response): string
+	{
+		// libcurl has already decoded a chunked body. Leaving the header makes the stock builder decode it again.
+		if ($this->transport === null || !$this->transport->selectedHandlerDecodesTransferEncoding())
+		{
+			return $response;
+		}
+
+		$stripped = preg_replace('/^Transfer-Encoding:[ \t]*chunked[ \t]*\r?$/mi', '', $response);
+
+		return is_string($stripped) ? $stripped : $response;
 	}
 
 	private function readOriginalLength(HttpHeaders $headers): void
@@ -319,11 +434,15 @@ final class CountingStream extends Stream
 	{
 		if ($this->attempt->headerError !== null
 			|| ($this->attempt->requiredBytes !== null
-				&& $this->attempt->receivedBytes + strlen($string) > $this->attempt->requiredBytes)
-			|| ($this->attempt->deadline !== null && hrtime(true) / 1e9 > $this->attempt->deadline))
+				&& $this->attempt->receivedBytes + strlen($string) > $this->attempt->requiredBytes))
 		{
 			$this->attempt->writeFailed = true;
 			throw new \RuntimeException('The content length is not usable.');
+		}
+		if ($this->attempt->deadline !== null && hrtime(true) / 1e9 >= $this->attempt->deadline)
+		{
+			$this->attempt->deadlineExpired = true;
+			throw new \RuntimeException('The download deadline has expired.');
 		}
 
 		try

@@ -15,6 +15,9 @@ use Bitrix\Crm\Product\Url;
 use Bitrix\Crm\Security\EntityPermissionType;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\EditorAdapter;
+use Bitrix\Crm\Service\Router\Page\UserField\Context;
+use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
+use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Sale;
@@ -104,10 +107,26 @@ class CCrmOrderDetailsComponent extends Crm\Component\EntityDetails\BaseComponen
 			null
 		);
 
-		$enableUfCreation = \CCrmAuthorizationHelper::CheckConfigurationUpdatePermission();
+		$enableUfCreation = Context::resolveEntityId(\CCrmOwnerType::Order) !== null
+			&& Container::getInstance()
+				->getUserPermissions($this->userID)
+				->configuration()
+				->canManageFields(
+					ConfigurationCallSite::ItemDetailsFieldCreation,
+					ConfigurationScope::ofEntityType(\CCrmOwnerType::Order),
+				)
+		;
 		$this->arResult['ENABLE_USER_FIELD_CREATION'] = $enableUfCreation;
 		$this->arResult['USER_FIELD_ENTITY_ID'] = $this->getUserFieldEntityID();
-		$this->arResult['USER_FIELD_CREATE_PAGE_URL'] = CCrmOwnerType::GetUserFieldEditUrl($this->arResult['USER_FIELD_ENTITY_ID'], 0);
+		$this->arResult['USER_FIELD_CREATE_PAGE_URL'] = Container::getInstance()
+			->getRouter()
+			->getUserFieldDetailUrl(
+				\CCrmOwnerType::Order,
+				0,
+				new \Bitrix\Main\Web\Uri(\CCrmOwnerType::GetUserFieldEditUrl($this->getUserFieldEntityID(), 0)),
+			)
+			?->getUri()
+		;
 		$this->arResult['USER_FIELD_CREATE_SIGNATURE'] = $enableUfCreation
 			? $this->userFieldDispatcher->getCreateSignature(array('ENTITY_ID' => $this->arResult['USER_FIELD_ENTITY_ID']))
 			: '';
@@ -1408,6 +1427,7 @@ class CCrmOrderDetailsComponent extends Crm\Component\EntityDetails\BaseComponen
 			];
 		}
 
+		$readerId = Container::getInstance()->getContext()->getUserId();
 		$clientInfo = array();
 		if ($companyId > 0)
 		{
@@ -1418,7 +1438,8 @@ class CCrmOrderDetailsComponent extends Crm\Component\EntityDetails\BaseComponen
 					'PHONE',
 					'EMAIL',
 				],
-				$this->entityData
+				$this->entityData,
+				['READER_ID' => $readerId]
 			);
 
 			$isEntityReadPermitted = $this->userPermissionsService->item()->canRead(\CCrmOwnerType::Company, $companyId);
@@ -1448,7 +1469,8 @@ class CCrmOrderDetailsComponent extends Crm\Component\EntityDetails\BaseComponen
 				'PHONE',
 				'EMAIL',
 			],
-			$this->entityData
+			$this->entityData,
+			['READER_ID' => $readerId]
 		);
 		foreach ($contactIDs as $contactID)
 		{

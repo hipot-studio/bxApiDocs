@@ -150,6 +150,7 @@ class TaskFilterBuilder
 			&&
 			(
 				in_array('FULL_SEARCH_INDEX', $filterFields)
+				|| in_array('EXACT_SEARCH_INDEX', $filterFields)
 				|| in_array('COMMENT_SEARCH_INDEX', $filterFields)
 			)
 		)
@@ -366,7 +367,17 @@ class TaskFilterBuilder
 				case 'TITLE':
 					if (is_scalar($val))
 					{
-						if ($this->query->needTitleEscape())
+						if ($this->isTitleMaskFilter($field, $operation, $val))
+						{
+							$conditionTree->whereLike($field, $val);
+
+							break;
+						}
+
+						if (
+							$this->query->needTitleEscape()
+							&& ($field !== 'TITLE' || $operation !== self::OPERATION_EQUAL)
+						)
 						{
 							$val = $this->escapeStencilCharacters($val);
 						}
@@ -419,6 +430,33 @@ class TaskFilterBuilder
 						break;
 					}
 
+					break;
+
+				case 'EXACT_SEARCH_INDEX':
+					// Match the escaped value persisted by SearchIndexTable::set().
+					$searchIndex = $helper->forSql((string)$val);
+					$pattern = '%' . strtr($searchIndex, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+					$operator = $connection->getType() === 'pgsql' ? 'ILIKE' : 'LIKE';
+					$tableName = SearchIndexTable::getTableName();
+					$searchScope = '';
+					if ($this->query->getParam('SEARCH_TASK_ONLY'))
+					{
+						$searchScope = ' AND TSIE.MESSAGE_ID = 0';
+					}
+					elseif ($this->query->getParam('SEARCH_COMMENT_ONLY'))
+					{
+						$searchScope = ' AND TSIE.MESSAGE_ID != 0';
+					}
+
+					// Keep the index lookup per task; EXISTS can be flattened into a full scan.
+					$subSql = $helper->getTopSql(
+						"SELECT 1 FROM {$tableName} TSIE WHERE TSIE.TASK_ID = %s"
+						. " AND TSIE.SEARCH_INDEX {$operator} '"
+						. $this->prepareForSprintf($helper->forSql($pattern)) . "' ESCAPE '!'"
+						. $searchScope,
+						1
+					);
+					$conditionTree->whereExpr("({$subSql}) = 1", ['ID']);
 					break;
 
 				case 'FULL_SEARCH_INDEX':
@@ -3706,6 +3744,17 @@ class TaskFilterBuilder
 		}
 
 		return $filter;
+	}
+
+	private function isTitleMaskFilter(string $field, string $operation, mixed $value): bool
+	{
+		return $field === 'TITLE'
+			&& $operation === self::OPERATION_DEFAULT
+			&& is_string($value)
+			&& strpbrk($value, '%_') !== false
+			&& !str_contains($value, '\\%')
+			&& !str_contains($value, '\\_')
+		;
 	}
 
 	/**

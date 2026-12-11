@@ -10,6 +10,8 @@ use Bitrix\Catalog\Access\ActionDictionary;
 use Bitrix\Crm;
 use Bitrix\Crm\Activity\LastCommunication\LastCommunicationTimeFormatter;
 use Bitrix\Crm\Attribute\FieldAttributeManager;
+use Bitrix\Crm\Component\EntityDetails\ClientContacts\ClientHeaderPreparer;
+use Bitrix\Crm\Component\EntityDetails\ClientContacts\ContactsWindow;
 use Bitrix\Crm\Component\EntityDetails\ClientTab\ClientTabBuilder;
 use Bitrix\Crm\Component\EntityDetails\ComponentMode;
 use Bitrix\Crm\Component\EntityDetails\Traits;
@@ -17,15 +19,23 @@ use Bitrix\Crm\Conversion\LeadConversionDispatcher;
 use Bitrix\Crm\Conversion\LeadConversionScheme;
 use Bitrix\Crm\CustomerType;
 use Bitrix\Crm\Integration\UI\EntityEditor\DefaultEntityConfig\LeadDefaultEntityConfig;
+use Bitrix\Crm\Integration\UI\RichTextFile;
 use Bitrix\Crm\Integrity\DuplicateControl;
+use Bitrix\Crm\Multifield\EntityCardVisibility;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\EditorAdapter;
 use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Crm\Settings\LayoutSettings;
 use Bitrix\Crm\Tracking;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Currency;
 use Bitrix\Location\Entity\Address\AddressLinkCollection;
 use Bitrix\Main;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
 
 if (!Main\Loader::includeModule('crm'))
@@ -114,6 +124,9 @@ class CCrmLeadDetailsComponent
 	private ?Crm\Service\Factory\Lead $factory;
 	/** @var EditorAdapter|null */
 	private ?EditorAdapter $editorAdapter;
+	private ?LegacySurfaceGuard $legacySurfaceGuard = null;
+	private bool $isContactsWindowMode = false;
+	private mixed $contactsWindowMarker = null;
 
 	public function __construct($component = null)
 	{
@@ -128,7 +141,6 @@ class CCrmLeadDetailsComponent
 		$this->userType = new \CCrmUserType($USER_FIELD_MANAGER, $this->userFieldEntityID);
 		$this->userFieldDispatcher = \Bitrix\Main\UserField\Dispatcher::instance();
 
-		$this->multiFieldInfos = CCrmFieldMulti::GetEntityTypeInfos();
 		$this->multiFieldValueTypeInfos = CCrmFieldMulti::GetEntityTypes();
 
 		$this->isTaxMode = \CCrmTax::isTaxMode();
@@ -230,6 +242,13 @@ class CCrmLeadDetailsComponent
 		$this->prepareEntityUserFields();
 		$this->prepareEntityUserFieldInfos();
 		$this->prepareStatusList();
+
+		// the same arguments as the "Contacts" tab below
+		$this->isContactsWindowMode = (new ClientTabBuilder())->isContactsTabActive(
+			CCrmOwnerType::Lead,
+			$this->entityID,
+			$this->entityID <= 0 || $this->isCopyMode,
+		);
 
 		$this->initializeEditorData();
 
@@ -668,6 +687,10 @@ class CCrmLeadDetailsComponent
 			{
 				$this->arParams['COMPONENT_MODE'] = (int)$v;
 			}
+			elseif ($k === ContactsWindow::MODE_KEY)
+			{
+				$this->contactsWindowMarker = $v;
+			}
 
 			if(!is_string($v))
 			{
@@ -1075,9 +1098,9 @@ class CCrmLeadDetailsComponent
 				[$addressField]
 			);
 
-			foreach($this->multiFieldInfos as $typeName => $typeInfo)
+			foreach($this->getMultiFieldInfos() as $typeName => $typeInfo)
 			{
-				$valueTypes = $this->multiFieldValueTypeInfos[$typeName] ?? [];
+				$valueTypes = EntityCardVisibility::filterValueTypes($typeName, $this->multiFieldValueTypeInfos[$typeName] ?? []);
 				$valueTypeItems = [];
 
 				$valueTypeItems = array();
@@ -1191,9 +1214,76 @@ class CCrmLeadDetailsComponent
 
 		(new Crm\Filter\Field\LastCommunicationField())->addLastCommunicationFieldInfo($this->entityFieldInfos);
 
+		$this->entityFieldInfos = $this->withSystemFieldSettings($this->entityFieldInfos);
+
 		$this->arResult['ENTITY_FIELDS'] = $this->entityFieldInfos;
 
 		return $this->entityFieldInfos;
+	}
+
+	/**
+	 * The composition without the system fields hidden from the reader, with their hints and, for an
+	 * administrator, the projection of their settings. Called on the complete composition of either kind
+	 * of customer, the time of the last communication included. A lead has no pipelines.
+	 */
+	private function withSystemFieldSettings(array $fieldInfos): array
+	{
+		$guard = $this->legacySurfaceGuard();
+		$fieldInfos = $guard->filterFieldInfos($fieldInfos, EntityType::lead(), null, $this->getSystemFieldReaderId());
+
+		return $guard->applySettingProjection($fieldInfos, EntityType::lead(), null, $this->getSystemFieldReaderId());
+	}
+
+	/** Applied after the last write of the values, and after the composition is cut. */
+	private function withoutUnavailableSystemFieldValues(array $entityData): array
+	{
+		$entityData = $this->legacySurfaceGuard()->filterValues(
+			$entityData,
+			EntityType::lead(),
+			null,
+			$this->getSystemFieldReaderId(),
+			NameDictionary::Legacy,
+		);
+
+		// A client closed to the reader is no one he calls or writes to from the header of the card.
+		return $this->isClientClosedToReader()
+			? LegacySurfaceGuard::withoutMultifieldsOfClients($entityData)
+			: $entityData
+		;
+	}
+
+	/**
+	 * Whether a client of the lead (a contact, a company) is closed to the reader - the client of a returning
+	 * lead, whose means of communication the card carries apart from its own.
+	 */
+	private function isClientClosedToReader(): bool
+	{
+		$readerId = $this->getSystemFieldReaderId();
+		if ($readerId <= 0)
+		{
+			return false;
+		}
+
+		$guard = new LegacyHistoryGuard();
+		foreach ([CCrmOwnerType::Contact, CCrmOwnerType::Company] as $clientTypeId)
+		{
+			if ($guard->isClientClosed(CCrmOwnerType::Lead, null, $clientTypeId, $readerId))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private function legacySurfaceGuard(): LegacySurfaceGuard
+	{
+		return $this->legacySurfaceGuard ??= new LegacySurfaceGuard();
+	}
+
+	private function getSystemFieldReaderId(): int
+	{
+		return Container::getInstance()->getContext()->getUserId();
 	}
 
 	public function prepareEntityFieldAttributes()
@@ -1404,6 +1494,21 @@ class CCrmLeadDetailsComponent
 		return $result;
 	}
 
+	/**
+	 * The types of a multifield the card is built of, without the ones closed to the reader (API-30). A
+	 * lead has no pipelines, so the level of all of them rules it. Asked once per card.
+	 */
+	private function getMultiFieldInfos(): array
+	{
+		$this->multiFieldInfos ??= ServiceLocator::getInstance()->get(MultifieldAvailability::class)->visibleTypeInfos(
+			EntityType::lead(),
+			null,
+			(int)$this->userID,
+		);
+
+		return $this->multiFieldInfos;
+	}
+
 	public function prepareConfiguration()
 	{
 		if (isset($this->arResult['ENTITY_CONFIG']))
@@ -1412,11 +1517,16 @@ class CCrmLeadDetailsComponent
 		}
 
 		$userFieldNames = array_keys($this->userFieldInfos);
-		$multiFieldNames = array_keys($this->multiFieldInfos);
+		$multiFieldNames = array_keys($this->getMultiFieldInfos());
 
 		$defaultConfig = new LeadDefaultEntityConfig($userFieldNames, $multiFieldNames, $this->customerType);
 
-		$this->arResult['ENTITY_CONFIG'] = $defaultConfig->get();
+		$this->arResult['ENTITY_CONFIG'] = $this->legacySurfaceGuard()->filterLayout(
+			$defaultConfig->get(),
+			EntityType::lead(),
+			null,
+			$this->getSystemFieldReaderId(),
+		);
 
 		return $this->arResult['ENTITY_CONFIG'];
 	}
@@ -1548,8 +1658,43 @@ class CCrmLeadDetailsComponent
 			}
 		}
 
+		$this->userFieldInfos = $this->prepareRichTextFileUserFieldInfos(
+			$userFields,
+			$this->userFieldInfos,
+		);
+
 		return $this->userFieldInfos;
 	}
+
+	private function prepareRichTextFileUserFieldInfos(array $userFields, array $fieldInfos): array
+	{
+		$entityId = $this->isCopyMode ? 0 : $this->entityID;
+		$context = [
+			'moduleId' => 'crm',
+			'origin' => $this->isCopyMode ? 'copy' : 'card',
+			'userId' => $this->userID,
+			'entityTypeId' => CCrmOwnerType::Lead,
+			'entityId' => $entityId,
+		];
+		if ($entityId <= 0 && $this->guid === '')
+		{
+			$this->initializeGuid();
+		}
+
+		return $this->createRichTextFileFieldConfigurator()->configureForDetails(
+			$context,
+			$userFields,
+			$fieldInfos,
+			$this->factory,
+			$this->guid,
+		);
+	}
+
+	protected function createRichTextFileFieldConfigurator(): RichTextFile\FieldConfigurator
+	{
+		return new RichTextFile\FieldConfigurator();
+	}
+
 	public function prepareEntityFieldAttributeConfigs()
 	{
 		if($this->entityFieldAttributeConfig === null)
@@ -2049,7 +2194,9 @@ class CCrmLeadDetailsComponent
 		$contactIDs = \Bitrix\Crm\Binding\EntityBinding::prepareEntityIDs(\CCrmOwnerType::Contact, $contactBindings);
 		$clientInfo['CONTACT_DATA'] = [];
 		$iteration= 0;
-		foreach($contactIDs as $contactID)
+		$contactsWindow = $this->resolveContactsWindow($contactBindings);
+		$preparedContactIDs = $contactsWindow?->getWindowIds() ?? $contactIDs;
+		foreach($preparedContactIDs as $contactID)
 		{
 			$isEntityReadPermitted = $this->userPermissionsService->item()->canRead(CCrmOwnerType::Contact, $contactID);
 			if ((int)$contactID === $primaryContactID)
@@ -2072,6 +2219,21 @@ class CCrmLeadDetailsComponent
 			);
 			$iteration++;
 		}
+		if ($contactsWindow !== null)
+		{
+			$clientInfo['CONTACTS_WINDOW'] = $contactsWindow->toClientInfo();
+			if (
+				$primaryContactID > 0
+				&& !in_array($primaryContactID, $preparedContactIDs, true)
+				&& in_array($primaryContactID, $contactIDs, true)
+			)
+			{
+				$isPrimaryContactReadPermitted = $this->userPermissionsService->item()->canRead(
+					CCrmOwnerType::Contact,
+					$primaryContactID,
+				);
+			}
+		}
 		$this->entityData['CLIENT_INFO'] = $clientInfo;
 
 		// the linked company title of a lead row read via CCrmLead::GetListEx() is
@@ -2086,22 +2248,21 @@ class CCrmLeadDetailsComponent
 
 		//endregion
 		//region Multifield Data
+		(new ClientHeaderPreparer())->fillLegacy(
+			CCrmOwnerType::Lead,
+			(int)$this->entityID,
+			$companyID,
+			$contactIDs,
+			$this->entityData,
+			[
+				'LEAD_CUSTOMER_TYPE' => $this->customerType,
+				'COPY_MODE' => (bool)$this->isCopyMode,
+				'READER_ID' => (int)$this->userID,
+			],
+		);
 		if ($this->customerType === CustomerType::GENERAL)
 		{
-			if ($this->entityID > 0)
-			{
-				\CCrmComponentHelper::prepareMultifieldData(
-					\CCrmOwnerType::Lead,
-					[$this->entityID],
-					[],
-					$this->entityData,
-					[
-						'ADD_TO_DATA_LEVEL' => true,
-						'COPY_MODE' => $this->isCopyMode,
-					]
-				);
-			}
-			else
+			if ($this->entityID <= 0)
 			{
 				if(isset($this->defaultFieldValues['phone']))
 				{
@@ -2113,40 +2274,6 @@ class CCrmLeadDetailsComponent
 						);
 					}
 				}
-			}
-		}
-		elseif($this->customerType === CustomerType::RETURNING)
-		{
-			if ($companyID > 0)
-			{
-				\CCrmComponentHelper::prepareMultifieldData(
-					\CCrmOwnerType::Company,
-					[$companyID],
-					[
-						'PHONE',
-						'EMAIL',
-						'IM',
-					],
-					$this->entityData,
-					[
-						'ADD_TO_DATA_LEVEL' => false,
-						'COPY_MODE' => $this->isCopyMode,
-					]
-				);
-			}
-
-			if (!empty($contactIDs))
-			{
-				\CCrmComponentHelper::prepareMultifieldData(
-					\CCrmOwnerType::Contact,
-					$contactIDs,
-					[
-						'PHONE',
-						'EMAIL',
-						'IM',
-					],
-					$this->entityData
-				);
 			}
 		}
 		//endregion
@@ -2208,6 +2335,7 @@ class CCrmLeadDetailsComponent
 		}
 
 		(new LastCommunicationTimeFormatter())->formatDetailDate($this->entityData);
+		EntityCardVisibility::removeHiddenValues($this->entityData);
 
 		$this->arResult['ENTITY_DATA'] = $this->entityData;
 
@@ -2552,6 +2680,11 @@ class CCrmLeadDetailsComponent
 			$this->arResult['CONTEXT']['PARAMS']['LEAD_ID'] = $this->entityID;
 		}
 
+		if ($this->isContactsWindowMode)
+		{
+			$this->arResult['CONTEXT']['PARAMS'][ContactsWindow::MODE_KEY] = 'Y';
+		}
+
 		$this->arResult['ORIGIN_ID'] = $this->request->get('origin_id');
 		if ($this->arResult['ORIGIN_ID'] === null)
 		{
@@ -2564,6 +2697,28 @@ class CCrmLeadDetailsComponent
 		}
 	}
 
+	/**
+	 * The window of the block "Client": the page decides by the "Contacts" tab, a save and a reload of the page
+	 * by the marker it sent back. Without the window the block gets all the contacts, as before.
+	 */
+	private function resolveContactsWindow(array $contactBindings): ?ContactsWindow
+	{
+		if ($this->contactsWindowMarker !== null)
+		{
+			$this->isContactsWindowMode =
+				($this->arParams['COMPONENT_MODE'] ?? null) !== ComponentMode::COPING
+				&& ContactsWindow::isModeRequested(
+					CCrmOwnerType::Lead,
+					(int)$this->entityID,
+					$this->contactsWindowMarker,
+				)
+			;
+			$this->contactsWindowMarker = null;
+		}
+
+		return $this->isContactsWindowMode ? ContactsWindow::fromBindings($contactBindings) : null;
+	}
+
 	public function initializeData()
 	{
 		$this->prepareEntityUserFields();
@@ -2571,14 +2726,20 @@ class CCrmLeadDetailsComponent
 		$this->prepareFieldInfos();
 		$this->prepareEntityData();
 		$this->prepareEntityFieldAttributes();
+
+		$this->entityData = $this->withoutUnavailableSystemFieldValues($this->entityData);
+		$this->arResult['ENTITY_DATA'] = $this->entityData;
 	}
 
 	public function getEntityEditorData(): array
 	{
 		return [
 			'ENTITY_ID' => $this->getEntityID(),
-			'ENTITY_DATA' => $this->prepareEntityData(),
+			'ENTITY_DATA' => $this->withoutUnavailableSystemFieldValues($this->prepareEntityData()),
 			'ADDITIONAL_FIELDS_DATA' => $this->getAdditionalFieldsData(),
+			'RICH_TEXT_FILE_FIELD_INFOS_JSON' => RichTextFile\FieldConfigurator::collectConfiguredFieldInfosJson(
+				$this->prepareFieldInfos(),
+			),
 		];
 	}
 

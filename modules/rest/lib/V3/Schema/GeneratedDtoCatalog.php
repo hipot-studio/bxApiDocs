@@ -2,6 +2,8 @@
 
 namespace Bitrix\Rest\V3\Schema;
 
+use Bitrix\Rest\V3\Dto\DtoField;
+
 final class GeneratedDtoCatalog
 {
 	/** @var array<string, string[]> */
@@ -51,6 +53,23 @@ final class GeneratedDtoCatalog
 		$this->dtosByFqcn[$fqcn] = $dto;
 	}
 
+	public function registerResolvedDto(GeneratedDto $dto, string $moduleId): void
+	{
+		$fqcn = $dto->getFQCN();
+		$dependencies = $this->getDependenciesByFqcn($fqcn) ?? $this->getDependencies($dto);
+		$this->dependenciesByFqcn[$fqcn] = $dependencies;
+		$this->moduleIdsByFqcn[$fqcn] = $moduleId;
+		$this->dtosByFqcn[$fqcn] = $dto;
+	}
+
+	/**
+	 * @return string[]|null
+	 */
+	public function getDependenciesByFqcn(string $fqcn): ?array
+	{
+		return $this->dependenciesByFqcn[$fqcn] ?? null;
+	}
+
 	public function hasDto(string $fqcn): bool
 	{
 		$this->restoreDependencyIndexFromLegacyDescriptors();
@@ -82,8 +101,6 @@ final class GeneratedDtoCatalog
 	 */
 	public function getClosureByResolver(callable $dtoResolver, string ...$trustedRoots): array
 	{
-		$this->restoreDependencyIndexFromLegacyDescriptors();
-
 		$pending = array_values($trustedRoots);
 		$pendingIndex = 0;
 		$visited = [];
@@ -106,12 +123,9 @@ final class GeneratedDtoCatalog
 			}
 
 			$result[] = $dto;
-			foreach ($this->dependenciesByFqcn[$fqcn] ?? [] as $dependency)
+			foreach ($this->getDependenciesByFqcn($fqcn) ?? $this->getDependencies($dto) as $dependency)
 			{
-				if ($this->hasDto($dependency))
-				{
-					$pending[] = $dependency;
-				}
+				$pending[] = $dependency;
 			}
 		}
 
@@ -125,6 +139,14 @@ final class GeneratedDtoCatalog
 	{
 		$this->restoreDependencyIndexFromLegacyDescriptors();
 
+		return $this->getIndexCacheData();
+	}
+
+	/**
+	 * @return array{dependencies: array<string, string[]>, modules?: array<string, string>}
+	 */
+	public function getIndexCacheData(): array
+	{
 		$cacheData = ['dependencies' => $this->dependenciesByFqcn];
 		if ($this->moduleIdsByFqcn !== [])
 		{
@@ -176,9 +198,14 @@ final class GeneratedDtoCatalog
 		$dependencies = [];
 		foreach ($dto->fields as $field)
 		{
+			if (!$field instanceof DtoField)
+			{
+				throw new \InvalidArgumentException('Generated DTO fields must contain DtoField instances.');
+			}
+
 			foreach ([$field->getPropertyType(), $field->getElementType()] as $type)
 			{
-				if ($type !== null)
+				if ($type !== null && $type !== '')
 				{
 					$dependencies[$type] = $type;
 				}

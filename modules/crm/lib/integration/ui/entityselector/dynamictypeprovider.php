@@ -8,6 +8,7 @@ use Bitrix\Crm\Model\Dynamic\Type;
 use Bitrix\Crm\Model\Dynamic\TypeTable;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\DynamicTypesMap;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\UI\EntitySelector\BaseProvider;
 use Bitrix\UI\EntitySelector\Dialog;
 use Bitrix\UI\EntitySelector\Item;
@@ -19,6 +20,7 @@ final class DynamicTypeProvider extends BaseProvider
 	private const MAX_ITEMS_COUNT = 20;
 
 	private bool $showAutomatedSolutionBadge = false;
+	private bool $showCrmBadge = false;
 	private bool $isOnlyCrmTypes = false;
 	private bool $isOnlyExternalTypes = false;
 
@@ -32,6 +34,7 @@ final class DynamicTypeProvider extends BaseProvider
 
 		$showAutomatedSolutionBadge = $options['showAutomatedSolutionBadge'] ?? $this->showAutomatedSolutionBadge;
 		$this->showAutomatedSolutionBadge = (bool)$showAutomatedSolutionBadge;
+		$this->showCrmBadge = (bool)($options['showCrmBadge'] ?? $this->showCrmBadge);
 
 		$isOnlyCrmTypes = $options['isOnlyCrmTypes'] ?? $this->isOnlyCrmTypes;
 		$this->isOnlyCrmTypes = (bool)$isOnlyCrmTypes;
@@ -73,6 +76,10 @@ final class DynamicTypeProvider extends BaseProvider
 				'id' => $type->getId(),
 				'entityId' => self::ENTITY_ID,
 				'title' => $type->getTitle(),
+				'customData' => [
+					// the primary workplace of the type, 0 - CRM
+					'automatedSolutionId' => (int)$type->getCustomSectionId(),
+				],
 			]);
 
 			if ($this->showAutomatedSolutionBadge && $type->getCustomSectionId() > 0)
@@ -80,6 +87,14 @@ final class DynamicTypeProvider extends BaseProvider
 				$item->addBadges([
 					[
 						'title' => $this->getAutomatedSolutionTitle($type->getCustomSectionId()),
+					],
+				]);
+			}
+			elseif ($this->showCrmBadge && !$this->automatedSolutionManager->isTypeBoundToAnyAutomatedSolution($type))
+			{
+				$item->addBadges([
+					[
+						'title' => Loc::getMessage('CRM_ENTITY_SELECTOR_DYNAMIC_TYPE_CRM'),
 					],
 				]);
 			}

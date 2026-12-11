@@ -32,8 +32,9 @@ use Bitrix\Rest\V3\Interaction\Response\ListResponse;
 use Bitrix\Rest\V3\Schema\CheckEnabledProvider;
 
 /**
- * The activities of CRM read in the context of an entity type: `crm.{lead|deal|contact|company}.activity.get`
- * and `crm.smartprocess<id>.activity.get`, and the same names ending with `list`: one action per ending behind
+ * The activities of CRM read in the context of an entity type:
+ * `crm.{lead|deal|contact|company|quote|smartinvoice|smartdocument}.activity.get` and
+ * `crm.smartprocess<id>.activity.get`, and the same names ending with `list`: one action per ending behind
  * the routes of {@see \Bitrix\Crm\V2\Infrastructure\Rest\CustomController\SchemaProvider}.
  *
  * The entity type is the trusted one of the route and nothing else: a body naming another is not heard, and a

@@ -95,8 +95,9 @@ class ResourceWizard extends BaseController
 	{
 		Loc::loadMessages($_SERVER['DOCUMENT_ROOT'] . BX_ROOT . '/modules/crm/lib/activity/provider/booking/bookingtodo.php');
 
-		// TODO: убрать fallback, когда сольётся ветка booking/crm-todo
-		return match ($notificationType) {
+		// TODO: remove the fallback once the booking/crm-todo branch is merged
+		return match ($notificationType)
+		{
 			NotificationType::Confirmation => Loc::getMessage('CRM_ACTIVITY_PROVIDER_BOOKING_TODO_DESCRIPTION_CONFIRM') ?? Loc::getMessage('BOOKING_CONTROLLER_RESOURCE_WIZARD_TODO_DESCRIPTION_CONFIRM'),
 			NotificationType::Delayed => Loc::getMessage('CRM_ACTIVITY_PROVIDER_BOOKING_TODO_DESCRIPTION_DELAY') ?? Loc::getMessage('BOOKING_CONTROLLER_RESOURCE_WIZARD_TODO_DESCRIPTION_DELAY'),
 			default => '',
@@ -353,7 +354,10 @@ class ResourceWizard extends BaseController
 	 */
 	private function getCompanyScheduleSlots(): array
 	{
-		$companyRange = Integration\Calendar\Schedule::getRange();
+		$companyRange = (new Range())
+			->applyCompanyWorkTime(Container::getCompanyScheduleProvider()->get())
+			->setTimezone(Integration\Calendar\Schedule::getUserTimezone())
+		;
 
 		return [$companyRange];
 	}

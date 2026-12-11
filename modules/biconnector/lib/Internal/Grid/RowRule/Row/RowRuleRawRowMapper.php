@@ -28,7 +28,6 @@ final class RowRuleRawRowMapper
 				'ID' => (int)$item['id'],
 				'TABLE' => (string)($item['tableName'] ?? ''),
 				'FIELD' => (string)($item['fieldName'] ?? ''),
-				'CONDITION' => (string)($item['operator'] ?? ''),
 				'VALUES' => self::mapValues($item['values'] ?? null),
 				'DESCRIPTION' => (string)($item['description'] ?? ''),
 				'CREATED_BY_ID' => (int)($item['createdBy']['id'] ?? 0),

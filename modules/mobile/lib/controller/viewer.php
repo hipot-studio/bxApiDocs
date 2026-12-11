@@ -32,7 +32,11 @@ class Viewer extends Controller
 		{
 			$provider = new ViewersProvider($pageNavigation);
 
-			return $provider->getViewersData($entityType, $entityId);
+			return $provider->getViewersData(
+				entityType: $entityType,
+				entityId: $entityId,
+				actorId: (int)$this->getCurrentUser()?->getId(),
+			);
 		}
 
 		return [];

@@ -523,7 +523,10 @@ class Field
 			Loc::getMessage(static::MESSAGE_FIELD_VALUE_NOT_VALID, [
 				'#FIELD#' => $title,
 			]),
-			static::ERROR_CODE_VALUE_NOT_VALID
+			static::ERROR_CODE_VALUE_NOT_VALID,
+			[
+				'fieldName' => $this->getName(),
+			]
 		);
 	}
 

@@ -6,6 +6,7 @@ use Bitrix\Crm\CompanyTable;
 use Bitrix\Crm\ContactTable;
 use Bitrix\Crm\FieldContext\Repository;
 use Bitrix\Crm\Item;
+use Bitrix\Crm\Item\Contact;
 use Bitrix\Crm\Item\SmartB2eDocument;
 use Bitrix\Crm\Item\SmartDocument;
 use Bitrix\Crm\Item\SmartInvoice;
@@ -46,10 +47,6 @@ abstract class PrototypeItem extends Main\UserField\Internal\PrototypeItemDataMa
 		$accountCurrencyIdField = $fieldRepository->getAccountCurrencyId();
 
 		return [
-			// be aware that this field map is used for DDL and sql table generation!
-			/** @see ORM\Entity::createDbTable() */
-			// do not use EnumFields here, since they generate wrong column types
-
 			$fieldRepository->getId(),
 
 			(new StringField('XML_ID'))
@@ -117,8 +114,8 @@ abstract class PrototypeItem extends Main\UserField\Internal\PrototypeItemDataMa
 			// these fields are decimal to define appropriate column type on DDL generation
 			$fieldRepository->withMoneyFieldNumberFormatFetchModifier(
 				(new DecimalField('OPPORTUNITY'))
-					->configurePrecision(18)
-					->configureScale(2)
+					->configurePrecision(26)
+					->configureScale(8)
 					->configureDefaultValue($fieldRepository->getOpportunity()->getDefaultValue())
 					->configureTitle($fieldRepository->getOpportunity()->getTitle()),
 				$currencyIdField
@@ -130,8 +127,8 @@ abstract class PrototypeItem extends Main\UserField\Internal\PrototypeItemDataMa
 
 			$fieldRepository->withMoneyFieldNumberFormatFetchModifier(
 				(new DecimalField('TAX_VALUE'))
-					->configurePrecision(18)
-					->configureScale(2)
+					->configurePrecision(26)
+					->configureScale(8)
 					->configureDefaultValue($fieldRepository->getTaxValue()->getDefaultValue())
 					->configureTitle($fieldRepository->getTaxValue()->getTitle()),
 				$currencyIdField
@@ -141,8 +138,8 @@ abstract class PrototypeItem extends Main\UserField\Internal\PrototypeItemDataMa
 
 			$fieldRepository->withMoneyFieldNumberFormatFetchModifier(
 				(new DecimalField('OPPORTUNITY_ACCOUNT'))
-					->configurePrecision(18)
-					->configureScale(2)
+					->configurePrecision(26)
+					->configureScale(8)
 					->configureDefaultValue($fieldRepository->getOpportunityAccount()->getDefaultValue())
 					->configureTitle($fieldRepository->getOpportunityAccount()->getTitle()),
 				$accountCurrencyIdField
@@ -150,8 +147,8 @@ abstract class PrototypeItem extends Main\UserField\Internal\PrototypeItemDataMa
 
 			$fieldRepository->withMoneyFieldNumberFormatFetchModifier(
 				(new DecimalField('TAX_VALUE_ACCOUNT'))
-					->configurePrecision(18)
-					->configureScale(2)
+					->configurePrecision(26)
+					->configureScale(8)
 					->configureDefaultValue($fieldRepository->getTaxValueAccount()->getDefaultValue())
 					->configureTitle($fieldRepository->getTaxValueAccount()->getTitle()),
 				$accountCurrencyIdField
@@ -177,6 +174,102 @@ abstract class PrototypeItem extends Main\UserField\Internal\PrototypeItemDataMa
 			//
 			// $fieldRepository->getLastActivityTime(),
 		];
+	}
+
+	public static function buildCreateTable(): Main\DB\Ddl\Builder\CreateTableBuilder
+	{
+		$entity = static::getEntity();
+		$tableName = $entity->getDBTableName();
+		if (preg_match('/^[a-zA-Z0-9_]+$/D', $tableName) !== 1)
+		{
+			throw new Main\ArgumentException('Invalid table name', 'tableName');
+		}
+
+		$connection = $entity->getConnection();
+		$builder = new Main\DB\Ddl\Builder\CreateTableBuilder(
+			$tableName,
+			static fn(): bool => $connection->isTableExists($tableName),
+		);
+		$builder->addId();
+		$columns = $builder->addColumn();
+		$columns->varchar('XML_ID', 255)->notNull();
+		$columns->varchar('TITLE', 255)->notNull();
+		$columns->int('CREATED_BY')->notNull();
+		$columns->int('UPDATED_BY')->notNull();
+		$columns->int('MOVED_BY')->notNull();
+		$columns->datetime('CREATED_TIME')->notNull();
+		$columns->datetime('UPDATED_TIME')->notNull();
+		$columns->datetime('MOVED_TIME')->notNull();
+		$columns->int('CATEGORY_ID')->notNull();
+		$columns->char('OPENED', 1)->notNull();
+		$columns->varchar('STAGE_ID', 255)->notNull();
+		$columns->varchar('PREVIOUS_STAGE_ID', 255)->notNull();
+		$columns->date('BEGINDATE')->notNull();
+		$columns->date('CLOSEDATE')->notNull();
+		$columns->int('COMPANY_ID')->notNull();
+		$columns->int('CONTACT_ID')->notNull();
+		$columns->decimal('OPPORTUNITY',  26, 8)->notNull();
+		$columns->char('IS_MANUAL_OPPORTUNITY', 1)->notNull();
+		$columns->decimal('TAX_VALUE',  26, 8)->notNull();
+		$columns->varchar('CURRENCY_ID', 255)->notNull();
+		$columns->decimal('OPPORTUNITY_ACCOUNT',  26, 8)->notNull();
+		$columns->decimal('TAX_VALUE_ACCOUNT',  26, 8)->notNull();
+		$columns->varchar('ACCOUNT_CURRENCY_ID', 255)->notNull();
+		$columns->int('MYCOMPANY_ID')->notNull();
+		$columns->varchar('SOURCE_ID', 255)->notNull();
+		$columns->text('SOURCE_DESCRIPTION')->notNull();
+		$columns->int('WEBFORM_ID')->notNull();
+
+		$factory = static::getFactory();
+		$entityTypeId = $factory->getEntityTypeId();
+		if ($factory->isMultipleAssignedEnabled())
+		{
+			$columns->varchar('ASSIGNED_BY_ID', 255)->notNull();
+		}
+		else
+		{
+			$columns->text('ASSIGNED_BY_ID')->notNull();
+		}
+
+		if ($entityTypeId === \CCrmOwnerType::SmartInvoice)
+		{
+			if ($entity->hasField('COMMENTS'))
+			{
+				$columns->text('COMMENTS')->notNull();
+			}
+			if ($entity->hasField('ACCOUNT_NUMBER'))
+			{
+				$columns->varchar('ACCOUNT_NUMBER', 255)->notNull();
+			}
+			if ($entity->hasField('LOCATION_ID'))
+			{
+				$columns->varchar('LOCATION_ID', 255)->notNull();
+			}
+		}
+		$columns->char('IS_RECURRING', 1)->notNull();
+		if (
+			($entityTypeId === \CCrmOwnerType::SmartDocument
+				|| $entityTypeId === \CCrmOwnerType::SmartB2eDocument)
+			&& $entity->hasField('NUMBER')
+		)
+		{
+			$columns->varchar('NUMBER', 255)->notNull();
+		}
+		$columns->int('LAST_ACTIVITY_BY')->notNull();
+		$columns->datetime('LAST_ACTIVITY_TIME')->notNull();
+		// SQL DEFAULT is a deliberate exception here: the schema of a new table must match the schema after ALTER.
+		$columns->char('HAS_PHONE', 1)->notNull()->default('N');
+		$columns->char('HAS_EMAIL', 1)->notNull()->default('N');
+		$columns->char('HAS_IMOL', 1)->notNull()->default('N');
+		$columns->varchar('LAST_NAME', 50);
+		$columns->varchar('NAME', 50);
+		$columns->varchar('SECOND_NAME', 50);
+		$columns->varchar('HONORIFIC', 128);
+		$columns->date('BIRTHDATE');
+		$columns->int('PHOTO');
+		$columns->int('BIRTHDAY_SORT')->notNull()->default('1024');
+
+		return $builder;
 	}
 
 	public static function getFactory(): ?\Bitrix\Crm\Service\Factory
@@ -532,6 +625,16 @@ abstract class PrototypeItem extends Main\UserField\Internal\PrototypeItemDataMa
 		$names[Item::FIELD_NAME_COMMENTS] = Item::FIELD_NAME_COMMENTS;
 		$names[Item::FIELD_NAME_LOCATION_ID] = Item::FIELD_NAME_LOCATION_ID;
 		$names[Item::FIELD_NAME_IS_RECURRING] = Item::FIELD_NAME_IS_RECURRING;
+		$names[Item::FIELD_NAME_HAS_PHONE] = Item::FIELD_NAME_HAS_PHONE;
+		$names[Item::FIELD_NAME_HAS_EMAIL] = Item::FIELD_NAME_HAS_EMAIL;
+		$names[Item::FIELD_NAME_HAS_IMOL] = Item::FIELD_NAME_HAS_IMOL;
+		$names[Item::FIELD_NAME_LAST_NAME] = Item::FIELD_NAME_LAST_NAME;
+		$names[Item::FIELD_NAME_NAME] = Item::FIELD_NAME_NAME;
+		$names[Item::FIELD_NAME_SECOND_NAME] = Item::FIELD_NAME_SECOND_NAME;
+		$names[Item::FIELD_NAME_HONORIFIC] = Item::FIELD_NAME_HONORIFIC;
+		$names[Item::FIELD_NAME_BIRTHDATE] = Item::FIELD_NAME_BIRTHDATE;
+		$names[Contact::FIELD_NAME_PHOTO] = Contact::FIELD_NAME_PHOTO;
+		$names[Item::FIELD_NAME_BIRTHDAY_SORT] = Item::FIELD_NAME_BIRTHDAY_SORT;
 		$names[SmartInvoice::FIELD_NAME_ACCOUNT_NUMBER] = SmartInvoice::FIELD_NAME_ACCOUNT_NUMBER;
 		$names[SmartDocument::FIELD_NAME_NUMBER] = SmartDocument::FIELD_NAME_NUMBER;
 		$names[SmartB2eDocument::FIELD_NAME_NUMBER] = SmartB2eDocument::FIELD_NAME_NUMBER;

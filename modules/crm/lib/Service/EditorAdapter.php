@@ -9,6 +9,9 @@ use Bitrix\Crm\Attribute\FieldAttributeManager;
 use Bitrix\Crm\Binding\EntityBinding;
 use Bitrix\Crm\CompanyTable;
 use Bitrix\Crm\Component\EntityDetails\BaseComponent;
+use Bitrix\Crm\Component\EntityDetails\ClientContacts\ContactChangeSet;
+use Bitrix\Crm\Component\EntityDetails\ClientContacts\ContactChangesResolver;
+use Bitrix\Crm\Component\EntityDetails\ClientContacts\ContactsWindow;
 use Bitrix\Crm\Component\EntityDetails\ComponentMode;
 use Bitrix\Crm\Controller\Action\Entity\SearchAction;
 use Bitrix\Crm\Controller\Entity;
@@ -22,8 +25,11 @@ use Bitrix\Crm\EO_Status_Collection;
 use Bitrix\Crm\Field;
 use Bitrix\Crm\Format\Money;
 use Bitrix\Crm\Format\PersonNameFormatter;
+use Bitrix\Crm\Integration\UI\RichTextFile\FieldConfigurator;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
+use Bitrix\Crm\Multifield;
 use Bitrix\Crm\Order;
 use Bitrix\Crm\Recurring\RecurringFieldEditorAdapter;
 use Bitrix\Crm\Requisite\EntityLink;
@@ -33,13 +39,20 @@ use Bitrix\Crm\Service\EditorAdapter\Normalizer\FieldValueNormalizer;
 use Bitrix\Crm\Service\EditorAdapter\Normalizer\UserFieldValueNormalizer;
 use Bitrix\Crm\StatusTable;
 use Bitrix\Crm\UI\EntitySelector;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
 use Bitrix\Crm\V2\Internal\Service\Ai\FieldFillPolicyService;
+use Bitrix\Crm\V2\Internal\Service\SystemField\FieldDescriptionResolver;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Currency\CurrencyTable;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\InvalidOperationException;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Request;
 use Bitrix\Main\Result;
+use Bitrix\Main\Text\HtmlFilter;
 use Bitrix\Main\UserField\Types\DoubleType;
 use Bitrix\Main\Web\Json;
 use CComponentEngine;
@@ -58,6 +71,10 @@ class EditorAdapter
 	public const FIELD_CLIENT = 'CLIENT';
 	public const FIELD_PRODUCT_ROW_SUMMARY = 'PRODUCT_ROW_SUMMARY';
 	public const FIELD_OPPORTUNITY = 'OPPORTUNITY_WITH_CURRENCY';
+	/** Set when a client of the item is closed to the reader: no payment is received from the card then. */
+	public const FIELD_IS_RECEIVE_PAYMENT_CLOSED = 'IS_RECEIVE_PAYMENT_CLOSED';
+	/** The full-text index of the item, which the values of an item carry where its table keeps it. */
+	public const SEARCH_INDEX_FIELD_NAME = 'SEARCH_CONTENT';
 	public const FIELD_ACCOUNT_OPPORTUNITY = 'OPPORTUNITY_ACCOUNT_WITH_CURRENCY';
 	public const FIELD_UTM = 'UTM';
 	public const FIELD_FILES = 'FILES';
@@ -99,6 +116,22 @@ class EditorAdapter
 
 	private bool $isSearchHistoryEnabled = true;
 	private RecurringFieldEditorAdapter $recurringEditorAdapter;
+
+	/**
+	 * The system fields closed to the reader of this card, asked once per {@see self::processByItem()}
+	 * and never per field.
+	 *
+	 * @var string[]
+	 */
+	private array $unavailableSystemFieldNames = [];
+
+	/**
+	 * The keys of the data a field closed to the reader would be shown with ({@see self::valueKeysOfClosedFields()}):
+	 * a card adds no value under them past the processing.
+	 *
+	 * @var array<string, true>
+	 */
+	private array $closedValueKeys = [];
 
 	private Item $item;
 
@@ -154,6 +187,10 @@ class EditorAdapter
 	public function processByItem(Item $item, EO_Status_Collection $stages, array $componentParameters = []): self
 	{
 		$this->item = $item;
+		$this->unavailableSystemFieldNames = static::getUnavailableSystemFieldNames(
+			$item->getEntityTypeId(),
+			$item->getCategoryIdForPermissions(),
+		);
 
 		$mode = (int)($componentParameters['mode'] ?? ComponentMode::VIEW);
 		$componentName = (string)($componentParameters['componentName'] ?? '');
@@ -171,13 +208,29 @@ class EditorAdapter
 			$item->getEntityTypeId(),
 			$componentParameters['entitySelectorContext']
 		);
-
 		$this->stages = $stages;
 
 		$this->myCompanyRequisites = $this->loadMyCompanyRequisitesEntityData($item->getEntityTypeId(), $item->getId());
 
-		$this->entityData = $item->getData();
-		$this->entityFields = $this->prepareEntityFields($componentParameters);
+		$this->entityData = $this->withoutUnavailableKeys($item->getData());
+		if (CCrmOwnerType::isPossibleDynamicTypeId($item->getEntityTypeId()) && !$this->isPersonPhotoAvailable())
+		{
+			unset($this->entityData['PHOTO']);
+		}
+		if (
+			$this->unavailableSystemFieldNames !== []
+			|| static::closesAClientInTheSearchIndexToTheReader($item->getEntityTypeId())
+		)
+		{
+			// The search index of the item is made of its fields and of its client - a field closed in the client
+			// as well, an address of a closed type among them: a reader any of them is closed to gets none of it.
+			unset($this->entityData[static::SEARCH_INDEX_FIELD_NAME]);
+		}
+		$ownEntityFields = $this->prepareEntityFields($componentParameters);
+		$this->entityFields = $this->withoutUnavailableDescriptors($ownEntityFields);
+		$this->closedValueKeys = $this->valueKeysOfClosedFields(
+			[...$ownEntityFields, ...array_values($this->additionalFields)],
+		);
 
 		$userFields = [];
 		foreach ($this->fieldsCollection as $field)
@@ -193,6 +246,12 @@ class EditorAdapter
 			$item->getEntityTypeId(),
 			$item->getId(),
 			$fileHandlerUrl
+		);
+		$this->entityUserFields = $this->prepareRichTextFileUserFields(
+			$userFields,
+			$this->entityUserFields,
+			$item,
+			$componentParameters,
 		);
 
 		if ($mode === ComponentMode::COPING)
@@ -215,11 +274,13 @@ class EditorAdapter
 
 			$itemOwnEditorEntityFields[] = $fieldData;
 
-			$fieldValueNormalized = $this->normalizeFieldValue(
-				$item->get($fieldName),
-				$fieldData['type'],
-				$this->getUserFieldFloatPrecision($fieldData),
-			);
+			$fieldValueNormalized = $fieldData['type'] === 'crm_person_photo'
+				? $this->getPersonPhotoValue()
+				: $this->normalizeFieldValue(
+					$item->get($fieldName),
+					$fieldData['type'],
+					$this->getUserFieldFloatPrecision($fieldData),
+				);
 
 			if ($fieldData['type'] === 'userField')
 			{
@@ -247,13 +308,19 @@ class EditorAdapter
 
 		$this->prepareRecurringField();
 
+		// What the factory adds on top of its collection - the client of a card and the links to its
+		// parent entities - joins the composition after the attributes are mixed in, so it is filtered
+		// here and not there. The property itself is left alone on purpose: the factory keeps one adapter
+		// for the whole request, and a cut made in the property would outlive the reader it was made for.
+		$additionalFields = $this->withoutUnavailableKeys($this->additionalFields);
+
 		if (!$item->isNew())
 		{
 			$this->entityData = array_merge(
 				$this->entityData,
 				$this->getEntityDataForParentEntityFields(
 					$item,
-					$this->additionalFields,
+					$additionalFields,
 					$this->entityData
 				)
 			);
@@ -279,10 +346,10 @@ class EditorAdapter
 		if (isset($this->context['PARENT_TYPE_ID']) && $item->isNew())
 		{
 			$parentFieldName = self::getParentFieldName($this->context['PARENT_TYPE_ID']);
-			if (!empty($this->additionalFields[$parentFieldName]['name']))
+			if (!empty($additionalFields[$parentFieldName]['name']))
 			{
 				$this->entityData = $this->addEntityDataForParentEntityField(
-					$this->additionalFields[$parentFieldName],
+					$additionalFields[$parentFieldName],
 					$this->entityData,
 					$this->context['PARENT_ID']
 				);
@@ -316,7 +383,14 @@ class EditorAdapter
 
 		$this->entityData[static::FIELD_REQUISITE_BINDING] = $this->prepareRequisiteBindings($item);
 
-		$this->processedEntityFields = array_merge($this->processedEntityFields, array_values($this->additionalFields));
+		$this->processedEntityFields = array_merge($this->processedEntityFields, array_values($additionalFields));
+		// The client and the links to the parent entities join the composition only here, so the projection of
+		// the availability setting is mixed in now - once for the whole composition, these fields included.
+		$this->processedEntityFields = static::prepareEntityFieldAvailabilityConfigs(
+			$this->processedEntityFields,
+			$item->getEntityTypeId(),
+			$item->getCategoryIdForPermissions(),
+		);
 
 		$requiredByAttributesFieldNames = FieldAttributeManager::prepareEditorFieldInfosWithAttributes(
 			$this->getEntityFieldAttributeConfigs($item),
@@ -331,15 +405,92 @@ class EditorAdapter
 			}
 		}
 
+		$this->processedEntityFields = static::prepareEntityFieldDescriptions(
+			$this->processedEntityFields,
+			$item->getEntityTypeId(),
+			$item->getCategoryIdForPermissions(),
+		);
+		$this->processedEntityFields = static::prepareEntityFieldDescriptionConfigs(
+			$this->processedEntityFields,
+			$item->getEntityTypeId(),
+		);
+
 		if ($item->hasField(Item::FIELD_NAME_OPPORTUNITY) && $item->hasField(Item::FIELD_NAME_PRODUCTS))
 		{
 			$this->entityData['ORDER_LIST'] = static::getOrderList($item);
 		}
 
+		if (!$item->isNew() && ToRepository::closedClientTypeIds(ItemIdentifier::createByItem($item)) !== [])
+		{
+			// A client closed to the reader is no one he receives a payment from: the payment is not offered.
+			$this->entityData[static::FIELD_IS_RECEIVE_PAYMENT_CLOSED] = 'Y';
+		}
+
 		$this->fillMyCompanyDataForEmbeddedEditorField($item);
 		$this->fillRecurringDataForEmbeddedEditorField($item, $componentName);
 
+		if ($this->isSmartProcessMultifieldsEnabled())
+		{
+			unset(
+				$this->entityData[Item::FIELD_NAME_FM],
+				$this->entityData['HAS_PHONE'],
+				$this->entityData['HAS_EMAIL'],
+				$this->entityData['HAS_IMOL'],
+			);
+			$multifieldData = [];
+			if ($item->getId() > 0)
+			{
+				CCrmComponentHelper::prepareMultifieldData(
+					$item->getEntityTypeId(),
+					[$item->getId()],
+					[],
+					$multifieldData,
+					['ADD_TO_DATA_LEVEL' => true, 'COPY_MODE' => $mode === ComponentMode::COPING],
+				);
+			}
+			foreach (['PHONE', 'EMAIL', 'WEB', 'IM'] as $type)
+			{
+				$this->entityData[$type] = $multifieldData[$type] ?? [];
+			}
+			Multifield\EntityCardVisibility::removeHiddenValues($this->entityData);
+		}
+
 		return $this;
+	}
+
+	private function prepareRichTextFileUserFields(
+		array $userFields,
+		array $fieldInfos,
+		Item $item,
+		array $componentParameters,
+	): array
+	{
+		$values = [];
+		foreach ($userFields as $userField)
+		{
+			$fieldName = (string)($userField['FIELD_NAME'] ?? '');
+			if (($userField['USER_TYPE_ID'] ?? null) === 'rich_text' && $item->hasField($fieldName))
+			{
+				$values[$fieldName] = $item->get($fieldName);
+			}
+		}
+
+		$context = [
+			'moduleId' => 'crm',
+			'origin' => 'card',
+			'userId' => (int)($componentParameters['richTextFileUserId']
+				?? Container::getInstance()->getContext()->getUserId()),
+			'entityTypeId' => $item->getEntityTypeId(),
+			'entityId' => $item->getId(),
+			'item' => $item,
+			'formIdentity' => (string)($componentParameters['richTextFileFormIdentity'] ?? ''),
+		];
+		if ($item->hasField(Item::FIELD_NAME_CATEGORY_ID))
+		{
+			$context['categoryId'] = $item->getCategoryId();
+		}
+
+		return (new FieldConfigurator())->configure($context, $userFields, $fieldInfos, $values);
 	}
 
 	protected function transferDataFromSrcItemToDstItem(
@@ -460,6 +611,7 @@ class EditorAdapter
 	/**
 	 * Add additional $value by $name to entityData.
 	 * If processByItem has not been invoked - throws InvalidOperationException.
+	 * A value under a key of a field closed to the reader is not added: the data is filtered before a card adds to it.
 	 *
 	 * @param $name
 	 * @param $value
@@ -472,9 +624,22 @@ class EditorAdapter
 		{
 			throw new InvalidOperationException('call EditorAdapter::processByItem() first');
 		}
+		if ($this->isValueKeyClosed((string)$name))
+		{
+			return $this;
+		}
 		$this->entityData[$name] = $value;
 
 		return $this;
+	}
+
+	/**
+	 * Whether a value under the key is one {@see addEntityData()} leaves out - a key of a field closed to the reader
+	 * the item was processed for. A card asks it before building a value to add, so a value nobody gets is not built.
+	 */
+	public function isValueKeyClosed(string $key): bool
+	{
+		return isset($this->closedValueKeys[$key]);
 	}
 
 	/**
@@ -497,8 +662,35 @@ class EditorAdapter
 	protected function prepareEntityFields(array $componentParameters = []): array
 	{
 		$entityFields = [];
+		$isMultifieldsEnabled = $this->isSmartProcessMultifieldsEnabled();
+		$isPersonEnabled = $this->isSmartProcessPersonEnabled();
 		foreach ($this->fieldsCollection->toArray() as $name => $field)
 		{
+			if ($name === 'PHOTO' && ($field['SETTINGS']['DYNAMIC_PERSON_PHOTO'] ?? false) === true
+				&& !$this->isPersonPhotoAvailable())
+			{
+				continue;
+			}
+			if (
+				$isPersonEnabled
+				&& in_array($name, [Item::FIELD_NAME_TITLE, Item::FIELD_NAME_BIRTHDAY_SORT], true)
+			)
+			{
+				continue;
+			}
+			if ($isMultifieldsEnabled)
+			{
+				if (in_array($name, ['HAS_PHONE', 'HAS_EMAIL', 'HAS_IMOL'], true))
+				{
+					continue;
+				}
+				if ($name === Item::FIELD_NAME_FM)
+				{
+					$entityFields = array_merge($entityFields, $this->prepareMultifieldFields());
+
+					continue;
+				}
+			}
 			// first - process only own fields
 			if (empty($field['USER_FIELD']))
 			{
@@ -507,6 +699,399 @@ class EditorAdapter
 		}
 
 		return $entityFields;
+	}
+
+	/**
+	 * Mixes the projection of the availability setting into the descriptors of the system fields of a
+	 * card, the same way a user field already gets it ({@see self::prepareEntityUserFields()}): the
+	 * descriptor carries the projection in `data`, and the configurator of the form reads it there.
+	 *
+	 * Asked once for the whole card. A card with a hand-written layout has no adapter of fields at all
+	 * and will be served by the facade of the legacy surfaces, the work of a block of its own: that
+	 * facade is to call this very assembly, so the projection keeps one source and does not grow one per
+	 * surface. Until the facade arrives, the only caller is this class.
+	 *
+	 * The service answers with nothing to anybody who may not configure the fields of this pipeline, so
+	 * the access codes of a setting never travel to a reader.
+	 *
+	 * @param array<int, array<string, mixed>> $entityFields
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function prepareEntityFieldAvailabilityConfigs(
+		array $entityFields,
+		int $entityTypeId,
+		?int $categoryId
+	): array
+	{
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return $entityFields;
+		}
+
+		$fieldNames = [];
+		foreach ($entityFields as $field)
+		{
+			if (isset($field['name']))
+			{
+				$fieldNames[] = (string)$field['name'];
+			}
+		}
+
+		$projections = ServiceLocator::getInstance()->get(SurfaceAvailability::class)->settingsProjections(
+			EntityType::fromId($entityTypeId),
+			$categoryId,
+			$fieldNames,
+		);
+
+		foreach ($entityFields as $index => $field)
+		{
+			$projection = $projections[$field['name'] ?? ''] ?? null;
+			if ($projection !== null)
+			{
+				$entityFields[$index]['data'] = ($field['data'] ?? []) + $projection;
+			}
+		}
+
+		return $entityFields;
+	}
+
+	/**
+	 * Writes the description of a system field into the composition of a card, under the key `hint` the
+	 * editor already draws a hint of a field from.
+	 *
+	 * Asked once for the whole card and never per field (rule 6 of the decision). The composition is
+	 * taken after the attributes are mixed in, because a field whose descriptor arrives ready
+	 * ({@see self::prepareFieldByInfo()} returns `SETTINGS.editorDescription` as it is) is never built
+	 * here, and neither are the six descriptors the adapter assembles on their own.
+	 *
+	 * **The text is encoded here.** The editor draws the hint of a field in the html mode -
+	 * `createTitleHint` always sets `data-hint-html` - and the manager of the hints skips the encoding in
+	 * that mode and writes the text into `innerHTML`. A raw text would be a path from an administrator of
+	 * CRM to every reader of the card. This is the one place the module encodes a description today; the
+	 * facade of the legacy surfaces will be the second, because it draws the same hint of the same
+	 * editor. The header of a column of a list and the tile of a kanban take the very same text raw
+	 * (ALG-20).
+	 *
+	 * The fields of the user are passed over: their hint is their own `HELP_MESSAGE`, which the editor
+	 * reads out of `data.fieldInfo` and encodes itself.
+	 *
+	 * Public for the same reason its neighbour of the availability is: a card with a hand-written layout
+	 * has no adapter of fields, and the facade of the legacy surfaces - the block that writes it is
+	 * still ahead - is to hand the composition it assembled to this very method. Today the only caller
+	 * is this class.
+	 *
+	 * @param array<int, array<string, mixed>> $entityFields
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function prepareEntityFieldDescriptions(
+		array $entityFields,
+		int $entityTypeId,
+		?int $categoryId
+	): array
+	{
+		if ($entityFields === [] || !EntityType::isValid($entityTypeId))
+		{
+			return $entityFields;
+		}
+
+		$descriptions = ServiceLocator::getInstance()->get(FieldDescriptionResolver::class)->getDescriptions(
+			EntityType::fromId($entityTypeId),
+			$categoryId,
+			Loc::getCurrentLang(),
+		);
+
+		foreach ($entityFields as $index => $field)
+		{
+			if (($field['type'] ?? '') === 'userField')
+			{
+				continue;
+			}
+
+			$description = $descriptions[(string)($field['name'] ?? '')] ?? null;
+			if ($description === null)
+			{
+				continue;
+			}
+
+			$entityFields[$index]['hint'] = HtmlFilter::encode($description->text);
+
+			$helpArticleCode = (string)$description->helpArticleCode;
+			if ($helpArticleCode !== '')
+			{
+				$entityFields[$index]['hintHelpArticleCode'] = $helpArticleCode;
+			}
+		}
+
+		return $entityFields;
+	}
+
+	/**
+	 * Mixes the projection of the setting of a description into the descriptors of the system fields of
+	 * a card, next to the projection of the availability and the same way: the descriptor carries it in
+	 * `data`, and the item of the form reads it there (DTO-01).
+	 *
+	 * Asked once for the whole card and after the composition is complete, because the fields the
+	 * factory adds on top of its collection - the client of a card and the links to its parent entities
+	 * - join it later, and the pass has to see the composition the card is drawn from. Neither of those
+	 * two can be described today: the client is absent from the map of the names, a link to a parent
+	 * entity carries no mark of a system field, and the service answers both with nothing.
+	 *
+	 * The pipeline is no argument: a description is written for the level "all pipelines" alone, and the
+	 * service answers with nothing to anybody who may not write one.
+	 *
+	 * @param array<int, array<string, mixed>> $entityFields
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function prepareEntityFieldDescriptionConfigs(array $entityFields, int $entityTypeId): array
+	{
+		if ($entityFields === [] || !EntityType::isValid($entityTypeId))
+		{
+			return $entityFields;
+		}
+
+		$fieldNames = [];
+		foreach ($entityFields as $field)
+		{
+			if (isset($field['name']) && ($field['type'] ?? '') !== 'userField')
+			{
+				$fieldNames[] = (string)$field['name'];
+			}
+		}
+
+		$projections = ServiceLocator::getInstance()->get(FieldDescriptionResolver::class)->settingsProjections(
+			EntityType::fromId($entityTypeId),
+			$fieldNames,
+			Loc::getCurrentLang(),
+		);
+
+		foreach ($entityFields as $index => $field)
+		{
+			$projection = $projections[$field['name'] ?? ''] ?? null;
+			if ($projection !== null)
+			{
+				$entityFields[$index]['data'] = ($field['data'] ?? []) + $projection;
+			}
+		}
+
+		return $entityFields;
+	}
+
+	/**
+	 * The system fields closed to the current user, in the names of the factory - the dictionary the
+	 * card speaks (API-08). Empty while the switch of the feature is off, for a portal that configured
+	 * nothing and for an administrator, whom nothing is ever hidden from.
+	 *
+	 * Public rather than protected, because the card that will need it most does not inherit this class:
+	 * a card with a hand-written layout ({@see \CCrmDealDetailsComponent} and its neighbours) assembles
+	 * its composition itself and will be served by the facade of the legacy surfaces, a block of its
+	 * own, which is to ask the very same question here. One answer for both kinds of card, and one place
+	 * it comes from; today the only caller is this class.
+	 *
+	 * Asked once per card and never per field: a call inside the preparation of a single field would
+	 * turn one read of the storage into one read per field (rule 6 of the decision).
+	 *
+	 * @return string[]
+	 */
+	public static function getUnavailableSystemFieldNames(int $entityTypeId, ?int $categoryId): array
+	{
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		return ServiceLocator::getInstance()->get(SurfaceAvailability::class)->unavailableNames(
+			EntityType::fromId($entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			Container::getInstance()->getContext()->getUserId(),
+			NameDictionary::Canonical,
+		);
+	}
+
+	/**
+	 * Whether the search index of an item of the type carries a field of its client closed to the user the editor
+	 * is built for ({@see LegacyHistoryGuard::closesAClientInTheSearchIndexOf()}). No query for an administrator
+	 * and a switched off portal.
+	 */
+	public static function closesAClientInTheSearchIndexToTheReader(int $entityTypeId): bool
+	{
+		return (new LegacyHistoryGuard())->closesAClientInTheSearchIndexOf(
+			$entityTypeId,
+			(int)Container::getInstance()->getContext()->getUserId(),
+		);
+	}
+
+	/**
+	 * Whether a system field - a composite block of the card among them - is closed to the reader the item
+	 * was processed for ({@see processByItem()}). A card that adds values of its own to the data after the
+	 * processing asks it before reading them: {@see addEntityData()} drops the keys of a closed field, but
+	 * a value under a key of its own (the files of a quote) is the card's to leave out.
+	 */
+	public function isSystemFieldUnavailable(string $fieldName): bool
+	{
+		return in_array($fieldName, $this->unavailableSystemFieldNames, true);
+	}
+
+	/**
+	 * Drops the closed fields out of a map keyed by the name of a field - the values of the item and
+	 * the fields added to the composition on top of the collection of the factory.
+	 *
+	 * @param array<string, mixed> $byFieldName
+	 * @return array<string, mixed>
+	 */
+	private function withoutUnavailableKeys(array $byFieldName): array
+	{
+		if ($this->unavailableSystemFieldNames === [])
+		{
+			return $byFieldName;
+		}
+
+		return array_diff_key($byFieldName, array_flip($this->unavailableSystemFieldNames));
+	}
+
+	/**
+	 * The same over a list of descriptors, where the name of the field is a key inside the descriptor.
+	 *
+	 * @param array<int, array<string, mixed>> $fields
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function withoutUnavailableDescriptors(array $fields): array
+	{
+		if ($this->unavailableSystemFieldNames === [])
+		{
+			return $fields;
+		}
+
+		$unavailable = array_fill_keys($this->unavailableSystemFieldNames, true);
+
+		return array_values(array_filter(
+			$fields,
+			static fn (array $field): bool => !isset($unavailable[(string)($field['name'] ?? '')]),
+		));
+	}
+
+	/**
+	 * The keys of the data the closed fields would be shown with: the name of each, the views of its value
+	 * (`<name>_VIEW_HTML`, `<name>_EDIT_HTML`) and the keys its descriptor reads the value from (`data.view`,
+	 * `data.edit`, `data.info`) - without the names of the fields still shown, which own their keys.
+	 *
+	 * @param array<int, array<string, mixed>> $descriptors the composition before the filter
+	 * @return array<string, true>
+	 */
+	private function valueKeysOfClosedFields(array $descriptors): array
+	{
+		if ($this->unavailableSystemFieldNames === [])
+		{
+			return [];
+		}
+
+		$closed = array_fill_keys($this->unavailableSystemFieldNames, true);
+		$keys = [];
+		foreach (array_keys($closed) as $name)
+		{
+			$keys[$name] = true;
+			$keys[$name . '_VIEW_HTML'] = true;
+			$keys[$name . '_EDIT_HTML'] = true;
+		}
+
+		$shown = [];
+		foreach ($descriptors as $descriptor)
+		{
+			$name = (string)($descriptor['name'] ?? '');
+			if (!isset($closed[$name]))
+			{
+				$shown[$name] = true;
+
+				continue;
+			}
+
+			$data = is_array($descriptor['data'] ?? null) ? $descriptor['data'] : [];
+			foreach (['view', 'edit', 'info'] as $dataKey)
+			{
+				if (is_string($data[$dataKey] ?? null) && $data[$dataKey] !== '')
+				{
+					$keys[$data[$dataKey]] = true;
+				}
+			}
+		}
+
+		return array_diff_key($keys, $shown);
+	}
+
+	private function isSmartProcessMultifieldsEnabled(): bool
+	{
+		$entityTypeId = $this->item->getEntityTypeId();
+
+		return CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+			&& Container::getInstance()->getFactory($entityTypeId)->isMultiFieldsEnabled()
+		;
+	}
+
+	private function isSmartProcessPersonEnabled(): bool
+	{
+		$entityTypeId = $this->item->getEntityTypeId();
+		if (!CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId))
+		{
+			return false;
+		}
+
+		return Container::getInstance()->getFactory($entityTypeId)?->isPersonEnabled() ?? false;
+	}
+
+	private function isPersonPhotoAvailable(): bool
+	{
+		$factory = Container::getInstance()->getFactory($this->item->getEntityTypeId());
+
+		return $factory instanceof Factory\Dynamic && $factory->isPersonEnabled()
+			&& ($factory->getFieldsSettings()['PHOTO']['SETTINGS']['DYNAMIC_PERSON_PHOTO'] ?? false) === true;
+	}
+
+	private function getPersonPhotoValue(): ?array
+	{
+		$fileId = (int)$this->item->get('PHOTO');
+		if ($this->item->isNew() || $fileId <= 0 || !$this->isPersonPhotoAvailable())
+		{
+			return null;
+		}
+		$result = Container::getInstance()->getRouter()->getPersonPhotoUrl(
+			Container::getInstance()->getContext()->getUserId(),
+			[
+				'typeId' => $this->item->getEntityTypeId(),
+				'itemId' => $this->item->getId(),
+				'categoryId' => (int)$this->item->getCategoryId(),
+			],
+			$fileId,
+			'preview',
+		);
+
+		return $result->isSuccess() ? ['id' => $fileId, 'url' => $result->getData()['url']] : null;
+	}
+
+	private function prepareMultifieldFields(): array
+	{
+		$fields = [];
+		$valueTypes = \CCrmFieldMulti::GetEntityTypes();
+		foreach (['PHONE', 'EMAIL', 'WEB', 'IM'] as $type)
+		{
+			$items = [];
+			foreach (Multifield\EntityCardVisibility::filterValueTypes($type, $valueTypes[$type]) as $id => $info)
+			{
+				$items[] = ['NAME' => ($info['SHORT'] ?? '') ?: $info['FULL'], 'VALUE' => $id];
+			}
+			$data = ['type' => $type, 'items' => $items];
+			if ($type === 'PHONE' || $type === 'EMAIL')
+			{
+				$data['duplicateControl'] = ['groupId' => strtolower($type)];
+			}
+			$fields[] = [
+				'name' => $type,
+				'title' => \CCrmFieldMulti::GetEntityTypeCaption($type),
+				'type' => 'multifield',
+				'editable' => true,
+				'data' => $data,
+			];
+		}
+
+		return $fields;
 	}
 
 	protected function processFieldsAttributes(array $fields, int $mode, Item $item): array
@@ -795,6 +1380,10 @@ class EditorAdapter
 
 	protected function getFieldTypeByInfo(array $fieldDescription): string
 	{
+		if (($fieldDescription['SETTINGS']['DYNAMIC_PERSON_PHOTO'] ?? false) === true)
+		{
+			return 'crm_person_photo';
+		}
 		$type = $fieldDescription['TYPE'] ?? null;
 
 		if($type === Field::TYPE_INTEGER || $type === Field::TYPE_DOUBLE)
@@ -1982,6 +2571,14 @@ class EditorAdapter
 
 	protected function prepareClientEntityData(Item $item, string $componentName): array
 	{
+		// The client of a card is a composite of the company and the contacts, so hiding a part hides the
+		// whole of it (API-04). Its data are printed to the page apart from the composition and under a
+		// name of their own, which is why leaving the field out of the schema is not enough here.
+		if (in_array(static::FIELD_CLIENT, $this->unavailableSystemFieldNames, true))
+		{
+			return [];
+		}
+
 		$clientEntityData = [];
 		if ($item->getCompanyId() > 0)
 		{
@@ -1989,6 +2586,11 @@ class EditorAdapter
 				CCrmOwnerType::Company,
 				$item->getCompanyId()
 			);
+		}
+
+		if ($this->isContactsWindowMode($item))
+		{
+			return $this->prepareContactsWindowClientEntityData($item, $clientEntityData);
 		}
 
 		// If item is not new and contacts are fetched
@@ -2006,6 +2608,42 @@ class EditorAdapter
 				$isFirstContact = false;
 			}
 		}
+
+		return $clientEntityData;
+	}
+
+	/**
+	 * The card puts the marker of the window of the block "Client" into the context of the adapter (C1).
+	 */
+	private function isContactsWindowMode(Item $item): bool
+	{
+		return ($this->context[ContactsWindow::MODE_KEY] ?? null) === 'Y' && !$item->isNew();
+	}
+
+	/**
+	 * The block gets the data of the contacts of the window only and the window itself: N and the ids of the window.
+	 * The entities of the contacts are not loaded, the window is built by the bindings.
+	 */
+	private function prepareContactsWindowClientEntityData(Item $item, array $clientEntityData): array
+	{
+		$window = ContactsWindow::fromBindings($item->getContactBindings());
+
+		$isFirstContact = true;
+		foreach ($window->getWindowIds() as $contactId)
+		{
+			// Load full edit requisites only for the first Contact (performance optimization)
+			$contactInfo = $this->generateClientInfo(CCrmOwnerType::Contact, $contactId, $isFirstContact);
+			if (empty($contactInfo))
+			{
+				// a deleted contact is skipped, as the contacts of the item do not have it
+				continue;
+			}
+
+			$clientEntityData[static::FIELD_CLIENT . '_INFO']['CONTACT_DATA'][] = $contactInfo;
+			$isFirstContact = false;
+		}
+
+		$clientEntityData[static::FIELD_CLIENT . '_INFO']['CONTACTS_WINDOW'] = $window->toClientInfo();
 
 		return $clientEntityData;
 	}
@@ -2202,13 +2840,65 @@ class EditorAdapter
 			{
 				$item->setCompanyId($data[Item::FIELD_NAME_COMPANY_ID]);
 			}
-			if (isset($data[Item::FIELD_NAME_CONTACTS]))
+			$contactChanges = $this->getContactChanges($item, $clientJson);
+			if ($contactChanges !== null)
+			{
+				$createdIds = $this->getCreatedContactIdsByIndex((array)($data['createdEntities'] ?? []));
+				$item->setContactBindings(
+					(new ContactChangesResolver())->resolve(
+						ItemIdentifier::createByItem($item),
+						$contactChanges->withCreated($createdIds),
+					),
+				);
+			}
+			elseif (isset($data[Item::FIELD_NAME_CONTACTS]))
 			{
 				$item->setContactIds($data[Item::FIELD_NAME_CONTACTS]);
 			}
 		}
 
 		return $result;
+	}
+
+	/**
+	 * The block "Client" in the mode of the window sends its explicit changes with the data (C2): a saved item applies
+	 * them to its current bindings instead of overwriting the bindings with the contacts the block shows.
+	 */
+	private function getContactChanges(Item $item, string $clientJson): ?ContactChangeSet
+	{
+		if (!ContactChangesResolver::isAccepted($item->getEntityTypeId(), $item->getId()))
+		{
+			return null;
+		}
+
+		try
+		{
+			$clientData = Json::decode($clientJson);
+		}
+		catch (\Bitrix\Main\ArgumentException $e)
+		{
+			return null;
+		}
+
+		return is_array($clientData) ? ContactChangeSet::tryFromClientData($clientData) : null;
+	}
+
+	/**
+	 * @param array[] $createdEntities CREATED_CLIENT_ENTITIES records of getClientDataFromEmbeddedEditor()
+	 * @return array<int, int> ids of the created contacts by the index of the item in CONTACT_DATA
+	 */
+	private function getCreatedContactIdsByIndex(array $createdEntities): array
+	{
+		$ids = [];
+		foreach ($createdEntities as $record)
+		{
+			if ((int)($record['ENTITY_TYPE_ID'] ?? 0) === CCrmOwnerType::Contact)
+			{
+				$ids[(int)$record['INDEX']] = (int)$record['ENTITY_ID'];
+			}
+		}
+
+		return $ids;
 	}
 
 	/**

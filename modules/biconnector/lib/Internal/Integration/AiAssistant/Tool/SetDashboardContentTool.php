@@ -64,13 +64,12 @@ final class SetDashboardContentTool extends BaseBiTool
 			. 'time expression that becomes the filter\'s initial value when '
 			. 'the user opens the dashboard. Translate the user\'s phrasing '
 			. 'literally: "first quarter <year>" → "<year>-01-01 : <year>-03-31"; '
-			. '"current month" / "this month" → "previous calendar month" or '
-			. 'an explicit date range starting on the 1st of the current '
-			. 'month; "last week"/"last month"/"last quarter"/"last year" → '
+			. '"current month" / "this month" → an explicit date range starting on the 1st of the current month; '
+			. '"last week"/"last month"/"last quarter"/"last year" → '
 			. '"Last week" / "Last month" / "Last quarter" / "Last year"; '
 			. '"today" → "Today". For arbitrary user-supplied ranges use ISO '
-			. 'date pairs `YYYY-MM-DD : YYYY-MM-DD`. If the user did NOT '
-			. 'mention any period, default to "Last quarter". '
+			. 'date pairs `YYYY-MM-DD : YYYY-MM-DD`. If the user did not specify a period, '
+			. 'choose a short range using `skill-data` and set it explicitly. '
 			. 'TWO-STEP CONFIRMATION (MANDATORY): the first call (omit `confirm`, or pass '
 			. '`confirm=false`) returns a preview of what will be overwritten (layout and/or '
 			. 'filters) and changes nothing. Relay it to the user, get EXPLICIT approval, then '
@@ -104,9 +103,10 @@ final class SetDashboardContentTool extends BaseBiTool
 				'filters[].chartIds' => 'Optional chart ids the filter applies to. If omitted, applies to all charts '
 					. 'of the resulting layout; [] means no charts.',
 				'filters[].defaultValue' => 'For time_range: initial date range when the dashboard opens. '
-					. 'Use Superset expressions such as "Last quarter", "Last month", "Last year", '
-					. '"previous calendar month", "Today", "Yesterday", or ISO date pairs YYYY-MM-DD : YYYY-MM-DD. '
-					. 'At least one supplied time_range must have a nonblank defaultValue.',
+					. 'Use Superset expressions such as "Last day", "Today", "Yesterday", '
+					. 'or ISO date pairs YYYY-MM-DD : YYYY-MM-DD. '
+					. 'At least one supplied time_range must have a nonblank defaultValue. '
+					. 'If the user did not specify a period, choose a short range using `skill-data`.',
 			],
 		);
 		$schema['properties']['confirm'] = [
@@ -232,8 +232,7 @@ final class SetDashboardContentTool extends BaseBiTool
 		{
 			throw new McpException(
 				'filters must contain at least one `time_range` filter with a non-empty '
-				. '`defaultValue`. Every dashboard needs a date filter; if the user did '
-				. 'not specify a period, default to "Last quarter".'
+				. '`defaultValue`. If the user did not specify a period, choose a short range using `skill-data`.'
 			);
 		}
 
@@ -260,9 +259,8 @@ final class SetDashboardContentTool extends BaseBiTool
 			throw new McpException(
 				'Dashboard has no `time_range` filter configured. Every dashboard '
 				. 'must have a date filter before charts are attached. Pass '
-				. '`filters` with at least one `time_range` entry (use '
-				. '"Last quarter" as default if the user did not specify a '
-				. 'period).'
+				. '`filters` with at least one `time_range` entry. '
+				. 'If the user did not specify a period, choose a short range using `skill-data`.'
 			);
 		}
 
@@ -365,6 +363,7 @@ final class SetDashboardContentTool extends BaseBiTool
 						$hasFilters ? 'filters' : null,
 					])),
 				],
+				$response->getSourceError(),
 			);
 		}
 

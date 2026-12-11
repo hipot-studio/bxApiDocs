@@ -17,6 +17,7 @@ final class Im extends Type
 	public const VALUE_TYPE_BITRIX24 = 'BITRIX24';
 	public const VALUE_TYPE_OPENLINE = 'OPENLINE';
 	public const VALUE_TYPE_IMOL = 'IMOL';
+	public const VALUE_TYPE_WHATSAPP_BSUID = 'WHATSAPP_BSUID';
 	public const VALUE_TYPE_ICQ = 'ICQ';
 	public const VALUE_TYPE_MSN = 'MSN';
 	public const VALUE_TYPE_JABBER = 'JABBER';
@@ -41,6 +42,7 @@ final class Im extends Type
 			self::VALUE_TYPE_BITRIX24,
 			self::VALUE_TYPE_OPENLINE,
 			self::VALUE_TYPE_IMOL,
+			self::VALUE_TYPE_WHATSAPP_BSUID,
 			self::VALUE_TYPE_ICQ,
 			self::VALUE_TYPE_MSN,
 			self::VALUE_TYPE_JABBER,

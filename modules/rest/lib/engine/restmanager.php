@@ -12,6 +12,7 @@ use Bitrix\Main\Errorable;
 use Bitrix\Main\Error;
 use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\HttpResponse;
+use Bitrix\Main\ModuleManager;
 use Bitrix\Main\Type\Contract;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
@@ -86,6 +87,14 @@ class RestManager extends \IRestService
 				\Bitrix\Rest\Api\User::SCOPE_USER_BRIEF,
 				\Bitrix\Rest\Api\User::SCOPE_USER_BASIC,
 			];
+		}
+
+		if (str_contains($scope, '.') && ModuleManager::isModuleInstalled($scope))
+		{
+			$moduleParts = explode('.', $scope);
+			$module = array_pop($moduleParts);
+
+			return [implode('.', $moduleParts) . ':' . $module];
 		}
 
 		return null;

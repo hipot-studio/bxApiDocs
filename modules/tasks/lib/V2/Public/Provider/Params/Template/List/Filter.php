@@ -86,7 +86,7 @@ class Filter
 				$operatorMap[$item->operator->value],
 				$item->value,
 			],
-			$this->getFilter()
+			$this->getFilter(),
 		);
 
 		return new List\Filter($list);
@@ -104,7 +104,7 @@ class Filter
 			{
 				$errors = array_map(
 					fn(ValidationError $error) => $error->getMessage(),
-					$validationErrors
+					$validationErrors,
 				);
 
 				throw new ArgumentException(implode(';', $errors));
@@ -125,7 +125,7 @@ class Filter
 			...array_map(
 				fn(ValidatorInterface $rule) => $rule->validate($value)->getErrors(),
 				$this->getRules($value),
-			)
+			),
 		);
 	}
 
@@ -138,7 +138,6 @@ class Filter
 			Field::ResponsibleId,
 			Field::TaskId,
 			Field::GroupId,
-			Field::XmlId,
 			Field::BaseTemplateId,
 			Field::StageId => [
 				new ValueType('integer'),
@@ -153,10 +152,18 @@ class Filter
 				new ValueType('boolean'),
 				new AllowedWithOperator([FilterOperator::Equal]),
 			],
+			Field::XmlId => [
+				new ValueType('string'),
+				new NotAllowedWithOperator([FilterOperator::Like]),
+			],
 			Field::Priority,
 			Field::TParamType,
 			Field::Scenario,
 			Field::Title => [
+				new ValueType('string'),
+				new AllowedWithOperator([FilterOperator::Equal, FilterOperator::NotEqual, FilterOperator::Like, FilterOperator::In]),
+			],
+			Field::Tags => [
 				new ValueType('string'),
 				new AllowedWithOperator([FilterOperator::Equal, FilterOperator::NotEqual, FilterOperator::Like, FilterOperator::In]),
 			],

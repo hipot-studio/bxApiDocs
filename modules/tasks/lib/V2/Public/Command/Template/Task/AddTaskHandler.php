@@ -25,16 +25,7 @@ class AddTaskHandler
 		$template = $this->provider->get(new TemplateParams(
 			templateId: $command->templateId,
 			userId: $command->config->userId,
-			group: false,
-			members: false,
-			checkLists: false,
-			crm: false,
-			tags: false,
-			subTemplates: false,
-			userFields: false,
-			relatedTasks: false,
 			permissions: false,
-			parent: false,
 		));
 
 		if ($template === null)
@@ -42,6 +33,11 @@ class AddTaskHandler
 			throw new TemplateNotFoundException();
 		}
 
-		return $this->taskFromTemplateCreator->add($command->taskData, $template, $command->config);
+		return $this->taskFromTemplateCreator->add(
+			$command->taskData,
+			$template,
+			$command->config,
+			$command->overrideFields,
+		);
 	}
 }

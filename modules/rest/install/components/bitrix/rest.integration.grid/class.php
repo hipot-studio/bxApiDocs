@@ -15,7 +15,7 @@ use Bitrix\Main\SystemException;
 use Bitrix\Main\LoaderException;
 use Bitrix\Main\Web\Json;
 use Bitrix\Rest\Internal\Integration\UI\CopilotService;
-use Bitrix\Rest\Internal\Integration\Bitrix24\UpsellHelperCodeProvider;
+use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
 use Bitrix\Rest\Preset\Data\Placement;
 use Bitrix\Rest\Preset\Data\Webhook;
 use Bitrix\Rest\Preset\IntegrationTable;
@@ -309,7 +309,7 @@ class RestIntegrationGridComponent extends CBitrixComponent implements Controlle
 		$widgetList = array_column(Placement::getList(), 'name', 'id');
 
 		$availabilityTool = \Bitrix\Rest\Infrastructure\IntegrationAvailabilityTool::createByDefault();
-		$upsellHelperCodeProvider = new UpsellHelperCodeProvider();
+		$tariffAccessService = new TariffAccessService();
 		$mapper = new Bitrix\Rest\Model\Mapper\Integration();
 		$items = [];
 
@@ -396,9 +396,9 @@ class RestIntegrationGridComponent extends CBitrixComponent implements Controlle
 			}
 			else
 			{
-				$helperCode = $upsellHelperCodeProvider->getHelperCode(
-					'limit_subscription_market_access_buy_marketplus',
-				);
+				$helperCode = $tariffAccessService->isVibePlusTariffLineAvailable()
+					? 'limit_why_pay_tariff_vibe'
+					: 'limit_subscription_market_access_buy_marketplus';
 				$click = 'top.BX.UI.InfoHelper.show(' . Json::encode($helperCode) . ');';
 			}
 			$actions[] = [

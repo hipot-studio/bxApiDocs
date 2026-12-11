@@ -3,6 +3,7 @@ namespace Bitrix\Crm\Timeline\Entity;
 
 use Bitrix\Main;
 use Bitrix\Main\Entity;
+use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 
 /**
  * Class TimelineSearchTable
@@ -22,6 +23,8 @@ use Bitrix\Main\Entity;
  */
 class TimelineSearchTable  extends Entity\DataManager
 {
+	use DeleteByFilterTrait;
+
 	/**
 	 * @return string
 	 */

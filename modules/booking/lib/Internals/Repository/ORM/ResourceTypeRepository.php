@@ -83,15 +83,20 @@ class ResourceTypeRepository implements ResourceTypeRepositoryInterface
 		)->getFirstCollectionItem();
 	}
 
-	public function isExists(int $id): bool
+	public function isExists(int $id, string|null $moduleId = null): bool
 	{
-		$result = ResourceTypeTable::query()
+		$query = ResourceTypeTable::query()
 			->setSelect(['ID'])
 			->where('ID', $id)
 			->setLimit(1)
-			->exec()
-			->fetch()
 		;
+
+		if ($moduleId !== null)
+		{
+			$query->where('MODULE_ID', '=', $moduleId);
+		}
+
+		$result = $query->exec()->fetch();
 
 		return isset($result['ID']);
 	}
@@ -113,6 +118,28 @@ class ResourceTypeRepository implements ResourceTypeRepositoryInterface
 		}
 
 		return $this->mapper->convertFromOrm($rowResourceType);
+	}
+
+	/**
+	 * @return array<int, string>
+	 */
+	public function getNameIndex(string $moduleId): array
+	{
+		$rows = ResourceTypeTable::query()
+			->setSelect(['ID', 'NAME'])
+			->where('MODULE_ID', '=', $moduleId)
+			->exec()
+			->fetchAll()
+		;
+
+		$nameIndex = [];
+
+		foreach ($rows as $row)
+		{
+			$nameIndex[(int)$row['ID']] = (string)$row['NAME'];
+		}
+
+		return $nameIndex;
 	}
 
 	public function save(Entity\ResourceType\ResourceType $resourceType): int

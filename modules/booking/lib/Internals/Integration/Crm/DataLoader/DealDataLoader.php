@@ -6,22 +6,28 @@ namespace Bitrix\Booking\Internals\Integration\Crm\DataLoader;
 
 use Bitrix\Booking\Entity\BaseEntityCollection;
 use Bitrix\Booking\Entity\ExternalData\ExternalDataItem;
+use Bitrix\Booking\Internals\Integration\Crm\ClientAccessProvider;
 use Bitrix\Booking\Internals\Integration\Crm\DealDataProvider;
 use Bitrix\Booking\Internals\Integration\Crm\ExternalDataItemExtractor;
-use Bitrix\Booking\Internals\Service\DataLoader\DataLoaderInterface;
+use Bitrix\Booking\Internals\Service\DataLoader\ExternalDataLoaderInterface;
 use Bitrix\Crm\Item;
 use Bitrix\Main\Loader;
 
-class DealDataLoader implements DataLoaderInterface
+class DealDataLoader implements ExternalDataLoaderInterface
 {
 	public function __construct(
 		private readonly DealDataProvider $dealDataProvider,
 		private readonly ExternalDataItemExtractor $externalDataExtractor,
+		private readonly ClientAccessProvider $clientAccessProvider,
 	)
 	{
 	}
 
-	public function loadForCollection(BaseEntityCollection $collection): void
+	public function loadForCollection(
+		BaseEntityCollection $collection,
+		int $userId,
+		bool $checkPermissions = true,
+	): void
 	{
 		if (!Loader::includeModule('crm'))
 		{
@@ -34,16 +40,29 @@ class DealDataLoader implements DataLoaderInterface
 			return;
 		}
 
-		$deals = $this->dealDataProvider->getByIds($dealIds);
-		if (empty($deals))
+		$readAccessMap = null;
+
+		if ($checkPermissions)
 		{
-			return;
+			$readAccessMap = $this->clientAccessProvider->getItemReadAccessMap(
+				\CCrmOwnerType::Deal,
+				$dealIds,
+				$userId,
+			);
+			$dealIds = array_values(
+				array_filter($dealIds, static fn (int $dealId): bool => $readAccessMap[$dealId] ?? false),
+			);
 		}
 
-		$this->processDealData($collection, $deals);
+		$deals = empty($dealIds) ? [] : $this->dealDataProvider->getByIds($dealIds);
+
+		$this->processDealData($collection, $deals, $readAccessMap);
 	}
 
-	private function processDealData(BaseEntityCollection $collection, array $deals): void
+	/**
+	 * @param array<int, bool>|null $readAccessMap null when the rights are not checked
+	 */
+	private function processDealData(BaseEntityCollection $collection, array $deals, array|null $readAccessMap): void
 	{
 		/** @var ExternalDataItem $externalDataItem */
 		foreach ($collection as $externalDataItem)
@@ -51,6 +70,12 @@ class DealDataLoader implements DataLoaderInterface
 			$dealId = $this->externalDataExtractor->getDealId($externalDataItem);
 			if ($dealId === null)
 			{
+				continue;
+			}
+			if ($readAccessMap !== null && !($readAccessMap[$dealId] ?? false))
+			{
+				$externalDataItem->setData([]);
+
 				continue;
 			}
 			if (!isset($deals[$dealId]))

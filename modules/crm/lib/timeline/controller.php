@@ -5,7 +5,10 @@ namespace Bitrix\Crm\Timeline;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Timeline\Context;
+use Bitrix\Crm\Service\Timeline\Item\CardReader;
 use Bitrix\Crm\Service\Timeline\Repository\IgnoredItemsRules;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Type\DateTime;
@@ -131,11 +134,10 @@ class Controller
 		}
 
 		$params = array('TAG' => $tagName);
-		$entryFields = TimelineEntry::getByID($entryID);
-		if(is_array($entryFields))
+		$historyItem = static::historyItemForEverybody((int)$entryID);
+		if ($historyItem !== null)
 		{
-			TimelineManager::prepareItemDisplayData($entryFields);
-			$params['HISTORY_ITEM'] = $entryFields;
+			$params['HISTORY_ITEM'] = $historyItem;
 		}
 
 		\CPullWatch::AddToStack(
@@ -145,6 +147,74 @@ class Controller
 				'command' => $command,
 				'params' => $params,
 			)
+		);
+	}
+
+	/**
+	 * The display data of an entry for a push to a tag. The tag is listened to by everybody who keeps the record
+	 * open, so the reader is not known: a change of a field that carries a setting is not pushed at all, and an
+	 * entry about an event goes without the values of such fields.
+	 *
+	 * @return array<string, mixed>|null
+	 */
+	protected static function historyItemForEverybody(int $entryId): ?array
+	{
+		try
+		{
+			$entry = TimelineEntry::getByID($entryId);
+			$guard = new LegacyHistoryGuard();
+			$readerId = LegacyHistoryGuard::READER_UNKNOWN;
+			if (!is_array($entry) || $guard->isBoundEntryClosed($entry, $readerId))
+			{
+				return null;
+			}
+
+			$bound = null;
+			$bindings = static function () use (&$bound, $entryId): array {
+				return $bound ??= self::recordsOfEntry($entryId);
+			};
+			$entry = $guard->withoutClosedSnapshotsOfBoundEntry($entry, $bindings, $readerId);
+			LegacyRowConcealment::forUnknownReader(static function () use (&$entry): void {
+				TimelineManager::prepareItemDisplayData($entry);
+			});
+
+			return $guard->withoutClosedDisplayValuesOfBoundEntry($entry, $bindings, $readerId);
+		}
+		finally
+		{
+			// Nobody reads a message of a tag anew: what the guard noted here is about no other message.
+			LegacyRowConcealment::takeNoteOfEverybody();
+		}
+	}
+
+	/**
+	 * @return list<array{ENTITY_TYPE_ID: int, ENTITY_ID: int}> the records an entry of the timeline is bound to
+	 */
+	private static function recordsOfEntry(int $entryId): array
+	{
+		return array_map(
+			static fn (ItemIdentifier $owner): array => [
+				'ENTITY_TYPE_ID' => $owner->getEntityTypeId(),
+				'ENTITY_ID' => $owner->getEntityId(),
+			],
+			TimelineEntry::getBindingItemIdentifiers($entryId),
+		);
+	}
+
+	/**
+	 * An entry of the timeline for a message built once for everybody who listens to a tag of an entity type:
+	 * no reader is known, so the values of the fields that carry a setting do not go into it.
+	 *
+	 * @param array<string, mixed> $entry a row of the timeline as the storage gives it
+	 * @return array<string, mixed>
+	 */
+	protected static function withoutValuesClosedToAnybody(array $entry, int $ownerTypeId): array
+	{
+		return (new LegacyHistoryGuard())->withoutClosedSnapshots(
+			$entry,
+			$ownerTypeId,
+			null,
+			LegacyHistoryGuard::READER_UNKNOWN,
 		);
 	}
 
@@ -210,14 +280,60 @@ class Controller
 			$timelineEntryId, $context->getEntityTypeId(), $context->getEntityId()
 		)  ? 'Y' : 'N';
 
-		$timelineEntryArray = [$timelineEntry];
+		// A push is built once for everybody who keeps the card open: its reader is not known, and the pipeline
+		// is not asked - the union over the pipelines closes at least as much.
+		$isPull = CardReader::isUnknown($context);
+		if (!$isPull)
+		{
+			return $this->buildItemByTimelineEntry($context, $timelineEntry);
+		}
 
-		TimelineManager::prepareDisplayData(
-			$timelineEntryArray,
-			$context->getUserId(),
-			$context->getUserPermissions()->getCrmPermissions(),
-			$context->getType() !== Context::PULL
-		);
+		// What an earlier message noted is not about this one, and what this one notes is about no other: the
+		// note is taken as soon as the entry is built, and stays with the entry.
+		LegacyRowConcealment::takeNoteOfEverybody();
+		try
+		{
+			$item = $this->buildItemByTimelineEntry($context, $timelineEntry);
+		}
+		finally
+		{
+			$isCut = LegacyRowConcealment::takeNoteOfEverybody();
+		}
+		if ($item)
+		{
+			CardReader::rememberTheCut($item, $isCut);
+		}
+
+		return $item;
+	}
+
+	private function buildItemByTimelineEntry(Context $context, array $timelineEntry):
+		?\Bitrix\Crm\Service\Timeline\Item
+	{
+		$isPull = CardReader::isUnknown($context);
+		$guard = new LegacyHistoryGuard();
+		$readerId = CardReader::idOf($context);
+		$categoryId = CardReader::pipelineOf($context, $context->getEntityCategoryId());
+
+		if ($guard->isTimelineEntryClosed($timelineEntry, $context->getEntityTypeId(), $categoryId, $readerId))
+		{
+			return null;
+		}
+
+		$timelineEntryArray = [
+			$guard->withoutClosedSnapshots($timelineEntry, $context->getEntityTypeId(), $categoryId, $readerId),
+		];
+
+		$prepare = static function () use (&$timelineEntryArray, $context, $isPull): void {
+			TimelineManager::prepareDisplayData(
+				$timelineEntryArray,
+				$context->getUserId(),
+				$context->getUserPermissions()->getCrmPermissions(),
+				!$isPull
+			);
+		};
+		// The headings of the records a push names are built for everybody, not for the author of the hit.
+		$isPull ? LegacyRowConcealment::forUnknownReader($prepare) : $prepare();
 
 		$timelineEntry = $timelineEntryArray[0] ?? null; // $timelineEntryArray can be modified in case of insufficient permissions
 		if (!$timelineEntry)
@@ -225,10 +341,36 @@ class Controller
 			return null;
 		}
 
-		return Container::getInstance()->getTimelineHistoryItemFactory()::createItem(
+		if ((int)($timelineEntry['ASSOCIATED_ENTITY_TYPE_ID'] ?? 0) === \CCrmOwnerType::Activity)
+		{
+			// An entry about an activity is cut by every record it is bound to, as on a page of the card.
+			$card = ['ENTITY_TYPE_ID' => $context->getEntityTypeId(), 'ENTITY_ID' => $context->getEntityId()];
+			$guard->rememberPipeline($card['ENTITY_TYPE_ID'], $card['ENTITY_ID'], $context->getEntityCategoryId());
+			$entryId = (int)($timelineEntry['ID'] ?? 0);
+			$timelineEntry = $guard->withoutClosedDisplayValuesOfBoundEntry(
+				$timelineEntry,
+				static fn (): array => [$card, ...self::recordsOfEntry($entryId)],
+				$readerId,
+				[$card],
+			);
+		}
+		else
+		{
+			$timelineEntry = $guard->withoutClosedDisplayValues(
+				$timelineEntry,
+				$context->getEntityTypeId(),
+				$categoryId,
+				$readerId,
+			);
+		}
+
+		// An entry draws its layout as it is created, and names the records it is about by their headings.
+		$create = static fn () => Container::getInstance()->getTimelineHistoryItemFactory()::createItem(
 			$context,
 			$timelineEntry
 		);
+
+		return $isPull ? LegacyRowConcealment::forUnknownReader($create) : $create();
 	}
 
 	/**
@@ -293,17 +435,37 @@ class Controller
 	 */
 	public function sendPullEventOnDelete(ItemIdentifier $itemIdentifier, int $timelineEntryId, int $userId = null): void
 	{
+		$this->sendPullEventsOnDelete($itemIdentifier, [$timelineEntryId], $userId);
+	}
+
+	/**
+	 * @param int[] $timelineEntryIds
+	 */
+	public function sendPullEventsOnDelete(
+		ItemIdentifier $itemIdentifier,
+		array $timelineEntryIds,
+		int $userId = null,
+	): void
+	{
+		if (empty($timelineEntryIds))
+		{
+			return;
+		}
+
 		if (!Container::getInstance()->getTimelinePusher()->isDetailsPageChannelActive($itemIdentifier))
 		{
 			return;
 		}
 
-		$item = \Bitrix\Crm\Service\Timeline\Item\Factory\HistoryItem::createEmptyItem(
-			new Context($itemIdentifier, Context::PULL, $userId),
-			$timelineEntryId
-		);
+		foreach ($timelineEntryIds as $timelineEntryId)
+		{
+			$item = \Bitrix\Crm\Service\Timeline\Item\Factory\HistoryItem::createEmptyItem(
+				new Context($itemIdentifier, Context::PULL, $userId),
+				$timelineEntryId
+			);
 
-		(new \Bitrix\Crm\Service\Timeline\Item\Pusher($item))->sendDeleteEvent();
+			(new \Bitrix\Crm\Service\Timeline\Item\Pusher($item))->sendDeleteEvent();
+		}
 	}
 
 	public function sendPullEventOnPin(

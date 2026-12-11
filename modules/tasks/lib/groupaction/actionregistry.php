@@ -32,6 +32,7 @@ final class ActionRegistry
 	public const ACTION_SET_COLLAB = 'setcollab';
 	public const ACTION_SET_FLOW = 'setflow';
 	public const ACTION_BIND_CRM = 'bindcrm';
+	public const ACTION_ADD_TAG = 'addtag';
 	public const ACTION_DELETE = 'delete';
 
 	/**
@@ -317,6 +318,16 @@ final class ActionRegistry
 					[
 						'name' => 'crmItemId',
 						'type' => 'crm',
+					],
+				],
+			],
+			[
+				'id' => self::ACTION_ADD_TAG,
+				'messageKey' => 'TASKS_LIST_GROUP_ACTION_ADD_TAG',
+				'parameters' => [
+					[
+						'name' => 'tagName',
+						'type' => 'tag',
 					],
 				],
 			],

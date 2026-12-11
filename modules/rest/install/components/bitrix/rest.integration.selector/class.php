@@ -88,6 +88,13 @@ class RestIntegrationSelectComponent extends CBitrixComponent implements Control
 					{
 						$valueListResult[] =  $itemList[$key];
 					}
+					elseif ($this->arParams['ACTION'] === 'Method' && is_string($value) && $value !== '')
+					{
+						$valueListResult[] = [
+							'id' => $value,
+							'name' => $value,
+						];
+					}
 				}
 				$valueList = $valueListResult;
 				unset($valueListResult, $data, $method, $key);
@@ -178,11 +185,29 @@ class RestIntegrationSelectComponent extends CBitrixComponent implements Control
 		$items = Placement::getList();
 
 		$dataPlacement = Rest::getBasePlacement();
-		$dataGlobal = $dataPlacement[\CRestUtil::GLOBAL_SCOPE];
+		$dataGlobal = $dataPlacement[\CRestUtil::GLOBAL_SCOPE] ?? [];
+		$availablePlacements = [];
+		foreach ($dataPlacement as $scope => $placementCodes)
+		{
+			if ($scope === \CRestUtil::GLOBAL_SCOPE)
+			{
+				continue;
+			}
+
+			foreach ($placementCodes as $code)
+			{
+				$availablePlacements[$code] = true;
+			}
+		}
+		foreach ($dataGlobal as $code)
+		{
+			unset($availablePlacements[$code]);
+		}
+
 		$data = [];
 		foreach ($items as $item)
 		{
-			if (!in_array($item['id'], $dataGlobal))
+			if (isset($availablePlacements[$item['id']]))
 			{
 				$data[] = $item;
 			}

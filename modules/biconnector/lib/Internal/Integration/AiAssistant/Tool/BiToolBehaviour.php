@@ -36,6 +36,7 @@ use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
+use Bitrix\Main\Web\Json;
 
 /**
  * Everything the two BI tool hierarchies share: availability of the BI service,
@@ -484,7 +485,7 @@ trait BiToolBehaviour
 			$result->addError(new Error($error->getMessage(), $code));
 		}
 
-		return $result;
+		return $result->setData($guardResult->getData());
 	}
 
 	private function handleInstanceNotReady(string $instanceStatus, int $dashboardId, int $userId): Result
@@ -547,7 +548,7 @@ trait BiToolBehaviour
 		$payload = $error->getCustomData();
 		if (is_array($payload) && !empty($payload))
 		{
-			$message .= '. ' . json_encode($payload, JSON_UNESCAPED_UNICODE);
+			$message .= '. ' . Json::encode($payload, JSON_UNESCAPED_UNICODE);
 		}
 
 		$typedException = match ($error->getCode()) {
@@ -560,10 +561,14 @@ trait BiToolBehaviour
 			|| !(new FlagGate())->isEnabled(FlagGate::BUILDER_MCP_ALIGNMENT, $this->callerUserId)
 		)
 		{
-			return new McpException($message);
+			$typedException = new McpException($message);
 		}
 
-		return $typedException;
+		return McpErrorFormatter::remember(
+			$typedException,
+			$error->getCode() === FailureCode::AccessDenied->value ? null : ($result->getData()['sourceError'] ?? null),
+			$error->getMessage(), is_array($payload) ? $payload : [],
+		);
 	}
 
 	/**
@@ -593,12 +598,12 @@ trait BiToolBehaviour
 			|| !self::isRecognizedRefusal($message)
 		)
 		{
-			return self::unavailableDashboardException($errors, $context);
+			return self::unavailableDashboardException($errors, $context, $response->getSourceError());
 		}
 
 		AiToolsLogger::logWarning($errors, $context);
 
-		return new McpException($message);
+		return McpErrorFormatter::remember(new McpException($message), $response->getSourceError());
 	}
 
 	/**
@@ -654,9 +659,11 @@ trait BiToolBehaviour
 	 *
 	 * @param \Bitrix\Main\Error[] $errors
 	 */
-	protected static function unavailableDashboardException(array $errors, array $context): McpException
+	protected static function unavailableDashboardException(
+		array $errors, array $context, ?array $sourceError = null,
+	): McpException
 	{
-		return self::unavailableException(self::UNAVAILABLE_DASHBOARD_MESSAGE, $errors, $context);
+		return self::unavailableException(self::UNAVAILABLE_DASHBOARD_MESSAGE, $errors, $context, $sourceError);
 	}
 
 	/**
@@ -666,7 +673,9 @@ trait BiToolBehaviour
 	 *
 	 * @param \Bitrix\Main\Error[] $errors
 	 */
-	protected static function unavailableBiException(array $errors, array $context): McpException
+	protected static function unavailableBiException(
+		array $errors, array $context, ?array $sourceError = null,
+	): McpException
 	{
 		$actAsMessage = ActAsFailure::findMessage($errors);
 		if ($actAsMessage !== null)
@@ -674,17 +683,19 @@ trait BiToolBehaviour
 			return self::actAsFailedException($actAsMessage, $errors, $context);
 		}
 
-		return self::unavailableException(self::UNAVAILABLE_BI_MESSAGE, $errors, $context);
+		return self::unavailableException(self::UNAVAILABLE_BI_MESSAGE, $errors, $context, $sourceError);
 	}
 
 	/**
 	 * @param \Bitrix\Main\Error[] $errors
 	 */
-	private static function unavailableException(string $message, array $errors, array $context): McpException
+	private static function unavailableException(
+		string $message, array $errors, array $context, ?array $sourceError,
+	): McpException
 	{
 		AiToolsLogger::logWarning($errors, $context);
 
-		return new McpException($message);
+		return McpErrorFormatter::remember(new McpException($message), $sourceError);
 	}
 
 	/**
@@ -692,7 +703,9 @@ trait BiToolBehaviour
 	 *
 	 * @param \Bitrix\Main\Error[] $errors
 	 */
-	protected static function sqlLabException(array $errors, array $context): McpException
+	protected static function sqlLabException(
+		array $errors, array $context, ?array $sourceError = null,
+	): McpException
 	{
 		$actAsMessage = ActAsFailure::findMessage($errors);
 		if ($actAsMessage !== null)
@@ -709,9 +722,12 @@ trait BiToolBehaviour
 			AiToolsLogger::logErrors($errors, $context);
 		}
 
-		$message = (new SqlLabErrorMapper())->mapErrors($errors)['error_description'];
+		$mapped = (new SqlLabErrorMapper())->mapErrors($errors);
 
-		return new McpException($message);
+		return McpErrorFormatter::remember(
+			new McpException($mapped['error_description']),
+			$mapped['error'] === 'ACCESS_DENIED' ? null : $sourceError,
+		);
 	}
 
 	/**

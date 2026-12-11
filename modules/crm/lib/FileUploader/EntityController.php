@@ -6,10 +6,12 @@ use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Main\ArgumentException;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\CommitOptions;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\UploaderController;
+use Bitrix\UI\FileUploader\UploadRequest;
 
 abstract class EntityController extends UploaderController
 {
@@ -86,7 +88,7 @@ abstract class EntityController extends UploaderController
 		]);
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		[
 			'entityTypeId' => $entityTypeId,

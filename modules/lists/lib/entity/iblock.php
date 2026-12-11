@@ -77,8 +77,19 @@ class Iblock implements Controllable, Errorable
 			return false;
 		}
 
+		$fields = $this->getFields();
+		if (empty($fields["RIGHTS"]))
+		{
+			global $USER;
+			$fields["RIGHTS"]["n0"] = [
+				"GROUP_CODE" => "U".$USER->getID(),
+				"TASK_ID" => \CIBlockRights::letterToTask("X"),
+				"DO_CLEAN" => "N",
+			];
+		}
+
 		$iblockObject = new \CIBlock();
-		$result = $iblockObject->add($this->getFields());
+		$result = $iblockObject->add($fields);
 
 		if ($result)
 		{
@@ -310,6 +321,11 @@ class Iblock implements Controllable, Errorable
 		$count = 0;
 		foreach ($this->params["RIGHTS"] as $rightCode => $access)
 		{
+			if (!is_string($access))
+			{
+				continue;
+			}
+
 			$result["n".($count++)] = [
 				"GROUP_CODE" => $rightCode,
 				"TASK_ID" => \CIBlockRights::letterToTask($access),

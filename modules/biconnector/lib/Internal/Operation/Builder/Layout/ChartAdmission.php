@@ -164,11 +164,13 @@ final class ChartAdmission
 
 	private function unavailable(IntegratorResponse $response, Actor $actor, int $chartId): Result
 	{
-		return Refusal::unavailableBi($response->getErrors(), [
+		$result = Refusal::unavailableBi($response->getErrors(), [
 			'stage' => 'layout.chart_admission',
 			'user_id' => $actor->userId,
 			'chart_id' => $chartId,
 		])->setData(['reason' => 'superset_unavailable']);
+
+		return Refusal::withSourceError($result, $response->getSourceError());
 	}
 
 	private function refuse(string $reason): Result

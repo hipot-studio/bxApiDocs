@@ -4,6 +4,11 @@ namespace Bitrix\Crm\Search\Result;
 
 use Bitrix\Crm\Category\Entity\Category;
 use Bitrix\Crm\Search\Result;
+use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Type\Collection;
 use Bitrix\Main\Search\ResultItem;
 use Bitrix\Main\Web\Uri;
@@ -29,13 +34,15 @@ abstract class Adapter
 		{
 			return $adaptedResult;
 		}
-		$items = $this->loadItemsByIds($entityIds);
+		$items = $this->withoutClosedValues($this->loadItemsByIds($entityIds));
 
 		$entityTypeId = $this->getEntityTypeId();
 		$entityTypeName = \CCrmOwnerType::ResolveName($entityTypeId);
+		$categoryIds = [];
 		foreach ($items as $item)
 		{
 			$entityId = $this->prepareEntityId($item);
+			$categoryIds[$entityId] = isset($item['CATEGORY_ID']) ? (int)$item['CATEGORY_ID'] : null;
 			$resultItem = new ResultItem(
 				$this->prepareTitle($item),
 				new Uri(
@@ -57,14 +64,33 @@ abstract class Adapter
 
 		if ($this->areMultifieldsSupported())
 		{
-			$this->addMultifieldsAttributes($adaptedResult);
+			$this->addMultifieldsAttributes($adaptedResult, $categoryIds);
 		}
 		$adaptedResult = array_values($adaptedResult);
 
 		return $this->sortResultByPriorityAndTitle($adaptedResult, $result->getPrioritizedIds());
 	}
 
-	protected function addMultifieldsAttributes(array $adaptedResult): void
+	/**
+	 * The loaded rows without the values of the system fields closed to the current user, every row by its
+	 * own pipeline. The title, the caption and the attributes of a result are assembled after the cut only.
+	 *
+	 * @param array<int|string, array<string, mixed>> $items
+	 * @return array<int|string, array<string, mixed>>
+	 */
+	protected function withoutClosedValues(array $items): array
+	{
+		return (new LegacyRowConcealment())->withoutClosedValuesOfRows(
+			$items,
+			$this->getEntityTypeId(),
+			(int)Container::getInstance()->getContext()->getUserId(),
+		);
+	}
+
+	/**
+	 * @param array<int, int|null> $categoryIds entityId => the pipeline of the loaded record
+	 */
+	protected function addMultifieldsAttributes(array $adaptedResult, array $categoryIds = []): void
 	{
 		$entityIds = [];
 		/** @var ResultItem $resultItem */
@@ -77,12 +103,17 @@ abstract class Adapter
 			return;
 		}
 
+		$closedTypeIds = $this->getClosedMultifieldTypeIds($entityIds, $categoryIds);
+		// A type closed in every record of the results is not read at all.
+		$closedInEveryRecord = $closedTypeIds === [] ? [] : array_intersect_key(...array_values($closedTypeIds));
+		$typeIds = array_values(array_diff(['PHONE', 'EMAIL'], array_keys($closedInEveryRecord)));
+
 		$multiFieldsList = \CCrmFieldMulti::GetListEx(
 			[],
 			[
 				'=ENTITY_ID' => \CCrmOwnerType::ResolveName($this->getEntityTypeId()),
 				'@ELEMENT_ID' => $entityIds,
-				'@TYPE_ID' => ['PHONE', 'EMAIL'],
+				'@TYPE_ID' => $typeIds,
 			]
 		);
 
@@ -90,6 +121,11 @@ abstract class Adapter
 		while ($multiFields = $multiFieldsList->Fetch())
 		{
 			if (!isset($adaptedResult[$multiFields['ELEMENT_ID']]))
+			{
+				continue;
+			}
+
+			if (isset($closedTypeIds[(int)$multiFields['ELEMENT_ID']][$multiFields['TYPE_ID']]))
 			{
 				continue;
 			}
@@ -123,6 +159,52 @@ abstract class Adapter
 				$adaptedResult[$entityId]->setAttribute($typeId, $items);
 			}
 		}
+	}
+
+	/**
+	 * The types of a multifield closed to the current user in each record, every record by its own pipeline.
+	 * The pipeline comes with the loaded record, so the cut reads no record again; a record without one
+	 * gets the union over the pipelines of the entity type.
+	 *
+	 * @param int[] $entityIds
+	 * @param array<int, int|null> $categoryIds
+	 * @return array<int, array<string, true>> entityId => closed type ids
+	 */
+	private function getClosedMultifieldTypeIds(array $entityIds, array $categoryIds): array
+	{
+		$entityTypeId = $this->getEntityTypeId();
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		$byCategory = ServiceLocator::getInstance()->get(MultifieldAvailability::class)->unavailableTypeIdsByCategory(
+			EntityType::fromId($entityTypeId),
+			null,
+			Container::getInstance()->getContext()->getUserId(),
+		);
+
+		$union = [];
+		foreach ($byCategory as $typeIds)
+		{
+			$union += array_fill_keys($typeIds, true);
+		}
+		if (empty($union))
+		{
+			return [];
+		}
+
+		$closedTypeIds = [];
+		foreach ($entityIds as $entityId)
+		{
+			$categoryId = $categoryIds[$entityId] ?? null;
+			$closedTypeIds[$entityId] = ($categoryId !== null && isset($byCategory[$categoryId]))
+				? array_fill_keys($byCategory[$categoryId], true)
+				: $union
+			;
+		}
+
+		return $closedTypeIds;
 	}
 
 	protected function sortResultByPriorityAndTitle(array $adaptedResult, array $prioritizedIds): array

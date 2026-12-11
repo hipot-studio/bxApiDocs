@@ -34,7 +34,12 @@ class ShipmentDocumentRealization extends ProductsDataProvider implements Nameab
 	{
 		if ($this->data === null)
 		{
-			$this->shipment = ShipmentRepository::getInstance()->getById((int)$this->source);
+			// A view of a reader reads no shipment: it takes the one of its provider.
+			$viewed = $this->viewedProvider();
+			$this->shipment = $viewed instanceof self
+				? $viewed->shipment
+				: ShipmentRepository::getInstance()->getById((int)$this->source)
+			;
 			parent::fetchData();
 			$this->order = $this->shipment ? $this->shipment->getOrder() : null;
 			$this->fetchContactCompanyData();
@@ -98,10 +103,15 @@ class ShipmentDocumentRealization extends ProductsDataProvider implements Nameab
 				\CCrmOwnerType::ShipmentDocument,
 				$this->source,
 				\CCrmPerms::GetUserPermissions($userId)
-			);
+			) && !$this->isDocumentClosedTo((int)$userId);
 		}
 
 		return false;
+	}
+
+	protected function getRecordOfClients(): ?ItemIdentifier
+	{
+		return self::recordOfOrder($this->order ? (int)$this->order->getId() : null);
 	}
 
 	/**
@@ -134,6 +144,18 @@ class ShipmentDocumentRealization extends ProductsDataProvider implements Nameab
 	protected function getTableClass(): ?string
 	{
 		return ShipmentTable::class;
+	}
+
+	/**
+	 * @return array
+	 */
+	protected function getHiddenFields()
+	{
+		// The column means the company of the shop, while the data keeps the CRM company of the order under this name
+		// for the binding COMPANY, whose COMPANY.ID shares the placeholder CompanyId.
+		return array_merge(parent::getHiddenFields(), [
+			'COMPANY_ID',
+		]);
 	}
 
 	/**

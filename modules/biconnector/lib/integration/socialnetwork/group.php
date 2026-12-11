@@ -2,6 +2,7 @@
 namespace Bitrix\BIConnector\Integration\Socialnetwork;
 
 use Bitrix\Main\Localization\Loc;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class Group
 {
@@ -115,11 +116,14 @@ class Group
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'G.OWNER_ID',
 					'FIELD_TYPE' => 'int',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'OWNER_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN G.OWNER_ID is null THEN null ELSE concat_ws(\' \', nullif(UO.NAME, \'\'), nullif(UO.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UO',
 					'JOIN' => 'INNER JOIN b_user UO ON UO.ID = G.OWNER_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UO ON UO.ID = G.OWNER_ID',
@@ -128,6 +132,8 @@ class Group
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN G.OWNER_ID is null THEN null ELSE concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'G.OWNER_ID', "']'") . ', nullif(UO.NAME, \'\'), nullif(UO.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UO',
 					'JOIN' => 'INNER JOIN b_user UO ON UO.ID = G.OWNER_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UO ON UO.ID = G.OWNER_ID',
@@ -223,11 +229,14 @@ class Group
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'G.SCRUM_MASTER_ID',
 					'FIELD_TYPE' => 'int',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'SCRUM_MASTER_NAME' => [
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'CASE WHEN G.SCRUM_MASTER_ID is null THEN null ELSE concat_ws(\' \', nullif(USM.NAME, \'\'), nullif(USM.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'USM',
 					'JOIN' => 'INNER JOIN b_user USM ON USM.ID = G.SCRUM_MASTER_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user USM ON USM.ID = G.SCRUM_MASTER_ID',
@@ -236,6 +245,8 @@ class Group
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'CASE WHEN G.SCRUM_MASTER_ID is null THEN null ELSE concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'G.SCRUM_MASTER_ID', "']'") . ', nullif(USM.NAME, \'\'), nullif(USM.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'USM',
 					'JOIN' => 'INNER JOIN b_user USM ON USM.ID = G.SCRUM_MASTER_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user USM ON USM.ID = G.SCRUM_MASTER_ID',

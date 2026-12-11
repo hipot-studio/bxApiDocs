@@ -354,6 +354,13 @@ class CompanyController extends BaseController
 		}
 		//endregion
 
+		$this->registerRecoveredFile(
+			\CCrmOwnerType::Company,
+			'LOGO',
+			$fields,
+			is_array($params['FILES'] ?? null) ? $params['FILES'] : []
+		);
+
 		$entity = new \CCrmCompany(false);
 		$newEntityID = $entity->Add(
 			$fields,

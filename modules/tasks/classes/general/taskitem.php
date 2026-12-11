@@ -2677,36 +2677,6 @@ final class CTaskItem implements CTaskItemInterface, ArrayAccess
 
 		$this->markCacheAsDirty();
 
-		if (isset($arActionArguments['FIELDS']['CHECKLIST']))
-		{
-			$analytics = Analytics::getInstance($this->executiveUserId);
-
-			$checklistParents = [];
-			foreach ($arActionArguments['FIELDS']['CHECKLIST'] as $item)
-			{
-				if (isset($item["PARENT_NODE_ID"]) && $item["PARENT_NODE_ID"] !== "0")
-				{
-					$checklistParents[$item["PARENT_NODE_ID"]] = true;
-				}
-			}
-
-			$checkListPointsCount = array_reduce($arTaskData['CHECKLIST'], static fn($carry, $item) => $carry + ($item['IS_COMPLETE'] === 'Y' ? 1 : 0), 0);
-
-			$analytics->onTaskUpdate(
-				event: Analytics::EVENT['add_checklist'],
-				section: Analytics::SECTION[$analytics->getTaskContext($this->taskId)],
-				element: Analytics::ELEMENT['checklist_button'],
-				subSection: Analytics::SUB_SECTION['existing'],
-				params: [
-					'p1' => $analytics->getIsDemoParameter(),
-					'p2' => 'checklistCount_' . (string)count($checklistParents),
-					'p3' => 'viewersCount_' . (string)count($arTaskData['AUDITORS']),
-					'p4' => 'checklistpointsCount_' . (string)$checkListPointsCount,
-					'p5' => 'coexecutorsCount_' . (string)count($arTaskData['ACCOMPLICES']),
-				],
-			);
-		}
-
 		$o = new CTasks();
 		/** @noinspection PhpDeprecationInspection */
 		if ($o->update($this->taskId, $arFields, $arParams) !== true)

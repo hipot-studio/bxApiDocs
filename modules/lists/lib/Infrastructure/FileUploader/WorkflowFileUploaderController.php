@@ -11,6 +11,7 @@ use Bitrix\Lists\Internal\Integration\UI\FileUploader\FileFieldEditability;
 use Bitrix\Lists\Service\Param;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\CommitOptions;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
@@ -72,7 +73,7 @@ final class WorkflowFileUploaderController extends UploaderController
 		]);
 	}
 
-	public function canUpload(?UploadRequest $uploadRequest = null): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return $this->hasRights();
 	}

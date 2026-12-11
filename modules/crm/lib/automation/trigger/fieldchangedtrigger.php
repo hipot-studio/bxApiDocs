@@ -3,6 +3,7 @@
 namespace Bitrix\Crm\Automation\Trigger;
 
 use Bitrix\Bizproc;
+use Bitrix\Crm\Integration\BizProc\Document\TrackingFields;
 use Bitrix\Main\Localization\Loc;
 
 class FieldChangedTrigger extends BaseTrigger
@@ -112,6 +113,7 @@ class FieldChangedTrigger extends BaseTrigger
 				|| strpos($id, '.') !== false
 				|| strpos($id, '_PRINTABLE') !== false
 				|| ($entityTypeId === \CCrmOwnerType::Order && strpos($id, 'UF_') === 0)
+				|| ($id === 'TRACKING_SOURCE_ID' && !TrackingFields::isSourceChangeTracked((int)$entityTypeId))
 			)
 			{
 				return false;

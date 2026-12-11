@@ -9,7 +9,9 @@ use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\V2\Internal\Service\Summary\DealClientReader;
 use Bitrix\Main\Loader;
-use Bitrix\Voximplant\Call;
+use Bitrix\Voximplant\Model\CallTable;
+use Bitrix\Voximplant\Model\CallCrmEntityTable;
+use Bitrix\Voximplant\Model\CallUserTable;
 use Bitrix\Voximplant\StatisticTable;
 use CCrmOwnerType;
 
@@ -62,20 +64,29 @@ class CallClientResolver
 	 */
 	private function resolveActiveCall(string $callId): ?ResolvedCall
 	{
-		$call = Call::load($callId);
-		if (!($call instanceof Call))
+		$call = CallTable::query()->setSelect(['CALL_ID'])->where('CALL_ID', $callId)->setLimit(1)->fetch();
+		if ($call === false)
 		{
 			return null;
 		}
+		$binding = CallCrmEntityTable::query()->setSelect(['ENTITY_TYPE', 'ENTITY_ID'])
+			->where('CALL_ID', $callId)->where('IS_PRIMARY', 'Y')
+			->setOrder(['ENTITY_TYPE' => 'ASC', 'ENTITY_ID' => 'ASC'])->setLimit(1)->fetch()
+		;
+		$type = (string)($binding['ENTITY_TYPE'] ?? '');
+		$id = (int)($binding['ENTITY_ID'] ?? 0);
+		$participants = CallUserTable::query()->setSelect(['USER_ID'])->where('CALL_ID', $callId)->fetchAll()
+		;
+		$participantIds = array_map(static fn(array $row): int => (int)$row['USER_ID'], $participants);
 
-		$client = $this->clientOf(
-			(string)$call->getPrimaryEntityType(),
-			(int)$call->getPrimaryEntityId(),
+		[$client, $holder] = $this->clientOf($type, $id);
+
+		return new ResolvedCall(
+			$client,
+			$this->cleanParticipantIds($participantIds),
+			$holder,
+			$this->sourceLeadId($type, $id),
 		);
-
-		$participantIds = array_map(static fn($userId): int => (int)$userId, $call->getUserIds());
-
-		return new ResolvedCall($client, $this->cleanParticipantIds($participantIds));
 	}
 
 	/**
@@ -110,6 +121,8 @@ class CallClientResolver
 		}
 
 		$client = null;
+		$sourceLeadId = null;
+		$holder = null;
 		$bindingSeen = false;
 		$participantIds = [];
 		foreach ($rows as $row)
@@ -128,56 +141,76 @@ class CallClientResolver
 			// describe one talk, so the rows past it name the same entity and reading it again reads
 			// the same deal of the same call once per row
 			$bindingSeen = true;
-			$client = $this->clientOf($entityTypeName, $entityId);
+			[$client, $holder] = $this->clientOf($entityTypeName, $entityId);
+			$sourceLeadId = $this->sourceLeadId($entityTypeName, $entityId);
 		}
 
-		return new ResolvedCall($client, $this->cleanParticipantIds($participantIds));
+		return new ResolvedCall($client, $this->cleanParticipantIds($participantIds), $holder, $sourceLeadId);
 	}
 
 	/**
 	 * The client of the entity the call is bound to: a contact and a company are the client themselves,
-	 * a deal is the client of it, and a lead has no summary in any shape.
+	 * a deal is the client of it. A lead remains a source binding until membership is checked.
 	 */
-	private function clientOf(string $entityTypeName, int $entityId): ?ItemIdentifier
+	private function sourceLeadId(string $entityTypeName, int $entityId): ?int
+	{
+		return CCrmOwnerType::ResolveID($entityTypeName) === CCrmOwnerType::Lead && $entityId > 0
+			? $entityId
+			: null;
+	}
+
+	private function clientOf(string $entityTypeName, int $entityId): array
 	{
 		if ($entityTypeName === '' || $entityId <= 0)
 		{
-			return null;
+			return [null, null];
 		}
 
 		$entityTypeId = CCrmOwnerType::ResolveID($entityTypeName);
 
 		return match ($entityTypeId)
 		{
-			CCrmOwnerType::Contact, CCrmOwnerType::Company => new ItemIdentifier($entityTypeId, $entityId),
+			CCrmOwnerType::Contact, CCrmOwnerType::Company => [new ItemIdentifier($entityTypeId, $entityId), null],
 			CCrmOwnerType::Deal => $this->clientOfDeal($entityId),
-			default => null,
+			default => [null, null],
 		};
 	}
 
 	/**
 	 * The rule of the client of a deal is not written here a second time: the row is read and handed to
 	 * the one place that owns the rule ({@see DealClientReader::clientOf()}).
+	 *
+	 * @return array{0: ItemIdentifier|null, 1: ItemIdentifier|null} the client and the deal
 	 */
-	private function clientOfDeal(int $dealId): ?ItemIdentifier
+	private function clientOfDeal(int $dealId): array
 	{
 		$factory = Container::getInstance()->getFactory(CCrmOwnerType::Deal);
 		if ($factory === null)
 		{
-			return null;
+			return [null, null];
 		}
 
 		$dataClass = $factory->getDataClass();
 		$dealRow = $dataClass::getRow([
 			'select' => [
 				Item::FIELD_NAME_ID,
+				Item::FIELD_NAME_CATEGORY_ID,
 				Item::FIELD_NAME_COMPANY_ID,
 				Item::FIELD_NAME_CONTACT_ID,
 			],
 			'filter' => ['=' . Item::FIELD_NAME_ID => $dealId],
 		]);
+		if ($dealRow === null)
+		{
+			return [null, null];
+		}
 
-		return $dealRow === null ? null : DealClientReader::clientOf($dealRow);
+		$client = DealClientReader::clientOf($dealRow);
+
+		return [
+			$client,
+			$client === null ? null : new ItemIdentifier(CCrmOwnerType::Deal, $dealId, (int)$dealRow['CATEGORY_ID']),
+		];
 	}
 
 	/**

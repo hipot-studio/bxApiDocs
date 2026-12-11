@@ -76,6 +76,6 @@ final class RowRuleListRequest
 			];
 		}
 
-		return ['field' => 'dateModify', 'direction' => 'desc'];
+		return ['field' => 'dateCreate', 'direction' => 'desc'];
 	}
 }

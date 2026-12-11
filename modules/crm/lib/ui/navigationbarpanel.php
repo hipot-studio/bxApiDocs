@@ -118,6 +118,11 @@ class NavigationBarPanel
 				continue;
 			}
 
+			if ($id === self::ID_DEADLINES && !$this->isDeadlinesViewSupported())
+			{
+				continue;
+			}
+
 			if ($id === self::ID_AUTOMATION)
 			{
 				if (!$this->isAutomationItemAvailable($requestedActiveId))
@@ -192,6 +197,13 @@ class NavigationBarPanel
 		}
 
 		return $names;
+	}
+
+	private function isDeadlinesViewSupported(): bool
+	{
+		$factory = Container::getInstance()->getFactory($this->entityTypeId);
+
+		return $factory !== null && $factory->isListViewSupported(Router::LIST_VIEW_DEADLINES);
 	}
 
 	private function isAutomationItemAvailable(string $activeId): bool

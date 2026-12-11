@@ -14,6 +14,8 @@ use Bitrix\Crm\Copilot\CallAssessment\CallAssessmentItem;
 use Bitrix\Crm\Copilot\CallAssessment\CallAssessmentItemChecker;
 use Bitrix\Crm\Copilot\CallAssessment\Controller\CopilotCallAssessmentController;
 use Bitrix\Crm\Copilot\CallAssessment\ItemFactory;
+use Bitrix\Crm\Copilot\ManualLaunch\LaunchPlanBuilder;
+use Bitrix\Crm\Copilot\Pipeline\StepContext;
 use Bitrix\Crm\Integration\AI\AIManager;
 use Bitrix\Crm\Integration\AI\Dto\Scoring\SelectCallScoringScriptPayload;
 use Bitrix\Crm\Integration\AI\Enum\GlobalSetting;
@@ -24,6 +26,8 @@ use Bitrix\Crm\Integration\AI\Model\QueueTable;
 use Bitrix\Crm\Integration\AI\Operation\Scenario;
 use Bitrix\Crm\Integration\AI\Operation\ScoreCallV2;
 use Bitrix\Crm\Integration\AI\Operation\SelectCallScoreScript;
+use Bitrix\Crm\Integration\AI\Operation\TranscribeCallRecording;
+use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -52,6 +56,8 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 
 	private string $phase = self::PHASE_SCORING;
 	private ?int $jobId = null;
+	private ?string $admittedJobHash = null;
+	private ?int $admittedWaitStartedAt = null;
 
 	public function __construct($name)
 	{
@@ -59,6 +65,11 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 
 		$this->arProperties = [
 			'Title' => '',
+			'CrmAiLaunch' => '',
+			'CrmAiLaunchVersion' => 0,
+			'CrmAiLaunchState' => '',
+			'CrmAiLaunchTransportVersion' => 1,
+			'CrmAiLaunchStarted' => 0,
 			'AssessmentSettingsId' => [],
 			'Transcription' => '',
 			'ActivityId' => null,
@@ -70,6 +81,11 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 		];
 
 		$this->SetPropertiesTypes([
+			'CrmAiLaunch' => ['Type' => FieldType::STRING],
+			'CrmAiLaunchVersion' => ['Type' => FieldType::INT],
+			'CrmAiLaunchState' => ['Type' => FieldType::STRING],
+			'CrmAiLaunchTransportVersion' => ['Type' => FieldType::INT],
+			'CrmAiLaunchStarted' => ['Type' => FieldType::INT],
 			'AssessmentSettingsId' => [
 				'Type' => FieldType::ENTITYSELECTOR,
 			],
@@ -98,9 +114,12 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 	{
 		parent::reInitialize();
 
-		$this->reInitializeEventSubscription();
-		$this->phase = self::PHASE_SCORING;
-		$this->jobId = null;
+		if (!$this->hasAdmittedLaunch())
+		{
+			$this->reInitializeEventSubscription();
+			$this->phase = self::PHASE_SCORING;
+			$this->jobId = null;
+		}
 	}
 
 	public function cancel(): int
@@ -117,6 +136,11 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 			return CBPActivityExecutionStatus::Closed;
 		}
 
+		if ($this->hasAdmittedLaunch())
+		{
+			return $this->executeAdmitted();
+		}
+
 		if (!AIManager::isCallScoringV2Enabled())
 		{
 			return CBPActivityExecutionStatus::Closed;
@@ -131,6 +155,229 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 		$this->syncBordersWithScripts();
 
 		return $this->executeSelectScript($activityId);
+	}
+
+	private function hasAdmittedLaunch(): bool
+	{
+		return (string)$this->CrmAiLaunch !== '' || (int)$this->CrmAiLaunchVersion !== 0
+			|| ((string)$this->CrmAiLaunchState !== '' && !StepContext::isLegacyAnalyticsState($this->CrmAiLaunchState))
+			|| (int)$this->CrmAiLaunchStarted !== 0
+		;
+	}
+
+	private function restoreAdmittedContext(): ?StepContext
+	{
+		if (!is_string($this->CrmAiLaunch) || !is_string($this->CrmAiLaunchState))
+		{
+			return null;
+		}
+		$restored = StepContext::fromWorkflowState(
+			$this->CrmAiLaunch, (int)$this->CrmAiLaunchVersion, $this->CrmAiLaunchState,
+		);
+		if (!$restored->isSuccess())
+		{
+			return null;
+		}
+		$context = $restored->getData()['context'];
+		$validation = $context->validateLaunchSnapshot(ScoreCallV2::class, (int)$this->CrmAiLaunchStarted === 0);
+		$owner = $this->workflow->getInstanceId() . ':' . $this->name;
+		if (!$validation->isSuccess() || (int)$this->ActivityId !== $context->getActivityId()
+			|| (int)$this->UserId !== $context->getUserId()
+			|| ($context->getExtra('crmAiWorkflowOwner') !== null
+				&& $context->getExtra('crmAiWorkflowOwner') !== $owner))
+		{
+			return null;
+		}
+
+		return $context->withExtra('crmAiWorkflowOwner', $owner);
+	}
+
+	private function executeAdmitted(): int
+	{
+		$context = $this->restoreAdmittedContext();
+		if ($context === null)
+		{
+			$this->trackError('CRM_AI_UNSUPPORTED');
+
+			return CBPActivityExecutionStatus::Closed;
+		}
+		$repository = JobRepository::getInstance();
+		$transcription = $repository->getLaunchStepResult(TranscribeCallRecording::class, $context);
+		if ($transcription === null)
+		{
+			$this->trackError('CRM_AI_RESULT_CHANGED');
+
+			return CBPActivityExecutionStatus::Closed;
+		}
+		$this->CrmAiLaunchState = $context->getWorkflowState();
+		$readyScore = $repository->getLaunchStepResult(ScoreCallV2::class, $context);
+		if ($this->jobId === null && $readyScore !== null)
+		{
+			$this->jobId = $readyScore->getJobId();
+			$this->AssessmentSettingsId = [$context->getEffectiveAssessmentSettingsId()];
+			$this->fillCallQuality();
+
+			return CBPActivityExecutionStatus::Closed;
+		}
+		if ((int)$this->CrmAiLaunchStarted === 0)
+		{
+			$this->syncBordersWithScripts();
+		}
+		if ($this->jobId !== null)
+		{
+			$result = $repository->getLaunchResultById($this->jobId);
+			if ($result === null || $this->admittedJobHash === null
+				|| $repository->getLaunchJobHash($this->jobId) !== $this->admittedJobHash)
+			{
+				$this->trackError('CRM_AI_RESULT_CHANGED');
+
+				return CBPActivityExecutionStatus::Closed;
+			}
+			if ($result->isPending())
+			{
+				return CBPActivityExecutionStatus::Executing;
+			}
+			if (!$result->isSuccess() || $result->getUserId() !== $context->getUserId()
+				|| $result->getTarget()?->getEntityTypeId() !== CCrmOwnerType::Activity
+				|| $result->getTarget()?->getEntityId() !== $context->getActivityId()
+				|| !in_array($result->getTypeId(), [SelectCallScoreScript::TYPE_ID, ScoreCallV2::TYPE_ID], true))
+			{
+				return CBPActivityExecutionStatus::Closed;
+			}
+			$completed = $context->getExtra('crmAiCompletedResults', []);
+			$completed[$result->getTypeId()] = [
+				'jobId' => $result->getJobId(), 'fingerprint' => LaunchPlanBuilder::fingerprint($result),
+			];
+			$context = $context->withExtra('crmAiCompletedResults', $completed);
+			if ($result->getTypeId() === SelectCallScoreScript::TYPE_ID)
+			{
+				$validation = $context->validateLaunchSnapshot(SelectCallScoreScript::class);
+				if (!$validation->isSuccess())
+				{
+					return CBPActivityExecutionStatus::Closed;
+				}
+				$context = $context->withExtra('crmAiSelectedResult', [
+					'jobId' => $this->jobId, 'hash' => $this->admittedJobHash,
+					'fingerprint' => $completed[SelectCallScoreScript::TYPE_ID]['fingerprint'],
+					'runId' => $validation->getData()['snapshot']->toArray()['runId'],
+				]);
+			}
+
+			$this->CrmAiLaunchState = $context->getWorkflowState();
+			if ($result->getTypeId() === ScoreCallV2::TYPE_ID)
+			{
+				$this->AssessmentSettingsId = [$context->getEffectiveAssessmentSettingsId()];
+				$this->fillCallQuality();
+
+				return CBPActivityExecutionStatus::Closed;
+			}
+			$this->jobId = null;
+			$this->admittedJobHash = null;
+		}
+		$scriptId = $context->getEffectiveAssessmentSettingsId();
+		$completed = $context->getExtra('crmAiCompletedResults', []);
+		if ($scriptId === null && isset($completed[SelectCallScoreScript::TYPE_ID]))
+		{
+			$this->trackError('CRM_AI_RESULT_CHANGED');
+
+			return CBPActivityExecutionStatus::Closed;
+		}
+		$typeId = $scriptId === null ? SelectCallScoreScript::TYPE_ID : ScoreCallV2::TYPE_ID;
+		$operation = $scriptId === null ? SelectCallScoreScript::class : ScoreCallV2::class;
+		$validation = $context->validateLaunchSnapshot($operation, (int)$this->CrmAiLaunchStarted === 0);
+		if (!$validation->isSuccess())
+		{
+			$this->trackError($validation->getError()?->getCode() ?? 'CRM_AI_UNSUPPORTED');
+
+			return CBPActivityExecutionStatus::Closed;
+		}
+		$pending = $repository->getPendingJobByActivity($context->getActivityId(), $typeId);
+		if ($pending !== null)
+		{
+			$saved = $repository->getLaunchContextByJobId($pending->getId());
+			$savedContext = $saved->isSuccess() ? $saved->getData()['context'] : null;
+			if ($savedContext === null || $savedContext->getLaunchSnapshot() !== $context->getLaunchSnapshot()
+				|| $savedContext->getExtra('crmAiWorkflowOwner') !== $context->getExtra('crmAiWorkflowOwner'))
+			{
+				$this->trackError('CRM_AI_RESULT_CHANGED');
+
+				return CBPActivityExecutionStatus::Closed;
+			}
+			$jobId = $pending->getId();
+		}
+		else
+		{
+			$text = $transcription->getPayload()?->transcription ?? '';
+			if ($scriptId === null)
+			{
+				$candidates = ItemFactory::getCandidateIdsByActivityId(
+					$context->getActivityId(), requireScoringCriteria: true,
+				);
+				if ($candidates === [])
+				{
+					return CBPActivityExecutionStatus::Closed;
+				}
+				$result = AIManager::launchSelectCallScoringScript(
+					$context->getActivityId(), $text, $context->getUserId(),
+					assessmentSettingsIds: $candidates, launchContext: $context,
+				);
+			}
+			else
+			{
+				$entity = CopilotCallAssessmentController::getInstance()->getById($scriptId);
+				$checker = CallAssessmentItemChecker::getInstance()
+					->setItem($entity === null ? null : CallAssessmentItem::createFromEntity($entity))
+					->run()
+				;
+				if (!$checker->isSuccess())
+				{
+					$this->trackError($checker->getError()->getMessage());
+
+					return CBPActivityExecutionStatus::Closed;
+				}
+				$result = AIManager::launchScoreCallV2(
+					$context->getActivityId(), $text, $scriptId, $context->getUserId(), launchContext: $context,
+				);
+			}
+			if (!$result->isSuccess() || $result->getJobId() === null)
+			{
+				foreach ($result->getErrors() as $error)
+				{
+					$this->trackError($error->getMessage());
+				}
+
+				return CBPActivityExecutionStatus::Closed;
+			}
+			$jobId = $result->getJobId();
+		}
+		$saved = $repository->getLaunchContextByJobId($jobId);
+		$savedContext = $saved->isSuccess() ? $saved->getData()['context'] : null;
+		if ($savedContext === null || $savedContext->getLaunchSnapshot() !== $context->getLaunchSnapshot()
+			|| $savedContext->getExtra('crmAiWorkflowOwner') !== $context->getExtra('crmAiWorkflowOwner'))
+		{
+			$this->trackError('CRM_AI_UNSUPPORTED');
+
+			return CBPActivityExecutionStatus::Closed;
+		}
+		$this->jobId = $jobId;
+		$this->admittedJobHash = $repository->getLaunchJobHash($jobId);
+		$this->admittedWaitStartedAt = time();
+		$this->phase = $scriptId === null ? self::PHASE_SELECT_SCRIPT : self::PHASE_SCORING;
+		$this->CrmAiLaunchStarted = 1;
+		$this->subscribeOnExternalEvents(
+			self::MODULE_ID, self::LISTEN_EVENTS, $this->loadJobById($jobId)->getHash(), self::TIMEOUT_SECONDS,
+		);
+		$this->workflow->addEventHandler($this->name, $this);
+		$repository->cleanRuntimeCache();
+		$fresh = $repository->getLaunchResultById($jobId);
+		if ($fresh !== null && !$fresh->isPending())
+		{
+			$this->unsubscribe($this);
+
+			return $this->executeAdmitted();
+		}
+
+		return CBPActivityExecutionStatus::Executing;
 	}
 
 	private function executeSelectScript(int $activityId): int
@@ -283,6 +530,8 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 			$transcription,
 			$assessmentSettingsId,
 			$this->getUserId(),
+			analyticsSource: StepContext::isLegacyAnalyticsState($this->CrmAiLaunchState)
+				? Dictionary::ELEMENT_DROP_MENU : null,
 		);
 
 		if (!$launchResult->isSuccess() || $launchResult->getJobId() === null)
@@ -344,6 +593,8 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 			(string)$this->Transcription,
 			$this->getUserId(),
 			assessmentSettingsIds: $candidateIds,
+			analyticsSource: StepContext::isLegacyAnalyticsState($this->CrmAiLaunchState)
+				? Dictionary::ELEMENT_DROP_MENU : null,
 		);
 
 		if (!$launchResult->isSuccess() || $launchResult->getJobId() === null)
@@ -407,6 +658,18 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 			);
 		}
 
+		if ($this->hasAdmittedLaunch())
+		{
+			$context = $this->restoreAdmittedContext();
+			$job = $this->jobId === null ? null : $this->loadJobById($this->jobId);
+			if ($context === null || $job === null
+				|| $job->getHash() !== $this->admittedJobHash
+				|| ($this->phase !== self::PHASE_SCORING_RETRY && $job->getHash() !== $this->eventSubscriptionHash))
+			{
+				throw new \LogicException('CRM_AI_UNSUPPORTED');
+			}
+		}
+
 		$this->subscribeOnExternalEvents(
 			self::MODULE_ID,
 			self::LISTEN_EVENTS,
@@ -434,6 +697,33 @@ class CBPCrmGetCallAssessmentActivity extends CBPActivity implements IBPEventAct
 			$this->trackError('Required modules crm and ai are not available');
 			$this->unsubscribe($this);
 			$this->workflow->cancelActivity($this);
+
+			return;
+		}
+
+		if ($this->hasAdmittedLaunch())
+		{
+			if ($this->restoreAdmittedContext() === null
+				|| $this->admittedWaitStartedAt === null
+				|| time() - $this->admittedWaitStartedAt >= self::TIMEOUT_SECONDS
+				|| ($this->isExternalEventTimeout($arEventParameters) && $this->phase !== self::PHASE_SCORING_RETRY))
+			{
+				$this->unsubscribe($this);
+				$this->workflow->cancelActivity($this);
+
+				return;
+			}
+			$this->unsubscribe($this);
+			$status = $this->executeAdmitted();
+			if ($status === CBPActivityExecutionStatus::Closed)
+			{
+				$this->workflow->closeActivity($this);
+			}
+			elseif ($this->eventSubscriptionHash === null && $this->jobId !== null
+				&& JobRepository::getInstance()->getLaunchResultById($this->jobId)?->isPending())
+			{
+				$this->scheduleScoringRetry();
+			}
 
 			return;
 		}

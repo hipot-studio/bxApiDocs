@@ -8,6 +8,8 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\Error;
 use Bitrix\Main\Engine\Contract\Controllerable;
 use Bitrix\Main\UI\PageNavigation;
+use Bitrix\Main\Type\Date;
+use Bitrix\Main\Type\DateTime;
 
 use Bitrix\Crm\Exclusion;
 use Bitrix\Crm\Communication;
@@ -140,6 +142,7 @@ class CrmExclusionListComponent extends CBitrixComponent implements Controllerab
 	{
 		$filterOptions = new FilterOptions($this->arParams['FILTER_ID']);
 		$requestFilter = $filterOptions->getFilter($this->arResult['FILTERS']);
+		$logicFilter = $filterOptions->getFilterLogic($this->arResult['FILTERS']);
 
 		$filter = [];
 		if (isset($requestFilter['COMMENT']) && $requestFilter['COMMENT'])
@@ -153,6 +156,15 @@ class CrmExclusionListComponent extends CBitrixComponent implements Controllerab
 		if (isset($requestFilter['TYPE_ID']) && $requestFilter['TYPE_ID'])
 		{
 			$filter['=TYPE_ID'] = $requestFilter['TYPE_ID'];
+		}
+		if (isset($logicFilter['>=DATE_INSERT']))
+		{
+			$filter['>=DATE_INSERT'] = DateTime::createFromUserTime($logicFilter['>=DATE_INSERT']);
+		}
+		if (isset($logicFilter['<=DATE_INSERT']))
+		{
+			$nextDate = (new Date($logicFilter['<=DATE_INSERT']))->add('1 day');
+			$filter['<DATE_INSERT'] = DateTime::createFromUserTime($nextDate->toString());
 		}
 
 		return $filter;
@@ -275,6 +287,12 @@ class CrmExclusionListComponent extends CBitrixComponent implements Controllerab
 					Communication\Type::EMAIL => Communication\Type::getCaption(Communication\Type::EMAIL),
 					Communication\Type::PHONE => Communication\Type::getCaption(Communication\Type::PHONE),
 				]
+			),
+			array(
+				"id" => "DATE_INSERT",
+				"name" => Loc::getMessage('CRM_EXCLUSION_LIST_UI_COLUMN_DATE_INSERT'),
+				"default" => true,
+				"type" => "date",
 			),
 
 		);

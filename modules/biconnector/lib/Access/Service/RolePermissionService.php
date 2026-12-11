@@ -11,11 +11,15 @@ use Bitrix\BIConnector\Access\Role\RoleDictionary;
 use Bitrix\BIConnector\Access\Role\RoleTable;
 use Bitrix\BIConnector\Access\Role\RoleUtil;
 use Bitrix\BIConnector\Access\Source\SourceAccessLevel;
+use Bitrix\BIConnector\Access\TableGroup\TableGroupBindingTable;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\BIConnector\Access\Table\PermissionCacheResetNotifier;
 use Bitrix\BIConnector\Access\Update\SourcePermissionsMigration;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceTable;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkChangeService;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkError;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkErrorPresenter;
 use Bitrix\BIConnector\Internal\Services\TableCell\CellRuleService;
 use Bitrix\BIConnector\Internal\Services\TableCell\RoleLocker;
 use Bitrix\BIConnector\Internal\Services\TableCell\TableCellService;
@@ -26,6 +30,7 @@ use Bitrix\BIConnector\Superset\MarketDashboardManager;
 use Bitrix\Main\Application;
 use Bitrix\Main\Security\Random;
 use Bitrix\Main\DB\SqlQueryException;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
@@ -61,15 +66,23 @@ final class RolePermissionService
 	/** @var \Closure(): bool */
 	private \Closure $isDashboardExportEnabled;
 
+	private ?TableLinkChangeService $tableLinkChangeService;
+
 	/**
 	 * @param (\Closure(): bool)|null $isDashboardExportEnabled Whether the matrix shows the export of reports.
+	 * @param TableLinkChangeService|null $tableLinkChangeService Applies the changes of the links between table
+	 *        rows the groups of the matrix carry.
 	 */
-	public function __construct(?\Closure $isDashboardExportEnabled = null)
+	public function __construct(
+		?\Closure $isDashboardExportEnabled = null,
+		?TableLinkChangeService $tableLinkChangeService = null,
+	)
 	{
 		$this->roleRelationService = new RoleRelationService();
 		$this->isDashboardExportEnabled = $isDashboardExportEnabled
 			?? static fn(): bool => MarketDashboardManager::getInstance()->isExportEnabled()
 		;
+		$this->tableLinkChangeService = $tableLinkChangeService;
 	}
 
 	/**
@@ -167,6 +180,14 @@ final class RolePermissionService
 		$newRoleIds = [];
 		$result = new Result();
 		$db = Application::getConnection();
+
+		$tableLinksResult = self::prepareTableLinkChanges($accessRights);
+		if (!$tableLinksResult->isSuccess())
+		{
+			return $result->addErrors($tableLinksResult->getErrors());
+		}
+
+		['changes' => $tableLinkChanges, 'groups' => $tableLinkGroups] = $tableLinksResult->getData();
 
 		try
 		{
@@ -299,6 +320,9 @@ final class RolePermissionService
 			$accessRights = self::rewriteTableGroupPlaceholders($accessRights, $tableGroupMap);
 
 			$permissionSettings = self::dropUnresolvedTableGroupRights($permissionSettings);
+
+			// the composition before the save is read before the groups are written; a created group had none
+			$tablesInLinkGroups = self::buildTablesInLinkGroups($tableLinkGroups, $tableGroupMap);
 
 			$tableGroupResult = $this->applyTableGroupChanges($accessRights);
 			if (!$tableGroupResult->isSuccess())
@@ -513,6 +537,24 @@ final class RolePermissionService
 				$areTableGroupsChanged = true;
 			}
 
+			// the last step: a change of a link is checked against the groups as saved, the created ones included
+			if (!empty($tableLinkChanges))
+			{
+				$linkResult = ($this->tableLinkChangeService ?? new TableLinkChangeService())->apply(
+					$tableLinkChanges,
+					$tablesInLinkGroups,
+					true,
+					(int)CurrentUser::get()->getId(),
+				);
+				if (!$linkResult->isSuccess())
+				{
+					$result->addErrors($linkResult->getErrors());
+					$db->rollbackTransaction();
+
+					return $result;
+				}
+			}
+
 			$db->commitTransaction();
 
 			// the groups were written inside the transaction that has just been committed, so the
@@ -528,13 +570,250 @@ final class RolePermissionService
 			// outbound call has no business there.
 			PermissionCacheResetNotifier::notifyChanged();
 		}
-		catch (\Exception $e)
+		catch (\Throwable $e)
 		{
 			$db->rollbackTransaction();
 			$result->addError(new Error($e->getMessage()));
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Checks the changes of the links between table rows the matrix carries and writes nothing: the screen asks it
+	 * before it deletes the roles and the groups of dashboards apart from the save, so that a save refused for the
+	 * links leaves them in place. The save checks the changes again inside its transaction, by the matrix as saved.
+	 *
+	 * @param array $accessRights Cells of the matrix as the save gets them.
+	 *
+	 * @return Result The error is the one the save would give for the links.
+	 */
+	public function checkTableLinkChangesBeforeSave(array $accessRights): Result
+	{
+		$tableLinksResult = self::prepareTableLinkChanges($accessRights);
+		if (!$tableLinksResult->isSuccess())
+		{
+			return (new Result())->addErrors($tableLinksResult->getErrors());
+		}
+
+		['changes' => $tableLinkChanges, 'groups' => $tableLinkGroups] = $tableLinksResult->getData();
+		if (empty($tableLinkChanges))
+		{
+			return new Result();
+		}
+
+		// no group is created yet: a group of a placeholder holds the tables of the payload, as in the save
+		return ($this->tableLinkChangeService ?? new TableLinkChangeService())->check(
+			$tableLinkChanges,
+			self::buildTablesInLinkGroups($tableLinkGroups, []),
+			true,
+		);
+	}
+
+	/**
+	 * Refuses a matrix whose table groups carry changes of the links between table rows while the links are off or
+	 * the person may not change them. The whole save is refused: the changes are never dropped in silence.
+	 *
+	 * The caller asks this of the payload as it came, before the rows of the sections the person does not have are
+	 * cut off: a change in such a row is refused rather than lost with it.
+	 *
+	 * @param array $accessRights Cells of the matrix, the groups of the table axis among them.
+	 *
+	 * @return Result The error is a UserFacingError of TableLinkError.
+	 */
+	public static function checkTableLinkChanges(array $accessRights): Result
+	{
+		$result = new Result();
+		if (empty(self::collectTableLinkGroups($accessRights)))
+		{
+			return $result;
+		}
+
+		$code = null;
+		if (!Feature::isTableLinksEnabled())
+		{
+			$code = TableLinkError::FEATURE_DISABLED;
+		}
+		elseif (!(new TableLinkAccess())->canEditInSlider((int)CurrentUser::get()->getId()))
+		{
+			$code = TableLinkError::ACCESS_DENIED;
+		}
+
+		if ($code !== null)
+		{
+			$result->addError((new TableLinkErrorPresenter())->present(TableLinkError::create($code)));
+		}
+
+		return $result;
+	}
+
+	/**
+	 * The changes of the links the groups of the matrix carry: the table of a row comes under each of its groups,
+	 * so the same change comes several times and is taken once.
+	 *
+	 * @param array $accessRights
+	 *
+	 * @return Result Data: ['changes' => array of TableLinkChangeService::normalize(), 'groups' =>
+	 *     list<array{permissionId: string, tableCodes: string[], changedTableCodes: string[]}>].
+	 */
+	private static function prepareTableLinkChanges(array $accessRights): Result
+	{
+		$result = new Result();
+
+		$groups = self::collectTableLinkGroups($accessRights);
+		if (empty($groups))
+		{
+			return $result->setData(['changes' => [], 'groups' => []]);
+		}
+
+		// not only the screen saves the matrix
+		$accessResult = self::checkTableLinkChanges($accessRights);
+		if (!$accessResult->isSuccess())
+		{
+			return $result->addErrors($accessResult->getErrors());
+		}
+
+		$changes = [];
+		$preparedGroups = [];
+		foreach ($groups as $group)
+		{
+			$normalized = TableLinkChangeService::normalize($group['tableLinks']);
+			if (!$normalized->isSuccess())
+			{
+				return $result->addErrors($normalized->getErrors());
+			}
+
+			$groupChanges = $normalized->getData()['changes'];
+			foreach ($groupChanges as $change)
+			{
+				$changes[serialize($change)] = $change;
+			}
+
+			$preparedGroups[] = [
+				'permissionId' => $group['permissionId'],
+				'tableCodes' => $group['tableCodes'],
+				'changedTableCodes' => array_column($groupChanges, 'tableCode'),
+			];
+		}
+
+		// different changes of one table from different groups are refused here
+		$merged = TableLinkChangeService::normalize(array_values($changes));
+		if (!$merged->isSuccess())
+		{
+			return $result->addErrors($merged->getErrors());
+		}
+
+		return $result->setData(['changes' => $merged->getData()['changes'], 'groups' => $preparedGroups]);
+	}
+
+	/**
+	 * @return list<array{permissionId: string, tableLinks: mixed, tableCodes: string[]}> The groups of the table axis
+	 *     that carry changes of the links.
+	 */
+	private static function collectTableLinkGroups(array $accessRights): array
+	{
+		$groups = [];
+		foreach ($accessRights as $permission)
+		{
+			$permissionId = is_array($permission) ? (string)($permission['id'] ?? '') : '';
+			if (
+				!PermissionDictionary::isTableGroupPermission($permissionId)
+				&& !self::isTableGroupPlaceholder($permissionId)
+			)
+			{
+				continue;
+			}
+
+			// only no changes at all is skipped: any other value goes to normalize(), which refuses what is not a list
+			$group = $permission['additionalRightData']['group'] ?? null;
+			if (!is_array($group) || !array_key_exists('tableLinks', $group) || $group['tableLinks'] === [])
+			{
+				continue;
+			}
+
+			$tableCodes = is_array($group['tableCodes'] ?? null) ? $group['tableCodes'] : [];
+			$groups[] = [
+				'permissionId' => $permissionId,
+				'tableLinks' => $group['tableLinks'],
+				'tableCodes' => array_values(array_filter(
+					array_map(static fn($code): string => is_scalar($code) ? (string)$code : '', $tableCodes),
+					static fn(string $code): bool => $code !== '',
+				)),
+			];
+		}
+
+		return $groups;
+	}
+
+	/**
+	 * A change is made through the group of its table: the group must hold the table before the save or after it.
+	 * A change that came in a group without its table is left out and is refused by the service.
+	 * The composition after the save is the one of the payload only for a group the save writes: one that is
+	 * stored or one it creates. A group the storage does not know is skipped by the save, so it holds nothing.
+	 *
+	 * @param array $tableLinkGroups The groups of prepareTableLinkChanges().
+	 * @param array<string, array{id: string, name: string}> $tableGroupMap Groups created by the save, by
+	 *        placeholder.
+	 *
+	 * @return string[] The tables of the changes that every group they came in holds, before the save or after it.
+	 */
+	private static function buildTablesInLinkGroups(array $tableLinkGroups, array $tableGroupMap): array
+	{
+		$groupIds = [];
+		foreach ($tableLinkGroups as $group)
+		{
+			if (PermissionDictionary::isTableGroupPermission($group['permissionId']))
+			{
+				$groupIds[] = PermissionDictionary::getTableGroupIdFromPermission($group['permissionId']);
+			}
+		}
+
+		$codesBefore = [];
+		$existingGroupIds = [];
+		if (!empty($groupIds))
+		{
+			$existingGroupIds = array_keys(self::getTableGroupTypes(array_unique($groupIds)));
+			$rows = TableGroupBindingTable::getList([
+				'select' => ['GROUP_ID', 'TABLE_CODE'],
+				'filter' => ['@GROUP_ID' => array_unique($groupIds)],
+			]);
+			while ($row = $rows->fetch())
+			{
+				$codesBefore[(int)$row['GROUP_ID']][] = (string)$row['TABLE_CODE'];
+			}
+		}
+
+		// the composition is indexed once per group, a change keeps only whether its table is in it
+		$inside = [];
+		$outside = [];
+		$existingGroupIds = array_flip($existingGroupIds);
+		foreach ($tableLinkGroups as $group)
+		{
+			$permissionId = $group['permissionId'];
+			$isInComposition = array_flip($group['tableCodes']);
+			if (!isset($tableGroupMap[$permissionId]) && PermissionDictionary::isTableGroupPermission($permissionId))
+			{
+				$groupId = PermissionDictionary::getTableGroupIdFromPermission($permissionId);
+				$isInComposition = isset($existingGroupIds[$groupId])
+					? $isInComposition + array_flip($codesBefore[$groupId] ?? [])
+					: []
+				;
+			}
+
+			foreach ($group['changedTableCodes'] as $tableCode)
+			{
+				if (isset($isInComposition[$tableCode]))
+				{
+					$inside[$tableCode] = true;
+				}
+				else
+				{
+					$outside[$tableCode] = true;
+				}
+			}
+		}
+
+		return array_map('strval', array_keys(array_diff_key($inside, $outside)));
 	}
 
 	/**

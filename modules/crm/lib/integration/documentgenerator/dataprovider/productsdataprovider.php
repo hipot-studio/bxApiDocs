@@ -26,6 +26,9 @@ abstract class ProductsDataProvider extends CrmEntityDataProvider
 	/** @var Tax[] */
 	protected $taxes;
 
+	/** @var array<string, mixed>|null what the totals wrote to the values of the provider */
+	private ?array $totalsAsCalculated = null;
+
 	protected function getCrmProductOwnerType()
 	{
 		return \CCrmOwnerTypeAbbr::ResolveByTypeID($this->getCrmOwnerType());
@@ -82,7 +85,7 @@ abstract class ProductsDataProvider extends CrmEntityDataProvider
 
 		$this->fields = array_merge($this->fields, $this->getTotalFields());
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	protected function fetchData()
@@ -90,8 +93,40 @@ abstract class ProductsDataProvider extends CrmEntityDataProvider
 		parent::fetchData();
 		if(!$this->isLightMode())
 		{
-			$this->loadProducts();
-			$this->calculateTotalFields();
+			$this->loadProductsAndTotals();
+		}
+	}
+
+	/**
+	 * The products and the totals of the record. A view of a reader takes them from its provider: the cut of a
+	 * reader touches neither, and they are not read and calculated anew.
+	 */
+	final protected function loadProductsAndTotals(): void
+	{
+		$provider = $this->viewedProvider();
+		if ($provider instanceof self && $provider->totalsAsCalculated !== null)
+		{
+			$this->products = $provider->products;
+			$this->taxes = $provider->taxes;
+			$this->totalsAsCalculated = $provider->totalsAsCalculated;
+			foreach ($provider->totalsAsCalculated as $name => $value)
+			{
+				$this->data[$name] = $value;
+			}
+
+			return;
+		}
+
+		$this->loadProducts();
+		$before = is_array($this->data) ? $this->data : [];
+		$this->calculateTotalFields();
+		$this->totalsAsCalculated = [];
+		foreach (is_array($this->data) ? $this->data : [] as $name => $value)
+		{
+			if (!array_key_exists($name, $before) || $before[$name] !== $value)
+			{
+				$this->totalsAsCalculated[$name] = $value;
+			}
 		}
 	}
 

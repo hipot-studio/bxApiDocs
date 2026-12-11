@@ -24,6 +24,8 @@ CBitrixComponent::includeComponentClass("bitrix:tasks.task.list");
 
 class TasksTaskCalendarComponent extends TasksTaskListComponent implements  \Bitrix\Main\Engine\Contract\Controllerable, \Bitrix\Main\Errorable
 {
+	private const LOAD_ENTRIES_SELECT = ['ID', 'TITLE', 'DEADLINE'];
+
 	protected $errorCollection;
 
 	public function configureActions()
@@ -64,23 +66,18 @@ class TasksTaskCalendarComponent extends TasksTaskListComponent implements  \Bit
 			$parameters = ['ERRORS' => $this->errors];
 			$parameters['MAKE_ACCESS_FILTER'] = true;
 			$this->listParameters['filter']['ONLY_ROOT_TASKS'] = 'N';
+			// the window has to be in the filter before it is copied into legacyFilter of the selection;
+			// the export keeps its whole selection
+			if ($this->exportAs === false)
+			{
+				$this->applyLoadEntriesDeadlineWindow($request);
+			}
 
 			$getListParameters = [
 				'order' => $this->getOrder(),
-				'select' => $this->getSelect(),
+				'select' => $this->getLoadEntriesSelect(),
 				'legacyFilter' => $this->listParameters['filter'],
 			];
-
-			if (!isset($this->listParameters['filter']['::SUBFILTER-DEADLINE'])
-				&& \Bitrix\Main\Type\Date::isCorrect($request['deadlineFrom'])
-				&& \Bitrix\Main\Type\Date::isCorrect($request['deadlineTo'])
-			)
-			{
-				$this->listParameters['filter']['::SUBFILTER-DEADLINE'] = [
-					'>=DEADLINE' => $request['deadlineFrom'],
-					'<=DEADLINE' => $request['deadlineTo']
-				];
-			}
 
 			if ($this->exportAs === false)
 			{
@@ -114,31 +111,75 @@ class TasksTaskCalendarComponent extends TasksTaskListComponent implements  \Bit
 				return;
 			}
 
-			$taskIds = [];
-			$this->arResult['TASKS_LINKS'] = [];
-
-			foreach($this->arResult['LIST'] as $item)
+			if ($this->exportAs !== false)
 			{
-				$taskId = $item['ID'];
-
-				$taskParameters = ParameterTable::getList(['filter' => ['TASK_ID' => $taskId]])->fetchAll();
-				$this->arResult['LIST'][$taskId]['SE_PARAMETER'] = $taskParameters;
-
-				$taskIds[] = $taskId;
-			}
-
-			// keep the guard: whereIn() with an empty array adds no condition and would select all direct links
-			if (empty($taskIds))
-			{
-				return;
-			}
-
-			// TASKS_LINKS rows are public component output: keep every field the legacy selection returned
-			foreach (ProjectDependenceTable::getDirectLinksByTaskIds($taskIds) as $link)
-			{
-				$this->arResult['TASKS_LINKS'][(int)$link['TASK_ID']][] = $link;
+				$this->fillExportParametersAndLinks();
 			}
 		}
+	}
+
+	private function getLoadEntriesSelect(): array
+	{
+		return $this->exportAs === false ? self::LOAD_ENTRIES_SELECT : $this->getSelect();
+	}
+
+	private function fillExportParametersAndLinks(): void
+	{
+		$taskIds = [];
+		$this->arResult['TASKS_LINKS'] = [];
+
+		foreach ($this->arResult['LIST'] as $item)
+		{
+			$taskId = $item['ID'];
+
+			$taskParameters = ParameterTable::getList(['filter' => ['TASK_ID' => $taskId]])->fetchAll();
+			$this->arResult['LIST'][$taskId]['SE_PARAMETER'] = $taskParameters;
+
+			$taskIds[] = $taskId;
+		}
+
+		// keep the guard: whereIn() with an empty array adds no condition and would select all direct links
+		if (empty($taskIds))
+		{
+			return;
+		}
+
+		// TASKS_LINKS rows are public component output: keep every field the legacy selection returned
+		foreach (ProjectDependenceTable::getDirectLinksByTaskIds($taskIds) as $link)
+		{
+			$this->arResult['TASKS_LINKS'][(int)$link['TASK_ID']][] = $link;
+		}
+	}
+
+	private function applyLoadEntriesDeadlineWindow(array $request): void
+	{
+		if (isset($this->listParameters['filter']['::SUBFILTER-DEADLINE']))
+		{
+			return;
+		}
+
+		$from = $request['deadlineFrom'] ?? null;
+		$to = $request['deadlineTo'] ?? null;
+		if (!$this->isLoadEntriesBoundCorrect($from) || !$this->isLoadEntriesBoundCorrect($to))
+		{
+			return;
+		}
+
+		$this->listParameters['filter']['::SUBFILTER-DEADLINE'] = [
+			'>=DEADLINE' => $from,
+			'<=DEADLINE' => $to,
+		];
+	}
+
+	private function isLoadEntriesBoundCorrect(mixed $bound): bool
+	{
+		// Date::isCorrect() lets overflowing parts through (99.99.9999 becomes a year 10007 date the database rejects),
+		// CheckDateTime() checks the ranges of the parts in the FORMAT_DATETIME the calendar script sends
+		return
+			is_string($bound)
+			&& \Bitrix\Main\Type\Date::isCorrect($bound)
+			&& CheckDateTime($bound)
+		;
 	}
 
 	protected function getSelect()

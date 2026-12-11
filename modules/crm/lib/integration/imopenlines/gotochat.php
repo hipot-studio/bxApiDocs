@@ -137,6 +137,11 @@ class GoToChat
 		return $this->sendViaFacilitator($channel, $fromCorrespondent, $toCorrespondent, $url);
 	}
 
+	public static function getErrorMessage(string $code): ?string
+	{
+		return Loc::getMessage($code);
+	}
+
 	private function checkOwner(): void
 	{
 		if (!$this->owner)

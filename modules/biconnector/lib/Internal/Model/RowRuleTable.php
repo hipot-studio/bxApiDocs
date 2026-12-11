@@ -61,6 +61,9 @@ final class RowRuleTable extends DataManager
 				->configureRequired(),
 			(new DatetimeField('DATE_MODIFY'))
 				->configureRequired(),
+			(new StringField('OPERATOR'))
+				->configureNullable()
+				->addValidator(new LengthValidator(null, 32)),
 		];
 	}
 

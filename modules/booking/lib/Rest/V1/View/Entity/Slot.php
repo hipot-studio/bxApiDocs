@@ -21,15 +21,9 @@ class Slot extends View
 			],
 			'FROM' => [
 				'TYPE' => DataType::TYPE_INT,
-				'ATTRIBUTES' => [
-					Attributes::REQUIRED_SET,
-				],
 			],
 			'TO' => [
 				'TYPE' => DataType::TYPE_INT,
-				'ATTRIBUTES' => [
-					Attributes::REQUIRED_SET,
-				],
 			],
 			'TIMEZONE' => [
 				'TYPE' => DataType::TYPE_STRING,
@@ -39,16 +33,16 @@ class Slot extends View
 			],
 			'WEEK_DAYS' => [
 				'TYPE' => DataType::TYPE_LIST,
-				'ATTRIBUTES' => [
-					Attributes::REQUIRED_SET,
-				],
 			],
 			'SLOT_SIZE' => [
 				'TYPE' => DataType::TYPE_INT,
 				'ATTRIBUTES' => [
 					Attributes::REQUIRED_SET,
 				],
-			]
+			],
+			'IS_COMPANY_SCHEDULE' => [
+				'TYPE' => DataType::TYPE_BOOLEAN,
+			],
 		];
 	}
 

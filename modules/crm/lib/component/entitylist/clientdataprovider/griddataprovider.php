@@ -30,7 +30,7 @@ class GridDataProvider extends \Bitrix\Crm\Component\EntityList\ClientDataProvid
 	 */
 	public function getHeaders(): array
 	{
-		if (!$this->hasPermissions())
+		if (!$this->hasPermissions() || $this->isBindingClosed)
 		{
 			return [];
 		}
@@ -40,6 +40,14 @@ class GridDataProvider extends \Bitrix\Crm\Component\EntityList\ClientDataProvid
 			$this->getMultifieldsHeaders(),
 			$this->getUfHeaders()
 		);
+		$closedFieldIds = $this->getClosedFieldIds();
+		if ($closedFieldIds !== [])
+		{
+			$headers = array_values(array_filter(
+				$headers,
+				static fn (array $header): bool => !isset($closedFieldIds[(string)($header['id'] ?? '')]),
+			));
+		}
 		if (!$this->isExportMode)
 		{
 			$entityName = \CCrmOwnerType::ResolveName($this->clientEntityTypeId);
@@ -64,6 +72,11 @@ class GridDataProvider extends \Bitrix\Crm\Component\EntityList\ClientDataProvid
 	 */
 	public function appendResult(array &$deals): void
 	{
+		if ($this->isBindingClosed)
+		{
+			return;
+		}
+
 		$clientFieldId = $this->fieldHelper->addPrefixToFieldId(self::ID_FIELD);
 		if (empty($this->realSelectFields))
 		{

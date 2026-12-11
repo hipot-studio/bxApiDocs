@@ -132,16 +132,22 @@ class CBPCrmCreateAdsActivityVk extends CBPActivity
 		{
 			$isError = true;
 		}
+		if ($isError)
+		{
+			$this->reportInputError('DOCUMENT');
+		}
 
 		$provider = static::getAdsProvider($clientId);
-		if (!$provider)
+		if (!$provider || !$this->isProviderReady($provider))
 		{
 			$isError = true;
+			$this->reportInputError('PROVIDER');
 		}
 
 		if (!$accountId && $provider && $provider['IS_SUPPORT_ACCOUNT'])
 		{
 			$isError = true;
+			$this->reportInputError('ACCOUNT');
 		}
 
 		$audienceList = array();
@@ -170,9 +176,10 @@ class CBPCrmCreateAdsActivityVk extends CBPActivity
 		if (count($audienceList) == 0)
 		{
 			$isError = true;
+			$this->reportInputError('AUDIENCE');
 		}
 
-		if (!$isError)
+		if (!$isError && $this->canEnqueue($clientId, $audienceList))
 		{
 			foreach ($audienceList as $audience)
 			{
@@ -183,13 +190,58 @@ class CBPCrmCreateAdsActivityVk extends CBPActivity
 				$config->contactType = $audience['contactType'];
 				$config->type = static::getAdsType();
 				$config->autoRemoveDayNumber = $this->autoRemoveDayNumber;
+				$this->prepareAudienceConfig($config);
 
 				AdsAudience::useQueue();
-				AdsAudience::addFromEntity($entityTypeId, $entityId, $config);
+				if (!AdsAudience::addFromEntity($entityTypeId, $entityId, $config))
+				{
+					$this->reportEnqueueFailure($audience);
+				}
 			}
 		}
 
 		return CBPActivityExecutionStatus::Closed;
+	}
+
+	/**
+	 * Reacts to wrong input data of the robot. The robot closes silently by default.
+	 *
+	 * @param string $code DOCUMENT, PROVIDER, ACCOUNT or AUDIENCE.
+	 */
+	protected function reportInputError(string $code): void
+	{
+	}
+
+	protected function prepareAudienceConfig(\Bitrix\Seo\Retargeting\AdsAudienceConfig $config): void
+	{
+	}
+
+	/**
+	 * Checks the provider before sending. Any found provider is used by default.
+	 *
+	 * @param array $provider Provider data of AdsAudience::getProviders().
+	 */
+	protected function isProviderReady(array $provider): bool
+	{
+		return true;
+	}
+
+	/**
+	 * Reacts to contacts not put into the queue. The robot closes silently by default.
+	 *
+	 * @param array $audience Item with keys id and contactType.
+	 */
+	protected function reportEnqueueFailure(array $audience): void
+	{
+	}
+
+	/**
+	 * @param string|null $clientId Proxy client ID.
+	 * @param array $audienceList Items with keys id and contactType.
+	 */
+	protected function canEnqueue(?string $clientId, array $audienceList): bool
+	{
+		return true;
 	}
 
 	/*

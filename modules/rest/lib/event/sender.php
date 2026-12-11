@@ -8,6 +8,7 @@ use Bitrix\Main\EventManager;
 use Bitrix\Main\Loader;
 use Bitrix\Rest\Application;
 use Bitrix\Rest\AppTable;
+use Bitrix\Rest\Engine\Access;
 use Bitrix\Rest\OAuth\Auth;
 use Bitrix\Rest\OAuthService;
 use Bitrix\Rest\Preset\IntegrationTable;
@@ -218,6 +219,7 @@ class Sender
 			: [];
 		$applicationDataMapper = new ApplicationDataMapper();
 		$statusCalculator = new ApplicationStatusCalculator();
+		$marketLimitDeniedByAppId = [];
 
 		foreach($handlersList as $handlerInfo)
 		{
@@ -252,6 +254,14 @@ class Sender
 					$isSystemHandler,
 					$isUserWebhookDenied,
 				)
+			)
+			{
+				continue;
+			}
+
+			if (
+				$appId > 0
+				&& ($marketLimitDeniedByAppId[$appId] ??= Access::isMarketApplicationLimitDenied($appId))
 			)
 			{
 				continue;

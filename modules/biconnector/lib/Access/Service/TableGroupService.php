@@ -9,6 +9,7 @@ use Bitrix\BIConnector\Access\TableGroup\SystemTableGroupMap;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupBindingTable;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkChangeService;
 use Bitrix\BIConnector\Superset\Error\UserFacingError;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\Connection;
@@ -16,6 +17,7 @@ use Bitrix\Main\DB\TransactionException;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\Result;
 
 /**
@@ -646,17 +648,33 @@ final class TableGroupService
 	 * it. The name of a system group belongs to the product and is left as it is, while its
 	 * composition is written the way the composition of any other group is.
 	 *
+	 * The changes of the links between table rows go into the same transaction, after the composition:
+	 * a refused change takes the name and the composition down with it. Rights and the parsing of the
+	 * changes are the caller's.
+	 *
 	 * @param int|null $groupId Group id; null creates a custom group.
 	 * @param string $name Name of the group; ignored for a system group.
 	 * @param string[] $tableCodes Table codes the group must consist of.
+	 * @param array $tableLinkChanges Changes of the links, see TableLinkChangeService::normalize().
+	 * @param bool $canWiden The person may remove and change the links.
+	 * @param TableLinkChangeService|null $tableLinkChangeService Applies the changes of the links.
 	 *
 	 * @return Result Data: ['id' => int]. Error ERROR_TABLES_WITHOUT_GROUP speaks the refusal phrase
-	 *                and carries ['tableCodes' => string[]].
+	 *                and carries ['tableCodes' => string[]]; a refused change of the links is a
+	 *                UserFacingError of TableLinkError.
 	 */
-	public static function saveGroup(?int $groupId, string $name, array $tableCodes): Result
+	public static function saveGroup(
+		?int $groupId,
+		string $name,
+		array $tableCodes,
+		array $tableLinkChanges = [],
+		bool $canWiden = false,
+		?TableLinkChangeService $tableLinkChangeService = null,
+	): Result
 	{
 		$result = new Result();
 
+		$codesBefore = [];
 		if ($groupId === null)
 		{
 			$codesToAdd = self::normalizeCodes($tableCodes);
@@ -671,10 +689,33 @@ final class TableGroupService
 			}
 
 			[$codesToAdd, $codesToDelete] = $changeResult->getData()['change'];
+			if (!empty($tableLinkChanges))
+			{
+				$codesBefore = self::getBoundTableCodes($groupId);
+			}
 		}
 
 		// read before the transaction for the reason replaceGroupBindings() gives
 		$catalogTitles = empty($codesToDelete) ? [] : TableCatalogService::getTableTitles();
+
+		$tablesInGroup = [];
+		if (!empty($tableLinkChanges))
+		{
+			// a change is made through the group of its table: the one the group held or the one it is given
+			$isInComposition = array_flip([...$codesBefore, ...self::normalizeCodes($tableCodes)]);
+			$tablesInGroup = array_values(array_filter(
+				array_column($tableLinkChanges, 'tableCode'),
+				static fn(string $tableCode): bool => isset($isInComposition[$tableCode]),
+			));
+
+			// the checks read the catalog for the same reason: apply() inside the transaction finds it read
+			$tableLinkChangeService ??= new TableLinkChangeService();
+			$checkResult = $tableLinkChangeService->check($tableLinkChanges, $tablesInGroup, $canWiden);
+			if (!$checkResult->isSuccess())
+			{
+				return $result->addErrors($checkResult->getErrors());
+			}
+		}
 
 		$connection = Application::getConnection();
 		$connection->startTransaction();
@@ -713,6 +754,24 @@ final class TableGroupService
 				self::rollback($connection);
 
 				return $result->addErrors($coverageResult->getErrors());
+			}
+
+			if (!empty($tableLinkChanges))
+			{
+				$linkResult = $tableLinkChangeService->apply(
+					$tableLinkChanges,
+					$tablesInGroup,
+					$canWiden,
+					(int)CurrentUser::get()->getId(),
+				);
+				if (!$linkResult->isSuccess())
+				{
+					self::rollback($connection);
+
+					return $result->addErrors($linkResult->getErrors());
+				}
+
+				$isChanged = $isChanged || $linkResult->getData()['isChanged'];
 			}
 
 			$connection->commitTransaction();
@@ -924,13 +983,7 @@ final class TableGroupService
 
 		if (!empty($codesToAdd))
 		{
-			$rows = array_map(
-				static fn(string $tableCode): array => [
-					'GROUP_ID' => $groupId,
-					'TABLE_CODE' => $tableCode,
-				],
-				$codesToAdd,
-			);
+			$rows = self::buildBindingRows($groupId, $codesToAdd);
 
 			// the second argument is what keeps the rows in one INSERT: with an autoincrement key and
 			// events asked for, the core falls back to a query per row
@@ -945,6 +998,41 @@ final class TableGroupService
 		// itself. The mark goes into the transaction of the composition: a rolled back change of the
 		// tables must not leave the group naming its author.
 		return self::markGroupChanged($groupId);
+	}
+
+	/**
+	 * Builds the binding rows that put the given tables at the end of the group, in the given order.
+	 *
+	 * The rows the group already has keep their places: a table taken out and put back is a new
+	 * binding, so it goes to the end as well.
+	 *
+	 * @internal Shared by the writes of this class and the installer of the bindings.
+	 *
+	 * @param int $groupId
+	 * @param string[] $tableCodes Codes the group does not hold yet.
+	 *
+	 * @return array[] Rows for TableGroupBindingTable::addMulti().
+	 */
+	public static function buildBindingRows(int $groupId, array $tableCodes): array
+	{
+		$lastSort = (int)(TableGroupBindingTable::query()
+			->registerRuntimeField(new ExpressionField('MAX_SORT', 'MAX(%s)', 'SORT'))
+			->setSelect(['MAX_SORT'])
+			->where('GROUP_ID', $groupId)
+			->fetch()['MAX_SORT'] ?? 0
+		);
+
+		$rows = [];
+		foreach (array_values($tableCodes) as $index => $tableCode)
+		{
+			$rows[] = [
+				'GROUP_ID' => $groupId,
+				'TABLE_CODE' => $tableCode,
+				'SORT' => $lastSort + TableGroupBindingTable::SORT_STEP * ($index + 1),
+			];
+		}
+
+		return $rows;
 	}
 
 	/**
@@ -1094,16 +1182,10 @@ final class TableGroupService
 			return $result->setData(['addedCodes' => []]);
 		}
 
-		$rows = array_map(
-			static fn(string $tableCode): array => [
-				'GROUP_ID' => $groupId,
-				'TABLE_CODE' => $tableCode,
-			],
-			$codesToAdd,
-		);
-
 		try
 		{
+			$rows = self::buildBindingRows($groupId, $codesToAdd);
+
 			// the events are suppressed, see writeBindingReplacement()
 			$addResult = TableGroupBindingTable::addMulti($rows, true);
 		}
@@ -1201,13 +1283,11 @@ final class TableGroupService
 
 		if (!empty($groupIdsToAdd))
 		{
-			$rows = array_map(
-				static fn(int $groupId): array => [
-					'GROUP_ID' => $groupId,
-					'TABLE_CODE' => $tableCode,
-				],
-				$groupIdsToAdd,
-			);
+			$rows = [];
+			foreach ($groupIdsToAdd as $groupId)
+			{
+				array_push($rows, ...self::buildBindingRows($groupId, [$tableCode]));
+			}
 
 			// the events are suppressed, see writeBindingReplacement()
 			$addResult = TableGroupBindingTable::addMulti($rows, true);

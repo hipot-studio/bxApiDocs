@@ -7,6 +7,7 @@ use Bitrix\Crm\Binding\ContactCompanyTable;
 use Bitrix\Crm\Binding\EntityBinding;
 use Bitrix\Crm\Category\PermissionEntityTypeHelper;
 use Bitrix\Crm\ContactAddress;
+use Bitrix\Crm\Entity\CommentsResult;
 use Bitrix\Crm\Entity\Traits\EntityFieldsNormalizer;
 use Bitrix\Crm\Entity\Traits\UserFieldPreparer;
 use Bitrix\Crm\EntityAddress;
@@ -28,6 +29,7 @@ use Bitrix\Crm\Security\QueryBuilder\Result\JoinWithUnionSpecification;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Tracking;
 use Bitrix\Crm\UtmTable;
+use Bitrix\Crm\V2\Internal\Service\SystemField\HiddenRequiredFieldGuard;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Text\HtmlFilter;
@@ -578,7 +580,9 @@ class CAllCrmContact
 			array('CCrmContact', '__AfterPrepareSql')
 		);
 
-		return $lb->Prepare($arOrder, $arFilter, $arGroupBy, $arNavStartParams, $arSelectFields, $arOptions);
+		return self::applyCommentsResultDecorator(
+			$lb->Prepare($arOrder, $arFilter, $arGroupBy, $arNavStartParams, $arSelectFields, $arOptions),
+		);
 	}
 
 	public static function CreateListBuilder(array $arFieldOptions = null)
@@ -868,7 +872,7 @@ class CAllCrmContact
 				// Fix for #26789 (nothing found)
 				$rs = new CDBResult();
 				$rs->InitFromArray(array());
-				return $rs;
+				return self::applyCommentsResultDecorator($rs);
 			}
 
 			$arFilter['ID'] = $ids;
@@ -900,7 +904,7 @@ class CAllCrmContact
 			{
 				$CDBResult = new CDBResult();
 				$CDBResult->InitFromArray(array());
-				return $CDBResult;
+				return self::applyCommentsResultDecorator($CDBResult);
 			}
 			if($sSqlPerm <> '')
 			{
@@ -1132,7 +1136,17 @@ class CAllCrmContact
 
 		$obRes = $DB->Query($sSql);
 		$obRes->SetUserFields($USER_FIELD_MANAGER->GetUserFields(self::$sUFEntityID));
-		return $obRes;
+		return self::applyCommentsResultDecorator($obRes);
+	}
+
+	private static function applyCommentsResultDecorator(mixed $result): mixed
+	{
+		if (!$result instanceof \CDBResult)
+		{
+			return $result;
+		}
+
+		return new CommentsResult($result, self::TABLE_NAME);
 	}
 
 	public static function GetByID($ID, $bCheckPerms = true)
@@ -1550,18 +1564,25 @@ class CAllCrmContact
 					$ID,
 					$fieldsToCheck,
 					Crm\Attribute\FieldOrigin::UNDEFINED,
-					isset($options['FIELD_CHECK_OPTIONS']) && is_array($options['FIELD_CHECK_OPTIONS'])
-						? $options['FIELD_CHECK_OPTIONS']
-						: []
+					(
+						isset($options['FIELD_CHECK_OPTIONS']) && is_array($options['FIELD_CHECK_OPTIONS'])
+							? $options['FIELD_CHECK_OPTIONS']
+							: []
+					)
+					+ [Crm\Attribute\FieldAttributeManager::OPTION_SEPARATE_HIDDEN_SYSTEM_FIELDS => true]
 				);
 
 				$requiredSystemFields = $requiredFields[Crm\Attribute\FieldOrigin::SYSTEM] ?? [];
+				$hiddenRequiredFields = $requiredFields[Crm\Attribute\FieldAttributeManager::HIDDEN_SYSTEM_FIELDS]
+					?? [];
 
-				if (!empty($requiredSystemFields))
+				if (!empty($requiredSystemFields) || !empty($hiddenRequiredFields))
 				{
 					$validator = new Crm\Entity\ContactValidator($ID, $fieldsToCheck);
 					$validationErrors = array();
-					foreach($requiredSystemFields as $fieldName)
+					$hiddenValidationErrors = [];
+					$isHiddenFieldEmpty = false;
+					foreach(array_merge($requiredSystemFields, $hiddenRequiredFields) as $fieldName)
 					{
 						if (
 							!$isUpdate
@@ -1573,7 +1594,14 @@ class CAllCrmContact
 							)
 						)
 						{
-							$validator->checkFieldPresence($fieldName, $validationErrors);
+							if (!in_array($fieldName, $hiddenRequiredFields, true))
+							{
+								$validator->checkFieldPresence($fieldName, $validationErrors);
+							}
+							elseif (!$validator->checkFieldPresence($fieldName, $hiddenValidationErrors))
+							{
+								$isHiddenFieldEmpty = true;
+							}
 						}
 					}
 
@@ -1582,6 +1610,13 @@ class CAllCrmContact
 						$e = new CAdminException($validationErrors);
 						$this->checkExceptions[] = $e;
 						$this->LAST_ERROR .= $e->GetString();
+					}
+
+					// A required field hidden from the user is refused without its name and without a check
+					// exception: the exception would open the window of a field the user cannot see.
+					if ($isHiddenFieldEmpty)
+					{
+						$this->LAST_ERROR .= HiddenRequiredFieldGuard::getMessage() . '<br>';
 					}
 				}
 			}

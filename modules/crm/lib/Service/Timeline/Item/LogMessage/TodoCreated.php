@@ -6,6 +6,7 @@ use Bitrix\Crm\Format\TextHelper;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Timeline\Context;
 use Bitrix\Crm\Service\Timeline\Item\LogMessage;
+use Bitrix\Crm\Service\Timeline\OriginActivity\SubjectBlockFactory;
 use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\ContentBlockFactory;
 use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\Date;
 use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\EditableDescription;
@@ -98,6 +99,11 @@ class TodoCreated extends LogMessage
 
 			if ($baseActivity)
 			{
+				$subject = $baseActivity['SUBJECT'] ?: Loc::getMessage('CRM_COMMON_UNTITLED');
+				$isLinkable = $this->isOriginLinkable((int)$baseActivityId);
+				$link = $isLinkable
+					? SubjectBlockFactory::createSubjectLink((int)$baseActivityId, $subject)
+					: null;
 				$result['baseActivity'] = (new LineOfTextBlocks())
 					->addContentBlock(
 						'title',
@@ -105,11 +111,18 @@ class TodoCreated extends LogMessage
 					)
 					->addContentBlock(
 						'value',
-						(new Text())
-							->setValue($baseActivity['SUBJECT'] ?: Loc::getMessage('CRM_COMMON_UNTITLED'))
-							->setColor(Text::COLOR_BASE_90)
+						$this->getContext()->getType() === Context::DESKTOP && $link !== null
+							? $link
+							: (new Text())->setValue($subject)->setColor(Text::COLOR_BASE_90),
 					)
 				;
+				if ($this->getContext()->getType() === Context::PULL && $link !== null)
+				{
+					$webBlock = clone $result['baseActivity'];
+					$webBlock->addContentBlock('value', $link)->setScopeWeb();
+					$result['baseActivity']->setScopeMobile();
+					$result['baseActivityWeb'] = $webBlock;
+				}
 			}
 		}
 

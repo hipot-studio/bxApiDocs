@@ -11,6 +11,7 @@ final class ClientFieldsPreparer
 		private readonly ?KanbanDataProvider $contactDataProvider = null,
 		private readonly ?KanbanDataProvider $companyDataProvider = null,
 		private readonly ?int $priorityEntityTypeId = null,
+		private readonly bool $isRelatedFieldsMode = false,
 	)
 	{
 	}
@@ -106,7 +107,11 @@ final class ClientFieldsPreparer
 
 		return [
 			'name' => 'contact_fields',
-			'title' => Loc::getMessage('CRM_KANBAN_FIELD_SECTION_CONTACTS'),
+			'title' => Loc::getMessage(
+				$this->isRelatedFieldsMode
+					? 'CRM_KANBAN_FIELD_SECTION_PRIMARY_CONTACT'
+					: 'CRM_KANBAN_FIELD_SECTION_CONTACTS'
+			),
 			'type' => 'section',
 			'elementsRule' => '/^CONTACT\_/',
 			'viewTypes' => ['view'],

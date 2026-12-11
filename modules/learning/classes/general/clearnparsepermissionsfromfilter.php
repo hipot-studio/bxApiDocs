@@ -30,13 +30,19 @@ class CLearnParsePermissionsFromFilter
 		$this->requestedUserId = self::DetermineRequestedUserId ($arFilter, $loggedUserId);
 
 		// If user_id === current logged user_id, and he is admin => skip checking permissions
-		if (($this->requestedUserId === $loggedUserId) && $USER->IsAdmin())
+		if (($this->requestedUserId === $loggedUserId) && is_object($USER) && $USER->IsAdmin())
 			return;		// skip checking permissions
 
 		$this->oAccess = CLearnAccess::GetInstance($this->requestedUserId);
 
+		// Anonymous fallback must not get the CRON_MODE bypass of IsBaseAccess(): check lesson rights instead.
+		$isAnonymousFallback = ($loggedUserId === false) && !isset($arFilter['CHECK_PERMISSIONS_FOR_USER_ID']);
+
 		// If base (shared) user rights covers requested operations => nothing to check.
-		if ($this->oAccess->IsBaseAccess ($this->requestedOperations))
+		if (
+			!($isAnonymousFallback && defined('CRON_MODE'))
+			&& $this->oAccess->IsBaseAccess ($this->requestedOperations)
+		)
 			return;		// skip checking permissions
 
 		// Checking of permissions must be.
@@ -53,10 +59,8 @@ class CLearnParsePermissionsFromFilter
 			$requestedUserId = $loggedUserId;
 		else
 		{
-			// No user logged in and no user given: this is logic error.
-			throw new LearnException ('EA_LOGIC',
-				LearnException::EXC_ERR_ALL_LOGIC 
-				| LearnException::EXC_ERR_ALL_GIVEUP);
+			// No $USER object (agents, cron, CLI) and no user given: check permissions as for anonymous user.
+			$requestedUserId = 0;
 		}
 
 		return ($requestedUserId);

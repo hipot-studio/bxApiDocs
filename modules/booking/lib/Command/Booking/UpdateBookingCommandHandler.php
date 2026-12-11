@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Bitrix\Booking\Command\Booking;
 
 use Bitrix\Booking\Command\Booking\Trait\BookingChangesTrait;
+use Bitrix\Booking\Command\Booking\Trait\IntersectionExceptionTrait;
 use Bitrix\Booking\Entity;
+use Bitrix\Booking\Internals\Exception\Booking\BookingResourceUnavailableException;
 use Bitrix\Booking\Internals\Exception\Booking\UpdateBookingException;
 use Bitrix\Booking\Internals\Container;
 use Bitrix\Booking\Internals\Exception\Exception;
@@ -28,6 +30,7 @@ use Bitrix\Booking\Service\BookingFeature;
 class UpdateBookingCommandHandler
 {
 	use BookingChangesTrait;
+	use IntersectionExceptionTrait;
 
 	private BookingRepositoryInterface $bookingRepository;
 	private BookingExternalDataRepository $bookingExternalDataRepository;
@@ -68,7 +71,7 @@ class UpdateBookingCommandHandler
 		}
 
 		$commandResources = clone $command->booking->getResourceCollection();
-		$loadedResources = $this->resourceService->loadResourceCollection($commandResources);
+		$loadedResources = $this->resourceService->loadResourceCollection($commandResources, $command->updatedBy);
 
 		$notFoundIds = array_diff($commandResources->getEntityIds(), $loadedResources->getEntityIds());
 		if (!empty($notFoundIds))
@@ -84,6 +87,11 @@ class UpdateBookingCommandHandler
 		{
 			$this->bookingService->checkBookingBeforeUpdating($currentBooking, $command->booking);
 		}
+		catch (BookingResourceUnavailableException $exception)
+		{
+			// the refusal carries a contract of its own; wrapping it would drop the code and the moment
+			throw $exception;
+		}
 		catch (\Throwable $exception)
 		{
 			throw new UpdateBookingException($exception->getMessage());
@@ -92,17 +100,20 @@ class UpdateBookingCommandHandler
 		$intersectionResult = $this->bookingService->checkIntersection(
 			booking: $command->booking,
 			allowOverbooking: $command->allowOverbooking,
+			canCreateNewIntersection: $this->overbookingService->canOverbookingStatusChange(
+				$currentBooking,
+				$command->booking,
+			),
 		);
 		if (!$intersectionResult->isSuccess())
 		{
-			throw new UpdateBookingException(
-				'Some resources are unavailable for the requested time range: '
-				. implode(',', $intersectionResult->getBookingCollection()->getEntityIds())
-			);
+			throw $this->createIntersectionException($intersectionResult, UpdateBookingException::class);
 		}
 
 		$booking = $this->transactionHandler->handle(
 			fn: function() use ($command, $currentBooking, $intersectionResult) {
+				$this->bookingService->ensureResourcesStayAvailable($command->booking, $currentBooking);
+
 				$this->handleResources($command->booking, $currentBooking);
 				$this->handleClients($command, $currentBooking);
 				$this->handleExternalData($command, $currentBooking);
@@ -111,7 +122,8 @@ class UpdateBookingCommandHandler
 					$currentBooking->getSkuCollection(),
 				);
 
-				$confirmTransitionType = match (true) {
+				$confirmTransitionType = match (true)
+				{
 					!$currentBooking->isConfirmed() && $command->booking->isConfirmed() => JournalType::BookingConfirmed,
 					$currentBooking->isConfirmed() && !$command->booking->isConfirmed() => JournalType::BookingUnconfirmed,
 					default => null,
@@ -130,11 +142,19 @@ class UpdateBookingCommandHandler
 					throw new UpdateBookingException();
 				}
 
-				Container::getCrmClientDataLoader()->loadDataForCollection($booking->getClientCollection());
+				Container::getCrmClientDataLoader()->loadDataForCollection(
+					$command->updatedBy,
+					false,
+					$booking->getClientCollection(),
+				);
 
 				Container::getDealForBookingService()->onBookingUpdated($currentBooking, $booking);
 
-				$this->bookingProvider->withExternalData(new Entity\Booking\BookingCollection($booking));
+				$this->bookingProvider->withExternalData(
+					new Entity\Booking\BookingCollection($booking),
+					$command->updatedBy,
+					checkPermissions: false,
+				);
 
 				Container::getCrmDealClientSynchronizer()->setClientToDeal($booking, $currentBooking);
 
@@ -167,6 +187,7 @@ class UpdateBookingCommandHandler
 							type: $confirmTransitionType,
 							data: [
 								'booking' => $booking->toArray(),
+								'currentUserId' => $command->updatedBy,
 							],
 						)
 					);
@@ -281,6 +302,11 @@ class UpdateBookingCommandHandler
 	protected function getJournalService(): JournalServiceInterface
 	{
 		return $this->journalService;
+	}
+
+	protected function getBookingService(): BookingService
+	{
+		return $this->bookingService;
 	}
 
 	private function checkFeatures(UpdateBookingCommand $command): void

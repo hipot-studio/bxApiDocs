@@ -1,9 +1,11 @@
 <?php
 namespace Bitrix\Tasks\Scrum\Checklist;
 
+use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\CheckList\CheckListFacade;
 use Bitrix\Tasks\Scrum\Internal\TypeChecklistTable;
 use Bitrix\Tasks\Scrum\Internal\TypeChecklistTreeTable;
+use Bitrix\Tasks\Util\Result;
 
 class TypeChecklistFacade extends CheckListFacade
 {
@@ -72,6 +74,16 @@ class TypeChecklistFacade extends CheckListFacade
 	protected static function getAccessControllerClass(): string
 	{
 		return TypeAccessController::class;
+	}
+
+	public static function merge($entityId, $userId, $newItems, $parameters = [], ?array $trustedPlan = null)
+	{
+		if (!static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_SAVE))
+		{
+			return static::addErrorToResult(new Result(), 'ACTION_NOT_ALLOWED', self::ACTION_MODIFY);
+		}
+
+		return parent::merge($entityId, $userId, $newItems, $parameters, $trustedPlan);
 	}
 
 	public static function getCheckListMemberDataController()

@@ -35,7 +35,7 @@ abstract class Dynamic extends ProductsDataProvider implements Filterable
 	{
 		if ($this->fields !== null)
 		{
-			return $this->fields;
+			return $this->fieldsOfReader($this->fields);
 		}
 
 		$this->fields = parent::getFields();
@@ -43,7 +43,7 @@ abstract class Dynamic extends ProductsDataProvider implements Filterable
 		$factory = $this->getFactory();
 		if (!$factory)
 		{
-			return $this->fields;
+			return $this->fieldsOfReader($this->fields);
 		}
 
 		$this->fields['TITLE']['VALUE'] = [$this, 'getDefaultTitle'];
@@ -160,7 +160,7 @@ abstract class Dynamic extends ProductsDataProvider implements Filterable
 			);
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	/**
@@ -332,7 +332,7 @@ abstract class Dynamic extends ProductsDataProvider implements Filterable
 				$this->getCrmOwnerType(),
 				(int) $this->source,
 				(int) $this->data['CATEGORY_ID']
-			));
+			)) && !$this->isDocumentClosedTo((int)$userId);
 		}
 
 		return false;
@@ -426,6 +426,16 @@ abstract class Dynamic extends ProductsDataProvider implements Filterable
 			Item::FIELD_NAME_TAX_VALUE_ACCOUNT,
 			Item::FIELD_NAME_ACCOUNT_CURRENCY_ID,
 			Item::FIELD_NAME_MYCOMPANY_ID,
+			Item::FIELD_NAME_HAS_PHONE,
+			Item::FIELD_NAME_HAS_EMAIL,
+			Item::FIELD_NAME_HAS_IMOL,
+			Item::FIELD_NAME_LAST_NAME,
+			Item::FIELD_NAME_NAME,
+			Item::FIELD_NAME_SECOND_NAME,
+			Item::FIELD_NAME_HONORIFIC,
+			Item::FIELD_NAME_BIRTHDATE,
+			Item\Contact::FIELD_NAME_PHOTO,
+			Item::FIELD_NAME_BIRTHDAY_SORT,
 			'MYCOMPANY',
 		]);
 	}

@@ -52,9 +52,12 @@ abstract class AbstractProductRowCommandHandler
 	 * the global current user, and {@see AbstractItemCommand::withoutPermissionCheck()} does not
 	 * reach this check - it only reaches the pipeline behind it.
 	 */
-	final protected function createOwnerResolver(AbstractItemCommand $command): OwnerResolver
+	final protected function createOwnerResolver(
+		AbstractItemCommand $command,
+		bool $checkOwnerPermissions = true,
+	): OwnerResolver
 	{
-		return new OwnerResolver($command->getUserId());
+		return new OwnerResolver($command->getUserId(), $checkOwnerPermissions);
 	}
 
 	final protected function getNormalizer(): ProductRowNormalizer

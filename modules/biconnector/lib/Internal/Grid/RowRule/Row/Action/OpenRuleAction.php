@@ -25,7 +25,7 @@ final class OpenRuleAction extends FormatMenuAction
 		$this->onclick = RowRuleActionDataProvider::GRID_MANAGER . ".open({$ruleId})";
 
 		$result = parent::getControl($rawFields);
-		$result['html'] = $this->getMenuItem('--o-edit');
+		$result['html'] = $this->getMenuItem('--o-open-new');
 
 		return $result;
 	}

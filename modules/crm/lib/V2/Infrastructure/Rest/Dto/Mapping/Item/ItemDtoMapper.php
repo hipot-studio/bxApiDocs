@@ -204,10 +204,19 @@ class ItemDtoMapper
 		}
 
 		$itemSelect = new ItemSelect(...$itemFields);
-		if (array_filter($fieldNames, fn(string $fieldName): bool => $this->isRelatedCrmObjectIdField($fieldName)) !== [])
+		$relatedCrmObjectIdFields = array_values(array_filter(
+			$fieldNames,
+			fn(string $fieldName): bool => $this->isRelatedCrmObjectIdField($fieldName),
+		));
+		if ($relatedCrmObjectIdFields !== [])
 		{
 			$itemSelect->withParents();
 		}
+		$itemSelect->withRequestedKeys(...$this->getRequestedKeysOutsideTheRegistry(
+			$relatedCrmObjectIdFields,
+			$structuredList,
+			$relationFields,
+		));
 
 		if (in_array(Item::contactBindings, $itemFields, true))
 		{
@@ -317,6 +326,44 @@ class ItemDtoMapper
 	}
 
 	/**
+	 * The keys of the select a loader fills and no field of the registry stands behind, so that the provider
+	 * can refuse a closed one by its key ({@see ItemSelect::withRequestedKeys()}): the links to the parents
+	 * and the items behind them, the last communication and the utm tags.
+	 *
+	 * @param string[] $relatedCrmObjectIdFields
+	 * @param array<string|int, mixed> $structuredList
+	 * @param string[] $relationFields
+	 * @return string[]
+	 */
+	private function getRequestedKeysOutsideTheRegistry(
+		array $relatedCrmObjectIdFields,
+		array $structuredList,
+		array $relationFields,
+	): array
+	{
+		$keys = $relatedCrmObjectIdFields;
+		foreach (array_keys($structuredList) as $fieldName)
+		{
+			if (
+				is_string($fieldName)
+				&& (
+					(str_starts_with($fieldName, 'related') && !$this->isRelatedCrmObjectIdField($fieldName))
+					|| $fieldName === Item::lastCommunication
+				)
+			)
+			{
+				$keys[] = $fieldName;
+			}
+		}
+		if (in_array(Item::utm, $relationFields, true))
+		{
+			$keys[] = Item::utm;
+		}
+
+		return array_values(array_unique($keys));
+	}
+
+	/**
 	 * @param string[] $itemFields
 	 */
 	private function addContactFieldRelationsToSelect(ItemSelect $itemSelect, array $itemFields): void
@@ -337,7 +384,7 @@ class ItemDtoMapper
 	 */
 	private function addMultifieldRelationsToSelect(ItemSelect $itemSelect, array $itemFields): void
 	{
-		if (!$this->entityTypeSettings->hasMultifields())
+		if (!$this->entityTypeSettings->hasMultifieldsInV2Contract())
 		{
 			return;
 		}
@@ -1836,7 +1883,7 @@ class ItemDtoMapper
 		bool $isFullRelationSelected = false,
 	): mixed
 	{
-		if (!$this->entityTypeSettings->hasMultifields() || !$item instanceof HasMultifieldsInterface)
+		if (!$this->entityTypeSettings->hasMultifieldsInV2Contract() || !$item instanceof HasMultifieldsInterface)
 		{
 			return null;
 		}
@@ -2188,7 +2235,7 @@ class ItemDtoMapper
 	private function mapMultifieldFieldToItem(Item $item, string $fieldName, mixed $value): bool
 	{
 		if (
-			!$this->entityTypeSettings->hasMultifields()
+			!$this->entityTypeSettings->hasMultifieldsInV2Contract()
 			|| !$item instanceof HasMultifieldsInterface
 			|| !in_array($fieldName, ['phone', 'email', 'web', 'im'], true)
 		)

@@ -183,7 +183,9 @@ class Crm extends UserFieldBase
 
 		return
 			!is_null($entityTypeId) && !is_null($entityId)
-				? \CCrmOwnerType::GetCaption($entityTypeId, $entityId, false)
+				? \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment::forNoReader(
+					static fn () => \CCrmOwnerType::GetCaption($entityTypeId, $entityId, false),
+				)
 				: $value
 		;
 	}

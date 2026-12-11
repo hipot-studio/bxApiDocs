@@ -42,6 +42,40 @@ class ResourceCollection extends BaseEntityCollection
 	}
 
 	/**
+	 * A resource met twice would have its occupancy counted twice; one without an identifier is kept as it is.
+	 */
+	public static function merge(self ...$collections): self
+	{
+		$merged = new self();
+		$mergedIds = [];
+
+		foreach ($collections as $collection)
+		{
+			/** @var Resource $resource */
+			foreach ($collection as $resource)
+			{
+				$id = $resource->getId();
+				if ($id === null)
+				{
+					$merged->add($resource);
+
+					continue;
+				}
+
+				if (isset($mergedIds[$id]))
+				{
+					continue;
+				}
+
+				$mergedIds[$id] = true;
+				$merged->add($resource);
+			}
+		}
+
+		return $merged;
+	}
+
+	/**
 	 * First check virtual is_primary property of resource properties.
 	 * Otherwise explicitly set primary resource by rule "first resource is primary one"
 	 */

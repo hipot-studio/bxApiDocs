@@ -8,6 +8,7 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\RelationIdentifier;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Crm\Settings\InvoiceSettings;
 use Bitrix\Crm\V2\Internal\Entity\Summary\SummarySection;
@@ -43,12 +44,23 @@ use CCrmOwnerType;
  */
 class DealInvoicesReader
 {
+	/** The keys of a record and the field each is made of. */
+	private const FIELDS_OF_RECORD_KEYS = [
+		'accountNumber' => Item\SmartInvoice::FIELD_NAME_ACCOUNT_NUMBER,
+		'opportunity' => Item::FIELD_NAME_OPPORTUNITY,
+		'currencyId' => Item::FIELD_NAME_CURRENCY_ID,
+		'stageId' => Item::FIELD_NAME_STAGE_ID,
+		'stageSemanticId' => Item::FIELD_NAME_STAGE_ID,
+		'date' => Item::FIELD_NAME_BEGIN_DATE,
+	];
+
 	/**
 	 * What an invoice is told by. The identifier is read for the filter and the order and stays out of
 	 * the record: the section tells about invoices of a deal and not about rows to be addressed later.
 	 */
 	private const INVOICE_SELECT = [
 		Item::FIELD_NAME_ID,
+		Item::FIELD_NAME_CATEGORY_ID,
 		Item\SmartInvoice::FIELD_NAME_ACCOUNT_NUMBER,
 		Item::FIELD_NAME_OPPORTUNITY,
 		Item::FIELD_NAME_CURRENCY_ID,
@@ -59,7 +71,7 @@ class DealInvoicesReader
 	/**
 	 * @param array $dealRow The row of {@see SummaryLimits::DEAL_SUMMARY_EXTRA_SELECT}.
 	 */
-	public function read(array $dealRow, int $userId): SummarySection
+	public function read(array $dealRow, int $userId, ?SummaryConcealment $concealment = null): SummarySection
 	{
 		if (!$this->isSmartInvoiceEnabled())
 		{
@@ -67,14 +79,32 @@ class DealInvoicesReader
 		}
 
 		$invoiceIds = self::invoiceIdsOf($this->childElements((int)($dealRow[Item::FIELD_NAME_ID] ?? 0)));
+		$mayClose = $concealment?->mayClose() === true;
+		if ($invoiceIds !== [] && $mayClose)
+		{
+			// An invoice whose link to the deal is closed to the reader tells nothing of being one of the deal.
+			$closedCategoryIds = $concealment->categoryIdsClosing(
+				CCrmOwnerType::SmartInvoice,
+				ParentFieldManager::getParentFieldName(CCrmOwnerType::Deal),
+			);
+			if ($closedCategoryIds !== [])
+			{
+				$invoiceIds = $this->idsOutsideCategories($invoiceIds, $closedCategoryIds);
+			}
+		}
+
 		if ($invoiceIds === [])
 		{
 			return SummarySection::empty();
 		}
 
+		// The order of the invoices by a date closed to the reader would tell how those dates compare.
+		$isOrderedByDate = !$mayClose
+			|| $concealment->categoryIdsClosing(CCrmOwnerType::SmartInvoice, Item::FIELD_NAME_BEGIN_DATE) === []
+		;
 		$accessibleCount = $this->countAccessible($invoiceIds, $userId);
 		$invoices = $accessibleCount > 0
-			? $this->readAccessible($invoiceIds, $userId, SummaryLimits::DEAL_INVOICES)
+			? $this->readAccessible($invoiceIds, $userId, SummaryLimits::DEAL_INVOICES, $isOrderedByDate)
 			: []
 		;
 		if ($invoices === [])
@@ -82,8 +112,20 @@ class DealInvoicesReader
 			return SummarySection::restricted();
 		}
 
+		$records = [];
+		foreach ($invoices as $invoice)
+		{
+			$record = $this->recordOf($invoice);
+			if ($mayClose)
+			{
+				$closed = $concealment->closedNames(CCrmOwnerType::SmartInvoice, $invoice->getCategoryId());
+				$record = self::withoutClosed($record, $closed);
+			}
+			$records[] = $record;
+		}
+
 		return SummarySection::filled(
-			array_map($this->recordOf(...), $invoices),
+			$records,
 			self::truncationReason(
 				$accessibleCount < count($invoiceIds),
 				$accessibleCount > count($invoices),
@@ -172,9 +214,10 @@ class DealInvoicesReader
 	 * the invoice - and the identifier settles the invoices of one day between themselves.
 	 *
 	 * @param int[] $invoiceIds
+	 * @param bool $isOrderedByDate false: the date is closed to the reader and the identifier alone orders them
 	 * @return Item[]
 	 */
-	protected function readAccessible(array $invoiceIds, int $userId, int $limit): array
+	protected function readAccessible(array $invoiceIds, int $userId, int $limit, bool $isOrderedByDate = true): array
 	{
 		// unreachable past the gate above: that setting answers by this very type being installed
 		$factory = Container::getInstance()->getFactory(CCrmOwnerType::SmartInvoice);
@@ -187,10 +230,10 @@ class DealInvoicesReader
 			[
 				'select' => self::INVOICE_SELECT,
 				'filter' => ['@' . Item::FIELD_NAME_ID => $invoiceIds],
-				'order' => [
-					Item::FIELD_NAME_BEGIN_DATE => 'DESC',
-					Item::FIELD_NAME_ID => 'DESC',
-				],
+				'order' => $isOrderedByDate
+					? [Item::FIELD_NAME_BEGIN_DATE => 'DESC', Item::FIELD_NAME_ID => 'DESC']
+					: [Item::FIELD_NAME_ID => 'DESC']
+				,
 				'limit' => $limit,
 			],
 			$userId,
@@ -240,6 +283,57 @@ class DealInvoicesReader
 			'stageSemanticId' => $this->stageSemanticsOf($stageId),
 			'date' => $date instanceof Date ? $date->toString() : null,
 		];
+	}
+
+	/**
+	 * @param array<string, mixed> $record
+	 * @param array<string, true> $closed the canonical names closed to the reader in the pipeline of the invoice
+	 * @return array<string, mixed>
+	 */
+	private static function withoutClosed(array $record, array $closed): array
+	{
+		foreach (self::FIELDS_OF_RECORD_KEYS as $key => $field)
+		{
+			if (isset($closed[$field]))
+			{
+				unset($record[$key]);
+			}
+		}
+
+		return $record;
+	}
+
+	/**
+	 * @param int[] $invoiceIds
+	 * @param int[] $categoryIds
+	 * @return int[] the invoices of no such pipeline
+	 */
+	protected function idsOutsideCategories(array $invoiceIds, array $categoryIds): array
+	{
+		$factory = Container::getInstance()->getFactory(CCrmOwnerType::SmartInvoice);
+		if ($factory === null)
+		{
+			return [];
+		}
+
+		$openCategoryIds = array_values(array_diff(
+			array_map(static fn ($category): int => (int)$category->getId(), $factory->getCategories()),
+			array_map('intval', $categoryIds),
+		));
+		if ($openCategoryIds === [])
+		{
+			return [];
+		}
+
+		$rows = $factory->getDataClass()::getList([
+			'select' => ['ID'],
+			'filter' => [
+				'@ID' => $invoiceIds,
+				'@' . $factory->getEntityFieldNameByMap(Item::FIELD_NAME_CATEGORY_ID) => $openCategoryIds,
+			],
+		])->fetchAll();
+
+		return array_map(static fn (array $row): int => (int)$row['ID'], $rows);
 	}
 
 	/**

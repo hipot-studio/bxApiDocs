@@ -31,6 +31,8 @@ class ApacheSupersetExternalDatasetListComponent extends CBitrixComponent
 	private const CREATE_MENU_ITEM_EXTERNAL_CONNECTION = 'external-connection';
 	private const CREATE_MENU_ITEM_NEW_GROUP = 'new-group';
 
+	private const TOP_LEVEL_ORDER = ['ID' => 'DESC'];
+
 	private ExternalDatasetGrid $grid;
 	private DatasetRepository $repository;
 
@@ -91,11 +93,6 @@ class ApacheSupersetExternalDatasetListComponent extends CBitrixComponent
 		$groupRepository = new TableGroupRepository($visibility);
 		$this->repository = new DatasetRepository($visibility, $groupRepository);
 		$this->arResult += (new TableSectionParams($groupRepository))->toArray();
-
-		if (empty($this->grid->getOptions()->getSorting()['sort']))
-		{
-			$this->grid->getOptions()->setSorting('ID', 'desc');
-		}
 
 		$ormParams = $this->getOrmParams();
 		$this->dropStaleGroupsFromSavedFilter();
@@ -179,6 +176,9 @@ class ApacheSupersetExternalDatasetListComponent extends CBitrixComponent
 	private function loadRows(): void
 	{
 		$ormParams = $this->getOrmParams();
+		// The columns offer no sort, so a sort the options of the grid still keep is not followed: a group
+		// shows its tables in its own order, the top level keeps the newest tables first.
+		$ormParams['order'] = $this->repository->isGroupLevelSelected() ? [] : self::TOP_LEVEL_ORDER;
 		$rowsData = $this->repository->getPageRows(
 			$ormParams,
 			$ormParams['offset'] ?? 0,

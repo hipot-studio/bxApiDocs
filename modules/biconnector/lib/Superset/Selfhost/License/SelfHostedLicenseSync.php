@@ -81,9 +81,10 @@ final class SelfHostedLicenseSync
 	 * The local integrator is asked directly: the portal is still in the mode it is leaving, and the factory
 	 * would answer with the integrator of that mode.
 	 *
-	 * @param bool $isServerChanged A server the portal has not delivered to yet answers this call - another address
-	 *   or another instance at the same one. The marks tell a delivered term by its value only, so kept marks would
-	 *   report the new instance as already holding the term and leave it with none.
+	 * @param bool $isServerChanged The server is connected anew and may not hold what the marks say it does - another
+	 *   address, another instance at the same one, or a first connection that broke off before the term was handed
+	 *   over. The marks tell a delivered term by its value only, so kept marks would leave such an instance with no
+	 *   term.
 	 */
 	public static function deliverOnServerConnect(bool $isServerChanged = false): void
 	{

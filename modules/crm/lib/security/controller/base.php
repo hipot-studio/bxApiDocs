@@ -126,11 +126,7 @@ abstract class Base extends Crm\Security\Controller
 	{
 		$entityTypeId = $this->getEntityTypeId();
 		unset($this->cachedAttrs[$entityTypeId][$entityId], self::$rememberedMisses[$entityTypeId][$entityId]);
-		if (self::$rememberedMisses !== null)
-		{
-			// a batch reading drops what it preloaded; outside of it the category is kept as it has been
-			unset($this->cachedCategoryIds[$entityId]);
-		}
+		unset($this->cachedCategoryIds[$entityId]);
 	}
 
 	abstract public function getEntityTypeId(): int;

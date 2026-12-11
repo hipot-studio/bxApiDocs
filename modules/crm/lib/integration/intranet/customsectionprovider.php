@@ -2,10 +2,12 @@
 
 namespace Bitrix\Crm\Integration\Intranet;
 
+use Bitrix\Crm\AutomatedSolution\Action\Read\FetchAdditionalBindings;
 use Bitrix\Crm\Counter\EntityCounterFactory;
 use Bitrix\Crm\Integration\Analytics\Builder\Security\ViewEvent;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\Integration\Intranet\SystemPageProvider\ActivityPage;
+use Bitrix\Crm\Integration\Intranet\SystemPageProvider\AdditionalTypePage;
 use Bitrix\Crm\Integration\Intranet\SystemPageProvider\EventsPage;
 use Bitrix\Crm\Integration\Intranet\SystemPageProvider\PermissionsPage;
 use Bitrix\Crm\Integration\Intranet\SystemPageProvider\StartPage;
@@ -59,12 +61,25 @@ class CustomSectionProvider extends Provider
 	 */
 	public function isAvailable(string $pageSettings, int $userId): bool
 	{
+		$additionalEntityTypeId = AdditionalTypePage::getEntityTypeIdBySettings($pageSettings);
+		if ($additionalEntityTypeId !== null)
+		{
+			return self::isEntityTypePageAvailable($additionalEntityTypeId, $userId);
+		}
+
 		if (self::isSystemPage($pageSettings))
 		{
 			return self::checkIfSystemPageIsAvailable($pageSettings, $userId);
 		}
 
-		$entityTypeId = IntranetManager::getEntityTypeIdByPageSettings($pageSettings);
+		return self::isEntityTypePageAvailable(
+			IntranetManager::getEntityTypeIdByPageSettings($pageSettings),
+			$userId,
+		);
+	}
+
+	private static function isEntityTypePageAvailable(?int $entityTypeId, int $userId): bool
+	{
 		if (!\CCrmOwnerType::IsDefined($entityTypeId))
 		{
 			return false;
@@ -83,6 +98,12 @@ class CustomSectionProvider extends Provider
 	 */
 	public function resolveComponent(string $pageSettings, Uri $url): ?Component
 	{
+		$additionalEntityTypeId = AdditionalTypePage::getEntityTypeIdBySettings($pageSettings);
+		if ($additionalEntityTypeId !== null)
+		{
+			return self::redirectToPrimaryList($additionalEntityTypeId);
+		}
+
 		if (self::isSystemPage($pageSettings))
 		{
 			$systemPageCode = self::getSystemPageCode($pageSettings);
@@ -152,8 +173,36 @@ class CustomSectionProvider extends Provider
 		;
 	}
 
+	/**
+	 * The page of a type in its additional section leads to the list of the type in the primary one.
+	 */
+	private static function redirectToPrimaryList(int $entityTypeId): ?Component
+	{
+		if (!\CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId))
+		{
+			return null;
+		}
+
+		$url = Container::getInstance()->getRouter()->getItemListUrlInCurrentView($entityTypeId);
+		if ($url === null || $url->getUri() === '')
+		{
+			return null;
+		}
+
+		LocalRedirect($url->getUri());
+
+		return null;
+	}
+
 	public function getCounterId(string $pageSettings): ?string
 	{
+		$additionalEntityTypeId = AdditionalTypePage::getEntityTypeIdBySettings($pageSettings);
+		if ($additionalEntityTypeId !== null)
+		{
+			// the very counter of the type page in the primary section
+			return self::COUNTER_PREFIX . IntranetManager::preparePageSettingsForItemsList($additionalEntityTypeId);
+		}
+
 		return self::COUNTER_PREFIX . $pageSettings;
 	}
 
@@ -223,9 +272,47 @@ class CustomSectionProvider extends Provider
 				'filter' => ['=MODULE_ID' => 'crm'],
 				'cache' => ['ttl' => 3600],
 			])->fetchAll();
-			self::$allAvailableCustomSections = new CrmCustomSectionCache($sections);
+			self::$allAvailableCustomSections = new CrmCustomSectionCache(
+				array_merge($sections, self::fetchAdditionalSectionPagesSettings()),
+			);
 		}
 		return self::$allAvailableCustomSections;
+	}
+
+	/**
+	 * Rows like the ones of CustomSectionPageTable for the types bound to sections as additional ones,
+	 * so the counters of these sections include the types too.
+	 *
+	 * @return array{SETTINGS: string, CUSTOM_SECTION_ID: int}[]
+	 */
+	private static function fetchAdditionalSectionPagesSettings(): array
+	{
+		$result = (new FetchAdditionalBindings())->execute();
+		if (!$result->isSuccess())
+		{
+			return [];
+		}
+
+		$rows = [];
+		foreach ($result->getData()['bindings'] ?? [] as $binding)
+		{
+			if ($binding['INTRANET_CUSTOM_SECTION_ID'] <= 0 || $binding['ENTITY_TYPE_ID'] <= 0)
+			{
+				continue;
+			}
+
+			$rows[] = [
+				'SETTINGS' => IntranetManager::preparePageSettingsForItemsList($binding['ENTITY_TYPE_ID']),
+				'CUSTOM_SECTION_ID' => $binding['INTRANET_CUSTOM_SECTION_ID'],
+			];
+		}
+
+		return $rows;
+	}
+
+	public static function clearRuntimeCache(): void
+	{
+		self::$allAvailableCustomSections = null;
 	}
 
 	public static function buildCustomSectionCounterId(int $customSectionId): string
@@ -247,6 +334,11 @@ class CustomSectionProvider extends Provider
 	 */
 	public static function isSystemPage(string $pageSettings): bool
 	{
+		if (AdditionalTypePage::isAdditionalPage($pageSettings))
+		{
+			return false;
+		}
+
 		$pageProviders = static::getSystemPageProviders();
 		foreach ($pageProviders as $systemPageCode => $systemPageProvider)
 		{
@@ -293,7 +385,7 @@ class CustomSectionProvider extends Provider
 			}
 		}
 
-		return $systemPages;
+		return array_merge($systemPages, AdditionalTypePage::getPageInstances($section));
 	}
 
 	public function getPublicSystemPages(CustomSection $section, int $userId): array
@@ -316,6 +408,14 @@ class CustomSectionProvider extends Provider
 			if (!is_null($systemPage) && $this->isAvailable($systemPage->getSettings(), $userId))
 			{
 				$systemPages[] = $systemPage;
+			}
+		}
+
+		foreach (AdditionalTypePage::getPageInstances($section) as $additionalPage)
+		{
+			if ($this->isAvailable($additionalPage->getSettings(), $userId))
+			{
+				$systemPages[] = $additionalPage;
 			}
 		}
 
@@ -352,6 +452,7 @@ class CustomSectionProvider extends Provider
 				{
 					if (
 						!self::isSystemPage($page->getSettings())
+						&& !AdditionalTypePage::isAdditionalPage($page->getSettings())
 						&& $provider->isAvailable($page->getSettings(), $userId)
 					)
 					{

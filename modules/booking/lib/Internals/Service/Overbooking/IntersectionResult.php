@@ -7,11 +7,13 @@ namespace Bitrix\Booking\Internals\Service\Overbooking;
 use Bitrix\Booking\Entity\Booking\Booking;
 use Bitrix\Booking\Entity\Booking\BookingCollection;
 use Bitrix\Booking\Entity\DatePeriod;
+use Bitrix\Booking\Entity\Resource\Resource;
 use Bitrix\Main\Result;
 
 class IntersectionResult extends Result
 {
 	private BookingCollection $bookingCollection;
+	private Resource|null $blockingResource = null;
 
 	public function __construct(BookingCollection $bookingCollection = null)
 	{
@@ -42,5 +44,17 @@ class IntersectionResult extends Result
 	public function hasIntersections(): bool
 	{
 		return !$this->bookingCollection->isEmpty();
+	}
+
+	public function setBlockingResource(Resource $blockingResource): self
+	{
+		$this->blockingResource = $blockingResource;
+
+		return $this;
+	}
+
+	public function getBlockingResource(): Resource|null
+	{
+		return $this->blockingResource;
 	}
 }

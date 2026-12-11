@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Rest;
 
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
+use Bitrix\BIConnector\Integration\Superset\Integrator\SourceError;
 use Bitrix\Main\Error;
 
 final class SqlLabErrorMapper
@@ -17,7 +18,12 @@ final class SqlLabErrorMapper
 
 	public function mapResponse(IntegratorResponse $response): array
 	{
-		return $this->mapErrors($response->getErrors());
+		$mapped = $this->mapErrors($response->getErrors());
+		$mapped['sourceError'] = SourceError::normalize(
+			$mapped['error'] === 'ACCESS_DENIED' ? null : $response->getSourceError(),
+		);
+
+		return $mapped;
 	}
 
 	/** @param Error[] $errors */
@@ -64,7 +70,7 @@ final class SqlLabErrorMapper
 	 *
 	 * @param Error[] $errors
 	 */
-	public function forDirect(array $errors): array
+	public function forDirect(array $errors, mixed $sourceError = null): array
 	{
 		$mapped = $this->mapErrors($errors);
 
@@ -73,6 +79,7 @@ final class SqlLabErrorMapper
 			'body' => [
 				'error' => $mapped['error'],
 				'error_description' => $mapped['error_description'],
+				'sourceError' => SourceError::normalize($mapped['error'] === 'ACCESS_DENIED' ? null : $sourceError),
 			],
 		];
 	}

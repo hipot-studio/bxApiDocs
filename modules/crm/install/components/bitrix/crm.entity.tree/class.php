@@ -1,12 +1,16 @@
 <?php
 
 use Bitrix\Crm\Color\PhaseColorScheme;
+use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Order\DeliveryStatus;
 use Bitrix\Crm\Order\OrderStatus;
 use Bitrix\Crm\PhaseSemantics;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\StatusTable;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED!==true) die();
 
@@ -18,10 +22,10 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 	protected $notHideEntity = [];
 	protected $logoSizes = ['width' => 50, 'height' => 50];
 	protected $selectPresets = [
-		\CCrmOwnerType::Company => ['ID', 'DATE_CREATE', 'TITLE', 'COMPANY_TYPE', 'LOGO'],
+		\CCrmOwnerType::Company => ['ID', 'DATE_CREATE', 'TITLE', 'COMPANY_TYPE', 'LOGO', 'CATEGORY_ID'],
 		\CCrmOwnerType::Contact => [
 			'ID', 'DATE_CREATE', 'NAME', 'LAST_NAME', 'SECOND_NAME', 'COMPANY_ID',
-							'COMPANY_TITLE', 'DATE_CREATE', 'PHOTO'
+							'COMPANY_TITLE', 'DATE_CREATE', 'PHOTO', 'CATEGORY_ID'
 		],
 		\CCrmOwnerType::Deal => [
 			'ID', 'DATE_CREATE', 'TITLE', 'OPPORTUNITY', 'CURRENCY_ID', 'STAGE_ID', 'BEGINDATE',
@@ -79,6 +83,8 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 	];
 
 	protected $documentProvidersMap;
+
+	private ?LegacyHistoryGuard $guard = null;
 
 	protected function init()
 	{
@@ -150,12 +156,17 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 				$isOneElement = true;
 				$items = array($items['ID'] => $items);
 			}
+			$closedTypes = $this->closedCommunicationTypesOf($entityTypeId, array_keys($items));
 			$res = \CCrmFieldMulti::GetListEx([], [
 				'ENTITY_ID' => \CCrmOwnerType::ResolveName($entityTypeId),
 				'ELEMENT_ID' => array_keys($items),
 			]);
 			while ($row = $res->fetch())
 			{
+				if (isset($closedTypes[$entityTypeId . '|' . $row['ELEMENT_ID']][$row['TYPE_ID']]))
+				{
+					continue;
+				}
 				if (!isset($items[$row['ELEMENT_ID']]['FM']))
 				{
 					$items[$row['ELEMENT_ID']]['FM'] = [];
@@ -322,7 +333,9 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 		}
 		elseif (isset($row['DATE_CREATE']))
 		{
-			$row['TIMESTAMP'] = $row['DATE_CREATE'] = \makeTimeStamp($row['DATE_CREATE']);
+			// A date closed to the reader stays empty and orders the node by nothing it tells.
+			$row['TIMESTAMP'] = $row['DATE_CREATE'] === '' ? 0 : \makeTimeStamp($row['DATE_CREATE']);
+			$row['DATE_CREATE'] = $row['DATE_CREATE'] === '' ? '' : $row['TIMESTAMP'];
 		}
 		elseif (isset($row['DATE_BILL']))
 		{
@@ -359,9 +372,15 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 	 *
 	 * @param string $entityTypeId Type of $element entity.
 	 * @param array $element Data about element.
+	 * @param bool $isOfHiddenClient the element is a client closed to the reader in the record below it
 	 * @return array
 	 */
-	protected function getParents(int $entityTypeId, array $element, array $passedEntities = [])
+	protected function getParents(
+		int $entityTypeId,
+		array $element,
+		array $passedEntities = [],
+		bool $isOfHiddenClient = false,
+	)
 	{
 		$result = [];
 
@@ -373,6 +392,7 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 		$passedEntities[$entityTypeId] = $entityTypeId;
 
 		$elementIdentifier = new ItemIdentifier($entityTypeId, $elementId);
+		$closedClientTypeIds = $isOfHiddenClient ? [] : $this->closedClientTypeIdsOf($entityTypeId, $elementId);
 		$parents = [];
 		foreach (Container::getInstance()->getRelationManager()->getParentRelations($entityTypeId) as $relation)
 		{
@@ -392,6 +412,22 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 			}
 		}
 
+		// A record held by a field of the element closed to the reader in it - a lead, a quote, a parent item - is no
+		// node of the chain (finding B-N2); a client held so keeps its place as a hidden client below.
+		foreach ($parents as $parentEntityTypeId => $parent)
+		{
+			if (
+				$parent
+				&& !$isOfHiddenClient
+				&& !self::isClientType($parentEntityTypeId)
+				&& $this->isLinkClosed($entityTypeId, $element, $parentEntityTypeId)
+			)
+			{
+				$this->forgetNode($parentEntityTypeId, (int)$parent['ID']);
+				unset($parents[$parentEntityTypeId]);
+			}
+		}
+
 		$newEntityTypeId = false;
 		foreach ($parents as $parentEntityTypeId => $newParent)
 		{
@@ -405,13 +441,172 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 			}
 		}
 
+		// A client closed to the reader in the record keeps its place in the chain as a node that tells nothing of
+		// it; the chain above it is the client's own: its clients are such nodes too, any other record ends it.
+		// Nothing of these records is read for the page: neither their activities nor their documents.
+		foreach ($parents as $parentEntityTypeId => $parent)
+		{
+			if ($parent && ($isOfHiddenClient || isset($closedClientTypeIds[$parentEntityTypeId])))
+			{
+				$this->forgetNode($parentEntityTypeId, (int)$parent['ID']);
+			}
+		}
+
 		if (!empty($result))
 		{
-			$nextParents = $this->getParents($newEntityTypeId, $result, $passedEntities);
+			$isHiddenClient = $isOfHiddenClient || isset($closedClientTypeIds[$newEntityTypeId]);
+			if ($isHiddenClient && !self::isClientType($newEntityTypeId))
+			{
+				return [];
+			}
+			$nextParents = $this->getParents($newEntityTypeId, $result, $passedEntities, $isHiddenClient);
+			if ($isHiddenClient)
+			{
+				$result = self::hiddenClientNode($newEntityTypeId);
+			}
 			$result = array_merge([$result], $nextParents);
 		}
 
 		return $result;
+	}
+
+	private static function isClientType(int $entityTypeId): bool
+	{
+		return $entityTypeId === \CCrmOwnerType::Contact || $entityTypeId === \CCrmOwnerType::Company;
+	}
+
+	/**
+	 * Whether the field of the holder that links it to a record of the linked type is closed to the reader in the
+	 * pipeline of the holder: the link is the value of that field.
+	 *
+	 * @param array<string, mixed> $holder the row of the holder, `ID` and, when it has one, `CATEGORY_ID`
+	 */
+	private function isLinkClosed(int $holderTypeId, array $holder, int $linkedTypeId): bool
+	{
+		$readerId = $this->readerId();
+		if ($readerId <= 0 || !$this->guard()->mayCloseAnythingTo($readerId))
+		{
+			return false;
+		}
+
+		$categoryId = $this->categoryOf($holderTypeId, $holder);
+		foreach (self::linkFieldsOf($linkedTypeId) as $fieldName)
+		{
+			if ($this->guard()->isFieldClosed($holderTypeId, $categoryId, $fieldName, $readerId))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The fields a record links to a record of the type with: the named ones and the parent field of an item.
+	 *
+	 * @return list<string>
+	 */
+	private static function linkFieldsOf(int $linkedTypeId): array
+	{
+		$named = match ($linkedTypeId)
+		{
+			\CCrmOwnerType::Lead => [Item::FIELD_NAME_LEAD_ID],
+			\CCrmOwnerType::Deal => ['DEAL_ID'],
+			\CCrmOwnerType::Contact => [Item::FIELD_NAME_CONTACT_ID, Item::FIELD_NAME_CONTACT_IDS],
+			\CCrmOwnerType::Company => [Item::FIELD_NAME_COMPANY_ID, 'COMPANY_IDS'],
+			default => [],
+		};
+
+		return [...$named, \Bitrix\Crm\Service\ParentFieldManager::getParentFieldName($linkedTypeId)];
+	}
+
+	/** @param array<string, mixed> $row */
+	private function categoryOf(int $entityTypeId, array $row): ?int
+	{
+		if (isset($row['CATEGORY_ID']) && is_numeric($row['CATEGORY_ID']))
+		{
+			return (int)$row['CATEGORY_ID'];
+		}
+
+		$factory = Container::getInstance()->getFactory($entityTypeId);
+		$entityId = (int)($row['ID'] ?? 0);
+
+		return $factory?->isCategoriesSupported() && $entityId > 0 ? $factory->getItemCategoryId($entityId) : null;
+	}
+
+	/**
+	 * The children of a holder of one type without the ones held by a link closed to the reader - the field of the
+	 * holder that holds them (the contacts of a company, the clients a lead was converted to) or the field of the
+	 * child that names the holder (finding B-N2). A client held so is told by one node of a hidden client with no
+	 * tree under it (the decision of 14.10.2026); any other record held so is no node.
+	 *
+	 * @param array<string, mixed> $holder
+	 * @param array<int|string, array<string, mixed>> $children
+	 * @return array<int|string, array<string, mixed>>
+	 */
+	private function withoutChildrenOfClosedLinks(
+		int $holderTypeId,
+		array $holder,
+		int $childTypeId,
+		array $children,
+	): array
+	{
+		$readerId = $this->readerId();
+		if ($children === [] || $readerId <= 0 || !$this->guard()->mayCloseAnythingTo($readerId))
+		{
+			return $children;
+		}
+
+		$isClientChild = self::isClientType($childTypeId);
+		$isHeldByClosedField = $isClientChild
+			? isset($this->closedClientTypeIdsOf($holderTypeId, (int)$holder['ID'])[$childTypeId])
+			: $this->isLinkClosed($holderTypeId, $holder, $childTypeId)
+		;
+		$kept = [];
+		$isAnyHidden = false;
+		foreach ($children as $childId => $child)
+		{
+			if (!$isHeldByClosedField && !$this->isLinkClosed($childTypeId, $child, $holderTypeId))
+			{
+				$kept[$childId] = $child;
+
+				continue;
+			}
+
+			$this->forgetNode($childTypeId, (int)$childId);
+			$isAnyHidden = $isAnyHidden || $isClientChild;
+		}
+
+		if ($isAnyHidden)
+		{
+			// One node for the hidden clients of a type: the number of them is none of the reader's either. Its
+			// identifier is no record's and is never repeated: the duplicates of the tree are told by it.
+			static $hiddenNodes = 0;
+			$kept[0] = ['ID' => -(++$hiddenNodes), 'SUB_ENTITY' => []] + self::hiddenClientNode($childTypeId);
+		}
+
+		return $kept;
+	}
+
+	/**
+	 * A node of a client closed to the reader: the type and the name the product gives to such a client, with
+	 * neither the identifier nor a value of the client.
+	 */
+	private static function hiddenClientNode(int $entityTypeId): array
+	{
+		return [
+			'TREE_TYPE' => $entityTypeId,
+			'IS_HIDDEN_CLIENT' => true,
+			'NAME' => LegacyHistoryGuard::hiddenClientTitle(),
+		];
+	}
+
+	private function forgetNode(int $entityTypeId, int $entityId): void
+	{
+		unset(
+			$this->arResult['ACTIVITY'][$entityTypeId][$entityId],
+			$this->arResult['DOCUMENT'][$entityTypeId][$entityId],
+		);
 	}
 
 	/**
@@ -446,7 +641,26 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 		$select = [];
 		$navParams = ['iNumPage' => $this->blockPage, 'nPageSize' => $this->blockSize];
 		$res = \CCrmActivity::GetList(['DEADLINE' => 'ASC', 'ID' => 'DESC'], $filter, false, $navParams, $select);
+		$rows = [];
 		while ($row = $res->getNext())
+		{
+			$rows[] = $row;
+		}
+		// An activity of a CRM form names the form, in the subject and in the name of its type: cut by every
+		// record the activity is bound to, the bindings of the page read at once. The nodes of the tree are the
+		// records the tree names itself: an activity stays under the node that owns it.
+		$namedRecords = [];
+		foreach ($filter['BINDINGS'] as $binding)
+		{
+			$namedRecords[] = [
+				'ENTITY_TYPE_ID' => (int)$binding['OWNER_TYPE_ID'],
+				'ENTITY_ID' => (int)$binding['OWNER_ID'],
+			];
+		}
+		$rows = FormActivityConcealment::forHitReader((int)\CCrmSecurityHelper::GetCurrentUserID())
+			->ofActivities($rows, $namedRecords)
+		;
+		foreach ($rows as $row)
 		{
 			$activity[$row['OWNER_TYPE_ID']][$row['OWNER_ID']][$row['ID']] = $row;
 		}
@@ -589,10 +803,16 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 	 */
 	protected function getChildrenRecursively(array $entities, array $passedEntities = []): array
 	{
+		$this->readPipelinesOfHolders($entities);
 		foreach ($entities as $entityTypeId => &$entity)
 		{
 			foreach ($entity as $id => &$entityItem)
 			{
+				if (!empty($entityItem['IS_HIDDEN_CLIENT']))
+				{
+					// A client closed to the reader has no tree under it.
+					continue;
+				}
 				$entityItem['SUB_ENTITY'] = [];
 				$parentIdentifier = new ItemIdentifier($entityTypeId, $id);
 				$hash = $parentIdentifier->getHash();
@@ -617,9 +837,12 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 					}
 					if (!empty($childIds))
 					{
-						$entityItem['SUB_ENTITY'][$childEntityTypeId] = $this->getChildren([
-							'ID' => $childIds,
-						], $childEntityTypeId);
+						$entityItem['SUB_ENTITY'][$childEntityTypeId] = $this->withoutChildrenOfClosedLinks(
+							$entityTypeId,
+							['ID' => $id] + $entityItem,
+							$childEntityTypeId,
+							$this->getChildren(['ID' => $childIds], $childEntityTypeId),
+						);
 					}
 				}
 
@@ -850,8 +1073,18 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 			}
 		}
 
+		if ($this->readerId() > 0)
+		{
+			// The rules of the pipelines of the nodes are read at once, before any node is cut.
+			(new LegacyRowConcealment())->readPipelines(
+				$entityTypeId,
+				array_column($items, 'CATEGORY_ID'),
+				$this->readerId(),
+			);
+		}
 		foreach ($items as &$item)
 		{
+			$item = $this->withoutClosedValues($item, $entityTypeId);
 			$item['URL'] = Container::getInstance()->getRouter()->getItemDetailUrl(
 				$entityTypeId,
 				$item['ID'] ?? 0
@@ -860,6 +1093,102 @@ class CrmEntityTreeComponent extends \CBitrixComponent
 		}
 
 		return $items;
+	}
+
+	/**
+	 * The row of a node without the values closed to the reader in the pipeline of the record, cut before
+	 * anything (the sum, the photo, the time the nodes are ordered by) is made of them.
+	 */
+	private function withoutClosedValues(array $row, int $entityTypeId): array
+	{
+		$readerId = $this->readerId();
+		if ($readerId <= 0)
+		{
+			return $row;
+		}
+
+		$categoryId = isset($row['CATEGORY_ID']) && is_numeric($row['CATEGORY_ID']) ? (int)$row['CATEGORY_ID'] : null;
+
+		return (new LegacyRowConcealment())->withoutClosedValues($row, $entityTypeId, $categoryId, $readerId);
+	}
+
+	/**
+	 * The pipelines of the nodes of a level that hold clients under them, read at once: the clients of each are cut
+	 * by the pipeline of its record ({@see self::withoutChildrenOfClosedLinks()}), never read node by node.
+	 *
+	 * @param array<int, array<int|string, array<string, mixed>>> $entities the nodes of a level by their type
+	 */
+	private function readPipelinesOfHolders(array $entities): void
+	{
+		$readerId = $this->readerId();
+		if ($readerId <= 0 || !$this->guard()->mayCloseAnythingTo($readerId))
+		{
+			return;
+		}
+
+		$relationManager = Container::getInstance()->getRelationManager();
+		$holders = [];
+		foreach ($entities as $entityTypeId => $nodes)
+		{
+			$holdsClients = false;
+			foreach ($relationManager->getChildRelations((int)$entityTypeId) as $relation)
+			{
+				$holdsClients = $holdsClients || self::isClientType($relation->getChildEntityTypeId());
+			}
+			foreach ($holdsClients ? $nodes : [] as $id => $node)
+			{
+				if ((int)$id > 0 && empty($node['IS_HIDDEN_CLIENT']))
+				{
+					$holders[] = ['ENTITY_TYPE_ID' => (int)$entityTypeId, 'ENTITY_ID' => (int)$id];
+				}
+			}
+		}
+
+		if (count($holders) > 1)
+		{
+			$this->guard()->readPipelinesOfRecords($holders, $readerId);
+		}
+	}
+
+	/**
+	 * @return array<int, true> the entity types of the clients closed to the reader in the record
+	 */
+	private function closedClientTypeIdsOf(int $entityTypeId, int $entityId): array
+	{
+		$readerId = $this->readerId();
+
+		return $readerId > 0 ? $this->guard()->closedClientTypeIdsOfRecord($entityTypeId, $entityId, $readerId) : [];
+	}
+
+	/**
+	 * @param array<int|string> $entityIds
+	 * @return array<string, array<string, true>> "the entity type|the identifier" => the closed types
+	 */
+	private function closedCommunicationTypesOf(int $entityTypeId, array $entityIds): array
+	{
+		$readerId = $this->readerId();
+		if ($readerId <= 0)
+		{
+			return [];
+		}
+
+		$holders = [];
+		foreach ($entityIds as $entityId)
+		{
+			$holders[] = ['ENTITY_TYPE_ID' => $entityTypeId, 'ENTITY_ID' => (int)$entityId];
+		}
+
+		return $this->guard()->closedCommunicationTypesOfHolders($holders, $readerId);
+	}
+
+	private function guard(): LegacyHistoryGuard
+	{
+		return $this->guard ??= new LegacyHistoryGuard();
+	}
+
+	private function readerId(): int
+	{
+		return (int)Container::getInstance()->getContext()->getUserId();
 	}
 
 	protected function loadDynamicElements(int $entityTypeId, array $filter, int $pageNumber, int $pageSize): array

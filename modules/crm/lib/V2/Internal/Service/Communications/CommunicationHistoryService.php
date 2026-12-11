@@ -8,7 +8,9 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\V2\Internal\Entity\Communications\CommunicationRecord;
+use Bitrix\Crm\V2\Internal\Entity\Summary\TruncationReason;
 use Bitrix\Crm\V2\Internal\Service\Summary\DealSelector;
+use Bitrix\Crm\V2\Internal\Service\Summary\SummaryConcealment;
 use Bitrix\Crm\V2\Internal\Service\Summary\SummaryLimits;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
@@ -47,6 +49,7 @@ final class CommunicationHistoryService
 	public const ERROR_NOT_AVAILABLE = 'COMMUNICATIONS_NOT_AVAILABLE';
 
 	private const SUPPORTED_ENTITY_TYPES = [
+		CCrmOwnerType::Lead,
 		CCrmOwnerType::Contact,
 		CCrmOwnerType::Company,
 		CCrmOwnerType::Deal,
@@ -78,13 +81,19 @@ final class CommunicationHistoryService
 	 * TruncationReason|null]`, the freshest conversation first. The reason is what the answer is short
 	 * by, and null says the list is the whole history of the item.
 	 */
-	public function read(int $entityTypeId, int $entityId, int $userId, ?int $limit = null): Result
+	public function read(
+		int $entityTypeId,
+		int $entityId,
+		int $userId,
+		?int $limit = null,
+		bool $leadOrigin = false,
+	): Result
 	{
 		$result = new Result();
 		if (!in_array($entityTypeId, self::SUPPORTED_ENTITY_TYPES, true))
 		{
 			return $result->addError(new Error(
-				'Only a contact, a company or a deal has a history of conversations',
+				'Only a lead, a contact, a company or a deal has a history of conversations',
 				self::ERROR_UNSUPPORTED_ENTITY_TYPE,
 			));
 		}
@@ -107,15 +116,24 @@ final class CommunicationHistoryService
 
 		$item = new ItemIdentifier($entityTypeId, $entityId);
 		$itemsLimit = self::itemsLimitOf($limit);
+		// one for the whole request: the rules it reads are remembered for the deals and for the records alike
+		$concealment = new SummaryConcealment($userId);
 		$conversations = $this->reader->read(
-			$this->sourcesOf($item, $userId),
+			$this->sourcesOf($item, $userId, $concealment),
 			min(CommunicationHistoryLimits::ITEMS_PER_SOURCE, $itemsLimit),
 			$itemsLimit,
 		);
 
+		$metadataFirst = $leadOrigin || $entityTypeId === CCrmOwnerType::Lead;
+		$items = $this->assembler->assemble(
+			$conversations->items, $userId, $concealment, metadataFirst: $metadataFirst,
+		);
+
 		return $result->setData([
-			'items' => $this->assembler->assemble($conversations->items, $userId),
-			'truncationReason' => $conversations->truncationReason,
+			'items' => $items,
+			'truncationReason' => $metadataFirst && $this->assembler->hasRestrictedSources()
+				? TruncationReason::RestrictedPart
+				: $conversations->truncationReason,
 		]);
 	}
 
@@ -145,9 +163,9 @@ final class CommunicationHistoryService
 	 *
 	 * @return ItemIdentifier[]
 	 */
-	private function sourcesOf(ItemIdentifier $item, int $userId): array
+	private function sourcesOf(ItemIdentifier $item, int $userId, SummaryConcealment $concealment): array
 	{
-		if ($item->getEntityTypeId() === CCrmOwnerType::Deal)
+		if (in_array($item->getEntityTypeId(), [CCrmOwnerType::Lead, CCrmOwnerType::Deal], true))
 		{
 			return [$item];
 		}
@@ -158,9 +176,11 @@ final class CommunicationHistoryService
 		}
 
 		$sources = [$item];
+		// A deal whose client field is closed to the user tells nothing of its bond to the client.
+		$closedCategoryIds = $concealment->closedDealCategoryIdsOfClient($item->getEntityTypeId());
 		$dealIds = array_map(
 			static fn (Item $deal): int => $deal->getId(),
-			$this->dealSelector->selectAccessible($item, $userId, SummaryLimits::DEAL_DETAILS),
+			$this->dealSelector->selectAccessible($item, $userId, SummaryLimits::DEAL_DETAILS, $closedCategoryIds),
 		);
 		foreach ($dealIds as $dealId)
 		{

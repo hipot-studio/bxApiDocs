@@ -19,7 +19,8 @@ class CompleteCheckListItemsHandler
 	{
 		return $this->checkListService->complete(
 			ids: $command->ids,
-			userId: $command->userId
+			userId: $command->userId,
+			templateId: $command->templateId,
 		);
 	}
 }

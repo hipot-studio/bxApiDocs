@@ -1,7 +1,9 @@
 <?php
 namespace Bitrix\BIConnector\Integration\Crm;
 
+use Bitrix\BIConnector\DataSource\FieldEntity;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class Activity
 {
@@ -138,11 +140,15 @@ class Activity
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'A.RESPONSIBLE_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::USER,
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'RESPONSIBLE_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', nullif(UR.NAME, \'\'), nullif(UR.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UR',
 					'JOIN' => 'INNER JOIN b_user UR ON UR.ID = A.RESPONSIBLE_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UR ON UR.ID = A.RESPONSIBLE_ID',
@@ -151,6 +157,8 @@ class Activity
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'A.RESPONSIBLE_ID', "']'") . ', nullif(UR.NAME, \'\'), nullif(UR.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UR',
 					'JOIN' => 'INNER JOIN b_user UR ON UR.ID = A.RESPONSIBLE_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UR ON UR.ID = A.RESPONSIBLE_ID',
@@ -256,11 +264,15 @@ class Activity
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'A.AUTHOR_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::USER,
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'AUTHOR_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', nullif(UA.NAME, \'\'), nullif(UA.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UA',
 					'JOIN' => 'INNER JOIN b_user UA ON UA.ID = A.AUTHOR_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UA ON UA.ID = A.AUTHOR_ID',
@@ -269,6 +281,8 @@ class Activity
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'A.AUTHOR_ID', "']'") . ', nullif(UA.NAME, \'\'), nullif(UA.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UA',
 					'JOIN' => 'INNER JOIN b_user UA ON UA.ID = A.AUTHOR_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UA ON UA.ID = A.AUTHOR_ID',
@@ -278,11 +292,15 @@ class Activity
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'A.EDITOR_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::USER,
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'EDITOR_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', nullif(UE.NAME, \'\'), nullif(UE.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UE',
 					'JOIN' => 'INNER JOIN b_user UE ON UE.ID = A.EDITOR_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UE ON UE.ID = A.EDITOR_ID',
@@ -291,6 +309,8 @@ class Activity
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'A.EDITOR_ID', "']'") . ', nullif(UE.NAME, \'\'), nullif(UE.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UE',
 					'JOIN' => 'INNER JOIN b_user UE ON UE.ID = A.EDITOR_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UE ON UE.ID = A.EDITOR_ID',

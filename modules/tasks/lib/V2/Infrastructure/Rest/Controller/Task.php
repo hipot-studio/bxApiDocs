@@ -129,6 +129,10 @@ class Task extends RestController
 				config: new UpdateConfig(
 					userId: $this->userId,
 					analyticsData: $this->getUpdateAnalyticsData($taskDto),
+					allowDeadlineChangeLogCleanup: (
+						array_key_exists('maxDeadlineChanges', $fields)
+						|| array_key_exists('maxDeadlineChangeDate', $fields)
+					),
 				))
 			)->run();
 		}
@@ -371,6 +375,7 @@ class Task extends RestController
 					|| in_array('autocompleteSubTasks', $select, true)
 					|| in_array('allowsChangeDatePlan', $select, true)
 					|| in_array('requireResult', $select, true)
+					|| in_array('checklistAutonumbering', $select, true)
 					|| in_array('maxDeadlineChangeDate', $select, true)
 					|| in_array('maxDeadlineChanges', $select, true)
 					|| in_array('requireDeadlineChangeReason', $select, true)),

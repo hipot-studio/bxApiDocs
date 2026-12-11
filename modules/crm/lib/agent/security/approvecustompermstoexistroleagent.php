@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Agent\Security;
 
 use Bitrix\Crm\Agent\AgentBase;
 use Bitrix\Crm\Security\EntityPermission\ApproveCustomPermsToExistRole;
+use Bitrix\Crm\Security\Role\PermissionsManager;
 
 class ApproveCustomPermsToExistRoleAgent extends AgentBase
 {
@@ -20,6 +21,7 @@ class ApproveCustomPermsToExistRoleAgent extends AgentBase
 			return self::AGENT_CONTINUE;
 		}
 		\CCrmRole::ClearCache();
+		PermissionsManager::clearCache();
 
 		return self::AGENT_DONE_STOP_IT;
 	}

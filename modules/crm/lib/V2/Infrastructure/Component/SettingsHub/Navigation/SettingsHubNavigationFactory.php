@@ -88,7 +88,6 @@ class SettingsHubNavigationFactory
 			return new Item\CurrenciesNavigationItem(new CurrencyAdminAccess());
 		});
 		$registry->register('taxes', function(): Item\TaxesNavigationItem {
-			$router = $this->settingsHubFactory->getRouter();
 			$isCatalogAvailable = $this->catalogSettings->isCatalogAvailable();
 			$isCurrencyAvailable = $this->catalogSettings->isCurrencyAvailable();
 			$isSaleAvailable = $this->catalogSettings->isSaleAvailable();
@@ -98,25 +97,24 @@ class SettingsHubNavigationFactory
 				$isCatalogAvailable
 					&& $this->catalogSettings->canEditVat(),
 				$isCurrencyAvailable && $isCatalogAvailable && $isSaleAvailable,
-				$isCurrencyAvailable && $isCatalogAvailable && $isSaleAvailable && \CCrmTax::isVatMode(),
-				$router->getSettingsHubNavigationUrl('taxes'),
 			);
 		});
 		$registry->register('measures', function(): Item\MeasuresNavigationItem {
-			return new Item\MeasuresNavigationItem(new MeasureAccess());
+			return new Item\MeasuresNavigationItem(
+				new MeasureAccess(),
+				$this->settingsHubFactory->getRouter(),
+			);
 		});
 		$registry->register('product-properties', function(): Item\ProductPropertiesNavigationItem {
-			$router = $this->settingsHubFactory->getRouter();
 			$isCatalogAvailable = $this->catalogSettings->isCatalogAvailable();
 			$isCurrencyAvailable = $this->catalogSettings->isCurrencyAvailable();
 			$isSaleAvailable = $this->catalogSettings->isSaleAvailable();
 
 			return new Item\ProductPropertiesNavigationItem(
 				$isCatalogAvailable,
-				$isCatalogAvailable
-					&& $this->catalogSettings->canReadCatalog(),
+				$isCatalogAvailable && $this->catalogSettings->canReadCatalog(),
 				$isCurrencyAvailable && $isCatalogAvailable && $isSaleAvailable,
-				$router->getSettingsHubNavigationUrl('product-properties'),
+				$this->settingsHubFactory->getRouter(),
 			);
 		});
 		$registry->register('contact-center', function(): Item\ContactCenterNavigationItem {
@@ -239,7 +237,7 @@ class SettingsHubNavigationFactory
 			$router = $this->settingsHubFactory->getRouter();
 
 			return new Item\RequisiteTemplatesNavigationItem(
-				$router->getSettingsHubNavigationUrl('requisite-templates'),
+				$router->getRequisitePresetListUrl(),
 			);
 		});
 		$registry->register('crm-marketplace', function(): Item\CrmMarketplaceNavigationItem {
@@ -319,6 +317,7 @@ class SettingsHubNavigationFactory
 				$isSaleAvailable,
 				$isCurrencyAvailable,
 				$isCatalogAvailable,
+				$this->settingsHubFactory->getRouter(),
 			);
 		});
 		$registry->register('directories', function(): Item\DirectoriesNavigationItem {
@@ -336,13 +335,8 @@ class SettingsHubNavigationFactory
 		$registry->register('stop-list', function(): Item\StopListNavigationItem {
 			return new Item\StopListNavigationItem($this->context->getExclusionAccess());
 		});
-		$registry->register('user-fields', function(): Item\UserFieldsNavigationItem {
-			$router = $this->settingsHubFactory->getRouter();
-
-			return new Item\UserFieldsNavigationItem(
-				$this->context->getUserFieldEntityIds(),
-				$router->getSettingsHubNavigationUrl('user-fields'),
-			);
+		$registry->register('user-fields-overview', function(): Item\UserFieldsOverviewNavigationItem {
+			return new Item\UserFieldsOverviewNavigationItem($this->settingsHubFactory->getRouter());
 		});
 		$registry->register('analytics-reports', function(): Item\AnalyticsReportsNavigationItem {
 			return new Item\AnalyticsReportsNavigationItem();

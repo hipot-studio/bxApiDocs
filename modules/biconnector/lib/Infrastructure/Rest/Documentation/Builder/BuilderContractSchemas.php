@@ -53,6 +53,8 @@ final class BuilderContractSchemas
 			'biconnector.builder.dashboard.content.set' => self::dashboardContentSet($path),
 			'biconnector.builder.dashboard.delete' => self::dashboardDelete($path),
 			'biconnector.builder.dashboard.copy' => self::dashboardCopy($path),
+			'biconnector.builder.dashboard.publish' => self::operation([], self::dashboardPublishResult(true)),
+			'biconnector.builder.dashboard.unpublish' => self::operation([], self::dashboardPublishResult(false)),
 			'biconnector.builder.dashboard.filter.values' => self::dashboardFilterValues($path),
 			'biconnector.builder.dashboard.parameters.search' => self::dashboardParametersSearch($path),
 			'biconnector.builder.chart.list' => self::chartList($path),
@@ -70,6 +72,7 @@ final class BuilderContractSchemas
 			'biconnector.builder.dataset.delete' => self::datasetDelete($path),
 			'biconnector.builder.table.list' => self::tableList($path),
 			'biconnector.builder.table.schema.get' => self::tableSchemaGet($path),
+			'biconnector.builder.sql.execute' => self::operation([], self::sqlExecuteResult()),
 			'biconnector.builder.dashboard.placement.get' => self::operation([], self::placementGetResult()),
 			'biconnector.builder.dashboard.placement.options' => self::operation([], self::placementOptionsResult()),
 			'biconnector.builder.dashboard.placement.update' => self::operation([], self::placementUpdateResult()),
@@ -81,6 +84,7 @@ final class BuilderContractSchemas
 			'FIELD-078' => 'Optional new name; trim and refuse blank when supplied.',
 			'FIELD-079' => 'Optional description; an empty string clears it.',
 			'FIELD-141' => 'Table name; trim then refuse blank; no identifier pattern.',
+			'FIELD-182' => 'A single read-only SELECT, up to 50000 characters; tables as "bitrix24"."TABLE_NAME".',
 		], '');
 		$operation['requestBody']['content']['application/json']['schema'] = self::requestSchema(
 			$schema,
@@ -97,6 +101,7 @@ final class BuilderContractSchemas
 						'properties' => [
 							'code' => ['type' => 'string'],
 							'message' => ['type' => 'string'],
+							'sourceError' => self::sourceError(),
 							'data' => [
 								'type' => 'object',
 								'properties' => ['reason' => [
@@ -237,6 +242,53 @@ final class BuilderContractSchemas
 			'type' => 'object',
 			'properties' => $properties,
 			'required' => array_keys($properties),
+			'additionalProperties' => false,
+		];
+	}
+
+	private static function dashboardPublishResult(bool $published): array
+	{
+		return [
+			'type' => 'object',
+			'properties' => [
+				'id' => ['type' => 'integer'],
+				'name' => ['type' => 'string'],
+				'published' => ['type' => 'boolean', 'enum' => [$published]],
+				'signature' => ['type' => 'string'],
+			],
+			'required' => ['id', 'name', 'published'],
+			'additionalProperties' => false,
+		];
+	}
+
+	private static function sqlExecuteResult(): array
+	{
+		return [
+			'type' => 'object',
+			'properties' => [
+				'columns' => [
+					'type' => 'array',
+					'items' => [
+						'type' => 'object',
+						'properties' => [
+							'name' => ['type' => 'string'],
+							'type' => ['type' => 'string'],
+							'isDttm' => ['type' => 'boolean'],
+						],
+						'required' => ['name', 'type'],
+					],
+				],
+				// A row is keyed by the column names of the query, its values are of any type.
+				'rows' => [
+					'type' => 'array',
+					'items' => ['type' => 'object', 'additionalProperties' => true],
+				],
+				'rowCount' => ['type' => 'integer'],
+				'limit' => ['type' => 'integer'],
+				'truncated' => ['type' => 'boolean', 'nullable' => true],
+				'signature' => ['type' => 'string'],
+			],
+			'required' => ['columns', 'rows', 'rowCount', 'limit', 'truncated'],
 			'additionalProperties' => false,
 		];
 	}
@@ -3087,8 +3139,24 @@ final class BuilderContractSchemas
 			'properties' => [
 				'code' => ['type' => 'string', 'enum' => ['CHART_ERROR', 'DOMAIN_RULE']],
 				'message' => ['type' => 'string'],
+				'sourceError' => self::sourceError(),
 			],
 			'required' => ['code', 'message'],
+			'additionalProperties' => false,
+		];
+	}
+
+	private static function sourceError(): array
+	{
+		return [
+			'type' => 'object',
+			'properties' => [
+				'code' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64, 'pattern' => '^[A-Z0-9_]+$'],
+				'message' => ['type' => 'string'],
+				'safe_message' => ['type' => 'string'],
+				'params' => ['type' => 'object', 'additionalProperties' => false],
+			],
+			'required' => ['code', 'message', 'safe_message', 'params'],
 			'additionalProperties' => false,
 		];
 	}
@@ -3676,6 +3744,14 @@ final class BuilderContractSchemas
 						],
 					],
 					'column' => self::nonNullJsonValue($path . '/items/properties/column'),
+					'chartIds' => [
+						'type' => 'array',
+						'description' => 'Chart IDs in the filter scope in the dashboard UI, when known.',
+						'items' => [
+							'type' => 'integer',
+							'minimum' => 1,
+						],
+					],
 					'default' => [
 						'anyOf' => [
 							[

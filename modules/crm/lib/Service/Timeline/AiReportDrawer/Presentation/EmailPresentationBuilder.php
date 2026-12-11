@@ -15,6 +15,7 @@ use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\EmailThreadActivityProvid
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\ManagerListPreparer;
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\MessageProvider;
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\SummaryDataProvider;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\Type\DateTime;
 
 final class EmailPresentationBuilder implements ActivityPresentationBuilderInterface
@@ -89,7 +90,12 @@ final class EmailPresentationBuilder implements ActivityPresentationBuilderInter
 		$usersByEmail = $this->loadUsersByEmail(array_column($participants, 'email'));
 
 		return $this->cache[$key] = [
-			'client' => $this->prepareClient($participants, $usersByEmail, $context),
+			'client' => $this->prepareClient(
+				$participants,
+				$usersByEmail,
+				$context,
+				array_map('intval', array_column($activities, 'ID')),
+			),
 			'managers' => $this->prepareManagers($participants, $usersByEmail),
 			'entity' => $this->prepareEntity($context),
 			'conversationStartedAt' => DateTimeFormatter::format(
@@ -191,7 +197,15 @@ final class EmailPresentationBuilder implements ActivityPresentationBuilderInter
 		return ManagerListPreparer::prepare($managers);
 	}
 
-	private function prepareClient(array $participants, array $usersByEmail, ActivityContext $context): ?array
+	/**
+	 * @param int[] $activityIds the letters of the thread
+	 */
+	private function prepareClient(
+		array $participants,
+		array $usersByEmail,
+		ActivityContext $context,
+		array $activityIds = [],
+	): ?array
 	{
 		$emails = array_values(array_unique(array_column($participants, 'email')));
 		if (empty($emails))
@@ -241,6 +255,29 @@ final class EmailPresentationBuilder implements ActivityPresentationBuilderInter
 			$itemPermissions->preloadPermissionAttributes($typeId, array_values($entityIds));
 		}
 
+		// A contact or a company told by an address of a letter is the client of the records the letters are
+		// bound to: closed to the reader in any of them, it is a hidden client. The record he opened stays.
+		$concealment = FormActivityConcealment::forHitReader(
+			$context->currentUserId > 0
+				? $context->currentUserId
+				: (int)Container::getInstance()->getContext()->getUserId()
+		);
+		$cutActivityIds = array_keys($concealment->closedClientTypeIdsOfActivities($activityIds));
+		$namedRecords = [
+			['ENTITY_TYPE_ID' => $context->request->ownerTypeId, 'ENTITY_ID' => $context->request->ownerId],
+		];
+		$isOpen = static function (int $typeId, int $clientId) use ($concealment, $cutActivityIds, $namedRecords) {
+			foreach ($cutActivityIds as $activityId)
+			{
+				if ($concealment->isClientHidden($activityId, $typeId, $clientId, $namedRecords))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		};
+
 		$hasHiddenClient = false;
 		$hasAmbiguousClient = false;
 		foreach ([\CCrmOwnerType::Contact, \CCrmOwnerType::Company] as $typeId)
@@ -255,7 +292,8 @@ final class EmailPresentationBuilder implements ActivityPresentationBuilderInter
 				$matching = $candidates[$email][$typeId] ?? [];
 				$readable = array_values(array_filter(
 					$matching,
-					fn(int $entityId): bool => $itemPermissions->canRead($typeId, $entityId),
+					fn(int $entityId): bool => $itemPermissions->canRead($typeId, $entityId)
+						&& $isOpen($typeId, $entityId),
 				));
 				if (count($readable) === 1)
 				{

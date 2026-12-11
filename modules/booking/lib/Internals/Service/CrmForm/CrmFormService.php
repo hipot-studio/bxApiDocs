@@ -16,11 +16,9 @@ use Bitrix\Booking\Internals\Integration\Catalog\Sku;
 use Bitrix\Booking\Internals\Integration\Catalog\SkuProviderConfig;
 use Bitrix\Booking\Internals\Integration\Crm\WebForm\ResourceAccess;
 use Bitrix\Booking\Internals\Integration\Crm\WebForm\ResourceAccessProvider;
-use Bitrix\Booking\Internals\Repository\BookingRepositoryInterface;
 use Bitrix\Booking\Internals\Repository\ResourceRepositoryInterface;
 use Bitrix\Booking\Internals\Service\Time;
-use Bitrix\Booking\Provider\Params\Booking\BookingFilter;
-use Bitrix\Booking\Provider\Params\Booking\BookingSelect;
+use Bitrix\Booking\Provider\OccupancyProvider;
 use Bitrix\Booking\Provider\Params\Resource\ResourceFilter;
 use Bitrix\Booking\Provider\Params\Resource\ResourceSelect;
 
@@ -30,7 +28,7 @@ class CrmFormService
 
 	public function __construct(
 		private readonly ResourceRepositoryInterface $resourceRepository,
-		private readonly BookingRepositoryInterface $bookingRepository,
+		private readonly OccupancyProvider $occupancyProvider,
 		private readonly ResourceAutoSelectionService $resourceAutoSelectionService,
 		private readonly ServiceSkuProvider $serviceSkuProvider,
 		private readonly ResourceAccessProvider $resourceAccessProvider,
@@ -40,14 +38,9 @@ class CrmFormService
 
 	public function getPublicResourceCollection(int $formId, string $securityCode, array $ids): ResourceCollection
 	{
-		if (!$this->hasFormContext($formId, $securityCode))
-		{
-			return $this->getResourceCollection($ids);
-		}
-
 		$resourceAccess = $this->resourceAccessProvider->get($formId, $securityCode);
 
-		return $this->getResourceCollection($resourceAccess->filterResourceIds($ids));
+		return $this->getResourceCollection($resourceAccess->filterResourceIds($ids), availableOnly: true);
 	}
 
 	/**
@@ -64,11 +57,6 @@ class CrmFormService
 		array $resources,
 	): ResourceCollection
 	{
-		if (!$this->hasFormContext($formId, $securityCode))
-		{
-			return $this->getResourceCollectionWithSkus($resources);
-		}
-
 		$resourceAccess = $this->resourceAccessProvider->get($formId, $securityCode);
 		$resources = $resourceAccess->filterResourcesWithSkus($resources);
 		if (empty($resources))
@@ -76,7 +64,7 @@ class CrmFormService
 			return new ResourceCollection();
 		}
 
-		return $this->getResourceCollectionWithSkus($resources);
+		return $this->getResourceCollectionWithSkus($resources, availableOnly: true);
 	}
 
 	public function getPublicAutoSelectionData(
@@ -86,11 +74,6 @@ class CrmFormService
 		array $resourceIds = [],
 	): ResourceAutoSelectionSearchResult
 	{
-		if (!$this->hasFormContext($formId, $securityCode))
-		{
-			return $this->getAutoSelectionData($timezone, $resourceIds);
-		}
-
 		$resourceAccess = $this->resourceAccessProvider->get($formId, $securityCode);
 		$resourceIds = empty($resourceIds)
 			? $resourceAccess->getResourceIds()
@@ -111,11 +94,6 @@ class CrmFormService
 		int $dateTs,
 	): BookingCollection
 	{
-		if (!$this->hasFormContext($formId, $securityCode))
-		{
-			return $this->getBookingCollectionForOccupancy($ids, $dateTs);
-		}
-
 		$resourceAccess = $this->resourceAccessProvider->get($formId, $securityCode);
 		$ids = $resourceAccess->filterResourceIds($ids);
 		if (empty($ids))
@@ -129,7 +107,7 @@ class CrmFormService
 		return $bookingCollection;
 	}
 
-	public function getResourceCollection(array $ids): ResourceCollection
+	public function getResourceCollection(array $ids, bool $availableOnly = false): ResourceCollection
 	{
 		if (empty($ids))
 		{
@@ -140,6 +118,7 @@ class CrmFormService
 			filter: new ResourceFilter([
 				'ID' => array_map('intval', $ids),
 				'SHORT_SLOTS_ONLY' => true,
+				'AVAILABLE_ONLY' => $availableOnly,
 			]),
 			select: (new ResourceSelect())->prepareSelect(),
 		);
@@ -153,7 +132,7 @@ class CrmFormService
 	 * @return ResourceCollection
 	 * @throws Exception
 	 */
-	public function getResourceCollectionWithSkus(array $resources): ResourceCollection
+	public function getResourceCollectionWithSkus(array $resources, bool $availableOnly = false): ResourceCollection
 	{
 		$resourceSkusMap = $this->getResourceSkusMap($resources);
 		if (empty($resourceSkusMap))
@@ -165,6 +144,7 @@ class CrmFormService
 			filter: new ResourceFilter([
 				'ID' => array_keys($resourceSkusMap),
 				'SHORT_SLOTS_ONLY' => true,
+				'AVAILABLE_ONLY' => $availableOnly,
 			]),
 			select: (new ResourceSelect([
 				'TYPE',
@@ -229,7 +209,10 @@ class CrmFormService
 				->setTimezone(new \DateTimeZone($timezone))
 		);
 
-		$resourceFilter = ['SHORT_SLOTS_ONLY' => true];
+		$resourceFilter = [
+			'SHORT_SLOTS_ONLY' => true,
+			'AVAILABLE_ONLY' => true,
+		];
 		if (!empty($resourceIds))
 		{
 			$resourceFilter['ID'] = array_map('intval', $resourceIds);
@@ -245,15 +228,9 @@ class CrmFormService
 			return new ResourceAutoSelectionSearchResult();
 		}
 
-		$bookingCollection = $this->bookingRepository->getList(
-			filter: new BookingFilter([
-				'RESOURCE_ID' => $resourceCollection->getEntityIds(),
-				'WITHIN' => [
-					'DATE_FROM' => $searchPeriod->getDateFrom()->getTimestamp(),
-					'DATE_TO' => $searchPeriod->getDateTo()->getTimestamp(),
-				],
-			]),
-			select: (new BookingSelect(['RESOURCES']))->prepareSelect(),
+		$bookingCollection = $this->occupancyProvider->getOccupancy(
+			resourceCollection: $resourceCollection,
+			searchPeriod: $searchPeriod,
 		);
 
 		return $this->resourceAutoSelectionService->search($searchPeriod, $resourceCollection, $bookingCollection);
@@ -267,23 +244,10 @@ class CrmFormService
 			dateTo: $date->add(new \DateInterval('P1D')), // add 1 day
 		);
 
-		return $this->bookingRepository->getList(
-			filter: new BookingFilter([
-				'RESOURCE_ID' => $ids,
-				'WITHIN' => [
-					'DATE_FROM' => $datePeriod->getDateFrom()->getTimestamp(),
-					'DATE_TO' => $datePeriod->getDateTo()->getTimestamp(),
-				],
-			]),
-			select: (new BookingSelect([
-				'RESOURCES',
-			]))->prepareSelect(),
+		return $this->occupancyProvider->getOccupancyByResourceIds(
+			resourceIds: $ids,
+			searchPeriod: $datePeriod,
 		);
-	}
-
-	private function hasFormContext(int $formId, string $securityCode): bool
-	{
-		return $formId > 0 && $securityCode !== '';
 	}
 
 	private function getResourceSkusMap(array $resources): array

@@ -20,6 +20,8 @@ class CBPCrmAddProductRow extends CBPActivity implements IBPConfigurableActivity
 	use TargetDocumentResolverTrait;
 	use ChecksResolvedTargetAccessTrait;
 
+	private const RETURN_PARAM_PRODUCT_ROW_ID = 'ProductRowId';
+
 	public function __construct($name)
 	{
 		parent::__construct($name);
@@ -28,12 +30,21 @@ class CBPCrmAddProductRow extends CBPActivity implements IBPConfigurableActivity
 			'ProductId' => null,
 			'RowPriceAccount' => null,
 			'RowQuantity' => 1,
-			'RowDiscountRate' => null
+			'RowDiscountRate' => null,
+			self::RETURN_PARAM_PRODUCT_ROW_ID => null,
 		];
+	}
+
+	protected function reInitialize()
+	{
+		parent::reInitialize();
+		$this->{self::RETURN_PARAM_PRODUCT_ROW_ID} = null;
 	}
 
 	public function Execute()
 	{
+		$this->{self::RETURN_PARAM_PRODUCT_ROW_ID} = null;
+
 		if (!CModule::IncludeModule('crm'))
 		{
 			return CBPActivityExecutionStatus::Closed;
@@ -96,24 +107,51 @@ class CBPCrmAddProductRow extends CBPActivity implements IBPConfigurableActivity
 		$row['TYPE'] = (int)$product['TYPE'];
 
 		$price = $this->RowPriceAccount;
-		if (CBPHelper::isEmptyValue($price))
+		$isPriceGiven = !CBPHelper::isEmptyValue($price);
+		if (!$isPriceGiven)
 		{
+			// Unlike the price given in the settings, the catalog price is already read including tax.
 			$price = $product['PRICE'];
 		}
 
-		$this->calculatePrices($row, $price);
+		$this->calculatePrices($row, (float)$price, $isPriceGiven && CCrmTax::isVatMode());
 
 		$entity = $documentId[1];
 		$addResult = false;
+		$productRowId = null;
 
 		if ($entityTypeId === CCrmOwnerType::Deal)
 		{
-			$addResult = \CCrmDeal::addProductRows($entityId, [$row], [], false);
+			$command = new Crm\V2\Public\Command\Item\ProductRow\AddCommand(
+				Crm\V2\Public\EntityType::deal(),
+				$entityId,
+				$this->getDealRowFields($row),
+				0,
+			);
+			$commandResult = $command
+				->setScope(Crm\V2\Public\Command\Item\Scope::Automation)
+				->withoutOwnerPermissionCheck()
+				->run()
+			;
+			$addResult = $commandResult->isSuccess();
+
+			if ($addResult)
+			{
+				$productRowId = (int)$commandResult
+					->getData()[Crm\V2\Public\Command\Item\ProductRow\AddCommand::DATA_PRODUCT_ROW]
+					->getId()
+				;
+			}
 		}
 		elseif (class_exists($entity) && method_exists($entity, 'addProductRows'))
 		{
 			$productRow = Crm\ProductRow::createFromArray($row);
 			$addResult = $entity::addProductRows($documentId[2], [$productRow])->isSuccess();
+
+			if ($addResult)
+			{
+				$productRowId = (int)$productRow->getId();
+			}
 		}
 		elseif ($entityTypeId === CCrmOwnerType::Order)
 		{
@@ -126,13 +164,21 @@ class CBPCrmAddProductRow extends CBPActivity implements IBPConfigurableActivity
 
 			$basket = $order->getBasket();
 
+			// The basket applies the tax itself according to the product settings, so it gets the price
+			// in the product tax mode instead of the tax inclusive price stored in a product row.
+			// Invariant: $price here is deliberately the value before convertToPriceIncludingTax(), and it
+			// stays that way only because calculatePrices() takes it by value. Passing it by reference,
+			// converting in Execute() or sending $row['PRICE'] here overprices the order line by exactly
+			// the tax, and no automated test covers this branch. Manual run to reproduce after touching it:
+			// a given price of 1000 makes an order line of 1000 without a discount, 900 with a 10% discount
+			// and 0 with a 100% discount - the values this branch produced before the fix, to the kopeck.
 			$result = Catalog\Product\Basket::addProductToBasket(
 				$basket,
 				[
 					'LID' => $order->getSiteId(),
 					'PRODUCT_ID' => $row['PRODUCT_ID'],
 					'QUANTITY' => $row['QUANTITY'],
-					'PRICE' => $row['PRICE'],
+					'PRICE' => $this->applyDiscount($row, (float)$price),
 					'CUSTOM_PRICE' => 'Y',
 					'CURRENCY' => $order->getCurrency(),
 				],
@@ -150,6 +196,11 @@ class CBPCrmAddProductRow extends CBPActivity implements IBPConfigurableActivity
 				$basket->refresh($singleStrategy);
 
 				$addResult = $order->save()->isSuccess();
+
+				if ($addResult)
+				{
+					$productRowId = (int)$basketItem->getId();
+				}
 			}
 		}
 		else
@@ -170,12 +221,43 @@ class CBPCrmAddProductRow extends CBPActivity implements IBPConfigurableActivity
 			));
 		}
 
+		if ($addResult && $productRowId > 0)
+		{
+			$this->{self::RETURN_PARAM_PRODUCT_ROW_ID} = $productRowId;
+		}
+
 		if (!$addResult)
 		{
 			$this->WriteToTrackingService(GetMessage('CRM_APR_ADD_ERROR'), 0, CBPTrackingType::Error);
 		}
 
 		return CBPActivityExecutionStatus::Closed;
+	}
+
+	private function getDealRowFields(array $row): array
+	{
+		$fieldsByColumn = [
+			'PRODUCT_ID' => 'productId',
+			'PRODUCT_NAME' => 'name',
+			'QUANTITY' => 'quantity',
+			'PRICE' => 'price',
+			'DISCOUNT_SUM' => 'discount',
+			'DISCOUNT_TYPE_ID' => 'discountTypeId',
+			'DISCOUNT_RATE' => 'discountRate',
+			'TAX_RATE' => 'taxRate',
+			'TAX_INCLUDED' => 'taxIncluded',
+		];
+
+		$fields = [];
+		foreach ($fieldsByColumn as $column => $field)
+		{
+			if (array_key_exists($column, $row))
+			{
+				$fields[$field] = $row[$column];
+			}
+		}
+
+		return $fields;
 	}
 
 	private function getProductId(): int
@@ -223,20 +305,42 @@ class CBPCrmAddProductRow extends CBPActivity implements IBPConfigurableActivity
 		return null;
 	}
 
-	private function calculatePrices(array &$row, $price): void
+	private function calculatePrices(array &$row, float $price, bool $convertToPriceIncludingTax): void
 	{
-		if (isset($row['DISCOUNT_RATE']))
+		if ($convertToPriceIncludingTax)
 		{
-			if ((float)$row['DISCOUNT_RATE'] === 100.0)
-			{
-				$taxRate = (float)($row['TAX_RATE'] ?? 0);
-				$row['DISCOUNT_SUM'] = Crm\Service\Accounting::calculatePriceExcludingTax((float)$price, $taxRate);
-			}
-
-			$price = Crm\Discount::calculatePrice($price, $row['DISCOUNT_RATE']);
+			$price = $this->convertToPriceIncludingTax($row, $price);
 		}
 
-		$row['PRICE'] = $price;
+		if (isset($row['DISCOUNT_RATE']) && (float)$row['DISCOUNT_RATE'] === 100.0)
+		{
+			$taxRate = (float)($row['TAX_RATE'] ?? 0);
+			$row['DISCOUNT_SUM'] = Crm\Service\Accounting::calculatePriceExcludingTax($price, $taxRate);
+		}
+
+		$row['PRICE'] = $this->applyDiscount($row, $price);
+	}
+
+	private function convertToPriceIncludingTax(array $row, float $price): float
+	{
+		$taxRate = (float)($row['TAX_RATE'] ?? 0);
+
+		if ($taxRate === 0.0 || ($row['TAX_INCLUDED'] ?? '') === 'Y')
+		{
+			return $price;
+		}
+
+		return Crm\Service\Accounting::calculatePriceIncludingTax($price, $taxRate);
+	}
+
+	private function applyDiscount(array $row, float $price): float
+	{
+		if (!isset($row['DISCOUNT_RATE']))
+		{
+			return $price;
+		}
+
+		return (float)Crm\Discount::calculatePrice($price, $row['DISCOUNT_RATE']);
 	}
 
 	public static function GetPropertiesDialog($documentType, $activityName, $arWorkflowTemplate, $arWorkflowParameters, $arWorkflowVariables, $arCurrentValues = null, $formName = '', $popupWindow = null, $siteId = '')

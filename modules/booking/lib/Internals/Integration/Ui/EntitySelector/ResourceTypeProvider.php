@@ -20,9 +20,19 @@ Loc::loadMessages($_SERVER['DOCUMENT_ROOT'] . BX_ROOT . '/modules/booking/lib/In
 
 class ResourceTypeProvider extends BaseProvider
 {
+	/**
+	 * The ajax list the field pages on with uses the same order, so the page shown first and the
+	 * pages loaded after it follow one another instead of overlapping.
+	 */
+	private const SORT = ['NAME' => 'asc'];
+
 	private Provider\ResourceTypeProvider $resourceTypeProvider;
 	private BaseAccessController $resourceTypeAccessController;
 
+	/**
+	 * The size of one page of the list: the field asks the ajax list for the pages after this one
+	 * by the same number, so they follow the first page instead of jumping over it.
+	 */
 	private int $maxCount = 20;
 
 	public function __construct()
@@ -85,6 +95,7 @@ class ResourceTypeProvider extends BaseProvider
 			new Provider\Params\GridParams(
 				limit: $limit,
 				filter: new Provider\Params\ResourceType\ResourceTypeFilter($filter),
+				sort: new Provider\Params\ResourceType\ResourceTypeSort(self::SORT),
 			),
 			userId: (int)CurrentUser::get()->getId(),
 		);
@@ -112,6 +123,8 @@ class ResourceTypeProvider extends BaseProvider
 
 	private function prepareDialogItems(ResourceTypeCollection $resourceTypes): array
 	{
+		$this->resourceTypeProvider->withResourcesCnt($resourceTypes);
+
 		return array_map(
 			static function (ResourceType $resourceType)
 			{
@@ -119,11 +132,22 @@ class ResourceTypeProvider extends BaseProvider
 					'id' => $resourceType->getId(),
 					'entityId' => EntityId::ResourceType->value,
 					'title' => $resourceType->getName(),
-					'supertitle' => Loc::getMessage('BOOKING_RESOURCE_TYPE_PROVIDER_SUPER_TITLE'),
+					// the number of working resources goes under the name, into the slot the field
+					// draws it in: the whole width of the item is then left to the name itself
+					'subtitle' => self::getResourcesPhrase((int)$resourceType->getResourcesCnt()),
 					'avatar' => '/bitrix/js/booking/images/entity-selector/resource-type.svg',
 				]);
 			},
 			$resourceTypes->getCollectionItems()
+		);
+	}
+
+	private static function getResourcesPhrase(int $resourcesCnt): string
+	{
+		return (string)Loc::getMessagePlural(
+			'BOOKING_RESOURCE_TYPE_PROVIDER_RESOURCES',
+			$resourcesCnt,
+			['#COUNT#' => (string)$resourcesCnt],
 		);
 	}
 }

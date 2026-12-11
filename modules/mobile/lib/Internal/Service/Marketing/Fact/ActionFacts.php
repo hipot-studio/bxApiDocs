@@ -22,8 +22,8 @@ use Bitrix\Mobile\Internal\Service\Marketing\FactSource;
  * they are unknown. None of them asks a right: the rights are facts of their own.
  *
  * The web login is the moment of the last one, absent for a user who never logged in from the web. The
- * screen "log in from a computer" has no source yet, so its fact is always unknown and the web login
- * does not stand in for it.
+ * opening of the screen "log in from a computer" is answered by its own record: a user without one has
+ * not opened it, and the web login does not stand in for it.
  *
  * A reader that cannot answer - its module is absent - leaves the fact unknown for every user of the
  * pack, never false. A read that fails throws what it met: the evaluator fails the users of the read.
@@ -44,6 +44,7 @@ final class ActionFacts implements FactSource
 	private readonly InvitationReader $invitations;
 	private readonly ColleagueMessageReader $messages;
 	private readonly WebLoginReader $webLogins;
+	private readonly GoToWebScreenStorage $goToWeb;
 
 	public function __construct(
 		?TaskReader $tasks = null,
@@ -51,6 +52,7 @@ final class ActionFacts implements FactSource
 		?InvitationReader $invitations = null,
 		?ColleagueMessageReader $messages = null,
 		?WebLoginReader $webLogins = null,
+		?GoToWebScreenStorage $goToWeb = null,
 	)
 	{
 		$this->tasks = $tasks ?? new TaskReader();
@@ -58,6 +60,7 @@ final class ActionFacts implements FactSource
 		$this->invitations = $invitations ?? new InvitationReader();
 		$this->messages = $messages ?? new ColleagueMessageReader();
 		$this->webLogins = $webLogins ?? new WebLoginReader();
+		$this->goToWeb = $goToWeb ?? new GoToWebScreenStorage();
 	}
 
 	public function getDefinitions(): array
@@ -100,6 +103,7 @@ final class ActionFacts implements FactSource
 				fn(array $ids, DateTime $moment): ?array => $this->messages->getSendersSince($ids, $moment),
 			),
 			self::WEB_LOGIN_AT => $this->readWebLogin($userIds),
+			self::GO_TO_WEB_SCREEN_OPENED => $this->goToWeb->getOpened($userIds),
 			default => array_fill_keys($userIds, null),
 		};
 	}

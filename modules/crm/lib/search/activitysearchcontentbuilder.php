@@ -3,6 +3,7 @@
 namespace Bitrix\Crm\Search;
 
 use Bitrix\Crm\ActivityTable;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use CCrmActivity;
 use CCrmContentType;
 use CCrmFieldMulti;
@@ -78,7 +79,10 @@ final class ActivitySearchContentBuilder extends SearchContentBuilder
 				$ownerTypeId = (int)($binding['OWNER_TYPE_ID'] ?? CCrmOwnerType::Undefined);
 				if ($ownerId > 0 && CCrmOwnerType::IsDefined($ownerTypeId))
 				{
-					$map->add(CCrmOwnerType::GetCaption($ownerTypeId, $ownerId, false));
+					// The index is read by everybody: the caption goes into it whole.
+					$map->add(LegacyRowConcealment::forNoReader(
+						static fn (): string => (string)CCrmOwnerType::GetCaption($ownerTypeId, $ownerId, false),
+					));
 				}
 			}
 		}

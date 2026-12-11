@@ -8,7 +8,7 @@ use Bitrix\Booking\Entity\BaseEntityCollection;
 use Bitrix\Booking\Entity\ExternalData\ExternalDataCollection;
 use Bitrix\Booking\Entity\ExternalData\ExternalDataItem;
 
-class ExternalDataLoader implements DataLoaderInterface
+class ExternalDataLoader implements ExternalDataLoaderInterface
 {
 	public function __construct(
 		private DataLoaderFactory|null $dataLoaderFactory = null,
@@ -20,7 +20,11 @@ class ExternalDataLoader implements DataLoaderInterface
 	/**
 	 * @param ExternalDataCollection $collection
 	 */
-	public function loadForCollection(BaseEntityCollection $collection): void
+	public function loadForCollection(
+		BaseEntityCollection $collection,
+		int $userId,
+		bool $checkPermissions = true,
+	): void
 	{
 		if ($collection->isEmpty())
 		{
@@ -28,13 +32,13 @@ class ExternalDataLoader implements DataLoaderInterface
 		}
 
 		$types = $this->groupItemsByType($collection);
-		$this->loadByTypes($types);
+		$this->loadByTypes($types, $userId, $checkPermissions);
 	}
 
 	/**
 	 * @param ExternalDataCollection ...$collections
 	 */
-	public function loadForCollections(BaseEntityCollection ...$collections): void
+	public function loadForCollections(int $userId, bool $checkPermissions, BaseEntityCollection ...$collections): void
 	{
 		$aggregatedTypes = new ExternalDataCollection();
 
@@ -49,7 +53,7 @@ class ExternalDataLoader implements DataLoaderInterface
 		}
 
 		$types = $this->groupItemsByType($aggregatedTypes);
-		$this->loadByTypes($types);
+		$this->loadByTypes($types, $userId, $checkPermissions);
 	}
 
 	/**
@@ -100,13 +104,13 @@ class ExternalDataLoader implements DataLoaderInterface
 		}
 	}
 
-	private function loadByTypes(array $types): void
+	private function loadByTypes(array $types, int $userId, bool $checkPermissions): void
 	{
 		foreach ($types as $type => $items)
 		{
 			// provider IS defined, cause earlier we checked if it exists
 			$provider = $this->dataLoaderFactory->getByType($type);
-			$provider?->loadForCollection($items);
+			$provider?->loadForCollection($items, $userId, $checkPermissions);
 		}
 	}
 }

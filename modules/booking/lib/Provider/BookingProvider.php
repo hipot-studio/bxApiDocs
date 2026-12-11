@@ -84,7 +84,11 @@ class BookingProvider
 		return $this;
 	}
 
-	public function withClientsData(BookingCollection $bookingCollection): self
+	public function withClientsData(
+		BookingCollection $bookingCollection,
+		int $userId,
+		bool $checkPermissions = true,
+	): self
 	{
 		$clientCollections = [];
 
@@ -93,7 +97,7 @@ class BookingProvider
 			$clientCollections[] = $booking->getClientCollection();
 		}
 
-		Container::getCrmClientDataLoader()->loadDataForCollection(...$clientCollections);
+		Container::getCrmClientDataLoader()->loadDataForCollection($userId, $checkPermissions, ...$clientCollections);
 
 		return $this;
 	}
@@ -128,16 +132,63 @@ class BookingProvider
 		bool $withClientsData = true,
 		bool $withExternalData = true,
 		bool $withSkus = true,
+		bool $checkPermissions = true,
 	): Booking|null
 	{
-		return $this->repository->getById(
-			id: $id,
+		return $this
+			->getByIds(
+				userId: $userId,
+				ids: [$id],
+				withCounters: $withCounters,
+				withClientsData: $withClientsData,
+				withExternalData: $withExternalData,
+				withSkus: $withSkus,
+				checkPermissions: $checkPermissions,
+			)
+			->getFirstCollectionItem()
+		;
+	}
+
+	/**
+	 * CRM data is read with the rights of $userId unless $checkPermissions is false.
+	 *
+	 * @param int[] $ids
+	 */
+	public function getByIds(
+		int $userId,
+		array $ids,
+		bool $withCounters = true,
+		bool $withClientsData = true,
+		bool $withExternalData = true,
+		bool $withSkus = true,
+		bool $checkPermissions = true,
+	): BookingCollection
+	{
+		$bookingCollection = $this->repository->getByIds(
+			ids: $ids,
 			userId: $userId,
 			withCounters: $withCounters,
-			withClientsData: $withClientsData,
-			withExternalData: $withExternalData,
+			withClientsData: false,
+			withExternalData: false,
 			withSkus: $withSkus,
 		);
+
+		if ($bookingCollection->isEmpty())
+		{
+			return $bookingCollection;
+		}
+
+		if ($withClientsData)
+		{
+			$this->withClientsData($bookingCollection, $userId, $checkPermissions);
+		}
+
+		if ($withExternalData)
+		{
+			$this->withExternalData($bookingCollection, $userId, $checkPermissions);
+		}
+
+		return $bookingCollection;
 	}
 
 	public function getBookingForManager(int $id): Booking|null

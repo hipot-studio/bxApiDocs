@@ -79,6 +79,8 @@ class TaskModelAdapter implements EntityModelAdapterInterface
 			$data['PARENT_ID'] = $entity->parent->getId();
 		}
 
+		$data['CHECKLIST_ITEM_ID'] = (int)($entity->checkListLink?->itemId ?? 0);
+
 		return $data;
 	}
 

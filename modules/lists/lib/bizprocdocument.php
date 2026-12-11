@@ -5,6 +5,7 @@ use Bitrix\Currency\CurrencyManager;
 use Bitrix\Currency\Integration\IblockMoneyProperty;
 use Bitrix\Iblock\PropertyEnumerationTable;
 use Bitrix\Iblock\PropertyTable;
+use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Config\Option;
@@ -3509,9 +3510,25 @@ class BizprocDocument extends CIBlockDocument
 
 		if ($result > 0)
 		{
+			$parameterDocumentId = ["lists", get_called_class(), $documentId];
+
+			// Bizproc subscribes waiting workflows to the "<entity>_OnUnlockDocument" event of the document module.
+			// A failing subscriber must neither fail the unlock nor starve the other subscribers.
+			foreach (GetModuleEvents("lists", get_called_class() . "_OnUnlockDocument", true) as $event)
+			{
+				try
+				{
+					ExecuteModuleEventEx($event, [$parameterDocumentId]);
+				}
+				catch (\Throwable $exception)
+				{
+					Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+				}
+			}
+
 			foreach (GetModuleEvents("iblock", "CIBlockDocument_OnUnlockDocument", true) as $event)
 			{
-				ExecuteModuleEventEx($event, array(array("lists", get_called_class(), $documentId)));
+				ExecuteModuleEventEx($event, array($parameterDocumentId));
 			}
 		}
 

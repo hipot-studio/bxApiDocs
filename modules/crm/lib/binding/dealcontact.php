@@ -8,6 +8,8 @@
 namespace Bitrix\Crm\Binding;
 
 use Bitrix\Crm\DealTable;
+use Bitrix\Crm\Feature;
+use Bitrix\Crm\Feature\ClientBlockFields;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
@@ -133,10 +135,11 @@ class DealContactTable extends Main\ORM\Data\DataManager
 		{
 			throw new Main\ArgumentException('Must be greater than zero', 'dealID');
 		}
+		$orderBy = Feature::enabled(ClientBlockFields::class) ? 'SORT ASC, CONTACT_ID ASC' : 'SORT ASC';
 
 		$dbResult = Main\Application::getConnection()->query(
 			/** @lang text*/
-			"SELECT CONTACT_ID FROM b_crm_deal_contact WHERE DEAL_ID = {$dealID} ORDER BY SORT ASC"
+			"SELECT CONTACT_ID FROM b_crm_deal_contact WHERE DEAL_ID = {$dealID} ORDER BY {$orderBy}"
 		);
 
 		$results = array();
@@ -187,10 +190,12 @@ class DealContactTable extends Main\ORM\Data\DataManager
 		{
 			throw new Main\ArgumentException('Must be greater than zero', 'dealID');
 		}
+		$orderBy = Feature::enabled(ClientBlockFields::class) ? 'SORT, CONTACT_ID' : 'SORT';
 
 		$dbResult = Main\Application::getConnection()->query(
 			/** @lang text*/
-			"SELECT CONTACT_ID, SORT, ROLE_ID, IS_PRIMARY FROM b_crm_deal_contact WHERE DEAL_ID = {$dealID} ORDER BY SORT"
+			"SELECT CONTACT_ID, SORT, ROLE_ID, IS_PRIMARY FROM b_crm_deal_contact
+				WHERE DEAL_ID = {$dealID} ORDER BY {$orderBy}"
 		);
 
 		$results = array();
@@ -226,12 +231,17 @@ class DealContactTable extends Main\ORM\Data\DataManager
 		{
 			$bindingMap[$dealID] = array();
 		}
+		$order = array('DEAL_ID' => 'ASC', 'SORT' => 'ASC');
+		if (Feature::enabled(ClientBlockFields::class))
+		{
+			$order['CONTACT_ID'] = 'ASC';
+		}
 
 		$dbResult = self::getList(
 			array(
 				'filter' => array('@DEAL_ID' => $dealIDs),
 				'select' => array('DEAL_ID', 'CONTACT_ID', 'SORT', 'ROLE_ID', 'IS_PRIMARY'),
-				'order' => array('DEAL_ID' => 'ASC', 'SORT' => 'ASC')
+				'order' => $order
 			)
 		);
 		while($ary = $dbResult->fetch())
@@ -455,10 +465,12 @@ class DealContactTable extends Main\ORM\Data\DataManager
 	/**
 	 * Unbind specified contact from all deals.
 	 * @param int $contactID Contact ID.
+	 * @param bool $updateOwnerField Update the legacy owner field.
+	 * @param bool $deleteBindings Delete contact bindings.
 	 * @return void
 	 * @throws Main\ArgumentException
 	 */
-	public static function unbindAllDeals($contactID)
+	public static function unbindAllDeals($contactID, bool $updateOwnerField = true, bool $deleteBindings = true)
 	{
 		$contactID = (int)$contactID;
 		if($contactID <= 0)
@@ -467,17 +479,23 @@ class DealContactTable extends Main\ORM\Data\DataManager
 		}
 
 		$connection = Main\Application::getConnection();
-		$connection->queryExecute(
-		/** @lang text */
-			"DELETE FROM b_crm_deal_contact WHERE CONTACT_ID = {$contactID}"
-		);
-		$connection->queryExecute(
-		/** @lang text */
-			"UPDATE b_crm_deal SET CONTACT_ID =
-			(SELECT MIN(CONTACT_ID) FROM b_crm_deal_contact t WHERE t.DEAL_ID = b_crm_deal.ID)
-			WHERE CONTACT_ID = {$contactID}"
-		);
-		Container::getInstance()->getDealBroker()?->resetAllCache();
+		if ($deleteBindings)
+		{
+			$connection->queryExecute(
+			/** @lang text */
+				"DELETE FROM b_crm_deal_contact WHERE CONTACT_ID = {$contactID}"
+			);
+		}
+		if ($updateOwnerField)
+		{
+			$connection->queryExecute(
+			/** @lang text */
+				"UPDATE b_crm_deal SET CONTACT_ID =
+				(SELECT MIN(CONTACT_ID) FROM b_crm_deal_contact t WHERE t.DEAL_ID = b_crm_deal.ID)
+				WHERE CONTACT_ID = {$contactID}"
+			);
+			Container::getInstance()->getDealBroker()?->resetAllCache();
+		}
 	}
 	/**
 	 * Prepage SQL join filter condition for specified entity.

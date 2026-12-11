@@ -246,7 +246,8 @@ abstract class Base
 		$this->dateFormats = $dateFormats;
 
 		$canBeFiltered = true;
-		$sqlWhere = $tableInfo['FILTER'] ?? [];
+		$sourceWhere = $tableInfo['FILTER'] ?? [];
+		$sqlWhere = [];
 		$this->appliedWhere = Aggregation\AppliedWhere::createEmpty();
 		$this->dateRangeNotApplied = false;
 
@@ -299,12 +300,66 @@ abstract class Base
 			$queryWhere->AddFields($tableInfo['FILTER_FIELDS']);
 		}
 
-		$strQueryWhere = '';
+		$hasSourceFilter = !empty($sourceWhere);
+		if ($hasSourceFilter)
+		{
+			try
+			{
+				$sourceWhereSql = $queryWhere->GetQuery($sourceWhere);
+			}
+			catch (\Throwable)
+			{
+				$sourceWhereSql = '';
+			}
+
+			if ($sourceWhereSql === '')
+			{
+				$result->addError(new Error('SOURCE_FILTER_COMPILE_FAILED'));
+
+				return $result;
+			}
+		}
+
+		$optionalWhereSql = '';
+		$optionalFilterCompiled = $canBeFiltered;
 		if ($canBeFiltered && $sqlWhere)
 		{
 			try
 			{
-				$strQueryWhere = $queryWhere->GetQuery($sqlWhere);
+				$optionalWhereSql = $queryWhere->GetQuery($sqlWhere);
+			}
+			catch (\Throwable)
+			{
+				$optionalWhereSql = '';
+			}
+
+			$optionalFilterCompiled = $optionalWhereSql !== '';
+		}
+
+		$effectiveWhere = [];
+		if ($hasSourceFilter)
+		{
+			$effectiveWhere = $sourceWhere;
+			if ($optionalFilterCompiled && $sqlWhere)
+			{
+				$effectiveWhere = [
+					'LOGIC' => 'AND',
+					$sourceWhere,
+					$sqlWhere,
+				];
+			}
+		}
+		elseif ($optionalFilterCompiled)
+		{
+			$effectiveWhere = $sqlWhere;
+		}
+
+		$strQueryWhere = '';
+		if ($effectiveWhere)
+		{
+			try
+			{
+				$strQueryWhere = $queryWhere->GetQuery($effectiveWhere);
 			}
 			catch (\Throwable)
 			{
@@ -312,17 +367,34 @@ abstract class Base
 			}
 		}
 
-		// The confirmation is issued strictly after compilation. An empty statement means the filter was
-		// not printed - at `$canBeFiltered = false`, on an empty compilation or on an exception - and in
-		// that case the header carries the fingerprint of the empty WHERE, never of the collected rules.
-		if ($strQueryWhere === '')
+		if ($hasSourceFilter && $strQueryWhere === '')
+		{
+			$result->addError(new Error('SOURCE_FILTER_COMPILE_FAILED'));
+
+			return $result;
+		}
+
+		// The compiled SQL can also contain the source scope; only the optional filter proves the client's WHERE.
+		if (!$optionalFilterCompiled || $strQueryWhere === '')
 		{
 			$this->appliedWhere = Aggregation\AppliedWhere::createEmpty();
 		}
 
 		// Whether the filter carries everything that was asked for. Only this is reported, while the
-		// compilation above follows $canBeFiltered alone.
-		$filterAppliedAsAsked = $canBeFiltered && !$this->dateRangeNotApplied;
+		// source scope is compiled independently and does not make an unsupported client filter applicable.
+		$filterAppliedAsAsked = $canBeFiltered && $optionalFilterCompiled && !$this->dateRangeNotApplied;
+		$connectorFilter = $sqlWhere;
+		if ($hasSourceFilter)
+		{
+			$connectorFilter = [
+				'LOGIC' => 'AND',
+				$sourceWhere,
+			];
+			if ($sqlWhere)
+			{
+				$connectorFilter[] = $sqlWhere;
+			}
+		}
 
 		// Applied apart from the filter of the client, so nothing that drops or skips a rule of the client can
 		// drop the condition, and nothing reported about the filter of the client depends on it.
@@ -350,7 +422,7 @@ abstract class Base
 				$parameters,
 				$queryWhere,
 				$strQueryWhere,
-				$sqlWhere,
+				$connectorFilter,
 				$filterAppliedAsAsked,
 				$scope,
 			);
@@ -479,7 +551,7 @@ abstract class Base
 		$query = $this->getPrintedQuery(
 			$queryWhere,
 			$tableInfo,
-			($canBeFiltered && $sqlWhere) ? $sqlWhere : null,
+			$effectiveWhere ?: null,
 			$parameters,
 			$this->rlsCondition?->sql,
 		);
@@ -488,13 +560,13 @@ abstract class Base
 		// refused: the empty condition is applied exactly. What must not be confirmed is a filter that
 		// was asked for and did not reach the statement - refused while it was assembled, or lost when
 		// the statement failed to compile.
-		$filtersApplied = $filterAppliedAsAsked && ($strQueryWhere !== '' || !$sqlWhere);
+		$filtersApplied = $filterAppliedAsAsked && ($optionalWhereSql !== '' || !$sqlWhere);
 
 		$dto = new ConnectorDto(
 			$schema,
 			$query,
 			$fetchCallbacks,
-			$sqlWhere,
+			$connectorFilter,
 			$filtersApplied,
 			$shadowFields,
 			whereFingerprint: $this->getAppliedWhereFingerprint(),

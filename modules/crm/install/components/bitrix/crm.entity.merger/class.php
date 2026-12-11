@@ -8,6 +8,9 @@ Main\Localization\Loc::loadMessages(__FILE__);
 
 class CCrmEntityMergerComponent extends CBitrixComponent
 {
+	/** The groups of the queue are judged by batches of this size. */
+	private const QUEUE_BATCH_SIZE = 500;
+
 	/** @var int */
 	protected $userID = 0;
 	/** @var string */
@@ -52,6 +55,12 @@ class CCrmEntityMergerComponent extends CBitrixComponent
 
 		$this->entityIDs = $this->arResult['ENTITY_IDS'] = isset($this->arParams['ENTITY_IDS']) && is_array($this->arParams['ENTITY_IDS'])
 			? $this->arParams['ENTITY_IDS'] : array();
+		$duplicateSearchRunId = (int)$this->request->getQuery('duplicateSearchRunId');
+		$duplicateSearchGroupId = (int)$this->request->getQuery('duplicateSearchGroupId');
+		$this->arResult['DUPLICATE_SEARCH'] = $duplicateSearchRunId > 0 && $duplicateSearchGroupId > 0
+			? ['runId' => $duplicateSearchRunId, 'groupId' => $duplicateSearchGroupId]
+			: null
+		;
 
 		if (!empty($this->entityIDs) && $this->entityTypeID === \CCrmOwnerType::Deal)
 		{
@@ -152,13 +161,22 @@ class CCrmEntityMergerComponent extends CBitrixComponent
 					Crm\Integrity\DuplicateStatus::ERROR
 				]);
 
-				$this->arResult['DEDUPE_QUEUE_INFO']['length'] = $list->getRootItemCount();
+				$list->enableNaturalSort(true);
+				$visibleItems = $this->getVisibleQueueItems($list);
+				$this->arResult['DEDUPE_QUEUE_INFO']['length'] = $visibleItems === null
+					? $list->getRootItemCount()
+					: count($visibleItems)
+				;
 
 				if($this->arResult['DEDUPE_QUEUE_INFO']['length'] > 0)
 				{
-					$list->enableNaturalSort(true);
-
-					$this->extractEntityIdsFormList($list, 0, $this->entityIDs, $this->dedupeCriterionData);
+					$this->extractEntityIdsFormList(
+						$list,
+						0,
+						$this->entityIDs,
+						$this->dedupeCriterionData,
+						$visibleItems
+					);
 
 					if ($this->arResult['IS_AUTOMATIC'] && $autosearchSettings)
 					{
@@ -239,6 +257,7 @@ class CCrmEntityMergerComponent extends CBitrixComponent
 		{
 			$this->arResult['EXTERNAL_CONTEXT_ID'] = '';
 		}
+		$this->arResult['CLOSED_FIELDS_CONFIRMED'] = $this->request->get('closedFieldsConfirmed') === 'Y';
 
 		$this->arResult['RESULT_TITLE'] = $this->arParams['RESULT_TITLE'] ?? null;
 
@@ -283,16 +302,20 @@ class CCrmEntityMergerComponent extends CBitrixComponent
 		}
 
 		$list = $this->getDedupeQueueList($typeIDs, $scope, $isAutomatic);
-		$this->arResult['DEDUPE_QUEUE_INFO'] = [ 'offset' => $offset, 'length' => $list->getRootItemCount() ];
+		$visibleItems = $this->getVisibleQueueItems($list);
+		$this->arResult['DEDUPE_QUEUE_INFO'] = [
+			'offset' => $offset,
+			'length' => $visibleItems === null ? $list->getRootItemCount() : count($visibleItems),
+		];
 		if($this->arResult['DEDUPE_QUEUE_INFO']['length'] > 0)
 		{
-			$list->setSortTypeID($this->entityTypeID === \CCrmOwnerType::Company
-				? Crm\Integrity\DuplicateIndexType::ORGANIZATION
-				: Crm\Integrity\DuplicateIndexType::PERSON
+			$this->extractEntityIdsFormList(
+				$list,
+				$offset,
+				$this->entityIDs,
+				$this->dedupeCriterionData,
+				$visibleItems
 			);
-			$list->setSortOrder(SORT_ASC);
-
-			$this->extractEntityIdsFormList($list, $offset, $this->entityIDs, $this->dedupeCriterionData);
 
 			$this->arResult['ENTITY_IDS'] = $this->entityIDs;
 			$this->arResult['DEDUPE_CRITERION_DATA'] = $this->dedupeCriterionData;
@@ -333,25 +356,126 @@ class CCrmEntityMergerComponent extends CBitrixComponent
 			Crm\Integrity\DuplicateStatus::POSTPONED,
 			Crm\Integrity\DuplicateStatus::ERROR
 		]);
+		$list->setSortTypeID($this->entityTypeID === \CCrmOwnerType::Company
+			? Crm\Integrity\DuplicateIndexType::ORGANIZATION
+			: Crm\Integrity\DuplicateIndexType::PERSON
+		);
+		$list->setSortOrder(SORT_ASC);
 
 		return $list;
 	}
 
-	protected function extractEntityIdsFormList($list, $offset, &$entityIds, &$dedupeCriterionData)
+	/**
+	 * The length of the queue the reader is shown: a group found by a value closed in its record is neither
+	 * shown nor counted.
+	 *
+	 * @param Crm\Integrity\DuplicateList $list
+	 */
+	public function getDedupeQueueLength($list): int
+	{
+		$visibleItems = $this->getVisibleQueueItems($list);
+
+		return $visibleItems === null ? (int)$list->getRootItemCount() : count($visibleItems);
+	}
+
+	/**
+	 * The groups of the queue the reader may see, in the order of the queue, or null when the list itself
+	 * answers with them and the queue is read as it is.
+	 *
+	 * The types of the queue closed to the reader in every pipeline leave the query of the list: the list is
+	 * narrowed to the other types, and its count and its items are the visible ones. Only while a type of the
+	 * queue is closed in some pipelines and open in others are the groups judged by their records, a batch at
+	 * a time, with one question about the closed values per batch. A closed group stays in the index of the
+	 * user: it is closed to the reader, not junk.
+	 *
+	 * @param Crm\Integrity\DuplicateList $list
+	 * @return Crm\Integrity\Duplicate[]|null
+	 */
+	protected function getVisibleQueueItems($list): ?array
+	{
+		$userID = (int)$this->userID;
+		$concealment = new Crm\V2\Internal\Service\SystemField\DuplicateSearchConcealment();
+		$typeID = (int)$list->getTypeID();
+		$closedTypeIDs = $concealment->closedIndexTypeIds(
+			$this->entityTypeID,
+			Crm\Integrity\DuplicateIndexType::splitType($typeID),
+			$userID
+		);
+		if ($closedTypeIDs['everywhere'] !== [])
+		{
+			$openTypeID = $typeID & ~Crm\Integrity\DuplicateIndexType::joinType($closedTypeIDs['everywhere']);
+			if ($openTypeID === Crm\Integrity\DuplicateIndexType::UNDEFINED)
+			{
+				return [];
+			}
+			$list->setTypeID($openTypeID);
+		}
+		if ($closedTypeIDs['somewhere'] === [])
+		{
+			return null;
+		}
+
+		$visibleItems = [];
+		for ($offset = 0; ; $offset += self::QUEUE_BATCH_SIZE)
+		{
+			$items = (array)$list->getRootItems($offset, self::QUEUE_BATCH_SIZE);
+			$matches = [];
+			foreach ($items as $index => $item)
+			{
+				$matches[$index] = [$item->getCriterion(), (int)$item->getRootEntityID()];
+			}
+			$closedMatches = $concealment->closedMatches($this->entityTypeID, $matches, $userID);
+			foreach ($items as $index => $item)
+			{
+				if (!isset($closedMatches[$index]))
+				{
+					$visibleItems[] = $item;
+				}
+			}
+
+			if (count($items) < self::QUEUE_BATCH_SIZE)
+			{
+				break;
+			}
+		}
+
+		return $visibleItems;
+	}
+
+	/**
+	 * @param Crm\Integrity\DuplicateList $list
+	 * @param Crm\Integrity\Duplicate[]|null $visibleItems the groups the reader is shown, see
+	 *     {@see self::getVisibleQueueItems()}: the offset the client asks by and the length it is told count them
+	 */
+	protected function extractEntityIdsFormList(
+		$list,
+		$offset,
+		&$entityIds,
+		&$dedupeCriterionData,
+		?array $visibleItems
+	)
 	{
 		$enablePermissionCheck = !\CCrmPerms::IsAdmin($this->userID);
 
 		$iterations = 0;
 		while ($iterations++ < 50)
 		{
-			$items = $list->getRootItems($offset, 1);
-			if (empty($items))
+			if ($visibleItems === null)
+			{
+				$items = $list->getRootItems($offset, 1);
+				$item = $items[0] ?? null;
+			}
+			else
+			{
+				$item = $visibleItems[$offset] ?? null;
+			}
+			if ($item === null)
 			{
 				break;
 			}
-			$item = $items[0];
 			$rootEntityID = $item->getRootEntityID();
 			$criterion = $item->getCriterion();
+
 			$criterionEntityIDs = $criterion->getEntityIDs(
 				$this->entityTypeID,
 				$rootEntityID,
@@ -402,7 +526,15 @@ class CCrmEntityMergerComponent extends CBitrixComponent
 				$list->isAutomatic()
 			);
 			// Recalculate actual queue length
-			$this->arResult['DEDUPE_QUEUE_INFO']['length'] = $list->getRootItemCount();
+			if ($visibleItems === null)
+			{
+				$this->arResult['DEDUPE_QUEUE_INFO']['length'] = $list->getRootItemCount();
+			}
+			else
+			{
+				array_splice($visibleItems, $offset, 1);
+				$this->arResult['DEDUPE_QUEUE_INFO']['length'] = count($visibleItems);
+			}
 		}
 	}
 }

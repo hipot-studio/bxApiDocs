@@ -2,10 +2,15 @@
 
 namespace Bitrix\Crm\UserField;
 
+use Bitrix\Crm\Integration\Calendar;
+use Bitrix\Crm\Order\Manager;
+use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\UserPermissions\Configuration;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
+use Bitrix\Crm\Settings\LayoutSettings;
+use Bitrix\Main\Loader;
 use Bitrix\Main\UserField\Types\DoubleType;
 use Bitrix\Main\UserField\UserFieldAccess;
 use Bitrix\Main\UserFieldTable;
@@ -36,6 +41,19 @@ class Access extends UserFieldAccess
 			if ($this->canManageFields($scope) || $this->canDeleteFields($scope))
 			{
 				$entityIds[] = $type->getUserFieldEntityId();
+			}
+		}
+
+		if (
+			Loader::includeModule('sale')
+			&& \CCrmSaleHelper::isWithOrdersMode()
+			&& Container::getInstance()->getFactory(\CCrmOwnerType::Order) !== null
+		)
+		{
+			$scope = ConfigurationScope::ofEntityType(\CCrmOwnerType::Order);
+			if ($this->canManageFields($scope) || $this->canDeleteFields($scope))
+			{
+				$entityIds[] = Manager::getUfId();
 			}
 		}
 
@@ -104,6 +122,37 @@ class Access extends UserFieldAccess
 			'disk_version',
 			'snils',
 		]);
+	}
+
+	public function getRestrictedTypesForEntity(?string $entityId = null): array
+	{
+		$restrictedTypes = $this->getRestrictedTypes();
+		if ($entityId === null)
+		{
+			return $restrictedTypes;
+		}
+
+		$entityTypeId = (int)\CCrmOwnerType::ResolveIDByUFEntityID($entityId);
+		if ($entityTypeId <= 0 || \CCrmOwnerType::ResolveUserFieldEntityID($entityTypeId) !== $entityId)
+		{
+			return $restrictedTypes;
+		}
+
+		if (
+			in_array($entityId, ['CRM_LEAD', 'CRM_DEAL'], true)
+			&& Calendar::isResourceBookingAvailableForEntity($entityId)
+			&& RestrictionManager::getResourceBookingRestriction()->hasPermission()
+		)
+		{
+			$restrictedTypes = array_values(array_diff($restrictedTypes, ['resourcebooking']));
+		}
+
+		if (!LayoutSettings::getCurrent()->isSliderEnabled())
+		{
+			$restrictedTypes[] = 'money';
+		}
+
+		return $restrictedTypes;
 	}
 
 	public function getDefaultSettings(array $field): array

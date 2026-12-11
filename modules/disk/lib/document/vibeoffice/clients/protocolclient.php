@@ -1234,6 +1234,13 @@ final class ProtocolClient implements
 			'streamTimeout' => 10,
 			'version' => HttpClient::HTTP_1_1,
 		];
+		if ($deadline !== null)
+		{
+			// Use the full operation budget; the absolute deadline still caps the transfer.
+			$remainingSec = max(1, (int)ceil($deadline - hrtime(true) / 1e9));
+			$options['socketTimeout'] = min(5, $remainingSec);
+			$options['streamTimeout'] = $options['useCurl'] ? 0 : $remainingSec;
+		}
 		$http = new ProtocolHttpClient($options, $deadline);
 
 		$http->setHeader('Content-Type', 'application/json');

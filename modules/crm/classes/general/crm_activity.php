@@ -33,6 +33,7 @@ use Bitrix\Crm\V2\Internal\Service\Activity\ActivityOperationContext;
 use Bitrix\Crm\V2\Internal\Service\Activity\Mapper\LegacyInputMapper;
 use Bitrix\Crm\V2\Internal\Service\Activity\Mapper\LegacyOutputMapper;
 use Bitrix\Crm\V2\Internal\Service\Activity\Pipeline\Step\Complete\LoadStateForComplete;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Disk\SpecificFolder;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
@@ -1162,7 +1163,9 @@ class CAllCrmActivity
 					'FINAL_RESPONSIBLE_ID' => $responsibleID,
 					'EDITOR_ID' => (intval($arFields["EDITOR_ID"]) > 0 ? $arFields["EDITOR_ID"] : CCrmSecurityHelper::GetCurrentUserID()),
 					'TYPE_ID' => self::GetActivityType($arCurEntity),
-					'SUBJECT' => (isset($arFields['SUBJECT']) ? $arFields['SUBJECT'] : $arPrevEntity['SUBJECT'])
+					'SUBJECT' => (isset($arFields['SUBJECT']) ? $arFields['SUBJECT'] : $arPrevEntity['SUBJECT']),
+					// The row read back after the write: the notice of the responsible reads nothing more.
+					'STORED_ROW' => $arCurEntity,
 				)
 			);
 
@@ -2961,9 +2964,34 @@ class CAllCrmActivity
 		}
 
 		$result = $lb->Prepare($arOrder, $arFilter, $arGroupBy, $arNavStartParams, $arSelectFields, $arOptions);
-		return (is_object($result) && is_subclass_of($result, 'CAllDBResult'))
-			? new CCrmActivityDbResult($result, $arSelectFields)
-			: $result;
+		if (!is_object($result) || !is_subclass_of($result, 'CAllDBResult'))
+		{
+			return $result;
+		}
+
+		// A selection under the check of the permissions is read by a user: by the one the check is made for.
+		// The page is kept whole and cut only for a reader something may be closed to: anyone else reads the stream.
+		$concealment = null;
+		if (in_array('COMMUNICATIONS', $arSelectFields, true) && ($arFilter['CHECK_PERMISSIONS'] ?? null) !== 'N')
+		{
+			$concealment = is_array($arOptions) ? ($arOptions['CONCEALMENT'] ?? null) : null;
+			if (!($concealment instanceof FormActivityConcealment))
+			{
+				$permissions = is_array($arOptions) ? ($arOptions['PERMS'] ?? null) : null;
+				$concealment = FormActivityConcealment::forHitReader(
+					is_object($permissions)
+						? (int)$permissions->GetUserID()
+						: (int)Container::getInstance()->getContext()->getUserId()
+				);
+			}
+
+			if (!$concealment->mayClose())
+			{
+				$concealment = null;
+			}
+		}
+
+		return new CCrmActivityDbResult($result, $arSelectFields, $concealment);
 	}
 	public static function GetCount($arFilter, array $arOptions = null)
 	{
@@ -3134,6 +3162,35 @@ class CAllCrmActivity
 			if($sql !== '')
 			{
 				$sqlData['FROM'][] = $sql;
+			}
+		}
+
+		// A selection that tells the subject has no activity of a record whose client is closed to its reader.
+		if(($arFilter[FormActivityConcealment::WITHOUT_CLOSED_CLIENTS] ?? null) === true)
+		{
+			$concealment = self::concealmentOfHitReader();
+			$alias = $sender->GetTableAlias();
+			// The subject is cut of a hidden client and of an address of a type closed in its holder alike.
+			$conditions = [
+				$concealment->conditionOfNoClosedClient($alias),
+				$concealment->conditionOfNoClosedAddress($alias),
+			];
+			foreach ($conditions as $sql)
+			{
+				if($sql !== '')
+				{
+					$sqlData['WHERE'][] = $sql;
+				}
+			}
+		}
+
+		// One that narrows or sorts by the text, the settings or the files has no letter or call closed to him.
+		if(($arFilter[FormActivityConcealment::WITHOUT_CLOSED_CONTENT] ?? null) === true)
+		{
+			$sql = self::concealmentOfHitReader()->conditionOfNoClosedContent($sender->GetTableAlias());
+			if($sql !== '')
+			{
+				$sqlData['WHERE'][] = $sql;
 			}
 		}
 
@@ -4281,7 +4338,77 @@ class CAllCrmActivity
 				}
 			}
 		}
-		return $result;
+
+		// The memory above keeps the clients whole, for any user: the page is cut for the one of the hit.
+		return self::withoutClosedClientInfos($result, is_array($arOptions) ? $arOptions : []);
+	}
+
+	/**
+	 * The clients of activities ({@see self::PrepareClientInfos()}) without the ones closed to the user of the
+	 * hit: a contact or a company is the value of the client field of the records the activity is bound to.
+	 *
+	 * @param array<int, array<string, mixed>> $infos by the identifier of the activity
+	 * @param array<string, mixed> $options `NAMED_RECORDS` - `ENTITY_TYPE_ID` and `ENTITY_ID` the reader named;
+	 * `CONCEALMENT` - the cut the page of the hit goes through already, so its bindings are read once
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function withoutClosedClientInfos(array $infos, array $options): array
+	{
+		if ($infos === [])
+		{
+			return $infos;
+		}
+
+		$concealment = ($options['CONCEALMENT'] ?? null) instanceof FormActivityConcealment
+			? $options['CONCEALMENT']
+			: self::concealmentOfHitReader()
+		;
+		$closedTypeIds = $concealment->closedClientTypeIdsOfActivities(array_keys($infos));
+		// The parties of a letter or a call closed to the reader are none of his, whoever they are.
+		$closedContentIds = $closedTypeIds === [] ? [] : $concealment->closedContentIdsOf(array_keys($closedTypeIds));
+		$namedRecords = is_array($options['NAMED_RECORDS'] ?? null) ? $options['NAMED_RECORDS'] : [];
+		foreach ($closedTypeIds as $activityId => $typeIds)
+		{
+			$typeId = (int)($infos[$activityId]['ENTITY_TYPE_ID'] ?? 0);
+			$clientId = (int)($infos[$activityId]['ENTITY_ID'] ?? 0);
+			if (
+				isset($closedContentIds[$activityId])
+				|| (
+					isset($typeIds[$typeId])
+					&& $concealment->isClientHidden($activityId, $typeId, $clientId, $namedRecords)
+				)
+			)
+			{
+				$infos[$activityId] = [
+					'ENTITY_ID' => 0,
+					'ENTITY_TYPE_ID' => CCrmOwnerType::Undefined,
+					'TITLE' => GetMessage('CRM_ACTIVITY_HIDDEN_CLIENT'),
+					'SHOW_URL' => '',
+					'IS_HIDDEN' => true,
+				];
+			}
+		}
+
+		return $infos;
+	}
+
+	/**
+	 * The subject of a stored activity in a notification, as its addressee may read it: a subject the product
+	 * made of a client closed to him stays under the name of the kind of the activity. The stored row the caller
+	 * holds spares the read of it.
+	 */
+	private static function subjectOfNotice(int $activityId, $subject, int $addresseeId, array $storedRow = []): string
+	{
+		return $addresseeId > 0
+			? (new FormActivityConcealment($addresseeId))->subjectOf($activityId, (string)$subject, $storedRow)
+			: (string)$subject
+		;
+	}
+
+	/** What an activity gives to the user the hit is served to; a hit without a user has no reader. */
+	private static function concealmentOfHitReader(): FormActivityConcealment
+	{
+		return FormActivityConcealment::forHitReader((int)Container::getInstance()->getContext()->getUserId());
 	}
 
 	protected static function GetCommunicationFields()
@@ -6068,6 +6195,11 @@ class CAllCrmActivity
 
 	private static function registerAddEvent(array $bindings, array $fields, bool $checkPerms): void
 	{
+		if (empty($bindings))
+		{
+			return;
+		}
+
 		$eventId = self::createAddEvent($bindings[0]['OWNER_TYPE_ID'], $bindings[0]['OWNER_ID'], $fields, false);
 
 		if (empty($eventId))
@@ -6457,7 +6589,10 @@ class CAllCrmActivity
 		$permissionEntityType = CCrmPerms::ResolvePermissionEntityType($ownerTypeName, $ownerID);
 		return CCrmAuthorizationHelper::CheckUpdatePermission($permissionEntityType, $ownerID, $userPermissions);
 	}
-	public static function CheckItemUpdatePermission(array $fields, $userPermissions = null)
+	/**
+	 * @param array|null $bindings Current bindings of the activity as GetBindings() returns them; null loads them.
+	 */
+	public static function CheckItemUpdatePermission(array $fields, $userPermissions = null, ?array $bindings = null)
 	{
 		static $cache = [];
 
@@ -6475,7 +6610,7 @@ class CAllCrmActivity
 			return $cache[$ID][$userID];
 		}
 
-		$bindings = self::GetBindings($ID);
+		$bindings ??= self::GetBindings($ID);
 		if(is_array($bindings) && !empty($bindings))
 		{
 			if (self::checkBindingsUpdatePermission($bindings, $userPermissions))
@@ -6617,7 +6752,10 @@ class CAllCrmActivity
 		$permissionEntityType = CCrmPerms::ResolvePermissionEntityType($ownerTypeName, $ownerID);
 		return CCrmAuthorizationHelper::CheckUpdatePermission($permissionEntityType, $ownerID, $userPermissions);
 	}
-	public static function CheckItemCompletePermission(array $fields, $userPermissions = null)
+	/**
+	 * @param array|null $bindings Current bindings of the activity as GetBindings() returns them; null loads them.
+	 */
+	public static function CheckItemCompletePermission(array $fields, $userPermissions = null, ?array $bindings = null)
 	{
 		if(!$userPermissions)
 		{
@@ -6635,7 +6773,7 @@ class CAllCrmActivity
 			}
 		}
 
-		return self::CheckItemUpdatePermission($fields, $userPermissions);
+		return self::CheckItemUpdatePermission($fields, $userPermissions, $bindings);
 	}
 	public static function CheckDeletePermission($ownerType, $ownerID, $userPermissions = null)
 	{
@@ -6651,7 +6789,10 @@ class CAllCrmActivity
 		$permissionEntityType = CCrmPerms::ResolvePermissionEntityType($ownerTypeName, $ownerID);
 		return CCrmAuthorizationHelper::CheckDeletePermission($permissionEntityType, $ownerID, $userPermissions);
 	}
-	public static function CheckItemDeletePermission(array $fields, $userPermissions = null)
+	/**
+	 * @param array|null $bindings Current bindings of the activity as GetBindings() returns them; null loads them.
+	 */
+	public static function CheckItemDeletePermission(array $fields, $userPermissions = null, ?array $bindings = null)
 	{
 		$ID = isset($fields['ID']) ? (int)$fields['ID'] : 0;
 		if($ID <=  0)
@@ -6659,7 +6800,7 @@ class CAllCrmActivity
 			return false;
 		}
 
-		$bindings = self::GetBindings($ID);
+		$bindings ??= self::GetBindings($ID);
 		if(is_array($bindings) && !empty($bindings))
 		{
 			foreach($bindings as &$binding)
@@ -8497,6 +8638,12 @@ class CAllCrmActivity
 				{
 					$url = CCrmOwnerType::GetEntityShowPath(CCrmOwnerType::Activity, $ID);
 					$absoluteUrl = CCrmUrlUtil::ToAbsoluteUrl($url);
+					$subject = self::subjectOfNotice(
+						$ID,
+						$arFields['SUBJECT'] ?? '',
+						(int)$arFields['RESPONSIBLE_ID'],
+						$arFields,
+					);
 
 					/**
 					 * Supported phrase codes:
@@ -8508,15 +8655,19 @@ class CAllCrmActivity
 					$notifyMessage = static fn (?string $languageId = null) =>
 						Loc::getMessage(
 							"CRM_ACTIVITY_{$type}_RESPONSIBLE_IM_NOTIFY",
-							[ "#title#" => '<a href="' . $url . '">' . htmlspecialcharsbx($arFields['SUBJECT']) . '</a>' ],
+							[ "#title#" => '<a href="' . $url . '">' . htmlspecialcharsbx($subject) . '</a>' ],
 							$languageId,
 						)
 					;
 
-					$notifyMessageOut = static function (?string $languageId = null) use ($arFields, $type, $absoluteUrl) {
+					$notifyMessageOut = static function (?string $languageId = null) use (
+						$subject,
+						$type,
+						$absoluteUrl,
+					) {
 						$message = Loc::getMessage(
 							"CRM_ACTIVITY_{$type}_RESPONSIBLE_IM_NOTIFY",
-							[ "#title#" => htmlspecialcharsbx($arFields['SUBJECT']) ],
+							[ "#title#" => htmlspecialcharsbx($subject) ],
 							$languageId,
 						);
 
@@ -8566,7 +8717,7 @@ class CAllCrmActivity
 						$message = static fn (?string $languageId = null) =>
 							Loc::getMessage(
 								"CRM_ACTIVITY_{$type}_RESPONSIBLE_IM_NOTIFY",
-								[ "#title#" => htmlspecialcharsbx($arFields['SUBJECT']) ],
+								[ "#title#" => htmlspecialcharsbx($subject) ],
 								$languageId,
 							)
 						;
@@ -8705,6 +8856,12 @@ class CAllCrmActivity
 						if ($bHasPermissions)
 						{
 							$arMessageFields["TO_USER_ID"] = $params['START_RESPONSIBLE_ID'];
+							$subject = self::subjectOfNotice(
+								(int)$activityID,
+								$params['SUBJECT'] ?? '',
+								(int)$params['START_RESPONSIBLE_ID'],
+								$params['STORED_ROW'] ?? [],
+							);
 							/**
 							 * Supported phrase codes:
 							 * CRM_ACTIVITY_MEETING_NOT_RESPONSIBLE_IM_NOTIFY
@@ -8715,15 +8872,19 @@ class CAllCrmActivity
 							$arMessageFields["NOTIFY_MESSAGE"] = static fn (?string $languageId = null) =>
 								Loc::getMessage(
 									"CRM_ACTIVITY_{$type}_NOT_RESPONSIBLE_IM_NOTIFY",
-									[ "#title#" => '<a href="' . $url . '">' . htmlspecialcharsbx($params['SUBJECT']) . '</a>' ],
+									[ "#title#" => '<a href="' . $url . '">' . htmlspecialcharsbx($subject) . '</a>' ],
 									$languageId,
 								)
 							;
 
-							$arMessageFields["NOTIFY_MESSAGE_OUT"] = static function (?string $languageId = null) use ($type, $params, $absoluteUrl) {
+							$arMessageFields["NOTIFY_MESSAGE_OUT"] = static function (?string $languageId = null) use (
+								$type,
+								$subject,
+								$absoluteUrl,
+							) {
 								$message = Loc::getMessage(
 									"CRM_ACTIVITY_{$type}_NOT_RESPONSIBLE_IM_NOTIFY",
-									[ "#title#" => htmlspecialcharsbx($params['SUBJECT']) ],
+									[ "#title#" => htmlspecialcharsbx($subject) ],
 									$languageId,
 								);
 
@@ -8765,7 +8926,7 @@ class CAllCrmActivity
 								'COMPONENT_PARAMS' => [
 									'SUBJECT' => $notifyMessageSubject,
 									'ENTITY' => [
-										'TITLE' => htmlspecialcharsbx($params['SUBJECT']),
+										'TITLE' => htmlspecialcharsbx($subject),
 										'HREF' => $url,
 										'ENTITY_TYPE' => strtolower($type),
 										'CONTENT_TYPE' => 'text',
@@ -8796,6 +8957,12 @@ class CAllCrmActivity
 						}
 
 						$arMessageFields["TO_USER_ID"] = $params['FINAL_RESPONSIBLE_ID'];
+						$subject = self::subjectOfNotice(
+							(int)$activityID,
+							$params['SUBJECT'] ?? '',
+							(int)$params['FINAL_RESPONSIBLE_ID'],
+							$params['STORED_ROW'] ?? [],
+						);
 						if ($bHasPermissions)
 						{
 							/**
@@ -8808,14 +8975,18 @@ class CAllCrmActivity
 							$arMessageFields["NOTIFY_MESSAGE"] = static fn (?string $languageId = null) =>
 								Loc::getMessage(
 									"CRM_ACTIVITY_{$type}_RESPONSIBLE_IM_NOTIFY",
-									[ "#title#" => '<a href="' . $url . '">' . htmlspecialcharsbx($params['SUBJECT']) . '</a>' ],
+									[ "#title#" => '<a href="' . $url . '">' . htmlspecialcharsbx($subject) . '</a>' ],
 									$languageId,
 								)
 							;
-							$arMessageFields["NOTIFY_MESSAGE_OUT"] = static function (?string $languageId = null) use ($type, $params, $absoluteUrl){
+							$arMessageFields["NOTIFY_MESSAGE_OUT"] = static function (?string $languageId = null) use (
+								$type,
+								$subject,
+								$absoluteUrl,
+							) {
 								$message = Loc::getMessage(
 									"CRM_ACTIVITY_{$type}_RESPONSIBLE_IM_NOTIFY",
-									[ "#title#" => htmlspecialcharsbx($params['SUBJECT']) ],
+									[ "#title#" => htmlspecialcharsbx($subject) ],
 									$languageId,
 								);
 
@@ -8852,7 +9023,7 @@ class CAllCrmActivity
 							$message = static fn (?string $languageId = null) =>
 								Loc::getMessage(
 									"CRM_ACTIVITY_{$type}_RESPONSIBLE_IM_NOTIFY",
-									[ "#title#" => htmlspecialcharsbx($params['SUBJECT']) ],
+									[ "#title#" => htmlspecialcharsbx($subject) ],
 									$languageId,
 								)
 							;

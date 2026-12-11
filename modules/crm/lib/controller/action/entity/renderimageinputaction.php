@@ -11,11 +11,22 @@ class RenderImageInputAction extends \Bitrix\Main\Engine\Action
 {
 	protected $requisites = [];
 
-	public function run(string $fieldName, string $entityTypeName, int $entityId = 0, string $fieldValue = '', array $context = []): ?Component
+	public function run(
+		string $fieldName,
+		string $entityTypeName,
+		int $entityId = 0,
+		string $fieldValue = '',
+		array $context = [],
+	): Component|array|null
 	{
 		$entityTypeId = \CCrmOwnerType::ResolveId($entityTypeName);
 		$fileControlId = mb_strtolower($fieldName) . '_uploader';
 		$isRequisiteEntity = ($entityTypeId === \CCrmOwnerType::Requisite);
+		if ($fieldName === 'PHOTO' && \CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId))
+		{
+			return $this->renderPersonPhotoInput($entityTypeId, $entityId, $context);
+		}
+
 
 		if ($isRequisiteEntity)
 		{
@@ -81,6 +92,90 @@ class RenderImageInputAction extends \Bitrix\Main\Engine\Action
 				'INPUT_VALUE' => (int)$value,
 			]
 		);
+	}
+
+	private function renderPersonPhotoInput(int $entityTypeId, int $entityId, array $context): ?array
+	{
+		$factory = Container::getInstance()->getFactory($entityTypeId);
+		$item = $entityId > 0 ? $factory?->getItem($entityId) : null;
+		$categoryId = $item !== null ? (int)$item->getCategoryId()
+			: (int)($context['categoryId'] ?? $factory?->getDefaultCategory()?->getId() ?? 0);
+		$result = (new \Bitrix\Crm\Service\PersonPhotoUploadToken())->issue([
+			'userId' => (int)\Bitrix\Main\Engine\CurrentUser::get()->getId(),
+			'fieldName' => 'PHOTO', 'entityTypeId' => $entityTypeId, 'entityId' => $entityId,
+			'categoryId' => $categoryId,
+		]);
+		if (!$result->isSuccess())
+		{
+			$this->addError(\Bitrix\Crm\Controller\ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+		$data = $result->getData();
+
+		$context = [
+			'cid' => $data['controlId'],
+			'draftKey' => $data['context']['draftKey'],
+		];
+
+		return [
+			'html' => '',
+			'assets' => ['css' => [], 'js' => [], 'string' => []],
+			'additionalParams' => [
+				'uploadToken' => $data['uploadToken'],
+				'context' => $context,
+				'controller' => 'crm.service.personPhotoTemporaryUploaderController',
+				'controllerOptions' => ['uploadToken' => $data['uploadToken'], 'context' => $context],
+				'savedFile' => $this->getSavedPersonPhotoFile($entityTypeId, $item),
+			],
+		];
+	}
+
+	private function getSavedPersonPhotoFile(int $entityTypeId, ?\Bitrix\Crm\Item $item): ?array
+	{
+		$photoId = (int)$item?->get('PHOTO');
+		if ($item === null || $photoId <= 0)
+		{
+			return null;
+		}
+		$preview = Container::getInstance()->getRouter()->getPersonPhotoUrl(
+			(int)\Bitrix\Main\Engine\CurrentUser::get()->getId(),
+			[
+				'typeId' => $entityTypeId,
+				'itemId' => $item->getId(),
+				'categoryId' => (int)$item->getCategoryId(),
+			],
+			$photoId,
+			'preview',
+		);
+		if (!$preview->isSuccess())
+		{
+			return null;
+		}
+		$file = \Bitrix\Disk\AttachedObject::loadById($photoId)?->getFile();
+		$fileData = $file?->getFile();
+		if (
+			!is_array($fileData)
+			|| (string)$file->getName() === ''
+			|| !str_starts_with((string)($fileData['CONTENT_TYPE'] ?? ''), 'image/')
+			|| (int)($fileData['FILE_SIZE'] ?? 0) <= 0
+			|| (int)($fileData['WIDTH'] ?? 0) <= 0
+			|| (int)($fileData['HEIGHT'] ?? 0) <= 0
+		)
+		{
+			return null;
+		}
+
+		return [
+			'serverFileId' => 'crm-person-photo:' . $photoId,
+			'name' => $file->getName(),
+			'type' => $fileData['CONTENT_TYPE'],
+			'size' => (int)$fileData['FILE_SIZE'],
+			'width' => (int)$fileData['WIDTH'],
+			'height' => (int)$fileData['HEIGHT'],
+			'serverPreviewUrl' => $preview->getData()['url'],
+			'preload' => false,
+		];
 	}
 
 	protected function checkRequisiteAccess(int $entityId, array $context = []): bool

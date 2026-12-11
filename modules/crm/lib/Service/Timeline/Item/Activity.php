@@ -15,6 +15,7 @@ use Bitrix\Crm\Service\Timeline\Layout\Menu\MenuItemFactory;
 use Bitrix\Crm\Settings\WorkTime;
 use Bitrix\Ui\Public\Enum\IconSet\Outline;
 use Bitrix\Crm\Timeline\Entity\NoteTable;
+use Bitrix\Crm\Timeline\TimelineType;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\DateTime;
 use CCrmActivity;
@@ -250,6 +251,17 @@ abstract class Activity extends Configurable implements Deadlinable
 	protected function getActivityId(): int
 	{
 		return $this->getModel()->getAssociatedEntityId();
+	}
+
+	protected function getRecordActivityId(): ?int
+	{
+		$model = $this->getModel();
+		return $model->isScheduled()
+			|| ($model->getTypeId() === TimelineType::ACTIVITY
+				&& $model->getAssociatedEntityTypeId() === CCrmOwnerType::Activity)
+			? $this->getActivityId()
+			: null
+		;
 	}
 
 	public function getDeadline(): ?DateTime

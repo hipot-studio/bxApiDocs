@@ -12,6 +12,13 @@ class CCrmTax
 	private static $DEFAULT_VAT_RATE = null;
 	private static $bVatMode = null;
 
+	public static function clearVatCache(): void
+	{
+		self::$VAT_RATES = null;
+		self::$DEFAULT_VAT_RATE = null;
+		self::$bVatMode = null;
+	}
+
 	public static function GetAll()
 	{
 		$taxes = self::$TAXES ?? null;

@@ -17,12 +17,14 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Kanban\Entity\Deadlines\DeadlinesStageManager;
 use Bitrix\Crm\Kanban\ViewMode;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\Crm\RelationIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\EditorAdapter;
 use Bitrix\Crm\Synchronization\UserFieldSynchronizer;
 use Bitrix\Crm\Tracking;
 use Bitrix\Crm\V2\Internal\Service\PaySystem\PrintOperation;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\Engine\Response;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
@@ -170,7 +172,7 @@ class CrmQuoteDetailsComponent extends FactoryBased
 				$communications['type'] = 'EMAIL';
 			}
 		}
-		elseif ($hasLead && !empty($this->item->getLead()->getEmail()))
+		elseif ($hasLead && !empty($this->item->getLead()->getEmail()) && !$this->isLeadClosed())
 		{
 			$communications = [
 				'entityId' => $this->item->getLeadId(),
@@ -181,6 +183,11 @@ class CrmQuoteDetailsComponent extends FactoryBased
 			];
 		}
 
+		if (!empty($communications['entityId']) && $this->isClosedEmailRecipient($communications))
+		{
+			$communications = [];
+		}
+
 		return [
 			'communications' => [
 				$communications
@@ -189,6 +196,43 @@ class CrmQuoteDetailsComponent extends FactoryBased
 			'ownerType' => $this->factory->getEntityName(),
 			'ownerId' => $this->item->getId(),
 		];
+	}
+
+	/**
+	 * Whether the client the letter of the quote is offered to is closed to the reader - the client field of the
+	 * quote that holds it, or the e-mail of the client: the settings of the letter carry its name and its address.
+	 */
+	private function isClosedEmailRecipient(array $communication): bool
+	{
+		if ($this->item->isNew())
+		{
+			return false;
+		}
+
+		return ToRepository::isClosedRecipient(
+			ItemIdentifier::createByItem($this->item),
+			\CCrmOwnerType::ResolveID((string)($communication['entityType'] ?? '')),
+			(int)$communication['entityId'],
+			null,
+			\CCrmFieldMulti::EMAIL,
+		);
+	}
+
+	/**
+	 * Whether the lead of the quote is closed to the reader: a lead is no client the rule of a recipient knows,
+	 * its field is asked by itself.
+	 */
+	private function isLeadClosed(): bool
+	{
+		if ($this->item->isNew())
+		{
+			return false;
+		}
+
+		$readerId = (int)Container::getInstance()->getContext()->getUserId();
+		$closedKeys = (new LegacyRowConcealment())->closedRowKeys(\CCrmOwnerType::Quote, null, $readerId);
+
+		return isset($closedKeys[Item::FIELD_NAME_LEAD_ID]);
 	}
 
 	protected function getCommunications(?EntityObject $client): array
@@ -515,7 +559,14 @@ class CrmQuoteDetailsComponent extends FactoryBased
 	{
 		if ($tabCode === static::TAB_NAME_DEALS)
 		{
-			if ($this->item->getDealId() > 0 && $this->item->getDeal() && !$this->item->isNew())
+			// The deal the quote is made of is named only to a reader the deal of the quote is not closed to; the
+			// others get the list, the way the legacy card of a deal treats its quote.
+			if (
+				$this->item->getDealId() > 0
+				&& !$this->editorAdapter->isSystemFieldUnavailable(Item\Quote::FIELD_NAME_DEAL_ID)
+				&& $this->item->getDeal()
+				&& !$this->item->isNew()
+			)
 			{
 				$dealTitle = htmlspecialcharsbx($this->item->getDeal()->getTitle());
 				$linkToDealDetails = Container::getInstance()->getRouter()->getItemDetailUrl(\CCrmOwnerType::Deal, $this->item->getDealId());
@@ -640,13 +691,6 @@ class CrmQuoteDetailsComponent extends FactoryBased
 
 		$this->convertFilesToAttachedObjectIfRequired($this->item);
 
-		$storageElementIds = array_unique($this->item->getStorageElementIds() ?? []);
-		$filesData = AttachedObjectService::loadFilesData(
-			$storageElementIds,
-			$this->item->getId(),
-			\CCrmOwnerType::Quote
-		);
-
 		$additionalData = [];
 		Tracking\UI\Details::prepareEntityData(
 			$this->item->getEntityTypeId(),
@@ -657,25 +701,59 @@ class CrmQuoteDetailsComponent extends FactoryBased
 		{
 			$this->editorAdapter->addEntityData($name, $value);
 		}
-		$this->editorAdapter->addEntityData('UTM_VIEW_HTML', EditorAdapter::getUtmEntityData($this->item));
-		$locationString = CCrmLocations::getLocationStringByCode($this->item->getLocationId());
-		if (empty($locationString))
+		// The tags and the location are rendered by components of their own: a value the adapter leaves out for the
+		// reader is not built at all.
+		if (!$this->editorAdapter->isValueKeyClosed('UTM_VIEW_HTML'))
 		{
-			$locationString = '';
+			$this->editorAdapter->addEntityData('UTM_VIEW_HTML', EditorAdapter::getUtmEntityData($this->item));
 		}
-		$this->editorAdapter->addEntityData(Item\Quote::FIELD_NAME_LOCATION_ID . '_VIEW_HTML', $locationString);
-		$this->editorAdapter->addEntityData(
-			Item\Quote::FIELD_NAME_LOCATION_ID . '_EDIT_HTML',
-			EditorAdapter::getLocationFieldHtml(
-				$this->item,
-				Item\Quote::FIELD_NAME_LOCATION_ID
-			)
-		);
-		$this->editorAdapter->addEntityData(
-			'IS_USE_NUMBER_IN_TITLE_PLACEHOLDER',
-			\Bitrix\Crm\Settings\QuoteSettings::getCurrent()->isUseNumberInTitlePlaceholder(),
-		);
+		$locationViewKey = Item\Quote::FIELD_NAME_LOCATION_ID . '_VIEW_HTML';
+		if (!$this->editorAdapter->isValueKeyClosed($locationViewKey))
+		{
+			$locationString = CCrmLocations::getLocationStringByCode($this->item->getLocationId());
+			if (empty($locationString))
+			{
+				$locationString = '';
+			}
+			$this->editorAdapter->addEntityData($locationViewKey, $locationString);
+		}
+		$locationEditKey = Item\Quote::FIELD_NAME_LOCATION_ID . '_EDIT_HTML';
+		if (!$this->editorAdapter->isValueKeyClosed($locationEditKey))
+		{
+			$this->editorAdapter->addEntityData(
+				$locationEditKey,
+				EditorAdapter::getLocationFieldHtml(
+					$this->item,
+					Item\Quote::FIELD_NAME_LOCATION_ID
+				)
+			);
+		}
+		$isNumberUsed = \Bitrix\Crm\Settings\QuoteSettings::getCurrent()->isUseNumberInTitlePlaceholder();
+		$this->editorAdapter->addEntityData('IS_USE_NUMBER_IN_TITLE_PLACEHOLDER', $isNumberUsed);
+		// The script of the card builds the caption the way the heading is built (Item\Quote::getTitlePlaceholder()):
+		// without a number or a date closed to the reader.
+		$concealment = new LegacyRowConcealment();
+		$isClosed = static fn (string $fieldName): bool => $isNumberUsed
+			&& $concealment->isClosedInHeading(\CCrmOwnerType::Quote, null, $fieldName)
+		;
+		$this->editorAdapter
+			->addEntityData('IS_NUMBER_CLOSED_IN_TITLE_PLACEHOLDER', $isClosed(Item\Quote::FIELD_NAME_NUMBER))
+			->addEntityData('IS_BEGINDATE_CLOSED_IN_TITLE_PLACEHOLDER', $isClosed(Item::FIELD_NAME_BEGIN_DATE))
+		;
 
+		// The files are added past the filter of the adapter, so a block of the files hidden from the reader
+		// takes them out here: neither the identifiers nor the files themselves reach the page.
+		if ($this->editorAdapter->isSystemFieldUnavailable(EditorAdapter::FIELD_FILES))
+		{
+			return;
+		}
+
+		$storageElementIds = array_unique($this->item->getStorageElementIds() ?? []);
+		$filesData = AttachedObjectService::loadFilesData(
+			$storageElementIds,
+			$this->item->getId(),
+			\CCrmOwnerType::Quote
+		);
 		$this->editorAdapter
 			->addEntityData(Item\Quote::FIELD_NAME_STORAGE_TYPE, $this->item->getStorageTypeId())
 			->addEntityData(Item\Quote::FIELD_NAME_STORAGE_ELEMENTS, $storageElementIds)
@@ -1059,6 +1137,7 @@ class CrmQuoteDetailsComponent extends FactoryBased
 				return [];
 			}
 
+			$isDealDropped = false;
 			if (!array_key_exists(Item\Quote::FIELD_NAME_DEAL_ID, $data))
 			{
 				$dealId = $sourceQuote->getDealId();
@@ -1073,14 +1152,31 @@ class CrmQuoteDetailsComponent extends FactoryBased
 						|| !$this->userPermissionsService->item()->canRead(\CCrmOwnerType::Deal, $dealId)
 					)
 					{
-						$this->errorCollection[] = new Error(Loc::getMessage('CRM_COMMON_ERROR_ACCESS_DENIED'));
+						// A deal hidden from the user is answered the same, readable or not: the copy goes
+						// without a deal he may not read, and the refusal would tell him the hidden value.
+						$hiddenNames = EditorAdapter::getUnavailableSystemFieldNames(\CCrmOwnerType::Quote, null);
+						if (!in_array(Item\Quote::FIELD_NAME_DEAL_ID, $hiddenNames, true))
+						{
+							$this->errorCollection[] = new Error(Loc::getMessage('CRM_COMMON_ERROR_ACCESS_DENIED'));
 
-						return [];
+							return [];
+						}
+						$isDealDropped = true;
 					}
-
-					$data[Item\Quote::FIELD_NAME_DEAL_ID] = $dealId;
+					else
+					{
+						$data[Item\Quote::FIELD_NAME_DEAL_ID] = $dealId;
+					}
 				}
 			}
+
+			$setData = parent::processItemFieldValues($data);
+			if ($isDealDropped && $setData !== [])
+			{
+				$setData[Item\Quote::FIELD_NAME_DEAL_ID] = 0;
+			}
+
+			return $setData;
 		}
 
 		return parent::processItemFieldValues($data);

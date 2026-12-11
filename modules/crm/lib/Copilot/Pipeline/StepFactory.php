@@ -9,7 +9,9 @@ use Bitrix\Crm\Activity\Provider\Email;
 use Bitrix\Crm\Activity\Provider\OpenLine;
 use Bitrix\Crm\Copilot\CallAssessment\CallAssessmentItemChecker;
 use Bitrix\Crm\Copilot\CallAssessment\ItemFactory;
+use Bitrix\Crm\Copilot\ManualLaunch\PermissionMap;
 use Bitrix\Crm\Integration\AI\AIManager;
+use Bitrix\Crm\Integration\AI\JobRepository;
 use Bitrix\Crm\Integration\AI\Enum\GlobalSetting;
 use Bitrix\Crm\Integration\AI\Operation\AbstractOperation;
 use Bitrix\Crm\Integration\AI\Operation\AnalyzeCommunication;
@@ -26,6 +28,7 @@ use Bitrix\Crm\Integration\AI\Operation\ScoreCallV2;
 use Bitrix\Crm\Integration\AI\Operation\ScreeningRepeatSaleItem;
 use Bitrix\Crm\Integration\AI\Operation\SummarizeCallTranscription;
 use Bitrix\Crm\Integration\AI\Operation\TranscribeCallRecording;
+use Bitrix\Crm\Integration\AI\Result;
 use Bitrix\Crm\Integration\StorageType;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
@@ -42,6 +45,11 @@ final readonly class StepFactory
 
 	public function create(string $operationClass, StepContext $context): ?AbstractOperation
 	{
+		if ($context->hasLaunchSnapshot() && $context->getAdmittedSettings($operationClass) === null)
+		{
+			return null;
+		}
+
 		return match ($operationClass)
 		{
 			TranscribeCallRecording::class => $this->createTranscribe($context),
@@ -117,7 +125,7 @@ final readonly class StepFactory
 	 */
 	private function createSummarize(StepContext $context): ?AbstractOperation
 	{
-		if (!AIManager::isEnabledInGlobalSettings(GlobalSetting::Summarize))
+		if (!$this->isGlobalSettingEnabled($context, SummarizeCallTranscription::class, GlobalSetting::Summarize))
 		{
 			return null;
 		}
@@ -175,7 +183,7 @@ final readonly class StepFactory
 			;
 		}
 
-		$transcriptionResult = $this->resultResolver->resolve(TranscribeCallRecording::class, $context);
+		$transcriptionResult = $this->resolveInputResult(TranscribeCallRecording::class, $context);
 		$transcription = (string)($transcriptionResult?->getPayload()?->transcription ?? '');
 		if (empty($transcription))
 		{
@@ -199,12 +207,15 @@ final readonly class StepFactory
 	 */
 	private function createFillFields(StepContext $context): ?AbstractOperation
 	{
-		if ($context->getExtra('fillFieldsEntityAllowed') === false)
+		$settings = $context->getAdmittedSettings(FillItemFieldsFromCallTranscription::class);
+		if (($settings['fillFieldsEntityAllowed'] ?? $context->getExtra('fillFieldsEntityAllowed')) === false)
 		{
 			return null;
 		}
 
-		if (!AIManager::isEnabledInGlobalSettings(GlobalSetting::FillItemFromCall))
+		if (!$this->isGlobalSettingEnabled(
+			$context, FillItemFieldsFromCallTranscription::class, GlobalSetting::FillItemFromCall,
+		))
 		{
 			return null;
 		}
@@ -242,7 +253,7 @@ final readonly class StepFactory
 			return null;
 		}
 
-		$summarizeResult = $this->resultResolver->resolve(SummarizeCallTranscription::class, $context);
+		$summarizeResult = $this->resolveInputResult(SummarizeCallTranscription::class, $context);
 		$summary = (string)($summarizeResult?->getPayload()?->summary ?? '');
 		if (empty($summary))
 		{
@@ -307,7 +318,7 @@ final readonly class StepFactory
 	 */
 	private function createScoreCall(StepContext $context): ?AbstractOperation
 	{
-		if (!AIManager::isEnabledInGlobalSettings(GlobalSetting::CallAssessment))
+		if (!$this->isGlobalSettingEnabled($context, ScoreCall::class, GlobalSetting::CallAssessment))
 		{
 			return null;
 		}
@@ -317,7 +328,7 @@ final readonly class StepFactory
 			return null;
 		}
 
-		$transcriptionResult = $this->resultResolver->resolve(TranscribeCallRecording::class, $context);
+		$transcriptionResult = $this->resolveInputResult(TranscribeCallRecording::class, $context);
 		$transcription = (string)($transcriptionResult?->getPayload()?->transcription ?? '');
 		if (empty($transcription))
 		{
@@ -325,7 +336,7 @@ final readonly class StepFactory
 		}
 
 		$assessmentSettingsId = $context->getExtra('assessmentSettingsId');
-		$userId = $context->isManualLaunch()
+		$userId = ($context->hasLaunchSnapshot() || $context->isManualLaunch())
 			? $context->getUserId()
 			: ($transcriptionResult->getUserId() ?? $context->getUserId())
 		;
@@ -348,7 +359,7 @@ final readonly class StepFactory
 	 */
 	private function createScoreCallV2(StepContext $context): ?AbstractOperation
 	{
-		if (!AIManager::isEnabledInGlobalSettings(GlobalSetting::CallAssessment))
+		if (!$this->isGlobalSettingEnabled($context, ScoreCallV2::class, GlobalSetting::CallAssessment))
 		{
 			return null;
 		}
@@ -358,7 +369,7 @@ final readonly class StepFactory
 			return null;
 		}
 
-		$transcriptionResult = $this->resultResolver->resolve(TranscribeCallRecording::class, $context);
+		$transcriptionResult = $this->resolveInputResult(TranscribeCallRecording::class, $context);
 		$transcription = (string)($transcriptionResult?->getPayload()?->transcription ?? '');
 		if (empty($transcription))
 		{
@@ -377,7 +388,8 @@ final readonly class StepFactory
 
 		$operation = new ScoreCallV2(
 			new ItemIdentifier(CCrmOwnerType::Activity, $context->getActivityId()),
-			$transcriptionResult->getUserId() ?? $context->getUserId(),
+			$context->hasLaunchSnapshot() ? $context->getUserId()
+				: ($transcriptionResult->getUserId() ?? $context->getUserId()),
 			$transcriptionResult->getJobId(),
 		);
 
@@ -393,7 +405,7 @@ final readonly class StepFactory
 	 */
 	private function createAnalyzeCommunication(StepContext $context): ?AbstractOperation
 	{
-		if (!AIManager::isEnabledInGlobalSettings(GlobalSetting::AnalyzeCommunication))
+		if (!$this->isGlobalSettingEnabled($context, AnalyzeCommunication::class, GlobalSetting::AnalyzeCommunication))
 		{
 			return null;
 		}
@@ -457,7 +469,7 @@ final readonly class StepFactory
 			;
 		}
 
-		$transcriptionResult = $this->resultResolver->resolve(TranscribeCallRecording::class, $context);
+		$transcriptionResult = $this->resolveInputResult(TranscribeCallRecording::class, $context);
 		$transcription = (string)($transcriptionResult?->getPayload()?->transcription ?? '');
 		if (empty($transcription))
 		{
@@ -467,7 +479,8 @@ final readonly class StepFactory
 		return new AnalyzeCommunication(
 			$target,
 			$transcription,
-			$transcriptionResult->getUserId() ?? $context->getUserId(),
+			$context->hasLaunchSnapshot() ? $context->getUserId()
+				: ($transcriptionResult->getUserId() ?? $context->getUserId()),
 			$transcriptionResult->getJobId(),
 		);
 	}
@@ -524,12 +537,36 @@ final readonly class StepFactory
 		return new ScreeningRepeatSaleItem($target);
 	}
 
+	private function isGlobalSettingEnabled(StepContext $context, string $operation, GlobalSetting $setting): bool
+	{
+		if ($context->hasLaunchSnapshot())
+		{
+			return $context->getAdmittedSettings($operation) !== null;
+		}
+
+		return AIManager::isEnabledInGlobalSettings($setting);
+	}
+
+	private function resolveInputResult(string $operation, StepContext $context): ?Result
+	{
+		return $context->hasLaunchSnapshot()
+			? JobRepository::getInstance()->getLaunchStepResult($operation, $context)
+			: $this->resultResolver->resolve($operation, $context)
+		;
+	}
+
 	private function shouldAutostartOperation(
 		StepContext $context,
 		int $operationType,
 		?ItemIdentifier $fillTarget = null,
 	): bool
 	{
+		if ($context->hasLaunchSnapshot())
+		{
+			$operation = PermissionMap::operationForType($operationType);
+
+			return $operation !== null && $context->getAdmittedSettings($operation) !== null;
+		}
 		if ($context->isManualLaunch())
 		{
 			return true;
@@ -620,6 +657,11 @@ final readonly class StepFactory
 
 	private function shouldAutostartScoreCall(StepContext $context): bool
 	{
+		if ($context->hasLaunchSnapshot())
+		{
+			return $context->getAdmittedSettings(ScoreCall::class) !== null
+				|| $context->getAdmittedSettings(ScoreCallV2::class) !== null;
+		}
 		if ($context->isManualLaunch() || !$this->isCallActivity($context))
 		{
 			return true;

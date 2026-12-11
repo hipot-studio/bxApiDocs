@@ -1,4 +1,5 @@
-<?
+<?php
+
 /**
  * Class implements all further interactions with "disk" module considering rest interface to disk`s attachments.
  *
@@ -17,12 +18,16 @@ use Bitrix\Tasks\Util\Assert;
 
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\Driver;
+use Bitrix\Disk\File;
 
 use Bitrix\Rest\RestException;
 use Bitrix\Rest\AccessException;
 
 use Bitrix\Main\Loader;
+use Bitrix\Main\SystemException;
 use Bitrix\Main\UserFieldTable;
+use Bitrix\Tasks\Internals\Log\LogFacade;
+use Throwable;
 
 abstract class Attachment
 {
@@ -92,6 +97,31 @@ abstract class Attachment
 		return false;
 	}
 
+	public static function replace($ownerId, array $values, array $parameters = [])
+	{
+		global $USER_FIELD_MANAGER;
+
+		$ownerId = Assert::expectStringNotNull($ownerId, '$ownerId');
+		$parameters['USER_ID'] = Assert::expectIntegerPositive($parameters['USER_ID'], '$parameters[USER_ID]');
+		$parameters['ENTITY_ID'] = Assert::expectStringNotNull($parameters['ENTITY_ID'], '$parameters[ENTITY_ID]');
+		$parameters['FIELD_NAME'] = Assert::expectStringNotNull($parameters['FIELD_NAME'], '$parameters[FIELD_NAME]');
+
+		static::checkFieldExistsThrowException($parameters['ENTITY_ID'], $parameters['FIELD_NAME']);
+
+		$fields = [$parameters['FIELD_NAME'] => $values];
+		if (!$USER_FIELD_MANAGER->CheckFields($parameters['ENTITY_ID'], $ownerId, $fields))
+		{
+			return false;
+		}
+
+		return (bool)$USER_FIELD_MANAGER->Update(
+			$parameters['ENTITY_ID'],
+			$ownerId,
+			$fields,
+			$parameters['USER_ID'],
+		);
+	}
+
 	public static function add($ownerId, array $fileParameters, array $parameters)
 	{
 		global $USER_FIELD_MANAGER;
@@ -115,6 +145,102 @@ abstract class Attachment
 		), $parameters['USER_ID']);
 
 		return static::getIdByFileId($fileId, $ownerId, $parameters['ENTITY_ID'], $parameters['FIELD_NAME']);
+	}
+
+	public static function addWithCompensation($ownerId, array $fileParameters, array $parameters)
+	{
+		global $USER_FIELD_MANAGER;
+
+		$ownerId = Assert::expectStringNotNull($ownerId, '$ownerId');
+		$fileParameters['NAME'] = Assert::expectStringNotNull($fileParameters['NAME'], '$fileParameters[NAME]');
+
+		$parameters['USER_ID'] = Assert::expectIntegerPositive($parameters['USER_ID'], '$parameters[USER_ID]');
+		$parameters['ENTITY_ID'] = Assert::expectStringNotNull($parameters['ENTITY_ID'], '$parameters[ENTITY_ID]');
+		$parameters['FIELD_NAME'] = Assert::expectStringNotNull($parameters['FIELD_NAME'], '$parameters[FIELD_NAME]');
+
+		static::checkFieldExistsThrowException($parameters['ENTITY_ID'], $parameters['FIELD_NAME']);
+
+		$fileId = static::uploadFile(
+			$fileParameters['NAME'],
+			$fileParameters['CONTENT'],
+			['USER_ID' => $parameters['USER_ID']],
+		);
+		if (!$fileId)
+		{
+			throw new RestException('Could not upload file to the storage');
+		}
+
+		$originalValue = null;
+		$updateAttempted = false;
+		$isUpdated = null;
+
+		try
+		{
+			$originalValue = static::getValue($ownerId, $parameters['ENTITY_ID'], $parameters['FIELD_NAME']);
+			$currentValue = $originalValue;
+			$currentValue[] = FileUserType::NEW_FILE_PREFIX . $fileId;
+
+			$updateAttempted = true;
+			$isUpdated = (bool)$USER_FIELD_MANAGER->Update($parameters['ENTITY_ID'], $ownerId, [
+				$parameters['FIELD_NAME'] => $currentValue,
+			], $parameters['USER_ID']);
+			if (!$isUpdated)
+			{
+				throw new RestException('Could not attach uploaded file');
+			}
+
+			$attachmentId = static::getIdByFileId(
+				$fileId,
+				$ownerId,
+				$parameters['ENTITY_ID'],
+				$parameters['FIELD_NAME'],
+			);
+			if (!$attachmentId)
+			{
+				throw new RestException('Could not find the created attachment');
+			}
+
+			return $attachmentId;
+		}
+		catch (Throwable $throwable)
+		{
+			$canDeleteFile = true;
+			if ($isUpdated || ($updateAttempted && $isUpdated === null))
+			{
+				$canDeleteFile = false;
+
+				try
+				{
+					$isRestored = $USER_FIELD_MANAGER->Update($parameters['ENTITY_ID'], $ownerId, [
+						$parameters['FIELD_NAME'] => $originalValue,
+					], $parameters['USER_ID']);
+					if (!$isRestored)
+					{
+						throw new SystemException('Could not restore attachments after an attachment failure');
+					}
+
+					$canDeleteFile = true;
+				}
+				catch (Throwable $cleanupThrowable)
+				{
+					static::logCleanupThrowable($cleanupThrowable);
+				}
+			}
+
+			if ($canDeleteFile)
+			{
+				try
+				{
+					static::deleteUploadedFile($fileId, $parameters['USER_ID']);
+				}
+				catch (Throwable $cleanupThrowable)
+				{
+					static::logCleanupThrowable($cleanupThrowable);
+				}
+			}
+
+			throw $throwable;
+		}
 	}
 
 	public static function delete($ownerId, $id, array $parameters = array())
@@ -176,6 +302,28 @@ abstract class Attachment
 		}
 
 		return $file->getId();
+	}
+
+	protected static function deleteUploadedFile($fileId, $userId)
+	{
+		static::includeDisk();
+
+		$file = File::getById((int)$fileId);
+		if ($file && !$file->delete((int)$userId))
+		{
+			throw new SystemException('Could not delete the uploaded file after an attachment failure');
+		}
+	}
+
+	protected static function logCleanupThrowable(Throwable $throwable)
+	{
+		try
+		{
+			LogFacade::logThrowable($throwable);
+		}
+		catch (Throwable)
+		{
+		}
 	}
 
 	protected static function getIdByFileId($fileId, $ownerId, $entityId, $fieldName)

@@ -195,6 +195,7 @@ final class Dictionary
 	public const ELEMENT_FILL_REQUIRED_FIELDS_POPUP = 'fill_required_fields_popup';
 	public const ELEMENT_CRM_MODE_CHANGE_POPUP = 'crm_mode_change_popup';
 	public const ELEMENT_COPILOT_BUTTON = 'copilot_button';
+	public const ELEMENT_DROP_MENU = 'drop_menu';
 	public const ELEMENT_FEEDBACK_SEND = 'feedback_send';
 	public const ELEMENT_FEEDBACK_REFUSED = 'feedback_refused';
 	public const ELEMENT_CONFLICT_ACCEPT_CHANGES = 'conflict_accept_changes';

@@ -12,6 +12,7 @@ use Bitrix\BIConnector\Internal\Operation\Builder\Dashboard\UnpublishDashboardOp
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
 use Bitrix\BIConnector\Internal\Operation\Builder\Refusal;
 use Bitrix\BIConnector\Superset\Logger\AiToolsLogger;
+use Bitrix\Main;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 
@@ -120,11 +121,11 @@ final class UnpublishDashboardTool extends BaseBiTool
 		{
 			if ($result->getError()->getCode() === FailureCode::DomainRule->value)
 			{
-				$result = Refusal::error(
-					FailureCode::DomainRule,
-					$result->getError()->getMessage() . '. '
-						. json_encode(['completed' => $result->getData()['completed']], JSON_UNESCAPED_UNICODE),
-				);
+				$result = Refusal::withSourceError((new Main\Result())->addError(new Main\Error(
+					$result->getError()->getMessage(),
+					FailureCode::DomainRule->value,
+					['completed' => $result->getData()['completed']],
+				)), $result->getData()['sourceError'] ?? null);
 			}
 
 			throw self::toMcpException($result);

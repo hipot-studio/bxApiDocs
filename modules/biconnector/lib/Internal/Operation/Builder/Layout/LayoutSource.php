@@ -32,7 +32,7 @@ final class LayoutSource
 		];
 		if ($response->hasErrors())
 		{
-			return Refusal::unavailableDashboard($response->getErrors(), $context);
+			return Refusal::unavailableDashboard($response->getErrors(), $context, $response->getSourceError());
 		}
 
 		$dashboard = $response->getData();

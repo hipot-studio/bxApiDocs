@@ -29,6 +29,9 @@ final class ListAutomatedSolutionsTool extends AbstractTool
 			description: <<<HEREDOC
 				Return CRM automated solutions (digital workplaces).
 				Call this tool to get a valid automatedSolutionId before creating a smart process or binding a smart process to a workplace.
+				Each workplace has its address: code is the last segment of its URL,
+				url is the relative path prefix of the workplace pages. The url alone is not a page and does not open;
+				to link to a page of the workplace, use the address of that page, e.g. pageUrl of its smart process.
 			HEREDOC,
 		))
 			->setProperties([

@@ -3,6 +3,9 @@
 namespace Bitrix\Crm\Recurring\Entity\Item;
 
 use Bitrix\Crm\Item;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyIntent;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskValueCopier;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\SaveActor;
 use Bitrix\Crm\Model\Dynamic\RecurringTable;
 use Bitrix\Crm\Recurring\Calculator;
 use Bitrix\Crm\Recurring\Entity\ParameterMapper\EntityForm;
@@ -157,7 +160,24 @@ final class DynamicNew extends DynamicEntity
 			$item->setProductRowsFromArrays($products);
 		}
 
-		$saveResult = $factory->getAddOperation($item)->launch();
+		$source = $this->basedId === null ? null : $factory->getItem($this->basedId);
+		$copyPlan = $source === null ? null : (new DiskValueCopier())->prepare(
+			$source, $item, $factory, SaveActor::current() ?: \CCrmSecurityHelper::GetCurrentUserID(),
+		);
+		$completed = false;
+		try
+		{
+			$save = static fn() => $factory->getAddOperation($item)->launch();
+			$saveResult = $copyPlan === null ? $save() : DiskCopyIntent::run($copyPlan, $save);
+			$completed = $saveResult->isSuccess();
+		}
+		finally
+		{
+			if ($copyPlan !== null && !$completed)
+			{
+				$copyPlan->cleanup();
+			}
+		}
 		if ($saveResult->isSuccess())
 		{
 			$this->templateId = $item->getId();

@@ -2,6 +2,8 @@
 
 namespace Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock;
 
+use Bitrix\Crm\Service\Timeline\Context;
+use Bitrix\Crm\Service\Timeline\Item\CardReader;
 use Bitrix\Crm\Service\Timeline\Layout\Action\Redirect;
 use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock;
 use Bitrix\Main\PhoneNumber\Parser;
@@ -24,6 +26,7 @@ final class Client extends ContentBlock
 	private array $data;
 	private ?string $title = null;
 	private ?int $userId = null;
+	private ?Context $context = null;
 
 	public function __construct(array $data, int $options = 0)
 	{
@@ -63,6 +66,14 @@ final class Client extends ContentBlock
 	public function setUserId(?int $userId): self
 	{
 		$this->userId = $userId;
+
+		return $this;
+	}
+
+	/** The card the block is drawn in: the communications of the client are cut for the reader of that card. */
+	public function setContext(?Context $context): self
+	{
+		$this->context = $context;
 
 		return $this;
 	}
@@ -110,9 +121,10 @@ final class Client extends ContentBlock
 			return null;
 		}
 
-		$url = isset($this->data['SHOW_URL']) ? new Uri($this->data['SHOW_URL']) : null;
+		$isHidden = !empty($this->data['IS_HIDDEN']);
+		$url = isset($this->data['SHOW_URL']) && !$isHidden ? new Uri($this->data['SHOW_URL']) : null;
 		$action = $url ? new Redirect($url) : null;
-		$formattedValue = $this->fetchFormattedValue();
+		$formattedValue = $isHidden ? '' : $this->fetchFormattedValue();
 		if (empty($formattedValue))
 		{
 			$result =  ContentBlockFactory::createTextOrLink($clientName, $action)
@@ -189,7 +201,12 @@ final class Client extends ContentBlock
 	{
 		$clientEntityTypeId = $this->data['ENTITY_TYPE_ID'] ?? null;
 		$clientEntityId = $this->data['ENTITY_ID'] ?? null;
-		if (!isset($clientEntityTypeId, $clientEntityId))
+		if (
+			!isset($clientEntityTypeId, $clientEntityId)
+			|| !empty($this->data['IS_HIDDEN'])
+			|| (int)$clientEntityTypeId <= 0
+			|| (int)$clientEntityId <= 0
+		)
 		{
 			return [];
 		}
@@ -205,7 +222,36 @@ final class Client extends ContentBlock
 			$clientEntityId,
 			$options
 		);
+		$fields = $clientInfo['ADVANCED_INFO']['MULTI_FIELDS'] ?? [];
 
-		return $clientInfo['ADVANCED_INFO']['MULTI_FIELDS'] ?? [];
+		return is_array($fields)
+			? $this->withoutCommunicationsClosedToTheReader($fields, (int)$clientEntityTypeId, (int)$clientEntityId)
+			: []
+		;
+	}
+
+	/**
+	 * The helper cuts the communications for the one whose permissions it is given - the responsible of the
+	 * activity. The card is read by somebody else: the types closed to its reader leave as well, and a pushed
+	 * card that lost them is read anew by every card.
+	 */
+	private function withoutCommunicationsClosedToTheReader(array $fields, int $clientTypeId, int $clientId): array
+	{
+		if ($this->context === null || $fields === [])
+		{
+			return $fields;
+		}
+
+		$closedTypeIds = CardReader::closedCommunicationTypeIds($this->context, $clientTypeId, $clientId);
+		$open = array_values(array_filter(
+			$fields,
+			static fn ($field): bool => !isset($closedTypeIds[(string)($field['TYPE_ID'] ?? '')]),
+		));
+		if (count($open) !== count($fields))
+		{
+			CardReader::noteValueLeftOut($this->context);
+		}
+
+		return $open;
 	}
 }

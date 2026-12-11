@@ -2,6 +2,7 @@
 
 namespace Bitrix\Crm\Search;
 
+use Bitrix\Crm\Entity\CommentsStorage;
 use Bitrix\Crm\Integrity\DuplicateCommunicationCriterion;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB;
@@ -149,6 +150,11 @@ abstract class SearchContentBuilder
 
 	public function build(int $entityId, array $options = null): void
 	{
+		if (SearchContentBuildDeferral::postpones($this->getEntityTypeId(), $entityId, $options ?? []))
+		{
+			return;
+		}
+
 		$fields = $this->prepareEntityFields($entityId);
 		if (is_array($fields))
 		{
@@ -289,7 +295,14 @@ abstract class SearchContentBuilder
 
 	protected function prepareUpdateData(string $tableName, string $searchContent): array
 	{
-		$helper = Application::getConnection()->getSqlHelper();
+		$connection = Application::getConnection();
+		$searchContent = CommentsStorage::prepareSearchContent(
+			$searchContent,
+			$tableName,
+			$this->getSearchFieldName(),
+			$connection,
+		);
+		$helper = $connection->getSqlHelper();
 		$preparedSearchContent = $helper->forSql($searchContent);
 		$encryptedSearchContent = sha1($searchContent);
 
@@ -482,15 +495,21 @@ abstract class SearchContentBuilder
 	private function saveSearchContent(string $tableName, string $columnName, int $entityId, SearchMap $map): ?DB\Result
 	{
 		$connection = Application::getConnection();
+		$searchContent = CommentsStorage::prepareSearchContent(
+			$map->getString(),
+			$tableName,
+			$this->getSearchFieldName(),
+			$connection,
+		);
 
 		$merge = $connection->getSqlHelper()->prepareMerge(
 			$tableName,
 			[$columnName],
 			[
-				$this->getSearchFieldName() => $map->getString(),
+				$this->getSearchFieldName() => $searchContent,
 				$columnName => $entityId,
 			],
-			$this->prepareUpdateData($tableName, $map->getString())
+			$this->prepareUpdateData($tableName, $searchContent),
 		);
 
 		if ($merge[0] !== '')

@@ -20,6 +20,8 @@ use Bitrix\Crm\Security\Controller\DynamicItem;
 use Bitrix\Crm\Service\Operation\Action;
 use Bitrix\Crm\Statistics;
 use Bitrix\Crm\UserField\Visibility\VisibilityManager;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\HiddenRequiredFieldGuard;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ArgumentOutOfRangeException;
@@ -61,6 +63,7 @@ abstract class Operation
 
 	protected $pullItem = [];
 	protected $pullParams = [];
+	private bool $duplicateCriteriaRegistered = false;
 
 	/** @var FieldAttributeManager */
 	protected $fieldAttributeManager = FieldAttributeManager::class;
@@ -128,36 +131,49 @@ abstract class Operation
 
 	public function launch(): Result
 	{
+		return $this->launchCore();
+	}
+
+	private function prepareCoreSave(bool &$saveStarted): Result
+	{
 		if (!$this->item->isNew())
 		{
 			$this->item->fill();
 		}
-
 		$checkResult = $this->preSaveChecks();
 		if ($checkResult)
 		{
-			$this->sendAnalytics($checkResult);
-
 			return $checkResult;
 		}
-
 		$this->itemBeforeSave = clone $this->item;
-		$result = $this->save();
+		$this->duplicateCriteriaRegistered = false;
+		$saveStarted = true;
 
-		if ($result->isSuccess() && $this->isFieldProcessionEnabled())
+		return $this->saveWithDuplicateCriteria();
+	}
+
+	protected function launchCore(): Result
+	{
+		$saveStarted = false;
+		try
 		{
-			$processFieldsResult = $this->processFieldsAfterSave();
-			if (!$processFieldsResult->isSuccess())
-			{
-				$result->addErrors($processFieldsResult->getErrors());
-			}
+			$result = $this->runSave(function () use (&$saveStarted): Result {
+				return $this->prepareCoreSave($saveStarted);
+			});
+		}
+		finally
+		{
+			$this->item->clearSaveContexts();
+		}
+		if (!$saveStarted)
+		{
+			$this->sendAnalytics($result);
+
+			return $result;
 		}
 
 		if ($result->isSuccess())
 		{
-			$this->invalidateV2ItemCache();
-
-			$this->updatePermissions();
 			$this->updateSearchIndexes();
 			$this->updateDuplicates();
 
@@ -279,6 +295,58 @@ abstract class Operation
 		return $result;
 	}
 
+	protected function runSave(callable $save): Result
+	{
+		return $save();
+	}
+
+	private function saveWithDuplicateCriteria(): Result
+	{
+		$preparation = $this->prepareItemSave();
+		if ($preparation !== null && !$preparation->isSuccess())
+		{
+			return $preparation;
+		}
+		$this->itemBeforeSave = clone $this->item;
+		try
+		{
+			$result = $this->save();
+		}
+		finally
+		{
+			$this->item->clearSaveContexts();
+		}
+
+		if ($result->isSuccess() && $this->isFieldProcessionEnabled())
+		{
+			$processFieldsResult = $this->processFieldsAfterSave();
+			if (!$processFieldsResult->isSuccess())
+			{
+				$result->addErrors($processFieldsResult->getErrors());
+			}
+		}
+
+		if ($result->isSuccess())
+		{
+			$completion = $this->afterItemSave();
+			if (!$completion->isSuccess())
+			{
+				return $completion;
+			}
+			$this->invalidateV2ItemCache();
+			$this->updatePermissions();
+
+			if ($this->shouldRegisterDuplicateCriteriaBeforeEffects())
+			{
+				$this->registerDuplicateCriteria();
+				$this->duplicateCriteriaRegistered = true;
+			}
+			$result->addErrors($this->synchronizeAfterSave()->getErrors());
+		}
+
+		return $result;
+	}
+
 	/**
 	 * Drops this item's entry from the V2 provider cache after a successful save. Every legacy
 	 * write (add/update/delete/copy/restore/import/conversion) passes through launch(), so this
@@ -343,7 +411,6 @@ abstract class Operation
 	public function processFieldsBeforeSave(): Result
 	{
 		$result = new Result();
-
 		if (!$this->fieldsCollection)
 		{
 			return $result;
@@ -351,19 +418,20 @@ abstract class Operation
 
 		foreach ($this->fieldsCollection as $field)
 		{
-			if ($this->item->isFieldDisabled($field->getName()))
+			if (!$this->shouldProcessField($field, false))
 			{
 				continue;
 			}
-
 			$fieldResult = $field->process($this->item, $this->getContext());
-			if (!$fieldResult->isSuccess())
-			{
-				$result->addErrors($fieldResult->getErrors());
-			}
+			$result->addErrors($fieldResult->getErrors());
 		}
 
 		return $result;
+	}
+
+	protected function shouldProcessField(Field $field, bool $afterSave): bool
+	{
+		return !$this->item->isFieldDisabled($field->getName());
 	}
 
 	/**
@@ -521,9 +589,14 @@ abstract class Operation
 		if ($this->isCheckRequiredOnlyChanged())
 		{
 			$changedFields = [];
+			$submittedFieldNames = $this->getSubmittedFieldNames();
 			foreach ($requiredFields as $fieldName)
 			{
-				if ($this->item->hasField($fieldName) && $this->item->isChanged($fieldName))
+				if (in_array($fieldName, $submittedFieldNames, true))
+				{
+					$changedFields[] = $fieldName;
+				}
+				elseif ($this->item->hasField($fieldName) && $this->item->isChanged($fieldName))
 				{
 					$changedFields[] = $fieldName;
 				}
@@ -640,7 +713,7 @@ abstract class Operation
 			}
 		}
 
-		return $result;
+		return $this->withHiddenRequiredFieldsConcealed($result);
 	}
 
 	/**
@@ -757,32 +830,29 @@ abstract class Operation
 	public function processFieldsAfterSave(): Result
 	{
 		$result = new Result();
-
-		if (!$this->fieldsCollection)
-		{
-			return $result;
-		}
-
 		$isChanged = false;
-		foreach ($this->fieldsCollection as $field)
+		if ($this->fieldsCollection)
 		{
-			if ($this->item->isFieldDisabled($field->getName()))
+			foreach ($this->fieldsCollection as $field)
 			{
-				continue;
-			}
-
-			$fieldResult = $field->processAfterSave($this->itemBeforeSave, $this->item, $this->getContext());
-			if (!$fieldResult->isSuccess())
-			{
-				$result->addErrors($fieldResult->getErrors());
-			}
-			elseif ($fieldResult->hasNewValues())
-			{
-				foreach($fieldResult->getNewValues() as $fieldName => $value)
+				if (!$this->shouldProcessField($field, true))
 				{
-					$this->item->set($fieldName, $value);
+					continue;
 				}
-				$isChanged = true;
+
+				$fieldResult = $field->processAfterSave($this->itemBeforeSave, $this->item, $this->getContext());
+				if (!$fieldResult->isSuccess())
+				{
+					$result->addErrors($fieldResult->getErrors());
+				}
+				elseif ($fieldResult->hasNewValues())
+				{
+					foreach($fieldResult->getNewValues() as $fieldName => $value)
+					{
+						$this->item->set($fieldName, $value);
+					}
+					$isChanged = true;
+				}
 			}
 		}
 
@@ -1214,6 +1284,28 @@ abstract class Operation
 
 		return $this;
 	}
+
+	/**
+	 * @return string[]
+	 */
+	public function getSubmittedFieldNames(): array
+	{
+		return $this->settings->getSubmittedFieldNames();
+	}
+
+	/**
+	 * Names of fields that came from a form. A required field from this list is checked for emptiness
+	 * even when only changed required fields are checked: an empty field sent again stays empty.
+	 *
+	 * @param string[] $fieldNames
+	 * @return $this
+	 */
+	public function setSubmittedFieldNames(array $fieldNames): self
+	{
+		$this->settings->setSubmittedFieldNames($fieldNames);
+
+		return $this;
+	}
 	//endregion
 
 	protected function saveToHistory(): Result
@@ -1377,7 +1469,10 @@ abstract class Operation
 
 	protected function updateDuplicates(): void
 	{
-		$this->registerDuplicateCriteria();
+		if (!$this->duplicateCriteriaRegistered)
+		{
+			$this->registerDuplicateCriteria();
+		}
 	}
 
 	protected function registerDuplicateCriteria(): void
@@ -1486,6 +1581,40 @@ abstract class Operation
 			$requiredFields,
 			VisibilityManager::getUserAccessCodes($this->getContext()->getUserId()),
 		);
+	}
+
+	/**
+	 * A required system field hidden from the user of the context stays required of them (API-08): when it
+	 * is empty, the save is refused with one error that names no field, instead of the error of the field
+	 * the user can neither see nor fill in. The errors of the fields they see are kept as they are.
+	 *
+	 * The reader is the user of the context, whether the access is checked or not: a list or a conversion
+	 * acting for the user checks the rights on its own and still writes for them. A context without a user
+	 * has nobody to hide anything from, so a system scenario gets the errors the way it did before; robots
+	 * and business processes do not check the required fields at all. The settings are read only when a
+	 * required field is actually empty.
+	 */
+	/**
+	 * Replaces the errors of the empty required fields hidden from the user by the one refusal of the guard.
+	 * A caller that adds errors of required fields after checkRequiredFields() passes the merged result here.
+	 */
+	public function withHiddenRequiredFieldsConcealed(Result $result): Result
+	{
+		if ($result->isSuccess())
+		{
+			return $result;
+		}
+
+		$categoryId = $this->item->isCategoriesSupported() ? $this->item->getCategoryId() : null;
+		$errors = (new HiddenRequiredFieldGuard())->concealRequiredErrors(
+			$result->getErrors(),
+			$this->item->getEntityTypeId(),
+			$categoryId === null ? null : [$categoryId],
+			$this->getContext()->getUserId(),
+			NameDictionary::Canonical,
+		);
+
+		return (new Result())->addErrors($errors);
 	}
 
 	/**
@@ -1640,6 +1769,12 @@ abstract class Operation
 			}
 		}
 
+		$preparation = $this->beforeItemSave();
+		if (!$preparation->isSuccess())
+		{
+			return $preparation;
+		}
+
 		if ($this->isItemChanged() && $this->isBeforeSaveActionsEnabled())
 		{
 			$actionsResult = $this->processActions(static::ACTION_BEFORE_SAVE);
@@ -1650,7 +1785,7 @@ abstract class Operation
 		}
 
 		// no changes - no actions
-		if (!$this->isItemChanged())
+		if (!$this->isItemChanged() && !$this->hasPendingChanges())
 		{
 			$this->resetModificationStampFields();
 			return new Result();
@@ -1723,5 +1858,40 @@ abstract class Operation
 			? $context->getUserId()
 			: null
 		;
+	}
+
+	protected function prepareItemSave(): ?Result
+	{
+		return null;
+	}
+
+	protected function beforeItemSave(): Result
+	{
+		return new Result();
+	}
+
+	protected function afterItemSave(): Result
+	{
+		return new Result();
+	}
+
+	protected function hasPendingChanges(): bool
+	{
+		return false;
+	}
+
+	protected function shouldRegisterDuplicateCriteriaBeforeEffects(): bool
+	{
+		return false;
+	}
+
+	protected function synchronizeAfterSave(): Result
+	{
+		return new Result();
+	}
+
+	protected function shouldUseDeferredDuplicateRegistration(): bool
+	{
+		return true;
 	}
 }

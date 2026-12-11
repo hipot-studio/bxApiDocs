@@ -8,11 +8,13 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED!==true)
 use Bitrix\Bizproc\Controller\Workflow\Starter;
 use Bitrix\Crm\Activity\LastCommunication\LastCommunicationTimeFormatter;
 use Bitrix\Crm\Attribute\FieldAttributeManager;
+use Bitrix\Crm\Component\EntityDetails\CardView\ViewKey;
 use Bitrix\Crm\Entity\EntityEditorConfigScope;
 use Bitrix\Crm\EntityForm\ScopeAccess;
 use Bitrix\Crm\FieldContext\ContextManager;
 use Bitrix\Crm\FieldContext\Repository;
 use Bitrix\Crm\Integration\HumanResources\HumanResources;
+use Bitrix\Crm\Integration\PullManager;
 use Bitrix\Crm\Integration\Rest\AppPlacement;
 use Bitrix\Crm\Integration\UI\EntityEditor\MartaAIMarksRepository;
 use Bitrix\Crm\Integration\UI\EntityEditor\UnavailableFieldsChecker;
@@ -23,6 +25,8 @@ use Bitrix\Crm\Service\EditorAdapter\SchemeDecorator;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
 use Bitrix\Crm\V2\Internal\Service\Ai\FieldFillPolicyService;
+use Bitrix\Crm\V2\Internal\Service\SystemField\EditorLayoutConcealment;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Feature\EditorSettingsFeatureFlags;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\UI\Spotlight;
@@ -53,6 +57,8 @@ class CCrmEntityEditorComponent extends UIFormComponent
 
 	/** @var int|null */
 	protected $categoryId;
+
+	private ?EditorLayoutConcealment $layoutConcealment = null;
 
 	private static function isAdminForEntity(mixed $entityTypeID, ?int $categoryId): bool
 	{
@@ -219,6 +225,62 @@ class CCrmEntityEditorComponent extends UIFormComponent
 		];
 	}
 
+	protected function processParamsConfig(
+		array $config,
+		bool $isForceDefaultSectionName,
+		array $entityConfig = [],
+	): array
+	{
+		[$config, $defaultConfig] = parent::processParamsConfig($config, $isForceDefaultSectionName, $entityConfig);
+		$config = $this->applyReturningLeadSections($config, $entityConfig);
+
+		return [$this->withoutClosedElements($config, (string)$this->configID), $defaultConfig];
+	}
+
+	private function applyReturningLeadSections(array $config, array $entityConfig): array
+	{
+		if (
+			$this->entityTypeID !== CCrmOwnerType::Lead
+			|| $this->configID !== 'returning_lead_details'
+			|| !empty($this->arParams['~FORCE_DEFAULT_CONFIG'])
+		)
+		{
+			return $config;
+		}
+
+		$sourceConfig = $this->getGeneralLeadConfiguration();
+		if (is_array($sourceConfig))
+		{
+			$concealment = $this->layoutConcealment ??= new EditorLayoutConcealment();
+			$fieldsInfo = $this->getFieldsInfo($this->arResult['ENTITY_FIELDS'], $this->arResult['ENTITY_DATA']);
+			// Fields sealed in this layout still have their place in it: they must not move to an inherited section.
+			$config = (new \Bitrix\Crm\Integration\UI\EntityEditor\ReturningLeadSections())->apply(
+				$concealment->restore($config, (int)$this->entityTypeID, (string)$this->configID),
+				$sourceConfig,
+				$entityConfig,
+				$fieldsInfo['available'],
+			);
+		}
+
+		return $config;
+	}
+
+	protected function getGeneralLeadConfiguration(): ?array
+	{
+		$source = clone $this;
+		$source->configID = 'lead_details';
+		$source->arResult['SCOPE_PREFIX'] = 'lead_details';
+		// Read the existing ordinary card with the editor's scope fallback and access checks.
+		$source->arParams['ENTITY_ID'] = 1;
+		[, $config] = $source->getSavedScopeAndConfiguration(
+			$this->getConfiguration(),
+			EntityEditorConfigScope::UNDEFINED,
+			false,
+		);
+
+		return is_array($config) ? $config : null;
+	}
+
 	protected function processScheme(
 		array $config,
 		array $defaultConfig,
@@ -266,13 +328,13 @@ class CCrmEntityEditorComponent extends UIFormComponent
 					$additionalSectionIndex = $i;
 				}
 
-				if (
-					isset($defaultConfig[$sectionName])
-					&& is_array($defaultConfig[$sectionName])
-					&& !empty($defaultConfig[$sectionName]['data'])
-				)
+				$concealedKey = [EditorLayoutConcealment::DATA_KEY => true];
+				$defaultData = array_diff_key((array)($defaultConfig[$sectionName]['data'] ?? []), $concealedKey);
+				if (!empty($defaultData))
 				{
-					$configItem['data'] = $defaultConfig[$sectionName]['data'];
+					$configItem['data'] = $defaultData
+						+ array_intersect_key((array)($configItem['data'] ?? []), $concealedKey)
+					;
 				}
 
 				$elements = isset($configItem['elements']) && is_array($configItem['elements'])
@@ -531,6 +593,8 @@ class CCrmEntityEditorComponent extends UIFormComponent
 			Main\UserField\Dispatcher::class,
 			'prepareFieldInfo',
 		);
+
+		$this->arResult['SYSTEM_FIELD_FEATURE_FLAGS'] = (new EditorSettingsFeatureFlags())->getFlags();
 
 		$this->arResult['HOST_COLUMN_FOR_QUICK_EDITOR_ID'] = $this->arParams['HOST_COLUMN_FOR_QUICK_EDITOR_ID'] ?? null;
 
@@ -815,7 +879,45 @@ class CCrmEntityEditorComponent extends UIFormComponent
 			);
 			$this->arResult['PULL_MODULE_ID'] = 'crm';
 			$this->arResult['CAN_USE_PULL'] = Main\Config\Option::get('crm', 'can_use_pull_in_entity_editor', 'Y');
+
+			$this->initCardViewPull($pullManager);
 		}
+	}
+
+	// only the page subscribes: a result taken without the template (layout loader, mobile form) does it on its own
+	private function initCardViewPull(PullManager $pullManager): void
+	{
+		if (!empty($this->arParams['SKIP_TEMPLATE']))
+		{
+			return;
+		}
+
+		$entityTypeId = (int)$this->entityTypeID;
+		if ($entityTypeId !== CCrmOwnerType::Deal && !CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId))
+		{
+			return;
+		}
+
+		$view = ViewKey::fromConfigId((string)$this->configID);
+		if ($view === null)
+		{
+			return;
+		}
+
+		$pullTag = $pullManager->subscribeOnCardView($view->getConfigId());
+		if ($pullTag === null)
+		{
+			return;
+		}
+
+		$view = $view->withScope(
+			(string)($this->arResult['ENTITY_CONFIG_SCOPE'] ?? ''),
+			(int)($this->arResult['USER_SCOPE_ID'] ?? 0),
+		);
+		$this->arResult['CARD_VIEW'] = [
+			'view' => $view->toArray(),
+			'pullTag' => $pullTag,
+		];
 	}
 
 	protected function getDefaultFieldOptionFlags(int $entityTypeId, string $fieldName): int
@@ -883,7 +985,52 @@ class CCrmEntityEditorComponent extends UIFormComponent
 	protected function prepareConfig()
 	{
 		$this->prepareDefaultOptionFlags();
+		$this->sealLayoutOfTheCardAnew();
 		parent::prepareConfig();
+	}
+
+	/**
+	 * What the card carries in the layout it hands over is sealed for the card alone. It is sealed anew for the
+	 * layout this editor draws, so that out of a saved layout only a block of that very layout is ever opened.
+	 */
+	private function sealLayoutOfTheCardAnew(): void
+	{
+		$ofTheParams = $this->arParams['~ENTITY_CONFIG'] ?? null;
+		$ofTheResult = $this->arResult['ENTITY_CONFIG'] ?? null;
+
+		$anew = null;
+		if (is_array($ofTheParams))
+		{
+			$anew = $this->withoutClosedElements($ofTheParams, EditorLayoutConcealment::LAYOUT_OF_CARD);
+			$this->arParams['~ENTITY_CONFIG'] = $anew;
+		}
+		if (is_array($ofTheResult))
+		{
+			$this->arResult['ENTITY_CONFIG'] = $anew !== null && $ofTheResult === $ofTheParams
+				? $anew
+				: $this->withoutClosedElements($ofTheResult, EditorLayoutConcealment::LAYOUT_OF_CARD)
+			;
+		}
+	}
+
+	/**
+	 * The layout without the elements of the system fields closed to the reader. They are carried in the data
+	 * of their sections, so that the reader saving the layout keeps them.
+	 *
+	 * @param string $carriedFor the layout the elements carried in the given one were sealed for
+	 */
+	private function withoutClosedElements(array $config, string $carriedFor): array
+	{
+		$concealment = $this->layoutConcealment ??= new EditorLayoutConcealment();
+		$entityTypeId = (int)$this->entityTypeID;
+
+		return $concealment->forEditor(
+			$concealment->restore($config, $entityTypeId, $carriedFor),
+			$entityTypeId,
+			(string)$this->configID,
+			Container::getInstance()->getContext()->getUserId(),
+			array_map('strval', array_column($this->arResult['ENTITY_FIELDS'] ?? [], 'name')),
+		);
 	}
 
 	protected function getDefaultEntityConfigOptions(): array

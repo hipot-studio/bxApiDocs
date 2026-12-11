@@ -21,9 +21,16 @@ use Bitrix\Crm\Relation;
 use Bitrix\Crm\RelationIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Settings\InvoiceSettings;
+use Bitrix\Crm\V2\Internal\Service\Binding;
+use Bitrix\Crm\V2\Internal\Service\Item\Binding\PrimaryContactRestorer;
+use Bitrix\Crm\V2\Public\OwnerType;
+use Bitrix\Main\Application;
+use Bitrix\Main\Config\Feature\Context;
+use Bitrix\Main\DB\SqlException;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Repository\Exception\PersistenceException;
 use Bitrix\Main\Result;
 
 class RelationManager
@@ -49,6 +56,7 @@ class RelationManager
 	protected $relationsCache = [];
 	protected $customRelations;
 	protected $predefinedRelations;
+	private ?RelationIdentifier $unbindRelationIdentifier = null;
 
 	/**
 	 * Return array of entities that can be bind.
@@ -260,35 +268,123 @@ class RelationManager
 	 */
 	public function unbindTypes(RelationIdentifier $identifier): Result
 	{
-		$result = new Result();
+		$refusal = $this->getUnbindRefusal($identifier);
 
-		$existingRelation = $this->getRelation($identifier);
+		return $refusal ?? $this->deleteAndInvalidateRelation($identifier);
+	}
 
-		if (!$existingRelation)
+	private function isBindingPair(RelationIdentifier $identifier): bool
+	{
+		return $this->isBindingSourceType($identifier->getParentEntityTypeId())
+			&& $this->isBindingSourceType($identifier->getChildEntityTypeId());
+	}
+
+	private function isBindingSourceType(int $entityTypeId): bool
+	{
+		return in_array($entityTypeId, [1, 2, 3, 4, 7, 31], true)
+			|| OwnerType::isPossibleSmartProcessTypeId($entityTypeId);
+	}
+
+	private function getUnbindRefusal(RelationIdentifier $identifier): ?Result
+	{
+		$isGuarded = $this->isBindingPair($identifier);
+		$pool = $isGuarded ? Application::getInstance()->getConnectionPool() : null;
+		$pool?->useMasterOnly(true);
+		try
 		{
-			return $result->addError(
-				new Error('The types are not bound', static::ERROR_CODE_UNBIND_TYPES_TYPES_NOT_BOUND)
-			);
-		}
+			$existingRelation = $isGuarded
+				? $this->getFreshRelationForUnbind($identifier)
+				: $this->getRelation($identifier);
 
-		if ($existingRelation->isPredefined())
+			if (!$existingRelation)
+			{
+				return (new Result())->addError(
+					new Error('The types are not bound', static::ERROR_CODE_UNBIND_TYPES_TYPES_NOT_BOUND),
+				);
+			}
+
+			if ($existingRelation->isPredefined())
+			{
+				return (new Result())->addError(
+					new Error(
+						"A predefined relation can't be unbound",
+						static::ERROR_CODE_UNBIND_TYPES_RELATION_IS_PREDEFINED,
+					),
+				);
+			}
+
+			if ($isGuarded)
+			{
+				$result = (new Binding\TypeUnbindGuard())->check(
+					$identifier->getParentEntityTypeId(),
+					$identifier->getChildEntityTypeId(),
+				);
+
+				return $result->isSuccess() ? null : $result;
+			}
+
+			return null;
+		}
+		catch (SqlException|PersistenceException $exception)
 		{
-			return $result->addError(
-				new Error(
-					"A predefined relation can't be unbound",
-					static::ERROR_CODE_UNBIND_TYPES_RELATION_IS_PREDEFINED
-				)
-			);
-		}
+			if (!$isGuarded)
+			{
+				throw $exception;
+			}
 
-		$this->dropRelationsCache($identifier);
-		$bindResult = $this->deleteRelation($identifier);
-		if ($bindResult->isSuccess())
+			return (new Result())->addError(Binding\FailureFactory::create(Binding\ErrorCode::STORAGE_FAILED));
+		}
+		finally
 		{
-			$this->cleanRestCache();
+			$pool?->useMasterOnly(false);
 		}
+	}
 
-		return $bindResult;
+	private function deleteAndInvalidateRelation(RelationIdentifier $identifier): Result
+	{
+		$isGuarded = $this->isBindingPair($identifier);
+		$pool = $isGuarded ? Application::getInstance()->getConnectionPool() : null;
+		$pool?->useMasterOnly(true);
+		try
+		{
+			$result = $this->deleteRelation($identifier);
+			if ($result->isSuccess())
+			{
+				$this->dropRelationsCache($identifier);
+				$this->cleanRestCache();
+			}
+
+			return $result;
+		}
+		catch (SqlException|PersistenceException $exception)
+		{
+			if (!$isGuarded)
+			{
+				throw $exception;
+			}
+
+			return (new Result())->addError(Binding\FailureFactory::create(Binding\ErrorCode::STORAGE_FAILED));
+		}
+		finally
+		{
+			$pool?->useMasterOnly(false);
+		}
+	}
+
+	private function getFreshRelationForUnbind(RelationIdentifier $identifier): ?Relation
+	{
+		$previous = $this->unbindRelationIdentifier;
+		$this->unbindRelationIdentifier = $identifier;
+		try
+		{
+			return $this->getPredefinedRelations()->get($identifier)
+				?? $this->getCustomChildRelations($identifier->getParentEntityTypeId())->get($identifier)
+				?? $this->getCustomParentRelations($identifier->getChildEntityTypeId())->get($identifier);
+		}
+		finally
+		{
+			$this->unbindRelationIdentifier = $previous;
+		}
 	}
 
 	/**
@@ -537,7 +633,11 @@ class RelationManager
 					[DealContactTable::class, 'getDealContactIDs'],
 					[DealContactTable::class, 'getContactDealIDs'],
 					[DealContactTable::class, 'bindContactIDs'],
-					[DealContactTable::class, 'unbindContactIDs'],
+					static function(int $dealId, array $contactIds): void
+					{
+						DealContactTable::unbindContactIDs($dealId, $contactIds);
+						PrimaryContactRestorer::forOwners(\CCrmOwnerType::Deal, [$dealId], Context::getCurrent());
+					},
 					static function($fromId, $toId) {
 						DealContactTable::rebindAllDeals($fromId, $toId);
 						\CCrmDeal::Rebind(\CCrmOwnerType::Contact, $fromId, $toId);
@@ -552,7 +652,11 @@ class RelationManager
 					[LeadContactTable::class, 'getLeadContactIDs'],
 					[LeadContactTable::class, 'getContactLeadIDs'],
 					[LeadContactTable::class, 'bindContactIDs'],
-					[LeadContactTable::class, 'unbindContactIDs'],
+					static function(int $leadId, array $contactIds): void
+					{
+						LeadContactTable::unbindContactIDs($leadId, $contactIds);
+						PrimaryContactRestorer::forOwners(\CCrmOwnerType::Lead, [$leadId], Context::getCurrent());
+					},
 					static function($fromId, $toId) {
 						LeadContactTable::rebindAllLeads($fromId, $toId);
 						\CCrmLead::Rebind(\CCrmOwnerType::Contact, $fromId, $toId);
@@ -821,6 +925,18 @@ class RelationManager
 
 	protected function getCustomRelations(): Collection
 	{
+		if ($this->unbindRelationIdentifier !== null)
+		{
+			$collection = $this->mapTableClass::createCollection();
+			$entityObject = $this->fetchEntityObject($this->unbindRelationIdentifier);
+			if ($entityObject !== null)
+			{
+				$collection->add($entityObject);
+			}
+
+			return $this->ormCollectionToRelationCollection($collection);
+		}
+
 		if ($this->customRelations === null)
 		{
 			$collection = $this->mapTableClass::getList([

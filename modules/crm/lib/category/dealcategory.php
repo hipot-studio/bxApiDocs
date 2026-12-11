@@ -498,6 +498,7 @@ class DealCategory
 
 		/** @var Main\Entity\AddResult $result */
 		$result = null;
+		DealCategoryVisitTracker::getThreshold();
 		try
 		{
 			$result = DealCategoryTable::add($data);
@@ -646,6 +647,7 @@ class DealCategory
 
 		unset(self::$existMap[$ID]);
 		self::eraseStages($ID);
+		DealCategoryVisitTracker::eraseVisits((int)$ID);
 		self::erasePermissions($ID);
 
 		if(self::$all !== null)

@@ -3,11 +3,13 @@
 namespace Bitrix\Crm\Security\Role\UIAdapters\AccessRights\Commands;
 
 
+use Bitrix\Crm\Feature\BitrixGptPermissions;
 use Bitrix\Crm\Category\PermissionEntityTypeHelper;
 use Bitrix\Crm\Security\Notification\PermissionNotificationManager;
 use Bitrix\Crm\Security\Role\GroupCodeGenerator;
 use Bitrix\Crm\Security\Role\Manage\AttrPreset\UserDepartmentAndOpened;
 use Bitrix\Crm\Security\Role\Manage\DTO\PermissionModel;
+use Bitrix\Crm\Security\Role\Manage\Entity\BitrixGpt;
 use Bitrix\Crm\Security\Role\Manage\RoleManagementModelBuilder;
 use Bitrix\Crm\Security\Role\PermissionsManager;
 use Bitrix\Crm\Security\Role\Repositories\PermissionRepository;
@@ -21,6 +23,7 @@ use Bitrix\Crm\Security\Role\Utils\RolePermissionChecker;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Crm\Service\UserPermissions\Configuration;
 use Bitrix\Crm\Traits\Singleton;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Result;
 
 class UpdateRoleCommand
@@ -128,6 +131,10 @@ class UpdateRoleCommand
 			$uiRightId = $right->id;
 
 			$codeDTO = PermCodeTransformer::getInstance()->decodeAccessRightCode($uiRightId);
+			if ($codeDTO->entityCode === BitrixGpt::ENTITY_CODE && !Feature::isEnabled(BitrixGptPermissions::class))
+			{
+				continue;
+			}
 
 			if (!isset($permissions[$uiRightId]))
 			{
@@ -203,6 +210,11 @@ class UpdateRoleCommand
 
 	private function shouldRemovePermissionModel(PermissionModel $model): bool
 	{
+		if ($model->entity() === BitrixGpt::ENTITY_CODE)
+		{
+			return false;
+		}
+
 		// stage permission should be able to override its parent
 		if (!empty($model->field()) && $model->attribute() === UserPermissions::PERMISSION_NONE)
 		{

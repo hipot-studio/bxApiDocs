@@ -7,8 +7,10 @@ use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Access\Component\PermissionSection\SectionSet;
 use Bitrix\BIConnector\Access\Permission\PermissionDictionary;
 use Bitrix\BIConnector\Access\Service\TableGroupService;
+use Bitrix\BIConnector\Access\Service\TableLinkAccess;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupTable;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkReadService;
 
 /**
  * Data of the groups the sections of the rights screen draw.
@@ -18,7 +20,10 @@ use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupTable;
  */
 final class SectionPayload
 {
-	public function __construct(private readonly SectionSet $sections)
+	public function __construct(
+		private readonly SectionSet $sections,
+		private readonly ?TableLinkReadService $tableLinks = null,
+	)
 	{
 	}
 
@@ -28,6 +33,10 @@ final class SectionPayload
 	 *
 	 * The catalog of an axis costs a read of its own, so it is asked for only where its section is
 	 * editable: a person who may not set up the section gets the empty keys and no query behind them.
+	 *
+	 * The links between table rows mark the rows of every section, the read only ones included, so they come to
+	 * whoever opens the screen, whatever his sections are; without the flag of the links neither the keys nor
+	 * the queries behind them are there.
 	 */
 	public function getData(): array
 	{
@@ -63,7 +72,29 @@ final class SectionPayload
 			]);
 		}
 
+		if (Feature::isTableLinksEnabled() && !$this->sections->isEmpty())
+		{
+			$data = array_merge($data, $this->getTableLinkData());
+		}
+
 		return $data;
+	}
+
+	/**
+	 * After a save of the matrix the links are not sent again: the one who changed them may read them himself.
+	 */
+	private function getTableLinkData(): array
+	{
+		$userId = (int)AccessController::getCurrent()->getUser()->getUserId();
+
+		$links = ($this->tableLinks ?? new TableLinkReadService())->getSliderLinks();
+
+		return [
+			'TABLE_LINKS' => $links['links'],
+			// an object by the code of the table even when empty: an empty array would reach the client as a list
+			'TABLE_LINK_TABLES' => (object)$links['tables'],
+			'TABLE_LINKS_CAN_EDIT' => (new TableLinkAccess())->canEditInSlider($userId),
+		];
 	}
 
 	private function getDashboardGroupData(): array

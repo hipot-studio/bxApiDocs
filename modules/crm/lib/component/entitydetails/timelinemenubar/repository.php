@@ -14,6 +14,7 @@ use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item\Meeting;
 use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item\Message;
 use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item\RestPlacement;
 use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item\Sharing;
+use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item\StaffTrackVisit;
 use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item\Sync;
 use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item\Task;
 use Bitrix\Crm\Component\EntityDetails\TimelineMenuBar\Item\ToDo;
@@ -53,6 +54,7 @@ final class Repository
 			new Comment($context),
 			new Message($context),
 			new Booking($context),
+			new StaffTrackVisit($context),
 			new Task($context),
 			new Sharing($context),
 		];

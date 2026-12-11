@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Service\Display\Field;
 
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Display\Options;
+use Bitrix\Crm\Service\Factory;
 use Bitrix\Crm\Settings\LayoutSettings;
 use Bitrix\Crm\UserField\FileViewer;
 use Bitrix\Main\Loader;
@@ -17,19 +18,137 @@ class FileField extends BaseLinkedEntitiesField
 
 	protected const VALUE_TYPE_FILE = 'file';
 	protected const VALUE_TYPE_IMAGE = 'image';
+	private const PERSON_PHOTO = 'DYNAMIC_PERSON_PHOTO';
+	private const PERSON_PHOTO_BATCH_SIZE = 300;
 
 	/** @var FileViewer */
 	protected $fileViewer;
 
+	public function prepareLinkedEntities(
+		array &$linkedEntities,
+		$fieldValue,
+		int $itemId,
+		string $fieldId,
+	): void
+	{
+		parent::prepareLinkedEntities($linkedEntities, $fieldValue, $itemId, $fieldId);
+		if ($this->isPersonPhoto())
+		{
+			$linkedEntities[$this->getType()][self::PERSON_PHOTO][$itemId][$fieldId]
+				= $linkedEntities[$this->getType()]['FIELD'][$itemId][$fieldId] ?? [];
+		}
+	}
+
 	public function loadLinkedEntities(array &$linkedEntitiesValues, array $linkedEntity): void
 	{
-		$linkedEntitiesId = $linkedEntity['ID'];
+		$photoRequests = $linkedEntity[self::PERSON_PHOTO] ?? [];
+		$photoFileIds = [];
+		$ordinaryFileIds = [];
+		foreach ($linkedEntity['FIELD'] ?? [] as $itemId => $fields)
+		{
+			foreach ($fields as $fieldId => $fileIds)
+			{
+				if (isset($photoRequests[$itemId][$fieldId]))
+				{
+					$photoFileIds += $fileIds;
+				}
+				else
+				{
+					$ordinaryFileIds += $fileIds;
+				}
+			}
+		}
+		$linkedEntitiesId = array_diff_key($linkedEntity['ID'] ?? [], $photoFileIds)
+			+ array_intersect_key($linkedEntity['ID'] ?? [], $ordinaryFileIds);
 		$fieldType = $this->getType();
-		$linkedEntitiesValues[$fieldType] = Container::getInstance()
-			->getFileBroker()
-			->setRequiredSrc(true)
-			->getBunchByIds($linkedEntitiesId)
-		;
+		$linkedEntitiesValues[$fieldType] = [];
+		if ($linkedEntitiesId !== [])
+		{
+			$linkedEntitiesValues[$fieldType] = Container::getInstance()
+				->getFileBroker()
+				->setRequiredSrc(true)
+				->getBunchByIds($linkedEntitiesId)
+			;
+		}
+		if ($photoRequests !== [])
+		{
+			$linkedEntitiesValues[$fieldType][self::PERSON_PHOTO] = $this->loadPersonPhotos($photoRequests);
+		}
+	}
+
+	private function isPersonPhoto(): bool
+	{
+		return !$this->isUserField()
+			&& $this->getDisplayParam(self::PERSON_PHOTO) === true;
+	}
+
+	private function loadPersonPhotos(array $requests): array
+	{
+		if ($requests === [])
+		{
+			return [];
+		}
+
+		try
+		{
+			$container = Container::getInstance();
+			$factory = $container->getFactory($this->getEntityTypeId());
+			if (!$factory instanceof Factory\Dynamic || !$factory->isPersonEnabled() || !Loader::includeModule('disk'))
+			{
+				return [];
+			}
+			$photoFields = array_filter(
+				$factory->getFieldsInfo(),
+				static fn(array $info): bool => ($info['SETTINGS'][self::PERSON_PHOTO] ?? null) === true
+					&& ($info['TYPE'] ?? null) === self::TYPE
+					&& ($info['VALUE_TYPE'] ?? null) === self::VALUE_TYPE_IMAGE,
+			);
+			foreach ($requests as $itemId => $fields)
+			{
+				$requests[$itemId] = array_intersect_key($fields, $photoFields);
+				if ($requests[$itemId] === [])
+				{
+					unset($requests[$itemId]);
+				}
+			}
+			$userId = $container->getUserPermissions()->getUserId();
+			$photos = [];
+			foreach (array_chunk(array_keys($requests), self::PERSON_PHOTO_BATCH_SIZE) as $itemIds)
+			{
+				$owners = [];
+				foreach ($itemIds as $itemId)
+				{
+					$owners[] = ['typeId' => $this->getEntityTypeId(), 'itemId' => (int)$itemId];
+				}
+				$result = $container->getRouter()->getPersonPhotoUrls($userId, $owners, 'preview', true);
+				if (!$result->isSuccess())
+				{
+					continue;
+				}
+				$descriptors = $result->getData();
+				foreach ($itemIds as $itemId)
+				{
+					$descriptor = $descriptors[$itemId] ?? null;
+					if (!is_array($descriptor))
+					{
+						continue;
+					}
+					foreach ($requests[$itemId] as $fieldId => $fileIds)
+					{
+						if (isset($fileIds[$descriptor['id']]))
+						{
+							$photos[$itemId][$fieldId] = $descriptor;
+						}
+					}
+				}
+			}
+
+			return $photos;
+		}
+		catch (\Throwable)
+		{
+			return [];
+		}
 	}
 
 	public function getFormattedValue($fieldValue, ?int $itemId = null, ?Options $displayOptions = null)
@@ -38,6 +157,10 @@ class FileField extends BaseLinkedEntitiesField
 		{
 			return '';
 		}
+		if ($this->isPersonPhoto())
+		{
+			return $this->getFormattedPersonPhoto($fieldValue, $itemId);
+		}
 
 		$fileViewer = new FileViewer(
 			$displayOptions->getFileEntityTypeId() ?? $this->getEntityTypeId()
@@ -45,6 +168,47 @@ class FileField extends BaseLinkedEntitiesField
 		$this->setFileViewer($fileViewer);
 
 		return parent::getFormattedValue($fieldValue, $itemId, $displayOptions);
+	}
+
+	private function getFormattedPersonPhoto($fieldValue, ?int $itemId): array|string
+	{
+		$emptyValue = $this->isMobileContext() ? [
+			'config' => [
+				'module' => 'crm',
+				'fileInfo' => [],
+				'mediaType' => self::VALUE_TYPE_IMAGE,
+			],
+			'value' => [],
+		] : '';
+		if (
+			$itemId === null
+			|| (!$this->isGridContext() && !$this->isKanbanContext() && !$this->isMobileContext())
+		)
+		{
+			return $emptyValue;
+		}
+		$photo = $this->getLinkedEntitiesValues()[self::PERSON_PHOTO][$itemId][$this->getId()] ?? null;
+		if (
+			!is_array($photo)
+			|| !is_scalar($fieldValue)
+			|| (int)$fieldValue <= 0
+			|| ($photo['id'] ?? null) !== (int)$fieldValue
+			|| !is_string($photo['url'] ?? null)
+			|| $photo['url'] === ''
+		)
+		{
+			return $emptyValue;
+		}
+		if ($this->isMobileContext())
+		{
+			$emptyValue['config']['fileInfo'][$photo['id']] = $photo;
+			$emptyValue['value'] = [$photo['id']];
+
+			return $emptyValue;
+		}
+		$this->setWasRenderedAsHtml(true);
+
+		return '<img src="' . htmlspecialcharsbx($photo['url']) . '" width="70" height="70" alt="">';
 	}
 
 	/**

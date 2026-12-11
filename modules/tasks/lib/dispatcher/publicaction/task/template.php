@@ -24,8 +24,10 @@ use Bitrix\Tasks\Access\Model\TaskModel;
 use Bitrix\Tasks\Access\Model\TemplateModel;
 use Bitrix\Tasks\Access\Permission\PermissionDictionary;
 use Bitrix\Tasks\Access\Permission\TasksTemplatePermissionTable;
-use Bitrix\Tasks\Access\TaskAccessController;
+use Bitrix\Tasks\Access\Permission\TemplatePermissionSet;
+use Bitrix\Tasks\Access\Permission\TemplateRightsChangeGuard;
 use Bitrix\Tasks\Access\TemplateAccessController;
+use Bitrix\Tasks\Access\TemplateCreateAccessService;
 use Bitrix\Tasks\CheckList\Template\TemplateCheckListFacade;
 use Bitrix\Tasks\Control\Exception\TemplateAddException;
 use Bitrix\Tasks\Control\Exception\TemplateUpdateException;
@@ -38,11 +40,14 @@ use Bitrix\Tasks\Item;
 use Bitrix\Tasks\Util;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Tasks\V2\FormV2Feature;
+use Bitrix\Tasks\V2\Internal\Exception\Template\ChangeRightsDeniedException;
 use Bitrix\Tasks\V2\Internal\Entity\Template\TypeDictionary;
 use Exception;
 
 final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 {
+	public const ERROR_TEMPLATE_ASSIGN_MEMBERS_DENIED = 'TEMPLATE_ASSIGN_MEMBERS_DENIED';
+
 	/**
 	 * Get the task template
 	 */
@@ -137,19 +142,13 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 		}
 		$this->prepareReplicateParams($data);
 
-		$templateModel = TemplateModel::createFromArray($data);
-
 		// todo: check $data here, check for publicly-readable\writable keys\values
 
-		if (
-			!$this->canCreateTemplate($templateModel)
-			|| !$this->canSaveRegularTemplate(
-				$templateModel,
-				(int)($data['TPARAM_TYPE'] ?? 0) === TypeDictionary::NEW_USERS,
-			)
-		)
+		$accessCheck = (new TemplateCreateAccessService())->check($this->userId, $data);
+		if (!$accessCheck->isSuccess())
 		{
-			$this->errors->add('TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE', Loc::getMessage('TASKS_TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE_MSGVER_1'));
+			$this->addCreateAccessError((string)$accessCheck->getError()->getCode());
+
 			return $result;
 		}
 
@@ -308,6 +307,30 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 				$data['PERMISSIONS'] = $templatePermissions;
 			}
 
+			// the right is asked before the template is written, so a refusal saves nothing at all
+			$isChangeRequired = false;
+			if (
+				is_array($templatePermissions)
+				&& !TemplateRightsChangeGuard::isChangeAllowed(
+					$this->userId,
+					$id,
+					$templatePermissions,
+					$isChangeRequired,
+				)
+			)
+			{
+				$deniedException = new ChangeRightsDeniedException();
+				$this->errors->add(ChangeRightsDeniedException::ERROR_CODE, $deniedException->getMessage());
+
+				return $result;
+			}
+
+			if (is_array($templatePermissions) && !$isChangeRequired)
+			{
+				$templatePermissions = null;
+				unset($data['PERMISSIONS']);
+			}
+
 			$manager = new \Bitrix\Tasks\Control\Template($this->userId);
 			$manager->withSkipReplicationValidation();
 			$saveResult = new Item\Result();
@@ -315,6 +338,12 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 			try
 			{
 				$template = $manager->update($id, $data);
+			}
+			catch (ChangeRightsDeniedException $e)
+			{
+				$saveResult->addError(ChangeRightsDeniedException::ERROR_CODE, $e->getMessage());
+				$this->errors->load($saveResult->getErrors());
+				return $result;
 			}
 			catch (TemplateUpdateException $e)
 			{
@@ -418,39 +447,21 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 		return [];
 	}
 
-	private function canCreateTemplate(TemplateModel $templateModel): bool
+	private function addCreateAccessError(string $reason): void
 	{
-		if (!TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_CREATE, null, $templateModel))
+		if ($reason === TemplateCreateAccessService::REASON_ASSIGN_MEMBERS_DENIED)
 		{
-			return false;
+			$this->errors->add(
+				self::ERROR_TEMPLATE_ASSIGN_MEMBERS_DENIED,
+				Loc::getMessage('TASKS_TEMPLATE_ASSIGN_MEMBERS_DENIED'),
+			);
+
+			return;
 		}
 
-		$baseTemplateId = (int)$templateModel->getParentId();
-		if (
-			$baseTemplateId > 0
-			&& !TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_READ, $baseTemplateId)
-		)
-		{
-			return false;
-		}
-
-		// a base template drops the task link in the model, so the parent task is checked only when it survives
-		$parentTaskId = (int)$templateModel->getParentTaskId();
-
-		return (
-			$parentTaskId <= 0
-			|| TaskAccessController::can($this->userId, ActionDictionary::ACTION_TASK_READ, $parentTaskId)
-		);
-	}
-
-	/**
-	 * Regular and new-user templates require a save check of the whole composition.
-	 */
-	private function canSaveRegularTemplate(TemplateModel $templateModel, bool $isNewUsersTemplate = false): bool
-	{
-		return (
-			(!$templateModel->isRegular() && !$isNewUsersTemplate)
-			|| TemplateAccessController::can($this->userId, ActionDictionary::ACTION_TEMPLATE_SAVE, null, $templateModel)
+		$this->errors->add(
+			'TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE',
+			Loc::getMessage('TASKS_TEMPLATE_CREATE_TASK_NOT_ACCESSIBLE_MSGVER_1'),
 		);
 	}
 
@@ -488,15 +499,26 @@ final class Template extends \Bitrix\Tasks\Dispatcher\PublicAction
 
 		foreach ($permissions as $permission)
 		{
-			if (empty($permission))
+			if (empty($permission) || !is_array($permission))
+			{
+				continue;
+			}
+
+			$accessCode = $permission['GROUP_CODE'] ?? null;
+			if (!is_string($accessCode) || $accessCode === '')
+			{
+				continue;
+			}
+
+			if (!TemplatePermissionSet::isAllowedPermission($permission['PERMISSION_ID'] ?? null))
 			{
 				continue;
 			}
 
 			TasksTemplatePermissionTable::add([
 				'TEMPLATE_ID' 		=> $template->getId(),
-				'ACCESS_CODE' 		=> $permission['GROUP_CODE'],
-				'PERMISSION_ID' 	=> $permission['PERMISSION_ID'],
+				'ACCESS_CODE' 		=> $accessCode,
+				'PERMISSION_ID' 	=> (int)$permission['PERMISSION_ID'],
 				'VALUE' 			=> PermissionDictionary::VALUE_YES
 			]);
 		}

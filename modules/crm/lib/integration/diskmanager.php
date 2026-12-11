@@ -10,6 +10,7 @@ namespace Bitrix\Crm\Integration;
 
 use Bitrix\Crm\Integration\Disk\MailTemplateConnector;
 use Bitrix\Crm\Integration\Disk\QuickAccessFileParam;
+use Bitrix\Crm\Integration\UI\RichTextFile;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
@@ -446,6 +447,18 @@ class DiskManager
 		\CCrmQuote::HandleStorageElementDeletion(StorageType::Disk, $objectID);
 	}
 
+	public static function onAfterDeleteAttachedObject(\Bitrix\Main\Event $event): void
+	{
+		$attached = $event->getParameter('attachedObject');
+		if (is_array($attached))
+		{
+			if (!(new RichTextFile\Disk\DiskAttachmentCleaner())->removeDeletedAttachment($attached))
+			{
+				RichTextFile\Disk\DiskAttachmentCleaner::scheduleDeletedAttachmentRetry($attached);
+			}
+		}
+	}
+
 	/**
 	 * @param string $name
 	 * @param array $fileIds
@@ -532,6 +545,16 @@ class DiskManager
 	public static function onBuildConnectorList()
 	{
 		return new EventResult(EventResult::SUCCESS, [
+			'CRM_RICH_TEXT_DISK_SNAPSHOT' => [
+				'ENTITY_TYPE' => 'crm_rich_text_disk_snapshot',
+				'MODULE_ID' => 'crm',
+				'CLASS' => RichTextFile\Disk\SnapshotConnector::className(),
+			],
+			'CRM_RICH_TEXT_DISK' => [
+				'ENTITY_TYPE' => 'crm_rich_text_disk',
+				'MODULE_ID' => 'crm',
+				'CLASS' => RichTextFile\Disk\Connector::className(),
+			],
 			'TASK' => [
 				'ENTITY_TYPE' => 'crm_timeline', // should match entity type from user fields: CRM_TIMELINE
 				'MODULE_ID' => 'crm',

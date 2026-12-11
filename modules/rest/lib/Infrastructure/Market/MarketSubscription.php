@@ -5,7 +5,6 @@ namespace Bitrix\Rest\Infrastructure\Market;
 use Bitrix\Main\Application;
 use Bitrix\Main\Type\Date;
 use Bitrix\Rest\Internal\Integration\Bitrix24\MarketUrlProvider;
-use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
 use Bitrix\Rest\Marketplace\Client;
 use Bitrix\Rest\Service\RestOption;
 use Bitrix\Rest\Service\ServiceContainer;
@@ -17,58 +16,20 @@ class MarketSubscription
 
 	private readonly Closure $canBuySubscription;
 	private readonly Closure $subscriptionAccess;
-	private readonly Closure $licenseRegion;
 
 	public function __construct(
 		private readonly MarketOption $marketOption,
 		?Closure $canBuySubscription = null,
 		?Closure $subscriptionAccess = null,
-		?Closure $licenseRegion = null,
-		private readonly ?TariffAccessService $tariffAccessService = null,
 	)
 	{
 		$this->canBuySubscription = $canBuySubscription ?? static fn(): bool => Client::canBuySubscription();
 		$this->subscriptionAccess = $subscriptionAccess ?? static fn(): bool => Client::isSubscriptionAccess();
-		$this->licenseRegion
-			= $licenseRegion
-			?? static fn(): string => Application::getInstance()->getLicense()->getRegion();
 	}
 
 	public static function createByDefault(): self
 	{
 		return new self(new MarketOption(new RestOption()));
-	}
-
-	public function isRequiredSubscriptionModelStarted(): bool
-	{
-		if (!(($this->subscriptionAccess)()))
-		{
-			return false;
-		}
-
-		if (($this->licenseRegion)() !== 'ru')
-		{
-			return false;
-		}
-
-		if (!$this->isSubscriptionModel())
-		{
-			return false;
-		}
-
-		if ($this->marketOption->isNewPoliticsEnabled())
-		{
-			return true;
-		}
-
-		if (!$this->isTransitionPeriodEnabled() && !$this->isPaidAppsOrIntegrationsInstalled())
-		{
-			$this->marketOption->enableNewPolitics();
-
-			return true;
-		}
-
-		return $this->isTransitionPeriodEnds();
 	}
 
 	public function isAvailableToPurchase(): bool
@@ -153,12 +114,5 @@ class MarketSubscription
 	public function isTransitionPeriodEnabled(): bool
 	{
 		return $this->marketOption->isTransitionPeriodEnabled();
-	}
-
-	private function isSubscriptionModel(): bool
-	{
-		$tariffAccessService = $this->tariffAccessService ?? new TariffAccessService();
-
-		return $tariffAccessService->isSubscriptionMonetizationModel();
 	}
 }

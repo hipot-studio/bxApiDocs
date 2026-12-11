@@ -268,6 +268,7 @@ final class DeleteDashboardTool extends BaseBiTool
 					'dashboard_id' => $dashboardId,
 					'external_id' => $externalId,
 				],
+				$response->getSourceError(),
 			);
 		}
 

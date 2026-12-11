@@ -3,6 +3,7 @@
 namespace Bitrix\Crm;
 
 use Bitrix\Crm\Binding\EntityBinding;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskSaveSession;
 use Bitrix\Crm\Item\DisabledField;
 use Bitrix\Crm\Item\FieldImplementation;
 use Bitrix\Crm\Model\LastCommunicationTable;
@@ -13,12 +14,14 @@ use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
 use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Crm\UserField\UserFieldFilterable;
+use Bitrix\Crm\V2\Internal\Service\ProductRow\ProductRowContentMatcher;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Entity\BooleanField;
 use Bitrix\Main\Entity\DatetimeField;
 use Bitrix\Main\Entity\ScalarField;
 use Bitrix\Main\Error;
 use Bitrix\Main\InvalidOperationException;
+use Bitrix\Main\Loader;
 use Bitrix\Main\ORM\Fields\DateField;
 use Bitrix\Main\ORM\Fields\FieldTypeMask;
 use Bitrix\Main\ORM\Fields\FloatField;
@@ -36,6 +39,7 @@ use Bitrix\Main\Type\ArrayHelper;
 use Bitrix\Main\Type\Contract\Arrayable;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
+use Bitrix\UI\UserField\Types\RichTextType;
 
 /**
  * Class Item
@@ -233,6 +237,7 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 	protected $entityTypeId;
 	/** @var EntityObject */
 	protected $entityObject;
+	private array $saveContextKeys = [];
 	// commonFieldName => entityFieldName
 	protected $fieldsMap = [];
 	protected $actualValues = [];
@@ -248,6 +253,7 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 	private array $badges = [];
 	private LastCommunicationTable|string $lastCommunicationDataClass = LastCommunicationTable::class;
 	private bool $isLastCommunicationDataLoaded = false;
+	private ?ProductRowContentMatcher $productRowMatcher = null;
 
 	private ?array $entityFieldNames = null;
 
@@ -288,6 +294,7 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 	{
 		$clonedEntityObject = clone $this->entityObject;
 		$this->entityObject = $clonedEntityObject;
+		$this->saveContextKeys = [];
 
 		$this->fieldToImplementationMap = \Bitrix\Main\Type\Collection::clone($this->fieldToImplementationMap);
 		unset($this->allImplementationsCache);
@@ -680,6 +687,19 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 		return $this;
 	}
 
+	/**
+	 * Hydrates a scalar read under the caller's row lock without marking it changed.
+	 *
+	 * @internal
+	 */
+	public function setActualFieldValue(string $commonFieldName, string|int|float|bool|null $value): void
+	{
+		$entityFieldName = $this->getEntityFieldNameByMap($commonFieldName);
+		$field = $this->entityObject->sysGetEntity()->getField($entityFieldName);
+		$this->unset($commonFieldName);
+		$this->entityObject->sysSetActual($entityFieldName, $field->cast($value));
+	}
+
 	public function remindActual(string $commonFieldName)
 	{
 		$implementation = $this->getImplementation($commonFieldName);
@@ -844,6 +864,26 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 		return $externalData;
 	}
 
+	/**
+	 * Compatible values keyed by common field names, without reading unrequested fields.
+	 *
+	 * @internal
+	 * @param string[] $commonFieldNames
+	 */
+	public function getCompatibleDataForFields(array $commonFieldNames): array
+	{
+		$data = $this->getDataForFields($commonFieldNames);
+		foreach ($data as $commonFieldName => $value)
+		{
+			$data[$commonFieldName] = $this->transformToExternalValue(
+				$this->getEntityFieldNameByMap($commonFieldName),
+				$value,
+			);
+		}
+
+		return $data;
+	}
+
 	public function setFromCompatibleData(array $data): self
 	{
 		$entityFieldNames = $this->getInternalizableFieldNames();
@@ -918,6 +958,11 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 	 */
 	public function save(bool $isCheckUserFields = true): Result
 	{
+		$photoGuard = \Bitrix\Crm\Field\Photo::checkItemSave($this);
+		if (!$photoGuard->isSuccess())
+		{
+			return $photoGuard;
+		}
 		$isNew = $this->isNew();
 		if (!$isCheckUserFields)
 		{
@@ -931,7 +976,13 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 
 		$removedProducts = $this->collectRemovedProducts();
 
-		$result = $this->entityObject->save();
+		$diskSaveSession = $this->entityObject->customData->get(DiskSaveSession::ITEM_CONTEXT_KEY);
+		$save = fn(): Result => $this->entityObject->save();
+		$result = $diskSaveSession instanceof DiskSaveSession
+			&& Loader::includeModule('ui')
+			&& method_exists(RichTextType::class, 'runWithDiskSaveContext')
+				? RichTextType::runWithDiskSaveContext($diskSaveSession, $this->entityObject, $save)
+				: $save();
 		if($result->isSuccess())
 		{
 			$this->deleteRemovedProductsLeftInStorage($removedProducts, $result);
@@ -960,6 +1011,23 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 		}
 
 		return $result;
+	}
+
+	/** @internal */
+	public function setSaveContext(string $key, mixed $value): void
+	{
+		$this->entityObject->customData->set($key, $value);
+		$this->saveContextKeys[$key] = true;
+	}
+
+	/** @internal */
+	public function clearSaveContexts(): void
+	{
+		foreach ($this->saveContextKeys as $key => $_)
+		{
+			unset($this->entityObject->customData[$key]);
+		}
+		$this->saveContextKeys = [];
 	}
 
 	protected function disableCheckUserFields(): void
@@ -1367,9 +1435,11 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 		$this->fillProducts();
 
 		$originalProductsById = [];
+		$unmatchedOriginalProducts = [];
 		$originalProducts = $this->hasField(static::FIELD_NAME_PRODUCTS) ? $this->getProductRows() : null;
 		foreach ($originalProducts ?? [] as $originalProduct)
 		{
+			$unmatchedOriginalProducts[spl_object_id($originalProduct)] = $originalProduct;
 			$originalProductId = (int)$originalProduct->getId();
 			if ($originalProductId > 0)
 			{
@@ -1378,9 +1448,8 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 		}
 
 		$results = [];
+		$failedProducts = [];
 		$providedOriginalProductIds = [];
-		$successfulOriginalProductIds = [];
-		$productsForEquality = [];
 		$productsToSave = [];
 		foreach ($products as $product)
 		{
@@ -1388,6 +1457,7 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 			$originalProduct = $originalProductsById[$productId] ?? null;
 			if ($originalProduct)
 			{
+				unset($unmatchedOriginalProducts[spl_object_id($originalProduct)]);
 				$providedOriginalProductIds[$productId] = true;
 			}
 
@@ -1395,53 +1465,99 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 			$results[] = $normalizationResult;
 			if (!$normalizationResult->isSuccess())
 			{
-				$productsForEquality[] = $product;
+				$failedProducts[] = $product;
 
 				continue;
 			}
 
 			if ($originalProduct)
 			{
-				$successfulOriginalProductIds[$productId] = true;
 				$this->updateProduct($originalProduct, $product);
 
 				continue;
 			}
 
-			$productsForEquality[] = $product;
 			$productsToSave[] = $product;
 		}
 
-		foreach ($productsToSave as $product)
+		$this->productRowMatcher = $this->createProductRowMatcher(
+			$productsToSave,
+			$failedProducts,
+			$providedOriginalProductIds,
+		);
+		if (!$this->productRowMatcher)
 		{
-			if (!$this->isSameProductInCollection($this->getProductsForEquality($successfulOriginalProductIds), $product))
+			$nextOriginalObjectIds = [];
+			$firstOriginalObjectId = null;
+			foreach (array_reverse(array_keys($unmatchedOriginalProducts)) as $objectId)
 			{
-				$this->saveProduct($product);
+				$nextOriginalObjectIds[$objectId] = $firstOriginalObjectId;
+				$firstOriginalObjectId = $objectId;
 			}
 		}
 
-		$this->deleteNotProvidedProducts($providedOriginalProductIds, $productsForEquality);
+		try
+		{
+			foreach ($productsToSave as $product)
+			{
+				if ($this->productRowMatcher)
+				{
+					$matchedProduct = $this->productRowMatcher->takeEqualCandidate($product);
+					$objectId = $matchedProduct ? spl_object_id($matchedProduct) : null;
+					if ($objectId !== null)
+					{
+						unset($unmatchedOriginalProducts[$objectId]);
+					}
+				}
+				else
+				{
+					$objectId = $firstOriginalObjectId;
+					$previousObjectId = null;
+					while ($objectId !== null)
+					{
+						$originalProduct = $unmatchedOriginalProducts[$objectId];
+						$nextObjectId = $nextOriginalObjectIds[$objectId];
+						if ($product->isEqualTo($originalProduct))
+						{
+							if ($previousObjectId === null)
+							{
+								$firstOriginalObjectId = $nextObjectId;
+							}
+							else
+							{
+								$nextOriginalObjectIds[$previousObjectId] = $nextObjectId;
+							}
+							unset($unmatchedOriginalProducts[$objectId], $nextOriginalObjectIds[$objectId]);
+
+							break;
+						}
+						$previousObjectId = $objectId;
+						$objectId = $nextObjectId;
+					}
+				}
+				if ($objectId === null)
+				{
+					$this->saveProduct($product);
+				}
+			}
+
+			foreach ($unmatchedOriginalProducts as $originalProduct)
+			{
+				$wasSameFailed = $this->productRowMatcher
+					? $this->productRowMatcher->hasEqualProvided($originalProduct)
+					: $this->isSameProductInCollection($failedProducts, $originalProduct);
+				if (!$wasSameFailed)
+				{
+					$this->removeFromProductRows($originalProduct);
+				}
+			}
+		}
+		finally
+		{
+			$this->productRowMatcher = null;
+		}
 
 		return $this->mergeResults($results);
-	}
-
-	/**
-	 * @param array<int, true> $excludedProductIds
-	 *
-	 * @return iterable<ProductRow>
-	 */
-	private function getProductsForEquality(array $excludedProductIds): iterable
-	{
-		foreach ($this->getProductRows() ?? [] as $product)
-		{
-			$productId = (int)$product->getId();
-			if ($productId > 0 && isset($excludedProductIds[$productId]))
-			{
-				continue;
-			}
-
-			yield $product;
-		}
 	}
 
 	/**
@@ -1488,6 +1604,26 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 	protected function getItemReferenceFieldNameInProduct(): ?string
 	{
 		return null;
+	}
+
+	/**
+	 * @param ProductRow[] $productsToSave
+	 * @param ProductRow[] $productsForEquality
+	 * @param array<int, true> $excludedProductIds
+	 */
+	private function createProductRowMatcher(
+		array $productsToSave,
+		array $productsForEquality,
+		array $excludedProductIds,
+	): ?ProductRowContentMatcher
+	{
+		return ProductRowContentMatcher::create(
+			$this->getProductRows(),
+			$productsToSave,
+			$productsForEquality,
+			$excludedProductIds,
+			['entityTypeId' => $this->getEntityTypeId(), 'id' => $this->getId()],
+		);
 	}
 
 	/**
@@ -1604,7 +1740,9 @@ abstract class Item implements \JsonSerializable, \ArrayAccess, Arrayable
 		foreach ($this->getProductRows() as $existingProduct)
 		{
 			$wasProvided = isset($providedOriginalProductIds[(int)$existingProduct->getId()]);
-			$wasSameProvided = $this->isSameProductInCollection($productsForEquality, $existingProduct);
+			$wasSameProvided = $this->productRowMatcher
+				? $this->productRowMatcher->hasEqualProvided($existingProduct)
+				: $this->isSameProductInCollection($productsForEquality, $existingProduct);
 
 			if (
 				!$wasProvided

@@ -9,9 +9,11 @@ use Bitrix\Crm\Filter\ItemDataProvider;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Kanban;
 use Bitrix\Crm\Merger\EntityMergerFactory;
+use Bitrix\Crm\Multifield\TypeRepository;
 use Bitrix\Crm\Search\SearchEnvironment;
 use Bitrix\Crm\Service;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Main\Entity\ExpressionField;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
@@ -21,6 +23,14 @@ use Bitrix\Main\UI\Filter\Options;
 class Dynamic extends Kanban\Entity
 {
 	use DynamicInlineEditorFieldsTrait;
+
+	private const PERSON_FIELD_NAMES = [
+		Item::FIELD_NAME_LAST_NAME,
+		Item::FIELD_NAME_NAME,
+		Item::FIELD_NAME_SECOND_NAME,
+		Item::FIELD_NAME_HONORIFIC,
+		Item::FIELD_NAME_BIRTHDATE,
+	];
 
 	protected $stages;
 	protected ?FieldRestrictionManager $dynamicFieldRestrictionManager = null;
@@ -52,6 +62,7 @@ class Dynamic extends Kanban\Entity
 				&& $fieldName !== Item::FIELD_NAME_CONTACT_BINDINGS
 				&& $fieldName !== Item::FIELD_NAME_OBSERVERS
 				&& $fieldName !== Item::FIELD_NAME_PRODUCTS
+				&& $fieldName !== Item::FIELD_NAME_BIRTHDAY_SORT
 			);
 		});
 
@@ -227,12 +238,14 @@ class Dynamic extends Kanban\Entity
 
 		$userPermissions = Container::getInstance()->getUserPermissions();
 
-		return $userPermissions->itemsList()->applyAvailableItemsFilter(
+		$filter = $userPermissions->itemsList()->applyAvailableItemsFilter(
 			$filter,
 			[
 				(new \Bitrix\Crm\Category\PermissionEntityTypeHelper($this->getTypeId()))->getPermissionEntityTypeForCategory($this->getCategoryId())
 			]
 		);
+
+		return $this->factory->prepareMultifieldFilterForOrm($filter);
 	}
 
 	public function fillStageTotalSums(array $filter, array $runtime, array &$stages): void
@@ -240,12 +253,22 @@ class Dynamic extends Kanban\Entity
 		if (isset($filter['SEARCH_CONTENT']))
 		{
 			SearchEnvironment::prepareSearchFilter($this->getTypeId(), $filter, [
-				'ENABLE_PHONE_DETECTION' => false,
+				'ENABLE_PHONE_DETECTION' => $this->isSearchPhoneDetectionEnabled($filter),
 			]);
 			unset($filter['SEARCH_CONTENT']);
 		}
 
 		parent::fillStageTotalSums($filter, $runtime, $stages);
+	}
+
+	protected function isSearchPhoneDetectionEnabled(array $filter): bool
+	{
+		// the web kanban normalizes the query itself and turns the detection off by the flag,
+		// which prepareSearchFilter() drops: it has to be read before that call
+		return ($filter['__ENABLE_SEARCH_CONTENT_PHONE_DETECTION'] ?? null) !== false
+			&& \CCrmOwnerType::isPossibleDynamicTypeId($this->getTypeId())
+			&& $this->factory->isMultiFieldsEnabled()
+		;
 	}
 
 	public function getItems(array $parameters): \CDBResult
@@ -258,7 +281,7 @@ class Dynamic extends Kanban\Entity
 		if (isset($filter['SEARCH_CONTENT']))
 		{
 			SearchEnvironment::prepareSearchFilter($this->getTypeId(), $filter, [
-				'ENABLE_PHONE_DETECTION' => false,
+				'ENABLE_PHONE_DETECTION' => $this->isSearchPhoneDetectionEnabled($filter),
 			]);
 			unset($filter['SEARCH_CONTENT']);
 		}
@@ -321,12 +344,21 @@ class Dynamic extends Kanban\Entity
 
 		return array_filter($select, static function ($field) use ($enabledFields)
 		{
-			return in_array($field, $enabledFields, true);
+			return $field !== Item::FIELD_NAME_BIRTHDAY_SORT && in_array($field, $enabledFields, true);
 		});
 	}
 
 	public function prepareItemCommonFields(array $item): array
 	{
+		unset($item[Item::FIELD_NAME_BIRTHDAY_SORT]);
+		if (!$this->factory->isPersonEnabled())
+		{
+			foreach (self::PERSON_FIELD_NAMES as $fieldName)
+			{
+				unset($item[$fieldName]);
+			}
+		}
+
 		$item['PRICE'] = $item[Item::FIELD_NAME_OPPORTUNITY_ACCOUNT] ?? null;
 		$item['ASSIGNED_BY'] = $item[Item::FIELD_NAME_ASSIGNED];
 		$item['DATE'] = $item['CREATED_TIME'];
@@ -554,7 +586,18 @@ class Dynamic extends Kanban\Entity
 			'CONTACT.FULL_NAME', 'COMPANY.TITLE', Item::FIELD_NAME_PRODUCTS.'.PRODUCT_ID',
 			'CLIENT_INFO', Item::FIELD_NAME_CONTACT_ID, Item::FIELD_NAME_COMPANY_ID,
 			Item::FIELD_NAME_MYCOMPANY.'.TITLE',
+			'PHONE', 'EMAIL', 'WEB', 'IM',
+			Item::FIELD_NAME_HAS_PHONE, Item::FIELD_NAME_HAS_EMAIL, Item::FIELD_NAME_HAS_IMOL,
+			Item::FIELD_NAME_BIRTHDAY_SORT,
 		]);
+		if ($this->factory->isPersonEnabled())
+		{
+			$fields[] = Item::FIELD_NAME_TITLE;
+		}
+		else
+		{
+			$fields = array_merge($fields, self::PERSON_FIELD_NAMES);
+		}
 
 		if (!$this->factory->isClientEnabled())
 		{
@@ -616,12 +659,40 @@ class Dynamic extends Kanban\Entity
 
 	public function getRequiredFieldsByStages(array $stages): array
 	{
-		return static::getRequiredFieldsByStagesByFactory(
+		$fields = static::getRequiredFieldsByStagesByFactory(
 			$this->factory,
 			$this->getRequiredUserFieldNames(),
 			$stages,
 			$this->categoryId
 		);
+		if (\CCrmOwnerType::isPossibleDynamicTypeId($this->getTypeId()) && !$this->factory->isMultiFieldsEnabled())
+		{
+			unset($fields['PHONE'], $fields['EMAIL'], $fields['WEB'], $fields['IM']);
+		}
+
+		return array_filter($fields, $this->isRequiredFieldOfType(...), ARRAY_FILTER_USE_KEY);
+	}
+
+	/**
+	 * The setting of a required field outlives the field switched off in the settings of the type: the save
+	 * does not ask for such a field, and the board would open a form with nothing to fill in. The names are
+	 * read the way {@see Service\Operation::checkRequiredFields()} reads them.
+	 */
+	private function isRequiredFieldOfType(string $fieldName): bool
+	{
+		$fieldName = $fieldName === 'OBSERVER' ? Item::FIELD_NAME_OBSERVERS : $fieldName;
+
+		return
+			$this->factory->getFieldsCollection()->getField($fieldName) !== null
+			|| ParentFieldManager::isParentFieldName($fieldName)
+			|| isset($this->factory->getDependantFieldsMap()[$fieldName])
+			|| TypeRepository::isTypeDefined($fieldName)
+		;
+	}
+
+	protected function isOwnerAwareMultiFieldsFormat(): bool
+	{
+		return \CCrmOwnerType::isPossibleDynamicTypeId($this->getTypeId()) && $this->factory->isMultiFieldsEnabled();
 	}
 
 	public function getTypeInfo(): array
@@ -654,6 +725,16 @@ class Dynamic extends Kanban\Entity
 	public function getPopupFields(string $viewType): array
 	{
 		$fields = parent::getPopupFields($viewType);
+		if ($viewType === static::VIEW_TYPE_VIEW && $this->isPersonPhotoAvailable())
+		{
+			$fields += $this->withoutClosedFields([
+				'PHOTO' => [
+					'ID' => 'PHOTO',
+					'NAME' => 'PHOTO',
+					'LABEL' => $this->factory->getFieldCaption('PHOTO'),
+				],
+			]);
+		}
 		if ($viewType === static::VIEW_TYPE_EDIT)
 		{
 			unset(
@@ -679,12 +760,51 @@ class Dynamic extends Kanban\Entity
 		return $fields;
 	}
 
+	private function isPersonPhotoAvailable(): bool
+	{
+		return $this->factory instanceof Service\Factory\Dynamic
+			&& $this->factory->isPersonEnabled()
+			&& ($this->factory->getFieldsInfo()['PHOTO']['SETTINGS']['DYNAMIC_PERSON_PHOTO'] ?? null) === true;
+	}
+
 	/**
 	 * @internal
 	 */
 	public function prepareFieldsSections(array $configuration): array
 	{
+		$unavailableFields = [Item::FIELD_NAME_BIRTHDAY_SORT];
+		$unavailableFields = array_merge(
+			$unavailableFields,
+			$this->factory->isPersonEnabled() ? [Item::FIELD_NAME_TITLE] : self::PERSON_FIELD_NAMES,
+		);
+		foreach ($configuration as &$section)
+		{
+			if (!isset($section['elements']) || !is_array($section['elements']))
+			{
+				continue;
+			}
+
+			$section['elements'] = array_values(array_filter(
+				$section['elements'],
+				static fn(array $element): bool => !in_array($element['name'] ?? null, $unavailableFields, true),
+			));
+		}
+		unset($section);
+
 		$sections = parent::prepareFieldsSections($configuration);
+		if ($this->isPersonPhotoAvailable())
+		{
+			foreach ($sections as &$section)
+			{
+				if (($section['name'] ?? null) === 'main' && is_array($section['elements'] ?? null))
+				{
+					$section['elements']['PHOTO'] = ['name' => 'PHOTO'];
+
+					break;
+				}
+			}
+			unset($section);
+		}
 
 		if ($this->factory->isClientEnabled())
 		{
@@ -693,6 +813,27 @@ class Dynamic extends Kanban\Entity
 		}
 
 		return $sections;
+	}
+
+	public function getAdditionalSelectFields(): array
+	{
+		$fields = parent::getAdditionalSelectFields();
+		$unavailableFields = [Item::FIELD_NAME_BIRTHDAY_SORT];
+		if ($this->factory->isPersonEnabled())
+		{
+			$unavailableFields[] = Item::FIELD_NAME_TITLE;
+		}
+		else
+		{
+			$unavailableFields = array_merge($unavailableFields, self::PERSON_FIELD_NAMES);
+		}
+
+		foreach ($unavailableFields as $fieldName)
+		{
+			unset($fields[$fieldName]);
+		}
+
+		return $fields;
 	}
 
 	public function isRecurringSupported(): bool

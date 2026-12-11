@@ -12,6 +12,7 @@ use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Integration\PullManager;
 use Bitrix\Crm\Kanban;
 use Bitrix\Crm\Kanban\Desktop;
+use Bitrix\Crm\Kanban\Entity\Deal;
 use Bitrix\Crm\Kanban\Entity\Dynamic;
 use Bitrix\Crm\Kanban\EntityActivityCounter;
 use Bitrix\Crm\Kanban\ViewMode;
@@ -24,6 +25,7 @@ use Bitrix\Crm\Service\Timeline;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
 use Bitrix\Crm\Settings\CounterSettings;
+use Bitrix\Crm\Tour\StageDescriptionAvailability;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\TransactionException;
 use Bitrix\Main\Entity\AddResult;
@@ -135,6 +137,8 @@ class CrmKanbanComponent extends CBitrixComponent
 
 			return false;
 		}
+
+		$this->getKanban()->setRelatedFieldsEnabled($this->isRelatedFieldsMode());
 
 		$entityTypeId = $this->getEntityTypeId();
 		$skipCheckPermissions = ($entityTypeId === CCrmOwnerType::Activity);
@@ -252,12 +256,47 @@ class CrmKanbanComponent extends CBitrixComponent
 				'filter' => $this->getLiveFilterParams(),
 			]
 		);
+
+		return $this->takeBuiltItems($params);
+	}
+
+	/**
+	 * Cards of all the given stages built by a single buildItems() call, so the data of the related entities
+	 * is loaded once for the whole page.
+	 *
+	 * @param array<int|string, string> $stageIds Stages in the order of the columns.
+	 */
+	private function getItemsOfStages(array $stageIds): array
+	{
+		$kanban = $this->getKanban();
+		$params = [
+			'filter' => $this->getLiveFilterParams(),
+		];
+
+		$rows = [];
+		foreach ($stageIds as $stageId)
+		{
+			$rows += $kanban->fetchItemRows([$this->statusKey => $stageId], $this->blockPage, $params);
+		}
+
+		return $this->takeBuiltItems($kanban->buildItems($rows, $params));
+	}
+
+	private function takeBuiltItems(array $params): array
+	{
 		if ($params['RESTRICTED_VALUE_CLICK_CALLBACK'])
 		{
 			$this->arResult['RESTRICTED_VALUE_CLICK_CALLBACK'] = $params['RESTRICTED_VALUE_CLICK_CALLBACK'];
 		}
 
 		return $params['ITEMS'];
+	}
+
+	private function isRelatedFieldsMode(): bool
+	{
+		$entity = $this->getEntity();
+
+		return $entity instanceof Deal && $entity->isRelatedFieldsMode();
 	}
 
 	protected function getLiveFilterParams(): array
@@ -342,6 +381,18 @@ class CrmKanbanComponent extends CBitrixComponent
 			],
 			true,
 		) || CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId);
+	}
+
+	protected function canShowStageDescriptionTour(): bool
+	{
+		return $this->arParams['VIEW_MODE'] === ViewMode::MODE_STAGES
+			&& $this->isStageDescriptionSupported()
+			&& $this->areStagesEditable()
+			&& (new StageDescriptionAvailability())->hasNoStageDescriptions(
+				$this->getEntity()->getTypeId(),
+				$this->getEntity()->getCategoryId(),
+			)
+		;
 	}
 
 	/**
@@ -502,6 +553,7 @@ class CrmKanbanComponent extends CBitrixComponent
 		$this->arResult['STAGE_ANALYTICS'] = $this->getStageAnalyticsLabels();
 		$this->arResult['COPILOT_NAME'] = \Bitrix\Crm\Integration\AI\AIManager::getCopilotName();
 		$this->arResult['IS_STAGE_DESCRIPTION_SUPPORTED'] = $this->isStageDescriptionSupported();
+		$this->arResult['CAN_SHOW_STAGE_DESCRIPTION_TOUR'] = false;
 
 		$stub = $this->getStub();
 		if (!empty($stub))
@@ -554,6 +606,7 @@ class CrmKanbanComponent extends CBitrixComponent
 
 			$this->arResult['IS_LOCKED_ENTITY'] = ($this->arParams['IS_LOCKED_ENTITY'] ?? 'N') === 'Y';
 			$this->arResult['ACCESS_CONFIG_PERMS'] = $this->areStagesEditable();
+			$this->arResult['CAN_SHOW_STAGE_DESCRIPTION_TOUR'] = $this->canShowStageDescriptionTour();
 			$this->arResult = array_merge($this->arResult, $entity->getPermissionParameters($userPermissions));
 
 			//output
@@ -581,6 +634,8 @@ class CrmKanbanComponent extends CBitrixComponent
 				}
 				else
 				{
+					$isRelatedFieldsMode = $this->isRelatedFieldsMode();
+					$stageIds = [];
 					foreach ($columns as $column)
 					{
 						if ($column['dropzone'])
@@ -593,15 +648,27 @@ class CrmKanbanComponent extends CBitrixComponent
 							|| ($this->isSkipColumnCountCheck() && $column['count'] !== -1)
 						)
 						{
-							$filter = [];
-							$filter[$this->statusKey] = $column['id'];
-							$items += $this->getItems($filter);
+							if ($isRelatedFieldsMode)
+							{
+								$stageIds[] = $column['id'];
+							}
+							else
+							{
+								$filter = [];
+								$filter[$this->statusKey] = $column['id'];
+								$items += $this->getItems($filter);
+							}
 						}
 
 						if ($column['count'] < 0)
 						{
 							$column['count'] = 0;
 						}
+					}
+
+					if (!empty($stageIds))
+					{
+						$items = $this->getItemsOfStages($stageIds);
 					}
 				}
 				$entity->appendMultiFieldData($items, $this->getKanban()->getAllowedFmTypes());
@@ -664,6 +731,11 @@ class CrmKanbanComponent extends CBitrixComponent
 		}
 
 		$this->arResult['ITEMS']['last_id'] = $entity->getItemLastId();
+		$this->arResult['ITEMS']['systemFieldFilterHint'] = (
+			$this->getKanban()->isAnySystemFieldConditionDropped()
+				? \Bitrix\Crm\Component\EntityList\SystemFieldFilterHint::getText()
+				: null
+		);
 		$this->arResult['ITEMS']['customFields'] = array_keys($this->arResult['MORE_FIELDS']);
 
 		// items for demo import
@@ -851,7 +923,11 @@ class CrmKanbanComponent extends CBitrixComponent
 
 			if (empty($im) && is_array($val))
 			{
-				return $this->getOpenLine($val);
+				$im = $this->getOpenLine($val);
+				if ($im !== '')
+				{
+					break;
+				}
 			}
 		}
 
@@ -1012,6 +1088,7 @@ class CrmKanbanComponent extends CBitrixComponent
 		$columnDescription = $this->getRequestStringValue($this->request('columnDescription'));
 		$afterColumnId = $this->getRequestStringValue($this->request('afterColumnId'));
 		$eventId = $this->getRequestStringValue($this->request('eventId'));
+		Container::getInstance()->getStagePullEventsQueue()->useEventId($eventId);
 
 		$entity = $this->getEntity();
 		$isOrder = ($entity->getTypeName() === CCrmOwnerType::OrderName);
@@ -1132,7 +1209,7 @@ class CrmKanbanComponent extends CBitrixComponent
 			{
 				if ($delete)
 				{
-					$result = $this->deleteStage($columnId, $stages, $eventId);
+					$result = $this->deleteStage($columnId, $stages);
 				}
 				else
 				{
@@ -1201,7 +1278,10 @@ class CrmKanbanComponent extends CBitrixComponent
 				{
 					if ($shouldNormalizeSort)
 					{
-						$normalizeResult = $this->normalizeStageSorts($stages, $isOrder);
+						$stagePullEventsQueue = Container::getInstance()->getStagePullEventsQueue();
+						$normalizeResult = $stagePullEventsQueue->withoutRecording(
+							fn(): Result => $this->normalizeStageSorts($stages, $isOrder),
+						);
 						if (!$normalizeResult->isSuccess())
 						{
 							$this->rollbackStageTransaction($connection);
@@ -1211,16 +1291,26 @@ class CrmKanbanComponent extends CBitrixComponent
 								'ERROR' => current($normalizeErrors),
 							];
 						}
+
+						// Shifted neighbours get no events of their own, the target stage always gets one.
+						// Its sort is the one before normalization: the board places the column by it.
+						if (!$isOrder)
+						{
+							$stagePullEventsQueue->onStageUpdated(
+								$entity->getStatusEntityId(),
+								(string)$statusId,
+								(int)$stages[$statusId]['real_sort'],
+							);
+						}
 					}
 
 					$connection?->commitTransaction();
 					$connection = null;
-					if ($shouldNormalizeSort)
+					if ($shouldNormalizeSort && $isOrder)
 					{
-						$this->sendStagePullEvent(
+						$this->sendOrderStagePullEvent(
 							$internalId,
 							!$isExistingStage,
-							$isOrder,
 							(int)$stages[$statusId]['real_sort'],
 							$eventId,
 						);
@@ -1323,9 +1413,11 @@ class CrmKanbanComponent extends CBitrixComponent
 				continue;
 			}
 
-			$updateResult = $this->updateStage(
-				$failureStage['ID'],
-				['SORT' => (int)$failureStage['SORT'] + 1],
+			$updateResult = Container::getInstance()->getStagePullEventsQueue()->withoutRecording(
+				fn(): Result => $this->updateStage(
+					$failureStage['ID'],
+					['SORT' => (int)$failureStage['SORT'] + 1],
+				),
 			);
 			if (!$updateResult->isSuccess())
 			{
@@ -1436,7 +1528,7 @@ class CrmKanbanComponent extends CBitrixComponent
 		return $result;
 	}
 
-	private function deleteStage(string $columnId, array $stages, ?string $eventId = null): Result
+	private function deleteStage(string $columnId, array $stages): Result
 	{
 		$result = new Result();
 
@@ -1511,26 +1603,6 @@ class CrmKanbanComponent extends CBitrixComponent
 			{
 				$result->addError(new Error($statusObject->GetLastError()));
 			}
-			else
-			{
-				$item = Kanban\Entity::getInstance($entity->getTypeName())
-					?->createPullStage($statusInfo)
-				;
-
-				$params = [
-					'TYPE' => $entity->getTypeName(),
-					'CATEGORY_ID' => (int)($this->arParams['EXTRA']['CATEGORY_ID'] ?? 0),
-				];
-				if ($eventId !== null)
-				{
-					$params['EVENT_ID'] = $eventId;
-				}
-
-				PullManager::getInstance()->sendStageDeletedEvent(
-					$item,
-					$params,
-				);
-			}
 		}
 
 		return $result;
@@ -1557,20 +1629,12 @@ class CrmKanbanComponent extends CBitrixComponent
 			{
 				$result->addError(new Error($status->GetLastError()));
 			}
-			else
+			elseif (
+				$invalidateStatusCache
+				&& !isset(CCrmStatus::GetEntityTypes()[$statusEntityId])
+			)
 			{
-				if (
-					$invalidateStatusCache
-					&& !isset(CCrmStatus::GetEntityTypes()[$statusEntityId])
-				)
-				{
-					\Bitrix\Crm\StatusTable::removeStatusesFromCache($statusEntityId);
-				}
-
-				if ($sendPull && isset($params['STATUS_ID']))
-				{
-					$this->sendStagePullEvent($id, false, false, null, $params['EVENT_ID'] ?? null);
-				}
+				\Bitrix\Crm\StatusTable::removeStatusesFromCache($statusEntityId);
 			}
 		}
 		else
@@ -1672,17 +1736,10 @@ class CrmKanbanComponent extends CBitrixComponent
 			}
 		}
 
-		if ($sendPull && $result->isSuccess())
+		if ($sendPull && $result->isSuccess() && $entity->getTypeName() === CCrmOwnerType::OrderName)
 		{
 			$pullFields = $fields;
-			if ($entity->getTypeName() !== CCrmOwnerType::OrderName)
-			{
-				$pullFields = \Bitrix\Crm\StatusTable::getByPrimary((int)$result->getId())->fetch() ?: $fields;
-			}
-			else
-			{
-				$pullFields['STATUS_ID'] = $result->getId();
-			}
+			$pullFields['STATUS_ID'] = $result->getId();
 
 			$item = Kanban\Entity::getInstance($entity->getTypeName())
 				?->createPullStage($pullFields)
@@ -1700,48 +1757,38 @@ class CrmKanbanComponent extends CBitrixComponent
 		return $result;
 	}
 
-	private function sendStagePullEvent(
+	private function sendOrderStagePullEvent(
 		int|string $id,
 		bool $isAdded,
-		bool $isOrder,
-		?int $sort = null,
+		int $sort,
 		?string $eventId = null,
 	): void
 	{
 		$entity = $this->getEntity();
-		if ($isOrder)
+		$fields = StatusTable::getByPrimary($id)->fetch();
+		if (!is_array($fields))
 		{
-			$fields = StatusTable::getByPrimary($id)->fetch();
-			if (!is_array($fields))
-			{
-				return;
-			}
+			return;
+		}
 
-			$statusName = StatusLangTable::getByPrimary([
-				'STATUS_ID' => $id,
-				'LID' => $this->getLanguageId(),
-			])->fetch();
-			$fields['STATUS_ID'] = $fields['ID'];
-			$fields['ENTITY_ID'] = $entity->getStatusEntityId();
-			$fields['NAME'] = (string)($statusName['NAME'] ?? '');
-			$fields['NAME_INIT'] = $fields['NAME'];
-		}
-		else
-		{
-			$fields = \Bitrix\Crm\StatusTable::getByPrimary((int)$id)->fetch();
-			if (!is_array($fields))
-			{
-				return;
-			}
-		}
-		if ($sort !== null)
-		{
-			$fields['SORT'] = $sort;
-		}
+		$statusName = StatusLangTable::getByPrimary([
+			'STATUS_ID' => $id,
+			'LID' => $this->getLanguageId(),
+		])->fetch();
+		$fields['STATUS_ID'] = $fields['ID'];
+		$fields['ENTITY_ID'] = $entity->getStatusEntityId();
+		$fields['NAME'] = (string)($statusName['NAME'] ?? '');
+		$fields['NAME_INIT'] = $fields['NAME'];
+		$fields['SORT'] = $sort;
 
 		$item = Kanban\Entity::getInstance($entity->getTypeName())
 			?->createPullStage($fields)
 		;
+		if ($item !== null)
+		{
+			// Order stages are sent only after normalizeStageSorts has renumbered them.
+			$item['sortNormalized'] = true;
+		}
 		$params = [
 			'TYPE' => $entity->getTypeName(),
 			'CATEGORY_ID' => (int)($this->arParams['EXTRA']['CATEGORY_ID'] ?? 0),

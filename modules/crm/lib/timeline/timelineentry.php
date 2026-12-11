@@ -4,7 +4,10 @@ namespace Bitrix\Crm\Timeline;
 use Bitrix\Crm;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\Service\Timeline\Monitor;
 use Bitrix\Crm\Service\Timeline\Item\Factory\HistoryItem;
+use Bitrix\Crm\Timeline\Entity\NoteTable;
+use Bitrix\Crm\Timeline\Entity\RestAppLayoutBlocksTable;
 use Bitrix\Crm\Timeline\Entity\TimelineBindingTable;
 use Bitrix\Main;
 use Bitrix\Main\ArgumentException;
@@ -14,6 +17,8 @@ use Bitrix\Main\Type\DateTime;
 
 class TimelineEntry
 {
+	private const DELETE_CHUNK_SIZE = 200;
+
 	/**
 	 * @abstract
 	 *
@@ -349,6 +354,57 @@ class TimelineEntry
 		Entity\TimelineSearchTable::deleteByOwner($ID);
 
 		return Entity\TimelineTable::delete($ID);
+	}
+
+	/**
+	 * @param int[] $ids
+	 */
+	public static function deleteByIds(array $ids): void
+	{
+		$ids = array_values(array_unique(array_filter(
+			array_map('intval', $ids),
+			static fn(int $id): bool => $id > 0,
+		)));
+		if (empty($ids))
+		{
+			return;
+		}
+
+		$monitor = Monitor::getInstance();
+
+		foreach (array_chunk($ids, self::DELETE_CHUNK_SIZE) as $chunk)
+		{
+			$bindings = TimelineBindingTable::query()
+				->setSelect(['OWNER_ID', 'ENTITY_TYPE_ID', 'ENTITY_ID'])
+				->whereIn('OWNER_ID', $chunk)
+				->fetchAll()
+			;
+
+			TimelineBindingTable::deleteByFilter(['@OWNER_ID' => $chunk]);
+			Entity\TimelineSearchTable::deleteByFilter(['@OWNER_ID' => $chunk]);
+			NoteTable::deleteByFilter([
+				'=ITEM_TYPE' => NoteTable::NOTE_TYPE_HISTORY,
+				'@ITEM_ID' => $chunk,
+			]);
+			RestAppLayoutBlocksTable::deleteByFilter([
+				'=ITEM_TYPE' => RestAppLayoutBlocksTable::TIMELINE_ITEM_TYPE,
+				'@ITEM_ID' => $chunk,
+			]);
+			Entity\TimelineTable::deleteByFilter(['@ID' => $chunk]);
+
+			foreach ($bindings as $binding)
+			{
+				$entityTypeId = (int)$binding['ENTITY_TYPE_ID'];
+				$entityId = (int)$binding['ENTITY_ID'];
+				if (\CCrmOwnerType::IsDefined($entityTypeId) && $entityId > 0)
+				{
+					$monitor->onTimelineEntryRemoveIfSuitable(
+						new ItemIdentifier($entityTypeId, $entityId),
+						(int)$binding['OWNER_ID'],
+					);
+				}
+			}
+		}
 	}
 
 	public static function prepareEntityPushTag($entityTypeID, $entityID)

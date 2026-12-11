@@ -40,6 +40,8 @@ final class CalendarInputOfTheCaller
 	/** The same, for the keys legacy reads and leaves in the field array of its caller. */
 	private const INPUTS_BY_KEPT_LEGACY_KEY = [
 		'CALENDAR_ADDITIONAL_DESCRIPTION_DATA' => ActivityCalendarSync::INPUT_ADDITIONAL_DESCRIPTION_DATA,
+		// No legacy caller names it: the write of a to-do through REST hands its ping offsets over to the event.
+		'CALENDAR_PING_OFFSETS' => ActivityCalendarSync::INPUT_PING_OFFSETS,
 	];
 
 	/**

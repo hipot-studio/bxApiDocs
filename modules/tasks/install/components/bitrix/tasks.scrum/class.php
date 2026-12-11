@@ -973,6 +973,11 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 
 		$tmpId = (is_string($post['tmpId'] ?? null) ? $post['tmpId'] : '');
 		$name = (is_string($post['name'] ?? null) ? $post['name'] : '');
+		if ($name !== '' && trim($name) === '')
+		{
+			$this->setError(Loc::getMessage('TASKS_SCRUM_SPRINT_NAME_REQUIRED'));
+			return null;
+		}
 		$sort = (is_numeric($post['sort'] ?? null) ? (int) $post['sort'] : 0);
 		$inputDateStart = (is_numeric($post['dateStart'] ?? null) ? (int) $post['dateStart'] : 0);
 		$inputDateEnd = (is_numeric($post['dateEnd'] ?? null) ? (int) $post['dateEnd'] : 0);
@@ -1050,6 +1055,12 @@ class TasksScrumComponent extends \CBitrixComponent implements Controllerable, E
 				$sprintService->getErrors()
 			);
 
+			return null;
+		}
+
+		if (trim($name) === '')
+		{
+			$this->setError(Loc::getMessage('TASKS_SCRUM_SPRINT_NAME_REQUIRED'));
 			return null;
 		}
 

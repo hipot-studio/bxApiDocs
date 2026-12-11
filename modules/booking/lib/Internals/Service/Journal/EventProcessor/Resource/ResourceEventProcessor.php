@@ -78,10 +78,14 @@ class ResourceEventProcessor extends AbstractEventProcessor
 	{
 		$command = UpdateResourceCommand::mapFromArray($event->data);
 
-		$this->ensureAiAgentForAiCallResource(
-			$command->resource->getSenderCode(),
-			(int)($event->data['currentUserId'] ?? 0),
-		);
+		// the AI call agent stands on the sender channel, so an update that left it alone needs none set up
+		if ($event->data['senderSettingsChanged'] ?? true)
+		{
+			$this->ensureAiAgentForAiCallResource(
+				$command->resource->getSenderCode(),
+				(int)($event->data['currentUserId'] ?? 0),
+			);
+		}
 
 		$this->sendBitrixEvent(
 			type: 'onResourceUpdate',

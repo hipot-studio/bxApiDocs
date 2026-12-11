@@ -16,7 +16,7 @@ class Enabled extends AbstractAttribute
 			throw new \InvalidArgumentException("Provider class '$provider' does not exist");
 		}
 
-		if (!$provider instanceof CheckEnabledProvider)
+		if (!is_subclass_of($provider, CheckEnabledProvider::class))
 		{
 			throw new \InvalidArgumentException("Provider class '$provider' does not implement CheckEnabledProvider");
 		}

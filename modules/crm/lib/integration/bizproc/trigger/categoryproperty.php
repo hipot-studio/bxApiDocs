@@ -37,6 +37,7 @@ final class CategoryProperty
 				'Required' => false,
 				'AllowSelection' => false,
 				'Options' => self::getOptions($document),
+				'Settings' => ['ViewType' => 'menu'],
 			],
 		];
 	}

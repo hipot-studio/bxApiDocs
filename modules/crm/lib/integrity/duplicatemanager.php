@@ -5,6 +5,7 @@ namespace Bitrix\Crm\Integrity;
 use Bitrix\Crm\Communication\Type;
 use Bitrix\Crm\EntityBankDetail;
 use Bitrix\Crm\EntityRequisite;
+use Bitrix\Crm\Feature\SmartProcessPerson;
 use Bitrix\Crm\Integrity\Volatile;
 use Bitrix\Crm\Item;
 use Bitrix\Main;
@@ -12,7 +13,7 @@ use CCrmOwnerType;
 
 class DuplicateManager
 {
-	public static function getCriterionRegistrar(int $entityTypeId): CriterionRegistrar
+	public static function getCriterionRegistrar(int $entityTypeId, bool $withPerson = true): CriterionRegistrar
 	{
 		if ($entityTypeId === \CCrmOwnerType::Lead)
 		{
@@ -48,6 +49,15 @@ class DuplicateManager
 						new CriterionRegistrar\EntityRanking(),
 					),
 				),
+			);
+		}
+
+		if (\CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId))
+		{
+			return new CriterionRegistrar\Decorator\DynamicCommunicationCriterion(
+				$withPerson && SmartProcessPerson::isEnabled()
+					? new DynamicPersonIndexSynchronizer()
+					: new CriterionRegistrar\NullRegistrar(),
 			);
 		}
 

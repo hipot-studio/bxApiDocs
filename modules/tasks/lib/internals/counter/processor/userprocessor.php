@@ -152,7 +152,7 @@ class UserProcessor
 		self::reset($this->userId, $counterTypes, $taskIds);
 		$this->batchInsert($counters);
 
-		Counter\State\Factory::getState($this->userId)->updateState($counters, $counterTypes, $taskIds);
+		Counter\State\Factory::updateStateIfLoaded($this->userId, $counters, $counterTypes, $taskIds);
 	}
 
 	/**

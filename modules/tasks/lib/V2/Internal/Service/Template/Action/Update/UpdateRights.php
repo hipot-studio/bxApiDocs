@@ -6,6 +6,7 @@ namespace Bitrix\Tasks\V2\Internal\Service\Template\Action\Update;
 
 use Bitrix\Main\Access\Permission\PermissionDictionary;
 use Bitrix\Tasks\Access\Permission\TasksTemplatePermissionTable;
+use Bitrix\Tasks\Access\Permission\TemplatePermissionSet;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Integration\HumanResources\Repository\StructureRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\Template\Action\Update\Config\UpdateConfig;
@@ -32,6 +33,12 @@ class UpdateRights
 			return;
 		}
 
+		// the interface resends the stored list on every save, and rewriting it with itself is no change
+		if (TemplatePermissionSet::isSameAsStored($fields['PERMISSIONS'], (int)($fullTemplateData['ID'] ?? 0)))
+		{
+			return;
+		}
+
 		$this->deletePermissions($fields, $fullTemplateData);
 		$this->addPermissions($fields);
 	}
@@ -43,16 +50,16 @@ class UpdateRights
 		foreach ($fields['PERMISSIONS'] as $permission)
 		{
 			$permissionId = $permission['PERMISSION_ID'] ?? null;
-			if ($permissionId === null)
+			if (!TemplatePermissionSet::isAllowedPermission($permissionId))
 			{
 				continue;
 			}
 
-			$accessCode = $permission['ACCESS_CODE'];
+			$accessCode = $permission['ACCESS_CODE'] ?? null;
 			if ($accessCode === 'UA') // special case :))))
 			{
 				$accessCode = $mainDepartment?->accessCode;
-				$accessCode = str_replace('D', 'DR', $accessCode);
+				$accessCode = $accessCode === null ? null : str_replace('D', 'DR', $accessCode);
 			}
 
 			if ($accessCode === null)

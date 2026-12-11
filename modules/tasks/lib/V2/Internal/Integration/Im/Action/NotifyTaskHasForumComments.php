@@ -8,7 +8,6 @@ use Bitrix\Im\Bot\Keyboard;
 use Bitrix\Im\V2\Message\Color\Color;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Tasks\V2\Internal\Entity;
-use Bitrix\Tasks\V2\Internal\Integration\Im\MessageSenderInterface;
 
 #[Recipients(creator: false, responsible: false, accomplices: false, auditors: false)]
 class NotifyTaskHasForumComments extends AbstractNotify
@@ -17,12 +16,10 @@ class NotifyTaskHasForumComments extends AbstractNotify
 
 	public function __construct(
 		private readonly Entity\Task $task,
-		MessageSenderInterface $sender,
 	)
 	{
 		parent::__construct();
 		$this->url = '/task/comments/' . $task->getId() . '/';
-		$sender->sendMessage(task: $task, notification: $this);
 	}
 
 	public function getMessageCode(): string

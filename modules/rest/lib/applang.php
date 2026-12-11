@@ -2,6 +2,9 @@
 namespace Bitrix\Rest;
 
 use Bitrix\Main;
+use Bitrix\Main\ORM\Data\AddStrategy\Contract\AddStrategy;
+use Bitrix\Main\ORM\Data\AddStrategy\Trait\MergeByDefaultTrait;
+use Bitrix\Rest\Internal\Model\AppLangMergeStrategy;
 use Bitrix\Rest\Preset\EventController;
 
 /**
@@ -32,6 +35,13 @@ use Bitrix\Rest\Preset\EventController;
  */
 class AppLangTable extends Main\Entity\DataManager
 {
+	use MergeByDefaultTrait;
+
+	protected static function getMergeStrategy(): AddStrategy
+	{
+		return new AppLangMergeStrategy(static::getEntity());
+	}
+
 	/**
 	 * Returns DB table name for entity.
 	 *

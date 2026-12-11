@@ -105,6 +105,44 @@ class ClientSummaryJobLauncher
 		ClientSummaryOrigin $origin = ClientSummaryOrigin::Chat,
 	): ClientSummaryJobStatus
 	{
+		return $this->queueWithSource($userId, $entityTypeId, $entityId, $chatId, $origin, null);
+	}
+
+	public function queueForLead(
+		int $userId,
+		int $entityTypeId,
+		int $entityId,
+		int $chatId,
+		int $sourceLeadId,
+		ClientSummaryOrigin $origin = ClientSummaryOrigin::Chat,
+	): ClientSummaryJobStatus
+	{
+		return $this->queueWithSource($userId, $entityTypeId, $entityId, $chatId, $origin, $sourceLeadId);
+	}
+
+	public function queueForLeadCall(
+		int $userId,
+		int $entityTypeId,
+		int $entityId,
+		int $sourceLeadId,
+		string $sourceCallId,
+	): ClientSummaryJobStatus
+	{
+		return $this->queueWithSource(
+			$userId, $entityTypeId, $entityId, 0, ClientSummaryOrigin::CallCardTab, $sourceLeadId, $sourceCallId,
+		);
+	}
+
+	private function queueWithSource(
+		int $userId,
+		int $entityTypeId,
+		int $entityId,
+		int $chatId,
+		ClientSummaryOrigin $origin,
+		?int $sourceLeadId,
+		?string $sourceCallId = null,
+	): ClientSummaryJobStatus
+	{
 		$lockName = self::lockName($userId, $entityTypeId, $entityId);
 		$isLockHeld = $this->takeLock($lockName);
 		if ($isLockHeld === false)
@@ -114,7 +152,16 @@ class ClientSummaryJobLauncher
 
 		try
 		{
-			return $this->createJob($userId, $entityTypeId, $entityId, $chatId, $origin);
+			if ($sourceCallId !== null)
+			{
+				return $this->createLeadCallJob(
+					$userId, $entityTypeId, $entityId, (int)$sourceLeadId, $sourceCallId,
+				);
+			}
+
+			return $sourceLeadId === null
+				? $this->createJob($userId, $entityTypeId, $entityId, $chatId, $origin)
+				: $this->createLeadJob($userId, $entityTypeId, $entityId, $chatId, $origin, $sourceLeadId);
 		}
 		finally
 		{
@@ -166,6 +213,44 @@ class ClientSummaryJobLauncher
 		ClientSummaryOrigin $origin = ClientSummaryOrigin::Chat,
 	): ClientSummaryJobStatus
 	{
+		return $this->launchOperation($userId, $entityTypeId, $entityId, $chatId, $origin, null);
+	}
+
+	protected function createLeadJob(
+		int $userId,
+		int $entityTypeId,
+		int $entityId,
+		int $chatId,
+		ClientSummaryOrigin $origin,
+		int $sourceLeadId,
+	): ClientSummaryJobStatus
+	{
+		return $this->launchOperation($userId, $entityTypeId, $entityId, $chatId, $origin, $sourceLeadId);
+	}
+
+	protected function createLeadCallJob(
+		int $userId,
+		int $entityTypeId,
+		int $entityId,
+		int $sourceLeadId,
+		string $sourceCallId,
+	): ClientSummaryJobStatus
+	{
+		return $this->launchOperation(
+			$userId, $entityTypeId, $entityId, 0, ClientSummaryOrigin::CallCardTab, $sourceLeadId, $sourceCallId,
+		);
+	}
+
+	private function launchOperation(
+		int $userId,
+		int $entityTypeId,
+		int $entityId,
+		int $chatId,
+		ClientSummaryOrigin $origin,
+		?int $sourceLeadId,
+		?string $sourceCallId = null,
+	): ClientSummaryJobStatus
+	{
 		try
 		{
 			$result = (new GenerateClientSummary(
@@ -173,6 +258,8 @@ class ClientSummaryJobLauncher
 				$userId,
 				chatId: $chatId,
 				origin: $origin,
+				sourceLeadId: $sourceLeadId,
+				sourceCallId: $sourceCallId,
 			))->launch();
 		}
 		catch (\Throwable $exception)
@@ -191,8 +278,7 @@ class ClientSummaryJobLauncher
 
 		return $result->isSuccess()
 			? ClientSummaryJobStatus::Queued
-			: self::readRefusal($result)
-		;
+			: self::readRefusal($result);
 	}
 
 	/**

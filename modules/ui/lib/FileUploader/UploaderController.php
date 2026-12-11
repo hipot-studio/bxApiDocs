@@ -36,6 +36,15 @@ abstract class UploaderController
 
 	abstract public function canRemove(): bool;
 
+	/**
+	 * Allows unauthorized users to upload files through the generic ui.fileuploader controller.
+	 * Override only for intentionally public uploads and protect them with your own limits.
+	 */
+	public function isGuestAllowed(): bool
+	{
+		return false;
+	}
+
 	// Events
 	public function onUploadStart(UploadResult $uploadResult): void {}
 	public function onUploadComplete(UploadResult $uploadResult): void {}

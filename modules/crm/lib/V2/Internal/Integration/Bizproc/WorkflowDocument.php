@@ -6,10 +6,12 @@ namespace Bitrix\Crm\V2\Internal\Integration\Bizproc;
 
 use Bitrix\Crm\Category\DealCategory;
 use Bitrix\Crm\EntityRequisite;
+use Bitrix\Crm\Integration\BizProc\Document\TrackingFields;
 use Bitrix\Crm\Requisite\AddressRequisiteConverter;
 use Bitrix\Crm\Tracking\UI\Details;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Result;
 use Bitrix\Main\Type\Date;
 
 /**
@@ -32,7 +34,7 @@ final class WorkflowDocument
 		Loader::requireModule('bizproc');
 	}
 
-	public function castFields(int $entityTypeId, array $fields, int $entityId = 0): array
+	public function castFields(int $entityTypeId, array $fields, int $entityId = 0, ?Result $result = null): array
 	{
 		$documentClass = \CCrmBizProcHelper::ResolveDocumentName($entityTypeId);
 		$documentFields = $documentClass::GetDocumentFields(\CCrmOwnerType::ResolveName($entityTypeId));
@@ -72,7 +74,19 @@ final class WorkflowDocument
 			}
 			elseif ($fieldType === 'file')
 			{
-				$fields[$key] = \CCrmDocument::castFileFieldValues($entityId, $entityTypeId, $key, $fields[$key]);
+				$errorCount = $result === null ? 0 : count($result->getErrors());
+				$fields[$key] = \CCrmDocument::castFileFieldValues(
+					$entityId,
+					$entityTypeId,
+					$key,
+					$fields[$key],
+					$result,
+				);
+				if ($result !== null && count($result->getErrors()) > $errorCount)
+				{
+					unset($fields[$key]);
+					continue;
+				}
 			}
 			elseif ($fieldType === 'S:HTML')
 			{
@@ -189,6 +203,7 @@ final class WorkflowDocument
 			return null;
 		}
 
+		$fields = TrackingFields::removeFrom($fields);
 		$fields = $this->castFields($entityTypeId, $fields);
 		if ($entityTypeId === \CCrmOwnerType::Deal)
 		{
@@ -213,7 +228,7 @@ final class WorkflowDocument
 
 		$this->createAddressRequisite($entityTypeId, (int)$id, $fields);
 
-		if (isset($fields['TRACKING_SOURCE_ID']))
+		if (!empty($fields['TRACKING_SOURCE_ID']))
 		{
 			Details::saveEntityData($entityTypeId, $id, $fields);
 		}

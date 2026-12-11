@@ -318,7 +318,8 @@ class CCrmEntityListBuilder
 			$ufFilterSql->SetFilter($ufFilter);
 		}
 
-		$this->sqlData = CSqlUtil::PrepareSql($this->fields, $arOrder, $arFilter, $arGroupBy, $arSelectFields, $arOptions);
+		$fields = $this->fields;
+		$this->sqlData = CSqlUtil::PrepareSql($fields, $arOrder, $arFilter, $arGroupBy, $arSelectFields, $arOptions);
 		$this->sqlData['SELECT'] = str_replace('%%_DISTINCT_%% ', '', $this->sqlData['SELECT']);
 
 		// 'JOINS' and 'CONDITIONS' for implement custom filter logic

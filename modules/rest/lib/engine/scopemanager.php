@@ -187,11 +187,17 @@ class ScopeManager
 			foreach ($actionParts as $partScope)
 			{
 				$scopeFind .= ($scopeFind !== '' ? self::METHOD_DELIMITER : '') . $partScope;
-				$moduleFind = $this->getAlias($scopeFind);
+				$scopeCode = str_replace(self::VENDOR_DELIMITER, self::METHOD_DELIMITER, $scopeFind);
+				$moduleFind = $this->getAlias($scopeCode);
 				if ($moduleFind)
 				{
 					$module = $moduleFind;
-					$scope = $scopeFind;
+					$scope = $scopeCode;
+				}
+
+				if (str_contains($partScope, self::VENDOR_DELIMITER))
+				{
+					break;
 				}
 			}
 

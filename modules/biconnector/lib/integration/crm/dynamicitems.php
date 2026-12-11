@@ -2,7 +2,9 @@
 
 namespace Bitrix\BIConnector\Integration\Crm;
 
+use Bitrix\BIConnector\DataSource\FieldEntity;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class DynamicItems
 {
@@ -57,6 +59,7 @@ class DynamicItems
 						'IS_PRIMARY' => 'Y',
 						'FIELD_NAME' => 'D.ID',
 						'FIELD_TYPE' => 'int',
+						FieldEntity::KEY => FieldEntity::dynamic($type->getEntityTypeId()),
 					],
 					'XML_ID' => [
 						'FIELD_NAME' => 'D.XML_ID',
@@ -70,11 +73,15 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'D.CREATED_BY',
 						'FIELD_TYPE' => 'int',
+						FieldEntity::KEY => FieldEntity::USER,
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 					],
 					'CREATED_BY_NAME' => [
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'concat_ws(\' \', nullif(UC.NAME, \'\'), nullif(UC.LAST_NAME, \'\'))',
 						'FIELD_TYPE' => 'string',
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+						FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 						'TABLE_ALIAS' => 'UC',
 						'JOIN' => 'INNER JOIN b_user UC ON UC.ID = D.CREATED_BY',
 						'LEFT_JOIN' => 'LEFT JOIN b_user UC ON UC.ID = D.CREATED_BY',
@@ -83,6 +90,8 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'D.CREATED_BY', "']'") . ', nullif(UC.NAME, \'\'), nullif(UC.LAST_NAME, \'\'))',
 						'FIELD_TYPE' => 'string',
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+						FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 						'TABLE_ALIAS' => 'UC',
 						'JOIN' => 'INNER JOIN b_user UC ON UC.ID = D.CREATED_BY',
 						'LEFT_JOIN' => 'LEFT JOIN b_user UC ON UC.ID = D.CREATED_BY',
@@ -91,11 +100,15 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'D.UPDATED_BY',
 						'FIELD_TYPE' => 'int',
+						FieldEntity::KEY => FieldEntity::USER,
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 					],
 					'UPDATED_BY_NAME' => [
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'concat_ws(\' \', nullif(UU.NAME, \'\'), nullif(UU.LAST_NAME, \'\'))',
 						'FIELD_TYPE' => 'string',
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+						FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 						'TABLE_ALIAS' => 'UU',
 						'JOIN' => 'INNER JOIN b_user UU ON UU.ID = D.UPDATED_BY',
 						'LEFT_JOIN' => 'LEFT JOIN b_user UU ON UU.ID = D.UPDATED_BY',
@@ -104,6 +117,8 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'D.UPDATED_BY', "']'") . ', nullif(UU.NAME, \'\'), nullif(UU.LAST_NAME, \'\'))',
 						'FIELD_TYPE' => 'string',
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+						FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 						'TABLE_ALIAS' => 'UU',
 						'JOIN' => 'INNER JOIN b_user UU ON UU.ID = D.UPDATED_BY',
 						'LEFT_JOIN' => 'LEFT JOIN b_user UU ON UU.ID = D.UPDATED_BY',
@@ -112,11 +127,15 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'D.MOVED_BY',
 						'FIELD_TYPE' => 'int',
+						FieldEntity::KEY => FieldEntity::USER,
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 					],
 					'MOVED_BY_NAME' => [
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'concat_ws(\' \', nullif(UM.NAME, \'\'), nullif(UM.LAST_NAME, \'\'))',
 						'FIELD_TYPE' => 'string',
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+						FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 						'TABLE_ALIAS' => 'UM',
 						'JOIN' => 'INNER JOIN b_user UM ON UM.ID = D.MOVED_BY',
 						'LEFT_JOIN' => 'LEFT JOIN b_user UM ON UM.ID = D.MOVED_BY',
@@ -125,6 +144,8 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'D.MOVED_BY', "']'") . ', nullif(UM.NAME, \'\'), nullif(UM.LAST_NAME, \'\'))',
 						'FIELD_TYPE' => 'string',
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+						FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 						'TABLE_ALIAS' => 'UM',
 						'JOIN' => 'INNER JOIN b_user UM ON UM.ID = D.MOVED_BY',
 						'LEFT_JOIN' => 'LEFT JOIN b_user UM ON UM.ID = D.MOVED_BY',
@@ -210,6 +231,7 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'D.COMPANY_ID',
 						'FIELD_TYPE' => 'int',
+						FieldEntity::KEY => FieldEntity::COMPANY,
 					],
 					'COMPANY_NAME' => [
 						'IS_METRIC' => 'N', // 'Y'
@@ -231,6 +253,7 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'D.CONTACT_ID',
 						'FIELD_TYPE' => 'int',
+						FieldEntity::KEY => FieldEntity::CONTACT,
 					],
 					'CONTACT_NAME' => [
 						'IS_METRIC' => 'N', // 'Y'
@@ -307,6 +330,7 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'D.MYCOMPANY_ID',
 						'FIELD_TYPE' => 'int',
+						FieldEntity::KEY => FieldEntity::COMPANY,
 					],
 					'MYCOMPANY_NAME' => [
 						'IS_METRIC' => 'N', // 'Y'
@@ -355,11 +379,15 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'D.ASSIGNED_BY_ID',
 						'FIELD_TYPE' => 'int',
+						FieldEntity::KEY => FieldEntity::USER,
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 					],
 					'ASSIGNED_BY_NAME' => [
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'CASE WHEN D.ASSIGNED_BY_ID is null THEN null ELSE concat_ws(\' \', nullif(UA.NAME, \'\'), nullif(UA.LAST_NAME, \'\')) END',
 						'FIELD_TYPE' => 'string',
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+						FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 						'TABLE_ALIAS' => 'UA',
 						'JOIN' => 'INNER JOIN b_user UA ON ' . $helper->castIntToChar('UA.ID') . ' = D.ASSIGNED_BY_ID',
 						'LEFT_JOIN' => 'LEFT JOIN b_user UA ON ' . $helper->castIntToChar('UA.ID') . ' = D.ASSIGNED_BY_ID',
@@ -368,6 +396,8 @@ class DynamicItems
 						'IS_METRIC' => 'N', // 'Y'
 						'FIELD_NAME' => 'CASE WHEN D.ASSIGNED_BY_ID is null THEN null ELSE concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'D.ASSIGNED_BY_ID', "']'") . ', nullif(UA.NAME, \'\'), nullif(UA.LAST_NAME, \'\')) END',
 						'FIELD_TYPE' => 'string',
+						FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+						FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 						'TABLE_ALIAS' => 'UA',
 						'JOIN' => 'INNER JOIN b_user UA ON ' . $helper->castIntToChar('UA.ID') . ' = D.ASSIGNED_BY_ID',
 						'LEFT_JOIN' => 'LEFT JOIN b_user UA ON ' . $helper->castIntToChar('UA.ID') . ' = D.ASSIGNED_BY_ID',

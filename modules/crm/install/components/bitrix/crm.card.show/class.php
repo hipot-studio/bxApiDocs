@@ -9,7 +9,11 @@ use Bitrix\Crm\Integration\AI\AIManager;
 use Bitrix\Crm\Integration\AI\Enum\GlobalSetting;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Settings\LayoutSettings;
+use Bitrix\Crm\V2\Internal\Service\AiSummary\CallSummaryAvailability;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\ClientSummaryVisibility;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
 
 Loc::loadMessages(__FILE__);
@@ -118,6 +122,12 @@ class CrmCardShowComponent extends CBitrixComponent
 
 	protected function getVkProfile($entityType, $entityId)
 	{
+		// The profile is a value of the web addresses: closed to the reader, they give the card no profile either.
+		if ($this->isWebClosedToReader((string)$entityType, (int)$entityId))
+		{
+			return '';
+		}
+
 		$cursor = CCrmFieldMulti::GetList(
 			[
 				'ID' => 'asc',
@@ -137,6 +147,27 @@ class CrmCardShowComponent extends CBitrixComponent
 		}
 
 		return '';
+	}
+
+	/** The web addresses of this very record, by its own pipeline. */
+	private function isWebClosedToReader(string $entityTypeName, int $entityId): bool
+	{
+		$entityTypeId = CCrmOwnerType::ResolveID($entityTypeName);
+		if ($entityId <= 0 || !EntityType::isValid($entityTypeId))
+		{
+			return false;
+		}
+
+		$closedTypeIds = ServiceLocator::getInstance()
+			->get(MultifieldAvailability::class)
+			->unavailableTypeIdsByElement(
+				EntityType::fromId($entityTypeId),
+				[$entityId],
+				Container::getInstance()->getContext()->getUserId(),
+			)[$entityId] ?? []
+		;
+
+		return in_array(CCrmFieldMulti::WEB, $closedTypeIds, true);
 	}
 
 	protected function getUserInfo($userId)
@@ -209,7 +240,7 @@ class CrmCardShowComponent extends CBitrixComponent
 		return
 			($this->arParams['isEnableClientSummaryTab'] ?? true) === true
 			&& ($this->arParams['isEnableCopilotReplacement'] ?? true) === true
-			&& (new ClientSummaryVisibility())->isAvailableFor(
+			&& (new CallSummaryAvailability())->isAvailableFor(
 				Container::getInstance()->getContext()->getUserId()
 			)
 		;

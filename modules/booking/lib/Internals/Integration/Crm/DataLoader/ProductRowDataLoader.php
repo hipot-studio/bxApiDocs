@@ -6,10 +6,15 @@ namespace Bitrix\Booking\Internals\Integration\Crm\DataLoader;
 
 use Bitrix\Booking\Entity\Booking\BookingSku;
 use Bitrix\Booking\Entity\Booking\BookingSkuCollection;
+use Bitrix\Crm\Currency;
 use Bitrix\Main\Loader;
 
 class ProductRowDataLoader
 {
+	// Caps the IN-list of a single product row query; 300 is the repository rule for large id lists
+	// (.ai/knowledge-base/notes/backend/references/database.md).
+	private const PRODUCT_ROW_CHUNK_SIZE = 300;
+
 	public function loadForCollection(BookingSkuCollection ...$collections): void
 	{
 		if (!Loader::includeModule('crm'))
@@ -44,12 +49,54 @@ class ProductRowDataLoader
 		}
 
 		$productRowIds = $this->extractProductIds(...$notEmptyCollections);
-		$productRows = $this->getProductRows($productRowIds);
+		$prices = $this->getPricesByProductRowIds($productRowIds);
 
-		$this->fillSkuData($notEmptyCollections, $productRows);
+		$this->fillSkuData($notEmptyCollections, $prices);
 	}
 
-	private function getProductRows(array $productRowIds): array
+	/**
+	 * Deal product row prices, with no entity collection involved.
+	 *
+	 * @param int[] $productRowIds
+	 * @return array<int, float>
+	 */
+	public function getPricesByProductRowIds(array $productRowIds): array
+	{
+		if (!Loader::includeModule('crm'))
+		{
+			return [];
+		}
+
+		$productRowIds = array_values(array_filter(array_unique(array_map('intval', $productRowIds))));
+		if (empty($productRowIds))
+		{
+			return [];
+		}
+
+		$prices = [];
+		foreach (array_chunk($productRowIds, self::PRODUCT_ROW_CHUNK_SIZE) as $chunk)
+		{
+			$prices += $this->fetchPricesChunk($chunk);
+		}
+
+		return $prices;
+	}
+
+	public function getBaseCurrencyId(): string|null
+	{
+		if (!Loader::includeModule('crm'))
+		{
+			return null;
+		}
+
+		return Currency::getBaseCurrencyId();
+	}
+
+	/**
+	 * @param int[] $productRowIds
+	 * @return array<int, float>
+	 */
+	private function fetchPricesChunk(array $productRowIds): array
 	{
 		$productRowsQuery = \CCrmProductRow::GetList(
 			arFilter: [
@@ -57,13 +104,19 @@ class ProductRowDataLoader
 			],
 			arSelectFields: ['ID', 'PRICE'],
 		);
-		$productRows = [];
+
+		$prices = [];
 		while ($productRow = $productRowsQuery->Fetch())
 		{
-			$productRows[$productRow['ID']] = $productRow;
+			if (!isset($productRow['PRICE']))
+			{
+				continue;
+			}
+
+			$prices[(int)$productRow['ID']] = (float)$productRow['PRICE'];
 		}
 
-		return $productRows;
+		return $prices;
 	}
 
 	private function extractProductIds(BookingSkuCollection ...$collections): array
@@ -80,8 +133,11 @@ class ProductRowDataLoader
 		return $productIds;
 	}
 
-	/** @var BookingSkuCollection[] $collections */
-	private function fillSkuData(array $collections, array $productRows): void
+	/**
+	 * @param BookingSkuCollection[] $collections
+	 * @param array<int, float> $prices
+	 */
+	private function fillSkuData(array $collections, array $prices): void
 	{
 		foreach ($collections as $collection)
 		{
@@ -93,21 +149,15 @@ class ProductRowDataLoader
 			foreach ($collection as $bookingSku)
 			{
 				$productRowId = $bookingSku->getProductRowId();
-				if (!$productRowId || !isset($productRows[$productRowId]))
+				if (!$productRowId || !isset($prices[$productRowId]))
 				{
 					continue;
 				}
 
-				$productRow = $productRows[$productRowId];
-				if (!isset($productRow['PRICE']))
-				{
-					continue;
-				}
-
-				$bookingSku->setPrice((float)$productRow['PRICE']);
+				$bookingSku->setPrice($prices[$productRowId]);
 				if (!$bookingSku->getCurrencyId())
 				{
-					$bookingSku->setCurrencyId(\CCrmCurrency::GetBaseCurrencyID());
+					$bookingSku->setCurrencyId($this->getBaseCurrencyId());
 				}
 			}
 		}

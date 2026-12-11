@@ -788,8 +788,15 @@ class CRestApiServer extends CRestServer
 				}
 				if (is_array($bodyValue))
 				{
-					$result['filter'] = $queryFilter;
-					$result['filter'][] = $bodyValue;
+					if ($queryFilter === [])
+					{
+						$result['filter'] = $bodyValue;
+					}
+					else
+					{
+						$result['filter'] = $queryFilter;
+						$result['filter'][] = $bodyValue;
+					}
 				}
 
 				continue;

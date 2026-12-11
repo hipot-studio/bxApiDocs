@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Internal\Service\Template\Task\Add;
 
+use Bitrix\Main\AccessDeniedException;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Tasks\Control\Exception\TaskAddException;
 use Bitrix\Tasks\Control\Exception\TaskNotExistsException;
@@ -12,10 +13,14 @@ use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Integration\Disk\Service\Task\CopyFileService;
 use Bitrix\Tasks\V2\Internal\Service\AddTaskService;
 use Bitrix\Tasks\V2\Internal\Service\CheckList\CheckListService;
+use Bitrix\Tasks\V2\Internal\Service\Consistency\ConsistencyResolverInterface;
 use Bitrix\Tasks\V2\Internal\Service\Task;
 use Bitrix\Tasks\V2\Internal\Service\Task\MultiTaskService;
 use Bitrix\Tasks\V2\Internal\Service\Template\Recent\UpdateTemplateRecentMessage;
+use Bitrix\Tasks\V2\Internal\Service\Template\TemplateRelationLock;
 use Bitrix\Tasks\V2\Internal\Service\Template\Task\Add\Config\AddTaskConfig;
+use Bitrix\Tasks\V2\Internal\Service\Template\Task\Convert\Config\ConvertConfig;
+use Bitrix\Tasks\V2\Internal\Service\Template\Task\Convert\ToTaskConverter;
 use Bitrix\Tasks\V2\Public\Provider\CheckListProvider;
 use Bitrix\Tasks\V2\Public\Provider\Params\TaskParams;
 use Bitrix\Tasks\V2\Public\Provider\TaskProvider;
@@ -27,10 +32,14 @@ class TaskFromTemplateCreator
 		private readonly AddTaskService $addTaskService,
 		private readonly TaskProvider $taskProvider,
 		private readonly CopyFileService $copyFileService,
+		private readonly TemplateSubtreeAccessService $subtreeAccessService,
+		private readonly ConsistencyResolverInterface $consistencyResolver,
+		private readonly TemplateRelationLock $templateRelationLock,
 		private readonly MultiTaskService $multiTaskService,
 		private readonly AddSubTasks $addSubTasks,
 		private readonly CheckListService $checkListService,
 		private readonly CheckListProvider $checkListProvider,
+		private readonly TaskCreatorPolicy $creatorPolicy,
 	)
 	{
 
@@ -44,8 +53,57 @@ class TaskFromTemplateCreator
 		Entity\Task $taskData,
 		Entity\Template $template,
 		AddTaskConfig $config,
+		?array $overrideFields = null,
 	): Entity\Task
 	{
+		return $this->templateRelationLock->wrap(
+			templateIds: [$template->getId()],
+			taskIds: [],
+			operation: fn (): Entity\Task => $this->addUnderRelationLock(
+				$taskData,
+				$template,
+				$config,
+				$overrideFields,
+			),
+		);
+	}
+
+	private function addUnderRelationLock(
+		Entity\Task $taskData,
+		Entity\Template $template,
+		AddTaskConfig $config,
+		?array $overrideFields,
+	): Entity\Task
+	{
+		if (!$this->subtreeAccessService->canRead($config->userId, $template->getId(), $config->withSubTasks))
+		{
+			throw new AccessDeniedException();
+		}
+
+		$task = $this->consistencyResolver->resolve('task.add')->wrap(
+			fn (): Entity\Task => $this->addAtomically($taskData, $template, $config, $overrideFields),
+		);
+
+		if ($task->flow === null)
+		{
+			(new UpdateTemplateRecentMessage(
+				userId: $config->userId,
+				templateId: $template->id,
+				action: UpdateTemplateRecentMessage::ACTION_ADD,
+			))->sendByInternalQueueId();
+		}
+
+		return $task;
+	}
+
+	private function addAtomically(
+		Entity\Task $taskData,
+		Entity\Template $template,
+		AddTaskConfig $config,
+		?array $overrideFields,
+	): Entity\Task
+	{
+		$taskData = $this->mergeWithTemplate($taskData, $template, $config->userId, $overrideFields);
 		$taskData = $this->prepareChecklist($taskData, $template);
 		$this->ensureCanSaveForEveryResponsible($taskData, $config->userId);
 
@@ -92,20 +150,56 @@ class TaskFromTemplateCreator
 		if ($task === null)
 		{
 			throw new TaskNotExistsException(
-				Loc::getMessage('TASKS_CREATE_TASK_FROM_TEMPLATE_TASK_NOT_FOUND')
+				Loc::getMessage('TASKS_CREATE_TASK_FROM_TEMPLATE_TASK_NOT_FOUND'),
 			);
 		}
 
-		if ($task->flow === null)
+		return $task;
+	}
+
+	private function mergeWithTemplate(
+		Entity\Task $taskData,
+		Entity\Template $template,
+		int $userId,
+		?array $overrideFields,
+	): Entity\Task
+	{
+		$templateTask = (new ToTaskConverter(new ConvertConfig(userId: $userId)))($template);
+		$requestData = $taskData->toArray();
+		if ($overrideFields === null)
 		{
-			(new UpdateTemplateRecentMessage(
-				userId: $config->userId,
-				templateId: $template->id,
-				action: UpdateTemplateRecentMessage::ACTION_ADD,
-			))->sendByInternalQueueId();
+			$overrideFields = TaskOverrideFieldPolicy::filterFormEntityFields([
+				...array_keys(array_filter(
+					$requestData,
+					static fn (mixed $value): bool => $value !== null,
+				)),
+				'multiResponsibles',
+			]);
+		}
+		else
+		{
+			$overrideFields = TaskOverrideFieldPolicy::filterEntityFields($overrideFields);
 		}
 
-		return $task;
+		$task = $templateTask->cloneWith(array_intersect_key($requestData, array_flip($overrideFields)));
+		if (in_array('creator', $overrideFields, true))
+		{
+			return $task;
+		}
+
+		$templateCreatorId = (int)$task->creator?->id;
+		$creatorId = $this->creatorPolicy->resolveCreatorId(
+			userId: $userId,
+			templateCreatorId: $templateCreatorId,
+			responsibleId: (int)$task->responsible?->id,
+			hasSeveralResponsibles: !empty($task->multiResponsibles?->getIdList()),
+		);
+		if ($creatorId === $templateCreatorId)
+		{
+			return $task;
+		}
+
+		return $task->cloneWith(['creator' => new Entity\User(id: $creatorId)]);
 	}
 
 	private function prepareChecklist(Entity\Task $taskData, Entity\Template $template): Entity\Task

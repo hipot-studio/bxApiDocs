@@ -2,7 +2,10 @@
 
 namespace Bitrix\Crm\Service\Timeline\Item\LogMessage;
 
+use Bitrix\Crm\Service\Timeline\Item\CardReader;
 use Bitrix\Crm\Service\Timeline\Item\LogMessage;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Crm\Service\Timeline\Layout\Action\Redirect;
 use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\ContentBlockFactory;
 use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\Money;
@@ -47,6 +50,34 @@ class ProductCompilationNewDealCreated extends LogMessage
 	{
 		$newDealData = $this->getHistoryItemModel()->get('NEW_DEAL_DATA');
 		$newDealData = $newDealData ?? [];
+
+		// The time of the creation and the sum of the new deal are its values: closed to the reader in the
+		// pipeline of the new deal, they go. The pipeline is read only when a pipeline closes one of them.
+		$keys = ['DATE_CREATE' => true, 'OPPORTUNITY' => true];
+		$closedIn = fn (?int $categoryId): array => array_intersect_key(
+			(new LegacyRowConcealment())->closedRowKeys(\CCrmOwnerType::Deal, $categoryId, $this->getReaderId()),
+			$keys,
+		);
+		// An administrator and a switched off portal pay nothing for it.
+		$closedKeys = (new LegacyHistoryGuard())->mayCloseAnythingTo($this->getReaderId()) ? $closedIn(null) : [];
+		$newDealId = (int)$this->getHistoryItemModel()->get('NEW_DEAL_ID');
+		if ($closedKeys !== [] && $newDealId > 0)
+		{
+			// A page reads the pipelines of the new deals of all its entries at once.
+			$categoryId = CardReader::pipelineOfNamedRecord(
+				$this->getContext(),
+				$this->getModel(),
+				\CCrmOwnerType::Deal,
+				$newDealId,
+			);
+			$closedKeys = $closedIn($this->getReaderPipeline($categoryId));
+		}
+		$leftOut = array_intersect_key($newDealData, $closedKeys);
+		if ($leftOut !== [])
+		{
+			$newDealData = array_diff_key($newDealData, $leftOut);
+			CardReader::noteValueLeftOut($this->getContext());
+		}
 
 		$dealTitle = $newDealData['TITLE'] ?? '';
 		$dealAction = isset($newDealData['SHOW_URL']) ? new Redirect(new Uri($newDealData['SHOW_URL'])) : null;

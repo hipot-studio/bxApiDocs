@@ -527,7 +527,7 @@ class EntityPreset
 
 		$result = PresetTable::update($id, $fields);
 
-		if ($result->isSuccess() && $fields['SETTINGS'])
+		if ($result->isSuccess() && !empty($fields['SETTINGS']))
 		{
 			$this->syncFieldAttributes($id, $fields['SETTINGS']);
 		}
@@ -544,6 +544,15 @@ class EntityPreset
 				'select' => array('ENTITY_TYPE_ID')
 			)
 		)->fetch();
+		if (!is_array($row) && ($options['REQUIRE_EXISTING'] ?? false) === true)
+		{
+			$result = new Entity\DeleteResult();
+			$result->addError(new Main\Error(
+				GetMessage('CRM_ENTITY_PRESET_ERR_PRESET_NOT_FOUND'),
+				self::ERR_PRESET_NOT_FOUND
+			));
+			return $result;
+		}
 		if (is_array($row) && isset($row['ENTITY_TYPE_ID']))
 		{
 			$entityTypeId = (int)$row['ENTITY_TYPE_ID'];

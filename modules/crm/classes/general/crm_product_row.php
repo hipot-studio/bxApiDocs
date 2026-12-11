@@ -164,6 +164,13 @@ class CAllCrmProductRow
 		if (isset($arFields['TAX_RATE']))
 		{
 			$arFields['TAX_RATE'] = (float)$arFields['TAX_RATE'];
+			$taxRateResult = Crm\ProductRow::checkTaxRate($arFields['TAX_RATE']);
+			if (!$taxRateResult->isSuccess())
+			{
+				self::RegisterError(implode('; ', $taxRateResult->getErrorMessages()));
+
+				return false;
+			}
 		}
 		$arFields['TAX_INCLUDED'] = isset($arFields['TAX_INCLUDED']) && mb_strtoupper($arFields['TAX_INCLUDED']) === 'Y' ? 'Y' : 'N';
 		$arFields['CUSTOMIZED'] = isset($arFields['CUSTOMIZED']) && mb_strtoupper($arFields['CUSTOMIZED']) === 'Y' ? 'Y' : 'N';
@@ -351,6 +358,13 @@ class CAllCrmProductRow
 		if (isset($arFields['TAX_RATE']))
 		{
 			$arFields['TAX_RATE'] = (float)$arFields['TAX_RATE'];
+			$taxRateResult = Crm\ProductRow::checkTaxRate($arFields['TAX_RATE']);
+			if (!$taxRateResult->isSuccess())
+			{
+				self::RegisterError(implode('; ', $taxRateResult->getErrorMessages()));
+
+				return false;
+			}
 		}
 
 		if($arFields['TAX_INCLUDED'])
@@ -958,6 +972,14 @@ class CAllCrmProductRow
 			$prices = static::preparePrices($arRow, $currencyID, $exchRate);
 			if (false === $prices)
 			{
+				return false;
+			}
+
+			$taxRateResult = Crm\ProductRow::checkTaxRate($prices['TAX_RATE'] ?? null);
+			if (!$taxRateResult->isSuccess())
+			{
+				self::RegisterError(implode('; ', $taxRateResult->getErrorMessages()));
+
 				return false;
 			}
 

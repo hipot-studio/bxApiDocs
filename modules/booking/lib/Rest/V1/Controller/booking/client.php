@@ -40,6 +40,7 @@ class Client extends Controller
 				->getById(
 					userId: $this->getUserId(),
 					id: $bookingId,
+					checkPermissions: false,
 				)
 		;
 		if (!$booking)
@@ -70,6 +71,7 @@ class Client extends Controller
 				->getById(
 					userId: $this->getUserId(),
 					id: $bookingId,
+					checkPermissions: false,
 				)
 		;
 		if (!$booking)
@@ -114,6 +116,7 @@ class Client extends Controller
 				->getById(
 					userId: $this->getUserId(),
 					id: $bookingId,
+					checkPermissions: false,
 				)
 		;
 		if (!$booking)

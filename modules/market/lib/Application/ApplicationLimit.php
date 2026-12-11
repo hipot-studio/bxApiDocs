@@ -64,6 +64,40 @@ final class ApplicationLimit
 	}
 
 	/**
+	 * Returns the visible limit status from an application limit projection.
+	 *
+	 * @param array $projection
+	 * @return array|null
+	 */
+	public static function getUiStatus(array $projection): ?array
+	{
+		$limit = $projection['limit'] ?? null;
+		if (!is_array($limit) || ($limit['state'] ?? null) !== 'finite')
+		{
+			return null;
+		}
+
+		$count = $limit['count'] ?? null;
+		$limitCount = $limit['limit'] ?? null;
+		if (
+			!is_int($count)
+			|| !is_int($limitCount)
+			|| $count < 0
+			|| $limitCount < 0
+			|| $count < $limitCount
+		)
+		{
+			return null;
+		}
+
+		return [
+			'state' => $count === $limitCount ? 'reached' : 'exceeded',
+			'count' => $count,
+			'limit' => $limitCount,
+		];
+	}
+
+	/**
 	 * @return string[]
 	 */
 	public function getCountedApplicationCodes(): array

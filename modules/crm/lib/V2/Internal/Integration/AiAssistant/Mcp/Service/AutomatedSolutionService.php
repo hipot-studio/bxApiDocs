@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Service;
 
 use Bitrix\Crm\AutomatedSolution\Action\Read\Fetch;
+use Bitrix\Crm\AutomatedSolution\Support\Address;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Result;
 use Bitrix\Crm\Service\Container;
@@ -12,7 +13,7 @@ use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Response;
 
 final readonly class AutomatedSolutionService
 {
-	public function addAutomatedSolution(int $userId, string $title): Result
+	public function addAutomatedSolution(int $userId, string $title, ?string $code = null): Result
 	{
 		$permissions = Container::getInstance()->getUserPermissions($userId)->automatedSolution();
 		if (!$permissions->canEdit())
@@ -29,6 +30,10 @@ final readonly class AutomatedSolutionService
 		$fields = [
 			'TITLE' => $title,
 		];
+		if ($code !== null)
+		{
+			$fields[Address::FIELD_CODE] = $code;
+		}
 
 		$manager = Container::getInstance()->getAutomatedSolutionManager();
 

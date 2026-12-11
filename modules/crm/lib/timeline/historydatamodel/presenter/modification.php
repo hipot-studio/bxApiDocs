@@ -67,19 +67,19 @@ class Modification extends Presenter
 			$castToString = fn(bool $val) => $val ? 'Y' : 'N';
 
 			$data['START'] = is_bool($settings['START']) ? $castToString($settings['START']) : $settings['START'];
-			$data['FINISH'] = is_bool($settings['FINISH']) ? $castToString($settings['FINISH']) : $settings['START'];
+			$data['FINISH'] = is_bool($settings['FINISH']) ? $castToString($settings['FINISH']) : $settings['FINISH'];
 		}
 		if ($fieldName === Item::FIELD_NAME_CATEGORY_ID)
 		{
 			$proxyFields = [
-				'START_CATEGORY_NAME',
-				'FINISH_CATEGORY_NAME',
-				'START_STAGE_NAME',
-				'FINISH_STAGE_NAME'
+				'START_CATEGORY_NAME' => $data['START_NAME'],
+				'FINISH_CATEGORY_NAME' => $data['FINISH_NAME'],
+				'START_STAGE_NAME' => null,
+				'FINISH_STAGE_NAME' => null,
 			];
-			foreach ($proxyFields as $field)
+			foreach ($proxyFields as $field => $fallbackValue)
 			{
-				$data[$field] = $settings[$field];
+				$data[$field] = array_key_exists($field, $settings) ? $settings[$field] : $fallbackValue;
 			}
 		}
 

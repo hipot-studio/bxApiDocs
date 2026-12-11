@@ -146,7 +146,7 @@ class CPerfomanceSchema
 			}
 		}
 
-		uasort($result, ['CPerfomanceSchema', '_sort']);
+		uasort($result, [$this, '_sort']);
 		return $result;
 	}
 
@@ -179,7 +179,7 @@ class CPerfomanceSchema
 			}
 		}
 
-		uasort($result, ['CPerfomanceSchema', '_sort']);
+		uasort($result, [$this, '_sort']);
 		return $result;
 	}
 

@@ -10,9 +10,13 @@ use Bitrix\Main\ModuleManager;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Web\Json;
 use Bitrix\Rest\AppTable;
+use Bitrix\Rest\Internal\Exception\Payment\FeatureNotAvailableOnCurrentPlanException;
+use Bitrix\Rest\Internal\Integration\Market\Subscription;
 use Bitrix\Rest\Internal\Service\Admission\APAuthAdmissionGate;
+use Bitrix\Rest\Internal\Service\Admission\MarketApplicationLimitAccessService;
 use Bitrix\Rest\Internal\Service\Admission\OAuthAdmissionGate;
 use Bitrix\Rest\Internal\Service\Admission\PortalAdmissionGate;
+use Bitrix\Rest\Internal\Service\Admission\Strategy\AlwaysAvailableMethodStrategy;
 use Bitrix\Rest\Internal\Service\Admission\Strategy\OAuth\MarketSubscriptionStrategy as OAuthMarketSubscriptionStrategy;
 use Bitrix\Rest\Internal\Service\Admission\Strategy\Portal\MarketSubscriptionStrategy as PortalMarketSubscriptionStrategy;
 use Bitrix\Rest\Marketplace\Client;
@@ -61,30 +65,8 @@ class Access
 	 */
 	public static function isFeatureEnabled(): bool
 	{
-		if (!ModuleManager::isModuleInstalled('bitrix24'))
-		{
-			return true;
-		}
-
-		if (!Loader::includeModule('bitrix24'))
-		{
-			return false;
-		}
-
-		$serviceContainer = ServiceContainer::getInstance();
-		if (!$serviceContainer->has('vibe_plus.tariff_access'))
-		{
-			return Feature::isFeatureEnabled('rest_access');
-		}
-
-		$tariffAccessService = $serviceContainer->getVibePlusTariffAccessService();
-		$tariffAvailability = $tariffAccessService->getRestAccessAvailability();
-		if ($tariffAvailability !== null)
-		{
-			return $tariffAvailability;
-		}
-
-		return $tariffAccessService->isRestAccessAvailableByTariffFeatures();
+		return !ModuleManager::isModuleInstalled('bitrix24')
+			|| (Loader::includeModule('bitrix24') && Feature::isFeatureEnabled('rest_access'));
 	}
 
 	/**
@@ -112,6 +94,20 @@ class Access
 		$app = (string)$app;
 		$gate = $app === '' ? new PortalAdmissionGate() : new OAuthAdmissionGate($app);
 		$gate->ensureAdmitted();
+
+		if (
+			$app !== ''
+			&& (new AlwaysAvailableMethodStrategy(\CRestServer::instance()?->getMethod()))->resolve()?->isGrant() !== true
+			&& static::isMarketApplicationLimitDenied($app)
+		)
+		{
+			throw new FeatureNotAvailableOnCurrentPlanException();
+		}
+	}
+
+	public static function isMarketApplicationLimitDenied(string|int $application): bool
+	{
+		return (new MarketApplicationLimitAccessService())->isDeniedFor($application);
 	}
 
 	public static function canInstallApp(array $installAppData): bool
@@ -443,7 +439,9 @@ class Access
 	{
 		$isB24 = ModuleManager::isModuleInstalled('bitrix24') && Loader::includeModule('bitrix24');
 		$dateFinish = Client::getSubscriptionFinalDate();
-		$isSubscriptionDemoAvailable = Client::isSubscriptionDemoAvailable();
+		$isSubscriptionDemoAvailable = $isB24
+			? Client::isSubscriptionDemoAvailable()
+			: (new Subscription())->isTrialStateAvailable();
 		$region = Application::getInstance()->getLicense()->getRegion();
 
 		if ($action === static::ACTION_BUY)
@@ -468,7 +466,9 @@ class Access
 				return 'limit_benefit_market';
 			}
 
-			return 'limit_subscription_market_trial_access';
+			return $isSubscriptionDemoAvailable
+				? 'limit_subscription_market_trial_access'
+				: 'plus_need_trial';
 		}
 
 		if ($entityType === static::ENTITY_TYPE_APP && !is_array($entityData))
@@ -588,6 +588,10 @@ class Access
 				{
 					// choose license with subscription
 					$code = 'limit_subscription_market_tarifwithmarket';
+				}
+				elseif (!$isB24 && !$isSubscriptionAvailable)
+				{
+					$code = 'plus_need_trial';
 				}
 				else
 				{
@@ -739,7 +743,9 @@ class Access
 		}
 		elseif ($canBuySubscription)
 		{
-			$code = 'limit_subscription_market_marketpaid_trialend';
+			$code = !$isB24 && !$isSubscriptionAvailable && !$isSubscriptionDemoAvailable
+				? 'plus_need_trial'
+				: 'limit_subscription_market_marketpaid_trialend';
 		}
 		elseif ($isB24 && $isDemo)
 		{

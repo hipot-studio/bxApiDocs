@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Booking\Command\Booking;
 
 use Bitrix\Booking\Command\Booking\Trait\BookingChangesTrait;
+use Bitrix\Booking\Command\Booking\Trait\IntersectionExceptionTrait;
 use Bitrix\Booking\Command\WaitListItem\RemoveWaitListItemCommand;
 use Bitrix\Booking\Entity;
 use Bitrix\Booking\Internals\Container;
@@ -26,6 +27,7 @@ use Bitrix\Booking\Service\BookingFeature;
 class CreateBookingFromWaitListItemCommandHandler
 {
 	use BookingChangesTrait;
+	use IntersectionExceptionTrait;
 
 	private TransactionHandlerInterface $transactionHandler;
 	private WaitListItemProvider $waitListItemProvider;
@@ -56,7 +58,8 @@ class CreateBookingFromWaitListItemCommandHandler
 			fn: function () use ($command) {
 				$waitListItem = $this->waitListItemProvider->getById(
 					$command->waitListItemId,
-					$command->createdBy
+					$command->createdBy,
+					checkPermissions: false,
 				);
 
 				if (!$waitListItem)
@@ -74,7 +77,10 @@ class CreateBookingFromWaitListItemCommandHandler
 				);
 
 				$commandResources = $newBooking->getResourceCollection();
-				$loadedResources = $this->resourceService->loadResourceCollection($commandResources)->getNotDeleted();
+				$loadedResources = $this->resourceService
+					->loadResourceCollection($commandResources, $command->createdBy)
+					->getNotDeleted()
+				;
 
 				$notFoundIds = array_diff($commandResources->getEntityIds(), $loadedResources->getEntityIds());
 				if (!empty($notFoundIds))
@@ -87,14 +93,20 @@ class CreateBookingFromWaitListItemCommandHandler
 				$newBooking->setResourceCollection($loadedResources);
 
 				$this->bookingService->checkBookingBeforeCreating($newBooking);
-				$intersectionResult = $this->bookingService->checkIntersection($newBooking, $command->allowOverbooking);
+				$intersectionResult = $this->bookingService->checkIntersection(
+					booking: $newBooking,
+					allowOverbooking: $command->allowOverbooking,
+					canCreateNewIntersection: true,
+				);
 				if (!$intersectionResult->isSuccess())
 				{
-					throw new CreateBookingFromWaitListItemException(
-						'Some resources are unavailable for the requested time range: '
-						. implode(',', $intersectionResult->getBookingCollection()->getEntityIds())
+					throw $this->createIntersectionException(
+						$intersectionResult,
+						CreateBookingFromWaitListItemException::class,
 					);
 				}
+
+				$this->bookingService->ensureResourcesStayAvailable($newBooking);
 
 				$bookingEntity = $this->bookingService->create($newBooking, $command->createdBy);
 
@@ -161,6 +173,11 @@ class CreateBookingFromWaitListItemCommandHandler
 	protected function getJournalService(): JournalServiceInterface
 	{
 		return $this->journalService;
+	}
+
+	protected function getBookingService(): BookingService
+	{
+		return $this->bookingService;
 	}
 
 	private function checkFeatures(CreateBookingFromWaitListItemCommand $command): void

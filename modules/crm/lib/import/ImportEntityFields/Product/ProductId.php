@@ -5,6 +5,7 @@ namespace Bitrix\Crm\Import\ImportEntityFields\Product;
 use Bitrix\Crm\Import\Contract\ImportEntityFieldInterface;
 use Bitrix\Crm\Import\Dto\Entity\FieldBindings;
 use Bitrix\Crm\Import\Result\FieldProcessResult;
+use Bitrix\Crm\Import\Strategy\ValueMapper\FloatValueMapper;
 use Bitrix\Main\Localization\Loc;
 use CCrmProduct;
 
@@ -78,13 +79,13 @@ final class ProductId implements ImportEntityFieldInterface
 			return null;
 		}
 
-		$price = $row[$priceColumnIndex] ?? null;
-		if (!is_numeric($price) || (float)$price < 0)
+		$price = FloatValueMapper::parse($row[$priceColumnIndex] ?? null);
+		if ($price === null || $price < 0)
 		{
 			return null;
 		}
 
-		return (float)$price;
+		return $price;
 	}
 
 	private function getProductQuantity(array $row, FieldBindings $fieldBindings): float
@@ -95,12 +96,12 @@ final class ProductId implements ImportEntityFieldInterface
 			return 1.0;
 		}
 
-		$quantity = $row[$quantityColumnIndex] ?? null;
-		if (!is_numeric($quantity) || (float)$quantity <= 0)
+		$quantity = FloatValueMapper::parse($row[$quantityColumnIndex] ?? null);
+		if ($quantity === null || $quantity <= 0)
 		{
 			return 1.0;
 		}
 
-		return (float)$quantity;
+		return $quantity;
 	}
 }

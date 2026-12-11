@@ -8,6 +8,7 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Recurring\Manager;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Loader;
 use CPullWatch;
@@ -312,12 +313,16 @@ class DynamicRecurringController extends DynamicController
 		$historyFields = TimelineEntry::getByID($historyEntryId);
 		if (is_array($historyFields))
 		{
-			$pushParams['HISTORY_ITEM'] = $this->prepareHistoryDataModel(
-				$historyFields,
-				[
-					'ENABLE_USER_INFO' => true,
-					'IS_RECURRING' => true,
-				],
+			$historyFields = self::withoutValuesClosedToAnybody($historyFields, $this->getEntityTypeID());
+			// The heading of the record is built for everybody who listens, not for the author of the hit.
+			$pushParams['HISTORY_ITEM'] = LegacyRowConcealment::forUnknownReader(
+				fn (): array => $this->prepareHistoryDataModel(
+					$historyFields,
+					[
+						'ENABLE_USER_INFO' => true,
+						'IS_RECURRING' => true,
+					],
+				),
 			);
 		}
 

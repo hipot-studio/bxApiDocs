@@ -7,10 +7,8 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Web\HttpClient;
-use Bitrix\Market\Subscription;
 use Bitrix\Rest\Marketplace\Client;
 use Bitrix\Rest\OAuthService;
-use CRestUtil;
 
 class Trial
 {
@@ -20,7 +18,7 @@ class Trial
 			return false;
 		}
 
-		return Client::isSubscriptionDemoAvailable() && Subscription::getFinishDate() === null;
+		return Client::isSubscriptionDemoAvailable();
 	}
 
 	public static function activate(): array

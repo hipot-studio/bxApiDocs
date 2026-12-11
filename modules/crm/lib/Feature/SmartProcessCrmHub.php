@@ -17,11 +17,4 @@ class SmartProcessCrmHub extends BaseFeature
 	{
 		return Experimental::getInstance();
 	}
-
-	// crm.features.list handles the enableFeature GET before checkAccess() and without a CSRF token,
-	// so a secret link would let a lured CRM admin turn the hub on for the whole portal.
-	public function allowSwitchBySecretLink(): bool
-	{
-		return false;
-	}
 }

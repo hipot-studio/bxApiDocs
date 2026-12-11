@@ -9,9 +9,9 @@ use Bitrix\Market\Categories;
 use Bitrix\Market\History;
 use Bitrix\Market\Loadable;
 use Bitrix\Market\PageRules;
-use Bitrix\Market\PricePolicy;
 use Bitrix\Market\Rest\Actions;
 use Bitrix\Market\Rest\Transport;
+use Bitrix\Market\Subscription\PortalStatus;
 use Bitrix\Market\Tag\TagTable;
 use Bitrix\Market\AppFavoritesTable;
 use Bitrix\Market\Toolbar;
@@ -66,12 +66,15 @@ class MarketMain extends CBitrixComponent implements Controllerable, Loadable
 				Actions::METHOD_TOTAL_APPS,
 				[
 					'placement' => $this->request->get('placement'),
-				]
+				],
 			];
 		}
 
 		if (empty($this->arParams['PLACEMENT']) && empty($this->arParams['TAGS'])) {
-			$batch[Actions::METHOD_GET_SLIDER] = [Actions::METHOD_GET_SLIDER];
+			$batch[Actions::METHOD_GET_SLIDER] = [
+				Actions::METHOD_GET_SLIDER,
+				PortalStatus::createByDefault()->toArray(),
+			];
 		}
 
 		$response = Transport::instance()->batch($batch);
@@ -96,8 +99,8 @@ class MarketMain extends CBitrixComponent implements Controllerable, Loadable
 	private function prepareResponse($response)
 	{
 		if (
-			isset($response[Actions::METHOD_GET_COLLECTIONS]) &&
-			!empty($response[Actions::METHOD_GET_COLLECTIONS]['ITEMS'])
+			isset($response[Actions::METHOD_GET_COLLECTIONS])
+			&& !empty($response[Actions::METHOD_GET_COLLECTIONS]['ITEMS'])
 		) {
 			$this->arResult['COLLECTIONS'] = $this->prepareCollections($response[Actions::METHOD_GET_COLLECTIONS]['ITEMS']);
 			$this->arResult['ENABLE_NEXT_PAGE'] = $response[Actions::METHOD_GET_COLLECTIONS]['ENABLE_NEXT_PAGE'];
@@ -129,7 +132,7 @@ class MarketMain extends CBitrixComponent implements Controllerable, Loadable
 			if (isset($item['LINK'])) {
 				$uri = new Uri($item['LINK']);
 				$uri->addParams([
-					'from' => 'main_banner'
+					'from' => 'main_banner',
 				]);
 				$item['LINK'] = $uri->getUri();
 			}
@@ -139,9 +142,10 @@ class MarketMain extends CBitrixComponent implements Controllerable, Loadable
 	private function prepareCollections(array $items): array
 	{
 		$favoriteApps = AppFavoritesTable::getUserFavorites();
+		$priceProvider = new \Bitrix\Market\Public\Provider\ApplicationPricePolicyProvider();
 		$backgroundIndex = 0;
 		foreach ($items as &$item) {
-			$item['APPS'] = $item['APPS'] ?? [];
+			$item['APPS'] ??= [];
 			$item['CAROUSEL_ID'] = md5($item['NAME'] . "|" . $item['IMAGE']);
 
 			if (!empty($item['APPS'])) {
@@ -153,9 +157,7 @@ class MarketMain extends CBitrixComponent implements Controllerable, Loadable
 			foreach ($item['APPS'] as &$app){
 				$app['IS_FAVORITE'] = in_array($app['CODE'], $favoriteApps) ? 'Y' : 'N';
 
-				$app['PRICE_POLICY'] = PricePolicy::getByApp($app);
-				$app['PRICE_POLICY_NAME'] = PricePolicy::getName($app['PRICE_POLICY']);
-				$app['PRICE_POLICY_BLUE'] = ($app['PRICE_POLICY'] == PricePolicy::SUBSCRIPTION);
+				$app = $priceProvider->projectApplication($app);
 			}
 			unset($app);
 

@@ -4,8 +4,11 @@ namespace Bitrix\BIConnector\Public\Provider\RowRule;
 
 use Bitrix\BIConnector\Access\Service\TableCatalogService;
 use Bitrix\BIConnector\Access\Service\TableGroupService;
+use Bitrix\BIConnector\DataSource\FieldKind;
+use Bitrix\BIConnector\Internal\Services\RowRule\ExternalTableTypeReader;
 use Bitrix\BIConnector\Internal\Services\RowRule\FieldDescriptorReader;
 use Bitrix\BIConnector\Internal\Services\RowRule\RowRuleError;
+use Bitrix\BIConnector\Internal\Services\RowRule\RuleValueCanonizer;
 use Bitrix\BIConnector\Internal\Services\RowRule\TableDescriptionLoaderInterface;
 use Bitrix\BIConnector\Internal\Services\RowRule\TokenDictionary;
 use Bitrix\Main\Result;
@@ -21,6 +24,8 @@ class RowRuleFieldProvider
 	/** @var \Closure(string): bool */
 	private readonly \Closure $userTableChecker;
 
+	private readonly ExternalTableTypeReader $tableTypeReader;
+
 	/**
 	 * @param \Closure|null $titlesLoader Returns titles of the catalog tables by code;
 	 *     the catalog of BI Builder when null.
@@ -28,15 +33,18 @@ class RowRuleFieldProvider
 	 *     the catalog of BI Builder when null.
 	 * @param \Closure|null $userTableChecker Tells a dataset of an external source by the table code;
 	 *     the catalog of BI Builder when null.
+	 * @param ExternalTableTypeReader|null $tableTypeReader Source type of a table, for the limits of the source.
 	 */
 	public function __construct(
 		?\Closure $titlesLoader = null,
 		private readonly ?TableDescriptionLoaderInterface $tableLoader = null,
 		?\Closure $userTableChecker = null,
+		?ExternalTableTypeReader $tableTypeReader = null,
 	)
 	{
 		$this->titlesLoader = $titlesLoader ?? TableCatalogService::getTableTitles(...);
 		$this->userTableChecker = $userTableChecker ?? TableCatalogService::isUserTable(...);
+		$this->tableTypeReader = $tableTypeReader ?? new ExternalTableTypeReader();
 	}
 
 	/**
@@ -70,8 +78,11 @@ class RowRuleFieldProvider
 	/**
 	 * @param string $tableCode
 	 *
-	 * @return Result Data: `table` `{code, name}` and `fields` `{code, name, type, kind, ownerField, tokens}[]`
-	 *     in the order of the table description; ROW_RULE_TABLE_NOT_FOUND when the catalog has no such table.
+	 * @return Result Data: `table` `{code, name}` and `fields` `{code, name, type, kind, ownerField, tokens,
+	 *     isSingleValue, isPerson}[]` in the order of the table description; `isSingleValue` - a rule
+	 *     on the table takes one value only, see RuleValueCanonizer::isSingleValueSource; `isPerson` - the column
+	 *     holds the id of an employee;
+	 *     ROW_RULE_TABLE_NOT_FOUND when the catalog has no such table.
 	 */
 	public function getFields(string $tableCode): Result
 	{
@@ -83,6 +94,7 @@ class RowRuleFieldProvider
 			return $result->addError(RowRuleError::create(RowRuleError::TABLE_NOT_FOUND, ['field' => 'tableCode']));
 		}
 
+		$isSingleValue = RuleValueCanonizer::isSingleValueSource($this->tableTypeReader->getType($tableCode));
 		$fields = [];
 		foreach ($reader->getFields($tableCode) as $field)
 		{
@@ -107,6 +119,8 @@ class RowRuleFieldProvider
 				'kind' => $field->kind,
 				'ownerField' => $field->ownerField,
 				'tokens' => $tokens,
+				'isSingleValue' => $isSingleValue,
+				'isPerson' => $field->kind === FieldKind::EMPLOYEE,
 			];
 		}
 

@@ -6,8 +6,12 @@ use Bitrix\Crm\Activity\Provider\Email;
 use Bitrix\Crm\ActivityTable;
 use Bitrix\Crm\Integration\UI\EntitySelector\MailRecipientProvider;
 use Bitrix\Crm\Item;
+use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\Crm\Security\PermissionToken;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
@@ -23,6 +27,7 @@ use Bitrix\Main\Mail\Sender;
 use Bitrix\Main\Mail\Converter;
 use Bitrix\Main\Web\Uri;
 use Bitrix\UI\EntitySelector\Dialog;
+use Bitrix\UI\EntitySelector\Item as SelectorItem;
 use Bitrix\UI\EntitySelector\ItemCollection;
 
 class Message
@@ -606,7 +611,70 @@ class Message
 
 	protected static function buildRecipients(array $contactIDs, string $entityTypeName, bool $onlyWithEmail = true): array
 	{
+		return self::recipientsOfHolders($contactIDs, $entityTypeName, $onlyWithEmail);
+	}
+
+	/**
+	 * Whether a letter is closed to the reader (a client of its record is closed to him): nothing of it is taken
+	 * into a new one - neither its text, nor its files, nor its place in a thread; it is answered as the one that
+	 * does not exist.
+	 *
+	 * @internal
+	 */
+	public static function isClosedLetter(int $activityId, int $readerId): bool
+	{
+		return $activityId > 0
+			&& FormActivityConcealment::forHitReader($readerId)->closedLetterIdsOf([$activityId]) !== [];
+	}
+
+	/**
+	 * The contacts of the company of a record offered as the recipients of a letter from the record, without
+	 * the ones the reader may not reach through the company ({@see ToRepository::closedRecipients()}). The one
+	 * filter of both the library and the controller of a letter.
+	 *
+	 * @internal
+	 * @param list<array<string, mixed>> $contacts {@see self::recipientsOfHolders()} of the contacts
+	 * @return list<array<string, mixed>>
+	 */
+	public static function contactsOfCompanyForReader(ItemIdentifier $record, int $companyId, array $contacts): array
+	{
+		$asked = [];
+		foreach ($contacts as $key => $contact)
+		{
+			$asked[$key] = [
+				'ENTITY_TYPE_ID' => \CCrmOwnerType::Contact,
+				'ENTITY_ID' => (int)($contact['id'] ?? 0),
+				'VIA_ENTITY_TYPE_ID' => \CCrmOwnerType::Company,
+				'VIA_ENTITY_ID' => $companyId,
+			];
+		}
+
+		return array_values(array_diff_key($contacts, ToRepository::closedRecipients($record, $asked)));
+	}
+
+	/**
+	 * The records of one type as the recipients a letter is offered: the name of each and its e-mails. The one
+	 * builder of both the library and the controller of a letter.
+	 *
+	 * @internal
+	 */
+	public static function recipientsOfHolders(
+		array $contactIDs,
+		string $entityTypeName,
+		bool $onlyWithEmail = true,
+	): array
+	{
 		$recipients = [];
+		$entityTypeId = \CCrmOwnerType::ResolveID($entityTypeName);
+		$isSmartProcess = \CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId);
+		$factory = $isSmartProcess ? Container::getInstance()->getFactory($entityTypeId) : null;
+		if ($isSmartProcess && !$factory?->isMultiFieldsEnabled())
+		{
+			return [];
+		}
+
+		// An e-mail closed to the reader in the record that holds it is no address of a letter.
+		$closedIds = ToRepository::holderIdsOfClosedAddressType($entityTypeId, $contactIDs, \CCrmFieldMulti::EMAIL);
 
 		foreach ($contactIDs as $id)
 		{
@@ -625,8 +693,22 @@ class Message
 				$contactName = \CCrmLead::GetByID($id, false)['TITLE'];
 			}
 
-			$contactEmailsField = \CCrmFieldMulti::GetEntityFields(
-				$entityTypeName,
+			if ($isSmartProcess)
+			{
+				if (!Container::getInstance()->getUserPermissions()->item()->canRead($entityTypeId, $id))
+				{
+					continue;
+				}
+				$item = $factory->getItem($id);
+				if (!$item)
+				{
+					continue;
+				}
+				$contactName = $item->getHeading();
+			}
+
+			$contactEmailsField = isset($closedIds[(int)$id]) ? [] : \CCrmFieldMulti::GetEntityFields(
+				$isSmartProcess ? OwnerEntityIdConverter::toEntityId($entityTypeId) : $entityTypeName,
 				$id,
 				\CCrmFieldMulti::EMAIL,
 			);
@@ -639,7 +721,10 @@ class Message
 				'email' => $contactEmails,
 				'name' => $contactName,
 				'id' => $id,
-				'typeName' => self::convertTypeToFormatForBinding($entityTypeName),
+				'typeNameId' => $isSmartProcess ? $entityTypeId : \CCrmOwnerType::Contact,
+				'typeName' => $isSmartProcess
+					? mb_strtolower($entityTypeName)
+					: self::convertTypeToFormatForBinding($entityTypeName),
 			]);
 
 			if ($recipient['email'] === '')
@@ -928,7 +1013,54 @@ class Message
 			],
 		];
 
-		return Dialog::getItems($items, $options);
+		$collection = new ItemCollection();
+		$providerItems = [];
+		foreach ($items as [$entityName, $id])
+		{
+			$entityTypeId = \CCrmOwnerType::ResolveID($entityName);
+			if (!\CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId))
+			{
+				$providerItems[] = [$entityName, $id];
+				continue;
+			}
+
+			$factory = Container::getInstance()->getFactory($entityTypeId);
+			if (
+				!$factory?->isMultiFieldsEnabled()
+				|| !Container::getInstance()->getUserPermissions()->item()->canRead($entityTypeId, $id)
+			)
+			{
+				continue;
+			}
+			$item = $factory->getItem($id);
+			if (!$item)
+			{
+				continue;
+			}
+
+			$fields = \CCrmFieldMulti::GetEntityFields(
+				OwnerEntityIdConverter::toEntityId($entityTypeId),
+				$id,
+				\CCrmFieldMulti::EMAIL,
+				true,
+			);
+			$fields = array_map(
+				static fn(array $field): array => $field + ['COMPLEX_NAME' => $field['ENTITY_NAME']],
+				$fields,
+			);
+			$collection->add(new SelectorItem([
+				'id' => $id,
+				'entityId' => $entityName,
+				'title' => $item->getHeading(),
+				'customData' => ['entityInfo' => ['advancedInfo' => ['multiFields' => $fields]]],
+			]));
+		}
+		foreach (Dialog::getItems($providerItems, $options) as $item)
+		{
+			$collection->add($item);
+		}
+
+		return $collection;
 	}
 
 	public static function getRecipientCategoryId(int $typeId, int $id): int
@@ -992,16 +1124,26 @@ class Message
 
 		if ($uploadRecipients)
 		{
-			$companies = self::getCompanies($ownerTypeName, $ownerId);
+			$closedTypeIds = ToRepository::closedClientTypeIds(new ItemIdentifier($ownerTypeId, $ownerId));
+			$isContactClosed = isset($closedTypeIds[\CCrmOwnerType::Contact]);
+
+			$companies = isset($closedTypeIds[\CCrmOwnerType::Company])
+				? []
+				: self::getCompanies($ownerTypeName, $ownerId)
+			;
 			$companiesWithEmail = [];
 
-			$contacts = self::getContacts($ownerTypeName, $ownerId);
+			$contacts = $isContactClosed ? [] : self::getContacts($ownerTypeName, $ownerId);
 
-			if ($ownerTypeName !== \CCrmOwnerType::ContactName)
+			if ($ownerTypeName !== \CCrmOwnerType::ContactName && !$isContactClosed)
 			{
 				foreach ($companies as $company)
 				{
-					$contacts = array_merge($contacts, self::getContacts(\CCrmOwnerType::CompanyName, $company['id']));
+					$contacts = array_merge($contacts, self::contactsOfCompanyForReader(
+						new ItemIdentifier($ownerTypeId, $ownerId),
+						(int)$company['id'],
+						self::getContacts(\CCrmOwnerType::CompanyName, $company['id']),
+					));
 				}
 			}
 
@@ -1180,8 +1322,28 @@ class Message
 				[],
 			);
 
+			$communications = [];
 			while ($item = $communicationList->fetch())
 			{
+				$communications[] = $item;
+			}
+
+			// A client closed to the reader gives the addresses of the letter no name and no record of the CRM.
+			$readerId = $userId ?? (int)Container::getInstance()->getContext()->getUserId();
+			if ($readerId > 0)
+			{
+				$communications = (new FormActivityConcealment($readerId))
+					->communicationsOfActivity((int)$activity['ID'], $communications)
+				;
+			}
+
+			foreach ($communications as $item)
+			{
+				if (!empty($item['IS_HIDDEN']))
+				{
+					continue;
+				}
+
 				$item['ENTITY_SETTINGS'] = isset($item['ENTITY_SETTINGS']) && $item['ENTITY_SETTINGS'] !== ''
 					? unserialize($item['ENTITY_SETTINGS'], ['allowed_classes' => false]) : [];
 				\CAllCrmActivity::PrepareCommunicationInfo($item, null, false);

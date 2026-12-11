@@ -46,7 +46,7 @@ class NotifyTaskStatusPinged extends AbstractNotify implements ShouldSend
 		'default' => [
 			'F' => 'TASKS_IM_TASK_STATUS_PINGED_F',
 			'M' => 'TASKS_IM_TASK_STATUS_PINGED_M',
-			'N' => 'TASKS_IM_TASK_STATUS_PINGED_N',
+			'N' => 'TASKS_IM_TASK_STATUS_PINGED_M',
 		],
 	];
 	
@@ -107,5 +107,23 @@ class NotifyTaskStatusPinged extends AbstractNotify implements ShouldSend
 			'#USER#' => $this->formatUser($this->triggeredBy),
 			'#MEMBERS#' => $this->formatUserList($collection),
 		];
+	}
+
+	protected function formatUser(?Entity\User $user): string
+	{
+		if ($user === null)
+		{
+			return '';
+		}
+
+		$name = preg_replace(
+			['/&#(?:0*91|x0*5b);/i', '/&#(?:0*93|x0*5d);/i'],
+			['[', ']'],
+			$user->name ?? '',
+		);
+		// Match the mobile parser's invisible BBCode guard while keeping brackets readable.
+		$name = preg_replace('/\[(?!\x{200B})/u', "[\u{200B}", $name);
+
+		return parent::formatUser($user->cloneWith(['name' => $name]));
 	}
 }

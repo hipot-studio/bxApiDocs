@@ -5,6 +5,8 @@ namespace Bitrix\Tasks\FileUploader;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\TaskAccessController;
 use Bitrix\Tasks\Util\User;
+use Bitrix\UI\FileUploader\UploadRequest;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\UploaderController;
@@ -39,7 +41,7 @@ class TaskController extends UploaderController
 		return new Configuration();
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		['taskId' => $taskId] = $this->getOptions();
 

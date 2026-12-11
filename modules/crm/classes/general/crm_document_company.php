@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Crm;
+use Bitrix\Crm\Integration\BizProc\Document\TrackingFields;
 use Bitrix\Crm\V2\Internal\Integration\Bizproc\WorkflowDocument;
 use Bitrix\Crm\Integration\BizProc\Starter\CrmStarter;
 use Bitrix\Crm\Integration\BizProc\Starter\Dto\DocumentDto;
@@ -248,6 +249,7 @@ class CCrmDocumentCompany extends CCrmDocument implements IBPWorkflowDocument
 				'Editable' => true,
 				'Required' => false,
 			],
+		) + TrackingFields::getFields() + array(
 			"OBSERVER_IDS" => [
 				"Name" => static::getEntityFieldCaption($entityTypeId, 'OBSERVER_IDS', GetMessage('CRM_FIELD_OBSERVER_IDS')),
 				"Type" => "user",
@@ -339,6 +341,8 @@ class CCrmDocumentCompany extends CCrmDocument implements IBPWorkflowDocument
 			throw new \Bitrix\Main\ArgumentException("Entity fields must be array");
 		}
 
+		$arFields = TrackingFields::removeFrom($arFields);
+
 		global $DB;
 		$document = new WorkflowDocument();
 		$arFields = $document->castFields(\CCrmOwnerType::Company, $arFields);
@@ -388,7 +392,7 @@ class CCrmDocumentCompany extends CCrmDocument implements IBPWorkflowDocument
 			throw new \Bitrix\Main\SystemException(CBPHelper::stringify($result->getErrorMessages()));
 		}
 
-		if (isset($arFields['TRACKING_SOURCE_ID']))
+		if (!empty($arFields['TRACKING_SOURCE_ID']))
 		{
 			Crm\Tracking\UI\Details::saveEntityData(\CCrmOwnerType::Company, $ID, $arFields);
 		}
@@ -405,6 +409,7 @@ class CCrmDocumentCompany extends CCrmDocument implements IBPWorkflowDocument
 	{
 		global $DB;
 
+		$arFields = is_array($arFields) ? TrackingFields::removeFrom($arFields) : $arFields;
 		if(empty($arFields))
 		{
 			return;
@@ -519,6 +524,16 @@ class CCrmDocumentCompany extends CCrmDocument implements IBPWorkflowDocument
 			$previousFields = static::GetDocument($documentId, null, array_keys($arFields))->toArray();
 		}
 
+		$actualSourceFields = [];
+		$previousSourceFields = [];
+		Crm\Tracking\UI\Details::appendSourceComparison(
+			\CCrmOwnerType::Company,
+			(int)$arDocumentID['ID'],
+			$arFields,
+			$actualSourceFields,
+			$previousSourceFields,
+		);
+
 		$res = $CCrmEntity->Update(
 			$arDocumentID['ID'],
 			$arFields,
@@ -540,13 +555,24 @@ class CCrmDocumentCompany extends CCrmDocument implements IBPWorkflowDocument
 			throw new \Bitrix\Main\SystemException($CCrmEntity->LAST_ERROR);
 		}
 
+		if (array_key_exists('TRACKING_SOURCE_ID', $arFields))
+		{
+			Crm\Tracking\UI\Details::saveEntityData(
+				\CCrmOwnerType::Company,
+				$arDocumentID['ID'],
+				$arFields
+			);
+		}
+
 		$starter = new CrmStarter(new DocumentDto(\CCrmOwnerType::Company, (int)$arDocumentID['ID']));
 		$result = $starter
 			->setContextModuleId('bizproc')
 			->runOnInnerDocumentUpdate(
 				new RunDataDto(
-					actualFields: $arFields,
-					previousFields: $previousFields,
+					actualFields: $actualSourceFields + $arFields,
+					previousFields: $previousSourceFields
+						? $previousSourceFields + ($previousFields ?? [])
+						: $previousFields,
 				),
 				runAutomation: false,
 			)
@@ -560,15 +586,6 @@ class CCrmDocumentCompany extends CCrmDocument implements IBPWorkflowDocument
 			}
 
 			throw new \Bitrix\Main\SystemException(CBPHelper::stringify($result->getErrorMessages()));
-		}
-
-		if (isset($arFields['TRACKING_SOURCE_ID']))
-		{
-			Crm\Tracking\UI\Details::saveEntityData(
-				\CCrmOwnerType::Company,
-				$arDocumentID['ID'],
-				$arFields
-			);
 		}
 
 		if ($res && $useTransaction)

@@ -65,15 +65,27 @@ class Pusher
 			$this->item->getContext()->getEntityTypeId(),
 			$this->item->getContext()->getEntityId(),
 			$action,
-			$this->preparePullEventParams($actionParams)
+			$this->preparePullEventParams($actionParams, $action)
 		);
 	}
 
-	private function preparePullEventParams(array $actionParams = []): array
+	private function preparePullEventParams(array $actionParams = [], string $action = self::ACTION_UPDATE): array
 	{
+		// The layout was drawn as the entry was created - for everybody who keeps the card open, whoever serves
+		// the hit; here it is only written out.
+		$layout = $this->item->jsonSerialize();
+		// What it says of a field that carries a setting is what the most restricted reader may see: every card
+		// reads the entry anew as its own reader ("built for nobody of the listeners"), by the way an entry built
+		// for one user is read anew by the others. The note was taken as the entry was built and stays with it.
+		$isCut = CardReader::isCut($this->item);
+		if ($isCut && $action !== self::ACTION_DELETE && is_array($layout) && $layout !== [])
+		{
+			$layout['targetUsersList'] = [0];
+			$layout['canBeReloaded'] = true;
+		}
 		$result = [
 			'id' => $this->item->getModel()->getId(),
-			'item' => $this->item->jsonSerialize(),
+			'item' => $layout,
 			'stream' => $this->getItemStreamName(),
 		];
 		if (!empty($actionParams))

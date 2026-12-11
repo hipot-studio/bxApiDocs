@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Bitrix\Booking\Command\Booking;
 
 use Bitrix\Booking\Command\Booking\Trait\BookingChangesTrait;
+use Bitrix\Booking\Command\Booking\Trait\IntersectionExceptionTrait;
 use Bitrix\Booking\Entity;
+use Bitrix\Booking\Internals\Exception\Booking\BookingResourceUnavailableException;
 use Bitrix\Booking\Internals\Exception\Booking\CreateBookingException;
 use Bitrix\Booking\Internals\Container;
 use Bitrix\Booking\Internals\Exception\Booking\UpdateBookingException;
@@ -24,6 +26,7 @@ use Bitrix\Booking\Service\BookingFeature;
 class AddBookingCommandHandler
 {
 	use BookingChangesTrait;
+	use IntersectionExceptionTrait;
 
 	private JournalServiceInterface $journalService;
 	private TransactionHandlerInterface $transactionHandler;
@@ -51,7 +54,10 @@ class AddBookingCommandHandler
 		$this->transactionHandler->handle(
 			fn: function () use ($command) {
 				$commandResources = clone $command->booking->getResourceCollection();
-				$loadedResources = $this->resourceService->loadResourceCollection($commandResources)->getNotDeleted();
+				$loadedResources = $this->resourceService
+					->loadResourceCollection($commandResources, $command->createdBy)
+					->getNotDeleted()
+				;
 
 				$notFoundIds = array_diff($commandResources->getEntityIds(), $loadedResources->getEntityIds());
 				if (!empty($notFoundIds))
@@ -70,6 +76,11 @@ class AddBookingCommandHandler
 		{
 			$this->bookingService->checkBookingBeforeCreating($command->booking);
 		}
+		catch (BookingResourceUnavailableException $exception)
+		{
+			// the refusal carries a contract of its own; wrapping it would drop the code and the moment
+			throw $exception;
+		}
 		catch (\Throwable $exception)
 		{
 			throw new CreateBookingException($exception->getMessage());
@@ -78,17 +89,17 @@ class AddBookingCommandHandler
 		$intersectionResult = $this->bookingService->checkIntersection(
 			booking: $command->booking,
 			allowOverbooking: $command->allowOverbooking,
+			canCreateNewIntersection: true,
 		);
 		if (!$intersectionResult->isSuccess())
 		{
-			throw new CreateBookingException(
-				'Some resources are unavailable for the requested time range: '
-				. implode(',', $intersectionResult->getBookingCollection()->getEntityIds())
-			);
+			throw $this->createIntersectionException($intersectionResult, CreateBookingException::class);
 		}
 
 		$booking = $this->transactionHandler->handle(
 			fn: function () use ($command, $intersectionResult) {
+				$this->bookingService->ensureResourcesStayAvailable($command->booking);
+
 				$booking = $this->bookingService->create($command->booking, $command->createdBy);
 
 				$this->journalService->append(
@@ -146,6 +157,11 @@ class AddBookingCommandHandler
 	protected function getJournalService(): JournalServiceInterface
 	{
 		return $this->journalService;
+	}
+
+	protected function getBookingService(): BookingService
+	{
+		return $this->bookingService;
 	}
 
 	private function checkFeatures(AddBookingCommand $command): void

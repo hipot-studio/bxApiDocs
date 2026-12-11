@@ -20,7 +20,7 @@ use Bitrix\Rest\V3\Attribute\DtoType;
 use Bitrix\Rest\V3\Interaction\Response\GetResponse;
 
 /**
- * `crm.{entity}.requisite.getmycompanyrequisite` and `.setmycompanyrequisite` - the choice made among
+ * `crm.{entity}.mycompanyrequisite.get` and `.set` - the choice made among
  * the requisites of the seller, of the company a CRM entity names as "my company", on the group of
  * {@see AbstractRequisitePairController}.
  *

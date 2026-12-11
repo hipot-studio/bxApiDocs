@@ -3,7 +3,9 @@ namespace Bitrix\Crm\Integration;
 
 use Bitrix\Calendar\Core\Managers\Accessibility;
 use Bitrix\Calendar\Internals\EventTable;
+use Bitrix\Crm\Entity\EntityEditorConfig;
 use Bitrix\Crm\Entity\EntityEditorConfigScope;
+use Bitrix\Crm\UserField\Visibility\VisibilityManager;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\UI\Extension;
@@ -48,6 +50,178 @@ class Calendar
 			$filterSelect = $defaultValue;
 		}
 		return $filterSelect;
+	}
+
+	/**
+	 * Field the calendar view of the entity type is built by when the user has chosen none
+	 * or the chosen one is not available in the current context.
+	 *
+	 * @param int $entityTypeId Entity type ID.
+	 * @return string Empty string for an entity type without a calendar view.
+	 */
+	public static function getCalendarViewDefaultField(int $entityTypeId): string
+	{
+		if ($entityTypeId === \CCrmOwnerType::Deal)
+		{
+			return 'CLOSEDATE';
+		}
+
+		if ($entityTypeId === \CCrmOwnerType::Lead)
+		{
+			return 'DATE_CREATE';
+		}
+
+		return '';
+	}
+
+	/**
+	 * Selects the user fields the calendar view can be built by: multiple resource bookings and single
+	 * date and datetime fields that the user may access and that are shown in the entity card.
+	 * A resource booking shown in the filter is not checked against the card.
+	 *
+	 * @param array $userFields User fields of the entity.
+	 * @param string[] $notAccessibleFieldNames Names of the fields the user may not access.
+	 * @param callable(string): bool $isFormFieldVisible Whether the field is shown in the entity card.
+	 * @return array Kept user fields in the original order.
+	 */
+	public static function filterCalendarViewUserFields(
+		array $userFields,
+		array $notAccessibleFieldNames,
+		callable $isFormFieldVisible
+	): array
+	{
+		$result = [];
+		foreach ($userFields as $userField)
+		{
+			if (
+				!(
+					$userField['USER_TYPE_ID'] === 'resourcebooking' && $userField['MULTIPLE'] === 'Y'
+					|| $userField['USER_TYPE_ID'] === 'date' && $userField['MULTIPLE'] === 'N'
+					|| $userField['USER_TYPE_ID'] === 'datetime' && $userField['MULTIPLE'] === 'N'
+				)
+			)
+			{
+				continue;
+			}
+
+			$isResourceBookingShownInFilter =
+				$userField['USER_TYPE_ID'] === 'resourcebooking'
+				&& $userField['SHOW_FILTER'] !== 'N'
+			;
+
+			if (
+				in_array($userField['FIELD_NAME'], $notAccessibleFieldNames, true)
+				|| (
+					!$isResourceBookingShownInFilter
+					&& !$isFormFieldVisible($userField['FIELD_NAME'])
+				)
+			)
+			{
+				continue;
+			}
+
+			$result[] = $userField;
+		}
+
+		return $result;
+	}
+
+	/**
+	 * User fields the calendar view of the entity type can be built by in the current context.
+	 *
+	 * @param int $entityTypeId Entity type ID (deal or lead).
+	 * @param int $categoryId Deal category ID; ignored for a lead.
+	 * @return array User fields, see filterCalendarViewUserFields().
+	 */
+	public static function getCalendarViewUserFields(int $entityTypeId, int $categoryId = -1): array
+	{
+		if ($entityTypeId === \CCrmOwnerType::Deal)
+		{
+			$userFieldEntityId = 'CRM_DEAL';
+			$editorConfigExtras = ['DEAL_CATEGORY_ID' => $categoryId];
+		}
+		elseif ($entityTypeId === \CCrmOwnerType::Lead)
+		{
+			$userFieldEntityId = 'CRM_LEAD';
+			$editorConfigExtras = [];
+		}
+		else
+		{
+			return [];
+		}
+
+		$userFields = $GLOBALS['USER_FIELD_MANAGER']->GetUserFields($userFieldEntityId, 0, LANGUAGE_ID);
+		$notAccessibleFieldNames = VisibilityManager::getNotAccessibleFields($entityTypeId);
+		$editorConfig = EntityEditorConfig::createWithCurrentScope($entityTypeId, $editorConfigExtras);
+
+		return self::filterCalendarViewUserFields(
+			is_array($userFields) ? $userFields : [],
+			$notAccessibleFieldNames,
+			[$editorConfig, 'isFormFieldVisible']
+		);
+	}
+
+	/**
+	 * Field the calendar view of the entity type is actually built by: the field chosen by the user
+	 * if it is available in the context, otherwise the default one. The choice of the user is not changed.
+	 *
+	 * @param int $entityTypeId Entity type ID (deal or lead).
+	 * @param int $categoryId Deal category ID; ignored for a lead.
+	 * @param array|null $contextUserFields User fields of the context; null - see getCalendarViewUserFields().
+	 * @return string Standard field name or user field key, see getUserfieldKey().
+	 */
+	public static function resolveCalendarViewField(
+		int $entityTypeId,
+		int $categoryId = -1,
+		?array $contextUserFields = null
+	): string
+	{
+		$contextUserFields ??= self::getCalendarViewUserFields($entityTypeId, $categoryId);
+
+		$savedField = '';
+		$option = \CUserOptions::GetOption('calendar', 'resourceBooking');
+		$entityTypeName = \CCrmOwnerType::ResolveName($entityTypeId);
+		if (is_array($option) && isset($option[$entityTypeName]) && is_string($option[$entityTypeName]))
+		{
+			$savedField = $option[$entityTypeName];
+		}
+
+		if ($savedField !== '')
+		{
+			if (in_array($savedField, self::getCalendarViewStandardFields($entityTypeId), true))
+			{
+				return $savedField;
+			}
+
+			foreach ($contextUserFields as $userField)
+			{
+				if (is_array($userField) && $savedField === self::getUserfieldKey($userField))
+				{
+					return $savedField;
+				}
+			}
+		}
+
+		return self::getCalendarViewDefaultField($entityTypeId);
+	}
+
+	/**
+	 * @param int $entityTypeId Entity type ID.
+	 * @return string[] Standard fields the calendar view of the entity type can be built by.
+	 */
+	private static function getCalendarViewStandardFields(int $entityTypeId): array
+	{
+		if ($entityTypeId === \CCrmOwnerType::Deal)
+		{
+			return ['DATE_CREATE', 'CLOSEDATE'];
+		}
+
+		if ($entityTypeId === \CCrmOwnerType::Lead)
+		{
+			return ['DATE_CREATE'];
+		}
+
+		return [];
 	}
 
 	public static function showCalendarSpotlight()

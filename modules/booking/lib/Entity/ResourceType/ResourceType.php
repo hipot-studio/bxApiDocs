@@ -518,6 +518,11 @@ class ResourceType implements EntityInterface
 		return $resourceType;
 	}
 
+	public function getResourcesCnt(): int|null
+	{
+		return $this->resourcesCnt;
+	}
+
 	public function setResourcesCnt(int|null $resourcesCnt): ResourceType
 	{
 		$this->resourcesCnt = $resourcesCnt;

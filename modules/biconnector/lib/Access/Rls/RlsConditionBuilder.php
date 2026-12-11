@@ -53,6 +53,7 @@ final class RlsConditionBuilder
 
 		$tokens = [];
 		$constants = [];
+		$departments = [RuleValueCanonizer::STORED_DEPARTMENT => [], RuleValueCanonizer::STORED_DEPARTMENT_TREE => []];
 		foreach ($items as $item)
 		{
 			if ($item['k'] === RuleValueCanonizer::STORED_CONSTANT)
@@ -65,20 +66,24 @@ final class RlsConditionBuilder
 
 				$constants[] = $canon;
 			}
-			elseif ($this->canonizer->isValueAcceptable($field, $item))
+			elseif (!$this->canonizer->isValueAcceptable($field, $item))
 			{
-				$tokens[] = $item['k'];
+				return null;
+			}
+			elseif (RuleValueCanonizer::isStoredDepartment($item['k']))
+			{
+				$departments[$item['k']][] = (int)$item['v'];
 			}
 			else
 			{
-				return null;
+				$tokens[] = $item['k'];
 			}
 		}
 
 		return match ($field->kind)
 		{
 			FieldKind::DEPARTMENT => $this->buildDepartment($field, $ownerField, $tokens, $constants),
-			FieldKind::EMPLOYEE => $this->buildValue($field, [...$constants, ...$this->expandEmployee($tokens)]),
+			FieldKind::EMPLOYEE => $this->buildEmployee($field, $tokens, $constants, $departments, $keepSourceCase),
 			default => $this->buildValue($field, $constants, $keepSourceCase),
 		};
 	}
@@ -104,7 +109,7 @@ final class RlsConditionBuilder
 				throw new RlsException(RlsAccess::ERROR_RULE_UNREADABLE);
 			}
 
-			if ($key === RuleValueCanonizer::STORED_CONSTANT)
+			if ($key === RuleValueCanonizer::STORED_CONSTANT || RuleValueCanonizer::isStoredDepartment($key))
 			{
 				if (!is_string($item['v'] ?? null))
 				{
@@ -121,13 +126,41 @@ final class RlsConditionBuilder
 	}
 
 	/**
-	 * @param string[] $tokens Stored keys; only the viewer token is acceptable for an employee field.
+	 * One condition on the employee column itself: the persons named by the rule, the viewer for the viewer token
+	 * and the employees of the departments, read at the moment of the request.
 	 *
-	 * @return string[]
+	 * @param string[] $tokens Stored keys of the tokens.
+	 * @param string[] $constants
+	 * @param array<string, int[]> $departments Nodes by the stored key of a department.
+	 *
+	 * @throws RlsException
 	 */
-	private function expandEmployee(array $tokens): array
+	private function buildEmployee(
+		FieldDescriptor $field,
+		array $tokens,
+		array $constants,
+		array $departments,
+		bool $keepSourceCase,
+	): RlsCondition
 	{
-		return $tokens === [] ? [] : [(string)$this->expander->getUserId()];
+		$meKey = TokenDictionary::toStored(TokenDictionary::ME);
+		$departmentTokens = array_values(array_diff($tokens, [$meKey]));
+
+		$userIds = in_array($meKey, $tokens, true) ? [$this->expander->getUserId()] : [];
+		$hasDepartments = $departmentTokens !== []
+			|| $departments[RuleValueCanonizer::STORED_DEPARTMENT] !== []
+			|| $departments[RuleValueCanonizer::STORED_DEPARTMENT_TREE] !== []
+		;
+		if ($hasDepartments)
+		{
+			array_push($userIds, ...$this->expander->expandDepartments(
+				$departments[RuleValueCanonizer::STORED_DEPARTMENT],
+				$departments[RuleValueCanonizer::STORED_DEPARTMENT_TREE],
+				$departmentTokens,
+			));
+		}
+
+		return $this->buildValue($field, [...$constants, ...array_map('strval', $userIds)], $keepSourceCase);
 	}
 
 	/**
@@ -163,8 +196,8 @@ final class RlsConditionBuilder
 	 */
 	private function buildValue(FieldDescriptor $field, array $values, bool $keepSourceCase = false): RlsCondition
 	{
-		$isFreeString = !$keepSourceCase && $field->kind === '' && $field->type === 'string';
-		if ($isFreeString)
+		$isCaseInsensitive = RuleValueCanonizer::isCaseInsensitive($field, $keepSourceCase);
+		if ($isCaseInsensitive)
 		{
 			$values = array_map('mb_strtolower', $values);
 		}
@@ -175,7 +208,7 @@ final class RlsConditionBuilder
 			RlsCondition::MODE_VALUE,
 			null,
 			RlsCondition::OP_IN,
-			$isFreeString ? RlsCondition::CASE_INSENSITIVE : RlsCondition::CASE_EXACT,
+			$isCaseInsensitive ? RlsCondition::CASE_INSENSITIVE : RlsCondition::CASE_EXACT,
 			$field->collation,
 			$values,
 		);

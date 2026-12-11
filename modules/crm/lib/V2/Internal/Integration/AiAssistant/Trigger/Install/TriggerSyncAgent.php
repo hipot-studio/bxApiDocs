@@ -19,6 +19,7 @@ use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\CrmSetupOnboar
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\AbstractClientSummaryAction;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\CompanySummaryAction;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\ContactSummaryAction;
+use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\LeadSummaryAction;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
@@ -62,7 +63,7 @@ final class TriggerSyncAgent extends AgentBase
 	 * so the new version has to be shipped together with a new updater that declares the agent again.
 	 * Declaring it again is safe, CAgent::AddAgent inserts the row only when it is missing.
 	 */
-	private const REGISTRY_VERSION = 2;
+	private const REGISTRY_VERSION = 3;
 	private const REGISTRY_VERSION_OPTION = 'aiassistant_trigger_registry_version';
 
 	/**
@@ -134,6 +135,10 @@ final class TriggerSyncAgent extends AgentBase
 			),
 			static fn(int $isActive): TriggerRegistration => self::createClientSummaryRegistration(
 				CompanySummaryAction::class,
+				$isActive,
+			),
+			static fn(int $isActive): TriggerRegistration => self::createClientSummaryRegistration(
+				LeadSummaryAction::class,
 				$isActive,
 			),
 		];

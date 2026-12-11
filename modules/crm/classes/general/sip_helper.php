@@ -6,6 +6,9 @@ use Bitrix\Crm\Counter\EntityCountableActivityTable;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Localization\Loc;
 
@@ -110,6 +113,8 @@ class CCrmSipHelper
 		$userPermissions = Container::getInstance()->getUserPermissions($userId);
 		$isAdmin = $userPermissions->isAdmin();
 		$enableExtendedMode = !isset($params['ENABLE_EXTENDED_MODE']) || (bool)$params['ENABLE_EXTENDED_MODE'];
+		$categoryId = null;
+		$guard = new LegacySurfaceGuard();
 
 		if ($entityTypeId === CCrmOwnerType::Contact)
 		{
@@ -119,6 +124,7 @@ class CCrmSipHelper
 				return null;
 			}
 
+			$categoryId = $contactItem->getCategoryId();
 			$companyId = $contactItem->getCompanyId();
 			$fields = [
 				'ID' => $contactItem->getId(),
@@ -138,7 +144,8 @@ class CCrmSipHelper
 					$entityTypeId,
 					$entityId,
 					$userId,
-					$isAdmin
+					$isAdmin,
+					$guard
 				);
 
 				$invoiceIds = EntityContactTable::getEntityIds(\CCrmOwnerType::SmartInvoice, $entityId);
@@ -146,7 +153,7 @@ class CCrmSipHelper
 				{
 					$fields['SMART_INVOICES'] = static::loadSmartInvoices([
 						'@ID' => $invoiceIds,
-					]);
+					], (int)$userId);
 				}
 			}
 		}
@@ -158,6 +165,7 @@ class CCrmSipHelper
 				return null;
 			}
 
+			$categoryId = $companyItem->getCategoryId();
 			$fields = [
 				'ID' => $companyItem->getId(),
 				'TITLE' => $companyItem->getTitle() ?? '',
@@ -173,12 +181,13 @@ class CCrmSipHelper
 					$entityTypeId,
 					$entityId,
 					$userId,
-					$isAdmin
+					$isAdmin,
+					$guard
 				);
 
 				$fields['SMART_INVOICES'] = static::loadSmartInvoices([
 					'=COMPANY_ID' => $entityId,
-				]);
+				], (int)$userId);
 			}
 		}
 		elseif ($entityTypeId === CCrmOwnerType::Lead)
@@ -195,20 +204,28 @@ class CCrmSipHelper
 				return null;
 			}
 
-			$companyId = $leadItem->getCompanyId();
+			$leadData = static::getLeadData($leadItem, $leadFactory, $userId, $guard);
+			$companyId = self::isClosed($guard, \CCrmOwnerType::Lead, null, $userId, Item::FIELD_NAME_COMPANY_ID)
+				? null
+				: $leadItem->getCompanyId()
+			;
 
 			$fields = [
 				'ID' => $leadItem->getId(),
 				'TITLE' => $leadItem->getTitle() ?? '',
 				'FORMATTED_NAME' => $leadItem->getHeading() ?? '',
-				'COMPANY_TITLE' => static::getCompanyTitle($companyId) ?? '',
+				'COMPANY_TITLE' => static::getCompanyTitle((int)$companyId) ?? '',
 				'POST' => $leadItem->getPost() ?? '',
 				'ASSIGNED_BY_ID' => $leadItem->getAssignedById() ?? 0,
 				'CAN_READ' => $userPermissions->item()->canRead(CCrmOwnerType::Lead, $entityId),
 				'IS_FINAL' => \Bitrix\Crm\PhaseSemantics::isFinal(CCrmLead::GetSemanticID($leadItem->get(Item\Lead::FIELD_NAME_STATUS_ID))),
-				'STATUS_TEXT' => static::getStatusText(\CCrmOwnerType::Lead, $leadItem->getIsReturnCustomer(), false),
+				'STATUS_TEXT' => static::getStatusText(
+					\CCrmOwnerType::Lead,
+					(bool)$leadData['IS_RETURN_CUSTOMER'],
+					false,
+				),
 				'STATUS_COLOR' => static::getStatusColor(\CCrmOwnerType::Lead),
-				'LEAD' => static::getLeadData($leadItem, $leadFactory),
+				'LEAD' => $leadData,
 			];
 		}
 
@@ -216,6 +233,8 @@ class CCrmSipHelper
 		{
 			return null;
 		}
+
+		$fields = self::withoutClosedSystemFields($fields, $entityTypeId, $categoryId, $userId, $guard);
 
 
 		if ($fields['CAN_READ'] && $enableExtendedMode)
@@ -369,7 +388,7 @@ class CCrmSipHelper
 		return $result;
 	}
 
-	protected static function loadSmartInvoices(array $filter): ?array
+	protected static function loadSmartInvoices(array $filter, int $userId = 0): ?array
 	{
 		if (!\Bitrix\Crm\Settings\InvoiceSettings::getCurrent()->isSmartInvoiceEnabled())
 		{
@@ -406,7 +425,14 @@ class CCrmSipHelper
 		foreach ($invoices as $invoice)
 		{
 			$data = $invoice->getCompatibleData();
-			$data['HEADING'] = $invoice->getHeading();
+			// The card is built for the user named by the caller, who may be not the one of the hit.
+			$data['HEADING'] = $userId > 0
+				? \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment::forReader(
+					$userId,
+					static fn () => $invoice->getHeading(),
+				)
+				: $invoice->getHeading()
+			;
 			$data['SHOW_URL'] = $router->getItemDetailUrl(\CCrmOwnerType::SmartInvoice, $invoice->getId());
 			$data['PRICE_FORMATTED'] = CCrmCurrency::MoneyToString($data['OPPORTUNITY'], $data['CURRENCY_ID']);
 			$result[] = $data;
@@ -415,33 +441,7 @@ class CCrmSipHelper
 		return $result;
 	}
 
-	private static function getEntityRepeatedText(Item $entity): ?string
-	{
-		if ($entity->getEntityTypeId() === \CCrmOwnerType::Deal)
-		{
-			if ($entity->get(Item\Deal::FIELD_NAME_IS_REPEATED_APPROACH))
-			{
-				return Loc::getMessage('CRM_SIP_HELPER_REPEATED_APPROACH_DEAL');
-			}
-
-			if ($entity->getIsReturnCustomer())
-			{
-				return Loc::getMessage('CRM_SIP_HELPER_REPEATED_REPEATED_DEAL');
-			}
-		}
-
-		if ($entity->getEntityTypeId() === \CCrmOwnerType::Lead)
-		{
-			if ($entity->getIsReturnCustomer())
-			{
-				return Loc::getMessage('CRM_SIP_HELPER_REPEATED_REPEATED_LEAD');
-			}
-		}
-
-		return null;
-	}
-
-	private static function getDeals($entityTypeID, $entityID, $userID): array
+	private static function getDeals($entityTypeID, $entityID, $userID, LegacySurfaceGuard $guard): array
 	{
 		$dealIds = static::getDealIds($entityTypeID, $entityID);
 		if ($dealIds === [])
@@ -495,22 +495,34 @@ class CCrmSipHelper
 				$stageColor = $stage->getColor();
 			}
 
-			$deals[] = [
-				'ID' => $id,
-				'TITLE' => $item->getTitle(),
-				'STAGE_ID' => $item->getStageId(),
-				'CATEGORY_ID' => $item->getCategoryId(),
-				'STAGE_NAME' => $stageName,
-				'STAGE_COLOR' => $stageColor,
-				'OPPORTUNITY' => $opportunity,
-				'CURRENCY_ID' => $currencyId,
-				'SHOW_URL' => CCrmOwnerType::GetEntityShowPath(CCrmOwnerType::Deal, $id),
-				'FORMATTED_OPPORTUNITY' => CCrmCurrency::MoneyToString($opportunity, $currencyId),
-				'REPEATED_TEXT' => self::getEntityRepeatedText($item),
-				'CREATED_TIME' => $item->getCreatedTime()->getTimestamp(),
-				'IS_RETURN_CUSTOMER' => $item->getIsReturnCustomer(),
-				'IS_REPEATED_APPROACH' => $item->get(Item\Deal::FIELD_NAME_IS_REPEATED_APPROACH),
- 			];
+			$deal = self::withoutClosedValues(
+				[
+					'ID' => $id,
+					'TITLE' => $item->getTitle(),
+					'STAGE_ID' => $item->getStageId(),
+					'CATEGORY_ID' => $item->getCategoryId(),
+					'STAGE_NAME' => $stageName,
+					'STAGE_COLOR' => $stageColor,
+					'OPPORTUNITY' => $opportunity,
+					'CURRENCY_ID' => $currencyId,
+					'SHOW_URL' => CCrmOwnerType::GetEntityShowPath(CCrmOwnerType::Deal, $id),
+					'FORMATTED_OPPORTUNITY' => CCrmCurrency::MoneyToString($opportunity, $currencyId),
+					'REPEATED_TEXT' => null,
+					'CREATED_TIME' => $item->getCreatedTime()->getTimestamp(),
+					'IS_RETURN_CUSTOMER' => $item->getIsReturnCustomer(),
+					'IS_REPEATED_APPROACH' => $item->get(Item\Deal::FIELD_NAME_IS_REPEATED_APPROACH),
+				],
+				$guard,
+				\CCrmOwnerType::Deal,
+				(int)$item->getCategoryId(),
+				(int)$userID,
+			);
+			$deal['REPEATED_TEXT'] = self::getStatusText(
+				\CCrmOwnerType::Deal,
+				(bool)$deal['IS_RETURN_CUSTOMER'],
+				(bool)$deal['IS_REPEATED_APPROACH'],
+			);
+			$deals[] = $deal;
 		}
 
 		return $deals;
@@ -597,7 +609,13 @@ class CCrmSipHelper
 		return $result;
 	}
 
-	private static function getLead(int $entityTypeId,int $entityId,bool $isAdmin): ?array
+	private static function getLead(
+		int $entityTypeId,
+		int $entityId,
+		bool $isAdmin,
+		int $userId,
+		LegacySurfaceGuard $guard
+	): ?array
 	{
 		$leadId = static::getLeadId($entityTypeId, $entityId, $isAdmin);
 		if ($leadId === [])
@@ -617,29 +635,38 @@ class CCrmSipHelper
 			return null;
 		}
 
-		return  static::getLeadData($leadItem, $leadFactory);
+		return  static::getLeadData($leadItem, $leadFactory, $userId, $guard);
 	}
 
-	private static function getLeadData(Item $leadItem, Factory $factory): array
+	private static function getLeadData(Item $leadItem, Factory $factory, int $userId, LegacySurfaceGuard $guard): array
 	{
 		$id = $leadItem->getId();
 		$opportunity = $leadItem->getOpportunity();
 		$currencyId = $leadItem->getCurrencyId();
 		$stage = $factory->getStage($leadItem->getStageId());
 
-		return [
-			'ID' => $id,
-			'TITLE' => $leadItem->getTitle(),
-			'STAGE' => $stage ? $stage->getName() : '',
-			'STAGE_COLOR' => $stage ? $stage->getColor() : '',
-			'OPPORTUNITY_VALUE' => $opportunity,
-			'CURRENCY_ID' => $currencyId,
-			'SHOW_URL' => CCrmOwnerType::GetEntityShowPath(CCrmOwnerType::Lead, $id),
-			'FORMATTED_OPPORTUNITY' => CCrmCurrency::MoneyToString($opportunity, $currencyId),
-			'REPEATED_TEXT' => self::getEntityRepeatedText($leadItem),
-			'CREATED_TIME' => $leadItem->getCreatedTime()->getTimestamp(),
-			'IS_RETURN_CUSTOMER' => $leadItem->getIsReturnCustomer(),
-		];
+		$lead = self::withoutClosedValues(
+			[
+				'ID' => $id,
+				'TITLE' => $leadItem->getTitle(),
+				'STAGE' => $stage ? $stage->getName() : '',
+				'STAGE_COLOR' => $stage ? $stage->getColor() : '',
+				'OPPORTUNITY_VALUE' => $opportunity,
+				'CURRENCY_ID' => $currencyId,
+				'SHOW_URL' => CCrmOwnerType::GetEntityShowPath(CCrmOwnerType::Lead, $id),
+				'FORMATTED_OPPORTUNITY' => CCrmCurrency::MoneyToString($opportunity, $currencyId),
+				'REPEATED_TEXT' => null,
+				'CREATED_TIME' => $leadItem->getCreatedTime()->getTimestamp(),
+				'IS_RETURN_CUSTOMER' => $leadItem->getIsReturnCustomer(),
+			],
+			$guard,
+			\CCrmOwnerType::Lead,
+			null,
+			$userId,
+		);
+		$lead['REPEATED_TEXT'] = self::getStatusText(\CCrmOwnerType::Lead, (bool)$lead['IS_RETURN_CUSTOMER']);
+
+		return $lead;
 	}
 
 	private static function getStatusText(int $entityTypeId,bool $isReturnCustomer,bool $isRepeatedApproach = false): ?string
@@ -686,13 +713,20 @@ class CCrmSipHelper
 		return null;
 	}
 
-	private static function setFieldsEntities(array &$fields,int  $entityTypeID,int  $entityID,int $userID,bool $isAdmin): void
+	private static function setFieldsEntities(
+		array &$fields,
+		int $entityTypeID,
+		int $entityID,
+		int $userID,
+		bool $isAdmin,
+		LegacySurfaceGuard $guard
+	): void
 	{
-		$fields['DEALS'] = static::getDeals($entityTypeID, $entityID, $userID);
+		$fields['DEALS'] = static::getDeals($entityTypeID, $entityID, $userID, $guard);
 
 		if ($fields['DEALS'] === [])
 		{
-			$lead = static::getLead($entityTypeID, $entityID, $isAdmin);
+			$lead = static::getLead($entityTypeID, $entityID, $isAdmin, $userID, $guard);
 			if ($lead)
 			{
 				$fields['LEAD'] = $lead;
@@ -710,5 +744,93 @@ class CCrmSipHelper
 		}
 
 		$fields['INVOICES'] = static::getInvoices($entityID, $isAdmin);
+	}
+
+	/**
+	 * The system fields of the record closed to the user asking lose their values. The mini card of a call
+	 * shows them on the screens of others (the card of a visit, the list of calls, the telephony), and the
+	 * setting belongs to the entity type of the record, whatever surface shows it (decision 59).
+	 *
+	 * The keys stay, emptied the way this helper fills a value the record does not have: its consumers -
+	 * the module of the telephony among them - read every key of the answer directly.
+	 */
+	private static function withoutClosedSystemFields(
+		array $fields,
+		int $entityTypeId,
+		?int $categoryId,
+		int $userId,
+		LegacySurfaceGuard $guard
+	): array
+	{
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return $fields;
+		}
+
+		$kept = $guard->filterValues(
+			$fields,
+			EntityType::fromId($entityTypeId),
+			$categoryId,
+			$userId,
+			NameDictionary::Legacy
+		);
+
+		foreach (array_diff_key($fields, $kept) as $key => $value)
+		{
+			$fields[$key] = is_int($value) ? 0 : '';
+		}
+
+		return $fields;
+	}
+
+	/**
+	 * A record the card shows inside another one - a deal or a lead of a client, the lead of a lead - is cut
+	 * by the rules of its own entity type and pipeline (decision 59), in the names of its item. The keys stay
+	 * and the values empty, as on the record the card is about; a text derived from a value is assembled by
+	 * the caller from what is left.
+	 *
+	 * @param array<string, mixed> $values
+	 * @return array<string, mixed>
+	 */
+	private static function withoutClosedValues(
+		array $values,
+		LegacySurfaceGuard $guard,
+		int $entityTypeId,
+		?int $categoryId,
+		int $userId
+	): array
+	{
+		foreach (array_keys($values) as $key)
+		{
+			if (self::isClosed($guard, $entityTypeId, $categoryId, $userId, (string)$key))
+			{
+				$values[$key] = match (true)
+				{
+					is_bool($values[$key]) => false,
+					is_int($values[$key]) => 0,
+					default => '',
+				};
+			}
+		}
+
+		return $values;
+	}
+
+	private static function isClosed(
+		LegacySurfaceGuard $guard,
+		int $entityTypeId,
+		?int $categoryId,
+		int $userId,
+		string $fieldName
+	): bool
+	{
+		$closedNames = $guard->unavailableNames(
+			EntityType::fromId($entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			$userId,
+			NameDictionary::Canonical
+		);
+
+		return in_array($fieldName, $closedNames, true);
 	}
 }

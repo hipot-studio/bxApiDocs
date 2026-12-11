@@ -130,6 +130,7 @@ class ActionDictionary
 		'edit' => Access\ActionDictionary::ACTION_TEMPLATE_EDIT,
 		'remove' => Access\ActionDictionary::ACTION_TEMPLATE_REMOVE,
 		'create' => Access\ActionDictionary::ACTION_TEMPLATE_CREATE,
+		'changeRights' => Access\ActionDictionary::ACTION_TEMPLATE_CHANGE_RIGHTS,
 		'detachParent' => Access\ActionDictionary::ACTION_TEMPLATE_DETACH_PARENT,
 	];
 

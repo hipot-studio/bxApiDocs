@@ -23,6 +23,7 @@ use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\Text;
 use Bitrix\Crm\Service\Timeline\Layout\Body\Logo;
 use Bitrix\Crm\Service\Timeline\Layout\Common\Logo as CommonLogo;
 use Bitrix\Crm\Service\Timeline\Layout\Footer\Button;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
 use CCrmActivityDirection;
@@ -35,6 +36,7 @@ class Email extends AIActivity
 	private bool $rootActivityIdResolved = false;
 	private ?int $rootActivityIdCache = null;
 	private ?AIActivityService $rootAnchoredAIService = null;
+	private ?bool $isClosedLetter = null;
 
 	/** @var array<string, int|null> */
 	private static array $sharedRootActivityIdCache = [];
@@ -97,8 +99,27 @@ class Email extends AIActivity
 		return $logo;
 	}
 
+	/**
+	 * Whether the letter is closed to the reader: a client (a contact, a company) is closed to him in a record the
+	 * letter is bound to. Such a letter keeps its kind, its date and its direction; nothing of what it says, of whom
+	 * it is from and to, nor a way to open it ({@see FormActivityConcealment::closedLetterIdsOf()}).
+	 */
+	private function isClosedLetter(): bool
+	{
+		$this->isClosedLetter ??= $this->isClientHidden(\CCrmOwnerType::Contact)
+			|| $this->isClientHidden(\CCrmOwnerType::Company)
+		;
+
+		return $this->isClosedLetter;
+	}
+
 	protected function getHeader()
 	{
+		if ($this->isClosedLetter())
+		{
+			return [];
+		}
+
 		$activityId = $this->getAssociatedEntityModel()->get('ID');
 		$userId = $this->getContext()->getUserId();
 
@@ -117,6 +138,40 @@ class Email extends AIActivity
 				'SETTINGS' => $this->getAssociatedEntityModel()->get('SETTINGS'),
 			], userId: $userId)->getData();
 		}
+
+		return $this->withoutHiddenClients(is_array($header) ? $header : []);
+	}
+
+	/**
+	 * The addressees of the letter without the clients closed to the viewer: a contact or a company of the CRM
+	 * goes with its name, its card and its address - the address tells the client apart as well as the name.
+	 */
+	private function withoutHiddenClients(array $header): array
+	{
+		foreach (['from', 'replyTo', 'to', 'cc', 'bcc', 'employeeEmails'] as $key)
+		{
+			foreach (is_array($header[$key] ?? null) ? $header[$key] : [] as $index => $contact)
+			{
+				if (
+					is_array($contact)
+					&& empty($contact['isUser'])
+					&& (int)($contact['id'] ?? 0) > 0
+					&& $this->isClientHidden((int)($contact['typeNameId'] ?? 0), (int)$contact['id'])
+				)
+				{
+					$header[$key][$index] = [
+						'name' => $this->getHiddenClientTitle(),
+						'email' => '',
+						'isUser' => false,
+						'id' => 0,
+						'typeNameId' => 0,
+						'senderName' => '',
+						'isHidden' => true,
+					];
+				}
+			}
+		}
+
 		return $header;
 	}
 
@@ -136,7 +191,7 @@ class Email extends AIActivity
 				$url = new Uri("/company/personal/user/" . $id . "/");
 			}
 		}
-		else
+		elseif (empty($contact['isHidden']))
 		{
 			$url = new Uri(Service\Container::getInstance()->getRouter()->getItemDetailUrl(
 				$typeNameId,
@@ -156,6 +211,10 @@ class Email extends AIActivity
 			$textOrLink->setFontSize(Text::FONT_SIZE_SM);
 
 			$lineOfTextBlock->addContentBlock('name', $textOrLink);
+		}
+		if (!empty($contact['isHidden']))
+		{
+			return $lineOfTextBlock;
 		}
 
 		return $lineOfTextBlock->addContentBlock('email',
@@ -223,7 +282,7 @@ class Email extends AIActivity
 
 	private function buildSubjectBlock(): ?ContentBlock
 	{
-		$subject = (string)$this->getAssociatedEntityModel()->get('SUBJECT');
+		$subject = $this->isClosedLetter() ? '' : (string)$this->getAssociatedEntityModel()->get('SUBJECT');
 		if (empty($subject))
 		{
 			return null;
@@ -238,6 +297,16 @@ class Email extends AIActivity
 
 	public function getContentBlocks(): array
 	{
+		if ($this->isClosedLetter())
+		{
+			return [
+				'closedLetter' => (new Text())
+					->setValue(Loc::getMessage('CRM_TIMELINE_BLOCK_EMAIL_CLOSED'))
+					->setColor(Text::COLOR_BASE_70)
+					->setFontSize(Text::FONT_SIZE_SM),
+			];
+		}
+
 		$result = [];
 
 		$subjectBlock = $this->buildSubjectBlock();
@@ -277,8 +346,8 @@ class Email extends AIActivity
 			$result['shortBody'] = $shortBodyBlock;
 		}
 
-		$actionBarBlock = $this->buildAiActionBar();
-		if ($actionBarBlock->isFilled())
+		$actionBarBlock = $this->isClosedLetter() ? null : $this->buildAiActionBar();
+		if ($actionBarBlock?->isFilled())
 		{
 			$result['aiActionBar'] = $actionBarBlock->setScopeWeb();
 		}
@@ -288,6 +357,11 @@ class Email extends AIActivity
 
 	public function getTitleAction(): ?Action
 	{
+		if ($this->isClosedLetter())
+		{
+			return null;
+		}
+
 		return ((new JsEvent('Email::OpenMessage'))->addActionParamInt('threadId',
 			$this->getActivityId())->addActionParamString('componentTitle',
 			Loc::getMessage('CRM_TIMELINE_EMAIL_MESSAGE_COMPONENT_TITLE')));
@@ -315,7 +389,7 @@ class Email extends AIActivity
 
 	protected function canShowAIActions(): bool
 	{
-		return true;
+		return !$this->isClosedLetter();
 	}
 
 	protected function createViewCopilotSummaryItem(array $list): ?ActionBarItem
@@ -411,6 +485,11 @@ class Email extends AIActivity
 			$type = Button::TYPE_SECONDARY;
 		}
 
+		if ($this->isClosedLetter())
+		{
+			return ['scheduleButton' => $this->getScheduleButton('Email::Schedule')];
+		}
+
 		return array_merge(
 			[
 				'openButton' => (new Button(Loc::getMessage('CRM_TIMELINE_BUTTON_EMAIL_OPEN'), $type))->setAction(($this->getTitleAction())),
@@ -423,6 +502,10 @@ class Email extends AIActivity
 	public function getMenuItems(): array
 	{
 		$items = parent::getMenuItems();
+		if ($this->isClosedLetter())
+		{
+			unset($items['edit'], $items['view']);
+		}
 
 		if (isset($items['edit']))
 		{
@@ -440,23 +523,28 @@ class Email extends AIActivity
 	{
 		$tags = [];
 
-		return array_merge($tags, $this->getAITags());
+		return $this->isClosedLetter() ? $tags : array_merge($tags, $this->getAITags());
 	}
 
 	protected function getDeleteConfirmationText(): string
 	{
-		$title = $this->getAssociatedEntityModel()->get('SUBJECT') ?? '';
+		$title = $this->isClosedLetter() ? '' : ($this->getAssociatedEntityModel()->get('SUBJECT') ?? '');
 
 		return Loc::getMessage('CRM_TIMELINE_INCOMING_EMAIL_DELETION_CONFIRM', ['#TITLE#' => $title]);
 	}
 
 	protected function canMoveTo(): bool
 	{
-		return $this->isScheduled();
+		return true;
 	}
 
 	private function getBody()
 	{
+		if ($this->isClosedLetter())
+		{
+			return ['HTML' => ''];
+		}
+
 		return Message::getMessageBody(
 			$this->getAssociatedEntityModel()->get('ID'),
 			$this->getContext()->getUserId(),

@@ -57,8 +57,8 @@ class CheckListRepository implements CheckListRepositoryInterface
 		/** @var DataManager $dataTable */
 		$dataTable = $facade::getCheckListDataController();
 
-		$checkLists =
-			$dataTable::query()
+		$checkLists
+			= $dataTable::query()
 				->setSelect(['ID'])
 				->where($facade::$entityIdName, $entityId)
 				->fetchAll()
@@ -89,8 +89,8 @@ class CheckListRepository implements CheckListRepositoryInterface
 		$existingIds = [];
 		foreach (array_chunk($ids, 300) as $chunk)
 		{
-			$result =
-				$dataTable::query()
+			$result
+				= $dataTable::query()
 					->setSelect(['ID'])
 					->whereIn('ID', $chunk)
 					->exec()
@@ -107,6 +107,11 @@ class CheckListRepository implements CheckListRepositoryInterface
 
 	public function getAttachmentIdsByEntity(int $entityId, Entity\CheckList\Type $type): array
 	{
+		return array_keys($this->getAttachmentEntityMapByEntity($entityId, $type));
+	}
+
+	public function getAttachmentEntityMapByEntity(int $entityId, Entity\CheckList\Type $type): array
+	{
 		$ids = $this->getIdsByEntity($entityId, $type);
 		if (empty($ids))
 		{
@@ -118,20 +123,30 @@ class CheckListRepository implements CheckListRepositoryInterface
 		/** @var DataManager $dataTable */
 		$dataTable = $facade::getCheckListDataController();
 
-		$checkLists =
-			$dataTable::query()
+		$checkLists
+			= $dataTable::query()
 				->setSelect(['ID', Entity\UF\UserField::CHECKLIST_ATTACHMENTS])
 				->whereIn('ID', $ids)
 				->fetchAll()
 		;
 
-		$attachments = array_column($checkLists, Entity\UF\UserField::CHECKLIST_ATTACHMENTS);
-		$attachments = array_filter($attachments, 'is_array');
-		$attachments = array_merge(...$attachments);
+		$attachmentEntityMap = [];
+		foreach ($checkLists as $checkList)
+		{
+			$attachments = $checkList[Entity\UF\UserField::CHECKLIST_ATTACHMENTS] ?? null;
+			if (!is_array($attachments))
+			{
+				continue;
+			}
 
-		Collection::normalizeArrayValuesByInt($attachments, false);
+			Collection::normalizeArrayValuesByInt($attachments, false);
+			foreach ($attachments as $attachmentId)
+			{
+				$attachmentEntityMap[$attachmentId] = (int)$checkList['ID'];
+			}
+		}
 
-		return $attachments;
+		return $attachmentEntityMap;
 	}
 
 	public function getTasksCompletedItemsExistenceMap(array $taskIds): array

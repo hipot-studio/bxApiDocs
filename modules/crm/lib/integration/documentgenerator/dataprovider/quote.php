@@ -79,7 +79,7 @@ class Quote extends ProductsDataProvider
 			}
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	/**
@@ -90,18 +90,18 @@ class Quote extends ProductsDataProvider
 		if($this->data === null)
 		{
 			$this->data = [];
-			$data = \CCrmQuote::GetByID($this->source, false);
+			// A view reads no record: it is cut from the row its provider read.
+			$data = $this->rowOfTheViewedProvider() ?? \CCrmQuote::GetByID($this->source, false);
 			if($data)
 			{
-				$this->data = $data;
+				$this->data = $this->rowOfReader($data);
 				$this->convertDateFields();
 				$this->convertBBFieldsToHtml();
 			}
 		}
 		if(!$this->isLightMode())
 		{
-			$this->loadProducts();
-			$this->calculateTotalFields();
+			$this->loadProductsAndTotals();
 		}
 	}
 
@@ -129,7 +129,7 @@ class Quote extends ProductsDataProvider
 			return \CCrmQuote::CheckReadPermission(
 				$this->source,
 				$userPermissions
-			);
+			) && !$this->isDocumentClosedTo((int)$userId);
 		}
 
 		return false;

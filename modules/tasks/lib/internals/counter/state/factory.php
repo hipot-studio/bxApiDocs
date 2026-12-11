@@ -38,20 +38,40 @@ class Factory
 		return self::$instance[$userId];
 	}
 
+	/**
+	 * Keeps a state already built in this hit in line with the rows just written. A state that is not built
+	 * yet is left alone: it is read from the rows whenever it is requested.
+	 */
+	public static function updateStateIfLoaded(
+		int $userId,
+		array $rawCounters,
+		array $types = [],
+		array $taskIds = [],
+	): void
+	{
+		if (!self::isLoaded($userId))
+		{
+			return;
+		}
+
+		self::$instance[$userId]->updateState($rawCounters, $types, $taskIds);
+	}
+
 	public static function reloadState(int $userId)
 	{
 		// The counter rows of the user are declared stale here, which holds no matter whether a state was
 		// built in this hit: the narrow reading of the rows keeps no state of its own.
 		Counter\CommentsCountCache::drop($userId);
 
-		if (
-			self::$instance
-			&& array_key_exists($userId, self::$instance)
-		)
+		if (self::isLoaded($userId))
 		{
-			$state = self::$instance[$userId];
-			$state->init();
+			self::$instance[$userId]->init();
 		}
+	}
+
+	private static function isLoaded(int $userId): bool
+	{
+		return self::$instance && array_key_exists($userId, self::$instance);
 	}
 
 	private static function useInMemoryState(): bool

@@ -12,7 +12,7 @@ use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\Date;
 use Bitrix\Rest\AppTable;
 use Bitrix\Rest\Engine\Access;
-use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
+use Bitrix\Rest\Enum\Marketplace\SubscriptionStatus;
 use Bitrix\Bitrix24\Feature;
 
 if(!defined('REST_MP_CATEGORIES_CACHE_TTL'))
@@ -532,20 +532,20 @@ class Client
 	public static function isSubscriptionAvailable()
 	{
 		\CModule::includeModule('rest');
-		if (ModuleManager::isModuleInstalled('bitrix24'))
+		$status = static::getSubscriptionStatus();
+		if (!ModuleManager::isModuleInstalled('bitrix24'))
 		{
-			$status = Option::get('bitrix24', '~mp24_paid', 'N');
-		}
-		else
-		{
-			$status = Option::get('main', '~mp24_paid', 'N');
 			if ($status === 'T' && Option::get('main', '~mp24_used_trial', 'N') !== 'Y')
 			{
 				Option::set('main', '~mp24_used_trial', 'Y');
 			}
 		}
 
-		$result = ($status === 'Y' || $status === 'T');
+		$result = static::resolveSubscriptionAvailable(
+			$status,
+			static::getSubscriptionFinishTimestamp(),
+			time(),
+		);
 
 		if (
 			$status === 'Y'
@@ -556,18 +556,6 @@ class Client
 		)
 		{
 			$result = false;
-		}
-		elseif($result)
-		{
-			$date = static::getSubscriptionFinalDate();
-			if ($date)
-			{
-				$now = new \Bitrix\Main\Type\Date();
-				if ($date < $now)
-				{
-					$result = false;
-				}
-			}
 		}
 
 		return $result;
@@ -586,23 +574,9 @@ class Client
 
 	public static function getSubscriptionFinalDate(): ?Date
 	{
-		$result = null;
+		$timestamp = static::getSubscriptionFinishTimestamp();
 
-		if (ModuleManager::isModuleInstalled('bitrix24'))
-		{
-			$timestamp = (int)Option::get('bitrix24', '~mp24_paid_date');
-		}
-		else
-		{
-			$timestamp = (int)Option::get('main', '~mp24_paid_date');
-		}
-
-		if ($timestamp > 0)
-		{
-			$result = Date::createFromTimestamp($timestamp);
-		}
-
-		return $result;
+		return $timestamp !== null ? Date::createFromTimestamp($timestamp) : null;
 	}
 
 	/**
@@ -612,26 +586,14 @@ class Client
 	 */
 	public static function isSubscriptionDemo(): bool
 	{
-		if (ModuleManager::isModuleInstalled('bitrix24'))
-		{
-			$status = Option::get('bitrix24', '~mp24_paid', 'N');
-		}
-		else
-		{
-			$status = Option::get('main', '~mp24_paid', 'N');
-		}
-
-		return $status === 'T';
+		return static::getSubscriptionStatus() === SubscriptionStatus::Trial->value;
 	}
 
 	public static function isSubscriptionAccess(): bool
 	{
 		if (ModuleManager::isModuleInstalled('bitrix24') && Loader::includeModule('bitrix24'))
 		{
-			$result =
-				(new TariffAccessService())->isSubscriptionMonetizationModel()
-				|| in_array(Application::getInstance()->getLicense()->getRegion() ?? '', ['ru', 'by'])
-			;
+			$result = in_array(Application::getInstance()->getLicense()->getRegion() ?? '', ['ru', 'by']);
 		}
 		else
 		{
@@ -660,31 +622,114 @@ class Client
 		return $result;
 	}
 
-	public static function isSubscriptionDemoAvailable()
+	public static function isSubscriptionDemoAvailable(): bool
 	{
-		if (
-			Option::get('rest', 'can_use_demo_after_subscription') === 'N'
-			&& self::isSubscriptionUsed()
-		)
-		{
-			return false;
-		}
-
-		if (ModuleManager::isModuleInstalled('bitrix24'))
-		{
-			$used = Option::get('bitrix24', '~mp24_used_trial', 'N') === 'Y';
-		}
-		else
-		{
-			$used = Option::get('main', '~mp24_used_trial', 'N') === 'Y';
-		}
-
-		return !$used && static::isSubscriptionAccess();
+		return static::resolveSubscriptionDemoAvailable(
+			static::getSubscriptionStatus(),
+			static::getSubscriptionFinishTimestamp(),
+			static::isSubscriptionTrialUsed(),
+			static::isSubscriptionAccess(),
+			static::canUseDemoAfterSubscription(),
+			time(),
+		);
 	}
 
 	public static function isSubscriptionUsed(): bool
 	{
 		return !is_null(self::getSubscriptionFinalDate());
+	}
+
+	private static function getSubscriptionStatus(): string
+	{
+		$moduleId = ModuleManager::isModuleInstalled('bitrix24') ? 'bitrix24' : 'main';
+
+		return Option::get($moduleId, '~mp24_paid', SubscriptionStatus::Inactive->value);
+	}
+
+	private static function getSubscriptionFinishTimestamp(): ?int
+	{
+		$moduleId = ModuleManager::isModuleInstalled('bitrix24') ? 'bitrix24' : 'main';
+		$timestamp = (int)Option::get($moduleId, '~mp24_paid_date');
+
+		return $timestamp > 0 ? $timestamp : null;
+	}
+
+	private static function isSubscriptionTrialUsed(): bool
+	{
+		$moduleId = ModuleManager::isModuleInstalled('bitrix24') ? 'bitrix24' : 'main';
+
+		return Option::get($moduleId, '~mp24_used_trial', 'N') === 'Y';
+	}
+
+	private static function canUseDemoAfterSubscription(): bool
+	{
+		return Option::get('rest', 'can_use_demo_after_subscription', 'N') === 'Y';
+	}
+
+	private static function resolveSubscriptionAvailable(
+		string $status,
+		?int $finishTimestamp,
+		int $nowTimestamp,
+	): bool
+	{
+		if ($status === SubscriptionStatus::Trial->value)
+		{
+			return $finishTimestamp !== null && $finishTimestamp > $nowTimestamp;
+		}
+
+		if ($status !== SubscriptionStatus::Paid->value)
+		{
+			return false;
+		}
+
+		return $finishTimestamp === null || $finishTimestamp > $nowTimestamp;
+	}
+
+	private static function resolveSubscriptionDemoAvailable(
+		string $status,
+		?int $finishTimestamp,
+		bool $isTrialUsed,
+		bool $hasSubscriptionAccess,
+		bool $canUseDemoAfterSubscription,
+		int $nowTimestamp,
+	): bool
+	{
+		if (
+			!$hasSubscriptionAccess
+			|| $isTrialUsed
+			|| !in_array(
+				$status,
+				[
+					SubscriptionStatus::Inactive->value,
+					SubscriptionStatus::Paid->value,
+					SubscriptionStatus::Trial->value,
+				],
+				true,
+			)
+		)
+		{
+			return false;
+		}
+
+		if (
+			$status === SubscriptionStatus::Trial->value
+			|| static::resolveSubscriptionAvailable($status, $finishTimestamp, $nowTimestamp)
+		)
+		{
+			return false;
+		}
+
+		if ($finishTimestamp === null)
+		{
+			return $status === SubscriptionStatus::Inactive->value;
+		}
+
+		if ($finishTimestamp > $nowTimestamp)
+		{
+			return false;
+		}
+
+		return $canUseDemoAfterSubscription;
 	}
 
 	/**

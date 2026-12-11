@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Infrastructure\Rest\Support;
 
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderAccessDeniedException;
+use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderRefusal;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderEntityNotFoundException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderFeatureNotAvailableException;
 use Bitrix\BIConnector\Infrastructure\Rest\Exception\Builder\BuilderInstanceOutdatedException;
@@ -47,7 +48,7 @@ final class BuilderRestExceptionFactory
 		$code = $error === null ? null : FailureCode::tryFrom((string)$error->getCode());
 		$data = $result->getData();
 
-		return match ($code)
+		$exception = match ($code)
 		{
 			FailureCode::AccessDenied => new BuilderAccessDeniedException(
 				reason: BuilderAccessDeniedException::isPublicReason($data['reason'] ?? null) ? $data['reason'] : null,
@@ -60,7 +61,7 @@ final class BuilderRestExceptionFactory
 			},
 			FailureCode::InvalidArgument => array_key_exists('operation', $data)
 				? new LayoutOperationRefusedException($data)
-				: new BuilderRequestValidationException([self::validationItem($error->getMessage(), $data)]),
+				: new BuilderRequestValidationException([self::validationItem($error, $data)]),
 			FailureCode::RateLimit => new RateLimitExceededException($data),
 			FailureCode::PublishedReport => new PublishedReportException($data),
 			FailureCode::NotCustom => new NotCustomReportException($data),
@@ -80,15 +81,23 @@ final class BuilderRestExceptionFactory
 			},
 			null => self::defect('Builder operation refused without a known failure code', $error),
 		};
+
+		if ($exception instanceof BuilderRefusal)
+		{
+			$exception->setSourceError($data['sourceError'] ?? null);
+		}
+
+		return $exception;
 	}
 
 	/**
 	 * The item of the validation list: REST V3 answers the code of the error as its `field`, so a refusal that
 	 * names the path of the argument tells the client which one to fix.
 	 */
-	private static function validationItem(string $message, array $data): Error
+	private static function validationItem(Error $error, array $data): Error
 	{
 		$path = $data['argumentPath'] ?? null;
+		$message = $error->getLocalizableMessage() ?? $error->getMessage();
 
 		return is_string($path) && $path !== '' ? new Error($message, $path) : new Error($message);
 	}

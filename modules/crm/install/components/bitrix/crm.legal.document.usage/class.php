@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use Bitrix\Crm\V2\Public\Provider\LegalRegistry\UsageProvider;
+use Bitrix\Crm\WebForm\Manager;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Web\Uri;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 {
@@ -44,7 +46,19 @@ class CrmLegalDocumentUsageComponent extends CBitrixComponent
 				];
 			}
 		}
-		$this->arResult = ['HISTORY' => $history, 'DOCUMENT_ID' => $documentId,
+		$baseUrl = Manager::getUrl();
+		$cardUrl = null;
+		if (
+			is_string($baseUrl)
+			&& str_starts_with($baseUrl, '/')
+			&& !str_starts_with($baseUrl, '//')
+			&& !str_contains($baseUrl, '\\')
+			&& preg_match('/[\x00-\x20]/', $baseUrl) !== 1
+		)
+		{
+			$cardUrl = (new Uri($baseUrl))->addParams(['legal_document' => 'card'])->getUri();
+		}
+		$this->arResult = ['HISTORY' => $history, 'DOCUMENT_ID' => $documentId, 'CARD_URL' => $cardUrl,
 			'NEXT_CURSOR' => $result->getNextCursor()];
 		$this->IncludeComponentTemplate();
 	}

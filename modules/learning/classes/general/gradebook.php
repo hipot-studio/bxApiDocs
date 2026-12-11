@@ -120,7 +120,11 @@ class CAllGradeBook
 		if (!$arGBook = $res->Fetch())
 			return false;
 
-		$attempts = CTestAttempt::GetList(Array(), Array("TEST_ID" => $arGBook["TEST_ID"], "STUDENT_ID" => $arGBook["STUDENT_ID"]));
+		$attempts = $DB->Query(
+			"SELECT ID FROM b_learn_attempt"
+			. " WHERE TEST_ID = " . intval($arGBook["TEST_ID"])
+			. " AND STUDENT_ID = " . intval($arGBook["STUDENT_ID"])
+		);
 		while($arAttempt = $attempts->Fetch())
 		{
 			if(!CTestAttempt::Delete($arAttempt["ID"]))
@@ -405,7 +409,7 @@ class CAllGradeBook
 		else
 			$res = $DB->Query($strSql);
 
-		return $DB->Query($strSql);
+		return $res;
 	}
 
 	/**

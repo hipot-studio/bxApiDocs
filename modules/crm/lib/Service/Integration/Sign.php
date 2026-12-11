@@ -3,6 +3,7 @@
 namespace Bitrix\Crm\Service\Integration;
 
 use Bitrix\Crm\Activity\Provider\SignDocument;
+use Bitrix\Crm\Integration\DocumentGenerator\DataProvider\CrmEntityDataProvider;
 use Bitrix\Crm\Service\Operation\ConversionResult;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\DocumentGenerator\Document;
@@ -281,6 +282,39 @@ class Sign
 		return $result;
 	}
 
+	public function checkUserPermissionToSignDealDocument(int $dealId, int $userId): Result
+	{
+		$result = new Result();
+		if (
+			!Loader::includeModule('documentgenerator')
+			|| !\Bitrix\DocumentGenerator\Driver::getInstance()->getUserPermissions($userId)->canViewDocuments()
+		)
+		{
+			return $result->addError(new Error(Loc::getMessage('CRM_INTEGRATION_SIGN_NO_ACCESS_TO_DOCUMENTS')));
+		}
+
+		if (!\Bitrix\Crm\Service\Container::getInstance()->getUserPermissions($userId)->item()->canUpdate(
+			\CCrmOwnerType::Deal,
+			$dealId,
+		))
+		{
+			return $result->addError(new Error(Loc::getMessage('CRM_INTEGRATION_SIGN_NO_ACCESS_TO_UPDATE_DEAL')));
+		}
+
+		$defaultCategory = \Bitrix\Crm\Service\Container::getInstance()
+			->getFactory(\CCrmOwnerType::SmartDocument)
+			?->getDefaultCategory()
+		;
+		if ($defaultCategory === null || !$this->checkUserPermissionToCreateSmartDocument($userId))
+		{
+			return $result->addError(
+				new Error(Loc::getMessage('CRM_INTEGRATION_SIGN_NO_ACCESS_TO_ADD_SMART_DOCUMENT')),
+			);
+		}
+
+		return $result;
+	}
+
 	final public function checkUserPermissionToCreateSmartDocument(int $userId): bool
 	{
 		$defaultSmartDocumentCategory = \Bitrix\Crm\Service\Container::getInstance()
@@ -308,8 +342,16 @@ class Sign
 			return false;
 		}
 
-		$dealId = $this->getDealIdByDocument($documentId);
+		$document = Document::loadById($documentId);
+		$dealId = $document ? $this->getDealIdByDocument($document) : null;
 		if ($dealId === null)
+		{
+			return false;
+		}
+
+		// A document of a deal whose client is closed to the user is not his to open, so not his to sign.
+		$provider = $document->getProvider();
+		if ($provider instanceof CrmEntityDataProvider && $provider->isDocumentClosedTo($userId))
 		{
 			return false;
 		}
@@ -320,14 +362,8 @@ class Sign
 		);
 	}
 
-	private function getDealIdByDocument(int $documentId): ?int
+	private function getDealIdByDocument(Document $document): ?int
 	{
-		$document = Document::loadById($documentId);
-		if (!$document)
-		{
-			return null;
-		}
-
 		$fileId = $document->PDF_ID;
 		if ($fileId === null || $fileId === 0)
 		{

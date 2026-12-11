@@ -174,11 +174,12 @@ final class GetDashboardOperation
 		{
 			$head['description'] = $description;
 		}
+		$charts = self::pickAllowedFields(self::markNoAccessCharts($rawData['charts'] ?? []), self::CHART_FIELDS);
 		$skeleton = [
 			'dashboard' => $head,
 			'caller_filters' => $callerFiltersEcho,
-			'charts' => self::pickAllowedFields(self::markNoAccessCharts($rawData['charts'] ?? []), self::CHART_FIELDS),
-			'available_filters' => self::pickAllowedFields($rawData['available_filters'] ?? [], self::FILTER_FIELDS),
+			'charts' => $charts,
+			'available_filters' => self::normalizeFilters($rawData['available_filters'] ?? [], $charts),
 		];
 		if (!empty($meta))
 		{
@@ -191,6 +192,39 @@ final class GetDashboardOperation
 		}
 
 		return (new Result())->setData($skeleton);
+	}
+
+	private static function normalizeFilters(array $items, array $charts): array
+	{
+		$filters = self::pickAllowedFields($items, [...self::FILTER_FIELDS, 'chart_ids']);
+		$availableChartIds = array_fill_keys(array_column($charts, 'id'), true);
+		foreach ($filters as &$filter)
+		{
+			$rawIds = $filter['chart_ids'] ?? null;
+			unset($filter['chart_ids']);
+			if (!is_array($rawIds) || !array_is_list($rawIds))
+			{
+				continue;
+			}
+
+			$chartIds = [];
+			foreach ($rawIds as $id)
+			{
+				if (!is_int($id) || $id <= 0)
+				{
+					continue 2;
+				}
+				if (isset($availableChartIds[$id]))
+				{
+					$chartIds[$id] = $id;
+				}
+			}
+			sort($chartIds, SORT_NUMERIC);
+			$filter['chartIds'] = $chartIds;
+		}
+		unset($filter);
+
+		return $filters;
 	}
 
 	/**

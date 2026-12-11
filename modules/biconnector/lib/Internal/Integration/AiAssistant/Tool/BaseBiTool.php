@@ -3,7 +3,9 @@
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\Tool;
 
 use Bitrix\AiAssistant\Definition\Tool\Contract\ToolContract;
+use Bitrix\AiAssistant\Exceptions\AccessDeniedException;
 use Bitrix\AiAssistant\Exceptions\McpException;
+use Bitrix\AiAssistant\Exceptions\ValidationException;
 use Bitrix\BIConnector\Integration\Superset\SupersetInitializer;
 use Bitrix\BIConnector\Internal\Feature\FlagGate;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\Operation\ImpactAwareTool;
@@ -34,20 +36,27 @@ abstract class BaseBiTool extends ToolContract implements ImpactAwareTool
 
 	public function runWithArguments(int $callerUserId, array $args): array
 	{
-		$this->assertAiToolsEnabled();
-		$this->callerUserId = $callerUserId;
-		$this->enforceRateLimit($callerUserId);
-		if (BuilderArgumentContract::methodForTool($this->getName()) !== null)
+		try
 		{
-			$result = BuilderToolArguments::prepare($this->getName(), $args);
-			if (!$result->isSuccess())
+			$this->assertAiToolsEnabled();
+			$this->callerUserId = $callerUserId;
+			$this->enforceRateLimit($callerUserId);
+			if (BuilderArgumentContract::methodForTool($this->getName()) !== null)
 			{
-				throw $this->toMcpException($result);
+				$result = BuilderToolArguments::prepare($this->getName(), $args);
+				if (!$result->isSuccess())
+				{
+					throw $this->toMcpException($result);
+				}
+				$args = $result->getData()['business'] + $result->getData()['control'];
 			}
-			$args = $result->getData()['business'] + $result->getData()['control'];
-		}
 
-		return parent::run($callerUserId, ...$args);
+			return parent::run($callerUserId, ...$args);
+		}
+		catch (McpException|ValidationException|AccessDeniedException $exception)
+		{
+			throw McpErrorFormatter::format($exception);
+		}
 	}
 
 	/**

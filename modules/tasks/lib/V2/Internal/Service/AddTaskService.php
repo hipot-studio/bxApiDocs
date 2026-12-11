@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Internal\Service;
 
 use Bitrix\Tasks\Control\Exception\TaskNotExistsException;
+use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity\Task;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskLink\ItemLinkChangeBuffer;
+use Bitrix\Tasks\V2\Internal\Service\CheckList\TaskLink\LinkChatNotifier;
 use Bitrix\Tasks\V2\Internal\Service\Consistency\ConsistencyResolverInterface;
 use Bitrix\Tasks\V2\Internal\Service\Interaction\InteractionRecorder;
 use Bitrix\Tasks\V2\Internal\Service\Ranking\EventType;
@@ -62,6 +65,8 @@ class AddTaskService
 			origin: $config->getOrigin(),
 		);
 
+		$this->announceCheckListLink($config, (int)$task->id);
+
 		try
 		{
 			(new AddUserFields($config))($fields);
@@ -88,5 +93,40 @@ class AddTaskService
 		}
 
 		return $task;
+	}
+
+	/**
+	 * Both announcements of a new link leave in a background job, and the queue of the request knows nothing of
+	 * a rollback: a job put there inside the transaction would tell the chat of the source task about a task
+	 * that no longer exists. They are made here for the same reason the interaction above is — the write is
+	 * over and will not be taken back.
+	 *
+	 * Both services are asked of the container at the moment of the announcement and not at construction: the
+	 * one that releases a link does the same, and a single instance of this service outlives any test that
+	 * puts its own in their place.
+	 */
+	private function announceCheckListLink(AddConfig $config, int $taskId): void
+	{
+		$context = $config->getRuntime()->getCheckListLinkAnnouncement();
+		if ($context === null)
+		{
+			return;
+		}
+
+		$config->getRuntime()->setCheckListLinkAnnouncement(null);
+
+		$sourceTaskId = (int)$context->link->sourceTaskId;
+		$itemId = (int)$context->link->itemId;
+
+		Container::getInstance()->get(ItemLinkChangeBuffer::class)->markChanged($sourceTaskId, $itemId);
+
+		Container::getInstance()->get(LinkChatNotifier::class)->notifyTaskCreated(
+			sourceTaskId: $sourceTaskId,
+			itemId: $itemId,
+			checkListId: $context->checkListRootId,
+			itemTitle: $context->itemTitle,
+			createdTaskId: $taskId,
+			userId: (int)$context->link->createdBy,
+		);
 	}
 }

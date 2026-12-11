@@ -92,6 +92,7 @@ class CTaskTags
 				'USER_ID' => $arFields['USER_ID'],
 				'GROUP_ID' => $arFields['GROUP_ID'] ?? 0,
 			]);
+			Tag::invalidate();
 
 			$tagId = LabelTable::getList([
 				'select' => [
@@ -119,6 +120,7 @@ class CTaskTags
 				'TAG_ID' => $tagId,
 				'TASK_ID' => $arFields["TASK_ID"],
 			]);
+			Tag::invalidate();
 
 			if ($result->isSuccess() && $finalResult->isSuccess())
 			{
@@ -220,12 +222,16 @@ class CTaskTags
 		$result = LabelTable::update($id,[
 			'NAME' => $NEW_NAME,
 		]);
+		Tag::invalidate();
 
 		return $result->isSuccess();
 	}
 
 	public static function Delete(array $filter): bool
 	{
-		return LabelTable::deleteByFilter($filter)->isSuccess();
+		$result = LabelTable::deleteByFilter($filter);
+		Tag::invalidate();
+
+		return $result->isSuccess();
 	}
 }

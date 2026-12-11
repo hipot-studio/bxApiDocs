@@ -4,7 +4,6 @@ namespace Bitrix\Crm\Counter\Lighter;
 
 use Bitrix\Crm\Activity\LightCounter\ActCounterLightTimeTable;
 use Bitrix\Crm\Counter\EntityCounterManager;
-use Bitrix\Crm\Counter\EntityCounterType;
 use Bitrix\Crm\Settings\CounterSettings;
 
 final class Lighter
@@ -75,7 +74,7 @@ final class Lighter
 
 				$codes = EntityCounterManager::prepareCodes(
 					$ownerTypeId,
-					EntityCounterType::getAll(true),
+					$this->queries->getCounterTypesToReset(),
 					$extras
 				);
 				$result[] = [$codes, array_unique($responsibleIds)];

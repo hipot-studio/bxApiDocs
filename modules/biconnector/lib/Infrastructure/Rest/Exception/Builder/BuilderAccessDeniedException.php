@@ -38,7 +38,7 @@ class BuilderAccessDeniedException extends AccessDeniedException implements Buil
 			$output['data'] = ['reason' => $this->reason];
 		}
 
-		return $output;
+		return $this->appendSourceError($output);
 	}
 
 	protected function getMessagePhraseCode(): string

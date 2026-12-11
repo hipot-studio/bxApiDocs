@@ -14,7 +14,7 @@ class Export extends Main\Controller\Export
 		$prefix = 'list_' . date('Ymd');
 		$hash = str_pad(dechex(crc32($prefix)), 8, '0', STR_PAD_LEFT);
 
-		return uniqid($prefix . '_' . $hash . '_', false) . '.' . $fileExt;
+		return $prefix . '_' . $hash . '_' . bin2hex(random_bytes(16)) . '.' . $fileExt;
 	}
 
 	protected function generateTempDirPath()

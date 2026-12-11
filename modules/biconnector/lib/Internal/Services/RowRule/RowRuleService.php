@@ -189,6 +189,7 @@ final class RowRuleService
 			$now,
 			$now,
 		);
+		$rule->setStoredOperator($data['storedOperator']);
 		$this->repository->save($rule);
 
 		return (new Result())->setData(['rule' => $rule]);
@@ -234,26 +235,14 @@ final class RowRuleService
 					}
 				}
 
-				$prepared = $this->prepare($fields, $id);
-				if (
-					$usageCount > 0
-					&& $prepared->isSuccess()
-					&& $this->isListShrunkToOne($rule, $prepared->getData()['values'])
-				)
-				{
-					return (new Result())->addError(RowRuleError::create(
-						RowRuleError::IN_USE_TOO_FEW_VALUES,
-						['field' => 'values', 'usageCount' => $usageCount],
-					));
-				}
-
-				return $prepared;
+				return $this->prepare($fields, $id);
 			},
 			function (RowRule $rule, array $data) use ($userId): Result {
 				$rule
 					->setTableCode($data['tableCode'])
 					->setFieldCode($data['fieldCode'])
 					->setValues($data['values'])
+					->setStoredOperator($data['storedOperator'])
 					->setDescription($data['description'])
 					->setUpdatedById($userId)
 					->setDateModify(new DateTime())
@@ -477,10 +466,10 @@ final class RowRuleService
 	}
 
 	/**
-	 * The identity of a used rule stays as it is: its table, its field (and so the kind of the field) and its operator.
-	 * Only the values and the description change; the operator follows the stored values, see RuleValueCanonizer.
+	 * The identity of a used rule stays as it is: its table and its field (and so the kind of the field).
+	 * Only the values and the description change; the operator follows the values, see RuleValueCanonizer.
 	 *
-	 * @return string|null `tableCode`, `fieldCode` or `operator` when the change touches it.
+	 * @return string|null `tableCode` or `fieldCode` when the change touches it.
 	 */
 	private function findLockedField(RowRule $rule, array $fields): ?string
 	{
@@ -494,39 +483,20 @@ final class RowRuleService
 			return 'fieldCode';
 		}
 
-		if (
-			array_key_exists('operator', $fields)
-			&& $fields['operator'] !== RuleValueCanonizer::getOperatorOf($rule->getValues())
-		)
-		{
-			return 'operator';
-		}
-
 		return null;
 	}
 
 	/**
-	 * The operator is not stored but follows the number of values, so a list left with one value would turn
-	 * into 'equal' for good, while the operator of a used rule does not change.
-	 *
-	 * @param array $values Canonical values of the change.
-	 */
-	private function isListShrunkToOne(RowRule $rule, array $values): bool
-	{
-		return RuleValueCanonizer::getOperatorOf($rule->getValues()) === RuleValueCanonizer::OPERATOR_IN
-			&& RuleValueCanonizer::getOperatorOf($values) !== RuleValueCanonizer::OPERATOR_IN;
-	}
-
-	/**
-	 * @return Result Data: canonical `tableCode`, `fieldCode`, `values`, `description`.
+	 * @return Result Data: canonical `tableCode`, `fieldCode`, `values`, `description`, `storedOperator`.
 	 */
 	private function prepare(array $fields, ?int $excludeId): Result
 	{
 		$reader = $this->createReader();
 		$tableCode = is_scalar($fields['tableCode'] ?? null) ? (string)$fields['tableCode'] : '';
-		$keepSourceCase = $tableCode !== ''
-			&& RuleValueCanonizer::isSourceCaseKept($this->tableTypeReader->getType($tableCode));
-		$result = $this->canonizer->validate($fields, $reader, $keepSourceCase);
+		$tableType = $tableCode !== '' ? $this->tableTypeReader->getType($tableCode) : null;
+		$keepSourceCase = RuleValueCanonizer::isSourceCaseKept($tableType);
+		$isSingleValue = RuleValueCanonizer::isSingleValueSource($tableType);
+		$result = $this->canonizer->validate($fields, $reader, $keepSourceCase, $isSingleValue);
 		if (!$result->isSuccess())
 		{
 			return $result;
@@ -554,6 +524,7 @@ final class RowRuleService
 			'tableCode' => $tableCode,
 			'fieldCode' => $fieldCode,
 			'values' => $data['values'],
+			'storedOperator' => RuleValueCanonizer::getStoredOperatorOf($data['values']),
 			'description' => $data['description'],
 		]);
 	}

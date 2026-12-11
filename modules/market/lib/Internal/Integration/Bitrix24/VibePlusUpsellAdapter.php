@@ -4,18 +4,15 @@ declare(strict_types=1);
 
 namespace Bitrix\Market\Internal\Integration\Bitrix24;
 
-use Bitrix\Bitrix24\Public\Service\VibePlus\RuntimeStateProvider;
-use Bitrix\Bitrix24\Public\Service\VibePlus\UpsellProjectionProvider;
+use Bitrix\Bitrix24\Public\Provider\License\VibePlusMarketProvider;
 use Bitrix\Bitrix24\Public\ValueObject\VibePlusCta;
-use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 use Throwable;
 
 final readonly class VibePlusUpsellAdapter
 {
 	public function __construct(
-		private ?object $upsellProvider = null,
-		private ?object $runtimeStateProvider = null,
+		private ?VibePlusMarketProvider $provider = null,
 	)
 	{}
 
@@ -23,35 +20,14 @@ final readonly class VibePlusUpsellAdapter
 	{
 		try
 		{
-			$provider = $this->resolveProvider(
-				UpsellProjectionProvider::class,
-				['getBuyProjection'],
-				$this->upsellProvider,
-			);
-			if ($provider === null)
-			{
-				return null;
-			}
-
-			$projection = $provider->getBuyProjection();
-			if (
-				!is_object($projection)
-				|| !method_exists($projection, 'getCta')
-				|| !method_exists($projection, 'getCtaTarget')
-			)
-			{
-				return null;
-			}
-
-			$cta = $projection->getCta();
-			$target = $projection->getCtaTarget();
-			if ($cta !== 'buy' || !$this->isCtaTargetValid($target))
+			$target = $this->resolveProvider()?->getBuyUrl();
+			if ($target === null || !VibePlusCta::isTargetValid($target))
 			{
 				return null;
 			}
 
 			return [
-				'type' => $cta,
+				'type' => 'buy',
 				'target' => $target,
 			];
 		}
@@ -65,22 +41,10 @@ final readonly class VibePlusUpsellAdapter
 	{
 		try
 		{
-			$provider = $this->resolveProvider(
-				RuntimeStateProvider::class,
-				['isTransitionPeriodActive', 'getTransitionPeriodEndAt'],
-				$this->runtimeStateProvider,
-			);
-			if ($provider === null)
-			{
-				return self::inactiveTransitionState();
-			}
-
-			$active = $provider->isTransitionPeriodActive();
-			$endsAt = $provider->getTransitionPeriodEndAt();
-			if (
-				!is_bool($active)
-				|| ($endsAt !== null && (!is_int($endsAt) || $endsAt <= 0))
-			)
+			$state = $this->resolveProvider()?->getTransitionState();
+			$active = $state['active'] ?? null;
+			$endsAt = $state['endsAt'] ?? null;
+			if (!is_bool($active) || ($endsAt !== null && (!is_int($endsAt) || $endsAt <= 0)))
 			{
 				return self::inactiveTransitionState();
 			}
@@ -96,53 +60,19 @@ final readonly class VibePlusUpsellAdapter
 		}
 	}
 
-	private function resolveProvider(string $providerClass, array $requiredMethods, ?object $provider): ?object
+	private function resolveProvider(): ?VibePlusMarketProvider
 	{
-		if ($provider === null)
+		if ($this->provider !== null)
 		{
-			if (!Loader::includeModule('bitrix24') || !class_exists($providerClass))
-			{
-				return null;
-			}
-
-			$serviceLocator = ServiceLocator::getInstance();
-			if (!$serviceLocator->has($providerClass))
-			{
-				return null;
-			}
-
-			$provider = $serviceLocator->get($providerClass);
+			return $this->provider;
 		}
 
-		if (!is_object($provider))
+		if (!Loader::includeModule('bitrix24') || !class_exists(VibePlusMarketProvider::class))
 		{
 			return null;
 		}
 
-		foreach ($requiredMethods as $method)
-		{
-			if (!method_exists($provider, $method))
-			{
-				return null;
-			}
-		}
-
-		return $provider;
-	}
-
-	private function isCtaTargetValid(mixed $target): bool
-	{
-		if (
-			!is_string($target)
-			|| !Loader::includeModule('bitrix24')
-			|| !class_exists(VibePlusCta::class)
-			|| !method_exists(VibePlusCta::class, 'isTargetValid')
-		)
-		{
-			return false;
-		}
-
-		return VibePlusCta::isTargetValid($target);
+		return new VibePlusMarketProvider();
 	}
 
 	private static function inactiveTransitionState(): array

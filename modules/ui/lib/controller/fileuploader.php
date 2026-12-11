@@ -7,6 +7,7 @@ use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\AutoWire\ExactParameter;
 use Bitrix\Main\Engine\AutoWire\Parameter;
 use Bitrix\Main\Engine\Controller;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Engine\Response;
 use Bitrix\Main\Error;
 use Bitrix\Main\Web\Json;
@@ -21,6 +22,16 @@ use Bitrix\UI\FileUploader\UploaderError;
 
 class FileUploader extends Controller
 {
+	private const GUEST_RESTRICTED_ACTIONS = [
+		'upload',
+		'uploadpart',
+		'initpresigned',
+		'refreshpresigned',
+		'registerpart',
+		'registerparts',
+		'completepresigned',
+	];
+
 	public function configureActions()
 	{
 		$configureActions = [];
@@ -87,7 +98,8 @@ class FileUploader extends Controller
 						$options = [];
 					}
 
-					if (is_subclass_of($this, FileUploader::class))
+					$isGenericEndpoint = !is_subclass_of($this, FileUploader::class);
+					if (!$isGenericEndpoint)
 					{
 						$availableControllers = $this->getAvailableControllers();
 						if ($availableControllers === null)
@@ -117,7 +129,15 @@ class FileUploader extends Controller
 						}
 					}
 
-					return ControllerResolver::createController($controller, $options);
+					$uploaderController = ControllerResolver::createController($controller, $options);
+					if ($isGenericEndpoint && $uploaderController && $this->isGuestUploadDenied($uploaderController))
+					{
+						$this->addError(new UploaderError(UploaderError::FILE_UPLOAD_ACCESS_DENIED));
+
+						return null;
+					}
+
+					return $uploaderController;
 				}
 			),
 			new Parameter(
@@ -167,6 +187,18 @@ class FileUploader extends Controller
 				}
 			),
 		];
+	}
+
+	private function isGuestUploadDenied(UploaderController $controller): bool
+	{
+		if (!in_array(mb_strtolower($this->getCurrentAction()->getName()), self::GUEST_RESTRICTED_ACTIONS, true))
+		{
+			return false;
+		}
+
+		$userId = (int)($this->getCurrentUser() ?? CurrentUser::get())->getId();
+
+		return $userId <= 0 && !$controller->isGuestAllowed();
 	}
 
 	public function processBeforeAction(Action $action): bool

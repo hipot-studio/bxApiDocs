@@ -48,6 +48,16 @@ class DefinitionOfDoneService implements Errorable
 		return $cache[$groupId];
 	}
 
+	public function canEditSettings(int $groupId): bool
+	{
+		if ($this->executiveUserId <= 0 || $groupId <= 0)
+		{
+			return false;
+		}
+
+		return (new SprintService())->canManageSprint($this->executiveUserId, $groupId);
+	}
+
 	public function mergeList(string $facade, int $entityId, array $items): Result
 	{
 		$result = new Result();
@@ -76,8 +86,17 @@ class DefinitionOfDoneService implements Errorable
 
 	public function removeList(string $facade, int $entityId): void
 	{
+		$previousAccessAction = $facade::$currentAccessAction;
 		$facade::$currentAccessAction = CheckListFacade::ACTION_REMOVE;
-		$facade::deleteByEntityId($entityId, $this->executiveUserId);
+
+		try
+		{
+			$facade::deleteByEntityId($entityId, $this->executiveUserId);
+		}
+		finally
+		{
+			$facade::$currentAccessAction = $previousAccessAction;
+		}
 	}
 
 	public function getComponent(int $entityId, string $entityType, ?array $items): Component
@@ -119,6 +138,9 @@ class DefinitionOfDoneService implements Errorable
 
 	public function createDefaultList(int $entityId): void
 	{
+		$previousAccessAction = TypeChecklistFacade::$currentAccessAction;
+		TypeChecklistFacade::$currentAccessAction = CheckListFacade::ACTION_ADD;
+
 		try
 		{
 			$result = TypeChecklistFacade::add($entityId, $this->executiveUserId, [
@@ -141,6 +163,7 @@ class DefinitionOfDoneService implements Errorable
 		{
 			try
 			{
+				TypeChecklistFacade::$currentAccessAction = CheckListFacade::ACTION_REMOVE;
 				TypeChecklistFacade::deleteByEntityId($entityId, $this->executiveUserId);
 			}
 			catch (\Exception $exception)
@@ -159,6 +182,10 @@ class DefinitionOfDoneService implements Errorable
 					self::ERROR_COULD_NOT_ADD_DEFAULT_LIST_2
 				)
 			);
+		}
+		finally
+		{
+			TypeChecklistFacade::$currentAccessAction = $previousAccessAction;
 		}
 	}
 

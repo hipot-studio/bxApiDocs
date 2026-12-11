@@ -7,6 +7,7 @@ use Bitrix\Bizproc\Automation\Engine\Template;
 use CBPDocumentEventType;
 use Bitrix\Main\Event;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Type\DateTime;
 use Bitrix\Market\Integration\TagHandlerInterface;
 use Bitrix\Market\Tag\Manager;
 
@@ -19,6 +20,8 @@ class TagHandler implements TagHandlerInterface
 {
 	private const MODULE_ID = 'bizproc';
 	private const TAG_COUNT_PREFIX = 'bizproc|';
+	private const RECALCULATE_AGENT_NAME = self::class . '::recalculateAgent();';
+	private const RECALCULATE_DELAY = 300;
 
 	/**
 	 * Return tags list
@@ -35,8 +38,7 @@ class TagHandler implements TagHandlerInterface
 	 */
 	public static function onEventAdd(Event $event)
 	{
-		Manager::deleteByModule(static::MODULE_ID);
-		Manager::saveList(static::listTemplateTag());
+		static::addRecalculateAgent();
 	}
 
 	/**
@@ -45,8 +47,40 @@ class TagHandler implements TagHandlerInterface
 	 */
 	public static function onEventDelete(Event $event)
 	{
-		Manager::deleteByModule(static::MODULE_ID);
-		Manager::saveList(static::listTemplateTag());
+		static::addRecalculateAgent();
+	}
+
+	public static function recalculateAgent(): string
+	{
+		\CAgent::RemoveAgent(static::RECALCULATE_AGENT_NAME, 'market');
+		try
+		{
+			Manager::replaceByCodePrefix(static::MODULE_ID, static::TAG_COUNT_PREFIX, static::listTemplateTag());
+		}
+		catch (\Throwable $e)
+		{
+			static::addRecalculateAgent();
+
+			throw $e;
+		}
+
+		return '';
+	}
+
+	private static function addRecalculateAgent(): void
+	{
+		\CAgent::AddAgent(
+			static::RECALCULATE_AGENT_NAME,
+			'market',
+			'N',
+			static::RECALCULATE_DELAY,
+			'',
+			'Y',
+			(new DateTime())->add('+' . static::RECALCULATE_DELAY . ' seconds')->toString(),
+			100,
+			false,
+			false
+		);
 	}
 
 	private static function listTemplateTag(): array

@@ -1784,8 +1784,24 @@ class CCrmOrderListComponent extends \CBitrixComponent
 			$clientData = $this->loadClientData($ordersIds, $needContact, $needCompany);
 		}
 
+		$exportMetadata = null;
+		if ($this->isExportMode())
+		{
+			$exportMetadata = \Bitrix\Crm\Export\OutputCellMetadata::forOrder($userFields);
+			$this->arResult['EXPORT_CELL_METADATA'] = $exportMetadata;
+			$this->arResult['EXPORT_MONEY_CONTEXTS'] = [];
+		}
+
 		foreach ($this->arResult['ORDER'] as &$arOrder)
 		{
+			if ($exportMetadata)
+			{
+				$this->arResult['EXPORT_MONEY_CONTEXTS'][$arOrder['ID']] = $exportMetadata->getOrderMoneyContexts(
+					$arOrder,
+					$this->exportParams['SELECTED_HEADERS'],
+				);
+			}
+
 			$entityID = $arOrder['ID'];
 			$arOrder['DATE_INSERT'] = !empty($arOrder['DATE_INSERT'])
 				? CCrmComponentHelper::TrimDateTimeString(ConvertTimeStamp(MakeTimeStamp($arOrder['DATE_INSERT']), 'FULL', SITE_ID))

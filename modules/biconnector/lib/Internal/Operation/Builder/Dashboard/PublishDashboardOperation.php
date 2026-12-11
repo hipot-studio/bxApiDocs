@@ -20,9 +20,8 @@ final class PublishDashboardOperation
 	public const NO_TIME_RANGE_MESSAGE = 'Dashboard has no `time_range` filter configured. Every dashboard '
 		. 'must have a date filter before it is published. Call '
 		. 'set_dashboard_content with a `filters` array containing at '
-		. 'least one `time_range` entry (use "Last quarter" as default '
-		. 'if the user did not specify a period), then retry '
-		. 'publish_dashboard.'
+		. 'least one `time_range` entry. If the user did not specify a period, '
+		. 'choose a short range using `skill-data`. Then retry publish_dashboard.'
 	;
 
 	private readonly DashboardGuard $guard;
@@ -49,15 +48,37 @@ final class PublishDashboardOperation
 		]);
 	}
 
-	public function execute(int $dashboardId, Actor $actor, PublishPolicy $policy): Result
+	/**
+	 * @param bool $publishedAsIs A published dashboard is answered as published without the period check and
+	 *        without BI calls, as the portal UI does; the MCP tools keep their repeated write to BI.
+	 */
+	public function execute(
+		int $dashboardId,
+		Actor $actor,
+		PublishPolicy $policy,
+		bool $publishedAsIs = false,
+	): Result
 	{
-		$inspected = $this->inspect($dashboardId, $actor);
-		if (!$inspected->isSuccess())
+		$loaded = $this->guard->forWrite($dashboardId, $actor);
+		if (!$loaded->isSuccess())
 		{
-			return $inspected;
+			return $loaded;
 		}
 
-		$dashboard = $inspected->getData()['dashboard'];
+		$dashboard = $loaded->getData()['dashboard'];
+
+		// The period check guards only the move out of draft.
+		if ($publishedAsIs && $dashboard->getStatus() === SupersetDashboardTable::DASHBOARD_STATUS_READY)
+		{
+			return self::published($dashboardId, $dashboard);
+		}
+
+		$checked = $this->checkTimeRange($dashboard, $actor, $dashboardId);
+		if (!$checked->isSuccess())
+		{
+			return $checked;
+		}
+
 		$externalId = (int)$dashboard->getExternalId();
 
 		return $policy === PublishPolicy::ThroughDomain
@@ -73,19 +94,43 @@ final class PublishDashboardOperation
 			return $loaded;
 		}
 
-		$dashboard = $loaded->getData()['dashboard'];
-		$metadata = DashboardJsonMetadataReader::fetch(
+		$checked = $this->checkTimeRange($loaded->getData()['dashboard'], $actor, $dashboardId);
+		if (!$checked->isSuccess())
+		{
+			return $checked;
+		}
+
+		return $loaded;
+	}
+
+	private function checkTimeRange(SupersetDashboard $dashboard, Actor $actor, int $dashboardId): Result
+	{
+		$remote = DashboardJsonMetadataReader::fetchDashboard(
 			(int)$dashboard->getExternalId(),
 			$actor->userId,
 			$dashboardId,
 			'publish_dashboard',
 		);
-		if (!DashboardJsonMetadataReader::hasTimeRange($metadata))
+		// The reader has already logged why BI did not answer: the agent is told to retry, not to add a filter.
+		if ($remote === null)
+		{
+			return Refusal::error(FailureCode::Unavailable, Refusal::UNAVAILABLE_BI_MESSAGE);
+		}
+		if (!DashboardJsonMetadataReader::hasTimeRange($remote->jsonMetadata))
 		{
 			return Refusal::error(FailureCode::DomainRule, self::NO_TIME_RANGE_MESSAGE);
 		}
 
-		return $loaded;
+		return new Result();
+	}
+
+	private static function published(int $dashboardId, SupersetDashboard $dashboard): Result
+	{
+		return (new Result())->setData([
+			'id' => $dashboardId,
+			'name' => (string)$dashboard->getTitle(),
+			'published' => true,
+		]);
 	}
 
 	/**
@@ -109,7 +154,9 @@ final class PublishDashboardOperation
 		$publishResult = (new Dashboard($dashboard))->toggleDraft(true);
 		if (!$publishResult->isSuccess())
 		{
-			return Refusal::unavailableBi($publishResult->getErrors(), $context);
+			return Refusal::unavailableBi(
+				$publishResult->getErrors(), $context, $publishResult->getData()['sourceError'] ?? null,
+			);
 		}
 
 		// The domain does not check its local save, so the status is read back: the agent must not
@@ -126,11 +173,7 @@ final class PublishDashboardOperation
 			);
 		}
 
-		return (new Result())->setData([
-			'id' => $dashboardId,
-			'name' => (string)$dashboard->getTitle(),
-			'published' => true,
-		]);
+		return self::published($dashboardId, $dashboard);
 	}
 
 	private function preservePrevious(
@@ -153,6 +196,7 @@ final class PublishDashboardOperation
 					'dashboard_id' => $dashboardId,
 					'external_id' => $externalId,
 				],
+				$response->getSourceError(),
 			);
 		}
 

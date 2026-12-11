@@ -19,12 +19,15 @@ Loc::loadMessages(__FILE__);
 final class SettingsHubNavigationProvider
 {
 	public const ERROR_BUILD_FAILED = 'SETTINGS_HUB_NAVIGATION_BUILD_FAILED';
+	private readonly NavigationItemTitleProvider $titleProvider;
 
 	public function __construct(
 		private readonly SettingsHubNavigationRegistry $registry,
 		private readonly SettingsHubFactory $settingsHubFactory,
+		?NavigationItemTitleProvider $titleProvider = null,
 	)
 	{
+		$this->titleProvider = $titleProvider ?? new NavigationItemTitleProvider();
 	}
 
 	public function get(UserPermissions $permissions): Result
@@ -41,6 +44,7 @@ final class SettingsHubNavigationProvider
 					continue;
 				}
 
+				$metadata = $this->titleProvider->get($item->id());
 				$availability = $item->checkAvailability($permissions);
 				if (!$availability->isSuccess())
 				{
@@ -63,6 +67,7 @@ final class SettingsHubNavigationProvider
 					$navigation[$item->id()] = NavigationTarget::unavailable(
 						$errors[0]->getMessage(),
 						$restrictionSliderCode,
+						$metadata,
 					)->toArray();
 
 					continue;
@@ -79,8 +84,10 @@ final class SettingsHubNavigationProvider
 				$navigation[$item->id()] = $url === null || trim((string)$url) === ''
 					? NavigationTarget::unavailable(
 						Loc::getMessage('CRM_SETTINGS_HUB_NAVIGATION_TARGET_UNAVAILABLE'),
+						null,
+						$metadata,
 					)->toArray()
-					: NavigationTarget::available((string)$url)->toArray();
+					: NavigationTarget::available((string)$url, $metadata)->toArray();
 			}
 		}
 		catch (Throwable $exception)

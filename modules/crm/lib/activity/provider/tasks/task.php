@@ -17,8 +17,10 @@ use Bitrix\Crm\Integration\Tasks\TaskPathMaker;
 use Bitrix\Crm\Integration\Tasks\TaskSliderFactory;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Timeline\ActivityController;
 use Bitrix\Crm\Timeline\Entity\TimelineBindingTable;
 use Bitrix\Crm\Timeline\Entity\TimelineTable;
+use Bitrix\Crm\Timeline\Tasks\Entry as TasksTimelineEntry;
 use Bitrix\Crm\Timeline\TimelineEntry;
 use Bitrix\Crm\Timeline\TimelineType;
 use Bitrix\Main\Analytics\AnalyticsEvent;
@@ -1194,9 +1196,31 @@ final class Task extends Base
 			return $result;
 		}
 
-		TimelineEntry::deleteByAssociatedEntity(CCrmOwnerType::Activity, $activity['ID']);
-
 		$bindings = $activity['BINDINGS'] ?? [];
+		$activityTimelineEntryIds = TimelineTable::query()
+			->setSelect(['ID'])
+			->where('ASSOCIATED_ENTITY_TYPE_ID', CCrmOwnerType::Activity)
+			->where('ASSOCIATED_ENTITY_ID', $activityId)
+			->fetchCollection()
+			->getIdList()
+		;
+		$timelineEntryIds = array_values(array_unique(array_merge(
+			TasksTimelineEntry::getIdsByTaskId($taskId),
+			$activityTimelineEntryIds,
+		)));
+		foreach ($bindings as $binding)
+		{
+			$itemIdentifier = ItemIdentifier::createFromArray($binding);
+			if ($itemIdentifier === null)
+			{
+				continue;
+			}
+
+			ActivityController::getInstance()->sendPullEventsOnDelete($itemIdentifier, $timelineEntryIds);
+		}
+
+		TimelineEntry::deleteByAssociatedEntity(CCrmOwnerType::Activity, $activityId);
+
 		$commentProvider = new Comment();
 		foreach ($bindings as $item)
 		{

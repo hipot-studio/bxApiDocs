@@ -57,6 +57,7 @@ class CPerfomanceSQL
 				break;
 			case 'SQL_TEXT':
 			case 'QUERY_TIME':
+			case 'START_TIME':
 				if (!$bGroup)
 				{
 					$arSelect[] = $strColumn;
@@ -104,6 +105,7 @@ class CPerfomanceSQL
 				break;
 			case 'SQL_TEXT':
 			case 'QUERY_TIME':
+			case 'START_TIME':
 				if (!$bGroup)
 				{
 					$arQuerySelect[$strColumn] = 's.' . $strColumn;

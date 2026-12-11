@@ -105,6 +105,7 @@ class Related extends BaseController
 			$result = (new AddRelatedTaskTemplateCommand(
 				templateId: (int)$template->id,
 				relatedTaskId: $relatedTaskId,
+				useConsistency: true,
 			))->run();
 
 			$response[$relatedTaskId] = $result->isSuccess();
@@ -135,6 +136,7 @@ class Related extends BaseController
 			$result = (new DeleteRelatedTaskTemplateCommand(
 				templateId: (int)$template->id,
 				relatedTaskId: $relatedTaskId,
+				useConsistency: true,
 			))->run();
 
 			$response[$relatedTaskId] = $result->isSuccess();

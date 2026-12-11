@@ -13,17 +13,19 @@ class NotifyDeadlineRemoved extends AbstractNotify
 		private readonly ChatActionLinkService $chatActionLinkService,
 		private readonly Entity\Task $task,
 		protected readonly ?Entity\User $triggeredBy = null,
+		private readonly bool $isReasonRequired = false,
 	)
 	{
 	}
 
 	public function getMessageCode(): string
 	{
+		$messageKey = $this->isReasonRequired ? '_REASON' : '';
+
 		return match ($this->triggeredBy?->getGender())
 		{
-			Entity\User\Gender::Female => 'TASKS_IM_TASK_DEADLINE_REMOVED_F_MSGVER_2',
-			Entity\User\Gender::Male   => 'TASKS_IM_TASK_DEADLINE_REMOVED_M_MSGVER_2',
-			default                    => 'TASKS_IM_TASK_DEADLINE_REMOVED_M_MSGVER_2',
+			Entity\User\Gender::Female => 'TASKS_IM_TASK_DEADLINE_REMOVED' . $messageKey . '_F_MSGVER_2',
+			default => 'TASKS_IM_TASK_DEADLINE_REMOVED' . $messageKey . '_M_MSGVER_2',
 		};
 	}
 
@@ -38,6 +40,7 @@ class NotifyDeadlineRemoved extends AbstractNotify
 		return [
 			'#USER#' => $this->formatUser($this->triggeredBy),
 			'#CHANGE_DEADLINE_URL#' => $changeDeadlineLink,
+			'#REASON#' => $this->isReasonRequired ? $this->task->deadlineChangeReason : '',
 		];
 	}
 }

@@ -15,7 +15,7 @@ class UserMapper
 {
 	public function __construct(
 		private readonly PhotoService $photoService,
-		private readonly NameService $nameService
+		private readonly NameService $nameService,
 	)
 	{
 
@@ -23,7 +23,7 @@ class UserMapper
 
 	public function mapToCollection(
 		array $users,
-		?Entity\FileCollection $files = null
+		?Entity\FileCollection $files = null,
 	): Entity\UserCollection
 	{
 		$result = [];
@@ -43,6 +43,7 @@ class UserMapper
 				image: $personalPhoto ? $this->photoService->resize($personalPhoto) : null,
 				gender: Entity\User\Gender::tryFrom($gender) ?? Entity\User\Gender::Male,
 				email: $email,
+				lastName: is_string($user['LAST_NAME'] ?? null) ? $user['LAST_NAME'] : null,
 			);
 		}
 
@@ -75,7 +76,7 @@ class UserMapper
 
 	public function mapToEntity(?EO_User $userObject): ?Entity\User
 	{
-		if (null === $userObject)
+		if ($userObject === null)
 		{
 			return null;
 		}
@@ -87,6 +88,7 @@ class UserMapper
 			type: $this->getUserType($userObject->getId()),
 			gender: Entity\User\Gender::tryFrom($userObject->getPersonalGender()) ?? Entity\User\Gender::Male,
 			email: $userObject->getEmail(),
+			lastName: $userObject->getLastName(),
 		);
 	}
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Internal\Repository\Template;
 
+use Bitrix\Main\Type\Collection;
 use Bitrix\Tasks\Internals\Task\Template\DependenceTable;
 use Bitrix\Tasks\Internals\Task\TemplateTable;
 use Bitrix\Tasks\V2\Internal\Entity\Task;
@@ -53,6 +54,7 @@ class ParentTemplateRepository implements ParentTemplateRepositoryInterface
 		$rows = DependenceTable::query()
 			->setSelect(['TEMPLATE_ID', 'PARENT_TEMPLATE_ID'])
 			->whereIn('TEMPLATE_ID', $templateIds)
+			->where('DIRECT', 1)
 			->fetchAll()
 		;
 
@@ -69,5 +71,22 @@ class ParentTemplateRepository implements ParentTemplateRepositoryInterface
 		}
 
 		return $result;
+	}
+
+	public function hasDescendant(array $parentTemplateIds, int $templateId): bool
+	{
+		Collection::normalizeArrayValuesByInt($parentTemplateIds, false);
+		if (empty($parentTemplateIds) || $templateId <= 0)
+		{
+			return false;
+		}
+
+		return (bool)DependenceTable::query()
+			->setSelect(['TEMPLATE_ID'])
+			->whereIn('PARENT_TEMPLATE_ID', $parentTemplateIds)
+			->where('TEMPLATE_ID', $templateId)
+			->setLimit(1)
+			->fetch()
+		;
 	}
 }

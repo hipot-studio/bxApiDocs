@@ -3,7 +3,6 @@
 namespace Bitrix\Rest\V3\Realisation\Controller;
 
 use Bitrix\Main\DI\ServiceLocator;
-use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\LocalizableMessage;
 use Bitrix\Rest\V3\Attribute\Description;
 use Bitrix\Rest\V3\Attribute\Title;
@@ -12,47 +11,55 @@ use Bitrix\Rest\V3\Dto\Dto;
 use Bitrix\Rest\V3\Interaction\Response\ArrayResponse;
 use Bitrix\Rest\V3\CacheManager;
 use Bitrix\Rest\V3\Schema\MethodDescription;
+use Bitrix\Rest\V3\Schema\SchemaIsolationException;
 use Bitrix\Rest\V3\Schema\SchemaManager;
 
 final class Scope extends RestController
 {
 	private const SCOPE_CACHE_KEY = 'rest.v3.scope.cache.key';
 
-	#[Title(new LocalizableMessage(code: 'REST_V3_REALISATION_CONTROLLER_SCOPE_LIST_ACTION_TITLE'))]
-	#[Description(new LocalizableMessage(code: 'REST_V3_REALISATION_CONTROLLER_SCOPE_LIST_ACTION_DESCRIPTION'))]
+	#[Title(new LocalizableMessage(
+		code: 'REST_V3_REALISATION_CONTROLLER_SCOPE_LIST_ACTION_TITLE',
+		phraseSrcFile: __FILE__,
+	))]
+	#[Description(new LocalizableMessage(
+		code: 'REST_V3_REALISATION_CONTROLLER_SCOPE_LIST_ACTION_DESCRIPTION',
+		phraseSrcFile: __FILE__,
+	))]
 	public function listAction(?string $filterModule = null, ?string $filterController = null, ?string $filterMethod = null): ArrayResponse
 	{
 		$cacheKey = self::SCOPE_CACHE_KEY . '.' . $this->responseLanguage;
 
-		$scopes = CacheManager::get($cacheKey);
+		$scopes = $this->readCachedScopes(CacheManager::get($cacheKey));
 		if ($scopes === null)
 		{
 			/** @var SchemaManager $schemaManager */
 			$schemaManager = ServiceLocator::getInstance()->get(SchemaManager::class);
-			$methodDescriptions = array_filter(
+			$methodDescriptions = $schemaManager->ensureGeneratedDtoClassesLoadedByModule(array_filter(
 				$schemaManager->getMethodDescriptions(),
 				static fn(MethodDescription $methodDescription): bool => $methodDescription->isEnabled && !$methodDescription->isHidden,
-			);
-			$schemaManager->ensureGeneratedDtoClassesLoadedFromMethodDescriptions($methodDescriptions);
+			));
 
 			$scopes = [];
 
-			/** @var Dto[] $dtos */
-			$dtos = [];
+			$dtos = $this->createDtos($schemaManager, $methodDescriptions);
 
 			$dtoFields = [];
 
 			foreach ($methodDescriptions as $methodDescription)
 			{
-				if (!Loader::includeModule($methodDescription->module))
+				if (!$schemaManager->tryIncludeModule($methodDescription->module))
 				{
 					continue;
 				}
 				if ($methodDescription->controllerFqcn)
 				{
-					if ($methodDescription->dtoFqcn && empty($dtos[$methodDescription->dtoFqcn]))
+					if (
+						$methodDescription->dtoFqcn
+						&& isset($dtos[$methodDescription->dtoFqcn])
+						&& !isset($dtoFields[$methodDescription->dtoFqcn])
+					)
 					{
-						$dtos[$methodDescription->dtoFqcn] = $methodDescription->dtoFqcn::create();
 						$dtoFields[$methodDescription->dtoFqcn] = [];
 
 						foreach ($dtos[$methodDescription->dtoFqcn]->getFields()->getMetaList() as $dtoField)
@@ -113,12 +120,84 @@ final class Scope extends RestController
 
 			unset($scopes['_global']);
 
-			CacheManager::set($cacheKey, $scopes);
+			CacheManager::set($cacheKey, [
+				'scopes' => $scopes,
+				'rebuildAfter' => $schemaManager->getDerivedCacheRebuildAfter(),
+			]);
 		}
 
 		$result = $this->filterScopes($scopes, $filterModule, $filterController, $filterMethod);
 
 		return new ArrayResponse($result);
+	}
+
+	/**
+	 * Creates the DTOs of the listed methods before any scope is listed. A DTO that throws while it is created
+	 * leaves its module out until the end of the request, so none of the module's scopes gets into the list.
+	 *
+	 * @param MethodDescription[] $methodDescriptions
+	 * @return array<string, Dto>
+	 */
+	private function createDtos(SchemaManager $schemaManager, array $methodDescriptions): array
+	{
+		$dtos = [];
+		foreach ($methodDescriptions as $methodDescription)
+		{
+			$dtoFqcn = $methodDescription->dtoFqcn;
+			if (
+				!$methodDescription->controllerFqcn
+				|| !$dtoFqcn
+				|| isset($dtos[$dtoFqcn])
+				|| !$schemaManager->tryIncludeModule($methodDescription->module)
+			)
+			{
+				continue;
+			}
+
+			try
+			{
+				$dtos[$dtoFqcn] = $dtoFqcn::create();
+			}
+			catch (\Throwable $exception)
+			{
+				$schemaManager->markModuleUnavailable(
+					$methodDescription->module,
+					SchemaIsolationException::STAGE_DTO_PREPARATION,
+					$dtoFqcn,
+					$exception,
+				);
+			}
+		}
+
+		return $dtos;
+	}
+
+	/**
+	 * Returns null when the list has to be built: nothing is cached, or the list was built from incomplete data
+	 * and its deadline has passed. A plain list is a value cached before the deadline was tracked and is complete.
+	 */
+	private function readCachedScopes(mixed $cacheData): ?array
+	{
+		if (!is_array($cacheData))
+		{
+			return null;
+		}
+
+		if (!array_key_exists('rebuildAfter', $cacheData))
+		{
+			return $cacheData;
+		}
+
+		$rebuildAfter = $cacheData['rebuildAfter'];
+		if (
+			!is_array($cacheData['scopes'] ?? null)
+			|| ($rebuildAfter !== null && (!is_int($rebuildAfter) || $rebuildAfter <= time()))
+		)
+		{
+			return null;
+		}
+
+		return $cacheData['scopes'];
 	}
 
 	private function filterScopes(array $scopes, ?string $filterModule, ?string $filterController, ?string $filterMethod): array

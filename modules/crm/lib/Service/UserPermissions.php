@@ -13,6 +13,7 @@ use Bitrix\Crm\Service\UserPermissions\Admin;
 use Bitrix\Crm\Service\UserPermissions\AutomatedSolution;
 use Bitrix\Crm\Service\UserPermissions\AutomatedSolutionEvent;
 use Bitrix\Crm\Service\UserPermissions\Automation;
+use Bitrix\Crm\Service\UserPermissions\BitrixGpt;
 use Bitrix\Crm\Service\UserPermissions\Configuration;
 use Bitrix\Crm\Service\UserPermissions\CopilotCallAssessment;
 use Bitrix\Crm\Service\UserPermissions\DynamicType;
@@ -88,6 +89,7 @@ class UserPermissions
 	protected ?Exclusion $exclusionPermissions = null;
 	protected ?SaleTarget $saleTargetPermissions = null;
 	protected ?RepeatSale $repeatSalePermissions = null;
+	protected ?BitrixGpt $bitrixGptPermissions = null;
 	protected ?InventoryManagementContractor $inventoryManagementContractorPermissions = null;
 	protected ?ItemFromOpenLine $itemFromOpenLinePermissions = null;
 	protected ?MessageSender $messageSender = null;
@@ -478,6 +480,24 @@ class UserPermissions
 		}
 
 		return $this->repeatSalePermissions;
+	}
+
+	/**
+	 * Returns permissions for running BitrixGPT scenarios.
+	 *
+	 * @return BitrixGpt
+	 */
+	public function bitrixGpt(): BitrixGpt
+	{
+		if (!$this->bitrixGptPermissions)
+		{
+			$this->bitrixGptPermissions = new BitrixGpt(
+				$this->getPermissionsManager(),
+				$this->admin(),
+			);
+		}
+
+		return $this->bitrixGptPermissions;
 	}
 
 	/**

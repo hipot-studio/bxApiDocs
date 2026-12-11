@@ -2,11 +2,15 @@
 
 namespace Bitrix\Crm\Security\Role\UIAdapters\RoleEditV2;
 
+use Bitrix\Crm\Feature\BitrixGptPermissions;
 use Bitrix\Crm\Security\EntityPermission\ApproveCustomPermsToExistRole;
 use Bitrix\Crm\Security\Role\Manage\DTO\Restrictions;
+use Bitrix\Crm\Security\Role\Manage\Entity\BitrixGpt;
+use Bitrix\Crm\Security\Role\Manage\Permissions\BitrixGpt\Base;
 use Bitrix\Crm\Security\Role\Manage\Permissions\Permission;
 use Bitrix\Crm\Security\Role\Manage\Permissions\Transition;
 use Bitrix\Crm\Security\Role\Manage\RoleManagementModelBuilder;
+use Bitrix\Main\Config\Feature;
 
 class RoleEditorSerializer
 {
@@ -30,6 +34,11 @@ class RoleEditorSerializer
 		$result = [];
 		foreach ($roleData->entities() as $entity)
 		{
+			if ($entity->code() === BitrixGpt::ENTITY_CODE && !Feature::isEnabled(BitrixGptPermissions::class))
+			{
+				continue;
+			}
+
 			$permissions = [];
 			foreach ($entity->permissions() as $permission)
 			{
@@ -87,6 +96,11 @@ class RoleEditorSerializer
 		$result = [];
 		foreach ($this->getAllAvailablePermissions() as $permission)
 		{
+			if ($permission instanceof Base && !Feature::isEnabled(BitrixGptPermissions::class))
+			{
+				continue;
+			}
+
 			if ((new ApproveCustomPermsToExistRole())->hasWaitingPermission($permission))
 			{
 				continue;

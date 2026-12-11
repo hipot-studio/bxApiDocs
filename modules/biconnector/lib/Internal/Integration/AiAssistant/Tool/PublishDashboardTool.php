@@ -41,8 +41,8 @@ final class PublishDashboardTool extends BaseBiTool
 			. 'filter configured before it can be published; otherwise charts '
 			. 'silently ignore the missing date filter and return unfiltered SQL. '
 			. 'If the dashboard has no `time_range` filter yet, call '
-			. 'set_dashboard_content first to add one (use "Last quarter" as '
-			. 'default if the user did not specify a period). '
+			. 'set_dashboard_content first to add one. If the user did not specify a period, '
+			. 'choose a short range using `skill-data`. '
 			. 'Idempotent: republishing an already-published dashboard is a '
 			. 'no-op. Does NOT touch charts, filters, or the title. '
 			. 'TWO-STEP CONFIRMATION (MANDATORY): the first call (omit `confirm`, or pass '
@@ -164,9 +164,8 @@ final class PublishDashboardTool extends BaseBiTool
 				'Dashboard has no `time_range` filter configured. Every dashboard '
 				. 'must have a date filter before it is published. Call '
 				. 'set_dashboard_content with a `filters` array containing at '
-				. 'least one `time_range` entry (use "Last quarter" as default '
-				. 'if the user did not specify a period), then retry '
-				. 'publish_dashboard.',
+				. 'least one `time_range` entry. If the user did not specify a period, '
+				. 'choose a short range using `skill-data`. Then retry publish_dashboard.',
 			);
 		}
 
@@ -214,7 +213,9 @@ final class PublishDashboardTool extends BaseBiTool
 		$publishResult = (new Dashboard($dashboard))->toggleDraft(true);
 		if (!$publishResult->isSuccess())
 		{
-			throw self::unavailableBiException($publishResult->getErrors(), $context);
+			throw self::unavailableBiException(
+				$publishResult->getErrors(), $context, $publishResult->getData()['sourceError'] ?? null,
+			);
 		}
 
 		// The domain does not check its local save, so the status is read back: the agent must not
@@ -258,6 +259,7 @@ final class PublishDashboardTool extends BaseBiTool
 					'dashboard_id' => $dashboardId,
 					'external_id' => $externalId,
 				],
+				$response->getSourceError(),
 			);
 		}
 

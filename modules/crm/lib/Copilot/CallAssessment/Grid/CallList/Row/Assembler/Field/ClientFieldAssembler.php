@@ -3,6 +3,7 @@
 namespace Bitrix\Crm\Copilot\CallAssessment\Grid\CallList\Row\Assembler\Field;
 
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Main\Grid\Row\FieldAssembler;
 use CCrmOwnerType;
 
@@ -14,9 +15,14 @@ final class ClientFieldAssembler extends FieldAssembler
 		$ownerTypeId = (int)($row['data']['OWNER_TYPE_ID'] ?? 0);
 		$ownerId     = (int)($row['data']['OWNER_ID'] ?? 0);
 
+		// A client closed to the reader is told by name alone, the way the timeline tells it (CallListGrid).
+		$isHidden = !empty($row['data']['IS_CLIENT_HIDDEN']);
 		foreach ($this->getColumnIds() as $columnId)
 		{
-			$row['columns'][$columnId] = $this->renderClient($ownerTypeId, $ownerId);
+			$row['columns'][$columnId] = $isHidden
+				? htmlspecialcharsbx(LegacyHistoryGuard::hiddenClientTitle())
+				: $this->renderClient($ownerTypeId, $ownerId)
+			;
 		}
 
 		return $row;

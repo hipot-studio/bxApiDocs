@@ -3,10 +3,16 @@
 namespace Bitrix\Crm\Tour;
 
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Type\DateTime;
 
 final class StageDescription extends Base
 {
 	public const OPTION_NAME = 'stage-description';
+
+	protected function getPortalMaxCreatedDate(): ?DateTime
+	{
+		return DateTime::createFromTimestamp(time() - 14 * 86400);
+	}
 
 	protected function canShow(): bool
 	{

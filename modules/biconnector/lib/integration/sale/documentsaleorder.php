@@ -11,6 +11,7 @@ use Bitrix\Main\Error;
 use Bitrix\BIConnector\DataSource\Dataset;
 use Bitrix\BIConnector\DataSource\Field\IntegerField;
 use Bitrix\BIConnector\DataSource\Field\StringField;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class DocumentSaleOrder extends Dataset
 {
@@ -108,8 +109,12 @@ class DocumentSaleOrder extends Dataset
 			(new StringField('WAS_CANCELLED'))
 				->setName('CANCELED'),
 			(new StringField('CURRENCY')),
-			(new IntegerField('RESPONSIBLE_ID')),
+			(new IntegerField('RESPONSIBLE_ID'))
+				->setKind(FieldKind::EMPLOYEE)
+			,
 			(new StringField('RESPONSIBLE_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('RESPONSIBLE_ID')} > 0 THEN
 						concat_ws(
@@ -121,6 +126,8 @@ class DocumentSaleOrder extends Dataset
 				)
 				->setJoin($userJoin),
 			(new StringField('RESPONSIBLE'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('RESPONSIBLE_ID')} > 0 THEN
 						concat_ws(

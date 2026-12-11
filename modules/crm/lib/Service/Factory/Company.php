@@ -135,6 +135,7 @@ class Company extends Service\Factory
 			Item\Company::FIELD_NAME_LOGO => [
 				'TYPE' => Field::TYPE_FILE,
 				'VALUE_TYPE' => Field::VALUE_TYPE_IMAGE,
+				'CLASS' => Field\Logo::class,
 			],
 			//only for backwards compatibility. not used anymore.
 			Item\Company::FIELD_NAME_BANKING_DETAILS => [
@@ -144,7 +145,7 @@ class Company extends Service\Factory
 			Item\Company::FIELD_NAME_INDUSTRY => [
 				'TYPE' => Field::TYPE_CRM_STATUS,
 				'CRM_STATUS_TYPE' => StatusTable::ENTITY_ID_INDUSTRY,
-				'ATTRIBUTES' => [\CCrmFieldInfoAttr::HasDefaultValue],
+				'CLASS' => Field\Industry::class,
 			],
 			Item\Company::FIELD_NAME_EMPLOYEES => [
 				'TYPE' => Field::TYPE_CRM_STATUS,

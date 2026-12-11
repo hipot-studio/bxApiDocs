@@ -5140,7 +5140,9 @@ class TasksTaskComponent extends TasksBaseComponent implements Errorable, Contro
 
 		$previousStageId = $isFinishStage ? $kanbanService->getTaskStageId($taskId) : 0;
 
-		$result = $kanbanService->moveTask($taskId, $stageId);
+		$result = $isFinishStage
+			? $kanbanService->moveTask($taskId, $stageId)
+			: $kanbanService->moveTaskToOrdinaryStage($taskId, $stageId);
 		if ($result === false)
 		{
 			$this->copyErrors($kanbanService->getErrors());

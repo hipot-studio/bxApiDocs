@@ -20,6 +20,56 @@ use Throwable;
  */
 class ConfigGateway
 {
+	private ?int $actingUserId = null;
+
+	/**
+	 * The gateway of the one a layout is handed to and written by. A layout is read without the elements of
+	 * the system fields closed to that user, and a layout that user writes keeps them. Until the user is
+	 * named, it is the one the configuration belongs to.
+	 */
+	public function actingAs(int $userId): static
+	{
+		$gateway = clone $this;
+		$gateway->actingUserId = $userId;
+
+		return $gateway;
+	}
+
+	/**
+	 * A layout of the card - one of a custom view, which this gateway does not store - the way the reader may
+	 * be handed it.
+	 *
+	 * @param array<int, array<string, mixed>> $layout
+	 * @return array<int, array<string, mixed>>
+	 */
+	public function forReader(Context $context, array $layout, int $readerId): array
+	{
+		return $this->configOf($context, $readerId)->forReader($layout, $readerId);
+	}
+
+	/**
+	 * A layout of a custom view the writer puts in place of the stored one, with the elements closed to that
+	 * writer kept where the stored layout has them.
+	 *
+	 * @param array<int, array<string, mixed>> $layout
+	 * @param array<int, array<string, mixed>> $stored
+	 * @return array<int, array<string, mixed>>
+	 */
+	public function withClosedElementsKept(Context $context, array $layout, array $stored, int $writerId): array
+	{
+		return $this->configOf($context, $writerId)->withClosedElementsKept($layout, $writerId, $stored);
+	}
+
+	private function configOf(Context $context, int $userId): EntityEditorConfig
+	{
+		return new EntityEditorConfig(
+			$context->entityTypeId,
+			$userId,
+			EntityEditorConfigScope::COMMON,
+			$this->buildExtras($context),
+		);
+	}
+
 	public function getConfigId(Context $context): Result
 	{
 		$result = new Result();
@@ -69,7 +119,7 @@ class ConfigGateway
 
 		try
 		{
-			$layout = $config->get();
+			$layout = $config->getForReader($this->actingUserId ?? $configurationUserId);
 			$configId = $config->getConfigId();
 		}
 		catch (Throwable)
@@ -99,7 +149,7 @@ class ConfigGateway
 
 		try
 		{
-			$layout = $config->getDefault();
+			$layout = $config->getDefaultForReader($this->actingUserId ?? $configurationUserId);
 			$configId = $config->getConfigId();
 		}
 		catch (Throwable)
@@ -149,6 +199,7 @@ class ConfigGateway
 			}
 
 			$configId = $config->getConfigId();
+			$layout = $config->withClosedElementsKept($layout, $this->actingUserId ?? $configurationUserId);
 			$config->set($layout);
 			$layoutWasWritten = true;
 			if ($config->get() !== $layout)

@@ -354,6 +354,7 @@ final class GuestCheckout
 			'appmap' => $this->buildAppMap($moduleVersion),
 			'featureFlags' => [
 				'disableAvaMenu' => Feature::isEnabled(MenuFeature::class),
+				CheckoutFeatureFlags::APP_FONT_SIZE_SYSTEM => CheckoutFeatureFlags::isAppFontSizeSystemEnabled(),
 			],
 		];
 

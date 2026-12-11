@@ -33,6 +33,8 @@ class EntityConverter
 	protected $contextData = [];
 	/** @var array */
 	protected $resultData = [];
+	/** @var array<int, int> entity type ID => ID of the destination already bound to the source trace */
+	private array $sourceTraceBoundDestinations = [];
 	/** @var \CCrmPerms|null  */
 	protected $userPermissions = null;
 	/** @var bool */
@@ -787,6 +789,7 @@ class EntityConverter
 			'entityId' => $this->entityID,
 			'currentPhase' => $this->currentPhase,
 			'resultData' => $this->resultData,
+			'sourceTraceBoundDestinations' => $this->sourceTraceBoundDestinations,
 		];
 		$this->doExternalize($params);
 		return $params;
@@ -826,6 +829,11 @@ class EntityConverter
 		if(isset($params['resultData']) && is_array($params['resultData']))
 		{
 			$this->resultData = $params['resultData'];
+		}
+
+		if (isset($params['sourceTraceBoundDestinations']) && is_array($params['sourceTraceBoundDestinations']))
+		{
+			$this->sourceTraceBoundDestinations = array_map('intval', $params['sourceTraceBoundDestinations']);
 		}
 
 		$this->doInternalize($params);
@@ -1274,12 +1282,32 @@ class EntityConverter
 				continue;
 			}
 
-			Tracking\Entity::copyTrace(
-				$this->getEntityTypeID(),
-				$this->getEntityID(),
-				$entityTypeID,
-				$entityID
-			);
+			// The trace bound before the business processes of the destination started is kept:
+			// the source may have got a newer trace since then, which would add a second attribution.
+			if (($this->sourceTraceBoundDestinations[$entityTypeID] ?? 0) === $entityID)
+			{
+				continue;
+			}
+
+			$this->bindSourceTraceTo($entityTypeID, $entityID);
+		}
+	}
+
+	/**
+	 * Binds the entity created by the conversion to the actual trace of the source.
+	 * A repeated call does not duplicate the binding.
+	 */
+	public function bindSourceTraceTo(int $entityTypeId, int $entityId): void
+	{
+		$isBound = Tracking\Entity::copyTrace(
+			$this->getEntityTypeID(),
+			$this->getEntityID(),
+			$entityTypeId,
+			$entityId
+		);
+		if ($isBound)
+		{
+			$this->sourceTraceBoundDestinations[$entityTypeId] = $entityId;
 		}
 	}
 

@@ -653,6 +653,18 @@ abstract class Item implements EntityInterface
 		return $this->parentIds;
 	}
 
+	/**
+	 * @internal Drops the parent of the given type and the item loaded for it from the bag, without touching
+	 * change tracking. Used by the Provider to apply the availability of system fields on the copy handed
+	 * back; detaching a parent goes through {@see setParentId()}. Not for client code.
+	 */
+	public function internalRemoveParent(EntityType $entityType): static
+	{
+		unset($this->parentIds[$entityType->getId()], $this->relatedItems[$entityType->getId()]);
+
+		return $this;
+	}
+
 	public function getSource(): ?Source
 	{
 		return $this->source;

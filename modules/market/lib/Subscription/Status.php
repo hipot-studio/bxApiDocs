@@ -4,6 +4,7 @@ namespace Bitrix\Market\Subscription;
 
 use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
+use Bitrix\Main\ModuleManager;
 use Bitrix\Market\Subscription;
 use Bitrix\Rest\Marketplace\Client;
 use Bitrix\Main\Type\Date;
@@ -56,16 +57,29 @@ class Status
 
 	public static function getSlider(): string
 	{
+		return self::getAction()['code'] ?? '';
+	}
+
+	public static function getAction(): array
+	{
 		if (!self::isExist())
 		{
-			return '';
+			return self::createAction('');
 		}
 
 		$slider = 'limit_benefit_market';
 
-		if (Client::isSubscriptionDemo())
+		if (Client::isSubscriptionDemo() && Client::isSubscriptionAvailable())
 		{
 			$slider = 'limit_benefit_market_trial_active';
+		}
+		elseif (
+			!ModuleManager::isModuleInstalled('bitrix24')
+			&& !Client::isSubscriptionAvailable()
+			&& !Trial::isAvailable()
+		)
+		{
+			$slider = 'plus_need_trial';
 		}
 		elseif (
 			Loader::includeModule('bitrix24')
@@ -80,6 +94,18 @@ class Status
 			$slider = 'limit_benefit_market_active';
 		}
 
-		return $slider;
+		return self::createAction($slider);
+	}
+
+	private static function createAction(string $code): array
+	{
+		return [
+			'type' => $code === '' ? 'none' : 'infoHelper',
+			'code' => $code,
+			'url' => null,
+			'openMode' => $code === '' ? 'none' : 'infoHelper',
+			'params' => [],
+			'analytics' => [],
+		];
 	}
 }

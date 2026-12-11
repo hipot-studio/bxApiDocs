@@ -53,7 +53,6 @@ class Analytics extends Common
 		'click_create' => 'click_create',
 		'assignee_change' => 'assignee_change',
 		'deadline_set' => 'deadline_set',
-		'add_checklist' => 'add_checklist',
 		'task_create_with_checklist' => 'task_create_with_checklist',
 		'click_task_link' => 'click_task_link',
 		'task_delegation' => 'task_delegation',

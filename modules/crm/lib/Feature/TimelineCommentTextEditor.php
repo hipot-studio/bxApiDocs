@@ -20,6 +20,6 @@ final class TimelineCommentTextEditor extends AbstractCrmFlag
 
 	public function enabledByDefault(): bool
 	{
-		return false;
+		return true;
 	}
 }

@@ -67,7 +67,7 @@ final class SetStageListTool extends AbstractTool
 							id: 'stage',
 							description: <<<HEREDOC
 								Desired CRM kanban stage definition in final order.
-								The DTO accepts title, optional color, and semantics only.
+								The DTO accepts title, optional color, optional description, and semantics only.
 							HEREDOC,
 						))
 							->setProperties([
@@ -88,6 +88,13 @@ final class SetStageListTool extends AbstractTool
 									->setIsRequired(false)
 									->setIsNullable(false)
 									->setPattern(HexColorField::PATTERN)
+								,
+								(new StringProperty(
+									id: 'description',
+									description: 'Optional stage description. Omit or pass an empty string for none.',
+								))
+									->setIsRequired(false)
+									->setIsNullable(false)
 								,
 								(new StringProperty(
 									id: 'semantics',

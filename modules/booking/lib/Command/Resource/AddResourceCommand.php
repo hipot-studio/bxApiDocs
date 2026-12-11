@@ -20,6 +20,7 @@ class AddResourceCommand extends AbstractCommand
 		public readonly int $createdBy,
 		public readonly Entity\Resource\Resource $resource,
 		int|null $copies = null,
+		public readonly int|null $sourceResourceId = null,
 	)
 	{
 		$this->copies = $copies && $copies > self::MAX_COPIES
@@ -39,6 +40,7 @@ class AddResourceCommand extends AbstractCommand
 			'resource' => $this->resource->toArray(),
 			'createdBy' => $this->createdBy,
 			'copies' => $this->copies,
+			'sourceResourceId' => $this->sourceResourceId,
 		];
 	}
 
@@ -48,6 +50,7 @@ class AddResourceCommand extends AbstractCommand
 			createdBy: $props['createdBy'],
 			resource: Entity\Resource\Resource::mapFromArray($props['resource']),
 			copies: $props['copies'] ?? null,
+			sourceResourceId: $props['sourceResourceId'] ?? null,
 		);
 	}
 

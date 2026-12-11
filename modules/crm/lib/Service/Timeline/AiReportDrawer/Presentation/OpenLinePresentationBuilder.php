@@ -6,6 +6,7 @@ use Bitrix\Crm\Activity\Provider\OpenLine;
 use Bitrix\Crm\Integration\OpenLineManager;
 use Bitrix\Crm\Service\Broker\User;
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Dto\ActivityContext;
+use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\ClientDataProvider;
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\DateTimeFormatter;
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\ManagerListPreparer;
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\MessageProvider;
@@ -52,13 +53,16 @@ final class OpenLinePresentationBuilder implements ActivityPresentationBuilderIn
 
 	public function buildInfoPopup(ActivityContext $context): ?array
 	{
-		$dialogId = $this->getOpenLinesDialogId($context->activity);
+		$dialogId = $this->getOpenLinesDialogId($context);
 		$userCode = (string)($context->activity['PROVIDER_PARAMS']['USER_CODE'] ?? '');
+		// The chat of a client the settings of the client field hide is named by the kind of the activity:
+		// its title carries the name of the client.
+		$isClientChatHidden = ($context->clientData['isValueHidden'] ?? false) === true;
 
 		return [
 			'type' => 'open-lines',
 			'chat' => [
-				'text' => $this->prepareOpenLinesChatTitle($userCode),
+				'text' => $isClientChatHidden ? OpenLine::getName() : $this->prepareOpenLinesChatTitle($userCode),
 				'isAccent' => $dialogId !== null,
 				'action' => $dialogId === null ? null : [
 					'type' => 'open-lines-chat',
@@ -305,25 +309,21 @@ final class OpenLinePresentationBuilder implements ActivityPresentationBuilderIn
 		return $sourceList[$connectorType] ?? ($sourceList['livechat'] ?? '-');
 	}
 
-	private function getOpenLinesDialogId(array $activity): ?string
+	private function getOpenLinesDialogId(ActivityContext $context): ?string
 	{
-		$activityId = (int)($activity['ID'] ?? 0);
-		$dialogId = $activityId > 0 ? (string)($this->getActivityCommunicationValue($activityId) ?? '') : '';
+		$activityId = (int)($context->activity['ID'] ?? 0);
+		$dialogId = $activityId > 0 ? (string)($this->getActivityCommunicationValue($activityId, $context) ?? '') : '';
 
 		return $dialogId !== '' ? $dialogId : null;
 	}
 
-	private function getActivityCommunicationInfo(int $activityId): ?array
+	private function getActivityCommunicationValue(int $activityId, ActivityContext $context): ?string
 	{
-		$communications = \CCrmActivity::PrepareCommunicationInfos([$activityId]);
-		$communication = $communications[$activityId] ?? null;
-
-		return is_array($communication) ? $communication : null;
-	}
-
-	private function getActivityCommunicationValue(int $activityId): ?string
-	{
-		$communication = $this->getActivityCommunicationInfo($activityId);
+		$communication = ClientDataProvider::communicationOf(
+			$activityId,
+			$context->currentUserId,
+			[['ENTITY_TYPE_ID' => $context->request->ownerTypeId, 'ENTITY_ID' => $context->request->ownerId]],
+		);
 		$value = (string)($communication['VALUE'] ?? '');
 
 		return $value !== '' ? $value : null;

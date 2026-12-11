@@ -19,7 +19,8 @@ use Bitrix\Main\Result;
  * A product row carries no permissions of its own - the right is checked on its owner, and the right
  * to write a row is the right to **update** that owner. The access user is fixed by the constructor
  * and is always explicit: there is no mode in which this resolver falls back to the global current
- * user, and no way to switch the check off.
+ * user. The check is always on unless the constructor is told otherwise, which only the add scenario
+ * does, on the explicit request of its command.
  *
  * "The owner is not there" and "the owner may not be updated" are told apart always, and in that
  * order: existence first, right second - so an owner that does not exist never reports a permission
@@ -47,6 +48,7 @@ final class OwnerResolver
 
 	public function __construct(
 		private readonly int $userId,
+		private readonly bool $checkPermissions = true,
 	)
 	{
 	}
@@ -62,7 +64,7 @@ final class OwnerResolver
 			return self::fail(ProductRowErrorCode::notFound());
 		}
 
-		if (!$this->canUpdateOwner($ownerType, $ownerId))
+		if ($this->checkPermissions && !$this->canUpdateOwner($ownerType, $ownerId))
 		{
 			return self::fail(ProductRowErrorCode::accessDenied());
 		}
@@ -122,10 +124,13 @@ final class OwnerResolver
 	 */
 	private function ownerExists(EntityType $ownerType, int $ownerId): bool
 	{
-		return ItemProvider::forEntityType($ownerType)
-			->withAccessCheck($this->userId, AccessMode::Restricted)
-			->getById($ownerId, ['id']) !== null
-		;
+		$provider = ItemProvider::forEntityType($ownerType);
+		if ($this->checkPermissions)
+		{
+			$provider = $provider->withAccessCheck($this->userId, AccessMode::Restricted);
+		}
+
+		return $provider->getById($ownerId, ['id']) !== null;
 	}
 
 	private function canUpdateOwner(EntityType $ownerType, int $ownerId): bool

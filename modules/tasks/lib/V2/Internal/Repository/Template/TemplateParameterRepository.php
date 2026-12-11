@@ -36,7 +36,7 @@ class TemplateParameterRepository implements TemplateParameterRepositoryInterfac
 			];
 		}
 
-		TemplateParameterTable::addInsertIgnoreMulti($toInsert);
+		TemplateParameterTable::addInsertIgnoreMulti($toInsert, ignoreEvents: true);
 	}
 
 	public function updateLinks(int $templateId, array $params): void

@@ -46,11 +46,6 @@ class SubscriptionCurtain extends MarketExpiredCurtain
 
 	private function isEnabledForUser(CurtainPageType $type): bool
 	{
-		if ($this->marketSubscriptionNotification->marketSubscription->isActive())
-		{
-			return false;
-		}
-
 		return !$this->isDismissedByUser($type)
 			&& $this->isTimeToShowForCurrentUser($type);
 	}

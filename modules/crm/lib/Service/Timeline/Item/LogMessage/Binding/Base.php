@@ -24,6 +24,12 @@ abstract class Base extends LogMessage
 		/** @var AssociatedEntityModel $model */
 		$model = $this->getAssociatedEntityModel();
 
+		// The bound record is a client closed to the reader: the entry stays and names a hidden client.
+		$boundTypeId = (int)$this->getModel()->getAssociatedEntityTypeId();
+		$isHidden = in_array($boundTypeId, [\CCrmOwnerType::Contact, \CCrmOwnerType::Company], true)
+			&& $this->isClientHidden($boundTypeId, (int)$this->getModel()->getAssociatedEntityId())
+		;
+
 		$result['content'] = (new LineOfTextBlocks())
 			->addContentBlock(
 				'title',
@@ -32,8 +38,8 @@ abstract class Base extends LogMessage
 			->addContentBlock(
 				'data',
 				ContentBlockFactory::createTextOrLink(
-					(string)$model->get('TITLE'),
-					empty($model->get('SHOW_URL'))
+					$isHidden ? $this->getHiddenClientTitle() : (string)$model->get('TITLE'),
+					$isHidden || empty($model->get('SHOW_URL'))
 						? null
 						: new Redirect(new Uri($model->get('SHOW_URL')))
 				)->setIsBold(true)

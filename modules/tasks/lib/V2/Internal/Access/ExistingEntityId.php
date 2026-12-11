@@ -8,6 +8,7 @@ use Bitrix\Main\Error;
 use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Entity\EntityCollectionInterface;
 use Bitrix\Tasks\V2\Internal\Entity\EntityInterface;
+use Bitrix\Tasks\V2\Internal\Integration\Im\Entity\Message;
 
 final class ExistingEntityId
 {
@@ -52,36 +53,57 @@ final class ExistingEntityId
 			? self::firstItem($entity)
 			: $entity;
 
+		return self::errorForClass($sample === null ? '' : $sample::class);
+	}
+
+	public static function errorForClass(string $className): Error
+	{
 		return match (true)
 		{
-			$sample instanceof Entity\Task,
-			$sample instanceof Entity\Task\GanttLink => new Error(
+			is_a($className, Entity\Task::class, true),
+			is_a($className, Entity\Task\GanttLink::class, true),
+			is_a($className, Entity\TaskCollection::class, true) => new Error(
 				'Task ID must be a positive integer',
 				'INVALID_TASK_ID',
 			),
-			$sample instanceof Entity\Template => new Error(
+			is_a($className, Entity\Template::class, true),
+			is_a($className, Entity\Template\TemplateCollection::class, true) => new Error(
 				'Template ID must be a positive integer',
 				'INVALID_TEMPLATE_ID',
 			),
-			$sample instanceof Entity\Group => new Error(
+			is_a($className, Entity\Group::class, true) => new Error(
 				'Group ID must be a positive integer',
 				'INVALID_GROUP_ID',
 			),
-			$sample instanceof Entity\Flow => new Error(
+			is_a($className, Entity\Flow::class, true) => new Error(
 				'Flow ID must be a positive integer',
 				'INVALID_FLOW_ID',
 			),
-			$sample instanceof Entity\Result => new Error(
+			is_a($className, Entity\Result::class, true),
+			is_a($className, Entity\ResultCollection::class, true) => new Error(
 				'Result ID must be a positive integer',
 				'INVALID_RESULT_ID',
 			),
-			$sample instanceof Entity\Task\Reminder => new Error(
+			is_a($className, Entity\Task\Reminder::class, true),
+			is_a($className, Entity\Task\ReminderCollection::class, true) => new Error(
 				'Reminder ID must be a positive integer',
 				'INVALID_REMINDER_ID',
 			),
-			$sample instanceof Entity\Task\ElapsedTime => new Error(
+			is_a($className, Entity\Task\ElapsedTime::class, true) => new Error(
 				'Elapsed time ID must be a positive integer',
 				'INVALID_ELAPSED_TIME_ID',
+			),
+			is_a($className, Entity\CheckList\CheckListItem::class, true) => new Error(
+				'Check list item ID must be a positive integer',
+				'INVALID_CHECK_LIST_ITEM_ID',
+			),
+			is_a($className, Entity\UserCollection::class, true) => new Error(
+				'User ID must be a positive integer',
+				'INVALID_USER_ID',
+			),
+			is_a($className, Message::class, true) => new Error(
+				'Message ID must be a positive integer',
+				'INVALID_MESSAGE_ID',
 			),
 			default => new Error(
 				'ID must be a positive integer',

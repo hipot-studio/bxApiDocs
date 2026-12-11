@@ -56,7 +56,11 @@ class Form extends Main\Engine\JsonController
 		}
 		if (isset($filter['isCallback']))
 		{
-			$ormFilter['=IS_CALLBACK'] = $filter['isCallback'] ? 'Y' : 'N';
+			$isCallback = self::readCallbackFlag($filter['isCallback']);
+			if ($isCallback !== null)
+			{
+				$ormFilter['=IS_CALLBACK_FORM'] = $isCallback;
+			}
 		}
 
 		$result = WebForm\Internals\FormTable::getDefaultTypeList([
@@ -66,6 +70,29 @@ class Form extends Main\Engine\JsonController
 		]);
 
 		return array_map('array_change_key_case', $result->fetchAll());
+	}
+
+	/**
+	 * Returns null for a value that is not a callback flag, so the list is not filtered by it.
+	 */
+	private static function readCallbackFlag(mixed $value): ?string
+	{
+		if (is_string($value))
+		{
+			$value = strtolower($value);
+		}
+
+		if (in_array($value, [true, 1, 'y', '1', 'true'], true))
+		{
+			return 'Y';
+		}
+
+		if (in_array($value, [false, 0, 'n', '0', 'false'], true))
+		{
+			return 'N';
+		}
+
+		return null;
 	}
 
 	/**
@@ -568,6 +595,19 @@ class Form extends Main\Engine\JsonController
 		if (!$this->checkFormAccess(true))
 		{
 			return [];
+		}
+
+		$existingFormId = (int)($options['id'] ?? 0);
+		if ($existingFormId > 0)
+		{
+			// embedding views are owned by saveEmbedAction; the editor may send a stale copy
+			if (!is_array($options['embedding'] ?? null))
+			{
+				$options['embedding'] = [];
+			}
+			$options['embedding']['views'] = (new WebForm\Embed\Config(new WebForm\Form($existingFormId)))
+				->getViews() ?? []
+			;
 		}
 
 		$formOptions = WebForm\Options::createFromArray($options);

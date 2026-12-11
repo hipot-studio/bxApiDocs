@@ -196,6 +196,11 @@ class ToDo extends Activity
 		if (isset($baseActivityBlock))
 		{
 			$result['createdFrom'] = $baseActivityBlock;
+			$webBlock = $this->buildBaseActivityWebBlock($isAiCreated ? AIManager::getCopilotName() : '');
+			if ($webBlock !== null)
+			{
+				$result['createdFromWeb'] = $webBlock;
+			}
 		}
 
 		if ($baseActivityBlock === null && $isAiCreated)
@@ -837,10 +842,27 @@ class ToDo extends Activity
 			->setDelimiter(', ')
 		;
 
-		[$contacts, $companies] = $this->getItemIds($clients);
+		// A client closed to the viewer is neither read nor named: one line stands for all of them.
+		$shownClients = array_filter(
+			$clients,
+			fn ($client): bool => !$this->isClientHidden(
+				(int)($client['ENTITY_TYPE_ID'] ?? 0),
+				(int)($client['ENTITY_ID'] ?? 0),
+			),
+		);
+		$hasHiddenClients = count($shownClients) < count($clients);
+
+		[$contacts, $companies] = $this->getItemIds($shownClients);
 
 		$this->appendClientTextBlocks($lineOfTextBlocks, CCrmOwnerType::Contact, $contacts);
 		$this->appendClientTextBlocks($lineOfTextBlocks, CCrmOwnerType::Company, $companies);
+		if ($hasHiddenClients)
+		{
+			$lineOfTextBlocks->addContentBlock(
+				'hiddenClient',
+				(new ContentBlock\Text())->setValue($this->getHiddenClientTitle()),
+			);
+		}
 
 		if ($lineOfTextBlocks->isEmpty())
 		{

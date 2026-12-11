@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Counter\Lighter;
 
 use Bitrix\Crm\ActivityBindingTable;
 use Bitrix\Crm\ActivityTable;
+use Bitrix\Crm\Counter\EntityCounterType;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
@@ -22,6 +23,11 @@ abstract class LighterQueries
 	 * @return array
 	 */
 	abstract public function queryActivitiesByIds(array $ids): array;
+
+	public function getCounterTypesToReset(): array
+	{
+		return EntityCounterType::getAll(true);
+	}
 
 	public function queryEntitiesData(GroupedBindings $groupedBindings): array
 	{

@@ -5,6 +5,7 @@ namespace Bitrix\Crm\Integration\Im\ProcessEntity;
 use Bitrix\Crm\Activity\Entity\ToDo;
 use Bitrix\Crm\Entity\MessageBuilder\ProcessToDoActivityResponsible;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
@@ -76,16 +77,16 @@ final class ToDoResponsibleNotification
 		return str_replace('#ACTIVITY_ID#', $this->todo->getId(), self::NOTIFY_TAG_PLACEHOLDER);
 	}
 
-	private function getNotifyMessage(string $messageType): callable
+	private function getNotifyMessage(string $messageType, int $toUserId): callable
 	{
-		return $this->getMessageCallback($messageType);
+		return $this->getMessageCallback($messageType, $toUserId);
 	}
 
-	private function getNotifyMessageOut(string $messageType): callable
+	private function getNotifyMessageOut(string $messageType, int $toUserId): callable
 	{
-		return function (?string $languageId = null) use ($messageType)
+		return function (?string $languageId = null) use ($messageType, $toUserId)
 		{
-			$getMessageCallback = $this->getMessageCallback($messageType);
+			$getMessageCallback = $this->getMessageCallback($messageType, $toUserId);
 			if (!($getMessageCallback instanceof \Closure))
 			{
 				return null;
@@ -98,9 +99,9 @@ final class ToDoResponsibleNotification
 		};
 	}
 
-	private function getMessageCallback(string $messageType): callable
+	private function getMessageCallback(string $messageType, int $toUserId): callable
 	{
-		[ $type, $replace ] = $this->getMessageBuilderData($messageType);
+		[ $type, $replace ] = $this->getMessageBuilderData($messageType, $toUserId);
 
 		return $this->messageBuilder
 			->setType($type)
@@ -108,12 +109,12 @@ final class ToDoResponsibleNotification
 		;
 	}
 
-	private function getMessageParams(string $messageType): ?array
+	private function getMessageParams(string $messageType, int $toUserId): ?array
 	{
 		$messageBuilder = clone $this->messageBuilder;
 		$messageBuilder->setType($messageType);
 
-		[ $type, $replace ] = $this->getMessageBuilderData($messageType);
+		[ $type, $replace ] = $this->getMessageBuilderData($messageType, $toUserId);
 		$notifyMessageSubjectCallback = $messageBuilder->getMessageSubjectCallback($replace);
 
 		if ($notifyMessageSubjectCallback === null)
@@ -129,10 +130,10 @@ final class ToDoResponsibleNotification
 		];
 	}
 
-	private function getMessageBuilderData(string $messageType): array
+	private function getMessageBuilderData(string $messageType, int $toUserId): array
 	{
 		$subject = $this->getToDoTitle();
-		$entityName = $this->getOwnerTitle();
+		$entityName = $this->getOwnerTitle($toUserId);
 
 		$isEmptySubject = $subject === '';
 		$isEmptyEntityName = $entityName === null;
@@ -168,7 +169,7 @@ final class ToDoResponsibleNotification
 		return [$messageType, $replace];
 	}
 
-	private function getOwnerTitle(): ?string
+	private function getOwnerTitle(int $toUserId): ?string
 	{
 		$owner = $this->todo->getOwner();
 
@@ -183,7 +184,11 @@ final class ToDoResponsibleNotification
 			$item = $factory->getItem($owner->getEntityId());
 			if ($item)
 			{
-				return trim($item->getHeading());
+				// The notification is read by its addressee and not by the one who caused it.
+				return trim((string)LegacyRowConcealment::forReader(
+					$toUserId,
+					static fn () => $item->getHeading(),
+				));
 			}
 		}
 
@@ -210,8 +215,8 @@ final class ToDoResponsibleNotification
 
 	private function send(string $messageType, int $toUserId, ?int $fromUserId = null): void
 	{
-		$message = $this->getNotifyMessage($messageType);
-		$messageOut = $this->getNotifyMessageOut($messageType);
+		$message = $this->getNotifyMessage($messageType, $toUserId);
+		$messageOut = $this->getNotifyMessageOut($messageType, $toUserId);
 
 		$notifyData = $this->getDefaultNotifyData()
 			->setToUserId($toUserId)
@@ -223,7 +228,7 @@ final class ToDoResponsibleNotification
 		if ($fromUserId)
 		{
 			$notifyData->setFromUserId($fromUserId);
-			$notifyData->setNotifyParams($this->getMessageParams($messageType));
+			$notifyData->setNotifyParams($this->getMessageParams($messageType, $toUserId));
 		}
 		else
 		{

@@ -24,6 +24,8 @@ class Team extends Controller
 	use UserTrait;
 	use ControllerTrait;
 
+	private const MAX_PAGE_SIZE = 100;
+
 	protected FlowProvider $provider;
 	protected Converter $converter;
 	protected FlowMemberFacade $memberFacade;
@@ -41,9 +43,12 @@ class Team extends Controller
 
 	/**
 	 * @restMethod tasks.flow.team.list
+	 *
+	 * @param bool|int|string|null $withNavigation Untyped on purpose: the engine binder would cast 'false' to true.
 	 */
-	public function listAction(FlowDto $flowData, PageNavigation $pageNavigation): ?array
+	public function listAction(FlowDto $flowData, PageNavigation $pageNavigation, $withNavigation = false): ?array
 	{
+		$withNavigation = $this->isFlagEnabled($withNavigation);
 		if (!FlowAccessController::can($this->userId, FlowAction::READ, $flowData->id))
 		{
 			return $this->buildErrorResponse($this->getAccessDeniedError());
@@ -51,11 +56,35 @@ class Team extends Controller
 
 		try
 		{
-			$teamAccessCodes = $this->memberFacade->getTeamAccessCodes(
-				$flowData->id,
-				$pageNavigation->getOffset(),
-				$pageNavigation->getLimit()
-			);
+			if ($withNavigation)
+			{
+				$page = $pageNavigation->getCurrentPage();
+				$pageSize = $pageNavigation->getLimit();
+				$offset = $pageNavigation->getOffset();
+				if (
+					!is_int($page)
+					|| $page < 1
+					|| !is_int($pageSize)
+					|| $pageSize < 1
+					|| $pageSize > self::MAX_PAGE_SIZE
+					|| !is_int($offset)
+					|| $offset < 0
+				)
+				{
+					return $this->buildErrorResponse($this->getUnknownError(__LINE__));
+				}
+
+				$teamPage = $this->memberFacade->getTeamAccessCodesPage($flowData->id, $offset, $pageSize);
+				$teamAccessCodes = $teamPage['accessCodes'];
+			}
+			else
+			{
+				$teamAccessCodes = $this->memberFacade->getTeamAccessCodes(
+					$flowData->id,
+					$pageNavigation->getOffset(),
+					$pageNavigation->getLimit(),
+				);
+			}
 
 			$teamIds = (new AccessCodeConverter(...$teamAccessCodes))
 				->getUserIds()
@@ -64,16 +93,30 @@ class Team extends Controller
 		catch (Throwable $e)
 		{
 			$this->log($e);
+
 			return $this->buildErrorResponse($this->getUnknownError(__LINE__));
 		}
 
-		if (empty($teamIds))
+		$team = empty($teamIds) ? [] : $this->getUsers(...$teamIds);
+		$members = array_values($this->converter->process($team));
+		if (!$withNavigation)
 		{
-			return [];
+			return $members;
 		}
 
-		$team = $this->getUsers(...$teamIds);
+		return [
+			'members' => $members,
+			'navigation' => [
+				'page' => $page,
+				'pageSize' => $pageSize,
+				'hasMore' => $teamPage['hasMore'],
+				'nextPage' => $teamPage['hasMore'] ? $page + 1 : null,
+			],
+		];
+	}
 
-		return array_values($this->converter->process($team));
+	private function isFlagEnabled(mixed $value): bool
+	{
+		return in_array($value, [true, 1, '1', 'true', 'Y'], true);
 	}
 }

@@ -37,18 +37,48 @@ final class TokenExpander
 	 */
 	public function expandDepartment(array $storedTokenKeys, array $constantNodeIds): array
 	{
-		$nodeIds = $this->filterActiveDepartmentIds($constantNodeIds);
-		foreach (array_unique($storedTokenKeys) as $tokenKey)
-		{
-			array_push($nodeIds, ...$this->expandToken((string)$tokenKey));
-		}
-
-		$nodeIds = self::normalize($nodeIds);
+		$nodeIds = $this->collectNodeIds($constantNodeIds, [], $storedTokenKeys);
 
 		return [
 			'nodeIds' => $nodeIds,
 			'userIds' => $this->getMemberUserIds($nodeIds),
 		];
+	}
+
+	/**
+	 * Employees of the departments an employee rule names: members of the active nodes, of the active subtrees
+	 * and of the departments of the tokens.
+	 *
+	 * @param int[] $nodeIds Departments taken without their children.
+	 * @param int[] $treeNodeIds Departments taken with their subtrees.
+	 * @param string[] $storedTokenKeys Stored keys of department tokens.
+	 *
+	 * @return int[] Sorted unique user ids.
+	 *
+	 * @throws RlsException
+	 */
+	public function expandDepartments(array $nodeIds, array $treeNodeIds, array $storedTokenKeys = []): array
+	{
+		return $this->getMemberUserIds($this->collectNodeIds($nodeIds, $treeNodeIds, $storedTokenKeys));
+	}
+
+	/**
+	 * @return int[]
+	 *
+	 * @throws RlsException
+	 */
+	private function collectNodeIds(array $nodeIds, array $treeNodeIds, array $storedTokenKeys): array
+	{
+		$result = [
+			...$this->filterActiveDepartmentIds($nodeIds),
+			...$this->getSubtreeNodeIds($treeNodeIds),
+		];
+		foreach (array_unique($storedTokenKeys) as $tokenKey)
+		{
+			array_push($result, ...$this->expandToken((string)$tokenKey));
+		}
+
+		return self::normalize($result);
 	}
 
 	/**

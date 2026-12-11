@@ -46,11 +46,12 @@ class Builder
 		$date = $this->item->getDate();
 		$tags = $this->item->getTags();
 		$userId = $this->item->getAuthorId();
+		$isUserHidden = $this->item->isAuthorHidden();
 
 		$changeStreamButton = $this->item->getChangeStreamButton();
 		$infoHelper = $this->item->getInfoHelper();
 
-		if ($title || $date || $tags || $userId || $changeStreamButton || $infoHelper)
+		if ($title || $date || $tags || $userId || $isUserHidden || $changeStreamButton || $infoHelper)
 		{
 			$header = $this->isRestContext()
 				? (new Layout\RestHeader())
@@ -76,6 +77,7 @@ class Builder
 				->setDatePlaceholder($this->item->getDatePlaceholder())
 				->setTags($tags ?? [])
 				->setUser($this->createLayoutUser($userId))
+				->setIsUserHidden($isUserHidden)
 				->setInfoHelper($infoHelper)
 				->setColorSettings($colorSettings)
 			;

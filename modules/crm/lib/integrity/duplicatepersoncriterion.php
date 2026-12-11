@@ -6,6 +6,7 @@ use Bitrix\Crm;
 class DuplicatePersonCriterion extends DuplicateCriterion
 {
 	private static $langIncluded = false;
+	private ?array $allowedEntityTypeIds = null;
 	protected $name = '';
 	protected $secondName = '';
 	protected $lastName = '';
@@ -55,6 +56,20 @@ class DuplicatePersonCriterion extends DuplicateCriterion
 		}
 		$this->lastName = $lastName;
 	}
+
+	/**
+	 * Restrict searches to the given entity types.
+	 *
+	 * @param int[] $entityTypeIds
+	 * @return static
+	 */
+	public function setAllowedEntityTypeIds(array $entityTypeIds): static
+	{
+		$this->allowedEntityTypeIds = array_values(array_unique(array_map('intval', $entityTypeIds)));
+
+		return $this;
+	}
+
 	public static function prepareCode($name)
 	{
 		if(!is_string($name))
@@ -130,35 +145,14 @@ class DuplicatePersonCriterion extends DuplicateCriterion
 
 			DuplicateEntityMatchHash::unregisterEntity($entityTypeID, $entityID, DuplicateIndexType::PERSON);
 
-			DuplicateEntityMatchHash::register(
-				$entityTypeID,
-				$entityID,
-				DuplicateIndexType::PERSON,
-				self::prepareMatchHash($matches),
-				true
-			);
-
-			if(isset($matches['SECOND_NAME']))
+			foreach (self::prepareMatchHashes($matches) as $hash => $primary)
 			{
-				unset($matches['SECOND_NAME']);
 				DuplicateEntityMatchHash::register(
 					$entityTypeID,
 					$entityID,
 					DuplicateIndexType::PERSON,
-					self::prepareMatchHash($matches),
-					false
-				);
-			}
-
-			if(isset($matches['NAME']))
-			{
-				unset($matches['NAME']);
-				DuplicateEntityMatchHash::register(
-					$entityTypeID,
-					$entityID,
-					DuplicateIndexType::PERSON,
-					self::prepareMatchHash($matches),
-					false
+					$hash,
+					$primary,
 				);
 			}
 		}
@@ -398,10 +392,7 @@ class DuplicatePersonCriterion extends DuplicateCriterion
 			}
 		}
 
-		if(\CCrmOwnerType::IsDefined($entityTypeID))
-		{
-			$filter['ENTITY_TYPE_ID'] = $entityTypeID;
-		}
+		$filter = $this->applyAllowedEntityTypeFilter($filter, $entityTypeID);
 
 		$query->setFilter($filter);
 
@@ -443,10 +434,7 @@ class DuplicatePersonCriterion extends DuplicateCriterion
 			'filter' => array('=LAST_NAME' => $lastName)
 		);
 
-		if(\CCrmOwnerType::IsDefined($entityTypeID))
-		{
-			$listParams['filter']['ENTITY_TYPE_ID'] = $entityTypeID;
-		}
+		$listParams['filter'] = $this->applyAllowedEntityTypeFilter($listParams['filter'], $entityTypeID);
 
 		if($name !== '')
 		{
@@ -479,6 +467,82 @@ class DuplicatePersonCriterion extends DuplicateCriterion
 		}
 		return !empty($entities) ? new Duplicate($this, $entities) : null;
 	}
+
+	private function applyAllowedEntityTypeFilter(array $filter, int $entityTypeID): array
+	{
+		if (\CCrmOwnerType::IsDefined($entityTypeID))
+		{
+			if (
+				$this->allowedEntityTypeIds === null
+				|| in_array($entityTypeID, $this->allowedEntityTypeIds, true)
+			)
+			{
+				$filter['ENTITY_TYPE_ID'] = $entityTypeID;
+			}
+			else
+			{
+				$filter['ENTITY_TYPE_ID'] = \CCrmOwnerType::Undefined;
+			}
+
+			return $this->applyDynamicReadPermissionsFilter($filter, $entityTypeID);
+		}
+
+		$allowedEntityTypeIds = $this->allowedEntityTypeIds ?? [
+			\CCrmOwnerType::Lead,
+			\CCrmOwnerType::Contact,
+		];
+
+		if ($allowedEntityTypeIds === [])
+		{
+			$filter['ENTITY_TYPE_ID'] = \CCrmOwnerType::Undefined;
+
+			return $filter;
+		}
+
+		$filter['@ENTITY_TYPE_ID'] = $allowedEntityTypeIds;
+
+		return $this->applyDynamicReadPermissionsFilter($filter, $entityTypeID);
+	}
+
+	private function applyDynamicReadPermissionsFilter(array $filter, int $entityTypeID): array
+	{
+		if ($this->allowedEntityTypeIds === null)
+		{
+			return $filter;
+		}
+
+		$entityTypeIds = \CCrmOwnerType::IsDefined($entityTypeID)
+			? [$entityTypeID]
+			: $this->allowedEntityTypeIds
+		;
+		$dynamicEntityTypeIds = array_values(array_filter(
+			$entityTypeIds,
+			static fn(int $typeId): bool => \CCrmOwnerType::isPossibleDynamicTypeId($typeId),
+		));
+		if ($dynamicEntityTypeIds === [])
+		{
+			return $filter;
+		}
+
+		$restriction = new Crm\Security\OwnerEntityListRestriction(
+			Crm\Service\Container::getInstance()->getUserPermissions(),
+		);
+		$readableDynamicFilter = $restriction->buildFilter($dynamicEntityTypeIds, 'ENTITY_TYPE_ID', 'ENTITY_ID');
+		if ($readableDynamicFilter === null)
+		{
+			return $filter;
+		}
+
+		return [
+			$filter,
+			[
+				'LOGIC' => 'OR',
+				['!@ENTITY_TYPE_ID' => $dynamicEntityTypeIds],
+				$readableDynamicFilter,
+			],
+		];
+	}
+
 	public function equals(DuplicateCriterion $item)
 	{
 		if(!($item instanceof DuplicatePersonCriterion))
@@ -582,6 +646,35 @@ class DuplicatePersonCriterion extends DuplicateCriterion
 		}
 		return !empty($result) ? md5(implode(';', $result)) : '';
 	}
+	/**
+	 * Returns PERSON hashes and primary flags for normalized name parts.
+	 *
+	 * @param array{LAST_NAME?: string, NAME?: string, SECOND_NAME?: string} $matches
+	 * @return array<string, bool>
+	 */
+	public static function prepareMatchHashes(array $matches): array
+	{
+		if (($matches['LAST_NAME'] ?? '') === '')
+		{
+			return [];
+		}
+
+		$matches = array_filter($matches, static fn(string $value): bool => $value !== '');
+		$hashes = [self::prepareMatchHash($matches) => true];
+		if (isset($matches['SECOND_NAME']))
+		{
+			unset($matches['SECOND_NAME']);
+			$hashes[self::prepareMatchHash($matches)] = false;
+		}
+		if (isset($matches['NAME']))
+		{
+			unset($matches['NAME']);
+			$hashes[self::prepareMatchHash($matches)] = false;
+		}
+
+		return $hashes;
+	}
+
 	public static function prepareMatchHash(array $matches)
 	{
 		$result = array();

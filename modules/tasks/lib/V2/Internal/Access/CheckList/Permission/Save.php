@@ -5,19 +5,27 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Internal\Access\CheckList\Permission;
 
 use Attribute;
+use Bitrix\Main\Error;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Access\Model\TaskModel;
 use Bitrix\Tasks\Access\TaskAccessController;
 use Bitrix\Tasks\CheckList\Node\Nodes;
 use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
 use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Access\AccessUserErrorInterface;
+use Bitrix\Tasks\V2\Internal\Access\AccessUserErrorTrait;
 use Bitrix\Tasks\V2\Internal\Access\AttributeAccessInterface;
 use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Access\Context\Context;
 
 #[Attribute(Attribute::TARGET_PARAMETER)]
-class Save implements AttributeAccessInterface
+class Save implements AttributeAccessInterface, AccessUserErrorInterface
 {
+	use AccessUserErrorTrait;
+
+	private const MEMBER_ASSIGN_DENIED = 'ACTION_NOT_ALLOWED';
+
 	public function check(Entity\EntityInterface $entity, Context $context, array $parameters = []): bool
 	{
 		$checkListMapper = Container::getInstance()->getCheckListMapper();
@@ -61,13 +69,16 @@ class Save implements AttributeAccessInterface
 			return false;
 		}
 
-		if (!$this->canAssignAccomplices($nodes, $task, $context->getUserId()))
+		if (
+			!$this->canAssignAccomplices($nodes, $task, $context->getUserId())
+			|| !$this->canAssignAuditors($nodes, $task, $context->getUserId())
+		)
 		{
-			return false;
-		}
+			$this->setUserError(new Error(
+				(string)Loc::getMessage('TASKS_CHECKLIST_SAVE_MEMBER_ASSIGN_DENIED'),
+				self::MEMBER_ASSIGN_DENIED,
+			));
 
-		if (!$this->canAssignAuditors($nodes, $task, $context->getUserId()))
-		{
 			return false;
 		}
 

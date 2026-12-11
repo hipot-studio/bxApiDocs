@@ -68,6 +68,10 @@ class TaskDtoMapper
 		{
 			$dto->responsible = UserDto::fromEntity($task->responsible ?? null, $request?->getRelation('responsible')?->getRequest());
 		}
+		if ((empty($select) || in_array('responsibleId', $select, true)) && $task->responsible?->id !== null)
+		{
+			$dto->responsibleId = $task->responsible?->id;
+		}
 		if (empty($select) || in_array('deadline', $select, true))
 		{
 			$dto->deadline = $task->deadlineTs ? DateTime::createFromTimestamp($task->deadlineTs) : null;
@@ -96,6 +100,13 @@ class TaskDtoMapper
 		{
 			$dto->checklist = $task->checklist ?? [];
 		}
+		if (
+			in_array('groupId', $select, true)
+			|| (empty($select) && $task->group?->id !== null)
+		)
+		{
+			$dto->groupId = $task->group?->id;
+		}
 		if ($request?->getRelation('group') !== null)
 		{
 			$dto->group = GroupDto::fromEntity($task->group ?? null, $request?->getRelation('group')?->getRequest());
@@ -104,9 +115,23 @@ class TaskDtoMapper
 		{
 			$dto->stage = StageDto::fromEntity($task->stage ?? null, $request?->getRelation('stage')?->getRequest());
 		}
+		if (
+			in_array('stageId', $select, true)
+			|| (empty($select) && $task->stage?->id !== null)
+		)
+		{
+			$dto->stageId = $task->stage?->id;
+		}
 		if ($request?->getRelation('flow') !== null)
 		{
 			$dto->flow = isset($task->flow) ? FlowDto::fromEntity($task->flow, $request?->getRelation('flow')?->getRequest()) : null;
+		}
+		if (
+			in_array('flowId', $select, true)
+			|| (empty($select) && $task->flow?->id !== null)
+		)
+		{
+			$dto->flowId = $task->flow?->id;
 		}
 		if (empty($select) || in_array('epicId', $select, true))
 		{
@@ -206,7 +231,11 @@ class TaskDtoMapper
 		}
 		if (empty($select) || in_array('changedById', $select, true))
 		{
-			$dto->changedById = $task->getChangedById();
+			$changedById = $task->getChangedById();
+			if ($changedById !== null)
+			{
+				$dto->changedById = $changedById;
+			}
 		}
 		if ($request?->getRelation('changedBy') !== null)
 		{
@@ -216,9 +245,23 @@ class TaskDtoMapper
 		{
 			$dto->statusChangedBy = UserDto::fromEntity($task->statusChangedBy ?? null, $request?->getRelation('statusChangedBy')?->getRequest());
 		}
+		if (
+			in_array('statusChangedById', $select, true)
+			|| (empty($select) && $task->statusChangedBy?->id !== null)
+		)
+		{
+			$dto->statusChangedById = $task->statusChangedBy?->id;
+		}
 		if ($request?->getRelation('closedBy') !== null)
 		{
 			$dto->closedBy = UserDto::fromEntity($task->closedBy ?? null, $request?->getRelation('closedBy')?->getRequest());
+		}
+		if (
+			in_array('closedById', $select, true)
+			|| (empty($select) && $task->closedBy?->id !== null)
+		)
+		{
+			$dto->closedById = $task->closedBy?->id;
 		}
 		if (empty($select) || in_array('closed', $select, true))
 		{
@@ -358,6 +401,10 @@ class TaskDtoMapper
 		{
 			$dto->requireResult = $task->requireResult ?? null;
 		}
+		if (empty($select) || in_array('checklistAutonumbering', $select, true))
+		{
+			$dto->checklistAutonumbering = $task->checklistAutonumbering ?? null;
+		}
 		if (empty($select) || in_array('matchesSubTasksTime', $select, true))
 		{
 			$dto->matchesSubTasksTime = $task->matchesSubTasksTime ?? null;
@@ -408,6 +455,11 @@ class TaskDtoMapper
 
 	public function getTaskByDto(TaskDto $dto): Task
 	{
+		return Task::mapFromArray($this->getTaskFieldsByDto($dto));
+	}
+
+	public function getTaskFieldsByDto(TaskDto $dto): array
+	{
 		$dtoArray = $dto->toArray(true);
 
 		$fieldMap = [
@@ -446,13 +498,28 @@ class TaskDtoMapper
 			}
 		}
 
-		if (array_key_exists('creatorId', $data))
+		$relationMap = [
+			'creatorId' => 'creator',
+			'responsibleId' => 'responsible',
+			'groupId' => 'group',
+			'stageId' => 'stage',
+			'flowId' => 'flow',
+			'changedById' => 'changedBy',
+			'statusChangedById' => 'statusChangedBy',
+			'closedById' => 'closedBy',
+		];
+		foreach ($relationMap as $idField => $relationField)
 		{
-			$data['creator'] = ['id' => $data['creatorId']];
-			unset($data['creatorId']);
+			if (!array_key_exists($idField, $data))
+			{
+				continue;
+			}
+
+			$data[$relationField] = ['id' => (int)$data[$idField]];
+			unset($data[$idField]);
 		}
 
-		return Task::mapFromArray($data);
+		return $data;
 	}
 
 	/**
@@ -477,12 +544,12 @@ class TaskDtoMapper
 	/**
 	 * @throws SystemException
 	 */
-	public function mapTaskList(TaskCollection $taskList, ListRequest $request = null): DtoCollection
+	public function mapTaskList(TaskCollection $taskList, ?ListRequest $request = null): DtoCollection
 	{
 		$result = new DtoCollection(TaskDto::class);
 
 		$requestedFields = array_flip(
-			array_merge($request?->select?->getList() ?? [], $request?->select?->getRelationFields() ?? [])
+			array_merge($request?->select?->getList() ?? [], $request?->select?->getRelationFields() ?? []),
 		);
 
 		if (count($requestedFields) === 0)
@@ -520,7 +587,7 @@ class TaskDtoMapper
 			{
 				$taskDto->creator = UserDto::fromEntity(
 					$task->creator?->isDeleted === true ? null : $task->creator,
-					$request?->getRelation('creator')?->getRequest()
+					$request?->getRelation('creator')?->getRequest(),
 				);
 			}
 
@@ -537,7 +604,7 @@ class TaskDtoMapper
 			{
 				$taskDto->responsible = UserDto::fromEntity(
 					$task->responsible,
-					$request?->getRelation('responsible')?->getRequest()
+					$request?->getRelation('responsible')?->getRequest(),
 				);
 			}
 
@@ -555,7 +622,7 @@ class TaskDtoMapper
 			{
 				$taskDto->group = GroupDto::fromEntity(
 					$task->group,
-					$request->getRelation('group')?->getRequest()
+					$request->getRelation('group')?->getRequest(),
 				);
 			}
 
@@ -568,7 +635,7 @@ class TaskDtoMapper
 			{
 				$taskDto->flow = FlowDto::fromEntity(
 					$task->flow,
-					$request->getRelation('flow')?->getRequest()
+					$request->getRelation('flow')?->getRequest(),
 				);
 			}
 
@@ -627,7 +694,7 @@ class TaskDtoMapper
 				$taskDto->tags = $this->mapCollection(
 					$task->tags?->getEntities() ?? [],
 					TagDto::class,
-					$request->getRelation('tags')?->getRequest()
+					$request->getRelation('tags')?->getRequest(),
 				);
 			}
 
@@ -695,21 +762,21 @@ class TaskDtoMapper
 				$taskDto->priority = $task->priority?->value;
 			}
 
-			if ($isFieldRequested('accomplices'))
+			if ($request?->getRelation('accomplices') !== null)
 			{
 				$taskDto->accomplices = $this->mapCollection(
 					$task->accomplices?->getEntities() ?? [],
 					UserDto::class,
-					$request->getRelation('accomplices')?->getRequest()
+					$request->getRelation('accomplices')?->getRequest(),
 				);
 			}
 
-			if ($isFieldRequested('auditors'))
+			if ($request?->getRelation('auditors') !== null)
 			{
 				$taskDto->auditors = $this->mapCollection(
 					$task->auditors?->getEntities() ?? [],
 					UserDto::class,
-					$request->getRelation('auditors')?->getRequest()
+					$request->getRelation('auditors')?->getRequest(),
 				);
 			}
 
@@ -742,20 +809,24 @@ class TaskDtoMapper
 			{
 				$taskDto->changedBy = UserDto::fromEntity(
 					$task->changedBy,
-					$request?->getRelation('changedBy')?->getRequest()
+					$request?->getRelation('changedBy')?->getRequest(),
 				);
 			}
 
 			if ($isFieldRequested('changedById'))
 			{
-				$taskDto->changedById = $task->getChangedById();
+				$changedById = $task->getChangedById();
+				if ($changedById !== null)
+				{
+					$taskDto->changedById = $changedById;
+				}
 			}
 
 			if ($isFieldRequested('statusChangedBy'))
 			{
 				$taskDto->statusChangedBy = UserDto::fromEntity(
 					$task->statusChangedBy,
-					$request?->getRelation('statusChangedBy')?->getRequest()
+					$request?->getRelation('statusChangedBy')?->getRequest(),
 				);
 			}
 

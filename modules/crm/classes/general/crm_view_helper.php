@@ -2,6 +2,7 @@
 
 IncludeModuleLangFile(__FILE__);
 
+use Bitrix\Crm\Activity\ToDo\ActionMenuSettings\ActionMenuSettingsProvider;
 use Bitrix\Crm\Activity\ToDo\CalendarSettings\CalendarSettingsProvider;
 use Bitrix\Crm\Activity\ToDo\ColorSettings\ColorSettingsProvider;
 use Bitrix\Crm\Activity\TodoPingSettingsProvider;
@@ -574,11 +575,13 @@ class CCrmViewHelper
 						))->fetchForJsComponent();
 						$calendarSettings = (new CalendarSettingsProvider())->fetchForJsComponent();
 						$colorSettings = (new ColorSettingsProvider())->fetchForJsComponent();
+						$actionMenuSettings = (new ActionMenuSettingsProvider($entityTypeId))->fetchForJsComponent();
 
 						$settings = CUtil::PhpToJSObject([
 							'pingSettings' => $pingSettings,
 							'calendarSettings' => $calendarSettings,
 							'colorSettings' => $colorSettings,
+							'actionMenuSettings' => $actionMenuSettings,
 						]);
 						$analytics = htmlspecialcharsbx(CUtil::PhpToJSObject($arParams['ANALYTICS'] ?? []));
 
@@ -657,11 +660,13 @@ class CCrmViewHelper
 					))->fetchForJsComponent();
 					$calendarSettings = (new CalendarSettingsProvider())->fetchForJsComponent();
 					$colorSettings = (new ColorSettingsProvider())->fetchForJsComponent();
+					$actionMenuSettings = (new ActionMenuSettingsProvider($entityTypeId))->fetchForJsComponent();
 
 					$settings = CUtil::PhpToJSObject([
 						'pingSettings' => $pingSettings,
 						'calendarSettings' => $calendarSettings,
 						'colorSettings' => $colorSettings,
+						'actionMenuSettings' => $actionMenuSettings,
 					]);
 					$analytics = htmlspecialcharsbx(CUtil::PhpToJSObject($arParams['ANALYTICS'] ?? []));
 

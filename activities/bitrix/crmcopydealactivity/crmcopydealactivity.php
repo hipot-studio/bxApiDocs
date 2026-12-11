@@ -178,6 +178,8 @@ class CBPCrmCopyDealActivity extends CBPActivity
 
 		$this->DealId = $newDealId;
 
+		Crm\Tracking\EntityTrace::copySourceToNew(\CCrmOwnerType::Deal, (int)$sourceDealId, (int)$newDealId);
+
 		$this->markCreationEntryAsClone((int)$newDealId, (int)$sourceDealId);
 
 		$parents = self::$cycleCounter[$documentId[2]];

@@ -42,6 +42,7 @@ use Bitrix\Main\NotImplementedException;
 use Bitrix\Main\ObjectException;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\SystemException;
+use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\CheckList\CheckListFacade;
 use Bitrix\Tasks\CheckList\Internals\CheckList;
 use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
@@ -139,6 +140,13 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 		$result = (new TaskCheckListMutationScope())->run(
 			(int)$taskId,
 			static function () use ($task, $taskId, $userId, $fields): self|Result {
+				// checked before filling fields, because that creates the first checklist as a side effect
+				if (!TaskCheckListFacade::checkAccess($taskId, $userId, ActionDictionary::ACTION_CHECKLIST_ADD, $fields))
+				{
+					/** @noinspection PhpDeprecationInspection */
+					throw new TasksException('', TasksException::TE_ACTION_NOT_ALLOWED);
+				}
+
 				/** @noinspection PhpDeprecationInspection */
 				$fields = static::fillFieldsForCompatibility($taskId, $userId, $fields);
 
@@ -288,6 +296,34 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 		$sortIndexes = array_column($neighbours, 'SORT_INDEX');
 
 		return (empty($sortIndexes) ? 0 : (int)max($sortIndexes)) + 1;
+	}
+
+	/**
+	 * Reads item fields bound to the task of this instance.
+	 *
+	 * @param $itemId
+	 * @param array $select fields to read, empty reads all of them
+	 * @return array
+	 * @throws ArgumentException
+	 * @throws NotImplementedException
+	 * @throws SystemException
+	 * @throws TasksException
+	 */
+	private function getItemFieldsBoundToTask($itemId, array $select = []): array
+	{
+		$filter = ['ID' => $itemId, 'TASK_ID' => $this->taskId];
+		$fields = TaskCheckListFacade::getList($select, $filter)[$itemId] ?? null;
+
+		if (empty($fields))
+		{
+			/** @noinspection PhpDeprecationInspection */
+			throw new TasksException(
+				'Check listitem not found or not accessible',
+				TasksException::TE_ITEM_NOT_FOUND_OR_NOT_ACCESSIBLE
+			);
+		}
+
+		return $fields;
 	}
 
 	/**
@@ -515,7 +551,10 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 	{
 		$taskId = $this->oTaskItem->getId();
 		$userId = $this->getExecutiveUserId();
-		$currentFields = TaskCheckListFacade::getList([], ['ID' => $selectedItemId])[$selectedItemId];
+		$currentFields = $this->getItemFieldsBoundToTask($selectedItemId);
+
+		// access guard only: the facade reads the related item on its own
+		$this->getItemFieldsBoundToTask($insertAfterItemId, ['ID']);
 
 		/** @var TaskCheckListFacade $facade */
 		$facade = TaskCheckListFacade::class;
@@ -593,6 +632,7 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 	 * @throws ArgumentException
 	 * @throws NotImplementedException
 	 * @throws SystemException
+	 * @throws TasksException
 	 *
 	 * @deprecated
 	 *
@@ -604,7 +644,7 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 
 		$id = $this->getId();
 		$userId = $this->getExecutiveUserId();
-		$currentFields = TaskCheckListFacade::getList([], ['ID' => $id])[$id];
+		$currentFields = $this->getItemFieldsBoundToTask($id);
 
 		/** @var TaskCheckListFacade $facade */
 		$facade = TaskCheckListFacade::class;
@@ -834,6 +874,15 @@ final class CTaskCheckListItem extends CTaskSubItemAbstract
 			$taskId = array_shift($parsedArguments);
 			$checkListId = array_shift($parsedArguments);
 			$task = CTaskItem::getInstance($taskId, $executiveUserId);
+
+			if (!$task->checkCanRead())
+			{
+				throw new TasksException(
+					'Task not found or not accessible',
+					TasksException::TE_TASK_NOT_FOUND_OR_NOT_ACCESSIBLE
+				);
+			}
+
 			/** @noinspection PhpDeprecationInspection */
 			$checkListItem = new self($task, $checkListId);
 

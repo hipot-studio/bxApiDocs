@@ -6,6 +6,8 @@ use Bitrix\Crm\Activity\Provider\Sms\PlaceholderContext;
 use Bitrix\Crm\Activity\Provider\Sms\PlaceholderManager;
 use Bitrix\Crm\Integration\SmsManager;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Service\Timeline\Layout\Action;
+use Bitrix\Crm\Service\Timeline\Layout\Action\Animation;
 use Bitrix\Crm\Service\Timeline\Layout\Body\Logo;
 use Bitrix\Crm\Service\Timeline\Layout\Common;
 use Bitrix\Crm\Service\Timeline\Layout\Common\Icon;
@@ -38,15 +40,46 @@ final class Whatsapp extends Sms
 		$data = parent::getResendData();
 		unset($data['text']);
 
-		$smsInfo = $this->getAssociatedEntityModel()?->get('SMS_INFO');
-
 		return [
 			...$data,
-			'template' => $this->getUsedTemplate($smsInfo['senderId'], (int)($smsInfo['templateId'])),
+			'activityId' => $this->getActivityId(),
+			'ownerTypeId' => $this->getContext()->getEntityTypeId(),
+			'ownerId' => $this->getContext()->getEntityId(),
 		];
 	}
 
-	private function getUsedTemplate(string $senderId, int $templateId): array
+	protected function getResendingAction(): ?Action
+	{
+		return parent::getResendingAction()?->setAnimation(Animation::showLoaderForBlock());
+	}
+
+	/**
+	 * Returns the WhatsApp resend template, optionally including filled placeholders.
+	 *
+	 * @param bool $withFilledPlaceholders
+	 * @return array
+	 */
+	public function getResendTemplate(bool $withFilledPlaceholders): array
+	{
+		if (!$this->isResendingAvailable() || $this->isSentByRobot())
+		{
+			return [];
+		}
+
+		$smsInfo = $this->getAssociatedEntityModel()?->get('SMS_INFO');
+		if (!is_array($smsInfo) || !is_string($smsInfo['senderId'] ?? null) || $smsInfo['senderId'] === '')
+		{
+			return [];
+		}
+
+		return $this->getUsedTemplate(
+			$smsInfo['senderId'],
+			(int)($smsInfo['templateId'] ?? 0),
+			$withFilledPlaceholders
+		);
+	}
+
+	private function getUsedTemplate(string $senderId, int $templateId, bool $withFilledPlaceholders): array
 	{
 		if ($templateId <= 0)
 		{
@@ -85,6 +118,13 @@ final class Whatsapp extends Sms
 		if (empty($template))
 		{
 			return [];
+		}
+
+		if (!$withFilledPlaceholders)
+		{
+			unset($template['FILLED_PLACEHOLDERS']);
+
+			return $template;
 		}
 
 		$filledPlaceholders = (new PlaceholderManager())->getPlaceholders(

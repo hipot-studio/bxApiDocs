@@ -4,11 +4,17 @@ namespace Bitrix\Crm\Counter\Lighter;
 
 use Bitrix\Crm\Activity\LightCounter\ActCounterLightTimeRepo;
 use Bitrix\Crm\Activity\LightCounter\ActCounterLightTimeTable;
+use Bitrix\Crm\Counter\EntityCounterType;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Type\DateTime;
 
 final class LighterQueriesCommon extends LighterQueries
 {
+	public function getCounterTypesToReset(): array
+	{
+		return EntityCounterType::getAllLightTimeBased(true);
+	}
+
 	/**
 	 * @inheritdoc
 	 */

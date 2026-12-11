@@ -2,6 +2,7 @@
 
 use Bitrix\Crm\Activity\Mail\Message;
 use Bitrix\Crm\Activity\Provider\Email;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Crm\V2\Internal\Service\PaySystem\PrintOperation;
 use Bitrix\Main\Config;
 use Bitrix\Main\Localization\Loc;
@@ -525,6 +526,24 @@ class CrmActivityEmailComponent extends CBitrixComponent
 
 		$this->arResult['LOG']['A'] = array_reverse($this->arResult['LOG']['A']);
 
+		// The letter closed to the user is not opened; the closed ones of its chain are not listed.
+		$closedLetterIds = self::closedLettersOf(array_merge(
+			[(int)$activity['ID']],
+			array_column($this->arResult['LOG']['A'], 'ID'),
+			array_column($this->arResult['LOG']['B'], 'ID'),
+		));
+		if (isset($closedLetterIds[(int)$activity['ID']]))
+		{
+			unset($this->arResult['LOG']);
+
+			return;
+		}
+		$this->arResult['LOG'] = array_map(
+			static fn(array $log): array => self::withoutLetters($log, $closedLetterIds),
+			$this->arResult['LOG'],
+		);
+		$actIds = array_values(array_filter($actIds, static fn($id): bool => !isset($closedLetterIds[(int)$id])));
+
 		$clients = array();
 
 		if (!empty($actIds))
@@ -644,6 +663,33 @@ class CrmActivityEmailComponent extends CBitrixComponent
 		$this->arParams['TEMPLATES'] = $templates;
 
 		$this->includeComponentTemplate('slider');
+	}
+
+	/**
+	 * The letters among the activities that are closed to the user of the hit: a letter of a record whose client
+	 * is closed to him is no letter of his - the window does not open it, the chain does not list it.
+	 *
+	 * @param int[] $activityIds
+	 * @return array<int, true>
+	 */
+	public static function closedLettersOf(array $activityIds): array
+	{
+		return FormActivityConcealment::forHitReader((int)\CCrmSecurityHelper::GetCurrentUserID())
+			->closedLetterIdsOf($activityIds)
+		;
+	}
+
+	/**
+	 * @param list<array<string, mixed>> $log the letters of a chain
+	 * @param array<int, true> $letterIds
+	 * @return list<array<string, mixed>>
+	 */
+	public static function withoutLetters(array $log, array $letterIds): array
+	{
+		return array_values(array_filter(
+			$log,
+			static fn(array $item): bool => !isset($letterIds[(int)($item['ID'] ?? 0)]),
+		));
 	}
 
 	public static function prepareActivityRcpt(&$activity, $parent = null)

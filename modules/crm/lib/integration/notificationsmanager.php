@@ -8,6 +8,7 @@ use Bitrix\Crm\MessageSender\Channel;
 use Bitrix\Crm\MessageSender\ICanSendMessage;
 use Bitrix\Crm\MessageSender\NotificationsPromoManager;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\ImConnector;
 use Bitrix\ImOpenLines\Common;
 use Bitrix\Main\Loader;
@@ -363,6 +364,48 @@ class NotificationsManager implements ICanSendMessage
 	 */
 	public static function getMessageByInfoId(int $messageId, array $options = []): array
 	{
+		return self::readMessageInfo(
+			$messageId,
+			$options,
+			static fn (array $message): array => self::withoutNumberOfClosedClient($message, $messageId),
+		);
+	}
+
+	/**
+	 * {@see self::getMessageByInfoId()} for the code that knows the activity the message belongs to, so that it
+	 * is not looked for again. Never driven by a request: the options of the other one come from the client.
+	 *
+	 * @param bool $isNumberCutByCaller the caller cuts the number itself, by the records it reads for its whole
+	 * page ({@see \Bitrix\Crm\Service\Timeline\Item\CardReader::withoutNumberOfHiddenClient()}), or reads no
+	 * number of the row at all
+	 * @param array<string, mixed> $options `needHistory`, `needQueueItem` - told by the code, never by a request
+	 */
+	public static function getMessageInfoOfActivity(
+		int $messageId,
+		int $activityId,
+		bool $isNumberCutByCaller = false,
+		array $options = [],
+	): array
+	{
+		return self::readMessageInfo(
+			$messageId,
+			$options,
+			$isNumberCutByCaller
+				? null
+				: static fn (array $message): array => self::withoutNumberOfClosedClient(
+					$message,
+					$messageId,
+					$activityId,
+				)
+			,
+		);
+	}
+
+	/**
+	 * @param (\Closure(array<string, mixed>): array<string, mixed>)|null $cut
+	 */
+	private static function readMessageInfo(int $messageId, array $options, ?\Closure $cut): array
+	{
 		$result = [
 			'MESSAGE' => null,
 			'HISTORY_ITEMS' => null,
@@ -381,7 +424,7 @@ class NotificationsManager implements ICanSendMessage
 		if ($message)
 		{
 			static::setStatusData($message);
-			$result['MESSAGE'] = $message;
+			$result['MESSAGE'] = $cut === null ? $message : $cut($message);
 		}
 
 		if ($needHistory)
@@ -395,6 +438,83 @@ class NotificationsManager implements ICanSendMessage
 		}
 
 		return $result;
+	}
+
+	/**
+	 * The row of a message names the phone it went to. For the reader of the hit the client of the activity
+	 * is closed to, the number is a value of that client, and goes; a hit without a user reads the row whole.
+	 *
+	 * @param array<string, mixed> $message
+	 * @param int $activityId the activity of the notifications the message belongs to when the caller knows it;
+	 *     looked for otherwise
+	 * @return array<string, mixed>
+	 */
+	private static function withoutNumberOfClosedClient(array $message, int $messageId, int $activityId = 0): array
+	{
+		$readerId = (int)Container::getInstance()->getContext()->getUserId();
+		if ($readerId <= 0 || (string)($message['PHONE_NUMBER'] ?? '') === '')
+		{
+			return $message;
+		}
+
+		// Asked before anything is read: the switch, the reader and the settings cost no query.
+		$concealment = new FormActivityConcealment($readerId);
+		if (!$concealment->mayClose() || !$concealment->isClientClosedSomewhere())
+		{
+			return $message;
+		}
+
+		// A reader no client is closed to anywhere pays for no search of the activity of the message.
+		$activityIds = $activityId > 0 ? [$activityId] : self::activityIdsOfMessage($messageId);
+		// The activity of a message is a notification: no letter and no call, its kind is not read.
+		$concealment->rememberKindsOf(array_map(
+			static fn (int $id): array => [
+				'ID' => $id,
+				'TYPE_ID' => \CCrmActivityType::Provider,
+				'PROVIDER_ID' => \Bitrix\Crm\Activity\Provider\Notification::getId(),
+			],
+			$activityIds,
+		));
+		foreach (array_keys($concealment->closedClientTypeIdsOfActivities($activityIds)) as $closedActivityId)
+		{
+			$communications = \CCrmActivity::GetCommunications($closedActivityId);
+			foreach ($concealment->communicationsOfActivity($closedActivityId, $communications) as $communication)
+			{
+				if (!empty($communication['IS_HIDDEN']))
+				{
+					$message['PHONE_NUMBER'] = '';
+
+					return $message;
+				}
+			}
+		}
+
+		return $message;
+	}
+
+	/**
+	 * @return list<int>
+	 */
+	private static function activityIdsOfMessage(int $messageId): array
+	{
+		$activities = \CCrmActivity::GetList(
+			[],
+			[
+				'=PROVIDER_ID' => \Bitrix\Crm\Activity\Provider\Notification::getId(),
+				'=ASSOCIATED_ENTITY_ID' => $messageId,
+				'CHECK_PERMISSIONS' => 'N',
+			],
+			false,
+			false,
+			['ID'],
+		);
+		$activityIds = [];
+		while ($activity = $activities->Fetch())
+		{
+			$activityIds[] = (int)$activity['ID'];
+		}
+
+		return $activityIds;
 	}
 
 	/**

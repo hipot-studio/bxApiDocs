@@ -401,7 +401,14 @@ class LogList  extends \Bitrix\Socialnetwork\Component\LogListCommon
 		if (
 			$params['GROUP_ID'] > 0
 			&& Loader::includeModule('landing')
-			&& \Bitrix\Landing\Connector\SocialNetwork::userInGroup($params['GROUP_ID'])
+			&& (
+				is_callable([\Bitrix\Landing\Mobile\LegacyKnowledgeAccess::class, 'isGroupAllowed'])
+					? \Bitrix\Landing\Mobile\LegacyKnowledgeAccess::isGroupAllowed(
+						\Bitrix\Landing\Manager::getUserId(),
+						$params['GROUP_ID']
+					)
+					: \Bitrix\Landing\Connector\SocialNetwork::userInGroup($params['GROUP_ID'])
+			)
 		)
 		{
 			$result['KNOWLEDGE_PATH'] = \Bitrix\Landing\Connector\SocialNetwork::getSocNetMenuUrl(

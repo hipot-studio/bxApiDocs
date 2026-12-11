@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Tool\SmartProcess\GetSettings;
 
+use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\UserField\UserFieldManager;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\InputScheme\Properties\IntegerProperty;
@@ -29,6 +30,8 @@ final class GetSettingsTool extends AbstractTool
 		return (new ToolDefinition(
 			name: 'get_smart_process_settings',
 			description: 'Returns the current settings of a CRM smart process (dynamic type).'
+				. ' pageCode is the address of the smart process page in its workplace (the last segment of its URL),'
+				. ' pageUrl is the relative path of that page; both are null outside the workplaces.'
 				. ' Use search_dynamic_type to find the smartProcessId (ENTITY_TYPE_ID) first.',
 		))
 			->setProperties([
@@ -76,11 +79,14 @@ final class GetSettingsTool extends AbstractTool
 		$entityTypeName = \CCrmOwnerType::ResolveName($smartProcessId);
 
 		$automatedSolutionId = $type->getCustomSectionId();
+		$pageAddress = IntranetManager::getCustomSectionPageAddress($smartProcessId);
 
 		return ToolResult::success(
 			smartProcessId: $type->getEntityTypeId(),
 			title: (string)$type->getTitle(),
 			automatedSolutionId: $automatedSolutionId > 0 ? $automatedSolutionId : null,
+			pageCode: $pageAddress['code'],
+			pageUrl: $pageAddress['url'],
 			allowRobotsAndTriggers: (bool)$type->getIsAutomationEnabled(),
 			allowBusinessProcesses: (bool)$type->getIsBizProcEnabled(),
 			allowPipelines: (bool)$type->getIsCategoriesEnabled(),

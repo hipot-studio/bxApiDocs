@@ -12,6 +12,7 @@ use Bitrix\Crm\V2\Internal\Entity\Tracking\Trace as TraceEntity;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TraceNotFoundException;
 use Bitrix\Crm\V2\Internal\Repository\Tracking\TraceRepository;
 use Bitrix\Crm\V2\Internal\Service\Tracking\TraceAccess;
+use Bitrix\Crm\V2\Internal\Service\Tracking\TraceTagConcealment;
 use Bitrix\Crm\V2\Internal\Service\Tracking\TraceWriter;
 use Bitrix\Main\Request;
 use Bitrix\Rest\V3\Attribute\DtoType;
@@ -51,6 +52,7 @@ final class Trace extends RestController
 		private readonly TraceRepository $traces = new TraceRepository(),
 		private readonly TraceWriter $writer = new TraceWriter(),
 		private readonly TraceDtoMapper $mapper = new TraceDtoMapper(),
+		private readonly TraceTagConcealment $tags = new TraceTagConcealment(),
 	)
 	{
 		parent::__construct($request);
@@ -70,6 +72,8 @@ final class Trace extends RestController
 
 			return $this->traces->getById($traceId) ?? throw new TraceNotFoundException();
 		});
+
+		$trace = $this->tags->withoutClosedTagsOfTrace($trace, $userId);
 
 		return new GetResponse($this->mapper->toDto($trace, $select));
 	}
@@ -98,6 +102,8 @@ final class Trace extends RestController
 				);
 			},
 		);
+
+		$traces = $this->tags->withoutClosedTagsOfItem($traces, $entityTypeId, $entityId, $userId);
 
 		$items = new DtoCollection(TraceDto::class);
 		foreach ($traces as $trace)

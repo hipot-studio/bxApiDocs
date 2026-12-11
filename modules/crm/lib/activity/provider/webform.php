@@ -126,7 +126,7 @@ class WebForm extends Base
 		$fieldsString = WebFormResult::formatFieldsByTemplate($fields, $fieldTemplate, '%value%<br>', '%value%<br>');
 
 		$add = '';
-		$link = htmlspecialcharsbx($activity['PROVIDER_PARAMS']['FORM']['LINK']);
+		$link = htmlspecialcharsbx($activity['PROVIDER_PARAMS']['FORM']['LINK'] ?? '');
 		if (isset($activity['PROVIDER_PARAMS']['FORM']['IP']))
 		{
 			$ip = htmlspecialcharsbx($activity['PROVIDER_PARAMS']['FORM']['IP']);
@@ -175,16 +175,19 @@ class WebForm extends Base
 			}
 		}
 
+		$address = $link === '' ? '' : '
+				<div class="crm-task-list-form-adress">
+					<div class="crm-task-list-form-adress-name">' . Loc::getMessage('CRM_ACTIVITY_WEBFORM_FIELDS_LINK') . ':</div>
+					<a href="' . $link . '" class="crm-task-list-form-adress-link" target="_blank">' . $link . '</a>
+				</div>';
+
 		return '
 			<div class="crm-task-list-form">
 				<div class="crm-task-list-form-inner">
 					' . $fieldsString . '
 				</div>
 				<div class="crm-task-list-form-inner">' . $add . '</div>
-				<div class="crm-task-list-form-adress">
-					<div class="crm-task-list-form-adress-name">' . Loc::getMessage('CRM_ACTIVITY_WEBFORM_FIELDS_LINK') . ':</div>
-					<a href="' . $link . '" class="crm-task-list-form-adress-link" target="_blank">' . $link . '</a>
-				</div>
+				' . $address . '
 				' . $visitedPagesString . '
 			</div>
 		';

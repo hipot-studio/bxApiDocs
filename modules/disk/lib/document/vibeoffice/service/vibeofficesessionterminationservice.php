@@ -312,6 +312,8 @@ class VibeofficeSessionTerminationService implements SessionTerminationService
 				return false;
 			}
 			$actor = (int)$row['ACTOR_USER_ID'];
+			// A non-employee has no actor: the user of the document session is checked, as in OnlyOffice.
+			$sessionUser = $actor > 0 ? $actor : (int)$session->getUserId();
 			$access = SharedSessionScope::access($row);
 			$confirmations = $access['context']['confirmationFingerprints'] ?? [];
 			$seedObjectIds = array_filter([
@@ -331,7 +333,7 @@ class VibeofficeSessionTerminationService implements SessionTerminationService
 				[],
 				$seedAttachedIds,
 				$includeObjectPaths,
-				function () use ($row, $actor, $access, $confirmations): bool {
+				function () use ($row, $actor, $sessionUser, $access, $confirmations): bool {
 					if (in_array($row['ACCESS_SOURCE_TYPE'], ['external', 'unified'], true))
 					{
 						$link = ExternalLink::loadById((int)$row['ACCESS_SOURCE_ID']);
@@ -362,9 +364,10 @@ class VibeofficeSessionTerminationService implements SessionTerminationService
 					}
 					if (array_key_exists('unifiedLink', $confirmations))
 					{
-						return in_array($row['ACCESS_SOURCE_TYPE'], ['internal', 'unified'], true) && $actor > 0
+						return SharedEditingAccess::allowsUnifiedLinkConfirmation($row['ACCESS_SOURCE_TYPE'])
+							&& $sessionUser > 0
 							&& ServiceLocator::getInstance()->get(UnifiedLinkAccessService::class)
-								->checkFreshUnifiedLinkSource($this->object, $actor)->canEdit()
+								->checkFreshUnifiedLinkSource($this->object, $sessionUser)->canEdit()
 							&& $confirmations['unifiedLink'] === UnifiedLinkSourceRevision::fingerprint(
 								$this->object, DocumentStateRepository::hasOpenTransaction());
 					}
@@ -379,7 +382,7 @@ class VibeofficeSessionTerminationService implements SessionTerminationService
 					}
 
 					return (new SharedEditingAccess())->hasNativeEditAccess($this->object,
-						new DocumentSessionContext((int)$this->object->getRealObjectId(), $attachedId), $actor);
+						new DocumentSessionContext((int)$this->object->getRealObjectId(), $attachedId), $sessionUser);
 				},
 			);
 		}

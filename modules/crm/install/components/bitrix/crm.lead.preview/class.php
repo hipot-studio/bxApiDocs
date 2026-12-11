@@ -1,5 +1,6 @@
 <?php
 
+use Bitrix\Crm\Preview\SystemFieldCut;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
 
@@ -18,6 +19,7 @@ class CrmLeadPreviewComponent extends \CBitrixComponent
 				'CHECK_PERMISSIONS' => 'N'
 			)
 		)->Fetch();
+		$this->arResult = SystemFieldCut::row(CCrmOwnerType::Lead, $this->arResult);
 
 		$this->arResult['STATUS_TEXT'] = $this->getReferenceValue('STATUS', $this->arResult['STATUS_ID']);
 
@@ -26,8 +28,15 @@ class CrmLeadPreviewComponent extends \CBitrixComponent
 			array('ENTITY_ID' => 'LEAD', 'ELEMENT_ID' => $this->arParams['leadId'])
 		);
 
-		$contactInfo = array();
+		$multiFields = [];
 		while($arMultiFields = $dbResMultiFields->Fetch())
+		{
+			$multiFields[] = $arMultiFields;
+		}
+
+		$contactInfo = [];
+		$multiFields = SystemFieldCut::multifieldRows(CCrmOwnerType::Lead, $this->arResult, $multiFields);
+		foreach ($multiFields as $arMultiFields)
 		{
 			$contactInfo[$arMultiFields['TYPE_ID']][] = $arMultiFields['VALUE'];
 		}

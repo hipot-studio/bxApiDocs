@@ -161,6 +161,11 @@ class BookingFilter extends Filter
 			;
 		}
 
+		if (isset($this->filter['SEARCH_QUERY']) && is_string($this->filter['SEARCH_QUERY']))
+		{
+			$result->where($this->getSearchConditionTree($this->filter['SEARCH_QUERY']));
+		}
+
 		if (isset($this->filter['MODULE_ID']) && is_string($this->filter['MODULE_ID']))
 		{
 			$result->where('TYPE.MODULE_ID', '=', $this->filter['MODULE_ID']);
@@ -201,6 +206,7 @@ class BookingFilter extends Filter
 		{
 			$periodDateFrom = (int)$this->filter['WITHIN']['DATE_FROM'];
 			$periodDateTo = (int)$this->filter['WITHIN']['DATE_TO'];
+			$resourceCondition = $this->getPeriodResourceCondition();
 
 			$bookingIds = array_column(
 				Application::getConnection()->query("
@@ -210,6 +216,7 @@ class BookingFilter extends Filter
 						DATE_FROM < $periodDateTo
 						AND DATE_MAX >= $periodDateTo
 						AND IS_DELETED = 'N'
+						$resourceCondition
 					UNION
 					SELECT ID
 					FROM " . BookingTable::getTableName() . "
@@ -217,6 +224,7 @@ class BookingFilter extends Filter
 						DATE_FROM <= $periodDateFrom
 						AND DATE_MAX > $periodDateFrom
 						AND IS_DELETED = 'N'
+						$resourceCondition
 					UNION
 					SELECT ID
 					FROM " . BookingTable::getTableName() . "
@@ -224,6 +232,7 @@ class BookingFilter extends Filter
 						DATE_FROM >= $periodDateFrom
 						AND DATE_MAX < $periodDateTo
 						AND IS_DELETED = 'N'	
+						$resourceCondition
 					")->fetchAll(),
 				'ID'
 			);
@@ -370,9 +379,50 @@ class BookingFilter extends Filter
 		);
 	}
 
+	private function getSearchConditionTree(string $query): ConditionTree
+	{
+		$query = trim($query);
+		$pattern = '%' . addcslashes($query, '%_\\') . '%';
+		$result = Query::filter()
+			->logic('OR')
+			->whereLike('NAME', $pattern)
+			->whereLike('RESOURCES.RESOURCE.DATA.NAME', $pattern)
+		;
+
+		if ($query !== '' && (string)(int)$query === $query)
+		{
+			$result->where('ID', '=', (int)$query);
+		}
+
+		return $result;
+	}
+
 	private function getResourcesConditionTree(array $resourceIds): ConditionTree
 	{
 		return Query::filter()->whereIn('RESOURCES.RESOURCE.ID', $resourceIds);
+	}
+
+	/**
+	 * The main query narrows the period down to the resources anyway; the read ahead of it must not take
+	 * in the whole portal first.
+	 */
+	private function getPeriodResourceCondition(): string
+	{
+		if (!isset($this->filter['RESOURCE_ID']) || !is_array($this->filter['RESOURCE_ID']))
+		{
+			return '';
+		}
+
+		$resourceIds = array_filter(array_map('intval', $this->filter['RESOURCE_ID']));
+		if (empty($resourceIds))
+		{
+			return '';
+		}
+
+		return
+			'AND ID IN (SELECT BOOKING_ID FROM ' . BookingResourceTable::getTableName()
+			. ' WHERE RESOURCE_ID IN (' . implode(', ', $resourceIds) . '))'
+		;
 	}
 
 	private function getEntityId(string $moduleId, string $code): array

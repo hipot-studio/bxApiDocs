@@ -8,6 +8,8 @@ use Bitrix\AI\Engine\IEngine;
 use Bitrix\AI\Payload\IPayload;
 use Bitrix\AI\Tuning\Manager;
 use Bitrix\Crm\Badge;
+use Bitrix\Crm\Copilot\ManualLaunch\Availability;
+use Bitrix\Crm\Copilot\ManualLaunch\LaunchSnapshot;
 use Bitrix\Crm\Copilot\Pipeline\StepContext;
 use Bitrix\Crm\Copilot\Pipeline\TargetResolver;
 use Bitrix\Crm\Copilot\Restriction\ExecutionDataManager;
@@ -16,10 +18,12 @@ use Bitrix\Crm\Integration\AI\AIManager;
 use Bitrix\Crm\Integration\AI\Config;
 use Bitrix\Crm\Integration\AI\ErrorCode;
 use Bitrix\Crm\Integration\AI\EventHandler;
+use Bitrix\Crm\Integration\AI\JobRepository;
 use Bitrix\Crm\Integration\AI\Model\EO_Queue;
 use Bitrix\Crm\Integration\AI\Model\QueueTable;
 use Bitrix\Crm\Integration\AI\Operation\Payload\StubFactory;
 use Bitrix\Crm\Integration\AI\Result;
+use Bitrix\Crm\Integration\AI\SummaryOwnerMetadata;
 use Bitrix\Crm\Integration\Analytics\Builder\AI\AIBaseEvent;
 use Bitrix\Crm\Integration\Analytics\Builder\AI\CallParsingEvent;
 use Bitrix\Crm\Integration\Analytics\Builder\AI\JobFinishEventContract;
@@ -52,6 +56,7 @@ abstract class AbstractOperation
 {
 	public const TYPE_ID = 0;
 	public const CONTEXT_ID = '';
+	private const ERROR_SUMMARY_OWNER_STALE_ATTEMPT = 'SUMMARY_OWNER_STALE_ATTEMPT';
 
 	protected static int $engineId = 0;
 
@@ -89,6 +94,7 @@ abstract class AbstractOperation
 	private ?string $contextLanguageId;
 	private ?int $nextTypeIdOverride = null;
 	private array $contextExtra = [];
+	private ?StepContext $launchContext = null;
 
 	/**
 	 * The clicked entity of a manual FillFields launch, carried through the async engine context so
@@ -174,6 +180,39 @@ abstract class AbstractOperation
 
 	protected function checkPreviousJobsBeforeLaunch(): \Bitrix\Main\Result
 	{
+		if ($this->launchContext !== null)
+		{
+			$validation = $this->launchContext->validateLaunchSnapshot(static::class);
+			if (!$validation->isSuccess())
+			{
+				return $validation;
+			}
+			$data = $validation->getData()['snapshot']->toArray();
+			if (isset($data['reusableResults'][static::TYPE_ID]))
+			{
+				return Availability::result($this->scenario, [Availability::RESULT_CHANGED]);
+			}
+
+			$pendingQuery = QueueTable::query()
+				->setSelect(['ID'])
+				->where('ENTITY_TYPE_ID', $this->target->getEntityTypeId())
+				->where('ENTITY_ID', $this->target->getEntityId())
+				->where('TYPE_ID', static::TYPE_ID)
+				->where('EXECUTION_STATUS', QueueTable::EXECUTION_STATUS_PENDING)
+				->setLimit(1)
+			;
+			if (static::TYPE_ID === FillItemFieldsFromCallTranscription::TYPE_ID)
+			{
+				$pendingQuery->where('PARENT_ID', (int)$this->parentJobId);
+			}
+			if ($pendingQuery->fetch() !== false)
+			{
+				return (new \Bitrix\Main\Result())->addError(ErrorCode::getJobAlreadyExistsError());
+			}
+
+			return static::checkPreviousJobsAllowingSuccessfulRelaunch($this->target, (int)$this->parentJobId);
+		}
+
 		return static::checkPreviousJobs($this->target, (int)$this->parentJobId);
 	}
 
@@ -318,6 +357,14 @@ abstract class AbstractOperation
 		return $this;
 	}
 
+	public function setLaunchContext(StepContext $context): self
+	{
+		$this->launchContext = $context;
+		$this->manualFillTarget = $context->getManualTarget();
+
+		return $this;
+	}
+
 	public function launch(): Result
 	{
 		AIManager::logger()->debug(
@@ -339,6 +386,51 @@ abstract class AbstractOperation
 			parentJobId: $this->parentJobId,
 			isManualLaunch: $this->isManualLaunch,
 		);
+		$analyticsSource = $this->launchContext?->getExtra('analyticsSource')
+			?? $this->contextExtra['analyticsSource'] ?? null;
+		$result->setAnalyticsSource($analyticsSource === Dictionary::ELEMENT_DROP_MENU ? $analyticsSource : null);
+
+		$admittedSettings = null;
+		if ($this->launchContext !== null)
+		{
+			$validation = $this->launchContext->validateLaunchSnapshot(static::class);
+			if (!$validation->isSuccess())
+			{
+				return $result->addErrors($validation->getErrors());
+			}
+			$data = $validation->getData()['snapshot']->toArray();
+			$expectedTarget = static::TYPE_ID === FillItemFieldsFromCallTranscription::TYPE_ID
+				? ($data['target'] ?? $data['targetOwner']) : [CCrmOwnerType::Activity, $data['anchorId']]
+			;
+			$admittedSettings = $this->launchContext->getAdmittedSettings(static::class);
+			if ($data['effectiveScenario'] === Scenario::CALL_SCORING_V2_SCENARIO
+				&& (!is_string($this->launchContext->getExtra('crmAiWorkflowOwner'))
+					|| $this->launchContext->getExtra('crmAiWorkflowOwner') === ''))
+			{
+				return $result->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+			}
+
+			if (static::TYPE_ID === ScoreCallV2::TYPE_ID
+				&& (($scriptId = $this->launchContext->getEffectiveAssessmentSettingsId()) === null
+					|| ($this->getContextAdditionalInfo()['assessment_settings_id'] ?? null) !== $scriptId))
+			{
+				return $result->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+			}
+
+			if (
+				$this->userId !== $data['initiatorId'] || $this->scenario !== $data['effectiveScenario']
+				|| [$this->target->getEntityTypeId(), $this->target->getEntityId()] !== $expectedTarget
+				|| $admittedSettings === null
+			)
+			{
+				return $result->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+			}
+		}
+		elseif (array_key_exists('crmAiLaunch', $this->contextExtra)
+			|| array_key_exists('crmAiLaunchVersion', $this->contextExtra))
+		{
+			return $result->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+		}
 
 		if (!AIManager::isAILicenceAccepted($this->userId))
 		{
@@ -368,7 +460,7 @@ abstract class AbstractOperation
 			return $result;
 		}
 
-		if (!Scenario::isEnabledScenario($this->scenario))
+		if ($admittedSettings === null && !Scenario::isEnabledScenario($this->scenario))
 		{
 			AIManager::logger()->error(
 				'{date}: {class}: Cant start operation because AI operations in CRM is disabled (see settings). Target {target}, operation {operationType}, scenario {scenario}' . PHP_EOL,
@@ -743,11 +835,14 @@ abstract class AbstractOperation
 
 	protected function saveLaunchResult(?string $hash, ?EO_Queue $previousJob): AddResult|UpdateResult
 	{
-		return $this->saveJobRow(
-			$hash,
-			$previousJob?->getId(),
-			['HASH' => $hash] + ($previousJob ? $this->getJobUpdateFields() : $this->getJobAddFields()),
-		);
+		$fields = ['HASH' => $hash] + ($previousJob ? $this->getJobUpdateFields() : $this->getJobAddFields());
+		if ($this->launchContext !== null)
+		{
+			$fields['RESULT'] = Json::encode(['crmAiLaunchVersion' => LaunchSnapshot::VERSION]);
+			$fields['PARENT_ID'] = (int)$this->parentJobId;
+		}
+
+		return $this->saveJobRow($hash, $previousJob?->getId(), $fields);
 	}
 
 	protected function getJobUpdateFields(): array
@@ -867,6 +962,44 @@ abstract class AbstractOperation
 			];
 		}
 
+		unset(
+			$additionalInfo['crmAiLaunch'], $additionalInfo['crmAiLaunchVersion'], $additionalInfo['crmAiCompletedResults'],
+			$additionalInfo['crmAiWorkflowOwner'], $additionalInfo['crmAiSelectedResult'],
+		);
+		if ($this->launchContext !== null)
+		{
+			foreach ([
+				'originalActivityId', 'sourceOwnerTypeId', 'sourceOwnerId', 'targetOwnerTypeId', 'targetOwnerId',
+				'assessmentSettingsId', 'triggerDirection', 'manualCallAssessment', 'crmAiWorkflowOwner',
+				'crmAiSelectedResult', 'analyticsSource',
+			] as $key)
+			{
+				$value = $this->launchContext->getExtra($key);
+				if ($value !== null)
+				{
+					$additionalInfo[$key] = $value;
+				}
+			}
+			$validation = $this->launchContext->validateLaunchSnapshot(static::class);
+			if (!$validation->isSuccess())
+			{
+				return ['crmAiLaunchVersion' => LaunchSnapshot::VERSION];
+			}
+			$data = $validation->getData()['snapshot']->toArray();
+			$additionalInfo['originalActivityId'] = $data['activityId'];
+			$additionalInfo['sourceOwnerTypeId'] = $data['sourceOwner'][0];
+			$additionalInfo['sourceOwnerId'] = $data['sourceOwner'][1];
+			$additionalInfo['targetOwnerTypeId'] = $data['targetOwner'][0];
+			$additionalInfo['targetOwnerId'] = $data['targetOwner'][1];
+			$additionalInfo['assessmentSettingsId'] = static::TYPE_ID === ScoreCallV2::TYPE_ID
+				? $this->launchContext->getEffectiveAssessmentSettingsId() : $data['scriptId']
+			;
+			$additionalInfo['crmAiLaunch'] = $this->launchContext->getLaunchSnapshot();
+			$additionalInfo['crmAiLaunchVersion'] = LaunchSnapshot::VERSION;
+			$additionalInfo['crmAiCompletedResults'] = $this->launchContext->getExtra('crmAiCompletedResults', []);
+			$additionalInfo['fillFieldsEntityAllowed'] = $data['settings']['fillFieldsEntityAllowed'];
+		}
+
 		return $additionalInfo;
 	}
 
@@ -956,6 +1089,14 @@ abstract class AbstractOperation
 		);
 
 		$dummyResult = static::constructResult($job);
+		if (static::TYPE_ID === SummarizeCallTranscription::TYPE_ID
+			&& $event->getParameter('queue') !== null
+			&& $event->getParameter('queue') !== $job->requireHash())
+		{
+			return $dummyResult;
+		}
+		$analyticsSource = self::getJobAnalyticsSource($job, $event->getParameter('engine')?->getContext());
+		$dummyResult->setAnalyticsSource($analyticsSource);
 
 		// Clicked entity carried across the async boundary (ALG-01); passed into the error branches so
 		// Transcribe/Summarize failures badge the initiating entity (ERR-002/AC-030), not a re-resolved
@@ -1010,7 +1151,19 @@ abstract class AbstractOperation
 			return $result;
 		}
 
-		$job->setResult(self::encodeResultWithContextMetadata($payload, $event->getParameter('engine')?->getContext()));
+		$context = $event->getParameter('engine')?->getContext();
+		if (static::TYPE_ID === SummarizeCallTranscription::TYPE_ID
+			&& (int)$job->requireEntityTypeId() === CCrmOwnerType::Activity)
+		{
+			$pair = SummaryOwnerMetadata::fromContext($context);
+			if ($pair === null)
+			{
+				$dummyResult->addError(new Error('Cannot determine the summary owner', 'SUMMARY_OWNER_UNKNOWN'));
+
+				return self::saveErrorToJobAndReturnResult($job, $dummyResult);
+			}
+		}
+		$job->setResult(self::encodeResultWithContextMetadata($payload, $context));
 		$job->setExecutionStatus(QueueTable::EXECUTION_STATUS_SUCCESS);
 
 		AIManager::logger()->debug(
@@ -1021,7 +1174,11 @@ abstract class AbstractOperation
 			],
 		);
 
-		$dbSaveResult = $job->save();
+		$dbSaveResult = self::saveJobWithOwnerGuard($job);
+		if ($dbSaveResult->getError()?->getCode() === self::ERROR_SUMMARY_OWNER_STALE_ATTEMPT)
+		{
+			return $dummyResult->addErrors($dbSaveResult->getErrors());
+		}
 		if (!$dbSaveResult->isSuccess())
 		{
 			AIManager::logger()->critical(
@@ -1044,6 +1201,7 @@ abstract class AbstractOperation
 		}
 
 		$result = static::constructResult($job);
+		$result->setAnalyticsSource($analyticsSource);
 
 		if ($result->isSuccess())
 		{
@@ -1066,7 +1224,7 @@ abstract class AbstractOperation
 			static::notifyAboutJobError($result, true, false, $fillTarget);
 		}
 
-		$builder = self::constructJobFinishEventBuilder($job, $result->isSuccess());
+		$builder = self::constructJobFinishEventBuilder($job, $result->isSuccess(), $result);
 		if ($builder)
 		{
 			$builder->setStatus($result->isSuccess() ? Dictionary::STATUS_SUCCESS : Dictionary::STATUS_ERROR);
@@ -1100,6 +1258,48 @@ abstract class AbstractOperation
 		return $result;
 	}
 
+	private static function saveJobWithOwnerGuard(EO_Queue $job): \Bitrix\Main\Result
+	{
+		if (static::TYPE_ID !== SummarizeCallTranscription::TYPE_ID
+			|| (int)$job->requireEntityTypeId() !== CCrmOwnerType::Activity)
+		{
+			return $job->save();
+		}
+		$fields = [
+			'HASH', 'RETRY_COUNT', 'ENTITY_TYPE_ID', 'ENTITY_ID', 'TYPE_ID', 'USER_ID', 'EXECUTION_STATUS',
+		];
+		$connection = QueueTable::getEntity()->getConnection();
+		$connection->startTransaction();
+		try
+		{
+			$query = QueueTable::query()->setSelect($fields)->where('ID', (int)$job->requireId());
+			$current = $connection->query($query->getQuery() . ' FOR UPDATE')->fetch();
+			$matches = $current !== false;
+			foreach ($fields as $field)
+			{
+				if (!$matches || QueueTable::getEntity()->getField($field)->cast($current[$field])
+					!== $job->remindActual($field))
+				{
+					$matches = false;
+
+					break;
+				}
+			}
+			$result = $matches ? $job->save() : (new \Bitrix\Main\Result())->addError(new Error(
+				'The summary attempt has changed', self::ERROR_SUMMARY_OWNER_STALE_ATTEMPT,
+			));
+			$connection->commitTransaction();
+
+			return $result;
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+	}
+
 	/**
 	 * @template T of \Bitrix\Main\Result
 	 *
@@ -1122,7 +1322,7 @@ abstract class AbstractOperation
 		$job->setErrorCode($errorToSave->getCode());
 		$job->setErrorMessage($errorToSave->getMessage());
 
-		$dbSaveResult = $job->save();
+		$dbSaveResult = self::saveJobWithOwnerGuard($job);
 		if (!$dbSaveResult->isSuccess())
 		{
 			AIManager::logger()->critical(
@@ -1136,7 +1336,7 @@ abstract class AbstractOperation
 			);
 		}
 
-		$builder = self::constructJobFinishEventBuilder($job, false);
+		$builder = self::constructJobFinishEventBuilder($job, false, $result instanceof Result ? $result : null);
 		if ($builder)
 		{
 			$builder->setStatus(Dictionary::STATUS_ERROR);
@@ -1273,12 +1473,14 @@ abstract class AbstractOperation
 			],
 		);
 
+		$analyticsSource = self::getJobAnalyticsSource($job, $event->getParameter('engine')?->getContext());
 		self::saveErrorToJobAndReturnResult(
 			$job,
-			(new Result(static::TYPE_ID))->addError($error)
+			(new Result(static::TYPE_ID))->setAnalyticsSource($analyticsSource)->addError($error),
 		);
 
 		$result = static::constructResult($job);
+		$result->setAnalyticsSource($analyticsSource);
 
 		// Same async boundary as onQueueJobExecute: prefer the clicked entity (ERR-002/AC-030),
 		// fall back to findTarget for the auto path.
@@ -1381,6 +1583,7 @@ abstract class AbstractOperation
 			$resultsArray['targetOwnerTypeId'],
 			$resultsArray['targetOwnerId'],
 			$resultsArray['fillFieldsEntityAllowed'],
+			$resultsArray['crmAiLaunchVersion'],
 		);
 
 		$class = static::PAYLOAD_CLASS;
@@ -1400,6 +1603,11 @@ abstract class AbstractOperation
 		if (is_array($additionalInfo) && array_key_exists('fillFieldsEntityAllowed', $additionalInfo))
 		{
 			$metadata['fillFieldsEntityAllowed'] = (bool)$additionalInfo['fillFieldsEntityAllowed'];
+		}
+
+		if (is_array($additionalInfo) && array_key_exists('crmAiLaunchVersion', $additionalInfo))
+		{
+			$metadata['crmAiLaunchVersion'] = $additionalInfo['crmAiLaunchVersion'];
 		}
 
 		if ($metadata === [])
@@ -1552,7 +1760,11 @@ abstract class AbstractOperation
 			->setActivityId($activityId)
 			->setActivityDirection($direction <= 0 ? CCrmActivityDirection::Incoming : $direction)
 			->setTotalScenarioDuration($totalScenarioDuration)
-			->setElement(Dictionary::ELEMENT_COPILOT_BUTTON)
+			->setElement(
+				$result->getAnalyticsSource() === Dictionary::ELEMENT_DROP_MENU
+					? Dictionary::ELEMENT_DROP_MENU
+					: Dictionary::ELEMENT_COPILOT_BUTTON,
+			)
 			->setStatus(CallParsingEvent::resolveStatusByJobResult($result))
 		;
 		$builder->buildEvent()->send();
@@ -1674,6 +1886,7 @@ abstract class AbstractOperation
 	private static function constructJobFinishEventBuilder(
 		EO_Queue $job,
 		bool $isSuccessfulResult = true,
+		?Result $result = null,
 	): ?JobFinishEventContract
 	{
 		if (in_array(static::TYPE_ID, self::EXCLUDED_OPERATION_TYPES, true))
@@ -1763,8 +1976,28 @@ abstract class AbstractOperation
 		{
 			$builder->setTargetProvider($target['provider']);
 		}
+		if ($builder instanceof AIBaseEvent && $target['provider'] === \Bitrix\Crm\Activity\Provider\Call::getId()
+			&& in_array(static::TYPE_ID, [
+				TranscribeCallRecording::TYPE_ID, SummarizeCallTranscription::TYPE_ID,
+				FillItemFieldsFromCallTranscription::TYPE_ID, ScoreCall::TYPE_ID,
+				ScoreCallV2::TYPE_ID, AnalyzeCommunication::TYPE_ID,
+			], true)
+			&& ($result === null ? self::getJobAnalyticsSource($job) : $result->getAnalyticsSource())
+				=== Dictionary::ELEMENT_DROP_MENU)
+		{
+			$builder->setElement(Dictionary::ELEMENT_DROP_MENU);
+		}
 
 		return $builder;
+	}
+
+	private static function getJobAnalyticsSource(EO_Queue $job, ?Context $context = null): ?string
+	{
+		$source = $context?->getParameters()['additionalInfo']['analyticsSource']
+			?? JobRepository::getInstance()->getContextAdditionalInfoByJobId($job->getId())['analyticsSource']
+			?? null;
+
+		return $source === Dictionary::ELEMENT_DROP_MENU ? $source : null;
 	}
 
 	/**

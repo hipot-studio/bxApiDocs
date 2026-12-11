@@ -8,10 +8,13 @@ use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
+use Bitrix\BIConnector\Internal\Operation\Builder\Dataset\WriteDatasetOperations;
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
 use Bitrix\BIConnector\Internal\Operation\Builder\Refusal;
 use Bitrix\BIConnector\Internal\Operation\Builder\SupersetIdentity;
+use Bitrix\Main\Error;
 use Bitrix\Main\Result;
+use Bitrix\Main\Web\Json;
 
 /**
  * Columns of a physical table of the BI database, the answer of get_bi_table_schema: `tableName`, `schema`
@@ -81,6 +84,21 @@ final class GetTableSchemaOperation
 		);
 		if ($response->hasErrors())
 		{
+			if ($response->isMissingTableMetadata())
+			{
+				$displayName = substr(Json::encode($tableName, Json::DEFAULT_OPTIONS | JSON_UNESCAPED_SLASHES), 1, -1);
+
+				$result = (new Result())
+					->addError(new Error(
+						WriteDatasetOperations::unavailableTableMessage($displayName),
+						FailureCode::InvalidArgument->value,
+					))
+					->setData(['argumentPath' => 'tableName'])
+				;
+
+				return Refusal::withSourceError($result, $response->getSourceError());
+			}
+
 			// Superset answers a table closed by the rights of the actor as it answers a missing one; both are told
 			// alike, so that the answer does not confirm that a closed table exists. Not NotFound: the REST answer
 			// of that code names a record by a numeric id, and a table has a name.
@@ -103,6 +121,7 @@ final class GetTableSchemaOperation
 					'table' => $tableName,
 					'schema' => $schema,
 				],
+				$response->getSourceError(),
 			);
 		}
 

@@ -5,6 +5,7 @@ namespace Bitrix\Crm\Service;
 use Bitrix\Crm\FieldMultiTable;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Multifield;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
 use Bitrix\Main\ArgumentTypeException;
 use Bitrix\Main\Error;
 use Bitrix\Main\ORM\Data\DataManager;
@@ -40,6 +41,13 @@ class MultifieldStorage
 		}
 
 		return $collection;
+	}
+
+	final public function getFresh(ItemIdentifier $owner): Multifield\Collection
+	{
+		$this->clearCache($owner);
+
+		return $this->get($owner);
 	}
 
 	private function getFromCache(ItemIdentifier $owner): ?Multifield\Collection
@@ -388,7 +396,7 @@ class MultifieldStorage
 
 		//todo move saving and validation logic to FieldMultiTable
 		return $this->fieldMulti->saveBulk(
-			\CCrmOwnerType::ResolveName($owner->getEntityTypeId()),
+			OwnerEntityIdConverter::toEntityId($owner->getEntityTypeId()),
 			$owner->getEntityId(),
 			$toAddCompatibleArray,
 			$toUpdateCompatibleArray,

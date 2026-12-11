@@ -133,7 +133,9 @@ class StorageManager
 				$folder = $file->getParent();
 				if($folder !== null)
 				{
-					if((isset($codeMap[$folder->getXmlId()]) || $folder->getCode() === \Bitrix\Disk\SpecificFolder::CODE_FOR_UPLOADED_FILES)
+					if((isset($codeMap[$folder->getXmlId()])
+						|| $folder->getCode() === \Bitrix\Disk\SpecificFolder::CODE_FOR_UPLOADED_FILES
+						|| Disk\HiddenStorage::isPersonPhotoFile($file))
 						&& $file->countAttachedObjects() == 0
 					)
 					{

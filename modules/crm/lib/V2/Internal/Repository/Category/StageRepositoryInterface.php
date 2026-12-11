@@ -80,7 +80,7 @@ interface StageRepositoryInterface
 	 * and the boundary refuses to move a stage anywhere, and a stage this domain creates is never a
 	 * system one.
 	 */
-	public const WRITABLE_FIELDS = ['name', 'color', 'semantics', 'sort'];
+	public const WRITABLE_FIELDS = ['name', 'color', 'description', 'semantics', 'sort'];
 
 	public function getById(int $categoryId, string $stageId): ?StageData;
 

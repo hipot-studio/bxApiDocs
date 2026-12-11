@@ -39,6 +39,7 @@ class ClientProfileReader
 	/** The parts a name of a contact is put together of - the format of it belongs to the portal. */
 	private const CONTACT_SELECT = [
 		Item::FIELD_NAME_ID,
+		Item::FIELD_NAME_CATEGORY_ID,
 		Item::FIELD_NAME_HONORIFIC,
 		Item::FIELD_NAME_NAME,
 		Item::FIELD_NAME_SECOND_NAME,
@@ -51,8 +52,26 @@ class ClientProfileReader
 		SummaryLimits::PROFILE_COMMENT_ALIAS,
 	];
 
+	/**
+	 * The keys of the profile and the fields each is made of: a key goes when any of them is closed to the reader.
+	 * Whether the client has an address of a type closed to him is no fact he is told either.
+	 */
+	private const FIELDS_OF_PROFILE_KEYS = [
+		'createdAt' => [Item::FIELD_NAME_CREATED_TIME],
+		'lastInteractionAt' => ['LAST_COMMUNICATION_TIME'],
+		'post' => [Item::FIELD_NAME_POST],
+		'industry' => [Item\Company::FIELD_NAME_INDUSTRY],
+		'employees' => [Item\Company::FIELD_NAME_EMPLOYEES],
+		'revenue' => [Item\Company::FIELD_NAME_REVENUE, Item::FIELD_NAME_CURRENCY_ID],
+		'comments' => [Item::FIELD_NAME_COMMENTS],
+		'hasPhone' => ['PHONE'],
+		'hasEmail' => ['EMAIL'],
+		'hasMessenger' => ['IM'],
+	];
+
 	private const COMPANY_SELECT = [
 		Item::FIELD_NAME_ID,
+		Item::FIELD_NAME_CATEGORY_ID,
 		Item::FIELD_NAME_TITLE,
 		Item::FIELD_NAME_ASSIGNED,
 		Item\Company::FIELD_NAME_INDUSTRY,
@@ -65,7 +84,11 @@ class ClientProfileReader
 		SummaryLimits::PROFILE_COMMENT_ALIAS,
 	];
 
-	public function read(ItemIdentifier $client): SummarySection
+	/**
+	 * @param SummaryConcealment|null $concealment the fields closed to the reader in the pipeline of the client
+	 * leave the profile, a fact made of one of them as well
+	 */
+	public function read(ItemIdentifier $client, ?SummaryConcealment $concealment = null): SummarySection
 	{
 		$markers = $this->readMarkers($client);
 		if ($markers === [])
@@ -88,6 +111,14 @@ class ClientProfileReader
 			}
 		}
 
+		if ($concealment?->mayClose())
+		{
+			$categoryId = $item?->isCategoriesSupported() ? $item->getCategoryId() : null;
+			$closed = $concealment->closedNames($client->getEntityTypeId(), $categoryId);
+			$profile = self::withoutClosed($profile, $closed);
+			$isCommentTruncated = $isCommentTruncated && isset($profile['comments']);
+		}
+
 		if ($profile === [])
 		{
 			return SummarySection::empty();
@@ -97,6 +128,34 @@ class ClientProfileReader
 			$profile,
 			$isCommentTruncated ? TruncationReason::LengthLimit : null,
 		);
+	}
+
+	/**
+	 * @param array<string, mixed> $profile
+	 * @param array<string, true> $closed the canonical names closed to the reader
+	 * @return array<string, mixed>
+	 */
+	private static function withoutClosed(array $profile, array $closed): array
+	{
+		if ($closed === [])
+		{
+			return $profile;
+		}
+
+		foreach (self::FIELDS_OF_PROFILE_KEYS as $key => $fields)
+		{
+			foreach ($fields as $field)
+			{
+				if (isset($closed[$field]))
+				{
+					unset($profile[$key]);
+
+					break;
+				}
+			}
+		}
+
+		return $profile;
 	}
 
 	/**

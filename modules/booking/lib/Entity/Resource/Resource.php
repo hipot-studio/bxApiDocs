@@ -28,6 +28,9 @@ class Resource implements EntityInterface
 	private int $counter = 0;
 	private bool|null $isMain = null;
 	private bool|null $isDeleted = null;
+	private bool $isOverbookingAllowed = true;
+	private bool $isDealCreationEnabled = true;
+	private int|null $dealCategoryId = null;
 
 	private bool $isInfoNotificationOn = true;
 	private int $infoNotificationDelay = 0;
@@ -55,6 +58,9 @@ class Resource implements EntityInterface
 	private int|null $createdAt = null;
 	private int|null $updatedAt = null;
 	private int|null $deletedAt = null;
+	private int|null $unavailableFrom = null;
+	private int|null $unavailableUntil = null;
+	private bool $isUnavailabilityLoaded = false;
 	private ResourceLinkedEntityCollection|null $entityCollection = null;
 	private ResourceSkuCollection|null $skuCollection = null;
 	private ResourceSkuCollection|null $skuYandexCollection = null;
@@ -486,6 +492,52 @@ class Resource implements EntityInterface
 		return $this;
 	}
 
+	public function getUnavailableFrom(): int|null
+	{
+		return $this->unavailableFrom;
+	}
+
+	public function setUnavailableFrom(int|null $unavailableFrom): self
+	{
+		$this->unavailableFrom = $unavailableFrom;
+		$this->isUnavailabilityLoaded = true;
+
+		return $this;
+	}
+
+	public function getUnavailableUntil(): int|null
+	{
+		return $this->unavailableUntil;
+	}
+
+	public function setUnavailableUntil(int|null $unavailableUntil): self
+	{
+		$this->unavailableUntil = $unavailableUntil;
+		$this->isUnavailabilityLoaded = true;
+
+		return $this;
+	}
+
+	/**
+	 * A resource read without the DATA block carries no period at all, which is not the same as "not closed".
+	 */
+	public function isUnavailabilityLoaded(): bool
+	{
+		return $this->isUnavailabilityLoaded;
+	}
+
+	/**
+	 * Saved without a period, the resource keeps the one stored, whatever was written there since it was read.
+	 */
+	public function unsetUnavailability(): self
+	{
+		$this->unavailableFrom = null;
+		$this->unavailableUntil = null;
+		$this->isUnavailabilityLoaded = false;
+
+		return $this;
+	}
+
 	public function getCounter(): int
 	{
 		return $this->counter;
@@ -535,6 +587,46 @@ class Resource implements EntityInterface
 		return $this;
 	}
 
+	public function isOverbookingAllowed(): bool
+	{
+		return $this->isOverbookingAllowed;
+	}
+
+	public function setOverbookingAllowed(bool $isOverbookingAllowed): self
+	{
+		$this->isOverbookingAllowed = $isOverbookingAllowed;
+
+		return $this;
+	}
+
+	public function isDealCreationEnabled(): bool
+	{
+		return $this->isDealCreationEnabled;
+	}
+
+	public function setDealCreationEnabled(bool $isDealCreationEnabled): self
+	{
+		$this->isDealCreationEnabled = $isDealCreationEnabled;
+
+		return $this;
+	}
+
+	public function getDealCategoryId(): int|null
+	{
+		return $this->dealCategoryId;
+	}
+
+	/**
+	 * The switch and the category are independent: a resource that creates no deals still remembers the
+	 * funnel it would create them in. Zero is the identifier of a real funnel, so "nothing chosen" is null.
+	 */
+	public function setDealCategoryId(int|null $dealCategoryId): self
+	{
+		$this->dealCategoryId = $dealCategoryId;
+
+		return $this;
+	}
+
 	public function getEntityCollection(): ResourceLinkedEntityCollection
 	{
 		return $this->entityCollection;
@@ -577,6 +669,9 @@ class Resource implements EntityInterface
 			'avatar' => $this->avatar?->toArray(),
 			'type' => $this->type?->toArray(),
 			'isMain' => $this->isMain,
+			'isOverbookingAllowed' => $this->isOverbookingAllowed,
+			'isDealCreationEnabled' => $this->isDealCreationEnabled,
+			'dealCategoryId' => $this->dealCategoryId,
 			'isDeleted' => $this->isDeleted,
 			'name' => $this->name,
 			'description' => $this->description,
@@ -606,6 +701,8 @@ class Resource implements EntityInterface
 			'createdAt' => $this->createdAt,
 			'updatedAt' => $this->updatedAt,
 			'deletedAt' => $this->deletedAt,
+			'unavailableFrom' => $this->unavailableFrom,
+			'unavailableUntil' => $this->unavailableUntil,
 			'counter' => $this->counter,
 			'entities' => $this->entityCollection->toArray(),
 			'skus' => $this->skuCollection->toArray(),
@@ -635,6 +732,21 @@ class Resource implements EntityInterface
 			->setUpdatedAt(isset($props['updatedAt']) ? (int)$props['updatedAt'] : null)
 			->setDeletedAt(isset($props['deletedAt']) ? (int)$props['deletedAt'] : null)
 		;
+
+		// a field the array never carried leaves the period unknown rather than empty
+		if (array_key_exists('unavailableUntil', $props))
+		{
+			$resource->setUnavailableUntil(
+				$props['unavailableUntil'] === null ? null : (int)$props['unavailableUntil'],
+			);
+		}
+
+		if (array_key_exists('unavailableFrom', $props))
+		{
+			$resource->setUnavailableFrom(
+				$props['unavailableFrom'] === null ? null : (int)$props['unavailableFrom'],
+			);
+		}
 
 		if (isset($props['isInfoNotificationOn']))
 		{
@@ -732,6 +844,21 @@ class Resource implements EntityInterface
 			$resource->setMain((bool)$props['isMain']);
 		}
 
+		if (isset($props['isOverbookingAllowed']))
+		{
+			$resource->setOverbookingAllowed((bool)$props['isOverbookingAllowed']);
+		}
+
+		if (isset($props['isDealCreationEnabled']))
+		{
+			$resource->setDealCreationEnabled((bool)$props['isDealCreationEnabled']);
+		}
+
+		if (isset($props['dealCategoryId']))
+		{
+			$resource->setDealCategoryId(self::readDealCategoryId($props['dealCategoryId']));
+		}
+
 		if (isset($props['isDeleted']))
 		{
 			$resource->setDeleted((bool)$props['isDeleted']);
@@ -753,5 +880,19 @@ class Resource implements EntityInterface
 		}
 
 		return $resource;
+	}
+
+	/**
+	 * Zero is the identifier of a real funnel, so a value that is no identifier at all is refused instead of
+	 * quietly becoming that funnel.
+	 */
+	private static function readDealCategoryId(mixed $value): int
+	{
+		if (is_int($value) || (is_string($value) && preg_match('/^-?\d+$/D', $value) === 1))
+		{
+			return (int)$value;
+		}
+
+		throw new InvalidArgumentException('Invalid value for dealCategoryId');
 	}
 }

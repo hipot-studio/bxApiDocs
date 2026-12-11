@@ -48,6 +48,30 @@ class RangeCollection extends BaseEntityCollection
 		return new RangeCollection(...$this->baseDiff($collectionToCompare));
 	}
 
+	protected function baseDiff(BaseEntityCollection $collectionToCompare): array
+	{
+		$result = [];
+		$candidates = $collectionToCompare->collectionItems;
+
+		foreach ($this->collectionItems as $entity)
+		{
+			/** @var Range $candidate */
+			foreach ($candidates as $key => $candidate)
+			{
+				if ($entity->isEqual($candidate))
+				{
+					unset($candidates[$key]);
+
+					continue 2;
+				}
+			}
+
+			$result[] = $entity;
+		}
+
+		return $result;
+	}
+
 	public function merge(
 		RangeCollection $rangeCollection,
 		DateTimeImmutable $date

@@ -57,6 +57,9 @@ class EntityAddress
 
 	private static $FIELD_INFOS = null;
 
+	/** @var int the writes and deletions of addresses under way, {@see self::changeAddresses()} */
+	private static int $changesOfAddresses = 0;
+
 	public static function getFieldsInfo()
 	{
 		if(!self::$FIELD_INFOS)
@@ -867,6 +870,7 @@ class EntityAddress
 		$locationAddressId = isset($param['ID']) ? (int)$param['ID'] : 0;
 		if ($locationAddressId > 0 && static::isLocationModuleIncluded())
 		{
+			$leadIds = [];
 			$res = AddressTable::getList(
 				['filter' => ['=LOC_ADDR_ID' => $locationAddressId]]
 			);
@@ -924,7 +928,16 @@ class EntityAddress
 					$event = new Main\Event('crm', 'OnAfterAddressRegister', array('fields' => $fields));
 					$event->send();
 					//endregion Send event
+
+					if ((int)$row['ENTITY_TYPE_ID'] === CCrmOwnerType::Lead)
+					{
+						$leadIds[(int)$row['ENTITY_ID']] = true;
+					}
 				}
+			}
+			foreach (array_keys($leadIds) as $leadId)
+			{
+				self::rebuildSearchContentOfLead($leadId);
 			}
 		}
 	}
@@ -935,7 +948,74 @@ class EntityAddress
 		$locationAddressId = isset($param['ID']) ? (int)$param['ID'] : 0;
 		if ($locationAddressId > 0)
 		{
+			// An address this module deletes itself belongs to a change of addresses that builds the index at its end.
+			$leadIds = self::$changesOfAddresses > 0 ? [] : array_column(
+				AddressTable::getList([
+					'select' => ['ENTITY_ID'],
+					'filter' => ['=LOC_ADDR_ID' => $locationAddressId, '=ENTITY_TYPE_ID' => CCrmOwnerType::Lead],
+				])->fetchAll(),
+				'ENTITY_ID',
+			);
 			AddressTable::dropLocationAddressLink($locationAddressId);
+			foreach (array_unique($leadIds) as $leadId)
+			{
+				self::rebuildSearchContentOfLead((int)$leadId);
+			}
+		}
+	}
+
+	/**
+	 * The search index of a lead holds its address, printed out of the address the module location keeps: it is
+	 * built anew once that address is changed or gone.
+	 */
+	private static function rebuildSearchContentOfLead(int $leadId): void
+	{
+		Search\SearchContentBuilderFactory::create(CCrmOwnerType::Lead)->build($leadId, ['checkExist' => true]);
+	}
+
+	/**
+	 * Runs a write or a deletion of addresses. The search index of a lead holds its address: a change of the
+	 * addresses of a lead ends with one build of its index, once the rows and the addresses of the module location
+	 * are written or deleted, and the builds asked for on the way wait for it.
+	 *
+	 * @param array<int, array{0: mixed, 1: mixed}> $owners the type and the identifier of each entity whose
+	 *     addresses change
+	 */
+	private static function changeAddresses(array $owners, \Closure $change): mixed
+	{
+		$leadIds = [];
+		foreach ($owners as [$entityTypeId, $entityId])
+		{
+			if ((int)$entityTypeId === CCrmOwnerType::Lead && (int)$entityId > 0)
+			{
+				$leadIds[(int)$entityId] = true;
+			}
+		}
+
+		self::$changesOfAddresses++;
+		try
+		{
+			if (empty($leadIds))
+			{
+				return $change();
+			}
+
+			return Search\SearchContentBuildDeferral::run(
+				CCrmOwnerType::Lead,
+				static function () use ($change, $leadIds): mixed {
+					$result = $change();
+					foreach (array_keys($leadIds) as $leadId)
+					{
+						self::rebuildSearchContentOfLead($leadId);
+					}
+
+					return $result;
+				},
+			);
+		}
+		finally
+		{
+			self::$changesOfAddresses--;
 		}
 	}
 
@@ -1229,6 +1309,14 @@ class EntityAddress
 
 	public static function register($entityTypeID, $entityID, $typeID, array $data, array $options = [])
 	{
+		self::changeAddresses(
+			[[$entityTypeID, $entityID]],
+			static fn () => static::writeAddress($entityTypeID, $entityID, $typeID, $data, $options),
+		);
+	}
+
+	private static function writeAddress($entityTypeID, $entityID, $typeID, array $data, array $options = [])
+	{
 		if(!is_int($entityTypeID))
 		{
 			$entityTypeID = (int)$entityTypeID;
@@ -1449,6 +1537,14 @@ class EntityAddress
 	}
 	public static function unregister($entityTypeID, $entityID, $typeID)
 	{
+		self::changeAddresses(
+			[[$entityTypeID, $entityID]],
+			static fn () => static::deleteAddress($entityTypeID, $entityID, $typeID),
+		);
+	}
+
+	private static function deleteAddress($entityTypeID, $entityID, $typeID)
+	{
 		if(!is_int($entityTypeID))
 		{
 			$entityTypeID = (int)$entityTypeID;
@@ -1525,14 +1621,27 @@ class EntityAddress
 
 	public static function rebind($oldEntityTypeID, $oldEntityID, $newEntityTypeID, $newEntityID)
 	{
-		self::deleteByEntity($newEntityTypeID, $newEntityID);
-		AddressTable::rebind($oldEntityTypeID, $oldEntityID, $newEntityTypeID, $newEntityID);
+		self::changeAddresses(
+			[[$oldEntityTypeID, $oldEntityID], [$newEntityTypeID, $newEntityID]],
+			static function () use ($oldEntityTypeID, $oldEntityID, $newEntityTypeID, $newEntityID): void {
+				self::deleteByEntity($newEntityTypeID, $newEntityID);
+				AddressTable::rebind($oldEntityTypeID, $oldEntityID, $newEntityTypeID, $newEntityID);
+			},
+		);
 
 		CCrmEntitySelectorHelper::clearPrepareRequisiteDataCacheByEntity($oldEntityTypeID, $oldEntityID);
 		CCrmEntitySelectorHelper::clearPrepareRequisiteDataCacheByEntity($newEntityTypeID, $newEntityID);
 	}
 
 	public static function deleteByEntity($entityTypeID, $entityID)
+	{
+		self::changeAddresses(
+			[[$entityTypeID, $entityID]],
+			static fn () => static::deleteAddressesOf($entityTypeID, $entityID),
+		);
+	}
+
+	private static function deleteAddressesOf($entityTypeID, $entityID)
 	{
 		if(!is_int($entityTypeID))
 		{

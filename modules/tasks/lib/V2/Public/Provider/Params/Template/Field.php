@@ -80,6 +80,7 @@ enum Field: string
 		self::Accomplices,
 		self::Auditors,
 		self::ResponsibleCollection,
+		self::ResponsibleLastName,
 		self::Files,
 		self::Tags,
 		self::DependsOn,

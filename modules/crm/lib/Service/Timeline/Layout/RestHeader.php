@@ -25,6 +25,8 @@ class RestHeader extends Header
 		}
 		unset($data['changeStreamButton']);
 		unset($data['user']);
+		// The answer of REST tells no author by `userId` and keeps its fields as they were.
+		unset($data['isUserHidden']);
 
 		return $data;
 	}

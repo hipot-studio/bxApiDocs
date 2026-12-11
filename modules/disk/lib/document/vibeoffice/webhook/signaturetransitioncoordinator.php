@@ -15,33 +15,58 @@ use Throwable;
 
 final class SignatureTransitionCoordinator
 {
+	private const DEFAULT_POLL_INTERVAL = 60;
+	private const CALM_POLL_MIN = 1800;
+	private const CALM_POLL_MAX = 3600;
+
 	public static function runAgent(): string
 	{
-		(new self())->run();
+		global $pPERIOD;
+		$pPERIOD = self::DEFAULT_POLL_INTERVAL;
+		[, $pPERIOD] = (new self())->execute();
 
 		return '\\' . self::class . '::runAgent();';
 	}
 
 	public function run(): Result
 	{
+		return $this->execute()[0];
+	}
+
+	/** @return array{0: Result, 1: int} */
+	private function execute(): array
+	{
+		$calm = false;
 		try
 		{
 			$configuration = new Configuration();
-			$managed = $configuration->getManagedState();
-			$registration = (new OnlyOffice\Configuration())->getStoredCloudRegistrationData();
-			if (!is_string($managed['hostId'] ?? null) || $registration === null
-				|| !$configuration->hasReadableCredentials())
-			{
-				return (new Result())->setData(['available' => false]);
-			}
-			return (new ConnectionGuard(configuration: $configuration))->withLock(function () use (
-				$configuration, $registration, $managed,
+			$result = (new ConnectionGuard(configuration: $configuration))->withLock(function () use (
+				$configuration, &$calm,
 			): Result {
+				$stored = $configuration->getStoredConnectionState();
+				$hostId = $stored['managed']['hostId'] ?? null;
+				$registration = is_string($hostId) && $stored['complete'] === true
+					? (new OnlyOffice\Configuration())->getStoredCloudRegistrationData() : null;
+				if ($registration === null)
+				{
+					$calm = true;
+
+					return (new Result())->setData(['available' => false]);
+				}
+				$current = (new SignaturePolicyRepository())->getCurrent();
+				if ($current !== null && $current['HOST_ID'] === $hostId && $current['PHASE'] === 'complete'
+					&& (int)$current['RECEIVE_MIN'] === 2 && !$configuration->hasLocalCredentialOverride())
+				{
+					$calm = true;
+
+					return (new Result())->setData(['available' => true, 'pending' => false]);
+				}
+				$entry = $current['PHASE'] ?? null;
 				$client = new RegistrationClient($registration['serverHost']);
 				$clientId = $registration['clientId'];
-				$keyId = $configuration->getKeyId();
+				$keyId = $stored['keyId'];
 
-				return $this->advance($managed['hostId'], static function (
+				$result = $this->advance($hostId, static function (
 					string $operation, array $parameters,
 				) use ($client, $clientId, $keyId): Result {
 					return match ($operation) {
@@ -54,11 +79,19 @@ final class SignatureTransitionCoordinator
 						),
 					};
 				});
+				$pending = $result->getData()['pending'] ?? null;
+				$calm = $result->isSuccess() && $pending === false && ($entry === null || $entry === 'legacy');
+
+				return $result;
 			});
+
+			$period = $calm ? random_int(self::CALM_POLL_MIN, self::CALM_POLL_MAX) : self::DEFAULT_POLL_INTERVAL;
+
+			return [$result, $period];
 		}
 		catch (Throwable)
 		{
-			return $this->failure();
+			return [$this->failure(), self::DEFAULT_POLL_INTERVAL];
 		}
 	}
 

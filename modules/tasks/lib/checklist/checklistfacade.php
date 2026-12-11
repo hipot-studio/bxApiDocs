@@ -358,6 +358,12 @@ abstract class CheckListFacade
 
 		$code = 'ACTION_NOT_ALLOWED';
 
+		if (!static::isItemBoundToEntity($entityId, $checkList))
+		{
+			$updateResult = static::addErrorToResult($updateResult, $code, self::ACTION_MODIFY);
+			return $updateResult;
+		}
+
 		if (
 			array_key_exists('IS_COMPLETE', $fields)
 			&& count($fields) === 1
@@ -470,6 +476,13 @@ abstract class CheckListFacade
 	{
 		$deleteResult = new Result();
 
+		if (!static::isItemBoundToEntity($entityId, $checkList))
+		{
+			$code = 'ACTION_NOT_ALLOWED';
+			$deleteResult = static::addErrorToResult($deleteResult, $code, self::ACTION_REMOVE);
+			return $deleteResult;
+		}
+
 		$items = static::getByEntityId($entityId);
 		$itemsTree = static::getObjectStructuredRoots($items, $entityId, $userId);
 
@@ -556,11 +569,9 @@ abstract class CheckListFacade
 
 		$deleteLeafResult = new Result();
 
-		if (!static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_EDIT, $checkList))
+		if ($refusal = static::guardItemWrite($entityId, $userId, $checkList, self::ACTION_REMOVE))
 		{
-			$code = 'ACTION_NOT_ALLOWED';
-			$deleteLeafResult = static::addErrorToResult($deleteLeafResult, $code, self::ACTION_REMOVE);
-			return $deleteLeafResult;
+			return $refusal;
 		}
 
 		$id = $checkList->getFields()['ID'];
@@ -776,6 +787,8 @@ abstract class CheckListFacade
 		$plan['REMOVE_IDS'] = array_values($checkedRemoveIds);
 
 		$mergeResult = new Result();
+		$previousItemsToMerge = static::$oldItemsToMerge;
+		$mergeCompleted = false;
 		static::$oldItemsToMerge = $plan['OLD_ITEMS'];
 
 		static::doMergePreActions($entityId, $userId);
@@ -828,13 +841,26 @@ abstract class CheckListFacade
 			static::doDeletePostActions($entityId, $userId, ['ITEMS' => $itemsToRemove]);
 
 			static::doMergePostActions($entityId, $userId, ['ITEMS' => $traversedItems, 'PARAMETERS' => $parameters]);
+
+			$mergeCompleted = true;
 		}
 		finally
 		{
 			static::disableDeferredActionsMode();
+			if (!$mergeCompleted)
+			{
+				static::$oldItemsToMerge = $previousItemsToMerge;
+			}
 		}
 
-		static::onAfterMerge($traversedItems, $userId, $entityId, $parameters);
+		try
+		{
+			static::onAfterMerge($traversedItems, $userId, $entityId, $parameters);
+		}
+		finally
+		{
+			static::$oldItemsToMerge = $previousItemsToMerge;
+		}
 
 		return $mergeResult;
 	}
@@ -994,7 +1020,10 @@ abstract class CheckListFacade
 	{
 		$moveResult = new Result();
 
-		if (!static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_EDIT, $itemToMove))
+		if (
+			!static::isItemBoundToEntity($entityId, $itemToMove)
+			|| !static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_EDIT, $itemToMove)
+		)
 		{
 			$code = 'ACTION_NOT_ALLOWED';
 			$moveResult = static::addErrorToResult($moveResult, $code, self::ACTION_REORDER);
@@ -1092,6 +1121,13 @@ abstract class CheckListFacade
 	{
 		$completeAllResult = new Result();
 
+		if (!static::isItemBoundToEntity($entityId, $checkList))
+		{
+			$code = 'ACTION_NOT_ALLOWED';
+			$completeAllResult = static::addErrorToResult($completeAllResult, $code, self::ACTION_TOGGLE);
+			return $completeAllResult;
+		}
+
 		$items = static::getByEntityId($entityId);
 		$itemsTree = static::getObjectStructuredRoots($items, $entityId, $userId);
 
@@ -1147,11 +1183,9 @@ abstract class CheckListFacade
 	{
 		$addMembersResult = new Result();
 
-		if (!static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_EDIT, $checkList))
+		if ($refusal = static::guardItemWrite($entityId, $userId, $checkList, self::ACTION_MODIFY))
 		{
-			$code = 'ACTION_NOT_ALLOWED';
-			$addMembersResult = static::addErrorToResult($addMembersResult, $code, self::ACTION_MODIFY);
-			return $addMembersResult;
+			return $refusal;
 		}
 
 		$fieldsChecking = static::checkFields(['MEMBERS' => $members]);
@@ -1192,13 +1226,9 @@ abstract class CheckListFacade
 	 */
 	public static function removeMembers($entityId, $userId, $checkList, $membersIds)
 	{
-		$removeMembersResult = new Result();
-
-		if (!static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_EDIT, $checkList))
+		if ($refusal = static::guardItemWrite($entityId, $userId, $checkList, self::ACTION_MODIFY))
 		{
-			$code = 'ACTION_NOT_ALLOWED';
-			$removeMembersResult = static::addErrorToResult($removeMembersResult, $code, self::ACTION_MODIFY);
-			return $removeMembersResult;
+			return $refusal;
 		}
 
 		$checkList->removeMembers($membersIds);
@@ -1221,11 +1251,9 @@ abstract class CheckListFacade
 	{
 		$addAttachmentResult = new Result();
 
-		if (!static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_EDIT, $checkList))
+		if ($refusal = static::guardItemWrite($entityId, $userId, $checkList, self::ACTION_MODIFY))
 		{
-			$code = 'ACTION_NOT_ALLOWED';
-			$addAttachmentResult = static::addErrorToResult($addAttachmentResult, $code, self::ACTION_MODIFY);
-			return $addAttachmentResult;
+			return $refusal;
 		}
 
 		try
@@ -1264,13 +1292,9 @@ abstract class CheckListFacade
 	 */
 	public static function addAttachmentsFromDisk($entityId, $userId, $checkList, $filesIds)
 	{
-		$addAttachmentsResult = new Result();
-
-		if (!static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_EDIT, $checkList))
+		if ($refusal = static::guardItemWrite($entityId, $userId, $checkList, self::ACTION_MODIFY))
 		{
-			$code = 'ACTION_NOT_ALLOWED';
-			$addAttachmentsResult = static::addErrorToResult($addAttachmentsResult, $code, self::ACTION_MODIFY);
-			return $addAttachmentsResult;
+			return $refusal;
 		}
 
 		$checkList->addAttachments($filesIds);
@@ -1296,13 +1320,9 @@ abstract class CheckListFacade
 	 */
 	public static function removeAttachments($entityId, $userId, $checkList, $attachmentsIds)
 	{
-		$removeAttachmentsResult = new Result();
-
-		if (!static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_EDIT, $checkList))
+		if ($refusal = static::guardItemWrite($entityId, $userId, $checkList, self::ACTION_MODIFY))
 		{
-			$code = 'ACTION_NOT_ALLOWED';
-			$removeAttachmentsResult = static::addErrorToResult($removeAttachmentsResult, $code, self::ACTION_MODIFY);
-			return $removeAttachmentsResult;
+			return $refusal;
 		}
 
 		$checkList->removeAttachments($attachmentsIds);
@@ -1315,6 +1335,51 @@ abstract class CheckListFacade
 	{
 		$accessController = static::getAccessControllerClass();
 		return $accessController::can($userId, $action, $entityId, $params);
+	}
+
+	/**
+	 * Checks that the item an operation is addressed to belongs to the entity it is performed on.
+	 *
+	 * An item carrying no ENTITY_ID passes on purpose: adding an item asks for rights before the
+	 * entity is assigned to it, so at that point there is nothing to compare against. The check
+	 * therefore covers an existing item only as far as the caller supplies its binding, and a
+	 * caller addressing an existing item is required to read it with the entity in the filter.
+	 * An item built from a bare ID carries no binding and is not verified here.
+	 *
+	 * @param int $entityId
+	 * @param CheckList $checkList
+	 * @return bool
+	 */
+	protected static function isItemBoundToEntity($entityId, $checkList): bool
+	{
+		$itemEntityId = (int)($checkList->getFields()['ENTITY_ID'] ?? 0);
+
+		return $itemEntityId <= 0 || $itemEntityId === (int)$entityId;
+	}
+
+	/**
+	 * Checks that the item belongs to the entity and that the user may edit its checklist.
+	 * A single item write refusing by ACTION_CHECKLIST_EDIT must go through this guard; one refusing
+	 * by another action, or leaving the rights to the calls it delegates to, still has to check
+	 * isItemBoundToEntity() on its own.
+	 *
+	 * @param int $entityId
+	 * @param int $userId
+	 * @param CheckList $checkList
+	 * @param int $action action code the refusal is reported for
+	 * @return Result|null refusal result, or null when the write is allowed
+	 */
+	protected static function guardItemWrite($entityId, $userId, $checkList, int $action): ?Result
+	{
+		if (
+			static::isItemBoundToEntity($entityId, $checkList)
+			&& static::checkAccess($entityId, $userId, ActionDictionary::ACTION_CHECKLIST_EDIT, $checkList)
+		)
+		{
+			return null;
+		}
+
+		return static::addErrorToResult(new Result(), 'ACTION_NOT_ALLOWED', $action);
 	}
 
 	abstract protected static function getAccessControllerClass(): string;

@@ -26,31 +26,39 @@ final class TypesFieldAssembler extends FieldAssembler
 		$this->router = Container::getInstance()->getRouter();
 	}
 
-	protected function prepareColumn($value)
+	protected function prepareRow(array $row): array
 	{
-		if (!is_array($value))
+		if (empty($this->getColumnIds()))
 		{
-			return '';
+			return $row;
 		}
 
-		return $this->prepareContent($value);
+		$row['columns'] ??= [];
+
+		$content = $this->prepareContent(
+			(int)($row['data']['ID'] ?? 0),
+			(array)($row['data']['TYPE_IDS'] ?? []),
+			(array)($row['data']['ADDITIONAL_TYPE_IDS'] ?? []),
+		);
+
+		foreach ($this->getColumnIds() as $columnId)
+		{
+			$row['columns'][$columnId] = $content;
+		}
+
+		return $row;
 	}
 
-	private function prepareContent(array $typeIds): string
+	private function prepareContent(int $automatedSolutionId, array $primaryTypeIds, array $additionalTypeIds): string
 	{
-		sort($typeIds);
+		$primaryTypeIds = $this->normalizeTypeIds($primaryTypeIds);
+		$additionalTypeIds = array_values(array_diff($this->normalizeTypeIds($additionalTypeIds), $primaryTypeIds));
 
-		$typesToRenderAsLinks = $typeIds;
-		$totalTypes = count($typesToRenderAsLinks);
-
-		if ($totalTypes > self::MAX_TYPES_IN_ROW)
-		{
-			$typesToRenderAsLinks = array_slice($typesToRenderAsLinks, 0, self::MAX_TYPES_IN_ROW);
-		}
+		$typeIds = array_merge($primaryTypeIds, $additionalTypeIds);
+		$totalTypes = count($typeIds);
+		$typesToRenderAsLinks = array_slice($typeIds, 0, self::MAX_TYPES_IN_ROW);
 
 		$links = [];
-		$customSectionId = null;
-
 		foreach ($typesToRenderAsLinks as $typeId)
 		{
 			$type = $this->getType($typeId);
@@ -59,20 +67,25 @@ final class TypesFieldAssembler extends FieldAssembler
 				continue;
 			}
 
-			$customSectionId ??= $type->getCustomSectionId();
-
 			$url = $this->router->getItemListUrlInCurrentView($type->getEntityTypeId());
+			$isPrimary = in_array($typeId, $primaryTypeIds, true);
 
 			$button = new Button([
 				'text' => $type->getTitle(),
 				'size' => Size::SMALL,
 				'color' => Color::SECONDARY,
-				'style' => AirButtonStyle::TINTED,
+				'style' => $isPrimary ? AirButtonStyle::TINTED : AirButtonStyle::OUTLINE_NO_ACCENT,
 				'air' => true,
 				'link' => $url?->getUri(),
 			]);
 
-			$links[] = $button->render();
+			$link = $button->render();
+			if ($isPrimary)
+			{
+				$link .= $this->renderPrimaryMark();
+			}
+
+			$links[] = $link;
 		}
 
 		$content = implode(' ', $links);
@@ -89,7 +102,7 @@ final class TypesFieldAssembler extends FieldAssembler
 			);
 
 			$url = $this->router->getExternalTypeListUrl()->addParams([
-				'AUTOMATED_SOLUTION' => $customSectionId,
+				'AUTOMATED_SOLUTION' => $automatedSolutionId,
 				'apply_filter' => 'Y',
 			]);
 
@@ -107,6 +120,26 @@ final class TypesFieldAssembler extends FieldAssembler
 		}
 
 		return $content;
+	}
+
+	/**
+	 * @return int[] unique positive ids in ascending order
+	 */
+	private function normalizeTypeIds(array $typeIds): array
+	{
+		$typeIds = array_unique(array_filter(array_map('intval', $typeIds), static fn(int $id) => $id > 0));
+		sort($typeIds);
+
+		return $typeIds;
+	}
+
+	private function renderPrimaryMark(): string
+	{
+		$text = htmlspecialcharsbx(
+			(string)Loc::getMessage('CRM_GRID_ROW_ASSEMBLER_AUTOMATED_SOLUTION_TYPES_PRIMARY'),
+		);
+
+		return '<visually-hidden>' . $text . '</visually-hidden>';
 	}
 
 	private function getType(int $id): ?Type

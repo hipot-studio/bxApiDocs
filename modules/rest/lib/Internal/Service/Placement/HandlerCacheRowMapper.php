@@ -17,21 +17,6 @@ final class HandlerCacheRowMapper
 	{
 	}
 
-	public function mapLegacyHandler(EO_Placement $handler): array
-	{
-		return $this->mapHandler($handler);
-	}
-
-	public function mapLegacyAccessCandidate(array $handler): array
-	{
-		return [
-			'ID' => (int)$handler['ID'],
-			'APP_ID' => $handler['APP_ID'],
-			'INSTALLED' => $handler['INSTALLED'],
-			'APP_ACCESS' => '',
-		];
-	}
-
 	public function mapOwnerAwareCollection(EO_Placement_Collection $collection): array
 	{
 		$result = [];

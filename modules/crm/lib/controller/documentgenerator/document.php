@@ -4,9 +4,11 @@ namespace Bitrix\Crm\Controller\DocumentGenerator;
 
 use Bitrix\Crm\Controller\ErrorCode;
 use Bitrix\Crm\Integration\DocumentGenerator\DataProvider\CrmEntityDataProvider;
+use Bitrix\Crm\Integration\DocumentGenerator\DocumentListAccessFilter;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\Integration\NotificationsManager;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Infrastructure\EventHandler\DocumentGenerator\DocumentListHandler;
 use Bitrix\DocumentGenerator\Context;
 use Bitrix\DocumentGenerator\DataProviderManager;
 use Bitrix\Main\Engine\ActionFilter\Csrf;
@@ -17,6 +19,7 @@ use Bitrix\Main\Engine\UrlManager;
 use Bitrix\Main\Error;
 use Bitrix\Main\HttpResponse;
 use Bitrix\Main\IO;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
 use Bitrix\Main\UI\PageNavigation;
 
@@ -133,6 +136,14 @@ class Document extends Base
 		}
 
 		$userPermissions = Container::getInstance()->getUserPermissions();
+		$normalization = (new DocumentListAccessFilter($userPermissions))->normalizeUserFilter($filter);
+		if (!$normalization->isSuccess())
+		{
+			$this->addErrors($normalization->getErrors());
+
+			return null;
+		}
+		$filter = $normalization->getData()['filter'];
 
 		$entityTypeId = $filter['entityTypeId'] ?? $filter['=entityTypeId'] ?? null;
 		if ($entityTypeId !== null && !is_numeric($entityTypeId))
@@ -164,6 +175,18 @@ class Document extends Base
 			return null;
 		}
 
+		$entityId = $filter['entityId'] ?? $filter['=entityId'] ?? null;
+		if (
+			$entityTypeId !== null
+			&& (is_int($entityId) || (is_string($entityId) && preg_match('/^[0-9]+$/D', $entityId) === 1))
+			&& !$userPermissions->item()->canRead($entityTypeId, (int)$entityId)
+		)
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+
 		$result = $this->proxyAction('listAction', [$this->prepareSelect($select), $order, $this->prepareFilter($filter, $entityTypeId), $pageNavigation]);
 		if (!$result instanceof Page)
 		{
@@ -171,6 +194,11 @@ class Document extends Base
 		}
 
 		$documents = $result->getItems();
+		// The values typed into a closed document may tell its client: the entry of it stays, they do not.
+		$documents = DocumentListHandler::withoutClosedValues(
+			$documents,
+			(int)Container::getInstance()->getContext()->getUserId(),
+		) + $documents;
 		foreach($documents as $key => &$document)
 		{
 			$document = $this->prepareDocumentData($document);
@@ -183,6 +211,11 @@ class Document extends Base
 	private function prepareSelect(array $select): array
 	{
 		$select = array_intersect($select, [...self::ALLOWED_LIST_FIELD, '*', 'entityTypeId', 'entityId', 'values']);
+		// An alias would put the values of a closed document under a name the cut of the answer does not know.
+		if (DocumentListHandler::mayCloseAnythingTo((int)Container::getInstance()->getContext()->getUserId()))
+		{
+			$select = array_values($select);
+		}
 
 		if (in_array('entityTypeId', $select))
 		{
@@ -209,6 +242,15 @@ class Document extends Base
 		{
 			$provider = DocumentGeneratorManager::getInstance()->getCrmOwnerTypeProvider($entityTypeId);
 			$filter['=provider'] = $provider ? mb_strtolower($provider) : $entityTypeId;
+			$filter[] = (new DocumentListAccessFilter(Container::getInstance()->getUserPermissions()))
+				->buildForType($entityTypeId)
+			;
+		}
+		else
+		{
+			$filter[] = (new DocumentListAccessFilter(Container::getInstance()->getUserPermissions()))
+				->buildForAllTypes()
+			;
 		}
 
 		// filter out '=entityTypeId', '>entityTypeId', etc.
@@ -488,7 +530,34 @@ class Document extends Base
 
 	public function bindToPaymentAction(\Bitrix\DocumentGenerator\Document $document, int $paymentId)
 	{
+		if (!$this->canBindToPayment($paymentId))
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+
 		DocumentGeneratorManager::getInstance()->bindDocumentToPayment($document->ID, $paymentId);
+	}
+
+	private function canBindToPayment(int $paymentId): bool
+	{
+		if ($paymentId <= 0 || !Loader::includeModule('sale'))
+		{
+			return false;
+		}
+
+		$payment = \Bitrix\Crm\Order\Payment::getList([
+			'select' => ['ID'],
+			'filter' => ['=ID' => $paymentId],
+			'limit' => 1,
+		])->fetch();
+		if (!$payment)
+		{
+			return false;
+		}
+
+		return Container::getInstance()->getUserPermissions()->item()->canUpdate(\CCrmOwnerType::OrderPayment, $paymentId);
 	}
 
 	public function showQrCodeAction(\Bitrix\DocumentGenerator\Document $document): ?Response\File

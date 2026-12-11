@@ -5,7 +5,7 @@ namespace Bitrix\BIConnector\Internal\Operation\Builder\Argument;
 final class ArgumentViolationFormatter
 {
 	public const PERIOD_MESSAGE = 'filters must contain a filter with filterType="time_range" and a non-empty '
-		. 'defaultValue. Example: {"name":"Период","filterType":"time_range","defaultValue":"Last quarter"}.';
+		. 'defaultValue. Example: {"name":"Период","filterType":"time_range","defaultValue":"Last day"}.';
 
 	public static function format(ArgumentViolation $violation): string
 	{

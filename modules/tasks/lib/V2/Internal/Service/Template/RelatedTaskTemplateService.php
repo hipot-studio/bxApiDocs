@@ -17,7 +17,7 @@ class RelatedTaskTemplateService
 	{
 	}
 
-	public function add(int $templateId, array $relatedTaskIds): Template
+	public function add(int $templateId, array $relatedTaskIds, bool $useConsistency): Template
 	{
 		Collection::normalizeArrayValuesByInt($relatedTaskIds, false);
 		if (empty($relatedTaskIds))
@@ -25,7 +25,7 @@ class RelatedTaskTemplateService
 			throw new ArgumentException('Empty related task IDs array provided.', 'relatedTaskIds');
 		}
 
-		$this->relatedTaskTemplateRepository->save($templateId, $relatedTaskIds);
+		$this->relatedTaskTemplateRepository->save($templateId, $relatedTaskIds, $useConsistency);
 
 		$current = $this->relatedTaskTemplateRepository->getRelatedTaskIds($templateId);
 
@@ -35,7 +35,7 @@ class RelatedTaskTemplateService
 		);
 	}
 
-	public function delete(int $templateId, array $relatedTaskIds): Template
+	public function delete(int $templateId, array $relatedTaskIds, bool $useConsistency): Template
 	{
 		Collection::normalizeArrayValuesByInt($relatedTaskIds, false);
 		if (empty($relatedTaskIds))
@@ -43,7 +43,11 @@ class RelatedTaskTemplateService
 			throw new ArgumentException('Empty related task IDs array provided.', 'relatedTaskIds');
 		}
 
-		$this->relatedTaskTemplateRepository->deleteByRelatedTaskIds($templateId, $relatedTaskIds);
+		$this->relatedTaskTemplateRepository->deleteByRelatedTaskIds(
+			$templateId,
+			$relatedTaskIds,
+			$useConsistency,
+		);
 
 		$current = $this->relatedTaskTemplateRepository->getRelatedTaskIds($templateId);
 

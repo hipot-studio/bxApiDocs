@@ -65,6 +65,11 @@ final class StatusArbiter extends Base
 			return parent::afterRequest($request, $response);
 		}
 
+		if ($response->isMissingTableMetadata() && $request->getAction() === '/table/getMetadata')
+		{
+			return parent::afterRequest($request, $response);
+		}
+
 		if (self::isServiceErrorCode($response->getStatus()))
 		{
 			// A response carrying errors is already journaled by the Logger middleware,

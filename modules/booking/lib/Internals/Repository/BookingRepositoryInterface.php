@@ -22,6 +22,28 @@ interface BookingRepositoryInterface
 		int|null $userId = null,
 	): Entity\Booking\BookingCollection;
 
+	/**
+	 * Sku link rows of the filtered bookings, grouped by a service and a crm product row pair.
+	 *
+	 * @return array<int, array{skuId: int, productRowId: int|null, count: int}>
+	 */
+	public function getSkuUsage(FilterInterface|null $filter = null): array;
+
+	/**
+	 * $afterId continues from the previous chunk: bookings leave the resource, so an offset would skip some.
+	 *
+	 * @return int[]
+	 */
+	public function getIdsOfResourceInPeriod(
+		int $resourceId,
+		int $from,
+		int $to,
+		int|null $limit = null,
+		int|null $afterId = null,
+	): array;
+
+	public function getCountOfResourceInPeriod(int $resourceId, int $from, int $to): int;
+
 	public function getIntersectionsList(
 		Entity\Booking\Booking $booking,
 		int|null $userId = null,
@@ -36,6 +58,18 @@ interface BookingRepositoryInterface
 		bool $withExternalData = true,
 		bool $withSkus = true,
 	): Entity\Booking\Booking|null;
+
+	/**
+	 * @param int[] $ids
+	 */
+	public function getByIds(
+		array $ids,
+		int $userId = 0,
+		bool $withCounters = true,
+		bool $withClientsData = true,
+		bool $withExternalData = true,
+		bool $withSkus = true,
+	): Entity\Booking\BookingCollection;
 
 	public function getByIdForManager(int $id): Entity\Booking\Booking|null;
 

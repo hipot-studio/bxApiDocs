@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Integration\Im;
 
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -158,7 +159,7 @@ class ActivityNotifier
 			return 0;
 		}
 
-		$subject = self::stringOf($notification, self::INPUT_SUBJECT);
+		$subject = self::subjectFor($activityId, self::stringOf($notification, self::INPUT_SUBJECT), $responsibleId);
 		$url = self::urlOf($activityId);
 
 		$payload = self::basePayload($notification, $activityId);
@@ -231,7 +232,8 @@ class ActivityNotifier
 		{
 			$payload = self::basePayload($notification, $activityId);
 			$payload['TO_USER_ID'] = $previousResponsibleId;
-			$payload = array_merge($payload, self::previousResponsibleText($type, $subject, $url));
+			$previousSubject = self::subjectFor($activityId, $subject, $previousResponsibleId);
+			$payload = array_merge($payload, self::previousResponsibleText($type, $previousSubject, $url));
 			CIMNotify::Add($payload);
 			++$sent;
 		}
@@ -240,13 +242,14 @@ class ActivityNotifier
 		{
 			$payload = self::basePayload($notification, $activityId);
 			$payload['TO_USER_ID'] = $responsibleId;
+			$responsibleSubject = self::subjectFor($activityId, $subject, $responsibleId);
 			if (self::flagOf($notification, self::INPUT_RESPONSIBLE_HAS_READ_ACCESS))
 			{
-				$payload = array_merge($payload, self::responsibleText($type, $subject, $url));
+				$payload = array_merge($payload, self::responsibleText($type, $responsibleSubject, $url));
 			}
 			else
 			{
-				$plain = self::plainText(self::phraseCode($type, false), $subject);
+				$plain = self::plainText(self::phraseCode($type, false), $responsibleSubject);
 				$payload['NOTIFY_MESSAGE'] = $plain;
 				$payload['NOTIFY_MESSAGE_OUT'] = $plain;
 			}
@@ -391,6 +394,18 @@ class ActivityNotifier
 	private static function legacyPipelinesFile(): string
 	{
 		return dirname(__DIR__, 5) . '/classes/general/crm_activity.php';
+	}
+
+	/**
+	 * The subject as the addressee may read it: a subject the product made of a client closed to him stays under
+	 * the name of the kind of the activity.
+	 */
+	private static function subjectFor(int $activityId, string $subject, int $addresseeId): string
+	{
+		return $addresseeId > 0
+			? (new FormActivityConcealment($addresseeId))->subjectOf($activityId, $subject)
+			: $subject
+		;
 	}
 
 	private static function urlOf(int $activityId): string

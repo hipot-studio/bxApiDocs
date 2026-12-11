@@ -9,9 +9,11 @@ use Bitrix\Booking\Entity\Booking\BookingSku;
 use Bitrix\Booking\Entity\Booking\BookingSkuCollection;
 use Bitrix\Booking\Entity\ExternalData\ExternalDataCollection;
 use Bitrix\Booking\Entity\ExternalData\ItemType\CrmDealItemType;
-use Bitrix\Booking\Internals\Exception\PermissionDenied;
+use Bitrix\Booking\Internals\Integration\Crm\DealCreationResult;
+use Bitrix\Booking\Internals\Integration\Crm\DealCreationTrigger;
 use Bitrix\Booking\Internals\Integration\Crm\DealService;
 use Bitrix\Booking\Internals\Model\Enum\EntityType;
+use Bitrix\Booking\Internals\Repository\BookingRepositoryInterface;
 use Bitrix\Booking\Internals\Repository\ORM\BookingExternalDataRepository;
 use Bitrix\Booking\Internals\Repository\ORM\BookingSkuRepository;
 
@@ -21,6 +23,7 @@ class DealForBookingService
 		private readonly DealService $dealService,
 		private readonly BookingSkuRepository $bookingSkuRepository,
 		private readonly BookingExternalDataRepository $bookingExternalDataRepository,
+		private readonly BookingRepositoryInterface $bookingRepository,
 	)
 	{
 	}
@@ -96,7 +99,16 @@ class DealForBookingService
 		return;
 	}
 
-	public function createAndLinkDeal(Booking $booking, int $userId): void
+	/**
+	 * A booking that already carries a deal is the very first condition and stays that way: the deal a crm form
+	 * handed over would otherwise be lost to a resource that creates none of its own.
+	 */
+	public function createAndLinkDeal(
+		Booking $booking,
+		int $userId,
+		int|null $categoryId = null,
+		DealCreationTrigger $trigger = DealCreationTrigger::Automatic,
+	): DealCreationResult
 	{
 		$existDeal = $booking
 			->getExternalDataCollection()
@@ -106,14 +118,16 @@ class DealForBookingService
 
 		if ($existDeal)
 		{
-			return;
+			return DealCreationResult::skipped();
 		}
 
-		$dealId = $this->dealService->createDealForBooking($booking, $userId);
-		if (!$dealId)
+		$result = $this->dealService->createDealForBooking($booking, $userId, $categoryId, $trigger);
+		if (!$result->isCreated())
 		{
-			throw new PermissionDenied('can not create deal');
+			return $result;
 		}
+
+		$dealId = (int)$result->getDealId();
 
 		$skuIds = $booking->getSkuCollection()->getEntityIds();
 		if (!empty($skuIds))
@@ -122,6 +136,8 @@ class DealForBookingService
 			$this->bookingSkuRepository->update($booking->getId(), $skuProductMap);
 		}
 		$this->attachBookingToDeal($dealId, $booking);
+
+		return $result;
 	}
 
 	private function attachBookingToDeal(int $dealId, Booking $booking): void
@@ -133,5 +149,7 @@ class DealForBookingService
 			entityType: EntityType::Booking,
 			collection: new ExternalDataCollection($dealItem),
 		);
+
 	}
+
 }

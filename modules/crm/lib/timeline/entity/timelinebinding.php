@@ -6,6 +6,7 @@ use Bitrix\Crm\Service\Timeline\Monitor;
 use Bitrix\Crm\Timeline\TimelineType;
 use Bitrix\Main;
 use Bitrix\Main\Entity;
+use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\ORM\Data\UpdateResult;
 
 /**
@@ -26,6 +27,8 @@ use Bitrix\Main\ORM\Data\UpdateResult;
  */
 class TimelineBindingTable  extends Entity\DataManager
 {
+	use DeleteByFilterTrait;
+
 	/**
 	 * @return string
 	 */

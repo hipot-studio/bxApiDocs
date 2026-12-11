@@ -143,6 +143,7 @@ final class CreateDatasetFromSqlTool extends BaseBiTool
 					'user_id' => $userId,
 					'dataset_name' => $datasetName,
 				],
+				$response->getSourceError(),
 			);
 		}
 

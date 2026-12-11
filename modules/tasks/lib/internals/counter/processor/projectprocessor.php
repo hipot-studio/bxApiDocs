@@ -136,7 +136,7 @@ class ProjectProcessor
 		self::reset($userId, [$counter], $taskIds, $groupIds);
 		$this->batchInsert($counters);
 
-		Counter\State\Factory::getState($userId)->updateState($counters, [$counter], $taskIds);
+		Counter\State\Factory::updateStateIfLoaded($userId, $counters, [$counter], $taskIds);
 	}
 
 	/**

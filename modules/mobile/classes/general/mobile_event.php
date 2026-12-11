@@ -150,7 +150,14 @@ class CMobileEvent
 			)
 			{
 				$isKnowledgeAvailable = \Bitrix\Intranet\Settings\Tools\ToolsManager::getInstance()->checkAvailabilityByToolId('knowledge_base');
-				if ($isKnowledgeAvailable && \Bitrix\Landing\Site\Type::isEnabled('knowledge'))
+				if (
+					$isKnowledgeAvailable
+					&& \Bitrix\Landing\Site\Type::isEnabled('knowledge')
+					&& (
+						!is_callable([\Bitrix\Landing\Mobile\LegacyKnowledgeAccess::class, 'isMenuAllowed'])
+						|| \Bitrix\Landing\Mobile\LegacyKnowledgeAccess::isMenuAllowed()
+					)
+				)
 				{
 					$sectionIndex = self::getSectionIndexByCode($data, 'teamwork');
 					if ($sectionIndex !== null)

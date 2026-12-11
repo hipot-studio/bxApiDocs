@@ -4,11 +4,8 @@
 namespace Bitrix\Tasks\Internals\Registry;
 
 use Bitrix\Main\DB\SqlExpression;
-use Bitrix\Main\Entity\Query\Join;
-use Bitrix\Main\Entity\ReferenceField;
 use Bitrix\Main\Loader;
-use Bitrix\Recyclebin\Internals\Models\RecyclebinDataTable;
-use Bitrix\Recyclebin\Internals\Models\RecyclebinTable;
+use Bitrix\Recyclebin\Recyclebin;
 use Bitrix\Tasks\Flow\Internal\FlowTaskTable;
 use Bitrix\Tasks\Integration\Recyclebin\Manager;
 use Bitrix\Tasks\Internals\Task\FavoriteTable;
@@ -264,27 +261,16 @@ class TaskRegistry
 			return;
 		}
 
-		$res = RecyclebinTable::query()
-			->setSelect([
-				'TASK_ID' => 'ENTITY_ID',
-				'DATA' => 'RD.DATA',
-			])
-			->registerRuntimeField(
-				'RD',
-				new ReferenceField(
-					'RD',
-					RecyclebinDataTable::getEntity(),
-					Join::on('this.ID', 'ref.RECYCLEBIN_ID')->where('ref.ACTION', 'TASK'),
-					['join_type' => 'inner']
-				)
-			)
-			->where('ENTITY_TYPE', '=', Manager::TASKS_RECYCLEBIN_ENTITY)
-			->whereIn('ENTITY_ID', $deletedIds)
-			->exec();
-
-		while ($row = $res->fetch())
+		$taskIds = Recyclebin::findIds(Manager::MODULE_ID, Manager::TASKS_RECYCLEBIN_ENTITY, $deletedIds);
+		if (empty($taskIds))
 		{
-			$taskData = $this->unserializeData($row['DATA']);
+			return;
+		}
+
+		// the payloads come one by one: only the unserialized data of the tasks stays in memory
+		foreach (Recyclebin::getPayloads(array_keys($taskIds), 'TASK') as $recyclebinId => $payload)
+		{
+			$taskData = $this->unserializeData($payload);
 			if (empty($taskData))
 			{
 				continue;
@@ -292,7 +278,7 @@ class TaskRegistry
 
 			$taskData['ZOMBIE'] = 'Y';
 
-			$this->storage[$row['TASK_ID']] = $taskData;
+			$this->storage[$taskIds[$recyclebinId]] = $taskData;
 		}
 	}
 

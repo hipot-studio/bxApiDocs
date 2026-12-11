@@ -213,6 +213,47 @@ final class CrmStarter
 		return $this->addConversionResult($result);
 	}
 
+	/**
+	 * Publishes only the field change events of an update made apart from its operation, which has already
+	 * run its own automation and business processes: the robot trigger «field changed» and the process triggers
+	 * «field changed» and «edit». Templates set to start on their own on edit are not started again.
+	 */
+	public function runOnFieldsChanged(RunDataDto $dto): Result
+	{
+		$result = new Result();
+		if (!$this->getChangedFields($dto))
+		{
+			return $result;
+		}
+
+		if (!$this->isStarterEnabled())
+		{
+			return $this->runAutomation($dto, \CCrmBizProcEventType::Edit);
+		}
+
+		// The process side runs only its events: the update scenario would also start the edit templates.
+		$starter = new Starter(
+			new StarterDto(
+				process: new StarterConfigDto(
+					scenario: Scenario::onEvent,
+					validateParameters: false,
+					checkConstants: false,
+				),
+				automation: new StarterConfigDto(
+					scenario: Scenario::onDocumentUpdate,
+					validateParameters: false,
+					checkConstants: false,
+				),
+			)
+		);
+		$this->fillStarterByRunDto($dto, $starter);
+		$this->addEditDocumentTriggerEvent($dto, $starter);
+		$this->fillStarterWithCommonTriggers($dto, $starter);
+		$result->addErrors($starter->start()->getErrors());
+
+		return $this->addConversionResult($result);
+	}
+
 	// todo: runOnEvents
 
 	public function runProcess(RunDataDto $dto, int $eventType): Result

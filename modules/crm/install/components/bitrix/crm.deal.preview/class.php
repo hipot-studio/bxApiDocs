@@ -1,5 +1,6 @@
 <?php
 
+use Bitrix\Crm\Preview\SystemFieldCut;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
 
@@ -18,6 +19,7 @@ class CrmDealPreviewComponent extends \CBitrixComponent
 				'CHECK_PERMISSIONS' => 'N'
 			)
 		)->Fetch();
+		$this->arResult = SystemFieldCut::row(CCrmOwnerType::Deal, $this->arResult);
 
 		$this->arResult['STAGE_TEXT'] = $this->getReferenceValue('DEAL_STAGE', $this->arResult['STAGE_ID']);
 		$this->arResult['COMPANY_INDUSTRY_TEXT'] = $this->getReferenceValue('INDUSTRY', $this->arResult['COMPANY_INDUSTRY']);

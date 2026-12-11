@@ -24,6 +24,7 @@ enum JournalType: string
 	case ResourceTypeAdded = 'resourceTypeAdded';
 	case ResourceTypeUpdated = 'resourceTypeUpdated';
 	case ResourceTypeDeleted = 'resourceTypeDeleted';
+	case ResourceTypeResourcesMoved = 'resourceTypeResourcesMoved';
 
 	case WaitListItemAdded = 'waitListItemAdded';
 	case WaitListItemUpdated = 'waitListItemUpdated';

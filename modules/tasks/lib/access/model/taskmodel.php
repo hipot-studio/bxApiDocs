@@ -30,6 +30,7 @@ class TaskModel implements AccessibleTask
 	private $group;
 	private ?int $flowId = null;
 	private ?int $parentId = null;
+	private int $checkListItemId = 0;
 	private ?DeadlinePolicyChangeContext $deadlineChangeContext = null;
 
 	public static function invalidateCache(int $taskId): void
@@ -248,6 +249,12 @@ class TaskModel implements AccessibleTask
 			$model->setParentId((int)$data['PARENT_ID']);
 		}
 
+		// the legacy card sends a list of item ids under the very same key, and a list is no item of a link
+		if (is_numeric($data['CHECKLIST_ITEM_ID'] ?? null) && (int)$data['CHECKLIST_ITEM_ID'] > 0)
+		{
+			$model->setCheckListItemId((int)$data['CHECKLIST_ITEM_ID']);
+		}
+
 		return $model;
 	}
 
@@ -321,6 +328,14 @@ class TaskModel implements AccessibleTask
 		return $this->flowId;
 	}
 
+	/**
+	 * The checklist item a task is being created from; it belongs to the request and never to a stored task.
+	 */
+	public function getCheckListItemId(): int
+	{
+		return $this->checkListItemId;
+	}
+
 	public function getGroup(): ?array
 	{
 		$groupId = $this->getGroupId();
@@ -392,6 +407,12 @@ class TaskModel implements AccessibleTask
 	public function setFlowId(int $value): self
 	{
 		$this->flowId = $value;
+		return $this;
+	}
+
+	public function setCheckListItemId(int $value): self
+	{
+		$this->checkListItemId = $value;
 		return $this;
 	}
 

@@ -38,6 +38,21 @@ final class CSVWriter implements WriterInterface
 		return $this;
 	}
 
+	/**
+	 * Sets the CSV escape character; an empty string doubles every enclosure character (RFC 4180).
+	 * The delimiter and the enclosure currently in effect are preserved.
+	 *
+	 * @param string $escape
+	 * @return $this
+	 */
+	public function setEscape(string $escape): self
+	{
+		[$delimiter, $enclosure] = $this->file->getCsvControl();
+		$this->file->setCsvControl($delimiter, $enclosure, $escape);
+
+		return $this;
+	}
+
 	public function write(Row $row): self
 	{
 		if (SITE_CHARSET === 'UTF-8' && $this->isFileEmpty())

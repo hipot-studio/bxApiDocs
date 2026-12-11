@@ -179,6 +179,11 @@ class StatusTable extends ORM\Data\DataManager
 		static::removeStatusesFromCache($status->fillEntityId());
 
 		$data = $event->getParameter('fields');
+		Container::getInstance()->getStagePullEventsQueue()->onStageAdded(
+			(string)$status->getEntityId(),
+			(string)($data['STATUS_ID'] ?? $status->fillStatusId()),
+		);
+
 		$entity = [];
 		$entityId = '';
 		$entityTypeId = \CCrmOwnerType::Undefined;
@@ -310,6 +315,7 @@ class StatusTable extends ORM\Data\DataManager
 		}
 
 		static::removeStatusesFromCache($entityId);
+		Container::getInstance()->getStagePullEventsQueue()->onStageUpdated($entityId, (string)$data['STATUS_ID']);
 
 		return $result;
 	}
@@ -444,6 +450,7 @@ class StatusTable extends ORM\Data\DataManager
 		}
 
 		static::removeStatusesFromCache($entityId);
+		Container::getInstance()->getStagePullEventsQueue()->onStageDeleted($data);
 
 		return $result;
 	}

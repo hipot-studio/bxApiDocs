@@ -9,7 +9,11 @@ use Bitrix\Tasks\V2\Internal\Entity\Template\TemplateCollection;
 
 interface TemplateReadRepositoryInterface
 {
-	const DEFAULT_LIMIT = 50;
+	public const DEFAULT_LIMIT = 50;
+
+	public function isExists(int $id): bool;
+
+	public function getActiveIds(array $ids): array;
 
 	public function getById(int $id, ?Select $select = null): ?Template;
 

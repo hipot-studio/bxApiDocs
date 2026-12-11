@@ -53,7 +53,11 @@ class DateChangeAvailabilityService
 		{
 			$probeBooking = $this->createDraftBooking($booking, $uncoveredDatePeriod);
 			$intersections = $this->bookingRepository->getIntersectionsList($probeBooking);
-			$intersectionResult = $this->overlapPolicy->getIntersectionsList($probeBooking, $intersections);
+			$intersectionResult = $this->overlapPolicy->getIntersectionsList(
+				$probeBooking,
+				$intersections,
+				canCreateNewIntersection: true,
+			);
 
 			if (!$intersectionResult->isSuccess())
 			{

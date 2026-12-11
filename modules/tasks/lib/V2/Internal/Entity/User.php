@@ -24,6 +24,7 @@ class User extends AbstractEntity
 		public readonly ?string $email = null,
 		public readonly ?string $externalAuthId = null,
 		public readonly ?array $rights = null,
+		public readonly ?string $lastName = null,
 		public readonly ?bool $isDeleted = null,
 	)
 	{
@@ -53,6 +54,7 @@ class User extends AbstractEntity
 			email: static::mapString($props, 'email'),
 			externalAuthId: static::mapString($props, 'externalAuthId'),
 			rights: static::mapArray($props, 'rights'),
+			lastName: static::mapString($props, 'lastName'),
 		);
 	}
 
@@ -69,6 +71,7 @@ class User extends AbstractEntity
 			'email' => $this->email,
 			'externalAuthId' => $this->externalAuthId,
 			'rights' => $this->rights,
+			'lastName' => $this->lastName,
 		];
 	}
 }

@@ -2,8 +2,11 @@
 
 namespace Bitrix\BIConnector\Integration\UI\EntitySelector;
 
+use Bitrix\BIConnector\Access\Service\TableLinkAccess;
+use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Public\Provider\RowRule\RowRuleAccessProvider;
 use Bitrix\BIConnector\Public\Provider\RowRule\RowRuleFieldProvider;
+use Bitrix\BIConnector\Public\Provider\TableLink\TableLinkEditorProvider;
 use Bitrix\Main\Application;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Localization\Loc;
@@ -20,32 +23,68 @@ use Bitrix\UI\EntitySelector\Tab;
  *
  * The custom data of an item carries what the popup needs to offer the values: the type and the kind of the field,
  * the employee field a department belongs to and the tokens of the kind.
+ *
+ * The option `tableLink` turns it into a selector of the window of a link, only under the flag of the links and
+ * the right to read them: `{role: 'field'}` offers the fields of the table a link can stand on, `{role: 'key',
+ * childTableCode}` the keys of the table as the parent of the child table. Their custom data carries what the
+ * window shows of a field instead of what a rule needs.
  */
 class TableFieldProvider extends BaseProvider
 {
 	public const ENTITY_ID = 'biconnector-table-field';
 	public const ERROR_LOAD_FAILED = 'ROW_RULE_LOAD_FAILED';
 
+	private const ICON_SET_PATH = '/bitrix/js/ui/icon-set/outline/dist/images/';
+	public const PERSON_FIELD_ICON = self::ICON_SET_PATH . 'person.svg';
+	public const DATE_FIELD_ICON = self::ICON_SET_PATH . 'calendar.svg';
+	public const NUMBER_FIELD_ICON = self::ICON_SET_PATH . 'digits123.svg';
+	public const TEXT_FIELD_ICON = self::ICON_SET_PATH . 'text.svg';
+	private const DATE_TYPES = ['date', 'datetime'];
+	private const NUMBER_TYPES = ['int', 'double'];
+	// the icons of the set are bare glyphs: a round plate keeps them apart from the text, as an avatar is
+	private const ICON_AVATAR_OPTIONS = [
+		'bgColor' => 'var(--ui-color-base-05)',
+		'bgSize' => '20px',
+		'borderRadius' => '50%',
+	];
 	private const TAB_ID = 'fields';
+	private const LINK_ROLE_FIELD = 'field';
+	private const LINK_ROLE_KEY = 'key';
 
 	private readonly RowRuleFieldProvider $catalog;
 	private readonly RowRuleAccessProvider $accessProvider;
+	private readonly TableLinkEditorProvider $tableLinks;
+	private readonly TableLinkAccess $tableLinkAccess;
+	/** @var array{role: string, childTableCode: string}|null */
+	private readonly ?array $tableLink;
 
 	/**
 	 * @param array $options Options of the dialog: `tableCode` - the table whose fields are offered.
 	 * @param RowRuleFieldProvider|null $catalog
 	 * @param RowRuleAccessProvider|null $accessProvider
+	 * @param TableLinkEditorProvider|null $tableLinks
+	 * @param TableLinkAccess|null $tableLinkAccess
 	 */
 	public function __construct(
 		array $options = [],
 		?RowRuleFieldProvider $catalog = null,
 		?RowRuleAccessProvider $accessProvider = null,
+		?TableLinkEditorProvider $tableLinks = null,
+		?TableLinkAccess $tableLinkAccess = null,
 	)
 	{
 		parent::__construct();
 
 		$this->catalog = $catalog ?? new RowRuleFieldProvider();
 		$this->accessProvider = $accessProvider ?? new RowRuleAccessProvider();
+		$this->tableLinks = $tableLinks ?? new TableLinkEditorProvider();
+		$this->tableLinkAccess = $tableLinkAccess ?? new TableLinkAccess();
+
+		$this->tableLink = self::readTableLinkOption($options['tableLink'] ?? null);
+		if ($this->tableLink !== null)
+		{
+			$this->options['tableLink'] = $this->tableLink;
+		}
 
 		$tableCode = $options['tableCode'] ?? null;
 		$this->options['tableCode'] = is_string($tableCode) ? $tableCode : '';
@@ -56,7 +95,34 @@ class TableFieldProvider extends BaseProvider
 	 */
 	public function isAvailable(): bool
 	{
+		if ($this->tableLink !== null)
+		{
+			// The selectors have no pre-filter to ask the flag of the links before.
+			return Feature::isTableLinksEnabled()
+				&& $this->tableLinkAccess->canReadInSelector((int)CurrentUser::get()->getId())
+			;
+		}
+
 		return $this->accessProvider->canManage((int)CurrentUser::get()->getId());
+	}
+
+	/**
+	 * @return array{role: string, childTableCode: string}|null Null - no link option: the fields of the row rules.
+	 */
+	private static function readTableLinkOption(mixed $option): ?array
+	{
+		if (!is_array($option))
+		{
+			return null;
+		}
+
+		$role = $option['role'] ?? null;
+		$childTableCode = $option['childTableCode'] ?? null;
+
+		return [
+			'role' => $role === self::LINK_ROLE_KEY ? self::LINK_ROLE_KEY : self::LINK_ROLE_FIELD,
+			'childTableCode' => is_string($childTableCode) ? $childTableCode : '',
+		];
 	}
 
 	public function fillDialog(Dialog $dialog): void
@@ -91,12 +157,25 @@ class TableFieldProvider extends BaseProvider
 	}
 
 	/**
-	 * @return array{code: string, name: string, type: string, kind: string, ownerField: ?string, tokens: array}[]
+	 * @return array{
+	 *     code: string,
+	 *     name: string,
+	 *     type: string,
+	 *     kind: string,
+	 *     ownerField: ?string,
+	 *     tokens: array,
+	 *     isSingleValue: bool,
+	 *     isPerson: bool,
+	 * }[]
 	 *     In the order of the table description.
 	 */
 	private function loadFields(?Dialog $dialog): array
 	{
 		$tableCode = (string)$this->getOption('tableCode', '');
+		if ($this->tableLink !== null)
+		{
+			return $this->loadLinkFields($tableCode, $dialog);
+		}
 
 		$result = $this->load(fn(): Result => $this->catalog->getFields($tableCode), $dialog);
 		if (!$result instanceof Result)
@@ -118,6 +197,73 @@ class TableFieldProvider extends BaseProvider
 	}
 
 	/**
+	 * The fields of the window of a link, by the rules of the link service: a field the link cannot stand on is
+	 * not offered.
+	 *
+	 * @return array{code: string, name: string, type: string, isPerson: bool, customData: array}[]
+	 */
+	private function loadLinkFields(string $tableCode, ?Dialog $dialog): array
+	{
+		if ($this->tableLink['role'] === self::LINK_ROLE_FIELD)
+		{
+			$fields = $this->load(fn(): array => $this->tableLinks->getLinkFields($tableCode), $dialog) ?? [];
+
+			return array_map(
+				static fn(array $field): array => [
+					...$field,
+					'customData' => [
+						'type' => $field['type'],
+						'typeName' => $field['typeName'],
+						'isUnique' => $field['isUnique'],
+						'ownerTypeField' => $field['ownerTypeField'],
+						'ownerTypeFieldName' => $field['ownerTypeFieldName'],
+					],
+				],
+				$fields,
+			);
+		}
+
+		$childTableCode = $this->tableLink['childTableCode'];
+		$result = $this->load(fn(): Result => $this->tableLinks->getParentKeys($tableCode, $childTableCode), $dialog);
+		if (!$result instanceof Result)
+		{
+			return [];
+		}
+
+		if (!$result->isSuccess())
+		{
+			foreach ($result->getErrors() as $error)
+			{
+				$dialog?->addError(new EntityError(self::ENTITY_ID, $error->getMessage(), $error->getCode()));
+			}
+
+			return [];
+		}
+
+		$data = $result->getData();
+		$keys = [];
+		foreach ($data['keys'] as $key)
+		{
+			if (!$key['compatible'])
+			{
+				continue;
+			}
+
+			$keys[] = [
+				...$key,
+				'customData' => [
+					'type' => $key['type'],
+					'typeName' => $key['typeName'],
+					'isUnique' => $key['isUnique'],
+					'isDefault' => $key['code'] === $data['defaultKey'],
+				],
+			];
+		}
+
+		return $keys;
+	}
+
+	/**
 	 * @return Item[]
 	 */
 	private function makeItems(array $fields): array
@@ -127,21 +273,40 @@ class TableFieldProvider extends BaseProvider
 		{
 			$items[] = new Item([
 				'id' => $field['code'],
+				'avatar' => self::getIconOf($field),
+				'avatarOptions' => self::ICON_AVATAR_OPTIONS,
 				'entityId' => self::ENTITY_ID,
 				'title' => $field['name'],
 				'subtitle' => $field['code'],
 				'tabs' => self::TAB_ID,
 				'saveable' => false,
-				'customData' => [
+				'customData' => $field['customData'] ?? [
 					'type' => $field['type'],
 					'kind' => $field['kind'],
 					'ownerField' => $field['ownerField'],
 					'tokens' => $field['tokens'],
+					'isSingleValue' => $field['isSingleValue'],
+					'isPerson' => $field['isPerson'],
 				],
 			]);
 		}
 
 		return $items;
+	}
+
+	/**
+	 * An employee column is marked by a person, a column of dates by a calendar, a column of numbers by digits;
+	 * any other column by text, so every column looks alike. The icons are the ones of ui.icon-set.
+	 */
+	private static function getIconOf(array $field): string
+	{
+		return match (true)
+		{
+			(bool)$field['isPerson'] => self::PERSON_FIELD_ICON,
+			in_array($field['type'], self::DATE_TYPES, true) => self::DATE_FIELD_ICON,
+			in_array($field['type'], self::NUMBER_TYPES, true) => self::NUMBER_FIELD_ICON,
+			default => self::TEXT_FIELD_ICON,
+		};
 	}
 
 	/**

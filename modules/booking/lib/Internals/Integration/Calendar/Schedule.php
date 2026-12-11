@@ -55,7 +55,7 @@ class Schedule
 			->setFrom($workTimeStart)
 			->setTo($workTimeEnd)
 			->setWeekDays($weekDays)
-			->setTimezone(self::getTimezone())
+			->setTimezone(self::getUserTimezone())
 		;
 	}
 
@@ -84,7 +84,7 @@ class Schedule
 	/**
 	 * todo This is a temporary solution. Please change it when a global solution appears.
 	 */
-	private static function getTimezone(): string
+	public static function getUserTimezone(): string
 	{
 		global $USER;
 

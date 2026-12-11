@@ -2,6 +2,8 @@
 
 namespace Bitrix\BIConnector\Integration\Superset\Integrator\Request;
 
+use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
+use Bitrix\BIConnector\Integration\Superset\Integrator\SourceError;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 
@@ -35,12 +37,40 @@ final class IntegratorResponse
 	private mixed $data;
 
 	private null|Result $requestResult = null;
+	private ?array $sourceError = null;
 
-	public function __construct(int $status = 0, $data = null, array $errors = [])
+	public function __construct(int $status = 0, $data = null, array $errors = [], ?array $sourceError = null)
 	{
 		$this->status = $status;
 		$this->data = $data;
 		$this->errors = $errors;
+		$this->setSourceError($sourceError);
+	}
+
+	public function getSourceError(): ?array
+	{
+		if ($this->sourceError === null)
+		{
+			return null;
+		}
+
+		if (
+			in_array($this->getStatus(), [401, self::STATUS_NO_ACCESS, self::STATUS_FROZEN,
+				self::STATUS_REGISTER_REQUIRED], true)
+			|| ActAsFailure::findMessage($this->errors) !== null
+		)
+		{
+			return SourceError::normalize(null);
+		}
+
+		return $this->sourceError;
+	}
+
+	public function setSourceError(?array $sourceError): self
+	{
+		$this->sourceError = $sourceError === null ? null : SourceError::normalize($sourceError);
+
+		return $this;
 	}
 
 	/** @return T|null */
@@ -103,6 +133,32 @@ final class IntegratorResponse
 	public function getErrors(): array
 	{
 		return $this->errors;
+	}
+
+	public function isMissingTableMetadata(): bool
+	{
+		if (
+			$this->getStatus() !== self::STATUS_SERVER_ERROR
+			|| count($this->errors) !== 1
+			|| ActAsFailure::findMessage($this->errors) !== null
+		)
+		{
+			return false;
+		}
+
+		if (($this->getSourceError()['code'] ?? null) === SourceError::TABLE_NOT_FOUND)
+		{
+			return true;
+		}
+
+		// The SQL suffix can echo the caller's table name.
+		return preg_match(
+			'/\A\(trino\.exceptions\.TrinoQueryError\) '
+			. 'TrinoQueryError\(type=INTERNAL_ERROR, name=GENERIC_INTERNAL_ERROR, '
+			. 'message="Got error from portal: NO_TABLE(?:\r?\nRequest ID: [a-zA-Z0-9_]+)?", '
+			. 'query_id=[a-zA-Z0-9_]+\)(?:\r?\n|\z)/',
+			$this->errors[array_key_first($this->errors)]->getMessage(),
+		) === 1;
 	}
 
 	/**

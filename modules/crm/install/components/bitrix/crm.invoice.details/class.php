@@ -9,6 +9,7 @@ use Bitrix\Crm\Kanban\Entity\Deadlines\DeadlinesStageManager;
 use Bitrix\Crm\Kanban\ViewMode;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\EditorAdapter;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 
@@ -112,23 +113,46 @@ class CrmSmartInvoiceDetailsComponent extends FactoryBased
 	{
 		parent::initializeEditorAdapter();
 
-		$locationString = CCrmLocations::getLocationStringByCode($this->item->getLocationId());
-		if (empty($locationString))
+		// The location is rendered by components of its own: a value the adapter leaves out for the reader is not
+		// built at all.
+		$locationViewKey = Item::FIELD_NAME_LOCATION_ID . '_VIEW_HTML';
+		if (!$this->editorAdapter->isValueKeyClosed($locationViewKey))
 		{
-			$locationString = '';
+			$locationString = CCrmLocations::getLocationStringByCode($this->item->getLocationId());
+			if (empty($locationString))
+			{
+				$locationString = '';
+			}
+			$this->editorAdapter->addEntityData($locationViewKey, $locationString);
 		}
-		$this->editorAdapter->addEntityData(Item::FIELD_NAME_LOCATION_ID . '_VIEW_HTML', $locationString);
-		$this->editorAdapter->addEntityData(
-			Item::FIELD_NAME_LOCATION_ID . '_EDIT_HTML',
-			EditorAdapter::getLocationFieldHtml(
-				$this->item,
-				Item::FIELD_NAME_LOCATION_ID
+		$locationEditKey = Item::FIELD_NAME_LOCATION_ID . '_EDIT_HTML';
+		if (!$this->editorAdapter->isValueKeyClosed($locationEditKey))
+		{
+			$this->editorAdapter->addEntityData(
+				$locationEditKey,
+				EditorAdapter::getLocationFieldHtml(
+					$this->item,
+					Item::FIELD_NAME_LOCATION_ID
+				)
+			);
+		}
+		$isNumberUsed = \Bitrix\Crm\Settings\InvoiceSettings::getCurrent()->isUseNumberInTitlePlaceholder();
+		$this->editorAdapter->addEntityData('IS_USE_NUMBER_IN_TITLE_PLACEHOLDER', $isNumberUsed);
+		// The script of the card builds the caption the way the heading is built
+		// (Item\SmartInvoice::getTitlePlaceholder()): without a number or a date closed to the reader.
+		$concealment = new LegacyRowConcealment();
+		$isClosed = fn (string $fieldName): bool => $isNumberUsed && $concealment->isClosedInHeading(
+			$this->item->getEntityTypeId(),
+			$this->item->getCategoryId(),
+			$fieldName,
+		);
+		$this->editorAdapter
+			->addEntityData(
+				'IS_NUMBER_CLOSED_IN_TITLE_PLACEHOLDER',
+				$isClosed(Item\SmartInvoice::FIELD_NAME_ACCOUNT_NUMBER),
 			)
-		);
-		$this->editorAdapter->addEntityData(
-			'IS_USE_NUMBER_IN_TITLE_PLACEHOLDER',
-			\Bitrix\Crm\Settings\InvoiceSettings::getCurrent()->isUseNumberInTitlePlaceholder(),
-		);
+			->addEntityData('IS_BEGINDATE_CLOSED_IN_TITLE_PLACEHOLDER', $isClosed(Item::FIELD_NAME_BEGIN_DATE))
+		;
 	}
 
 	protected function getTabCodes(): array

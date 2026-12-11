@@ -51,8 +51,8 @@ class MarketSubscription
 
 	public function getFinalDate(): ?Main\Type\Date
 	{
-		$timestamp = (int)$this->getOptionValue('~mp24_paid_date', 0);
-		if ($timestamp > 0)
+		$timestamp = $this->getFinalDateTimestamp();
+		if ($timestamp !== null)
 		{
 			return Main\Type\Date::createFromTimestamp($timestamp);
 		}
@@ -63,6 +63,13 @@ class MarketSubscription
 	public function isActive(): bool
 	{
 		return Client::isSubscriptionAvailable();
+	}
+
+	public function getFinalDateTimestamp(): ?int
+	{
+		$timestamp = (int)$this->getOptionValue('~mp24_paid_date', 0);
+
+		return $timestamp > 0 ? $timestamp : null;
 	}
 
 	public function toArray(): array
@@ -78,7 +85,7 @@ class MarketSubscription
 		];
 	}
 
-	private function getOptionValue(string $optionName, null|int|string $defaultValue = null): null|int|string
+	protected function getOptionValue(string $optionName, null|int|string $defaultValue = null): null|int|string
 	{
 		$module = $this->isCloud ? 'bitrix24' : 'main';
 

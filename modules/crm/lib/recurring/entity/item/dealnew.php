@@ -2,7 +2,11 @@
 namespace Bitrix\Crm\Recurring\Entity\Item;
 
 use Bitrix\Crm\DealRecurTable;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyFromFields;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyIntent;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\SaveActor;
 use Bitrix\Crm\Recurring\Manager;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Timeline\DealRecurringController;
 use Bitrix\Main;
 
@@ -149,7 +153,34 @@ class DealNew extends DealEntity
 		$result = new Main\ORM\Data\AddResult();
 		$dealController = $this->getControllerInstance();
 		$this->setTemplateField('IS_RECURRING', 'Y');
-		$templateId = $dealController->Add($this->templateFields, false, ['DISABLE_TIMELINE_CREATION' => 'Y']);
+		$copyPlan = null;
+		if ((int)$this->basedId > 0)
+		{
+			$factory = Container::getInstance()->getFactory(\CCrmOwnerType::Deal);
+			$source = $factory?->getItem((int)$this->basedId);
+			if ($source !== null)
+			{
+				$userId = SaveActor::current() ?: \CCrmSecurityHelper::GetCurrentUserID();
+				$copyPlan = (new DiskCopyFromFields())->prepare(
+					$source, $this->templateFields, $factory, $userId,
+				);
+			}
+		}
+		$templateId = 0;
+		try
+		{
+			$save = fn() => $dealController->Add(
+				$this->templateFields, false, ['DISABLE_TIMELINE_CREATION' => 'Y'],
+			);
+			$templateId = $copyPlan === null ? $save() : DiskCopyIntent::run($copyPlan, $save);
+		}
+		finally
+		{
+			if ($copyPlan !== null && !$templateId)
+			{
+				$copyPlan->cleanup();
+			}
+		}
 		if (!$templateId)
 		{
 			$result->addError(new Main\Error($dealController->LAST_ERROR));

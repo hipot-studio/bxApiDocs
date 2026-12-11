@@ -28,7 +28,6 @@ enum Event: string
 	case ClickCreate = 'click_create';
 	case AssigneeChange = 'assignee_change';
 	case DeadlineSet = 'deadline_set';
-	case AddChecklist = 'add_checklist';
 	case TaskCreateWithChecklist = 'task_create_with_checklist';
 	case ClickTaskLink = 'click_task_link';
 	case TaskDelegation = 'task_delegation';

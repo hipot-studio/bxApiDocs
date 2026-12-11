@@ -200,7 +200,7 @@ final class AddFieldValueCommandHandler
 		$fieldName = $command->getFieldValueElement()->getFieldName();
 		$settings = EntityTypeSettings::of($command->getItemId()->getEntityType());
 
-		if (isset(self::MULTIFIELDS[$fieldName]) && $settings->hasMultifields())
+		if (isset(self::MULTIFIELDS[$fieldName]) && $settings->hasMultifieldsInV2Contract())
 		{
 			return [
 				'kind' => 'multifield',

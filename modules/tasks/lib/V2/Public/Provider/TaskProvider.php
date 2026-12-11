@@ -9,7 +9,6 @@ use Bitrix\Main\Type\DateTime;
 use Bitrix\Socialnetwork\Permission\GroupDictionary;
 use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Flow\Access\FlowAction;
-use Bitrix\Tasks\Scrum;
 use Bitrix\Tasks\V2\Internal\Access\Factory\ControllerFactoryInterface;
 use Bitrix\Tasks\V2\Internal\Access\Factory\Type;
 use Bitrix\Tasks\V2\Internal\Access\Service\TaskRightService;
@@ -17,6 +16,7 @@ use Bitrix\Tasks\V2\Internal\Access\Service\TemplateAccessService;
 use Bitrix\Tasks\V2\Internal\Access\Service\TemplateRightService;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity\Group;
+use Bitrix\Tasks\V2\Internal\Entity\ScrumPlacement;
 use Bitrix\Tasks\V2\Internal\Entity\Task;
 use Bitrix\Tasks\V2\FormV2Feature;
 use Bitrix\Tasks\V2\Internal\Entity\TaskCollection;
@@ -32,6 +32,7 @@ use Bitrix\Tasks\V2\Internal\Repository\Task\Select;
 use Bitrix\Tasks\V2\Internal\Repository\TaskReadRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\Esg\EgressInterface;
 use Bitrix\Tasks\V2\Internal\Service\Link\LinkService;
+use Bitrix\Tasks\V2\Internal\Service\Scrum\TaskPlacementService;
 use Bitrix\Tasks\V2\Internal\Service\Task\ViewService;
 use Bitrix\Tasks\V2\Public\Provider\Params\TaskList\TaskListParams;
 use Bitrix\Tasks\V2\Public\Provider\Params\TaskParams;
@@ -50,7 +51,7 @@ class TaskProvider
 	protected readonly EmailAccessService $emailAccessService;
 	protected readonly TemplateAccessService $templateAccessService;
 	protected readonly TemplateRightService $templateRightService;
-	protected readonly Scrum\Service\TaskService $scrumTaskService;
+	protected readonly TaskPlacementService $taskPlacementService;
 
 	public function __construct(
 	)
@@ -67,7 +68,7 @@ class TaskProvider
 		$this->emailAccessService = Container::getInstance()->get(EmailAccessService::class);
 		$this->templateAccessService = Container::getInstance()->get(TemplateAccessService::class);
 		$this->templateRightService = Container::getInstance()->get(TemplateRightService::class);
-		$this->scrumTaskService = new Scrum\Service\TaskService(); //todo
+		$this->taskPlacementService = Container::getInstance()->get(TaskPlacementService::class);
 	}
 
 	public function getList(TaskListParams $taskListParams): TaskCollection
@@ -319,7 +320,9 @@ class TaskProvider
 			return [];
 		}
 
-		if ($this->scrumTaskService->isInBacklog($task->getId(), $task->group->getId()))
+		$placement = $this->taskPlacementService->getPlacement($task->getId());
+
+		if ($placement !== null && $placement !== ScrumPlacement::ActiveSprint)
 		{
 			return ['stage' => ['id' => 0]];
 		}

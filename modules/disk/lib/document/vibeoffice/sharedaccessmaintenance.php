@@ -173,7 +173,7 @@ final class SharedAccessMaintenance
 		$cursor = max(0, (int)Option::get('disk', self::CURSOR_PREFIX . 'source_cursor', '0'));
 		$query = PlatformSessionTable::query()->setSelect(['ID', 'HOST_DOC_KEY', 'PLATFORM_USER_ID',
 			'ACCESS_SOURCE_TYPE', 'ACCESS_SOURCE_ID', 'ACCESS_EXPIRES_AT', 'ACCESS_REVOKE_STATE',
-			'ACTOR_USER_ID', 'ACCESS_CONTEXT_HASH', 'ACCESS_CONTEXT'])
+			'ACTOR_USER_ID', 'ACCESS_CONTEXT_HASH', 'ACCESS_CONTEXT', 'DOCUMENT_SESSION_ID'])
 			->where('ACCESS_REVOKE_STATE', 0)->whereNull('REVOKE_RETRY_AT')
 			->whereIn('HOST_DOC_KEY', $this->documents())
 			->setOrder(['ID' => 'ASC'])->setLimit(self::LIMIT);
@@ -235,8 +235,9 @@ final class SharedAccessMaintenance
 			$row['sourceValid'] = $objectId !== null && isset($objects[$objectId])
 				&& (int)$objects[$objectId]['DELETED_TYPE'] === 0
 				&& ($internalFingerprint === null || ($internalFingerprint === ($internalFingerprints[$objectId] ?? null)
-					&& $file && ServiceLocator::getInstance()->get(UnifiedLinkAccessService::class)
-						->checkFreshUnifiedLinkSource($file, (int)$row['ACTOR_USER_ID'])->canEdit()))
+					&& $file && ($linkUser = SharedEditingAccess::unifiedLinkUserId($row)) > 0
+					&& ServiceLocator::getInstance()->get(UnifiedLinkAccessService::class)
+						->checkFreshUnifiedLinkSource($file, $linkUser)->canEdit()))
 				&& (!in_array($row['ACCESS_SOURCE_TYPE'], ['external', 'unified'], true) || ($source
 					&& ($sourceMatches[$row['ACCESS_SOURCE_ID']][$objectId] ?? false)
 					&& (int)$source['VERSION_ID'] === 0
@@ -259,7 +260,7 @@ final class SharedAccessMaintenance
 
 	private static function internalUnifiedFingerprint(array $row): ?string
 	{
-		if (!in_array($row['ACCESS_SOURCE_TYPE'], ['internal', 'unified'], true)) { return null; }
+		if (!SharedEditingAccess::allowsUnifiedLinkConfirmation($row['ACCESS_SOURCE_TYPE'])) { return null; }
 		$access = SharedSessionScope::access($row);
 		$value = $access['context']['confirmationFingerprints']['unifiedLink'] ?? null;
 		return is_string($value) ? $value : null;
@@ -387,8 +388,9 @@ final class SharedAccessMaintenance
 				}
 				$expectedInternal = self::internalUnifiedFingerprint($row);
 				$expired = $expired || ($expectedInternal !== null && ($expectedInternal !== $internalFingerprint
-					|| !$lockedFile || !ServiceLocator::getInstance()->get(UnifiedLinkAccessService::class)
-						->checkFreshUnifiedLinkSource($lockedFile, (int)$row['ACTOR_USER_ID'])->canEdit()));
+					|| !$lockedFile || ($linkUser = SharedEditingAccess::unifiedLinkUserId($row)) <= 0
+					|| !ServiceLocator::getInstance()->get(UnifiedLinkAccessService::class)
+						->checkFreshUnifiedLinkSource($lockedFile, $linkUser)->canEdit()));
 				// The original grant expiry remains authoritative even if the source was later extended.
 				$expired = $expired || ($row['ACCESS_EXPIRES_AT'] instanceof DateTime
 					&& $row['ACCESS_EXPIRES_AT']->getTimestamp() <= $now->getTimestamp());

@@ -155,7 +155,7 @@ class Company extends CrmEntityDataProvider
 			unset($this->fields['CONTACT']);
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	protected function fetchData()
@@ -166,7 +166,16 @@ class Company extends CrmEntityDataProvider
 		if(empty($this->data['ADDRESS']))
 		{
 			unset($this->data['ADDRESS']);
-			if($isOutmodedAddressesEnabled)
+			$viewed = $this->valueOfTheViewedProvider('ADDRESS');
+			if ($viewed !== null)
+			{
+				// A view takes the address its provider has read.
+				if ($viewed[0] && $viewed[1] !== '')
+				{
+					$this->data['ADDRESS'] = $viewed[1];
+				}
+			}
+			elseif($isOutmodedAddressesEnabled)
 			{
 				$address = CompanyAddress::getByOwner(CompanyAddress::Primary, $this->getCrmOwnerType(), $this->source);
 				if($address)
@@ -178,7 +187,15 @@ class Company extends CrmEntityDataProvider
 		if(empty($this->data['ADDRESS_LEGAL']))
 		{
 			unset($this->data['ADDRESS_LEGAL']);
-			if($isOutmodedAddressesEnabled)
+			$viewed = $this->valueOfTheViewedProvider('ADDRESS_LEGAL');
+			if ($viewed !== null)
+			{
+				if ($viewed[0] && $viewed[1] !== '')
+				{
+					$this->data['ADDRESS_LEGAL'] = $viewed[1];
+				}
+			}
+			elseif($isOutmodedAddressesEnabled)
 			{
 				$address = CompanyAddress::getByOwner(CompanyAddress::Registered, $this->getCrmOwnerType(), $this->source);
 				if($address)
@@ -236,6 +253,7 @@ class Company extends CrmEntityDataProvider
 					{
 						$this->multiFields[$multiField['TYPE_ID']][] = $multiField;
 					}
+					$this->multiFields = $this->multiFieldsOfReader($this->multiFields, $entityId, $elementId);
 				}
 			}
 			$result = $this->multiFields;

@@ -8,11 +8,14 @@ use Bitrix\Crm\Integration\DocumentGenerator\CreationOperationService;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\Integration\NotificationsManager;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\DocumentGenerator\Components\ViewComponent;
 use Bitrix\DocumentGenerator\CreationMethod;
+use Bitrix\DocumentGenerator\DataProviderManager;
 use Bitrix\DocumentGenerator\Document;
 use Bitrix\DocumentGenerator\Driver;
 use Bitrix\DocumentGenerator\Integration\Bitrix24Manager;
+use Bitrix\DocumentGenerator\Model\DocumentTable;
 use Bitrix\DocumentGenerator\Template;
 use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
@@ -92,6 +95,15 @@ class CrmDocumentViewComponent extends ViewComponent implements Controllerable, 
 		if ($this->arParams['MODE'] === 'change' && !$this->isSessionValid())
 		{
 			ShowError(Loc::getMessage('CRM_DOCUMENT_VIEW_COMPONENT_CSRF_ERROR'));
+			return;
+		}
+		$closedError = $this->closedDocumentError();
+		if ($closedError !== '')
+		{
+			$this->arResult['ERROR'] = $closedError;
+			$this->arResult['IS_CLOSED_DOCUMENT'] = true;
+			$this->includeComponentTemplate('error');
+
 			return;
 		}
 		$isTwoPhaseFlow = $this->shouldRenderTwoPhaseShell();
@@ -192,6 +204,7 @@ class CrmDocumentViewComponent extends ViewComponent implements Controllerable, 
 		}
 		$this->arResult['myCompanyRequisites'] = $this->createEmptyRequisiteData();
 		$this->arResult['clientRequisites'] = $this->createEmptyRequisiteData();
+		$signIntegration = ServiceLocator::getInstance()->get('crm.integration.sign');
 		$provider = $this->document->getProvider();
 		if ($provider instanceof DataProvider\CrmEntityDataProvider)
 		{
@@ -203,8 +216,14 @@ class CrmDocumentViewComponent extends ViewComponent implements Controllerable, 
 					->getUserPermissions()
 					->entityType()
 					->canAddItems(\CCrmOwnerType::SmartDocument)
-				&& \Bitrix\Crm\Settings\Crm::isDocumentSigningEnabled()
-				&& \Bitrix\Sign\Config\Storage::instance()->isAvailable()
+				&& $signIntegration::isEnabled()
+				&& (
+					!$signIntegration::isEnabledInCurrentTariff()
+					|| $signIntegration->checkUserPermissionToSignDealDocument(
+						(int)$provider->getSource(),
+						(int)CurrentUser::get()->getId(),
+					)->isSuccess()
+				)
 			;
 		}
 		else
@@ -249,8 +268,6 @@ class CrmDocumentViewComponent extends ViewComponent implements Controllerable, 
 				$this->arResult['channelSelectorParameters']['files'] = [$this->getEmailDiskFile(true)];
 			}
 		}
-		$signIntegration = ServiceLocator::getInstance()->get('crm.integration.sign');
-
 		$this->arResult['isSigningEnabledInCurrentTariff'] = $signIntegration->isEnabledInCurrentTariff();
 		$this->arResult['signingInfoHelperSliderCode'] = 'limit_crm_sign_integration';
 
@@ -331,6 +348,12 @@ class CrmDocumentViewComponent extends ViewComponent implements Controllerable, 
 
 	protected function runCreationOperation(string $operationId): Result
 	{
+		$closedError = $this->closedDocumentError();
+		if ($closedError !== '')
+		{
+			return $this->createValidationResult($operationId, 'DOCUMENT_CLIENT_HIDDEN', $closedError);
+		}
+
 		$templateId = (int)$this->arParams['TEMPLATE_ID'];
 		if (!$this->canCreateDocumentOnTemplate($templateId))
 		{
@@ -617,6 +640,55 @@ class CrmDocumentViewComponent extends ViewComponent implements Controllerable, 
 		return $this->operationBindingStates[$cacheKey];
 	}
 
+	/**
+	 * Why the window shows the user nothing of the document: a client of its record is closed to him
+	 * ({@see DataProvider\CrmEntityDataProvider::isDocumentClosedTo()}). Such a document is neither opened
+	 * nor made by him. An empty string when the document is not closed.
+	 */
+	private function closedDocumentError(): string
+	{
+		$userId = (int)CurrentUser::get()->getId();
+		if ($userId <= 0 || !(new LegacyHistoryGuard())->mayCloseAnythingTo($userId))
+		{
+			return '';
+		}
+
+		$documentId = (int)($this->arParams['DOCUMENT_ID'] ?? 0);
+		if ($documentId > 0)
+		{
+			$row = DocumentTable::getList([
+				'select' => ['PROVIDER', 'VALUE'],
+				'filter' => ['=ID' => $documentId],
+			])->fetch();
+			$providerClassName = is_array($row) ? (string)$row['PROVIDER'] : '';
+			$value = is_array($row) ? $row['VALUE'] : null;
+			$code = 'CRM_DOCUMENT_VIEW_CLOSED_DOCUMENT';
+		}
+		else
+		{
+			$providerClassName = (string)($this->arParams['PROVIDER'] ?? '');
+			$value = $this->arParams['VALUE'] ?? null;
+			$code = 'CRM_DOCUMENT_VIEW_CLOSED_CREATION';
+		}
+
+		if (
+			$providerClassName === ''
+			|| !is_scalar($value)
+			|| !is_a($providerClassName, DataProvider\CrmEntityDataProvider::class, true)
+		)
+		{
+			return '';
+		}
+
+		$provider = DataProviderManager::getInstance()->getDataProvider($providerClassName, $value);
+		if (!($provider instanceof DataProvider\CrmEntityDataProvider) || !$provider->isDocumentClosedTo($userId))
+		{
+			return '';
+		}
+
+		return (string)Loc::getMessage($code);
+	}
+
 	private function hasAuthoritativeCreationContext(): bool
 	{
 		return (int)($this->arParams['TEMPLATE_ID'] ?? 0) > 0
@@ -709,6 +781,7 @@ class CrmDocumentViewComponent extends ViewComponent implements Controllerable, 
 		$documentData['isSigningEnabled'] = false;
 		$documentData['PROVIDER'] = '';
 
+		$signIntegration = ServiceLocator::getInstance()->get('crm.integration.sign');
 		$provider = $this->document->getProvider();
 		if ($provider instanceof DataProvider\CrmEntityDataProvider)
 		{
@@ -719,8 +792,14 @@ class CrmDocumentViewComponent extends ViewComponent implements Controllerable, 
 				&& Container::getInstance()->getUserPermissions()->entityType()->canAddItems(
 					\CCrmOwnerType::SmartDocument,
 				)
-				&& \Bitrix\Crm\Settings\Crm::isDocumentSigningEnabled()
-				&& \Bitrix\Sign\Config\Storage::instance()->isAvailable()
+				&& $signIntegration::isEnabled()
+				&& (
+					!$signIntegration::isEnabledInCurrentTariff()
+					|| $signIntegration->checkUserPermissionToSignDealDocument(
+						(int)$provider->getSource(),
+						(int)CurrentUser::get()->getId(),
+					)->isSuccess()
+				)
 			;
 		}
 
@@ -743,7 +822,10 @@ class CrmDocumentViewComponent extends ViewComponent implements Controllerable, 
 
 	private function fillRequisiteData(array &$documentData, DataProvider\CrmEntityDataProvider $provider): void
 	{
-		$myCompanyProvider = $provider->getMyCompanyProvider();
+		$myCompanyProvider = $provider->isMyCompanyClosedTo((int)\CCrmSecurityHelper::GetCurrentUserID())
+			? null
+			: $provider->getMyCompanyProvider()
+		;
 		if ($myCompanyProvider)
 		{
 			[$requisiteData, ] = $myCompanyProvider->getClientRequisitesAndBankDetail();

@@ -27,7 +27,9 @@ class UpdateConfig
 	private RuntimeData $runtime;
 	private ?AnalyticsData $analyticsData;
 	private bool $fromAi;
+	private bool $fromGroupAction;
 	private InteractionOrigin $origin;
+	private bool $allowDeadlineChangeLogCleanup;
 	private bool $skipTaskUpdateEvent = false;
 
 	public function __construct(
@@ -49,6 +51,8 @@ class UpdateConfig
 		?AnalyticsData $analyticsData = null,
 		bool $fromAi = false,
 		InteractionOrigin $origin = InteractionOrigin::System,
+		bool $allowDeadlineChangeLogCleanup = false,
+		bool $fromGroupAction = false,
 	)
 	{
 		$this->userId = $userId;
@@ -70,6 +74,8 @@ class UpdateConfig
 		$this->analyticsData = $analyticsData;
 		$this->fromAi = $fromAi;
 		$this->origin = $origin;
+		$this->allowDeadlineChangeLogCleanup = $allowDeadlineChangeLogCleanup;
+		$this->fromGroupAction = $fromGroupAction;
 	}
 
 	public static function createFromArray(
@@ -167,6 +173,11 @@ class UpdateConfig
 		return $this->useConsistency;
 	}
 
+	public function isDeadlineChangeLogCleanupAllowed(): bool
+	{
+		return $this->allowDeadlineChangeLogCleanup;
+	}
+
 	public function isNeedCorrectDatePlan(): bool
 	{
 		return $this->needCorrectDatePlan;
@@ -220,6 +231,11 @@ class UpdateConfig
 	public function isFromAi(): bool
 	{
 		return $this->fromAi;
+	}
+
+	public function isFromGroupAction(): bool
+	{
+		return $this->fromGroupAction;
 	}
 
 	public function getOrigin(): InteractionOrigin

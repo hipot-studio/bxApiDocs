@@ -7,6 +7,8 @@ use Bitrix\Crm\Activity\Entity\ConfigurableRestApp;
 use Bitrix\Crm\Controller\Base;
 use Bitrix\Crm\Controller\ErrorCode;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
@@ -27,11 +29,20 @@ class Configurable extends Base
 			return null;
 		}
 
+		// The owner is the one the reader is given: a client closed to him owns nothing he is told of.
+		$owner = FormActivityConcealment::forHitReader(Container::getInstance()->getUserPermissions()->getUserId())
+			->withoutOwnerOfClient([
+				'ID' => $activity->getId(),
+				'OWNER_TYPE_ID' => $activity->getOwner()->getEntityTypeId(),
+				'OWNER_ID' => $activity->getOwner()->getEntityId(),
+			])
+		;
+
 		return [
 			'activity' => [
 				'id' => $activity->getId(),
-				'ownerTypeId' => $activity->getOwner()->getEntityTypeId(),
-				'ownerId' => $activity->getOwner()->getEntityId(),
+				'ownerTypeId' => (int)$owner['OWNER_TYPE_ID'],
+				'ownerId' => (int)$owner['OWNER_ID'],
 				'fields' => [
 					'typeId' => $activity->getTypeId(),
 					'completed' => $activity->getCompleted(),

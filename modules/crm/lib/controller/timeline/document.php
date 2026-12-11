@@ -3,13 +3,23 @@
 namespace Bitrix\Crm\Controller\Timeline;
 
 use Bitrix\Crm\Controller\ErrorCode;
+use Bitrix\Crm\Security\EntityAuthorization;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Timeline\TimelineType;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 
 class Document extends \Bitrix\Crm\Controller\Base
 {
 	public function deleteAction(int $id, int $ownerTypeId, int $ownerId): ?bool
 	{
 		if ($id <= 0)
+		{
+			$this->addError(ErrorCode::getNotFoundError());
+
+			return null;
+		}
+
+		if (!$this->isBindingToldToReader($ownerTypeId, $ownerId))
 		{
 			$this->addError(ErrorCode::getNotFoundError());
 
@@ -83,15 +93,20 @@ class Document extends \Bitrix\Crm\Controller\Base
 				if (is_array($entry) && isset($entry['SETTINGS']) && isset($entry['SETTINGS']['DOCUMENT_ID']))
 				{
 					$documentId = $entry['SETTINGS']['DOCUMENT_ID'];
-					if (\Bitrix\DocumentGenerator\Driver::getInstance()->getUserPermissions()->canModifyDocument($documentId))
+					// the document may be gone without an event, e.g. documentgenerator was reinstalled with its tables
+					if (\Bitrix\DocumentGenerator\Model\DocumentTable::getById($documentId)->fetch())
 					{
-						$result = \Bitrix\DocumentGenerator\Model\DocumentTable::delete($entry['SETTINGS']['DOCUMENT_ID']);
-					}
-					else
-					{
-						$this->addError(ErrorCode::getAccessDeniedError());
+						$permissions = \Bitrix\DocumentGenerator\Driver::getInstance()->getUserPermissions();
+						if ($permissions->canModifyDocument($documentId))
+						{
+							$result = \Bitrix\DocumentGenerator\Model\DocumentTable::delete($documentId);
+						}
+						else
+						{
+							$this->addError(ErrorCode::getAccessDeniedError());
 
-						return null;
+							return null;
+						}
 					}
 				}
 			}
@@ -114,5 +129,19 @@ class Document extends \Bitrix\Crm\Controller\Base
 		}
 
 		return null;
+	}
+
+	/**
+	 * Whether a record is bound to a document of the feed is told to the one who may read or change the record. To
+	 * a reader a client may be closed to, any other record is refused the same way bound or not.
+	 */
+	private function isBindingToldToReader(int $ownerTypeId, int $ownerId): bool
+	{
+		$readerId = (int)Container::getInstance()->getContext()->getUserId();
+
+		return !FormActivityConcealment::forHitReader($readerId)->mayClose()
+			|| EntityAuthorization::checkReadPermission($ownerTypeId, $ownerId)
+			|| EntityAuthorization::checkUpdatePermission($ownerTypeId, $ownerId)
+		;
 	}
 }

@@ -8,6 +8,7 @@ use Bitrix\Crm\Activity\Email\Access;
 use Bitrix\Crm\Activity\Provider\Email;
 use Bitrix\Crm\ActivityTable;
 use Bitrix\Crm\Result;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 
 final class ContentProvider
 {
@@ -62,6 +63,12 @@ final class ContentProvider
 		if (!$this->access->canRead($row, $userId, $bindings, checkOwnerFirst: false))
 		{
 			return Result::fail('Access denied to the CRM email activity.');
+		}
+
+		// A letter of a record whose client is closed to the reader is no letter he may read.
+		if (FormActivityConcealment::forHitReader($userId)->closedLetterIdsOf([$activityId]) !== [])
+		{
+			return Result::fail('CRM email activity not found.');
 		}
 
 		Email::uncompressActivityDescription($row);

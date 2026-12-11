@@ -181,10 +181,9 @@ final class Evaluator
 	 */
 	private function resolveRules(EvaluationContext $context, array $ruleCodes): array
 	{
-		$acting = $this->registry->getRulesFor($context->channel, $context->placement);
 		if ($ruleCodes === [])
 		{
-			return [$acting, []];
+			return [$this->registry->getRulesFor($context->channel, $context->placement), []];
 		}
 
 		$rules = [];
@@ -200,7 +199,7 @@ final class Evaluator
 					['rule' => $code],
 				);
 			}
-			elseif (!in_array($rule, $acting, true))
+			elseif (!Registry::actsIn($rule, $context->channel, $context->placement))
 			{
 				$errors[] = new Error(
 					'Rule "' . $code . '" does not act in the channel and the placement asked about',
@@ -221,8 +220,9 @@ final class Evaluator
 	 * The choice is judged only for the users the conditions of the rule admit. A user they leave unknown
 	 * stays unknown without it, although a choice that matches nothing would make the whole not matched
 	 * (ADR, items 3-4): the reads of the choice are saved on purpose. No rule of today loses by it - the
-	 * activation of the pushes has no conditions besides its choice, and the choice of 703508 never matches
-	 * nothing, since its last step has no source and stays unknown.
+	 * activation of the pushes has no conditions besides its choice, and a banner of 703508 is shown only
+	 * when matched: an unknown hides it just as a not matched does, although its choice may match nothing
+	 * now that its last step is read from GoToWebScreenStorage.
 	 *
 	 * @return array<int, RuleEvaluation>
 	 */

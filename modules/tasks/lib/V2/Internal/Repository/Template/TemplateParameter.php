@@ -7,4 +7,5 @@ namespace Bitrix\Tasks\V2\Internal\Repository\Template;
 enum TemplateParameter: int
 {
 	case RequireResult = 1;
+	case ChecklistAutonumbering = 2;
 }

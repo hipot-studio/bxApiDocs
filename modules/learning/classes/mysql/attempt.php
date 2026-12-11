@@ -32,7 +32,7 @@ class CTestAttempt extends CAllTestAttempt
 		$obUserFieldsSql->GetJoin("A.ID") .
 		" WHERE 
 			(TM.SCORE IS NULL 
-			OR TM.SCORE = 
+			OR TM.SCORE = COALESCE(
 				(SELECT MIN(SCORE) 
 					FROM b_learn_test_mark 
 					WHERE SCORE >= 
@@ -41,7 +41,9 @@ class CTestAttempt extends CAllTestAttempt
 							ELSE 0 
 						END 
 						AND TEST_ID = A.TEST_ID
-				)
+				),
+				(SELECT MAX(SCORE) FROM b_learn_test_mark WHERE TEST_ID = A.TEST_ID)
+			)
 			) ";
 
 		if ($oPermParser->IsNeedCheckPerm())

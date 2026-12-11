@@ -2,7 +2,9 @@
 
 namespace Bitrix\Rest\V3\Realisation;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Error;
+use Bitrix\Main\SystemException;
 use Bitrix\Rest\V3\Dto\Dto;
 use Bitrix\Rest\V3\Dto\DtoCollection;
 use Bitrix\Rest\V3\Dto\DtoField;
@@ -11,16 +13,21 @@ use Bitrix\Rest\V3\Exception\Validation\InvalidFileException;
 use Bitrix\Rest\V3\Realisation\Dto\FileDto;
 use Bitrix\UI\FileUploader\ChunkFactory;
 use Bitrix\UI\FileUploader\FileDataFactory;
+use Bitrix\UI\FileUploader\PendingFile;
+use Bitrix\UI\FileUploader\PendingFileCollection;
+use Bitrix\UI\FileUploader\TempFileTable;
 use Bitrix\UI\FileUploader\Uploader;
 use Bitrix\UI\FileUploader\UploaderController;
 use Bitrix\UI\FileUploader\ConfigurationValidator;
+use Bitrix\UI\FileUploader\UploaderError;
 
 final class FileDtoProcessor
 {
 	public readonly Uploader $uploader;
 	public readonly ConfigurationValidator $configurationValidator;
 
-	private array $pendingFilesIds = [];
+	/** @var array<string, int> upload token => file id */
+	private array $pendingUploads = [];
 
 	public function __construct(UploaderController $controller)
 	{
@@ -28,9 +35,33 @@ final class FileDtoProcessor
 		$this->configurationValidator = new ConfigurationValidator($controller->getConfiguration());
 	}
 
+	/**
+	 * Releasing the processor makes its uploads persistent. A consumer that may still drop an upload
+	 * settles it itself through the uploader and keeps the processor until then.
+	 */
 	public function __destruct()
 	{
-		$this->uploader->getPendingFiles($this->pendingFilesIds)->makePersistent();
+		if ($this->pendingUploads === [])
+		{
+			return;
+		}
+
+		try
+		{
+			$tokens = $this->getTemporaryUploadTokens();
+			if ($tokens === [])
+			{
+				return;
+			}
+
+			$pendingFiles = $this->uploader->getPendingFiles($tokens);
+			$pendingFiles->makePersistent();
+			$this->logRefusedFiles($pendingFiles);
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+		}
 	}
 
 	public function processDto(Dto $dto): void
@@ -146,6 +177,54 @@ final class FileDtoProcessor
 		$dto->upload->setResult($uploadResult);
 		$dto->id = $uploadResult->getFileInfo()->getFileId();
 		$dto->url = $uploadResult->getFileInfo()->getDownloadUrl();
-		$this->pendingFilesIds[] = $dto->id;
+		$this->pendingUploads[$uploadResult->getToken()] = $uploadResult->getFileInfo()->getFileId();
+	}
+
+	/**
+	 * A consumer may settle the uploads itself and keep the processor until then; one query drops those,
+	 * since resolving a token costs a query of its own.
+	 *
+	 * @return list<string>
+	 */
+	private function getTemporaryUploadTokens(): array
+	{
+		$rows = TempFileTable::query()
+			->setSelect(['FILE_ID'])
+			->whereIn('FILE_ID', array_values($this->pendingUploads))
+			->fetchAll()
+		;
+		$temporaryFileIds = array_fill_keys(array_map('intval', array_column($rows, 'FILE_ID')), true);
+
+		$tokens = [];
+		foreach ($this->pendingUploads as $token => $fileId)
+		{
+			if (isset($temporaryFileIds[$fileId]))
+			{
+				$tokens[] = (string)$token;
+			}
+		}
+
+		return $tokens;
+	}
+
+	private function logRefusedFiles(PendingFileCollection $pendingFiles): void
+	{
+		/** @var PendingFile $pendingFile */
+		foreach ($pendingFiles as $pendingFile)
+		{
+			foreach ($pendingFile->getErrors() as $error)
+			{
+				// The consumer has already made the upload persistent or removed it.
+				if ($error->getCode() === UploaderError::UNKNOWN_TOKEN)
+				{
+					continue;
+				}
+
+				$fileId = $this->pendingUploads[$pendingFile->getId()];
+				Application::getInstance()->getExceptionHandler()->writeToLog(
+					new SystemException("Uploaded file {$fileId} was not made persistent: {$error->getCode()}."),
+				);
+			}
+		}
 	}
 }

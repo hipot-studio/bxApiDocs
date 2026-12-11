@@ -20,7 +20,7 @@ class CGradeBook extends CAllGradeBook
 			(mb_strlen($SqlSearchLang) > 2 ? "LEFT JOIN b_learn_course_site CS ON C.ID = CS.COURSE_ID " : "")
 			. "WHERE
 				(TM.SCORE IS NULL
-				OR TM.SCORE =
+				OR TM.SCORE = COALESCE(
 					(SELECT SCORE
 					FROM b_learn_test_mark
 					WHERE TEST_ID = G.TEST_ID
@@ -33,7 +33,9 @@ class CGradeBook extends CAllGradeBook
 								0
 							END
 					ORDER BY SCORE ASC
-					LIMIT 1)
+					LIMIT 1),
+					(SELECT MAX(SCORE) FROM b_learn_test_mark WHERE TEST_ID = G.TEST_ID)
+				)
 				) ";
 
 		if (mb_strlen($SqlSearchLang) > 2)

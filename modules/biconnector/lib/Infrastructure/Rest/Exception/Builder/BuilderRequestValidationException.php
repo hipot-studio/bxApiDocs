@@ -21,6 +21,11 @@ class BuilderRequestValidationException extends RequestValidationException imple
 		return new self($source->errors);
 	}
 
+	public function output($responseLanguage = null): array
+	{
+		return $this->appendSourceError(parent::output($responseLanguage));
+	}
+
 	public function getFailureCode(): FailureCode
 	{
 		return FailureCode::InvalidArgument;

@@ -2,6 +2,11 @@
 
 namespace Bitrix\Crm\Import\Builder;
 
+use Bitrix\Crm\Export\CellKind;
+use Bitrix\Crm\Export\CellPolicy;
+use Bitrix\Crm\Export\ImportCellMetadata;
+use Bitrix\Crm\Feature;
+use Bitrix\Crm\Feature\ExportCellProtection;
 use Bitrix\Crm\Import\Collection\FieldCollection;
 use Bitrix\Crm\Import\Contract\File\WriterInterface;
 use Bitrix\Crm\Import\File\Row;
@@ -42,6 +47,10 @@ final class CsvExampleFileBuilder
 		CheckDirPath($filename);
 
 		$writer = new CSVWriter($filename);
+		if (Feature::enabled(ExportCellProtection::class))
+		{
+			$writer->setEscape('');
+		}
 
 		$this->writeHeaders($writer);
 		$this->writeRows($writer);
@@ -59,7 +68,7 @@ final class CsvExampleFileBuilder
 			$row->setValue(
 				new RowValue(
 					columnIndex: $columnIndex++,
-					value: $field->getCaption(),
+					value: CellPolicy::protectCsvCell($field->getCaption(), CellKind::Text),
 				),
 			);
 		}
@@ -70,6 +79,7 @@ final class CsvExampleFileBuilder
 	private function writeRows(WriterInterface $writer): void
 	{
 		$rowIndex = 1;
+		$metadata = ImportCellMetadata::forFields($this->fields);
 
 		foreach ($this->exampleRows as $data)
 		{
@@ -83,7 +93,7 @@ final class CsvExampleFileBuilder
 				$row->setValue(
 					new RowValue(
 						columnIndex: $columnIndex++,
-						value: $value,
+						value: CellPolicy::protectCsvCell((string)$value, $metadata->getFieldKind($field->getId())),
 					),
 				);
 			}

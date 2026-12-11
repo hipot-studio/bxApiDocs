@@ -2,13 +2,32 @@
 
 namespace Bitrix\Rest\V3\Realisation\Dto\Mapping;
 
+use Bitrix\Main\Error;
 use Bitrix\Main\Text\StringHelper;
+use Bitrix\Main\UserField\Types\BooleanType;
+use Bitrix\Main\Validation\Validator\LengthValidator;
+use Bitrix\Main\Validation\Validator\RegExpValidator;
 use Bitrix\Rest\V3\Dto\DtoCollection;
 use Bitrix\Rest\V3\Dto\Mapping\Mapper;
+use Bitrix\Rest\V3\Exception\Validation\RequestValidationException;
 use Bitrix\Rest\V3\Realisation\Dto\Field\CustomDto;
 
 final class CustomMapper extends Mapper
 {
+	private const LABEL_FIELDS = [
+		'editFormLabel',
+		'listColumnLabel',
+		'listFilterLabel',
+		'errorMessage',
+		'helpMessage',
+	];
+
+	/** A language id of b_user_field_lang, char(2); \z, unlike $, does not let a trailing line break through */
+	private const LABEL_LANGUAGE_PATTERN = '/^[a-z]{2}\z/';
+
+	/** Size of the label columns of b_user_field_lang, varchar(255) */
+	private const LABEL_MAX_LENGTH = 255;
+
 	private static array $fieldMapping = [
 		'id' => 'ID',
 		'entityId' => 'ENTITY_ID',
@@ -70,9 +89,15 @@ final class CustomMapper extends Mapper
 						break;
 					case 'settings':
 						$dto->settings = [];
+						$isBoolean = ($itemData['USER_TYPE_ID'] ?? null) === BooleanType::USER_TYPE_ID;
 						foreach ($itemData[$dataField] as $settingKey => $settingValue)
 						{
-							if (in_array($settingValue, ['Y', 'N'], true))
+							if ($isBoolean && $settingKey === 'DEFAULT_VALUE')
+							{
+								// the way BooleanType::prepareSettings() reads its number
+								$settingValue = (int)$settingValue === 1;
+							}
+							elseif (in_array($settingValue, ['Y', 'N'], true))
 							{
 								$settingValue = $settingValue === 'Y';
 							}
@@ -92,7 +117,10 @@ final class CustomMapper extends Mapper
 		return $dto;
 	}
 
-	public function getValuesForAdd(CustomDto $dto): array
+	/**
+	 * @throws RequestValidationException when a label cannot be stored by main
+	 */
+	public function getValuesForAdd(CustomDto $dto, string $language): array
 	{
 		$items = [];
 		foreach (array_keys(self::$fieldMapping) as $dtoField)
@@ -103,7 +131,13 @@ final class CustomMapper extends Mapper
 			}
 		}
 
-		return $this->getValuesForAddFromItems($items);
+		$labelErrors = $this->getLabelErrors($items, $language);
+		if (!empty($labelErrors))
+		{
+			throw new RequestValidationException($labelErrors);
+		}
+
+		return $this->getValuesForAddFromItems($items, $language);
 	}
 
 	/**
@@ -111,8 +145,11 @@ final class CustomMapper extends Mapper
 	 * of a validated dto. An access check runs before the action converts the request, and it has
 	 * to name the field the way the storage names it without turning an invalid body into a
 	 * validation error of its own.
+	 *
+	 * A label given as a string is the label of $language; without a language it stays a string, the
+	 * access check reads no labels. Languages of labels are lowercased, the way main stores them.
 	 */
-	public function getValuesForAddFromItems(array $items): array
+	public function getValuesForAddFromItems(array $items, ?string $language = null): array
 	{
 		$values = [];
 
@@ -147,10 +184,18 @@ final class CustomMapper extends Mapper
 					{
 						foreach ($value as $key => $valueItem)
 						{
-							$mappedKey = StringHelper::camel2snake((string)$key);
-							$values[$dataField][$mappedKey] = is_bool($valueItem) ? ($valueItem ? 'Y' : 'N') : $valueItem;
+							$mappedKey = mb_strtoupper(StringHelper::camel2snake((string)$key));
+							$values[$dataField][$mappedKey] = $this->mapSettingValue($mappedKey, $valueItem);
 						}
 					}
+					break;
+
+				case 'editFormLabel':
+				case 'listColumnLabel':
+				case 'listFilterLabel':
+				case 'errorMessage':
+				case 'helpMessage':
+					$values[$dataField] = $this->mapLabel($value, $language);
 					break;
 
 				default:
@@ -162,11 +207,98 @@ final class CustomMapper extends Mapper
 		return $values;
 	}
 
-	public function getValuesForUpdate(CustomDto $dto): array
+	/**
+	 * @throws RequestValidationException when a label cannot be stored by main
+	 */
+	public function getValuesForUpdate(CustomDto $dto, string $language): array
 	{
-		$values = $this->getValuesForAdd($dto);
+		$values = $this->getValuesForAdd($dto, $language);
 		unset($values['ENTITY_ID'], $values['FIELD_NAME'], $values['USER_TYPE_ID']);
 
 		return $values;
+	}
+
+	private function mapLabel(mixed $label, ?string $language): mixed
+	{
+		if (is_string($label))
+		{
+			return $language !== null ? [strtolower($language) => $label] : $label;
+		}
+
+		if (!is_array($label))
+		{
+			return $label;
+		}
+
+		$labels = [];
+		foreach ($label as $labelLanguage => $text)
+		{
+			$labels[strtolower((string)$labelLanguage)] = $text;
+		}
+
+		return $labels;
+	}
+
+	/**
+	 * main writes the language of a label into the key of b_user_field_lang without checking it, and a longer
+	 * language or label fails the query or, cut by MySQL, overwrites another stored label. A label given as
+	 * a string is kept under the language of the response, so that language is checked as well. The errors
+	 * are addressed to the label, or to its language when the label is given by languages.
+	 *
+	 * @return Error[]
+	 */
+	private function getLabelErrors(array $items, string $language): array
+	{
+		$languageValidator = new RegExpValidator(self::LABEL_LANGUAGE_PATTERN);
+		$lengthValidator = new LengthValidator(max: self::LABEL_MAX_LENGTH);
+
+		$errors = [];
+		foreach (self::LABEL_FIELDS as $dtoField)
+		{
+			$label = $items[$dtoField] ?? null;
+			if (!is_string($label) && !is_array($label))
+			{
+				continue;
+			}
+
+			$labels = is_string($label) ? [$language => $label] : $label;
+			foreach ($labels as $labelLanguage => $text)
+			{
+				$results = [$languageValidator->validate(strtolower((string)$labelLanguage))];
+				if ($text !== null)
+				{
+					$results[] = $lengthValidator->validate(is_scalar($text) ? (string)$text : $text);
+				}
+
+				$address = is_string($label) ? $dtoField : $dtoField . '.' . $labelLanguage;
+				foreach ($results as $result)
+				{
+					foreach ($result->getErrors() as $error)
+					{
+						$errors[] = $error->setCode($address);
+					}
+				}
+			}
+		}
+
+		return $errors;
+	}
+
+	/**
+	 * The types of main keep flags as Y/N, except the boolean type that keeps its default value as a number.
+	 */
+	private function mapSettingValue(string $key, mixed $value): mixed
+	{
+		if (!is_bool($value))
+		{
+			return $value;
+		}
+
+		if ($key === 'DEFAULT_VALUE')
+		{
+			return (int)$value;
+		}
+
+		return $value ? 'Y' : 'N';
 	}
 }

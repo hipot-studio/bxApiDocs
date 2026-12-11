@@ -17,7 +17,8 @@ final class LeadRestToolSet extends AbstractRestToolSet
 	{
 		return new DefinitionMetadataDto(
 			'CRM leads',
-			'Read and manage leads, inspect field definitions, and enable or disable leads in CRM.',
+			'Read and manage leads, convert leads into deals, contacts and companies, inspect field definitions, '
+				. 'and enable or disable leads in CRM.',
 		);
 	}
 }

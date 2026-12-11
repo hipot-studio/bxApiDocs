@@ -2,6 +2,7 @@
 
 namespace Bitrix\Tasks\Integration\Bizproc\Document;
 
+use Bitrix\Bizproc\Public\Service\TestRun\TestRunService;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\NotImplementedException;
@@ -27,9 +28,12 @@ use Bitrix\Socialnetwork;
 use Bitrix\Tasks\Util\UserField;
 use Bitrix\Tasks\V2\FormV2Feature;
 use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Entity as V2Entity;
 use Bitrix\Tasks\V2\Internal\Entity\Analytics;
 use Bitrix\Tasks\V2\Internal\Entity\Analytics\AnalyticsData;
 use Bitrix\Tasks\V2\Internal\Integration\Bizproc\Service\ResultService;
+use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\Config\AddConfig;
+use Bitrix\Tasks\V2\Public\Command\Task\AddTaskCommand;
 
 if (!Main\Loader::includeModule('bizproc'))
 {
@@ -614,6 +618,47 @@ class Task implements \IBPWorkflowDocument
 	public static function createDocument($parentDocumentId, $arFields)
 	{
 		throw new NotImplementedException('Currently unavailable.');
+	}
+
+	/**
+	 * @throws \Exception the task was not added
+	 */
+	public static function createTestDocument(string $documentType, array $fields, int $createdById): string
+	{
+		$starter = new V2Entity\User(id: $createdById);
+		$result = (new AddTaskCommand(
+			task: new V2Entity\Task(
+				title: (string)($fields['TITLE'] ?? ''),
+				creator: $starter,
+				responsible: $starter,
+			),
+			config: new AddConfig(userId: $createdById),
+		))->run();
+
+		if (!$result->isSuccess())
+		{
+			throw new \Exception((string)$result->getError()?->getMessage());
+		}
+
+		return (string)$result->getId();
+	}
+
+	public static function getTestRunDeclaration(): ?array
+	{
+		if (!static::isTestRunDocumentSupported())
+		{
+			return null;
+		}
+
+		return [
+			'createFields' => ['TITLE'],
+			'documentSelector' => ['entityId' => 'task'],
+		];
+	}
+
+	protected static function isTestRunDocumentSupported(): bool
+	{
+		return method_exists(TestRunService::class, 'supportsNewDocumentAutomationSuppression');
 	}
 
 	public static function updateDocument($documentId, $fields, $modifiedById = null)

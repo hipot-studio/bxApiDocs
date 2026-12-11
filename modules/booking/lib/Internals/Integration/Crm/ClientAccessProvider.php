@@ -6,6 +6,7 @@ namespace Bitrix\Booking\Internals\Integration\Crm;
 
 use Bitrix\Booking\Entity\Client\ClientCollection;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Service\UserPermissions\EntityPermissions\Item;
 use Bitrix\Main\Loader;
 
 class ClientAccessProvider
@@ -24,75 +25,97 @@ class ClientAccessProvider
 			return [];
 		}
 
-		$companyIds = [];
-		$contactIds = [];
+		$clientIdsByType = [];
 
 		foreach ($clientCollection as $client)
 		{
-			switch ($client->getType()->getCode())
+			$type = $client->getType()?->getCode();
+			$id = $client->getId();
+
+			if ($id !== null && $this->getCrmOwnerType($type) !== null)
 			{
-				case \CCrmOwnerType::CompanyName:
-					$companyIds[] = $client->getId();
-					break;
-				case \CCrmOwnerType::ContactName:
-					$contactIds[] = $client->getId();
-					break;
-				default:
-					continue 2;
+				$clientIdsByType[$type][] = $id;
 			}
 		}
 
-		if (empty($companyIds) && empty($contactIds))
+		if (empty($clientIdsByType))
 		{
 			return [];
 		}
 
-		$this->preloadPermissions($companyIds, $contactIds);
-
-		return $this->buildAccessMap($clientCollection);
-	}
-
-	private function preloadPermissions(array $companyIds, array $contactIds): void
-	{
 		$permissionItem = Container::getInstance()->getUserPermissions()->item();
-
-		if (!empty($companyIds))
-		{
-			$permissionItem->preloadPermissionAttributes(\CCrmOwnerType::Company, $companyIds);
-		}
-
-		if (!empty($contactIds))
-		{
-			$permissionItem->preloadPermissionAttributes(\CCrmOwnerType::Contact, $contactIds);
-		}
-	}
-
-	private function buildAccessMap(ClientCollection $clientCollection): array
-	{
 		$accessMap = [];
-		$permissionItem = Container::getInstance()->getUserPermissions()->item();
 
-		foreach ($clientCollection as $client)
+		foreach ($clientIdsByType as $type => $ids)
 		{
-			$type = $client->getType()->getCode();
-			$id = $client->getId();
-			$crmOwnerType = $this->getCrmOwnerType($type);
+			$readMap = $this->getItemReadMap($permissionItem, $this->getCrmOwnerType($type), $ids);
 
-			if (!$crmOwnerType)
+			foreach ($readMap as $id => $canRead)
 			{
-				continue;
+				$accessKey = sprintf('%s_%s', $type, $id);
+				$accessMap[$accessKey] = [
+					'read' => $canRead,
+				];
 			}
-
-			$accessKey = sprintf('%s_%s', $type, $id);
-			$accessMap[$accessKey] = [
-				'read' => $permissionItem->canRead($crmOwnerType, $id),
-			];
 		}
 
 		return $accessMap;
 	}
 
-	private function getCrmOwnerType(string $clientType): ?int
+	/**
+	 * Returns whether the user can read crm contacts, companies or deals by crm rights.
+	 * Non-positive user or item ids and other entity types are never readable.
+	 *
+	 * @param int[] $ids
+	 * @return array<int, bool> [<id> => bool]
+	 */
+	public function getItemReadAccessMap(int $entityTypeId, array $ids, int $userId): array
+	{
+		$ids = array_values(array_unique(array_map('intval', $ids)));
+		$readMap = array_fill_keys($ids, false);
+
+		if (
+			empty($ids)
+			|| $userId <= 0
+			|| !Loader::includeModule('crm')
+			|| !in_array($entityTypeId, [\CCrmOwnerType::Contact, \CCrmOwnerType::Company, \CCrmOwnerType::Deal], true)
+		)
+		{
+			return $readMap;
+		}
+
+		$positiveIds = array_values(array_filter($ids, static fn (int $id): bool => $id > 0));
+
+		if (empty($positiveIds))
+		{
+			return $readMap;
+		}
+
+		$permissionItem = Container::getInstance()->getUserPermissions($userId)->item();
+
+		return array_replace($readMap, $this->getItemReadMap($permissionItem, $entityTypeId, $positiveIds));
+	}
+
+	/**
+	 * @param int[] $ids
+	 * @return array<int, bool>
+	 */
+	private function getItemReadMap(Item $permissionItem, int $entityTypeId, array $ids): array
+	{
+		$ids = array_values(array_unique($ids));
+		$permissionItem->preloadPermissionAttributes($entityTypeId, $ids);
+
+		$readMap = [];
+
+		foreach ($ids as $id)
+		{
+			$readMap[$id] = $permissionItem->canRead($entityTypeId, $id);
+		}
+
+		return $readMap;
+	}
+
+	private function getCrmOwnerType(?string $clientType): ?int
 	{
 		return match ($clientType)
 		{

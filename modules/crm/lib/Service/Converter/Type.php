@@ -34,6 +34,8 @@ class Type extends OrmObject
 			$this->fillCustomSections($model, $data);
 		}
 
+		$data['additionalCustomSectionIds'] = $this->getAdditionalCustomSectionIds($model);
+
 		$data = $this->prepareData($data);
 
 		return $data;
@@ -128,6 +130,7 @@ class Type extends OrmObject
 		}
 
 		$selectedCustomSectionId = $this->getSelectedCustomSectionId($type);
+		$additionalCustomSectionIds = $this->getAdditionalCustomSectionIds($type);
 
 		$result = [];
 		foreach ($sections as $section)
@@ -136,7 +139,37 @@ class Type extends OrmObject
 				'id' => $section->getId(),
 				'title' => $section->getTitle(),
 				'isSelected' => $section->getId() === $selectedCustomSectionId,
+				'isAdditional' => in_array($section->getId(), $additionalCustomSectionIds, true),
 			];
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Intranet custom section ids of the additional automated solutions of the type, in their order.
+	 * Only cached reads of the manager, so the list of types does not query the bindings per type.
+	 *
+	 * @return int[]
+	 */
+	private function getAdditionalCustomSectionIds(Model\Dynamic\Type $type): array
+	{
+		if ($type->isNew())
+		{
+			return [];
+		}
+
+		$manager = Container::getInstance()->getAutomatedSolutionManager();
+
+		$result = [];
+		foreach ($manager->getAdditionalAutomatedSolutionIds($type->getId()) as $automatedSolutionId)
+		{
+			$automatedSolution = $manager->getAutomatedSolution($automatedSolutionId);
+			$customSectionId = (int)($automatedSolution['INTRANET_CUSTOM_SECTION_ID'] ?? 0);
+			if ($customSectionId > 0)
+			{
+				$result[] = $customSectionId;
+			}
 		}
 
 		return $result;

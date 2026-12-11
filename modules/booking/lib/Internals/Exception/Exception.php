@@ -58,11 +58,38 @@ class Exception extends SystemException
 	public const CODE_YANDEX_BOOKING_NOT_FOUND = 2006;
 	public const CODE_BOOKING_UNCONFIRMATION_FAILED = 1047;
 	public const CODE_BOOKING_UNCONFIRMATION_ALREADY_UNCONFIRMED = 1048;
+	public const CODE_RESOURCE_SET_UNAVAILABILITY = 1049;
+	public const CODE_BOOKING_RESOURCE_UNAVAILABLE = 1050;
+	public const CODE_RESOURCE_ORDER_SET = 1051;
+	public const CODE_DEAL_CATEGORY_NOT_FOUND = 1052;
+	public const CODE_RESOURCE_TYPE_NAME_TAKEN = 1053;
+	public const CODE_RESOURCE_TYPE_NAME_EMPTY = 1054;
+	public const CODE_RESOURCE_TYPE_NAME_TOO_LONG = 1055;
+	public const CODE_RESOURCE_TYPE_LOCK = 1056;
+	public const CODE_RESOURCE_TYPE_HAS_RESOURCES = 1057;
+	// the type the resources are moved to, not the one being removed: the dialog keeps them apart
+	// and asks for another target instead of reporting the removed type (ERR-007)
+	public const CODE_RESOURCE_TYPE_TARGET_NOT_FOUND = 1058;
+	public const CODE_RESOURCE_CALENDAR_ACCESS_DENIED = 1059;
 
 	public const CODE_YANDEX_BOOKING_UPDATE_FORBIDDEN = 2007;
 	public const CODE_YANDEX_INTERNAL_ERROR = 2100;
 
 	private bool $isPublic = false;
+
+	/**
+	 * A stable string the interface maps to a phrase of its own; empty means the numeric code is the contract.
+	 */
+	private string $publicCode = '';
+
+	private array $customData = [];
+
+	public function setCode(int $code): static
+	{
+		$this->code = $code;
+
+		return $this;
+	}
 
 	public function setIsPublic(bool $isPublic): self
 	{
@@ -74,5 +101,33 @@ class Exception extends SystemException
 	public function isPublic(): bool
 	{
 		return $this->isPublic;
+	}
+
+	public function setPublicCode(string $publicCode): self
+	{
+		$this->publicCode = $publicCode;
+
+		return $this;
+	}
+
+	public function getPublicCode(): string
+	{
+		return $this->publicCode;
+	}
+
+	/**
+	 * Data the caller needs together with the failure, for example the entity as it is right now,
+	 * so that the interface redraws itself without a second request.
+	 */
+	public function setCustomData(array $customData): static
+	{
+		$this->customData = $customData;
+
+		return $this;
+	}
+
+	public function getCustomData(): array
+	{
+		return $this->customData;
 	}
 }

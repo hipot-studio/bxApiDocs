@@ -28,9 +28,11 @@ final class ApplyDashboardLayoutTool extends BaseBiTool
 
 	public function getDescription(): string
 	{
-		return 'Applies a batch of layout operations to a custom BI dashboard, atomically and without confirmation. '
+		return 'Applies a batch of layout operations to a custom BI dashboard atomically. '
 			. 'Overwrites the dashboard layout. Read get_dashboard_layout first and pass its current version. '
 			. 'With dryRun=true, returns the predicted layout and summary without writing; version is optional. '
+			. 'With dryRun=false or omitted, writes immediately with no `confirm` step. '
+			. 'Call for a write only as part of a package the user has explicitly approved. '
 			. 'Writing requires a draft dashboard and a version. For a published dashboard, create a copy first. '
 			. 'On a stale or busy version conflict, re-read the layout before retrying. '
 			. 'Edits made in the Superset UI after this batch reads the dashboard can be overwritten.';

@@ -34,13 +34,15 @@ class DealUserField
 		}
 
 		$userFields = $USER_FIELD_MANAGER->getUserFields(\CCrmDeal::$sUFEntityID, 0, $languageId);
-		if (!$userFields)
+		$tableName = 'b_uts_crm_deal';
+		if (!$userFields && !\Bitrix\Main\Application::getConnection()->isTableExists($tableName))
 		{
-			return;
+			// The value storage is created with the first user field: until then the table has no rows.
+			$tableName = '(SELECT ID AS VALUE_ID FROM b_crm_deal WHERE 1 = 0)';
 		}
 
 		$result['crm_deal_uf'] = [
-			'TABLE_NAME' => 'b_uts_crm_deal',
+			'TABLE_NAME' => $tableName,
 			'TABLE_ALIAS' => 'DUF',
 			'FIELDS' => [
 				'DEAL_ID' => [

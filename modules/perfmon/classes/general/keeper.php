@@ -51,6 +51,10 @@ function perfmonAgentLog(array $arAgent, string $type, $result = null, $e = null
 	{
 		CPerfomanceKeeper::logAgentFinish($arAgent, $e);
 	}
+	elseif ($type === 'error')
+	{
+		CPerfomanceKeeper::logAgentFinish($arAgent, false);
+	}
 	else
 	{
 		// not_callable: the core flagged the agent's result as suspicious. This phase
@@ -606,6 +610,23 @@ class CPerfomanceKeeper
 		}
 	}
 
+	private static function formatStartTime($value): ?string
+	{
+		if ($value === null || !is_numeric($value))
+		{
+			return null;
+		}
+
+		$value = (float)$value;
+		if ($value <= 0 || !is_finite($value))
+		{
+			return null;
+		}
+
+		// A string keeps microseconds: a plain float field is cut by $DB->Add (precision 14).
+		return sprintf('%.6F', $value);
+	}
+
 	public static function saveQueries($HIT_ID, $COMP_ID, $arQueryDebug, $AGENT_ID = false)
 	{
 		global $DB;
@@ -636,6 +657,14 @@ class CPerfomanceKeeper
 			if ($AGENT_ID)
 			{
 				$arFields['AGENT_ID'] = (int)$AGENT_ID;
+			}
+
+			$startTime = self::formatStartTime(
+				method_exists($arQueryInfo, 'getQueryStartTime') ? $arQueryInfo->getQueryStartTime() : null
+			);
+			if ($startTime !== null)
+			{
+				$arFields['~START_TIME'] = $startTime;
 			}
 
 			$SQL_ID = $DB->Add('b_perf_sql', $arFields, ['SQL_TEXT']);
@@ -680,6 +709,13 @@ class CPerfomanceKeeper
 				'FILE_NAME' => $arCacheInfo['filename'],
 				'FILE_PATH' => $arCacheInfo['path'],
 			];
+
+			$startTime = self::formatStartTime($arCacheInfo['time'] ?? null);
+			if ($startTime !== null)
+			{
+				$arFields['~START_TIME'] = $startTime;
+			}
+
 			$DB->Add('b_perf_cache', $arFields);
 		}
 	}

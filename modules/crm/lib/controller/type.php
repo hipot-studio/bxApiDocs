@@ -2,7 +2,11 @@
 
 namespace Bitrix\Crm\Controller;
 
+use Bitrix\Crm\AutomatedSolution\CapabilityAccessChecker;
 use Bitrix\Crm\AutomatedSolution\Entity\AutomatedSolutionTable;
+use Bitrix\Crm\AutomatedSolution\Support\Address;
+use Bitrix\Crm\AutomatedSolution\Support\CustomSectionsSnapshot;
+use Bitrix\Crm\AutomatedSolution\Support\IntranetQueries;
 use Bitrix\Crm\Feature;
 use Bitrix\Crm\Feature\SmartProcessStartForms;
 use Bitrix\Crm\Integration;
@@ -14,6 +18,7 @@ use Bitrix\Crm\RelationIdentifier;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\StartCatalog\FormResolver;
+use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
 use Bitrix\Crm\UserField\UserFieldManager;
@@ -145,7 +150,10 @@ class Type extends Base
 
 		$typeTable = Container::getInstance()->getDynamicTypeDataClass();
 
-		$allowedFields = array_keys($typeTable::getFieldsInfo());
+		// the additional workplaces are not a column of the type table
+		$allowedFields = array_values(
+			array_diff(array_keys($typeTable::getFieldsInfo()), ['ADDITIONAL_CUSTOM_SECTION_IDS']),
+		);
 
 		if (!$this->validateFilter($parameters['filter'], $allowedFields))
 		{
@@ -294,6 +302,18 @@ class Type extends Base
 		$originalFields = $fields;
 		$fields = $this->normalizeFields($fields);
 
+		$dataClass = Container::getInstance()->getDynamicTypeDataClass();
+		$fields = $this->prepareCustomSectionsSnapshot($fields);
+		if ($fields === null)
+		{
+			return null;
+		}
+		$fields = $this->prepareAdditionalCustomSections($dataClass::createObject(), $fields);
+		if ($fields === null)
+		{
+			return null;
+		}
+
 		$entityTypeId = $fields['ENTITY_TYPE_ID'] ?? 0;
 		$userPermissions = Container::getInstance()->getUserPermissions($this->getCurrentUser()->getId());
 		$automatedSolutionId = $this->resolveAutomatedSolutionId($fields);
@@ -310,7 +330,6 @@ class Type extends Base
 			$this->addError(ErrorCode::getAccessDeniedError());
 			return null;
 		}
-		$dataClass = Container::getInstance()->getDynamicTypeDataClass();
 		$fields['NAME'] = $dataClass::generateName($fields['TITLE']);
 		if (
 			!empty($entityTypeId)
@@ -382,6 +401,16 @@ class Type extends Base
 		{
 			$originalFields = $fields;
 			$fields = $this->normalizeFields($fields);
+			$fields = $this->prepareCustomSectionsSnapshot($fields);
+			if ($fields === null)
+			{
+				return null;
+			}
+			$fields = $this->prepareAdditionalCustomSections($type, $fields);
+			if ($fields === null)
+			{
+				return null;
+			}
 		}
 
 		$isNew = ($type->getId() <= 0);
@@ -434,14 +463,24 @@ class Type extends Base
 			&& !$userPermissions->automatedSolution()->canEdit()
 		)
 		{
-			if ($this->hasCustomSectionsChanges($fields['CUSTOM_SECTIONS']))
+			if ($this->isCustomSectionsChangeRequested($fields))
 			{
 				$this->addError(ErrorCode::getAccessDeniedError());
 
 				return null;
 			}
 
-			unset($fields['CUSTOM_SECTIONS']);
+			unset($fields['CUSTOM_SECTIONS'], $fields['CUSTOM_SECTIONS_SNAPSHOT']);
+		}
+		if (
+			array_key_exists('ADDITIONAL_CUSTOM_SECTION_IDS', $fields)
+			&& $this->isAdditionalCustomSectionsChanged($type, $fields)
+			&& !$this->canEditChangedAdditionalCustomSections($type, $fields, $userPermissions)
+		)
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
 		}
 
 		$fieldKeysToUnset = ['ID', 'IS_EXTERNAL', 'CREATED_TIME', 'CREATED_BY', 'UPDATED_TIME', 'UPDATED_BY'];
@@ -544,6 +583,51 @@ class Type extends Base
 			$fields['START_CATALOG_FORM_ID'] = null;
 		}
 
+		if ($this->isRest())
+		{
+			unset($fields[Address::FIELD_PAGE_CODE]);
+		}
+
+		// the address is checked and locked before the type and its workplaces are saved
+		$addressResult = $this->lockAddress($type, $fields);
+		if (!$addressResult->isSuccess())
+		{
+			$this->addErrors($addressResult->getErrors());
+
+			return null;
+		}
+
+		/** @var Address|null $addressOwner */
+		$addressOwner = $addressResult->getData()['owner'] ?? null;
+		try
+		{
+			$result = $this->saveType($type, $fields, $originalFields, $fieldKeysToNotSetToType);
+		}
+		finally
+		{
+			$releaseResult = $addressOwner?->release();
+		}
+
+		if ($releaseResult !== null && ($releaseResult->getData()['hasPostponedSteps'] ?? false))
+		{
+			$this->addErrors($releaseResult->getErrors());
+			if (is_array($result))
+			{
+				// the workplaces deleted after the release are not in the response yet
+				$result['type'] = $this->getAction($type)['type'] ?? $result['type'];
+			}
+		}
+
+		return $result;
+	}
+
+	private function saveType(
+		Dynamic\Type $type,
+		array $fields,
+		array $originalFields,
+		array $fieldKeysToNotSetToType,
+	): ?array
+	{
 		foreach($fields as $name => $value)
 		{
 			if($type->entity->hasField($name) && !in_array($name, $fieldKeysToNotSetToType, true))
@@ -553,6 +637,10 @@ class Type extends Base
 		}
 
 		$isTitleChanged = $type->isChanged('TITLE');
+		$pageCodeBefore = $type->isNew()
+			? null
+			: Integration\IntranetManager::getCustomSectionPageAddress($type->getEntityTypeId())['code']
+		;
 
 		$result = $type->save();
 		if($result->isSuccess())
@@ -574,15 +662,33 @@ class Type extends Base
 			{
 				$this->addErrors($customSectionsResult->getErrors());
 			}
+			elseif (array_key_exists('ADDITIONAL_CUSTOM_SECTION_IDS', $fields))
+			{
+				$additionalResult = $this->saveAdditionalCustomSections(
+					$typeFromContainer,
+					$fields['ADDITIONAL_CUSTOM_SECTION_IDS'],
+					$customSectionsResult->getData()['newCustomSectionIdsMap'] ?? [],
+				);
+				if (!$additionalResult->isSuccess())
+				{
+					$this->addErrors($additionalResult->getErrors());
+				}
+			}
 			$type->setCustomSectionId($typeFromContainer->getCustomSectionId());
 			Container::getInstance()->getTypeByEntityTypeId($type->getEntityTypeId())?->setCustomSectionId($typeFromContainer->getCustomSectionId()); // update cached object
 
 			$result = $this->getAction($type);
 			if (is_array($result) && ($this->getScope() === static::SCOPE_AJAX))
 			{
+				$pageAddress = Integration\IntranetManager::getCustomSectionPageAddress($type->getEntityTypeId());
 				$result['urlTemplates'] = Container::getInstance()->getRouter()->getTemplatesForJsRouter();
-				$result['isUrlChanged'] = $customSectionsResult->getData()['isCustomSectionChanged'] ?? false;
+				$result['isUrlChanged'] = ($customSectionsResult->getData()['isCustomSectionChanged'] ?? false)
+					|| $pageAddress['code'] !== $pageCodeBefore
+				;
 				$result['description'] = $type->getDescription();
+				$result['pageCode'] = $pageAddress['code'];
+				$result['pageUrl'] = $pageAddress['url'];
+				$result['isAddressEditingSupported'] = Address::isEditingSupported();
 			}
 
 			return $result;
@@ -590,6 +696,87 @@ class Type extends Base
 
 		$this->addErrors($result->getErrors());
 		return null;
+	}
+
+	/**
+	 * Takes the address lock if the save writes an address: the explicit one, the generated one of a moved page or
+	 * of a new workplace, and checks the explicit address of the type page under it. The lock is taken before the type
+	 * is saved, so a busy address writes nothing.
+	 *
+	 * @return Result data 'owner' is the Address that holds the lock, if any
+	 */
+	private function lockAddress(Dynamic\Type $type, array $fields): Result
+	{
+		$targetCustomSectionId = array_key_exists('CUSTOM_SECTION_ID', $fields)
+			? $fields['CUSTOM_SECTION_ID']
+			: $this->getPrimaryCustomSectionId($type)
+		;
+		$isNewTarget = is_string($targetCustomSectionId) && str_starts_with($targetCustomSectionId, 'new');
+		$targetIntranetId = !$isNewTarget && is_scalar($targetCustomSectionId) ? (int)$targetCustomSectionId : 0;
+
+		$isPageCodeProvided = Address::isProvided($fields, Address::FIELD_PAGE_CODE);
+		if ($isPageCodeProvided && !$isNewTarget && $targetIntranetId <= 0)
+		{
+			return Address::createPageWithoutSectionResult();
+		}
+
+		$isMove = $isNewTarget
+			|| ($targetIntranetId > 0 && $targetIntranetId !== $this->getPrimaryCustomSectionId($type))
+		;
+		$isSectionAdded = $this->hasNewCustomSections($fields['CUSTOM_SECTIONS'] ?? null);
+		if (!$isPageCodeProvided && !$isMove && !$isSectionAdded)
+		{
+			return new Result();
+		}
+
+		// sections and pages share one lock; the target determines the field of a busy-address error
+		$owner = new Address();
+		$acquireResult = $targetIntranetId > 0
+			? $owner->acquire(Address::getPagesLockName($targetIntranetId), Address::FIELD_PAGE_CODE)
+			: $owner->acquire(
+				Address::getSectionsLockName(),
+				$isPageCodeProvided ? Address::FIELD_PAGE_CODE : Address::FIELD_CODE,
+			)
+		;
+		if (!$acquireResult->isSuccess())
+		{
+			return $acquireResult;
+		}
+
+		// the explicit code is checked under the lock, so another writer cannot take it before this save
+		if ($isPageCodeProvided)
+		{
+			$validationResult = $isNewTarget
+				? Address::validatePageOfNewSection($fields[Address::FIELD_PAGE_CODE])
+				: Address::validatePage(
+					$fields[Address::FIELD_PAGE_CODE],
+					$targetIntranetId,
+					$type->isNew() ? null : IntranetQueries::getPageByEntityTypeId($type->getEntityTypeId())?->getId(),
+				)
+			;
+			if (!$validationResult->isSuccess())
+			{
+				$owner->release();
+
+				return $validationResult;
+			}
+		}
+
+		return (new Result())->setData(['owner' => $owner]);
+	}
+
+	private function hasNewCustomSections(mixed $providedCustomSections): bool
+	{
+		foreach (is_array($providedCustomSections) ? $providedCustomSections : [] as $customSection)
+		{
+			$id = is_array($customSection) ? ($customSection['ID'] ?? null) : null;
+			if ($id === null || (is_string($id) && str_starts_with($id, 'new')))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private function prepareStartCatalogFields(Dynamic\Type $type, array $fields, bool $isNew): ?array
@@ -725,6 +912,300 @@ class Type extends Base
 		}
 
 		return $automatedSolutionId;
+	}
+
+	/**
+	 * Validates the provided additional workplaces and applies the rule of the primary one: without a primary
+	 * workplace the first of the resulting additional ones - the provided ones or, if not provided, the current
+	 * ones - becomes primary. So the promotion is checked and done as an explicit move of the type.
+	 */
+	private function prepareAdditionalCustomSections(Dynamic\Type $type, array $fields): ?array
+	{
+		if (array_key_exists('ADDITIONAL_CUSTOM_SECTION_IDS', $fields))
+		{
+			$additionalIds = $this->normalizeAdditionalCustomSectionIds(
+				$fields['ADDITIONAL_CUSTOM_SECTION_IDS'],
+				$fields['CUSTOM_SECTIONS'] ?? null,
+				$fields['CUSTOM_SECTIONS_SNAPSHOT'] ?? null,
+			);
+			if ($additionalIds === null)
+			{
+				return null;
+			}
+
+			$fields['ADDITIONAL_CUSTOM_SECTION_IDS'] = $additionalIds;
+		}
+		else
+		{
+			$additionalIds = $this->getAdditionalCustomSectionIds($type);
+		}
+
+		$primaryId = array_key_exists('CUSTOM_SECTION_ID', $fields)
+			? $fields['CUSTOM_SECTION_ID']
+			: $this->getPrimaryCustomSectionId($type)
+		;
+		if (!empty($additionalIds) && $this->isEmptyCustomSectionId($primaryId))
+		{
+			$promotedId = $additionalIds[0];
+			// the right to manage the types of the target workplace is checked as for any move of the type
+			if (is_int($promotedId) && $this->isAutomatedSolutionOfCustomSectionLocked($promotedId))
+			{
+				$this->addError(ErrorCode::getAccessDeniedError());
+
+				return null;
+			}
+
+			$fields['CUSTOM_SECTION_ID'] = $promotedId;
+		}
+
+		return $fields;
+	}
+
+	/**
+	 * @return Array<int|string>|null unique intranet custom section ids in their order; ids of the sections added
+	 * by the same request stay as they are ('new...'). An id of a workplace of the snapshot that is deleted
+	 * after the form was opened is dropped. Null if any id is invalid.
+	 *
+	 * @param array<array{ID: int, TITLE: string}>|null $snapshot normalized snapshot of the form, if provided
+	 */
+	private function normalizeAdditionalCustomSectionIds(
+		mixed $value,
+		mixed $providedCustomSections,
+		?array $snapshot,
+	): ?array
+	{
+		if ($value === null || $value === '')
+		{
+			return [];
+		}
+
+		if (!is_array($value))
+		{
+			$this->addError(new Error('additionalCustomSectionIds should be an array', ErrorCode::INVALID_ARG_VALUE));
+
+			return null;
+		}
+
+		$newIds = [];
+		foreach ((is_array($providedCustomSections) ? $providedCustomSections : []) as $customSection)
+		{
+			$id = is_array($customSection) ? ($customSection['ID'] ?? null) : null;
+			if (is_string($id) && str_starts_with($id, 'new'))
+			{
+				$newIds[] = $id;
+			}
+		}
+
+		$snapshotIds = array_column($snapshot ?? [], 'ID');
+
+		$manager = Container::getInstance()->getAutomatedSolutionManager();
+		$result = [];
+		foreach ($value as $id)
+		{
+			if (is_string($id) && str_starts_with($id, 'new'))
+			{
+				$isKnown = in_array($id, $newIds, true);
+			}
+			elseif (is_int($id) || (is_string($id) && preg_match('/^[0-9]+$/D', $id) === 1))
+			{
+				$isKnown = $manager->getAutomatedSolutionByIntranetCustomSectionId((int)$id) !== null;
+				$id = (int)$id;
+				if (!$isKnown && in_array($id, $snapshotIds, true))
+				{
+					continue;
+				}
+			}
+			else
+			{
+				$isKnown = false;
+			}
+
+			if (!$isKnown)
+			{
+				$this->addError($this->getUnknownAdditionalCustomSectionError($id));
+
+				return null;
+			}
+
+			if (!in_array($id, $result, true))
+			{
+				$result[] = $id;
+			}
+		}
+
+		return $result;
+	}
+
+	private function isEmptyCustomSectionId(mixed $customSectionId): bool
+	{
+		if (is_string($customSectionId) && str_starts_with($customSectionId, 'new'))
+		{
+			return false;
+		}
+
+		return is_scalar($customSectionId) ? (int)$customSectionId <= 0 : $customSectionId === null;
+	}
+
+	private function isAdditionalCustomSectionsChanged(Dynamic\Type $type, array $fields): bool
+	{
+		$providedIds = $this->getProvidedAdditionalCustomSectionIds($type, $fields);
+
+		return $providedIds !== $this->getAdditionalCustomSectionIds($type);
+	}
+
+	/**
+	 * @return Array<int|string> the provided additional workplaces without the primary one
+	 */
+	private function getProvidedAdditionalCustomSectionIds(Dynamic\Type $type, array $fields): array
+	{
+		$primaryId = array_key_exists('CUSTOM_SECTION_ID', $fields)
+			? $fields['CUSTOM_SECTION_ID']
+			: $this->getPrimaryCustomSectionId($type)
+		;
+		$primaryId = is_scalar($primaryId) ? (string)$primaryId : '';
+
+		// the primary workplace is dropped from the additional ones on save, so it is not a change of them
+		return array_values(array_filter(
+			$fields['ADDITIONAL_CUSTOM_SECTION_IDS'],
+			static fn(int|string $id): bool => (string)$id !== $primaryId,
+		));
+	}
+
+	/**
+	 * Besides the right to edit automated solutions, every existing workplace the type is added to or removed
+	 * from must be editable itself: a locked one is not.
+	 */
+	private function canEditChangedAdditionalCustomSections(
+		Dynamic\Type $type,
+		array $fields,
+		UserPermissions $userPermissions,
+	): bool
+	{
+		if (!$userPermissions->automatedSolution()->canEdit())
+		{
+			return false;
+		}
+
+		$providedIds = $this->getProvidedAdditionalCustomSectionIds($type, $fields);
+		$currentIds = $this->getAdditionalCustomSectionIds($type);
+		$changedIds = [...array_diff($providedIds, $currentIds), ...array_diff($currentIds, $providedIds)];
+		foreach ($changedIds as $customSectionId)
+		{
+			if (
+				is_int($customSectionId)
+				&& !$this->canEditAutomatedSolutionOfCustomSection($userPermissions, $customSectionId)
+			)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private function canEditAutomatedSolutionOfCustomSection(
+		UserPermissions $userPermissions,
+		int $intranetCustomSectionId,
+	): bool
+	{
+		$automatedSolution = Container::getInstance()
+			->getAutomatedSolutionManager()
+			->getAutomatedSolutionByIntranetCustomSectionId($intranetCustomSectionId)
+		;
+		$automatedSolutionId = isset($automatedSolution['ID']) ? (int)$automatedSolution['ID'] : null;
+
+		return $userPermissions->automatedSolution()->canEdit($automatedSolutionId);
+	}
+
+	private function isAutomatedSolutionOfCustomSectionLocked(int $intranetCustomSectionId): bool
+	{
+		$automatedSolution = Container::getInstance()
+			->getAutomatedSolutionManager()
+			->getAutomatedSolutionByIntranetCustomSectionId($intranetCustomSectionId)
+		;
+
+		return
+			isset($automatedSolution['ID'])
+			&& CapabilityAccessChecker::getInstance()->isLockedAutomatedSolution((int)$automatedSolution['ID'])
+		;
+	}
+
+	private function saveAdditionalCustomSections(
+		Dynamic\Type $type,
+		array $customSectionIds,
+		array $newCustomSectionIdsMap,
+	): Result
+	{
+		$manager = Container::getInstance()->getAutomatedSolutionManager();
+
+		$automatedSolutionIds = [];
+		foreach ($customSectionIds as $customSectionId)
+		{
+			$intranetCustomSectionId = is_string($customSectionId)
+				? (int)($newCustomSectionIdsMap[$customSectionId] ?? 0)
+				: $customSectionId
+			;
+			$automatedSolution = $manager->getAutomatedSolutionByIntranetCustomSectionId($intranetCustomSectionId);
+			if (!$automatedSolution)
+			{
+				return (new Result())->addError($this->getUnknownAdditionalCustomSectionError($customSectionId));
+			}
+
+			$automatedSolutionIds[] = (int)$automatedSolution['ID'];
+		}
+
+		return $manager->setTypeAdditionalAutomatedSolutions($type, $automatedSolutionIds);
+	}
+
+	/**
+	 * @return int[] intranet custom section ids of the additional workplaces of the type, in their order
+	 */
+	private function getAdditionalCustomSectionIds(Dynamic\Type $type): array
+	{
+		if ($type->getId() <= 0)
+		{
+			return [];
+		}
+
+		$manager = Container::getInstance()->getAutomatedSolutionManager();
+
+		$result = [];
+		foreach ($manager->getAdditionalAutomatedSolutionIds($type->getId()) as $automatedSolutionId)
+		{
+			$automatedSolution = $manager->getAutomatedSolution($automatedSolutionId);
+			$customSectionId = (int)($automatedSolution['INTRANET_CUSTOM_SECTION_ID'] ?? 0);
+			if ($customSectionId > 0)
+			{
+				$result[] = $customSectionId;
+			}
+		}
+
+		return $result;
+	}
+
+	private function getPrimaryCustomSectionId(Dynamic\Type $type): int
+	{
+		$automatedSolutionId = (int)$type->getCustomSectionId();
+		if ($automatedSolutionId <= 0)
+		{
+			return 0;
+		}
+
+		$automatedSolution = Container::getInstance()->getAutomatedSolutionManager()->getAutomatedSolution(
+			$automatedSolutionId,
+		);
+
+		return (int)($automatedSolution['INTRANET_CUSTOM_SECTION_ID'] ?? 0);
+	}
+
+	private function getUnknownAdditionalCustomSectionError(mixed $customSectionId): Error
+	{
+		$id = is_scalar($customSectionId) ? (string)$customSectionId : gettype($customSectionId);
+
+		return new Error(
+			"additionalCustomSectionIds: custom section '{$id}' is not found",
+			ErrorCode::INVALID_ARG_VALUE,
+		);
 	}
 
 	public function deleteAction(?Dynamic\Type $type = null): ?array
@@ -974,6 +1455,46 @@ class Type extends Base
 		return new Result();
 	}
 
+	/**
+	 * The snapshot of the workplaces the form showed is input only: it is validated before any change and passed
+	 * to the save of the custom sections.
+	 */
+	private function prepareCustomSectionsSnapshot(array $fields): ?array
+	{
+		if (!array_key_exists('CUSTOM_SECTIONS_SNAPSHOT', $fields))
+		{
+			return $fields;
+		}
+
+		$snapshot = CustomSectionsSnapshot::normalize($fields['CUSTOM_SECTIONS_SNAPSHOT']);
+		if ($snapshot === null)
+		{
+			$this->addError(new Error('customSectionsSnapshot is invalid', ErrorCode::INVALID_ARG_VALUE));
+
+			return null;
+		}
+
+		$fields['CUSTOM_SECTIONS_SNAPSHOT'] = $snapshot;
+
+		return $fields;
+	}
+
+	private function isCustomSectionsChangeRequested(array $fields): bool
+	{
+		if (!array_key_exists('CUSTOM_SECTIONS_SNAPSHOT', $fields))
+		{
+			return $this->hasCustomSectionsChanges($fields['CUSTOM_SECTIONS']);
+		}
+
+		return
+			is_array($fields['CUSTOM_SECTIONS'])
+			&& Container::getInstance()->getAutomatedSolutionManager()->hasCustomSectionsSnapshotChanges(
+				$fields['CUSTOM_SECTIONS'],
+				$fields['CUSTOM_SECTIONS_SNAPSHOT'],
+			)
+		;
+	}
+
 	private function hasCustomSectionsChanges(mixed $providedCustomSections): bool
 	{
 		if (!is_array($providedCustomSections))
@@ -1035,6 +1556,8 @@ class Type extends Base
 		static $whitelist = [
 			'CUSTOM_SECTION_ID' => true,
 			'CUSTOM_SECTIONS' => true,
+			'CUSTOM_SECTIONS_SNAPSHOT' => true,
+			Address::FIELD_PAGE_CODE => true,
 		];
 
 		$whitelistedFields = array_intersect_key($fields, $whitelist);

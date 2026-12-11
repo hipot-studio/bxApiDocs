@@ -117,6 +117,8 @@ class DealStageHistory
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN DSH.RESPONSIBLE_ID is null THEN null ELSE concat_ws(\' \', nullif(UR.NAME, \'\'), nullif(UR.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UR',
 					'JOIN' => 'INNER JOIN b_user UR ON UR.ID = DSH.RESPONSIBLE_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UR ON UR.ID = DSH.RESPONSIBLE_ID',
@@ -125,6 +127,8 @@ class DealStageHistory
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN DSH.RESPONSIBLE_ID is null THEN null ELSE concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'DSH.RESPONSIBLE_ID', "']'") . ', nullif(UR.NAME, \'\'), nullif(UR.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UR',
 					'JOIN' => 'INNER JOIN b_user UR ON UR.ID = DSH.RESPONSIBLE_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UR ON UR.ID = DSH.RESPONSIBLE_ID',

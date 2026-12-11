@@ -32,6 +32,7 @@ class StageRepository implements StageRepositoryInterface
 	private const BOUNDARY_FIELD_BY_DOMAIN_FIELD = [
 		'name' => 'NAME',
 		'color' => 'COLOR',
+		'description' => 'DESCRIPTION',
 		'semantics' => 'SEMANTICS',
 	];
 
@@ -384,6 +385,17 @@ class StageRepository implements StageRepositoryInterface
 		{
 			throw new FieldValueNotAllowedException('name');
 		}
+
+		if (
+			array_key_exists('description', $fields)
+			&& (
+				!is_string($fields['description'])
+				|| strlen($fields['description']) > \CCrmStatus::DESCRIPTION_MAX_LENGTH
+			)
+		)
+		{
+			throw new FieldValueNotAllowedException('description');
+		}
 	}
 
 	/**
@@ -639,6 +651,7 @@ class StageRepository implements StageRepositoryInterface
 			semantics: $this->resolveSemantics($stage->getSemantics()),
 			sort: $stage->getSort(),
 			isSystem: $stage->getSystem(),
+			description: $stage->getDescription() ?? '',
 		);
 	}
 

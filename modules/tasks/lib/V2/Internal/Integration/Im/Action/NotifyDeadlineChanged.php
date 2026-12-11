@@ -34,7 +34,12 @@ class NotifyDeadlineChanged extends AbstractNotify
 		}
 		elseif ($oldDeadlineTs !== null && $newDeadlineTs === null)
 		{
-			$notification = new NotifyDeadlineRemoved($this->chatActionLinkService, $this->task, $this->triggeredBy);
+			$notification = new NotifyDeadlineRemoved(
+				chatActionLinkService: $this->chatActionLinkService,
+				task: $this->task,
+				triggeredBy: $this->triggeredBy,
+				isReasonRequired: $this->isReasonRequired(),
+			);
 			$sender->sendMessage(task: $this->task, notification: $notification);
 		}
 		elseif ($newDeadlineTs !== null)

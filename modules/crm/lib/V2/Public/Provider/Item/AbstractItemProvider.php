@@ -11,6 +11,7 @@ use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Crm\V2\Public\EntityTypeSettings;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
 use Bitrix\Crm\V2\Internal\Repository\Item\ItemRepositoryInterface;
 use Bitrix\Crm\V2\Internal\Service\Item\CustomFieldDescriptor;
 use Bitrix\Crm\V2\Internal\Service\Item\CustomFieldRegistry;
@@ -32,6 +33,8 @@ use Bitrix\Crm\V2\Internal\Service\Loader\ParentLoader;
 use Bitrix\Crm\V2\Internal\Service\Loader\ProductRowLoader;
 use Bitrix\Crm\V2\Internal\Service\Loader\TrackingSourceLoader;
 use Bitrix\Crm\V2\Internal\Service\Loader\UtmLoader;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
 use Bitrix\Crm\V2\Public\Entity\Item\Interface\HasCategoriesInterface;
 use Bitrix\Crm\V2\Public\Entity\Item\Item;
 use Bitrix\Crm\V2\Public\Entity\Item\ItemCollection;
@@ -46,6 +49,7 @@ use Bitrix\Crm\V2\Public\Provider\Item\Param\ItemSelect;
 use Bitrix\Crm\V2\Public\Provider\Item\Param\ItemSort;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\ORM\Query\Filter\Condition;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
 use Bitrix\Main\ORM\Query\Query;
@@ -147,7 +151,8 @@ abstract class AbstractItemProvider
 
 		// One hidden-UF memo for the whole operation - see lazyHiddenCustomFieldNames().
 		$hiddenCustomFields = $this->lazyHiddenCustomFieldNames();
-		$resolved = $this->resolveSelect($select, $hiddenCustomFields);
+		[$unavailableSystemFields, $unavailableSystemNames] = $this->lazyUnavailableSystemFields();
+		$resolved = $this->resolveSelect($select, $hiddenCustomFields, $unavailableSystemNames);
 		$ormFields = $resolved->ormNames;
 		if ($this->accessMode !== null)
 		{
@@ -185,6 +190,7 @@ abstract class AbstractItemProvider
 
 		$this->applyLoaders([$item], $select);
 		$this->applyTaskLoaders([$item], $select);
+		$this->applySystemFieldVisibility([$item], $unavailableSystemFields);
 		$this->applyCustomFieldVisibility([$item], $hiddenCustomFields);
 
 		return $item;
@@ -216,7 +222,8 @@ abstract class AbstractItemProvider
 
 		// One hidden-UF memo for the whole operation - see lazyHiddenCustomFieldNames().
 		$hiddenCustomFields = $this->lazyHiddenCustomFieldNames();
-		$resolved = $this->resolveSelect($select, $hiddenCustomFields);
+		[$unavailableSystemFields, $unavailableSystemNames] = $this->lazyUnavailableSystemFields();
+		$resolved = $this->resolveSelect($select, $hiddenCustomFields, $unavailableSystemNames);
 		$ormFields = $resolved->ormNames;
 		if ($this->accessMode !== null)
 		{
@@ -249,6 +256,7 @@ abstract class AbstractItemProvider
 			$this->applyLoaders($loadable, $select);
 			$this->applyTaskLoaders($loadable, $select);
 		}
+		$this->applySystemFieldVisibility($kept, $unavailableSystemFields);
 		$this->applyCustomFieldVisibility($kept, $hiddenCustomFields);
 		foreach ($kept as $item)
 		{
@@ -303,10 +311,11 @@ abstract class AbstractItemProvider
 		$entityType = $this->getEntityType();
 		// One hidden-UF memo for the whole operation - see lazyHiddenCustomFieldNames().
 		$hiddenCustomFields = $this->lazyHiddenCustomFieldNames();
-		$resolved = $this->resolveSelect($select, $hiddenCustomFields);
+		[$unavailableSystemFields, $unavailableSystemNames] = $this->lazyUnavailableSystemFields();
+		$resolved = $this->resolveSelect($select, $hiddenCustomFields, $unavailableSystemNames);
 		$ormFields = $resolved->ormNames;
-		$ormFilter = $this->resolveFilter($filter, $hiddenCustomFields);
-		$order = $this->resolveOrmOrder($sort, $hiddenCustomFields);
+		$ormFilter = $this->resolveFilter($filter, $hiddenCustomFields, $unavailableSystemNames);
+		$order = $this->resolveOrmOrder($sort, $hiddenCustomFields, $unavailableSystemNames);
 		$runtime = null;
 
 		if ($this->accessMode === AccessMode::Filter)
@@ -373,7 +382,8 @@ abstract class AbstractItemProvider
 			$this->applyTaskLoaders($loadable, $select);
 		}
 
-		// After the raw rows are cached: strip UF the access user can't see from the copies returned.
+		// After the raw rows are cached: strip what the access user can't see from the copies returned.
+		$this->applySystemFieldVisibility($kept, $unavailableSystemFields);
 		$this->applyCustomFieldVisibility($kept, $hiddenCustomFields);
 		foreach ($kept as $item)
 		{
@@ -455,7 +465,8 @@ abstract class AbstractItemProvider
 
 		// One hidden-UF memo for the whole operation - see lazyHiddenCustomFieldNames().
 		$hiddenCustomFields = $this->lazyHiddenCustomFieldNames();
-		$resolved = $this->resolveSelect($select, $hiddenCustomFields);
+		[$unavailableSystemFields, $unavailableSystemNames] = $this->lazyUnavailableSystemFields();
+		$resolved = $this->resolveSelect($select, $hiddenCustomFields, $unavailableSystemNames);
 		$ormFields = $resolved->ormNames;
 		if ($this->accessMode !== null)
 		{
@@ -686,8 +697,9 @@ abstract class AbstractItemProvider
 
 		$this->applyTaskLoaders($loadable, $select);
 
-		// Per-user UF visibility is applied only now - after the raw snapshots are cached - on the
-		// readable copies handed back. Restricted stubs carry no UF.
+		// Per-user visibility is applied only now - after the raw snapshots are cached - on the readable
+		// copies handed back. Restricted stubs carry no data to strip.
+		$this->applySystemFieldVisibility($kept, $unavailableSystemFields);
 		$this->applyCustomFieldVisibility($kept, $hiddenCustomFields);
 
 		return $kept;
@@ -883,14 +895,22 @@ abstract class AbstractItemProvider
 	 * existence check.
 	 *
 	 * @param ?\Closure $hiddenCustomFields {@see lazyHiddenCustomFieldNames()} of the running operation.
+	 * @param ?\Closure $unavailableSystemFieldNames {@see lazyUnavailableSystemFieldNames()} of the running operation.
 	 * @throws UnknownSelectFieldException When a requested name is neither a standard field nor a known visible UF.
 	 */
-	private function resolveSelect(ItemSelect $select, ?\Closure $hiddenCustomFields = null): ResolvedSelect
+	private function resolveSelect(
+		ItemSelect $select,
+		?\Closure $hiddenCustomFields = null,
+		?\Closure $unavailableSystemFieldNames = null,
+	): ResolvedSelect
 	{
 		$entityType = $this->getEntityType();
 		$registry = FieldRegistry::getInstance($entityType);
 		$customFields = CustomFieldRegistry::getInstance();
 		$hiddenCustomFields ??= $this->lazyHiddenCustomFieldNames();
+		$unavailableSystemFieldNames ??= self::lazyUnavailableSystemFieldNames(
+			$this->lazyUnavailableSystemFieldsByCategory(),
+		);
 
 		// The scalar wildcard covers every standard scalar column; UF stay opt-in (explicit `UF_*`
 		// entries or `withCustomFields()`) and are appended even under the wildcard - no silent drop.
@@ -917,6 +937,13 @@ abstract class AbstractItemProvider
 			$descriptor = $registry->getField($camelName);
 			if ($descriptor !== null)
 			{
+				// Under an active access check a system field the user may not see is treated as unknown
+				// - existence is not revealed, exactly as with a custom field hidden from them.
+				if (in_array($camelName, $unavailableSystemFieldNames(), true))
+				{
+					throw new UnknownSelectFieldException($camelName);
+				}
+
 				// Relation collections live in separate tables and are loaded by Loaders.
 				if (self::isRelationFieldType($descriptor->type))
 				{
@@ -946,6 +973,15 @@ abstract class AbstractItemProvider
 
 			$ormNames[] = $camelName;
 			$ufNames[] = $camelName;
+		}
+
+		// A key a loader fills is named past the registry, and the set is asked for only once such a key is met.
+		foreach ($select->getRequestedKeys() as $key)
+		{
+			if (in_array($key, $unavailableSystemFieldNames(), true))
+			{
+				throw new UnknownSelectFieldException($key);
+			}
 		}
 
 		return new ResolvedSelect($ormNames, $ufNames);
@@ -1009,6 +1045,132 @@ abstract class AbstractItemProvider
 		return function () use (&$resolved): array {
 			return $resolved ??= $this->hiddenCustomFieldNames();
 		};
+	}
+
+	/**
+	 * System fields the access user may not see, kept apart by the pipeline they are hidden in
+	 * (`categoryId => camelCase names`). Empty for a system read (no access check), for a portal that
+	 * configured nothing and while the feature is switched off.
+	 *
+	 * The names are the keys of REST v3 - the dictionary {@see FieldRegistry} and {@see Item} speak -
+	 * so the set is directly comparable with the names a caller addresses fields by.
+	 *
+	 * The hidden types of a multifield (TPL-32) join the set here: a hidden type takes its collection
+	 * and its flag of presence with it, while the container `FM` and the neighbouring types stay.
+	 *
+	 * @return array<int, string[]>
+	 */
+	private function unavailableSystemFieldNamesByCategory(): array
+	{
+		if ($this->accessMode === null)
+		{
+			return [];
+		}
+
+		// The reader is resolved through the permissions: withAccessCheck() takes a null user id for
+		// "the current one", and the availability of a field is always asked about a concrete reader.
+		$readerId = Container::getInstance()->getUserPermissions($this->accessUserId)->getUserId();
+		$entityType = $this->getEntityType();
+		$serviceLocator = ServiceLocator::getInstance();
+
+		return self::mergeNamesByCategory(
+			$serviceLocator->get(SurfaceAvailability::class)->namesByCategory(
+				$entityType,
+				null,
+				$readerId,
+				NameDictionary::RestV3,
+			),
+			$serviceLocator->get(MultifieldAvailability::class)->unavailableNamesByCategory(
+				$entityType,
+				null,
+				$readerId,
+				NameDictionary::RestV3,
+			),
+		);
+	}
+
+	/**
+	 * @param array<int, string[]> ...$sets
+	 * @return array<int, string[]>
+	 */
+	private static function mergeNamesByCategory(array ...$sets): array
+	{
+		$merged = [];
+		foreach ($sets as $namesByCategory)
+		{
+			foreach ($namesByCategory as $categoryId => $names)
+			{
+				$merged[$categoryId] = array_values(array_unique([...($merged[$categoryId] ?? []), ...$names]));
+			}
+		}
+
+		return $merged;
+	}
+
+	/**
+	 * A memo over {@see unavailableSystemFieldNamesByCategory()}, created once per read operation and
+	 * handed to the visibility pass and (folded, see below) to every step that resolves names. Mirrors
+	 * {@see lazyHiddenCustomFieldNames()}: the memo lives in the closure and not on the provider, so a
+	 * reconfigured copy never inherits the set of the copy it was made from.
+	 *
+	 * @return \Closure(): array<int, string[]>
+	 */
+	private function lazyUnavailableSystemFieldsByCategory(): \Closure
+	{
+		$resolved = null;
+
+		return function () use (&$resolved): array {
+			return $resolved ??= $this->unavailableSystemFieldNamesByCategory();
+		};
+	}
+
+	/**
+	 * Both memos of one read operation: the per-pipeline one for the visibility pass and the folded one
+	 * for name resolution. The second is built over the first, so a read asks the storage once.
+	 *
+	 * @return array{0: \Closure(): array<int, string[]>, 1: \Closure(): string[]}
+	 */
+	private function lazyUnavailableSystemFields(): array
+	{
+		$byCategory = $this->lazyUnavailableSystemFieldsByCategory();
+
+		return [$byCategory, self::lazyUnavailableSystemFieldNames($byCategory)];
+	}
+
+	/**
+	 * The same restrictions folded into a single set - what select, filter and sort need, since a name
+	 * is resolved before any row is read and the pipeline is not known there. A field hidden in one
+	 * pipeline is therefore unavailable for the whole selection, while its value in an item of another
+	 * pipeline stays: the two shapes of the answer are the same rules seen from two moments of a read.
+	 *
+	 * @param \Closure(): array<int, string[]> $byCategory
+	 * @return \Closure(): string[]
+	 */
+	private static function lazyUnavailableSystemFieldNames(\Closure $byCategory): \Closure
+	{
+		$resolved = null;
+
+		return static function () use ($byCategory, &$resolved): array {
+			return $resolved ??= self::foldUnavailableSystemFieldNames($byCategory());
+		};
+	}
+
+	/**
+	 * @param array<int, string[]> $byCategory
+	 * @return string[]
+	 */
+	private static function foldUnavailableSystemFieldNames(array $byCategory): array
+	{
+		$names = [];
+		foreach ($byCategory as $categoryNames)
+		{
+			foreach ($categoryNames as $name)
+			{
+				$names[$name] = true;
+			}
+		}
+
+		return array_keys($names);
 	}
 
 	/**
@@ -1085,13 +1247,152 @@ abstract class AbstractItemProvider
 	}
 
 	/**
+	 * Applies the availability of system fields to the items handed back: under an active access check
+	 * the value of a field closed to the access user is dropped from every readable item, by the rule of
+	 * the pipeline of that very item. A system read (no access check) exposes every field. Must run on
+	 * the copies returned to the caller, never on the raw cached snapshot - the cache keeps every field
+	 * regardless of who reads it.
+	 *
+	 * @param Item[] $items
+	 * @param ?\Closure $unavailableSystemFieldsByCategory {@see lazyUnavailableSystemFieldsByCategory()}
+	 *                  of the running operation.
+	 */
+	private function applySystemFieldVisibility(
+		array $items,
+		?\Closure $unavailableSystemFieldsByCategory = null,
+	): void
+	{
+		if ($this->accessMode === null)
+		{
+			return;
+		}
+
+		$unavailableSystemFieldsByCategory ??= $this->lazyUnavailableSystemFieldsByCategory();
+
+		// The set is asked for only once a readable item is actually met: a read answered entirely with
+		// restricted stubs carries no value to cut.
+		$byCategory = null;
+		$folded = null;
+		$registry = null;
+		foreach ($items as $item)
+		{
+			if (!$item->canRead())
+			{
+				continue;
+			}
+
+			$byCategory ??= $unavailableSystemFieldsByCategory();
+			if ($byCategory === [])
+			{
+				return;
+			}
+
+			$folded ??= self::foldUnavailableSystemFieldNames($byCategory);
+			$registry ??= FieldRegistry::getInstance($this->getEntityType());
+
+			foreach (self::unavailableNamesOfItem($item, $byCategory, $folded) as $name)
+			{
+				// A name belonging to a layer of its own - a column of a grid, a key of a tile - is not a
+				// field of the item: only what the registry declares can be cut out of it, and the values
+				// the loaders put beside the fields under keys of their own.
+				if ($registry->getField($name) !== null)
+				{
+					$item->internalSet($name, null);
+
+					continue;
+				}
+
+				self::removeLoadedValue($item, $name);
+			}
+		}
+	}
+
+	/**
+	 * The values the loaders put next to the fields under keys the registry does not declare: the link to a
+	 * parent (`related<Code>Id`) with the item behind it (`related<Code>`), and the times of the last
+	 * communication. Any other name is no value of the item.
+	 */
+	private static function removeLoadedValue(Item $item, string $name): void
+	{
+		if ($name === Item::lastCommunication)
+		{
+			$item->internalSet(Item::lastCommunication, null);
+
+			return;
+		}
+
+		$parentEntityType = self::parentEntityTypeOfRelatedKey($name);
+		if ($parentEntityType !== null)
+		{
+			$item->internalRemoveParent($parentEntityType);
+		}
+	}
+
+	/**
+	 * The parent entity type a key of REST v3 links to: `related<Code>Id` names the link, `related<Code>` the
+	 * item behind it ({@see \Bitrix\Crm\V2\Internal\Service\SystemField\CompositeFieldRegistry}).
+	 */
+	private static function parentEntityTypeOfRelatedKey(string $name): ?EntityType
+	{
+		if (!str_starts_with($name, 'related'))
+		{
+			return null;
+		}
+
+		$code = substr($name, strlen('related'));
+		$entityType = EntityType::fromCode($code);
+		if ($entityType === null && str_ends_with($code, 'Id'))
+		{
+			$entityType = EntityType::fromCode(substr($code, 0, -strlen('Id')));
+		}
+
+		return $entityType;
+	}
+
+	/**
+	 * True when the link to a parent of this column is closed to the access user: the column is named
+	 * `PARENT_ID_<typeId>`, while REST v3 - the dictionary of the set - shows it as `related<Code>Id`.
+	 *
+	 * @param \Closure(): string[] $unavailableSystemFieldNames
+	 */
+	private static function isParentLinkUnavailable(string $parentColumn, \Closure $unavailableSystemFieldNames): bool
+	{
+		$parentTypeId = ParentFieldManager::getEntityTypeIdFromFieldName($parentColumn);
+		$code = EntityType::isValid($parentTypeId) ? EntityType::fromId($parentTypeId)->getCode() : null;
+		$names = $code === null ? [$parentColumn] : [$parentColumn, 'related' . $code . 'Id', 'related' . $code];
+
+		return array_intersect($names, $unavailableSystemFieldNames()) !== [];
+	}
+
+	/**
+	 * The names closed in the pipeline of this very item, and the folded set when the item carries no
+	 * pipeline or its pipeline is not among the ones asked about. An entity type without pipelines has a
+	 * single entry and the folded set is exactly it; a mismatch is answered on the safe side.
+	 *
+	 * @param array<int, string[]> $byCategory
+	 * @param string[] $folded
+	 * @return string[]
+	 */
+	private static function unavailableNamesOfItem(Item $item, array $byCategory, array $folded): array
+	{
+		$categoryId = $item instanceof HasCategoriesInterface ? $item->getCategoryId() : null;
+
+		return $categoryId === null ? $folded : ($byCategory[$categoryId] ?? $folded);
+	}
+
+	/**
 	 * Resolves an {@see ItemFilter} to a repository-ready filter (`array` for the
 	 * setFilter-style input, {@see ConditionTree} for the tree input). Field names in both
 	 * forms are camelCase and translated to ORM column names here.
 	 *
 	 * @param ?\Closure $hiddenCustomFields {@see lazyHiddenCustomFieldNames()} of the running operation.
+	 * @param ?\Closure $unavailableSystemFieldNames {@see lazyUnavailableSystemFieldNames()} of the running operation.
 	 */
-	private function resolveFilter(?ItemFilter $filter, ?\Closure $hiddenCustomFields = null): array|ConditionTree|null
+	private function resolveFilter(
+		?ItemFilter $filter,
+		?\Closure $hiddenCustomFields = null,
+		?\Closure $unavailableSystemFieldNames = null,
+	): array|ConditionTree|null
 	{
 		if ($filter === null)
 		{
@@ -1102,26 +1403,48 @@ abstract class AbstractItemProvider
 		$entityType = $this->getEntityType();
 		$registry = FieldRegistry::getInstance($entityType);
 		$hiddenCustomFields ??= $this->lazyHiddenCustomFieldNames();
+		$unavailableSystemFieldNames ??= self::lazyUnavailableSystemFieldNames(
+			$this->lazyUnavailableSystemFieldsByCategory(),
+		);
 		$parentTypes = $this->parentEntityTypes();
 
 		if ($raw instanceof ConditionTree)
 		{
 			$cloned = clone $raw;
-			self::translateTreeColumns($cloned, $registry, $entityType, $hiddenCustomFields, $parentTypes);
+			self::translateTreeColumns(
+				$cloned,
+				$registry,
+				$entityType,
+				$hiddenCustomFields,
+				$unavailableSystemFieldNames,
+				$parentTypes,
+			);
 
 			return $cloned;
 		}
 
-		return self::translateArrayFilterKeys($raw, $registry, $entityType, $hiddenCustomFields, $parentTypes);
+		return self::translateArrayFilterKeys(
+			$raw,
+			$registry,
+			$entityType,
+			$hiddenCustomFields,
+			$unavailableSystemFieldNames,
+			$parentTypes,
+		);
 	}
 
 	/**
 	 * Resolves an {@see ItemSort} to an ORM-name keyed direction map.
 	 *
 	 * @param ?\Closure $hiddenCustomFields {@see lazyHiddenCustomFieldNames()} of the running operation.
+	 * @param ?\Closure $unavailableSystemFieldNames {@see lazyUnavailableSystemFieldNames()} of the running operation.
 	 * @return array<string, string>|null
 	 */
-	private function resolveOrmOrder(?ItemSort $sort, ?\Closure $hiddenCustomFields = null): ?array
+	private function resolveOrmOrder(
+		?ItemSort $sort,
+		?\Closure $hiddenCustomFields = null,
+		?\Closure $unavailableSystemFieldNames = null,
+	): ?array
 	{
 		if ($sort === null || $sort->isEmpty())
 		{
@@ -1131,6 +1454,9 @@ abstract class AbstractItemProvider
 		$entityType = $this->getEntityType();
 		$registry = FieldRegistry::getInstance($entityType);
 		$hiddenCustomFields ??= $this->lazyHiddenCustomFieldNames();
+		$unavailableSystemFieldNames ??= self::lazyUnavailableSystemFieldNames(
+			$this->lazyUnavailableSystemFieldsByCategory(),
+		);
 		$parentTypes = $this->parentEntityTypes();
 		$result = [];
 		foreach ($sort->getRaw() as $camelName => $direction)
@@ -1138,6 +1464,12 @@ abstract class AbstractItemProvider
 			$descriptor = $registry->getField($camelName);
 			if ($descriptor !== null)
 			{
+				// A system field closed to the access user is rejected like an unknown one.
+				if (in_array($camelName, $unavailableSystemFieldNames(), true))
+				{
+					throw new UnknownSortFieldException($camelName);
+				}
+
 				$ormName = $descriptor->ormName;
 			}
 			elseif (
@@ -1167,6 +1499,13 @@ abstract class AbstractItemProvider
 				// A parent field sorts by its canonical PARENT_ID_<typeId> column; an unknown or
 				// malformed parent field is rejected like an unknown field.
 				$ormName = self::resolveKnownParentColumn($camelName, $parentTypes, 'sort');
+
+				// A link closed to the access user is rejected like an unknown field: the order of the
+				// rows would tell its values apart.
+				if (self::isParentLinkUnavailable($ormName, $unavailableSystemFieldNames))
+				{
+					throw new UnknownSortFieldException($camelName);
+				}
 			}
 			else
 			{
@@ -1184,6 +1523,7 @@ abstract class AbstractItemProvider
 	 * preserving operator prefixes (`=`, `>=`, `@`, `!@`, `%`, …).
 	 *
 	 * @param \Closure(): string[] $hiddenCustomFields Called only when a custom field is met.
+	 * @param \Closure(): string[] $unavailableSystemFieldNames Called only when a standard field or a parent is met.
 	 * @param array<int, EntityType> $parentTypes
 	 */
 	private static function translateArrayFilterKeys(
@@ -1191,6 +1531,7 @@ abstract class AbstractItemProvider
 		FieldRegistry $registry,
 		EntityType $entityType,
 		\Closure $hiddenCustomFields,
+		\Closure $unavailableSystemFieldNames,
 		array $parentTypes,
 	): array
 	{
@@ -1203,7 +1544,14 @@ abstract class AbstractItemProvider
 			{
 				if (is_array($value))
 				{
-					$result[] = self::translateArrayFilterKeys($value, $registry, $entityType, $hiddenCustomFields, $parentTypes);
+					$result[] = self::translateArrayFilterKeys(
+						$value,
+						$registry,
+						$entityType,
+						$hiddenCustomFields,
+						$unavailableSystemFieldNames,
+						$parentTypes,
+					);
 				}
 
 				continue;
@@ -1229,6 +1577,12 @@ abstract class AbstractItemProvider
 			$descriptor = $registry->getField($camelName);
 			if ($descriptor !== null)
 			{
+				// A system field closed to the access user is rejected like an unknown one.
+				if (in_array($camelName, $unavailableSystemFieldNames(), true))
+				{
+					throw new UnknownFilterFieldException($camelName);
+				}
+
 				$result[$prefix . $descriptor->ormName] = $value;
 
 				continue;
@@ -1252,6 +1606,12 @@ abstract class AbstractItemProvider
 			if ($camelName === self::PARENT_FILTER_KEY && $value instanceof ItemId)
 			{
 				$parentColumn = self::resolveParentColumnFromItemId($value, $parentTypes);
+				// A link closed to the access user is rejected like an unknown field: the rows left would tell
+				// its value.
+				if (self::isParentLinkUnavailable($parentColumn, $unavailableSystemFieldNames))
+				{
+					throw new UnknownFilterFieldException($camelName);
+				}
 				$result[$prefix . $parentColumn] = $value->getId();
 
 				continue;
@@ -1262,6 +1622,10 @@ abstract class AbstractItemProvider
 			if (ParentFieldManager::isParentFieldName($camelName))
 			{
 				$parentColumn = self::resolveKnownParentColumn($camelName, $parentTypes, 'filter');
+				if (self::isParentLinkUnavailable($parentColumn, $unavailableSystemFieldNames))
+				{
+					throw new UnknownFilterFieldException($camelName);
+				}
 				$result[$prefix . $parentColumn] = $value instanceof ItemId ? $value->getId() : $value;
 
 				continue;
@@ -1287,6 +1651,7 @@ abstract class AbstractItemProvider
 	 * Replaces camelCase column names with ORM names everywhere inside a {@see ConditionTree}.
 	 *
 	 * @param \Closure(): string[] $hiddenCustomFields Called only when a custom field is met.
+	 * @param \Closure(): string[] $unavailableSystemFieldNames Called only when a standard field or a parent is met.
 	 * @param array<int, EntityType> $parentTypes
 	 */
 	private static function translateTreeColumns(
@@ -1294,6 +1659,7 @@ abstract class AbstractItemProvider
 		FieldRegistry $registry,
 		EntityType $entityType,
 		\Closure $hiddenCustomFields,
+		\Closure $unavailableSystemFieldNames,
 		array $parentTypes,
 	): void
 	{
@@ -1301,7 +1667,14 @@ abstract class AbstractItemProvider
 		{
 			if ($node instanceof ConditionTree)
 			{
-				self::translateTreeColumns($node, $registry, $entityType, $hiddenCustomFields, $parentTypes);
+				self::translateTreeColumns(
+					$node,
+					$registry,
+					$entityType,
+					$hiddenCustomFields,
+					$unavailableSystemFieldNames,
+					$parentTypes,
+				);
 
 				continue;
 			}
@@ -1320,6 +1693,12 @@ abstract class AbstractItemProvider
 			$descriptor = $registry->getField($column);
 			if ($descriptor !== null)
 			{
+				// A system field closed to the access user is rejected like an unknown one.
+				if (in_array($column, $unavailableSystemFieldNames(), true))
+				{
+					throw new UnknownFilterFieldException($column);
+				}
+
 				$node->setColumn($descriptor->ormName);
 
 				continue;
@@ -1341,7 +1720,13 @@ abstract class AbstractItemProvider
 			$value = $node->getValue();
 			if ($column === self::PARENT_FILTER_KEY && $value instanceof ItemId)
 			{
-				$node->setColumn(self::resolveParentColumnFromItemId($value, $parentTypes));
+				$parentColumn = self::resolveParentColumnFromItemId($value, $parentTypes);
+				// A link closed to the access user is rejected like an unknown field. Mirrors the array path.
+				if (self::isParentLinkUnavailable($parentColumn, $unavailableSystemFieldNames))
+				{
+					throw new UnknownFilterFieldException($column);
+				}
+				$node->setColumn($parentColumn);
 				$node->setValue($value->getId());
 
 				continue;
@@ -1351,7 +1736,12 @@ abstract class AbstractItemProvider
 			// malformed suffix cannot leak to the ORM; an unknown parent type is rejected as unknown.
 			if (ParentFieldManager::isParentFieldName($column))
 			{
-				$node->setColumn(self::resolveKnownParentColumn($column, $parentTypes, 'filter'));
+				$parentColumn = self::resolveKnownParentColumn($column, $parentTypes, 'filter');
+				if (self::isParentLinkUnavailable($parentColumn, $unavailableSystemFieldNames))
+				{
+					throw new UnknownFilterFieldException($column);
+				}
+				$node->setColumn($parentColumn);
 
 				continue;
 			}

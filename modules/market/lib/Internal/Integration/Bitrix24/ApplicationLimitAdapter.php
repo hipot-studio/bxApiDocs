@@ -4,16 +4,19 @@ declare(strict_types=1);
 
 namespace Bitrix\Market\Internal\Integration\Bitrix24;
 
-use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Bitrix24\Feature;
 use Bitrix\Main\Loader;
-use Bitrix\Bitrix24\Public\Provider\Market\ApplicationLimitProvider;
-use Bitrix\Bitrix24\Public\ValueObject\Market\ApplicationLimit;
+use Bitrix\Rest\Public\Provider\ApplicationProvider;
+use Bitrix\Rest\Public\Provider\Params\ApplicationFilter;
+use Bitrix\Rest\Public\Provider\Params\ApplicationOrigin;
 use Throwable;
 
-final readonly class ApplicationLimitAdapter
+readonly class ApplicationLimitAdapter
 {
+	private const COUNT_CACHE_TTL = 86400;
+
 	public function __construct(
-		private ?object $provider = null,
+		private ?ApplicationProvider $applicationProvider = null,
 	)
 	{}
 
@@ -21,27 +24,38 @@ final readonly class ApplicationLimitAdapter
 	{
 		try
 		{
-			$projection = $this->resolveProvider()?->getProjection();
-			if (!$projection instanceof ApplicationLimit)
+			if (!$this->isBitrix24Available())
 			{
 				return self::unknownLimitProjection();
 			}
 
-			$state = match (true)
+			$rawLimit = $this->getVariable('market_application_limit');
+			if ($rawLimit === null)
 			{
-				!$projection->isSuccess() => 'unknown',
-				!$projection->isApplicable() => 'notApplicable',
-				$projection->getLimit() === -1 => 'unlimited',
-				default => 'finite',
-			};
+				return self::emptyLimitProjection('notApplicable');
+			}
+
+			$limit = self::normalizeLimit($rawLimit);
+			if ($limit === null)
+			{
+				return self::unknownLimitProjection();
+			}
+
+			$count = $this->resolveApplicationProvider()?->getCount(self::marketApplicationFilter(), self::COUNT_CACHE_TTL);
+			if (!is_int($count) || $count < 0)
+			{
+				return self::unknownLimitProjection();
+			}
 
 			return [
-				'state' => $state,
-				'count' => $projection->getCount(),
-				'limit' => $state === 'finite' ? $projection->getLimit() : null,
-				'configuredLimit' => $projection->getConfiguredLimit(),
-				'exceeded' => $projection->isExceeded(),
-				'installationBlocked' => $projection->isInstallationBlocked(),
+				'state' => $limit === -1 ? 'unlimited' : 'finite',
+				'count' => $count,
+				'limit' => $limit === -1 ? null : $limit,
+				'configuredLimit' => $limit === -1
+					? $this->getConfiguredLimit()
+					: $limit,
+				'exceeded' => $limit === -1 ? false : $count > $limit,
+				'installationBlocked' => $limit === -1 ? false : $count >= $limit,
 			];
 		}
 		catch (Throwable)
@@ -54,7 +68,7 @@ final readonly class ApplicationLimitAdapter
 	{
 		try
 		{
-			$codes = $this->resolveProvider()?->getCountedApplicationCodes();
+			$codes = $this->resolveApplicationProvider()?->getCodes(self::marketApplicationFilter());
 			if (!is_array($codes))
 			{
 				return [];
@@ -77,28 +91,76 @@ final readonly class ApplicationLimitAdapter
 		}
 	}
 
-	private function resolveProvider(): ?object
+	protected function isBitrix24Available(): bool
 	{
-		if ($this->provider !== null)
-		{
-			return $this->provider;
-		}
+		return Loader::includeModule('bitrix24');
+	}
 
-		if (!Loader::includeModule('bitrix24'))
+	protected function getVariable(string $name): mixed
+	{
+		return Feature::getVariable($name);
+	}
+
+	protected function getEditionVariable(string $name): mixed
+	{
+		return Feature::getEditionVariable($name);
+	}
+
+	protected function isVariableCustomized(string $name): bool
+	{
+		return Feature::isVariableCustomized($name);
+	}
+
+	private function getConfiguredLimit(): ?int
+	{
+		try
+		{
+			$raw = $this->isVariableCustomized('market_application_limit')
+				? $this->getVariable('market_application_limit')
+				: $this->getEditionVariable('market_application_tariff_limit');
+
+			return self::normalizeLimit($raw);
+		}
+		catch (Throwable)
 		{
 			return null;
 		}
+	}
 
-		$serviceLocator = ServiceLocator::getInstance();
-		$providerClass = ApplicationLimitProvider::class;
+	private function resolveApplicationProvider(): ?ApplicationProvider
+	{
+		return $this->applicationProvider ?? (Loader::includeModule('rest') ? new ApplicationProvider() : null);
+	}
 
-		return $serviceLocator->has($providerClass) ? $serviceLocator->get($providerClass) : null;
+	private static function marketApplicationFilter(): ApplicationFilter
+	{
+		return new ApplicationFilter(installed: true, origin: ApplicationOrigin::Marketplace, excludeImmune: true);
+	}
+
+	private static function normalizeLimit(mixed $limit): ?int
+	{
+		if (is_int($limit))
+		{
+			return $limit >= -1 ? $limit : null;
+		}
+		if (!is_string($limit) || preg_match('/^-?\d+$/D', $limit) !== 1)
+		{
+			return null;
+		}
+		$normalized = filter_var($limit, FILTER_VALIDATE_INT);
+
+		return is_int($normalized) && $normalized >= -1 ? $normalized : null;
 	}
 
 	private static function unknownLimitProjection(): array
 	{
+		return self::emptyLimitProjection('unknown');
+	}
+
+	private static function emptyLimitProjection(string $state): array
+	{
 		return [
-			'state' => 'unknown',
+			'state' => $state,
 			'count' => null,
 			'limit' => null,
 			'configuredLimit' => null,

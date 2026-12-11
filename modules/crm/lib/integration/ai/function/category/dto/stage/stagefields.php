@@ -6,6 +6,8 @@ use Bitrix\Crm\Dto\Dto;
 use Bitrix\Crm\Dto\Validator\EnumField;
 use Bitrix\Crm\Dto\Validator\NotEmptyField;
 use Bitrix\Crm\Dto\Validator\RequiredField;
+use Bitrix\Crm\Dto\Validator\StringField;
+use Bitrix\Crm\Dto\Validator\StringLengthField;
 use Bitrix\Crm\Dto\Validator\StringStartsWith;
 use Bitrix\Crm\PhaseSemantics;
 
@@ -15,6 +17,7 @@ final class StageFields extends Dto
 	public string $semantics;
 	public ?string $color = null;
 	public ?int $sort = null;
+	public ?string $description = null;
 
 	protected function getValidators(array $fields): array
 	{
@@ -29,6 +32,9 @@ final class StageFields extends Dto
 			]),
 
 			new StringStartsWith($this, 'color', '#'),
+
+			new StringField($this, 'description'),
+			new StringLengthField($this, 'description', max: \CCrmStatus::DESCRIPTION_MAX_LENGTH),
 		];
 	}
 }

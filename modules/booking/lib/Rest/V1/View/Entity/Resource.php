@@ -10,6 +10,8 @@ use Bitrix\Booking\Rest\V1\View\View;
 
 class Resource extends View
 {
+	private const DEAL_CATEGORY_ID = 'DEAL_CATEGORY_ID';
+
 	public function getFields(): array
 	{
 		return [
@@ -97,6 +99,28 @@ class Resource extends View
 			'IS_MAIN' => [
 				'TYPE' => DataType::TYPE_BOOLEAN,
 			],
+			// an empty beginning means "from the current moment"
+			'UNAVAILABLE_FROM' => [
+				'TYPE' => DataType::TYPE_INT,
+				'ATTRIBUTES' => [
+					Attributes::READONLY,
+				],
+			],
+			'UNAVAILABLE_UNTIL' => [
+				'TYPE' => DataType::TYPE_INT,
+				'ATTRIBUTES' => [
+					Attributes::READONLY,
+				],
+			],
+			'IS_OVERBOOKING_ALLOWED' => [
+				'TYPE' => DataType::TYPE_BOOLEAN,
+			],
+			'IS_DEAL_CREATION_ENABLED' => [
+				'TYPE' => DataType::TYPE_BOOLEAN,
+			],
+			'DEAL_CATEGORY_ID' => [
+				'TYPE' => DataType::TYPE_INT,
+			],
 		];
 	}
 
@@ -104,6 +128,9 @@ class Resource extends View
 	{
 		return [
 			'IS_MAIN' => [
+				'TYPE' => DataType::TYPE_BOOLEAN,
+			],
+			'IS_OVERBOOKING_ALLOWED' => [
 				'TYPE' => DataType::TYPE_BOOLEAN,
 			],
 			'TYPE_ID' => [
@@ -127,5 +154,42 @@ class Resource extends View
 			'ID',
 			'NAME',
 		];
+	}
+
+	public function internalizeFieldsAdd($fields, $fieldsInfo = []): array
+	{
+		return $this->keepMalformedDealCategoryId($fields, parent::internalizeFieldsAdd($fields, $fieldsInfo));
+	}
+
+	public function internalizeFieldsUpdate($fields, $fieldsInfo = []): array
+	{
+		return $this->keepMalformedDealCategoryId($fields, parent::internalizeFieldsUpdate($fields, $fieldsInfo));
+	}
+
+	/**
+	 * rest turns whatever comes under an int field into a number before booking sees it, so a funnel sent as
+	 * "abc" would arrive as zero, which is the identifier of a real funnel. Such a value travels on untouched
+	 * for the factory to refuse; an empty value keeps the conversion rest has always applied to it.
+	 */
+	private function keepMalformedDealCategoryId(array $fields, array $internalized): array
+	{
+		if (!array_key_exists(self::DEAL_CATEGORY_ID, $fields))
+		{
+			return $internalized;
+		}
+
+		$value = $fields[self::DEAL_CATEGORY_ID];
+		$isWellFormed = $value === null
+			|| $value === ''
+			|| is_int($value)
+			|| (is_string($value) && preg_match('/^-?\d+$/D', $value) === 1)
+		;
+
+		if (!$isWellFormed)
+		{
+			$internalized[self::DEAL_CATEGORY_ID] = $value;
+		}
+
+		return $internalized;
 	}
 }

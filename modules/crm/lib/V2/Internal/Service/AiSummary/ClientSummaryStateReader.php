@@ -13,16 +13,8 @@ use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Main\Type\DateTime;
 
 /**
- * What the tab of the call card is to show about a client, read off the jobs of the queue (ALG-01).
- *
- * The row of the job is the only place a ready summary lives, so the state is derived and never stored:
- * the summary belongs to the pair of a client and a person, because the data behind it is collected
- * with the rights of that person.
- *
- * Nothing is launched here and no right is asked about. Whether this user may read this client is the
- * question of the controller, asked once and at the moment the text is handed out
- * ({@see \Bitrix\Crm\V2\Infrastructure\Controller\AiSummary\CallCard}): a second place to ask would be
- * unreachable, and a reader that refuses would make "no right" and "no summary" one answer.
+ * Derives the call tab state from the queue without launching generation.
+ * Call-context reads validate each job against its own source before exposing its state or payload.
  *
  * @internal
  */
@@ -37,6 +29,80 @@ class ClientSummaryStateReader
 	 */
 	private const FRESHNESS_TTL = 900;
 
+	private ?CallSummaryTargetResolver $callTargetResolver = null;
+	private ?ItemIdentifier $callTarget = null;
+	private int $callUserId = 0;
+
+	/** @return array{state: ClientSummaryState, summary: ClientSummaryData|null} */
+	public function readForCall(
+		ItemIdentifier $client,
+		int $userId,
+		string $callId,
+		?CallSummaryTargetResolver $resolver = null,
+	): array
+	{
+		$resolver ??= new CallSummaryTargetResolver();
+		$current = $resolver->resolve($callId, $userId);
+		if (!$current->isSuccess())
+		{
+			return $this->stateOf(ClientSummaryState::None);
+		}
+		$target = $current->getData()['target'];
+		if ($target->getEntityTypeId() !== $client->getEntityTypeId()
+			|| $target->getEntityId() !== $client->getEntityId())
+		{
+			return $this->stateOf(ClientSummaryState::None);
+		}
+
+		$reader = clone $this;
+		$reader->callTargetResolver = $resolver;
+		$reader->callTarget = $client;
+		$reader->callUserId = $userId;
+
+		return $reader->read($client, $userId);
+	}
+
+	private function isJobReadable(EO_Queue $job): bool
+	{
+		if ($this->callTargetResolver === null)
+		{
+			return true;
+		}
+		$target = $this->callTarget;
+		if ($job->getEntityTypeId() !== $target->getEntityTypeId()
+			|| $job->getEntityId() !== $target->getEntityId()
+			|| $job->getUserId() !== $this->callUserId)
+		{
+			return false;
+		}
+		$address = GenerateClientSummary::extractLaunchAddress($job);
+		if (($address['entityTypeId'] !== 0 && $address['entityTypeId'] !== $target->getEntityTypeId())
+			|| ($address['entityId'] !== 0 && $address['entityId'] !== $target->getEntityId())
+			|| ($address['userId'] !== 0 && $address['userId'] !== $this->callUserId))
+		{
+			return false;
+		}
+		if ($address['sourceCallId'] !== null)
+		{
+			return $this->callTargetResolver->isLaunchAllowed(
+				$address['sourceCallId'], $this->callUserId, $address['sourceLeadId'], $target,
+			);
+		}
+		$sourceLeadId = $address['sourceLeadId']
+			?? ($target->getEntityTypeId() === \CCrmOwnerType::Lead ? $target->getEntityId() : null);
+		if ($sourceLeadId === null)
+		{
+			return true;
+		}
+		if ($address['origin'] === ClientSummaryOrigin::CallCardTab)
+		{
+			return false;
+		}
+
+		return GenerateClientSummary::isLeadLaunchAllowed($this->callUserId, $target, $sourceLeadId);
+	}
+
+
 	/**
 	 * The state of the tab, and the summary itself when there is one to show.
 	 *
@@ -45,7 +111,7 @@ class ClientSummaryStateReader
 	public function read(ItemIdentifier $client, int $userId): array
 	{
 		$job = $this->findLastJob($client, $userId);
-		if ($job === null)
+		if ($job === null || !$this->isJobReadable($job))
 		{
 			return $this->stateOf(ClientSummaryState::None);
 		}
@@ -189,7 +255,7 @@ class ClientSummaryStateReader
 
 		$pendingJob = $this->findLastPendingJob($client, $userId);
 
-		return $pendingJob !== null && GenerateClientSummary::isJobFresh($pendingJob)
+		return $pendingJob !== null && $this->isJobReadable($pendingJob) && GenerateClientSummary::isJobFresh($pendingJob)
 			? $this->stateOf(ClientSummaryState::Running)
 			: null
 		;
@@ -242,7 +308,7 @@ class ClientSummaryStateReader
 	 */
 	private function readFinishedJob(EO_Queue $job): array
 	{
-		if (!$this->isWithinFreshnessWindow($job))
+		if (!$this->isJobReadable($job) || !$this->isWithinFreshnessWindow($job))
 		{
 			return $this->stateOf(ClientSummaryState::None);
 		}

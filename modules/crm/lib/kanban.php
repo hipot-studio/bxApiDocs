@@ -3,6 +3,7 @@
 namespace Bitrix\Crm;
 
 use Bitrix\Crm\Activity\LastCommunication\LastCommunicationTimeFormatter;
+use Bitrix\Crm\Activity\ToDo\ActionMenuSettings\ActionMenuSettingsProvider;
 use Bitrix\Crm\Activity\ToDo\CalendarSettings\CalendarSettingsProvider;
 use Bitrix\Crm\Activity\ToDo\ColorSettings\ColorSettingsProvider;
 use Bitrix\Crm\Color\PhaseColorScheme;
@@ -12,9 +13,11 @@ use Bitrix\Crm\Filter\RelatedEntity;
 use Bitrix\Crm\Format\PersonNameFormatter;
 use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Kanban\Entity;
+use Bitrix\Crm\Kanban\Entity\Deal as DealEntity;
 use Bitrix\Crm\Kanban\Entity\Dynamic;
 use Bitrix\Crm\Kanban\EntityNotFoundException;
 use Bitrix\Crm\Kanban\Helper\FieldsPreparer;
+use Bitrix\Crm\Kanban\RelatedFields\PageEnricher;
 use Bitrix\Crm\Kanban\Sort;
 use Bitrix\Crm\Kanban\ViewMode;
 use Bitrix\Crm\Restriction\RestrictionManager;
@@ -23,6 +26,10 @@ use Bitrix\Crm\Service\Display\Field\BooleanField;
 use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Crm\Settings\CounterSettings;
 use Bitrix\Crm\UI\Filter\EntityHandler;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\ListRequestSanitizer;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Entity\ExpressionField;
@@ -106,6 +113,26 @@ abstract class Kanban
 	protected array $requiredFields = [];
 
 	protected int $blockPage = 1;
+	/** @var array<int|string, int> Block page each fetched row was read from, by the item id. */
+	private array $rowBlockPages = [];
+	private bool $isRelatedFieldsEnabled = false;
+	/**
+	 * Caches of getStatuses(), getColumns(), getSelect() and buildItems(), per instance: several kanbans may be
+	 * built in one process.
+	 */
+	private ?array $statusesCache = null;
+	private ?array $selectCache = null;
+	private array $columnsCache = [];
+	private mixed $itemsPathCache = null;
+	private mixed $itemsCurrencyCache = null;
+	private ?array $itemsColumnsCache = null;
+	/**
+	 * Answers of getClosedSystemFieldKeys() by the type, the pipeline and the reader: the rows of a board and its
+	 * cards may be prepared by several calls (fetchItemRows() per stage, buildItems() once).
+	 *
+	 * @var array<string, array{0: array<string, true>, 1: array<string, true>}>
+	 */
+	private array $closedSystemFieldKeysCache = [];
 	protected int $currentUserId = 0;
 
 	protected string $fieldsContext = Service\Display\Field::KANBAN_CONTEXT;
@@ -139,6 +166,7 @@ abstract class Kanban
 	];
 
 	protected ?array $order = null;
+	private bool $isAnySystemFieldConditionDropped = false;
 	protected FieldsPreparer $fieldsPreparer;
 
 	public static function getInstance(string $entityType, array $params = []): self
@@ -413,7 +441,7 @@ abstract class Kanban
 
 	public function getColumns(bool $clear = false, bool $withoutCache = false, array $params = []): array
 	{
-		static $columns = [];
+		$columns = &$this->columnsCache;
 
 		if ($withoutCache)
 		{
@@ -861,6 +889,10 @@ abstract class Kanban
 			$search = self::clearStageFilterFields($search);
 			$search['FILTER_APPLIED'] = false;
 		}
+		$this->isAnySystemFieldConditionDropped = (
+			isset($search['FILTER_APPLIED'])
+			&& $entity->hasClosedSystemFieldConditions($search)
+		);
 		$shouldShowFinalStagesWithEmptyFilter = (
 			$entity->shouldShowFinalStagesWithEmptyFilter()
 			&& $this->isEmptyFilter($search)
@@ -1218,6 +1250,15 @@ abstract class Kanban
 		return $filter;
 	}
 
+	/**
+	 * Whether the filter of the board went without a condition over a system field closed to the reader.
+	 * Known once the filter is read, that is after the columns or the items are.
+	 */
+	public function isAnySystemFieldConditionDropped(): bool
+	{
+		return $this->isAnySystemFieldConditionDropped;
+	}
+
 	private function makeFilterCacheValue(array $filter): array
 	{
 		return [
@@ -1227,6 +1268,7 @@ abstract class Kanban
 			'filterAllowSemantics' => $this->filterAllowSemantics,
 			'deadlinesFilterAllowSemantics' => $this->deadlinesFilterAllowSemantics,
 			'allowStages' => $this->allowStages,
+			'isAnySystemFieldConditionDropped' => $this->isAnySystemFieldConditionDropped,
 		];
 	}
 
@@ -1237,6 +1279,7 @@ abstract class Kanban
 		$this->filterAllowSemantics = $cachedFilter['filterAllowSemantics'];
 		$this->deadlinesFilterAllowSemantics = $cachedFilter['deadlinesFilterAllowSemantics'];
 		$this->allowStages = $cachedFilter['allowStages'];
+		$this->isAnySystemFieldConditionDropped = $cachedFilter['isAnySystemFieldConditionDropped'];
 	}
 
 	private function getFilterCacheKey(Entity $entity, array $params): string
@@ -1708,7 +1751,30 @@ abstract class Kanban
 			}
 		}
 
-		return $this->order;
+		return $this->withoutClosedSystemFields($this->order);
+	}
+
+	/**
+	 * The order of the tiles is a value of its own: a board sorted by a field closed to the reader tells the
+	 * relative values of that field. A key of such a field is dropped silently, the way a list drops it, and
+	 * what is left - the identifier - orders the board.
+	 */
+	private function withoutClosedSystemFields(array $order): array
+	{
+		$entityTypeId = $this->entity->getTypeId();
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return $order;
+		}
+
+		$categoryId = $this->entity->getCategoryId();
+
+		return (new ListRequestSanitizer())->sanitizeOrder(
+			$order,
+			EntityType::fromId($entityTypeId),
+			$categoryId < 0 ? null : [$categoryId],
+			Container::getInstance()->getContext()->getUserId(),
+		);
 	}
 
 	/**
@@ -1855,7 +1921,7 @@ abstract class Kanban
 	 */
 	public function getStatuses(bool $isClear = false): array
 	{
-		static $statuses = null;
+		$statuses = &$this->statusesCache;
 
 		if($isClear)
 		{
@@ -1996,13 +2062,30 @@ abstract class Kanban
 		throw new NotSupportedException();
 	}
 
+	/**
+	 * Fields of the related entities on the deal cards, loaded once per buildItems() call.
+	 * Off by default: only the web kanban component turns it on.
+	 */
+	public function setRelatedFieldsEnabled(bool $isEnabled): self
+	{
+		$this->isRelatedFieldsEnabled = $isEnabled;
+
+		return $this;
+	}
+
 	public function getItems(array $filter = [], int $blockPage = 1, array $params = []): array
 	{
-		$this->blockPage = $blockPage;
+		return $this->buildItems($this->fetchItemRows($filter, $blockPage, $params), $params);
+	}
 
-		static $path = null;
-		static $currency = null;
-		static $columns = null;
+	/**
+	 * Reads one block of a stage without building the cards.
+	 *
+	 * @return array<int|string, array> Rows keyed by the item id.
+	 */
+	public function fetchItemRows(array $filter = [], int $blockPage = 1, array $params = []): array
+	{
+		$this->blockPage = $blockPage;
 
 		$select = $this->getSelect();
 		if ($this->requiredFields)
@@ -2024,21 +2107,6 @@ abstract class Kanban
 
 		// remove conflict keys and merge filters
 		$filter = array_merge($filterCommon, $filter);
-
-		if ($path === null)
-		{
-			$path = $this->getEntityPath($type);
-		}
-
-		if ($currency === null)
-		{
-			$currency = $this->currency;
-		}
-
-		if ($columns === null)
-		{
-			$columns = $this->getColumns(false, false, $this->params);
-		}
 
 		$parameters = [
 			'filter' => $filter,
@@ -2067,14 +2135,50 @@ abstract class Kanban
 
 		$res = $this->entity->getItems($parameters);
 
+		[$closedRowKeys] = $this->getClosedSystemFieldKeys();
+
 		$rows = [];
 		while ($row = $res->fetch())
 		{
-			$row = $this->entity->prepareItemCommonFields($row);
+			$row = $this->entity->prepareItemCommonFields(self::withoutValues($row, $closedRowKeys));
 			$rows[$row['ID']] = $row;
+			$this->rowBlockPages[$row['ID']] = $blockPage;
+		}
+
+		return $rows;
+	}
+
+	/**
+	 * Builds the cards of the rows read by fetchItemRows(), possibly by several calls for different stages.
+	 *
+	 * @param array<int|string, array> $rows
+	 * @return array{ITEMS: array, RESTRICTED_VALUE_CLICK_CALLBACK: ?string}
+	 */
+	public function buildItems(array $rows, array $params = []): array
+	{
+		[, $closedTileKeys] = $this->getClosedSystemFieldKeys();
+
+		$path = &$this->itemsPathCache;
+		$currency = &$this->itemsCurrencyCache;
+		$columns = &$this->itemsColumnsCache;
+
+		if ($path === null)
+		{
+			$path = $this->getEntityPath($this->entity->getTypeName());
+		}
+
+		if ($currency === null)
+		{
+			$currency = $this->currency;
+		}
+
+		if ($columns === null)
+		{
+			$columns = $this->getColumns(false, false, $this->params);
 		}
 
 		$rows = $this->entity->appendRelatedEntitiesValues($rows, $this->getRelatedEntitiesSelect());
+		$this->getRelatedFieldsPageEnricher()?->enrich($rows, array_keys($this->additionalSelect));
 
 		$displayOptions = new \Bitrix\Crm\Service\Display\Options();
 		if ($this->getApiVersion() > 1)
@@ -2115,6 +2219,11 @@ abstract class Kanban
 			: null;
 		$colorSettings = ($apiVersion <= 1 ? (new ColorSettingsProvider())->fetchForJsComponent() : null);
 		$calendarSettings = ($apiVersion <= 1 ? (new CalendarSettingsProvider())->fetchForJsComponent() : null);
+		$actionMenuSettings =
+			$apiVersion <= 1
+			? (new ActionMenuSettingsProvider($entity->getTypeId()))->fetchForJsComponent()
+			: null
+		;
 
 		$activeAutomationDebugEntityIds = \CCrmBizProcHelper::getActiveDebugEntityIds($this->entity->getTypeId());
 
@@ -2226,7 +2335,7 @@ abstract class Kanban
 				'companyId' => (!empty($row['COMPANY_ID']) ? (int)$row['COMPANY_ID'] : null),
 				'contactType' => $row['CONTACT_TYPE'],
 				'modifyById' => ($row['MODIFY_BY_ID'] ?? 0),
-				'page' => $this->blockPage,
+				'page' => $this->rowBlockPages[$rowId] ?? $this->blockPage,
 				'fields' => $this->getItemFields($row, $renderedRows),
 				'return' => $returnCustomer,
 				'returnApproach' => (isset($row['IS_REPEATED_APPROACH']) && $row['IS_REPEATED_APPROACH'] === 'Y'),
@@ -2252,6 +2361,7 @@ abstract class Kanban
 						'pingSettings' => isset($row['CATEGORY_ID']) ? $pingSettingsInfo[$row['CATEGORY_ID']] : null,
 						'colorSettings' => $colorSettings,
 						'calendarSettings' => $calendarSettings,
+						'actionMenuSettings' => $actionMenuSettings,
 						'badges' => [],
 					],
 				);
@@ -2290,7 +2400,7 @@ abstract class Kanban
 			}
 
 
-			$result[$rowId] = $item;
+			$result[$rowId] = self::withoutValues($item, $closedTileKeys);
 
 			$result[$rowId] = array_merge($result[$rowId], $this->prepareAdditionalFields($row));
 			$isRestricted = (!empty($restrictedItemIds) && in_array($row['ID'], $restrictedItemIds));
@@ -2322,7 +2432,7 @@ abstract class Kanban
 
 		if ($entity->getSortSettings()->isUserSortSupported())
 		{
-			$result = $this->sort($result);
+			$result = $this->sortByColumns($result);
 		}
 
 		$this->entity->appendAdditionalData($result);
@@ -2331,6 +2441,67 @@ abstract class Kanban
 			'ITEMS' => $result,
 			'RESTRICTED_VALUE_CLICK_CALLBACK' => $restrictedValueClickCallback,
 		];
+	}
+
+	/**
+	 * What of an item of a tile belongs to the system fields closed to the reader (TPL-60): the keys of the
+	 * row it is read from and the keys the item is assembled with by hand, past the configured set of
+	 * the tile. The set is the union over the pipelines of the board; the board of every pipeline asks about
+	 * all of them.
+	 *
+	 * The row is cut before anything is computed out of it, so the values derived from a closed field -
+	 * the date of a tile, its last activity, the client of a binding - come out empty as well; the keys of
+	 * the item are emptied afterwards as the second line. A key is emptied rather than removed: the client
+	 * reads every key of an item.
+	 *
+	 * @return array{0: array<string, true>, 1: array<string, true>} keys of a row, keys of an item
+	 */
+	protected function getClosedSystemFieldKeys(): array
+	{
+		$entityTypeId = $this->entity->getTypeId();
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [[], []];
+		}
+
+		$categoryId = $this->entity->getCategoryId();
+		$readerId = Container::getInstance()->getContext()->getUserId();
+		$cacheKey = $entityTypeId . ':' . $categoryId . ':' . $readerId;
+		if (isset($this->closedSystemFieldKeysCache[$cacheKey]))
+		{
+			return $this->closedSystemFieldKeysCache[$cacheKey];
+		}
+
+		$entityType = EntityType::fromId($entityTypeId);
+		$categoryIds = $categoryId < 0 ? null : [$categoryId];
+		$guard = new LegacySurfaceGuard();
+
+		$rowKeys = [];
+		foreach ($guard->unavailableNames($entityType, $categoryIds, $readerId, NameDictionary::Legacy) as $name)
+		{
+			$rowKeys[$name] = true;
+			$rowKeys['~' . $name] = true;
+		}
+
+		return $this->closedSystemFieldKeysCache[$cacheKey] = [
+			$rowKeys,
+			$guard->closedTileKeys($entityType, $categoryIds, $readerId),
+		];
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, true> $closedKeys
+	 * @return array<string, mixed>
+	 */
+	protected static function withoutValues(array $values, array $closedKeys): array
+	{
+		foreach (array_intersect_key($closedKeys, $values) as $key => $closed)
+		{
+			$values[$key] = is_string($values[$key]) ? '' : null;
+		}
+
+		return $values;
 	}
 
 	/** The map of the fields required by a stage is built for the stages view only. */
@@ -2360,9 +2531,27 @@ abstract class Kanban
 		$displayedFields = $this->getDisplayedFieldsList();
 		$inlineFieldTypes = $this->getInlineFieldTypes();
 
+		$relatedFields = $row[PageEnricher::ROW_KEY] ?? null;
+		$relatedFieldsEnricher = is_array($relatedFields) ? $this->getRelatedFieldsPageEnricher() : null;
+
 		$addSelect = array_keys($this->additionalSelect);
 		foreach ($addSelect as $code)
 		{
+			if ($relatedFieldsEnricher)
+			{
+				if (isset($relatedFields[$code]))
+				{
+					$fields[] = $relatedFields[$code];
+
+					continue;
+				}
+
+				if ($relatedFieldsEnricher->isRelatedFieldCode($code))
+				{
+					continue;
+				}
+			}
+
 			if (!array_key_exists($code, $row) || !array_key_exists($code, $displayedFields))
 			{
 				continue;
@@ -2406,6 +2595,20 @@ abstract class Kanban
 		}
 
 		return $fields;
+	}
+
+	private function getRelatedFieldsPageEnricher(): ?PageEnricher
+	{
+		if (
+			!$this->isRelatedFieldsEnabled
+			|| !($this->entity instanceof DealEntity)
+			|| !$this->entity->isRelatedFieldsMode()
+		)
+		{
+			return null;
+		}
+
+		return $this->entity->getRelatedFieldsPageEnricher();
 	}
 
 	protected function getPreparedRequiredFields(array $required, array $allStages): array
@@ -2566,7 +2769,7 @@ abstract class Kanban
 	 */
 	protected function getSelect(): array
 	{
-		static $select = null;
+		$select = &$this->selectCache;
 
 		if ($select === null)
 		{
@@ -2689,6 +2892,32 @@ abstract class Kanban
 			'companyName',
 			'companyTooltip',
 		];
+	}
+
+	/**
+	 * The user order is kept within a stage, so each column is sorted on its own;
+	 * the columns follow in the order they come in.
+	 */
+	private function sortByColumns(array $items): array
+	{
+		$groups = [];
+		foreach ($items as $id => $item)
+		{
+			$groups[(string)$item['columnId']][$id] = $item;
+		}
+
+		if (count($groups) <= 1)
+		{
+			return $this->sort($items);
+		}
+
+		$result = [];
+		foreach ($groups as $group)
+		{
+			$result += $this->sort($group);
+		}
+
+		return $result;
 	}
 
 	/**
@@ -2827,6 +3056,8 @@ abstract class Kanban
 	public function resetCardFields(): array
 	{
 		$this->additionalSelect = $this->entity->resetAdditionalSelectFields($this->canEditSettings());
+		$this->selectCache = null;
+
 		return $this->getAdditionalFields(true);
 	}
 

@@ -11,6 +11,7 @@ use Bitrix\Crm\Integration\Intranet\BindingMenu\SectionCode;
 use Bitrix\Crm\Integration\Market\Router;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Timeline\Context;
+use Bitrix\Crm\Service\Timeline\OriginActivity\SubjectBlockFactory;
 use Bitrix\Crm\Service\Timeline\Item;
 use Bitrix\Crm\Service\Timeline\Layout;
 use Bitrix\Crm\Service\Timeline\Layout\Action\Analytics;
@@ -26,6 +27,7 @@ use Bitrix\Crm\Service\Timeline\Layout\Header\ChangeStreamButton;
 use Bitrix\Crm\Service\Timeline\Layout\MarketPanel;
 use Bitrix\Crm\Service\Timeline\Layout\Menu\MenuItem;
 use Bitrix\Crm\Timeline\Entity\NoteTable;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\DateTime;
@@ -109,18 +111,30 @@ abstract class Configurable extends Item
 
 	public function jsonSerialize(): array
 	{
-		return [
+		$result = [
 			'layout' => (new Converter($this->getLayout()))->toArray(),
 			'type' => $this->getType(),
 			'id' => $this->getModel()->getId(),
 			'payload' => $this->getPayload(),
-			'timestamp' => $this->getModel()->getDate()?->getTimestamp(),
+			'timestamp' => ($this->getModel()->getDate() ?? $this->getModel()->getPlaceDate())?->getTimestamp(),
 			'sort' => $this->getSort(),
 			'languageId' => \Bitrix\Main\Context::getCurrent()?->getLanguage(),
 			'targetUsersList' => $this->getListOfTargetUsers(),
 			'canBeReloaded' => $this->canBeReloaded(),
 			'color' => $this->getColor(),
 		];
+		$activityId = $this->getRecordActivityId();
+		if ($activityId !== null)
+		{
+			$result['activityId'] = $activityId;
+		}
+
+		return $result;
+	}
+
+	protected function getRecordActivityId(): ?int
+	{
+		return null;
 	}
 
 	/**
@@ -137,9 +151,12 @@ abstract class Configurable extends Item
 
 	public function getSort(): array
 	{
+		// An entry whose time the reader may not see keeps its place in the stream by the time it is placed at.
+		$date = $this->getDate() ?? $this->getModel()->getPlaceDate();
+
 		return [
-			$this->getDate()
-				? $this->getDate()->getTimestamp()
+			$date
+				? $date->getTimestamp()
 				: 0,
 			(int)$this->getModel()->getId()
 		];
@@ -332,6 +349,12 @@ abstract class Configurable extends Item
 	public function getAuthorId(): ?int
 	{
 		return $this->getModel()->getAuthorId();
+	}
+
+	/** Whether the author of the item is hidden from the viewer by a setting of the fields, not merely absent. */
+	public function isAuthorHidden(): bool
+	{
+		return !$this->getAuthorId() && $this->getModel()->isAuthorHidden();
 	}
 
 	/**
@@ -564,8 +587,41 @@ abstract class Configurable extends Item
 		return (new ContentBlock\Client($communication, $options))
 			->setTitle($blockTitle ?? Loc::getMessage("CRM_TIMELINE_CLIENT_TITLE"))
 			->setUserId($this->getAssociatedEntityModel()?->get('RESPONSIBLE_ID'))
+			->setContext($this->getContext())
 			->build()
 		;
+	}
+
+	/**
+	 * Whether a client of the given entity type is closed to the viewer: in the record the timeline is shown for
+	 * or in any other record the entry is bound to. The record of the card is no hidden client of its own card.
+	 * A pushed card is built once for everybody, so its viewer is not known.
+	 *
+	 * @param int $clientId 0 when the entry does not tell which record its client is
+	 */
+	protected function isClientHidden(int $clientTypeId, int $clientId = 0): bool
+	{
+		return CardReader::isClientHidden($this->getContext(), $this->model ?? null, $clientTypeId, $clientId);
+	}
+
+	/**
+	 * The reader a value of a field that carries a setting is shown to: the user of the context, and nobody known
+	 * in a pushed card - the user of its context is the author of the change.
+	 */
+	final protected function getReaderId(): int
+	{
+		return CardReader::idOf($this->getContext());
+	}
+
+	/** The pipeline such a field is asked in: the given one, and every pipeline for a reader not known. */
+	final protected function getReaderPipeline(?int $categoryId): ?int
+	{
+		return CardReader::pipelineOf($this->getContext(), $categoryId);
+	}
+
+	protected function getHiddenClientTitle(): string
+	{
+		return LegacyHistoryGuard::hiddenClientTitle();
 	}
 
 	protected function buildBaseActivityBlock(string $creator = ''): ?ContentBlock
@@ -576,10 +632,23 @@ abstract class Configurable extends Item
 			return null;
 		}
 
-		$subject = Container::getInstance()->getActivityBroker()->getById($activityId)['SUBJECT'] ?? '';
+		$activity = Container::getInstance()->getActivityBroker()->getById($activityId);
+		if (is_array($activity))
+		{
+			// The activity is named by the client and may be one of a CRM form; a pushed card has no reader.
+			$activity = CardReader::withoutClosedValuesOfNamedActivity($this->getContext(), $activity);
+		}
+
+		$subject = $activity['SUBJECT'] ?? '';
 		if (empty($subject))
 		{
 			return null;
+		}
+
+		$isLinkable = $this->isOriginLinkable((int)$activityId);
+		if ($isLinkable && $this->getContext()->getType() === Context::DESKTOP)
+		{
+			return SubjectBlockFactory::createCreatedFromLine((int)$activityId, $subject, $creator);
 		}
 
 		$value = Loc::getMessage(
@@ -600,11 +669,54 @@ abstract class Configurable extends Item
 			return null;
 		}
 
-		return (new Text())
+		$block = (new Text())
 			->setValue($value)
 			->setColor(Text::COLOR_BASE_50)
 			->setFontSize(Text::FONT_SIZE_SM)
 		;
+		if ($isLinkable && $this->getContext()->getType() === Context::PULL)
+		{
+			$block->setScopeMobile();
+		}
+
+		return $block;
+	}
+
+	protected function isOriginLinkable(int $activityId): bool
+	{
+		if (in_array($this->getContext()->getType(), [Context::MOBILE, Context::REST], true))
+		{
+			return false;
+		}
+
+		return Container::getInstance()->getTimelineOriginActivityBindingResolver()->isBoundToOwner(
+			$this->getContext()->getEntityTypeId(),
+			$this->getContext()->getEntityId(),
+			$activityId,
+		);
+	}
+
+	protected function buildBaseActivityWebBlock(string $creator = ''): ?ContentBlock
+	{
+		if ($this->getContext()->getType() !== Context::PULL)
+		{
+			return null;
+		}
+
+		$activityId = (int)$this->getAssociatedEntityModel()?->get('ASSOCIATED_ENTITY_ID');
+		$activity = Container::getInstance()->getActivityBroker()->getById($activityId);
+		if (is_array($activity))
+		{
+			$activity = CardReader::withoutClosedValuesOfNamedActivity($this->getContext(), $activity);
+		}
+
+		$subject = $activity['SUBJECT'] ?? '';
+		if (empty($subject) || !$this->isOriginLinkable($activityId))
+		{
+			return null;
+		}
+
+		return SubjectBlockFactory::createCreatedFromLine($activityId, $subject, $creator)?->setScopeWeb();
 	}
 
 	private function getMarketPanelPlacementCode(): ?string

@@ -17,6 +17,7 @@ final readonly class EntityType implements JsonSerializable, Arrayable
 		public bool $isCategoriesEnabled,
 		public bool $isStagesEnabled,
 		public ?int $automatedSolutionId,
+		public string $description = '',
 	)
 	{
 	}
@@ -42,6 +43,7 @@ final readonly class EntityType implements JsonSerializable, Arrayable
 			isCategoriesEnabled: (bool)$type->getIsCategoriesEnabled(),
 			isStagesEnabled: (bool)$type->getIsStagesEnabled(),
 			automatedSolutionId: $type->getCustomSectionId(),
+			description: $type->getDescription() ?? '',
 		);
 	}
 
@@ -50,6 +52,7 @@ final readonly class EntityType implements JsonSerializable, Arrayable
 		return [
 			'entityTypeId' => $this->entityTypeId,
 			'title' => $this->title,
+			'description' => $this->description,
 			'isCategoriesEnabled' => $this->isCategoriesEnabled,
 			'isStagesEnabled' => $this->isStagesEnabled,
 			'automatedSolutionId' => $this->automatedSolutionId,

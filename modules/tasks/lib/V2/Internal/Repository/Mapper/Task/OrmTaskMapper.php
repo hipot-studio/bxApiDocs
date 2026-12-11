@@ -360,9 +360,13 @@ class OrmTaskMapper
 			}
 		}
 
-		if (is_array($fields['TAGS'] ?? null))
+		if (isset($fields['TAGS']))
 		{
-			$entityFields['tags'] = array_map(static fn (string $tag): array => ['name' => $tag], $fields['TAGS']);
+			$tags = $this->castTags($fields['TAGS']);
+			if ($tags !== null)
+			{
+				$entityFields['tags'] = $tags;
+			}
 		}
 
 		if (isset($fields[Entity\UF\UserField::TASK_ATTACHMENTS]))
@@ -406,6 +410,10 @@ class OrmTaskMapper
 				elseif ($code === ParameterTable::PARAM_RESULT_REQUIRED)
 				{
 					$entityFields['requireResult'] = $value === 'Y' || $value === true;
+				}
+				elseif ($code === ParameterTable::PARAM_CHECKLIST_AUTONUMBERING)
+				{
+					$entityFields['checklistAutonumbering'] = $value === 'Y' || $value === true;
 				}
 				elseif ($code === ParameterTable::PARAM_ALLOW_CHANGE_DATE_PLAN)
 				{
@@ -451,6 +459,11 @@ class OrmTaskMapper
 		if (isset($fields['DEPENDS_ON']) && is_array($fields['DEPENDS_ON']))
 		{
 			$entityFields['dependsOn'] = $fields['DEPENDS_ON'];
+		}
+
+		if (is_numeric($fields['CHECKLIST_ITEM_ID'] ?? null) && (int)$fields['CHECKLIST_ITEM_ID'] > 0)
+		{
+			$entityFields['checkListLink'] = ['itemId' => (int)$fields['CHECKLIST_ITEM_ID']];
 		}
 
 		$userFields = $this->userFieldMapper->mapToCollection($fields);
@@ -804,6 +817,15 @@ class OrmTaskMapper
 			];
 		}
 
+		if ($task->checklistAutonumbering !== null)
+		{
+			$fields['SE_PARAMETER'] ??= [];
+			$fields['SE_PARAMETER'][] = [
+				'CODE' => ParameterTable::PARAM_CHECKLIST_AUTONUMBERING,
+				'VALUE' => $task->checklistAutonumbering ? 'Y' : 'N',
+			];
+		}
+
 		if ($task->autocompleteSubTasks !== null)
 		{
 			$fields['SE_PARAMETER'] ??= [];
@@ -909,5 +931,42 @@ class OrmTaskMapper
 	private function isTimeZoneSkip(string $field, array $skipTimeZoneFields): bool
 	{
 		return in_array($field, $skipTimeZoneFields, true);
+	}
+
+	/**
+	 * Legacy writers pass tags as a plain list of names. Anything else is dropped silently:
+	 * clients send back the ID/TITLE shape returned by the REST task reader.
+	 *
+	 * @return array<int, array{name: string}>|null null means the field must be left untouched.
+	 */
+	private function castTags(mixed $tags): ?array
+	{
+		if (!is_array($tags))
+		{
+			return null;
+		}
+
+		if (empty($tags))
+		{
+			return [];
+		}
+
+		$names = [];
+		foreach ($tags as $tag)
+		{
+			if (is_numeric($tag) && !is_string($tag))
+			{
+				$tag = (string)$tag;
+			}
+
+			if (!is_string($tag) || trim($tag) === '')
+			{
+				continue;
+			}
+
+			$names[] = ['name' => $tag];
+		}
+
+		return empty($names) ? null : $names;
 	}
 }

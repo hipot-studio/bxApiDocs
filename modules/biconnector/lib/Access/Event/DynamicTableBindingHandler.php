@@ -13,6 +13,7 @@ use Bitrix\BIConnector\ExternalSource\Internal\ExternalDataset;
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
 use Bitrix\BIConnector\Internal\Services\TableCell\CellRuleService;
 use Bitrix\BIConnector\Internal\Services\TableCell\TableCellService;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkService;
 use Bitrix\BIConnector\Superset\Logger\Logger;
 use Bitrix\Crm\Model\Dynamic\Type as SmartProcessType;
 use Bitrix\Crm\Model\Dynamic\TypeTable as SmartProcessTypeTable;
@@ -402,8 +403,9 @@ final class DynamicTableBindingHandler
 	}
 
 	/**
-	 * Takes the tables out of every group and deletes the cells of roles for them and their links to row rules,
-	 * together. The rules themselves stay.
+	 * Takes the tables out of every group and deletes the cells of roles for them, their links to row rules and
+	 * their links to parent tables, together. The rules themselves stay, and so do the
+	 * links of other tables whose parent is a deleted one.
 	 *
 	 * The cells go whether the tables were bound or not. Inside a transaction of the caller - the ORM event
 	 * of another module - the transaction opened here is a savepoint, and a failure rolls back to it alone.
@@ -422,10 +424,13 @@ final class DynamicTableBindingHandler
 		{
 			// the bindings before the cells, in the order of the save of the matrix, so the two do not deadlock
 			$deleteResult = TableGroupService::deleteTableBindings($codes);
-			$deletedCellCount = $deleteResult->isSuccess()
-				? (new TableCellService())->deleteByTableCodes($codes)
-					+ (new CellRuleService())->deleteByTableCodes($codes)
-				: 0;
+			$deletedCellCount = 0;
+			if ($deleteResult->isSuccess())
+			{
+				$deletedCellCount = (new TableCellService())->deleteByTableCodes($codes)
+					+ (new CellRuleService())->deleteByTableCodes($codes);
+				(new TableLinkService())->removeForDeletedTables($codes);
+			}
 		}
 		catch (\Throwable $exception)
 		{

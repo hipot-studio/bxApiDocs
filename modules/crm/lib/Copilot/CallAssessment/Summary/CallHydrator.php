@@ -7,6 +7,8 @@ namespace Bitrix\Crm\Copilot\CallAssessment\Summary;
 use Bitrix\Crm\ActivityTable;
 use Bitrix\Crm\Copilot\AiCallSummary\Entity\AiCallSummaryTable;
 use Bitrix\Crm\Copilot\AiQualityAssessment\Entity\AiQualityAssessmentTable;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 
 final class CallHydrator
@@ -62,12 +64,23 @@ final class CallHydrator
 			];
 		}
 
+		// The message of the bot is built once for all its recipients: the theme of a call closed to the most closed
+		// reader is not told (the decision of 14.10.2026), the message names the call the way it names one with none.
+		$closedIds = (new FormActivityConcealment(LegacyHistoryGuard::READER_UNKNOWN))
+			->closedContentIdsOf(array_column($byId, 'activityId'))
+		;
+
 		$result = [];
 		foreach ($assessmentIds as $id)
 		{
 			if (isset($byId[$id]))
 			{
-				$result[] = $byId[$id];
+				$call = $byId[$id];
+				if (isset($closedIds[$call['activityId']]))
+				{
+					$call['subject'] = '';
+				}
+				$result[] = $call;
 			}
 		}
 

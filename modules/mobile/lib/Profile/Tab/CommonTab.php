@@ -23,9 +23,12 @@ use Bitrix\Tasks\Internals\Effective;
 use Bitrix\Tasks\Util\User as TasksUser;
 use Bitrix\IntranetMobile\Provider\InviteProvider;
 use Bitrix\StaffTrack\Public\Provider\EmployeeOfficeProvider;
+use Bitrix\MobileApp\Janative\Manager;
 
 class CommonTab extends BaseProfileTab
 {
+	private const PROFILE_OFFICE_ASSIGN_EXTENSION = 'stafftrack:profile-office-assign';
+
 	/**
 	 * @return TabType
 	 */
@@ -223,7 +226,7 @@ class CommonTab extends BaseProfileTab
 	/**
 	 * @param \DateTimeZone|null $timezone
 	 * @return string
-	 * @throws \DateMalformedStringException
+	 * @throws \Exception
 	 */
 	private function getGMTString(?\DateTimeZone $timezone): string
 	{
@@ -395,12 +398,32 @@ class CommonTab extends BaseProfileTab
 
 		try
 		{
-			return $provider->getProfileCard($this->viewerId, $this->ownerId)->toArray();
+			$office = $provider->getProfileCard($this->viewerId, $this->ownerId)->toArray();
 		}
 		catch (\Throwable)
 		{
 			return null;
 		}
+
+		if (!$this->isProfileOfficeAssignAvailable())
+		{
+			foreach (['canAssign', 'canUnassign'] as $flag)
+			{
+				if (array_key_exists($flag, $office))
+				{
+					$office[$flag] = false;
+				}
+			}
+		}
+
+		return $office;
+	}
+
+	protected function isProfileOfficeAssignAvailable(): bool
+	{
+		return Loader::includeModule('mobileapp')
+			&& Manager::getExtensionPath(self::PROFILE_OFFICE_ASSIGN_EXTENSION) !== null
+		;
 	}
 
 	protected function getEmployeeOfficeProvider(): ?EmployeeOfficeProvider

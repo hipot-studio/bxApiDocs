@@ -16,6 +16,8 @@ interface TaskParameterRepositoryInterface
 
 	public function isResultRequired(int $taskId): bool;
 
+	public function isChecklistAutonumbering(int $taskId): bool;
+
 	public function allowsChangeDatePlan(int $taskId): bool;
 
 	public function maxDeadlineChangeDate(int $taskId): ?\Bitrix\Main\Type\DateTime;

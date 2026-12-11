@@ -150,6 +150,7 @@ final class StageProvider
 			->setCategoryId($data->categoryId)
 			->setName($data->name)
 			->setColor($data->color ?? '')
+			->setDescription($data->description ?? '')
 			->setSemantics(StageSemantics::internalFromStorageValue($data->semantics))
 			->setSort($data->sort)
 			->setIsSystem($data->isSystem)

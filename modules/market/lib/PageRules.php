@@ -118,6 +118,12 @@ class PageRules
 			return [];
 		}
 
-		return $this->classInstance->getAjaxData($this->componentParams);
+		$data = $this->classInstance->getAjaxData($this->componentParams);
+		if (is_array($data['result'] ?? null))
+		{
+			$data['result']['MENU_INFO'] = Menu::getList();
+		}
+
+		return $data;
 	}
 }

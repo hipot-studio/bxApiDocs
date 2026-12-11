@@ -78,6 +78,7 @@ final class ListChartsOperation
 			return Refusal::unavailableBi(
 				$response->getErrors(),
 				['stage' => 'list_charts', 'user_id' => $userId],
+				$response->getSourceError(),
 			);
 		}
 

@@ -17,14 +17,31 @@ final class CellRuleProvider
 {
 	/**
 	 * @param int[]|null $roleIds null - all roles.
+	 * @param string[]|null $tableCodes null - all tables.
 	 *
 	 * @return array<int, array<string, int[]>> Rule ids by role and table code, ascending.
 	 */
-	public function getRuleIds(?array $roleIds = null): array
+	public function getRuleIds(?array $roleIds = null, ?array $tableCodes = null): array
 	{
 		$filter = [
 			'%=PERMISSION_ID' => PermissionDictionary::getTableRulePermissionId('') . '%',
 		];
+
+		$tableFilter = null;
+		if ($tableCodes !== null)
+		{
+			$tableCodes = array_values(array_unique(array_filter(
+				array_map('strval', $tableCodes),
+				static fn(string $tableCode): bool => $tableCode !== '',
+			)));
+			if (empty($tableCodes))
+			{
+				return [];
+			}
+
+			$tableFilter = array_fill_keys($tableCodes, true);
+			$filter['@PERMISSION_ID'] = array_map(PermissionDictionary::getTableRulePermissionId(...), $tableCodes);
+		}
 
 		if ($roleIds !== null)
 		{
@@ -50,7 +67,7 @@ final class CellRuleProvider
 			// MySQL matches the prefix without case: every row is checked again
 			$tableCode = PermissionDictionary::getTableCodeFromRulePermission($permissionId);
 			$ruleId = (int)$row['VALUE'];
-			if ($tableCode === null || $ruleId <= 0)
+			if ($tableCode === null || $ruleId <= 0 || ($tableFilter !== null && !isset($tableFilter[$tableCode])))
 			{
 				continue;
 			}

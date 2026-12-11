@@ -72,6 +72,7 @@ class Task
 	private ?AnalyticsData $analyticsData = null;
 	private ?bool $manualDeadline = null;
 	private bool $useConsistency = false;
+	private bool $fromGroupAction = false;
 	private bool $allowStageUpdateFromAutomation = false;
 
 	public function __construct(private int $userId)
@@ -216,6 +217,12 @@ class Task
 		return $this;
 	}
 
+	public function fromGroupAction(): static
+	{
+		$this->fromGroupAction = true;
+		return $this;
+	}
+
 	public function getLegacyOperationResultData(): ?array
 	{
 		return $this->legacyOperationResultData;
@@ -347,6 +354,7 @@ class Task
 			useConsistency: $this->useConsistency,
 			eventGuid:$this->eventGuid,
 			analyticsData: $this->analyticsData,
+			fromGroupAction: $this->fromGroupAction,
 		);
 
 		$mapper = Container::getInstance()->getOrmTaskMapper();

@@ -325,16 +325,35 @@ class TypeDataProvider extends EntityDataProvider
 		$this->appendAutomatedSolutionFilter($filter, $requestFilter);
 	}
 
-	protected function appendAutomatedSolutionFilter(array &$filter, array $requestFilter): void
+	public function getAutomatedSolutionIdFromRequestFilter(array $requestFilter): ?int
 	{
 		$automatedSolutionId = (int)($requestFilter['AUTOMATED_SOLUTION'] ?? null);
-		if ($automatedSolutionId > 0)
+
+		return $automatedSolutionId > 0 ? $automatedSolutionId : null;
+	}
+
+	protected function appendAutomatedSolutionFilter(array &$filter, array $requestFilter): void
+	{
+		$automatedSolutionId = $this->getAutomatedSolutionIdFromRequestFilter($requestFilter);
+		if ($automatedSolutionId === null)
+		{
+			$this->appendAutomatedSolutionDefaultFilter($filter);
+
+			return;
+		}
+
+		$additionalTypeIds = $this->automatedSolutionManager->getAdditionalTypeIds($automatedSolutionId);
+		if (empty($additionalTypeIds))
 		{
 			$filter['=CUSTOM_SECTION_ID'] = $automatedSolutionId;
 		}
 		else
 		{
-			$this->appendAutomatedSolutionDefaultFilter($filter);
+			$filter[] = [
+				'LOGIC' => 'OR',
+				'=CUSTOM_SECTION_ID' => $automatedSolutionId,
+				'@ID' => $additionalTypeIds,
+			];
 		}
 	}
 

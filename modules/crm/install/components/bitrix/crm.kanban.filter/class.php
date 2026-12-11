@@ -8,6 +8,8 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED!==true)
 use Bitrix\Crm\Filter\HeaderSections;
 use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ModuleManager;
 
@@ -89,6 +91,17 @@ class CrmKanbanFilterComponent extends \CBitrixComponent
 		$filterParams['LAZY_LOAD'] = $entity->getFilterLazyLoadParams() ?: false;
 
 		$filterSections = $this->getFilterSections($entityTypeID);
+		if (EntityType::isValid($entityTypeID))
+		{
+			// The groups of a client whose binding is closed to the reader have no fields left.
+			$boardCategoryId = $entity->isCategoriesSupported() ? (int)$entity->getCategoryId() : -1;
+			$filterSections = (new LegacySurfaceGuard())->filterHeaderSections(
+				$filterSections,
+				EntityType::fromId($entityTypeID),
+				$boardCategoryId >= 0 ? [$boardCategoryId] : null,
+				Container::getInstance()->getContext()->getUserId(),
+			);
+		}
 		$filterParams['ENABLE_FIELDS_SEARCH'] = 'Y';
 		$filterParams['HEADERS_SECTIONS'] = $filterSections;
 		$filterParams['CONFIG'] = [

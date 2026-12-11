@@ -2,12 +2,14 @@
 
 namespace Bitrix\Crm\Security\Role\UIAdapters\RoleEditV2;
 
+use Bitrix\Crm\Feature\BitrixGptPermissions;
 use Bitrix\Crm\Security\Role\Exceptions\RoleNotFoundException;
 use Bitrix\Crm\Security\Role\Manage\DTO\EntityDTO;
 use Bitrix\Crm\Security\Role\Manage\DTO\PermissionModel;
 use Bitrix\Crm\Security\Role\Manage\Entity\AutomatedSolutionConfig;
 use Bitrix\Crm\Security\Role\Manage\Entity\AutomatedSolutionList;
 use Bitrix\Crm\Security\Role\Manage\Entity\ButtonConfig;
+use Bitrix\Crm\Security\Role\Manage\Entity\BitrixGpt;
 use Bitrix\Crm\Security\Role\Manage\Entity\WebFormConfig;
 use Bitrix\Crm\Security\Role\Manage\Permissions\HideSum;
 use Bitrix\Crm\Security\Role\Manage\Permissions\ObserversWrite;
@@ -18,6 +20,7 @@ use Bitrix\Crm\Security\Role\Repositories\PermissionRepository;
 use Bitrix\Crm\Security\Role\Utils\RoleManagerUtils;
 use Bitrix\Crm\Security\Role\Validators\RoleNameValidator;
 use Bitrix\Crm\Service\UserPermissions\Configuration;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
@@ -125,6 +128,27 @@ class Manage
 		$permissions = $data['permissions'] ?? [];
 		$toRemove = PermissionModel::creteFromAppFormBatch($permissions['toRemove'] ?? []);
 		$toChange = PermissionModel::creteFromAppFormBatch($permissions['toChange'] ?? []);
+		if (!Feature::isEnabled(BitrixGptPermissions::class))
+		{
+			$visiblePermission = static fn(PermissionModel $permission): bool
+				=> $permission->entity() !== BitrixGpt::ENTITY_CODE;
+			$toRemove = array_filter($toRemove, $visiblePermission);
+			$toChange = array_filter($toChange, $visiblePermission);
+		}
+		foreach ($toRemove as $key => $permission)
+		{
+			if ($permission->entity() === BitrixGpt::ENTITY_CODE)
+			{
+				$toChange[] = new PermissionModel(
+					$permission->entity(),
+					$permission->permissionCode(),
+					$permission->field(),
+					$permission->filedValue(),
+					'',
+				);
+				unset($toRemove[$key]);
+			}
+		}
 		$toChange = (new \Bitrix\Crm\Security\Role\UIAdapters\RoleEditV2\MultivariablesCompatibilityAdapter())->prepareChangedValues($toChange);
 
 		$applyResult = $this->permissionRepository->applyRolePermissionData($id, $toRemove, $toChange);

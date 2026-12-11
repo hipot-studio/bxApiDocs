@@ -7,18 +7,24 @@ use Bitrix\Crm\AutomatedSolution\Action\BindTypeToAutomatedSolution;
 use Bitrix\Crm\AutomatedSolution\Action\Delete;
 use Bitrix\Crm\AutomatedSolution\Action\LegacySet;
 use Bitrix\Crm\AutomatedSolution\Action\Read\Fetch;
+use Bitrix\Crm\AutomatedSolution\Action\Read\FetchAdditionalBindings;
 use Bitrix\Crm\AutomatedSolution\Action\Read\FetchBoundTypeIds;
+use Bitrix\Crm\AutomatedSolution\Action\SetTypeAdditionalBindings;
 use Bitrix\Crm\AutomatedSolution\Action\UnbindTypeFromAutomatedSolution;
 use Bitrix\Crm\AutomatedSolution\Action\Update;
 use Bitrix\Crm\AutomatedSolution\Entity\AutomatedSolutionTable;
+use Bitrix\Crm\AutomatedSolution\Support\CustomSectionsSnapshot;
 use Bitrix\Crm\AutomatedSolution\Support\TypeFilter;
+use Bitrix\Crm\AutomatedSolution\Support\TypeWorkspaces;
 use Bitrix\Crm\Controller\ErrorCode;
 use Bitrix\Crm\Integration\Intranet\CustomSection;
+use Bitrix\Crm\Integration\Intranet\CustomSectionProvider;
 use Bitrix\Crm\Integration\Intranet\SystemPageProvider\StartPage;
 use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Model\Dynamic\Type;
 use Bitrix\Crm\Security\Notification\EntityPermsNotificationTable;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 
 final class AutomatedSolutionManager
@@ -33,6 +39,9 @@ final class AutomatedSolutionManager
 	protected ?array $automatedSolutionSourceIds = null;
 
 	protected ?array $automatedSolutionsByCode = null;
+
+	/** @var array[]|null rows of FetchAdditionalBindings */
+	private ?array $additionalBindings = null;
 
 	/**
 	 * @param array $fields
@@ -176,6 +185,10 @@ final class AutomatedSolutionManager
 		foreach ($typesToBind as $type)
 		{
 			$bindResult = (new BindTypeToAutomatedSolution($type, $automatedSolutionId))->execute();
+			if ($bindResult->isSuccess())
+			{
+				$bindResult = $this->removePrimaryFromAdditional($type);
+			}
 			if (!$bindResult->isSuccess())
 			{
 				$overallResult->addErrors($bindResult->getErrors());
@@ -184,7 +197,7 @@ final class AutomatedSolutionManager
 
 		foreach ($typesToUnbind as $type)
 		{
-			$unbindResult = (new UnbindTypeFromAutomatedSolution($type, $automatedSolutionId))->execute();
+			$unbindResult = $this->unbindOrPromoteAdditional($type, $automatedSolutionId);
 			if (!$unbindResult->isSuccess())
 			{
 				$overallResult->addErrors($unbindResult->getErrors());
@@ -216,9 +229,16 @@ final class AutomatedSolutionManager
 		];
 	}
 
-	public function bindTypeToAutomatedSolution(Type $type, int $automatedSolutionId): Result
+	/**
+	 * @param array $pageFields with the key CUSTOM_SECTION_PAGE_CODE if the code of the page is set explicitly
+	 */
+	public function bindTypeToAutomatedSolution(Type $type, int $automatedSolutionId, array $pageFields = []): Result
 	{
-		$result = (new BindTypeToAutomatedSolution($type, $automatedSolutionId))->execute();
+		$result = (new BindTypeToAutomatedSolution($type, $automatedSolutionId, $pageFields))->execute();
+		if ($result->isSuccess())
+		{
+			$result->addErrors($this->removePrimaryFromAdditional($type)->getErrors());
+		}
 
 		$this->cleanRuntimeCache();
 
@@ -232,7 +252,7 @@ final class AutomatedSolutionManager
 
 	public function unbindTypeFromAutomatedSolution(Type $type, int $automatedSolutionId): Result
 	{
-		$result = (new UnbindTypeFromAutomatedSolution($type, $automatedSolutionId))->execute();
+		$result = $this->unbindOrPromoteAdditional($type, $automatedSolutionId);
 
 		$this->cleanRuntimeCache();
 
@@ -242,6 +262,217 @@ final class AutomatedSolutionManager
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Replaces the whole list of additional automated solutions of the type. Permissions are not touched,
+	 * unless the type has no primary binding: then the first one becomes primary.
+	 *
+	 * @param Type $type
+	 * @param int[] $automatedSolutionIds
+	 *
+	 * @return Result
+	 */
+	public function setTypeAdditionalAutomatedSolutions(Type $type, array $automatedSolutionIds): Result
+	{
+		$existingIds = array_map(
+			static fn(array $solution): int => (int)$solution['ID'],
+			$this->getExistingAutomatedSolutions(),
+		);
+		$unknownIds = array_diff(
+			array_filter(array_map('intval', $automatedSolutionIds), static fn(int $id): bool => $id > 0),
+			$existingIds,
+		);
+		if (!empty($unknownIds))
+		{
+			return (new Result())->addError(
+				new Error(
+					'Automated solutions not found: ' . implode(', ', $unknownIds),
+					ErrorCode::INVALID_ARG_VALUE,
+				),
+			);
+		}
+
+		$isChanged = TypeWorkspaces::normalize($type->getCustomSectionId(), $automatedSolutionIds)
+			!== TypeWorkspaces::normalize(
+				$type->getCustomSectionId(),
+				$this->fetchAdditionalAutomatedSolutionIds($type->getId()),
+			)
+		;
+
+		$result = $this->setTypeWorkspaces($type, $type->getCustomSectionId(), $automatedSolutionIds);
+
+		$this->cleanRuntimeCache();
+		Container::getInstance()->getRouter()->reInit();
+		if ($isChanged)
+		{
+			// additional bindings are stored by crm only, so intranet does not reset the menu by itself
+			IntranetManager::clearLeftMenuCache();
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Replaces the whole set of types bound to the automated solution as additional ones.
+	 * Removed types lose this binding, added ones get it at the end of their lists.
+	 *
+	 * @param Type[] $types
+	 * @param int $automatedSolutionId
+	 *
+	 * @return Result
+	 */
+	public function setAdditionalTypeBindingsInAutomatedSolution(array $types, int $automatedSolutionId): Result
+	{
+		if (!$this->getAutomatedSolution($automatedSolutionId))
+		{
+			return (new Result())->addError(ErrorCode::getNotFoundError());
+		}
+
+		$overallResult = new Result();
+		$typesToSet = [];
+		foreach ($types as $type)
+		{
+			if ($type->getCustomSectionId() === $automatedSolutionId)
+			{
+				$overallResult->addError(
+					new Error(
+						"Type {$type->getId()} is bound to this automated solution as primary",
+						ErrorCode::INVALID_ARG_VALUE,
+					),
+				);
+			}
+			$typesToSet[$type->getId()] = $type;
+		}
+		if (!$overallResult->isSuccess())
+		{
+			return $overallResult;
+		}
+
+		$previousTypeIds = $this->fetchAdditionalTypeIds($automatedSolutionId);
+		$typeIdsToAdd = array_diff(array_keys($typesToSet), $previousTypeIds);
+		$typeIdsToRemove = array_diff($previousTypeIds, array_keys($typesToSet));
+		if (empty($typeIdsToAdd) && empty($typeIdsToRemove))
+		{
+			// nothing to change
+			return $overallResult;
+		}
+
+		if (!Container::getInstance()->getUserPermissions()->automatedSolution()->canEdit())
+		{
+			return $overallResult->addError(ErrorCode::getAccessDeniedError());
+		}
+
+		foreach ($typeIdsToAdd as $typeId)
+		{
+			$type = $typesToSet[$typeId];
+			$additionalIds = $this->fetchAdditionalAutomatedSolutionIds($typeId);
+			$additionalIds[] = $automatedSolutionId;
+
+			$setResult = $this->setTypeWorkspaces($type, $type->getCustomSectionId(), $additionalIds);
+			$overallResult->addErrors($setResult->getErrors());
+		}
+
+		$typesToRemove = Container::getInstance()->getDynamicTypesMap()->load([
+			'isLoadStages' => false,
+			'isLoadCategories' => false,
+		])->getBunchOfTypesByIds($typeIdsToRemove);
+		foreach ($typesToRemove as $type)
+		{
+			$additionalIds = array_diff(
+				$this->fetchAdditionalAutomatedSolutionIds($type->getId()),
+				[$automatedSolutionId],
+			);
+
+			$setResult = $this->setTypeWorkspaces($type, $type->getCustomSectionId(), $additionalIds);
+			$overallResult->addErrors($setResult->getErrors());
+		}
+
+		$this->cleanRuntimeCache();
+		Container::getInstance()->getRouter()->reInit();
+		// additional bindings are stored by crm only, so intranet does not reset the menu by itself
+		IntranetManager::clearLeftMenuCache();
+
+		return $overallResult;
+	}
+
+	/**
+	 * Writes the normalized primary and additional bindings of the type.
+	 * A changed primary binding is a transfer: one type save and one permissions erase.
+	 *
+	 * @param int[] $additionalIds
+	 */
+	private function setTypeWorkspaces(Type $type, ?int $primaryId, array $additionalIds): Result
+	{
+		$workspaces = TypeWorkspaces::normalize($primaryId, $additionalIds);
+
+		$result = new Result();
+		if ($workspaces['primary'] !== null && $workspaces['primary'] !== $type->getCustomSectionId())
+		{
+			$result = (new BindTypeToAutomatedSolution($type, $workspaces['primary']))->execute();
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
+		}
+
+		$setResult = (new SetTypeAdditionalBindings($type->getId(), $workspaces['additional']))->execute();
+
+		return $result->addErrors($setResult->getErrors());
+	}
+
+	/**
+	 * Unbinding the primary automated solution of a type with additional ones transfers it
+	 * to the first additional one instead of moving the type back to CRM.
+	 */
+	private function unbindOrPromoteAdditional(Type $type, int $automatedSolutionId): Result
+	{
+		if ($type->getCustomSectionId() === $automatedSolutionId)
+		{
+			$additionalIds = $this->fetchAdditionalAutomatedSolutionIds($type->getId());
+			if (!empty($additionalIds))
+			{
+				return $this->setTypeWorkspaces($type, null, $additionalIds);
+			}
+		}
+
+		return (new UnbindTypeFromAutomatedSolution($type, $automatedSolutionId))->execute();
+	}
+
+	private function removePrimaryFromAdditional(Type $type): Result
+	{
+		$primaryId = $type->getCustomSectionId();
+		$additionalIds = $this->fetchAdditionalAutomatedSolutionIds($type->getId());
+		if ($primaryId === null || !in_array($primaryId, $additionalIds, true))
+		{
+			return new Result();
+		}
+
+		return (new SetTypeAdditionalBindings($type->getId(), array_diff($additionalIds, [$primaryId])))->execute();
+	}
+
+	/**
+	 * Reads past the runtime cache, for the write paths.
+	 *
+	 * @return int[]
+	 */
+	private function fetchAdditionalAutomatedSolutionIds(int $typeId): array
+	{
+		$result = (new FetchAdditionalBindings(['=TYPE_ID' => $typeId]))->execute();
+
+		return array_column($result->getData()['bindings'] ?? [], 'AUTOMATED_SOLUTION_ID');
+	}
+
+	/**
+	 * Reads past the runtime cache, for the write paths.
+	 *
+	 * @return int[]
+	 */
+	private function fetchAdditionalTypeIds(int $automatedSolutionId): array
+	{
+		$result = (new FetchAdditionalBindings(['=AUTOMATED_SOLUTION_ID' => $automatedSolutionId]))->execute();
+
+		return array_column($result->getData()['bindings'] ?? [], 'TYPE_ID');
 	}
 
 	public function getBoundTypeIds(int $automatedSolutionId): array
@@ -281,6 +512,103 @@ final class AutomatedSolutionManager
 	}
 
 	/**
+	 * @return int[] additional automated solutions of the type in their order
+	 */
+	public function getAdditionalAutomatedSolutionIds(int $typeId): array
+	{
+		$ids = [];
+		foreach ($this->getAdditionalBindings() as $binding)
+		{
+			if ($binding['TYPE_ID'] === $typeId)
+			{
+				$ids[] = $binding['AUTOMATED_SOLUTION_ID'];
+			}
+		}
+
+		return $ids;
+	}
+
+	/**
+	 * @return int[] types bound to the automated solution as additional ones
+	 */
+	public function getAdditionalTypeIds(int $automatedSolutionId): array
+	{
+		return $this->getAdditionalTypeIdsForMultipleAutomatedSolutions([$automatedSolutionId])[$automatedSolutionId]
+			?? []
+		;
+	}
+
+	/**
+	 * @param int[] $automatedSolutionIds
+	 *
+	 * @return array<int, int[]>
+	 */
+	public function getAdditionalTypeIdsForMultipleAutomatedSolutions(array $automatedSolutionIds): array
+	{
+		$map = [];
+		foreach ($automatedSolutionIds as $automatedSolutionId)
+		{
+			$map[(int)$automatedSolutionId] = [];
+		}
+
+		foreach ($this->getAdditionalBindings() as $binding)
+		{
+			if (isset($map[$binding['AUTOMATED_SOLUTION_ID']]))
+			{
+				$map[$binding['AUTOMATED_SOLUTION_ID']][] = $binding['TYPE_ID'];
+			}
+		}
+
+		return $map;
+	}
+
+	/**
+	 * @return int[] entity type ids of the types bound to the intranet custom section as additional ones
+	 */
+	public function getAdditionalEntityTypeIdsByIntranetCustomSectionId(int $intranetCustomSectionId): array
+	{
+		$entityTypeIds = [];
+		foreach ($this->getAdditionalBindings() as $binding)
+		{
+			if ($binding['INTRANET_CUSTOM_SECTION_ID'] === $intranetCustomSectionId)
+			{
+				$entityTypeIds[] = $binding['ENTITY_TYPE_ID'];
+			}
+		}
+
+		return array_values(array_unique($entityTypeIds));
+	}
+
+	/**
+	 * True if the intranet custom section is the primary or one of the additional workplaces of the entity type.
+	 */
+	public function isEntityTypeInIntranetCustomSection(int $entityTypeId, int $intranetCustomSectionId): bool
+	{
+		if (IntranetManager::getCustomSectionByEntityTypeId($entityTypeId)?->getId() === $intranetCustomSectionId)
+		{
+			return true;
+		}
+
+		return in_array(
+			$entityTypeId,
+			$this->getAdditionalEntityTypeIdsByIntranetCustomSectionId($intranetCustomSectionId),
+			true,
+		);
+	}
+
+	private function getAdditionalBindings(): array
+	{
+		if ($this->additionalBindings === null)
+		{
+			$result = (new FetchAdditionalBindings())->execute();
+
+			$this->additionalBindings = $result->isSuccess() ? ($result->getData()['bindings'] ?? []) : [];
+		}
+
+		return $this->additionalBindings;
+	}
+
+	/**
 	 * @deprecated
 	 */
 	public function setAutomatedSolutions(
@@ -298,6 +626,10 @@ final class AutomatedSolutionManager
 		);
 
 		$result = $action->execute();
+		if ($result->isSuccess())
+		{
+			$result->addErrors($this->removePrimaryFromAdditional($type)->getErrors());
+		}
 
 		$this->cleanRuntimeCache();
 
@@ -307,6 +639,30 @@ final class AutomatedSolutionManager
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Whether saving the provided custom sections with the snapshot of the form adds, renames or deletes
+	 * any existing workplace.
+	 *
+	 * @param array $provided provided custom sections, as the CUSTOM_SECTIONS field
+	 * @param array<array{ID: int, TITLE: string}> $snapshot snapshot normalized by CustomSectionsSnapshot::normalize
+	 */
+	public function hasCustomSectionsSnapshotChanges(array $provided, array $snapshot): bool
+	{
+		$plan = CustomSectionsSnapshot::plan($provided, $snapshot, $this->getExistingWorkplaceCustomSectionIds());
+
+		return !empty($plan['add']) || !empty($plan['update']) || !empty($plan['delete']);
+	}
+
+	/**
+	 * @return int[] intranet custom section ids of the existing workplaces
+	 */
+	private function getExistingWorkplaceCustomSectionIds(): array
+	{
+		return array_keys(
+			array_intersect_key($this->getExistingIntranetCustomSections(), $this->getExistingAutomatedSolutions()),
+		);
 	}
 
 	/**
@@ -408,7 +764,12 @@ final class AutomatedSolutionManager
 		$this->automatedSolutionSourceIds = null;
 		$this->automatedSolutionsByCode = null;
 		$this->intranetCustomSections = null;
+		$this->additionalBindings = null;
 		StartPage::clearRuntimeCache();
+		if (IntranetManager::isCustomSectionsAvailable())
+		{
+			CustomSectionProvider::clearRuntimeCache();
+		}
 		IntranetManager::clearCustomSectionRuntimeCache();
 	}
 

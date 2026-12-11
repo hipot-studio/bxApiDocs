@@ -74,6 +74,7 @@ class ActionDictionary
 	public const ACTION_TEMPLATE_REMOVE = 'template_remove';
 	public const ACTION_TEMPLATE_CREATE = 'template_create';
 	public const ACTION_TEMPLATE_SAVE = 'template_save';
+	public const ACTION_TEMPLATE_CHANGE_RIGHTS = 'template_change_rights';
 	public const ACTION_TEMPLATE_DETACH_PARENT = 'template_detach_parent';
 	public const ACTION_TEMPLATE_ATTACH_PARENT = 'template_attach_parent';
 	public const ACTION_TEMPLATE_DETACH_RELATED_TASK = 'template_detach_related_task';

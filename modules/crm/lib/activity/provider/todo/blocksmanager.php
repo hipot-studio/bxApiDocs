@@ -84,6 +84,21 @@ final class BlocksManager
 		return $this->entity;
 	}
 
+	/**
+	 * The entity a form is written by, with the clients of the stored activity closed to the user kept: a form
+	 * replaces the settings whole, and may send no block of the clients at all.
+	 */
+	public function keepClientsClosedToTheUser(): OptionallyConfigurable
+	{
+		$block = BlocksFactory::getInstance(Client::TYPE_NAME, [], $this->getActivityData());
+		if ($block instanceof Client)
+		{
+			$block->keepClientsClosedToTheUser($this->entity);
+		}
+
+		return $this->entity;
+	}
+
 	public function commitDeferredActions(array $saveOptions = []): Result
 	{
 		$result = new Result();

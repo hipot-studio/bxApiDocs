@@ -52,11 +52,16 @@ final class RenameParameters extends Dto
 
 	public function getRenameValue(string $stageId): ?string
 	{
+		return $this->getRenameItem($stageId)?->name;
+	}
+
+	public function getRenameItem(string $stageId): ?RenameItem
+	{
 		foreach ($this->names as $item)
 		{
 			if ($item->stageId === $stageId)
 			{
-				return $item->name;
+				return $item;
 			}
 		}
 

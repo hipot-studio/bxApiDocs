@@ -110,9 +110,9 @@ final class NativeFilterAdapter
 		if ($bounds !== [])
 		{
 			$fields['CREATED_datesel'] = DateType::RANGE;
-			foreach ($bounds as $key => $date)
+			foreach (array_keys($bounds) as $key)
 			{
-				$fields[$key] = $date->toString();
+				$fields[$key] = $resolved[$key];
 			}
 		}
 

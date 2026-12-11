@@ -11,6 +11,7 @@ use Bitrix\Tasks\Flow\Control\Exception\CommandNotFoundException;
 use Bitrix\Tasks\Flow\Control\Exception\FlowNotFoundException;
 use Bitrix\Tasks\Flow\Control\Exception\FlowNotUpdatedException;
 use Bitrix\Tasks\Flow\Control\FlowService;
+use Bitrix\Tasks\Flow\Internal\FlowTable;
 use Bitrix\Tasks\Flow\Internal\FlowTaskTable;
 use Bitrix\Tasks\Flow\Internal\Link\FlowLink;
 use Bitrix\Tasks\Flow\Notification\NotificationService;
@@ -19,6 +20,7 @@ use Bitrix\Tasks\Flow\Task\Status;
 use Bitrix\Tasks\Flow\Control\Exception\InvalidCommandException;
 use Exception;
 use Psr\Container\NotFoundExceptionInterface;
+use Throwable;
 
 class FlowTaskEventHandler
 {
@@ -64,6 +66,11 @@ class FlowTaskEventHandler
 	 */
 	public function onTaskAdd(): void
 	{
+		if (!$this->isFlowExists($this->currentFlowId))
+		{
+			return;
+		}
+
 		FlowLink::link($this->currentFlowId, $this->taskId);
 
 		$this->sendAddNotification();
@@ -73,6 +80,23 @@ class FlowTaskEventHandler
 				\Bitrix\Tasks\Flow\Task\Status::FLOW_PENDING,
 			)
 		);
+	}
+
+	protected function isFlowExists(int $flowId): bool
+	{
+		try
+		{
+			$flow = FlowTable::query()
+				->setSelect(['ID'])
+				->where('ID', $flowId)
+				->fetch();
+
+			return (bool)$flow;
+		}
+		catch (Throwable)
+		{
+			return true;
+		}
 	}
 
 	/**

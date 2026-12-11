@@ -41,6 +41,10 @@ class RemoveResourceCommandHandler
 				// remove resource
 				Container::getResourceRepository()->remove($command->id);
 
+				// the resource loses its weight in every manager's personal order, so a restored one
+				// comes back weightless - that is, at the end of the grid
+				Container::getResourceOrderRepository()->removeByResourceIds([$command->id]);
+
 				// append command to the journal
 				Container::getJournalService()->append(
 					new JournalEvent(

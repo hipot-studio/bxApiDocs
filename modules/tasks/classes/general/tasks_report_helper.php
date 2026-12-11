@@ -898,7 +898,7 @@ class CTasksReportHelper extends CReportHelper
 		elseif (mb_strpos($k, 'DURATION') !== false && !mb_strlen($cInfo['prcnt']))
 		{
 			$hours = floor($v / 60);
-			$minutes = date('i', ($v % 60) * 60);
+			$minutes = gmdate('i', ($v % 60) * 60);
 			$v = $hours . ':' . $minutes;
 
 			$bChartValue = true;
@@ -915,7 +915,7 @@ class CTasksReportHelper extends CReportHelper
 		)
 		{
 			$hours = floor($v / 3600);
-			$minutes = date('i', $v % 3600);
+			$minutes = gmdate('i', $v % 3600);
 			$v = $hours . ':' . $minutes;
 
 			$bChartValue = true;
@@ -985,7 +985,7 @@ class CTasksReportHelper extends CReportHelper
 			elseif (mb_strpos($k, 'DURATION') !== false && !mb_strlen($cInfo['prcnt']))
 			{
 				$hours = floor($v / 60);
-				$minutes = date('i', ($v % 60) * 60);
+				$minutes = gmdate('i', ($v % 60) * 60);
 				$total[$k] = $hours . ':' . $minutes;
 			}
 			elseif (
@@ -997,7 +997,7 @@ class CTasksReportHelper extends CReportHelper
 			)
 			{
 				$hours = floor($v / 3600);
-				$minutes = date('i', $v % 3600);
+				$minutes = gmdate('i', $v % 3600);
 				$total[$k] = $hours . ':' . $minutes;
 			}
 			elseif (mb_strpos($k, 'IS_EFFECTIVE_PRCNT') !== false && $cInfo['prcnt'] === '')

@@ -68,7 +68,7 @@ class CCourseSCORM
 
 		if (!$title = $this->objXML->SelectNodes("/manifest/organizations/organization/title"))
 		{
-			$this->LAST_ERROR = GetMessage("LEARNING_BAD_NAME");
+			$this->LAST_ERROR = GetMessage("LEARNING_SCORM_BAD_PACKAGE");
 			return false;
 		}
 

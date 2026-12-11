@@ -20,8 +20,8 @@ use Bitrix\Main\Result;
  *
  * 1. **whitelist** - an unknown or read-only field is rejected with a validation error instead of
  *    being dropped in silence, uniformly for every write scenario;
- * 2. **tax rate rule** - {@see resolveTaxRate()}, the one place this group states it: `0` and `"0"`
- *    mean a zero rate, `0.0` means no rate at all;
+ * 2. **tax rate rule** - {@see resolveTaxRate()}, the one place this group states it: `0`, `"0"` and
+ *    `0.0` mean a zero rate, `null` means no rate at all;
  * 3. **catalog** - the product type is always written from the catalog and is never accepted from
  *    the client, the name is filled in only when the row carries none. The product is checked to
  *    exist, which the legacy path never did. With the catalog module absent nothing is filled in and
@@ -192,10 +192,9 @@ final class ProductRowNormalizer
 	}
 
 	/**
-	 * The rate as it is stored, out of the value a client sent: a rate above zero, the integer `0` and a
-	 * string starting with `'0'` become a number, everything else - the float `0.0` among it - becomes
-	 * "no rate". Carried over from `\Bitrix\Crm\Controller\Item\ProductRow::prepareForSave()` verbatim,
-	 * and public because that facade applies the very same rule while binding an added row and must not
+	 * The rate as it is stored, out of the value a client sent: a rate above zero, the integer `0`, the
+	 * float `0.0` and a string starting with `'0'` become a number, everything else becomes "no rate".
+	 * Public because the legacy facade applies the same rule while binding an added row and must not
 	 * hold a second copy of it.
 	 *
 	 * Only a scalar is the rule's business. A value of any other shape is the caller's to judge -
@@ -205,7 +204,7 @@ final class ProductRowNormalizer
 	{
 		$startsWithZero = is_string($taxRate) && isset($taxRate[0]) && $taxRate[0] === '0';
 
-		return ((float)$taxRate > 0 || $taxRate === 0 || $startsWithZero) ? (float)$taxRate : null;
+		return ((float)$taxRate > 0 || $taxRate === 0 || $taxRate === 0.0 || $startsWithZero) ? (float)$taxRate : null;
 	}
 
 	/**

@@ -79,6 +79,6 @@ class SmartInvoice extends Dynamic
 			$this->fields = $fields;
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 }

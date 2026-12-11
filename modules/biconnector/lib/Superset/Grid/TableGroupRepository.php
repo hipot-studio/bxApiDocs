@@ -110,7 +110,8 @@ final class TableGroupRepository
 		$groups = TableGroupTable::getList([
 			'select' => ['ID', 'CODE', 'NAME', 'TYPE', 'SORT', 'DATE_CREATE', 'CREATED_BY_ID', 'UPDATED_BY_ID'],
 			'filter' => $filter,
-			'order' => ['SORT' => 'ASC', 'NAME' => 'ASC'],
+			// The order the slider of rights and the popup of the group name the groups in.
+			'order' => ['SORT' => 'ASC', 'ID' => 'ASC'],
 		])->fetchAll();
 
 		$rows = [];

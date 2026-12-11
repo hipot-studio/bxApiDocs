@@ -15,6 +15,7 @@ final class ActionBarItem extends Base
 	public const DESIGN_FILLED = 'filled';
 	public const DESIGN_TINTED = 'tinted';
 	public const DESIGN_OUTLINE = 'outline';
+	public const DESIGN_OUTLINE_ACCENT = 'outline-accent';
 	public const DESIGN_COPILOT = 'outline-copilot';
 	public const DESIGN_DISABLED = 'disabled';
 	public const DESIGN_AI = 'outline-bitrix-gpt';

@@ -55,4 +55,31 @@ class ExternalTableTypeReader
 
 		return $types;
 	}
+
+	/**
+	 * @param string[] $tableCodes
+	 *
+	 * @return array<string, string> Raw source type of the external datasets among them, by table code,
+	 *     including the types that Type does not know.
+	 */
+	public function getRawTypes(array $tableCodes): array
+	{
+		if ($tableCodes === [])
+		{
+			return [];
+		}
+
+		$datasets = ExternalDatasetTable::getList([
+			'select' => ['NAME', 'TYPE'],
+			'filter' => ['@NAME' => $tableCodes],
+		]);
+
+		$types = [];
+		while ($dataset = $datasets->fetch())
+		{
+			$types[(string)$dataset['NAME']] = (string)$dataset['TYPE'];
+		}
+
+		return $types;
+	}
 }

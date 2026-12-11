@@ -17,8 +17,16 @@ use Bitrix\Crm\Service\EditorAdapter;
 use Bitrix\Crm\Service\ItemList\CountCache;
 use Bitrix\Crm\Service\ItemList\ItemPagePreloader;
 use Bitrix\Crm\Settings\RestSettings;
+use Bitrix\Crm\UserField\Visibility\VisibilityManager;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\ListRequestSanitizer;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\Component\ParameterSigner;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\ActionFilter\Csrf;
 use Bitrix\Main\Engine\Response\BFile;
 use Bitrix\Main\Engine\Response\Component;
@@ -29,6 +37,7 @@ use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ORM\Fields\DateField;
 use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\Relations\Relation;
+use Bitrix\Main\Result;
 use Bitrix\Main\Type\Collection;
 use Bitrix\Main\Type\Date;
 use Bitrix\Main\Type\DateTime;
@@ -50,6 +59,9 @@ class Item extends Base
 			'-prefilters' => [
 				Csrf::class,
 			],
+		];
+		$configureActions['getPersonPhoto'] = [
+			'-prefilters' => [Csrf::class],
 		];
 
 		return $configureActions;
@@ -91,14 +103,7 @@ class Item extends Base
 			return null;
 		}
 
-		$select = ['*'];
-		if ($factory->isMultiFieldsEnabled())
-		{
-			$select = array_merge(
-				$select,
-				$this->getMultiFields(),
-			);
-		}
+		$select = array_merge(['*'], $this->getMultiFieldsSelect($factory));
 
 		$item = $factory->getItems([
 			'select' => $select,
@@ -190,6 +195,7 @@ class Item extends Base
 		{
 			return null;
 		}
+		[$parameters['filter']] = $this->withoutClosedSystemConditions($factory, $parameters['filter'], []);
 
 		if ($factory->isObserversEnabled() && array_key_exists('OBSERVERS', $parameters['filter']))
 		{
@@ -233,6 +239,7 @@ class Item extends Base
 			{
 				return null;
 			}
+			[, $parameters['order']] = $this->withoutClosedSystemConditions($factory, [], $parameters['order']);
 		}
 
 		if ($pageNavigation)
@@ -311,6 +318,30 @@ class Item extends Base
 					},
 				);
 			},
+		);
+	}
+
+	/**
+	 * The conditions and the sorting keys of the system fields closed to the reader are dropped silently: a
+	 * selection answers what it answers without them (API-09). The pipeline is not known before the read.
+	 *
+	 * @return array{0: array, 1: array} the filter and the order
+	 */
+	private function withoutClosedSystemConditions(Service\Factory $factory, array $filter, array $order): array
+	{
+		$entityTypeId = $factory->getEntityTypeId();
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [$filter, $order];
+		}
+
+		return (new ListRequestSanitizer())->sanitizeTableRequest(
+			$filter,
+			$order,
+			$factory->getDataClass()::getEntity(),
+			EntityType::fromId($entityTypeId),
+			null,
+			(int)Container::getInstance()->getUserPermissions()->getUserId(),
 		);
 	}
 
@@ -425,7 +456,11 @@ class Item extends Base
 				continue;
 			}
 
-			if ($field->isFileUserField())
+			if ($field->getType() === Field::TYPE_FILE && !$field->isUserField())
+			{
+				$this->processSystemFileField($field, $item, $fields[$fieldName]);
+			}
+			elseif ($field->isFileUserField())
 			{
 				$this->processFileField($field, $item, $fields[$fieldName]);
 			}
@@ -486,6 +521,73 @@ class Item extends Base
 				$item->set($fieldName, $value);
 			}
 		}
+	}
+
+	protected function processSystemFileField(Field $field, \Bitrix\Crm\Item $item, mixed $value): void
+	{
+		if (!is_array($value))
+		{
+			$item->set($field->getName(), $value);
+
+			return;
+		}
+
+		if (!array_is_list($value) || count($value) !== 2 || !is_string($value[0]) || !is_string($value[1]))
+		{
+			throw new ArgumentException(ErrorCode::getFileNotAllowedError($field->getTitle())->getMessage());
+		}
+
+		$fileData = \CRestUtil::saveFile($value);
+		if (!$fileData)
+		{
+			throw new ArgumentException(Loc::getMessage('CRM_CONTROLLER_BASE_UPLOAD_FILE_ERROR'));
+		}
+
+		$fileUploader = Container::getInstance()->getFileUploader();
+		$result = $fileUploader->checkFile($field, $fileData);
+		if (!$result->isSuccess())
+		{
+			throw new ArgumentException(implode('; ', $result->getErrorMessages()));
+		}
+
+		$fileId = $fileUploader->saveFileTemporary($field, $fileData);
+		if (!$fileId)
+		{
+			throw new ArgumentException(Loc::getMessage('CRM_CONTROLLER_BASE_UPLOAD_FILE_ERROR'));
+		}
+
+		$item->set($field->getName(), $fileId);
+	}
+
+	private function extractPersonPhotoWriteInput(Service\Factory $factory, array &$fields): Result
+	{
+		$result = new Result();
+		if (!$factory instanceof Service\Factory\Dynamic || !array_key_exists('PHOTO', $fields))
+		{
+			return $result;
+		}
+		$value = $fields['PHOTO'];
+		unset($fields['PHOTO']);
+		if (!$factory->isPersonEnabled()
+			|| ($factory->getFieldsSettings()['PHOTO']['SETTINGS']['DYNAMIC_PERSON_PHOTO'] ?? false) !== true)
+		{
+			return $result;
+		}
+		if (!(new Service\PersonPhotoService())->requireDiskAvailable($factory->getEntityTypeId())->isSuccess())
+		{
+			return $result;
+		}
+		if (is_string($value) && preg_match('/^(0|[1-9][0-9]*)$/D', $value) === 1
+			&& (string)(int)$value === $value)
+		{
+			$value = (int)$value;
+		}
+		if ($value !== null && !is_int($value) && !is_array($value))
+		{
+			return $result->addError(new Error('PHOTO_FILE_NOT_ALLOWED', 'PHOTO_FILE_NOT_ALLOWED'));
+		}
+
+		return $result->setData(['input' => $value]);
 	}
 
 	public function processFileField(Field $field, \Bitrix\Crm\Item $item, $fileData): void
@@ -591,6 +693,13 @@ class Item extends Base
 
 		$isUseOriginalUfNames = ($useOriginalUfNames === 'Y');
 		$fields = $this->convertFieldNamesToUpper($fields, $isUseOriginalUfNames);
+		$photoInput = $this->extractPersonPhotoWriteInput($factory, $fields);
+		if (!$photoInput->isSuccess())
+		{
+			$this->addErrors($photoInput->getErrors());
+
+			return null;
+		}
 		try
 		{
 			$this->processFields($item, $fields, $factory->getFieldsCollection());
@@ -602,6 +711,11 @@ class Item extends Base
 		}
 
 		$operation = $factory->getAddOperation($item);
+		if ($operation instanceof \Bitrix\Crm\Service\Operation\Dynamic\PhotoOperationInterface
+			&& array_key_exists('input', $photoInput->getData()))
+		{
+			$operation->setPhotoWriteInput($photoInput->getData()['input']);
+		}
 		if ($this->getScope() === static::SCOPE_REST)
 		{
 			if (!RestSettings::getCurrent()?->isRequiredUserFieldCheckEnabled())
@@ -666,6 +780,13 @@ class Item extends Base
 
 		$isUseOriginalUfNames = ($useOriginalUfNames === 'Y');
 		$fields = $this->convertFieldNamesToUpper($fields, $isUseOriginalUfNames);
+		$photoInput = $this->extractPersonPhotoWriteInput($factory, $fields);
+		if (!$photoInput->isSuccess())
+		{
+			$this->addErrors($photoInput->getErrors());
+
+			return null;
+		}
 
 		try
 		{
@@ -678,6 +799,11 @@ class Item extends Base
 		}
 
 		$operation = $factory->getUpdateOperation($item);
+		if ($operation instanceof \Bitrix\Crm\Service\Operation\Dynamic\PhotoOperationInterface
+			&& array_key_exists('input', $photoInput->getData()))
+		{
+			$operation->setPhotoWriteInput($photoInput->getData()['input']);
+		}
 		if (
 			$this->getScope() === static::SCOPE_REST
 			&& !RestSettings::getCurrent()?->isRequiredUserFieldCheckEnabled()
@@ -745,6 +871,13 @@ class Item extends Base
 		$item = $factory->createItem();
 
 		$fields = $this->convertFieldNamesToUpper($fields, $isUseOriginalUfNames);
+		$photoInput = $this->extractPersonPhotoWriteInput($factory, $fields);
+		if (!$photoInput->isSuccess())
+		{
+			$this->addErrors($photoInput->getErrors());
+
+			return null;
+		}
 
 		try
 		{
@@ -771,6 +904,16 @@ class Item extends Base
 		}
 
 		$operation = $factory->getImportOperation($item);
+		$inputFieldNames = array_intersect(
+			array_keys($factory->getFieldsCollection()->removeHiddenValues($fields)),
+			$factory->getFieldsCollection()->getFieldNameList(),
+		);
+		$operation->setInputFieldNames($inputFieldNames);
+		if ($operation instanceof \Bitrix\Crm\Service\Operation\Dynamic\PhotoOperationInterface
+			&& array_key_exists('input', $photoInput->getData()))
+		{
+			$operation->setPhotoWriteInput($photoInput->getData()['input']);
+		}
 		if (
 			$this->getScope() === static::SCOPE_REST
 			&& !RestSettings::getCurrent()?->isRequiredUserFieldCheckEnabled()
@@ -1308,16 +1451,7 @@ class Item extends Base
 	{
 		if (in_array('*', $select, true))
 		{
-			$result = ['*'];
-			if ($factory->isMultiFieldsEnabled())
-			{
-				$result = array_merge(
-					$result,
-					$this->getMultiFields(),
-				);
-			}
-
-			return $result;
+			return array_merge(['*'], $this->getMultiFieldsSelect($factory));
 		}
 
 		$select = array_values($select);
@@ -1381,11 +1515,36 @@ class Item extends Base
 			return null;
 		}
 
-		$fieldsInfo = $factory->getFieldsInfo() + $factory->getUserFieldsInfo();
+		$fieldsInfo = $this->withoutClosedSystemFields(
+			$factory->getFieldsInfo() + $factory->getUserFieldsInfo(),
+			$entityTypeId,
+		);
 
 		return [
 			'fields' => $this->prepareFieldsInfo($fieldsInfo, $useOriginalUfNames === 'Y'),
 		];
+	}
+
+	/**
+	 * The descriptions without the system fields closed to the reader, as `crm.<entity>.fields` has them
+	 * (API-62). The method knows no pipeline: a field closed in any pipeline of the entity type is left out.
+	 */
+	private function withoutClosedSystemFields(array $fieldsInfo, int $entityTypeId): array
+	{
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return $fieldsInfo;
+		}
+
+		$openNames = (new LegacySurfaceGuard())->filterNames(
+			array_keys($fieldsInfo),
+			EntityType::fromId($entityTypeId),
+			null,
+			(int)Container::getInstance()->getUserPermissions()->getUserId(),
+			NameDictionary::Canonical,
+		);
+
+		return array_intersect_key($fieldsInfo, array_flip($openNames));
 	}
 
 	/**
@@ -1419,7 +1578,7 @@ class Item extends Base
 			default => $fieldName,
 		};
 		$item = $this->getPermittedReadItem($factory, $id, $itemFieldName);
-		if (!$item)
+		if (!$item || $this->isFieldClosedToTheReader($factory, $item, $itemFieldName))
 		{
 			return null;
 		}
@@ -1474,6 +1633,151 @@ class Item extends Base
 		}
 
 		return null;
+	}
+
+	/**
+	 * A field closed to the reader in the pipeline of the item answers as a field without a value: a file of
+	 * the client matched by its identifier would tell the client the field binds the item to (API-62). A file
+	 * field of the client itself (the photo, the logo) is checked on the client, its owner (decision 59).
+	 * A user field hidden from the reader by the visibility settings is closed the same way.
+	 */
+	private function isFieldClosedToTheReader(Service\Factory $factory, \Bitrix\Crm\Item $item, string $fieldName): bool
+	{
+		$entityTypeId = $factory->getEntityTypeId();
+		$userId = (int)Container::getInstance()->getUserPermissions()->getUserId();
+		if (in_array($fieldName, VisibilityManager::getNotAccessibleFields($entityTypeId, null, $userId), true))
+		{
+			return true;
+		}
+
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return false;
+		}
+
+		$categoryIds = $factory->isCategoriesSupported() ? [(int)$item->getCategoryId()] : null;
+		$openNames = (new LegacySurfaceGuard())->filterNames(
+			[$fieldName],
+			EntityType::fromId($entityTypeId),
+			$categoryIds,
+			$userId,
+			NameDictionary::Canonical,
+		);
+
+		return $openNames === [];
+	}
+
+	public function getPersonPhotoAction(
+		int $entityTypeId,
+		int $id,
+		$attachedObjectId = null,
+		string $format = '',
+		string $variant = 'original',
+	): ?\Bitrix\Main\HttpResponse
+	{
+		if (is_string($attachedObjectId) && preg_match('/^[1-9][0-9]*$/D', $attachedObjectId) === 1
+			&& (string)(int)$attachedObjectId === $attachedObjectId)
+		{
+			$attachedObjectId = (int)$attachedObjectId;
+		}
+		$userId = (int)($this->getCurrentUser()?->getId() ?? 0);
+		if ($userId <= 0 || $id <= 0 || !is_int($attachedObjectId) || $attachedObjectId <= 0
+			|| $format !== 'attached-v2'
+			|| !\CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+			|| !in_array($variant, ['original', 'preview'], true))
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+		$pool = \Bitrix\Main\Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$resolved = (new Service\PersonPhotoService())->readablePhotos($userId, [
+				['typeId' => $entityTypeId, 'itemId' => $id],
+			]);
+			$photo = $resolved->isSuccess() ? ($resolved->getData()[$entityTypeId . ':' . $id] ?? null) : null;
+			if ($photo === null || $photo['proof'] === null || $photo['photoId'] !== $attachedObjectId)
+			{
+				$this->addError(ErrorCode::getAccessDeniedError());
+
+				return null;
+			}
+			// Authorization precedes materialization and the standard response's conditional/range handling.
+			$data = $this->getPersonPhotoFileData($photo['proof']['bFileId'], $variant);
+			if ($data === null)
+			{
+				$this->addError(ErrorCode::getNotFoundError());
+
+				return null;
+			}
+			$file = new \Bitrix\Main\IO\File($data['tmp_name']);
+			$info = (new \Bitrix\Main\File\Image($data['tmp_name']))->getInfo();
+			if (!$file->isReadable() || !$info)
+			{
+				$this->addError(ErrorCode::getNotFoundError());
+
+				return null;
+			}
+
+			return BFile::createByFileData([
+				'tmp_name' => $data['tmp_name'],
+				'name' => (string)$data['name'],
+				'size' => $file->getSize(),
+				'ORIGINAL_NAME' => (string)$data['name'],
+				'CONTENT_TYPE' => (string)$info->getMime(),
+				'WIDTH' => $info->getWidth(),
+				'HEIGHT' => $info->getHeight(),
+			])->showInline(true)->addHeader('X-Content-Type-Options', 'nosniff');
+		}
+		catch (\Throwable)
+		{
+			$this->addError(ErrorCode::getNotFoundError());
+
+			return null;
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	private function getPersonPhotoFileData(int $bFileId, string $variant): ?array
+	{
+		if ($variant === 'preview' && function_exists('imagecreatetruecolor'))
+		{
+			try
+			{
+				$preview = \CFile::ResizeImageGet(
+					$bFileId, ['width' => 200, 'height' => 200], BX_RESIZE_IMAGE_PROPORTIONAL, true, false, true,
+				);
+				if (is_array($preview) && !empty($preview['src']))
+				{
+					$source = (string)$preview['src'];
+					if (str_starts_with($source, '/'))
+					{
+						$source = \Bitrix\Main\Application::getDocumentRoot() . $source;
+					}
+					$resized = \CFile::MakeFileArray($source);
+					if (is_array($resized) && (string)\CFile::CheckImageFile($resized) === '')
+					{
+						return $resized;
+					}
+				}
+			}
+			catch (\Throwable)
+			{
+				// The original remains a safe image preview when the optional resize engine is unavailable.
+			}
+		}
+		$data = \CFile::MakeFileArray($bFileId);
+		if (!is_array($data) || (string)\CFile::CheckImageFile($data) !== '')
+		{
+			return null;
+		}
+
+		return $data;
 	}
 
 	private function createFileResponse(int $fileId): ?BFile
@@ -1565,7 +1869,7 @@ class Item extends Base
 
 		$fieldIdWithoutPrefix = $clientFieldHelper->getFieldIdWithoutPrefix($fieldId);
 		$item = $this->getPermittedReadItem($factory, $clientEntityId, $fieldIdWithoutPrefix);
-		if (!$item)
+		if (!$item || $this->isFieldClosedToTheReader($factory, $item, $fieldIdWithoutPrefix))
 		{
 			return null;
 		}
@@ -1614,6 +1918,19 @@ class Item extends Base
 			(new ItemPagePreloader())->preload($factory, $items, $isCheckSelect ? $select : null, $isFmNeeded);
 		}
 		$itemConverter = Container::getInstance()->getItemConverter();
+		$personPhotos = [];
+		if (Container::getInstance()->getContext()->getScope() === Service\Context::SCOPE_REST
+			&& $factory instanceof Service\Factory\Dynamic && $factory->isPersonEnabled()
+			&& ($factory->getFieldsSettings()['PHOTO']['SETTINGS']['DYNAMIC_PERSON_PHOTO'] ?? false) === true
+			&& (!$isSerializeSelectOnly || in_array('PHOTO', $select, true)))
+		{
+			$owners = array_map(static fn(\Bitrix\Crm\Item $item): array => [
+				'typeId' => $item->getEntityTypeId(), 'itemId' => $item->getId(),
+				'categoryId' => (int)$item->getCategoryId(),
+			], $items);
+			$batch = $itemConverter->getBatch($owners, Container::getInstance()->getContext()->getUserId());
+			$personPhotos = $batch->isSuccess() ? $batch->getData() : [];
+		}
 
 		if ($useOriginalUfNames)
 		{
@@ -1624,9 +1941,8 @@ class Item extends Base
 		{
 			$itemId = $item->getId();
 			$result[$itemId] = $isSerializeSelectOnly
-				? $itemConverter->toJsonForFields($item, $select)
-				: $item->jsonSerialize()
-			;
+				? $itemConverter->toJsonForFields($item, $select, $personPhotos)
+				: $itemConverter->toJson($item, $personPhotos);
 
 			if ($useOriginalUfNames)
 			{
@@ -1645,6 +1961,8 @@ class Item extends Base
 				$result[$itemId]['fm'] = $this->getFm($item);
 			}
 		}
+
+		$result = $this->withoutClosedSystemValues($factory, $items, $result);
 
 		if ($isCheckSelect)
 		{
@@ -1672,6 +1990,168 @@ class Item extends Base
 		return $result;
 	}
 
+	/**
+	 * The serialized items without the values of the system fields closed to the reader, every item by the
+	 * rule of its own pipeline (API-62). The answer speaks neither the keys of REST v3 nor those of REST 2.0:
+	 * the canonical names go through the same converter the item is serialized with.
+	 *
+	 * @param \Bitrix\Crm\Item[] $items
+	 * @param array<int, array<string, mixed>> $serialized
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function withoutClosedSystemValues(Service\Factory $factory, array $items, array $serialized): array
+	{
+		$entityTypeId = $factory->getEntityTypeId();
+		if ($items === [] || !EntityType::isValid($entityTypeId))
+		{
+			return $serialized;
+		}
+
+		$readerId = (int)Container::getInstance()->getUserPermissions()->getUserId();
+		$namesByCategory = (new LegacySurfaceGuard())->namesByCategory(
+			EntityType::fromId($entityTypeId),
+			null,
+			$readerId,
+			NameDictionary::Canonical,
+		);
+		$serialized = $this->withoutClosedSearchIndex($entityTypeId, $items, $serialized, $namesByCategory, $readerId);
+
+		if ($namesByCategory === [])
+		{
+			return $serialized;
+		}
+
+		// The multifields stand under the single key `fm`: their closed types go by the same pipeline (API-30).
+		$closedTypeIdsByCategory = $factory->isMultiFieldsEnabled()
+			? ServiceLocator::getInstance()->get(MultifieldAvailability::class)->unavailableTypeIdsByCategory(
+				EntityType::fromId($entityTypeId),
+				null,
+				(int)Container::getInstance()->getUserPermissions()->getUserId(),
+			)
+			: []
+		;
+
+		$keysByCategory = [];
+		$keysOfAnyCategory = null;
+		$closedTypeIdsOfAnyCategory = null;
+		foreach ($items as $item)
+		{
+			$categoryId = $item->isCategoriesSupported() ? $item->getCategoryId() : null;
+			if ($categoryId !== null && isset($namesByCategory[$categoryId]))
+			{
+				$keys = $keysByCategory[$categoryId] ??= $this->closedKeysOf($factory, $namesByCategory[$categoryId]);
+				$closedTypeIds = $closedTypeIdsByCategory[$categoryId] ?? [];
+			}
+			else
+			{
+				// A pipeline outside the answer is not known to be open: the union of every pipeline goes.
+				$keys = $keysOfAnyCategory ??= $this->closedKeysOf(
+					$factory,
+					array_merge(...array_values($namesByCategory)),
+				);
+				$closedTypeIds = $closedTypeIdsOfAnyCategory ??= array_merge(...array_values($closedTypeIdsByCategory));
+			}
+
+			$itemId = $item->getId();
+			if ($keys !== [] && isset($serialized[$itemId]))
+			{
+				$serialized[$itemId] = array_diff_key($serialized[$itemId], $keys);
+			}
+			if ($closedTypeIds !== [] && is_array($serialized[$itemId]['fm'] ?? null))
+			{
+				$serialized[$itemId]['fm'] = array_values(array_filter(
+					$serialized[$itemId]['fm'],
+					static fn (array $value): bool => !in_array($value['typeId'] ?? null, $closedTypeIds, true),
+				));
+			}
+		}
+
+		return $serialized;
+	}
+
+	/**
+	 * The search index of an item is made of its fields and of its clients: an item gives none of it to a reader
+	 * any field of its own pipeline is closed to, or a field of a client the index of its type carries. A pipeline
+	 * outside the answer is not known to be open: then any closed field of the type counts.
+	 *
+	 * @param \Bitrix\Crm\Item[] $items
+	 * @param array<int, array<string, mixed>> $serialized
+	 * @param array<int, list<string>> $namesByCategory
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function withoutClosedSearchIndex(
+		int $entityTypeId,
+		array $items,
+		array $serialized,
+		array $namesByCategory,
+		int $readerId,
+	): array
+	{
+		// The clients are asked about only for an item nothing of its own pipeline is closed in: the rules of the type
+		// already read answer the rest.
+		$closesAClient = null;
+		$guard = new LegacyHistoryGuard();
+		$closesAnyPipeline = array_filter($namesByCategory) !== [];
+		foreach ($items as $item)
+		{
+			$categoryId = $item->isCategoriesSupported() ? $item->getCategoryId() : null;
+			$isClosed = ($categoryId !== null && isset($namesByCategory[$categoryId]))
+				? $namesByCategory[$categoryId] !== []
+				: $closesAnyPipeline
+			;
+			$isClosed = $isClosed
+				|| ($closesAClient ??= $guard->closesAClientInTheSearchIndexOf($entityTypeId, $readerId))
+			;
+			$itemId = $item->getId();
+			if ($isClosed && isset($serialized[$itemId]))
+			{
+				unset(
+					$serialized[$itemId]['searchContent'],
+					$serialized[$itemId][EditorAdapter::SEARCH_INDEX_FIELD_NAME],
+				);
+			}
+		}
+
+		return $serialized;
+	}
+
+	/**
+	 * The keys of the answer the closed fields take away: their own and the ones of the computed columns of the table
+	 * standing over them - `dateCreateShort` tells the day of `createdTime` - the way the conditions and the sorting of
+	 * the request are cut ({@see ListRequestSanitizer::sanitizeTableRequest()}).
+	 *
+	 * @param list<string> $names the canonical names of the closed fields
+	 * @return array<string, true>
+	 */
+	private function closedKeysOf(Service\Factory $factory, array $names): array
+	{
+		if ($names === [])
+		{
+			return [];
+		}
+
+		$columns = [];
+		foreach ($names as $name)
+		{
+			$columns[] = $factory->getEntityFieldNameByMap($name);
+		}
+		$computed = (new ListRequestSanitizer())->computedColumnNamesOver(
+			$factory->getDataClass()::getEntity(),
+			$columns,
+		);
+
+		return $this->camelCaseKeysOf([...$names, ...$computed]);
+	}
+
+	/**
+	 * @param list<string> $names
+	 * @return array<string, true>
+	 */
+	private function camelCaseKeysOf(array $names): array
+	{
+		return $names === [] ? [] : $this->convertKeysToCamelCase(array_fill_keys($names, true));
+	}
+
 	private function getMultiFields(): array
 	{
 		return [
@@ -1685,6 +2165,19 @@ class Item extends Base
 			'PHONE_MAILING',
 			'IMOL',
 		];
+	}
+
+	private function getMultiFieldsSelect(Service\Factory $factory): array
+	{
+		if (!$factory->isMultiFieldsEnabled())
+		{
+			return [];
+		}
+
+		return array_values(array_filter(
+			$this->getMultiFields(),
+			static fn(string $fieldName): bool => $factory->isFieldExists($fieldName),
+		));
 	}
 
 	private function getFm(\Bitrix\Crm\Item $item): array

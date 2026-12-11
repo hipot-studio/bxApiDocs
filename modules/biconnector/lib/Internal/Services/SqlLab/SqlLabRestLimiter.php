@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Internal\Services\SqlLab;
 
+use Bitrix\BIConnector\Internal\Services\Builder\BuilderLockManager;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 
@@ -15,6 +16,12 @@ class SqlLabRestLimiter
 
 	public const FREQUENCY_LOCK_PREFIX = 'biconnector_sqllab_freq_';
 	public const CONCURRENCY_LOCK_PREFIX = 'biconnector_sqllab_conc_';
+
+	/**
+	 * Locks held at once: a concurrency slot and a frequency counter for each of the user, the caller and the
+	 * portal. On MySQL before 5.7.5 a second lock of a session drops the first, so each needs a session of its own.
+	 */
+	public const LOCK_SESSIONS = 6;
 
 	private const FREQUENCY_QUOTAS = [
 		'portal' => 30,
@@ -39,7 +46,7 @@ class SqlLabRestLimiter
 		?SqlLabRestRefusalCache $refusalCache = null,
 	)
 	{
-		$this->lockManager = $lockManager ?? new SqlLabLockManager();
+		$this->lockManager = $lockManager ?? new BuilderLockManager(self::LOCK_SESSIONS);
 		$this->clock = $clock ?? new SqlLabClock();
 		$this->storage = $storage ?? new SqlLabRestRateLimitStorage($this->lockManager, $this->clock);
 		$this->refusalCache = $refusalCache ?? new SqlLabRestRefusalCache();

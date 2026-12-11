@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Bitrix\Rest\Public\Provider;
 
 use Bitrix\Main\AccessDeniedException;
-use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\Provider\Params\GridParams;
 use Bitrix\Rest\Application;
 use Bitrix\Rest\Exceptions\InvalidOperationException;
@@ -40,6 +39,39 @@ class ApplicationProvider
 		private readonly ApplicationDataMapper $mapper = new ApplicationDataMapper(),
 	)
 	{
+	}
+
+	/** Trusted server read; callers enforce their request access policy. */
+	public function getListPage(GridParams $params): \Bitrix\Rest\Public\Provider\Dto\ApplicationListPage
+	{
+		$filter = $this->listFilter($params);
+		$rows = $this->getRepo()->findListRows($filter, new AppPager($params->getOffset(), $params->getLimit()),
+			new AppSort(['ID' => 'ASC']));
+
+		return new \Bitrix\Rest\Public\Provider\Dto\ApplicationListPage($rows, $this->getRepo()->countListRows($filter));
+	}
+
+	public function getListCount(GridParams $params): int
+	{
+		return $this->getRepo()->countListRows($this->listFilter($params));
+	}
+
+	private function listFilter(GridParams $params): AppFilter
+	{
+		if (
+			!$params->filter instanceof \Bitrix\Rest\Public\Provider\Param\ApplicationListFilter
+			|| $params->select !== null
+			|| ($params->getSort() !== null && $params->getSort() !== ['ID' => 'ASC'])
+			|| $params->getOffset() < 0
+			|| $params->getLimit() < 1
+		)
+		{
+			throw new \InvalidArgumentException('Unsupported application list parameters.');
+		}
+
+		return (new AppFilter())->active($params->filter->active)->installed($params->filter->installed)
+			->where($params->filter->prepareFilter())
+		;
 	}
 
 	public function getInstalledCount(): int
@@ -257,14 +289,7 @@ class ApplicationProvider
 
 		if ($filter->excludeImmune)
 		{
-			$immuneCodes = array_values(array_unique(array_filter(
-				$this->getImmuneAppCodes(),
-				static fn(mixed $code): bool => is_string($code) && $code !== '',
-			)));
-			if ($immuneCodes !== [])
-			{
-				$appFilter->where(Query::filter()->whereNotIn('CODE', $immuneCodes));
-			}
+			$appFilter->excludeImmuneCodes($this->getImmuneAppCodes());
 		}
 
 		return $appFilter;

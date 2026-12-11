@@ -46,6 +46,18 @@ class TaskUserField extends UserFieldDataset
 		return Userfield\Task::getScheme(0, 0, $this->languageId ?? '');
 	}
 
+	protected function isPublishedWithoutUserFields(): bool
+	{
+		return true;
+	}
+
+	protected function getEmptySourceTable(): string
+	{
+		$valueId = $this->getSqlHelper()->quote('VALUE_ID');
+
+		return "(SELECT ID AS {$valueId} FROM b_tasks WHERE 1 = 0)";
+	}
+
 	/**
 	 * @return Result
 	 */
@@ -81,6 +93,11 @@ class TaskUserField extends UserFieldDataset
 				->setJoin($tasksJoin)
 			,
 		];
+
+		if (empty($this->userFields))
+		{
+			return $fields;
+		}
 
 		$ufFields = array_filter(
 			parent::getFields(),

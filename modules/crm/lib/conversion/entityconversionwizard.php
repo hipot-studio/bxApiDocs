@@ -326,6 +326,14 @@ class EntityConversionWizard
 		$this->converter->fillDestinationItemWithDataFromSourceItem($destinationItem);
 	}
 
+	/**
+	 * @see EntityConverter::bindSourceTraceTo()
+	 */
+	public function bindSourceTraceTo(int $entityTypeId, int $entityId): void
+	{
+		$this->converter->bindSourceTraceTo($entityTypeId, $entityId);
+	}
+
 	public function hasOriginUrl()
 	{
 		return $this->originUrl !== '';

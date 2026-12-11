@@ -16,6 +16,8 @@ final class CommentContent extends EditableDescription
 	 */
 	protected ?bool $hasInlineFiles = null;
 
+	protected string $filesKey = '';
+
 	/**
 	 * @var Action|null
 	 */
@@ -34,6 +36,18 @@ final class CommentContent extends EditableDescription
 	public function setFilesCount(?int $filesCount): self
 	{
 		$this->filesCount = $filesCount;
+
+		return $this;
+	}
+
+	public function getFilesKey(): string
+	{
+		return $this->filesKey;
+	}
+
+	public function setFilesKey(string $filesKey): self
+	{
+		$this->filesKey = $filesKey;
 
 		return $this;
 	}
@@ -68,6 +82,7 @@ final class CommentContent extends EditableDescription
 			parent::getProperties(),
 			[
 				'filesCount' => $this->getFilesCount(),
+				'filesKey' => $this->getFilesKey(),
 				'hasInlineFiles' => $this->getHasInlineFiles(),
 				'loadAction' => $this->getLoadAction(),
 			]

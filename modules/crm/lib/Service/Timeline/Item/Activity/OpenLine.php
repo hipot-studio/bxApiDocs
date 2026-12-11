@@ -342,7 +342,7 @@ final class OpenLine extends AIActivity
 
 	protected function canMoveTo(): bool
 	{
-		return $this->isScheduled();
+		return true;
 	}
 
 	// region Build content blocks

@@ -18,6 +18,7 @@ use Bitrix\Mobile\Feature\TariffMenuDemoModeFeature;
 use Bitrix\Mobile\Feature\TariffMenuFeature;
 use Bitrix\Mobile\Feature\TariffMenuPurchaseCtaFeature;
 use Bitrix\Mobile\Feature\WhatsNewFeature;
+use Bitrix\Mobile\Public\Features\BannerSlotFeature;
 use Bitrix\Mobile\Public\Features\BitrixAnswersPersistentScreenFeature;
 use Bitrix\Mobile\Public\Features\BitrixGptVoiceFeature;
 use Bitrix\Mobile\Public\Features\ManagedTabPresetsFeature;
@@ -74,6 +75,7 @@ final class FeatureFlag extends JsonController
 			'TaskEmailFeature' => Loader::includeModule('tasksmobile')
 				&& Feature::isEnabled(TaskEmailFeature::class),
 			'BitrixAnswersPersistentScreenFeature' => Feature::isEnabled(BitrixAnswersPersistentScreenFeature::class),
+			'BannerSlotFeature' => Feature::isEnabled(BannerSlotFeature::class),
 			'UploadIdleWatchdogFeature' => Feature::isEnabled(UploadIdleWatchdogFeature::class),
 			'BitrixGptVoiceChatByKey' => Loader::includeModule('im') && class_exists(Chat::class),
 		];

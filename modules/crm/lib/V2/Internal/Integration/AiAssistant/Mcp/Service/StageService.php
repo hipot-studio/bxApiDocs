@@ -7,8 +7,6 @@ namespace Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Service;
 use Bitrix\Crm\Controller\ErrorCode;
 use Bitrix\Crm\EO_Status;
 use Bitrix\Crm\EO_Status_Collection;
-use Bitrix\Crm\Integration\PullManager;
-use Bitrix\Crm\Kanban\Entity;
 use Bitrix\Crm\PhaseSemantics;
 use Bitrix\Crm\Result;
 use Bitrix\Crm\Service\Container;
@@ -16,6 +14,7 @@ use Bitrix\Crm\Service\Factory;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
 use Bitrix\Crm\Stage\DefaultColorGenerator;
+use Bitrix\Crm\StatusTable;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Request\Stage\CreateStageDto;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Request\Stage\SetStageListItemDto;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Response;
@@ -68,6 +67,10 @@ final readonly class StageService
 			'SEMANTICS' => ($stage->semantics !== PhaseSemantics::PROCESS ? $stage->semantics : null),
 			'CATEGORY_ID' => $categoryId,
 		];
+		if ($stage->description !== null)
+		{
+			$fields['DESCRIPTION'] = $stage->description;
+		}
 
 		$id = $service->Add($fields);
 		if (!$id)
@@ -89,8 +92,6 @@ final readonly class StageService
 				"Stage '{$stage->title}' was created, but could not be read after creation."
 			);
 		}
-
-		$this->sendStageAddedPullEvent($factory, $stageObject);
 
 		return Result::success(stage: Response\Stage::fromObject($stageObject));
 	}
@@ -123,6 +124,7 @@ final readonly class StageService
 		int $entityTypeId,
 		string $stageId,
 		string $title,
+		?string $description = null,
 	): Result
 	{
 		$factoryResult = $this->getFactory($entityTypeId);
@@ -147,18 +149,23 @@ final readonly class StageService
 		{
 			return Result::failAccessDenied();
 		}
+		if ($description !== null && strlen($description) > CCrmStatus::DESCRIPTION_MAX_LENGTH)
+		{
+			return Result::fail('Stage description exceeds ' . CCrmStatus::DESCRIPTION_MAX_LENGTH . ' bytes.');
+		}
 
-		$result = $stageToRename
-			->setName($title)
-			->save()
-		;
+		$stageToRename->setName($title);
+		if ($description !== null)
+		{
+			$stageToRename->setDescription($description);
+		}
+
+		$result = $stageToRename->save();
 
 		if (!$result->isSuccess())
 		{
 			return Result::fail($result->getErrorCollection());
 		}
-
-		$this->sendStageUpdatedPullEvent($factory, $stageToRename->getCategoryId());
 
 		return Result::success(stage: Response\Stage::fromObject($stageToRename));
 	}
@@ -197,8 +204,6 @@ final readonly class StageService
 		{
 			return Result::fail($result->getErrorCollection());
 		}
-
-		$this->sendStageDeletedPullEvent($factory, $categoryId, $stageToDelete);
 
 		return Result::success(stageId: $stageId);
 	}
@@ -256,6 +261,14 @@ final readonly class StageService
 			}
 		}
 
+		foreach ($stages as $stage)
+		{
+			if ($stage->description !== null && strlen($stage->description) > CCrmStatus::DESCRIPTION_MAX_LENGTH)
+			{
+				return Result::fail('Stage description exceeds ' . CCrmStatus::DESCRIPTION_MAX_LENGTH . ' bytes.');
+			}
+		}
+
 		$connection = Application::getConnection();
 		try
 		{
@@ -277,12 +290,18 @@ final readonly class StageService
 		}
 		catch (Throwable $exception)
 		{
-			$connection->rollbackTransaction();
+			try
+			{
+				$connection->rollbackTransaction();
+			}
+			finally
+			{
+				StatusTable::cleanCache();
+				$factory->purgeStagesCache();
+			}
 
 			return Result::fail($exception->getMessage(), $exception->getCode());
 		}
-
-		$this->sendStageUpdatedPullEvent($factory, $categoryId);
 
 		$resultStages = [];
 		foreach ($factory->getStages($categoryId) as $stage)
@@ -361,6 +380,10 @@ final readonly class StageService
 				'SEMANTICS' => $stage->semantics === PhaseSemantics::PROCESS ? null : $stage->semantics,
 				'CATEGORY_ID' => $categoryId,
 			];
+			if ($stage->description !== null)
+			{
+				$fields['DESCRIPTION'] = $stage->description;
+			}
 
 			$addResult = $stageService->Add($fields);
 			if ($addResult === false)
@@ -534,44 +557,5 @@ final readonly class StageService
 		}
 
 		return null;
-	}
-
-	private function sendStageAddedPullEvent(Factory $factory, ?EO_Status $stage): void
-	{
-		if ($stage === null)
-		{
-			return;
-		}
-
-		$entityTypeName = $factory->getEntityName();
-		$item = Entity::getInstance($entityTypeName)?->createPullStageByObj($stage);
-		if ($item !== null)
-		{
-			PullManager::getInstance()->sendStageAddedEvent($item, [
-				'TYPE' => $entityTypeName,
-				'CATEGORY_ID' => $stage->getCategoryId(),
-			]);
-		}
-	}
-
-	private function sendStageDeletedPullEvent(Factory $factory, ?int $categoryId, EO_Status $stage): void
-	{
-		$entityTypeName = $factory->getEntityName();
-		$item = Entity::getInstance($entityTypeName)?->createPullStageByObj($stage);
-		if ($item !== null)
-		{
-			PullManager::getInstance()->sendStageDeletedEvent($item, [
-				'TYPE' => $entityTypeName,
-				'CATEGORY_ID' => $categoryId,
-			]);
-		}
-	}
-
-	private function sendStageUpdatedPullEvent(Factory $factory, ?int $categoryId): void
-	{
-		PullManager::getInstance()->sendStageUpdatedEvent([], [
-			'TYPE' => $factory->getEntityName(),
-			'CATEGORY_ID' => $categoryId,
-		]);
 	}
 }

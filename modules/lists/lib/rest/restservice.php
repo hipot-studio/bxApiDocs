@@ -376,7 +376,12 @@ class RestService extends \IRestService
 		}
 
 		$right = new Right($rightParam, new SectionRight($rightParam));
-		$right->checkPermission((int)$params['IBLOCK_SECTION_ID'] > 0 ? SectionRight::READ : '');
+		// Section::get does not narrow the selection by IBLOCK_SECTION_ID, so the result is always a collection.
+		$right->checkPermission(SectionRight::READ_COLLECTION);
+		if (!$right->hasErrors() && (int)$params['IBLOCK_SECTION_ID'] > 0)
+		{
+			$right->checkPermission(SectionRight::READ);
+		}
 		if ($right->hasErrors())
 		{
 			self::throwError($right->getErrors());
@@ -819,9 +824,12 @@ class RestService extends \IRestService
 		$param->setParam(["CAN_FULL_EDIT" => ($elementRight->canFullEdit() ? "Y" : "N")]);
 
 		$right = new Right($rightParam, $elementRight);
-		$hasExplicitElement = array_key_exists('ELEMENT_ID', $params)
-			|| array_key_exists('ELEMENT_CODE', $params);
-		$right->checkPermission($hasExplicitElement ? ElementRight::READ : '');
+		$hasExplicitElement = self::isElementSelectionNarrowed($params, (int)$rightParam->getEntityId());
+		$right->checkPermission(ElementRight::READ_COLLECTION);
+		if (!$right->hasErrors() && $hasExplicitElement)
+		{
+			$right->checkPermission(ElementRight::READ);
+		}
 		if ($right->hasErrors())
 		{
 			self::throwError($right->getErrors());
@@ -846,6 +854,27 @@ class RestService extends \IRestService
 		{
 			return [];
 		}
+	}
+
+	/**
+	 * Tells whether lists.element.get selects the checked element only, as Element::get filters by
+	 * a non-empty ELEMENT_ID or a non-empty scalar ELEMENT_CODE.
+	 */
+	private static function isElementSelectionNarrowed(array $params, int $elementId): bool
+	{
+		if ($elementId <= 0)
+		{
+			return false;
+		}
+
+		if (!empty($params['ELEMENT_ID']))
+		{
+			return true;
+		}
+
+		$elementCode = $params['ELEMENT_CODE'] ?? null;
+
+		return is_scalar($elementCode) && (string)$elementCode !== '';
 	}
 
 	public static function updateElement(array $params, $n, \CRestServer $server)

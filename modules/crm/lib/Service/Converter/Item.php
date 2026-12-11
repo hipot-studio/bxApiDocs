@@ -7,17 +7,18 @@ use Bitrix\Crm\Service\Context;
 use Bitrix\Crm\Service\Converter;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\InvalidOperationException;
+use Bitrix\Main\Result;
 
 class Item extends Converter
 {
-	public function toJson($model): array
+	public function toJson($model, ?array $personPhotos = null): array
 	{
 		if(!($model instanceof \Bitrix\Crm\Item))
 		{
 			throw new ArgumentException('model should be an instance of Item');
 		}
 
-		return $this->finalizeJson($model, $model->getData());
+		return $this->finalizeJson($model, $model->getData(), $personPhotos);
 	}
 
 	/**
@@ -25,12 +26,22 @@ class Item extends Converter
 	 *
 	 * @param string[] $commonFieldNames
 	 */
-	public function toJsonForFields(\Bitrix\Crm\Item $model, array $commonFieldNames): array
+	public function toJsonForFields(
+		\Bitrix\Crm\Item $model,
+		array $commonFieldNames,
+		?array $personPhotos = null,
+	): array
 	{
-		return $this->finalizeJson($model, $model->getDataForFields($commonFieldNames));
+		return $this->finalizeJson($model, $model->getDataForFields($commonFieldNames), $personPhotos);
 	}
 
-	private function finalizeJson(\Bitrix\Crm\Item $model, array $data): array
+	/** @return Result Success data is itemId => null|{id, name, type, url}; no authorization state is cached. */
+	public function getBatch(array $owners, int $userId): Result
+	{
+		return Container::getInstance()->getRouter()->getPersonPhotoUrls($userId, $owners);
+	}
+
+	private function finalizeJson(\Bitrix\Crm\Item $model, array $data, ?array $personPhotos): array
 	{
 		$factory = Container::getInstance()->getFactory($model->getEntityTypeId());
 		if (!$factory)
@@ -39,9 +50,29 @@ class Item extends Converter
 		}
 
 		$data = $factory->getFieldsCollection()->removeHiddenValues($data);
+		$isPersonPhoto = $factory instanceof \Bitrix\Crm\Service\Factory\Dynamic;
+		$isPhotoAvailable = $isPersonPhoto && $factory->isPersonEnabled()
+			&& ($factory->getFieldsSettings()['PHOTO']['SETTINGS']['DYNAMIC_PERSON_PHOTO'] ?? false) === true;
+		if ($isPersonPhoto && !$isPhotoAvailable)
+		{
+			unset($data['PHOTO']);
+		}
 
 		if (Container::getInstance()->getContext()->getScope() === Context::SCOPE_REST)
 		{
+			if ($isPhotoAvailable && array_key_exists('PHOTO', $data))
+			{
+				if ($personPhotos === null)
+				{
+					$batch = $this->getBatch([[
+						'typeId' => $model->getEntityTypeId(), 'itemId' => $model->getId(),
+						'categoryId' => (int)$model->getCategoryId(),
+					]], Container::getInstance()->getContext()->getUserId());
+					$personPhotos = $batch->isSuccess() ? $batch->getData() : [];
+				}
+				$photo = $personPhotos[$model->getId()] ?? null;
+				$data['PHOTO'] = $photo === null ? null : ['ID' => $photo['id'], 'URL' => $photo['url']];
+			}
 			foreach ($factory->getFieldsCollection() as $field)
 			{
 				$fieldName = $field->getName();

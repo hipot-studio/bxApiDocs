@@ -6,15 +6,22 @@ use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Access\Permission\PermissionDictionary;
 use Bitrix\BIConnector\Access\Service\TableGroupService;
+use Bitrix\BIConnector\Access\Service\TableLinkAccess;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\BIConnector\Configuration\Feature;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkChangeService;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkError;
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkErrorPresenter;
+use Bitrix\BIConnector\Public\Provider\TableLink\TableLinkEditorProvider;
 use Bitrix\BIConnector\Superset\ActionFilter\BIConstructorAccess;
 use Bitrix\BIConnector\Superset\Error\UserFacingError;
 use Bitrix\Intranet\ActionFilter\IntranetUser;
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\Controller;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Result;
 
 /**
  * Group management of the tables section.
@@ -53,20 +60,54 @@ class TableGroup extends Controller
 	 * @param array{id: string, name: string} $group Group of the popup; a group the client has just
 	 *                                               drawn carries an id starting with "new_".
 	 * @param string[] $tableCodes The whole composition of the group after the save.
+	 * @param array $tableLinks Changes of the links between table rows of the group, saved with it.
 	 * @return array{id: int}|null The identifier of the saved group; the popup goes on changing it.
 	 */
-	public function saveAction(array $group, array $tableCodes = []): ?array
+	public function saveAction(array $group, array $tableCodes = [], array $tableLinks = []): ?array
 	{
-		if (!$this->checkTableRightsAccess())
+		// the flag of the links first, as biconnector.TableLink asks it: the answer does not depend on rights
+		if (!empty($tableLinks) && !Feature::isTableLinksEnabled())
+		{
+			$this->addError(
+				(new TableLinkErrorPresenter())->present(TableLinkError::create(TableLinkError::FEATURE_DISABLED)),
+			);
+
+			return null;
+		}
+
+		if (!$this->checkTableRightsAccess(!empty($tableLinks)))
 		{
 			return null;
+		}
+
+		$tableLinkChanges = [];
+		$canWiden = false;
+		if (!empty($tableLinks))
+		{
+			$changesResult = $this->prepareTableLinkChanges($tableLinks);
+			if (!$changesResult->isSuccess())
+			{
+				$this->addErrors($changesResult->getErrors());
+
+				return null;
+			}
+
+			$tableLinkChanges = $changesResult->getData()['changes'];
+			$canWiden = (new TableLinkAccess())->canWiden((int)CurrentUser::get()->getId());
 		}
 
 		$name = trim((string)($group['name'] ?? ''));
 		$groupId = $this->resolveGroupId((string)($group['id'] ?? ''));
 		$isNewGroup = $groupId === null;
 
-		$saveResult = TableGroupService::saveGroup($groupId, $name, $tableCodes);
+		$saveResult = TableGroupService::saveGroup(
+			$groupId,
+			$name,
+			$tableCodes,
+			$tableLinkChanges,
+			$canWiden,
+			empty($tableLinkChanges) ? null : $this->createTableLinkChangeService(),
+		);
 		if (!$saveResult->isSuccess())
 		{
 			$this->addErrors($saveResult->getErrors());
@@ -125,7 +166,7 @@ class TableGroup extends Controller
 	}
 
 	/**
-	 * The groups and the catalog the popup of the section is drawn from.
+	 * The groups, the catalog and the links of its tables the popup of the section is drawn from.
 	 */
 	public function loadSettingsDataAction(): ?array
 	{
@@ -134,13 +175,67 @@ class TableGroup extends Controller
 			return null;
 		}
 
+		$isTableLinksEnabled = Feature::isTableLinksEnabled();
+		$tableLinks = $isTableLinksEnabled
+			? $this->createTableLinkEditorProvider()->getCatalogLinks()
+			: ['links' => [], 'tables' => []]
+		;
+
 		return [
 			'groups' => TableGroupService::getGroups(),
 			'tables' => TableGroupService::getTables(),
+			'isTableLinksEnabled' => $isTableLinksEnabled,
+			'canEditTableLinks' => $isTableLinksEnabled
+				&& (new TableLinkAccess())->canEditInGroup((int)CurrentUser::get()->getId()),
+			// Objects by the code of the table even when empty: an empty array would reach the client as a list.
+			'tableLinks' => (object)$tableLinks['links'],
+			'tableLinkTables' => (object)$tableLinks['tables'],
 		];
 	}
 
-	private function checkTableRightsAccess(): bool
+	protected function createTableLinkEditorProvider(): TableLinkEditorProvider
+	{
+		return new TableLinkEditorProvider();
+	}
+
+	protected function createTableLinkChangeService(): TableLinkChangeService
+	{
+		return new TableLinkChangeService();
+	}
+
+	/**
+	 * The changes of the links need the flag and the right to the row rules on top of the right to arrange the
+	 * groups: a refusal refuses the whole save, the changes are never dropped in silence.
+	 *
+	 * @return Result Data: ['changes' => array] of TableLinkChangeService::normalize().
+	 */
+	private function prepareTableLinkChanges(array $tableLinks): Result
+	{
+		$code = null;
+		if (!Feature::isTableLinksEnabled())
+		{
+			$code = TableLinkError::FEATURE_DISABLED;
+		}
+		elseif (!(new TableLinkAccess())->canEditInGroup((int)CurrentUser::get()->getId()))
+		{
+			$code = TableLinkError::ACCESS_DENIED;
+		}
+
+		if ($code !== null)
+		{
+			return (new Result())->addError(
+				(new TableLinkErrorPresenter())->present(TableLinkError::create($code)),
+			);
+		}
+
+		return TableLinkChangeService::normalize($tableLinks);
+	}
+
+	/**
+	 * @param bool $hasTableLinks The save brings changes of the links: without the right it is refused with the code
+	 *     of the links, as biconnector.TableLink refuses.
+	 */
+	private function checkTableRightsAccess(bool $hasTableLinks = false): bool
 	{
 		// The tables live in the analytics workspace: a tariff without it has no section to arrange.
 		if (!Feature::isExternalEntitiesEnabled())
@@ -156,6 +251,15 @@ class TableGroup extends Controller
 		if (AccessController::getCurrent()->check(ActionDictionary::ACTION_BIC_TABLE_GROUP_MANAGE))
 		{
 			return true;
+		}
+
+		if ($hasTableLinks)
+		{
+			$this->addError(
+				(new TableLinkErrorPresenter())->present(TableLinkError::create(TableLinkError::ACCESS_DENIED)),
+			);
+
+			return false;
 		}
 
 		$this->addError(new UserFacingError(

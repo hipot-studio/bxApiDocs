@@ -46,6 +46,10 @@ class StageCreateTool extends BaseCrmTool
 							'description' => 'Stage color in hex format',
 							'type' => 'string',
 						],
+						'description' => [
+							'description' => 'Optional stage description',
+							'type' => 'string',
+						],
 						'sort' => [
 							'description' => 'Sorting index of the stage. Stages must follow sorting order: P < S < F. A stage with semantics \'P\' cannot have a sorting index greater than stages with semantics \'S\' or \'F\'. Similarly, a stage with semantics \'S\' cannot have a sorting index greater than stages with semantics \'F\'',
 							'type' => 'number',

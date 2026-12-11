@@ -2,11 +2,14 @@
 
 namespace Bitrix\Crm\Security\Role\UIAdapters\AccessRights\Serializers;
 
+use Bitrix\Crm\Feature\BitrixGptPermissions;
 use Bitrix\Crm\Security\EntityPermission\ApproveCustomPermsToExistRole;
 use Bitrix\Crm\Security\Role\Manage\DTO\EntityDTO;
+use Bitrix\Crm\Security\Role\Manage\Entity\BitrixGpt;
 use Bitrix\Crm\Security\Role\Manage\Permissions\Permission;
 use Bitrix\Crm\Security\Role\UIAdapters\AccessRights\PermIdentifier;
 use Bitrix\Crm\Security\Role\UIAdapters\AccessRights\Utils\PermCodeTransformer;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Loader;
 use Bitrix\UI\AccessRights\V2\Options\RightSection;
 
@@ -23,6 +26,11 @@ class AccessRightsEntitySerializer
 		$accessRights = [];
 		foreach ($entities as $entity)
 		{
+			if ($entity->code() === BitrixGpt::ENTITY_CODE && !Feature::isEnabled(BitrixGptPermissions::class))
+			{
+				continue;
+			}
+
 			$rights = [];
 
 			foreach ($entity->permissions() as $perm)

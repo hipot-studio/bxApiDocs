@@ -7,16 +7,26 @@ use Bitrix\Main\Type\DateTime;
 use Bitrix\Rest\V3\Attribute\Filterable;
 use Bitrix\Rest\V3\Dto\Dto;
 use Bitrix\Rest\V3\Dto\DynamicEnum\DynamicEnumRegistry;
+use Bitrix\Rest\V3\Dto\Meta\FieldMetaInterface;
+use Bitrix\Rest\V3\Dto\TypeHelper;
 use Bitrix\Rest\V3\Exception\InvalidFilterException;
 use Bitrix\Rest\V3\Exception\UnknownDtoPropertyException;
 use Bitrix\Rest\V3\Exception\UnknownFilterOperatorException;
 use Bitrix\Rest\V3\Exception\Validation\DtoFieldRequiredAttributeException;
 use Bitrix\Rest\V3\Exception\Validation\InvalidRequestFieldTypeException;
 use Bitrix\Rest\V3\Structure\FieldsValidator;
+use Bitrix\Rest\V3\Structure\Filtering\Expressions\ColumnExpression;
 use Bitrix\Rest\V3\Structure\Filtering\Expressions\Expression;
 
 class FilterValidator
 {
+	private const ORDERING_OPERATORS = [
+		Operator::Greater,
+		Operator::GreaterOrEqual,
+		Operator::Less,
+		Operator::LessOrEqual,
+	];
+
 	/**
 	 * @throws InvalidFilterException
 	 * @throws UnknownFilterOperatorException
@@ -50,6 +60,7 @@ class FilterValidator
 			throw new InvalidFilterException('Left operand is required.');
 		}
 
+		$field = null;
 		if (!$condition->getLeftOperand() instanceof Expression)
 		{
 			$field = $dto->getFields()->getMeta($condition->getLeftOperand());
@@ -60,33 +71,6 @@ class FilterValidator
 			if (!$field->isFilterable())
 			{
 				throw new DtoFieldRequiredAttributeException($dto->getShortName(), $condition->getLeftOperand(), Filterable::class);
-			}
-			if (!$condition->getRightOperand() instanceof Expression)
-			{
-				self::validateSimpleCondition($condition, $dto);
-
-				$dynamicEnumProvider = $field->getDynamicEnumProvider();
-				$dynamicEnumDefinition = $dynamicEnumProvider !== null
-					? DynamicEnumRegistry::resolve($dynamicEnumProvider)
-					: null;
-				$typeLabel = $dynamicEnumProvider !== null
-					? (new \ReflectionClass($dynamicEnumProvider))->getShortName()
-					: $field->getPropertyType();
-
-				$rightOperands = is_array($condition->getRightOperand())
-					? $condition->getRightOperand()
-					: [$condition->getRightOperand()];
-
-				foreach ($rightOperands as $rightOperand)
-				{
-					$isValid = $dynamicEnumDefinition !== null
-						? FieldsValidator::validateDynamicEnumValue($dynamicEnumDefinition, $rightOperand)
-						: FieldsValidator::validateFieldMetaValue($field, $rightOperand);
-					if (!$isValid)
-					{
-						throw new InvalidRequestFieldTypeException($field->getPropertyName(), $typeLabel);
-					}
-				}
 			}
 		}
 
@@ -105,6 +89,123 @@ class FilterValidator
 				}
 			}
 		}
+
+		self::assertOrderingAllowedForType($condition, $dto);
+		self::assertNoEmptyStringBound($condition);
+
+		if ($field !== null && !$condition->getRightOperand() instanceof Expression)
+		{
+			self::validateSimpleCondition($condition, $dto);
+
+			$dynamicEnumProvider = $field->getDynamicEnumProvider();
+			$dynamicEnumDefinition = $dynamicEnumProvider !== null
+				? DynamicEnumRegistry::resolve($dynamicEnumProvider)
+				: null;
+
+			$rightOperands = is_array($condition->getRightOperand())
+				? $condition->getRightOperand()
+				: [$condition->getRightOperand()];
+
+			foreach ($rightOperands as $rightOperand)
+			{
+				$isValid = $dynamicEnumDefinition !== null
+					? FieldsValidator::validateDynamicEnumValue($dynamicEnumDefinition, $rightOperand)
+					: FieldsValidator::validateFieldMetaValue($field, $rightOperand);
+				if (!$isValid)
+				{
+					throw new InvalidRequestFieldTypeException($field->getPropertyName(), self::getTypeLabel($field));
+				}
+			}
+		}
+	}
+
+	/**
+	 * @throws InvalidFilterException
+	 * @throws \ReflectionException
+	 */
+	private static function assertOrderingAllowedForType(Condition $condition, Dto $dto): void
+	{
+		$leftOperand = $condition->getLeftOperand();
+		if (
+			!self::isOrderingOperator($condition->getOperator())
+			|| ($leftOperand instanceof Expression && !$leftOperand instanceof ColumnExpression)
+		)
+		{
+			return;
+		}
+
+		$fieldName = $leftOperand instanceof ColumnExpression ? $leftOperand->getProperty() : $leftOperand;
+		$field = $dto->getFields()->getMeta($fieldName);
+		if ($field !== null && self::isStringOrdered($field))
+		{
+			throw new InvalidFilterException(sprintf(
+				'Operator "%s" cannot be used for dto field "%s" with type %s.',
+				$condition->getOperator()->value,
+				$fieldName,
+				self::getTypeLabel($field),
+			));
+		}
+	}
+
+	/**
+	 * @throws InvalidFilterException
+	 */
+	private static function assertNoEmptyStringBound(Condition $condition): void
+	{
+		$operator = $condition->getOperator();
+		$rightOperand = $condition->getRightOperand();
+
+		$bounds = match (true)
+		{
+			$operator === Operator::Between => is_array($rightOperand) ? $rightOperand : [$rightOperand],
+			self::isOrderingOperator($operator) => [$rightOperand],
+			default => [],
+		};
+
+		if (in_array('', $bounds, true))
+		{
+			$leftOperand = $condition->getLeftOperand();
+
+			throw new InvalidFilterException(sprintf(
+				'Operator "%s" cannot be used with an empty string for dto field "%s".',
+				$operator->value,
+				$leftOperand instanceof Expression ? $leftOperand->getProperty() : $leftOperand,
+			));
+		}
+	}
+
+	private static function isOrderingOperator(Operator $operator): bool
+	{
+		return in_array($operator, self::ORDERING_OPERATORS, true);
+	}
+
+	/**
+	 * @throws \ReflectionException
+	 */
+	private static function isStringOrdered(FieldMetaInterface $field): bool
+	{
+		$type = $field->getPropertyType();
+		if ($type === 'string')
+		{
+			return true;
+		}
+
+		if (!TypeHelper::isBackedEnum($type))
+		{
+			return false;
+		}
+
+		return (new \ReflectionEnum($type))->getBackingType()?->getName() === 'string';
+	}
+
+	/**
+	 * @throws \ReflectionException
+	 */
+	private static function getTypeLabel(FieldMetaInterface $field): string
+	{
+		$type = $field->getDynamicEnumProvider() ?? $field->getPropertyType();
+
+		return TypeHelper::classExists($type) ? (new \ReflectionClass($type))->getShortName() : $type;
 	}
 
 	/**

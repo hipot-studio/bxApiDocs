@@ -20,6 +20,7 @@ class Loader
 	private int $flagCleared = 0;
 	private bool $flagsLoaded = false;
 	private array $rows;
+	private bool $truncated = false;
 
 	private const CACHE_PREFIX = 'tasks_scorer_cache_';
 	private const CACHE_TTL = 10 * 60;
@@ -75,6 +76,14 @@ class Loader
 		return count($this->rows);
 	}
 
+	/**
+	 * Whether the last reading of counter rows stopped at the global limit, so some rows may be missing.
+	 */
+	public function isTruncated(): bool
+	{
+		return $this->truncated;
+	}
+
 	public function isCounted(): bool
 	{
 		if (!$this->flagsLoaded)
@@ -118,6 +127,7 @@ class Loader
 	private function fetchCounters(): void
 	{
 		$limit = Counter::getGlobalLimit();
+		$this->truncated = false;
 		if ($limit === 0)
 		{
 			$this->rows = $this->getFlags();
@@ -154,6 +164,7 @@ class Loader
 		}
 
 		$this->rows = $query->exec()->fetchAll();
+		$this->truncated = !is_null($limit) && count($this->rows) >= $limit;
 		if (!is_null($rowsFlag))
 		{
 			$this->rows = array_merge($this->rows, $rowsFlag);

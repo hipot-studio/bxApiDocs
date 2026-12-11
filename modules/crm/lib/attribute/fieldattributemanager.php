@@ -14,6 +14,17 @@ use CCrmOwnerType;
 class FieldAttributeManager
 {
 	protected const CACHE_TTL = 86400;
+
+	/**
+	 * An option of {@see self::getRequiredFields()} for a check of the fields of an entity: the required system
+	 * fields hidden from the current user are returned apart, under {@see self::HIDDEN_SYSTEM_FIELDS}, rather
+	 * than dropped. The answer is keyed by the origin of the fields, so the option needs the undefined origin.
+	 */
+	public const OPTION_SEPARATE_HIDDEN_SYSTEM_FIELDS = 'SEPARATE_HIDDEN_SYSTEM_FIELDS';
+
+	/** The key of the required system fields hidden from the current user, see the option above. */
+	public const HIDDEN_SYSTEM_FIELDS = 'HIDDEN_SYSTEM';
+
 	private static array $listCache = [];
 
 	/** @var Crm\Restriction\RestrictionManager */
@@ -647,7 +658,56 @@ class FieldAttributeManager
 			$result[FieldOrigin::CUSTOM] =  array_diff($result[FieldOrigin::CUSTOM], $notAccessibleFields);
 		}
 
+		if ($fieldOrigin === FieldOrigin::SYSTEM)
+		{
+			$hiddenNames = self::getHiddenSystemFields($result, $entityTypeID, $options['CATEGORY_ID'] ?? null);
+			if ($hiddenNames !== [])
+			{
+				$result = array_values(array_diff($result, $hiddenNames));
+			}
+		}
+		elseif (is_array($result[FieldOrigin::SYSTEM] ?? null))
+		{
+			$hiddenNames = self::getHiddenSystemFields(
+				$result[FieldOrigin::SYSTEM],
+				$entityTypeID,
+				$options['CATEGORY_ID'] ?? null,
+			);
+			if ($hiddenNames !== [])
+			{
+				$result[FieldOrigin::SYSTEM] = array_values(array_diff($result[FieldOrigin::SYSTEM], $hiddenNames));
+				if (($options[self::OPTION_SEPARATE_HIDDEN_SYSTEM_FIELDS] ?? false) === true)
+				{
+					$result[self::HIDDEN_SYSTEM_FIELDS] = $hiddenNames;
+				}
+			}
+		}
+
 		return $result;
+	}
+
+	/**
+	 * The required system fields hidden from the current user. A surface that offers the user to fill the
+	 * required fields in does not offer them - the user could not fill them in, and the window would be empty.
+	 * They stay required all the same: a check of the fields takes them apart through
+	 * {@see self::OPTION_SEPARATE_HIDDEN_SYSTEM_FIELDS} and refuses the action while one of them is empty.
+	 *
+	 * A call without a user - an agent, a robot of the portal, an import run from the console - has nobody the
+	 * field is hidden from and sees the requirements as before. The pipeline comes from the data of the entity;
+	 * without one the restrictions of every pipeline of the entity type are united.
+	 *
+	 * @param string[] $fieldNames
+	 * @return list<string>
+	 */
+	private static function getHiddenSystemFields(array $fieldNames, int $entityTypeId, mixed $categoryId): array
+	{
+		return (new Crm\V2\Internal\Service\SystemField\HiddenRequiredFieldGuard())->hiddenAmong(
+			$fieldNames,
+			$entityTypeId,
+			is_numeric($categoryId) && (int)$categoryId >= 0 ? [(int)$categoryId] : null,
+			Crm\Service\Container::getInstance()->getContext()->getUserId(),
+			Crm\V2\Internal\Entity\SystemField\NameDictionary::Legacy,
+		);
 	}
 
 	/** @deprecated  */

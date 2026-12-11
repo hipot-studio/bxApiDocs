@@ -25,6 +25,8 @@ use Bitrix\Tasks\Internals\Task\Template\TemplateCollection;
 use Bitrix\Tasks\Internals\Task\Template\TemplateObject;
 use Bitrix\Tasks\Internals\TaskCollection;
 use Bitrix\Tasks\Internals\TaskObject;
+use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Integration\Recyclebin\Repository\RecyclebinMemberRepository;
 use Exception;
 use Throwable;
 
@@ -137,13 +139,25 @@ class RecycleBinOrmRepository implements RecyclebinTasksRepositoryInterface
 	 */
 	private function removeCorruptedEntities(): static
 	{
+		$removedIds = [];
 		foreach ($this->corruptedRecyclebinCollection as $entity)
 		{
-			if (RecyclebinTable::delete($entity->getId()))
+			// the rows of the record and its members in the index leave only with the record
+			if (RecyclebinTable::delete($entity->getId())->isSuccess())
 			{
 				RecyclebinDataTable::deleteByRecyclebinId($entity->getId());
 				RecyclebinFileTable::deleteByRecyclebinId($entity->getId());
+				$removedIds[] = (int)$entity->getId();
 			}
+		}
+
+		try
+		{
+			Container::getInstance()->get(RecyclebinMemberRepository::class)->deleteByRecyclebinIds($removedIds);
+		}
+		catch (Throwable $throwable)
+		{
+			LogFacade::logThrowable($throwable);
 		}
 
 		return $this;

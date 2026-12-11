@@ -44,6 +44,7 @@ class ParameterTable extends TaskDataManager
 	public const PARAM_MAX_DEADLINE_CHANGE_DATE = 5;
 	public const PARAM_MAX_DEADLINE_CHANGES = 6;
 	public const PARAM_REQUIRE_DEADLINE_CHANGE_REASON = 7;
+	public const PARAM_CHECKLIST_AUTONUMBERING = 8;
 
 	public const PREFIX_PARAM = 'PARAM_';
 
@@ -60,6 +61,7 @@ class ParameterTable extends TaskDataManager
 			self::PARAM_MAX_DEADLINE_CHANGE_DATE,
 			self::PARAM_MAX_DEADLINE_CHANGES,
 			self::PARAM_REQUIRE_DEADLINE_CHANGE_REASON,
+			self::PARAM_CHECKLIST_AUTONUMBERING,
 		];
 	}
 

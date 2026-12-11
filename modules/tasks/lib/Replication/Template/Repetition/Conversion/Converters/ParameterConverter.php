@@ -30,6 +30,13 @@ final class ParameterConverter implements ConverterInterface
 					'VALUE' => $param->getValue(),
 				];
 			}
+			elseif ($param->getCode() === Template\TemplateParameter::ChecklistAutonumbering->value)
+			{
+				$taskFields['SE_PARAMETER'][] = [
+					'CODE' => Task\ParameterTable::PARAM_CHECKLIST_AUTONUMBERING,
+					'VALUE' => $param->getValue(),
+				];
+			}
 		}
 
 		return $taskFields;

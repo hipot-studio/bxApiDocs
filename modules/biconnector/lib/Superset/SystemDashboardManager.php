@@ -17,6 +17,7 @@ use Bitrix\Main\Config\Option;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Json;
+use Bitrix\Rest\AppTable;
 use Bitrix\Rest\Marketplace\Transport;
 
 final class SystemDashboardManager
@@ -222,9 +223,15 @@ final class SystemDashboardManager
 			]);
 		}
 
+		$installedCodes = self::getInstalledAppCodes($oldVendorCodes);
+
 		foreach ($dashboardRows as $dashboardRow)
 		{
-			if ($dashboardRow->getStatus() === SupersetDashboardTable::DASHBOARD_STATUS_NOT_INSTALLED)
+			if (in_array($dashboardRow->getStatus(), [
+				SupersetDashboardTable::DASHBOARD_STATUS_NOT_INSTALLED,
+				SupersetDashboardTable::DASHBOARD_STATUS_FAILED,
+				SupersetDashboardTable::DASHBOARD_STATUS_LOAD,
+			], true))
 			{
 				$appId = $dashboardRow->getAppId();
 				$mappedCode = $oldVendorCodes[$appId] ?? $appId; //hack for apps from `alaio` vendor
@@ -232,23 +239,59 @@ final class SystemDashboardManager
 
 				if ($appData)
 				{
-					$dashboardRow->setAppId($appData['code']);
-					$name = self::getDashboardNameFromMarket($appData['name']);
-					if ($name !== $dashboardRow->getTitle())
-					{
-						$dashboardRow->setTitle($name);
-					}
-					$scopes = $appData['scope'] ?? [];
-					$groupCode = $appData['groupCode'] ?? MarketDashboardManager::getDefaultDashboardGroupScope();
-					MarketDashboardManager::getInstance()->applyDashboardSettings($dashboardRow, [
-						'scope' => $scopes,
-						'groupCode' => $groupCode,
-					]);
-
-					$dashboardRow->save();
+					self::actualizeDashboard($dashboardRow, $appData, $installedCodes);
 				}
 			}
 		}
+	}
+
+	/** @return array<string, true> */
+	private static function getInstalledAppCodes(array $oldVendorCodes): array
+	{
+		if ($oldVendorCodes === [] || !Loader::includeModule('rest'))
+		{
+			return [];
+		}
+
+		$codes = array_keys($oldVendorCodes + array_flip($oldVendorCodes));
+		$installed = AppTable::query()
+			->setSelect(['CODE'])
+			->whereIn('CODE', $codes)
+			->where('INSTALLED', AppTable::INSTALLED)
+			->fetchCollection()
+			->getCodeList()
+		;
+
+		return array_fill_keys($installed, true);
+	}
+
+	private static function actualizeDashboard(
+		SupersetDashboard $dashboard,
+		array $appData,
+		array $installedCodes,
+	): void
+	{
+		// An installed application keeps its identity unless the catalogue application is installed too.
+		$keepInstalledCode = $dashboard->getStatus() !== SupersetDashboardTable::DASHBOARD_STATUS_NOT_INSTALLED
+			&& isset($installedCodes[$dashboard->getAppId()])
+			&& !isset($installedCodes[$appData['code']]);
+		if (!$keepInstalledCode)
+		{
+			$dashboard->setAppId($appData['code']);
+		}
+		$name = self::getDashboardNameFromMarket($appData['name']);
+		if ($name !== $dashboard->getTitle())
+		{
+			$dashboard->setTitle($name);
+		}
+		$scopes = $appData['scope'] ?? [];
+		$groupCode = $appData['groupCode'] ?? MarketDashboardManager::getDefaultDashboardGroupScope();
+		MarketDashboardManager::getInstance()->applyDashboardSettings($dashboard, [
+			'scope' => $scopes,
+			'groupCode' => $groupCode,
+		]);
+
+		$dashboard->save();
 	}
 
 	public static function saveDeletedSystemDashboard(string $appCode): void
@@ -376,7 +419,11 @@ final class SystemDashboardManager
 		$dashboards = SupersetDashboardTable::getList([
 			'filter' => [
 				'=TYPE' => SupersetDashboardTable::DASHBOARD_TYPE_SYSTEM,
-				'=STATUS' => SupersetDashboardTable::DASHBOARD_STATUS_NOT_INSTALLED,
+				'@STATUS' => [
+					SupersetDashboardTable::DASHBOARD_STATUS_NOT_INSTALLED,
+					SupersetDashboardTable::DASHBOARD_STATUS_FAILED,
+					SupersetDashboardTable::DASHBOARD_STATUS_LOAD,
+				],
 			],
 		])->fetchCollection();
 

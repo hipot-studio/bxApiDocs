@@ -312,53 +312,96 @@ class Fill
 				]);
 				$uploader = new UI\FileUploader\Uploader($fileController);
 
-				foreach ($fieldValues as $fileData)
+				$filePosition = -1;
+				$skippedCount = 0;
+				$firstSkippedPosition = null;
+				$firstSkippedType = null;
+				try
 				{
-					if (!empty($fileData['token']))
+					foreach ($fieldValues as $fileData)
 					{
-						$pendingFiles = $uploader->getPendingFiles([$fileData['token']]);
-						$pendingFile = $pendingFiles->getAll()[$fileData['token']] ?? null;
-
-						if (!$pendingFile)
+						$filePosition++;
+						if (!is_array($fileData))
 						{
+							if ($skippedCount === 0)
+							{
+								$firstSkippedPosition = $filePosition;
+								$firstSkippedType = gettype($fileData);
+							}
+							$skippedCount++;
+
 							continue;
 						}
 
-						if (!$pendingFile->isValid())
+						if (!empty($fileData['token']))
 						{
-							$error = $pendingFile->getErrors()[0] ?? null;
-							$errorMessage = $error?->getMessage() ?? '';
-							$formId = $this->form->getId();
+							$pendingFiles = $uploader->getPendingFiles([$fileData['token']]);
+							$pendingFile = $pendingFiles->getAll()[$fileData['token']] ?? null;
 
+							if (!$pendingFile)
+							{
+								continue;
+							}
+
+							if (!$pendingFile->isValid())
+							{
+								$error = $pendingFile->getErrors()[0] ?? null;
+								$errorMessage = $error?->getMessage() ?? '';
+								$formId = $this->form->getId();
+
+								\Bitrix\Crm\Service\Container::getInstance()->getLogger('Webform')
+									->error("Failed to save file in form $formId for $fieldName. $errorMessage", [
+										'formId' => $this->form->getId(),
+										'fieldName' => $fieldName,
+										'secCode' => $this->form->get()['SECURITY_CODE'] ?? '',
+										'fingerprint' => $fileController->getFingerprint(),
+										'token' => $fileData['token'],
+										'error' => $error,
+									])
+								;
+
+								continue;
+							}
+
+							$pendingFiles->makePersistent();
+							$file = \CFile::MakeFileArray($pendingFile->getFileId());
+						}
+						else
+						{
+							$file = \CRestUtil::saveFile($fileData['content'], $fileData['name']);
+						}
+
+						$dailyLimiter = Limitations\DailyFileUploadLimit::instance();
+						if ($dailyLimiter->isUsed())
+						{
+							$dailyLimiter->incrementByValue((int)($file['size'] ?? 0));
+						}
+
+						$files[] = $file;
+					}
+				}
+				finally
+				{
+					if ($skippedCount > 0)
+					{
+						try
+						{
 							\Bitrix\Crm\Service\Container::getInstance()->getLogger('Webform')
-								->error("Failed to save file in form $formId for $fieldName. $errorMessage", [
+								->error('Invalid file value in form submission.', [
+									'reason' => 'invalid_file_value_type',
 									'formId' => $this->form->getId(),
 									'fieldName' => $fieldName,
-									'secCode' => $this->form->get()['SECURITY_CODE'] ?? '',
-									'fingerprint' => $fileController->getFingerprint(),
-									'token' => $fileData['token'],
-									'error' => $error,
+									'position' => $firstSkippedPosition,
+									'type' => $firstSkippedType,
+									'skippedCount' => $skippedCount,
 								])
 							;
-
-							continue;
 						}
-
-						$pendingFiles->makePersistent();
-						$file = \CFile::MakeFileArray($pendingFile->getFileId());
+						catch (\Throwable)
+						{
+							// Aggregate diagnostics must not interrupt submission or replace the original exception.
+						}
 					}
-					else
-					{
-						$file = \CRestUtil::saveFile($fileData['content'], $fileData['name']);
-					}
-
-					$dailyLimiter = Limitations\DailyFileUploadLimit::instance();
-					if ($dailyLimiter->isUsed())
-					{
-						$dailyLimiter->incrementByValue((int)($file['size'] ?? 0));
-					}
-
-					$files[] = $file;
 				}
 
 				$fieldValues = $files;

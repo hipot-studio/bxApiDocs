@@ -25,6 +25,7 @@ final readonly class StageData
 		public string $semantics,
 		public int $sort,
 		public bool $isSystem,
+		public ?string $description = null,
 	)
 	{
 	}

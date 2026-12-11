@@ -4,10 +4,12 @@ namespace Bitrix\Crm\FileUploader;
 
 use Bitrix\Crm\WebForm;
 
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\Contracts\CustomFingerprint;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\UploaderController;
+use Bitrix\UI\FileUploader\UploadRequest;
 
 use Bitrix\Main;
 
@@ -46,7 +48,7 @@ class SiteFormFileUploaderController extends UploaderController implements Custo
 		;
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		if (
 			empty($this->options['formId'])

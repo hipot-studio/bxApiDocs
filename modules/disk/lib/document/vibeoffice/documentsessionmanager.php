@@ -194,10 +194,11 @@ final class DocumentSessionManager extends SessionManager
 
 		$requiredAuthorization = SessionRegistry::requiredOwnEditAuthorization($previousSession);
 		$this->setRequiredOwnEditAuthorization($requiredAuthorization);
-		$useUnifiedLink = match ($sourceType)
+		$useUnifiedLink = match (true)
 		{
-			'internal', 'unified' => $requiredAuthorization === 'internal-unified',
-			'external' => array_key_exists('classicLink', $confirmations),
+			SharedEditingAccess::allowsUnifiedLinkConfirmation($sourceType)
+				=> $requiredAuthorization === 'internal-unified',
+			$sourceType === 'external' => array_key_exists('classicLink', $confirmations),
 			default => false,
 		};
 		if ($useUnifiedLink)

@@ -16,6 +16,17 @@ use Bitrix\Main\Result;
  */
 class StoreDocumentArrival extends StoreDocument
 {
+	/** The values of the contractor the active provider of the contractors gives. */
+	private const CONTRACTOR_DATA = [
+		'CONTRACTOR_PERSON_NAME',
+		'CONTRACTOR_PHONE',
+		'CONTRACTOR_NAME',
+		'CONTRACTOR_COMPANY',
+		'CONTRACTOR_INN',
+		'CONTRACTOR_KPP',
+		'CONTRACTOR_ADDRESS',
+	];
+
 	protected function getDocumentType(): string
 	{
 		return StoreDocumentTable::TYPE_ARRIVAL;
@@ -36,7 +47,7 @@ class StoreDocumentArrival extends StoreDocument
 	{
 		if (!is_null($this->fields))
 		{
-			return $this->fields;
+			return $this->fieldsOfReader($this->fields);
 		}
 
 		$fields = [
@@ -72,7 +83,7 @@ class StoreDocumentArrival extends StoreDocument
 
 		$this->fields = array_merge(parent::getFields(), $fields);
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	/**
@@ -107,6 +118,11 @@ class StoreDocumentArrival extends StoreDocument
 
 		if (Manager::getActiveProvider(Manager::PROVIDER_STORE_DOCUMENT))
 		{
+			if ($this->takeFromTheViewedProvider(self::CONTRACTOR_DATA))
+			{
+				return;
+			}
+
 			$contractor = Manager::getActiveProvider(Manager::PROVIDER_STORE_DOCUMENT)::getContractorByDocumentId((int)$this->data['ID']);
 			if ($contractor)
 			{

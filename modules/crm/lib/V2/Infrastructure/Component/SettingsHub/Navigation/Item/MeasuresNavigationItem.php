@@ -5,6 +5,7 @@ namespace Bitrix\Crm\V2\Infrastructure\Component\SettingsHub\Navigation\Item;
 use Bitrix\Catalog\Access\AccessController;
 use Bitrix\Catalog\Access\ActionDictionary;
 use Bitrix\Crm\Service\UserPermissions;
+use Bitrix\Crm\Service\Router;
 use Bitrix\Crm\V2\Infrastructure\Component\SettingsHub\Navigation\SettingsHubUrlNavigationItem;
 use Bitrix\Crm\V2\Internal\Access\Measure\MeasureAccess;
 use Bitrix\Main\Error;
@@ -17,7 +18,7 @@ Loc::loadMessages(__FILE__);
 
 final class MeasuresNavigationItem implements SettingsHubUrlNavigationItem
 {
-	public function __construct(private MeasureAccess $access)
+	public function __construct(private MeasureAccess $access, private Router $router)
 	{
 	}
 
@@ -50,6 +51,6 @@ final class MeasuresNavigationItem implements SettingsHubUrlNavigationItem
 
 	public function url(): ?Uri
 	{
-		return new Uri(SITE_DIR . 'crm/configs/measure/');
+		return $this->router->getMeasureGridUrl();
 	}
 }

@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Internal\Operation\Builder;
 
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
+use Bitrix\BIConnector\Integration\Superset\Integrator\SourceError;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
 use Bitrix\BIConnector\Superset\Logger\AiToolsLogger;
 use Bitrix\Main\Error;
@@ -46,15 +47,35 @@ final class Refusal
 		$error = $refused->getErrors()[0];
 		$payload = $error->getCustomData();
 
-		return (new Result())
+		$result = (new Result())
 			->addError(new Error($error->getMessage(), FailureCode::InvalidArgument->value))
 			->setData(is_array($payload) ? $payload : [])
 		;
+
+		return self::withSourceError($result, $refused->getData()['sourceError'] ?? null);
 	}
 
 	public static function error(FailureCode $code, string $message): Result
 	{
 		return (new Result())->addError(new Error($message, $code->value));
+	}
+
+	public static function withSourceError(Result $result, ?array $sourceError): Result
+	{
+		if ($sourceError === null)
+		{
+			return $result;
+		}
+
+		$code = $result->getError()?->getCode();
+		$sourceError = in_array($code, [FailureCode::AccessDenied->value, FailureCode::FeatureDisabled->value], true)
+			? null
+			: $sourceError
+		;
+
+		return $result->setData(array_replace(
+			$result->getData(), ['sourceError' => SourceError::normalize($sourceError)],
+		));
 	}
 
 	/**
@@ -67,12 +88,12 @@ final class Refusal
 		$actAsRefusal = self::actAsFailure($errors, $context);
 		if ($actAsRefusal !== null)
 		{
-			return $actAsRefusal;
+			return self::withSourceError($actAsRefusal, $response->getSourceError());
 		}
 		$rejection = self::requestRejected($errors, $context);
 		if ($rejection !== null)
 		{
-			return $rejection;
+			return self::withSourceError($rejection, $response->getSourceError());
 		}
 
 		$message = trim(($errors[0] ?? null)?->getMessage() ?? '');
@@ -81,12 +102,12 @@ final class Refusal
 			|| !self::isRecognizedRefusal($message)
 		)
 		{
-			return self::unavailableDashboard($errors, $context);
+			return self::withSourceError(self::unavailableDashboard($errors, $context), $response->getSourceError());
 		}
 
 		AiToolsLogger::logWarning($errors, $context);
 
-		return self::error(FailureCode::DomainRule, $message);
+		return self::withSourceError(self::error(FailureCode::DomainRule, $message), $response->getSourceError());
 	}
 
 	/**
@@ -161,11 +182,13 @@ final class Refusal
 	/**
 	 * @param Error[] $errors
 	 */
-	public static function unavailableDashboard(array $errors, array $context): Result
+	public static function unavailableDashboard(array $errors, array $context, ?array $sourceError = null): Result
 	{
 		AiToolsLogger::logWarning($errors, $context);
 
-		return self::error(FailureCode::Unavailable, self::UNAVAILABLE_DASHBOARD_MESSAGE);
+		$result = self::error(FailureCode::Unavailable, self::UNAVAILABLE_DASHBOARD_MESSAGE);
+
+		return self::withSourceError($result, $sourceError);
 	}
 
 	/**
@@ -174,7 +197,7 @@ final class Refusal
 	 *
 	 * @param Error[] $errors
 	 */
-	public static function unavailableBi(array $errors, array $context): Result
+	public static function unavailableBi(array $errors, array $context, ?array $sourceError = null): Result
 	{
 		$actAsRefusal = self::actAsFailure($errors, $context);
 		if ($actAsRefusal !== null)
@@ -184,7 +207,9 @@ final class Refusal
 
 		AiToolsLogger::logWarning($errors, $context);
 
-		return self::error(FailureCode::Unavailable, self::UNAVAILABLE_BI_MESSAGE);
+		$result = self::error(FailureCode::Unavailable, self::UNAVAILABLE_BI_MESSAGE);
+
+		return self::withSourceError($result, $sourceError);
 	}
 
 	/** @param Error[] $errors */
@@ -210,7 +235,7 @@ final class Refusal
 		return null;
 	}
 
-	/** @return array{code: string, message: string}|null */
+	/** @return array{code: string, message: string, sourceError: array}|null */
 	public static function chartError(array $chart, array $context): ?array
 	{
 		if (!empty($chart['stats_omitted']) || ActAsFailure::isChartAccessDenied($chart))
@@ -219,6 +244,7 @@ final class Refusal
 		}
 
 		$failure = false;
+		$sourceErrors = [];
 		$rejected = null;
 		$queries = is_array($chart['query_result'] ?? null) ? $chart['query_result'] : [];
 		foreach ([$chart, ...$queries] as $query)
@@ -235,6 +261,8 @@ final class Refusal
 			)
 			{
 				$failure = true;
+				$reason = SourceError::normalize($query['reason'] ?? null);
+				$sourceErrors[$reason['code']] = $reason;
 			}
 			if ($rejected === null && ($query['error_code'] ?? null) === 'chart_query_rejected')
 			{
@@ -245,7 +273,7 @@ final class Refusal
 		if ($queryError !== null)
 		{
 			$failure = true;
-			$rejected = ['error' => $queryError];
+			$rejected = ['error' => $queryError, 'reason' => $chart['reason'] ?? null];
 		}
 		if (!$failure)
 		{
@@ -267,12 +295,18 @@ final class Refusal
 			$context,
 		);
 
-		return $rejected !== null
+		$error = $rejected !== null
 			? [
 				'code' => 'DOMAIN_RULE',
 				'message' => $message,
 			]
 			: ['code' => 'CHART_ERROR', 'message' => 'The chart data could not be loaded.'];
+		$error['sourceError'] = $rejected !== null
+			? SourceError::normalize($rejected['reason'] ?? null)
+			: SourceError::normalize(count($sourceErrors) === 1 ? reset($sourceErrors) : null)
+		;
+
+		return $error;
 	}
 
 	/**

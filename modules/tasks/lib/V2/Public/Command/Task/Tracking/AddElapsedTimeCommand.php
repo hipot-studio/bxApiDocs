@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Public\Command\Task\Tracking;
 
 use Bitrix\Main\Error;
+use Bitrix\Tasks\V2\Internal\Exception\Task\NegativeElapsedTimeException;
 use Bitrix\Tasks\V2\Public\Command\AbstractCommand;
 use Bitrix\Tasks\V2\Internal\Entity\Task\ElapsedTime;
 use Bitrix\Tasks\V2\Internal\DI\Container;
@@ -30,6 +31,10 @@ class AddElapsedTimeCommand extends AbstractCommand
 			$elapsedTime = $handler($this);
 
 			return $result->setObject($elapsedTime);
+		}
+		catch (NegativeElapsedTimeException $e)
+		{
+			return $result->addError(new Error($e->getMessage(), NegativeElapsedTimeException::CODE));
 		}
 		catch (Exception $e)
 		{

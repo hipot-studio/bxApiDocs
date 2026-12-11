@@ -22,6 +22,7 @@ final class MeasureGrid extends Main\Grid\Grid
 		private readonly string $editUrlTemplate,
 		private readonly MeasureAccess $access = new MeasureAccess(),
 		private readonly MeasureMutationService $mutationService = new MeasureMutationService(),
+		private readonly string $routingMode = 'legacy',
 	)
 	{
 		parent::__construct($settings);
@@ -61,6 +62,7 @@ final class MeasureGrid extends Main\Grid\Grid
 				$this->getSettings(),
 				$this->access,
 				$this->mutationService,
+				$this->routingMode,
 			),
 		);
 	}

@@ -50,7 +50,7 @@ use Bitrix\Main\Result;
  * not the set that went in. How much the replacement changed is on the command itself
  * ({@see self::getAddedCount()}, {@see self::getRenamedCount()}, {@see self::getDeletedCount()}).
  *
- * Only the name and the colour of a stage are the caller's to send. Where a stage stands is said by
+ * Only the name, colour and description of a stage are the caller's to send. Where a stage stands is said by
  * the order of the collection, and its semantics is the domain's to decide - a stage this command
  * creates is a process stage. A field it does not write is refused with
  * {@see CategoryError::FIELD_NOT_WRITABLE} naming it, rather than dropped on the way; a field set to
@@ -66,7 +66,7 @@ use Bitrix\Main\Result;
 final class ReplaceStagesCommand extends AbstractCategoryCommand
 {
 	/** The fields of a stage a group replacement carries. */
-	private const WRITABLE_FIELDS = [Stage::name, Stage::color];
+	private const WRITABLE_FIELDS = [Stage::name, Stage::color, Stage::description];
 
 	private int $addedCount = 0;
 	private int $renamedCount = 0;
@@ -193,6 +193,7 @@ final class ReplaceStagesCommand extends AbstractCategoryCommand
 			$stage->getStageId(),
 			$stage->getName() ?? '',
 			$stage->getColor(),
+			$stage->getDescription(),
 		));
 	}
 

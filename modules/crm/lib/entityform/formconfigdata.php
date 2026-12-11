@@ -27,8 +27,11 @@ final class FormConfigData extends \Bitrix\UI\EntityForm\FormConfigData
 	{
 		$data = parent::prepare();
 
-		$totalRowsCount = count($data['grid']['ROWS'] ?? []);
-		$data['grid']['TOTAL_ROWS_COUNT'] = $totalRowsCount;
+		// An older ui module does not set the record count; then the grid holds every view.
+		$data['grid']['TOTAL_ROWS_COUNT'] =
+			$data['grid']['NAV_OBJECT']->getRecordCount()
+			?? count($data['grid']['ROWS'] ?? [])
+		;
 
 		return $data;
 	}

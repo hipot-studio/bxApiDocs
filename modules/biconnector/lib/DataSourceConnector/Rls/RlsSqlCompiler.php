@@ -24,9 +24,6 @@ final class RlsSqlCompiler
 		'datetime' => 'timestamp',
 	];
 
-	private const SUPPORTED_TYPES = ['int', 'double', 'string', 'date', 'datetime'];
-	private const DEFAULT_TYPE = 'string';
-	private const MULTI_VALUED_KEYS = ['GROUP_KEY', 'GROUP_CONCAT', 'GROUP_COUNT'];
 	private const FALSE_SQL = '1=0';
 	private const KNOWN_COMPARE_MODES = [RlsCondition::MODE_VALUE, RlsCondition::MODE_DEPARTMENT];
 
@@ -84,21 +81,10 @@ final class RlsSqlCompiler
 			throw new RlsApplyException(RlsScope::REASON_FIELD_MISMATCH);
 		}
 
-		$type = (string)($field['FIELD_TYPE_EX'] ?? $field['FIELD_TYPE'] ?? self::DEFAULT_TYPE);
-		if ($type !== $atom->fieldType || !in_array($type, self::SUPPORTED_TYPES, true))
-		{
-			throw new RlsApplyException(RlsScope::REASON_FIELD_MISMATCH);
-		}
-
-		foreach (self::MULTI_VALUED_KEYS as $key)
-		{
-			if (isset($field[$key]))
-			{
-				throw new RlsApplyException(RlsScope::REASON_FIELD_MISMATCH);
-			}
-		}
-
-		if ($groupKeys !== [] && !in_array($field['FIELD_NAME'] ?? null, $groupKeys, true))
+		if (
+			RlsFieldSupport::getType($field) !== $atom->fieldType
+			|| !RlsFieldSupport::isApplicable($field, $groupKeys)
+		)
 		{
 			throw new RlsApplyException(RlsScope::REASON_FIELD_MISMATCH);
 		}

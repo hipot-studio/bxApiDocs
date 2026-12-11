@@ -6,6 +6,7 @@ use Bitrix\Crm\Format\TextHelper;
 use Bitrix\Crm\Integration\Disk\AttachedObjectService;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Timeline\Context;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\File;
 use Bitrix\Main\ArgumentException;
@@ -340,41 +341,13 @@ class CommentController extends EntityController
 				}
 			}
 
-			$info = array();
-			\CCrmOwnerType::TryGetInfo($data['ENTITY_TYPE_ID'], $data['ENTITY_ID'], $info);
-			$info['LINK'] = \CCrmOwnerType::GetEntityShowPath($data['ENTITY_TYPE_ID'], $data['ENTITY_ID']);
-			$nameLink = "<a href=\"" . $info['LINK'] . "\" class=\"bx-notifier-item-action\">" . htmlspecialcharsbx($info['CAPTION']) . "</a>";
+			$link = \CCrmOwnerType::GetEntityShowPath($data['ENTITY_TYPE_ID'], $data['ENTITY_ID']);
 			$phrase = "CRM_ENTITY_TITLE_" . $entityName;
 			if ($entityName === \CCrmOwnerType::SmartInvoiceName)
 			{
 				$phrase = "CRM_ENTITY_TITLE_" . \CCrmOwnerType::InvoiceName;
 			}
 
-			$notifyMessageCallback = static function (?string $languageId = null) use (
-				$genderSuffix,
-				$nameLink,
-				$cuttedComment,
-				$phrase,
-			) {
-				$entityTitle = Loc::getMessage($phrase, ["#ENTITY_NAME#" => $nameLink], $languageId);
-				if (!$entityTitle)
-				{
-					$entityTitle = Loc::getMessage(
-						$phrase . '_MSGVER_1',
-						["#ENTITY_NAME#" => $nameLink],
-						$languageId,
-					);
-				}
-
-				return Loc::getMessage(
-					"CRM_COMMENT_IM_MENTION_POST" . $genderSuffix,
-					[
-						"#COMMENT#" => $cuttedComment,
-						"#ENTITY_TITLE#" => $entityTitle
-					],
-					$languageId,
-				);
-			};
 			$notifyMessageSubjectCallback = static fn (?string $languageId = null) =>
 				Loc::getMessage(
 					'CRM_ACTIVITY_PROVIDER_REQUEST_NOTIFY_SUBJECT',
@@ -384,11 +357,52 @@ class CommentController extends EntityController
 			;
 
 			$oldMentionList = $data['OLD_MENTION_LIST'] ?? [];
+			$addresseeIds = [];
 			foreach ($mentionList as $mentionId)
 			{
 				$mentionId = (int)$mentionId;
 				if ($mentionId <= 0 || $currentUser === $mentionId || in_array( $mentionId, $oldMentionList ))
 					continue;
+
+				$addresseeIds[] = $mentionId;
+			}
+
+			// The notification is read by the one mentioned: the caption is the one that reader sees.
+			$captions = self::captionsForMentioned(
+				(int)$data['ENTITY_TYPE_ID'],
+				(int)$data['ENTITY_ID'],
+				$addresseeIds,
+			);
+			foreach ($addresseeIds as $mentionId)
+			{
+				$caption = $captions[$mentionId];
+				$nameLink = "<a href=\"" . $link . "\" class=\"bx-notifier-item-action\">" . $caption . "</a>";
+
+				$notifyMessageCallback = static function (?string $languageId = null) use (
+					$genderSuffix,
+					$nameLink,
+					$cuttedComment,
+					$phrase,
+				) {
+					$entityTitle = Loc::getMessage($phrase, ["#ENTITY_NAME#" => $nameLink], $languageId);
+					if (!$entityTitle)
+					{
+						$entityTitle = Loc::getMessage(
+							$phrase . '_MSGVER_1',
+							["#ENTITY_NAME#" => $nameLink],
+							$languageId,
+						);
+					}
+
+					return Loc::getMessage(
+						"CRM_COMMENT_IM_MENTION_POST" . $genderSuffix,
+						[
+							"#COMMENT#" => $cuttedComment,
+							"#ENTITY_TITLE#" => $entityTitle
+						],
+						$languageId,
+					);
+				};
 
 				\CIMNotify::Add(array(
 					'TO_USER_ID' => $mentionId,
@@ -403,8 +417,8 @@ class CommentController extends EntityController
 						'COMPONENT_PARAMS' => [
 							'SUBJECT' => $notifyMessageSubjectCallback,
 							'ENTITY' => [
-								'TITLE' => htmlspecialcharsbx($info['CAPTION']),
-								'HREF' => $info['LINK'],
+								'TITLE' => $caption,
+								'HREF' => $link,
 								'ENTITY_TYPE' => 'default',
 								'CONTENT_TYPE' => 'text',
 								'CONTENT' => [
@@ -416,6 +430,37 @@ class CommentController extends EntityController
 				));
 			}
 		}
+	}
+
+	/**
+	 * The caption of the record a comment is left in, escaped, as each of the mentioned reads it. A heading
+	 * built of the fields of the record depends on its reader; any other caption is the same for everybody and
+	 * the record is read for it once, however many are mentioned.
+	 *
+	 * @param list<int> $readerIds
+	 * @return array<int, string>
+	 */
+	private static function captionsForMentioned(int $entityTypeId, int $entityId, array $readerIds): array
+	{
+		$read = static function () use ($entityTypeId, $entityId): string {
+			$info = [];
+			\CCrmOwnerType::TryGetInfo($entityTypeId, $entityId, $info);
+
+			return htmlspecialcharsbx((string)($info['CAPTION'] ?? ''));
+		};
+
+		$isOfReader = \CCrmOwnerType::isUseDynamicTypeBasedApproach($entityTypeId);
+		$common = null;
+		$captions = [];
+		foreach ($readerIds as $readerId)
+		{
+			$captions[$readerId] = $isOfReader
+				? LegacyRowConcealment::forReader($readerId, $read)
+				: ($common ??= $read())
+			;
+		}
+
+		return $captions;
 	}
 
 	public function prepareHistoryDataModel(array $data, array $options = null)

@@ -81,6 +81,101 @@ final class ActivityCommunicationMasker
 	}
 
 	/**
+	 * Masks the communications with the clients of the given entity types, whatever the right to them: a
+	 * contact or a company is the value of the client field of the records the activity is bound to, and that
+	 * field may be closed to the reader ({@see FormActivityConcealment::closedClientTypeIdsOfActivities()}).
+	 *
+	 * @param array<int, true> $closedTypeIds the entity types of the closed clients
+	 */
+	public function maskClientsOfTypes(Activity $activity, array $closedTypeIds): void
+	{
+		$communications = $activity->getCommunications();
+		if ($closedTypeIds === [] || $communications === null)
+		{
+			return;
+		}
+
+		$shown = [];
+		foreach ($communications as $communication)
+		{
+			$isHidden =
+				self::hasClient($communication)
+				&& isset($closedTypeIds[$communication->getEntityType()->getId()])
+			;
+			$shown[] = $isHidden ? self::masked($communication) : $communication;
+		}
+
+		$activity->internalSet(Activity::communications, $shown);
+	}
+
+	/**
+	 * Empties the address of every communication whose type (an e-mail, a messenger) is closed to the reader in
+	 * the record that holds the address ({@see FormActivityConcealment::closedAddressTypesOfHolders()}): the
+	 * client stays, and its address is no value the reader is given.
+	 */
+	public function maskAddressesOfClosedTypes(Activity $activity, FormActivityConcealment $concealment): void
+	{
+		$this->maskAddressesOfClosedTypesOfActivities($concealment, $activity);
+	}
+
+	/**
+	 * {@see self::maskAddressesOfClosedTypes()} for the activities of a page: the closed types of all the
+	 * records that hold their addresses are asked at once.
+	 */
+	public function maskAddressesOfClosedTypesOfActivities(
+		FormActivityConcealment $concealment,
+		Activity ...$activities,
+	): void
+	{
+		$holders = [];
+		foreach ($activities as $activity)
+		{
+			foreach ($activity->getCommunications() ?? [] as $communication)
+			{
+				if (self::hasClient($communication))
+				{
+					$holders[] = [
+						'ENTITY_TYPE_ID' => $communication->getEntityType()->getId(),
+						'ENTITY_ID' => $communication->getEntityId(),
+					];
+				}
+			}
+		}
+
+		$closed = $concealment->closedAddressTypesOfHolders($holders);
+		if ($closed === [])
+		{
+			return;
+		}
+
+		foreach ($activities as $activity)
+		{
+			$communications = $activity->getCommunications();
+			if ($communications === null)
+			{
+				continue;
+			}
+
+			$shown = [];
+			foreach ($communications as $communication)
+			{
+				$holder = $communication->getEntityType()->getId() . '|' . $communication->getEntityId();
+				$shown[] = isset($closed[$holder][mb_strtoupper($communication->getType())])
+					? new ActivityCommunication(
+						$communication->getType(),
+						'',
+						$communication->getEntityType(),
+						$communication->getEntityId(),
+					)
+					: $communication
+				;
+			}
+
+			$activity->internalSet(Activity::communications, $shown);
+		}
+	}
+
+	/**
 	 * @param array<int, array<int, int>> $clients entity ids by entity type id
 	 * @return array<int, array<int, true>> the clients the user may read, as a set
 	 */

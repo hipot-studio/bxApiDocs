@@ -56,6 +56,8 @@ use Bitrix\Tasks\Access\ActionDictionary;
 use Bitrix\Tasks\Util\Db;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity\Analytics\AnalyticsData;
+use Bitrix\Tasks\V2\Infrastructure\Agent\RecyclebinMemberIndexStepper;
+use Bitrix\Tasks\V2\Internal\Integration\Recyclebin\Repository\RecyclebinMemberRepository;
 
 class CTasks
 {
@@ -548,6 +550,7 @@ class CTasks
 			&& $arFilter['ONLY_ROOT_TASKS'] === 'Y'
 			&& (
 				array_key_exists('FULL_SEARCH_INDEX', $arFilter)
+				|| array_key_exists('EXACT_SEARCH_INDEX', $arFilter)
 				|| array_key_exists('COMMENT_SEARCH_INDEX', $arFilter)
 			)
 		)
@@ -737,6 +740,36 @@ class CTasks
 						$bFullJoin,
 						$cOperationType
 					);
+					break;
+
+				case 'EXACT_SEARCH_INDEX':
+					// Match the escaped value persisted by SearchIndexTable::set().
+					$searchIndex = $helper->forSql((string)$val);
+					$pattern = '%' . strtr($searchIndex, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+					$operator = Application::getConnection()->getType() === 'pgsql' ? 'ILIKE' : 'LIKE';
+					$tableName = SearchIndexTable::getTableName();
+					$tableAlias = $sAliasPrefix . 'TSIE';
+					$filterParams = $params['FILTER_PARAMS'] ?? [];
+					$searchScope = '';
+					if (($filterParams['SEARCH_TASK_ONLY'] ?? null) === 'Y')
+					{
+						$searchScope = " AND {$tableAlias}.MESSAGE_ID = 0";
+					}
+					elseif (($filterParams['SEARCH_COMMENT_ONLY'] ?? null) === 'Y')
+					{
+						$searchScope = " AND {$tableAlias}.MESSAGE_ID != 0";
+					}
+
+					// Keep the index lookup per task; EXISTS can be flattened into a full scan.
+					$subSql = $helper->getTopSql(
+						"SELECT 1 FROM {$tableName} {$tableAlias}"
+						. " WHERE {$tableAlias}.TASK_ID = {$sAliasPrefix}T.ID"
+						. " AND {$tableAlias}.SEARCH_INDEX {$operator} '"
+						. $helper->forSql($pattern) . "' ESCAPE '!'"
+						. $searchScope,
+						1
+					);
+					$arSqlSearch[] = "({$subSql}) = 1";
 					break;
 
 				case 'FULL_SEARCH_INDEX':
@@ -6033,9 +6066,6 @@ class CTasks
 
 	private static function getTasksForUser($userId): array
 	{
-		$taskEntityType = Integration\Recyclebin\Manager::TASKS_RECYCLEBIN_ENTITY;
-		$tasksFromRecycleBin = static::getEntitiesFromRecycleBin($userId, $taskEntityType);
-
 		$activeTasksResult = Application::getConnection()->query("
 			SELECT DISTINCT T.ID
 			FROM b_tasks T
@@ -6047,14 +6077,25 @@ class CTasks
 			$activeTasks[] = $item['ID'];
 		}
 
-		return array_unique(array_merge($activeTasks, $tasksFromRecycleBin));
+		$tasksFromRecycleBin = Container::getInstance()
+			->get(RecyclebinMemberRepository::class)
+			->getTaskIdsByUser((int)$userId)
+		;
+
+		$tasks = array_unique(array_merge($activeTasks, $tasksFromRecycleBin));
+		if (!empty($tasks))
+		{
+			// any task blocks the deletion, so the costly scan of the records not indexed yet is skipped
+			return $tasks;
+		}
+
+		// the records the index stepper has not reached yet are not in the index
+		return (new RecyclebinMemberIndexStepper())->getNotIndexedTaskIdsByUser((int)$userId);
 	}
 
 	private static function getTemplatesForUser($userId): array
 	{
-		$templateEntityType = Integration\Recyclebin\Manager::TASKS_TEMPLATE_RECYCLEBIN_ENTITY;
-		$templatesFromRecycleBin = static::getEntitiesFromRecycleBin($userId, $templateEntityType);
-
+		// templates in the recycle bin keep their rows with ZOMBIE = 'Y', so the query finds them too
 		$activeTemplatesResult = \Bitrix\Tasks\Internals\Task\TemplateTable::getList([
 			'select' => ['ID'],
 			'filter' => [
@@ -6069,30 +6110,7 @@ class CTasks
 			$activeTemplates[] = $item['ID'];
 		}
 
-		return array_unique(array_merge($activeTemplates, $templatesFromRecycleBin));
-	}
-
-	private static function getEntitiesFromRecycleBin($userId, $entityType): array
-	{
-		$ids = [];
-
-		if (\Bitrix\Main\Loader::includeModule('recyclebin'))
-		{
-			$result = Application::getConnection()->query("
-				SELECT R.ENTITY_ID AS TASK_ID
-				FROM b_recyclebin R
-					INNER JOIN b_recyclebin_data RD ON RD.RECYCLEBIN_ID = R.ID
-				WHERE R.ENTITY_TYPE = '{$entityType}'
-					AND RD.ACTION = 'MEMBERS'
-					AND RD.DATA like '%s:7:\"USER_ID\";s:1:\"{$userId}\"%'
-			");
-			while ($item = $result->fetch())
-			{
-				$ids[] = $item['TASK_ID'];
-			}
-		}
-
-		return $ids;
+		return array_unique($activeTemplates);
 	}
 
 	private static function getErrorMessagesOnBeforeUserDelete($tasks, $templates): string

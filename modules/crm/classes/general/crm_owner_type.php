@@ -59,9 +59,10 @@ class CCrmOwnerType
 	public const SmartB2eDocument = OwnerType::SMART_B2E_DOCUMENT;
 	public const SuspendedSmartB2eDocument = 40;
 	public const CopilotCallAssessment = OwnerType::COPILOT_CALL_ASSESSMENT;
+	public const Binding = OwnerType::BINDING;
 
 	public const FirstOwnerType = 1;
-	public const LastOwnerType = 41;
+	public const LastOwnerType = 42;
 
 	public const DynamicTypeStart = OwnerType::SMART_PROCESS_TYPE_START;
 	public const DynamicTypeEnd = OwnerType::SMART_PROCESS_TYPE_END;
@@ -96,6 +97,7 @@ class CCrmOwnerType
 	public const SmartInvoiceName = OwnerType::SMART_INVOICE_NAME;
 	public const SmartDocumentName = OwnerType::SMART_DOCUMENT_NAME;
 	public const SmartB2eDocumentName = OwnerType::SMART_B2E_DOCUMENT_NAME;
+	public const BindingName = OwnerType::BINDING_NAME;
 	public const CommonDynamicName = 'DYNAMIC';
 
 	public const SuspendedLeadName = 'SUS_LEAD';
@@ -1206,7 +1208,9 @@ class CCrmOwnerType
 			return '';
 		}
 
-		$key = "{$typeID}_{$ID}";
+		$key = "{$typeID}_{$ID}_"
+			. \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment::headingMemoryKey()
+		;
 
 		if(isset(self::$CAPTIONS[$key]))
 		{
@@ -1308,12 +1312,24 @@ class CCrmOwnerType
 				$arRes = isset($options['FIELDS']) ? $options['FIELDS'] : null;
 				if(!is_array($arRes))
 				{
-					$dbRes = CCrmQuote::GetList(array(), array('=ID' => $ID, 'CHECK_PERMISSIONS' => ($checkRights ? 'Y' : 'N')), false, false, array('QUOTE_NUMBER', 'TITLE'));
+					$dbRes = CCrmQuote::GetList(array(), array('=ID' => $ID, 'CHECK_PERMISSIONS' => ($checkRights ? 'Y' : 'N')), false, false, array('QUOTE_NUMBER', 'TITLE', 'BEGINDATE'));
 					$arRes = $dbRes ? $dbRes->Fetch() : null;
 				}
-				$quoteTitle = empty($arRes['QUOTE_NUMBER']) ? '' : $arRes['QUOTE_NUMBER'];
+				// The number is a value of a field of the quote: closed in the heading, it is closed in the caption.
+				$isNumberClosed = is_array($arRes) && !empty($arRes['QUOTE_NUMBER'])
+					&& (new \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment())->isClosedInHeading(
+						self::Quote,
+						null,
+						'QUOTE_NUMBER',
+					)
+				;
+				$quoteTitle = (empty($arRes['QUOTE_NUMBER']) || $isNumberClosed) ? '' : $arRes['QUOTE_NUMBER'];
 				$quoteTitle = empty($arRes['TITLE']) ?
 					$quoteTitle : (empty($quoteTitle) ? $arRes['TITLE'] : $quoteTitle.' - '.$arRes['TITLE']);
+				if ($isNumberClosed && empty($quoteTitle))
+				{
+					$quoteTitle = (string)\Bitrix\Crm\Item\Quote::getTitlePlaceholderFromData(['ID' => $ID] + $arRes);
+				}
 				$quoteTitle = empty($quoteTitle) ? '' : str_replace(array(';', ','), ' ', $quoteTitle);
 				return $quoteTitle;
 			}
@@ -1526,7 +1542,9 @@ class CCrmOwnerType
 			return false;
 		}
 
-		$key = "{$typeID}_{$ID}";
+		$key = "{$typeID}_{$ID}_"
+			. \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment::headingMemoryKey()
+		;
 
 		if($checkPermissions && !CCrmAuthorizationHelper::CheckReadPermission($typeID, $ID))
 		{

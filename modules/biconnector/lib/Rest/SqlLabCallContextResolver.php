@@ -24,12 +24,7 @@ class SqlLabCallContextResolver
 		$result = new Result();
 		$authType = $server->getAuthType();
 		$authData = $server->getAuthData();
-		if (
-			!is_string($authType)
-			|| !in_array($authType, [OAuth::AUTH_TYPE, APAuth::AUTH_TYPE], true)
-			|| !is_array($authData)
-			|| ($authData['auth_type'] ?? null) !== $authType
-		)
+		if (!$this->isSupportedAuth($authType, $authData))
 		{
 			return $this->deny($result);
 		}
@@ -74,6 +69,31 @@ class SqlLabCallContextResolver
 		return $result;
 	}
 
+	/**
+	 * The key of the application or the webhook the call comes with, checked the way resolve() checks it:
+	 * only an OAuth application or a webhook whose id the server and the auth data agree on.
+	 * Null for any other caller.
+	 */
+	public function resolveCallerKey(\CRestServer $server): ?string
+	{
+		$authType = $server->getAuthType();
+		$authData = $server->getAuthData();
+		if (!$this->isSupportedAuth($authType, $authData))
+		{
+			return null;
+		}
+
+		$trustedId = $this->resolveTrustedId($server, $authType, $authData);
+		if ($trustedId === null)
+		{
+			return null;
+		}
+
+		$callerKey = $this->hashCallerKey($authType . ':' . $trustedId);
+
+		return $callerKey === '' ? null : $callerKey;
+	}
+
 	protected function hashCallerKey(string $identity): string
 	{
 		return hash('sha256', $identity);
@@ -104,6 +124,15 @@ class SqlLabCallContextResolver
 		}
 
 		return $trustedId;
+	}
+
+	private function isSupportedAuth(mixed $authType, mixed $authData): bool
+	{
+		return is_string($authType)
+			&& in_array($authType, [OAuth::AUTH_TYPE, APAuth::AUTH_TYPE], true)
+			&& is_array($authData)
+			&& ($authData['auth_type'] ?? null) === $authType
+		;
 	}
 
 	private function identity(mixed $value): string

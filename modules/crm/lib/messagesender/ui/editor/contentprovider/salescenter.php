@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Bitrix\Crm\MessageSender\UI\Editor\ContentProvider;
 
 use Bitrix\Crm\Integration\SalesCenterManager;
+use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\MessageService\Public\UI\MessageEditor\Context;
 use Bitrix\Salescenter\Restriction\ToolAvailabilityManager;
 use CCrmOwnerType;
@@ -47,7 +49,18 @@ final class SalesCenter extends BaseContentProvider
 		return $entityTypeId !== null
 			&& !in_array($entityTypeId, self::EXCLUDED_ENTITY_TYPES, true)
 			&& SalesCenterManager::getInstance()->isEnabled()
-			&& SalesCenterManager::getInstance()->isShowApplicationInSmsEditor();
+			&& SalesCenterManager::getInstance()->isShowApplicationInSmsEditor()
+			&& !$this->isClientClosedToReader($entityTypeId);
+	}
+
+	/** A client closed to the reader in the record is no one he receives a payment from. */
+	private function isClientClosedToReader(int $entityTypeId): bool
+	{
+		$entityId = (int)$this->getEntityId();
+
+		return $entityId > 0
+			&& \CCrmOwnerType::IsDefined($entityTypeId)
+			&& ToRepository::closedClientTypeIds(new ItemIdentifier($entityTypeId, $entityId)) !== [];
 	}
 
 	protected function getCustomData(): array

@@ -18,6 +18,8 @@ class DataBaseLogger extends Logger
 	{
 		if ($this->shouldLog() && LoggerManager::getInstance()->isActive())
 		{
+			$this->fillRequestId();
+
 			$result = LogTable::add(
 				[
 					'CLIENT_ID' => $this->context['CLIENT_ID'] ?? null,
@@ -32,7 +34,8 @@ class DataBaseLogger extends Logger
 					'RESPONSE_STATUS' => $this->context['RESPONSE_STATUS'] ?? null,
 					'RESPONSE_DATA' => $this->context['RESPONSE_DATA'] ?? null,
 					'MESSAGE' => $this->context['MESSAGE'] ?? $message,
-				]
+					'REQUEST_ID' => $this->context['REQUEST_ID'],
+				],
 			);
 			$this->logId = $result->isSuccess() ? $result->getId() : null;
 		}
@@ -48,6 +51,13 @@ class DataBaseLogger extends Logger
 	public function getLogId(): ?int
 	{
 		return $this->logId;
+	}
+
+	private function fillRequestId(): void
+	{
+		$requestId = $_SERVER['BX24_REQUEST_ID'] ?? null;
+
+		$this->context['REQUEST_ID'] = is_string($requestId) && $requestId !== '' ? $requestId : null;
 	}
 
 	protected function shouldLog(): bool

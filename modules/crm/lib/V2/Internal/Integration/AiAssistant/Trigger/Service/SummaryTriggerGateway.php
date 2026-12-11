@@ -10,6 +10,7 @@ use Bitrix\AiAssistant\Trigger\Service\TriggerExecutor;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\AbstractClientSummaryAction;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\CompanySummaryAction;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\ContactSummaryAction;
+use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Action\Summary\LeadSummaryAction;
 use Bitrix\Crm\V2\Public\OwnerType;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
@@ -33,6 +34,7 @@ class SummaryTriggerGateway
 	 * @var array<int, class-string<AbstractClientSummaryAction>>
 	 */
 	private const ACTIONS = [
+		OwnerType::LEAD => LeadSummaryAction::class,
 		OwnerType::CONTACT => ContactSummaryAction::class,
 		OwnerType::COMPANY => CompanySummaryAction::class,
 	];

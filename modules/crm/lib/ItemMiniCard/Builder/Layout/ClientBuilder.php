@@ -4,6 +4,7 @@ namespace Bitrix\Crm\ItemMiniCard\Builder\Layout;
 
 use Bitrix\Crm\Integration\OpenLineManager;
 use Bitrix\Crm\Item;
+use Bitrix\Crm\ItemMiniCard\Factory\Layout\Entity\FieldFactory;
 use Bitrix\Crm\ItemMiniCard\Layout\Field\Value\Client;
 use Bitrix\Crm\Multifield\Type\Email;
 use Bitrix\Crm\Multifield\Type\Im;
@@ -46,7 +47,7 @@ final class ClientBuilder
 		}
 
 		$communications = [];
-		foreach ($client->getFm()->getAll() as $multiField)
+		foreach (FieldFactory::withoutClosedMultifields($client)->getAll() as $multiField)
 		{
 			if (!in_array($multiField->getTypeId(), self::AVAILABLE_TYPES, true))
 			{

@@ -3,6 +3,7 @@
 namespace Bitrix\Crm\V2\Infrastructure\Component\SettingsHub\Navigation\Item;
 
 use Bitrix\Crm\Service\UserPermissions;
+use Bitrix\Crm\Service\Router;
 use Bitrix\Crm\V2\Infrastructure\Component\SettingsHub\Navigation\SettingsHubUrlNavigationItem;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
@@ -17,6 +18,7 @@ final class LocationsNavigationItem implements SettingsHubUrlNavigationItem
 		private bool $isSaleAvailable,
 		private bool $isCurrencyAvailable,
 		private bool $isCatalogAvailable,
+		private Router $router,
 	)
 	{
 	}
@@ -68,6 +70,6 @@ final class LocationsNavigationItem implements SettingsHubUrlNavigationItem
 
 	public function url(): ?Uri
 	{
-		return new Uri(SITE_DIR . 'crm/configs/locations/');
+		return $this->router->getLocationsListUrl();
 	}
 }

@@ -143,7 +143,8 @@ class BookingMapper
 		{
 			$result->setRrule($rrule);
 			$result->setDateMax(
-				(new Rrule($rrule, $booking->getDatePeriod()))->getUntil()->getTimestamp()
+				(new Rrule($rrule, $booking->getDatePeriod()))->getUntil()?->getTimestamp()
+					?? $booking->getDatePeriod()?->getDateTo()?->getTimestamp(),
 			);
 		}
 		else

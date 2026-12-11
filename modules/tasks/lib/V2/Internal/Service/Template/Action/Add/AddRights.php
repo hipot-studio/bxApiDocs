@@ -6,6 +6,7 @@ namespace Bitrix\Tasks\V2\Internal\Service\Template\Action\Add;
 
 use Bitrix\Main\Access\Permission\PermissionDictionary;
 use Bitrix\Tasks\Access\Permission\TasksTemplatePermissionTable;
+use Bitrix\Tasks\Access\Permission\TemplatePermissionSet;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Integration\HumanResources\Repository\StructureRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\Template\Action\Add\Config\AddConfig;
@@ -13,7 +14,7 @@ use Bitrix\Tasks\V2\Internal\Service\Template\Action\Add\Config\AddConfig;
 class AddRights
 {
 	public function __construct(
-		private readonly AddConfig $config
+		private readonly AddConfig $config,
 	)
 	{
 
@@ -41,7 +42,7 @@ class AddRights
 
 		$hasPermission = false;
 
-		foreach ($permissions as $permission)
+		foreach ($permissions as $index => $permission)
 		{
 			$accessCode = $permission['ACCESS_CODE'] ?? null;
 			$permissionId = $permission['PERMISSION_ID'] ?? null;
@@ -50,7 +51,7 @@ class AddRights
 			{
 				if ($permissionId !== $grantedPermissionId)
 				{
-					$permission['PERMISSION_ID'] = $grantedPermissionId;
+					$permissions[$index]['PERMISSION_ID'] = $grantedPermissionId;
 				}
 
 				$hasPermission = true;
@@ -88,7 +89,7 @@ class AddRights
 		{
 			$accessCode = $permission['ACCESS_CODE'] ?? null;
 			$permissionId = $permission['PERMISSION_ID'] ?? null;
-			if ($accessCode === null || $permissionId === null)
+			if ($accessCode === null || !TemplatePermissionSet::isAllowedPermission($permissionId))
 			{
 				continue;
 			}
@@ -96,7 +97,11 @@ class AddRights
 			if ($accessCode === 'UA') // special case :))))))))
 			{
 				$accessCode = $mainDepartment?->accessCode;
-				$accessCode = str_replace('D', 'DR', $accessCode);
+				$accessCode = $accessCode === null ? null : str_replace('D', 'DR', $accessCode);
+				if ($accessCode === null)
+				{
+					continue;
+				}
 			}
 
 			TasksTemplatePermissionTable::add([

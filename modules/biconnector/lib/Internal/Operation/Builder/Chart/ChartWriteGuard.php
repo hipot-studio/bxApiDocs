@@ -140,7 +140,7 @@ final class ChartWriteGuard
 	 *
 	 * @param Error[] $errors
 	 */
-	public static function unavailableBi(array $errors, array $context): Result
+	public static function unavailableBi(array $errors, array $context, ?array $sourceError = null): Result
 	{
 		$actAsRefusal = Refusal::actAsFailure($errors, $context);
 		if ($actAsRefusal !== null)
@@ -150,7 +150,10 @@ final class ChartWriteGuard
 
 		AiToolsLogger::logWarning($errors, $context);
 
-		return Refusal::error(FailureCode::Unavailable, self::UNAVAILABLE_BI_MESSAGE);
+		return Refusal::withSourceError(
+			Refusal::error(FailureCode::Unavailable, self::UNAVAILABLE_BI_MESSAGE),
+			$sourceError,
+		);
 	}
 
 	private static function checkBuilderEnabled(): Result

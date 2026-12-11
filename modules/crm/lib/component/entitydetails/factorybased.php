@@ -7,12 +7,16 @@ use Bitrix\Crm\Category\Entity\Category;
 use Bitrix\Crm\Category\PermissionEntityTypeHelper;
 use Bitrix\Crm\Component\ComponentError;
 use Bitrix\Crm\Component\EntityDetails;
+use Bitrix\Crm\Component\EntityDetails\ClientContacts\ClientHeaderPreparer;
+use Bitrix\Crm\Component\EntityDetails\ClientContacts\ContactsWindow;
 use Bitrix\Crm\Component\EntityDetails\ClientTab\ClientTabBuilder;
 use Bitrix\Crm\Component\EntityDetails\Files\CopyFilesOnItemClone;
 use Bitrix\Crm\Controller\Entity;
 use Bitrix\Crm\Controller\ErrorCode;
 use Bitrix\Crm\Entity\EntityEditorOptionBuilder;
 use Bitrix\Crm\EO_Status;
+use Bitrix\Crm\Feature;
+use Bitrix\Crm\Feature\SettingsHub;
 use Bitrix\Crm\Field;
 use Bitrix\Crm\Format\Money;
 use Bitrix\Crm\Integration;
@@ -22,9 +26,13 @@ use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Integration\UI\EntityEditor\DefaultEntityConfig\DynamicDefaultEntityConfig;
 use Bitrix\Crm\Integration\UI\EntityEditor\SupportsEditorProvider;
+use Bitrix\Crm\Integration\UI\RichTextFile\FieldConfigurator as RichTextFileFieldConfigurator;
+use Bitrix\Crm\Integrity\DuplicateControl;
+use Bitrix\Crm\Integrity\DynamicDuplicateSearch;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\MessageSender\Channel\ChannelRepository;
+use Bitrix\Crm\Multifield;
 use Bitrix\Crm\PhaseSemantics;
 use Bitrix\Crm\Product\Url\ProductBuilder;
 use Bitrix\Crm\Recurring\Entity\Dynamic;
@@ -43,6 +51,12 @@ use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
 use Bitrix\Crm\Service\UserPermissions\Event;
 use Bitrix\Crm\Service\Operation;
 use Bitrix\Crm\Service\ParentFieldManager;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\CompositeFieldRegistry;
+use Bitrix\Crm\V2\Internal\Service\SystemField\HiddenRequiredFieldGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
+use Bitrix\Fileman\UserField\Types\AddressType;
 use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\Contract\Controllerable;
@@ -105,6 +119,13 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 
 	private bool $isSearchHistoryEnabled = true;
 
+	/** @var string[]|null Memo of {@see getUnavailableSystemFieldNames()} for this request. */
+	private ?array $unavailableSystemFieldNames = null;
+	private bool $isContactsWindowMode = false;
+	private bool $isOpenedAsPage = false;
+	private bool $isContactsWindowMarkerGiven = false;
+	private mixed $contactsWindowMarker = null;
+
 	//@codingStandardsIgnoreStart
 	public function onPrepareComponentParams($arParams): array
 	{
@@ -115,6 +136,9 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		$this->fillParameterFromRequest('parentId', $arParams);
 		$this->fillParameterFromRequest('parentTypeId', $arParams);
 
+		// the parameters of the page are prepared here before executeComponent(), see resolveContactsWindowMode()
+		$this->isOpenedAsPage = true;
+
 		return parent::onPrepareComponentParams($arParams);
 	}
 
@@ -122,6 +146,8 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 	{
 		$mergedParams = array_merge($this->arParams, $params);
 		$this->arParams = $this->onPrepareComponentParams($mergedParams);
+		// the editor data of the card for another consumer (the editor provider), not the page
+		$this->isOpenedAsPage = false;
 
 		if (isset($this->arParams['CATEGORY_ID']) && is_numeric($this->arParams['CATEGORY_ID']))
 		{
@@ -184,6 +210,8 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		//@codingStandardsIgnoreStart
 		$id = (int) ($this->arParams['ENTITY_ID'] ?? 0);
 		//@codingStandardsIgnoreEnd
+
+		$this->isContactsWindowMode = $this->resolveContactsWindowMode($id);
 
 		if( ($id <= 0) || ($this->isCopyMode()) )
 		{
@@ -256,6 +284,11 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			return;
 		}
 
+		if ($this->isCopyMode())
+		{
+			$this->isContactsWindowMode = false;
+		}
+
 		if($this->factory->isStagesSupported() && $this->item->isNew())
 		{
 			$this->factory->setStartStageIdPermittedForUser($this->item);
@@ -274,6 +307,48 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		}
 
 		$this->editorAdapter = $this->factory->getEditorAdapter();
+	}
+
+	/**
+	 * The window of the block "Client" (ContactsWindow): the opening of the page decides by the "Contacts" tab,
+	 * a save and a reload of the page - by the marker the page sends back, whatever the flag is at that moment.
+	 * The other consumers of init() (the quick editor of the kanban, the editor provider) know nothing about
+	 * the window and save the contacts they got: they get all the contacts, as without the window.
+	 */
+	private function resolveContactsWindowMode(int $id): bool
+	{
+		if (!$this->factory->isClientEnabled() || $this->isCopyRequested())
+		{
+			return false;
+		}
+
+		if ($this->isContactsWindowMarkerGiven)
+		{
+			return ContactsWindow::isModeRequested($this->getEntityTypeID(), $id, $this->contactsWindowMarker);
+		}
+
+		return $this->isOpenedAsPage
+			&& (new ClientTabBuilder())->isContactsTabActive($this->getEntityTypeID(), $id, $id <= 0)
+		;
+	}
+
+	/**
+	 * The mode of the component is detected after the item is read: a copy is recognized by its request here.
+	 */
+	private function isCopyRequested(): bool
+	{
+		//@codingStandardsIgnoreStart
+		return $this->isCopyMode()
+			|| (int)($this->arParams['COMPONENT_MODE'] ?? 0) === ComponentMode::COPING
+			|| $this->getRequestParamOrDefault('copy', '') !== ''
+		;
+		//@codingStandardsIgnoreEnd
+	}
+
+	private function acceptContactsWindowMarker(mixed $marker): void
+	{
+		$this->isContactsWindowMarkerGiven = true;
+		$this->contactsWindowMarker = $marker;
 	}
 
 	private function findBestCategoryAvailableForAdding(): ?Category
@@ -326,8 +401,22 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 				'fileHandlerUrl' => $this->getFileHandlerUrl(),
 				'entitySelectorContext' => $this->getEntitySelectorContext(),
 				'conversionWizard' => $this->getConversionWizard(),
+				'richTextFileFormIdentity' => $this->getEditorGuid(),
+				'richTextFileUserId' => $this->userID,
 			]
 		);
+		if (
+			CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId)
+			&& $this->factory->isMultiFieldsEnabled()
+			&& !$this->item->isNew()
+			&& !$this->isCopyMode()
+		)
+		{
+			$this->editorAdapter->addEntityData(
+				'MULTIFIELD_DATA',
+				(new ClientHeaderPreparer())->prepareSmartProcess($this->item),
+			);
+		}
 	}
 
 	protected function tryToDetectMode(): bool
@@ -357,7 +446,8 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			$select[] = Item::FIELD_NAME_PRODUCTS;
 		}
 
-		if ($this->factory->isClientEnabled())
+		// in the mode of the window the entities of the contacts are not needed: the bindings are read anyway
+		if ($this->factory->isClientEnabled() && !$this->isContactsWindowMode)
 		{
 			$select[] = Item::FIELD_NAME_CONTACTS;
 		}
@@ -383,40 +473,15 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 
 		if ($this->factory->isStagesEnabled())
 		{
-			$converter = Container::getInstance()->getStageConverter();
-			$stages = $this->factory->getStages($this->categoryId);
-			$stagePermissions = new StagePermissions(
-				$this->getEntityTypeID(),
-				$this->categoryId === 0 ? null : $this->categoryId,
-			);
-
-			$stageId = $this->item->getStageId();
-			$currentStage = null;
-
-			$allowMoveToAnyStage = Container::getInstance()->getUserPermissions()->item()->canChangeStageToAny($this->item->getEntityTypeId());
-
-			foreach($stages as $stage)
+			$stageFlow = $this->getStageFlowJsParams();
+			if (!empty($stageFlow['stages']))
 			{
-				if(!$currentStage)
-				{
-					$currentStage = $stage;
-				}
-				if($stage->getStatusId() === $stageId)
-				{
-					$currentStage = $stage;
-				}
-
-				$jsParamStage = $converter->toJson($stage);
-				$jsParamStage['stagesToMove'] = $stagePermissions->getPermissionsByStatusId($stage->getStatusId());
-				$jsParamStage['allowMoveToAnyStage'] = $allowMoveToAnyStage;
-
-				$this->arResult['jsParams']['stages'][] = $jsParamStage;
+				$this->arResult['jsParams']['stages'] = $stageFlow['stages'];
 			}
-
-			$this->arResult['jsParams']['currentStageId'] = $currentStage ? $currentStage->getId() : null;
+			$this->arResult['jsParams']['currentStageId'] = $stageFlow['currentStageId'];
 		}
 
-		$this->arResult['jsParams']['item'] = $this->item->jsonSerialize();
+		$this->arResult['jsParams']['item'] = $this->getItemJsonWithoutUnavailableSystemFields();
 
 		if (!$this->item->isNew())
 		{
@@ -453,7 +518,7 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 
 	protected function isPageTitleEditable(): bool
 	{
-		return $this->isEditMode();
+		return !$this->factory->isPersonEnabled() && $this->isEditMode();
 	}
 
 	protected function getEntityName(): string
@@ -504,27 +569,8 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 
 		if ($this->factory->isCategoriesEnabled())
 		{
-			$currentCategoryId = $this->categoryId;
-			$isExistingItem = $this->item && $this->item->getId() > 0;
-			$canChangeCategory = !$isExistingItem
-				|| $this->userPermissionsService->item()->canUpdateItem($this->item)
-			;
-
-			if ($canChangeCategory)
-			{
-				$categories = $this->userPermissionsService->category()->filterAvailableForAddingCategoriesWithCurrent(
-					$this->factory->getCategories(),
-					$currentCategoryId,
-				);
-			}
-			else
-			{
-				$currentCategory = $this->factory->getCategory($currentCategoryId);
-				$categories = $currentCategory ? [$currentCategory] : [];
-			}
-
-			$params['categoryId'] = $currentCategoryId;
-			$params['categories'] = array_map(fn(Category $category) => $category->jsonSerialize(), $categories);
+			$params['categoryId'] = $this->categoryId;
+			$params['categories'] = $this->getCategoriesJsParams();
 			$params['categorySelectorTarget'] = '#' . self::CATEGORY_SELECTOR_CONTAINER_ID;
 		}
 
@@ -556,11 +602,96 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		if (!$this->item->isNew())
 		{
 			$params['receiversJSONString'] = \Bitrix\Main\Web\Json::encode(
-				ChannelRepository::createWithPermissions(ItemIdentifier::createByItem($this->item))->getToList(),
+				CCrmComponentHelper::filterClosedMultifieldReceivers(
+					ChannelRepository::createWithPermissions(ItemIdentifier::createByItem($this->item))->getToList(),
+				),
 			);
 		}
 
 		return $params;
+	}
+
+	// the same stage flow and funnels the page gives ItemDetailsComponent
+	public function getCardViewStagesData(): array
+	{
+		$stageFlow = $this->factory->isStagesEnabled()
+			? $this->getStageFlowJsParams()
+			: ['stages' => [], 'currentStageId' => null]
+		;
+
+		return [
+			'kind' => 'stageflow',
+			'categoryId' => $this->categoryId,
+			'categories' => $this->factory->isCategoriesEnabled() ? $this->getCategoriesJsParams() : [],
+			'stages' => $stageFlow['stages'],
+			'currentStageId' => $stageFlow['currentStageId'],
+			'isStageFlowActive' => !$this->isReadOnly(),
+		];
+	}
+
+	private function getStageFlowJsParams(): array
+	{
+		$converter = Container::getInstance()->getStageConverter();
+		$stages = $this->factory->getStages($this->categoryId);
+		$stagePermissions = new StagePermissions(
+			$this->getEntityTypeID(),
+			$this->categoryId === 0 ? null : $this->categoryId,
+		);
+
+		$stageId = $this->item->getStageId();
+		$currentStage = null;
+
+		$allowMoveToAnyStage = Container::getInstance()->getUserPermissions()->item()
+			->canChangeStageToAny($this->item->getEntityTypeId())
+		;
+
+		$jsParamStages = [];
+		foreach($stages as $stage)
+		{
+			if(!$currentStage)
+			{
+				$currentStage = $stage;
+			}
+			if($stage->getStatusId() === $stageId)
+			{
+				$currentStage = $stage;
+			}
+
+			$jsParamStage = $converter->toJson($stage);
+			$jsParamStage['stagesToMove'] = $stagePermissions->getPermissionsByStatusId($stage->getStatusId());
+			$jsParamStage['allowMoveToAnyStage'] = $allowMoveToAnyStage;
+
+			$jsParamStages[] = $jsParamStage;
+		}
+
+		return [
+			'stages' => $jsParamStages,
+			'currentStageId' => $currentStage ? $currentStage->getId() : null,
+		];
+	}
+
+	private function getCategoriesJsParams(): array
+	{
+		$currentCategoryId = $this->categoryId;
+		$isExistingItem = $this->item && $this->item->getId() > 0;
+		$canChangeCategory = !$isExistingItem
+			|| $this->userPermissionsService->item()->canUpdateItem($this->item)
+		;
+
+		if ($canChangeCategory)
+		{
+			$categories = $this->userPermissionsService->category()->filterAvailableForAddingCategoriesWithCurrent(
+				$this->factory->getCategories(),
+				$currentCategoryId,
+			);
+		}
+		else
+		{
+			$currentCategory = $this->factory->getCategory($currentCategoryId);
+			$categories = $currentCategory ? [$currentCategory] : [];
+		}
+
+		return array_map(fn(Category $category) => $category->jsonSerialize(), $categories);
 	}
 
 	protected function getJsMessages(): array
@@ -959,12 +1090,8 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 
 		ob_start();
 
-		$locationId = null;
-		$accountingService = Container::getInstance()->getAccounting();
-		if ($this->item->hasField(Item::FIELD_NAME_LOCATION_ID) && $accountingService->isTaxMode())
-		{
-			$locationId = $this->item->getLocationId();
-		}
+		$locationId = $this->getLocationIdOfTheProducts();
+		$personTypeId = $this->getPersonTypeIdOfTheProducts();
 
 		$this->getApplication()->includeComponent(
 			'bitrix:crm.entity.product.list',
@@ -1000,7 +1127,7 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 				'PERMISSION_TYPE' => $this->isReadOnly() ? 'READ' : 'WRITE',
 				'PERMISSION_ENTITY_TYPE' => (new PermissionEntityTypeHelper($this->getEntityTypeID()))
 					->getPermissionEntityTypeForCategory($this->categoryId),
-				'PERSON_TYPE_ID' => $accountingService->resolvePersonTypeId($this->item),
+				'PERSON_TYPE_ID' => $personTypeId,
 				'CURRENCY_ID' => $this->item->getCurrencyId(),
 				'ALLOW_LD_TAX' => Container::getInstance()->getAccounting()->isTaxMode() ? 'Y' : 'N',
 				'LOCATION_ID' => $locationId,
@@ -1029,6 +1156,43 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		);
 
 		return ob_get_clean();
+	}
+
+	/**
+	 * The location the list of the products taxes them by and hands to its script: none out of the mode of the taxes
+	 * by the location, and none for a reader the location is closed to - the legacy card of a deal does the same.
+	 */
+	protected function getLocationIdOfTheProducts(): ?string
+	{
+		if (
+			!$this->item->hasField(Item::FIELD_NAME_LOCATION_ID)
+			|| !Container::getInstance()->getAccounting()->isTaxMode()
+			|| $this->editorAdapter->isSystemFieldUnavailable(Item::FIELD_NAME_LOCATION_ID)
+		)
+		{
+			return null;
+		}
+
+		return $this->item->getLocationId();
+	}
+
+	/**
+	 * The type of the payer the list of the products taxes them by and keeps in the parameters it signs into the page:
+	 * for a reader the client is closed to, the one of a record without a client, so the type tells nothing of a
+	 * hidden company - the legacy card of a deal reads it from its cut data the same way.
+	 */
+	protected function getPersonTypeIdOfTheProducts(): int
+	{
+		if (
+			!$this->editorAdapter->isSystemFieldUnavailable(EditorAdapter::FIELD_CLIENT)
+			&& !$this->editorAdapter->isSystemFieldUnavailable(Item::FIELD_NAME_COMPANY_ID)
+		)
+		{
+			return Container::getInstance()->getAccounting()->resolvePersonTypeId($this->item);
+		}
+
+		// The answer of Accounting::resolvePersonTypeId() for an item without a company.
+		return (int)(\CCrmPaySystem::getPersonTypeIDs()['CONTACT'] ?? 0);
 	}
 
 	protected function getAttachedListTabs(): array
@@ -1240,16 +1404,48 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 
 	protected function getCommunicationToolbarParameters(): array
 	{
+		if (CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId) && $this->factory->isMultiFieldsEnabled())
+		{
+			if ($this->item->isNew() || $this->isCopyMode())
+			{
+				return [];
+			}
+
+			return [
+				'ownerInfo' => $this->getEntityInfo(),
+				'arrangedMultiFields' => $this->editorAdapter->getEntityData()['MULTIFIELD_DATA'] ?? [],
+			];
+		}
+
 		if(!$this->factory->isClientEnabled() || $this->item->isNew() || $this->isCopyMode())
 		{
 			return [];
 		}
 
-		$multiFields = [];
 		$clientData = $this->editorAdapter->getClientEntityData();
-		if (!empty($clientData[EditorAdapter::FIELD_CLIENT . '_INFO']))
+		$clientInfo = (array)($clientData[EditorAdapter::FIELD_CLIENT . '_INFO'] ?? []);
+		if ($this->isContactsWindowMode)
 		{
-			foreach ($clientData[EditorAdapter::FIELD_CLIENT . '_INFO'] as $clientTypeData)
+			$window = (array)($clientInfo['CONTACTS_WINDOW'] ?? []);
+			unset($clientInfo['CONTACTS_WINDOW']);
+			// the block has the data of the window only, the header keeps the addresses of all the contacts;
+			// when all the contacts are in the window, the data of the block is enough, as without the window
+			if (!isset($window['TOTAL']) || (int)$window['TOTAL'] > count((array)($window['IDS'] ?? [])))
+			{
+				return [
+					'ownerInfo' => $this->getEntityInfo(),
+					'multiFields' => (new ClientHeaderPreparer())->prepareFactory(
+						$this->item,
+						$this->getBoundContactIds(),
+					),
+				];
+			}
+		}
+
+		$multiFields = [];
+		if (!empty($clientInfo))
+		{
+			foreach ($clientInfo as $clientTypeData)
 			{
 				foreach ($clientTypeData as $client)
 				{
@@ -1280,6 +1476,18 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			'ownerInfo' => $this->getEntityInfo(),
 			'multiFields' => $multiFields,
 		];
+	}
+
+	/**
+	 * @return int[] the contacts of the item in the order of Item::getContacts(): by SORT of the binding, then by id
+	 */
+	private function getBoundContactIds(): array
+	{
+		$bindings = array_filter($this->item->getContactBindings(), 'is_array');
+		$order = static fn(array $binding): array => [(int)($binding['SORT'] ?? 0), (int)($binding['CONTACT_ID'] ?? 0)];
+		usort($bindings, static fn(array $a, array $b): int => $order($a) <=> $order($b));
+
+		return array_map(static fn(array $binding): int => (int)($binding['CONTACT_ID'] ?? 0), $bindings);
 	}
 
 	protected function getActivityEditorConfig(): array
@@ -1336,7 +1544,7 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			'GUID' => $editorGuid,
 			'CONFIG_ID' => $this->getEditorConfigId(),
 			'ENTITY_CONFIG' => $this->getEditorEntityConfig(),
-			'DUPLICATE_CONTROL' => [],
+			'DUPLICATE_CONTROL' => $this->getDuplicateControlConfig(),
 			'ENTITY_CONTROLLERS' => $this->getEntityControllers(),
 			'ENTITY_FIELDS' => $this->editorAdapter->getEntityFields(),
 			'ENTITY_DATA' => $this->editorAdapter->getEntityData(),
@@ -1346,6 +1554,7 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			'ENABLE_PAGE_TITLE_CONTROLS' => true,
 			'ENABLE_PAGE_TITLE_EDIT' => $this->isPageTitleEditable(),
 			'ENABLE_USER_FIELD_CREATION' => $isUserFieldCreationEnabled,
+			'OPEN_USER_FIELD_EDITOR_IN_SLIDER' => Feature::enabled(SettingsHub::class),
 			'USER_FIELD_ENTITY_ID' => $userFieldEntityId,
 			'EXTERNAL_CONTEXT_ID' => $this->arResult['EXTERNAL_CONTEXT_ID'],
 			'USER_FIELD_CREATE_PAGE_URL' => Container::getInstance()->getRouter()->getUserFieldDetailUrl(
@@ -1362,7 +1571,7 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 				'POST_FORM_ANALYTICS' => $postFormAnalytics,
 				'SIGNED_PARAMETERS' => $this->getSignedParameters(),
 				'RELOAD_ACTION_NAME' => 'load',
-			],
+			] + $this->getContactsWindowReloadData(),
 			'CONTEXT' => $this->getEditorContext(),
 			'ATTRIBUTE_CONFIG' => $this->getEditorAttributeConfig(),
 			'ENABLE_STAGEFLOW' => $this->factory->isStagesEnabled(),
@@ -1376,6 +1585,21 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 				,
 				'appendParamsFromCurrentUrl' => true,
 			],
+		];
+	}
+
+	/**
+	 * The reload of the field sends RELOAD_FORM_DATA as the data of the action load: the reload keeps the mode.
+	 */
+	private function getContactsWindowReloadData(): array
+	{
+		if (!$this->isContactsWindowMode)
+		{
+			return [];
+		}
+
+		return [
+			'RELOAD_FORM_DATA' => ['data' => [ContactsWindow::MODE_KEY => 'Y']],
 		];
 	}
 
@@ -1500,7 +1724,8 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 	{
 		if ($this->factory === null)
 		{
-			$this->factory = Container::getInstance()->getFactory($this->getEntityTypeID());
+			$this->entityTypeId = $this->getEntityTypeID();
+			$this->factory = Container::getInstance()->getFactory($this->entityTypeId);
 			$this->item = $this->factory->createItem();
 			$this->editorAdapter = $this->factory->getEditorAdapter();
 		}
@@ -1533,6 +1758,9 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 
 	public function configureActions(): array
 	{
+		// the engine asks it before an action of the component: an action is not the opening of the page
+		$this->isOpenedAsPage = false;
+
 		return [];
 	}
 
@@ -1550,6 +1778,8 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			$this->conversionSource = new ItemIdentifier($sourceEntityTypeId, $sourceEntityId);
 		}
 
+		$this->acceptContactsWindowMarker($data[ContactsWindow::MODE_KEY] ?? null);
+
 		$this->init();
 		if($this->getErrors())
 		{
@@ -1559,6 +1789,76 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		if(empty($data))
 		{
 			$this->errorCollection[] = new Error('No data');
+			return null;
+		}
+
+		$photoCopySource = null;
+		if ($this->isCopyMode() && \CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId))
+		{
+			$pool = \Bitrix\Main\Application::getInstance()->getConnectionPool();
+			$pool->useMasterOnly(true);
+			try
+			{
+				$source = $this->getCopiedItemFrom();
+				$source = $source ? $this->factory->getItem($source->getId()) : null;
+				if ($source && !$this->userPermissionsService->item()->canReadItem($source))
+				{
+					$source = null;
+				}
+				$this->copiedItemFrom = $source;
+			}
+			finally
+			{
+				$pool->useMasterOnly(false);
+			}
+			if ($source === null)
+			{
+				$this->errorCollection->add([new Error('PHOTO_OWNER_CONFLICT', 'PHOTO_OWNER_CONFLICT')]);
+
+				return null;
+			}
+			if ($this->item->hasField('PHOTO'))
+			{
+				$this->item->set('PHOTO', 0);
+			}
+			$hasExplicitPhoto = array_key_exists('photo', $data) || array_key_exists('PHOTO', $data);
+			if (!$hasExplicitPhoto && $this->item->hasField('PHOTO') && $source->hasField('PHOTO')
+				&& (int)$source->get('PHOTO') > 0
+				&& \Bitrix\Crm\Feature\SmartProcessPerson::isEnabled()
+				&& $this->factory->isPersonEnabled()
+				&& isset($this->factory->getFieldsSettings()['PHOTO']))
+			{
+				if (isset($data['CATEGORY_ID']))
+				{
+					$this->item->setCategoryId((int)$data['CATEGORY_ID']);
+				}
+				$photoCopySource = ItemIdentifier::createByItem($source);
+				$locator = ServiceLocator::getInstance();
+				$photoService = $locator->has(\Bitrix\Crm\Service\PersonPhotoService::class)
+					? $locator->get(\Bitrix\Crm\Service\PersonPhotoService::class)
+					: new \Bitrix\Crm\Service\PersonPhotoService();
+				$preflight = $photoService->preflightCopy($photoCopySource, $this->item, $this->userID);
+				if (!$preflight->isSuccess())
+				{
+					$this->errorCollection->add($preflight->getErrors());
+
+					return null;
+				}
+			}
+		}
+		$photoInput = $this->extractPersonPhotoInput($data);
+		if (!$photoInput->isSuccess())
+		{
+			$this->errorCollection->add($photoInput->getErrors());
+
+			return null;
+		}
+
+		if ($this->isCopyMode() && isset($photoInput->getData()['grant'])
+			&& !\Bitrix\Crm\Service\Operation\TransactionWrapper::canRunPhotoRoot())
+		{
+			$this->errorCollection->add([new Error('PHOTO_STORAGE_FAILED', 'PHOTO_STORAGE_FAILED')]);
+
 			return null;
 		}
 
@@ -1591,11 +1891,14 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			}
 		}
 
+		$data = $this->withoutEditorsOfFieldsHiddenInTheCopy($data);
 		$processedData = $this->processItemFieldValues($data);
 		if ($this->getErrors())
 		{
 			return null;
 		}
+
+		$processedData += $this->getMissingConversionUserFieldValues($data);
 
 		foreach($processedData as $name => $value)
 		{
@@ -1686,9 +1989,26 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			}
 		}
 
+		if ($this->isCopyMode() && \CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId)
+			&& $this->item->hasField('PHOTO'))
+		{
+			$this->item->set('PHOTO', 0);
+		}
+
 		$beforeSaveData = $this->item->getData();
 
 		$operation = $this->getOperation();
+		$photoIntent = $photoInput->getData();
+		if ($operation instanceof \Bitrix\Crm\Service\Operation\Dynamic\PhotoOperationInterface
+			&& isset($photoIntent['grant']))
+		{
+			$operation->setPhotoUploadGrant($photoIntent['grant']);
+		}
+		elseif ($operation instanceof \Bitrix\Crm\Service\Operation\Dynamic\PhotoOperationInterface
+			&& array_key_exists('input', $photoIntent))
+		{
+			$operation->setPhotoWriteInput($photoIntent['input']);
+		}
 		$eventId = $data['EVENT_ID'] ?? null;
 		if (!empty($eventId) && is_string($eventId))
 		{
@@ -1733,7 +2053,10 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			$operation->getContext()->setItemOption('KANBAN_CREATE_ORIGIN', true);
 		}
 
-		$result = $operation->launch();
+		$result = $photoCopySource !== null
+			&& $operation instanceof \Bitrix\Crm\Service\Operation\Dynamic\PhotoOperationInterface
+			? $operation->launchWithPhotoCopyFrom($photoCopySource)
+			: $operation->launch();
 
 		if(!$result->isSuccess())
 		{
@@ -1792,6 +2115,9 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			'ENTITY_ID' => $this->item->getId(),
 			'ENTITY_DATA' => $this->editorAdapter->getEntityData(),
 			'ADDITIONAL_FIELDS_DATA' => $this->getAdditionalFieldsData(),
+			'RICH_TEXT_FILE_FIELD_INFOS_JSON' => RichTextFileFieldConfigurator::collectConfiguredFieldInfosJson(
+				$this->editorAdapter->getEntityFields(),
+			),
 		];
 
 		$redirectUrlItemId = $recurringItemId ?: $this->item->getId();
@@ -1820,6 +2146,60 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		return $result;
 	}
 
+	private function getMissingConversionUserFieldValues(array $data): array
+	{
+		if (
+			!$this->item->isNew()
+			|| $this->entityTypeId !== CCrmOwnerType::SmartInvoice
+			|| !$this->isConversionMode()
+		)
+		{
+			return [];
+		}
+
+		$wizard = $this->getConversionWizard();
+		if ($wizard === null || $wizard->getEntityTypeID() !== CCrmOwnerType::Deal)
+		{
+			return [];
+		}
+
+		$sourceFactory = Container::getInstance()->getFactory(CCrmOwnerType::Deal);
+		if ($sourceFactory === null)
+		{
+			return [];
+		}
+
+		$map = Container::getInstance()->getConversionMapper()->getMap(
+			new RelationIdentifier(CCrmOwnerType::Deal, CCrmOwnerType::SmartInvoice),
+		);
+		$sourceFieldNames = [];
+		$destinationFieldNames = [];
+		foreach ($map->getItems() as $mapItem)
+		{
+			$sourceField = $sourceFactory->getFieldsCollection()->getField($mapItem->getSourceField());
+			$destinationField = $this->factory->getFieldsCollection()->getField($mapItem->getDestinationField());
+			if (
+				$sourceField?->isUserField()
+				&& $destinationField?->isUserField()
+				&& !array_key_exists($destinationField->getName(), $data)
+			)
+			{
+				$sourceFieldNames[] = $sourceField->getName();
+				$destinationFieldNames[$destinationField->getName()] = true;
+			}
+		}
+
+		if ($sourceFieldNames === [])
+		{
+			return [];
+		}
+
+		$convertedItem = clone $this->item;
+		$wizard->converter->fillDestinationItemWithDataFromSourceItem($convertedItem, $sourceFieldNames);
+
+		return array_intersect_key($convertedItem->getData(), $destinationFieldNames);
+	}
+
 	/**
 	 * Runs required-fields validation before a new inline client is created.
 	 * Client binding fields are excluded: their requiredness is verified by launch() after the
@@ -1837,7 +2217,30 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			return null;
 		}
 
-		return $this->buildCheckErrorsResponse($result);
+		$response = $this->buildCheckErrorsResponse($result);
+		if ($response === null && $this->hasHiddenRequiredFieldRefusal($result))
+		{
+			// An empty required field hidden from the user is reported by one refusal that names no field,
+			// yet it refuses the save all the same: stop here, before the new client is created.
+			$response = [
+				'ERROR' => implode(', ', $result->getErrorMessages()),
+			];
+		}
+
+		return $response;
+	}
+
+	private function hasHiddenRequiredFieldRefusal(Result $result): bool
+	{
+		foreach ($result->getErrors() as $error)
+		{
+			if ($error->getCode() === HiddenRequiredFieldGuard::ERROR_CODE)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private function getClientBindingFieldNames(): array
@@ -1930,8 +2333,10 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		return $result->getData()['ID'][0] ?? null;
 	}
 
-	public function loadAction(): ?array
+	public function loadAction(array $data = []): ?array
 	{
+		$this->acceptContactsWindowMarker($data[ContactsWindow::MODE_KEY] ?? null);
+
 		$this->init();
 		if ($this->getErrors())
 		{
@@ -1944,14 +2349,84 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			'ENTITY_ID' => $this->item->getId(),
 			'ENTITY_DATA' => $this->editorAdapter->getEntityData(),
 			'ADDITIONAL_FIELDS_DATA' => $this->getAdditionalFieldsData(),
+			'RICH_TEXT_FILE_FIELD_INFOS_JSON' => RichTextFileFieldConfigurator::collectConfiguredFieldInfosJson(
+				$this->editorAdapter->getEntityFields(),
+			),
 		];
 
 		return $result;
 	}
 
+	private function extractPersonPhotoInput(array &$data): Result
+	{
+		$result = new Result();
+		if (!\CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId)
+			|| (!array_key_exists('photo', $data) && !array_key_exists('PHOTO', $data)))
+		{
+			return $result;
+		}
+		$value = $data['photo'] ?? $data['PHOTO'] ?? null;
+		unset($data['photo'], $data['PHOTO']);
+		$field = $this->factory->getFieldsCollection()->getField('PHOTO');
+		if (!$this->factory->isPersonEnabled() || !$field instanceof Field\Photo || !$field->isDiskManaged())
+		{
+			return $result;
+		}
+		if ($value === null || $value === 0 || $value === '0')
+		{
+			return $result->setData(['input' => 0]);
+		}
+		$current = (int)$this->item->get('PHOTO');
+		if ($current > 0 && ($value === $current || $value === (string)$current))
+		{
+			return $result->setData(['input' => $current]);
+		}
+		if (!is_array($value) || !is_string($value['uploadToken'] ?? null)
+			|| !is_array($value['context'] ?? null) || !array_key_exists('fileId', $value))
+		{
+			return $result->addError(new Error('PHOTO_FILE_NOT_ALLOWED', 'PHOTO_FILE_NOT_ALLOWED'));
+		}
+		return \Bitrix\Crm\Service\PhotoUploadGrant::verify(
+			$value['uploadToken'], $value['context'], $value['fileId'], [
+				'userId' => $this->userID, 'fieldName' => 'PHOTO', 'entityTypeId' => $this->entityTypeId,
+				'entityId' => $this->item->getId(), 'categoryId' => (int)$this->item->getCategoryId(),
+			],
+		);
+	}
+
 	protected function processItemFieldValues(array $data): array
 	{
 		$setData = [];
+		$unavailableFieldNames = $this->getUnavailableSystemFieldNames();
+
+		unset($data[Item::FIELD_NAME_FM], $data['HAS_PHONE'], $data['HAS_EMAIL'], $data['HAS_IMOL']);
+		if (
+			CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId)
+			&& $this->factory->isPersonEnabled()
+		)
+		{
+			unset($data[Item::FIELD_NAME_TITLE]);
+		}
+		if (
+			CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId)
+			&& $this->factory->isMultiFieldsEnabled()
+		)
+		{
+			$multifieldData = [];
+			foreach (['PHONE', 'EMAIL', 'WEB', 'IM'] as $type)
+			{
+				if (isset($data[$type]) && is_array($data[$type]))
+				{
+					$multifieldData[$type] = $data[$type];
+				}
+			}
+			if ($multifieldData !== [])
+			{
+				$multifields = $this->item->get(Item::FIELD_NAME_FM);
+				Multifield\Assembler::updateCollectionByArray($multifields, $multifieldData);
+				$setData[Item::FIELD_NAME_FM] = $multifields;
+			}
+		}
 
 		global $USER_FIELD_MANAGER;
 		\CCrmUserType::NormalizeMoneyFieldsForSave($data, $this->factory->getUserFieldsInfo());
@@ -1959,12 +2434,34 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 
 		$parentTypeId = (int)($data['PARENT_TYPE_ID'] ?? 0);
 		$parentId = (int)($data['PARENT_ID'] ?? 0);
+		$parentFieldNameOfTheContext = null;
 		if ($parentTypeId > 0 && $parentId > 0)
 		{
-			$data[ParentFieldManager::getParentFieldName($parentTypeId)] = $parentId;
+			$parentFieldNameOfTheContext = ParentFieldManager::getParentFieldName($parentTypeId);
+			// A visible field of the link sent by the form is the choice of the user, an empty one too:
+			// the context fills the link only when the form has no say in it.
+			if (
+				!array_key_exists($parentFieldNameOfTheContext, $data)
+				|| in_array($parentFieldNameOfTheContext, $unavailableFieldNames, true)
+			)
+			{
+				$data[$parentFieldNameOfTheContext] = $parentId;
+			}
 		}
 		foreach ($data as $name => $value)
 		{
+			if (
+				in_array($name, $unavailableFieldNames, true)
+				&& !(
+					$name === $parentFieldNameOfTheContext
+					&& $this->isParentOfTheContextAccepted($parentTypeId, $parentId)
+				)
+			)
+			{
+				// The field was not in the form of this user, so nothing sent under its key is their input.
+				continue;
+			}
+
 			$field = $this->factory->getFieldsCollection()->getField($name);
 			if (!$field)
 			{
@@ -2024,8 +2521,19 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 						}
 					}
 				}
+				elseif (
+					$userType === 'address'
+					&& !$field->isMultiple()
+					&& $this->item->isNew()
+					&& $this->isCopyMode()
+					&& $this->getCopiedItemFrom()
+				)
+				{
+					$value = $this->prepareAddressValueForCopy($value, $field->getName());
+				}
 				elseif ($userType === DoubleType::USER_TYPE_ID)
 				{
+					$value = preg_replace('/(?<=[0-9]) +(?=[0-9])/', '', $value);
 					$value = str_replace(',', '.', $value);
 				}
 				elseif (
@@ -2063,7 +2571,192 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			$setData[$name] = $value;
 		}
 
+		return $this->completeCopyFromSource($setData, $unavailableFieldNames);
+	}
+
+	/**
+	 * Whether a new item takes the parent the card was opened in the context of, although the field of
+	 * that link is hidden from the user. The link is not their input into the hidden field but the
+	 * scenario "create from the card of the parent", so it is kept for a parent they may read. An existing
+	 * item keeps the link it has.
+	 */
+	private function isParentOfTheContextAccepted(int $parentTypeId, int $parentId): bool
+	{
+		return
+			$this->item->isNew()
+			&& Container::getInstance()->getUserPermissions()->item()->canRead($parentTypeId, $parentId)
+		;
+	}
+
+	/**
+	 * System fields hidden from the user who is saving, in the names of the factory (API-08). Empty
+	 * while the feature is off and for a portal that configured nothing.
+	 *
+	 * @return string[]
+	 */
+	private function getUnavailableSystemFieldNames(): array
+	{
+		if (!EntityType::isValid($this->getEntityTypeID()))
+		{
+			return [];
+		}
+
+		if ($this->unavailableSystemFieldNames === null)
+		{
+			$categoryId = $this->item->isCategoriesSupported() ? $this->item->getCategoryId() : null;
+
+			$this->unavailableSystemFieldNames = ServiceLocator::getInstance()
+				->get(SurfaceAvailability::class)
+				->unavailableNames(
+					EntityType::fromId($this->getEntityTypeID()),
+					$categoryId === null ? null : [$categoryId],
+					Container::getInstance()->getUserPermissions()->getUserId(),
+					NameDictionary::Canonical,
+				)
+			;
+		}
+
+		return $this->unavailableSystemFieldNames;
+	}
+
+	/**
+	 * The same question about the pipeline of the source of a copy.
+	 *
+	 * @return string[]
+	 */
+	private function getSystemFieldNamesUnavailableIn(Item $source): array
+	{
+		$categoryId = $source->isCategoriesSupported() ? $source->getCategoryId() : null;
+		$categoryIdOfTheCopy = $this->item->isCategoriesSupported() ? $this->item->getCategoryId() : null;
+		if ($categoryId === $categoryIdOfTheCopy)
+		{
+			return $this->getUnavailableSystemFieldNames();
+		}
+
+		return ServiceLocator::getInstance()
+			->get(SurfaceAvailability::class)
+			->unavailableNames(
+				EntityType::fromId($this->getEntityTypeID()),
+				$categoryId === null ? null : [$categoryId],
+				Container::getInstance()->getUserPermissions()->getUserId(),
+				NameDictionary::Canonical,
+			)
+		;
+	}
+
+	private function getItemJsonWithoutUnavailableSystemFields(): array
+	{
+		$json = $this->item->jsonSerialize();
+		$unavailableFieldNames = $this->getUnavailableSystemFieldNames();
+		if ($unavailableFieldNames === [])
+		{
+			// The search index carries the fields of the client as well, closed in the client itself.
+			return EditorAdapter::closesAClientInTheSearchIndexToTheReader($this->getEntityTypeID())
+				? array_diff_key($json, Container::getInstance()->getItemConverter()->convertKeysToCamelCase(
+					[EditorAdapter::SEARCH_INDEX_FIELD_NAME => true],
+				))
+				: $json
+			;
+		}
+
+		// The search index of the item is made of its fields and of its client, the closed ones among them.
+		$unavailableKeys = Container::getInstance()->getItemConverter()->convertKeysToCamelCase(
+			array_fill_keys([...$unavailableFieldNames, EditorAdapter::SEARCH_INDEX_FIELD_NAME], true),
+		);
+
+		return array_diff_key($json, $unavailableKeys);
+	}
+
+	/**
+	 * In copy mode the values of the fields hidden from the saving user are taken from the source on
+	 * the server: those fields never reached the form, so without this the copy would be poorer than
+	 * the original it is made of. The copy does not show them to the user either.
+	 *
+	 * Only a field hidden both in the pipeline of the source and in the pipeline of the copy is taken:
+	 * a field open in the pipeline of the copy would show the user a value the source does not show
+	 * them.
+	 *
+	 * The client is the one composite field of the card that takes its visible parts out of the form
+	 * along with a hidden one: with the company hidden the contacts do not reach the form either, and
+	 * the other way round. Such a visible part is taken from the source as well - unless the pipeline
+	 * of the source hides it.
+	 *
+	 * The right to read the source is already checked in {@see getCopiedItemFrom()}; with no source
+	 * there is nothing to take, and the copy is assembled of the form alone.
+	 *
+	 * A value the factory generates is never taken, as on the mobile card
+	 * ({@see \Bitrix\CrmMobile\Controller\EntityDetails}): the number is unique, and the copy is given one of its
+	 * own after the save, the way a copy whose form sends no number is.
+	 *
+	 * @param string[] $unavailableFieldNames the fields hidden in the pipeline of the copy
+	 */
+	private function completeCopyFromSource(array $setData, array $unavailableFieldNames): array
+	{
+		if ($unavailableFieldNames === [] || !$this->isCopyMode())
+		{
+			return $setData;
+		}
+
+		$source = $this->getCopiedItemFrom();
+		if ($source === null)
+		{
+			return $setData;
+		}
+
+		$unavailableInTheSource = $this->getSystemFieldNamesUnavailableIn($source);
+		$partsOfTheHiddenClient = ServiceLocator::getInstance()
+			->get(CompositeFieldRegistry::class)
+			->partsOfTheHiddenClient(EntityType::fromId($this->getEntityTypeID()), $unavailableFieldNames)
+		;
+		$names = [
+			...array_intersect($unavailableFieldNames, $unavailableInTheSource),
+			...array_diff($partsOfTheHiddenClient, $unavailableFieldNames, $unavailableInTheSource),
+		];
+
+		foreach ($names as $name)
+		{
+			// A name of a layer of its own - a type of a multifield, say - is not a field of the
+			// factory, and the block owning that layer completes a copy of it in its own place.
+			$field = $this->factory->getFieldsCollection()->getField($name);
+			if (
+				array_key_exists($name, $setData)
+				|| $field === null
+				|| $field->isAutoGenerated()
+				|| !$source->hasField($name)
+			)
+			{
+				continue;
+			}
+
+			$setData[$name] = $source->get($name);
+		}
+
 		return $setData;
+	}
+
+	/**
+	 * The editors of the client and of the company of ours send their value under a key of their own, not
+	 * under the names of the fields. A field hidden from the one who copies takes its value from the
+	 * source, so such a key of the request is dropped along with the field.
+	 */
+	private function withoutEditorsOfFieldsHiddenInTheCopy(array $data): array
+	{
+		if (!$this->isCopyMode())
+		{
+			return $data;
+		}
+
+		$unavailableFieldNames = $this->getUnavailableSystemFieldNames();
+		if (in_array(EditorAdapter::FIELD_CLIENT, $unavailableFieldNames, true))
+		{
+			unset($data[EditorAdapter::FIELD_CLIENT_DATA_NAME]);
+		}
+		if (in_array(Item::FIELD_NAME_MYCOMPANY_ID, $unavailableFieldNames, true))
+		{
+			unset($data[EditorAdapter::FIELD_MY_COMPANY_DATA_NAME]);
+		}
+
+		return $data;
 	}
 
 	public function compatibleAction(int $entityTypeId, int $entityId): ?Json
@@ -2103,6 +2796,21 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 			]);
 
 			return new Json($this->saveAction($data));
+		}
+		if ($action === 'FIND_DUPLICATES')
+		{
+			$params = is_array($requestData['PARAMS'] ?? null) ? $requestData['PARAMS'] : [];
+			if (($params['ENTITY_TYPE_NAME'] ?? '') !== CCrmOwnerType::ResolveName($entityTypeId))
+			{
+				return new Json(['ERROR' => 'The entity type is not supported in current context.']);
+			}
+
+			$search = new DynamicDuplicateSearch($entityTypeId, Container::getInstance()->getContext()->getUserId());
+
+			return new Json($search->find(
+				is_array($params['GROUPS'] ?? null) ? $params['GROUPS'] : [],
+				is_array($params['IGNORED_ITEMS'] ?? null) ? $params['IGNORED_ITEMS'] : [],
+			));
 		}
 
 		return null;
@@ -2199,8 +2907,11 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 	{
 		return (
 			!$this->item->isNew()
-			&& DocumentGeneratorManager::getInstance()->isDocumentButtonAvailable()
 			&& $this->factory->isDocumentGenerationEnabled()
+			&& DocumentGeneratorManager::getInstance()->isDocumentButtonAvailableFor(
+				DocumentGeneratorManager::getInstance()->getCrmOwnerTypeProvider($this->getEntityTypeID()),
+				$this->getEntityId(),
+			)
 		);
 	}
 
@@ -2287,6 +2998,49 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		]);
 	}
 
+	private function getDuplicateControlConfig(): array
+	{
+		if (
+			!CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId)
+			|| !$this->factory->isMultiFieldsEnabled()
+			|| !DuplicateControl::isControlEnabledFor($this->entityTypeId)
+		)
+		{
+			return [];
+		}
+
+		Loc::loadMessages(dirname(__DIR__, 3) . '/classes/general/crm_component_helper.php');
+
+		$ignoredItems = [];
+		if ($this->entityID > 0)
+		{
+			$ignoredItems[] = [
+				'ENTITY_TYPE_ID' => $this->entityTypeId,
+				'ENTITY_ID' => $this->entityID,
+			];
+		}
+
+		return [
+			'enabled' => true,
+			'isSingleMode' => $this->entityID > 0,
+			'serviceUrl' => (string)$this->getServiceUrl(),
+			'entityTypeName' => CCrmOwnerType::ResolveName($this->entityTypeId),
+			'groups' => [
+				'phone' => [
+					'groupType' => 'communication',
+					'communicationType' => 'PHONE',
+					'groupSummaryTitle' => Loc::getMessage('CRM_COMPONENT_HELPER_DUP_CTRL_PHONE_SUMMARY_TITLE'),
+				],
+				'email' => [
+					'groupType' => 'communication',
+					'communicationType' => 'EMAIL',
+					'groupSummaryTitle' => Loc::getMessage('CRM_COMPONENT_HELPER_DUP_CTRL_EMAIL_SUMMARY_TITLE'),
+				],
+			],
+			'ignoredItems' => $ignoredItems,
+		];
+	}
+
 	protected function getEditorContext(): array
 	{
 		if ($this->context)
@@ -2332,6 +3086,11 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		foreach ($this->parseParentIdsFromRequest() as $fieldName => $parentIdentifier)
 		{
 			$context[$fieldName] = $parentIdentifier->getEntityId();
+		}
+
+		if ($this->isContactsWindowMode)
+		{
+			$context[ContactsWindow::MODE_KEY] = 'Y';
 		}
 
 		$this->context = $context;
@@ -2550,6 +3309,55 @@ abstract class FactoryBased extends BaseComponent implements Controllerable, Sup
 		}
 
 		return false;
+	}
+
+	private function prepareAddressValueForCopy(mixed $value, string $fieldName): mixed
+	{
+		if (!is_string($value) || $value === '')
+		{
+			return $value;
+		}
+
+		if (preg_match('/^[0-9]+_del$/D', $value) === 1)
+		{
+			return '';
+		}
+
+		if (!Loader::includeModule('fileman') || !Loader::includeModule('location'))
+		{
+			return $value;
+		}
+
+		$addressFields = null;
+		try
+		{
+			$addressFields = \Bitrix\Location\Entity\Address::fromJson($value)->toArray();
+		}
+		catch (\Exception|\TypeError $exception)
+		{
+			$valueParts = explode('|', $value);
+			$addressId = (int)($valueParts[2] ?? 0);
+			if ($addressId > 0)
+			{
+				$sourceValue = $this->getCopiedItemFrom()?->get($fieldName);
+				$sourceValueParts = is_string($sourceValue) ? explode('|', $sourceValue) : [];
+				$sourceAddressId = (int)($sourceValueParts[2] ?? 0);
+				if ($addressId !== $sourceAddressId)
+				{
+					$value = $valueParts[0] . '|' . $valueParts[1] . '|0';
+				}
+			}
+			$addressFields = AddressType::getAddressFieldsByValue($value);
+		}
+		if ($addressFields === null)
+		{
+			return $value;
+		}
+
+		$addressFields['id'] = 0;
+		$addressFields['links'] = [];
+
+		return \Bitrix\Main\Web\Json::encode($addressFields);
 	}
 
 	/**

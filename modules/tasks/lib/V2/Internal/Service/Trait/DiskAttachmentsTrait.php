@@ -19,7 +19,8 @@ trait DiskAttachmentsTrait
 			return $fields;
 		}
 
-		$oldFileIds = (array)($fullData[UserField::TASK_ATTACHMENTS] ?? []);
+		$oldFileIds = $fullData[UserField::TASK_ATTACHMENTS] ?? [];
+		$oldFileIds = $oldFileIds === false ? [] : (array)$oldFileIds;
 
 		$detachedFileIds = array_diff($oldFileIds, $newFileIds);
 		if (empty($detachedFileIds))

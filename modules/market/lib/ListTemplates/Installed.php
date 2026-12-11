@@ -12,9 +12,12 @@ use Bitrix\Market\Application\Action;
 use Bitrix\Market\Application\License;
 use Bitrix\Market\Application\ApplicationLimit;
 use Bitrix\Market\Application\Versions;
+use Bitrix\Market\Internal\Enum\InstalledApplicationGroup;
 use Bitrix\Market\Rest\Actions;
 use Bitrix\Market\Rest\Transport;
 use Bitrix\Market\Toolbar;
+use Bitrix\Market\Public\Provider\InstalledApplicationProvider;
+use Bitrix\Market\Public\Provider\Params\InstalledApplicationListParams;
 use Bitrix\Rest\AppTable;
 use Bitrix\Rest\Engine\Access;
 use Bitrix\Rest\Marketplace\Client;
@@ -26,7 +29,20 @@ class Installed extends BaseTemplate
 {
 	private const FILTER_UPDATES = 'updates';
 
+	private const PAGE_SIZE = 20;
+
 	private bool $toolbarInfoEnabled = false;
+
+	private ?string $group = null;
+
+	public function setGroup(?string $group): void
+	{
+		if (!in_array($group, [null, ...InstalledApplicationGroup::values()], true))
+		{
+			throw new \InvalidArgumentException('Invalid installed application group.');
+		}
+		$this->group = $group;
+	}
 
 	public function enableToolbarInfo(): void
 	{
@@ -51,11 +67,13 @@ class Installed extends BaseTemplate
 		if (!$this->result['ADMIN']) {
 			ShowError(Loc::getMessage('RMI_ACCESS_DENIED'));
 			die;
-		} elseif (!OAuthService::getEngine()->isRegistered()) {
+		}
+		if (!OAuthService::getEngine()->isRegistered()) {
 			try {
 				OAuthService::register();
 				OAuthService::getEngine()->getClient()->getApplicationList();
-			} catch (SystemException $e) {
+			}
+			catch (SystemException $e) {
 				ShowError($e->getMessage());
 				die;
 			}
@@ -80,63 +98,103 @@ class Installed extends BaseTemplate
 		$request = Context::getCurrent()->getRequest();
 		$isFilterUpdates = $request->get('updates') == 'Y' || (isset($this->requestParams['updates']) && $this->requestParams['updates'] == 'Y');
 		if ($isFilterUpdates) {
-			$this->result['SELECTED_TAG'] = Installed::FILTER_UPDATES;
+			$this->result['SELECTED_TAG'] = self::FILTER_UPDATES;
 		}
 
 		$isApplicationLimitMode = $this->isApplicationLimitMode();
-		if ($isApplicationLimitMode) {
-			$countedApplicationCodes = (new ApplicationLimit())->getCountedApplicationCodes();
-			$filter = [
-				'!=STATUS' => AppTable::STATUS_LOCAL,
-				'=INSTALLED' => AppTable::INSTALLED,
-				'=CODE' => $countedApplicationCodes,
-			];
-			if (empty($countedApplicationCodes)) {
-				unset($filter['=CODE']);
-				$filter['=ID'] = 0;
+		$grouped = (new InstalledApplicationProvider())->getGroups(new InstalledApplicationListParams(
+			limitMode: $isApplicationLimitMode,
+			updatesOnly: $isFilterUpdates || (($this->filter['tag'] ?? null) === self::FILTER_UPDATES),
+			group: $this->group,
+			page: max(1, $this->page),
+			pageSize: self::PAGE_SIZE,
+		));
+		$groupCodes = [];
+		if ($grouped !== null)
+		{
+			$rows = [];
+			$this->result['groups'] = [];
+			$this->result['CURRENT_APPS_CNT'] = $grouped['totalCount'];
+			if ($isApplicationLimitMode)
+			{
+				$this->result['VIBE_PLUS_LIMIT_MODE'] = true;
+			}
+			foreach ($grouped['groups'] as $group => $page)
+			{
+				$groupCodes[$group] = [];
+				foreach ($page->getApplications() as $application)
+				{
+					$groupCodes[$group][] = $application->getOriginalCode();
+					$rows[] = $application->toLegacyArray();
+				}
+				$this->result['groups'][$group] = [
+					'apps' => [],
+					'pages' => $page->getPages(),
+					'cur_page' => $page->getCurrentPage(),
+					'apps_count' => $page->getCount(),
+				];
+			}
+		}
+		else
+		{
+			if ($isApplicationLimitMode) {
+				$countedApplicationCodes = (new ApplicationLimit())->getCountedApplicationCodes();
+				$filter = [
+					'!=STATUS' => AppTable::STATUS_LOCAL,
+					'=INSTALLED' => AppTable::INSTALLED,
+					'=CODE' => $countedApplicationCodes,
+				];
+				if (empty($countedApplicationCodes)) {
+					unset($filter['=CODE']);
+					$filter['=ID'] = 0;
+				}
+
+				$this->result['VIBE_PLUS_LIMIT_MODE'] = true;
+			}
+			else {
+				$filter = [
+					'!=STATUS' => AppTable::STATUS_LOCAL,
+					'=ACTIVE' => AppTable::ACTIVE,
+				];
 			}
 
-			$this->result['VIBE_PLUS_LIMIT_MODE'] = true;
-		} else {
-			$filter = [
-				'!=STATUS' => AppTable::STATUS_LOCAL,
-				'=ACTIVE' => AppTable::ACTIVE,
-			];
+			if (
+				!$isApplicationLimitMode
+				&& (
+					(isset($this->filter['tag']) && $this->filter['tag'] == self::FILTER_UPDATES)
+					|| $isFilterUpdates
+				)
+			) {
+				$filter['=CODE'] = array_keys(Client::getAvailableUpdate());
+			}
+
+			$this->result['CURRENT_APPS_CNT'] = $this->getCountApps($filter);
+
+			$navigation = new PageNavigation('market_installed_nav');
+			$navigation->allowAllRecords(false)
+				->setPageSize(self::PAGE_SIZE)
+				->setCurrentPage($this->page)
+				->setRecordCount($this->result['CURRENT_APPS_CNT'])
+			;
+
+			$this->result['CUR_PAGE'] = $navigation->getCurrentPage();
+			$this->result['PAGES'] = $navigation->getPageCount();
+
+			$dbApps = AppTable::getList([
+				'filter' => $filter,
+				'select' => [
+					'*',
+					'MENU_NAME' => 'LANG.MENU_NAME',
+				],
+				'offset' => $navigation->getOffset(),
+				'limit' => $navigation->getLimit(),
+			]);
+			$rows = $dbApps->fetchAll();
 		}
-
-		if (
-			!$isApplicationLimitMode
-			&& (
-				(isset($this->filter['tag']) && $this->filter['tag'] == Installed::FILTER_UPDATES)
-				|| $isFilterUpdates
-			)
-		) {
-			$filter['=CODE'] = array_keys(Client::getAvailableUpdate());
-		}
-
-		$this->result['CURRENT_APPS_CNT'] = $this->getCountApps($filter);
-
-		$navigation = new PageNavigation('market_installed_nav');
-		$navigation->allowAllRecords(false)
-			->setPageSize(20)
-			->setCurrentPage($this->page)
-			->setRecordCount($this->result['CURRENT_APPS_CNT']);
-
-		$this->result['CUR_PAGE'] = $navigation->getCurrentPage();
-		$this->result['PAGES'] = $navigation->getPageCount();
 
 		$appCodes = [];
 		$this->result['APPS'] = [];
-		$dbApps = AppTable::getList([
-			'filter' => $filter,
-			'select' => [
-				'*',
-				'MENU_NAME' => 'LANG.MENU_NAME',
-			],
-			'offset' => $navigation->getOffset(),
-			'limit' => $navigation->getLimit(),
-		]);
-		while ($app = $dbApps->Fetch()) {
+		foreach ($rows as $app) {
 			$appCodes[] = $app['CODE'];
 			$app['APP_STATUS'] = AppTable::getAppStatusInfo($app, '');
 			if (isset($app['APP_STATUS']['MESSAGE_REPLACE']['#DAYS#'])) {
@@ -157,7 +215,14 @@ class Installed extends BaseTemplate
 					$this->result['APPS'][$key]['CODE'] = $app['CODE'] ?? null;
 					$this->result['APPS'][$key]['VER'] = $app['VER'] ?? null;
 					$this->result['APPS'][$key]['VER_TO_INSTALL'] = $app['VER'] ?? null;
-					$this->result['APPS'][$key]['VERSIONS_FORMAT'] = Versions::getTextChanges((array)$app['VERSIONS']);
+					$sanitizedVersions = array_map(
+						static fn($text): string => Versions::sanitizeText((string)$text),
+						(array)($app['VERSIONS'] ?? []),
+					);
+					$this->result['APPS'][$key]['VERSIONS_FORMAT'] = Versions::getHistory(
+						Versions::getTextChanges($sanitizedVersions),
+						(array)($app['VERSION_DATES'] ?? []),
+					);
 					$this->result['APPS'][$key]['NAME'] = $app['NAME'] ?? null;
 					$this->result['APPS'][$key]['ICON'] = $app['ICON'] ?? null;
 					$this->result['APPS'][$key]['DESC'] = $app['DESC'] ?? null;
@@ -187,8 +252,9 @@ class Installed extends BaseTemplate
 
 		$unpublishedApps = array_diff($appCodes, $publishedApps);
 
-		foreach ($this->result['APPS'] as &$appItem) {
-			$appItem['UNPUBLISHED'] = (in_array($appItem['CODE'], $unpublishedApps)) ? 'Y' : 'N';
+		foreach ($this->result['APPS'] as $originalCode => &$appItem) {
+			$unpublishedCode = $grouped !== null ? $originalCode : $appItem['CODE'];
+			$appItem['UNPUBLISHED'] = (in_array($unpublishedCode, $unpublishedApps)) ? 'Y' : 'N';
 
 			$appItem['REST_ACCESS'] = Access::isAvailable($appItem['CODE']) && Access::isAvailableCount(Access::ENTITY_TYPE_APP, $appItem['CODE']);
 			if (!$appItem['REST_ACCESS']) {
@@ -213,7 +279,21 @@ class Installed extends BaseTemplate
 		}
 		unset($appItem);
 
-		$this->result['APPS'] = array_values($this->result['APPS']);
+		if ($grouped !== null)
+		{
+			foreach ($groupCodes as $group => $codes)
+			{
+				foreach ($codes as $code)
+				{
+					$this->result['groups'][$group]['apps'][] = $this->result['APPS'][$code];
+				}
+			}
+			$this->result['APPS'] = [];
+		}
+		else
+		{
+			$this->result['APPS'] = array_values($this->result['APPS']);
+		}
 	}
 
 	private function applyToolbarInfo(): void
@@ -239,7 +319,7 @@ class Installed extends BaseTemplate
 		return [
 			[
 				'name' => Loc::getMessage('MARKET_NEED_UPDATING', ['#COUNT#' => $numUpdates]),
-				'value' => Installed::FILTER_UPDATES,
+				'value' => self::FILTER_UPDATES,
 			],
 		];
 	}

@@ -240,6 +240,7 @@ abstract class AbstractCategoryCommand implements CommandInterface
 		$values = [
 			Stage::name => $stage->getName(),
 			Stage::color => $stage->getColor(),
+			Stage::description => $stage->getDescription(),
 			Stage::semantics => $stage->getSemantics()?->internalToStorageValue(),
 			Stage::sort => $stage->getSort(),
 			Stage::isSystem => $stage->getIsSystem(),
@@ -316,6 +317,7 @@ abstract class AbstractCategoryCommand implements CommandInterface
 			->setCategoryId($stored->categoryId)
 			->setName($stored->name)
 			->setColor($stored->color ?? '')
+			->setDescription($stored->description ?? '')
 			->setSemantics(StageSemantics::internalFromStorageValue($stored->semantics))
 			->setSort($stored->sort)
 			->setIsSystem($stored->isSystem)

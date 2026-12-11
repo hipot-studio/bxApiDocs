@@ -1048,6 +1048,8 @@ class User extends \IRestService
 
 		if(isset($userFields['ID']) && $userFields['ID'] > 0)
 		{
+			$userFields['ID'] = (int)$userFields['ID'];
+
 			if($bAdmin || ($USER->getID() == $userFields['ID'] && $USER->CanDoOperation('edit_own_profile')))
 			{
 				self::checkTypeFields($userFields);

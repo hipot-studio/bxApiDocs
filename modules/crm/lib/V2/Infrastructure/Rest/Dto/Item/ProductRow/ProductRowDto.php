@@ -42,7 +42,7 @@ use Bitrix\Rest\V3\Dto\Dto;
  * made per request, by the mapper.
  */
 #[Title('CRM product row')]
-final class ProductRowDto extends Dto
+class ProductRowDto extends Dto
 {
 	#[Filterable]
 	#[Sortable]

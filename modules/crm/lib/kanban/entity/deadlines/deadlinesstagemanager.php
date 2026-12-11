@@ -7,6 +7,9 @@ use Bitrix\Crm\Item\Quote as QuoteItem;
 use Bitrix\Crm\Kanban\Entity\Deadlines\Stagefilters\StageFilter;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Router;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SurfaceAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\Date;
@@ -53,6 +56,31 @@ class DeadlinesStageManager
 		$factory = Container::getInstance()->getFactory($entityTypeId);
 
 		return $factory !== null && $factory->isListViewSupported(Router::LIST_VIEW_DEADLINES);
+	}
+
+	/**
+	 * The columns of the view are the periods of the date of an item: an item standing in a column tells
+	 * its date, so the view is not for a reader the date is closed to - in any pipeline of the type, since
+	 * the board has no other axis to fall back to.
+	 */
+	public static function isDateFieldClosedTo(int $entityTypeId, int $readerId): bool
+	{
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return false;
+		}
+
+		return ServiceLocator::getInstance()->get(SurfaceAvailability::class)->isUnavailable(
+			EntityType::fromId($entityTypeId),
+			null,
+			$readerId,
+			self::dateFieldByEntityType($entityTypeId),
+		);
+	}
+
+	public static function isDateFieldClosedToCurrentUser(int $entityTypeId): bool
+	{
+		return self::isDateFieldClosedTo($entityTypeId, Container::getInstance()->getContext()->getUserId());
 	}
 
 	public function __construct(int $entityTypeId)

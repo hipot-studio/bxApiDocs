@@ -4,6 +4,9 @@ namespace Bitrix\Crm\Recurring\Entity\Item;
 use Bitrix\Crm\Binding\DealContactTable;
 use Bitrix\Crm\DealRecurTable;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyFromFields;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyIntent;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\SaveActor;
 use Bitrix\Crm\Integration\BizProc\Starter\CrmStarter;
 use Bitrix\Crm\Integration\BizProc\Starter\Dto\DocumentDto;
 use Bitrix\Crm\Integration\BizProc\Starter\Dto\RunDataDto;
@@ -347,13 +350,20 @@ class DealExist extends DealEntity
 	{
 		$result = new Main\ORM\Data\AddResult();
 		$dealController = $this->getControllerInstance();
+		$factory = Container::getInstance()->getFactory(\CCrmOwnerType::Deal);
+		$source = $factory?->getItem((int)$this->templateId);
+		$copyPlan = $source === null ? null : (new DiskCopyFromFields())->prepare(
+			$source, $fields, $factory, SaveActor::current() ?: \CCrmSecurityHelper::GetCurrentUserID(),
+		);
+		$newDealId = 0;
 
 		try
 		{
-			$newDealId = $dealController->Add($fields, false, [
+			$save = static fn() => $dealController->Add($fields, false, [
 				'DISABLE_TIMELINE_CREATION' => 'Y',
-				'DISABLE_USER_FIELD_CHECK' => true
+				'DISABLE_USER_FIELD_CHECK' => true,
 			]);
+			$newDealId = $copyPlan === null ? $save() : DiskCopyIntent::run($copyPlan, $save);
 
 			if ($newDealId)
 			{
@@ -372,9 +382,16 @@ class DealExist extends DealEntity
 				$result->addError(new Main\Error($dealController->LAST_ERROR));
 			}
 		}
-		catch (Main\SystemException $exception)
+		catch (\Throwable $exception)
 		{
 			$result->addError(new Main\Error($exception->getMessage(), $exception->getCode()));
+		}
+		finally
+		{
+			if ($copyPlan !== null && !$newDealId)
+			{
+				$copyPlan->cleanup();
+			}
 		}
 
 		return $result;

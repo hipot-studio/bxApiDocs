@@ -6,6 +6,7 @@ namespace Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\Config;
 
 use Bitrix\Tasks\Internals\TaskObject;
 use Bitrix\Tasks\Processor;
+use Bitrix\Tasks\V2\Internal\Service\Task\Prepare\Add\CheckListLinkContext;
 
 class RuntimeData
 {
@@ -16,6 +17,7 @@ class RuntimeData
 	private array $fullTaskData;
 	private TaskObject $task;
 	private array $clonedAttachmentIds = [];
+	private ?CheckListLinkContext $checkListLinkAnnouncement = null;
 
 	public function __construct(
 		?Processor\Task\Result $shiftResult = null,
@@ -31,6 +33,22 @@ class RuntimeData
 	public function getShiftResult(): ?Processor\Task\Result
 	{
 		return $this->shiftResult;
+	}
+
+	/**
+	 * The link written inside the transaction, kept here until the transaction is over: both announcements it
+	 * owes the portal leave in a background job, and a queued job survives a rollback the task does not.
+	 */
+	public function getCheckListLinkAnnouncement(): ?CheckListLinkContext
+	{
+		return $this->checkListLinkAnnouncement;
+	}
+
+	public function setCheckListLinkAnnouncement(?CheckListLinkContext $context): RuntimeData
+	{
+		$this->checkListLinkAnnouncement = $context;
+
+		return $this;
 	}
 
 	public function setShiftResult(?Processor\Task\Result $shiftResult): RuntimeData

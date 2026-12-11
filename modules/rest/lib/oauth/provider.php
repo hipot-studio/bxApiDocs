@@ -4,7 +4,9 @@ namespace Bitrix\Rest\OAuth;
 
 use Bitrix\Main\SystemException;
 use Bitrix\Rest\AuthProviderInterface;
+use Bitrix\Rest\Engine\Access;
 use Bitrix\Rest\Event\Session;
+use Bitrix\Rest\Internal\Exception\Payment\FeatureNotAvailableOnCurrentPlanExceptionInterface;
 use Bitrix\Rest\OAuthService;
 use Bitrix\Main\Type\DateTime;
 
@@ -29,6 +31,14 @@ class Provider implements AuthProviderInterface
 	{
 		if($userId > 0)
 		{
+			if (is_string($clientId) && Access::isMarketApplicationLimitDenied($clientId))
+			{
+				return [
+					'error' => FeatureNotAvailableOnCurrentPlanExceptionInterface::ERROR_CODE,
+					'error_description' => FeatureNotAvailableOnCurrentPlanExceptionInterface::DEFAULT_MESSAGE,
+				];
+			}
+
 			$additionalParams = $this->getTokenParams(array(), $userId);
 
 			$client = $this->getClient();

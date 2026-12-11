@@ -39,6 +39,7 @@ use Bitrix\Crm\Statistics\LeadConversionStatisticsEntry;
 use Bitrix\Crm\Tracking;
 use Bitrix\Crm\UserField\Visibility\VisibilityManager;
 use Bitrix\Crm\UtmTable;
+use Bitrix\Crm\V2\Internal\Service\SystemField\HiddenRequiredFieldGuard;
 use Bitrix\Main\Application;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type;
@@ -1938,6 +1939,7 @@ class CAllCrmDeal
 					$fieldsToCheck,
 					Crm\Attribute\FieldOrigin::UNDEFINED,
 					(is_array($options['FIELD_CHECK_OPTIONS'] ?? null) ? $options['FIELD_CHECK_OPTIONS'] : [])
+						+ [Crm\Attribute\FieldAttributeManager::OPTION_SEPARATE_HIDDEN_SYSTEM_FIELDS => true]
 				);
 
 				$requiredSystemFields = isset($requiredFields[Crm\Attribute\FieldOrigin::SYSTEM])
@@ -1956,6 +1958,24 @@ class CAllCrmDeal
 						$e = new CAdminException($validationErrors);
 						$this->checkExceptions[] = $e;
 						$this->LAST_ERROR .= $e->GetString();
+					}
+				}
+
+				// A required field hidden from the user is refused without its name and without a check
+				// exception: the exception would open the window of a field the user cannot see.
+				$hiddenRequiredFields = $requiredFields[Crm\Attribute\FieldAttributeManager::HIDDEN_SYSTEM_FIELDS]
+					?? [];
+				if (!empty($hiddenRequiredFields))
+				{
+					$validator = new Crm\Entity\DealValidator($ID, $fieldsToCheck);
+					$hiddenValidationErrors = [];
+					foreach ($hiddenRequiredFields as $fieldName)
+					{
+						if (!$validator->checkFieldPresence($fieldName, $hiddenValidationErrors))
+						{
+							$this->LAST_ERROR .= HiddenRequiredFieldGuard::getMessage() . '<br>';
+							break;
+						}
 					}
 				}
 			}
@@ -3359,6 +3379,22 @@ class CAllCrmDeal
 		);
 		$event->send();
 
+		// The row is written past the update operation, so the pull event is not sent by it.
+		$item = Container::getInstance()->getFactory(CCrmOwnerType::Deal)?->getItem($ID);
+		$kanbanEntity = Crm\Kanban\Entity::getInstance(CCrmOwnerType::DealName);
+		if ($item && $kanbanEntity)
+		{
+			Container::getInstance()->getPullEventsQueue()->scheduleItemUpdatedEvent(
+				new ItemIdentifier(CCrmOwnerType::Deal, $ID),
+				$kanbanEntity->createPullItem($item->getCompatibleData()),
+				[
+					'TYPE' => CCrmOwnerType::DealName,
+					'SKIP_CURRENT_USER' => false,
+					'CATEGORY_ID' => $newCategoryID,
+				],
+			);
+		}
+
 		return DealCategoryChangeError::NONE;
 	}
 
@@ -4018,7 +4054,7 @@ class CAllCrmDeal
 			return $result;
 		}
 
-		return new class($result) extends \CDBResult
+		return new class($result, self::TABLE_NAME) extends \Bitrix\Crm\Entity\CommentsResult
 		{
 			protected function AfterFetch(&$res)
 			{

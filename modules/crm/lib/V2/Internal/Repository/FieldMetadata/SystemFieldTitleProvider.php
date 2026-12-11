@@ -187,7 +187,7 @@ final class SystemFieldTitleProvider
 	/** @return array<int, array{0: string, 1: string}> */
 	private function getMultifieldLegacyCandidates(EntityType $entityType, string $fieldName): array
 	{
-		if (!EntityTypeSettings::of($entityType)->hasMultifields())
+		if (!EntityTypeSettings::of($entityType)->hasMultifieldsInV2Contract())
 		{
 			return [];
 		}

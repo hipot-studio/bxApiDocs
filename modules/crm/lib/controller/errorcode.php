@@ -14,6 +14,7 @@ abstract class ErrorCode
 	public const MODULE_NOT_INSTALLED = 'MODULE_NOT_INSTALLED';
 	public const NOT_FOUND = 'NOT_FOUND';
 	public const FILE_NOT_FOUND = 'FILE_NOT_FOUND';
+	public const FILE_NOT_ALLOWED = 'FILE_NOT_ALLOWED';
 	public const ENTITY_NOT_SUPPORTED = 'ENTITY_TYPE_NOT_SUPPORTED';
 	public const OWNER_NOT_FOUND = 'OWNER_NOT_FOUND';
 	public const REQUIRED_ARG_MISSING = 'REQUIRED_ARG_MISSING';
@@ -88,6 +89,18 @@ abstract class ErrorCode
 		return new Error(
 			Loc::getMessage('CRM_TYPE_ITEM_NOT_FOUND'),
 			static::NOT_FOUND
+		);
+	}
+
+	public static function getFileNotAllowedError(string $fieldTitle): Error
+	{
+		static::loadMessages();
+
+		return new Error(
+			Loc::getMessage('CRM_COMMON_ERROR_FILE_NOT_ALLOWED', [
+				'#FIELD#' => $fieldTitle,
+			]),
+			static::FILE_NOT_ALLOWED,
 		);
 	}
 

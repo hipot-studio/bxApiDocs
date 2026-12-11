@@ -14,7 +14,7 @@ use Bitrix\Main;
 use Bitrix\Rest\Engine\Access;
 use Bitrix\Rest\Engine\Access\HoldEntity;
 use Bitrix\Rest\Internal\Entity\Application\AppInstallCompletionMode;
-use Bitrix\Rest\Internal\Integration\Bitrix24\UpsellHelperCodeProvider;
+use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
 use Bitrix\Main\Loader;
 use Bitrix\Rest\Preset\Data\Element;
 use Bitrix\Rest\Preset\Provider;
@@ -480,9 +480,9 @@ class RestIntegrationEditComponent extends CBitrixComponent implements Main\Engi
 		if (!$this->canEditIntegrationById($integrationId))
 		{
 			return [
-				'helperCode' => $this->getUnavailableHelperCode(
-					'limit_subscription_market_access_buy_marketplus',
-				),
+				'helperCode' => (new TariffAccessService())->isVibePlusTariffLineAvailable()
+					? 'limit_why_pay_tariff_vibe'
+					: 'limit_subscription_market_access_buy_marketplus',
 			];
 		}
 
@@ -492,9 +492,13 @@ class RestIntegrationEditComponent extends CBitrixComponent implements Main\Engi
 		)
 		{
 			return [
-				'helperCode' => $this->getUnavailableHelperCode(
-					Access::getHelperCode(Access::ACTION_INSTALL, Access::ENTITY_TYPE_INTEGRATION),
-				),
+				'helperCode' => (new TariffAccessService())->isVibePlusTariffLineAvailable()
+					? 'limit_why_pay_tariff_vibe'
+					: Access::getHelperCode(
+						Access::ACTION_INSTALL,
+						Access::ENTITY_TYPE_INTEGRATION,
+						$requestData['ID'],
+					),
 			];
 		}
 
@@ -534,9 +538,9 @@ class RestIntegrationEditComponent extends CBitrixComponent implements Main\Engi
 			|| !Access::isAvailableCount(Access::ENTITY_TYPE_INTEGRATION)
 		)
 		{
-			$result['helperCode'] = $this->getUnavailableHelperCode(
-				Access::getHelperCode(Access::ACTION_INSTALL, Access::ENTITY_TYPE_INTEGRATION),
-			);
+			$result['helperCode'] = (new TariffAccessService())->isVibePlusTariffLineAvailable()
+				? 'limit_why_pay_tariff_vibe'
+				: Access::getHelperCode(Access::ACTION_INSTALL, Access::ENTITY_TYPE_INTEGRATION);
 			return $result;
 		}
 
@@ -582,13 +586,6 @@ class RestIntegrationEditComponent extends CBitrixComponent implements Main\Engi
 		}
 
 		return $result;
-	}
-
-	private function getUnavailableHelperCode(
-		string $fallback,
-	): string
-	{
-		return (new UpsellHelperCodeProvider())->getHelperCode($fallback);
 	}
 
 	public function analyticAction()

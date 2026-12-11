@@ -99,7 +99,7 @@ final class CopyDashboardOperation
 		$copied = $response->getData();
 		if ($response->hasErrors() || !is_array($copied) || !$copied)
 		{
-			return Refusal::unavailableDashboard($response->getErrors(), $context);
+			return Refusal::unavailableDashboard($response->getErrors(), $context, $response->getSourceError());
 		}
 
 		$copyExternalId = (int)($copied['id'] ?? 0);

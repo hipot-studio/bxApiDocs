@@ -5,7 +5,6 @@ namespace Bitrix\Rest\V3\Structure;
 use Bitrix\Rest\V3\Dto\Dto;
 use Bitrix\Rest\V3\Dto\DtoCollection;
 use Bitrix\Rest\V3\Dto\DtoField;
-use Bitrix\Rest\V3\Dto\DtoFieldsCollection;
 use Bitrix\Rest\V3\Dto\Meta\FieldMetaInterface;
 use Bitrix\Rest\V3\Dto\PropertyHelper;
 use Bitrix\Rest\V3\Dto\TypeHelper;
@@ -122,7 +121,7 @@ final class SelectStructure extends Structure
 						throw new UnknownDtoPropertyException($dto->getShortName(), $rootField);
 					}
 
-					self::processNestedSelectPath($item, $structure, $request, $fields);
+					self::processNestedSelectPath($item, $structure, $request, $dto);
 				}
 				else
 				{
@@ -215,20 +214,22 @@ final class SelectStructure extends Structure
 		return false;
 	}
 
+	/**
+	 * Errors name the DTO the select is validated against: the request of a field method carries
+	 * the DTO of the resource, not the one describing a field.
+	 */
 	private static function processNestedSelectPath(
 		string $field,
 		self $structure,
 		Request $request,
-		DtoFieldsCollection $fields,
+		Dto $dto,
 	): void
 	{
 		$root = explode('.', $field, 2)[0];
-		$rootField = $fields->getMeta($root);
+		$rootField = $dto->getFields()->getMeta($root);
 		if ($rootField === null)
 		{
-			$parentDto = self::getDto($request->getDtoClass());
-
-			throw new UnknownDtoPropertyException($parentDto->getShortName(), $root);
+			throw new UnknownDtoPropertyException($dto->getShortName(), $root);
 		}
 
 		if (self::isOrmRelationField($rootField))
@@ -245,9 +246,7 @@ final class SelectStructure extends Structure
 			return;
 		}
 
-		$parentDto = self::getDto($request->getDtoClass());
-
-		throw new UnknownDtoPropertyException($parentDto->getShortName(), $field);
+		throw new UnknownDtoPropertyException($dto->getShortName(), $field);
 	}
 
 	/**

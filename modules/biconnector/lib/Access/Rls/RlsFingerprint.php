@@ -10,6 +10,8 @@ use Bitrix\Main\Config\Option;
  * Every part of the canon is length-prefixed, so no two different conditions glue into the same string.
  * The collation and the flat form do not take part: they change how a condition is applied, not which rows pass.
  * Employees of a department condition do not take part either: the condition is the set of departments.
+ * A value condition takes part with the values it was expanded to: departments of an employee rule are read
+ * into employees, or their names, for each request, so a change of the members changes the fingerprint.
  * The fingerprint is signed with the portal secret; a valid secret is never replaced, a new one changes every
  * fingerprint.
  */

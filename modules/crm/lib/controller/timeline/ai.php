@@ -2,9 +2,6 @@
 
 namespace Bitrix\Crm\Controller\Timeline;
 
-use Bitrix\Bizproc\Starter\Dto\ContextDto;
-use Bitrix\Bizproc\Starter\Enum\Scenario as BizprocScenario;
-use Bitrix\Bizproc\Starter\Starter;
 use Bitrix\Crm\Activity\Mail\CopilotThreadCollector;
 use Bitrix\Crm\Activity\Mail\Message;
 use Bitrix\Crm\Activity\Provider\Email;
@@ -18,6 +15,9 @@ use Bitrix\Crm\Copilot\AiQualityAssessment\ViewModeEnum;
 use Bitrix\Crm\Copilot\CallAssessment\CallAssessmentItemChecker;
 use Bitrix\Crm\Copilot\CallAssessment\ItemFactory;
 use Bitrix\Crm\Copilot\CallAssessment\PromptsChecker;
+use Bitrix\Crm\Copilot\ManualLaunch\AccessGuard;
+use Bitrix\Crm\Copilot\ManualLaunch\Admission;
+use Bitrix\Crm\Copilot\ManualLaunch\Availability;
 use Bitrix\Crm\Copilot\Pipeline\PipelineExecutor;
 use Bitrix\Crm\Copilot\Pipeline\StepContext;
 use Bitrix\Crm\Copilot\PullManager;
@@ -28,25 +28,26 @@ use Bitrix\Crm\Integration\AI\Dto\FillItemFieldsFromCallTranscriptionPayload;
 use Bitrix\Crm\Integration\AI\Dto\MultipleFieldFillPayload;
 use Bitrix\Crm\Integration\AI\Dto\Scoring\ScoreCallV2Payload;
 use Bitrix\Crm\Integration\AI\Dto\SingleFieldFillPayload;
-use Bitrix\Crm\Integration\AI\Enum\GlobalSetting;
 use Bitrix\Crm\Integration\AI\ErrorCode as AIErrorCode;
 use Bitrix\Crm\Integration\AI\Feedback;
 use Bitrix\Crm\Integration\AI\Field\MultipleValueMerger;
 use Bitrix\Crm\Integration\AI\JobRepository;
+use Bitrix\Crm\Integration\AI\Model\QueueTable;
 use Bitrix\Crm\Integration\AI\Operation\FillItemFieldsFromCallTranscription;
 use Bitrix\Crm\Integration\AI\Operation\Scenario;
 use Bitrix\Crm\Integration\AI\Operation\ScoreCallV2;
-use Bitrix\Crm\Integration\AI\Operation\SelectCallScoreScript;
-use Bitrix\Crm\Integration\AI\Operation\TranscribeCallRecording;
 use Bitrix\Crm\Integration\AI\Result;
+use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\Integration\StorageManager;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Settings\CopilotSettings;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Context;
 use Bitrix\Crm\Service\Factory;
+use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\ClientDataProvider;
 use Bitrix\Crm\Service\Timeline\Config;
 use Bitrix\Crm\Service\UserPermissions;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ArgumentOutOfRangeException;
 use Bitrix\Main\DI\ServiceLocator;
@@ -59,7 +60,6 @@ use Bitrix\Main\NotSupportedException;
 use Bitrix\Main\Text\HtmlFilter;
 use Bitrix\Main\UserField\Dispatcher;
 use Bitrix\Main\Web\Json;
-use CCrmActivity;
 use CCrmActivityDirection;
 use CCrmOwnerType;
 use CUserOptions;
@@ -91,6 +91,10 @@ class AI extends Activity
 		$filters[] = new class extends ActionFilter\Base {
 			public function onBeforeAction(Event $event): ?EventResult
 			{
+				if ($event->getParameter('action')?->getName() === 'launchCopilot')
+				{
+					return null;
+				}
 				if (!AIManager::isAiCallProcessingEnabled())
 				{
 					$this->addError(ErrorCode::getAccessDeniedError());
@@ -140,219 +144,221 @@ class AI extends Activity
 	 *
 	 * @noinspection PhpUnused
 	 */
-	public function launchCopilotAction(int $activityId, int $ownerTypeId, int $ownerId, ?string $scenario = null): ?array
+	public function launchCopilotAction(
+		int $activityId,
+		int $ownerTypeId,
+		int $ownerId,
+		?string $scenario = null,
+		?string $analyticsSource = null,
+	): ?array
 	{
-		if (empty($scenario))
+		$scenario = empty($scenario) ? Scenario::FULL_SCENARIO : $scenario;
+		$locator = ServiceLocator::getInstance();
+		$container = Container::getInstance();
+		$userId = $container->getContext()->getUserId();
+		if (!$container->getUserPermissions($userId)->activity()->canRead($activityId))
 		{
-			$scenario = Scenario::FULL_SCENARIO;
-		}
+			$this->addError(ErrorCode::getAccessDeniedError());
 
-		if (!Scenario::isSupportedScenario($scenario))
+			return null;
+		}
+		$activity = $container->getActivityBroker()->getById($activityId);
+		if (!is_array($activity))
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+		$context = new StepContext(
+			activityId: $activityId,
+			userId: $userId,
+			scenarioName: $scenario,
+			isManualLaunch: true,
+			manualTarget: ItemIdentifier::createByParams($ownerTypeId, $ownerId),
+			extra: [
+				'sourceOwnerTypeId' => (int)$activity['OWNER_TYPE_ID'],
+				'sourceOwnerId' => (int)$activity['OWNER_ID'],
+			],
+		);
+		$canRead = $this->checkManualLaunchAccess(
+			static fn(): bool => $locator->get(AccessGuard::class)->canRead($context),
+			$activityId,
+			$scenario,
+		);
+		if ($canRead === null)
 		{
 			return null;
 		}
+		if (!$canRead)
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
 
+			return null;
+		}
 		$activity = $this->loadActivity($activityId, $ownerTypeId, $ownerId);
-		if (!$activity)
+		if ($activity === null)
 		{
 			return null;
 		}
 
+		if ($this->isContentClosedToTheReader($activity, $ownerTypeId, $ownerId))
+		{
+			$this->addError(ErrorCode::getNotFoundError());
+
+			return null;
+		}
+
+		$provider = $activity['PROVIDER_ID'] ?? null;
+		$anchorId = $activityId;
+		if ($provider === Email::getId() && (int)($activity['THREAD_ID'] ?? 0) > 0)
+		{
+			$root = CopilotThreadCollector::findEntityLocalRoot((int)$activity['THREAD_ID'], $ownerTypeId, $ownerId);
+			$anchorId = $root === null ? $activityId : (int)$root['ID'];
+		}
+		$scriptId = null;
+		$context = (new StepContext(
+			$anchorId, $context->getUserId(), $scenario, true, $provider, $context->getManualTarget(),
+		))
+			->withExtra('originalActivityId', $activityId)
+			->withExtra('sourceOwnerTypeId', (int)$activity['OWNER_TYPE_ID'])
+			->withExtra('sourceOwnerId', (int)$activity['OWNER_ID'])
+			->withExtra('targetOwnerTypeId', $ownerTypeId)
+			->withExtra('targetOwnerId', $ownerId)
+			->withExtra('assessmentSettingsId', $scriptId)
+			->withExtra('triggerDirection', (int)($activity['DIRECTION'] ?? 0))
+			->withExtra('fillFieldsEntityAllowed', CopilotSettings::getCurrent()->isFillFieldsEnabledFor($ownerTypeId))
+		;
+		if (
+			$provider === \Bitrix\Crm\Activity\Provider\Call::getId()
+			&& $analyticsSource === Dictionary::ELEMENT_DROP_MENU
+		)
+		{
+			$context = $context->withExtra('analyticsSource', $analyticsSource);
+		}
+		AIManager::resetGlobalSettingsCache();
+		$admission = $this->checkManualLaunchAccess(
+			static fn() => $locator->get(Admission::class)
+				->admit($context, AccessGuard::ENTRY_TIMELINE, $scriptId, 'launch'),
+			$activityId,
+			$scenario,
+		);
+		if ($admission === null)
+		{
+			return null;
+		}
+		if (!$admission->isSuccess())
+		{
+			$this->addManualLaunchErrors($admission->getErrors(), $scenario);
+
+			return null;
+		}
+		if (!in_array($ownerTypeId, AIManager::SUPPORTED_ENTITY_TYPE_IDS, true)
+			&& !(in_array($scenario, [Scenario::FILL_FIELDS_SCENARIO, Scenario::TRANSCRIBE_RECORD_SCENARIO], true)
+				&& AIManager::isEntityTypeSupported($ownerTypeId)))
+		{
+			$this->addErrors(Availability::result($scenario, [Availability::UNSUPPORTED])->getErrors());
+
+			return null;
+		}
 		if (!$this->isUpdateEnable($ownerTypeId, $ownerId))
 		{
 			return null;
 		}
-
-		if (
-			AIManager::isAiCallProcessingEnabled()
-			&& (
-				// Summarize/scoring/analyze/full stay limited to the classic Deal/Lead types; the extended
-				// Factory-based target set is allowed for fill-fields and for transcription, which targets
-				// the call activity itself rather than its owner. See fill-fields-any-entity.
-				in_array($ownerTypeId, AIManager::SUPPORTED_ENTITY_TYPE_IDS, true)
-				|| (
-					in_array(
-						$scenario,
-						[Scenario::FILL_FIELDS_SCENARIO, Scenario::TRANSCRIBE_RECORD_SCENARIO],
-						true,
-					)
-					&& AIManager::isEntityTypeSupported($ownerTypeId)
-				)
-			)
-		)
+		if (Scenario::isCallScoringScenario($scenario))
 		{
-			$activityProvider = $activity['PROVIDER_ID'] ?? null;
-
-			if (
-				$scenario === Scenario::FULL_SCENARIO
-				&& !Scenario::isManualFullScenarioAvailable($activityProvider)
-			)
+			$checker = CallAssessmentItemChecker::getInstance()->setItem(ItemFactory::getByActivityId($activityId))->run();
+			if (!$checker->isSuccess())
 			{
-				$this->addError(
-					AIErrorCode::getAIDisabledError(['sliderCode' => Scenario::FULL_OFF_SLIDER_CODE])
-				);
+				$this->addErrors($checker->getErrors());
 
 				return null;
 			}
-
-			$scenario = Scenario::filterFullScenarioByGlobalSettings($scenario);
-			if (!Scenario::isEnabledScenario($scenario))
-			{
-				$sliderCode = Scenario::getDisabledSliderCode($scenario);
-				if ($sliderCode !== null)
-				{
-					$this->addError(
-						AIErrorCode::getAIDisabledError(['sliderCode' => $sliderCode])
-					);
-				}
-				else
-				{
-					$this->addError(AIErrorCode::getAIScenarioError());
-				}
-
-				return null;
-			}
-
-			$fillFieldsEntityAllowed = CopilotSettings::getCurrent()->isFillFieldsEnabledFor($ownerTypeId);
-			if (
-				!AIManager::isFillFieldsEnabledForEntityType($ownerTypeId)
-				&& $scenario === Scenario::FILL_FIELDS_SCENARIO
-			)
-			{
-				AIManager::logger()->info(
-					'{date}: Manual fill fields launch is disabled for entity type {entityTypeId}' . PHP_EOL,
-					[
-						'activityId' => $activityId,
-						'entityTypeId' => $ownerTypeId,
-						'scenario' => $scenario,
-					],
-				);
-				$this->addError(AIErrorCode::getFillFieldsEntityDisabledError($ownerTypeId));
-
-				return null;
-			}
-
-			if (Scenario::isCallScoringScenario($scenario))
-			{
-				$checkerResult = CallAssessmentItemChecker::getInstance()
-					->setItem(ItemFactory::getByActivityId($activityId))
-					->run()
-				;
-				if (!$checkerResult->isSuccess())
-				{
-					$this->addError($checkerResult->getError());
-
-					return null;
-				}
-
-				if (AIManager::isCallScoringV2Enabled())
-				{
-					// Idempotent manual launch: if a scoring pipeline is already running for this
-					// activity, a repeated click must not relaunch steps or start a second workflow.
-					// Return a soft success so the client keeps showing the in-progress state.
-					if ($this->isCallScoringV2PipelineInProgress($activityId))
-					{
-						return [
-							'numberOfManualStarts' => $this->processNumberOfManualStarts(),
-						];
-					}
-
-					$summaryResult = $this->jobRepository->getSummarizeCallTranscriptionResultByActivity($activityId);
-					if (
-						AIManager::isEnabledInGlobalSettings(GlobalSetting::Summarize)
-						&& ($summaryResult === null || $summaryResult->isPending())
-					)
-					{
-						$launchResult = $this->launchCallScoringV2Prerequisites($activityId, $activityProvider);
-						if (!$launchResult?->isSuccess())
-						{
-							$this->addErrors($launchResult?->getErrors() ?: [AIErrorCode::getAIEngineNotFoundError()]);
-
-							return null;
-						}
-
-						return [
-							'numberOfManualStarts' => $this->processNumberOfManualStarts(),
-						];
-					}
-
-					$preflightErrors = $this->preflightCallScoringV2Limits($activityId);
-					if ($preflightErrors !== null)
-					{
-						$this->addErrors($preflightErrors);
-
-						return null;
-					}
-
-					$triggerResult = $this->fireCallAssessmentTrigger($activityId);
-					if ($triggerResult === null || !$triggerResult->isSuccess())
-					{
-						$this->addErrors($triggerResult?->getErrors() ?? []);
-						$this->addError(AIErrorCode::getAIEngineNotFoundError());
-
-						return null;
-					}
-
-					return [
-						'numberOfManualStarts' => $this->processNumberOfManualStarts(),
-					];
-				}
-			}
-
-			$executor = ServiceLocator::getInstance()->get(PipelineExecutor::class);
-			$anchorActivityId = $activityId;
-			if ($activityProvider === Email::getId())
-			{
-				$threadId = (int)($activity['THREAD_ID'] ?? 0);
-				if ($threadId > 0)
-				{
-					$rootRow = CopilotThreadCollector::findEntityLocalRoot($threadId, $ownerTypeId, $ownerId);
-					if ($rootRow !== null)
-					{
-						$anchorActivityId = (int)$rootRow['ID'];
-					}
-				}
-			}
-
-			// Manual launch fills exactly the clicked entity (ownerTypeId/ownerId) from the timeline
-			// context; the pipeline must not re-resolve the target to a priority Deal/Lead (ALG-01).
-			$context = new StepContext(
-				activityId: $anchorActivityId,
-				userId: Container::getInstance()->getContext()->getUserId(),
-				scenarioName: $scenario,
-				isManualLaunch: true,
-				manualTarget: ItemIdentifier::createByParams($ownerTypeId, $ownerId),
-			);
-			$result = $executor->startOrResume(
-				$context
-					->withActivityProvider($activityProvider)
-					->withExtra('targetOwnerTypeId', $ownerTypeId)
-					->withExtra('targetOwnerId', $ownerId)
-					->withExtra('fillFieldsEntityAllowed', $fillFieldsEntityAllowed)
-			);
-			if (!$result?->isSuccess())
-			{
-				$errors = $result?->getErrors();
-				if ($errors)
-				{
-					$this->addErrors($result?->getErrors());
-				}
-				else
-				{
-					$this->addError(AIErrorCode::getAIEngineNotFoundError());
-				}
-
-				return null;
-			}
-
-			return [
-				'numberOfManualStarts' => $this->processNumberOfManualStarts(),
-			];
 		}
 
-		$this->addError(AIErrorCode::getAIEngineNotFoundError());
+		$admissionData = $admission->getData();
+		if (isset($admissionData['snapshot']))
+		{
+			$context = $context->withLaunchSnapshot($admissionData['snapshot'], 1);
+		}
+		else
+		{
+			$context = $context->withScenarioName($admissionData['plan']->effectiveScenario);
+			if ($context->getScenarioName() === Scenario::CALL_SCORING_V2_SCENARIO)
+			{
+				$context = $context->withExtra('manualCallAssessment', true);
+			}
+		}
+		$result = $locator->get(PipelineExecutor::class)->startOrResume($context);
+		if (!$result?->isSuccess())
+		{
+			$this->addManualLaunchErrors(
+				$result?->getErrors() ?: [AIErrorCode::getAIEngineNotFoundError()], $scenario,
+			);
 
-		return null;
+			return null;
+		}
+
+		return ['numberOfManualStarts' => $this->processNumberOfManualStarts()];
+	}
+
+	/**
+	 * A failure of the access check reaches the user as a launch error, not as an internal server error.
+	 *
+	 * @return mixed the result of the check, or null when it failed
+	 */
+	private function checkManualLaunchAccess(\Closure $check, int $activityId, string $scenario): mixed
+	{
+		try
+		{
+			return $check();
+		}
+		catch (\Throwable $exception)
+		{
+			AIManager::logger()->error(
+				'{date}: {class}: Manual launch access check failed for activity {activityId}, scenario {scenario}: '
+				. '{exception}' . PHP_EOL,
+				[
+					'class' => self::class,
+					'activityId' => $activityId,
+					'scenario' => $scenario,
+					'exception' => $exception,
+				],
+			);
+			$this->addError(AIErrorCode::getJobExecutionFailedError());
+
+			return null;
+		}
+	}
+
+	/**
+	 * A letter or a call closed to the reader (the letter itself or the root of its thread in the record) is no
+	 * activity for him: its record, its transcript, its summary and the analysis of it retell what was said.
+	 */
+	private function isContentClosedToTheReader(array $activity, int $ownerTypeId, int $ownerId): bool
+	{
+		if (FormActivityConcealment::isCall($activity))
+		{
+			return $this->isContentClosedToReader($activity);
+		}
+
+		$concealment = FormActivityConcealment::forHitReader(Container::getInstance()->getContext()->getUserId());
+		if (($activity['PROVIDER_ID'] ?? null) !== Email::getId() || !$concealment->mayClose())
+		{
+			return false;
+		}
+
+		$activityIds = [(int)($activity['ID'] ?? 0)];
+		$threadId = (int)($activity['THREAD_ID'] ?? 0);
+		$rootRow = $threadId > 0
+			? CopilotThreadCollector::findEntityLocalRoot($threadId, $ownerTypeId, $ownerId)
+			: null
+		;
+		if ($rootRow !== null)
+		{
+			$activityIds[] = (int)$rootRow['ID'];
+		}
+
+		return $concealment->closedLetterIdsOf($activityIds) !== [];
 	}
 
 	/**
@@ -369,6 +375,13 @@ class AI extends Activity
 		$activity = $this->loadActivity($activityId, $ownerTypeId, $ownerId);
 		if (!$activity)
 		{
+			return null;
+		}
+
+		if ($this->isContentClosedToTheReader($activity, $ownerTypeId, $ownerId))
+		{
+			$this->addError(ErrorCode::getNotFoundError());
+
 			return null;
 		}
 
@@ -410,6 +423,13 @@ class AI extends Activity
 			return null;
 		}
 
+		if ($this->isContentClosedToTheReader($activity, $ownerTypeId, $ownerId))
+		{
+			$this->addError(ErrorCode::getNotFoundError());
+
+			return null;
+		}
+
 		$resolvedActivityId = $activityId;
 		$isEmail = $activity['PROVIDER_ID'] === Email::getId();
 		if ($isEmail)
@@ -441,14 +461,21 @@ class AI extends Activity
 
 		if ($activity['PROVIDER_ID'] === OpenLine::getId())
 		{
-			$communications = CCrmActivity::PrepareCommunicationInfos([$activityId]);
+			// The chat of a client closed to the reader in a record the activity is bound to: its title carries
+			// the name of the client, its dialog is the value of his communication. The record he opened stays.
+			$communication = ClientDataProvider::communicationOf(
+				$activityId,
+				(int)$this->getCurrentUser()?->getId(),
+				[['ENTITY_TYPE_ID' => $ownerTypeId, 'ENTITY_ID' => $ownerId]],
+			);
+			$isClientHidden = ($communication['IS_HIDDEN'] ?? false) === true;
 			$userCode = $activity['PROVIDER_PARAMS']['USER_CODE'] ?? '';
 
 			$result = [
 				'aiJobResult' => $summary,
 				'openline' => [
-					'name' => OpenLine::getChatName($userCode),
-					'dialogId' => $communications[$activityId]['VALUE'] ?? null,
+					'name' => $isClientHidden ? OpenLine::getName() : OpenLine::getChatName($userCode),
+					'dialogId' => $isClientHidden ? null : ($communication['VALUE'] ?? null),
 				],
 			];
 		}
@@ -514,6 +541,13 @@ class AI extends Activity
 			return null;
 		}
 
+		if ($this->isContentClosedToTheReader($activity, $ownerTypeId, $ownerId))
+		{
+			$this->addError(ErrorCode::getNotFoundError());
+
+			return null;
+		}
+
 		$userId = (int)$this->getCurrentUser()?->getId();
 		if ($userId)
 		{
@@ -542,7 +576,12 @@ class AI extends Activity
 			if ($assessmentSettingsId)
 			{
 				$callQualityAssessmentController = new CallQualityAssessment();
-				$callQuality = $callQualityAssessmentController->getAction($activityId, $assessmentSettingsId, new ItemIdentifier($ownerTypeId, $ownerId));
+				$callQuality = $callQualityAssessmentController->getAction(
+					$activityId,
+					$assessmentSettingsId,
+					$ownerTypeId,
+					$ownerId,
+				);
 
 				return array_merge($data, $callQuality);
 			}
@@ -879,7 +918,7 @@ class AI extends Activity
 	private function getAndCheckFillFieldsResult(int $mergeUuid): ?Result
 	{
 		$result = $this->jobRepository->getFillItemFieldsFromCallTranscriptionResultById($mergeUuid);
-		if (!$result)
+		if (!$result || $this->isOperationOfClosedCall($result))
 		{
 			$this->addError(ErrorCode::getNotFoundError());
 
@@ -906,6 +945,35 @@ class AI extends Activity
 		return $result;
 	}
 
+	/**
+	 * Whether the fields an operation filled were taken from a call closed to the user of the hit: the operation is
+	 * the child of the summary of the call ({@see JobRepository::getFillItemFieldsFromCallTranscriptionResult()}),
+	 * and the values it offers retell the talk. Nothing is read for a user nothing may be closed to.
+	 */
+	private function isOperationOfClosedCall(Result $result): bool
+	{
+		$concealment = FormActivityConcealment::forHitReader((int)Container::getInstance()->getContext()->getUserId());
+		$parentJobId = (int)$result->getParentJobId();
+		if ($parentJobId <= 0 || !$concealment->mayClose())
+		{
+			return false;
+		}
+
+		$parent = QueueTable::query()
+			->setSelect(['ENTITY_TYPE_ID', 'ENTITY_ID'])
+			->where('ID', $parentJobId)
+			->fetch()
+		;
+		if (!is_array($parent) || (int)$parent['ENTITY_TYPE_ID'] !== CCrmOwnerType::Activity)
+		{
+			return false;
+		}
+
+		$activityId = (int)$parent['ENTITY_ID'];
+
+		return isset($concealment->closedContentIdsOf([$activityId])[$activityId]);
+	}
+
 	private function processNumberOfManualStarts(): int
 	{
 		$numberOfManualStarts = (int)CUserOptions::getOption(
@@ -923,154 +991,6 @@ class AI extends Activity
 		);
 
 		return $newNumberOfManualStarts;
-	}
-
-	/**
-	 * Detects whether a call scoring V2 pipeline is already in flight for the activity:
-	 * any pending transcription, script selection or scoring job means a run is in progress
-	 * (started by an earlier click / workflow), so a new manual launch must be a no-op.
-	 */
-	private function isCallScoringV2PipelineInProgress(int $activityId): bool
-	{
-		$pipelineTypeIds = [
-			TranscribeCallRecording::TYPE_ID,
-			SelectCallScoreScript::TYPE_ID,
-			ScoreCallV2::TYPE_ID,
-		];
-		foreach ($pipelineTypeIds as $typeId)
-		{
-			if ($this->jobRepository->getPendingJobByActivity($activityId, $typeId) !== null)
-			{
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	private function launchCallScoringV2Prerequisites(int $activityId, ?string $activityProvider): ?Result
-	{
-		$userId = Container::getInstance()->getContext()->getUserId();
-		if ($this->jobRepository->getTranscribeCallRecordingResultByActivity($activityId) === null)
-		{
-			return AIManager::launchCallRecordingTranscription(
-				$activityId,
-				Scenario::CALL_SCORING_V2_SCENARIO,
-				$userId,
-				isManualLaunch: true,
-				contextExtra: ['manualCallAssessment' => true],
-			);
-		}
-
-		$context = new StepContext(
-			activityId: $activityId,
-			userId: $userId,
-			scenarioName: Scenario::CALL_SCORING_V2_SCENARIO,
-			isManualLaunch: true,
-			activityProvider: $activityProvider,
-		);
-
-		return ServiceLocator::getInstance()->get(PipelineExecutor::class)->startOrResume(
-			$context->withExtra('manualCallAssessment', true),
-		);
-	}
-
-	/**
-	 * Synchronously launches the SelectCallScoreScript step so that AI request-limit errors
-	 * (which carry sliderCode in customData) reach the client and trigger the limit slider —
-	 * the same UX as FILL_FIELDS_SCENARIO has via PipelineExecutor. The bizproc activity
-	 * CBPCrmGetCallAssessmentActivity reuses the pending job we create here.
-	 *
-	 * Returns the errors to surface, or null if no pre-flight action was needed / it succeeded.
-	 */
-	private function preflightCallScoringV2Limits(int $activityId): ?array
-	{
-		$transcriptionResult = $this->jobRepository->getTranscribeCallRecordingResultByActivity($activityId);
-
-		if ($transcriptionResult === null)
-		{
-			$userId = Container::getInstance()->getContext()->getUserId();
-			$launchResult = AIManager::launchCallRecordingTranscription(
-				$activityId,
-				Scenario::resolveCallScoringScenarioName(),
-				$userId,
-				isManualLaunch: true,
-			);
-
-			return $launchResult->isSuccess()
-				? null
-				: $this->filterOutDuplicateJobErrors($launchResult->getErrors())
-			;
-		}
-
-		if (!$transcriptionResult->isSuccess())
-		{
-			return null;
-		}
-
-		if ($this->jobRepository->getPendingJobByActivity($activityId, SelectCallScoreScript::TYPE_ID) !== null)
-		{
-			return null;
-		}
-
-		$transcription = (string)($transcriptionResult->getPayload()?->transcription ?? '');
-		if ($transcription === '')
-		{
-			return null;
-		}
-
-		$launchResult = AIManager::launchSelectCallScoringScript(
-			$activityId,
-			$transcription,
-			Container::getInstance()->getContext()->getUserId(),
-			isManualLaunch: true,
-		);
-
-		return $launchResult->isSuccess()
-			? null
-			: $this->filterOutDuplicateJobErrors($launchResult->getErrors())
-		;
-	}
-
-	/**
-	 * A duplicate-job error means the step is already running or already finished — a normal state for
-	 * a repeated click, not a launch failure. It must not abort the pre-flight: the caller returns
-	 * before firing the call assessment trigger, so the button would stay a no-op for as long as the
-	 * finished job row exists. The workflow activity re-runs the step on its own
-	 * (CBPCrmGetCallAssessmentActivity::launchSelectScript drops the previous job first).
-	 */
-	private function filterOutDuplicateJobErrors(array $errors): ?array
-	{
-		$blockingErrors = array_values(
-			array_filter(
-				$errors,
-				static fn(Error $error) => $error->getCode() !== AIErrorCode::JOB_ALREADY_EXISTS,
-			),
-		);
-
-		return $blockingErrors ?: null;
-	}
-
-	/**
-	 * Manual scenario launch from the timeline does not pick a specific assessment script —
-	 * we pass AssessmentSettingsId=0 and let the bizproc activity (SelectCallScoreScript) auto-select.
-	 */
-	private function fireCallAssessmentTrigger(int $activityId): ?\Bitrix\Main\Result
-	{
-		if (!Loader::includeModule('bizproc'))
-		{
-			return null;
-		}
-
-		return Starter::getByScenario(BizprocScenario::onEvent)
-			->setContext(new ContextDto('crm'))
-			->addEvent('CrmCallAssessmentTrigger', [], [
-				'ActivityId' => $activityId,
-				'AssessmentSettingsId' => 0,
-				'UserId' => Container::getInstance()->getContext()->getUserId(),
-			])
-			->start()
-		;
 	}
 
 	protected function removeEntityBadgeByOwner(ItemIdentifier $identifier): void
@@ -1297,5 +1217,88 @@ class AI extends Activity
 		}
 
 		return $json;
+	}
+
+	private function addManualLaunchErrors(array $errors, string $scenario): void
+	{
+		foreach ($errors as $error)
+		{
+			if ($error->getCode() === Availability::READ_DENIED)
+			{
+				$this->addError(ErrorCode::getAccessDeniedError());
+			}
+			elseif (in_array($error->getCode(), [Availability::RESULT_CHANGED, Availability::UNSUPPORTED], true))
+			{
+				$customData = $error->getCustomData();
+				$hasWebContext =
+					is_array($customData)
+					&& ($customData['version'] ?? null) === 1
+					&& ($customData['scenario'] ?? null) === $scenario
+					&& is_array($customData['reasons'] ?? null)
+					&& array_is_list($customData['reasons'])
+					&& is_array($customData['missingPermissions'] ?? null)
+					&& array_is_list($customData['missingPermissions'])
+				;
+				$reasonCodes = [];
+				if ($hasWebContext)
+				{
+					foreach ($customData['reasons'] as $reason)
+					{
+						if (
+							!is_array($reason)
+							|| !is_string($reason['message'] ?? null)
+							|| !in_array($reason['code'] ?? null, [
+								Availability::PERMISSIONS_REQUIRED,
+								Availability::DISABLED,
+								Availability::SCENARIO_DISABLED,
+								Availability::READ_DENIED,
+								Availability::EDIT_DENIED,
+								Availability::UNSUPPORTED,
+								Availability::RESULT_CHANGED,
+							], true)
+							|| in_array($reason['code'], $reasonCodes, true)
+						)
+						{
+							$hasWebContext = false;
+
+							break;
+						}
+						$reasonCodes[] = $reason['code'];
+					}
+					$permissionOrder = \Bitrix\Crm\Copilot\ManualLaunch\PermissionMap::ORDER;
+					$previousPosition = -1;
+					foreach ($customData['missingPermissions'] as $permission)
+					{
+						$position = is_array($permission)
+							? array_search($permission['id'] ?? null, $permissionOrder, true)
+							: false
+						;
+						if (
+							$position === false
+							|| $position <= $previousPosition
+							|| !is_string($permission['name'] ?? null)
+						)
+						{
+							$hasWebContext = false;
+
+							break;
+						}
+						$previousPosition = $position;
+					}
+				}
+				if ($hasWebContext && in_array($error->getCode(), $reasonCodes, true))
+				{
+					$this->addError($error);
+				}
+				else
+				{
+					$this->addErrors(Availability::result($scenario, [$error->getCode()])->getErrors());
+				}
+			}
+			else
+			{
+				$this->addError($error);
+			}
+		}
 	}
 }

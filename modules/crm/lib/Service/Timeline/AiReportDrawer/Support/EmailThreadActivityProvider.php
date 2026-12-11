@@ -5,6 +5,8 @@ namespace Bitrix\Crm\Service\Timeline\AiReportDrawer\Support;
 use Bitrix\Crm\Activity\Email\Read\ThreadProvider;
 use Bitrix\Crm\Activity\Provider\Email;
 use Bitrix\Crm\ActivityTable;
+use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 
 final class EmailThreadActivityProvider
 {
@@ -27,8 +29,8 @@ final class EmailThreadActivityProvider
 			return [];
 		}
 
-		return ActivityTable::query()
-			->setSelect(['ID', 'START_TIME', 'SETTINGS'])
+		$letters = ActivityTable::query()
+			->setSelect(['ID', 'TYPE_ID', 'PROVIDER_ID', 'START_TIME', 'SETTINGS'])
 			->where('THREAD_ID', $threadId)
 			->where('BINDINGS.OWNER_TYPE_ID', $ownerTypeId)
 			->where('BINDINGS.OWNER_ID', $ownerId)
@@ -37,5 +39,15 @@ final class EmailThreadActivityProvider
 			->setLimit(ThreadProvider::MAX_THREAD)
 			->fetchAll()
 		;
+
+		// The parties of a letter closed to the reader are none of his.
+		$closedIds = FormActivityConcealment::forHitReader((int)Container::getInstance()->getContext()->getUserId())
+			->closedLetterIdsAmong($letters)
+		;
+
+		return array_values(array_filter(
+			$letters,
+			static fn (array $letter): bool => !isset($closedIds[(int)$letter['ID']]),
+		));
 	}
 }

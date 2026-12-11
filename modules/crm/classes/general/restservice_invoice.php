@@ -5,6 +5,7 @@ if(!CModule::IncludeModule('rest'))
 }
 
 use Bitrix\Rest\RestException;
+use Bitrix\Crm\Settings\OldInvoiceSunset;
 use Bitrix\Crm\Integration\DiskManager;
 use Bitrix\Crm\Integration\StorageFileType;
 use Bitrix\Crm\Settings\RestSettings;
@@ -124,15 +125,16 @@ class CCrmInvoiceRestService extends IRestService
 	public static function OnRestServiceBuildDescription()
 	{
 		$callback = array(__CLASS__, 'processEvent');
+		$invoiceCallback = array(__CLASS__, 'processInvoiceRestMethod');
 		return array(
 			'crm' => array(
-				'crm.invoice.fields' => array('CCrmInvoiceRestService', 'fields'),
-				'crm.invoice.list' => array('CCrmInvoiceRestService', 'getList'),
-				'crm.invoice.get' => array('CCrmInvoiceRestService', 'get'),
-				'crm.invoice.add' => array('CCrmInvoiceRestService', 'add'),
-				'crm.invoice.update' => array('CCrmInvoiceRestService', 'update'),
-				'crm.invoice.delete' => array('CCrmInvoiceRestService', 'delete'),
-				'crm.invoice.getexternallink' => array('CCrmInvoiceRestService', 'getExternalLink'),
+				'crm.invoice.fields' => $invoiceCallback,
+				'crm.invoice.list' => $invoiceCallback,
+				'crm.invoice.get' => $invoiceCallback,
+				'crm.invoice.add' => $invoiceCallback,
+				'crm.invoice.update' => $invoiceCallback,
+				'crm.invoice.delete' => $invoiceCallback,
+				'crm.invoice.getexternallink' => $invoiceCallback,
 				'crm.vat.fields' => array('CCrmRestVat', 'fields'),
 				'crm.vat.list' => array('CCrmRestVat', 'getList'),
 				'crm.vat.get' => array('CCrmRestVat', 'get'),
@@ -167,6 +169,31 @@ class CCrmInvoiceRestService extends IRestService
 				)
 			)
 		);
+	}
+
+	public static function processInvoiceRestMethod($params, $nav, CRestServer $server)
+	{
+		if (OldInvoiceSunset::isExportOnly())
+		{
+			throw new RestException('Old invoices are no longer available.', 'CRM_OLD_INVOICE_DISABLED', 403);
+		}
+
+		$callbacks = array(
+			'crm.invoice.fields' => 'fields',
+			'crm.invoice.list' => 'getList',
+			'crm.invoice.get' => 'get',
+			'crm.invoice.add' => 'add',
+			'crm.invoice.update' => 'update',
+			'crm.invoice.delete' => 'delete',
+			'crm.invoice.getexternallink' => 'getExternalLink',
+		);
+		$method = $callbacks[$server->getMethod()] ?? null;
+		if ($method === null)
+		{
+			throw new RestException('Method not found.', RestException::ERROR_METHOD_NOT_FOUND, 404);
+		}
+
+		return self::$method($params, $nav, $server);
 	}
 
 	public static function getList($params, $nav = 0, CRestServer $server)

@@ -3,6 +3,7 @@ namespace Bitrix\BIConnector\Integration\Voximplant;
 
 use Bitrix\Main\DB\SqlHelper;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class Call
 {
@@ -60,11 +61,14 @@ class Call
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'S.PORTAL_USER_ID',
 					'FIELD_TYPE' => 'int',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'PORTAL_USER' => [
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'S.PORTAL_USER_ID', "']'") . ', nullif(U.NAME, \'\'), nullif(U.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'U',
 					'JOIN' => 'INNER JOIN b_user U ON U.ID = S.PORTAL_USER_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user U ON U.ID = S.PORTAL_USER_ID',

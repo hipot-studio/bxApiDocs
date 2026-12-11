@@ -133,7 +133,7 @@ class ItemDtoGenerator implements DtoGeneratorInterface
 			{
 				$fields = array_merge($fields, $this->getProductsFields());
 			}
-			if ($entityTypeSettings->hasMultifields())
+			if ($entityTypeSettings->hasMultifieldsInV2Contract())
 			{
 				$fields = array_merge($fields, $this->getMultifieldsFields());
 			}

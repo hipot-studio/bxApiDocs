@@ -230,7 +230,7 @@ final class SafeEventFormatter
 		'missing_object' => ['source', 'result', 'both', 'unknown', 'none'],
 		'result_kind' => ['original', 'newversion', 'conflictcopy', 'unknown'],
 		'delivery_status' => ['pending', 'staged', 'applied', 'done'],
-		'download_failure' => ['transport', 'http_status', 'content_length', 'body_write', 'temp_file', 'client'],
+		'download_failure' => ['transport', 'http_status', 'content_length', 'body_write', 'temp_file', 'client', 'deadline'],
 		'transport_framework_code' => [
 			'NETWORK', 'URI_SCHEME', 'URI_HOST', 'URI_PUNICODE', 'PRIVATE_IP', 'REDIRECT', 'MULTIPART', 'OTHER',
 		],

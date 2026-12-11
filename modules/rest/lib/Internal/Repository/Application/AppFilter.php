@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Rest\Internal\Repository\Application;
 
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Rest\Internal\Entity\Application\AppLicenseState;
 use Bitrix\Rest\Internal\Entity\Application\AppOrigin;
 use Bitrix\Rest\Internal\Entity\Application\AppPricingModel;
@@ -91,6 +92,41 @@ final class AppFilter
 	public function where(?ConditionTree $where): self
 	{
 		$this->where = $where;
+
+		return $this;
+	}
+
+	public function excludeImmuneCodes(array $codes): self
+	{
+		$filteredCodes = [];
+		$seen = [];
+		foreach ($codes as $code)
+		{
+			if (!is_string($code) || $code === '')
+			{
+				continue;
+			}
+
+			if (isset($seen[$code]))
+			{
+				continue;
+			}
+
+			$seen[$code] = true;
+			$filteredCodes[] = $code;
+		}
+
+		$codes = $filteredCodes;
+		if ($codes !== [])
+		{
+			$where = Query::filter();
+			if ($this->where !== null)
+			{
+				$where->where($this->where);
+			}
+
+			$this->where = $where->whereNotIn('CODE', $codes);
+		}
 
 		return $this;
 	}

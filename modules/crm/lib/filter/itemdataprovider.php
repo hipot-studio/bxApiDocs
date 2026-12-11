@@ -19,6 +19,9 @@ use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Crm\StatusTable;
 use Bitrix\Crm\UI\EntitySelector;
 use Bitrix\Crm\UtmTable;
+use Bitrix\Crm\V2\Internal\Service\SystemField\FieldDescriptionResolver;
+use Bitrix\Crm\V2\Public\EntityType;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Grid\Column\Editable\Config;
 use Bitrix\Main\Grid\Column\Editable\ListConfig;
 use Bitrix\Main\Grid\Editor;
@@ -56,6 +59,13 @@ class ItemDataProvider extends EntityDataProvider
 	protected const PRESET_DATE = 'preset_date';
 	protected const PRESET_BOOLEAN = 'preset_boolean';
 	protected const PRESET_LIST = 'preset_list';
+
+	private const MULTIFIELD_TYPE_IDS = [
+		\CCrmFieldMulti::PHONE,
+		\CCrmFieldMulti::EMAIL,
+		\CCrmFieldMulti::WEB,
+		\CCrmFieldMulti::IM,
+	];
 
 	/** @var ItemSettings */
 	protected $settings;
@@ -130,6 +140,63 @@ class ItemDataProvider extends EntityDataProvider
 				'displayFilter' => true,
 				'defaultGrid' => true,
 				'defaultFilter' => true,
+			];
+		}
+		if ($this->factory instanceof Factory\Dynamic && $this->factory->isPersonEnabled())
+		{
+			unset($fields[Item::FIELD_NAME_TITLE]['editable']);
+
+			$photoField = $this->factory->getFieldsInfo()['PHOTO'] ?? [];
+			if (($photoField['SETTINGS']['DYNAMIC_PERSON_PHOTO'] ?? null) === true)
+			{
+				$fields['PHOTO'] = [
+					'type' => static::TYPE_STRING,
+					'displayGrid' => true,
+					'displayFilter' => false,
+					'defaultGrid' => false,
+					'defaultFilter' => false,
+					'sortField' => null,
+					'customCaption' => $this->factory->getFieldCaption('PHOTO'),
+				];
+			}
+
+			$fields[Item::FIELD_NAME_LAST_NAME] = [
+				'type' => static::TYPE_STRING,
+				'displayGrid' => true,
+				'displayFilter' => true,
+				'defaultGrid' => false,
+				'defaultFilter' => false,
+			];
+			$fields[Item::FIELD_NAME_NAME] = [
+				'type' => static::TYPE_STRING,
+				'displayGrid' => true,
+				'displayFilter' => true,
+				'defaultGrid' => false,
+				'defaultFilter' => false,
+			];
+			$fields[Item::FIELD_NAME_SECOND_NAME] = [
+				'type' => static::TYPE_STRING,
+				'displayGrid' => true,
+				'displayFilter' => true,
+				'defaultGrid' => false,
+				'defaultFilter' => false,
+			];
+			$fields[Item::FIELD_NAME_HONORIFIC] = [
+				'type' => static::TYPE_LIST,
+				'displayGrid' => true,
+				'displayFilter' => true,
+				'defaultGrid' => false,
+				'defaultFilter' => false,
+				'filterOptionPreset' => static::PRESET_LIST,
+			];
+			$fields[Item::FIELD_NAME_BIRTHDATE] = [
+				'type' => static::TYPE_DATE,
+				'displayGrid' => true,
+				'displayFilter' => true,
+				'defaultGrid' => false,
+				'defaultFilter' => false,
+				'filterOptionPreset' => static::PRESET_DATE,
+				'sortField' => Item::FIELD_NAME_BIRTHDATE,
 			];
 		}
 
@@ -494,6 +561,11 @@ class ItemDataProvider extends EntityDataProvider
 			];
 		}
 
+		if ($this->factory->isMultiFieldsEnabled())
+		{
+			$this->appendMultifieldFields($fields);
+		}
+
 		if ($this->settings->isRecurring())
 		{
 			$this->appendRecurringFields($fields);
@@ -502,6 +574,39 @@ class ItemDataProvider extends EntityDataProvider
 		$this->addParentFieldsInfo($fields);
 
 		return $this->fieldsInfo = $fields;
+	}
+
+	private function appendMultifieldFields(array &$fields): void
+	{
+		foreach (self::MULTIFIELD_TYPE_IDS as $typeId)
+		{
+			$fields[$typeId] = [
+				'type' => static::TYPE_STRING,
+				'displayGrid' => CCrmOwnerType::isPossibleDynamicTypeId($this->getEntityTypeId()),
+				'displayFilter' => true,
+				'defaultGrid' => false,
+				'defaultFilter' => false,
+				'customCaption' => \CCrmFieldMulti::GetEntityTypeCaption($typeId),
+				'editable' => false,
+				'sortField' => null,
+			];
+		}
+
+		$fieldsCollection = $this->factory->getFieldsCollection();
+		foreach ([Item::FIELD_NAME_HAS_PHONE, Item::FIELD_NAME_HAS_EMAIL, Item::FIELD_NAME_HAS_IMOL] as $fieldName)
+		{
+			if ($fieldsCollection->hasField($fieldName))
+			{
+				$fields[$fieldName] = [
+					'type' => static::TYPE_BOOLEAN,
+					'displayGrid' => false,
+					'displayFilter' => true,
+					'defaultGrid' => false,
+					'defaultFilter' => false,
+					'filterOptionPreset' => static::PRESET_BOOLEAN,
+				];
+			}
+		}
 	}
 
 	protected function appendRecurringFields(array &$fields): void
@@ -637,7 +742,10 @@ class ItemDataProvider extends EntityDataProvider
 	{
 		$columns = [];
 
-		foreach ($this->getFieldsToDisplay(static::DISPLAY_IN_GRID) as $field => $fieldParams)
+		$fieldsToDisplay = $this->getFieldsToDisplay(static::DISPLAY_IN_GRID);
+		$hints = $this->getSystemFieldHints(array_keys($fieldsToDisplay));
+
+		foreach ($fieldsToDisplay as $field => $fieldParams)
 		{
 			$sort = $field;
 			if (array_key_exists('sortField', $fieldParams))
@@ -651,13 +759,20 @@ class ItemDataProvider extends EntityDataProvider
 				$editable = $editable->toArray();
 			}
 
-			$columns[] = [
+			$column = [
 				'id' => $field,
 				'name' => $this->getFieldName($field),
 				'default' => $fieldParams['defaultGrid'],
 				'sort' => $sort,
 				'editable' => $editable,
 			];
+
+			if (isset($hints[$field]))
+			{
+				$column['hint'] = $hints[$field];
+			}
+
+			$columns[] = $column;
 		}
 		if ($this->factory->isCrmTrackingEnabled())
 		{
@@ -665,6 +780,52 @@ class ItemDataProvider extends EntityDataProvider
 		}
 
 		return $columns;
+	}
+
+	/**
+	 * The description of a system field for the header of its column: column name => raw text. A column
+	 * nobody described is absent, so the header carries no key `hint` at all - the template of the grid
+	 * branches on that key and prints a node and an inline script for every column that has it.
+	 *
+	 * Asked once per page of the list and never per row (rule 6 of the decision): the texts belong to the
+	 * set of fields of the entity type, and the rows of a page share them.
+	 *
+	 * **The text goes raw.** The header sets no `hintHtml`, so the template encodes it into the attribute
+	 * and the manager of the hints encodes it again on show; a text encoded here would reach the reader
+	 * as `&lt;b&gt;` (ALG-20).
+	 *
+	 * The columns are asked for by the names the list speaks, and the service folds each of them to the
+	 * field it belongs to (API-04). A composite field of the card is shown by several columns here - the
+	 * client, an amount together with its currency - and all of them repeat the one text written for the
+	 * field of the card. No name of a derived column is spelled out in this class: the registry of the
+	 * derived representations owns that knowledge, so a field that grows a new column is covered without
+	 * a change of the surface.
+	 *
+	 * @param list<string> $columnNames
+	 * @return array<string, string>
+	 */
+	private function getSystemFieldHints(array $columnNames): array
+	{
+		$entityTypeId = $this->getEntityTypeId();
+		if ($columnNames === [] || !EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		$descriptions = ServiceLocator::getInstance()->get(FieldDescriptionResolver::class)->getDescriptionsByNames(
+			EntityType::fromId($entityTypeId),
+			$this->settings->getCategoryId(),
+			$columnNames,
+			Loc::getCurrentLang(),
+		);
+
+		$hints = [];
+		foreach ($descriptions as $columnName => $description)
+		{
+			$hints[(string)$columnName] = $description->text;
+		}
+
+		return $hints;
 	}
 
 	/**
@@ -717,7 +878,7 @@ class ItemDataProvider extends EntityDataProvider
 					'default' => $fieldParams['defaultFilter'] ?? null
 				];
 				if ($options['type'] === 'number' || $options['type'] === 'string') {
-					if ($field !== 'ID') {
+					if ($field !== 'ID' && !in_array($field, self::MULTIFIELD_TYPE_IDS, true)) {
 						$options['data'] = [
 							'additionalFilter' => [
 								'isEmpty',
@@ -868,6 +1029,17 @@ class ItemDataProvider extends EntityDataProvider
 		if ($fieldID === FilterApplier::FILTER_KEY)
 		{
 			return $this->prepareRelatedEntitiesFieldData();
+		}
+		if (
+			$fieldID === Item::FIELD_NAME_HONORIFIC
+			&& $this->factory instanceof Factory\Dynamic
+			&& $this->factory->isPersonEnabled()
+		)
+		{
+			return [
+				'params' => ['multiple' => 'N'],
+				'items' => \CCrmStatus::GetStatusList(StatusTable::ENTITY_ID_HONORIFIC),
+			];
 		}
 
 		$result = null;
@@ -1107,6 +1279,11 @@ class ItemDataProvider extends EntityDataProvider
 		$listFilter = new ListFilter($this->getEntityTypeId(), $this->getFieldsToDisplay(static::DISPLAY_IN_FILTER));
 		$listFilter->prepareListFilter($filter, $requestFilter);
 
+		if ($this->factory->isMultiFieldsEnabled())
+		{
+			$this->prepareMultifieldListFilter($filter);
+		}
+
 		// RELATED_ENTITIES is a custom dropdown registered via createRelatedEntitiesField in
 		// prepareFields(), but not in getFieldsInfo() schema. ListFilter only processes fields
 		// listed in getFieldsToDisplay(DISPLAY_IN_FILTER) which derives from getFieldsInfo(),
@@ -1115,6 +1292,29 @@ class ItemDataProvider extends EntityDataProvider
 		{
 			$filter[FilterApplier::FILTER_KEY] = $requestFilter[FilterApplier::FILTER_KEY];
 		}
+	}
+
+	/**
+	 * ListFilter writes a string field as '%PHONE', while the classic multifield filter reads the plain type key.
+	 */
+	private function prepareMultifieldListFilter(array &$filter): void
+	{
+		foreach (self::MULTIFIELD_TYPE_IDS as $typeId)
+		{
+			$prefixedKey = '%' . $typeId;
+			if (!array_key_exists($prefixedKey, $filter))
+			{
+				continue;
+			}
+
+			if (!isset($filter[$typeId]))
+			{
+				$filter[$typeId] = $filter[$prefixedKey];
+			}
+			unset($filter[$prefixedKey]);
+		}
+
+		\CCrmEntityHelper::PrepareMultiFieldFilter($filter, self::MULTIFIELD_TYPE_IDS, '=%', false);
 	}
 
 	public function prepareFilterValue(array $rawFilterValue): array

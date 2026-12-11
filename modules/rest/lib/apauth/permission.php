@@ -5,6 +5,8 @@ use Bitrix\Main;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\ORM;
+use Bitrix\Main\ORM\Data\AddStrategy\InsertIgnore;
+use Bitrix\Main\ORM\Data\AddStrategy\Trait\InsertIgnoreByDefaultTrait;
 use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 use Bitrix\Main\SystemException;
 use Bitrix\Rest\Internal\Service\PasswordPermission\PermissionListNormalizer;
@@ -38,10 +40,16 @@ use Bitrix\Rest\Preset\EventController;
 class PermissionTable extends ORM\Data\DataManager
 {
 	use DeleteByFilterTrait;
+	use InsertIgnoreByDefaultTrait;
 
 	protected static $deniedPermission = array(
 		'rating', 'entity', 'placement', 'landing_cloud', \CRestUtil::GLOBAL_SCOPE
 	);
+
+	protected static function getInsertIgnoreStrategy(): InsertIgnore
+	{
+		return new InsertIgnore(static::getEntity(), ['PASSWORD_ID', 'PERM']);
+	}
 
 	/**
 	 * Returns DB table name for entity.

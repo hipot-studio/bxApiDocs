@@ -9,6 +9,7 @@ use Bitrix\Tasks\V2\Internal\Entity\HistoryLog;
 use Bitrix\Tasks\V2\Internal\Entity\Task\ElapsedTime;
 use Bitrix\Tasks\V2\Internal\Entity\Task\Elapsed\Source;
 use Bitrix\Tasks\V2\Internal\Exception\Task\ElapsedTimeException;
+use Bitrix\Tasks\V2\Internal\Exception\Task\NegativeElapsedTimeException;
 use Bitrix\Tasks\V2\Internal\Exception\Task\ElapsedTimeNotFoundException;
 use Bitrix\Tasks\V2\Internal\Repository\ElapsedTimeRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\Mapper\ElapsedTimeMapper;
@@ -47,6 +48,7 @@ class ElapsedTimeService
 		}
 
 		$elapsedTime = $this->elapsedTimeMapper->mapToEntity($fields);
+		$this->validateDuration($elapsedTime->seconds ?? 0);
 
 		$currentDuration = $this->elapsedTimeRepository->getSum($elapsedTime->taskId);
 
@@ -97,6 +99,8 @@ class ElapsedTimeService
 		}
 
 		$elapsedTime = $this->elapsedTimeMapper->mapToEntity($fields);
+		$effectiveSeconds = $elapsedTime->seconds ?? $updatingItem->seconds ?? 0;
+		$this->validateDuration($effectiveSeconds);
 
 		if (
 			(int)$updatingItem->minutes !== (int)$elapsedTime->minutes
@@ -117,7 +121,7 @@ class ElapsedTimeService
 			taskId: $elapsedTime->taskId,
 			field: 'TIME_SPENT_IN_LOGS',
 			fromValue: $currentDuration,
-			toValue: $currentDuration - $updatingItem->seconds + $elapsedTime->seconds,
+			toValue: $currentDuration - $updatingItem->seconds + $effectiveSeconds,
 		);
 
 		$this->taskLogRepository->add($log);
@@ -176,5 +180,13 @@ class ElapsedTimeService
 		$event->send();
 
 		return true;
+	}
+
+	private function validateDuration(int $seconds): void
+	{
+		if ($seconds < 0)
+		{
+			throw new NegativeElapsedTimeException('Elapsed time cannot be negative');
+		}
 	}
 }

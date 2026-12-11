@@ -38,6 +38,7 @@ class FindResourceService
 	): FindResourceServiceResult
 	{
 		$resourceFilter['SHORT_SLOTS_ONLY'] = true;
+		$resourceFilter['AVAILABLE_ONLY'] = true;
 
 		$resourceCollection = $this->resourceRepository->getList(
 			filter: new ResourceFilter($resourceFilter),

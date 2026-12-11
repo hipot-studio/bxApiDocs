@@ -21,7 +21,7 @@ final class Industry extends AbstractFactoryBasedField
 	{
 		$items = CCrmStatus::GetStatusList(StatusTable::ENTITY_ID_INDUSTRY);
 
-		return (new EnumValueMapper($this->getId(), $items))
+		return (new EnumValueMapper($this->getId(), $items, isUseEmptyValueIfNotFound: true))
 			->process($importItemFields, $fieldBindings, $row)
 		;
 	}

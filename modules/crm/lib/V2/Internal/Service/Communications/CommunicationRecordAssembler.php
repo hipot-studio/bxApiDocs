@@ -18,6 +18,8 @@ use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\V2\Internal\Entity\Communications\CommunicationDirection;
 use Bitrix\Crm\V2\Internal\Entity\Communications\CommunicationKind;
 use Bitrix\Crm\V2\Internal\Entity\Communications\CommunicationRecord;
+use Bitrix\Crm\V2\Internal\Integration\ImOpenLines\LeadSummaryHistoryGateway;
+use Bitrix\Crm\V2\Internal\Service\Summary\SummaryConcealment;
 use Bitrix\Main\Type\Date;
 use CCrmActivity;
 use CCrmActivityDirection;
@@ -53,29 +55,57 @@ class CommunicationRecordAssembler
 {
 	private readonly JobRepository $jobRepository;
 	private readonly User $userBroker;
+	private bool $restrictedSources = false;
 
-	public function __construct(?JobRepository $jobRepository = null, ?User $userBroker = null)
+	/** @var \Closure(int): SummaryConcealment */
+	private readonly \Closure $concealmentOf;
+
+	public function __construct(
+		?JobRepository $jobRepository = null,
+		?User $userBroker = null,
+		?\Closure $concealmentOf = null,
+	)
 	{
 		$this->jobRepository = $jobRepository ?? JobRepository::getInstance();
 		$this->userBroker = $userBroker ?? Container::getInstance()->getUserBroker();
+		$this->concealmentOf = $concealmentOf ?? static fn (int $userId): SummaryConcealment => new SummaryConcealment(
+			$userId,
+		);
 	}
 
 	/**
 	 * @param array<int, array> $activities The conversations of the history, the freshest first: the
 	 * order is kept.
 	 * @param int $userId Whose rights decide whether the client of a conversation is named.
+	 * @param SummaryConcealment|null $concealment The one the caller already holds for this user, so that the
+	 * rules it has read are not read again.
 	 * @return CommunicationRecord[]
 	 */
-	public function assemble(array $activities, int $userId): array
+	public function assemble(
+		array $activities,
+		int $userId,
+		?SummaryConcealment $concealment = null,
+		bool $metadataFirst = false,
+	): array
 	{
+		$this->restrictedSources = false;
+		$summaries = null;
+		if ($metadataFirst)
+		{
+			[$activities, $summaries] = $this->collectAuthorizedSummaries($activities, $userId);
+		}
 		$activityIds = self::activityIds($activities);
 		if ($activityIds === [])
 		{
 			return [];
 		}
 
-		$this->jobRepository->warmSummarizeCacheForActivities($activityIds);
-		$summaryTargets = $this->jobRepository->getSummarizeTargetOwnersByActivity($activityIds);
+		$summaryTargets = [];
+		if (!$metadataFirst)
+		{
+			$this->jobRepository->warmSummarizeCacheForActivities($activityIds);
+			$summaryTargets = $this->jobRepository->getSummarizeTargetOwnersByActivity($activityIds);
+		}
 		$this->warmDurations(self::callIdsOf($activities));
 		$communications = $this->readCommunications($activityIds);
 		$managers = $this->userBroker->getBunchByIds(self::responsibleIds($activities));
@@ -87,13 +117,92 @@ class CommunicationRecordAssembler
 			$userId,
 		);
 
+		// A letter or a call of a record whose client is closed to the user keeps its kind, its date, its direction
+		// and its duration; its summary, theme and intent are none of his, and the closed client is told as hidden.
+		$concealment ??= ($this->concealmentOf)($userId);
+		$closed = [
+			'content' => $concealment->closedContentIdsAmong($activities),
+			'clients' => $concealment->closedClientTypeIdsOfActivities($activityIds),
+		];
+
 		$records = [];
 		foreach ($activities as $activity)
 		{
-			$records[] = $this->recordOf($activity, $userId, $communications, $managers, $summaryTargets);
+			$records[] = $this->recordOf($activity, $userId, $communications, $managers, $summaryTargets, $closed, $summaries);
 		}
 
 		return $records;
+	}
+
+	public function hasRestrictedSources(): bool
+	{
+		return $this->restrictedSources;
+	}
+
+	private function collectAuthorizedSummaries(array $activities, int $userId): array
+	{
+		$allowed = [];
+		foreach ($activities as $activity)
+		{
+			if (!$this->canReadActivity($activity, $userId))
+			{
+				$this->restrictedSources = true;
+
+				continue;
+			}
+			$allowed[] = $activity;
+		}
+		if ($allowed === [])
+		{
+			return [[], []];
+		}
+		$metadata = $this->jobRepository->getSummarizeJobMetadataByActivity(self::activityIds($allowed));
+		$jobIds = [];
+		$kept = [];
+		foreach ($allowed as $activity)
+		{
+			$id = (int)$activity['ID'];
+			$job = $metadata[$id] ?? null;
+			$owner = $job['owner'] ?? null;
+			if ($job !== null && (!$job['ownerKnown'] || ($owner !== null
+				&& !$this->canReadClient($userId, $owner->getEntityTypeId(), $owner->getEntityId()))))
+			{
+				$this->restrictedSources = true;
+
+				continue;
+			}
+			$kept[] = $activity;
+			if ($job !== null)
+			{
+				$jobIds[$id] = $job['jobId'];
+			}
+		}
+		$results = $jobIds === [] ? [] : $this->jobRepository->getSummarizeResultsByJobIds(array_values($jobIds));
+		$summaries = [];
+		foreach ($jobIds as $activityId => $jobId)
+		{
+			$summaries[$activityId] = $results[$jobId] ?? null;
+		}
+
+		return [$kept, $summaries];
+	}
+
+	protected function canReadActivity(array $activity, int $userId): bool
+	{
+		$permissions = Container::getInstance()->getUserPermissions($userId);
+		if (!CCrmActivity::CheckReadPermission((int)($activity['OWNER_TYPE_ID'] ?? 0),
+			(int)($activity['OWNER_ID'] ?? 0), $permissions->getCrmPermissions()))
+		{
+			return false;
+		}
+		if (($activity['PROVIDER_ID'] ?? '') === OpenLine::ACTIVITY_PROVIDER_ID)
+		{
+			$gateway = new LeadSummaryHistoryGateway();
+
+			return $gateway->isAvailable() && $gateway->canReadActivity((int)$activity['ID'], $userId);
+		}
+
+		return true;
 	}
 
 	/**
@@ -107,11 +216,24 @@ class CommunicationRecordAssembler
 		array $communications,
 		array $managers,
 		array $summaryTargets,
+		array $closed = [],
+		?array $summaries = null,
 	): CommunicationRecord
 	{
 		$activityId = (int)($activity['ID'] ?? 0);
-		$summary = $this->summaryOf($activityId, $userId, $summaryTargets[$activityId] ?? null);
-		[$client, $isClientHidden] = $this->clientOf($communications[$activityId] ?? null, $userId);
+		$summary = isset($closed['content'][$activityId])
+			? null
+			: ($summaries !== null
+				? ($summaries[$activityId] ?? null)
+				: $this->summaryOf($activityId, $userId, $summaryTargets[$activityId] ?? null))
+		;
+		$communication = $communications[$activityId] ?? null;
+		[$client, $isClientHidden] = isset(
+			$closed['clients'][$activityId][(int)($communication['ENTITY_TYPE_ID'] ?? 0)],
+		)
+			? [null, true]
+			: $this->clientOf($communication, $userId)
+		;
 		$summaryData = self::summaryDataOf($summary);
 
 		return new CommunicationRecord(

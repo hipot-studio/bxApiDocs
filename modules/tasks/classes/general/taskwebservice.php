@@ -9,10 +9,9 @@
  */
 
 
-use Bitrix\Main\Entity\Query\Join;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
-use Bitrix\Recyclebin\Internals\Models\RecyclebinDataTable;
 use Bitrix\Recyclebin\Internals\Models\RecyclebinTable;
+use Bitrix\Recyclebin\Recyclebin;
 use Bitrix\Tasks\Integration\Recyclebin\Manager;
 use Bitrix\Tasks\Internals\Task\Priority;
 use Bitrix\Tasks\V2\Internal\DI\Container;
@@ -27,6 +26,7 @@ if (!CModule::IncludeModule('intranet'))
 
 class CTasksWebService extends IWebService
 {
+	private const DELETED_TASKS_CHUNK_SIZE = 500;
 
 	var $arPriorities = array(
 		Priority::LOW     => 3,
@@ -723,19 +723,7 @@ class CTasksWebService extends IWebService
 		}
 
 		$query = RecyclebinTable::query()
-			->setSelect([
-				'TASK_ID' => 'ENTITY_ID',
-				'DATA' => 'RD.DATA'
-			])
-			->registerRuntimeField(
-				'RD',
-				new \Bitrix\Main\Entity\ReferenceField(
-					'RD',
-					RecyclebinDataTable::getEntity(),
-					Join::on('this.ID', 'ref.RECYCLEBIN_ID')->where('ref.ACTION', 'TASK'),
-					['join_type' => 'inner']
-				)
-			)
+			->setSelect(['ID', 'ENTITY_ID'])
 			->where('ENTITY_TYPE', '=', Manager::TASKS_RECYCLEBIN_ENTITY);
 
 		if (array_key_exists('>CHANGED_DATE', $arFilter))
@@ -748,12 +736,43 @@ class CTasksWebService extends IWebService
 		$res = $query->exec();
 
 		$ids = [];
+		$taskIds = [];
 		while ($row = $res->fetch())
 		{
-			$taskData = unserialize($row['DATA'], ['allowed_classes' => false]);
-			if ($taskData['RESPONSIBLE_ID'] == $arFilter['MEMBER'])
+			$taskIds[(int)$row['ID']] = $row['ENTITY_ID'];
+			if (count($taskIds) >= self::DELETED_TASKS_CHUNK_SIZE)
 			{
-				$ids[] = $row['TASK_ID'];
+				array_push($ids, ...$this->filterDeletedTasksByResponsible($taskIds, $arFilter['MEMBER']));
+				$taskIds = [];
+			}
+		}
+
+		if (!empty($taskIds))
+		{
+			array_push($ids, ...$this->filterDeletedTasksByResponsible($taskIds, $arFilter['MEMBER']));
+		}
+
+		return $ids;
+	}
+
+	/**
+	 * @param array<int, string> $taskIds Task ids by record id of the recycle bin.
+	 * @return string[]
+	 */
+	private function filterDeletedTasksByResponsible(array $taskIds, $responsibleId): array
+	{
+		$ids = [];
+		foreach (Recyclebin::getPayloads(array_keys($taskIds), 'TASK') as $recyclebinId => $payload)
+		{
+			$taskData = unserialize($payload, ['allowed_classes' => false]);
+			if (!is_array($taskData))
+			{
+				continue;
+			}
+
+			if (($taskData['RESPONSIBLE_ID'] ?? null) == $responsibleId)
+			{
+				$ids[] = $taskIds[$recyclebinId];
 			}
 		}
 

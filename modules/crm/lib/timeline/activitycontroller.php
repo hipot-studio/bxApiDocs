@@ -8,11 +8,14 @@ use Bitrix\Crm\Integration;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Timeline\Context;
+use Bitrix\Crm\Service\Timeline\Item\CardReader;
 use Bitrix\Crm\Timeline\Entity\NoteTable;
 use Bitrix\Crm\Timeline\LogMessage\TodoCreatedActivityData;
 use Bitrix\Crm\V2\Internal\Service\Activity\Provider\ProviderRegistry;
 use Bitrix\Crm\V2\Internal\Service\Activity\Provider\TimelineCapabilitySet;
 use Bitrix\Crm\V2\Internal\Service\Activity\Provider\TimelineParticipationInterface;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
@@ -1127,8 +1130,11 @@ class ActivityController extends EntityController
 		}
 		elseif($providerID === Activity\Provider\Notification::getId())
 		{
-			$fields['MESSAGE_INFO'] = Integration\NotificationsManager::getMessageByInfoId(
-				(int)$fields['ASSOCIATED_ENTITY_ID']
+			// The activity of the message is known here, and a page of the timeline cuts the number by itself.
+			$fields['MESSAGE_INFO'] = Integration\NotificationsManager::getMessageInfoOfActivity(
+				(int)$fields['ASSOCIATED_ENTITY_ID'],
+				(int)$ID,
+				CardReader::isPageBeingRead(),
 			);
 			$fields['PULL_TAG_NAME'] = Integration\NotificationsManager::getPullTagName();
 		}
@@ -1586,10 +1592,54 @@ class ActivityController extends EntityController
 
 		$scheduledData = $this->prepareScheduledData($scheduledData, $context->getIdentifier());
 
-		return Container::getInstance()->getTimelineScheduledItemFactory()::createItem(
+		// A push is built once for everybody who keeps the card open: its reader is not known.
+		$isPull = CardReader::isUnknown($context);
+		if ($isPull)
+		{
+			// What an earlier message noted is not about this one.
+			LegacyRowConcealment::takeNoteOfEverybody();
+		}
+		$guard = new LegacyHistoryGuard();
+		$readerId = CardReader::idOf($context);
+		if ($guard->mayCloseAnythingTo($readerId))
+		{
+			// The activity is cut by every record it is bound to, as on a page of the card.
+			$card = ['ENTITY_TYPE_ID' => $context->getEntityTypeId(), 'ENTITY_ID' => $context->getEntityId()];
+			$guard->rememberPipeline($card['ENTITY_TYPE_ID'], $card['ENTITY_ID'], $context->getEntityCategoryId());
+			$activityId = (int)($scheduledData['ID'] ?? 0);
+			$bound = CardReader::recordsOfActivities([$activityId])[$activityId] ?? [];
+			$guard->readPipelinesOfRecords($bound, $readerId);
+			// The entry reads its client while it is drawn: it is cut by the same records and the same guard.
+			CardReader::rememberRecordsOfActivities($context, $guard, [$activityId => $bound]);
+			$scheduledData = $guard
+				->withoutClosedValuesOfActivityOfRecords($scheduledData, [$card, ...$bound], $readerId, [$card]);
+		}
+
+		// An entry draws its layout as it is created, and names the records it is about by their headings.
+		$create = static fn () => Container::getInstance()->getTimelineScheduledItemFactory()::createItem(
 			$context,
 			$scheduledData
 		);
+		if (!$isPull)
+		{
+			return $create();
+		}
+
+		try
+		{
+			$item = LegacyRowConcealment::forUnknownReader($create);
+		}
+		finally
+		{
+			// The note of this entry is about no other message: it is taken here and stays with the entry.
+			$isCut = LegacyRowConcealment::takeNoteOfEverybody();
+		}
+		if ($item)
+		{
+			CardReader::rememberTheCut($item, $isCut);
+		}
+
+		return $item;
 	}
 
 	final public function notifyTimelinesAboutActivityUpdate(

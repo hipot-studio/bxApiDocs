@@ -15,16 +15,15 @@ use Bitrix\Tasks\Internals\Counter;
 use Bitrix\Tasks\Internals\Counter\Agent;
 use Bitrix\Tasks\Internals\Counter\CounterDictionary;
 use Bitrix\Tasks\Internals\Counter\CounterController;
-use Bitrix\Tasks\Internals\Counter\Push\PushSender;
 use Bitrix\Tasks\Internals\Marketing\Event\QrMobileEvent;
 use Bitrix\Tasks\Internals\Marketing\EventManager;
 
 class UserEventProcessor
 {
 	/**
-	 *
+	 * @return int[] users whose counters were changed and who are due to get a user_counter snapshot
 	 */
-	public function process(): void
+	public function process(): array
 	{
 		$deletedTasks = EventCollection::getInstance()->getTasksByEventType(EventDictionary::EVENT_AFTER_TASK_DELETE);
 
@@ -182,8 +181,7 @@ class UserEventProcessor
 		$deletedMembers = $this->handleDeleted($toDelete);
 		$members = $this->handleUpdated($toUpdate, $toDelete, $readAllUser);
 
-		$users = array_unique(array_merge($members, $deletedMembers, $readListUsers));
-		(new PushSender())->sendUserCounters($users);
+		$users = array_values(array_unique(array_merge($members, $deletedMembers, $readListUsers)));
 
 		if (!empty($efficiencyUpdated))
 		{
@@ -191,6 +189,8 @@ class UserEventProcessor
 		}
 
 		(new CollabListener())->notify($this->getResourceCollection(), EventCollection::getInstance());
+
+		return $users;
 	}
 
 	/**

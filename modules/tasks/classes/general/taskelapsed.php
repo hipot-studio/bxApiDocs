@@ -202,6 +202,11 @@ class CTaskElapsedTime
 					return false;
 			}
 
+			if ((int)($arFields['SECONDS'] ?? $arUpdatingLogItem['SECONDS']) < 0)
+			{
+				return false;
+			}
+
 			// If time changed - set CTaskElapsedItem::SOURCE_MANUAL flag
 			if (
 				($arUpdatingLogItem['MINUTES'] != $arFields['MINUTES'])

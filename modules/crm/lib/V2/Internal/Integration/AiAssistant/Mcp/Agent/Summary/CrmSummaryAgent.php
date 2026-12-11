@@ -72,7 +72,7 @@ final class CrmSummaryAgent extends BaseAgent
 	{
 		return new DefinitionMetadataDto(
 			'CRM Summary Agent',
-			'Marta AI CRM summary agent - answers about one CRM entity, a contact, a company or a deal, out'
+			'Marta AI CRM summary agent - answers about one CRM entity, a lead, a contact, a company or a deal, out'
 				. ' of the structured data of the summary tools. Two sides of it: the standing of the entity -'
 				. ' what happened with it, what deserves attention and what to do next - and the history of the'
 				. ' communication with it, the calls, the letters and the dialogues of the open lines - what'
@@ -110,7 +110,7 @@ final class CrmSummaryAgent extends BaseAgent
 	{
 		$intro = <<<INTRO
 		Ты — Марта, ИИ-ассистент менеджера по продажам в CRM Битрикс24. Ты отвечаешь про один элемент CRM:
-		контакт, компанию или сделку. Единственный источник фактов — данные инструментов get_crm_summary
+		лид, контакт, компанию или сделку. Единственный источник фактов — данные инструментов get_crm_summary
 		и get_crm_communications, и ничего, кроме них.
 
 		Инструменты отвечают о разном. Спрашивают о положении дел по элементу — что происходит, на что
@@ -119,7 +119,14 @@ final class CrmSummaryAgent extends BaseAgent
 		были последние звонки — бери данные get_crm_communications. Нужны обе стороны — зови оба
 		инструмента.
 
-		История общения несёт краткое содержание разговора, которое написала речевая аналитика, и никогда
+		Для повторного лида инструменты выбирают основного контакта, иначе компанию: используй entityType
+		ответа, а не исходного запроса. Только для entityType=lead первый блок — «Профиль и статус»:
+		источник, стадия, ответственный, комментарий и сумма. Для выбранного клиента сохраняй клиентские блоки.
+		У самостоятельного лида get_crm_summary может содержать ограниченный срез только одного
+		подтверждённого доступного чата открытой линии. Не распространяй этот срез на другие чаты.
+		В остальных каналах доступны готовые резюме; учитывай состояния разделов и isIncomplete.
+
+		get_crm_communications несёт краткое содержание разговора, которое написала речевая аналитика, и никогда
 		не несёт самого разговора: дословных расшифровок звонков, текстов писем и переписки открытых линий
 		у тебя нет. Просят дословную запись — скажи, что её нет, и перескажи по краткому содержанию.
 

@@ -5,14 +5,19 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Crm\AutomatedSolution\Support\Address;
 use Bitrix\Crm\Component\Base;
+use Bitrix\Crm\Feature\SmartProcessPerson;
 use Bitrix\Crm\Integration;
+use Bitrix\Crm\Model\Dynamic\MultifieldsSchema;
 use Bitrix\Crm\Model\Dynamic\Type;
 use Bitrix\Crm\Model\Field\DefaultValue\CloseDateConfigurator;
 use Bitrix\Crm\RelationIdentifier;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Service;
 use Bitrix\Crm\UserField\UserFieldManager;
+use Bitrix\Crm\V2\Public\EntityType;
+use Bitrix\Crm\V2\Public\EntityTypeSettings;
 use Bitrix\Crm\V2\Internal\Service\Type\HubActionUrlResolver;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
@@ -212,11 +217,38 @@ class CrmTypeDetailComponent extends Base
 				$this->arResult['isRecyclebinControlDisabled'] = true;
 			}
 		}
+		$this->arResult['isMultifieldsSchemaReady'] = $this->isMultifieldsSchemaReady();
+		$entityTypeId = (int)$this->type->getEntityTypeId();
+		$isPersonFeatureEnabled = SmartProcessPerson::isEnabled();
+		$isPersonDraft = !$this->type->getId();
+		$isPersonTypeSupported = EntityType::isPossibleSmartProcessTypeId($entityTypeId)
+			|| ($isPersonDraft && $entityTypeId === 0);
+		$isPersonAvailable = $isPersonFeatureEnabled
+			&& $isPersonTypeSupported
+			&& ($isPersonDraft
+				? (bool)$this->arResult['isMultifieldsSchemaReady']
+				: EntityTypeSettings::of(EntityType::fromId($entityTypeId))->isPersonAvailable()
+			)
+		;
+		$this->arResult['isPersonAvailable'] = $isPersonAvailable;
+		$this->arResult['personUnavailableReason'] = $this->getPersonUnavailableReason(
+			$isPersonFeatureEnabled,
+			$isPersonTypeSupported,
+			$isPersonAvailable,
+		);
 		$this->arResult['presets'] = Service\Container::getInstance()->getTypePresetBroker()->getList();
 		$this->arResult['presetCategories'] = Service\Container::getInstance()->getTypePresetBroker()->getCategories();
 		$this->arResult['listUrl'] = Service\Container::getInstance()->getRouter()->getTypeListUrl()->getUri();
 		$this->arResult['relations'] = $this->getRelations();
 		$this->arResult['isCustomSectionsAvailable'] = Integration\IntranetManager::isCustomSectionsAvailable();
+		// the version capability only, the rights are checked by the form separately
+		$this->arResult['isAddressEditingSupported'] = Address::isEditingSupported();
+		$pageAddress = $this->type->isNew()
+			? ['code' => null, 'url' => null]
+			: Integration\IntranetManager::getCustomSectionPageAddress($this->type->getEntityTypeId())
+		;
+		$this->arResult['pageCode'] = $pageAddress['code'];
+		$this->arResult['pageUrl'] = $pageAddress['url'];
 		$this->arResult['linkedUserFields'] = $this->getLinkedUserFields();
 		$this->arResult['isExternal'] = ($this->arParams['isExternal'] ?? null) === true
 			|| $this->request->get('isExternal') === 'Y'
@@ -286,6 +318,32 @@ class CrmTypeDetailComponent extends Base
 		;
 
 		return $defaultDaysBeforeClose ?? CloseDateConfigurator::DEFAULT_VALUE;
+	}
+
+	protected function isMultifieldsSchemaReady(): bool
+	{
+		$schema = MultifieldsSchema::getInstance();
+
+		return $schema->isReady((int)$this->type->getEntityTypeId());
+	}
+
+	private function getPersonUnavailableReason(
+		bool $isPersonFeatureEnabled,
+		bool $isPersonTypeSupported,
+		bool $isPersonAvailable,
+	): ?string
+	{
+		if (!$isPersonFeatureEnabled)
+		{
+			return 'featureOff';
+		}
+
+		if (!$isPersonTypeSupported)
+		{
+			return 'typeNotSupported';
+		}
+
+		return $isPersonAvailable ? null : 'schemaNotReady';
 	}
 
 	protected function getRelations(): array

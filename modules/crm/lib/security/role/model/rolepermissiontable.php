@@ -173,12 +173,22 @@ class RolePermissionTable extends DataManager
 
 			static::cleanCache();
 
-			$somethingExists = self::query()
-				->where($ct)
-				->setLimit(1)
-				->setSelect(['ID'])
-				->fetch()
-			;
+			// A lagging replica could miss a just-granted row, so the DELETE would be skipped
+			$connectionPool = Application::getInstance()->getConnectionPool();
+			$connectionPool->useMasterOnly(true);
+			try
+			{
+				$somethingExists = self::query()
+					->where($ct)
+					->setLimit(1)
+					->setSelect(['ID'])
+					->fetch()
+				;
+			}
+			finally
+			{
+				$connectionPool->useMasterOnly(false);
+			}
 
 			if ($somethingExists)
 			{

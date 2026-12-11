@@ -718,8 +718,10 @@ HTML;
 
 		if (Feature::enabled(RepeatSaleSandbox::class))
 		{
+			Loc::loadLanguageFile(__DIR__ . '/sandbox.php', 'ru');
+
 			$sandboxButton = new Button([
-				'text' => Loc::getMessage('CRM_REPEAT_SALE_SEGMENT_LIST_SANDBOX_BUTTON'),
+				'text' => Loc::getMessage('CRM_REPEAT_SALE_SEGMENT_LIST_SANDBOX_BUTTON', null, 'ru'),
 				'color' => Color::LIGHT_BORDER,
 				'icon' => Icon::COPILOT,
 				'link' => '/crm/repeat-sale-sandbox/',

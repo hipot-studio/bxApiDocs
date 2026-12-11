@@ -97,13 +97,6 @@ final class CrmSetupOnboardingAction extends BaseAction
 			return false;
 		}
 
-		if (!$this->conditionService->isCrmPresetPortal())
-		{
-			$this->rejectTriggerForUser($triggerInitDto);
-
-			return false;
-		}
-
 		if (!$this->conditionService->isUserCrmAdmin($triggerInitDto->userId))
 		{
 			$this->setNewDateStart($triggerInitDto);

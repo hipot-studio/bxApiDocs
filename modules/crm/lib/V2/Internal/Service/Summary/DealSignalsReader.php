@@ -41,14 +41,16 @@ class DealSignalsReader
 	 * of it and not of the record {@see DealDetailsReader} built, which renames them and tells a flag
 	 * as the `Y` or the `N` of the compatible form.
 	 * @param array $dealRow The row of {@see SummaryLimits::DEAL_SUMMARY_EXTRA_SELECT}.
-	 * @return array{isOverdue: bool, overdueDays: int, overdueActivities: int, silenceDays: int|null}
+	 * @param array<string, true> $closed The canonical names closed to the reader in the pipeline of the deal: a
+	 * signal counted of a closed date is not told (the date would be told by it).
+	 * @return array{isOverdue?: bool, overdueDays?: int, overdueActivities: int, silenceDays: int|null}
 	 * An open deal is overdue once the day it was planned to close on is behind, so the least a deal
 	 * that is overdue can be late by is one whole day: the planned date is a date and not a moment, and
 	 * a deal planned for today is late by nothing until today is over.
 	 * The days of silence are `null` when the deal has never been touched, which is not the same fact
 	 * as a touch of today.
 	 */
-	public function read(Item $deal, array $dealRow): array
+	public function read(Item $deal, array $dealRow, array $closed = []): array
 	{
 		$now = new DateTime();
 		$today = new Date();
@@ -62,7 +64,7 @@ class DealSignalsReader
 
 		$lastActivity = $dealRow[Item::FIELD_NAME_LAST_ACTIVITY_TIME] ?? null;
 
-		return [
+		$signals = [
 			'isOverdue' => $overdueDays > 0,
 			'overdueDays' => $overdueDays,
 			'overdueActivities' => $this->countActivities(
@@ -70,6 +72,12 @@ class DealSignalsReader
 			),
 			'silenceDays' => $lastActivity instanceof Date ? self::daysBetween($lastActivity, $now) : null,
 		];
+		if (isset($closed[Item::FIELD_NAME_CLOSE_DATE]))
+		{
+			unset($signals['isOverdue'], $signals['overdueDays']);
+		}
+
+		return $signals;
 	}
 
 	/**

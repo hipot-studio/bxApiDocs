@@ -12,6 +12,8 @@ use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Settings\CounterSettings;
 use Bitrix\Crm\Settings\InvoiceSettings;
 use Bitrix\Crm\Settings\LeadSettings;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\HumanResources\Integration\UI\DepartmentProvider;
 use Bitrix\HumanResources\Internals\Enum\Provider\UI\DepartmentProviderSelectMode;
 use Bitrix\Main;
@@ -71,6 +73,7 @@ abstract class EntityDataProvider extends Main\Filter\EntityDataProvider
 			return $filterValue;
 		}
 
+		$this->dropConditionsOfClosedMultifields($filterValue);
 		$this->applySearchString($factory->getEntityTypeId(), $filterValue);
 		$this->applyParentFieldFilter($filterValue);
 
@@ -120,6 +123,36 @@ abstract class EntityDataProvider extends Main\Filter\EntityDataProvider
 	protected function applyMultifieldFilter(array &$filterValue): void
 	{
 		\CCrmEntityHelper::PrepareMultiFieldFilter($filterValue, [], '=%', false);
+	}
+
+	/**
+	 * A condition over a type of a multifield closed to the reader is dropped before the name of the
+	 * field is turned into anything else (API-30): the search of the entity type takes the condition of
+	 * a phone into the key of the full text index, and the rest of the types become the service key `FM`
+	 * - after either step the name is gone and nothing can drop the condition any more. The dropping is
+	 * silent, as it is on every surface of a list.
+	 *
+	 * A request without a reader is a system one and is left alone: an unidentified reader is hidden
+	 * everything that was ever configured, and a call of the product would lose its condition.
+	 */
+	private function dropConditionsOfClosedMultifields(array &$filterValue): void
+	{
+		$readerId = (int)CurrentUser::get()->getId();
+		$entityTypeId = (int)$this->getFactory()?->getEntityTypeId();
+		if ($readerId <= 0 || !EntityType::isValid($entityTypeId))
+		{
+			return;
+		}
+
+		$settings = $this->getSettings();
+		$categoryId = $settings instanceof ISettingsSupportsCategory ? $settings->getCategoryId() : null;
+
+		$filterValue = ServiceLocator::getInstance()->get(MultifieldAvailability::class)->withoutClosedTypeKeys(
+			$filterValue,
+			EntityType::fromId($entityTypeId),
+			$categoryId === null ? null : [$categoryId],
+			$readerId,
+		);
 	}
 
 	public function applyActivityResponsibleFilter(int $entityTypeId, array &$filterFields): void

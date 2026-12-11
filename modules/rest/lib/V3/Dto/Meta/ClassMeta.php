@@ -29,7 +29,13 @@ final class ClassMeta
 	public readonly ?string $typeNamePrefix;
 
 	/**
-	 * The alias from #[TypeAlias] that replaces the short name in the type name.
+	 * The namespace segments below the module after the last segment equal to "dto" in any case, or all
+	 * of them without such a segment, in lower case joined by dots; null when there are none.
+	 */
+	public readonly ?string $typeNameNamespace;
+
+	/**
+	 * The alias from #[TypeAlias] that replaces the namespace tail and the short name in the type name.
 	 */
 	public readonly ?string $typeAlias;
 
@@ -47,12 +53,13 @@ final class ClassMeta
 		$this->shortName = $reflection->getShortName();
 
 		$namespaceParts = array_filter(
-			explode('\\', $reflection->getNamespaceName()),
+			explode('\\', strtolower($reflection->getNamespaceName())),
 			static fn(string $part): bool => $part !== '',
 		);
 		$this->typeNamePrefix = empty($namespaceParts)
 			? null
-			: implode('.', array_map('strtolower', array_slice($namespaceParts, 0, 2)));
+			: implode('.', array_slice($namespaceParts, 0, 2));
+		$this->typeNameNamespace = self::buildTypeNameNamespace(array_slice($namespaceParts, 2));
 		$this->typeAlias = isset($attributes[TypeAlias::class]) ? $attributes[TypeAlias::class]->alias : null;
 
 		$properties = [];
@@ -83,5 +90,19 @@ final class ClassMeta
 	public function getProperty(string $name): ?\ReflectionProperty
 	{
 		return $this->properties[$name] ?? null;
+	}
+
+	/**
+	 * @param list<string> $moduleNamespaceParts lower-case namespace segments below the module
+	 */
+	private static function buildTypeNameNamespace(array $moduleNamespaceParts): ?string
+	{
+		$lastDtoIndex = array_search('dto', array_reverse($moduleNamespaceParts, true), true);
+		if ($lastDtoIndex !== false)
+		{
+			$moduleNamespaceParts = array_slice($moduleNamespaceParts, $lastDtoIndex + 1);
+		}
+
+		return empty($moduleNamespaceParts) ? null : implode('.', $moduleNamespaceParts);
 	}
 }

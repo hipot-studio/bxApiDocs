@@ -173,7 +173,7 @@ class FieldRegistry
 		{
 			$fields = array_merge($fields, $this->getCompanyFields());
 		}
-		if ($settings->hasMultifields())
+		if ($settings->hasMultifieldsInV2Contract())
 		{
 			$fields = array_merge($fields, $this->getMultifieldFields());
 		}

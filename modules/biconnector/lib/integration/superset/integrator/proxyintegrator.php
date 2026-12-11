@@ -48,6 +48,7 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 	private const PROXY_ACTION_CLEAR_PERMISSION_CACHE = '/instance/clearPermissionCache';
 	private const PROXY_ACTION_CLEAR_TABLES_CACHE = '/instance/clearTablesCache';
 	private const PROXY_ACTION_TIMEZONE_SET = '/timezone/set';
+	private const PROXY_ACTION_ENTITY_LINKS_SET = '/entityLinks/set';
 	private const PROXY_ACTION_LIST_DASHBOARD = '/dashboard/list';
 	private const PROXY_ACTION_DASHBOARD_DETAIL = '/dashboard/get';
 	private const PROXY_ACTION_GET_EMBEDDED_DASHBOARD_CREDENTIALS = '/dashboard/embedded/get';
@@ -95,12 +96,41 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 	private const PROXY_ACTION_LIST_CHART = '/chart/list';
 	private const PROXY_ACTION_LIST_DATASET = '/dataset/list';
 	private const PROXY_ACTION_LIST_PHYSICAL_DATASET = '/dataset/listPhysical';
+	private const PROXY_ACTION_CHART_IMAGE_WIDGET = '/chartImage/widget';
+	private const PROXY_ACTION_CHART_IMAGE_FREE = '/chartImage/free';
 
 	private const PROXY_EXTENDED_STREAM_TIMEOUT = 90;
 	private const ACT_AS_PARAM = 'useActAs';
 	private const COMPANY_STRUCTURE_FULL_ACCESS_PARAM = 'companyStructureFullAccess';
 	private const SQL_UPDATE_PROXY_VERSION = '26.1400.0';
 	private const PROXY_DEMO_STREAM_TIMEOUT = 8;
+
+	/**
+	 * Answer bounds of the chart pictures. The proxy bounds the whole call by 90 and 60 seconds and answers 521
+	 * when the bound is reached; the portal waits a little longer so that this answer arrives rather than being cut
+	 * off by the wait of the portal.
+	 */
+	private const CHART_IMAGE_WIDGET_STREAM_TIMEOUT = 95;
+	private const CHART_IMAGE_FREE_STREAM_TIMEOUT = 65;
+
+	/**
+	 * A refused picture (invalid input, no access, a busy person) is a refusal of the request, not a failure
+	 * of the service.
+	 */
+	private const CHART_IMAGE_REFUSAL_STATUSES = [
+		IntegratorResponse::STATUS_BAD_REQUEST,
+		IntegratorResponse::STATUS_NO_ACCESS,
+		IntegratorResponse::STATUS_NOT_FOUND,
+		IntegratorResponse::STATUS_UNPROCESSABLE_ENTITY,
+		IntegratorResponse::STATUS_TOO_MANY_REQUESTS,
+	];
+
+	/**
+	 * A busy person is refused for a moment and the caller repeats: a record per repeat says nothing.
+	 */
+	private const CHART_IMAGE_SILENT_ERROR_CODES = [
+		'CHART_IMAGE_BUSY',
+	];
 
 	/**
 	 * Timeouts of the permission cache reset. The connection bound is short - the reset carries no data and is
@@ -151,6 +181,7 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 			->addBefore(new Middleware\ReadyGate($statusContainer, $this->logger))
 			->addBefore(new Middleware\UserAccess())
 			->addBefore(new Middleware\RequiredDatasetSync())
+			->addBefore(new Middleware\EntityLinkMapSync())
 			->addAfter($registrarMiddleware)
 			->addAfter($domainLinkGateMiddleware)
 			->addAfter(new Middleware\Logger($this->logger))
@@ -169,6 +200,7 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 			->removeBefore(Middleware\ReadyGate::getMiddlewareId())
 			->removeBefore(Middleware\UserAccess::getMiddlewareId())
 			->removeBefore(Middleware\RequiredDatasetSync::getMiddlewareId())
+			->removeBefore(Middleware\EntityLinkMapSync::getMiddlewareId())
 			->addAfter(new Middleware\StatusArbiter($this->logger, arbitrateServiceFailure: false))
 		;
 
@@ -444,6 +476,7 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 		if (!$arbitrateServiceFailure)
 		{
 			$request
+				->removeBefore(Middleware\EntityLinkMapSync::getMiddlewareId())
 				->removeAfter(Middleware\StatusArbiter::getMiddlewareId())
 				->addAfter(new Middleware\StatusArbiter($this->logger, arbitrateServiceFailure: false))
 			;
@@ -550,6 +583,7 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 				->removeBefore(Middleware\ReadyGate::getMiddlewareId())
 				->removeBefore(Middleware\UserAccess::getMiddlewareId())
 				->removeBefore(Middleware\RequiredDatasetSync::getMiddlewareId())
+				->removeBefore(Middleware\EntityLinkMapSync::getMiddlewareId())
 				->removeAfter(Middleware\Registrar::getMiddlewareId())
 				->removeAfter(Middleware\DomainLinkGate::getMiddlewareId())
 				->removeAfter(Middleware\StatusArbiter::getMiddlewareId())
@@ -991,6 +1025,25 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 		return $this
 			->createDefaultRequest(self::PROXY_ACTION_TIMEZONE_SET)
 			->setParams(['timezone' => $timezone])
+			->perform()
+		;
+	}
+
+	/**
+	 * The map is sent by a background job of an ordinary hit, so a failure of the service must not move
+	 * the instance to ERROR. The failure is logged by the caller, which keeps quiet about a missing receiver
+	 * sent again every hour, so the request goes without its logger.
+	 *
+	 * @inheritDoc
+	 */
+	public function setEntityLinks(string $mapJson): IntegratorResponse
+	{
+		return $this
+			->createArbitratedRequest(self::PROXY_ACTION_ENTITY_LINKS_SET, false)
+			->removeBefore(Middleware\UserAccess::getMiddlewareId())
+			->removeBefore(Middleware\RequiredDatasetSync::getMiddlewareId())
+			->removeAfter(Middleware\Logger::getMiddlewareId())
+			->setParams(['map' => $mapJson])
 			->perform()
 		;
 	}
@@ -1946,6 +1999,118 @@ class ProxyIntegrator implements IntegratorInterface, DashboardSourceReaderInter
 			])
 			->perform()
 		;
+	}
+
+	/**
+	 * @inheritDoc
+	 */
+	public function getDashboardChartImage(
+		?User $user,
+		int $dashboardId,
+		int $chartId,
+		array $params = [],
+	): IntegratorResponse
+	{
+		return $this->requestChartImage(
+			$user,
+			self::PROXY_ACTION_CHART_IMAGE_WIDGET,
+			[
+				'dashboardId' => $dashboardId,
+				'chartId' => $chartId,
+				'params' => $params,
+			],
+			self::CHART_IMAGE_WIDGET_STREAM_TIMEOUT,
+		);
+	}
+
+	/**
+	 * @inheritDoc
+	 */
+	public function getFreeChartImage(?User $user, array $chart, array $view = []): IntegratorResponse
+	{
+		return $this->requestChartImage(
+			$user,
+			self::PROXY_ACTION_CHART_IMAGE_FREE,
+			[
+				'chart' => $chart,
+				'view' => $view,
+			],
+			self::CHART_IMAGE_FREE_STREAM_TIMEOUT,
+		);
+	}
+
+	/**
+	 * A failed picture concerns that picture only, so a render failure or the time limit of the proxy does not
+	 * move the instance to ERROR; a frozen answer still moves it to LOAD.
+	 *
+	 * @return IntegratorResponse<Dto\ChartImage>
+	 */
+	private function requestChartImage(
+		?User $user,
+		string $action,
+		array $params,
+		int $streamTimeout,
+	): IntegratorResponse
+	{
+		if ($user === null && $this->isActAsEnabled())
+		{
+			return self::personRequiredResponse();
+		}
+
+		$journal = new Middleware\Logger(
+			$this->logger,
+			self::CHART_IMAGE_REFUSAL_STATUSES,
+			self::CHART_IMAGE_SILENT_ERROR_CODES,
+		);
+		$request = $this
+			->createArbitratedRequest($action, false)
+			->addAfter($journal)
+			->setUser($user)
+			->setParams($params + $this->getActAsParams())
+			->setSenderHttpClientParams([
+				'streamTimeout' => $streamTimeout,
+			])
+		;
+		$response = $request->perform();
+
+		if ($response->hasErrors())
+		{
+			return $response;
+		}
+
+		// The errors below are found after the response middleware, so they are journaled here,
+		// the way the self-hosted integrator journals them.
+		if ($response->getStatus() !== IntegratorResponse::STATUS_OK)
+		{
+			// A balancer answers 502 or 504 with no body: the status is kept and the answer is given an error.
+			$response->addError(new Error('Got unsuccessful status from proxy-service'));
+			// A service failure without errors is already journaled by StatusArbiter.
+			if (!self::isServiceFailureStatus($response->getStatus()))
+			{
+				$journal->afterRequest($request, $response);
+			}
+
+			return $response;
+		}
+
+		$image = Dto\ChartImage::tryFromData($response->getData());
+		if ($image === null)
+		{
+			$invalid = new IntegratorResponse(
+				status: IntegratorResponse::STATUS_SERVER_ERROR,
+				errors: [new Error('Invalid chart image response')],
+			);
+			$journal->afterRequest($request, $invalid);
+
+			return $invalid;
+		}
+
+		return $response->setData($image);
+	}
+
+	private static function isServiceFailureStatus(int $status): bool
+	{
+		return $status >= 500 && $status < 600;
 	}
 
 	/**

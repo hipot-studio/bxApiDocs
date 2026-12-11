@@ -5,6 +5,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+use Bitrix\Lists\Integration\Bizproc\AirDesign;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 
@@ -79,6 +80,7 @@ class ListsSelectElementComponent extends CBitrixComponent
 		$this->arResult['GRID_ID'] = 'lists_processes';
 		$this->arResult['FILTER_ID'] = 'lists_processes';
 		$this->arResult['JS_OBJECT'] = 'ListsProcessesClass_' . $this->randString();
+		$this->arResult['viewData']['useAirDesign'] = AirDesign::isEnabled();
 
 		$this->arResult['HEADERS'] = $this->getGridHeaders();
 		$this->arResult['FILTER'] = $this->getGridFilterHeaders();
@@ -149,6 +151,7 @@ class ListsSelectElementComponent extends CBitrixComponent
 				,
 				'WORKFLOW_ID' => $documentState ? $documentState['ID'] : '',
 				'WORKFLOW_STATE' => $documentState ? htmlspecialcharsbx($documentState['STATE_TITLE']) : '',
+				'WORKFLOW_IS_RUNNING' => $documentState ? $documentState['IS_RUNNING'] : false,
 			];
 		}
 
@@ -502,13 +505,22 @@ class ListsSelectElementComponent extends CBitrixComponent
 		$state = \CBPDocument::getActiveStates($documentId, 1);
 		if ($state)
 		{
-			return array_shift($state);
+			$state = array_shift($state);
+			$state['IS_RUNNING'] = true;
+
+			return $state;
 		}
 
 		$ids = \CBPStateService::getIdsByDocument($documentId, 1);
 		if ($ids)
 		{
-			return \CBPStateService::getWorkflowState(array_shift($ids));
+			$state = \CBPStateService::getWorkflowState(array_shift($ids));
+			if ($state)
+			{
+				$state['IS_RUNNING'] = false;
+			}
+
+			return $state;
 		}
 
 		return null;

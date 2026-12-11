@@ -107,6 +107,39 @@ abstract class BaseCheckListService
 		);
 	}
 
+	/**
+	 * @return int[] The item identifier followed by the identifiers of all its descendants at any depth.
+	 */
+	protected function getSubtreeIds(Entity\CheckList $checkList, int $id): array
+	{
+		$childIdsByParentId = [];
+		/** @var Entity\CheckList\CheckListItem $item */
+		foreach ($checkList as $item)
+		{
+			if ($item->id !== null)
+			{
+				$childIdsByParentId[$item->parentId ?? 0][] = $item->id;
+			}
+		}
+
+		$subtreeIds = [$id => true];
+		$queue = [$id];
+		while ($queue !== [])
+		{
+			$parentId = array_shift($queue);
+			foreach ($childIdsByParentId[$parentId] ?? [] as $childId)
+			{
+				if (!isset($subtreeIds[$childId]))
+				{
+					$subtreeIds[$childId] = true;
+					$queue[] = $childId;
+				}
+			}
+		}
+
+		return array_keys($subtreeIds);
+	}
+
 	private function normalizeIds(array $ids): array
 	{
 		Collection::normalizeArrayValuesByInt($ids, false);

@@ -87,6 +87,12 @@ class CPerfomanceCache
 					}
 				}
 				break;
+			case 'START_TIME':
+				if ($strGroupFunc === '' && !$bGroup)
+				{
+					$arQuerySelect[$strColumn] = 'c.' . $strColumn;
+				}
+				break;
 			case 'COUNT':
 				if ($strGroupFunc === '' && $bGroup)
 				{
@@ -212,6 +218,13 @@ class CPerfomanceCache
 						$arSelect[] = $strColumn;
 						$arQueryOrder[$strGroupFunc . '_' . $strColumn] = $strGroupFunc . '_' . $strColumn . ' ' . $strDirection;
 					}
+				}
+				break;
+			case 'START_TIME':
+				if ($strGroupFunc === '' && !$bGroup)
+				{
+					$arSelect[] = $strColumn;
+					$arQueryOrder[$strColumn] = $strColumn . ' ' . $strDirection;
 				}
 				break;
 			}

@@ -15,6 +15,7 @@ class ElementRight implements RightEntity, Errorable
 
 	const ADD = "canAdd";
 	const READ = "canRead";
+	public const READ_COLLECTION = 'canReadCollection';
 	const EDIT = "canEdit";
 	const DELETE = "canDelete";
 	const FULL_EDIT = "canFullEdit";
@@ -68,6 +69,29 @@ class ElementRight implements RightEntity, Errorable
 			$this->errorCollection->setError(new Error("Access denied", self::ACCESS_DENIED));
 			return false;
 		}
+		return true;
+	}
+
+	/**
+	 * Checks the read access to the collection of elements of the list.
+	 *
+	 * @return bool
+	 */
+	public function canReadCollection(): bool
+	{
+		// Right rejects a negative permission with its own specific error; a denial here would replace it.
+		if (is_int($this->listsPermission) && $this->listsPermission < 0)
+		{
+			return true;
+		}
+
+		if (!CollectionReadPolicy::canRead($this->rightParam, $this->listsPermission))
+		{
+			$this->errorCollection->setError(new Error("Access denied", self::ACCESS_DENIED));
+
+			return false;
+		}
+
 		return true;
 	}
 

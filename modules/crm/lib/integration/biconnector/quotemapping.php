@@ -5,6 +5,7 @@ namespace Bitrix\Crm\Integration\BiConnector;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\MysqliSqlHelper;
 use Bitrix\Main\DB\PgsqlSqlHelper;
+use Bitrix\Crm\Entity\CommentsStorage;
 
 class QuoteMapping
 {
@@ -280,6 +281,9 @@ class QuoteMapping
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'Q.COMMENTS',
 					'FIELD_TYPE' => 'string',
+					'CALLBACK' => static fn(?string $value, array $dateFormats): ?string => $value === null
+						? null
+						: CommentsStorage::decode($value, 'b_crm_quote'),
 				],
 				//    COMMENTS_TYPE         tinyint unsigned                         null,
 				//    BEGINDATE datetime null,

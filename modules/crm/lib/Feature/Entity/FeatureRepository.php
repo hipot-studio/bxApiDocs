@@ -77,6 +77,12 @@ class FeatureRepository
 					static fn(): string => $feature->getName(),
 					$id,
 				),
+				'note' => $this->readSafely(
+					$id,
+					'getNote',
+					static fn(): string => $feature->getNote(),
+					'',
+				),
 				'id' => $id,
 				'sort' => $this->readSafely(
 					$id,
@@ -159,12 +165,26 @@ class FeatureRepository
 
 	public function isFlagClass(string $className): bool
 	{
-		return class_exists($className)
-			&& (
-				is_subclass_of($className, BaseFeature::class)
-				|| is_subclass_of($className, AbstractCrmFlag::class)
-			)
-		;
+		if (!class_exists($className))
+		{
+			return false;
+		}
+
+		if (is_subclass_of($className, BaseFeature::class))
+		{
+			return true;
+		}
+
+		if (
+			!is_subclass_of($className, AbstractCrmFlag::class)
+			|| (new \ReflectionClass($className))->isAbstract()
+		)
+		{
+			return false;
+		}
+
+		return $this->resolveFeature($className, $this->getShortClassName($className))
+			?->isManagedByFeatureRepository() ?? false;
 	}
 
 	public function isEnabledByClass(string $className): bool

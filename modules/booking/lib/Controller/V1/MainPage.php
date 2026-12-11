@@ -182,7 +182,7 @@ class MainPage extends BaseController
 			$userId = (int)CurrentUser::get()->getId();
 
 			return new MainPageGetCountersResponse(
-				totalClients: $this->clientStatisticsProvider->getTotalClients(),
+				totalClients: $this->clientStatisticsProvider->getTotalClientsForCounters(),
 				totalClientsToday: $this->clientStatisticsProvider->getTotalClientsToday($userId),
 				counters: $this->counterRepository->getList($userId),
 				moneyStatistics: $this->moneyStatisticsProvider->get($userId),
@@ -290,8 +290,8 @@ class MainPage extends BaseController
 
 		$this->bookingProvider
 			->withCounters($bookings, $userId)
-			->withClientsData($bookings)
-			->withExternalData($bookings)
+			->withClientsData($bookings, $userId)
+			->withExternalData($bookings, $userId)
 			->withConfirmationFlag($bookings)
 			->withSkus($bookings)
 		;
@@ -330,8 +330,8 @@ class MainPage extends BaseController
 		);
 
 		$this->waitListItemProvider
-			->withClientsData($waitListItems)
-			->withExternalData($waitListItems)
+			->withClientsData($waitListItems, $userId)
+			->withExternalData($waitListItems, $userId)
 		;
 
 		return $waitListItems;

@@ -11,6 +11,20 @@ use Bitrix\Tasks\Integration\CRM\Timeline\Bindings;
 
 class Entry extends TimelineEntry
 {
+	/**
+	 * @return int[]
+	 */
+	public static function getIdsByTaskId(int $taskId): array
+	{
+		return TimelineTable::query()
+			->setSelect(['ID'])
+			->where('TYPE_ID', static::getTypeId())
+			->where('SOURCE_ID', $taskId)
+			->fetchCollection()
+			->getIdList()
+		;
+	}
+
 	public static function create(array $params): int
 	{
 		$taskId = $params['SETTINGS']['TASK_ID'] ?? null;

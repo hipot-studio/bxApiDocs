@@ -29,7 +29,10 @@ use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
 use Bitrix\Crm\Settings\RestSettings;
+use Bitrix\Crm\Settings\OldInvoiceSunset;
 use Bitrix\Crm\Tracking;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Rest20FieldGuard;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Crm\WebForm;
 use Bitrix\Iblock;
 use Bitrix\Iblock\Public\Service\RestValidator as IblockRestValidator;
@@ -601,12 +604,16 @@ final class CCrmRestService extends IRestService
 
 	public static function onRestServiceMethod($arParams, $nav, CRestServer $server)
 	{
+		$methodName = $server->getMethod();
+		if (str_starts_with($methodName, 'crm.invoice.') && OldInvoiceSunset::isExportOnly())
+		{
+			throw new RestException('Old invoices are no longer available.', 'CRM_OLD_INVOICE_DISABLED', 403);
+		}
+
 		if(!Service\Container::getInstance()->getUserPermissions()->entityType()->canReadSomeItemsInCrmOrAutomatedSolutions())
 		{
 			throw new RestException('Access denied.');
 		}
-
-		$methodName = $server->getMethod();
 
 		$parts = explode('.', $methodName);
 		$partCount = count($parts);
@@ -1361,10 +1368,222 @@ abstract class CCrmRestProxyBase implements ICrmRestProxy
 	private $server = null;
 	private $sanitizer = null;
 	private static $MULTIFIELD_TYPE_IDS = null;
+	/** The pipeline of a record, in the dictionary of REST 2.0. */
+	private const CATEGORY_FIELD_NAME = 'CATEGORY_ID';
+	private ?Rest20FieldGuard $rest20FieldGuard = null;
+	private bool $isCategoryAddedToSelectForReading = false;
 	public function getFields()
 	{
-		$fildsInfo = $this->getFieldsInfo();
+		$this->startReading();
+		$fildsInfo = $this->getReadableFieldsInfo($this->getFieldsInfo());
 		return self::prepareFields($fildsInfo);
+	}
+
+	/**
+	 * A reading method of this transport begins here (API-62): the answer about the fields closed to the
+	 * reader is remembered for one call only, and a proxy serving the next call of a batch asks again.
+	 */
+	private function startReading(): void
+	{
+		$this->rest20FieldGuard = null;
+		$this->isCategoryAddedToSelectForReading = false;
+	}
+
+	/**
+	 * Narrows a filter of a recurring list down to the rows whose parent item is readable by the current user.
+	 * A subquery of the permission attributes, not a join: an item has several rows of attributes.
+	 *
+	 * @param string[] $permissionEntityTypes
+	 */
+	protected function restrictFilterByParentReadPermission(
+		array $filter,
+		array $permissionEntityTypes,
+		string $parentIdField
+	): array
+	{
+		return Container::getInstance()->getUserPermissions()->itemsList()->applyAvailableItemsFilter(
+			$filter,
+			$permissionEntityTypes,
+			Service\UserPermissions::OPERATION_READ,
+			$parentIdField
+		);
+	}
+
+	/**
+	 * ID as the last key of the order keeps the pages of a recurring list stable between requests when the order
+	 * of the client is not unique. An order of the client by ID is kept as it is.
+	 */
+	protected function appendRecurringListIdOrder(array $order): array
+	{
+		if (!array_key_exists('ID', $order))
+		{
+			$order['ID'] = 'ASC';
+		}
+
+		return $order;
+	}
+
+	/**
+	 * A result of one page read by the database: NavStart() of an array knows only the rows it was given,
+	 * so the pager values are put back after it.
+	 */
+	protected function makeRecurringListPageResult(array $items, int $limit, int $page, int $total): CDBResult
+	{
+		$dbResult = new CDBResult();
+		$dbResult->InitFromArray($items);
+		$dbResult->NavStart($limit, false, 1);
+
+		$dbResult->NavRecordCount = $total;
+		$dbResult->NavPageSize = $limit;
+		$dbResult->NavPageCount = (int)ceil($total / $limit);
+		$dbResult->NavPageNomer = $page;
+
+		return $dbResult;
+	}
+
+	/**
+	 * The total of a recurring list read page by page. A page that comes back short makes the ORM derive
+	 * the total from the offset, which is wrong for a page past the end: that one is counted again.
+	 *
+	 * @param class-string<Main\ORM\Data\DataManager> $dataClass
+	 */
+	protected function getRecurringListTotal(Main\ORM\Query\Result $result, string $dataClass, array $params): int
+	{
+		if ($result->getSelectedRowsCount() === 0 && ($params['offset'] ?? 0) > 0)
+		{
+			return (int)$dataClass::getCount($params['filter'] ?? []);
+		}
+
+		return (int)$result->getCount();
+	}
+
+	private function getRest20FieldGuard(): Rest20FieldGuard
+	{
+		return $this->rest20FieldGuard ??= new Rest20FieldGuard();
+	}
+
+	/** The entity type whose system fields may be closed to a reader; null for a proxy of anything else. */
+	private function getReadableEntityType(): ?EntityType
+	{
+		$ownerTypeId = (int)$this->getOwnerTypeID();
+
+		return EntityType::isValid($ownerTypeId) ? EntityType::fromId($ownerTypeId) : null;
+	}
+
+	private function getReadableFieldsInfo(array $fieldsInfo): array
+	{
+		$entityType = $this->getReadableEntityType();
+		if ($entityType === null)
+		{
+			return $fieldsInfo;
+		}
+
+		return $this->getRest20FieldGuard()->filterReadableFields(
+			$fieldsInfo,
+			$entityType,
+			null,
+			(int)$this->getCurrentUserID(),
+		);
+	}
+
+	/**
+	 * The conditions and the sorting keys of the closed fields are dropped silently, the way the transport
+	 * drops an unknown field. The pipeline of the selection is not known before it is read: the union.
+	 */
+	private function dropClosedConditions(&$filter, &$order): void
+	{
+		$entityType = $this->getReadableEntityType();
+		if ($entityType === null || (!is_array($filter) && !is_array($order)))
+		{
+			return;
+		}
+
+		[$readableFilter, $readableOrder] = $this->getRest20FieldGuard()->dropFilterAndOrder(
+			is_array($filter) ? $filter : [],
+			is_array($order) ? $order : [],
+			$entityType,
+			null,
+			(int)$this->getCurrentUserID(),
+		);
+		[$readableFilter, $readableOrder] = $this->getRest20FieldGuard()->dropClientFilterAndOrder(
+			$readableFilter,
+			$readableOrder,
+			$entityType,
+			$this->getFieldsInfo(),
+			fn (): array => $this->getSqlFieldsOfList(),
+			(int)$this->getCurrentUserID(),
+		);
+		if (is_array($filter))
+		{
+			$filter = $readableFilter;
+		}
+		if (is_array($order))
+		{
+			$order = $readableOrder;
+		}
+	}
+
+	/**
+	 * The fields the query of the list knows by name, the fields of the clients it joins among them: a key of the
+	 * sorting reaches the query by these names. Empty for a proxy whose list joins no client.
+	 *
+	 * @return array<string, array>
+	 */
+	protected function getSqlFieldsOfList(): array
+	{
+		return [];
+	}
+
+	/**
+	 * A value is cut by the pipeline of its own record, so a list selecting some fields selects the pipeline
+	 * as well; the key is taken back out of the answer after the cut. Nothing to cut - nothing selected.
+	 */
+	private function addCategoryToSelectForReading(array $select): array
+	{
+		$entityType = $this->getReadableEntityType();
+		if (
+			$entityType === null
+			|| $select === []
+			|| in_array('*', $select, true)
+			|| in_array(self::CATEGORY_FIELD_NAME, $select, true)
+			|| !Container::getInstance()->getFactory($entityType->getId())?->isCategoriesSupported()
+			|| !$this->getRest20FieldGuard()->mayCloseAnything($entityType, (int)$this->getCurrentUserID())
+		)
+		{
+			return $select;
+		}
+
+		$select[] = self::CATEGORY_FIELD_NAME;
+		$this->isCategoryAddedToSelectForReading = true;
+
+		return $select;
+	}
+
+	private function getCategoryIdOfValues(array $fields): ?int
+	{
+		$categoryId = $fields[self::CATEGORY_FIELD_NAME] ?? null;
+
+		return is_numeric($categoryId) ? (int)$categoryId : null;
+	}
+
+	private function cutClosedValues(array &$fields, array $fieldsInfo, ?int $categoryId): void
+	{
+		$entityType = $this->getReadableEntityType();
+		if ($entityType !== null)
+		{
+			$fields = $this->getRest20FieldGuard()->filterOutgoingValues(
+				$fields,
+				$fieldsInfo,
+				$entityType,
+				$categoryId,
+				(int)$this->getCurrentUserID(),
+			);
+		}
+
+		if ($this->isCategoryAddedToSelectForReading)
+		{
+			unset($fields[self::CATEGORY_FIELD_NAME]);
+		}
 	}
 	public function isValidID($ID)
 	{
@@ -1429,6 +1648,7 @@ abstract class CCrmRestProxyBase implements ICrmRestProxy
 			throw new RestException('ID is not defined or invalid.');
 		}
 
+		$this->startReading();
 
 		$errors = array();
 		$result = $this->innerGet($ID, $errors);
@@ -1458,7 +1678,9 @@ abstract class CCrmRestProxyBase implements ICrmRestProxy
 			$select = array_values(array_filter($select, 'is_string'));
 		}
 
+		$this->startReading();
 		$this->prepareListParams($order, $filter, $select);
+		$this->dropClosedConditions($filter, $order);
 
 		$navigation = CCrmRestService::getNavData($start);
 
@@ -1468,6 +1690,10 @@ abstract class CCrmRestProxyBase implements ICrmRestProxy
 		{
 			$select = $this->addIdentityFieldInSelect((array)$select);
 			$wasIdentityFieldAdded = true;
+		}
+		if (is_array($select))
+		{
+			$select = $this->addCategoryToSelectForReading($select);
 		}
 
 		$fieldsInfo = $this->getFieldsInfo();
@@ -1521,7 +1747,9 @@ abstract class CCrmRestProxyBase implements ICrmRestProxy
 		callable $countCallback
 	)
 	{
+		$this->startReading();
 		$this->prepareListParams($order, $filter, $select);
+		$this->dropClosedConditions($filter, $order);
 		$navigation = CCrmRestService::getNavData($start, true);
 
 		$fieldsInfo = $this->getFieldsInfo();
@@ -2751,6 +2979,8 @@ abstract class CCrmRestProxyBase implements ICrmRestProxy
 			return;
 		}
 
+		$categoryId = $this->getCategoryIdOfValues($fields);
+
 		//Multi fields processing
 		if(isset($fields['FM']))
 		{
@@ -2850,6 +3080,8 @@ abstract class CCrmRestProxyBase implements ICrmRestProxy
 				$this->externalizeFields($fields[$k], $fieldsInfo[$k]['FIELDS']);
 			}
 		}
+
+		$this->cutClosedValues($fields, $fieldsInfo, $categoryId);
 	}
 	protected function tryExternalizeFileField(&$fields, $fieldName, $multiple = false, $dynamic = true)
 	{
@@ -6143,6 +6375,10 @@ class CCrmLeadRestProxy extends CCrmRestProxyBase
 	{
 		return CCrmOwnerType::Lead;
 	}
+	protected function getSqlFieldsOfList(): array
+	{
+		return CCrmLead::GetFields();
+	}
 	private static function getEntity()
 	{
 		if(!self::$ENTITY)
@@ -6580,6 +6816,10 @@ class CCrmDealRestProxy extends CCrmRestProxyBase
 	public  function getOwnerTypeID()
 	{
 		return CCrmOwnerType::Deal;
+	}
+	protected function getSqlFieldsOfList(): array
+	{
+		return CCrmDeal::GetFields();
 	}
 	private static function getEntity($checkPermissions = true)
 	{
@@ -7459,7 +7699,11 @@ class CCrmDealRecurringRestProxy extends CCrmRestProxyBase
 				return false;
 			}
 		}
-		elseif(!CCrmDeal::CheckReadPermission($ID, CCrmPerms::GetCurrentUserPermissions(), $categoryID))
+		elseif(!CCrmDeal::CheckReadPermission(
+			(int)$fields['DEAL_ID'],
+			CCrmPerms::GetCurrentUserPermissions(),
+			$categoryID
+		))
 		{
 			$errors[] = 'Access denied.';
 			return false;
@@ -7500,30 +7744,44 @@ class CCrmDealRecurringRestProxy extends CCrmRestProxyBase
 			}
 		}
 
-		unset($filter['PARAMS']);
-		$params['filter'] = $filter;
+		$params['order'] = $this->appendRecurringListIdOrder($params['order'] ?? []);
 
-		$page = isset($navigation['iNumPage']) ? (int)$navigation['iNumPage'] : 1;
-		$limit = isset($navigation['nPageSize']) ? (int)$navigation['nPageSize'] : CCrmRestService::LIST_LIMIT;
+		unset($filter['PARAMS']);
+		$params['filter'] = $this->restrictFilterByParentReadPermission(
+			$filter,
+			array_merge([\CCrmOwnerType::DealName], DealCategory::getPermissionEntityTypeList()),
+			'DEAL_ID'
+		);
+
+		$page = max(1, (int)($navigation['iNumPage'] ?? 1));
+		$limit = (int)($navigation['nPageSize'] ?? 0);
+		if ($limit <= 0)
+		{
+			$limit = CCrmRestService::LIST_LIMIT;
+		}
+		$params['limit'] = $limit;
+		$params['offset'] = ($page - 1) * $limit;
+		$params['count_total'] = true;
 
 		$restParamsMapper = \Bitrix\Crm\Recurring\Entity\ParameterMapper\RestDeal::getInstance();
-		/** @var Main\DB\Result $dataRaw */
 		$dataRaw = \Bitrix\Crm\DealRecurTable::getList($params);
 		$items = array();
-		while($fields = $dataRaw->fetch())
+		while ($fields = $dataRaw->fetch())
 		{
-			$params = $fields['PARAMS'];
-			$mapper = \Bitrix\Crm\Recurring\Entity\Deal::getParameterMapper($params);
-			$mapper->fillMap($params);
+			$recurringParams = $fields['PARAMS'];
+			$mapper = \Bitrix\Crm\Recurring\Entity\Deal::getParameterMapper($recurringParams);
+			$mapper->fillMap($recurringParams);
 			$restParamsMapper->convert($mapper);
 			$fields['PARAMS'] = $restParamsMapper->getFormattedMap();
 			$items[] = $fields;
 		}
 
-		$dbResult = new CDBResult();
-		$dbResult->InitFromArray($items);
-		$dbResult->NavStart($limit, false, $page);
-		return $dbResult;
+		return $this->makeRecurringListPageResult(
+			$items,
+			$limit,
+			$page,
+			$this->getRecurringListTotal($dataRaw, \Bitrix\Crm\DealRecurTable::class, $params)
+		);
 	}
 	protected function innerAdd(&$fields, &$errors, array $params = null)
 	{
@@ -8011,29 +8269,44 @@ class CCrmInvoiceRecurringRestProxy extends CCrmRestProxyBase
 			}
 		}
 
-		unset($filter['PARAMS']);
-		$params['filter'] = $filter;
+		$params['order'] = $this->appendRecurringListIdOrder($params['order'] ?? []);
 
-		$page = isset($navigation['iNumPage']) ? (int)$navigation['iNumPage'] : 1;
-		$limit = isset($navigation['nPageSize']) ? (int)$navigation['nPageSize'] : CCrmRestService::LIST_LIMIT;
+		unset($filter['PARAMS']);
+		$params['filter'] = $this->restrictFilterByParentReadPermission(
+			$filter,
+			[\CCrmOwnerType::InvoiceName],
+			'INVOICE_ID'
+		);
+
+		$page = max(1, (int)($navigation['iNumPage'] ?? 1));
+		$limit = (int)($navigation['nPageSize'] ?? 0);
+		if ($limit <= 0)
+		{
+			$limit = CCrmRestService::LIST_LIMIT;
+		}
+		$params['limit'] = $limit;
+		$params['offset'] = ($page - 1) * $limit;
+		$params['count_total'] = true;
 
 		$restParamsMapper = \Bitrix\Crm\Recurring\Entity\ParameterMapper\RestInvoice::getInstance();
-		/** @var Main\DB\Result $dataRaw */
 		$dataRaw = \Bitrix\Crm\InvoiceRecurTable::getList($params);
 		$items = array();
-		while($fields = $dataRaw->fetch())
+		while ($fields = $dataRaw->fetch())
 		{
-			$params = $fields['PARAMS'];
-			$mapper = \Bitrix\Crm\Recurring\Entity\Invoice::getParameterMapper($params);
-			$mapper->fillMap($params);
+			$recurringParams = $fields['PARAMS'];
+			$mapper = \Bitrix\Crm\Recurring\Entity\Invoice::getParameterMapper($recurringParams);
+			$mapper->fillMap($recurringParams);
 			$restParamsMapper->convert($mapper);
 			$fields['PARAMS'] = $restParamsMapper->getFormattedMap();
 			$items[] = $fields;
 		}
-		$dbResult = new CDBResult();
-		$dbResult->InitFromArray($items);
-		$dbResult->NavStart($limit, false, $page);
-		return $dbResult;
+
+		return $this->makeRecurringListPageResult(
+			$items,
+			$limit,
+			$page,
+			$this->getRecurringListTotal($dataRaw, \Bitrix\Crm\InvoiceRecurTable::class, $params)
+		);
 	}
 	protected function innerAdd(&$fields, &$errors, array $params = null)
 	{
@@ -8709,6 +8982,10 @@ class CCrmContactRestProxy extends CCrmRestProxyBase
 	{
 		return CCrmOwnerType::Contact;
 	}
+	protected function getSqlFieldsOfList(): array
+	{
+		return CCrmContact::GetFields();
+	}
 	/**
 	 * @return array
 	 */
@@ -9138,7 +9415,13 @@ class CCrmCurrencyRestProxy extends CCrmRestProxyBase
 			return false;
 		}
 
-		return CCrmCurrency::GetList($order);
+		$result = CCrmCurrency::GetList($order);
+		if ($result instanceof CDBResult)
+		{
+			$result->NavRecordCount = count($result->arResult);
+		}
+
+		return $result;
 	}
 
 	protected function innerUpdate($ID, &$fields, &$errors, array $params = null)
@@ -9912,6 +10195,13 @@ class CCrmActivityRestProxy extends CCrmRestProxyBase
 {
 	private $FIELDS_INFO = null;
 	private $COMM_FIELDS_INFO = null;
+	/** @var array<string, true> the fields a list selects past the caller to cut an activity of a CRM form */
+	private array $fieldsSelectedForTheCut = [];
+	/** The cut one list goes through from its selection to its page: the bindings of the page are read once. */
+	private ?\Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment $concealmentOfList = null;
+
+	/** @var array<int, true> the letters of a read of one activity that are closed to its reader */
+	private array $closedLettersOfTheAnswer = [];
 	public function getOwnerTypeID()
 	{
 		return CCrmOwnerType::Activity;
@@ -10313,12 +10603,47 @@ class CCrmActivityRestProxy extends CCrmRestProxyBase
 				return null;
 			}
 
-			return $result;
+			// An activity of a CRM form names the form of its record.
+			if (!is_array($result))
+			{
+				return $result;
+			}
+
+			$concealment = $this->formConcealment();
+			// The text of a closed letter is not restored from its body afterwards.
+			$this->closedLettersOfTheAnswer = $concealment->closedLetterIdsAmong([$result]);
+
+			return $concealment->ofActivity($result);
 		}
 
 		$errors[] = 'Activity is not found.';
 		return null;
 	}
+	private function formConcealment(): \Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment
+	{
+		return \Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment::forHitReader(
+			(int)$this->getCurrentUserID(),
+		);
+	}
+	/**
+	 * The page of a list: the activities of a CRM form are told by the fields the list selects for itself, their
+	 * bindings are read once for the page, and the fields the caller did not select are taken back.
+	 */
+	protected function prepareListFromDbResult(CDBResult $dbResult, array $options)
+	{
+		$list = parent::prepareListFromDbResult($dbResult, $options);
+		$rows = array_filter($list, 'is_int', ARRAY_FILTER_USE_KEY);
+		$rows = array_filter($rows, 'is_array');
+		$concealment = $this->concealmentOfList ?? $this->formConcealment();
+		$this->concealmentOfList = null;
+		foreach ($concealment->ofActivities($rows) as $index => $row)
+		{
+			$list[$index] = array_diff_key($row, $this->fieldsSelectedForTheCut);
+		}
+
+		return $list;
+	}
+
 	protected function getFilterNesting(): string
 	{
 		return self::FILTER_NESTING_INNER_FILTER;
@@ -10330,6 +10655,13 @@ class CCrmActivityRestProxy extends CCrmRestProxyBase
 		{
 			$order = array();
 		}
+
+		// A selection that tells the form of an activity has no activity of a form closed to its reader, and
+		// a selection that names an activity or a record is narrowed by no client closed to him.
+		$formConcealment = $this->concealmentOfList = $this->formConcealment();
+		$order = $formConcealment->withoutOrderByClosedOwner($order);
+		$filter = $formConcealment->withoutClosedForms(is_array($filter) ? $filter : [], $order);
+		$filter = $formConcealment->withoutClientConditions($filter);
 
 		if (empty($order))
 		{
@@ -10359,8 +10691,29 @@ class CCrmActivityRestProxy extends CCrmRestProxyBase
 			$select[] = 'STORAGE_ELEMENT_IDS';
 		}
 
+		// A row is told to be an activity of a CRM form, and cut by its record, whatever the caller selects.
+		$this->fieldsSelectedForTheCut = [];
+		if ($select !== [] && !isset($selectHash['*']))
+		{
+			$fieldsOfTheCut = ['ID', 'PROVIDER_ID', 'OWNER_TYPE_ID', 'OWNER_ID'];
+			// The name of the kind a row stays under when its subject names a hidden client.
+			array_push($fieldsOfTheCut, 'TYPE_ID', 'PROVIDER_TYPE_ID', 'DIRECTION');
+			foreach (array_diff($fieldsOfTheCut, $select) as $fieldName)
+			{
+				$select[] = $fieldName;
+				$this->fieldsSelectedForTheCut[$fieldName] = true;
+			}
+		}
+
 		// Permissions will be checked by default
-		return CCrmActivity::GetList($order, $filter, false, $navigation, $select, array('IS_EXTERNAL_CONTEXT' => true));
+		return CCrmActivity::GetList(
+			$order,
+			$filter,
+			false,
+			$navigation,
+			$select,
+			array('IS_EXTERNAL_CONTEXT' => true, 'CONCEALMENT' => $formConcealment)
+		);
 	}
 	protected function innerUpdate($ID, &$fields, &$errors, array $params = null)
 	{
@@ -10452,6 +10805,19 @@ class CCrmActivityRestProxy extends CCrmRestProxyBase
 			$fields['COMMUNICATIONS'] = $communications;
 		}
 
+		// What names the form of an activity, and the client hidden in it, is not rewritten by who may not read it:
+		// the bindings made of the communications above are a write of the bindings.
+		$wasAnythingSent = !empty($fields);
+		$fields = $this->formConcealment()->withoutClosedInput($fields, (int)$ID, $currentFields);
+		if ($wasAnythingSent && empty($fields))
+		{
+			// A write left with nothing answers as a write that went through: a refusal would tell what is closed.
+			return true;
+		}
+		if (is_array($communications))
+		{
+			$communications = is_array($fields['COMMUNICATIONS'] ?? null) ? $fields['COMMUNICATIONS'] : null;
+		}
 
 		$storageTypeID = CCrmActivity::GetDefaultStorageTypeID();
 		unset($fields['STORAGE_ELEMENT_IDS']);
@@ -10622,7 +10988,7 @@ class CCrmActivityRestProxy extends CCrmRestProxyBase
 			unset($fields['STORAGE_ELEMENT_IDS']);
 		}
 
-		if (isset($fields['DESCRIPTION']))
+		if (isset($fields['DESCRIPTION']) && !isset($this->closedLettersOfTheAnswer[(int)($fields['ID'] ?? 0)]))
 		{
 			\Bitrix\Crm\Activity\Provider\Email::uncompressActivityDescription($fields);
 		}
@@ -10722,6 +11088,18 @@ class CCrmDuplicateRestProxy extends CCrmRestProxyBase
 				throw new RestException("Deal is not supported in current context.");
 			}
 
+			$allowedEntityTypeIds = [CCrmOwnerType::Lead, CCrmOwnerType::Contact, CCrmOwnerType::Company];
+			// IDs are given out without the item permissions check: smart processes in the index must not leak
+			if(CCrmOwnerType::IsDefined($entityTypeID) && !in_array($entityTypeID, $allowedEntityTypeIds, true))
+			{
+				return [];
+			}
+
+			$readerId = (int)$this->getCurrentUserID();
+			$duplicateSearchConcealment = new \Bitrix\Crm\V2\Internal\Service\SystemField\DuplicateSearchConcealment();
+			// The records a closed type is found in are not looked for, so that they take no place of the limit.
+			$searchScope = $duplicateSearchConcealment->communicationSearchScope($type, $entityTypeID, $readerId);
+
 			$criterions = array();
 			$dups = array();
 			$qty = 0;
@@ -10733,6 +11111,7 @@ class CCrmDuplicateRestProxy extends CCrmRestProxyBase
 				}
 
 				$criterion = new \Bitrix\Crm\Integrity\DuplicateCommunicationCriterion($type, $value);
+				$criterion->setAllowedEntityTypeIds($allowedEntityTypeIds);
 				$isExists = false;
 				foreach($criterions as $curCriterion)
 				{
@@ -10750,7 +11129,10 @@ class CCrmDuplicateRestProxy extends CCrmRestProxyBase
 				}
 				$criterions[] = $criterion;
 
-				$duplicate = $criterion->find($entityTypeID, 20);
+				$duplicate = $searchScope === null
+					? $criterion->find($entityTypeID, 20)
+					: $criterion->findWithin($searchScope, 20)
+				;
 				if($duplicate !== null)
 				{
 					$dups[] = $duplicate;
@@ -10762,6 +11144,8 @@ class CCrmDuplicateRestProxy extends CCrmRestProxyBase
 					break;
 				}
 			}
+
+			$duplicateSearchConcealment->conceal($dups, $readerId);
 
 			$entityByType = array();
 			foreach($dups as $dup)
@@ -11693,6 +12077,38 @@ class CCrmEntityBindingProxy extends CCrmRestProxyBase
 
 	public function getItems($ownerEntityID)
 	{
+		$items = $this->readItems($ownerEntityID);
+
+		return $this->isBindingClosedToTheReader((int)$ownerEntityID) ? [] : $items;
+	}
+
+	/**
+	 * The bindings are the value of a field of the owner (API-62): a binding closed to the reader in the
+	 * pipeline of the owner answers as a record bound to nothing, the way the field is missing from the
+	 * answer of the owner itself.
+	 */
+	private function isBindingClosedToTheReader(int $ownerEntityID): bool
+	{
+		if (!EntityType::isValid($this->ownerEntityTypeID))
+		{
+			return false;
+		}
+
+		$fieldName = EntityBinding::resolveEntityFieldName($this->entityTypeID);
+		$factory = Container::getInstance()->getFactory($this->ownerEntityTypeID);
+		$categoryId = $factory?->isCategoriesSupported() ? $factory->getItemCategoryId($ownerEntityID) : null;
+		$readable = (new Rest20FieldGuard())->filterReadableFields(
+			[$fieldName => []],
+			EntityType::fromId($this->ownerEntityTypeID),
+			$categoryId,
+			(int)$this->getCurrentUserID(),
+		);
+
+		return !isset($readable[$fieldName]);
+	}
+
+	private function readItems($ownerEntityID)
+	{
 		$ownerEntityID = (int)$ownerEntityID;
 		if($ownerEntityID <= 0)
 		{
@@ -12479,6 +12895,10 @@ class CCrmQuoteRestProxy extends CCrmRestProxyBase
 	public  function getOwnerTypeID()
 	{
 		return CCrmOwnerType::Quote;
+	}
+	protected function getSqlFieldsOfList(): array
+	{
+		return CCrmQuote::GetFields();
 	}
 	private static function getEntity()
 	{
@@ -14807,6 +15227,11 @@ class CCrmAddressRestProxy extends CCrmRestProxyBase
 		}
 		elseif($name === 'SETZONEID')
 		{
+			if (!Container::getInstance()->getUserPermissions()->isCrmAdmin())
+			{
+				throw new RestException('Access denied.', RestException::ERROR_CORE, CRestServer::STATUS_FORBIDDEN);
+			}
+
 			$zoneId = $this->resolveParam($arParams, 'ID');
 
 			EntityAddress::setZoneId($zoneId);
@@ -16767,7 +17192,7 @@ class CCrmEntityEditorRestProxy implements ICrmRestProxy
 				throw new RestException('Access denied.');
 			}
 
-			return $config->get();
+			return $config->getForReader((int)CCrmSecurityHelper::GetCurrentUserID());
 		}
 		elseif($nameSuffix === 'SET')
 		{
@@ -16796,7 +17221,14 @@ class CCrmEntityEditorRestProxy implements ICrmRestProxy
 			}
 
 			$data = $config->sanitize($data);
-			return !empty($data) && $config->set($data);
+			if (empty($data))
+			{
+				return false;
+			}
+
+			return $config->set(
+				$config->withClosedElementsKept($data, (int)CCrmSecurityHelper::GetCurrentUserID()),
+			);
 		}
 		elseif($nameSuffix === 'RESET')
 		{

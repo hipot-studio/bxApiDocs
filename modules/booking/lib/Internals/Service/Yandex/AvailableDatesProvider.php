@@ -12,12 +12,10 @@ use Bitrix\Booking\Internals\Exception\Yandex\ResourceNotFoundException;
 use Bitrix\Booking\Internals\Exception\Yandex\ServiceNotFoundException;
 use Bitrix\Booking\Internals\Integration\Catalog\ServiceSkuProvider;
 use Bitrix\Booking\Internals\Integration\Catalog\SkuProviderConfig;
-use Bitrix\Booking\Internals\Repository\BookingRepositoryInterface;
 use Bitrix\Booking\Internals\Repository\ResourceRepositoryInterface;
 use Bitrix\Booking\Internals\Service\Yandex\Dto\Api\Collection\AvailableDateCollection;
 use Bitrix\Booking\Internals\Service\Yandex\Dto\Api\Item\AvailableDate;
-use Bitrix\Booking\Provider\Params\Booking\BookingFilter;
-use Bitrix\Booking\Provider\Params\Booking\BookingSelect;
+use Bitrix\Booking\Provider\OccupancyProvider;
 use Bitrix\Booking\Provider\Params\Resource\ResourceFilter;
 use Bitrix\Booking\Provider\Params\Resource\ResourceSelect;
 use Bitrix\Booking\Provider\TimeProvider;
@@ -29,7 +27,7 @@ class AvailableDatesProvider
 	public function __construct(
 		private readonly CompanyRepository $companyRepository,
 		private readonly ResourceRepositoryInterface $resourceRepository,
-		private readonly BookingRepositoryInterface $bookingRepository,
+		private readonly OccupancyProvider $occupancyProvider,
 		private readonly ServiceSkuProvider $serviceSkuProvider,
 		private readonly TimeProvider $timeProvider
 	)
@@ -98,7 +96,10 @@ class AvailableDatesProvider
 
 		$searchPeriod = new DatePeriod($from, $to->modify('+1 day'));
 
-		$bookingCollection = $this->getBookings($resourceCollection, $searchPeriod);
+		$bookingCollection = $this->occupancyProvider->getOccupancy(
+			resourceCollection: $resourceCollection,
+			searchPeriod: $searchPeriod,
+		);
 
 		return $this->findAvailableDates($resourceCollection, $bookingCollection, $searchPeriod);
 	}
@@ -109,6 +110,7 @@ class AvailableDatesProvider
 			'WITH_SKUS_YANDEX' => true,
 			'HAS_SKUS_YANDEX' => $serviceIds,
 			'SHORT_SLOTS_ONLY' => true,
+			'AVAILABLE_ONLY' => true,
 		];
 
 		if ($resourceId !== null)
@@ -118,24 +120,8 @@ class AvailableDatesProvider
 
 		return $this->resourceRepository->getList(
 			filter: new ResourceFilter($resourceFilter),
-			select: (new ResourceSelect(['SETTINGS']))->prepareSelect(),
-		);
-	}
-
-	private function getBookings(
-		ResourceCollection $resourceCollection,
-		DatePeriod $searchPeriod,
-	): BookingCollection
-	{
-		return $this->bookingRepository->getList(
-			filter: new BookingFilter([
-				'RESOURCE_ID' => $resourceCollection->getEntityIds(),
-				'WITHIN' => [
-					'DATE_FROM' => $searchPeriod->getDateFrom()->getTimestamp(),
-					'DATE_TO' => $searchPeriod->getDateTo()->getTimestamp(),
-				],
-			]),
-			select: (new BookingSelect(['RESOURCES']))->prepareSelect(),
+			// the unavailability of a resource is read off the entity, so its data block is selected
+			select: (new ResourceSelect(['SETTINGS', 'DATA']))->prepareSelect(),
 		);
 	}
 

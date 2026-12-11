@@ -38,6 +38,7 @@ class CCrmDedupeGridComponent extends CBitrixComponent
 	private $indexedTypeScopeMap = null;
 	/** @var string */
 	private $matchHash = '';
+	private ?Crm\V2\Internal\Service\SystemField\DuplicateSearchConcealment $duplicateSearchConcealment = null;
 	/** @var int */
 	private $layoutID = \CCrmOwnerType::Undefined;
 	/** @var array */
@@ -112,12 +113,19 @@ class CCrmDedupeGridComponent extends CBitrixComponent
 			}
 
 			\CCrmOwnerType::PrepareEntityInfoBatch($this->entityTypeID, $entityInfos, $this->enablePermissionCheck, $entityInfoOptions);
+			$concealment = $this->getDuplicateSearchConcealment();
+			$concealment->concealEntityInfos($this->entityTypeID, $entityInfos, $this->userID);
 
 			foreach($entityInfos as $entityID => $entityInfo)
 			{
 				$entityInfos[$entityID]['IS_VALID'] = !empty($entityInfo);
 			}
 
+			$closedMultifieldTypes = $concealment->closedMultifieldTypes(
+				$this->entityTypeID,
+				array_keys($entityInfos),
+				$this->userID,
+			);
 			$multiFieldResult = \CCrmFieldMulti::GetList(
 				array('ID' => 'asc'),
 				array('ENTITY_ID' => $this->entityTypeName, 'ELEMENT_ID' => array_keys($entityInfos))
@@ -125,6 +133,10 @@ class CCrmDedupeGridComponent extends CBitrixComponent
 			while($multiField = $multiFieldResult->Fetch())
 			{
 				$entityID = $multiField['ELEMENT_ID'];
+				if (in_array($multiField['TYPE_ID'], $closedMultifieldTypes[(int)$entityID] ?? [], true))
+				{
+					continue;
+				}
 				$key = $multiField['COMPLEX_ID'];
 				if(!isset($entityInfos[$entityID][$key]))
 				{
@@ -461,6 +473,7 @@ class CCrmDedupeGridComponent extends CBitrixComponent
 
 				if($dup)
 				{
+					$this->getDuplicateSearchConcealment()->conceal([$dup], $this->userID);
 					$entities = $dup->getEntitiesByType($this->entityTypeID);
 					foreach($entities as $entity)
 					{
@@ -566,11 +579,22 @@ class CCrmDedupeGridComponent extends CBitrixComponent
 				}
 			}
 
+			$matches = [];
+			foreach ($items as $itemIndex => $item)
+			{
+				$matches[$itemIndex] = [$item->getCriterion(), (int)$item->getRootEntityID()];
+			}
+			$closedMatches = $this->getDuplicateSearchConcealment()->closedMatches(
+				$this->entityTypeID,
+				$matches,
+				$this->userID,
+			);
+
 			$this->arResult['ROW_DATA'] = [];
-			foreach($items as $item)
+			foreach($items as $itemIndex => $item)
 			{
 				$criterion = $item->getCriterion();
-				if(!$criterion)
+				if(!$criterion || isset($closedMatches[$itemIndex]))
 				{
 					continue;
 				}
@@ -593,6 +617,14 @@ class CCrmDedupeGridComponent extends CBitrixComponent
 		}
 
 		$this->includeComponentTemplate();
+	}
+
+	/** One for the hit: it remembers the pipelines of the records it has read. */
+	protected function getDuplicateSearchConcealment(): Crm\V2\Internal\Service\SystemField\DuplicateSearchConcealment
+	{
+		$this->duplicateSearchConcealment ??= new Crm\V2\Internal\Service\SystemField\DuplicateSearchConcealment();
+
+		return $this->duplicateSearchConcealment;
 	}
 
 	protected function getPageNavigation(int $totalCount, int $pageSize): PageNavigation

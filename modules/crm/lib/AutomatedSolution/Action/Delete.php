@@ -2,6 +2,7 @@
 
 namespace Bitrix\Crm\AutomatedSolution\Action;
 
+use Bitrix\Crm\AutomatedSolution\Entity\AutomatedSolutionAdditionalTypeTable;
 use Bitrix\Crm\AutomatedSolution\Entity\AutomatedSolutionTable;
 use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Service\Container;
@@ -57,6 +58,8 @@ final class Delete implements Action
 				{
 					return (new Result())->addErrors($customSectionDeleteResult->getErrors());
 				}
+
+				AutomatedSolutionAdditionalTypeTable::deleteByAutomatedSolutionId((int)$state['ID']);
 
 				return AutomatedSolutionTable::delete((int)$state['ID']);
 			},

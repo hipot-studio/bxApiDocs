@@ -47,7 +47,7 @@ class PrepareFields
 
 			$this->setApplicationError($message);
 
-			throw new TaskUpdateException($e->getMessage());
+			throw new TaskUpdateException($e->getMessage(), 0, '', 0, $e);
 		}
 
 		return $fields;

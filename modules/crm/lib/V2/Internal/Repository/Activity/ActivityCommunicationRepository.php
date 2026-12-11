@@ -64,9 +64,9 @@ final class ActivityCommunicationRepository
 	 * A ROW WITHOUT AN ENTITY IS ONE OF THEM, because it is one for legacy: `GetCommunications()` returns
 	 * such a row with its zeros, and outgoing mail writes them (see the note of the class). A half-named
 	 * pair is read as the absence of an entity, the rule legacy's own readers judge by
-	 * (`PrepareCommunicationInfos`, crm_activity.php:4018-4022). The one row the model cannot describe is
-	 * one without a channel: a communication without one names nothing at all, and no write path of the CRM
-	 * produces it.
+	 * (`PrepareCommunicationInfos`, crm_activity.php:4018-4022). A ROW WITHOUT A CHANNEL IS ONE OF THEM AS
+	 * WELL: a meeting or a visit names its client with no channel (`crm.activity.planner`), and the timeline
+	 * shows the client of the activity by that row.
 	 *
 	 * @return ActivityCommunication[]
 	 * @throws ArgumentException on a non-positive id.
@@ -86,11 +86,7 @@ final class ActivityCommunicationRepository
 
 		foreach ($rows as $row)
 		{
-			$communication = $this->communicationFromRow($row);
-			if ($communication !== null)
-			{
-				$communications[] = $communication;
-			}
+			$communications[] = $this->communicationFromRow($row);
 		}
 
 		return $communications;
@@ -138,30 +134,20 @@ final class ActivityCommunicationRepository
 		$communications = [];
 		foreach ($rows as $row)
 		{
-			$communication = $this->communicationFromRow($row);
-			if ($communication !== null)
-			{
-				$communications[(int)$row['ACTIVITY_ID']][] = $communication;
-			}
+			$communications[(int)$row['ACTIVITY_ID']][] = $this->communicationFromRow($row);
 		}
 
 		return $communications;
 	}
 
 	/**
-	 * The communication a row describes, or null for the one row the model cannot - one without a channel,
-	 * which names nothing at all. The rules both reads judge a row by are stated at {@see self::getByActivityId()}.
+	 * The communication a row describes. The rules both reads judge a row by are stated at
+	 * {@see self::getByActivityId()}.
 	 *
 	 * @param array<string, mixed> $row
 	 */
-	private function communicationFromRow(array $row): ?ActivityCommunication
+	private function communicationFromRow(array $row): ActivityCommunication
 	{
-		$type = (string)($row['TYPE'] ?? '');
-		if ($type === '')
-		{
-			return null;
-		}
-
 		$entityId = (int)($row['ENTITY_ID'] ?? 0);
 		$entityTypeId = (int)($row['ENTITY_TYPE_ID'] ?? 0);
 		if ($entityId <= 0 || $entityTypeId <= 0)
@@ -171,7 +157,7 @@ final class ActivityCommunicationRepository
 		}
 
 		return new ActivityCommunication(
-			$type,
+			(string)($row['TYPE'] ?? ''),
 			(string)($row['VALUE'] ?? ''),
 			OwnerType::fromId($entityTypeId),
 			$entityId,

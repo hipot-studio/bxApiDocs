@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Service\EventHistory;
 
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ORM\Objectify\Collection;
@@ -147,7 +148,10 @@ abstract class TrackedObject
 	protected function getEntityTitle(): string
 	{
 		$methodName = static::getEntityTitleMethod();
-		return (string)$this->objectBeforeSave->$methodName();
+		$object = $this->objectBeforeSave;
+
+		// The title is written into the history, which is kept for everyone.
+		return (string)LegacyRowConcealment::forNoReader(static fn () => $object->$methodName());
 	}
 
 	/**
@@ -504,7 +508,7 @@ abstract class TrackedObject
 		$names = [];
 		foreach ($objects as $object)
 		{
-			$names[] = $object->$methodName();
+			$names[] = LegacyRowConcealment::forNoReader(static fn () => $object->$methodName());
 		}
 
 		return new EventHistoryData([

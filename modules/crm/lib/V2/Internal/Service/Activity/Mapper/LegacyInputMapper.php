@@ -453,10 +453,11 @@ final class LegacyInputMapper
 	}
 
 	/**
-	 * THE CHANNEL IS WHAT A ROW IS DROPPED FOR, AND THE ENTITY IS NOT. Legacy stores the given set element
-	 * for element and casts the channel and the address alone (mysql/crm_activity.php:317-332), so an address
-	 * the caller attributed to no CRM entity is a communication of the activity - the shape outgoing mail
-	 * builds whenever no `ADDRESS_SOURCE` was handed over (integration/mailmanager.php:249-253, :292-298).
+	 * NO ROW IS DROPPED FOR ITS CHANNEL OR ITS ENTITY. Legacy stores the given set element for element and
+	 * casts the channel and the address alone (mysql/crm_activity.php:317-332), so an address the caller
+	 * attributed to no CRM entity is a communication of the activity - the shape outgoing mail builds whenever
+	 * no `ADDRESS_SOURCE` was handed over (integration/mailmanager.php:249-253, :292-298) - and so is a client
+	 * named with no channel, the shape `crm.activity.planner` builds for a meeting.
 	 * Only a half-named pair is straightened out, into the absence of an entity: a type without an id and an
 	 * id without a type are neither an entity nor the absence of one, and legacy's own readers judge such a
 	 * row by that very rule (`PrepareCommunicationInfos`, crm_activity.php:4018-4022).
@@ -474,12 +475,6 @@ final class LegacyInputMapper
 				continue;
 			}
 
-			$type = (string)($row['TYPE'] ?? '');
-			if ($type === '')
-			{
-				continue;
-			}
-
 			$entityTypeId = (int)($row['ENTITY_TYPE_ID'] ?? 0);
 			$entityId = (int)($row['ENTITY_ID'] ?? 0);
 			if ($entityTypeId <= 0 || $entityId <= 0)
@@ -489,7 +484,7 @@ final class LegacyInputMapper
 			}
 
 			$communications[] = new ActivityCommunication(
-				$type,
+				(string)($row['TYPE'] ?? ''),
 				(string)($row['VALUE'] ?? ''),
 				OwnerType::fromId($entityTypeId),
 				$entityId,

@@ -13,6 +13,7 @@ use Bitrix\Crm\Integration\AI\Operation\ScoreCallV2;
 use Bitrix\Crm\Integration\AI\Operation\SummarizeCallTranscription;
 use Bitrix\Crm\Integration\AI\Operation\TranscribeCallRecording;
 use Bitrix\Crm\Integration\VoxImplantManager;
+use Bitrix\Crm\Item\Contact;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Timeline\Item\AIActivity;
 use Bitrix\Crm\Service\Timeline\Item\Payload;
@@ -39,6 +40,9 @@ use Bitrix\Crm\Service\Timeline\Layout\Menu\MenuItemFactory;
 use Bitrix\Crm\Tour\CopilotInCall;
 use Bitrix\Crm\Tour\CopilotRunAutomatically;
 use Bitrix\Crm\Tour\CopilotRunManually;
+use Bitrix\Crm\V2\Internal\Service\SystemField\AvailabilityService;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Public\Service\SystemField\SystemFieldFeature;
 use Bitrix\Main\Application;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\PhoneNumber;
@@ -54,9 +58,32 @@ class Call extends AIActivity
 {
 	private const BLOCK_DELIMITER = '&bull;';
 
+	private ?bool $isClosedCall = null;
+
 	final protected function getActivityTypeId(): string
 	{
 		return 'Call';
+	}
+
+	/**
+	 * Whether the call is closed to the reader: a client (a contact, a company) is closed to him in a record the
+	 * call is bound to. Such a call keeps its kind, its dates, its direction and its line; nothing of what was said -
+	 * the description, the record, the transcript, the summary, the scoring - nor a way to open it
+	 * ({@see \Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment::closedContentIdsOf()}).
+	 */
+	private function isClosedCall(): bool
+	{
+		$this->isClosedCall ??= $this->isClientHidden(CCrmOwnerType::Contact)
+			|| $this->isClientHidden(CCrmOwnerType::Company)
+		;
+
+		return $this->isClosedCall;
+	}
+
+	/** The records of the talk the reader may listen to: none of a closed call. */
+	private function recordUrlsOfReader(): array
+	{
+		return $this->isClosedCall() ? [] : array_unique(array_column($this->fetchAudioRecordList(), 'VIEW_URL'));
 	}
 
 	final public function getIconCode(): ?string
@@ -119,7 +146,7 @@ class Call extends AIActivity
 
 	final public function getLogo(): ?Layout\Body\Logo
 	{
-		$recordUrls = array_unique(array_column($this->fetchAudioRecordList(), 'VIEW_URL'));
+		$recordUrls = $this->recordUrlsOfReader();
 		$hasAudio = !empty($recordUrls) && isset($recordUrls[0]);
 		$direction = $this->fetchDirection();
 		$logoType = $hasAudio
@@ -147,17 +174,18 @@ class Call extends AIActivity
 	{
 		$result = [];
 
-		$recordUrls = array_unique(array_column($this->fetchAudioRecordList(), 'VIEW_URL'));
+		$isClosedCall = $this->isClosedCall();
+		$recordUrls = $this->recordUrlsOfReader();
 
 		$clientBlockOptions = Client::BLOCK_WITH_FORMATTED_VALUE | Client::BLOCK_WITH_COMMUNICATION_CONTROL;
 		$clientBlock = $this->buildClientBlock($clientBlockOptions);
 		$responsibleUserBlock = $this->buildResponsibleUserBlock();
 		$deadlineBlock = $this->buildDeadlineBlock();
 		$callInfoBlock = $this->buildCallInfoBlock();
-		$subjectBlock = $this->buildSubjectBlock();
-		$clientMarkBlock = $this->buildClientMarkBlock();
-		$descriptionBlock = $this->buildDescriptionBlock();
-		$commentBlock = $this->buildCommentBlock();
+		$subjectBlock = $isClosedCall ? null : $this->buildSubjectBlock();
+		$clientMarkBlock = $isClosedCall ? null : $this->buildClientMarkBlock();
+		$descriptionBlock = $isClosedCall ? null : $this->buildDescriptionBlock();
+		$commentBlock = $isClosedCall ? null : $this->buildCommentBlock();
 
 		if (isset($clientBlock))
 		{
@@ -202,10 +230,7 @@ class Call extends AIActivity
 					&& $communication['ENTITY_TYPE_ID'] === CCrmOwnerType::Contact
 				)
 				{
-					$photo = (int)(Container::getInstance()
-						->getContactBroker()
-						->getById($communication['ENTITY_ID'])['PHOTO'] ?? 0)
-					;
+					$photo = $this->photoIdOfContact((int)$communication['ENTITY_ID']);
 					if ($photo > 0)
 					{
 						$photoUrl = CFile::ResizeImageGet($photo, ["width" => 2000, "height" => 2000], BX_RESIZE_IMAGE_PROPORTIONAL, false, false, true);
@@ -232,12 +257,26 @@ class Call extends AIActivity
 			$result['clientMark'] = $clientMarkBlock->setScopeMobile();
 		}
 
+		if ($isClosedCall)
+		{
+			$result['closedCall'] = (new Text())
+				->setValue(Loc::getMessage('CRM_TIMELINE_BLOCK_CALL_CLOSED'))
+				->setColor(Text::COLOR_BASE_70)
+				->setFontSize(Text::FONT_SIZE_SM)
+			;
+		}
+
 		// group blocks for web
 		$groupBlock = $this->buildGroupBlocks($result);
 		if ($groupBlock->isFilled())
 		{
 			$result['callGroupOfBlocks'] = $groupBlock->setScopeWeb();
 		}
+		if ($isClosedCall)
+		{
+			return $result;
+		}
+
 		$actionBarBlock = $this->buildAiActionBar();
 		if ($actionBarBlock->isFilled())
 		{
@@ -251,7 +290,7 @@ class Call extends AIActivity
 	{
 		$callButton = $this->getCallButton();
 		$scheduleButton = $this->getScheduleButton('Call:Schedule', '', Button::TYPE_PRIMARY);
-		$copilotButtons = $this->getAIButtons();
+		$copilotButtons = $this->isClosedCall() ? [] : $this->getAIButtons();
 
 		$buttons = [];
 		switch ($this->fetchDirection())
@@ -287,6 +326,11 @@ class Call extends AIActivity
 
 	final public function getAdditionalIconButton(): ?IconButton
 	{
+		if ($this->isClosedCall())
+		{
+			return null;
+		}
+
 		$callInfo = $this->fetchInfo();
 		if ($this->isTranscribed($callInfo))
 		{
@@ -308,6 +352,13 @@ class Call extends AIActivity
 	final public function getMenuItems(): array
 	{
 		$items = parent::getMenuItems();
+		if ($this->isClosedCall())
+		{
+			// The window of a closed call opens nothing of it.
+			unset($items['edit'], $items['view']);
+
+			return $items;
+		}
 
 		if ($this->isPlanned())
 		{
@@ -386,6 +437,11 @@ class Call extends AIActivity
 			);
 		}
 
+		if ($this->isClosedCall())
+		{
+			return $tags;
+		}
+
 		$callInfo = $this->fetchInfo();
 		if ($this->isTranscribed($callInfo) && $callInfo['TRANSCRIPT_PENDING'])
 		{
@@ -456,7 +512,7 @@ class Call extends AIActivity
 
 	final protected function canShowAIActions(): bool
 	{
-		return count($this->fetchAudioRecordList()) > 0;
+		return count($this->recordUrlsOfReader()) > 0;
 	}
 
 	final protected function createViewCopilotSummaryItem(array $list): ?ActionBarItem
@@ -490,11 +546,16 @@ class Call extends AIActivity
 
 	final protected function canMoveTo(): bool
 	{
-		return $this->isScheduled() && $this->isVoxImplant($this->fetchOriginId());
+		return $this->isVoxImplant($this->fetchOriginId());
 	}
 
 	final protected function getDeleteConfirmationText(): string
 	{
+		if ($this->isClosedCall())
+		{
+			return parent::getDeleteConfirmationText();
+		}
+
 		$title = $this->getAssociatedEntityModel()?->get('SUBJECT') ?? '';
 
 		return match ($this->fetchDirection())
@@ -700,6 +761,49 @@ class Call extends AIActivity
 		;
 	}
 
+	/**
+	 * The photo of the contact of the call for the player of its record: none when the photo is closed to the
+	 * viewer in the category of the contact. The viewer of a pushed card is not known.
+	 */
+	private function photoIdOfContact(int $contactId): int
+	{
+		$contact = Container::getInstance()->getContactBroker()->getById($contactId);
+		$photoId = (int)($contact['PHOTO'] ?? 0);
+		if ($photoId <= 0)
+		{
+			return 0;
+		}
+
+		$isClosed = self::guardOfTheHit()->isFieldClosed(
+			CCrmOwnerType::Contact,
+			$this->getReaderPipeline(isset($contact['CATEGORY_ID']) ? (int)$contact['CATEGORY_ID'] : null),
+			Contact::FIELD_NAME_PHOTO,
+			$this->getReaderId(),
+		);
+
+		return $isClosed ? 0 : $photoId;
+	}
+
+	/**
+	 * One guard for every call of a hit: what it remembers of the closed fields lives as long as the memory of
+	 * the settings it is derived from, and no longer than the state of the switch.
+	 */
+	private static function guardOfTheHit(): LegacyHistoryGuard
+	{
+		static $guard = null;
+		static $madeFor = null;
+
+		$isEnabled = (new SystemFieldFeature())->isAvailabilityEnabled();
+		$current = AvailabilityService::memoryGeneration() . '|' . ($isEnabled ? 'Y' : 'N');
+		if ($guard === null || $madeFor !== $current)
+		{
+			$guard = new LegacyHistoryGuard();
+			$madeFor = $current;
+		}
+
+		return $guard;
+	}
+
 	private function buildClientMarkBlock(): ?ContentBlock
 	{
 		$clientMark = ClientMark::getByCallVote((int)$this->getAssociatedEntityModel()?->get('RESULT_MARK'));
@@ -840,7 +944,7 @@ class Call extends AIActivity
 	private function getCallButton(): ?Button
 	{
 		$communication = $this->getAssociatedEntityModel()?->get('COMMUNICATION') ?? [];
-		if (empty($communication))
+		if (empty($communication) || !empty($communication['IS_HIDDEN']))
 		{
 			return null;
 		}

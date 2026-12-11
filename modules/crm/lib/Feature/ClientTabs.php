@@ -17,6 +17,6 @@ final class ClientTabs extends AbstractCrmFlag
 
 	public function enabledByDefault(): bool
 	{
-		return false;
+		return true;
 	}
 }

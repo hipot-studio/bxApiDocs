@@ -5,11 +5,13 @@ namespace Bitrix\Crm\Model;
 use Bitrix\Crm\CompanyTable;
 use Bitrix\Crm\Currency;
 use Bitrix\Crm\Entity\CommentsHelper;
+use Bitrix\Crm\Entity\CommentsStorage;
 use Bitrix\Crm\FieldMultiTable;
 use Bitrix\Crm\Format\Money;
 use Bitrix\Crm\Format\TextHelper;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Model\FieldRepository\FieldCaptionGender;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
 use Bitrix\Crm\Observer\Entity\ObserverTable;
 use Bitrix\Crm\ProductRowTable;
 use Bitrix\Crm\RepeatSale\Log\Entity\RepeatSaleLogTable;
@@ -501,14 +503,26 @@ final class FieldRepository
 		;
 	}
 
-	public function getComments(string $fieldName = Item::FIELD_NAME_COMMENTS): ScalarField
+	public function getComments(
+		string $fieldName = Item::FIELD_NAME_COMMENTS,
+		?string $tableName = null,
+	): ScalarField
 	{
-		return
-			(new TextField($fieldName))
+		$field
+			= (new TextField($fieldName))
 				->configureNullable()
 				->configureTitle(Loc::getMessage('CRM_TYPE_ITEM_FIELD_COMMENTS'))
 				->addSaveDataModifier($this->getCommentsNormalizer())
 		;
+		if ($tableName !== null && CommentsStorage::isEncodingRequired($tableName, $fieldName))
+		{
+			$field
+				->addSaveDataModifier(static fn(?string $value): ?string => CommentsStorage::encode($value, $tableName))
+				->addFetchDataModifier(static fn(?string $value): ?string => CommentsStorage::decode($value, $tableName))
+			;
+		}
+
+		return $field;
 	}
 
 	/**
@@ -950,7 +964,7 @@ final class FieldRepository
 	): ExpressionField
 	{
 		$fmTableName = $this->sqlHelper->quote(FieldMultiTable::getTableName());
-		$entityId = $this->sqlHelper->convertToDbString(\CCrmOwnerType::ResolveName($entityTypeId));
+		$entityId = $this->sqlHelper->convertToDbString(OwnerEntityIdConverter::toEntityId($entityTypeId));
 		$typeId = $this->sqlHelper->convertToDbString($typeId);
 
 		$sql = "SELECT FM.VALUE FROM {$fmTableName} FM WHERE FM.ENTITY_ID = {$entityId}"

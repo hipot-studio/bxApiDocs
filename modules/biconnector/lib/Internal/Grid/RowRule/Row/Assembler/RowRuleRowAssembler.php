@@ -20,7 +20,6 @@ final class RowRuleRowAssembler extends RowAssembler
 			new TrimmedTextFieldAssembler(['TABLE', 'FIELD', 'DESCRIPTION']),
 			new Field\CreatedByFieldAssembler(['CREATED_BY_ID'], $this->settings),
 			new Field\UpdatedByFieldAssembler(['UPDATED_BY_ID'], $this->settings),
-			new Field\ConditionFieldAssembler(['CONDITION']),
 			new Field\ValuesFieldAssembler(['VALUES']),
 			new DateFieldAssembler(['DATE_CREATE', 'DATE_MODIFY']),
 			new Field\IsUsedFieldAssembler(['IS_USED']),

@@ -8,8 +8,8 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Validation\Rule\PositiveNumber;
 use Bitrix\Tasks\V2\Public\Command\AbstractCommand;
 use Bitrix\Tasks\V2\Internal\DI\Container;
-use Bitrix\Tasks\V2\Internal\Exception\Task\TimerNotFoundException;
 use Bitrix\Tasks\V2\Internal\Result\Result;
+use Exception;
 
 class StartTimerCommand extends AbstractCommand
 {
@@ -43,8 +43,10 @@ class StartTimerCommand extends AbstractCommand
 
 			return $result->setObject($timer);
 		}
-		catch (TimerNotFoundException $e)
+		catch (Exception $e)
 		{
+			Container::getInstance()->getLogger()->logError($e);
+
 			return $result->addError(Error::createFromThrowable($e));
 		}
 	}

@@ -20,10 +20,12 @@ use Bitrix\Crm\Integration\Disk\HiddenStorage;
 use Bitrix\Crm\Integration\Im\ProcessEntity\ToDoResponsibleNotification;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\Crm\Multifield\Type\Phone;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Context;
 use Bitrix\Crm\Service\Factory;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Intranet\Util;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
@@ -156,6 +158,13 @@ class ToDo extends Base
 	public function bindClientAction(Factory $factory, Item $entity, int $clientId, int $clientTypeId): ?array
 	{
 		$clientIdentifier = new ItemIdentifier($clientTypeId, $clientId);
+		if (ToRepository::isClosedRecipient(ItemIdentifier::createByItem($entity), $clientTypeId, $clientId))
+		{
+			$this->setAccessDenied();
+
+			return null;
+		}
+
 		$clientBinder = Container::getInstance()->getClientBinder();
 		$result = $clientBinder->bind($factory, $entity, $clientIdentifier);
 
@@ -181,9 +190,17 @@ class ToDo extends Base
 
 		$clients = [];
 
-		$this->addContacts($clients, $entity);
-		$this->addCompanies($clients, $entity);
-		$this->addCompany($clients, $entity);
+		// A client the reader may not see in the record is no one he plans a call to from it.
+		$closedTypeIds = ToRepository::closedClientTypeIds(ItemIdentifier::createByItem($entity));
+		if (!isset($closedTypeIds[\CCrmOwnerType::Contact]))
+		{
+			$this->addContacts($clients, $entity);
+		}
+		if (!isset($closedTypeIds[\CCrmOwnerType::Company]))
+		{
+			$this->addCompanies($clients, $entity);
+			$this->addCompany($clients, $entity);
+		}
 
 		return [
 			'clients' => $clients,
@@ -452,7 +469,7 @@ class ToDo extends Base
 
 		$todo = $this->getPreparedEntity(
 			$todo,
-			$title,
+			$this->titleTakenFromTheWriter($todo, $title),
 			$description,
 			$deadline,
 			$parentActivityId,
@@ -480,7 +497,9 @@ class ToDo extends Base
 		}
 
 		$blocksManager = BlocksManager::createFromEntity($todo);
-		$todo = $blocksManager->enrichEntityWithBlocks($settings);
+		$blocksManager->enrichEntityWithBlocks($settings);
+		// The form showed no client closed to the user, so what it sends takes none of them away.
+		$todo = $blocksManager->keepClientsClosedToTheUser();
 		$options = $blocksManager->getEntityOptions($settings);
 
 		$result = $this->saveTodo($todo, $options);
@@ -784,7 +803,12 @@ class ToDo extends Base
 	protected function loadEntity(int $ownerTypeId, int $ownerId, int $id): ?Entity\ToDo
 	{
 		$itemIdentifier = new ItemIdentifier($ownerTypeId, $ownerId);
-		$todo = (new Entity\ToDo($itemIdentifier, new Provider\ToDo\ToDo()))->load($id);
+		// A record the reader may not read is no owner he is told a to-do of: found or not, the answers apart would
+		// name the hidden client of the record the to-do is of.
+		$todo = $this->isOwnerToldToReader($itemIdentifier)
+			? (new Entity\ToDo($itemIdentifier, new Provider\ToDo\ToDo()))->load($id)
+			: null
+		;
 
 		if (!$todo)
 		{
@@ -794,6 +818,38 @@ class ToDo extends Base
 		}
 
 		return $todo;
+	}
+
+	private function readerId(): int
+	{
+		return (int)Container::getInstance()->getContext()->getUserId();
+	}
+
+	/**
+	 * The subject an update writes: the one the form gave in place of the stored subject - made of a client hidden
+	 * from the writer - and sent back untouched is not taken, the stored one stays; a subject he typed is his.
+	 */
+	private function titleTakenFromTheWriter(Entity\ToDo $todo, string $title): string
+	{
+		$input = FormActivityConcealment::forHitReader($this->readerId())
+			->withoutClosedInput(['SUBJECT' => $title], (int)$todo->getId())
+		;
+
+		return array_key_exists('SUBJECT', $input) ? $title : $todo->getSubject();
+	}
+
+	private function isOwnerToldToReader(ItemIdentifier $owner): bool
+	{
+		$readerId = $this->readerId();
+		if (!FormActivityConcealment::forHitReader($readerId)->mayClose())
+		{
+			return true;
+		}
+
+		return Container::getInstance()->getUserPermissions()->item()->canRead(
+			$owner->getEntityTypeId(),
+			$owner->getEntityId(),
+		);
 	}
 
 	public function skipEntityDetailsNotificationAction(int $entityTypeId, string $period): bool
@@ -885,7 +941,9 @@ class ToDo extends Base
  		return [
 			 'entityData' => [
 				'id' => $todo->getId(),
-				'title' => $todo->getSubject(),
+				// The form is one more reading of the to-do: no subject made of a client hidden from the user.
+				'title' => FormActivityConcealment::forHitReader($this->readerId())
+					->subjectOf((int)$todo->getId(), $todo->getSubject()),
 				'description' => $todo->getDescription(),
 				'deadline' => $todo->getDeadline(),
 				'currentFileIds' => array_values($currentFileIds),

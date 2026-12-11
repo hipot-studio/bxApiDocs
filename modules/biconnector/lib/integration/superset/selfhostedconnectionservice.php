@@ -2,6 +2,7 @@
 
 namespace Bitrix\BIConnector\Integration\Superset;
 
+use Bitrix\BIConnector\Integration\Superset\Integrator\Request\Middleware\EntityLinkMapSync;
 use Bitrix\BIConnector\Superset\KeyManager;
 use Bitrix\BIConnector\Superset\Logger\Logger;
 use Bitrix\BIConnector\Superset\Selfhost\License\SelfHostedLicenseSync;
@@ -99,6 +100,12 @@ final class SelfHostedConnectionService
 
 		$isServerChanged = $previousHost !== $fields['host'];
 		$isAccessRenewed = ($adminPassword && $adminPassword !== $previousPassword) || $isServerChanged;
+		if ($isServerChanged)
+		{
+			// Reset before the change and again once it is committed: a send in between still reaches the old
+			// server and stores the hash. A change that fails costs one more send to the old server only.
+			EntityLinkMapSync::resetSentMap();
+		}
 
 		$connection = Application::getInstance()->getConnection();
 		$connection->startTransaction();
@@ -127,10 +134,20 @@ final class SelfHostedConnectionService
 		// held for all of them. The order stays the one the instance requires - it refuses the commands that finish
 		// the connection until it has a term - so what follows the delivery gets a transaction of its own.
 		$connection->commitTransaction();
-
-		if ($isAccessRenewed)
+		if ($isServerChanged)
 		{
-			SelfHostedLicenseSync::deliverOnServerConnect($isServerChanged);
+			EntityLinkMapSync::resetSentMap();
+		}
+
+		// A save that names the password or another address connects the server anew, so the term goes over right
+		// away whatever the marks say: a first connection cut off after the login leaves the address and the password
+		// stored and the term undelivered, and an instance set up anew at the same address holds no term while the
+		// marks say it does. Both recover by connecting again with the password. A save with the password left empty
+		// keeps the connection: the page submits the address with every save of its other settings, and those must
+		// not wait for the instance - what is still pending goes out in the background, scheduled at the end.
+		if ($adminPassword !== '' || $isServerChanged)
+		{
+			SelfHostedLicenseSync::deliverOnServerConnect(true);
 		}
 
 		$publicKey = ServerProvider::readJwtPublicKeyById($serverReference->getServerId());

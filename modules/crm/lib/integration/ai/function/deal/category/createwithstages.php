@@ -6,6 +6,7 @@ use Bitrix\Crm\Integration\AI\Contract\AIFunction;
 use Bitrix\Crm\Integration\AI\Function\Deal\Dto\Category\CreateWithStagesParameters;
 use Bitrix\Crm\Integration\AI\Function\Deal\Dto\Category\Stage;
 use Bitrix\Crm\Result;
+use CCrmStatus;
 
 final class CreateWithStages implements AIFunction
 {
@@ -31,6 +32,13 @@ final class CreateWithStages implements AIFunction
 		if ($parameters->hasValidationErrors())
 		{
 			return Result::fail($parameters->getValidationErrors());
+		}
+		foreach ($parameters->stages as $stage)
+		{
+			if ($stage->description !== null && strlen($stage->description) > CCrmStatus::DESCRIPTION_MAX_LENGTH)
+			{
+				return Result::fail('Stage description exceeds ' . CCrmStatus::DESCRIPTION_MAX_LENGTH . ' bytes.');
+			}
 		}
 
 		$createResult = $this->createCategory->invoke(name: $parameters->name);

@@ -68,9 +68,11 @@ final class UnpublishDashboardOperation
 			);
 			$error = $unpublishResult->getError();
 
-			return Refusal::error(FailureCode::DomainRule, $error->getMessage())
+			$refusal = Refusal::error(FailureCode::DomainRule, $error->getMessage())
 				->setData(['completed' => $error->getCustomData()['completed']])
 			;
+
+			return Refusal::withSourceError($refusal, $unpublishResult->getData()['sourceError'] ?? null);
 		}
 
 		return (new Result())->setData([

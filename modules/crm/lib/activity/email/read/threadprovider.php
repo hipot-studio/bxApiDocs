@@ -8,6 +8,7 @@ use Bitrix\Crm\Activity\Email\Access;
 use Bitrix\Crm\Activity\Provider\Email;
 use Bitrix\Crm\ActivityTable;
 use Bitrix\Crm\Result;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 
 final class ThreadProvider
 {
@@ -43,6 +44,13 @@ final class ThreadProvider
 		if (!$this->access->canRead($root, $userId, $rootBindings, checkOwnerFirst: false))
 		{
 			return Result::fail('Access denied to the CRM email activity.');
+		}
+
+		// A letter of a record whose client is closed to the reader is no letter he may read.
+		$concealment = FormActivityConcealment::forHitReader($userId);
+		if ($concealment->closedLetterIdsOf([$activityId]) !== [])
+		{
+			return Result::fail('CRM email activity not found.');
 		}
 
 		$threadId = (int)$root['THREAD_ID'];
@@ -114,15 +122,18 @@ final class ThreadProvider
 			$rows = array_slice($rows, 0, self::MAX_THREAD);
 		}
 
-		$bindingsByActivityId = $this->access->fetchBindingsByActivityId(
-			array_map(static fn(array $row): int => (int)$row['ID'], $rows),
-		);
+		$ids = array_map(static fn(array $row): int => (int)$row['ID'], $rows);
+		$bindingsByActivityId = $this->access->fetchBindingsByActivityId($ids);
+		$closedLetterIds = $concealment->closedLetterIdsOf($ids);
 
 		$messages = [];
 		foreach ($rows as $row)
 		{
 			$id = (int)$row['ID'];
-			if ($this->access->canRead($row, $userId, $bindingsByActivityId[$id] ?? [], checkOwnerFirst: false))
+			if (
+				!isset($closedLetterIds[$id])
+				&& $this->access->canRead($row, $userId, $bindingsByActivityId[$id] ?? [], checkOwnerFirst: false)
+			)
 			{
 				$messages[] = ThreadEntry::visible(EmailActivity::fromActivityRow($row));
 			}

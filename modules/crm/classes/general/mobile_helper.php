@@ -1,10 +1,13 @@
 <?php
 
 use Bitrix\Crm\ContactAddress;
+use Bitrix\Crm\Entity\EntityEditorConfig;
+use Bitrix\Crm\Entity\EntityEditorOptionParser;
 use Bitrix\Crm\EntityAddressType;
 use Bitrix\Crm\Format\AddressFormatter;
 use Bitrix\Crm\LeadAddress;
 use Bitrix\Crm\UserField\Visibility\VisibilityManager;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyMobileWebConcealment;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
@@ -1049,7 +1052,9 @@ class CCrmMobileHelper
 			array('id' => 'EVENT_ID', 'name' => GetMessage('CRM_COLUMN_DEAL_EVENT_ID'), 'sort' => 'event_id')
 		);
 
-		return $fields;
+		// The list of the old mobile web shows every pipeline: a field closed to the reader in any of them is not
+		// offered to sort by.
+		return (new LegacyMobileWebConcealment())->withoutClosedNames($fields, CCrmOwnerType::Deal);
 	}
 
 	public static function getDealFields($includeUserFields = true)
@@ -1088,7 +1093,9 @@ class CCrmMobileHelper
 		{
 			self::getFieldUser($fields, CCrmDeal::$sUFEntityID);
 		}
-		return $fields;
+
+		// Nor offered as a column; the fields of the user are not system fields and stay.
+		return (new LegacyMobileWebConcealment())->withoutClosedNames($fields, CCrmOwnerType::Deal);
 	}
 
 	public static function getDealFilterFields()
@@ -1144,7 +1151,8 @@ class CCrmMobileHelper
 			),
 		);
 
-		return $filterFields;
+		// Nor offered as a condition: a condition answers about the value the reader may not see.
+		return (new LegacyMobileWebConcealment())->withoutClosedNames($filterFields, CCrmOwnerType::Deal);
 	}
 
 	public static function PrepareDealItem(&$item, &$params, $enums = array())
@@ -1825,7 +1833,7 @@ class CCrmMobileHelper
 			$typeList = $enums && isset($enums['COMPANY_TYPE'])
 				? $enums['COMPANY_TYPE'] : CCrmStatus::GetStatusList('COMPANY_TYPE');
 
-			$item["COMPANY_TYPE"] = htmlspecialcharsbx($typeList[$item['~COMPANY_TYPE']]);
+			$item["COMPANY_TYPE"] = htmlspecialcharsbx($typeList[$item['~COMPANY_TYPE']] ?? '');
 		}
 
 		if (isset($item["INDUSTRY"]))
@@ -1833,7 +1841,7 @@ class CCrmMobileHelper
 			$industryList = $enums && isset($enums['INDUSTRY'])
 				? $enums['INDUSTRY'] : CCrmStatus::GetStatusList('INDUSTRY');
 
-			$item["INDUSTRY"] = htmlspecialcharsbx($industryList[$item['INDUSTRY']]);
+			$item["INDUSTRY"] = htmlspecialcharsbx($industryList[$item['INDUSTRY']] ?? '');
 		}
 
 		if (isset($item["EMPLOYEES"]))
@@ -1841,7 +1849,7 @@ class CCrmMobileHelper
 			$employeesList = $enums && isset($enums['EMPLOYEES_LIST'])
 				? $enums['EMPLOYEES_LIST'] : CCrmStatus::GetStatusList('EMPLOYEES');
 
-			$item["EMPLOYEES"] = htmlspecialcharsbx($employeesList[$item['EMPLOYEES']]);
+			$item["EMPLOYEES"] = htmlspecialcharsbx($employeesList[$item['EMPLOYEES']] ?? '');
 		}
 
 		$item['~FORMATTED_REVENUE'] = CCrmCurrency::MoneyToString(
@@ -2596,6 +2604,15 @@ class CCrmMobileHelper
 			$communications = $fields['COMMUNICATIONS'];
 			foreach($communications as &$comm)
 			{
+				// A party the reading has hidden (a client closed to the reader) is told as it is given: its record
+				// is none, and nothing of it is read anew.
+				if (!empty($comm['IS_HIDDEN']))
+				{
+					$comm['ENTITY_TYPE'] = '';
+					unset($comm['ENTITY_TYPE_ID'], $comm['ENTITY_SETTINGS']);
+					continue;
+				}
+
 				CCrmActivity::PrepareCommunicationInfo($comm);
 				$comm['ENTITY_TYPE'] = CCrmOwnerType::ResolveName($comm['ENTITY_TYPE_ID']);
 				unset($comm['ENTITY_TYPE_ID']);
@@ -2932,10 +2949,21 @@ class CCrmMobileHelper
 			)
 		);
 
+		// An address of a type closed to the reader in the client is not shown, the way the client block of CRM does.
+		$closedTypeIds = (new LegacyMobileWebConcealment())->closedMultifieldTypeIdsByElement(
+			CCrmOwnerType::ResolveID((string)$entityId),
+			[(int)$clientId],
+		)[(int)$clientId] ?? [];
+
 		while ($arMulti = $dbFields->Fetch())
 		{
 			if (!in_array($arMulti["TYPE_ID"], array(CCrmFieldMulti::PHONE, CCrmFieldMulti::EMAIL)))
 				continue;
+
+			if (isset($closedTypeIds[$arMulti['TYPE_ID']]))
+			{
+				continue;
+			}
 
 			$multi[] = array(
 				"type" => $arMulti["TYPE_ID"],
@@ -3563,6 +3591,7 @@ class CCrmMobileHelper
 
 			if($config && count($config))
 			{
+				$config = $this->layoutForTheReader($config, $scopePrefix);
 				$this->prepareVisibleUserFieldsSection($config, $userFields, $visibleUserFields);
 			}
 		}
@@ -3576,6 +3605,47 @@ class CCrmMobileHelper
 		}
 
 		return $visibleUserFields;
+	}
+
+	/**
+	 * The layout read from the options as it is, the way the current user may have it: the elements an editor
+	 * carried in it are put back, the ones of the system fields closed to the user are left out.
+	 */
+	private function layoutForTheReader(array $config, string $scopePrefix): array
+	{
+		try
+		{
+			$owner = (new EntityEditorOptionParser())->parse($scopePrefix);
+		}
+		catch (\Throwable)
+		{
+			return $config;
+		}
+
+		if (!$owner->isEntityTypeIdFound())
+		{
+			return $config;
+		}
+
+		$extras = [];
+		if ($owner->categoryId() !== null)
+		{
+			$extras['CATEGORY_ID'] = (int)$owner->categoryId();
+		}
+		if ($owner->isReturning())
+		{
+			$extras['LEAD_CUSTOMER_TYPE'] = \Bitrix\Crm\CustomerType::RETURNING;
+		}
+
+		$readerId = (int)CCrmSecurityHelper::GetCurrentUserID();
+		$layout = new EntityEditorConfig(
+			(int)$owner->entityTypeId(),
+			$readerId,
+			EntityEditorConfigScope::COMMON,
+			$extras,
+		);
+
+		return $layout->forReader($config, $readerId);
 	}
 
 	private function prepareVisibleUserFieldsSection(array $config, array $userFields, array &$visibleUserFields): array

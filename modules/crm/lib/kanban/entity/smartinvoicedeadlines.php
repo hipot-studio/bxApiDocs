@@ -51,6 +51,21 @@ class SmartInvoiceDeadlines extends SmartInvoice
 	{
 		$data = [];
 
+		// The periods are the value of the date field: closed to the reader, they count nothing.
+		if (DeadlinesStageManager::isDateFieldClosedToCurrentUser($this->getTypeId()))
+		{
+			foreach ($this->deadlinesManager->stagesList() as $stage)
+			{
+				$data[] = [
+					$this->getStageFieldName() => $stage['STATUS_ID'],
+					$fieldSum => 0.0,
+					'CNT' => 0,
+				];
+			}
+
+			return $data;
+		}
+
 		$this->factory->createItem();
 		$dataClass = $this->factory->getDataClass();
 		foreach ($this->deadlinesManager->stagesList() as $stage)
@@ -116,6 +131,14 @@ class SmartInvoiceDeadlines extends SmartInvoice
 
 	public function getItems(array $parameters): \CDBResult
 	{
+		if (DeadlinesStageManager::isDateFieldClosedToCurrentUser($this->getTypeId()))
+		{
+			$dbResult = new \CDBResult();
+			$dbResult->InitFromArray([]);
+
+			return $dbResult;
+		}
+
 		$parameters = $this->deadlinesManager->prepareItemsFilter($parameters);
 		$columnId = $parameters['columnId'] ?? '';
 		unset($parameters['columnId']);

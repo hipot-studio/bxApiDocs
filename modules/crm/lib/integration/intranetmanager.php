@@ -9,6 +9,7 @@
 namespace Bitrix\Crm\Integration;
 
 use Bitrix\Crm\Integration\Intranet\CustomSection;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Intranet\CustomSection\Entity\CustomSectionPageTable;
 use Bitrix\Intranet\CustomSection\Entity\CustomSectionTable;
 use Bitrix\Main\DI\ServiceLocator;
@@ -273,6 +274,39 @@ class IntranetManager
 		return $customSectionManager->getUrlForPage($customSectionCode, $pageCode);
 	}
 
+	/**
+	 * The address of the page of the entity type in its primary custom section.
+	 *
+	 * @return array{code: ?string, url: ?string} url is a relative path without analytics parameters
+	 */
+	public static function getCustomSectionPageAddress(int $entityTypeId): array
+	{
+		$customSection = static::getCustomSectionByEntityTypeId($entityTypeId);
+		$settings = static::preparePageSettingsForItemsList($entityTypeId);
+		foreach ($customSection?->getPages() ?? [] as $page)
+		{
+			if ($page->getSettings() === $settings)
+			{
+				$url = static::getUrlForCustomSectionPage((string)$customSection->getCode(), (string)$page->getCode());
+
+				return [
+					'code' => $page->getCode(),
+					'url' => $url ? static::getCleanUrl($url) : null,
+				];
+			}
+		}
+
+		return ['code' => null, 'url' => null];
+	}
+
+	/**
+	 * Url of intranet custom sections without the analytics parameter 'st'.
+	 */
+	public static function getCleanUrl(Uri $url): string
+	{
+		return (clone $url)->deleteParams(['st'])->getUri();
+	}
+
 	public static function getUrlForCustomSection(CustomSection $customSection): ?Uri
 	{
 		if (!static::isCustomSectionsAvailable())
@@ -370,6 +404,51 @@ class IntranetManager
 		}
 
 		return array_unique($entityTypes);
+	}
+
+	/**
+	 * Returns entity type ids of the custom section: the primary ones (from its pages) first,
+	 * then the ones bound to it as additional.
+	 *
+	 * @param int $customSectionId intranet custom section id
+	 *
+	 * @return int[]
+	 */
+	public static function getEntityTypeIdsInCustomSection(int $customSectionId): array
+	{
+		if (!static::isCustomSectionsAvailable())
+		{
+			return [];
+		}
+
+		// read the runtime cache directly: no clone of all sections when called for each section in a loop
+		self::$customSectionsCache ??= static::fetchCustomSections();
+		$customSection = self::$customSectionsCache[$customSectionId] ?? null;
+		if (is_null($customSection))
+		{
+			return [];
+		}
+
+		$entityTypeIds = [];
+		foreach ($customSection->getPages() as $page)
+		{
+			$entityTypeId = static::getEntityTypeIdByPageSettings((string)$page->getSettings());
+			if ($entityTypeId > 0)
+			{
+				$entityTypeIds[] = $entityTypeId;
+			}
+		}
+
+		$additionalEntityTypeIds = Container::getInstance()
+			->getAutomatedSolutionManager()
+			->getAdditionalEntityTypeIdsByIntranetCustomSectionId($customSectionId)
+		;
+		foreach ($additionalEntityTypeIds as $entityTypeId)
+		{
+			$entityTypeIds[] = (int)$entityTypeId;
+		}
+
+		return array_values(array_unique($entityTypeIds));
 	}
 
 	public static function deleteCustomPagesByEntityTypeId(int $entityTypeId): Result

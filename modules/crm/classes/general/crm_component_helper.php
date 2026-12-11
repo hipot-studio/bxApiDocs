@@ -7,16 +7,22 @@ use Bitrix\Crm\EntityAddressType;
 use Bitrix\Crm\EntityBankDetail;
 use Bitrix\Crm\EntityPreset;
 use Bitrix\Crm\EntityRequisite;
+use Bitrix\Crm\Feature\SmartProcessPerson;
 use Bitrix\Crm\Integration\BankDetailResolver;
 use Bitrix\Crm\Integration\ClientResolver;
 use Bitrix\Crm\Integration\OpenLineManager;
 use Bitrix\Crm\Integration\Rest\AppPlacement;
 use Bitrix\Crm\Integrity\DuplicateControl;
 use Bitrix\Crm\Item;
+use Bitrix\Crm\Multifield\EntityCardVisibility;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\StatusTable;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
 
 Loc::loadMessages(__FILE__);
@@ -269,8 +275,22 @@ class CCrmComponentHelper
 		return $result;
 	}
 
-	public static function PrepareExportFieldsList(&$arSelect, $arFieldMap, $processMultiFields = true)
+	/**
+	 * @param string[] $skipMultiFieldTypeIds types of a multifield closed to the reader: their column leaves
+	 *   the selection together with the columns of every kind of their value
+	 */
+	public static function PrepareExportFieldsList(
+		&$arSelect,
+		$arFieldMap,
+		$processMultiFields = true,
+		array $skipMultiFieldTypeIds = []
+	)
 	{
+		foreach ($skipMultiFieldTypeIds as $typeId)
+		{
+			$arFieldMap[$typeId] = [];
+		}
+
 		if($processMultiFields)
 		{
 			$arMultiFieldTypes = CCrmFieldMulti::GetEntityTypes();
@@ -635,6 +655,11 @@ class CCrmComponentHelper
 			return;
 		}
 
+		$closedTypeIdsByElement = isset($options['READER_ID'])
+			? self::getClosedMultifieldTypeIds($entityTypeId, $entityIds, (int)$options['READER_ID'])
+			: []
+		;
+
 		$multiFieldEntityTypes = \CCrmFieldMulti::GetEntityTypes();
 		$multiFieldViewClassNames = [
 			'PHONE' => 'crm-entity-phone-number',
@@ -648,7 +673,7 @@ class CCrmComponentHelper
 		}
 
 		$filter = [
-			'=ENTITY_ID' => CCrmOwnerType::ResolveName($entityTypeId),
+			'=ENTITY_ID' => OwnerEntityIdConverter::toEntityId($entityTypeId),
 			'@ELEMENT_ID' => $entityIds,
 		];
 		if (!empty($typeIds))
@@ -684,7 +709,7 @@ class CCrmComponentHelper
 			$entityKey = "{$entityTypeId}_{$elementID}";
 			$typeID = $fields['TYPE_ID'];
 			$value = $fields['VALUE'] ?? '';
-			if ($value === '')
+			if ($value === '' || in_array($typeID, $closedTypeIdsByElement[$elementID] ?? [], true))
 			{
 				continue;
 			}
@@ -769,6 +794,27 @@ class CCrmComponentHelper
 				];
 			}
 		}
+	}
+
+	/**
+	 * The types of a multifield closed to the reader in each of the records, every record by its own
+	 * pipeline (API-30, ALG-32). One read of the settings for the whole set.
+	 *
+	 * @param int[] $entityIds
+	 * @return array<int, list<string>> entityId => typeIds
+	 */
+	public static function getClosedMultifieldTypeIds(int $entityTypeId, array $entityIds, int $readerId): array
+	{
+		if (!EntityType::isValid($entityTypeId))
+		{
+			return [];
+		}
+
+		return ServiceLocator::getInstance()->get(MultifieldAvailability::class)->unavailableTypeIdsByElement(
+			EntityType::fromId($entityTypeId),
+			$entityIds,
+			$readerId,
+		);
 	}
 
 	/**
@@ -932,6 +978,18 @@ class CCrmComponentHelper
 						static::getRequisiteAddressFieldData($entityTypeId, $entityTypeCategoryMap[$entityTypeId])
 					;
 				}
+
+				$closedTypeIds = ServiceLocator::getInstance()->get(MultifieldAvailability::class)->unavailableTypeIds(
+					EntityType::fromId($entityTypeId),
+					[$entityTypeCategoryMap[$entityTypeId]],
+					(int)Container::getInstance()->getContext()->getUserId(),
+				);
+				$editorTypeIds = [\CCrmFieldMulti::PHONE, \CCrmFieldMulti::EMAIL];
+				if (array_intersect($editorTypeIds, $closedTypeIds) !== [])
+				{
+					// The editor of a client builds its phone and e-mail itself: it is told which of them it may.
+					$result[$entityTypeName]['MULTIFIELDS'] = array_values(array_diff($editorTypeIds, $closedTypeIds));
+				}
 			}
 		}
 
@@ -984,6 +1042,10 @@ class CCrmComponentHelper
 						],
 					],
 				];
+				if ($entityTypeId === CCrmOwnerType::Contact && !SmartProcessPerson::isEnabled())
+				{
+					unset($result[$entityTypeId]['groups']['title']);
+				}
 			}
 		}
 
@@ -1014,7 +1076,9 @@ class CCrmComponentHelper
 				new \Bitrix\Crm\ItemIdentifier($entityTypeId, $entityId),
 			);
 
-			$receivers = $repo->getToList();
+			$receivers = self::filterClosedMultifieldReceivers(
+				EntityCardVisibility::removeHiddenReceivers($repo->getToList()),
+			);
 		}
 
 		$receiversJson = Main\Web\Json::encode($receivers);
@@ -1026,6 +1090,50 @@ class CCrmComponentHelper
 	});
 </script>
 JS;
+	}
+
+	/**
+	 * The receivers of a card without the values of the types closed to the reader (API-30). The owner of
+	 * a value decides (ALG-32): the receivers of a card of a deal belong to its contacts and companies,
+	 * each ruled by its own record. The path of sending a message is not touched.
+	 *
+	 * @param \Bitrix\Crm\MessageSender\Channel\Correspondents\To[] $receivers
+	 * @return list<\Bitrix\Crm\MessageSender\Channel\Correspondents\To>
+	 */
+	public static function filterClosedMultifieldReceivers(array $receivers): array
+	{
+		if (empty($receivers))
+		{
+			return $receivers;
+		}
+
+		$readerId = Container::getInstance()->getContext()->getUserId();
+
+		$elementIdsByOwner = [];
+		foreach ($receivers as $receiver)
+		{
+			$source = $receiver->getAddressSource();
+			$elementIdsByOwner[$source->getEntityTypeId()][] = $source->getEntityId();
+		}
+
+		$closedTypeIds = [];
+		foreach ($elementIdsByOwner as $ownerTypeId => $elementIds)
+		{
+			$closedTypeIds[$ownerTypeId] = self::getClosedMultifieldTypeIds((int)$ownerTypeId, $elementIds, $readerId);
+		}
+
+		return array_values(array_filter(
+			$receivers,
+			static function ($receiver) use ($closedTypeIds): bool {
+				$source = $receiver->getAddressSource();
+
+				return !in_array(
+					(string)$receiver->getAddress()->getTypeId(),
+					$closedTypeIds[$source->getEntityTypeId()][$source->getEntityId()] ?? [],
+					true,
+				);
+			},
+		));
 	}
 }
 

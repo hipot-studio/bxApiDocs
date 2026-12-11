@@ -8,6 +8,7 @@ use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internals\FolderTable;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Main\Loader;
+use Bitrix\Mobile\Internal\Integration\Disk\FolderChildrenParameters;
 use Bitrix\Disk\File;
 use Bitrix\Rest\AccessException;
 
@@ -39,7 +40,8 @@ class Disk extends \IRestService
 		$entityId = $params["entityId"];
 		$result = null;
 		$folderId = null;
-		$filter = $params["filter"] ?? null;
+		$filter = FolderChildrenParameters::sanitizeFilter($params['filter'] ?? null);
+		$order = FolderChildrenParameters::sanitizeOrder($params['order'] ?? null);
 
 		if (isset($params["folderId"]) && intval($params["folderId"]))
 		{
@@ -58,15 +60,10 @@ class Disk extends \IRestService
 			'offset' => max($offset, 0),
 		];
 
-		if (is_array($filter))
-		{
-			$parameters["filter"] = $filter;
-		}
-
 		$parameters['filter']['DELETED_TYPE'] = \Bitrix\Disk\Internals\ObjectTable::DELETED_TYPE_NONE;
-		if (isset($params["order"]) && $params["order"])
+		if ($order)
 		{
-			$parameters["order"] = $params["order"];
+			$parameters["order"] = $order;
 		}
 
 		if (Loader::includeModule("disk"))

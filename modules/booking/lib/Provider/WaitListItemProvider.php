@@ -42,7 +42,15 @@ class WaitListItemProvider
 		);
 	}
 
-	public function getById(int $id, int $userId, bool $withRelations = true): WaitListItem|null
+	/**
+	 * CRM data is read with the rights of $userId unless $checkPermissions is false.
+	 */
+	public function getById(
+		int $id,
+		int $userId,
+		bool $withRelations = true,
+		bool $checkPermissions = true,
+	): WaitListItem|null
 	{
 		$waitListItem = $this->waitListItemRepository->getById($id, $userId);
 
@@ -53,8 +61,8 @@ class WaitListItemProvider
 
 		if ($withRelations)
 		{
-			$this->withExternalData(new WaitListItemCollection($waitListItem));
-			$this->clientService->loadClientData($waitListItem->getClientCollection());
+			$this->withExternalData(new WaitListItemCollection($waitListItem), $userId, $checkPermissions);
+			$this->clientService->loadClientData($waitListItem->getClientCollection(), $userId, $checkPermissions);
 		}
 
 		return $waitListItem;

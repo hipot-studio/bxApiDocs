@@ -51,6 +51,7 @@ class Booking extends Controller
 				->getById(
 					userId: $this->getUserId(),
 					id: $id,
+					checkPermissions: false,
 				)
 		;
 		if (!$booking)
@@ -191,6 +192,7 @@ class Booking extends Controller
 				->getById(
 					userId: $this->getUserId(),
 					id: $id,
+					checkPermissions: false,
 				)
 		;
 		if (!$booking)

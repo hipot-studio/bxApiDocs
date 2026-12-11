@@ -3,10 +3,14 @@
 namespace Bitrix\Booking\Internals\Repository;
 
 use Bitrix\Booking\Entity;
+use Bitrix\Booking\Provider\Params\FilterInterface;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+use Bitrix\Main\ORM\Query\Query;
 
 interface WaitListItemRepositoryInterface
 {
+	public function getQuery(FilterInterface|null $filter = null): Query;
+
 	public function getList(
 		int $limit = null,
 		int $offset = null,

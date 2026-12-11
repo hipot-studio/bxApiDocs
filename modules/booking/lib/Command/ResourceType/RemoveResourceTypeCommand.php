@@ -14,6 +14,7 @@ class RemoveResourceTypeCommand extends AbstractCommand
 	public function __construct(
 		public readonly int $id,
 		public readonly int $removedBy,
+		public readonly int|null $moveResourcesToTypeId = null,
 	)
 	{
 	}
@@ -23,6 +24,8 @@ class RemoveResourceTypeCommand extends AbstractCommand
 		return [
 			'id' => $this->id,
 			'removedBy' => $this->removedBy,
+			// the name the journal row and the push carry: the command is read back from that row
+			'movedToTypeId' => $this->moveResourcesToTypeId,
 		];
 	}
 
@@ -31,6 +34,8 @@ class RemoveResourceTypeCommand extends AbstractCommand
 		return new self(
 			id: $props['id'],
 			removedBy: $props['removedBy'],
+			// journal rows written before the release carry no transfer at all
+			moveResourcesToTypeId: $props['movedToTypeId'] ?? null,
 		);
 	}
 
@@ -38,9 +43,9 @@ class RemoveResourceTypeCommand extends AbstractCommand
 	{
 		try
 		{
-			(new RemoveResourceTypeCommandHandler())($this);
-
-			return new Result();
+			return (new Result())->setData(
+				(new RemoveResourceTypeCommandHandler())($this),
+			);
 		}
 		catch (Exception $bookingException)
 		{

@@ -87,6 +87,7 @@ final class ResponseFormatter
 			$result[] = [
 				'id' => $stage->getStatusId(),
 				'name' => htmlspecialcharsbx($stage->getName()),
+				'description' => htmlspecialcharsbx($stage->getDescription() ?? ''),
 			];
 		}
 

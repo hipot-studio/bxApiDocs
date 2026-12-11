@@ -7,10 +7,14 @@ use Bitrix\BIConnector\Access\Rls\RlsFingerprint;
 use Bitrix\BIConnector\Configuration\DataTimezone;
 use Bitrix\BIConnector\ExternalSource\Type;
 use Bitrix\BIConnector\Internal\Integration\AiAssistant\BitrixGptBiAnnouncement;
+use Bitrix\BIConnector\Infrastructure\Agent\TableLink\InstallDefaultTableLinksAgent;
+use Bitrix\BIConnector\Internal\Services\TableLink\DefaultTableLinksInstaller;
+use Bitrix\BIConnector\Public\Command\TableLink\InstallDefaultTableLinksCommand;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTagTable;
 use Bitrix\BIConnector\Superset\Config\ConfigContainer;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\Middleware\Diagnostics;
+use Bitrix\BIConnector\Integration\Superset\Integrator\Request\Middleware\EntityLinkMapSync;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetUserTable;
@@ -485,6 +489,8 @@ final class SupersetInitializer
 			self::markLocalDataGeneration();
 		}
 
+		self::installDefaultTableLinks();
+
 		DashboardManager::notifySupersetStatus(self::SUPERSET_STATUS_READY);
 
 		DashboardManager::notifySupersetCreated(
@@ -500,6 +506,38 @@ final class SupersetInitializer
 			$logParams['superset_address'] = $supersetAddress;
 		}
 		SupersetInitializerLogger::logInfo('Superset successfully started', $logParams);
+	}
+
+	/**
+	 * The default table links are installed on every way into READY: after Superset was switched off there are no links
+	 * and no markers, so every batch is installed again; otherwise the markers are found and nothing is written.
+	 * An installation that fails is left to the agent of the update and does not stop the start.
+	 *
+	 * @param InstallDefaultTableLinksCommand|null $command The installation to run, the default one for the start.
+	 */
+	private static function installDefaultTableLinks(?InstallDefaultTableLinksCommand $command = null): void
+	{
+		try
+		{
+			$errors = ($command ?? new InstallDefaultTableLinksCommand())->run()->getErrors();
+		}
+		catch (\Throwable $exception)
+		{
+			$errors = [new Error($exception->getMessage())];
+		}
+
+		if ($errors === [])
+		{
+			return;
+		}
+
+		Logger::logErrors($errors, ['enableSuperset, installing default table links']);
+		\CAgent::AddAgent(
+			name: InstallDefaultTableLinksAgent::AGENT_NAME,
+			module: 'biconnector',
+			interval: 3600,
+			existError: false,
+		);
 	}
 
 	private static function markLocalDataGeneration(): void
@@ -1806,40 +1844,7 @@ final class SupersetInitializer
 			Logger::logErrors([new Error($e->getMessage())], ['clearSupersetData, deleting dataset apps']);
 		}
 
-		try
-		{
-			$connection = Application::getInstance()->getConnection();
-			foreach (DatasetManager::getList() as $dataset)
-			{
-				// Don't use DatasetManager::delete because it uses events
-				$datasetDeleteResult = ExternalDatasetTable::delete($dataset->getId());
-				if ($datasetDeleteResult->isSuccess())
-				{
-					if ($dataset->getEnumType() === Type::Csv)
-					{
-						$tableName = Csv::TABLE_NAME_PREFIX . $dataset->getName();
-						try
-						{
-							$connection->query(
-								sprintf('DROP TABLE IF EXISTS %s;', $connection->getSqlHelper()->quote($tableName))
-							);
-						}
-						catch (SqlQueryException $exception)
-						{
-							Logger::logErrors([new Error($exception->getMessage())], ['clearSupersetData, deleting dataset ' . $dataset->getId()]);
-						}
-					}
-				}
-				else
-				{
-					Logger::logErrors($datasetDeleteResult->getErrors(), ['clearSupersetData, deleting dataset ' . $dataset->getId()]);
-				}
-			}
-		}
-		catch (\Throwable $e)
-		{
-			Logger::logErrors([new Error($e->getMessage())], ['clearSupersetData, deleting datasets']);
-		}
+		self::deleteDatasets();
 
 		try
 		{
@@ -1868,6 +1873,9 @@ final class SupersetInitializer
 			Option::delete('biconnector', ['name' => SystemDashboardManager::SYSTEM_DASHBOARDS_DELETED_CODES_OPTION]);
 			Option::delete('biconnector', ['name' => '~superset_init_required_dataset_table_hash']);
 			Option::delete('biconnector', ['name' => '~superset_init_required_dataset_last_attempt']);
+			Option::delete('biconnector', ['name' => EntityLinkMapSync::HASH_OPTION]);
+			Option::delete('biconnector', ['name' => EntityLinkMapSync::TIME_OPTION]);
+			Option::delete('biconnector', ['name' => EntityLinkMapSync::SENT_TIME_OPTION]);
 			DatasetSettings::enableTypingForNewInstance();
 			Option::delete('biconnector', ['name' => DataTimezone::OPTION_NAME]);
 
@@ -1913,6 +1921,54 @@ final class SupersetInitializer
 		catch (\Throwable $e)
 		{
 			Logger::logErrors([new Error($e->getMessage())], ['clearSupersetData, marking instance flags']);
+		}
+	}
+
+	/**
+	 * All the links between tables and the markers of their installation go before the datasets: a parent dataset
+	 * is not deleted while it has children.
+	 */
+	private static function deleteDatasets(): void
+	{
+		try
+		{
+			$resetResult = (new DefaultTableLinksInstaller())->reset();
+			if (!$resetResult->isSuccess())
+			{
+				Logger::logErrors($resetResult->getErrors(), ['clearSupersetData, removing table links']);
+			}
+
+			$connection = Application::getInstance()->getConnection();
+			foreach (DatasetManager::getList() as $dataset)
+			{
+				// Don't use DatasetManager::delete because it uses events
+				$datasetDeleteResult = ExternalDatasetTable::delete($dataset->getId());
+				if ($datasetDeleteResult->isSuccess())
+				{
+					if ($dataset->getEnumType() === Type::Csv)
+					{
+						$tableName = Csv::TABLE_NAME_PREFIX . $dataset->getName();
+						try
+						{
+							$connection->query(
+								sprintf('DROP TABLE IF EXISTS %s;', $connection->getSqlHelper()->quote($tableName))
+							);
+						}
+						catch (SqlQueryException $exception)
+						{
+							Logger::logErrors([new Error($exception->getMessage())], ['clearSupersetData, deleting dataset ' . $dataset->getId()]);
+						}
+					}
+				}
+				else
+				{
+					Logger::logErrors($datasetDeleteResult->getErrors(), ['clearSupersetData, deleting dataset ' . $dataset->getId()]);
+				}
+			}
+		}
+		catch (\Throwable $e)
+		{
+			Logger::logErrors([new Error($e->getMessage())], ['clearSupersetData, deleting datasets']);
 		}
 	}
 

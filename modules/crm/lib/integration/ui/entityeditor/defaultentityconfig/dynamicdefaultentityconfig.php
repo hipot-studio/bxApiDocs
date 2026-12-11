@@ -2,6 +2,7 @@
 
 namespace Bitrix\Crm\Integration\UI\EntityEditor\DefaultEntityConfig;
 
+use Bitrix\Crm\Field;
 use Bitrix\Crm\Integration\UI\EntityEditor\AbstractDefaultEntityConfig;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Recurring\RecurringFieldEditorAdapter;
@@ -40,7 +41,46 @@ final class DynamicDefaultEntityConfig extends AbstractDefaultEntityConfig
 			$sectionMain['elements'][] = ['name' => EditorAdapter::FIELD_OPPORTUNITY];
 		}
 
-		$sectionMain['elements'][] = ['name' => Item::FIELD_NAME_TITLE];
+		if ($this->factory->isPersonEnabled())
+		{
+			foreach ([
+				Item::FIELD_NAME_LAST_NAME,
+				Item::FIELD_NAME_NAME,
+				Item::FIELD_NAME_SECOND_NAME,
+				Item::FIELD_NAME_HONORIFIC,
+				'PHOTO',
+				Item::FIELD_NAME_BIRTHDATE,
+			] as $fieldName)
+			{
+				if ($fieldName === 'PHOTO')
+				{
+					$photoField = $this->factory->getFieldsCollection()->getField($fieldName);
+					if (!$photoField instanceof Field\Photo || !$photoField->isDiskManaged())
+					{
+						continue;
+					}
+				}
+				if (!$this->isSkipField($fieldName))
+				{
+					$sectionMain['elements'][] = ['name' => $fieldName];
+				}
+			}
+		}
+		else
+		{
+			$sectionMain['elements'][] = ['name' => Item::FIELD_NAME_TITLE];
+		}
+
+		if (
+			\CCrmOwnerType::isPossibleDynamicTypeId($this->factory->getEntityTypeId())
+			&& $this->factory->isMultiFieldsEnabled()
+		)
+		{
+			foreach (['PHONE', 'EMAIL', 'WEB', 'IM'] as $type)
+			{
+				$sectionMain['elements'][] = ['name' => $type];
+			}
+		}
 
 		$sections[] = $sectionMain;
 

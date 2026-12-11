@@ -37,8 +37,8 @@ use Bitrix\Main\Result;
  *
  * Raising a stage to success semantics is refused whatever the category looks like, one left with no
  * success stage at all included: which stage a category succeeds at is settled when the category is
- * created, and no command of this domain moves it - a group replacement writes the name and the
- * colour of a stage and nothing else ({@see ReplaceStagesCommand}).
+ * created, and no command of this domain moves it - a group replacement writes the name, colour and
+ * description of a stage ({@see ReplaceStagesCommand}).
  *
  * A stage the category does not hold answers {@see CategoryError::STAGE_NOT_FOUND}, a category the
  * user may not read answers {@see CategoryError::CATEGORY_NOT_FOUND} - the same absence a category

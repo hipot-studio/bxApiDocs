@@ -2,8 +2,10 @@
 
 namespace Bitrix\Crm\MessageSender\MassWhatsApp;
 
+use Bitrix\Crm\Integration\DocumentGenerator\DataProvider\CrmEntityDataProvider;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Traits\Singleton;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Web\Json;
@@ -24,11 +26,14 @@ class TemplateCreator
 		}
 
 		$documentGeneratorManager = DocumentGeneratorManager::getInstance();
-		$htmlMessageBody = $documentGeneratorManager->replacePlaceholdersInText(
-			$identifier->getEntityTypeId(),
-			$identifier->getEntityId(),
-			$messageBody,
-			' '
+		$htmlMessageBody = CrmEntityDataProvider::forSender(
+			(int)Container::getInstance()->getContext()->getUserId(),
+			static fn () => $documentGeneratorManager->replacePlaceholdersInText(
+				$identifier->getEntityTypeId(),
+				$identifier->getEntityId(),
+				$messageBody,
+				' '
+			),
 		);
 
 		$messageBody = html_entity_decode(

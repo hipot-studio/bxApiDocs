@@ -32,7 +32,11 @@ final class Document extends Configurable
 
 	public function getTitle(): ?string
 	{
-		return Loc::getMessage('CRM_TIMELINE_DOCUMENT_TITLE');
+		return Loc::getMessage(
+			$this->getDocument() === null
+				? 'CRM_TIMELINE_DOCUMENT_UNAVAILABLE_TITLE'
+				: 'CRM_TIMELINE_DOCUMENT_TITLE',
+		);
 	}
 
 	public function getIconCode(): ?string
@@ -42,41 +46,29 @@ final class Document extends Configurable
 
 	public function getLogo(): ?Layout\Body\Logo
 	{
-		return
-			Logo::getInstance(Logo::DOCUMENT_PRINT)
-				->createLogo()
-				->setAdditionalIconCode('search')
-				->setAction($this->getOpenDocumentAction())
-		;
+		$logo = Logo::getInstance(Logo::DOCUMENT_PRINT)->createLogo();
+		if ($this->getDocument() !== null && !$this->isClosedDocument())
+		{
+			$logo->setAdditionalIconCode('search')->setAction($this->getOpenDocumentAction());
+		}
+
+		return $logo;
 	}
 
 	public function getContentBlocks(): ?array
 	{
+		if ($this->getDocument() === null)
+		{
+			$title = $this->getTitleFromEntryComment();
+
+			return $title === null ? [] : ['title' => $this->buildTitleBlock($title)];
+		}
+
 		$blocks = [];
 
 		$title = $this->getDocument()?->getTitle() ?: Loc::getMessage('CRM_COMMON_EMPTY_VALUE');
 
-		$blocks['title'] =
-			(new Layout\Body\ContentBlock\LineOfTextBlocks())
-				->addContentBlock(
-					'heading',
-					(new Layout\Body\ContentBlock\Text())
-						->setValue(Loc::getMessage('CRM_COMMON_TITLE'))
-						->setColor(Layout\Body\ContentBlock\Text::COLOR_BASE_50)
-						->setFontSize(Layout\Body\ContentBlock\Text::FONT_SIZE_SM)
-				)
-				->addContentBlock(
-					'spacing',
-					(new Layout\Body\ContentBlock\Text())
-						// empty space to separate heading from value. I'm really sorry for this
-						->setValue(' ')
-				)
-				->addContentBlock(
-					'titleValue',
-					(new Layout\Body\ContentBlock\Text())
-						->setValue($title)
-				)
-		;
+		$blocks['title'] = $this->buildTitleBlock($title);
 
 		[$myCompanyRequisiteCaption, $clientRequisiteCaption] = $this->getMyCompanyAndClientRequisiteCaption();
 
@@ -98,7 +90,56 @@ final class Document extends Configurable
 				)
 		;
 
+		if ($this->isClosedDocument())
+		{
+			$blocks['closedDocument'] =
+				(new Layout\Body\ContentBlock\Text())
+					->setValue(Loc::getMessage('CRM_TIMELINE_BLOCK_DOCUMENT_CLOSED'))
+					->setColor(Layout\Body\ContentBlock\Text::COLOR_BASE_70)
+					->setFontSize(Layout\Body\ContentBlock\Text::FONT_SIZE_SM)
+			;
+		}
+
 		return $blocks;
+	}
+
+	private function buildTitleBlock(string $title): Layout\Body\ContentBlock\LineOfTextBlocks
+	{
+		return
+			(new Layout\Body\ContentBlock\LineOfTextBlocks())
+				->addContentBlock(
+					'heading',
+					(new Layout\Body\ContentBlock\Text())
+						->setValue(Loc::getMessage('CRM_COMMON_TITLE'))
+						->setColor(Layout\Body\ContentBlock\Text::COLOR_BASE_50)
+						->setFontSize(Layout\Body\ContentBlock\Text::FONT_SIZE_SM)
+				)
+				->addContentBlock(
+					'spacing',
+					(new Layout\Body\ContentBlock\Text())
+						// empty space to separate heading from value. I'm really sorry for this
+						->setValue(' ')
+				)
+				->addContentBlock(
+					'titleValue',
+					(new Layout\Body\ContentBlock\Text())
+						->setValue($title)
+				)
+		;
+	}
+
+	/**
+	 * The document is gone, but the creation entry comment keeps its title: <a ...>#TITLE#</a>
+	 */
+	private function getTitleFromEntryComment(): ?string
+	{
+		$comment = (string)$this->getModel()->getHistoryItemModel()?->get('DOCUMENT_COMMENT');
+		if (!preg_match('/<a[^>]*>([^<]+)<\/a>/', $comment, $match))
+		{
+			return null;
+		}
+
+		return htmlspecialcharsback($match[1]);
 	}
 
 	private function getMyCompanyAndClientRequisiteCaption(): array
@@ -109,12 +150,24 @@ final class Document extends Configurable
 		$provider = $this->getDocument()?->getProvider();
 		if ($provider instanceof CrmEntityDataProvider)
 		{
-			[$myCompanyRequisites, ] = $provider->getMyCompanyRequisitesAndBankDetail();
+			if ($this->isMyCompanyClosed($provider))
+			{
+				CardReader::noteValueLeftOut($this->getContext());
+			}
+			else
+			{
+				[$myCompanyRequisites, ] = $provider->getMyCompanyRequisitesAndBankDetail();
 
-			$myCompanyRequisiteCaption =
-				$this->getRequisiteCaption($myCompanyRequisites, $this->getMyCompanyTitle())
-				?? $myCompanyRequisiteCaption
-			;
+				$myCompanyRequisiteCaption =
+					$this->getRequisiteCaption($myCompanyRequisites, $this->getMyCompanyTitle())
+					?? $myCompanyRequisiteCaption
+				;
+			}
+
+			if ($this->isClosedDocument())
+			{
+				return [$myCompanyRequisiteCaption, $this->getHiddenClientTitle()];
+			}
 
 			[$clientRequisites, ] = $provider->getClientRequisitesAndBankDetail();
 
@@ -128,6 +181,20 @@ final class Document extends Configurable
 			$myCompanyRequisiteCaption,
 			$clientRequisiteCaption,
 		];
+	}
+
+	/**
+	 * The own company of the record closed to the reader of the card (to a reader not known for a pushed card) is
+	 * not named in it, the way a document he forms has none of it.
+	 */
+	private function isMyCompanyClosed(CrmEntityDataProvider $provider): bool
+	{
+		$context = $this->getContext();
+
+		return CardReader::isUnknown($context)
+			? $provider->isMyCompanyClosedToUnknownReader()
+			: $provider->isMyCompanyClosedTo($context->getUserId())
+		;
 	}
 
 	private function getRequisiteCaption(array $requisite, ?string $requisiteOwnerTitle): ?string
@@ -193,7 +260,16 @@ final class Document extends Configurable
 
 	public function getButtons(): ?array
 	{
+		if ($this->getDocument() === null)
+		{
+			return [];
+		}
+
 		$buttons = [];
+		if ($this->isClosedDocument())
+		{
+			return $buttons;
+		}
 
 		$buttons['open'] =
 			(new Layout\Footer\Button(Loc::getMessage('CRM_COMMON_ACTION_OPEN'), Layout\Footer\Button::TYPE_SECONDARY))
@@ -209,7 +285,8 @@ final class Document extends Configurable
 		{
 			if ($signIntegration::isEnabledInCurrentTariff())
 			{
-				if ($this->getContext()->getUserPermissions()->entityType()->canAddItems(\CCrmOwnerType::SmartDocument))
+				$provider = $this->getDocument()?->getProvider();
+				if ($provider instanceof DataProvider\Deal)
 				{
 					$signButton = (new Layout\Footer\Button(
 						Loc::getMessage('CRM_COMMON_ACTION_SIGN'),
@@ -222,6 +299,25 @@ final class Document extends Configurable
 						)
 						->setScopeWeb()
 					;
+					$permissionResult = $signIntegration->checkUserPermissionToSignDealDocument(
+						(int)$provider->getSource(),
+						$this->getContext()->getUserId(),
+					);
+					if (!$permissionResult->isSuccess())
+					{
+						$reason = $permissionResult->getError()->getMessage();
+						$signButton
+							->setStateDisabled()
+							->setTooltip($reason)
+							->setAction(null)
+							->setProps([
+								'aria-disabled' => 'true',
+								'aria-label' => Loc::getMessage('CRM_TIMELINE_DOCUMENT_SIGN_DISABLED_ARIA', [
+									'#REASON#' => $reason,
+								]),
+							])
+						;
+					}
 				}
 			}
 			else
@@ -254,6 +350,11 @@ final class Document extends Configurable
 
 	public function getAdditionalIconButton(): ?Layout\Footer\IconButton
 	{
+		if ($this->getDocument() === null || $this->isClosedDocument())
+		{
+			return null;
+		}
+
 		$action =
 			(new Layout\Action\JsEvent('Document:Print'))
 		;
@@ -281,34 +382,50 @@ final class Document extends Configurable
 	public function getMenuItems(): ?array
 	{
 		$menuItems = parent::getMenuItems();
-
-		$pdfUrl = $this->getPdfUrl();
-		$docxUrl = (string)$this->getDownloadUrl();
-
-		$downloadPdfAction = (new Layout\Action\JsEvent('Document:DownloadPdf'))
-			->addActionParamString('docxUrl', $docxUrl);
-
-		if ($pdfUrl)
+		if ($this->isClosedDocument())
 		{
-			$downloadPdfAction->addActionParamString('pdfUrl', (string)$pdfUrl);
+			$menuItems['delete'] = $this->createDeleteMenuItem();
+
+			return $menuItems;
 		}
 
-		$menuItems['downloadPdf'] =
-			(new MenuItem(Loc::getMessage('CRM_COMMON_ACTION_DOWNLOAD_FORMAT', ['#FORMAT#' => 'PDF'])))
-				->setIcon(Outline::DOWNLOAD)
-				->setAction($downloadPdfAction)
-		;
+		if ($this->getDocument() !== null)
+		{
+			$pdfUrl = $this->getPdfUrl();
+			$docxUrl = (string)$this->getDownloadUrl();
 
-		$menuItems['downloadDocx'] =
-			(new MenuItem(Loc::getMessage('CRM_COMMON_ACTION_DOWNLOAD_FORMAT', ['#FORMAT#' => 'DOCX'])))
-				->setIcon(Outline::DOWNLOAD)
-				->setAction(
-					(new Layout\Action\JsEvent('Document:DownloadDocx'))
-						->addActionParamString('docxUrl', (string)$this->getDownloadUrl())
-				)
-		;
+			$downloadPdfAction = (new Layout\Action\JsEvent('Document:DownloadPdf'))
+				->addActionParamString('docxUrl', $docxUrl);
 
-		$menuItems['delete'] = MenuItemFactory::createDeleteMenuItem()
+			if ($pdfUrl)
+			{
+				$downloadPdfAction->addActionParamString('pdfUrl', (string)$pdfUrl);
+			}
+
+			$menuItems['downloadPdf'] =
+				(new MenuItem(Loc::getMessage('CRM_COMMON_ACTION_DOWNLOAD_FORMAT', ['#FORMAT#' => 'PDF'])))
+					->setIcon(Outline::DOWNLOAD)
+					->setAction($downloadPdfAction)
+			;
+
+			$menuItems['downloadDocx'] =
+				(new MenuItem(Loc::getMessage('CRM_COMMON_ACTION_DOWNLOAD_FORMAT', ['#FORMAT#' => 'DOCX'])))
+					->setIcon(Outline::DOWNLOAD)
+					->setAction(
+						(new Layout\Action\JsEvent('Document:DownloadDocx'))
+							->addActionParamString('docxUrl', (string)$this->getDownloadUrl())
+					)
+			;
+		}
+
+		$menuItems['delete'] = $this->createDeleteMenuItem();
+
+		return $menuItems;
+	}
+
+	private function createDeleteMenuItem(): MenuItem
+	{
+		return MenuItemFactory::createDeleteMenuItem()
 			->setAction(
 				(new Layout\Action\JsEvent('Document:Delete'))
 					->addActionParamInt('id', $this->getModel()->getId())
@@ -318,7 +435,5 @@ final class Document extends Configurable
 					->setAnimation(Layout\Action\Animation::disableItem()->setForever())
 			)
 		;
-
-		return $menuItems;
 	}
 }

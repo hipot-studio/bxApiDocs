@@ -3,6 +3,7 @@
 namespace Bitrix\Crm\Integration\AI;
 
 use Bitrix\Crm\Dto\Dto;
+use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Main\ArgumentOutOfRangeException;
 
@@ -22,6 +23,7 @@ class Result extends \Bitrix\Main\Result implements \JsonSerializable
 	];
 
 	public const MAX_RETRY_COUNT = 1; // we allow only one retry
+	private ?string $analyticsSource = null;
 
 	/**
 	 * @param int $typeId
@@ -71,6 +73,18 @@ class Result extends \Bitrix\Main\Result implements \JsonSerializable
 	public function getTypeId(): int
 	{
 		return $this->typeId;
+	}
+
+	public function getAnalyticsSource(): ?string
+	{
+		return $this->analyticsSource;
+	}
+
+	public function setAnalyticsSource(?string $analyticsSource): self
+	{
+		$this->analyticsSource = $analyticsSource === Dictionary::ELEMENT_DROP_MENU ? $analyticsSource : null;
+
+		return $this;
 	}
 
 	public function getTarget(): ?ItemIdentifier

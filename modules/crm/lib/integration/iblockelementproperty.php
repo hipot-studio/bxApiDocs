@@ -469,9 +469,21 @@ class IBlockElementProperty
 		if($defaultType === '')
 			$defaultType = 'LEAD';
 
-		$valueView = array();
-		foreach($listValue as $value)
-			static::prepareValueView($value, $defaultType, $valueView);
+		// The printable value goes into a document of a workflow and is kept there: it is built for no reader.
+		$valueView = \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment::forNoReader(
+			static function () use ($listValue, $defaultType): array {
+				$valueView = [];
+				foreach ($listValue as $value)
+				{
+					foreach (is_array($value) ? $value : [$value] as $entityValue)
+					{
+						static::prepareValueView($entityValue, $defaultType, $valueView);
+					}
+				}
+
+				return $valueView;
+			},
+		);
 
 		foreach($valueView as $entityType => $listEntity)
 		{

@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Integration\BizProc;
 
 use Bitrix\Bizproc\Public\Event\Document\OnGetDocumentFieldTypesEvent\OnGetDocumentFieldTypesEvent;
 use Bitrix\Bizproc\Public\Event\Document\OnGetDocumentTypeEvent\OnGetDocumentTypeEvent;
+use Bitrix\Bizproc\Public\Event\Payload\WorkflowCommentInfo;
 use Bitrix\Bizproc\Public\Event\UserProcesses\OnCollectStartableProcessesEvent\OnCollectStartableProcessesEvent;
 use Bitrix\Crm;
 use Bitrix\Crm\Activity\Provider\Bizproc;
@@ -66,6 +67,7 @@ class EventHandler
 	{
 		$workflowId = $event->getParameter('workflowId');
 		$userId = $event->getParameter('userId');
+		$commentInfo = $event->getParameter('commentInfo');
 
 		$documentId = \CBPStateService::getStateDocumentId($workflowId);
 		if (!$documentId)
@@ -81,6 +83,7 @@ class EventHandler
 				$documentId,
 				$userId,
 				$status,
+				$commentInfo instanceof WorkflowCommentInfo ? $commentInfo : null,
 			)
 		);
 	}

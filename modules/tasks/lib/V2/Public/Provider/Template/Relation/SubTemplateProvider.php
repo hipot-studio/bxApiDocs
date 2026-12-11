@@ -88,7 +88,7 @@ class SubTemplateProvider
 			userId: $relationTemplateParams->userId,
 		);
 
-		$subTemplateIds = [];
+		$subTemplateIds = null;
 		if ($relationTemplateParams->withSubTemplates)
 		{
 			$subTemplateIds = $this->getReadableSubTemplateIds($templateIds, $relationTemplateParams->userId);
@@ -142,7 +142,7 @@ class SubTemplateProvider
 			userId: $params->userId,
 		);
 
-		$subTemplateIds = [];
+		$subTemplateIds = null;
 		if ($params->withSubTemplates)
 		{
 			$subTemplateIds = $this->getReadableSubTemplateIds($templateIds, $params->userId);
@@ -224,7 +224,7 @@ class SubTemplateProvider
 			arFilter: $filter,
 			arSelect: $select,
 			arParams: $params,
-			arNavParams: $navigation
+			arNavParams: $navigation,
 		);
 
 		$templates = [];
@@ -260,7 +260,7 @@ class SubTemplateProvider
 			arFilter: ['=BASE_TEMPLATE_ID' => $baseTemplateId],
 			arSelect: ['ID'],
 			arParams: $params,
-			arNavParams: $navigation
+			arNavParams: $navigation,
 		);
 
 		$templateIds = [];

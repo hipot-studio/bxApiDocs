@@ -50,6 +50,7 @@ class SchemaCacheInvalidator
 		'IS_BIZ_PROC_ENABLED',
 		'IS_PAYMENTS_ENABLED',
 		'IS_COUNTERS_ENABLED',
+		'IS_MULTIFIELDS_ENABLED',
 	];
 
 	public static function invalidate(): void

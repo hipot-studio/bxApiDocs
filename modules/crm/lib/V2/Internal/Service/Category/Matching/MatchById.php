@@ -88,6 +88,7 @@ final class MatchById implements StageMatchingStrategy
 					PhaseSemantics::PROCESS,
 					self::sortAt($floor, $offset++),
 					false,
+					$item->description,
 				);
 
 				continue;
@@ -111,6 +112,7 @@ final class MatchById implements StageMatchingStrategy
 				$stage->semantics,
 				self::sortAt($floor, $offset++),
 				$stage->isSystem,
+				$item->description,
 			);
 		}
 
@@ -183,7 +185,9 @@ final class MatchById implements StageMatchingStrategy
 	 */
 	private static function changesAnything(StageData $stage, StageInput $sent): bool
 	{
-		return $sent->name !== $stage->name || ($sent->color !== null && $sent->color !== $stage->color);
+		return $sent->name !== $stage->name
+			|| ($sent->color !== null && $sent->color !== $stage->color)
+			|| ($sent->description !== null && $sent->description !== $stage->description);
 	}
 
 	/**

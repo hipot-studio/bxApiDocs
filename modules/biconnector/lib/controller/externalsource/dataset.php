@@ -1323,6 +1323,17 @@ class Dataset extends Controller
 		$deleteResult = ExternalSource\DatasetManager::delete($id);
 		if (!$deleteResult->isSuccess())
 		{
+			$userFacingErrors = array_filter(
+				$deleteResult->getErrors(),
+				static fn(Error $error): bool => $error instanceof UserFacingError,
+			);
+			if ($userFacingErrors !== [])
+			{
+				$this->addErrors(array_values($userFacingErrors));
+
+				return null;
+			}
+
 			$this->addError(new UserFacingError(Loc::getMessage('BICONNECTOR_EXTERNAL_SOURCE_DATASET_DELETE_ERROR_MSGVER_1'), 'DELETE_ERROR'));
 
 			return null;

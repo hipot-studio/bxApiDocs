@@ -328,6 +328,36 @@ final class BuilderArgumentContract
 				],
 			],
 		],
+		'biconnector.builder.dashboard.publish' => [
+			'type' => 'object',
+			'required' => [
+				'dashboardId',
+			],
+			'additionalProperties' => false,
+			'x-field-id' => 'FIELD-177',
+			'properties' => [
+				'dashboardId' => [
+					'type' => 'integer',
+					'minimum' => 1,
+					'x-field-id' => 'FIELD-178',
+				],
+			],
+		],
+		'biconnector.builder.dashboard.unpublish' => [
+			'type' => 'object',
+			'required' => [
+				'dashboardId',
+			],
+			'additionalProperties' => false,
+			'x-field-id' => 'FIELD-179',
+			'properties' => [
+				'dashboardId' => [
+					'type' => 'integer',
+					'minimum' => 1,
+					'x-field-id' => 'FIELD-180',
+				],
+			],
+		],
 		'biconnector.builder.dashboard.filter.values' => [
 			'type' => 'object',
 			'required' => [
@@ -1220,6 +1250,28 @@ final class BuilderArgumentContract
 					'type' => 'string',
 					'default' => '',
 					'x-field-id' => 'FIELD-142',
+				],
+			],
+		],
+		'biconnector.builder.sql.execute' => [
+			'type' => 'object',
+			'required' => [
+				'sql',
+			],
+			'additionalProperties' => false,
+			'x-field-id' => 'FIELD-181',
+			'properties' => [
+				'sql' => [
+					'type' => 'string',
+					'minLength' => 1,
+					'x-field-id' => 'FIELD-182',
+				],
+				'limit' => [
+					'type' => 'integer',
+					'minimum' => 1,
+					'maximum' => 10000,
+					'default' => 1000,
+					'x-field-id' => 'FIELD-183',
 				],
 			],
 		],

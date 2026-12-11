@@ -43,8 +43,6 @@ class Tag
 		{
 			$this->addToTask($taskId, $add);
 		}
-
-		self::invalidate();
 	}
 
 	/**
@@ -99,7 +97,10 @@ class Tag
 			$this->deleteFromGroupTask($taskId, $groupId, $delete);
 		}
 
-		self::invalidate();
+		if ($oldGroupId + $newGroupId !== 0)
+		{
+			self::invalidate();
+		}
 	}
 
 	/**
@@ -110,7 +111,64 @@ class Tag
 	public function getTaskTags(int $taskId): array
 	{
 		$this->cacheCurrentTags($taskId);
-		return $this->getNames(self::$storage[self::TASK_TAGS_CACHE]);
+		return $this->getNames($this->getCachedTaskTags($taskId));
+	}
+
+	/**
+	 * Loads task tag relations into the request cache for the given task IDs.
+	 *
+	 * @param array $taskIds
+	 * @return void
+	 */
+	public function preloadTaskTags(array $taskIds): void
+	{
+		$missingIds = [];
+		foreach ($taskIds as $taskId)
+		{
+			$taskId = (int)$taskId;
+			if (
+				$taskId > 0
+				&& !array_key_exists($taskId, self::$storage[self::TASK_TAGS_CACHE] ?? [])
+			)
+			{
+				$missingIds[$taskId] = $taskId;
+			}
+		}
+
+		if (empty($missingIds))
+		{
+			return;
+		}
+
+		$loadedTags = array_fill_keys($missingIds, []);
+		foreach (array_chunk($missingIds, 500) as $chunk)
+		{
+			$rows = LabelTable::getList([
+				'select' => [
+					'ID',
+					'NAME',
+					'USER_ID',
+					'TASK_ID' => 'TASKS.ID',
+				],
+				'filter' => [
+					'=TASK_ID' => $chunk,
+				],
+			])->fetchAll();
+
+			foreach ($rows as $row)
+			{
+				$taskId = (int)$row['TASK_ID'];
+				if (array_key_exists($taskId, $loadedTags))
+				{
+					$loadedTags[$taskId][] = $row;
+				}
+			}
+		}
+
+		self::$storage[self::TASK_TAGS_CACHE] = array_replace(
+			self::$storage[self::TASK_TAGS_CACHE] ?? [],
+			$loadedTags,
+		);
 	}
 
 	public function delete(array $tags): void
@@ -144,7 +202,7 @@ class Tag
 		}
 
 		$this->cacheCurrentTags($taskId);
-		$tags = self::$storage[self::TASK_TAGS_CACHE];
+		$tags = $this->getCachedTaskTags($taskId);
 
 		$idList = [];
 		foreach ($tags as $tag)
@@ -152,7 +210,6 @@ class Tag
 			if (in_array($tag['NAME'], $forDelete, true))
 			{
 				$idList[] = $tag['ID'];
-				TagAccessController::invalidate($tag['ID']);
 			}
 		}
 
@@ -165,6 +222,7 @@ class Tag
 			'=TASK_ID' => $taskId,
 			'@TAG_ID' => $idList,
 		]);
+		self::invalidateTask($taskId);
 	}
 
 	/**
@@ -188,7 +246,7 @@ class Tag
 
 		$this->cacheGroupTags($groupId);
 
-		$tags = self::$storage[self::GROUP_TAGS_CACHE];
+		$tags = $this->getCachedGroupTags($groupId);
 
 		$idList = [];
 		foreach ($tags as $tag)
@@ -196,7 +254,6 @@ class Tag
 			if (in_array($tag['NAME'], $forDelete, true))
 			{
 				$idList[] = $tag['ID'];
-				TagAccessController::invalidate($tag['ID']);
 			}
 		}
 
@@ -209,6 +266,7 @@ class Tag
 			'=TASK_ID' => $taskId,
 			'@TAG_ID' => $idList,
 		]);
+		self::invalidateTask($taskId);
 	}
 
 	/**
@@ -240,7 +298,7 @@ class Tag
 			'=TASK_ID' => $taskId,
 		]);
 
-		self::invalidate();
+		self::invalidateTask($taskId);
 	}
 
 	/**
@@ -255,7 +313,7 @@ class Tag
 			'=TAG_ID' => $tagId,
 		]);
 
-		self::invalidate();
+		self::invalidateTask($taskId);
 	}
 
 	/**
@@ -268,7 +326,7 @@ class Tag
 			'TAG_ID' => $tagId,
 		]);
 
-		self::invalidate();
+		self::invalidateTask($taskId);
 	}
 
 	/**
@@ -308,7 +366,7 @@ class Tag
 
 		$collection->save(true);
 
-		self::invalidate();
+		self::invalidateTask($taskId);
 	}
 
 	/**
@@ -330,7 +388,7 @@ class Tag
 		}
 
 		$this->cacheGroupTags($groupId);
-		$groupTags = $this->getNames(self::$storage[self::GROUP_TAGS_CACHE]);
+		$groupTags = $this->getNames($this->getCachedGroupTags($groupId));
 		$groupTags = $this->prepareTags($groupTags);
 
 		return in_array($name, $groupTags, true);
@@ -368,7 +426,7 @@ class Tag
 			return true;
 		}
 		$this->cacheUserTags();
-		$userTags = $this->getNames(self::$storage[self::USER_TAGS_CACHE]);
+		$userTags = $this->getNames($this->getCachedUserTags($this->userId));
 		$userTags = $this->prepareTags($userTags);
 
 		return in_array($name, $userTags, true);
@@ -387,7 +445,7 @@ class Tag
 			return true;
 		}
 		$this->cacheCurrentTags($taskId);
-		$currentTags = $this->getNames(self::$storage[self::TASK_TAGS_CACHE]);
+		$currentTags = $this->getNames($this->getCachedTaskTags($taskId));
 		$currentTags = $this->prepareTags($currentTags);
 
 		return in_array($name, $currentTags, true);
@@ -407,7 +465,7 @@ class Tag
 		}
 		$this->cacheUserTags($userId);
 
-		$currentTags = self::$storage[self::USER_TAGS_CACHE];
+		$currentTags = $this->getCachedUserTags($userId);
 
 		foreach ($currentTags as $currentTag)
 		{
@@ -429,7 +487,7 @@ class Tag
 	{
 		$this->cacheGroupTags($groupId);
 
-		$groupTags = self::$storage[self::GROUP_TAGS_CACHE];
+		$groupTags = $this->getCachedGroupTags($groupId);
 
 		foreach ($groupTags as $groupTag)
 		{
@@ -453,7 +511,7 @@ class Tag
 	{
 		$this->cacheCurrentTags($taskId);
 
-		$taskTags = self::$storage[self::TASK_TAGS_CACHE];
+		$taskTags = $this->getCachedTaskTags($taskId);
 
 		foreach ($taskTags as $taskTag)
 		{
@@ -475,7 +533,7 @@ class Tag
 	private function getTagsForAdd(int $taskId, array $newTags): array
 	{
 		$this->cacheCurrentTags($taskId);
-		$currentTags = $this->getNames(self::$storage[self::TASK_TAGS_CACHE]);
+		$currentTags = $this->getNames($this->getCachedTaskTags($taskId));
 
 		return $this->formatTags(array_diff($newTags, $currentTags));
 	}
@@ -488,7 +546,7 @@ class Tag
 	private function getTagsToDelete(int $taskId, array $newTags): array
 	{
 		$this->cacheCurrentTags($taskId);
-		$currentTags = $this->getNames(self::$storage[self::TASK_TAGS_CACHE]);
+		$currentTags = $this->getNames($this->getCachedTaskTags($taskId));
 
 		return $this->formatTags(array_diff($currentTags, $newTags), false);
 	}
@@ -570,6 +628,8 @@ class Tag
 			" VALUES {$implode}"
 		);
 		Application::getConnection()->query($sql);
+		self::invalidateGroup($groupId);
+		self::invalidateUser(0);
 
 		$idRows = LabelTable::getList([
 			'select' => [
@@ -621,6 +681,7 @@ class Tag
 			" VALUES {$implode}"
 		);
 		Application::getConnection()->query($sql);
+		self::invalidateUser($userId);
 
 		$idRows = LabelTable::getList([
 			'select' => [
@@ -757,6 +818,7 @@ class Tag
 			" VALUES {$implode}"
 		);
 		Application::getConnection()->query($sql);
+		self::invalidateTask($taskId);
 	}
 
 	/**
@@ -822,6 +884,7 @@ class Tag
 			" VALUES {$implode}"
 		);
 		Application::getConnection()->query($sql);
+		self::invalidateTask($taskId);
 	}
 
 	/**
@@ -833,7 +896,7 @@ class Tag
 	{
 		$this->cacheCurrentTags($taskId);
 
-		$taskTags = self::$storage[self::TASK_TAGS_CACHE];
+		$taskTags = $this->getCachedTaskTags($taskId);
 		if (empty($taskTags) || empty($taskId))
 		{
 			return;
@@ -911,11 +974,11 @@ class Tag
 		{
 			$userId = $this->userId;
 		}
-		if (array_key_exists(self::USER_TAGS_CACHE, self::$storage))
+		if (array_key_exists($userId, self::$storage[self::USER_TAGS_CACHE] ?? []))
 		{
 			return;
 		}
-		self::$storage[self::USER_TAGS_CACHE] = LabelTable::getList([
+		self::$storage[self::USER_TAGS_CACHE][$userId] = LabelTable::getList([
 			'select' => [
 				'ID',
 				'NAME',
@@ -934,17 +997,18 @@ class Tag
 	 */
 	private function cacheGroupTags(int $groupId): void
 	{
-		if (array_key_exists(self::GROUP_TAGS_CACHE, self::$storage))
+		if (array_key_exists($groupId, self::$storage[self::GROUP_TAGS_CACHE] ?? []))
 		{
 			return;
 		}
 
 		if ($groupId === 0)
 		{
-			self::$storage[self::GROUP_TAGS_CACHE] = [];
+			self::$storage[self::GROUP_TAGS_CACHE][$groupId] = [];
+			return;
 		}
 
-		self::$storage[self::GROUP_TAGS_CACHE] = LabelTable::getList([
+		self::$storage[self::GROUP_TAGS_CACHE][$groupId] = LabelTable::getList([
 			'select' => [
 				'NAME',
 				'ID',
@@ -962,11 +1026,11 @@ class Tag
 	 */
 	private function cacheCurrentTags(int $taskId): void
 	{
-		if (array_key_exists(self::TASK_TAGS_CACHE, self::$storage))
+		if (array_key_exists($taskId, self::$storage[self::TASK_TAGS_CACHE] ?? []))
 		{
 			return;
 		}
-		self::$storage[self::TASK_TAGS_CACHE] = LabelTable::getList([
+		self::$storage[self::TASK_TAGS_CACHE][$taskId] = LabelTable::getList([
 			'select' => [
 				'ID',
 				'NAME',
@@ -979,7 +1043,37 @@ class Tag
 		])->fetchAll();
 	}
 
-	private static function invalidate(?int $tagId = null): void
+	private function getCachedUserTags(int $userId): array
+	{
+		return self::$storage[self::USER_TAGS_CACHE][$userId] ?? [];
+	}
+
+	private function getCachedGroupTags(int $groupId): array
+	{
+		return self::$storage[self::GROUP_TAGS_CACHE][$groupId] ?? [];
+	}
+
+	private function getCachedTaskTags(int $taskId): array
+	{
+		return self::$storage[self::TASK_TAGS_CACHE][$taskId] ?? [];
+	}
+
+	private static function invalidateGroup(int $groupId): void
+	{
+		unset(self::$storage[self::GROUP_TAGS_CACHE][$groupId]);
+	}
+
+	private static function invalidateUser(int $userId): void
+	{
+		unset(self::$storage[self::USER_TAGS_CACHE][$userId]);
+	}
+
+	private static function invalidateTask(int $taskId): void
+	{
+		unset(self::$storage[self::TASK_TAGS_CACHE][$taskId]);
+	}
+
+	public static function invalidate(?int $tagId = null): void
 	{
 		self::$storage = [];
 		TagAccessController::invalidate($tagId);
@@ -1033,6 +1127,14 @@ class Tag
 
 		LabelTable::cleanCache();
 
-		self::invalidate();
+		if ($groupId > 0)
+		{
+			self::invalidateGroup($groupId);
+			self::invalidateUser(0);
+		}
+		else
+		{
+			self::invalidateUser($userId);
+		}
 	}
 }

@@ -2658,7 +2658,7 @@ class EntityRequisite
 	protected function processPresetSettingsChange(array $presetFields): void
 	{
 		if (
-			is_array($presetFields['SETTINGS'])
+			is_array($presetFields['SETTINGS'] ?? null)
 			&& is_array($presetFields['SETTINGS']['FIELDS'])
 			&& isset($presetFields['COUNTRY_ID'])
 			&& $presetFields['COUNTRY_ID'] > 0
@@ -3917,11 +3917,39 @@ class EntityRequisite
 		$resultData = [];
 		$requisite = new self();
 
+		// The identifiers of the form are not trusted: its signature is bound neither to them nor to the owner.
+		// A foreign identifier is skipped without an error to keep the result of the legitimate part
+		// and not to reveal whether the identifier exists.
+		$positiveIds = static fn(array $ids): array => array_values(array_unique(array_filter(
+			array_map('intval', $ids),
+			static fn(int $id): bool => $id > 0
+		)));
+		$ownRequisiteIds = self::getOwnRequisiteIds(
+			(int)$entityTypeId,
+			(int)$entityId,
+			$positiveIds(array_merge(array_keys((array)$entityRequisites), array_keys((array)$entityBankDetails)))
+		);
+		$bankDetailIds = [];
+		foreach ((array)$entityBankDetails as $requisiteID => $bankDetails)
+		{
+			if (isset($ownRequisiteIds[(int)$requisiteID]) && is_array($bankDetails))
+			{
+				$bankDetailIds = array_merge($bankDetailIds, array_keys($bankDetails));
+			}
+		}
+		$ownBankDetailParents = self::getOwnBankDetailParents($positiveIds($bankDetailIds), $ownRequisiteIds);
+
 		if(!empty($entityRequisites))
 		{
 			foreach($entityRequisites as $requisiteID => $requisiteData)
 			{
-				if(isset($requisiteData['isDeleted']) && $requisiteData['isDeleted'] === true)
+				$isDeleted = isset($requisiteData['isDeleted']) && $requisiteData['isDeleted'] === true;
+				if (($isDeleted || (int)$requisiteID > 0) && !isset($ownRequisiteIds[(int)$requisiteID]))
+				{
+					continue;
+				}
+
+				if ($isDeleted)
 				{
 					$saveRequisiteResult = $requisite->delete($requisiteID);
 					if (!$saveRequisiteResult->isSuccess())
@@ -3970,6 +3998,11 @@ class EntityRequisite
 			$bankDetail = new \Bitrix\Crm\EntityBankDetail();
 			foreach($entityBankDetails as $requisiteID => $bankDetails)
 			{
+				if ((int)$requisiteID > 0 && !isset($ownRequisiteIds[(int)$requisiteID]))
+				{
+					continue;
+				}
+
 				$isAddressOnly = isset($entityRequisites[$requisiteID])
 					&& isset($entityRequisites[$requisiteID]['fields']['ADDRESS_ONLY'])
 					&& $entityRequisites[$requisiteID]['fields']['ADDRESS_ONLY'] === 'Y';
@@ -3988,6 +4021,18 @@ class EntityRequisite
 					}
 					foreach ($bankDetails as $pseudoID => $bankDetailFields)
 					{
+						// Parents in the snapshot are always positive, so a new requisite (key <= 0) never matches.
+						if (
+							(int)$pseudoID > 0
+							&& (
+								!isset($ownBankDetailParents[(int)$pseudoID])
+								|| $ownBankDetailParents[(int)$pseudoID] !== (int)$requisiteID
+							)
+						)
+						{
+							continue;
+						}
+
 						if (isset($bankDetailFields['isDeleted']) && $bankDetailFields['isDeleted'] === true)
 						{
 							if ((int)$pseudoID > 0)
@@ -4007,6 +4052,8 @@ class EntityRequisite
 
 						if ((int)$pseudoID > 0)
 						{
+							$bankDetailFields['ENTITY_TYPE_ID'] = CCrmOwnerType::Requisite;
+							$bankDetailFields['ENTITY_ID'] = (int)$requisiteID;
 							$saveBankDetailsResult = $bankDetail->update(
 								$pseudoID,
 								$bankDetailFields,
@@ -4049,6 +4096,63 @@ class EntityRequisite
 		}
 
 		return $result->setData($resultData);
+	}
+
+	/**
+	 * @param array<int, int> $requisiteIds Unique positive IDs.
+	 * @return array<int, true>
+	 */
+	private static function getOwnRequisiteIds(int $entityTypeId, int $entityId, array $requisiteIds): array
+	{
+		if (empty($requisiteIds) || $entityId <= 0)
+		{
+			return [];
+		}
+
+		$result = [];
+		$res = RequisiteTable::getList([
+			'select' => ['ID'],
+			'filter' => [
+				'@ID' => $requisiteIds,
+				'=ENTITY_TYPE_ID' => $entityTypeId,
+				'=ENTITY_ID' => $entityId,
+			],
+		]);
+		while ($row = $res->fetch())
+		{
+			$result[(int)$row['ID']] = true;
+		}
+
+		return $result;
+	}
+
+	/**
+	 * @param array<int, int> $bankDetailIds Unique positive IDs.
+	 * @param array<int, true> $ownRequisiteIds
+	 * @return array<int, int> Bank detail ID => ID of its requisite.
+	 */
+	private static function getOwnBankDetailParents(array $bankDetailIds, array $ownRequisiteIds): array
+	{
+		if (empty($bankDetailIds) || empty($ownRequisiteIds))
+		{
+			return [];
+		}
+
+		$result = [];
+		$res = BankDetailTable::getList([
+			'select' => ['ID', 'ENTITY_ID'],
+			'filter' => [
+				'@ID' => $bankDetailIds,
+				'=ENTITY_TYPE_ID' => CCrmOwnerType::Requisite,
+				'@ENTITY_ID' => array_keys($ownRequisiteIds),
+			],
+		]);
+		while ($row = $res->fetch())
+		{
+			$result[(int)$row['ID']] = (int)$row['ENTITY_ID'];
+		}
+
+		return $result;
 	}
 
 	/**

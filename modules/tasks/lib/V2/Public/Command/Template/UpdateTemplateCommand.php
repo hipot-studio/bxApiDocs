@@ -8,6 +8,7 @@ use Bitrix\Main\Error;
 use Bitrix\Main\Validation\Rule\Recursive\Validatable;
 use Bitrix\Main\Validation\ValidationResult;
 use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Exception\Template\ChangeRightsDeniedException;
 use Bitrix\Tasks\V2\Internal\Exception\Template\InvalidReplicationParamsException;
 use Bitrix\Tasks\V2\Internal\Result\Result;
 use Bitrix\Tasks\V2\Internal\Service\Template\Action\Update\Config\UpdateConfig;
@@ -48,8 +49,18 @@ class UpdateTemplateCommand extends AbstractCommand
 		{
 			return $result->addError($e->toError());
 		}
+		catch (ChangeRightsDeniedException $e)
+		{
+			return $result->addError($e->toError());
+		}
 		catch (Exception $e)
 		{
+			$denied = $e->getPrevious();
+			if ($denied instanceof ChangeRightsDeniedException)
+			{
+				return $result->addError($denied->toError());
+			}
+
 			if ($e instanceof AuthorAssignmentException)
 			{
 				return $result->addError($e->toError());

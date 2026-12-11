@@ -614,7 +614,19 @@ class TunnelManager
 
 		foreach ($tunnels as $tunnel)
 		{
-			if ($tunnel['srcCategory'] === $tunnel['dstCategory'])
+			if (
+				!is_numeric($tunnel['srcCategory'] ?? null)
+				|| !is_numeric($tunnel['dstCategory'] ?? null)
+				|| empty($tunnel['dstStage'])
+			)
+			{
+				$result->addError(ErrorCode::getGeneralError());
+				return $result;
+			}
+
+			$srcCategory = (int)$tunnel['srcCategory'];
+			$dstCategory = (int)$tunnel['dstCategory'];
+			if ($srcCategory === $dstCategory)
 			{
 				$result->addError(new Error(Loc::getMessage('CRM_AUTOMATION_TUNNEL_ADD_ERROR_SAME_CATEGORY2')));
 				return $result;
@@ -622,7 +634,7 @@ class TunnelManager
 
 			if (!$tunnel['robot'])
 			{
-				$robot = $this->createRobot($tunnel['dstCategory'], $tunnel['dstStage']);
+				$robot = $this->createRobot($dstCategory, $tunnel['dstStage']);
 				$templateRobots[] = $robot;
 			}
 			else
@@ -631,7 +643,7 @@ class TunnelManager
 				if (isset($robotsMap[$robotName]))
 				{
 					$copy = clone $robotsMap[$robotName];
-					$copy->setProperty('CategoryId', $tunnel['dstCategory']);
+					$copy->setProperty('CategoryId', $dstCategory);
 					$copy->setProperty('StageId', $tunnel['dstStage']);
 
 					foreach ($templateRobots as $index => $robot)

@@ -62,4 +62,20 @@ final class BitrixGptChat
 			? $service->getAgentName()
 			: $service->getCopilotName();
 	}
+
+	/**
+	 * The renamed agent name is not declined by a placeholder: phrases with it in an oblique case
+	 * have their own whole-phrase variants.
+	 */
+	public static function isAgentRenamed(): bool
+	{
+		if (!Loader::includeModule('ui'))
+		{
+			return false;
+		}
+
+		$service = new CopilotNameService();
+
+		return method_exists($service, 'isAgentRenamed') && $service->isAgentRenamed();
+	}
 }

@@ -77,6 +77,7 @@ final class ListDatasetsOperation
 			return Refusal::unavailableBi(
 				$response->getErrors(),
 				['stage' => 'list_datasets', 'user_id' => $userId],
+				$response->getSourceError(),
 			);
 		}
 

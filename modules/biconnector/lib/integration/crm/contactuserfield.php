@@ -34,13 +34,15 @@ class ContactUserField
 		}
 
 		$userFields = $USER_FIELD_MANAGER->getUserFields(\CCrmContact::$sUFEntityID, 0, $languageId);
-		if (!$userFields)
+		$tableName = 'b_uts_crm_contact';
+		if (!$userFields && !\Bitrix\Main\Application::getConnection()->isTableExists($tableName))
 		{
-			return;
+			// The value storage is created with the first user field: until then the table has no rows.
+			$tableName = '(SELECT ID AS VALUE_ID FROM b_crm_contact WHERE 1 = 0)';
 		}
 
 		$result['crm_contact_uf'] = [
-			'TABLE_NAME' => 'b_uts_crm_contact',
+			'TABLE_NAME' => $tableName,
 			'TABLE_ALIAS' => 'CUF',
 			'FIELDS' => [
 				'CONTACT_ID' => [

@@ -8,6 +8,8 @@
 namespace Bitrix\Crm\Binding;
 
 use Bitrix\Crm\LeadTable;
+use Bitrix\Crm\Feature;
+use Bitrix\Crm\Feature\ClientBlockFields;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
@@ -133,10 +135,11 @@ class LeadContactTable extends Main\ORM\Data\DataManager
 		{
 			throw new Main\ArgumentException('Must be greater than zero', 'leadID');
 		}
+		$orderBy = Feature::enabled(ClientBlockFields::class) ? 'SORT ASC, CONTACT_ID ASC' : 'SORT ASC';
 
 		$dbResult = Main\Application::getConnection()->query(
 		/** @lang text*/
-			"SELECT CONTACT_ID FROM b_crm_lead_contact WHERE LEAD_ID = {$leadID} ORDER BY SORT ASC"
+			"SELECT CONTACT_ID FROM b_crm_lead_contact WHERE LEAD_ID = {$leadID} ORDER BY {$orderBy}"
 		);
 
 		$results = array();
@@ -159,10 +162,12 @@ class LeadContactTable extends Main\ORM\Data\DataManager
 		{
 			throw new Main\ArgumentException('Must be greater than zero', 'leadID');
 		}
+		$orderBy = Feature::enabled(ClientBlockFields::class) ? 'SORT, CONTACT_ID' : 'SORT';
 
 		$dbResult = Main\Application::getConnection()->query(
 		/** @lang text*/
-			"SELECT CONTACT_ID, SORT, ROLE_ID, IS_PRIMARY FROM b_crm_lead_contact WHERE LEAD_ID = {$leadID} ORDER BY SORT"
+			"SELECT CONTACT_ID, SORT, ROLE_ID, IS_PRIMARY FROM b_crm_lead_contact
+				WHERE LEAD_ID = {$leadID} ORDER BY {$orderBy}"
 		);
 
 		$results = array();
@@ -197,12 +202,17 @@ class LeadContactTable extends Main\ORM\Data\DataManager
 		{
 			$bindingMap[$leadID] = array();
 		}
+		$order = array('LEAD_ID' => 'ASC', 'SORT' => 'ASC');
+		if (Feature::enabled(ClientBlockFields::class))
+		{
+			$order['CONTACT_ID'] = 'ASC';
+		}
 
 		$dbResult = self::getList(
 			array(
 				'filter' => array('@LEAD_ID' => $leadsIDs),
 				'select' => array('LEAD_ID', 'CONTACT_ID', 'SORT', 'ROLE_ID', 'IS_PRIMARY'),
-				'order' => array('LEAD_ID' => 'ASC', 'SORT' => 'ASC')
+				'order' => $order
 			)
 		);
 		while($ary = $dbResult->fetch())
@@ -426,10 +436,12 @@ class LeadContactTable extends Main\ORM\Data\DataManager
 	/**
 	 * Unbind specified Contact from all Leads.
 	 * @param int $contactID Contact ID.
+	 * @param bool $updateOwnerField Update the legacy owner field.
+	 * @param bool $deleteBindings Delete contact bindings.
 	 * @return void
 	 * @throws Main\ArgumentException
 	 */
-	public static function unbindAllLeads($contactID)
+	public static function unbindAllLeads($contactID, bool $updateOwnerField = true, bool $deleteBindings = true)
 	{
 		$contactID = (int)$contactID;
 		if($contactID <= 0)
@@ -438,17 +450,23 @@ class LeadContactTable extends Main\ORM\Data\DataManager
 		}
 
 		$connection = Main\Application::getConnection();
-		$connection->queryExecute(
-		/** @lang text */
-			"DELETE FROM b_crm_lead_contact WHERE CONTACT_ID = {$contactID}"
-		);
-		$connection->queryExecute(
-		/** @lang text */
-			"UPDATE b_crm_lead SET CONTACT_ID =
-			(SELECT MIN(CONTACT_ID) FROM b_crm_lead_contact t WHERE t.LEAD_ID = b_crm_lead.ID)
-			WHERE CONTACT_ID = {$contactID}"
-		);
-		Container::getInstance()->getLeadBroker()?->resetAllCache();
+		if ($deleteBindings)
+		{
+			$connection->queryExecute(
+			/** @lang text */
+				"DELETE FROM b_crm_lead_contact WHERE CONTACT_ID = {$contactID}"
+			);
+		}
+		if ($updateOwnerField)
+		{
+			$connection->queryExecute(
+			/** @lang text */
+				"UPDATE b_crm_lead SET CONTACT_ID =
+				(SELECT MIN(CONTACT_ID) FROM b_crm_lead_contact t WHERE t.LEAD_ID = b_crm_lead.ID)
+				WHERE CONTACT_ID = {$contactID}"
+			);
+			Container::getInstance()->getLeadBroker()?->resetAllCache();
+		}
 	}
 	/**
 	 * Prepare SQL join filter condition for specified entity.

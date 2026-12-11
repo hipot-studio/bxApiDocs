@@ -3,6 +3,8 @@
 namespace Bitrix\Crm\Service\Operation;
 
 use Bitrix\Crm\Component\EntityDetails\Files\CopyFilesOnItemClone;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyIntent;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskValueCopier;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
@@ -28,7 +30,7 @@ class Copy extends Operation
 		if (!$userPermissions->item()->canReadItem($this->item))
 		{
 			$result->addError(
-				new Error(Loc::getMessage('CRM_COMMON_READ_ACCESS_DENIED'), static::ERROR_CODE_ITEM_READ_ACCESS_DENIED)
+				new Error(Loc::getMessage('CRM_COMMON_READ_ACCESS_DENIED'), static::ERROR_CODE_ITEM_READ_ACCESS_DENIED),
 			);
 		}
 
@@ -40,8 +42,8 @@ class Copy extends Operation
 			$result->addError(
 				new Error(
 					Loc::getMessage('CRM_COMMON_ADD_ACCESS_DENIED', ['#ENTITY_DESCRIPTION#' => $entityDescription]),
-					static::ERROR_CODE_ITEM_ADD_ACCESS_DENIED
-				)
+					static::ERROR_CODE_ITEM_ADD_ACCESS_DENIED,
+				),
 			);
 		}
 
@@ -85,7 +87,7 @@ class Copy extends Operation
 		{
 			return $result->addError(new Error(
 				'You can not copy a new not saved item',
-				static::ERROR_CODE_ITEM_IS_NEW
+				static::ERROR_CODE_ITEM_IS_NEW,
 			));
 		}
 
@@ -99,20 +101,36 @@ class Copy extends Operation
 		$result->setCopy($copy);
 
 		$this->copyData($this->item, $copy);
-
-		$copyAddOperation = $this->getCopyAddOperation($factory, $copy);
-		foreach ($this->copyAddActions as $actionPlacement => $actions)
+		$copyPlan = (new DiskValueCopier())->prepare($this->item, $copy, $factory, $this->getContext()->getUserId());
+		$completed = false;
+		try
 		{
-			foreach ($actions as $action)
+			$copyAddOperation = $this->getCopyAddOperation($factory, $copy);
+			foreach ($this->copyAddActions as $actionPlacement => $actions)
 			{
-				$copyAddOperation->addAction($actionPlacement, $action);
+				foreach ($actions as $action)
+				{
+					$copyAddOperation->addAction($actionPlacement, $action);
+				}
+			}
+			$copyAddResult = DiskCopyIntent::run($copyPlan, fn(): Result => $this->launchCopyAddOperation($copyAddOperation));
+			$completed = $copyAddResult->isSuccess();
+			if (!$completed)
+			{
+				$result->addErrors($copyAddResult->getErrors());
 			}
 		}
-		$copyAddResult = $copyAddOperation->launch();
-
-		if (!$copyAddResult->isSuccess())
+		finally
 		{
-			$result->addErrors($copyAddResult->getErrors());
+			$outcome = null;
+			if (isset($copyAddOperation))
+			{
+				$outcome = $this->getCopyAddOutcome($copyAddOperation);
+			}
+			if (!$completed && !in_array($outcome, ['Committed', 'UnknownCommit'], true))
+			{
+				$copyPlan->cleanup();
+			}
 		}
 
 		return $result;
@@ -142,6 +160,7 @@ class Copy extends Operation
 			unset($originalProductRow);
 		}
 
+		$originalData = $this->prepareCopyData($originalData, $copy);
 		$copy->setFromCompatibleData($originalData);
 
 		if ($original->hasField('STAGE_ID'))
@@ -164,5 +183,20 @@ class Copy extends Operation
 		$operation->importSettings($this->exportSettings());
 
 		return $operation;
+	}
+
+	protected function launchCopyAddOperation(Operation\Add $operation): Result
+	{
+		return $operation->launch();
+	}
+
+	protected function getCopyAddOutcome(Operation\Add $operation): ?string
+	{
+		return null;
+	}
+
+	protected function prepareCopyData(array $data, Item $copy): array
+	{
+		return $data;
 	}
 }

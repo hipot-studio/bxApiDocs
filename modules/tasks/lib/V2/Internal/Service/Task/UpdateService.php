@@ -203,6 +203,14 @@ class UpdateService
 			throw new TaskNotExistsException();
 		}
 
+		if (
+			$config->isDeadlineChangeLogCleanupAllowed()
+			&& $entityBefore->maxDeadlineChanges !== $taskAfterUpdate->maxDeadlineChanges
+		)
+		{
+			$this->deadlineChangeLogRepository->clean($task->getId());
+		}
+
 		// todo Delete after the deadline changes from all places through the new api.
 		$deadlineChangeReason = ($fields['DEADLINE_CHANGE_REASON'] ?? null);
 		$taskAfterUpdate->deadlineChangeReason = $deadlineChangeReason;
@@ -331,6 +339,15 @@ class UpdateService
 	private function validate(Entity\Task $entityBefore, Entity\Task $entityAfter): void
 	{
 		$props = array_filter($entityAfter->toArray());
+		if ($entityAfter->creator === null && (int)$entityBefore->creator?->getId() <= 0)
+		{
+			$props['creator'] = ['id' => 1];
+		}
+
+		if ($entityAfter->responsible === null && (int)$entityBefore->responsible?->getId() <= 0)
+		{
+			$props['responsible'] = ['id' => 1];
+		}
 
 		$validationResult = $this->validationService->validate($entityBefore->cloneWith($props));
 		if (!$validationResult->isSuccess())

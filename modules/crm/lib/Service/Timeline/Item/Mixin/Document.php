@@ -2,7 +2,9 @@
 
 namespace Bitrix\Crm\Service\Timeline\Item\Mixin;
 
+use Bitrix\Crm\Integration\DocumentGenerator\DataProvider\CrmEntityDataProvider;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
+use Bitrix\Crm\Service\Timeline\Item\CardReader;
 use Bitrix\Crm\Service\Timeline\Layout;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Web\Uri;
@@ -13,6 +15,7 @@ use Bitrix\Main\Web\Uri;
 trait Document
 {
 	private \Bitrix\DocumentGenerator\Document | null | false $document = false;
+	private ?bool $isClosedDocument = null;
 
 	public static function isActive(): bool
 	{
@@ -29,6 +32,35 @@ trait Document
 		}
 
 		return $this->document;
+	}
+
+	/**
+	 * Whether the document is closed to the reader of the card ({@see CrmEntityDataProvider::isDocumentClosedTo()}):
+	 * its entry keeps its kind, its date and its title, and nothing to open, print or download it with.
+	 */
+	private function isClosedDocument(): bool
+	{
+		if ($this->isClosedDocument === null)
+		{
+			// The user of the context of a pushed card is the author of the change, not its reader: such a card
+			// is built for a reader not known, and the cards that may see the document read the entry anew.
+			$context = $this->getContext();
+			$provider = $this->getDocument()?->getProvider();
+			$isUnknownReader = CardReader::isUnknown($context);
+			$this->isClosedDocument = $provider instanceof CrmEntityDataProvider
+				&& (
+					$isUnknownReader
+						? $provider->isDocumentClosedToUnknownReader()
+						: $provider->isDocumentClosedTo(CardReader::idOf($context))
+				)
+			;
+			if ($this->isClosedDocument)
+			{
+				CardReader::noteValueLeftOut($context);
+			}
+		}
+
+		return $this->isClosedDocument;
 	}
 
 	private function getDocumentId(): int

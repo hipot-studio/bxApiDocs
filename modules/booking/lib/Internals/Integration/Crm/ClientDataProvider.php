@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Booking\Internals\Integration\Crm;
 
+use Bitrix\Crm\Binding\ContactCompanyTable;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\Loader;
 use CCrmOwnerType;
 
 class ClientDataProvider
@@ -108,6 +110,17 @@ class ClientDataProvider
 		$this->fillCommunications($companies, CCrmOwnerType::CompanyName, $companyIds);
 
 		return $companies;
+	}
+
+	/** The client popup of a booking fills its contact from the chosen company, and so does a booking action. */
+	public function getLinkedContactId(int $companyId): int
+	{
+		if ($companyId <= 0 || !Loader::includeModule('crm'))
+		{
+			return 0;
+		}
+
+		return (int)(ContactCompanyTable::getCompanyContactIDs($companyId)[0] ?? 0);
 	}
 
 	private function fillCommunications(array &$entities, string $entityTypeName, array $elementIds): void

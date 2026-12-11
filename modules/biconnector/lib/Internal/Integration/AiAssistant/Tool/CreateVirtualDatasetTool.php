@@ -181,6 +181,7 @@ final class CreateVirtualDatasetTool extends BaseBiTool
 					'source_table' => $sourceTable,
 					'source_schema' => $sourceSchema,
 				],
+				$response->getSourceError(),
 			);
 		}
 

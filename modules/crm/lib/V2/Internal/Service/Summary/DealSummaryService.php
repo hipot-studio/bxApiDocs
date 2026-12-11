@@ -67,6 +67,9 @@ final class DealSummaryService
 	private readonly DealSignalsReader $dealSignalsReader;
 	private readonly LoggerInterface $logger;
 
+	/** @var \Closure(int): SummaryConcealment */
+	private readonly \Closure $concealmentOf;
+
 	public function __construct(
 		?DealSelector $dealSelector = null,
 		?DealDetailsReader $dealDetailsReader = null,
@@ -77,8 +80,12 @@ final class DealSummaryService
 		?DealInvoicesReader $dealInvoicesReader = null,
 		?DealSignalsReader $dealSignalsReader = null,
 		?LoggerInterface $logger = null,
+		?\Closure $concealmentOf = null,
 	)
 	{
+		$this->concealmentOf = $concealmentOf ?? static fn (int $userId): SummaryConcealment => new SummaryConcealment(
+			$userId,
+		);
 		$this->dealSelector = $dealSelector ?? new DealSelector();
 		$this->dealDetailsReader = $dealDetailsReader ?? new DealDetailsReader();
 		$this->dealClientReader = $dealClientReader ?? new DealClientReader();
@@ -117,11 +124,14 @@ final class DealSummaryService
 			return $result->addError($refusal);
 		}
 
-		$details = $this->readDetails($dealId, $deal);
-		$client = $this->dealClientReader->read($deal, $userId);
-		$communications = $this->readCommunications($dealId);
+		// A hidden client of the deal is told as one the user may not read, and the content of the letters and the
+		// calls of the deal goes with it; a closed field leaves the details and the signals made of it.
+		$concealment = ($this->concealmentOf)($userId);
+		$details = $this->readDetails($dealId, $deal, $concealment);
+		$client = $this->dealClientReader->read($deal, $userId, $concealment);
+		$communications = $this->readCommunications($dealId, $concealment);
 		$products = $this->dealProductsReader->read($deal, $userId);
-		$invoices = $this->dealInvoicesReader->read($deal, $userId);
+		$invoices = $this->dealInvoicesReader->read($deal, $userId, $concealment);
 
 		$sections = [
 			DealSectionCode::Details->value => $details,
@@ -208,20 +218,24 @@ final class DealSummaryService
 	 *
 	 * @param array $dealRow The row of {@see SummaryLimits::DEAL_SUMMARY_EXTRA_SELECT}.
 	 */
-	private function readDetails(int $dealId, array $dealRow): SummarySection
+	private function readDetails(int $dealId, array $dealRow, SummaryConcealment $concealment): SummarySection
 	{
 		$deals = array_values($this->dealSelector->selectDetails([$dealId]));
 
-		$section = $this->dealDetailsReader->read($deals, 1);
+		$section = $this->dealDetailsReader->read($deals, 1, $concealment);
 		if ($section->state !== SectionState::Filled)
 		{
 			return $section;
 		}
 
 		$record = self::withTheAssignee($section->data[0], $dealRow);
+		$closed = $concealment->mayClose()
+			? $concealment->closedNames(CCrmOwnerType::Deal, $deals[0]->getCategoryId())
+			: []
+		;
 
 		return SummarySection::filled(
-			array_merge($record, $this->dealSignalsReader->read($deals[0], $dealRow)),
+			array_merge($record, $this->dealSignalsReader->read($deals[0], $dealRow, $closed)),
 			$section->truncationReason,
 		);
 	}
@@ -265,15 +279,15 @@ final class DealSummaryService
 	 * The activities are read with the probe record included, so what is handed to the strategies still
 	 * covers every record the probe needs: a record above them would cost a read of its own.
 	 */
-	private function readCommunications(int $dealId): SummarySection
+	private function readCommunications(int $dealId, SummaryConcealment $concealment): SummarySection
 	{
 		$sources = [new ItemIdentifier(CCrmOwnerType::Deal, $dealId)];
 		$perKind = SummaryLimits::DEAL_COMMUNICATIONS_PER_KIND;
 
-		$activities = $this->lastCallSummaryReader->readActivities(
+		$activities = $concealment->withoutClosedCalls($this->lastCallSummaryReader->readActivities(
 			$sources,
 			$perKind + SummaryLimits::PROBE_RECORD,
-		);
+		));
 		$lastCall = $this->lastCallSummaryReader->read($activities->items);
 
 		return $this->communicationsReader->read(
@@ -283,6 +297,7 @@ final class DealSummaryService
 			$perKind,
 			SummaryLimits::DEAL_KIND_LENGTH,
 			isProbingForMore: true,
+			concealment: $concealment,
 		);
 	}
 

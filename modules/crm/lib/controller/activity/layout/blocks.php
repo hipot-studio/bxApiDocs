@@ -6,6 +6,7 @@ use Bitrix\Crm\Activity;
 use Bitrix\Crm\Activity\Provider\ConfigurableRestApp;
 use Bitrix\Crm\Controller\Base;
 use Bitrix\Crm\Controller\ErrorCode;
+use Bitrix\Crm\Controller\Timeline\Trait\ActivityLoader;
 use Bitrix\Crm\Controller\Validator\Activity\BindingExists;
 use Bitrix\Crm\Controller\Validator\Activity\ActivityExists;
 use Bitrix\Crm\Controller\Validator\Activity\ReadPermission;
@@ -24,6 +25,8 @@ use CRestServer;
 
 class Blocks extends Base
 {
+	use ActivityLoader;
+
 	protected RestAppLayoutBlocksRepository $restAppLayoutBlocksRepository;
 
 	protected function getDefaultPreFilters(): array
@@ -155,9 +158,13 @@ class Blocks extends Base
 
 		$validation = (new Validation())
 			->validate($binding->getActivityId(), [new ActivityExists()])
-			->validate($binding, [new BindingExists()])
-			->validate($itemIdentifier, [new ReadPermission()])
 		;
+		// A record the reader may not read is refused the same way bound or not.
+		if ($this->isBindingToldToReader($itemIdentifier))
+		{
+			$validation->validate($binding, [new BindingExists()]);
+		}
+		$validation->validate($itemIdentifier, [new ReadPermission()]);
 
 		if ($checkUpdatePermission)
 		{

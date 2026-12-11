@@ -19,9 +19,7 @@ use Bitrix\Tasks\V2\Internal\Repository\CheckListRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\CheckListTaskLinkRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Result\Result;
-use Bitrix\Tasks\V2\Internal\Service\AddTaskService;
 use Bitrix\Tasks\V2\Internal\Service\CheckList\Text\PlainTextExtractor;
-use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\Config\AddConfig;
 
 /**
  * Sole owner of the "checklist item -> derived task" link lifecycle.
@@ -42,71 +40,11 @@ class TaskLinkService
 		private readonly CheckListAccessService $checkListAccessService,
 		private readonly TaskAccessService $taskAccessService,
 		private readonly TaskRepositoryInterface $taskRepository,
-		private readonly AddTaskService $addTaskService,
 		private readonly OriginQuoteBuilder $originQuoteBuilder,
 		private readonly ItemLinkChangeBuffer $itemLinkChangeBuffer,
-		private readonly LinkChatNotifier $chatNotifier,
 		private readonly PlainTextExtractor $plainTextExtractor,
 	)
 	{
-	}
-
-	/**
-	 * @param Entity\Task|null $draft Fields the initiator edited in the form; they win over the item prefill.
-	 *
-	 * @throws TaskLinkException
-	 */
-	public function createTaskFromItem(int $itemId, int $userId, ?Entity\Task $draft = null): Result
-	{
-		$result = new Result();
-
-		if (!TaskLinkFeature::isOn())
-		{
-			return $result->addError($this->error('FEATURE_DISABLED', TaskLinkException::CODE_FEATURE_DISABLED));
-		}
-
-		[$checkList, $item, $sourceTaskId] = $this->readItem($itemId);
-		if ($item === null)
-		{
-			return $result->addError($this->error('ITEM_NOT_FOUND', TaskLinkException::CODE_ITEM_NOT_FOUND));
-		}
-
-		$refusal = $this->refuseRootOrTakenItem($item);
-		if ($refusal !== null)
-		{
-			return $result->addError($refusal);
-		}
-
-		$root = $this->findRoot($checkList, $item);
-
-		$task = $this->buildTask($item, $sourceTaskId, $userId, $draft, (string)$root->title);
-
-		if (
-			!$this->taskAccessService->canSave($userId, $task)
-			|| !$this->checkListAccessService->canUpdate($userId, $itemId, ['ID' => $itemId])
-		)
-		{
-			return $result->addError($this->error('ACCESS_DENIED', TaskLinkException::CODE_ACCESS_DENIED));
-		}
-
-		$createdTask = $this->addTaskService->add($task, new AddConfig($userId, useConsistency: false));
-
-		$this->addLink($itemId, (int)$createdTask->getId(), $sourceTaskId, $userId);
-
-		$this->itemLinkChangeBuffer->markChanged($sourceTaskId, $itemId);
-
-		$result->setObject($createdTask);
-
-		$this->chatNotifier->notifyTaskCreated(
-			sourceTaskId: $sourceTaskId,
-			itemId: $itemId,
-			checkListId: (int)$root->getId(),
-			itemTitle: (string)$item->title,
-			createdTaskId: (int)$createdTask->getId(),
-			userId: $userId,
-		);
-
-		return $result;
 	}
 
 	/**
@@ -144,7 +82,6 @@ class TaskLinkService
 			$item,
 			$sourceTaskId,
 			$userId,
-			draft: null,
 			checkListTitle: (string)$this->findRoot($checkList, $item)->title,
 		);
 
@@ -230,7 +167,7 @@ class TaskLinkService
 	/**
 	 * @throws TaskLinkException
 	 */
-	private function addLink(int $itemId, int $taskId, int $sourceTaskId, int $userId): void
+	public function addLink(int $itemId, int $taskId, int $sourceTaskId, int $userId): void
 	{
 		try
 		{
@@ -324,7 +261,6 @@ class TaskLinkService
 		Entity\CheckList\CheckListItem $item,
 		int $sourceTaskId,
 		int $userId,
-		?Entity\Task $draft,
 		string $checkListTitle,
 	): Entity\Task
 	{
@@ -332,7 +268,7 @@ class TaskLinkService
 
 		$sourceTask = $this->taskRepository->getById($sourceTaskId);
 
-		$task = new Entity\Task(
+		return new Entity\Task(
 			title: $this->plainItemTitle($item),
 			description: $sourceTask === null
 				? null
@@ -351,8 +287,6 @@ class TaskLinkService
 			auditors: $item->auditors,
 			source: new Entity\Task\Source(type: Entity\Task\SourceType::CheckListItem),
 		);
-
-		return $draft === null ? $task : $task->cloneWith($this->filledProps($draft));
 	}
 
 	/**
@@ -414,19 +348,6 @@ class TaskLinkService
 	private function isRoot(Entity\CheckList\CheckListItem $item): bool
 	{
 		return (int)$item->parentId === 0;
-	}
-
-	/**
-	 * The draft carries the fields of the form and nothing more: the origin is a server side fact, and the identity
-	 * of the task is decided by the write itself — a draft that names an existing task would turn "create a task
-	 * from this item" into an update of that one.
-	 */
-	private function filledProps(Entity\Task $draft): array
-	{
-		$props = array_filter($draft->toArray(), static fn (mixed $value): bool => $value !== null);
-		unset($props['id'], $props['source']);
-
-		return $props;
 	}
 
 	private function error(string $reason, int $code, array $customData = []): Error

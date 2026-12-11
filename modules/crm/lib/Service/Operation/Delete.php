@@ -4,6 +4,7 @@ namespace Bitrix\Crm\Service\Operation;
 
 use Bitrix\Crm\Agent\Security\DynamicTypes\AttrConvertOptions;
 use Bitrix\Crm\Cleaning;
+use Bitrix\Crm\Item;
 use Bitrix\Crm\Integration\PullManager;
 use Bitrix\Crm\Integrity;
 use Bitrix\Crm\Security\Controller\DynamicItem;
@@ -12,6 +13,7 @@ use Bitrix\Crm\Service\Operation;
 use Bitrix\Crm\Statistics;
 use Bitrix\Crm\Timeline\TimelineManager;
 use Bitrix\Main\Error;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Result;
 use Bitrix\Crm\Integration\Analytics\Builder\Entity\DeleteEvent;
@@ -22,6 +24,7 @@ class Delete extends Operation
 	/** @var Cleaning\Cleaner */
 	protected $cleaner;
 	private array $pullEventUserIds = [];
+	private array $pullItemTagUserIds = [];
 
 	public function setCleaner(Cleaning\Cleaner $cleaner): self
 	{
@@ -66,21 +69,41 @@ class Delete extends Operation
 		return $result;
 	}
 
-	protected function save(): Result
+	protected function preSaveChecks(): ?Result
 	{
-		$data = $this->getPullData();
-		$params = ['TYPE' => \CCrmOwnerType::ResolveName($this->itemBeforeSave->getEntityTypeId())];
+		$data = $this->item->getCompatibleData();
+		$params = ['TYPE' => \CCrmOwnerType::ResolveName($this->item->getEntityTypeId())];
 		if (isset($data['CATEGORY_ID']))
 		{
 			$params['CATEGORY_ID'] = $data['CATEGORY_ID'];
 		}
 		$this->pullEventUserIds = PullManager::getInstance()->getItemEventRecipients(['id' => $data['ID']], $params);
+		$this->pullItemTagUserIds = PullManager::getInstance()
+			->getItemTagEventRecipients(['id' => $data['ID']], $params)
+		;
+
+		return parent::preSaveChecks();
+	}
+
+	protected function save(): Result
+	{
+		$preparation = $this->beforeDelete();
+		if (!$preparation->isSuccess())
+		{
+			return $preparation;
+		}
 
 		$result = $this->item->delete();
 
 		if (!$result->isSuccess())
 		{
 			return $result;
+		}
+
+		$completion = $this->afterDelete();
+		if (!$completion->isSuccess())
+		{
+			return $completion;
 		}
 
 		if ($this->isDeferredCleaningEnabled())
@@ -202,14 +225,22 @@ class Delete extends Operation
 
 	protected function registerDuplicateCriteria(): void
 	{
-		$registrar = Integrity\DuplicateManager::getCriterionRegistrar($this->getItemBeforeSave()->getEntityTypeId());
+		$registrar = Integrity\DuplicateManager::getCriterionRegistrar(
+			$this->getItemBeforeSave()->getEntityTypeId(),
+			$this->shouldUseDeferredDuplicateRegistration(),
+		);
 
 		$registrar->unregisterByItem($this->getItemBeforeSave());
 	}
 
 	protected function sendPullEvent(): void
 	{
-		PullManager::getInstance()->sendItemDeletedEvent($this->pullItem, $this->pullParams, $this->pullEventUserIds);
+		PullManager::getInstance()->sendItemDeletedEvent(
+			$this->pullItem,
+			$this->pullParams,
+			$this->pullEventUserIds,
+			$this->pullItemTagUserIds,
+		);
 	}
 
 	protected function getPullData(): array
@@ -295,5 +326,15 @@ class Delete extends Operation
 			->buildEvent()
 			->send()
 		;
+	}
+
+	protected function beforeDelete(): Result
+	{
+		return new Result();
+	}
+
+	protected function afterDelete(): Result
+	{
+		return new Result();
 	}
 }

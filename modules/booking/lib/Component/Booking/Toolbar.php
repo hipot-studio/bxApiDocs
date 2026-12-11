@@ -11,6 +11,7 @@ final class Toolbar
 	public function __construct(
 		private readonly string $afterTitleContainerId,
 		private readonly string $counterPanelContainerId,
+		private readonly string $actionsContainerId,
 		private readonly string $settingsButtonContainerId,
 	)
 	{
@@ -59,7 +60,9 @@ final class Toolbar
 		UI\Toolbar\Facade\Toolbar::addRightCustomHtml(<<<HTML
 			<div class="booking-toolbar-custom-html --margin-left">
 				<div id="{$this->counterPanelContainerId}"></div>
-				{$this->getSettingsButton()->render()}
+				<div class="booking-toolbar-actions" id="{$this->actionsContainerId}">
+					{$this->getSettingsButton()->render()}
+				</div>
 			</div>
 		HTML);
 	}

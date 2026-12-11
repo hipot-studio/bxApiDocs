@@ -1,6 +1,12 @@
 <?php
 
 use Bitrix\Crm\Integration\StorageType;
+use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\Web\Uri;
 
 class CCrmFileProxy
@@ -108,6 +114,14 @@ class CCrmFileProxy
 				return false;
 			}
 
+			// A file field closed to the reader gives no file: the answer is the one of a missing file, asked before
+			// the value is read, so that it tells no identifier of a file either.
+			if (self::isSystemFieldClosedToReader($ownerTypeID, $ownerID, $fieldName))
+			{
+				$errors[] = 'File not found';
+				return false;
+			}
+
 			if($fileID !== CCrmOwnerType::GetFieldIntValue($ownerTypeID, $ownerID, $fieldName))
 			{
 				$errors[] = 'File not found';
@@ -138,7 +152,7 @@ class CCrmFileProxy
 			),
 			false,
 			false,
-			array('ID', 'FILES'),
+			array('ID', 'FILES', 'EVENT_TYPE', 'EVENT_REL_ID'),
 			array()
 		);
 
@@ -149,6 +163,9 @@ class CCrmFileProxy
 			$errors[] = 'File not found';
 			return false;
 		}
+
+		// The row about a letter closed to the reader gives no file, the way the tab of the history shows it.
+		$event = (new LegacyHistoryGuard())->withoutClosedLetterEvents([$event], self::readerId())[0];
 
 		if(is_array($event['FILES']))
 		{
@@ -174,6 +191,42 @@ class CCrmFileProxy
 		}
 
 		return static::InnerWriteFileToResponse($fileID, $errors, $options);
+	}
+
+	private static function readerId(): int
+	{
+		return (int)Container::getInstance()->getContext()->getUserId();
+	}
+
+	/**
+	 * The rule is asked over every pipeline first: a reader nothing is closed to - the administrator, a portal
+	 * without settings, the switch off - costs no read of the record. The pipeline of the record decides only a
+	 * field closed somewhere.
+	 */
+	private static function isSystemFieldClosedToReader(int $ownerTypeID, int $ownerID, string $fieldName): bool
+	{
+		if (!EntityType::isValid($ownerTypeID))
+		{
+			return false;
+		}
+
+		$entityType = EntityType::fromId($ownerTypeID);
+		$guard = new LegacySurfaceGuard();
+		$closedSomewhere = $guard->unavailableNames($entityType, null, self::readerId(), NameDictionary::Legacy);
+		if (!in_array($fieldName, $closedSomewhere, true))
+		{
+			return false;
+		}
+
+		$categoryId = Container::getInstance()->getFactory($ownerTypeID)?->getItemCategoryId($ownerID);
+		$closedNames = $guard->unavailableNames(
+			$entityType,
+			$categoryId === null ? null : [$categoryId],
+			self::readerId(),
+			NameDictionary::Legacy,
+		);
+
+		return in_array($fieldName, $closedNames, true);
 	}
 
 	protected static function InnerWriteFileToResponse($fileID, &$errors, $options = array())
@@ -302,6 +355,17 @@ class CCrmFileProxy
 				$errors[] = 'Access denied.';
 				return false;
 			}
+		}
+
+		// A file of a letter or a call closed to the reader is none he is given; the answer is the one of a missing
+		// file, asked before the file is, so that it tells no identifier of a file either.
+		if (
+			$ownerTypeID === CCrmOwnerType::Activity
+			&& FormActivityConcealment::forHitReader(self::readerId())->closedContentIdsOf([$ownerID]) !== []
+		)
+		{
+			$errors[] = 'File not found';
+			return false;
 		}
 
 		$isFileExists = false;

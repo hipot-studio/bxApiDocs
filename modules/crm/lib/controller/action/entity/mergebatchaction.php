@@ -1,10 +1,13 @@
 <?php
+
 namespace Bitrix\Crm\Controller\Action\Entity;
 
 use Bitrix\Crm\Item;
 use Bitrix\Main;
 use Bitrix\Crm;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Duplicate\GroupMergeGuard;
+use Bitrix\Crm\V2\Internal\Service\Duplicate\GroupMergeRejectedException;
 
 /**
  * Class MergeAction
@@ -13,11 +16,15 @@ use Bitrix\Crm\Service\Container;
  */
 class MergeBatchAction extends Main\Engine\Action
 {
+	/** Nothing is merged: the records hold fields hidden from the user, who is to confirm the merge first. */
+	public const STATUS_CLOSED_FIELDS = 'CLOSED_FIELDS';
+
 	final public function run(array $params): ?array
 	{
 		if(!Crm\Security\EntityAuthorization::isAuthorized())
 		{
 			$this->addError(new Main\Error('Access denied.'));
+
 			return null;
 		}
 
@@ -25,6 +32,7 @@ class MergeBatchAction extends Main\Engine\Action
 		if($entityTypeID === \CCrmOwnerType::Undefined)
 		{
 			$this->addError(new Main\Error('The parameter entityTypeId is required.'));
+
 			return null;
 		}
 
@@ -36,12 +44,13 @@ class MergeBatchAction extends Main\Engine\Action
 			{
 				$restrictedItemIds = $restriction->filterRestrictedItemIds(
 					$entityTypeID,
-					$entityIDs
+					$entityIDs,
 				);
 				if (!empty($restrictedItemIds))
 				{
 					Container::getInstance()->getLocalization()->loadMessages();
 					$this->addError(new Main\Error(Main\Localization\Loc::getMessage('CRM_FEATURE_RESTRICTION_ERROR')));
+
 					return null;
 				}
 			}
@@ -55,59 +64,106 @@ class MergeBatchAction extends Main\Engine\Action
 			return null;
 		}
 
+		$requestedRootEntityID = is_array($entityIDs) ? (int)reset($entityIDs) : 0;
+		$duplicateSearch = null;
+		if (isset($params['extras']) && is_array($params['extras']) && array_key_exists('duplicateSearch', $params['extras']))
+		{
+			$duplicateSearch = is_array($params['extras']['duplicateSearch'])
+				? $params['extras']['duplicateSearch']
+				: [];
+		}
+
 		$effectiveEntityIDs = $this->filterExistsItems($factory, $entityIDs);
-		if (empty($effectiveEntityIDs))
-		{
-			$this->addError(new Main\Error('The parameter entityIds does not contains valid elements.'));
-			return null;
-		}
-
-		if(count($effectiveEntityIDs) < 2)
-		{
-			$this->addError(new Main\Error('The parameter entityIds must contains at least two elements.'));
-			return null;
-		}
-
-		//TODO: Resolve Root entity through API
-		$rootEntityID = array_shift($effectiveEntityIDs);
-		if($factory->getItem($rootEntityID) === null)
-		{
-			return [ 'STATUS' => 'NOT_FOUND' ];
-		}
-
-		$currentUserID = \CCrmSecurityHelper::GetCurrentUserID();
-		$enablePermissionCheck = !\CCrmPerms::IsAdmin($currentUserID);
-		$merger = Crm\Merger\EntityMerger::create($entityTypeID, $currentUserID, $enablePermissionCheck);
-		$merger->setConflictResolutionMode(Crm\Merger\ConflictResolutionMode::ASK_USER);
-
-		$result = [
-			'STATUS' => 'SUCCESS',
-			'ENTITY_IDS' => $effectiveEntityIDs
-		];
-
-		//TODO: Resolve Root entity through API
+		$mergeGuard = new GroupMergeGuard();
 		try
 		{
-			$merger->mergeBatch($effectiveEntityIDs, $rootEntityID);
-		}
-		catch(Crm\Merger\EntityMergerException $e)
-		{
-			if($e->getCode() === Crm\Merger\EntityMergerException::CONFLICT_OCCURRED)
+			if (
+				$requestedRootEntityID > 0
+				&& (int)($duplicateSearch['runId'] ?? 0) > 0
+				&& (int)($duplicateSearch['groupId'] ?? 0) > 0
+				&& !in_array($requestedRootEntityID, $effectiveEntityIDs, true)
+			)
 			{
-				$result['STATUS'] = 'CONFLICT';
+				throw new GroupMergeRejectedException();
 			}
-			else
+
+			if (empty($effectiveEntityIDs))
 			{
-				$result['STATUS'] = 'ERROR';
+				$this->addError(new Main\Error('The parameter entityIds does not contains valid elements.'));
+
+				return null;
 			}
-			$this->addError(new Main\Error($e->getLocalizedMessage()));
+
+			if(count($effectiveEntityIDs) < 2)
+			{
+				$this->addError(new Main\Error('The parameter entityIds must contains at least two elements.'));
+
+				return null;
+			}
+
+			//TODO: Resolve Root entity through API
+			$rootEntityID = array_shift($effectiveEntityIDs);
+			if($factory->getItem($rootEntityID) === null)
+			{
+				return ['STATUS' => 'NOT_FOUND'];
+			}
+
+			$currentUserID = \CCrmSecurityHelper::GetCurrentUserID();
+
+			return $mergeGuard->run(
+				$duplicateSearch,
+				$currentUserID,
+				$entityTypeID,
+				array_merge([$rootEntityID], $effectiveEntityIDs),
+				function() use ($entityTypeID, $currentUserID, $effectiveEntityIDs, $rootEntityID, $params): array {
+					$enablePermissionCheck = !\CCrmPerms::IsAdmin($currentUserID);
+					$merger = Crm\Merger\EntityMerger::create($entityTypeID, $currentUserID, $enablePermissionCheck);
+					$merger->setConflictResolutionMode(Crm\Merger\ConflictResolutionMode::ASK_USER);
+
+					$result = [
+						'STATUS' => 'SUCCESS',
+						'ENTITY_IDS' => $effectiveEntityIDs,
+					];
+
+					$isClosedFieldsCheckRequested = ($params['checkClosedFields'] ?? 'N') === 'Y'
+						&& ($params['closedFieldsConfirmed'] ?? 'N') !== 'Y';
+					if ($isClosedFieldsCheckRequested && $merger->hasFieldsClosedToReader($effectiveEntityIDs, $rootEntityID))
+					{
+						$result['STATUS'] = self::STATUS_CLOSED_FIELDS;
+
+						return $result;
+					}
+
+					try
+					{
+						$merger->mergeBatch($effectiveEntityIDs, $rootEntityID);
+					}
+					catch(Crm\Merger\EntityMergerException $error)
+					{
+						$result['STATUS'] = $error->getCode() === Crm\Merger\EntityMergerException::CONFLICT_OCCURRED
+							? 'CONFLICT'
+							: 'ERROR';
+						$this->addError(new Main\Error($error->getLocalizedMessage()));
+					}
+					catch(\Exception $error)
+					{
+						$result['STATUS'] = 'ERROR';
+						$this->addError(new Main\Error($error->getMessage()));
+					}
+
+					return $result;
+				},
+			);
 		}
-		catch(\Exception $e)
+		catch (GroupMergeRejectedException $error)
 		{
-			$result['STATUS'] = 'ERROR';
-			$this->addError(new Main\Error($e->getMessage()));
+			$this->addError(new Main\Error(
+				$error->getMessage(),
+				GroupMergeRejectedException::ERROR_CODE,
+			));
+
+			return null;
 		}
-		return $result;
 	}
 
 	private function filterExistsItems(Crm\Service\Factory $factory, array $ids): array

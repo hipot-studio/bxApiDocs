@@ -12,6 +12,7 @@ namespace Bitrix\Tasks\Integration\Rest\Task;
 
 use Bitrix\Main\SystemException;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Tasks\Integration\Rest\UserFieldLegacyArgs;
 use Bitrix\Tasks\Util\UserField\Restriction;
 
 final class UserField extends \Bitrix\Tasks\Integration\Rest\UserField
@@ -42,10 +43,9 @@ final class UserField extends \Bitrix\Tasks\Integration\Rest\UserField
 				}
 				else
 				{
-					if (!is_array($args[0]))
-					{
-						$args[0] = [];
-					}
+					// a plain is_array() check here let "?ORDER[ID][]=ASC" through to a TypeError
+					// inside CUserTypeEntity::GetList(), see UserFieldLegacyArgs (mantis 259143)
+					$args[0] = UserFieldLegacyArgs::filterGetListOrder($args[0] ?? null);
 					if (!is_array($args[1]))
 					{
 						$args[1] = [];

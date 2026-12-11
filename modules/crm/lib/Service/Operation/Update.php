@@ -29,6 +29,11 @@ class Update extends Operation
 	{
 		parent::__construct($item, $settings, $fieldsCollection);
 		$this->bizProcEventType = \CCrmBizProcEventType::Edit;
+		$this->addAction(
+			self::ACTION_BEFORE_SAVE,
+			new Action\PrepareRichTextDiskSave(),
+			10000,
+		);
 	}
 
 	public function checkAccess(): Result
@@ -61,7 +66,7 @@ class Update extends Operation
 		return $this->item->save(
 			$this->isCheckFieldsEnabled()
 			&& $this->isCheckRequiredUserFields()
-			&& $this->isCheckRequiredByAttributeUserFields()
+			&& $this->isCheckRequiredByAttributeUserFields(),
 		);
 	}
 
@@ -199,7 +204,10 @@ class Update extends Operation
 
 	protected function registerDuplicateCriteria(): void
 	{
-		$registrar = Integrity\DuplicateManager::getCriterionRegistrar($this->getItem()->getEntityTypeId());
+		$registrar = Integrity\DuplicateManager::getCriterionRegistrar(
+			$this->getItem()->getEntityTypeId(),
+			$this->shouldUseDeferredDuplicateRegistration(),
+		);
 
 		$registrar->updateByItem($this->getItemBeforeSave(), $this->getItem());
 	}

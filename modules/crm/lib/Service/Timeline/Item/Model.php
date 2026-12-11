@@ -3,6 +3,7 @@
 namespace Bitrix\Crm\Service\Timeline\Item;
 
 use Bitrix\Crm\Timeline\Entity\TimelineTable;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Main\Type\Datetime;
 
 class Model
@@ -12,7 +13,9 @@ class Model
 
 	private ?string $id = null;
 	private ?int $authorId = null;
+	private bool $isAuthorHidden = false;
 	private ?Datetime $date = null;
+	private ?Datetime $placeDate = null;
 	private ?int $associatedEntityId = null;
 	private ?int $associatedEntityTypeId = null;
 	private ?int $typeId = null;
@@ -56,7 +59,9 @@ class Model
 			->setAssociatedEntityId((int)($data['ASSOCIATED_ENTITY_ID'] ?? 0))
 			->setAssociatedEntityTypeId((int)($data['ASSOCIATED_ENTITY_TYPE_ID'] ?? 0))
 			->setAuthorId((int)($data['AUTHOR_ID'] ?? 0))
+			->setIsAuthorHidden(!empty($data[LegacyHistoryGuard::AUTHOR_HIDDEN_KEY]))
 			->setDate($data['CREATED'] ?? null)
+			->setPlaceDate(self::placeDateOf($data))
 			->setSettings((array)($data['SETTINGS'] ?? []))
 			->setAssociatedEntityModel(self::createAssociatedEntityModel($data))
 			->setHistoryItemModel(self::createHistoryItemModel($data))
@@ -65,6 +70,24 @@ class Model
 			->setNote(self::createNote($data))
 			->setRestAppLayoutBlocksModels(self::createRestAppLayoutBlocks($data))
 		;
+	}
+
+	/**
+	 * An entry whose time is closed to the reader comes with `CREATED` emptied
+	 * ({@see \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard::withoutClosedSnapshots()}). It still
+	 * has to be put somewhere in the stream: at the time the page names (`PLACE_CREATED`), and without one - now,
+	 * the moment the entry is handed over.
+	 */
+	private static function placeDateOf(array $data): ?Datetime
+	{
+		if (!array_key_exists('CREATED', $data) || $data['CREATED'] !== null)
+		{
+			return null;
+		}
+
+		$placeDate = $data['PLACE_CREATED'] ?? null;
+
+		return $placeDate instanceof Datetime ? $placeDate : new Datetime();
 	}
 
 	private static function createAssociatedEntityModel(array $data): AssociatedEntityModel
@@ -181,6 +204,23 @@ class Model
 		return $this;
 	}
 
+	/**
+	 * Whether the entry lost its author to a setting of the fields
+	 * ({@see \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard::AUTHOR_HIDDEN_KEY}), unlike an entry no
+	 * user wrote.
+	 */
+	public function isAuthorHidden(): bool
+	{
+		return $this->isAuthorHidden;
+	}
+
+	public function setIsAuthorHidden(bool $isAuthorHidden): self
+	{
+		$this->isAuthorHidden = $isAuthorHidden;
+
+		return $this;
+	}
+
 	public function getDate(): ?Datetime
 	{
 		return $this->date;
@@ -189,6 +229,21 @@ class Model
 	public function setDate(?Datetime $createdDate): self
 	{
 		$this->date = $createdDate;
+
+		return $this;
+	}
+
+	/**
+	 * The time an entry without a date is placed in the stream at; it is no date of the entry and is shown nowhere.
+	 */
+	public function getPlaceDate(): ?Datetime
+	{
+		return $this->placeDate;
+	}
+
+	public function setPlaceDate(?Datetime $placeDate): self
+	{
+		$this->placeDate = $placeDate;
 
 		return $this;
 	}

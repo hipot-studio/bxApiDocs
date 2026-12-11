@@ -73,6 +73,8 @@ final class SaveFile
 			return $this->writeRejected();
 		}
 		$changeSet['content'] = $data['html'];
+		$changeSet['version'] = $data['version'];
+		unset($changeSet['contentBase64'], $changeSet['undo']);
 		$saved = $adapter->save($context, $changeSet);
 		if (!$saved->isSuccess())
 		{

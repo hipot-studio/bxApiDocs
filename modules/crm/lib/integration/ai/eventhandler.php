@@ -15,7 +15,6 @@ use Bitrix\Crm\Copilot\AiQueueBuffer\Provider\FillRepeatSaleTipsProvider;
 use Bitrix\Crm\Copilot\Pipeline\OperationRegistry;
 use Bitrix\Crm\Copilot\Pipeline\PipelineExecutor;
 use Bitrix\Crm\Copilot\Pipeline\ScenarioResolver;
-use Bitrix\Crm\Feature;
 use Bitrix\Crm\Feature\AiSummary;
 use Bitrix\Crm\Integration\AI\Enum\GlobalSetting;
 use Bitrix\Crm\Integration\AI\Model\EO_Queue;
@@ -31,6 +30,7 @@ use Bitrix\Crm\Integration\VoxImplant;
 use Bitrix\Crm\Integration\VoxImplantManager;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Event;
@@ -268,7 +268,7 @@ final class EventHandler
 				self::SETTINGS_ANALYZE_COMMUNICATION_ENGINE_CODE,
 			];
 
-			if (Feature::enabled(AiSummary::class))
+			if (Feature::isEnabled(AiSummary::class))
 			{
 				$items[self::SETTINGS_CLIENT_SUMMARY_ENABLED_CODE] = [
 					'group' => self::SETTINGS_GROUP_CODE,
@@ -327,6 +327,29 @@ final class EventHandler
 			return;
 		}
 
+		$restored = JobRepository::getInstance()->getLaunchContextByJobId((int)$job->requireId());
+		if (!$restored->isSuccess())
+		{
+			return;
+		}
+		$launchContext = $restored->getData()['context'];
+		if ($launchContext !== null)
+		{
+			$engine = $event->getParameter('engine');
+			$savedEngineContext = $restored->getData()['engineContext'];
+			if (!($engine instanceof IEngine)
+				|| $engine->getContext()->getParameters() !== $savedEngineContext->getParameters())
+			{
+				return;
+			}
+		}
+		$eventExtra = self::extractContextExtraFromEngineContext($event);
+		if ($launchContext === null
+			&& (array_key_exists('crmAiLaunch', $eventExtra) || array_key_exists('crmAiLaunchVersion', $eventExtra)))
+		{
+			return;
+		}
+
 		// Pipeline continuation: determine scenario and launch next step
 		// @todo: duplicate callback protection — if the AI queue delivers the same hash twice,
 		// continueAfterCompletion may attempt to launch the next step twice.
@@ -347,7 +370,7 @@ final class EventHandler
 		if ($result)
 		{
 			$nextTypeId = $job->requireNextTypeId();
-			$scenarioName = ScenarioResolver::resolve(
+			$scenarioName = $launchContext?->getScenarioName() ?? ScenarioResolver::resolve(
 				(int)$job->requireTypeId(),
 				$nextTypeId !== null ? (int)$nextTypeId : null,
 				self::extractScenarioNameFromEngineContext($event),
@@ -399,6 +422,27 @@ final class EventHandler
 
 		$job = self::findQueueJobForEvent($event, $hash);
 		if (!self::isJobProcessable($job))
+		{
+			return;
+		}
+
+		$restored = JobRepository::getInstance()->getLaunchContextByJobId((int)$job->requireId());
+		if (!$restored->isSuccess())
+		{
+			return;
+		}
+		if ($restored->getData()['context'] !== null)
+		{
+			$engine = $event->getParameter('engine');
+			if (!($engine instanceof IEngine)
+				|| $engine->getContext()->getParameters() !== $restored->getData()['engineContext']->getParameters())
+			{
+				return;
+			}
+		}
+		$eventExtra = self::extractContextExtraFromEngineContext($event);
+		if ($restored->getData()['context'] === null
+			&& (array_key_exists('crmAiLaunch', $eventExtra) || array_key_exists('crmAiLaunchVersion', $eventExtra)))
 		{
 			return;
 		}
@@ -835,6 +879,17 @@ final class EventHandler
 		}
 
 		$extra = [];
+		foreach (['crmAiLaunch', 'crmAiLaunchVersion'] as $key)
+		{
+			if (array_key_exists($key, $additionalInfo))
+			{
+				$extra[$key] = $additionalInfo[$key];
+			}
+		}
+		if (($additionalInfo['analyticsSource'] ?? null) === Dictionary::ELEMENT_DROP_MENU)
+		{
+			$extra['analyticsSource'] = Dictionary::ELEMENT_DROP_MENU;
+		}
 		if (array_key_exists('fillFieldsEntityAllowed', $additionalInfo))
 		{
 			$extra['fillFieldsEntityAllowed'] = (bool)$additionalInfo['fillFieldsEntityAllowed'];

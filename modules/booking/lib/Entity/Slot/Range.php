@@ -8,6 +8,7 @@ use Bitrix\Booking\Entity\DatePeriod;
 use Bitrix\Booking\Entity\EntityInterface;
 use Bitrix\Booking\Internals\Container;
 use Bitrix\Booking\Internals\Exception\InvalidArgumentException;
+use Bitrix\Booking\Internals\Integration\Calendar\CompanyWorkTime;
 use Bitrix\Booking\Internals\Service\Time;
 use DateTimeImmutable;
 use DateInterval;
@@ -20,6 +21,7 @@ class Range implements EntityInterface
 
 	private array $weekDays = self::WEEK_DAYS;
 	private int $slotSize = 60; // by default slotSize is 60 minutes
+	private bool $isCompanySchedule = false;
 
 	private ?int $id = null;
 	private ?int $typeId = null;
@@ -191,6 +193,35 @@ class Range implements EntityInterface
 		return $this;
 	}
 
+	public function setTime(int $from, int $to): self
+	{
+		$this->validateTimeInMinutes($from);
+		$this->validateTimeInMinutes($to);
+
+		if ($from >= $to)
+		{
+			throw new InvalidArgumentException('Invalid time');
+		}
+
+		$this->from = $from;
+		$this->to = $to;
+
+		return $this;
+	}
+
+	public function hasTime(): bool
+	{
+		return isset($this->from) && isset($this->to);
+	}
+
+	public function applyCompanyWorkTime(CompanyWorkTime $companyWorkTime): self
+	{
+		return $this
+			->setTime($companyWorkTime->from, $companyWorkTime->to)
+			->setWeekDays($companyWorkTime->weekDays)
+		;
+	}
+
 	public function getTimezone(): string
 	{
 		return $this->timezone;
@@ -220,6 +251,18 @@ class Range implements EntityInterface
 		}
 
 		$this->slotSize = $slotSize;
+
+		return $this;
+	}
+
+	public function isCompanySchedule(): bool
+	{
+		return $this->isCompanySchedule;
+	}
+
+	public function setIsCompanySchedule(bool $isCompanySchedule): self
+	{
+		$this->isCompanySchedule = $isCompanySchedule;
 
 		return $this;
 	}
@@ -292,7 +335,20 @@ class Range implements EntityInterface
 			'timezone' => $this->timezone,
 			'weekDays' => $this->weekDays,
 			'slotSize' => $this->slotSize,
+			'isCompanySchedule' => $this->isCompanySchedule,
 		];
+	}
+
+	public function isEqual(self $rangeToCompare): bool
+	{
+		return (
+			($this->from ?? null) === ($rangeToCompare->from ?? null)
+			&& ($this->to ?? null) === ($rangeToCompare->to ?? null)
+			&& $this->slotSize === $rangeToCompare->slotSize
+			&& $this->timezone === $rangeToCompare->timezone
+			&& $this->isCompanySchedule === $rangeToCompare->isCompanySchedule
+			&& $this->getSortedWeekDays() === $rangeToCompare->getSortedWeekDays()
+		);
 	}
 
 	public static function mapFromArray(array $props): self
@@ -304,14 +360,9 @@ class Range implements EntityInterface
 			$range->setId((int)$props['id']);
 		}
 
-		if (isset($props['from']))
+		if (isset($props['isCompanySchedule']))
 		{
-			$range->setFrom((int)$props['from']);
-		}
-
-		if (isset($props['to']))
-		{
-			$range->setTo((int)$props['to']);
+			$range->setIsCompanySchedule((bool)$props['isCompanySchedule']);
 		}
 
 		if (isset($props['timezone']))
@@ -319,14 +370,31 @@ class Range implements EntityInterface
 			$range->setTimezone((string)$props['timezone']);
 		}
 
-		if (isset($props['weekDays']))
-		{
-			$range->setWeekDays((array)$props['weekDays']);
-		}
-
 		if (isset($props['slotSize']))
 		{
 			$range->setSlotSize((int)$props['slotSize']);
+		}
+
+		if ($range->isCompanySchedule())
+		{
+			$range->applyCompanyWorkTime(Container::getCompanyScheduleProvider()->get());
+		}
+		else
+		{
+			if (isset($props['from']))
+			{
+				$range->setFrom((int)$props['from']);
+			}
+
+			if (isset($props['to']))
+			{
+				$range->setTo((int)$props['to']);
+			}
+
+			if (isset($props['weekDays']))
+			{
+				$range->setWeekDays((array)$props['weekDays']);
+			}
 		}
 
 		//@todo use link to Entity\Resource
@@ -355,5 +423,13 @@ class Range implements EntityInterface
 		{
 			throw new InvalidArgumentException('Invalid time');
 		}
+	}
+
+	private function getSortedWeekDays(): array
+	{
+		$weekDays = $this->weekDays;
+		sort($weekDays);
+
+		return $weekDays;
 	}
 }

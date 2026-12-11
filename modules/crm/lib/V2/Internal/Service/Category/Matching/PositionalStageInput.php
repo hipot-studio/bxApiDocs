@@ -25,6 +25,7 @@ final readonly class PositionalStageInput
 	public function __construct(
 		public string $name,
 		public ?string $color = null,
+		public ?string $description = null,
 	)
 	{
 	}

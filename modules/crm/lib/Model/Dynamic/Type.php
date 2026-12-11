@@ -60,6 +60,8 @@ use Bitrix\Main\UserField;
  * @method Type setStartCatalogFormId(?int $startCatalogFormId)
  * @method bool|null getIsCreateByFormEnabled()
  * @method Type setIsCreateByFormEnabled(bool $isCreateByFormEnabled)
+ * @method bool|null getIsMultifieldsEnabled()
+ * @method Type setIsMultifieldsEnabled(bool $isMultifieldsEnabled)
  * @method DateTime|null getCreatedTime()
  * @method Type setCreatedTime(DateTime $createdTime)
  * @method int|null getCreatedBy()

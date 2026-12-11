@@ -9,7 +9,7 @@ use Bitrix\Booking\Internals\Container;
 
 class DataLoaderFactory
 {
-	public function getByType(string $type): DataLoaderInterface|null
+	public function getByType(string $type): ExternalDataLoaderInterface|null
 	{
 		return match ($type)
 		{

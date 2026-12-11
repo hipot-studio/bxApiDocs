@@ -108,35 +108,24 @@ class CCrmTrackingEntityDetailsComponent extends CBitrixComponent
 			return $tracesCache[$cacheKey];
 		}
 
-		$traces = Tracking\Internals\TraceTable::getList([
-			'select' => ['ID', 'SOURCE_ID', 'PAGES_RAW', 'IS_MOBILE'],
-			'filter' => [
-				'=ENTITY.ENTITY_TYPE_ID' => $entityTypeId,
-				'=ENTITY.ENTITY_ID' => $entityId,
-			],
-			'order' => ['DATE_CREATE' => 'DESC'],
-			'limit' => 5
-		])->fetchAll();
+		$traceIds = Tracking\EntityTrace::getShownTraceIds($entityTypeId, $entityId);
+		$rows = empty($traceIds)
+			? []
+			: Tracking\Internals\TraceTable::getList([
+				'select' => ['ID', 'SOURCE_ID', 'PAGES_RAW', 'IS_MOBILE'],
+				'filter' => ['@ID' => $traceIds],
+			])->fetchAll()
+		;
+		$rows = array_column($rows, null, 'ID');
 
-		$traces = array_filter(
-			$traces,
-			function ($trace, $index) use ($actualSources)
+		$traces = [];
+		foreach ($traceIds as $traceId)
+		{
+			if (isset($rows[$traceId]))
 			{
-				// old: skip traces without source, except first
-				if (/*$index > 0 && */ !$trace['SOURCE_ID'])
-				{
-					return true;
-				}
-
-				return isset($actualSources[$trace['SOURCE_ID']]);
-			},
-			ARRAY_FILTER_USE_BOTH
-		);
-
-		$traces = array_combine(
-			array_column($traces, 'ID'),
-			array_values($traces)
-		);
+				$traces[$traceId] = $rows[$traceId];
+			}
+		}
 
 		foreach ($traces as $traceId => $trace)
 		{

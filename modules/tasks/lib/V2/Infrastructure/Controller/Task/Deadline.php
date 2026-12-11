@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Bitrix\Tasks\V2\Infrastructure\Controller\Task;
 
 use Bitrix\Tasks\V2\Internal\Access;
-use Bitrix\Tasks\V2\Public\Command\Task\Deadline\CleanChangeLogCommand;
 use Bitrix\Tasks\V2\Public\Command\Task\Deadline\UpdateDeadlineCommand;
 use Bitrix\Tasks\V2\Infrastructure\Controller\BaseController;
 use Bitrix\Tasks\V2\Internal\Entity;
@@ -59,19 +58,12 @@ class Deadline extends BaseController
 	 * @ajaxAction tasks.v2.Task.Deadline.cleanChangeLog
 	 */
 	public function cleanChangeLogAction(
-		#[Access\Task\Deadline\Permission\Update]
 		Entity\Task $task,
 	): bool
 	{
-		$result = (new CleanChangeLogCommand($task->getId()))->run();
-		if (!$result->isSuccess())
-		{
-			$this->addErrors($result->getErrors());
+		$this->addError($this->buildForbiddenError('ACCESS_DENIED'));
 
-			return false;
-		}
-
-		return true;
+		return false;
 	}
 
 	/**

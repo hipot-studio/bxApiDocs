@@ -21,6 +21,7 @@ class HiddenStorage
 {
 	public const USE_DISK_OBJ_ID_AS_KEY = 1;
 	public const FOLDER_CODE_ACTIVITY = 'FOR_ACTIVITY_FILES';
+	public const FOLDER_CODE_PERSON_PHOTO = 'FOR_PERSON_PHOTOS';
 
 	private const NAME = 'CRM_HIDDEN_STORAGE_DISK';
 	private const MODULE = 'crm';
@@ -89,6 +90,59 @@ class HiddenStorage
 		return isset($rootFolder)
 			? $this->addFiles($fileIds, $rootFolder)
 			: [];
+	}
+
+	/**
+	 * Copies an image into Disk ownership. The caller must verify the source and authorize the item operation.
+	 * The source must be either a verified temporary CRM upload or a photo of the verified source owner.
+	 * The generic entity-type ADD gate does not apply to replacement of an existing item's photo.
+	 *
+	 * @param int $verifiedBFileId
+	 * @return File|null
+	 */
+	public function addPersonPhoto(int $verifiedBFileId): ?File
+	{
+		if ($verifiedBFileId <= 0 || !isset($this->storage))
+		{
+			return null;
+		}
+		$fileArray = CFile::MakeFileArray($verifiedBFileId);
+		if (!is_array($fileArray) || (string)CFile::CheckImageFile($fileArray) !== '')
+		{
+			return null;
+		}
+		$folder = $this->findOrCreatePersonPhotoFolder();
+		if ($folder === null)
+		{
+			return null;
+		}
+		$fileArray['MODULE_ID'] = 'disk';
+
+		return $folder->uploadFile($fileArray, [
+			'NAME' => Text::correctFilename($fileArray['name']),
+			'CREATED_BY' => $this->userId,
+		], [], true);
+	}
+
+	/**
+	 * Identifies the dedicated photo area, without trusting a caller-supplied owner or a file ID of another kind.
+	 *
+	 * @param File $file
+	 * @return bool
+	 */
+	public static function isPersonPhotoFile(File $file): bool
+	{
+		$storage = $file->getStorage();
+		if ($file->isLink() || !($storage->getProxyType() instanceof ProxyType))
+		{
+			return false;
+		}
+		$parent = $file->getParent();
+
+		return $parent instanceof Folder
+			&& $parent->getCode() === self::FOLDER_CODE_PERSON_PHOTO
+			&& (int)$parent->getStorageId() === (int)$storage->getId()
+			&& (int)$parent->getParentId() === (int)$storage->getRootObjectId();
 	}
 
 	public function addFilesToFolder(array $fileIds, string $folderCode): array
@@ -310,5 +364,37 @@ class HiddenStorage
 		$this->errorCollection = array_merge($this->errorCollection, $parentFolder->getErrors());
 
 		return null;
+	}
+
+	private function findOrCreatePersonPhotoFolder(): ?Folder
+	{
+		$lockKey = 'crm-person-photo-folder-' . $this->storage->getId();
+		if (!$this->lock($lockKey))
+		{
+			return null;
+		}
+		try
+		{
+			$root = $this->storage->getRootObject();
+			if ($root === null)
+			{
+				return null;
+			}
+			$folder = $root->getChild(['=CODE' => self::FOLDER_CODE_PERSON_PHOTO]);
+			if ($folder instanceof Folder)
+			{
+				return $folder;
+			}
+
+			return $root->addSubFolder([
+				'NAME' => self::FOLDER_CODE_PERSON_PHOTO,
+				'CODE' => self::FOLDER_CODE_PERSON_PHOTO,
+				'CREATED_BY' => SystemUser::SYSTEM_USER_ID,
+			]);
+		}
+		finally
+		{
+			$this->unlock($lockKey);
+		}
 	}
 }

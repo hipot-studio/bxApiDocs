@@ -255,6 +255,8 @@ class Task extends Dataset
 				->setKind(FieldKind::EMPLOYEE)
 			,
 			(new StringField('CREATED_BY_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CREATED_BY')} > 0 THEN
 						concat_ws(
@@ -267,6 +269,8 @@ class Task extends Dataset
 				->setJoin($createdJoin)
 			,
 			(new StringField('CREATED_BY'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CREATED_BY')} > 0 THEN
 						concat_ws(
@@ -284,6 +288,8 @@ class Task extends Dataset
 				->setKind(FieldKind::EMPLOYEE)
 			,
 			(new StringField('RESPONSIBLE_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('RESPONSIBLE_ID')} > 0 THEN
 						concat_ws(
@@ -296,6 +302,8 @@ class Task extends Dataset
 				->setJoin($responsibleJoin)
 			,
 			(new StringField('RESPONSIBLE'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('RESPONSIBLE_ID')} > 0 THEN
 						concat_ws(
@@ -378,6 +386,8 @@ class Task extends Dataset
 				->setKind(FieldKind::EMPLOYEE)
 			,
 			(new StringField('CHANGED_BY_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CHANGED_BY')} > 0 THEN
 						concat_ws(
@@ -390,6 +400,8 @@ class Task extends Dataset
 				->setJoin($changedJoin)
 			,
 			(new StringField('CHANGED_BY'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CHANGED_BY')} > 0 THEN
 						concat_ws(
@@ -408,6 +420,8 @@ class Task extends Dataset
 				->setKind(FieldKind::EMPLOYEE)
 			,
 			(new StringField('STATUS_CHANGED_BY_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('STATUS_CHANGED_BY')} > 0 THEN
 						concat_ws(
@@ -420,6 +434,8 @@ class Task extends Dataset
 				->setJoin($statusChangedJoin)
 			,
 			(new StringField('STATUS_CHANGED_BY'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('STATUS_CHANGED_BY')} > 0 THEN
 						concat_ws(
@@ -438,6 +454,8 @@ class Task extends Dataset
 				->setKind(FieldKind::EMPLOYEE)
 			,
 			(new StringField('CLOSED_BY_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CLOSED_BY')} > 0 THEN
 						concat_ws(
@@ -450,6 +468,8 @@ class Task extends Dataset
 				->setJoin($closedJoin)
 			,
 			(new StringField('CLOSED_BY'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CLOSED_BY')} > 0 THEN
 						concat_ws(

@@ -48,7 +48,8 @@ final class SystemTableGroupMap
 	 * Group code => exact codes of the tables the group consists of.
 	 *
 	 * The order of the groups is the order the product shows them in, and the user tables group closes
-	 * the list. getSystemGroupSort() turns a position in this list into the stored SORT value.
+	 * the list. getSystemGroupSort() turns a position in this list into the stored SORT value. The order
+	 * of the tables inside a group is the order a newly arranged group shows them in.
 	 *
 	 * Some of the declared codes are conditional: a portal without contact or quote user fields does
 	 * not publish crm_contact_uf and crm_quote_uf at all. A binding for a code the catalog does not
@@ -94,6 +95,12 @@ final class SystemTableGroupMap
 			'crm_copilot_call_assessment',
 			'tracking_source',
 			'tracking_source_expenses',
+			// The requisites came to the catalog without a place in the map, so the portals of that time
+			// hold them in the user tables group; TableGroupBindingInstaller::normalizeSystemGroups() moves them.
+			'crm_requisite',
+			'crm_requisite_uf',
+			'crm_bank_detail',
+			'crm_requisite_preset',
 		],
 		self::GROUP_SHOP => [
 			'catalog_store',
@@ -122,6 +129,7 @@ final class SystemTableGroupMap
 		self::GROUP_HR => [
 			'org_structure',
 			'org_structure_relation',
+			'timeman_worktime',
 		],
 		self::GROUP_EMPLOYEES => [
 			'user',

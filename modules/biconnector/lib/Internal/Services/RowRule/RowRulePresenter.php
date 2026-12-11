@@ -7,6 +7,7 @@ use Bitrix\BIConnector\Internal\Entity\RowRule;
 use Bitrix\HumanResources\Enum\NodeActiveFilter;
 use Bitrix\HumanResources\Public\Service\Container as HumanResourcesContainer;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\UserTable;
 
@@ -20,6 +21,7 @@ final class RowRulePresenter
 {
 	private const ITEM_TOKEN = 'token';
 	private const ITEM_CONSTANT = 'constant';
+	private const ITEM_DEPARTMENT = 'department';
 
 	/**
 	 * @param RowRule[] $rules
@@ -38,16 +40,24 @@ final class RowRulePresenter
 			$userIds[] = (int)$rule->getCreatedById();
 			$userIds[] = (int)$rule->getUpdatedById();
 
-			$kind = $reader->getField($rule->getTableCode(), $rule->getFieldCode())?->kind;
+			$field = $reader->getField($rule->getTableCode(), $rule->getFieldCode());
 			foreach ($this->getConstants($rule) as $value)
 			{
-				if ($kind === FieldKind::EMPLOYEE)
+				if ($this->holdsUserId($field))
 				{
 					$userIds[] = (int)$value;
 				}
-				elseif ($kind === FieldKind::DEPARTMENT)
+				elseif ($field?->kind === FieldKind::DEPARTMENT)
 				{
 					$nodeIds[] = (int)$value;
+				}
+			}
+
+			foreach ($rule->getValues() as $item)
+			{
+				if (is_array($item) && RuleValueCanonizer::isStoredDepartment($item['k'] ?? null))
+				{
+					$nodeIds[] = (int)($item['v'] ?? 0);
 				}
 			}
 		}
@@ -91,7 +101,7 @@ final class RowRulePresenter
 		$values = [];
 		foreach ($rule->getValues() as $item)
 		{
-			$value = is_array($item) ? $this->presentValue($item, $field?->kind, $userNames, $nodeNames) : null;
+			$value = is_array($item) ? $this->presentValue($item, $field, $userNames, $nodeNames) : null;
 			if ($value !== null)
 			{
 				$values[] = $value;
@@ -123,13 +133,13 @@ final class RowRulePresenter
 
 	/**
 	 * @param array $item Stored item: `['k' => string, 'v' => ?string]`.
-	 * @param string|null $kind Kind of the field now, null when the field is gone.
+	 * @param FieldDescriptor|null $field The field now, null when it is gone.
 	 * @param array<int, string> $userNames
 	 * @param array<int, string> $nodeNames
 	 *
 	 * @return array|null
 	 */
-	private function presentValue(array $item, ?string $kind, array $userNames, array $nodeNames): ?array
+	private function presentValue(array $item, ?FieldDescriptor $field, array $userNames, array $nodeNames): ?array
 	{
 		$storedKey = $item['k'] ?? null;
 		if (!is_string($storedKey))
@@ -140,10 +150,10 @@ final class RowRulePresenter
 		if ($storedKey === RuleValueCanonizer::STORED_CONSTANT)
 		{
 			$value = (string)($item['v'] ?? '');
-			$title = match ($kind)
+			$title = match (true)
 			{
-				FieldKind::EMPLOYEE => $userNames[(int)$value] ?? null,
-				FieldKind::DEPARTMENT => $nodeNames[(int)$value] ?? null,
+				$this->holdsUserId($field) => $userNames[(int)$value] ?? null,
+				$field?->kind === FieldKind::DEPARTMENT => $nodeNames[(int)$value] ?? null,
 				default => null,
 			};
 
@@ -151,6 +161,22 @@ final class RowRulePresenter
 				'type' => self::ITEM_CONSTANT,
 				'value' => $value,
 				'title' => $title ?? $value,
+			];
+		}
+
+		if (RuleValueCanonizer::isStoredDepartment($storedKey))
+		{
+			$value = (string)($item['v'] ?? '');
+			$name = $nodeNames[(int)$value] ?? $value;
+			$isSubtree = $storedKey === RuleValueCanonizer::STORED_DEPARTMENT_TREE;
+
+			return [
+				'type' => self::ITEM_DEPARTMENT,
+				'value' => $value,
+				'subtree' => $isSubtree,
+				'title' => $isSubtree
+					? $name
+					: (string)Loc::getMessage('BICONNECTOR_ROW_RULE_DEPARTMENT_EMPLOYEES_ONLY', ['#DEPARTMENT#' => $name]),
 			];
 		}
 
@@ -162,6 +188,14 @@ final class RowRulePresenter
 			'code' => $code ?? $storedKey,
 			'title' => $code !== null ? TokenDictionary::getTitle($code) : $storedKey,
 		];
+	}
+
+	/**
+	 * Whether a constant of the field is a user id; a rule left on a column of names shows its value as is.
+	 */
+	private function holdsUserId(?FieldDescriptor $field): bool
+	{
+		return $field?->kind === FieldKind::EMPLOYEE && $field->type === 'int';
 	}
 
 	/**

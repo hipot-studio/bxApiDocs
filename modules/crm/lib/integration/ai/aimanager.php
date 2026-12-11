@@ -8,9 +8,13 @@ use Bitrix\AI\Context\Language;
 use Bitrix\AI\Engine;
 use Bitrix\AI\Enum\VibePlusLimitState;
 use Bitrix\AI\Services\CopilotNameService;
+use Bitrix\AI\Tuning\Item;
 use Bitrix\AI\Tuning\Manager;
+use Bitrix\AI\Tuning\Type;
 use Bitrix\Crm\Activity\Provider\OpenLine;
 use Bitrix\Crm\Copilot\CallScriptEditReview\EditReviewRepository;
+use Bitrix\Crm\Copilot\ManualLaunch\Availability;
+use Bitrix\Crm\Copilot\Pipeline\StepContext;
 use Bitrix\Crm\Feature;
 use Bitrix\Crm\Feature\CallScoringV2;
 use Bitrix\Crm\Integration\AI\Enum\GlobalSetting;
@@ -32,6 +36,7 @@ use Bitrix\Crm\Integration\AI\Operation\ScreeningRepeatSaleItem;
 use Bitrix\Crm\Integration\AI\Operation\SelectCallScoreScript;
 use Bitrix\Crm\Integration\AI\Operation\SummarizeCallTranscription;
 use Bitrix\Crm\Integration\AI\Operation\TranscribeCallRecording;
+use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\Integration\Bitrix24Manager;
 use Bitrix\Crm\Integration\Market\Router;
 use Bitrix\Crm\Integration\StorageType;
@@ -126,6 +131,24 @@ class AIManager
 		if ($setting === null)
 		{
 			return false;
+		}
+
+		if ($setting === GlobalSetting::ClientSummary)
+		{
+			if (!static::isAiCallProcessingEnabled())
+			{
+				return false;
+			}
+
+			// Tuning fields depend on the current user's rollout; the portal setting does not.
+			$storage = Manager::getTuningStorage();
+			$item = Item::create($setting->value, [
+				'title' => '',
+				'type' => Type::BOOLEAN,
+			]);
+			$item->setValue(array_key_exists($setting->value, $storage) ? $storage[$setting->value] : true);
+
+			return $item->getValue();
 		}
 
 		if (
@@ -301,9 +324,23 @@ class AIManager
 		bool $isManualLaunch = true,
 		?string $launchSource = null,
 		array $contextExtra = [],
+		?StepContext $launchContext = null,
 	): Result
 	{
 		$result = new Result(TranscribeCallRecording::TYPE_ID);
+		if ($launchContext !== null)
+		{
+			$validation = $launchContext->validateLaunchSnapshot(TranscribeCallRecording::class);
+			if (!$validation->isSuccess())
+			{
+				return $result->addErrors($validation->getErrors());
+			}
+			if ($activityId !== $launchContext->getActivityId())
+			{
+				return $result->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+			}
+			$userId = $launchContext->getUserId();
+		}
 
 		if (!static::isAvailable() || !static::isAiCallProcessingEnabled())
 		{
@@ -356,6 +393,13 @@ class AIManager
 		foreach ($contextExtra as $key => $value)
 		{
 			$operation->setContextExtra($key, $value);
+		}
+
+		if ($launchContext !== null)
+		{
+			$operation->setLaunchContext($launchContext);
+			$operation->setScenario($launchContext->getScenarioName());
+			$operation->setManualFillTarget($launchContext->getManualTarget());
 		}
 
 		return $operation->launch();
@@ -518,9 +562,30 @@ class AIManager
 		?int $userId = null,
 		bool $isManualLaunch = false,
 		array $assessmentSettingsIds = [],
+		?StepContext $launchContext = null,
+		?string $analyticsSource = null,
 	): Result
 	{
 		$result = new Result(SelectCallScoreScript::TYPE_ID);
+		if ($launchContext !== null)
+		{
+			$validation = $launchContext->validateLaunchSnapshot(SelectCallScoreScript::class);
+			if (!$validation->isSuccess())
+			{
+				return $result->addErrors($validation->getErrors());
+			}
+			if ($activityId !== $launchContext->getActivityId())
+			{
+				return $result->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+			}
+			$userId = $launchContext->getUserId();
+			$source = JobRepository::getInstance()->getLaunchStepResult(TranscribeCallRecording::class, $launchContext);
+			if ($source === null)
+			{
+				return $result->addErrors(Availability::result('', [Availability::RESULT_CHANGED])->getErrors());
+			}
+			$transcription = $source->getPayload()?->transcription ?? '';
+		}
 
 		if (!self::isCallScoringV2Enabled())
 		{
@@ -557,6 +622,18 @@ class AIManager
 			$operation->setAssessmentSettingsIds($assessmentSettingsIds);
 		}
 
+		if ($launchContext !== null)
+		{
+			$operation->setLaunchContext($launchContext);
+			$operation->setScenario($launchContext->getScenarioName());
+			$operation->setManualFillTarget($launchContext->getManualTarget());
+		}
+
+		if ($launchContext === null && $analyticsSource === Dictionary::ELEMENT_DROP_MENU)
+		{
+			$operation->setContextExtra('analyticsSource', $analyticsSource);
+		}
+
 		return $operation->launch();
 	}
 
@@ -566,9 +643,30 @@ class AIManager
 		int $assessmentSettingsId,
 		?int $userId = null,
 		bool $isManualLaunch = false,
+		?StepContext $launchContext = null,
+		?string $analyticsSource = null,
 	): Result
 	{
 		$result = new Result(ScoreCallV2::TYPE_ID);
+		if ($launchContext !== null)
+		{
+			$validation = $launchContext->validateLaunchSnapshot(ScoreCallV2::class);
+			if (!$validation->isSuccess())
+			{
+				return $result->addErrors($validation->getErrors());
+			}
+			if ($activityId !== $launchContext->getActivityId())
+			{
+				return $result->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+			}
+			$userId = $launchContext->getUserId();
+			$source = JobRepository::getInstance()->getLaunchStepResult(TranscribeCallRecording::class, $launchContext);
+			if ($source === null)
+			{
+				return $result->addErrors(Availability::result('', [Availability::RESULT_CHANGED])->getErrors());
+			}
+			$transcription = $source->getPayload()?->transcription ?? '';
+		}
 
 		if (!self::isCallScoringV2Enabled())
 		{
@@ -585,6 +683,11 @@ class AIManager
 			return $result->addError(ErrorCode::getNotFoundError());
 		}
 
+		if ($launchContext !== null && $launchContext->getEffectiveAssessmentSettingsId() !== $assessmentSettingsId)
+		{
+			return $result->addErrors(Availability::result('', [Availability::UNSUPPORTED])->getErrors());
+		}
+
 		$operation = (new ScoreCallV2(
 			new ItemIdentifier(CCrmOwnerType::Activity, $activityId),
 			$userId,
@@ -594,6 +697,18 @@ class AIManager
 			->setIsManualLaunch($isManualLaunch)
 			->setScenario(Scenario::CALL_SCORING_V2_SCENARIO)
 		;
+
+		if ($launchContext !== null)
+		{
+			$operation->setLaunchContext($launchContext);
+			$operation->setScenario($launchContext->getScenarioName());
+			$operation->setManualFillTarget($launchContext->getManualTarget());
+		}
+
+		if ($launchContext === null && $analyticsSource === Dictionary::ELEMENT_DROP_MENU)
+		{
+			$operation->setContextExtra('analyticsSource', $analyticsSource);
+		}
 
 		return $operation->launch();
 	}

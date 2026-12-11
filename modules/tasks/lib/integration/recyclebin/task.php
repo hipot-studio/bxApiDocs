@@ -16,6 +16,7 @@ use Bitrix\Main\ObjectPropertyException;
 use Bitrix\Main\Result;
 use Bitrix\Main\SystemException;
 use Bitrix\Recyclebin\Internals\Entity;
+use Bitrix\Recyclebin\Internals\Contracts\AfterRemoveListener;
 use Bitrix\Recyclebin\Internals\Contracts\Recyclebinable;
 use Bitrix\Recyclebin\Internals\Models\RecyclebinTable;
 use Bitrix\Tasks\CheckList\Task\TaskCheckListFacade;
@@ -33,6 +34,7 @@ use Bitrix\Tasks\Internals\Counter;
 use Bitrix\Tasks\Internals\Log\LogFacade;
 use Bitrix\Tasks\Internals\Registry\TaskRegistry;
 use Bitrix\Tasks\Internals\Routes\RouteDictionary;
+use Bitrix\Tasks\Internals\Task\MemberTable;
 use Bitrix\Tasks\Internals\Task\RegularParametersTable;
 use Bitrix\Tasks\Internals\Task\ScenarioTable;
 use Bitrix\Tasks\Internals\Task\TaskTagTable;
@@ -53,10 +55,12 @@ use Bitrix\Tasks\Util\Entity\DateTimeField;
 use Bitrix\Tasks\Util\Type\DateTime;
 use Bitrix\Tasks\Util\User;
 use Bitrix\Tasks\V2\FormV2Feature;
+use Bitrix\Tasks\V2\Infrastructure\Agent\RecyclebinMemberIndexStepper;
 use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity as V2Entity;
 use Bitrix\Tasks\V2\Internal\Event\Task\OnTaskRestoredEvent;
 use Bitrix\Tasks\V2\Internal\Integration\Im\Chat;
+use Bitrix\Tasks\V2\Internal\Integration\Recyclebin\Repository\RecyclebinMemberRepository;
 use CCrmActivity;
 use CCrmActivityType;
 use CModule;
@@ -71,6 +75,7 @@ use CTaskTags;
 use CTaskTemplates;
 use Exception;
 use Psr\Container\NotFoundExceptionInterface;
+use Throwable;
 
 /**
  * Class Task
@@ -82,7 +87,7 @@ if (!Loader::includeModule('recyclebin'))
 	return;
 }
 
-class Task implements Recyclebinable
+class Task implements Recyclebinable, AfterRemoveListener
 {
 	/**
 	 * @throws ObjectPropertyException
@@ -106,9 +111,69 @@ class Task implements Recyclebinable
 		$result = $recyclebin->save();
 		$resultData = $result->getData();
 
+		$recyclebinId = (int)($resultData['ID'] ?? 0);
+		if ($result->isSuccess() && $recyclebinId > 0)
+		{
+			self::addMembersToIndex($recyclebinId, $taskId, $additionalData['MEMBERS'] ?? []);
+		}
+
 		self::addDeletionToLog($taskId);
 
-		return $resultData['ID'];
+		// a failed save has been rolled back: the task must not be erased as if it were in the recycle bin
+		return $result->isSuccess() ? $recyclebinId : 0;
+	}
+
+	private static function addMembersToIndex(int $recyclebinId, int $taskId, array $members): void
+	{
+		try
+		{
+			Container::getInstance()
+				->get(RecyclebinMemberRepository::class)
+				->add($recyclebinId, $taskId, array_column($members, 'USER_ID'))
+			;
+		}
+		catch (Throwable $exception)
+		{
+			LogFacade::logThrowable($exception);
+
+			self::addMembersToPending($recyclebinId);
+		}
+	}
+
+	/**
+	 * The record would stay out of the index for good: it waits in the queue of the index stepper, which
+	 * indexes it later, and until then the record is found by its payload.
+	 */
+	private static function addMembersToPending(int $recyclebinId): void
+	{
+		try
+		{
+			Container::getInstance()
+				->get(RecyclebinMemberRepository::class)
+				->addPending([$recyclebinId])
+			;
+
+			RecyclebinMemberIndexStepper::bindForPending();
+		}
+		catch (Throwable $exception)
+		{
+			LogFacade::logThrowable($exception);
+		}
+	}
+
+	private static function deleteMembersFromIndex(Entity $entity): void
+	{
+		try
+		{
+			Container::getInstance()
+				->get(RecyclebinMemberRepository::class)
+				->deleteByRecyclebinIds([(int)$entity->getId()])
+			;
+		}
+		catch (Throwable $exception)
+		{
+			LogFacade::logThrowable($exception);
+		}
 	}
 
 	protected static function addDeletionToLog(int $taskId): void
@@ -146,68 +211,39 @@ class Task implements Recyclebinable
 			]
 		);
 
-		$tags = TaskTagTable::getList([
-			'select' => [
-				'TAG_ID',
-			],
-			'filter' => [
-				'TASK_ID' => $taskId,
-			],
-		])->fetchAll();
-
-		$tagIds = array_map(static function (array $el): int {
-			return (int)$el['TAG_ID'];
-		}, $tags);
+		$relationData = self::collectRelationData($taskId);
 
 		$task = $task->fetchObject();
 
 		if ($task)
 		{
 			$data['TASK'] = $task->toArray();
-			$data['TAGS'] = $tagIds;
+			$data['TAGS'] = $relationData['TAGS'];
 		}
 
-		// Scenario
-		$scenarios = ScenarioTable::getList([
-			'select' => ['SCENARIO'],
-			'filter' => [
-				'=TASK_ID' => $taskId,
-			],
-		])->fetchAll();
-		foreach ($scenarios as $row)
+		if (!empty($relationData['SCENARIO']))
 		{
-			$data['SCENARIO'][] = $row['SCENARIO'];
+			$data['SCENARIO'] = $relationData['SCENARIO'];
 		}
 
-		$res = TaskStageTable::getList(['filter' => ['TASK_ID' => $taskId], 'select' => ['STAGE_ID']]);
-		while ($row = $res->fetch())
+		if (!empty($relationData['STAGES']))
 		{
-			$data['STAGES'][] = $row;
+			$data['STAGES'] = $relationData['STAGES'];
 		}
 
-		$res = CTaskMembers::GetList([], ['TASK_ID' => $taskId, 'TYPE' => ['O', 'R', 'A', 'U']]);
-		while ($row = $res->Fetch())
+		if (!empty($relationData['MEMBERS']))
 		{
-			$data['MEMBERS'][] = [
-				'USER_ID' => $row['USER_ID'],
-				'TYPE' => $row['TYPE'],
-			];
+			$data['MEMBERS'] = $relationData['MEMBERS'];
 		}
 
-		$res = CTaskDependence::GetList([], ['TASK_ID' => $taskId]);
-		while ($row = $res->Fetch())
+		if (!empty($relationData['DEPENDENCE_TASK']))
 		{
-			$data['DEPENDENCE_TASK'][] = [
-				'DEPENDS_ON_ID' => $row['DEPENDS_ON_ID'],
-			];
+			$data['DEPENDENCE_TASK'] = $relationData['DEPENDENCE_TASK'];
 		}
 
-		$res = CTaskDependence::GetList([], ['DEPENDS_ON_ID' => $taskId]);
-		while ($row = $res->Fetch())
+		if (!empty($relationData['DEPENDENCE_ON']))
 		{
-			$data['DEPENDENCE_ON'][] = [
-				'TASK_ID' => $row['TASK_ID'],
-			];
+			$data['DEPENDENCE_ON'] = $relationData['DEPENDENCE_ON'];
 		}
 
 		$data['REMINDERS'] = Container::getInstance()
@@ -294,6 +330,144 @@ class Task implements Recyclebinable
 			}
 		}
 		return $data;
+	}
+
+	/**
+	 * Collects tags, scenario, stages, members and dependencies in a single query via UNION ALL.
+	 * Scenario and member type use separate columns: MySQL cannot merge columns of different collations in a UNION.
+	 *
+	 * @param int $taskId
+	 * @return array
+	 */
+	private static function collectRelationData(int $taskId): array
+	{
+		$connection = Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+
+		$tagTable = $sqlHelper->quote(TaskTagTable::getTableName());
+		$scenarioTable = $sqlHelper->quote(ScenarioTable::getTableName());
+		$stageTable = $sqlHelper->quote(TaskStageTable::getTableName());
+		$memberTable = $sqlHelper->quote(MemberTable::getTableName());
+		$dependenceTable = $sqlHelper->quote('b_tasks_dependence');
+
+		$taskIdField = $sqlHelper->quote('TASK_ID');
+		$tagIdField = $sqlHelper->quote('TAG_ID');
+		$scenarioField = $sqlHelper->quote('SCENARIO');
+		$stageIdField = $sqlHelper->quote('STAGE_ID');
+		$userIdField = $sqlHelper->quote('USER_ID');
+		$typeField = $sqlHelper->quote('TYPE');
+		$dependsOnIdField = $sqlHelper->quote('DEPENDS_ON_ID');
+
+		$sectionAlias = $sqlHelper->quote('SECTION');
+		$relatedIdAlias = $sqlHelper->quote('RELATED_ID');
+		$scenarioValueAlias = $sqlHelper->quote('SCENARIO_VALUE');
+		$memberTypeAlias = $sqlHelper->quote('MEMBER_TYPE');
+
+		$sql = "
+			SELECT 'TAGS' AS {$sectionAlias}, {$tagIdField} AS {$relatedIdAlias},
+				NULL AS {$scenarioValueAlias}, NULL AS {$memberTypeAlias}
+			FROM {$tagTable}
+			WHERE {$taskIdField} = {$taskId}
+			UNION ALL
+			SELECT 'SCENARIO' AS {$sectionAlias}, NULL AS {$relatedIdAlias},
+				{$scenarioField} AS {$scenarioValueAlias}, NULL AS {$memberTypeAlias}
+			FROM {$scenarioTable}
+			WHERE {$taskIdField} = {$taskId}
+			UNION ALL
+			SELECT 'STAGES' AS {$sectionAlias}, {$stageIdField} AS {$relatedIdAlias},
+				NULL AS {$scenarioValueAlias}, NULL AS {$memberTypeAlias}
+			FROM {$stageTable}
+			WHERE {$taskIdField} = {$taskId}
+			UNION ALL
+			SELECT 'MEMBERS' AS {$sectionAlias}, {$userIdField} AS {$relatedIdAlias},
+				NULL AS {$scenarioValueAlias}, {$typeField} AS {$memberTypeAlias}
+			FROM {$memberTable}
+			WHERE {$taskIdField} = {$taskId} AND {$typeField} IN ('O', 'R', 'A', 'U')
+			UNION ALL
+			SELECT 'DEPENDENCE_TASK' AS {$sectionAlias}, {$dependsOnIdField} AS {$relatedIdAlias},
+				NULL AS {$scenarioValueAlias}, NULL AS {$memberTypeAlias}
+			FROM {$dependenceTable}
+			WHERE {$taskIdField} = {$taskId}
+			UNION ALL
+			SELECT 'DEPENDENCE_ON' AS {$sectionAlias}, {$taskIdField} AS {$relatedIdAlias},
+				NULL AS {$scenarioValueAlias}, NULL AS {$memberTypeAlias}
+			FROM {$dependenceTable}
+			WHERE {$dependsOnIdField} = {$taskId}
+		";
+
+		$res = $connection->query($sql);
+		$relations = [
+			'TAGS' => [],
+			'SCENARIO' => [],
+			'STAGES' => [],
+			'MEMBERS' => [],
+			'DEPENDENCE_TASK' => [],
+			'DEPENDENCE_ON' => [],
+		];
+
+		while ($row = $res->fetch())
+		{
+			$section = (string)($row['SECTION'] ?? '');
+			$relatedId = $row['RELATED_ID'] ?? null;
+			$scenarioValue = $row['SCENARIO_VALUE'] ?? null;
+			$memberType = $row['MEMBER_TYPE'] ?? null;
+
+			switch ($section)
+			{
+				case 'TAGS':
+					if ($relatedId !== null)
+					{
+						$relations['TAGS'][] = (int)$relatedId;
+					}
+					break;
+
+				case 'SCENARIO':
+					if ($scenarioValue !== null)
+					{
+						$relations['SCENARIO'][] = (string)$scenarioValue;
+					}
+					break;
+
+				case 'STAGES':
+					if ($relatedId !== null)
+					{
+						$relations['STAGES'][] = [
+							'STAGE_ID' => $relatedId,
+						];
+					}
+					break;
+
+				case 'MEMBERS':
+					if ($relatedId !== null && $memberType !== null)
+					{
+						$relations['MEMBERS'][] = [
+							'USER_ID' => $relatedId,
+							'TYPE' => (string)$memberType,
+						];
+					}
+					break;
+
+				case 'DEPENDENCE_TASK':
+					if ($relatedId !== null)
+					{
+						$relations['DEPENDENCE_TASK'][] = [
+							'DEPENDS_ON_ID' => $relatedId,
+						];
+					}
+					break;
+
+				case 'DEPENDENCE_ON':
+					if ($relatedId !== null)
+					{
+						$relations['DEPENDENCE_ON'][] = [
+							'TASK_ID' => $relatedId,
+						];
+					}
+					break;
+			}
+		}
+
+		return $relations;
 	}
 
 	public static function moveFromRecyclebin(Entity $entity): Result|bool
@@ -424,6 +598,11 @@ class Task implements Recyclebinable
 				. '. Data: '
 				. var_export($taskData, true), 'tasks');
 			return false;
+		}
+
+		if ($result->isSuccess())
+		{
+			self::deleteMembersFromIndex($entity);
 		}
 
 		return $result;
@@ -723,6 +902,15 @@ class Task implements Recyclebinable
 		}
 
 		return $result;
+	}
+
+	/**
+	 * The members leave the index only with the record: a record the recycle bin has failed to delete keeps
+	 * the deleted task of its members.
+	 */
+	public static function onAfterRemoveFromRecyclebin(Entity $entity): void
+	{
+		self::deleteMembersFromIndex($entity);
 	}
 
 	public static function getNotifyMessages(): array

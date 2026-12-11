@@ -2,7 +2,10 @@
 
 namespace Bitrix\Crm\Integration;
 
+use Bitrix\Crm\Category\Entity\Category;
+use Bitrix\Crm\Component\EntityDetails\CardView\ViewKey;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Service\Factory;
 use Bitrix\Crm\Timeline\TimelineEntry;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
@@ -23,6 +26,12 @@ class PullManager
 	protected const EVENT_ITEM_ADDED = 'ITEMADDED';
 	protected const EVENT_ITEM_UPDATED = 'ITEMUPDATED';
 	protected const EVENT_ITEM_DELETED = 'ITEMDELETED';
+
+	protected const EVENT_CARD_VIEW_CHANGED = 'CARDVIEWCHANGED';
+
+	public const CARD_VIEW_KIND_LAYOUT = 'layout';
+	public const CARD_VIEW_KIND_ASSIGNMENT = 'assignment';
+	public const CARD_VIEW_KIND_TAB_ORDER = 'tabOrder';
 
 	protected $eventIds = [];
 	protected $isEnabled = false;
@@ -103,11 +112,17 @@ class PullManager
 	 * @param array $item
 	 * @param array|null $params
 	 * @param array|null $userIds Previously checked recipients keyed by user ID; null checks permissions on send.
+	 * @param array|null $itemTagUserIds Previously checked recipients of the item tag; null checks them on send.
 	 * @return bool
 	 */
-	public function sendItemDeletedEvent(array $item, ?array $params = null, ?array $userIds = null): bool
+	public function sendItemDeletedEvent(
+		array $item,
+		?array $params = null,
+		?array $userIds = null,
+		?array $itemTagUserIds = null,
+	): bool
 	{
-		return $this->sendItemEvent(self::EVENT_ITEM_DELETED, $item, $params, $userIds);
+		return $this->sendItemEvent(self::EVENT_ITEM_DELETED, $item, $params, $userIds, $itemTagUserIds);
 	}
 
 	/**
@@ -125,10 +140,37 @@ class PullManager
 	}
 
 	/**
+	 * Returns subscribers of the item tag who can read the item, keyed by user ID.
+	 *
+	 * @param array $item
+	 * @param array|null $params
+	 * @return array
+	 */
+	public function getItemTagEventRecipients(array $item, ?array $params = null): array
+	{
+		if (!$this->isEnabled())
+		{
+			return [];
+		}
+
+		$entityType = (string)($params['TYPE'] ?? '');
+		$itemTag = static::getItemEventName(static::EVENT_ITEM_UPDATED, $entityType, (int)($item['id'] ?? 0));
+		$entityTypeId = \CCrmOwnerType::ResolveID($entityType);
+		// whether the type is an existing entity is checked together with the right to read
+		if (!$itemTag || !\CCrmOwnerType::isCorrectEntityTypeId($entityTypeId))
+		{
+			return [];
+		}
+
+		return $this->getItemTagSubscribersWhoCanRead($item, $itemTag, $entityTypeId);
+	}
+
+	/**
 	 * @param string $eventName
 	 * @param array $item
 	 * @param array|null $params
 	 * @param array|null $userIds
+	 * @param array|null $itemTagUserIds
 	 * @return bool
 	 */
 	protected function sendItemEvent(
@@ -136,6 +178,7 @@ class PullManager
 		array $item,
 		?array $params = null,
 		?array $userIds = null,
+		?array $itemTagUserIds = null,
 	): bool
 	{
 		$kanbanTag = $this->getKanbanTag($params['TYPE'], $params);
@@ -146,7 +189,14 @@ class PullManager
 		$itemEventName = static::getItemEventName(static::EVENT_ITEM_UPDATED, (string)$params['TYPE'], (int)$item['id']);
 		if ($itemEventName)
 		{
-			return $this->sendUserEvent($itemEventName, $eventParams);
+			$itemTagUserIds ??= $this->getItemTagEventRecipients($item, $params);
+			if (!empty($itemTagUserIds))
+			{
+				$this->sendUserEvent($itemEventName, $eventParams, $itemTagUserIds);
+			}
+
+			// AddToStack answered true whoever was subscribed, and the sign module stops a document on false
+			return $this->isEnabled();
 		}
 
 		return $isKanbanEventSent;
@@ -219,17 +269,66 @@ class PullManager
 
 	public function getAdditionalPullTags(string $entityType, ?array $params = null): array
 	{
-		$categoryId = $params['CATEGORY_ID'] ?? -1;
-		if ($categoryId === -1)
+		$factory = Container::getInstance()->getFactory(\CCrmOwnerType::ResolveID($entityType));
+		if (!$factory?->isCategoriesSupported())
 		{
-			$entityType .= '_' . $categoryId;
-
-			return [
-				static::getEventName(static::EVENT_KANBAN_UPDATED, $entityType),
-			];
+			return [];
 		}
 
-		return [];
+		$categoryId = $params['CATEGORY_ID'] ?? -1;
+		if ($categoryId !== -1)
+		{
+			return [];
+		}
+
+		$tags = [
+			$this->getKanbanTag($entityType, ['CATEGORY_ID' => $categoryId]),
+		];
+		$entityTypeId = $factory->getEntityTypeId();
+		foreach ($this->getCategoryIds($factory) as $id)
+		{
+			if ($this->canReadItemsInCategory($entityTypeId, $id))
+			{
+				$tags[] = $this->getKanbanTag($entityType, ['CATEGORY_ID' => $id]);
+			}
+		}
+
+		return array_values(array_unique($tags));
+	}
+
+	/**
+	 * @return int[]
+	 */
+	protected function getCategoryIds(Factory $factory): array
+	{
+		return array_map(
+			static fn(Category $category): int => (int)$category->getId(),
+			$factory->getCategories(),
+		);
+	}
+
+	protected function canReadItemsInCategory(int $entityTypeId, int $categoryId): bool
+	{
+		return Container::getInstance()
+			->getUserPermissions()
+			->entityType()
+			->canReadItemsInCategory($entityTypeId, $categoryId)
+		;
+	}
+
+	public function subscribeOnAdditionalKanbanTags(string $entityType, ?array $params = null): array
+	{
+		$tags = $this->getAdditionalPullTags($entityType, $params);
+		$mainTag = $this->getKanbanTag($entityType, $params);
+		foreach ($tags as $tag)
+		{
+			if ($tag !== $mainTag)
+			{
+				$this->subscribeOnEvent($tag);
+			}
+		}
+
+		return $tags;
 	}
 
 	/**
@@ -334,9 +433,17 @@ class PullManager
 	 */
 	protected function filterUserIdsWhoCanViewItem(array $item, array $userIds, string $eventName): array
 	{
-		$result = [];
+		return $this->filterUserIdsWhoCanReadItem($this->getEntityTypeIdByEventName($eventName), $item, $userIds);
+	}
 
-		$entityTypeId = $this->getEntityTypeIdByEventName($eventName);
+	protected function getItemTagSubscribersWhoCanRead(array $item, string $tag, int $entityTypeId): array
+	{
+		return $this->filterUserIdsWhoCanReadItem($entityTypeId, $item, WatchTable::getUserIdsByTag($tag));
+	}
+
+	private function filterUserIdsWhoCanReadItem(int $entityTypeId, array $item, array $userIds): array
+	{
+		$result = [];
 
 		if (\CCrmOwnerType::IsEntity($entityTypeId))
 		{
@@ -403,6 +510,50 @@ class PullManager
 		}
 
 		return null;
+	}
+
+	public function subscribeOnCardView(string $configId): ?string
+	{
+		$view = ViewKey::fromConfigId($configId);
+		if ($view === null)
+		{
+			return null;
+		}
+
+		return $this->subscribeOnEvent($view->getPullTag());
+	}
+
+	public function sendCardViewEvent(ViewKey $view, string $kind, ?int $targetUserId, ?string $eventId): bool
+	{
+		if (!$this->isEnabled())
+		{
+			return false;
+		}
+
+		$tag = $view->getPullTag();
+		// CPullWatch keeps the watchers of a tag for the hit: a per-user mass assignment does not query them again
+		$watcherIds = array_map('intval', WatchTable::getUserIdsByTag($tag));
+		if ($targetUserId !== null)
+		{
+			$watcherIds = in_array($targetUserId, $watcherIds, true) ? [$targetUserId] : [];
+		}
+
+		if (empty($watcherIds))
+		{
+			return false;
+		}
+
+		return $this->sendUserEvent(
+			$tag,
+			[
+				'eventName' => self::EVENT_CARD_VIEW_CHANGED,
+				'view' => $view->toArray(),
+				'kind' => $kind,
+				'targetUserId' => $targetUserId,
+				'eventId' => $eventId,
+			],
+			array_values($watcherIds),
+		);
 	}
 
 	public function sendCrmInitiatedEvent(?array $channelShared = null): bool

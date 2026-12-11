@@ -91,6 +91,37 @@ final class SourceRepository
 	}
 
 	/**
+	 * Returns the stored sources of the IDs, archived ones included, read with one query without their fields:
+	 * {@see withFields()} reads them. An ID no source has is absent.
+	 *
+	 * @param list<int> $sourceIds
+	 * @return array<int, SourceRecord> the ID of a source => its record, in the order of ID
+	 */
+	public function listByIdsWithoutFields(array $sourceIds): array
+	{
+		if ($sourceIds === [])
+		{
+			return [];
+		}
+
+		$rows =
+			SourceTable::query()
+				->setSelect(self::SELECT)
+				->whereIn('ID', $sourceIds)
+				->setOrder(['ID' => 'ASC'])
+				->fetchAll()
+		;
+
+		$records = [];
+		foreach ($this->toRecords($rows, []) as $record)
+		{
+			$records[$record->id] = $record;
+		}
+
+		return $records;
+	}
+
+	/**
 	 * Returns a page, in the order of ID, of the stored sources of the activity, the given ones excepted,
 	 * without their fields: {@see withFields()} reads them.
 	 *

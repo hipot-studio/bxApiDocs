@@ -2,10 +2,12 @@
 
 namespace Bitrix\Crm\Security\Role\Repositories;
 
+use Bitrix\Crm\Feature\BitrixGptPermissions;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Security\Role\Manage\DTO\EntityDTO;
 use Bitrix\Crm\Security\Role\Manage\DTO\PermissionModel;
 use Bitrix\Crm\Security\Role\Manage\DTO\Restrictions;
+use Bitrix\Crm\Security\Role\Manage\Entity\BitrixGpt;
 use Bitrix\Crm\Security\Role\Model\RolePermissionTable;
 use Bitrix\Crm\Security\Role\Model\RoleRelationTable;
 use Bitrix\Crm\Security\Role\Model\RoleTable;
@@ -14,6 +16,7 @@ use Bitrix\Crm\Service\UserPermissions;
 use Bitrix\Crm\Service\UserPermissions\EntityPermissions\ItemsList;
 use Bitrix\Crm\Traits\Singleton;
 use Bitrix\Main\Application;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Error;
 use Bitrix\Main\ORM\Data\AddResult;
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
@@ -46,6 +49,7 @@ class PermissionRepository
 		$ct->where('ATTR', '<>', '');
 		$ct->where('FIELD_VALUE', '<>', '');
 		$ct->where('SETTINGS', '<>', '');
+		$ct->where('ENTITY', BitrixGpt::ENTITY_CODE);
 
 
 		$query = RolePermissionTable::query()
@@ -127,6 +131,32 @@ class PermissionRepository
 		try {
 			RolePermissionTable::removePermissions($roleId, $removedPerms);
 			RolePermissionTable::appendPermissions($roleId, $changedPerms);
+			foreach ($changedPerms as $permission)
+			{
+				if (
+					$permission->entity() !== BitrixGpt::ENTITY_CODE
+					|| !$permission->isValidIdentifier()
+					|| !empty($permission->attribute())
+					|| !empty($permission->settings())
+				)
+				{
+					continue;
+				}
+
+				$saveResult = RolePermissionTable::add([
+					'ROLE_ID' => $roleId,
+					'ENTITY' => $permission->entity(),
+					'PERM_TYPE' => $permission->permissionCode(),
+					'FIELD' => $permission->field(),
+					'FIELD_VALUE' => $permission->filedValue(),
+					'ATTR' => '',
+					'SETTINGS' => $permission->settings(),
+				]);
+				if (!$saveResult->isSuccess())
+				{
+					throw new \Bitrix\Main\SystemException(implode('; ', $saveResult->getErrorMessages()));
+				}
+			}
 
 			$connection->commitTransaction();
 			$this->clearItemListRuntimeCaches();
@@ -176,7 +206,67 @@ class PermissionRepository
 
 	public function addRole(string $name, ?string $groupCode = null): AddResult
 	{
-		return RoleTable::add(['NAME' => $name, 'GROUP_CODE' => $groupCode]);
+		$defaults = $this->getNewRoleBitrixGptPermissions($groupCode);
+		if ($defaults === [])
+		{
+			return RoleTable::add(['NAME' => $name, 'GROUP_CODE' => $groupCode]);
+		}
+
+		$connection = RoleTable::getEntity()->getConnection();
+		$connection->startTransaction();
+		try
+		{
+			$result = RoleTable::add(['NAME' => $name, 'GROUP_CODE' => $groupCode]);
+			if (!$result->isSuccess())
+			{
+				$connection->rollbackTransaction();
+
+				return $result;
+			}
+			foreach ($defaults as $permission)
+			{
+				$grantResult = RolePermissionTable::add($permission + ['ROLE_ID' => $result->getId()]);
+				if (!$grantResult->isSuccess())
+				{
+					throw new \Bitrix\Main\SystemException(implode('; ', $grantResult->getErrorMessages()));
+				}
+			}
+			$connection->commitTransaction();
+
+			return $result;
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+	}
+
+	private function getNewRoleBitrixGptPermissions(?string $groupCode): array
+	{
+		if ((string)$groupCode !== '' || Feature::isEnabled(BitrixGptPermissions::class))
+		{
+			return [];
+		}
+
+		$result = [];
+		foreach ((new BitrixGpt())->make() as $entity)
+		{
+			foreach ($entity->permissions() as $permission)
+			{
+				$result[] = [
+					'ENTITY' => BitrixGpt::ENTITY_CODE,
+					'PERM_TYPE' => $permission->code(),
+					'FIELD' => '-',
+					'FIELD_VALUE' => null,
+					'ATTR' => UserPermissions::PERMISSION_ALL,
+					'SETTINGS' => [],
+				];
+			}
+		}
+
+		return $result;
 	}
 
 	public function saveRolesRelations(array $perms): void

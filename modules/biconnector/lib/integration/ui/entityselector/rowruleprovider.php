@@ -214,16 +214,23 @@ class RowRuleProvider extends BaseProvider
 		$items = [];
 		foreach ($rules as $rule)
 		{
+			$customData = ['fieldCode' => (string)$rule['fieldCode']];
+			// the code of the field is by the text; what the rule is for is told by the sign the dialog puts
+			// at the end of the line
+			$description = is_string($rule['description'] ?? null) ? trim($rule['description']) : '';
+			if ($description !== '')
+			{
+				$customData['description'] = $description;
+			}
+
 			$items[] = new Item([
 				'id' => (int)$rule['id'],
 				'entityId' => self::ENTITY_ID,
 				'title' => $this->rules->getText($rule),
-				'subtitle' => (string)$rule['fieldCode'],
+				'caption' => (string)$rule['fieldCode'],
 				'tabs' => self::TAB_ID,
 				'saveable' => false,
-				'customData' => [
-					'fieldCode' => (string)$rule['fieldCode'],
-				],
+				'customData' => $customData,
 			]);
 		}
 

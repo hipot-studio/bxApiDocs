@@ -3,6 +3,8 @@
 namespace Bitrix\Crm\Component\EntityDetails\Traits;
 
 use Bitrix\Crm\Attribute\FieldAttributeManager;
+use Bitrix\Crm\Feature;
+use Bitrix\Crm\Feature\SettingsHub;
 use Bitrix\Crm\Integration\Analytics\Builder\Entity;
 use Bitrix\Crm\PhaseSemantics;
 use Bitrix\Crm\Service\Container;
@@ -60,6 +62,7 @@ trait EditorConfig
 			'ENABLE_SECTION_EDIT' => true,
 			'ENABLE_SECTION_CREATION' => true,
 			'ENABLE_USER_FIELD_CREATION' => $this->arResult['ENABLE_USER_FIELD_CREATION'],
+			'OPEN_USER_FIELD_EDITOR_IN_SLIDER' => Feature::enabled(SettingsHub::class),
 			'USER_FIELD_ENTITY_ID' => $this->arResult['USER_FIELD_ENTITY_ID'],
 			'USER_FIELD_CREATE_PAGE_URL' => $this->arResult['USER_FIELD_CREATE_PAGE_URL'],
 			'USER_FIELD_CREATE_SIGNATURE' => $this->arResult['USER_FIELD_CREATE_SIGNATURE'],

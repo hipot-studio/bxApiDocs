@@ -185,7 +185,14 @@ class UserOptionService
 			));
 		}
 
-		$this->deleteBatch($toDelete);
+		$unmutedUserIds = $this->deleteBatch($toDelete);
+		foreach ($unmutedUserIds as $userId)
+		{
+			$this->eventDispatcher->dispatch(new Event\Task\OnTaskUnmutedEvent(
+				new Entity\Task(id: $taskId),
+				new Entity\User(id: (int)$userId),
+			));
+		}
 	}
 
 	private function add(UserOption $userOption): void
@@ -306,11 +313,11 @@ class UserOptionService
 		}
 	}
 
-	private function deleteBatch(Entity\Task\UserOptionCollection $userOptions): void
+	private function deleteBatch(Entity\Task\UserOptionCollection $userOptions): array
 	{
 		if ($userOptions->isEmpty())
 		{
-			return;
+			return [];
 		}
 
 		$toDelete = new Entity\Task\UserOptionCollection();
@@ -338,7 +345,7 @@ class UserOptionService
 
 		if ($toDelete->isEmpty())
 		{
-			return;
+			return [];
 		}
 
 		/** @var UserOption $firstOption */
@@ -372,5 +379,7 @@ class UserOptionService
 				],
 			);
 		}
+
+		return array_values(array_unique($userIds));
 	}
 }

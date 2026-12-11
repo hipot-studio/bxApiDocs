@@ -281,9 +281,6 @@ final class Configuration
 			ConfigurationCallSite::MobileCategoryController =>
 				$this->isContourAdmin($scope, $scope->getCategoryId()),
 
-			ConfigurationCallSite::TypeControllerDelete =>
-				$this->isContourAdmin($scope) || $this->admin->isCrmAdmin(),
-
 			default => $this->isContourAdmin($scope),
 		};
 	}

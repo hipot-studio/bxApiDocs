@@ -8,6 +8,7 @@ use Bitrix\Main\Type\DateTime;
 class RowRule implements EntityInterface
 {
 	private ?int $id = null;
+	private ?string $storedOperator = null;
 
 	/**
 	 * @param string $tableCode
@@ -136,6 +137,21 @@ class RowRule implements EntityInterface
 	public function setDateModify(?DateTime $dateModify): self
 	{
 		$this->dateModify = $dateModify;
+
+		return $this;
+	}
+
+	/**
+	 * Written to the OPERATOR column on save; it is not read back from the database.
+	 */
+	public function getStoredOperator(): ?string
+	{
+		return $this->storedOperator;
+	}
+
+	public function setStoredOperator(?string $storedOperator): self
+	{
+		$this->storedOperator = $storedOperator;
 
 		return $this;
 	}

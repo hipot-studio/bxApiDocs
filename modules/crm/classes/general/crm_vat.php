@@ -7,6 +7,11 @@ class CCrmVat
 {
 	private static $VATS = null;
 
+	public static function clearCache(): void
+	{
+		self::$VATS = null;
+	}
+
 	public static function GetAll()
 	{
 		if (!Loader::includeModule('catalog'))

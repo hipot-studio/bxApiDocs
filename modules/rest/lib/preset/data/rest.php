@@ -34,7 +34,7 @@ class Rest
 			static::EVENT => [],
 		];
 		$cache = Cache::createInstance();
-		if ($cache->initCache(static::CACHE_TIME, 'allRestDescription' . LANGUAGE_ID, static::CACHE_DIR))
+		if ($cache->initCache(static::CACHE_TIME, 'allRestDescriptionV2' . LANGUAGE_ID, static::CACHE_DIR))
 		{
 			$result = $cache->getVars();
 		}
@@ -63,7 +63,12 @@ class Rest
 						}
 						$result[static::PLACEMENT][$scope] = array_merge($result[static::PLACEMENT][$scope], array_keys($data));
 					}
-					else
+					elseif (
+						!empty($data)
+						&& (!is_array($data) || ($data['options']['private'] ?? false) !== true)
+						&& $method !== \CRestUtil::METHOD_DOWNLOAD
+						&& $method !== \CRestUtil::METHOD_UPLOAD
+					)
 					{
 						$result[static::METHOD][$scope][] = $method;
 					}

@@ -37,7 +37,25 @@ class BatchMethodProvider extends MethodProvider
 
 	protected function getResponses(): array
 	{
-		return [];
+		return [
+			200 => [
+				'description' => 'Success response',
+				'content' => [
+					'application/json' => [
+						'schema' => [
+							'type' => 'object',
+							'properties' => [
+								'result' => [
+									'type' => 'array',
+									// a step result may be a JSON object or a JSON list
+									'items' => new \stdClass(),
+								],
+							],
+						],
+					],
+				],
+			],
+		];
 	}
 
 	protected function getTitle(): ?string

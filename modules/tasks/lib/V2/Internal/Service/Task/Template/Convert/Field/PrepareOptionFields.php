@@ -18,6 +18,7 @@ class PrepareOptionFields implements PrepareFieldInterface
 			'allowsChangeDeadline' => $task->allowsChangeDeadline,
 			'matchesWorkTime' => $task->matchesWorkTime,
 			'requireResult' => $task->requireResult,
+			'checklistAutonumbering' => $task->checklistAutonumbering,
 			'allowsTimeTracking' => $task->allowsTimeTracking,
 			'estimatedTime' => $task->estimatedTime,
 			'multitask' => $task->isMultitask,

@@ -6,12 +6,21 @@ use Bitrix\Crm\Activity\Provider\Sms\MessageDto;
 use Bitrix\Crm\Activity\Provider\Sms\PlaceholderContext;
 use Bitrix\Crm\Activity\Provider\Sms\PlaceholderManager;
 use Bitrix\Crm\Controller\Base;
+use Bitrix\Crm\Controller\Timeline\Trait\ActivityLoader;
+use Bitrix\Crm\Integration\DocumentGenerator\DataProvider\CrmEntityDataProvider;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\Integration\NotificationsManager;
 use Bitrix\Crm\Integration\SmsManager;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Service\Timeline\Context;
+use Bitrix\Crm\Service\Timeline\Item\Activity\Sms\Whatsapp;
+use Bitrix\Crm\Service\Timeline\Item\Model;
+use Bitrix\Crm\Timeline\ActivityController;
+use Bitrix\Crm\Timeline\TimelineType;
+use Bitrix\Main\Engine\ActionFilter\Scope;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -21,6 +30,56 @@ use Bitrix\MessageService\Controller\Sender;
 
 class Sms extends Base
 {
+	use ActivityLoader;
+
+	public function configureActions(): array
+	{
+		return [
+			...parent::configureActions(),
+			'getResendTemplate' => [
+				'+prefilters' => [new Scope(Scope::NOT_REST)],
+			],
+		];
+	}
+
+	public function getResendTemplateAction(int $activityId, int $ownerTypeId, int $ownerId): ?array
+	{
+		$activity = $this->loadActivity($activityId, $ownerTypeId, $ownerId);
+		if ($activity === null)
+		{
+			return null;
+		}
+
+		$container = Container::getInstance();
+		$categoryId = $container->getFactory($ownerTypeId)?->getItemCategoryId($ownerId);
+		$fields = ActivityController::prepareEntityDataModel(
+			$activityId,
+			$activity,
+			['ENABLE_COMMUNICATIONS' => false],
+		);
+		$model = Model::createFromArray([
+			'ID' => 0,
+			'TYPE_ID' => TimelineType::ACTIVITY,
+			'ASSOCIATED_ENTITY_TYPE_ID' => \CCrmOwnerType::Activity,
+			'ASSOCIATED_ENTITY_ID' => $activityId,
+			'ASSOCIATED_ENTITY' => $fields,
+		]);
+		$item = $container->getTimelineActivityItemFactory()::create(
+			(int)$fields['TYPE_ID'],
+			(string)$fields['PROVIDER_ID'],
+			new Context(new ItemIdentifier($ownerTypeId, $ownerId, $categoryId), Context::DESKTOP),
+			$model,
+		);
+		if (!($item instanceof Whatsapp))
+		{
+			return ['template' => []];
+		}
+
+		return [
+			'template' => $item->getResendTemplate($this->canReadFilledPlaceholders($ownerTypeId, $categoryId)),
+		];
+	}
+
 	public function sendAction(int $ownerTypeId, int $ownerId, array $params): void
 	{
 		$owner = new ItemIdentifier($ownerTypeId, $ownerId);
@@ -157,12 +216,17 @@ class Sms extends Base
 			return $message->body;
 		}
 
-		return DocumentGeneratorManager::getInstance()->replacePlaceholdersInText(
+		$body = $message->body;
+		$build = static fn () => DocumentGeneratorManager::getInstance()->replacePlaceholdersInText(
 			$ownerTypeId,
 			$ownerId,
-			$message->body,
+			$body,
 			' '
-		) ?? $message->body;
+		);
+
+		$senderId = Container::getInstance()->getUserPermissions()->getUserId();
+
+		return CrmEntityDataProvider::forSender($senderId, $build) ?? $message->body;
 	}
 
 	private function isReplacePlaceholders(array $params): bool
@@ -313,9 +377,11 @@ class Sms extends Base
 			$factory = Container::getInstance()->getFactory($entityTypeId);
 			$item = $factory->getItem($entityId);
 
+			$closedTypeIds = ToRepository::closedClientTypeIds(new ItemIdentifier($entityTypeId, $entityId));
+
 			if ($item && $item->hasField(Item::FIELD_NAME_CONTACT_BINDINGS))
 			{
-				$contacts = $item->getContacts();
+				$contacts = isset($closedTypeIds[\CCrmOwnerType::Contact]) ? [] : $item->getContacts();
 				$userPermissions->item()->preloadPermissionAttributes(
 					\CCrmOwnerType::Contact,
 					array_map(static fn($contact) => $contact->getId(), $contacts),
@@ -334,7 +400,7 @@ class Sms extends Base
 					];
 				}
 
-				if ($item->hasField(Item::FIELD_NAME_COMPANY))
+				if ($item->hasField(Item::FIELD_NAME_COMPANY) && !isset($closedTypeIds[\CCrmOwnerType::Company]))
 				{
 					$company = $item->getCompany();
 					if ($company && $userPermissions->item()->canRead(\CCrmOwnerType::Company, $company->getId()))

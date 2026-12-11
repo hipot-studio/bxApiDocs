@@ -9,15 +9,12 @@ use Bitrix\Tasks\V2\Infrastructure\Controller\BaseController;
 use Bitrix\Tasks\V2\Internal\Access\CheckList\Permission;
 use Bitrix\Tasks\V2\Internal\Access\Task;
 use Bitrix\Tasks\V2\Internal\Entity;
-use Bitrix\Tasks\V2\Public\Command\CheckList\TaskLink\CreateTaskFromItemCommand;
 use Bitrix\Tasks\V2\Public\Command\CheckList\TaskLink\UnlinkCommand;
 use Bitrix\Tasks\V2\Public\Provider\CheckList\ItemLinkProvider;
 use Bitrix\Tasks\V2\Public\Provider\CheckList\ItemTaskDescriptionProvider;
 use Bitrix\Tasks\V2\Public\Provider\CheckListProvider;
 use Bitrix\Tasks\V2\Public\Provider\Params\CheckList\ItemLinkParams;
 use Bitrix\Tasks\V2\Public\Provider\Params\CheckList\ItemTaskDescriptionParams;
-use Bitrix\Tasks\V2\Public\Provider\Params\TaskParams;
-use Bitrix\Tasks\V2\Public\Provider\TaskProvider;
 
 /**
  * Transport of the "checklist item -> derived task" link.
@@ -83,7 +80,7 @@ class Link extends BaseController
 	 * @ajaxAction tasks.v2.CheckList.Link.getTaskDraft
 	 */
 	public function getTaskDraftAction(
-		#[Permission\CreateTaskFromItem]
+		#[Permission\ItemTaskDraft]
 		Entity\CheckList\CheckListItem $item,
 		ItemTaskDescriptionProvider $itemTaskDescriptionProvider,
 	): array
@@ -93,43 +90,6 @@ class Link extends BaseController
 				itemId: (int)$item->getId(),
 				userId: $this->userId,
 			)),
-		];
-	}
-
-	/**
-	 * @ajaxAction tasks.v2.CheckList.Link.createTask
-	 */
-	public function createTaskAction(
-		#[Permission\CreateTaskFromItem]
-		Entity\CheckList\CheckListItem $item,
-		CheckListProvider $checkListProvider,
-		TaskProvider $taskProvider,
-		?Entity\Task $task = null,
-	): ?array
-	{
-		$itemId = (int)$item->getId();
-
-		$result = (new CreateTaskFromItemCommand(
-			itemId: $itemId,
-			createdBy: $this->userId,
-			task: $task,
-		))->run();
-
-		if (!$result->isSuccess())
-		{
-			$this->addErrors($result->getErrors());
-
-			return null;
-		}
-
-		$createdTaskId = (int)($result->getData()['id'] ?? 0);
-
-		return [
-			'taskId' => $createdTaskId,
-			// the client keeps the created task itself, and the draft it has sent knows nothing of the fields the
-			// server owns — the chat of the task among them
-			'task' => $taskProvider->get(new TaskParams(taskId: $createdTaskId, userId: $this->userId)),
-			'checkList' => $checkListProvider->getByTaskItem($itemId, $this->userId),
 		];
 	}
 

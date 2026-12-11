@@ -2,10 +2,10 @@
 
 namespace Bitrix\Crm\Automation\Fields;
 
+use Bitrix\Bizproc\BaseType\Value\DateTime;
 use Bitrix\Bizproc\Fields\ICaster;
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Crm;
-use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\UserField\Types\EnumType;
 
 class ItemFieldsCaster implements ICaster
@@ -82,7 +82,13 @@ class ItemFieldsCaster implements ICaster
 
 		if (!$this->item->isNew() && isset($externalValues['OPPORTUNITY']))
 		{
-			$externalValues['IS_MANUAL_OPPORTUNITY'] = $externalValues['OPPORTUNITY'] > 0 ? 'Y' : 'N';
+			$opportunity = $externalValues['OPPORTUNITY'];
+			$isExplicitManualZero = ($externalValues['IS_MANUAL_OPPORTUNITY'] ?? null) === true
+				&& is_numeric($opportunity)
+				&& (float)$opportunity === 0.0
+				&& \CCrmOwnerType::isPossibleDynamicTypeId($this->item->getEntityTypeId())
+			;
+			$externalValues['IS_MANUAL_OPPORTUNITY'] = ($isExplicitManualZero || $opportunity > 0) ? 'Y' : 'N';
 		}
 
 		return $externalValues;
@@ -110,7 +116,19 @@ class ItemFieldsCaster implements ICaster
 		)
 		{
 			$stage = $this->getFactory()->getStage($values[Crm\Item::FIELD_NAME_STAGE_ID]);
-			$values[Crm\Item::FIELD_NAME_CATEGORY_ID] = $stage['CATEGORY_ID'];
+			$categoryId = $stage?->getCategoryId();
+			if (
+				$categoryId === 0
+				&& $this->item->getEntityTypeId() === \CCrmOwnerType::SmartInvoice
+				&& !$this->item->isNew()
+				&& $this->item->getCategoryId() > 0
+				&& $stage->getEntityId() === $this->getFactory()->getStagesEntityId($this->item->getCategoryId())
+			)
+			{
+				$categoryId = $this->item->getCategoryId();
+			}
+
+			$values[Crm\Item::FIELD_NAME_CATEGORY_ID] = $categoryId;
 		}
 	}
 
@@ -162,6 +180,11 @@ class ItemFieldsCaster implements ICaster
 				;
 		}
 
+		if ($this->fieldsMap[$fieldId]['Type'] === FieldType::STRING && $value instanceof DateTime)
+		{
+			return (string)$value;
+		}
+
 		switch ($this->fieldsMap[$fieldId]['Type'])
 		{
 			case FieldType::BOOL:
@@ -204,6 +227,15 @@ class ItemFieldsCaster implements ICaster
 
 		$convertSingleValue = function ($singleValue) use (&$results, $enumXmlMap, $enumValueMap)
 		{
+			if ($singleValue instanceof \Stringable)
+			{
+				$singleValue = (string)$singleValue;
+			}
+			if (!is_scalar($singleValue))
+			{
+				return;
+			}
+
 			if (isset($enumXmlMap[$singleValue]))
 			{
 				$results[] = $enumXmlMap[$singleValue];

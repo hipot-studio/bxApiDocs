@@ -140,14 +140,15 @@ class CStudent
 		CLearnHelper::FireEvent('OnBeforeStudentDelete', $ID);
 
 		//Certification
-		$records = CCertification::GetList(Array(), Array("STUDENT_ID" => $ID));
+		$records = CCertification::GetList(Array(), Array("STUDENT_ID" => $ID, "CHECK_PERMISSIONS" => "N"));
 		while($arRecord = $records->Fetch())
 		{
 			\CCertification::Delete($arRecord["ID"]);
 		}
 
 		//GradeBook
-		$gradeBooks = \CGradeBook::GetList([], ["STUDENT_ID" => $ID]);
+		// GetList joins test marks and skips records scored above the highest mark
+		$gradeBooks = $DB->Query("SELECT ID FROM b_learn_gradebook WHERE STUDENT_ID = " . $ID);
 		while ($gradeBook = $gradeBooks->Fetch())
 		{
 			\CGradeBook::Delete($gradeBook["ID"]);
@@ -277,5 +278,79 @@ class CStudent
 
 		//echo $strSql;
 		return $DB->Query($strSql);
+	}
+
+
+	/**
+	 * main:OnAfterUserAdd event handler.
+	 * Creates the student record right after a user is added, so the student id no
+	 * longer requires re-saving the user in the admin panel.
+	 * The user id is taken from RESULT: it is false when the add has failed.
+	 */
+	public static function OnAfterUserAdd(&$arFields)
+	{
+		global $APPLICATION;
+
+		$userId = (int)($arFields["RESULT"] ?? 0);
+		if ($userId <= 0)
+		{
+			return;
+		}
+
+		$externalAuthId = (string)($arFields["EXTERNAL_AUTH_ID"] ?? '');
+		if ($externalAuthId !== '' && in_array($externalAuthId, \Bitrix\Main\UserTable::getExternalUserTypes(), true))
+		{
+			return;
+		}
+
+		// There is no duplicate pre-check on purpose: CStudent::CheckFields already
+		// rejects a user that has a student record, so the whole database path fits in
+		// one try. A failed insert must not break user creation: exceptions are caught
+		// and logged, and the application exception is restored to its previous state,
+		// so a foreign exception survives while our own one is dropped.
+		$previousException = $APPLICATION->GetException();
+		$errorMessage = '';
+
+		try
+		{
+			if (CStudent::Add(["USER_ID" => $userId]) === false)
+			{
+				$exception = $APPLICATION->GetException();
+				if ($exception && $exception !== $previousException)
+				{
+					// An already existing student is the expected outcome of a repeated call.
+					if ($exception->GetID() !== 'ERROR_USER_ID_EXISTS')
+					{
+						$errorMessage = $exception->GetString();
+					}
+				}
+				else
+				{
+					$errorMessage = 'CStudent::Add returned false';
+				}
+			}
+		}
+		catch (\Throwable $e)
+		{
+			$errorMessage = $e->getMessage() !== '' ? $e->getMessage() : get_class($e);
+		}
+
+		if ($APPLICATION->GetException() !== $previousException)
+		{
+			if ($previousException)
+			{
+				$APPLICATION->ThrowException($previousException);
+			}
+			else
+			{
+				$APPLICATION->ResetException();
+			}
+		}
+
+		if ($errorMessage !== '')
+		{
+			AddMessage2Log('CStudent::OnAfterUserAdd: failed to create student for user '
+				. $userId . ': ' . $errorMessage, 'learning');
+		}
 	}
 }

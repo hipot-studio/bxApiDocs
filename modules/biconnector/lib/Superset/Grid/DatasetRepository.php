@@ -150,23 +150,7 @@ class DatasetRepository
 			$select[] = 'EXTERNAL_ID';
 		}
 
-		$query = ExternalDatasetTable::query()
-			->setSelect($select)
-			->setFilter($filter)
-			->registerRuntimeField(
-				(new Relations\Reference(
-					'SOURCE_RELATION',
-					ExternalSourceDatasetRelationTable::class,
-					Join::on('this.ID', 'ref.DATASET_ID')
-				))
-			)
-			->registerRuntimeField(
-				(new Relations\Reference(
-					'SOURCE',
-					ExternalSourceTable::class,
-					Join::on('this.SOURCE_RELATION.SOURCE_ID', 'ref.ID')
-				))
-			)
+		$query = $this->createUserDatasetQuery($select, $filter)
 			->setLimit($limit)
 			->setOffset($offset)
 			->setOrder($order)
@@ -211,8 +195,24 @@ class DatasetRepository
 			return $this->userCountCache[$cacheKey];
 		}
 
-		$query = ExternalDatasetTable::query()
-			->setSelect(['ID'])
+		$query = $this->createUserDatasetQuery(['ID'], $filter);
+
+		$this->userCountCache[$cacheKey] = $this->restrictQueryByVisibility($query)
+			? $query->queryCountTotal()
+			: 0
+		;
+
+		return $this->userCountCache[$cacheKey];
+	}
+
+	/**
+	 * A query of the user datasets the filter of the grid can speak about: the source of a table is a
+	 * field of the filter, so the relation to it is always there.
+	 */
+	private function createUserDatasetQuery(array $select, array $filter): Query
+	{
+		return ExternalDatasetTable::query()
+			->setSelect($select)
 			->setFilter($filter)
 			->registerRuntimeField(
 				(new Relations\Reference(
@@ -229,13 +229,6 @@ class DatasetRepository
 				))
 			)
 		;
-
-		$this->userCountCache[$cacheKey] = $this->restrictQueryByVisibility($query)
-			? $query->queryCountTotal()
-			: 0
-		;
-
-		return $this->userCountCache[$cacheKey];
 	}
 
 	/**
@@ -265,6 +258,10 @@ class DatasetRepository
 	public function getPageRows(array $ormParams, int $pageOffset, int $pageLimit): array
 	{
 		$ormParams['filter'] = $this->selectLevelFromFilter($ormParams['filter'] ?? []);
+		if ($this->isGroupLevel)
+		{
+			return $this->getGroupLevelPageRows($ormParams, $pageOffset, $pageLimit);
+		}
 
 		$groupRows = $this->getGroupRows();
 		$groupCount = count($groupRows);
@@ -312,6 +309,103 @@ class DatasetRepository
 		}
 
 		return array_merge($pageRows, $userRows);
+	}
+
+	/**
+	 * Builds a page of a level that stands on groups: user and system tables alike follow the order of
+	 * the groups, the one the slider of rights and the popup of the group show.
+	 *
+	 * The order lives in the bindings and the system rows live outside the database, so no single query
+	 * can page them. The names of the matching datasets are read whole - one column, the level is a few
+	 * groups - and put in order next to the system rows; only the datasets of the page are read in full.
+	 *
+	 * @param array $ormParams Grid ORM params, the level already taken out of the filter.
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function getGroupLevelPageRows(array $ormParams, int $pageOffset, int $pageLimit): array
+	{
+		$filter = $ormParams['filter'] ?? [];
+
+		$systemRows = [];
+		foreach ($this->getSystemDatasets($filter) as $systemRow)
+		{
+			$systemRows[(string)$systemRow['NAME']] = $systemRow;
+		}
+
+		$datasetIdsByName = $this->getUserDatasetIdsByName($filter);
+
+		// An id stands for a dataset to be read yet, an array is a system row already built.
+		$levelRows = [];
+		foreach ($this->levelTableCodes ?? [] as $tableCode)
+		{
+			foreach ($datasetIdsByName[$tableCode] ?? [] as $datasetId)
+			{
+				$levelRows[] = $datasetId;
+			}
+
+			if (isset($systemRows[$tableCode]))
+			{
+				$levelRows[] = $systemRows[$tableCode];
+			}
+		}
+
+		$pageRows = array_slice($levelRows, $pageOffset, $pageLimit);
+		$datasetIds = array_values(array_filter($pageRows, 'is_int'));
+		if ($datasetIds === [])
+		{
+			return $pageRows;
+		}
+
+		$select = $ormParams['select'] ?? [];
+		if (!in_array('ID', $select, true))
+		{
+			$select[] = 'ID';
+		}
+
+		$datasetRows = [];
+		foreach ($this->getUserDatasets($select, ['@ID' => $datasetIds], [], count($datasetIds), 0) as $datasetRow)
+		{
+			$datasetRows[(int)$datasetRow['ID']] = $datasetRow;
+		}
+
+		$rows = [];
+		foreach ($pageRows as $pageRow)
+		{
+			if (!is_int($pageRow))
+			{
+				$rows[] = $pageRow;
+			}
+			elseif (isset($datasetRows[$pageRow]))
+			{
+				$rows[] = $datasetRows[$pageRow];
+			}
+		}
+
+		return $rows;
+	}
+
+	/**
+	 * Ids of the user datasets of the level that meet the filter, by the code they are bound under.
+	 *
+	 * @return array<string, int[]>
+	 */
+	private function getUserDatasetIdsByName(array $filter): array
+	{
+		$query = $this->createUserDatasetQuery(['ID', 'NAME'], $filter)->setOrder(['ID' => 'ASC']);
+		if (!$this->restrictQueryByVisibility($query))
+		{
+			return [];
+		}
+
+		$idsByName = [];
+		$result = $query->exec();
+		while ($row = $result->fetch())
+		{
+			$idsByName[(string)$row['NAME']][] = (int)$row['ID'];
+		}
+
+		return $idsByName;
 	}
 
 	/**

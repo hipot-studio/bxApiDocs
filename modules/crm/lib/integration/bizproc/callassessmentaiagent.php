@@ -194,6 +194,125 @@ final class CallAssessmentAiAgent
 		return $this->resolveActiveLaunchedCopyId(self::SYSTEM_CODE);
 	}
 
+	public function checkManualLaunchTransport(): Result
+	{
+		$unsupported = static fn(): Result => \Bitrix\Crm\Copilot\ManualLaunch\Availability::result('', [
+			\Bitrix\Crm\Copilot\ManualLaunch\Availability::UNSUPPORTED,
+		]);
+		if (!Loader::includeModule('bizproc'))
+		{
+			return $unsupported();
+		}
+		$copies = [];
+		foreach ($this->buildActiveLaunchedCopyQuery(self::SYSTEM_CODE)->fetchAll() as $row)
+		{
+			if ($row[self::ORIGIN_CODE] === self::SYSTEM_CODE)
+			{
+				$copies[(int)$row['ID']] = true;
+			}
+		}
+		if (count($copies) !== 1)
+		{
+			return $unsupported();
+		}
+		$row = WorkflowTemplateTable::query()
+			->setSelect(['TEMPLATE'])
+			->where('ID', array_key_first($copies))
+			->fetch()
+		;
+		if (!is_array($row['TEMPLATE'] ?? null) || count($row['TEMPLATE']) !== 1)
+		{
+			return $unsupported();
+		}
+		$nodes = $row['TEMPLATE'][0]['Children'] ?? null;
+		if (!is_array($nodes))
+		{
+			return $unsupported();
+		}
+		foreach ($nodes as $node)
+		{
+			if (!is_array($node) || !is_string($node['Name'] ?? null))
+			{
+				return $unsupported();
+			}
+		}
+		$triggers = array_values(array_filter($nodes, static fn(array $node): bool
+			=> ($node['Type'] ?? null) === 'CrmCallAssessmentTrigger'));
+		$activities = array_values(array_filter($nodes, static fn(array $node): bool
+			=> ($node['Type'] ?? null) === 'CrmGetCallAssessmentActivity'));
+		if (count($triggers) !== 1 || count($activities) !== 2
+			|| ($triggers[0]['Activated'] ?? null) !== 'Y'
+			|| ($triggers[0]['Properties']['CrmAiLaunchTransportVersion'] ?? null) !== 1)
+		{
+			return $unsupported();
+		}
+		$triggerName = $triggers[0]['Name'];
+		foreach ($activities as $activity)
+		{
+			if (($activity['Activated'] ?? null) !== 'Y'
+				|| ($activity['Properties']['CrmAiLaunchTransportVersion'] ?? null) !== 1)
+			{
+				return $unsupported();
+			}
+			foreach (['CrmAiLaunch', 'CrmAiLaunchVersion', 'CrmAiLaunchState', 'ActivityId', 'UserId'] as $property)
+			{
+				if (($activity['Properties'][$property] ?? null) !== '{=' . $triggerName . ':' . $property . '}')
+				{
+					return $unsupported();
+				}
+			}
+		}
+
+		$branches = array_values(array_filter($nodes, static fn(array $node): bool
+			=> ($node['Type'] ?? null) === 'IfElseBranchActivity'));
+		if (count($branches) !== 1)
+		{
+			return $unsupported();
+		}
+		$branch = $branches[0];
+		$links = $row['TEMPLATE'][0]['Properties']['Links'] ?? [];
+		if (!is_array($links))
+		{
+			return $unsupported();
+		}
+		foreach ($links as $link)
+		{
+			if (!is_array($link) || !is_string($link[0] ?? null) || !is_string($link[1] ?? null))
+			{
+				return $unsupported();
+			}
+		}
+		$links = array_map(static fn(array $link): array => array_slice($link, 0, 2), $links);
+		if (($row['TEMPLATE'][0]['Type'] ?? null) !== 'NodeWorkflowActivity'
+			|| !in_array([$triggerName . ':o0', $branch['Name'] . ':i0'], $links, true))
+		{
+			return $unsupported();
+		}
+		$condition = $branch['Properties']['mixedcondition'] ?? null;
+		if (!is_array($condition) || count($condition) !== 1
+			|| ($condition[0]['object'] ?? null) !== $triggerName
+			|| ($condition[0]['field'] ?? null) !== 'AssessmentSettingsId'
+			|| ($condition[0]['operator'] ?? null) !== '!empty')
+		{
+			return $unsupported();
+		}
+		$ports = [];
+		foreach ($activities as $activity)
+		{
+			$settings = $activity['Properties']['AssessmentSettingsId'] ?? null;
+			$port = $settings === [] ? 'o1' : 'o0';
+			if (($port === 'o0' && $settings !== ['{=' . $triggerName . ':AssessmentSettingsId}'])
+				|| isset($ports[$port])
+				|| !in_array([$branch['Name'] . ':' . $port, $activity['Name'] . ':i0'], $links, true))
+			{
+				return $unsupported();
+			}
+			$ports[$port] = true;
+		}
+
+		return (new Result())->setData(['templateId' => array_key_first($copies)]);
+	}
+
 	/**
 	 * The origin of a copy is compared here rather than by the column of the setting: ORIGIN_SYSTEM_CODE is stored in a
 	 * text column that MySQL compares case insensitively, while the check of the hidden code in BizProc is an identity

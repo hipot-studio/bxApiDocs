@@ -19,6 +19,7 @@ use Bitrix\Tasks\V2\Internal\Access\Service\TaskAccessService;
 use Bitrix\Tasks\V2\Internal\Access\Service\TemplateAccessService;
 use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Entity\UserCollection;
+use Bitrix\Tasks\V2\Internal\Exception\Template\ReplicationParametersNotConfiguredException;
 use Bitrix\Tasks\V2\Internal\Repository\Template\TemplateRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Service\Task\Template\Add\Config\AddConfig;
 use Bitrix\Tasks\V2\Internal\Service\Task\Template\Add\TemplateFromTaskCreator;
@@ -95,6 +96,7 @@ class ReplicationService
 					id: $templateId,
 					matchesWorkTime: $task->matchesWorkTime,
 					requireResult: $task->requireResult,
+					checklistAutonumbering: $task->checklistAutonumbering,
 					replicate: true,
 					replicateParams: $task->replicateParams,
 					regularityType: $task->regularityType,
@@ -152,6 +154,7 @@ class ReplicationService
 	 * @throws TemplateNotFoundException
 	 * @throws TemplateUpdateException
 	 * @throws WrongTaskIdException
+	 * @throws ReplicationParametersNotConfiguredException
 	 */
 	public function setReplicationStateByTask(Entity\Task $task, int $userId): void
 	{
@@ -162,11 +165,10 @@ class ReplicationService
 
 		$forkedTemplateId = $task->forkedByTemplate?->getId();
 
-		$template =
-			$forkedTemplateId !== null
+		$template
+			= $forkedTemplateId !== null
 				? $this->templateRepository->getById($forkedTemplateId)
-				: $this->templateRepository->getByTaskId((int)$task->getId())
-		;
+				: $this->templateRepository->getByTaskId((int)$task->getId());
 
 		if ($template === null)
 		{
@@ -182,6 +184,7 @@ class ReplicationService
 	 * @throws TaskUpdateException
 	 * @throws TemplateUpdateException
 	 * @throws WrongTaskIdException
+	 * @throws ReplicationParametersNotConfiguredException
 	 */
 	public function setReplicationStateByTemplate(Entity\Template $template, int $userId): void
 	{
@@ -218,14 +221,50 @@ class ReplicationService
 	 * @throws WrongTaskIdException
 	 * @throws TemplateUpdateException
 	 * @throws TaskUpdateException
+	 * @throws ReplicationParametersNotConfiguredException
 	 */
 	private function setReplicationState(Entity\Template $template, int $userId, bool $replicate): void
 	{
-		$this->updateTemplateReplication($template, $userId, $replicate);
+		if ($replicate && empty($this->templateRepository->getReplicateParams((int)$template->getId())))
+		{
+			throw new ReplicationParametersNotConfiguredException(
+				'Replication parameters are not configured for the template',
+			);
+		}
 
+		$templateToUpdate = new Entity\Template(
+			id: (int)$template->getId(),
+			replicate: $replicate,
+		);
+		if (!$this->templateAccessService->canSave($userId, $templateToUpdate))
+		{
+			throw new TemplateUpdateException('ReplicationService: no permissions to update template');
+		}
+
+		$taskToUpdate = null;
 		if ($template->task !== null)
 		{
-			$this->updateTaskReplication($template->task, $userId, $replicate);
+			$taskToUpdate = new Entity\Task(
+				id: $template->task->getId(),
+				replicate: $replicate,
+			);
+			if (!$this->taskAccessService->canSave($userId, $taskToUpdate))
+			{
+				throw new TaskUpdateException('ReplicationService: no permissions to update task');
+			}
+		}
+
+		$this->updateTemplateService->update(
+			template: $templateToUpdate,
+			config: new Template\Action\Update\Config\UpdateConfig(userId: $userId),
+		);
+
+		if ($taskToUpdate !== null)
+		{
+			$this->updateTaskService->update(
+				task: $taskToUpdate,
+				config: new Task\Action\Update\Config\UpdateConfig(userId: $userId),
+			);
 		}
 	}
 
@@ -250,27 +289,6 @@ class ReplicationService
 		$this->updateTaskService->update(
 			task: $taskToUpdate,
 			config: new Task\Action\Update\Config\UpdateConfig(userId: $userId),
-		);
-	}
-
-	/**
-	 * @throws TemplateUpdateException
-	 */
-	private function updateTemplateReplication(Entity\Template $template, int $userId, bool $replicate): void
-	{
-		$templateToUpdate = new Entity\Template(
-			id: (int)$template->getId(),
-			replicate: $replicate,
-		);
-
-		if (!$this->templateAccessService->canSave($userId, $templateToUpdate))
-		{
-			throw new TemplateUpdateException('ReplicationService: no permissions to update template');
-		}
-
-		$this->updateTemplateService->update(
-			template: $templateToUpdate,
-			config: new Template\Action\Update\Config\UpdateConfig(userId: $userId),
 		);
 	}
 }

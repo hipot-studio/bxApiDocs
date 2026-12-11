@@ -10,6 +10,10 @@ use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 /**
  * The only read point of the table group membership.
  *
+ * The tables of a group come in the order of the group - SORT of the binding, then its ID - and a union of
+ * groups follows the order of the groups themselves - SORT of the group, then its ID. Every consumer shows
+ * that order as it is and sorts nothing on top of it.
+ *
  * The snapshot is built once per request and kept in a static field; the binding rows behind it
  * are read through the query cache of the data layer. Both layers are dropped by clearCache().
  */
@@ -21,11 +25,17 @@ final class TableGroupMembershipService
 
 	private static ?int $userTablesGroupId = null;
 
+	/** @var array<int, int> Position of the group in the list of groups by its id. */
+	private static array $groupPositions = [];
+
 	/**
 	 * Returns the union of the table codes of the given groups.
 	 *
 	 * Every group is answered by its binding rows, the user tables one included: the catalog takes no
 	 * part in this path at all.
+	 *
+	 * The groups are united in their own order whatever order they are passed in, and a table held by
+	 * several of them stays where the first of those groups puts it.
 	 *
 	 * @param int[] $groupIds
 	 *
@@ -33,10 +43,18 @@ final class TableGroupMembershipService
 	 */
 	public static function getTableCodesByGroupIds(array $groupIds): array
 	{
+		$groupIds = array_map('intval', $groupIds);
+		$positions = self::getGroupPositions();
+		usort(
+			$groupIds,
+			static fn(int $left, int $right): int =>
+				($positions[$left] ?? PHP_INT_MAX) <=> ($positions[$right] ?? PHP_INT_MAX),
+		);
+
 		$tableCodes = [];
 		foreach ($groupIds as $groupId)
 		{
-			foreach (self::getTableCodesByGroupId((int)$groupId) as $tableCode)
+			foreach (self::getTableCodesByGroupId($groupId) as $tableCode)
 			{
 				$tableCodes[$tableCode] = $tableCode;
 			}
@@ -46,7 +64,7 @@ final class TableGroupMembershipService
 	}
 
 	/**
-	 * Returns the table codes of the group.
+	 * Returns the table codes of the group in the order of the group.
 	 *
 	 * An unknown or non-positive group id gives an empty list, not an exception: the id comes from
 	 * the permission matrix and may outlive the group itself.
@@ -106,6 +124,7 @@ final class TableGroupMembershipService
 	{
 		self::$membership = null;
 		self::$userTablesGroupId = null;
+		self::$groupPositions = [];
 
 		TableGroupBindingTable::cleanCache();
 		TableGroupTable::cleanCache();
@@ -121,22 +140,44 @@ final class TableGroupMembershipService
 		return self::$membership;
 	}
 
+	/**
+	 * @return array<int, int>
+	 */
+	private static function getGroupPositions(): array
+	{
+		self::getMembership();
+
+		return self::$groupPositions;
+	}
+
 	private static function loadMembership(): TableGroupMembership
 	{
-		$userTablesGroup = TableGroupTable::getList([
-			'select' => ['ID'],
-			'filter' => [
-				'=CODE' => SystemTableGroupMap::getUserTablesGroupCode(),
-				'=TYPE' => TableGroupTable::GROUP_TYPE_SYSTEM,
-			],
-			'limit' => 1,
+		$groups = TableGroupTable::getList([
+			'select' => ['ID', 'CODE', 'TYPE'],
+			'order' => ['SORT' => 'ASC', 'ID' => 'ASC'],
 			'cache' => ['ttl' => self::CACHE_TTL],
-		])->fetch();
+		])->fetchAll();
 
-		self::$userTablesGroupId = $userTablesGroup ? (int)$userTablesGroup['ID'] : null;
+		self::$userTablesGroupId = null;
+		self::$groupPositions = [];
+		foreach ($groups as $position => $group)
+		{
+			$groupId = (int)$group['ID'];
+			self::$groupPositions[$groupId] = $position;
+
+			$isUserTablesGroup =
+				$group['TYPE'] === TableGroupTable::GROUP_TYPE_SYSTEM
+				&& $group['CODE'] === SystemTableGroupMap::getUserTablesGroupCode()
+			;
+			if ($isUserTablesGroup && self::$userTablesGroupId === null)
+			{
+				self::$userTablesGroupId = $groupId;
+			}
+		}
 
 		$rows = TableGroupBindingTable::getList([
 			'select' => ['GROUP_ID', 'TABLE_CODE'],
+			'order' => ['SORT' => 'ASC', 'ID' => 'ASC'],
 			'cache' => ['ttl' => self::CACHE_TTL],
 		])->fetchAll();
 

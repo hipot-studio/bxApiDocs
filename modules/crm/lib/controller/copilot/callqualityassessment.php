@@ -2,9 +2,6 @@
 
 namespace Bitrix\Crm\Controller\Copilot;
 
-use Bitrix\Bizproc\Starter\Dto\ContextDto;
-use Bitrix\Bizproc\Starter\Enum\Scenario as BizprocScenario;
-use Bitrix\Bizproc\Starter\Starter;
 use Bitrix\Crm\Controller\Base;
 use Bitrix\Crm\Controller\ErrorCode;
 use Bitrix\Crm\Controller\Timeline\AI;
@@ -16,24 +13,21 @@ use Bitrix\Crm\Copilot\AiQualityAssessment\ViewModeEnum;
 use Bitrix\Crm\Copilot\CallAssessment\CallAssessmentItem;
 use Bitrix\Crm\Copilot\CallAssessment\CallAssessmentItemChecker;
 use Bitrix\Crm\Copilot\CallAssessment\Controller\CopilotCallAssessmentController;
+use Bitrix\Crm\Copilot\ManualLaunch\AccessGuard;
+use Bitrix\Crm\Copilot\ManualLaunch\Admission;
+use Bitrix\Crm\Copilot\ManualLaunch\Availability;
 use Bitrix\Crm\Copilot\Pipeline\PipelineExecutor;
 use Bitrix\Crm\Copilot\Pipeline\StepContext;
 use Bitrix\Crm\Integration\AI\AIManager;
-use Bitrix\Crm\Integration\AI\Enum\GlobalSetting;
-use Bitrix\Crm\Integration\AI\ErrorCode as AIErrorCode;
 use Bitrix\Crm\Integration\AI\Operation\OperationState;
 use Bitrix\Crm\Integration\AI\Operation\Scenario;
 use Bitrix\Crm\Integration\AI\Operation\ScoreCall;
-use Bitrix\Crm\Integration\AI\Operation\ScoreCallV2;
 use Bitrix\Crm\Integration\AI\Result;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\MultiValueStoreService;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\ActionFilter\Scope;
-use Bitrix\Main\Engine\AutoWire\ExactParameter;
-use Bitrix\Main\Loader;
-use CCrmOwnerType;
 
 final class CallQualityAssessment extends Base
 {
@@ -48,19 +42,6 @@ final class CallQualityAssessment extends Base
 		return $filters;
 	}
 
-	public function getAutoWiredParameters(): array
-	{
-		return [
-			new ExactParameter(
-				ItemIdentifier::class,
-				'itemIdentifier',
-				static function($className, $ownerTypeId, $ownerId) {
-					return new ItemIdentifier($ownerTypeId, $ownerId);
-				}
-			),
-		];
-	}
-
 	// region Actions
 
 	/**
@@ -68,23 +49,33 @@ final class CallQualityAssessment extends Base
 	 *
 	 * @param int $activityId
 	 * @param int $assessmentSettingsId
-	 * @param ItemIdentifier $itemIdentifier
+	 * @param int $ownerTypeId
+	 * @param int $ownerId
 	 *
 	 * @return array|null
 	 */
 	public function getAction(
 		int $activityId,
 		int $assessmentSettingsId,
-		ItemIdentifier $itemIdentifier
+		int $ownerTypeId,
+		int $ownerId,
 	): ?array
 	{
 		$activity = $this->loadActivity(
 			$activityId,
-			$itemIdentifier->getEntityTypeId(),
-			$itemIdentifier->getEntityId()
+			$ownerTypeId,
+			$ownerId,
 		);
 		if (!$activity)
 		{
+			return null;
+		}
+
+		// The scoring of a call closed to the user retells the talk.
+		if ($this->isContentClosedToReader($activity))
+		{
+			$this->addError(ErrorCode::getNotFoundError());
+
 			return null;
 		}
 
@@ -101,8 +92,8 @@ final class CallQualityAssessment extends Base
 		{
 			return (new AI())->getCopilotCallQualityAction(
 				$activityId,
-				$itemIdentifier->getEntityTypeId(),
-				$itemIdentifier->getEntityId(),
+				$ownerTypeId,
+				$ownerId,
 				$quality->getJobId(),
 			);
 		}
@@ -115,6 +106,7 @@ final class CallQualityAssessment extends Base
 			return null;
 		}
 
+		$itemIdentifier = new ItemIdentifier($ownerTypeId, $ownerId);
 		$operationState = new OperationState($activityId, $itemIdentifier);
 		$prevAssessmentAvg = AiQualityAssessmentController::getInstance()->getPrevAvgAssessmentValue($activity['RESPONSIBLE_ID']);
 
@@ -149,48 +141,104 @@ final class CallQualityAssessment extends Base
 	 *
 	 * @param int $activityId
 	 * @param int $assessmentSettingsId
-	 * @param ItemIdentifier $itemIdentifier
+	 * @param int $ownerTypeId
+	 * @param int $ownerId
 	 *
 	 * @return Result|null
 	 */
 	public function doAssessmentAction(
 		int $activityId,
 		int $assessmentSettingsId,
-		ItemIdentifier $itemIdentifier
+		int $ownerTypeId,
+		int $ownerId,
 	): ?Result
 	{
-		$activity = $this->loadActivity(
-			$activityId,
-			$itemIdentifier->getEntityTypeId(),
-			$itemIdentifier->getEntityId()
-		);
-		if (!$activity)
+		$itemIdentifier = ItemIdentifier::createByParams($ownerTypeId, $ownerId);
+		if ($itemIdentifier === null)
 		{
+			$this->addError(ErrorCode::getOwnerNotFoundError());
+
 			return null;
 		}
 
+		$locator = ServiceLocator::getInstance();
+		$container = Container::getInstance();
+		$userId = $container->getContext()->getUserId();
+		if (!$container->getUserPermissions($userId)->activity()->canRead($activityId))
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+		$activity = $container->getActivityBroker()->getById($activityId);
+		if (!is_array($activity))
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+		$context = new StepContext(
+			activityId: $activityId,
+			userId: $userId,
+			scenarioName: Scenario::CALL_SCORING_SCENARIO,
+			isManualLaunch: true,
+			manualTarget: $itemIdentifier,
+			extra: [
+				'sourceOwnerTypeId' => (int)$activity['OWNER_TYPE_ID'],
+				'sourceOwnerId' => (int)$activity['OWNER_ID'],
+			],
+		);
+		if (!$locator->get(AccessGuard::class)->canRead($context))
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return null;
+		}
+		$activity = $this->loadActivity(
+			$activityId, $itemIdentifier->getEntityTypeId(), $itemIdentifier->getEntityId(),
+		);
+		if ($activity === null)
+		{
+			return null;
+		}
+		if ($this->isContentClosedToReader($activity))
+		{
+			$this->addError(ErrorCode::getNotFoundError());
+
+			return null;
+		}
+		AIManager::resetGlobalSettingsCache();
+		$scenario = Scenario::resolveCallScoringScenarioName();
+		$context = $context
+			->withScenarioName($scenario)
+			->withActivityProvider($activity['PROVIDER_ID'] ?? null)
+			->withExtra('originalActivityId', $activityId)
+			->withExtra('sourceOwnerTypeId', (int)$activity['OWNER_TYPE_ID'])
+			->withExtra('sourceOwnerId', (int)$activity['OWNER_ID'])
+			->withExtra('targetOwnerTypeId', $itemIdentifier->getEntityTypeId())
+			->withExtra('targetOwnerId', $itemIdentifier->getEntityId())
+			->withExtra('triggerDirection', (int)($activity['DIRECTION'] ?? 0))
+			->withExtra('assessmentSettingsId', $assessmentSettingsId)
+		;
+		$admission = $locator->get(Admission::class)->admit(
+			$context, AccessGuard::ENTRY_ASSESSMENT, $assessmentSettingsId, 'reassess',
+		);
+		if (!$admission->isSuccess())
+		{
+			$this->addManualLaunchErrors($admission->getErrors(), $scenario);
+
+			return null;
+		}
+		if (!in_array($itemIdentifier->getEntityTypeId(), AIManager::SUPPORTED_ENTITY_TYPE_IDS, true))
+		{
+			$this->addErrors(Availability::result($scenario, [Availability::UNSUPPORTED])->getErrors());
+
+			return null;
+		}
 		if (!$this->isUpdateEnable($itemIdentifier->getEntityTypeId(), $itemIdentifier->getEntityId()))
 		{
 			return null;
 		}
-
-		if (
-			!AIManager::isAiCallProcessingEnabled()
-			|| !in_array($itemIdentifier->getEntityTypeId(), AIManager::SUPPORTED_ENTITY_TYPE_IDS, true)
-		)
-		{
-			$this->addError(AIErrorCode::getAIEngineNotFoundError());
-
-			return null;
-		}
-
-		if (!AIManager::isEnabledInGlobalSettings(GlobalSetting::CallAssessment))
-		{
-			$this->addError(AIErrorCode::getAIDisabledError(['sliderCode' => Scenario::CALL_SCORING_SCENARIO_SLIDER_CODE]));
-
-			return null;
-		}
-
 		$entity = CopilotCallAssessmentController::getInstance()->getById($assessmentSettingsId);
 		if ($entity === null)
 		{
@@ -198,102 +246,124 @@ final class CallQualityAssessment extends Base
 
 			return null;
 		}
-
-		$item = CallAssessmentItem::createFromEntity($entity);
-		$checkerResult = CallAssessmentItemChecker::getInstance()
-			->setItem($item)
-			->run()
-		;
-
-		if (!$checkerResult->isSuccess())
+		$checker = CallAssessmentItemChecker::getInstance()->setItem(CallAssessmentItem::createFromEntity($entity))->run();
+		if (!$checker->isSuccess())
 		{
-			$this->addError($checkerResult->getError());
+			$this->addErrors($checker->getErrors());
 
 			return null;
 		}
 
-		if (AIManager::isCallScoringV2Enabled())
+		$admissionData = $admission->getData();
+		if (isset($admissionData['snapshot']))
 		{
-			return $this->fireCallAssessmentTrigger($activityId, $assessmentSettingsId);
+			$context = $context->withLaunchSnapshot($admissionData['snapshot'], 1);
 		}
-
-		return $this->launchLegacyCallScoring($activityId, $assessmentSettingsId);
-	}
-	// endregion
-
-	private function getCurrentUserId(): int
-	{
-		return $this->getCurrentUser()?->getId() ?? Container::getInstance()->getContext()->getUserId();
-	}
-
-	private function fireCallAssessmentTrigger(int $activityId, int $assessmentSettingsId): ?Result
-	{
-		$userId = $this->getCurrentUserId();
-		$target = new ItemIdentifier(CCrmOwnerType::Activity, $activityId);
-
-		if (!Loader::includeModule('bizproc'))
+		else
 		{
-			$this->addError(AIErrorCode::getAIEngineNotFoundError());
-
-			return (new Result(ScoreCallV2::TYPE_ID, $target, $userId, isPending: false))
-				->addError(AIErrorCode::getAIEngineNotFoundError())
-			;
+			$context = $context->withScenarioName($admissionData['plan']->effectiveScenario);
+			if ($context->getScenarioName() === Scenario::CALL_SCORING_V2_SCENARIO)
+			{
+				$context = $context->withExtra('manualCallAssessment', true);
+			}
 		}
-
-		$startResult = Starter::getByScenario(BizprocScenario::onEvent)
-			->setContext(new ContextDto('crm'))
-			->addEvent('CrmCallAssessmentTrigger', [], [
-				'ActivityId' => $activityId,
-				'AssessmentSettingsId' => $assessmentSettingsId,
-				'UserId' => $userId,
-			])
-			->start()
-		;
-
-		if (!$startResult->isSuccess())
+		$result = $locator->get(PipelineExecutor::class)->startOrResume($context);
+		if ($result?->isSuccess() === false)
 		{
-			$this->addErrors($startResult->getErrors());
-
-			return (new Result(ScoreCallV2::TYPE_ID, $target, $userId, isPending: false))
-				->addErrors($startResult->getErrors())
-			;
+			$this->addManualLaunchErrors($result->getErrors(), $scenario);
 		}
-
-		if (!$startResult->isTriggerApplied())
-		{
-			$this->addError(AIErrorCode::getAIEngineNotFoundError());
-
-			return (new Result(ScoreCallV2::TYPE_ID, $target, $userId, isPending: false))
-				->addError(AIErrorCode::getAIEngineNotFoundError())
-			;
-		}
-
-		return new Result(ScoreCallV2::TYPE_ID, $target, $userId, isPending: true);
-	}
-
-	private function launchLegacyCallScoring(int $activityId, int $assessmentSettingsId): ?Result
-	{
-		$executor = ServiceLocator::getInstance()->get(PipelineExecutor::class);
-		$context = new StepContext(
-			activityId: $activityId,
-			userId: $this->getCurrentUserId(),
-			scenarioName: Scenario::CALL_SCORING_SCENARIO,
-			isManualLaunch: true,
-		);
-
-		$result = $executor->startOrResume($context->withExtra('assessmentSettingsId', $assessmentSettingsId));
-
-		if ($assessmentSettingsId > 0 && $result?->getJobId() !== null)
+		if (!AIManager::isCallScoringV2Enabled() && $result?->isSuccess() && $result->getJobId() !== null)
 		{
 			$key = ScoreCall::generateJobCallAssessmentBindKey($result->getJobId(), $activityId);
 			MultiValueStoreService::getInstance()->set($key, $assessmentSettingsId);
 		}
 
-		if ($result?->isSuccess() === false)
-		{
-			$this->addErrors($result->getErrors());
-		}
-
 		return $result;
+	}
+
+	// endregion
+
+
+	private function addManualLaunchErrors(array $errors, string $scenario): void
+	{
+		foreach ($errors as $error)
+		{
+			if ($error->getCode() === Availability::READ_DENIED)
+			{
+				$this->addError(ErrorCode::getAccessDeniedError());
+			}
+			elseif (in_array($error->getCode(), [Availability::RESULT_CHANGED, Availability::UNSUPPORTED], true))
+			{
+				$customData = $error->getCustomData();
+				$hasWebContext =
+					is_array($customData)
+					&& ($customData['version'] ?? null) === 1
+					&& ($customData['scenario'] ?? null) === $scenario
+					&& is_array($customData['reasons'] ?? null)
+					&& array_is_list($customData['reasons'])
+					&& is_array($customData['missingPermissions'] ?? null)
+					&& array_is_list($customData['missingPermissions'])
+				;
+				$reasonCodes = [];
+				if ($hasWebContext)
+				{
+					foreach ($customData['reasons'] as $reason)
+					{
+						if (
+							!is_array($reason)
+							|| !is_string($reason['message'] ?? null)
+							|| !in_array($reason['code'] ?? null, [
+								Availability::PERMISSIONS_REQUIRED,
+								Availability::DISABLED,
+								Availability::SCENARIO_DISABLED,
+								Availability::READ_DENIED,
+								Availability::EDIT_DENIED,
+								Availability::UNSUPPORTED,
+								Availability::RESULT_CHANGED,
+							], true)
+							|| in_array($reason['code'], $reasonCodes, true)
+						)
+						{
+							$hasWebContext = false;
+
+							break;
+						}
+						$reasonCodes[] = $reason['code'];
+					}
+					$permissionOrder = \Bitrix\Crm\Copilot\ManualLaunch\PermissionMap::ORDER;
+					$previousPosition = -1;
+					foreach ($customData['missingPermissions'] as $permission)
+					{
+						$position = is_array($permission)
+							? array_search($permission['id'] ?? null, $permissionOrder, true)
+							: false
+						;
+						if (
+							$position === false
+							|| $position <= $previousPosition
+							|| !is_string($permission['name'] ?? null)
+						)
+						{
+							$hasWebContext = false;
+
+							break;
+						}
+						$previousPosition = $position;
+					}
+				}
+				if ($hasWebContext && in_array($error->getCode(), $reasonCodes, true))
+				{
+					$this->addError($error);
+				}
+				else
+				{
+					$this->addErrors(Availability::result($scenario, [$error->getCode()])->getErrors());
+				}
+			}
+			else
+			{
+				$this->addError($error);
+			}
+		}
 	}
 }

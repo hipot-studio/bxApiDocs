@@ -335,6 +335,8 @@ final class FileFactory
 				],
 			);
 
+			// Fail/duplicate files copy the user's own rows and are read back by CSVReader, so they keep
+			// the reader's escape semantics; only the generated example switches to RFC 4180 quoting.
 			return (new CSVWriter($filename))
 				->setIsFirstRowHasHeaders($importSettings->isFirstRowHasHeaders())
 				->setDelimiter($importSettings->getDelimiter());

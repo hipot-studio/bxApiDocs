@@ -184,6 +184,31 @@ class CCrmSearch
 			if($_k === 'COMMENTS')
 			{
 				$_v = CSearch::KillTags($_v);
+				if (is_string($_v))
+				{
+					$searchDatabase = CDatabase::GetModuleConnection('search');
+					$searchConnection = is_object($searchDatabase) ? $searchDatabase->getConnection() : null;
+					if ($searchConnection instanceof \Bitrix\Main\DB\Connection && $searchConnection->getType() === 'mysql')
+					{
+						$bodySupportsUtf8mb4 = $searchConnection->isUtf8mb4('b_search_content', 'BODY');
+						$searchableContentSupportsUtf8mb4 = $searchConnection->isUtf8mb4(
+							'b_search_content_text',
+							'SEARCHABLE_CONTENT',
+						);
+						if (!$bodySupportsUtf8mb4 || !$searchableContentSupportsUtf8mb4)
+						{
+							[$tableName, $columnName] = !$bodySupportsUtf8mb4
+								? ['b_search_content', 'BODY']
+								: ['b_search_content_text', 'SEARCHABLE_CONTENT'];
+							$_v = \Bitrix\Crm\Entity\CommentsStorage::prepareSearchContent(
+								$_v,
+								$tableName,
+								$columnName,
+								$searchConnection,
+							);
+						}
+					}
+				}
 			}
 			$_v = trim($_v);
 

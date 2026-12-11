@@ -9,7 +9,7 @@ use Bitrix\Main\Type\Date;
 use Bitrix\Market\AppFavoritesTable;
 use Bitrix\Market\Application\ApplicationLimit;
 use Bitrix\Market\History;
-use Bitrix\Market\Link;
+use Bitrix\Market\Internal\Enum\InstalledApplicationGroup;
 use Bitrix\Market\ListTemplates\BaseTemplate;
 use Bitrix\Market\ListTemplates\Category;
 use Bitrix\Market\ListTemplates\Collection;
@@ -17,7 +17,6 @@ use Bitrix\Market\ListTemplates\Favorites;
 use Bitrix\Market\ListTemplates\Installed;
 use Bitrix\Market\ListTemplates\Search;
 use Bitrix\Market\Loadable;
-use Bitrix\Market\PricePolicy;
 use Bitrix\Market\Toolbar;
 
 if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED !== true) {
@@ -60,6 +59,21 @@ class MarketList extends CBitrixComponent implements Controllerable, Loadable
 		}
 
 		$this->arResult['VIBE_PLUS_APPLICATION_LIMIT'] = $applicationLimit;
+		$this->appendApplicationLimitStatus($applicationLimit);
+	}
+
+	private function appendApplicationLimitStatus(array $applicationLimit): void
+	{
+		if (($this->arParams['IS_INSTALLED'] ?? null) !== 'Y')
+		{
+			return;
+		}
+
+		$status = ApplicationLimit::getUiStatus($applicationLimit);
+		if ($status !== null)
+		{
+			$this->arResult['APPLICATION_LIMIT_STATUS'] = $status;
+		}
 	}
 
 	public function getAjaxData($params): array
@@ -88,18 +102,23 @@ class MarketList extends CBitrixComponent implements Controllerable, Loadable
 		$rp = $params['REQUEST'] ?? [];
 		if (isset($params['IS_FAVORITES']) && $params['IS_FAVORITES'] == 'Y') {
 			$template = new Favorites($rp);
-		} else if (isset($params['IS_INSTALLED']) && $params['IS_INSTALLED'] == 'Y') {
+		}
+		elseif (isset($params['IS_INSTALLED']) && $params['IS_INSTALLED'] == 'Y') {
 			$template = new Installed($rp);
-		} else if (isset($params['IS_SEARCH']) && $params['IS_SEARCH'] == 'Y') {
+		}
+		elseif (isset($params['IS_SEARCH']) && $params['IS_SEARCH'] == 'Y') {
 			$template = new Search($rp);
-		} else if ($isCollectionId || $isCollectionCode) {
+		}
+		elseif ($isCollectionId || $isCollectionCode) {
 			$template = new Collection($rp);
 			if ($isCollectionId) {
 				$template->setCollectionId((int)$params['COLLECTION']);
-			} else {
+			}
+			else {
 				$template->setCollectionCode($params['COLLECTION_CODE']);
 			}
-		} else if (isset($params['CATEGORY']) && !empty($params['CATEGORY'])) {
+		}
+		elseif (isset($params['CATEGORY']) && !empty($params['CATEGORY'])) {
 			$template = new Category($rp);
 			$template->setCategoryCode($params['CATEGORY']);
 		}
@@ -109,42 +128,79 @@ class MarketList extends CBitrixComponent implements Controllerable, Loadable
 
 	private function prepareApps($params)
 	{
-		if (!is_array($this->arResult['APPS'])) {
+		if (!is_array($this->arResult['APPS'] ?? null))
+		{
 			return;
 		}
 
+		$priceProvider = new \Bitrix\Market\Public\Provider\ApplicationPricePolicyProvider();
 		$favoriteApps = AppFavoritesTable::getUserFavorites();
 		$culture = Context::getCurrent()->getCulture();
+		$groups = isset($this->arResult['groups']) ? array_keys($this->arResult['groups']) : [null];
+		foreach ($groups as $group)
+		{
+			$apps = $group === null ? $this->arResult['APPS'] : $this->arResult['groups'][$group]['apps'];
+			foreach ($apps as $key => $app)
+			{
+				$apps[$key] = $this->prepareApp($app, $group, $priceProvider, $favoriteApps, $culture);
+			}
+			if ($group === null)
+			{
+				$this->arResult['APPS'] = $apps;
+			}
+			else
+			{
+				$this->arResult['groups'][$group]['apps'] = $apps;
+			}
+		}
+	}
 
-		foreach ($this->arResult['APPS'] as &$appItem) {
-			$appItem['IS_FAVORITE'] = in_array($appItem['CODE'], $favoriteApps) ? 'Y' : 'N';
-
-			$appItem['PRICE_POLICY'] = PricePolicy::getByApp($appItem);
-			$appItem['PRICE_POLICY_NAME'] = PricePolicy::getName($appItem['PRICE_POLICY']);
-			$appItem['PRICE_POLICY_BLUE'] = ($appItem['PRICE_POLICY'] == PricePolicy::SUBSCRIPTION);
-
-			if (is_array($appItem['LABELS'])) {
-				foreach ($appItem['LABELS'] as &$label) {
-					if (isset($label['PREMIUM_UNTIL'])) {
-						try {
-							$date = new Date($label['PREMIUM_UNTIL'], 'd.m.Y');
-							$label['PREMIUM_UNTIL_FORMAT'] = $date->format($culture->getShortDateFormat());
-						} catch (ObjectException $e) {}
+	private function prepareApp(
+		array $app, ?string $group,
+		\Bitrix\Market\Public\Provider\ApplicationPricePolicyProvider $priceProvider,
+		array $favoriteApps, $culture,
+	): array
+	{
+		$app['IS_FAVORITE'] = in_array($app['CODE'], $favoriteApps) ? 'Y' : 'N';
+		$app = $priceProvider->projectApplication($app, $group);
+		if (is_array($app['LABELS'] ?? null))
+		{
+			foreach ($app['LABELS'] as $key => $label)
+			{
+				if (isset($label['PREMIUM_UNTIL']))
+				{
+					try
+					{
+						$date = new Date($label['PREMIUM_UNTIL'], 'd.m.Y');
+						$app['LABELS'][$key]['PREMIUM_UNTIL_FORMAT'] = $date->format($culture->getShortDateFormat());
 					}
+					catch (ObjectException $e) {}
 				}
 			}
 		}
-		unset($appItem);
-	}
 
+		return $app;
+	}
 	public function configureActions(): array
 	{
 		return [];
 	}
 
-	public function filterAppsAction($params, $filter, $order, $page): AjaxJson
+	public function filterAppsAction($params, $filter, $order, $page, $group = null): AjaxJson
 	{
 		$template = $this->getTemplateClass($params);
+		if ($group !== null)
+		{
+			if (
+				!$template instanceof Installed
+				|| !in_array($group, InstalledApplicationGroup::values(), true)
+				|| filter_var($page, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false
+			)
+			{
+				return AjaxJson::createError();
+			}
+			$template->setGroup($group);
+		}
 		if ($template instanceof BaseTemplate) {
 			$template->setFilter($filter);
 			$template->setOrder($order);
@@ -152,6 +208,14 @@ class MarketList extends CBitrixComponent implements Controllerable, Loadable
 			$template->setResult(true);
 			$this->arResult = $template->getInfo();
 			$this->prepareApps($params);
+
+			if (isset($this->arResult['groups']))
+			{
+				return AjaxJson::createSuccess([
+					'groups' => $this->arResult['groups'],
+					'apps_count' => (int)$this->arResult['CURRENT_APPS_CNT'],
+				]);
+			}
 
 			return AjaxJson::createSuccess([
 				'apps' => $this->arResult['APPS'],

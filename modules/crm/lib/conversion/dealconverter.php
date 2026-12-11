@@ -5,6 +5,9 @@ namespace Bitrix\Crm\Conversion;
 use Bitrix\Crm\Binding\EntityBinding;
 use Bitrix\Crm\EntityRequisite;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyFromFields;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyIntent;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\SaveActor;
 use Bitrix\Crm\Requisite\EntityLink;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Settings\ConversionSettings;
@@ -510,7 +513,12 @@ class DealConverter extends EntityConverter
 					}
 				}
 
-				$entityID = $entity->Add($fields, true, $this->getAddOptions());
+				$entityID = $this->addQuoteWithDiskCopy(
+					$fields,
+					function () use ($entity, &$fields): int {
+						return (int)$entity->Add($fields, true, $this->getAddOptions());
+					},
+				);
 				if($entityID <= 0)
 				{
 					throw new EntityConversionException(
@@ -559,6 +567,54 @@ class DealConverter extends EntityConverter
 		}
 
 		return false;
+	}
+
+	private function addQuoteWithDiskCopy(array &$fields, callable $save): int
+	{
+		$hasDiskMarkup = false;
+		foreach ($fields as $value)
+		{
+			foreach (is_array($value) ? $value : [$value] as $part)
+			{
+				if (is_string($part) && stripos($part, '[disk') !== false)
+				{
+					$hasDiskMarkup = true;
+					break 2;
+				}
+			}
+		}
+		if (!$hasDiskMarkup)
+		{
+			return (int)$save();
+		}
+
+		$source = Container::getInstance()->getFactory(\CCrmOwnerType::Deal)?->getItem((int)$this->entityID);
+		$targetFactory = Container::getInstance()->getFactory(\CCrmOwnerType::Quote);
+		if ($source === null || $targetFactory === null)
+		{
+			return (int)$save();
+		}
+
+		$userId = (int)$this->getUserID();
+		if ($userId < 1)
+		{
+			$userId = (int)($this->contextData['USER_ID'] ?? 0);
+		}
+		$plan = (new DiskCopyFromFields())->prepareForMappedConversion($source, $fields, $targetFactory, $userId);
+		$id = 0;
+		try
+		{
+			$id = (int)SaveActor::run($userId, static fn(): mixed => DiskCopyIntent::run($plan, $save));
+
+			return $id;
+		}
+		finally
+		{
+			if ($id <= 0)
+			{
+				$plan->cleanup();
+			}
+		}
 	}
 	/**
 	 * Preparation of conversion map for specified entity type.

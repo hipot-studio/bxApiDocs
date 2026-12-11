@@ -21,7 +21,7 @@ final class GetCommunicationsToolDto extends AbstractToolDto
 	 * calling the same thing differently cost the model mistakes it has no way of catching. That they
 	 * still agree is held by a case of `GetCommunicationsToolTest`.
 	 */
-	public const ENTITY_TYPES = ['contact', 'company', 'deal'];
+	public const ENTITY_TYPES = ['contact', 'company', 'deal', 'lead'];
 
 	public ?string $entityType = null;
 	public ?int $entityId = null;

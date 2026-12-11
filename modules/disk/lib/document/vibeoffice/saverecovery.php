@@ -626,12 +626,10 @@ final class SaveRecovery
 		{
 			return null;
 		}
-		$downloader = $this->downloader ?? new SavedFileDownloader(static function () use ($deadline): HttpClient {
-			$timeout = max(1, (int)ceil($deadline - hrtime(true) / 1e9));
-			$http = new HttpClient();
-			$http->setTimeout($timeout);
-			$http->setStreamTimeout($timeout);
+		$downloader = $this->downloader ?? new SavedFileDownloader(static function (): HttpClient {
+			$http = new Clients\SavedDownloadHttpClient();
 			$http->setHeader('Accept-Encoding', 'identity');
+
 			return $http;
 		});
 		$download = $downloader->download($url, $size, $deadline);

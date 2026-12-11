@@ -471,6 +471,7 @@ class CCrmEvent
 	public function Delete($ID, $arOptions = array())
 	{
 		global $USER;
+		$skipFiles = isset($arOptions['SKIP_FILES']) && $arOptions['SKIP_FILES'] === true;
 
 		if(isset($arOptions['CURRENT_USER']))
 		{
@@ -517,7 +518,10 @@ class CCrmEvent
 				$obRes = $this->cdb->Query("SELECT ID, FILES FROM b_crm_event WHERE ID = '$row[EVENT_ID]'");
 				if (($aRow = $obRes->Fetch()) !== false)
 				{
-					if (($arFiles = unserialize($aRow['FILES'], ['allowed_classes' => false])) !== false)
+					if (
+						!$skipFiles
+						&& ($arFiles = unserialize($aRow['FILES'], ['allowed_classes' => false])) !== false
+					)
 					{
 						foreach ($arFiles as $iFileId)
 							CFile::Delete((int) $iFileId);
@@ -575,7 +579,9 @@ class CCrmEvent
 
 		if(!empty($IDs))
 		{
-			$sql = 'UPDATE b_crm_event_relations SET ENTITY_ID = '.$dstEntityID.' WHERE EVENT_ID IN('.implode(',', $IDs).')';
+			$sql = 'UPDATE b_crm_event_relations SET ENTITY_ID = '.$dstEntityID
+				.' WHERE EVENT_ID IN('.implode(',', $IDs).')'
+				." AND ENTITY_TYPE = '{$entityTypeName}' AND ENTITY_ID = {$srcEntityID}";
 			$DB->Query($sql);
 		}
 	}

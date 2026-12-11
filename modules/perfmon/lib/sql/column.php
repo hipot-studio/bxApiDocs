@@ -544,7 +544,7 @@ class Column extends BaseObject
 			}
 			else
 			{
-				return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . "] not implemented. Change requested from [' . $this->body . '] to [' . $target->body . '].";
+				return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . '] not implemented. Change requested from [' . $this->body . '] to [' . $target->body . '].';
 			}
 		case 'ORACLE':
 			if (
@@ -584,10 +584,10 @@ class Column extends BaseObject
 			}
 			else
 			{
-				return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . "] not implemented. Change requested from [' . $this->body . '] to [' . $target->body . '].";
+				return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . '] not implemented. Change requested from [' . $this->body . '] to [' . $target->body . '].';
 			}
 		default:
-			return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . "] not implemented. Change requested from [' . $this->body . '] to [' . $target->body . '].";
+			return '// ' . get_class($this) . ':getModifyDdl for database type [' . $dbType . '] not implemented. Change requested from [' . $this->body . '] to [' . $target->body . '].';
 		}
 	}
 }

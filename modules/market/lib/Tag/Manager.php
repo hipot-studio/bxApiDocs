@@ -421,6 +421,36 @@ class Manager
 
 		return true;
 	}
+
+	public static function replaceByCodePrefix(string $moduleId, string $codePrefix, array $list): bool
+	{
+		static::saveList($list);
+		static::finalize();
+
+		$codes = array_flip(array_map('strval', array_column($list, 'CODE')));
+		$res = TagTable::getList(
+			[
+				'filter' => [
+					'=MODULE_ID' => $moduleId,
+				],
+				'select' => [
+					'ID',
+					'CODE',
+				],
+			]
+		);
+		while ($item = $res->fetch())
+		{
+			$code = (string)$item['CODE'];
+			if (str_starts_with($code, $codePrefix) && !isset($codes[$code]))
+			{
+				TagTable::delete($item['ID']);
+			}
+		}
+
+		return true;
+	}
+
 	/**
 	 * Sends event to load tags.
 	 *

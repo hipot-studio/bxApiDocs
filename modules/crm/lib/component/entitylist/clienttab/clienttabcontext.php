@@ -8,6 +8,7 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\EditorAdapter;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use CCrmOwnerType;
 
 /**
@@ -82,12 +83,50 @@ final class ClientTabContext
 			$owner === null
 			|| self::isClientOwnerInCategory($owner)
 			|| !Container::getInstance()->getUserPermissions()->item()->canReadItemIdentifier($owner)
+			|| self::isClosedToReader(
+				$ownerEntityTypeId,
+				$ownerEntityId,
+				$childEntityTypeId,
+				$owner->getCategoryId(),
+			)
 		)
 		{
 			return null;
 		}
 
 		return new self($childEntityTypeId, $owner);
+	}
+
+	/**
+	 * Whether the clients the tab lists are closed to the reader in the owner: the client field of the owner that
+	 * holds them is closed to him in its pipeline, and the tab would show the value of that field. The card does
+	 * not build such a tab, and a stale signed tab or a direct call gets no context. Costs nothing to a reader
+	 * nothing is hidden from.
+	 *
+	 * @param int|null $ownerCategoryId the pipeline of the owner when the caller has read it already
+	 */
+	public static function isClosedToReader(
+		int $ownerEntityTypeId,
+		int $ownerEntityId,
+		int $childEntityTypeId,
+		?int $ownerCategoryId = null,
+	): bool
+	{
+		$readerId = (int)Container::getInstance()->getContext()->getUserId();
+		if ($readerId <= 0)
+		{
+			return false;
+		}
+
+		$guard = new LegacyHistoryGuard();
+		if ($ownerCategoryId !== null)
+		{
+			$guard->rememberPipeline($ownerEntityTypeId, $ownerEntityId, $ownerCategoryId);
+		}
+
+		$closedClientTypeIds = $guard->closedClientTypeIdsOfRecord($ownerEntityTypeId, $ownerEntityId, $readerId);
+
+		return isset($closedClientTypeIds[$childEntityTypeId]);
 	}
 
 	public function getOwner(): ItemIdentifier

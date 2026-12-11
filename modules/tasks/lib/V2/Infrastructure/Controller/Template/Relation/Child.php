@@ -112,7 +112,7 @@ class Child extends BaseController
 		$permissions = $templateRightService->getTemplateRightsBatch(
 			userId: $this->userId,
 			templateIds: $templates->getIdList(),
-			rules: ['edit' => ActionDictionary::TEMPLATE_ACTIONS['edit']]
+			rules: ['edit' => ActionDictionary::TEMPLATE_ACTIONS['edit']],
 		);
 
 		$parentMap = $templateParentService->getParentIds($templates->getIdList());

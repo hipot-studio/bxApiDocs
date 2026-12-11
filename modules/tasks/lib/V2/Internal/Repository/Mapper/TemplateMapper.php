@@ -42,13 +42,16 @@ class TemplateMapper
 		?array $fileIds = null,
 		null|Task|Template $parent = null,
 		?array $params = null,
+		?array $dependsOn = null,
 	): Template
 	{
 		return new Template(
 			id: $templateObject->getId(),
 			task: $templateObject->getTaskId() > 0 ? new Task($templateObject->getTaskId()) : null,
+			taskId: $templateObject->getTaskId(),
 			title: $templateObject->getTitle(),
 			description: $templateObject->getDescription(),
+			descriptionInBbcode: $templateObject->getDescriptionInBbcode(),
 			creator: $members?->findOneById($templateObject->getCreatedBy()),
 			responsibleCollection: $members?->findAllByIds((array)$templateObject->getMembers()?->getResponsibleIds()),
 			deadlineAfter: $templateObject->getDeadlineAfter(),
@@ -58,12 +61,14 @@ class TemplateMapper
 			allowsTimeTracking: $templateObject->getAllowTimeTracking(),
 			matchesWorkTime: $templateObject->getMatchWorkTime(),
 			needsControl: $templateObject->getTaskControl(),
+			multitask: $templateObject->getMultitask(),
 			replicate: $templateObject->getReplicate(),
 			replicateParams: $this->replicateParamsMapper->mapToValueObject($templateObject->getReplicateParams()),
 			replicateCount: $templateObject->getTparamReplicationCount(),
 			regularityType: RegularityType::fromValue($templateObject->getReplicateType()),
 			group: $group,
 			estimatedTime: $templateObject->getTimeEstimate(),
+			dependsOn: $dependsOn,
 			tags: $tags,
 			parent: $parent instanceof Task ? $parent : null,
 			base: $parent instanceof Template ? $parent : null,
@@ -74,6 +79,12 @@ class TemplateMapper
 			accomplices: $members?->findAllByIds((array)$templateObject->getMembers()?->getAccompliceIds()),
 			auditors: $members?->findAllByIds((array)$templateObject->getMembers()?->getAuditorIds()),
 			siteId: $templateObject->getSiteId(),
+			status: $templateObject->getStatus(),
+			xmlId: $templateObject->getXmlId(),
+			addInReport: $templateObject->getAddInReport(),
+			stageId: $templateObject->getStageId(),
+			parentId: $parent instanceof Task ? $parent->id : null,
+			baseTemplateId: $parent instanceof Template ? $parent->id : null,
 			permissions: $permissions,
 			userFields: $this->userFieldMapper->mapToCollection($templateObject->collectValues()),
 			crmItemIds: $crmItemIds,
@@ -82,16 +93,20 @@ class TemplateMapper
 			containsSubTemplates: $aggregates['containsSubTemplates'] ?? null,
 			groupId: $templateObject->getGroupId(),
 			requireResult: $params['requireResult'] ?? null,
+			checklistAutonumbering: $params['checklistAutonumbering'] ?? null,
 		);
 	}
 
 	public function mapListItem(
 		TemplateObject $templateObject,
 		?UserCollection $members = null,
+		?array $dependsOn = null,
+		?array $subTemplates = null,
 	): Template
 	{
 		$values = $templateObject->collectValues();
 		$creatorId = $templateObject->getMembers()?->getOriginatorId();
+		$subTemplates ??= $templateObject->getSubTemplatesArray();
 
 		return new Template(
 			id: $templateObject->getId(),
@@ -109,7 +124,7 @@ class TemplateMapper
 			replicate: $templateObject->getReplicate(),
 			replicateParams: $this->replicateParamsMapper->mapToValueObject($templateObject->getReplicateParams()),
 			estimatedTime: $templateObject->getTimeEstimate(),
-			dependsOn: is_array($templateObject->getDependsOn()) ? $templateObject->getDependsOn() : null,
+			dependsOn: $dependsOn,
 			tags: $this->tagMapper->mapToCollection($templateObject->getTags()),
 			type: $this->typeMapper->mapToEnum($templateObject->getTparamType()),
 			fileIds: $templateObject->get(UserField::TASK_ATTACHMENTS),
@@ -118,21 +133,25 @@ class TemplateMapper
 			auditors: $members?->findAllByIds((array)$templateObject->getMembers()?->getAuditorIds()),
 			siteId: $templateObject->getSiteId(),
 			userFields: $this->userFieldMapper->mapToCollection($values),
-			containsSubTemplates: count($templateObject->getSubTemplatesArray()) > 0,
+			containsSubTemplates: count($subTemplates) > 0,
 			multitask: $templateObject->getMultitask(),
 			baseTemplateId: $templateObject->getBaseTemplateId(),
 			groupId: $templateObject->getGroupId(),
-			subTemplates: $this->subTemplateMapper->mapToCollection($templateObject->getSubTemplatesArray()),
+			subTemplates: $this->subTemplateMapper->mapToCollection($subTemplates),
 			status: $templateObject->getStatus(),
 			xmlId: $templateObject->getXmlId(),
 			addInReport: $templateObject->getAddInReport(),
 			replicationCount: $templateObject->getTparamReplicationCount(),
-			templateChildrenCount: $templateObject->getDirectChildrenCount(),
+			templateChildrenCount: count(array_filter(
+				$subTemplates,
+				static fn (array $subTemplate): bool => (int)$subTemplate['DIRECT'] === 1,
+			)),
 			scenario: $templateObject->getScenario()?->getScenario(),
 			taskId: $templateObject->getTaskId(),
 			parentId: $templateObject->getParentId(),
 			descriptionInBbcode: $templateObject->getDescriptionInBbcode(),
 			stageId: $templateObject->getStageId(),
+			responsibleLastName: $templateObject->getResponsible()?->getLastName(),
 		);
 	}
 }

@@ -23,6 +23,8 @@ final class DocumentController extends EntityController
 		{
 			$data['DOCUMENT_ID'] = $data['SETTINGS']['DOCUMENT_ID'];
 		}
+		// the item model keeps only non-timeline fields; the comment holds the title of a vanished document
+		$data['DOCUMENT_COMMENT'] = $data['COMMENT'] ?? null;
 		return parent::prepareHistoryDataModel($data, $options);
 	}
 

@@ -66,15 +66,14 @@ class User
 		if ($cache && $userId == $USER->GetId())
 		{
 			$key = 'MOBILE_LAST_ONLINE_' . $userId;
-			if (
-				isset(\Bitrix\Main\Application::getInstance()->getKernelSession()[$key])
-				&& (int)\Bitrix\Main\Application::getInstance()->getKernelSession()[$key] + 60 > time()
-			)
+			$session = \Bitrix\Main\Application::getInstance()->getKernelSession();
+			$lastOnline = $session->has($key) ? $session->get($key) : null;
+			if ($lastOnline !== null && (int)$lastOnline + 60 > time())
 			{
 				return false;
 			}
 
-			\Bitrix\Main\Application::getInstance()->getKernelSession()[$key] = time();
+			$session->set($key, time());
 		}
 
 		$time = time();

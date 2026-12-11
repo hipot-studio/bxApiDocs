@@ -100,6 +100,26 @@ class FlowMemberFacade
 	}
 
 	/**
+	 * Returns a source-code page with one bounded lookahead before user conversion.
+	 *
+	 * @throws FlowNotFoundException
+	 * @return array{accessCodes: list<string>, hasMore: bool}
+	 */
+	public function getTeamAccessCodesPage(int $flowId, int $offset, int $limit): array
+	{
+		$distributionType = $this->getDistributionTypeByFlowId($flowId);
+		$accessCodes = (new FlowDistributionServicesFactory($distributionType))
+			->getMemberProvider()
+			->getTeamAccessCodesForPagination($flowId, $offset, $limit + 1)
+		;
+
+		return [
+			'accessCodes' => array_slice($accessCodes, 0, $limit),
+			'hasMore' => count($accessCodes) > $limit,
+		];
+	}
+
+	/**
 	 * @throws FlowNotFoundException
 	 * @return string[]
 	 */
@@ -123,7 +143,8 @@ class FlowMemberFacade
 		$query = FlowMemberTable::query()
 			->setSelect(['FLOW_ID', 'ROLE'])
 			->where($this->getAccessCodeFilter($accessCode))
-			->setLimit($limit);
+			->setLimit($limit)
+		;
 
 		return $query->fetchCollection();
 	}

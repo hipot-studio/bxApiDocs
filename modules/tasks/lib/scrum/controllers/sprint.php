@@ -376,6 +376,14 @@ class Sprint extends Controller
 
 		$sprintId = (is_numeric($post['sprintId']) ? (int) $post['sprintId'] : 0);
 		$name = (is_string($post['name']) ? $post['name'] : '');
+		if ($name !== '' && trim($name) === '')
+		{
+			$this->errorCollection->setError(new Error(
+				Loc::getMessage('TASKS_SCRUM_SPRINT_NAME_REQUIRED'),
+				self::ERROR_COULD_NOT_START_SPRINT
+			));
+			return null;
+		}
 		$dateStart = (is_numeric($post['dateStart']) ? (int) $post['dateStart'] : 0);
 		$dateEnd = (is_numeric($post['dateEnd']) ? (int) $post['dateEnd'] : 0);
 

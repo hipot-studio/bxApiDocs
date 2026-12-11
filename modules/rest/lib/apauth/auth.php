@@ -19,7 +19,6 @@ use Bitrix\Rest\Engine\Access;
 use Bitrix\Rest\Engine\Access\HoldEntity;
 use Bitrix\Rest\Internal\Entity\SystemUser\ResourceType;
 use Bitrix\Rest\Internal\Exception\Payment\FeatureNotAvailableOnCurrentPlanExceptionInterface;
-use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
 use Bitrix\Rest\Internal\Repository\SystemUser\SystemUserRepository;
 use Bitrix\Rest\Internal\Service;
 use Throwable;
@@ -96,7 +95,6 @@ class Auth
 			if (!$error)
 			{
 				$passwordId = (int)$tokenInfo['password_id'];
-				$upsellUserId = (int)($tokenInfo['user_id'] ?? 0);
 
 				try
 				{
@@ -137,10 +135,6 @@ class Auth
 						}
 					}
 
-					$tokenInfo = static::appendUpsellProjection(
-						$tokenInfo,
-						userId: $upsellUserId,
-					);
 					$error = true;
 				}
 			}
@@ -186,28 +180,6 @@ class Auth
 		}
 
 		return false;
-	}
-
-	private static function appendUpsellProjection(
-		array $tokenInfo,
-		?\Closure $projectionResolver = null,
-		int $userId = 0,
-	): array
-	{
-		$projectionResolver ??= static fn(int $resolvedUserId) => (new TariffAccessService())
-			->getUpsellProjection($resolvedUserId)
-		;
-
-		try
-		{
-			$projection = $projectionResolver($userId);
-		}
-		catch (\Throwable)
-		{
-			return $tokenInfo;
-		}
-
-		return $projection === null ? $tokenInfo : array_replace($tokenInfo, $projection->toArray());
 	}
 
 	protected static function check($auth, $scope)

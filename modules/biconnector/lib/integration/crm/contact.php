@@ -3,7 +3,9 @@
 namespace Bitrix\BIConnector\Integration\Crm;
 
 use Bitrix\Crm\StatusTable;
+use Bitrix\BIConnector\DataSource\FieldEntity;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class Contact
 {
@@ -67,6 +69,7 @@ class Contact
 					'IS_PRIMARY' => 'Y',
 					'FIELD_NAME' => 'C.ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::CONTACT,
 				],
 				//DATE_CREATE DATETIME NULL,
 				'DATE_CREATE' => [
@@ -85,11 +88,15 @@ class Contact
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'C.CREATED_BY_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::USER,
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'CREATED_BY_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', nullif(UC.NAME, \'\'), nullif(UC.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UC',
 					'JOIN' => 'INNER JOIN b_user UC ON UC.ID = C.CREATED_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UC ON UC.ID = C.CREATED_BY_ID',
@@ -98,6 +105,8 @@ class Contact
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'C.CREATED_BY_ID', "']'") . ', nullif(UC.NAME, \'\'), nullif(UC.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UC',
 					'JOIN' => 'INNER JOIN b_user UC ON UC.ID = C.CREATED_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UC ON UC.ID = C.CREATED_BY_ID',
@@ -107,11 +116,15 @@ class Contact
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'C.MODIFY_BY_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::USER,
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'MODIFIED_BY_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN C.MODIFY_BY_ID is null THEN null ELSE concat_ws(\' \', nullif(UM.NAME, \'\'), nullif(UM.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UM',
 					'JOIN' => 'INNER JOIN b_user UM ON UM.ID = C.MODIFY_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UM ON UM.ID = C.MODIFY_BY_ID',
@@ -120,6 +133,8 @@ class Contact
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN C.MODIFY_BY_ID is null THEN null ELSE concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'C.MODIFY_BY_ID', "']'") . ', nullif(UM.NAME, \'\'), nullif(UM.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UM',
 					'JOIN' => 'INNER JOIN b_user UM ON UM.ID = C.MODIFY_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UM ON UM.ID = C.MODIFY_BY_ID',
@@ -129,11 +144,15 @@ class Contact
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'C.ASSIGNED_BY_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::USER,
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'ASSIGNED_BY_NAME' => [
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN C.ASSIGNED_BY_ID is null THEN null ELSE concat_ws(\' \', nullif(UA.NAME, \'\'), nullif(UA.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UA',
 					'JOIN' => 'INNER JOIN b_user UA ON UA.ID = C.ASSIGNED_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UA ON UA.ID = C.ASSIGNED_BY_ID',
@@ -142,6 +161,8 @@ class Contact
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'CASE WHEN C.ASSIGNED_BY_ID is null THEN null ELSE concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'C.ASSIGNED_BY_ID', "']'") . ', nullif(UA.NAME, \'\'), nullif(UA.LAST_NAME, \'\')) END',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UA',
 					'JOIN' => 'INNER JOIN b_user UA ON UA.ID = C.ASSIGNED_BY_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_user UA ON UA.ID = C.ASSIGNED_BY_ID',
@@ -157,6 +178,7 @@ class Contact
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'C.COMPANY_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::COMPANY,
 				],
 				//SOURCE_ID VARCHAR (50) DEFAULT NULL,
 				'SOURCE_ID' => [
@@ -272,6 +294,7 @@ class Contact
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'C.LEAD_ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::LEAD,
 				],
 				//EXPORT CHAR (1) DEFAULT 'N',
 				'EXPORT' => [

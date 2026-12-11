@@ -296,11 +296,13 @@ class CrmAutomatedSolutionListComponent extends Base
 		Collection::normalizeArrayValuesByInt($automatedSolutionIds);
 
 		$solutionIdToTypeIdsMap = $this->manager->getBoundTypeIdsForMultipleAutomatedSolutions($automatedSolutionIds);
+		$solutionIdToAdditionalTypeIdsMap = $this->manager->getAdditionalTypeIdsForMultipleAutomatedSolutions(
+			$automatedSolutionIds,
+		);
 		foreach ($rawRows as &$row)
 		{
-			$typeIds = $solutionIdToTypeIdsMap[$row['ID']] ?? [];
-
-			$row['TYPE_IDS'] = $typeIds;
+			$row['TYPE_IDS'] = $solutionIdToTypeIdsMap[$row['ID']] ?? [];
+			$row['ADDITIONAL_TYPE_IDS'] = $solutionIdToAdditionalTypeIdsMap[$row['ID']] ?? [];
 		}
 		unset($row);
 
@@ -310,9 +312,12 @@ class CrmAutomatedSolutionListComponent extends Base
 		}
 
 		$allTypeIds = [];
-		foreach ($solutionIdToTypeIdsMap as $typeIds)
+		foreach ([$solutionIdToTypeIdsMap, $solutionIdToAdditionalTypeIdsMap] as $map)
 		{
-			$allTypeIds = array_merge($allTypeIds, $typeIds);
+			foreach ($map as $typeIds)
+			{
+				$allTypeIds = array_merge($allTypeIds, $typeIds);
+			}
 		}
 		$allTypeIds = array_unique($allTypeIds);
 
@@ -326,10 +331,12 @@ class CrmAutomatedSolutionListComponent extends Base
 
 		foreach ($rawRows as &$row)
 		{
-			$typeIds = $solutionIdToTypeIdsMap[$row['ID']] ?? [];
-
-			$row['LAST_ACTIVITY_TIME'] = $this->findMaxLastActivityTime($typeIds, $typeIdToLastActivityTimeMap);
+			$row['LAST_ACTIVITY_TIME'] = $this->findMaxLastActivityTime(
+				array_merge($row['TYPE_IDS'], $row['ADDITIONAL_TYPE_IDS']),
+				$typeIdToLastActivityTimeMap,
+			);
 		}
+		unset($row);
 
 		return $rawRows;
 	}

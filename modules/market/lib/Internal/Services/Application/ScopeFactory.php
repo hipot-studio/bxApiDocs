@@ -15,6 +15,11 @@ class ScopeFactory
 			return new Scope\AiAdminScope($scopeKey, $scopeName);
 		}
 
+		if ($scopeKey === 'appform')
+		{
+			return new Scope\AppFormScope($scopeKey, $scopeName);
+		}
+
 		return new Scope\BasicScope($scopeKey, $scopeName);
 	}
 }

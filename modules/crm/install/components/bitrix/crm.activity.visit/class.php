@@ -111,7 +111,9 @@ class CrmActivityVisitComponent extends \CBitrixComponent implements Main\Errora
 			$imageDescriptor['name'] = 'contact_'.$ownerId.'_image.png';
 			if(CFile::CheckImageFile($imageDescriptor) === null)
 			{
-				$imageId = CFile::SaveFile($imageDescriptor, 'crm');
+				$container = Crm\Service\Container::getInstance();
+				$photoField = $container->getFactory(CCrmOwnerType::Contact)->getFieldsCollection()->getField('PHOTO');
+				$imageId = $container->getFileUploader()->saveFilePersistently($photoField, $imageDescriptor);
 				if ($imageId > 0)
 				{
 					$contact = new CCrmContact();

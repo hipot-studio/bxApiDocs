@@ -39,7 +39,12 @@ use Bitrix\Main\ArgumentException;
 
 final class PayloadFactory
 {
-	public static function build(int $code, ?int $userId, ItemIdentifier $identifier): PayloadInterface
+	public static function build(
+		int $code,
+		?int $userId,
+		ItemIdentifier $identifier,
+		?int $sourceLeadId = null,
+	): PayloadInterface
 	{
 		$v2FeatureEnabled = Feature::enabled(Feature\CallScoringV2::class);
 
@@ -61,7 +66,7 @@ final class PayloadFactory
 			FillRepeatSaleTips::TYPE_ID, Sandbox\FillRepeatSaleTips::TYPE_ID => new RepeatSalesPrompt($userId, $identifier),
 			ScreeningRepeatSaleItem::TYPE_ID => new RepeatSalesScreeningItem($userId, $identifier),
 			AnalyzeCommunication::TYPE_ID => new ClientDialogueActionExtraction($userId, $identifier),
-			GenerateClientSummary::TYPE_ID => new ClientSummary($userId, $identifier),
+			GenerateClientSummary::TYPE_ID => new ClientSummary($userId, $identifier, sourceLeadId: $sourceLeadId),
 			default => $throwException(),
 		};
 	}

@@ -104,6 +104,7 @@ final class MatchByPosition implements StageMatchingStrategy
 						$stage->semantics,
 						$stage->sort,
 						$stage->isSystem,
+						$lastUpdated->description,
 					);
 
 					unset($toUpdate[$lastUpdatedStored->stageId]);
@@ -145,6 +146,7 @@ final class MatchByPosition implements StageMatchingStrategy
 			$stage->semantics,
 			$stage->sort,
 			$stage->isSystem,
+			$item->description,
 		);
 	}
 
@@ -173,6 +175,7 @@ final class MatchByPosition implements StageMatchingStrategy
 			PhaseSemantics::PROCESS,
 			$insertionPoint->sort,
 			false,
+			$item->description,
 		);
 	}
 }

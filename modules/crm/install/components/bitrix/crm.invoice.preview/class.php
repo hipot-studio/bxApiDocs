@@ -74,6 +74,14 @@ class CrmInvoicePreviewComponent extends \CBitrixComponent
 
 	public function executeComponent()
 	{
+		if (\Bitrix\Crm\Component\DisableHelpers\OldInvoiceAccess::shouldCloseUi())
+		{
+			$this->arResult = [];
+			$url = \Bitrix\Crm\Component\DisableHelpers\OldInvoiceAccess::getExportUrl();
+			echo '<a href="', htmlspecialcharsbx($url), '">', htmlspecialcharsbx($url), '</a>';
+			return;
+		}
+
 		$this->prepareData();
 		if($this->arResult['ID'] > 0)
 		{

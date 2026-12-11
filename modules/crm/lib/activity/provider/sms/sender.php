@@ -90,7 +90,7 @@ final class Sender
 		}
 
 		$additionalFields = $this->getAdditionalFields();
-		$toCorrespondent = $this->getToCorrespondent($channel, $message, $additionalFields);
+		$toCorrespondent = $this->getToCorrespondent($channel, $message, $additionalFields, $checkUserPermissions);
 		if (!$toCorrespondent)
 		{
 			$result->addError(new Error(Loc::getMessage('CRM_ACTIVITY_PROVIDER_SMS_WRONG_TO')));
@@ -140,6 +140,7 @@ final class Sender
 		Channel $channel,
 		MessageDto $message,
 		array $additionalFields,
+		bool $checkUserPermissions = false,
 	): ?Channel\Correspondents\To
 	{
 		foreach ($channel->getToList() as $toListItem)
@@ -155,11 +156,33 @@ final class Sender
 
 			if ($toListItem->getAddress()->getValue() === $message->to)
 			{
+				if ($checkUserPermissions && $this->isClosedRecipient($toListItem))
+				{
+					return null;
+				}
+
 				return $toListItem;
 			}
 		}
 
 		return null;
+	}
+
+	/**
+	 * A client the sender may not see in the record is no one he may write to from it, and neither is an address
+	 * of a type closed to him in the record that holds it.
+	 */
+	private function isClosedRecipient(Channel\Correspondents\To $to): bool
+	{
+		$source = $to->getAddressSource();
+
+		return Channel\Correspondents\ToRepository::isClosedRecipient(
+			$this->owner,
+			$source->getEntityTypeId(),
+			$source->getEntityId(),
+			null,
+			(string)$to->getAddress()->getTypeId(),
+		);
 	}
 
 	private function createFacilitator(Channel $channel, MessageDto $message): ?SendFacilitator

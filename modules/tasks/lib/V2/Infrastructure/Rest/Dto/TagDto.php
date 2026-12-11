@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Tasks\V2\Infrastructure\Rest\Dto;
 
+use Bitrix\Rest\V3\Attribute\Editable;
 use Bitrix\Rest\V3\Attribute\Filterable;
 use Bitrix\Rest\V3\Attribute\RelationToOne;
 use Bitrix\Rest\V3\Attribute\Sortable;
@@ -15,6 +16,7 @@ class TagDto extends Dto
 {
 	#[Filterable, Sortable]
 	public ?int $id;
+	#[Editable]
 	public string $name;
 	public ?int $ownerId;
 	#[RelationToOne('ownerId', 'id')]

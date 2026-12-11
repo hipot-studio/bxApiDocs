@@ -7,7 +7,6 @@ namespace Bitrix\Crm\V2\Internal\Service\Item\Operation;
 use Bitrix\Crm\Item as LegacyItem;
 use Bitrix\Crm\Service\Context;
 use Bitrix\Crm\Service\Container;
-use Bitrix\Crm\Service\FileUploader;
 use Bitrix\Crm\Service\Operation;
 use Bitrix\Crm\Service\Operation\TransactionWrapper;
 use Bitrix\Crm\Service\UserPermissions;
@@ -131,10 +130,36 @@ final class PreparedItemOperation
 		$fileUploader = Container::getInstance()->getFileUploader();
 		$fileUploader->beginDeferredPersistentDeletions();
 
-		return (new TransactionWrapper($this->operation))->launchWithCallbacks(
-			launcher: fn(): Result => $this->launch($observer),
-			onRollback: fn(): FileUploader => $fileUploader->rollbackDeferredPersistentDeletions(),
-			afterCommit: fn(): FileUploader => $fileUploader->commitDeferredPersistentDeletions(),
-		);
+		$wrapper = new TransactionWrapper($this->operation);
+		$frameClosed = false;
+		try
+		{
+			return $wrapper->launchWithCallbacks(
+				launcher: fn(): Result => $this->launch($observer),
+				onRollback: static function () use ($fileUploader, &$frameClosed): void {
+					$frameClosed = true;
+					$fileUploader->rollbackDeferredPersistentDeletions();
+				},
+				afterCommit: static function () use ($fileUploader, &$frameClosed): void {
+					$frameClosed = true;
+					$fileUploader->commitDeferredPersistentDeletions();
+				},
+			);
+		}
+		finally
+		{
+			if (!$frameClosed)
+			{
+				$frameClosed = true;
+				if ($wrapper->isCommitted())
+				{
+					$fileUploader->commitDeferredPersistentDeletions();
+				}
+				else
+				{
+					$fileUploader->rollbackDeferredPersistentDeletions();
+				}
+			}
+		}
 	}
 }

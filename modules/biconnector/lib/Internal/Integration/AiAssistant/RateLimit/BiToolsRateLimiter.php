@@ -2,7 +2,12 @@
 
 namespace Bitrix\BIConnector\Internal\Integration\AiAssistant\RateLimit;
 
+use Bitrix\BIConnector\Internal\Model\SqlLabRestRateLimitTable;
+use Bitrix\BIConnector\Internal\Services\Builder\BuilderLockManager;
+use Bitrix\BIConnector\Internal\Services\SqlLab\MasterConnectionTrait;
+use Bitrix\BIConnector\Internal\Services\SqlLab\SqlLabLockManager;
 use Bitrix\Main\Data\Cache;
+use Bitrix\Main\Type\DateTime;
 
 /**
  * Per-user sliding-window rate limiter for the AI-assistant BI tools.
@@ -21,19 +26,40 @@ use Bitrix\Main\Data\Cache;
  * {@see self::DESTRUCTIVE_MAX_OBJECTS}. Repeating the same object costs nothing,
  * so a retry after a transport failure is never locked out.
  *
- * The window state (a list of Unix timestamps, or object key => first-seen
- * timestamp pairs for the destructive window) is stored in
+ * The destructive window is kept in the database, one row per counted object
+ * with its first-seen time, and is read, checked and written under a named lock
+ * per user: parallel calls cannot all take its last free place, and neither a
+ * disabled cache nor a cache refresh empties it.
+ *
+ * The shared call window (a list of Unix timestamps) is stored in
  * {@see \Bitrix\Main\Data\Cache} with a TTL equal to the window, mirroring
  * {@see \Bitrix\AiAssistant\External\AiNode\Limiter\RateLimiter}.
  */
 class BiToolsRateLimiter
 {
+	use MasterConnectionTrait;
+
 	public const WINDOW_SECONDS = 60;
 	public const MAX_REQUESTS = 60;
 	public const DESTRUCTIVE_MAX_OBJECTS = 10;
 
 	private const CACHE_DIR = '/biconnector/ai_tools_ratelimit/';
-	private const DESTRUCTIVE_CACHE_DIR = '/biconnector/ai_tools_destructive_ratelimit/';
+	public const DESTRUCTIVE_KEY_PREFIX = 'destructive:';
+	private const DESTRUCTIVE_LOCK_PREFIX = 'biconnector_bi_destructive_';
+	private const DESTRUCTIVE_LOCK_TIMEOUT_SECONDS = 2;
+
+	private readonly SqlLabLockManager $lockManager;
+	private readonly bool $ownsLockManager;
+
+	/**
+	 * By default the lock takes a session of its own on MySQL before 5.7.5, where a second lock of one
+	 * session would drop the first: it neither loses nor drops a lock its caller holds.
+	 */
+	public function __construct(?SqlLabLockManager $lockManager = null)
+	{
+		$this->ownsLockManager = $lockManager === null;
+		$this->lockManager = $lockManager ?? new BuilderLockManager(1);
+	}
 
 	/**
 	 * Registers the current call for the given user and reports whether it is
@@ -78,20 +104,73 @@ class BiToolsRateLimiter
 	 * let a repeated call extend the window indefinitely, and rejecting it would
 	 * lock out the retry that recovers from a failed attempt.
 	 *
+	 * A call that could not take the lock of the window or read it is refused with a retry in a second:
+	 * an irreversible operation does not run on a count it could not check.
+	 *
 	 * @param int $userId User whose destructive operations are being counted.
 	 * @param string $objectKey Identifies the object across calls, e.g. `dashboard:12`.
 	 * @return array{allowed: bool, retryAfter: int} Same shape as {@see self::consume()}.
 	 */
 	public function consumeObject(int $userId, string $objectKey): array
 	{
-		$key = $this->getDestructiveCacheKey($userId);
-		$cacheDir = $this->getDestructiveCacheDir($userId);
-		$now = time();
-
-		$window = self::filterPairsWithinWindow($this->read($key, $cacheDir), $now);
-
-		if (!array_key_exists($objectKey, $window))
+		$lockName = self::DESTRUCTIVE_LOCK_PREFIX . $userId;
+		if (!$this->lockManager->acquire($lockName, self::DESTRUCTIVE_LOCK_TIMEOUT_SECONDS))
 		{
+			return [
+				'allowed' => false,
+				'retryAfter' => 1,
+			];
+		}
+
+		try
+		{
+			return $this->consumeObjectLocked($userId, $objectKey);
+		}
+		catch (\Throwable)
+		{
+			return [
+				'allowed' => false,
+				'retryAfter' => 1,
+			];
+		}
+		finally
+		{
+			$this->lockManager->release($lockName);
+			if ($this->ownsLockManager && $this->lockManager instanceof BuilderLockManager)
+			{
+				$this->lockManager->close();
+			}
+		}
+	}
+
+	private function consumeObjectLocked(int $userId, string $objectKey): array
+	{
+		return $this->withMaster(function () use ($userId, $objectKey): array {
+			$now = time();
+			$prefix = self::DESTRUCTIVE_KEY_PREFIX . $userId . ':';
+			$rows = SqlLabRestRateLimitTable::query()
+				->setSelect(['ID', 'DIMENSION_KEY', 'WINDOW_START'])
+				->whereLike('DIMENSION_KEY', $prefix . '%')
+				->fetchAll()
+			;
+
+			$stored = [];
+			foreach ($rows as $row)
+			{
+				$stored[substr($row['DIMENSION_KEY'], strlen($prefix))] = [
+					'id' => (int)$row['ID'],
+					'firstSeen' => $row['WINDOW_START']->getTimestamp(),
+				];
+			}
+			$window = self::filterPairsWithinWindow(
+				array_map(static fn(array $entry): int => $entry['firstSeen'], $stored),
+				$now,
+			);
+
+			if (array_key_exists($objectKey, $window))
+			{
+				return ['allowed' => true, 'retryAfter' => 0];
+			}
 			if (count($window) >= self::DESTRUCTIVE_MAX_OBJECTS)
 			{
 				return [
@@ -100,15 +179,31 @@ class BiToolsRateLimiter
 				];
 			}
 
-			$window[$objectKey] = $now;
-		}
+			$this->countObject($prefix . $objectKey, $stored[$objectKey]['id'] ?? null, $now);
+			foreach (array_diff_key($stored, $window, [$objectKey => true]) as $expired)
+			{
+				SqlLabRestRateLimitTable::delete($expired['id']);
+			}
 
-		$this->write($key, $cacheDir, $window);
+			return ['allowed' => true, 'retryAfter' => 0];
+		});
+	}
 
-		return [
-			'allowed' => true,
-			'retryAfter' => 0,
+	private function countObject(string $key, ?int $id, int $now): void
+	{
+		$fields = [
+			'WINDOW_START' => DateTime::createFromTimestamp($now),
+			'REQUEST_COUNT' => 1,
+			'UPDATED_AT' => DateTime::createFromTimestamp($now),
 		];
+		$result = $id === null
+			? SqlLabRestRateLimitTable::add(['DIMENSION_KEY' => $key] + $fields)
+			: SqlLabRestRateLimitTable::update($id, $fields)
+		;
+		if (!$result->isSuccess())
+		{
+			throw new \RuntimeException('Destructive budget storage is unavailable');
+		}
 	}
 
 	/**
@@ -193,19 +288,9 @@ class BiToolsRateLimiter
 		return 'bi_tools_rate_' . $userId;
 	}
 
-	private function getDestructiveCacheKey(int $userId): string
-	{
-		return 'bi_tools_destructive_rate_' . $userId;
-	}
-
 	private function getCacheDir(int $userId): string
 	{
 		return self::CACHE_DIR . $this->getUserShard($userId);
-	}
-
-	private function getDestructiveCacheDir(int $userId): string
-	{
-		return self::DESTRUCTIVE_CACHE_DIR . $this->getUserShard($userId);
 	}
 
 	private function getUserShard(int $userId): string

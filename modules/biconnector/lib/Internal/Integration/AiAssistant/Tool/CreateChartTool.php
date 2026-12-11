@@ -215,6 +215,7 @@ final class CreateChartTool extends BaseBiTool
 					'viz_type' => (string)($args['vizType'] ?? ''),
 					'name' => (string)($args['name'] ?? ''),
 				],
+				$response->getSourceError(),
 			);
 		}
 

@@ -2,6 +2,7 @@
 
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\ModuleManager;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Market\AppFavoritesTable;
 use Bitrix\Market\Application\Action;
@@ -13,10 +14,10 @@ use Bitrix\Market\Application\ApplicationLimit;
 use Bitrix\Market\Application\Versions;
 use Bitrix\Market\Detail\DetailType;
 use Bitrix\Market\Menu;
+use Bitrix\Market\PricePolicy;
 use Bitrix\Market\Subscription\Status;
 use Bitrix\Rest\AppTable;
 use Bitrix\Rest\Engine\Access;
-use Bitrix\Rest\Internal\Integration\Bitrix24\UpsellHelperCodeProvider;
 use Bitrix\Rest\Marketplace\Client;
 use Bitrix\Rest\Marketplace\Url;
 use Bitrix\Market\Internal;
@@ -47,6 +48,26 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 	private function isAppInstalled(): bool
 	{
 		return $this->appInstalled;
+	}
+
+	public static function getProjectSubscriptionActions(
+		array $accessAction,
+		array $pricePolicyAction,
+		string $delivery = '',
+	): array
+	{
+		$result = [
+			'ACCESS_ACTION' => $accessAction,
+			'ACCESS_HELPER_CODE' => $accessAction['code'] ?? '',
+			'PRICE_POLICY_ACTION' => $pricePolicyAction,
+			'PRICE_POLICY_SLIDER' => $pricePolicyAction['code'] ?? '',
+		];
+		if (in_array($delivery, ['cloud', 'box'], true))
+		{
+			$result['SUBSCRIPTION_DELIVERY'] = $delivery;
+		}
+
+		return $result;
 	}
 
 	public function executeComponent()
@@ -99,10 +120,24 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 		$marketDetail->setInstallHash($this->arResult['INSTALL_HASH']);
 
 		$this->arResult['APP'] = $marketDetail->getInfo();
+		$this->arResult['FREE_PRICE_POLICY_LABEL'] = PricePolicy::getWesternFreeName();
+		$this->preparePriceDisplay();
 		$this->arResult['ADDITIONAL_CONTENT'] = $marketDetail->getAdditionalContent();
 		$this->arResult['ADDITIONAL_MARKET_ACTION'] = $marketDetail->getAdditionalMarketAction();
 
 		$this->prepareResult();
+	}
+
+	private function preparePriceDisplay(): void
+	{
+		unset($this->arResult['APP']['PRICE_POLICY_DISPLAY']);
+		$displayPolicy = (new \Bitrix\Market\Public\Provider\ApplicationPricePolicyProvider())->getDisplayPolicy(
+			(string)($this->arResult['APP']['CODE'] ?? $this->arParams['APP_CODE']),
+		);
+		if ($displayPolicy !== null)
+		{
+			$this->arResult['APP']['PRICE_POLICY_DISPLAY'] = $displayPolicy;
+		}
 	}
 
 	private function prepareInfo(): void
@@ -182,6 +217,7 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 			$this->arResult['APP']['ID'] = $this->appItem['ID'];
 			$this->arResult['APP']['INSTALLED'] = $this->appItem['INSTALLED'];
 			$this->arResult['APP']['ACTIVE'] = $this->appItem['ACTIVE'];
+			$this->arResult['APP']['VERSION'] = $this->appItem['VERSION'];
 			$this->arResult['APP']['STATUS'] = $this->appItem['STATUS'];
 			$this->arResult['APP']['DATE_FINISH'] = $this->appItem['DATE_FINISH'];
 			$this->arResult['APP']['IS_TRIALED'] = $this->appItem['IS_TRIALED'];
@@ -212,6 +248,14 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 		}
 
 		$this->arResult['ACCESS_HELPER_CODE'] = '';
+		$this->arResult['ACCESS_ACTION'] = [
+			'type' => 'none',
+			'code' => '',
+			'url' => null,
+			'openMode' => 'none',
+			'params' => [],
+			'analytics' => [],
+		];
 
 		$appBySubscription =
 			isset($this->arResult['APP']['BY_SUBSCRIPTION'])
@@ -240,6 +284,12 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 				Access::ENTITY_TYPE_APP,
 				$this->arResult['APP']
 			);
+			if ($this->arResult['ACCESS_HELPER_CODE'] !== '')
+			{
+				$this->arResult['ACCESS_ACTION']['type'] = 'infoHelper';
+				$this->arResult['ACCESS_ACTION']['code'] = $this->arResult['ACCESS_HELPER_CODE'];
+				$this->arResult['ACCESS_ACTION']['openMode'] = 'infoHelper';
+			}
 		}
 
 		if (
@@ -248,12 +298,28 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 			&& !$canInstallApp
 		)
 		{
-			$this->arResult['ACCESS_HELPER_CODE'] = (new UpsellHelperCodeProvider())->getHelperCode(
-				self::MARKET_APPLICATION_LIMIT_HELPER_CODE,
-			);
+			$this->arResult['ACCESS_HELPER_CODE'] = self::MARKET_APPLICATION_LIMIT_HELPER_CODE;
+			$this->arResult['ACCESS_ACTION']['type'] = 'infoHelper';
+			$this->arResult['ACCESS_ACTION']['code'] = $this->arResult['ACCESS_HELPER_CODE'];
+			$this->arResult['ACCESS_ACTION']['openMode'] = 'infoHelper';
 		}
 
-		$this->arResult['PRICE_POLICY_SLIDER'] = $appBySubscription ? Status::getSlider() : '';
+		$this->arResult['PRICE_POLICY_ACTION'] = $appBySubscription ? Status::getAction() : [
+			'type' => 'none',
+			'code' => '',
+			'url' => null,
+			'openMode' => 'none',
+			'params' => [],
+			'analytics' => [],
+		];
+		$this->arResult = array_merge(
+			$this->arResult,
+			self::getProjectSubscriptionActions(
+				$this->arResult['ACCESS_ACTION'],
+				$this->arResult['PRICE_POLICY_ACTION'],
+				ModuleManager::isModuleInstalled('bitrix24') ? 'cloud' : 'box',
+			),
+		);
 
 		$this->arResult['APP']['SLIDER_IMAGES'] = [];
 		if (isset($this->arResult['APP']['SCREENSHOTS']) && (is_array($this->arResult['APP']['SCREENSHOTS'])))
@@ -269,8 +335,13 @@ class RestMarketDetail extends CBitrixComponent implements Loadable
 		}
 
 		$this->arResult['APP']['VER_TO_INSTALL'] = $this->arResult['APP']['VER'] ?? '';
-		$this->arResult['APP']['VERSIONS_FORMAT'] = Versions::getTextChanges(
+		$sanitizedVersions = array_map(
+			static fn($text): string => Versions::sanitizeText((string)$text),
 			(array)($this->arResult['APP']['VERSIONS'] ?? [])
+		);
+		$this->arResult['APP']['VERSIONS_FORMAT'] = Versions::getHistory(
+			Versions::getTextChanges($sanitizedVersions),
+			(array)($this->arResult['APP']['VERSION_DATES'] ?? [])
 		);
 
 		$this->arResult['APP']['SLIDER_ARROWS'] = (count($this->arResult['APP']['SLIDER_IMAGES']) > 2);

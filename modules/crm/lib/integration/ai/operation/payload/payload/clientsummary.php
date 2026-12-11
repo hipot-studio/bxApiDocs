@@ -10,6 +10,8 @@ use Bitrix\Crm\Integration\AI\Operation\Payload\PayloadInterface;
 use Bitrix\Crm\V2\Internal\Entity\Summary\SummaryResult;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\SummaryRules;
 use Bitrix\Crm\V2\Internal\Service\Summary\ClientSummaryService;
+use Bitrix\Crm\V2\Internal\Service\Summary\LeadSummaryService;
+use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Json;
@@ -36,6 +38,16 @@ final class ClientSummary extends AbstractPayload implements CalcMarkersInterfac
 {
 	public const MARKER_RULES = 'summary_rules';
 	public const MARKER_DATA = 'summary_data';
+
+	public function __construct(
+		int $userId,
+		ItemIdentifier $identifier,
+		private readonly ?LeadSummaryService $leadService = null,
+		private readonly ?int $sourceLeadId = null,
+	)
+	{
+		parent::__construct($userId, $identifier);
+	}
 
 	public function getPayloadCode(): string
 	{
@@ -76,7 +88,7 @@ final class ClientSummary extends AbstractPayload implements CalcMarkersInterfac
 		}
 
 		$markers = [
-			self::MARKER_RULES => self::rules(),
+			self::MARKER_RULES => self::rules($summary->entityType),
 			self::MARKER_DATA => $data,
 		];
 
@@ -113,10 +125,10 @@ final class ClientSummary extends AbstractPayload implements CalcMarkersInterfac
 	 * The operation takes every part of the rules, the JSON contract included: unlike the agent, it
 	 * owes a strict structure and not a text.
 	 */
-	private static function rules(): string
+	private static function rules(?string $entityType = null): string
 	{
 		return implode("\n\n", [
-			SummaryRules::blocks(),
+			SummaryRules::blocks($entityType),
 			SummaryRules::principles(),
 			SummaryRules::sectionStates(),
 			SummaryRules::incompleteness(),
@@ -128,11 +140,16 @@ final class ClientSummary extends AbstractPayload implements CalcMarkersInterfac
 
 	private function collectSummary(): ?SummaryResult
 	{
-		$result = (new ClientSummaryService())->collect(
-			$this->identifier->getEntityTypeId(),
-			$this->identifier->getEntityId(),
-			$this->userId,
-		);
+		$leadId = $this->sourceLeadId
+			?? ($this->identifier->getEntityTypeId() === \CCrmOwnerType::Lead ? $this->identifier->getEntityId() : null)
+		;
+		$result = $leadId !== null
+			? ($this->leadService ?? new LeadSummaryService())->collect($leadId, $this->userId)
+			: (new ClientSummaryService())->collect(
+				$this->identifier->getEntityTypeId(),
+				$this->identifier->getEntityId(),
+				$this->userId,
+			);
 
 		if (!$result->isSuccess())
 		{
@@ -149,8 +166,19 @@ final class ClientSummary extends AbstractPayload implements CalcMarkersInterfac
 		}
 
 		$summary = $result->getData()['summary'] ?? null;
+		if (!$summary instanceof SummaryResult)
+		{
+			return null;
+		}
+		if ($this->sourceLeadId !== null && (
+			\CCrmOwnerType::ResolveID($summary->entityType) !== $this->identifier->getEntityTypeId()
+			|| $summary->entityId !== $this->identifier->getEntityId()
+		))
+		{
+			return null;
+		}
 
-		return $summary instanceof SummaryResult ? $summary : null;
+		return $summary;
 	}
 
 	/**

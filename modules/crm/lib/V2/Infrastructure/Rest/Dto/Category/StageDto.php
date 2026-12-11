@@ -31,9 +31,8 @@ use Bitrix\Rest\V3\Dto\Dto;
  *
  * `categoryId` says which category a stage is added to, and `0` is one of its real values - the
  * default category of Deal. It is not written on an update: a stage does not move between
- * categories. The framework does not enforce that on its own - a field declared required in any
- * group skips the editable check altogether ({@see \Bitrix\Rest\V3\Dto\DtoValidatorHelper}) - so an
- * update sending it is for the controller of the family to refuse.
+ * categories, and the editable check of {@see \Bitrix\Rest\V3\Dto\DtoValidatorHelper} refuses an
+ * update sending it.
  *
  * Nothing here is sortable and `categoryId` alone is filterable: the stage provider of the domain
  * reads the stages of one category in the order they stand in and takes neither a filter nor a sort,
@@ -42,11 +41,12 @@ use Bitrix\Rest\V3\Dto\Dto;
  * ({@see \Bitrix\Crm\V2\Infrastructure\Rest\Request\Category\Stage\ListStageRequest}), and a filter
  * is where the regulation puts the parent of a list.
  *
- * The name the documentation knows this contract by is spelled out rather than taken from the class:
- * a schema is named after the module and the short class name
- * ({@see \Bitrix\Rest\V3\Dto\Dto::getTypeName()}), and `Bitrix\Crm\V2\Infrastructure\Rest\Dto\Item\
- * Common\Dictionary\StageDto` - the stage of an item, a different contract altogether - already
- * answers to `bitrix.crm.stagedto`. Without the alias one of the two would publish the other's fields.
+ * The name the documentation knows this contract by is spelled out rather than taken from the class.
+ * Taken from the class it would be `bitrix.crm.category.stagedto` - the module, the namespace below
+ * `Dto` and the short class name ({@see \Bitrix\Rest\V3\Dto\Dto::getTypeName()}); the alias keeps
+ * `bitrix.crm.categorystagedto`, the name the contract has been published under. The stage of an item,
+ * `Bitrix\Crm\V2\Infrastructure\Rest\Dto\Item\Common\Dictionary\StageDto`, is a different contract
+ * altogether and is documented as `bitrix.crm.item.common.dictionary.stagedto`.
  */
 #[Title('CRM pipeline stage')]
 #[TypeAlias('CategoryStageDto')]
@@ -99,6 +99,10 @@ final class StageDto extends Dto
 	#[Editable]
 	#[RegExp(self::COLOR_PATTERN)]
 	public string $color;
+
+	#[Editable]
+	#[Length(max: \CCrmStatus::DESCRIPTION_MAX_LENGTH)]
+	public string $description;
 
 	#[Editable]
 	#[InArray(self::SEMANTICS, strict: true, showValues: true)]

@@ -10,7 +10,6 @@ use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\Validators\LengthValidator;
-use Bitrix\Main\Type\DateTime;
 
 /**
  * Class DelayedTaskTable
@@ -66,10 +65,10 @@ class DelayedTaskTable extends DataManager
 				->configureRequired(),
 
 			(new DatetimeField('CREATED_AT'))
-				->configureDefaultValue(new DateTime()),
+				->configureDefaultValueNow(),
 
 			(new DatetimeField('UPDATED_AT'))
-				->configureDefaultValue(new DateTime()),
+				->configureDefaultValueNow(),
 		];
 	}
 }

@@ -329,6 +329,35 @@ class LeadController extends BaseController
 
 		$fields = $this->prepareFields($fields);
 
+		// The lead, its addresses and the rest restored each build its search index: it is built once, at the end.
+		$newEntityID = Crm\Search\SearchContentBuildDeferral::run(
+			\CCrmOwnerType::Lead,
+			fn (): ?int => $this->restore($entityID, $recyclingEntityID, $fields, $params, $relationMap),
+		);
+		if ($newEntityID === null)
+		{
+			return null;
+		}
+
+		$this->startRecoveryWorkflows($newEntityID);
+		//TODO: start automation???
+
+		return $newEntityID;
+	}
+
+	/**
+	 * Restores the lead and whatever it had from the recycle bin.
+	 *
+	 * @return int|null the identifier of the restored lead
+	 */
+	private function restore(
+		int $entityID,
+		int $recyclingEntityID,
+		array $fields,
+		array $params,
+		RelationMap $relationMap,
+	): ?int
+	{
 		$entity = new \CCrmLead(false);
 		$newEntityID = $entity->Add(
 			$fields,
@@ -380,8 +409,6 @@ class LeadController extends BaseController
 		//endregion
 
 		$this->rebuildSearchIndex($newEntityID);
-		$this->startRecoveryWorkflows($newEntityID);
-		//TODO: start automation???
 
 		return $newEntityID;
 	}

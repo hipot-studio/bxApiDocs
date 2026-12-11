@@ -59,7 +59,10 @@ final class DatasetChartColumns
 			$chart = (new EntityLookup())->chart($chartId, null);
 			if (!$chart->isSuccess())
 			{
-				return (new Result())->addErrors($chart->getErrors());
+				return Refusal::withSourceError(
+					(new Result())->addErrors($chart->getErrors()),
+					$chart->getData()['sourceError'] ?? null,
+				);
 			}
 			$entity = $chart->getData()['entity'];
 			$params = $entity['params'] ?? null;

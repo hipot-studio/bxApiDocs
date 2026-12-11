@@ -2181,6 +2181,34 @@ class CAllCrmQuote
 			if($k === 'COMMENTS')
 			{
 				$v = CSearch::KillTags($v);
+				if (is_string($v))
+				{
+					$searchDatabase = CDatabase::GetModuleConnection('search');
+					$searchConnection = is_object($searchDatabase) ? $searchDatabase->getConnection() : null;
+					if ($searchConnection instanceof \Bitrix\Main\DB\Connection && $searchConnection->getType() === 'mysql')
+					{
+						$bodySupportsUtf8mb4 = $searchConnection->isUtf8mb4('b_search_content', 'BODY');
+						$searchableContentSupportsUtf8mb4 = $searchConnection->isUtf8mb4(
+							'b_search_content_text',
+							'SEARCHABLE_CONTENT',
+						);
+						if (!$bodySupportsUtf8mb4 || !$searchableContentSupportsUtf8mb4)
+						{
+							$v = \Bitrix\Crm\Entity\CommentsStorage::prepareSearchContent(
+								$v,
+								'b_search_content',
+								'BODY',
+								$searchConnection,
+							);
+							$v = \Bitrix\Crm\Entity\CommentsStorage::prepareSearchContent(
+								$v,
+								'b_search_content_text',
+								'SEARCHABLE_CONTENT',
+								$searchConnection,
+							);
+						}
+					}
+				}
 			}
 
 			$v = trim($v);
@@ -3564,7 +3592,7 @@ class CAllCrmQuote
 			return $result;
 		}
 
-		return new class($result) extends \CDBResult
+		return new class($result, self::TABLE_NAME) extends \Bitrix\Crm\Entity\CommentsResult
 		{
 			protected function AfterFetch(&$res)
 			{

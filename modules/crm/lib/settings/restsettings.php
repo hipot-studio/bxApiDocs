@@ -1,6 +1,5 @@
 <?php
 namespace Bitrix\Crm\Settings;
-use Bitrix\Main;
 class RestSettings
 {
 	/** @var RestSettings  */
@@ -38,4 +37,5 @@ class RestSettings
 	{
 		$this->enableRequiredUserFieldCheck->set($enabled);
 	}
+
 }

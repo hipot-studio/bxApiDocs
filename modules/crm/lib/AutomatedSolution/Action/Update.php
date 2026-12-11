@@ -3,12 +3,15 @@
 namespace Bitrix\Crm\AutomatedSolution\Action;
 
 use Bitrix\Crm\AutomatedSolution\Entity\AutomatedSolutionTable;
+use Bitrix\Crm\AutomatedSolution\Entity\EO_AutomatedSolution;
+use Bitrix\Crm\AutomatedSolution\Support\Address;
 use Bitrix\Crm\Comparer\ComparerBase;
 use Bitrix\Crm\Feature;
 use Bitrix\Crm\Feature\AutomatedSolutionVibe;
 use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Intranet\CustomSection\Entity\CustomSectionTable;
+use Bitrix\Intranet\CustomSection\Entity\EO_CustomSection;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
@@ -31,8 +34,9 @@ final class Update implements Action
 		$isVibeFeatureEnabled = Feature::enabled(AutomatedSolutionVibe::class);
 		$hasVibeToggled = $isVibeFeatureEnabled && $diff->isChanged('IS_VIBE_ENABLED');
 		$hasDescriptionChange = $this->hasDescriptionChange();
+		$hasCodeChange = $this->hasCodeChange();
 
-		if (!$hasTitleChange && !$hasVibeToggled && !$hasDescriptionChange)
+		if (!$hasTitleChange && !$hasVibeToggled && !$hasDescriptionChange && !$hasCodeChange)
 		{
 			// nothing to change
 			return new Result();
@@ -68,37 +72,21 @@ final class Update implements Action
 			);
 		}
 
-		if ($hasTitleChange) // Update intranet section title and code only if AS title has changed
-		{
-			$intranetSection
-				->setTitle($diff->getCurrentValue('TITLE'))
-				->setCode('') // to provoke CODE regeneration
-			;
-
-			$intranetResult = $intranetSection->save();
-			if (!$intranetResult->isSuccess())
-			{
-				return $overallResult->addErrors($intranetResult->getErrors());
-			}
-		}
-
-		$automatedSolution
-			->setTitle($intranetSection->getTitle())
-			->setCode($intranetSection->getCode())
-			->setIntranetCustomSectionId($intranetSection->getId())
-			->setUpdatedTime(new DateTime())
-			->setUpdatedBy(Container::getInstance()->getContext()->getUserId())
+		$save = fn(): Result => $this->saveSection(
+			$automatedSolution,
+			$intranetSection,
+			$hasTitleChange,
+			$diff->getCurrentValue('TITLE'),
+			$hasCodeChange,
+			$hasDescriptionChange,
+		);
+		$saveResult = $hasCodeChange
+			? (new Address())->run(Address::getSectionsLockName(), Address::FIELD_CODE, $save)
+			: $save()
 		;
-
-		if ($hasDescriptionChange)
+		if (!$saveResult->isSuccess())
 		{
-			$automatedSolution->setDescription($this->currentFields['DESCRIPTION']);
-		}
-
-		$crmResult = $automatedSolution->save();
-		if (!$crmResult->isSuccess())
-		{
-			return $overallResult->addErrors($crmResult->getErrors());
+			return $overallResult->addErrors($saveResult->getErrors());
 		}
 
 		if ($hasVibeToggled)
@@ -120,6 +108,72 @@ final class Update implements Action
 		$fields['TYPE_IDS'] = $this->previousFields['TYPE_IDS'] ?? [];
 
 		return $overallResult->setData(['fields' => $fields]);
+	}
+
+	private function saveSection(
+		EO_AutomatedSolution $automatedSolution,
+		EO_CustomSection $intranetSection,
+		bool $hasTitleChange,
+		mixed $title,
+		bool $hasCodeChange,
+		bool $hasDescriptionChange,
+	): Result
+	{
+		$isIntranetSectionChanged = false;
+		if ($hasCodeChange)
+		{
+			$code = $this->currentFields[Address::FIELD_CODE];
+			if ($code !== $intranetSection->getCode())
+			{
+				$validationResult = Address::validateSection($code, $intranetSection->getId());
+				if (!$validationResult->isSuccess())
+				{
+					return $validationResult;
+				}
+
+				$intranetSection->setCode($code);
+				$isIntranetSectionChanged = true;
+			}
+		}
+
+		// a renamed section keeps its CODE, so the saved links stay valid
+		if ($hasTitleChange)
+		{
+			$intranetSection->setTitle($title);
+			$isIntranetSectionChanged = true;
+		}
+
+		if ($isIntranetSectionChanged)
+		{
+			$intranetResult = $intranetSection->save();
+			if (!$intranetResult->isSuccess())
+			{
+				return (new Result())->addErrors($intranetResult->getErrors());
+			}
+		}
+
+		$automatedSolution
+			->setTitle($intranetSection->getTitle())
+			->setCode($intranetSection->getCode())
+			->setIntranetCustomSectionId($intranetSection->getId())
+			->setUpdatedTime(new DateTime())
+			->setUpdatedBy(Container::getInstance()->getContext()->getUserId())
+		;
+
+		if ($hasDescriptionChange)
+		{
+			$automatedSolution->setDescription($this->currentFields['DESCRIPTION']);
+		}
+
+		return $automatedSolution->save();
+	}
+
+	private function hasCodeChange(): bool
+	{
+		return (
+			Address::isProvided($this->currentFields, Address::FIELD_CODE)
+			&& $this->currentFields[Address::FIELD_CODE] !== ($this->previousFields[Address::FIELD_CODE] ?? null)
+		);
 	}
 
 	// Difference::isChanged() treats all empty values as equal and so would miss a description "0"

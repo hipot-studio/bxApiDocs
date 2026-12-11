@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Access\Permission;
 
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalSourceTable;
 use Bitrix\BIConnector\ExternalSource\Type;
+use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupBindingTable;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardGroupTable;
 use Bitrix\BIConnector\Superset\MarketDashboardManager;
 use Bitrix\BIConnector\Access\Rule\TableRule;
@@ -13,6 +14,7 @@ use Bitrix\BIConnector\Access\Service\TableGroupMembershipService;
 use Bitrix\BIConnector\Access\TableGroup\TableGroupTable;
 use Bitrix\Main\Access\Permission;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\UI\Public\Enum\IconSet\Outline;
 
 final class PermissionDictionary extends Permission\PermissionDictionary
@@ -588,6 +590,7 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 	 * @param string $tableCode
 	 * @param string $title
 	 * @param bool $isValueClickable The cell is edited by the popup of the module instead of the built-in one.
+	 * @param array<string, string> $ruleTitles Texts of the row rules of the table by their values in the cells.
 	 *
 	 * @return array
 	 */
@@ -596,6 +599,7 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 		string $tableCode,
 		string $title,
 		bool $isValueClickable,
+		array $ruleTitles = [],
 	): array
 	{
 		$separator = '|';
@@ -622,7 +626,7 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 			$variables[] = $variable;
 		}
 
-		return [
+		$permission = [
 			'id' => self::getTableRowPermissionId($groupId, $tableCode),
 			'type' => self::TYPE_DEPENDENT_VARIABLES,
 			'title' => $title,
@@ -655,6 +659,23 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 			'isDeletable' => false,
 			'isValueClickable' => $isValueClickable,
 		];
+
+		// the rules of rows are edited in the popup of the clickable cell only, so only such a cell shows them
+		if ($isValueClickable)
+		{
+			$permission['valueMarker'] = [
+				// the rule values of the cell, as getTableRuleValue() makes them
+				'pattern' => '^R[1-9]\\d*$',
+				'icon' => Outline::FILTER->value,
+				// the green of the sign of a rule in the popup of the table
+				'color' => 'var(--ui-color-accent-main-success)',
+				'title' => Loc::getMessage('BIC_TABLE_ROW_RULES_MARKER'),
+				// the texts of the rules the cells of the table use, listed in the hint of the sign
+				'valueTitles' => $ruleTitles,
+			];
+		}
+
+		return $permission;
 	}
 
 	/**
@@ -704,31 +725,65 @@ final class PermissionDictionary extends Permission\PermissionDictionary
 		}
 
 		self::$groupPermissions = [];
+		// No relations in the select: the list is read on every access check, and a join hydrates every dashboard
+		// of every group. No cache either: the rights follow the groups on the very next hit.
 		$groups = SupersetDashboardGroupTable::getList([
-			'select' => ['ID', 'NAME', 'TYPE', 'DASHBOARDS', 'SCOPE'],
-			'cache' => ['ttl' => 3600],
+			'select' => ['ID', 'NAME', 'TYPE'],
 		]);
 
 		$variables = self::getDashboardPermissionVariables();
+		$dashboardCountByGroup = self::getDashboardCountByGroup();
 
-		while ($group = $groups->fetchObject())
+		while ($group = $groups->fetch())
 		{
-			$id = self::getDashboardGroupPermissionId($group['ID']);
+			$groupId = (int)$group['ID'];
+			$id = self::getDashboardGroupPermissionId($groupId);
+			$dashboardCount = $dashboardCountByGroup[$groupId] ?? 0;
 			self::$groupPermissions[$id] = [
 				'id' => $id,
-				'title' => $group->getName(),
+				'title' => $group['NAME'],
 				'type' => self::TYPE_DEPENDENT_VARIABLES,
 				'variables' => $variables,
 				'emptyValue' => 0,
 				'groupHead' => false,
-				'subtitle' => Loc::getMessagePlural('BIC_DASHBOARD_GROUP_SUBTITLE', count($group->getDashboards()), ['#COUNT#' => count($group->getDashboards())]),
-				'iconClass' => self::getGroupIconClass($group->getType() === SupersetDashboardGroupTable::GROUP_TYPE_SYSTEM),
+				'subtitle' => Loc::getMessagePlural(
+					'BIC_DASHBOARD_GROUP_SUBTITLE',
+					$dashboardCount,
+					['#COUNT#' => $dashboardCount],
+				),
+				'iconClass' => self::getGroupIconClass($group['TYPE'] === SupersetDashboardGroupTable::GROUP_TYPE_SYSTEM),
 				'isClickable' => true,
-				'isDeletable' => $group->getType() === SupersetDashboardGroupTable::GROUP_TYPE_CUSTOM,
+				'isDeletable' => $group['TYPE'] === SupersetDashboardGroupTable::GROUP_TYPE_CUSTOM,
 			];
 		}
 
 		return self::$groupPermissions;
+	}
+
+	/**
+	 * Number of dashboards in each group, counted by the database.
+	 * A binding to a dashboard that no longer exists is not counted.
+	 *
+	 * @return array<int, int> Id of the group to the number of its dashboards; a group without them is absent.
+	 */
+	private static function getDashboardCountByGroup(): array
+	{
+		$rows = SupersetDashboardGroupBindingTable::getList([
+			'select' => ['GROUP_ID', 'DASHBOARD_COUNT'],
+			'filter' => ['!=DASHBOARD.ID' => null],
+			'runtime' => [
+				new ExpressionField('DASHBOARD_COUNT', 'COUNT(%s)', ['DASHBOARD.ID']),
+			],
+			'group' => ['GROUP_ID'],
+		]);
+
+		$result = [];
+		while ($row = $rows->fetch())
+		{
+			$result[(int)$row['GROUP_ID']] = (int)$row['DASHBOARD_COUNT'];
+		}
+
+		return $result;
 	}
 
 	public static function getTableGroupPermissions(): array

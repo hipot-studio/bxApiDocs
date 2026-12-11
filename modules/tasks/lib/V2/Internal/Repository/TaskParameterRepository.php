@@ -32,6 +32,11 @@ class TaskParameterRepository implements TaskParameterRepositoryInterface
 		return $this->getParameter($taskId, ParameterTable::PARAM_RESULT_REQUIRED);
 	}
 
+	public function isChecklistAutonumbering(int $taskId): bool
+	{
+		return $this->getParameter($taskId, ParameterTable::PARAM_CHECKLIST_AUTONUMBERING);
+	}
+
 	public function allowsChangeDatePlan(int $taskId): bool
 	{
 		return $this->getParameter($taskId, ParameterTable::PARAM_ALLOW_CHANGE_DATE_PLAN);

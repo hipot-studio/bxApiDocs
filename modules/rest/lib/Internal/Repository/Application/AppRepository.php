@@ -16,6 +16,9 @@ use Bitrix\Rest\Internal\Entity\Application\AppAttributeCode;
 use Bitrix\Rest\Internal\Entity\Application\AppCollection;
 use Bitrix\Rest\Internal\Entity\Application\App;
 use Bitrix\Rest\Internal\Entity\Application\AppLangCollection;
+use Bitrix\Rest\Internal\Entity\Application\AppLimitAccessData;
+use Bitrix\Rest\Internal\Exception\Application\InvalidAppStatusException;
+use Bitrix\Rest\Internal\Model\AppStatus;
 use Bitrix\Rest\Internal\Entity\Application\AppOrigin;
 use Bitrix\Rest\Internal\Model\AppAccessTable;
 use Bitrix\Rest\Internal\Model\AppAttributeTable;
@@ -102,6 +105,63 @@ class AppRepository implements RepositoryInterface
 		);
 	}
 
+	public function findLimitAccessData(int|string $application): ?AppLimitAccessData
+	{
+		if (is_int($application))
+		{
+			return $this->findLimitAccessDataByField('ID', $application);
+		}
+
+		return $this->findLimitAccessDataByField('CLIENT_ID', $application)
+			?? $this->findLimitAccessDataByField('CODE', $application);
+	}
+
+	private function findLimitAccessDataByField(
+		string $field,
+		int|string $value,
+	): ?AppLimitAccessData
+	{
+		if (AppLimitAccessCache::has($field, $value))
+		{
+			return AppLimitAccessCache::get($field, $value);
+		}
+
+		$ormModel = AppTable::query()
+			->setSelect(['ID', 'CODE', 'CLIENT_ID', 'INSTALLED', 'STATUS'])
+			->where($field, $value)
+			->setLimit(1)
+			->fetchObject()
+		;
+		$data = null;
+		if ($ormModel !== null)
+		{
+			$storedStatus = $ormModel->getStatus();
+			$status = null;
+			if ($storedStatus !== '')
+			{
+				try
+				{
+					$status = AppStatus::from($storedStatus);
+				}
+				catch (\ValueError $exception)
+				{
+					throw new InvalidAppStatusException($exception);
+				}
+			}
+
+			$data = new AppLimitAccessData(
+				id: $ormModel->getId(),
+				code: $ormModel->getCode(),
+				clientId: $ormModel->getClientId(),
+				installed: $ormModel->getInstalled(),
+				origin: $status?->getOrigin() ?? AppOrigin::Marketplace,
+			);
+		}
+		AppLimitAccessCache::set($field, $value, $data);
+
+		return $data;
+	}
+
 	public function isVersionInstalledByCode(string $code, string $version): bool
 	{
 		return AppTable::query()
@@ -149,6 +209,78 @@ class AppRepository implements RepositoryInterface
 			select: $select,
 			pager: new AppPager(0, count($ids)),
 		);
+	}
+
+	/**
+	 * @param int[] $ids
+	 * @return array<int, array{ID: int, INSTALLED: bool, OWNER_USER_ID: ?int, ACCESS_CODES: string[]}>
+	 */
+	public function getAccessDataByIds(array $ids): array
+	{
+		if (empty($ids))
+		{
+			return [];
+		}
+
+		$apps = AppTable::query()
+			->setSelect(['ID', 'INSTALLED'])
+			->whereIn('ID', array_values(array_unique($ids)))
+			->fetchCollection()
+		;
+		$appIds = $apps->getIdList();
+		if (empty($appIds))
+		{
+			return [];
+		}
+
+		$accessCodes = $this->accessRepository->getCodesForApps($appIds);
+		$attributes = AppAttributeTable::query()
+			->setSelect(['APP_ID', 'CODE', 'TYPE', 'VALUE'])
+			->whereIn('APP_ID', $appIds)
+			->where('CODE', AppAttributeCode::OwnerUserId->value)
+			->fetchAll()
+		;
+		$owners = $this->getAccessDataOwners($attributes);
+
+		$result = [];
+		foreach ($apps as $app)
+		{
+			$appId = $app->getId();
+			$access = implode(',', $accessCodes[$appId] ?? []);
+			$result[$appId] = [
+				'ID' => $appId,
+				'INSTALLED' => $app->getInstalled(),
+				'OWNER_USER_ID' => $owners[$appId] ?? null,
+				'ACCESS_CODES' => $access === '' ? [] : explode(',', $access),
+			];
+		}
+
+		return $result;
+	}
+
+	/**
+	 * @param array[] $attributes
+	 * @return array<int, ?int>
+	 */
+	private function getAccessDataOwners(array $attributes): array
+	{
+		$owners = [];
+		foreach ($attributes as $attribute)
+		{
+			$appId = (int)$attribute['APP_ID'];
+			if (
+				$attribute['CODE'] !== AppAttributeCode::OwnerUserId->value
+				|| ($attribute['TYPE'] ?? AppAttribute::TYPE_SYSTEM) === AppAttribute::TYPE_EXTERNAL
+				|| array_key_exists($appId, $owners)
+			)
+			{
+				continue;
+			}
+
+			$owners[$appId] = $attribute['VALUE'] !== null ? (int)$attribute['VALUE'] : null;
+		}
+
+		return $owners;
 	}
 
 	/**
@@ -361,6 +493,24 @@ class AppRepository implements RepositoryInterface
 			->whereIn('APP_ID', $appIds)
 			->fetchCollection()
 		;
+	}
+
+	/** @return list<array<string, mixed>> */
+	public function findListRows(AppFilter $filter, AppPager $pager, AppSort $sort): array
+	{
+		return $this->buildFilterQuery($filter)
+			->setSelect(['ID', 'CODE', 'ACTIVE', 'INSTALLED', 'STATUS', 'VERSION', 'DATE_FINISH',
+				'IS_TRIALED', 'URL_DEMO', 'SCOPE', 'URL', 'APP_NAME', 'MENU_NAME' => 'LANG.MENU_NAME', 'USER_INSTALL'])
+			->setOrder($sort->toArray())
+			->setOffset($pager->getOffset())
+			->setLimit($pager->getLimit())
+			->fetchAll()
+		;
+	}
+
+	public function countListRows(AppFilter $filter): int
+	{
+		return (int)$this->buildFilterQuery($filter)->addSelect('ID')->queryCountTotal();
 	}
 
 	public function getCount(AppFilter $filter, int $cacheTtl = 0): int

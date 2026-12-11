@@ -3,6 +3,8 @@
 namespace Bitrix\Crm;
 
 use Bitrix\Crm\Model\FieldMultiPhoneCountryTable;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
+use Bitrix\Main\Application;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Fields;
 use Bitrix\Main\ORM\Query\Join;
@@ -27,6 +29,8 @@ use Bitrix\Main\PhoneNumber\Parser;
  */
 class FieldMultiTable extends DataManager
 {
+	private const DELETE_CHUNK_SIZE = 500;
+
 	public static function getTableName(): string
 	{
 		return 'b_crm_field_multi';
@@ -125,7 +129,7 @@ class FieldMultiTable extends DataManager
 				'TYPE_ID' => $typeID,
 				'ENTITY_ID' => $row['ELEMENT_ID'],
 				'ELEMENT_ID' => $row['ELEMENT_ID'],
-				'ENTITY_TYPE_NAME' => \CCrmOwnerType::ResolveName($row['ENTITY_ID']),
+				'ENTITY_TYPE_NAME' => self::resolveOwnerTypeName((string)$row['ENTITY_ID']),
 				'ENTITY_TYPE_ID' => $row['ENTITY_ID'],
 				'VALUE' => $value,
 				'VALUE_TYPE' => $valueType,
@@ -136,6 +140,20 @@ class FieldMultiTable extends DataManager
 		}
 
 		return null;
+	}
+
+	private static function resolveOwnerTypeName(string $entityId): string
+	{
+		$entityTypeId = OwnerEntityIdConverter::toEntityTypeId($entityId);
+		if (
+			\CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+			|| \CCrmOwnerType::isPossibleSuspendedDynamicTypeId($entityTypeId)
+		)
+		{
+			return \CCrmOwnerType::ResolveName($entityTypeId);
+		}
+
+		return \CCrmOwnerType::ResolveName($entityId);
 	}
 
 	public static function rearrangeDataByTypesAndEntities(array $data): array
@@ -162,7 +180,7 @@ class FieldMultiTable extends DataManager
 		return static::getList([
 			'select' => ['*'],
 			'filter' => [
-				'=ENTITY_ID' => \CCrmOwnerType::ResolveName($owner->getEntityTypeId()),
+				'=ENTITY_ID' => OwnerEntityIdConverter::toEntityId($owner->getEntityTypeId()),
 				'=ELEMENT_ID' => $owner->getEntityId(),
 			],
 			'order' => ['ID' => 'ASC'],
@@ -174,7 +192,7 @@ class FieldMultiTable extends DataManager
 		return static::getList([
 			'select' => ['*'],
 			'filter' => [
-				'=ENTITY_ID' => \CCrmOwnerType::ResolveName($entityTypeId),
+				'=ENTITY_ID' => OwnerEntityIdConverter::toEntityId($entityTypeId),
 				'@ELEMENT_ID' => $entityIds,
 			],
 			'order' => ['ID' => 'ASC'],
@@ -186,10 +204,63 @@ class FieldMultiTable extends DataManager
 		return static::getList([
 			'select' => ['ID'],
 			'filter' => [
-				'=ENTITY_ID' => \CCrmOwnerType::ResolveName($owner->getEntityTypeId()),
+				'=ENTITY_ID' => OwnerEntityIdConverter::toEntityId($owner->getEntityTypeId()),
 				'=ELEMENT_ID' => $owner->getEntityId(),
 				'=TYPE_ID' => 'PHONE',
 			],
 		])->fetchCollection()->getList('ID');
+	}
+
+	final public static function deleteByEntityIds(array $entityIds): void
+	{
+		if (empty($entityIds))
+		{
+			return;
+		}
+
+		$entityIds = array_values(array_unique($entityIds));
+		$connection = Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$lastId = 0;
+		$hasDeleted = false;
+		while (true)
+		{
+			$ids = array_map('intval', array_column(
+				static::getList([
+					'select' => ['ID'],
+					'filter' => [
+						'@ENTITY_ID' => $entityIds,
+						'>ID' => $lastId,
+					],
+					'order' => ['ID' => 'ASC'],
+					'limit' => self::DELETE_CHUNK_SIZE,
+				])->fetchAll(),
+				'ID',
+			));
+			if (empty($ids))
+			{
+				break;
+			}
+
+			$lastId = end($ids);
+			$idsSql = implode(', ', $ids);
+			$connection->query(
+				'DELETE FROM ' . $helper->quote(FieldMultiPhoneCountryTable::getTableName())
+				. ' WHERE FM_ID IN (' . $idsSql . ')',
+			);
+			$connection->query(
+				'DELETE FROM ' . $helper->quote(static::getTableName())
+				. ' WHERE ID IN (' . $idsSql . ')',
+			);
+			$hasDeleted = true;
+			if (count($ids) < self::DELETE_CHUNK_SIZE)
+			{
+				break;
+			}
+		}
+		if ($hasDeleted)
+		{
+			FieldMultiPhoneCountryTable::cleanCache();
+		}
 	}
 }

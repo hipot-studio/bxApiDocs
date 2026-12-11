@@ -28,6 +28,9 @@ final class TokenDictionary
 	private const ALLOWED_BY_KIND = [
 		FieldKind::EMPLOYEE => [
 			self::ME,
+			self::MY_DEPT,
+			self::MY_DEPT_TREE,
+			self::MY_LED_DEPTS_TREE,
 		],
 		FieldKind::DEPARTMENT => [
 			self::MY_DEPT,

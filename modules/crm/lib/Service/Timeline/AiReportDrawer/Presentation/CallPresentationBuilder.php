@@ -6,6 +6,7 @@ use Bitrix\Crm\Format\Duration;
 use Bitrix\Crm\Integration\VoxImplantManager;
 use Bitrix\Crm\Activity\Provider\Email;
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Dto\ActivityContext;
+use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\ClientDataProvider;
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\DateTimeFormatter;
 use Bitrix\Crm\Service\Timeline\AiReportDrawer\Support\MessageProvider;
 use Bitrix\Main\PhoneNumber\Parser;
@@ -85,7 +86,7 @@ final class CallPresentationBuilder implements ActivityPresentationBuilderInterf
 		$clientNumber = (string)($callInfo['PHONE_NUMBER'] ?? '');
 		if ($clientNumber === '' && $activityId > 0)
 		{
-			$clientNumber = $this->getActivityCommunicationValue($activityId) ?? '';
+			$clientNumber = $this->getActivityCommunicationValue($activityId, $context) ?? '';
 		}
 
 		$hasClient = is_array($clientData);
@@ -197,17 +198,13 @@ final class CallPresentationBuilder implements ActivityPresentationBuilderInterf
 		return implode(', ', array_filter([$dateTimeText, $durationText]));
 	}
 
-	private function getActivityCommunicationInfo(int $activityId): ?array
+	private function getActivityCommunicationValue(int $activityId, ActivityContext $context): ?string
 	{
-		$communications = \CCrmActivity::PrepareCommunicationInfos([$activityId]);
-		$communication = $communications[$activityId] ?? null;
-
-		return is_array($communication) ? $communication : null;
-	}
-
-	private function getActivityCommunicationValue(int $activityId): ?string
-	{
-		$communication = $this->getActivityCommunicationInfo($activityId);
+		$communication = ClientDataProvider::communicationOf(
+			$activityId,
+			$context->currentUserId,
+			[['ENTITY_TYPE_ID' => $context->request->ownerTypeId, 'ENTITY_ID' => $context->request->ownerId]],
+		);
 		$value = (string)($communication['VALUE'] ?? '');
 
 		return $value !== '' ? $value : null;

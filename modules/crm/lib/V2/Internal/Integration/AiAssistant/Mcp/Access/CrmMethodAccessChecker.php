@@ -67,8 +67,9 @@ final class CrmMethodAccessChecker implements MethodAccessCheckerInterface
 			CustomForm\Embedding::class => $this->canAccessFormEmbedding($methodDescription, $userId),
 			CustomForm\SiteButton::class => $this->canReadForms($userId) && $this->canReadSiteButtons($userId),
 			CustomForm\OpenLine::class => $this->canReadForms($userId) && $this->canModifyOpenLineChats($userId),
-			Lead::class => Container::getInstance()->getUserPermissions($userId)->isCrmAdmin(),
+			Lead::class => $this->canAccessLead($methodDescription, $userId),
 			Address\PortalAddress::class,
+			Item\ProductRow\ProductRowList::class,
 			Product\Product::class,
 			Requisite\Requisite::class => Container::getInstance()->getUserPermissions($userId)->isAdmin(),
 			Requisite\Preset::class => $this->canReadItemsOfRouteInDefaultCategory($methodDescription, $userId),
@@ -82,7 +83,12 @@ final class CrmMethodAccessChecker implements MethodAccessCheckerInterface
 			Tracking\Ad\Account::class,
 			Tracking\Ad\Tree::class,
 			Tracking\Ad\Expenses::class,
-			Tracking\Analytics\Source::class => (new TrackingAccess())->canRead($userId),
+			Tracking\Analytics\Source::class,
+			Tracking\Site::class,
+			Tracking\B24Site::class,
+			Tracking\Pool::class,
+			Tracking\Distribution::class,
+			Tracking\Settings::class => (new TrackingAccess())->canRead($userId),
 			default => true,
 		};
 	}
@@ -104,6 +110,21 @@ final class CrmMethodAccessChecker implements MethodAccessCheckerInterface
 			'update', 'addFieldValue', 'deleteFieldValue', 'setPrimaryContact' => $permissions->canUpdateItems($entityTypeId),
 			'delete' => $permissions->canDeleteItems($entityTypeId),
 			default => false,
+		};
+	}
+
+	/**
+	 * The conversion is open to whoever may update leads, the service checks the rest; the mode of leads is the
+	 * setting of the administrator of the CRM.
+	 */
+	private function canAccessLead(MethodDescription $methodDescription, int $userId): bool
+	{
+		$permissions = Container::getInstance()->getUserPermissions($userId);
+
+		return match ($methodDescription->method)
+		{
+			'convert' => $permissions->entityType()->canUpdateItems(\CCrmOwnerType::Lead),
+			default => $permissions->isCrmAdmin(),
 		};
 	}
 

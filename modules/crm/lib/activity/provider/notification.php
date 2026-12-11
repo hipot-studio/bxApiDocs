@@ -115,8 +115,11 @@ class Notification extends BaseMessage
 	 */
 	public static function syncBadges(int $activityId, array $activityFields, array $bindings): void
 	{
-		$messageFields = NotificationsManager::getMessageByInfoId(
+		// Only the status of the message is read here: its activity is known, and its number is cut for nobody.
+		$messageFields = NotificationsManager::getMessageInfoOfActivity(
 			$activityFields['ASSOCIATED_ENTITY_ID'],
+			$activityId,
+			true,
 			['needHistory' => false]
 		)['MESSAGE'];
 		if (is_null($messageFields))

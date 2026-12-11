@@ -96,7 +96,7 @@ class DynamicActivities extends Dynamic
 			if (isset($factoryFilter['SEARCH_CONTENT']))
 			{
 				SearchEnvironment::prepareSearchFilter($this->getTypeId(), $factoryFilter, [
-					'ENABLE_PHONE_DETECTION' => false,
+					'ENABLE_PHONE_DETECTION' => $this->isSearchPhoneDetectionEnabled($factoryFilter),
 				]);
 				unset($factoryFilter['SEARCH_CONTENT']);
 			}

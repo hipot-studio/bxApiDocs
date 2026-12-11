@@ -31,7 +31,7 @@ class RelationTemplateMapper
 			'deadlineAfter' => $template['DEADLINE_AFTER'] ?? null,
 			'matchesWorkTime' => ($template['MATCH_WORK_TIME'] ?? null) === 'Y',
 			'rights' => $rights,
-			'type' => $this->typeMapper->mapToEnum((int)$template['TPARAM_TYPE']),
+			'type' => $this->typeMapper->mapToEnum((int)($template['TPARAM_TYPE'] ?? 0)),
 			'subTemplateIds' => $subTemplateIds,
 		];
 
@@ -55,7 +55,7 @@ class RelationTemplateMapper
 				template: $template,
 				responsibles: $users?->filter(static fn (User $user) => in_array($user->getId(), $template['RESPONSIBLE_IDS'], true)),
 				rights: $rights[$templateId] ?? null,
-				subTemplateIds: $subTemplateIds[$templateId] ?? null,
+				subTemplateIds: $subTemplateIds === null ? null : ($subTemplateIds[$templateId] ?? []),
 			);
 		}
 
@@ -73,7 +73,7 @@ class RelationTemplateMapper
 		{
 			$entities[]= new Template(
 				id: $id,
-				subTemplateIds: $subTemplateIds[$id] ?? null,
+				subTemplateIds: $subTemplateIds[$id] ?? [],
 			);
 		}
 

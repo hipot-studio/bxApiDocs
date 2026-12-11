@@ -10,6 +10,7 @@ use Bitrix\Crm\Activity\Email\Outgoing\MessageSender;
 use Bitrix\Crm\Activity\Email\Outgoing\SendRequest;
 use Bitrix\Crm\Activity\Provider\Email;
 use Bitrix\Crm\Result;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result as MainResult;
 use CCrmActivity;
@@ -61,10 +62,16 @@ final class ReplyService
 			return Result::fail('Access denied to the parent CRM email activity.');
 		}
 
+		// A letter of a record whose client is closed to the one who replies is no letter he may answer.
+		if (FormActivityConcealment::forHitReader($request->userId)->closedLetterIdsOf([$request->parentActivityId]))
+		{
+			return Result::fail('Parent CRM email activity not found.');
+		}
+
 		$to = $this->extractReplyRecipients($parent);
 		if (empty($to))
 		{
-			$to = $this->extractFirstCommunicationRecipient($request->parentActivityId);
+			$to = $this->extractFirstCommunicationRecipient($request->parentActivityId, $request->userId);
 		}
 
 		if (empty($to))
@@ -153,13 +160,16 @@ final class ReplyService
 	/**
 	 * @return list<string>
 	 */
-	private function extractFirstCommunicationRecipient(int $parentId): array
+	private function extractFirstCommunicationRecipient(int $parentId, int $userId): array
 	{
 		$rows = CCrmActivity::GetCommunications($parentId);
 		if (!is_array($rows))
 		{
 			return [];
 		}
+
+		// A client closed to the one who replies is no one he may write to from the activity.
+		$rows = FormActivityConcealment::forHitReader($userId)->communicationsOfActivity($parentId, $rows);
 
 		foreach ($rows as $row)
 		{

@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\Service\Timeline\Item\Activity\AI\Action;
 
+use Bitrix\Crm\Activity\Provider\Call;
 use Bitrix\Crm\Integration\AI\AIManager;
 use Bitrix\Crm\Integration\AI\SuitableAudiosChecker;
+use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\Service\Timeline\Context;
 use Bitrix\Crm\Service\Timeline\Item\AIActivityService;
 use Bitrix\Crm\Service\Timeline\Item\AssociatedEntityModel;
@@ -139,8 +141,19 @@ abstract class AIAction
 			return null;
 		}
 
+		$action = $state === LayoutButton::STATE_DEFAULT ? $this->getJsEvent() : null;
+		if ($action !== null && $this->model?->get('PROVIDER_ID') === Call::getId())
+		{
+			$action = clone $action;
+			$action->addActionParamString('analyticsSource', Dictionary::ELEMENT_DROP_MENU);
+			if ($this->isBoxCopilotAgreementRequired(AIManager::isAILicenceAccepted($this->context->getUserId())))
+			{
+				$action->addActionParamBoolean('isCopilotAgreementNeedShow', true);
+			}
+		}
+
 		return (new MenuItem($this->getName()))
-			->setAction($state === LayoutButton::STATE_DEFAULT ? $this->getJsEvent() : null)
+			->setAction($action)
 			->setIcon($this->getMenuIcon())
 			->setScopeWeb()
 		;
@@ -279,19 +292,22 @@ abstract class AIAction
 			'data-activity-id' => $this->activityId,
 		];
 
-		if (!AIManager::isAILicenceAccepted($this->context->getUserId()))
+		$isLicenceAccepted = AIManager::isAILicenceAccepted($this->context->getUserId());
+		if ($this->isBoxCopilotAgreementRequired($isLicenceAccepted))
 		{
-			if (Crm::isBox())
-			{
-				$this->getJsEvent()->addActionParamBoolean('isCopilotAgreementNeedShow', true);
-			}
-			elseif (!$this->context->getUserPermissions()->isAdmin())
-			{
-				$props['data-bitrix24-license-feature'] = AIManager::AI_LICENCE_FEATURE_NAME;
-			}
+			$this->getJsEvent()->addActionParamBoolean('isCopilotAgreementNeedShow', true);
+		}
+		elseif (!$isLicenceAccepted && !$this->context->getUserPermissions()->isAdmin())
+		{
+			$props['data-bitrix24-license-feature'] = AIManager::AI_LICENCE_FEATURE_NAME;
 		}
 
 		$button->setProps(array_merge($button->getProps() ?? [], $props));
+	}
+
+	private function isBoxCopilotAgreementRequired(bool $isLicenceAccepted): bool
+	{
+		return !$isLicenceAccepted && Crm::isBox();
 	}
 
 	private function addAnalyticsParams(JsEvent $action, AssociatedEntityModel $model): JsEvent

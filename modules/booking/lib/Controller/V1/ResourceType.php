@@ -37,7 +37,7 @@ class ResourceType extends BaseController
 	{
 		$navigation->allowAllRecords(true)->initFromUri();
 
-		return (new ResourceTypeProvider())->getList(
+		$resourceTypes = $this->resourceTypeProvider->getList(
 			new GridParams(
 				limit: $navigation->getLimit(),
 				offset: $navigation->getOffset(),
@@ -46,6 +46,10 @@ class ResourceType extends BaseController
 			),
 			userId: (int)CurrentUser::get()->getId(),
 		);
+
+		$this->resourceTypeProvider->withResourcesCnt($resourceTypes);
+
+		return $resourceTypes;
 	}
 
 	public function getAction(int $id): Entity\ResourceType\ResourceType|null
@@ -82,6 +86,10 @@ class ResourceType extends BaseController
 			return null;
 		}
 
+		// the module the type belongs to is not asked of the request: the lists of the interface
+		// and the check of the name know the types of booking alone
+		$resourceType->setModuleId(Entity\ResourceType\ResourceType::INTERNAL_MODULE_ID);
+
 		$command = new AddResourceTypeCommand(
 			createdBy: (int) CurrentUser::get()->getId(),
 			resourceType: $resourceType,
@@ -108,20 +116,29 @@ class ResourceType extends BaseController
 			return null;
 		}
 
-		$entity = $this->resourceTypeProvider->getById(
-			userId: (int)CurrentUser::get()->getId(),
-			id: (int)$resourceType['id']
-		);
+		$entity = $this->getInternalTypeById((int)$resourceType['id']);
 		if (!$entity)
 		{
-			$this->addError(ErrorBuilder::build('Resource type has not been found.'));
+			$this->addError(
+				ErrorBuilder::build(
+					'Resource type has not been found.',
+					Exception::CODE_RESOURCE_TYPE_NOT_FOUND,
+				),
+			);
 
 			return null;
 		}
 
 		try
 		{
-			$resourceType = Entity\ResourceType\ResourceType::mapFromArray([...$entity->toArray(), ...$resourceType]);
+			$resourceType = Entity\ResourceType\ResourceType::mapFromArray([
+				...$entity->toArray(),
+				...$resourceType,
+				// the type stays in the module it was created in: a `moduleId` of the request
+				// would take it out of every list of booking while the resources of the portal
+				// keep pointing at it
+				'moduleId' => $entity->getModuleId(),
+			]);
 		}
 		catch (Exception $exception)
 		{
@@ -152,11 +169,17 @@ class ResourceType extends BaseController
 		return $resourceType;
 	}
 
-	public function deleteAction(int $id): array|null
+	/**
+	 * @return array{movedToTypeId: int|null, movedToType: array|null, resourceIds: int[]}|null the
+	 *         transfer the removal performed: the interface redraws the target type and the moved
+	 *         resources from it without a second request.
+	 */
+	public function deleteAction(int $id, int|null $newTypeId = null): array|null
 	{
 		$command = new RemoveResourceTypeCommand(
 			id: $id,
 			removedBy: (int) CurrentUser::get()->getId(),
+			moveResourcesToTypeId: $newTypeId,
 		);
 
 		$result = $command->run();
@@ -167,6 +190,28 @@ class ResourceType extends BaseController
 			return null;
 		}
 
-		return [];
+		return $result->getData();
+	}
+
+	/**
+	 * The interface works with the types of booking, so a type of another module is no type at all
+	 * here: it is not the one being renamed and not the one the resources move to.
+	 */
+	private function getInternalTypeById(int $id): Entity\ResourceType\ResourceType|null
+	{
+		$resourceType = $this->resourceTypeProvider->getById(
+			userId: (int)CurrentUser::get()->getId(),
+			id: $id,
+		);
+
+		if (
+			!$resourceType
+			|| $resourceType->getModuleId() !== Entity\ResourceType\ResourceType::INTERNAL_MODULE_ID
+		)
+		{
+			return null;
+		}
+
+		return $resourceType;
 	}
 }

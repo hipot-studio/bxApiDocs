@@ -149,6 +149,15 @@ abstract class Field
 		{
 			$displayParams['VALUE_TYPE'] = $baseFieldInfo['VALUE_TYPE'];
 		}
+		if (
+			$id === 'PHOTO'
+			&& $type === FileField::TYPE
+			&& ($baseFieldInfo['VALUE_TYPE'] ?? null) === 'image'
+			&& ($settings['DYNAMIC_PERSON_PHOTO'] ?? null) === true
+		)
+		{
+			$displayParams['DYNAMIC_PERSON_PHOTO'] = true;
+		}
 		if (isset($settings['currencyFieldName']) && is_string($settings['currencyFieldName']))
 		{
 			$displayParams['currencyFieldName'] = $settings['currencyFieldName'];

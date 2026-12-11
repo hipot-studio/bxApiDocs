@@ -97,7 +97,7 @@ class OverbookingService
 	/**
 	 * Checks if booking changes could potentially affect overbooking status
 	 */
-	private function canOverbookingStatusChange(
+	public function canOverbookingStatusChange(
 		Booking $oldBookingState,
 		Booking $newBookingState,
 	): bool

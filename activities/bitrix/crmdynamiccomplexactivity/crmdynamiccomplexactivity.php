@@ -95,6 +95,40 @@ class CBPCrmDynamicComplexActivity extends BaseComplexActivity implements FixedD
 		return $errors;
 	}
 
+	public static function isDocumentTypeAllowedForNodeAction(array $documentType): ?bool
+	{
+		if (
+			!Loader::includeModule('crm')
+			|| count($documentType) !== 3
+			|| ($documentType[0] ?? null) !== 'crm'
+			|| !is_string($documentType[2] ?? null)
+			|| !preg_match('/^DYNAMIC_([1-9][0-9]*)$/D', $documentType[2], $matches)
+		)
+		{
+			return false;
+		}
+
+		$entityTypeId = (int)$matches[1];
+		if (
+			!\CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+			|| \CCrmBizProcHelper::ResolveDocumentType($entityTypeId) !== $documentType
+		)
+		{
+			return false;
+		}
+
+		$container = Container::getInstance();
+		$factory = $container->getFactory($entityTypeId);
+		if ($container->getTypeByEntityTypeId($entityTypeId) === null || $factory === null || !$factory->isBizProcEnabled())
+		{
+			return false;
+		}
+
+		$scope = static::getNodeFilterDynamicTypeScope();
+
+		return $scope === null || static::createDynamicTypeScopePolicy()->contains($scope, $entityTypeId);
+	}
+
 	public static function getNodeFilterDynamicTypeScope(): ?DynamicTypeScope
 	{
 		return static::getDynamicTypeScope();

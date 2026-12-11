@@ -212,7 +212,7 @@ class LeadTable extends Main\ORM\Data\DataManager
 
 			$fieldRepository->getAddress(),
 
-			$fieldRepository->getComments(),
+			$fieldRepository->getComments('COMMENTS', static::getTableName()),
 
 			$fieldRepository->getExchRate(),
 

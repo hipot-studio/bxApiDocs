@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Service\Requisite;
 
+use Bitrix\Crm\Item;
 use Bitrix\Crm\RequisiteTable;
 use Bitrix\Crm\V2\Internal\Access\Requisite\EntityLinkAccess;
 use Bitrix\Crm\V2\Internal\Repository\Requisite\EntityLinkRepository;
 use Bitrix\Crm\V2\Internal\Repository\Requisite\MyCompanyRequisiteRepository;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Crm\V2\Public\Entity\Requisite\MyCompanyRequisite;
 use Bitrix\Crm\V2\Public\Entity\Requisite\MyCompanyRequisiteError;
 use Bitrix\Crm\V2\Public\EntityType;
@@ -30,8 +32,8 @@ use Bitrix\Main\Error;
  * The right on the entity is the whole rule of the write, and of the read as well: the card of the
  * seller company has rights of its own, held elsewhere and answering a different question, and the
  * choice made in the entity follows the entity. Its identifier is never passed to
- * {@see EntityLinkAccess::canReadOwnerEntity()}, and a stored pair is answered as it was written -
- * the group hides nothing on a read.
+ * {@see EntityLinkAccess::canReadOwnerEntity()}, and a stored pair is answered as it was written - unless
+ * the field of the seller company is closed to the user in the entity, which empties the pair of a read.
  *
  * {@see EntityLinkConsistencyChecker::isMyCompany()}, the mark of a seller company, is the only thing
  * taken from the checker of the legacy write path.
@@ -108,6 +110,17 @@ final class MyCompanyRequisiteService extends AbstractOwnerRequisitePairService
 	protected function bankRequisiteNotAllowedError(): Error
 	{
 		return MyCompanyRequisiteError::BANK_REQUISITE_NOT_ALLOWED->toError();
+	}
+
+	/** The field of the seller company closed to the user in the entity keeps its pair out of sight as well. */
+	protected function isStoredPairVisible(EntityType $ownerType, int $ownerId): bool
+	{
+		return !(new LegacyHistoryGuard())->isFieldClosedInRecord(
+			$ownerType->getId(),
+			$ownerId,
+			Item::FIELD_NAME_MYCOMPANY_ID,
+			$this->userId,
+		);
 	}
 
 	protected function isRequisiteAllowed(EntityType $ownerType, int $ownerId, int $requisiteId): bool

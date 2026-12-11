@@ -690,8 +690,10 @@ class CBPCrmGenerateEntityDocumentActivity
 		if($isRobot)
 		{
 			$value = htmlspecialcharsbx($value);
+			$placeholder = htmlspecialcharsbx($placeholder);
+			$field['group'] = array_map('htmlspecialcharsbx', $field['group']);
 
-			$result = '<div class="bizproc-automation-popup-settings" data-placeholder="'.$placeholder.'">';
+			$result = '<div class="bizproc-automation-popup-settings" data-testid="crm-document-fields-row" data-placeholder="'.$placeholder.'">';
 			$result .= '<span class="bizproc-automation-popup-settings-title bizproc-automation-popup-settings-title-autocomplete">';
 			if($placeholderUri)
 			{
@@ -708,8 +710,8 @@ class CBPCrmGenerateEntityDocumentActivity
 			}
 			$result .= '</span>';
 			$result .= '<div>';
-			$result .= '<input class="bizproc-automation-popup-input" data-role="inline-selector-target" name="Values['.$placeholder.']" autocomplete="off" type="text" value="'.$value.'">';
-			$result .= '</div><a class="bizproc-automation-popup-settings-delete bizproc-automation-popup-settings-link bizproc-automation-popup-settings-link-light" href="#">'.GetMessage('CRM_GEDA_NAME_DELETE').'</a>';
+			$result .= '<input class="bizproc-automation-popup-input" data-role="inline-selector-target" data-testid="crm-document-fields-value" name="Values['.$placeholder.']" autocomplete="off" type="text" value="'.$value.'">';
+			$result .= '</div><a class="bizproc-automation-popup-settings-delete bizproc-automation-popup-settings-link bizproc-automation-popup-settings-link-light" data-testid="crm-document-fields-remove" href="#">'.GetMessage('CRM_GEDA_NAME_DELETE').'</a>';
 			$result .= '</div>';
 		}
 		else

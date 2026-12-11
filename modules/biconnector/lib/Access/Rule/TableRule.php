@@ -404,7 +404,35 @@ class TableRule extends AbstractVariableRule
 		array $existingGroupIds,
 	): bool
 	{
-		$tableGroupIds = TableGroupMembershipService::getGroupIdsByTableCode($tableCode);
+		return self::isAllowedForRoleByGroups(
+			$roleRights,
+			$tableCode,
+			TableGroupMembershipService::getGroupIdsByTableCode($tableCode),
+			$operation,
+			$existingGroupIds,
+		);
+	}
+
+	/**
+	 * The decision of isTableAllowedForRole on the data the caller has read itself: no cache is asked. A reader
+	 * inside a transaction passes the bindings and the groups it has just read by a query.
+	 *
+	 * @param array{groups: array<int, int[]>, cells: array<string, int[]>} $roleRights
+	 * @param string $tableCode
+	 * @param int[] $tableGroupIds Groups the table is bound to.
+	 * @param int $operation
+	 * @param array<int, true> $existingGroupIds
+	 *
+	 * @return bool
+	 */
+	public static function isAllowedForRoleByGroups(
+		array $roleRights,
+		string $tableCode,
+		array $tableGroupIds,
+		int $operation,
+		array $existingGroupIds,
+	): bool
+	{
 		if (empty($tableGroupIds))
 		{
 			return false;

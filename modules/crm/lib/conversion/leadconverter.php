@@ -7,6 +7,9 @@ use Bitrix\Crm\EntityRequisite;
 use Bitrix\Crm\Integration\Analytics\Builder\Entity\ConvertEvent;
 use Bitrix\Crm\Integration\Analytics\ConvertEventsContainer;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyFromFields;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\DiskCopyIntent;
+use Bitrix\Crm\Integration\UI\RichTextFile\Disk\SaveActor;
 use Bitrix\Crm\Merger\CompanyMerger;
 use Bitrix\Crm\Merger\ContactMerger;
 use Bitrix\Crm\Requisite\AddressRequisiteConverter;
@@ -70,6 +73,15 @@ class LeadConverter extends EntityConverter
 	public function enableActivityCompletion($enable)
 	{
 		$this->enableActivityCompletion = $enable;
+	}
+
+	/**
+	 * Sets the permissions the converter checks instead of the permissions of the session user.
+	 * For callers without a web session that convert on behalf of a known user.
+	 */
+	public function setUserPermissions(\CCrmPerms $permissions): void
+	{
+		$this->userPermissions = $permissions;
 	}
 
 	protected function isUseNewApi(EntityConversionConfigItem $configItem): bool
@@ -610,10 +622,22 @@ class LeadConverter extends EntityConverter
 				$fields['ASSIGNED_BY_ID'] = $this->contextData['RESPONSIBLE_ID'];
 			}
 
+			$overrideFields = $this->contextData['OVERRIDE_FIELDS'][$entityTypeName] ?? null;
+			if (is_array($overrideFields))
+			{
+				$fields = array_merge($fields, $overrideFields);
+			}
+
 			if($entityTypeID === \CCrmOwnerType::Company)
 			{
 				$entity = new \CCrmCompany(false);
-				$entityID = $entity->Add($fields, true, $this->getAddOptions());
+				$entityID = $this->addWithDiskCopy(
+					$entityTypeID,
+					$fields,
+					function () use ($entity, &$fields): int {
+						return (int)$entity->Add($fields, true, $this->getAddOptions());
+					},
+				);
 				if($entityID <= 0)
 				{
 					throw new EntityConversionException(
@@ -625,18 +649,8 @@ class LeadConverter extends EntityConverter
 					);
 				}
 
-				$starter = new Crm\Integration\BizProc\Starter\CrmStarter(
-					new Crm\Integration\BizProc\Starter\Dto\DocumentDto(
-						\CCrmOwnerType::Company, $entityID
-					)
-				);
-				$starter->runProcess(
-					new Crm\Integration\BizProc\Starter\Dto\RunDataDto(
-						actualFields: $fields,
-						userId: $this->getUserID(),
-					),
-					\CCrmBizProcEventType::Create
-				);
+				$this->bindSourceTraceTo(\CCrmOwnerType::Company, $entityID);
+				$this->runAutoStartOnCreate(\CCrmOwnerType::Company, $entityID, $fields);
 
 				self::setDestinationEntityID(
 					\CCrmOwnerType::CompanyName,
@@ -665,7 +679,13 @@ class LeadConverter extends EntityConverter
 					);
 				}
 
-				$entityID = $entity->Add($fields, true, $this->getAddOptions());
+				$entityID = $this->addWithDiskCopy(
+					$entityTypeID,
+					$fields,
+					function () use ($entity, &$fields): int {
+						return (int)$entity->Add($fields, true, $this->getAddOptions());
+					},
+				);
 				if($entityID <= 0)
 				{
 					throw new EntityConversionException(
@@ -677,18 +697,8 @@ class LeadConverter extends EntityConverter
 					);
 				}
 
-				$starter = new Crm\Integration\BizProc\Starter\CrmStarter(
-					new Crm\Integration\BizProc\Starter\Dto\DocumentDto(
-						\CCrmOwnerType::Contact, $entityID
-					)
-				);
-				$starter->runProcess(
-					new Crm\Integration\BizProc\Starter\Dto\RunDataDto(
-						actualFields: $fields,
-						userId: $this->getUserID(),
-					),
-					\CCrmBizProcEventType::Create
-				);
+				$this->bindSourceTraceTo(\CCrmOwnerType::Contact, $entityID);
+				$this->runAutoStartOnCreate(\CCrmOwnerType::Contact, $entityID, $fields);
 
 				self::setDestinationEntityID(
 					\CCrmOwnerType::ContactName,
@@ -729,7 +739,13 @@ class LeadConverter extends EntityConverter
 				}
 
 				$entity = new \CCrmDeal(false);
-				$entityID = $entity->Add($fields, true, $this->getAddOptions());
+				$entityID = $this->addWithDiskCopy(
+					$entityTypeID,
+					$fields,
+					function () use ($entity, &$fields): int {
+						return (int)$entity->Add($fields, true, $this->getAddOptions());
+					},
+				);
 				if ($entityID <= 0)
 				{
 					throw new EntityConversionException(
@@ -799,17 +815,8 @@ class LeadConverter extends EntityConverter
 				}
 				unset($requisiteIdLinked, $bankDetailIdLinked, $mcRequisiteIdLinked, $mcBankDetailIdLinked);
 
-				$starter = new Crm\Integration\BizProc\Starter\CrmStarter(
-					new Crm\Integration\BizProc\Starter\Dto\DocumentDto(
-						\CCrmOwnerType::Deal, $entityID
-					)
-				);
-				$starter->runOnDocumentAdd(
-					new Crm\Integration\BizProc\Starter\Dto\RunDataDto(
-						actualFields: $fields,
-						userId: $this->getUserID(),
-					),
-				);
+				$this->bindSourceTraceTo(\CCrmOwnerType::Deal, $entityID);
+				$this->runAutoStartOnCreate(\CCrmOwnerType::Deal, $entityID, $fields);
 
 				self::setDestinationEntityID(
 					\CCrmOwnerType::DealName,
@@ -1033,6 +1040,29 @@ class LeadConverter extends EntityConverter
 		}
 
 		return false;
+	}
+
+	/**
+	 * Starts the business processes and the robots of an entity created by the conversion.
+	 */
+	protected function runAutoStartOnCreate(int $entityTypeId, int $entityId, array $fields): void
+	{
+		$starter = new Crm\Integration\BizProc\Starter\CrmStarter(
+			new Crm\Integration\BizProc\Starter\Dto\DocumentDto($entityTypeId, $entityId)
+		);
+		$runData = new Crm\Integration\BizProc\Starter\Dto\RunDataDto(
+			actualFields: $fields,
+			userId: $this->getUserID(),
+		);
+
+		if ($entityTypeId === \CCrmOwnerType::Deal)
+		{
+			$starter->runOnDocumentAdd($runData);
+
+			return;
+		}
+
+		$starter->runProcess($runData, \CCrmBizProcEventType::Create);
 	}
 
 	/**
@@ -1272,6 +1302,59 @@ class LeadConverter extends EntityConverter
 	protected function doInternalize(array $params)
 	{
 		$this->isReturnCustomer = isset($params['isReturnCustomer']) && $params['isReturnCustomer'] === 'Y';
+	}
+
+	private function addWithDiskCopy(int $entityTypeId, array &$fields, callable $save): int
+	{
+		$hasDiskMarkup = false;
+		foreach ($fields as $value)
+		{
+			foreach (is_array($value) ? $value : [$value] as $part)
+			{
+				if (is_string($part) && stripos($part, '[disk') !== false)
+				{
+					$hasDiskMarkup = true;
+					break 2;
+				}
+			}
+		}
+		if (!$hasDiskMarkup)
+		{
+			return (int)$save();
+		}
+
+		$source = Container::getInstance()->getFactory(\CCrmOwnerType::Lead)?->getItem((int)$this->entityID);
+		$targetFactory = Container::getInstance()->getFactory($entityTypeId);
+		if ($source === null || $targetFactory === null)
+		{
+			return (int)$save();
+		}
+
+		$userId = (int)$this->getUserID();
+		if ($userId < 1)
+		{
+			$userId = (int)($this->contextData['USER_ID'] ?? 0);
+		}
+		$plan = (new DiskCopyFromFields())->prepareForLeadConversion(
+			$source,
+			$fields,
+			$targetFactory,
+			$userId,
+		);
+		$id = 0;
+		try
+		{
+			$id = (int)SaveActor::run($userId, static fn(): mixed => DiskCopyIntent::run($plan, $save));
+
+			return $id;
+		}
+		finally
+		{
+			if ($id <= 0)
+			{
+				$plan->cleanup();
+			}
+		}
 	}
 
 	protected function getUpdateOptions(): array

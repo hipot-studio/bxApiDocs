@@ -133,6 +133,11 @@ class Placement extends \IRestService
 			throw new Exceptions\ArgumentNullException("The URL of the placement handler is not specified");
 		}
 
+		if (is_array($placementHandler))
+		{
+			throw new Exceptions\ArgumentTypeException('HANDLER', 'string');
+		}
+
 		$appInfo = static::getApplicationInfo($server);
 		HandlerHelper::checkCallback($placementHandler, $appInfo);
 

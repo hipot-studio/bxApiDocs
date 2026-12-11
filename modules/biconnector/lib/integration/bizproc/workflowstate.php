@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Integration\Bizproc;
 
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class WorkflowState
 {
@@ -52,11 +53,14 @@ class WorkflowState
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'WS.STARTED_BY',
 					'FIELD_TYPE' => 'int',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'STARTED_BY_NAME' => [
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'concat_ws(\' \', nullif(US.NAME, \'\'), nullif(US.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'US',
 					'JOIN' => 'INNER JOIN b_user US ON US.ID = WS.STARTED_BY',
 					'LEFT_JOIN' => 'LEFT JOIN b_user US ON US.ID = WS.STARTED_BY',
@@ -65,6 +69,8 @@ class WorkflowState
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'US.ID', "']'") . ', nullif(US.NAME, \'\'), nullif(US.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'US',
 					'JOIN' => 'INNER JOIN b_user US ON US.ID = WS.STARTED_BY',
 					'LEFT_JOIN' => 'LEFT JOIN b_user US ON US.ID = WS.STARTED_BY',
@@ -143,6 +149,7 @@ class WorkflowState
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'WT.USER_ID',
 					'FIELD_TYPE' => 'int',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 					'TABLE_ALIAS' => 'WT',
 					'JOIN' => 'INNER JOIN b_bp_workflow_template WT ON WT.ID = WS.WORKFLOW_TEMPLATE_ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_bp_workflow_template WT ON WT.ID = WS.WORKFLOW_TEMPLATE_ID',
@@ -151,6 +158,8 @@ class WorkflowState
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', nullif(UM.NAME, \'\'), nullif(UM.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'UM',
 					'JOIN' => [
 						'INNER JOIN b_bp_workflow_template WT ON WT.ID = WS.WORKFLOW_TEMPLATE_ID',
@@ -165,6 +174,8 @@ class WorkflowState
 					'IS_METRIC' => 'N', // 'Y'
 					'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'UM.ID', "']'") . ', nullif(UM.NAME, \'\'), nullif(UM.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'UM',
 					'JOIN' => [
 						'INNER JOIN b_bp_workflow_template WT ON WT.ID = WS.WORKFLOW_TEMPLATE_ID',

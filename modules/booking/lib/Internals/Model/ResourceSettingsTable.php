@@ -53,16 +53,16 @@ final class ResourceSettingsTable extends DataManager
 				->configureRequired(),
 
 			(new StringField('WEEKDAYS'))
-				->addValidator(new LengthValidator(1, 50))
-				->configureRequired(),
+				->configureNullable()
+				->addValidator(new LengthValidator(1, 50)),
 
 			(new IntegerField('SLOT_SIZE')),
 
 			(new IntegerField('TIME_FROM'))
-				->configureRequired(),
+				->configureNullable(),
 
 			(new IntegerField('TIME_TO'))
-				->configureRequired(),
+				->configureNullable(),
 
 			(new StringField('TIMEZONE'))
 				->addValidator(new LengthValidator(1, 50))

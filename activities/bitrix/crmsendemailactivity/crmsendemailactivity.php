@@ -8,6 +8,10 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Public\Feature\Node\EmailNodeSenderTemplatesFlag;
 use Bitrix\Bizproc\Public\Integration\Sender\Service\EmailTemplateService;
+use Bitrix\Bizproc\Public\Service\File\DiskAttachmentIds;
+use Bitrix\Bizproc\Public\Service\File\DiskAttachmentValueResolver;
+use Bitrix\Bizproc\Public\Service\File\FileAttachmentOriginFilter;
+use Bitrix\Bizproc\Public\Service\File\FileAttachmentValueClassifier;
 use Bitrix\Crm;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Main;
@@ -51,6 +55,7 @@ class CBPCrmSendEmailActivity extends CBPCrmSendEmailActivityBase
 		'AttachmentType',
 		'Attachment',
 		'AttachmentDisk',
+		'AttachmentDiskExpression',
 		'UseLinkTracker',
 	];
 
@@ -256,29 +261,50 @@ class CBPCrmSendEmailActivity extends CBPCrmSendEmailActivityBase
 		if ($this->AttachmentType === static::ATTACHMENT_TYPE_DISK)
 		{
 			$attachmentStorageType = Bitrix\Crm\Integration\StorageType::Disk;
-			$attachment = $this->filterDownloadableDiskFiles((array)$this->Attachment, $userId);
+			[$trustedIds, $untrustedIds] = $this->resolveDiskAttachmentIds();
+			$attachment = $this->filterDownloadableDiskAttachment($trustedIds, $untrustedIds, $userId);
 		}
 		else
 		{
 			$attachmentStorageType = Bitrix\Crm\Integration\StorageType::File;
 			$attachment = [];
-			$attachmentFiles = (array)$this->ParseValue($this->getRawProperty('Attachment'), 'file');
-			$attachmentFiles = CBPHelper::MakeArrayFlat($attachmentFiles);
-			$attachmentFiles = array_filter($attachmentFiles);
+			[$diskObjectIds, $otherValues] = $this->splitFileAttachmentValues();
+			// ids of b_file already attached: a Disk file behind one of them is not attached again
+			$attachedSourceFileIds = [];
 
-			if ($attachmentFiles)
+			foreach ($this->filterTrustedFileAttachmentValues(array_filter($otherValues)) as $value)
 			{
-				foreach ($attachmentFiles as $fileId)
-				{
-					$arRawFile = static::makeAttachmentFileArray($fileId);
+				$arRawFile = static::makeAttachmentFileArray($value);
 
-					if (is_array($arRawFile))
+				if (is_array($arRawFile))
+				{
+					$fileId = (int)CFile::SaveFile($arRawFile, 'crm');
+					if ($fileId > 0)
 					{
-						$fileId = (int)CFile::SaveFile($arRawFile, 'crm');
-						if ($fileId > 0)
-						{
-							$attachment[] = $fileId;
-						}
+						$attachment[] = $fileId;
+						$attachedSourceFileIds[static::normalizeAttachmentFileId($value)] = true;
+					}
+				}
+			}
+
+			// ids of Disk objects are never ids of b_file: they pass by the right of the «Disk» mode
+			foreach ($this->filterDownloadableDiskFiles($diskObjectIds, $userId) as $objectId)
+			{
+				$diskFile = static::loadDiskFile($objectId);
+				$sourceFileId = (int)$diskFile?->getFileId();
+				if ($sourceFileId <= 0 || isset($attachedSourceFileIds[$sourceFileId]))
+				{
+					continue;
+				}
+
+				$arRawFile = static::makeDiskAttachmentFileArray($diskFile);
+				if (is_array($arRawFile))
+				{
+					$fileId = (int)CFile::SaveFile($arRawFile, 'crm');
+					if ($fileId > 0)
+					{
+						$attachment[] = $fileId;
+						$attachedSourceFileIds[$sourceFileId] = true;
 					}
 				}
 			}
@@ -574,6 +600,49 @@ class CBPCrmSendEmailActivity extends CBPCrmSendEmailActivityBase
 		return $attachment;
 	}
 
+	/**
+	 * An id the template vouches for is attached when the template author or the document responsible may download
+	 * the file, an id from the data of the process only when the responsible may: the author never saw that data.
+	 * One record of the dropped ids for both lists.
+	 *
+	 * @param list<int> $trustedIds
+	 * @param list<int> $untrustedIds
+	 * @return list<int>
+	 */
+	private function filterDownloadableDiskAttachment(array $trustedIds, array $untrustedIds, int $responsibleId): array
+	{
+		$authorId = (int)$this->getTemplateUserId();
+		$attachment = [];
+		$dropped = [];
+
+		foreach ([[$trustedIds, [$authorId, $responsibleId]], [$untrustedIds, [$responsibleId]]] as [$ids, $userIds])
+		{
+			foreach ($ids as $id)
+			{
+				$id = (int)$id;
+				if ($id > 0 && $this->canDownloadDiskFile($id, $userIds))
+				{
+					$attachment[$id] = $id;
+				}
+				else
+				{
+					$dropped[$id] = true;
+				}
+			}
+		}
+
+		if ($dropped)
+		{
+			$this->WriteToTrackingService(
+				GetMessage('CRM_SEMA_DISK_ATTACHMENT_DROPPED', ['#COUNT#' => count($dropped)]),
+				0,
+				CBPTrackingType::Custom
+			);
+		}
+
+		return array_values($attachment);
+	}
+
 	private function canDownloadDiskFile(int $fileId, array $userIds): bool
 	{
 		foreach (array_unique($userIds) as $userId)
@@ -602,6 +671,158 @@ class CBPCrmSendEmailActivity extends CBPCrmSendEmailActivityBase
 		$fileArray = CFile::MakeFileArray($fileId);
 
 		return is_array($fileArray) && !empty($fileArray['tmp_name']) ? $fileArray : null;
+	}
+
+	/**
+	 * @return array{0: list<int>, 1: list<int>} ids of Disk objects of the «Disk» attachment the template vouches for
+	 * and ids from the data of the process, each without repeats
+	 */
+	private function resolveDiskAttachmentIds(): array
+	{
+		$rawValue = $this->getRawProperty('Attachment');
+
+		if ($this->isDiskAttachmentResolverAvailable())
+		{
+			$ids = (new DiskAttachmentValueResolver())->resolve($this, $rawValue);
+
+			return [$ids->trusted, $ids->untrusted];
+		}
+
+		// an older bizproc cannot tell where the value of an expression comes from: only the ids chosen by hand go
+		$ids = [];
+		foreach (CBPHelper::MakeArrayFlat((array)$rawValue) as $value)
+		{
+			$id = static::normalizeAttachmentFileId($value);
+			if ($id !== null)
+			{
+				$ids[$id] = $id;
+			}
+		}
+
+		return [array_values($ids), []];
+	}
+
+	/**
+	 * An older bizproc has no resolver of the «Disk» attachment.
+	 */
+	protected function isDiskAttachmentResolverAvailable(): bool
+	{
+		return class_exists(DiskAttachmentIds::class);
+	}
+
+	/**
+	 * The rule of storing the «Disk» attachment, kept here to save with an older bizproc as well:
+	 * positive ids and whole expressions, flat, without repeats, in the original order.
+	 *
+	 * @return list<int|string>
+	 */
+	private static function normalizeDiskAttachmentValues(array $values): array
+	{
+		$result = [];
+		foreach (CBPHelper::MakeArrayFlat($values) as $value)
+		{
+			$id = static::normalizeAttachmentFileId($value);
+			if ($id !== null)
+			{
+				$result['i' . $id] = $id;
+			}
+			elseif (is_string($value) && static::isExpression($value))
+			{
+				$expression = trim($value);
+				$result['s' . $expression] = $expression;
+			}
+		}
+
+		return array_values($result);
+	}
+
+	/**
+	 * @return array{0: list<int>, 1: list<mixed>} ids of Disk objects and the other values of the «File» attachment
+	 */
+	private function splitFileAttachmentValues(): array
+	{
+		$rawValue = $this->getRawProperty('Attachment');
+
+		// an older bizproc has no classifier: every value is taken for a file the way it always was
+		if (!class_exists(FileAttachmentValueClassifier::class))
+		{
+			return [[], CBPHelper::MakeArrayFlat((array)$this->ParseValue($rawValue, 'file'))];
+		}
+
+		$values = (new FileAttachmentValueClassifier())->classify($this, $rawValue);
+
+		return [$values->diskObjectIds, $values->otherValues];
+	}
+
+	/**
+	 * An older bizproc has no origin policy: the values pass as before.
+	 */
+	protected function isFileAttachmentOriginPolicyAvailable(): bool
+	{
+		return class_exists(FileAttachmentOriginFilter::class);
+	}
+
+	/**
+	 * Only the ids of b_file the workflow came by itself are copied. A value is brought to an id before the
+	 * policy sees it: the policy casts to int and would take a text starting with digits for an id.
+	 *
+	 * @return list<mixed> the admitted ids, or the values as they are without the policy
+	 */
+	private function filterTrustedFileAttachmentValues(array $values): array
+	{
+		if (!$this->isFileAttachmentOriginPolicyAvailable())
+		{
+			return $values;
+		}
+
+		$fileIds = [];
+		foreach ($values as $value)
+		{
+			$fileId = static::normalizeAttachmentFileId($value);
+			if ($fileId !== null)
+			{
+				$fileIds[] = $fileId;
+			}
+		}
+
+		if (!$fileIds)
+		{
+			return [];
+		}
+
+		return (new FileAttachmentOriginFilter())->filterAllowed(
+			$this,
+			$fileIds,
+			(int)$this->getTemplateUserId() <= 0,
+		);
+	}
+
+	private static function loadDiskFile(int $objectId): ?\Bitrix\Disk\File
+	{
+		if (!Main\Loader::includeModule('disk'))
+		{
+			return null;
+		}
+
+		$file = \Bitrix\Disk\File::loadById($objectId);
+
+		return $file instanceof \Bitrix\Disk\File ? $file : null;
+	}
+
+	/**
+	 * A copy of the Disk file is named after the Disk object, not after the b_file row behind it.
+	 */
+	private static function makeDiskAttachmentFileArray(\Bitrix\Disk\File $file): ?array
+	{
+		$fileArray = CFile::MakeFileArray((int)$file->getFileId());
+		if (!is_array($fileArray) || empty($fileArray['tmp_name']))
+		{
+			return null;
+		}
+
+		$fileArray['name'] = (string)$file->getName();
+
+		return $fileArray;
 	}
 
 	/**
@@ -961,6 +1182,7 @@ class CBPCrmSendEmailActivity extends CBPCrmSendEmailActivityBase
 		{
 			$map[$key]['AllowSelection'] = false;
 		}
+		$map['AttachmentType']['Settings'] = ['ViewType' => 'checkbox'];
 
 		if (!Main\Loader::includeModule('disk'))
 		{
@@ -994,12 +1216,44 @@ class CBPCrmSendEmailActivity extends CBPCrmSendEmailActivityBase
 			},
 		];
 
+		$map['AttachmentDiskExpression'] = [
+			'Name' => GetMessage('CRM_SEMA_ATTACHMENT_DISK_EXPRESSION') ?? '',
+			'FieldName' => 'attachment_disk_expression',
+			'Type' => FieldType::STRING,
+			'Multiple' => true,
+			'Getter' => static function ($dialog, $property, $activity, $compatible = false): array {
+				$properties = $activity['Properties'] ?? [];
+
+				return static::isDiskAttachmentType($properties)
+					? static::filterDiskAttachmentExpressions((array)($properties['Attachment'] ?? []))
+					: []
+				;
+			},
+		];
+
 		return $map;
 	}
 
 	private static function isDiskAttachmentType(array $properties): bool
 	{
 		return ($properties['AttachmentType'] ?? null) === static::ATTACHMENT_TYPE_DISK;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	private static function filterDiskAttachmentExpressions(array $values): array
+	{
+		$expressions = [];
+		foreach ($values as $value)
+		{
+			if (is_string($value) && static::isExpression($value))
+			{
+				$expressions[] = trim($value);
+			}
+		}
+
+		return $expressions;
 	}
 
 	/**
@@ -1010,6 +1264,11 @@ class CBPCrmSendEmailActivity extends CBPCrmSendEmailActivityBase
 		$files = [];
 		foreach ($fileIds as $fileId)
 		{
+			if (static::isExpression($fileId))
+			{
+				continue;
+			}
+
 			$file = (int)$fileId > 0 ? \Bitrix\Disk\File::loadById((int)$fileId) : null;
 			if ($file)
 			{
@@ -1139,14 +1398,10 @@ class CBPCrmSendEmailActivity extends CBPCrmSendEmailActivityBase
 
 		if ($properties['AttachmentType'] === static::ATTACHMENT_TYPE_DISK)
 		{
-			foreach ((array)$arCurrentValues["attachment"] as $attachmentId)
-			{
-				$attachmentId = (int)$attachmentId;
-				if ($attachmentId > 0)
-				{
-					$properties['Attachment'][] = $attachmentId;
-				}
-			}
+			$properties['Attachment'] = static::normalizeDiskAttachmentValues(array_merge(
+				(array)($arCurrentValues['attachment'] ?? []),
+				(array)($arCurrentValues['attachment_disk_expression'] ?? []),
+			));
 		}
 		else
 		{

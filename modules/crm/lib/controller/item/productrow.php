@@ -291,8 +291,7 @@ class ProductRow extends Base
 	 * The whitelist has run for this action while the argument was bound, and so has the tax rate rule:
 	 * the object carries a rate that rule already decided on. The scenario applies the rule to whatever
 	 * it is given, so the decided rate is handed over in the input form the rule maps back to it - the
-	 * integer zero is the only input it answers with a zero rate, while the float zero it answers with
-	 * no rate at all.
+	 * integer zero, which the rule answers with a zero rate.
 	 *
 	 * @see self::getAutoWiredParameters()
 	 *

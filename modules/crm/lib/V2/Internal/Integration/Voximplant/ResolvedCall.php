@@ -14,7 +14,7 @@ use Bitrix\Crm\ItemIdentifier;
  * call that is being hung up right now.
  *
  * The client is the entity a summary may be made of - a contact or a company - and is absent for a
- * lead and for a call bound to nothing. A call without a client is still a call: telling it apart
+ * lead until its source binding is resolved after membership checks. A call without a client is still a call: telling it apart
  * from a call that never existed is what keeps a guess at foreign call identifiers from answering
  * whom they are with.
  *
@@ -24,12 +24,26 @@ final class ResolvedCall
 {
 	/**
 	 * @param int[] $participantIds Identifiers of the portal users the call went through.
+	 * @param ItemIdentifier|null $clientHolder the deal the client was taken from, with its pipeline: its client
+	 * field may be closed to the user; null - the call names the client itself
 	 */
 	public function __construct(
 		private readonly ?ItemIdentifier $client,
 		private readonly array $participantIds,
+		private readonly ?ItemIdentifier $clientHolder = null,
+		private readonly ?int $sourceLeadId = null,
 	)
 	{
+	}
+
+	public function getClientHolder(): ?ItemIdentifier
+	{
+		return $this->clientHolder;
+	}
+
+	public function getSourceLeadId(): ?int
+	{
+		return $this->sourceLeadId;
 	}
 
 	public function getClient(): ?ItemIdentifier

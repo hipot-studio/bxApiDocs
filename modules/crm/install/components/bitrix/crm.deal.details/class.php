@@ -12,6 +12,8 @@ use Bitrix\Crm;
 use Bitrix\Crm\Activity\LastCommunication\LastCommunicationTimeFormatter;
 use Bitrix\Crm\Attribute\FieldAttributeManager;
 use Bitrix\Crm\Category\DealCategory;
+use Bitrix\Crm\Component\EntityDetails\ClientContacts\ClientHeaderPreparer;
+use Bitrix\Crm\Component\EntityDetails\ClientContacts\ContactsWindow;
 use Bitrix\Crm\Component\EntityDetails\ClientTab\ClientTabBuilder;
 use Bitrix\Crm\Component\EntityDetails\ComponentMode;
 use Bitrix\Crm\Component\EntityDetails\Traits;
@@ -19,6 +21,8 @@ use Bitrix\Crm\Conversion\LeadConversionWizard;
 use Bitrix\Crm\Conversion\QuoteConversionWizard;
 use Bitrix\Crm\Integration\Catalog\WarehouseOnboarding;
 use Bitrix\Crm\Integration\UI\EntityEditor\DefaultEntityConfig\DealDefaultEntityConfig;
+use Bitrix\Crm\Integration\UI\EntityEditor\FunnelShowAlwaysInheritance;
+use Bitrix\Crm\Integration\UI\RichTextFile;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Model\Field\DefaultValue\CloseDateConfigurator;
 use Bitrix\Crm\Recurring;
@@ -30,6 +34,10 @@ use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Crm\Settings\LayoutSettings;
 use Bitrix\Crm\Tour\Onboarding\DealCard;
 use Bitrix\Crm\Tracking;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Currency;
 use Bitrix\Main;
 use Bitrix\Main\Engine\UrlManager;
@@ -120,6 +128,9 @@ class CCrmDealDetailsComponent
 	/** @var EditorAdapter|null */
 	private ?EditorAdapter $editorAdapter;
 	private $parentFieldInfos;
+	private ?LegacySurfaceGuard $legacySurfaceGuard = null;
+	private bool $isContactsWindowMode = false;
+	private mixed $contactsWindowMarker = null;
 
 	public function __construct($component = null)
 	{
@@ -164,6 +175,10 @@ class CCrmDealDetailsComponent
 			elseif ($k === 'CATEGORY_ID' && is_numeric($v))
 			{
 				$this->setCategoryID((int)$v);
+			}
+			elseif ($k === ContactsWindow::MODE_KEY)
+			{
+				$this->contactsWindowMarker = $v;
 			}
 			elseif($k === 'LEAD_ID' || $k === 'QUOTE_ID')
 			{
@@ -217,7 +232,12 @@ class CCrmDealDetailsComponent
 
 		$userFieldNames = array_keys($this->userFieldInfos);
 
-		$this->arResult['ENTITY_CONFIG'] = (new DealDefaultEntityConfig($userFieldNames))->get();
+		$this->arResult['ENTITY_CONFIG'] = $this->legacySurfaceGuard()->filterLayout(
+			(new DealDefaultEntityConfig($userFieldNames))->get(),
+			EntityType::deal(),
+			(int)$this->categoryID,
+			$this->getSystemFieldReaderId(),
+		);
 
 		return $this->arResult['ENTITY_CONFIG'];
 	}
@@ -453,15 +473,25 @@ class CCrmDealDetailsComponent
 			if ($resultExposing->isSuccess())
 			{
 				$exposedData = $resultExposing->getData();
-				$this->isEditMode = true;
-				$this->arResult['IS_EDIT_MODE'] = true;
 				$newId = $exposedData['ID'][0];
-				$this->setEntityID($newId);
-				$this->arResult['ENTITY_ID'] = $newId;
-				$this->arResult['CONTEXT_ID'] = \CCrmOwnerType::DealName.'_'.$newId;
+				$detailUrl = Container::getInstance()->getRouter()->getItemDetailUrl(CCrmOwnerType::Deal, $newId);
+				$uri = new Main\Web\Uri($this->request->getRequestUri());
+				$uri->deleteParams(['expose']);
+				$uri->setPath($detailUrl->getPath());
+				// without SEF the new deal id is in the target query (deal_id=<ID>&details), it must win
+				parse_str($detailUrl->getQuery(), $targetParams);
+				$uri->addParams($targetParams);
+				LocalRedirect($uri->getUri());
 			}
 		}
 		//endregion
+
+		// the same arguments as the "Contacts" tab below; a recurring template is excluded with its data
+		$this->isContactsWindowMode = (new ClientTabBuilder())->isContactsTabActive(
+			CCrmOwnerType::Deal,
+			$this->entityID,
+			$this->entityID <= 0 || $this->isCopyMode || $this->isExposeMode,
+		);
 
 		$this->prepareStageList();
 
@@ -1016,22 +1046,10 @@ class CCrmDealDetailsComponent
 		//endregion
 
 		//region CATEGORY LABEL
-		if ($this->arResult['ENTITY_ID'] > 0)
+		$categoryLabel = $this->getCategoryLabelTemplate();
+		if ($categoryLabel !== null)
 		{
-			if (
-				isset($this->entityData['IS_RETURN_CUSTOMER'])
-				&& $this->entityData['IS_RETURN_CUSTOMER'] === 'Y'
-			)
-			{
-				$this->arResult['CATEGORY_LABEL'] = '#CATEGORY# ('.Loc::getMessage('CRM_DEAL_RETURNING').')';
-			}
-			elseif(
-				isset($this->entityData['IS_REPEATED_APPROACH'])
-				&& $this->entityData['IS_REPEATED_APPROACH'] === 'Y'
-			)
-			{
-				$this->arResult['CATEGORY_LABEL'] = '#CATEGORY# ('.Loc::getMessage('CRM_DEAL_REPEATED_APPROACH').')';
-			}
+			$this->arResult['CATEGORY_LABEL'] = $categoryLabel;
 		}
 		//endregion
 
@@ -1111,6 +1129,80 @@ class CCrmDealDetailsComponent
 		}
 		return Crm\Category\DealCategory::prepareFormID($this->categoryID, $sourceID, false);
 	}
+	public function getCategoryChangerParams(): array
+	{
+		$factory = Container::getInstance()->getFactory(CCrmOwnerType::Deal);
+		$userPermissions = Container::getInstance()->getUserPermissions();
+
+		$currentCategoryId = (int)$this->arResult['CATEGORY_ID'];
+		$entityId = (int)$this->arResult['ENTITY_ID'];
+		$canChangeCategory = true;
+		if ($entityId > 0)
+		{
+			$currentItem = $factory?->getItem($entityId);
+			$canChangeCategory = $currentItem
+				&& $userPermissions->item()->canUpdateItem($currentItem)
+			;
+		}
+
+		if ($canChangeCategory)
+		{
+			$changeableCategories = $userPermissions->category()->filterAvailableForAddingCategoriesWithCurrent(
+				$factory?->getCategories() ?? [],
+				$currentCategoryId,
+			);
+		}
+		else
+		{
+			$currentCategory = $factory?->getCategory($currentCategoryId);
+			$changeableCategories = $currentCategory ? [$currentCategory] : [];
+		}
+
+		return [
+			'categoryId' => $this->arResult['CATEGORY_ID'],
+			'categories' => $changeableCategories,
+			'labelTemplate' => $this->getCategoryLabelTemplate(),
+		];
+	}
+
+	private function getCategoryLabelTemplate(): ?string
+	{
+		if ($this->arResult['ENTITY_ID'] <= 0)
+		{
+			return null;
+		}
+
+		if (
+			isset($this->entityData['IS_RETURN_CUSTOMER'])
+			&& $this->entityData['IS_RETURN_CUSTOMER'] === 'Y'
+		)
+		{
+			return '#CATEGORY# ('.Loc::getMessage('CRM_DEAL_RETURNING').')';
+		}
+
+		if (
+			isset($this->entityData['IS_REPEATED_APPROACH'])
+			&& $this->entityData['IS_REPEATED_APPROACH'] === 'Y'
+		)
+		{
+			return '#CATEGORY# ('.Loc::getMessage('CRM_DEAL_REPEATED_APPROACH').')';
+		}
+
+		return null;
+	}
+
+	// overrides Traits\EditorConfig::getExtras(): the layout of the card loaded without the page gets the analytics too
+	private function getExtras(): array
+	{
+		return [
+			'CATEGORY_ID' => $this->getCategoryID(),
+			'ANALYTICS' => $this->arParams['~EXTRAS']['ANALYTICS'] ?? [
+				'c_section' => Crm\Integration\Analytics\Dictionary::SECTION_DEAL,
+				'c_sub_section' => Crm\Integration\Analytics\Dictionary::SUB_SECTION_DETAILS,
+			],
+		];
+	}
+
 	public function getEntityID()
 	{
 		return $this->entityID;
@@ -1664,9 +1756,95 @@ class CCrmDealDetailsComponent
 
 		$this->fillMyCompanyDataForEmbeddedEditorField();
 
+		$this->entityFieldInfos = $this->withSystemFieldSettings($this->entityFieldInfos);
+
 		$this->arResult['ENTITY_FIELDS'] = $this->entityFieldInfos;
 
 		return $this->entityFieldInfos;
+	}
+
+	/**
+	 * The composition without the system fields hidden from the reader, with their hints and, for an
+	 * administrator, the projection of their settings. Called on the complete composition, the time of
+	 * the last communication included.
+	 */
+	private function withSystemFieldSettings(array $fieldInfos): array
+	{
+		$guard = $this->legacySurfaceGuard();
+		$fieldInfos = $guard->filterFieldInfos(
+			$fieldInfos,
+			EntityType::deal(),
+			(int)$this->categoryID,
+			$this->getSystemFieldReaderId(),
+		);
+
+		return $guard->applySettingProjection(
+			$fieldInfos,
+			EntityType::deal(),
+			(int)$this->categoryID,
+			$this->getSystemFieldReaderId(),
+		);
+	}
+
+	/**
+	 * Applied after the last write of the values, and after the composition is cut. The data are the reader's
+	 * from here on, so the mark of a payment not offered to him is put here too.
+	 */
+	private function withoutUnavailableSystemFieldValues(array $entityData): array
+	{
+		$guard = $this->legacySurfaceGuard();
+		$entityData = $guard->filterValues(
+			$entityData,
+			EntityType::deal(),
+			(int)$this->categoryID,
+			$this->getSystemFieldReaderId(),
+			NameDictionary::Legacy,
+		);
+
+		$entityData = array_diff_key($entityData, $guard->closedClientKeys($this->getSystemFieldReaderId()));
+		if ($this->isClientClosedToReader())
+		{
+			// A client closed to the reader is no one he receives a payment from: the payment is not offered.
+			$entityData[EditorAdapter::FIELD_IS_RECEIVE_PAYMENT_CLOSED] = 'Y';
+			// Nor one he calls or writes to from the header of the card.
+			$entityData = LegacySurfaceGuard::withoutMultifieldsOfClients($entityData);
+		}
+
+		return $entityData;
+	}
+
+	private function legacySurfaceGuard(): LegacySurfaceGuard
+	{
+		return $this->legacySurfaceGuard ??= new LegacySurfaceGuard();
+	}
+
+	private function getSystemFieldReaderId(): int
+	{
+		return Container::getInstance()->getContext()->getUserId();
+	}
+
+	/**
+	 * Whether a client of the deal (a contact, a company) is closed to the reader in the pipeline of the deal,
+	 * asked of the guard by the pipeline the card knows - the question the card asks about the deal anyway.
+	 */
+	private function isClientClosedToReader(): bool
+	{
+		$readerId = $this->getSystemFieldReaderId();
+		if ($this->entityID <= 0 || $readerId <= 0)
+		{
+			return false;
+		}
+
+		$guard = new LegacyHistoryGuard();
+		foreach ([CCrmOwnerType::Contact, CCrmOwnerType::Company] as $clientTypeId)
+		{
+			if ($guard->isClientClosed(CCrmOwnerType::Deal, (int)$this->categoryID, $clientTypeId, $readerId))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	protected function prepareParentFieldInfos(): array
@@ -1728,6 +1906,7 @@ class CCrmDealDetailsComponent
 		}
 		return $this->userFields;
 	}
+
 	public function prepareEntityFieldAttributeConfigs()
 	{
 		if($this->entityFieldAttributeConfig === null)
@@ -1854,7 +2033,42 @@ class CCrmDealDetailsComponent
 			}
 		}
 
+		$this->userFieldInfos = $this->prepareRichTextFileUserFieldInfos(
+			$userFields,
+			$this->userFieldInfos,
+		);
+
 		return $this->userFieldInfos;
+	}
+
+	private function prepareRichTextFileUserFieldInfos(array $userFields, array $fieldInfos): array
+	{
+		$entityId = $this->isCopyMode ? 0 : $this->entityID;
+		$context = [
+			'moduleId' => 'crm',
+			'origin' => $this->isCopyMode ? 'copy' : 'card',
+			'userId' => $this->userID,
+			'entityTypeId' => CCrmOwnerType::Deal,
+			'entityId' => $entityId,
+			'categoryId' => $this->categoryID,
+		];
+		if ($entityId <= 0 && $this->guid === '')
+		{
+			$this->initializeGuid();
+		}
+
+		return $this->createRichTextFileFieldConfigurator()->configureForDetails(
+			$context,
+			$userFields,
+			$fieldInfos,
+			$this->factory,
+			$this->guid,
+		);
+	}
+
+	protected function createRichTextFileFieldConfigurator(): RichTextFile\FieldConfigurator
+	{
+		return new RichTextFile\FieldConfigurator();
 	}
 
 	protected function isFieldHasDefaultValueAttribute(array $fieldsInfo, string $fieldName): bool
@@ -2399,17 +2613,6 @@ class CCrmDealDetailsComponent
 		$companyID = isset($this->entityData['COMPANY_ID']) ? (int)$this->entityData['COMPANY_ID'] : 0;
 		if($companyID > 0)
 		{
-			\CCrmComponentHelper::prepareMultifieldData(
-				\CCrmOwnerType::Company,
-				[$companyID],
-				[
-					'PHONE',
-					'EMAIL',
-					'IM',
-				],
-				$this->entityData
-			);
-
 			$isCompanyReadPermitted = $this->userPermissionsService->item()->canRead(CCrmOwnerType::Company, $companyID);
 			$companyInfo = \CCrmEntitySelectorHelper::PrepareEntityInfo(
 				CCrmOwnerType::CompanyName,
@@ -2449,17 +2652,17 @@ class CCrmDealDetailsComponent
 		$clientInfo['CONTACT_DATA'] = array();
 		$iteration= 0;
 
-		\CCrmComponentHelper::prepareMultifieldData(
-			\CCrmOwnerType::Contact,
+		(new ClientHeaderPreparer())->fillLegacy(
+			CCrmOwnerType::Deal,
+			(int)$this->entityID,
+			$companyID,
 			$contactIDs,
-			[
-				'PHONE',
-				'EMAIL',
-				'IM',
-			],
-			$this->entityData
+			$this->entityData,
+			['READER_ID' => (int)$this->userID],
 		);
-		foreach($contactIDs as $contactID)
+		$contactsWindow = $this->resolveContactsWindow($contactBindings);
+		$preparedContactIDs = $contactsWindow?->getWindowIds() ?? $contactIDs;
+		foreach($preparedContactIDs as $contactID)
 		{
 			$isEntityReadPermitted = $this->userPermissionsService->item()->canRead(CCrmOwnerType::Contact, $contactID);
 			if ((int)$contactID === $primaryContactID)
@@ -2481,6 +2684,21 @@ class CCrmDealDetailsComponent
 				)
 			);
 			$iteration++;
+		}
+		if ($contactsWindow !== null)
+		{
+			$clientInfo['CONTACTS_WINDOW'] = $contactsWindow->toClientInfo();
+			if (
+				$primaryContactID > 0
+				&& !in_array($primaryContactID, $preparedContactIDs, true)
+				&& in_array($primaryContactID, $contactIDs, true)
+			)
+			{
+				$isPrimaryContactReadPermitted = $this->userPermissionsService->item()->canRead(
+					CCrmOwnerType::Contact,
+					$primaryContactID,
+				);
+			}
 		}
 		$this->entityData['CLIENT_INFO'] = $clientInfo;
 
@@ -3184,46 +3402,9 @@ class CCrmDealDetailsComponent
 				$companyID = isset($params['companyID']) ? (int)$params['companyID'] : 0;
 				if($companyID > 0)
 				{
-					$dbResult = \CCrmDeal::GetListEx(
-						array('ID' => 'DESC'),
-						array(
-							'=COMPANY_ID' => $companyID,
-							'=ASSIGNED_BY_ID' => $userID,
-							'CHECK_PERMISSIONS' => 'N'
-						),
-						false,
-						array('nTopCount' => 5),
-						array('ID')
-					);
-
-					$ownerIDs = array();
-					while($ary = $dbResult->Fetch())
-					{
-						$ownerIDs[] = (int)$ary['ID'];
-					}
-
-					$dealsContacts = Crm\Binding\DealContactTable::getDealsContactIds($ownerIDs);
-					foreach ($ownerIDs as $dealId)
-					{
-						$contactIds = $dealsContacts[$dealId] ?? [];
-						foreach ($contactIds as $contactId)
-						{
-							if ($userPermissions->item()->canRead(CCrmOwnerType::Contact, $contactId))
-							{
-								$results[] = $contactId;
-							}
-						}
-
-						if(!empty($results))
-						{
-							break;
-						}
-					}
-
-					if(empty($results))
-					{
-						$results = Crm\Binding\ContactCompanyTable::getCompanyContactIDs($companyID);
-					}
+					$results = (new Crm\Component\EntityDetails\ClientContacts\CompanyContactsForDeal())
+						->resolve($companyID, $userID)
+					;
 				}
 			}
 		}
@@ -3455,6 +3636,11 @@ class CCrmDealDetailsComponent
 			$this->arResult['CONTEXT']['INITIAL_DATA'] = $this->arResult['INITIAL_DATA'];
 		}
 
+		if ($this->isContactsWindowMode)
+		{
+			$this->arResult['CONTEXT']['PARAMS'][ContactsWindow::MODE_KEY] = 'Y';
+		}
+
 		if ($this->conversionWizard !== null)
 		{
 			$conversionContextParams = $this->conversionWizard->prepareEditorContextParams(\CCrmOwnerType::Deal);
@@ -3476,6 +3662,33 @@ class CCrmDealDetailsComponent
 		}
 	}
 
+	/**
+	 * The window of the block "Client": the page decides by the "Contacts" tab, a save and a reload of the page
+	 * by the marker it sent back. Without the window the block gets all the contacts, as before.
+	 */
+	private function resolveContactsWindow(array $contactBindings): ?ContactsWindow
+	{
+		if ($this->contactsWindowMarker !== null)
+		{
+			$this->isContactsWindowMode =
+				($this->arParams['COMPONENT_MODE'] ?? null) !== ComponentMode::COPING
+				&& ContactsWindow::isModeRequested(
+					CCrmOwnerType::Deal,
+					(int)$this->entityID,
+					$this->contactsWindowMarker,
+				)
+			;
+			$this->contactsWindowMarker = null;
+		}
+
+		if (($this->entityData['IS_RECURRING'] ?? 'N') === 'Y')
+		{
+			$this->isContactsWindowMode = false;
+		}
+
+		return $this->isContactsWindowMode ? ContactsWindow::fromBindings($contactBindings) : null;
+	}
+
 	public function initializeData()
 	{
 		$this->loadLeadConversionWizard();
@@ -3483,14 +3696,20 @@ class CCrmDealDetailsComponent
 		$this->prepareEntityData();
 		$this->prepareFieldInfos();
 		$this->prepareEntityFieldAttributes();
+
+		$this->entityData = $this->withoutUnavailableSystemFieldValues($this->entityData);
+		$this->arResult['ENTITY_DATA'] = $this->entityData;
 	}
 
 	public function getEntityEditorData(): array
 	{
 		return [
 			'ENTITY_ID' => $this->getEntityID(),
-			'ENTITY_DATA' => $this->prepareEntityData(),
+			'ENTITY_DATA' => $this->withoutUnavailableSystemFieldValues($this->prepareEntityData()),
 			'ADDITIONAL_FIELDS_DATA' => $this->getAdditionalFieldsData(),
+			'RICH_TEXT_FILE_FIELD_INFOS_JSON' => RichTextFile\FieldConfigurator::collectConfiguredFieldInfosJson(
+				$this->prepareFieldInfos(),
+			),
 		];
 	}
 

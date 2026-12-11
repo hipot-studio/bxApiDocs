@@ -1,6 +1,10 @@
 <?php
 namespace Bitrix\Crm\Format;
 use Bitrix\Main;
+use Bitrix\Main\Config\Option;
+use Bitrix\Main\Localization\CultureTable;
+use Bitrix\Main\Localization\LanguageTable;
+use Bitrix\Main\SiteTable;
 class PersonNameFormatter
 {
 	const Undefined = 0;
@@ -133,6 +137,71 @@ class PersonNameFormatter
 		}
 		return self::$formatString;
 	}
+
+	public static function getPortalFormat(): string
+	{
+		$formatID = (int)Option::getRealValue('crm', 'prsn_nm_frmt_id', '');
+		if(self::isDefined($formatID) && $formatID !== self::Dflt)
+		{
+			return self::getFormatByID($formatID);
+		}
+
+		return self::getPrimarySiteFormat() ?: (string)\CSite::GetDefaultNameFormat();
+	}
+
+	private static function getPrimarySiteFormat(): ?string
+	{
+		$site = SiteTable::getList(array(
+			'select' => array('LID', 'LANGUAGE_ID', 'CULTURE_ID'),
+			'filter' => array('=DEF' => 'Y', '=ACTIVE' => 'Y'),
+			'order' => array('SORT' => 'ASC', 'LID' => 'ASC'),
+		))->fetch();
+		if(!is_array($site))
+		{
+			return null;
+		}
+
+		$format = self::getCultureFormat((int)($site['CULTURE_ID'] ?? 0));
+		if($format !== null)
+		{
+			return $format;
+		}
+
+		$languageID = (string)($site['LANGUAGE_ID'] ?? '');
+		if($languageID !== '')
+		{
+			$language = LanguageTable::getById($languageID)->fetch();
+			if(is_array($language))
+			{
+				return self::getCultureFormat((int)($language['CULTURE_ID'] ?? 0));
+			}
+		}
+
+		return null;
+	}
+
+	private static function getCultureFormat(int $cultureID): ?string
+	{
+		if($cultureID <= 0)
+		{
+			return null;
+		}
+
+		$culture = CultureTable::getById($cultureID)->fetch();
+		if(!is_array($culture))
+		{
+			return null;
+		}
+
+		$format = (string)($culture['FORMAT_NAME'] ?? '');
+		if($format === '')
+		{
+			return null;
+		}
+
+		return str_replace(array('#NOBR#', '#/NOBR#'), '', $format);
+	}
+
 	public static function hasFirstName($format)
 	{
 		return mb_stripos($format, '#NAME#') !== false;

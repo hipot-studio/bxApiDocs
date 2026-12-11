@@ -15,12 +15,19 @@ use Bitrix\Crm\Conversion\LeadConversionWizard;
 use Bitrix\Crm\EntityAddress;
 use Bitrix\Crm\Format\AddressFormatter;
 use Bitrix\Crm\Integration\UI\EntityEditor\DefaultEntityConfig\ContactDefaultEntityConfig;
+use Bitrix\Crm\Integration\UI\RichTextFile;
+use Bitrix\Crm\Multifield\EntityCardVisibility;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\ParentFieldManager;
 use Bitrix\Crm\Tracking;
 use Bitrix\Crm\UtmTable;
+use Bitrix\Crm\V2\Internal\Entity\SystemField\NameDictionary;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacySurfaceGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Localization\Loc;
 
 if (!Main\Loader::includeModule('crm'))
@@ -101,6 +108,7 @@ class CCrmContactDetailsComponent
 	private $isLocationModuleIncluded = false;
 	private $editorAdapter;
 	private $factory;
+	private ?LegacySurfaceGuard $legacySurfaceGuard = null;
 
 	public function __construct($component = null)
 	{
@@ -115,7 +123,6 @@ class CCrmContactDetailsComponent
 		$this->userType = new \CCrmUserType($USER_FIELD_MANAGER, $this->userFieldEntityID);
 		$this->userFieldDispatcher = \Bitrix\Main\UserField\Dispatcher::instance();
 
-		$this->multiFieldInfos = CCrmFieldMulti::GetEntityTypeInfos();
 		$this->multiFieldValueTypeInfos = CCrmFieldMulti::GetEntityTypes();
 		$this->factory = Container::getInstance()->getFactory(\CCrmOwnerType::Contact);
 		if ($this->factory)
@@ -689,9 +696,14 @@ class CCrmContactDetailsComponent
 		}
 
 		$userFieldNames = array_keys($this->prepareEntityUserFieldInfos());
-		$multiFieldNames = array_keys($this->multiFieldInfos);
+		$multiFieldNames = array_keys($this->getMultiFieldInfos());
 
-		$this->arResult['ENTITY_CONFIG'] = (new ContactDefaultEntityConfig($userFieldNames, $multiFieldNames))->get();
+		$this->arResult['ENTITY_CONFIG'] = $this->legacySurfaceGuard()->filterLayout(
+			(new ContactDefaultEntityConfig($userFieldNames, $multiFieldNames))->get(),
+			EntityType::contact(),
+			$this->getCategoryId(),
+			$this->getReaderId(),
+		);
 
 		return $this->arResult['ENTITY_CONFIG'];
 	}
@@ -748,6 +760,27 @@ class CCrmContactDetailsComponent
 	public function setCategoryID(int $categoryID): void
 	{
 		$this->arResult['CATEGORY_ID'] = $categoryID;
+	}
+
+	/**
+	 * The types of a multifield the card is built of, without the ones closed to the reader in the
+	 * pipeline of the card (API-30). Asked once per card.
+	 */
+	private function getMultiFieldInfos(): array
+	{
+		$this->multiFieldInfos ??= ServiceLocator::getInstance()->get(MultifieldAvailability::class)->visibleTypeInfos(
+			EntityType::contact(),
+			[(int)($this->arResult['CATEGORY_ID'] ?? $this->getCategoryId())],
+			$this->getReaderId(),
+		);
+
+		return $this->multiFieldInfos;
+	}
+
+	/** The reader the multifields are cut for: the current user of CRM, the one its services ask about. */
+	private function getReaderId(): int
+	{
+		return Container::getInstance()->getContext()->getUserId();
 	}
 
 	public function prepareEntityDataScheme()
@@ -1099,9 +1132,9 @@ class CCrmContactDetailsComponent
 			);
 		}
 
-		foreach($this->multiFieldInfos as $typeName => $typeInfo)
+		foreach($this->getMultiFieldInfos() as $typeName => $typeInfo)
 		{
-			$valueTypes = $this->multiFieldValueTypeInfos[$typeName] ?? [];
+			$valueTypes = EntityCardVisibility::filterValueTypes($typeName, $this->multiFieldValueTypeInfos[$typeName] ?? []);
 
 			$valueTypeItems = array();
 			foreach($valueTypes as $valueTypeId => $valueTypeInfo)
@@ -1195,9 +1228,43 @@ class CCrmContactDetailsComponent
 
 		(new Crm\Filter\Field\LastCommunicationField())->addLastCommunicationFieldInfo($this->entityFieldInfos);
 
+		$this->entityFieldInfos = $this->withSystemFieldSettings($this->entityFieldInfos);
+
 		$this->arResult['ENTITY_FIELDS'] = $this->entityFieldInfos;
 
 		return $this->entityFieldInfos;
+	}
+
+	/**
+	 * The composition without the system fields hidden from the reader, with their hints and, for an
+	 * administrator, the projection of their settings. Called on the complete composition, the time of
+	 * the last communication included. Independent of the filter of the fields switched off in a pipeline
+	 * above: that one reads the settings of the pipeline, this one the settings of the fields.
+	 */
+	private function withSystemFieldSettings(array $fieldInfos): array
+	{
+		$guard = $this->legacySurfaceGuard();
+		$categoryId = $this->getCategoryId();
+		$fieldInfos = $guard->filterFieldInfos($fieldInfos, EntityType::contact(), $categoryId, $this->getReaderId());
+
+		return $guard->applySettingProjection($fieldInfos, EntityType::contact(), $categoryId, $this->getReaderId());
+	}
+
+	/** Applied after the last write of the values, and after the composition is cut. */
+	private function withoutUnavailableSystemFieldValues(array $entityData): array
+	{
+		return $this->legacySurfaceGuard()->filterValues(
+			$entityData,
+			EntityType::contact(),
+			$this->getCategoryId(),
+			$this->getReaderId(),
+			NameDictionary::Legacy,
+		);
+	}
+
+	private function legacySurfaceGuard(): LegacySurfaceGuard
+	{
+		return $this->legacySurfaceGuard ??= new LegacySurfaceGuard();
 	}
 
 	public function prepareEntityUserFields()
@@ -1342,7 +1409,38 @@ class CCrmContactDetailsComponent
 			}
 		}
 
+		$this->userFieldInfos = $this->prepareRichTextFileUserFieldInfos(
+			$userFields,
+			$this->userFieldInfos,
+		);
+
 		return $this->userFieldInfos;
+	}
+
+	private function prepareRichTextFileUserFieldInfos(array $userFields, array $fieldInfos): array
+	{
+		$entityId = $this->isCopyMode ? 0 : $this->entityID;
+		$categoryId = (int)($this->arResult['CATEGORY_ID'] ?? 0);
+		$context = [
+			'moduleId' => 'crm',
+			'origin' => $this->isCopyMode ? 'copy' : 'card',
+			'userId' => $this->userID,
+			'entityTypeId' => CCrmOwnerType::Contact,
+			'entityId' => $entityId,
+			'categoryId' => $categoryId,
+		];
+		return $this->createRichTextFileFieldConfigurator()->configureForDetails(
+			$context,
+			$userFields,
+			$fieldInfos,
+			$this->factory,
+			$this->guid,
+		);
+	}
+
+	protected function createRichTextFileFieldConfigurator(): RichTextFile\FieldConfigurator
+	{
+		return new RichTextFile\FieldConfigurator();
 	}
 	protected function isFieldHasDefaultValueAttribute(array $fieldsInfo, string $fieldName): bool
 	{
@@ -1884,6 +1982,7 @@ class CCrmContactDetailsComponent
 				[
 					'ADD_TO_DATA_LEVEL' => true,
 					'COPY_MODE' => $this->isCopyMode,
+					'READER_ID' => $this->getReaderId(),
 				]
 			);
 
@@ -2012,6 +2111,7 @@ class CCrmContactDetailsComponent
 		}
 
 		(new LastCommunicationTimeFormatter())->formatDetailDate($this->entityData);
+		EntityCardVisibility::removeHiddenValues($this->entityData);
 
 		$this->arResult['ENTITY_DATA'] = $this->entityData;
 
@@ -2280,15 +2380,21 @@ class CCrmContactDetailsComponent
 		$this->prepareFieldInfos();
 		$this->prepareEntityData();
 		$this->prepareEntityFieldAttributes();
+
+		$this->entityData = $this->withoutUnavailableSystemFieldValues($this->entityData);
+		$this->arResult['ENTITY_DATA'] = $this->entityData;
 	}
 
 	public function getEntityEditorData(): array
 	{
 		return [
 			'ENTITY_ID' => $this->getEntityID(),
-			'ENTITY_DATA' => $this->prepareEntityData(),
+			'ENTITY_DATA' => $this->withoutUnavailableSystemFieldValues($this->prepareEntityData()),
 			'ENTITY_INFO' => $this->prepareEntityInfo(),
 			'ADDITIONAL_FIELDS_DATA' => $this->getAdditionalFieldsData(),
+			'RICH_TEXT_FILE_FIELD_INFOS_JSON' => RichTextFile\FieldConfigurator::collectConfiguredFieldInfosJson(
+				$this->prepareFieldInfos(),
+			),
 		];
 	}
 

@@ -31,6 +31,11 @@ class SyncChatGateway
 		return $this->isModuleAvailable() && Settings::isSyncPresetEnabled();
 	}
 
+	public function getSyncCallInvitePeriod(): ?int
+	{
+		return $this->isModuleAvailable() ? Settings::getSyncCallInvitePeriod() : null;
+	}
+
 	/**
 	 * @return Result data on success: ['chatId' => int, 'dialogId' => string]
 	 */

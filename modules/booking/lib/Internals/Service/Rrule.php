@@ -140,15 +140,16 @@ class Rrule
 				->setVirtualLimit(self::VIRTUAL_LIMIT)
 		);
 
-		$this->datePeriodSequence = array_map(
-			static function ($recurrence) {
-				return new DatePeriod(
-					DateTimeImmutable::createFromInterface($recurrence->getStart()),
-					DateTimeImmutable::createFromInterface($recurrence->getEnd())
-				);
-			},
-			$arrayTransformer->transform($this->getRrule())
-		);
+		$this->datePeriodSequence = [];
+
+		// transformer is declared to return either an array or a traversable collection
+		foreach ($arrayTransformer->transform($this->getRrule()) as $recurrence)
+		{
+			$this->datePeriodSequence[] = new DatePeriod(
+				DateTimeImmutable::createFromInterface($recurrence->getStart()),
+				DateTimeImmutable::createFromInterface($recurrence->getEnd())
+			);
+		}
 
 		return $this->datePeriodSequence;
 	}

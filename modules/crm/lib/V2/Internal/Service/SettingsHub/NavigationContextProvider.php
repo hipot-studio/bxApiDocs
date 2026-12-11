@@ -63,11 +63,6 @@ class NavigationContextProvider
 		return Exclusion\Access::current();
 	}
 
-	public function getUserFieldEntityIds(): array
-	{
-		return array_values(array_column(\CCrmFields::GetEntityTypes(), 'ID'));
-	}
-
 	public function hasPgsqlConnection(): bool
 	{
 		return Application::getConnection() instanceof PgsqlConnection;

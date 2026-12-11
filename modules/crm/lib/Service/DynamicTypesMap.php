@@ -19,6 +19,8 @@ class DynamicTypesMap
 	protected const DYNAMIC_COLLECTION_CACHE_TTL = 86400;
 	protected const DYNAMIC_COLLECTION_CACHE_ID = 'crm_dynamic_types_collection';
 	protected const DYNAMIC_COLLECTION_CACHE_PATH = 'crm';
+	// a cache written before the type table got this column lacks the key: such a cache is read anew once
+	private const DYNAMIC_COLLECTION_FRESHNESS_FIELD = 'IS_MULTIFIELDS_ENABLED';
 
 	/**
 	 * @var string|TypeTable
@@ -388,6 +390,16 @@ class DynamicTypesMap
 			if (isset($cacheVars['typesData']) && is_array($cacheVars['typesData']))
 			{
 				$typesData = $cacheVars['typesData'];
+			}
+
+			$firstTypeData = is_array($typesData) ? reset($typesData) : null;
+			if (
+				is_array($firstTypeData)
+				&& !array_key_exists(self::DYNAMIC_COLLECTION_FRESHNESS_FIELD, $firstTypeData)
+			)
+			{
+				$cache->clean(static::DYNAMIC_COLLECTION_CACHE_ID, static::DYNAMIC_COLLECTION_CACHE_PATH);
+				$typesData = null;
 			}
 		}
 

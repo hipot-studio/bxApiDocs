@@ -3,6 +3,7 @@
 namespace Bitrix\Crm\Service\Timeline\Item;
 
 use Bitrix\Crm\Format\TextHelper;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Timeline\Item\Mixin\FileListPreparer;
 use Bitrix\Crm\Service\Timeline\Layout\Action\Animation;
 use Bitrix\Crm\Service\Timeline\Layout\Action\JsEvent;
@@ -145,7 +146,24 @@ class Comment extends Configurable
 			: $this->getUnpinFooterButton()
 		;
 
+		// the client shows it only with the new comment editor: the flag controls writing, not the output of comments
+		if ($this->hasUpdatePermission())
+		{
+			$buttons['edit'] = $this->getEditFooterButton();
+		}
+
 		return $buttons;
+	}
+
+	private function getEditFooterButton(): Button
+	{
+		Container::getInstance()->getLocalization()->loadMessages();
+
+		return (new Button((string)Loc::getMessage('CRM_COMMON_ACTION_EDIT'), Button::TYPE_SECONDARY))
+			->setAction(new JsEvent('Comment:Edit'))
+			->setScopeWeb()
+			->setHideIfReadonly()
+		;
 	}
 
 	private function getPinFooterButton(): Button
@@ -196,6 +214,7 @@ class Comment extends Configurable
 	private function buildContentBlock(string $scope = ContentBlock::SCOPE_WEB): CommentContent
 	{
 		$hasFiles = $this->getHistoryItemModel()->get('HAS_FILES') === 'Y';
+		$files = $hasFiles ? $this->getUserFieldFiles() : [];
 
 		$block = (new CommentContent())
 			->setHeight(ContentBlock\EditableDescription::HEIGHT_LONG)
@@ -211,7 +230,7 @@ class Comment extends Configurable
 					->addActionParamInt('ownerId', $this->getContext()->getIdentifier()->getEntityId())
 					->addActionParamInt('commentId', $this->getModel()->getId())
 			)
-			->setFilesCount($hasFiles ? count($this->getUserFieldFiles()) : 0)
+			->setFilesCount(count($files))
 			->setHasInlineFiles($this->getHistoryItemModel()->get('HAS_INLINE_ATTACHMENT') === 'Y')
 		;
 
@@ -231,6 +250,8 @@ class Comment extends Configurable
 			])['COMMENT'] ?? '';
 			$content = htmlspecialcharsbx($content);
 			$block->setScopeWeb();
+			// Same-count attachment replacement must still reload the files block of every copy.
+			$block->setFilesKey($files ? md5(implode(',', array_column($files, 'ID'))) : '');
 			$block->setCopied(true);
 		}
 

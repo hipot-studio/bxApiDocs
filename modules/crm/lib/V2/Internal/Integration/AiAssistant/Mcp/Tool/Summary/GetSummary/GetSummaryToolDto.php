@@ -17,14 +17,15 @@ final class GetSummaryToolDto extends AbstractToolDto
 	 * enum of the input schema as well, so a type the tool does not answer for cannot reach the
 	 * service through a schema and a validator that disagree.
 	 */
-	public const ENTITY_TYPES = ['contact', 'company', 'deal'];
+	public const ENTITY_TYPES = ['contact', 'company', 'deal', 'lead'];
 
 	public ?string $entityType = null;
 	public ?int $entityId = null;
+	public ?int $chatId = null;
 
 	protected function getValidators(array $fields): array
 	{
-		return [
+		$validators = [
 			new RequiredField($this, 'entityType'),
 			new StringField($this, 'entityType'),
 			new EnumField($this, 'entityType', self::ENTITY_TYPES),
@@ -33,5 +34,11 @@ final class GetSummaryToolDto extends AbstractToolDto
 			// min: 0 means "value > 0" - IntegerField compares strictly
 			new IntegerField($this, 'entityId', min: 0),
 		];
+		if (array_key_exists('chatId', $fields) && $fields['chatId'] !== null)
+		{
+			$validators[] = new IntegerField($this, 'chatId', min: 0);
+		}
+
+		return $validators;
 	}
 }

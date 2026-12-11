@@ -30,9 +30,9 @@ final class SummaryRules
 	/**
 	 * TPL-01 part 1: the four blocks of the answer, their order and their headings.
 	 */
-	public static function blocks(): string
+	public static function blocks(?string $entityType = null): string
 	{
-		return <<<RULES
+		$rules = <<<RULES
 		Собери сводку из четырёх блоков, в этом порядке и не пропуская ни одного:
 		1. «Статус сделки» — кто клиент, сфера деятельности, кто принимает решение; сделка, сумма,
 		этап, ответственный. Один-три предложения.
@@ -46,6 +46,14 @@ final class SummaryRules
 		Если элемент — контакт или компания, применяй блоки к клиенту в целом и его активным сделкам,
 		а заголовок «Статус сделки» читай как «Статус клиента».
 		RULES;
+
+		return $entityType === 'lead'
+			? str_replace(
+				['«Статус сделки»', "кто клиент, сфера деятельности, кто принимает решение; сделка, сумма,\nэтап, ответственный."],
+				['«Профиль и статус»', 'название лида, источник, стадия, ответственный, комментарий, сумма.'],
+				$rules,
+			)
+			: $rules;
 	}
 
 	/**

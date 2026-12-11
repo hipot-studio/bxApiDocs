@@ -123,6 +123,7 @@ final class RenameDashboardOperation
 						'dashboard_id' => $dashboardId,
 						'external_id' => (int)$dashboard->getExternalId(),
 					],
+					$changed->getData()['sourceError'] ?? null,
 				);
 			}
 		}

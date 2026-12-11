@@ -108,6 +108,7 @@ class Lang
 		{
 			foreach ($fieldList as $key)
 			{
+				self::ensureNotArray($param[$key] ?? null, $key);
 				$value = trim($param[$key] ?? '');
 				if ($value !== '')
 				{
@@ -127,6 +128,10 @@ class Lang
 			{
 				foreach ($fieldList as $field)
 				{
+					self::ensureNotArray(
+						$langItem[$field] ?? null,
+						'LANG_ALL.' . $langCode . '.' . $field
+					);
 					$value = trim($langItem[$field] ?? '');
 					if ($value !== '')
 					{
@@ -147,5 +152,13 @@ class Lang
 		}
 
 		return $result;
+	}
+
+	private static function ensureNotArray(mixed $value, string $name): void
+	{
+		if (is_array($value))
+		{
+			throw new Exceptions\ArgumentTypeException($name, 'string');
+		}
 	}
 }

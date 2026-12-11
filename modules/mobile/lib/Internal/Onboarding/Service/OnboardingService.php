@@ -3,7 +3,6 @@
 namespace Bitrix\Mobile\Internal\Onboarding\Service;
 
 use Bitrix\Main\Analytics\AnalyticsEvent;
-use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Diag\LoggerFactory;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
@@ -209,8 +208,6 @@ class OnboardingService
 	 */
 	private const PORTAL_SUBJECT_ID = PHP_INT_MAX;
 
-	private const MARKETING_SECTION = 'marketing';
-
 	private const SECONDS_PER_DAY = 86400;
 
 	private MobileActivityService $activityService;
@@ -244,9 +241,11 @@ class OnboardingService
 	 */
 	private array $passPacks = [];
 
+	private readonly array $sharedSection;
+
 	/**
 	 * $evaluator judges the rules of the push channel. Without one the pipeline builds it from the
-	 * configuration of the module, the history of the channel read from its own journal - the one the
+	 * shared composition of the engine, the history of the channel read from its own journal - the one the
 	 * pass preloads - and the rules of the campaign from the document of its region.
 	 *
 	 * $now fixes "today" for the whole pass - the send day of the series and the due
@@ -266,8 +265,10 @@ class OnboardingService
 		?DateTime $now = null,
 		?PortalCalendar $calendar = null,
 		?PushDeliveryService $pushDelivery = null,
+		?array $sharedSection = null,
 	)
 	{
+		$this->sharedSection = $sharedSection ?? Registry::sharedSection();
 		$this->evaluator = $evaluator;
 		$this->activityService = $activityService ?? new MobileActivityService();
 		$this->license = $license ?? new License();
@@ -1945,14 +1946,15 @@ class OnboardingService
 	}
 
 	/**
-	 * The shared facts and rules of the configuration, with the two parts of this channel bound to the
+	 * The shared facts and rules of the marketing engine, with the two parts of this channel bound to the
 	 * pass: the history is read from the journal the pass preloads, and the rules of the campaign are
 	 * built from the document of its region, the steps counted from the creation of the portal.
 	 */
 	protected function createRegistry(?CampaignConfigProvider $campaignConfig, ?DateTime $anchorDate): Registry
 	{
 		$registry = (new RegistryFactory())
-			->fromConfiguration(self::readSharedSection(), $this->createSelectionLog());
+			->fromSection($this->sharedSection, $this->createSelectionLog())
+		;
 		$history = new CampaignHistoryFacts($this->pushStorage);
 		$registry->writeDownRefusals($history, $registry->addFactSource($history));
 		$ruleSet = new CampaignRuleSet($campaignConfig, $anchorDate);
@@ -1968,30 +1970,6 @@ class OnboardingService
 	private function createSelectionLog(): SelectionLog
 	{
 		return new SelectionLog(fn (string $message) => $this->log($message));
-	}
-
-	/**
-	 * The marketing section of the module without the parts of this channel, which the pass builds itself.
-	 */
-	private static function readSharedSection(): array
-	{
-		$section = Configuration::getInstance('mobile')->get(self::MARKETING_SECTION);
-		$section = is_array($section) ? $section : [];
-
-		foreach (['facts', 'rules'] as $kind)
-		{
-			$classNames = is_array($section[$kind] ?? null) ? $section[$kind] : [];
-			$section[$kind] = array_values(array_filter(
-				$classNames,
-				static fn (mixed $className): bool => !in_array(
-					$className,
-					[CampaignHistoryFacts::class, CampaignRuleSet::class],
-					true,
-				),
-			));
-		}
-
-		return $section;
 	}
 
 	private function getNow(): DateTime

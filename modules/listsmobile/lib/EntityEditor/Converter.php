@@ -269,7 +269,7 @@ class Converter
 
 		if (is_string($value))
 		{
-			return HTMLToTxt(htmlspecialcharsback($value));
+			return str_replace('&nbsp;', ' ', HTMLToTxt(htmlspecialcharsback($value)));
 		}
 
 		return '';

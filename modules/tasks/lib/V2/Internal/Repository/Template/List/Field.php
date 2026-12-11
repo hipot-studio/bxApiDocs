@@ -28,7 +28,7 @@ enum Field: string
 	case ParentId = 'PARENT_ID';
 	case Multitask = 'MULTITASK';
 	case SiteId = 'SITE_ID';
-	case Files = 'FILES';
+	case Files = 'UF_TASK_WEBDAV_FILES';
 	case TagList = 'TAG_LIST';
 	case DependsOn = 'DEPENDS_ON';
 	case MatchWorkTime = 'MATCH_WORK_TIME';

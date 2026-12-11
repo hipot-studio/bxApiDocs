@@ -6,9 +6,15 @@ namespace Bitrix\Crm\V2\Internal\Service\Item\Handler;
 
 use Bitrix\Crm\Attribute\FieldAttributeManager;
 use Bitrix\Crm\Binding\OwnerBindingFilter;
+use Bitrix\Crm\Feature\ClientBlockFields;
 use Bitrix\Crm\Item as LegacyItem;
+use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\EditorAdapter;
+use Bitrix\Crm\Service\Operation;
+use Bitrix\Crm\Service\Operation\Action;
+use Bitrix\Crm\V2\Internal\Service\Item\Binding\PrimaryContactFlag;
+use Bitrix\Crm\V2\Internal\Service\Item\Binding\PrimaryContactHistory;
 use Bitrix\Crm\V2\Internal\Service\Item\Operation\ItemOperationRunner;
 use Bitrix\Crm\V2\Internal\Service\Item\Operation\PreparedItemOperation;
 use Bitrix\Crm\V2\Public\Command\Item\ClientBinding\AbstractClientBindingCommand;
@@ -26,9 +32,11 @@ use Bitrix\Crm\V2\Public\Entity\Item\ContactBindingCollection;
 use Bitrix\Crm\V2\Public\Entity\Item\Item;
 use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\Error;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ObjectNotFoundException;
 use Bitrix\Main\Result;
+use Closure;
 
 /**
  * Batch bind, unbind and primary change of contacts or companies of one owner item.
@@ -144,6 +152,11 @@ final class ClientBindingCommandHandler
 				return $this->createResult([], $plan['skipped'], $plan['errors']);
 			}
 
+			if ($this->isAtomicPrimaryContactChange($command))
+			{
+				$this->configureAtomicPrimaryContactChange($preparedOperation, $command, $command->getIds()[0]);
+			}
+
 			$this->writeBindings($item, $isContacts, $plan['bindings']);
 
 			$validationResult = $this->operationRunner->validateChangedFields(
@@ -168,6 +181,113 @@ final class ClientBindingCommandHandler
 		{
 			$this->clientBindingSupport->unlock($ownerId, $fieldName);
 		}
+	}
+
+	private function isAtomicPrimaryContactChange(AbstractClientBindingCommand $command): bool
+	{
+		return $command instanceof SetPrimaryContactCommand
+			&& Feature::isEnabled(
+				ClientBlockFields::class,
+				new \Bitrix\Main\Config\Feature\Context($command->getUserId()),
+			);
+	}
+
+	private function configureAtomicPrimaryContactChange(
+		PreparedItemOperation $preparedOperation,
+		AbstractClientBindingCommand $command,
+		int $newContactId,
+	): void
+	{
+		$ownerEntityTypeId = $command->getOwnerId()->getEntityType()->getId();
+		$ownerId = $command->getOwnerId()->getId();
+		$authorId = $command->getUserId();
+		// the plan was read before the lock: a removal of the contact or another choice may have come in between
+		$lockAction = new class(
+			$ownerEntityTypeId,
+			$ownerId,
+			$newContactId,
+			$this->createError(self::ERROR_NOT_BOUND, [], $newContactId),
+		) extends Action {
+			private ?int $primaryIdUnderLock = null;
+
+			public function __construct(
+				private readonly int $ownerEntityTypeId,
+				private readonly int $ownerId,
+				private readonly int $newContactId,
+				private readonly Error $notBoundError,
+			)
+			{
+				parent::__construct();
+			}
+
+			public function process(LegacyItem $item): Result
+			{
+				$bindings = PrimaryContactFlag::lockOwnerAndBindings($this->ownerEntityTypeId, $this->ownerId);
+				if (!array_key_exists($this->newContactId, $bindings))
+				{
+					return (new Result())->addError($this->notBoundError);
+				}
+
+				$primaryId = array_search(true, $bindings, true);
+				$this->primaryIdUnderLock = $primaryId === false ? null : $primaryId;
+
+				return new Result();
+			}
+
+			public function getPrimaryIdUnderLock(): ?int
+			{
+				return $this->primaryIdUnderLock;
+			}
+		};
+
+		$operation = $preparedOperation->getOperation();
+		$operation
+			->disableSaveToHistory()
+			->disableSaveToTimeline()
+			->addAction(Operation::ACTION_BEFORE_SAVE, $lockAction)
+			->addAction(
+				Operation::ACTION_AFTER_SAVE,
+				new class(
+					$ownerEntityTypeId,
+					$ownerId,
+					$lockAction->getPrimaryIdUnderLock(...),
+					$newContactId,
+					$authorId,
+				) extends Action {
+					public function __construct(
+						private readonly int $ownerEntityTypeId,
+						private readonly int $ownerId,
+						private readonly Closure $oldContactId,
+						private readonly int $newContactId,
+						private readonly int $authorId,
+					)
+					{
+						parent::__construct();
+					}
+
+					public function process(LegacyItem $item): Result
+					{
+						PrimaryContactFlag::keepOnly(
+							$this->ownerEntityTypeId,
+							$this->ownerId,
+							$this->newContactId,
+						);
+						$oldContactId = ($this->oldContactId)();
+						if ($oldContactId !== $this->newContactId)
+						{
+							PrimaryContactHistory::register(
+								new ItemIdentifier($this->ownerEntityTypeId, $this->ownerId),
+								$oldContactId,
+								$this->newContactId,
+								$this->authorId,
+							);
+						}
+
+						return new Result();
+					}
+				},
+			)
+		;
 	}
 
 	private function validateArguments(AbstractClientBindingCommand $command): ?Result
@@ -345,12 +465,7 @@ final class ClientBindingCommandHandler
 			!isset($current[$id])
 			|| (
 				$command->shouldCheckPermissions()
-				&& empty($this->clientBindingSupport->filterExisting(
-					$command->getChildEntityType(),
-					[$id],
-					$command->getUserId(),
-					true,
-				))
+				&& !$this->isPrimaryTargetReadable($command, $id)
 			)
 		)
 		{
@@ -397,6 +512,33 @@ final class ClientBindingCommandHandler
 		}
 
 		return ['bindings' => $bindings, 'processed' => [$id], 'skipped' => [], 'errors' => []];
+	}
+
+	private function isPrimaryTargetReadable(AbstractClientBindingCommand $command, int $id): bool
+	{
+		if ($this->isAtomicPrimaryContactChange($command))
+		{
+			// canRead() does not check that the item exists: it is true for any id when all items are readable
+			return
+				$this->clientBindingSupport->filterExisting(
+					$command->getChildEntityType(),
+					[$id],
+					$command->getUserId(),
+					false,
+				) !== []
+				&& Container::getInstance()
+					->getUserPermissions($command->getUserId())
+					->item()
+					->canRead($command->getChildEntityType()->getId(), $id)
+			;
+		}
+
+		return !empty($this->clientBindingSupport->filterExisting(
+			$command->getChildEntityType(),
+			[$id],
+			$command->getUserId(),
+			true,
+		));
 	}
 
 	/**

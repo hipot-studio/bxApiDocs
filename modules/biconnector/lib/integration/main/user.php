@@ -1,7 +1,9 @@
 <?php
 namespace Bitrix\BIConnector\Integration\Main;
 
+use Bitrix\BIConnector\DataSource\FieldEntity;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class User
 {
@@ -46,6 +48,8 @@ class User
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'U.ID',
 					'FIELD_TYPE' => 'int',
+					FieldEntity::KEY => FieldEntity::USER,
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 				],
 				'ACTIVE' => [
 					'IS_METRIC' => 'N',

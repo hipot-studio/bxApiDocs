@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Access;
 
-use Bitrix\Crm\Feature;
 use Bitrix\Crm\Feature\AiSummary;
 use Bitrix\Crm\Integration\AI\AIManager;
 use Bitrix\Crm\Integration\AI\Enum\GlobalSetting;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Trigger\Service\SummaryTriggerGateway;
+use Bitrix\Main\Config\Feature;
+use Bitrix\Main\Config\Feature\Context;
 use CCrmOwnerType;
 
 /**
@@ -54,6 +55,7 @@ class SummaryAvailability
 	 * not the intersection, or a role that keeps to deals alone would never see the summary at all.
 	 */
 	private const ENTITY_TYPE_IDS = [
+		CCrmOwnerType::Lead,
 		CCrmOwnerType::Contact,
 		CCrmOwnerType::Company,
 		CCrmOwnerType::Deal,
@@ -97,7 +99,7 @@ class SummaryAvailability
 	 */
 	public function isGrantedTo(int $userId): bool
 	{
-		if (!Feature::enabled(AiSummary::class))
+		if (!Feature::isEnabled(AiSummary::class, new Context($userId)))
 		{
 			return false;
 		}

@@ -134,8 +134,7 @@ class CheckListService extends BaseCheckListService
 	{
 		$taskId = $this->checkListEntityRepository->getIdByCheckListId($id, Entity\CheckList\Type::Task);
 
-		// this channel drops one nesting level and resaves the rest, while the facade removes the subtree
-		// recursively, so the links are released by the real subtree read from the tree before the removal
+		// the links are released by the real subtree read from the tree before the removal
 		if (TaskLinkFeature::wasEverUsed())
 		{
 			$this->taskLinkService->releaseByItemIds([$id, ...TaskCheckListTree::getChildren($id)]);
@@ -143,16 +142,9 @@ class CheckListService extends BaseCheckListService
 
 		$entityCheckLists = $this->checkListRepository->getByEntity($taskId, Entity\CheckList\Type::Task);
 
-		/** @var Entity\CheckList\CheckListItem $checkList */
-		foreach ($entityCheckLists as $checkList)
+		foreach ($this->getSubtreeIds($entityCheckLists, $id) as $itemId)
 		{
-			$itemId = $checkList->id;
-			$itemParentId = $checkList->parentId;
-
-			if ($itemId === $id || $itemParentId === $id)
-			{
-				$entityCheckLists->remove($itemId);
-			}
+			$entityCheckLists->remove($itemId);
 		}
 
 		$this->save(

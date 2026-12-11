@@ -216,29 +216,29 @@ class TasksInterfaceCountersComponent extends \CBitrixComponent
 	private function loadData()
 	{
 		$counterProvider = Counter::getInstance($this->arParams['TARGET_USER_ID']);
+		$panelCounters = new Counter\Template\PanelCounters();
+		$role = (string)$this->arParams['ROLE'];
+		$groupId = (int)$this->arParams['GROUP_ID'];
 
 		$this->arResult['COUNTERS'] = [];
 		foreach ($this->arParams['COUNTERS'] as $counter)
 		{
-			$value = 0;
-			$roleCounter = $this->getCounterByRole($counter, $this->arParams['ROLE']);
-
-			if ($roleCounter)
-			{
-				$value = $counterProvider->get($roleCounter, $this->arParams['GROUP_ID']);
-			}
+			$value = $panelCounters->getValue($counterProvider, $counter, $role, $groupId);
 
 			$this->arResult['COUNTERS'][$counter] = [
 				'VALUE' => $value,
 				'FILTER_FIELD' => $this->arParams['FILTER_FIELD'],
 				'FILTER_VALUE' => $this->getFilterValue($counter),
-				'STYLE' => $this->getCounterStyle($counter, $value)
+				'STYLE' => $this->getCounterStyle($counter, $value),
+				'PULL_SOURCE' => $panelCounters->getPullSource($counter, $role, $groupId),
 			];
 
 			if ($counter === CounterDictionary::COUNTER_NEW_COMMENTS)
 			{
-				$this->arResult['COUNTERS'][CounterDictionary::COUNTER_NEW_COMMENTS_TOTAL] = [
-					'VALUE' => $counterProvider->get($counter)
+				$totalCounter = CounterDictionary::COUNTER_NEW_COMMENTS_TOTAL;
+				$this->arResult['COUNTERS'][$totalCounter] = [
+					'VALUE' => $panelCounters->getValue($counterProvider, $totalCounter, $role, $groupId),
+					'PULL_SOURCE' => $panelCounters->getPullSource($totalCounter, $role, $groupId),
 				];
 			}
 		}
@@ -295,8 +295,7 @@ class TasksInterfaceCountersComponent extends \CBitrixComponent
 		}
 
 		if (
-			$value
-			&& $counter === CounterDictionary::COUNTER_GROUP_EXPIRED
+			$counter === CounterDictionary::COUNTER_GROUP_EXPIRED
 			&& UserRegistry::getInstance((int)$this->arParams['TARGET_USER_ID'])->isGroupAdmin((int)$this->arParams['GROUP_ID'])
 		)
 		{
@@ -453,60 +452,6 @@ class TasksInterfaceCountersComponent extends \CBitrixComponent
 		$commentCounterClue = (new \Bitrix\Tasks\TourGuide\Clue\CommentCounter());
 
 		return $commentCounterClue->shouldShow($userId, $gridId, $groupId);
-	}
-
-	/**
-	 * @param string $counter
-	 * @param string $role
-	 * @return string
-	 */
-	private function getCounterByRole(string $counter, string $role): ?string
-	{
-		if ($role === Counter\Role::ALL)
-		{
-			return $counter;
-		}
-
-		$nonRolesCounters = [
-			CounterDictionary::COUNTER_GROUP_EXPIRED,
-			CounterDictionary::COUNTER_GROUP_COMMENTS
-		];
-
-		if (in_array($counter, $nonRolesCounters, true))
-		{
-			return null;
-		}
-
-		$map = [
-			CounterDictionary::COUNTER_EXPIRED => [
-				Counter\Role::RESPONSIBLE => CounterDictionary::COUNTER_MY_EXPIRED,
-				Counter\Role::ACCOMPLICE => CounterDictionary::COUNTER_ACCOMPLICES_EXPIRED,
-				Counter\Role::ORIGINATOR => CounterDictionary::COUNTER_ORIGINATOR_EXPIRED,
-				Counter\Role::AUDITOR => CounterDictionary::COUNTER_AUDITOR_EXPIRED,
-			],
-			CounterDictionary::COUNTER_NEW_COMMENTS => [
-				Counter\Role::RESPONSIBLE => CounterDictionary::COUNTER_MY_NEW_COMMENTS,
-				Counter\Role::ACCOMPLICE => CounterDictionary::COUNTER_ACCOMPLICES_NEW_COMMENTS,
-				Counter\Role::ORIGINATOR => CounterDictionary::COUNTER_ORIGINATOR_NEW_COMMENTS,
-				Counter\Role::AUDITOR => CounterDictionary::COUNTER_AUDITOR_NEW_COMMENTS,
-			],
-			CounterDictionary::COUNTER_MUTED_NEW_COMMENTS => [
-				Counter\Role::RESPONSIBLE => CounterDictionary::COUNTER_MY_MUTED_NEW_COMMENTS,
-				Counter\Role::ACCOMPLICE => CounterDictionary::COUNTER_ACCOMPLICES_MUTED_NEW_COMMENTS,
-				Counter\Role::ORIGINATOR => CounterDictionary::COUNTER_ORIGINATOR_MUTED_NEW_COMMENTS,
-				Counter\Role::AUDITOR => CounterDictionary::COUNTER_AUDITOR_MUTED_NEW_COMMENTS,
-			],
-		];
-
-		if (
-			!isset($map[$counter])
-			|| !isset($map[$counter][$role])
-		)
-		{
-			return $counter;
-		}
-
-		return $map[$counter][$role];
 	}
 
 	private function doPostAction(): void

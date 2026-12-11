@@ -62,6 +62,9 @@ final class ClientSummaryService
 	private readonly LastCallSummaryReader $lastCallSummaryReader;
 	private readonly LoggerInterface $logger;
 
+	/** @var \Closure(int): SummaryConcealment */
+	private readonly \Closure $concealmentOf;
+
 	public function __construct(
 		?DealSelector $dealSelector = null,
 		?ClientProfileReader $profileReader = null,
@@ -69,8 +72,13 @@ final class ClientSummaryService
 		?CommunicationsReader $communicationsReader = null,
 		?LastCallSummaryReader $lastCallSummaryReader = null,
 		?LoggerInterface $logger = null,
+		?\Closure $concealmentOf = null,
+		private readonly ?LeadCommunicationsReader $leadCommunicationsReader = null,
 	)
 	{
+		$this->concealmentOf = $concealmentOf ?? static fn (int $userId): SummaryConcealment => new SummaryConcealment(
+			$userId,
+		);
 		$this->dealSelector = $dealSelector ?? new DealSelector();
 		$this->profileReader = $profileReader ?? new ClientProfileReader();
 		$this->dealDetailsReader = $dealDetailsReader ?? new DealDetailsReader();
@@ -82,7 +90,7 @@ final class ClientSummaryService
 	/**
 	 * @return Result Success carries `['summary' => SummaryResult]`.
 	 */
-	public function collect(int $clientTypeId, int $clientId, int $userId): Result
+	public function collect(int $clientTypeId, int $clientId, int $userId, bool $leadOrigin = false): Result
 	{
 		$result = new Result();
 		if (!isset(self::CLIENT_TYPE_NAMES[$clientTypeId]))
@@ -105,22 +113,41 @@ final class ClientSummaryService
 		$startedAt = microtime(true);
 		$client = new ItemIdentifier($clientTypeId, $clientId);
 		$canReadDeals = $permissions->entityType()->canReadItems(CCrmOwnerType::Deal);
+		$concealment = ($this->concealmentOf)($userId);
 
-		$selection = $canReadDeals ? $this->dealSelector->selectAccessible($client, $userId, self::PROBED_CAP) : [];
+		// A deal whose client field is closed to the user tells nothing of its bond to the client: no aggregate,
+		// no detail and no communication of it is a part of the summary.
+		$selection = $canReadDeals
+			? $this->dealSelector->selectAccessible(
+				$client,
+				$userId,
+				self::PROBED_CAP,
+				$concealment->closedDealCategoryIdsOfClient($clientTypeId),
+			)
+			: []
+		;
 		$isSelectionCapped = count($selection) > SummaryLimits::AGGREGATE_CAP;
 		$accessibleDeals = array_slice($selection, 0, SummaryLimits::AGGREGATE_CAP);
 		$detailIds = self::detailIds($accessibleDeals);
 		$detailedDeals = $canReadDeals ? $this->dealSelector->selectDetails($detailIds) : [];
-		$profile = $this->profileReader->read($client);
+		$profile = $this->profileReader->read($client, $concealment);
 
 		// the activities of the sources are read once and told to both of those who need them
 		$sources = self::communicationSources($client, $detailIds);
-		$activities = $this->lastCallSummaryReader->readActivities($sources);
-		$lastCall = $this->lastCallSummaryReader->read($activities->items);
-		$communications = self::restrictedWhenTheDealsAreOutOfReach(
-			$this->communicationsReader->read($sources, $activities, $lastCall),
-			$canReadDeals,
-		);
+		$lastCall = null;
+		if ($leadOrigin)
+		{
+			$communications = ($this->leadCommunicationsReader ?? new LeadCommunicationsReader())
+				->readSources($sources, $userId)
+			;
+		}
+		else
+		{
+			$activities = $concealment->withoutClosedCalls($this->lastCallSummaryReader->readActivities($sources));
+			$lastCall = $this->lastCallSummaryReader->read($activities->items);
+			$communications = $this->communicationsReader->read($sources, $activities, $lastCall, concealment: $concealment);
+		}
+		$communications = self::restrictedWhenTheDealsAreOutOfReach($communications, $canReadDeals);
 
 		if ($accessibleDeals === [])
 		{
@@ -150,6 +177,7 @@ final class ClientSummaryService
 				SectionCode::Deals->value => $this->dealDetailsReader->read(
 					$detailedDeals,
 					count($accessibleDeals),
+					$concealment,
 				),
 				SectionCode::Communications->value => $communications,
 				SectionCode::Aggregates->value => SummarySection::filled(
@@ -163,7 +191,7 @@ final class ClientSummaryService
 			self::CLIENT_TYPE_NAMES[$clientTypeId],
 			$clientId,
 			$sections,
-			$isSelectionCapped,
+			$isSelectionCapped || ($leadOrigin && $communications->state === SectionState::Restricted),
 		);
 
 		$this->logCall($summary, $userId, $sections, $startedAt, count($accessibleDeals), count($detailedDeals));

@@ -17,8 +17,13 @@ interface ResourceTypeRepositoryInterface
 		int|null $userId = null,
 	): Entity\ResourceType\ResourceTypeCollection;
 	public function getById(int $id, int|null $userId = null): Entity\ResourceType\ResourceType|null;
-	public function isExists(int $id): bool;
+	public function isExists(int $id, string|null $moduleId = null): bool;
 	public function getByModuleIdAndCode(string $moduleId, string $code): Entity\ResourceType\ResourceType|null;
+
+	/**
+	 * @return array<int, string>
+	 */
+	public function getNameIndex(string $moduleId): array;
 	public function save(Entity\ResourceType\ResourceType $resourceType): int;
 	public function remove(int $resourceTypeId): void;
 }

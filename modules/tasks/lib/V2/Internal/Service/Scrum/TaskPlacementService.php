@@ -16,16 +16,23 @@ use Bitrix\Tasks\Scrum\Service\ItemService;
 use Bitrix\Tasks\Scrum\Service\KanbanService;
 use Bitrix\Tasks\Scrum\Service\PushService;
 use Bitrix\Tasks\Scrum\Service\TaskService;
+use Bitrix\Tasks\V2\Internal\Entity\GroupTypes;
+use Bitrix\Tasks\V2\Internal\Entity\ScrumPlacement;
+use Bitrix\Tasks\V2\Internal\Repository\GroupRepositoryInterface;
 
 /**
- * Moves the scrum item of a task between the backlog and the sprints of its project, repeating the
- * order of operations of the scrum board. Access is checked by the caller: neither this service nor
- * the scrum services below it check any right.
+ * Owns the placement of a task in scrum: reads where a task stands and moves it between the backlog
+ * and the sprints of its project. Access is checked by the caller: neither this service nor the
+ * scrum services below it check any right.
  *
- * The scrum item of the task is an argument, not a lookup: the caller has to resolve it anyway to
- * know the project the right is checked against, and reading it twice per move is a waste. Every
- * check of the move is made here, on the item that was handed over, and that item is bound to the
- * task id of the move before anything is written.
+ * Reading is the single answer to "where is this task from the point of view of scrum". Everything
+ * else asks it instead of resolving the scrum item on its own, and the rule that turns a scrum
+ * entity into a value stays in ScrumPlacement::fromEntity(), where it already was.
+ *
+ * On the moving side the scrum item of the task is an argument, not a lookup: the caller has to
+ * resolve it anyway to know the project the right is checked against, and reading it twice per move
+ * is a waste. Every check of the move is made here, on the item that was handed over, and that item
+ * is bound to the task id of the move before anything is written.
  */
 class TaskPlacementService
 {
@@ -48,8 +55,136 @@ class TaskPlacementService
 		private readonly EntityService $entityService,
 		private readonly KanbanService $kanbanService,
 		private readonly TaskService $scrumTaskService,
+		private readonly GroupRepositoryInterface $groupRepository,
 	)
 	{
+	}
+
+	/**
+	 * The single answer to "where is this task from the point of view of scrum", and the one every
+	 * reader inside the module asks. Returns null when the question does not apply to the task.
+	 *
+	 * Null means the question is not applicable: the project of the task is not a scrum one, or
+	 * there is no such task. ScrumPlacement::None means the opposite — the task is in a scrum
+	 * project and stands nowhere in it, which is the regular state of a project whose backlog has
+	 * not been created yet.
+	 */
+	public function getPlacement(int $taskId): ?ScrumPlacement
+	{
+		return $this->getPlacements([$taskId])->get($taskId);
+	}
+
+	/**
+	 * The same answer for a set of tasks, keyed by task id. Every task asked about is in the answer.
+	 *
+	 * @param int[] $taskIds
+	 */
+	public function getPlacements(array $taskIds): ScrumPlacementMap
+	{
+		$taskIds = array_values(array_unique(array_filter(array_map('intval', $taskIds))));
+		if (empty($taskIds))
+		{
+			return new ScrumPlacementMap();
+		}
+
+		$placements = array_fill_keys($taskIds, null);
+
+		// Applicability is decided by the type of the project of the task and never by the presence
+		// of a scrum item: a project that stopped being a scrum one may well keep the items of its
+		// tasks, and the question does not apply to those tasks any more.
+		$scrumTaskIds = $this->filterScrumTaskIds($taskIds);
+		foreach ($scrumTaskIds as $taskId)
+		{
+			$placements[$taskId] = ScrumPlacement::None;
+		}
+
+		foreach ($this->findEntityIdsByTaskIds($scrumTaskIds) as $taskId => $entityId)
+		{
+			$entity = $this->entityService->getEntityById($entityId);
+			if (!$entity->isEmpty())
+			{
+				$placements[$taskId] = ScrumPlacement::fromEntity($entity);
+			}
+		}
+
+		return new ScrumPlacementMap($placements);
+	}
+
+	/**
+	 * @param int[] $taskIds
+	 * @return int[] The ids of the tasks that are in a scrum project.
+	 */
+	private function filterScrumTaskIds(array $taskIds): array
+	{
+		$groupIdsByTaskId = array_filter(array_map(
+			'intval',
+			$this->groupRepository->getGroupIdsByTaskIds($taskIds),
+		));
+		if (empty($groupIdsByTaskId))
+		{
+			return [];
+		}
+
+		$scrumGroupIds = [];
+		foreach (array_unique($groupIdsByTaskId) as $groupId)
+		{
+			if ($this->groupRepository->getType($groupId) === GroupTypes::Scrum->value)
+			{
+				$scrumGroupIds[$groupId] = true;
+			}
+		}
+
+		return array_keys(array_filter(
+			$groupIdsByTaskId,
+			static fn(int $groupId): bool => isset($scrumGroupIds[$groupId]),
+		));
+	}
+
+	/**
+	 * @param int[] $taskIds
+	 * @return array<int, int> The scrum entity id of every task that has a scrum item, keyed by task id.
+	 */
+	private function findEntityIdsByTaskIds(array $taskIds): array
+	{
+		if (empty($taskIds))
+		{
+			return [];
+		}
+
+		$itemsByTaskId = [];
+		foreach ($this->itemService->getItemsBySourceIds($taskIds) as $item)
+		{
+			if ($item->getEntityId() > 0)
+			{
+				$itemsByTaskId[$item->getSourceId()][] = $item;
+			}
+		}
+
+		$entityIdsByTaskId = [];
+		foreach ($itemsByTaskId as $taskId => $items)
+		{
+			$entityIdsByTaskId[$taskId] = $this->chooseItem($items)->getEntityId();
+		}
+
+		return $entityIdsByTaskId;
+	}
+
+	/**
+	 * Picks the same row ItemService::getItemBySourceId() would pick, the reader the card went
+	 * through before: the lowest sort first, the newest row of that sort. Nothing forbids a task
+	 * from having more than one scrum item, and the two readers must not disagree about which one
+	 * speaks for the task.
+	 *
+	 * @param ItemForm[] $items
+	 */
+	private function chooseItem(array $items): ItemForm
+	{
+		usort($items, static function (ItemForm $one, ItemForm $other): int {
+			return $one->getSortFloat() <=> $other->getSortFloat()
+				?: $other->getId() <=> $one->getId();
+		});
+
+		return $items[0];
 	}
 
 	public function moveTaskToBacklog(

@@ -7,6 +7,8 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 
 class CBPCrmEventAddActivity extends CBPActivity
 {
+	use \Bitrix\Bizproc\Activity\Mixins\TargetDocumentResolverTrait;
+
 	public function __construct($name)
 	{
 		parent::__construct($name);
@@ -25,9 +27,28 @@ class CBPCrmEventAddActivity extends CBPActivity
 			return CBPActivityExecutionStatus::Closed;
 		}
 
-		$rootActivity = $this->GetRootActivity();
-		$documentId = $rootActivity->GetDocumentId();
-		$arDocumentInfo = mb_split('_(?=[^_]*$)', $documentId[2]);
+		$documentId = $this->resolveTargetDocumentId();
+		$arDocumentInfo = null;
+		if (
+			!empty($documentId)
+			&& ($documentId[0] ?? null) === 'crm'
+			&& is_string($documentId[2] ?? null)
+			&& $documentId[2] !== ''
+		)
+		{
+			$arDocumentInfo = mb_split('_(?=[^_]*$)', $documentId[2]);
+		}
+
+		if (
+			!is_array($arDocumentInfo)
+			|| count($arDocumentInfo) !== 2
+			|| (int)$arDocumentInfo[1] <= 0
+		)
+		{
+			$this->WriteToTrackingService(GetMessage('BPEAA_INVALID_DOCUMENT_ID'), 0, CBPTrackingType::Error);
+
+			return CBPActivityExecutionStatus::Closed;
+		}
 
 		$userId = CBPHelper::ExtractUsers($this->EventUser, $documentId, true);
 

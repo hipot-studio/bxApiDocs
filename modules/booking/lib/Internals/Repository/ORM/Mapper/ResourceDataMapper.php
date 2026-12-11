@@ -35,6 +35,23 @@ class ResourceDataMapper
 			$ormResourceData->setDeletedAt(new DateTime($resource->getDeletedAt()));
 		}
 
+		if (!$resource->isUnavailabilityLoaded())
+		{
+			return $ormResourceData;
+		}
+
+		$ormResourceData->setUnavailableFrom(
+			$resource->getUnavailableFrom()
+				? DateTime::createFromTimestamp($resource->getUnavailableFrom())
+				: null
+		);
+
+		$ormResourceData->setUnavailableUntil(
+			$resource->getUnavailableUntil()
+				? DateTime::createFromTimestamp($resource->getUnavailableUntil())
+				: null
+		);
+
 		return $ormResourceData;
 	}
 }

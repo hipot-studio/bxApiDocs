@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Booking\Controller\V1;
 
+use Bitrix\Booking\Command\AbstractCommand;
 use Bitrix\Main;
 use Bitrix\Main\Loader;
 
@@ -22,5 +23,10 @@ abstract class BaseController extends Main\Engine\JsonController
 		}
 
 		return $prefilters;
+	}
+
+	protected function runCommand(AbstractCommand $command): Main\Result
+	{
+		return $command->run();
 	}
 }

@@ -3,9 +3,11 @@
 namespace Bitrix\Crm\FileUploader;
 
 use Bitrix\Crm\Service\Container;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
 use Bitrix\UI\FileUploader\UploaderController;
+use Bitrix\UI\FileUploader\UploadRequest;
 use Bitrix\Crm\Service\UserPermissions;
 
 final class MailUploaderController extends UploaderController
@@ -55,7 +57,7 @@ final class MailUploaderController extends UploaderController
 		return $configuration;
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		[
 			'entityTypeId' => $entityTypeId,

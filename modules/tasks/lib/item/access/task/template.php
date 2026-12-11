@@ -209,7 +209,13 @@ final class Template extends \Bitrix\Tasks\Item\Access
 
 	public function canUpdateRights($item, $userId = 0)
 	{
-		return $this->canUpdate($item, $userId);
+		$accessController = $this->getAccessController($item->getUserId());
+		$res = $accessController->check(
+			ActionDictionary::ACTION_TEMPLATE_CHANGE_RIGHTS,
+			$this->getTemplateModel($item)
+		);
+
+		return $this->makeResult($res, 'update');
 	}
 
 	/**

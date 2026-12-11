@@ -195,7 +195,7 @@ class EmbeddingAccessRepository
 
 		try
 		{
-			$this->deleteForEmbeddings($embeddingIds);
+			$this->deleteForEmbeddings($this->findEmbeddingIdsWithCodes($embeddingIds));
 
 			$rows = [];
 			foreach ($embeddingIds as $embeddingId)
@@ -219,6 +219,27 @@ class EmbeddingAccessRepository
 
 			throw new PersistenceException($exception->getMessage(), previous: $exception);
 		}
+	}
+
+	private function findEmbeddingIdsWithCodes(array $embeddingIds): array
+	{
+		$connectionPool = Application::getInstance()->getConnectionPool();
+		$connectionPool->useMasterOnly(true);
+		try
+		{
+			$rows = EmbeddingAccessTable::query()
+				->setDistinct()
+				->setSelect(['EMBEDDING_ID'])
+				->whereIn('EMBEDDING_ID', $embeddingIds)
+				->fetchAll()
+			;
+		}
+		finally
+		{
+			$connectionPool->useMasterOnly(false);
+		}
+
+		return array_map(static fn(array $row): int => (int)$row['EMBEDDING_ID'], $rows);
 	}
 
 	private function rollbackTransaction(Connection $connection): void

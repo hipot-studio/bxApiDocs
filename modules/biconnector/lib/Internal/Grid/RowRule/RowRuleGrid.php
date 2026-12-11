@@ -59,7 +59,7 @@ final class RowRuleGrid extends Grid
 
 	protected function getDefaultSorting(): array
 	{
-		return [RowRuleDataProvider::SORT_DATE_MODIFY => 'desc'];
+		return [RowRuleDataProvider::SORT_DATE_CREATE => 'desc'];
 	}
 
 	public function getOrmOrder(): array

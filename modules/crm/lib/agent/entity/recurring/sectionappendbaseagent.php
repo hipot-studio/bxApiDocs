@@ -73,15 +73,18 @@ abstract class SectionAppendBaseAgent extends AgentBase
 			}
 		}
 
-		if (empty($items) || !isset($items['ID']))
+		$lastItem = end($items);
+		$lastId = is_array($lastItem) ? (int)($lastItem['ID'] ?? 0) : 0;
+
+		// a short portion is the last one; no progress by ID would make the agent repeat the same portion forever
+		if (count($items) < $this->getLimit() || $lastId <= $this->getMinId())
 		{
 			$this->deleteMinId();
 
 			return false;
 		}
 
-		$lastItem = end($items);
-		$this->setMinId((int)$lastItem['ID']);
+		$this->setMinId($lastId);
 
 		return true;
 	}

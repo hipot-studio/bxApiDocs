@@ -89,7 +89,7 @@ class LeadController extends EntityController
 				if(is_array($historyFields))
 				{
 					$pushParams['HISTORY_ITEM'] = $this->prepareHistoryDataModel(
-						$historyFields,
+						self::withoutValuesClosedToAnybody($historyFields, \CCrmOwnerType::Lead),
 						array('ENABLE_USER_INFO' => true)
 					);
 				}
@@ -236,7 +236,7 @@ class LeadController extends EntityController
 				if(is_array($historyFields))
 				{
 					$pushParams['HISTORY_ITEM'] = $this->prepareHistoryDataModel(
-						$historyFields,
+						self::withoutValuesClosedToAnybody($historyFields, \CCrmOwnerType::Lead),
 						array('ENABLE_USER_INFO' => true)
 					);
 				}

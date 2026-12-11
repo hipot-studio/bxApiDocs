@@ -9,6 +9,7 @@ class SearchEnvironment
 	private static array $supportedUserFieldTypeIds = [
 		'address',
 		'string',
+		'rich_text',
 		'integer',
 		'double',
 		'boolean',

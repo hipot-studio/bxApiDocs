@@ -68,6 +68,20 @@ final class OwnerAddressProvider
 	}
 
 	/**
+	 * {@see self::get()} for the check a change of the address makes before it runs: the read right of the owner
+	 * decides and the settings of the system fields are not asked - a write goes the old way, so an address closed
+	 * to the user is still one he may change.
+	 *
+	 * @throws ObjectNotFoundException When there is no such address of this owner for this user.
+	 */
+	public function getForChange(int $addressId, int $ownerTypeId, int $ownerId, int $userId): OwnerAddress
+	{
+		return self::toOwnerAddress(
+			$this->getOwnerAddressService()->getForChange($addressId, $ownerTypeId, $ownerId, $userId),
+		);
+	}
+
+	/**
 	 * The addresses of the owner the user may read.
 	 *
 	 * @param int|null $typeId Type of address to read, `null` for every type.

@@ -494,10 +494,6 @@ class CSqlFormat
 	/** @var CSqlLevel */
 	private $levelizer = null;
 
-	private $current = null;
-	private $level = 0;
-	private $add = 0;
-	private $result = '';
 	/** @var CSqlFormatFormatter */
 	private $formatter = null;
 
@@ -505,14 +501,9 @@ class CSqlFormat
 	{
 		$this->tokenizer = new CSqlTokenizer;
 		$this->levelizer = new CSqlLevel;
-
-		$this->level = 0;
-		$this->add = 0;
-		$this->current = 0;
-		$this->result = '';
 	}
 
-	public static function reformatSql($sql, CSqlFormatFormatter $formatter = null)
+	public static function reformatSql($sql, ?CSqlFormatFormatter $formatter = null)
 	{
 		if (function_exists('token_get_all'))
 		{

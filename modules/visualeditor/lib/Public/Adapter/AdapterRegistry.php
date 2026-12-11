@@ -2,14 +2,19 @@
 
 namespace Bitrix\VisualEditor\Public\Adapter;
 
-use Bitrix\Main\Event;
+use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\Diag\ExceptionHandlerLog;
+use Bitrix\Main\Event;
 use Bitrix\Main\InvalidOperationException;
+use Bitrix\Main\SystemException;
+use Throwable;
 
 final class AdapterRegistry
 {
 	private array $adapters = [];
 	private bool $initialized = false;
+	private bool $collecting = false;
 
 	/**
 	 * Registers an adapter without replacing existing registrations.
@@ -22,12 +27,16 @@ final class AdapterRegistry
 	{
 		if (preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/D', $adapterId) !== 1)
 		{
-			throw new ArgumentException('Invalid editor adapter ID.', 'adapterId');
+			$this->rejectRegistration(new ArgumentException('Invalid editor adapter ID.', 'adapterId'));
+
+			return;
 		}
 
 		if (isset($this->adapters[$adapterId]))
 		{
-			throw new InvalidOperationException('Editor adapter ID is already registered.');
+			$this->rejectRegistration(new InvalidOperationException('Editor adapter ID is already registered.'));
+
+			return;
 		}
 
 		$this->adapters[$adapterId] = $adapter;
@@ -44,9 +53,36 @@ final class AdapterRegistry
 		if (!$this->initialized)
 		{
 			$this->initialized = true;
-			(new Event('visualeditor', 'onRegisterEditorAdapters', ['registry' => $this]))->send();
+			$this->collecting = true;
+			try
+			{
+				(new Event('visualeditor', 'onRegisterEditorAdapters', ['registry' => $this]))->send();
+			}
+			finally
+			{
+				$this->collecting = false;
+			}
 		}
 
 		return $this->adapters[$adapterId] ?? null;
+	}
+
+	private function rejectRegistration(SystemException $exception): void
+	{
+		if (!$this->collecting)
+		{
+			throw $exception;
+		}
+
+		$ignoreUserAbort = ignore_user_abort();
+		try
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception, ExceptionHandlerLog::CAUGHT_EXCEPTION);
+		}
+		catch (Throwable)
+		{
+			// The file logger may throw before restoring the request's abort mode.
+			ignore_user_abort((bool)$ignoreUserAbort);
+		}
 	}
 }

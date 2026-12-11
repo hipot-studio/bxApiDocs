@@ -6,6 +6,7 @@ use Bitrix\Crm\Activity\Provider\Sms\PlaceholderContext;
 use Bitrix\Crm\Activity\Provider\Sms\PlaceholderManager;
 use Bitrix\Crm\Controller\Base;
 use Bitrix\Crm\Controller\ErrorCode;
+use Bitrix\Crm\Integration\DocumentGenerator\DataProvider\CrmEntityDataProvider;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
@@ -142,12 +143,10 @@ class SmsPlaceholder extends Base
 			return null;
 		}
 
-		$htmlMessage = $docGen->replacePlaceholdersInText(
-			$entityTypeId,
-			$entityId,
-			$message,
-			' '
-		);
+		// The preview comes back to the one who composes the message: what is closed to him is not substituted.
+		$readerId = $this->getCurrentUserPermissions()->getUserId();
+		$build = static fn () => $docGen->replacePlaceholdersInText($entityTypeId, $entityId, $message, ' ');
+		$htmlMessage = $readerId > 0 ? CrmEntityDataProvider::forReader($readerId, $build) : $build();
 
 		return [
 			'preview' => html_entity_decode(

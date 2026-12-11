@@ -6,6 +6,7 @@ namespace Bitrix\Crm\V2\Internal\Service\Address;
 
 use Bitrix\Crm\EntityAddress;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Crm\V2\Public\Entity\Address\Address;
 use Bitrix\Crm\V2\Public\Entity\Address\AddressIdentifier;
 use Bitrix\Crm\V2\Public\Entity\Address\AddressOwner;
@@ -13,6 +14,9 @@ use Bitrix\Main\ObjectNotFoundException;
 
 class EntityAddressService
 {
+	/** The field of a record the system field settings close its address by. */
+	private const ADDRESS_FIELD = 'ADDRESS';
+
 	public function __construct(
 		private readonly AddressStorage $storage = new AddressStorage(),
 	)
@@ -30,6 +34,9 @@ class EntityAddressService
 		}
 	}
 
+	/**
+	 * An address whose field is closed to the user in the record is answered the way an owner out of reach is.
+	 */
 	public function assertCanRead(AddressOwner $owner, int $userId): void
 	{
 		if (
@@ -37,6 +44,12 @@ class EntityAddressService
 			|| !Container::getInstance()->getUserPermissions($userId)->item()->canRead(
 				$owner->getEntityTypeId(),
 				$owner->getEntityId(),
+			)
+			|| (new LegacyHistoryGuard())->isFieldClosedInRecord(
+				$owner->getEntityTypeId(),
+				$owner->getEntityId(),
+				self::ADDRESS_FIELD,
+				$userId,
 			)
 		)
 		{

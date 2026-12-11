@@ -191,7 +191,7 @@ class TemplateModel implements AccessibleTask
 
 		if (isset($fields['RESPONSIBLE_ID']))
 		{
-			return [(int)$fields['RESPONSIBLE_ID']];
+			return self::normalizeMemberIds([$fields['RESPONSIBLE_ID']]);
 		}
 
 		return self::normalizeMemberIds($current?->getMembers(RoleDictionary::ROLE_RESPONSIBLE) ?? []);
@@ -256,9 +256,23 @@ class TemplateModel implements AccessibleTask
 		return is_array($value) ? $value : null;
 	}
 
+	/**
+	 * Must read members exactly as the writer OrmTemplateMapper does, otherwise the check decides
+	 * on a member set that never reaches b_tasks_template_member.
+	 */
 	private static function normalizeMemberIds(?array $ids): array
 	{
-		return array_values(array_unique(array_map('intval', $ids ?? [])));
+		$memberIds = [];
+		foreach ($ids ?? [] as $id)
+		{
+			$memberId = is_scalar($id) ? (int)$id : 0;
+			if ($memberId > 0)
+			{
+				$memberIds[] = $memberId;
+			}
+		}
+
+		return array_values(array_unique($memberIds));
 	}
 
 	private function __construct()
@@ -528,14 +542,20 @@ class TemplateModel implements AccessibleTask
 
 	public function getParentId(): ?int
 	{
-		$this->parentId ??= TemplateRegistry::getInstance()->get($this->id)?->getParent()?->getParentTemplateId();
+		if ($this->id > 0)
+		{
+			$this->parentId ??= TemplateRegistry::getInstance()->get($this->id)?->getParent()?->getParentTemplateId();
+		}
 
 		return $this->parentId;
 	}
 
 	public function getParentTaskId(): ?int
 	{
-		$this->parentTaskId ??= TemplateRegistry::getInstance()->get($this->id)?->getParentId();
+		if ($this->id > 0)
+		{
+			$this->parentTaskId ??= TemplateRegistry::getInstance()->get($this->id)?->getParentId();
+		}
 
 		return $this->parentTaskId;
 	}

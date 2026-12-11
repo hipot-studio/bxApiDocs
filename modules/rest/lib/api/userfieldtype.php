@@ -109,6 +109,7 @@ class UserFieldType extends \IRestService
 
 		$param = array_change_key_case($param, CASE_UPPER);
 
+		self::ensureNotArray($param['USER_TYPE_ID'] ?? null, 'USER_TYPE_ID');
 		$userTypeId = mb_strtolower($param['USER_TYPE_ID'] ?? '');
 		$placementHandler = $param['HANDLER'] ?? '';
 
@@ -124,6 +125,7 @@ class UserFieldType extends \IRestService
 
 		$appInfo = AppTable::getByClientId($server->getClientId());
 
+		self::ensureNotArray($placementHandler, 'HANDLER');
 		HandlerHelper::checkCallback($placementHandler);
 
 		$placementBind = array(
@@ -195,6 +197,7 @@ class UserFieldType extends \IRestService
 
 		$param = array_change_key_case($param, CASE_UPPER);
 
+		self::ensureNotArray($param['USER_TYPE_ID'] ?? null, 'USER_TYPE_ID');
 		$userTypeId = mb_strtolower($param['USER_TYPE_ID'] ?? '');
 
 		if($userTypeId == '')
@@ -205,6 +208,7 @@ class UserFieldType extends \IRestService
 		$updateFields = array();
 		if(!empty($param['HANDLER']))
 		{
+			self::ensureNotArray($param['HANDLER'], 'HANDLER');
 			HandlerHelper::checkCallback($param['HANDLER']);
 
 			$updateFields['PLACEMENT_HANDLER'] = $param['HANDLER'];
@@ -296,6 +300,7 @@ class UserFieldType extends \IRestService
 
 		$param = array_change_key_case($param, CASE_UPPER);
 
+		self::ensureNotArray($param['USER_TYPE_ID'] ?? null, 'USER_TYPE_ID');
 		$userTypeId = mb_strtolower($param['USER_TYPE_ID'] ?? '');
 
 		if($userTypeId == '')
@@ -369,6 +374,14 @@ class UserFieldType extends \IRestService
 		if(!\CRestUtil::isAdmin())
 		{
 			throw new AccessException();
+		}
+	}
+
+	private static function ensureNotArray(mixed $value, string $name): void
+	{
+		if (is_array($value))
+		{
+			throw new Exceptions\ArgumentTypeException($name, 'string');
 		}
 	}
 }

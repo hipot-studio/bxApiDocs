@@ -298,10 +298,21 @@ class Checklist extends Base
 
 	public function completeAllAction(int $taskId, CheckListItem $checkListItem)
 	{
+		$completeAllResult = TaskCheckListFacade::completeAll($taskId, CurrentUser::get()->getId(), $checkListItem);
+
+		if (!$completeAllResult->isSuccess())
+		{
+			if ($errors = $completeAllResult->getErrors())
+			{
+				$this->errorCollection[] = new Error($errors->getMessages()[0]);
+			}
+
+			return null;
+		}
+
 		$result = [];
 
-		$completeAllResult = TaskCheckListFacade::completeAll($taskId, CurrentUser::get()->getId(), $checkListItem);
-		foreach ($completeAllResult->getData() as $itemCompleteResult)
+		foreach (($completeAllResult->getData() ?? []) as $itemCompleteResult)
 		{
 			$result[] = $this->getReturnValue($itemCompleteResult)['checkListItem'];
 		}

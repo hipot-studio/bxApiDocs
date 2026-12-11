@@ -119,6 +119,7 @@ final class LegacyTimelineItemFactory
 			Provider\RepeatSale::getId() => Item\Activity\RepeatSale::class,
 			Provider\EntityExclusion::getId() => Item\Activity\EntityExclusion::class,
 			Provider\Sync::getId() => Item\Activity\Sync::class,
+			Provider\StaffTrack\Visit::getId() => Item\Activity\StaffTrack\Visit::class,
 		];
 	}
 

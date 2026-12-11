@@ -8,6 +8,7 @@ use Bitrix\Tasks\V2\Internal\DI\Container;
 use Bitrix\Tasks\V2\Internal\Entity\User;
 use Bitrix\Tasks\V2\Internal\Integration\Im\ChatNotificationInterface;
 use Bitrix\Tasks\V2\Internal\Integration\Im\NotificationType;
+use Bitrix\Tasks\V2\Internal\Repository\UserRepositoryInterface;
 
 class ChatMessagePing implements PingActionInterface
 {
@@ -31,6 +32,14 @@ class ChatMessagePing implements PingActionInterface
 		{
 			$fnComparator = fn(User $user): bool => $user->id === $userId;
 			$triggeredBy = $task->accomplices?->find($fnComparator) ?? $task->auditors?->find($fnComparator);
+		}
+
+		if ($triggeredBy === null)
+		{
+			$triggeredBy = Container::getInstance()->get(UserRepositoryInterface::class)
+				->getByIds([$userId])
+				->getFirstEntity()
+			;
 		}
 
 		Container::getInstance()->get(ChatNotificationInterface::class)->notify(

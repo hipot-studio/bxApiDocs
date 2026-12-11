@@ -43,7 +43,13 @@ final class UsageProvider
 		return (new ReadRepository())->getUsageByForm($userId, $formId);
 	}
 
-	/** Returns distinct existing CRM form counts across every version and historical interval. */
+	/**
+	 * Returns distinct CRM form counts across all versions and intervals, including closed and deleted sources.
+	 *
+	 * @param int $userId
+	 * @param list<int> $documentIds
+	 * @return RegistryResult
+	 */
 	public function getCountByDocuments(int $userId, array $documentIds): RegistryResult
 	{
 		$availability = FeatureGate::requireEnabled();

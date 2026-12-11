@@ -11,6 +11,11 @@ trait ContactTrait
 
 	private function getContactName(int $contactTypeId, int $contactId): string
 	{
+		if ($this->isClientHidden($contactTypeId, $contactId))
+		{
+			return $this->getHiddenClientTitle();
+		}
+
 		$contactData = Container::getInstance()
 			->getEntityBroker($contactTypeId)
 			?->getById($contactId)
@@ -38,6 +43,10 @@ trait ContactTrait
 	private function getContactUrl(int $contactTypeId, int $contactId): ?Uri
 	{
 		$result = null;
+		if ($this->isClientHidden($contactTypeId, $contactId))
+		{
+			return null;
+		}
 
 		$detailUrl = Container::getInstance()
 			->getRouter()

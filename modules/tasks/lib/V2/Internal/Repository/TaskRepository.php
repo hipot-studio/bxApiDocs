@@ -132,6 +132,7 @@ class TaskRepository implements TaskRepositoryInterface
 			'matchesSubTasksTime' => $this->taskParameterRepository->matchesSubTasksTime($id),
 			'allowsChangeDatePlan' => $this->taskParameterRepository->allowsChangeDatePlan($id),
 			'requireResult' => $this->taskParameterRepository->isResultRequired($id),
+			'checklistAutonumbering' => $this->taskParameterRepository->isChecklistAutonumbering($id),
 			'maxDeadlineChangeDate' => $this->taskParameterRepository->maxDeadlineChangeDate($id),
 			'maxDeadlineChanges' => $this->taskParameterRepository->maxDeadlineChanges($id),
 			'requireDeadlineChangeReason' => $this->taskParameterRepository->requireDeadlineChangeReason($id),

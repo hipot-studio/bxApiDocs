@@ -5,10 +5,18 @@ namespace Bitrix\Rest\V3\Event;
 use Bitrix\Rest\V3\CacheManager;
 use Bitrix\Rest\V3\Event\Provider\EventProviderInterface;
 use Bitrix\Rest\V3\Schema\ModuleManager;
+use Bitrix\Rest\V3\Schema\SchemaFailureReporter;
+use Bitrix\Rest\V3\Schema\SchemaIsolationException;
 
 final class EventRegistry
 {
 	private const CACHE_KEY = 'event_registry_descriptors';
+
+	private const CACHE_DESCRIPTORS = 'descriptors';
+
+	private const CACHE_FAILURES = 'failures';
+
+	private const CACHE_REBUILD_AFTER = 'rebuildAfter';
 
 	/** @var array<string, EventDescriptor> uppercase event name => descriptor */
 	private array $descriptors = [];
@@ -63,8 +71,8 @@ final class EventRegistry
 			return;
 		}
 
-		$cached = CacheManager::get(self::CACHE_KEY);
-		if (is_array($cached))
+		$cached = $this->readCachedDescriptors();
+		if ($cached !== null)
 		{
 			$this->descriptors = $cached;
 			$this->initialized = true;
@@ -75,7 +83,7 @@ final class EventRegistry
 		$this->loading = true;
 		try
 		{
-			$this->loadFromModuleConfigs();
+			$failures = $this->loadFromModuleConfigs();
 		}
 		finally
 		{
@@ -85,16 +93,54 @@ final class EventRegistry
 		ksort($this->descriptors);
 		$this->initialized = true;
 
-		CacheManager::set(self::CACHE_KEY, $this->descriptors);
+		CacheManager::set(self::CACHE_KEY, [
+			self::CACHE_DESCRIPTORS => $this->descriptors,
+			self::CACHE_FAILURES => $failures,
+			self::CACHE_REBUILD_AFTER => $failures === [] ? null : time() + CacheManager::PARTIAL_SCHEMA_TTL,
+		]);
+	}
+
+	/**
+	 * Returns null when the registry has to be read from the providers: nothing is cached,
+	 * or the registry was cached without the events of failed providers and its deadline has passed.
+	 * A plain descriptor map is a value cached before failures were tracked and is read as complete.
+	 *
+	 * @return array<string, EventDescriptor>|null
+	 */
+	private function readCachedDescriptors(): ?array
+	{
+		$cached = CacheManager::get(self::CACHE_KEY);
+		if (!is_array($cached))
+		{
+			return null;
+		}
+
+		if (!is_array($cached[self::CACHE_DESCRIPTORS] ?? null))
+		{
+			return $cached;
+		}
+
+		$rebuildAfter = $cached[self::CACHE_REBUILD_AFTER] ?? null;
+		if ($rebuildAfter !== null && (!is_int($rebuildAfter) || $rebuildAfter <= time()))
+		{
+			return null;
+		}
+
+		return $cached[self::CACHE_DESCRIPTORS];
 	}
 
 	/**
 	 * Iterates all module configs, finds eventProviders entries,
 	 * instantiates each provider and registers its descriptors.
+	 * A provider that fails is logged and its events are left out.
+	 *
+	 * @return list<string> sorted failed providers as "<moduleId>:<providerClass>"
 	 */
-	private function loadFromModuleConfigs(): void
+	private function loadFromModuleConfigs(): array
 	{
 		$moduleManager = new ModuleManager();
+		$failureReporter = new SchemaFailureReporter();
+		$failures = [];
 
 		foreach ($moduleManager->getConfigs() as $moduleConfig)
 		{
@@ -105,16 +151,45 @@ final class EventRegistry
 
 			foreach ($moduleConfig->eventProviders as $providerClass)
 			{
-				$this->loadProvider($providerClass);
+				try
+				{
+					$descriptors = $this->loadProvider($providerClass);
+				}
+				catch (\Throwable $exception)
+				{
+					$sourceClass = is_string($providerClass) ? $providerClass : null;
+					$failureReporter->report(
+						$moduleConfig->id,
+						SchemaIsolationException::STAGE_EVENT_PROVIDER,
+						$sourceClass,
+						$exception,
+					);
+					$failures[] = $moduleConfig->id . ':' . $sourceClass;
+
+					continue;
+				}
+
+				foreach ($descriptors as $descriptor)
+				{
+					$this->register($descriptor);
+				}
 			}
 		}
+
+		$failures = array_values(array_unique($failures));
+		sort($failures);
+
+		return $failures;
 	}
 
 	/**
-	 * Registers all descriptors returned by the given provider instance.
+	 * Returns all descriptors of the given provider instance.
+	 *
+	 * @return EventDescriptor[]
 	 */
-	private function registerFromProvider(EventProviderInterface $provider): void
+	private function collectFromProvider(EventProviderInterface $provider): array
 	{
+		$descriptors = [];
 		foreach ($provider::getDescriptors() as $descriptor)
 		{
 			if (!$descriptor instanceof EventDescriptor)
@@ -122,24 +197,29 @@ final class EventRegistry
 				continue;
 			}
 
-			$this->register($descriptor);
+			$descriptors[] = $descriptor;
 		}
+
+		return $descriptors;
 	}
 
-	private function loadProvider(string $providerClass): void
+	/**
+	 * @return EventDescriptor[]
+	 */
+	private function loadProvider(string $providerClass): array
 	{
 		if (!class_exists($providerClass))
 		{
-			return;
+			return [];
 		}
 
 		$provider = new $providerClass();
 
 		if (!($provider instanceof EventProviderInterface))
 		{
-			return;
+			return [];
 		}
 
-		$this->registerFromProvider($provider);
+		return $this->collectFromProvider($provider);
 	}
 }

@@ -3,6 +3,7 @@
 namespace Bitrix\BIConnector\Integration\Bizproc;
 
 use Bitrix\Main\Localization\Loc;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class Task
 {
@@ -122,6 +123,7 @@ class Task
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'TU.USER_ID',
 					'FIELD_TYPE' => 'int',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
 					'TABLE_ALIAS' => 'TU',
 					'JOIN' => 'INNER JOIN b_bp_task_user TU ON TU.TASK_ID = T.ID',
 					'LEFT_JOIN' => 'LEFT JOIN b_bp_task_user TU ON TU.TASK_ID = T.ID',
@@ -130,6 +132,8 @@ class Task
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'concat_ws(\' \', nullif(U.NAME, \'\'), nullif(U.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_NAME,
 					'TABLE_ALIAS' => 'U',
 					'JOIN' => [
 						'INNER JOIN b_bp_task_user TU ON TU.TASK_ID = T.ID',
@@ -144,6 +148,8 @@ class Task
 					'IS_METRIC' => 'N',
 					'FIELD_NAME' => 'concat_ws(\' \', ' . $helper->getConcatFunction("'['", 'U.ID', "']'") . ', nullif(U.NAME, \'\'), nullif(U.LAST_NAME, \'\'))',
 					'FIELD_TYPE' => 'string',
+					FieldKind::KEY_KIND => FieldKind::EMPLOYEE,
+					FieldKind::KEY_PERSON_FORMAT => FieldKind::PERSON_FORMAT_ID_NAME,
 					'TABLE_ALIAS' => 'U',
 					'JOIN' => [
 						'INNER JOIN b_bp_task_user TU ON TU.TASK_ID = T.ID',

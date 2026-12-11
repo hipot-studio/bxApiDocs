@@ -9,6 +9,7 @@ use Bitrix\BIConnector\DataSource\Dataset;
 use Bitrix\BIConnector\DataSource\Field\IntegerField;
 use Bitrix\BIConnector\DataSource\Field\StringField;
 use Bitrix\Tasks\Flow\Distribution\FlowDistributionType;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class Flow extends Dataset
 {
@@ -116,9 +117,12 @@ class Flow extends Dataset
 				)
 			,
 			(new IntegerField('CREATOR_ID'))
+				->setKind(FieldKind::EMPLOYEE)
 				->setName($this->getAliasFieldName('CREATOR_ID'))
 			,
 			(new StringField('CREATOR_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CREATOR_ID')} > 0 THEN
 						concat_ws(
@@ -131,6 +135,8 @@ class Flow extends Dataset
 				->setJoin($creatorJoin)
 			,
 			(new StringField('CREATOR'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('CREATOR_ID')} > 0 THEN
 						concat_ws(
@@ -144,9 +150,12 @@ class Flow extends Dataset
 				->setJoin($creatorJoin)
 			,
 			(new IntegerField('OWNER_ID'))
+				->setKind(FieldKind::EMPLOYEE)
 				->setName($this->getAliasFieldName('OWNER_ID'))
 			,
 			(new StringField('OWNER_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('OWNER_ID')} > 0 THEN
 						concat_ws(
@@ -159,6 +168,8 @@ class Flow extends Dataset
 				->setJoin($ownerJoin)
 			,
 			(new StringField('OWNER'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('OWNER_ID')} > 0 THEN
 						concat_ws(

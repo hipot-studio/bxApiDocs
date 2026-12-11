@@ -16,6 +16,8 @@ use Bitrix\Booking\Provider\Params\ResourceType\ResourceTypeFilter;
 use Bitrix\Booking\Provider\Params\ResourceType\ResourceTypeSort;
 use Bitrix\Booking\Provider\ResourceTypeProvider;
 use Bitrix\Booking\Rest\V1\Controller;
+use Bitrix\Booking\Rest\V1\ErrorCode;
+use Bitrix\Main\Error;
 use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Main\Engine\Response\DataType\Page;
 
@@ -101,9 +103,16 @@ class ResourceType extends Controller
 			return $this->responseWithErrors($validationResult->getErrors());
 		}
 
-		$resourceTypeCode = $fields['CODE'];
-		if (Container::getResourceTypeRepository()->getByModuleIdAndCode('booking', $resourceTypeCode)
-		) {
+		// the description of the method holds `CODE` required on add, and the factory reads it like
+		// every other field: the demand is answered here instead of a blind read of a missing key
+		if (!isset($fields['CODE']))
+		{
+			return $this->responseWithError(ErrorCode::getRequiredFieldsError(['code']));
+		}
+
+		$resourceTypeCode = (string)$fields['CODE'];
+		if (Container::getResourceTypeRepository()->getByModuleIdAndCode('booking', $resourceTypeCode))
+		{
 			return $this->responseWithError(ErrorBuilder::build(
 				"Resource type with code \"$resourceTypeCode\" already exists",
 				Exception::CODE_RESOURCE_TYPE_CREATE,
@@ -136,19 +145,15 @@ class ResourceType extends Controller
 	 */
 	public function updateAction(int $id, array $fields): ?bool
 	{
+		if ($fields === [])
+		{
+			return $this->responseWithError(ErrorCode::getInvalidArgumentError('FIELDS'));
+		}
+
 		$validationResult = $this->resourceTypeFactory->validateRestFields($fields);
 		if (!$validationResult->isSuccess())
 		{
 			return $this->responseWithErrors($validationResult->getErrors());
-		}
-
-		$resourceTypeCode = $fields['CODE'];
-		if (Container::getResourceTypeRepository()->getByModuleIdAndCode('booking', $resourceTypeCode)
-		) {
-			return $this->responseWithError(ErrorBuilder::build(
-				"Resource type with code \"$resourceTypeCode\" already exists",
-				Exception::CODE_RESOURCE_TYPE_UPDATE,
-			));
 		}
 
 		$resourceType =
@@ -167,6 +172,12 @@ class ResourceType extends Controller
 					Exception::CODE_RESOURCE_UPDATE,
 				)
 			);
+		}
+
+		$takenCodeError = $this->findTakenCodeError($fields, $id);
+		if ($takenCodeError)
+		{
+			return $this->responseWithError($takenCodeError);
 		}
 
 		$resourceType =
@@ -195,6 +206,32 @@ class ResourceType extends Controller
 		}
 
 		return true;
+	}
+
+	/**
+	 * A type keeps its own code, so only a code held by another type is taken: otherwise renaming a
+	 * type would demand a new code, and a preset type would lose the code its field of activity is
+	 * bound to.
+	 */
+	private function findTakenCodeError(array $fields, int $id): ?Error
+	{
+		if (!isset($fields['CODE']))
+		{
+			return null;
+		}
+
+		$code = (string)$fields['CODE'];
+		$codeOwner = Container::getResourceTypeRepository()->getByModuleIdAndCode('booking', $code);
+
+		if (!$codeOwner || $codeOwner->getId() === $id)
+		{
+			return null;
+		}
+
+		return ErrorBuilder::build(
+			"Resource type with code \"$code\" already exists",
+			Exception::CODE_RESOURCE_TYPE_UPDATE,
+		);
 	}
 
 	/**

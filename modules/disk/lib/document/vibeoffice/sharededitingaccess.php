@@ -9,6 +9,7 @@ use Bitrix\Disk\Document\DocumentEditorUser;
 use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\DocumentSessionContext;
+use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\ExternalLink;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkOpenPolicy;
@@ -231,8 +232,10 @@ final class SharedEditingAccess
 				{
 					// Native rights remain independent of a general link.
 				}
-				elseif ($requiredAuthorization !== 'native' && $attachedId === null
+				elseif ($requiredAuthorization !== 'native'
 					&& $unifiedLinkAccessService !== null
+					// An attachment reaches the link only of a file the link covers, as in the classic editor.
+					&& ($attachedId === null || $file->supportsUnifiedLink())
 					&& $unifiedLinkAccessService->checkFreshUnifiedLinkSource($file, $userId)->canEdit())
 				{
 					$confirmations['unifiedLink'] = $this->unifiedLinkFingerprint($file);
@@ -352,7 +355,7 @@ final class SharedEditingAccess
 				}
 				if (array_key_exists('unifiedLink', $confirmations))
 				{
-					if (!in_array($type, ['internal', 'unified'], true))
+					if (!self::allowsUnifiedLinkConfirmation($type))
 					{
 						return $this->refuse();
 					}
@@ -600,6 +603,32 @@ final class SharedEditingAccess
 				return true;
 			},
 		);
+	}
+
+	/**
+	 * Own edit authorization of these sources may rest on the unified link of the file, as in OnlyOffice:
+	 * an attachment that does not let edit by itself still opens for edit when the link lets.
+	 */
+	public static function allowsUnifiedLinkConfirmation(?string $sourceType): bool
+	{
+		return in_array($sourceType, ['internal', 'attached', 'unified'], true);
+	}
+
+	/**
+	 * The user whose unified link access keeps a session: a collaber is admitted by the link without an actor,
+	 * so the link is checked for the user of the document session, as OnlyOffice checks it.
+	 */
+	public static function unifiedLinkUserId(array $row): int
+	{
+		$actor = (int)($row['ACTOR_USER_ID'] ?? 0);
+		$documentSessionId = (int)($row['DOCUMENT_SESSION_ID'] ?? 0);
+		if ($actor > 0 || $documentSessionId <= 0)
+		{
+			return $actor;
+		}
+
+		return (int)(DocumentSessionTable::query()->setSelect(['USER_ID'])
+			->where('ID', $documentSessionId)->fetch()['USER_ID'] ?? 0);
 	}
 
 	public function hasNativeEditAccess(File $file, DocumentSessionContext $context, int $userId): bool

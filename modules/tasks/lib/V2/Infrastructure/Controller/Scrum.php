@@ -28,6 +28,8 @@ use Bitrix\Tasks\V2\Infrastructure\Controller\Response\Scrum\TaskInfoResponse;
 use Bitrix\Tasks\V2\Internal\Access\Task\Permission;
 use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Service\Scrum\TaskPlacementService;
+use Bitrix\Tasks\V2\Public\Provider\Params\Scrum\ScrumPlacementParams;
+use Bitrix\Tasks\V2\Public\Provider\Scrum\ScrumPlacementProvider;
 
 class Scrum extends BaseController
 {
@@ -41,7 +43,10 @@ class Scrum extends BaseController
 	 * @ajaxAction tasks.V2.Scrum.getTaskInfo
 	 */
 	#[CloseSession]
-	public function getTaskInfoAction(int $taskId): TaskInfoResponse
+	public function getTaskInfoAction(
+		int $taskId,
+		ScrumPlacementProvider $scrumPlacementProvider,
+	): TaskInfoResponse
 	{
 		$item = $this->getItem($taskId);
 		if (!$item)
@@ -61,8 +66,16 @@ class Scrum extends BaseController
 			&& Group::canReadGroupTasks($this->userId, $groupId)
 			&& TaskAccessController::can($this->userId, ActionDictionary::ACTION_TASK_EDIT, $taskId);
 
-		$entity = (new EntityService($this->userId))->getEntityById((int)($item['entityId'] ?? 0));
-		$placement = Entity\ScrumPlacement::fromEntity($entity);
+		// The placement is asked of its owner and never derived here. A task the question does not
+		// apply to is answered with None, the value the card reads as "nowhere".
+		//
+		// This changes the answer for one state. A task whose scrum item outlived its project, so
+		// that the item still stands in an entity while the project of the task itself is no longer
+		// a scrum one, used to be given the value of that entity and is now given None. That is the
+		// point of asking the owner: the question does not apply to such a task at all.
+		$placement = $scrumPlacementProvider->get(ScrumPlacementParams::mapFromId($taskId))
+			?? Entity\ScrumPlacement::None
+		;
 
 		$this->subscribeToSprintLifecycle($groupId);
 

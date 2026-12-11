@@ -132,7 +132,7 @@ final class PlaceholderFormatter
 		}
 
 		$result = [];
-		$placeholderProvider = new PlaceholderProvider(['entityTypeId' => $entityTypeId]);
+		$placeholderProvider = PlaceholderProvider::ofAllFields(['entityTypeId' => $entityTypeId]);
 
 		foreach ($placeholderProvider->getItems([]) as $item)
 		{

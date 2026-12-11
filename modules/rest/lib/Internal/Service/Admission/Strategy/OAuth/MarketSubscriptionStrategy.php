@@ -6,7 +6,6 @@ namespace Bitrix\Rest\Internal\Service\Admission\Strategy\OAuth;
 
 use Bitrix\Main\ModuleManager;
 use Bitrix\Rest\AppTable;
-use Bitrix\Rest\Infrastructure\Market\MarketSubscription;
 use Bitrix\Rest\Internal\Exception\Payment\MarketSubscriptionRequiredException;
 use Bitrix\Rest\Internal\Exception\Payment\RestUnavailableException;
 use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
@@ -53,7 +52,7 @@ final class MarketSubscriptionStrategy implements DenialStrategyInterface
 		$isFeatureEnabled = !ModuleManager::isModuleInstalled('bitrix24')
 			|| $this->tariffAccessService->isRestAccessAvailableByTariffFeatures();
 
-		if (!MarketSubscription::createByDefault()->isRequiredSubscriptionModelStarted() && $isFeatureEnabled)
+		if (!Client::isSubscriptionAccess() && $isFeatureEnabled)
 		{
 			return null;
 		}

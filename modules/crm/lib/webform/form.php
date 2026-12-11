@@ -9,6 +9,7 @@ namespace Bitrix\Crm\WebForm;
 
 use Bitrix\Crm\Ads\AdsForm;
 use Bitrix\Crm\Ads\Internals\AdsFormLinkTable;
+use Bitrix\Crm\Integration\Booking\BookingProvider;
 use Bitrix\Crm\SiteButton;
 use Bitrix\Crm\V2\Internal\Model\LegalRegistry\SourceTable;
 use Bitrix\Crm\V2\Internal\Repository\LegalRegistry\UsageRepository;
@@ -2528,12 +2529,21 @@ class Form
 			return;
 		}
 
+		$bookingProvider = new BookingProvider();
+		$currencyId = (string)$this->getCurrencyId();
+		$fieldSkuIds = $this->getBookingFieldSkuIds($field);
+		$dateFromTs = (int)($value['dateFromTs'] ?? 0);
+		$dateToTs = (int)($value['dateToTs'] ?? 0);
+		$hasPeriod = $dateFromTs > 0 && $dateToTs > $dateFromTs;
+
 		foreach ($value['resources'] as $resource)
 		{
 			if (!is_array($resource['skus'] ?? null))
 			{
 				continue;
 			}
+
+			$resourceId = (int)($resource['id'] ?? 0);
 
 			foreach ($resource['skus'] as $sku)
 			{
@@ -2544,11 +2554,64 @@ class Form
 					'QUANTITY' => 1,
 				];
 
+				// The ids come from the client: a pair the field does not offer keeps the catalog price.
+				$isFieldPair = in_array($skuId, $fieldSkuIds[$resourceId] ?? [], true);
+				$price = $isFieldPair
+					? $bookingProvider->getResourceSkuPrice($resourceId, $skuId, $currencyId)
+					: null
+				;
+				if ($price !== null)
+				{
+					$product['PRICE'] = $price;
+				}
+
+				$quantity = $isFieldPair && $hasPeriod
+					? $bookingProvider->getSkuQuantity($skuId, $dateFromTs, $dateToTs)
+					: null
+				;
+				if ($quantity !== null)
+				{
+					$product['QUANTITY'] = $quantity;
+				}
+
 				$this->enrichProductData($skuId, $product);
 
 				$resultProducts[] = $product;
 			}
 		}
+	}
+
+	/**
+	 * @return array<int, int[]>
+	 */
+	private function getBookingFieldSkuIds(array $field): array
+	{
+		$settings = $field['settings_data']['settingsData'] ?? null;
+		if (!is_array($settings))
+		{
+			return [];
+		}
+
+		$branch = ($settings['isAutoSelectionOn'] ?? null) === true ? 'autoSelection' : 'default';
+		$resources = $settings[$branch]['resources'] ?? null;
+		if (!is_array($resources))
+		{
+			return [];
+		}
+
+		$skuIds = [];
+		foreach ($resources as $resource)
+		{
+			if (!is_array($resource['skus'] ?? null))
+			{
+				continue;
+			}
+
+			$resourceId = (int)($resource['id'] ?? 0);
+			$skuIds[$resourceId] = array_merge($skuIds[$resourceId] ?? [], array_map('intval', $resource['skus']));
+		}
+
+		return $skuIds;
 	}
 
 	private function enrichProductData(int $productId, array &$product): void

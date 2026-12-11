@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Bitrix\Rest\Internal\Service\Admission\Strategy\APAuth;
 
 use Bitrix\Rest\Contract\Service\APAuth\PasswordService;
-use Bitrix\Rest\Infrastructure\Market\MarketSubscription;
 use Bitrix\Rest\Internal\Exception\Payment\MarketSubscriptionRequiredException;
 use Bitrix\Rest\Internal\Exception\Payment\RestUnavailableException;
 use Bitrix\Rest\Internal\Integration\Bitrix24\TariffAccessService;
@@ -32,7 +31,7 @@ final class MarketSubscriptionStrategy implements DenialStrategyInterface
 		}
 
 		$isFeatureEnabled = $this->tariffAccessService->isRestAccessAvailableByTariffFeatures();
-		if ($isFeatureEnabled && !MarketSubscription::createByDefault()->isRequiredSubscriptionModelStarted())
+		if ($isFeatureEnabled && !Client::isSubscriptionAccess())
 		{
 			return Verdict::grant();
 		}

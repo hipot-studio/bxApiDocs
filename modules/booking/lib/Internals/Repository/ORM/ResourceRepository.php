@@ -19,7 +19,9 @@ use Bitrix\Booking\Internals\Service\ResourceSkuService;
 use Bitrix\Booking\Provider\Params\FilterInterface;
 use Bitrix\Booking\Provider\Params\Resource\ResourceFilter;
 use Bitrix\Booking\Provider\Params\Resource\ResourceSelect;
+use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\ORM\Query\QueryHelper;
@@ -109,6 +111,8 @@ class ResourceRepository implements ResourceRepositoryInterface
 
 		$rowsList = ResourceTable::query()
 			->whereIn('TYPE_ID', $typeIds)
+			// the counter means the resources still at work: a removed one only carries the mark
+			->where('DATA.IS_DELETED', '=', false)
 			->setSelect(['TYPE_ID', 'COUNT'])
 			->setGroup(['TYPE_ID'])
 			->registerRuntimeField(
@@ -124,6 +128,44 @@ class ResourceRepository implements ResourceRepositoryInterface
 		}
 
 		return $result;
+	}
+
+	/**
+	 * @return int[]
+	 */
+	public function changeType(int $fromTypeId, int $toTypeId): array
+	{
+		$resourceIds = $this->getResourceIdsOfType($fromTypeId);
+
+		if (empty($resourceIds))
+		{
+			return [];
+		}
+
+		// the update goes by the source type and not by the identifiers above, so a resource born
+		// between the two queries moves as well - it only gets no event of its own
+		ResourceTable::updateByFilter(
+			['=TYPE_ID' => $fromTypeId],
+			['TYPE_ID' => $toTypeId],
+		);
+
+		return $resourceIds;
+	}
+
+	/**
+	 * Every resource of the type, the hidden ones included: the transfer takes the type whole.
+	 *
+	 * @return int[]
+	 */
+	protected function getResourceIdsOfType(int $typeId): array
+	{
+		$rows = ResourceTable::query()
+			->setSelect(['ID'])
+			->where('TYPE_ID', '=', $typeId)
+			->fetchAll()
+		;
+
+		return array_map(static fn(array $row): int => (int)$row['ID'], $rows);
 	}
 
 	public function getTotal(ConditionTree|null $filter = null, int|null $userId = null): int
@@ -150,6 +192,34 @@ class ResourceRepository implements ResourceRepositoryInterface
 		)->getFirstCollectionItem();
 
 		return $result;
+	}
+
+	/**
+	 * A shared lock: bookings of one resource still go side by side, only a close waits.
+	 */
+	public function lockUnavailability(array $resourceIds): void
+	{
+		$ids = array_filter(array_unique(array_map('intval', $resourceIds)));
+		if ($ids === [])
+		{
+			return;
+		}
+
+		$connection = Application::getConnection();
+
+		// MySQL and MariaDB spell the shared lock LOCK IN SHARE MODE; PostgreSQL takes FOR SHARE
+		$sharedLock = $connection->getType() === 'mysql' ? 'LOCK IN SHARE MODE' : 'FOR SHARE';
+
+		// the ORM query builder has no locking read of its own
+		$connection->query(
+			(new SqlExpression(
+				'SELECT ?# FROM ?# WHERE ?# IN (?@) ' . $sharedLock,
+				'RESOURCE_ID',
+				ResourceDataTable::getTableName(),
+				'RESOURCE_ID',
+				$ids,
+			))->compile()
+		);
 	}
 
 	public function save(Entity\Resource\Resource $resource): int

@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Service\Item\Operation;
 
+use Bitrix\Crm\Integration\BizProc\Starter\CrmStarter;
+use Bitrix\Crm\Integration\BizProc\Starter\TrackingSourceChangeStarter;
 use Bitrix\Crm\Item as LegacyItem;
 use Bitrix\Crm\ItemIdentifier;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Service\Context;
 use Bitrix\Crm\Service\Factory;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TraceRebindConflictException;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TrackingSourceInvalidException;
@@ -149,6 +152,12 @@ final class ItemOperationRunner
 			return $checkResult;
 		}
 
+		$trackingSourceChange = $this->captureTrackingSourceChange($command, $v2Item);
+		// The write may turn the automation of the operation off for its own run after the commit
+		// (TransactionWrapper), so the settings the source change runs by are taken before it.
+		$operation = $preparedOperation->getOperation();
+		$isTrackingSourceAutomationEnabled = $operation->isAutomationEnabled() || $operation->isBizProcEnabled();
+
 		if ($isOnlyTrackingSourceChanged)
 		{
 			$v2Item->resetChangedFields();
@@ -162,7 +171,13 @@ final class ItemOperationRunner
 			}
 		}
 
-		return $this->assignTrackingSource($v2Item, $trackingSourceId);
+		$assignResult = $this->assignTrackingSource($v2Item, $trackingSourceId);
+		if ($assignResult->isSuccess() && $trackingSourceChange !== null && $isTrackingSourceAutomationEnabled)
+		{
+			$this->runOnTrackingSourceChanged($preparedOperation, $trackingSourceChange);
+		}
+
+		return $assignResult;
 	}
 
 	public function prepare(AbstractItemCommand $command, array $fieldsToSelect = ['*']): PreparedItemOperation
@@ -320,6 +335,61 @@ final class ItemOperationRunner
 			new ItemIdentifier($v2Item->getEntityType()->getId(), $itemId),
 			$v2Item->getTrackingSourceId(),
 		);
+	}
+
+	/**
+	 * The source the card shows, by the actual trace: the comparison with the last binding decides the write
+	 * only. Read for an existing item alone - a new item has no previous source to compare with.
+	 */
+	private function captureTrackingSourceChange(
+		AbstractItemCommand $command,
+		Item $v2Item,
+	): ?TrackingSourceChangeStarter
+	{
+		$itemId = (int)$v2Item->getId();
+		if (!$command instanceof UpdateItemCommand || $itemId <= 0)
+		{
+			return null;
+		}
+
+		return TrackingSourceChangeStarter::captureBefore($v2Item->getEntityType()->getId(), $itemId);
+	}
+
+	/**
+	 * The source is written after the operation, so its automation never sees it: only the field change
+	 * triggers are run for it here, once the source the card shows has really changed. Called only when the
+	 * operation allowed its automation or business processes before the write.
+	 */
+	private function runOnTrackingSourceChanged(
+		PreparedItemOperation $preparedOperation,
+		TrackingSourceChangeStarter $trackingSourceChange,
+	): void
+	{
+		$operation = $preparedOperation->getOperation();
+		$legacyItem = $preparedOperation->getLegacyItem();
+		try
+		{
+			$trackingSourceChange->runIfChanged(
+				$operation->resolveAutomationInitiatorUserId(),
+				$this->resolveStarterScope($preparedOperation->getContext()),
+				$legacyItem->isCategoriesSupported() ? $legacyItem->getCategoryId() : null,
+			);
+		}
+		catch (\Throwable $throwable)
+		{
+			// The item and its source are written: a failed run of the triggers does not undo the write.
+			Application::getInstance()->getExceptionHandler()->writeToLog($throwable);
+		}
+	}
+
+	private function resolveStarterScope(Context $context): string
+	{
+		return match ($context->getScope())
+		{
+			Context::SCOPE_REST => CrmStarter::REST_SCOPE,
+			Context::SCOPE_AUTOMATION => CrmStarter::AUTOMATION_SCOPE,
+			default => '',
+		};
 	}
 
 	private function checkTrackingSource(?int $sourceId): Result

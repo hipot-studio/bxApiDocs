@@ -6,11 +6,13 @@ namespace Bitrix\Crm\V2\Internal\Service\Address;
 
 use Bitrix\Crm\EntityAddress;
 use Bitrix\Crm\EntityRequisite;
+use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\V2\Internal\Access\Address\OwnerAddressPermissions;
 use Bitrix\Crm\V2\Public\Entity\Address\AddressIdentifier;
 use Bitrix\Crm\V2\Internal\Entity\Address\AddressPlacement;
 use Bitrix\Crm\V2\Internal\Integration\Location\AddressLinkGateway;
 use Bitrix\Crm\V2\Internal\Repository\Address\AddressRepository;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Crm\V2\Public\Command\Address\OwnerAddressError;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\ArgumentOutOfRangeException;
@@ -89,6 +91,9 @@ final class OwnerAddressService
 	 * entry point drops is the value a caller who can be answered is refused.
 	 */
 	public const ERROR_ADDRESS_COUNTRY_CODE_MISMATCH = OwnerAddressError::ADDRESS_COUNTRY_CODE_MISMATCH->value;
+
+	/** The field of an owner the system field settings close its addresses by. */
+	private const OWNER_ADDRESS_FIELD = 'ADDRESS';
 
 	private const STORED_FIELDS = 'storedFields';
 
@@ -296,9 +301,32 @@ final class OwnerAddressService
 	 * @param int $ownerId Identifier of the owner, `0` for any owner of this type,
 	 *        {@see OwnerAddressPermissions::canReadAddress()}.
 	 * @return array<string, mixed> Row as {@see AddressRepository::findById()} returns it.
-	 * @throws ObjectNotFoundException When there is no such address of this owner for this user.
+	 * @throws ObjectNotFoundException When there is no such address of this owner for this user, an address
+	 *         closed to the user in its owner included, {@see self::isAddressClosed()}.
 	 */
 	public function get(int $addressId, int $ownerTypeId, int $ownerId, ?int $userId = null): array
+	{
+		$row = $this->getForChange($addressId, $ownerTypeId, $ownerId, $userId);
+		// the anchor is the owner the rights were just asked about, whether the caller named one or not
+		if ($this->isAddressClosed($ownerTypeId, (int)$row['ANCHOR_ID'], $userId))
+		{
+			throw new ObjectNotFoundException("Address not found: {$addressId}");
+		}
+
+		return $row;
+	}
+
+	/**
+	 * {@see self::get()} without the settings of the system fields, the read right of the owner alone: the check a
+	 * change of a known address makes before it runs. A write goes the old way, so an address closed to the user
+	 * is still one he may change.
+	 *
+	 * @param int $ownerId Identifier of the owner, `0` for any owner of this type,
+	 *        {@see OwnerAddressPermissions::canReadAddress()}.
+	 * @return array<string, mixed> Row as {@see AddressRepository::findById()} returns it.
+	 * @throws ObjectNotFoundException When there is no such address of this owner for this user.
+	 */
+	public function getForChange(int $addressId, int $ownerTypeId, int $ownerId, ?int $userId = null): array
 	{
 		$row = $this->storage->findRowById($addressId);
 		if ($row === null || !$this->getPermissions($userId)->canReadAddress($row, $ownerTypeId, $ownerId))
@@ -312,12 +340,17 @@ final class OwnerAddressService
 	/**
 	 * All addresses of the owner, in no particular order: the caller that needs one applies it itself.
 	 *
-	 * @return array<int, array<string, mixed>> Rows as the repository returns them.
+	 * @return array<int, array<string, mixed>> Rows as the repository returns them; none at all when the
+	 *         address is closed to the user in the owner, {@see self::isAddressClosed()}.
 	 * @throws ObjectNotFoundException When the owner does not exist or the user may not read it.
 	 */
 	public function getAllByOwner(int $ownerTypeId, int $ownerId, ?int $userId = null): array
 	{
 		$this->assertCanReadOwner($ownerTypeId, $ownerId, $userId);
+		if ($this->isAddressClosed($ownerTypeId, $ownerId, $userId))
+		{
+			return [];
+		}
 
 		return $this->storage->findRowsByOwner($ownerTypeId, $ownerId);
 	}
@@ -859,6 +892,23 @@ final class OwnerAddressService
 	private function getPermissions(?int $userId): OwnerAddressPermissions
 	{
 		return new OwnerAddressPermissions($userId);
+	}
+
+	/**
+	 * Whether the address field of the owner is closed to the user in the category of the owner. The card shows
+	 * every address of the requisites of a contact or a company as that one field, so a closed field closes them
+	 * all.
+	 *
+	 * @param int|null $userId `null` means the current user.
+	 */
+	private function isAddressClosed(int $ownerTypeId, int $ownerId, ?int $userId): bool
+	{
+		return (new LegacyHistoryGuard())->isFieldClosedInRecord(
+			$ownerTypeId,
+			$ownerId,
+			self::OWNER_ADDRESS_FIELD,
+			$userId ?? Container::getInstance()->getContext()->getUserId(),
+		);
 	}
 
 	/**

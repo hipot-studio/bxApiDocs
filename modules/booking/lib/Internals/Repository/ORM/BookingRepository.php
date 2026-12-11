@@ -18,19 +18,33 @@ use Bitrix\Booking\Internals\Repository\BookingRepositoryInterface;
 use Bitrix\Booking\Internals\Repository\ORM\Mapper\BookingMapper;
 use Bitrix\Booking\Internals\Repository\ORM\Trait\NoteTrait;
 use Bitrix\Booking\Internals\Service\BookingSkuService;
+use Bitrix\Booking\Internals\Service\Rrule;
 use Bitrix\Booking\Provider\BookingProvider;
 use Bitrix\Booking\Provider\Params\Booking\BookingFilter;
 use Bitrix\Booking\Provider\Params\Booking\BookingSelect;
 use Bitrix\Booking\Provider\Params\Booking\BookingSort;
 use Bitrix\Booking\Provider\Params\FilterInterface;
 use Bitrix\Booking\Provider\Params\GridParams;
+use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\ORM\Query\QueryHelper;
 use Bitrix\Main\Type\DateTime;
+use DateTimeImmutable;
+use DateTimeZone;
 
 class BookingRepository implements BookingRepositoryInterface
 {
 	use NoteTrait;
+
+	private const PERIOD_ROW_SELECT = [
+		'ID',
+		'IS_RECURRING',
+		'RRULE',
+		'DATE_FROM',
+		'TIMEZONE_FROM',
+		'DATE_TO',
+		'TIMEZONE_TO',
+	];
 
 	public function __construct(
 		private readonly BookingMapper $mapper,
@@ -97,6 +111,183 @@ class BookingRepository implements BookingRepositoryInterface
 		return new Entity\Booking\BookingCollection(...$bookings);
 	}
 
+	/**
+	 * @return array<int, array{skuId: int, productRowId: int|null, count: int}>
+	 */
+	public function getSkuUsage(FilterInterface|null $filter = null): array
+	{
+		$rows = $this->getQuery($filter)
+			->setSelect([
+				'SKU_ID' => 'SKUS.SKU_ID',
+				'PRODUCT_ROW_ID' => 'SKUS.PRODUCT_ROW_ID',
+				'CNT',
+			])
+			// DISTINCT keeps the count on link rows even if the filter joins another one-to-many relation
+			->registerRuntimeField(new ExpressionField('CNT', 'COUNT(DISTINCT %s)', 'SKUS.ID'))
+			->whereNotNull('SKUS.SKU_ID')
+			->setGroup([
+				'SKUS.SKU_ID',
+				'SKUS.PRODUCT_ROW_ID',
+			])
+			->setOrder([
+				'SKUS.SKU_ID' => 'ASC',
+				'SKUS.PRODUCT_ROW_ID' => 'ASC',
+			])
+			->fetchAll()
+		;
+
+		return array_map(
+			static fn (array $row): array => [
+				'skuId' => (int)$row['SKU_ID'],
+				'productRowId' => isset($row['PRODUCT_ROW_ID']) ? (int)$row['PRODUCT_ROW_ID'] : null,
+				'count' => (int)$row['CNT'],
+			],
+			$rows,
+		);
+	}
+
+	/**
+	 * The general period filter has no cursor and takes a series in by its stretch, not by its occurrences.
+	 *
+	 * @return int[]
+	 */
+	public function getIdsOfResourceInPeriod(
+		int $resourceId,
+		int $from,
+		int $to,
+		int|null $limit = null,
+		int|null $afterId = null,
+	): array
+	{
+		$ids = [];
+		$cursor = $afterId;
+
+		do
+		{
+			$query = $this->getResourceInPeriodQuery($resourceId, $from, $to)
+				->setSelect(self::PERIOD_ROW_SELECT)
+				// the cursor goes on by this order, written over the relation column so the storage stops at the limit
+				->setOrder(['RESOURCES.BOOKING_ID' => 'ASC'])
+			;
+
+			if ($cursor !== null)
+			{
+				$query->where('ID', '>', $cursor);
+			}
+
+			if ($limit !== null)
+			{
+				$query->setLimit($limit);
+			}
+
+			$rows = $query->fetchAll();
+			foreach ($rows as $row)
+			{
+				$cursor = (int)$row['ID'];
+				if (!$this->occupiesPeriod($row, $from, $to))
+				{
+					continue;
+				}
+
+				$ids[] = $cursor;
+				if (count($ids) === $limit)
+				{
+					return $ids;
+				}
+			}
+		}
+		// a series passed over leaves the limit unfilled, and the rows after it may still fill it
+		while ($limit !== null && count($rows) === $limit);
+
+		return $ids;
+	}
+
+	public function getCountOfResourceInPeriod(int $resourceId, int $from, int $to): int
+	{
+		$count = (int)$this->getResourceInPeriodQuery($resourceId, $from, $to)
+			->where('IS_RECURRING', '=', 'N')
+			->setSelect(['COUNT'])
+			->registerRuntimeField('COUNT', new ExpressionField('COUNT', 'COUNT(*)'))
+			->fetch()['COUNT']
+		;
+
+		$seriesRows = $this->getResourceInPeriodQuery($resourceId, $from, $to)
+			->where('IS_RECURRING', '=', 'Y')
+			->setSelect(self::PERIOD_ROW_SELECT)
+			->fetchAll()
+		;
+		foreach ($seriesRows as $row)
+		{
+			if ($this->occupiesPeriod($row, $from, $to))
+			{
+				$count++;
+			}
+		}
+
+		return $count;
+	}
+
+	/**
+	 * The count and the cursor must answer by the same condition, or progress stops meeting the bookings.
+	 * For a series the condition holds for the whole stretch up to DATE_MAX, so occupiesPeriod() finishes it.
+	 */
+	private function getResourceInPeriodQuery(int $resourceId, int $from, int $to): Query
+	{
+		return BookingTable::query()
+			->where('IS_DELETED', '=', 'N')
+			->where('RESOURCES.RESOURCE_ID', $resourceId)
+			->where('DATE_FROM', '<', $to)
+			->where('DATE_MAX', '>', $from)
+		;
+	}
+
+	/**
+	 * A series between two of its occurrences does not occupy the period, however far its stretch reaches.
+	 */
+	private function occupiesPeriod(array $row, int $from, int $to): bool
+	{
+		if ($row['IS_RECURRING'] !== 'Y')
+		{
+			return true;
+		}
+
+		try
+		{
+			$rrule = new Rrule(
+				(string)$row['RRULE'],
+				new Entity\DatePeriod(
+					$this->createMoment((int)$row['DATE_FROM'], (string)$row['TIMEZONE_FROM']),
+					$this->createMoment((int)$row['DATE_TO'], (string)$row['TIMEZONE_TO']),
+				),
+			);
+		}
+		catch (\Throwable)
+		{
+			// a rule that cannot be read keeps the series in the period rather than lets it slip out
+			return true;
+		}
+
+		foreach ($rrule->getDatePeriodsSequence() as $occurrence)
+		{
+			if ($occurrence->getDateFrom()->getTimestamp() >= $to)
+			{
+				return false;
+			}
+
+			if ($occurrence->getDateTo()->getTimestamp() > $from)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private function createMoment(int $timestamp, string $timezone): DateTimeImmutable
+	{
+		return (new DateTimeImmutable('@' . $timestamp))->setTimezone(new DateTimeZone($timezone));
+	}
+
 	public function getIntersectionsList(
 		Entity\Booking\Booking $booking,
 		int|null $userId = null,
@@ -154,13 +345,39 @@ class BookingRepository implements BookingRepositoryInterface
 		bool $withSkus = true,
 	): Entity\Booking\Booking|null
 	{
+		return $this
+			->getByIds([$id], $userId, $withCounters, $withClientsData, $withExternalData, $withSkus)
+			->getFirstCollectionItem()
+		;
+	}
+
+	/**
+	 * The enrichments below batch over a collection: read one by one, the client data goes to CRM per booking.
+	 *
+	 * @param int[] $ids
+	 */
+	public function getByIds(
+		array $ids,
+		int $userId = 0,
+		bool $withCounters = true,
+		bool $withClientsData = true,
+		bool $withExternalData = true,
+		bool $withSkus = true,
+	): Entity\Booking\BookingCollection
+	{
+		$ids = array_values(array_filter(array_map('intval', $ids)));
+		if (empty($ids))
+		{
+			return new Entity\Booking\BookingCollection();
+		}
+
 		// todo: needs refactoring, repository should not know about providers
 		$provider = new BookingProvider();
 
 		$collection = $provider->getList(
 			gridParams: new GridParams(
-				limit: 1,
-				filter: new BookingFilter(['ID' => $id]),
+				limit: count($ids),
+				filter: new BookingFilter(['ID' => $ids]),
 				select: new BookingSelect([
 					'CLIENTS',
 					'RESOURCES',
@@ -180,12 +397,12 @@ class BookingRepository implements BookingRepositoryInterface
 
 		if ($withClientsData)
 		{
-			$provider->withClientsData($collection);
+			$provider->withClientsData($collection, $userId, checkPermissions: false);
 		}
 
 		if ($withExternalData)
 		{
-			$provider->withExternalData($collection);
+			$provider->withExternalData($collection, $userId, checkPermissions: false);
 		}
 
 		if ($withSkus)
@@ -193,7 +410,7 @@ class BookingRepository implements BookingRepositoryInterface
 			$this->withSkus($collection);
 		}
 
-		return $collection->getFirstCollectionItem();
+		return $collection;
 	}
 
 	public function getByIdForManager(int $id): Entity\Booking\Booking|null
@@ -291,7 +508,11 @@ class BookingRepository implements BookingRepositoryInterface
 			$collection->getCollectionItems(),
 		);
 
-		Container::getCrmClientDataLoader()->loadDataForCollection(...$clientCollections);
+		Container::getCrmClientDataLoader()->loadDataForCollection(
+			0,
+			false,
+			...$clientCollections,
+		);
 
 		return $this;
 	}

@@ -18,6 +18,12 @@ final class CacheManager
 
 	public const ONE_DAY_TTL = 86400; // One day TTL
 
+	// schema keys change with module versions and are cleaned when runtime schema data changes
+	public const SCHEMA_TTL = 604800; // One week TTL
+
+	// a schema built without failed modules is rebuilt after this delay, checked against the cached value
+	public const PARTIAL_SCHEMA_TTL = 300;
+
 	private static ?bool $isCacheDisabled = null;
 
 	private static ?string $globalCacheKeyPart = null;

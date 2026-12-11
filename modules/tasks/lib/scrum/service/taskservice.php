@@ -38,6 +38,8 @@ use Bitrix\Tasks\UI;
 use Bitrix\Tasks\Util;
 use Bitrix\Tasks\Util\User;
 use Bitrix\Tasks\V2\Internal\DI\Container;
+use Bitrix\Tasks\V2\Internal\Entity\ScrumPlacement;
+use Bitrix\Tasks\V2\Internal\Service\Scrum\TaskPlacementService;
 use Bitrix\Tasks\V2\Public\Provider\Params\TaskList\TaskListArrayFilter;
 use Bitrix\Tasks\V2\Public\Provider\Params\TaskList\TaskListParams;
 use Bitrix\Tasks\V2\Public\Provider\Params\TaskList\TaskListSelect;
@@ -266,6 +268,11 @@ class TaskService implements Errorable
 			return;
 		}
 
+		if (!$this->canChangeTaskLinks($parentTaskId))
+		{
+			return;
+		}
+
 		$taskItem = $this->getTaskItemObject($parentTaskId);
 
 		$parentTask = $taskItem->getData(false, [
@@ -290,6 +297,41 @@ class TaskService implements Errorable
 				]);
 			}
 		}
+	}
+
+	public function removeTaskLink(int $parentTaskId, int $childTaskId): void
+	{
+		if (!$parentTaskId || !$childTaskId)
+		{
+			return;
+		}
+
+		if (!$this->canReadTask($parentTaskId) || !$this->canChangeTaskLinks($childTaskId))
+		{
+			return;
+		}
+
+		$taskDependence = new \CTaskDependence();
+
+		$taskDependence->delete($parentTaskId, $childTaskId);
+	}
+
+	private function canChangeTaskLinks(int $taskId): bool
+	{
+		return TaskAccessController::can(
+			$this->executiveUserId,
+			ActionDictionary::ACTION_TASK_EDIT,
+			$taskId
+		);
+	}
+
+	private function canReadTask(int $taskId): bool
+	{
+		return TaskAccessController::can(
+			$this->executiveUserId,
+			ActionDictionary::ACTION_TASK_READ,
+			$taskId
+		);
 	}
 
 	/**
@@ -1332,9 +1374,7 @@ class TaskService implements Errorable
 			{
 				foreach (array_diff($previousFields['DEPENDS_ON'], $fields['DEPENDS_ON']) as $linkedTaskId)
 				{
-					$taskDependence = new \CTaskDependence();
-
-					$taskDependence->delete($linkedTaskId, $taskId);
+					$taskService->removeTaskLink((int)$linkedTaskId, $taskId);
 				}
 			}
 		}
@@ -1422,9 +1462,9 @@ class TaskService implements Errorable
 
 		if ($isRenewAction)
 		{
-			if ($oldParentId && self::isTaskInActiveSprint($oldParentId, $currentGroupId))
+			if ($oldParentId && self::isTaskInActiveSprintOfGroup($oldParentId, $currentGroupId))
 			{
-				if (!self::isTaskInActiveSprint($taskId, $currentGroupId))
+				if (!self::isTaskInActiveSprintOfGroup($taskId, $currentGroupId))
 				{
 					self::moveTaskToActiveSprint($taskId, $currentGroupId);
 				}
@@ -1553,17 +1593,6 @@ class TaskService implements Errorable
 		}
 
 		return [];
-	}
-
-	public function isInBacklog(int $taskId, int $groupId): bool
-	{
-		$type = \Bitrix\Tasks\V2\Internal\DI\Container::getInstance()->getGroupRepository()->getType($groupId);
-		if ($type !== 'scrum')
-		{
-			return false;
-		}
-
-		return !static::isTaskInActiveSprint($taskId, $groupId);
 	}
 
 	public function getActualParentIds(array $parentIds, int $groupId): array
@@ -2254,19 +2283,21 @@ class TaskService implements Errorable
 		return true;
 	}
 
-	private static function isTaskInActiveSprint(int $taskId, int $groupId): bool
+	private static function isTaskInActiveSprintOfGroup(int $taskId, int $groupId): bool
 	{
-		$itemService = new ItemService();
-		$sprintService = new SprintService();
-		$scrumItem = $itemService->getItemBySourceId($taskId);
-		if (!$itemService->getErrors() && !$scrumItem->isEmpty())
+		$container = Container::getInstance();
+		$placement = $container
+			->get(TaskPlacementService::class)
+			->getPlacement($taskId)
+		;
+		if ($placement !== ScrumPlacement::ActiveSprint)
 		{
-			$sprint = $sprintService->getActiveSprintByGroupId($groupId);
-
-			return ($sprint->getId() === $scrumItem->getEntityId());
+			return false;
 		}
 
-		return false;
+		$groupIdsByTaskId = $container->getGroupRepository()->getGroupIdsByTaskIds([$taskId]);
+
+		return (int)($groupIdsByTaskId[$taskId] ?? 0) === $groupId;
 	}
 
 	private static function moveTaskToActiveSprint(int $taskId, int $groupId): void

@@ -2,6 +2,7 @@
 
 namespace Bitrix\Tasks\Integration\Bizproc;
 
+use Bitrix\Bizproc\Public\Service\TestRun\TestRunService;
 use Bitrix\Bizproc\Public\Service\Trigger\TriggerService;
 use Bitrix\Bizproc\Starter\Dto\ContextDto;
 use Bitrix\Bizproc\Starter\Dto\DocumentDto;
@@ -152,6 +153,7 @@ class Listener
 				'TasksCreateTrigger',
 				\Bitrix\Bizproc\Public\Entity\Document\Workflow::getComplexType(),
 			)
+			&& !$this->isTestRunTask((int)$id)
 		)
 		{
 			$starter = $this->getStarterOnEvent();
@@ -174,6 +176,14 @@ class Listener
 				$starter->start();
 			}
 		}
+	}
+
+	private function isTestRunTask(int $taskId): bool
+	{
+		return
+			method_exists(TestRunService::class, 'isTestRunDocument')
+			&& (new TestRunService())->isTestRunDocument(Document\Task::resolveDocumentId($taskId))
+		;
 	}
 
 	/**

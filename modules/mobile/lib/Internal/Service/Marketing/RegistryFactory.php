@@ -16,8 +16,8 @@ final class RegistryFactory
 		$this->services = $services ?? ServiceLocator::getInstance();
 	}
 
-	public function fromConfiguration(?array $section = null, ?SelectionLog $log = null): Registry
+	public function fromSection(array $section, ?SelectionLog $log = null): Registry
 	{
-		return Registry::fromConfiguration($this->services, $section, $log);
+		return Registry::fromSection($this->services, $section, $log);
 	}
 }

@@ -6,9 +6,9 @@ namespace Bitrix\Tasks\V2\Public\Provider\Template;
 
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Tasks\V2\Internal\Access\Service\TemplateRightService;
+use Bitrix\Tasks\V2\Internal\Access\Service\TaskRightService;
 use Bitrix\Tasks\V2\Internal\Access\Task\ActionDictionary;
 use Bitrix\Tasks\V2\Internal\Entity\Group;
-use Bitrix\Tasks\V2\Internal\Entity\Task;
 use Bitrix\Tasks\V2\Internal\Entity\Template;
 use Bitrix\Tasks\V2\Internal\Integration\CRM\Access\Service\CrmAccessService;
 use Bitrix\Tasks\V2\Internal\Integration\Disk\Service\DiskArchiveLinkService;
@@ -24,6 +24,7 @@ use Bitrix\Tasks\V2\Public\Provider\Params\Template\TemplateParams;
 class TemplateProvider
 {
 	private readonly TemplateRightService $templateRightService;
+	private readonly TaskRightService $taskRightService;
 	private readonly LinkService $linkService;
 	private readonly GroupAccessService $groupAccessService;
 	private readonly CrmAccessService $crmAccessService;
@@ -33,6 +34,7 @@ class TemplateProvider
 	public function __construct()
 	{
 		$this->templateRightService = ServiceLocator::getInstance()->get(TemplateRightService::class);
+		$this->taskRightService = ServiceLocator::getInstance()->get(TaskRightService::class);
 		$this->linkService = ServiceLocator::getInstance()->get(LinkService::class);
 		$this->groupAccessService = ServiceLocator::getInstance()->get(GroupAccessService::class);
 		$this->crmAccessService = ServiceLocator::getInstance()->get(CrmAccessService::class);
@@ -46,7 +48,7 @@ class TemplateProvider
 			$templateParams->checkTemplateAccess
 			&& !$this->templateRightService->canView(
 				$templateParams->userId,
-				$templateParams->templateId
+				$templateParams->templateId,
 			)
 		)
 		{
@@ -81,6 +83,7 @@ class TemplateProvider
 			fn (): array => $this->prepareDescription($template),
 			fn (): array => $this->prepareGroup($templateParams, $template),
 			fn (): array => $this->prepareCrmItems($templateParams, $template),
+			fn (): array => $this->prepareRelatedTasks($templateParams, $template),
 			fn (): array => $this->prepareRights($templateParams, $template),
 			fn (): array => $this->prepareLink($templateParams, $template),
 			fn (): array => $this->prepareArchiveLink($template),
@@ -132,6 +135,40 @@ class TemplateProvider
 		return ['crmItemIds' => $crmItemIds];
 	}
 
+	protected function prepareRelatedTasks(TemplateParams $templateParams, Template $template): array
+	{
+		if (!$templateParams->relatedTasks || $template->dependsOn === null)
+		{
+			return [];
+		}
+
+		$taskIds = array_values(array_unique(array_map('intval', $template->dependsOn)));
+		$accessibleIds = [];
+		foreach (array_chunk($taskIds, 500) as $chunk)
+		{
+			$rights = $this->taskRightService->getTaskRightsBatch(
+				userId: $templateParams->userId,
+				taskIds: $chunk,
+				rules: ['read' => ActionDictionary::TASK_ACTIONS['read']],
+			);
+
+			foreach ($chunk as $taskId)
+			{
+				if (!empty($rights[$taskId]['read']))
+				{
+					$accessibleIds[$taskId] = true;
+				}
+			}
+		}
+
+		return [
+			'dependsOn' => array_values(array_filter(
+				$taskIds,
+				static fn (int $taskId): bool => isset($accessibleIds[$taskId]),
+			)),
+		];
+	}
+
 	protected function prepareRights(TemplateParams $templateParams, Template $template): array
 	{
 		$rights = $this->templateRightService->get(
@@ -177,14 +214,14 @@ class TemplateProvider
 			$params->filter->mapToRepository(),
 			$params->sort->mapToRepository(),
 			$params->pager->getLimit(),
-			$params->pager->getOffset()
+			$params->pager->getOffset(),
 		);
 	}
 
 	public function getCount(Filter $filter): int
 	{
 		return $this->templateReadRepository->getCount(
-			$filter->mapToRepository()
+			$filter->mapToRepository(),
 		);
 	}
 

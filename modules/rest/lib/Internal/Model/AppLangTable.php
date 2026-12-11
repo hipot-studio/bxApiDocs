@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Bitrix\Rest\Internal\Model;
 
 use Bitrix\Main;
+use Bitrix\Main\ORM\Data\AddStrategy\Contract\AddStrategy;
+use Bitrix\Main\ORM\Data\AddStrategy\Trait\MergeByDefaultTrait;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Fields\IntegerField;
 use Bitrix\Main\ORM\Fields\StringField;
@@ -32,6 +34,12 @@ use Bitrix\Rest\AppTable;
 class AppLangTable extends DataManager
 {
 	use \Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
+	use MergeByDefaultTrait;
+
+	protected static function getMergeStrategy(): AddStrategy
+	{
+		return new AppLangMergeStrategy(static::getEntity());
+	}
 
 	public static function getTableName(): string
 	{

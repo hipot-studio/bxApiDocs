@@ -10,8 +10,7 @@ use Bitrix\Main\Localization\Loc;
 final class RowRuleTextBuilder
 {
 	/**
-	 * @param array $rule The model of the API: `fieldName`, `fieldCode`, `operator`, `values` with `title`
-	 *     and `value` or `code`.
+	 * @param array $rule The model of the API: `fieldName`, `fieldCode`, `values` with `title` and `value` or `code`.
 	 *
 	 * @return string Not escaped.
 	 */
@@ -29,22 +28,8 @@ final class RowRuleTextBuilder
 			}
 		}
 
-		$operator = $rule['operator'] ?? null;
-		if ($operator !== RuleValueCanonizer::OPERATOR_IN && $operator !== RuleValueCanonizer::OPERATOR_EQUAL)
-		{
-			// the same choice the presenter makes
-			$operator = count($values) === 1 ? RuleValueCanonizer::OPERATOR_EQUAL : RuleValueCanonizer::OPERATOR_IN;
-		}
-
-		if ($operator === RuleValueCanonizer::OPERATOR_EQUAL)
-		{
-			return (string)Loc::getMessage('BICONNECTOR_ROW_RULE_TEXT_EQUAL', [
-				'#FIELD#' => $field,
-				'#VALUE#' => implode(', ', $values),
-			]);
-		}
-
-		return (string)Loc::getMessage('BICONNECTOR_ROW_RULE_TEXT_IN', [
+		// The condition is not named: one value or a list, the rule lets through the rows with any of them.
+		return (string)Loc::getMessage('BICONNECTOR_ROW_RULE_TEXT', [
 			'#FIELD#' => $field,
 			'#VALUES#' => implode(', ', $values),
 		]);

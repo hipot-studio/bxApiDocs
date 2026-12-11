@@ -7,6 +7,7 @@ use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Integration\Superset\Integrator\IntegratorFactory;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
+use Bitrix\BIConnector\Integration\Superset\Integrator\SourceError;
 use Bitrix\BIConnector\Integration\Superset\Integrator\ActAsFailure;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\SqlExecutionContext;
 use Bitrix\BIConnector\Internal\Operation\Builder\Actor;
@@ -20,6 +21,7 @@ use Bitrix\BIConnector\Internal\Operation\Builder\SupersetOwnership;
 use Bitrix\BIConnector\Superset\Logger\AiToolsLogger;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
+use Bitrix\Main\Localization\LocalizableMessage;
 use Bitrix\Main\Result;
 
 /**
@@ -33,8 +35,12 @@ use Bitrix\Main\Result;
  */
 final class WriteDatasetOperations
 {
+	public const TABLE_UNAVAILABLE_REASON = 'dataset_table_unavailable';
+
 	private const MAX_DATASET_NAME_LENGTH = 250;
 	private const SQL_FAILURE_RETRY_AFTER = 15;
+	private const TABLE_IDENTIFIER = '(?:[A-Za-z_][A-Za-z0-9_]*\.){0,2}([A-Za-z_][A-Za-z0-9_]*)';
+	private const MISSING_TABLE_TEXT = '(?:line [0-9]+:[0-9]+: )?Table \'' . self::TABLE_IDENTIFIER . '\' does not exist';
 	private const ALLOWED_COLUMN_TYPES = ['INT', 'STRING', 'DOUBLE', 'DATE', 'DATETIME'];
 	private const COLUMN_DEFINITION_FIELDS = [
 		'column_name', 'type', 'expression', 'is_dttm', 'advanced_data_type', 'description',
@@ -105,13 +111,14 @@ final class WriteDatasetOperations
 		;
 		if ($response->hasErrors())
 		{
-			return self::unavailableBi(
+			return self::creationFailure(
 				$response->getErrors(),
 				[
 					'stage' => 'create_dataset_from_sql',
 					'user_id' => $userId,
 					'dataset_name' => $datasetName,
 				],
+				$response->getSourceError(),
 			);
 		}
 
@@ -200,7 +207,7 @@ final class WriteDatasetOperations
 		);
 		if ($response->hasErrors())
 		{
-			return self::unavailableBi(
+			return self::creationFailure(
 				$response->getErrors(),
 				[
 					'stage' => 'create_virtual_dataset',
@@ -209,6 +216,7 @@ final class WriteDatasetOperations
 					'source_table' => $sourceTable,
 					'source_schema' => $sourceSchema,
 				],
+				$response->getSourceError(),
 			);
 		}
 
@@ -479,9 +487,11 @@ final class WriteDatasetOperations
 		}
 		if (in_array('SQLLAB_INVALID_QUERY', $codes, true))
 		{
-			return self::invalidArgument('The new SQL could not be validated. Check the query and table names.')
-				->setData(['argumentPath' => 'sql'])
-			;
+			return Refusal::withSourceError(
+				self::invalidArgument('The new SQL could not be validated. Check the query and table names.')
+					->setData(['argumentPath' => 'sql']),
+				$response->getSourceError(),
+			);
 		}
 		$result = $response->getData();
 		if (
@@ -491,9 +501,11 @@ final class WriteDatasetOperations
 			|| ($result['rows'] ?? null) !== [] || ($result['rowCount'] ?? null) !== 0
 		)
 		{
-			return Refusal::unavailableBi($response->getErrors(), $diagnostic)
-				->setData(['retryAfter' => self::SQL_FAILURE_RETRY_AFTER])
-			;
+			return Refusal::withSourceError(
+				Refusal::unavailableBi($response->getErrors(), $diagnostic)
+					->setData(['retryAfter' => self::SQL_FAILURE_RETRY_AFTER]),
+				$response->getSourceError(),
+			);
 		}
 
 		return null;
@@ -514,7 +526,7 @@ final class WriteDatasetOperations
 			$result->setData(['argumentPath' => 'sql']);
 		}
 
-		return $result;
+		return $result->isSuccess() ? $result : Refusal::withSourceError($result, $response->getSourceError());
 	}
 
 	private static function sourceUpdateNotSaved(): Result
@@ -1063,30 +1075,105 @@ final class WriteDatasetOperations
 		return Refusal::error(FailureCode::InvalidArgument, $message);
 	}
 
-	/**
-	 * The refusal BiToolBehaviour::unavailableBiException() makes: the real cause is logged, not told.
-	 * A refusal of act-as keeps its own answer, see Refusal::actAsFailure().
-	 *
-	 * @param Error[] $errors
-	 */
-	private static function unavailableBi(array $errors, array $context): Result
+	public static function unavailableTableMessage(string $tableName): LocalizableMessage
+	{
+		return new LocalizableMessage(
+			'BICONNECTOR_BUILDER_DATASET_TABLE_UNAVAILABLE',
+			['#TABLE_NAME#' => $tableName],
+			phraseSrcFile: __FILE__,
+		);
+	}
+
+	private static function creationFailure(array $errors, array $context, ?array $sourceError = null): Result
 	{
 		$actAsRefusal = Refusal::actAsFailure($errors, $context);
 		if ($actAsRefusal !== null)
 		{
-			return $actAsRefusal;
+			return Refusal::withSourceError($actAsRefusal, $sourceError);
 		}
 		$rejection = Refusal::requestRejected($errors, $context);
 		if ($rejection !== null)
 		{
-			return $rejection;
+			$tableName = self::missingTableName($rejection->getError()->getMessage(), true);
+
+			$result = $tableName === null
+				? $rejection
+				: (new Result())->addError(new Error(
+					self::unavailableTableMessage($tableName),
+					FailureCode::InvalidArgument->value,
+				))
+			;
+
+			return Refusal::withSourceError($result, $sourceError);
 		}
 
 		AiToolsLogger::logWarning($errors, $context);
 
-		return Refusal::error(
+		$knownTable = $context['source_table'] ?? null;
+		if (($sourceError['code'] ?? null) === SourceError::TABLE_NOT_FOUND && is_string($knownTable))
+		{
+			return Refusal::withSourceError(
+				(new Result())
+					->addError(new Error(self::unavailableTableMessage($knownTable), FailureCode::Unavailable->value))
+					->setData([
+						'reason' => self::TABLE_UNAVAILABLE_REASON,
+						'tableName' => $knownTable,
+						'retryAfter' => self::SQL_FAILURE_RETRY_AFTER,
+					]),
+				$sourceError,
+			);
+		}
+
+		foreach ($errors as $error)
+		{
+			$tableName = self::missingTableName($error->getMessage(), false);
+			if ($tableName !== null)
+			{
+				$result = (new Result())
+					->addError(new Error(self::unavailableTableMessage($tableName), FailureCode::Unavailable->value))
+					->setData([
+						'reason' => self::TABLE_UNAVAILABLE_REASON,
+						'tableName' => $tableName,
+						'retryAfter' => self::SQL_FAILURE_RETRY_AFTER,
+					])
+				;
+
+				return Refusal::withSourceError($result, $sourceError);
+			}
+		}
+
+		$result = Refusal::error(
 			FailureCode::Unavailable,
 			self::UNAVAILABLE_BI_MESSAGE,
 		)->setData(['retryAfter' => self::SQL_FAILURE_RETRY_AFTER]);
+
+		return Refusal::withSourceError($result, $sourceError);
+	}
+
+	private static function missingTableName(string $message, bool $requestRejected): ?string
+	{
+		if (strlen($message) > 500)
+		{
+			return null;
+		}
+
+		if ($requestRejected)
+		{
+			$pattern = '/\A(?:' . self::MISSING_TABLE_TEXT
+				. '|table: Table \[' . self::TABLE_IDENTIFIER . '\] could not be found, '
+				. 'please double check your database connection, schema, and table name)\z/';
+		}
+		else
+		{
+			$pattern = '/\A(?:trino error: )?TrinoUserError\(type=USER_ERROR, name=TABLE_NOT_FOUND, '
+				. 'message="' . self::MISSING_TABLE_TEXT . '"(?:, query_id=[A-Za-z0-9_]+)?\)\z/';
+		}
+
+		if (preg_match($pattern, $message, $matches) !== 1)
+		{
+			return null;
+		}
+
+		return $matches[2] ?? $matches[1];
 	}
 }

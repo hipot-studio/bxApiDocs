@@ -23,6 +23,8 @@ abstract class BuilderRestException extends RestException implements SkipWriteTo
 
 	public function __construct(array $data = [], ?\Throwable $previous = null)
 	{
+		$this->setSourceError($data['sourceError'] ?? null);
+		unset($data['sourceError']);
 		$this->data = array_filter($data, self::isPublic(...));
 
 		parent::__construct($previous);
@@ -41,7 +43,7 @@ abstract class BuilderRestException extends RestException implements SkipWriteTo
 			$output['data'] = $this->data;
 		}
 
-		return $output;
+		return $this->appendSourceError($output);
 	}
 
 	private static function isPublic(mixed $value): bool

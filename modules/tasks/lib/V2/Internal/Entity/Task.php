@@ -128,6 +128,7 @@ class Task extends AbstractEntity
 		public readonly ?ElapsedTime $elapsedTime = null,
 		public readonly ?int $numberOfElapsedTimes = null,
 		public readonly ?bool $requireResult = null,
+		public readonly ?bool $checklistAutonumbering = null,
 		public readonly ?bool $matchesSubTasksTime = null,
 		public readonly ?bool $autocompleteSubTasks = null,
 		public readonly ?bool $allowsChangeDatePlan = null,
@@ -136,6 +137,7 @@ class Task extends AbstractEntity
 		public readonly ?array $inGroupPin = null,
 		public readonly ?array $inMute = null,
 		public readonly ?Source $source = null,
+		public readonly ?CheckList\TaskLink $checkListLink = null,
 		public readonly ?array $dependsOn = null,
 		public readonly ?array $ganttLinks = null,
 		public readonly ?bool $containsResults = null,
@@ -218,6 +220,9 @@ class Task extends AbstractEntity
 			}
 			catch (\Exception) {}
 		}
+
+		$checkListLinkProps = $props['checkListLink'] ?? null;
+		$checkListItemId = is_array($checkListLinkProps) ? (int)($checkListLinkProps['itemId'] ?? 0) : 0;
 
 		return new static(
 			id: static::mapInteger($props, 'id'),
@@ -302,6 +307,7 @@ class Task extends AbstractEntity
 			elapsedTime: static::mapEntity($props, 'elapsedTime', ElapsedTime::class),
 			numberOfElapsedTimes: static::mapInteger($props, 'numberOfElapsedTimes'),
 			requireResult: static::mapBool($props, 'requireResult'),
+			checklistAutonumbering: static::mapBool($props, 'checklistAutonumbering'),
 			matchesSubTasksTime: static::mapBool($props, 'matchesSubTasksTime'),
 			autocompleteSubTasks: static::mapBool($props, 'autocompleteSubTasks'),
 			allowsChangeDatePlan: static::mapBool($props, 'allowsChangeDatePlan'),
@@ -310,6 +316,7 @@ class Task extends AbstractEntity
 			inGroupPin: static::mapArray($props, 'inGroupPin'),
 			inMute: static::mapArray($props, 'inMute'),
 			source: static::mapValueObject($props, 'source', Source::class),
+			checkListLink: $checkListItemId > 0 ? new CheckList\TaskLink(itemId: $checkListItemId) : null,
 			dependsOn: static::mapArray($props, 'dependsOn', 'intval'),
 			ganttLinks: static::mapArray($props, 'ganttLinks', static fn (mixed $value): ?LinkType => is_string($value) ? LinkType::tryFrom($value) : null),
 			containsResults: static::mapBool($props, 'containsResults'),
@@ -409,6 +416,7 @@ class Task extends AbstractEntity
 			'timeSpent' => $this->timeSpent,
 			'numberOfElapsedTimes' => $this->numberOfElapsedTimes,
 			'requireResult' => $this->requireResult,
+			'checklistAutonumbering' => $this->checklistAutonumbering,
 			'matchesSubTasksTime' => $this->matchesSubTasksTime,
 			'autocompleteSubTasks' => $this->autocompleteSubTasks,
 			'allowsChangeDatePlan' => $this->allowsChangeDatePlan,

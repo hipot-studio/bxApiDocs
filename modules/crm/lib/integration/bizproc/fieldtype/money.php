@@ -9,7 +9,7 @@ class Money extends UserFieldBase
 	{
 		$value = parent::extractValue($fieldType, $field, $request);
 
-		if ($value && mb_strpos($value, '|') !== false)
+		if (is_string($value) && $value && mb_strpos($value, '|') !== false)
 		{
 			list($sum, $currency) = explode('|', $value);
 			$value = doubleval($sum) . '|' . $currency;

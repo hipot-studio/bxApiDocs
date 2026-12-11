@@ -81,7 +81,7 @@ class Cacherate extends \Bitrix\Main\Engine\Controller
 						$cacheRate[$hash]['CLEAN_COUNT'] += 1;
 					}
 
-					$cacheRate[$hash]['CACHE_SIZE'] = (int) $cacheRate['CACHE_SIZE'] > $cache['CACHE_SIZE'] ? $cacheRate['CACHE_SIZE'] : $cache['CACHE_SIZE'];
+					$cacheRate[$hash]['CACHE_SIZE'] = max($cacheRate[$hash]['CACHE_SIZE'], (int) $cache['CACHE_SIZE']);
 				}
 				else
 				{
@@ -208,7 +208,7 @@ class Cacherate extends \Bitrix\Main\Engine\Controller
 					$lastId = $rate->getId();
 					$count++;
 
-					$rate->setRate(round($rate->get('READ_COUNT') / ($rate->get('READ_COUNT') + $rate->get('WRITE_COUNT') + $rate->get('CLEAN_COUNT')) * 100), 1);
+					$rate->setRate(round($rate->get('READ_COUNT') / ($rate->get('READ_COUNT') + $rate->get('WRITE_COUNT') + $rate->get('CLEAN_COUNT')) * 100, 1));
 				}
 
 				$rateData->save(true);
@@ -240,7 +240,7 @@ class Cacherate extends \Bitrix\Main\Engine\Controller
 		if ($this->getCurrentUser()->isAdmin())
 		{
 			$totalRate = CacheHitrateTable::query()
-				->addSelect(\Bitrix\Main\Entity\Query::expr()->avg('RATE'), 'TOTALRATE')
+				->addSelect(\Bitrix\Main\ORM\Query\Query::expr()->avg('RATE'), 'TOTALRATE')
 				->fetch()
 			;
 			if ($totalRate)

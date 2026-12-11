@@ -6,6 +6,7 @@ use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Timeline\Item\LogMessage;
 use Bitrix\Crm\Service\Timeline\Item\Mixin;
 use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\Link;
+use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\Text;
 use Bitrix\Crm\Service\Timeline\Layout\Common\Icon;
 use Bitrix\Main\Localization\Loc;
 
@@ -34,10 +35,10 @@ final class DocumentViewed extends LogMessage
 	{
 		$blocks = [];
 
-		$blocks['title'] =
-			(new Link())
-				->setValue($this->getDocument()?->getTitle() ?: Loc::getMessage('CRM_COMMON_EMPTY_VALUE'))
-				->setAction($this->getOpenDocumentAction())
+		$title = $this->getDocument()?->getTitle() ?: Loc::getMessage('CRM_COMMON_EMPTY_VALUE');
+		$blocks['title'] = $this->isClosedDocument()
+			? (new Text())->setValue($title)
+			: (new Link())->setValue($title)->setAction($this->getOpenDocumentAction())
 		;
 
 		return $blocks;

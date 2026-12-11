@@ -11,6 +11,7 @@ use Bitrix\BIConnector\DataSource\Dataset;
 use Bitrix\BIConnector\DataSource\Field\IntegerField;
 use Bitrix\BIConnector\DataSource\Field\DoubleField;
 use Bitrix\Catalog\StoreDocumentTable;
+use Bitrix\BIConnector\DataSource\FieldKind;
 
 class StoreDocument extends Dataset
 {
@@ -106,8 +107,12 @@ class StoreDocument extends Dataset
 			,
 			(new DoubleField('TOTAL')),
 			(new StringField('CURRENCY')),
-			(new IntegerField('RESPONSIBLE_ID')),
+			(new IntegerField('RESPONSIBLE_ID'))
+				->setKind(FieldKind::EMPLOYEE)
+			,
 			(new StringField('RESPONSIBLE_NAME'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('RESPONSIBLE_ID')} > 0 THEN
 						concat_ws(
@@ -120,6 +125,8 @@ class StoreDocument extends Dataset
 				->setJoin($responsibleJoin)
 			,
 			(new StringField('RESPONSIBLE'))
+				->setKind(FieldKind::EMPLOYEE)
+				->setPersonFormat(FieldKind::PERSON_FORMAT_ID_NAME)
 				->setName("
 					CASE WHEN {$this->getAliasFieldName('RESPONSIBLE_ID')} > 0 THEN
 						concat_ws(

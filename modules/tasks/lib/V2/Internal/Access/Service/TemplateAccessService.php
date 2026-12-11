@@ -83,6 +83,32 @@ class TemplateAccessService
 	 * @param int[] $templateIds
 	 * @return array<int, bool>
 	 */
+	public function canReadBatch(int $userId, array $templateIds): array
+	{
+		$templateIds = array_values(
+			array_filter(
+				array_unique(array_map('intval', $templateIds)),
+				static fn (int $templateId): bool => $templateId > 0,
+			),
+		);
+		$existingIds = $this->templateRepository->filterExistingIds($templateIds);
+		$existingIdSet = array_fill_keys($existingIds, true);
+		$this->templateAccessCacheLoader->preloadForAccess($userId, $existingIds);
+
+		$result = [];
+		foreach ($templateIds as $templateId)
+		{
+			$result[$templateId] = isset($existingIdSet[$templateId])
+				&& $this->can($userId, ActionDictionary::ACTION_TEMPLATE_READ, $templateId);
+		}
+
+		return $result;
+	}
+
+	/**
+	 * @param int[] $templateIds
+	 * @return array<int, bool>
+	 */
 	public function canRemoveBatch(int $userId, array $templateIds): array
 	{
 		$templateIds = array_values(

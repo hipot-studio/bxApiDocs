@@ -5,13 +5,20 @@ namespace Bitrix\Crm\Kanban\Entity;
 use Bitrix\Crm\Category\DealCategory;
 use Bitrix\Crm\Category\DealCategoryChangeError;
 use Bitrix\Crm\Component\EntityList\ClientDataProvider;
+use Bitrix\Crm\Component\EntityList\ClientDataProvider\KanbanDataProvider;
 use Bitrix\Crm\Component\EntityList\FieldRestrictionManager;
 use Bitrix\Crm\Component\EntityList\FieldRestrictionManagerTypes;
 use Bitrix\Crm\Deal\PaymentsRepository;
 use Bitrix\Crm\Deal\ShipmentsRepository;
+use Bitrix\Crm\Feature;
+use Bitrix\Crm\Feature\KanbanRelatedFields;
 use Bitrix\Crm\Filter;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Kanban\Entity;
+use Bitrix\Crm\Kanban\Helper\ClientFieldsPreparer;
+use Bitrix\Crm\Kanban\RelatedFields\PageEnricher;
+use Bitrix\Crm\Kanban\RelatedFields\ParentFieldCode;
+use Bitrix\Crm\Kanban\RelatedFields\ParentPopupFields;
 use Bitrix\Crm\PhaseSemantics;
 use Bitrix\Crm\Recurring;
 use Bitrix\Crm\Service\Container;
@@ -26,6 +33,9 @@ use Bitrix\Main\UI\Filter\Options;
 class Deal extends Entity
 {
 	private FieldRestrictionManager $dealFieldRestrictionManager;
+	private ?bool $isRelatedFieldsMode = null;
+	private ?ParentPopupFields $parentPopupFields = null;
+	private ?PageEnricher $relatedFieldsPageEnricher = null;
 
 	public function __construct()
 	{
@@ -375,11 +385,38 @@ class Deal extends Entity
 	{
 		if (isset($parameters['select']))
 		{
+			$parameters['select'] = $this->removeRelatedFieldsFromSelect($parameters['select']);
 			$this->getContactDataProvider()->prepareSelect($parameters['select']);
 			$this->getCompanyDataProvider()->prepareSelect($parameters['select']);
 		}
 
 		return parent::getItems($parameters);
+	}
+
+	/**
+	 * Codes of the parent fields and "More contacts" are not columns of the deal: their values are loaded separately.
+	 * Deal fields like RELATED_ENTITIES are kept: only well-formed parent field codes are removed.
+	 */
+	private function removeRelatedFieldsFromSelect(array $select): array
+	{
+		$result = [];
+		foreach ($select as $key => $fieldName)
+		{
+			if (
+				is_string($fieldName)
+				&& (
+					$fieldName === KanbanDataProvider::OTHER_CONTACTS_FIELD_ID
+					|| ParentFieldCode::parse($fieldName) !== null
+				)
+			)
+			{
+				continue;
+			}
+
+			$result[$key] = $fieldName;
+		}
+
+		return array_is_list($select) ? array_values($result) : $result;
 	}
 
 	public function getPopupFields(string $viewType): array
@@ -422,6 +459,13 @@ class Deal extends Entity
 		{
 			$clientFields = $this->getClientFieldsPreparer()->getClientFields();
 			$fields = array_merge($fields, $clientFields);
+			if ($this->isRelatedFieldsMode())
+			{
+				$fields = array_merge(
+					$fields,
+					$this->getParentPopupFields()->getFields($this->getTypeId(), $this->getCategoryIdsOfTheBoard()),
+				);
+			}
 		}
 
 		return $fields;
@@ -435,7 +479,104 @@ class Deal extends Entity
 		$sections = parent::prepareFieldsSections($configuration);
 		$clientSections = $this->getClientFieldsPreparer()->getClientFieldsSections();
 
-		return array_merge($sections, $clientSections);
+		$parentSections =
+			$this->isRelatedFieldsMode()
+				? $this->getParentPopupFields()->getSections($this->getTypeId(), $this->getCategoryIdsOfTheBoard())
+				: []
+		;
+
+		return array_merge($sections, $clientSections, $parentSections);
+	}
+
+	/**
+	 * @return int[]|null the pipeline of the board for the settings of the system fields; null for the board of every
+	 *     pipeline
+	 */
+	private function getCategoryIdsOfTheBoard(): ?array
+	{
+		$categoryId = (int)$this->getCategoryId();
+
+		return $categoryId < 0 ? null : [$categoryId];
+	}
+
+	/**
+	 * @internal
+	 */
+	public function isRelatedFieldsMode(): bool
+	{
+		$this->isRelatedFieldsMode ??= Feature::enabled(KanbanRelatedFields::class);
+
+		return $this->isRelatedFieldsMode;
+	}
+
+	/**
+	 * Loader of the related fields of a page sharing the client data providers with the cards of the page.
+	 *
+	 * @internal
+	 */
+	public function getRelatedFieldsPageEnricher(): ?PageEnricher
+	{
+		if ($this->relatedFieldsPageEnricher === null)
+		{
+			$contactDataProvider = $this->getContactDataProvider();
+			$companyDataProvider = $this->getCompanyDataProvider();
+			if (
+				!($contactDataProvider instanceof KanbanDataProvider)
+				|| !($companyDataProvider instanceof KanbanDataProvider)
+			)
+			{
+				return null;
+			}
+
+			$this->relatedFieldsPageEnricher = new PageEnricher(
+				$this->getTypeId(),
+				$contactDataProvider,
+				$companyDataProvider,
+				categoryIdsOfTheBoard: fn (): ?array => $this->getCategoryIdsOfTheBoard(),
+			);
+		}
+
+		return $this->relatedFieldsPageEnricher;
+	}
+
+	protected function getClientFieldsPreparer(): ClientFieldsPreparer
+	{
+		if (!$this->clientFieldsPreparer)
+		{
+			$this->clientFieldsPreparer = new ClientFieldsPreparer(
+				$this->getContactDataProvider(),
+				$this->getCompanyDataProvider(),
+				ClientDataProvider::getPriorityEntityTypeId(),
+				$this->isRelatedFieldsMode(),
+			);
+		}
+
+		return $this->clientFieldsPreparer;
+	}
+
+	/** The parent tells the provider whose rows it serves on every call, so it is asked every time. */
+	protected function getContactDataProvider()
+	{
+		$provider = parent::getContactDataProvider();
+		$provider->setRelatedFieldsMode($this->isRelatedFieldsMode());
+
+		return $provider;
+	}
+
+	/** {@see self::getContactDataProvider()} */
+	protected function getCompanyDataProvider()
+	{
+		$provider = parent::getCompanyDataProvider();
+		$provider->setRelatedFieldsMode($this->isRelatedFieldsMode());
+
+		return $provider;
+	}
+
+	private function getParentPopupFields(): ParentPopupFields
+	{
+		$this->parentPopupFields ??= new ParentPopupFields();
+
+		return $this->parentPopupFields;
 	}
 
 	/**

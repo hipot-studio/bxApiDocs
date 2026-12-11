@@ -139,7 +139,7 @@ final class Address extends AbstractController
 	 */
 	public function updateAction(UpdateRequest $request, EntityType $entityType): UpdateResponse
 	{
-		$this->assertAddressCategoryAllowed($request->id, $entityType);
+		$this->assertAddressCategoryAllowed($request->id, $entityType, isChange: true);
 		$mapper = $this->getMapper($entityType, $request);
 		$dto = $request->fields->convertToDto(RequiredGroup::Update->value);
 
@@ -202,7 +202,7 @@ final class Address extends AbstractController
 	 */
 	public function deleteAction(DeleteRequest $request, EntityType $entityType): DeleteResponse
 	{
-		$this->assertAddressCategoryAllowed($request->id, $entityType);
+		$this->assertAddressCategoryAllowed($request->id, $entityType, isChange: true);
 		$command = new DeleteOwnerAddressCommand(
 			$request->id,
 			$entityType->getId(),
@@ -263,16 +263,19 @@ final class Address extends AbstractController
 		return new ListResponse($items);
 	}
 
-	private function assertAddressCategoryAllowed(int $addressId, EntityType $entityType): void
+	/**
+	 * @param bool $isChange a change goes the old way: an address closed to the user by the settings of the system
+	 *        fields is still one he may change, so its read here does not ask them
+	 */
+	private function assertAddressCategoryAllowed(int $addressId, EntityType $entityType, bool $isChange = false): void
 	{
+		$provider = new OwnerAddressProvider();
 		try
 		{
-			$address = (new OwnerAddressProvider())->get(
-				$addressId,
-				$entityType->getId(),
-				self::ANY_OWNER,
-				$this->userId,
-			);
+			$address = $isChange
+				? $provider->getForChange($addressId, $entityType->getId(), self::ANY_OWNER, $this->userId)
+				: $provider->get($addressId, $entityType->getId(), self::ANY_OWNER, $this->userId)
+			;
 		}
 		catch (ObjectNotFoundException)
 		{

@@ -31,20 +31,24 @@ final class EntityLookup
 		$actAsRefusal = Refusal::actAsFailure($response->getErrors(), ['stage' => 'entity_lookup', 'id' => $id]);
 		if ($actAsRefusal !== null)
 		{
-			return $actAsRefusal;
+			return Refusal::withSourceError($actAsRefusal, $response->getSourceError());
 		}
 
 		$status = $response->getStatus();
 		if ($status === IntegratorResponse::STATUS_NOT_FOUND && $id > 0 && !$this->hasTransportFailure($response))
 		{
-			return Refusal::error(FailureCode::NotFound, $notFoundMessage ?? "Entity with id={$id} was not found.")
+			$result = Refusal::error(FailureCode::NotFound, $notFoundMessage ?? "Entity with id={$id} was not found.")
 				->setData(['id' => $id])
 			;
+
+			return Refusal::withSourceError($result, $response->getSourceError());
 		}
 
 		if ($response->hasErrors() || $status < 200 || $status >= 300)
 		{
-			return Refusal::unavailableBi($response->getErrors(), ['stage' => 'entity_lookup', 'id' => $id]);
+			return Refusal::unavailableBi(
+				$response->getErrors(), ['stage' => 'entity_lookup', 'id' => $id], $response->getSourceError(),
+			);
 		}
 
 		return new Result();

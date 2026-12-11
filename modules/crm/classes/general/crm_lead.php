@@ -31,6 +31,7 @@ use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Tracking;
 use Bitrix\Crm\UserField\Visibility\VisibilityManager;
 use Bitrix\Crm\UtmTable;
+use Bitrix\Crm\V2\Internal\Service\SystemField\HiddenRequiredFieldGuard;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Type;
 
@@ -1404,7 +1405,29 @@ class CAllCrmLead
 			$options = array();
 		}
 
-		return $this->getCompatibilityAdapter()->performAdd($arFields, $options);
+		return self::buildingTheSearchContentOnce(
+			$arFields,
+			function () use (&$arFields, $options) {
+				return $this->getCompatibilityAdapter()->performAdd($arFields, $options);
+			},
+		);
+	}
+
+	/**
+	 * The search index of a lead holds its address, which is registered after the operation has built the index: a
+	 * save carrying the address builds the index once, after the address is registered.
+	 */
+	private static function buildingTheSearchContentOnce(array $fields, \Closure $save): mixed
+	{
+		foreach (array_keys($fields) as $name)
+		{
+			if (str_starts_with((string)$name, 'ADDRESS'))
+			{
+				return Crm\Search\SearchContentBuildDeferral::run(\CCrmOwnerType::Lead, $save);
+			}
+		}
+
+		return $save();
 	}
 
 	/**
@@ -1500,7 +1523,12 @@ class CAllCrmLead
 
 		$options['IS_COMPARE_ENABLED'] = $bCompare;
 
-		return $this->getCompatibilityAdapter()->performUpdate($ID, $arFields, $options);
+		return self::buildingTheSearchContentOnce(
+			$arFields,
+			function () use ($ID, &$arFields, $options) {
+				return $this->getCompatibilityAdapter()->performUpdate($ID, $arFields, $options);
+			},
+		);
 	}
 
 	public function Delete($ID, $arOptions = array())
@@ -1516,7 +1544,13 @@ class CAllCrmLead
 			$arOptions = array();
 		}
 
-		return $this->getCompatibilityAdapter()->performDelete($ID, $arOptions);
+		// Moving the addresses of the lead to the recycle bin builds its search index: the build waits for the end of
+		// the deletion and is skipped then, the lead being gone. If the deletion fails (performDelete returns false or
+		// throws), the build still runs and indexes the lead as it is now.
+		return Crm\Search\SearchContentBuildDeferral::run(
+			\CCrmOwnerType::Lead,
+			fn () => $this->getCompatibilityAdapter()->performDelete($ID, $arOptions),
+		);
 	}
 
 	public function CheckFields(&$arFields, $ID = false, $options = array())
@@ -1661,7 +1695,8 @@ class CAllCrmLead
 					$ID,
 					$fieldsToCheck,
 					Crm\Attribute\FieldOrigin::UNDEFINED,
-					is_array($options['FIELD_CHECK_OPTIONS'] ?? null) ? $options['FIELD_CHECK_OPTIONS'] : []
+					(is_array($options['FIELD_CHECK_OPTIONS'] ?? null) ? $options['FIELD_CHECK_OPTIONS'] : [])
+						+ [Crm\Attribute\FieldAttributeManager::OPTION_SEPARATE_HIDDEN_SYSTEM_FIELDS => true]
 				);
 
 				$requiredSystemFields = isset($requiredFields[Crm\Attribute\FieldOrigin::SYSTEM])
@@ -1681,6 +1716,24 @@ class CAllCrmLead
 						$e = new CAdminException($validationErrors);
 						$this->checkExceptions[] = $e;
 						$this->LAST_ERROR .= $e->GetString();
+					}
+				}
+
+				// A required field hidden from the user is refused without its name and without a check
+				// exception: the exception would open the window of a field the user cannot see.
+				$hiddenRequiredFields = $requiredFields[Crm\Attribute\FieldAttributeManager::HIDDEN_SYSTEM_FIELDS]
+					?? [];
+				if (!empty($hiddenRequiredFields))
+				{
+					$validator = new Crm\Entity\LeadValidator($ID, $fieldsToCheck);
+					$hiddenValidationErrors = [];
+					foreach ($hiddenRequiredFields as $fieldName)
+					{
+						if (!$validator->checkFieldPresence($fieldName, $hiddenValidationErrors))
+						{
+							$this->LAST_ERROR .= HiddenRequiredFieldGuard::getMessage() . '<br>';
+							break;
+						}
 					}
 				}
 			}
@@ -3222,7 +3275,7 @@ class CAllCrmLead
 			return $result;
 		}
 
-		return new class($result) extends \CDBResult
+		return new class($result, self::TABLE_NAME) extends \Bitrix\Crm\Entity\CommentsResult
 		{
 			protected function AfterFetch(&$res)
 			{

@@ -19,6 +19,7 @@ class CCourseImport
 	var $arDate = Array("active_from", "active_to");
 	var $arWarnings = Array();
 	protected $arPreventUnsetFieldsForTest = array('description', 'description_type');
+	protected $arLessonIdMap = array();
 
 
 	// List of fields, writable to unilessons
@@ -109,6 +110,7 @@ class CCourseImport
 			return false;
 
 		$ar = $data->__toArray();
+		$sourceLessonId = (int)($ar['#']['lesson_id'][0]['#'] ?? 0);
 		$arFields =  $this->_MakeFields($ar);
 
 		$res = $course->Update($this->COURSE_ID, $arFields);
@@ -118,6 +120,11 @@ class CCourseImport
 			if($e = $APPLICATION->GetException())
 				$this->LAST_ERROR = $e->GetString();
 			return false;
+		}
+		$importedLessonId = (int)CCourse::CourseGetLinkedLesson($this->COURSE_ID);
+		if ($sourceLessonId > 0 && $importedLessonId > 0)
+		{
+			$this->arLessonIdMap[$sourceLessonId] = $importedLessonId;
 		}
 
 		CheckDirPath($_SERVER["DOCUMENT_ROOT"]."/".(COption::GetOptionString("main", "upload_dir", "upload"))."/learning/".$this->COURSE_ID);
@@ -216,6 +223,7 @@ class CCourseImport
 
 
 		$r = new CDataXML();
+		$sourceLessonId = 0;
 		if (!$r->Load($this->package_dir."/".mb_strtolower($RES_ID).".xml"))
 			$r = false;
 
@@ -349,9 +357,21 @@ class CCourseImport
 				if ($data = $r->SelectNodes("/content/"))
 				{
 					$ar = $data->__toArray();
+					if ($createUnilesson)
+					{
+						$sourceLessonId = (int)($ar['#']['lesson_id'][0]['#'] ?? 0);
+					}
 					$arFields = array_merge($arFields,$this->_MakeFields($ar, $TYPE));
 					if ($TYPE === 'TMK')
 						$arFields['TEST_ID'] = (int) $PARENT_ID;
+					if ($TYPE === 'TES' && in_array($arFields['QUESTIONS_FROM'] ?? '', ['S', 'R'], true))
+					{
+						$questionSourceId = (int)($arFields['QUESTIONS_FROM_ID'] ?? 0);
+						if (isset($this->arLessonIdMap[$questionSourceId]))
+						{
+							$arFields['QUESTIONS_FROM_ID'] = $this->arLessonIdMap[$questionSourceId];
+						}
+					}
 
 					if (is_set($arFields, "COMPLETED_SCORE") && intval($arFields["COMPLETED_SCORE"]) <= 0)
 						unset($arFields["COMPLETED_SCORE"]);
@@ -410,6 +430,11 @@ class CCourseImport
 				$linkToParentLessonId, 
 				$arProperties
 			);
+
+			if ($ID > 0 && $sourceLessonId > 0)
+			{
+				$this->arLessonIdMap[$sourceLessonId] = (int)$ID;
+			}
 
 			if ($bProhibitPublish && ($ID > 0))
 				CLearnLesson::PublishProhibitionSetTo($ID, $linkToParentLessonId, $bProhibitPublish);

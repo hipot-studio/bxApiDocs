@@ -14,14 +14,13 @@ use Bitrix\Booking\Entity\Resource\ResourceCollection;
 use Bitrix\Booking\Internals\Container;
 use Bitrix\Booking\Internals\Repository\BookingRepositoryInterface;
 use Bitrix\Booking\Provider\BookingProvider;
+use Bitrix\Booking\Provider\OccupancyProvider;
 use Bitrix\Booking\Provider\Params\Booking\BookingFilter;
-use Bitrix\Booking\Provider\Params\Booking\BookingSelect;
 use Bitrix\Booking\Provider\Params\GridParams;
 use Bitrix\Booking\Provider\Params\Resource\ResourceFilter;
 use Bitrix\Booking\Provider\ResourceProvider;
 use Bitrix\Booking\Provider\TimeProvider;
 use Bitrix\Main\Engine\CurrentUser;
-use Bitrix\Booking\Entity;
 use Bitrix\Main\Request;
 use DateTimeImmutable;
 use DateInterval;
@@ -66,26 +65,16 @@ class Calendar extends BaseController
 			);
 		}
 
+		$searchPeriod = new DatePeriod($dateFrom, $dateTo);
+
 		$multiResourceEachDayFirstOccurrenceResponse = (new TimeProvider())
 			->getMultiResourceEachDayFirstOccurrence(
 				resourceCollections: $resourceCollections,
-				eventCollection:
-				empty($resourceIds)
-					? new Entity\Booking\BookingCollection()
-					: $this->bookingProvider->getList(
-					gridParams: new GridParams(
-						filter: new BookingFilter([
-							'RESOURCE_ID' => $this->getAllResourceIds($resourceCollections),
-							'WITHIN' => [
-								'DATE_FROM' => $dateFrom->getTimestamp(),
-								'DATE_TO' => $dateTo->getTimestamp(),
-							],
-						]),
-						select: new BookingSelect(['RESOURCES']),
-					),
-					userId: $userId,
+				eventCollection: (new OccupancyProvider())->getOccupancy(
+					resourceCollection: ResourceCollection::merge(...$resourceCollections),
+					searchPeriod: $searchPeriod,
 				),
-				searchDates: (new DatePeriod($dateFrom, $dateTo))->getDateTimeCollection(),
+				searchDates: $searchPeriod->getDateTimeCollection(),
 			);
 
 		return new CalendarGetResourceOccupationResponse(
@@ -239,24 +228,5 @@ class Calendar extends BaseController
 		}
 
 		return $foundDates;
-	}
-
-	/**
-	 * @param ResourceCollection[] $resourceCollections
-	 * @return array
-	 */
-	private function getAllResourceIds(array $resourceCollections): array
-	{
-		$result = [];
-
-		foreach ($resourceCollections as $resourceCollection)
-		{
-			$result = array_merge(
-				$result,
-				$resourceCollection->getEntityIds()
-			);
-		}
-
-		return array_unique($result);
 	}
 }

@@ -18,7 +18,6 @@ use Bitrix\Main\ORM\Fields\StringField;
 use Bitrix\Main\ORM\Fields\TextField;
 use Bitrix\Main\ORM\Fields\Validators\LengthValidator;
 use Bitrix\Main\ORM\Query\Join;
-use Bitrix\Main\Type\DateTime;
 
 /**
  * Class BookingTable
@@ -124,10 +123,10 @@ final class BookingTable extends DataManager
 				->configureRequired(),
 
 			(new DatetimeField('CREATED_AT'))
-				->configureDefaultValue(new DateTime()),
+				->configureDefaultValueNow(),
 
 			(new DatetimeField('UPDATED_AT'))
-				->configureDefaultValue(new DateTime()),
+				->configureDefaultValueNow(),
 
 			(new DatetimeField('DELETED_AT'))
 				->configureDefaultValue(null),

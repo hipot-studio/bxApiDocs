@@ -8,6 +8,8 @@ use Bitrix\Crm\Format\TextHelper;
 use Bitrix\Crm\Search\Result;
 use Bitrix\Crm\Search\Result\Provider;
 use Bitrix\Crm\Search\SearchEnvironment;
+use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Search\Content;
 use Bitrix\Main\Type\Date;
@@ -24,6 +26,9 @@ class ActivityProvider extends EntityProvider
 	protected static ActivityTable|string $dataClass = ActivityTable::class;
 
 	private bool $hasAccess;
+
+	/** @var array<int, array<string, mixed>|null> the activities read for the reader, by the identifier */
+	private array $activities = [];
 
 	public function __construct(array $options = [])
 	{
@@ -118,6 +123,10 @@ class ActivityProvider extends EntityProvider
 		];
 		$filter['CHECK_PERMISSIONS'] = 'N';
 		$filter['@PROVIDER_ID'] = ProviderManager::getRelatedFilterProviders();
+		// The index holds the subject: a search has no activity of a record whose client is closed to the reader.
+		$filter = FormActivityConcealment::forHitReader((int)Container::getInstance()->getContext()->getUserId())
+			->withoutClosedForms($filter)
+		;
 
 		$activities = \CCrmActivity::GetList(
 			[],
@@ -171,15 +180,58 @@ class ActivityProvider extends EntityProvider
 		return new Item($itemOptions);
 	}
 
+	protected function makeItemsByIds(array $ids): array
+	{
+		$this->readActivities($ids);
+
+		return parent::makeItemsByIds($ids);
+	}
+
+	/**
+	 * The activities of a page, read at once and cut for the reader: the subject of an activity may name the
+	 * CRM form or the client of a record the activity is bound to, closed to him there.
+	 *
+	 * @param array<int|string> $ids
+	 */
+	private function readActivities(array $ids): void
+	{
+		$ids = array_values(array_diff(
+			array_filter(array_map('intval', $ids), static fn (int $id): bool => $id > 0),
+			array_keys($this->activities),
+		));
+		if ($ids === [])
+		{
+			return;
+		}
+
+		$rows = [];
+		$result = CAllCrmActivity::GetList(
+			[],
+			['@ID' => $ids, 'CHECK_PERMISSIONS' => 'N'],
+			false,
+			false,
+			[
+				'ID', 'OWNER_TYPE_ID', 'OWNER_ID', 'SUBJECT', 'DESCRIPTION', 'DESCRIPTION_TYPE', 'CREATED', 'TYPE_ID',
+				'PROVIDER_ID', 'PROVIDER_TYPE_ID', 'COMPLETED',
+			]
+		);
+		while ($row = $result->Fetch())
+		{
+			$rows[(int)$row['ID']] = $row;
+		}
+
+		$readerId = (int)Container::getInstance()->getContext()->getUserId();
+		// The record the activities are selected for is named by the reader himself.
+		$namedRecords = [['ENTITY_TYPE_ID' => (int)$this->entityTypeId, 'ENTITY_ID' => (int)$this->entityId]];
+		$this->activities += FormActivityConcealment::forHitReader($readerId)->ofActivities($rows, $namedRecords)
+			+ array_fill_keys($ids, null)
+		;
+	}
+
 	private function getActivityInfo(int $entityId): array
 	{
-		$activity = CAllCrmActivity::GetList(
-			[],
-			['=ID' => $entityId, 'CHECK_PERMISSIONS' => 'N'],
-			false,
-			false,
-			['SUBJECT', 'DESCRIPTION', 'DESCRIPTION_TYPE', 'CREATED', 'TYPE_ID', 'PROVIDER_ID', 'COMPLETED']
-		)->Fetch();
+		$this->readActivities([$entityId]);
+		$activity = $this->activities[$entityId] ?? null;
 
 		if ($activity)
 		{

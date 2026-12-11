@@ -5,8 +5,11 @@ namespace Bitrix\BIConnector\Integration\UI\EntitySelector;
 use Bitrix\BIConnector\Access\AccessController;
 use Bitrix\BIConnector\Access\ActionDictionary;
 use Bitrix\BIConnector\Access\Service\TableGroupService;
+use Bitrix\BIConnector\Access\Service\TableLinkAccess;
+use Bitrix\BIConnector\Configuration\Feature;
 use Bitrix\BIConnector\Public\Provider\RowRule\RowRuleAccessProvider;
 use Bitrix\BIConnector\Public\Provider\RowRule\RowRuleFieldProvider;
+use Bitrix\BIConnector\Public\Provider\TableLink\TableLinkEditorProvider;
 use Bitrix\Main\Application;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Localization\Loc;
@@ -19,6 +22,10 @@ use Bitrix\UI\EntitySelector\Tab;
 
 /**
  * Tables of BI Builder, system and custom: for the row rule popup and for the table group popup.
+ *
+ * The option `tableLink` `{childTableCode}` turns it into the selector of the parent in the window of a link:
+ * only the parents the child table can get, with their groups in the custom data, and only under the flag of the
+ * links and the right to read them.
  */
 class TableProvider extends BaseProvider
 {
@@ -34,18 +41,25 @@ class TableProvider extends BaseProvider
 	private readonly RowRuleFieldProvider $catalog;
 	private readonly RowRuleAccessProvider $accessProvider;
 	private readonly \Closure $tableRightsChecker;
+	private readonly TableLinkEditorProvider $tableLinks;
+	private readonly TableLinkAccess $tableLinkAccess;
+	private readonly ?string $linkChildTableCode;
 
 	/**
 	 * @param array $options Options of the dialog.
 	 * @param RowRuleFieldProvider|null $catalog Tables and fields of BI Builder.
 	 * @param RowRuleAccessProvider|null $accessProvider
 	 * @param \Closure|null $tableRightsChecker Whether the current user arranges the table groups.
+	 * @param TableLinkEditorProvider|null $tableLinks
+	 * @param TableLinkAccess|null $tableLinkAccess
 	 */
 	public function __construct(
 		array $options = [],
 		?RowRuleFieldProvider $catalog = null,
 		?RowRuleAccessProvider $accessProvider = null,
 		?\Closure $tableRightsChecker = null,
+		?TableLinkEditorProvider $tableLinks = null,
+		?TableLinkAccess $tableLinkAccess = null,
 	)
 	{
 		parent::__construct();
@@ -53,6 +67,21 @@ class TableProvider extends BaseProvider
 		$this->catalog = $catalog ?? new RowRuleFieldProvider();
 		$this->accessProvider = $accessProvider ?? new RowRuleAccessProvider();
 		$this->tableRightsChecker = $tableRightsChecker ?? self::canArrangeTableGroups(...);
+		$this->tableLinks = $tableLinks ?? new TableLinkEditorProvider();
+		$this->tableLinkAccess = $tableLinkAccess ?? new TableLinkAccess();
+
+		$tableLink = $options['tableLink'] ?? null;
+		$childTableCode = is_array($tableLink) ? ($tableLink['childTableCode'] ?? '') : null;
+		$this->linkChildTableCode = match (true)
+		{
+			$childTableCode === null => null,
+			is_string($childTableCode) => $childTableCode,
+			default => '',
+		};
+		if ($this->linkChildTableCode !== null)
+		{
+			$this->options['tableLink'] = ['childTableCode' => $this->linkChildTableCode];
+		}
 	}
 
 	/**
@@ -60,6 +89,14 @@ class TableProvider extends BaseProvider
 	 */
 	public function isAvailable(): bool
 	{
+		if ($this->linkChildTableCode !== null)
+		{
+			// The selectors have no pre-filter to ask the flag of the links before.
+			return Feature::isTableLinksEnabled()
+				&& $this->tableLinkAccess->canReadInSelector((int)CurrentUser::get()->getId())
+			;
+		}
+
 		return $this->accessProvider->canManage((int)CurrentUser::get()->getId()) || ($this->tableRightsChecker)();
 	}
 
@@ -109,11 +146,37 @@ class TableProvider extends BaseProvider
 	}
 
 	/**
-	 * @return array{code: string, name: string, type: string}[]
+	 * @return array{code: string, name: string, type: string, groups?: array}[]
 	 */
 	private function loadTables(?Dialog $dialog): array
 	{
+		if ($this->linkChildTableCode !== null)
+		{
+			return $this->load(fn(): array => $this->loadLinkParents($this->linkChildTableCode), $dialog) ?? [];
+		}
+
 		return $this->load(fn(): array => $this->catalog->getTables()['items'], $dialog) ?? [];
+	}
+
+	/**
+	 * @return array{code: string, name: string, type: string, groups: array}[]
+	 */
+	private function loadLinkParents(string $childTableCode): array
+	{
+		$tables = [];
+		foreach ($this->tableLinks->getLinkParents($childTableCode) as $parent)
+		{
+			$tables[] = [
+				'code' => $parent['code'],
+				'name' => $parent['name'],
+				'type' => $parent['source'] === TableLinkEditorProvider::SOURCE_SYSTEM
+					? TableGroupService::TABLE_TYPE_SYSTEM
+					: TableGroupService::TABLE_TYPE_CUSTOM,
+				'groups' => $parent['groups'],
+			];
+		}
+
+		return $tables;
 	}
 
 	/**
@@ -141,6 +204,7 @@ class TableProvider extends BaseProvider
 				],
 				'customData' => [
 					'type' => $table['type'],
+					...(isset($table['groups']) ? ['groups' => $table['groups']] : []),
 				],
 			]);
 		}

@@ -9,6 +9,7 @@ use Bitrix\Crm\Integration\DocumentGenerator\DataProvider;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\InvoiceTable;
 use Bitrix\Crm\Item;
+use Bitrix\Crm\Kanban\Entity\Deadlines\DeadlinesStageManager;
 use Bitrix\Crm\Model\Dynamic\TypeTable;
 use Bitrix\Crm\Relation;
 use Bitrix\Crm\RelationIdentifier;
@@ -54,7 +55,7 @@ class SmartInvoice extends Dynamic
 	{
 		if ($listView === Router::LIST_VIEW_DEADLINES)
 		{
-			return true;
+			return !DeadlinesStageManager::isDateFieldClosedToCurrentUser($this->getEntityTypeId());
 		}
 
 		return parent::isListViewSupported($listView);
@@ -418,6 +419,9 @@ class SmartInvoice extends Dynamic
 				->configureStorageValues('N', 'Y')
 			;
 		}
+
+		$fields = array_merge($fields, $this->getMultifieldsTableFields());
+		$fields = array_merge($fields, $this->getPersonTableFields());
 
 		return $fields;
 	}

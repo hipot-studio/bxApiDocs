@@ -39,6 +39,7 @@ class CallCardSummaryLaunchService
 		?ClientSummaryBackgroundRunner $background = null,
 		private ?LoggerInterface $logger = null,
 		?ClientSummaryReadyNotifier $notifier = null,
+		private ?CallSummaryTargetResolver $callTargetResolver = null,
 	)
 	{
 		$this->jobLauncher = $jobLauncher ?? new ClientSummaryJobLauncher();
@@ -55,11 +56,38 @@ class CallCardSummaryLaunchService
 	 */
 	public function launch(int $userId, ItemIdentifier $client): void
 	{
-		$job = function () use ($userId, $client): void
+		$this->launchInBackground($userId, $client);
+	}
+
+	public function launchForCall(
+		int $userId,
+		ItemIdentifier $client,
+		int $sourceLeadId,
+		string $sourceCallId,
+	): void
+	{
+		$this->launchInBackground($userId, $client, $sourceLeadId, $sourceCallId);
+	}
+
+	private function launchInBackground(
+		int $userId,
+		ItemIdentifier $client,
+		?int $sourceLeadId = null,
+		?string $sourceCallId = null,
+	): void
+	{
+		$job = function () use ($userId, $client, $sourceLeadId, $sourceCallId): void
 		{
 			try
 			{
-				$this->startGeneration($userId, $client);
+				if ($sourceLeadId !== null && !($this->callTargetResolver ??= new CallSummaryTargetResolver())
+					->isLaunchAllowed((string)$sourceCallId, $userId, $sourceLeadId, $client))
+				{
+					$this->signalState($userId, $client, ClientSummaryState::Failed);
+
+					return;
+				}
+				$this->startGeneration($userId, $client, $sourceLeadId, $sourceCallId);
 			}
 			catch (\Throwable $exception)
 			{
@@ -89,9 +117,18 @@ class CallCardSummaryLaunchService
 	 * Losing the lock is not a refusal. It is answered with `AlreadyRunning`, and the launch that holds
 	 * the lock is the one creating the job the tab will hear about.
 	 */
-	private function startGeneration(int $userId, ItemIdentifier $client): void
+	private function startGeneration(
+		int $userId,
+		ItemIdentifier $client,
+		?int $sourceLeadId,
+		?string $sourceCallId,
+	): void
 	{
-		$status = $this->jobLauncher->queue(
+		$status = $sourceLeadId !== null
+			? $this->jobLauncher->queueForLeadCall(
+				$userId, $client->getEntityTypeId(), $client->getEntityId(), $sourceLeadId, (string)$sourceCallId,
+			)
+			: $this->jobLauncher->queue(
 			$userId,
 			$client->getEntityTypeId(),
 			$client->getEntityId(),

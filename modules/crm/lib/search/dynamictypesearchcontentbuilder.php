@@ -7,6 +7,7 @@ use Bitrix\Crm\Item;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
 use Bitrix\Main\Search\Content;
+use CCrmOwnerType;
 
 final class DynamicTypeSearchContentBuilder extends SearchContentBuilder
 {
@@ -52,7 +53,10 @@ final class DynamicTypeSearchContentBuilder extends SearchContentBuilder
 			return null;
 		}
 
-		return [Item::FIELD_NAME_ID, ...$indexedFieldNames];
+		// FM is not a column of the item table: the values are read by a query of their own
+		$columnFieldNames = array_diff($indexedFieldNames, [Item::FIELD_NAME_FM]);
+
+		return [Item::FIELD_NAME_ID, ...$columnFieldNames];
 	}
 
 	protected function getIndexedItemFieldNames(): ?array
@@ -70,10 +74,17 @@ final class DynamicTypeSearchContentBuilder extends SearchContentBuilder
 			...$this->getFieldsWithUsers(),
 		]);
 
-		return array_values(array_filter(
+		$fieldNames = array_values(array_filter(
 			$candidates,
 			static fn(string $fieldName): bool => $factory->isFieldExists($fieldName),
 		));
+
+		if ($this->isMultiFieldsIndexed($factory))
+		{
+			$fieldNames[] = Item::FIELD_NAME_FM;
+		}
+
+		return $fieldNames;
 	}
 	
 	protected function getUserFieldEntityId(): string
@@ -122,6 +133,11 @@ final class DynamicTypeSearchContentBuilder extends SearchContentBuilder
 		if (isset($fields['ACCOUNT_NUMBER']))
 		{
 			$map->addText($this->prepareTokenCompatible($fields['ACCOUNT_NUMBER']));
+		}
+
+		if ($this->isMultiFieldsIndexed($this->getFactory()))
+		{
+			$map = $this->addPhonesAndEmailsToSearchMap($entityId, $map);
 		}
 
 		foreach ($this->getFieldsWithUsers() as $fieldName)
@@ -228,6 +244,14 @@ final class DynamicTypeSearchContentBuilder extends SearchContentBuilder
 	private function getFactory(): ?Factory
 	{
 		return Container::getInstance()->getFactory($this->entityTypeId);
+	}
+
+	private function isMultiFieldsIndexed(?Factory $factory): bool
+	{
+		return $factory !== null
+			&& CCrmOwnerType::isPossibleDynamicTypeId($this->entityTypeId)
+			&& $factory->isMultiFieldsEnabled()
+		;
 	}
 
 	private function getIndexDataClass()

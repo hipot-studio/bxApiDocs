@@ -117,7 +117,8 @@ class ResourceProvider extends BaseProvider
 			]
 		];
 
-		if (isset($this->resource)) {
+		if (isset($this->resource))
+		{
 			$config[] = [
 				'type' => 'section',
 				'name' => 'additional',
@@ -139,14 +140,15 @@ class ResourceProvider extends BaseProvider
 
 	public function getEntityData(): array
 	{
-		if (!isset($this->resource)) {
+		if (!isset($this->resource))
+		{
 			return ['CREATED_BY' => CurrentUser::get()->getId()];
 		}
 
 		return [
 			'ID' => $this->resource->getId(),
 			'NAME' => $this->resource->getName(),
-			'TYPE_ID' => $this->resource->getType()->getId(),
+			'TYPE_ID' => $this->resource->getType()?->getId(),
 			'DESCRIPTION' => $this->resource->getDescription(),
 			'CREATED_AT' => $this->prepareDateTime($this->resource->getCreatedAt()),
 			'UPDATED_AT' => $this->prepareDateTime($this->resource->getUpdatedAt()),

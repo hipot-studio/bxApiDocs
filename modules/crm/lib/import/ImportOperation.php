@@ -17,9 +17,11 @@ use Bitrix\Crm\Import\Result\ImportOperationResult;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Requisite\ImportHelper;
+use Bitrix\Crm\Search\SearchContentBuildDeferral;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
 use CCrmFieldMulti;
+use CCrmOwnerType;
 
 final class ImportOperation
 {
@@ -263,37 +265,14 @@ final class ImportOperation
 
 			$item = $this->createItem($factory, $importItem);
 
-			$importOperation = $factory->getImportOperation($item);
-			$importOperation
-				->getContext()
-				->getAnalytics()
-				->setSection(Dictionary::SECTION_IMPORT)
-			;
-
-			$itemSaveResult = $importOperation->launch();
-
-			if (!$itemSaveResult->isSuccess())
+			$save = fn (): bool => $this->saveItem($factory, $item, $importItem, $importResult);
+			// The operation builds the search index of a lead before the hooks write its address: it is built once.
+			$isSaved = $item->getEntityTypeId() === CCrmOwnerType::Lead
+				? SearchContentBuildDeferral::run(CCrmOwnerType::Lead, $save)
+				: $save();
+			if (!$isSaved)
 			{
-				$pack = new RowsErrorPack($importItem->getRowIndexes(), $itemSaveResult->getErrors());
-				$importResult->addErrorPack($pack);
-
 				continue;
-			}
-
-			$importResult->incrementSuccessImportCount();
-
-			$entity = $this->options->entity;
-			if ($entity instanceof HasPostSaveHooksInterface)
-			{
-				foreach ($entity->getPostSaveHooks() as $afterSaveProcess)
-				{
-					$result = $afterSaveProcess->execute($item, $importItem);
-					if (!$result->isSuccess())
-					{
-						$pack = new RowsErrorPack($importItem->getRowIndexes(), $result->getErrors());
-						$importResult->addErrorPack($pack);
-					}
-				}
 			}
 
 			if ($importItem->getRequisiteImportHelper() !== null && $importItem->getRequisiteImportHelper()->isReady())
@@ -318,6 +297,54 @@ final class ImportOperation
 		}
 
 		return $importResult;
+	}
+
+	/**
+	 * Saves the item and runs the hooks that follow its save.
+	 *
+	 * @return bool whether the item is saved
+	 */
+	private function saveItem(
+		Factory $factory,
+		Item $item,
+		ImportItem $importItem,
+		ImportOperationResult $importResult,
+	): bool
+	{
+		$importOperation = $factory->getImportOperation($item);
+		$importOperation
+			->getContext()
+			->getAnalytics()
+			->setSection(Dictionary::SECTION_IMPORT)
+		;
+
+		$itemSaveResult = $importOperation->launch();
+
+		if (!$itemSaveResult->isSuccess())
+		{
+			$pack = new RowsErrorPack($importItem->getRowIndexes(), $itemSaveResult->getErrors());
+			$importResult->addErrorPack($pack);
+
+			return false;
+		}
+
+		$importResult->incrementSuccessImportCount();
+
+		$entity = $this->options->entity;
+		if ($entity instanceof HasPostSaveHooksInterface)
+		{
+			foreach ($entity->getPostSaveHooks() as $afterSaveProcess)
+			{
+				$result = $afterSaveProcess->execute($item, $importItem);
+				if (!$result->isSuccess())
+				{
+					$pack = new RowsErrorPack($importItem->getRowIndexes(), $result->getErrors());
+					$importResult->addErrorPack($pack);
+				}
+			}
+		}
+
+		return true;
 	}
 
 	private function prepareReader(): ReaderInterface

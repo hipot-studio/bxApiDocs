@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Access\Service;
 
 use Bitrix\BIConnector\ExternalSource\Internal\ExternalDatasetTable;
 use Bitrix\BIConnector\Manager;
+use Bitrix\BIConnector\Service;
 
 /**
  * The only read point of the table catalog for the rights subsystem.
@@ -24,6 +25,9 @@ final class TableCatalogService
 
 	/** @var array<string, true>|null */
 	private static ?array $userTableCodes = null;
+
+	private static ?Service $service = null;
+	private static bool $isServiceCreated = false;
 
 	/**
 	 * Returns the name of every table of the catalog.
@@ -65,12 +69,32 @@ final class TableCatalogService
 	}
 
 	/**
+	 * The service the catalog is read from. Its connectors are built by one round of the events of the data
+	 * sources, so whoever reads the descriptions of the tables of the catalog in the same request takes this
+	 * service and not a new one: the round is not made twice.
+	 *
+	 * @return Service|null
+	 */
+	public static function getService(): ?Service
+	{
+		if (!self::$isServiceCreated)
+		{
+			self::$service = Manager::getInstance()->createService(self::SERVICE_ID);
+			self::$isServiceCreated = true;
+		}
+
+		return self::$service;
+	}
+
+	/**
 	 * @return void
 	 */
 	public static function clearCache(): void
 	{
 		self::$tableTitles = null;
 		self::$userTableCodes = null;
+		self::$service = null;
+		self::$isServiceCreated = false;
 
 		ExternalDatasetTable::cleanCache();
 	}
@@ -80,7 +104,7 @@ final class TableCatalogService
 	 */
 	private static function loadTableTitles(): array
 	{
-		$service = Manager::getInstance()->createService(self::SERVICE_ID);
+		$service = self::getService();
 		if ($service === null)
 		{
 			return [];

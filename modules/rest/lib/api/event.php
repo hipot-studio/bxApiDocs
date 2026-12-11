@@ -160,6 +160,10 @@ class Event extends \IRestService
 
 		$query = array_change_key_case($query, CASE_UPPER);
 
+		self::ensureStringArgument($query['EVENT'] ?? '', 'EVENT');
+		self::ensureStringArgument($query['EVENT_TYPE'] ?? '', 'EVENT_TYPE');
+		self::ensureStringArgument($query['HANDLER'] ?? '', 'HANDLER');
+
 		$eventName = mb_strtoupper($query['EVENT'] ?? '');
 		$eventType = mb_strtolower($query['EVENT_TYPE'] ?? '');
 		$eventUser = intval($query['AUTH_TYPE'] ?? null);
@@ -344,6 +348,9 @@ class Event extends \IRestService
 
 		$query = array_change_key_case($query, CASE_UPPER);
 
+		self::ensureStringArgument($query['EVENT'] ?? '', 'EVENT');
+		self::ensureStringArgument($query['EVENT_TYPE'] ?? '', 'EVENT_TYPE');
+
 		$eventName = mb_strtoupper($query['EVENT'] ?? '');
 		$eventType = mb_strtolower($query['EVENT_TYPE'] ?? '');
 		$eventCallback = $query['HANDLER'] ?? '';
@@ -519,6 +526,8 @@ class Event extends \IRestService
 
 		$query = array_change_key_case($query, CASE_LOWER);
 
+		self::ensureStringArgument($query['process_id'] ?? '', 'PROCESS_ID');
+
 		$clearEvents = !isset($query['clear']) ? 1 : intval($query['clear']);
 		$processId = isset($query['process_id']) ? trim($query['process_id']) : null;
 
@@ -618,6 +627,8 @@ class Event extends \IRestService
 
 		$query = array_change_key_case($query, CASE_LOWER);
 
+		self::ensureStringArgument($query['process_id'] ?? '', 'PROCESS_ID');
+
 		$processId = isset($query['process_id']) ? trim($query['process_id']) : null;
 
 		$authData = $server->getAuthData();
@@ -640,6 +651,8 @@ class Event extends \IRestService
 
 			foreach($query['message_id'] as $messageId)
 			{
+				self::ensureStringArgument($messageId, 'message_id');
+
 				$messageId = trim($messageId);
 
 				if (mb_strlen($messageId) !== 32)
@@ -694,6 +707,8 @@ class Event extends \IRestService
 		}
 
 		$query = array_change_key_case($query, CASE_LOWER);
+
+		self::ensureStringArgument($query['process_id'] ?? '', 'PROCESS_ID');
 
 		$processId = isset($query['process_id']) ? trim($query['process_id']) : null;
 		$messageId = isset($query['message_id']) ? $query['message_id'] : null;
@@ -800,6 +815,14 @@ class Event extends \IRestService
 			->findByClientId((string)$server->getClientId())
 			?->getId()
 		;
+	}
+
+	private static function ensureStringArgument(mixed $value, string $argument): void
+	{
+		if (!is_scalar($value))
+		{
+			throw new Exceptions\ArgumentTypeException($argument, 'string');
+		}
 	}
 
 	protected static function sanitizeFilter($filter, array $availableFields = null, $valueCallback = null, array $availableOperations = null)

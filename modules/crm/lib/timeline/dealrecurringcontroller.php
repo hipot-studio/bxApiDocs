@@ -321,7 +321,7 @@ class DealRecurringController extends DealController
 				if(is_array($historyFields))
 				{
 					$pushParams['HISTORY_ITEM'] = $this->prepareHistoryDataModel(
-						$historyFields,
+						self::withoutValuesClosedToAnybody($historyFields, \CCrmOwnerType::Deal),
 						array('ENABLE_USER_INFO' => true)
 					);
 				}

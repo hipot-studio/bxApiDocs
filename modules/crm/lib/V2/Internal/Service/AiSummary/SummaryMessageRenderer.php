@@ -52,6 +52,7 @@ final class SummaryMessageRenderer
 
 	/** Entity types a summary is delivered for, and the suffix of their phrases */
 	private const ENTITY_PHRASE_SUFFIX = [
+		OwnerType::LEAD => 'LEAD',
 		OwnerType::CONTACT => 'CONTACT',
 		OwnerType::COMPANY => 'COMPANY',
 	];

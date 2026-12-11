@@ -12,7 +12,9 @@ use Bitrix\Crm\Integration\Mail\Client;
 use Bitrix\Crm\Integration\Mail\LargeAttachment\SendPreparation;
 use Bitrix\Crm\Integration\Mail\MessageSender;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\MessageSender\Channel\Correspondents\ToRepository;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Disk\File;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Engine\Controller;
@@ -285,9 +287,42 @@ class Message extends Controller
 		return false;
 	}
 
+	/**
+	 * Whether a send may rewrite the activity it names: a letter that is there, the user may change and reads whole.
+	 */
+	private function isLetterToRewrite(int $activityId): bool
+	{
+		$activity = \CCrmActivity::GetByID($activityId, false);
+		if (!is_array($activity))
+		{
+			return false;
+		}
+
+		$isLetter = (int)($activity['TYPE_ID'] ?? 0) === \CCrmActivityType::Email
+			|| ($activity['PROVIDER_ID'] ?? null) === \Bitrix\Crm\Activity\Provider\Email::getId()
+		;
+
+		return $isLetter
+			&& Container::getInstance()->getUserPermissions()->activity()->canUpdate($activityId)
+			&& !$this->isClosedSource($activityId)
+		;
+	}
+
+	/**
+	 * Whether the letter another one is made of is closed to the user of the hit (a client of its record is closed
+	 * to him): it gives the new letter no quote, no file, no binding and no place in a thread.
+	 */
+	private function isClosedSource(int $letterId): bool
+	{
+		return \Bitrix\Crm\Activity\Mail\Message::isClosedLetter(
+			$letterId,
+			(int)\CCrmSecurityHelper::GetCurrentUser()->GetID(),
+		);
+	}
+
 	private function getMessageAsQuote($activityId): string
 	{
-		if (!$this->checkModules())
+		if (!$this->checkModules() || $this->isClosedSource((int)$activityId))
 		{
 			return '';
 		}
@@ -370,6 +405,25 @@ class Message extends Controller
 			return false;
 		}
 
+		// The letter a send rewrites is a letter of the sender's he may change and read whole: anything else - an
+		// activity that is not there, is no letter, is closed to him or is not his to change - is refused before
+		// anything is made or sent (finding M10).
+		if (!$isNew && !$this->isLetterToRewrite($ID))
+		{
+			$this->addError(new Error(Loc::getMessage('CRM_MAIL_CONTROLLER_PERMISSION_DENIED')));
+
+			return false;
+		}
+
+		// A letter closed to the sender is no letter to answer: nothing is made or sent before this is known.
+		$parentId = isset($data['REPLIED_ID']) ? (int)$data['REPLIED_ID'] : 0;
+		if ($this->isClosedSource($parentId))
+		{
+			$this->addError(new Error(Loc::getMessage('CRM_MAIL_CONTROLLER_PERMISSION_DENIED')));
+
+			return false;
+		}
+
 		$now = convertTimeStamp(time() + \CTimeZone::getOffset(), 'FULL', SITE_ID);
 
 		$subject = Helper\Message::getOutgoingSubject(
@@ -405,6 +459,7 @@ class Message extends Controller
 		// Bindings & Communications -->
 		$arBindings = array();
 		$arComms = array();
+		$typedContactIds = [];
 		$commData = $data['communications'] ?? [];
 		foreach (array('to', 'cc', 'bcc') as $field)
 		{
@@ -416,7 +471,19 @@ class Message extends Controller
 					{
 						$item = \Bitrix\Main\Web\Json::decode($item);
 
-						if (!in_array($item['entityType'], $acceptableTypes, true))
+						$recipientTypeId = \CCrmOwnerType::ResolveID($item['entityType']);
+						if (
+							\CCrmOwnerType::isPossibleDynamicTypeId($recipientTypeId)
+							&& Container::getInstance()->getFactory($recipientTypeId)?->isMultiFieldsEnabled()
+							&& Container::getInstance()->getUserPermissions()->item()->canRead(
+								$recipientTypeId,
+								(int)($item['entityId'] ?? 0),
+							)
+						)
+						{
+							$item['entityType'] = \CCrmOwnerType::ResolveName($recipientTypeId);
+						}
+						elseif (!in_array($item['entityType'], $acceptableTypes, true))
 						{
 							$item['entityType'] = array_search($item['entityType'], $socNetLogDestTypes);
 						}
@@ -566,6 +633,7 @@ class Message extends Controller
 					{
 						$commEntityType = \CCrmOwnerType::ContactName;
 						$commEntityID = $contactId;
+						$typedContactIds[(int)$contactId] = true;
 
 						$starter = new CrmStarter(new DocumentDto(\CCrmOwnerType::Contact, (int)$contactId));
 						$starter->runProcess(
@@ -812,6 +880,31 @@ class Message extends Controller
 			}
 		}
 
+		// An address typed by hand names no record of the CRM, and neither does the contact made of it above.
+		$namedRecipients = array_filter(
+			$arComms,
+			static fn (array $comm): bool => (int)$comm['ENTITY_TYPE_ID'] !== \CCrmOwnerType::Contact
+				|| !isset($typedContactIds[(int)$comm['ENTITY_ID']])
+			,
+		);
+		$namedRecipients = self::withCompaniesReachedThrough(array_values($namedRecipients), $arBindings);
+		$records = [];
+		foreach ($arBindings as $item)
+		{
+			$record = ItemIdentifier::createByParams((int)$item['OWNER_TYPE_ID'], (int)$item['OWNER_ID']);
+			if ($record)
+			{
+				$records[] = $record;
+			}
+		}
+		// The recipients are asked about in every record of the letter, by one guard for all the records.
+		if (ToRepository::hasClosedRecipientInSomeRecord($records, $namedRecipients))
+		{
+			$this->addError(new Error(Loc::getMessage('CRM_MAIL_CONTROLLER_PERMISSION_DENIED')));
+
+			return false;
+		}
+
 		// single deal binding
 		$dealBinded = \CCrmOwnerType::Deal == $ownerTypeID;
 		foreach ($arBindings as $key => $item)
@@ -931,7 +1024,6 @@ class Message extends Controller
 		$contentType = isset($data['content_type']) && \CCrmContentType::isDefined($data['content_type'])
 			? (int)$data['content_type'] : \CCrmContentType::BBCode;
 
-		$parentId = isset($data['REPLIED_ID']) ? (int)$data['REPLIED_ID'] : 0;
 		$messageQuote = '';
 
 		if ($parentId > 0)
@@ -1494,9 +1586,17 @@ class Message extends Controller
 		// <-- Sending Email
 
 		$commData = array();
-		$communications = \CCrmActivity::GetCommunications($ID);
+		$communications = FormActivityConcealment::forHitReader((int)$userID)->communicationsOfActivity(
+			(int)$ID,
+			\CCrmActivity::GetCommunications($ID),
+		);
 		foreach($communications as &$arComm)
 		{
+			if (!empty($arComm['IS_HIDDEN']))
+			{
+				continue;
+			}
+
 			\CCrmActivity::PrepareCommunicationInfo($arComm);
 			$commData[] = array(
 				'type' => $arComm['TYPE'],
@@ -1727,16 +1827,26 @@ class Message extends Controller
 
 		if($uploadClients)
 		{
-			$companies = $this->getCompanies($ownerTypeName, $ownerId);
+			$closedTypeIds = ToRepository::closedClientTypeIds(new ItemIdentifier($ownerTypeId, $ownerId));
+			$isContactClosed = isset($closedTypeIds[\CCrmOwnerType::Contact]);
+
+			$companies = isset($closedTypeIds[\CCrmOwnerType::Company])
+				? []
+				: $this->getCompanies($ownerTypeName, $ownerId)
+			;
 			$companiesWithEmail = [];
 
-			$contacts = $this->getContacts($ownerTypeName, $ownerId);
+			$contacts = $isContactClosed ? [] : $this->getContacts($ownerTypeName, $ownerId);
 
-			if ($ownerTypeName !== \CCrmOwnerType::ContactName)
+			if ($ownerTypeName !== \CCrmOwnerType::ContactName && !$isContactClosed)
 			{
 				foreach ($companies as $company)
 				{
-					$contacts = array_merge($contacts, $this->getContacts(\CCrmOwnerType::CompanyName, $company['id']));
+					$contacts = array_merge($contacts, \Bitrix\Crm\Activity\Mail\Message::contactsOfCompanyForReader(
+						new ItemIdentifier($ownerTypeId, $ownerId),
+						(int)$company['id'],
+						$this->getContacts(\CCrmOwnerType::CompanyName, $company['id']),
+					));
 				}
 			}
 
@@ -1801,57 +1911,83 @@ class Message extends Controller
 		return $recipients;
 	}
 
-	protected function buildRecipients(array $contactIDs, string $entityTypeName, bool $onlyWithEmail = true): array
+	/**
+	 * The recipients a letter names, a contact that is no contact of a record of the letter but one of the company
+	 * of such a record marked by the company it is reached through ({@see ToRepository::closedRecipients()}).
+	 * Nothing is read for a reader nothing may be closed to.
+	 *
+	 * @param list<array<string, mixed>> $recipients `ENTITY_TYPE_ID` and `ENTITY_ID` of each
+	 * @param array<int|string, array<string, mixed>> $bindings `OWNER_TYPE_ID` and `OWNER_ID` of the records
+	 * @return list<array<string, mixed>>
+	 */
+	private static function withCompaniesReachedThrough(array $recipients, array $bindings): array
 	{
-		$recipients = [];
-
-		foreach ($contactIDs as $id)
+		$readerId = (int)Container::getInstance()->getContext()->getUserId();
+		$contactIds = [];
+		foreach ($recipients as $recipient)
 		{
-			$contactName = '';
-
-			if ($entityTypeName === \CCrmOwnerType::CompanyName)
+			if ((int)($recipient['ENTITY_TYPE_ID'] ?? 0) === \CCrmOwnerType::Contact)
 			{
-				$contactName = \CCrmCompany::GetByID($id, false)['TITLE'];
+				$contactIds[(int)($recipient['ENTITY_ID'] ?? 0)] = true;
 			}
-			else if($entityTypeName === \CCrmOwnerType::ContactName)
+		}
+		if (
+			$contactIds === []
+			|| $readerId <= 0
+			|| !(new \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard())->mayCloseAnythingTo($readerId)
+		)
+		{
+			return $recipients;
+		}
+
+		$ownContactIds = [];
+		$companyOf = [];
+		foreach ($bindings as $binding)
+		{
+			$typeId = (int)($binding['OWNER_TYPE_ID'] ?? 0);
+			$item = in_array($typeId, [\CCrmOwnerType::Contact, \CCrmOwnerType::Company], true)
+				? null
+				: Container::getInstance()->getFactory($typeId)?->getItem((int)($binding['OWNER_ID'] ?? 0))
+			;
+			if ($item === null)
 			{
-				$contactName = \CCrmContact::GetByID($id, false)['FULL_NAME'];
-			}
-			else if($entityTypeName === \CCrmOwnerType::LeadName)
-			{
-				$contactName = \CCrmLead::GetByID($id, false)['TITLE'];
-			}
-
-			$contactEmailsField = \CCrmFieldMulti::GetEntityFields(
-				$entityTypeName,
-				$id,
-				\CCrmFieldMulti::EMAIL,
-			);
-
-			$contactEmails = array_map(function($item) {
-				return ['value' => $item['VALUE']];
-			}, $contactEmailsField);
-
-			$recipient = \Bitrix\Crm\Activity\Mail\Message::buildContact([
-				'email' => $contactEmails,
-				'name' => $contactName,
-				'id' => $id,
-				'typeName' => \Bitrix\Crm\Activity\Mail\Message::convertTypeToFormatForBinding($entityTypeName),
-			]);
-
-			if ($recipient['email'] === '')
-			{
-				$recipient['email'] = [];
+				continue;
 			}
 
-			if ($onlyWithEmail === false || count($recipient['email']))
+			if ($item->hasField(\Bitrix\Crm\Item::FIELD_NAME_CONTACT_IDS))
 			{
-				$recipients[] = $recipient;
+				$ownContactIds += array_fill_keys(array_map('intval', $item->getContactIds()), true);
 			}
+			$companyId = $item->hasField(\Bitrix\Crm\Item::FIELD_NAME_COMPANY_ID) ? (int)$item->getCompanyId() : 0;
+			if ($companyId > 0)
+			{
+				foreach (\Bitrix\Crm\Binding\ContactCompanyTable::getCompanyContactIDs($companyId) as $contactId)
+				{
+					$companyOf[(int)$contactId] ??= $companyId;
+				}
+			}
+		}
 
+		foreach ($recipients as $key => $recipient)
+		{
+			$contactId = (int)($recipient['ENTITY_ID'] ?? 0);
+			if (
+				(int)($recipient['ENTITY_TYPE_ID'] ?? 0) === \CCrmOwnerType::Contact
+				&& isset($companyOf[$contactId])
+				&& !isset($ownContactIds[$contactId])
+			)
+			{
+				$recipients[$key]['VIA_ENTITY_TYPE_ID'] = \CCrmOwnerType::Company;
+				$recipients[$key]['VIA_ENTITY_ID'] = $companyOf[$contactId];
+			}
 		}
 
 		return $recipients;
+	}
+
+	protected function buildRecipients(array $contactIDs, string $entityTypeName, bool $onlyWithEmail = true): array
+	{
+		return \Bitrix\Crm\Activity\Mail\Message::recipientsOfHolders($contactIDs, $entityTypeName, $onlyWithEmail);
 	}
 
 	protected function getAllowedContactIds(array $contactIDs): array
@@ -2064,6 +2200,11 @@ class Message extends Controller
 
 	protected function getFileIdsFromActivities(int $messageId): array
 	{
+		if ($this->isClosedSource($messageId))
+		{
+			return [];
+		}
+
 		$activities = $this->getActivities(
 			[
 				'ID' => $messageId,
@@ -2190,6 +2331,13 @@ class Message extends Controller
 
 		if ($this->checkActivityPermission(self::PERMISSION_READ, $activities))
 		{
+			// A letter of a record whose client is closed to the reader is no letter he may read.
+			$readerId = (int)Container::getInstance()->getContext()->getUserId();
+			if (FormActivityConcealment::forHitReader($readerId)->closedLetterIdsOf([$id]) !== [])
+			{
+				return [];
+			}
+
 			$activity = $activities[0] ?? [];
 			Email::uncompressActivityDescription($activity);
 			return $activity;

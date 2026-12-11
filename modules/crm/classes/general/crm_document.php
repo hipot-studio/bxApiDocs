@@ -11,7 +11,13 @@ use Bitrix\Crm\Service;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationCallSite;
 use Bitrix\Crm\Service\UserPermissions\ConfigurationScope;
+use Bitrix\Crm\V2\Public\Entity\Category\CategoryError;
+use Bitrix\Main\Error;
+use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Result;
+
+Loc::loadMessages(__FILE__);
 
 class CCrmDocument
 {
@@ -1563,12 +1569,15 @@ class CCrmDocument
 						$arDocumentID['ID'],
 						false
 					);
-					if($responsibleID <= 0)
+					if ($responsibleID > 0)
+					{
+						$arParameters['CreatedBy'] = $responsibleID;
+					}
+					elseif ((int)$arDocumentID['ID'] <= 0)
 					{
 						self::$USER_PERMISSION_CHECK[$key] = false;
 						return false;
 					}
-					$arParameters['CreatedBy'] = $responsibleID;
 				}
 			}
 
@@ -1643,6 +1652,12 @@ class CCrmDocument
 				$categoryId = $stage?->getCategoryId();
 				if ($categoryId === null || $factory->getCategory((int)$categoryId) === null)
 				{
+					$accessErrors = $arParameters['AccessErrors'] ?? null;
+					if ($accessErrors instanceof ErrorCollection)
+					{
+						$accessErrors->setError(CategoryError::STAGE_NOT_FOUND->toError());
+					}
+
 					return false;
 				}
 
@@ -2390,10 +2405,9 @@ class CCrmDocument
 			return $value;
 		}
 
-		$value = CCrmOwnerType::GetCaption(
-			$entityTypeId,
-			$entityId,
-			false
+		// A printable value of a workflow is kept and sent on: it is built for nobody in particular.
+		$value = \Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment::forNoReader(
+			static fn () => CCrmOwnerType::GetCaption($entityTypeId, $entityId, false),
 		);
 
 		return $value;
@@ -2996,7 +3010,7 @@ class CCrmDocument
 		return (COption::GetOptionString("crm", "bizproc_use_transaction", "N") === "Y");
 	}
 
-	public static function castFileFieldValues($id, $typeId, $fieldId, $values)
+	public static function castFileFieldValues($id, $typeId, $fieldId, $values, ?Result $result = null)
 	{
 		$arFileOptions = ['ENABLE_ID' => true];
 		$prevValue = null;
@@ -3027,6 +3041,15 @@ class CCrmDocument
 			//Issue #40380. Secure URLs and file IDs are allowed.
 			$file = false;
 			$resultResolveFile = CCrmFileProxy::TryResolveFile($value, $file, $arFileOptions);
+			if (
+				$result !== null
+				&& is_numeric($value)
+				&& (int)$value > 0
+				&& (!$resultResolveFile || empty($file['tmp_name']) || !is_readable($file['tmp_name']))
+			)
+			{
+				$result->addError(new Error(GetMessage('CRM_DOCUMENT_FILE_NOT_FOUND', ['#FILE_ID#' => (int)$value])));
+			}
 			if ($prevValue && $resultResolveFile)
 			{
 				$file['old_id'] = $prevValue;

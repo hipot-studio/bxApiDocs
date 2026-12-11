@@ -43,6 +43,31 @@ class SkuDataLoader implements DataLoaderInterface
 		$this->loadData($collections);
 	}
 
+	/**
+	 * Catalog prices of the given services, with no entity collection involved.
+	 *
+	 * @param int[] $skuIds
+	 * @return array<int, array{price: float|null, currencyId: string|null}>
+	 */
+	public function getPricesBySkuIds(array $skuIds): array
+	{
+		if (!Loader::includeModule('catalog') || !$this->checkCatalogReadAccess())
+		{
+			return [];
+		}
+
+		$prices = [];
+		foreach ($this->getIndexedServices($skuIds) as $skuId => $service)
+		{
+			$prices[$skuId] = [
+				'price' => $service->getPrice(),
+				'currencyId' => $service->getCurrencyId(),
+			];
+		}
+
+		return $prices;
+	}
+
 	private function checkCatalogReadAccess(): bool
 	{
 		$userId = (int)$this->currentUser->getId();
@@ -78,21 +103,28 @@ class SkuDataLoader implements DataLoaderInterface
 	 */
 	private function loadData(array $collections): void
 	{
-		$entityIds = $this->extractEntityIds($collections);
-		if (empty($entityIds))
+		$indexedServices = $this->getIndexedServices($this->extractEntityIds($collections));
+		if (empty($indexedServices))
 		{
 			return;
 		}
 
-		$services = $this->serviceSkuProvider->get($entityIds);
-
-		if (!$services)
-		{
-			return;
-		}
-
-		$indexedServices = $this->indexServicesByIds($services);
 		$this->fillSkuData($indexedServices, $collections);
+	}
+
+	/**
+	 * @param int[] $skuIds
+	 * @return array<int, Sku>
+	 */
+	private function getIndexedServices(array $skuIds): array
+	{
+		$skuIds = array_values(array_unique($skuIds));
+		if (empty($skuIds))
+		{
+			return [];
+		}
+
+		return $this->indexServicesByIds($this->serviceSkuProvider->get($skuIds));
 	}
 
 	/**
@@ -109,7 +141,7 @@ class SkuDataLoader implements DataLoaderInterface
 			}
 		}
 
-		return array_values(array_unique($entityIds));
+		return $entityIds;
 	}
 
 	/**

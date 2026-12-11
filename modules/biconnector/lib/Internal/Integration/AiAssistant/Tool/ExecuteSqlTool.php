@@ -148,7 +148,11 @@ final class ExecuteSqlTool extends BaseBiTool
 				throw self::toMcpException($actAsRefusal);
 			}
 
-			throw self::sqlLabException($result->getErrors(), $logContext);
+			throw self::sqlLabException(
+				$result->getErrors(), $logContext,
+				$response instanceof IntegratorResponse
+					? $response->getSourceError() : ($result->getData()['sourceError'] ?? null),
+			);
 		}
 
 		$data = $result->getData();
@@ -170,12 +174,14 @@ final class ExecuteSqlTool extends BaseBiTool
 		$response = $result->getData()['integratorResponse'] ?? null;
 		if (!$response instanceof IntegratorResponse)
 		{
-			throw self::sqlLabException($result->getErrors(), $logContext);
+			throw self::sqlLabException(
+				$result->getErrors(), $logContext, $result->getData()['sourceError'] ?? null,
+			);
 		}
 
 		if ($response->hasErrors())
 		{
-			throw self::sqlLabException($response->getErrors(), $logContext);
+			throw self::sqlLabException($response->getErrors(), $logContext, $response->getSourceError());
 		}
 
 		$data = $response->getData();
@@ -234,6 +240,7 @@ final class ExecuteSqlTool extends BaseBiTool
 			throw self::sqlLabException(
 				$response->getErrors(),
 				['stage' => 'execute_sql', 'user_id' => $userId],
+				$response->getSourceError(),
 			);
 		}
 

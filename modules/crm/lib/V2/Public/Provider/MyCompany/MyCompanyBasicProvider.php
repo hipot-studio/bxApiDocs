@@ -12,12 +12,14 @@ use Bitrix\Crm\V2\Internal\Service\Item\FieldRegistry;
 use Bitrix\Crm\V2\Internal\Service\Item\Mapper\ItemFieldMapper;
 use Bitrix\Crm\V2\Internal\Service\Loader\MultifieldLoader;
 use Bitrix\Crm\V2\Internal\Service\Requisite\BankRequisiteService;
+use Bitrix\Crm\V2\Internal\Service\SystemField\Multifield\MultifieldAvailability;
 use Bitrix\Crm\V2\Public\Entity\Item\Company;
 use Bitrix\Crm\V2\Public\Entity\Item\ItemFactory;
 use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Crm\V2\Public\Provider\Item\Param\ItemFilter;
 use Bitrix\Crm\V2\Public\Provider\Item\Param\ItemSelect;
 use Bitrix\Crm\V2\Public\Provider\Item\Param\ItemSort;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\ORM\Objectify\EntityObject;
 use Bitrix\Main\ORM\Query\Filter\Condition;
@@ -46,6 +48,14 @@ final class MyCompanyBasicProvider
 		'id' => 'ID',
 		'title' => 'TITLE',
 	];
+
+	private const MULTIFIELD_TYPE_IDS = [
+		'email' => 'EMAIL',
+		'phone' => 'PHONE',
+	];
+
+	/** @var list<string>|null */
+	private ?array $closedMultifieldTypeIds = null;
 
 	private readonly CompanyRepository $companyRepository;
 	private readonly MyCompanyRequisiteRepository $requisiteRepository;
@@ -308,9 +318,34 @@ final class MyCompanyBasicProvider
 			{
 				return self::validationError('Unknown company select field.');
 			}
+			if ($this->isClosedMultifield($field))
+			{
+				return self::unknownField($field);
+			}
 		}
 
 		return (new Result())->setData(['select' => $select]);
+	}
+
+	/**
+	 * A type of a multifield closed to the reader is no field of the answer (API-30), and its select is
+	 * refused the way the select of an item refuses it (TPL-32): by the union over the pipelines, because
+	 * the select is resolved before any row is read. The set is asked for only once such a key is met.
+	 */
+	private function isClosedMultifield(string $field): bool
+	{
+		$typeId = self::MULTIFIELD_TYPE_IDS[$field] ?? null;
+		if ($typeId === null)
+		{
+			return false;
+		}
+
+		$this->closedMultifieldTypeIds ??= ServiceLocator::getInstance()
+			->get(MultifieldAvailability::class)
+			->unavailableTypeIds(EntityType::company(), null, $this->userId)
+		;
+
+		return in_array($typeId, $this->closedMultifieldTypeIds, true);
 	}
 
 	private function resolveFilter(?ItemFilter $filter): Result
@@ -485,6 +520,15 @@ final class MyCompanyBasicProvider
 	private static function validationError(string $message): Result
 	{
 		return (new Result())->addError(new Error($message, 'CRM_MY_COMPANY_VALIDATION'));
+	}
+
+	private static function unknownField(string $field): Result
+	{
+		return (new Result())->addError(new Error(
+			'Unknown company select field.',
+			'CRM_MY_COMPANY_UNKNOWN_FIELD',
+			['field' => $field],
+		));
 	}
 
 	private static function readError(\Throwable $exception): Result

@@ -88,7 +88,9 @@ final class Fetch implements Action
 			return $automatedSolutions;
 		}
 
-		$map = $this->getAutomatedSolutionIdToTypeIdsMap(array_column($automatedSolutions, 'ID'));
+		$automatedSolutionIds = array_column($automatedSolutions, 'ID');
+		$map = $this->getAutomatedSolutionIdToTypeIdsMap($automatedSolutionIds);
+		$additionalTypeIdsMap = $this->getAutomatedSolutionIdToAdditionalTypeIdsMap($automatedSolutionIds);
 		foreach ($automatedSolutions as &$solution)
 		{
 			$typeIds = $map['typeIdsMap'][$solution['ID']] ?? [];
@@ -96,6 +98,8 @@ final class Fetch implements Action
 
 			$entityTypeIds = $map['entityTypeIdsMap'][$solution['ID']] ?? [];
 			$solution['ENTITY_TYPE_IDS'] = $entityTypeIds;
+
+			$solution['ADDITIONAL_TYPE_IDS'] = $additionalTypeIdsMap[(int)$solution['ID']] ?? [];
 		}
 
 		return $automatedSolutions;
@@ -104,5 +108,22 @@ final class Fetch implements Action
 	private function getAutomatedSolutionIdToTypeIdsMap(array $automatedSolutionIds): array
 	{
 		return (new FetchBoundTypeIds($automatedSolutionIds))->execute()->getData();
+	}
+
+	/**
+	 * @return array<int, int[]>
+	 */
+	private function getAutomatedSolutionIdToAdditionalTypeIdsMap(array $automatedSolutionIds): array
+	{
+		$filter = ['@AUTOMATED_SOLUTION_ID' => array_map('intval', $automatedSolutionIds)];
+		$result = (new FetchAdditionalBindings($filter))->execute();
+
+		$map = [];
+		foreach ($result->getData()['bindings'] ?? [] as $binding)
+		{
+			$map[$binding['AUTOMATED_SOLUTION_ID']][] = $binding['TYPE_ID'];
+		}
+
+		return $map;
 	}
 }

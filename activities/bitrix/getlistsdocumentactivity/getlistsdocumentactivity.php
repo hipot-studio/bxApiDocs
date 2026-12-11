@@ -31,10 +31,14 @@ class CBPGetListsDocumentActivity extends CBPActivity
 				$this->{$field} = null;
 			}
 		}
+		$this->resetTrustedFileIds();
 	}
 
 	public function Execute()
 	{
+		// the activity closes as succeeded on any branch: files of a previous run must not outlive this one
+		$this->resetTrustedFileIds();
+
 		if (!\Bitrix\Main\Loader::includeModule('lists'))
 		{
 			return CBPActivityExecutionStatus::Closed;
@@ -105,7 +109,188 @@ class CBPGetListsDocumentActivity extends CBPActivity
 
 		$this->logDebugFields($map, $values);
 
+		// written last, so that a field of the element of the same name cannot replace it
+		$trustedFileIdsProperty = static::getTrustedFileIdsPropertyName();
+		if ($trustedFileIdsProperty !== null)
+		{
+			$this->SetProperties([
+				$trustedFileIdsProperty => $this->collectTrustedFileIds(
+					$documentService,
+					$documentType,
+					(int)$elementId,
+					$values,
+				),
+			]);
+		}
+
 		return CBPActivityExecutionStatus::Closed;
+	}
+
+	private function resetTrustedFileIds(): void
+	{
+		$trustedFileIdsProperty = static::getTrustedFileIdsPropertyName();
+		if ($trustedFileIdsProperty !== null)
+		{
+			$this->SetProperties([$trustedFileIdsProperty => []]);
+		}
+	}
+
+	/**
+	 * @return string|null the name of the service property, or null when the installed bizproc does not trust it
+	 */
+	protected static function getTrustedFileIdsPropertyName(): ?string
+	{
+		$filterClass = \Bitrix\Bizproc\Public\Service\File\FileAttachmentOriginFilter::class;
+		if (class_exists($filterClass) && defined($filterClass . '::TRUSTED_FILE_IDS_PROPERTY'))
+		{
+			return $filterClass::TRUSTED_FILE_IDS_PROPERTY;
+		}
+
+		return null;
+	}
+
+	/**
+	 * Only a list is a source of trusted files: the type of the document is written into the template by its
+	 * author and may name an iblock of any type or a document of another module. The types of iblocks and the
+	 * document entities are those the properties dialog offers; the activity of the iblock is not required.
+	 */
+	private static function isListsDocumentType(array $documentType): bool
+	{
+		if (
+			($documentType[0] ?? null) !== 'lists'
+			|| !is_string($documentType[1] ?? null)
+			|| !is_string($documentType[2] ?? null)
+			|| !preg_match('/^iblock_([0-9]+)$/D', $documentType[2], $matches)
+		)
+		{
+			return false;
+		}
+
+		$iblockType = CIBlock::GetArrayByID((int)$matches[1], 'IBLOCK_TYPE_ID');
+		if (!is_string($iblockType) || $iblockType === '')
+		{
+			return false;
+		}
+
+		$processesType = COption::GetOptionString('lists', 'livefeed_iblock_type_id', 'bitrix_processes');
+		$entity = $iblockType === $processesType ? 'BizprocDocument' : 'Bitrix\\Lists\\BizprocDocumentLists';
+		if (strcasecmp(ltrim($documentType[1], '\\'), $entity) !== 0)
+		{
+			return false;
+		}
+
+		if (in_array($iblockType, ['lists', $processesType, 'lists_socnet'], true))
+		{
+			return true;
+		}
+
+		$listsTypes = CLists::GetPermission();
+
+		return is_array($listsTypes) && isset($listsTypes[$iblockType]);
+	}
+
+	/**
+	 * Ids of b_file the activity has read from the fields the list really has with the base type file:
+	 * the types written into the template by its author are not trusted.
+	 *
+	 * @param array $values field id => value, as the activity has written it to its outputs
+	 * @return list<int>
+	 */
+	private function collectTrustedFileIds($documentService, array $documentType, int $elementId, array $values): array
+	{
+		if (!static::isListsDocumentType($documentType))
+		{
+			return [];
+		}
+
+		$fields = $documentService->GetDocumentFields($documentType);
+		$elementFileIds = static::getElementFileIds(
+			(int)substr($documentType[2], strlen('iblock_')),
+			$elementId,
+		);
+
+		$result = [];
+		foreach ($values as $fieldId => $value)
+		{
+			$fieldId = (string)$fieldId;
+			$ownFileIds = null;
+			if (str_starts_with($fieldId, 'PROPERTY_'))
+			{
+				// neither the description nor the key names the source of a value: the printable key of another
+				// property may replace the description (SCAN_PRINTABLE of SCAN), and several properties may share
+				// a code, so only the files the element holds in its file properties under the key are trusted
+				$ownFileIds = $elementFileIds[substr($fieldId, strlen('PROPERTY_'))] ?? [];
+				if (!$ownFileIds)
+				{
+					continue;
+				}
+			}
+			else
+			{
+				$field = is_array($fields) ? ($fields[$fieldId] ?? null) : null;
+				if (
+					!is_array($field)
+					|| $documentService->getFieldTypeObject($documentType, $field)?->getBaseType()
+						!== \Bitrix\Bizproc\FieldType::FILE
+				)
+				{
+					continue;
+				}
+			}
+
+			foreach (is_array($value) ? $value : [$value] as $fileId)
+			{
+				$fileId = is_int($fileId) || (is_string($fileId) && preg_match('/^[0-9]+$/D', $fileId))
+					? (int)$fileId
+					: 0
+				;
+				if ($fileId > 0 && ($ownFileIds === null || isset($ownFileIds[$fileId])))
+				{
+					$result[$fileId] = $fileId;
+				}
+			}
+		}
+
+		return array_values($result);
+	}
+
+	/**
+	 * Ids of b_file the element holds in its file properties, by the keys the document names the fields with:
+	 * the code and the id of the property.
+	 *
+	 * @return array<string, array<int, true>>
+	 */
+	private static function getElementFileIds(int $iblockId, int $elementId): array
+	{
+		if ($iblockId <= 0 || $elementId <= 0)
+		{
+			return [];
+		}
+
+		$result = [];
+		$iterator = CIBlockElement::GetProperty(
+			$iblockId,
+			$elementId,
+			['id' => 'asc'],
+			['PROPERTY_TYPE' => 'F', 'ACTIVE' => 'Y', 'EMPTY' => 'N'],
+		);
+		while ($property = $iterator->Fetch())
+		{
+			$fileId = (int)$property['VALUE'];
+			// the document describes a file property with a user type as a string
+			if ($fileId <= 0 || (string)$property['USER_TYPE'] !== '')
+			{
+				continue;
+			}
+
+			$result[(string)$property['ID']][$fileId] = true;
+			if ((string)$property['CODE'] !== '')
+			{
+				$result[(string)$property['CODE']][$fileId] = true;
+			}
+		}
+
+		return $result;
 	}
 
 	public static function ValidateProperties($testProperties = [], CBPWorkflowTemplateUser $user = null)

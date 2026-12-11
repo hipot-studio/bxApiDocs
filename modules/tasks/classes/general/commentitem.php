@@ -18,6 +18,7 @@ use Bitrix\Tasks\Integration\Disk\Rest\Attachment;
 use Bitrix\Tasks\Integration\Forum\Task\Comment;
 use Bitrix\Tasks\Util\Result;
 use Bitrix\Tasks\V2\FormV2Feature;
+use Bitrix\Tasks\V2\Internal\Logger;
 use Bitrix\Tasks\V2\Internal\Exception\Rest\AddCommentAccessDeniedException;
 use Bitrix\Tasks\V2\Internal\Compatibility\Rest\Task\Chat\AddCommentFacade;
 use Bitrix\Tasks\V2\Internal\DI\Container;
@@ -150,7 +151,15 @@ final class CTaskCommentItem extends CTaskSubItemAbstract
 			throw new TasksException(serialize($errorMessages), $errorFlag);
 		}
 
-		return $result->getId() ?? 0;
+		$commentId = $result->getId() ?? 0;
+		(new Logger())->logWarning([
+			'taskId' => $taskParams->taskId,
+			'callerId' => $taskParams->userId,
+			'authorId' => (int)($fields['AUTHOR_ID'] ?? $taskParams->userId),
+			'commentId' => $commentId,
+		], 'TASKS_REST_COMMENT_ADDED');
+
+		return $commentId;
 	}
 
 	/**

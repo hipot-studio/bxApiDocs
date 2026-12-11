@@ -15,6 +15,11 @@ class BuilderEntityNotFoundException extends EntityNotFoundException implements 
 
 	protected const STATUS = \CRestServer::STATUS_NOT_FOUND;
 
+	public function output(?string $responseLanguage = null): array
+	{
+		return $this->appendSourceError(parent::output($responseLanguage));
+	}
+
 	public function getFailureCode(): FailureCode
 	{
 		return FailureCode::NotFound;

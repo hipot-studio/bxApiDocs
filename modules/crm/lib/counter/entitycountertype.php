@@ -188,6 +188,10 @@ class EntityCounterType
 		{
 			return self::ALL;
 		}
+		elseif($typeName === self::READY_TODO_NAME)
+		{
+			return self::READY_TODO;
+		}
 		return self::UNDEFINED;
 	}
 	/**

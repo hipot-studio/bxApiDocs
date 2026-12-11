@@ -13,6 +13,7 @@ use Bitrix\Crm\V2\Internal\Service\Activity\Read\ActivityFilter;
 use Bitrix\Crm\V2\Internal\Service\Activity\Read\ActivityListReader;
 use Bitrix\Crm\V2\Internal\Service\Activity\Read\ActivityReader;
 use Bitrix\Crm\V2\Internal\Service\Activity\Read\ActivitySort;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Crm\V2\Public\OwnerType;
 use Bitrix\Crm\V2\Public\Provider\Activity\Param\ActivityListFilter;
 use Bitrix\Crm\V2\Public\Provider\Activity\Param\ActivityListSort;
@@ -67,6 +68,9 @@ final class ActivityProvider
 
 	/** Result data key of a list: its items, each with {@see DATA_ACTIVITY} and {@see DATA_FILES}. */
 	public const DATA_ITEMS = 'items';
+
+	/** Result data key: the bindings of the activity, {@see ActivityBinding}[] in the order of their rows. */
+	public const DATA_BINDINGS = 'bindings';
 
 	/** The most activities one page of {@see getList()} holds. */
 	public const MAX_LIMIT = 200;
@@ -227,6 +231,93 @@ final class ActivityProvider
 				$items,
 			),
 		]);
+	}
+
+	/**
+	 * The bindings of an activity the access user may read, in the order of the ids of their rows, as
+	 * {@see readableBindings()} narrows them: a binding to an owner the user may not read stays stored and is left out.
+	 *
+	 * What the access model of the hit remembers about the activity is forgotten first, so that a read after a
+	 * write within the same hit answers the stored set and the right derived from it.
+	 *
+	 * @return Result success with the set under {@see DATA_BINDINGS}, or exactly one error {@see ERROR_NOT_FOUND}
+	 */
+	public function getBindings(int $activityId): Result
+	{
+		if ($this->userId <= 0 || $activityId <= 0)
+		{
+			return self::notFound();
+		}
+
+		$access = Container::getInstance()->getActivityAccess();
+		$access->forgetActivity($activityId);
+		$permissions = Container::getInstance()->getUserPermissions($this->userId)->item();
+		$permissions->startPermissionAttributesBatch();
+		try
+		{
+			$access->preloadForReading($this->userId, [$activityId]);
+			if (!$access->canRead($this->userId, $activityId))
+			{
+				return self::notFound();
+			}
+
+			return (new Result())->setData([
+				self::DATA_BINDINGS => $this->readableBindings($access->getBindings($activityId)),
+			]);
+		}
+		finally
+		{
+			$access->endReading();
+			$permissions->stopPermissionAttributesBatch();
+		}
+	}
+
+	/**
+	 * The bindings whose owner the access user may read, in the order given: the right of the v2
+	 * `crm.activity.binding.list`. Whether the owner still exists is not checked, and an owner the permissions
+	 * cannot address is not readable. A binding that tells a client closed to the user in a record of the activity
+	 * is left out as well, by the rule of the read of the activity itself, asked of the whole set given.
+	 *
+	 * @param ActivityBinding[] $bindings every binding of one activity
+	 * @return ActivityBinding[] a list
+	 */
+	public function readableBindings(array $bindings): array
+	{
+		if ($this->userId <= 0)
+		{
+			return [];
+		}
+
+		$bindings = ActivityReader::bindingsGivenTo(FormActivityConcealment::forHitReader($this->userId), $bindings);
+		$permissions = Container::getInstance()->getUserPermissions($this->userId)->item();
+		$idsByType = [];
+		foreach ($bindings as $binding)
+		{
+			$entityTypeId = $binding->getOwnerType()->getId();
+			$entityTypeId = $entityTypeId === \CCrmOwnerType::DealRecurring ? \CCrmOwnerType::Deal : $entityTypeId;
+			$idsByType[$entityTypeId][$binding->getOwnerId()] = $binding->getOwnerId();
+		}
+		$permissions->startPermissionAttributesBatch();
+		try
+		{
+			foreach ($idsByType as $entityTypeId => $ids)
+			{
+				foreach (array_chunk(array_values($ids), 500) as $chunk)
+				{
+					$permissions->preloadPermissionAttributes($entityTypeId, $chunk);
+				}
+			}
+
+			return array_values(array_filter(
+				$bindings,
+				static fn(ActivityBinding $binding): bool
+					=> $permissions->canRead($binding->getOwnerType()->getId(), $binding->getOwnerId()),
+			));
+		}
+		finally
+		{
+			$permissions->stopPermissionAttributesBatch();
+		}
 	}
 
 	/**

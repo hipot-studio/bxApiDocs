@@ -4,6 +4,7 @@ namespace Bitrix\BIConnector\Rest;
 
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\SqlExecutionContext;
 use Bitrix\BIConnector\Integration\Superset\Integrator\Dto\User;
+use Bitrix\BIConnector\Integration\Superset\Integrator\Request\IntegratorResponse;
 use Bitrix\BIConnector\Internal\Feature\SqlLabRestGate;
 use Bitrix\BIConnector\Internal\Feature\SupersetPlacementResolver;
 use Bitrix\BIConnector\Internal\Services\SqlLab\SqlLabClock;
@@ -248,7 +249,18 @@ final class SqlLab
 	private function errorResponse(?Result $result, \CRestServer $server, array &$event): array
 	{
 		$errors = $result?->getErrors() ?? [new Error('SQL Lab is temporarily unavailable.', 'SQLLAB_UNAVAILABLE')];
-		$mapped = (new SqlLabErrorMapper())->forDirect($errors);
+		$data = $result?->getData() ?? [];
+		$response = $data['integratorResponse'] ?? null;
+		$sourceError = $response instanceof IntegratorResponse
+			? $response->getSourceError()
+			: ($data['sourceError'] ?? null)
+		;
+		$mapped = (new SqlLabErrorMapper())->forDirect($errors, $sourceError);
+		$transportServer = $server instanceof \CRestServerBatchItem ? (\CRestServer::instance() ?? $server) : $server;
+		if ($transportServer->getTransport() === \CRestServer::TRANSPORT_XML)
+		{
+			$mapped['body']['sourceError']['params'] = [];
+		}
 		$wireCode = $this->wireCode($errors);
 		$event['code'] = $wireCode;
 		$event['outcome'] = match ($wireCode) {

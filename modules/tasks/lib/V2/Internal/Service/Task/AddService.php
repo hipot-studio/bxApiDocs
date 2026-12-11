@@ -31,6 +31,7 @@ use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\AddWebDavFiles;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\CleanupUnattachedFiles;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\CleanCache;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\Config\AddConfig;
+use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\LinkCheckListItem;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\Pin;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\PostComment;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\RunAddEvent;
@@ -41,9 +42,11 @@ use Bitrix\Tasks\V2\Internal\Service\Task\Action\Add\SendPush;
 use Bitrix\Tasks\V2\Internal\LoggerInterface;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
 use Bitrix\Tasks\V2\Internal\Repository\UserRepositoryInterface;
+use Bitrix\Tasks\V2\Internal\Exception\CheckList\TaskLinkException;
 use Bitrix\Tasks\V2\Internal\Exception\User\UserNotFoundException;
 use Bitrix\Tasks\V2\Internal\Service\Counter;
 use Bitrix\Tasks\V2\Internal\Service\Esg\EgressInterface;
+use Bitrix\Tasks\V2\Internal\Service\Task\Prepare\Add\CheckListLinkGuard;
 use Bitrix\Tasks\V2\Internal\Service\Task\Prepare\Add\EntityFieldService;
 use Bitrix\Tasks\V2\Internal\Service\Task\Stage\StageCompatibilityService;
 use Bitrix\Tasks\Internals\Task\ViewedTable;
@@ -65,6 +68,8 @@ class AddService
 	 * @return array{Entity\Task, array, array}
 	 *
 	 * @throws TaskNotExistsException
+	 * @throws Prepare\Add\CheckListLinkRefusedException
+	 * @throws TaskLinkException
 	 */
 	public function add(
 		Entity\Task $task,
@@ -73,6 +78,8 @@ class AddService
 	): array
 	{
 		$this->loadMessages();
+
+		[$task, $checkListLinkContext] = (new CheckListLinkGuard())($task, $config);
 
 		$source = $task->source;
 
@@ -107,6 +114,11 @@ class AddService
 		}
 
 		$fields['ID'] = $id;
+
+		if ($checkListLinkContext !== null)
+		{
+			(new LinkCheckListItem($config))($fields, $checkListLinkContext);
+		}
 
 		(new AddScrumItem($config))($fields);
 

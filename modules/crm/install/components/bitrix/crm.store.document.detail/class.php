@@ -1094,6 +1094,7 @@ class CrmStoreDocumentDetailComponent extends Crm\Component\EntityDetails\BaseCo
 			'COMPANY_DATA' => [],
 			'CONTACT_DATA' => [],
 		];
+		$readerId = Crm\Service\Container::getInstance()->getContext()->getUserId();
 
 		if ($companyId > 0)
 		{
@@ -1104,7 +1105,8 @@ class CrmStoreDocumentDetailComponent extends Crm\Component\EntityDetails\BaseCo
 					'PHONE',
 					'EMAIL',
 				],
-				$this->entityData
+				$this->entityData,
+				['READER_ID' => $readerId]
 			);
 			$isEntityReadPermitted = $this->userPermissionsService->item()->canRead(\CCrmOwnerType::Company, $companyId);
 			$companyInfo = \CCrmEntitySelectorHelper::PrepareEntityInfo(
@@ -1130,7 +1132,8 @@ class CrmStoreDocumentDetailComponent extends Crm\Component\EntityDetails\BaseCo
 				'PHONE',
 				'EMAIL',
 			],
-			$this->entityData
+			$this->entityData,
+			['READER_ID' => $readerId]
 		);
 		foreach ($contactIds as $contactID)
 		{

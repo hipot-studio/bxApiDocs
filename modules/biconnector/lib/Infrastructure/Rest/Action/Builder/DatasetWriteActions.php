@@ -8,11 +8,11 @@ use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dataset\CreateDataset
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dataset\CreateDatasetRequest;
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dataset\DeleteDatasetRequest;
 use Bitrix\BIConnector\Infrastructure\Rest\Request\Builder\Dataset\UpdateDatasetRequest;
+use Bitrix\BIConnector\Infrastructure\Rest\Support\SqlBeforeProactiveFilter;
 use Bitrix\BIConnector\Internal\Operation\Builder\Dataset\WriteDatasetOperations;
 use Bitrix\BIConnector\Internal\Operation\Builder\FailureCode;
 use Bitrix\BIConnector\Internal\Services\Builder\BuilderQuotaClass;
 use Bitrix\Main\DI\ServiceLocator;
-use Bitrix\Main\HttpRequest;
 use Bitrix\Rest\V3\Interaction\Response\ArrayResponse;
 
 /**
@@ -24,6 +24,7 @@ use Bitrix\Rest\V3\Interaction\Response\ArrayResponse;
 trait DatasetWriteActions
 {
 	use BuilderOperationSupport;
+	use SqlBeforeProactiveFilter;
 
 	/**
 	 * A virtual dataset over a SELECT: `id`, `name` and the stored `sql`.
@@ -129,19 +130,5 @@ trait DatasetWriteActions
 		);
 
 		return new ArrayResponse(WriteDatasetOperations::deletionAnswer($this->answer($result, $request->datasetId)));
-	}
-
-	/**
-	 * The Proactive Filter (WAF) rewrites SQL keywords (SELECT -> SEL ECT) in the JSON of the request it guards,
-	 * and the arguments of the action are bound from the filtered values; the value before the filter is taken,
-	 * as create_dataset_from_sql takes it. An item of a batch is a request built in-process from values already
-	 * filtered, so it has nothing older to give and its own value is taken.
-	 */
-	private function getSqlBeforeProactiveFilter(string $fallback): string
-	{
-		$httpRequest = $this->getRequest();
-		$sql = $httpRequest instanceof HttpRequest ? $httpRequest->getJsonList()->getRaw('sql') : null;
-
-		return is_string($sql) ? $sql : $fallback;
 	}
 }

@@ -327,6 +327,10 @@ class CBPCrmChangeRequisiteActivity extends CBPCrmGetRequisitesInfoActivity
 	protected function prepareAddressFieldValues(int $requisiteId, array $rawAddressFields) : array
 	{
 		$addressFields = EntityRequisite::getAddresses($requisiteId)[$this->AddressTypeId] ?: [];
+		if ($rawAddressFields && !array_key_exists('LOC_ADDR_ID', $rawAddressFields))
+		{
+			unset($addressFields['LOC_ADDR_ID']);
+		}
 		$addressFields = array_merge($addressFields, $rawAddressFields);
 
 		if (\Bitrix\Crm\EntityAddress::isLocationModuleIncluded() && isset($addressFields['LOC_ADDR_ID']))
@@ -343,7 +347,7 @@ class CBPCrmChangeRequisiteActivity extends CBPCrmGetRequisitesInfoActivity
 	{
 		$dialog = parent::GetPropertiesDialog(...func_get_args());
 
-		return RequisiteActivityForm::configureDialog($dialog, __FILE__);
+		return RequisiteActivityForm::configureDialog($dialog, __FILE__, useRegionLabel: true);
 	}
 
 	protected static function mergeAddressValuesWithRqValues(array $currentValues): array
@@ -433,7 +437,7 @@ class CBPCrmChangeRequisiteActivity extends CBPCrmGetRequisitesInfoActivity
 
 	protected static function getAddressFieldsMap(): array
 	{
-		return RequisiteActivityForm::getAddressFieldsMap();
+		return RequisiteActivityForm::getAddressFieldsMap(true);
 	}
 
 	public static function ValidateProperties($testProperties = [], ?CBPWorkflowTemplateUser $user = null)

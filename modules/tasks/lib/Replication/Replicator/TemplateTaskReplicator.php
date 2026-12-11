@@ -2,7 +2,6 @@
 
 namespace Bitrix\Tasks\Replication\Replicator;
 
-use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Tasks\Replication\AbstractReplicator;
 use Bitrix\Tasks\Replication\CheckerInterface;
@@ -12,13 +11,13 @@ use Bitrix\Tasks\Replication\ReplicationResult;
 use Bitrix\Tasks\Replication\Template\Common\TemplateTaskChecker;
 use Bitrix\Tasks\Replication\Fake\FakeRepeater;
 use Bitrix\Tasks\Replication\Template\Common\TemplateTaskProducer;
-use Bitrix\Tasks\Replication\Template\Repetition\RegularTemplateTaskProducer;
 use Bitrix\Tasks\Replication\Repository\TemplateRepository;
 use Bitrix\Tasks\Replication\RepositoryInterface;
 
 class TemplateTaskReplicator extends AbstractReplicator
 {
 	private int $parentTaskId = 0;
+
 	public static function isEnabled(): bool
 	{
 		return true;
@@ -32,14 +31,14 @@ class TemplateTaskReplicator extends AbstractReplicator
 	public function setParentTaskId(int $taskId): static
 	{
 		$this->parentTaskId = $taskId;
+
 		return $this;
 	}
 
 	protected function getProducer(): ProducerInterface
 	{
-		return new TemplateTaskProducer($this->getRepository());
+		return $this->configureProducer(new TemplateTaskProducer($this->getRepository()));
 	}
-
 
 	protected function getRepeater(): RepeaterInterface
 	{
@@ -80,15 +79,18 @@ class TemplateTaskReplicator extends AbstractReplicator
 		$tree = $this->buildTree()[$this->entityId] ?? [];
 		foreach ($tree as $templateId)
 		{
-			$this->currentResults[] = (new $producerClass(new $repositoryClass($templateId)))
+			$producer = $this->configureProducer(new $producerClass(new $repositoryClass($templateId)));
+			$this->currentResults[] = $producer
 				->setCreatedDate(new DateTime())
 				->setParentTaskId($this->parentTaskId)
-				->produceTask();
+				->produceTask()
+			;
 		}
 
 		return $this->replicationResult
 			->merge(...$this->currentResults)
-			->writeToLog();
+			->writeToLog()
+		;
 	}
 
 	private function buildTree(): array
@@ -134,6 +136,16 @@ class TemplateTaskReplicator extends AbstractReplicator
 	private function getProducerClass(): string
 	{
 		return $this->getProducer()::class;
+	}
+
+	private function configureProducer(ProducerInterface $producer): ProducerInterface
+	{
+		if ($this->userId > 0 && $producer instanceof TemplateTaskProducer)
+		{
+			$producer->setActingUserId($this->userId);
+		}
+
+		return $producer;
 	}
 
 	private function getRepositoryClass(): string

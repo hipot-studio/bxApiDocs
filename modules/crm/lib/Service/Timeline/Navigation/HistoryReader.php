@@ -75,7 +75,7 @@ final class HistoryReader
 				if (count($items) === $limit)
 				{
 					$hasMore = $remaining > 0;
-					if (!$hasMore && count($positions) === self::BATCH_SIZE)
+					if (!$hasMore && count($positions) >= self::BATCH_SIZE)
 					{
 						$lookAhead = $this->repository->getNavigationCandidatesPage((clone $query)->setLimit(1));
 						if (!$lookAhead->isSuccess())

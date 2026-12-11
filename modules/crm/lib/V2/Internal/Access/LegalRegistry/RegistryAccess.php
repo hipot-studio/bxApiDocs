@@ -105,11 +105,30 @@ final class RegistryAccess
 		return $query->where('LEGAL_REGISTRY_ALLOWED', 1);
 	}
 
+	public function canExportCatalog(): bool
+	{
+		return $this->canReadForm() && $this->permissions->isCrmAdmin();
+	}
+
+	public function applySubjectExportScope(Query $query, string $subjectField = 'SUBJECT_ID'): Query
+	{
+		$expression = $this->subjectAccessExpression(UserPermissions::OPERATION_EXPORT);
+		$query->registerRuntimeField((new ExpressionField('LEGAL_REGISTRY_EXPORT_ALLOWED', $expression,
+			array_fill(0, substr_count($expression, '%s'), $subjectField)))->configureValueType(IntegerField::class));
+
+		return $query->where('LEGAL_REGISTRY_EXPORT_ALLOWED', 1);
+	}
+
 	/**
 	 * The placeholder is a subject ID expression supplied by an ORM ExpressionField.
 	 * Alias edges are flattened by transferSubjects, so the root is one SQL lookup.
 	 */
 	public function subjectReadExpression(): string
+	{
+		return $this->subjectAccessExpression(UserPermissions::OPERATION_READ);
+	}
+
+	private function subjectAccessExpression(string $operation): string
 	{
 		if (!$this->canReadForm())
 		{
@@ -117,8 +136,8 @@ final class RegistryAccess
 		}
 		$canonical = 'COALESCE((SELECT s.CANONICAL_ID FROM b_crm_legal_subject s WHERE s.ID = %s), %s)';
 		$current = "SELECT l.ID FROM b_crm_legal_subject_link l WHERE l.SUBJECT_ID = $canonical AND l.IS_CURRENT = 'Y'";
-		$leadSql = $this->allowedItemSql(SubjectReference::LEAD);
-		$contactSql = $this->allowedItemSql(SubjectReference::CONTACT);
+		$leadSql = $this->allowedItemSql(SubjectReference::LEAD, $operation);
+		$contactSql = $this->allowedItemSql(SubjectReference::CONTACT, $operation);
 		$forbidden = "$current AND ((l.ENTITY_TYPE_ID = 1 AND l.ENTITY_ID NOT IN ($leadSql))"
 			. " OR (l.ENTITY_TYPE_ID = 3 AND l.ENTITY_ID NOT IN ($contactSql)) OR l.ENTITY_TYPE_ID NOT IN (1,3))";
 		$attached = "(EXISTS ($current) AND NOT EXISTS ($forbidden))";
@@ -128,7 +147,7 @@ final class RegistryAccess
 	}
 
 	/** Returns a SQL predicate with no IDs materialized in PHP. */
-	private function allowedItemSql(int $type): string
+	private function allowedItemSql(int $type, string $operation): string
 	{
 		$factory = Container::getInstance()->getFactory($type);
 		if (!$factory)
@@ -144,7 +163,7 @@ final class RegistryAccess
 			$filter = $this->permissions->itemsList()->applyAvailableItemsFilter(
 				$filter,
 				[$helper->getPermissionEntityTypeForCategory($category?->getId() ?? 0)],
-				UserPermissions::OPERATION_READ,
+				$operation,
 			);
 			$model = $factory->getDataClass();
 			$queries[] = $model::query()->setSelect(['ID'])->setFilter($filter)->getQuery();

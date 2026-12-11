@@ -29,6 +29,8 @@ final class TableGroupBindingTable extends DataManager
 {
 	use DeleteByFilterTrait;
 
+	public const SORT_STEP = 10;
+
 	public static function getTableName(): string
 	{
 		return 'b_biconnector_table_group_binding';
@@ -57,6 +59,11 @@ final class TableGroupBindingTable extends DataManager
 			(new Fields\StringField('TABLE_CODE'))
 				->configureRequired()
 				->addValidator(new LengthValidator(null, 250))
+			,
+
+			(new Fields\IntegerField('SORT'))
+				->configureRequired(false)
+				->configureDefaultValue(0)
 			,
 		];
 	}

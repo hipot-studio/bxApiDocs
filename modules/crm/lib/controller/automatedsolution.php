@@ -6,6 +6,8 @@ use Bitrix\Crm\AutomatedSolution\Action\Read\Fetch;
 use Bitrix\Crm\AutomatedSolution\AutomatedSolutionManager;
 use Bitrix\Crm\AutomatedSolution\CapabilityAccessChecker;
 use Bitrix\Crm\AutomatedSolution\Entity\AutomatedSolutionTable;
+use Bitrix\Crm\AutomatedSolution\Support\Address;
+use Bitrix\Crm\AutomatedSolution\Support\TypeWorkspaces;
 use Bitrix\Crm\Feature;
 use Bitrix\Crm\Feature\AutomatedSolutionVibe;
 use Bitrix\Crm\Field;
@@ -13,6 +15,7 @@ use Bitrix\Crm\Integration\Analytics\Builder\Automation\AutomatedSolution\Create
 use Bitrix\Crm\Integration\Analytics\Builder\Automation\AutomatedSolution\DeleteEvent;
 use Bitrix\Crm\Integration\Analytics\Builder\Automation\AutomatedSolution\EditEvent;
 use Bitrix\Crm\Integration\Analytics\Dictionary;
+use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\Integration\Landing\Vibe\VibeRepository;
 use Bitrix\Crm\Restriction\RestrictionManager;
 use Bitrix\Crm\Service\Container;
@@ -112,6 +115,18 @@ final class AutomatedSolution extends Base
 				},
 			],
 
+			'ADDITIONAL_TYPE_IDS' => [
+				'TYPE' => Field::TYPE_CRM_DYNAMIC_TYPE,
+				'ATTRIBUTES' => [\CCrmFieldInfoAttr::Multiple],
+				'NORMALIZER' => static function (mixed $value): array {
+					$array = (array)$value;
+
+					Collection::normalizeArrayValuesByInt($array);
+
+					return $array;
+				},
+			],
+
 			'SOURCE_ID' => [
 				'TYPE' => Field::TYPE_INTEGER,
 				'ATTRIBUTES' => [
@@ -142,6 +157,12 @@ final class AutomatedSolution extends Base
 				'TYPE' => Field::TYPE_STRING,
 				'NORMALIZER' => static fn(mixed $value): mixed => $value,
 			];
+
+			// an explicit empty value is kept as is, so that the address check rejects it
+			$fieldsInfo['CODE'] = [
+				'TYPE' => Field::TYPE_STRING,
+				'NORMALIZER' => static fn(mixed $value): mixed => $value,
+			];
 		}
 
 		return $fieldsInfo;
@@ -162,8 +183,29 @@ final class AutomatedSolution extends Base
 			return null;
 		}
 
+		$data = $this->converter->toJson($solution);
+		if (!$this->isRest())
+		{
+			$data += $this->getAddress($solution);
+		}
+
 		return [
-			'automatedSolution' => $this->converter->toJson($solution),
+			'automatedSolution' => $data,
+		];
+	}
+
+	/**
+	 * @return array{code: ?string, url: ?string} url is a relative path without analytics parameters
+	 */
+	private function getAddress(array $solution): array
+	{
+		$code = (string)($solution['CODE'] ?? '');
+		$customSection = $code !== '' ? IntranetManager::getCustomSection($code) : null;
+		$url = $customSection ? IntranetManager::getUrlForCustomSection($customSection) : null;
+
+		return [
+			'code' => $code !== '' ? $code : null,
+			'url' => $url ? IntranetManager::getCleanUrl($url) : null,
 		];
 	}
 
@@ -250,6 +292,15 @@ final class AutomatedSolution extends Base
 			return null;
 		}
 
+		$additionalTypeIds = $this->getProvidedAdditionalTypeIds($fields, $fieldsToAdd);
+		if (
+			$additionalTypeIds !== null
+			&& !$this->checkAdditionalTypeIds($additionalTypeIds, $fieldsToAdd['TYPE_IDS'] ?? [])
+		)
+		{
+			return null;
+		}
+
 		$addResult = $this->manager->addAutomatedSolution($fieldsToAdd);
 		if (!$addResult->isSuccess())
 		{
@@ -269,6 +320,15 @@ final class AutomatedSolution extends Base
 		if (!$setTypesResult->isSuccess())
 		{
 			$this->addErrors($setTypesResult->getErrors());
+		}
+
+		if ($additionalTypeIds !== null)
+		{
+			$setAdditionalTypesResult = $this->setAdditionalTypes($solutionId, $additionalTypeIds);
+			if (!$setAdditionalTypesResult->isSuccess())
+			{
+				$this->addErrors($setAdditionalTypesResult->getErrors());
+			}
 		}
 
 		return $this->getAction($solutionId);
@@ -358,6 +418,19 @@ final class AutomatedSolution extends Base
 			return null;
 		}
 
+		$additionalTypeIds = $this->getProvidedAdditionalTypeIds($fields, $fieldsToUpdate);
+		$currentAdditionalTypeIds = array_map(
+			'intval',
+			$currentAutomatedSolutionResponse['automatedSolution']['additionalTypeIds'] ?? [],
+		);
+		if (
+			$additionalTypeIds !== null
+			&& !$this->checkAdditionalTypeIds($additionalTypeIds, $typeIds, $currentAdditionalTypeIds, $id)
+		)
+		{
+			return null;
+		}
+
 		$updateResult = $this->manager->updateAutomatedSolution($id, $fieldsToUpdate);
 		if (!$updateResult->isSuccess())
 		{
@@ -367,12 +440,27 @@ final class AutomatedSolution extends Base
 			}
 
 			$this->addErrors($updateResult->getErrors());
+			if (Address::hasAddressErrors($updateResult))
+			{
+				// a refused address changes nothing else
+				return null;
+			}
 		}
 
 		$setTypesResult = $this->setTypes($id, $fieldsToUpdate['TYPE_IDS'] ?? []);
 		if (!$setTypesResult->isSuccess())
 		{
 			$this->addErrors($setTypesResult->getErrors());
+		}
+
+		// primary types go first: a type moved from additional to primary leaves the additional set by itself
+		if ($additionalTypeIds !== null)
+		{
+			$setAdditionalTypesResult = $this->setAdditionalTypes($id, $additionalTypeIds);
+			if (!$setAdditionalTypesResult->isSuccess())
+			{
+				$this->addErrors($setAdditionalTypesResult->getErrors());
+			}
 		}
 
 		return $this->getAction($id);
@@ -527,6 +615,90 @@ final class AutomatedSolution extends Base
 		);
 	}
 
+	private function setAdditionalTypes(int $automatedSolutionId, array $additionalTypeIds): Result
+	{
+		$this->dynamicTypesMap->load([
+			'isLoadStages' => false,
+			'isLoadCategories' => false,
+		]);
+
+		$types = $this->dynamicTypesMap->getBunchOfTypesByIds($additionalTypeIds);
+
+		return $this->manager->setAdditionalTypeBindingsInAutomatedSolution(
+			$types,
+			$automatedSolutionId,
+		);
+	}
+
+	/**
+	 * Additional types are changed only when the request has the field: a left out field keeps the current set,
+	 * even if typeIds of the same request takes one of them as primary.
+	 *
+	 * @return int[]|null
+	 */
+	private function getProvidedAdditionalTypeIds(array $requestFields, array $preparedFields): ?array
+	{
+		if (!array_key_exists('ADDITIONAL_TYPE_IDS', $this->convertKeysToUpper($requestFields)))
+		{
+			return null;
+		}
+
+		return array_map('intval', $preparedFields['ADDITIONAL_TYPE_IDS'] ?? []);
+	}
+
+	private function checkAdditionalTypeIds(
+		array $additionalTypeIds,
+		array $typeIds,
+		array $currentAdditionalTypeIds = [],
+		?int $automatedSolutionId = null,
+	): bool
+	{
+		$typeIdsInBothLists = array_intersect($additionalTypeIds, array_map('intval', $typeIds));
+		if (!empty($typeIdsInBothLists))
+		{
+			$this->addError(
+				new Error(
+					'Types can not be both in typeIds and additionalTypeIds: ' . implode(', ', $typeIdsInBothLists),
+					ErrorCode::INVALID_ARG_VALUE,
+				),
+			);
+
+			return false;
+		}
+
+		$addedTypeIds = array_diff($additionalTypeIds, $currentAdditionalTypeIds);
+		$removedTypeIds = array_diff($currentAdditionalTypeIds, $additionalTypeIds);
+		if (empty($addedTypeIds) && empty($removedTypeIds))
+		{
+			return true;
+		}
+
+		if (!$this->userPermissions->automatedSolution()->canEdit($automatedSolutionId))
+		{
+			$this->addError(ErrorCode::getAccessDeniedError());
+
+			return false;
+		}
+
+		$this->dynamicTypesMap->load([
+			'isLoadStages' => false,
+			'isLoadCategories' => false,
+		]);
+
+		foreach ($this->dynamicTypesMap->getBunchOfTypesByIds($addedTypeIds) as $type)
+		{
+			// a type without a primary workplace is moved from CRM here, as if it was in typeIds
+			if (!$type->getCustomSectionId() && !$this->userPermissions->isCrmAdmin())
+			{
+				$this->addError(ErrorCode::getAccessDeniedError());
+
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	public function listAction(?array $order = null, ?array $filter = null, ?PageNavigation $pageNavigation = null): ?Page
 	{
 		if (!$this->checkPermissions())
@@ -654,6 +826,15 @@ final class AutomatedSolution extends Base
 				}
 
 				$hasPermission = $this->userPermissions->automatedSolution()->canEdit($automatedSolutionId);
+				if (
+					$hasPermission
+					&& $automatedSolutionId === $targetAutomatedSolutionId
+					&& in_array($type->getId(), $currentTypeIds, true)
+					&& !in_array($type->getId(), $typeIds, true)
+				)
+				{
+					$hasPermission = $this->canEditAutomatedSolutionToPromoteTo($type);
+				}
 			}
 			else
 			{
@@ -669,6 +850,20 @@ final class AutomatedSolution extends Base
 		}
 
 		return true;
+	}
+
+	/**
+	 * A primary type removed from the automated solution is moved to its first additional one, so that one
+	 * is changed too.
+	 */
+	private function canEditAutomatedSolutionToPromoteTo(\Bitrix\Crm\Model\Dynamic\Type $type): bool
+	{
+		$promotedId = TypeWorkspaces::normalize(
+			null,
+			$this->manager->getAdditionalAutomatedSolutionIds($type->getId()),
+		)['primary'];
+
+		return $promotedId === null || $this->userPermissions->automatedSolution()->canEdit($promotedId);
 	}
 
 	private function isTypeBoundToImportedAutomatedSolution(\Bitrix\Crm\Model\Dynamic\Type $type): bool

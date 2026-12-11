@@ -181,8 +181,15 @@ final class Task extends Base
 	 *
 	 * @restMethod tasks.task.get
 	 */
-	public function getAction(CTaskItem $task, array $select = [], array $params = []): array
+	public function getAction(CTaskItem $task, array $select = [], array $params = []): ?array
 	{
+		if (!$this->checkSelect($select))
+		{
+			$this->addError(new Error('Invalid select data'));
+
+			return null;
+		}
+
 		$params = $this->sanitizeParams($params);
 
 		$requestedSelect = $select;

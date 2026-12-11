@@ -1,5 +1,6 @@
 <?php
 
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\Type\DateTime;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED!==true)
@@ -181,6 +182,15 @@ class CrmActivityTodoComponent extends \CBitrixComponent
 		while ($activity = $activityListRaw->getNext()) {
 			$activitiesList[] = $activity;
 		}
+		// An activity of a CRM form names the form, in the subject and in the name of its type: cut by every
+		// record the activity is bound to, the bindings of the page read at once.
+		$concealment = FormActivityConcealment::forHitReader((int)\CCrmSecurityHelper::GetCurrentUserID());
+		$activitiesList = $concealment
+			->ofActivities($activitiesList, $this->namedRecords())
+		;
+		// A contact an activity is bound to is the client of the records next to it: the bindings of the page
+		// are read at once, and a contact closed to the reader in any of them is not listed.
+		$concealment->closedClientTypeIdsOfActivities(array_column($activitiesList, 'ID'));
 		$culture = \Bitrix\Main\Application::getInstance()->getContext()->getCulture();
 		$dateFormat = $culture->getShortDateFormat();
 		$timeFormat = $culture->getShortTimeFormat();
@@ -247,7 +257,7 @@ class CrmActivityTodoComponent extends \CBitrixComponent
 			}
 
 			$activity['CONTACTS'] = [];
-			$this->appendContactsIds($contacts, $activity['ID']);
+			$this->appendContactsIds($contacts, $activity['ID'], $concealment);
 
 			$activity['PROVIDER_TITLE'] = $activity['PROVIDER']::getTypeName(
 				$activity['PROVIDER_TYPE_ID'],
@@ -327,13 +337,33 @@ class CrmActivityTodoComponent extends \CBitrixComponent
 		return $filter;
 	}
 
-	private function appendContactsIds(array &$contacts, int $activityId): void
+	/**
+	 * The records the list is opened for: the reader named them himself.
+	 *
+	 * @return list<array{ENTITY_TYPE_ID: int, ENTITY_ID: int}>
+	 */
+	private function namedRecords(): array
+	{
+		$namedRecords = [];
+		foreach ($this->ids as $id)
+		{
+			$namedRecords[] = ['ENTITY_TYPE_ID' => (int)$this->typeId, 'ENTITY_ID' => (int)$id];
+		}
+
+		return $namedRecords;
+	}
+
+	private function appendContactsIds(array &$contacts, int $activityId, FormActivityConcealment $concealment): void
 	{
 		$contactTypeId = \CCrmOwnerType::Contact;
+		$namedRecords = $this->namedRecords();
 
 		foreach (\CCrmActivity::GetBindings($activityId) as $binding)
 		{
-			if ((int)$binding['OWNER_TYPE_ID'] === $contactTypeId)
+			if (
+				(int)$binding['OWNER_TYPE_ID'] === $contactTypeId
+				&& !$concealment->isClientHidden($activityId, $contactTypeId, (int)$binding['OWNER_ID'], $namedRecords)
+			)
 			{
 				if (!isset($contacts[$binding['OWNER_ID']]))
 				{

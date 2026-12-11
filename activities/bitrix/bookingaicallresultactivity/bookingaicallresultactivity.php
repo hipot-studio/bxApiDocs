@@ -23,11 +23,13 @@ class CBPBookingAiCallResultActivity extends CBPActivity
 			'Title' => '',
 			'BookingMessageId' => null,
 			'CallResult' => null,
+			'CallResultCode' => null,
 		];
 
 		$this->setPropertiesTypes([
 			'BookingMessageId' => ['Type' => FieldType::INT],
 			'CallResult' => ['Type' => FieldType::STRING],
+			'CallResultCode' => ['Type' => FieldType::STRING],
 		]);
 	}
 
@@ -81,7 +83,7 @@ class CBPBookingAiCallResultActivity extends CBPActivity
 		}
 		else
 		{
-			$sender->markFailed($bookingMessageId);
+			$sender->markFailed($bookingMessageId, callResultCode: (string)$this->CallResultCode);
 			$this->WriteToTrackingService(Loc::getMessage('BOOKING_AICR_TRACK_FAILED'));
 		}
 

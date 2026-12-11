@@ -18,6 +18,7 @@ use CDBResult;
 use Bitrix\Crm\Order\Permissions\Order;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyMobileWebConcealment;
 
 /**
  * Class Element
@@ -215,13 +216,16 @@ class Element
 				false,
 				false,
 				$hasNameFormatter
-					? ['ID', 'HONORIFIC', 'NAME', 'SECOND_NAME', 'LAST_NAME', 'COMPANY_TITLE', 'PHOTO']
-					: ['ID', 'FULL_NAME', 'COMPANY_TITLE', 'PHOTO']
+					? ['ID', 'HONORIFIC', 'NAME', 'SECOND_NAME', 'LAST_NAME', 'COMPANY_TITLE', 'PHOTO', 'CATEGORY_ID']
+					: ['ID', 'FULL_NAME', 'COMPANY_TITLE', 'PHOTO', 'CATEGORY_ID']
 			);
 
+			// A chosen record is told without what is closed to the reader in its own pipeline: its picture, company.
+			$concealment = new LegacyMobileWebConcealment();
 			$ar = [];
 			while($contact = $contacts->Fetch())
 			{
+				$contact = $concealment->withEmptiedClosedValuesOfHolder($contact, CCrmOwnerType::Contact);
 				$imageUrl = '';
 
 				if(isset($contact['PHOTO']) && $contact['PHOTO'] > 0)
@@ -292,9 +296,13 @@ class Element
 				$selectFields
 			);
 
+			// A chosen record is told without what is closed to the reader: its logo, type, industry. The legacy query
+			// knows no pipeline of a company, so it is cut by the union over the pipelines.
+			$concealment = new LegacyMobileWebConcealment();
 			$ar = [];
 			while($company = $companies->Fetch())
 			{
+				$company = $concealment->withEmptiedClosedValuesOfHolder($company, CCrmOwnerType::Company);
 				$imageUrl = '';
 				if(isset($company['LOGO']) && $company['LOGO'] > 0)
 				{
@@ -353,7 +361,7 @@ class Element
 			!empty($selected['DEAL'])
 		)
 		{
-			$selectFields = ['ID', 'TITLE', 'STAGE_ID', 'COMPANY_TITLE', 'CONTACT_FULL_NAME'];
+			$selectFields = ['ID', 'TITLE', 'STAGE_ID', 'COMPANY_TITLE', 'CONTACT_FULL_NAME', 'CATEGORY_ID'];
 			$ar = [];
 			$deals = CCrmDeal::GetList(
 				['ID' => 'DESC'],
@@ -361,8 +369,11 @@ class Element
 				$selectFields
 			);
 
+			// A chosen deal is told without its client where the client is closed to the reader in its pipeline.
+			$concealment = new LegacyMobileWebConcealment();
 			while($deal = $deals->Fetch())
 			{
+				$deal = $concealment->withEmptiedClosedValuesOfHolder($deal, CCrmOwnerType::Deal);
 				$deal['SID'] = ($result['PREFIX'] === 'Y' ? 'D_' . $deal['ID'] : $deal['ID']);
 
 				$isSelected = self::getIsSelectedValue($result, $params, $deal);
@@ -443,8 +454,11 @@ class Element
 				$selectFields
 			);
 
+			// A chosen quote is told without its client where the client is closed to the reader.
+			$concealment = new LegacyMobileWebConcealment();
 			while($quote = $quotes->Fetch())
 			{
+				$quote = $concealment->withEmptiedClosedValuesOfHolder($quote, CCrmOwnerType::Quote);
 				$quote['SID'] = ($result['PREFIX'] === 'Y' ? 'Q_' . $quote['ID'] : $quote['ID']);
 
 				$isSelected = self::getIsSelectedValue($result, $params, $quote);
@@ -583,12 +597,25 @@ class Element
 					['@ID' => $topIdList, 'CHECK_PERMISSIONS' => 'N'],
 					false,
 					false,
-					['ID', 'HONORIFIC', 'NAME', 'SECOND_NAME', 'LAST_NAME', 'FULL_NAME', 'COMPANY_TITLE', 'PHOTO']
+					[
+						'ID',
+						'HONORIFIC',
+						'NAME',
+						'SECOND_NAME',
+						'LAST_NAME',
+						'FULL_NAME',
+						'COMPANY_TITLE',
+						'PHOTO',
+						'CATEGORY_ID',
+					]
 				);
 			}
 
+			// A record is offered without what is closed to the reader in its own pipeline: its picture, its company.
+			$concealment = new LegacyMobileWebConcealment();
 			while($contact = $contacts->Fetch())
 			{
+				$contact = $concealment->withEmptiedClosedValuesOfHolder($contact, CCrmOwnerType::Contact);
 				$imageUrl = '';
 				if(isset($contact['PHOTO']) && $contact['PHOTO'] > 0)
 				{
@@ -664,15 +691,18 @@ class Element
 					['@ID' => $topIdList, 'CHECK_PERMISSIONS' => 'N'],
 					false,
 					false,
-					['ID', 'TITLE', 'COMPANY_TYPE', 'INDUSTRY', 'LOGO']
+					['ID', 'TITLE', 'COMPANY_TYPE', 'INDUSTRY', 'LOGO', 'CATEGORY_ID']
 				);
 			}
 
 			$companyTypeList = CCrmStatus::GetStatusListEx('COMPANY_TYPE');
 			$companyIndustryList = CCrmStatus::GetStatusListEx('INDUSTRY');
 
+			// A record is offered without what is closed to the reader in its own pipeline: its logo, type, industry.
+			$concealment = new LegacyMobileWebConcealment();
 			while($company = $companies->Fetch())
 			{
+				$company = $concealment->withEmptiedClosedValuesOfHolder($company, CCrmOwnerType::Company);
 				$imageUrl = '';
 				if(isset($company['LOGO']) && $company['LOGO'] > 0)
 				{
@@ -745,7 +775,7 @@ class Element
 						['@ID' => $topIdList, 'CHECK_PERMISSIONS' => 'N'],
 						false,
 						false,
-						['ID', 'TITLE', 'STAGE_ID', 'COMPANY_TITLE', 'CONTACT_FULL_NAME']
+						['ID', 'TITLE', 'STAGE_ID', 'COMPANY_TITLE', 'CONTACT_FULL_NAME', 'CATEGORY_ID']
 					);
 				}
 			}
@@ -756,12 +786,15 @@ class Element
 					[],
 					false,
 					['nTopCount' => self::ELEMENTS_LIMIT],
-					['ID', 'TITLE', 'STAGE_ID', 'COMPANY_TITLE', 'CONTACT_FULL_NAME']
+					['ID', 'TITLE', 'STAGE_ID', 'COMPANY_TITLE', 'CONTACT_FULL_NAME', 'CATEGORY_ID']
 				);
 			}
 
+			// A deal is offered without its client where the client is closed to the reader in its pipeline.
+			$concealment = new LegacyMobileWebConcealment();
 			while($deal = $deals->Fetch())
 			{
+				$deal = $concealment->withEmptiedClosedValuesOfHolder($deal, CCrmOwnerType::Deal);
 				$deal['SID'] = ($result['PREFIX'] === 'Y' ? 'D_' . $deal['ID'] : $deal['ID']);
 
 				$isSelected = self::getIsSelectedValue($result, $params, $deal);

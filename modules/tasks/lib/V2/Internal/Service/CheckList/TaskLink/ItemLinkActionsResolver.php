@@ -12,7 +12,7 @@ use Bitrix\Tasks\V2\Internal\Entity;
 use Bitrix\Tasks\V2\Internal\Repository\TaskRepositoryInterface;
 
 /**
- * Resolves creation by item permissions; other link actions retain their existing permission rules.
+ * Resolves creation by item permissions, unlinking by source task permissions and deletion by derived task rights.
  */
 class ItemLinkActionsResolver
 {
@@ -72,7 +72,6 @@ class ItemLinkActionsResolver
 				)
 			;
 
-
 			$actions[$itemId] = new Entity\CheckList\ItemLinkActions(
 				createTask: $canCreateFromItem,
 				unlink: $canEdit && $hasLink,
@@ -96,6 +95,10 @@ class ItemLinkActionsResolver
 	/**
 	 * A derived task is born of the initiator into the project of the source task, and the right to create it
 	 * does not depend on the item, so it is decided once for the whole answer.
+	 *
+	 * The rule of creation answers the same for every item of one checklist, which is why the draft asked here
+	 * carries no item at all. Should that rule ever start to read the item itself, this answer has to be asked
+	 * per item instead.
 	 */
 	private function canCreateTask(int $sourceTaskId, int $userId): bool
 	{

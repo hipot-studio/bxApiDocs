@@ -18,7 +18,7 @@ class DeleteRelatedTaskTemplateCommand extends AbstractCommand
 		public readonly int $templateId,
 		#[PositiveNumber]
 		public readonly int $relatedTaskId,
-		public readonly bool $useConsistency = false,
+		public readonly bool $useConsistency = true,
 	)
 	{
 	}

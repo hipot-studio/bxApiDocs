@@ -149,7 +149,7 @@ class Contact extends CrmEntityDataProvider
 			unset($this->fields['CONTACT']);
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	protected function fetchData()

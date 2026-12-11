@@ -10,6 +10,8 @@ Main\Localization\Loc::loadMessages(__FILE__);
 
 class DealController extends BaseController
 {
+	private const CONTACT_IDS_ORDER_SLOT = 'CONTACT_IDS_ORDER';
+
 	use ActivityControllerMixin;
 	use ProductRowControllerMixin;
 	use ObserverControllerMixin;
@@ -266,6 +268,14 @@ class DealController extends BaseController
 		$recyclingEntity->setUserFieldEntityId(\CCrmDeal::GetUserFieldEntityID());
 
 		$slots = isset($entityData['SLOTS']) && is_array($entityData['SLOTS']) ? $entityData['SLOTS'] : array();
+		if (
+			Crm\Feature::enabled(Crm\Feature\ClientBlockFields::class)
+			&& isset($slots['CONTACT_IDS'])
+			&& is_array($slots['CONTACT_IDS'])
+		)
+		{
+			$slots[self::CONTACT_IDS_ORDER_SLOT] = $slots['CONTACT_IDS'];
+		}
 		$relations = DealRelationManager::getInstance()->buildCollection($entityID, $slots);
 		foreach($slots as $slotKey => $slotData)
 		{
@@ -352,6 +362,17 @@ class DealController extends BaseController
 		$relationMap->build();
 
 		DealRelationManager::getInstance()->prepareRecoveryFields($fields, $relationMap);
+		if (
+			Crm\Feature::enabled(Crm\Feature\ClientBlockFields::class)
+			&& isset($fields['CONTACT_IDS'])
+			&& is_array($fields['CONTACT_IDS'])
+		)
+		{
+			$fields['CONTACT_IDS'] = $this->applyContactIDsOrder(
+				$fields['CONTACT_IDS'],
+				$slots[self::CONTACT_IDS_ORDER_SLOT] ?? null,
+			);
+		}
 
 		$userFields = $this->restoreUserFieldsFromRecycleBin($params['UF'] ?? [], $recyclingEntityID);
 
@@ -553,5 +574,41 @@ class DealController extends BaseController
 		}
 
 		return $fields;
+	}
+
+	private function applyContactIDsOrder(array $contactIDs, mixed $contactIDsOrder): array
+	{
+		if (!is_array($contactIDsOrder) || empty($contactIDsOrder))
+		{
+			return $contactIDs;
+		}
+
+		$orderedContactIDs = [];
+		$remainingContactIDs = array_fill_keys($contactIDs, true);
+		$seenContactIDs = [];
+		foreach ($contactIDsOrder as $contactID)
+		{
+			if (!is_int($contactID) || $contactID <= 0 || isset($seenContactIDs[$contactID]))
+			{
+				return $contactIDs;
+			}
+
+			$seenContactIDs[$contactID] = true;
+			if (isset($remainingContactIDs[$contactID]))
+			{
+				$orderedContactIDs[] = $contactID;
+				unset($remainingContactIDs[$contactID]);
+			}
+		}
+
+		foreach ($contactIDs as $contactID)
+		{
+			if (isset($remainingContactIDs[$contactID]))
+			{
+				$orderedContactIDs[] = $contactID;
+			}
+		}
+
+		return $orderedContactIDs;
 	}
 }

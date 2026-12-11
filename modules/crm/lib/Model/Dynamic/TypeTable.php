@@ -2,13 +2,18 @@
 
 namespace Bitrix\Crm\Model\Dynamic;
 
+use Bitrix\Crm\Agent\DynamicPersonIndexRebuild;
+use Bitrix\Crm\Agent\Duplicate\Search\SearchTypeCleanerAgent;
+use Bitrix\Crm\AutomatedSolution\Entity\AutomatedSolutionAdditionalTypeTable;
 use Bitrix\Crm\AutomatedSolution\Entity\AutomatedSolutionTable;
 use Bitrix\Crm\Automation\Trigger\Entity\TriggerTable;
 use Bitrix\Crm\Binding\EntityContactTable;
 use Bitrix\Crm\Category\PermissionEntityTypeHelper;
 use Bitrix\Crm\Conversion\Entity\EntityConversionMapTable;
 use Bitrix\Crm\EventRelationsTable;
+use Bitrix\Crm\Feature\SmartProcessPerson;
 use Bitrix\Crm\Field;
+use Bitrix\Crm\FieldMultiTable;
 use Bitrix\Crm\Integration;
 use Bitrix\Crm\Integration\IntranetManager;
 use Bitrix\Crm\MessageSender\CustomTemplate\CrmZone;
@@ -16,6 +21,8 @@ use Bitrix\Crm\Model\AssignedTable;
 use Bitrix\Crm\Model\FieldContentTypeTable;
 use Bitrix\Crm\Model\ItemCategoryTable;
 use Bitrix\Crm\Model\LastCommunicationTable;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
+use Bitrix\Crm\MultiValueStoreService;
 use Bitrix\Crm\Observer\Entity\ObserverTable;
 use Bitrix\Crm\ProductRowTable;
 use Bitrix\Crm\Recycling\DynamicController;
@@ -25,15 +32,21 @@ use Bitrix\Crm\Security\Role\Utils\RolePermissionLogContext;
 use Bitrix\Crm\SequenceService;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory\Dynamic;
+use Bitrix\Crm\Service\PersonPhotoService;
+use Bitrix\Crm\Service\PersonPhotoTransactionLevel;
 use Bitrix\Crm\Service\Timeline\Monitor;
 use Bitrix\Crm\StatusTable;
 use Bitrix\Crm\Timeline\TimelineEntry;
 use Bitrix\Crm\V2\Internal\Integration\Rest\V3\SchemaCacheInvalidator;
 use Bitrix\Crm\V2\Internal\Service\Ai\FieldFillPolicyService;
+use Bitrix\Crm\V2\Internal\Service\Binding;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SystemFieldSettingsPurger;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentNullException;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\DB\SqlExpression;
+use Bitrix\Main\DB\SqlException;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\InvalidOperationException;
@@ -80,6 +93,7 @@ class TypeTable extends UserField\Internal\TypeDataManager
 	protected const NAME_RANDOM_STRING_LENGTH = 10;
 
 	private static bool $skipEvents = false;
+	private static array $photoDeleteScopes = [];
 
 	public static function getTableName(): string
 	{
@@ -240,6 +254,11 @@ class TypeTable extends UserField\Internal\TypeDataManager
 			->configureDefaultValue('N')
 			->configureRequired()
 			->configureTitle(Loc::getMessage('CRM_TYPE_TYPE_IS_COUNTERS_ENABLED_TITLE'));
+		$fieldsMap[] = (new ORM\Fields\BooleanField('IS_MULTIFIELDS_ENABLED'))
+			->configureStorageValues('N', 'Y')
+			->configureDefaultValue('N')
+			->configureRequired()
+			->configureTitle(Loc::getMessage('CRM_TYPE_TYPE_IS_MULTIFIELDS_ENABLED_TITLE'));
 		$fieldsMap[] = (new ORM\Fields\DatetimeField('CREATED_TIME'))
 			->configureTitle(Loc::getMessage('CRM_COMMON_CREATED_TIME'))
 			->configureRequired()
@@ -291,6 +310,12 @@ class TypeTable extends UserField\Internal\TypeDataManager
 			->configureDefaultValue('N')
 			->configureRequired()
 			->configureTitle(Loc::getMessage('CRM_TYPE_TYPE_IS_CREATE_BY_FORM_ENABLED_TITLE'))
+		;
+		$fieldsMap[] = (new ORM\Fields\BooleanField('IS_PERSON_ENABLED'))
+			->configureStorageValues('N', 'Y')
+			->configureDefaultValue('N')
+			->configureRequired()
+			->configureTitle(Loc::getMessage('CRM_TYPE_TYPE_IS_PERSON_ENABLED_TITLE'))
 		;
 
 		return $fieldsMap;
@@ -361,11 +386,75 @@ class TypeTable extends UserField\Internal\TypeDataManager
 		;
 	}
 
+	private static function getBindingUsageRefusal(&$primary): ?ORM\Data\DeleteResult
+	{
+		if (static::$skipEvents)
+		{
+			return null;
+		}
+
+		static::normalizePrimary($primary);
+		static::validatePrimary($primary);
+		$entity = static::getEntity();
+		$primaryAsString = ORM\Objectify\EntityObject::sysSerializePrimary($primary, $entity);
+		$continueDeleting = false;
+		try
+		{
+			try
+			{
+				$type = static::query()->setSelect(['ENTITY_TYPE_ID'])
+					->where('ID', $primary['ID'])->setCacheTtl(0)->fetch()
+				;
+			}
+			catch (SqlException)
+			{
+				return (new ORM\Data\DeleteResult())->addError(
+					Binding\FailureFactory::create(Binding\ErrorCode::STORAGE_FAILED),
+				);
+			}
+			if ($type)
+			{
+				$guard = (new Binding\TypeDeletionGuard())->check((int)$type['ENTITY_TYPE_ID']);
+				if (!$guard->isSuccess())
+				{
+					return (new ORM\Data\DeleteResult())->addErrors($guard->getErrors());
+				}
+			}
+
+			$continueDeleting = true;
+
+			return null;
+		}
+		finally
+		{
+			if (!$continueDeleting)
+			{
+				unset(static::$currentDeletingObjects[$entity->getDataClass()][$primaryAsString]);
+			}
+		}
+	}
+
 	public static function onBeforeAdd(Event $event): ORM\EventResult
 	{
 		$fields = $event->getParameter('fields');
 		$result = new ORM\EventResult();
 		$modifiedFields = [];
+		$object = $event->getParameter('object');
+		$entityTypeId = $fields['ENTITY_TYPE_ID'] ?? 0;
+		if ($entityTypeId <= 0 && $object instanceof Type)
+		{
+			$entityTypeId = $object->getEntityTypeId();
+		}
+		$personCapabilityError = static::getPersonCapabilityError(
+			$fields,
+			(int)$entityTypeId,
+		);
+		if ($personCapabilityError !== null)
+		{
+			$result->addError($personCapabilityError);
+
+			return $result;
+		}
 
 		if(!empty($fields['NAME']))
 		{
@@ -377,6 +466,18 @@ class TypeTable extends UserField\Internal\TypeDataManager
 		}
 		$modifiedFields['IS_INITIALIZED'] = false;
 		$result->modifyFields($modifiedFields);
+
+		$isMultifieldsEnabled = $fields['IS_MULTIFIELDS_ENABLED'] ?? false;
+		if (
+			!empty($fields['ENTITY_TYPE_ID'])
+			&& ($isMultifieldsEnabled === true || $isMultifieldsEnabled === 'Y')
+			&& !MultifieldsSchema::getInstance()->isReady((int)$fields['ENTITY_TYPE_ID'])
+		)
+		{
+			$result->addError(static::getEnablingMultifieldsSchemaNotReadyError());
+
+			return $result;
+		}
 
 		if (!empty($fields['ENTITY_TYPE_ID']))
 		{
@@ -405,10 +506,18 @@ class TypeTable extends UserField\Internal\TypeDataManager
 	public static function onAfterAdd(Event $event): ORM\EventResult
 	{
 		$type = $event->getParameter('object');
-
 		Container::getInstance()->getDynamicTypesMap()->invalidateTypesCollectionCache();
 		Container::getInstance()->registerType($type->getEntityTypeId(), $type);
-		$result = parent::onAfterAdd($event);
+		$isMultifieldsEnabled = $event->getParameter('fields')['IS_MULTIFIELDS_ENABLED'] ?? false;
+		self::syncMultifieldsFlag(
+			(int)$type->getEntityTypeId(),
+			$isMultifieldsEnabled === true || $isMultifieldsEnabled === 'Y',
+		);
+		$entity = static::compileEntity($type->getId());
+		$dataClass = $entity->getDataClass();
+		$connection = $entity->getConnection();
+		$connection->runDdl($dataClass::buildCreateTable());
+		$result = new ORM\EventResult();
 
 		if (!$result->getErrors())
 		{
@@ -420,8 +529,14 @@ class TypeTable extends UserField\Internal\TypeDataManager
 
 			$type->set('IS_INITIALIZED', true);
 			static::$skipEvents = true;
-			static::update($type->getId(), ['IS_INITIALIZED' => true]);
-			static::$skipEvents = false;
+			try
+			{
+				$initializationResult = static::update($type->getId(), ['IS_INITIALIZED' => true]);
+			}
+			finally
+			{
+				static::$skipEvents = false;
+			}
 
 			Container::getInstance()->getDynamicTypesMap()->invalidateTypesCollectionCache(); // clear cache again to avoid invalid cached TABLE_NAME field value
 
@@ -430,6 +545,10 @@ class TypeTable extends UserField\Internal\TypeDataManager
 
 			static::clearBindingMenuCache();
 			static::clearRestCache();
+			if ($initializationResult->isSuccess() && $type->getIsPersonEnabled())
+			{
+				static::requirePersonIndexSuccess(DynamicPersonIndexRebuild::schedule($type->getEntityTypeId()));
+			}
 		}
 
 		return $result;
@@ -451,6 +570,9 @@ class TypeTable extends UserField\Internal\TypeDataManager
 			return $result;
 		}
 		static::getTemporaryStorage()->saveData($primary, $typeData);
+		$entityTypeId = (int)$typeData['ENTITY_TYPE_ID'];
+		$personIndexResult = \CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+			? DynamicPersonIndexRebuild::onTypeDeleted($entityTypeId) : new Result();
 
 		static::deleteItemIndexTable($typeData);
 		static::deleteItemFieldsContextTable($typeData);
@@ -459,10 +581,10 @@ class TypeTable extends UserField\Internal\TypeDataManager
 			 \CCrmOwnerType::ResolveName($typeData['ENTITY_TYPE_ID'] ?? '')
 		);
 
-		$entityTypeId = (int)$typeData['ENTITY_TYPE_ID'];
-
 		Option::delete('crm', ['name' => '~last_activity_columns_alter_success_' . $entityTypeId]);
 		Option::delete('crm', ['name' => '~is_recurring_column_alter_success_' . $entityTypeId]);
+		Option::delete('crm', ['name' => '~multifields_columns_alter_success_' . $entityTypeId]);
+		Option::delete('crm', ['name' => '~person_fields_columns_alter_success_' . $entityTypeId]);
 		FieldContentTypeTable::deleteByEntityTypeId($entityTypeId);
 		EventRelationsTable::deleteByEntityType(\CCrmOwnerType::ResolveName($entityTypeId));
 		TimelineEntry::deleteByAssociatedEntityType($entityTypeId);
@@ -472,10 +594,29 @@ class TypeTable extends UserField\Internal\TypeDataManager
 		EntityConversionMapTable::deleteByEntityTypeId($entityTypeId);
 		EntityRelationTable::deleteByEntityTypeId($entityTypeId);
 		IntranetManager::deleteCustomPagesByEntityTypeId($entityTypeId);
+		AutomatedSolutionAdditionalTypeTable::deleteByTypeId(
+			(int)static::getTemporaryStorage()->getIdByPrimary($primary),
+		);
 		FieldFillPolicyService::getInstance()->clearByEntityTypeId($entityTypeId);
 		CrmZone::cleanupTemplatesByEntityType($entityTypeId);
+		if (EntityType::isValid($entityTypeId))
+		{
+			(new SystemFieldSettingsPurger())->purgeEntityType(EntityType::fromId($entityTypeId));
+		}
+		FieldMultiTable::deleteByEntityIds([
+			OwnerEntityIdConverter::toEntityId($entityTypeId),
+			OwnerEntityIdConverter::toEntityId(\CCrmOwnerType::getSuspendedDynamicTypeId($entityTypeId)),
+		]);
 
-		DynamicController::getInstance($entityTypeId)->eraseAll();
+		$scopeKey = static::class . ':' . (int)$typeData['ID'];
+		if (isset(self::$photoDeleteScopes[$scopeKey]) && Application::getConnection()->getType() === 'mysql')
+		{
+			self::$photoDeleteScopes[$scopeKey]['pendingErase'] = true;
+		}
+		else
+		{
+			DynamicController::getInstance($entityTypeId)->eraseAll();
+		}
 
 		static::deleteEntityAutomation($entityTypeId);
 
@@ -511,7 +652,15 @@ class TypeTable extends UserField\Internal\TypeDataManager
 		{
 			$result->addError($error);
 		}
+
+		$searchCleanupResult = SearchTypeCleanerAgent::processTypeDeletion($entityTypeId);
+		foreach ($searchCleanupResult->getErrors() as $error)
+		{
+			$result->addError(new ORM\EntityError($error->getMessage(), $error->getCode()));
+		}
+
 		// @todo purge user fields settings!
+		static::requirePersonIndexSuccess($personIndexResult);
 
 		return $result;
 	}
@@ -695,6 +844,17 @@ class TypeTable extends UserField\Internal\TypeDataManager
 		}
 		static::getTemporaryStorage()->saveData($id, $typeData);
 		$entityTypeId = (int)$typeData['ENTITY_TYPE_ID'];
+		$personCapabilityError = static::getPersonCapabilityError(
+			$fields,
+			$entityTypeId,
+			static::isPersonEnabledValue($typeData['IS_PERSON_ENABLED'] ?? 'N'),
+		);
+		if ($personCapabilityError !== null)
+		{
+			$result->addError($personCapabilityError);
+
+			return $result;
+		}
 		if(isset($fields['ENTITY_TYPE_ID']))
 		{
 			if($entityTypeId !== (int)$fields['ENTITY_TYPE_ID'])
@@ -740,6 +900,16 @@ class TypeTable extends UserField\Internal\TypeDataManager
 				$result->addError(new ORM\EntityError(Loc::getMessage('CRM_TYPE_TABLE_DISABLING_RECYCLEBIN_WHILE_NOT_EMPTY')));
 			}
 		}
+		// if trying to enable multifields
+		if (
+			isset($fields['IS_MULTIFIELDS_ENABLED'])
+			&& $isTrue($fields['IS_MULTIFIELDS_ENABLED'])
+			&& !$isTrue($typeData['IS_MULTIFIELDS_ENABLED'] ?? false)
+			&& !MultifieldsSchema::getInstance()->isReady($entityTypeId)
+		)
+		{
+			$result->addError(static::getEnablingMultifieldsSchemaNotReadyError());
+		}
 
 		$result->modifyFields([
 			'UPDATED_TIME' => new DateTime(),
@@ -747,6 +917,11 @@ class TypeTable extends UserField\Internal\TypeDataManager
 		]);
 
 		return $result;
+	}
+
+	private static function getEnablingMultifieldsSchemaNotReadyError(): ORM\EntityError
+	{
+		return new ORM\EntityError(Loc::getMessage('CRM_TYPE_TABLE_ENABLING_MULTIFIELDS_SCHEMA_NOT_READY'));
 	}
 
 	protected static function getFieldIsNotChangeableError(string $fieldName): ORM\EntityError
@@ -779,6 +954,22 @@ class TypeTable extends UserField\Internal\TypeDataManager
 			return new EventResult();
 		}
 		static::getTemporaryStorage()->saveData($id, $oldData);
+		$entityTypeId = (int)$oldData['ENTITY_TYPE_ID'];
+		$isPersonFlagChanged = array_key_exists('IS_PERSON_ENABLED', $data)
+			&& static::isPersonEnabledValue($data['IS_PERSON_ENABLED'])
+				!== static::isPersonEnabledValue($oldData['IS_PERSON_ENABLED'] ?? 'N');
+		if (array_key_exists('IS_MULTIFIELDS_ENABLED', $data))
+		{
+			$isMultifieldsEnabled = $data['IS_MULTIFIELDS_ENABLED'];
+			self::syncMultifieldsFlag(
+				(int)$oldData['ENTITY_TYPE_ID'],
+				$isMultifieldsEnabled === true || $isMultifieldsEnabled === 'Y',
+			);
+		}
+		if ($isPersonFlagChanged)
+		{
+			Container::getInstance()->invalidateTypeRuntimeCache($id, $entityTypeId);
+		}
 
 		if (isset($data['TABLE_NAME']) && $data['TABLE_NAME'] !== $oldData['TABLE_NAME'])
 		{
@@ -830,7 +1021,48 @@ class TypeTable extends UserField\Internal\TypeDataManager
 			static::clearRestCacheIfSchemaAffected($data, $oldData);
 		}
 
-		return parent::onAfterUpdate($event);
+		$result = parent::onAfterUpdate($event);
+		if ($isPersonFlagChanged)
+		{
+			static::requirePersonIndexSuccess(DynamicPersonIndexRebuild::schedule((int)$oldData['ENTITY_TYPE_ID']));
+		}
+		elseif (array_key_exists('IS_PERSON_ENABLED', $data))
+		{
+			static::requirePersonIndexSuccess(
+				DynamicPersonIndexRebuild::resumePendingSchedule((int)$oldData['ENTITY_TYPE_ID']),
+			);
+		}
+
+		return $result;
+	}
+
+	private static function requirePersonIndexSuccess(Result $result): void
+	{
+		if (!$result->isSuccess())
+		{
+			throw new InvalidOperationException(implode('; ', $result->getErrorMessages()));
+		}
+	}
+
+	private static function syncMultifieldsFlag(int $entityTypeId, bool $isEnabled): void
+	{
+		$serviceLocator = ServiceLocator::getInstance();
+
+		// The object of an event is a clone: the registered Type is synced whoever wrote the row, so its getter,
+		// toJson and the multifields capability give the written value; for the saving instance it is sysPostSave.
+		$typeIdentifier = Container::getIdentifierByClassName(Type::class, ['entityTypeId', $entityTypeId]);
+		if ($serviceLocator->has($typeIdentifier))
+		{
+			$type = $serviceLocator->get($typeIdentifier);
+			$type->sysSetActual('IS_MULTIFIELDS_ENABLED', $isEnabled);
+			$type->sysReset('IS_MULTIFIELDS_ENABLED');
+		}
+
+		$factoryIdentifier = Container::getIdentifierByClassName(Dynamic::class, [$entityTypeId]);
+		if ($serviceLocator->has($factoryIdentifier))
+		{
+			$serviceLocator->get($factoryIdentifier)->clearFieldsCollectionCache();
+		}
 	}
 
 	protected static function getItemTableName(string $suffix): string
@@ -968,6 +1200,226 @@ class TypeTable extends UserField\Internal\TypeDataManager
 		}
 	}
 
+	public static function delete($primary)
+	{
+		$refusal = static::getBindingUsageRefusal($primary);
+		if ($refusal !== null)
+		{
+			return $refusal;
+		}
+
+		static::normalizePrimary($primary);
+		static::validatePrimary($primary);
+		$id = (int)$primary['ID'];
+		$key = static::class . ':' . $id;
+		if (isset(self::$photoDeleteScopes[$key]))
+		{
+			return (new ORM\Data\DeleteResult())->addError(new Error('PHOTO_STORAGE_FAILED', 'PHOTO_STORAGE_FAILED'));
+		}
+		$preflight = static::getByPrimary($id)->fetchObject();
+		if (!$preflight || !\CCrmOwnerType::isPossibleDynamicTypeId((int)$preflight->getEntityTypeId()))
+		{
+			return parent::delete($primary);
+		}
+		$failure = static fn(): ORM\Data\DeleteResult => (new ORM\Data\DeleteResult())->addError(
+			new Error('PHOTO_STORAGE_FAILED', 'PHOTO_STORAGE_FAILED'),
+		);
+		$connection = Application::getConnection();
+		$depth = PersonPhotoTransactionLevel::read($connection);
+		if ($depth === null || !in_array($connection->getType(), ['mysql', 'pgsql'], true))
+		{
+			return $failure();
+		}
+		self::$photoDeleteScopes[$key] = ['entered' => false, 'data' => null, 'pendingErase' => false];
+		$owned = $depth === 0;
+		$savepoint = 'crm_type_' . bin2hex(random_bytes(12));
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		$parentThrowable = null;
+		$parentDelegated = false;
+		try
+		{
+			if ($owned)
+			{
+				$connection->startTransaction();
+			}
+			try
+			{
+				if (!$owned || $connection->getType() === 'mysql')
+				{
+					$connection->queryExecute('SAVEPOINT ' . $savepoint);
+				}
+				$query = static::query()->setSelect(['*'])->where('ID', $id);
+				$rows = $connection->query($query->getQuery(true) . ' FOR UPDATE');
+				$rows->setReplacedAliases($query->getReplacedAliases());
+				$type = (new ORM\Query\Result($query, $rows))->fetchObject();
+				if (!$type || !\CCrmOwnerType::isPossibleDynamicTypeId((int)$type->getEntityTypeId()))
+				{
+					$result = $failure();
+				}
+				else
+				{
+					self::$photoDeleteScopes[$key]['data'] = $type->collectValues();
+					// Native after-delete consumers need the fields after the row has been removed.
+					static::setCurrentDeletingObject($type);
+					$parentDelegated = true;
+					$result = parent::delete($primary);
+				}
+			}
+			catch (\Throwable $throwable)
+			{
+				if ($parentDelegated)
+				{
+					$parentThrowable = $throwable;
+				}
+				$result = $failure();
+			}
+			$entered = self::$photoDeleteScopes[$key]['entered'];
+			$preserve = $entered && $connection->getType() === 'mysql';
+			$savepointRolledBack = false;
+			if (!$result->isSuccess() && $preserve)
+			{
+				try
+				{
+					$connection->queryExecute('ROLLBACK TO SAVEPOINT ' . $savepoint);
+					$savepointRolledBack = true;
+					$preserve = false;
+				}
+				catch (\Throwable)
+				{
+					// MySQL discards savepoints at an implicit DDL commit.
+				}
+			}
+			$rollback = !$result->isSuccess() && !$preserve;
+			if ($owned)
+			{
+				$rollback ? $connection->rollbackTransaction() : $connection->commitTransaction();
+			}
+			elseif (!$preserve)
+			{
+				if ($rollback && !$savepointRolledBack)
+				{
+					$connection->queryExecute('ROLLBACK TO SAVEPOINT ' . $savepoint);
+				}
+				$connection->queryExecute('RELEASE SAVEPOINT ' . $savepoint);
+			}
+			if (!$rollback && self::$photoDeleteScopes[$key]['pendingErase'])
+			{
+				$typeId = (int)self::$photoDeleteScopes[$key]['data']['ENTITY_TYPE_ID'];
+				if ($owned)
+				{
+					DynamicController::getInstance($typeId)->eraseAll();
+				}
+				else
+				{
+					\Bitrix\Crm\Agent\Recyclebin\EraseStepper::bind(300, [
+						Integration\Recyclebin\Dynamic::getEntityName($typeId),
+					]);
+				}
+			}
+		}
+		catch (\Throwable)
+		{
+			// A possibly committed DDL boundary must never be followed by a guessed rollback or reopen.
+			if ($parentThrowable !== null)
+			{
+				throw $parentThrowable;
+			}
+
+			return $failure();
+		}
+		finally
+		{
+			unset(self::$photoDeleteScopes[$key]);
+			$pool->useMasterOnly(false);
+		}
+		if ($parentThrowable !== null)
+		{
+			throw $parentThrowable;
+		}
+
+		return $result;
+	}
+
+	private static function preparePhotoTypeDelete(int $id, array $data): EventResult
+	{
+		$result = new EventResult();
+		$typeId = (int)$data['ENTITY_TYPE_ID'];
+		$factory = Container::getInstance()->getFactory($typeId);
+		$connection = Application::getConnection();
+		$table = $data['TABLE_NAME'];
+		if (!$factory instanceof Dynamic || $factory->getDataClass()::getTableName() !== $table
+			|| !is_string($table) || !preg_match('/^[a-zA-Z0-9_]+$/D', $table)
+			|| !$connection->isTableExists($table))
+		{
+			$result->addError(new ORM\EntityError('PHOTO_OWNER_CONFLICT'));
+
+			return $result;
+		}
+		$helper = $connection->getSqlHelper();
+		if ($connection->query('SELECT ' . $helper->quote('ID') . ' FROM ' . $helper->quote($table)
+			. ' LIMIT 1 FOR UPDATE')->fetch())
+		{
+			$result->addError(new ORM\EntityError(Loc::getMessage('CRM_TYPE_TABLE_DELETE_ERROR_ITEMS')));
+
+			return $result;
+		}
+		$service = ServiceLocator::getInstance()->has(PersonPhotoService::class)
+			? ServiceLocator::getInstance()->get(PersonPhotoService::class) : new PersonPhotoService();
+		$controller = DynamicController::getInstance($typeId);
+		$after = 0;
+		do
+		{
+			$page = $controller->getPhotoReferenceSnapshots(100, $after);
+			if (!$page->isSuccess())
+			{
+				$result->setErrors($page->getErrors());
+
+				return $result;
+			}
+			$values = $page->getData();
+			foreach ($values['snapshots'] as $snapshot)
+			{
+				$snapshot['reason'] = 'type_delete';
+				$saved = $service->enqueueCleanupSnapshot($snapshot);
+				if (!$saved->isSuccess())
+				{
+					$result->setErrors($saved->getErrors());
+
+					return $result;
+				}
+			}
+			if (!$values['complete'] && $values['nextBinId'] <= $after)
+			{
+				$result->addError(new ORM\EntityError('PHOTO_OWNER_CONFLICT'));
+
+				return $result;
+			}
+			$after = $values['nextBinId'];
+		}
+		while (!$values['complete']);
+		$value = \Bitrix\Main\Web\Json::encode([1, 'type', $typeId, $id, $table, 1]);
+		if (strlen($value) > 255)
+		{
+			$result->addError(new ORM\EntityError('PHOTO_STORAGE_FAILED'));
+
+			return $result;
+		}
+		$store = MultiValueStoreService::getInstance();
+		$store->add(PersonPhotoService::CLEANUP_KEY, $value);
+		$persisted = $connection->query(
+			'SELECT VALUE FROM b_crm_multi_value_store WHERE TYPE_KEY = '
+			. $helper->convertToDbString(PersonPhotoService::CLEANUP_KEY) . ' AND VALUE = '
+			. $helper->convertToDbString($value) . ' LIMIT 1',
+		)->fetch();
+		if (!$persisted || $persisted['VALUE'] !== $value)
+		{
+			$result->addError(new ORM\EntityError('PHOTO_STORAGE_FAILED'));
+		}
+
+		return $result;
+	}
+
 	public static function onBeforeDelete(Event $event): EventResult
 	{
 		if (static::$skipEvents)
@@ -981,7 +1433,58 @@ class TypeTable extends UserField\Internal\TypeDataManager
 		{
 			$id = $id['ID'];
 		}
-		$id = (int) $id;
+		$id = (int)$id;
+		$key = static::class . ':' . $id;
+		if (isset(self::$photoDeleteScopes[$key]))
+		{
+			$data = self::$photoDeleteScopes[$key]['data'];
+			if (!is_array($data))
+			{
+				$result->addError(new ORM\EntityError('PHOTO_OWNER_CONFLICT'));
+
+				return $result;
+			}
+			try
+			{
+				$result = static::preparePhotoTypeDelete($id, $data);
+				if ($result->getErrors())
+				{
+					return $result;
+				}
+				$closed = static::update($id, ['IS_INITIALIZED' => false]);
+				if (!$closed->isSuccess())
+				{
+					$result->setErrors($closed->getErrors());
+
+					return $result;
+				}
+				$query = static::query()->setSelect(['IS_INITIALIZED'])->where('ID', $id);
+				$rows = Application::getConnection()->query($query->getQuery(true) . ' FOR UPDATE');
+				$rows->setReplacedAliases($query->getReplacedAliases());
+				$verified = $rows->fetch();
+				if (!$verified || $verified['IS_INITIALIZED'] !== 'N')
+				{
+					$result->addError(new ORM\EntityError('PHOTO_OWNER_CONFLICT'));
+
+					return $result;
+				}
+			}
+			catch (\Throwable)
+			{
+				$result->addError(new ORM\EntityError('PHOTO_STORAGE_FAILED', 'PHOTO_STORAGE_FAILED'));
+
+				return $result;
+			}
+			self::$photoDeleteScopes[$key]['entered'] = true;
+			try
+			{
+				return parent::onBeforeDelete($event);
+			}
+			finally
+			{
+				static::getTemporaryStorage()->saveData($id, $data);
+			}
+		}
 
 		$container = Container::getInstance();
 		$type = $container->getType($id);
@@ -1219,6 +1722,11 @@ class TypeTable extends UserField\Internal\TypeDataManager
 				'ATTRIBUTES' => [\CCrmFieldInfoAttr::Immutable],
 				'TITLE' => Loc::getMessage('CRM_TYPE_CUSTOM_SECTION_ID_TITLE'),
 			],
+			'ADDITIONAL_CUSTOM_SECTION_IDS' => [
+				'TYPE' => Field::TYPE_INTEGER,
+				'ATTRIBUTES' => [\CCrmFieldInfoAttr::Multiple],
+				'TITLE' => Loc::getMessage('CRM_TYPE_ADDITIONAL_CUSTOM_SECTION_IDS_TITLE'),
+			],
 			'DAYS_BEFORE_CLOSE' => [
 				'TYPE' => Field::TYPE_INTEGER,
 				'TITLE' => Loc::getMessage('CRM_TYPE_DAYS_BEFORE_CLOSE_TITLE'),
@@ -1299,6 +1807,14 @@ class TypeTable extends UserField\Internal\TypeDataManager
 				'TYPE' => Field::TYPE_BOOLEAN,
 				'TITLE' => Loc::getMessage('CRM_TYPE_TYPE_IS_CREATE_BY_FORM_ENABLED_TITLE'),
 			],
+			'IS_PERSON_ENABLED' => [
+				'TYPE' => Field::TYPE_BOOLEAN,
+				'TITLE' => Loc::getMessage('CRM_TYPE_TYPE_IS_PERSON_ENABLED_TITLE'),
+			],
+			'IS_MULTIFIELDS_ENABLED' => [
+				'TYPE' => Field::TYPE_BOOLEAN,
+				'TITLE' => Loc::getMessage('CRM_TYPE_TYPE_IS_MULTIFIELDS_ENABLED_TITLE'),
+			],
 			'CREATED_TIME' => [
 				'TYPE' => Field::TYPE_DATETIME,
 				'TITLE' => Loc::getMessage('CRM_COMMON_CREATED_TIME'),
@@ -1313,6 +1829,42 @@ class TypeTable extends UserField\Internal\TypeDataManager
 				'TITLE' => Loc::getMessage('CRM_COMMON_UPDATED_BY'),
 			],
 		];
+	}
+
+	private static function getPersonCapabilityError(
+		array $fields,
+		int $entityTypeId,
+		bool $wasPersonEnabled = false,
+	): ?ORM\EntityError
+	{
+		if (
+			!array_key_exists('IS_PERSON_ENABLED', $fields)
+			|| !static::isPersonEnabledValue($fields['IS_PERSON_ENABLED'])
+		)
+		{
+			return null;
+		}
+
+		$isFeatureEnabled = SmartProcessPerson::isEnabled();
+		$isSchemaReady = MultifieldsSchema::getInstance()->isPersonReady($entityTypeId);
+		if (
+			(!$isFeatureEnabled && $wasPersonEnabled)
+			|| ($isFeatureEnabled
+				&& \CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+				&& $isSchemaReady)
+		)
+		{
+			return null;
+		}
+
+		Container::getInstance()->getLocalization()->loadMessages();
+
+		return new ORM\EntityError(Loc::getMessage('CRM_TYPE_TABLE_PERSON_CAPABILITY_NOT_AVAILABLE'));
+	}
+
+	private static function isPersonEnabledValue(mixed $value): bool
+	{
+		return $value === true || $value === 'Y';
 	}
 
 	public static function validateEntityTypeId($value, $primary, array $row, \Bitrix\Main\ORM\Fields\Field $field)

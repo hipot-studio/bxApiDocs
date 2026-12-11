@@ -49,7 +49,7 @@ class ResourceCalendarDataChangedProcessor implements ProcessorInterface
 
 		foreach ($bookings as $booking)
 		{
-			$this->clientService->loadClientData($booking->getClientCollection());
+			$this->clientService->loadClientData($booking->getClientCollection(), 0, checkPermissions: false);
 			$this->eventForBookingService->onResourceIntegrationUpdated($booking);
 		}
 	}

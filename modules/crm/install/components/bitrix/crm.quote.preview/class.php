@@ -1,5 +1,6 @@
 <?php
 
+use Bitrix\Crm\Preview\SystemFieldCut;
 use Bitrix\Main;
 use Bitrix\Main\Localization\Loc;
 
@@ -18,6 +19,7 @@ class CrmQuotePreviewComponent extends \CBitrixComponent
 				'CHECK_PERMISSIONS' => 'N'
 			)
 		)->Fetch();
+		$this->arResult = SystemFieldCut::row(CCrmOwnerType::Quote, $this->arResult);
 
 		$this->arResult['STATUS_TEXT'] = $this->getReferenceValue('QUOTE_STATUS', $this->arResult['STATUS_ID']);
 

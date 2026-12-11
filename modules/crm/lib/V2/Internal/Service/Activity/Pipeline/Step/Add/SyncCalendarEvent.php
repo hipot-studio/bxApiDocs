@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Crm\V2\Internal\Service\Activity\Pipeline\Step\Add;
 
-use Bitrix\Crm\Integration\Bitrix24Manager;
 use Bitrix\Crm\V2\Internal\Entity\Activity\StorageFieldTransit;
+use Bitrix\Crm\V2\Internal\Integration\Bitrix24\CalendarLocationFeature;
 use Bitrix\Crm\V2\Internal\Integration\Calendar\ActivityCalendarSync;
 use Bitrix\Crm\V2\Internal\Service\Activity\Pipeline\PipelineContext;
 use Bitrix\Crm\V2\Internal\Service\Activity\Pipeline\PipelineStepInterface;
@@ -67,12 +67,6 @@ final class SyncCalendarEvent implements PipelineStepInterface
 	 * interrupts an add on a failed insert.
 	 */
 	public const ERROR_NOT_STORED = 'CRM_ACTIVITY_CALENDAR_EVENT_WITHOUT_ACTIVITY';
-
-	/**
-	 * The feature of the portal the location of an activity is allowed by. Switched off, legacy drops the
-	 * location before it hands the activity to the calendar (:373-376).
-	 */
-	private const FEATURE_LOCATION = 'calendar_location';
 
 	private const COLUMN_CALENDAR_EVENT_ID = 'CALENDAR_EVENT_ID';
 
@@ -221,8 +215,12 @@ final class SyncCalendarEvent implements PipelineStepInterface
 		return $transit->has(self::COLUMN_CALENDAR_EVENT_ID) ? (int)$transit->get(self::COLUMN_CALENDAR_EVENT_ID) : 0;
 	}
 
+	/**
+	 * The feature of the portal the location of an activity is allowed by. Switched off, legacy drops the
+	 * location before it hands the activity to the calendar (:373-376).
+	 */
 	private static function isLocationAllowed(): bool
 	{
-		return Bitrix24Manager::isFeatureEnabled(self::FEATURE_LOCATION);
+		return CalendarLocationFeature::getInstance()->isEnabled();
 	}
 }

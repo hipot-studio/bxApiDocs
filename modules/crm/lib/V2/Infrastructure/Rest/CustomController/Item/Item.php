@@ -197,7 +197,9 @@ class Item extends AbstractController
 		EntityType $entityType,
 	): UpdateResponse
 	{
-		$storedItem = $this->getRestItemProvider($entityType)->getById($request->id, ['id', 'categoryId']);
+		// Only a route restricted to a category needs it; leads and quotes have no categoryId to select.
+		$storedItemSelect = $this->getRestrictedRouteCategoryId() === null ? ['id'] : ['id', 'categoryId'];
+		$storedItem = $this->getRestItemProvider($entityType)->getById($request->id, $storedItemSelect);
 		if ($storedItem === null)
 		{
 			throw new EntityNotFoundException($request->id);
@@ -306,7 +308,9 @@ class Item extends AbstractController
 
 	public function deleteAction(DeleteItemRequest $request, EntityType $entityType): DeleteResponse
 	{
-		$storedItem = $this->getRestItemProvider($entityType)->getById($request->id, ['id', 'categoryId']);
+		// Only a route restricted to a category needs it; leads and quotes have no categoryId to select.
+		$storedItemSelect = $this->getRestrictedRouteCategoryId() === null ? ['id'] : ['id', 'categoryId'];
+		$storedItem = $this->getRestItemProvider($entityType)->getById($request->id, $storedItemSelect);
 		if ($storedItem === null)
 		{
 			throw new EntityNotFoundException($request->id);
@@ -342,7 +346,9 @@ class Item extends AbstractController
 		EntityType $entityType,
 	): UpdateResponse
 	{
-		$storedItem = $this->getRestItemProvider($entityType)->getById($request->id, ['id', 'categoryId']);
+		// Only a route restricted to a category needs it; leads and quotes have no categoryId to select.
+		$storedItemSelect = $this->getRestrictedRouteCategoryId() === null ? ['id'] : ['id', 'categoryId'];
+		$storedItem = $this->getRestItemProvider($entityType)->getById($request->id, $storedItemSelect);
 		if ($storedItem === null)
 		{
 			throw new EntityNotFoundException($request->id);

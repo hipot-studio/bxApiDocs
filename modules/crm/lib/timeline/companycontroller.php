@@ -84,7 +84,7 @@ class CompanyController extends EntityController
 				if(is_array($historyFields))
 				{
 					$pushParams['HISTORY_ITEM'] = $this->prepareHistoryDataModel(
-						$historyFields,
+						self::withoutValuesClosedToAnybody($historyFields, \CCrmOwnerType::Company),
 						array('ENABLE_USER_INFO' => true)
 					);
 				}
@@ -178,7 +178,7 @@ class CompanyController extends EntityController
 				if(is_array($historyFields))
 				{
 					$pushParams['HISTORY_ITEM'] = $this->prepareHistoryDataModel(
-						$historyFields,
+						self::withoutValuesClosedToAnybody($historyFields, \CCrmOwnerType::Company),
 						array('ENABLE_USER_INFO' => true)
 					);
 				}

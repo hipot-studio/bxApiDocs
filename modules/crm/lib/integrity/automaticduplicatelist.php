@@ -342,6 +342,9 @@ class AutomaticDuplicateList extends DuplicateList
 					$query->addOrder("ROOT_ENTITY_{$typeName}", $order);
 				}
 			}
+
+			// The primary key: groups equal by the sorting keep one place between pages.
+			$query->addOrder('ID', $order);
 		}
 		elseif ($this->isNaturalSortEnabled())
 		{

@@ -581,6 +581,7 @@ class CBPCrmEntityFieldChangedTrigger extends CBPFieldChangedTrigger
 
 		$map['Fields']['Required'] = $reactionMode !== self::MODE_ANY;
 		$map['Fields']['Settings']['requiredErrorMessage'] = $requiredError;
+		$map['Fields']['Settings']['ViewType'] = 'menu';
 
 		return $map;
 	}
@@ -602,7 +603,7 @@ class CBPCrmEntityFieldChangedTrigger extends CBPFieldChangedTrigger
 				self::MODE_ANY => $anyLabel,
 			],
 			// a single select renders an own empty option unless this is set, and picking it resets the mode
-			'Settings' => ['ShowEmptyValue' => false],
+			'Settings' => ['ShowEmptyValue' => false, 'ViewType' => 'checkbox'],
 			'AllowSelection' => false,
 		];
 	}

@@ -235,19 +235,23 @@ class Sender extends MicroService\BaseSender
 
 		if ($response !==  "")
 		{
-			$parseResult = self::tryBuildResponseResult($response) ?? self::createMalformedResponseResult();
+			$parseResult = self::tryBuildResponseResult($response, $status) ?? self::createMalformedResponseResult();
 
 			$result->addErrors($parseResult->getErrors());
 
 			$data = $parseResult->getData();
-			$resultBody['data'] = $data;
+			$resultBody['data'] = $data['data'] ?? [];
+			if (isset($data['sourceError']))
+			{
+				$resultBody['sourceError'] = $data['sourceError'];
+			}
 		}
 
 		$result->setData($resultBody);
 		return $result;
 	}
 
-	private static function tryBuildResponseResult(string $response): ?Result
+	private static function tryBuildResponseResult(string $response, int $status): ?Result
 	{
 		try
 		{
@@ -256,6 +260,39 @@ class Sender extends MicroService\BaseSender
 		catch (\Exception)
 		{
 			return null;
+		}
+
+		$isError = ($parsedResponse['status'] ?? null) === 'error' || $status >= 400;
+		$body = is_array($parsedResponse['data'] ?? null) ? $parsedResponse['data'] : [];
+		$hasRootReason = $isError && SourceError::needsObjectParams($parsedResponse['reason'] ?? null);
+		$hasSourceError = $isError && SourceError::needsObjectParams($body['sourceError'] ?? null);
+		$hasPartialReason = SourceError::needsPartialObjectParams($body);
+		if ($hasRootReason || $hasSourceError || $hasPartialReason)
+		{
+			try
+			{
+				$raw = json_decode($response, false, 512, JSON_THROW_ON_ERROR);
+			}
+			catch (\JsonException)
+			{
+				$raw = null;
+			}
+			if ($hasRootReason)
+			{
+				$parsedResponse = SourceError::restoreReason($parsedResponse, $raw);
+			}
+			$rawData = $raw instanceof \stdClass ? ($raw->data ?? null) : null;
+			if ($hasPartialReason)
+			{
+				$body = SourceError::restorePartialReasons($body, $rawData);
+			}
+			if ($hasSourceError && $rawData instanceof \stdClass
+				&& ($rawData->sourceError ?? null) instanceof \stdClass
+				&& ($rawData->sourceError->params ?? null) instanceof \stdClass)
+			{
+				$body['sourceError']['params'] = $rawData->sourceError->params;
+			}
+			$parsedResponse['data'] = $body;
 		}
 
 		$result = ($parsedResponse["status"] ?? null) === "error"
@@ -268,10 +305,20 @@ class Sender extends MicroService\BaseSender
 			return null;
 		}
 
-		if (is_array($parsedResponse["data"] ?? null))
+		$data = ['data' => is_array($parsedResponse['data'] ?? null) ? $parsedResponse['data'] : []];
+		if ($isError && is_array($parsedResponse))
 		{
-			$result->setData($parsedResponse["data"]);
+			if (array_key_exists('reason', $parsedResponse))
+			{
+				$data['sourceError'] = SourceError::normalize($parsedResponse['reason']);
+			}
+			elseif (is_array($parsedResponse['data'] ?? null)
+				&& array_key_exists('sourceError', $parsedResponse['data']))
+			{
+				$data['sourceError'] = SourceError::normalize($parsedResponse['data']['sourceError']);
+			}
 		}
+		$result->setData($data);
 
 		return $result;
 	}

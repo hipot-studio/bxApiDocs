@@ -169,6 +169,73 @@ class TimelineDataProvider extends Main\Filter\DataProvider
 	}
 
 	/**
+	 * The condition "client" is no condition on a client of a type closed to the reader in the record of the
+	 * card: it is not applied (rule 18 of the ADR), and the timeline tells nothing of whom the record is bound to.
+	 */
+	public function prepareListFilterParam(array &$filter, $fieldID)
+	{
+		if ($fieldID !== 'CLIENT' || empty($filter['CLIENT']))
+		{
+			return;
+		}
+
+		$readerId = (int)Crm\Service\Container::getInstance()->getContext()->getUserId();
+		if ($readerId <= 0)
+		{
+			return;
+		}
+
+		$closed = (new Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard())->closedClientTypeIdsOfRecord(
+			$this->getSettings()->getOwnerTypeId(),
+			$this->getSettings()->getOwnerId(),
+			$readerId,
+		);
+		if ($closed === [])
+		{
+			return;
+		}
+
+		// The value of the selector is what the client sends: the records chosen by the name of their type, in JSON.
+		$left = [];
+		foreach ((array)$filter['CLIENT'] as $value)
+		{
+			try
+			{
+				$chosen = Main\Web\Json::decode((string)$value);
+			}
+			catch (Main\ArgumentException)
+			{
+				$chosen = null;
+			}
+			if (!is_array($chosen))
+			{
+				continue;
+			}
+
+			foreach (array_keys($chosen) as $typeName)
+			{
+				if (isset($closed[\CCrmOwnerType::ResolveID((string)$typeName)]))
+				{
+					unset($chosen[$typeName]);
+				}
+			}
+			if ($chosen !== [])
+			{
+				$left[] = Main\Web\Json::encode($chosen);
+			}
+		}
+
+		if ($left === [])
+		{
+			unset($filter['CLIENT']);
+		}
+		else
+		{
+			$filter['CLIENT'] = is_array($filter['CLIENT']) ? $left : $left[0];
+		}
+	}
+
+	/**
 	 * @param Main\Entity\Query $query
 	 * @param array $filter
 	 */

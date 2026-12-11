@@ -241,6 +241,7 @@ final class CreateDashboardOperation
 					'name' => $title,
 					'dashboard_id' => $dashboardId,
 				],
+				$response->getSourceError(),
 			);
 		}
 

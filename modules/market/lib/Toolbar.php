@@ -2,6 +2,8 @@
 
 namespace Bitrix\Market;
 
+use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Market\Internal\Integration\Vibecodeconnector\DashboardUrlAdapter;
 use Bitrix\Main\Application;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Market\Subscription\Status;
@@ -19,6 +21,7 @@ class Toolbar
 			'MARKET_SLIDER' => Status::getSlider(),
 			'MARKET_ACTION' => $marketAction,
 			'SEARCH_ACTION' => $searchAction,
+			'VIBECODE_DASHBOARD_URL' => (new DashboardUrlAdapter())->getUrlForUser((int)CurrentUser::get()->getId()),
 		];
 
 		if (CRestUtil::isAdmin()) {

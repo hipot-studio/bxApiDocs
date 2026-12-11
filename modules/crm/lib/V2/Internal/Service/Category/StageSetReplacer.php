@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Bitrix\Crm\V2\Internal\Service\Category;
 
 use Bitrix\Crm\Controller\ErrorCode;
-use Bitrix\Crm\Integration\PullManager;
 use Bitrix\Crm\PhaseSemantics;
 use Bitrix\Crm\V2\Internal\Entity\Category\StageData;
 use Bitrix\Crm\V2\Internal\Exception\Category\FieldNotWritableException;
@@ -29,8 +28,8 @@ use Bitrix\Main\Result;
  * Every group replacement of the domain goes through here - the REST one and the tool of the AI
  * assistant alike - and the only thing that tells them apart is the {@see StageMatchingStrategy}
  * they hand in. What is left is the same for both and lives here: the permission, the invariant of
- * {@see StageGuard}, the order the writes go in, the transaction around them and the kanban
- * notification after it.
+ * {@see StageGuard}, the order the writes go in and the transaction around them. The kanban is
+ * notified by the storage layer itself ({@see \Bitrix\Crm\Service\StagePullEventsQueue}).
  *
  * The order of the writes is not an implementation detail. Deletions go first because the ORM event
  * of the single success stage ({@see \Bitrix\Crm\StatusTable::onBeforeAdd()}) refuses a new success
@@ -141,10 +140,6 @@ class StageSetReplacer
 			return $written;
 		}
 
-		// After the commit and never inside it: a consumer redrawing its kanban on this event would
-		// otherwise read a state that is not there yet.
-		$this->notifyStagesChanged($entityType, $categoryId);
-
 		return (new Result())->setData([
 			self::DATA_KEY_STAGES => $repository->getAllByCategory($categoryId),
 			self::DATA_KEY_CHANGE_COUNTS => self::changeCountsOf($plan),
@@ -159,25 +154,6 @@ class StageSetReplacer
 	protected function getConnection(): Connection
 	{
 		return Application::getConnection();
-	}
-
-	/**
-	 * Tells the kanban of the category that its stages are no longer the ones it drew.
-	 *
-	 * {@see PullManager} is CRM's own layer over the pull module, so this stays outside
-	 * `Internal\Integration`: the call never leaves `Bitrix\Crm`. The type name it wants is the one
-	 * {@see \Bitrix\Crm\Service\Factory::getEntityName()} builds, and {@see EntityType::getName()}
-	 * is the same string without a detour through the factory.
-	 */
-	protected function notifyStagesChanged(EntityType $entityType, int $categoryId): void
-	{
-		PullManager::getInstance()->sendStageUpdatedEvent(
-			[],
-			[
-				'TYPE' => $entityType->getName(),
-				'CATEGORY_ID' => $categoryId,
-			],
-		);
 	}
 
 	/**
@@ -437,6 +413,7 @@ class StageSetReplacer
 	 *
 	 * A `null` colour is not a value but the absence of one: it leaves the stored colour alone, the
 	 * way a strategy that only renames a stage carries no colour to write.
+	 * An absent description likewise leaves the stored description alone.
 	 *
 	 * @return array<string, mixed>
 	 */
@@ -452,6 +429,11 @@ class StageSetReplacer
 		if ($target->color !== null && $target->color !== $stored?->color)
 		{
 			$fields['color'] = $target->color;
+		}
+
+		if ($target->description !== null && $target->description !== $stored?->description)
+		{
+			$fields['description'] = $target->description;
 		}
 
 		if ($target->semantics !== $stored?->semantics)
@@ -480,6 +462,11 @@ class StageSetReplacer
 		if ($stage->color !== null)
 		{
 			$fields['color'] = $stage->color;
+		}
+
+		if ($stage->description !== null)
+		{
+			$fields['description'] = $stage->description;
 		}
 
 		return $fields;

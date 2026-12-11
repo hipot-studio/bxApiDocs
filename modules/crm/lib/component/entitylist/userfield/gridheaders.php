@@ -143,6 +143,16 @@ class GridHeaders
 			// skip REST type fields here
 			return null;
 		}
+		elseif (
+			$userField['USER_TYPE']['USER_TYPE_ID'] === 'string'
+			&& (int)($userField['SETTINGS']['ROWS'] ?? 1) > 1
+		)
+		{
+			$editable = [
+				'TYPE' => \Bitrix\Main\Grid\Editor\Types::TEXTAREA,
+				'ALLOW_LINE_BREAKS' => true,
+			];
+		}
 
 		if ($sType === 'string')
 		{

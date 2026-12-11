@@ -20,6 +20,17 @@ Loc::loadMessages(__FILE__);
 
 class CBitrixCrmConfigLocationImport2Component extends CBitrixSaleLocationImportComponent
 {
+	public function onPrepareComponentParams($arParams)
+	{
+		$arParams['PATH_TO_IMPORT'] ??= \Bitrix\Crm\Service\Container::getInstance()
+			->getRouter()
+			->getLocationImportUrl()
+			->getUri()
+		;
+
+		return parent::onPrepareComponentParams($arParams);
+	}
+
 	protected function checkRequiredModules()
 	{
 		$result = true;

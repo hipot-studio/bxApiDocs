@@ -28,14 +28,20 @@ class ValueType implements ValidatorInterface
 		if ($value->operator === FilterOperator::In && !is_array($value->value))
 		{
 			$result->addError(
-				new ValidationError(sprintf('Field "%s" filter value should be an array', $value->field->value))
+				new ValidationError(sprintf('Field "%s" filter value should be an array', $value->field->value)),
+			);
+		}
+		elseif ($value->operator === FilterOperator::In && $value->value === [])
+		{
+			$result->addError(
+				new ValidationError(sprintf('Field "%s" filter value should not be empty', $value->field->value)),
 			);
 		}
 
 		if ($value->operator !== FilterOperator::In && is_array($value->value))
 		{
 			$result->addError(
-				new ValidationError(sprintf('Field "%s" filter value should not be an array', $value->field->value))
+				new ValidationError(sprintf('Field "%s" filter value should not be an array', $value->field->value)),
 			);
 		}
 
@@ -49,9 +55,9 @@ class ValueType implements ValidatorInterface
 						sprintf(
 							'Field "%s" filter values should be of type %s',
 							$value->field->value,
-							$this->type
-						)
-					)
+							$this->type,
+						),
+					),
 				);
 
 				break;

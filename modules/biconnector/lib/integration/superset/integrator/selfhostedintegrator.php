@@ -17,6 +17,7 @@ use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboard;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetDashboardTable;
 use Bitrix\BIConnector\Integration\Superset\SelfHostedConnectionService;
 use Bitrix\BIConnector\Integration\Superset\Model\SupersetUserTable;
+use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Command\AbstractCommand;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Engine\CurrentUser;
@@ -54,6 +55,7 @@ use Bitrix\Superset\Public\Commands\License\ResetSelfHostedLicenseCommand;
 use Bitrix\Superset\Public\Commands\License\SetBoxLicenseExpirationCommand;
 use Bitrix\Superset\Public\Commands\License\SetSelfHostedEditionVerdictCommand;
 use Bitrix\Superset\Public\Commands\License\SetSelfHostedLicenseExpirationCommand;
+use Bitrix\Superset\Public\Commands\Server\SetServerEntityLinksCommand;
 use Bitrix\Superset\Public\Commands\Server\SetServerTimezoneCommand;
 use Bitrix\Superset\Public\Commands\SqlLab\ExecuteSqlCommand;
 use Bitrix\Superset\Public\Commands\Dataset\UpdateDatasetCommand;
@@ -66,6 +68,7 @@ use Bitrix\Superset\Public\Commands\User\DeactivateSupersetUserCommand;
 use Bitrix\Superset\Public\Commands\User\SetEmptySupersetUserRoleCommand;
 use Bitrix\Superset\Public\Commands\User\SyncSupersetUserProfileCommand;
 use Bitrix\Superset\Public\Commands\User\UpdateSupersetUserCommand;
+use Bitrix\Superset\Public\Providers\ChartImageProvider;
 use Bitrix\Superset\Public\Providers\ChartProvider;
 use Bitrix\Superset\Public\Providers\DashboardProvider;
 use Bitrix\Superset\Public\Providers\DatasetProvider;
@@ -130,6 +133,17 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 	 */
 	private const ACT_AS_REQUIRED_VERSION = '6.0.0_bx1100';
 	/**
+	 * First Superset build that keeps the entity links map. An older box has no such route, so the map is
+	 * refused here, and the portal tries again in an hour.
+	 */
+	private const ENTITY_LINKS_REQUIRED_VERSION = '6.0.0_bx1300';
+	/**
+	 * First Superset build that renders pictures of charts: an older box has no route for them. Asked with
+	 * and without act-as; it is later than ACT_AS_REQUIRED_VERSION, so with act-as it takes the place of
+	 * that check. The version of the instance is kept for a day, as for PERMISSION_CACHE_RESET_REQUIRED_VERSION.
+	 */
+	private const CHART_IMAGE_REQUIRED_VERSION = '6.0.0_bx1200';
+	/**
 	 * The build of the instance that first answers /api/v1/bitrix_cache/clear_tables. An older box does not know
 	 * the route, so the reset is refused here as not supported instead of being sent again and again.
 	 *
@@ -148,6 +162,25 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 	private const REFUSAL_STATUSES = [
 		IntegratorResponse::STATUS_NOT_FOUND,
 		IntegratorResponse::STATUS_UNPROCESSABLE_ENTITY,
+	];
+
+	/**
+	 * A refused picture (invalid input, no access, a busy person) is a refusal of the request, not a failure
+	 * of the service.
+	 */
+	private const CHART_IMAGE_REFUSAL_STATUSES = [
+		IntegratorResponse::STATUS_BAD_REQUEST,
+		IntegratorResponse::STATUS_NO_ACCESS,
+		IntegratorResponse::STATUS_NOT_FOUND,
+		IntegratorResponse::STATUS_UNPROCESSABLE_ENTITY,
+		IntegratorResponse::STATUS_TOO_MANY_REQUESTS,
+	];
+
+	/**
+	 * A busy person is refused for a moment and the caller repeats: a record per repeat says nothing.
+	 */
+	private const CHART_IMAGE_SILENT_ERROR_CODES = [
+		'CHART_IMAGE_BUSY',
 	];
 
 	static private ?self $instance = null;
@@ -193,6 +226,11 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 		return $command->run();
 	}
 
+	protected function isEntityLinksCommandAvailable(): bool
+	{
+		return Loader::includeModule('superset') && class_exists(SetServerEntityLinksCommand::class);
+	}
+
 	protected function createDefaultRequest(string $action): IntegratorRequest
 	{
 		return (new IntegratorRequest())
@@ -201,6 +239,7 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 			->addBefore(new Middleware\TariffRestriction())
 			->addBefore(new Middleware\UserAccess())
 			->addBefore(new Middleware\RequiredDatasetSync())
+			->addBefore(new Middleware\EntityLinkMapSync())
 			->addAfter(new Middleware\Logger($this->logger, self::REFUSAL_STATUSES))
 		;
 	}
@@ -2401,6 +2440,137 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 
 	// endregion
 
+	// region Chart image
+
+	/**
+	 * @inheritDoc
+	 */
+	public function getDashboardChartImage(
+		?User $user,
+		int $dashboardId,
+		int $chartId,
+		array $params = [],
+	): IntegratorResponse
+	{
+		return $this->renderChartImage(
+			$user,
+			'selfhosted/chartImage/widget',
+			fn(ServerReferenceDto $server, ?SupersetUserReferenceDto $supersetUser): Result =>
+				$this->requestWidgetChartImage($server, $dashboardId, $chartId, $params, $supersetUser)
+			,
+		);
+	}
+
+	/**
+	 * @inheritDoc
+	 */
+	public function getFreeChartImage(?User $user, array $chart, array $view = []): IntegratorResponse
+	{
+		return $this->renderChartImage(
+			$user,
+			'selfhosted/chartImage/free',
+			fn(ServerReferenceDto $server, ?SupersetUserReferenceDto $supersetUser): Result =>
+				$this->requestFreeChartImage($server, $chart, $view, $supersetUser)
+			,
+		);
+	}
+
+	protected function requestWidgetChartImage(
+		ServerReferenceDto $server,
+		int $dashboardId,
+		int $chartId,
+		array $params,
+		?SupersetUserReferenceDto $user,
+	): Result
+	{
+		return (new ChartImageProvider($server))->getWidgetImage($dashboardId, $chartId, $params, $user);
+	}
+
+	protected function requestFreeChartImage(
+		ServerReferenceDto $server,
+		array $chart,
+		array $view,
+		?SupersetUserReferenceDto $user,
+	): Result
+	{
+		return (new ChartImageProvider($server))->getFreeImage($chart, $view, $user);
+	}
+
+	/**
+	 * The identity is that of the overview. With the axis on, a picture for nobody is refused here: otherwise
+	 * UserAccess would put the current user or the administrator in place of the missing person.
+	 * The time limits of the call are kept by the service of the superset module.
+	 *
+	 * @param \Closure(ServerReferenceDto, ?SupersetUserReferenceDto): Result $render
+	 * @return IntegratorResponse<Dto\ChartImage>
+	 */
+	private function renderChartImage(?User $user, string $action, \Closure $render): IntegratorResponse
+	{
+		$actAs = $this->isActAsEnabled();
+		if ($user === null && $actAs)
+		{
+			return $this->buildSupersetUserNotFoundResponse();
+		}
+
+		$handler = function (IntegratorRequest $request) use ($render, $actAs): IntegratorResponse {
+			$server = $this->getServer();
+			if ($server === null)
+			{
+				return $this->buildServerNotConfiguredResponse();
+			}
+
+			$supersetUser = null;
+			if ($actAs)
+			{
+				$supersetUser = $this->getRequestSupersetUser($server, $request);
+				if ($supersetUser === null)
+				{
+					return $this->buildSupersetUserNotFoundResponse();
+				}
+			}
+
+			$result = $render($server, $supersetUser);
+			if (!$result->isSuccess())
+			{
+				return $this->buildErrorResponse($result);
+			}
+
+			$image = Dto\ChartImage::tryFromData($result->getData());
+			if ($image === null)
+			{
+				return new IntegratorResponse(
+					status: IntegratorResponse::STATUS_SERVER_ERROR,
+					errors: [new Error('Invalid chart image response')],
+				);
+			}
+
+			return $this->buildDataResponse($image);
+		};
+
+		$request = $this
+			->createActAsRequest($action, $actAs)
+			->addAfter(new Middleware\Logger(
+				$this->logger,
+				self::CHART_IMAGE_REFUSAL_STATUSES,
+				self::CHART_IMAGE_SILENT_ERROR_CODES,
+			))
+			->setUser($user)
+			->setHandler($handler)
+		;
+
+		$server = $this->getServer();
+		if ($server !== null)
+		{
+			// Without a server the handler answers "not configured". With act-as the check of its version
+			// is replaced: the queue keeps one check of the version.
+			$request->addBefore(new Middleware\SupersetVersionCheck($server, self::CHART_IMAGE_REQUIRED_VERSION));
+		}
+
+		return $request->perform();
+	}
+
+	// endregion
+
 	// region Unused elements
 
 	/**
@@ -2685,6 +2855,71 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 			->setHandler($handler)
 			->perform()
 		;
+	}
+
+	/**
+	 * @inheritDoc
+	 */
+	public function setEntityLinks(string $mapJson): IntegratorResponse
+	{
+		if (!$this->isEntityLinksCommandAvailable())
+		{
+			// A box that updated biconnector but not superset has nothing to keep the map: no receiver, no error.
+			return new IntegratorResponse(status: IntegratorResponse::STATUS_NOT_FOUND);
+		}
+
+		$handler = function () use ($mapJson): IntegratorResponse
+		{
+			$server = $this->getServer();
+			if ($server === null)
+			{
+				return $this->buildServerNotConfiguredResponse();
+			}
+
+			try
+			{
+				$map = Json::decode($mapJson);
+			}
+			catch (ArgumentException)
+			{
+				$map = null;
+			}
+
+			if (!is_array($map))
+			{
+				return new IntegratorResponse(
+					status: IntegratorResponse::STATUS_BAD_REQUEST,
+					errors: [new Error('Entity links map must be a JSON object.')],
+				);
+			}
+
+			$result = $this->runSupersetCommand(new SetServerEntityLinksCommand($server, $map));
+			if (!$result->isSuccess())
+			{
+				return $this->buildErrorResponse($result);
+			}
+
+			return $this->buildDataResponse($result->getData());
+		};
+
+		$request = $this
+			->createDefaultRequest('selfhosted/entityLinks/set')
+			->setHandler($handler)
+			->removeBefore(Middleware\UserAccess::getMiddlewareId())
+			->removeBefore(Middleware\RequiredDatasetSync::getMiddlewareId())
+			->removeBefore(Middleware\EntityLinkMapSync::getMiddlewareId())
+			// The caller logs the failure itself and keeps quiet about a missing receiver, sent again every hour.
+			->removeAfter(Middleware\Logger::getMiddlewareId())
+		;
+
+		$server = $this->getServer();
+		if ($server !== null)
+		{
+			// The version is asked of the instance, so the check is added only when there is one to ask.
+			$request->addBefore(new Middleware\SupersetVersionCheck($server, self::ENTITY_LINKS_REQUIRED_VERSION));
+		}
+
+		return $request->perform();
 	}
 
 	/**
@@ -2988,6 +3223,9 @@ class SelfHostedIntegrator implements IntegratorInterface, DashboardSourceReader
 		return new IntegratorResponse(
 			status: $errorCode,
 			errors: $errors,
+			sourceError: array_key_exists('sourceError', $result->getData())
+				? SourceError::normalize($result->getData()['sourceError'])
+				: null,
 		);
 	}
 

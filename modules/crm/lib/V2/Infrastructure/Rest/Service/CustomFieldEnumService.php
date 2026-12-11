@@ -78,6 +78,21 @@ final class CustomFieldEnumService
 		return array_slice($items, $pagination->getOffset(), $pagination->getLimit());
 	}
 
+	/**
+	 * Resolves the code of an enumeration field of the entity to its ID, with the checks of the operation that
+	 * names the field, so a code answers exactly as the ID it stands for.
+	 */
+	public function resolveFieldId(EntityType $entityType, int $userId, string $code, bool $mutation = false): int
+	{
+		$this->checkEntityRead($entityType, $userId);
+		if ($mutation)
+		{
+			$this->checkManage($entityType, $userId);
+		}
+
+		return (int)$this->getField($entityType, $userId, $code, $mutation)['ID'];
+	}
+
 	public function get(EntityType $entityType, int $userId, int $id): array
 	{
 		$this->checkEntityRead($entityType, $userId);
@@ -190,7 +205,10 @@ final class CustomFieldEnumService
 		}
 	}
 
-	private function getField(EntityType $entityType, int $userId, int $fieldId, bool $mutation = false): array
+	/**
+	 * @param int|string $fieldId ID of the field or its code
+	 */
+	private function getField(EntityType $entityType, int $userId, int|string $fieldId, bool $mutation = false): array
 	{
 		$entityId = \CCrmOwnerType::ResolveUserFieldEntityID($entityType->getId());
 		$fields = Application::getUserTypeManager()->getUserFields(
@@ -207,7 +225,11 @@ final class CustomFieldEnumService
 		$field = null;
 		foreach ($fields as $candidate)
 		{
-			if ((int)($candidate['ID'] ?? 0) === $fieldId)
+			$matches = is_int($fieldId)
+				? (int)($candidate['ID'] ?? 0) === $fieldId
+				: ($candidate['FIELD_NAME'] ?? null) === $fieldId
+			;
+			if ($matches)
 			{
 				$field = $candidate;
 				break;
@@ -222,8 +244,9 @@ final class CustomFieldEnumService
 			$field['SETTINGS'] = [];
 		}
 
-		$visible = VisibilityManager::getVisibleUserFields([$fieldId => $field], $userId);
-		if (!isset($visible[$fieldId]))
+		$id = (int)$field['ID'];
+		$visible = VisibilityManager::getVisibleUserFields([$id => $field], $userId);
+		if (!isset($visible[$id]))
 		{
 			if ($mutation)
 			{

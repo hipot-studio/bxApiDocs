@@ -33,7 +33,12 @@ final class DeleteFiles extends Action
 		}
 
 		$fileUploader = Container::getInstance()->getFileUploader();
-		foreach ($this->fileFields as $field)
+		$fileFields = $this->fileFields;
+		if (\CCrmOwnerType::isPossibleDynamicTypeId($itemBeforeSave->getEntityTypeId()))
+		{
+			$fileFields = $fileFields->filter(static fn(Field $field): bool => $field->getName() !== 'PHOTO');
+		}
+		foreach ($fileFields as $field)
 		{
 			$fileIds = (array)$itemBeforeSave->get($field->getName());
 			foreach ($fileIds as $fileId)

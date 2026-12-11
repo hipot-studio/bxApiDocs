@@ -25,6 +25,8 @@ final class CatalogTableDescriptionLoader implements TableDescriptionLoaderInter
 		return [
 			'NAME' => $titles[$tableCode],
 			'FIELDS' => $connector?->rawInfo['FIELDS'] ?? [],
+			'GROUP' => $connector?->rawInfo['GROUP'] ?? [],
+			'FILTER_FIELDS' => $connector?->rawInfo['FILTER_FIELDS'] ?? [],
 		];
 	}
 }

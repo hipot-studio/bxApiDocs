@@ -6,6 +6,7 @@ namespace Bitrix\Tasks\V2\Internal\Service\Task\Action\Update\Prepare;
 
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Tasks\Control\Handler\Exception\TaskDateOutOfProjectRangeException;
 use Bitrix\Tasks\Control\Handler\Exception\TaskFieldValidateException;
 use Bitrix\Tasks\V2\Internal\Service\Task\Action\Update\Trait\ConfigTrait;
 use Bitrix\Tasks\Integration\SocialNetwork\GroupProvider;
@@ -116,17 +117,23 @@ class PrepareDates implements PrepareFieldInterface
 
 		if ($deadline && !$deadline->checkInRange($projectStartDate, $projectFinishDate))
 		{
-			throw new TaskFieldValidateException(Loc::getMessage('TASKS_DEADLINE_OUT_OF_PROJECT_RANGE'));
+			throw new TaskDateOutOfProjectRangeException(
+				Loc::getMessage('TASKS_DEADLINE_OUT_OF_PROJECT_RANGE'),
+			);
 		}
 
 		if ($endDatePlan && !$endDatePlan->checkInRange($projectStartDate, $projectFinishDate))
 		{
-			throw new TaskFieldValidateException(Loc::getMessage('TASKS_PLAN_DATE_END_OUT_OF_PROJECT_RANGE'));
+			throw new TaskDateOutOfProjectRangeException(
+				Loc::getMessage('TASKS_PLAN_DATE_END_OUT_OF_PROJECT_RANGE'),
+			);
 		}
 
 		if ($startDatePlan && !$startDatePlan->checkInRange($projectStartDate, $projectFinishDate))
 		{
-			throw new TaskFieldValidateException(Loc::getMessage('TASKS_PLAN_DATE_START_OUT_OF_PROJECT_RANGE'));
+			throw new TaskDateOutOfProjectRangeException(
+				Loc::getMessage('TASKS_PLAN_DATE_START_OUT_OF_PROJECT_RANGE'),
+			);
 		}
 	}
 

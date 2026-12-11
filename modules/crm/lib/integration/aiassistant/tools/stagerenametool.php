@@ -43,6 +43,10 @@ class StageRenameTool extends BaseCrmTool
 								'description' => 'New stage name. Must not be an empty string',
 								'type' => 'string',
 							],
+							'description' => [
+								'description' => 'Optional stage description. Omit to keep it; use an empty string to clear it.',
+								'type' => 'string',
+							],
 						],
 						'required' => ['stageId', 'name'],
 					],

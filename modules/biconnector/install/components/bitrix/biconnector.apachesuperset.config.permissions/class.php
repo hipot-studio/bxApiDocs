@@ -158,6 +158,12 @@ class ApacheSupersetConfigPermissionsComponent
 		$this->arResult['NEW_TABLE_ROW_PERMISSION'] = $payload['NEW_TABLE_ROW_PERMISSION'];
 		$this->arResult['TABLE_GROUPS'] = $payload['TABLE_GROUPS'];
 		$this->arResult['TABLES'] = $payload['TABLES'];
+		if (array_key_exists('TABLE_LINKS', $payload))
+		{
+			$this->arResult['TABLE_LINKS'] = $payload['TABLE_LINKS'];
+			$this->arResult['TABLE_LINK_TABLES'] = $payload['TABLE_LINK_TABLES'];
+			$this->arResult['TABLE_LINKS_CAN_EDIT'] = $payload['TABLE_LINKS_CAN_EDIT'];
+		}
 		$this->arResult['USER_DATA'] = [
 			'id' => AccessController::getCurrent()->getUser()->getUserId(),
 			'isAdmin' => AccessController::getCurrent()->getUser()->isAdmin(),

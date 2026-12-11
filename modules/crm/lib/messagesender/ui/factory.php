@@ -226,7 +226,9 @@ final class Factory
 			$title = $titlesMap[$addressSource->getEntityTypeId()][$addressSource->getEntityId()] ?? '';
 
 			$entityTypeName = (string)\CCrmOwnerType::ResolveName($addressSource->getEntityTypeId());
-			$avatar = '/bitrix/js/crm/messagesender/editor/images/' . strtolower($entityTypeName) . '.svg';
+			$avatar = \CCrmOwnerType::isPossibleDynamicTypeId($addressSource->getEntityTypeId())
+				? '/bitrix/images/crm/entity_provider_icons/dynamic.svg'
+				: '/bitrix/js/crm/messagesender/editor/images/' . strtolower($entityTypeName) . '.svg';
 
 			$to = To::fromArray([
 				'id' => (string)$address->getId(),

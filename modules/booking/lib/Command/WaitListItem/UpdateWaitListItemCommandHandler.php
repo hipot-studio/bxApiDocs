@@ -82,7 +82,11 @@ class UpdateWaitListItemCommandHandler
 					$command->waitListItem,
 					UpdateWaitListItemException::class,
 				);
-				$waitListItem = $this->waitListItemProvider->getById($waitListItemId, $command->updatedBy);
+				$waitListItem = $this->waitListItemProvider->getById(
+					$waitListItemId,
+					$command->updatedBy,
+					checkPermissions: false,
+				);
 
 				if (!$waitListItem)
 				{

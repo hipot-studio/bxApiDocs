@@ -66,6 +66,11 @@ class Client implements EntityInterface
 		return $this->data['nameOnly'] ?? '';
 	}
 
+	public function getFullName(): string
+	{
+		return $this->data['name'] ?? '';
+	}
+
 	public function getUrl(): string
 	{
 		return $this->data['url'] ?? '';

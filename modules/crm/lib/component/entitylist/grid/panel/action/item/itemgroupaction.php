@@ -10,6 +10,7 @@ use Bitrix\Crm\Component\EntityList\Grid\Panel\Action\Item\Group\ConvertChildAct
 use Bitrix\Crm\Component\EntityList\Grid\Panel\Action\Item\Group\CreateTaskChildAction;
 use Bitrix\Crm\Component\EntityList\Grid\Panel\Action\Item\Group\DeleteChildAction;
 use Bitrix\Crm\Component\EntityList\Grid\Panel\Action\Item\Group\ExcludeChildAction;
+use Bitrix\Crm\Component\EntityList\Grid\Panel\Action\Item\Group\FindDuplicatesChildAction;
 use Bitrix\Crm\Component\EntityList\Grid\Panel\Action\Item\Group\MergeChildAction;
 use Bitrix\Crm\Component\EntityList\Grid\Panel\Action\Item\Group\ObserversChildAction;
 use Bitrix\Crm\Component\EntityList\Grid\Panel\Action\Item\Group\RefreshAccountingDataChildAction;
@@ -25,6 +26,7 @@ use Bitrix\Crm\Exclusion;
 use Bitrix\Crm\Merger\EntityMergerFactory;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\UserField\UserFieldManager;
+use Bitrix\Crm\V2\Internal\Access\Duplicate\DuplicateSearchAccess;
 use Bitrix\Main\InvalidOperationException;
 use Bitrix\Main\ModuleManager;
 
@@ -81,7 +83,24 @@ final class ItemGroupAction extends BaseItemGroupAction
 			$actions[] = new ExcludeChildAction($this->factory->getEntityTypeId(), $this->getGridId());
 		}
 
+		if ($this->isDuplicateSearchAvailable())
+		{
+			$actions[] = new FindDuplicatesChildAction($this->factory->getEntityTypeId(), $this->getGridId());
+		}
+
 		return $actions;
+	}
+
+	private function isDuplicateSearchAvailable(?DuplicateSearchAccess $access = null): bool
+	{
+		$entityTypeId = $this->factory->getEntityTypeId();
+
+		if (\CCrmOwnerType::IsClient($entityTypeId))
+		{
+			return false;
+		}
+
+		return ($access ?? new DuplicateSearchAccess())->isAvailable($entityTypeId, $this->userPermissions->getUserId());
 	}
 
 	private function getActionsForUserWithUpdateAccess(): array

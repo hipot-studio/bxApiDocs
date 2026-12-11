@@ -11,7 +11,9 @@ use Bitrix\Bizproc\FieldType;
 use Bitrix\Bizproc\Public\Activity\Interface\NodeFilterMetadataProvider;
 use Bitrix\Crm;
 use Bitrix\Crm\Integration\BizProc\NodeFilter\RelatedEntityTypeProvider;
+use Bitrix\Crm\Observer\Entity\ObserverTable;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
@@ -96,12 +98,43 @@ class CBPCrmGetDynamicInfoActivity extends \Bitrix\Bizproc\Activity\BaseActivity
 
 			$items = $factory->getItems([
 				'select' => ['ID'],
-				'filter' => $this->getOrmFilter($conditionGroup, $targetDocumentType),
+				'filter' => self::expandObserverIdsFilter($this->getOrmFilter($conditionGroup, $targetDocumentType), (int)$dynamicTypeId),
 				'limit' => 1,
 			]);
 		}
 
 		return $items ? $items[0]->getId() : 0;
+	}
+
+	private static function expandObserverIdsFilter(array $filter, int $entityTypeId): array
+	{
+		$result = [];
+		foreach ($filter as $key => $value)
+		{
+			if ($key === '!=OBSERVER_IDS' || $key === '!@OBSERVER_IDS')
+			{
+				$isNotEmptyCondition = $key === '!=OBSERVER_IDS' && ($value === '' || $value === null);
+				$matchingObservers = ObserverTable::query()
+					->addSelect('ENTITY_ID')
+					->addFilter('=ENTITY_TYPE_ID', $entityTypeId)
+				;
+				if (!$isNotEmptyCondition)
+				{
+					$matchingObservers->addFilter($key === '!=OBSERVER_IDS' ? '=USER_ID' : '@USER_ID', $value);
+				}
+
+				$key = $isNotEmptyCondition ? '@ID' : '!@ID';
+				$value = new SqlExpression($matchingObservers->getQuery());
+			}
+			elseif (is_string($key) && preg_match('/^[!=%@><]*OBSERVER_IDS$/', $key))
+			{
+				$key .= '.USER_ID';
+			}
+
+			$result[$key] = is_array($value) ? self::expandObserverIdsFilter($value, $entityTypeId) : $value;
+		}
+
+		return $result;
 	}
 
 	protected function checkProperties(): \Bitrix\Main\ErrorCollection

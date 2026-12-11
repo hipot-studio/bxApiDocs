@@ -10,6 +10,7 @@ use Bitrix\Crm\Model\ActivityPingQueueTable;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Timeline\LogMessageController;
 use Bitrix\Crm\Timeline\LogMessageType;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -144,7 +145,12 @@ class PingAgent extends AgentBase
 		$entityName = (string)$ownerId; // ID by default
 		if (CCrmOwnerType::isUseFactoryBasedApproach($ownerTypeId))
 		{
-			$entityName = Container::getInstance()->getFactory($ownerTypeId)?->getItem($ownerId)?->getHeading();
+			$item = Container::getInstance()->getFactory($ownerTypeId)?->getItem($ownerId);
+			// An agent may run inside the hit of any user: the heading is the one the addressee sees.
+			$entityName = LegacyRowConcealment::forReader(
+				(int)($activity['RESPONSIBLE_ID'] ?? 0),
+				static fn () => $item?->getHeading(),
+			);
 		}
 
 		$subject = ToDo::getActivityTitle($activity);

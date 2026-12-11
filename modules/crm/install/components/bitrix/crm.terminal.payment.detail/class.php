@@ -285,6 +285,7 @@ class CrmTerminalPaymentDetail extends \CBitrixComponent
 			'COMPANY_DATA' => [],
 			'CONTACT_DATA' => [],
 		];
+		$readerId = Crm\Service\Container::getInstance()->getContext()->getUserId();
 
 		if ($companyId > 0)
 		{
@@ -295,7 +296,8 @@ class CrmTerminalPaymentDetail extends \CBitrixComponent
 					'PHONE',
 					'EMAIL',
 				],
-				$result
+				$result,
+				['READER_ID' => $readerId]
 			);
 			$isEntityReadPermitted = \CCrmCompany::CheckReadPermission($companyId, $this->userPermissions);
 			$companyInfo = \CCrmEntitySelectorHelper::PrepareEntityInfo(
@@ -321,7 +323,8 @@ class CrmTerminalPaymentDetail extends \CBitrixComponent
 				'PHONE',
 				'EMAIL',
 			],
-			$result
+			$result,
+			['READER_ID' => $readerId]
 		);
 		foreach ($contactIds as $contactID)
 		{

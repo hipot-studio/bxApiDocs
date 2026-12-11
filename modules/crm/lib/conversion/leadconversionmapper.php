@@ -312,7 +312,24 @@ class LeadConversionMapper extends EntityConversionMapper
 			}
 			elseif(isset($srcFields[$srcFieldID]))
 			{
-				$dstFields[$dstFieldID] = $srcFields[$srcFieldID];
+				$value = $srcFields[$srcFieldID];
+				if (
+					(
+						($dstEntityTypeID === \CCrmOwnerType::Contact && $dstFieldID === 'PHOTO')
+						|| ($dstEntityTypeID === \CCrmOwnerType::Company && $dstFieldID === 'LOGO')
+					)
+					&& is_numeric($value)
+					&& (int)$value > 0
+				)
+				{
+					$value = \CFile::MakeFileArray((int)$value);
+					if (empty($value))
+					{
+						continue;
+					}
+				}
+
+				$dstFields[$dstFieldID] = $value;
 			}
 		}
 

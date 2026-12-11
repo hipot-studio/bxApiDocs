@@ -48,7 +48,7 @@ class ExternalDataService
 		$entity->setExternalDataCollection($externalDataCollection);
 
 		// load booking external data
-		$this->loadExternalData($externalDataCollection);
+		$this->loadExternalData(0, false, $externalDataCollection);
 
 		// handle primary client
 		if ($clientCollection->isEmpty())
@@ -62,7 +62,7 @@ class ExternalDataService
 			);
 
 			// load booking external clients info
-			$this->clientService->loadClientData($clientCollection);
+			$this->clientService->loadClientData($clientCollection, 0, checkPermissions: false);
 			$entity->setClientCollection($clientCollection);
 		}
 	}
@@ -100,8 +100,12 @@ class ExternalDataService
 		}
 	}
 
-	public function loadExternalData(ExternalDataCollection ...$externalDataCollection): void
+	public function loadExternalData(
+		int $userId,
+		bool $checkPermissions,
+		ExternalDataCollection ...$externalDataCollection,
+	): void
 	{
-		$this->externalDataLoader->loadForCollections(...$externalDataCollection);
+		$this->externalDataLoader->loadForCollections($userId, $checkPermissions, ...$externalDataCollection);
 	}
 }

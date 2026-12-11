@@ -188,6 +188,7 @@ final class SummaryLimits
 	 */
 	public const DEAL_SUMMARY_EXTRA_SELECT = [
 		Item::FIELD_NAME_ID,
+		Item::FIELD_NAME_CATEGORY_ID,
 		Item::FIELD_NAME_IS_RECURRING,
 		Item::FIELD_NAME_ASSIGNED,
 		Item::FIELD_NAME_LAST_ACTIVITY_TIME,

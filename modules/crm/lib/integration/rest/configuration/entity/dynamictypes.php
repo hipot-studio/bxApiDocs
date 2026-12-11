@@ -247,12 +247,7 @@ class DynamicTypes
 							if ($type)
 							{
 								$userPermissions = Container::getInstance()->getUserPermissions();
-								if (
-									!(
-										$userPermissions->isAdminForEntity($dynamicTypeId)
-										|| !$userPermissions->isCrmAdmin()
-									)
-								)
+								if (!$userPermissions->isAdminForEntity($dynamicTypeId))
 								{
 									throw new SystemException(
 										Loc::getMessage(
@@ -491,6 +486,14 @@ class DynamicTypes
 					->setIsSetOpenPermissions($typeFields['IS_SET_OPEN_PERMISSIONS'])
 					->setIsPaymentsEnabled($typeFields['IS_PAYMENTS_ENABLED'])
 					->setIsCountersEnabled($typeFields['IS_COUNTERS_ENABLED'])
+					->setIsPersonEnabled(
+						($typeFields['IS_PERSON_ENABLED'] ?? 'N') === 'Y'
+						|| ($typeFields['IS_PERSON_ENABLED'] ?? null) === true
+					)
+					->setIsMultifieldsEnabled(
+						($typeFields['IS_MULTIFIELDS_ENABLED'] ?? 'N') === 'Y'
+						|| ($typeFields['IS_MULTIFIELDS_ENABLED'] ?? null) === true
+					)
 			;
 
 			$isTitleChanged = false;

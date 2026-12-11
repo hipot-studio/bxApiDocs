@@ -89,6 +89,9 @@ class LogTable extends Main\Entity\DataManager
 				'data_type' => 'text',
 				'serialized' => true,
 			),
+			'REQUEST_ID' => [
+				'data_type' => 'string',
+			],
 			'RESPONSE_STATUS' => array(
 				'data_type' => 'string',
 			),

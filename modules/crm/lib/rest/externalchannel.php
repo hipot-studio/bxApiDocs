@@ -978,6 +978,7 @@ class CCrmExternalChannelImportAgent extends \CCrmExternalChannelRestProxy
 			}
 
 			$id = 0;
+			$errors = [];
 			if(intval($entityId)>0)
 			{
 				$this->prepareMultiFields($entityId, $fieldsAgent, $entityFields);

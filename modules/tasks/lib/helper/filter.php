@@ -373,10 +373,22 @@ class Filter extends Common
 
 		if ($this->getFilterFieldData('FIND') && !FilterLimit::isLimitExceeded())
 		{
-			$value = SearchIndex::prepareStringToSearch($this->getFilterFieldData('FIND'));
-			if ($value !== '')
+			$search = trim($this->getFilterFieldData('FIND'));
+			if (preg_match('/^"([^"]*)"$/D', $search, $matches) === 1)
 			{
-				$filter['::SUBFILTER-FULL_SEARCH_INDEX']['*FULL_SEARCH_INDEX'] = $value;
+				if (trim($matches[1]) !== '')
+				{
+					$filter['::SUBFILTER-FULL_SEARCH_INDEX']['EXACT_SEARCH_INDEX'] =
+						str_rot13(mb_strtoupper($matches[1]));
+				}
+			}
+			else
+			{
+				$value = SearchIndex::prepareStringToSearch($this->getFilterFieldData('FIND'));
+				if ($value !== '')
+				{
+					$filter['::SUBFILTER-FULL_SEARCH_INDEX']['*FULL_SEARCH_INDEX'] = $value;
+				}
 			}
 		}
 

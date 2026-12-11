@@ -3,10 +3,12 @@
 namespace Bitrix\Crm\Service\Timeline\Item\LogMessage\CalendarSharing;
 
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\Service\Timeline\Item\CardReader;
 use Bitrix\Crm\Service\Timeline\Item\Configurable;
 use Bitrix\Crm\Service\Timeline\Item\Mixin;
 use Bitrix\Crm\Service\Timeline\Layout;
 use Bitrix\Crm\Service\Timeline\Layout\Body\ContentBlock\Client;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use CCrmOwnerType;
 
 class InvitationSent extends Configurable
@@ -40,11 +42,29 @@ class InvitationSent extends Configurable
 
 	public function getContentBlocks(): ?array
 	{
+		$contactTypeId = (int)$this->getHistoryItemModel()->get('CONTACT_TYPE_ID');
+		$contactId = (int)$this->getHistoryItemModel()->get('CONTACT_ID');
+		$address = (string)$this->getHistoryItemModel()->get('CONTACT_COMMUNICATION');
 		$communication = [
 			'TITLE' => $this->getContactNameFromHistoryModel(),
 			'SHOW_URL' => $this->getContactUrlFromHistoryModel(),
-			'FORMATTED_VALUE' => $this->getHistoryItemModel()->get('CONTACT_COMMUNICATION'),
+			'FORMATTED_VALUE' => $address,
 		];
+		if ($this->isClientHidden($contactTypeId, $contactId))
+		{
+			$communication = ['TITLE' => $this->getHiddenClientTitle(), 'IS_HIDDEN' => true];
+		}
+		elseif ($address !== '')
+		{
+			// The address the link went to is a value of the client: of a type closed to the reader it goes.
+			$closedTypeIds = CardReader::closedCommunicationTypeIds($this->getContext(), $contactTypeId, $contactId);
+			if (isset($closedTypeIds[(string)LegacyHistoryGuard::typeOfValue($address)]))
+			{
+				unset($communication['FORMATTED_VALUE']);
+				CardReader::noteValueLeftOut($this->getContext());
+			}
+		}
+
 		$clientBlockOptions = Client::BLOCK_WITH_FORMATTED_VALUE | Client::BLOCK_WITH_FIXED_TITLE;
 		$guestContentBlock = (new Client($communication, $clientBlockOptions))
 			->setTitle($this->getMessage('CRM_TIMELINE_CALENDAR_SHARING_GUEST'))

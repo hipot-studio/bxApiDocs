@@ -7,6 +7,8 @@ use Bitrix\Crm\Category\ItemCategoryUserField;
 use Bitrix\Crm\Category\PermissionEntityTypeHelper;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory\SmartDocument;
+use Bitrix\Crm\V2\Internal\Service\SystemField\SystemFieldSettingsPurger;
+use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\SqlException;
 use Bitrix\Main\Entity\BooleanField;
@@ -251,6 +253,13 @@ class ItemCategoryTable extends DataManager
 			unset(static::$categoryToEntityTypeRelations[$id]);
 
 			(new ItemCategoryUserField($entityTypeId))->deleteByCategoryId($id);
+
+			// Here and not in a caller: a pipeline is deleted through the interface, through REST, through
+			// the sales tunnels and through several more places, and this event is where all of them meet.
+			if (EntityType::isValid((int)$entityTypeId))
+			{
+				(new SystemFieldSettingsPurger())->purgeCategory(EntityType::fromId((int)$entityTypeId), $id);
+			}
 
 			RolePermissionLogContext::getInstance()->clear();
 		}

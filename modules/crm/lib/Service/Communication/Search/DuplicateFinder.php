@@ -68,6 +68,14 @@ class DuplicateFinder
 	private function getDuplicateByCriterion(DuplicateCriterion $criterion): ?Duplicate
 	{
 		$criterion->sortDescendingByEntityTypeId();
+		if ($criterion instanceof DuplicateCommunicationCriterion)
+		{
+			$criterion->setAllowedEntityTypeIds([
+				\CCrmOwnerType::Lead,
+				\CCrmOwnerType::Contact,
+				\CCrmOwnerType::Company,
+			]);
+		}
 
 		return $criterion->find(\CCrmOwnerType::Undefined, 250);
 	}

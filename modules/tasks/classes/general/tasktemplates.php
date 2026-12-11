@@ -562,6 +562,15 @@ class CTaskTemplates
 
 			return false;
 		}
+		catch (\Bitrix\Tasks\V2\Internal\Exception\Template\ChangeRightsDeniedException $e)
+		{
+			$this->_errors[] = [
+				'text' => $e->getMessage(),
+				'id' => \Bitrix\Tasks\V2\Internal\Exception\Template\ChangeRightsDeniedException::ERROR_CODE,
+			];
+
+			return false;
+		}
 		catch(\Bitrix\Tasks\Control\Exception\TemplateUpdateException $e)
 		{
 			$this->_errors[] = $this->getAuthorAssignmentError($e);

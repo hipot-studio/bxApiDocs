@@ -4,19 +4,17 @@ declare(strict_types=1);
 
 namespace Bitrix\Booking\Internals\Service\Yandex;
 
-use Bitrix\Booking\Entity\Booking\BookingCollection;
 use Bitrix\Booking\Entity\Resource\Resource;
+use Bitrix\Booking\Entity\Resource\ResourceCollection;
 use Bitrix\Booking\Internals\Exception\Yandex\InternalErrorException;
 use Bitrix\Booking\Internals\Exception\Yandex\ResourceNotFoundException;
 use Bitrix\Booking\Internals\Exception\Yandex\ServiceNotFoundException;
 use Bitrix\Booking\Internals\Integration\Catalog\ServiceSkuProvider;
 use Bitrix\Booking\Internals\Integration\Catalog\SkuProviderConfig;
-use Bitrix\Booking\Internals\Repository\BookingRepositoryInterface;
 use Bitrix\Booking\Internals\Repository\ResourceRepositoryInterface;
 use Bitrix\Booking\Internals\Service\Yandex\Dto\Api\Collection\AvailableTimeSlotCollection;
 use Bitrix\Booking\Internals\Service\Yandex\Dto\Api\Item\AvailableTimeSlot;
-use Bitrix\Booking\Provider\Params\Booking\BookingFilter;
-use Bitrix\Booking\Provider\Params\Booking\BookingSelect;
+use Bitrix\Booking\Provider\OccupancyProvider;
 use Bitrix\Booking\Provider\Params\Resource\ResourceFilter;
 use Bitrix\Booking\Provider\Params\Resource\ResourceSelect;
 use Bitrix\Booking\Entity\DatePeriod;
@@ -33,7 +31,7 @@ class AvailableTimeSlotsProvider
 	public function __construct(
 		private readonly CompanyRepository $companyRepository,
 		private readonly ResourceRepositoryInterface $resourceRepository,
-		private readonly BookingRepositoryInterface $bookingRepository,
+		private readonly OccupancyProvider $occupancyProvider,
 		private readonly ServiceSkuProvider $serviceSkuProvider,
 		private readonly TimeProvider $timeProvider,
 	)
@@ -93,7 +91,10 @@ class AvailableTimeSlotsProvider
 		{
 			$occurrencesDatePeriodCollection = $this->timeProvider->getOccurrences(
 				slotRanges: $resource->getSlotRanges(),
-				bookingCollection: $this->searchBookings($searchPeriod, $resource->getId()),
+				bookingCollection: $this->occupancyProvider->getOccupancy(
+					resourceCollection: new ResourceCollection($resource),
+					searchPeriod: $searchPeriod,
+				),
 				searchPeriod: $searchPeriod,
 				stepSize: self::SEARCH_SLOT_STEP_SIZE_MINUTES,
 			);
@@ -128,6 +129,7 @@ class AvailableTimeSlotsProvider
 			'WITH_SKUS_YANDEX' => true,
 			'HAS_SKUS_YANDEX' => $serviceIds,
 			'SHORT_SLOTS_ONLY' => true,
+			'AVAILABLE_ONLY' => true,
 		];
 		if ($resourceId !== null)
 		{
@@ -148,25 +150,6 @@ class AvailableTimeSlotsProvider
 		return new DatePeriod(
 			dateFrom: $from,
 			dateTo: $from->add(new DateInterval('P1D')),
-		);
-	}
-
-	private function searchBookings(
-		DatePeriod $searchDatePeriod,
-		int $resourceId
-	): BookingCollection
-	{
-		return $this->bookingRepository->getList(
-			filter: new BookingFilter([
-				'RESOURCE_ID' => [
-					$resourceId,
-				],
-				'WITHIN' => [
-					'DATE_FROM' => $searchDatePeriod->getDateFrom()->getTimestamp(),
-					'DATE_TO' => $searchDatePeriod->getDateTo()->getTimestamp(),
-				],
-			]),
-			select: (new BookingSelect(['RESOURCES']))->prepareSelect(),
 		);
 	}
 }

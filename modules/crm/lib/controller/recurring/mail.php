@@ -70,7 +70,7 @@ class Mail extends Base
 			'templates' => $this->getTemplates($entityTypeId),
 			'documents' => $this->getDocuments($entityTypeId, $entityId),
 			'communications' => $this->getCommunications($entityTypeId, $entityId),
-			'documentUrl' => $documentButton['templateListUrl'],
+			'documentUrl' => $documentButton['templateListUrl'] ?? null,
 		];
 	}
 

@@ -43,9 +43,31 @@ class DealClientReader
 	/**
 	 * @param array $dealRow The row of {@see SummaryLimits::DEAL_SUMMARY_EXTRA_SELECT}.
 	 */
-	public function read(array $dealRow, int $userId): SummarySection
+	public function read(array $dealRow, int $userId, ?SummaryConcealment $concealment = null): SummarySection
 	{
 		$client = self::clientOf($dealRow);
+		if ($client !== null && $concealment?->mayClose())
+		{
+			// A client whose field is closed to the reader in the pipeline of the deal is told as one he may not
+			// read, the way the card of the deal tells a hidden client; the other one, open, stands for it.
+			$categoryId = isset($dealRow[Item::FIELD_NAME_CATEGORY_ID])
+				? (int)$dealRow[Item::FIELD_NAME_CATEGORY_ID]
+				: null
+			;
+			$client = self::clientOf(
+				$dealRow,
+				static fn (int $clientTypeId): bool => $concealment->isClientClosed(
+					CCrmOwnerType::Deal,
+					$categoryId,
+					$clientTypeId,
+				),
+			);
+			if ($client === null)
+			{
+				return SummarySection::restricted();
+			}
+		}
+
 		if ($client === null)
 		{
 			return SummarySection::empty();
@@ -111,16 +133,19 @@ class DealClientReader
 	 *
 	 * @param array $dealRow A row carrying `COMPANY_ID` and `CONTACT_ID`.
 	 */
-	public static function clientOf(array $dealRow): ?ItemIdentifier
+	public static function clientOf(array $dealRow, ?\Closure $isClosed = null): ?ItemIdentifier
 	{
 		$companyId = (int)($dealRow[Item::FIELD_NAME_COMPANY_ID] ?? 0);
-		if ($companyId > 0)
+		if ($companyId > 0 && !($isClosed && $isClosed(CCrmOwnerType::Company)))
 		{
 			return new ItemIdentifier(CCrmOwnerType::Company, $companyId);
 		}
 
 		$contactId = (int)($dealRow[Item::FIELD_NAME_CONTACT_ID] ?? 0);
 
-		return $contactId > 0 ? new ItemIdentifier(CCrmOwnerType::Contact, $contactId) : null;
+		return $contactId > 0 && !($isClosed && $isClosed(CCrmOwnerType::Contact))
+			? new ItemIdentifier(CCrmOwnerType::Contact, $contactId)
+			: null
+		;
 	}
 }

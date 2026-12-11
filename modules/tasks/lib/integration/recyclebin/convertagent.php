@@ -9,8 +9,8 @@
 namespace Bitrix\Tasks\Integration\Recyclebin;
 
 use Bitrix\Main\Loader;
-use Bitrix\Recyclebin\Internals\Models\RecyclebinDataTable;
 use Bitrix\Recyclebin\Internals\Models\RecyclebinTable;
+use Bitrix\Recyclebin\Recyclebin;
 use Bitrix\Tasks\Internals\TaskTable;
 use Bitrix\Tasks\Update\AgentInterface;
 use Bitrix\Tasks\Update\AgentTrait;
@@ -99,11 +99,7 @@ class ConvertAgent implements AgentInterface
 	 */
 	private function addToRecycle(int $recycleId, array $task): void
 	{
-		RecyclebinDataTable::add([
-			'RECYCLEBIN_ID' => $recycleId,
-			'ACTION' => 'TASK',
-			'DATA' => serialize($task),
-		]);
+		Recyclebin::setPayload($recycleId, 'TASK', serialize($task));
 	}
 
 	/**

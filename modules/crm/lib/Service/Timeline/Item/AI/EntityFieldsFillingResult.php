@@ -35,7 +35,7 @@ final class EntityFieldsFillingResult extends Base
 	{
 		$buttons = parent::getButtons();
 
-		if ($this->getActivityProvider() === Call::getId())
+		if (!$this->isClosedCall() && $this->getActivityProvider() === Call::getId())
 		{
 			$buttons['sendFeedback'] =
 				(new Button(Loc::getMessage('CRM_TIMELINE_ACTIVITY_AI_FILLING_SEND_FEEDBACK'), Button::TYPE_SECONDARY))

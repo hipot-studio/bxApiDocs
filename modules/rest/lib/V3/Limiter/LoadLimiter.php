@@ -283,7 +283,7 @@ class LoadLimiter implements LimiterInterface
 		$keys = array_map(static fn(int $bucketNum): string => $key . $bucketNum, $bucketNums);
 		$keys[] = $this->getKey(prefix: self::BAN_KEY_PREFIX);
 
-		$values = $this->rawMultiGet($keys);
+		$values = $this->multiGet($keys);
 		$banValue = array_pop($values);
 
 		return $this->window = [
@@ -331,17 +331,27 @@ class LoadLimiter implements LimiterInterface
 		);
 	}
 
-	private function rawMultiGet(array $keys): array
+	private function multiGet(array $keys): array
 	{
 		if (empty($keys))
 		{
 			return [];
 		}
 
-		$values = $this->resource instanceof \RedisCluster
-			? $this->resource->rawCommand($keys[0], 'MGET', ...$keys)
-			: $this->resource->rawCommand('MGET', ...$keys)
-		;
+		$serializer = $this->resource->getOption(\Redis::OPT_SERIALIZER);
+		$compression = $this->resource->getOption(\Redis::OPT_COMPRESSION);
+		$this->resource->setOption(\Redis::OPT_SERIALIZER, \Redis::SERIALIZER_NONE);
+		$this->resource->setOption(\Redis::OPT_COMPRESSION, \Redis::COMPRESSION_NONE);
+
+		try
+		{
+			$values = $this->resource->mget($keys);
+		}
+		finally
+		{
+			$this->resource->setOption(\Redis::OPT_SERIALIZER, $serializer);
+			$this->resource->setOption(\Redis::OPT_COMPRESSION, $compression);
+		}
 
 		return is_array($values) ? $values : array_fill(0, count($keys), false);
 	}

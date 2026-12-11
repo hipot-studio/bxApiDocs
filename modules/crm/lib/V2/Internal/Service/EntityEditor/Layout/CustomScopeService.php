@@ -51,7 +51,25 @@ final class CustomScopeService
 			return $authorizationResult;
 		}
 
-		return (new Result())->setData(['scope' => $authorizationResult->getData()['scope']]);
+		return (new Result())->setData([
+			'scope' => $this->forReader($authorizationResult->getData()['scope'], $context, $actorUserId),
+		]);
+	}
+
+	/**
+	 * A custom view the way the reader may be handed it: its layout names no system field closed to the reader.
+	 */
+	private function forReader(Scope $scope, Context $context, int $readerId): Scope
+	{
+		return new Scope(
+			id: $scope->id,
+			name: $scope->name,
+			layout: $this->gateway->forReader($context, $scope->layout, $readerId),
+			autoApplyScope: $scope->autoApplyScope,
+			onAdd: $scope->onAdd,
+			onUpdate: $scope->onUpdate,
+			accessCodes: $scope->accessCodes,
+		);
 	}
 
 	public function list(
@@ -82,13 +100,25 @@ final class CustomScopeService
 			return $this->validationFailure();
 		}
 
-		return $this->scopeGateway->getScopesPage(
+		$pageResult = $this->scopeGateway->getScopesPage(
 			$subjectUserId,
 			(string)$configIdResult->getData()['configId'],
 			$context->mode,
 			$limit,
 			$offset,
 		);
+		if (!$pageResult->isSuccess())
+		{
+			return $pageResult;
+		}
+
+		$data = $pageResult->getData();
+		$data['scopes'] = array_map(
+			fn (Scope $scope): Scope => $this->forReader($scope, $context, $actorUserId),
+			$data['scopes'] ?? [],
+		);
+
+		return (new Result())->setData($data);
 	}
 
 	/**
@@ -198,7 +228,14 @@ final class CustomScopeService
 			{
 				return $layoutResult;
 			}
-			$layout = $layoutResult->getData()['layout'];
+			/** @var Scope $stored */
+			$stored = $authorizationResult->getData()['scope'];
+			$layout = $this->gateway->withClosedElementsKept(
+				$context,
+				$layoutResult->getData()['layout'],
+				$stored->layout,
+				$actorUserId,
+			);
 		}
 
 		$metadata = [];

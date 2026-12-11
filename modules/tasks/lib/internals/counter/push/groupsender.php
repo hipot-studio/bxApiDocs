@@ -12,73 +12,110 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\ModuleManager;
 use Bitrix\Socialnetwork\UserToGroupTable;
 use Bitrix\Tasks\Internals\Counter\Event\EventDictionary;
-use Bitrix\Tasks\Internals\Counter;
 use Bitrix\Tasks\Internals\Project;
 use Bitrix\Tasks\Internals\Registry\TaskRegistry;
 
 class GroupSender
 {
 
-	private static $subscribers = [];
+	private const PROJECT_MEMBER_ROLES = [
+		UserToGroupTable::ROLE_OWNER,
+		UserToGroupTable::ROLE_MODERATOR,
+		UserToGroupTable::ROLE_USER,
+	];
 
-	public function __construct()
+	/** @var array<string, int[]> */
+	private array $subscribers = [];
+	/** @var array<int, int[]> */
+	private array $members = [];
+	private array $preparedPushList = [];
+
+	/**
+	 * @param int[] $userCounterRecipients users who get a user_counter snapshot of this batch
+	 * @return int[] owners and moderators of the affected projects, due to get a user_counter snapshot
+	 */
+	public function send(array $pushList, array $userCounterRecipients = []): array
 	{
+		$owners = $this->prepare($pushList);
+		$this->flush(array_merge($userCounterRecipients, $owners));
 
+		return $owners;
 	}
 
 	/**
-	 * @param array $pushList
+	 * Collects the project_counter events of the batch; flush() sends them.
+	 *
+	 * @return int[] owners and moderators of the affected projects, due to get a user_counter snapshot
 	 */
-	public function send(array $pushList)
+	public function prepare(array $pushList): array
 	{
-		if (!ModuleManager::isModuleInstalled('pull') || !Loader::includeModule('pull'))
+		$pushList = $this->fillPushGroup($pushList);
+		$owners = $this->getOwnersToNotify($pushList);
+		$this->preparedPushList = $this->rearrangePushList($pushList);
+
+		return $owners;
+	}
+
+	/**
+	 * @param int[] $userCounterRecipients users who have already got a user_counter snapshot of this batch
+	 */
+	public function flush(array $userCounterRecipients): void
+	{
+		$pushList = $this->preparedPushList;
+		$this->preparedPushList = [];
+
+		if (empty($pushList) || !ModuleManager::isModuleInstalled('pull') || !Loader::includeModule('pull'))
 		{
 			return;
 		}
 
-		$pushList = $this->fillPushGroup($pushList);
-
-		$this->sendPersonalPush($pushList);
-
-		$pushList = $this->rearrangePushList($pushList);
-
-		$sender = new PushSender();
+		$userCounterRecipients = array_values(array_unique(array_map('intval', $userCounterRecipients)));
 		foreach ($pushList as $push)
 		{
 			$groupId = (int)$push['GROUP_ID'];
-			if (!array_key_exists('USER_IDS', $push))
-			{
-				$userIds = $this->getUsersToPush($groupId);
-			}
-			else
-			{
-				$userIds = $push['USER_IDS'];
-			}
+			$userIds =
+				array_key_exists('USER_IDS', $push)
+					? array_map('intval', $push['USER_IDS'])
+					: $this->getUsersToPush($groupId)
+			;
 
-			if (empty($userIds))
-			{
-				continue;
-			}
+			$this->sendProjectCounter($userIds, $userCounterRecipients, $groupId, $push['EVENT']);
+		}
+	}
 
-			$sender->createPush(
-				$userIds,
-				PushSender::COMMAND_PROJECT,
-				[
-					'GROUP_ID' => $groupId,
-					'EVENT' => $push['EVENT']
-				]
-			);
+	/**
+	 * Recipients of the user_counter snapshot are told so: their panel already has the fresh values.
+	 */
+	private function sendProjectCounter(array $userIds, array $userCounterRecipients, int $groupId, string $event): void
+	{
+		$params = [
+			'GROUP_ID' => $groupId,
+			'EVENT' => $event,
+		];
+
+		$markedUserIds = array_values(array_intersect($userIds, $userCounterRecipients));
+		$otherUserIds = array_values(array_diff($userIds, $userCounterRecipients));
+
+		$sender = new PushSender();
+		if (!empty($markedUserIds))
+		{
+			$sender->createPush($markedUserIds, PushSender::COMMAND_PROJECT, $params + ['USER_COUNTER_SENT' => true]);
+		}
+		if (!empty($otherUserIds))
+		{
+			$sender->createPush($otherUserIds, PushSender::COMMAND_PROJECT, $params);
 		}
 	}
 
 	/**
 	 * @param array $pushList
+	 * @return int[]
 	 */
-	private function sendPersonalPush(array $pushList): void
+	private function getOwnersToNotify(array $pushList): array
 	{
 		if (!Loader::includeModule('socialnetwork'))
 		{
-			return;
+			return [];
 		}
 
 		$groupIds = [];
@@ -119,15 +156,10 @@ class GroupSender
 		$groupIds = array_unique($groupIds);
 		if (empty($groupIds))
 		{
-			return;
+			return [];
 		}
 
-		$owners = array_unique(array_merge($owners, $this->getProjectsOwners($groupIds)));
-		foreach ($owners as $userId)
-		{
-			Counter\State\Factory::reloadState($userId);
-		}
-		(new PushSender())->sendUserCounters($owners);
+		return array_values(array_unique(array_merge($owners, $this->getProjectsOwners($groupIds))));
 	}
 
 	/**
@@ -157,33 +189,62 @@ class GroupSender
 	}
 
 	/**
-	 * @param int $groupId
-	 * @return array
+	 * Subscribers of the project tag, and those subscribers of the projects grid who are members of the project.
+	 *
+	 * @return int[]
 	 */
 	private function getUsersToPush(int $groupId): array
 	{
-		$subscribers = array_merge($this->getPushSubscribers(), $this->getPushSubscribers($groupId));
-		return array_unique(array_values($subscribers));
+		if ($groupId <= 0)
+		{
+			return [];
+		}
+
+		$gridSubscribers = $this->getPushSubscribers();
+		if (!empty($gridSubscribers))
+		{
+			$gridSubscribers = array_intersect($gridSubscribers, $this->getProjectMembers($groupId));
+		}
+
+		return array_values(array_unique(array_merge($this->getPushSubscribers($groupId), $gridSubscribers)));
 	}
 
 	/**
-	 * @param int $groupId
-	 * @return array
+	 * @return int[]
 	 */
 	private function getPushSubscribers(int $groupId = 0): array
 	{
 		$key = Project\Pull\PullDictionary::PULL_PROJECTS_TAG;
 		if ($groupId)
 		{
-			$key .= '_'.$groupId;
+			$key .= '_' . $groupId;
 		}
 
-		if (!array_key_exists($key, self::$subscribers))
+		$this->subscribers[$key] ??= array_map('intval', \CPullWatch::GetUserList($key));
+
+		return $this->subscribers[$key];
+	}
+
+	/**
+	 * @return int[]
+	 */
+	private function getProjectMembers(int $groupId): array
+	{
+		if (array_key_exists($groupId, $this->members))
 		{
-			self::$subscribers[$key] = \CPullWatch::GetUserList($key);
+			return $this->members[$groupId];
 		}
 
-		return self::$subscribers[$key];
+		$rows = UserToGroupTable::query()
+			->setSelect(['USER_ID'])
+			->where('GROUP_ID', $groupId)
+			->whereIn('ROLE', self::PROJECT_MEMBER_ROLES)
+			->fetchAll()
+		;
+
+		$this->members[$groupId] = array_map('intval', array_column($rows, 'USER_ID'));
+
+		return $this->members[$groupId];
 	}
 
 	/**

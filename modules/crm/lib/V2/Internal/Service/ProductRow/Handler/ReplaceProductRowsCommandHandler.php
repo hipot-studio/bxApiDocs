@@ -19,16 +19,11 @@ use Bitrix\Main\Result;
  * composition. The single-row scenarios stay away from this primitive on purpose - it would blank the
  * fields that do not survive a round trip through the set.
  *
- * The semantics of the set primitive are reproduced as they are: no row identifier is accepted from
- * the input, rows are matched against the stored ones by equality of their fields, a row that changed
- * is removed and created anew with a new id, and two identical rows sent against one stored row
- * collapse into one. A row holding a reservation is never recognised as repeated, because the reserve
- * fields take part in that comparison and the whitelist never lets them in.
+ * The common Item setter keeps each incoming row and reuses equal original rows one-to-one.
+ * Equality uses all legacy comparison fields, including reservation fields; rows that differ are replaced.
  *
- * One thing differs from the legacy path, and it is the reason the order of steps below is normative:
- * the whole set is normalized **before** the legacy Item is loaded. The set primitive removes the rows
- * that were not provided as part of its own work, so touching it with a set that fails to normalize
- * would delete rows on behalf of a request that is refused anyway.
+ * The whole set is normalized before the legacy Item is loaded or its composition is changed.
+ * A normalization failure therefore leaves the stored rows untouched.
  *
  * The answer is the resulting set of the owner rather than a sign of success: the caller has to see
  * the assigned identifiers and the outcome of normalization.

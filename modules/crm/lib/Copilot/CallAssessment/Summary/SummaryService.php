@@ -7,6 +7,8 @@ namespace Bitrix\Crm\Copilot\CallAssessment\Summary;
 use Bitrix\Crm\ActivityTable;
 use Bitrix\Crm\Copilot\AiCallSummary\Entity\AiCallSummaryTable;
 use Bitrix\Crm\Copilot\AiQualityAssessment\Entity\AiQualityAssessmentTable;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\Type\Date;
@@ -123,12 +125,18 @@ final class SummaryService
 			->fetchAll()
 		;
 
+		// The summary is built once for all its recipients: the theme of a call closed to the most closed reader is
+		// not told (the decision of 14.10.2026), the message names the call the way it names one with none.
+		$closedIds = (new FormActivityConcealment(LegacyHistoryGuard::READER_UNKNOWN))
+			->closedContentIdsOf(array_map(static fn (array $row): int => (int)$row['ACTIVITY_ID'], $rows))
+		;
+
 		$result = [];
 		foreach ($rows as $row)
 		{
 			$result[] = [
 				'activityId' => (int)$row['ACTIVITY_ID'],
-				'subject' => (string)($row['CALL_THEME'] ?? ''),
+				'subject' => isset($closedIds[(int)$row['ACTIVITY_ID']]) ? '' : (string)($row['CALL_THEME'] ?? ''),
 				'assessment' => (int)$row['ASSESSMENT'],
 				'ownerTypeId' => (int)($row['ACTIVITY_OWNER_TYPE_ID'] ?? 0),
 				'ownerId' => (int)($row['ACTIVITY_OWNER_ID'] ?? 0),

@@ -2,7 +2,7 @@
 
 namespace Bitrix\Crm\Service\Timeline\Navigation;
 
-use Bitrix\Crm\Public\Features\TimelineNavigation;
+use Bitrix\Crm\Feature\TimelineNavigation;
 use Bitrix\Main\Config\Feature;
 
 final class Availability

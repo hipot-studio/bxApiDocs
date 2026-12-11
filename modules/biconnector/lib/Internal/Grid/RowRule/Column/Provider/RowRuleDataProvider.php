@@ -12,7 +12,6 @@ final class RowRuleDataProvider extends DataProvider
 	public const COLUMN_IDS = [
 		'TABLE',
 		'FIELD',
-		'CONDITION',
 		'VALUES',
 		'DESCRIPTION',
 		'CREATED_BY_ID',
@@ -47,12 +46,6 @@ final class RowRuleDataProvider extends DataProvider
 				->setName(Loc::getMessage('BICONNECTOR_ROW_RULE_GRID_COLUMN_FIELD'))
 				->setDefault(true)
 				->setWidth(200)
-			,
-			$this->createColumn('CONDITION')
-				->setType(Type::TEXT)
-				->setName(Loc::getMessage('BICONNECTOR_ROW_RULE_GRID_COLUMN_CONDITION'))
-				->setDefault(true)
-				->setWidth(160)
 			,
 			$this->createColumn('VALUES')
 				->setType(Type::TEXT)

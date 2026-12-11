@@ -36,7 +36,7 @@ class Invoice extends ProductsDataProvider
 			$this->fields['PRICE']['FORMAT'] = ['CURRENCY_ID' => $this->getCurrencyId()];
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	/**
@@ -64,7 +64,9 @@ class Invoice extends ProductsDataProvider
 		if($this->isLoaded())
 		{
 			$userPermissions = new \CCrmPerms($userId);
-			return \CCrmInvoice::CheckReadPermission($this->source, $userPermissions);
+			return \CCrmInvoice::CheckReadPermission($this->source, $userPermissions)
+				&& !$this->isDocumentClosedTo((int)$userId)
+			;
 		}
 
 		return false;

@@ -120,7 +120,7 @@ class Order extends ProductsDataProvider
 			}
 		}
 
-		return $this->fields;
+		return $this->fieldsOfReader($this->fields);
 	}
 
 	/**
@@ -245,10 +245,15 @@ class Order extends ProductsDataProvider
 			return Service\Container::getInstance()->getUserPermissions($userId)->item()->canRead(
 				$this->getCrmOwnerType(),
 				(int)$this->source
-			);
+			) && !$this->isDocumentClosedTo((int)$userId);
 		}
 
 		return false;
+	}
+
+	protected function getRecordOfClients(): ?ItemIdentifier
+	{
+		return self::recordOfOrder((int)$this->source);
 	}
 
 	/**

@@ -208,7 +208,7 @@ final class Controller extends FactoryBasedController
 		}
 
 		[$bindings, $timelineParams] = $this->prepareParams($bindings, $timelineParams);
-		$this->sendPullEventsOnDelete($bindings, $syncResult->getDeletedCompletionEntryIds());
+		$this->sendPullEventsOnDeleteForBindings($bindings, $syncResult->getDeletedCompletionEntryIds());
 		if ($bindings->isEmpty())
 		{
 			return $result;
@@ -247,7 +247,7 @@ final class Controller extends FactoryBasedController
 		}
 
 		[$bindings, $timelineParams] = $this->prepareParams($bindings, $timelineParams);
-		$this->sendPullEventsOnDelete($bindings, $syncResult->getDeletedCompletionEntryIds());
+		$this->sendPullEventsOnDeleteForBindings($bindings, $syncResult->getDeletedCompletionEntryIds());
 		if ($bindings->isEmpty())
 		{
 			return $result;
@@ -567,14 +567,11 @@ final class Controller extends FactoryBasedController
 	/**
 	 * @param int[] $entryIds
 	 */
-	private function sendPullEventsOnDelete(Bindings $bindings, array $entryIds): void
+	private function sendPullEventsOnDeleteForBindings(Bindings $bindings, array $entryIds): void
 	{
-		foreach ($entryIds as $entryId)
+		foreach ($bindings as $identifier)
 		{
-			foreach ($bindings as $identifier)
-			{
-				$this->sendPullEventOnDelete($identifier, $entryId);
-			}
+			$this->sendPullEventsOnDelete($identifier, $entryIds);
 		}
 	}
 
@@ -603,6 +600,10 @@ final class Controller extends FactoryBasedController
 		$taskActivity = $this->taskActivityProvider->find($taskId);
 		if (is_null($taskActivity))
 		{
+			$entryIds = Entry::getIdsByTaskId((int)$taskId);
+			$this->sendPullEventsOnDeleteForBindings($bindings, $entryIds);
+			TimelineEntry::deleteByIds($entryIds);
+
 			return;
 		}
 

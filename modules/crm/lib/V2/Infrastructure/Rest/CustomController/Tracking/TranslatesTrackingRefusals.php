@@ -6,6 +6,7 @@ namespace Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Tracking;
 
 use Bitrix\Crm\V2\Infrastructure\Rest;
 use Bitrix\Crm\V2\Infrastructure\Rest\Exception\Tracking\TraceTooManyBindingsException as RestTraceTooManyBindingsException;
+use Bitrix\Crm\V2\Infrastructure\Rest\Exception\Tracking\TrackingCallTariffRestrictedException;
 use Bitrix\Crm\V2\Infrastructure\Rest\Exception\Tracking\TrackingSourceCodeNotFoundException;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\ExpensesPackNotFoundException;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TraceAccessDeniedException;
@@ -13,6 +14,9 @@ use Bitrix\Crm\V2\Internal\Exception\Tracking\TraceChannelInvalidException;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TraceNotFoundException;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TraceTooManyBindingsException;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TrackingAccessDeniedException;
+use Bitrix\Crm\V2\Internal\Exception\Tracking\TrackingCallTariffException;
+use Bitrix\Crm\V2\Internal\Exception\Tracking\TrackingPointInvalidException;
+use Bitrix\Crm\V2\Internal\Exception\Tracking\TrackingPointNotFoundException;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TrackingSourceInvalidException;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TrackingSourceNotFoundException;
 use Bitrix\Crm\V2\Internal\Exception\Tracking\TrackingSourceRefusedException;
@@ -33,13 +37,17 @@ use Closure;
  *
  * A refused value of a source or of an expenses pack names its field in the fields of the request, and its
  * phrase is the one of the service that refused it.
+ *
+ * A refused value of a point of tracking - a site, a value of the pool, the distribution or a setting - names its
+ * input by the whole path the service gave, such as `fields.address`, `value` or `items.0.values`; a missing point,
+ * a site or a site of Bitrix24, is named by its own refusal.
  */
 trait TranslatesTrackingRefusals
 {
 	/**
 	 * @template TResult
-	 * @param int $id the trace or the item the "not found" answer names; 0 when there is none yet. A source
-	 * and an expenses pack are named by their own refusals.
+	 * @param int $id the trace or the item the "not found" answer names; 0 when there is none yet. A source, an
+	 * expenses pack and a point of tracking are named by their own refusals.
 	 * @param Closure(): TResult $operation
 	 * @return TResult
 	 */
@@ -105,6 +113,20 @@ trait TranslatesTrackingRefusals
 					'fields.channels',
 				),
 			]);
+		}
+		catch (TrackingPointInvalidException $exception)
+		{
+			throw new RequestValidationException([
+				new Error($exception->getLocalizableMessage(), $exception->path),
+			]);
+		}
+		catch (TrackingPointNotFoundException $exception)
+		{
+			throw new EntityNotFoundException($exception->id);
+		}
+		catch (TrackingCallTariffException)
+		{
+			throw new TrackingCallTariffRestrictedException();
 		}
 	}
 }

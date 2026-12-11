@@ -90,6 +90,7 @@ final class Editor
 					'moduleId' => 'tasks',
 					'contextId' => 'tasks_' . $parameters['ID'],
 					'category' => 'tasks',
+					'feature' => 'tasks_template_description',
 				],
 			],
 			//"USE_CLIENT_DATABASE" => "Y",

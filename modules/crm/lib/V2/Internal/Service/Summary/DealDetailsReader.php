@@ -71,19 +71,22 @@ class DealDetailsReader
 	 * @param Item[] $deals Deals to tell the details of, already filtered by the rights of the user.
 	 * @param int $accessibleCount Deals of the client the user may see, the ones above included.
 	 */
-	public function read(array $deals, int $accessibleCount): SummarySection
+	public function read(array $deals, int $accessibleCount, ?SummaryConcealment $concealment = null): SummarySection
 	{
 		$mapper = new SystemFieldsMapper(CCrmOwnerType::Deal);
 		$fields = $this->dealFields();
+		$mayClose = $concealment?->mayClose() === true;
 
 		$records = [];
 		$isTextCut = false;
 		foreach (array_values($deals) as $deal)
 		{
-			$record = $mapper->map(self::withoutMissingValues(self::selectedFieldsOf($deal, $fields)));
+			// A field closed to the reader in the pipeline of the deal is no part of its record.
+			$closed = $mayClose ? $concealment->closedNames(CCrmOwnerType::Deal, $deal->getCategoryId()) : [];
+			$record = $mapper->map(self::withoutMissingValues(self::selectedFieldsOf($deal, $fields, $closed)));
 
 			[$record, $isRecordCut] = self::withinTextLength($record);
-			$isTextCut = $isTextCut || $isRecordCut || self::isTextCutByTheRead($deal);
+			$isTextCut = $isTextCut || $isRecordCut || self::isTextCutByTheRead($deal, $closed);
 
 			$records[] = $record;
 		}
@@ -108,11 +111,16 @@ class DealDetailsReader
 	 * its own, so it is asked for by that name; what it says about the field is still decided by the
 	 * field itself.
 	 */
-	private static function selectedFieldsOf(Item $deal, ?Field\Collection $fields): array
+	private static function selectedFieldsOf(Item $deal, ?Field\Collection $fields, array $closed = []): array
 	{
 		$data = [];
 		foreach (SummaryLimits::DEAL_DETAIL_SELECT as $field)
 		{
+			if (isset($closed[$field]))
+			{
+				continue;
+			}
+
 			$data[self::MAP_KEYS[$field] ?? $field] = self::externalValueOf(
 				$deal->get(SummaryLimits::DEAL_TEXT_ALIASES[$field] ?? $field),
 				$fields?->getField($field),
@@ -204,11 +212,11 @@ class DealDetailsReader
 	 * The title of a deal is not among the texts checked - it is read whole, its column being short
 	 * enough to need no cutting.
 	 */
-	private static function isTextCutByTheRead(Item $deal): bool
+	private static function isTextCutByTheRead(Item $deal, array $closed = []): bool
 	{
-		foreach (SummaryLimits::DEAL_TEXT_ALIASES as $alias)
+		foreach (SummaryLimits::DEAL_TEXT_ALIASES as $field => $alias)
 		{
-			if (mb_strlen((string)$deal->get($alias)) >= SummaryLimits::READ_TEXT_LENGTH)
+			if (!isset($closed[$field]) && mb_strlen((string)$deal->get($alias)) >= SummaryLimits::READ_TEXT_LENGTH)
 			{
 				return true;
 			}

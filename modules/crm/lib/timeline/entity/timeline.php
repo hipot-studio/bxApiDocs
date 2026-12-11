@@ -6,6 +6,7 @@ use Bitrix\Crm\Timeline\Entity\Object\Timeline;
 use Bitrix\Crm\Timeline\Entity\Repository\RestAppLayoutBlocksRepository;
 use Bitrix\Main;
 use Bitrix\Main\Entity;
+use Bitrix\Main\ORM\Data\Internal\DeleteByFilterTrait;
 
 /**
  * Class TimelineTable
@@ -25,6 +26,8 @@ use Bitrix\Main\Entity;
  */
 class TimelineTable  extends Entity\DataManager
 {
+	use DeleteByFilterTrait;
+
 	/**
 	 * @return string
 	 */
@@ -63,30 +66,6 @@ class TimelineTable  extends Entity\DataManager
 				['join_type' => 'INNER']
 			)
 		];
-	}
-
-	public static function deleteByFilter(array $filter)
-	{
-		$values = array();
-
-		if(isset($filter['TYPE_ID']))
-		{
-			$typeID = (int)$filter['TYPE_ID'];
-			$values[] = "TYPE_ID = {$typeID}";
-		}
-
-		if(isset($filter['ASSOCIATED_ENTITY_TYPE_ID']) && isset($filter['ASSOCIATED_ENTITY_ID']))
-		{
-			$entityTypeID = (int)$filter['ASSOCIATED_ENTITY_TYPE_ID'];
-			$values[] = "ASSOCIATED_ENTITY_TYPE_ID = {$entityTypeID}";
-
-			$entityID = (int)$filter['ASSOCIATED_ENTITY_ID'];
-			$values[] = "ASSOCIATED_ENTITY_ID = {$entityID}";
-		}
-
-		Main\Application::getConnection()->queryExecute("DELETE from b_crm_timeline WHERE ".implode(' AND ', $values));
-
-		self::cleanCache();
 	}
 
 	public static function onAfterDelete(Entity\Event $event)

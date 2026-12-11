@@ -18,10 +18,15 @@ use Bitrix\Crm\Integration\AI\Operation\Payload\PayloadFactory;
 use Bitrix\Crm\Integration\AI\Result;
 use Bitrix\Crm\Integration\Analytics\Builder\AI\GenerateClientSummaryEvent;
 use Bitrix\Crm\ItemIdentifier;
+use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Mcp\Access\SummaryAvailability;
 use Bitrix\Crm\V2\Internal\Integration\AiAssistant\Chat\SummaryChatMessenger;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\ClientSummaryOrigin;
+use Bitrix\Crm\V2\Internal\Service\AiSummary\CallSummaryAvailability;
+use Bitrix\Crm\V2\Internal\Service\AiSummary\CallSummaryTargetResolver;
+use Bitrix\Crm\V2\Internal\Service\AiSummary\ClientSummaryVisibility;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\ClientSummaryReadyNotifier;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\ClientSummaryState;
+use Bitrix\Crm\V2\Internal\Service\AiSummary\LeadSummaryTargetResolver;
 use Bitrix\Crm\V2\Internal\Service\AiSummary\SummaryResponseParser;
 use Bitrix\Main;
 use CCrmOwnerType;
@@ -43,6 +48,7 @@ final class GenerateClientSummary extends AbstractOperation
 	public const CONTEXT_ID = 'generate_client_summary';
 
 	public const SUPPORTED_TARGET_ENTITY_TYPE_IDS = [
+		CCrmOwnerType::Lead,
 		CCrmOwnerType::Contact,
 		CCrmOwnerType::Company,
 	];
@@ -53,6 +59,7 @@ final class GenerateClientSummary extends AbstractOperation
 	 * good. The summary finishes well under a minute; 10 minutes is a safe upper bound.
 	 */
 	private const STALE_PENDING_TTL = 600;
+	private const MAX_PENDING_JOBS = 100;
 
 	protected const PAYLOAD_CLASS = ClientSummaryData::class;
 
@@ -68,8 +75,8 @@ final class GenerateClientSummary extends AbstractOperation
 	 * delivered: between the two the framework overwrites RESULT with the payload, and the addressee
 	 * seeded at launch does not survive it (R-3).
 	 *
-	 * @var array<int, array{chatId: int, language: string, origin: ClientSummaryOrigin}> identifier of
-	 *      the job => addressee
+	 * @var array<int, array{chatId: int, language: string, origin: ClientSummaryOrigin, sourceLeadId: int|null, sourceCallId: string|null}>
+	 *      identifier of the job => addressee
 	 */
 	private static array $launchAddressByJobId = [];
 
@@ -85,6 +92,7 @@ final class GenerateClientSummary extends AbstractOperation
 	 * an absent chat apart: a fault of the chat launch from the normal shape of the tab one.
 	 */
 	private readonly ClientSummaryOrigin $origin;
+	private readonly ?int $sourceLeadId;
 
 	public function __construct(
 		ItemIdentifier $target,
@@ -92,6 +100,9 @@ final class GenerateClientSummary extends AbstractOperation
 		?int $parentJobId = null,
 		int $chatId = 0,
 		ClientSummaryOrigin $origin = ClientSummaryOrigin::Chat,
+		?int $sourceLeadId = null,
+		private readonly ?SummaryAvailability $availability = null,
+		private readonly ?string $sourceCallId = null,
 	)
 	{
 		parent::__construct($target, $userId, $parentJobId);
@@ -100,6 +111,8 @@ final class GenerateClientSummary extends AbstractOperation
 
 		$this->chatId = $chatId;
 		$this->origin = $origin;
+		$this->sourceLeadId = $sourceLeadId
+			?? ($target->getEntityTypeId() === CCrmOwnerType::Lead ? $target->getEntityId() : null);
 	}
 
 	public static function isSuitableTarget(ItemIdentifier $target): bool
@@ -164,10 +177,21 @@ final class GenerateClientSummary extends AbstractOperation
 		$result = new Main\Result();
 
 		$stalePendingJob = null;
-		foreach (self::findPendingJobs($target, $userId) as $job)
+		$jobs = self::findPendingJobs($target, $userId);
+		foreach ($jobs as $job)
 		{
-			$isJobDeliveredToChat = self::extractLaunchAddress($job)['chatId'] > 0;
+			$address = self::extractLaunchAddress($job);
+			$isJobDeliveredToChat = $address['chatId'] > 0;
 			if ($isDeliveredToChat && !$isJobDeliveredToChat)
+			{
+				continue;
+			}
+
+			$sourceLeadId = $address['sourceLeadId']
+				?? ($target->getEntityTypeId() === CCrmOwnerType::Lead ? $target->getEntityId() : null);
+			if (!self::isSourceAllowed(
+				$userId, $target, $sourceLeadId, $address['sourceCallId'], $address['origin'],
+			))
 			{
 				continue;
 			}
@@ -186,21 +210,26 @@ final class GenerateClientSummary extends AbstractOperation
 			$stalePendingJob ??= $job;
 		}
 
+		if (count($jobs) === self::MAX_PENDING_JOBS)
+		{
+			// An unchecked older job must not be duplicated or reused.
+			return $result->addError(ErrorCode::getJobAlreadyExistsError());
+		}
+
 		return $stalePendingJob === null
 			? $result
-			: $result->setData(['previousJob' => $stalePendingJob])
-		;
+			: $result->setData(['previousJob' => $stalePendingJob]);
 	}
 
 	/**
-	 * The newest pending job decides on its own: a fresh one refuses the launch, and a stale one is
-	 * relaunched together with every older row, which is stale by definition.
+	 * Source validity is checked before a pending job can block a launch or be reused.
+	 * Older jobs are included because the newest one can belong to an invalid source.
 	 *
 	 * RESULT is among the fields because the chat of a job is read out of the seed of its launch
 	 * ({@see extractLaunchAddress()}), and by it the rule above tells a job that delivers to a chat
 	 * from one that does not.
 	 *
-	 * @return EO_Queue[] newest first, one row at most
+	 * @return EO_Queue[] newest first, bounded by MAX_PENDING_JOBS
 	 */
 	private static function findPendingJobs(ItemIdentifier $target, int $userId): array
 	{
@@ -212,7 +241,7 @@ final class GenerateClientSummary extends AbstractOperation
 			->where('USER_ID', $userId)
 			->where('EXECUTION_STATUS', QueueTable::EXECUTION_STATUS_PENDING)
 			->setOrder(['ID' => 'DESC'])
-			->setLimit(1)
+			->setLimit(self::MAX_PENDING_JOBS)
 			->fetchCollection()
 			->getAll()
 		;
@@ -227,7 +256,7 @@ final class GenerateClientSummary extends AbstractOperation
 	public static function isJobFresh(EO_Queue $job): bool
 	{
 		$createdTime = $job->getCreatedTime();
-		if (!($createdTime instanceof Main\Type\DateTime))
+		if (!$createdTime instanceof Main\Type\DateTime)
 		{
 			// Unknown age: treat as stale so a genuinely stuck job stays relaunchable.
 			return false;
@@ -274,7 +303,7 @@ final class GenerateClientSummary extends AbstractOperation
 	 */
 	private function buildLaunchResult(): string
 	{
-		return Main\Web\Json::encode([
+		$seed = [
 			'chatId' => $this->chatId,
 			'entityTypeId' => $this->target->getEntityTypeId(),
 			'entityId' => $this->target->getEntityId(),
@@ -282,7 +311,18 @@ final class GenerateClientSummary extends AbstractOperation
 			'language' => Main\Localization\Loc::getCurrentLang(),
 			'origin' => $this->origin->value,
 			'precedingFinishedJobId' => $this->readPrecedingFinishedJobId(),
-		]);
+		];
+		if ($this->sourceLeadId !== null)
+		{
+			$seed['sourceLeadId'] = $this->sourceLeadId;
+		}
+
+		if ($this->sourceCallId !== null)
+		{
+			$seed['sourceCallId'] = $this->sourceCallId;
+		}
+
+		return Main\Web\Json::encode($seed);
 	}
 
 	/**
@@ -312,7 +352,7 @@ final class GenerateClientSummary extends AbstractOperation
 	 * the caller has nobody to answer.
 	 *
 	 * @return array{chatId: int, entityTypeId: int, entityId: int, userId: int, language: string,
-	 *         origin: ClientSummaryOrigin, precedingFinishedJobId: int|null}
+	 *         origin: ClientSummaryOrigin, precedingFinishedJobId: int|null, sourceLeadId: int|null, sourceCallId: string|null}
 	 */
 	public static function extractLaunchAddress(EO_Queue $job): array
 	{
@@ -329,7 +369,7 @@ final class GenerateClientSummary extends AbstractOperation
 	 * the number for a row that does.
 	 *
 	 * @return array{chatId: int, entityTypeId: int, entityId: int, userId: int, language: string,
-	 *         origin: ClientSummaryOrigin, precedingFinishedJobId: int|null}
+	 *         origin: ClientSummaryOrigin, precedingFinishedJobId: int|null, sourceLeadId: int|null, sourceCallId: string|null}
 	 */
 	private static function readLaunchAddress(array $decoded): array
 	{
@@ -338,6 +378,8 @@ final class GenerateClientSummary extends AbstractOperation
 			'entityTypeId' => (int)($decoded['entityTypeId'] ?? 0),
 			'entityId' => (int)($decoded['entityId'] ?? 0),
 			'userId' => (int)($decoded['userId'] ?? 0),
+			'sourceLeadId' => isset($decoded['sourceLeadId']) ? (int)$decoded['sourceLeadId'] : null,
+			'sourceCallId' => isset($decoded['sourceCallId']) ? (string)$decoded['sourceCallId'] : null,
 			'language' => (string)($decoded['language'] ?? ''),
 			'origin' => ClientSummaryOrigin::tryFrom((string)($decoded['origin'] ?? ''))
 				?? ClientSummaryOrigin::Chat,
@@ -366,6 +408,45 @@ final class GenerateClientSummary extends AbstractOperation
 		return is_array($decoded) ? $decoded : [];
 	}
 
+	public static function isLeadLaunchAllowed(
+		int $userId,
+		ItemIdentifier $target,
+		int $sourceLeadId,
+		?SummaryAvailability $availability = null,
+	): bool
+	{
+		if ($userId <= 0 || $sourceLeadId <= 0 || !($availability ?? new SummaryAvailability())->isAvailableFor($userId))
+		{
+			return false;
+		}
+		$resolved = (new LeadSummaryTargetResolver())->resolve($sourceLeadId, $userId);
+		if (!$resolved->isSuccess())
+		{
+			return false;
+		}
+		$actual = $resolved->getData()['target']->item;
+
+		return $actual->getEntityTypeId() === $target->getEntityTypeId()
+			&& $actual->getEntityId() === $target->getEntityId();
+	}
+
+	protected function getContextAdditionalInfo(): array
+	{
+		$info = parent::getContextAdditionalInfo();
+		$info['summaryOrigin'] = $this->origin->value;
+		if ($this->sourceLeadId !== null)
+		{
+			$info['sourceLeadId'] = $this->sourceLeadId;
+		}
+
+		if ($this->sourceCallId !== null)
+		{
+			$info['sourceCallId'] = $this->sourceCallId;
+		}
+
+		return $info;
+	}
+
 	/**
 	 * A missing record in the prompt registry and data that did not collect are both refusals to
 	 * launch: without the record the engine is sent the code of the prompt itself, without the data a
@@ -373,7 +454,14 @@ final class GenerateClientSummary extends AbstractOperation
 	 */
 	protected function getAIPayload(): Main\Result
 	{
-		$result = PayloadFactory::build(self::TYPE_ID, $this->userId, $this->target)
+		if (!self::isSourceAllowed(
+			(int)$this->userId, $this->target, $this->sourceLeadId, $this->sourceCallId,
+			$this->origin, $this->availability,
+		))
+		{
+			return (new Main\Result())->addError(ErrorCode::getInvalidPayloadError());
+		}
+		$result = PayloadFactory::build(self::TYPE_ID, $this->userId, $this->target, $this->sourceLeadId)
 			->setMarkers([])
 			->getResult()
 		;
@@ -392,6 +480,94 @@ final class GenerateClientSummary extends AbstractOperation
 		}
 
 		return $result;
+	}
+
+	public static function onQueueJobExecute(Main\Event $event, EO_Queue $job): Result
+	{
+		$storedJob = QueueTable::getById($job->getId())->fetchObject();
+		$address = self::extractLaunchAddress($storedJob);
+		$context = $event->getParameter('engine')?->getContext();
+		$address = self::withContextSource($address, $context);
+		$target = new ItemIdentifier($storedJob->getEntityTypeId(), $storedJob->getEntityId());
+		$address['sourceLeadId'] ??= $target->getEntityTypeId() === CCrmOwnerType::Lead
+			? $target->getEntityId() : null;
+		$isDelivered = self::isAnswerDelivered(self::decodeLaunchResult((string)$storedJob->getResult()));
+		if (!self::isSourceAllowed(
+			(int)$storedJob->getUserId(), $target, $address['sourceLeadId'], $address['sourceCallId'], $address['origin'],
+		))
+		{
+			self::refuseDelivery(self::constructResult($storedJob), $address, !$isDelivered);
+
+			return self::constructResult(QueueTable::getById($job->getId())->fetchObject());
+		}
+		if (($address['sourceLeadId'] !== null || $address['origin'] === ClientSummaryOrigin::CallCardTab) && $isDelivered)
+		{
+			return self::constructResult($storedJob);
+		}
+		$result = parent::onQueueJobExecute($event, $storedJob);
+		$finishedJob = QueueTable::getById($job->getId())->fetchObject();
+		if ($finishedJob->getExecutionStatus() === QueueTable::EXECUTION_STATUS_ERROR)
+		{
+			return self::constructResult($finishedJob);
+		}
+
+		return $result;
+	}
+
+	private static function isSourceAllowed(
+		int $userId,
+		ItemIdentifier $target,
+		?int $sourceLeadId,
+		?string $sourceCallId,
+		ClientSummaryOrigin $origin,
+		?SummaryAvailability $availability = null,
+	): bool
+	{
+		if ($origin === ClientSummaryOrigin::CallCardTab && !(new CallSummaryAvailability())->isAvailableFor($userId))
+		{
+			return false;
+		}
+		if ($sourceCallId !== null)
+		{
+			return (new CallSummaryTargetResolver())->isLaunchAllowed($sourceCallId, $userId, $sourceLeadId, $target);
+		}
+		if ($sourceLeadId !== null)
+		{
+			return $origin !== ClientSummaryOrigin::CallCardTab
+				&& self::isLeadLaunchAllowed($userId, $target, $sourceLeadId, $availability);
+		}
+
+		return $origin !== ClientSummaryOrigin::CallCardTab
+			|| (new ClientSummaryVisibility())->isElementReadable(
+				$userId, $target->getEntityTypeId(), $target->getEntityId(),
+			);
+	}
+
+	private static function mergeAddress(array $seeded, array $captured, array $storedResult): array
+	{
+		$seeded['chatId'] = $seeded['chatId'] ?: $captured['chatId'];
+		$seeded['language'] = $seeded['language'] ?: $captured['language'];
+		$seeded['sourceLeadId'] ??= $captured['sourceLeadId'];
+		$seeded['sourceCallId'] ??= $captured['sourceCallId'];
+		if (!isset($storedResult['origin']))
+		{
+			$seeded['origin'] = $captured['origin'];
+		}
+
+		return $seeded;
+	}
+
+	private static function withContextSource(array $address, ?Context $context): array
+	{
+		$info = $context?->getParameters()['additionalInfo'] ?? [];
+		$address['sourceLeadId'] ??= isset($info['sourceLeadId']) ? (int)$info['sourceLeadId'] : null;
+		$address['sourceCallId'] ??= isset($info['sourceCallId']) ? (string)$info['sourceCallId'] : null;
+		if (isset($info['summaryOrigin']))
+		{
+			$address['origin'] = ClientSummaryOrigin::tryFrom((string)$info['summaryOrigin']) ?? $address['origin'];
+		}
+
+		return $address;
 	}
 
 	/**
@@ -448,17 +624,24 @@ final class GenerateClientSummary extends AbstractOperation
 			'chatId' => $address['chatId'],
 			'language' => $address['language'],
 			'origin' => $address['origin'],
+			'sourceLeadId' => $address['sourceLeadId'],
+			'sourceCallId' => $address['sourceCallId'],
 		];
 	}
 
 	/**
-	 * @return array{chatId: int, language: string, origin: ClientSummaryOrigin}
+	 * @return array{chatId: int, language: string, origin: ClientSummaryOrigin, sourceLeadId: int|null, sourceCallId: string|null}
 	 */
 	private static function takeCapturedAddress(int $jobId): array
 	{
 		$address = self::$launchAddressByJobId[$jobId]
-			?? ['chatId' => 0, 'language' => '', 'origin' => ClientSummaryOrigin::Chat]
-		;
+			?? [
+				'chatId' => 0,
+				'language' => '',
+				'origin' => ClientSummaryOrigin::Chat,
+				'sourceLeadId' => null,
+				'sourceCallId' => null,
+			];
 		unset(self::$launchAddressByJobId[$jobId]);
 
 		return $address;
@@ -508,24 +691,36 @@ final class GenerateClientSummary extends AbstractOperation
 	{
 		$jobId = (int)$result->getJobId();
 		$storedResult = self::readJobResult($jobId);
-		if (self::isAnswerDelivered($storedResult))
+		$address = self::withContextSource(
+			self::mergeAddress(self::readLaunchAddress($storedResult), self::takeCapturedAddress($jobId), $storedResult),
+			$context,
+		);
+		$chatId = $address['chatId'];
+		$language = $address['language'];
+		$origin = $address['origin'];
+		$summary = $result->getPayload();
+		$target = $result->getTarget();
+		$address['sourceLeadId'] ??= $target?->getEntityTypeId() === CCrmOwnerType::Lead
+			? $target->getEntityId() : null;
+		$isDelivered = self::isAnswerDelivered($storedResult);
+		if ($target === null || !self::isSourceAllowed(
+			(int)$result->getUserId(), $target, $address['sourceLeadId'], $address['sourceCallId'], $origin,
+		))
+		{
+			self::refuseDelivery($result, $address, !$isDelivered);
+
+			return;
+		}
+		if ($isDelivered)
 		{
 			return;
 		}
-
-		[
-			'chatId' => $chatId,
-			'language' => $language,
-			'origin' => $origin,
-		] = self::takeCapturedAddress($jobId);
-
 		if ($jobId > 0)
 		{
+			$storedResult = self::preserveSource($storedResult, $address);
 			self::markAnswerDelivered($jobId, $storedResult, $chatId);
 		}
 
-		$summary = $result->getPayload();
-		$target = $result->getTarget();
 		$isSummaryReady = $summary instanceof ClientSummaryData && $target !== null;
 
 		self::signalStateChanged(
@@ -534,7 +729,7 @@ final class GenerateClientSummary extends AbstractOperation
 			$isSummaryReady ? ClientSummaryState::Ready : ClientSummaryState::Failed,
 		);
 
-		if ($chatId <= 0)
+		if ($origin === ClientSummaryOrigin::CallCardTab || $chatId <= 0)
 		{
 			if ($origin === ClientSummaryOrigin::Chat)
 			{
@@ -564,6 +759,50 @@ final class GenerateClientSummary extends AbstractOperation
 		if (!$messenger->sendSummary($chatId, $target, $summary, $language))
 		{
 			$messenger->sendFailure($chatId, $language);
+		}
+	}
+
+	private static function preserveSource(array $result, array $address): array
+	{
+		$result['origin'] = $address['origin']->value;
+		foreach (['sourceLeadId', 'sourceCallId', 'language'] as $key)
+		{
+			if ($address[$key] !== null)
+			{
+				$result[$key] = $address[$key];
+			}
+		}
+
+		return $result;
+	}
+
+	private static function refuseDelivery(Result $result, array $address, bool $notify = true): void
+	{
+		$jobId = (int)$result->getJobId();
+		if ($jobId > 0)
+		{
+			$refusal = self::preserveSource([
+				self::DELIVERY_MARK => true,
+				'chatId' => $address['chatId'],
+			], $address);
+			$updateResult = QueueTable::update($jobId, [
+				'EXECUTION_STATUS' => QueueTable::EXECUTION_STATUS_ERROR,
+				'ERROR_CODE' => 'SUMMARY_ACCESS_DENIED',
+				'RESULT' => Main\Web\Json::encode($refusal),
+			]);
+			if (!$updateResult->isSuccess())
+			{
+				throw new Main\SystemException('Could not discard a denied summary result');
+			}
+		}
+		if (!$notify)
+		{
+			return;
+		}
+		self::signalStateChanged((int)$result->getUserId(), $result->getTarget(), ClientSummaryState::Failed);
+		if ($address['chatId'] > 0 && $address['origin'] === ClientSummaryOrigin::Chat)
+		{
+			(new SummaryChatMessenger())->sendFailure($address['chatId'], $address['language']);
 		}
 	}
 
@@ -603,6 +842,27 @@ final class GenerateClientSummary extends AbstractOperation
 		$seeded = self::readLaunchAddress($storedResult);
 		$chatId = $seeded['chatId'] ?: $captured['chatId'];
 		$language = $seeded['language'] ?: $captured['language'];
+		$address = $seeded;
+		$address['chatId'] = $chatId;
+		$address['language'] = $language;
+		$address['sourceLeadId'] ??= $captured['sourceLeadId'];
+		$address['sourceCallId'] ??= $captured['sourceCallId'];
+		if (!isset($storedResult['origin']))
+		{
+			$address['origin'] = $captured['origin'];
+		}
+		$client = $result->getTarget() ?? $target ?? self::clientOfSeed($seeded);
+		$address['sourceLeadId'] ??= $client?->getEntityTypeId() === CCrmOwnerType::Lead
+			? $client->getEntityId() : null;
+		if ($client !== null && !self::isSourceAllowed(
+			(int)$result->getUserId() ?: $seeded['userId'], $client,
+			$address['sourceLeadId'], $address['sourceCallId'], $address['origin'],
+		))
+		{
+			self::refuseDelivery($result, $address, !self::isAnswerDelivered($storedResult));
+
+			return;
+		}
 
 		AIManager::logger()->error(
 			'{date}: {class}: Generate client summary job error on target {target} for chat {chatId}' . PHP_EOL,
@@ -618,7 +878,7 @@ final class GenerateClientSummary extends AbstractOperation
 			return;
 		}
 
-		self::markAnswerDelivered($jobId, $storedResult, $chatId);
+		self::markAnswerDelivered($jobId, self::preserveSource($storedResult, $address), $chatId);
 
 		self::signalStateChanged(
 			(int)$result->getUserId() ?: $seeded['userId'],
@@ -626,7 +886,7 @@ final class GenerateClientSummary extends AbstractOperation
 			ClientSummaryState::Failed,
 		);
 
-		if ($chatId <= 0)
+		if ($address['origin'] === ClientSummaryOrigin::CallCardTab || $chatId <= 0)
 		{
 			return;
 		}
@@ -666,8 +926,7 @@ final class GenerateClientSummary extends AbstractOperation
 	{
 		return CCrmOwnerType::isCorrectEntityTypeId($seeded['entityTypeId']) && $seeded['entityId'] > 0
 			? new ItemIdentifier($seeded['entityTypeId'], $seeded['entityId'])
-			: null
-		;
+			: null;
 	}
 
 	private static function isAnswerDelivered(array $storedResult): bool
@@ -727,8 +986,7 @@ final class GenerateClientSummary extends AbstractOperation
 	{
 		$job = $jobId > 0
 			? QueueTable::query()->setSelect(['ID', 'RESULT'])->where('ID', $jobId)->fetchObject()
-			: null
-		;
+			: null;
 
 		return $job === null ? [] : self::decodeLaunchResult((string)$job->getResult());
 	}

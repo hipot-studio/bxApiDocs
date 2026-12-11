@@ -10,6 +10,7 @@ use Bitrix\Crm\ActivityBindingTable;
 use Bitrix\Crm\ActivityTable;
 use Bitrix\Crm\Result;
 use Bitrix\Crm\Service\Container;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
 use Bitrix\Main\Entity\ReferenceField;
 use Bitrix\Main\ORM\Query\Query;
 use CCrmOwnerType;
@@ -18,6 +19,18 @@ final class SearchProvider
 {
 	public const DEFAULT_LIMIT = 25;
 	public const MAX_LIMIT = 100;
+
+	/** What a letter closed to the reader is listed with: no subject, no parties, no addresses. */
+	private const KEPT_OF_CLOSED_LETTER = [
+		'ID' => true,
+		'START_TIME' => true,
+		'CREATED' => true,
+		'LAST_UPDATED' => true,
+		'DEADLINE' => true,
+		'DIRECTION' => true,
+		'PROVIDER_ID' => true,
+		'PROVIDER_TYPE_ID' => true,
+	];
 
 	public function search(
 		int $userId,
@@ -73,11 +86,15 @@ final class SearchProvider
 			->setOffset($offset)
 		;
 
-		$result = $query->exec();
+		$rows = array_map(fn(array $row): array => $this->mapActivityRow($row), $query->exec()->fetchAll());
+		$closedLetterIds = FormActivityConcealment::forHitReader($userId)->closedLetterIdsOf(array_column($rows, 'ID'));
 		$activities = [];
-		while ($row = $result->fetch())
+		foreach ($rows as $row)
 		{
-			$activities[] = EmailActivity::fromActivityRow($this->mapActivityRow($row));
+			// A letter of a record whose client is closed to the reader keeps its kind, its date and its direction.
+			$activities[] = EmailActivity::fromActivityRow(
+				isset($closedLetterIds[(int)$row['ID']]) ? array_intersect_key($row, self::KEPT_OF_CLOSED_LETTER) : $row
+			);
 		}
 
 		if (!$countTotal)

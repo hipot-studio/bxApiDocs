@@ -205,7 +205,7 @@ class QuoteTable extends DataManager
 
 			$accountCurrencyIdField,
 
-			$fieldRepository->getComments(),
+			$fieldRepository->getComments('COMMENTS', static::getTableName()),
 
 			(new IntegerField('COMMENTS_TYPE'))
 				->configureNullable()

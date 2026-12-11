@@ -7,6 +7,7 @@ namespace Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Field;
 use Bitrix\Crm\V2\Infrastructure\Rest\CustomController\AbstractController;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Field\CustomFieldConfigDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Mapping\Field\CustomFieldConfigMapper;
+use Bitrix\Crm\V2\Infrastructure\Rest\Request\Field\Custom\CustomFieldReference;
 use Bitrix\Crm\V2\Infrastructure\Rest\Service\CustomFieldService;
 use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Main\Context;
@@ -57,7 +58,7 @@ final class Custom extends AbstractController
 		$field = $this->getService()->getById(
 			$entityType,
 			$this->getRouteEntityId(),
-			(int)$request->id,
+			CustomFieldReference::fromRequestId($request->id),
 			$this->userId,
 			$this->getResponseLanguage(),
 		);
@@ -92,7 +93,7 @@ final class Custom extends AbstractController
 		$field = $this->getService()->update(
 			$entityType,
 			$this->getRouteEntityId(),
-			(int)$request->id,
+			CustomFieldReference::fromRequestId($request->id),
 			$this->userId,
 			$this->getMapper()->getValuesForUpdate($dto, $this->getResponseLanguage()),
 			$this->getResponseLanguage(),
@@ -108,7 +109,7 @@ final class Custom extends AbstractController
 		$this->getService()->delete(
 			$entityType,
 			$this->getRouteEntityId(),
-			(int)$request->id,
+			CustomFieldReference::fromRequestId($request->id),
 			$this->userId,
 		);
 

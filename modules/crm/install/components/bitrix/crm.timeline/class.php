@@ -419,7 +419,7 @@ class CCrmTimelineComponent extends CBitrixComponent
 
 		$query = (new Crm\Service\Timeline\Repository\Query())
 				->setOffsetId((int)$offsetID)
-				->setOffsetTime($offsetTime ? DateTime::createFromUserTime($offsetTime) : null)
+				->setOffsetTime($this->prepareHistoryOffsetTime($offsetTime))
 				->setFilter($filter)
 				->setLimit(10)
 		;
@@ -435,6 +435,18 @@ class CCrmTimelineComponent extends CBitrixComponent
 			'OFFSET_TIMESTAMP' => $this->getHistoryTimestamp($result->getOffsetTime()),
 			'OFFSET_ID' => $result->getOffsetId(),
 		];
+	}
+
+	private function prepareHistoryOffsetTime($offsetTime): ?DateTime
+	{
+		if (!$offsetTime)
+		{
+			return null;
+		}
+
+		// The navigation offset is server time (see getHistoryTimestamp): a pass through the user time would cut
+		// its seconds by the culture format and shift it within the hour of a DST switch.
+		return $offsetTime instanceof DateTime ? $offsetTime : DateTime::createFromUserTime($offsetTime);
 	}
 	public function prepareHistoryFixedItems(bool $useNavigationProjection = false)
 	{

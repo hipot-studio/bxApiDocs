@@ -7,6 +7,7 @@ namespace Bitrix\Crm\V2\Infrastructure\Rest\CustomController\Field\Custom;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Field\Custom\EnumDto;
 use Bitrix\Crm\V2\Infrastructure\Rest\Dto\Mapping\Field\Custom\EnumMapper;
 use Bitrix\Crm\V2\Infrastructure\Rest\Exception\CustomFieldEnumException;
+use Bitrix\Crm\V2\Infrastructure\Rest\Request\Field\Custom\CustomFieldReference;
 use Bitrix\Crm\V2\Infrastructure\Rest\Request\Field\Custom\Enum\DeleteRequest;
 use Bitrix\Crm\V2\Infrastructure\Rest\Request\Field\Custom\Enum\ListRequest;
 use Bitrix\Crm\V2\Infrastructure\Rest\Service\CustomFieldEnumService;
@@ -24,6 +25,7 @@ use Bitrix\Rest\V3\Interaction\Response\ListResponse;
 use Bitrix\Rest\V3\Exception\Validation\RequiredFieldsInRequestFilterPropertyException;
 use Bitrix\Rest\V3\Exception\Validation\InvalidRequestFieldTypeException;
 use Bitrix\Rest\V3\Exception\Validation\RequestValidationException;
+use Bitrix\Rest\V3\Structure\FieldsStructure;
 
 final class Enum extends AbstractController
 {
@@ -40,6 +42,7 @@ final class Enum extends AbstractController
 
 	public function listAction(ListRequest $request, EntityType $entityType): ListResponse
 	{
+		$this->resolveFilterFieldCodes($request, $entityType);
 		$conditions = $request->filter?->getSimpleFilterConditions() ?? [];
 		$fieldId = $conditions['fieldId'] ?? null;
 		if (!is_int($fieldId) || $fieldId <= 0)
@@ -68,7 +71,7 @@ final class Enum extends AbstractController
 	public function addAction(AddRequest $request, EntityType $entityType): GetResponse
 	{
 		/** @var EnumDto $dto */
-		$dto = $request->fields->convertToDto(RequiredGroup::Add->value);
+		$dto = $this->resolveFieldCodeOfAdd($request, $entityType)->convertToDto(RequiredGroup::Add->value);
 		self::validateValue($dto);
 		$item = $this->executeMutation(fn (): array => $this->getService()->add(
 			$entityType,
@@ -109,6 +112,31 @@ final class Enum extends AbstractController
 	private function getService(): CustomFieldEnumService
 	{
 		return $this->service;
+	}
+
+	private function resolveFilterFieldCodes(ListRequest $request, EntityType $entityType): void
+	{
+		$fieldIds = [];
+		foreach ($request->getFieldCodes() as $code)
+		{
+			$fieldIds[$code] = $this->getService()->resolveFieldId($entityType, $this->userId, $code);
+		}
+
+		$request->resolveFieldCodes($fieldIds);
+	}
+
+	private function resolveFieldCodeOfAdd(AddRequest $request, EntityType $entityType): FieldsStructure
+	{
+		$items = $request->fields->getItems();
+		if (!is_string($items['fieldId'] ?? null))
+		{
+			return $request->fields;
+		}
+
+		$code = CustomFieldReference::toCode($items['fieldId'], 'fieldId');
+		$items['fieldId'] = $this->getService()->resolveFieldId($entityType, $this->userId, $code, true);
+
+		return FieldsStructure::create($items, $request->getDtoClass(), $request);
 	}
 
 	private function executeMutation(callable $mutation): array|bool

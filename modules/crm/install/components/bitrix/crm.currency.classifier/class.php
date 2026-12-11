@@ -1,6 +1,7 @@
 <?php
 if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED !== true) die();
 
+use Bitrix\Crm\Format\CurrencyFormatStringSign;
 use Bitrix\Crm\V2\Internal\Service\Currency\CurrencyMutationService;
 use Bitrix\Currency\CurrencyClassifier;
 use Bitrix\Main\Application;
@@ -14,6 +15,9 @@ Loc::loadMessages(__FILE__);
  */
 class CCurrencyClassifierComponent extends \CBitrixComponent
 {
+	/** @var array Format strings from the database by currency id and language id */
+	private $storedFormatStrings = array();
+
 	/**
 	 * Return array of two values: fields and currency id, prepared for adding or updating currency
 	 * @param array $lastValues - Array of values for database
@@ -58,6 +62,7 @@ class CCurrencyClassifierComponent extends \CBitrixComponent
 		}
 		else
 		{
+			$storedFormatStrings = null;
 			foreach ($lastValues['EDIT'] as $type => $values)
 			{
 				if ($type == 'GENERAL')
@@ -82,18 +87,53 @@ class CCurrencyClassifierComponent extends \CBitrixComponent
 						$values['FULL_NAME'] = $currencyId;
 					}
 
+					$lowerType = mb_strtolower($type);
+					$storedFormatStrings ??= $this->getStoredFormatStrings($currencyId);
+
 					$currencyLangProps = $values;
 					$currencyLangProps['FULL_NAME'] = strip_tags($currencyLangProps['FULL_NAME']);
-					$currencyLangProps['FORMAT_STRING'] = strip_tags($currencyLangProps['FORMAT_STRING']);
+					$currencyLangProps['FORMAT_STRING'] = CurrencyFormatStringSign::build(
+						(string)$values['SIGN_RAW'],
+						$values['SIGN_POSITION'],
+						$storedFormatStrings[$lowerType] ?? null,
+					);
 					$currencyLangProps['CURRENCY'] = $currencyId;
+					unset($currencyLangProps['SIGN_RAW']);
 
-					$lowerType = mb_strtolower($type);
 					$fields['LANG'][$lowerType] = $currencyLangProps;
 				}
 			}
 		}
 
 		return array('FIELDS' => $fields, 'CURRENCY_ID' => $currencyId);
+	}
+
+	/**
+	 * Return format strings of the currency as stored in the database, by language id
+	 * @param string $currencyId - currency id
+	 * @return array
+	 */
+	private function getStoredFormatStrings($currencyId)
+	{
+		$currencyId = (string)$currencyId;
+		if ($currencyId === '')
+		{
+			return array();
+		}
+
+		if (!isset($this->storedFormatStrings[$currencyId]))
+		{
+			$formatStrings = array();
+			$currencyLangList = CCurrencyLang::GetList('', '', $currencyId);
+			while ($currencyLang = $currencyLangList->Fetch())
+			{
+				$formatStrings[mb_strtolower($currencyLang['LID'])] = (string)$currencyLang['FORMAT_STRING'];
+			}
+
+			$this->storedFormatStrings[$currencyId] = $formatStrings;
+		}
+
+		return $this->storedFormatStrings[$currencyId];
 	}
 
 	/**
@@ -334,10 +374,12 @@ class CCurrencyClassifierComponent extends \CBitrixComponent
 		}
 		else
 		{
+			$storedFormatStrings = $this->getStoredFormatStrings($request->get('edit_sym_code'));
 			foreach ($this->arResult['LANGUAGE_IDS'] as $languageId)
 			{
 				$formatTemplate = $request->get('edit_format_template_' . $languageId);
-				$sign = strip_tags($request->get('edit_sign_' . $languageId));
+				$rawSign = (string)$request->get('edit_sign_' . $languageId);
+				$sign = CurrencyFormatStringSign::prepareSign($rawSign, $storedFormatStrings[mb_strtolower($languageId)] ?? null);
 				$signPosition = $request->get('edit_sign_position_' . $languageId);
 				$decPoint = $request->get('edit_dec_point_' . $languageId);
 
@@ -351,6 +393,7 @@ class CCurrencyClassifierComponent extends \CBitrixComponent
 				$langSettings['DECIMALS'] = $request->get('edit_decimals_' . $languageId);
 				$langSettings['HIDE_ZERO'] = $request->get('edit_hide_zero_' . $languageId) ? 'Y' : 'N';
 				$langSettings['SIGN'] = $sign;
+				$langSettings['SIGN_RAW'] = $rawSign;
 				$langSettings['SIGN_POSITION'] = $request->get('edit_sign_position_' . $languageId);
 				$langSettings['CONTENT_EXPANDED'] = ($this->arResult['PRIMARY_FORM_MODE'] == 'EDIT' && $formatTemplate == '-') ? 'Y' : $request->get('expandable_content_hidden_input_' . $languageId);
 
@@ -392,11 +435,10 @@ class CCurrencyClassifierComponent extends \CBitrixComponent
 				}
 
 				$langSettings['THOUSANDS_VARIANT'] = $thousandsVariant;
+				$formatStringSign = CurrencyFormatStringSign::parse((string)$formatString);
 				$langSettings['FORMAT_STRING'] = strip_tags($formatString);
-				$langSettings['SIGN'] = trim(str_replace('&#', '[*]', $formatString));
-				$langSettings['SIGN'] = trim(str_replace('#', '', $langSettings['SIGN']));
-				$langSettings['SIGN'] = trim(str_replace('[*]', '&#', $langSettings['SIGN']));
-				$langSettings['SIGN_POSITION'] = (mb_strpos($formatString, '#') == 0) ? 'A' : 'B';
+				$langSettings['SIGN'] = $formatStringSign['SIGN'];
+				$langSettings['SIGN_POSITION'] = $formatStringSign['POSITION'];
 				$langSettings['FORMAT_TEMPLATE'] = $formatTemplate;
 				$langSettings['CONTENT_EXPANDED'] = ($formatTemplate == '-') ? 'Y' : 'N';
 

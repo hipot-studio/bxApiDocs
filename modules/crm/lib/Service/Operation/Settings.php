@@ -32,6 +32,8 @@ class Settings
 	protected $isActivitiesAutocompletionEnabled = true;
 	/** @var string[] */
 	protected $activityProvidersToAutocomplete = [];
+	/** @var string[] */
+	protected $submittedFieldNames = [];
 	protected $isSystemUpdate = false;
 
 	/**
@@ -561,6 +563,28 @@ class Settings
 	public function setActivityProvidersToAutocomplete(array $providersIds): self
 	{
 		$this->activityProvidersToAutocomplete = $providersIds;
+
+		return $this;
+	}
+
+	/**
+	 * Returns names of fields that came from a form. A required field from this list is checked
+	 * for emptiness even when only changed required fields are checked.
+	 *
+	 * @return string[]
+	 */
+	public function getSubmittedFieldNames(): array
+	{
+		return $this->submittedFieldNames;
+	}
+
+	/**
+	 * @param string[] $fieldNames
+	 * @return $this
+	 */
+	public function setSubmittedFieldNames(array $fieldNames): self
+	{
+		$this->submittedFieldNames = $fieldNames;
 
 		return $this;
 	}

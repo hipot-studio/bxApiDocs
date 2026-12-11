@@ -2,6 +2,7 @@
 
 namespace Bitrix\Crm;
 
+use Bitrix\Crm\Service\Container;
 use Bitrix\Main\Localization\Loc;
 
 if(!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED!==true)
@@ -200,10 +201,14 @@ class PresetEditComponent extends \CBitrixComponent
 		$entityTypes = EntityPreset::getEntityTypes();
 		$this->entityTypeName = $entityTypes[$this->entityTypeId]['NAME'];
 
-		$this->presetListUrl = isset($this->arParams['PRESET_LIST_URL']) ? $this->arParams['PRESET_LIST_URL'] : '';
+		$router = $this->entityTypeId === EntityPreset::Requisite ? Container::getInstance()->getRouter() : null;
+		$this->presetListUrl = isset($this->arParams['PRESET_LIST_URL'])
+			? $this->arParams['PRESET_LIST_URL']
+			: ($router?->getRequisitePresetListUrl()?->getUri() ?? '');
 		$this->presetEditUrl = isset($this->arParams['PRESET_EDIT_URL']) ? $this->arParams['PRESET_EDIT_URL'] : '';
-		$this->presetUfieldsUrl = isset($this->arParams['PRESET_UFIELDS_URL']) ?
-			$this->arParams['PRESET_UFIELDS_URL'] : '';
+		$this->presetUfieldsUrl = isset($this->arParams['PRESET_UFIELDS_URL'])
+			? $this->arParams['PRESET_UFIELDS_URL']
+			: ($router?->getRequisitePresetUnusedFieldsUrl()?->getUri() ?? '');
 
 		$this->ajaxMode = isset($this->arParams['AJAX_MODE']) ? $this->arParams['AJAX_MODE'] === 'Y' : true;
 		$this->ajaxId = isset($this->arParams['AJAX_ID']) ? $this->arParams['AJAX_ID'] : '';

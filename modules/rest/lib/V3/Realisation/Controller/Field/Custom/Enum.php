@@ -3,10 +3,12 @@
 namespace Bitrix\Rest\V3\Realisation\Controller\Field\Custom;
 
 use Bitrix\Main\Request;
+use Bitrix\Main\Security\Random;
 use Bitrix\Main\SystemException;
 use Bitrix\Rest\V3\Attribute\RequiredGroup;
 use Bitrix\Rest\V3\Dto\DtoCollection;
 use Bitrix\Rest\V3\Exception\EntityNotFoundException;
+use Bitrix\Rest\V3\Exception\InvalidFilterException;
 use Bitrix\Rest\V3\Exception\Internal\InternalException;
 use Bitrix\Rest\V3\Exception\Validation\RequiredFieldInRequestException;
 use Bitrix\Rest\V3\Interaction\Request\AddRequest;
@@ -18,14 +20,23 @@ use Bitrix\Rest\V3\Realisation\Controller\Field\AbstractCustom;
 use Bitrix\Rest\V3\Realisation\Dto\Field\Custom\EnumDto;
 use Bitrix\Rest\V3\Realisation\Dto\Mapping\EnumMapper;
 use Bitrix\Rest\V3\Realisation\Exception\FieldNotFoundException;
+use Bitrix\Rest\V3\Realisation\Field\ApplicationErrors;
+use Bitrix\Rest\V3\Realisation\Field\ListQuery;
 use Bitrix\Rest\V3\Realisation\Request\Field\Custom\Enum\DeleteRequest;
 use Bitrix\Rest\V3\Realisation\Request\Field\Custom\Enum\GetRequest;
 use Bitrix\Rest\V3\Realisation\Request\Field\Custom\Enum\ListRequest;
+use Bitrix\Rest\V3\Structure\Filtering\Condition;
+use Bitrix\Rest\V3\Structure\Filtering\FilterStructure;
+use Bitrix\Rest\V3\Structure\Filtering\Logic;
+use Bitrix\Rest\V3\Structure\Filtering\Operator;
 use CUserFieldEnum;
 
 final class Enum extends AbstractCustom
 {
 	private const USER_TYPE_ID = 'enumeration';
+	private const NEW_VALUE_KEY = 'n0';
+	/** main gives its messages about a repeated xml id without an id, so they are addressed to xmlId by the call */
+	private const FIELD_BY_CODE = ['XML_ID' => 'xmlId'];
 
 	private CUserFieldEnum $userFieldEnum;
 	private EnumMapper $mapper;
@@ -44,6 +55,10 @@ final class Enum extends AbstractCustom
 		{
 			throw new RequiredFieldInRequestException('filter');
 		}
+		if (!$this->containsOnlyFieldIdEquality($request->filter))
+		{
+			throw new InvalidFilterException($request->filter->getList());
+		}
 
 		$conditions = $request->filter->getSimpleFilterConditions();
 		if (!isset($conditions['fieldId']))
@@ -58,11 +73,43 @@ final class Enum extends AbstractCustom
 			return new ListResponse(new DtoCollection(EnumDto::class));
 		}
 
+		$rows = array_map(fn(array $enumValue): array => $this->mapper->mapOne($enumValue)->toArray(), $enumValues);
+		$keys = ListQuery::apply($rows, null, $request->order, $request->pagination);
+		$pageValues = array_map(static fn(int $key): array => $enumValues[$key], $keys);
+
 		$selectedFields = $request->select ? $request->select->getList() : [];
 
-		$result = $this->mapper->mapCollection($enumValues, $selectedFields);
+		$result = $this->mapper->mapCollection($pageValues, $selectedFields);
 
 		return new ListResponse($result);
+	}
+
+	/**
+	 * The values are taken by the field id alone, so a filter holding anything else is refused instead of
+	 * being partly ignored. A group around the single condition changes nothing and is looked into.
+	 */
+	private function containsOnlyFieldIdEquality(FilterStructure $filter): bool
+	{
+		if ($filter->isNegative() || $filter->logic() !== Logic::And)
+		{
+			return false;
+		}
+
+		$conditions = $filter->getConditions();
+		if (count($conditions) !== 1)
+		{
+			return false;
+		}
+
+		$condition = $conditions[0];
+		if ($condition instanceof FilterStructure)
+		{
+			return $this->containsOnlyFieldIdEquality($condition);
+		}
+
+		return $condition instanceof Condition
+			&& $condition->getLeftOperand() === 'fieldId'
+			&& $condition->getOperator() === Operator::Equal;
 	}
 
 	public function getAction(GetRequest $request): GetResponse
@@ -91,57 +138,59 @@ final class Enum extends AbstractCustom
 			throw new FieldNotFoundException($dto->fieldId);
 		}
 		$customField = $customFields[$dto->fieldId];
+		$userFieldId = (int)$customField['ID'];
+
+		$valueForAdd = $this->mapper->getValuesForAdd($dto);
+		// main would generate the xml id on its own, but the created value is found by it
+		if (empty($valueForAdd['XML_ID']))
+		{
+			$valueForAdd['XML_ID'] = md5(Random::getString(8) . $dto->value);
+		}
 
 		$valuesForAdd = [
-			'n0' => $this->mapper->getValuesForAdd($dto)
+			self::NEW_VALUE_KEY => $valueForAdd,
 		];
-		$result = $this->userFieldEnum->SetEnumValues($customField['ID'], $valuesForAdd);
+		if ($this->isExclusiveDefault($valueForAdd, $dto->entityId, $userFieldId))
+		{
+			$valuesForAdd += $this->getValuesLosingDefault($userFieldId);
+		}
+
+		ApplicationErrors::reset();
+		$result = $this->userFieldEnum->SetEnumValues($userFieldId, $valuesForAdd);
 		if (!$result)
 		{
-			global $APPLICATION;
-			throw new InternalException(new SystemException('Cannot add enum value: ' . $APPLICATION->GetException()));
+			throw ApplicationErrors::toException(self::FIELD_BY_CODE, 'xmlId', 'Cannot add enum value.');
 		}
 
-		$lastAdded = [];
-		$enumList = $this->getEnumFields($dto->entityId, $dto->fieldId);
-		foreach ($enumList as $enum)
+		$filter = ['USER_FIELD_ID' => $userFieldId, 'XML_ID' => $valueForAdd['XML_ID']];
+		$addedValue = $this->userFieldEnum->GetList([], $filter, false)->Fetch();
+		if (!$addedValue)
 		{
-			if (empty($lastAdded))
-			{
-				$lastAdded = $enum;
-			}
-
-			if ((int) $enum['ID'] > (int) $lastAdded['ID'])
-			{
-				$lastAdded = $enum;
-			}
+			throw new InternalException(new SystemException('Cannot find the added enum value.'));
 		}
 
-		return new GetResponse($this->mapper->mapOne($lastAdded));
+		return new GetResponse($this->mapper->mapOne($addedValue));
 	}
 
 	public function deleteAction(DeleteRequest $request): BooleanResponse
 	{
-		if (!$request->id)
-		{
-			throw new RequiredFieldInRequestException('id');
-		}
-		$enumData = $this->getEnumValuesByFilterData(['ID' => $request->id]);
+		$id = $this->requireIntegerId($request->id);
+		$enumData = $this->getEnumValuesByFilterData(['ID' => $id]);
 		if (empty($enumData))
 		{
-			throw new EntityNotFoundException($request->id);
+			throw new EntityNotFoundException($id);
 		}
 		$enumValue = $enumData[0];
 		$this->assertEnumValueBelongsToEntity($enumValue, $request->entityId);
 
 		$valuesForDelete = [
-			$request->id => ['DEL' => 'Y']
+			$id => ['DEL' => 'Y']
 		];
+		ApplicationErrors::reset();
 		$result = $this->userFieldEnum->SetEnumValues($enumValue['USER_FIELD_ID'], $valuesForDelete);
 		if (!$result)
 		{
-			global $APPLICATION;
-			throw new InternalException(new SystemException('Cannot delete enum value: ' . $APPLICATION->GetException()));
+			throw ApplicationErrors::toException(self::FIELD_BY_CODE, null, 'Cannot delete enum value.');
 		}
 
 		return new BooleanResponse(true);
@@ -150,13 +199,14 @@ final class Enum extends AbstractCustom
 
 	public function updateAction(UpdateRequest $request): GetResponse
 	{
+		$id = $this->requireIntegerId($request->id);
 		/** @var EnumDto $dto */
 		$dto = $request->fields->convertToDto((RequiredGroup::Update)->value);
 		$updateData = $this->mapper->getValuesForAdd($dto);
-		$enumValues = $this->getEnumValuesByFilterData(['ID' => $request->id]);
+		$enumValues = $this->getEnumValuesByFilterData(['ID' => $id]);
 		if (empty($enumValues))
 		{
-			throw new EntityNotFoundException($request->id);
+			throw new EntityNotFoundException($id);
 		}
 		$enumData = $enumValues[0];
 		$this->assertEnumValueBelongsToEntity($enumData, $dto->entityId);
@@ -164,20 +214,75 @@ final class Enum extends AbstractCustom
 		{
 			return new GetResponse($this->mapper->mapOne($enumData));
 		}
+		$userFieldId = (int)$enumData['USER_FIELD_ID'];
 		$enumValues = array_merge($enumValues[0], $updateData);
 		$valuesForUpdate = [
-			$request->id => $enumValues,
+			$id => $enumValues,
 		];
-		unset($valuesForUpdate[$request->id]['ID']);
-		unset($valuesForUpdate[$request->id]['USER_FIELD_ID']);
-		$result = $this->userFieldEnum->SetEnumValues($enumData['USER_FIELD_ID'], $valuesForUpdate);
+		unset($valuesForUpdate[$id]['ID']);
+		unset($valuesForUpdate[$id]['USER_FIELD_ID']);
+
+		if ($this->isExclusiveDefault($updateData, $dto->entityId, $userFieldId))
+		{
+			$valuesForUpdate += $this->getValuesLosingDefault($userFieldId, $id);
+		}
+
+		ApplicationErrors::reset();
+		$result = $this->userFieldEnum->SetEnumValues($userFieldId, $valuesForUpdate);
 		if (!$result)
 		{
-			global $APPLICATION;
-			throw new InternalException(new SystemException('Cannot update enum value: ' . $APPLICATION->GetException()));
+			throw ApplicationErrors::toException(self::FIELD_BY_CODE, 'xmlId', 'Cannot update enum value.');
 		}
 
 		return new GetResponse($this->mapper->mapOne($enumValues));
+	}
+
+	/**
+	 * A field with a single value keeps one default value, while main marks as default every value it is told to.
+	 */
+	private function isExclusiveDefault(array $value, string $entityId, int $userFieldId): bool
+	{
+		if (($value['DEF'] ?? null) !== 'Y')
+		{
+			return false;
+		}
+
+		$customFields = $this->getCustomFieldsByFieldId(
+			$entityId,
+			$this->getCurrentUser()->getId(),
+			$this->getResponseLanguage(),
+		);
+
+		return ($customFields[$userFieldId]['MULTIPLE'] ?? 'N') !== 'Y';
+	}
+
+	/**
+	 * Rows that take the default mark off the other values of the field in the same call to main. The rows are
+	 * whole: main deletes an existing value given without a text and replaces an empty xml id with a new one.
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function getValuesLosingDefault(int $userFieldId, ?int $keptValueId = null): array
+	{
+		$values = [];
+		$defaultValues = $this->userFieldEnum->GetList([], ['USER_FIELD_ID' => $userFieldId, 'DEF' => 'Y'], false);
+		while ($defaultValue = $defaultValues->Fetch())
+		{
+			$valueId = (int)$defaultValue['ID'];
+			if ($valueId === $keptValueId)
+			{
+				continue;
+			}
+
+			$values[$valueId] = [
+				'VALUE' => $defaultValue['VALUE'],
+				'DEF' => 'N',
+				'SORT' => $defaultValue['SORT'],
+				'XML_ID' => $defaultValue['XML_ID'],
+			];
+		}
+
+		return $values;
 	}
 
 	/**

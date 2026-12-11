@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Booking\Internals\Model;
 
+use Bitrix\Booking\Internals\Model\Trait\UpdateByFilterTrait;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\ORM\Fields\BooleanField;
 use Bitrix\Main\ORM\Fields\IntegerField;
@@ -30,6 +31,8 @@ use Bitrix\Main\ORM\Query\Join;
  */
 class ResourceTable extends DataManager
 {
+	use UpdateByFilterTrait;
+
 	public static function getTableName(): string
 	{
 		return 'b_booking_resource';
@@ -60,6 +63,19 @@ class ResourceTable extends DataManager
 				->configureValues('N', 'Y')
 				->configureDefaultValue('Y')
 				->configureRequired(),
+
+			(new BooleanField('IS_OVERBOOKING_ALLOWED'))
+				->configureValues('N', 'Y')
+				->configureDefaultValue('Y')
+				->configureRequired(),
+
+			(new BooleanField('IS_DEAL_CREATION_ENABLED'))
+				->configureValues('N', 'Y')
+				->configureDefaultValue('Y')
+				->configureRequired(),
+
+			(new IntegerField('DEAL_CATEGORY_ID'))
+				->configureNullable(),
 		];
 	}
 

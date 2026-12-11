@@ -39,6 +39,16 @@ class QuoteDeadlines extends Quote
 
 	public function fillStageTotalSums(array $filter, array $runtime, array &$stages): void
 	{
+		if (DeadlinesStageManager::isDateFieldClosedToCurrentUser($this->getTypeId()))
+		{
+			foreach ($stages as &$stage)
+			{
+				$stage['count'] = 0;
+			}
+
+			return;
+		}
+
 		foreach ($stages as &$stage)
 		{
 			$stageFilter = $this->deadlinesManager->applyStageFilter($stage['id'], $filter);
@@ -58,6 +68,14 @@ class QuoteDeadlines extends Quote
 
 	public function getItems(array $parameters): \CDBResult
 	{
+		if (DeadlinesStageManager::isDateFieldClosedToCurrentUser($this->getTypeId()))
+		{
+			$dbResult = new \CDBResult();
+			$dbResult->InitFromArray([]);
+
+			return $dbResult;
+		}
+
 		$parameters = $this->deadlinesManager->prepareItemsFilter($parameters);
 		$rawResult = parent::getItems($parameters);
 		$columnId = $parameters['columnId'] ?? '';

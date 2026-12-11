@@ -391,14 +391,16 @@ class CrmTypeListComponent extends Bitrix\Crm\Component\Base
 
 	protected function getListFilter(): array
 	{
-		$filterOptions = new Options($this->gridId);
-		$requestFilter = $filterOptions->getFilter($this->filter->getFieldArrays());
-
 		$filter = [];
-		$this->provider->prepareListFilter($filter, $requestFilter);
+		$this->provider->prepareListFilter($filter, $this->getRequestFilter());
 		$filter['!@ENTITY_TYPE_ID'] = \CCrmOwnerType::getDynamicTypeBasedStaticEntityTypeIds();
 
 		return $filter;
+	}
+
+	protected function getRequestFilter(): array
+	{
+		return (new Options($this->gridId))->getFilter($this->filter->getFieldArrays());
 	}
 
 	protected function prepareFilter(): array
@@ -576,6 +578,12 @@ HTML;
 
 	private function getAutomatedSolutionIdFromFilter(): array
 	{
+		$automatedSolutionId = $this->provider->getAutomatedSolutionIdFromRequestFilter($this->getRequestFilter());
+		if ($automatedSolutionId !== null)
+		{
+			return [$automatedSolutionId, false];
+		}
+
 		$listFilter = $this->getListFilter();
 
 		if (array_key_exists('=CUSTOM_SECTION_ID', $listFilter) && $listFilter['=CUSTOM_SECTION_ID'] === null)
@@ -585,11 +593,6 @@ HTML;
 		if (array_key_exists('!=CUSTOM_SECTION_ID', $listFilter) && $listFilter['!=CUSTOM_SECTION_ID'] === null)
 		{
 			return [null, true];
-		}
-
-		if (isset($listFilter['=CUSTOM_SECTION_ID']) && (int)$listFilter['=CUSTOM_SECTION_ID'] > 0)
-		{
-			return [(int)$listFilter['=CUSTOM_SECTION_ID'], false];
 		}
 
 		return [null, false];

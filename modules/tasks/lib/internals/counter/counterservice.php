@@ -76,11 +76,39 @@ class CounterService
 		$service = self::getInstance();
 		$service->collectModifiedData();
 
-		(new Counter\Event\UserEventProcessor())->process();
-		(new Counter\Event\ProjectEventProcessor())->process();
+		$service->proceedCounterEvents();
 		Container::getInstance()->getCounterGarbageCollector()->process();
 
 		$service->done();
+	}
+
+	/**
+	 * Every recipient gets a single user_counter, built after all recounts of the batch.
+	 */
+	private function proceedCounterEvents(): void
+	{
+		$recipients = (new Counter\Event\UserEventProcessor())->process();
+		$projectProcessor = new Counter\Event\ProjectEventProcessor();
+
+		try
+		{
+			$projectRecipients = $projectProcessor->process();
+			$recipients = array_values(array_unique(array_merge($recipients, $projectRecipients)));
+
+			if (Counter::isSonetEnable())
+			{
+				foreach ($recipients as $userId)
+				{
+					Counter\State\Factory::reloadState($userId);
+				}
+			}
+		}
+		finally
+		{
+			// project_counter marks USER_COUNTER_SENT only for those who have really got the snapshot.
+			$sentUserIds = (new Counter\Push\PushSender())->sendUserCounters($recipients);
+			$projectProcessor->sendProjectCounters($sentUserIds);
+		}
 	}
 
 	/**

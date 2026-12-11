@@ -9,7 +9,7 @@ use Bitrix\Crm\Integration\AI\AIManager;
 use Bitrix\Crm\Integration\AI\Operation\Autostart\FillFieldsSettings;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\Factory;
-use Bitrix\Main\ArgumentNullException;
+use Bitrix\Crm\V2\Internal\Access\Duplicate\DuplicateSearchAccess;
 use Bitrix\Main\UI\Extension;
 use CUtil;
 
@@ -120,13 +120,33 @@ final class SettingsButtonExtenderParams
 		return $this;
 	}
 
-	public function buildJsInitCode(): string
+	public function buildOnboardingJsInitCode(): string
 	{
-		if (empty($this->getRootMenuJsCallback))
-		{
-			throw new ArgumentNullException('getRootMenuJsCallback');
-		}
+		Extension::load('crm.duplicate-search-onboarding');
 
+		$gridId = CUtil::PhpToJSObject($this->gridId, false, false, true);
+		$config = CUtil::PhpToJSObject(
+			\Bitrix\Crm\Tour\Onboarding\DuplicateSearch::getInstance()
+				->setEntityTypeId($this->factory->getEntityTypeId())
+				->buildConfig(),
+			false,
+			false,
+			true,
+		);
+
+		return <<<JS
+(function () {
+	const onboarding = BX.Reflection.getClass('BX.Crm.DuplicateSearchOnboarding');
+	if (onboarding && onboarding.getInstance)
+	{
+		onboarding.getInstance().configure({$gridId}, {$config});
+	}
+})();
+JS;
+	}
+
+	public function buildJsInitCode(bool $configureOnboarding = true): string
+	{
 		Extension::load('crm.settings-button-extender');
 
 		$paramsJsObject = CUtil::PhpToJSObject($this->buildParams(), false, false, true);
@@ -134,8 +154,20 @@ final class SettingsButtonExtenderParams
 		$js = <<<JS
 (function () {
 	const params = {$paramsJsObject};
-	
-	params.rootMenu = eval(`{$this->getRootMenuJsCallback}`);
+JS;
+		if (!empty($this->getRootMenuJsCallback))
+		{
+			$js .= PHP_EOL . "params.rootMenu = eval(`{$this->getRootMenuJsCallback}`);";
+		}
+		else
+		{
+			$js .= PHP_EOL . 'params.rootMenu = null;';
+		}
+		$js .= PHP_EOL . <<<'JS'
+	const settingsButton = BX.Crm?.ToolbarComponent?.Instance?.getSettingsButton?.();
+	params.onboardingTarget = settingsButton && settingsButton.getMenuWindow() === params.rootMenu
+		? settingsButton.getContainer()
+		: null;
 JS;
 
 		if (!empty($this->gridId))
@@ -151,6 +183,11 @@ JS;
 		if (!empty($this->getKanbanSortSettingsControllerJsCallback))
 		{
 			$js .= PHP_EOL . "params.controller = eval(`{$this->getKanbanSortSettingsControllerJsCallback}`);";
+		}
+
+		if ($configureOnboarding)
+		{
+			$js .= PHP_EOL . $this->buildOnboardingJsInitCode();
 		}
 
 		return $js . PHP_EOL . <<<JS
@@ -171,8 +208,10 @@ JS;
 			'smartActivityNotificationSupported' => $this->factory->isSmartActivityNotificationSupported(),
 			'entityTypeId' => $entityTypeId,
 			'categoryId' => $this->categoryId,
+			'gridId' => $this->gridId,
 			'pingSettings' => (new TodoPingSettingsProvider($entityTypeId, (int)$this->categoryId))->fetchAll(),
 			'isAutomationSliderAvailable' => $this->isAutomationSliderAvailable($entityTypeId),
+			'duplicateSearchAvailable' => $this->isDuplicateSearchAvailable($entityTypeId),
 		];
 
 		$skipPeriod = (new TodoCreateNotification($entityTypeId))->getCurrentSkipPeriod();
@@ -203,5 +242,17 @@ JS;
 	private function isAllItemsCategory(): bool
 	{
 		return is_bool($this->isAllItemsCategory) && $this->isAllItemsCategory;
+	}
+
+	private function isDuplicateSearchAvailable(int $entityTypeId, ?DuplicateSearchAccess $access = null): bool
+	{
+		if (\CCrmOwnerType::IsClient($entityTypeId))
+		{
+			return false;
+		}
+
+		$userId = Container::getInstance()->getContext()->getUserId();
+
+		return ($access ?? new DuplicateSearchAccess())->isAvailable($entityTypeId, $userId);
 	}
 }

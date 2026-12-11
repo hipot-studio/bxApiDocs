@@ -1,11 +1,14 @@
 <?php
 namespace Bitrix\BIConnector\ExternalSource\Internal;
 
+use Bitrix\BIConnector\Internal\Services\TableLink\TableLinkParentGuard;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ORM\Data\DataManager;
+use Bitrix\Main\ORM\Data\DeleteResult;
 use Bitrix\Main\ORM\EntityError;
 use Bitrix\Main\ORM\Event;
 use Bitrix\Main\ORM\EventResult;
+use Bitrix\Main\ORM\Objectify\EntityObject;
 use Bitrix\Main\ORM\Fields\BooleanField;
 use Bitrix\Main\ORM\Fields\DatetimeField;
 use Bitrix\Main\ORM\Fields\IntegerField;
@@ -213,6 +216,33 @@ class ExternalDatasetTable extends DataManager
 				]
 			),
 		];
+	}
+
+	/**
+	 * Every way to delete a dataset ends here, the deletion of an object included. A dataset whose table is the
+	 * parent of a link between tables is not deleted.
+	 *
+	 * @param mixed $primary
+	 *
+	 * @return DeleteResult
+	 */
+	public static function delete($primary)
+	{
+		static::normalizePrimary($primary);
+
+		try
+		{
+			return (new TableLinkParentGuard())->deleteDataset(
+				$primary,
+				static fn(): DeleteResult => parent::delete($primary),
+			);
+		}
+		finally
+		{
+			// A refused deletion of an object must not leave the object to the next deletion of the same primary
+			$primaryAsString = EntityObject::sysSerializePrimary($primary, static::getEntity());
+			unset(static::$currentDeletingObjects[static::getEntity()->getDataClass()][$primaryAsString]);
+		}
 	}
 
 	/**

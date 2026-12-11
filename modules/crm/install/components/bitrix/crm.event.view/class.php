@@ -20,6 +20,129 @@ final class CrmEventViewComponent extends \Bitrix\Crm\Component\Base
 {
 	protected const FILTER_VALUE_RELATIONS = 'relations';
 
+	public function isCommonHistoryContext(): bool
+	{
+		return $this->isCommonHistoryParameters()
+			&& $this->isCommonHistoryExecution(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 32));
+	}
+
+	public function canBulkDelete(): bool
+	{
+		if (!$this->isCommonHistoryContext())
+		{
+			return false;
+		}
+		$container = Container::getInstance();
+		$permissions = $container->getUserPermissions();
+
+		return (int)($GLOBALS['USER'] ?? null)?->GetID() > 0
+			&& $permissions->isAdmin()
+			&& $permissions->event()->canRead()
+			&& $container->getIntranetToolsManager()->checkCrmAvailability()
+			&& \Bitrix\Crm\Restriction\RestrictionManager::isHistoryViewPermitted();
+	}
+
+	public function createBulkDeleteBootstrap(string $gridId, array $filter, array $visibleIds): array
+	{
+		if (!$this->canBulkDelete())
+		{
+			return ['enabled' => false];
+		}
+		try
+		{
+			$ref = $this->issueBulkDeleteRender(
+				new EventHistory\BulkDelete\ContextStore(),
+				(int)$GLOBALS['USER']->GetID(), $gridId, $filter, $visibleIds,
+			);
+		}
+		catch (\Throwable)
+		{
+			return ['enabled' => false];
+		}
+
+		return [
+			'enabled' => true,
+			'renderRef' => $ref,
+			'gridId' => $gridId,
+			'serviceUrl' => '/bitrix/components/bitrix/crm.event.view/list.ajax.php',
+			'version' => 1,
+		];
+	}
+
+	private function issueBulkDeleteRender(
+		EventHistory\BulkDelete\ContextStore $store,
+		int $userId,
+		string $gridId,
+		array $filter,
+		array $visibleIds,
+	): string
+	{
+		if ($this->request->get('grid_action') !== 'more')
+		{
+			return $store->issueRender($userId, $gridId, $filter, $visibleIds);
+		}
+
+		$ref = $this->request->getPost('crm_history_bulk_delete_render_ref');
+		if (!$this->request->isPost() || !check_bitrix_sessid() || !is_string($ref) || $ref === '')
+		{
+			throw new \RuntimeException('INVALID_CONTEXT');
+		}
+
+		return $store->continueRender($userId, $gridId, $filter, $visibleIds, $ref);
+	}
+
+	public function isLegacyBulkDeleteRequest(array $request): bool
+	{
+		if (!$this->isCommonHistoryParameters())
+		{
+			return false;
+		}
+		if (is_array($request['ID'] ?? null) || isset($request['rows']) || isset($request['controls']))
+		{
+			return true;
+		}
+		foreach ($request as $key => $value)
+		{
+			if (is_string($key) && str_starts_with($key, 'action_all_rows'))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private function isCommonHistoryParameters(): bool
+	{
+		foreach (['ENTITY_TYPE', 'ENTITY_ID', 'OWNER_TYPE', 'OWNER_ID', 'CUSTOM_SECTION_CODE'] as $key)
+		{
+			if (!empty($this->arParams[$key]))
+			{
+				return false;
+			}
+		}
+
+		return ($this->arParams['INTERNAL'] ?? 'N') !== 'Y' && ($this->arParams['GADGET'] ?? 'N') !== 'Y';
+	}
+
+	private function isCommonHistoryExecution(array $trace): bool
+	{
+		$page = realpath($_SERVER['DOCUMENT_ROOT'] . '/crm/events/index.php');
+		if ($page === false)
+		{
+			return false;
+		}
+		foreach ($trace as $frame)
+		{
+			if (($frame['function'] ?? '') === 'IncludeComponent' && realpath($frame['file'] ?? '') === $page)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	protected function compileEventDesc(array $event, bool $useNl2br = true): string
 	{
 		if (

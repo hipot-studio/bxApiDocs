@@ -7,6 +7,9 @@ use Bitrix\Main\Request;
 use Bitrix\Rest\V3\Controller\ActionFilter\FieldAccessFilter;
 use Bitrix\Rest\V3\Controller\RestController;
 use Bitrix\Rest\V3\Controller\ValidateDtoTrait;
+use Bitrix\Rest\V3\Exception\Validation\InvalidRequestFieldTypeException;
+use Bitrix\Rest\V3\Exception\Validation\RequiredFieldInRequestException;
+use Bitrix\Rest\V3\Structure\LosslessScalarCaster;
 
 abstract class AbstractCustom extends RestController
 {
@@ -28,6 +31,26 @@ abstract class AbstractCustom extends RestController
 		$filters[] = new FieldAccessFilter();
 
 		return $filters;
+	}
+
+	/**
+	 * @throws RequiredFieldInRequestException
+	 * @throws InvalidRequestFieldTypeException
+	 */
+	protected function requireIntegerId(mixed $id): int
+	{
+		if ($id === null || $id === '')
+		{
+			throw new RequiredFieldInRequestException('id');
+		}
+
+		$integerId = LosslessScalarCaster::cast('int', $id);
+		if (!is_int($integerId) || $integerId <= 0)
+		{
+			throw new InvalidRequestFieldTypeException('id', 'int');
+		}
+
+		return $integerId;
 	}
 
 	protected function getCustomFieldsByFieldId(string $entityId, int $userId, ?string $lang): array

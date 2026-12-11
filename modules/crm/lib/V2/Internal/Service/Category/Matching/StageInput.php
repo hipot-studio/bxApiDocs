@@ -24,6 +24,7 @@ final readonly class StageInput
 		public ?string $stageId,
 		public string $name,
 		public ?string $color = null,
+		public ?string $description = null,
 	)
 	{
 	}

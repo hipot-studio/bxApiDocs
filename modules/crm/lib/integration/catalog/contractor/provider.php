@@ -438,6 +438,7 @@ abstract class Provider implements IProvider
 		}
 
 		$result = ['CLIENT_INFO' => $clientInfo];
+		$readerId = Container::getInstance()->getContext()->getUserId();
 
 		\CCrmComponentHelper::prepareMultifieldData(
 			CCrmOwnerType::Company,
@@ -447,7 +448,8 @@ abstract class Provider implements IProvider
 				'EMAIL',
 				'IM',
 			],
-			$result
+			$result,
+			['READER_ID' => $readerId]
 		);
 
 		\CCrmComponentHelper::prepareMultifieldData(
@@ -458,7 +460,8 @@ abstract class Provider implements IProvider
 				'EMAIL',
 				'IM',
 			],
-			$result
+			$result,
+			['READER_ID' => $readerId]
 		);
 
 		return $result;

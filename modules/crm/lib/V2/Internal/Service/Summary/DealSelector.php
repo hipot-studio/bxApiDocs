@@ -46,10 +46,17 @@ class DealSelector
 	 * that is loaded as a model and thrown away. A caller that counts them asks for one deal above the
 	 * ceiling and no more ({@see SummaryLimits::PROBE_RECORD}): that deal is the signal that the history
 	 * goes on below the selection, and the ceiling of the selector is raised by exactly it.
+	 * @param int[] $closedCategoryIds The pipelines whose client field holding the client is closed to the user: a
+	 * deal of them tells him nothing of its bond to the client, and the same query leaves it out.
 	 * @return Item[] The freshest first, at most the asked number of them.
 	 * @throws ArgumentException When the client is neither a contact nor a company.
 	 */
-	public function selectAccessible(ItemIdentifier $client, int $userId, ?int $limit = null): array
+	public function selectAccessible(
+		ItemIdentifier $client,
+		int $userId,
+		?int $limit = null,
+		array $closedCategoryIds = [],
+	): array
 	{
 		$factory = $this->getDealFactory();
 		if ($factory === null)
@@ -57,10 +64,25 @@ class DealSelector
 			return [];
 		}
 
+		$filter = self::buildClientFilter($client);
+		if ($closedCategoryIds !== [])
+		{
+			// The open pipelines are named: the list of the pipelines is kept by the factory and costs no query.
+			$openCategoryIds = array_values(array_diff(
+				array_map(static fn ($category): int => (int)$category->getId(), $factory->getCategories()),
+				array_map('intval', $closedCategoryIds),
+			));
+			if ($openCategoryIds === [])
+			{
+				return [];
+			}
+			$filter['@' . Item::FIELD_NAME_CATEGORY_ID] = $openCategoryIds;
+		}
+
 		return $factory->getItemsFilteredByPermissions(
 			[
 				'select' => self::NARROW_SELECT,
-				'filter' => self::buildClientFilter($client),
+				'filter' => $filter,
 				'order' => [Item::FIELD_NAME_CREATED_TIME => 'DESC'],
 				'limit' => self::limitOf($limit),
 			],

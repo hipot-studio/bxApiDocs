@@ -22,6 +22,8 @@ use Bitrix\BIConnector\Internal\Services\Builder\BuilderQuotaGuard;
 use Bitrix\BIConnector\Internal\Services\Builder\BuilderRestLimiter;
 use Bitrix\Main\Engine\Action;
 use Bitrix\Main\Result;
+use Bitrix\Main\Error;
+use Bitrix\BIConnector\Integration\Superset\Integrator\SourceError;
 use Bitrix\Main\SystemException;
 use Bitrix\Rest\V3\Controller\RestController;
 use Bitrix\Rest\V3\Interaction\Request\Request;
@@ -210,10 +212,14 @@ abstract class AbstractBuilderController extends RestController
 	{
 		if ($e instanceof RequestValidationException && !$e instanceof BuilderRefusal)
 		{
-			return parent::buildErrorFromException(BuilderRequestValidationException::fromRequestValidation($e));
+			$e = BuilderRequestValidationException::fromRequestValidation($e);
 		}
 
-		return parent::buildErrorFromException($e);
+		$error = parent::buildErrorFromException($e);
+		$output = $error->getCustomData();
+		$output['sourceError'] = SourceError::normalize($output['sourceError'] ?? null);
+
+		return new Error($error->getMessage(), $error->getCode(), $output);
 	}
 
 	/**

@@ -5,6 +5,8 @@ use Bitrix\Crm\ContactAddress;
 use Bitrix\Crm\EntityAddressType;
 use Bitrix\Crm\Format\AddressFormatter;
 use Bitrix\Crm\LeadAddress;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 
 abstract class CCrmTemplateMapperBase
 {
@@ -43,10 +45,69 @@ class CCrmTemplateMapper extends CCrmTemplateMapperBase
 	private static $INDUSTRIES = null;
 	private static $EMPLOYEES = null;
 
+	/** @var int[] the readers the texts built now come back to, the innermost last */
+	private static $readerIds = [];
+
 	private $context = null;
 	function __construct($typeID, $ID)
 	{
 		$this->context = self::ResolveEntityInfo($typeID, $ID);
+	}
+
+	/**
+	 * Builds a text that comes back to the one who asked for it (a template put into the editor of a letter):
+	 * what is closed to him in a record is not substituted. A text built outside is stored or sent, and what
+	 * is sent is whole.
+	 */
+	public static function forReader(int $readerId, \Closure $build)
+	{
+		self::$readerIds[] = $readerId;
+		try
+		{
+			return $build();
+		}
+		finally
+		{
+			array_pop(self::$readerIds);
+		}
+	}
+
+	/**
+	 * The reader the text comes back to, when anything may be closed to him at all: an administrator and a
+	 * portal without settings get the text of before and pay nothing for it.
+	 */
+	private static function readerId(): ?int
+	{
+		if (self::$readerIds === [])
+		{
+			return null;
+		}
+
+		$readerId = self::$readerIds[count(self::$readerIds) - 1];
+
+		return (new LegacyHistoryGuard())->mayCloseAnythingTo($readerId) ? $readerId : null;
+	}
+
+	/**
+	 * The row of a record for the reader of the text, if there is one.
+	 */
+	private static function withoutClosedValues($fields, int $typeID, ?int $categoryId)
+	{
+		$readerId = self::readerId();
+		if ($readerId === null || !is_array($fields))
+		{
+			return $fields;
+		}
+
+		return (new LegacyRowConcealment())->withoutClosedValues($fields, $typeID, $categoryId, $readerId);
+	}
+
+	private static function categoryIdOf($fields): ?int
+	{
+		return is_array($fields) && isset($fields['CATEGORY_ID']) && $fields['CATEGORY_ID'] !== ''
+			? (int)$fields['CATEGORY_ID']
+			: null
+		;
 	}
 	public function MapPath($path)
 	{
@@ -143,6 +204,8 @@ class CCrmTemplateMapper extends CCrmTemplateMapperBase
 			$entityClass = $entityClasses[$typeID];
 
 			$entityInfo['FIELDS'] = $entityClass::getById($ID, false);
+			$categoryId = self::categoryIdOf($entityInfo['FIELDS']);
+			$entityInfo['FIELDS'] = self::withoutClosedValues($entityInfo['FIELDS'], $typeID, $categoryId);
 			$entityInfo['USER_FIELDS'] = $USER_FIELD_MANAGER->getUserFields($entityClass::$sUFEntityID, $ID, LANGUAGE_ID);
 		}
 		elseif (\CCrmOwnerType::isUseFactoryBasedApproach($typeID))
@@ -151,8 +214,15 @@ class CCrmTemplateMapper extends CCrmTemplateMapperBase
 			$item = $factory->getItem($ID);
 			if ($item)
 			{
-				$entityInfo['FIELDS'] = $item->getCompatibleData();
-				$entityInfo['FIELDS']['HEADING'] = $item->getHeading();
+				$categoryId = $item->isCategoriesSupported() ? $item->getCategoryId() : null;
+				$entityInfo['FIELDS'] = self::withoutClosedValues($item->getCompatibleData(), $typeID, $categoryId);
+				// The text of a template is sent, and what is sent is not cut for the sender; the text that
+				// comes back to the one who asked is built for him.
+				$readerId = self::readerId();
+				$entityInfo['FIELDS']['HEADING'] = $readerId === null
+					? LegacyRowConcealment::forNoReader(static fn () => $item->getHeading())
+					: LegacyRowConcealment::forReader($readerId, static fn () => $item->getHeading())
+				;
 				$entityInfo['USER_FIELDS'] = $USER_FIELD_MANAGER->getUserFields($factory->getUserFieldEntityId(), $ID, LANGUAGE_ID);
 			}
 		}
@@ -165,9 +235,19 @@ class CCrmTemplateMapper extends CCrmTemplateMapperBase
 		if (array_key_exists($typeID, $entityNames))
 		{
 			$entityInfo['FM'] = array();
+			$readerId = self::readerId();
+			$closedMultifieldTypeIds = $readerId === null
+				? []
+				: (new LegacyRowConcealment())->closedMultifieldTypeIds($typeID, $categoryId ?? null, $readerId)
+			;
 			$res = \CCrmFieldMulti::getList(array('ID' => 'ASC'), array('ENTITY_ID' => $entityNames[$typeID], 'ELEMENT_ID' => $ID));
 			while ($item = $res->fetch())
 			{
+				if (isset($closedMultifieldTypeIds[$item['TYPE_ID']]))
+				{
+					continue;
+				}
+
 				$fieldName = 'FM_'.$item['TYPE_ID'];
 				if (empty($entityInfo['FM'][$fieldName]))
 					$entityInfo['FM'][$fieldName] = array();

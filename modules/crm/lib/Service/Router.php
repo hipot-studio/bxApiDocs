@@ -3,6 +3,8 @@ namespace Bitrix\Crm\Service;
 
 use Bitrix\Crm\Activity\Provider\Email;
 use Bitrix\Crm\Decorator\JsonSerializable\ClearNullValues;
+use Bitrix\Crm\Feature;
+use Bitrix\Crm\Feature\SettingsHub;
 use Bitrix\Crm\Integration\Im\Chat;
 use Bitrix\Crm\Integration\Intranet\SystemPageProvider\ActivityPage;
 use Bitrix\Crm\Integration\IntranetManager;
@@ -22,6 +24,8 @@ use Bitrix\Intranet\Util;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\Error;
+use Bitrix\Main\Result;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Engine\Response\DataType\ContentUri;
 use Bitrix\Main\Event;
@@ -551,9 +555,116 @@ class Router
 		return Path::combine($this->getSiteFolder(), $root, $folder) . '/';
 	}
 
+	public function getMeasureDetailUrl(?int $measureId = null): Uri
+	{
+		return $this->getUrlForTemplate(
+			'bitrix:crm.config.measure.form',
+			['measureId' => $measureId ?? 0],
+		);
+	}
+
+	public function getMeasureDetailUrlTemplate(): string
+	{
+		$url = $this->getUrlForTemplate(
+			'bitrix:crm.config.measure.form',
+			['measureId' => '#measure_id#'],
+		)->getUri();
+
+		return str_replace('%23measure_id%23', '#measure_id#', $url);
+	}
+
+	public function getMeasureGridUrl(): Uri
+	{
+		return $this->getUrlForTemplate('bitrix:crm.config.measure.list');
+	}
+
 	public function getSettingsHubUrl(): ?Uri
 	{
 		return $this->getUrlForTemplate('bitrix:crm.settings-hub');
+	}
+
+	public function getLocationsListUrl(): Uri
+	{
+		return new Uri($this->getFullPath('locations'));
+	}
+
+	public function getLocationImportUrl(): ?Uri
+	{
+		return $this->getUrlForTemplate('bitrix:crm.location.import');
+	}
+
+	public function getLocationAddUrl(): Uri
+	{
+		return new Uri($this->getFullPath('locations/add'));
+	}
+
+	public function getLocationEditUrl(int $id): Uri
+	{
+		return new Uri($this->getFullPath('locations/edit/' . $id));
+	}
+
+	public function getLocationEditUrlTemplate(): Uri
+	{
+		return new Uri($this->getFullPath('locations/edit/#loc_id#'));
+	}
+
+	public function getLegacyLocationsImportUrl(): Uri
+	{
+		return new Uri($this->getFullPath('configs/locations/import'));
+	}
+
+	public function getRequisitePresetListUrl(): ?Uri
+	{
+		return $this->getUrlForTemplate('bitrix:crm.requisite.preset.list');
+	}
+
+	public function getRequisitePresetFieldsUrl(int $presetId): ?Uri
+	{
+		if ($presetId <= 0)
+		{
+			return null;
+		}
+
+		$parameters = $this->isSefMode() ? ['presetId' => $presetId] : ['PRESET_ID' => $presetId];
+
+		return $this->getUrlForTemplate('bitrix:crm.requisite.preset.fields', $parameters);
+	}
+
+	public function getRequisitePresetUnusedFieldsUrl(): ?Uri
+	{
+		return $this->getUrlForTemplate('bitrix:crm.requisite.preset.unused.fields');
+	}
+
+	public function getTaxGridUrl(): ?Uri
+	{
+		return $this->getUrlForTemplate('bitrix:crm.settings.tax.grid');
+	}
+
+	public function getDuplicateSearchExclusionsUrl(int $entityTypeId): ?Uri
+	{
+		$url = new Uri($this->getFullPath('duplicate-search/exclusions', $entityTypeId));
+
+		return $url->addParams(['entityTypeId' => $entityTypeId]);
+	}
+
+	public function getTaxEditUrl(): ?Uri
+	{
+		return $this->getUrlForTemplate('bitrix:crm.config.tax.edit');
+	}
+
+	public function getTaxShowUrl(): ?Uri
+	{
+		return $this->getUrlForTemplate('bitrix:crm.config.tax.show');
+	}
+
+	public function getProductPropertyListUrl(): ?Uri
+	{
+		return $this->getUrlForTemplate('bitrix:crm.product.props.grid');
+	}
+
+	public function getProductPropertyEditUrl(): ?Uri
+	{
+		return $this->getUrlForTemplate('bitrix:crm.product.props.edit');
 	}
 
 	public function getSettingsHubNavigationUrl(
@@ -1274,26 +1385,89 @@ class Router
 		return $url;
 	}
 
-	public function getUserFieldListUrl(int $entityTypeId): ?Uri
+	public function getUserFieldListUrl(int $entityTypeId, ?Uri $legacyUrl = null): ?Uri
 	{
-		$userFieldEntityID = \CCrmOwnerType::ResolveUserFieldEntityID($entityTypeId);
-		if ($userFieldEntityID && Loader::includeModule('intranet'))
+		if (
+			Feature::enabled(SettingsHub::class)
+			&& Page\UserField\Context::resolveEntityId($entityTypeId) !== null
+		)
 		{
-			return Util::getUserFieldListConfigUrl('crm', $userFieldEntityID);
+			return new Uri($this->getFullPath('type/' . $entityTypeId . '/userfield/list/', $entityTypeId));
+		}
+
+		if ($legacyUrl !== null)
+		{
+			return $legacyUrl;
+		}
+
+		$userFieldEntityId = \CCrmOwnerType::ResolveUserFieldEntityID($entityTypeId);
+		if ($userFieldEntityId && Loader::includeModule('intranet'))
+		{
+			return Util::getUserFieldListConfigUrl('crm', $userFieldEntityId);
 		}
 
 		return null;
 	}
 
-	public function getUserFieldDetailUrl(int $entityTypeId, int $fieldId): ?Uri
+	public function getUserFieldDetailUrl(
+		int $entityTypeId,
+		int $fieldId,
+		?Uri $legacyUrl = null,
+		?int $categoryId = null,
+	): ?Uri
 	{
-		$userFieldEntityID = \CCrmOwnerType::ResolveUserFieldEntityID($entityTypeId);
-		if ($userFieldEntityID && Loader::includeModule('intranet'))
+		if (Feature::enabled(SettingsHub::class))
 		{
-			return Util::getUserFieldDetailConfigUrl('crm', $userFieldEntityID, $fieldId);
+			$newUrl = $this->getUserFieldEditUrl($entityTypeId, $fieldId, $categoryId);
+			if ($newUrl !== null)
+			{
+				return $newUrl;
+			}
+		}
+
+		if ($legacyUrl !== null)
+		{
+			return $legacyUrl;
+		}
+
+		$userFieldEntityId = \CCrmOwnerType::ResolveUserFieldEntityID($entityTypeId);
+		if ($userFieldEntityId && Loader::includeModule('intranet'))
+		{
+			return Util::getUserFieldDetailConfigUrl('crm', $userFieldEntityId, $fieldId);
 		}
 
 		return null;
+	}
+
+	public function getUserFieldEditUrl(int $entityTypeId, int $fieldId, ?int $categoryId = null): ?Uri
+	{
+		$entityId = Page\UserField\Context::resolveEntityId($entityTypeId);
+		if ($entityId === null || $fieldId < 0 || ($categoryId !== null && $categoryId < 0))
+		{
+			return null;
+		}
+
+		$url = new Uri($this->getFullPath('type/' . $entityTypeId . '/userfield/edit/', $entityTypeId));
+		if ($fieldId > 0)
+		{
+			$url->addParams(['fieldId' => $fieldId]);
+		}
+		if ($categoryId !== null)
+		{
+			$url->addParams(['categoryId' => $categoryId]);
+		}
+
+		return $url;
+	}
+
+	public function getUserFieldOverviewUrl(): Uri
+	{
+		return new Uri($this->getUserFieldPagePath('userfield/overview/'));
+	}
+
+	private function getUserFieldPagePath(string $relativePath): string
+	{
+		return Path::combine($this->getSiteFolder(), $this->getDefaultRoot(), $relativePath) . '/';
 	}
 
 	public function getCategoryListUrl(int $entityTypeId): ?Uri
@@ -1707,6 +1881,113 @@ class Router
 			'fieldName' => $fieldName,
 			'fileId' => $fileId,
 		], $isAbsolute));
+	}
+
+	/**
+	 * @param array{typeId:int,itemId:int,categoryId:int} $owner Expected owner context, resolved again for this request.
+	 * @return Result Success data contains only an application URL; its endpoint repeats authorization.
+	 */
+	public function getPersonPhotoUrl(int $userId, array $owner, int $attachedObjectId, string $variant): Result
+	{
+		$result = new Result();
+		if ($userId <= 0 || $attachedObjectId <= 0 || !in_array($variant, ['original', 'preview'], true)
+			|| !isset($owner['typeId'], $owner['itemId'], $owner['categoryId'])
+			|| !is_int($owner['typeId']) || !is_int($owner['itemId']) || !is_int($owner['categoryId'])
+			|| $owner['itemId'] <= 0 || $owner['categoryId'] < 0
+			|| !\CCrmOwnerType::isPossibleDynamicTypeId($owner['typeId']))
+		{
+			return $result->addError(new Error('PHOTO_FILE_NOT_ALLOWED', 'PHOTO_FILE_NOT_ALLOWED'));
+		}
+		$result = $this->resolvePersonPhotoUrls($userId, [$owner], $variant, [
+			'attachedObjectId' => $attachedObjectId, 'categoryId' => $owner['categoryId'],
+		]);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		return (new Result())->setData(['url' => $result->getData()[$owner['itemId']]['url']]);
+	}
+
+	/** Batch descriptors use current owners; only display callers may omit missing or unreadable owners. */
+	public function getPersonPhotoUrls(
+		int $userId,
+		array $owners,
+		string $variant = 'preview',
+		bool $skipInaccessible = false,
+	): Result
+	{
+		return $this->resolvePersonPhotoUrls($userId, $owners, $variant, null, $skipInaccessible);
+	}
+
+	private function resolvePersonPhotoUrls(
+		int $userId,
+		array $owners,
+		string $variant,
+		?array $expected = null,
+		bool $skipInaccessible = false,
+	): Result
+	{
+		$result = new Result();
+		if ($userId <= 0 || !in_array($variant, ['original', 'preview'], true))
+		{
+			return $result->addError(new Error('PHOTO_FILE_NOT_ALLOWED', 'PHOTO_FILE_NOT_ALLOWED'));
+		}
+		if ($owners === [])
+		{
+			return $result;
+		}
+		try
+		{
+			$itemTypes = [];
+			foreach ($owners as $owner)
+			{
+				if (!is_array($owner) || !isset($owner['typeId'], $owner['itemId'])
+					|| !is_int($owner['typeId']) || !is_int($owner['itemId'])
+					|| (isset($itemTypes[$owner['itemId']]) && $itemTypes[$owner['itemId']] !== $owner['typeId']))
+				{
+					return $result->addError(new Error('PHOTO_OWNER_CONFLICT', 'PHOTO_OWNER_CONFLICT'));
+				}
+				$itemTypes[$owner['itemId']] = $owner['typeId'];
+			}
+			$proofResult = (new PersonPhotoService())->readablePhotos($userId, $owners, $skipInaccessible);
+			if (!$proofResult->isSuccess())
+			{
+				return $proofResult;
+			}
+			$data = [];
+			foreach ($proofResult->getData() as $photo)
+			{
+				$owner = $photo['owner'];
+				$proof = $photo['proof'];
+				if (($proof === null && $photo['photoId'] !== 0)
+					|| ($expected !== null && ($proof === null
+						|| $photo['photoId'] !== $expected['attachedObjectId']
+						|| $owner['categoryId'] !== $expected['categoryId'])))
+				{
+					return $result->addError(new Error('PHOTO_OWNER_CONFLICT', 'PHOTO_OWNER_CONFLICT'));
+				}
+				$itemId = $owner['itemId'];
+				$data[$itemId] = $proof === null ? null : [
+					'id' => $proof['attachedObjectId'],
+					'name' => $proof['name'],
+					'type' => $proof['type'],
+					'url' => (string)\Bitrix\Main\Engine\UrlManager::getInstance()->create(
+						'crm.controller.item.getPersonPhoto',
+						[
+							'entityTypeId' => $owner['typeId'], 'id' => $itemId,
+							'attachedObjectId' => $proof['attachedObjectId'], 'format' => 'attached-v2', 'variant' => $variant,
+						],
+					),
+				];
+			}
+
+			return $result->setData($data);
+		}
+		catch (\Throwable)
+		{
+			return $result->addError(new Error('PHOTO_STORAGE_FAILED', 'PHOTO_STORAGE_FAILED'));
+		}
 	}
 
 	public function setCustomRoots(array $customRoots): self

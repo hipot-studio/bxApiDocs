@@ -5,6 +5,7 @@ namespace Bitrix\Crm\Filter;
 use Bitrix\Crm\Search\SearchEnvironment;
 use Bitrix\Crm\Service\Container;
 use Bitrix\Crm\Service\ParentFieldManager;
+use CCrmOwnerType;
 
 class ListFilter
 {
@@ -22,6 +23,7 @@ class ListFilter
 	protected bool $isCrmTrackingEnabled = false;
 	protected bool $isStagesEnabled = false;
 	protected bool $isSearchStringLikeEnabled = false;
+	private bool $isSearchPhoneDetectionEnabled = false;
 	protected int $entityTypeId;
 	protected array $fields = [];
 	protected string $fieldStageSemantic;
@@ -41,6 +43,9 @@ class ListFilter
 		$factory = Container::getInstance()->getFactory($entityTypeId);
 		$this->isStagesEnabled = $factory?->isStagesEnabled() ?? false;
 		$this->isCrmTrackingEnabled = $factory?->isCrmTrackingEnabled() ?? false;
+		$this->isSearchPhoneDetectionEnabled = CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+			&& ($factory?->isMultiFieldsEnabled() ?? false)
+		;
 	}
 
 	protected function getFieldsToFilter(array $fields): array
@@ -81,7 +86,7 @@ class ListFilter
 			$filter['SEARCH_CONTENT'] = $requestFilter['FIND'];
 
 			SearchEnvironment::prepareSearchFilter($this->getEntityTypeId(), $filter, [
-				'ENABLE_PHONE_DETECTION' => false,
+				'ENABLE_PHONE_DETECTION' => $this->isSearchPhoneDetectionEnabled,
 			]);
 		}
 

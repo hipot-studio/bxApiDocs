@@ -4,6 +4,10 @@ use Bitrix\Crm\Activity;
 use Bitrix\Crm\Activity\Planner\TypeIconResolver;
 use Bitrix\Crm\Integration;
 use Bitrix\Crm\Restriction\RestrictionManager;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\FormActivityConcealment;
+use Bitrix\Crm\V2\Internal\Service\Activity\Read\LegacyEditorCommunications;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyHistoryGuard;
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main;
 use Bitrix\Main\Config\Ini;
 use Bitrix\Main\Localization\Loc;
@@ -188,6 +192,161 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 		}
 	}
 
+	/**
+	 * The activity without the values closed to the user in a record it is bound to: the form of an activity of
+	 * a CRM form and the clients - among the communications of the activity and among the ones of its owner.
+	 */
+	private function withoutClosedValues(array $activity, int $userId): array
+	{
+		$guard = new LegacyHistoryGuard();
+		// Nothing is asked for a user nothing may be closed to.
+		if (!$guard->mayCloseAnythingTo($userId))
+		{
+			return $activity;
+		}
+
+		$bindings = is_array($activity['BINDINGS'] ?? null) ? $activity['BINDINGS'] : [];
+		$activity = $guard->withoutClosedValuesOfBoundActivity($activity, $bindings, $userId);
+
+		// The owner offers neither a client closed to the user nor an address of a type closed to him.
+		$activity['__communications'] = (new LegacyEditorCommunications($userId))->offeredRows(
+			is_array($activity['__communications'] ?? null) ? array_values($activity['__communications']) : [],
+			self::recordsOf($activity, $bindings),
+		);
+		// A stored address of a closed type keeps its client and gives no value.
+		$activity['COMMUNICATIONS'] = (new FormActivityConcealment($userId))->withoutClosedAddresses(
+			is_array($activity['COMMUNICATIONS'] ?? null) ? $activity['COMMUNICATIONS'] : [],
+		);
+
+		// An owner that is a client closed to the user is no record the window names.
+		return FormActivityConcealment::forHitReader($userId)->withoutOwnerOfClient($activity, $bindings);
+	}
+
+	/**
+	 * Whether the activity read is a letter or a call of a record whose client is closed to the user of the hit.
+	 *
+	 * @param array<string, mixed> $activity the row with its `ID`, `TYPE_ID` and `PROVIDER_ID`
+	 */
+	private static function isClosedContent(array $activity): bool
+	{
+		return FormActivityConcealment::forHitReader((int)CCrmSecurityHelper::GetCurrentUserID())
+			->closedContentIdsAmong([$activity]) !== []
+		;
+	}
+
+	/**
+	 * Why the window shows nothing of a closed letter or a closed call; never empty, so that the activity is not
+	 * opened where the language has no such phrase.
+	 *
+	 * @param array<string, mixed> $activity the row with its `TYPE_ID` and `PROVIDER_ID`
+	 */
+	private static function closedContentError(array $activity): string
+	{
+		$reason = FormActivityConcealment::isLetter($activity)
+			? 'CRM_ACTIVITY_PLANNER_CLOSED_LETTER'
+			: 'CRM_ACTIVITY_PLANNER_CLOSED_CALL'
+		;
+
+		return (string)Loc::getMessage($reason)
+			?: (string)Loc::getMessage('CRM_ACTIVITY_PLANNER_NO_ACTIVITY')
+			?: 'Activity not found'
+		;
+	}
+
+	/**
+	 * What the script of the files of the window (`show_file.php`) refuses a file of an activity with, null when
+	 * the file may be given to the user. A letter or a call of a record whose client is closed to him is no
+	 * activity he may take a file of: it is answered as an activity that is not there.
+	 */
+	public static function refusalOfFile(int $userId, int $activityId, int $fileId): ?string
+	{
+		$activity = $activityId > 0 ? CCrmActivity::GetByID($activityId, false) : null;
+		if (!$activity)
+		{
+			return 'Activity not found!';
+		}
+
+		if (
+			$userId !== (int)$activity['RESPONSIBLE_ID']
+			&& !CCrmActivity::CheckReadPermission($activity['OWNER_TYPE_ID'], $activity['OWNER_ID'])
+		)
+		{
+			return 'Access denied!';
+		}
+
+		if (FormActivityConcealment::forHitReader($userId)->closedContentIdsAmong([$activity]) !== [])
+		{
+			return 'Activity not found!';
+		}
+
+		if ((int)$activity['STORAGE_TYPE_ID'] !== Integration\StorageType::File)
+		{
+			return 'Access denied!';
+		}
+
+		CCrmActivity::PrepareStorageElementIDs($activity);
+
+		return in_array($fileId, $activity['STORAGE_ELEMENT_IDS'], true) ? null : 'Access denied!';
+	}
+
+	/**
+	 * @return list<array{OWNER_TYPE_ID: int, OWNER_ID: int}> the owner of the activity and the records it is bound to
+	 */
+	private static function recordsOf(array $activity, array $bindings): array
+	{
+		$records = [];
+		foreach ([$activity, ...$bindings] as $record)
+		{
+			$records[] = [
+				'OWNER_TYPE_ID' => (int)($record['OWNER_TYPE_ID'] ?? 0),
+				'OWNER_ID' => (int)($record['OWNER_ID'] ?? 0),
+			];
+		}
+
+		return $records;
+	}
+
+	/**
+	 * The communications of a stored activity the way the form sends them, when a client among them is closed
+	 * to the user: the form did not show that client, so what it sent cannot replace what is stored.
+	 *
+	 * @return list<array<string, mixed>>|null null when no client of the activity is closed to the user
+	 */
+	private static function storedCommunicationsWithClosedClient(array $activity, int $userId): ?array
+	{
+		$activityId = (int)($activity['ID'] ?? 0);
+		$guard = new LegacyHistoryGuard();
+		// Nothing is read for a user nothing may be closed to.
+		if ($activityId <= 0 || !$guard->mayCloseAnythingTo($userId))
+		{
+			return null;
+		}
+
+		$stored = CCrmActivity::GetCommunications($activityId);
+		if (!is_array($stored) || $stored === [])
+		{
+			return null;
+		}
+
+		$records = self::recordsOf($activity, (array)CCrmActivity::GetBindings($activityId));
+		$isAnyClosed = false;
+		$sent = [];
+		foreach ($stored as $communication)
+		{
+			$clientTypeId = (int)($communication['ENTITY_TYPE_ID'] ?? 0);
+			$isAnyClosed = $isAnyClosed || $guard->isClientClosedInSomeBinding($records, $clientTypeId, $userId);
+			$sent[] = [
+				'id' => (int)($communication['ID'] ?? 0),
+				'type' => (string)($communication['TYPE'] ?? ''),
+				'value' => (string)($communication['VALUE'] ?? ''),
+				'entityType' => CCrmOwnerType::ResolveName($clientTypeId),
+				'entityId' => (int)($communication['ENTITY_ID'] ?? 0),
+			];
+		}
+
+		return $isAnyClosed ? $sent : null;
+	}
+
 	protected function isSlider()
 	{
 		return ($_REQUEST['IFRAME'] == 'Y' && $_REQUEST['IFRAME_TYPE'] == 'SIDE_SLIDER');
@@ -284,6 +443,13 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 
 		if (!$error && !$isNew && !$provider::checkUpdatePermission($activity, \CCrmSecurityHelper::getCurrentUserId()))
 			$error = Loc::getMessage('CRM_ACTIVITY_PLANNER_NO_UPDATE_PERMISSION');
+
+		// A letter or a call of a record whose client is closed to the user is opened with the reason only.
+		if (!$error && !$isNew && self::isClosedContent($activity))
+		{
+			$error = self::closedContentError($activity);
+			$this->arResult['IS_CLOSED_CONTENT'] = true;
+		}
 
 		if ($error)
 		{
@@ -391,10 +557,29 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 			if ($fromId > 0)
 			{
 				$fromActivity = CCrmActivity::GetByID($fromId);
-				if ($fromActivity)
+				if ($fromActivity && !self::isClosedContent($fromActivity))
 				{
-					$fromActivity['COMMUNICATIONS'] = \CCrmActivity::getCommunications($fromId);
-					$fromActivity['BINDINGS'] = \CCrmActivity::getBindings($fromId);
+					// The activity continued is read as any activity is: without the form and without the
+					// clients closed to the user in the records it is bound to. The record the new activity is
+					// composed for is the one the user named himself.
+					$fromConcealment = new FormActivityConcealment((int)CCrmSecurityHelper::GetCurrentUserID());
+					$fromNamed = [[
+						'ENTITY_TYPE_ID' => (int)$activity['OWNER_TYPE_ID'],
+						'ENTITY_ID' => (int)$activity['OWNER_ID'],
+					]];
+					$fromActivity = $fromConcealment->ofActivity($fromActivity, null, $fromNamed);
+					$fromActivity['COMMUNICATIONS'] = array_values(array_filter(
+						$fromConcealment->communicationsOfActivity(
+							(int)$fromId,
+							(array)\CCrmActivity::getCommunications($fromId),
+							$fromNamed,
+						),
+						static fn ($communication): bool => empty($communication['IS_HIDDEN']),
+					));
+					$fromActivity['BINDINGS'] = $fromConcealment->bindingsOfActivity(
+						(array)\CCrmActivity::getBindings($fromId),
+						$fromNamed,
+					);
 
 					$activity['SUBJECT'] = $fromActivity['SUBJECT'];
 					$activity['PRIORITY'] = $fromActivity['PRIORITY'];
@@ -437,6 +622,31 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 			}
 		}
 		$this->getActivityAdditionalData($activityId, $activity, $provider);
+		$hasOwnerAddresses = !empty($activity['__communications']);
+
+		// The form of an activity names its clients and, for an activity of a CRM form, the form itself.
+		$activity = $this->withoutClosedValues($activity, (int)\CCrmSecurityHelper::GetCurrentUserID());
+		if ($isNew)
+		{
+			// A client closed to the user is not offered to a new activity: the form would send it back empty.
+			// Neither is an address of a type closed to him.
+			$activity['COMMUNICATIONS'] = (new LegacyEditorCommunications(
+				(int)\CCrmSecurityHelper::GetCurrentUserID(),
+			))->offeredRows(
+				array_values(array_filter(
+					$activity['COMMUNICATIONS'],
+					static fn ($communication): bool => empty($communication['IS_HIDDEN']),
+				)),
+				[],
+			);
+
+			// The owner has addresses, and every one of them is closed to the user: the form does not ask him
+			// to add an address to the card and does not tell him that something is hidden: the recipient stays empty.
+			if ($hasOwnerAddresses && empty($activity['__communications']) && empty($activity['COMMUNICATIONS']))
+			{
+				$activity['HIDE_EMPTY_CONTACT_ERROR'] = true;
+			}
+		}
 
 		$activity['SUBJECT'] ??= $this->arParams['SUBJECT'];
 		$activity['DESCRIPTION_HTML'] ??= $this->arParams['BODY'];
@@ -511,6 +721,13 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 			$error = Loc::getMessage('CRM_ACTIVITY_PLANNER_NO_READ_PERMISSION');
 		}
 
+		// A letter or a call of a record whose client is closed to the user is opened with the reason only.
+		if (!$error && self::isClosedContent($activity))
+		{
+			$error = self::closedContentError($activity);
+			$this->arResult['IS_CLOSED_CONTENT'] = true;
+		}
+
 		if ($error)
 		{
 			$this->arResult['ERROR'] = $error;
@@ -519,6 +736,10 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 		}
 
 		$this->getActivityAdditionalData($activityId, $activity, $provider);
+
+		// The window shows the activity of a CRM form by its name and by the address it was filled at, and
+		// every activity - by its clients.
+		$activity = $this->withoutClosedValues($activity, (int)$userId);
 
 		if ($activity['COMPLETED'] === 'N' && $provider::canCompleteOnView($activity['PROVIDER_TYPE_ID']))
 		{
@@ -617,10 +838,17 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 						array(),
 						array('@ID' => $ids),
 						false, false,
-						array('ID', 'TITLE', 'COMPANY_TITLE', 'CONTACT_NAME', 'CONTACT_SECOND_NAME', 'CONTACT_LAST_NAME')
+						array(
+							'ID', 'TITLE', 'CATEGORY_ID',
+							'COMPANY_TITLE', 'CONTACT_NAME', 'CONTACT_SECOND_NAME', 'CONTACT_LAST_NAME',
+						)
 					);
+					$userId = (int)CCrmSecurityHelper::GetCurrentUserID();
+					$mayClose = (new LegacyHistoryGuard())->mayCloseAnythingTo($userId);
 					while ($deal = $res->fetch())
 					{
+						// The client of a deal is the value of its fields: closed in the pipeline, it is not told.
+						$deal = self::dealWithoutClosedValues($deal, $userId, $mayClose);
 						$showUrl = \CCrmOwnerType::GetEntityShowPath(\CCrmOwnerType::Deal, $deal['ID']);
 						$docsBindings[] = array(
 							'OWNER_TYPE_ID' => \CCrmOwnerType::Deal,
@@ -724,9 +952,27 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 		$result = array();
 		$companyTypes = CCrmStatus::GetStatusListEx('COMPANY_TYPE');
 		$userPermissions = CCrmPerms::GetCurrentUserPermissions();
+		// The addresses of a type closed to the user in the record that holds them are not among the ones shown.
+		$closedAddressTypes = (new FormActivityConcealment((int)CCrmSecurityHelper::GetCurrentUserID()))
+			->closedAddressTypesOfHolders(is_array($communications) ? $communications : [])
+		;
 
 		foreach($communications as $communication)
 		{
+			if (!empty($communication['IS_HIDDEN']))
+			{
+				// A client closed to the user: its name only, nothing of the record is read.
+				$result[] = $communication + [
+					'VALUE' => '',
+					'VIEW_URL' => '',
+					'IMAGE_URL' => '',
+					'DESCRIPTION' => '',
+					'FM' => [],
+				];
+
+				continue;
+			}
+
 			$entityTypeId = (int)$communication['ENTITY_TYPE_ID'];
 			$entityId = (int)$communication['ENTITY_ID'];
 			if ($entityTypeId === \CCrmOwnerType::CallList)
@@ -743,10 +989,11 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 
 			$communication['IMAGE_URL'] = '';
 			$communication['FM'] = array();
+			$closedTypes = $closedAddressTypes[$entityTypeId . '|' . $entityId] ?? [];
 
 			//At first fill FM`s with actual activity communications, later append FM`s from relative entities
 			//TODO: remove duplicates
-			if ($communication['TYPE'] !== '')
+			if ($communication['TYPE'] !== '' && !isset($closedTypes[mb_strtoupper((string)$communication['TYPE'])]))
 			{
 				$communication['FM'][$communication['TYPE']] = array(array(
 					'VALUE' => $communication['VALUE'],
@@ -823,6 +1070,11 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 				);
 				while($arMultiFields = $multiFieldsIterator->fetch())
 				{
+					if (isset($closedTypes[$arMultiFields['TYPE_ID']]))
+					{
+						continue;
+					}
+
 					$communication['FM'][$arMultiFields['TYPE_ID']][$arMultiFields['ID']] = array(
 						'VALUE' => $arMultiFields['VALUE'],
 						'VALUE_TYPE' => $arMultiFields['VALUE_TYPE']
@@ -1010,11 +1262,32 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 			$arFilter = $filter,
 			$arGroupBy = false,
 			$arNavStartParams = array('nTopCount' => $limit),
-			$arSelectFields = array('ID', 'TITLE', 'COMPANY_TITLE', 'CONTACT_NAME', 'CONTACT_SECOND_NAME', 'CONTACT_LAST_NAME')
+			$arSelectFields = array(
+				'ID', 'TITLE', 'CATEGORY_ID',
+				'COMPANY_TITLE', 'CONTACT_NAME', 'CONTACT_SECOND_NAME', 'CONTACT_LAST_NAME',
+			)
 		);
 
+		$userId = (int)CCrmSecurityHelper::GetCurrentUserID();
+		$mayClose = (new LegacyHistoryGuard())->mayCloseAnythingTo($userId);
+		$deals = [];
 		while ($iterator && ($arDeal = $iterator->fetch()))
 		{
+			$deals[] = $arDeal;
+		}
+		if ($mayClose)
+		{
+			// The rules of the pipelines of the deals are read at once, before any deal is cut.
+			(new LegacyRowConcealment())->readPipelines(
+				CCrmOwnerType::Deal,
+				array_column($deals, 'CATEGORY_ID'),
+				$userId,
+			);
+		}
+		foreach ($deals as $arDeal)
+		{
+			// The description names the client of the deal: closed in the pipeline of the deal, it is not told.
+			$arDeal = self::dealWithoutClosedValues($arDeal, $userId, $mayClose);
 			$arDesc = array();
 			if ($arDeal['COMPANY_TITLE'] != '')
 				$arDesc[] = $arDeal['COMPANY_TITLE'];
@@ -1040,6 +1313,25 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 
 		return $result;
 	}
+	/**
+	 * A row of a deal the window describes by its client, cut by the pipeline of the deal. Nothing is asked
+	 * for a user nothing may be closed to.
+	 */
+	private static function dealWithoutClosedValues(array $deal, int $userId, bool $mayClose): array
+	{
+		if (!$mayClose)
+		{
+			return $deal;
+		}
+
+		return (new LegacyRowConcealment())->withoutClosedValues(
+			$deal,
+			CCrmOwnerType::Deal,
+			isset($deal['CATEGORY_ID']) ? (int)$deal['CATEGORY_ID'] : null,
+			$userId,
+		);
+	}
+
 	private static function getDestinationOrderEntities($filter, $limit, $order = array())
 	{
 		$result = array();
@@ -1074,6 +1366,22 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 
 		foreach($communications as $arComm)
 		{
+			if (!empty($arComm['IS_HIDDEN']))
+			{
+				$result[] = [
+					'id' => null,
+					'type' => $arComm['TYPE'] ?? null,
+					'value' => '',
+					'entityId' => 0,
+					'entityType' => '',
+					'entityTitle' => $arComm['TITLE'] ?? '',
+					'entityUrl' => '',
+					'isHidden' => true,
+				];
+
+				continue;
+			}
+
 			CCrmActivity::PrepareCommunicationInfo($arComm);
 			CCrmActivity::MaskCommunicationForUser($arComm, $userPermissions);
 			$result[] = [
@@ -1145,6 +1453,12 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 		{
 			$result->addError(new Main\Error('Provider not found!'));
 			return $result;
+		}
+
+		$storedCommunications = $ID > 0 ? self::storedCommunicationsWithClosedClient($activity, (int)$userID) : null;
+		if ($storedCommunications !== null)
+		{
+			$communicationsData = $storedCommunications;
 		}
 
 		$ownerTypeName = isset($data['ownerType'])? mb_strtoupper(strval($data['ownerType'])) : '';
@@ -1243,6 +1557,16 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 				'OWNER_ID' => $ownerId
 			)
 		);
+
+		if ($storedCommunications === null)
+		{
+			// A client closed to the user in the record of the activity is no one he may write to from it:
+			// neither the communication nor the binding is taken.
+			$communicationsData = (new LegacyEditorCommunications((int)$userID))->accepted(
+				is_array($communicationsData) ? $communicationsData : [],
+				[['ENTITY_TYPE_ID' => $ownerTypeID, 'ENTITY_ID' => $ownerId]],
+			);
+		}
 
 		// Communications
 		$communications = static::prepareCommunicationsForSave($communicationsData, $ownerTypeName,	$ownerId, $arBindings);
@@ -1473,6 +1797,9 @@ class CrmActivityPlannerComponent extends \Bitrix\Crm\Component\Base
 				$result->addErrors($providerResult->getErrors());
 				return $result;
 			}
+			// The window showed neither the form nor the clients closed to the user, so it cannot rewrite what
+			// tells them: the entry of a write leaves such fields as stored.
+			$arFields = (new FormActivityConcealment((int)$userID))->withoutClosedInput($arFields, $ID, $activity);
 			if(!CCrmActivity::Update($ID, $arFields, false, true, array('REGISTER_SONET_EVENT' => true)))
 			{
 				$result->addError(new Main\Error(CCrmActivity::GetLastErrorMessage()));

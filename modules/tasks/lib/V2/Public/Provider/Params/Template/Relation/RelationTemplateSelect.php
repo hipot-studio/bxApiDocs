@@ -13,6 +13,8 @@ class RelationTemplateSelect implements SelectInterface
 		'title',
 		'responsible',
 		'deadline',
+		'matchesWorkTime',
+		'type',
 	];
 
 	public function __construct(
@@ -25,8 +27,7 @@ class RelationTemplateSelect implements SelectInterface
 	{
 		return array_filter(
 			$this->select,
-			static fn (mixed $field): bool =>
-				is_string($field) && in_array($field, self::ALLOWED_FIELDS, true),
+			static fn (mixed $field): bool => is_string($field) && in_array($field, self::ALLOWED_FIELDS, true),
 		);
 	}
 }

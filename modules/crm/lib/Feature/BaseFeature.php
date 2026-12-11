@@ -17,6 +17,16 @@ abstract class BaseFeature
 	abstract public function getName(): string;
 
 	/**
+	 * Optional note in russian, shown under the feature name. An empty string draws nothing
+	 *
+	 * @return string
+	 */
+	public function getNote(): string
+	{
+		return '';
+	}
+
+	/**
 	 * Is this feature currently enabled
 	 *
 	 * @return bool

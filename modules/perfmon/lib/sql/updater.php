@@ -8,7 +8,7 @@ class Updater
 {
 	protected $dbType = '';
 	protected $delimiter = '';
-	/** @var \Bitrix\Perfmon\Sql\Table */
+	/** @var \Bitrix\Perfmon\Sql\Table|null */
 	protected $tableCheck = null;
 	protected $columns = [];
 
@@ -71,9 +71,10 @@ class Updater
 		$target = new Schema;
 		$target->createFromString($targetSql, $this->delimiter);
 
-		$diff = Compare::diff($source ,$target);
+		$diff = Compare::diff($source, $target);
 		if ($diff)
 		{
+			/** @var \Bitrix\Perfmon\Sql\Table[] $sourceTables */
 			$sourceTables = $source->tables->getList();
 			if ($sourceTables)
 			{
@@ -81,6 +82,7 @@ class Updater
 			}
 			else
 			{
+				/** @var \Bitrix\Perfmon\Sql\Table[] $targetTables */
 				$targetTables = $target->tables->getList();
 				if ($targetTables)
 				{

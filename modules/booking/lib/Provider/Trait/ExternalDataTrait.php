@@ -12,7 +12,11 @@ trait ExternalDataTrait
 {
 	abstract protected function getExternalDataService(): ExternalDataService;
 
-	public function withExternalData(BaseEntityCollection $entityCollection): self
+	public function withExternalData(
+		BaseEntityCollection $entityCollection,
+		int $userId,
+		bool $checkPermissions = true,
+	): self
 	{
 		$externalDataCollections = [];
 
@@ -22,7 +26,7 @@ trait ExternalDataTrait
 			$externalDataCollections[] = $entity->getExternalDataCollection();
 		}
 
-		$this->getExternalDataService()->loadExternalData(...$externalDataCollections);
+		$this->getExternalDataService()->loadExternalData($userId, $checkPermissions, ...$externalDataCollections);
 
 		return $this;
 	}

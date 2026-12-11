@@ -14,9 +14,11 @@ use Bitrix\Crm\Currency;
 use Bitrix\Crm\EO_Status;
 use Bitrix\Crm\EO_Status_Collection;
 use Bitrix\Crm\Field;
+use Bitrix\Crm\FieldMultiTable;
 use Bitrix\Crm\Integration\DocumentGeneratorManager;
 use Bitrix\Crm\Item;
 use Bitrix\Crm\Model\LastCommunicationTable;
+use Bitrix\Crm\Multifield\OwnerEntityIdConverter;
 use Bitrix\Crm\PhaseSemantics;
 use Bitrix\Crm\Recurring\RecurringFieldEditorAdapter;
 use Bitrix\Crm\RelationIdentifier;
@@ -33,6 +35,7 @@ use Bitrix\Crm\UtmTable;
 use Bitrix\Crm\V2\Public\EntityType;
 use Bitrix\Crm\V2\Public\EntityTypeSettings;
 use Bitrix\Main\Application;
+use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\InvalidOperationException;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\NotImplementedException;
@@ -328,9 +331,11 @@ abstract class Factory
 				return false;
 			}
 
-			return Container::getInstance()->getRelationManager()->getRelation(
+			$relation = Container::getInstance()->getRelationManager()->getRelation(
 				new RelationIdentifier($parentEntityTypeId, $this->getEntityTypeId())
-			) !== null;
+			);
+
+			return $relation !== null && !$relation->isPredefined();
 		}
 
 		return $this->getDataClass()::getEntity()->hasField($entityFieldName);
@@ -717,6 +722,7 @@ abstract class Factory
 			return 0;
 		}
 
+		$filter = $this->prepareMultifieldFilter($filter);
 		$params = $this->replaceCommonFieldNames(['filter' => $filter]);
 		$normalizedFilter = $params['filter'] ?? [];
 
@@ -944,6 +950,11 @@ abstract class Factory
 
 	private function prepareFilter(array $filter, bool $isInternal = false): array
 	{
+		if (!$isInternal)
+		{
+			$filter = $this->prepareMultifieldFilter($filter);
+		}
+
 		$processed = [];
 		$emptySetConditions = [];
 		$sqlWhere = new \CSQLWhere();
@@ -997,6 +1008,128 @@ abstract class Factory
 		}
 
 		return $processed;
+	}
+
+	public function prepareMultifieldFilterForOrm(array $filter): array
+	{
+		return $this->prepareMultifieldFilter($filter);
+	}
+
+	/**
+	 * The FM subfilter of a smart process (as CCrmEntityHelper::PrepareMultiFieldFilter builds it) is not an ORM
+	 * field: every its part becomes a subquery to the values of the owner, the parts are joined with AND.
+	 * A malformed FM condition matches nothing instead of reaching the ORM.
+	 */
+	private function prepareMultifieldFilter(array $filter): array
+	{
+		$entityTypeId = $this->getEntityTypeId();
+		if (
+			!$this->isMultiFieldsEnabled()
+			|| (
+				!CCrmOwnerType::isPossibleDynamicTypeId($entityTypeId)
+				&& !CCrmOwnerType::isPossibleSuspendedDynamicTypeId($entityTypeId)
+			)
+		)
+		{
+			return $filter;
+		}
+
+		return $this->replaceMultifieldConditions($filter, OwnerEntityIdConverter::toEntityId($entityTypeId));
+	}
+
+	private function replaceMultifieldConditions(array $filter, string $ownerEntityId): array
+	{
+		$processed = [];
+		$multifieldConditions = [];
+
+		foreach ($filter as $key => $value)
+		{
+			if (is_string($key) && preg_replace('/^\W+/', '', $key) === Item::FIELD_NAME_FM)
+			{
+				$multifieldConditions[] =
+					$key === Item::FIELD_NAME_FM
+						? $this->buildMultifieldCondition($value, $ownerEntityId)
+						: $this->getMultifieldEmptySetCondition()
+				;
+
+				continue;
+			}
+
+			if (is_int($key) && is_array($value))
+			{
+				$value = $this->replaceMultifieldConditions($value, $ownerEntityId);
+			}
+
+			$processed[$key] = $value;
+		}
+
+		// appended after all keys are processed, so that explicit numeric subfilters are never overwritten
+		foreach ($multifieldConditions as $condition)
+		{
+			$processed[] = $condition;
+		}
+
+		return $processed;
+	}
+
+	private function buildMultifieldCondition(mixed $parts, string $ownerEntityId): array
+	{
+		if (!is_array($parts) || empty($parts) || !array_is_list($parts))
+		{
+			return $this->getMultifieldEmptySetCondition();
+		}
+
+		$condition = ['LOGIC' => 'AND'];
+		foreach ($parts as $part)
+		{
+			$partFilter = $this->prepareMultifieldPartFilter($part);
+			if ($partFilter === null)
+			{
+				return $this->getMultifieldEmptySetCondition();
+			}
+
+			$query = FieldMultiTable::query()
+				->setSelect(['ELEMENT_ID'])
+				->setFilter(['=ENTITY_ID' => $ownerEntityId] + $partFilter)
+			;
+
+			$condition[] = ['@' . Item::FIELD_NAME_ID => new SqlExpression($query->getQuery())];
+		}
+
+		return $condition;
+	}
+
+	private function prepareMultifieldPartFilter(mixed $part): ?array
+	{
+		if (!is_array($part) || count($part) !== 2)
+		{
+			return null;
+		}
+
+		$typeId = $part['TYPE_ID'] ?? null;
+		if (!is_string($typeId) || $typeId === '')
+		{
+			return null;
+		}
+
+		foreach (['=%', '%=', '%', '='] as $operation)
+		{
+			$value = $part[$operation . 'VALUE'] ?? null;
+			if (is_string($value) && $value !== '')
+			{
+				return [
+					'=TYPE_ID' => $typeId,
+					$operation . 'VALUE' => $value,
+				];
+			}
+		}
+
+		return null;
+	}
+
+	private function getMultifieldEmptySetCondition(): array
+	{
+		return ['=' . Item::FIELD_NAME_ID => []];
 	}
 
 	/**
@@ -1631,7 +1764,7 @@ abstract class Factory
 	 */
 	public function getAddOperation(Item $item, Context $context = null): Operation\Add
 	{
-		$add = new Operation\Add($item, $this->getOperationSettings($context), $this->getFieldsCollection());
+		$add = $this->createOperation(Operation\Add::class, $item, $context);
 
 		$this->configureAddOperation($add);
 
@@ -1657,7 +1790,7 @@ abstract class Factory
 	 */
 	public function getUpdateOperation(Item $item, Context $context = null): Operation\Update
 	{
-		$operation = new Operation\Update($item, $this->getOperationSettings($context), $this->getFieldsCollection());
+		$operation = $this->createOperation(Operation\Update::class, $item, $context);
 
 		$operation->addAction(
 			Operation::ACTION_AFTER_SAVE,
@@ -1676,7 +1809,7 @@ abstract class Factory
 	 */
 	public function getDeleteOperation(Item $item, Context $context = null): Operation\Delete
 	{
-		$operation = new Operation\Delete($item, $this->getOperationSettings($context), $this->getFieldsCollection());
+		$operation = $this->createOperation(Operation\Delete::class, $item, $context);
 
 		$operation->setCleaner(CleaningManager::getCleaner($this->getEntityTypeId(), $item->getId()));
 
@@ -1733,12 +1866,12 @@ abstract class Factory
 	 */
 	public function getCopyOperation(Item $item, Context $context = null): Operation\Copy
 	{
-		return new Operation\Copy($item, $this->getOperationSettings($context), $this->getFieldsCollection());
+		return $this->createOperation(Operation\Copy::class, $item, $context);
 	}
 
 	public function getRestoreOperation(Item $item, Context $context = null): Operation\Restore
 	{
-		$restore = new Operation\Restore($item, $this->getOperationSettings($context), $this->getFieldsCollection());
+		$restore = $this->createOperation(Operation\Restore::class, $item, $context);
 
 		$this->configureAddOperation($restore);
 		$restore->removeAction(
@@ -1757,11 +1890,17 @@ abstract class Factory
 
 	public function getImportOperation(Item $item, Context $context = null): Operation\Import
 	{
-		$import = new Operation\Import($item, $this->getOperationSettings($context), $this->getFieldsCollection());
+		$import = $this->createOperation(Operation\Import::class, $item, $context);
 
 		$this->configureAddOperation($import);
 
 		return $import;
+	}
+
+	/** @param class-string<Operation> $operationClass */
+	protected function createOperation(string $operationClass, Item $item, ?Context $context): Operation
+	{
+		return new $operationClass($item, $this->getOperationSettings($context), $this->getFieldsCollection());
 	}
 
 	protected function getOperationSettings(?Context $context): Operation\Settings
@@ -2022,6 +2161,26 @@ abstract class Factory
 	public function isClientCompanyEnabled(): bool
 	{
 		return $this->entityTypeSettings()?->hasClientCompany() ?? false;
+	}
+
+	/**
+	 * Returns true if this entity can use the person capability.
+	 *
+	 * @return bool
+	 */
+	public function isPersonAvailable(): bool
+	{
+		return $this->entityTypeSettings()?->isPersonAvailable() ?? false;
+	}
+
+	/**
+	 * Returns true if the person capability is enabled for this entity.
+	 *
+	 * @return bool
+	 */
+	public function isPersonEnabled(): bool
+	{
+		return $this->entityTypeSettings()?->isPersonEnabled() ?? false;
 	}
 
 	/**

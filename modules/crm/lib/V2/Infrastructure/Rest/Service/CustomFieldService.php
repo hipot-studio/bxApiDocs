@@ -76,26 +76,27 @@ final class CustomFieldService
 	}
 
 	/**
+	 * @param int|string $reference ID of the field or its code
 	 * @return array<string, mixed>
 	 */
 	public function getById(
 		EntityType $entityType,
 		string $routeEntityId,
-		int $id,
+		int|string $reference,
 		int $userId,
 		string $language,
 	): array
 	{
 		$context = $this->getContext($entityType, $routeEntityId);
 
-		$field = $this->findVisibleFieldById(
+		$field = $this->findVisibleFieldByReference(
 			$this->getFields($entityType, $context['entityId'], $language),
-			$id,
+			$reference,
 			$userId,
 		);
 		if ($field === null)
 		{
-			throw new \Bitrix\Rest\V3\Realisation\Exception\FieldNotFoundException((string)$id);
+			throw new \Bitrix\Rest\V3\Realisation\Exception\FieldNotFoundException((string)$reference);
 		}
 
 		return $field;
@@ -148,28 +149,30 @@ final class CustomFieldService
 	}
 
 	/**
+	 * @param int|string $reference ID of the field or its code
 	 * @param array<string, mixed> $fields
 	 * @return array<string, mixed>
 	 */
 	public function update(
 		EntityType $entityType,
 		string $routeEntityId,
-		int $id,
+		int|string $reference,
 		int $userId,
 		array $fields,
 		string $language,
 	): array
 	{
 		$context = $this->getContext($entityType, $routeEntityId);
-		$current = $this->findVisibleFieldById(
+		$current = $this->findVisibleFieldByReference(
 			$this->getFields($entityType, $context['entityId'], $language),
-			$id,
+			$reference,
 			$userId,
 		);
 		if ($current === null)
 		{
-			throw new \Bitrix\Rest\V3\Realisation\Exception\FieldNotFoundException((string)$id);
+			throw new \Bitrix\Rest\V3\Realisation\Exception\FieldNotFoundException((string)$reference);
 		}
+		$id = (int)$current['ID'];
 
 		$this->assertUpdateFields($fields);
 		$access = new CrmUserFieldAccess($userId);
@@ -213,27 +216,31 @@ final class CustomFieldService
 		return $updated;
 	}
 
+	/**
+	 * @param int|string $reference ID of the field or its code
+	 */
 	public function delete(
 		EntityType $entityType,
 		string $routeEntityId,
-		int $id,
+		int|string $reference,
 		int $userId,
 	): void
 	{
 		$context = $this->getContext($entityType, $routeEntityId);
-		$field = $this->findVisibleFieldById(
+		$field = $this->findVisibleFieldByReference(
 			$this->getFields(
 				$entityType,
 				$context['entityId'],
 				defined('LANGUAGE_ID') ? LANGUAGE_ID : 'en',
 			),
-			$id,
+			$reference,
 			$userId,
 		);
 		if ($field === null)
 		{
-			throw new \Bitrix\Rest\V3\Realisation\Exception\FieldNotFoundException((string)$id);
+			throw new \Bitrix\Rest\V3\Realisation\Exception\FieldNotFoundException((string)$reference);
 		}
+		$id = (int)$field['ID'];
 
 		$access = new CrmUserFieldAccess($userId);
 		if (!$access->canDelete($id))
@@ -357,6 +364,25 @@ final class CustomFieldService
 		global $USER_FIELD_MANAGER;
 
 		return new CCrmFields($USER_FIELD_MANAGER, $entityId);
+	}
+
+	/**
+	 * @param array<string, array<string, mixed>> $fields
+	 */
+	private function findVisibleFieldByReference(array $fields, int|string $reference, int $userId): ?array
+	{
+		if (is_int($reference))
+		{
+			return $this->findVisibleFieldById($fields, $reference, $userId);
+		}
+
+		$field = $this->findFieldByName($fields, $reference);
+		if ($field === null)
+		{
+			return null;
+		}
+
+		return $this->findVisibleFieldById([$field], (int)($field['ID'] ?? 0), $userId);
 	}
 
 	/**

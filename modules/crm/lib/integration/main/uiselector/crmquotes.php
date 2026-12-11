@@ -2,6 +2,7 @@
 
 namespace Bitrix\Crm\Integration\Main\UISelector;
 
+use Bitrix\Crm\V2\Internal\Service\SystemField\LegacyRowConcealment;
 use Bitrix\Main\Localization\Loc;
 use CCrmOwnerType;
 use CCrmQuote;
@@ -242,11 +243,18 @@ class CrmQuotes extends CrmBase
 	protected function getSearchFilter(string $search, array $options): array
 	{
 		$filter = [];
+		// A number closed to the reader is no condition of the search: a quote found by it would tell the number.
+		$readerId = (int)\CCrmSecurityHelper::GetCurrentUserID();
+		$closedKeys = (new LegacyRowConcealment())->closedRowKeys(CCrmOwnerType::Quote, null, $readerId);
+		$isNumberClosed = isset($closedKeys['QUOTE_NUMBER']);
 
 		if (is_numeric($search))
 		{
 			$filter['ID'] = (int) $search;
-			$filter['%QUOTE_NUMBER'] = $search;
+			if (!$isNumberClosed)
+			{
+				$filter['%QUOTE_NUMBER'] = $search;
+			}
 			$filter['%TITLE'] = $search;
 			$filter['LOGIC'] = 'OR';
 		}
@@ -263,7 +271,10 @@ class CrmQuotes extends CrmBase
 		}
 		else
 		{
-			$filter['?QUOTE_NUMBER'] = $search;
+			if (!$isNumberClosed)
+			{
+				$filter['?QUOTE_NUMBER'] = $search;
+			}
 			$filter['?TITLE'] = $search;
 			$filter['LOGIC'] = 'OR';
 		}

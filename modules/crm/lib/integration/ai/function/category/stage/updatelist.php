@@ -91,7 +91,11 @@ final class UpdateList implements AIFunction
 	private static function stagesOf(UpdateListParameters $parameters): array
 	{
 		return array_map(
-			static fn(UpdateListStage $stage) => new PositionalStageInput($stage->name, $stage->color),
+			static fn(UpdateListStage $stage) => new PositionalStageInput(
+				$stage->name,
+				$stage->color,
+				$stage->description,
+			),
 			$parameters->stages,
 		);
 	}

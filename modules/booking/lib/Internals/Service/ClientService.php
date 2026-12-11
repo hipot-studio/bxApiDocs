@@ -43,7 +43,7 @@ class ClientService
 		);
 		$entity->setClientCollection($clientCollection);
 
-		$this->loadClientData($entity->getClientCollection());
+		$this->loadClientData($entity->getClientCollection(), 0, checkPermissions: false);
 	}
 
 	public function handleClientRelationsUpdate(
@@ -78,9 +78,9 @@ class ClientService
 		return true;
 	}
 
-	public function loadClientData(ClientCollection $clientCollection): void
+	public function loadClientData(ClientCollection $clientCollection, int $userId, bool $checkPermissions = true): void
 	{
-		$this->crmClientDataLoader->loadDataForCollection($clientCollection);
+		$this->crmClientDataLoader->loadDataForCollection($userId, $checkPermissions, $clientCollection);
 	}
 
 	public function applyClientPermissions(ClientCollection $clientCollection): void

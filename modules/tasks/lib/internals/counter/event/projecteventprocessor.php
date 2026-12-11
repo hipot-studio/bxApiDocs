@@ -16,20 +16,33 @@ use Bitrix\Socialnetwork\FeatureTable;
 use Bitrix\Tasks\Internals\Counter;
 use Bitrix\Tasks\Internals\Counter\CounterController;
 use Bitrix\Tasks\Internals\Counter\CounterDictionary;
+use Bitrix\Tasks\Internals\Counter\CounterTable;
 use Bitrix\Tasks\Internals\Counter\Push\GroupSender;
-use Bitrix\Tasks\Internals\Counter\Push\PushSender;
 
 class ProjectEventProcessor
 {
+	private const PROJECT_COUNTERS = [
+		CounterDictionary::COUNTER_GROUP_EXPIRED,
+		CounterDictionary::COUNTER_GROUP_COMMENTS,
+	];
+
+	private GroupSender $groupSender;
+
+	public function __construct()
+	{
+		$this->groupSender = new GroupSender();
+	}
 
 	/**
+	 * Recounts project counters; their project_counter events wait for sendProjectCounters().
 	 *
+	 * @return int[] users whose project counters were changed and who are due to get a user_counter snapshot
 	 */
-	public function process(): void
+	public function process(): array
 	{
 		if (!Counter::isSonetEnable())
 		{
-			return;
+			return [];
 		}
 
 		$originData = $this->getResourceCollection()->getOrigin();
@@ -78,7 +91,9 @@ class ProjectEventProcessor
 					break;
 
 				case EventDictionary::EVENT_PROJECT_DELETE:
-					CounterController::reset(0, [CounterDictionary::COUNTER_GROUP_EXPIRED, CounterDictionary::COUNTER_GROUP_COMMENTS], [], [$groupId]);
+					// Memberships are already gone at this point: the project rows are the only trace of members.
+					$personalPush = array_merge($personalPush, $this->getUsersWithProjectCounters($groupId));
+					CounterController::reset(0, self::PROJECT_COUNTERS, [], [$groupId]);
 					break;
 
 				case EventDictionary::EVENT_PROJECT_USER_DELETE:
@@ -226,15 +241,25 @@ class ProjectEventProcessor
 			];
 		}
 
-		if (!empty($personalPush))
-		{
-			(new PushSender())->sendUserCounters(array_unique($personalPush));
-		}
+		$personalPush = array_map('intval', $personalPush);
 
+		$owners = [];
 		if (!empty($pushList))
 		{
-			(new GroupSender())->send($pushList);
+			$owners = $this->groupSender->prepare($pushList);
 		}
+
+		return array_values(array_unique(array_merge($personalPush, $owners)));
+	}
+
+	/**
+	 * Sends project_counter events of process(), after the user_counter snapshots of the batch.
+	 *
+	 * @param int[] $userCounterRecipients users who have got a user_counter snapshot of this batch
+	 */
+	public function sendProjectCounters(array $userCounterRecipients): void
+	{
+		$this->groupSender->flush($userCounterRecipients);
 	}
 
 	/**
@@ -278,6 +303,27 @@ class ProjectEventProcessor
 		}
 
 		return array_unique($groupIds);
+	}
+
+	/**
+	 * @return int[]
+	 */
+	private function getUsersWithProjectCounters(int $groupId): array
+	{
+		if ($groupId <= 0)
+		{
+			return [];
+		}
+
+		$rows = CounterTable::query()
+			->setDistinct()
+			->setSelect(['USER_ID'])
+			->where('GROUP_ID', $groupId)
+			->whereIn('TYPE', self::PROJECT_COUNTERS)
+			->fetchAll()
+		;
+
+		return array_map('intval', array_column($rows, 'USER_ID'));
 	}
 
 	/**
