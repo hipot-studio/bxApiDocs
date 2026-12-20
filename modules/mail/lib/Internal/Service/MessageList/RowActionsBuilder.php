@@ -36,7 +36,7 @@ class RowActionsBuilder
 			...$this->buildMoveAction($rowId),
 			...$this->buildLabelAction($rowId),
 			...$this->buildSpamActions($rowId),
-			$this->buildDeleteAction($rowId),
+			...($this->context->messageDeleteAllowed ? [$this->buildDeleteAction($rowId)] : []),
 			[
 				'id' => 'separator',
 				'additionalClassForPanel' => 'mail-separator',
@@ -46,7 +46,7 @@ class RowActionsBuilder
 			$this->buildTaskAction($taskParams),
 			$this->buildDiscussAction($messageId, $postParams),
 			$this->buildEventAction($messageId),
-			$this->buildDeleteImmediatelyAction($rowId),
+			...($this->context->messageDeleteAllowed ? [$this->buildDeleteImmediatelyAction($rowId)] : []),
 		];
 	}
 

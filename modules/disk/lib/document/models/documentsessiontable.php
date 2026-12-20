@@ -47,10 +47,17 @@ final class DocumentSessionTable extends DataManager
 	public const STATUS_ACTIVE = 0;
 	public const STATUS_NON_ACTIVE = 2;
 	/**
+	 * The editing was taken away from the user. The session is kept only for the final callback of the editor
+	 * server to find it, so neither the status setters nor the deactivations by key write over this status.
+	 */
+	public const STATUS_TERMINATED = -2;
+	/**
 	 * A session ended locally after a revoke of rights while the document server has not taken its drop yet.
 	 * The record is kept only for a repeated drop to find it: nothing else treats it as a session any more.
 	 */
 	public const STATUS_DROP_PENDING = 3;
+	/** The statuses of an ended session: no status setter or deactivation writes over them. */
+	public const TERMINAL_STATUSES = [self::STATUS_TERMINATED, self::STATUS_DROP_PENDING];
 
 	public const EXTERNAL_HASH_LENGTH = 128;
 
@@ -359,6 +366,38 @@ final class DocumentSessionTable extends DataManager
 		]);
 	}
 
+	/**
+	 * Writes the status of the session unless it is ended (terminated or waiting for its drop): a copy of the session
+	 * read before the end must not resume it. The condition is checked by the database.
+	 *
+	 * @return int|null the status the session has after the write, null for a session which is gone.
+	 */
+	public static function changeStatusUnlessTerminal(int $id, int $status): ?int
+	{
+		parent::updateBatch(
+			[
+				'STATUS' => $status,
+			],
+			[
+				'=ID' => $id,
+				'!@STATUS' => self::TERMINAL_STATUSES,
+			]
+		);
+
+		if (Application::getConnection()->getAffectedRowsCount() > 0)
+		{
+			return $status;
+		}
+
+		// MySQL does not count a row which already holds the value.
+		$row = static::getRow([
+			'select' => ['STATUS'],
+			'filter' => ['=ID' => $id],
+		]);
+
+		return $row ? (int)$row['STATUS'] : null;
+	}
+
 	public static function deactivateByHash(string $hash): void
 	{
 		parent::updateBatch(
@@ -367,40 +406,67 @@ final class DocumentSessionTable extends DataManager
 			],
 			[
 				'=EXTERNAL_HASH' => $hash,
-				'!=STATUS' => self::STATUS_DROP_PENDING,
+				'!@STATUS' => self::TERMINAL_STATUSES,
 			]
 		);
 	}
 
 	/**
-	 * Writes the status of one session unless it waits for its drop after a revoke of rights. The condition is
-	 * checked by the database, so a model read before the session was ended does not bring it back.
+	 * Marks the session terminated unless it has been ended already.
 	 *
-	 * @return bool false when the session waits for its drop or is gone
+	 * @return bool true when this call changed the row
 	 */
-	public static function updateStatusUnlessDropPending(int $sessionId, int $status): bool
+	public static function terminateUnlessEnded(int $id): bool
 	{
 		parent::updateBatch(
 			[
-				'STATUS' => $status,
+				'STATUS' => self::STATUS_TERMINATED,
 			],
 			[
-				'=ID' => $sessionId,
-				'!=STATUS' => self::STATUS_DROP_PENDING,
+				'=ID' => $id,
+				'!@STATUS' => self::TERMINAL_STATUSES,
 			]
 		);
-		if (Application::getConnection()->getAffectedRowsCount() > 0)
-		{
-			return true;
-		}
 
-		// nothing changed: either the row has had the status already, or it is not to be written
-		$row = static::getRow([
-			'select' => ['STATUS'],
-			'filter' => ['=ID' => $sessionId],
-		]);
+		return Application::getConnection()->getAffectedRowsCount() > 0;
+	}
 
-		return $row !== null && (int)$row['STATUS'] !== self::STATUS_DROP_PENDING;
+	/**
+	 * Marks the terminated session as waiting for a repeated drop. No other status turns into it.
+	 *
+	 * @return bool true when this call changed the row
+	 */
+	public static function markDropPendingIfTerminated(int $id): bool
+	{
+		parent::updateBatch(
+			[
+				'STATUS' => self::STATUS_DROP_PENDING,
+			],
+			[
+				'=ID' => $id,
+				'=STATUS' => self::STATUS_TERMINATED,
+			]
+		);
+
+		return Application::getConnection()->getAffectedRowsCount() > 0;
+	}
+
+	/**
+	 * Marks a session as waiting for its drop unless it has already ended.
+	 */
+	public static function markDropPendingUnlessEnded(int $id): bool
+	{
+		parent::updateBatch(
+			[
+				'STATUS' => self::STATUS_DROP_PENDING,
+			],
+			[
+				'=ID' => $id,
+				'!@STATUS' => self::TERMINAL_STATUSES,
+			]
+		);
+
+		return Application::getConnection()->getAffectedRowsCount() > 0;
 	}
 
 	/**
@@ -456,7 +522,7 @@ final class DocumentSessionTable extends DataManager
 			],
 			[
 				'@EXTERNAL_HASH' => $hashes,
-				'!=STATUS' => self::STATUS_DROP_PENDING,
+				'!@STATUS' => self::TERMINAL_STATUSES,
 			]
 		);
 	}
@@ -469,7 +535,7 @@ final class DocumentSessionTable extends DataManager
 			],
 			[
 				'=EXTERNAL_HASH' => $hash,
-				'!=STATUS' => self::STATUS_DROP_PENDING,
+				'!@STATUS' => self::TERMINAL_STATUSES,
 			]
 		);
 	}

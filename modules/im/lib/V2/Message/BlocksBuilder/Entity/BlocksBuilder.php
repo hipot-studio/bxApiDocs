@@ -77,6 +77,19 @@ class BlocksBuilder implements \JsonSerializable
 		return $text;
 	}
 
+	public function getTextWithoutSources(): string
+	{
+		return $this->blockCollection->getTextWithoutSources();
+	}
+
+	/**
+	 * @return string[]
+	 */
+	public function getSourceUrls(): array
+	{
+		return $this->blockCollection->getSourceUrls();
+	}
+
 	public function getLastBlock(): ?AbstractBlock
 	{
 		return $this->blockCollection->getLastBlock();

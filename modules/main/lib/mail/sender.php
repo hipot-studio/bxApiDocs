@@ -1532,7 +1532,10 @@ class Sender
 			'limit' => $limit ?? null,
 		];
 
-		if (!preg_match(self::MAIN_SENDER_SMTP_SERVER_PATTERN, $smtp['server']))
+		if (
+			filter_var($smtp['server'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false
+			&& !preg_match(self::MAIN_SENDER_SMTP_SERVER_PATTERN, $smtp['server'])
+		)
 		{
 			$message = Loc::getMessage(
 				empty($smtp['server'])

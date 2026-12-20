@@ -102,9 +102,7 @@ class EmployeeSettings extends AbstractSettings
 
 		if ($this->isBitrix24)
 		{
-			RegisterSettingsSynchronizer::setRegisterSettings(array(
-				"REGISTER" => isset($this->data['allow_register']) && $this->data['allow_register'] === 'Y' ? 'Y' : 'N',
-			));
+			$this->saveRegisterSettings();
 
 			if (isset($this->data["show_year_for_female"]) && $this->data["show_year_for_female"]  === 'Y')
 			{
@@ -164,14 +162,7 @@ class EmployeeSettings extends AbstractSettings
 			}
 		}
 
-		if ($this->data['general_chat_message_join'] <> 'N')
-		{
-			Option::set('im', 'general_chat_message_join', true);
-		}
-		else
-		{
-			Option::set('im', 'general_chat_message_join', false);
-		}
+		$this->saveGeneralChatMessageSettings();
 
 		if ($this->data['allow_new_user_lf'] <> 'N')
 		{
@@ -198,6 +189,13 @@ class EmployeeSettings extends AbstractSettings
 		}
 
 		return new Result();
+	}
+
+	protected function saveRegisterSettings(): void
+	{
+		RegisterSettingsSynchronizer::setRegisterSettings(array(
+			"REGISTER" => isset($this->data['allow_register']) && $this->data['allow_register'] === 'Y' ? 'Y' : 'N',
+		));
 	}
 
 	public function get(): SettingsInterface
@@ -274,15 +272,7 @@ class EmployeeSettings extends AbstractSettings
 			]
 		);
 
-		$data['general_chat_message_join'] = new Switcher(
-			'settings-employee-field-general_chat_message_join',
-			'general_chat_message_join',
-			Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_SHOW_MESSAGE_NEW_EMPLOYEE'),
-			Option::get('im', 'general_chat_message_join') ? 'Y' : 'N',
-			[
-				'on' => Loc::getMessage('INTRANET_SETTINGS_FIELD_HINT_SHOW_MESSAGE_NEW_EMPLOYEE_ON'),
-			]
-		);
+		$data += $this->getGeneralChatMessageSettings();
 
 		$data['allow_new_user_lf'] = new Switcher(
 			'settings-employee-field-allow_new_user_lf',
@@ -404,6 +394,28 @@ class EmployeeSettings extends AbstractSettings
 		return new static($data);
 	}
 
+	private function saveGeneralChatMessageSettings(): void
+	{
+		$isJoinMessageEnabled = ($this->data['general_chat_message_join'] ?? null) !== 'N';
+		Option::set('im', 'general_chat_message_join', $isJoinMessageEnabled);
+	}
+
+	private function getGeneralChatMessageSettings(): array
+	{
+		$isJoinMessageEnabled = Option::get('im', 'general_chat_message_join') ? 'Y' : 'N';
+		return [
+			'general_chat_message_join' => new Switcher(
+				'settings-employee-field-general_chat_message_join',
+				'general_chat_message_join',
+				Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_SHOW_MESSAGE_NEW_EMPLOYEE'),
+				$isJoinMessageEnabled,
+				[
+					'on' => Loc::getMessage('INTRANET_SETTINGS_FIELD_HINT_SHOW_MESSAGE_NEW_EMPLOYEE_ON'),
+				]
+			),
+		];
+	}
+
 	/**
 	 * @return array
 	 */
@@ -449,9 +461,9 @@ class EmployeeSettings extends AbstractSettings
 			'phone_number_default_country' => Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_COUNTRY_PHONE_NUMBER_MSGVER_1'),
 			'FORMAT_NAME_selector' => Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_NAME_FORMAT'),
 			'show_fired_employees' => Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_SHOW_QUIT_EMPLOYEE'),
-			'general_chat_message_join' => Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_SHOW_MESSAGE_NEW_EMPLOYEE'),
 			'allow_new_user_lf' => Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_SHOW_MESSAGE_NEW_EMPLOYEE_LF'),
 			'allow_company_pulse' => Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_SHOW_MESSAGE_COMPANY_PULSE'),
+			'general_chat_message_join' => Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_SHOW_MESSAGE_NEW_EMPLOYEE'),
 		]);
 
 		return $searchEngine->find($query);

@@ -12,6 +12,7 @@ use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\Config\Background;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\Color;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\SpaceDividerSize;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\TitleSize;
+use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field\Action;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field\Buttons;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field\Fold;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field\FormFields;
@@ -120,10 +121,11 @@ class Builder
 		string $imageUrl,
 		?string $text = null,
 		?string $status = null,
-		?string $id = null
+		?string $id = null,
+		?Action $action = null,
 	): self
 	{
-		$this->blocks[] = BlockItem::createMapBlock($imageUrl, $text, $status, $id)->blockData;
+		$this->blocks[] = BlockItem::createMapBlock($imageUrl, $text, $status, $id, action: $action)->blockData;
 
 		return $this;
 	}

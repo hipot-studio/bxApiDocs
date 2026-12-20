@@ -2,7 +2,9 @@
 
 namespace Bitrix\Disk;
 
+use Bitrix\Disk\Internal\Access\ConvertedPreviewRequest;
 use Bitrix\Disk\Internal\Access\DownloadAccess;
+use Bitrix\Disk\Internal\Access\ShowOriginalPolicy;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
 use Bitrix\Disk\Internals\Error\Error;
@@ -182,15 +184,22 @@ class DownloadController extends Internals\Controller
 
 		if(!$hasAccess)
 		{
-			$this->errorCollection->addOne(new Error(Loc::getMessage('DISK_DOWNLOAD_CONTROLLER_ERROR_BAD_RIGHTS'), self::ERROR_BAD_RIGHTS));
-
-			if(Desktop::getDiskVersion())
-			{
-				$this->sendJsonErrorResponse();
-			}
-			//general for user we show simple message
-			$this->sendResponse(Loc::getMessage('DISK_DOWNLOAD_CONTROLLER_ERROR_BAD_RIGHTS'));
+			$this->sendBadRightsResponse();
 		}
+	}
+
+	private function sendBadRightsResponse(): void
+	{
+		$this->errorCollection->addOne(
+			new Error(Loc::getMessage('DISK_DOWNLOAD_CONTROLLER_ERROR_BAD_RIGHTS'), self::ERROR_BAD_RIGHTS),
+		);
+
+		if(Desktop::getDiskVersion())
+		{
+			$this->sendJsonErrorResponse();
+		}
+		//general for user we show simple message
+		$this->sendResponse(Loc::getMessage('DISK_DOWNLOAD_CONTROLLER_ERROR_BAD_RIGHTS'));
 	}
 
 	protected function hasUnifiedLinkAccess(): bool
@@ -249,12 +258,30 @@ class DownloadController extends Internals\Controller
 		}
 
 		$fileData ??= $this->file->getFile();
+		if (empty($fileData))
+		{
+			$this->sendFileNotFoundResponse();
+
+			return;
+		}
 		\CFile::viewByUser($fileData, array('force_download' => true, 'cache_time' => Configuration::DEFAULT_CACHE_TIME, 'attachment_name' => $this->file->getName()));
 	}
 
 	private function sendDownloadUnavailableResponse(): void
 	{
 		\Bitrix\Main\Context::getCurrent()->getResponse()->setStatus('503 Service Unavailable');
+		$this->errorCollection[] = new Error(
+			Loc::getMessage('DISK_DOWNLOAD_CONTROLLER_ERROR_COULD_NOT_FIND_FILE'), self::ERROR_COULD_NOT_FIND_FILE,
+		);
+		$this->sendJsonErrorResponse();
+	}
+
+	/**
+	 * The object is in place, but its record in b_file is lost: there is nothing to hand over.
+	 */
+	private function sendFileNotFoundResponse(): void
+	{
+		\Bitrix\Main\Context::getCurrent()->getResponse()->setStatus('404 Not Found');
 		$this->errorCollection[] = new Error(
 			Loc::getMessage('DISK_DOWNLOAD_CONTROLLER_ERROR_COULD_NOT_FIND_FILE'), self::ERROR_COULD_NOT_FIND_FILE,
 		);
@@ -314,6 +341,12 @@ class DownloadController extends Internals\Controller
 			$this->sendJsonErrorResponse();
 		}
 
+		$this->checkViewOfOriginal(
+			$this->version->getView(),
+			(int)$this->version->getFileId(),
+			$this->version->getName(),
+		);
+
 		$fileName = $this->version->getView()->getName();
 		$fileData = $this->version->getView()->getData();
 
@@ -328,6 +361,8 @@ class DownloadController extends Internals\Controller
 		{
 			$this->end();
 		}
+
+		$this->checkViewOfOriginal($this->file->getView(), (int)$this->file->getFileId(), $this->file->getName());
 
 		$fileName = $this->file->getView()->getName();
 		$fileData = $this->file->getView()->getData();
@@ -377,7 +412,44 @@ class DownloadController extends Internals\Controller
 		$isImage = TypeFile::isImage($this->file);
 		$cacheTime = $isImage ? 86400 : Configuration::DEFAULT_CACHE_TIME;
 
+		if (!$this->canShowOriginal($fileData, $fileName))
+		{
+			(new ConvertedPreviewRequest())->answer($fileData, ['cache_time' => $cacheTime]);
+			$this->sendBadRightsResponse();
+		}
+
 		$this->showFileByArray($fileName, $fileData, $cacheTime);
+	}
+
+	/**
+	 * Whom the download is banned is shown the original only of a type the viewer draws by itself.
+	 * The converted preview the viewer asks for instead is answered by ConvertedPreviewRequest.
+	 */
+	private function canShowOriginal(array $fileData, string $fileName): bool
+	{
+		$securityContext = $this->file->getStorage()->getCurrentUserSecurityContext($this->hasUnifiedLinkAccess());
+
+		return $this->file->canDownload($securityContext)
+			|| (new ShowOriginalPolicy())->isShownByViewer($fileData, $fileName)
+		;
+	}
+
+	/**
+	 * A file without a conversion is its own view: the view is the original then.
+	 */
+	private function checkViewOfOriginal(View\Base $view, int $originalFileId, string $originalName): void
+	{
+		if ((int)$view->getId() !== $originalFileId)
+		{
+			return;
+		}
+
+		$fileData = $view->getData();
+		if (\is_array($fileData) && !$this->canShowOriginal($fileData, $originalName))
+		{
+			(new ConvertedPreviewRequest())->answer($fileData);
+			$this->sendBadRightsResponse();
+		}
 	}
 
 	protected function processActionShowPreview()
@@ -424,6 +496,12 @@ class DownloadController extends Internals\Controller
 		}
 
 		$fileData = $this->version->getFile();
+		if (empty($fileData))
+		{
+			$this->sendFileNotFoundResponse();
+
+			return;
+		}
 		\CFile::viewByUser($fileData, [
 			'force_download' => true,
 			'cache_time' => Configuration::DEFAULT_CACHE_TIME,
@@ -588,6 +666,12 @@ class DownloadController extends Internals\Controller
 	protected function sendExternalLinkFile(File $file): void
 	{
 		$fileData = $file->getFile();
+		if (empty($fileData))
+		{
+			$this->sendFileNotFoundResponse();
+
+			return;
+		}
 
 		\CFile::viewByUser($fileData, array('force_download' => false, 'attachment_name' => $file->getName()));
 	}

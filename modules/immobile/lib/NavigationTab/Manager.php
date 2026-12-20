@@ -21,6 +21,7 @@ use Bitrix\MobileApp;
 use Bitrix\Im\V2\Chat\GeneralChat;
 use Bitrix\Im\V2\Chat\InputAction\StatusMessageProvider;
 use Bitrix\Im\V2\Chat\InputAction\Platform;
+use Bitrix\ImMobile\Public\Feature\AttachSurfaceFlag;
 use Bitrix\ImMobile\Public\Feature\AudioPlayerV2Flag;
 use Bitrix\ImMobile\Settings;
 use Bitrix\ImMobile\User;
@@ -461,6 +462,7 @@ class Manager
 			'IS_MARKDOWN_PARSER_ENABLED' => Settings::isMarkdownParserEnabled(),
 			'IS_MARKDOWN_NATIVE_RENDERER_AVAILABLE' => Settings::isMarkdownNativeRendererAvailable(),
 			'IS_OPENLINES_IN_MESSENGER_V2_AVAILABLE' => Settings::isOpenlinesInMessengerV2Available(),
+			'IS_OPENLINES_NATIVE_DIALOG_AVAILABLE' => Settings::isOpenlinesNativeDialogAvailable(),
 			'IS_TASKS_RECENT_LIST_AVAILABLE' => Settings::isTasksRecentListAvailable(),
 			'IS_MARKET_AVAILABLE' => Settings::isMarketAvailable(),
 			'IS_VIBECODE_BUTTON_AVAILABLE' => Settings::isVibecodeButtonAvailable(),
@@ -495,6 +497,7 @@ class Manager
 				'MAX_TRANSCRIBABLE_FILE_SIZE' => $this->getMaxTranscribableFileSize(),
 			],
 			'CAN_USE_AUDIO_PANEL' => $this->canUseAudioPanel(),
+			'IS_ATTACH_SURFACE_AVAILABLE' => $this->isAttachSurfaceAvailable(),
 			'COPILOT_DATA' => $copilot,
 			'COPILOT_AVAILABLE_ENGINES' => $this->getAvailableEngines(),
 			'COPILOT_BOT_NAME' => $this->getCopilotBotName(),
@@ -659,6 +662,11 @@ class Manager
 	private function canUseAudioPanel(): bool
 	{
 		return Feature::isEnabled(AudioPlayerV2Flag::class);
+	}
+
+	private function isAttachSurfaceAvailable(): bool
+	{
+		return Feature::isEnabled(AttachSurfaceFlag::class);
 	}
 
 	private function getNavigationTabTitles(): array

@@ -38,6 +38,12 @@ use Bitrix\Main\Type\DateTime;
  *
  * The portal-wide default unified-link level is deliberately not a confirmation. Every file has a
  * unique code, so that default would confirm every row and make revocation ineffective.
+ *
+ * A caller asking about one real object names it (the board index does). The sources are then bound
+ * to it: rights and links count on the object itself and on the files of the rows that lead to it, and
+ * an attachment counts when its file leads to it. An identifier of a row that leads elsewhere confirms
+ * nothing, and takes nothing away from a source the row has on the object. Without a named object the
+ * confirmation stays what the journal, the snapshot and state.check rely on.
  */
 final class AccessSourceConfirmer implements AccessSourceConfirmerInterface
 {
@@ -46,6 +52,9 @@ final class AccessSourceConfirmer implements AccessSourceConfirmerInterface
 	 * correlated, so the rows it runs on are narrowed by the identifiers of the page first.
 	 */
 	private const RIGHTS_COLUMNS = ['ID', 'CREATED_BY'];
+
+	/** How many identifiers one statement carries in a list. */
+	private const IDS_PER_QUERY = 300;
 
 	private ReaderCategory $reader;
 	private AttachedObjectAccessConfirmer $attachedObjectAccessConfirmer;
@@ -66,6 +75,7 @@ final class AccessSourceConfirmer implements AccessSourceConfirmerInterface
 	 *     freshnessAt: DateTime,
 	 *     attachedObjectId: int|null
 	 * }> $rows
+	 * @param int|null $realObjectId the real object every source is bound to, or null for none
 	 * @return array<int, array{
 	 *     objectId: int,
 	 *     realObjectId: int,
@@ -76,21 +86,37 @@ final class AccessSourceConfirmer implements AccessSourceConfirmerInterface
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
 	 */
-	public function confirm(array $rows, int $userId): array
+	public function confirm(array $rows, int $userId, ?int $realObjectId = null): array
 	{
+		if ($realObjectId !== null)
+		{
+			$rows = $realObjectId > 0 ? self::rowsOf($rows, $realObjectId) : [];
+		}
+
 		if ($rows === [])
 		{
 			return [];
 		}
 
-		$ids = self::identifiersOf($rows);
+		$ids = $realObjectId === null
+			? self::identifiersOf($rows)
+			: self::identifiersLeadingTo($rows, $realObjectId);
 		$byRights = $this->visibleByDiskRights($ids, $userId);
 
 		$beyondRights = $this->reader->allowsSourcesBeyondDiskRights($userId);
 		$byLink = $beyondRights ? $this->carryingAnAliveLink($ids) : [];
-		$byAttachment = $beyondRights
-			? $this->attachedObjectAccessConfirmer->readableIds($userId, self::attachedObjectIdsOf($rows))
-			: [];
+		$byAttachment = [];
+		if ($beyondRights)
+		{
+			$attachedObjectIds = self::attachedObjectIdsOf($rows);
+			$byAttachment = $realObjectId === null
+				? $this->attachedObjectAccessConfirmer->readableIds($userId, $attachedObjectIds)
+				: $this->attachedObjectAccessConfirmer->readableIdsForRealObject(
+					$userId,
+					$attachedObjectIds,
+					$realObjectId,
+				);
+		}
 
 		$confirmed = [];
 		foreach ($rows as $row)
@@ -128,6 +154,67 @@ final class AccessSourceConfirmer implements AccessSourceConfirmerInterface
 		}
 
 		return array_keys($ids);
+	}
+
+	/**
+	 * @param array<int, array{realObjectId: int}> $rows
+	 * @return array<int, array{realObjectId: int}> the rows of the real object, in the order they came in
+	 */
+	private static function rowsOf(array $rows, int $realObjectId): array
+	{
+		return array_values(array_filter(
+			$rows,
+			static fn (array $row): bool => (int)$row['realObjectId'] === $realObjectId,
+		));
+	}
+
+	/**
+	 * The real object and those files of the rows that actually lead to it.
+	 *
+	 * What a row says about its OBJECT_ID is taken from the object table and not from the row: a file
+	 * whose REAL_OBJECT_ID is empty or its own identifier stands for itself, a missing object or one that
+	 * is not a file leads nowhere. A link is resolved in one step, as a link is created to the final
+	 * object and never to another link.
+	 *
+	 * @param array<int, array{objectId: int}> $rows
+	 * @return int[]
+	 * @throws ArgumentException
+	 * @throws ObjectPropertyException
+	 * @throws SystemException
+	 */
+	private static function identifiersLeadingTo(array $rows, int $realObjectId): array
+	{
+		$candidates = [];
+		foreach ($rows as $row)
+		{
+			$objectId = (int)$row['objectId'];
+			if ($objectId > 0 && $objectId !== $realObjectId)
+			{
+				$candidates[$objectId] = $objectId;
+			}
+		}
+
+		$ids = [$realObjectId];
+		foreach (array_chunk(array_values($candidates), self::IDS_PER_QUERY) as $chunk)
+		{
+			$objects = ObjectTable::query()
+				->setSelect(['ID', 'TYPE', 'REAL_OBJECT_ID'])
+				->whereIn('ID', $chunk)
+				->fetchAll()
+			;
+
+			foreach ($objects as $object)
+			{
+				$objectId = (int)$object['ID'];
+				$leadsTo = (int)($object['REAL_OBJECT_ID'] ?? 0) ?: $objectId;
+				if ((int)$object['TYPE'] === ObjectTable::TYPE_FILE && $leadsTo === $realObjectId)
+				{
+					$ids[] = $objectId;
+				}
+			}
+		}
+
+		return $ids;
 	}
 
 	/**

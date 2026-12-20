@@ -8,7 +8,6 @@ use Bitrix\Disk\Document\DocumentEditorUser;
 use Bitrix\Disk\Document\Vibeoffice\HistoricalEditConfirmation;
 use Bitrix\Disk\Document\Vibeoffice\OpeningBudget;
 use Bitrix\Disk\Document\Vibeoffice\OpeningBudgetToken;
-use Bitrix\Disk\Document\Vibeoffice\OpeningOperation;
 use Bitrix\Disk\Document\Vibeoffice\OpenFailureScreen;
 use Bitrix\Disk\Document\Vibeoffice\SessionRegistry;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
@@ -239,8 +238,7 @@ class ShortLink extends Controller
 		$tokens = new OpeningBudgetToken();
 		$parameter = OpeningBudgetToken::QUERY_PARAMETER;
 		$budgetToken = $this->request->getQuery($parameter);
-		$operation = (is_string($budgetToken) ? $tokens->restoreOperation($budgetToken, $scope) : null)
-			?? OpeningOperation::startedAtRequest();
+		$operation = $tokens->operationForRequest($budgetToken, $scope);
 		$budget = new OpeningBudget(
 			ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
 			remainingMs: $operation->remainingMs(),
@@ -248,8 +246,13 @@ class ShortLink extends Controller
 		$result = (new HistoricalEditConfirmation())->confirm($token, $budget, $opening);
 		if (!$result->isSuccess())
 		{
-			$navigation = OpenFailureScreen::shortLinkNavigation($opening);
-			$retryConfirmation = !$operation->isExhausted()
+			$verified = $result->getData()['verifiedContext'] ?? null;
+			$fresh = (int)($verified['externalLinkId'] ?? 0) === (int)$opening->getExternalLink()->getId()
+				? $this->resolveConfirmedOpening($opening, $verified)
+				: null
+			;
+			$navigation = $fresh !== null ? OpenFailureScreen::shortLinkNavigation($fresh) : [];
+			$retryConfirmation = $fresh !== null && !$operation->isExhausted()
 				&& $result->getErrorCollection()->getErrorByCode(SessionRegistry::ERROR_CODE_BUSY) !== null;
 			if ($retryConfirmation)
 			{
@@ -264,11 +267,13 @@ class ShortLink extends Controller
 					'sessid' => bitrix_sessid(),
 				];
 			}
-			$parameters = OpenFailureScreen::admissionParameters($result, $navigation);
-			if (!$retryConfirmation)
+			if ($fresh === null)
 			{
-				$parameters['TEMPLATE'] = 'historical-confirmation-unavailable';
+				$result = (new \Bitrix\Main\Result())->addError(new Error(
+					'Historical editing confirmation is unavailable.', 'vibeoffice_historical_confirmation_unavailable',
+				));
 			}
+			$parameters = OpenFailureScreen::confirmationParameters($result, $navigation, $retryConfirmation);
 			$content = $GLOBALS['APPLICATION']->includeComponent('bitrix:ui.sidepanel.wrapper', '', [
 				'RETURN_CONTENT' => true,
 				'POPUP_COMPONENT_NAME' => 'bitrix:disk.file.editor-vibeoffice',
@@ -282,15 +287,29 @@ class ShortLink extends Controller
 
 			return self::protect((new HttpResponse())->setContent((string)$content));
 		}
-		$fresh = ShortLinkOpening::resolve($opening->getCode());
-		if ($fresh === null || (int)$fresh->getExternalLink()->getId() !== (int)$opening->getExternalLink()->getId()
-			|| (int)$fresh->getFile()->getRealObjectId() !== $result->getData()['objectId']
-			|| $this->resolveTransitionAccessLevel($fresh, self::MODE_EDIT) === null)
+		$fresh = $this->resolveConfirmedOpening($opening, $result->getData());
+		if ($fresh === null)
 		{
 			return $this->deny();
 		}
+		$fresh->markHistoricalConfirmationCompleted();
 
 		return self::protect($this->renderOpening($fresh, UnifiedLinkAccessLevel::Edit));
+	}
+
+	private function resolveConfirmedOpening(ShortLinkOpening $opening, array $verified): ?ShortLinkOpening
+	{
+		$fresh = ShortLinkOpening::resolve($opening->getCode());
+		$linkId = (int)$opening->getExternalLink()->getId();
+		if ($fresh === null
+			|| (int)$fresh->getExternalLink()->getId() !== $linkId
+			|| (int)$fresh->getFile()->getRealObjectId() !== (int)($verified['objectId'] ?? 0)
+			|| $this->resolveTransitionAccessLevel($fresh, self::MODE_EDIT) === null)
+		{
+			return null;
+		}
+
+		return $fresh;
 	}
 
 	private function resolvePostedAccessLevel(ShortLinkOpening $opening): ?UnifiedLinkAccessLevel

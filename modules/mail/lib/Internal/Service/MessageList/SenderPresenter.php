@@ -40,10 +40,14 @@ class SenderPresenter
 			: []
 		;
 		$messageId = (int)($item['MESSAGE_ID'] ?? 0);
-		$senderAvatar = $avatarParams['senderAvatarByMessageId'][$messageId] ?? null;
+		// An outgoing row shows its first recipient: the photo of the address comes from its address record,
+		// which exists only when a mailbox of the user holds an incoming message from it.
+		$senderAvatar = $namesRecipients
+			? ($avatarParams['senderAvatarByAddress'] ?? null)
+			: ($avatarParams['senderAvatarByMessageId'][$messageId] ?? null)
+		;
 		if (
-			!$isOutgoing
-			&& $messageId > 0
+			($namesRecipients || (!$isOutgoing && $messageId > 0))
 			&& is_array($senderAvatar)
 			&& empty($avatarParams['mailContact']['IS_EMPLOYEE'])
 			&& ($avatarParams['SOURCE'] ?? null) !== 'employee'

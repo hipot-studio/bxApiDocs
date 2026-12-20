@@ -56,17 +56,25 @@ class Widget
 	public function getSkeletonConfiguration(): array
 	{
 		$items = [];
-		$visibilityService = new Intranet\Internal\Service\AnnualSummary\Visibility($this->user->getId());
+		$isIntranet = $this->user->isIntranet();
+
+		$visibilityService = new Intranet\Public\Service\AnnualSummary\Visibility($this->user->getId());
 		if ($visibilityService->canShow())
 		{
 			$items[] = ['type' => 'item', 'height' => self::SKELETON_ITEM_HEIGHT];
 		}
 
-		$items[] = ['type' => 'splitColumn', 'height' => 72, 'count' => 2];
+		// InstallMobile and FastMobileAuth are mutually exclusive; ApplicationsInstaller is always available.
+		$applicationToolsCount = Tool\Cowork::isEnabledFor($this->user) ? 3 : 2;
+		$items[] = [
+			'type' => 'splitColumn',
+			'height' => self::SKELETON_ITEM_HEIGHT * $applicationToolsCount,
+			'count' => $applicationToolsCount,
+		];
 
 		$toolsCount = 0;
 
-		if ($this->user->isIntranet())
+		if ($isIntranet)
 		{
 			/** @var Tool\BaseTool[] $tools */
 			$tools = [
@@ -116,7 +124,7 @@ class Widget
 			$items[] = ['type' => 'splitColumn', 'height' => self::SKELETON_ITEM_HEIGHT * $secondaryToolsCount, 'count' => $secondaryToolsCount];
 		}
 
-		if (!$this->user->isIntranet() && $this->user->isExtranet())
+		if (!$isIntranet && $this->user->isExtranet())
 		{
 			$items[] = ['type' => 'splitColumn', 'height' => self::SKELETON_ITEM_HEIGHT * 2, 'count' => 2];
 		}

@@ -2,6 +2,7 @@
 
 namespace Bitrix\Disk\Document\OnlyOffice\Filters;
 
+use Bitrix\Disk\Document\DocumentEditorUser;
 use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\GuestUser;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
@@ -28,6 +29,7 @@ class DocumentSessionCheck extends ActionFilter\Base
 	/** @var bool */
 	private $ownerCheck = false;
 	private bool $versionScopedUnifiedLink = false;
+	private bool $guestSessionOfDocumentEditor = false;
 
 	public function __construct()
 	{
@@ -56,6 +58,18 @@ class DocumentSessionCheck extends ActionFilter\Base
 	public function enableVersionScopedUnifiedLink(): self
 	{
 		$this->versionScopedUnifiedLink = true;
+
+		return $this;
+	}
+
+	/**
+	 * A guest who entered editing by a public link is authorized as the public account of the editor
+	 * ({@see DocumentEditorUser}), while his session stays the session of the guest: the owner check lets
+	 * such a visitor through to a guest session, as it does an anonymous one. The hash is still checked.
+	 */
+	public function enableGuestSessionOfDocumentEditor(): self
+	{
+		$this->guestSessionOfDocumentEditor = true;
 
 		return $this;
 	}
@@ -90,7 +104,8 @@ class DocumentSessionCheck extends ActionFilter\Base
 			$currentUserId = $currentUserId? (int)$currentUserId : null;
 
 			$isGuestSession = GuestUser::isGuestUserId($documentSession->getUserId()) && !$currentUserId;
-			if (!$isGuestSession && $this->ownerCheck)
+			$isGuestSessionOfDocumentEditor = $this->isGuestSessionOfDocumentEditor($documentSession, $currentUserId);
+			if (!$isGuestSession && !$isGuestSessionOfDocumentEditor && $this->ownerCheck)
 			{
 				if ($currentUserId === null || !$documentSession->belongsToUser($currentUserId))
 				{
@@ -134,6 +149,15 @@ class DocumentSessionCheck extends ActionFilter\Base
 		}
 
 		return null;
+	}
+
+	private function isGuestSessionOfDocumentEditor(DocumentSession $documentSession, ?int $currentUserId): bool
+	{
+		return $this->guestSessionOfDocumentEditor
+			&& $currentUserId !== null
+			&& GuestUser::isGuestUserId($documentSession->getUserId())
+			&& DocumentEditorUser::isCurrentUserDocumentEditor()
+		;
 	}
 
 	private function getSecurityContext(DocumentSession $documentSession, CurrentUser $currentUser): ?SecurityContext

@@ -1239,9 +1239,11 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 		}
 		$failureKind = $this->arResult['OPEN_FAILURE_KIND'] ?? null;
 		if ($kind === 'cloud-error' && ($this->arParams['TEMPLATE'] ?? null) === 'cloud-error'
-			&& ($this->arParams['OPEN_FAILURE_KIND'] ?? null) === 'closed_outcome_unknown')
+			&& in_array($this->arParams['OPEN_FAILURE_KIND'] ?? null, [
+				'closed_outcome_unknown', 'historical_close_unproven', 'open_operation_expired',
+			], true))
 		{
-			$failureKind = 'closed_outcome_unknown';
+			$failureKind = $this->arParams['OPEN_FAILURE_KIND'];
 		}
 		$screen = Vibeoffice\OpenFailureScreen::forKind(
 			$kind,
@@ -1287,7 +1289,9 @@ class CDiskFileEditorVibeofficeComponent extends BaseComponent implements Contro
 			}
 		}
 		$screen['allowedActions'] = [];
-		$recoveryFailure = in_array($failureKind, ['save_refused', 'closed_outcome_unknown'], true);
+		$recoveryFailure = in_array($failureKind, [
+			'save_refused', 'closed_outcome_unknown', 'historical_close_unproven',
+		], true);
 		$savedPreview = $recoveryFailure ? $this->getSavedVersionPreviewUrl($session) : '';
 		foreach ($screen['actions'] as $action)
 		{

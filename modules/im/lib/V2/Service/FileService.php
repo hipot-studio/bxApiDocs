@@ -20,6 +20,7 @@ use Bitrix\Main\Engine\Response;
 use Bitrix\Main\Error;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
+use Bitrix\Main\UI\Viewer\PreviewManager;
 
 class FileService
 {
@@ -73,6 +74,12 @@ class FileService
 	 * fast download of the portal.
 	 */
 	private const CORS_VIA_PHP_OPTION = 'direct_download_cors_via_php';
+
+	/** Maximum decoded size of a client-made preview image, in bytes (1 MiB). */
+	public const PREVIEW_MAX_BYTES = 1048576;
+
+	/** Maximum width or height of a client-made preview image, in pixels. */
+	public const PREVIEW_MAX_SIDE = 4096;
 
 	public function uploadFileToChat(
 		Chat $chat,
@@ -324,6 +331,93 @@ class FileService
 	}
 
 	/**
+	 * Attaches a client-made JPEG frame to the caller's own unpublished video in the folder of the chat, so
+	 * the message published later by im.disk.file.commit carries the poster at once (the pull of a new
+	 * message carries the file record; a preview attached after the commit reaches nobody until a re-read).
+	 *
+	 * The folder and author checks repeat the pair CIMDisk::checkDirectlyUseFileAccess runs on commit
+	 * (it is protected), with the same codes, so the door refuses exactly what the commit would.
+	 *
+	 * The frame is stored as a b_file (main_preview) bound through PreviewManager, not as a Disk
+	 * object; a platform converter that later processes the same video can replace PREVIEW_IMAGE_ID
+	 * via CallbackHandler::call and leave this b_file orphaned.
+	 */
+	public function attachPreviewToChatFolderFile(Chat $chat, int $fileId, string $base64Preview, int $actorUserId): Result
+	{
+		$result = new Result();
+		if (!Loader::includeModule('disk'))
+		{
+			return $result->addError(new FileError(FileError::DISK_NOT_INSTALLED));
+		}
+		$diskFile = $fileId > 0 ? Disk\File::getById($fileId) : null;
+		if (!$diskFile instanceof Disk\File)
+		{
+			return $result->addError(new FileError(FileError::NOT_FOUND));
+		}
+		$folder = $this->getChatFolder($chat);
+		if ($folder === null || (int)$diskFile->getParentId() !== (int)$folder->getId())
+		{
+			return $result->addError(new FileError(FileError::UPLOAD_FILE_INCORRECT_FOLDER));
+		}
+		if ((int)$diskFile->getCreatedBy() !== $actorUserId)
+		{
+			return $result->addError(new FileError(FileError::UPLOAD_FILE_INCORRECT_AUTHOR));
+		}
+		if ((int)$diskFile->getGlobalContentVersion() !== 1)
+		{
+			return $result->addError(new FileError(FileError::UPLOAD_ALREADY_PUBLISHED));
+		}
+		if (!Disk\TypeFile::isVideo($diskFile))
+		{
+			return $result->addError(new FileError(FileError::NOT_VIDEO));
+		}
+		// read-then-write is not atomic: two parallel calls may both pass and the later one wins,
+		// orphaning the earlier b_file; harmless for one client
+		$existing = (new PreviewManager())->getFilePreviewEntryByFileId((int)$diskFile->getFileId());
+		if ((int)($existing['PREVIEW_IMAGE_ID'] ?? 0) > 0)
+		{
+			return $result->addError(new FileError(FileError::PREVIEW_ALREADY_ATTACHED));
+		}
+		if (mb_strlen($base64Preview, '8bit') > (int)(self::PREVIEW_MAX_BYTES * 4 / 3) + 4)
+		{
+			return $result->addError(new FileError(FileError::PREVIEW_TOO_LARGE));
+		}
+		$bytes = base64_decode($base64Preview, true);
+		if ($bytes === false || $bytes === '')
+		{
+			return $result->addError(new FileError(FileError::PREVIEW_INVALID));
+		}
+		if (strlen($bytes) > self::PREVIEW_MAX_BYTES)
+		{
+			return $result->addError(new FileError(FileError::PREVIEW_TOO_LARGE));
+		}
+		$info = getimagesizefromstring($bytes);
+		if (
+			!is_array($info)
+			|| ($info['mime'] ?? '') !== 'image/jpeg'
+			|| $info[0] <= 0 || $info[1] <= 0
+			|| $info[0] > self::PREVIEW_MAX_SIDE || $info[1] > self::PREVIEW_MAX_SIDE
+		)
+		{
+			return $result->addError(new FileError(FileError::PREVIEW_INVALID));
+		}
+		$attached = $diskFile->attachImagePreview([
+			// A fixed name, not one derived from the video: CFile::SaveFile refuses names over 255 bytes,
+			// and a video named close to that limit would lose its poster to the prefix and suffix.
+			'name' => 'preview.jpg',
+			'type' => 'image/jpeg',
+			'content' => $bytes,
+			'size' => strlen($bytes),
+		]);
+		if (!$attached->isSuccess())
+		{
+			return $result->addError(new Error('File upload failed', 'FILE_UPLOAD_FAILED'));
+		}
+
+		return $result->setData(['fileId' => (int)$diskFile->getId()]);
+	}
+
+	/**
 	 * Puts the bytes into the folder of the chat, and names lack of space apart from every other refusal.
 	 *
 	 * Lack of space reaches this method from two different places and leaves with one code,
@@ -386,6 +480,54 @@ class FileService
 		if ($registerContentVersion)
 		{
 			$fileModel->increaseGlobalContentVersion();
+		}
+
+		return $result->setData([
+			'fileId' => (int)$fileModel->getId(),
+			'fileModel' => $fileModel,
+		]);
+	}
+
+	/**
+	 * Uploads content to the folder of recorded files of the author, the one a record made by the
+	 * microphone goes to in the uploader of the disk. Nothing of a chat is touched: the file belongs
+	 * to the personal storage of the author alone.
+	 */
+	public function uploadContentToRecordedFiles(int $userId, string $fileName, string $content): Result
+	{
+		$result = new Result();
+
+		if ($fileName === '' || $content === '')
+		{
+			return $result->addError(new Error('File name and content are required', 'FILE_EMPTY'));
+		}
+
+		if (strlen($content) > self::MAX_FILE_SIZE)
+		{
+			return $result->addError(new Error('File size exceeds maximum allowed', 'FILE_TOO_LARGE'));
+		}
+
+		if (!Loader::includeModule('disk'))
+		{
+			return $result->addError(new Error('Disk module not available', 'FILE_UPLOAD_FAILED'));
+		}
+
+		$folder = Disk\Driver::getInstance()->getStorageByUserId($userId)?->getFolderForRecordedFiles();
+		if (!$folder)
+		{
+			return $result->addError(new Error('Could not get folder for recorded files', 'FILE_FOLDER_ERROR'));
+		}
+
+		$fileModel = $folder->uploadFile(
+			['name' => $fileName, 'content' => $content],
+			['CREATED_BY' => $userId, 'CODE' => Disk\File::CODE_RECORDED_FILE],
+			[],
+			true,
+		);
+
+		if (!$fileModel)
+		{
+			return $result->addError(new Error('File upload failed', 'FILE_UPLOAD_FAILED'));
 		}
 
 		return $result->setData([
@@ -676,7 +818,7 @@ class FileService
 	 *                   belong to the portal and to the name, and the folder of the chat is not touched
 	 *                   until the file is whole.
 	 */
-	public function findUploadRefusal(Chat $chat, string $fileName, int $fileSize): ?Error
+	public function findUploadRefusal(Chat $chat, string $fileName, int $fileSize, int $actorUserId): ?Error
 	{
 		if (!Loader::includeModule('disk'))
 		{
@@ -690,7 +832,7 @@ class FileService
 		}
 
 		$options = [];
-		$formatPolicyRefusal = Disk\File::findFormatPolicyErrorForUpload([], $fileName, $options);
+		$formatPolicyRefusal = Disk\File::findFormatPolicyErrorForUpload([], $fileName, $actorUserId, $options);
 
 		return $formatPolicyRefusal === null ? null : new Error('File upload failed', 'FILE_UPLOAD_FAILED');
 	}
@@ -719,7 +861,7 @@ class FileService
 	 *
 	 * @param string $contentPath Path of the local file holding the beginning of the upload.
 	 */
-	public function findUploadContentRefusal(string $fileName, string $contentPath): ?Error
+	public function findUploadContentRefusal(string $fileName, string $contentPath, int $actorUserId): ?Error
 	{
 		if (!Loader::includeModule('disk'))
 		{
@@ -736,6 +878,7 @@ class FileService
 		$formatPolicyRefusal = Disk\File::findFormatPolicyErrorForUpload(
 			['content' => $contentHead],
 			$fileName,
+			$actorUserId,
 			$options,
 		);
 

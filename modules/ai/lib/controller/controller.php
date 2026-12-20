@@ -5,8 +5,12 @@ use Bitrix\AI\Context;
 use Bitrix\AI\Engine;
 use Bitrix\AI\Facade\User;
 use Bitrix\AI\Engine\ResponseFormat;
+use Bitrix\AI\Public\Service\CompanyQuotaModeService;
+use Bitrix\Crm\Public\Service\CopilotEditorAccess;
+use Bitrix\Landing\Public\Service\CopilotEditorAccess as LandingCopilotEditorAccess;
 use Bitrix\Main\Engine\Action;
 use Bitrix\Main\Error;
+use Bitrix\Main\Loader;
 
 abstract class Controller extends \Bitrix\Main\Engine\Controller
 {
@@ -187,6 +191,36 @@ abstract class Controller extends \Bitrix\Main\Engine\Controller
 			{
 				$this->context->setFeatureCode($featureCode);
 			}
+
+			if (
+				CompanyQuotaModeService::requiresClientAuthorization($this->context)
+				&& !$this->canUseCompanyQuota()
+			)
+			{
+				$this->addError(new Error('Access denied.', 'ACCESS_DENIED'));
+			}
 		}
+	}
+
+	private function canUseCompanyQuota(): bool
+	{
+		$context = $this->context;
+		if ($context->getModuleId() === 'landing')
+		{
+			return $context->getUserId() > 0 && LandingCopilotEditorAccess::canUse(
+				$context->getContextId(),
+				$context->getFeatureCode(),
+				$context->getParameters(),
+			);
+		}
+
+		return Loader::includeModule('crm')
+			&& class_exists(CopilotEditorAccess::class)
+			&& CopilotEditorAccess::canUse(
+				$context->getModuleId(),
+				$context->getContextId(),
+				$context->getFeatureCode(),
+				$context->getUserId(),
+			);
 	}
 }

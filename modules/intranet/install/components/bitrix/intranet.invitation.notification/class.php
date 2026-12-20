@@ -35,7 +35,11 @@ class IntranetInvitationNotification extends CBitrixComponent
 			\CUserOptions::GetOption('intranet.invitation', 'demoPopupShown', 'N') === 'N'
 			&& (new DemoLicense())->isActive()
 		;
-		$this->arResult['DEMO_POPUP_VARIANT'] = $this->arResult['SHOW_DEMO_POPUP']
+		$this->arResult['DEMO_POPUP_WITHOUT_INVITATION'] =
+			$this->arResult['SHOW_DEMO_POPUP'] && $this->isDemoPopupWithoutInvitation()
+		;
+		$this->arResult['DEMO_POPUP_VARIANT'] =
+			$this->arResult['SHOW_DEMO_POPUP'] && !$this->arResult['DEMO_POPUP_WITHOUT_INVITATION']
 			? $this->getDemoPopupVariant()
 			: null
 		;
@@ -44,6 +48,15 @@ class IntranetInvitationNotification extends CBitrixComponent
 			&& (new User())->isIntranet()
 			&& !(new InvitationLimiter())->isExceeded()
 		;
+	}
+
+	private function isDemoPopupWithoutInvitation(): bool
+	{
+		$createTime = \CBitrix24::getCreateTime();
+
+		return is_numeric($createTime)
+			&& $createTime > 0
+			&& $createTime <= time() - 30 * 86400;
 	}
 
 	protected function getDemoPopupVariant(): ?string

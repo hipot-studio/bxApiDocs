@@ -272,34 +272,25 @@ class Conference
 
 	public function canUserEdit($userId): bool
 	{
-		if (Loader::includeModule('bitrix24'))
-		{
-			$isAdmin = \CBitrix24::IsPortalAdmin($userId);
-		}
-		else
-		{
-			$user = new \CUser();
-			$groups = $user::GetUserGroup($userId);
-			$isAdmin = in_array(1, $groups, true);
-		}
-
-		return ($isAdmin || $this->getHostId() === $userId);
+		return (self::isPortalAdmin($userId) || $this->getHostId() === $userId);
 	}
 
 	public function canUserDelete($userId): bool
 	{
+		return self::isPortalAdmin($userId) || $this->getHostId() === $userId;
+	}
+
+	public static function isPortalAdmin($userId): bool
+	{
 		if (Loader::includeModule('bitrix24'))
 		{
-			$isAdmin = \CBitrix24::IsPortalAdmin($userId);
-		}
-		else
-		{
-			$user = new \CUser();
-			$groups = $user::GetUserGroup($userId);
-			$isAdmin = in_array(1, $groups, true);
+			return \CBitrix24::IsPortalAdmin($userId);
 		}
 
-		return $isAdmin || $this->getHostId() === $userId;
+		$user = new \CUser();
+		$groups = $user::GetUserGroup($userId);
+
+		return in_array(1, array_map('intval', $groups), true);
 	}
 
 	protected function setFields(array $fields): bool
@@ -391,18 +382,50 @@ class Conference
 		}
 		$updateData['ID'] = $fields['ID'];
 
-		if (!isset($fields['PASSWORD']))
+		if (!isset($fields['PASSWORD']) && !static::isPasswordDisabled($fields))
 		{
 			unset($updateData['VIDEOCONF']['PASSWORD']);
 		}
 
 		global $USER;
-		$chat = new \CIMChat($USER->GetID());
+		$userId = (int)$USER->GetID();
+		$isSystemChatEdit = $this->isSystemChatEdit($userId);
+
+		if (
+			$isSystemChatEdit
+			&& isset($updateData['DELETED_USERS'])
+			&& in_array($this->getOwnerId(), array_map('intval', $updateData['DELETED_USERS']), true)
+		)
+		{
+			return $result->addError(
+				new Error(
+					Loc::getMessage('IM_CALL_CONFERENCE_ERROR_DELETING_USERS'),
+					'DELETING_USER_ERROR'
+				)
+			);
+		}
+
+		// The system context must not let an administrator join a foreign chat and read its history.
+		if (
+			$isSystemChatEdit
+			&& isset($updateData['NEW_USERS'])
+			&& in_array($userId, array_map('intval', $updateData['NEW_USERS']), true)
+		)
+		{
+			return $result->addError(
+				new Error(
+					Loc::getMessage('IM_CALL_CONFERENCE_ERROR_ADDING_USERS'),
+					'ADDING_USER_ERROR'
+				)
+			);
+		}
+
+		$chat = new \CIMChat($isSystemChatEdit ? 0 : $userId);
 
 		//Chat update
 		if ($updateData['TITLE'])
 		{
-			$renameResult = $chat->Rename($this->getChatId(), $updateData['TITLE']);
+			$renameResult = $chat->Rename($this->getChatId(), $updateData['TITLE'], !$isSystemChatEdit);
 
 			if (!$renameResult)
 			{
@@ -461,7 +484,7 @@ class Conference
 		{
 			foreach ($updateData['DELETED_USERS'] as $deletedUser)
 			{
-				$addingResult = $chat->DeleteUser($this->getChatId(), $deletedUser);
+				$addingResult = $chat->DeleteUser($this->getChatId(), $deletedUser, !$isSystemChatEdit);
 
 				if (!$addingResult)
 				{
@@ -547,6 +570,11 @@ class Conference
 		return $result;
 	}
 
+	private function isSystemChatEdit(int $userId): bool
+	{
+		return $this->getOwnerId() !== $userId && self::isPortalAdmin($userId);
+	}
+
 	public function delete(): Result
 	{
 		$result = new Result();
@@ -595,6 +623,28 @@ class Conference
 		return $result;
 	}
 
+	protected static function isPasswordDisabled(array $fields): bool
+	{
+		$passwordNeeded = array_change_key_case($fields, CASE_UPPER)['PASSWORD_NEEDED'] ?? null;
+
+		if (is_bool($passwordNeeded))
+		{
+			return !$passwordNeeded;
+		}
+
+		if (is_int($passwordNeeded))
+		{
+			return $passwordNeeded === 0;
+		}
+
+		if (is_string($passwordNeeded))
+		{
+			return in_array(mb_strtolower(trim($passwordNeeded)), ['n', 'false', '0'], true);
+		}
+
+		return false;
+	}
+
 	protected static function validateFields(array $fields): \Bitrix\Im\V2\Result
 	{
 		$result = new \Bitrix\Im\V2\Result();
@@ -608,7 +658,11 @@ class Conference
 			$validatedFields['TITLE'] = $fields['TITLE'];
 		}
 
-		if (isset($fields['PASSWORD']) && is_string($fields['PASSWORD']) && $fields['PASSWORD'] !== '')
+		if (static::isPasswordDisabled($fields))
+		{
+			$validatedFields['VIDEOCONF']['PASSWORD'] = '';
+		}
+		elseif (isset($fields['PASSWORD']) && is_string($fields['PASSWORD']) && $fields['PASSWORD'] !== '')
 		{
 			$fields['PASSWORD'] = trim($fields['PASSWORD']);
 

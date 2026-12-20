@@ -55,6 +55,24 @@ class Text extends AbstractBlock
 		return $this->text;
 	}
 
+	/**
+	 * @return string[]
+	 */
+	public function getSourceUrls(): array
+	{
+		$urls = [];
+		foreach ($this->sourceCollection as $source)
+		{
+			$url = $source->getUrl();
+			if ($url !== '')
+			{
+				$urls[] = $url;
+			}
+		}
+
+		return $urls;
+	}
+
 	public static function getRequiredFields(): array
 	{
 		return [

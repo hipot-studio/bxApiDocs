@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Public\Provider;
 
+use Bitrix\Intranet\User;
+use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\Main\Loader;
 use Bitrix\Vibecodeconnector\Internal\Entity\Balance\VibeBalanceAction;
 use Bitrix\Vibecodeconnector\Internal\Service\Balance\BalanceAlertResolver;
 use Bitrix\Vibecodeconnector\Internal\Service\Balance\BalanceSyncCoordinator;
@@ -29,9 +32,42 @@ final class VibeBalanceProvider
 	{
 	}
 
+	public function canViewBalance(): bool
+	{
+		$userId = (int)CurrentUser::get()->getId();
+
+		return $userId > 0 && Loader::includeModule('intranet') && !(new User($userId))->isIntegrator();
+	}
+
+	/** Header rendering only: read the saved balance without scheduling synchronization or resolving actions. */
+	public function getPreviewForCurrentUser(): VibeBalanceProjection
+	{
+		return $this->getPreviewForUser((int)CurrentUser::get()->getId());
+	}
+
+	public function getPreviewForUser(int $userId): VibeBalanceProjection
+	{
+		$availability = new AvailabilityService();
+		if (!$availability->isVibeBalanceEnabled() || !$availability->isAvailableForUser($userId))
+		{
+			return new VibeBalanceProjection(false, null, VibeBalanceAction::None);
+		}
+		$state = $this->storage->get();
+
+		return new VibeBalanceProjection(
+			true,
+			$state->balance,
+			VibeBalanceAction::None,
+			null,
+			(new VibecodeUrlProvider())->getDashboardUrl($userId),
+			$this->balanceAlertResolver->resolve($state->balance),
+			$state->lastFetchedAt,
+		);
+	}
+
 	public function getForCurrentUser(): VibeBalanceProjection
 	{
-		return $this->getForUser((int)\Bitrix\Main\Engine\CurrentUser::get()->getId());
+		return $this->getForUser((int)CurrentUser::get()->getId());
 	}
 
 	public function getForUser(int $userId): VibeBalanceProjection

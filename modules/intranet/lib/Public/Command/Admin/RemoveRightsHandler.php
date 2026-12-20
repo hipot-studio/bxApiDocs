@@ -16,12 +16,17 @@ class RemoveRightsHandler
 
 		try
 		{
-			Util::removeAdminRights(
+			$removed = Util::removeAdminRights(
 				[
 					'userId' => $command->userId,
 					'currentUserId' => $command->currentUserId,
+					'isCurrentUserAdmin' => false,
 				],
 			);
+			if ($removed === false)
+			{
+				$result->addError(new Error('Failed to remove admin rights', 'REMOVE_ADMIN_RIGHTS_FAILED'));
+			}
 		}
 		catch (\Exception $e)
 		{

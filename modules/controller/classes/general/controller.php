@@ -116,11 +116,12 @@ class CControllerServerResponseTo extends __CControllerPacketResponse
 			{
 				$e = new CApplicationException('Bad member_id: ' . $this->member_id);
 				$APPLICATION->ThrowException($e);
-				return false;
+
+				return;
 			}
 			$this->secret_id = $ar_member['SECRET_ID'];
 		}
 
-		return parent::Sign();
+		parent::Sign();
 	}
 }

@@ -44,6 +44,12 @@ class DiskSecurityContext extends SecurityContext
 	private const SUBTREE_FAST_PATH_MIN_CANDIDATES_DEFAULT = 600;
 
 	/**
+	 * Rights of a portion to check are read by chunks: every inherited right unfolds into a row per operation,
+	 * and the rows of a whole chunk are held at once.
+	 */
+	private const OPERATIONS_PRELOAD_CHUNK_SIZE = 100;
+
+	/**
 	 * Bumped on every write of rights, so that verdicts resolved before it are dropped.
 	 * @see self::invalidateSubtreeVerdicts()
 	 */
@@ -61,10 +67,14 @@ class DiskSecurityContext extends SecurityContext
 	/** @var  array */
 	protected $operationsCache = [];
 	protected array $unifiedLinkCache = [];
+	/** @var array<int, UnifiedLinkAccessLevel|null> the access for a structural change, by object */
+	protected array $structuralUnifiedLinkCache = [];
 	/** @var array<int, UnifiedLinkAccessResult> */
 	protected array $unifiedLinkAccessResultCache = [];
 	/** @var array<int, BaseObject|null> */
 	protected array $objectCache = [];
+	/** @var array<int, true> models the preload of objects to check put into the object cache */
+	private array $objectIdsCachedToCheck = [];
 
 	public function __construct($user)
 	{
@@ -83,16 +93,21 @@ class DiskSecurityContext extends SecurityContext
 	/**
 	 * @param $objectId
 	 * @param $operation
+	 * @param bool $isStructural The operation changes the place, the name or the contents of the object in the
+	 *        tree (trash, move, rename, add): the level of the unified link by default does not allow it.
 	 * @return bool
 	 */
-	protected function canDoOperation($objectId, $operation)
+	protected function canDoOperation($objectId, $operation, bool $isStructural = false)
 	{
 		if ($this->userId === static::GUEST_USER)
 		{
 			return false;
 		}
 
-		if ($this->shouldCheckUnifiedLink && $this->canDoOperationByUnifiedLink($objectId, $operation))
+		if (
+			$this->shouldCheckUnifiedLink
+			&& $this->canDoOperationByUnifiedLink($objectId, $operation, $isStructural)
+		)
 		{
 			return true;
 		}
@@ -105,7 +120,11 @@ class DiskSecurityContext extends SecurityContext
 		return isset($this->operationsCache[$objectId][$operation]);
 	}
 
-	protected function canDoOperationByUnifiedLink(mixed $objectId, string $operation): bool
+	protected function canDoOperationByUnifiedLink(
+		mixed $objectId,
+		string $operation,
+		bool $isStructural = false,
+	): bool
 	{
 		$accessLevels = Driver::getInstance()->getRightsManager()->getUnifiedLinkAccessLevelsByOperation(
 			operation: $operation,
@@ -142,7 +161,53 @@ class DiskSecurityContext extends SecurityContext
 			return false;
 		}
 
-		return in_array($accessLevel->value, $accessLevels, true);
+		if (!in_array($accessLevel->value, $accessLevels, true))
+		{
+			return false;
+		}
+
+		return !$isStructural || $this->allowsStructuralChangeByUnifiedLink($objectId, $accessLevels);
+	}
+
+	/**
+	 * @param int $objectId
+	 * @param array<int, string> $accessLevels levels that allow the operation
+	 */
+	protected function allowsStructuralChangeByUnifiedLink(int $objectId, array $accessLevels): bool
+	{
+		// A preloaded result already tells when a source other than the level of the object allows the change.
+		// The general rights are left out: the caller checks them by their operations right after.
+		$accessResult = $this->unifiedLinkAccessResultCache[$objectId] ?? null;
+		if ($accessResult instanceof UnifiedLinkAccessResult)
+		{
+			foreach (UnifiedLinkAccessSource::cases() as $source)
+			{
+				if (
+					$source !== UnifiedLinkAccessSource::UnifiedLink
+					&& $source !== UnifiedLinkAccessSource::PermissionSystem
+					&& in_array($accessResult->getAccessLevel($source)->value, $accessLevels, true)
+				)
+				{
+					return true;
+				}
+			}
+		}
+
+		if (!array_key_exists($objectId, $this->structuralUnifiedLinkCache))
+		{
+			$object = $this->getObject($objectId);
+			$this->structuralUnifiedLinkCache[$objectId] = $object instanceof BaseObject
+				? $this->unifiedLinkAccessService->checkStructural(
+					baseObject: $object,
+					userId: (int)$this->userId,
+				)
+				: null
+			;
+		}
+
+		$accessLevel = $this->structuralUnifiedLinkCache[$objectId];
+
+		return $accessLevel instanceof UnifiedLinkAccessLevel && in_array($accessLevel->value, $accessLevels, true);
 	}
 
 	protected function getOperationsByObject($objectId)
@@ -331,6 +396,152 @@ class DiskSecurityContext extends SecurityContext
 		}
 
 		$this->preloadAccessForObjectIds($objectIds);
+	}
+
+	/**
+	 * Preloads what canRead() and canDownload() ask of objects already read, resolved exactly as the check
+	 * of a single object: the operations ordered by depth, the download option and, by a unified link, its
+	 * levels. Objects checked already cost nothing. When installed handlers of the rights events would see the
+	 * batch differently from the single check, the operations and the unified link stay resolved one by one.
+	 *
+	 * @param array<int, BaseObject> $objects
+	 */
+	public function preloadAccessForObjectsToCheck(array $objects): void
+	{
+		if ($this->userId === static::GUEST_USER)
+		{
+			return;
+		}
+
+		$objectsById = [];
+		foreach ($objects as $object)
+		{
+			if ($object instanceof BaseObject && (int)$object->getId() > 0)
+			{
+				$objectsById[(int)$object->getId()] = $object;
+			}
+		}
+		if (empty($objectsById))
+		{
+			return;
+		}
+
+		$supportsBatch = BatchRightsEventPolicy::supportsBatch();
+		if ($supportsBatch)
+		{
+			$this->preloadMissingOperationsOrderedByDepth($objectsById);
+		}
+
+		if (!$this->shouldCheckUnifiedLink)
+		{
+			$this->downloadAccess->preloadObjectOptionsForObjects($objectsById);
+
+			return;
+		}
+
+		$objectsToPreload = array_diff_key($objectsById, $this->unifiedLinkAccessResultCache);
+		if ($objectsToPreload)
+		{
+			$this->downloadAccess->preload($objectsToPreload);
+		}
+		// the unified link is resolved over the operations preloaded above
+		if (!$supportsBatch)
+		{
+			return;
+		}
+
+		// the checks by a unified link ask for the models, a warm context included
+		foreach ($objectsById as $objectId => $object)
+		{
+			if (!array_key_exists($objectId, $this->objectCache))
+			{
+				$this->cacheObject($object);
+				$this->objectIdsCachedToCheck[$objectId] = true;
+			}
+		}
+		if ($objectsToPreload)
+		{
+			$this->preloadUnifiedLinkAccessLevelsByObjects($objectsToPreload, array_keys($objectsToPreload));
+		}
+	}
+
+	/**
+	 * Preloads only the operations of objects already read, for canRead() of objects whose download is not
+	 * asked, resolved exactly as for a single object. Nothing is preloaded when the installed handlers of the
+	 * rights events would see the batch differently.
+	 *
+	 * @param array<int, BaseObject> $objects
+	 */
+	public function preloadOperationsForObjectsToCheck(array $objects): void
+	{
+		if ($this->userId === static::GUEST_USER || !BatchRightsEventPolicy::supportsBatch())
+		{
+			return;
+		}
+
+		$objectsById = [];
+		foreach ($objects as $object)
+		{
+			if ($object instanceof BaseObject && (int)$object->getId() > 0)
+			{
+				$objectsById[(int)$object->getId()] = $object;
+			}
+		}
+		if ($objectsById)
+		{
+			$this->preloadMissingOperationsOrderedByDepth($objectsById);
+		}
+	}
+
+	/**
+	 * Lets go of the models preloadAccessForObjectsToCheck() kept for the checks of a portion, once the portion
+	 * is checked, so a walk over a tree holds the models of one portion only. Resolved access stays cached.
+	 */
+	public function releaseObjectsPreloadedToCheck(): void
+	{
+		foreach ($this->objectIdsCachedToCheck as $objectId => $_)
+		{
+			unset($this->objectCache[$objectId]);
+		}
+		$this->objectIdsCachedToCheck = [];
+	}
+
+	/**
+	 * @param array<int, BaseObject> $objectsById
+	 */
+	private function preloadMissingOperationsOrderedByDepth(array $objectsById): void
+	{
+		$objectIds = [];
+		foreach ($objectsById as $objectId => $object)
+		{
+			$objectIds[$objectId] = $objectId;
+			$realObjectId = (int)$object->getRealObjectId();
+			if ($realObjectId > 0)
+			{
+				$objectIds[$realObjectId] = $realObjectId;
+			}
+		}
+
+		$missingObjectIds = array_values(array_diff_key($objectIds, $this->operationsCache));
+		if (empty($missingObjectIds))
+		{
+			return;
+		}
+
+		$this->refreshAccessCodes();
+		$rightsManager = Driver::getInstance()->getRightsManager();
+		// the rows of every right are held for the whole chunk until they are folded into operations
+		foreach (array_chunk($missingObjectIds, self::OPERATIONS_PRELOAD_CHUNK_SIZE) as $chunk)
+		{
+			$operationsByObjectId = $rightsManager->getUserOperationsForObjectsOrderedByDepth(
+				$chunk,
+				(int)$this->userId,
+			);
+			foreach ($chunk as $objectId)
+			{
+				$this->operationsCache[$objectId] = $operationsByObjectId[$objectId] ?? [];
+			}
+		}
 	}
 
 	protected function getOperationsByObjects(array $objectIds): array
@@ -523,7 +734,7 @@ class DiskSecurityContext extends SecurityContext
 	 */
 	public function canAdd($targetId)
 	{
-		return $this->canDoOperation($targetId, RightsManager::OP_ADD);
+		return $this->canDoOperation($targetId, RightsManager::OP_ADD, isStructural: true);
 	}
 
 	/**
@@ -568,7 +779,7 @@ class DiskSecurityContext extends SecurityContext
 	 */
 	public function canMarkDeleted($objectId)
 	{
-		return $this->canDoOperation($objectId, RightsManager::OP_DELETE);
+		return $this->canDoOperation($objectId, RightsManager::OP_DELETE, isStructural: true);
 	}
 
 	/**
@@ -693,7 +904,7 @@ class DiskSecurityContext extends SecurityContext
 	 */
 	public function canRename($objectId)
 	{
-		return $this->canDoOperation($objectId, RightsManager::OP_EDIT);
+		return $this->canDoOperation($objectId, RightsManager::OP_EDIT, isStructural: true);
 	}
 
 	/**

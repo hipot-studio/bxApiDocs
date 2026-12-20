@@ -10,6 +10,7 @@ use Bitrix\Call\Settings;
 use Bitrix\Call\Signaling;
 use Bitrix\Im\Common;
 use Bitrix\Im\Dialog;
+use Bitrix\Im\Model\ChatIndexTable;
 use Bitrix\Im\Model\RelationTable;
 use Bitrix\Im\V2\Chat\ChatFactory;
 use Bitrix\Im\V2\Chat\NullChat;
@@ -119,6 +120,78 @@ class Chat extends AbstractEntity
 		;
 
 		return array_column($activeRealUsers, 'ID');
+	}
+
+	/**
+	 * Whether im narrows the members of the chat by access before it gives them out
+	 * (\Bitrix\Im\V2\Relation\ChatRelations::filterRelationsByAccess()): an external chat, whose module filters them,
+	 * and a nested chat of a type that requires the membership of the parent. Only for such a chat do its raw
+	 * relations differ from the members getRealUserIdsInChat() reads.
+	 *
+	 * The chat is taken from the cache of im, which fillChats() warms for many chats at once.
+	 */
+	public static function hasMembersNarrowedByAccess(int $chatId): bool
+	{
+		$chat = \Bitrix\Im\V2\Chat::getInstance($chatId);
+
+		return $chat->getRelationFacade() instanceof \Bitrix\Im\V2\Relation\ExternalChatRelations
+			|| ($chat->hasParent() && $chat->requiresParentMembership());
+	}
+
+	/**
+	 * Brings the chats into the cache of im in one selection, for the reads of them one by one that follow
+	 * (\Bitrix\Im\V2\Chat::fillInstances()).
+	 *
+	 * @param list<int> $chatIds
+	 */
+	public static function fillChats(array $chatIds): void
+	{
+		\Bitrix\Im\V2\Chat::fillInstances($chatIds);
+	}
+
+	/**
+	 * The real members of several chats, as getRealUserCountInChat() counts them with nobody forced in: the raw
+	 * non-hidden relations of the chats, by the participant condition. Returned unexecuted and without a select, so
+	 * that the caller chooses what to read - the sizes or the people.
+	 *
+	 * For a chat whose members im does not narrow by access (hasMembersNarrowedByAccess()) these are the members
+	 * getRealUserIdsInChat() reads with nobody forced in, by one query for many chats.
+	 *
+	 * @param list<int> $chatIds Not empty: an empty list would take the condition off the query altogether.
+	 */
+	public static function queryRealMembersOfChats(array $chatIds): Query
+	{
+		return RelationTable::query()
+			->whereIn('CHAT_ID', $chatIds)
+			->where('IS_HIDDEN', false)
+			->where(self::getActiveRealUserFilter('USER.'))
+		;
+	}
+
+	/**
+	 * The relations of several chats as they are - hidden ones and all, of any user. Returned unexecuted and without a
+	 * select, for the caller to narrow and to choose what to read.
+	 *
+	 * @param list<int> $chatIds Not empty: an empty list would take the condition off the query altogether.
+	 */
+	public static function queryRelationsOfChats(array $chatIds): Query
+	{
+		return RelationTable::query()
+			->whereIn('CHAT_ID', $chatIds)
+		;
+	}
+
+	/**
+	 * The titles of several chats in the search index of im (b_im_chat_index). Returned unexecuted and without a
+	 * select, for the caller to put its condition on SEARCH_TITLE and to choose what to read.
+	 *
+	 * @param list<int> $chatIds Not empty: an empty list would take the condition off the query altogether.
+	 */
+	public static function queryTitleIndexOfChats(array $chatIds): Query
+	{
+		return ChatIndexTable::query()
+			->whereIn('CHAT_ID', $chatIds)
+		;
 	}
 
 	private static function queryRealMemberCount(int $chatId, int $excludedUserId): Query

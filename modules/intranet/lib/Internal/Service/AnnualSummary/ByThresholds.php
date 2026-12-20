@@ -15,12 +15,12 @@ final class ByThresholds implements RegionThresholds
 	{
 		$this->thresholds = [
 			'vibecodeconnector.cowork_active_minutes' => new MetricThreshold(180, 9600),
-			'im.received_reactions' => new MetricThreshold(15, 900),
-			'ai.chat_requests_total' => new MetricThreshold(2, 20),
+			'im.received_reactions' => new MetricThreshold(45, 2700),
+			'ai.chat_requests_total' => new MetricThreshold(2, 14),
 			'tasks.created_audio_tasks' => new MetricThreshold(2, 30),
 			'tasks.completed_tasks' => new MetricThreshold(5, 420),
 			'socialnetwork.created_ai_projects' => new MetricThreshold(1, 10),
-			'im.sent_messages' => new MetricThreshold(80, 3500),
+			'im.sent_messages' => new MetricThreshold(240, 10500),
 			'crm.closed_deals' => new MetricThreshold(8, 1000),
 			'disk.created_boards' => new MetricThreshold(1, 5),
 			'bizproc.started_workflows' => new MetricThreshold(5, 160),

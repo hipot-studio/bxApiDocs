@@ -132,6 +132,7 @@ class ShareRole extends Controller
 		if (!$updateResult->isSuccess())
 		{
 			$event->send(Status::Error, $requestDTO->userCreatorId);
+			$this->addErrors($updateResult->getErrors());
 
 			return;
 		}

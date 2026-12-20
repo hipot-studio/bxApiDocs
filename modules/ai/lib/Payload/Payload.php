@@ -212,7 +212,7 @@ abstract class Payload
 	 */
 	public function getCost(): int
 	{
-		return self::DEFAULT_USAGE_COST;
+		return $this->customCost ?? self::DEFAULT_USAGE_COST;
 	}
 
 	/**

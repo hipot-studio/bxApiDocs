@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\Intranet\UI\LeftMenu;
 
+use Bitrix\Call\Integration\Intranet\SyncMenuCounter;
 use Bitrix\Intranet\Internal\Integration\Disk\BoardCreateAction;
 use Bitrix\Intranet\Internal\Integration\Vibecodeconnector\LeftMenuItemProvider;
 use Bitrix\Intranet\Integration\Templates\Air\AirTemplate;
@@ -34,6 +35,22 @@ class Menu
 			$params = isset($itemData['PARAMS']) && is_array($itemData['PARAMS']) ? $itemData['PARAMS'] : [];
 			$params = array_change_key_case($params, CASE_LOWER);
 			$params = BoardCreateAction::applyToLeftMenuParams($params);
+			if (($params['menu_item_id'] ?? null) === 'menu_sync')
+			{
+				unset($params['counter_id'], $params['counter_num'], $itemData['COUNTER_ID']);
+				if (
+					Loader::includeModule('call')
+					&& class_exists(SyncMenuCounter::class)
+					&& method_exists(SyncMenuCounter::class, 'getAvailableCounterId')
+				)
+				{
+					$counterId = SyncMenuCounter::getAvailableCounterId();
+					if ($counterId !== null)
+					{
+						$params['counter_id'] = $counterId;
+					}
+				}
+			}
 
 			if (
 				$itemData['DEPTH_LEVEL'] !== 1

@@ -98,35 +98,35 @@ class Call extends JwtController
 			]),
 			'userStatus' => $this->configureJwtAction([new UniqueRequestFilter()]),
 			'startPush' => $this->configureJwtAction([new UniqueRequestFilter()]),
-			'registerRingingDevice' => [
-				// Enforce CSRF for this state-mutating action. The filter applies
-				// only in AJAX scope (web client sends sessid via runAction) and
-				// leaves REST/bearer mobile calls untouched.
-				'+prefilters' => [
-					new \Bitrix\Main\Engine\ActionFilter\Csrf(),
-				],
-			],
+			// Of the guest whitelist (@see \Bitrix\Im\V2\Guest\Auth\GuestRestAuth), decline, invite, tryJoinCall,
+			// onShareScreen and onStartRecord change the call on behalf of a guest recognised by its cookie
+			// alone, and over REST, where the Csrf filter of the core does not run
+			// (@see ActionFilter\SameOrigin). The rest of it needs no SameOrigin: userStatus and finishCall above
+			// are JWT actions, getCallToken only reads. answer is not on the guest whitelist, but keeps the same
+			// filters as a safeguard. SameOrigin goes before UniqueRequestFilter, so a request refused by its
+			// Origin does not take up its requestId.
 			'answer' => [
 				'+prefilters' => [
+					new ActionFilter\SameOrigin(),
 					new UniqueRequestFilter(UniqueRequestFilter::TTL_HOT_PATH),
 				],
 			],
+			// On the guest whitelist: the filters are the same as for answer.
 			'decline' => [
 				'+prefilters' => [
+					new ActionFilter\SameOrigin(),
 					new UniqueRequestFilter(UniqueRequestFilter::TTL_HOT_PATH),
 				],
 			],
 			// Open to a guest over REST, where the Csrf filter of the core does not run and the guest session
 			// is recognised by its cookie alone (@see ActionFilter\SameOrigin). Native clients send no
-			// Origin or a bare portal host and pass; a cross-site form does not. POST is needed alongside:
-			// a top-level GET navigation carries no Origin either, so SameOrigin on its own would let it through.
+			// Origin or a bare portal host and pass; a cross-site form does not. POST, which comes from
+			// the defaults of JwtController, is needed alongside: a top-level GET navigation carries no Origin either,
+			// so SameOrigin on its own would let it through.
 			'invite' => [
 				'+prefilters' => [
-					new UniqueRequestFilter(UniqueRequestFilter::TTL_HOT_PATH),
-					new \Bitrix\Main\Engine\ActionFilter\HttpMethod(
-						[\Bitrix\Main\Engine\ActionFilter\HttpMethod::METHOD_POST]
-					),
 					new ActionFilter\SameOrigin(),
+					new UniqueRequestFilter(UniqueRequestFilter::TTL_HOT_PATH),
 				],
 			],
 			// Same as createChildCall: the JWT scheme reaches the group call through this action, so the
@@ -147,18 +147,22 @@ class Call extends JwtController
 					new ActionFilter\DenyGuest(),
 				],
 			],
+			// On the guest whitelist down to the end of the literal: the filters are the same as for answer.
 			'onShareScreen' => [
 				'+prefilters' => [
+					new ActionFilter\SameOrigin(),
 					new UniqueRequestFilter(UniqueRequestFilter::TTL_HOT_PATH),
 				],
 			],
 			'onStartRecord' => [
 				'+prefilters' => [
+					new ActionFilter\SameOrigin(),
 					new UniqueRequestFilter(UniqueRequestFilter::TTL_HOT_PATH),
 				],
 			],
 			'tryJoinCall' => [
 				'+prefilters' => [
+					new ActionFilter\SameOrigin(),
 					new UniqueRequestFilter(UniqueRequestFilter::TTL_HOT_PATH),
 				],
 			],

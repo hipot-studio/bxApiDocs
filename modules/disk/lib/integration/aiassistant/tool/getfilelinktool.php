@@ -14,7 +14,7 @@ final class GetFileLinkTool extends BaseDiskTool
 	public function getDescription(): string
 	{
 		return 'Returns an absolute URL-safe internal Bitrix24 Disk link for one readable standalone file. '
-			. 'It does not create or change public access.';
+			. 'Select the file by fileId, fileUniqueCode or fileName. It does not create or change public access.';
 	}
 
 	public function getInputSchema(): array
@@ -23,9 +23,13 @@ final class GetFileLinkTool extends BaseDiskTool
 			'type' => 'object',
 			'properties' => [
 				'fileId' => ['type' => 'integer', 'minimum' => 1],
+				'fileUniqueCode' => $this->uniqueCodeSchema(),
 				'fileName' => ['type' => 'string', 'minLength' => 1],
 				'storageId' => ['type' => 'integer', 'minimum' => 1],
 				'folderId' => ['type' => 'integer', 'minimum' => 1],
+				'folderUniqueCode' => $this->uniqueCodeSchema() + [
+					'description' => 'Folder scope for fileName search.',
+				],
 			],
 			'additionalProperties' => false,
 		];
@@ -34,13 +38,17 @@ final class GetFileLinkTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$fileSelector = $this->objectSelectorArg($args, 'fileId', 'fileUniqueCode');
+		$folderSelector = $this->objectSelectorArg($args, 'folderId', 'folderUniqueCode');
 
 		return $this->getDiskService()->getFileLink(
 			$userId,
-			$this->intArg($args, 'fileId'),
+			$fileSelector?->id,
 			$this->stringArg($args, 'fileName'),
 			$this->intArg($args, 'storageId'),
-			$this->intArg($args, 'folderId'),
+			$folderSelector?->id,
+			$fileSelector?->usesUniqueCode() ? $fileSelector : null,
+			$folderSelector?->usesUniqueCode() ? $folderSelector : null,
 		);
 	}
 }

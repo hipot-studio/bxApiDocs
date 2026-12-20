@@ -27,15 +27,17 @@ class UnifiedLinkAccessRepository
 	 * The level belongs to the object and not to whoever asks, while the access check asks it once per user.
 	 * Both writers below drop the entry, so a level read after a change is still the stored one.
 	 *
-	 * The entry lives as long as the process does, and a change made by another process does not reach it.
-	 * That costs nothing today: the table is written only by {@see self::set()} and {@see self::deleteByObjectId()},
-	 * and every reader of the level is a web request, which ends long before a level is changed elsewhere.
-	 * A long-lived reader - an agent or a consumer of a queue asking for the same object twice - would need
-	 * a lifetime bound to something shorter than the process.
+	 * A change made by another process does not invalidate this cache. Callers rechecking access after
+	 * acquiring the object lock discard the cached level before reading it again.
 	 *
 	 * @var array<int, UnifiedLinkAccessLevel|null> Levels already read in this process; null is a stored answer too.
 	 */
 	private static array $levelsByObjectId = [];
+
+	public static function forgetCachedLevel(int $objectId): void
+	{
+		unset(self::$levelsByObjectId[$objectId]);
+	}
 
 	/**
 	 * @param int $objectId

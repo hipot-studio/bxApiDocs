@@ -220,7 +220,8 @@ final class Loc
 
 			if ($langFile->exists())
 			{
-				$mess = array_merge($mess, self::includeLangFile($langFile));
+				// array_merge() would renumber numeric message codes
+				$mess = array_replace($mess, self::includeLangFile($langFile));
 				$loadedLangFile = $langFile->getPath();
 			}
 		}
@@ -293,10 +294,11 @@ final class Loc
 	}
 
 	/**
-	 * Returns JS lang files of the file in the order of applying: default language first.
-	 * The files can be loaded by the browser as is, without reading them on the server.
+	 * Returns the JS lang file of the file to be loaded by the browser as is, without reading it on the server:
+	 * the file of the language or, if the language has no file, of the default language. Only one file is loaded,
+	 * so the messages missing in the file of the language are not taken from the default language.
 	 * Returns an empty array if there are no lang files at all.
-	 * Returns null if any language level is a PHP file, is read from the translation or developer repository,
+	 * Returns null if that file is a PHP file, is read from the translation or developer repository,
 	 * or the messages are changed on the server (BX_MESS_CODE, custom messages, user_lang),
 	 * so they must be read by loadLanguageFile().
 	 *
@@ -327,8 +329,7 @@ final class Loc
 		$langDir = Path::getDirectory($file) . '/lang/';
 		$fileName = '/' . Path::getName($file);
 
-		$jsFiles = [];
-		foreach (array_unique([self::getDefaultLang($language), $language]) as $lang)
+		foreach (array_unique([$language, self::getDefaultLang($language)]) as $lang)
 		{
 			$langFile = LangFile::get($langDir . $lang . $fileName, $lang, false);
 
@@ -347,10 +348,11 @@ final class Loc
 			{
 				return null;
 			}
-			$jsFiles[] = $langFile->getPhysicalPath();
+
+			return [$langFile->getPhysicalPath()];
 		}
 
-		return $jsFiles;
+		return [];
 	}
 
 	/**
@@ -514,11 +516,12 @@ final class Loc
 			// __FILE__ can differ from path used in the user file
 			foreach ($mess as $key => $val)
 			{
-				$path = realpath($documentRoot . $key);
+				// the user file names a lang file stored as JS by its PHP path
+				$langFile = LangFile::get($documentRoot . $key, $lang);
+				$path = $langFile->getFormat() === LangFileFormat::Js ? false : realpath($documentRoot . $key);
 				if ($path === false)
 				{
-					// the user file names a lang file stored as JS by its PHP path
-					$path = realpath(LangFile::get($documentRoot . $key, $lang)->getPhysicalPath());
+					$path = realpath($langFile->getPhysicalPath());
 				}
 				$userMess[str_replace("\\", "/", $path)] = $val;
 			}

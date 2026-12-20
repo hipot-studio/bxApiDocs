@@ -134,23 +134,23 @@ class Chat extends Controller
 			return null;
 		}
 
-		if (!empty($messageData['messageId']) && isset($messageData['buttonId']))
-		{
-			$command = $chatService->getCommandData($chatId, (int)$messageData['messageId'], (int)$messageData['buttonId']);
-			$message = new Message\ButtonClickedMessage(
-				$content,
-				(int)$messageData['messageId'],
-				(int)$messageData['buttonId'],
-				$command
-			);
-		}
-		else
-		{
-			$message = new Message\DefaultMessage($content);
-		}
-
 		try
 		{
+			if (!empty($messageData['messageId']) && isset($messageData['buttonId']))
+			{
+				$command = $chatService->getCommandData($chatId, (int)$messageData['messageId'], (int)$messageData['buttonId']);
+				$message = new Message\ButtonClickedMessage(
+					$content,
+					(int)$messageData['messageId'],
+					(int)$messageData['buttonId'],
+					$command
+				);
+			}
+			else
+			{
+				$message = new Message\DefaultMessage($content);
+			}
+
 			$chatService->setChatInputStatus($chatId,ChatInputStatus::Lock);
 			if (!empty($messageData['messageId']) && isset($messageData['buttonId']))
 			{

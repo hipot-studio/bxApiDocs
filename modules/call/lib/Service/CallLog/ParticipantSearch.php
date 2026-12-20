@@ -58,6 +58,14 @@ class ParticipantSearch
 	private array $matchedPeople = [];
 
 	/**
+	 * What the directory answered, by owner and then by expression, for the lifetime of this source - see
+	 * self::directoryPeopleOf().
+	 *
+	 * @var array<int, array<string, int[]>>
+	 */
+	private array $directoryPeople = [];
+
+	/**
 	 * The branch of the condition of the page this source answers for: rows of calls a person of the name joined,
 	 * of chats the owner is a member of right now.
 	 *
@@ -119,6 +127,20 @@ class ParticipantSearch
 	}
 
 	/**
+	 * Who of the real users of the portal, the owner aside, carries this name: self::matchedUsersQuery() executed,
+	 * so up to one person past self::MATCHED_USERS_LIMIT.
+	 *
+	 * Read once per owner and expression for the lifetime of this source, whoever asks first: the old rows and the
+	 * calls of Sync of one page ask the directory the same thing (@see SyncCallSearch).
+	 *
+	 * @return int[]
+	 */
+	public function directoryPeopleOf(string $expression, int $ownerId): array
+	{
+		return $this->directoryPeople[$ownerId][$expression] ??= $this->matchedUserIds($expression, $ownerId);
+	}
+
+	/**
 	 * Everybody who joined a call of the journal of the owner, the owner aside, once each.
 	 *
 	 * No fulltext index takes part, so the calls of the owner may come as a subquery here. Bounded by the
@@ -177,7 +199,7 @@ class ParticipantSearch
 	{
 		if (!isset($this->matchedPeople[$ownerId][$expression]))
 		{
-			$userIds = $this->matchedUserIds($expression, $ownerId);
+			$userIds = $this->directoryPeopleOf($expression, $ownerId);
 			if (count($userIds) > self::MATCHED_USERS_LIMIT)
 			{
 				$userIds = $this->matchedCompanionIds($expression, $ownerId);

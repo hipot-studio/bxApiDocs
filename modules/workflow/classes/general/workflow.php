@@ -13,13 +13,13 @@ class CWorkflow
 
 		// New page
 		$flow_link_new = self::GetEditLink([SITE_ID, rtrim(GetDirPath($cur_page), '/') . '/untitled.php'], $status_id, $status_title, 'standart.php', LANGUAGE_ID, $cur_page_param);
-		$create_permission = $flow_link_new <> '' && $USER->CanDoFileOperation('fm_edit_in_workflow', [SITE_ID, $cur_dir]);
+		$create_permission = $flow_link_new && $USER->CanDoFileOperation('fm_edit_in_workflow', [SITE_ID, $cur_dir]);
 		// Document history
 		$flow_link_hist = '/bitrix/admin/workflow_history_list.php?lang=' . LANGUAGE_ID . '&find_filename=' . urlencode($cur_page) . '&find_filename_exact_match=Y&set_filter=Y';
 		$history_permission = $USER->CanDoFileOperation('fm_edit_in_workflow', [SITE_ID, $cur_page]);
 		// Current page
 		$flow_link_edit = self::GetEditLink([SITE_ID, $cur_page], $status_id, $status_title, '', LANGUAGE_ID, $cur_page_param);
-		$edit_permission = $flow_link_edit <> '' && $history_permission;
+		$edit_permission = $flow_link_edit && $history_permission;
 
 		//Big button
 		if ($edit_permission)
@@ -361,7 +361,7 @@ class CWorkflow
 						foreach ($arTasks as $task_id)
 						{
 							$arOps = CTask::GetOperations($task_id, true);
-							if (in_array('fm_edit_in_workflow', $arOps))
+							if (in_array('fm_edit_in_workflow', $arOps, true))
 							{
 								$arBCC[$zr['EMAIL']] = $zr['EMAIL'];
 
@@ -407,7 +407,7 @@ class CWorkflow
 						'SITE_ID' => $dr['SITE_ID'],
 						'TITLE' => $dr['TITLE'],
 						'BODY_HTML' => ($dr['BODY_TYPE'] == 'html' ? $dr['BODY'] : TxtToHTML($dr['BODY'])),
-						'BODY_TEXT' => ($dr['BODY_TYPE'] == 'text' ? $dr['BODY'] : HtmlToTxt($dr['BODY'])),
+						'BODY_TEXT' => ($dr['BODY_TYPE'] == 'text' ? $dr['BODY'] : HTMLToTxt($dr['BODY'])),
 						'BODY' => $dr['BODY'],
 						'BODY_TYPE' => $dr['BODY_TYPE'],
 						'COMMENTS' => $dr['COMMENTS'],
@@ -431,7 +431,7 @@ class CWorkflow
 						'SITE_ID' => $dr['SITE_ID'],
 						'TITLE' => $dr['TITLE'],
 						'BODY_HTML' => ($dr['BODY_TYPE'] == 'html' ? $dr['BODY'] : TxtToHTML($dr['BODY'])),
-						'BODY_TEXT' => ($dr['BODY_TYPE'] == 'text' ? $dr['BODY'] : HtmlToTxt($dr['BODY'])),
+						'BODY_TEXT' => ($dr['BODY_TYPE'] == 'text' ? $dr['BODY'] : HTMLToTxt($dr['BODY'])),
 						'BODY' => $dr['BODY'],
 						'BODY_TYPE' => $dr['BODY_TYPE'],
 						'COMMENTS' => $dr['COMMENTS'],
@@ -489,7 +489,7 @@ class CWorkflow
 		}
 		if ($LOCK_STATUS == 'green')
 		{
-			if ($CHECK_RIGHTS == 'Y')
+			if ($CHECK_RIGHTS === 'Y')
 			{
 				return self::IsHaveEditRights($DOCUMENT_ID);
 			}
@@ -534,7 +534,7 @@ class CWorkflow
 		}
 
 		$arGroups = $USER->GetUserGroupArray();
-		if (!is_array($arGroups) || count($arGroups) <= 0)
+		if (!is_array($arGroups) || !$arGroups)
 		{
 			$arGroups = [2];
 		}
@@ -553,14 +553,7 @@ class CWorkflow
 		';
 		$z = $DB->Query($strSql);
 
-		if ($zr = $z->Fetch())
-		{
-			return true;
-		}
-		else
-		{
-			return false;
-		}
+		return is_array($z->Fetch());
 	}
 
 	public static function UnLock($DOCUMENT_ID)
@@ -633,14 +626,15 @@ class CWorkflow
 			}
 
 			$link = '/bitrix/admin/workflow_edit.php?lang=' . $lang . '&site=' . $SITE_ID . '&fname=' . $FILENAME;
-			if ($template <> '')
+			if ($template)
 			{
 				$link .= '&template=' . urlencode($template);
 			}
-			if ($return_url <> '')
+			if ($return_url)
 			{
 				$link .= '&return_url=' . urlencode($return_url);
 			}
+
 			$z = self::GetByFilename($FILENAME, $SITE_ID);
 			if ($zr = $z->Fetch())
 			{
@@ -812,6 +806,7 @@ class CWorkflow
 	public static function GetUniquePreview($DOCUMENT_ID)
 	{
 		global $DB;
+		$temp_file = null;
 
 		$z = $DB->Query('
 			SELECT FILENAME
@@ -1046,7 +1041,7 @@ class CWorkflow
 			}
 			$DOC_ROOT = \Bitrix\Main\SiteTable::getDocumentRoot($site === false ? null : $site);
 			// new one
-			if ($wf_path <> '')
+			if ($wf_path)
 			{
 				$pathto = Rel2Abs($wf_path, $fname);
 				$path = $DOC_ROOT . $pathto;
@@ -1157,6 +1152,7 @@ class CWorkflow
 	public static function GetLockStatus($DOCUMENT_ID, &$locked_by, &$date_lock)
 	{
 		global $DB, $USER;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -1180,7 +1176,7 @@ class CWorkflow
 		$z = $DB->Query($strSql);
 		$zr = $z->Fetch();
 		$locked_by = $zr ? $zr['LOCKED_BY'] : 0;
-		$date_lock = $zr? $zr['DATE_LOCK'] : false;
+		$date_lock = $zr ? $zr['DATE_LOCK'] : false;
 
 		return $zr['LOCK_STATUS'];
 	}
@@ -1188,6 +1184,7 @@ class CWorkflow
 	public static function GetList($by = 's_date_modify', $order = 'desc', $arFilter = [])
 	{
 		global $DB, $USER;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -1227,14 +1224,16 @@ class CWorkflow
 		{
 			foreach ($arFilter as $key => $val)
 			{
-				if ((string)$val == '' || (string)$val == 'NOT_REF')
+				if ((string)$val === '' || (string)$val === 'NOT_REF')
 				{
 					continue;
 				}
-				if (is_array($val) && count($val) <= 0)
+
+				if (is_array($val) && !$val)
 				{
 					continue;
 				}
+
 				$match_value_set = array_key_exists($key . '_EXACT_MATCH', $arFilter);
 				$key = strtoupper($key);
 				switch ($key)
@@ -1254,7 +1253,8 @@ class CWorkflow
 					case 'DATE_MODIFY_2':
 						if (CheckDateTime($val))
 						{
-							$arSqlSearch[] = 'D.DATE_MODIFY < ' . $DB->CharToDateFunction($val, 'SHORT') . ' + INTERVAL 1 DAY';
+							$arSqlSearch[] = 'D.DATE_MODIFY < '
+								. $helper->addDaysToDateTime(1, $DB->CharToDateFunction($val, 'SHORT'));
 						}
 
 						break;
@@ -1342,7 +1342,7 @@ class CWorkflow
 			$strSqlOrder = 'ORDER BY D.DATE_MODIFY';
 		}
 
-		if ($order != 'asc')
+		if ($order !== 'asc')
 		{
 			$strSqlOrder .= ' desc ';
 		}
@@ -1422,6 +1422,7 @@ class CWorkflow
 	public static function GetByID($ID)
 	{
 		global $DB, $USER;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -1479,6 +1480,7 @@ class CWorkflow
 		$strSqlWhere = $obQueryWhere->GetQuery($arFilter);
 
 		global $DB, $USER;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -1518,6 +1520,7 @@ class CWorkflow
 	public static function GetHistoryList($by = 's_id', $order = 'desc', $arFilter = [])
 	{
 		global $DB;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -1555,7 +1558,7 @@ class CWorkflow
 		{
 			foreach ($arFilter as $key => $val)
 			{
-				if ((string)$val == '' || (string)$val == 'NOT_REF')
+				if ((string)$val === '' || (string)$val === 'NOT_REF')
 				{
 					continue;
 				}
@@ -1663,7 +1666,7 @@ class CWorkflow
 			$strSqlOrder = 'ORDER BY L.ID';
 		}
 
-		if ($order != 'asc')
+		if ($order !== 'asc')
 		{
 			$strSqlOrder .= ' desc ';
 		}
@@ -1714,6 +1717,7 @@ class CWorkflow
 
 	public static function CleanUpHistory()
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -1726,12 +1730,13 @@ class CWorkflow
 
 		if (CModule::IncludeModule('iblock'))
 		{
-			CIblockElement::WF_CleanUpHistory();
+			CIBlockElement::WF_CleanUpHistory();
 		}
 	}
 
 	public static function CleanUpPublished()
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 

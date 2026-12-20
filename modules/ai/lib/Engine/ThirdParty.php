@@ -250,7 +250,7 @@ class ThirdParty extends Engine implements IEngine, IQueue, IContext
 		$params = $this->getParameters();
 		// The provider only acknowledges the request here and sends the answer to callbackUrl,
 		// so the body carries nothing to read and the status alone decides the outcome.
-		$http->post($this->item->getCompletionsUrl(), json_encode($params));
+		$response = $http->post($this->item->getCompletionsUrl(), json_encode($params));
 		if ($http->getStatus() === self::HTTP_STATUS_OK)
 		{
 			if (is_callable($this->onSuccessCallback))
@@ -264,6 +264,13 @@ class ThirdParty extends Engine implements IEngine, IQueue, IContext
 		}
 		else
 		{
+			// Without a response the request may still have reached the provider, and its callback
+			// can come: such a job waits for its TTL. A refused one is closed before the error is
+			// reported, because reporting runs the caller's callback.
+			if ($response !== false)
+			{
+				$this->getQueueJob()->failRejectedRequest();
+			}
 			$this->onResponseError(
 				"Unknown error occurred with status {$http->getStatus()}",
 				'unknown_error'

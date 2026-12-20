@@ -7,7 +7,7 @@ use Bitrix\Main\ORM\Fields;
 
 /**
  * Class RubricTable
- * 
+ *
  * Fields:
  * <ul>
  * <li> ID int mandatory
@@ -97,7 +97,7 @@ class RubricTable extends DataManager
 			new Fields\BooleanField(
 				'ACTIVE',
 				[
-					'values' =>['N', 'Y'],
+					'values' => ['N', 'Y'],
 					'default' => 'Y',
 					'title' => Loc::getMessage('RUBRIC_ENTITY_ACTIVE_FIELD'),
 				]

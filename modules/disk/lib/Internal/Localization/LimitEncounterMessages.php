@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Internal\Localization;
 
-use Bitrix\Disk\Internal\Service\OnlyOffice\Promo\BoostBuyLink;
 use Bitrix\Main\Localization\Loc;
 use InvalidArgumentException;
 
@@ -33,36 +32,10 @@ final class LimitEncounterMessages
 			. '_REACHED_'
 			. ($isCloud ? 'CLOUD' : 'ON_PREMISE');
 
-		$monthlyBoostBuyLink = BoostBuyLink::monthly()
-			->addParams([
-				'st' => [
-					'tool' => 'docs',
-					'category' => 'infohelper',
-					'event' => 'open_link',
-					'type' => 'docs_boost_month',
-				],
-			])
-		;
-
-		$yearlyBoostBuyLink = BoostBuyLink::yearly()
-			->addParams([
-				'st' => [
-					'tool' => 'docs',
-					'category' => 'infohelper',
-					'event' => 'open_link',
-					'type' => 'docs_boost_year',
-				],
-			])
-		;
-
 		$message = (string)Loc::getMessage(
 			$code,
 			[
-				'#LIMIT_REACHED_COUNT#' => $thresholdValue,
-				'[buymonthlink]' => '[url=' . urldecode($monthlyBoostBuyLink->getUri()) . ']',
-				'[/buymonthlink]' => '[/url]',
-				'[buyyearlink]' => '[url=' . urldecode($yearlyBoostBuyLink->getUri()) . ']',
-				'[/buyyearlink]' => '[/url]',
+				'#LIMIT_REACHED_COUNT#' => CultureNumberFormatter::formatInteger($thresholdValue),
 			],
 			$languageId,
 		);

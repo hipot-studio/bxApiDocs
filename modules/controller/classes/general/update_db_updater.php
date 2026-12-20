@@ -87,6 +87,7 @@ if (!function_exists('DBUpdaterCheckUpdates'))
 
 		$arDBVersions = [];
 		include US_DB_VERSIONS_FILE;
+		/** @var array<string, string> $arDBVersions */
 
 		if (!file_exists($_SERVER['DOCUMENT_ROOT'] . '/bitrix/modules/versions.php'))
 		{
@@ -94,6 +95,7 @@ if (!function_exists('DBUpdaterCheckUpdates'))
 		}
 		$arVersions = [];
 		include $_SERVER['DOCUMENT_ROOT'] . '/bitrix/modules/versions.php';
+		/** @var array<string, string> $arVersions */
 
 		$arResult = [];
 		foreach ($arDBVersions as $moduleID => $dbVersion)

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Vibecodeconnector\Internal\Repository\Catalog;
 
 use Bitrix\Main\ORM\Query\Filter\ConditionTree;
+use Bitrix\Main\Type\Collection;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemAccessType;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 
@@ -266,7 +267,13 @@ final class CatalogItemFilter
 
 	public function appsOnly(?array $ids, bool $cloudSlot = false): self
 	{
-		$this->appIds = $ids === null ? null : array_values(array_unique(array_map('intval', $ids)));
+		if ($ids)
+		{
+			Collection::normalizeArrayValuesByInt($ids, false);
+			// An empty list means "every application", so requested but invalid ids must match nothing
+			$ids = $ids ?: [0];
+		}
+		$this->appIds = $ids;
 		$this->appsOnCloudSlot = $cloudSlot;
 
 		return $this;

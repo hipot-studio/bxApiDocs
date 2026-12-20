@@ -88,7 +88,7 @@ class MessageCollection extends Collection implements RestConvertible, PopupData
 
 		$messageOrder = ['DATE_CREATE' => $order['ID'] ?? 'DESC', 'ID' => $order['ID'] ?? 'DESC'];
 		$query->setOrder($messageOrder);
-		static::processFilters($query, $filter, $messageOrder);
+		static::processFilters($query, $filter, $messageOrder, $context);
 		$messageIds = $query->fetchCollection()->getIdList();
 
 		if (empty($messageIds))
@@ -986,7 +986,7 @@ class MessageCollection extends Collection implements RestConvertible, PopupData
 		return $result->addErrors($personalPinService->unpinMessagesForAllOwners($this)->getErrors());
 	}
 
-	protected static function processFilters(Query $query, array $filter, array $order): void
+	protected static function processFilters(Query $query, array $filter, array $order, ?Context $context = null): void
 	{
 		if (isset($filter['CHAT_ID']))
 		{
@@ -995,6 +995,16 @@ class MessageCollection extends Collection implements RestConvertible, PopupData
 
 		if (isset($filter['SEARCH_MESSAGE']) && mb_strlen($filter['SEARCH_MESSAGE']) > 2)
 		{
+			$chatId = (int)($filter['CHAT_ID'] ?? 0);
+			$conditions = new Message\MessageSearchConditions();
+			$event = new Message\Event\BeforeChatMessageSearchEvent(
+				$chatId,
+				($context ?? Service\Locator::getContext())->getUserId(),
+				$conditions,
+			);
+			$event->send();
+			$query->where($conditions->getFilter());
+
 			$connection = \Bitrix\Main\Application::getConnection();
 			if ($connection instanceof \Bitrix\Main\DB\PgsqlConnection)
 			{

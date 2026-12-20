@@ -178,6 +178,12 @@ class PromptSync extends BaseSync
 			return $result;
 		}
 
+		$storageResult = $this->checkStorage($fields, $translateNames);
+		if (!$storageResult->isSuccess())
+		{
+			return $storageResult;
+		}
+
 		$fields['EDITOR_ID'] = $editorId;
 		$fields['DATE_MODIFY'] = (new DateTime())->toUserTime();
 		$promptInBD = $this->getPromptService()->getPromptByCodes($fields);
@@ -242,6 +248,31 @@ class PromptSync extends BaseSync
 		;
 
 		return $this->update($promptInBD['ID'], $fields);
+	}
+
+	/**
+	 * Validates the texts before the first write: translations and categories are replaced before the prompt row,
+	 * so a translation that does not fit must not delete the stored ones.
+	 */
+	protected function checkStorage(array $fields, array $translateNames): UpdateResult
+	{
+		$result = new UpdateResult();
+		$entity = PromptTable::getEntity();
+		foreach (['PROMPT', 'DEFAULT_TITLE'] as $fieldName)
+		{
+			if (array_key_exists($fieldName, $fields))
+			{
+				$entity->getField($fieldName)->validateValue($fields[$fieldName], null, $fields, $result);
+			}
+		}
+
+		$translationField = PromptTranslateNameTable::getEntity()->getField('TEXT');
+		foreach ($translateNames as $lang => $text)
+		{
+			$translationField->validateValue($text, null, ['LANG' => $lang, 'TEXT' => $text], $result);
+		}
+
+		return $result;
 	}
 
 	protected function getDataFromFields(array $fields): array

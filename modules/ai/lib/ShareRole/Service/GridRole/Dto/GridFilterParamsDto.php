@@ -10,6 +10,8 @@ class GridFilterParamsDto
 	public array $authors = [];
 	public array $editors = [];
 	public array $share = [];
+	/** @var string[] */
+	public array $shareAccessCodes = [];
 	public ?bool $isActive = null;
 	public ?bool $isDeleted = null;
 	public array $roleIds = [];

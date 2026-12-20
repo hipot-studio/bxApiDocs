@@ -119,7 +119,7 @@ class LicensePopupComponent extends CBitrixComponent implements Controllerable, 
 	/**
 	 * @throws SystemException|HttpRequestException
 	 */
-	private function requestToUpdateServer(string $license): Result
+	protected function requestToUpdateServer(string $license): Result
 	{
 			$coupon = new Coupon($license);
 			$activationSystem = new ActivationSystem();
@@ -129,6 +129,18 @@ class LicensePopupComponent extends CBitrixComponent implements Controllerable, 
 
 	public function checkAction(): array
 	{
+		global $USER;
+
+		if (!is_object($USER) || !$USER->CanDoOperation('install_updates'))
+		{
+			$this->errorCollection[] = new Error(
+				Loc::getMessage('MAIN_COUPON_ACTIVATION_NOT_ADMIN'),
+				0
+			);
+
+			return [];
+		}
+
 		try
 		{
 			$currentLicenseKey = Application::getInstance()->getLicense()->getKey();

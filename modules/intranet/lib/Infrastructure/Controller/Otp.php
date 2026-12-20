@@ -20,6 +20,7 @@ use Bitrix\Intranet\Entity\Type\Email;
 use Bitrix\Intranet\Entity\Type\Phone;
 use Bitrix\Intranet\Exception\UpdateFailedException;
 use Bitrix\Intranet\Internal\Access\Otp\UserPermission;
+use Bitrix\Intranet\Internal\Entity\Otp\SmsSendResult;
 use Bitrix\Intranet\Internal\Exception\SendException;
 use Bitrix\Intranet\Internal\Integration\Main\LogoutService;
 use Bitrix\Intranet\Internal\Integration\Main\Context\DomainProvider;
@@ -28,6 +29,7 @@ use Bitrix\Intranet\Internal\Integration\Main\OtpSigner;
 use Bitrix\Intranet\Internal\Integration\Main\VerifyEmailService;
 use Bitrix\Intranet\Internal\Integration\Main\VerifyPhoneService;
 use Bitrix\Intranet\Internal\Integration\Security\OtpSettings;
+use Bitrix\Intranet\Internal\Integration\Security\DeferredSmsSendState;
 use Bitrix\Intranet\Internal\Integration\Security\PersonalOtp;
 use Bitrix\Intranet\Internal\Integration\Security\RecoveryCodes;
 use Bitrix\Intranet\Internal\Service\Otp\ChannelRemovalService;
@@ -42,6 +44,7 @@ use Bitrix\Intranet\Public\Command\Otp\Notification\SendRequestRecoverAccessComm
 use Bitrix\Intranet\Public\Command\Otp\SetLegacyOtpAllowedCommand;
 use Bitrix\Intranet\Public\Enum\Otp\MessengerConfirmationTransport;
 use Bitrix\Intranet\Public\Provider\Otp\DayListProvider;
+use Bitrix\Intranet\Public\Service\Otp\PersonalOtpEnablementService;
 use Bitrix\Intranet\Public\Provider\Otp\CurrentProvisioningProvider;
 use Bitrix\Main\Engine\Action;
 use Bitrix\Main\Engine\ActionFilter\Csrf;
@@ -506,6 +509,23 @@ class Otp extends Controller
 						return null;
 					}
 
+					if (!$this->createPersonalOtp($user)->canSkipDeviceConnect())
+					{
+						$skipDeviceConnect->cancel($user, $flowId);
+						$this->addError(new Error('OTP was initialized in another mode', 'SKIP_DEVICE_CONNECT_OTP_CONFLICT'));
+
+						return null;
+					}
+
+					$currentUser = $this->getCurrentIntranetUser();
+					if (
+						$currentUser !== null
+						&& !$this->checkPersonalOtpEnablement($currentUser->getId() ?? 0, $user->getId() ?? 0)
+					)
+					{
+						return null;
+					}
+
 					$connection = Application::getConnection();
 					$connection->startTransaction();
 					try
@@ -723,6 +743,19 @@ class Otp extends Controller
 		return new PersonalOtp($user);
 	}
 
+	private function checkPersonalOtpEnablement(int $actorUserId, int $targetUserId): bool
+	{
+		$result = (new PersonalOtpEnablementService())->check($actorUserId, $targetUserId);
+		if ($result->isSuccess())
+		{
+			return true;
+		}
+
+		$this->addErrors($result->getErrors());
+
+		return false;
+	}
+
 	protected function sendSkipDeviceConnectEvent(string $event): void
 	{
 		(new AnalyticsEvent($event, 'skip_device_connect', 'security'))->send();
@@ -785,6 +818,14 @@ class Otp extends Controller
 				return false;
 			}
 
+			if (!$this->checkPersonalOtpEnablement(
+				$this->getCurrentIntranetUser()?->getId() ?? 0,
+				$user->getId() ?? 0,
+			))
+			{
+				return false;
+			}
+
 			$otp = PersonalMobilePush::createByUser($user);
 			$otp->setup($secret, $sync1, $initParams);
 
@@ -815,6 +856,14 @@ class Otp extends Controller
 			{
 				$this->addError(new Error("No rights"));
 
+				return false;
+			}
+
+			if (!$this->checkPersonalOtpEnablement(
+				$this->getCurrentIntranetUser()?->getId() ?? 0,
+				$user->getId() ?? 0,
+			))
+			{
 				return false;
 			}
 
@@ -1551,13 +1600,20 @@ class Otp extends Controller
 			return [];
 		}
 
-		$response = $this->forward(PushOtp::class, 'sendSms');
+		$smsSendState = new DeferredSmsSendState();
+		$binding = $smsSendState->capture();
+		$response = $this->withSmsResendAt($this->forward(PushOtp::class, 'sendSms'), 'timeLeft');
+		if ($binding !== null)
+		{
+			$smsSendState->record($binding, SmsSendResult::fromResponse($response, $this->getErrors()));
+		}
+
 		if ($this->getErrors() === [])
 		{
 			$this->createConfirmationCallService()->noticeSmsUse(true);
 		}
 
-		return $this->withSmsResendAt($response, 'timeLeft');
+		return $response;
 	}
 
 	/**

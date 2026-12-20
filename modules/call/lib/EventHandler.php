@@ -459,7 +459,20 @@ class EventHandler
 			Recent::updateUserActiveCallsCache($userId);
 		}
 
-		$signaling->sendUsersInvited($initiatorId, $usersToInvite, $call->getUsers(), true);
+		// Two sides of one invite. The invited users are told the composition of the call they are
+		// joining; the participants are told the set the call has just started ringing - the organiser
+		// of an instant chat call learns it from nowhere else, because the roster is invited by the
+		// server and its client creates no peers of its own, so one it was never told about keeps no
+		// one on the wait. Addressing follows Controller\Call::dispatchInviteBroadcasts(); the two
+		// sets of recipients cover the roster once each.
+		$allUsers = $call->getUsers();
+		$signaling->sendUsersInvited($initiatorId, $usersToInvite, $allUsers, true);
+
+		$otherUsers = array_values(array_diff($allUsers, $usersToInvite));
+		if ($otherUsers !== [])
+		{
+			$signaling->sendUsersInvited($initiatorId, $otherUsers, $usersToInvite, true);
+		}
 
 		Recent::updateCallCache($call->getId());
 	}

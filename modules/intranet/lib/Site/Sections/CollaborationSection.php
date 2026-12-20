@@ -98,6 +98,7 @@ class CollaborationSection
 				'SUB_LINK' => TopMenu::convertSubLink($menuData),
 				'ITEMS' => empty($menuData['sub_menu']) ? [] : $menuData['sub_menu'],
 				'ON_CLICK' => $item['onclick'] ?? '',
+				'KEEP_URL_WITH_MENU' => ($menuData['keep_url_with_menu'] ?? false) === true,
 			];
 		}
 
@@ -108,7 +109,7 @@ class CollaborationSection
 	{
 		$userId = (int)CurrentUser::get()->getId();
 		$cache = Cache::createInstance();
-		$cacheId = md5($userId . LANGUAGE_ID . SITE_ID . 'v3');
+		$cacheId = md5($userId . LANGUAGE_ID . SITE_ID . 'v4');
 		$cachePath = static::CACHE_PATH . '/' . substr(md5($userId), 0, 2) . '/' . $userId . '/';
 
 		if ($cache->initCache(static::CACHE_TTL, $cacheId, $cachePath))
@@ -412,6 +413,7 @@ class CollaborationSection
 				// 'counter_id' => 'calendar',
 				'sub_link' => $url . '?EVENT_ID=NEW',
 				'sub_menu' => $subMenu,
+				'keep_url_with_menu' => true,
 			],
 		];
 	}
@@ -425,6 +427,7 @@ class CollaborationSection
 			'url' => SITE_DIR . 'sync/',
 			'menuData' => [
 				'menu_item_id' => 'menu_sync',
+				'keep_url_with_menu' => true,
 			],
 		];
 	}
@@ -483,6 +486,7 @@ class CollaborationSection
 
 		$menuData = [
 			'menu_item_id' => 'menu_files',
+			'keep_url_with_menu' => true,
 		];
 		$url = SITE_DIR . 'docs/';
 

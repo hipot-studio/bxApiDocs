@@ -596,4 +596,9 @@ class ChatTable extends Entity\DataManager
 			'SEARCH_TITLE' => MapBuilder::create()->addText(self::generateSearchTitle($index))->build(),
 		];
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

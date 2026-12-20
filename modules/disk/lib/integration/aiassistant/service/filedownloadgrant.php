@@ -13,17 +13,21 @@ final class FileDownloadGrant
 	public const PURPOSE = 'disk.mcp.download';
 
 	private const VERSION = 1;
+	private const UNIFIED_LINK_VERSION = 2;
+	private const UNIFIED_LINK_MODE = 'unified_link';
 	private const TTL_SECONDS = 300;
 	private const PAYLOAD_KEYS = ['o', 'p', 'u', 'v'];
+	private const UNIFIED_LINK_PAYLOAD_KEYS = ['m', 'o', 'p', 'u', 'v'];
 
 	/**
 	 * Issues a short-lived grant for downloading the current file content.
 	 *
 	 * @param int $userId
 	 * @param int $objectId
+	 * @param bool $useUnifiedLink
 	 * @return array{token: string, expiresAt: int}
 	 */
-	public static function issue(int $userId, int $objectId): array
+	public static function issue(int $userId, int $objectId, bool $useUnifiedLink = false): array
 	{
 		if ($userId <= 0 || $objectId <= 0)
 		{
@@ -31,15 +35,19 @@ final class FileDownloadGrant
 		}
 
 		$expiresAt = time() + self::TTL_SECONDS;
-		$payload = self::encodePayload([
-			'v' => self::VERSION,
+		$payload = [
+			'v' => $useUnifiedLink ? self::UNIFIED_LINK_VERSION : self::VERSION,
 			'p' => self::PURPOSE,
 			'u' => $userId,
 			'o' => $objectId,
-		]);
+		];
+		if ($useUnifiedLink)
+		{
+			$payload['m'] = self::UNIFIED_LINK_MODE;
+		}
 
 		return [
-			'token' => (new TimeSigner())->sign($payload, $expiresAt, self::PURPOSE),
+			'token' => (new TimeSigner())->sign(self::encodePayload($payload), $expiresAt, self::PURPOSE),
 			'expiresAt' => $expiresAt,
 		];
 	}
@@ -48,7 +56,7 @@ final class FileDownloadGrant
 	 * Opens a valid short-lived download grant.
 	 *
 	 * @param string $token
-	 * @return array{userId: int, objectId: int}|null
+	 * @return array{userId: int, objectId: int, useUnifiedLink?: true}|null
 	 */
 	public static function open(string $token): ?array
 	{
@@ -72,10 +80,16 @@ final class FileDownloadGrant
 			return null;
 		}
 
-		return [
+		$grant = [
 			'userId' => $payload['u'],
 			'objectId' => $payload['o'],
 		];
+		if ($payload['v'] === self::UNIFIED_LINK_VERSION)
+		{
+			$grant['useUnifiedLink'] = true;
+		}
+
+		return $grant;
 	}
 
 	private static function encodePayload(array $payload): string
@@ -121,14 +135,15 @@ final class FileDownloadGrant
 
 		$keys = array_keys($payload);
 		sort($keys);
-		if ($keys !== self::PAYLOAD_KEYS)
+		$validVersion = match ($payload['v'] ?? null)
 		{
-			return false;
-		}
+			self::VERSION => $keys === self::PAYLOAD_KEYS,
+			self::UNIFIED_LINK_VERSION => $keys === self::UNIFIED_LINK_PAYLOAD_KEYS
+				&& $payload['m'] === self::UNIFIED_LINK_MODE,
+			default => false,
+		};
 
-		return is_int($payload['v'])
-			&& $payload['v'] === self::VERSION
-			&& is_string($payload['p'])
+		return $validVersion
 			&& $payload['p'] === self::PURPOSE
 			&& is_int($payload['u'])
 			&& $payload['u'] > 0

@@ -2,8 +2,11 @@
 
 namespace Bitrix\Disk\ProxyType;
 
+use Bitrix\Disk\Internal\Ui\FilesTerminology;
+use Bitrix\Disk\Public\Features\FilesTerminologyFlag;
 use Bitrix\Disk\SystemUser;
 use Bitrix\Disk\User as UserModel;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Localization\Loc;
 
 Loc::loadMessages(__FILE__);
@@ -83,7 +86,7 @@ class User extends Disk
 	 */
 	public function getTitle()
 	{
-		return Loc::getMessage('DISK_PROXY_TYPE_USER_TITLE');
+		return FilesTerminology::getMessage('DISK_PROXY_TYPE_USER_TITLE');
 	}
 
 	/**
@@ -97,7 +100,16 @@ class User extends Disk
 		global $USER;
 		if($USER instanceof \CUser && $USER->getId() == $this->entityId)
 		{
-			return Loc::getMessage('DISK_PROXY_TYPE_USER_TITLE_CURRENT_USER');
+			return FilesTerminology::getMessage('DISK_PROXY_TYPE_USER_TITLE_CURRENT_USER');
+		}
+
+		if (Feature::isEnabled(FilesTerminologyFlag::class))
+		{
+			$title = Loc::getMessage('DISK_PROXY_TYPE_USER_TITLE_WITH_NAME_FILES', ['#NAME#' => $this->storage->getName()]);
+			if ($title !== null)
+			{
+				return $title;
+			}
 		}
 
 		return parent::getTitle();

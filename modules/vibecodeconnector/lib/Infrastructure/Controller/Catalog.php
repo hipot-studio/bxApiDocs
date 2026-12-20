@@ -548,6 +548,7 @@ final class Catalog extends Controller
 		string $audience,
 		array $users = [],
 		array $departments = [],
+		?array $external = null,
 	): ?array {
 		return $this->sharingResult($this->sharingService->setShare(
 			$catalogItemId,
@@ -556,6 +557,7 @@ final class Catalog extends Controller
 			$audience,
 			$users,
 			$departments,
+			$external,
 		));
 	}
 
@@ -973,7 +975,7 @@ final class Catalog extends Controller
 		if ($changed)
 		{
 			$this->newAppsCountInvalidator->forgetAllFor($item);
-			$this->accessChangeHandler->handle($item);
+			$this->accessChangeHandler->handle($item, [$accessCode]);
 			$this->embeddingAccessSynchronizer->syncForItem($catalogItemId);
 		}
 

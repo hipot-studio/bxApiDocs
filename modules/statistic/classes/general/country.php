@@ -5,99 +5,127 @@ class CCountry
 	public static function GetList($by = 's_name', $order = 'asc', $arFilter = [])
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$arSqlSearch = Array();
+		$arSqlSearch = [];
 		if (is_array($arFilter))
 		{
 			foreach ($arFilter as $key => $val)
 			{
-				if(is_array($val))
+				if (is_array($val))
 				{
-					if(count($val) <= 0)
+					if (count($val) <= 0)
+					{
 						continue;
+					}
 				}
 				else
 				{
-					if( ((string)$val == '') || ($val === "NOT_REF") )
+					if ( ((string)$val == '') || ($val === 'NOT_REF') )
+					{
 						continue;
+					}
 				}
-				$match_value_set = array_key_exists($key."_EXACT_MATCH", $arFilter);
+				$match_value_set = array_key_exists($key . '_EXACT_MATCH', $arFilter);
 				$key = strtoupper($key);
-				switch($key)
+				switch ($key)
 				{
-					case "ID":
-						if ($val!="ALL")
+					case 'ID':
+						if ($val != 'ALL')
 						{
-							$match = ($arFilter[$key."_EXACT_MATCH"]=="N" && $match_value_set) ? "Y" : "N";
-							$arSqlSearch[] = GetFilterQuery("C.ID",$val,$match);
+							$match = ($arFilter[$key . '_EXACT_MATCH'] == 'N' && $match_value_set) ? 'Y' : 'N';
+							$arSqlSearch[] = GetFilterQuery('C.ID', $val, $match);
 						}
 						break;
-					case "SHORT_NAME":
-					case "NAME":
-						$match = ($arFilter[$key."_EXACT_MATCH"]=="Y" && $match_value_set) ? "N" : "Y";
-						$arSqlSearch[] = GetFilterQuery("C.".$key,$val,$match);
+					case 'SHORT_NAME':
+					case 'NAME':
+						$match = ($arFilter[$key . '_EXACT_MATCH'] == 'Y' && $match_value_set) ? 'N' : 'Y';
+						$arSqlSearch[] = GetFilterQuery('C.' . $key, $val, $match);
 						break;
-					case "SESSIONS1":
-						$arSqlSearch[] = "C.SESSIONS>='".intval($val)."'";
+					case 'SESSIONS1':
+						$arSqlSearch[] = "C.SESSIONS>='" . intval($val) . "'";
 						break;
-					case "SESSIONS2":
-						$arSqlSearch[] = "C.SESSIONS<='".intval($val)."'";
+					case 'SESSIONS2':
+						$arSqlSearch[] = "C.SESSIONS<='" . intval($val) . "'";
 						break;
-					case "NEW_GUESTS1":
-						$arSqlSearch[] = "C.NEW_GUESTS>='".intval($val)."'";
+					case 'NEW_GUESTS1':
+						$arSqlSearch[] = "C.NEW_GUESTS>='" . intval($val) . "'";
 						break;
-					case "NEW_GUESTS2":
-						$arSqlSearch[] = "C.NEW_GUESTS<='".intval($val)."'";
+					case 'NEW_GUESTS2':
+						$arSqlSearch[] = "C.NEW_GUESTS<='" . intval($val) . "'";
 						break;
-					case "HITS1":
-						$arSqlSearch[] = "C.HITS>='".intval($val)."'";
+					case 'HITS1':
+						$arSqlSearch[] = "C.HITS>='" . intval($val) . "'";
 						break;
-					case "HITS2":
-						$arSqlSearch[] = "C.HITS<='".intval($val)."'";
+					case 'HITS2':
+						$arSqlSearch[] = "C.HITS<='" . intval($val) . "'";
 						break;
-					case "EVENTS1":
-						$arSqlSearch[] = "C.C_EVENTS>='".intval($val)."'";
+					case 'EVENTS1':
+						$arSqlSearch[] = "C.C_EVENTS>='" . intval($val) . "'";
 						break;
-					case "EVENTS2":
-						$arSqlSearch[] = "C.C_EVENTS<='".intval($val)."'";
+					case 'EVENTS2':
+						$arSqlSearch[] = "C.C_EVENTS<='" . intval($val) . "'";
 						break;
 				}
 			}
 		}
 
-		if ($by == "s_id")				$strSqlOrder = "ORDER BY C.ID";
-		elseif ($by == "s_short_name")	$strSqlOrder = "ORDER BY C.SHORT_NAME";
-		elseif ($by == "s_name")		$strSqlOrder = "ORDER BY C.NAME";
-		elseif ($by == "s_sessions")	$strSqlOrder = "ORDER BY C.SESSIONS";
-		elseif ($by == "s_dropdown")	$strSqlOrder = "ORDER BY C.NEW_GUESTS desc, C.NAME";
-		elseif ($by == "s_new_guests")	$strSqlOrder = "ORDER BY C.NEW_GUESTS";
-		elseif ($by == "s_hits")		$strSqlOrder = "ORDER BY C.HITS ";
-		elseif ($by == "s_events")		$strSqlOrder = "ORDER BY C.C_EVENTS ";
+		if ($by == 's_id')
+		{
+				$strSqlOrder = 'ORDER BY C.ID';
+		}
+		elseif ($by == 's_short_name')
+		{
+	$strSqlOrder = 'ORDER BY C.SHORT_NAME';
+		}
+		elseif ($by == 's_name')
+		{
+		$strSqlOrder = 'ORDER BY C.NAME';
+		}
+		elseif ($by == 's_sessions')
+		{
+	$strSqlOrder = 'ORDER BY C.SESSIONS';
+		}
+		elseif ($by == 's_dropdown')
+		{
+	$strSqlOrder = 'ORDER BY C.NEW_GUESTS desc, C.NAME';
+		}
+		elseif ($by == 's_new_guests')
+		{
+	$strSqlOrder = 'ORDER BY C.NEW_GUESTS';
+		}
+		elseif ($by == 's_hits')
+		{
+		$strSqlOrder = 'ORDER BY C.HITS ';
+		}
+		elseif ($by == 's_events')
+		{
+		$strSqlOrder = 'ORDER BY C.C_EVENTS ';
+		}
 		else
 		{
-			$strSqlOrder = "ORDER BY C.NAME";
+			$strSqlOrder = 'ORDER BY C.NAME';
 		}
 
-		if ($order == "desc")
+		if ($order == 'desc')
 		{
-			$strSqlOrder .= " desc ";
+			$strSqlOrder .= ' desc ';
 		}
 		else
 		{
-			$strSqlOrder .= " asc ";
+			$strSqlOrder .= ' asc ';
 		}
 
 		$strSqlSearch = GetFilterSqlSearch($arSqlSearch);
-		$strSql = "
+		$strSql = '
 			SELECT
 				C.*,
 				C.ID as REFERENCE_ID,
-				".$DB->Concat("'['", "C.ID", "'] '", $DB->IsNull("C.NAME","''"))." as REFERENCE
+				' . $DB->Concat("'['", 'C.ID', "'] '", $DB->IsNull('C.NAME', "''")) . ' as REFERENCE
 			FROM
 				b_stat_country C
 			WHERE
-			$strSqlSearch
-			$strSqlOrder
-			";
+			' . $strSqlSearch . '
+			' . $strSqlOrder . '
+			';
 
 		$res = $DB->Query($strSql);
 
@@ -109,49 +137,59 @@ class CCountry
 	{
 		global $arCountryColor;
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$arSqlSearch = Array();
+		$arSqlSearch = [];
 		if (is_array($arFilter))
 		{
 			foreach ($arFilter as $key => $val)
 			{
-				if(is_array($val))
+				if (is_array($val))
 				{
-					if(count($val) <= 0)
+					if (count($val) <= 0)
+					{
 						continue;
+					}
 				}
 				else
 				{
-					if( ((string)$val == '') || ($val === "NOT_REF") )
+					if ( ((string)$val == '') || ($val === 'NOT_REF') )
+					{
 						continue;
+					}
 				}
-				$match_value_set = array_key_exists($key."_EXACT_MATCH", $arFilter);
+				$match_value_set = array_key_exists($key . '_EXACT_MATCH', $arFilter);
 				$key = strtoupper($key);
-				switch($key)
+				switch ($key)
 				{
-					case "COUNTRY_ID":
-						if ($val!="NOT_REF")
-							$arSqlSearch[] = GetFilterQuery("D.COUNTRY_ID",$val,"N");
+					case 'COUNTRY_ID':
+						if ($val != 'NOT_REF')
+						{
+							$arSqlSearch[] = GetFilterQuery('D.COUNTRY_ID', $val, 'N');
+						}
 						break;
-					case "DATE1":
+					case 'DATE1':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "D.DATE_STAT>=".$DB->CharToDateFunction($val, "SHORT");
+						{
+							$arSqlSearch[] = 'D.DATE_STAT>=' . $DB->CharToDateFunction($val, 'SHORT');
+						}
 						break;
-					case "DATE2":
+					case 'DATE2':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "D.DATE_STAT<=".$DB->CharToDateFunction($val." 23:59:59", "FULL");
+						{
+							$arSqlSearch[] = 'D.DATE_STAT<=' . $DB->CharToDateFunction($val . ' 23:59:59', 'FULL');
+						}
 						break;
 				}
 			}
 		}
-		$arrDays = array();
-		$arLegend = array();
+		$arrDays = [];
+		$arLegend = [];
 		$strSqlSearch = GetFilterSqlSearch($arSqlSearch);
-		$strSql = "
+		$strSql = '
 			SELECT
-				".$DB->DateToCharFunction("D.DATE_STAT","SHORT")." DATE_STAT,
-				".$DB->DateFormatToDB("DD", "D.DATE_STAT")." DAY,
-				".$DB->DateFormatToDB("MM", "D.DATE_STAT")." MONTH,
-				".$DB->DateFormatToDB("YYYY", "D.DATE_STAT")." YEAR,
+				' . $DB->DateToCharFunction('D.DATE_STAT', 'SHORT') . ' DATE_STAT,
+				' . $DB->DateFormatToDB('DD', 'D.DATE_STAT') . ' AS DAY,
+				' . $DB->DateFormatToDB('MM', 'D.DATE_STAT') . ' AS MONTH,
+				' . $DB->DateFormatToDB('YYYY', 'D.DATE_STAT') . ' AS YEAR,
 				D.COUNTRY_ID,
 				D.SESSIONS,
 				D.NEW_GUESTS,
@@ -166,38 +204,38 @@ class CCountry
 				b_stat_country_day D
 				INNER JOIN b_stat_country C ON (C.ID = D.COUNTRY_ID)
 			WHERE
-				".$strSqlSearch."
+				' . $strSqlSearch . '
 			ORDER BY
 				D.DATE_STAT, D.COUNTRY_ID
-		";
+		';
 
 		$rsD = $DB->Query($strSql);
 		while ($arD = $rsD->Fetch())
 		{
-			$arrDays[$arD["DATE_STAT"]]["D"] = $arD["DAY"];
-			$arrDays[$arD["DATE_STAT"]]["M"] = $arD["MONTH"];
-			$arrDays[$arD["DATE_STAT"]]["Y"] = $arD["YEAR"];
-			$arrDays[$arD["DATE_STAT"]][$arD["COUNTRY_ID"]]["SESSIONS"]		= $arD["SESSIONS"];
-			$arrDays[$arD["DATE_STAT"]][$arD["COUNTRY_ID"]]["NEW_GUESTS"]	= $arD["NEW_GUESTS"];
-			$arrDays[$arD["DATE_STAT"]][$arD["COUNTRY_ID"]]["HITS"]			= $arD["HITS"];
-			$arrDays[$arD["DATE_STAT"]][$arD["COUNTRY_ID"]]["C_EVENTS"]		= $arD["C_EVENTS"];
+			$arrDays[$arD['DATE_STAT']]['D'] = $arD['DAY'];
+			$arrDays[$arD['DATE_STAT']]['M'] = $arD['MONTH'];
+			$arrDays[$arD['DATE_STAT']]['Y'] = $arD['YEAR'];
+			$arrDays[$arD['DATE_STAT']][$arD['COUNTRY_ID']]['SESSIONS']		= $arD['SESSIONS'];
+			$arrDays[$arD['DATE_STAT']][$arD['COUNTRY_ID']]['NEW_GUESTS']	= $arD['NEW_GUESTS'];
+			$arrDays[$arD['DATE_STAT']][$arD['COUNTRY_ID']]['HITS']			= $arD['HITS'];
+			$arrDays[$arD['DATE_STAT']][$arD['COUNTRY_ID']]['C_EVENTS']		= $arD['C_EVENTS'];
 
-			$arLegend[$arD["COUNTRY_ID"]]["NAME"] = $arD["NAME"];
-			$arLegend[$arD["COUNTRY_ID"]]["SESSIONS"] += $arD["SESSIONS"];
-			$arLegend[$arD["COUNTRY_ID"]]["NEW_GUESTS"] += $arD["NEW_GUESTS"];
-			$arLegend[$arD["COUNTRY_ID"]]["HITS"] += $arD["HITS"];
-			$arLegend[$arD["COUNTRY_ID"]]["C_EVENTS"] += $arD["C_EVENTS"];
+			$arLegend[$arD['COUNTRY_ID']]['NAME'] = $arD['NAME'];
+			$arLegend[$arD['COUNTRY_ID']]['SESSIONS'] = ($arLegend[$arD['COUNTRY_ID']]['SESSIONS'] ?? 0) + $arD['SESSIONS'];
+			$arLegend[$arD['COUNTRY_ID']]['NEW_GUESTS'] = ($arLegend[$arD['COUNTRY_ID']]['NEW_GUESTS'] ?? 0) + $arD['NEW_GUESTS'];
+			$arLegend[$arD['COUNTRY_ID']]['HITS'] = ($arLegend[$arD['COUNTRY_ID']]['HITS'] ?? 0) + $arD['HITS'];
+			$arLegend[$arD['COUNTRY_ID']]['C_EVENTS'] = ($arLegend[$arD['COUNTRY_ID']]['C_EVENTS'] ?? 0) + $arD['C_EVENTS'];
 
-			$arLegend[$arD["COUNTRY_ID"]]["TOTAL_SESSIONS"] = $arD["TOTAL_SESSIONS"];
-			$arLegend[$arD["COUNTRY_ID"]]["TOTAL_NEW_GUESTS"] = $arD["TOTAL_NEW_GUESTS"];
-			$arLegend[$arD["COUNTRY_ID"]]["TOTAL_HITS"] = $arD["TOTAL_HITS"];
-			$arLegend[$arD["COUNTRY_ID"]]["TOTAL_C_EVENTS"] = $arD["TOTAL_C_EVENTS"];
+			$arLegend[$arD['COUNTRY_ID']]['TOTAL_SESSIONS'] = $arD['TOTAL_SESSIONS'];
+			$arLegend[$arD['COUNTRY_ID']]['TOTAL_NEW_GUESTS'] = $arD['TOTAL_NEW_GUESTS'];
+			$arLegend[$arD['COUNTRY_ID']]['TOTAL_HITS'] = $arD['TOTAL_HITS'];
+			$arLegend[$arD['COUNTRY_ID']]['TOTAL_C_EVENTS'] = $arD['TOTAL_C_EVENTS'];
 		}
-		$color_getnext = "";
+		$color_getnext = '';
 		$total = sizeof($arLegend);
 		foreach ($arLegend as $key => $arr)
 		{
-			if ($arCountryColor[$key] <> '')
+			if (($arCountryColor[$key] ?? '') <> '')
 			{
 				$color = $arCountryColor[$key];
 			}
@@ -206,7 +244,7 @@ class CCountry
 				$color = GetNextRGB($color_getnext, $total);
 				$color_getnext = $color;
 			}
-			$arr["COLOR"] = $color;
+			$arr['COLOR'] = $color;
 			$arLegend[$key] = $arr;
 		}
 

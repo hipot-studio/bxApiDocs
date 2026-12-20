@@ -14,7 +14,7 @@ final class VibeBalance extends BaseContent
 
 	public function __construct(?\Closure $provider = null)
 	{
-		$this->provider = $provider ?? static function (): array {
+		$this->provider = $provider ?? static function (bool $preview): array {
 			$userId = (int)CurrentUser::get()->getId();
 			if (
 				($userId > 0 && (new User($userId))->isIntegrator())
@@ -30,9 +30,9 @@ final class VibeBalance extends BaseContent
 				];
 			}
 
-			return (new \Bitrix\Vibecodeconnector\Public\Provider\VibeBalanceProvider())
-				->getForCurrentUser()
-				->toArray();
+			$provider = new \Bitrix\Vibecodeconnector\Public\Provider\VibeBalanceProvider();
+
+			return ($preview ? $provider->getPreviewForCurrentUser() : $provider->getForCurrentUser())->toArray();
 		};
 	}
 
@@ -41,8 +41,8 @@ final class VibeBalance extends BaseContent
 		return 'vibeBalance';
 	}
 
-	public function getConfiguration(): array
+	public function getConfiguration(bool $preview = false): array
 	{
-		return ($this->provider)();
+		return ($this->provider)($preview);
 	}
 }

@@ -159,9 +159,11 @@ class CallUserLogTable extends DataManager
 	 * portal and drops it whole, and a short term alone would go missing on a portal that raised that threshold. A
 	 * row whose call left nothing to index is the one place the term travels alone.
 	 *
-	 * An index that names no owner writes neither, as the rows written before the column: the search reads such a
-	 * row as not filled, and the pass that fills those rows fills it from its journal row
-	 * ({@see \Bitrix\Call\Update\CallUserLogOwnerBackfill}).
+	 * An index that names no owner writes neither, as the rows written before the column, and the search reads such a
+	 * row as not filled. The pass that fills those rows ({@see \Bitrix\Call\Update\CallUserLogOwnerBackfill}) fills
+	 * only the rows written before it is over: once it has finished, nothing attaches it again, and a row without an
+	 * owner written later keeps the whole search on its slow shape. No writer of the module takes this path today:
+	 * the journal names the user of its row as the owner of every index it writes.
 	 */
 	private static function prepareParamsForIndex(\Bitrix\Call\Internals\CallLogIndex $index): array
 	{

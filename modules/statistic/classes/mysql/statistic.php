@@ -1,17 +1,19 @@
 <?php
-require_once($_SERVER["DOCUMENT_ROOT"]."/bitrix/modules/statistic/classes/general/statistic.php");
+require_once $_SERVER['DOCUMENT_ROOT'] . '/bitrix/modules/statistic/classes/general/statistic.php';
 
 class CStatistics extends CAllStatistics
 {
 	public static function CleanUpTableByDate($cleanup_date, $table_name, $date_name)
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
 		if ($cleanup_date <> '')
 		{
-			$stmp = MkDateTime(ConvertDateTime($cleanup_date,"D.M.Y"),"d.m.Y");
+			$stmp = MkDateTime(ConvertDateTime($cleanup_date, 'D.M.Y'), 'd.m.Y');
 			if ($stmp)
 			{
-				$strSql = "DELETE FROM $table_name WHERE $date_name<FROM_UNIXTIME('$stmp')";
+				$dateLiteral = $sqlHelper->convertToDbDateTime(\Bitrix\Main\Type\DateTime::createFromTimestamp($stmp));
+				$strSql = 'DELETE FROM ' . $table_name . ' WHERE ' . $date_name . ' < ' . $dateLiteral;
 				$DB->Query($strSql);
 			}
 		}
@@ -20,7 +22,8 @@ class CStatistics extends CAllStatistics
 	public static function GetSessionDataByMD5($GUEST_MD5)
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$php_session_time = intval(ini_get("session.gc_maxlifetime"));
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$php_session_time = intval(ini_get('session.gc_maxlifetime'));
 		$strSql = "
 			SELECT
 				ID,
@@ -28,10 +31,10 @@ class CStatistics extends CAllStatistics
 			FROM
 				b_stat_session_data
 			WHERE
-				GUEST_MD5 = '".$DB->ForSql($GUEST_MD5)."'
-			and DATE_LAST > DATE_ADD(now(), INTERVAL - $php_session_time SECOND)
+				GUEST_MD5 = '" . $DB->ForSql($GUEST_MD5) . "'
+			and DATE_LAST > " . $sqlHelper->addSecondsToDateTime(-$php_session_time) . '
 			LIMIT 1
-			";
+			';
 		$res = $DB->Query($strSql);
 		return $res;
 	}
@@ -41,26 +44,27 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "PATH_DAYS"));
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'PATH_DAYS'));
 		//$STEPS = intval(COption::GetOptionString("statistic", "MAX_PATH_STEPS"));
-		if ($DAYS>=0)
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_path
-				WHERE DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE DATE_STAT <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR DATE_STAT is null
-			";//STEPS removed due to insert check
+			';//STEPS removed due to insert check
 			$DB->Query($strSql);
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_path_adv
-				WHERE DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE DATE_STAT <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR DATE_STAT is null
-			";//STEPS removed due to insert check
+			';//STEPS removed due to insert check
 			$DB->Query($strSql);
-			if(COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_path");
-				$DB->Query("OPTIMIZE TABLE b_stat_path_adv");
+				self::optimizeTable($DB, 'b_stat_path');
+				self::optimizeTable($DB, 'b_stat_path_adv');
 			}
 		}
 	}
@@ -68,39 +72,41 @@ class CStatistics extends CAllStatistics
 	public static function CleanUpPathCache()
 	{
 		__SetNoKeepStatistics();
-		if (($_SESSION["SESS_NO_AGENT_STATISTIC"] ?? '') != "Y" && !defined("NO_AGENT_STATISTIC"))
+		if (($_SESSION['SESS_NO_AGENT_STATISTIC'] ?? '') != 'Y' && !defined('NO_AGENT_STATISTIC'))
 		{
 			set_time_limit(0);
 			ignore_user_abort(true);
 			$DB = CDatabase::GetModuleConnection('statistic');
-			$php_session_time = intval(ini_get("session.gc_maxlifetime"));
-			$strSql = "
+			$sqlHelper = $DB->getConnection()->getSqlHelper();
+			$php_session_time = intval(ini_get('session.gc_maxlifetime'));
+			$strSql = '
 				DELETE FROM b_stat_path_cache WHERE
-					DATE_HIT < DATE_ADD(now(), INTERVAL - $php_session_time SECOND) or
+					DATE_HIT < ' . $sqlHelper->addSecondsToDateTime(-$php_session_time) . ' or
 					DATE_HIT is null
-					";
+					';
 			$DB->Query($strSql);
 		}
-		return "CStatistics::CleanUpPathCache();";
+		return 'CStatistics::CleanUpPathCache();';
 	}
 
 	public static function CleanUpSessionData()
 	{
 		__SetNoKeepStatistics();
-		if (($_SESSION["SESS_NO_AGENT_STATISTIC"] ?? '') != "Y" && !defined("NO_AGENT_STATISTIC"))
+		if (($_SESSION['SESS_NO_AGENT_STATISTIC'] ?? '') != 'Y' && !defined('NO_AGENT_STATISTIC'))
 		{
 			set_time_limit(0);
 			ignore_user_abort(true);
 			$DB = CDatabase::GetModuleConnection('statistic');
-			$php_session_time = intval(ini_get("session.gc_maxlifetime"));
-			$strSql = "
+			$sqlHelper = $DB->getConnection()->getSqlHelper();
+			$php_session_time = intval(ini_get('session.gc_maxlifetime'));
+			$strSql = '
 				DELETE FROM b_stat_session_data WHERE
-					DATE_LAST < DATE_ADD(now(), INTERVAL - $php_session_time SECOND) or
+					DATE_LAST < ' . $sqlHelper->addSecondsToDateTime(-$php_session_time) . ' or
 					DATE_LAST is null
-					";
+					';
 			$DB->Query($strSql);
 		}
-		return "CStatistics::CleanUpSessionData();";
+		return 'CStatistics::CleanUpSessionData();';
 	}
 
 	public static function CleanUpSearcherDynamic()
@@ -108,51 +114,42 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "SEARCHER_DAYS"));
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'SEARCHER_DAYS'));
 		$SID = 0;
-		if ($DAYS>=0)
+		if ($DAYS >= 0)
 		{
-			$strSql = "
-				SELECT
-					ID,
-					ifnull(DYNAMIC_KEEP_DAYS,'$DAYS') as DYNAMIC_KEEP_DAYS
-				FROM
-					b_stat_searcher
-				";
-			$w = $DB->Query($strSql);
-			while ($wr = $w->Fetch())
+			$searchers = \Bitrix\Statistic\SearcherTable::getList([
+				'select' => ['ID', 'DYNAMIC_KEEP_DAYS'],
+			])->fetchAll();
+			foreach ($searchers as $wr)
 			{
-				$SDAYS = intval($wr["DYNAMIC_KEEP_DAYS"]);
-				$SID = intval($wr["ID"]);
-				$strSql = "
-					SELECT
-						ID,
-						TOTAL_HITS
-					FROM
-						b_stat_searcher_day
-					WHERE
-						SEARCHER_ID = $SID
-						AND DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL $SDAYS DAY)
-				";
-				$z = $DB->Query($strSql);
-				while ($zr=$z->Fetch())
+				$SDAYS = ($wr['DYNAMIC_KEEP_DAYS'] === null) ? $DAYS : intval($wr['DYNAMIC_KEEP_DAYS']);
+				$SID = intval($wr['ID']);
+				$dayFilter = \Bitrix\Main\ORM\Query\Query::filter()
+					->where('SEARCHER_ID', $SID)
+					->whereExpr('%s <= ' . $sqlHelper->addDaysToDateTime(-$SDAYS), ['DATE_STAT'])
+				;
+				$days = \Bitrix\Statistic\SearcherDayTable::getList([
+					'select' => ['ID', 'TOTAL_HITS'],
+					'filter' => $dayFilter,
+				]);
+				while ($zr = $days->fetch())
 				{
-					$ID = $zr["ID"];
-					if (intval($zr["TOTAL_HITS"])>0)
+					$hits = intval($zr['TOTAL_HITS']);
+					if ($hits > 0)
 					{
-						$arFields = Array(
-							"DATE_CLEANUP"	=> $DB->GetNowFunction(),
-							"TOTAL_HITS"	=> "TOTAL_HITS + ".intval($zr["TOTAL_HITS"]),
-							);
-						$DB->Update("b_stat_searcher",$arFields,"WHERE ID='$SID'");
+						\Bitrix\Statistic\SearcherTable::update($SID, [
+							'DATE_CLEANUP' => new \Bitrix\Main\DB\SqlExpression($DB->CurrentTimeFunction()),
+							'TOTAL_HITS' => new \Bitrix\Main\DB\SqlExpression('?# + ' . $hits, 'TOTAL_HITS'),
+						]);
 					}
-					$strSql = "DELETE FROM b_stat_searcher_day WHERE ID='$ID'";
-					$DB->Query($strSql);
+					\Bitrix\Statistic\SearcherDayTable::delete(intval($zr['ID']));
 				}
 			}
-			if (intval($SID)>0 && COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (intval($SID) > 0 && COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_searcher_day");
+				self::optimizeTable($DB, 'b_stat_searcher_day');
 			}
 		}
 	}
@@ -162,23 +159,24 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "EVENT_DYNAMIC_DAYS"));
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'EVENT_DYNAMIC_DAYS'));
 		$EID = 0;
-		if ($DAYS>=0)
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				SELECT
 					ID,
-					ifnull(DYNAMIC_KEEP_DAYS,'".$DAYS."') as DYNAMIC_KEEP_DAYS
+					' . $sqlHelper->getIsNullFunction('DYNAMIC_KEEP_DAYS', "'" . $DAYS . "'") . ' as DYNAMIC_KEEP_DAYS
 				FROM
 					b_stat_event
-				";
+				';
 			$w = $DB->Query($strSql);
 			while ($wr = $w->Fetch())
 			{
-				$EDAYS = intval($wr["DYNAMIC_KEEP_DAYS"]);
-				$EID = intval($wr["ID"]);
-				$strSql = "
+				$EDAYS = intval($wr['DYNAMIC_KEEP_DAYS']);
+				$EID = intval($wr['ID']);
+				$strSql = '
 					SELECT
 						ID,
 						COUNTER,
@@ -186,29 +184,29 @@ class CStatistics extends CAllStatistics
 					FROM
 						b_stat_event_day
 					WHERE
-						EVENT_ID = ".$EID."
-						AND DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL ".$EDAYS." DAY)
-				";
+						EVENT_ID = ' . $EID . '
+						AND DATE_STAT <= ' . $sqlHelper->addDaysToDateTime(-$EDAYS, $sqlHelper->getCurrentDateFunction()) . '
+				';
 				$z = $DB->Query($strSql);
-				while ($zr=$z->Fetch())
+				while ($zr = $z->Fetch())
 				{
-					$ID = $zr["ID"];
-					if (intval($zr["COUNTER"])>0)
+					$ID = $zr['ID'];
+					if (intval($zr['COUNTER']) > 0)
 					{
-						$arFields = Array(
-							"DATE_CLEANUP"	=> $DB->GetNowFunction(),
-							"COUNTER"	=> "COUNTER + ".intval($zr["COUNTER"]),
-							"MONEY"		=> "MONEY + ".doubleval($zr["MONEY"])
-							);
-						$DB->Update("b_stat_event",$arFields,"WHERE ID='$EID'");
+						$arFields = [
+							'DATE_CLEANUP' => $DB->CurrentTimeFunction(),
+							'COUNTER' => 'COUNTER + ' . intval($zr['COUNTER']),
+							'MONEY' => 'MONEY + ' . doubleval($zr['MONEY'])
+						];
+						$DB->Update('b_stat_event', $arFields, 'WHERE ID = ' . $EID);
 					}
-					$strSql = "DELETE FROM b_stat_event_day WHERE ID='$ID'";
+					$strSql = "DELETE FROM b_stat_event_day WHERE ID = '" . $ID . "'";
 					$DB->Query($strSql);
 				}
 			}
-			if (intval($EID)>0 && COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (intval($EID) > 0 && COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_event_day");
+				self::optimizeTable($DB, 'b_stat_event_day');
 			}
 		}
 	}
@@ -218,25 +216,26 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "ADV_DAYS"));
-		if ($DAYS>=0)
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'ADV_DAYS'));
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_adv_day
-				WHERE DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE DATE_STAT <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR DATE_STAT is null
-			";
+			';
 			$DB->Query($strSql);
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_adv_event_day
-				WHERE DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE DATE_STAT <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR DATE_STAT is null
-			";
+			';
 			$DB->Query($strSql);
-			if (COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_adv_day");
-				$DB->Query("OPTIMIZE TABLE b_stat_adv_event_day");
+				self::optimizeTable($DB, 'b_stat_adv_day');
+				self::optimizeTable($DB, 'b_stat_adv_event_day');
 			}
 		}
 	}
@@ -246,18 +245,19 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "PHRASES_DAYS"));
-		if ($DAYS>=0)
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'PHRASES_DAYS'));
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_phrase_list
-				WHERE DATE_HIT <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE DATE_HIT <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR DATE_HIT is null
-			";
+			';
 			$DB->Query($strSql);
-			if(COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_phrase_list");
+				self::optimizeTable($DB, 'b_stat_phrase_list');
 			}
 		}
 	}
@@ -267,18 +267,19 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "REFERER_LIST_DAYS"));
-		if($DAYS>=0)
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'REFERER_LIST_DAYS'));
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_referer_list
-				WHERE DATE_HIT <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE DATE_HIT <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR DATE_HIT is null
-			";
+			';
 			$DB->Query($strSql);
-			if(COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_referer_list");
+				self::optimizeTable($DB, 'b_stat_referer_list');
 			}
 		}
 	}
@@ -288,26 +289,30 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = COption::GetOptionString("statistic", "REFERER_DAYS");
-		$TOP = COption::GetOptionString("statistic", "REFERER_TOP");
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = COption::GetOptionString('statistic', 'REFERER_DAYS');
+		$TOP = COption::GetOptionString('statistic', 'REFERER_TOP');
 		$DAYS = intval($DAYS);
-		if ($DAYS>=0)
+		if ($DAYS >= 0)
 		{
-			$strSql = "SELECT ID FROM b_stat_referer ORDER BY SESSIONS desc LIMIT ".intval($TOP);
+			$strSql = 'SELECT ID FROM b_stat_referer ORDER BY SESSIONS desc LIMIT ' . intval($TOP);
 			$z = $DB->Query($strSql);
-			$str = "0";
-			while ($zr=$z->Fetch()) $str .= ",".$zr["ID"];
-			$strSql = "
+			$str = '0';
+			while ($zr = $z->Fetch())
+			{
+				$str .= ',' . $zr['ID'];
+			}
+			$strSql = '
 				DELETE FROM b_stat_referer
 				WHERE
-					(DATE_LAST <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+					(DATE_LAST <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 					OR DATE_LAST is null)
-					and ID not in ($str)
-					";
+					and ID not in (' . $str . ')
+					';
 			$DB->Query($strSql);
-			if (COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_referer");
+				self::optimizeTable($DB, 'b_stat_referer');
 			}
 		}
 	}
@@ -317,28 +322,29 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$VISIT_DAYS = COption::GetOptionString("statistic", "VISIT_DAYS");
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$VISIT_DAYS = COption::GetOptionString('statistic', 'VISIT_DAYS');
 		$VISIT_DAYS = intval($VISIT_DAYS);
-		if ($VISIT_DAYS>=0)
+		if ($VISIT_DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_page
 				WHERE
-					DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL $VISIT_DAYS DAY)
+					DATE_STAT <= ' . $sqlHelper->addDaysToDateTime(-$VISIT_DAYS, $sqlHelper->getCurrentDateFunction()) . '
 					OR DATE_STAT is null
-				";
+				';
 			$DB->Query($strSql);
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_page_adv
 				WHERE
-					DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL $VISIT_DAYS DAY)
+					DATE_STAT <= ' . $sqlHelper->addDaysToDateTime(-$VISIT_DAYS, $sqlHelper->getCurrentDateFunction()) . '
 					OR DATE_STAT is null
-				";
+				';
 			$DB->Query($strSql);
-			if (COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_page");
-				$DB->Query("OPTIMIZE TABLE b_stat_page_adv");
+				self::optimizeTable($DB, 'b_stat_page');
+				self::optimizeTable($DB, 'b_stat_page_adv');
 			}
 		}
 	}
@@ -348,17 +354,18 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "CITY_DAYS"));
-		if($DAYS >= 0)
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'CITY_DAYS'));
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_city_day
-				WHERE DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
-			";
+				WHERE DATE_STAT <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
+			';
 			$DB->Query($strSql);
-			if (COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_city_day");
+				self::optimizeTable($DB, 'b_stat_city_day');
 			}
 		}
 	}
@@ -368,18 +375,19 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "COUNTRY_DAYS"));
-		if($DAYS >= 0)
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'COUNTRY_DAYS'));
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_country_day
-				WHERE DATE_STAT <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE DATE_STAT <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR DATE_STAT is null
-			";
+			';
 			$DB->Query($strSql);
-			if (COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_country_day");
+				self::optimizeTable($DB, 'b_stat_country_day');
 			}
 		}
 	}
@@ -389,18 +397,19 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "GUEST_DAYS"));
-		if($DAYS>=0)
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'GUEST_DAYS'));
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_guest
-				WHERE LAST_DATE <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE LAST_DATE <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR LAST_DATE is null
-			";
+			';
 			$DB->Query($strSql);
-			if (COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_guest");
+				self::optimizeTable($DB, 'b_stat_guest');
 			}
 		}
 	}
@@ -410,19 +419,20 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "SESSION_DAYS"));
-		if ($DAYS>=0)
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'SESSION_DAYS'));
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_session
-				WHERE DATE_LAST <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE DATE_LAST <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR DATE_LAST is null
-			";
+			';
 			$DB->Query($strSql);
-			if(COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_session");
-				$DB->Query("OPTIMIZE TABLE b_stat_session_data");
+				self::optimizeTable($DB, 'b_stat_session');
+				self::optimizeTable($DB, 'b_stat_session_data');
 			}
 		}
 	}
@@ -432,18 +442,19 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "HIT_DAYS"));
-		if ($DAYS>=0)
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'HIT_DAYS'));
+		if ($DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_hit
-				WHERE DATE_HIT <= DATE_SUB(CURDATE(),INTERVAL $DAYS DAY)
+				WHERE DATE_HIT <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
 				OR DATE_HIT is null
-			";
+			';
 			$DB->Query($strSql);
-			if (COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_hit");
+				self::optimizeTable($DB, 'b_stat_hit');
 			}
 		}
 	}
@@ -453,28 +464,44 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "SEARCHER_HIT_DAYS"));
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'SEARCHER_HIT_DAYS'));
 
-		$strSql = "
-			DELETE FROM b_stat_searcher_hit
-			WHERE HIT_KEEP_DAYS IS NULL
-			AND DATE_HIT <= DATE_SUB(CURDATE(), INTERVAL $DAYS DAY)
-		";
-		$DB->Query($strSql);
+		$hitFilter = \Bitrix\Main\ORM\Query\Query::filter()
+			->whereNull('HIT_KEEP_DAYS')
+			->whereExpr('%s <= ' . $sqlHelper->addDaysToDateTime(-$DAYS), ['DATE_HIT'])
+		;
+		\Bitrix\Statistic\SearcherHitTable::deleteByFilter($hitFilter);
 
-		$strSql = "
-			DELETE sh.* FROM
-			b_stat_searcher s
-			STRAIGHT_JOIN b_stat_searcher_hit sh
-			WHERE s.ID = sh.SEARCHER_ID
-			AND s.HIT_KEEP_DAYS is not null
-			AND sh.DATE_HIT <= DATE_SUB(CURDATE(), INTERVAL s.HIT_KEEP_DAYS DAY)
-		";
-		$DB->Query($strSql);
-
-		if(COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+		// MySQL does not turn a correlated EXISTS into a semijoin before 8.0.16, so keep the join delete there.
+		if ($DB->getConnection()->getType() === 'mysql')
 		{
-			$DB->Query("OPTIMIZE TABLE b_stat_searcher_hit");
+			$strSql = '
+				DELETE sh.* FROM
+				b_stat_searcher s
+				STRAIGHT_JOIN b_stat_searcher_hit sh
+				WHERE s.ID = sh.SEARCHER_ID
+				AND s.HIT_KEEP_DAYS is not null
+				AND sh.DATE_HIT <= ' . $sqlHelper->addDaysToDateTime('-s.HIT_KEEP_DAYS')
+			;
+		}
+		else
+		{
+			$strSql = '
+				DELETE FROM b_stat_searcher_hit x
+				WHERE EXISTS (
+					SELECT 1 FROM b_stat_searcher s
+					WHERE s.ID = x.SEARCHER_ID
+					AND s.HIT_KEEP_DAYS is not null
+					AND x.DATE_HIT <= ' . $sqlHelper->addDaysToDateTime('-s.HIT_KEEP_DAYS') . '
+				)
+			';
+		}
+		$DB->Query($strSql);
+
+		if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
+		{
+			self::optimizeTable($DB, 'b_stat_searcher_hit');
 		}
 	}
 
@@ -483,28 +510,29 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$ADV_GUEST_DAYS = COption::GetOptionString("statistic", "ADV_GUEST_DAYS");
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$ADV_GUEST_DAYS = COption::GetOptionString('statistic', 'ADV_GUEST_DAYS');
 		$ADV_GUEST_DAYS = intval($ADV_GUEST_DAYS);
-		if ($ADV_GUEST_DAYS>=0)
+		if ($ADV_GUEST_DAYS >= 0)
 		{
-			$strSql = "
+			$strSql = '
 				DELETE FROM b_stat_adv_guest WHERE
 				(
-					to_days(now())-to_days(DATE_GUEST_HIT)>=$ADV_GUEST_DAYS or
+					' . \Bitrix\Statistic\Helper\DateHelper::dayDiff($sqlHelper->getCurrentDateTimeFunction(), 'DATE_GUEST_HIT') . '>=' . $ADV_GUEST_DAYS . ' or
 					DATE_GUEST_HIT is null or
-					length(DATE_GUEST_HIT)<=0
+					length(' . $DB->DateToCharFunction('DATE_GUEST_HIT', 'FULL') . ')<=0
 				)
 				and
 				(
-					to_days(now())-to_days(DATE_HOST_HIT)>=$ADV_GUEST_DAYS or
+					' . \Bitrix\Statistic\Helper\DateHelper::dayDiff($sqlHelper->getCurrentDateTimeFunction(), 'DATE_HOST_HIT') . '>=' . $ADV_GUEST_DAYS . ' or
 					DATE_HOST_HIT is null or
-					length(DATE_HOST_HIT)<=0
+					length(' . $DB->DateToCharFunction('DATE_HOST_HIT', 'FULL') . ')<=0
 				)
-			";
+			';
 			$DB->Query($strSql);
-			if(COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+			if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
 			{
-				$DB->Query("OPTIMIZE TABLE b_stat_adv_guest");
+				self::optimizeTable($DB, 'b_stat_adv_guest');
 			}
 		}
 	}
@@ -514,70 +542,93 @@ class CStatistics extends CAllStatistics
 		set_time_limit(0);
 		ignore_user_abort(true);
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$DAYS = intval(COption::GetOptionString("statistic", "EVENTS_DAYS"));
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$DAYS = intval(COption::GetOptionString('statistic', 'EVENTS_DAYS'));
 
-		$strSql = "
+		$strSql = '
 			DELETE FROM b_stat_event_list
 			WHERE KEEP_DAYS IS NULL
-			AND DATE_ENTER <= DATE_SUB(CURDATE(), INTERVAL $DAYS DAY)
-		";
+			AND DATE_ENTER <= ' . $sqlHelper->addDaysToDateTime(-$DAYS, $sqlHelper->getCurrentDateFunction()) . '
+		';
 		$DB->Query($strSql);
 
-		$strSql = "
-			DELETE el.* FROM
-			b_stat_event e
-			STRAIGHT_JOIN b_stat_event_list el
-			WHERE e.ID = el.EVENT_ID
-			AND e.KEEP_DAYS is not null
-			AND el.DATE_ENTER <= DATE_SUB(CURDATE(), INTERVAL e.KEEP_DAYS DAY)
-		";
-		$DB->Query($strSql);
-
-		if(COption::GetOptionString("statistic", "USE_AUTO_OPTIMIZE")=="Y")
+		// MySQL does not turn a correlated EXISTS into a semijoin before 8.0.16, so keep the join delete there.
+		if ($DB->getConnection()->getType() === 'mysql')
 		{
-			$DB->Query("OPTIMIZE TABLE b_stat_event_list");
+			$strSql = '
+				DELETE el.* FROM
+				b_stat_event e
+				STRAIGHT_JOIN b_stat_event_list el
+				WHERE e.ID = el.EVENT_ID
+				AND e.KEEP_DAYS is not null
+				AND el.DATE_ENTER <= '
+					. $sqlHelper->addDaysToDateTime('-e.KEEP_DAYS', $sqlHelper->getCurrentDateFunction())
+			;
+		}
+		else
+		{
+			$strSql = '
+				DELETE FROM b_stat_event_list x
+				WHERE EXISTS (
+					SELECT 1 FROM b_stat_event e
+					WHERE e.ID = x.EVENT_ID
+					AND e.KEEP_DAYS is not null
+					AND x.DATE_ENTER <= '
+						. $sqlHelper->addDaysToDateTime('-e.KEEP_DAYS', $sqlHelper->getCurrentDateFunction()) . '
+				)
+			';
+		}
+		$DB->Query($strSql);
+
+		if (COption::GetOptionString('statistic', 'USE_AUTO_OPTIMIZE') == 'Y')
+		{
+			self::optimizeTable($DB, 'b_stat_event_list');
 		}
 	}
 
 	public static function SetNewDayForSite($SITE_ID=false, $HOSTS=0, $TOTAL_HOSTS=0, $SESSIONS=0, $HITS=0)
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
 
-		if ($SITE_ID===false)
+		if ($SITE_ID === false)
 		{
-			$SITE_ID = "";
-			if (!(defined("ADMIN_SECTION") && ADMIN_SECTION===true) && defined("SITE_ID"))
+			$SITE_ID = '';
+			if (!(defined('ADMIN_SECTION') && ADMIN_SECTION === true) && defined('SITE_ID'))
 			{
 				$SITE_ID = SITE_ID;
 			}
 		}
 		if ($SITE_ID <> '')
 		{
-			$strSql = "SELECT D.ID FROM b_stat_day_site D WHERE D.DATE_STAT=CURDATE() AND SITE_ID = '".$DB->ForSql($SITE_ID, 2)."'";
+			$strSql = 'SELECT D.ID FROM b_stat_day_site D WHERE D.DATE_STAT=' . $sqlHelper->getCurrentDateFunction() . " AND SITE_ID = '" . $DB->ForSql($SITE_ID, 2) . "'";
 			$rs = $DB->Query($strSql);
 			if (!$rs->Fetch())
 			{
-				$arFields = Array(
-					"DATE_STAT"	=> "curdate()",
-					"SITE_ID"	=> "'".$DB->ForSql($SITE_ID, 2)."'",
-					"C_HOSTS"	=> intval($HOSTS),
-					"SESSIONS"	=> intval($SESSIONS),
-					"HITS"		=> intval($HITS),
-					);
-				$ID = $DB->Insert("b_stat_day_site", $arFields, '', false, "", true);
+				$arFields = [
+					'DATE_STAT' => $sqlHelper->getCurrentDateFunction(),
+					'SITE_ID' => "'" . $DB->ForSql($SITE_ID, 2) . "'",
+					'C_HOSTS' => intval($HOSTS),
+					'SESSIONS' => intval($SESSIONS),
+					'HITS' => intval($HITS),
+				];
+				$ID = $DB->Insert('b_stat_day_site', $arFields, '', false, '', true);
 			}
 			//Calculate attentiveness for yesturday
-			$strSql = "
-				SELECT D.ID, ".$DB->DateToCharFunction("D.DATE_STAT","SHORT")." DATE_STAT
+			$strSql = '
+				SELECT D.ID, ' . $DB->DateToCharFunction('D.DATE_STAT', 'SHORT') . ' DATE_STAT
 				FROM b_stat_day_site D
-				WHERE D.DATE_STAT=DATE_SUB(CURDATE(),INTERVAL 1 DAY)
-				AND SITE_ID = '".$DB->ForSql($SITE_ID, 2)."'
+				WHERE D.DATE_STAT=' . $sqlHelper->addDaysToDateTime(-1, $sqlHelper->getCurrentDateFunction()) . "
+				AND SITE_ID = '" . $DB->ForSql($SITE_ID, 2) . "'
 			";
 			$rs = $DB->Query($strSql);
-			if($ar=$rs->Fetch())
+			if ($ar = $rs->Fetch())
 			{
-				$arF = CSession::GetAttentiveness($ar["DATE_STAT"], $SITE_ID);
-				if (is_array($arF)) $DB->Update("b_stat_day_site",$arF,"WHERE ID='".$ar["ID"]."'");
+				$arF = CSession::GetAttentiveness($ar['DATE_STAT'], $SITE_ID);
+				if (is_array($arF))
+				{
+					$DB->Update('b_stat_day_site', $arF, "WHERE ID='" . $ar['ID'] . "'");
+				}
 			}
 		}
 	}
@@ -585,65 +636,90 @@ class CStatistics extends CAllStatistics
 	public static function SetNewDay($HOSTS=0, $TOTAL_HOSTS=0, $SESSIONS=0, $HITS=0, $NEW_GUESTS=0, $GUESTS=0, $FAVORITES=0)
 	{
 		__SetNoKeepStatistics();
-		if ((!isset($_SESSION["SESS_NO_AGENT_STATISTIC"]) || $_SESSION["SESS_NO_AGENT_STATISTIC"]!="Y") && !defined("NO_AGENT_STATISTIC"))
+		if ((!isset($_SESSION['SESS_NO_AGENT_STATISTIC']) || $_SESSION['SESS_NO_AGENT_STATISTIC'] != 'Y') && !defined('NO_AGENT_STATISTIC'))
 		{
 			$DB = CDatabase::GetModuleConnection('statistic');
+			$sqlHelper = $DB->getConnection()->getSqlHelper();
 
-			$strSql = "SELECT D.ID FROM b_stat_day D WHERE D.DATE_STAT=CURDATE()";
+			$strSql = 'SELECT D.ID FROM b_stat_day D WHERE D.DATE_STAT=' . $sqlHelper->getCurrentDateFunction();
 			$rs = $DB->Query($strSql);
-			if(!$rs->Fetch())
+			if (!$rs->Fetch())
 			{
-				$arFields = Array(
-					"DATE_STAT"	=> "curdate()",
-					"C_HOSTS"	=> intval($HOSTS),
-					"SESSIONS"	=> intval($SESSIONS),
-					"GUESTS"	=> intval($GUESTS),
-					"HITS"		=> intval($HITS),
-					"FAVORITES"	=> intval($FAVORITES),
-					"NEW_GUESTS"	=> intval($NEW_GUESTS),
-					);
-				$ID = $DB->Insert("b_stat_day", $arFields, '', false, "", true);
+				$arFields = [
+					'DATE_STAT' => $sqlHelper->getCurrentDateFunction(),
+					'C_HOSTS' => intval($HOSTS),
+					'SESSIONS' => intval($SESSIONS),
+					'GUESTS' => intval($GUESTS),
+					'HITS' => intval($HITS),
+					'FAVORITES' => intval($FAVORITES),
+					'NEW_GUESTS' => intval($NEW_GUESTS),
+				];
+				$ID = $DB->Insert('b_stat_day', $arFields, '', false, '', true);
 			}
 			//Calculate attentiveness for yesturday
-			$strSql = "
-				SELECT D.ID, ".$DB->DateToCharFunction("D.DATE_STAT","SHORT")." DATE_STAT
+			$strSql = '
+				SELECT D.ID, ' . $DB->DateToCharFunction('D.DATE_STAT', 'SHORT') . ' DATE_STAT
 				FROM b_stat_day D
-				WHERE D.DATE_STAT=DATE_SUB(CURDATE(),INTERVAL 1 DAY)
-			";
+				WHERE D.DATE_STAT=' . $sqlHelper->addDaysToDateTime(-1, $sqlHelper->getCurrentDateFunction()) . '
+			';
 			$rs = $DB->Query($strSql);
-			if($ar=$rs->Fetch())
+			if ($ar = $rs->Fetch())
 			{
-				$arF = CSession::GetAttentiveness($ar["DATE_STAT"]);
-				if (is_array($arF)) $DB->Update("b_stat_day",$arF,"WHERE ID='".$ar["ID"]."'");
+				$arF = CSession::GetAttentiveness($ar['DATE_STAT']);
+				if (is_array($arF))
+				{
+					$DB->Update('b_stat_day', $arF, "WHERE ID='" . $ar['ID'] . "'");
+				}
 			}
 		}
-		return "CStatistics::SetNewDay();";
+		return 'CStatistics::SetNewDay();';
 	}
 
 	public static function DBDateAdd($date, $days=1)
 	{
-		return $date." + INTERVAL ".$days." DAY";
+		$sqlHelper = CDatabase::GetModuleConnection('statistic')->getConnection()->getSqlHelper();
+		return $sqlHelper->addDaysToDateTime((int)$days, $date);
 	}
 
 	public static function DBTopSql($strSql, $nTopCount=false)
 	{
-		if($nTopCount===false)
-			$nTopCount = intval(COption::GetOptionString('statistic','RECORDS_LIMIT'));
+		if ($nTopCount === false)
+		{
+			$nTopCount = intval(COption::GetOptionString('statistic', 'RECORDS_LIMIT'));
+		}
 		else
+		{
 			$nTopCount = intval($nTopCount);
-		if($nTopCount>0)
-			return str_replace("/*TOP*/", "", $strSql)."\nLIMIT ".$nTopCount;
+		}
+		if ($nTopCount > 0)
+		{
+			return str_replace('/*TOP*/', '', $strSql) . "\nLIMIT " . $nTopCount;
+		}
 		else
-			return str_replace("/*TOP*/", "", $strSql);
+		{
+			return str_replace('/*TOP*/', '', $strSql);
+		}
 	}
 
 	public static function DBFirstDate($strSql)
 	{
-		return "ifnull(".$strSql.",'1980-01-01')";
+		return 'coalesce(' . $strSql . ",'1980-01-01')";
 	}
 
 	public static function DBDateDiff($date1, $date2)
 	{
-		return "UNIX_TIMESTAMP(".$date1.")-UNIX_TIMESTAMP(".$date2.")";
+		return 'UNIX_TIMESTAMP(' . $date1 . ')-UNIX_TIMESTAMP(' . $date2 . ')';
+	}
+
+	private static function optimizeTable($DB, $tableName)
+	{
+		if ($DB->getConnection()->getType() === 'pgsql')
+		{
+			$DB->Query('VACUUM (ANALYZE) ' . $tableName);
+		}
+		else
+		{
+			$DB->Query('OPTIMIZE TABLE ' . $tableName);
+		}
 	}
 }

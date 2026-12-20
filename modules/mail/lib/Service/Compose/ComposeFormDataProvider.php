@@ -697,7 +697,7 @@ class ComposeFormDataProvider
 	 */
 	protected function loadPreselectedRecipients(array $recipients, bool $updateFromAddressBook): array
 	{
-		return Message::getSelectedRecipientsForDialog($recipients, $updateFromAddressBook)->toArray();
+		return Message::getSelectedRecipientsForDialog($recipients, $updateFromAddressBook, true)->toArray();
 	}
 
 	protected function getCurrentUserId(): int

@@ -8,17 +8,26 @@ use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Integration\Collab\CollabService;
 use Bitrix\Disk\Document\DocumentHandler;
 use Bitrix\Disk\Integration\Bitrix24Manager;
+use Bitrix\Disk\Internal\Enum\Thumbnail\ThumbnailKind;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Integration\AiAssistant\FileChatAvailability;
 use Bitrix\Disk\Internal\Service\Folder\FolderListRowPreloader;
 use Bitrix\Disk\Internal\Service\Folder\StoredFileRecordLoader;
+use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Internal\Service\Thumbnail\ThumbnailKindResolver;
+use Bitrix\Disk\Internal\Service\Thumbnail\ThumbnailQueueService;
+use Bitrix\Disk\Internal\Service\Thumbnail\ThumbnailSettings;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
 use Bitrix\Disk\Public\Features\Favorites;
+use Bitrix\Disk\Public\Features\SearchResultsStreaming;
 use Bitrix\Disk\Public\Provider\FavoriteProvider;
+use Bitrix\Disk\Public\Provider\Thumbnail\ThumbnailProvider;
+use Bitrix\Disk\Public\Provider\Thumbnail\ThumbnailSource;
 use Bitrix\Disk\Public\Service\DockedUpload\UploadOwner;
 use Bitrix\Disk\Public\Service\Favorite\FavoriteOnboardingService;
+use Bitrix\Disk\Realtime\Tags\FolderThumbnailTag;
 use Bitrix\Disk\QuickAccess\FileDataParameterService;
 use Bitrix\Disk\Search\Reindex\BaseObjectIndex;
 use Bitrix\Disk\Search\Reindex\ExtendedIndex;
@@ -45,7 +54,9 @@ use Bitrix\Disk\Public\Enum\RestrictionPolicy;
 use Bitrix\Disk\Public\Enum\RestrictionsAvailabilityState;
 use Bitrix\Disk\Internals\DiskComponent;
 use Bitrix\Disk\File;
+use Bitrix\Disk\FileLink;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\FolderLink;
 use Bitrix\Disk\Internals\SharingTable;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Sharing;
@@ -107,6 +118,7 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 	private const FAVORITES_LOAD_ERROR_HEADER = 'X-Disk-Favorites-Load-Error';
 	// mirrored by the id limit of reloadTileSharingItems in templates/.default/script.js
 	private const TILE_ITEM_IDS_LIMIT = 10;
+	private const ERROR_TRASHCAN_ACCESS_DENIED = 'DISK_FOLDER_LIST_TRASHCAN_ACCESS_DENIED';
 
 	protected $componentId = 'folder_list';
 
@@ -134,6 +146,8 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 	private ?array $analytics = null;
 	private FileDataParameterService $fileDataParameterService;
 	private ?Ui\FolderListFileTypePageCollector $fileTypePageCollector = null;
+	/** @var array<int, array{kind: ThumbnailKind|null, hasPreview: bool}> files of the page by object id */
+	private array $pageThumbnails = [];
 	/** Value of the filter field «Избранные» applied to the list, null when the field is not applied. */
 	private ?string $favoriteFilterValue = null;
 	private bool $isFavoriteLoadError = false;
@@ -465,6 +479,7 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 			'DOCUMENT_HANDLERS' => $this->getDocumentHandlersForCreatingFile(),
 			'STATUS_BIZPROC' => $this->storage->isEnabledBizProc() && Loader::includeModule("bizproc"),
 			'SHOW_SEARCH_NOTICE' => \Bitrix\Main\Config\Option::get('disk', 'needBaseObjectIndex', 'x') !== 'N',
+			'SEARCH_RESULTS_STREAMING_ENABLED' => Feature::isEnabled(SearchResultsStreaming::class),
 			'IS_USER_COLLABER' => $this->isUserCollaber,
 			'COLLABER_TOUR_ON_ADD_BUTTON_ID' => self::COLLABER_TOUR_ON_ADD_BUTTON_ID,
 			'IS_COLLABER_TOUR_ON_ADD_BUTTON_VIEWED' => $this->isCollaberTourOnAddButtonViewed(),
@@ -472,6 +487,10 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 			'ANALYTICS' => $this->analytics,
 			'IS_VIEW_BY_UNIFIED_LINK' => $this->isViewByUnifiedLink,
 		];
+		$this->arResult['TRASHCAN_CLEANER_BOOTSTRAP'] = $this->getTrashCanCleanerBootstrap(
+			!empty($this->arResult['STORAGE']['CAN_EMPTY_TRASH']),
+		);
+		$this->arResult['THUMBNAIL_PULL_TAG'] = $this->subscribeToThumbnails($this->folder);
 
 		$user = $this->getUser();
 		$showObjectUniqueCode = $this->request->getQuery('show_object_code');
@@ -666,13 +685,15 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 				$dataSet['uls'] = $uls;
 			}
 
+			$showFolderInfo = $object instanceof Folder && !$object->isDeleted();
 			$info = [
 				'id' => $row['id'],
 				'name' => $object->getName(),
 				'uniqueCode' => $object instanceof Folder ? $object->getUniqueCode() : null,
 				'isViewByUnifiedLink' => $this->isViewByUnifiedLink,
 				'isFolder' => $object instanceof Folder,
-				'showFolderInfo' => ($object instanceof Folder) && !$object->isDeleted(),
+				'showFolderInfo' => $showFolderInfo,
+				'folderInfoUniqueCode' => $showFolderInfo ? $object->getRealObject()?->getUniqueCode() : null,
 				'isFile' => $object instanceof File,
 				'canDownload' => (bool)$row['attrs']['data-can-download'],
 				'isMailAttachments' => ($object instanceof Folder) && $object->getCode() === SpecificFolder::CODE_FOR_MAIL_ATTACHMENTS,
@@ -686,6 +707,8 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 				'formattedSize' => $row['columns']['FORMATTED_SIZE'],
 				'actions' => $row['actions'],
 				'attributes' => $dataSet,
+				'realObjectId' => (int)$object->getRealObjectId(),
+				'thumbnailKind' => null,
 			];
 
 			if (isset($row['attrs']['data-favorite']))
@@ -695,40 +718,23 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 
 			if ($object instanceof File && TypeFile::isImage($object))
 			{
-				$unifiedLinkGetParam = [];
-
-				if ($this->isViewByUnifiedLink)
-				{
-					$unifiedLinkGetParam = $this->unifiedLinkUrl->addUlsToParams($unifiedLinkGetParam, $objectUls);
-				}
-
-				$quickAccessGetParam = [];
-				if ($info['canDownload'])
-				{
-					$encryptedFileData = $this->fileDataParameterService->getEncryptedFileData($object);
-					if ($encryptedFileData !== null)
-					{
-						$quickAccessGetParam[FileDataParameterService::PARAMETER_NAME] = $encryptedFileData;
-					}
-				}
-
-				$info['image'] = UrlManager::getInstance()->create('disk.api.file.showImage', [
-					'fileId' => $object->getId(),
-					'signature' => ParameterSigner::getImageSignature($object->getId(), 400, 400),
-					'width' => 400,
-					'height' => 400,
-					...$unifiedLinkGetParam,
-					...$quickAccessGetParam,
-				]);
+				$info['image'] = $this->buildImageThumbnailUrl(
+					$object,
+					$this->isViewByUnifiedLink ? $objectUls : null,
+					$info['canDownload'],
+				);
 			}
-			elseif ($object instanceof File && $object->getPreviewId())
+			elseif ($object instanceof File)
 			{
-				$info['image'] = UrlManager::getInstance()->create('disk.api.file.showPreview', [
-					'fileId' => $object->getId(),
-					'signature' => ParameterSigner::getImageSignature($object->getId(), 400, 400),
-					'width' => 400,
-					'height' => 400,
-				]);
+				$previewUrl = $this->buildThumbnailPreviewUrl(
+					$object,
+					$this->isViewByUnifiedLink ? $objectUls : null,
+				);
+				if ($previewUrl !== null)
+				{
+					$info['image'] = $previewUrl;
+					$info['thumbnailKind'] = $this->getPageThumbnailKind($object);
+				}
 			}
 
 			$tileItems[] = $info;
@@ -945,6 +951,11 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 		{
 			$parameters['with'][] = 'LOCK';
 		}
+		if (!$this->isTrashMode())
+		{
+			// a link reads its original for its b_file and unified link support, the page loads them together
+			$parameters['with'][] = 'REAL_OBJECT';
+		}
 
 		$pageRows = [];
 		foreach (Folder::getList($parameters) as $row)
@@ -960,6 +971,7 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 		}
 
 		$this->preloadRowData($pageRows);
+		$this->loadPageThumbnails(array_column($pageRows, 1));
 
 		$rows = [];
 		foreach ($pageRows as [$row, $object])
@@ -1076,6 +1088,7 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 						'id' => 'open',
 						'text' => Loc::getMessage('DISK_FOLDER_LIST_ACT_OPEN'),
 						'icon' => '/bitrix/js/ui/actionpanel/images/ui_icon_actionpanel_open.svg',
+						'actionPanelIcon' => 'go-to-m',
 						'className' => 'disk-folder-list-context-menu-item',
 						'href' => $exportData['OPEN_URL'],
 						'onclick' => "BX.Disk['FolderListClass_{$this->componentId}'].openFolderByContextMenu(this, event, {$objectId}, {
@@ -1094,6 +1107,7 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 						'id' => 'open',
 						'text' => Loc::getMessage('DISK_FOLDER_LIST_ACT_OPEN'),
 						'icon' => '/bitrix/js/ui/actionpanel/images/ui_icon_actionpanel_open.svg',
+						'actionPanelIcon' => 'go-to-m',
 						'className' => 'disk-folder-list-context-menu-item',
 						'href' => $openUrl,
 						'target' => '_blank',
@@ -1667,11 +1681,16 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 				}
 
 				$nameSpecialChars = htmlspecialcharsbx($name);
+				$thumbnailMarkup = $this->buildListThumbnailMarkup(
+					$object,
+					$shouldUseUnifiedLink ? $objectUls : null,
+					$canDownload,
+				);
 
 				$columnName = "
 					<table class=\"bx-disk-object-name\"><tr>
 						<td style=\"width: 45px;\">
-							<div data-object-id=\"{$objectId}\" class=\"bx-file-icon-container-small {$iconClass}\">
+							<div data-object-id=\"{$objectId}\" {$thumbnailMarkup['attributes']} class=\"bx-file-icon-container-small {$iconClass}{$thumbnailMarkup['class']}\">{$thumbnailMarkup['image']}
 								<div id=\"lock-anchor-created-{$objectId}-{$this->componentId}\" {$inlineStyleLockIcon} class=\"js-lock-icon js-disk-locked-document-tooltip disk-locked-document-block-icon-small-list disk-locked-document-block-icon-small-folder\" data-lock-created-by=\"{$lockedBy}\"></div>
 							</div>
 						</td>
@@ -1773,7 +1792,7 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 					'class' => 'js-disk-folder-info-placeholder',
 					'attributes' => [
 						'data-object-id' => $objectId,
-						'data-unique-code' => $object->getUniqueCode(),
+						'data-unique-code' => $object->getRealObject()?->getUniqueCode(),
 					],
 				];
 			}
@@ -1824,6 +1843,211 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 		$grid['ONLY_READ_ACTIONS'] = $onlyRead;
 
 		return $grid;
+	}
+
+	/**
+	 * Reads the thumbnails of the files of the page at once and queues the files still without them.
+	 * A link is shown with the thumbnail of its original and queues the original.
+	 *
+	 * @param BaseObject[] $objects
+	 */
+	private function loadPageThumbnails(array $objects): void
+	{
+		$this->pageThumbnails = [];
+
+		try
+		{
+			$provider = new ThumbnailProvider();
+			$sources = $provider->resolveSources($objects);
+			if (empty($sources))
+			{
+				return;
+			}
+
+			$previewImageIds = $provider->getPreviewImageIds(
+				array_map(static fn(ThumbnailSource $source): int => $source->fileId, $sources),
+			);
+			$kindResolver = new ThumbnailKindResolver();
+			$lazyCandidates = [];
+			foreach ($sources as $objectId => $source)
+			{
+				$kind = $kindResolver->resolve($source->name);
+				$previewImageId = $previewImageIds[$source->fileId] ?? 0;
+				$this->pageThumbnails[$objectId] = [
+					'kind' => $kind,
+					'hasPreview' => $previewImageId > 0,
+				];
+
+				if ($kind !== null && $previewImageId <= 0)
+				{
+					$lazyCandidates[] = [
+						'fileId' => $source->fileId,
+						'objectId' => $source->realObjectId,
+						'name' => $source->name,
+						'size' => $source->size,
+					];
+				}
+			}
+
+			if (!empty($lazyCandidates) && !$this->isTrashMode())
+			{
+				ServiceLocator::getInstance()->get(ThumbnailQueueService::class)->enqueueLazy($lazyCandidates);
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			LoggerFactory::create('thumbnail', feature: 'thumbnail')->error(
+				'Thumbnails of the folder page could not be read: {message}',
+				['message' => $exception->getMessage(), 'folderId' => $this->folder?->getId()],
+			);
+		}
+	}
+
+	/**
+	 * Kind of the thumbnail a file of the page is shown with, null for a file shown with its icon.
+	 */
+	private function getPageThumbnailKind(BaseObject $object): ?string
+	{
+		$thumbnail = $this->pageThumbnails[(int)$object->getId()] ?? null;
+		if ($thumbnail === null || !$thumbnail['hasPreview'])
+		{
+			return null;
+		}
+
+		return $thumbnail['kind']?->value;
+	}
+
+	/**
+	 * @param string|null $uls unified link session the url is opened with
+	 */
+	private function buildThumbnailPreviewUrl(File $object, ?string $uls): ?string
+	{
+		if ($this->getPageThumbnailKind($object) === null)
+		{
+			return null;
+		}
+
+		$params = [
+			'fileId' => $object->getId(),
+			// the content of the version in the url: the browser keeps a thumbnail for a day
+			'contentId' => (int)$object->getFileId(),
+			'signature' => ParameterSigner::getImageSignature($object->getId(), 400, 400),
+			'width' => 400,
+			'height' => 400,
+		];
+		if ($uls !== null)
+		{
+			$params = $this->unifiedLinkUrl->addUlsToParams($params, $uls);
+		}
+
+		$encryptedFileData = $this->fileDataParameterService->getEncryptedFileData($object);
+		if ($encryptedFileData !== null)
+		{
+			$params[FileDataParameterService::PARAMETER_NAME] = $encryptedFileData;
+		}
+
+		return (string)UrlManager::getInstance()->create('disk.api.file.showPreview', $params);
+	}
+
+	/**
+	 * The tile and the list share the size, so they share the resized copy of the image.
+	 *
+	 * @param string|null $uls unified link session the url is opened with
+	 */
+	private function buildImageThumbnailUrl(File $object, ?string $uls, bool $canDownload): Uri
+	{
+		$params = [
+			'fileId' => $object->getId(),
+			// the content of the version in the url: the browser keeps an image for a day
+			'contentId' => (int)$object->getFileId(),
+			'signature' => ParameterSigner::getImageSignature($object->getId(), 400, 400),
+			'width' => 400,
+			'height' => 400,
+		];
+		if ($uls !== null)
+		{
+			$params = $this->unifiedLinkUrl->addUlsToParams($params, $uls);
+		}
+
+		if ($canDownload)
+		{
+			$encryptedFileData = $this->fileDataParameterService->getEncryptedFileData($object);
+			if ($encryptedFileData !== null)
+			{
+				$params[FileDataParameterService::PARAMETER_NAME] = $encryptedFileData;
+			}
+		}
+
+		return UrlManager::getInstance()->create('disk.api.file.showImage', $params);
+	}
+
+	/**
+	 * Markup of the small icon of a file in the list: the thumbnail, or the kind of the thumbnail the icon
+	 * waits for. The page finds the icons of a file and of the links to it by data-real-object-id.
+	 *
+	 * @return array{attributes: string, class: string, image: string}
+	 */
+	private function buildListThumbnailMarkup(File $object, ?string $uls, bool $canDownload): array
+	{
+		$attributes = 'data-real-object-id="' . (int)$object->getRealObjectId() . '"';
+
+		$previewUrl = TypeFile::isImage($object)
+			? $this->buildImageThumbnailUrl($object, $uls, $canDownload)
+			: $this->buildThumbnailPreviewUrl($object, $uls)
+		;
+		if ($previewUrl !== null)
+		{
+			$image = '<img class="disk-folder-list-thumbnail" src="' . htmlspecialcharsbx((string)$previewUrl) . '"'
+				. ' loading="lazy" alt="' . htmlspecialcharsbx((string)$object->getName()) . '">'
+			;
+
+			return [
+				'attributes' => $attributes,
+				'class' => ' disk-folder-list-icon-has-thumbnail',
+				'image' => $image,
+			];
+		}
+
+		$kind = $this->pageThumbnails[(int)$object->getId()]['kind'] ?? null;
+		if ($kind instanceof ThumbnailKind)
+		{
+			$attributes .= ' data-thumbnail-kind="' . $kind->value . '"';
+		}
+
+		return [
+			'attributes' => $attributes,
+			'class' => '',
+			'image' => '',
+		];
+	}
+
+	/**
+	 * The open folder learns about thumbnails getting ready, also when every file of the page already has one:
+	 * a file uploaded into the folder gets its thumbnail later.
+	 *
+	 * @return string|null watch tag the page extends while it is open
+	 */
+	private function subscribeToThumbnails(Folder $folder): ?string
+	{
+		if ($this->isTrashMode())
+		{
+			return null;
+		}
+
+		$isAnyKindEnabled = false;
+		foreach (ThumbnailKind::cases() as $kind)
+		{
+			$isAnyKindEnabled = $isAnyKindEnabled || ThumbnailSettings::isKindEnabled($kind);
+		}
+		if (!$isAnyKindEnabled)
+		{
+			return null;
+		}
+
+		$tag = new FolderThumbnailTag((int)$folder->getRealObjectId());
+		$tag->subscribe((int)CurrentUser::get()->getId());
+
+		return $tag->getName();
 	}
 
 	private function appendBitrixGptMenuAction(array $actions, BaseObject $object): array
@@ -2200,9 +2424,16 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 		$objects = [];
 		$records = [];
 		$versionedFileIds = [];
+		$knownOriginals = [];
 		foreach ($pageRows as [$row, $object])
 		{
 			$objects[] = $object;
+			$original = $this->getJoinedOriginal($row, $object);
+			if ($original !== null)
+			{
+				$knownOriginals[(int)$original->getId()] = $original;
+			}
+
 			$record = StoredFileRecordLoader::fromListingRow($row);
 			if ($record !== null)
 			{
@@ -2214,7 +2445,41 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 			}
 		}
 
-		(new FolderListRowPreloader())->preload($objects, $records, $versionedFileIds);
+		(new FolderListRowPreloader())->preload($objects, $records, $versionedFileIds, $knownOriginals);
+	}
+
+	private function getJoinedOriginal(array $row, BaseObject $object): ?BaseObject
+	{
+		$expectedType = match (true)
+		{
+			$object instanceof FileLink => ObjectTable::TYPE_FILE,
+			$object instanceof FolderLink => ObjectTable::TYPE_FOLDER,
+			default => null,
+		};
+		if ($expectedType === null)
+		{
+			return null;
+		}
+
+		// The page hydrates REAL_OBJECT from a full join. Do not lazy-load absent or mismatched relations.
+		foreach (['ID', 'TYPE', 'NAME', 'FILE_ID', 'SIZE'] as $field)
+		{
+			if (!array_key_exists('REAL_OBJECTREF_' . $field, $row))
+			{
+				return null;
+			}
+		}
+
+		$originalId = (int)$object->getRealObjectId();
+		if ($originalId <= 0 || (int)$row['REAL_OBJECTREF_ID'] !== $originalId
+			|| (int)$row['REAL_OBJECTREF_TYPE'] !== $expectedType)
+		{
+			return null;
+		}
+
+		$original = $object->getRealObject();
+
+		return $original !== null && (int)$original->getId() === $originalId ? $original : null;
 	}
 
 	/**
@@ -3917,10 +4182,95 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 		return [];
 	}
 
-	public function getSteppersAction()
+	/**
+	 * Returns the steppers of the list; the trash can asks with trashMode for the state of its own cleaning too.
+	 * @param Storage|null $storage Storage of the trash can.
+	 * @param bool $trashMode Whether the trash can asks.
+	 * @return array
+	 */
+	public function getSteppersAction(?Storage $storage = null, bool $trashMode = false): array
 	{
+		if (!$trashMode)
+		{
+			return [
+				'html' => Ui\Stepper::getHtml(),
+			];
+		}
+
+		if (!$storage)
+		{
+			$this->errorCollection->addOne(new \Bitrix\Disk\Internals\Error\Error(
+				Loc::getMessage('DISK_BASE_COMPONENT_ERROR_REQUIRED_PARAMETER', ['#PARAM#' => 'storageId']),
+				self::ERROR_REQUIRED_PARAMETER,
+			));
+
+			return [];
+		}
+
+		$securityContext = $storage->getSecurityContext((int)CurrentUser::get()->getId());
+		if (!$storage->getRootObject()?->canDelete($securityContext))
+		{
+			$this->errorCollection->addOne(new \Bitrix\Disk\Internals\Error\Error(
+				Loc::getMessage('DISK_BASE_COMPONENT_ERROR_ACCESS_DENIED'),
+				self::ERROR_TRASHCAN_ACCESS_DENIED,
+			));
+
+			return [];
+		}
+
 		return [
-			'html' => Ui\Stepper::getHtml(),
+			'html' => Ui\Stepper::getHtml(false),
+			'cleaner' => $this->getTrashCanCleanerState($storage),
+		];
+	}
+
+	/**
+	 * The start of the cleaner of the trash can for the script of the page: only a user who may empty it watches it.
+	 * @param bool $canEmptyTrash Whether the user may empty the trash can.
+	 * @return array{enabled: bool, cleaner: array|null}
+	 */
+	private function getTrashCanCleanerBootstrap(bool $canEmptyTrash): array
+	{
+		if (!$this->isTrashMode() || !$canEmptyTrash)
+		{
+			return [
+				'enabled' => false,
+				'cleaner' => null,
+			];
+		}
+
+		return [
+			'enabled' => true,
+			'cleaner' => $this->getTrashCanCleanerState($this->storage),
+		];
+	}
+
+	/**
+	 * The cleaning of the trash can of the storage by the current user, only read. The progress is the one the cleaner
+	 * keeps for all tasks of the owner, so it is given only while a task of this trash can waits or runs.
+	 * @param Storage $storage Storage of the trash can.
+	 * @return array{storageId: int, active: bool, progress: array{steps: int, count: int}|null}
+	 */
+	private function getTrashCanCleanerState(Storage $storage): array
+	{
+		$ownerId = (int)CurrentUser::get()->getId();
+		$storageId = (int)$storage->getId();
+		$isActive = \Bitrix\Disk\Internals\VolumeTable::hasActiveTrashCanTask($ownerId, $storageId);
+
+		$progress = null;
+		$progressInfo = $isActive ? \Bitrix\Disk\Volume\Cleaner::getProgressInfo($ownerId) : null;
+		if (is_array($progressInfo) && isset($progressInfo['steps'], $progressInfo['count']))
+		{
+			$progress = [
+				'steps' => (int)$progressInfo['steps'],
+				'count' => (int)$progressInfo['count'],
+			];
+		}
+
+		return [
+			'storageId' => $storageId,
+			'active' => $isActive,
+			'progress' => $progress,
 		];
 	}
 
@@ -3943,6 +4293,33 @@ class CDiskFolderListComponent extends DiskComponent implements Controllerable
 		{
 			$gridOptions->storeViewSize($viewSize);
 		}
+	}
+
+	/**
+	 * The page went to another folder without a reload. The tile gets only its items from the server then,
+	 * so the page asks here what to listen to for the thumbnails of that folder.
+	 *
+	 * @param int $folderId Folder the page shows now.
+	 * @return array{tag: string|null}|null
+	 */
+	public function subscribeToThumbnailsAction(int $folderId): ?array
+	{
+		$folder = Folder::loadById($folderId);
+		$storage = $folder?->getStorage();
+		if (
+			!$folder instanceof Folder
+			|| !$storage instanceof Storage
+			|| !$folder->canRead($storage->getCurrentUserSecurityContext())
+		)
+		{
+			$this->errorCollection->addOne(new Bitrix\Disk\Internals\Error\Error('Could not find folder.'));
+
+			return null;
+		}
+
+		return [
+			'tag' => $this->subscribeToThumbnails($folder),
+		];
 	}
 
 	/**

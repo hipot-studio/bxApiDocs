@@ -14,6 +14,7 @@ use Bitrix\Main\Entity\EntityCollection;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ORM\Fields\ExpressionField;
 use Bitrix\Main\Type\Date;
+use Bitrix\Main\Type\DateTime;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Throwable;
@@ -25,19 +26,18 @@ use Throwable;
  * part: bot answers and system notifications are not the person's requests and carry another
  * author. A request counts even when the bot did not answer it.
  *
- * The collector keeps one number per metric name, so the seasons live under four names, and the
- * product asked for one more number next to them: the all time count of the person's requests,
- * which is not limited by the period the collector runs for. The request query counts per calendar
- * month, and a season is the sum of its months.
+ * The collector keeps one number per metric name, so the seasons and the period total live under
+ * separate names. The request query counts per calendar month, and both a season and the total are
+ * sums of its months.
  *
  * The most active month of the period lives under PEAK_MONTH_ID as a number 0..12: 1..12 is the month
  * with the most requests, and on a tie the earlier month wins; 0 means the person has the chat but made
- * no requests in the period.
+ * no requests in the period. PEAK_MONTH_TOTAL_ID carries the number of requests in that month.
  *
  * Three states stay distinguishable without a text payload in the storage:
  * - the person never used BitrixGPT: the value rows are not written at all, so a reader tells
  *   "no data" from a real zero by their absence (`findByIdAndUserId()` returns null);
- * - the person has the chat but no requests: the season, all time and peak month rows carry zeros;
+ * - the person has the chat but no requests: the season, period total and peak month rows carry zeros;
  * - the batch failed to calculate: only the *_error row is written with 1, the reason goes to the
  *   log, and the batch is not silently skipped.
  *
@@ -52,10 +52,12 @@ class ChatRequestsProvider implements SummaryProviderInterface
 {
 	public const PROVIDER_ID = 'ai.chat_requests';
 	public const SEASON_ID_PREFIX = self::PROVIDER_ID . '_';
-	/** All time requests of the person, not limited by the period of the collector. */
+	/** Requests of the person in the period of the collector. */
 	public const TOTAL_ID = self::PROVIDER_ID . '_total';
 	/** Most active month of the period, 1..12; 0 when the person has the chat but no requests in it. */
 	public const PEAK_MONTH_ID = self::PROVIDER_ID . '_peak_month';
+	/** Number of requests in the most active month of the period. */
+	public const PEAK_MONTH_TOTAL_ID = self::PROVIDER_ID . '_peak_month_total';
 	/** Flag row: 1 means the batch failed to calculate, so no value rows exist for these people. */
 	public const ERROR_ID = self::PROVIDER_ID . '_error';
 
@@ -121,10 +123,8 @@ class ChatRequestsProvider implements SummaryProviderInterface
 			$chatMap = $this->chatsOfUsers($userIds);
 			$counts = [];
 
-			// The messages of a chunk of the batch chats are read once: the query counts per month, the
-			// period picks its months from those rows, and the all time number is their sum. The all time
-			// card needs the whole history of those chats anyway, so a second pass restricted to the period
-			// would buy nothing but a doubled read.
+			// The messages of a chunk of the batch chats are read once, and the period values are sums of
+			// the monthly rows from that pass.
 			foreach (array_chunk($chatMap['chats'], self::CHAT_LIMIT) as $chatIds)
 			{
 				foreach ($this->countByUsers($userIds, $chatIds) as $userId => $values)
@@ -154,7 +154,7 @@ class ChatRequestsProvider implements SummaryProviderInterface
 
 	/**
 	 * @param int[] $userIds
-	 * @param array<int, array<int|string, int>> $counts month sums keyed 1..12, the total under TOTAL_ID
+	 * @param array<int, array<int, int>> $counts month sums keyed 1..12
 	 * @param array<int, true> $chatUsers
 	 */
 	private function buildCollection(array $userIds, array $counts, array $chatUsers): EntityCollection
@@ -171,9 +171,20 @@ class ChatRequestsProvider implements SummaryProviderInterface
 
 			// The query counts per month, so a season is the sum of its months.
 			$seasonCounts = array_fill_keys(Season::getAll(), 0);
+			$totalCount = 0;
+			$peak = 0;
+			$peakCount = 0;
 			for ($month = 1; $month <= 12; $month++)
 			{
-				$seasonCounts[Season::ofMonth($month)] += $counts[$userId][$month] ?? 0;
+				$monthCount = $counts[$userId][$month] ?? 0;
+				$seasonCounts[Season::ofMonth($month)] += $monthCount;
+				$totalCount += $monthCount;
+				// Strict comparison in ascending order: on a tie the earlier month wins.
+				if ($monthCount > $peakCount)
+				{
+					$peak = $month;
+					$peakCount = $monthCount;
+				}
 			}
 
 			foreach (Season::getAll() as $season)
@@ -185,21 +196,9 @@ class ChatRequestsProvider implements SummaryProviderInterface
 				));
 			}
 
-			$collection->add(new Summary($userId, self::TOTAL_ID, $counts[$userId][self::TOTAL_ID] ?? 0));
-
-			// Strict comparison in ascending order: on a tie the earlier month wins.
-			$peak = 0;
-			$peakCount = 0;
-			for ($month = 1; $month <= 12; $month++)
-			{
-				$monthCount = $counts[$userId][$month] ?? 0;
-				if ($monthCount > $peakCount)
-				{
-					$peak = $month;
-					$peakCount = $monthCount;
-				}
-			}
+			$collection->add(new Summary($userId, self::TOTAL_ID, $totalCount));
 			$collection->add(new Summary($userId, self::PEAK_MONTH_ID, $peak));
+			$collection->add(new Summary($userId, self::PEAK_MONTH_TOTAL_ID, $peakCount));
 		}
 
 		return $collection;
@@ -221,14 +220,13 @@ class ChatRequestsProvider implements SummaryProviderInterface
 
 	/**
 	 * One grouped query per chunk of the batch chats: the messages are counted per author and calendar
-	 * month, and the months of the period and the all time total are both taken from those rows, so the
-	 * messages of those chats are read once. The chat of a message is joined to the relation of the person
-	 * who wrote it, so a request counts only in a chat that person takes part in; the chat type is not
-	 * checked again, because the ids already come from the BitrixGPT chats of the batch.
+	 * month inside the period, so the messages before it are not read. The chat of a message is joined to the
+	 * relation of the person who wrote it, so a request counts only in a chat that person takes part in;
+	 * the chat type is not checked again, because the ids already come from the BitrixGPT chats of the batch.
 	 *
 	 * @param int[] $userIds
 	 * @param int[] $chatIds
-	 * @return array<int, array<int|string, int>> month sums keyed 1..12, the all time total under TOTAL_ID
+	 * @return array<int, array<int, int>> month sums keyed 1..12
 	 */
 	protected function countByUsers(array $userIds, array $chatIds = []): array
 	{
@@ -242,8 +240,14 @@ class ChatRequestsProvider implements SummaryProviderInterface
 			return [];
 		}
 
-		// The period is not in the WHERE clause, because the total is not limited by it: the query groups
-		// by month and the period is applied to those groups below.
+		// The period is cut by whole months, the same rule the rows are sifted by below.
+		$fromBound = new DateTime($this->from->format('Y-m-01'), 'Y-m-d');
+		$toBound = new DateTime($this->to->format('Y-m-01'), 'Y-m-d');
+		if ((int)$this->to->format('j') > 1)
+		{
+			$toBound->add('1 month');
+		}
+
 		$result = MessageTable::query()
 			->setSelect(['AUTHOR_ID', 'YEAR', 'MONTH', 'CNT'])
 			// EXTRACT is understood by both supported databases, unlike YEAR() and MONTH().
@@ -252,6 +256,8 @@ class ChatRequestsProvider implements SummaryProviderInterface
 			->registerRuntimeField('CNT', new ExpressionField('CNT', 'COUNT(%s)', ['ID']))
 			->whereIn('AUTHOR_ID', $userIds)
 			->whereIn('CHAT_ID', $chatIds)
+			->where('DATE_CREATE', '>=', $fromBound)
+			->where('DATE_CREATE', '<', $toBound)
 			->whereColumn('RELATION.USER_ID', 'AUTHOR_ID')
 			->setGroup(['AUTHOR_ID', 'YEAR', 'MONTH'])
 			->exec()
@@ -273,10 +279,9 @@ class ChatRequestsProvider implements SummaryProviderInterface
 			$key = (int)$row['YEAR'] * 12 + $month;
 			$count = (int)$row['CNT'];
 
-			$counts[$userId] ??= array_fill(1, 12, 0) + [self::TOTAL_ID => 0];
-			$counts[$userId][self::TOTAL_ID] += $count;
 			if ($key >= $fromMonth && $key < $toMonth)
 			{
+				$counts[$userId] ??= array_fill(1, 12, 0);
 				$counts[$userId][$month] += $count;
 			}
 		}

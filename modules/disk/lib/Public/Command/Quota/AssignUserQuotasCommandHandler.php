@@ -16,7 +16,7 @@ readonly class AssignUserQuotasCommandHandler
 
 	/**
 	 * @param AssignUserQuotasCommand $command
-	 * @return array{assigned: int[], failed: list<array{userId: int, name: string, code: string}>}
+	 * @return array{assigned: int[], failed: list<array{userId: int, name: string, code: string}>, changedCount: int}
 	 */
 	public function __invoke(AssignUserQuotasCommand $command): array
 	{

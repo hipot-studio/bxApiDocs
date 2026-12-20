@@ -34,6 +34,7 @@ class MessageRowBuilder
 		private readonly SenderPresenter $senderPresenter = new SenderPresenter(),
 		private readonly DatePresenter $datePresenter = new DatePresenter(),
 		private readonly AttachmentsPresenter $attachmentsPresenter = new AttachmentsPresenter(),
+		private readonly array $labelsByMailbox = [],
 	)
 	{
 		$this->bindingsPresenter = new BindingsPresenter($context->crmActivityPermission);
@@ -88,6 +89,7 @@ class MessageRowBuilder
 				$this->avatarConfigs,
 			),
 			'subject' => $this->resolveSubject($item),
+			'labels' => $this->labelsByMailbox[(int)$item['MAILBOX_ID']][$messageId] ?? [],
 			'date' => $this->datePresenter->present($timestamp),
 			'attachments' => $this->attachmentsPresenter->present($item),
 			'hasAttachments' => $this->attachmentsPresenter->hasAttachments($item),

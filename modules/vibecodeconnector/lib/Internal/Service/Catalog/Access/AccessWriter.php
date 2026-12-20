@@ -40,7 +40,7 @@ final class AccessWriter
 
 				$this->accessRepository->grant($catalogItemId, $accessCode);
 
-				return AccessWriteResult::changed(false);
+				return AccessWriteResult::changed();
 			},
 		)->changed;
 	}
@@ -57,7 +57,7 @@ final class AccessWriter
 
 				$this->accessRepository->revoke($catalogItemId, $accessCode);
 
-				return AccessWriteResult::changed(true);
+				return AccessWriteResult::changed([$accessCode]);
 			},
 		)->changed;
 	}
@@ -90,7 +90,7 @@ final class AccessWriter
 
 				$this->accessRepository->setAccess($catalogItemId, $accessCodes);
 
-				return AccessWriteResult::changed(array_diff($currentCodes, $accessCodes) !== []);
+				return AccessWriteResult::changed(array_values(array_diff($currentCodes, $accessCodes)));
 			},
 		);
 	}

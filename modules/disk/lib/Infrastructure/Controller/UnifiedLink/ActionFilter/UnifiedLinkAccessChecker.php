@@ -29,6 +29,7 @@ class UnifiedLinkAccessChecker extends Base
 		private readonly string $argumentName = 'file',
 		private readonly bool $shouldReturn403 = true,
 		private readonly bool $shouldCheckAll = false,
+		private readonly bool $structural = false,
 	)
 	{
 		parent::__construct();
@@ -56,7 +57,11 @@ class UnifiedLinkAccessChecker extends Base
 
 		$resolvedObject = BaseObjectResolver::resolve($baseObject, $version)->getRealObject();
 
-		if ($this->shouldCheckAll)
+		if ($this->structural)
+		{
+			$this->accessLevel = $this->unifiedLinkAccessService->checkStructural($resolvedObject, $attachedObject);
+		}
+		elseif ($this->shouldCheckAll)
 		{
 			$this->accessResult = $this->unifiedLinkAccessService->checkAll($resolvedObject, $attachedObject);
 			$this->accessLevel = $this->accessResult->getMaxAccessLevel();

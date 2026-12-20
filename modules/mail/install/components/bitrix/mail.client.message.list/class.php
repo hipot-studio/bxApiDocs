@@ -8,7 +8,8 @@ use Bitrix\Mail\Helper\MailboxAccess;
 use Bitrix\Mail\Helper\Mailbox\MailboxGridButtonCounterRefreshService;
 use Bitrix\Mail\Helper\Mailbox\MailboxGridCounterAggregator;
 use Bitrix\Mail\Helper\MailboxDirectoryHelper;
-use Bitrix\Mail\Internal\Service\FavoritesCountersService;
+use Bitrix\Mail\Internal\Service\FolderRoleMap;
+use Bitrix\Mail\Internal\Service\FolderRoleMapReader;
 use Bitrix\Mail\Internal\Service\MailboxCountersService;
 use Bitrix\Mail\Internal\Repository\DraftRepository;
 use Bitrix\Mail\Internal\Service\Draft\DraftService;
@@ -30,6 +31,7 @@ use Bitrix\Mail\Helper\AnalyticsHelper;
 use Bitrix\Mail\Helper\Label\LabelsFeature;
 use Bitrix\Mail\Helper\Message\Loader\MessageFilter;
 use Bitrix\Mail\Helper\Message\Loader\MessageLoader;
+use Bitrix\Mail\Internal\Service\Label\LabelColor;
 use Bitrix\Mail\Internal\Service\Label\LabelService;
 use Bitrix\Mail\Internal\Service\Mailbox\Avatar\AvatarService;
 use Bitrix\Mail\MessageView\AvatarManager;
@@ -100,6 +102,11 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 	private ?bool $hasAccessToMessageDelete = null;
 
 	private bool $isAllMailMode = false;
+	/**
+	 * @var array{0: int[], 1: bool, 2: FolderRoleMap}|null The mailboxes the roles were read for, whether
+	 * the map carries the all mail set, and the roles.
+	 */
+	private ?array $folderRoles = null;
 	private bool $isDraftMode = false;
 	private bool $isScheduledMode = false;
 
@@ -480,7 +487,8 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 
 		$mailboxIdsForFilter = $this->getMailboxIdsForFilter();
 
-		if ($this->isAllMailMode)
+		// the section spans every folder of the mailboxes, so the folder set of the mode gives way to it
+		if ($this->isAllMailMode && !$this->isFavoritesSectionActive())
 		{
 			$this->applyAllMailFilter($filterData, $mailboxIdsForFilter);
 		}
@@ -534,6 +542,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 					$this->isListImprovementsEnabled() ? $userId : null,
 					withAttachmentsStack: $this->isListImprovementsEnabled(),
 				);
+				$this->applyFavoritesFolderScopes($filter);
 				$items = MessageLoader::getMessageList($filter, $pageNavigation);
 				$this->arResult['ROWS'] = $this->getRows($items, $pageNavigation);
 				if ($this->shouldShowUndoSendProjections($filterData, $pageNavigation))
@@ -592,13 +601,6 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			$this->arResult['DIRECTORY_HIERARCHY_WITH_UNSEEN_MAIL_COUNTERS'] = $this->getDirectoryHierarchyForContextMenuAction($this->mailbox['ID']);
 			$this->arResult['DIRS_WITH_UNSEEN_MAIL_COUNTERS'] = $this->mailboxHelper->getDirsWithUnseenMailCounters();
 		}
-
-		// Scoped by the very mailboxes of the selection, so entering the section without a reload shows
-		// the number of the list it opens.
-		$this->arResult['favoritesUnread'] = $this->isFavoritesSectionReachable($canFetchMessages)
-			? (new FavoritesCountersService())->countUnread($userId, $mailboxIdsForFilter)
-			: 0
-		;
 
 		if ($this->request->getPost('errorMessage'))
 		{
@@ -1456,6 +1458,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			labelsEnabled: !empty($this->arResult['LABELS_ENABLED']),
 			crmActivityPermission: (bool)$this->arResult['userHasCrmActivityPermission'],
 			savedFilter: $savedFilter,
+			messageDeleteAllowed: Mail\Helper\MailAccess::hasUserAccessToMessageDeletion($userId),
 		);
 	}
 
@@ -1564,6 +1567,10 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		$dateLastOpening = makeTimeStamp($this->getDateLastOpening($this->mailbox['ID']));
 
 		$availableSourceDirs = AnalyticsHelper::getAvailableDirsForAnalytics();
+		// all mail mixes mailboxes, and one path may be the spam of one mailbox and an ordinary folder of
+		// another, so its rows ask the folders of their own mailboxes
+		$folderRoles = $this->isAllMailMode ? $this->getFolderRoles() : null;
+		$messageLabels = $this->prepareMessageLabels($items);
 		foreach ($items as $item)
 		{
 			$url = \CComponentEngine::makePathFromTemplate(
@@ -1616,7 +1623,19 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 
 			$fieldDateInTimeStamp = makeTimeStamp($item['INTERNALDATE'] ?? $item['FIELD_DATE']);
 			$openMessageScript = $onclickEventOpenMessageMethod . $onclickOpenMessageViewMethod;
-			$dir = $this->mailboxHelper->getDirsHelper()->getDirByHash($item['DIR_MD5']);
+			if ($folderRoles !== null)
+			{
+				$rowMailboxId = (int)$item['MAILBOX_ID'];
+				$dirMd5 = (string)$item['DIR_MD5'];
+				$isSpamDir = $folderRoles->isSpam($rowMailboxId, $dirMd5);
+				$isFavoriteAvailable = !$folderRoles->isExcluded($rowMailboxId, $dirMd5);
+			}
+			else
+			{
+				$dir = $this->mailboxHelper->getDirsHelper()->getDirByHash($item['DIR_MD5']);
+				$isSpamDir = $dir !== null && $dir->isSpam();
+				$isFavoriteAvailable = $this->isFavoriteAvailableInDir($dir);
+			}
 
 			$avatarKey = AvatarManager::getAvatarKeyByString($item['FIELD_FROM']);
 			$isOutgoing = $this->isOutgoingMessage($item);
@@ -1635,14 +1654,18 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			// place in the sender cell and does not keep the column alive for itself
 			if ($this->isListImprovementsEnabled())
 			{
-				$columns['FAVORITE'] = $this->buildFavoriteCell($item, $dir);
+				$columns['FAVORITE'] = $this->buildFavoriteCell($item, $isFavoriteAvailable);
 			}
 			$columns['FROM'] = $this->buildFromCell(
 				$item,
 				$this->getSenderColumnCell($avatarParams) . $this->buildSenderLinks($sourceField, $openMessageScript),
-				$dir !== null && $dir->isSpam(),
+				$isSpamDir,
 			);
-			$columns['SUBJECT'] = $this->buildSubjectCell($item, $openMessageScript);
+			$columns['SUBJECT'] = $this->buildSubjectCell(
+				$item,
+				$openMessageScript,
+				$messageLabels[(int)($item['MESSAGE_ID'] ?? 0)] ?? [],
+			);
 			$columns['DATE'] = $this->buildDateCell($item, (int)$fieldDateInTimeStamp);
 
 			$taskUri = new Uri(
@@ -1868,16 +1891,6 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		;
 	}
 
-	/**
-	 * The section is reachable while the improvements are on and the screen has messages to enter it
-	 * with: the drafts screen has no section, and a list emptied by the license restriction has nothing
-	 * to show in it. Where it is unreachable the counter of the section is not asked for at all.
-	 */
-	private function isFavoritesSectionReachable(bool $canFetchMessages): bool
-	{
-		return $this->isListImprovementsEnabled() && !$this->isDraftMode && $canFetchMessages;
-	}
-
 	private function getMailboxIdsForFilter(): array
 	{
 		return $this->isAllMailMode
@@ -1928,13 +1941,48 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		unset($filterData['DIR'], $filterData['LABEL_ID']);
 
 		$filterData['IS_FAVORITE'] = 'Y';
-		$filterData['EXCLUDE_MD5_DIRS'] = MailboxDirectoryHelper::getSpamAndTrashDirsMd5ForMailboxes(
-			$this->getMailboxIdsForFilter(),
-		);
 		// no preset carries the section, so MessageFilter has to be told the filter is applied
 		$filterData['FILTER_APPLIED'] = 'Y';
 
 		return $filterData;
+	}
+
+	/**
+	 * The folders of the section are named per mailbox, since a path that holds a role in one mailbox may
+	 * be an ordinary folder of another: the all mail screen keeps the all mail set of each mailbox, the
+	 * screen of one mailbox leaves out its spam and trash.
+	 */
+	private function applyFavoritesFolderScopes(MessageFilter $filter): void
+	{
+		if (!$this->isFavoritesSectionActive())
+		{
+			return;
+		}
+
+		$filter->addDirectoryScopes(...$this->getFolderRoles()->favoritesScopes($this->isAllMailMode));
+	}
+
+	/**
+	 * The spam and the bin of every mailbox of the selection, read once per request by one query. The all
+	 * mail set is read along only for the favorites section of the all mail screen, whose filter is scoped
+	 * by it; the flags of its rows take the same map.
+	 */
+	private function getFolderRoles(): FolderRoleMap
+	{
+		$mailboxIds = array_map('intval', $this->getMailboxIdsForFilter());
+		$withAllMailSet = $this->isAllMailMode && $this->isFavoritesSectionActive();
+		if (
+			$this->folderRoles === null
+			|| $this->folderRoles[0] !== $mailboxIds
+			|| $this->folderRoles[1] !== $withAllMailSet
+		)
+		{
+			$reader = new FolderRoleMapReader();
+			$folderRoles = $withAllMailSet ? $reader->read($mailboxIds) : $reader->readSpamAndTrash($mailboxIds);
+			$this->folderRoles = [$mailboxIds, $withAllMailSet, $folderRoles];
+		}
+
+		return $this->folderRoles[2];
 	}
 
 	private function isUnseen(array $item): bool
@@ -1952,14 +2000,21 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		return implode(' ', $classes);
 	}
 
+	/**
+	 * Sent by the mailbox of the row itself: in all mail that need not be the mailbox of the screen.
+	 * The address of the mailbox is the normalized one of the list of mailboxes, not the raw column.
+	 */
 	private function isOutgoingMessage(array $item): bool
 	{
+		$rowMailbox = $this->arResult['MAILBOXES'][(int)$item['MAILBOX_ID']] ?? $this->mailbox;
+		$mailboxEmail = (string)($rowMailbox['EMAIL'] ?? '');
+
 		foreach (Message::parseAddressList($item['FIELD_FROM']) as $candidate)
 		{
 			$address = new Address($candidate);
 			if ($address->validate())
 			{
-				return $address->getEmail() === $this->mailbox['EMAIL'];
+				return $address->getEmail() === $mailboxEmail;
 			}
 		}
 
@@ -1971,9 +2026,9 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 	 * star at all, so the cell can well come out empty - but the unseen dot never rides here: it
 	 * belongs to the sender cell, which no column set can take out of the row.
 	 */
-	private function buildFavoriteCell(array $item, ?Mail\Internals\Entity\MailboxDirectory $dir): string
+	private function buildFavoriteCell(array $item, bool $isFavoriteAvailable): string
 	{
-		$favorite = $this->isListImprovementsEnabled() && $this->isFavoriteAvailableInDir($dir)
+		$favorite = $this->isListImprovementsEnabled() && $isFavoriteAvailable
 			? $this->buildFavoriteButton($item)
 			: ''
 		;
@@ -2001,7 +2056,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 
 		return '<button type="button" class="mail-msg-list-favorite' . ($isFavorite ? ' --active' : '')
 			. '" data-role="mail-list-favorite" data-testid="mail-list-favorite-btn"'
-			. ' data-favorite-id="' . $item['ID'] . '"'
+			. ' data-favorite-id="' . htmlspecialcharsbx($item['ID'], ENT_QUOTES) . '"'
 			. ' aria-pressed="' . ($isFavorite ? 'true' : 'false') . '"'
 			. ' aria-label="' . htmlspecialcharsbx(Loc::getMessage('MAIL_MESSAGE_LIST_FAVORITE_LABEL'), ENT_QUOTES)
 			. '"><span class="mail-msg-list-favorite__icon"></span></button>';
@@ -2058,7 +2113,167 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		return implode((string)Loc::getMessage('MAIL_MESSAGE_SEPARATOR_OF_NAMES_AND_EMAILS_IN_LISTS'), $values);
 	}
 
-	private function buildSubjectCell(array $item, string $openMessageScript): string
+	/**
+	 * Labels of the whole page at once, grouped the way the rows ask for them. Messages of one page
+	 * can belong to different mailboxes in the all-mail mode, and bindings are kept per mailbox.
+	 *
+	 * @return array<int, array<int, array>> Label records by message id.
+	 */
+	private function prepareMessageLabels(array|int|float|string|bool|null $items): array
+	{
+		if (!is_array($items) || $items === [] || empty($this->arResult['LABELS_ENABLED']))
+		{
+			return [];
+		}
+
+		$labelsById = [];
+		foreach (($this->arResult['LABELS'] ?? []) as $label)
+		{
+			$labelsById[(int)($label['id'] ?? 0)] = $label;
+		}
+
+		if ($labelsById === [])
+		{
+			return [];
+		}
+
+		$idsByMailbox = [];
+		foreach ($items as $item)
+		{
+			$messageId = (int)($item['MESSAGE_ID'] ?? 0);
+			$mailboxId = (int)($item['MAILBOX_ID'] ?? 0);
+			if ($messageId > 0 && $mailboxId > 0)
+			{
+				$idsByMailbox[$mailboxId][] = $messageId;
+			}
+		}
+
+		$userId = (int)Main\Engine\CurrentUser::get()->getId();
+		$service = new LabelService();
+		$byMessage = [];
+		foreach ($service->getLabelIdsByMailboxMessages($userId, $idsByMailbox) as $mailboxId => $messages)
+		{
+			foreach ($messages as $messageId => $labelIds)
+			{
+				foreach ($labelIds as $labelId)
+				{
+					if (isset($labelsById[$labelId])
+						&& in_array((int)($labelsById[$labelId]['mailboxId'] ?? 0), [0, $mailboxId], true))
+					{
+						$byMessage[$messageId][] = $labelsById[$labelId];
+					}
+				}
+			}
+		}
+
+		return $byMessage;
+	}
+
+	/**
+	 * The labels of a message stand in front of its subject, where the eye meets them before it starts
+	 * reading. The color is carried by the indicator and the name by the text, so a label stays
+	 * readable where colors are not told apart.
+	 */
+	/**
+	 * The mailbox a label is pinned to; a label of every mailbox at once has none to name.
+	 */
+	private function labelMailboxName(int $mailboxId): string
+	{
+		if ($mailboxId <= 0)
+		{
+			return '';
+		}
+
+		foreach (($this->arResult['MAILBOXES'] ?? []) as $mailbox)
+		{
+			if ((int)($mailbox['ID'] ?? 0) === $mailboxId)
+			{
+				return (string)($mailbox['NAME'] ?? '');
+			}
+		}
+
+		return '';
+	}
+
+	private function buildLabelsBlock(array $labels, string $messageId): string
+	{
+		if ($labels === [])
+		{
+			return '';
+		}
+
+		$visibleChips = '';
+		$hiddenChips = '';
+		$hiddenNames = [];
+		$visibleCount = 0;
+		foreach ($labels as $label)
+		{
+			$name = (string)($label['name'] ?? '');
+			if ($name === '')
+			{
+				continue;
+			}
+
+			$labelId = (int)($label['id'] ?? 0);
+			$colorClass = LabelColor::resolve((string)($label['color'] ?? ''))->value;
+			$filterAria = (string)Loc::getMessage('MAIL_MESSAGE_LIST_LABEL_FILTER_ARIA', ['#NAME#' => $name]);
+			// Label names repeat between mailboxes by design, and in the all-mail list two of them stand
+			// side by side: the hint says which mailbox this one belongs to.
+			$hint = $name;
+			if ($this->isAllMailMode)
+			{
+				$mailboxName = $this->labelMailboxName((int)($label['mailboxId'] ?? 0));
+				if ($mailboxName !== '')
+				{
+					$hint = (string)Loc::getMessage(
+						'MAIL_MESSAGE_LIST_LABEL_OF_MAILBOX',
+						['#NAME#' => $name, '#MAILBOX#' => $mailboxName],
+					);
+				}
+			}
+			// A label is the way into the list of what wears it: the same filter the left menu applies.
+			$chip = '<button type="button" class="mail-msg-list-label-chip"'
+				. ' data-testid="mail-list-label-chip"'
+				. ' title="' . htmlspecialcharsbx($hint, ENT_QUOTES) . '"'
+				. ' aria-label="' . htmlspecialcharsbx($filterAria, ENT_QUOTES) . '"'
+				. ' onclick="event.stopPropagation(); BX.Mail.Home.LeftMenuNode?.selectLabel(' . $labelId . ');">'
+				. '<span class="mail-label-color-indicator --' . $colorClass . '" aria-hidden="true"></span>'
+				. '<span class="mail-msg-list-label-chip-text">' . htmlspecialcharsbx($name) . '</span>'
+				. '</button>';
+			if ($visibleCount < 2)
+			{
+				$visibleChips .= $chip;
+				$visibleCount++;
+			}
+			else
+			{
+				$hiddenChips .= $chip;
+				$hiddenNames[] = $name;
+			}
+		}
+
+		if ($hiddenNames !== [])
+		{
+			$hiddenPanelId = htmlspecialcharsbx('mail-list-label-hidden-' . $messageId, ENT_QUOTES);
+			$visibleChips .= '<span class="mail-msg-list-label-overflow">'
+				. '<button type="button" class="mail-msg-list-label-more" data-testid="mail-list-label-more"'
+				. ' aria-label="' . htmlspecialcharsbx(implode(', ', $hiddenNames), ENT_QUOTES) . '"'
+				. ' aria-controls="' . $hiddenPanelId . '"'
+				. ' aria-expanded="false"'
+				. ' onclick="event.stopPropagation(); const panel = this.nextElementSibling;'
+				. ' panel.hidden = !panel.hidden; this.setAttribute(\'aria-expanded\', String(!panel.hidden));">'
+				. '+' . count($hiddenNames) . '</button>'
+				. '<span id="' . $hiddenPanelId . '" class="mail-msg-list-label-hidden"'
+				. ' data-testid="mail-list-label-hidden" hidden>'
+				. $hiddenChips . '</span></span>';
+		}
+
+		return $visibleChips === ''
+			? ''
+			: '<span class="mail-msg-list-labels" data-testid="mail-list-labels">' . $visibleChips . '</span>';
+	}
+
+	private function buildSubjectCell(array $item, string $openMessageScript, array $labels = []): string
 	{
 		$subject = htmlspecialcharsbx($this->getSubjectText($item), ENT_QUOTES);
 
@@ -2073,17 +2288,11 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		if ($this->isListImprovementsEnabled())
 		{
 			$attachments = $this->buildAttachmentsBlock($item);
+			// a summary that is not there yet, or arrived without a single live file, may never bring
+			// the chips, so the row keeps the plain sign of attachments
 			if ($attachments === '' && $this->hasAttachments($item))
 			{
-				// a summary that arrived without a single live file promises nothing more
-				if ($this->isAttachmentsSummaryLoaded($item))
-				{
-					$icon = $this->buildAttachmentIcon();
-				}
-				else
-				{
-					$attachments = $this->buildLoadingAttachmentsBlock();
-				}
+				$icon = $this->buildAttachmentIcon();
 			}
 		}
 		elseif ($this->hasAttachments($item))
@@ -2096,10 +2305,14 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 			. $subject . '">' . $subject . '</a>'
 		;
 
-		// the paperclip shares the line with the subject, the row of files keeps its own line below
-		$subjectLine = $icon === ''
+		// the labels and the paperclip share the line with the subject, the row of files keeps its own
+		// line below
+		$labelsBlock = $this->buildLabelsBlock($labels, (string)$item['ID']);
+		$subjectLine = ($icon === '' && $labelsBlock === '')
 			? $subjectLink
-			: '<span class="mail-msg-list-subject-line mail-msg-list-cell-flex">' . $subjectLink . $icon . '</span>'
+			: '<span class="mail-msg-list-subject-line mail-msg-list-cell-flex">'
+				. $labelsBlock . $subjectLink . $icon
+				. '</span>'
 		;
 
 		return '<div class="' . $this->buildCellClassList($item, $classes) . '">'
@@ -2186,11 +2399,6 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		return '<div class="mail-msg-list-attachments" data-testid="mail-list-attachments">' . $chips . '</div>';
 	}
 
-	private function isAttachmentsSummaryLoaded(array $item): bool
-	{
-		return is_array($item['__attachments_stack'] ?? null);
-	}
-
 	private function hasAttachments(array $item): bool
 	{
 		$options = is_array($item['OPTIONS'] ?? null) ? $item['OPTIONS'] : [];
@@ -2203,22 +2411,7 @@ class CMailClientMessageListComponent extends CBitrixComponent implements Contro
 		$hint = htmlspecialcharsbx(Loc::getMessage('MAIL_MESSAGE_LIST_ATTACH_ICON_HINT'), ENT_QUOTES);
 
 		return '<span class="mail-msg-list-attach-icon" role="img" data-testid="mail-list-attach-icon"'
-			. ' title="' . $hint . '"></span>';
-	}
-
-	/**
-	 * The summary of the files arrives after the message itself, so until then their row is held by
-	 * a chip that only says so: it leads nowhere and opens nothing.
-	 */
-	private function buildLoadingAttachmentsBlock(): string
-	{
-		$text = htmlspecialcharsbx(Loc::getMessage('MAIL_MESSAGE_LIST_ATTACHMENT_LOADING'), ENT_QUOTES);
-
-		return '<div class="mail-msg-list-attachments" data-testid="mail-list-attachments">'
-			. '<span class="mail-msg-list-attachment-chip --loading" data-testid="mail-list-attachment-chip-loading">'
-			. $text
-			. '</span>'
-			. '</div>';
+			. ' title="' . $hint . '" aria-label="' . $hint . '"></span>';
 	}
 
 	private function buildAttachmentChip(array $icon): string

@@ -14,7 +14,8 @@ final class RestoreFileVersionTool extends BaseDiskTool
 	public function getDescription(): string
 	{
 		return 'Restores one exact Disk file from one version by versionId or an unambiguous versionDate. '
-			. 'Shared or foreign files require confirmation of the current server preview.';
+			. 'Shared or foreign files require confirmation of the current server preview.'
+			. ' Select the file by fileId or fileUniqueCode.';
 	}
 
 	public function getInputSchema(): array
@@ -23,6 +24,7 @@ final class RestoreFileVersionTool extends BaseDiskTool
 			'type' => 'object',
 			'properties' => [
 				'fileId' => ['type' => 'integer', 'minimum' => 1],
+				'fileUniqueCode' => $this->uniqueCodeSchema(),
 				'versionId' => ['type' => 'integer', 'minimum' => 1],
 				'versionDate' => [
 					'type' => 'string',
@@ -31,7 +33,6 @@ final class RestoreFileVersionTool extends BaseDiskTool
 				],
 				'confirmed' => ['type' => 'boolean', 'default' => false],
 			],
-			'required' => ['fileId'],
 			'additionalProperties' => false,
 		];
 	}
@@ -39,13 +40,15 @@ final class RestoreFileVersionTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$fileSelector = $this->requiredObjectSelectorArg($args, 'fileId', 'fileUniqueCode');
 
 		return $this->getDiskService()->restoreFileVersion(
 			$userId,
-			$this->intArg($args, 'fileId') ?? 0,
+			$fileSelector?->id ?? 0,
 			$this->intArg($args, 'versionId'),
 			$this->stringArg($args, 'versionDate'),
 			$this->boolArg($args, 'confirmed'),
+			$fileSelector->usesUniqueCode() ? $fileSelector : null,
 		);
 	}
 }

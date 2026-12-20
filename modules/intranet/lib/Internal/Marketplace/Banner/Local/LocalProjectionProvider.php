@@ -6,7 +6,9 @@ namespace Bitrix\Intranet\Internal\Marketplace\Banner\Local;
 
 use Bitrix\Intranet\Internal\Integration\Market\BannerStateProvider as MarketBannerStateProvider;
 use Bitrix\Intranet\Internal\Integration\Rest\BannerStateProvider as RestBannerStateProvider;
+use Bitrix\Intranet\Internal\Integration\Ui\CopilotService;
 use Bitrix\Intranet\Internal\Marketplace\Banner\BannerProjection;
+use Bitrix\Main\Application;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Market\Link;
 
@@ -23,16 +25,22 @@ final class LocalProjectionProvider
 	private readonly string $marketUrl;
 	private readonly MarketBannerStateProvider $marketStateProvider;
 	private readonly RestBannerStateProvider $restStateProvider;
+	private readonly bool $isCis;
+	private readonly ?string $copilotName;
 
 	public function __construct(
 		?string $marketUrl = null,
 		?MarketBannerStateProvider $marketStateProvider = null,
 		?RestBannerStateProvider $restStateProvider = null,
+		?bool $isCis = null,
+		?string $copilotName = null,
 	)
 	{
 		$this->marketUrl = $marketUrl ?? Link::getDir(self::LINK_SOURCE);
 		$this->marketStateProvider = $marketStateProvider ?? new MarketBannerStateProvider();
 		$this->restStateProvider = $restStateProvider ?? new RestBannerStateProvider();
+		$this->isCis = $isCis ?? Application::getInstance()->getLicense()->isCis();
+		$this->copilotName = $copilotName;
 	}
 
 	/**
@@ -124,12 +132,21 @@ final class LocalProjectionProvider
 			$state,
 			self::SOURCE,
 			$state,
-			(string)Loc::getMessage('INTRANET_MARKETPLACE_BANNER_TITLE'),
+			$this->getTitle(),
 			$this->getDescription($state, $hasInstalledApps),
 			$actionType,
 			(string)Loc::getMessage($buttonPhrasePrefix . '_BUTTON'),
 			$actionUrl,
 		);
+	}
+
+	private function getTitle(): string
+	{
+		$messageId = $this->isCis
+			? 'INTRANET_MARKETPLACE_BANNER_TITLE'
+			: 'INTRANET_MARKETPLACE_BANNER_TITLE_WEST';
+
+		return (string)Loc::getMessage($messageId);
 	}
 
 	private function getDescription(string $state, bool $hasInstalledApps): string
@@ -143,6 +160,9 @@ final class LocalProjectionProvider
 				: 'INTRANET_MARKETPLACE_BANNER_APPLICATIONS_DESCRIPTION',
 		};
 
-		return (string)Loc::getMessage($messageId);
+		return (string)Loc::getMessage(
+			$messageId,
+			['#COPILOT_NAME#' => $this->copilotName ?? CopilotService::getName()],
+		);
 	}
 }

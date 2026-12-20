@@ -3,6 +3,7 @@
 namespace Bitrix\AI\SharePrompt\Repository;
 
 use Bitrix\AI\BaseRepository;
+use Bitrix\AI\Model\EmojiTextStorage;
 use Bitrix\AI\Model\PromptCategoryTable;
 use Bitrix\AI\Model\PromptTable;
 use Bitrix\AI\SharePrompt\Model\OwnerTable;
@@ -61,8 +62,37 @@ class GridPromptRepository extends BaseRepository
 		return $query->fetchAll();
 	}
 
-	public function getAvailablePromptsForGridWithUserInShare(array $userList, array $availablePromptList): array
+	/**
+	 * @param int[] $userList Users whose access is looked for, 0 means all employees.
+	 * @param int[] $availablePromptList
+	 * @param string[] $accessCodes Exact share codes such as DR5 or SG3.
+	 */
+	public function getAvailablePromptsForGridWithUserInShare(
+		array $userList,
+		array $availablePromptList,
+		array $accessCodes = [],
+	): array
 	{
+		// ConditionTree drops an empty IN, so empty lists would turn into no restriction at all.
+		if (empty($userList) && empty($accessCodes))
+		{
+			return [];
+		}
+
+		$shareConditions = (new ConditionTree())->logic(ConditionTree::LOGIC_OR);
+
+		if (!empty($userList))
+		{
+			$shareConditions->where(
+				$this->userAccessRepository->getAccessConditionsForUsers($userList)
+			);
+		}
+
+		if (!empty($accessCodes))
+		{
+			$shareConditions->whereIn('PROMPT_SHARES.ACCESS_CODE', $accessCodes);
+		}
+
 		$query = PromptTable::query()
 			->setSelect([
 				'ID'
@@ -70,9 +100,7 @@ class GridPromptRepository extends BaseRepository
 			->whereIn('ID', $availablePromptList)
 		;
 
-		$query->where(
-			$this->userAccessRepository->getAccessConditionsForUsers($userList)
-		);
+		$query->where($shareConditions);
 
 		return $query->fetchAll();
 	}
@@ -244,8 +272,22 @@ class GridPromptRepository extends BaseRepository
 
 		if (!empty($params->filter->name))
 		{
-			$searchStr = $this->getSqlHelper()->forSql($params->filter->name);
-			$query->whereLike('DEFAULT_TITLE', "{$searchStr}%");
+			$fragments = EmojiTextStorage::searchFragments($params->filter->name);
+			if (count($fragments) === 1)
+			{
+				$searchStr = $this->getSqlHelper()->forSql($fragments[0]);
+				$query->whereLike('DEFAULT_TITLE', "{$searchStr}%");
+			}
+			else
+			{
+				$nameConditions = Query::filter()->logic(ConditionTree::LOGIC_OR);
+				foreach ($fragments as $fragment)
+				{
+					$searchStr = $this->getSqlHelper()->forSql($fragment);
+					$nameConditions->whereLike('DEFAULT_TITLE', "{$searchStr}%");
+				}
+				$query->where($nameConditions);
+			}
 		}
 
 		if (!is_null($params->filter->isDeleted))

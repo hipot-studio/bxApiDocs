@@ -454,6 +454,26 @@ class Storage
 				'UNNECESSARY_VERSION_SIZE',
 				'UNNECESSARY_VERSION_COUNT',
 			]);
+			// Any filter but a single equality on the storage id keeps the head over the versions of every storage.
+			$headSql = "
+								SELECT  object_id, max(id) as id
+								FROM b_disk_version
+								GROUP BY object_id
+								{$prefSql}
+							";
+			$storageId = $this->getSingleStorageId();
+			if ($storageId !== null)
+			{
+				// Every version of each file of the measured storage takes part, so the head of each file is the same.
+				$headSql = (new DB\SqlExpression("
+								SELECT hv.OBJECT_ID AS OBJECT_ID, MAX(hv.ID) AS ID
+								FROM b_disk_version hv
+								INNER JOIN b_disk_object scope ON scope.ID = hv.OBJECT_ID
+								WHERE scope.STORAGE_ID = ?i
+								GROUP BY hv.OBJECT_ID
+								{$prefSql}
+							", $storageId))->compile();
+			}
 			// language=SQL
 			$fromSql .= "
 				/* may drop */
@@ -479,12 +499,7 @@ class Storage
 							INNER JOIN b_disk_object files ON ver.OBJECT_ID = files.ID and ver.FILE_ID != files.FILE_ID
 							INNER JOIN b_disk_storage storage ON files.STORAGE_ID = storage.ID
 							/* head */
-							INNER JOIN (
-								SELECT  object_id, max(id) as id
-								FROM b_disk_version 
-								GROUP BY object_id
-								{$prefSql}
-							) head ON head.OBJECT_ID = files.ID
+							INNER JOIN ({$headSql}) head ON head.OBJECT_ID = files.ID
 							LEFT JOIN b_disk_attached_object  attached
 								ON attached.OBJECT_ID  = ver.OBJECT_ID
 								AND attached.VERSION_ID = ver.ID
@@ -697,6 +712,48 @@ class Storage
 		VolumeTable::clearTemporally();
 
 		return $this;
+	}
+
+	/**
+	 * Returns the storage id when the filter set by the caller is the single equality on it, otherwise null.
+	 * The id comes as an int or as the decimal string the database gives back; a string beyond PHP_INT_MAX
+	 * is not cast.
+	 * @return int|null
+	 */
+	private function getSingleStorageId(): ?int
+	{
+		$filter = $this->getFilter();
+		if (count($filter) !== 1)
+		{
+			return null;
+		}
+
+		$key = array_key_first($filter);
+		if ($key !== 'STORAGE_ID' && $key !== '=STORAGE_ID')
+		{
+			return null;
+		}
+
+		$value = $filter[$key];
+		if (is_int($value))
+		{
+			return $value > 0 ? $value : null;
+		}
+		if (!is_string($value) || preg_match('/^[1-9][0-9]*$/D', $value) !== 1)
+		{
+			return null;
+		}
+
+		$maxValue = (string)PHP_INT_MAX;
+		if (
+			strlen($value) > strlen($maxValue)
+			|| (strlen($value) === strlen($maxValue) && strcmp($value, $maxValue) > 0)
+		)
+		{
+			return null;
+		}
+
+		return (int)$value;
 	}
 
 	/**

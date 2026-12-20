@@ -139,7 +139,7 @@ class CPostingTemplate
 						}
 					}
 				}
-				$sdate = mktime(0, 0, 0, date('m',$sdate), date('d',$sdate) + 1, date('Y',$sdate));//next day
+				$sdate = mktime(0, 0, 0, date('m', $sdate), date('d', $sdate) + 1, date('Y', $sdate));//next day
 			}
 			if ($time_of_exec !== false)
 			{

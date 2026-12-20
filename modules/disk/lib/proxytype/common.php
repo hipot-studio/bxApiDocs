@@ -2,11 +2,14 @@
 
 namespace Bitrix\Disk\ProxyType;
 
+use Bitrix\Disk\Internal\Ui\FilesTerminology;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Disk\Storage;
 use Bitrix\Disk\Ui\Avatar;
 use Bitrix\Main\Localization\Loc;
+
+Loc::loadMessages(__FILE__);
 
 class Common extends Disk
 {
@@ -69,7 +72,7 @@ class Common extends Disk
 		$entityId = $this->storage->getEntityId();
 		if ($entityId === 'shared_files_s1' || $entityId === 'shared_files' || $entityId === 'shared')
 		{
-			return Loc::getMessage('DISK_PROXY_TYPE_COMMON_TITLE_S1');
+			return FilesTerminology::getMessage('DISK_PROXY_TYPE_COMMON_TITLE_S1');
 		}
 
 		return parent::getTitle();

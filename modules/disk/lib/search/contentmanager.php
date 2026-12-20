@@ -21,6 +21,14 @@ final class ContentManager
 			'application/cdfv2',
 		],
 	];
+	private const PLAIN_TEXT_EXTENSION = 'txt';
+	// The beginning of a well-formed UTF-8 character without its last bytes (Unicode, table 3-7).
+	private const INCOMPLETE_UTF8_CHARACTER_AT_END = '/(?:
+		[\xC2-\xF4]
+		|\xE0[\xA0-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]|\xED[\x80-\x9F]
+		|(?:\xF0[\x90-\xBF]|[\xF1-\xF3][\x80-\xBF]|\xF4[\x80-\x8F])[\x80-\xBF]?
+	)\z/x';
+	private const MAX_INCOMPLETE_UTF8_BYTES = 3;
 
 	/** @var  ErrorCollection */
 	protected $errorCollection;
@@ -127,10 +135,81 @@ final class ContentManager
 				}
 			}
 
-			return is_array($searchDataFile) ? $searchData . "\r\n" . $searchDataFile['CONTENT'] : $searchData;
+			if (is_array($searchDataFile))
+			{
+				return $searchData . "\r\n" . $searchDataFile['CONTENT'];
+			}
+
+			$plainText = $this->getPlainTextContent($file, (string)$fileArray['tmp_name']);
+
+			return $plainText === null ? $searchData : $searchData . "\r\n" . $plainText;
 		}
 
 		return $searchData;
+	}
+
+	/**
+	 * Returns the beginning of a UTF-8 text file which no converter has taken, as much of it as the extended index
+	 * holds. Null leaves the file indexed by its name, as before: another extension, no positive capacity of the
+	 * extended index, text that is not UTF-8 or carries NUL bytes (UTF-16 passes a byte-wise check of UTF-8).
+	 *
+	 * @param File $file File.
+	 * @param string $path Physical path of the file content.
+	 *
+	 * @return string|null
+	 */
+	private function getPlainTextContent(File $file, string $path): ?string
+	{
+		if (mb_strtolower((string)$file->getExtension()) !== self::PLAIN_TEXT_EXTENSION)
+		{
+			return null;
+		}
+
+		$capacity = (int)Configuration::getMaxExtendedIndexSize();
+		if ($capacity <= 0 || !is_file($path))
+		{
+			return null;
+		}
+
+		$text = file_get_contents($path, false, null, 0, $capacity);
+		if (!is_string($text) || $text === '')
+		{
+			return null;
+		}
+
+		$text = $this->cutToWholeCharacters($text, (int)filesize($path) > strlen($text));
+		if ($text === null || str_contains($text, "\0"))
+		{
+			return null;
+		}
+
+		return $text;
+	}
+
+	/**
+	 * Returns the text if it is UTF-8. A reading that stops before the end of the file may end inside a valid
+	 * character: only such a beginning of a character is dropped, any other bytes that are not UTF-8 give no text.
+	 */
+	private function cutToWholeCharacters(string $text, bool $isCut): ?string
+	{
+		if (mb_check_encoding($text, 'UTF-8'))
+		{
+			return $text;
+		}
+
+		$tail = substr($text, -self::MAX_INCOMPLETE_UTF8_BYTES);
+		if (!$isCut || preg_match(self::INCOMPLETE_UTF8_CHARACTER_AT_END, $tail, $matches) !== 1)
+		{
+			return null;
+		}
+
+		$wholeCharacters = substr($text, 0, -strlen($matches[0]));
+		if ($wholeCharacters === '' || !mb_check_encoding($wholeCharacters, 'UTF-8'))
+		{
+			return null;
+		}
+
+		return $wholeCharacters;
 	}
 
 	/**

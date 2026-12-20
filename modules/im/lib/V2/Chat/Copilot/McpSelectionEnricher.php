@@ -5,13 +5,14 @@ declare(strict_types=1);
 namespace Bitrix\Im\V2\Chat\Copilot;
 
 use Bitrix\AiAssistant\RemoteMcp\Contract\McpSelectionContract;
+use Bitrix\AiAssistant\RemoteMcp\Dto\CopilotMcpAuth;
 use Bitrix\AiAssistant\RemoteMcp\Service\McpSelectionService;
 use Bitrix\Im\V2\Application\Features;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 
 /**
- * Injects the per-user `mcpAuth` selection into an already-assembled `copilot.chats[]` REST block.
+ * Injects the per-user `mcpAuths` selection into an already-assembled `copilot.chats[]` REST block.
  *
  * The selection is a PER-USER choice (it is stored by userId + chatId), so it is attached ONLY on
  * the synchronous per-user chat load path, where $userId is the authenticated request user. It is
@@ -24,9 +25,14 @@ use Bitrix\Main\Loader;
 class McpSelectionEnricher
 {
 	/**
-	 * Adds `mcpAuth` to every element of $rest['copilot']['chats'] on behalf of $userId:
-	 * {id, name, icon, available} for a stored selection, null for none. The key stays absent while
-	 * the feature is off, which is how the client tells "no selection" from "nothing is known".
+	 * Adds the selection to every element of $rest['copilot']['chats'] on behalf of $userId:
+	 * `mcpAuths` holds the whole stored set, an empty list meaning nothing is selected. Both keys
+	 * stay absent while the feature is off, which is how the client tells "no selection" from
+	 * "nothing is known".
+	 *
+	 * `mcpAuth` repeats the first element of the set and is kept for the transition period only:
+	 * im.v2.Chat.load is a public response, and consumers outside this repository are unknown. It
+	 * is dropped by a follow-up task once the multiple selection is fully rolled out.
 	 */
 	public function enrich(array $rest, int $userId): array
 	{
@@ -38,14 +44,16 @@ class McpSelectionEnricher
 
 		// The feature check does not imply the aiassistant module: an absent module reads as
 		// "not restricted", so the module is loaded later, in isSelectionReadable().
-		if ($userId <= 0 || !Features::isAiAssistantMcpSelectionRestoreAvailable())
+		if (!Features::isAiAssistantMcpSelectionRestoreAvailable())
 		{
 			return $rest;
 		}
 
 		foreach ($rest['copilot']['chats'] as &$chat)
 		{
-			$chat['mcpAuth'] = $this->getSelection($userId, $this->resolveGroupChatId($chat['dialogId'] ?? null));
+			$auths = $this->getSelection($userId, $this->resolveGroupChatId($chat['dialogId'] ?? null));
+			$chat['mcpAuths'] = $auths;
+			$chat['mcpAuth'] = $auths[0] ?? null;
 		}
 		unset($chat);
 
@@ -69,16 +77,17 @@ class McpSelectionEnricher
 	}
 
 	/**
-	 * An unreadable selection is reported as an empty one: the client waits for this field before it
-	 * sends, so leaving it out would cost the user the full send timeout on every message.
+	 * Every failure to read — an unresolved user, an unreachable entry point, a failed service call —
+	 * is reported as an empty set: the client waits for this field before it sends, so leaving it out
+	 * would cost the user the full send timeout on every message.
 	 *
-	 * @return array{id: int, name: string, icon: ?string, available: bool}|null
+	 * @return list<array{id: int, name: string, icon: ?string, available: bool}>
 	 */
-	private function getSelection(int $userId, int $chatId): ?array
+	private function getSelection(int $userId, int $chatId): array
 	{
-		if ($chatId <= 0 || !$this->isSelectionReadable())
+		if ($userId <= 0 || $chatId <= 0 || !$this->isSelectionReadable())
 		{
-			return null;
+			return [];
 		}
 
 		$result = ServiceLocator::getInstance()
@@ -88,24 +97,31 @@ class McpSelectionEnricher
 
 		if (!$result->isSuccess())
 		{
-			return null;
+			return [];
 		}
 
 		$data = $result->getData();
-		// The client works with a single connection, and the reading entry point describes only the
-		// first stored one; the status it reports is about that same connection.
-		$auth = $data['auths'][0] ?? null;
-		if ($auth === null)
+		// The reading entry point reports one status for the whole set, so it describes every
+		// connection of it until a per-connection answer appears.
+		$available = ($data['status'] ?? '') === McpSelectionContract::STATUS_SELECTED;
+
+		$auths = [];
+		foreach ($data['auths'] ?? [] as $auth)
 		{
-			return null;
+			if (!$auth instanceof CopilotMcpAuth)
+			{
+				continue;
+			}
+
+			$auths[] = [
+				'id' => $auth->id,
+				'name' => $auth->name,
+				'icon' => $auth->icon,
+				'available' => $available,
+			];
 		}
 
-		return [
-			'id' => $auth->id,
-			'name' => $auth->name,
-			'icon' => $auth->icon,
-			'available' => ($data['status'] ?? '') === McpSelectionContract::STATUS_SELECTED,
-		];
+		return $auths;
 	}
 
 	/**

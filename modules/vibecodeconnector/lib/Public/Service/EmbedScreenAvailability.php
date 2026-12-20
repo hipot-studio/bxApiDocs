@@ -22,4 +22,11 @@ final class EmbedScreenAvailability
 			&& $this->guard->isAllowed(EmbedView::CoworkAdmin, $userId)
 		;
 	}
+
+	public function isCoworkPersonalAvailable(int $userId): bool
+	{
+		return $this->viewSwitch->isEnabled(EmbedView::CoworkPersonal)
+			&& $this->guard->isAllowed(EmbedView::CoworkPersonal, $userId)
+		;
+	}
 }

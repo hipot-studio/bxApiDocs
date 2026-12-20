@@ -337,7 +337,7 @@ class CPosting
 				INSERT INTO b_posting_rubric (POSTING_ID, LIST_RUBRIC_ID)
 				SELECT ' . $ID . ', ID
 				FROM b_list_rubric
-				WHERE ID IN (' . implode(', ',$arID) . ')
+				WHERE ID IN (' . implode(', ', $arID) . ')
 				'
 			);
 		}
@@ -364,7 +364,7 @@ class CPosting
 				INSERT INTO b_posting_group (POSTING_ID, GROUP_ID)
 				SELECT ' . $ID . ', ID
 				FROM b_group
-				WHERE ID IN (' . implode(', ',$arID) . ')
+				WHERE ID IN (' . implode(', ', $arID) . ')
 				'
 			);
 		}
@@ -1024,11 +1024,11 @@ class CPosting
 						AND S.CONFIRMED = 'Y'
 						AND S.ACTIVE = 'Y'
 						AND (U.ID IS NULL OR U.ACTIVE = 'Y')
-						" . ($post_arr['SUBSCR_FORMAT'] == '' || $post_arr['SUBSCR_FORMAT'] === 'NOT_REF' ? '' : "AND S.FORMAT = '" . ($post_arr['SUBSCR_FORMAT'] == 'text' ? 'text' : 'html') . "'") . "
-						" . ($post_arr['EMAIL_FILTER'] == '' || $post_arr['EMAIL_FILTER'] === 'NOT_REF' ? '' : 'AND ' . GetFilterQuery('S.EMAIL', $post_arr['EMAIL_FILTER'], 'Y', ['@', '.', '_'])) . "
+						" . ($post_arr['SUBSCR_FORMAT'] == '' || $post_arr['SUBSCR_FORMAT'] === 'NOT_REF' ? '' : "AND S.FORMAT = '" . ($post_arr['SUBSCR_FORMAT'] == 'text' ? 'text' : 'html') . "'") . '
+						' . ($post_arr['EMAIL_FILTER'] == '' || $post_arr['EMAIL_FILTER'] === 'NOT_REF' ? '' : 'AND ' . GetFilterQuery('S.EMAIL', $post_arr['EMAIL_FILTER'], 'Y', ['@', '.', '_'])) . '
 					GROUP BY
 						PR.POSTING_ID, S.EMAIL
-				");
+				');
 
 				//send to user groups
 				$res = $DB->Query('SELECT * FROM b_posting_group WHERE POSTING_ID = ' . $ID . ' AND GROUP_ID = 2');
@@ -1145,6 +1145,7 @@ class CPosting
 	public function GetList($aSort=[], $arFilter=[], $arSelect=[], $arNavStartParams=false)
 	{
 		global $DB;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -1411,6 +1412,7 @@ class CPosting
 
 	public static function Lock($ID = 0)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 
 		return $connection->lock('post_' . $ID);
@@ -1418,6 +1420,7 @@ class CPosting
 
 	public static function UnLock($ID = 0)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 
 		return $connection->unlock('post_' . $ID);

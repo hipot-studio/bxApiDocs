@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Bitrix\Mail\Integration\MailService;
 
 use Bitrix\Mail\Access\Model\UserModel;
-use Bitrix\Main\Config\Option;
+use Bitrix\Mail\Public\Features\AdminMigrationProgressEarlyVisibilityFeature;
+use Bitrix\Main\Config\Feature;
 
 final class AdminMigrationProgressAccess
 {
@@ -23,7 +24,7 @@ final class AdminMigrationProgressAccess
 
 	public function isEarlyDisplayEnabled(): bool
 	{
-		return Option::get('mail', self::EARLY_DISPLAY_OPTION, 'N') === 'Y';
+		return Feature::isEnabled(AdminMigrationProgressEarlyVisibilityFeature::class);
 	}
 
 	public function canShowProgress(bool $regularlyVisible): bool

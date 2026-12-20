@@ -265,4 +265,9 @@ class RelationTable extends Entity\DataManager
 
 		return $connection->getAffectedRowsCount();
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

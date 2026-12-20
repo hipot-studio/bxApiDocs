@@ -8,11 +8,13 @@ use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\DocumentSessionTable;
+use Bitrix\Disk\Document\Models\GuestUser;
 use Bitrix\Disk\Document\OnlyOffice\Clients\CommandService\CommandServiceClientFactory;
 use Bitrix\Disk\Document\OnlyOffice\Clients\CommandService\CommandServiceClientInterface;
 use Bitrix\Disk\Document\SessionTerminationService;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
+use Bitrix\Disk\Internal\Service\OnlyOffice\Save\RevokedOnKeyCheck;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Main\Config\ConfigurationException;
 use Bitrix\Main\DI\ServiceLocator;
@@ -60,12 +62,14 @@ class OnlyOfficeSessionTerminationService implements SessionTerminationService
 	}
 
 	/**
-	 * Keeps the record of a session whose drop the document server did not take, for a caller which repeats the
-	 * termination later. Without it such a record is deleted as before.
+	 * Keeps the record of a session whose drop the document server did not take for a caller which repeats the
+	 * termination later. Without it an editing session stays terminated, as after a drop taken; a viewing session
+	 * is deleted.
 	 *
-	 * The record kept is no session any more: it is marked {@see DocumentSession::STATUS_DROP_PENDING}, which the
-	 * save callback, the download of the document and the actions of its user do not take, so the key accepts no
-	 * save of that user, the same as with the record deleted. Only the next termination finds it, to drop it again.
+	 * An editing session is marked {@see DocumentSession::STATUS_TERMINATED} first, and then, once its drop has
+	 * failed, {@see DocumentSession::STATUS_DROP_PENDING}, which the save callback, the download of the document and
+	 * the actions of its user do not take, so the key accepts no save of that user. Only the next termination finds
+	 * it, to drop it again. A viewing session goes straight to STATUS_DROP_PENDING after its drop fails.
 	 */
 	public function keepSessionsOnFailedDrop(): void
 	{
@@ -127,31 +131,113 @@ class OnlyOfficeSessionTerminationService implements SessionTerminationService
 				break;
 			}
 
-			$dropResult = $this->commandServiceClient->drop(
-				$session->getExternalHash(),
-				[(string)$session->getUserId()],
-			);
-			if (!$dropResult->isSuccess() && !$this->isDocumentKeyNotFound($dropResult))
+			if (!$session->isEdit())
 			{
-				$this->hasSessionsLeftOpen = true;
-				if ($this->keepsSessionsOnFailedDrop && $session->isDropPending())
-				{
-					// to the end of the queue, so that the next round tries the others before this one again
-					DocumentSessionTable::postponeDropPending((int)$session->getId());
+				$this->terminateAsBefore($session);
 
-					continue;
-				}
-
-				// a record which could not be marked is deleted as before: kept active, it would take saves and
-				// come first in every next termination
-				if ($this->keepsSessionsOnFailedDrop && $session->setAsDropPending())
-				{
-					continue;
-				}
+				continue;
 			}
 
-			$session->delete();
+			if ($session->isDropPending())
+			{
+				$this->repeatDrop($session);
+
+				continue;
+			}
+
+			// A connect or a callback coming while the drop is on its way has to see the terminated session already.
+			// A session ended by another termination meanwhile keeps its status whatever this drop gives.
+			$isTerminatedHere = $session->setAsTerminated();
+
+			$dropResult = $this->drop($session);
+			if ($dropResult->isSuccess() || $this->isDocumentKeyNotFound($dropResult))
+			{
+				// the final callback of the editor server comes after the drop and finds the session by its key
+				continue;
+			}
+
+			$this->hasSessionsLeftOpen = true;
+			if (!$isTerminatedHere || !$this->keepsSessionsOnFailedDrop)
+			{
+				continue;
+			}
+
+			// a record which could not be marked waiting for a repeated drop is not kept, as before the repeats
+			if (!$session->setAsDropPending())
+			{
+				$session->delete();
+			}
 		}
+	}
+
+	private function terminateAsBefore(DocumentSession $session): void
+	{
+		$dropResult = $this->drop($session);
+		if ($dropResult->isSuccess() || $this->isDocumentKeyNotFound($dropResult))
+		{
+			$session->delete();
+
+			return;
+		}
+
+		$this->hasSessionsLeftOpen = true;
+		if ($this->keepsSessionsOnFailedDrop)
+		{
+			if ($session->isDropPending())
+			{
+				DocumentSessionTable::postponeDropPending((int)$session->getId());
+
+				return;
+			}
+
+			if ($session->setAsDropPendingUnlessEnded())
+			{
+				return;
+			}
+		}
+
+		$session->delete();
+	}
+
+	/**
+	 * The session waits for a repeated drop. Once the server has taken it, the session goes together with the
+	 * terminated sessions of its key: no final callback is bound to the key any more.
+	 */
+	private function repeatDrop(DocumentSession $session): void
+	{
+		$dropResult = $this->drop($session);
+		if ($dropResult->isSuccess() || $this->isDocumentKeyNotFound($dropResult))
+		{
+			$terminatedSessions = DocumentSession::getModelList([
+				'filter' => [
+					'=SERVICE' => DocumentService::OnlyOffice->value,
+					'=EXTERNAL_HASH' => $session->getExternalHash(),
+					'=STATUS' => DocumentSession::STATUS_TERMINATED,
+				],
+			]);
+			foreach ($terminatedSessions as $terminatedSession)
+			{
+				$terminatedSession->delete();
+			}
+			$session->delete();
+
+			return;
+		}
+
+		$this->hasSessionsLeftOpen = true;
+		if ($this->keepsSessionsOnFailedDrop)
+		{
+			// to the end of the queue, so that the next round tries the others before this one again
+			DocumentSessionTable::postponeDropPending((int)$session->getId());
+		}
+	}
+
+	private function drop(DocumentSession $session): Result
+	{
+		return $this->commandServiceClient->drop(
+			$session->getExternalHash(),
+			[(string)$session->getUserId()],
+		);
 	}
 
 	/**
@@ -168,6 +254,109 @@ class OnlyOfficeSessionTerminationService implements SessionTerminationService
 		}
 
 		return false;
+	}
+
+	/**
+	 * A drop ends every editor of a person on the key, so a person is kept while one of his active editing sessions
+	 * on it lets him edit - one of the portal and one of a public link, say. A guest shares the user id with every
+	 * other guest and is judged by his session alone.
+	 *
+	 * @param DocumentSession[] $sessions
+	 * @return array<string, true> the editors who may edit, see self::getEditorKey()
+	 */
+	private function findEditorsWithTheRight(array $sessions, RevokedOnKeyCheck $revokedOnKeyCheck): array
+	{
+		$editors = [];
+		foreach ($sessions as $session)
+		{
+			if (!$session->isEdit() || $session->isDropPending())
+			{
+				continue;
+			}
+
+			$key = $this->getEditorKey($session);
+			if (!isset($editors[$key]) && $revokedOnKeyCheck->canEditNow($session))
+			{
+				$editors[$key] = true;
+			}
+		}
+
+		return $editors + $this->findEditorsWithTheRightByInactiveSessions($sessions, $editors, $revokedOnKeyCheck);
+	}
+
+	/**
+	 * An inactive session of the person on the key keeps him as well: the callback of a connect judges him by it,
+	 * and may have made another session of his active by it. They are read only for the people about to be dropped.
+	 *
+	 * @param DocumentSession[] $sessions
+	 * @param array<string, true> $editors the editors kept already
+	 * @return array<string, true>
+	 */
+	private function findEditorsWithTheRightByInactiveSessions(
+		array $sessions,
+		array $editors,
+		RevokedOnKeyCheck $revokedOnKeyCheck,
+	): array
+	{
+		$hashes = [];
+		$userIds = [];
+		$pairs = [];
+		foreach ($sessions as $session)
+		{
+			if (
+				!$session->isEdit()
+				|| $session->isDropPending()
+				|| GuestUser::isGuestUserId($session->getUserId())
+				|| isset($editors[$this->getEditorKey($session)])
+			)
+			{
+				continue;
+			}
+			$hashes[$session->getExternalHash()] = $session->getExternalHash();
+			$userIds[$session->getUserId()] = $session->getUserId();
+			$pairs[$this->getEditorKey($session)] = true;
+		}
+		if ($hashes === [])
+		{
+			return [];
+		}
+
+		$found = [];
+		$inactiveSessions = DocumentSession::getModelList([
+			'filter' => [
+				'=SERVICE' => DocumentService::OnlyOffice->value,
+				'=OBJECT_ID' => $this->object->getId(),
+				'@EXTERNAL_HASH' => array_values($hashes),
+				'@USER_ID' => array_values($userIds),
+				'=TYPE' => DocumentSession::TYPE_EDIT,
+				'=STATUS' => DocumentSession::STATUS_NON_ACTIVE,
+			],
+		]);
+		foreach ($inactiveSessions as $session)
+		{
+			// the query reads keys and people at once: a row of a pair nobody is to be dropped by is not judged
+			$key = $this->getEditorKey($session);
+			if (!isset($pairs[$key]) || isset($found[$key]))
+			{
+				continue;
+			}
+			if ($revokedOnKeyCheck->canEditNow($session))
+			{
+				$found[$key] = true;
+			}
+		}
+
+		return $found;
+	}
+
+	private function getEditorKey(DocumentSession $session): string
+	{
+		$person = GuestUser::isGuestUserId($session->getUserId())
+			? 'session:' . $session->getId()
+			: 'user:' . $session->getUserId()
+		;
+
+		return $session->getExternalHash() . '|' . $person;
 	}
 
 	private function getSessionsToTerminate(): array
@@ -195,6 +384,8 @@ class OnlyOfficeSessionTerminationService implements SessionTerminationService
 			'order' => ['STATUS' => 'ASC', 'CREATE_TIME' => 'ASC', 'ID' => 'ASC'],
 		]);
 
+		$revokedOnKeyCheck = ServiceLocator::getInstance()->get(RevokedOnKeyCheck::class);
+		$editorsWithTheRight = $this->findEditorsWithTheRight($sessions, $revokedOnKeyCheck);
 		foreach ($sessions as $session)
 		{
 			// it was ended by an earlier revoke, whatever the rights are now: only its drop is left to do
@@ -205,7 +396,20 @@ class OnlyOfficeSessionTerminationService implements SessionTerminationService
 				continue;
 			}
 
-			$typeAndRightsNotMatch = false;
+			if ($session->isEdit())
+			{
+				if (!isset($editorsWithTheRight[$this->getEditorKey($session)]))
+				{
+					$sessionsToDelete[] = $session;
+				}
+
+				continue;
+			}
+
+			if (!$session->isView())
+			{
+				continue;
+			}
 
 			$sessionUserId = $session->getUserId();
 			$securityContext = $this->object->getStorage()?->getSecurityContext($sessionUserId);
@@ -221,23 +425,9 @@ class OnlyOfficeSessionTerminationService implements SessionTerminationService
 				$unifiedLinkAccessLevel = $unifiedLinkAccessService->check($this->object, $attachedObject, $sessionUserId);
 			}
 
-			if ($session->isView())
-			{
-				$canRead = $session->canRead($securityContext);
-				$canReadByLink = $unifiedLinkAccessLevel->value >= UnifiedLinkAccessLevel::Read->value;
-
-				$typeAndRightsNotMatch = !($canRead || $canReadByLink);
-			}
-
-			if ($session->isEdit())
-			{
-				$canEdit = $session->canEdit($securityContext);
-				$canEditByLink = $unifiedLinkAccessLevel->value >= UnifiedLinkAccessLevel::Edit->value;
-
-				$typeAndRightsNotMatch = !($canEdit || $canEditByLink);
-			}
-
-			if ($typeAndRightsNotMatch)
+			$canRead = $session->canRead($securityContext);
+			$canReadByLink = $unifiedLinkAccessLevel->value >= UnifiedLinkAccessLevel::Read->value;
+			if (!($canRead || $canReadByLink))
 			{
 				$sessionsToDelete[] = $session;
 			}

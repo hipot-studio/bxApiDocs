@@ -21,6 +21,8 @@ final class CabinetPayloadBuilder
 	private const NETWORK_STATE_USER = 'user';
 	private const NETWORK_STATE_ABSENT = 'absent';
 	private const DEFAULT_TARGET_PATH = '/dashboard';
+	private const CABINET_ACTION_PATH = '/open-cabinet/';
+	private const COWORK_DESKTOP_ACTION_PATH = '/open-cowork-desktop/';
 
 	private readonly TransitionFieldsBuilder $fieldsBuilder;
 	private readonly VibecodeUrlProvider $urlProvider;
@@ -41,6 +43,37 @@ final class CabinetPayloadBuilder
 
 	public function build(int $userId, ?string $target = null): OpenAppPayload
 	{
+		$baseUrl = $this->resolveBaseUrl();
+		$surfaceFields = $this->buildAudienceFields($baseUrl, $userId);
+
+		$requestedTarget = $target === null ? '' : trim($target);
+		if ($requestedTarget !== '' && $requestedTarget !== self::DEFAULT_TARGET_PATH)
+		{
+			$surfaceFields['BX_VIBE_TARGET'] = $this->assertRelativePath($requestedTarget);
+		}
+
+		return new OpenAppPayload(
+			(new EndpointResolver($baseUrl))->microservice() . self::CABINET_ACTION_PATH,
+			$this->fieldsBuilder->build(TransitionSurface::Cabinet, $userId, $surfaceFields),
+		);
+	}
+
+	public function buildCoworkDesktop(int $userId): OpenAppPayload
+	{
+		$baseUrl = $this->resolveBaseUrl();
+
+		return new OpenAppPayload(
+			(new EndpointResolver($baseUrl))->microservice() . self::COWORK_DESKTOP_ACTION_PATH,
+			$this->fieldsBuilder->build(
+				TransitionSurface::CoworkDesktop,
+				$userId,
+				$this->buildAudienceFields($baseUrl, $userId),
+			),
+		);
+	}
+
+	private function resolveBaseUrl(): string
+	{
 		$baseUrl = trim($this->urlProvider->getEndpointUrl());
 		if ($baseUrl === '')
 		{
@@ -50,6 +83,11 @@ final class CabinetPayloadBuilder
 			);
 		}
 
+		return $baseUrl;
+	}
+
+	private function buildAudienceFields(string $baseUrl, int $userId): array
+	{
 		$surfaceFields = [
 			'BX_VIBE_AUD' => $this->resolveAudience($baseUrl),
 		];
@@ -59,16 +97,7 @@ final class CabinetPayloadBuilder
 			$surfaceFields['BX_VIBE_NETWORK_STATE'] = $this->resolveNetworkState($userId);
 		}
 
-		$requestedTarget = $target === null ? '' : trim($target);
-		if ($requestedTarget !== '' && $requestedTarget !== self::DEFAULT_TARGET_PATH)
-		{
-			$surfaceFields['BX_VIBE_TARGET'] = $this->assertRelativePath($requestedTarget);
-		}
-
-		return new OpenAppPayload(
-			(new EndpointResolver($baseUrl))->microservice() . '/open-cabinet/',
-			$this->fieldsBuilder->build(TransitionSurface::Cabinet, $userId, $surfaceFields),
-		);
+		return $surfaceFields;
 	}
 
 	private function resolveAudience(string $baseUrl): string

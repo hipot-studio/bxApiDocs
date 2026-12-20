@@ -64,7 +64,7 @@ final class AttachCatalogBlock
 		}
 
 		\CIMMessageParam::Set($messageId, [Params::ATTACH => [...$this->storedAttaches($messageId), $attach]]);
-		\CIMMessageParam::SendPull($messageId);
+		\CIMMessageParam::SendPull($messageId, [Params::ATTACH]);
 	}
 
 	private function buildAttach(string $text, int $authorId): ?\CIMMessageParamAttach

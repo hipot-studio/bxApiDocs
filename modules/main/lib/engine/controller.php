@@ -6,6 +6,7 @@ use Bitrix\Main\Application;
 use Bitrix\Main\Component\ParameterSigner;
 use Bitrix\Main\Config\Configuration;
 use Bitrix\Main\Diag\ExceptionHandlerFormatter;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\ActionFilter\FilterType;
 use Bitrix\Main\Engine\AutoWire\BinderArgumentException;
 use Bitrix\Main\Engine\AutoWire\Parameter;
@@ -111,7 +112,7 @@ class Controller implements Errorable, Controllerable
 	{
 		if (is_string($controller))
 		{
-			$controller = new $controller;
+			$controller = ServiceLocator::getInstance()->make($controller);
 		}
 
 		/** @see \Bitrix\Main\Engine\ControllerBuilder::build */

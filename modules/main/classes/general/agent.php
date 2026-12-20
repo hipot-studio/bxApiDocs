@@ -647,6 +647,11 @@ class CAgent
 					$exception
 				));
 
+				if ($logFunction)
+				{
+					$logFunction($arAgent, 'error', '', $exception);
+				}
+
 				continue;
 			}
 

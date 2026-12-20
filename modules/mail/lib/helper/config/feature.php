@@ -6,10 +6,31 @@ namespace Bitrix\Mail\Helper\Config;
 
 use Bitrix\Mail\Helper\MailAccess;
 use Bitrix\Mail\Internal\Service\NewMail\NewMailSwitch;
+use Bitrix\Mail\Public\Features\AutoClassifyIncomingFeature;
+use Bitrix\Mail\Public\Features\ComposeRedesignFeature;
+use Bitrix\Mail\Public\Features\ComposeTemplatesFeature;
+use Bitrix\Mail\Public\Features\ComposeUnfinishedElementsFeature;
+use Bitrix\Mail\Public\Features\FolderManualSortingFeature;
 use Bitrix\Mail\Public\Features\InternalDraftsFeature;
+use Bitrix\Mail\Public\Features\LargeAttachmentDiskUploadFeature;
+use Bitrix\Mail\Public\Features\MailListImprovementsFeature;
 use Bitrix\Mail\Public\Features\MailboxAvatarFeature;
+use Bitrix\Mail\Public\Features\MailboxGridBulkActionsFeature;
+use Bitrix\Mail\Public\Features\MailboxProviderAvatarFeature;
+use Bitrix\Mail\Public\Features\MessageAddressFilterFeature;
 use Bitrix\Mail\Public\Features\MessageConversationGridFeature;
+use Bitrix\Mail\Public\Features\MessageDeletePermissionFeature;
+use Bitrix\Mail\Public\Features\MessageGridVueFeature;
+use Bitrix\Mail\Public\Features\MigrationAnnouncementFeature;
+use Bitrix\Mail\Public\Features\ReadRedesignFeature;
+use Bitrix\Mail\Public\Features\ScheduledMessageFeature;
 use Bitrix\Mail\Public\Features\SenderAvatarFeature;
+use Bitrix\Mail\Public\Features\SharedSignaturePermissionFeature;
+use Bitrix\Mail\Public\Features\SignatureImagesFeature;
+use Bitrix\Mail\Public\Features\SignatureMacrosFeature;
+use Bitrix\Mail\Public\Features\UndoSendFeature;
+use Bitrix\Mail\Public\Features\UnlimitedMailSyncPeriodFeature;
+use Bitrix\Mail\Public\Features\VacationAutoReplyFeature;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ModuleManager;
@@ -66,7 +87,7 @@ class Feature
 	 */
 	public static function isMailboxGridBulkActionsAvailable(): bool
 	{
-		return Option::get('mail', 'mailbox_grid_bulk_actions_enabled', 'Y') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(MailboxGridBulkActionsFeature::class);
 	}
 
 	public static function isPasswordlessConnectAvailable(): bool
@@ -95,6 +116,17 @@ class Feature
 	}
 
 	/**
+	 * The imported picture is stored in the manual image of a mailbox, so the import has no place to
+	 * go while the image itself is off.
+	 */
+	public static function isMailboxProviderAvatarAvailable(): bool
+	{
+		return self::isMailboxAvatarAvailable()
+			&& \Bitrix\Main\Config\Feature::isEnabled(MailboxProviderAvatarFeature::class)
+		;
+	}
+
+	/**
 	 * The single photo an address gets across the portal: the permission of the section, the editor
 	 * of the letter and the whole sender API. The permission itself is installed regardless of it.
 	 */
@@ -105,12 +137,12 @@ class Feature
 
 	public static function isMailListImprovementsAvailable(): bool
 	{
-		return Option::get('mail', 'enable_list_improvements', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(MailListImprovementsFeature::class);
 	}
 
 	public static function isMessageGridVueAvailable(): bool
 	{
-		return Option::get('mail', 'message_grid_vue_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(MessageGridVueFeature::class);
 	}
 
 	/** Outranks the user setting: with the flag off nothing is grouped, and the user choice is kept. */
@@ -134,48 +166,42 @@ class Feature
 
 	public static function isUnlimitedMailSyncPeriodEnabled(): bool
 	{
-		if (!ModuleManager::isModuleInstalled('bitrix24'))
-		{
-			return false;
-		}
-
-		return Option::get('mail', self::UNLIMITED_MAIL_SYNC_PERIOD_OPTION, 'N', '') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(UnlimitedMailSyncPeriodFeature::class);
 	}
 
 	public static function isAutoClassifyIncomingAvailable(): bool
 	{
-		return Option::get('mail', self::AUTO_CLASSIFY_INCOMING_OPTION, 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(AutoClassifyIncomingFeature::class);
 	}
 
 	public static function isFolderManualSortingAvailable(): bool
 	{
-		return Option::get('mail', 'folder_sorting_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(FolderManualSortingFeature::class);
 	}
 
 	public static function isMessageAddressFilterAvailable(): bool
 	{
-		return Option::get('mail', 'message_address_filter_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(MessageAddressFilterFeature::class);
 	}
 
 	public static function isLargeAttachmentDiskUploadAvailable(): bool
 	{
-		return Option::get('mail', 'large_attachment_disk_upload_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(LargeAttachmentDiskUploadFeature::class);
 	}
 
 	public static function isComposeRedesignAvailable(): bool
 	{
-		return Option::get('mail', 'compose_redesign_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(ComposeRedesignFeature::class);
 	}
 
 	public static function isReadRedesignAvailable(): bool
 	{
-		return Option::get('mail', 'read_redesign_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(ReadRedesignFeature::class);
 	}
 
 	public static function isComposeUnfinishedElementsAvailable(): bool
 	{
-		return self::isComposeRedesignAvailable()
-			&& Option::get('mail', 'compose_unfinished_elements_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(ComposeUnfinishedElementsFeature::class);
 	}
 
 	/**
@@ -185,16 +211,12 @@ class Feature
 	 */
 	public static function isScheduledMessageAvailable(): bool
 	{
-		return self::isComposeRedesignAvailable()
-			&& self::isInternalDraftsWebAvailable()
-			&& Option::get('mail', 'scheduled_message_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(ScheduledMessageFeature::class);
 	}
 
 	public static function isUndoSendAvailable(): bool
 	{
-		return self::isScheduledMessageAvailable()
-			&& Option::get('mail', 'undo_send_enabled', 'N') === 'Y'
-		;
+		return \Bitrix\Main\Config\Feature::isEnabled(UndoSendFeature::class);
 	}
 
 	/**
@@ -208,27 +230,27 @@ class Feature
 
 	public static function isSignatureImagesAvailable(): bool
 	{
-		return Option::get('mail', 'signature_images_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(SignatureImagesFeature::class);
 	}
 
 	public static function isSignatureMacrosAvailable(): bool
 	{
-		return Option::get('mail', 'signature_macros_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(SignatureMacrosFeature::class);
 	}
 
 	public static function isSharedSignaturePermissionAvailable(): bool
 	{
-		return Option::get('mail', 'shared_signature_permission_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(SharedSignaturePermissionFeature::class);
 	}
 
 	public static function isMessageDeletePermissionAvailable(): bool
 	{
-		return Option::get('mail', 'message_delete_permission_enabled', 'Y') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(MessageDeletePermissionFeature::class);
 	}
 
 	public static function isComposeTemplatesAvailable(): bool
 	{
-		return Option::get('mail', 'compose_templates_enabled', 'Y') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(ComposeTemplatesFeature::class);
 	}
 
 	/**
@@ -242,7 +264,7 @@ class Feature
 
 	public static function isVacationAutoReplyAvailable(): bool
 	{
-		return Option::get('mail', 'vacation_auto_reply_enabled', 'N') === 'Y';
+		return \Bitrix\Main\Config\Feature::isEnabled(VacationAutoReplyFeature::class);
 	}
 
 	/**
@@ -267,9 +289,7 @@ class Feature
 	 */
 	public static function isMigrationAnnouncementAvailable(): bool
 	{
-		return self::isMigrationNoticeAvailable()
-			&& Option::get('mail', self::MIGRATION_ANNOUNCEMENT_OPTION, 'N') === 'Y'
-		;
+		return \Bitrix\Main\Config\Feature::isEnabled(MigrationAnnouncementFeature::class);
 	}
 
 	/**

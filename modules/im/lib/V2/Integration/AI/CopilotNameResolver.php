@@ -60,16 +60,59 @@ class CopilotNameResolver implements NameResolverInterface
 
 	public function getAgentName(): string
 	{
-		if (Loader::includeModule('ui'))
+		if ($this->isUiAgentNameAvailable())
+		{
+			return (new CopilotNameService())->getAgentName();
+		}
+
+		/** @see \Bitrix\Ui\Public\Enum\Copilot\CopilotAgentName */
+		return $this->isWestZone()
+			? 'CoPilot Agent'
+			: 'BitrixGPT Agent'
+		;
+	}
+
+	public function getLegacyAgentName(): string
+	{
+		if ($this->isUiAvailable())
 		{
 			return (new CopilotNameService())->getCopilotAgentName();
 		}
 
-		/** @see \Bitrix\Ui\Public\Enum\Copilot\CopilotName */
 		return $this->isWestZone()
 			? 'CoPilot Agent'
 			: 'BitrixGPT 5.6 Agent 1M'
 		;
+	}
+
+	public function getModelName(): string
+	{
+		if ($this->isUiModelNameAvailable())
+		{
+			return (new CopilotNameService())->getModelName();
+		}
+
+		/** @see \Bitrix\Ui\Public\Enum\Copilot\CopilotModelName */
+		return $this->isWestZone()
+			? 'CoPilot 5.6 Agent 1M'
+			: 'BitrixGPT 5.6 Agent 1M'
+		;
+	}
+
+	protected function isUiAvailable(): bool
+	{
+		return Loader::includeModule('ui');
+	}
+
+	protected function isUiAgentNameAvailable(): bool
+	{
+		return $this->isUiAvailable() && method_exists(CopilotNameService::class, 'getAgentName');
+	}
+
+	// im can reach a portal before the ui update that adds the model name.
+	protected function isUiModelNameAvailable(): bool
+	{
+		return $this->isUiAvailable() && method_exists(CopilotNameService::class, 'getModelName');
 	}
 
 	private function isWestZone(): bool
@@ -79,9 +122,9 @@ class CopilotNameResolver implements NameResolverInterface
 		return !in_array($zone, self::CIS_ZONES, true);
 	}
 
-	private function getPortalZone(): string
+	protected function getPortalZone(): string
 	{
-		$this->zone ??= strtolower(Application::getInstance()->getLicense()->getRegion() ?? 'ru');
+		$this->zone ??= strtolower(Application::getInstance()->getLicense()->getRegion() ?? 'en');
 
 		return $this->zone;
 	}

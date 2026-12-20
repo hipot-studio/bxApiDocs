@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Im\V2\Message\BlocksBuilder\Factory;
 
 use Bitrix\Im\V2\Message\BlocksBuilder\Entity\Blocks\Field\AbstractField;
+use Bitrix\Im\V2\Message\BlocksBuilder\Entity\Blocks\Field\Action;
 use Bitrix\Im\V2\Message\BlocksBuilder\Entity\Blocks\Field\Background;
 use Bitrix\Im\V2\Message\BlocksBuilder\Entity\Blocks\Field\Color;
 use Bitrix\Im\V2\Message\BlocksBuilder\Entity\Blocks\Field\Elements;
@@ -55,6 +56,7 @@ class FieldFactory
 			Field::IsService => Service::getInstance(),
 			Field::Footer => Footer::getInstance(),
 			Field::FooterSpacing => FooterSpacing::getInstance(),
+			Field::Action => Action::getInstance(),
 			default => null,
 		};
 	}

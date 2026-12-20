@@ -16,7 +16,9 @@ use Bitrix\Main\Result;
  * Language file of messages, stored as a PHP file or as a JS file of the same name:
  * <ext>/lang/de/config.php or <ext>/lang/de/config.js.
  * The file is identified by its PHP path whatever format it is stored in.
- * If both files exist, the PHP file is used. Messages are read without executing the file.
+ * If both files exist, the JS file is used: a translation delivered as JS replaces the PHP file left
+ * by an earlier version. A foreign script does not, the PHP file is used then.
+ * Messages are read without executing the file.
  * A script other than a JS language file in place of the JS file cannot be read, and it is never
  * overwritten, deleted or listed.
  */
@@ -303,13 +305,14 @@ final class LangFile
 
 	private function detectFormat(): ?LangFileFormat
 	{
-		// only existence is checked, without reading the file: Loc detects the format on every hit
-		if (file_exists($this->path))
+		// Loc detects the format on every hit, so the JS file is read only when both files exist
+		$hasJsFile = $this->jsPath !== null && file_exists($this->jsPath);
+		if (!file_exists($this->path))
 		{
-			return LangFileFormat::Php;
+			return $hasJsFile ? LangFileFormat::Js : null;
 		}
 
-		return $this->jsPath !== null && file_exists($this->jsPath) ? LangFileFormat::Js : null;
+		return $hasJsFile && self::isJsLangFile($this->jsPath) ? LangFileFormat::Js : LangFileFormat::Php;
 	}
 
 	private function getNewFilePath(): string

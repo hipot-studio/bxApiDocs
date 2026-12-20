@@ -19,7 +19,6 @@ class Queue
 	 */
 	private array $promises = [];
 	private array $promisesInProgress = [];
-	private array $completedPromises = [];
 	private array $keysToRemove = [];
 
 	private function __construct()
@@ -38,7 +37,6 @@ class Queue
 		if ($this->isInBackground && $promise->immediateIfBackground())
 		{
 			$promise->onWait();
-			$this->completedPromises[$promise->id] = $promise;
 
 			return;
 		}
@@ -50,7 +48,6 @@ class Queue
 	public function onAfterPromiseComplete(BackgroundJobPromise $promise): void
 	{
 		$this->keysToRemove[] = $promise->id;
-		$this->completedPromises[$promise->id] = $promise;
 	}
 
 	/**
@@ -85,9 +82,9 @@ class Queue
 		{
 			$this->processPromise($promise);
 
-			if ($target && isset($this->completedPromises[$target->id]))
+			if ($target && $target->getState() !== State::Pending)
 			{
-				return $this->completedPromises[$target->id]->getResult();
+				return $target->getResult();
 			}
 
 			next($this->promises);

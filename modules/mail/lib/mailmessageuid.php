@@ -241,10 +241,19 @@ class MailMessageUidTable extends Entity\DataManager
 			for ($i = 0; $i < $messagesCount; $i=$i+$portionLimit)
 			{
 				$portion = array_slice($messages, $i, $portionLimit);
+				$primaryFilter = ['LOGIC' => 'OR'];
+				foreach ($portion as $message)
+				{
+					$primaryFilter[] = [
+						'=ID' => $message['ID'],
+						'=MAILBOX_ID' => $message['MAILBOX_ID'],
+					];
+				}
 
 				$query = sprintf(
-					' FROM %s WHERE ID IN (\'' . join("','", array_column($portion, 'ID')) . '\')',
+					' FROM %s WHERE (%s)',
 					$connection->getSqlHelper()->quote($entity->getDbTableName()),
+					Entity\Query::buildFilterSql($entity, $primaryFilter),
 				);
 
 				self::insertIntoDeleteMessagesQueue($connection, $query);
@@ -665,6 +674,10 @@ class MailMessageUidTable extends Entity\DataManager
 
 		if($limit !== false)
 		{
+			$emailsForDeleteQuery->setOrder([
+				'ID' => 'ASC',
+				'MAILBOX_ID' => 'ASC',
+			]);
 			$emailsForDeleteQuery->setLimit($limit);
 		}
 

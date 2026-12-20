@@ -74,6 +74,9 @@ class MailEntityOptionsTable extends Entity\DataManager
 	*/
 	const DELIVERY_BOUNDARY_ENABLED_PROPERTY_NAME = 'DELIVERY_BOUNDARY_ENABLED_V1';
 	const DELIVERY_BOUNDARY_PROPERTY_NAME = 'SYNC_DELIVERY_BOUNDARY_V1';
+	const POP3_UIDL_BASELINE_PROPERTY_NAME = 'POP3_UIDL_BASELINE_V1';
+	const POP3_UIDL_BASELINE_PENDING = 'pending';
+	const POP3_UIDL_BASELINE_READY = 'ready';
 
 	private const MAILBOX_OPTION_CACHE_TTL = 86400;
 	private const MAILBOX_OPTION_CACHE_KEY_PREFIX = 'mail_mailbox_option_';
@@ -179,6 +182,54 @@ class MailEntityOptionsTable extends Entity\DataManager
 	public static function getFilePath()
 	{
 		return __FILE__;
+	}
+
+	public static function getPop3UidlBaseline(int $mailboxId): ?string
+	{
+		$row = self::getRow([
+			'select' => ['VALUE'],
+			'filter' => [
+				'=MAILBOX_ID' => $mailboxId,
+				'=ENTITY_TYPE' => self::MAILBOX_TYPE_NAME,
+				'=ENTITY_ID' => (string)$mailboxId,
+				'=PROPERTY_NAME' => self::POP3_UIDL_BASELINE_PROPERTY_NAME,
+			],
+		]);
+
+		return isset($row['VALUE']) ? (string)$row['VALUE'] : null;
+	}
+
+	public static function setPop3UidlBaseline(int $mailboxId, string $state): void
+	{
+		if (!in_array($state, [self::POP3_UIDL_BASELINE_PENDING, self::POP3_UIDL_BASELINE_READY], true))
+		{
+			throw new ArgumentException('Unknown POP3 UIDL baseline state', 'state');
+		}
+
+		$primary = [
+			'MAILBOX_ID' => $mailboxId,
+			'ENTITY_TYPE' => self::MAILBOX_TYPE_NAME,
+			'ENTITY_ID' => (string)$mailboxId,
+			'PROPERTY_NAME' => self::POP3_UIDL_BASELINE_PROPERTY_NAME,
+		];
+		self::insertIgnore(
+			$mailboxId,
+			$mailboxId,
+			self::MAILBOX_TYPE_NAME,
+			self::POP3_UIDL_BASELINE_PROPERTY_NAME,
+			$state,
+		);
+		self::update($primary, ['VALUE' => $state, 'DATE_INSERT' => new DateTime()]);
+	}
+
+	public static function resetPop3UidlBaseline(int $mailboxId): void
+	{
+		self::deleteList([
+			'=MAILBOX_ID' => $mailboxId,
+			'=ENTITY_TYPE' => self::MAILBOX_TYPE_NAME,
+			'=ENTITY_ID' => (string)$mailboxId,
+			'=PROPERTY_NAME' => self::POP3_UIDL_BASELINE_PROPERTY_NAME,
+		]);
 	}
 
 	public static function getTableName()

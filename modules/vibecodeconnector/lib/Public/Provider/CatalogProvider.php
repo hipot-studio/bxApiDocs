@@ -13,6 +13,7 @@ use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogListState;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\AccessCodes;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\IconStorageService;
+use Bitrix\Vibecodeconnector\Internal\Integration\Main\PortalUserProvider;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\UserCodeResult;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\UserNameResolver;
 use Bitrix\Vibecodeconnector\Internal\Integration\Intranet\IntranetGate;
@@ -33,6 +34,9 @@ use Bitrix\Vibecodeconnector\Public\Dto\CatalogItemCollection;
 
 final class CatalogProvider
 {
+	public const REFUSAL_USER_INACTIVE = 'USER_INACTIVE';
+	public const REFUSAL_APP_INACCESSIBLE = 'APP_INACCESSIBLE';
+
 	public function __construct(
 		private readonly CatalogItemRepository $itemRepository = new CatalogItemRepository(),
 		private readonly AccessCodes $accessCodes = new AccessCodes(),
@@ -42,6 +46,7 @@ final class CatalogProvider
 		private readonly IntranetGate $intranetGate = new IntranetGate(),
 		private readonly AppChatOwnerFlagsResolver $appChatOwnerFlags = new AppChatOwnerFlagsResolver(),
 		private readonly CloudSharedVerifier $cloudSlot = new CloudSharedVerifier(),
+		private readonly PortalUserProvider $users = new PortalUserProvider(),
 	) {}
 
 	/**
@@ -312,6 +317,19 @@ final class CatalogProvider
 			&& !$this->listAccessibleToUser($userId, appFilter: new AppFilter([$appId], $requiresExternalApi))
 				->isEmpty()
 		;
+	}
+
+	/**
+	 * @return string|null null when the user is active and the solution is open to him, its external API not required
+	 */
+	public function getAppAccessRefusal(int $appId, int $userId): ?string
+	{
+		if (!$this->users->isActive($userId))
+		{
+			return self::REFUSAL_USER_INACTIVE;
+		}
+
+		return $this->isAppAccessible($appId, $userId) ? null : self::REFUSAL_APP_INACCESSIBLE;
 	}
 
 	public function getAiAppOptions(int $userId, bool $requiresExternalApi = false): array

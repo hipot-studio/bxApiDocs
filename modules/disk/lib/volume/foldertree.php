@@ -85,8 +85,7 @@ class FolderTree extends Volume\Folder
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -184,8 +183,7 @@ class FolderTree extends Volume\Folder
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -240,8 +238,7 @@ class FolderTree extends Volume\Folder
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -292,8 +289,7 @@ class FolderTree extends Volume\Folder
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -345,8 +341,7 @@ class FolderTree extends Volume\Folder
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -400,8 +395,7 @@ class FolderTree extends Volume\Folder
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}

@@ -91,4 +91,9 @@ class LastMessageTable extends DataManager
 			),
 		];
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

@@ -33,13 +33,13 @@ class DraftChatService
 			return (new AddResult())->addErrors($availability->getErrors());
 		}
 
-		// Hit path: reuse an existing draft without taking the lock. The reuse path
-		// performs no write, so concurrent Draft.get calls for the same user need not
+		// Hit path: reuse an existing draft without taking the lock. Requests need not
 		// serialize and pay the lock/unlock round-trips on every new-chat page open.
 		$chatId = $this->findExistingDraftChatId($userId);
 		if ($chatId !== null)
 		{
-			return (new AddResult())->setChat(Chat::getInstance($chatId));
+			$chat = Chat::getInstance($chatId);
+			return (new AddResult())->setChat($chat);
 		}
 
 		// Miss path: serialize concurrent creation per user. Without the lock two
@@ -64,7 +64,8 @@ class DraftChatService
 			$chatId = $this->findExistingDraftChatId($userId);
 			if ($chatId !== null)
 			{
-				return (new AddResult())->setChat(Chat::getInstance($chatId));
+				$chat = Chat::getInstance($chatId);
+				return (new AddResult())->setChat($chat);
 			}
 
 			$context = new Context();

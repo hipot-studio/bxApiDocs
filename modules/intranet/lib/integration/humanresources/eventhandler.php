@@ -6,6 +6,7 @@ namespace Bitrix\Intranet\Integration\HumanResources;
 
 use Bitrix\HumanResources\Service\Container;
 use Bitrix\HumanResources\Type\MemberEntityType;
+use Bitrix\Intranet\Internal\Integration\Humanresources\SubordinateService;
 use CIntranetAuthProvider;
 
 class EventHandler
@@ -22,6 +23,15 @@ class EventHandler
 		 */
 		$node = $event->getParameter('node');
 		$changedFields = $event->getParameter('fields');
+
+		if (
+			$node
+			&& array_intersect(['name', 'parentId', 'active', 'globalActive', 'sort'], array_keys($changedFields)) !== []
+		)
+		{
+			SubordinateService::clearDepartmentCache();
+		}
+
 		if (!$node || !in_array('active', $changedFields))
 		{
 			return;
@@ -37,6 +47,7 @@ class EventHandler
 
 	public static function onNodeDeleted(\Bitrix\Main\Event $event): void
 	{
+		SubordinateService::clearDepartmentCache();
 		(new CIntranetAuthProvider())->DeleteAll();
 	}
 
@@ -54,6 +65,26 @@ class EventHandler
 		if (!$member || $member->entityType !== MemberEntityType::USER)
 		{
 			return;
+		}
+
+		if (
+			$event->getEventType() !== 'OnMemberUpdated'
+			|| array_intersect(['role', 'nodeId', 'active'], $event->getParameter('fields')) !== []
+		)
+		{
+			$headRoleId = Container::getRoleHelperService()->getHeadRoleId();
+			$previousMember = $event->getParameter('previousMember');
+			$roles = array_map('intval', [
+				$member->role,
+				...($member->roles ?? []),
+				$previousMember?->role,
+				...($previousMember?->roles ?? []),
+			]);
+
+			if ($headRoleId !== null && in_array($headRoleId, $roles, true))
+			{
+				SubordinateService::clearDepartmentCache($member->entityId);
+			}
 		}
 
 		(new CIntranetAuthProvider())->DeleteByUser($member->entityId);

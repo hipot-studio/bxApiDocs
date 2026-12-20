@@ -11,6 +11,7 @@ use Bitrix\Disk\Document\Models\DocumentSessionContext;
 use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internals\ObjectTable;
+use Bitrix\Disk\Realtime\Events\MarkdownObjectEvent;
 use Bitrix\Main\Application;
 use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\TransactionException;
@@ -253,6 +254,45 @@ class SessionService
 	}
 
 	/**
+	 * For a write before it puts the bytes anywhere: reads only, with no lock. Refuses just what
+	 * {@see retakeOrTouch()} under the lock would refuse with the same code - an unknown or foreign hash, a session
+	 * its tab released, a content version other than the one the client and the session are based on; a session
+	 * kept out by another editor is left to the lock, which names that editor.
+	 */
+	public function checkBeforeWrite(EditorIdentity $who, string $hash, int $baseVersion): Result
+	{
+		$session = $who->userId > 0 ? $this->findOwnSession($who, $hash) : null;
+		$state = $session?->getContext()?->getMarkdownEditorState();
+		if ($session === null || $state === null)
+		{
+			return $this->error(self::ERROR_ACCESS_DENIED);
+		}
+		if ($session->getContext()->isMarkdownEditorReleased())
+		{
+			return $this->error(self::ERROR_SESSION_EXPIRED);
+		}
+
+		$file = $this->loadRealFile($who->file);
+		if ($file === null)
+		{
+			return new Result();
+		}
+		$isAlive = $session->isActive() && $state['expiresAt'] > $this->now();
+		if (!$isAlive && $this->findBlockingSession((int)$file->getId()) !== null)
+		{
+			return new Result();
+		}
+
+		$globalContentVersion = (int)$file->getGlobalContentVersion();
+		if ($globalContentVersion !== $baseVersion || $globalContentVersion !== $state['baseVersion'])
+		{
+			return $this->error(self::ERROR_CONTENT_CHANGED);
+		}
+
+		return new Result();
+	}
+
+	/**
 	 * After a write under the lock: the session is based on the new content version and both deadlines count
 	 * from now.
 	 */
@@ -457,8 +497,8 @@ class SessionService
 	}
 
 	/**
-	 * The event goes to the tag of the object, as the one of a new content does; it names nobody, only the
-	 * object: the page asks the server itself whether it may edit now.
+	 * The event goes to the tag of the object, as the one of a new content does, and to the light tag of the
+	 * markdown page; it names nobody, only the object: the page asks the server itself whether it may edit now.
 	 */
 	private function notifyReleased(File $file): void
 	{
@@ -467,6 +507,7 @@ class SessionService
 			->makeObjectEvent(self::PULL_COMMAND_RELEASED, ['objectId' => $objectId])
 			->sendToObjectChannel()
 		;
+		MarkdownObjectEvent::released($objectId)->sendToTag();
 	}
 
 	private function calculateExpiresAt(int $lastSeenAt, int $lastActivityAt): int

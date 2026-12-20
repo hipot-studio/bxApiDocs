@@ -347,6 +347,20 @@ class UIPromotionService implements PromotionServiceInterface
 			];
 		}
 
+		if (Features::isCopilotDictationAvailable())
+		{
+			// One record for every client: the web and the app tell the same story about the dictation
+			// button, and the "seen" fact is stored per promo id, so a user who walked the onboarding
+			// through on one of them is done with it on the other as well.
+			// Endless by intent: without LIFETIME the promo expires thirty days after its first check.
+			$result[] = [
+				'ID' => 'im:copilot-dictation:22092026:all',
+				'USER_TYPE' => UserType::ALL->value,
+				'DEVICE_TYPE' => DeviceType::ALL->value,
+				'LIFETIME' => self::ENDLESS_LIFETIME,
+			];
+		}
+
 		$settings = Configuration::getValue('im');
 		if (isset($settings['promotion']) && is_array($settings['promotion']))
 		{

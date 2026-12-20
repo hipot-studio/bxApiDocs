@@ -118,7 +118,7 @@ class GroupMapTable extends DataManager
 	 *
 	 * @param array $fields Filter array.
 	 * @return bool
-	 * @throws Main\ArgumentException
+	 * @throws \Bitrix\Main\ArgumentException
 	 */
 	public static function isExists($fields)
 	{
@@ -148,7 +148,7 @@ class GroupMapTable extends DataManager
 	 * @param string $from Mapping field.
 	 * @param string $to Mapping field.
 	 * @return array
-	 * @throws Main\ArgumentException
+	 * @throws \Bitrix\Main\ArgumentException
 	 */
 	public static function getMapping($from, $to)
 	{

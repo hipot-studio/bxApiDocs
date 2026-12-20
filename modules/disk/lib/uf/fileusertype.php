@@ -9,6 +9,7 @@ use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Integration\Collab\FileTransferToCollab;
+use Bitrix\Disk\Internal\Service\UnifiedLink\AttachedFileEditRestriction;
 use Bitrix\Disk\Search\ContentManager;
 use Bitrix\Disk\SystemUser;
 use Bitrix\Disk\ProxyType;
@@ -460,6 +461,7 @@ final class FileUserType
 			}
 
 			$canUpdate = $fileModel->canUpdate($securityContext);
+			$requestedAllowEdit = self::getValueForAllowEdit($userField, $value);
 			$attachedModel = $fileModel->attachToEntity(
 				[
 					'id' => $userField['VALUE_ID'],
@@ -467,7 +469,7 @@ final class FileUserType
 				],
 				[
 					'isEditable' => $canUpdate,
-					'allowEdit' => ($canUpdate && (int)self::getValueForAllowEdit($userField, $value)),
+					'allowEdit' => ($canUpdate && (int)$requestedAllowEdit),
 					'createdBy' => $actorId,
 				]
 			);
@@ -475,6 +477,11 @@ final class FileUserType
 			if (!$attachedModel)
 			{
 				return '';
+			}
+
+			if ($requestedAllowEdit === false)
+			{
+				(new AttachedFileEditRestriction())->applyTo($attachedModel);
 			}
 
 			if (self::isNewUploadedFile($fileModel))
@@ -952,6 +959,10 @@ final class FileUserType
 		}
 
 		$attachedObject->changeAllowEdit($allowEdit);
+		if (!$allowEdit)
+		{
+			(new AttachedFileEditRestriction())->applyTo($attachedObject);
+		}
 	}
 
 	public static function getItemsInfo($itemsList)

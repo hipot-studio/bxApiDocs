@@ -20,6 +20,18 @@ class StickerError extends Error
 	public const PACK_NOT_FOUND = 'PACK_NOT_FOUND';
 	public const EMPTY_PACK_NAME = 'EMPTY_PACK_NAME';
 	public const EMPTY_STICKERS = 'EMPTY_STICKERS';
+	/**
+	 * A refusal of a file carries a code and no words: the reason is told by the client, which has a
+	 * phrase of its own for every code it knows and a phrase of its own for a code it does not. Words
+	 * written here would be a second wording of the same reason, shown to no one and translated all
+	 * the same.
+	 */
+	public const WRONG_FILE_FORMAT = 'WRONG_FILE_FORMAT';
+	public const WRONG_VIDEO_CODEC = 'WRONG_VIDEO_CODEC';
+	public const FILE_LIMIT_EXCEEDED = 'FILE_LIMIT_EXCEEDED';
+	public const BROKEN_FILE = 'BROKEN_FILE';
+	public const PREVIEW_REQUIRED = 'PREVIEW_REQUIRED';
+	public const PACK_IS_BUSY = 'PACK_IS_BUSY';
 
 	protected function loadErrorMessage($code, $replacements): string
 	{

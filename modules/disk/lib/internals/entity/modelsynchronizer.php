@@ -16,13 +16,19 @@ final class ModelSynchronizer
 	private static $instance;
 	/** @var EventManager */
 	private $eventManager;
-	/** @var \SplObjectStorage */
-	private $modelToHandlers;
+	/**
+	 * One event handler serves every link of a real object: registering a handler costs more the more handlers
+	 * the event already has, and a handler per link would also keep the link alive.
+	 *
+	 * @var array<string, \WeakMap<FileLink|FolderLink, true>>
+	 */
+	private array $linksByEvent = [];
+	/** @var array<string, int> */
+	private array $handlerByEvent = [];
 
 	private function __construct()
 	{
 		$this->eventManager = EventManager::getInstance();
-		$this->modelToHandlers = new \SplObjectStorage();
 	}
 
 	private function __clone()
@@ -73,23 +79,42 @@ final class ModelSynchronizer
 
 		/** @var FileLink|FolderLink $link */
 
-		if ($this->modelToHandlers->contains($link))
+		$eventName = $this->generateEventName($link);
+		if (isset($this->linksByEvent[$eventName][$link]))
 		{
 			return true;
 		}
 
-		$handlerId = $this->eventManager->addEventHandler(
-			Driver::INTERNAL_MODULE_ID,
-			$this->generateEventName($link),
-			function(Main\Event $event) use ($link)
-			{
-				$link->onModelSynchronize($event->getParameter('attributes'));
-			}
-		);
+		if (!isset($this->linksByEvent[$eventName]))
+		{
+			$this->linksByEvent[$eventName] = new \WeakMap();
+			$this->handlerByEvent[$eventName] = $this->eventManager->addEventHandler(
+				Driver::INTERNAL_MODULE_ID,
+				$eventName,
+				function(Main\Event $event) use ($eventName)
+				{
+					$this->synchronizeLinks($eventName, $event->getParameter('attributes'));
+				}
+			);
+		}
 
-		$this->modelToHandlers->attach($link, $handlerId);
+		$this->linksByEvent[$eventName][$link] = true;
 
 		return true;
+	}
+
+	private function synchronizeLinks(string $eventName, array $attributes): void
+	{
+		$links = [];
+		foreach ($this->linksByEvent[$eventName] ?? [] as $link => $subscribed)
+		{
+			$links[] = $link;
+		}
+
+		foreach ($links as $link)
+		{
+			$link->onModelSynchronize($attributes);
+		}
 	}
 
 	/**
@@ -100,19 +125,23 @@ final class ModelSynchronizer
 	 */
 	public function unsubscribe(BaseObject $link)
 	{
-		if (!$this->modelToHandlers->contains($link))
+		$eventName = $this->generateEventName($link);
+		if (!isset($this->linksByEvent[$eventName][$link]))
 		{
 			return;
 		}
 
-		$handlerId = $this->modelToHandlers[$link];
-		$this->eventManager->removeEventHandler(
-			Driver::INTERNAL_MODULE_ID,
-			$this->generateEventName($link),
-			$handlerId
-		);
+		unset($this->linksByEvent[$eventName][$link]);
 
-		$this->modelToHandlers->detach($link);
+		if (count($this->linksByEvent[$eventName]) === 0)
+		{
+			$this->eventManager->removeEventHandler(
+				Driver::INTERNAL_MODULE_ID,
+				$eventName,
+				$this->handlerByEvent[$eventName]
+			);
+			unset($this->linksByEvent[$eventName], $this->handlerByEvent[$eventName]);
+		}
 	}
 
 	/**

@@ -16,6 +16,7 @@ enum EventType: string
 	case ChatUserAdd = 'chatUserAdd';
 	case ChatUserLeave = 'chatUserLeave';
 	case FileTranscription = 'fileTranscription';
+	case Dictation = 'dictation';
 	case SharingLinkGenerate = 'sharingLinkGenerate';
 	case SharingLinkUpdate = 'sharingLinkUpdate';
 	case ChatHide = 'chatHide';

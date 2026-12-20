@@ -99,6 +99,7 @@ class CommunicationSettings extends AbstractSettings
 		{
 			\COption::SetOptionString("im", "general_chat_message_leave", false);
 		}
+		$this->saveInvitationMessageSetting();
 
 		if (Loader::includeModule('im') && isset($this->data['chat_with_guests_available']))
 		{
@@ -397,6 +398,24 @@ class CommunicationSettings extends AbstractSettings
 		return new Result();
 	}
 
+	private function saveInvitationMessageSetting(): void
+	{
+		if (
+			!Loader::includeModule('im')
+			|| !array_key_exists('general_chat_message_invite', $this->data)
+		)
+		{
+			return;
+		}
+
+		Option::set(
+			'im',
+			'general_chat_message_invite',
+			$this->data['general_chat_message_invite'] === 'N' ? 'N' : 'Y',
+			siteId: '',
+		);
+	}
+
 	public function get(): SettingsInterface
 	{
 		$data = [];
@@ -563,6 +582,8 @@ class CommunicationSettings extends AbstractSettings
 
 		if (Loader::includeModule("im"))
 		{
+			$data += $this->getInvitationMessageSettings();
+
 			$data['general_chat_message_leave'] = new Switcher(
 				'settings-communication-field-general_chat_message_leave',
 				'general_chat_message_leave',
@@ -825,6 +846,25 @@ class CommunicationSettings extends AbstractSettings
 		return new static($data);
 	}
 
+	private function getInvitationMessageSettings(): array
+	{
+		if (!Loader::includeModule('im'))
+		{
+			return [];
+		}
+
+		$optionValue = Option::get('im', 'general_chat_message_invite', 'Y', siteId: '');
+
+		return [
+			'general_chat_message_invite' => new Switcher(
+				'settings-communication-field-general_chat_message_invite',
+				'general_chat_message_invite',
+				Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_SHOW_MESSAGE_INVITE'),
+				$optionValue && $optionValue !== 'N' ? 'Y' : 'N',
+			),
+		];
+	}
+
 	public static function processOldAccessCodes($rightsList): array
 	{
 		static $rootDepartmentId = null;
@@ -901,6 +941,12 @@ class CommunicationSettings extends AbstractSettings
 			$index[\Bitrix\Disk\Configuration::OPTION_SECONDS_TO_JOIN_VERSION] =
 				Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_SECONDS_TO_JOIN_VERSION')
 			;
+		}
+		if (Loader::includeModule('im'))
+		{
+			$index['general_chat_message_invite'] = Loc::getMessage(
+				'INTRANET_SETTINGS_FIELD_LABEL_SHOW_MESSAGE_INVITE',
+			);
 		}
 
 		$searchEngine = SearchEngine::initWithDefaultFormatter($index + [

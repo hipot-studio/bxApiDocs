@@ -34,7 +34,7 @@ class Dataset
 				],
 			],
 		];
-		$query = Main\Web\Json::encode($query);
+		$query = rawurlencode(Main\Web\Json::encode($query));
 		$url = self::DATASET_API_LINK . '?q=' . $query;
 
 		return $this->connector->get($url);
@@ -219,7 +219,7 @@ class Dataset
 
 		if ($query)
 		{
-			$query = Main\Web\Json::encode($query);
+			$query = rawurlencode(Main\Web\Json::encode($query));
 			$url = self::DATASET_API_LINK . '?q=' . $query;
 		}
 

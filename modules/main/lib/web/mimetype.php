@@ -302,14 +302,6 @@ final class MimeType
 		{
 			$ct = 'application/octet-stream';
 		}
-		elseif (str_contains($ct, "excel"))
-		{
-			$ct = "application/vnd.ms-excel";
-		}
-		elseif (str_contains($ct, "word") && !str_contains($ct, "vnd.openxmlformats"))
-		{
-			$ct = "application/msword";
-		}
 		elseif ($ct == 'image/pjpeg' || $ct == 'image/jpg')
 		{
 			$ct = 'image/jpeg';

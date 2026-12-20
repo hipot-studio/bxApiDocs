@@ -221,7 +221,14 @@ class PrivateChat extends Chat
 		{
 			return [];
 		}
-		$fields['ITEM_ID'] = $this->getCompanion($userId)->getId();
+
+		$companionId = $this->getCompanion($userId)->getId();
+		if ($companionId === null)
+		{
+			return [];
+		}
+
+		$fields['ITEM_ID'] = $companionId;
 
 		return $fields;
 	}

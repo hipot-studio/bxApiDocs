@@ -30,7 +30,9 @@ use Bitrix\Vibecodeconnector\Internal\Service\Messenger\QueueId;
 
 final class AppChatMembershipService
 {
-	private const CONVERGENCE_BATCH = 20;
+	private const CONVERGENCE_BATCH = 500;
+	private const REMOVALS_PER_RUN = 20;
+	private const REVOKED_HOLDERS_LIMIT = 500;
 	private const USER_SYNC_ITEMS_PER_JOB = 50;
 	private const RESTRICTED_USER_SYNC_ITEMS_PER_JOB = 5;
 
@@ -98,6 +100,69 @@ final class AppChatMembershipService
 		return $chat === null
 			? 0
 			: $this->synchronizeTarget($chat, $item, [$item->getOwnerId()]);
+	}
+
+	public function removeRevokedMembers(int $catalogItemId, array $revokedCodes): void
+	{
+		if ($catalogItemId <= 0 || !$this->availability->isEnabled() || !$this->isMessengerAvailable())
+		{
+			return;
+		}
+
+		$item = $this->itemRepository->getById($catalogItemId);
+		if ($item === null || $item->getType() !== CatalogItemType::Application || $item->isDeactivated())
+		{
+			return;
+		}
+
+		$chat = $this->loadAppChat($item);
+		if ($chat === null)
+		{
+			return;
+		}
+		$codes = $this->accessRepository->getCodesForItem($catalogItemId);
+		if (
+			AccessCodes::grantsEveryone($revokedCodes)
+			|| !$this->accessCodes->canResolveAudience(array_merge($revokedCodes, $codes))
+		)
+		{
+			return;
+		}
+
+		$candidates = array_values(array_diff(
+			$this->accessCodes->getUserIdsByCodes($revokedCodes, self::REVOKED_HOLDERS_LIMIT),
+			[$item->getOwnerId()],
+		));
+		$chatId = (int)$chat->getChatId();
+		$memberIds = $this->normalizeUserIds(array_keys($this->chatRelations->getMembers($chatId, $candidates)));
+		$decision = $this->audienceResolver->resolveAudience(
+			$item,
+			$this->filterActiveUserIds($memberIds),
+			$codes,
+		);
+		$deniedUserIds = array_slice(
+			array_values(array_diff($memberIds, $decision->withAccess, $decision->undecided)),
+			0,
+			self::REMOVALS_PER_RUN,
+		);
+		$deniedUserIds = array_values(array_filter(
+			$deniedUserIds,
+			fn (int $userId): bool => $this->isCurrentlyDenied($catalogItemId, $userId) === true,
+		));
+		if ($deniedUserIds === [])
+		{
+			return;
+		}
+
+		$this->catalogUserRepository->clearArrivalPending($catalogItemId, $deniedUserIds);
+		try
+		{
+			$this->deleteMembers($chat, $chatId, $deniedUserIds);
+		}
+		finally
+		{
+			$this->newAppsCountCache->forgetMany($deniedUserIds);
+		}
 	}
 
 	public function requestUserSync(int $userId): void
@@ -499,20 +564,10 @@ final class AppChatMembershipService
 			}
 		}
 
-		$granted = [];
-		foreach ($this->accessRepository->getCodesByItemIds($aclItemIds) as $itemId => $codes)
-		{
-			if (!$this->accessCodes->canResolveAudience($codes))
-			{
-				return null;
-			}
-			if ($this->accessCodes->resolveCodeHolders([$userId], $codes)->holders !== [])
-			{
-				$granted[$itemId] = true;
-			}
-		}
-
-		return $granted;
+		return $this->accessCodes->resolveGrantedItemIds(
+			$userId,
+			$this->accessRepository->getCodesByItemIds($aclItemIds),
+		);
 	}
 
 	private function userHasAccess(
@@ -896,6 +951,8 @@ final class AppChatMembershipService
 		$candidates = $this->normalizeUserIds(array_merge($memberIds, $leftUserIds));
 		$batch = array_slice($candidates, 0, self::CONVERGENCE_BATCH);
 		$toDrop = array_values(array_diff($batch, [$item->getOwnerId()]));
+		$checkedDenials = 0;
+		$lastCheckedUserId = 0;
 		if ($toDrop !== [])
 		{
 			$activeUserIds = $this->filterActiveUserIds($toDrop);
@@ -916,6 +973,8 @@ final class AppChatMembershipService
 				{
 					continue;
 				}
+				$lastCheckedUserId = $userId;
+				$checkedDenials++;
 				$denied = $this->isCurrentlyDenied((int)$item->getId(), $userId);
 				if ($denied === null)
 				{
@@ -927,6 +986,10 @@ final class AppChatMembershipService
 				if ($denied)
 				{
 					$deniedUserIds[] = $userId;
+				}
+				if ($checkedDenials === self::REMOVALS_PER_RUN)
+				{
+					break;
 				}
 			}
 			if ($deniedUserIds !== [])
@@ -956,6 +1019,15 @@ final class AppChatMembershipService
 			}
 		}
 
+		if ($checkedDenials === self::REMOVALS_PER_RUN)
+		{
+			return AppChatMembershipOutcome::continued(
+				0,
+				AppChatMembershipPhase::Members,
+				$lastCheckedUserId,
+				$chatId,
+			);
+		}
 		if (count($candidates) <= self::CONVERGENCE_BATCH)
 		{
 			return AppChatMembershipOutcome::completed(chatId: $chatId);

@@ -38,7 +38,7 @@ final class ProtocolClient implements
 		'unsupported_filetype', 'no_capacity', 'saving_in_progress',
 		'session_closing', 'open_in_progress', 'failover_in_progress', 'open_session_closed',
 		'not_active', 'no_editor_session', 'editor_key_mismatch', 'open_identity_mismatch', 'stale_attempt',
-		'pull_failed', 'pull_timeout', 'room_not_absent', 'open_operation_sealed',
+		'pull_failed', 'pull_timeout', 'room_not_absent', 'open_operation_sealed', 'retirement_not_ready',
 	];
 
 	private string $baseUrl;
@@ -484,6 +484,59 @@ final class ProtocolClient implements
 		return (new Result())->setData($receipt);
 	}
 
+	public function getRetirementReadiness(string $docKey, float $deadline): Result
+	{
+		if (!$this->isTrustedTransport())
+		{
+			return $this->legacyRecoveryError('vibeoffice_recovery_untrusted_transport');
+		}
+		try
+		{
+			$result = $this->send(
+				HttpClient::HTTP_GET,
+				'/v1/documents/' . self::encodeSegment($docKey) . '/retirement-readiness',
+				null,
+				min($deadline, hrtime(true) / 1e9 + 1),
+				route: '/v1/documents/{docKey}/retirement-readiness',
+				operation: 'getRetirementReadiness',
+				documentKey: $docKey,
+				timeoutSec: 1,
+				expectedStatus: 200,
+			);
+		}
+		catch (\Throwable)
+		{
+			return $this->legacyRecoveryError('vibeoffice_transport_unknown');
+		}
+		if (!$result->isSuccess())
+		{
+			return ($result->getErrors()[0] ?? null)?->getCode() === 'vibeoffice_response_invalid'
+				? $this->legacyRecoveryError('vibeoffice_retirement_readiness_invalid')
+				: $result;
+		}
+
+		$data = $result->getData();
+		$state = $data['state'] ?? null;
+		$placement = $data['closed_outcome_unknown'] ?? null;
+		if (($data['contract'] ?? null) !== 'retirement-readiness-v1'
+			|| ($data['host_doc_key'] ?? null) !== $docKey
+			|| !in_array($state, ['ready', 'busy', 'close_unproven'], true)
+			|| !array_key_exists('closed_outcome_unknown', $data)
+			|| ($placement !== null && ($state !== 'ready' || !self::isValidClosedOutcomePlacement($placement))))
+		{
+			return $this->legacyRecoveryError('vibeoffice_retirement_readiness_invalid');
+		}
+
+		return (new Result())->setData([
+			'contract' => $data['contract'],
+			'host_doc_key' => $docKey,
+			'state' => $state,
+			'closed_outcome_unknown' => $placement === null ? null : [
+				'editor_key' => $placement['editor_key'], 'rev' => $placement['rev'],
+			],
+		]);
+	}
+
 	public function retireRetained(string $docKey, float $deadline): Result
 	{
 		if (!$this->isTrustedTransport())
@@ -534,6 +587,13 @@ final class ProtocolClient implements
 		}
 
 		return (new Result())->setData($receipt);
+	}
+
+	private static function isValidClosedOutcomePlacement(mixed $placement): bool
+	{
+		return is_array($placement) && is_string($placement['editor_key'] ?? null)
+			&& $placement['editor_key'] !== '' && strlen($placement['editor_key']) <= 255
+			&& is_int($placement['rev'] ?? null) && $placement['rev'] >= 1 && $placement['rev'] <= 2_147_483_647;
 	}
 
 	private function legacyRecoveryError(string $code): Result
@@ -607,11 +667,8 @@ final class ProtocolClient implements
 		if ($includeClosedOutcome && array_key_exists('recovery', $data))
 		{
 			$recovery = $data['recovery'];
-			if (!is_array($recovery) || $data['ready'] || $reopenFromHost
+			if (!self::isValidClosedOutcomePlacement($recovery) || $data['ready'] || $reopenFromHost
 				|| ($recovery['kind'] ?? null) !== 'closed_outcome_unknown'
-				|| !is_string($recovery['editor_key'] ?? null) || $recovery['editor_key'] === ''
-				|| strlen($recovery['editor_key']) > 255
-				|| !is_int($recovery['rev'] ?? null) || $recovery['rev'] <= 0 || $recovery['rev'] > 2_147_483_647
 				|| ($data['editor_key'] !== null && $data['editor_key'] !== $recovery['editor_key'])
 				|| ($data['rev'] !== null && $data['rev'] !== $recovery['rev']))
 			{
@@ -1171,6 +1228,26 @@ final class ProtocolClient implements
 			{
 				$data['platformReason'] = 'filetype_mismatch';
 			}
+		}
+
+		if ($status === 409 && $platformCode === 'retirement_not_ready')
+		{
+			$envelope = $this->decodePlatformError($rawResponse)['error'] ?? null;
+			$valid = $this->isTrustedTransport() && is_array($envelope)
+				&& ($envelope['code'] ?? null) === 'retirement_not_ready';
+			$reason = $valid ? ($envelope['reason'] ?? null) : null;
+			$state = match (true)
+			{
+				!$valid => 'invalid',
+				!array_key_exists('reason', $envelope) => 'missing',
+				in_array($reason, ['close_unproven', 'busy', 'state_changed'], true) => 'known',
+				default => 'invalid',
+			};
+			$data += [
+				'retirementEnvelopeValid' => $valid,
+				'retirementReasonState' => $state,
+				'platformReason' => $state === 'known' ? $reason : null,
+			];
 		}
 
 		return new Error($message, $status, $data);

@@ -4,6 +4,7 @@ namespace Bitrix\Call;
 
 use Bitrix\Im\Dialog;
 use Bitrix\Im\Model\AliasTable;
+use Bitrix\Im\V2\Entity\User\UserType;
 use Bitrix\Call\Background\JobDispatcher;
 use Bitrix\Call\Model\CallTable;
 use Bitrix\Call\Model\CallUserTable;
@@ -348,6 +349,14 @@ class Call
 	}
 
 	/**
+	 * Builds the records the organiser's client receives about the participants of the call.
+	 *
+	 * The guest flag tells apart a chat guest - an account a chat sharing link produces, which may still
+	 * be passing the guest lobby while the organiser dials. It needs no read of its own: the record
+	 * {@see Util::getUsers()} returns already carries the user type module im resolves from the
+	 * authorization type, and a chat guest is exactly the one typed {@see UserType::GUEST}. A conference
+	 * guest ({@see Auth::AUTH_TYPE}) passes no chat lobby, gets another type and so is not marked.
+	 *
 	 * @param int[] $users
 	 * @return array
 	 */
@@ -358,6 +367,7 @@ class Call
 		foreach ($userData as $userId => &$user)
 		{
 			$user['role'] = $userRoles[$userId];
+			$user['isGuest'] = ($user['type'] ?? null) === UserType::GUEST->value;
 		}
 
 		return $userData;
@@ -703,7 +713,7 @@ class Call
 		$nowSql = $sqlHelper->getCurrentDateTimeFunction();
 		$firstJoinedColumn = $sqlHelper->quote('FIRST_JOINED');
 
-		$transitioned = [];
+		$updated = [];
 		foreach ($mobileGroups as $flag => $userIds)
 		{
 			if ($userIds === [])
@@ -728,15 +738,16 @@ class Call
 			}
 
 			$connection->queryExecute("UPDATE {$tableName} SET {$updateClause} WHERE {$whereClause}");
-			array_push($transitioned, ...$userIds);
+			array_push($updated, ...$userIds);
 		}
-		if ($transitioned === [])
+		if ($updated === [])
 		{
 			return [];
 		}
 
 		$eventManager = EventManager::getInstance();
-		foreach ($transitioned as $uid)
+		$transitioned = [];
+		foreach ($updated as $uid)
 		{
 			$this->users[$uid]->setFields([
 				'STATE' => CallUser::STATE_READY,
@@ -745,13 +756,15 @@ class Call
 				'IS_MOBILE' => $mobileFlagByUid[$uid],
 			]);
 
-			// OnCallUserStateChange contract is "state actually changed":
-			// reconnect of an already-READY peer refreshes LAST_SEEN/IS_MOBILE
-			// (intentional heartbeat) but does not warrant a state-change event.
+			// The same snapshot decides both outcomes: a reconnect of an already-READY peer
+			// refreshes LAST_SEEN/IS_MOBILE (intentional heartbeat) but neither gets a
+			// state-change event nor counts as transitioned.
 			if ($oldStates[$uid] === CallUser::STATE_READY)
 			{
 				continue;
 			}
+
+			$transitioned[] = $uid;
 
 			$eventManager->send(new Event(
 				'im',
@@ -822,6 +835,7 @@ class Call
 		$connection->queryExecute("UPDATE {$tableName} SET {$updateClause} WHERE {$whereClause}");
 
 		$eventManager = EventManager::getInstance();
+		$transitioned = [];
 		foreach ($targets as $uid)
 		{
 			$this->users[$uid]->setFields([
@@ -829,12 +843,14 @@ class Call
 				'LAST_SEEN' => $now,
 			]);
 
-			// OnCallUserStateChange contract is "state actually changed":
-			// suppress for users whose snapshot already matches the target.
+			// The same snapshot decides both outcomes: a user who already matched the target
+			// state neither gets an OnCallUserStateChange nor counts as transitioned.
 			if ($oldStates[$uid] === CallUser::STATE_IDLE)
 			{
 				continue;
 			}
+
+			$transitioned[] = $uid;
 
 			$eventManager->send(new Event(
 				'im',
@@ -848,7 +864,7 @@ class Call
 			));
 		}
 
-		return $targets;
+		return $transitioned;
 	}
 
 	/**
@@ -1597,8 +1613,8 @@ class Call
 			return false;
 		}
 
-		// Set endDate before the transition so the deferred onStateChange() and
-		// getCallDuration() (fired in finishSideEffects) read a populated value.
+		// Set endDate before the transition so the row gets this very value and the deferred
+		// onStateChange() and getCallDuration() (fired in finishSideEffects) read a populated one.
 		$this->endDate = new DateTime();
 		$prevState = $this->state;
 
@@ -1607,7 +1623,7 @@ class Call
 		// "call finished" message) is NOT fired here via updateState(); it is
 		// deferred to finishSideEffects() (off-lock). This mirrors updateState()'s
 		// pure DB CAS without its onStateChange() call.
-		if (!CallTable::updateState($this->getId(), static::STATE_FINISHED))
+		if (!CallTable::updateState($this->getId(), static::STATE_FINISHED, null, $this->endDate))
 		{
 			// Lost the race: a concurrent finish already committed FINISHED. Re-sync
 			// state/endDate from the persisted row so a caller serializing this

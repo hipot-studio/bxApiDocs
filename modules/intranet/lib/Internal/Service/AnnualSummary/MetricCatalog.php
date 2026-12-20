@@ -8,6 +8,15 @@ use Bitrix\Main\Localization\Loc;
 
 final class MetricCatalog
 {
+	public const MAX_TOTAL = 2147483647;
+
+	private const MONTH_CODES = [
+		'ai.chat_requests_peak_month',
+		'tasks.most_productive_month',
+		'im.most_active_month',
+		'crm.closed_deals.best_month',
+	];
+
 	private const CANDIDATES = [
 		'vibecodeconnector.cowork_active_minutes' => [1, 'INTRANET_AS_ADMIN_METRIC_ACTIVE_HOURS'],
 		'im.received_reactions' => [2, 'INTRANET_AS_ADMIN_METRIC_RECEIVED_REACTIONS'],
@@ -27,6 +36,7 @@ final class MetricCatalog
 	private const DETAILS = [
 		'ai.chat_requests_total' => [
 			'ai.chat_requests_peak_month' => 'INTRANET_AS_ADMIN_DETAIL_CHAT_PEAK_MONTH',
+			'ai.chat_requests_peak_month_total' => 'INTRANET_AS_ADMIN_DETAIL_CHAT_PEAK_MONTH_TOTAL',
 		],
 		'tasks.completed_tasks' => [
 			'tasks.most_productive_month' => 'INTRANET_AS_ADMIN_DETAIL_TASKS_PEAK_MONTH',
@@ -70,6 +80,32 @@ final class MetricCatalog
 	public function getOrder(string $code): ?int
 	{
 		return self::CANDIDATES[$code][0] ?? null;
+	}
+
+	public function getEditorFields(): array
+	{
+		$fields = [];
+		foreach ($this->getMetrics() as $metric)
+		{
+			foreach ([$metric, ...$metric['details']] as $definition)
+			{
+				$code = $definition['code'];
+				$isMonth = in_array($code, self::MONTH_CODES, true);
+				$isMinutes = $code === $this->getReservedHours()['code'];
+				$unit = $isMinutes ? 'minutes' : 'count';
+				$fields[] = [
+					'code' => $code,
+					'label' => $isMinutes
+						? Loc::getMessage('INTRANET_AS_ADMIN_METRIC_ACTIVE_MINUTES')
+						: $definition['name'],
+					'min' => 0,
+					'max' => $isMonth ? 12 : self::MAX_TOTAL,
+					'unit' => $isMonth ? 'month' : $unit,
+				];
+			}
+		}
+
+		return $fields;
 	}
 
 	public function getReservedHours(): array

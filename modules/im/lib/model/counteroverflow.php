@@ -76,4 +76,9 @@ class CounterOverflowTable extends DataManager
 			),
 		];
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

@@ -358,10 +358,9 @@ class Manager
 
 		if (count($groupsForDel) > 0)
 		{
+			// the pushed out records may come from any context of the user
 			HistoryTable::deleteByFilter([
 				'GROUP_ID' => $groupsForDel,
-				'=CONTEXT_MODULE' => $context->getModuleId(),
-				'=CONTEXT_ID' => $context->getContextId(),
 				'=CREATED_BY_ID' => $context->getUserId(),
 			]);
 		}

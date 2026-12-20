@@ -11,7 +11,6 @@ use Bitrix\Disk\ExternalLink;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
-use Bitrix\Disk\Internal\Service\HtmlEditor\SourceResolver;
 use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
 use Bitrix\Disk\Internal\Service\MarkdownEditor\Readiness;
 use Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening;
@@ -81,12 +80,15 @@ class OpeningContextFactory
 	 * address the page was served with. The rights are handed over the same way where the caller already
 	 * decided them: the page was served by that very answer, and the chain behind it costs the external
 	 * link, the user, the rights and the attachment to walk again {@see UnifiedLinkAccessService::check()}.
+	 *
+	 * @param bool $offersRename the page renames the file by its unified link itself, as the Markdown page does
 	 */
 	public function fromFile(
 		File $file,
 		int $userId,
 		string $downloadUrl,
 		?UnifiedLinkAccessLevel $accessLevel = null,
+		bool $offersRename = false,
 	): OpeningContext
 	{
 		return $this->describeOrRefuse($file, fn(): OpeningContext => $this->describeViewing(
@@ -96,6 +98,7 @@ class OpeningContextFactory
 			accessLevel: $accessLevel ?? $this->getUnifiedLinkAccessService()->check($file, userId: $userId),
 			offersObjectSharing: true,
 			allowsEditing: true,
+			offersRename: $offersRename,
 		));
 	}
 
@@ -122,17 +125,20 @@ class OpeningContextFactory
 			offersObjectSharing: true,
 			allowsEditing: true,
 			readiness: $readiness,
+			offersRename: true,
 		));
 	}
 
+	/** The unified-link renderer has already admitted edit mode. */
 	public function fromHtmlEditorFile(File $file, int $userId, string $downloadUrl): OpeningContext
 	{
 		return $this->describeOrRefuse($file, fn(): OpeningContext => $this->describeViewing(
 			file: $file,
 			userId: $userId,
 			downloadUrl: $downloadUrl,
-			accessLevel: $this->getUnifiedLinkAccessService()->check($file, userId: $userId),
+			accessLevel: UnifiedLinkAccessLevel::Edit,
 			offersObjectSharing: true,
+			allowsEditing: true,
 			isViewMode: false,
 		));
 	}
@@ -153,11 +159,12 @@ class OpeningContextFactory
 			file: $file,
 			userId: $userId,
 			downloadUrl: $downloadUrl,
-			accessLevel: $this->getUnifiedLinkAccessService()->check($file, $attached, $userId),
+			accessLevel: UnifiedLinkAccessLevel::Edit,
 			offersObjectSharing: false,
 			name: (string)$attached->getName(),
 			versionId: (int)$attached->getVersionId() ?: null,
 			attachedObject: $attached,
+			allowsEditing: !$attached->isSpecificVersion(),
 			isViewMode: false,
 		));
 	}
@@ -304,7 +311,10 @@ class OpeningContextFactory
 
 	/**
 	 * An HTML opening served without a document engine or session. Viewing may offer the transition
-	 * to editing; renaming remains unavailable because it requires a document session.
+	 * to editing. Renaming is offered only where the page renames the object by its unified link itself
+	 * ($offersRename, the Markdown page), by the very check of that action
+	 * {@see \Bitrix\Disk\Controller\UnifiedLinkActions::renameAction()}: the level of the link and the right to
+	 * rename counted with the unified link. Every other entry still requires a document session for it.
 	 */
 	private function describeViewing(
 		File $file,
@@ -323,6 +333,7 @@ class OpeningContextFactory
 		bool $offersRevisionLink = false,
 		bool $isViewMode = true,
 		?Readiness $readiness = null,
+		bool $offersRename = false,
 	): OpeningContext
 	{
 		// The storage is asked for the rights of the object only where the surface offers them at all.
@@ -338,15 +349,12 @@ class OpeningContextFactory
 			isViewMode: $isViewMode,
 			isBoard: false,
 			canRead: $accessLevel->canRead(),
-			canEdit: $editsInPlace ? $readiness->canEdit : $allowsEditing && $accessLevel->canEdit()
-				&& (
-					!HtmlViewerPolicy::isViewableFile($file)
-					|| (
-						Configuration::isEnabledHtmlEditor()
-						&& (new SourceResolver())->resolve($file, $userId, (int)$attachedObject?->getId() ?: null)->isSuccess()
-					)
-				),
-			canRename: false,
+			canEdit: $editsInPlace
+				? $readiness->canEdit
+				: $allowsEditing
+					&& $accessLevel->canEdit()
+					&& (!HtmlViewerPolicy::isViewableFile($file) || $this->hasEditableHtmlSource($file)),
+			canRename: $offersRename && $this->canRenameByUnifiedLink($file, $userId, $accessLevel),
 			canShare: $securityContext !== null && $file->canShare($securityContext),
 			canChangeRights: $securityContext !== null && $file->canChangeRights($securityContext),
 			offersObjectSharing: $offersObject,
@@ -362,6 +370,18 @@ class OpeningContextFactory
 			offersRevisionLink: $offersRevisionLink,
 			editsInPlace: $editsInPlace,
 		);
+	}
+
+	private function hasEditableHtmlSource(File $file): bool
+	{
+		if (!Configuration::isEnabledHtmlEditor())
+		{
+			return false;
+		}
+
+		$original = $file->isLink() ? $file->getRealObject() : $file;
+
+		return $original instanceof File && !$original->isDeleted();
 	}
 
 	/**
@@ -840,6 +860,25 @@ class OpeningContextFactory
 		}
 
 		return $file->getStorage()?->getSecurityContext($userId);
+	}
+
+	/** What the renaming of the file by its unified link asks for, so the header offers no rename that action refuses. */
+	protected function canRenameByUnifiedLink(File $file, int $userId, UnifiedLinkAccessLevel $accessLevel): bool
+	{
+		if ($userId <= 0 || !$accessLevel->canEdit())
+		{
+			return false;
+		}
+
+		$securityContext = $this->getUnifiedLinkSecurityContext($file, $userId);
+
+		return $securityContext !== null && $file->canRename($securityContext);
+	}
+
+	/** The rights of the user on the object, the access given by its unified link included. */
+	protected function getUnifiedLinkSecurityContext(File $file, int $userId): ?SecurityContext
+	{
+		return $file->getStorage()?->getSecurityContext($userId, shouldCheckUnifiedLink: true);
 	}
 
 	protected function getAttachedObject(?Models\DocumentSessionContext $sessionContext): ?AttachedObject

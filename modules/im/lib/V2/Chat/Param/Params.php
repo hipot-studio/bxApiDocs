@@ -34,6 +34,8 @@ class Params extends Registry
 		COPILOT_ENGINE_CODE = 'COPILOT_ENGINE_CODE',
 		USER_DELETE_MESSAGE_DISABLED = 'USER_DELETE_MESSAGE_DISABLED',
 		COPILOT_TITLE_IS_CUSTOM = 'COPILOT_TITLE_IS_CUSTOM',
+		COPILOT_TITLE_IS_DEFAULT = 'COPILOT_TITLE_IS_DEFAULT',
+		COPILOT_TITLE_LEGACY_DRAFT_ORIGIN = 'COPILOT_TITLE_LEGACY_DRAFT_ORIGIN',
 		IS_COPILOT_DRAFT = 'IS_COPILOT_DRAFT',
 		THREADS_ENABLED = 'THREADS_ENABLED',
 		MANAGE_THREAD_CREATE = 'MANAGE_THREAD_CREATE',
@@ -59,6 +61,7 @@ class Params extends Registry
 		self::COPILOT_ENGINE_CODE,
 		self::USER_DELETE_MESSAGE_DISABLED,
 		self::COPILOT_TITLE_IS_CUSTOM,
+		self::COPILOT_TITLE_IS_DEFAULT,
 		self::IS_COPILOT_DRAFT,
 		self::THREADS_ENABLED,
 		self::MANAGE_THREAD_CREATE,
@@ -79,7 +82,10 @@ class Params extends Registry
 	protected static ?array $eventParams = null;
 
 	private const CACHE_TTL = 18144000;
+	private const PARAMS_LOCK_TIMEOUT = 3;
+	private const PARAMS_LOCK_PREFIX = 'IM_CHAT_PARAMS_';
 	private static ?array $instance = [];
+	private static array $paramsLockDepth = [];
 
 	private function __construct(object|array $array = [], int $flags = 0, string $iteratorClass = "ArrayIterator")
 	{
@@ -113,6 +119,8 @@ class Params extends Registry
 			self::IS_COPILOT,
 			self::USER_DELETE_MESSAGE_DISABLED,
 			self::COPILOT_TITLE_IS_CUSTOM,
+			self::COPILOT_TITLE_IS_DEFAULT,
+			self::COPILOT_TITLE_LEGACY_DRAFT_ORIGIN,
 			self::IS_COPILOT_DRAFT,
 			self::THREADS_ENABLED,
 			self::FIRST_REPLY_COUNTED => (new Param())->setType(Param::TYPE_BOOL),
@@ -243,13 +251,7 @@ class Params extends Registry
 
 		if ($params === null)
 		{
-			$params = Param::getDataClass()::query()
-				->setSelect(['ID', 'CHAT_ID', 'PARAM_NAME', 'PARAM_VALUE', 'PARAM_JSON'])
-				->where('CHAT_ID', '=', $chatId)
-				->fetchAll()
-				;
-
-			self::writeCachedParams($chatId, $params);
+			$params = self::fillParamsCache($chatId);
 		}
 
 		$this->load($params);
@@ -270,27 +272,31 @@ class Params extends Registry
 			return null;
 		}
 
-		$params = $cache->getVars();
+		$stored = $cache->getVars();
+		if (!is_array($stored) || self::isGenerationEnvelope($stored))
+		{
+			return is_array($stored) ? null : [];
+		}
 
-		return is_array($params) ? $params : [];
+		return $stored;
 	}
 
 	private static function writeCachedParams(int $chatId, array $params): void
 	{
 		$cache = Application::getInstance()->getCache();
+		$directory = self::getCacheDirByChatId($chatId);
+		$cache->cleanDir($directory);
 
-		if ($cache->startDataCache(self::CACHE_TTL, self::getCacheIdByChatId($chatId), self::getCacheDirByChatId($chatId)))
+		if ($cache->startDataCache(self::CACHE_TTL, self::getCacheIdByChatId($chatId), $directory))
 		{
 			$cache->endDataCache($params);
 		}
 	}
 
 	/**
-	 * Re-reads the parameters from the database, dropping the cached copy first. A caller that has to see
-	 * a value written after this process loaded the chat cannot trust either of them: the parameters are
-	 * read once per hit, and the cache they came from is filled by whichever process got there first.
-	 * The values in the database win; a parameter loaded earlier and deleted since is not dropped from
-	 * the copy, because this re-read exists for values that move, not for ones that disappear.
+	 * Re-reads the parameters from the database, dropping the cached copy first.
+	 * A parameter loaded earlier and deleted since is not dropped from this object:
+	 * the re-read exists for values that move, not for ones that disappear.
 	 */
 	public function reload(): Params
 	{
@@ -715,8 +721,121 @@ class Params extends Registry
 		return "/bx/imc/chatdata/params/1/{$cacheSubDir}/{$chatId}";
 	}
 
+	/**
+	 * The cold fill holds this lock from the database read through the cache write.
+	 * Invalidation returns only after it has taken the same lock and deleted that copy.
+	 */
 	public static function cleanCache(int $chatId): void
 	{
-		Application::getInstance()->getCache()->cleanDir(static::getCacheDirByChatId($chatId));
+		while (!self::withParamsLock($chatId, static function () use ($chatId): void {
+			self::deleteCachedParams($chatId);
+		}))
+		{
+		}
+	}
+
+	private static function selectParams(int $chatId): array
+	{
+		return Param::getDataClass()::query()
+			->setSelect(['ID', 'CHAT_ID', 'PARAM_NAME', 'PARAM_VALUE', 'PARAM_JSON'])
+			->where('CHAT_ID', '=', $chatId)
+			->fetchAll()
+		;
+	}
+
+	/**
+	 * MySQL 5.6 releases a named lock when the same connection calls GET_LOCK again, therefore a nested
+	 * call from reload() only counts depth. lock and unlock stay on the master connection: a PostgreSQL
+	 * slave would run bx_release_lock on another session and leave the advisory lock held.
+	 */
+	private static function withParamsLock(int $chatId, callable $action, int $timeout = self::PARAMS_LOCK_TIMEOUT): bool
+	{
+		$depth = self::$paramsLockDepth[$chatId] ?? 0;
+		if ($depth === 0)
+		{
+			$locked = self::onMaster(static function () use ($chatId, $timeout): bool {
+				return Application::getConnection()->lock(
+					self::PARAMS_LOCK_PREFIX . $chatId,
+					$timeout,
+				);
+			});
+			if (!$locked)
+			{
+				return false;
+			}
+		}
+
+		self::$paramsLockDepth[$chatId] = $depth + 1;
+		try
+		{
+			$action();
+
+			return true;
+		}
+		finally
+		{
+			self::$paramsLockDepth[$chatId]--;
+			if (self::$paramsLockDepth[$chatId] === 0)
+			{
+				unset(self::$paramsLockDepth[$chatId]);
+				self::onMaster(static function () use ($chatId): void {
+					Application::getConnection()->unlock(self::PARAMS_LOCK_PREFIX . $chatId);
+				});
+			}
+		}
+	}
+
+	/**
+	 * The master read and the cache write stay inside the lock. A timed-out lock still answers
+	 * from the master and does not store that answer.
+	 */
+	private static function fillParamsCache(int $chatId): array
+	{
+		$selected = null;
+		$stored = self::withParamsLock($chatId, static function () use ($chatId, &$selected): void {
+			$selected = self::readCachedParams($chatId);
+			if ($selected === null)
+			{
+				$selected = self::selectParamsFromMaster($chatId);
+				self::writeCachedParams($chatId, $selected);
+			}
+		});
+		if (!$stored)
+		{
+			return self::selectParamsFromMaster($chatId);
+		}
+
+		return $selected ?? [];
+	}
+
+	private static function selectParamsFromMaster(int $chatId): array
+	{
+		return self::onMaster(static function () use ($chatId): array {
+			return self::selectParams($chatId);
+		});
+	}
+
+	private static function onMaster(callable $action): mixed
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			return $action();
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	private static function isGenerationEnvelope(array $stored): bool
+	{
+		return array_key_exists('generation', $stored) && array_key_exists('rows', $stored);
+	}
+
+	private static function deleteCachedParams(int $chatId): void
+	{
+		Application::getInstance()->getCache()->cleanDir(self::getCacheDirByChatId($chatId));
 	}
 }

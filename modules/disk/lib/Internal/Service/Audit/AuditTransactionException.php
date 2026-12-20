@@ -21,6 +21,21 @@ final class AuditTransactionException extends RuntimeException
 
 	private static function resolveMessage(AuditTransactionResult $result): string
 	{
+		$message = self::resolveStatusMessage($result);
+
+		// The transaction error is not in the previous chain when the callback failed too, so it is kept here.
+		$transactionException = $result->getTransactionException();
+		if ($transactionException !== null)
+		{
+			$message .= ' Transaction error: '
+				. $transactionException::class . ': ' . $transactionException->getMessage();
+		}
+
+		return $message;
+	}
+
+	private static function resolveStatusMessage(AuditTransactionResult $result): string
+	{
 		return match ($result->getStatus())
 		{
 			AuditTransactionResult::STATUS_START_FAILED => 'The audit transaction could not be started.',

@@ -61,8 +61,11 @@ class RoleTranslateDescriptionTable extends Entity\DataManager
 				->configureRequired(),
 			(new Entity\StringField('LANG'))
 				->configureRequired(),
-			(new Entity\StringField('TEXT'))
-				->configureRequired(),
+			EmojiTextStorage::configure(
+				(new Entity\StringField('TEXT'))
+					->configureRequired(),
+				EmojiTextLimit::Varchar255,
+			),
 			(new Reference(
 				'ROLE',
 				RoleTable::class,

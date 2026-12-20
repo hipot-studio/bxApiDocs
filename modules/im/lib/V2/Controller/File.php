@@ -67,6 +67,14 @@ class File extends BaseController
 					new CheckVideoNoteDownloadPolicy(),
 				],
 			],
+			'attachPreview' => [
+				'+prefilters' => [
+					// the body carries a picture, and a batch has no use for this door at all
+					new DenyBatchCall(),
+					new CheckThreadPostAccess(),
+					new CheckActionAccess(Action::Send),
+				],
+			],
 		];
 	}
 
@@ -199,6 +207,38 @@ class File extends BaseController
 			'chatId' => $chatId,
 			'dialogId' => $chat->getDialogId(),
 		];
+	}
+
+	/**
+	 * Attaches a client-made JPEG frame to the caller's own unpublished video in the folder of the chat,
+	 * before im.disk.file.commit publishes it. Best effort for the client: a refusal leaves the video
+	 * without a poster and changes nothing else.
+	 *
+	 * The REST server parameter is here only so DenyBatchCall can see a batch item among the arguments.
+	 *
+	 * @restMethod im.v2.File.attachPreview
+	 */
+	public function attachPreviewAction(
+		Chat $chat,
+		array $fields,
+		CurrentUser $currentUser,
+		?\CRestServer $restServer = null,
+	): ?array
+	{
+		$result = (new FileService())->attachPreviewToChatFolderFile(
+			$chat,
+			(int)($fields['fileId'] ?? 0),
+			(string)($fields['preview'] ?? ''),
+			(int)$currentUser->getId(),
+		);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return ['fileId' => $result->getData()['fileId'], 'chatId' => $chat->getId()];
 	}
 
 	/**

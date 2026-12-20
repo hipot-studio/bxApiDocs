@@ -20,11 +20,16 @@ final class EventHandlerTemplate implements Template
 
 namespace {$this->namespace};
 
+use Bitrix\Main\Event;
+use Bitrix\Main\EventHandlerInterface;
 use Bitrix\Main\EventResult;
 
-final class {$this->handlerClassName}
+final class {$this->handlerClassName} implements EventHandlerInterface
 {
-	public static function handle({$this->eventClassName} \$event): EventResult
+	/**
+	 * @param {$this->eventClassName} \$event
+	 */
+	public function handle(Event \$event): ?EventResult
 	{
 		# process
 

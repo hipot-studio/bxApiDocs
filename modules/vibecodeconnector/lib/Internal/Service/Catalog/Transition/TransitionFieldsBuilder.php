@@ -8,9 +8,12 @@ use Bitrix\Main\Security\Random;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\MainPortalFieldsProvider;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\PortalUserProvider;
 use Bitrix\Vibecodeconnector\Internal\Integration\Socialservices\NetworkService;
+use Bitrix\Vibecodeconnector\Internal\Service\Vibecode\VibecodeUserFields;
 
 final class TransitionFieldsBuilder
 {
+	use VibecodeUserFields;
+
 	private const NONCE_LENGTH = 32;
 
 	public function __construct(
@@ -27,23 +30,7 @@ final class TransitionFieldsBuilder
 			'BX_LICENCE' => $this->portalFieldsProvider->getLicenseCode(),
 			'BX_REGION' => $this->portalFieldsProvider->getLicenseRegion(),
 			'SERVER_NAME' => $this->portalFieldsProvider->getServerName(),
-			'BITRIX_USER_ID' => (string)$userId,
-		];
-
-		if ($this->networkService->isCloudPortal())
-		{
-			$networkUserId = $this->networkService->getUserNetworkId($userId);
-			if ($networkUserId !== null)
-			{
-				$fields['BX_NETWORK_USER_ID'] = $networkUserId;
-			}
-		}
-
-		$email = $this->portalUserProvider->getEmail($userId);
-		if ($email !== null && !str_contains($email, '|'))
-		{
-			$fields['BX_USER_EMAIL'] = $email;
-		}
+		] + $this->buildVibecodeUserFields($userId, $this->networkService, $this->portalUserProvider);
 
 		$fields['LOCALE'] = $this->portalFieldsProvider->getLocale();
 

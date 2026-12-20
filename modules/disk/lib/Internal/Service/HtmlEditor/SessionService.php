@@ -11,6 +11,8 @@ use Bitrix\Disk\Document\Models\DocumentSession;
 use Bitrix\Disk\Document\Models\DocumentSessionContext;
 use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\File;
+use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
+use Bitrix\Disk\Internal\Service\UnifiedLink\BaseObjectResolver;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Main\Application;
@@ -137,17 +139,25 @@ final class SessionService
 
 				return $this->error(self::ERROR_ACCESS_DENIED);
 			}
-			$now = ($this->clock)();
-			$this->expireHtmlSessions((int)$lockedFile->getId(), $now);
-
-			if ($this->hasActiveEditSession((int)$lockedFile->getId()))
+			if ($attachedObject !== null)
 			{
-				$this->rollback($connection);
+				$attachedObject = BaseObjectResolver::resolveAttachedObject(
+					$lockedFile,
+					AttachedObject::loadById((int)$attachedObject->getId(), ['OBJECT']),
+				);
+				if ($attachedObject === null || $attachedObject->isSpecificVersion())
+				{
+					$this->rollback($connection);
 
-				return $this->error(self::ERROR_SESSION_BUSY);
+					return $this->error(
+						$attachedObject === null ? self::ERROR_ACCESS_DENIED : 'historical_version_not_editable',
+					);
+				}
 			}
 
-			$lockedSecurityContext = $lockedFile->getStorage()?->getSecurityContext(
+			$availabilityService = new AvailabilityService();
+			$lockedSecurityContext = $availabilityService->getFreshSecurityContext(
+				$lockedFile,
 				$securityContext->getUserId(),
 				$shouldCheckUnifiedLink,
 			);
@@ -157,12 +167,21 @@ final class SessionService
 
 				return $this->error(self::ERROR_ACCESS_DENIED);
 			}
-			$availability = (new AvailabilityService())->validate($lockedFile, $lockedSecurityContext, $attachedObject);
+			$availability = $availabilityService->validate($lockedFile, $lockedSecurityContext, $attachedObject);
 			if (!$availability->isSuccess())
 			{
 				$this->rollback($connection);
 
 				return $availability;
+			}
+			$now = ($this->clock)();
+			$this->expireHtmlSessions((int)$lockedFile->getId(), $now);
+
+			if ($this->hasActiveEditSession((int)$lockedFile->getId()))
+			{
+				$this->rollback($connection);
+
+				return $this->error(self::ERROR_SESSION_BUSY);
 			}
 			if ((int)$lockedFile->getSize() > Configuration::getMaxSizeForHtmlViewer())
 			{
@@ -227,9 +246,16 @@ final class SessionService
 		}
 	}
 
-	public function resolveActive(File $file, SecurityContext $securityContext, string $sessionHash): Result
+	public function resolveBoundActiveSession(
+		File $file,
+		int $userId,
+		string $sessionHash,
+		?int $attachedObjectId = null,
+		bool $shouldCheckUnifiedLink = false,
+		?AuditTransaction $transaction = null,
+	): Result
 	{
-		$session = $this->findOwnedSession($file, $securityContext, $sessionHash);
+		$session = $this->findOwnedSession($file, $userId, $sessionHash);
 		if ($session === null)
 		{
 			return $this->error(self::ERROR_ACCESS_DENIED);
@@ -237,26 +263,73 @@ final class SessionService
 
 		$context = $session->getContext();
 		if (
+			$context !== null
+			&& (
+				$context->getObjectId() !== (int)$file->getRealObjectId()
+				|| $context->getAttachedObjectId() !== $attachedObjectId
+				|| $context->isHtmlUnifiedLinkValidated() !== $shouldCheckUnifiedLink
+			)
+		)
+		{
+			return $this->error(self::ERROR_ACCESS_DENIED);
+		}
+		if (
 			$session->getStatus() !== DocumentSession::STATUS_ACTIVE
 			|| $context === null
 			|| $this->isExpired($context)
 		)
 		{
-			$session->setAsNonActive();
+			$this->deactivateSession($session, $transaction);
 
 			return $this->error(self::ERROR_SESSION_EXPIRED);
 		}
 
-		$availability = (new AvailabilityService())->validate(
-			$session->getFile(),
-			$securityContext,
-			$context->getAttachedObject(),
+		return (new Result())->setData(['session' => $session, 'context' => $context]);
+	}
+
+	public function resolveActive(
+		File $file,
+		SecurityContext $securityContext,
+		string $sessionHash,
+		?int $attachedObjectId = null,
+		bool $shouldCheckUnifiedLink = false,
+		?AuditTransaction $transaction = null,
+	): Result
+	{
+		$active = $this->resolveBoundActiveSession(
+			$file,
+			$securityContext->getUserId(),
+			$sessionHash,
+			$attachedObjectId,
+			$shouldCheckUnifiedLink,
+			$transaction,
 		);
+		if (!$active->isSuccess())
+		{
+			return $active;
+		}
+
+		$attachedObject = $attachedObjectId === null
+			? null
+			: BaseObjectResolver::resolveAttachedObject($file, AttachedObject::loadById($attachedObjectId, ['OBJECT']))
+		;
+		if ($attachedObjectId !== null && $attachedObject === null)
+		{
+			return $this->error(self::ERROR_ACCESS_DENIED);
+		}
+		if ($attachedObject?->isSpecificVersion())
+		{
+			return $this->error('historical_version_not_editable');
+		}
+
+		/** @var DocumentSession $session */
+		$session = $active->getData()['session'];
+		$availability = (new AvailabilityService())->validate($file, $securityContext, $attachedObject);
 		if (!$availability->isSuccess())
 		{
 			if ($availability->getError()?->getCode() !== 'file_locked')
 			{
-				$session->setAsNonActive();
+				$this->deactivateSession($session, $transaction);
 			}
 
 			return $availability;
@@ -264,13 +337,25 @@ final class SessionService
 
 		return (new Result())->setData([
 			'session' => $session,
-			'state' => $this->makeState($session, $context),
+			'state' => $this->makeState($session, $active->getData()['context']),
 		]);
+	}
+
+	private function deactivateSession(DocumentSession $session, ?AuditTransaction $transaction): void
+	{
+		if ($transaction === null)
+		{
+			$session->setAsNonActive();
+		}
+		else
+		{
+			$transaction->addCompensation($session->setAsNonActive(...));
+		}
 	}
 
 	public function finishOwned(File $file, SecurityContext $securityContext, string $sessionHash): Result
 	{
-		$session = $this->findOwnedSession($file, $securityContext, $sessionHash);
+		$session = $this->findOwnedSession($file, $securityContext->getUserId(), $sessionHash);
 		if ($session === null)
 		{
 			return $this->error(self::ERROR_ACCESS_DENIED);
@@ -293,26 +378,28 @@ final class SessionService
 		return (new Result())->setData(['finished' => true]);
 	}
 
-	public function touchAfterSave(
-		File $file,
-		SecurityContext $securityContext,
-		string $sessionHash,
-		int $globalContentVersion,
-	): Result
+	/** The save transaction has already authorized this session before writing the version. */
+	public function touchAfterSave(int $sessionId, int $globalContentVersion): Result
 	{
-		$result = $this->resolveActive($file, $securityContext, $sessionHash);
-		if (!$result->isSuccess())
+		$session = DocumentSession::loadById($sessionId);
+		if ($session === null)
 		{
-			return $result;
+			return $this->error(self::ERROR_ACCESS_DENIED);
 		}
 
-		/** @var DocumentSession $session */
-		$session = $result->getData()['session'];
-		$context = $session->getContext()?->setHtmlEditorState(
+		$context = $session->getContext();
+		if ($session->getStatus() !== DocumentSession::STATUS_ACTIVE || $context === null || $this->isExpired($context))
+		{
+			$session->setAsNonActive();
+
+			return $this->error(self::ERROR_SESSION_EXPIRED);
+		}
+
+		$context = $context->setHtmlEditorState(
 			$globalContentVersion,
 			($this->clock)() + self::TTL,
 		);
-		$updateResult = DocumentSessionTable::update($session->getId(), ['CONTEXT' => $context?->toJson()]);
+		$updateResult = DocumentSessionTable::update($sessionId, ['CONTEXT' => $context->toJson()]);
 		if (!$updateResult->isSuccess())
 		{
 			return (new Result())->addErrors($updateResult->getErrors());
@@ -329,7 +416,7 @@ final class SessionService
 		bool $shouldCheckUnifiedLink = false,
 	): Result
 	{
-		$session = $this->findOwnedSession($file, $securityContext, $sessionHash);
+		$session = $this->findOwnedSession($file, $securityContext->getUserId(), $sessionHash);
 		$context = $session?->getContext();
 		if (
 			$session === null || $context === null
@@ -405,7 +492,7 @@ final class SessionService
 
 	private function findOwnedSession(
 		File $file,
-		SecurityContext $securityContext,
+		int $userId,
 		string $sessionHash,
 	): ?DocumentSession
 	{
@@ -418,7 +505,7 @@ final class SessionService
 		return DocumentSession::load([
 			'=OBJECT_ID' => (int)$realFile->getId(),
 			'=EXTERNAL_HASH' => $sessionHash,
-			'=USER_ID' => $securityContext->getUserId(),
+			'=USER_ID' => $userId,
 			'=SERVICE' => DocumentService::HtmlEditor->value,
 			'=TYPE' => DocumentSession::TYPE_EDIT,
 		]);

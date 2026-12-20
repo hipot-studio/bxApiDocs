@@ -108,7 +108,7 @@ class SyncPageRouter
 	 */
 	public static function isCallsPageAvailable(): bool
 	{
-		return Settings::isSyncPresetEnabled();
+		return Settings::isSyncPresetEnabled() && Settings::isSyncCallsListEnabled();
 	}
 
 	/**

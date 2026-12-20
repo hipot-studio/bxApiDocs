@@ -20,7 +20,8 @@ final class DeleteFoldersTool extends BaseDiskTool
 			. 'confirmation because the operation cannot run. The preview has no itemized list of the tree: do not '
 			. 'present separately known children as exhaustive and never invent names. Soft deletion moves folders '
 			. 'to trash; permanent deletion is irreversible. Set confirmed true only after reviewing the exact server '
-			. 'preview.';
+			. 'preview.'
+			. ' Pass folderIds or folders containing a uniqueCode for each folder.';
 	}
 
 	public function getInputSchema(): array
@@ -35,10 +36,15 @@ final class DeleteFoldersTool extends BaseDiskTool
 					'maxItems' => 20,
 					'uniqueItems' => true,
 				],
+				'folders' => [
+					'type' => 'array',
+					'items' => $this->objectSelectorListSchema('folderId'),
+					'minItems' => 1,
+					'maxItems' => 20,
+				],
 				'deletionType' => ['type' => 'string', 'enum' => ['soft', 'permanent'], 'default' => 'soft'],
 				'confirmed' => ['type' => 'boolean', 'default' => false],
 			],
-			'required' => ['folderIds'],
 			'additionalProperties' => false,
 		];
 	}
@@ -46,10 +52,11 @@ final class DeleteFoldersTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$selectors = $this->objectSelectorListArg($args, 'folderIds', 'folders', 'folderId');
 
 		return $this->getDiskService()->deleteFolders(
 			$userId,
-			array_map('intval', (array)($args['folderIds'] ?? [])),
+			$selectors ?? array_map('intval', (array)($args['folderIds'] ?? [])),
 			(string)($args['deletionType'] ?? 'soft'),
 			$this->boolArg($args, 'confirmed'),
 		);

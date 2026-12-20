@@ -3,6 +3,7 @@
 namespace Bitrix\Mail\Controller;
 
 use Bitrix\Mail\Helper\Label\LabelsFeature;
+use Bitrix\Mail\Internal\Service\Label\LabelRuleService;
 use Bitrix\Mail\Internal\Service\Label\LabelService;
 use Bitrix\Main\Engine\Action;
 use Bitrix\Main\Engine\ActionFilter;
@@ -23,6 +24,15 @@ class Label extends Controller
 		LabelService::ERROR_NAME_NOT_UNIQUE => 'MAIL_LABEL_ERROR_LABEL_NAME_NOT_UNIQUE',
 		LabelService::ERROR_LIMIT_EXCEEDED => 'MAIL_LABEL_ERROR_LABEL_LIMIT_EXCEEDED',
 		LabelService::ERROR_BATCH_TOO_LARGE => 'MAIL_LABEL_ERROR_LABEL_BATCH_TOO_LARGE',
+		LabelService::ERROR_COLOR_INVALID => 'MAIL_LABEL_ERROR_LABEL_COLOR_INVALID',
+		// A label may be created together with its rules, so the answer of the rule domain reaches
+		// this surface too. The phrases are its own: here they speak of a rule inside a form that is
+		// creating a label, not of a rule saved on its own.
+		LabelRuleService::ERROR_RULE_EMPTY => 'MAIL_LABEL_ERROR_RULE_EMPTY',
+		LabelRuleService::ERROR_RULE_LIMIT_EXCEEDED => 'MAIL_LABEL_ERROR_RULE_LIMIT_EXCEEDED',
+		LabelRuleService::ERROR_CONDITION_UNKNOWN => 'MAIL_LABEL_ERROR_RULE_CONDITION_UNKNOWN',
+		LabelRuleService::ERROR_CONDITION_INVALID => 'MAIL_LABEL_ERROR_RULE_CONDITION_INVALID',
+		LabelRuleService::ERROR_CONDITION_LIMIT_EXCEEDED => 'MAIL_LABEL_ERROR_RULE_CONDITION_LIMIT_EXCEEDED',
 	];
 
 	private ?LabelService $labelService = null;
@@ -119,14 +129,25 @@ class Label extends Controller
 		];
 	}
 
-	public function addAction(string $name, int $mailboxId = 0): ?array
+	/**
+	 * A label may arrive with the rules it is created with: the form offers both at once, and the two
+	 * are written together or not at all.
+	 *
+	 * @param array<int, mixed> $rules Sets of conditions, one per rule.
+	 */
+	public function addAction(string $name, int $mailboxId = 0, string $color = '', array $rules = []): ?array
 	{
-		return $this->respond($this->getLabelService()->add($this->getCurrentUserId(), $name, $mailboxId));
+		return $this->respond(
+			$this->getLabelService()->add($this->getCurrentUserId(), $name, $mailboxId, $color, $rules),
+		);
 	}
 
-	public function updateAction(int $id, string $name): ?array
+	/**
+	 * An omitted color keeps the one the label has now.
+	 */
+	public function updateAction(int $id, string $name, ?string $color = null): ?array
 	{
-		return $this->respond($this->getLabelService()->rename($this->getCurrentUserId(), $id, $name));
+		return $this->respond($this->getLabelService()->rename($this->getCurrentUserId(), $id, $name, $color));
 	}
 
 	public function deleteAction(int $id): ?array
@@ -155,7 +176,7 @@ class Label extends Controller
 		{
 			foreach ($result->getErrors() as $error)
 			{
-				$this->addError($this->localizeError((string)$error->getCode()));
+				$this->addError($this->localizeError((string)$error->getCode(), $error->getCustomData()));
 			}
 
 			return null;
@@ -164,12 +185,16 @@ class Label extends Controller
 		return $result->getData();
 	}
 
-	private function localizeError(string $code): Error
+	/**
+	 * $customData travels on: an error about a rule of a label being created names that rule, and the
+	 * form has nowhere to show the message without it.
+	 */
+	private function localizeError(string $code, mixed $customData = null): Error
 	{
 		$key = self::ERROR_MESSAGE_KEYS[$code] ?? null;
 		$message = $key === null ? null : Loc::getMessage($key);
 
-		return new Error((string)($message ?? $code), $code);
+		return new Error((string)($message ?? $code), $code, $customData);
 	}
 
 	private function getCurrentUserId(): int

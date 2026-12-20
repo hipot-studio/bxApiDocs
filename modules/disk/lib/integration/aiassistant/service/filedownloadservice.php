@@ -30,27 +30,33 @@ class FileDownloadService
 	 * Validates the current file state and issues a short-lived download grant.
 	 *
 	 * @param int $userId
-	 * @param int $objectId
+	 * @param int|ObjectSelector $objectId
 	 * @return Result
 	 */
-	public function issue(int $userId, int $objectId): Result
+	public function issue(int $userId, int|ObjectSelector $objectId): Result
 	{
-		$result = $this->resolveCurrentState($userId, $objectId);
+		$useUnifiedLink = $objectId instanceof ObjectSelector && $objectId->usesUniqueCode();
+		$result = $this->resolveCurrentState($userId, $objectId, $useUnifiedLink);
 		if (!$result->isSuccess())
 		{
 			return $result;
 		}
 
 		$state = $result->getData();
-		$grant = FileDownloadGrant::issue($userId, $objectId);
-		$result->setData([
-			'id' => $objectId,
+		$grant = FileDownloadGrant::issue($userId, $state['id'], $useUnifiedLink);
+		$data = [
+			'id' => $state['id'],
 			'name' => $state['name'],
 			'size' => $state['size'],
 			'contentType' => $state['contentType'],
 			'token' => $grant['token'],
 			'expiresAt' => $grant['expiresAt'],
-		]);
+		];
+		if (isset($state['uniqueCode']))
+		{
+			$data['uniqueCode'] = $state['uniqueCode'];
+		}
+		$result->setData($data);
 
 		return $result;
 	}
@@ -69,7 +75,11 @@ class FileDownloadService
 			return $this->createErrorResult('The download grant is invalid.', 'INVALID_GRANT');
 		}
 
-		$result = $this->resolveCurrentState($grant['userId'], $grant['objectId']);
+		$result = $this->resolveCurrentState(
+			$grant['userId'],
+			$grant['objectId'],
+			$grant['useUnifiedLink'] ?? false,
+		);
 		if (!$result->isSuccess())
 		{
 			return $result;
@@ -106,14 +116,21 @@ class FileDownloadService
 		return File::loadById($objectId);
 	}
 
+	protected function loadFileByUniqueCode(ObjectSelector $selector): ?File
+	{
+		$file = $selector->load(File::class);
+
+		return $file instanceof File ? $file : null;
+	}
+
 	protected function isSupportedStorage(Storage $storage): bool
 	{
 		return $this->supportedStoragePolicy->supports($storage);
 	}
 
-	protected function getSecurityContext(Storage $storage, int $userId): ?SecurityContext
+	protected function getSecurityContext(Storage $storage, int $userId, bool $useUnifiedLink = false): ?SecurityContext
 	{
-		$securityContext = $storage->getSecurityContext($userId);
+		$securityContext = $storage->getSecurityContext($userId, $useUnifiedLink);
 
 		return $securityContext instanceof SecurityContext ? $securityContext : null;
 	}
@@ -130,14 +147,23 @@ class FileDownloadService
 		return is_array($fileData) ? $fileData : null;
 	}
 
-	private function resolveCurrentState(int $userId, int $objectId): Result
+	private function resolveCurrentState(int $userId, int|ObjectSelector $objectId, bool $useUnifiedLink): Result
 	{
 		if (!$this->isUserActive($userId))
 		{
 			return $this->createErrorResult('The user is inactive.', 'USER_INACTIVE');
 		}
 
-		$file = $objectId > 0 ? $this->loadFile($objectId) : null;
+		if ($objectId instanceof ObjectSelector && $objectId->usesUniqueCode())
+		{
+			$file = $this->loadFileByUniqueCode($objectId);
+		}
+		else
+		{
+			$id = $objectId instanceof ObjectSelector ? $objectId->id : $objectId;
+			$file = $id > 0 ? $this->loadFile($id) : null;
+		}
+
 		$storage = $file instanceof File ? $file->getStorage() : null;
 		if (
 			!$file instanceof File
@@ -149,7 +175,7 @@ class FileDownloadService
 			return $this->createErrorResult('The file is not available.', 'FILE_NOT_FOUND');
 		}
 
-		$securityContext = $this->getSecurityContext($storage, $userId);
+		$securityContext = $this->getSecurityContext($storage, $userId, $useUnifiedLink);
 		if (
 			!$securityContext instanceof SecurityContext
 			|| !$this->canDownload($securityContext, (int)$file->getRealObjectId())
@@ -176,6 +202,8 @@ class FileDownloadService
 
 		$result = new Result();
 		$result->setData([
+			'id' => (int)$file->getId(),
+			'uniqueCode' => $file->getStoredUniqueCode(),
 			'fileData' => $fileData,
 			'name' => (string)$file->getName(),
 			'size' => $fileSize,

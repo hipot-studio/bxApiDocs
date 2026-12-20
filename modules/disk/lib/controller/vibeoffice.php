@@ -36,6 +36,7 @@ use Bitrix\Disk\Document\Vibeoffice\OpenRoutePolicy;
 use Bitrix\Disk\Document\Vibeoffice\OpenSendRight;
 use Bitrix\Disk\Document\Vibeoffice\PortalReadiness;
 use Bitrix\Disk\Document\Vibeoffice\SessionRegistry;
+use Bitrix\Disk\Document\Vibeoffice\SharedOpenRequest;
 use Bitrix\Disk\Document\Vibeoffice\TerminalSessionFinalizer;
 use Bitrix\Disk\Document\Vibeoffice\TerminalSessionFinalizerInterface;
 use Bitrix\Disk\Document\Vibeoffice\Webhook\DeliveryTable;
@@ -50,6 +51,7 @@ use Bitrix\Disk\Internal\Service\UnifiedLink\ShortLinkOpening;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internals\Engine;
 use Bitrix\Disk\Internals\ObjectPathTable;
+use Bitrix\Disk\Public\Service\UnifiedLink\UrlGenerator;
 use Bitrix\Disk\User;
 use Bitrix\Main\Application;
 use Bitrix\Main\Context;
@@ -1601,20 +1603,22 @@ final class Vibeoffice extends Engine\Controller
 			->setVersion($selection['version'])
 			->setAttachedObject($documentSession->getContext()?->getAttachedObject())
 		;
+		$operation = Document\Vibeoffice\OpeningOperation::startedAtRequest();
 		if ($sessionManager->requiresSharedAdmission())
 		{
-			$admission = $sessionManager->admitSharedEdit($this->openingBudget ??= new Document\Vibeoffice\OpeningBudget(
-				ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
-			));
+			$context = $documentSession->getContext();
+			$attachment = $context?->getAttachedObject();
+			$retryUrl = $this->editAdmissionRetryUrl($selection['file'], $attachment, viewSession: $documentSession);
+			$operation = $this->admissionOpeningOperation($this->admissionRetryScope($retryUrl));
+			$admission = $sessionManager->admitSharedEdit($this->openingBudgetForAdmission($operation));
 			if (!$admission->isSuccess())
 			{
-				$context = $documentSession->getContext();
 				$isDirectOpen = !$documentSession->getExternalLinkId()
 					&& !$context?->getExternalLinkId() && !$context?->getAttachedObjectId();
 
 				return $this->editAdmissionFailureResponse(
-					$admission, $selection['file'], $context?->getAttachedObject(), $isDirectOpen,
-					viewSession: $documentSession,
+					$admission, $selection['file'], $attachment, $isDirectOpen,
+					viewSession: $documentSession, operation: $operation,
 				);
 			}
 			$createdSession = $admission->getData()['session'];
@@ -1668,7 +1672,7 @@ final class Vibeoffice extends Engine\Controller
 			'editorMode' => Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
 			'openingBudget' => $this->openingBudget?->toArray(),
 			'budgetIssuedAt' => microtime(true),
-			'operationStartedAt' => Document\Vibeoffice\OpeningOperation::startedAtRequest()->startedAt(),
+			'operationStartedAt' => $operation->startedAt(),
 		];
 
 		return $this->redirectToShell($createdSession, $sessionManager->getRestrictionOutcome());
@@ -1743,17 +1747,20 @@ final class Vibeoffice extends Engine\Controller
 			->setAttachedObject($attachedObject)
 		;
 		$sharedAdmission = $sessionManager->requiresSharedAdmission();
+		$operation = Document\Vibeoffice\OpeningOperation::startedAtRequest();
 		if ($sharedAdmission)
 		{
+			$retryUrl = $this->editAdmissionRetryUrl($file, $attachedObject, $editorMode);
+			$operation = $this->admissionOpeningOperation($this->admissionRetryScope($retryUrl));
 			$admission = $sessionManager->admitSharedEdit(
-				$this->openingBudget ??= new Document\Vibeoffice\OpeningBudget(
-					ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
-				),
-				Document\Vibeoffice\PullRetryMark::fromRequest($this->getRequest()),
+				$this->openingBudgetForAdmission($operation),
+				$operation->isExhausted() ? null : Document\Vibeoffice\PullRetryMark::fromRequest($this->getRequest()),
 			);
 			if (!$admission->isSuccess())
 			{
-				return $this->editAdmissionFailureResponse($admission, $file, $attachedObject, $directOpen, $editorMode);
+				return $this->editAdmissionFailureResponse(
+					$admission, $file, $attachedObject, $directOpen, $editorMode, operation: $operation,
+				);
 			}
 			$documentSession = $admission->getData()['session'];
 		}
@@ -1809,7 +1816,7 @@ final class Vibeoffice extends Engine\Controller
 			'editorMode' => $editorMode,
 			'openingBudget' => $this->openingBudget?->toArray(),
 			'budgetIssuedAt' => microtime(true),
-			'operationStartedAt' => Document\Vibeoffice\OpeningOperation::startedAtRequest()->startedAt(),
+			'operationStartedAt' => $operation->startedAt(),
 		];
 
 		return $this->redirectToShell($documentSession, $restrictionOutcome);
@@ -3067,6 +3074,7 @@ final class Vibeoffice extends Engine\Controller
 			$recoveryBinding = ($bindingResult->getData()['available'] ?? false) ? $bindingResult->getData() : null;
 		}
 		$shortLinkId = null;
+		$freshSharedDocument = null;
 		if ($scopeVersion === 1)
 		{
 			if ($confirmedClosedToken !== null)
@@ -3081,6 +3089,7 @@ final class Vibeoffice extends Engine\Controller
 					return $recovery;
 				}
 			}
+			$freshSharedDocument = is_array($body['document'] ?? null) ? $body['document'] : null;
 			$beginResult = $registry->prepareSharedOpen($documentSession, $body);
 			$restartClosedOnce = false;
 		}
@@ -3254,6 +3263,7 @@ final class Vibeoffice extends Engine\Controller
 				validateFresh: $validateFresh || $addressedCloseReplay,
 				admitSend: $admit,
 				settleSend: $settle,
+				freshSharedDocument: $freshSharedDocument,
 			);
 			$this->recordUnsupportedOpenRecovery($openResult);
 			if ($openResult->isSuccess())
@@ -3917,6 +3927,7 @@ final class Vibeoffice extends Engine\Controller
 		bool $validateFresh = false,
 		?callable $admitSend = null,
 		?callable $settleSend = null,
+		?array $freshSharedDocument = null,
 	): Result
 	{
 		$policy ??= OpenRetryPolicy::createFromConfiguration($this->getConfiguration());
@@ -3963,7 +3974,17 @@ final class Vibeoffice extends Engine\Controller
 			}
 			try
 			{
-				$body = $admission?->getData()['body'] ?? $body;
+				$admissionData = $admission?->getData() ?? [];
+				$body = $admissionData['body'] ?? $body;
+				$sendBody = $body;
+				if (
+					$freshSharedDocument !== null
+					&& $admission !== null
+					&& ($admissionData['sourceVersionDropped'] ?? false) !== true
+				)
+				{
+					$sendBody = SharedOpenRequest::refreshSourceUrl($body, $freshSharedDocument, time());
+				}
 				if ($this->openObservationScope !== null)
 				{
 					$this->openObservationScope->attempts++;
@@ -3984,7 +4005,7 @@ final class Vibeoffice extends Engine\Controller
 
 				throw $exception;
 			}
-			$openResult = $client->open($docKey, $body, $openDeadline);
+			$openResult = $client->open($docKey, $sendBody, $openDeadline);
 			// The legacy mapper defaults missing verification to true: capacity must use the raw result.
 			$this->originalOpenFailure = $openResult->isSuccess() ? null : $openResult;
 			if ($openResult->isSuccess())
@@ -4020,7 +4041,7 @@ final class Vibeoffice extends Engine\Controller
 				'receivedOpenRefusal' => $receivedOpenRefusal,
 				'temporaryOpenConflict' => $this->isReceivedTemporaryOpenConflict($openResult),
 				'stuckOriginalOpen' => $this->isStuckOriginalOpen($openResult),
-				'sentSourceVersion' => $body['document']['source_version'] ?? null,
+				'sentSourceVersion' => $sendBody['document']['source_version'] ?? null,
 			]);
 		}
 	}
@@ -5009,9 +5030,15 @@ final class Vibeoffice extends Engine\Controller
 		$result = (new Document\Vibeoffice\HistoricalEditConfirmation())->confirm($token, $budget);
 		if (!$result->isSuccess())
 		{
-			$navigation = [];
-			if (!$operation->isExhausted()
-				&& $result->getErrorCollection()->getErrorByCode(SessionRegistry::ERROR_CODE_BUSY) !== null)
+			$verified = $result->getData()['verifiedContext'] ?? null;
+			if ($verified === null)
+			{
+				return $this->historicalConfirmationUnavailable();
+			}
+
+			$retryConfirmation = !$operation->isExhausted()
+				&& $result->getErrorCollection()->getErrorByCode(SessionRegistry::ERROR_CODE_BUSY) !== null;
+			if ($retryConfirmation)
 			{
 				$navigation = $this->admissionRetryNavigation($retryUrl, $operation);
 				$navigation['OPEN_RETRY_URL'] = $navigation['OPEN_AUTOMATIC_RETRY_URL'];
@@ -5019,15 +5046,56 @@ final class Vibeoffice extends Engine\Controller
 					Document\Vibeoffice\HistoricalEditConfirmation::TOKEN_FIELD => $token,
 					'sessid' => bitrix_sessid(),
 				];
+
+				return $this->historicalConfirmationUnavailable($result, $navigation, true);
 			}
 
-			return $this->historicalConfirmationUnavailable($result, $navigation);
+			$navigation = [];
+			$freshUrl = $this->historicalEditUrl($verified);
+			if ($freshUrl !== null)
+			{
+				$navigation['OPEN_RETRY_URL'] = $freshUrl;
+			}
+			$viewUrl = $this->historicalViewUrl($verified);
+			if ($viewUrl !== null)
+			{
+				$navigation['OPEN_ADMISSION_VIEW_URL'] = $viewUrl;
+			}
+			if (empty($verified['externalLinkId']))
+			{
+				$attachedId = $verified['attachedId'] ?? null;
+				$file = Disk\File::loadById($verified['objectId']);
+				if (!$attachedId && $file !== null && !$file->isLink())
+				{
+					$navigation['SAVED_VERSION_PREVIEW_FILE'] = $file;
+				}
+			}
+
+			return $this->historicalConfirmationUnavailable($result, $navigation, false);
 		}
-		$scope = $result->getData();
+		$url = $this->historicalEditUrl($result->getData());
+
+		return $url === null ? $this->historicalConfirmationUnavailable() : $this->redirectTo($url);
+	}
+
+	private function isDirectManualExternalFileLink(ExternalLink $link, Disk\File $file): bool
+	{
+		$linkObject = $link->getObject();
+
+		return $link->getType() === ExternalLink::TYPE_MANUAL
+			&& $linkObject instanceof Disk\File
+			&& !$linkObject->isDeleted()
+			&& (int)$linkObject->getRealObjectId() === (int)$file->getRealObjectId()
+			&& (int)$link->getVersionId() === 0
+		;
+	}
+
+	private function historicalEditUrl(array $scope): ?string
+	{
 		$file = Disk\File::loadById($scope['objectId']);
 		if ($file === null || $file->isDeleted())
 		{
-			return $this->historicalConfirmationUnavailable();
+			return null;
 		}
 		$attachedId = $scope['attachedId'] ?? null;
 		$options = ['exactMode' => true, 'attachedId' => $attachedId];
@@ -5037,40 +5105,83 @@ final class Vibeoffice extends Engine\Controller
 			$link = ExternalLink::loadById($scope['externalLinkId']);
 			if ($link === null || $link->isExpired())
 			{
-				return $this->historicalConfirmationUnavailable();
+				return null;
+			}
+			if (!$this->isDirectManualExternalFileLink($link, $file))
+			{
+				return null;
 			}
 			if (!$file->supportsUnifiedLink())
 			{
-				return $this->redirectTo($urlManager->getUrlExternalLink([
+				return $urlManager->getUrlExternalLink([
 					'hash' => $link->getHash(), 'action' => 'goToEdit',
-				]));
+				]);
 			}
 			$options['additionalQueryParams'] = [
 				ExternalLinkContext::getParameterName() => ExternalLinkContext::create($link, $file, $attachedId),
 			];
 		}
-		$url = $file->supportsUnifiedLink()
+		return $file->supportsUnifiedLink()
 			? $urlManager->getUnifiedEditLink($file, $options)
 			: (string)$this->getActionUri('loadDocumentEditor', [
 				'objectId' => (int)$file->getId(), 'attachedObjectId' => $attachedId,
 			]);
-
-		return $this->redirectTo($url);
 	}
 
-	private function historicalConfirmationUnavailable(?Result $result = null, array $navigation = []): HttpResponse
+	private function historicalViewUrl(array $scope): ?string
+	{
+		$file = Disk\File::loadById($scope['objectId']);
+		if ($file === null || $file->isDeleted())
+		{
+			return null;
+		}
+		$attachedId = $scope['attachedId'] ?? null;
+		$options = ['exactMode' => true, 'noRedirect' => true, 'attachedId' => $attachedId];
+		$urlManager = Driver::getInstance()->getUrlManager();
+		if (isset($scope['externalLinkId']))
+		{
+			$link = ExternalLink::loadById($scope['externalLinkId']);
+			if ($link === null || $link->isExpired())
+			{
+				return null;
+			}
+			if (!$this->isDirectManualExternalFileLink($link, $file))
+			{
+				return null;
+			}
+			if (!$file->supportsUnifiedLink())
+			{
+				return $urlManager->getUrlExternalLink([
+					'hash' => $link->getHash(),
+					'action' => 'default',
+					UrlGenerator::QUERY_PARAM_EXACT_MODE => 'Y',
+				]);
+			}
+			$options['additionalQueryParams'] = [
+				ExternalLinkContext::getParameterName() => ExternalLinkContext::create($link, $file, $attachedId),
+			];
+		}
+
+		return $file->supportsUnifiedLink()
+			? $urlManager->getUnifiedLink($file, $options)
+			: (string)$this->getActionUri('loadDocumentViewer', [
+				'objectId' => (int)$file->getId(), 'attachedObjectId' => $attachedId,
+			]);
+	}
+
+	private function historicalConfirmationUnavailable(
+		?Result $result = null,
+		array $navigation = [],
+		bool $retryConfirmation = false,
+	): HttpResponse
 	{
 		$result ??= (new Result())->addError(new Error(
 			'Historical editing confirmation is unavailable.', 'vibeoffice_historical_confirmation_unavailable',
 		));
 
-		$parameters = Document\Vibeoffice\OpenFailureScreen::admissionParameters($result, $navigation);
-		if ($parameters['TEMPLATE'] !== 'saving')
-		{
-			$parameters['TEMPLATE'] = 'historical-confirmation-unavailable';
-		}
-
-		return $this->renderEditAdmissionScreen($parameters);
+		return $this->renderEditAdmissionScreen(Document\Vibeoffice\OpenFailureScreen::confirmationParameters(
+			$result, $navigation, $retryConfirmation,
+		));
 	}
 
 	private function editAdmissionFailureResponse(
@@ -5080,6 +5191,7 @@ final class Vibeoffice extends Engine\Controller
 		bool $directOpen,
 		int $editorMode = Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
 		?DocumentSession $viewSession = null,
+		?Document\Vibeoffice\OpeningOperation $operation = null,
 	): HttpResponse
 	{
 		$routes = UrlManager::getInstance();
@@ -5088,7 +5200,8 @@ final class Vibeoffice extends Engine\Controller
 			'attachedObjectId' => $attachment?->getId(),
 			'editorMode' => $editorMode,
 		];
-		$retryUrl = $routes->create('disk.controller.vibeoffice.loadDocumentEditor', $arguments);
+		$retryUrl = $this->editAdmissionRetryUrl($file, $attachment, $editorMode, $viewSession);
+		$operation ??= $this->admissionOpeningOperation($this->admissionRetryScope($retryUrl));
 		$viewUrl = $routes->create('disk.controller.vibeoffice.loadDocumentViewer', $arguments);
 		if ($viewSession !== null)
 		{
@@ -5096,7 +5209,6 @@ final class Vibeoffice extends Engine\Controller
 				'documentSessionId' => $viewSession->getId(),
 				'documentSessionHash' => $viewSession->getExternalHash(),
 			];
-			$retryUrl = $routes->create('disk.controller.vibeoffice.loadDocumentEditorByViewSession', $sessionArguments);
 			$viewUrl = $routes->create('getSliderContent', $sessionArguments + [
 				'c' => 'bitrix:disk.file.editor-vibeoffice',
 				'mode' => Router::COMPONENT_MODE_AJAX,
@@ -5104,12 +5216,13 @@ final class Vibeoffice extends Engine\Controller
 		}
 		$parameters = Document\Vibeoffice\OpenFailureScreen::admissionParameters(
 			$admission,
-			$this->admissionRetryNavigation((string)$retryUrl) + [
+			$this->admissionRetryNavigation($retryUrl, $operation) + [
 				'OPEN_ADMISSION_RETRY_POST' => $viewSession !== null ? ['sessid' => bitrix_sessid()] : null,
 				'OPEN_ADMISSION_VIEW_URL' => (string)$viewUrl,
 				'SAVED_VERSION_PREVIEW_FILE' => $directOpen && !$file->isLink() ? $file : null,
 			],
 			$this->openObservationScope?->protocolContext?->getTraceId(),
+			$operation,
 		);
 		$token = Document\Vibeoffice\HistoricalEditConfirmation::tokenFromResult($admission);
 		if ($token !== null)
@@ -5121,6 +5234,39 @@ final class Vibeoffice extends Engine\Controller
 		self::markOpenObservationFailure($this->openObservationScope, 'open_load_refused');
 
 		return $this->renderEditAdmissionScreen($parameters);
+	}
+
+	private function editAdmissionRetryUrl(
+		Disk\File $file,
+		?Disk\AttachedObject $attachment,
+		int $editorMode = Document\OnlyOffice\Editor\ConfigBuilder::VISUAL_MODE_USUAL,
+		?DocumentSession $viewSession = null,
+	): string
+	{
+		$routes = UrlManager::getInstance();
+
+		return $viewSession === null
+			? (string)$routes->create('disk.controller.vibeoffice.loadDocumentEditor', [
+				'objectId' => (int)$file->getId(),
+				'attachedObjectId' => $attachment?->getId(),
+				'editorMode' => $editorMode,
+			])
+			: (string)$routes->create('disk.controller.vibeoffice.loadDocumentEditorByViewSession', [
+				'documentSessionId' => $viewSession->getId(),
+				'documentSessionHash' => $viewSession->getExternalHash(),
+			])
+		;
+	}
+
+	private function openingBudgetForAdmission(
+		Document\Vibeoffice\OpeningOperation $operation,
+	): Document\Vibeoffice\OpeningBudget
+	{
+		$this->openingBudget = ($this->openingBudget ?? new Document\Vibeoffice\OpeningBudget(
+			$this->getConfiguration()->getOpenBudgetSeconds() * 1000,
+		))->limitedTo($operation->remainingMs());
+
+		return $this->openingBudget;
 	}
 
 	private function admissionRetryScope(string $retryUrl): array
@@ -5136,8 +5282,7 @@ final class Vibeoffice extends Engine\Controller
 	{
 		$token = $this->getRequest()->getQuery(Document\Vibeoffice\OpeningBudgetToken::QUERY_PARAMETER);
 
-		return (is_string($token) ? (new Document\Vibeoffice\OpeningBudgetToken())->restoreOperation($token, $scope) : null)
-			?? Document\Vibeoffice\OpeningOperation::startedAtRequest();
+		return (new Document\Vibeoffice\OpeningBudgetToken())->operationForRequest($token, $scope);
 	}
 
 	private function admissionRetryNavigation(
@@ -5156,6 +5301,7 @@ final class Vibeoffice extends Engine\Controller
 			'OPEN_RETRY_URL' => $retryUrl,
 			'OPEN_AUTOMATIC_RETRY_URL' => $automaticRetry->getUri(),
 			'OPEN_OPERATION_REMAINING_MS' => $operation->remainingMs(),
+			'OPENING_OPERATION' => $operation,
 		];
 	}
 

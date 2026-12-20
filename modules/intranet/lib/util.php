@@ -532,7 +532,7 @@ class Util
 	{
 		$userId = (!empty($params['userId']) ? intval($params['userId']) : 0);
 		$currentUserId = (!empty($params['currentUserId']) ? intval($params['currentUserId']) : 0);
-		$isCurrentUserAdmin = !!$params['isCurrentUserAdmin'];
+		$isCurrentUserAdmin = !empty($params['isCurrentUserAdmin']);
 
 		if (
 			!(
@@ -567,7 +567,10 @@ class Util
 			return false;
 		}
 
-		[ $employeesGroupId, $portalAdminGroupId ] = self::getGroupsId();
+		if (Loader::includeModule('bitrix24') && Integrator::isIntegrator($userId))
+		{
+			return true;
+		}
 
 		$currentUserGroups = [];
 		$userGroupList = \CUser::GetUserGroupList($userId);
@@ -575,13 +578,17 @@ class Util
 		{
 			$currentUserGroups[] = $groupMembership;
 		}
+		[$employeesGroupId, $portalAdminGroupId] = self::getGroupsId();
 		$currentUserGroups = AdminRightsGroupMemberships::prepareForRemoval(
 			$currentUserGroups,
 			(int)$portalAdminGroupId,
 			(int)$employeesGroupId,
 		);
 		$user = new \CUser();
-		$user->Update($userId, ['GROUP_ID' => $currentUserGroups]);
+		if (!$user->Update($userId, ['GROUP_ID' => $currentUserGroups]))
+		{
+			return false;
+		}
 
 		$event = new Event(
 			'intranet',

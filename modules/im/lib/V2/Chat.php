@@ -585,7 +585,13 @@ abstract class Chat implements RegistryEntry, ActiveRecord, RestEntity, PopupDat
 	{
 		if (!isset($this->markedId))
 		{
-			$this->markedId = Im\Recent::getMarkedId($this->getContext()->getUserId(), $this->getType(), $this->getDialogId());
+			$dialogId = $this->getDialogId();
+			if ($dialogId === null)
+			{
+				return 0;
+			}
+
+			$this->markedId = Im\Recent::getMarkedId($this->getContext()->getUserId(), $this->getType(), $dialogId);
 		}
 
 		return $this->markedId;
@@ -4013,7 +4019,7 @@ abstract class Chat implements RegistryEntry, ActiveRecord, RestEntity, PopupDat
 			$relation = $this->createRelation($userId, $config);
 			$relations->add($relation);
 		}
-		$relations->save(true);
+		$relations->saveWithNewRelations();
 		$this->getRelationFacade()?->onAfterRelationAdd($usersToAdd);
 
 		$chatAnalytics = new Im\V2\Analytics\ChatAnalytics($this);

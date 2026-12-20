@@ -51,6 +51,9 @@ final class RightsRevokeSessionTerminationAgent
 	 * @param int $hasFailures 1 when a drop failed earlier in the round being gone on with
 	 * @param int $continuation 1 when the round is gone on with after $resumeAfterId, 0 when a new one starts;
 	 *     an agent put before the flag existed has none, and tells it by $resumeAfterId alone
+	 * @param int $resumeDepth the depth of $resumeAfterId in the subtree; an agent put before the depth was kept
+	 *     has none, and its round starts afresh
+	 * @param int $roundStartedAt the timestamp the round started at, put together with the depth
 	 */
 	public static function run(
 		int $objectId,
@@ -58,6 +61,8 @@ final class RightsRevokeSessionTerminationAgent
 		int $resumeAfterId = 0,
 		int $hasFailures = 0,
 		int $continuation = -1,
+		int $resumeDepth = -1,
+		int $roundStartedAt = 0,
 	): string
 	{
 		$object = BaseObject::loadById($objectId);
@@ -72,6 +77,8 @@ final class RightsRevokeSessionTerminationAgent
 				$resumeAfterId,
 				$hasFailures === 1,
 				$continuation < 0 ? null : $continuation === 1,
+				$resumeDepth === -1 ? null : $resumeDepth,
+				$roundStartedAt > 0 ? $roundStartedAt : null,
 			))
 		;
 		if ($cursor === null)
@@ -101,8 +108,14 @@ final class RightsRevokeSessionTerminationAgent
 		$continuation = (int)$cursor->isContinuation();
 
 		$resumeAfterId = $cursor->resumeAfterId;
+		$place = $cursor->resumeDepth === null
+			? ''
+			: ", {$cursor->resumeDepth}, " . (int)$cursor->roundStartedAt
+		;
 
-		return self::class . "::run({$objectId}, {$attempt}, {$resumeAfterId}, {$hasFailures}, {$continuation});";
+		return self::class
+			. "::run({$objectId}, {$attempt}, {$resumeAfterId}, {$hasFailures}, {$continuation}{$place});"
+		;
 	}
 
 	public static function getInterval(RightsRevokeTerminationCursor $cursor): int

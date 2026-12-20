@@ -24,6 +24,8 @@ use Bitrix\Call\Controller\Request\ListFollowUpRequest;
 use Bitrix\Call\DTO\FollowUp\FollowUpDto;
 use Bitrix\Call\Error;
 use Bitrix\Call\NotifyService;
+use Bitrix\Call\Service\FollowUp\FollowUpFeed;
+use Bitrix\Call\Service\FollowUp\FollowUpSources;
 use Bitrix\Call\Service\FollowUpReader;
 use Bitrix\Call\Track\TrackCollection;
 use Bitrix\Call\Integration\AI\CallAIService;
@@ -35,10 +37,16 @@ use Bitrix\Call\Integration\AI\Outcome\OutcomeCollection;
 use Bitrix\Call\Model\CallTrackTable;
 use Bitrix\Call\Model\CallAITaskTable;
 use Bitrix\Call\Model\CallOutcomePropertyTable;
+use Bitrix\Rest\V3\Attribute\Description;
 use Bitrix\Rest\V3\Attribute\DtoType;
+use Bitrix\Rest\V3\Attribute\McpTool;
+use Bitrix\Rest\V3\Attribute\Title;
 use Bitrix\Rest\V3\Controller\RestController;
 use Bitrix\Rest\V3\DefaultLanguage;
+use Bitrix\Rest\V3\Dto\DtoCollection;
+use Bitrix\Rest\V3\Dto\Meta\ClassMeta;
 use Bitrix\Rest\V3\Exception\EntityNotFoundException;
+use Bitrix\Rest\V3\Exception\UnknownDtoPropertyException;
 use Bitrix\Rest\V3\Exception\Validation\InvalidRequestFieldTypeException;
 use Bitrix\Rest\V3\Interaction\Response\ArrayResponse;
 use Bitrix\Rest\V3\Schema\Scope as V3Scope;
@@ -46,6 +54,16 @@ use Bitrix\Rest\V3\Schema\Scope as V3Scope;
 #[DtoType(FollowUpDto::class)]
 class FollowUp extends RestController
 {
+	/**
+	 * The MCP tool set of call.followup.get and call.followup.list. A literal and not the constant of the set:
+	 * the set class loads only with aiassistant.
+	 * @see \Bitrix\Call\Integration\AiAssistant\Mcp\ToolSet\FollowUpRestToolSet
+	 */
+	private const MCP_TOOL_SET = 'call_rest_v3_followup';
+
+	/** The field every REST grant passes, as `id` passes at the framework: the answer stays identifiable. */
+	private const GRANT_FREE_FIELD = 'callId';
+
 	protected function init(): void
 	{
 		parent::init();
@@ -110,11 +128,31 @@ class FollowUp extends RestController
 	 *
 	 * @restMethod call.followup.get
 	 */
+	#[Title('Get the follow-up of a call or of a Sync meeting')]
+	#[Description(
+		'The follow-up of one Bitrix24 call or Sync meeting by callId: b_call.ID, or 10000000000 + id of a Sync'
+		. ' meeting page, as call.followup.list gives it. Without select - the full form with every AI block; with'
+		. ' select - the fields listed and callId.',
+	)]
+	#[McpTool(
+		toolSetCode: self::MCP_TOOL_SET,
+		descriptionOverride: 'Get the follow-up of a Bitrix24 call or of a Sync meeting by callId (the callId of'
+			. ' call.followup.list): meeting metadata and, without select, every AI block - transcription, overview,'
+			. ' summary, insights, evaluation. Pass select to receive only the fields needed; add "source" to tell a'
+			. ' call ("call") from a Sync meeting ("sync"). A portal administrator gets the follow-up of any call or'
+			. ' Sync meeting.',
+	)]
 	public function getAction(GetFollowUpRequest $request): ArrayResponse
 	{
 		$user = CurrentUser::get();
 		$userId = (int)$user->getId();
 		$isAdmin = (bool)$user->isAdmin();
+		$select = $this->grantedSelect($request->select);
+
+		if (FollowUpSources::split($request->callId) !== null)
+		{
+			return $this->getOfSource($request, $select, $userId, $isAdmin);
+		}
 
 		$call = Registry::getCallWithId($request->callId);
 		if (!$call)
@@ -129,21 +167,8 @@ class FollowUp extends RestController
 			throw new FollowUpNotAccessibleException();
 		}
 
-		// Optional `select` — same vocabulary as call.followup.list. When omitted, the
-		// legacy contract holds: full FollowUpDto with every null field preserved.
 		$reader = $this->reader();
-		$normalizedSelect = null;
-		if ($request->select !== null)
-		{
-			$selectResult = $reader->validateSelect($request->select);
-			if (!$selectResult->isSuccess())
-			{
-				$error = $selectResult->getErrors()[0];
-				$field = (string)($error->getCustomData()['field'] ?? '');
-				throw new InvalidSelectFieldException($field);
-			}
-			$normalizedSelect = $selectResult->getData();
-		}
+		$normalizedSelect = $this->normalizeGetSelect($reader, $select);
 
 		$result = $reader->get(
 			$request->callId,
@@ -160,7 +185,81 @@ class FollowUp extends RestController
 		/** @var FollowUpDto $dto */
 		$dto = $result->getData()['followUp'];
 
-		return new ArrayResponse(['item' => $dto]);
+		return new ArrayResponse(['item' => $this->grantedItem($dto)]);
+	}
+
+	/**
+	 * call.followup.get of an id in the range of a follow-up source. With the merge off or without the source the id
+	 * is no follow-up's: a missing call, by the rule of call on every transport. The source applies its own access
+	 * rules, an administrator's over REST alone ({@see readsSourcesAsAdministrator()}), and a follow-up it does not
+	 * give is refused the way a missing call is.
+	 *
+	 * @param array<mixed>|null $select the select of the request under the grant, see {@see grantedSelect()}
+	 */
+	private function getOfSource(GetFollowUpRequest $request, ?array $select, int $userId, bool $isAdmin): ArrayResponse
+	{
+		$reader = $this->reader();
+		$feed = new FollowUpFeed($reader);
+		if (!$feed->hasSourceOf($request->callId))
+		{
+			throw $isAdmin
+				? new EntityNotFoundException($request->callId)
+				: new FollowUpNotAccessibleException();
+		}
+
+		$administrator = $this->readsSourcesAsAdministrator($isAdmin);
+		$dto = $feed->get(
+			$request->callId,
+			$this->normalizeGetSelect($reader, $select),
+			(string)($request->mentionFormat ?? ''),
+			$userId,
+			$administrator,
+		);
+		if ($dto === null)
+		{
+			// Anti-enumeration, as for a call: who reads as anybody cannot tell a missing follow-up from a closed one.
+			throw $administrator
+				? new EntityNotFoundException($request->callId)
+				: new FollowUpNotAccessibleException();
+		}
+
+		return new ArrayResponse(['item' => $this->grantedItem($dto)]);
+	}
+
+	/**
+	 * Whether a portal administrator reads the follow-ups of the sources - Sync meetings - as one: over REST alone,
+	 * since REST v3 and MCP build the controller in the scope of REST. Over AJAX, the transport of the pages of the
+	 * portal and of the mobile app, an administrator reads them as anybody does, as the pages of Sync have it. The
+	 * calls keep the rule of call on every transport.
+	 */
+	private function readsSourcesAsAdministrator(bool $isAdmin): bool
+	{
+		return $isAdmin && $this->getScope() === static::SCOPE_REST;
+	}
+
+	/**
+	 * Optional `select` of get — the same vocabulary as call.followup.list. When omitted, the
+	 * legacy contract holds: full FollowUpDto with every null field preserved.
+	 *
+	 * @return array{paths: array<string, bool>, hasAi: bool, heavy: bool, metaOnly: bool}|null
+	 * @throws InvalidSelectFieldException
+	 */
+	private function normalizeGetSelect(FollowUpReader $reader, ?array $select): ?array
+	{
+		if ($select === null)
+		{
+			return null;
+		}
+
+		$selectResult = $reader->validateSelect($select);
+		if (!$selectResult->isSuccess())
+		{
+			$error = $selectResult->getErrors()[0];
+			$field = (string)($error->getCustomData()['field'] ?? '');
+			throw new InvalidSelectFieldException($field);
+		}
+
+		return $selectResult->getData();
 	}
 
 	/**
@@ -168,15 +267,35 @@ class FollowUp extends RestController
 	 *
 	 * @restMethod call.followup.list
 	 */
+	#[Title('List the follow-ups of calls and Sync meetings')]
+	#[Description(
+		'The follow-ups of Bitrix24 calls and Sync meetings that start within filter.startDate, one list in the order'
+		. ' of startDate and callId; a Sync meeting has callId 10000000000 + id of its page. Page by page with'
+		. ' pagination.afterCursor: a page may be shorter than limit, even empty, while hasMore is true.',
+	)]
+	#[McpTool(
+		toolSetCode: self::MCP_TOOL_SET,
+		descriptionOverride: 'List the follow-ups of Bitrix24 calls and Sync meetings the current user may read that'
+			. ' start within filter.startDate (from, to - ISO 8601, required), optionally of one chat'
+			. ' (filter.chatId); a portal administrator lists those of every user, or of one user with'
+			. ' filter.participantId. Page by page with pagination.afterCursor: a page may be shorter than limit,'
+			. ' even empty, while hasMore is true - go on until hasMore is false. An item carries meta fields; add'
+			. ' "source" to select to tell a call ("call") from a Sync meeting ("sync"), and AI blocks only when'
+			. ' needed. Shapes: filter is an object {startDate: {from, to}, participantId?, chatId?}; order is'
+			. ' {startDate: "asc"|"desc"}; pagination accepts only limit and afterCursor - the afterCursor object of'
+			. ' the previous answer as is; page and offset are not supported.',
+	)]
 	public function listAction(ListFollowUpRequest $request): ArrayResponse
 	{
 		$user = CurrentUser::get();
 		$userId = (int)$user->getId();
 		$isAdmin = (bool)$user->isAdmin();
+		$select = $this->grantedSelect($request->select);
+		$this->assertFilterGranted($request->filter, $isAdmin);
 
 		$reader = $this->reader();
 
-		$selectResult = $reader->validateSelect($request->select);
+		$selectResult = $reader->validateSelect($select);
 		if (!$selectResult->isSuccess())
 		{
 			$error = $selectResult->getErrors()[0];
@@ -228,19 +347,21 @@ class FollowUp extends RestController
 			throw new InvalidPaginationException($request->pagination);
 		}
 
-		$result = $reader->list(
+		$result = (new FollowUpFeed($reader))->list(
 			normalizedSelect: $normalizedSelect,
-			dateFrom: $dateFrom,
-			dateTo: $dateTo,
+			from: $dateFrom,
+			to: $dateTo,
 			participantFilter: $participantFilter,
 			order: $request->order,
 			pagination: $request->pagination,
 			mentionFormat: (string)($request->mentionFormat ?? ''),
 			chatIds: $rawChatId !== null ? [$rawChatId] : null,
+			viewerId: $userId,
+			administrator: $this->readsSourcesAsAdministrator($isAdmin),
 		);
 
 		return new ArrayResponse([
-			'items' => $result['items'],
+			'items' => $this->grantedItems($result['items']),
 			'hasMore' => $result['hasMore'],
 			'afterCursor' => $result['afterCursor'],
 		]);
@@ -258,6 +379,158 @@ class FollowUp extends RestController
 			return $requestedParticipantId > 0 ? $requestedParticipantId : 0;
 		}
 		return $currentUserId;
+	}
+
+	/**
+	 * The fields of the REST grant the call came with (`call[startDate:overview]`); none for an unrestricted grant,
+	 * AJAX and MCP.
+	 *
+	 * @return list<string>
+	 */
+	private function grantFields(): array
+	{
+		return isset($this->processedScope) ? array_values($this->processedScope->fields) : [];
+	}
+
+	/**
+	 * `select` under the grant, by the rule of `GrantFieldsGuard`: a path passes when the grant has the path itself or
+	 * its root (a grant `overview` passes `overview.topic`, a grant `overview.topic` does not open `overview`), and
+	 * `callId` passes always, as `id` does at the framework. Any other path is the 400 `UnknownDtoPropertyException`
+	 * naming its root, as for a field that does not exist. The framework puts the grant into an absent `select`; an
+	 * empty one is the grant too here, since `[]` would otherwise give the default fields of the method.
+	 *
+	 * The names of the grant are the properties of {@see FollowUpDto} (`rest.scope.list`), which are the top-level
+	 * words of the select vocabulary, so the grant is a select itself. The rule is the one of syncconnector.followup.
+	 *
+	 * @return array<mixed>|null the select to read; the request's own without a grant with fields
+	 * @throws UnknownDtoPropertyException
+	 */
+	private function grantedSelect(?array $select): ?array
+	{
+		$grant = $this->grantFields();
+		if ($grant === [])
+		{
+			return $select;
+		}
+		if ($select === null || $select === [])
+		{
+			return $grant;
+		}
+
+		foreach ($select as $path)
+		{
+			// A non-string or blank entry is no field: the select check of the reader rejects it as before.
+			if (is_string($path) && trim($path) !== '')
+			{
+				self::assertPathGranted(trim($path), $grant);
+			}
+		}
+
+		return $select;
+	}
+
+	/**
+	 * A filter that compares or reveals a field of an item needs the field in the grant, as the framework demands of
+	 * a filter: `filter.chatId` compares `chatId`, and `filter.participantId` of a portal administrator reveals
+	 * `participants` - the list is the named user's. Anybody else's `participantId` is not read, so the grant does not
+	 * check it. `filter.startDate` is the range the method requires and passes as a required filter does. The grant
+	 * is checked before the types of the filter, as at syncconnector.followup.list.
+	 *
+	 * @throws UnknownDtoPropertyException
+	 */
+	private function assertFilterGranted(?array $filter, bool $isAdmin): void
+	{
+		$grant = $this->grantFields();
+		if ($grant === [] || !is_array($filter))
+		{
+			return;
+		}
+
+		if (array_key_exists('chatId', $filter))
+		{
+			self::assertPathGranted('chatId', $grant);
+		}
+		if ($isAdmin && array_key_exists('participantId', $filter))
+		{
+			self::assertPathGranted('participants', $grant);
+		}
+	}
+
+	/**
+	 * @param list<string> $grant
+	 * @throws UnknownDtoPropertyException
+	 */
+	private static function assertPathGranted(string $path, array $grant): void
+	{
+		$root = explode('.', $path, 2)[0];
+		if ($root === self::GRANT_FREE_FIELD || in_array($path, $grant, true) || in_array($root, $grant, true))
+		{
+			return;
+		}
+
+		throw new UnknownDtoPropertyException(ClassMeta::of(FollowUpDto::class)->shortName, $root);
+	}
+
+	/**
+	 * Under a grant with fields only the keys the grant opens reach the answer, `callId` among them: the select is
+	 * already narrowed, so this changes nothing unless the reader gives more than it was asked for. The item then goes
+	 * as the array of the DTO, which is the same JSON; without such a grant it stays the DTO.
+	 *
+	 * @return FollowUpDto|array<string, mixed>
+	 */
+	private function grantedItem(FollowUpDto $dto): FollowUpDto|array
+	{
+		$roots = $this->grantRoots();
+		if ($roots === [])
+		{
+			return $dto;
+		}
+
+		return array_intersect_key($dto->toArray(), $roots);
+	}
+
+	/**
+	 * {@see grantedItem()} of every item of a page.
+	 *
+	 * @return DtoCollection|list<FollowUpDto|array<string, mixed>>
+	 */
+	private function grantedItems(DtoCollection $items): DtoCollection|array
+	{
+		if ($this->grantRoots() === [])
+		{
+			return $items;
+		}
+
+		$granted = [];
+		foreach ($items as $item)
+		{
+			$granted[] = $this->grantedItem($item);
+		}
+
+		return $granted;
+	}
+
+	/**
+	 * The top-level keys an item may have under a grant with fields: the roots of its fields and `callId`; none
+	 * without such a grant.
+	 *
+	 * @return array<string, true>
+	 */
+	private function grantRoots(): array
+	{
+		$grant = $this->grantFields();
+		if ($grant === [])
+		{
+			return [];
+		}
+
+		$roots = [self::GRANT_FREE_FIELD => true];
+		foreach ($grant as $field)
+		{
+			$roots[explode('.', (string)$field, 2)[0]] = true;
+		}
+
+		return $roots;
 	}
 
 	private function reader(): FollowUpReader

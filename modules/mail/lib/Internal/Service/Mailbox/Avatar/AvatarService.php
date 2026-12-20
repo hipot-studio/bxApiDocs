@@ -24,14 +24,57 @@ final class AvatarService
 {
 	public const ERROR_VERSION_CONFLICT = 'MAIL_AVATAR_VERSION_CONFLICT';
 
+	/** Operations that leave the mailbox with an image of its own. */
+	private const IMAGE_KEPT_OPERATIONS = [
+		AvatarChange::OPERATION_REPLACE,
+		AvatarChange::OPERATION_PROVIDER,
+		AvatarChange::OPERATION_DETACH,
+	];
+
+	/**
+	 * Seconds the check behind the button may take, the renewal of the token, the profile and the download
+	 * together: the user waits for it, so it ends by the deadline a run of the agent has as well.
+	 */
+	public const REFRESH_TIME_BUDGET = 30;
+
+	private const ACCESS_READ = 'read';
+	private const ACCESS_EDIT = 'edit';
+	private const ACCESS_CHANGE = 'change';
+
 	private readonly UrlManager $urlManager;
+	private \Closure $readMailbox;
+	private \Closure $checkAccess;
+	private \Closure $readResource;
+	private \Closure $applyResources;
+	private readonly ProviderAvatarRefresher $refresher;
 
 	public function __construct(
 		private readonly AvatarResourceService $resources = new AvatarResourceService(),
 		?UrlManager $urlManager = null,
+		?\Closure $readMailbox = null,
+		?\Closure $checkAccess = null,
+		?\Closure $readResource = null,
+		?\Closure $applyResources = null,
+		?ProviderAvatarRefresher $refresher = null,
 	)
 	{
 		$this->urlManager = $urlManager ?? UrlManager::getInstance();
+		$this->readMailbox = $readMailbox ?? static fn(int $mailboxId, array $select): array|false
+			=> MailboxTable::query()->setSelect($select)->where('ID', $mailboxId)->fetch();
+		$this->checkAccess = $checkAccess ?? static fn(int $mailboxId, string $question, array $mailbox): bool
+			=> self::hasAccess($mailboxId, $question, $mailbox);
+		$this->readResource = $readResource ?? static fn(int $resourceId, int $mailboxId): array|false
+			=> MailboxAvatarResourceTable::query()
+				->setSelect(['FILE_ID', 'SOURCE'])
+				->where('ID', $resourceId)
+				->where('MAILBOX_ID', $mailboxId)
+				->fetch()
+		;
+		$this->applyResources = $applyResources
+			?? fn(array $mailbox, AvatarChange $change, ?int $resourceId): Result
+				=> $this->resources->applyWithinTransaction($mailbox, $change, $resourceId)
+		;
+		$this->refresher = $refresher ?? new ProviderAvatarRefresher($this->resources);
 	}
 
 	/** The callback owns its transaction and returns only after commit or rollback. */
@@ -46,17 +89,24 @@ final class AvatarService
 		$committed = false;
 		try
 		{
-			$mailbox = MailboxTable::query()
-				->setSelect(['ID', 'USER_ID', 'ACTIVE', 'SERVER_TYPE', 'AVATAR_REVISION'])
-				->where('ID', $mailboxId)->fetch();
+			$mailbox = ($this->readMailbox)(
+				$mailboxId,
+				['ID', 'USER_ID', 'ACTIVE', 'SERVER_TYPE', 'AVATAR_REVISION'],
+			);
 			$access = $this->checkChange($mailbox ?: [], $change);
 			if (!$access->isSuccess())
 			{
 				return $access;
 			}
-			if ($change->operation === AvatarChange::OPERATION_REPLACE)
+			$prepared = match ($change->operation)
 			{
-				$prepared = $this->resources->prepare($mailboxId, $change->uploadToken);
+				AvatarChange::OPERATION_REPLACE => $this->resources->prepare($mailboxId, $change->uploadToken),
+				AvatarChange::OPERATION_PROVIDER
+					=> $this->resources->prepareFromProvider($mailboxId, $change->expectedAccount),
+				default => null,
+			};
+			if ($prepared !== null)
+			{
 				if (!$prepared->isSuccess())
 				{
 					return self::localizeErrors($prepared);
@@ -92,11 +142,13 @@ final class AvatarService
 
 	public function checkChange(array $mailbox, AvatarChange $change): Result
 	{
+		if (!self::isOperationAvailable($change->operation))
+		{
+			return self::localizeErrors($this->failure(AvatarResourceService::ERROR_NOT_SUPPORTED));
+		}
+
 		$mailboxId = (int)($mailbox['ID'] ?? 0);
-		if ($mailboxId <= 0 || (int)CurrentUser::get()?->getId() <= 0
-			|| (Feature::isMailboxGridAvailable()
-				&& MailboxModel::createFromId($mailboxId)->getOwnerId() !== (int)$mailbox['USER_ID'])
-			|| !MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId))
+		if (!($this->checkAccess)($mailboxId, self::ACCESS_CHANGE, $mailbox))
 		{
 			return self::localizeErrors($this->failure(AvatarResourceService::ERROR_ACCESS_DENIED));
 		}
@@ -112,6 +164,74 @@ final class AvatarService
 		return new Result();
 	}
 
+	/**
+	 * Checks the imported picture against the account right away, for the one who may change the mailbox:
+	 * the rights of a change, the revision the form has shown and a picture that came from the provider are
+	 * answered before the provider is asked. The check itself is the one of the background agent.
+	 *
+	 * @return Result data: the state of get() and 'refresh' => updated|unchanged|removed
+	 */
+	public function refresh(int $mailboxId, int $expectedRevision): Result
+	{
+		if (!Feature::isMailboxProviderAvatarAvailable())
+		{
+			return self::localizeErrors($this->failure(AvatarResourceService::ERROR_NOT_SUPPORTED));
+		}
+
+		try
+		{
+			$mailbox = ($this->readMailbox)(
+				$mailboxId,
+				['ID', 'USER_ID', 'ACTIVE', 'SERVER_TYPE', 'AVATAR_RESOURCE_ID', 'AVATAR_REVISION'],
+			) ?: [];
+			if (!($this->checkAccess)((int)($mailbox['ID'] ?? 0), self::ACCESS_CHANGE, $mailbox))
+			{
+				return self::localizeErrors($this->failure(AvatarResourceService::ERROR_ACCESS_DENIED));
+			}
+			if (!$this->isSupported($mailbox))
+			{
+				return self::localizeErrors($this->failure(AvatarResourceService::ERROR_NOT_SUPPORTED));
+			}
+			if ((int)$mailbox['AVATAR_REVISION'] !== $expectedRevision)
+			{
+				return self::localizeErrors($this->failure(self::ERROR_VERSION_CONFLICT));
+			}
+			if (!$this->hasProviderImage($mailbox))
+			{
+				return self::localizeErrors($this->failure(AvatarChange::ERROR_INVALID_CHANGE));
+			}
+
+			$refreshed = $this->refresher->refresh(
+				$mailboxId,
+				$expectedRevision,
+				ProviderRequestDeadline::in(self::REFRESH_TIME_BUDGET),
+			);
+			if (!$refreshed->isSuccess())
+			{
+				return self::localizeErrors(match ($refreshed->getData()['outcome'] ?? null)
+				{
+					ProviderAvatarRefresher::OUTCOME_BUSY => $this->failure(ProviderAvatarLocator::ERROR_UNAVAILABLE),
+					ProviderAvatarRefresher::OUTCOME_SUPERSEDED => $this->failure(self::ERROR_VERSION_CONFLICT),
+					default => $this->ownErrors($refreshed),
+				});
+			}
+
+			$state = $this->get($mailboxId);
+			if (!$state->isSuccess())
+			{
+				return self::localizeErrors($state);
+			}
+
+			return (new Result())->setData($state->getData() + ['refresh' => $refreshed->getData()['outcome']]);
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return self::localizeErrors($this->failure(AvatarResourceService::ERROR_SAVE_FAILED));
+		}
+	}
+
 	/** Call after existing settings writes and locks, within their transaction. */
 	public function applyWithinTransaction(
 		array $mailbox,
@@ -125,7 +245,7 @@ final class AvatarService
 		{
 			return $checked;
 		}
-		$applied = $this->resources->applyWithinTransaction($mailbox, $change, $resourceId);
+		$applied = ($this->applyResources)($mailbox, $change, $resourceId);
 		if (!$applied->isSuccess())
 		{
 			return self::localizeErrors($applied);
@@ -133,7 +253,7 @@ final class AvatarService
 		$mailboxId = (int)$mailbox['ID'];
 		$previousId = $applied->getData()['previousResourceId'];
 		$revision = $applied->getData()['revision'];
-		$hasAvatar = $change->operation === AvatarChange::OPERATION_REPLACE;
+		$hasAvatar = in_array($change->operation, self::IMAGE_KEPT_OPERATIONS, true);
 		$afterCommit[] = static function () use ($mailboxId): void {
 			MailboxTable::cleanRuntimeFullRowCachesByMailboxId($mailboxId);
 			MailboxTable::getEntity()->cleanCache();
@@ -151,6 +271,7 @@ final class AvatarService
 				'mailboxId' => $mailboxId,
 				'revision' => $revision,
 			])->getUri() : null,
+			'source' => self::sourceAfter($change->operation),
 			'supported' => true,
 			'canEdit' => true,
 		]]);
@@ -194,7 +315,11 @@ final class AvatarService
 			$supported = $this->isSupported($mailbox);
 			$hasAvatar = (int)$mailbox['AVATAR_RESOURCE_ID'] > 0;
 			$revision = (int)$mailbox['AVATAR_REVISION'];
-			$file = $supported && $hasAvatar ? $this->findImageMetadata($mailbox) : null;
+			$image = $supported && $hasAvatar
+				? $this->findImage($mailbox)
+				: ['file' => null, 'source' => MailboxAvatarResourceTable::SOURCE_MANUAL]
+			;
+			$file = $image['file'];
 			$url = null;
 			if ($file !== null && $this->isImageStored($file))
 			{
@@ -209,8 +334,9 @@ final class AvatarService
 				'revision' => $revision,
 				'hasAvatar' => $hasAvatar,
 				'url' => $url,
+				'source' => $image['source'],
 				'supported' => $supported,
-				'canEdit' => $supported && MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId),
+				'canEdit' => $supported && ($this->checkAccess)($mailboxId, self::ACCESS_EDIT, $mailbox),
 			]);
 		}
 		catch (\Throwable $exception)
@@ -353,7 +479,7 @@ final class AvatarService
 				return $this->failure(self::ERROR_VERSION_CONFLICT);
 			}
 
-			$file = $this->findImageMetadata($mailbox);
+			$file = $this->findImage($mailbox)['file'];
 			$image = $file === null ? null : $this->openImageFile($file);
 			if ($image === null)
 			{
@@ -383,20 +509,15 @@ final class AvatarService
 
 	private function getReadableMailbox(int $mailboxId): Result
 	{
-		if (
-			$mailboxId <= 0
-			|| (int)CurrentUser::get()?->getId() <= 0
-			|| !MailboxAccess::hasCurrentUserAnyAccessToMailbox($mailboxId)
-		)
+		if (!($this->checkAccess)($mailboxId, self::ACCESS_READ, []))
 		{
 			return $this->failure(AvatarResourceService::ERROR_ACCESS_DENIED);
 		}
 
-		$mailbox = MailboxTable::query()
-			->setSelect(['ID', 'ACTIVE', 'SERVER_TYPE', 'AVATAR_RESOURCE_ID', 'AVATAR_REVISION'])
-			->where('ID', $mailboxId)
-			->fetch()
-		;
+		$mailbox = ($this->readMailbox)(
+			$mailboxId,
+			['ID', 'ACTIVE', 'SERVER_TYPE', 'AVATAR_RESOURCE_ID', 'AVATAR_REVISION'],
+		);
 		if (!$mailbox)
 		{
 			return $this->failure(AvatarResourceService::ERROR_ACCESS_DENIED);
@@ -413,21 +534,32 @@ final class AvatarService
 		;
 	}
 
-	private function findImageMetadata(array $mailbox): ?array
+	/**
+	 * The row behind the image answers two questions at once: the file the mailbox picture is stored in and
+	 * where that picture came from. A mailbox without a readable row has a manual image as far as the answer
+	 * of the service goes.
+	 *
+	 * @return array{file: ?array, source: string}
+	 */
+	private function findImage(array $mailbox): array
 	{
+		$manual = ['file' => null, 'source' => MailboxAvatarResourceTable::SOURCE_MANUAL];
 		$resourceId = (int)$mailbox['AVATAR_RESOURCE_ID'];
 		if ($resourceId <= 0)
 		{
-			return null;
+			return $manual;
 		}
 
 		try
 		{
-			$resource = MailboxAvatarResourceTable::query()
-				->setSelect(['FILE_ID'])
-				->where('ID', $resourceId)
-				->where('MAILBOX_ID', (int)$mailbox['ID'])
-				->fetch()
+			$resource = ($this->readResource)($resourceId, (int)$mailbox['ID']);
+			if (!is_array($resource))
+			{
+				return $manual;
+			}
+			$source = ($resource['SOURCE'] ?? '') === MailboxAvatarResourceTable::SOURCE_PROVIDER
+				? MailboxAvatarResourceTable::SOURCE_PROVIDER
+				: MailboxAvatarResourceTable::SOURCE_MANUAL
 			;
 			$fileId = (int)($resource['FILE_ID'] ?? 0);
 			$file = $fileId > 0 ? \CFile::getFileArray($fileId) : false;
@@ -440,17 +572,68 @@ final class AvatarService
 				|| (int)$file['FILE_SIZE'] > AvatarImageProcessor::MAX_FILE_SIZE
 			)
 			{
-				return null;
+				return ['file' => null, 'source' => $source];
 			}
 
-			return $file;
+			return ['file' => $file, 'source' => $source];
 		}
 		catch (\Throwable $exception)
 		{
 			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
 
-			return null;
+			return $manual;
 		}
+	}
+
+	private function hasProviderImage(array $mailbox): bool
+	{
+		$resourceId = (int)$mailbox['AVATAR_RESOURCE_ID'];
+		$resource = $resourceId > 0 ? ($this->readResource)($resourceId, (int)$mailbox['ID']) : false;
+
+		return is_array($resource) && ($resource['SOURCE'] ?? null) === MailboxAvatarResourceTable::SOURCE_PROVIDER;
+	}
+
+	/** The import and the detachment ride on a flag of their own; the other operations need only the image. */
+	private static function isOperationAvailable(string $operation): bool
+	{
+		return match ($operation)
+		{
+			AvatarChange::OPERATION_PROVIDER, AvatarChange::OPERATION_DETACH
+				=> Feature::isMailboxProviderAvatarAvailable(),
+			default => true,
+		};
+	}
+
+	/** Only the imported picture keeps a provider behind it: a detached one is manual from that moment on. */
+	private static function sourceAfter(string $operation): string
+	{
+		return $operation === AvatarChange::OPERATION_PROVIDER
+			? MailboxAvatarResourceTable::SOURCE_PROVIDER
+			: MailboxAvatarResourceTable::SOURCE_MANUAL
+		;
+	}
+
+	private static function hasAccess(int $mailboxId, string $question, array $mailbox): bool
+	{
+		if ($question === self::ACCESS_EDIT)
+		{
+			return MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId);
+		}
+		if ($mailboxId <= 0 || (int)CurrentUser::get()?->getId() <= 0)
+		{
+			return false;
+		}
+		if ($question === self::ACCESS_READ)
+		{
+			return MailboxAccess::hasCurrentUserAnyAccessToMailbox($mailboxId);
+		}
+
+		return (
+				!Feature::isMailboxGridAvailable()
+				|| MailboxModel::createFromId($mailboxId)->getOwnerId() === (int)($mailbox['USER_ID'] ?? 0)
+			)
+			&& MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId)
+		;
 	}
 
 	private function isImageStored(array $file): bool
@@ -524,6 +707,26 @@ final class AvatarService
 			. '/' . $file['SUBDIR'] . '/' . $file['FILE_NAME'];
 
 		return \CBXVirtualIo::GetInstance()->GetPhysicalName(preg_replace('#[\\\\/]+#', '/', $path));
+	}
+
+	/**
+	 * A failed write of the settings transaction answers with codes of its own, which no phrase of the image names:
+	 * the user is told the image was not saved.
+	 */
+	private function ownErrors(Result $result): Result
+	{
+		$own = new Result();
+		foreach ($result->getErrors() as $error)
+		{
+			$code = $error->getCode();
+			$own->addError(
+				is_string($code) && str_starts_with($code, 'MAIL_AVATAR_')
+					? $error
+					: new Error(AvatarResourceService::ERROR_SAVE_FAILED, AvatarResourceService::ERROR_SAVE_FAILED)
+			);
+		}
+
+		return $own;
 	}
 
 	private function failure(string $code): Result

@@ -79,13 +79,23 @@ final class SavedContentSynchronizer
 	 * Only one request of a document waits: the one that takes the sync lock. The other viewers
 	 * return the current version at once and get the newer one by the contentUpdated pull command.
 	 * A supplied opening budget bounds both the save requests and all subsequent polling.
+	 * An opening operation also caps the usual synchronization wait.
 	 *
 	 * @return Result data: globalContentVersion, savingInProgress
 	 */
-	public function synchronize(File $file, ?OpeningBudget $budget = null, bool $allowMissingSaveOwner = false): Result
+	public function synchronize(
+		File $file,
+		?OpeningBudget $budget = null,
+		bool $allowMissingSaveOwner = false,
+		?OpeningOperation $operation = null,
+	): Result
 	{
 		if ($budget !== null && ($budget->remainingMs() <= 0
 			|| DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock()))
+		{
+			return (new Result())->addError($this->createTimeoutError());
+		}
+		if ($operation !== null && $operation->isExhausted())
 		{
 			return (new Result())->addError($this->createTimeoutError());
 		}
@@ -127,7 +137,9 @@ final class SavedContentSynchronizer
 
 		try
 		{
-			$failure = $this->waitAsInitiator($fileId, $sessionsByKey, $result, $openedContentBaselines, $budget);
+			$failure = $this->waitAsInitiator(
+				$fileId, $sessionsByKey, $result, $openedContentBaselines, $budget, $operation,
+			);
 		}
 		finally
 		{
@@ -227,12 +239,30 @@ final class SavedContentSynchronizer
 		Result $result,
 		array $openedContentBaselines,
 		?OpeningBudget $budget,
+		?OpeningOperation $operation = null,
 	): ?Result
 	{
-		$deadline = $budget?->deadlineForOpen() ?? hrtime(true) / 1e9 + $this->queuedBudgetSec;
+		$now = hrtime(true) / 1e9;
+		$bounded = $budget !== null || $operation !== null;
+		$remainingMs = null;
+		if ($operation !== null)
+		{
+			$remainingMs = $operation->remainingMs();
+			if ($remainingMs <= 0)
+			{
+				return $result->addError($this->createTimeoutError());
+			}
+			$budget = $budget?->limitedTo($remainingMs);
+		}
+		$deadline = $budget !== null
+			? $budget->deadlineForOpen()
+			: ($remainingMs !== null
+				? min($now + $this->queuedBudgetSec, $now + $remainingMs / 1000)
+				: $now + $this->queuedBudgetSec);
 		foreach ($sessionsByKey as $docKey => $session)
 		{
-			if ($budget !== null && $budget->remainingMs() <= 0)
+			if (($budget !== null && $budget->remainingMs() <= 0)
+				|| ($operation !== null && ($operation->isExhausted() || hrtime(true) / 1e9 >= $deadline)))
 			{
 				return $result->addError($this->createTimeoutError());
 			}
@@ -249,12 +279,14 @@ final class SavedContentSynchronizer
 				{
 					continue;
 				}
-				if ($this->isClosedWithoutChanges($docKey, $deadline, $budget === null ? null : $closedDeadline))
+				if ($this->isClosedWithoutChanges($docKey, $deadline, $bounded ? $closedDeadline : null))
 				{
 					continue;
 				}
 
-				if (!$this->waitForVersion($fileId, $contentBaseline, $savedVersionBaseline, $docKey, $closedDeadline))
+				if (!$this->waitForVersion(
+					$fileId, $contentBaseline, $savedVersionBaseline, $docKey, $closedDeadline, operation: $operation,
+				))
 				{
 					$result->addError($this->createTimeoutError());
 				}
@@ -275,9 +307,9 @@ final class SavedContentSynchronizer
 				$contentBaseline = (int)$currentFile->getGlobalContentVersion();
 			}
 			$this->protocolClient ??= ProtocolClientFactory::create();
-			$forcesaveResult = $budget === null
-				? $this->protocolClient->forcesave($docKey, null)
-				: $this->protocolClient->forcesaveWithinDeadline($docKey, null, $deadline);
+			$forcesaveResult = $bounded
+				? $this->protocolClient->forcesaveWithinDeadline($docKey, null, $deadline)
+				: $this->protocolClient->forcesave($docKey, null);
 			if ($this->isVerifiedSaveRefusal($forcesaveResult, 404, ['not_found']))
 			{
 				continue;
@@ -286,14 +318,14 @@ final class SavedContentSynchronizer
 			{
 				if ($this->isVerifiedSaveRefusal($forcesaveResult, self::CONFLICT_STATUS, self::NOTHING_TO_SAVE_CODES))
 				{
-					if ($this->isClosedWithoutChanges($docKey, $deadline, $budget === null ? null : $deadline))
+					if ($this->isClosedWithoutChanges($docKey, $deadline, $bounded ? $deadline : null))
 					{
 						continue;
 					}
 
 					if (!$this->waitForVersion(
 						$fileId, $openedContentBaselines[$docKey] ?? null, null, $docKey,
-						$deadline, terminalOnly: true,
+						$deadline, terminalOnly: true, operation: $operation,
 					))
 					{
 						$result->addError($this->createTimeoutError());
@@ -326,7 +358,7 @@ final class SavedContentSynchronizer
 				continue;
 			}
 			if (!$this->waitForVersion(
-				$fileId, $contentBaseline, $savedVersionBaseline, $docKey, $deadline,
+				$fileId, $contentBaseline, $savedVersionBaseline, $docKey, $deadline, operation: $operation,
 			))
 			{
 				$result->addError($this->createTimeoutError());
@@ -681,6 +713,7 @@ final class SavedContentSynchronizer
 		string $docKey,
 		float $deadline,
 		bool $terminalOnly = false,
+		?OpeningOperation $operation = null,
 	): bool
 	{
 		if ($contentBaseline === null && $savedVersionBaseline === null)
@@ -701,7 +734,7 @@ final class SavedContentSynchronizer
 			}
 
 			$remainingUsec = (int)floor(($deadline - hrtime(true) / 1e9) * 1000000);
-			if ($remainingUsec <= 0)
+			if ($remainingUsec <= 0 || $operation?->isExhausted() === true)
 			{
 				return false;
 			}

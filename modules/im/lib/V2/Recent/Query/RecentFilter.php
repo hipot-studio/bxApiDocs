@@ -188,7 +188,7 @@ class RecentFilter implements FilterInterface, PrepareQueryInterface
 		{
 			ServiceLocator::getInstance()
 				->get(ChatTreeFilterFactory::class)
-				->forUnread($this->userId)
+				->forUnread($this->userId, scopeChatIds: $this->chatIds)
 				->apply($query);
 		}
 

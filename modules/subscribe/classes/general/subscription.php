@@ -494,7 +494,7 @@ class CSubscription
 
 		if ($ID > 0)
 		{
-			if (is_set($arFields,'ALL_SITES') && $arFields['ALL_SITES'] == 'Y')
+			if (is_set($arFields, 'ALL_SITES') && $arFields['ALL_SITES'] == 'Y')
 			{
 				$this->UpdateRubrics($ID, $arFields['RUB_ID']);
 			}
@@ -585,7 +585,7 @@ class CSubscription
 		//subscription categories
 		if (is_set($arFields, 'RUB_ID'))
 		{
-			if (is_set($arFields,'ALL_SITES') && $arFields['ALL_SITES'] == 'Y')
+			if (is_set($arFields, 'ALL_SITES') && $arFields['ALL_SITES'] == 'Y')
 			{
 				$this->UpdateRubrics($ID, $arFields['RUB_ID']);
 			}
@@ -721,7 +721,7 @@ class CSubscription
 
 		if (count($arIn) > 0)
 		{
-			$sIn = implode(',',$arIn);
+			$sIn = implode(',', $arIn);
 			if (
 				$DB->Query('DELETE FROM b_subscription_rubric WHERE SUBSCRIPTION_ID IN (' . $sIn . ')') &&
 				$DB->Query('DELETE FROM b_subscription WHERE ID IN (' . $sIn . ')')
@@ -765,6 +765,7 @@ class CSubscription
 	//agent to delete unconfirmed subscription
 	public static function CleanUp()
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -775,8 +776,8 @@ class CSubscription
 				SELECT ID
 				FROM b_subscription
 				WHERE CONFIRMED <> 'Y'
-				AND DATE_CONFIRM < " . $helper->addDaysToDateTime(-$interval) . "
-			";
+				AND DATE_CONFIRM < " . $helper->addDaysToDateTime(-$interval)
+			;
 			$res = $connection->query($sql);
 			$sIn = '0';
 			while ($res_arr = $res->fetch())

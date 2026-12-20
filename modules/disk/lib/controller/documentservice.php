@@ -59,7 +59,9 @@ final class DocumentService extends Engine\Controller
 			],
 			'restoreDocumentInteraction' => [
 				'+prefilters' => [
+					// The restore link is issued to the owner of a broken session only (Onlyoffice controller).
 					(new DocumentSessionCheck())
+						->enableOwnerCheck()
 						->enableStrictCheckRight()
 						->enableHashCheck(function(){
 							return Context::getCurrent()->getRequest()->get('documentSessionHash');
@@ -869,24 +871,17 @@ final class DocumentService extends Engine\Controller
 			$targetFolderId = null;
 		}
 
-		// TODO: remove if (false) when frontend sends $collabId
-		if (false)
+		// A collaber names a folder only inside a collab storage. Without a folder and a collab the document goes
+		// to their "Created files", as their attachments to a comment do: callers of the widget send no collabId.
+		if (
+			$targetFolder !== null
+			&& $collabDocumentCreationService->isCollaberUserById($userId)
+			&& !$collabDocumentCreationService->isFolderInCollabStorage($targetFolder)
+		)
 		{
-			$isCollaber = $collabDocumentCreationService->isCollaberUserById($userId);
-			if ($isCollaber)
-			{
-				if ($targetFolder !== null && !$collabDocumentCreationService->isFolderInCollabStorage($targetFolder))
-				{
-					$this->addError(new Error('Wrong target folder for collab user'));
-					return null;
-				}
+			$this->addError(new Error('Wrong target folder for collab user'));
 
-				if ($targetFolder === null && (int)$collabId < 1)
-				{
-					$this->addError(new Error('No collab ID for collab user'));
-					return null;
-				}
-			}
+			return null;
 		}
 
 		if ((int)$collabId > 0 && (int)$targetFolderId < 1)

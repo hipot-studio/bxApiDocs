@@ -10,6 +10,7 @@ use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\Color;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\SpaceDividerSize;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Entity\TitleSize;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field\Buttons;
+use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field\Action;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field\Fold;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field\Footer;
 use Bitrix\Im\V2\Public\Message\BlocksBuilder\Field\FormFields;
@@ -154,7 +155,8 @@ class BlockItem
 		?string $text = null,
 		?string $status = null,
 		?string $id = null,
-		?Footer $footer = null
+		?Footer $footer = null,
+		?Action $action = null,
 	): self
 	{
 		return new self([
@@ -164,6 +166,7 @@ class BlockItem
 			Field::Text->value => $text,
 			Field::Status->value => $status,
 			...self::footerFields($footer),
+			Field::Action->value => $action?->jsonSerialize(),
 		]);
 	}
 

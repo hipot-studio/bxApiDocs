@@ -49,8 +49,7 @@ abstract class BaseIndexTable extends DataManager
 
 	public static function limitValue($value)
 	{
-		//yes, we know that substr may kills some last characters
-		return substr($value, 0, (int)static::getMaxIndexSize());
+		return mb_strcut((string)$value, 0, (int)static::getMaxIndexSize(), 'UTF-8');
 	}
 
 	public static function upsert($objectId, $searchIndex)
@@ -89,7 +88,7 @@ abstract class BaseIndexTable extends DataManager
 	 * a table that fails without a pause is still reported once per window. The moment is stored before the
 	 * journal is asked: a journal that fails is not asked again for every object of the same table.
 	 */
-	private static function logSkippedWrite(int $objectId, SqlQueryException $exception): void
+	protected static function logSkippedWrite(int $objectId, SqlQueryException $exception): void
 	{
 		$table = static::getTableName();
 		$now = time();

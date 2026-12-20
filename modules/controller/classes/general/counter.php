@@ -221,6 +221,7 @@ class CControllerCounter
 			return '';
 		}
 
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$sql = $connection->getSqlHelper()->prepareDeleteLimit(
 			'b_controller_counter_value',
@@ -403,6 +404,7 @@ class CControllerCounter
 
 		$CONTROLLER_MEMBER_ID = intval($CONTROLLER_MEMBER_ID);
 
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$sqlHelper = $connection->getSqlHelper();
 
@@ -608,6 +610,7 @@ class CControllerCounter
 
 	public static function GetMemberValues($CONTROLLER_MEMBER_ID)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 
 		$result = $connection->query('

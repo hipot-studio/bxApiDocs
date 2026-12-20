@@ -104,9 +104,17 @@ final class Department
 			return [];
 		}
 
-		$allEmployeeCountByNodeId = Container::getNodeMemberRepository()->countAllByStructureAndGroupByNode($structure);
+		$nodeMemberRepository = Container::getNodeMemberRepository();
+		// the slice count is neither in the repository contract nor in older humanresources versions
+		if (!method_exists($nodeMemberRepository, 'countAllByNodeIdsAndGroupByNode'))
+		{
+			return array_intersect_key(
+				$nodeMemberRepository->countAllByStructureAndGroupByNode($structure),
+				array_flip($departmentIds),
+			);
+		}
 
-		return array_intersect_key($allEmployeeCountByNodeId, array_flip($departmentIds));
+		return $nodeMemberRepository->countAllByNodeIdsAndGroupByNode($structure, $departmentIds);
 	}
 
 	/**
@@ -126,10 +134,10 @@ final class Department
 
 		$result = [];
 		foreach ($departmentCollection as $department) {
-			$nodeInfo = \Bitrix\HumanResources\Util\StructureHelper::getNodeInfo($department, withHeads: true);
+			$heads = \Bitrix\HumanResources\Util\StructureHelper::getNodeHeads($department);
 
 			$result[$department->id] = [];
-			foreach (($nodeInfo['heads'] ?? []) as $head) {
+			foreach ($heads as $head) {
 				if (($head['role'] ?? null) !== 'MEMBER_HEAD')
 				{
 					continue;

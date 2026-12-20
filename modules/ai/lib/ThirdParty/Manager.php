@@ -111,6 +111,16 @@ class Manager
 			$data = array_change_key_case($data);
 		}
 
+		$appCode = null;
+		if ($server !== null)
+		{
+			$appCode = Rest::getApplicationCode($server->getClientId());
+			if ($appCode === null)
+			{
+				return [];
+			}
+		}
+
 		$list = [];
 
 		$filter = $data['filter'] ?? [];
@@ -123,10 +133,10 @@ class Manager
 			->setOrder(['ID' => 'asc'])
 			->setLimit($data['limit'] ?? null)
 		;
-		if ($server?->getClientId())
+		if ($appCode !== null)
 		{
 			// Scope the result to the caller's application on top of any user filter logic.
-			$query->where('app_code', Rest::getApplicationCode($server->getClientId()));
+			$query->where('app_code', $appCode);
 		}
 
 		$res = $query->exec();

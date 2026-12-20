@@ -68,15 +68,7 @@ readonly class PromoCloudResolver extends PromoResolver
 	 */
 	protected function getPromoForExtendable(): PromoDto
 	{
-		$code =
-			$this->sessionBoostService->isAvailable()
-				? static::LIMIT_SLIDER_EXTENDABLE_TARIFFS_WITH_BOOSTS
-				: static::LIMIT_SLIDER_EXTENDABLE_TARIFFS
-		;
-
-		return new PromoDto(PromoType::SliderWithPopup, $code, [
-			'increaseLimitRequest' => $this->increaseLimitRequestMessageResolver->resolve(),
-		]);
+		return new PromoDto(PromoType::SliderWithPopup, static::LIMIT_SLIDER_EXTENDABLE_TARIFFS);
 	}
 
 	/**
@@ -84,12 +76,6 @@ readonly class PromoCloudResolver extends PromoResolver
 	 */
 	protected function getPromoForLargeEnterprise(): PromoDto
 	{
-		if ($this->sessionBoostService->isAvailable())
-		{
-			return new PromoDto(PromoType::Boost);
-		}
-
-
 		return new PromoDto(PromoType::Form, null, ['formOptions' => $this->getFeedbackFormParams()]);
 	}
 }

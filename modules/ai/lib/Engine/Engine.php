@@ -14,6 +14,9 @@ use Bitrix\AI\Image\ImageReference;
 use Bitrix\AI\Payload\IPayload;
 use Bitrix\AI\Payload\Prompt;
 use Bitrix\AI\Quality;
+use Bitrix\AI\Public\Dto\CompanyQuotaError;
+use Bitrix\AI\Public\Dto\ModeSnapshot;
+use Bitrix\AI\Public\Service\CompanyQuotaModeService;
 use Bitrix\AI\QueueJob;
 use Bitrix\AI\Result;
 use Bitrix\AI\Role\RoleManager;
@@ -23,11 +26,14 @@ use Bitrix\AI\Services\ImageService;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Text\Encoding;
 use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\Json;
+use Bitrix\Vibecodeconnector\Public\Provider\AiLimits\AiLimitsDetailsProvider;
+use Bitrix\Vibecodeconnector\Public\Provider\AiLimits\AiLimitsUrlProvider;
 
 abstract class Engine
 {
@@ -77,6 +83,57 @@ abstract class Engine
 	];
 
 	private bool $shouldSkipAgreement = false;
+	private ?ModeSnapshot $companyQuotaMode = null;
+	private ?RequestContext\AccessRefusal $responseAccessRefusal = null;
+	private bool $responseErrorHistoryWritten = false;
+	private ?Error $responseMappedError = null;
+
+	public function getCompanyQuotaMode(): ModeSnapshot
+	{
+		return $this->companyQuotaMode ??= $this instanceof ThirdParty
+			? new ModeSnapshot(ModeSnapshot::LEGACY, 0, null)
+			: CompanyQuotaModeService::getInstance()->resolve($this->context);
+	}
+
+	/** @internal Restores trusted queue metadata, never request parameters. */
+	public function restoreCompanyQuotaMode(ModeSnapshot $snapshot): void
+	{
+		$this->companyQuotaMode = $snapshot;
+	}
+
+	public function mapCompanyQuotaError(
+		Error $error,
+		?RequestContext\AccessRefusal $refusal,
+		?AiLimitsDetailsProvider $detailsProvider = null,
+	): Error
+	{
+		if ($refusal === null || !$refusal->isQuota() || $refusal->isUserLimit()
+			|| !$this->getCompanyQuotaMode()->isCompany())
+		{
+			return $error;
+		}
+
+		$details = null;
+		if ($detailsProvider !== null)
+		{
+			$details = $detailsProvider->forCompany();
+		}
+		elseif (Loader::includeModule('vibecodeconnector')
+			&& method_exists(AiLimitsDetailsProvider::class, 'forCompany'))
+		{
+			$details = ServiceLocator::getInstance()->get(AiLimitsDetailsProvider::class)->forCompany();
+		}
+		$detailsUrl = Loader::includeModule('vibecodeconnector') ? (new AiLimitsUrlProvider())->getCompanyUrl() : '';
+
+		return CompanyQuotaError::fromConfirmedQuota(
+			$error,
+			true,
+			$detailsUrl,
+			$details?->type,
+			$details,
+			usePaidPromo: in_array($this->context->getModuleId(), ['crm', 'landing', 'call'], true),
+		);
+	}
 
 	public function __construct(
 		protected Context $context,
@@ -331,6 +388,17 @@ abstract class Engine
 			fn(ImageReference $image) => $image->toDiagnostic(),
 			$this->images,
 		);
+	}
+
+	/**
+	 * Prepares images for the request body before any limit is charged.
+	 * Returns false when the images of the current message cannot be sent.
+	 *
+	 * @return bool
+	 */
+	public function prepareImages(): bool
+	{
+		return true;
 	}
 
 	/**
@@ -656,7 +724,10 @@ abstract class Engine
 			$message,
 			$status
 		);
-		$this->writeErrorInHistory($error);
+		if (!$this->responseErrorHistoryWritten)
+		{
+			$this->writeErrorInHistory($error);
+		}
 
 		if (is_callable($this->onErrorCallback))
 		{
@@ -670,6 +741,8 @@ abstract class Engine
 			{
 				$errorForUser = new Error(Loc::getMessage('AI_ENGINE_ERROR_OTHER'), 'AI_ENGINE_ERROR_OTHER');
 			}
+			$errorForUser = $this->responseMappedError
+				?? $this->mapCompanyQuotaError($errorForUser, $this->responseAccessRefusal);
 			Analytics::sendVoiceWidgetAudioError(
 				$this,
 				$this->analyticData,
@@ -678,6 +751,34 @@ abstract class Engine
 					: Analytics::VOICE_WIDGET_STATUS_ERROR_B24,
 			);
 			call_user_func($this->onErrorCallback, $errorForUser);
+		}
+	}
+
+	protected function createHttpClient(): HttpClient
+	{
+		return new HttpClient();
+	}
+
+	protected function onResponseAccessRefusal(
+		string $message,
+		string $status,
+		?RequestContext\AccessRefusal $refusal,
+		bool $historyWritten = false,
+		?Error $mappedError = null,
+	): void
+	{
+		$this->responseAccessRefusal = $refusal;
+		$this->responseErrorHistoryWritten = $historyWritten;
+		$this->responseMappedError = $mappedError;
+		try
+		{
+			$this->onResponseError($message, $status);
+		}
+		finally
+		{
+			$this->responseAccessRefusal = null;
+			$this->responseErrorHistoryWritten = false;
+			$this->responseMappedError = null;
 		}
 	}
 
@@ -740,7 +841,7 @@ abstract class Engine
 		}
 		$params = $this->makeRequestParams();
 
-		$http = new HttpClient;
+		$http = $this->createHttpClient();
 		$http->setHeader('Content-Type', 'application/json');
 		$authHeader = BasicAuthToken::getAuthorizationHeader();
 		if ($authHeader !== null)
@@ -833,7 +934,17 @@ abstract class Engine
 		}
 		else
 		{
-			$this->queueJob->abortRepeatedRequest();
+			$refusal = RequestContext\AccessRefusal::fromHttpResponse($status ?? 0, $response);
+			$companyQuota = $refusal !== null && $refusal->isQuota() && !$refusal->isUserLimit()
+				&& $this->getCompanyQuotaMode()->isCompany();
+			if ($status === null)
+			{
+				$this->queueJob->abortRepeatedRequest();
+			}
+			else
+			{
+				$this->queueJob->failRejectedRequest($companyQuota ? json_decode($response, true) : null);
+			}
 			if (is_callable($this->onErrorCallback))
 			{
 				$error = $http->getError();
@@ -851,7 +962,8 @@ abstract class Engine
 					$message = $error;
 				}
 
-				$this->onResponseError($message, $code);
+				$mappedError = $companyQuota ? $this->queueJob->getError() : null;
+				$this->onResponseAccessRefusal($message, $code, $refusal, $mappedError !== null, $mappedError);
 			}
 		}
 	}
@@ -877,7 +989,11 @@ abstract class Engine
 	 */
 	protected function getRequestContextFeature(): string
 	{
-		return RequestContext\FeatureTag::fromContext($this->getContext())->value;
+		$mode = $this->getCompanyQuotaMode();
+
+		return $mode->usesExternalQuota()
+			? RequestContext\OutboundFeature::fromContext($this->getContext(), $mode)
+			: RequestContext\FeatureTag::fromContext($this->getContext())->value;
 	}
 
 	/**

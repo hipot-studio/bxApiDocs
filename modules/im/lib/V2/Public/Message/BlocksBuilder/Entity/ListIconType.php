@@ -9,4 +9,5 @@ enum ListIconType: string
 	case Arrow = 'arrow';
 	case Bullet = 'bullet';
 	case Search = 'search';
+	case CircleCheck = 'circle_check';
 }

@@ -10,10 +10,12 @@ use Bitrix\Disk\SpecificFolder;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\NotImplementedException;
 use Bitrix\Main\Text\Encoding;
 use Bitrix\Main\Web\HttpClient;
+use Bitrix\Socialservices\UserTable;
 
 Loc::loadMessages(__FILE__);
 
@@ -358,6 +360,55 @@ abstract class DocumentHandler implements IErrorable
 	public function hasAccessToken()
 	{
 		return !empty($this->accessToken);
+	}
+
+	/**
+	 * Tells whether the user has a stored token of the service of the handler.
+	 * Reads the local table only: the token is neither refreshed nor requested from the service.
+	 *
+	 * @return bool
+	 */
+	public function hasStoredAccessToken(): bool
+	{
+		if ((int)$this->userId <= 0 || !Loader::includeModule('socialservices'))
+		{
+			return false;
+		}
+
+		$serviceId = $this->getStoredTokenServiceId();
+		if ($serviceId === null)
+		{
+			return false;
+		}
+
+		// OATOKEN is encrypted, so its emptiness is checked after the ORM has decrypted it, not in the filter.
+		$rows = UserTable::getList([
+			'filter' => [
+				'=USER_ID' => (int)$this->userId,
+				'=EXTERNAL_AUTH_ID' => $serviceId,
+			],
+			'select' => ['OATOKEN'],
+		]);
+		while ($row = $rows->fetch())
+		{
+			if (!empty($row['OATOKEN']))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Returns the id of the service in socialservices which stores the token of the handler.
+	 * Called only when the module socialservices is included.
+	 *
+	 * @return string|null
+	 */
+	protected function getStoredTokenServiceId(): ?string
+	{
+		return null;
 	}
 
 	public function getErrorContainer()

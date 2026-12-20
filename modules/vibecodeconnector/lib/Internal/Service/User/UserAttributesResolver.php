@@ -7,6 +7,8 @@ namespace Bitrix\Vibecodeconnector\Internal\Service\User;
 use Bitrix\Main\Loader;
 use Bitrix\Main\UserTable;
 use Bitrix\Vibecodeconnector\Internal\Entity\User\UserAttribute;
+use Bitrix\Vibecodeconnector\Internal\Integration\Socialservices\NetworkService;
+use Bitrix\Vibecodeconnector\Internal\Integration\Socialservices\PortalNetworkUserIds;
 use Bitrix\Vibecodeconnector\Internal\Repository\User\UserAttributesRepository;
 
 class UserAttributesResolver
@@ -15,6 +17,7 @@ class UserAttributesResolver
 
 	public function __construct(
 		private readonly UserAttributesRepository $userAttributesRepository = new UserAttributesRepository(),
+		private readonly NetworkService $networkService = new NetworkService(),
 	) {
 	}
 
@@ -31,30 +34,62 @@ class UserAttributesResolver
 		];
 	}
 
+	public function isAdminWithoutIntegrator(int $userId): bool
+	{
+		// Access checks need current memberships, even if the user groups were read earlier in this request.
+		$memberships = \CUser::GetUserGroupEx($userId);
+		$groups = [];
+		while ($group = $memberships->fetch())
+		{
+			$groups[] = $group;
+		}
+
+		return $this->containsAdminGroup($groups) && !$this->containsIntegratorGroup($groups);
+	}
+
 	/**
 	 * @param list<int> $userIds
-	 * @return list<array{userId: int, isAdmin: bool, isIntegrator: bool, groupEventSequence: int}>
+	 * @return list<array{
+	 *     userId: int,
+	 *     isAdmin: bool,
+	 *     isIntegrator: bool,
+	 *     groupEventSequence: int,
+	 *     networkUserId: ?string,
+	 *     active: bool,
+	 *     name: string,
+	 *     lastName: string,
+	 * }>
 	 */
 	public function getAttributesForUsers(array $userIds): array
 	{
 		$sequences = $this->getGroupEventSequences($userIds);
-		$existingUserIds = array_flip($this->filterExistingUsers($userIds));
+		$profiles = $this->getUserProfiles($userIds);
+		$networkUserIds = [];
+		if ($profiles !== [] && $this->networkService->isCloudPortal())
+		{
+			$networkUserIds = $this->getNetworkUserIds(array_keys($profiles));
+		}
 
 		$result = [];
 		foreach ($userIds as $userId)
 		{
-			if (!isset($existingUserIds[$userId]))
+			if (!isset($profiles[$userId]))
 			{
 				continue;
 			}
 
 			$attributes = $this->resolveForUser($userId);
+			$networkUserId = $networkUserIds[$userId] ?? 0;
 
 			$result[] = [
 				'userId' => $userId,
 				'isAdmin' => $attributes['isAdmin'],
 				'isIntegrator' => $attributes['isIntegrator'],
 				'groupEventSequence' => $sequences[$userId] ?? 0,
+				'networkUserId' => $networkUserId > 0 ? (string)$networkUserId : null,
+				'active' => $profiles[$userId]['active'],
+				'name' => $profiles[$userId]['name'],
+				'lastName' => $profiles[$userId]['lastName'],
 			];
 		}
 
@@ -75,9 +110,9 @@ class UserAttributesResolver
 
 	/**
 	 * @param list<int> $userIds
-	 * @return list<int>
+	 * @return array<int, array{active: bool, name: string, lastName: string}>
 	 */
-	protected function filterExistingUsers(array $userIds): array
+	protected function getUserProfiles(array $userIds): array
 	{
 		if ($userIds === [])
 		{
@@ -85,12 +120,31 @@ class UserAttributesResolver
 		}
 
 		$rows = UserTable::query()
-			->setSelect(['ID'])
+			->setSelect(['ID', 'ACTIVE', 'NAME', 'LAST_NAME'])
 			->whereIn('ID', $userIds)
 			->fetchAll()
 		;
 
-		return array_map(static fn(array $row): int => (int)$row['ID'], $rows);
+		$profiles = [];
+		foreach ($rows as $row)
+		{
+			$profiles[(int)$row['ID']] = [
+				'active' => $row['ACTIVE'] === 'Y',
+				'name' => (string)($row['NAME'] ?? ''),
+				'lastName' => (string)($row['LAST_NAME'] ?? ''),
+			];
+		}
+
+		return $profiles;
+	}
+
+	/**
+	 * @param list<int> $userIds
+	 * @return array<int, int>
+	 */
+	protected function getNetworkUserIds(array $userIds): array
+	{
+		return (new PortalNetworkUserIds())->getByPortalUserIds($userIds);
 	}
 
 	protected function getCurrentGroupIds(int $userId): array
@@ -139,6 +193,12 @@ class UserAttributesResolver
 		if (!is_array($groups))
 		{
 			return false;
+		}
+
+		$groupCodes = array_column($groups, 'STRING_ID');
+		if ($groupCodes !== [])
+		{
+			return in_array('INTEGRATOR', $groupCodes, true);
 		}
 
 		$integratorGroupId = $this->getIntegratorGroupId();

@@ -43,5 +43,6 @@ final class AppLinkCache
 	public function forgetAll(): void
 	{
 		$this->managedCache->cleanDir(self::TABLE_ID);
+		Application::getInstance()->addBackgroundJob(fn () => $this->managedCache->cleanDir(self::TABLE_ID));
 	}
 }

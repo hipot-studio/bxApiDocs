@@ -1036,20 +1036,17 @@ class CatalogItemRepository
 			$query
 				->where('TYPE', CatalogItemType::Application->value)
 				->whereIn('ID', $appIds)
-				->where('EXTERNAL_ID', '!=', '')
+				->whereNot('EXTERNAL_ID', '')
 			;
 			if (!$filter->getAppsOnCloudSlot())
 			{
-				$query->where('PAIRING_ISS', '!=', '');
+				$query->whereNot('PAIRING_ISS', '');
 			}
 		}
 
 		if ($filter->getWithExternalApi())
 		{
-			$query
-				->whereNotNull('EXTERNAL_API_URL')
-				->where('EXTERNAL_API_URL', '!=', '')
-			;
+			$query->whereNot('EXTERNAL_API_URL', '');
 		}
 
 		if ($filter->getNeedsAppChatTeardown())

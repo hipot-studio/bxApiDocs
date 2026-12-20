@@ -14,9 +14,10 @@ final class GetFolderContentsTool extends BaseDiskTool
 	public function getDescription(): string
 	{
 		return 'Lists files and folders inside a Bitrix24 Disk folder visible to the current user.'
-			. ' Use folderId when known. If folderId and folderName are both passed, they must identify the same folder. If folderName is used alone, pass storageId or storageName.'
+			. ' Use folderId or folderUniqueCode when known. If folderName is also passed, it must identify the same folder.'
+			. ' If folderName is used alone, pass storageId or storageName.'
 			. ' Pass storageId or storageName alone to list the root folder of that storage.'
-			. ' Call without folderId, folderName, storageId and storageName to list the root folder of the personal Disk of the current user.'
+			. ' Omit all folder and storage selectors to list the personal Disk root of the current user.'
 			. ' Returns direct children only, with pagination metadata. Only supported Disk storages are accepted.';
 	}
 
@@ -26,6 +27,7 @@ final class GetFolderContentsTool extends BaseDiskTool
 			'type' => 'object',
 			'properties' => [
 				'folderId' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Folder ID. When folderName, storageId or storageName is also passed, all values must match.'],
+				'folderUniqueCode' => $this->uniqueCodeSchema(),
 				'folderName' => [
 					'type' => 'string',
 					'minLength' => 1,
@@ -51,15 +53,17 @@ final class GetFolderContentsTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$folderSelector = $this->objectSelectorArg($args, 'folderId', 'folderUniqueCode');
 
 		return $this->getDiskService()->getFolderContents(
 			$userId,
-			$this->intArg($args, 'folderId'),
+			$folderSelector?->id,
 			$this->stringArg($args, 'folderName'),
 			$this->intArg($args, 'storageId'),
 			$this->limitArg($args),
 			$this->offsetArg($args),
 			$this->stringArg($args, 'storageName'),
+			$folderSelector?->usesUniqueCode() ? $folderSelector : null,
 		);
 	}
 }

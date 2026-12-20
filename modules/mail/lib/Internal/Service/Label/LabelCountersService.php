@@ -26,6 +26,7 @@ class LabelCountersService
 {
 	private const ENTITY_TYPE = 'LABEL';
 	private const SEEN_STATUSES = ['Y', 'S'];
+	private const COUNTERS_WRITE_CHUNK_SIZE = 1000;
 
 	/**
 	 * @return array<int, int> labelId => unread summed across the user's mailboxes
@@ -76,13 +77,13 @@ class LabelCountersService
 				continue;
 			}
 
-			$this->writeCounter($mailboxId, $labelId, $new);
-			$changed[] = $labelId;
+			$changed[$labelId] = $new;
 		}
 
 		if ($changed !== [])
 		{
-			$this->pushCounters($changed);
+			$this->writeCounters($mailboxId, $changed);
+			$this->pushCounters(array_keys($changed));
 		}
 	}
 
@@ -398,37 +399,55 @@ class LabelCountersService
 		));
 	}
 
-	private function writeCounter(int $mailboxId, int $labelId, int $value): void
+	/**
+	 * @param array<int, int> $counts
+	 */
+	private function writeCounters(int $mailboxId, array $counts): void
 	{
 		$connection = Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
 
-		if ($value <= 0)
+		foreach (array_chunk($counts, self::COUNTERS_WRITE_CHUNK_SIZE, true) as $chunk)
 		{
-			MailCounterTable::delete([
-				'MAILBOX_ID' => $mailboxId,
-				'ENTITY_TYPE' => self::ENTITY_TYPE,
-				'ENTITY_ID' => (string)$labelId,
-			]);
+			$rows = [];
+			$zeroLabelIds = [];
+			foreach ($chunk as $labelId => $value)
+			{
+				if ($value <= 0)
+				{
+					$zeroLabelIds[] = (string)$labelId;
 
-			return;
-		}
+					continue;
+				}
 
-		$sql = $connection->getSqlHelper()->prepareMerge(
-			MailCounterTable::getTableName(),
-			['MAILBOX_ID', 'ENTITY_TYPE', 'ENTITY_ID'],
-			[
-				'MAILBOX_ID' => $mailboxId,
-				'ENTITY_TYPE' => self::ENTITY_TYPE,
-				'ENTITY_ID' => (string)$labelId,
-				'VALUE' => $value,
-			],
-			['VALUE' => $value],
-		);
+				$rows[] = [
+					'MAILBOX_ID' => $mailboxId,
+					'ENTITY_TYPE' => self::ENTITY_TYPE,
+					'ENTITY_ID' => (string)$labelId,
+					'VALUE' => $value,
+				];
+			}
 
-		$sql = current($sql);
-		if ($sql !== false && $sql !== '')
-		{
-			$connection->queryExecute($sql);
+			if ($rows !== [])
+			{
+				$connection->queryExecute($sqlHelper->prepareMergeValues(
+					MailCounterTable::getTableName(),
+					['MAILBOX_ID', 'ENTITY_TYPE', 'ENTITY_ID'],
+					$rows,
+					['VALUE'],
+				));
+			}
+
+			if ($zeroLabelIds !== [])
+			{
+				$connection->queryExecute(sprintf(
+					"DELETE FROM %s WHERE MAILBOX_ID = %u AND ENTITY_TYPE = '%s' AND ENTITY_ID IN (%s)",
+					$sqlHelper->quote(MailCounterTable::getTableName()),
+					$mailboxId,
+					self::ENTITY_TYPE,
+					implode(', ', array_map(static fn (string $id): string => "'" . $id . "'", $zeroLabelIds)),
+				));
+			}
 		}
 	}
 

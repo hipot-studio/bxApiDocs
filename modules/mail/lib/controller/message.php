@@ -197,13 +197,13 @@ class Message extends Controller
 			return null;
 		}
 
-		[$mailboxId, $messageId] = $target;
+		[$mailboxId, $messageId, $dirMd5] = $target;
 		$userId = (int)$this->getCurrentUser()->getId();
 		$isFavorite = $isFavorite === 'Y';
 
 		$service = new FavoritesService();
 		$result = $isFavorite
-			? $service->addToFavorites($userId, $mailboxId, $messageId)
+			? $service->addToFavorites($userId, $mailboxId, $messageId, $dirMd5)
 			: $service->removeFromFavorites($userId, $mailboxId, $messageId);
 
 		if (!$result->isSuccess())
@@ -220,7 +220,7 @@ class Message extends Controller
 	}
 
 	/**
-	 * @return array{0: int, 1: int}|null [mailboxId, messageId], or null when unresolved
+	 * @return array{0: int, 1: int, 2: string}|null [mailboxId, messageId, dirMd5], or null when unresolved
 	 */
 	private function resolveFavoriteTarget(string $rawId): ?array
 	{
@@ -238,7 +238,7 @@ class Message extends Controller
 		}
 
 		$row = MailMessageUidTable::getList([
-			'select' => ['ID', 'MAILBOX_ID', 'MESSAGE_ID'],
+			'select' => ['ID', 'MAILBOX_ID', 'MESSAGE_ID', 'DIR_MD5'],
 			// Exactly the letters the list shows, so a row id of a retained generation resolves to nothing
 			'filter' => GenerationScope::forMailbox($mailboxId)->apply(array_merge(
 				QueryBuilder::VISIBLE_UID_FILTERS_DRIVER,
@@ -255,7 +255,7 @@ class Message extends Controller
 			return null;
 		}
 
-		return [$mailboxId, (int)$row['MESSAGE_ID']];
+		return [$mailboxId, (int)$row['MESSAGE_ID'], (string)$row['DIR_MD5']];
 	}
 
 	/**

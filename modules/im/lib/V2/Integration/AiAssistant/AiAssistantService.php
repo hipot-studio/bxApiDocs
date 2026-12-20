@@ -73,6 +73,24 @@ class AiAssistantService
 	}
 
 	/**
+	 * Research mode of the one-on-one BitrixGPT chat is a feature flag of the assistant module, asked
+	 * through its facade: an older module without the method keeps Research off, while a flag class
+	 * removed later reads as enabled and needs no change here.
+	 */
+	public function isBitrixGptResearchAvailable(): bool
+	{
+		if (
+			!Loader::includeModule('aiassistant')
+			|| !method_exists(Feature::class, 'isBitrixGptResearchAvailable')
+		)
+		{
+			return false;
+		}
+
+		return Feature::getInstance()->isBitrixGptResearchAvailable();
+	}
+
+	/**
 	 * The scenario library is gated by the assistant module, and the key lives there: the messenger
 	 * only delivers the answer to its clients. Hence a named method instead of a key of our own
 	 * passed to the generic gate above.

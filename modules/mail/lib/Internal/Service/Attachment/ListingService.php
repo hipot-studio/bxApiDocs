@@ -15,6 +15,12 @@ class ListingService
 	public const ERROR_INVALID_REQUEST = 'INVALID_REQUEST';
 	public const ERROR_MAILBOX_ACCESS_DENIED = 'MAILBOX_ACCESS_DENIED';
 
+	/**
+	 * The viewer gathers its carousel from every element of the page sharing a group, and the chips of the row
+	 * stand next to the window in group mail_msg_%u_file: a group of its own keeps each file in the carousel once.
+	 */
+	public const VIEWER_GROUP_FORMAT = 'mail_msg_%u_popup';
+
 	public function __construct(
 		private readonly ActiveMessageLocator $activeMessageLocator = new ActiveMessageLocator(),
 	)
@@ -57,7 +63,9 @@ class ListingService
 		);
 
 		return $result->setData([
-			'attachments' => $this->presentAttachments($attachmentsByMessage[$messageId] ?? []),
+			'attachments' => $this->presentAttachments(
+				$this->regroupForWindow($attachmentsByMessage[$messageId] ?? [], $messageId),
+			),
 		]);
 	}
 
@@ -77,5 +85,19 @@ class ListingService
 		}
 
 		return $presented;
+	}
+
+	private function regroupForWindow(array $attachments, int $messageId): array
+	{
+		$group = sprintf(self::VIEWER_GROUP_FORMAT, $messageId);
+		foreach ($attachments as $index => $attachment)
+		{
+			if (is_array($attachment['viewerAttrs'] ?? null))
+			{
+				$attachments[$index]['viewerAttrs']['data-viewer-group-by'] = $group;
+			}
+		}
+
+		return $attachments;
 	}
 }

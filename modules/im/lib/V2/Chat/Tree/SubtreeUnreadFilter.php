@@ -23,6 +23,8 @@ readonly class SubtreeUnreadFilter
 		private TypeRegistry $typeRegistry,
 		private int $userId,
 		private int $maxDepth = ChatAncestorNavigator::DEFAULT_DEPTH,
+		/** @var int[] the chats the outer query is cut to; empty - no cut */
+		private array $scopeChatIds = [],
 	) {}
 
 	public function apply(Query $query): void
@@ -96,6 +98,7 @@ readonly class SubtreeUnreadFilter
 				);
 			}
 
+			$this->cutToScope($source, $target->idExpression);
 			$source->setSelect([$target->idExpression]);
 			$filter->whereIn('ITEM_CID', $source);
 		}
@@ -130,8 +133,22 @@ readonly class SubtreeUnreadFilter
 			$this->excludeCoveredAncestors($source, $muteState, array_slice($levels, 1));
 			// The chat marked unread itself, for the reason given in the counter branch above.
 			$this->excludeCovered($source, $muteState, 'ITEM_CID', SectionColumns::forChatAlias('CHAT'));
+			$this->cutToScope($source, $target->idExpression);
 			$source->setSelect([$target->idExpression]);
 			$filter->whereIn('ITEM_CID', $source);
+		}
+	}
+
+	/**
+	 * The outer query is already cut to the scope, so each subquery may be cut the same way:
+	 * x IN (S) AND x IN (sub) is x IN (S) AND x IN (sub ∩ S). A subquery inside an OR is not turned into
+	 * a semi-join, and without the cut it walks all the unread and all the recent rows of the user.
+	 */
+	private function cutToScope(Query $source, string $idField): void
+	{
+		if ($this->scopeChatIds !== [])
+		{
+			$source->whereIn($idField, $this->scopeChatIds);
 		}
 	}
 

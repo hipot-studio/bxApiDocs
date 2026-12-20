@@ -11,7 +11,10 @@ use Bitrix\Rest\V3\Interaction\Request\Request;
 
 class GetFollowUpRequest extends Request
 {
-	#[Description('Bitrix24 call identifier whose follow-up to fetch (b_call.ID). Required.')]
+	#[Description(
+		'Identifier of the follow-up to fetch, as call.followup.list gives it: b_call.ID of a Bitrix24 call, or'
+		. ' 10000000000 + id of a Sync meeting page. Required.',
+	)]
 	public int $callId;
 
 	/**
@@ -35,7 +38,14 @@ class GetFollowUpRequest extends Request
 	 *
 	 * @var string[]|null
 	 */
-	#[Description('Optional list of fields/dotted-paths to include in the response. Same vocabulary as call.followup.list. When omitted — the full FollowUpDto shape is returned (every null field preserved). When provided — only the listed fields (plus always-present `callId`) reach the response. Unknown entries → HTTP 400 (invalid_select_field). Examples: ["callId","startDate"], ["overview.topic","overview.actionItems"], ["insights.speakerAnalysis"], ["evaluation"].')]
+	#[Description(
+		'Optional list of fields/dotted-paths to include in the response. Same vocabulary as call.followup.list.'
+		. ' When omitted — the full FollowUpDto shape is returned (every null field preserved) without the opt-in'
+		. ' "source". When provided — only the listed fields (plus always-present `callId`) reach the response;'
+		. ' "source" tells a call ("call") from a Sync meeting ("sync"). Unknown entries → HTTP 400'
+		. ' (invalid_select_field). Examples: ["callId","startDate"], ["source","startDate"],'
+		. ' ["overview.topic","overview.actionItems"], ["insights.speakerAnalysis"], ["evaluation"].',
+	)]
 	public ?array $select = null;
 
 	/**

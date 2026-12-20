@@ -29,6 +29,7 @@ class ToolsContentAssembler
 		],
 		self::GROUP_APPLICATION => [
 			Tool\ApplicationsInstaller::class,
+			Tool\Cowork::class,
 			Tool\InstallMobile::class,
 			Tool\FastMobileAuth::class,
 		],

@@ -89,14 +89,28 @@ class Outcome extends EO_CallOutcome
 		return null;
 	}
 
+	/**
+	 * Saves the properties one by one: a save of the whole collection turns several new rows into
+	 * a multi-insert, which the ORM refuses for an entity with events and reports with E_USER_NOTICE.
+	 */
 	public function saveProps(): ORM\Data\Result|ORM\Data\AddResult|ORM\Data\UpdateResult
 	{
-		if ($this->propertyCollection !== null)
+		$result = new ORM\Data\Result;
+		if ($this->propertyCollection === null)
 		{
-			return $this->propertyCollection->save();
+			return $result;
 		}
 
-		return new ORM\Data\Result;
+		foreach ($this->propertyCollection as $prop)
+		{
+			$propResult = $prop->save();
+			if (!$propResult->isSuccess())
+			{
+				$result->addErrors($propResult->getErrors());
+			}
+		}
+
+		return $result;
 	}
 
 	public function getProps(): EO_CallOutcomeProperty_Collection

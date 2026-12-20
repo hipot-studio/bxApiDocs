@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Infrastructure\Service\Embed;
 
+use Bitrix\Main\HttpResponse;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\Web\Json;
 use Bitrix\Vibecodeconnector\Internal\Dto\Embed\SignedFormPayload;
 use Bitrix\Vibecodeconnector\Internal\Service\Embed\EmbedCoworkAdminSettings;
 use Bitrix\Vibecodeconnector\Internal\Service\Embed\EmbedCreateGuard;
@@ -39,6 +41,88 @@ final class EmbedOpenLayoutService
 		return $this->open($view, $userId, $initialPrompt)['html'];
 	}
 
+	public function renderPageResponse(int $userId): HttpResponse
+	{
+		$layout = $this->open(EmbedView::CreateHub->value, $userId);
+		$origin = Json::encode($layout['origin']);
+		$html = $layout['html'];
+		$response = new HttpResponse();
+		$response->addHeader('Content-Type', 'text/html; charset=UTF-8');
+		$response->addHeader('Cache-Control', 'private, no-store');
+		$response->addHeader('Content-Security-Policy', "frame-ancestors 'none'");
+		$response->setContent(<<<HTML
+			<!DOCTYPE html>
+			<html>
+			<head>
+				<meta charset="UTF-8">
+				<meta name="viewport" content="width=device-width, initial-scale=1">
+				<style>html,body{height:100%;margin:0}</style>
+			</head>
+			<body>
+				{$html}
+				<script>
+				(function() {
+					const origin = {$origin};
+					const iframe = document.querySelector('iframe');
+					if (!origin || !iframe)
+					{
+						return;
+					}
+
+					const messages = {
+						CLOSE: 'vibe:embed-close',
+						OPEN_TARIFF: 'vibe:open-tariff',
+						OPEN_TARIFF_ACK: 'vibe:open-tariff-ack',
+					};
+					let attachedBridge = null;
+
+					window.addEventListener('message', function(event) {
+						if (event.origin !== origin || event.source !== iframe.contentWindow)
+						{
+							return;
+						}
+
+						const type = event.data && event.data.type;
+						const bridge = window.BXNativeBridge;
+						if ((type === messages.CLOSE || type === messages.OPEN_TARIFF)
+							&& bridge && typeof bridge.sendEvent === 'function')
+						{
+							bridge.sendEvent(type, {});
+						}
+					});
+
+					function attachBridge()
+					{
+						const bridge = window.BXNativeBridge;
+						if (!bridge || bridge === attachedBridge || typeof bridge.onReceiveEvent !== 'function')
+						{
+							return;
+						}
+
+						attachedBridge = bridge;
+						bridge.onReceiveEvent(function(event) {
+							const type = typeof event === 'string'
+								? event
+								: event && (event.eventType || event.type || event.name || (event.data && event.data.type));
+							if (type === messages.OPEN_TARIFF_ACK)
+							{
+								iframe.contentWindow.postMessage({ type: messages.OPEN_TARIFF_ACK }, origin);
+							}
+						});
+					}
+
+					attachBridge();
+					document.addEventListener('BXNativeBridgeReady', attachBridge);
+					window.addEventListener('BXNativeBridgeReady', attachBridge);
+				})();
+				</script>
+			</body>
+			</html>
+			HTML);
+
+		return $response;
+	}
+
 	public function open(string $view, int $userId, ?string $initialPrompt = null): array
 	{
 		$error = $this->resolveError($view, $userId);
@@ -70,7 +154,7 @@ final class EmbedOpenLayoutService
 
 		if (!$this->viewSwitch->isEnabled($embedView))
 		{
-			return $embedView === EmbedView::CoworkAdmin
+			return in_array($embedView, [EmbedView::CoworkPersonal, EmbedView::CoworkAdmin], true)
 				? self::ERROR_SCREEN_DISABLED
 				: self::ERROR_CREATE_DISABLED
 			;
@@ -96,7 +180,10 @@ final class EmbedOpenLayoutService
 	 */
 	private function errorParams(string $code, string $view): array
 	{
-		$scope = EmbedView::tryFrom($view) === EmbedView::CoworkAdmin ? 'SCREEN' : 'CREATE';
+		$scope = in_array(EmbedView::tryFrom($view), [EmbedView::CoworkPersonal, EmbedView::CoworkAdmin], true)
+			? 'SCREEN'
+			: 'CREATE'
+		;
 
 		return [
 			$code,

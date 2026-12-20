@@ -58,7 +58,7 @@ class IntranetInvitationGuest extends \CBitrixComponent implements Controllerabl
 
 	protected function hasCurrentUserAccess()
 	{
-		return EntitySelector\UserProvider::isIntranetUser();
+		return EntitySelector\UserProvider::isIntranetUser() && \Bitrix\Intranet\Invitation::canCurrentUserInvite();
 	}
 
 	protected function prepareParams()

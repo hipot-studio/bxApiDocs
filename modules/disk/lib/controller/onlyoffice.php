@@ -6,15 +6,18 @@ use Bitrix\Disk;
 use Bitrix\Disk\Document;
 use Bitrix\Disk\Document\Models;
 use Bitrix\Disk\Document\Models\DocumentSession;
+use Bitrix\Disk\Document\OnlyOffice\Clients\CommandService\CommandServiceClientFactory;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\DocumentChannelReporter;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\DocumentSaveService;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\KeptDocumentRecovery;
+use Bitrix\Disk\Internal\Service\OnlyOffice\Save\RevokedOnKeyCheck;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\SaveFailureCategory;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\SaveTimingConfig;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\SavingMarker;
 use Bitrix\Disk\Internal\Service\OnlyOffice\Save\SessionReportBuilder;
+use Bitrix\Disk\Internal\Service\Rights\RightsRevokeSessionTerminator;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
 use Bitrix\Disk\Internal\Service\DocumentHeader\RenameService;
@@ -48,6 +51,12 @@ use Psr\Log\LoggerInterface;
 
 final class OnlyOffice extends Engine\Controller
 {
+	/**
+	 * The person had the editing on the key taken away and has not got it back: no row of the person on that
+	 * key recovers or goes on.
+	 */
+	public const ERROR_CODE_REVOKED_ON_KEY = 'revoked_on_key';
+
 	/**
 	 * Document is being edited.
 	 * @var int
@@ -122,6 +131,19 @@ final class OnlyOffice extends Engine\Controller
 	 * tells apart a save that may yet succeed from one that may not.
 	 */
 	private bool $retryIsPointless = false;
+	/**
+	 * The ended sessions - terminated or waiting for their drop - of the people of the callback on its key,
+	 * by the user: whether the editing of a person was taken away is told by them alone, and nobody is bound
+	 * to one of them.
+	 * @var array<int, DocumentSession[]>
+	 */
+	private array $terminatedSessionsByUser = [];
+	/**
+	 * The sessions not ended of the people of the callback on its key, by the user: a person may have one of the
+	 * portal and one of a public link, and may edit if either lets him.
+	 * @var array<int, DocumentSession[]>
+	 */
+	private array $liveSessionsByUser = [];
 
 	public function __construct(?Request $request = null)
 	{
@@ -139,12 +161,41 @@ final class OnlyOffice extends Engine\Controller
 				DocumentSession::class,
 				'documentSession',
 				function($className, $documentSessionHash) {
-					// a session waiting for its drop after a revoke of rights neither saves nor downloads the document
+					$liveSession = DocumentSession::load([
+						'=EXTERNAL_HASH' => $documentSessionHash,
+						'!@STATUS' => Models\DocumentSessionTable::TERMINAL_STATUSES,
+					]);
+					if ($liveSession)
+					{
+						return $liveSession;
+					}
+
+					// A session waiting for its drop after a revoke of rights neither saves nor downloads the document,
+					// and while one is on the key, nothing else stands for it.
+					$hasDropPendingSession = Models\DocumentSessionTable::getCount([
+						'=EXTERNAL_HASH' => $documentSessionHash,
+						'=STATUS' => DocumentSession::STATUS_DROP_PENDING,
+					]) > 0;
+					if ($hasDropPendingSession)
+					{
+						return null;
+					}
+
+					// A terminated session stands for the key only when nothing else is left on it:
+					// the final callback of the editor server has to find it.
 					return DocumentSession::load([
 						'=EXTERNAL_HASH' => $documentSessionHash,
-						'!=STATUS' => DocumentSession::STATUS_DROP_PENDING,
+						'=STATUS' => DocumentSession::STATUS_TERMINATED,
 					]);
 				}
+			),
+			new ExactParameter(
+				DocumentSession::class,
+				'sessionToDownload',
+				fn($className, $documentSessionHash) => DocumentSession::load([
+					'=EXTERNAL_HASH' => $documentSessionHash,
+					'!@STATUS' => Models\DocumentSessionTable::TERMINAL_STATUSES,
+				]),
 			),
 		];
 	}
@@ -378,6 +429,18 @@ final class OnlyOffice extends Engine\Controller
 
 	public function recoverSessionWithBrokenFileAction(Models\DocumentSession $session): ?array
 	{
+		if ($session->isTerminated())
+		{
+			$this->addError(new Error("Session {$session->getId()} is terminated."));
+
+			return null;
+		}
+
+		if ($this->isRevokedOnKey($session))
+		{
+			return null;
+		}
+
 		$documentInfo = $session->getInfo();
 		if (!$documentInfo)
 		{
@@ -410,6 +473,18 @@ final class OnlyOffice extends Engine\Controller
 
 	public function continueWithNewSessionAction(Models\DocumentSession $session, bool $force = false): ?array
 	{
+		if ($session->isTerminated())
+		{
+			$this->addError(new Error("Session {$session->getId()} is terminated."));
+
+			return null;
+		}
+
+		if ($this->isRevokedOnKey($session))
+		{
+			return null;
+		}
+
 		$documentInfo = $session->getInfo();
 		if (!$documentInfo)
 		{
@@ -443,6 +518,27 @@ final class OnlyOffice extends Engine\Controller
 		}
 
 		return $this->makeSessionAnswer($newSession);
+	}
+
+	/**
+	 * Refuses a person whose editing on the key was taken away, whichever row of the key the request comes
+	 * with: an inactive row left from an earlier opening must not break the key of the coauthors or open a new one.
+	 */
+	private function isRevokedOnKey(Models\DocumentSession $session): bool
+	{
+		$isRevoked = ServiceLocator::getInstance()
+			->get(RevokedOnKeyCheck::class)
+			->isRevokedOnKey($session->getExternalHash(), (int)$session->getUserId())
+		;
+		if ($isRevoked)
+		{
+			$this->addError(new Error(
+				"Session {$session->getId()} belongs to a person whose editing of the key was taken away.",
+				self::ERROR_CODE_REVOKED_ON_KEY,
+			));
+		}
+
+		return $isRevoked;
 	}
 
 	/**
@@ -571,21 +667,21 @@ final class OnlyOffice extends Engine\Controller
 	}
 
 
-	public function downloadAction(Models\DocumentSession $documentSession): ?Response\BFile
+	public function downloadAction(Models\DocumentSession $sessionToDownload): ?Response\BFile
 	{
 		$this->enableExtendedErrorInfo();
 
 		$bfileId = null;
 		$fileName = null;
-		if ($documentSession->isVersion() && $documentSession->getVersion())
+		if ($sessionToDownload->isVersion() && $sessionToDownload->getVersion())
 		{
-			$bfileId = $documentSession->getVersion()->getFileId();
-			$fileName = $documentSession->getVersion()->getName();
+			$bfileId = $sessionToDownload->getVersion()->getFileId();
+			$fileName = $sessionToDownload->getVersion()->getName();
 		}
-		elseif (!$documentSession->isVersion() && $documentSession->getFile())
+		elseif (!$sessionToDownload->isVersion() && $sessionToDownload->getFile())
 		{
-			$bfileId = $documentSession->getFile()->getFileId();
-			$fileName = $documentSession->getFile()->getName();
+			$bfileId = $sessionToDownload->getFile()->getFileId();
+			$fileName = $sessionToDownload->getFile()->getName();
 		}
 
 		if (!$bfileId || !$fileName)
@@ -823,11 +919,43 @@ final class OnlyOffice extends Engine\Controller
 			}
 		}
 
+		$revokedOnKeyCheck = ServiceLocator::getInstance()->get(RevokedOnKeyCheck::class);
+		$connectedUsers = [];
+		$hasReturnWithoutRight = false;
 		foreach ($actions as $action)
 		{
 			$type = $action['type'] ?? null;
 			$userId = (int)($action['userid'] ?? null);
 			$userSession = $userDocumentSessions[$userId] ?? null;
+
+			// A person is judged once a callback, whatever number of connects of his it brings.
+			if ($type === self::ACTION_TYPE_CONNECT)
+			{
+				if (isset($connectedUsers[$userId]))
+				{
+					continue;
+				}
+				$connectedUsers[$userId] = true;
+			}
+
+			// The rights are asked only on a connect: of a person with an ended session on the key, and of one
+			// whose inactive session becomes active again below. The former may have no other session on the
+			// key, so he is judged before the one he is bound to.
+			$isRevoked =
+				$type === self::ACTION_TYPE_CONNECT
+				&& $revokedOnKeyCheck->isRevokedAmong(
+					$this->terminatedSessionsByUser[$userId] ?? [],
+					$this->liveSessionsByUser[$userId] ?? [],
+				)
+			;
+
+			if ($isRevoked)
+			{
+				// A person whose editing was taken away came back with an old config of the editor.
+				$this->dropUserFromDocument($documentSession, $userId);
+
+				continue;
+			}
 
 			if (!$userSession)
 			{
@@ -843,8 +971,36 @@ final class OnlyOffice extends Engine\Controller
 			}
 			elseif (($type === self::STATUS_IS_BEING_EDITED) && $userSession->isNonActive())
 			{
+				// A revoke finds no active session of a person who has left the editor and ends nothing of his.
+				// Coming back without the right - by every session of his on the key - he is ended the way a
+				// revoke ends him: by the termination of the sessions of the document, once a callback. The right
+				// is asked before the session is active again, so that a check which fails leaves it inactive.
+				$isReturnWithoutRight = $revokedOnKeyCheck->isRevoked(
+					$this->liveSessionsByUser[$userId] ?? [$userSession],
+				);
 				$userSession->setAsActive();
+				if ($isReturnWithoutRight && !$hasReturnWithoutRight)
+				{
+					$hasReturnWithoutRight = true;
+					$this->terminateSessionsAfterReturn($documentSession);
+				}
 			}
+		}
+	}
+
+	/**
+	 * The sessions of the document are gone over after the response, as after a revoke, once a callback: the first
+	 * drop of an editor keeps the final save of the key, and a drop the server does not take is repeated.
+	 */
+	private function terminateSessionsAfterReturn(Models\DocumentSession $documentSession): void
+	{
+		$file = $documentSession->getFile();
+		if ($file instanceof Disk\BaseObject)
+		{
+			ServiceLocator::getInstance()->get(RightsRevokeSessionTerminator::class)->scheduleFor(
+				$file,
+				(int)$documentSession->getUserId(),
+			);
 		}
 	}
 
@@ -867,17 +1023,51 @@ final class OnlyOffice extends Engine\Controller
 			'filter' => [
 				'=EXTERNAL_HASH' => $documentSessionHash,
 				'@USER_ID' => $userIds,
-				'!=STATUS' => DocumentSession::STATUS_DROP_PENDING,
 			]
 		]);
 
 		$byUser = [];
+		$this->terminatedSessionsByUser = [];
+		$this->liveSessionsByUser = [];
 		foreach ($sessions as $session)
 		{
-			$byUser[$session->getUserId()] = $session;
+			$userId = $session->getUserId();
+			if ($session->isTerminal())
+			{
+				$this->terminatedSessionsByUser[$userId][] = $session;
+
+				continue;
+			}
+
+			$this->liveSessionsByUser[$userId][] = $session;
+			$byUser[$userId] = $session;
 		}
 
 		return $byUser;
+	}
+
+	private function dropUserFromDocument(DocumentSession $documentSession, int $userId): void
+	{
+		try
+		{
+			CommandServiceClientFactory::createCommandServiceClient()->drop(
+				$documentSession->getExternalHash(),
+				[(string)$userId],
+			);
+		}
+		catch (\Throwable $exception)
+		{
+			// The key of the document is a secret of the session and never reaches the log.
+			$this->getSaveLogger()->error(
+				'Could not drop the user {userId} from the document of the session {sessionId}: {message}',
+				[
+					'userId' => $userId,
+					'sessionId' => (int)$documentSession->getId(),
+					'objectId' => $documentSession->getObjectId(),
+					'message' => $exception->getMessage(),
+				],
+			);
+		}
 	}
 
 	/**
@@ -891,7 +1081,7 @@ final class OnlyOffice extends Engine\Controller
 			$this->documentSessions = DocumentSession::getModelList([
 				'filter' => [
 					'=EXTERNAL_HASH' => $documentSessionHash,
-					'!=STATUS' => DocumentSession::STATUS_DROP_PENDING,
+					'!@STATUS' => Models\DocumentSessionTable::TERMINAL_STATUSES,
 				]
 			]);
 		}
@@ -945,6 +1135,8 @@ final class OnlyOffice extends Engine\Controller
 		?Models\DocumentInfo $documentInfo,
 	): Result
 	{
+		$this->warnAboutFinalCallbackOfFinishedKey($documentSession, $documentInfo);
+
 		$savingMarker = ServiceLocator::getInstance()->get(SavingMarker::class);
 		$externalHash = $documentSession->getExternalHash();
 		$wasMarkedAsSaving = $savingMarker->trySet($externalHash);
@@ -991,6 +1183,33 @@ final class OnlyOffice extends Engine\Controller
 				$savingMarker->tryDelete($externalHash);
 			}
 		}
+	}
+
+	/**
+	 * The document is written all the same. The value goes into the text, because the event log behind
+	 * this channel keeps nothing of the context but the id of the object.
+	 */
+	private function warnAboutFinalCallbackOfFinishedKey(
+		DocumentSession $documentSession,
+		?Models\DocumentInfo $documentInfo,
+	): void
+	{
+		if (!$documentInfo?->wasFinallySaved() || $documentSession->countActiveSessions() !== 0)
+		{
+			return;
+		}
+
+		$lastVersionTime = $documentSession->getFile()?->getLastVersion()?->getCreateTime();
+
+		$this->getSaveLogger()->warning(
+			'OnlyOffice final callback for a finished key, newer version: {hasNewerVersion}.',
+			[
+				'sessionId' => (int)$documentSession->getId(),
+				'objectId' => (int)$documentSession->getObjectId(),
+				'hasNewerVersion' => $lastVersionTime !== null
+					&& $lastVersionTime->getTimestamp() > $documentInfo->getUpdateTime()->getTimestamp(),
+			],
+		);
 	}
 
 	/**
@@ -1232,6 +1451,13 @@ final class OnlyOffice extends Engine\Controller
 	public function loadDocumentEditorByViewSessionAction(Models\DocumentSession $documentSession): ?HttpResponse
 	{
 		Document\Vibeoffice\Box\AutoConnectAgent::scheduleOnDocumentOpen();
+
+		if ($documentSession->isTerminal())
+		{
+			$this->addError(new Error("Session {$documentSession->getId()} is terminated."));
+
+			return null;
+		}
 
 		if (!$documentSession->isView())
 		{

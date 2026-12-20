@@ -190,7 +190,7 @@ class UploadFileManager implements IErrorable
 		)
 		{
 			$fileData['name'] = $filename;
-			list($fileData['width'], $fileData['height']) = CFile::getImageSize($fileData['tmp_name']);
+			[$fileData['width'], $fileData['height']] = CFile::getImageSize($fileData['tmp_name']) ?: [null, null];
 
 			$tmpFile = $tmpFileClass::createFromFileArray(
 				$fileData,
@@ -229,7 +229,7 @@ class UploadFileManager implements IErrorable
 		if($this->isFirstChunk($startRange))
 		{
 			$fileData['name'] = $filename;
-			list($fileData['width'], $fileData['height']) = \CFile::getImageSize($fileData['tmp_name']);
+			[$fileData['width'], $fileData['height']] = CFile::getImageSize($fileData['tmp_name']) ?: [null, null];
 
 			//attempt to decide: cloud? not cloud?
 			$bucket = $this->findBucketForFile(array(

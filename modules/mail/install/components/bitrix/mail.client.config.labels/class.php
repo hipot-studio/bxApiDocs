@@ -6,6 +6,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 }
 
 use Bitrix\Mail\Helper\Label\LabelsFeature;
+use Bitrix\Mail\Internal\Service\Label\LabelColor;
 use Bitrix\Mail\Internal\Service\Label\LabelService;
 use Bitrix\Mail\MailboxTable;
 use Bitrix\Main\Context;
@@ -87,11 +88,24 @@ class CMailClientConfigLabelsComponent extends CBitrixComponent
 		$isEdit = $editLabel !== null;
 		$mailboxId = $isEdit ? (int)($editLabel['mailboxId'] ?? 0) : 0;
 
+		// What the quick popup already asked for travels here, so opening the full form keeps the
+		// name and the color the user has typed instead of starting over.
+		$request = Context::getCurrent()->getRequest();
+		$draftName = trim((string)$request->getQuery('name'));
+		$draftColor = trim((string)$request->getQuery('color'));
+		$draftMailboxId = (int)$request->getQuery('mailboxId');
+
 		$this->arResult['EDIT_ID'] = $isEdit ? $editId : 0;
-		$this->arResult['EDIT_NAME'] = $isEdit ? (string)$editLabel['name'] : '';
+		$this->arResult['EDIT_NAME'] = $isEdit ? (string)$editLabel['name'] : $draftName;
+		// A new label carries no color of its own: the widget starts from the default one of the
+		// client registry unless the popup has handed one over.
+		$this->arResult['EDIT_COLOR'] = $isEdit ? (string)($editLabel['color'] ?? '') : $draftColor;
 		$this->arResult['MAILBOXES'] = $mailboxOptions;
-		$this->arResult['EDIT_MAILBOX_ID'] = $mailboxId;
-		$this->arResult['EDIT_MAILBOX_NAME'] = $this->mailboxDisplayName($mailboxId, $mailboxNames);
+		$this->arResult['EDIT_MAILBOX_ID'] = $isEdit ? $mailboxId : $draftMailboxId;
+		$this->arResult['EDIT_MAILBOX_NAME'] = $this->mailboxDisplayName(
+			$this->arResult['EDIT_MAILBOX_ID'],
+			$mailboxNames,
+		);
 		$this->arResult['TITLE'] = Loc::getMessage(
 			$isEdit ? 'MAIL_LABEL_CONFIG_FORM_TITLE_EDIT' : 'MAIL_LABEL_CONFIG_FORM_TITLE_CREATE'
 		);
@@ -313,16 +327,18 @@ class CMailClientConfigLabelsComponent extends CBitrixComponent
 			$rows[] = [
 				'id' => $labelId,
 				'columns' => [
-					'NAME' => $this->renderNameColumn($name, $unread),
+					'NAME' => $this->renderNameColumn($name, $unread, (string)($label['color'] ?? ''), $labelId),
 					'MAILBOX' => $this->renderMailboxColumn($mailboxLabel),
 				],
 				'actions' => [
 					[
-						'TEXT' => Loc::getMessage('MAIL_LABEL_CONFIG_RENAME'),
+						// The form holds the name, the color and the rules of the label, so the action
+						// that opens it cannot go on calling itself a rename.
+						'TEXT' => Loc::getMessage('MAIL_LABEL_CONFIG_EDIT'),
 						'ONCLICK' => 'BX.Mail.Label.Config.List.openForm(' . $labelId . ')',
 						'dataset' => ['testid' => 'mail-label-config-row-edit'],
 						'attrs' => [
-							'aria-label' => Loc::getMessage('MAIL_LABEL_CONFIG_RENAME_ARIA', ['#name#' => $name]),
+							'aria-label' => Loc::getMessage('MAIL_LABEL_CONFIG_EDIT_ARIA', ['#name#' => $name]),
 						],
 					],
 					[
@@ -375,9 +391,23 @@ class CMailClientConfigLabelsComponent extends CBitrixComponent
 		return $grid;
 	}
 
-	private function renderNameColumn(string $name, int $unread): string
+	private function renderNameColumn(string $name, int $unread, string $color, int $labelId): string
 	{
-		$html = '<span class="mail-label-config__name">' . htmlspecialcharsbx($name) . '</span>';
+		$escapedName = htmlspecialcharsbx($name, ENT_QUOTES);
+		$editLabel = htmlspecialcharsbx(
+			(string)Loc::getMessage('MAIL_LABEL_CONFIG_EDIT_ARIA', ['#name#' => $name]),
+			ENT_QUOTES,
+		);
+		// The grid is server-rendered, so the indicator takes its color from a palette class of
+		// mail.label.core instead of the color registry the client-rendered surfaces read.
+		$html = '<span class="mail-label-color-indicator --' . LabelColor::resolve($color)->value . '" aria-hidden="true"></span>';
+		// The name is the shortest way into the settings of a label: the row menu keeps the same
+		// action for keyboard and for the rest of the row.
+		$html .= '<button type="button" class="mail-label-config__name" data-testid="mail-label-config-name"'
+			. ' aria-label="' . $editLabel . '"'
+			. ' onclick="BX.Mail.Label.Config.List.openForm(' . $labelId . ')">'
+			. $escapedName
+			. '</button>';
 		if ($unread > 0)
 		{
 			$html .= '<span class="mail-label-config__counter" aria-hidden="true">' . $unread . '</span>';

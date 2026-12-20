@@ -1137,7 +1137,12 @@ class CSMTPConnection
 				else
 					$charset = $this->server->arFields["LANG_CHARSET"];
 
-				$message_id = CMailMessage::AddMessage($this->server->arFields["ID"], $message_header_add.$message, $charset);
+				$message_id = CMailMessage::AddMessage(
+					$this->server->arFields["ID"],
+					$message_header_add.$message,
+					$charset,
+					['fresh_arrival' => true],
+				);
 
 				$this->WriteToLog('['.$this->arMsg["LOCAL_ID"].'] Message sent to '.implode(", ", $arLocalTo).' ('.$message_id.')', 7);
 			}

@@ -175,4 +175,9 @@ class RecentTable extends Main\Entity\DataManager
 	{
 		return new \Bitrix\Main\Type\DateTime();
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

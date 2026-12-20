@@ -13,6 +13,7 @@ class Group implements Feature
 	private $executiveUserId;
 	private $features = [];
 	private $securityContext;
+	private array $roleIdMap;
 
 	const MODULE_ID = "disk";
 	const QUEUE_OPTION = "DiskGroupQueue";
@@ -21,10 +22,12 @@ class Group implements Feature
 	const STEPPER_CLASS = GroupStepper::class;
 	const ERROR_OPTION = "DiskGroupError_";
 
-	public function __construct($executiveUserId = 0, array $features = [])
+	/** @param array<int, int> $roleIdMap */
+	public function __construct($executiveUserId = 0, array $features = [], array $roleIdMap = [])
 	{
 		$this->executiveUserId = $executiveUserId;
 		$this->features = $features;
+		$this->roleIdMap = $roleIdMap;
 		$this->securityContext = Driver::getInstance()->getFakeSecurityContext();
 	}
 
@@ -37,6 +40,8 @@ class Group implements Feature
 
 		if ($storage && $targetStorage)
 		{
+			$accessCodeMapper = new GroupAccessCodeMapper($groupId, $copiedGroupId, $this->roleIdMap);
+
 			if ($storage->isEnabledShowExtendedRights())
 			{
 				$targetStorage->enableShowExtendedRights();
@@ -45,12 +50,11 @@ class Group implements Feature
 			$rootFolder = $storage->getRootObject();
 			$targetRootFolder = $targetStorage->getRootObject();
 
-			$this->setRootRights($groupId, $copiedGroupId, $rootFolder, $targetRootFolder);
+			$this->setRootRights($accessCodeMapper, $rootFolder, $targetRootFolder);
 
 			$mapFolderIds = [];
 			$this->copyFolders(
-				$groupId,
-				$copiedGroupId,
+				$accessCodeMapper,
 				$rootFolder,
 				$targetRootFolder,
 				$mapFolderIds
@@ -65,7 +69,8 @@ class Group implements Feature
 					"copiedGroupId" => $copiedGroupId,
 					"executiveUserId" => $this->executiveUserId,
 					'auditOperationId' => AuditOperationContextStack::createOperationId(),
-					"mapFolderIds" => $mapFolderIds
+					"mapFolderIds" => $mapFolderIds,
+					"roleIdMap" => $this->roleIdMap,
 				];
 				Option::set(
 					self::MODULE_ID,
@@ -86,8 +91,7 @@ class Group implements Feature
 	}
 
 	private function copyFolders(
-		int $groupId,
-		int $copiedGroupId,
+		GroupAccessCodeMapper $accessCodeMapper,
 		Folder $folder,
 		Folder $targetFolder,
 		array &$mapFolderIds
@@ -105,13 +109,12 @@ class Group implements Feature
 						'NAME' => $child->getName(),
 						'CREATED_BY' => $this->executiveUserId,
 					],
-					$this->prepareCopiedRights($groupId, $copiedGroupId, $child),
+					$this->prepareCopiedRights($accessCodeMapper, $child),
 				);
 				if ($newFolder)
 				{
 					$this->copyFolders(
-						$groupId,
-						$copiedGroupId,
+						$accessCodeMapper,
 						$child,
 						$newFolder,
 						$mapFolderIds,
@@ -127,21 +130,19 @@ class Group implements Feature
 	 * why this is the only set() of the folder walk; the rights of files go through GroupStepper.
 	 */
 	private function setRootRights(
-		int $groupId,
-		int $copiedGroupId,
+		GroupAccessCodeMapper $accessCodeMapper,
 		BaseObject $rootFolder,
 		BaseObject $targetRootFolder,
 	): void
 	{
 		Driver::getInstance()->getRightsManager()->set(
 			$targetRootFolder,
-			$this->prepareCopiedRights($groupId, $copiedGroupId, $rootFolder),
+			$this->prepareCopiedRights($accessCodeMapper, $rootFolder),
 		);
 	}
 
 	private function prepareCopiedRights(
-		int $groupId,
-		int $copiedGroupId,
+		GroupAccessCodeMapper $accessCodeMapper,
 		BaseObject $sourceFolder,
 	): array
 	{
@@ -158,34 +159,18 @@ class Group implements Feature
 			// its own: kept here, the rule of the copy would answer for an object of the source project.
 			unset($right['DOMAIN']);
 
-			$right['ACCESS_CODE'] = $this->prepareAccessCodeByCopiedGroup(
-				$groupId,
-				$copiedGroupId,
-				$right['ACCESS_CODE']
-			);
+			$accessCode = $accessCodeMapper->map($right['ACCESS_CODE']);
+			if ($accessCode === null)
+			{
+				continue;
+			}
+
+			$right['ACCESS_CODE'] = $accessCode;
 
 			$copiedRights[] = $right;
 		}
 
 		return $copiedRights;
-	}
-
-	private function prepareAccessCodeByCopiedGroup(
-		int $groupId,
-		int $copiedGroupId,
-		string $accessCode
-	): string
-	{
-		if (mb_substr($accessCode, 0, 2) === 'SG')
-		{
-			[$code,] = explode('_', $accessCode);
-			if ($groupId == mb_substr($code, 2))
-			{
-				$accessCode = str_replace($groupId, $copiedGroupId, $accessCode);
-			}
-		}
-
-		return $accessCode;
 	}
 
 	private function addToQueue(int $copiedGroupId)

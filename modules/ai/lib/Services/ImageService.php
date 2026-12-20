@@ -7,6 +7,7 @@ use Bitrix\Main\ArgumentNullException;
 use Bitrix\Main\ArgumentOutOfRangeException;
 use Bitrix\Main\Engine\Response\BFile;
 use Bitrix\Main\Engine\UrlManager;
+use Bitrix\Main\ObjectNotFoundException;
 
 class ImageService
 {
@@ -14,14 +15,19 @@ class ImageService
 
 	public function getImg(int $id, string $hashId): ?BFile
 	{
-		$file = BFile::createByFileId($id)->showInline(true);
-		if ($file)
+		try
 		{
-			$fileData = $file->getFile();
-			if (isset($fileData['EXTERNAL_ID']) && $fileData['EXTERNAL_ID'] === $hashId)
-			{
-				return $file;
-			}
+			$file = BFile::createByFileId($id)->showInline(true);
+		}
+		catch (ObjectNotFoundException)
+		{
+			return null;
+		}
+
+		$fileData = $file->getFile();
+		if (isset($fileData['EXTERNAL_ID']) && $fileData['EXTERNAL_ID'] === $hashId)
+		{
+			return $file;
 		}
 
 		return null;

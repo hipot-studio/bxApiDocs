@@ -47,6 +47,7 @@ enum Action: string
 	case LinkStructureNode = 'LINK_STRUCTURE_NODE';
 	case CreateThread = 'CREATE_THREAD';
 	case PostInThread = 'POST_IN_THREAD';
+	case CreateCheckIn = 'CREATE_CHECK_IN';
 
 	public function getRelatedGlobalAction(): ?GlobalAction
 	{

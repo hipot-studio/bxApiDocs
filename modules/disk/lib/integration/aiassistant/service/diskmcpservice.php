@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Integration\AiAssistant\Service;
 
 use Bitrix\AiAssistant\Exceptions\McpException;
+use Bitrix\AiAssistant\Exceptions\ValidationException;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Driver;
@@ -15,6 +16,7 @@ use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internal\Repository\ExternalLinkBitrixOrmRepository;
 use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkAccessService;
 use Bitrix\Disk\Internal\Service\Folder\DeletionRestriction;
+use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internals\ExternalLinkTable;
 use Bitrix\Disk\Internals\ObjectNameKey;
 use Bitrix\Disk\Internals\ObjectPathTable;
@@ -86,9 +88,11 @@ class DiskMcpService
 		?string $fileName,
 		?int $storageId,
 		?int $folderId,
+		?ObjectSelector $fileSelector = null,
+		?ObjectSelector $folderSelector = null,
 	): array
 	{
-		$file = $this->resolveFile($userId, $fileId, $fileName, $storageId, $folderId);
+		$file = $this->resolveFile($userId, $fileId, $fileName, $storageId, $folderId, $fileSelector, $folderSelector);
 		if (is_array($file))
 		{
 			return $file;
@@ -123,12 +127,13 @@ class DiskMcpService
 		?int $folderId,
 		?int $storageId,
 		bool $confirmed = false,
+		?ObjectSelector $folderSelector = null,
 	): array
 	{
 		$this->validateItemCount($files, self::MAX_CREATE_ITEMS, 'files');
 		$preparedFiles = $this->prepareUploadFiles($files);
-		$targetFolder = $this->resolveWriteTarget($folderId, $storageId, 'upload_files');
-		$this->ensureCanAdd($userId, $targetFolder, 'upload files');
+		$targetFolder = $this->resolveWriteTarget($folderId, $storageId, 'upload_files', $folderSelector);
+		$this->ensureCanAdd($userId, $targetFolder, 'upload files', $folderSelector);
 
 		$preparedItems = [];
 		foreach ($preparedFiles as $index => $file)
@@ -144,7 +149,7 @@ class DiskMcpService
 			];
 		}
 
-		if ($this->requiresConfirmation($userId, [$targetFolder], count($preparedFiles)) && !$confirmed)
+		if ($this->requiresConfirmation($userId, [], count($preparedFiles), $targetFolder) && !$confirmed)
 		{
 			return $this->buildConfirmationResponse('upload_files', $preparedItems, $targetFolder);
 		}
@@ -219,12 +224,13 @@ class DiskMcpService
 		?int $folderId,
 		?int $storageId,
 		bool $confirmed = false,
+		?ObjectSelector $folderSelector = null,
 	): array
 	{
 		$this->validateItemCount($names, self::MAX_CREATE_ITEMS, 'names');
 		$names = $this->normalizeNames($names);
-		$targetFolder = $this->resolveCreateFoldersTarget($userId, $folderId, $storageId);
-		$this->ensureCanAdd($userId, $targetFolder, 'create folders');
+		$targetFolder = $this->resolveCreateFoldersTarget($userId, $folderId, $storageId, $folderSelector);
+		$this->ensureCanAdd($userId, $targetFolder, 'create folders', $folderSelector);
 
 		$preparedItems = [];
 		foreach ($names as $index => $name)
@@ -237,7 +243,7 @@ class DiskMcpService
 			];
 		}
 
-		if ($this->requiresConfirmation($userId, [$targetFolder], count($names)) && !$confirmed)
+		if ($this->requiresConfirmation($userId, [], count($names), $targetFolder) && !$confirmed)
 		{
 			return $this->buildConfirmationResponse('create_folders', $preparedItems, $targetFolder);
 		}
@@ -310,12 +316,13 @@ class DiskMcpService
 		?int $targetFolderId,
 		?int $targetStorageId,
 		bool $confirmed = false,
+		?ObjectSelector $targetSelector = null,
 	): array
 	{
-		$items = array_map(static fn(int $objectId): array => ['id' => $objectId], $objectIds);
-		$targetFolder = $this->resolveWriteTarget($targetFolderId, $targetStorageId, "move_{$objectType}s");
+		$items = $this->buildOrganizationItems($objectIds);
+		$targetFolder = $this->resolveWriteTarget($targetFolderId, $targetStorageId, "move_{$objectType}s", $targetSelector);
 
-		return $this->organizeObjects($userId, 'move', $objectType, $items, $targetFolder, $confirmed);
+		return $this->organizeObjects($userId, 'move', $objectType, $items, $targetFolder, $confirmed, $targetSelector);
 	}
 
 	public function copyObjects(
@@ -325,21 +332,38 @@ class DiskMcpService
 		?int $targetFolderId,
 		?int $targetStorageId,
 		bool $confirmed = false,
+		?ObjectSelector $targetSelector = null,
 	): array
 	{
-		$items = array_map(static fn(int $objectId): array => ['id' => $objectId], $objectIds);
-		$targetFolder = $this->resolveWriteTarget($targetFolderId, $targetStorageId, "copy_{$objectType}s");
+		$items = $this->buildOrganizationItems($objectIds);
+		$targetFolder = $this->resolveWriteTarget($targetFolderId, $targetStorageId, "copy_{$objectType}s", $targetSelector);
 
-		return $this->organizeObjects($userId, 'copy', $objectType, $items, $targetFolder, $confirmed);
+		return $this->organizeObjects($userId, 'copy', $objectType, $items, $targetFolder, $confirmed, $targetSelector);
 	}
 
-	public function searchFiles(int $userId, string $searchType, array $options): array
+	private function buildOrganizationItems(array $objectIds): array
+	{
+		return array_map(
+			static fn(int|ObjectSelector $object): array => $object instanceof ObjectSelector
+				? ['selector' => $object]
+				: ['id' => $object],
+			$objectIds,
+		);
+	}
+
+	public function searchFiles(
+		int $userId,
+		string $searchType,
+		array $options,
+		?ObjectSelector $folderSelector = null,
+	): array
 	{
 		$limit = $this->normalizeLimit($options['limit'] ?? self::DEFAULT_LIMIT);
 		$offset = $this->normalizeOffset((int)($options['offset'] ?? 0));
 		$fileType = mb_strtolower(trim((string)($options['fileType'] ?? '')));
 		$extension = mb_strtolower(ltrim(trim((string)($options['extension'] ?? '')), '.'));
-		$hasFiniteScope = !empty($options['storageId']) || !empty($options['folderId']) || !empty($options['storageIds']);
+		$hasFolderScope = $folderSelector !== null || !empty($options['folderId']);
+		$hasFiniteScope = $hasFolderScope || !empty($options['storageId']) || !empty($options['storageIds']);
 		$hasOwnerConstraint = (int)($options['ownerId'] ?? 0) > 0
 			|| trim((string)($options['ownerName'] ?? '')) !== ''
 		;
@@ -386,7 +410,11 @@ class DiskMcpService
 			);
 		}
 		$limitations = $this->prepareSearchStorageScope($userId, $options);
-		$filter = $this->buildObjectScopeFilter($userId, $options);
+		[$filter, $canReadSubtree] = $this->buildObjectScopeFilter(
+			$userId,
+			$options,
+			$folderSelector,
+		);
 		$order = ['ID' => 'DESC'];
 		$note = null;
 
@@ -434,7 +462,9 @@ class DiskMcpService
 			$filter['=TYPE'] = ObjectTable::TYPE_FILE;
 
 			$limitations[] = ['code' => 'SEARCH_INDEX_COMPLETENESS_UNKNOWN'];
-			$result = $this->searchFilesByName($userId, $query, $filter, $limit, $offset);
+			$result = $this->searchFilesByName(
+				$userId, $query, $filter, $limit, $offset, $canReadSubtree,
+			);
 			$limitations = array_merge(
 				$limitations,
 				$this->collectInternalLinkLimitations($result['items'] ?? []),
@@ -445,7 +475,7 @@ class DiskMcpService
 		}
 		if ($searchType === 'top_by_size')
 		{
-			if (empty($options['storageId']) && empty($options['folderId']))
+			if (empty($options['storageId']) && !$hasFolderScope)
 			{
 				throw new McpException('top_by_size requires storageId or folderId to avoid sorting all Disk files.');
 			}
@@ -486,7 +516,7 @@ class DiskMcpService
 		}
 		elseif ($searchType === 'with_public_links')
 		{
-			if (empty($options['storageId']) && empty($options['folderId']))
+			if (empty($options['storageId']) && !$hasFolderScope)
 			{
 				throw new McpException('with_public_links requires storageId or folderId to avoid scanning all Disk files.');
 			}
@@ -497,14 +527,14 @@ class DiskMcpService
 		}
 		elseif ($searchType === 'duplicates')
 		{
-			if (empty($options['storageId']) && empty($options['folderId']))
+			if (empty($options['storageId']) && !$hasFolderScope)
 			{
 				throw new McpException('duplicates requires storageId or folderId to avoid sorting all Disk files.');
 			}
 
 			$filter['=TYPE'] = ObjectTable::TYPE_FILE;
 
-			$result = $this->searchDuplicates($userId, $filter, $limit, $offset);
+			$result = $this->searchDuplicates($userId, $filter, $limit, $offset, $canReadSubtree);
 			$limitations = array_merge($limitations, $result['limitations']);
 			$result['resultMeta'] = $this->buildResultMeta($result['hasMore'], $limitations);
 
@@ -527,14 +557,11 @@ class DiskMcpService
 
 		try
 		{
-			$result = $this->getObjectsPage(
-				$userId,
-				$filter,
-				$order,
-				$limit,
-				$offset,
-				$searchType === 'with_public_links',
-			);
+			$includePublicLink = $searchType === 'with_public_links';
+			$result = $canReadSubtree
+				? $this->loadObjectsPage($userId, $filter, $order, $limit, $offset, $includePublicLink, true)
+				: $this->getObjectsPage($userId, $filter, $order, $limit, $offset, $includePublicLink)
+			;
 		}
 		catch (\Throwable $exception)
 		{
@@ -575,9 +602,17 @@ class DiskMcpService
 		int $limit,
 		int $offset,
 		?string $storageName = null,
+		?ObjectSelector $folderSelector = null,
 	): array
 	{
-		$folder = $this->resolveFolderOrStorageRoot($userId, $folderId, $folderName, $storageId, $storageName);
+		$folder = $this->resolveFolderOrStorageRoot(
+			$userId,
+			$folderId,
+			$folderName,
+			$storageId,
+			$storageName,
+			$folderSelector,
+		);
 		if (is_array($folder))
 		{
 			return $folder;
@@ -585,20 +620,40 @@ class DiskMcpService
 		$limit = $this->normalizeLimit($limit);
 		$offset = max(0, $offset);
 
-		$securityContext = $folder->getStorage()->getSecurityContext($userId);
-		if (!$folder->canRead($securityContext))
-		{
-			throw new McpException("Access denied for folder {$folder->getId()}.");
-		}
+		$canReadSubtree = $this->canReadFolderSubtree($folder, $userId, $folderSelector);
 
-		$children = $folder->getChildren($securityContext, [
+		$parameters = [
 			'limit' => $limit + 1,
 			'offset' => $offset,
 			'order' => ['TYPE' => 'ASC', 'NAME' => 'ASC'],
-		]);
+		];
+		if ($canReadSubtree)
+		{
+			$parameters['select'] = [
+				'ID', 'NAME', 'TYPE', 'STORAGE_ID', 'PARENT_ID', 'SIZE',
+				'CREATE_TIME', 'UPDATE_TIME', 'CREATED_BY', 'UNIQUE_CODE',
+			];
+			$parameters['filter'] = [
+				'=PARENT_ID' => $folder->getRealObjectId(),
+				'=DELETED_TYPE' => ObjectTable::DELETED_TYPE_NONE,
+			];
+			$parameters['order']['ID'] = 'ASC';
+			$rows = ObjectTable::getList($parameters)->fetchAll();
+			$hasMore = count($rows) > $limit;
+			$items = $this->formatObjectRows(array_slice($rows, 0, $limit));
+		}
+		else
+		{
+			$securityContext = $folder->getStorage()->getSecurityContext($userId);
+			if (!$folder->canRead($securityContext))
+			{
+				throw new McpException("Access denied for folder {$folder->getId()}.");
+			}
 
-		$hasMore = count($children) > $limit;
-		$items = $this->formatObjects(array_slice($children, 0, $limit));
+			$children = $folder->getChildren($securityContext, $parameters);
+			$hasMore = count($children) > $limit;
+			$items = $this->formatObjects(array_slice($children, 0, $limit));
+		}
 		$limitations = $this->collectInternalLinkLimitations($items);
 
 		return [
@@ -623,6 +678,8 @@ class DiskMcpService
 		bool $asksAboutComments,
 		int $limit,
 		int $offset,
+		?ObjectSelector $fileSelector = null,
+		?ObjectSelector $folderSelector = null,
 	): array
 	{
 		if ($asksAboutComments)
@@ -636,17 +693,20 @@ class DiskMcpService
 			];
 		}
 
-		$file = $this->resolveFile($userId, $fileId, $fileName, $storageId, $folderId);
+		$file = $this->resolveFile(
+			$userId,
+			$fileId,
+			$fileName,
+			$storageId,
+			$folderId,
+			$fileSelector,
+			$folderSelector,
+			checkReadAfterNameLookup: true,
+		);
 		if (is_array($file))
 		{
 			return $file;
 		}
-		$securityContext = $file->getStorage()->getSecurityContext($userId);
-		if (!$file->canRead($securityContext))
-		{
-			throw new McpException("Access denied for file {$file->getId()}.");
-		}
-
 		$limit = $this->normalizeLimit($limit);
 		$offset = max(0, $offset);
 		$filter = ['=OBJECT_ID' => $file->getId()];
@@ -714,9 +774,10 @@ class DiskMcpService
 		?int $versionId,
 		?string $versionDate,
 		bool $confirmed = false,
+		?ObjectSelector $fileSelector = null,
 	): array
 	{
-		if ($fileId <= 0)
+		if ($fileSelector === null && $fileId <= 0)
 		{
 			throw new McpException('fileId must be greater than zero.');
 		}
@@ -725,12 +786,13 @@ class DiskMcpService
 			throw new McpException('Pass exactly one versionId or versionDate.');
 		}
 
-		$file = $this->resolveFile($userId, $fileId, null, null, null);
+		$file = $this->resolveFile($userId, $fileSelector === null ? $fileId : null, null, null, null, $fileSelector);
 		if (is_array($file))
 		{
 			return $file;
 		}
-		$securityContext = $file->getStorage()->getSecurityContext($userId);
+		$fileId = (int)$file->getId();
+		$securityContext = $file->getStorage()->getSecurityContext($userId, $fileSelector?->usesUniqueCode() ?? false);
 		if (!$file->canManageVersions($securityContext))
 		{
 			throw new McpException("Access denied to manage versions of file {$fileId}.");
@@ -828,19 +890,25 @@ class DiskMcpService
 		];
 	}
 
-	public function createPublicLink(int $userId, int $fileId, bool $confirmed = false): array
+	public function createPublicLink(
+		int $userId,
+		int $fileId,
+		bool $confirmed = false,
+		?ObjectSelector $fileSelector = null,
+	): array
 	{
-		if ($fileId <= 0)
+		if ($fileSelector === null && $fileId <= 0)
 		{
 			throw new McpException('fileId must be greater than zero.');
 		}
 
-		$file = $this->resolveFile($userId, $fileId, null, null, null);
+		$file = $this->resolveFile($userId, $fileSelector === null ? $fileId : null, null, null, null, $fileSelector);
 		if (is_array($file))
 		{
 			return $file;
 		}
-		$securityContext = $file->getStorage()->getSecurityContext($userId);
+		$fileId = (int)$file->getId();
+		$securityContext = $file->getStorage()->getSecurityContext($userId, $fileSelector?->usesUniqueCode() ?? false);
 		if (!$file->canManageExternalLink($securityContext))
 		{
 			throw new McpException("Access denied to manage a public link for file {$fileId}.");
@@ -1008,32 +1076,13 @@ class DiskMcpService
 		{
 			throw new McpException("Unknown folder deletion type '{$deletionType}'.");
 		}
-		$folderIds = array_map('intval', $folderIds);
-		if (min($folderIds) <= 0 || count($folderIds) !== count(array_unique($folderIds)))
-		{
-			throw new McpException('folderIds must contain unique positive IDs.');
-		}
-
-		$foldersById = [];
-		foreach (Folder::getModelList([
-			'select' => ['*'],
-			'filter' => ['@ID' => $folderIds, '=TYPE' => ObjectTable::TYPE_FOLDER],
-			'with' => ['STORAGE'],
-		]) as $folder)
-		{
-			$foldersById[(int)$folder->getId()] = $folder;
-		}
+		$selectedFolders = $this->loadMutationObjects($folderIds, 'folder', 'folderIds');
 
 		$preparedItems = [];
 		$requestTreeObjectIds = [];
-		foreach ($folderIds as $index => $folderId)
+		foreach ($selectedFolders as $index => ['object' => $folder, 'selector' => $selector])
 		{
-			$preparedItem = $this->prepareFolderDeletion(
-				$foldersById[$folderId] ?? null,
-				$folderId,
-				$deletionType,
-				$index,
-			);
+			$preparedItem = $this->prepareFolderDeletion($folder, $selector, $deletionType, $index, $userId);
 			$preparedItems[] = $preparedItem;
 			if ($preparedItem['errorCode'] === null)
 			{
@@ -1067,21 +1116,25 @@ class DiskMcpService
 			{
 				$objectsById[(int)$object->getId()] = $object;
 			}
-			$securityContextsByStorageId = $this->preloadFolderDeletionOperations($objectsById, $userId);
-			foreach ($preparedItems as &$preparedItem)
+			$securityContexts = $this->preloadFolderDeletionOperations(
+				$preparedItems,
+				$objectsById,
+				$userId,
+			);
+			foreach ($preparedItems as $index => &$preparedItem)
 			{
-				/** @var Folder $folder */
-				$folder = $preparedItem['folder'];
-				$securityContext = $securityContextsByStorageId[(int)$folder->getStorageId()]
-					?? $folder->getStorage()->getSecurityContext($userId)
-				;
 				$this->validateFolderDeletionTree(
 					$preparedItem,
 					$objectsById,
 					$userId,
 					$deletionType,
-					$securityContext,
+					$securityContexts[$index],
 				);
+				if ($preparedItem['selector']->usesUniqueCode() && $preparedItem['errorCode'] === null)
+				{
+					$preparedItem['preview']['folderId'] = (int)$preparedItem['folder']->getId();
+					$preparedItem['preview']['treeObjectsCount'] = count($preparedItem['treeObjectIds']);
+				}
 			}
 			unset($preparedItem);
 		}
@@ -1212,16 +1265,12 @@ class DiskMcpService
 			throw new McpException("Unsupported trash object type '{$objectType}'.");
 		}
 		$this->validateItemCount($objectIds, self::MAX_MUTATION_ITEMS, "{$objectType}Ids");
-		$objectIds = array_map('intval', $objectIds);
-		if (min($objectIds) <= 0 || count($objectIds) !== count(array_unique($objectIds)))
-		{
-			throw new McpException("{$objectType}Ids must contain unique positive IDs.");
-		}
+		$selectedObjects = $this->loadMutationObjects($objectIds, $objectType, "{$objectType}Ids");
 
 		$preparedItems = [];
-		foreach ($objectIds as $index => $objectId)
+		foreach ($selectedObjects as $index => ['object' => $object, 'selector' => $selector])
 		{
-			$preparedItems[] = $this->prepareTrashRestore($userId, $objectType, $objectId, $index);
+			$preparedItems[] = $this->prepareTrashRestore($userId, $objectType, $object, $selector, $index);
 		}
 		$confirmationObjects = array_values(array_filter(array_column($preparedItems, 'object')));
 		if ($this->requiresConfirmation($userId, $confirmationObjects, count($objectIds)) && !$confirmed)
@@ -1341,14 +1390,20 @@ class DiskMcpService
 		return $this->getStorageUsageService()->getUsage($userId, $usageType, $storageId, $limit);
 	}
 
-	public function getFolderAccess(int $userId, ?int $folderId, ?string $folderName, ?int $storageId): array
+	public function getFolderAccess(
+		int $userId,
+		?int $folderId,
+		?string $folderName,
+		?int $storageId,
+		?ObjectSelector $folderSelector = null,
+	): array
 	{
-		$folder = $this->resolveFolder($userId, $folderId, $folderName, $storageId);
+		$folder = $this->resolveFolder($userId, $folderId, $folderName, $storageId, folderSelector: $folderSelector);
 		if (is_array($folder))
 		{
 			return $folder;
 		}
-		$securityContext = $folder->getStorage()->getSecurityContext($userId);
+		$securityContext = $folder->getStorage()->getSecurityContext($userId, $folderSelector?->usesUniqueCode() ?? false);
 		if (!$folder->canChangeRights($securityContext))
 		{
 			throw new McpException("Access denied to read rights for folder {$folder->getId()}.");
@@ -1381,6 +1436,7 @@ class DiskMcpService
 		?int $storageId,
 		bool $confirmed = false,
 		array $accessCodes = [],
+		?ObjectSelector $folderSelector = null,
 	): array
 	{
 		if (!in_array($action, ['grant', 'revoke'], true))
@@ -1403,12 +1459,12 @@ class DiskMcpService
 			}
 		}
 
-		$folder = $this->resolveFolder($userId, $folderId, $folderName, $storageId);
+		$folder = $this->resolveFolder($userId, $folderId, $folderName, $storageId, folderSelector: $folderSelector);
 		if (is_array($folder))
 		{
 			return $folder;
 		}
-		$securityContext = $folder->getStorage()->getSecurityContext($userId);
+		$securityContext = $folder->getStorage()->getSecurityContext($userId, $folderSelector?->usesUniqueCode() ?? false);
 		if (!$folder->canChangeRights($securityContext))
 		{
 			throw new McpException("Access denied to change rights for folder {$folder->getId()}.");
@@ -1629,6 +1685,7 @@ class DiskMcpService
 					: (int)$object->getSize(),
 				'entityType' => $object instanceof Folder ? 'folder' : 'file',
 				'entityId' => (int)$object->getId(),
+				...$this->formatUniqueCode($object),
 				'confidence' => 'high',
 			];
 		}
@@ -1689,6 +1746,7 @@ class DiskMcpService
 				'estimatedBytes' => (int)$file->getSize(),
 				'entityType' => 'file',
 				'entityId' => (int)$file->getId(),
+				...$this->formatUniqueCode($file),
 				'confidence' => 'low',
 			];
 		}
@@ -1756,6 +1814,7 @@ class DiskMcpService
 				'reason' => 'The stored file version is older than 90 days.',
 				'evidence' => [
 					'fileId' => (int)$file->getId(),
+					...$this->formatUniqueCode($file),
 					'createdAt' => $this->formatDateTime($row['CREATE_TIME']),
 				],
 				'estimatedBytes' => (int)$row['SIZE'],
@@ -1825,6 +1884,7 @@ class DiskMcpService
 				'estimatedBytes' => (int)$file->getSize(),
 				'entityType' => 'file',
 				'entityId' => (int)$file->getId(),
+				...$this->formatUniqueCode($file),
 				'confidence' => 'low',
 			];
 		}
@@ -1878,19 +1938,21 @@ class DiskMcpService
 
 	private function prepareFolderDeletion(
 		?Folder $folder,
-		int $folderId,
+		ObjectSelector $selector,
 		string $deletionType,
 		int $index,
+		int $userId,
 	): array
 	{
 		$preview = [
 			'index' => $index,
-			'folderId' => $folderId,
+			...$this->getMutationSelectorReference($selector, 'folder'),
 			'deletionType' => $deletionType,
 			'irreversible' => $deletionType === 'permanent',
 			'status' => 'ready',
 		];
 		$errorCode = null;
+		$useUnifiedLink = false;
 		if (!$folder)
 		{
 			$errorCode = 'NOT_FOUND';
@@ -1903,7 +1965,16 @@ class DiskMcpService
 		{
 			$errorCode = 'ROOT_FOLDER_DELETION_FORBIDDEN';
 		}
-		else
+		elseif ($selector->usesUniqueCode())
+		{
+			$useUnifiedLink = $deletionType === 'soft' && $this->allowsFolderDeletionByUnifiedLink($folder, $userId);
+			$securityContext = $folder->getStorage()->getSecurityContext($userId, $useUnifiedLink);
+			if (!$this->canDeleteFolderTreeObject($folder, $securityContext, $deletionType))
+			{
+				$errorCode = 'ACCESS_DENIED';
+			}
+		}
+		if ($folder !== null && $errorCode === null)
 		{
 			$treeRows = ObjectPathTable::getList([
 				'select' => ['OBJECT_ID'],
@@ -1911,7 +1982,10 @@ class DiskMcpService
 				'order' => ['DEPTH_LEVEL' => 'DESC', 'OBJECT_ID' => 'ASC'],
 				'limit' => self::MAX_FOLDER_DELETE_OBJECTS + 1,
 			])->fetchAll();
-			$preview['treeObjectsCount'] = count($treeRows);
+			if (!$selector->usesUniqueCode())
+			{
+				$preview['treeObjectsCount'] = count($treeRows);
+			}
 			if (count($treeRows) > self::MAX_FOLDER_DELETE_OBJECTS)
 			{
 				$errorCode = 'LIMIT_EXCEEDED';
@@ -1924,10 +1998,28 @@ class DiskMcpService
 
 		return [
 			'folder' => $folder,
+			'selector' => $selector,
+			'useUnifiedLink' => $useUnifiedLink,
 			'treeObjectIds' => isset($treeRows) ? array_map('intval', array_column($treeRows, 'OBJECT_ID')) : [],
 			'preview' => $preview,
 			'errorCode' => $errorCode,
 		];
+	}
+
+	private function allowsFolderDeletionByUnifiedLink(Folder $folder, int $userId): bool
+	{
+		$linkDeletionLevels = Driver::getInstance()->getRightsManager()->getUnifiedLinkAccessLevelsByOperation(
+			RightsManager::OP_DELETE,
+		);
+		if (!$linkDeletionLevels)
+		{
+			return false;
+		}
+
+		$linkAccessService = ServiceLocator::getInstance()->get(UnifiedLinkAccessService::class);
+		$linkAccess = $linkAccessService->checkUnifiedLinkSource($folder, $userId);
+
+		return in_array($linkAccess->value, $linkDeletionLevels, true);
 	}
 
 	private function preloadOperationsForObjects(array $objects, SecurityContext $securityContext): void
@@ -1958,37 +2050,43 @@ class DiskMcpService
 		}
 	}
 
-	private function preloadFolderDeletionOperations(array $objectsById, int $userId): array
+	private function preloadFolderDeletionOperations(
+		array $preparedItems,
+		array $objectsById,
+		int $userId,
+	): array
 	{
-		$securityContextsByStorageId = [];
-		$objectsBySecurityContext = [];
-		$diskSecurityContext = null;
-		foreach ($objectsById as $object)
+		$groups = [];
+		$securityContexts = [];
+		foreach ($preparedItems as $index => $item)
 		{
-			$storageId = (int)$object->getStorageId();
-			if (!isset($securityContextsByStorageId[$storageId]))
+			$folder = $item['folder'];
+			$useUnifiedLink = $item['useUnifiedLink'];
+
+			$key = $folder->getStorageId() . ':' . (int)$useUnifiedLink;
+			if (!isset($groups[$key]))
 			{
-				$securityContext = $object->getStorage()->getSecurityContext($userId);
-				if ($securityContext instanceof DiskSecurityContext)
-				{
-					$diskSecurityContext ??= $securityContext;
-					$securityContext = $diskSecurityContext;
-				}
-				$securityContextsByStorageId[$storageId] = $securityContext;
+				$groups[$key] = [
+					'context' => $folder->getStorage()->getSecurityContext($userId, $useUnifiedLink),
+					'objects' => [],
+				];
 			}
-
-			$securityContext = $securityContextsByStorageId[$storageId];
-			$securityContextId = spl_object_id($securityContext);
-			$objectsBySecurityContext[$securityContextId]['context'] = $securityContext;
-			$objectsBySecurityContext[$securityContextId]['objects'][] = $object;
+			$securityContexts[$index] = $groups[$key]['context'];
+			foreach ($item['treeObjectIds'] as $objectId)
+			{
+				if (isset($objectsById[$objectId]))
+				{
+					$groups[$key]['objects'][$objectId] = $objectsById[$objectId];
+				}
+			}
 		}
 
-		foreach ($objectsBySecurityContext as $contextData)
+		foreach ($groups as $group)
 		{
-			$this->preloadOperationsForObjects($contextData['objects'], $contextData['context']);
+			$this->preloadOperationsForObjects($group['objects'], $group['context']);
 		}
 
-		return $securityContextsByStorageId;
+		return $securityContexts;
 	}
 
 	private function loadReadableObjectIds(SecurityContext $securityContext, array $objects): array
@@ -2045,11 +2143,7 @@ class DiskMcpService
 		$restriction = new DeletionRestriction();
 		foreach ($objects as $object)
 		{
-			$canDelete = $deletionType === 'permanent'
-				? $object->canDelete($securityContext)
-				: $object->canMarkDeleted($securityContext)
-			;
-			if (!$canDelete)
+			if (!$this->canDeleteFolderTreeObject($object, $securityContext, $deletionType))
 			{
 				$preparedItem['errorCode'] = 'ACCESS_DENIED';
 				$preparedItem['preview']['status'] = 'access_denied';
@@ -2064,6 +2158,18 @@ class DiskMcpService
 				return;
 			}
 		}
+	}
+
+	private function canDeleteFolderTreeObject(
+		BaseObject $object,
+		SecurityContext $securityContext,
+		string $deletionType,
+	): bool
+	{
+		return $deletionType === 'permanent'
+			? $object->canDelete($securityContext)
+			: $object->canMarkDeleted($securityContext)
+		;
 	}
 
 	private function buildFolderDeletionFailure(string $deletionType, array $preparedItems): array
@@ -2140,6 +2246,7 @@ class DiskMcpService
 				'id' => (int)$object->getId(),
 				'type' => $object instanceof Folder ? 'folder' : 'file',
 				'name' => (string)$object->getName(),
+				...$this->formatUniqueCode($object),
 				'storageId' => (int)$object->getStorageId(),
 				'originalParent' => $parent
 					? ['id' => (int)$parent['ID'], 'name' => (string)$parent['NAME']]
@@ -2292,12 +2399,17 @@ class DiskMcpService
 		];
 	}
 
-	private function prepareTrashRestore(int $userId, string $objectType, int $objectId, int $index): array
+	private function prepareTrashRestore(
+		int $userId,
+		string $objectType,
+		?BaseObject $object,
+		ObjectSelector $selector,
+		int $index,
+	): array
 	{
-		$object = $objectType === 'file' ? File::loadById($objectId) : Folder::loadById($objectId);
 		$preview = [
 			'index' => $index,
-			"{$objectType}Id" => $objectId,
+			...$this->getMutationSelectorReference($selector, $objectType),
 			'status' => 'ready',
 		];
 		$errorCode = null;
@@ -2305,7 +2417,7 @@ class DiskMcpService
 		{
 			$errorCode = 'NOT_FOUND';
 		}
-		elseif (!$object->canRestore($object->getStorage()->getSecurityContext($userId)))
+		elseif (!$object->canRestore($selector->getSecurityContext($object, $userId)))
 		{
 			$errorCode = 'ACCESS_DENIED';
 		}
@@ -2327,6 +2439,7 @@ class DiskMcpService
 		}
 		if ($object && $errorCode !== 'ACCESS_DENIED')
 		{
+			$preview["{$objectType}Id"] = (int)$object->getId();
 			$preview['object'] = $this->formatTrashObject($object);
 		}
 		if ($errorCode !== null)
@@ -2491,11 +2604,16 @@ class DiskMcpService
 		return $preparedFiles;
 	}
 
-	private function resolveCreateFoldersTarget(int $userId, ?int $folderId, ?int $storageId): Folder
+	private function resolveCreateFoldersTarget(
+		int $userId,
+		?int $folderId,
+		?int $storageId,
+		?ObjectSelector $folderSelector,
+	): Folder
 	{
-		if ($folderId !== null || $storageId !== null)
+		if ($folderId !== null || $storageId !== null || $folderSelector !== null)
 		{
-			return $this->resolveWriteTarget($folderId, $storageId, 'create_folders');
+			return $this->resolveWriteTarget($folderId, $storageId, 'create_folders', $folderSelector);
 		}
 
 		$storage = Driver::getInstance()->getStorageByUserId($userId);
@@ -2536,8 +2654,28 @@ class DiskMcpService
 		return $result;
 	}
 
-	private function resolveWriteTarget(?int $folderId, ?int $storageId, string $toolName): Folder
+	private function resolveWriteTarget(
+		?int $folderId,
+		?int $storageId,
+		string $toolName,
+		?ObjectSelector $folderSelector = null,
+	): Folder
 	{
+		if ($folderSelector !== null)
+		{
+			if ($folderId !== null || $storageId !== null)
+			{
+				throw new McpException("{$toolName} requires exactly one destination.");
+			}
+			$folder = $folderSelector->load(Folder::class);
+			if (!$folder)
+			{
+				throw new McpException('Folder not found.');
+			}
+			$this->ensureSupportedStorage($folder->getStorage(), $toolName);
+
+			return $folder;
+		}
 		if (($folderId === null) === ($storageId === null))
 		{
 			throw new McpException("{$toolName} requires exactly one folderId or storageId destination.");
@@ -2574,22 +2712,47 @@ class DiskMcpService
 		return $rootFolder;
 	}
 
-	private function ensureCanAdd(int $userId, Folder $targetFolder, string $operation): void
+	private function ensureCanAdd(
+		int $userId,
+		Folder $targetFolder,
+		string $operation,
+		?ObjectSelector $folderSelector = null,
+	): SecurityContext
 	{
-		$securityContext = $targetFolder->getStorage()->getSecurityContext($userId);
+		$usesUniqueCode = $folderSelector?->usesUniqueCode() ?? false;
+		$securityContext = $targetFolder->getStorage()->getSecurityContext($userId, $usesUniqueCode);
 		if (!$targetFolder->canAdd($securityContext))
 		{
-			$folderId = (int)$targetFolder->getId();
+			if ($usesUniqueCode)
+			{
+				throw new McpException("Access denied to {$operation} in the selected folder.");
+			}
 
-			throw new McpException("Access denied to {$operation} in folder {$folderId}.");
+			throw new McpException("Access denied to {$operation} in folder {$targetFolder->getId()}.");
 		}
+
+		return $securityContext;
 	}
 
-	private function requiresConfirmation(int $userId, array $objects, int $itemCount): bool
+	private function requiresConfirmation(
+		int $userId,
+		array $objects,
+		int $itemCount,
+		?Folder $destination = null,
+	): bool
 	{
 		if ($itemCount > 1)
 		{
 			return true;
+		}
+		if ($destination !== null)
+		{
+			$objects[] = $destination;
+			$original = $destination->getRealObject();
+			if ($original !== null && $original !== $destination)
+			{
+				$objects[] = $original;
+			}
 		}
 
 		foreach ($objects as $object)
@@ -2763,6 +2926,7 @@ class DiskMcpService
 		array $items,
 		?Folder $targetFolder,
 		bool $confirmed,
+		?ObjectSelector $targetSelector = null,
 	): array
 	{
 		if (!in_array($operation, ['rename', 'move', 'copy'], true))
@@ -2778,10 +2942,10 @@ class DiskMcpService
 		{
 			throw new McpException("{$operation} requires a destination.");
 		}
-		if ($targetFolder)
-		{
-			$this->ensureCanAdd($userId, $targetFolder, "{$operation} objects");
-		}
+		$targetContext = $targetFolder === null
+			? null
+			: $this->ensureCanAdd($userId, $targetFolder, "{$operation} objects", $targetSelector)
+		;
 
 		$resolvedItems = $this->prepareOrganizationItems(
 			$userId,
@@ -2789,15 +2953,13 @@ class DiskMcpService
 			$objectType,
 			$items,
 			$targetFolder,
+			$targetContext,
+			$targetSelector?->usesUniqueCode() ?? false,
 		);
 		$objects = array_column($resolvedItems, 'object');
 		$confirmationObjects = array_values(array_filter($objects));
-		if ($targetFolder)
-		{
-			$confirmationObjects[] = $targetFolder;
-		}
 		$previewTargets = array_column($resolvedItems, 'preview');
-		if ($this->requiresConfirmation($userId, $confirmationObjects, count($items)) && !$confirmed)
+		if ($this->requiresConfirmation($userId, $confirmationObjects, count($items), $targetFolder) && !$confirmed)
 		{
 			return $this->buildConfirmationResponse(
 				"{$operation}_{$objectType}s",
@@ -2836,7 +2998,9 @@ class DiskMcpService
 				{
 					'rename' => $object->rename($resolvedItem['newName'], false) ? $object : null,
 					'move' => $object->moveTo($targetFolder, $userId, false),
-					'copy' => $object->copyTo($targetFolder, $userId, false),
+					'copy' => $object instanceof Folder
+						? $object->copyTo($targetFolder, $userId, false, $resolvedItem['securityContext'])
+						: $object->copyTo($targetFolder, $userId, false),
 				};
 				if (!$result)
 				{
@@ -2890,31 +3054,39 @@ class DiskMcpService
 		string $objectType,
 		array $items,
 		?Folder $targetFolder,
+		?SecurityContext $targetContext,
+		bool $targetUsesUniqueCode,
 	): array
 	{
-		$seenIds = [];
-		$result = [];
+		$selectors = [];
 		foreach ($items as $index => $item)
 		{
 			if (!is_array($item))
 			{
 				throw new McpException("items[{$index}] must be an object.");
 			}
-			$objectId = (int)($item['id'] ?? 0);
-			if ($objectId <= 0 || isset($seenIds[$objectId]))
+			$selector = $item['selector'] ?? new ObjectSelector(id: (int)($item['id'] ?? 0));
+			if ($selector->id !== null && $selector->id <= 0)
 			{
 				throw new McpException("items[{$index}].id must be a unique positive object ID.");
 			}
-			$seenIds[$objectId] = true;
+			$selectors[$index] = $selector;
+		}
 
-			$object = $objectType === 'file' ? File::loadById($objectId) : Folder::loadById($objectId);
+		$selectedObjects = $this->loadMutationObjects($selectors, $objectType, 'items');
+		$linkContexts = $this->preloadMutationLinkContexts($selectedObjects, $userId);
+		$result = [];
+		foreach ($selectedObjects as $index => ['object' => $object, 'selector' => $selector])
+		{
+			$objectId = $object === null ? $selector->id : (int)$object->getId();
 			$preview = [
 				'index' => $index,
-				"{$objectType}Id" => $objectId,
+				...$this->getMutationSelectorReference($selector, $objectType),
 				'status' => 'ready',
 			];
 			$errorCode = null;
 			$newName = null;
+			$securityContext = null;
 			if (!$object)
 			{
 				$errorCode = 'NOT_FOUND';
@@ -2925,10 +3097,10 @@ class DiskMcpService
 			}
 			else
 			{
-				$securityContext = $object->getStorage()->getSecurityContext($userId);
+				$securityContext = $linkContexts[$index] ?? $selector->getSecurityContext($object, $userId);
 				if ($operation === 'rename')
 				{
-					$newName = trim((string)($item['newName'] ?? ''));
+					$newName = trim((string)($items[$index]['newName'] ?? ''));
 					if ($newName === '' || mb_strlen($newName) > 255)
 					{
 						throw new McpException("items[{$index}].newName must contain between 1 and 255 characters.");
@@ -2954,7 +3126,13 @@ class DiskMcpService
 				{
 					$errorCode = 'OWN_SUBTREE_DESTINATION';
 				}
-				elseif ($operation === 'move' && !$object->canMove($securityContext, $targetFolder))
+				elseif ($operation === 'move' && !$this->canMoveObject(
+					$object,
+					$targetFolder,
+					$securityContext,
+					$targetContext,
+					$selector->usesUniqueCode() || $targetUsesUniqueCode,
+				))
 				{
 					$errorCode = 'ACCESS_DENIED';
 				}
@@ -2975,8 +3153,23 @@ class DiskMcpService
 				{
 					$errorCode = 'NAME_CONFLICT';
 				}
+				if (
+					$errorCode === null
+					&& $operation === 'copy'
+					&& $object instanceof Folder
+					&& $selector->usesUniqueCode()
+				)
+				{
+					// Use link permissions for descendants only if the source folder itself requires the link.
+					$ordinaryContext = $object->getStorage()->getSecurityContext($userId);
+					if ($object->canRead($ordinaryContext))
+					{
+						$securityContext = $ordinaryContext;
+					}
+				}
 				if ($errorCode !== 'ACCESS_DENIED')
 				{
+					$preview["{$objectType}Id"] = $objectId;
 					$preview['source'] = $this->formatObject($object);
 					if ($operation === 'rename')
 					{
@@ -2991,6 +3184,7 @@ class DiskMcpService
 			}
 			$result[] = [
 				'object' => $object,
+				'securityContext' => $securityContext,
 				'newName' => $newName,
 				'preview' => $preview,
 				'errorCode' => $errorCode,
@@ -2998,6 +3192,136 @@ class DiskMcpService
 		}
 
 		return $result;
+	}
+
+	private function canMoveObject(
+		BaseObject $object,
+		Folder $targetFolder,
+		SecurityContext $sourceContext,
+		SecurityContext $targetContext,
+		bool $usesUniqueCode,
+	): bool
+	{
+		if (!$usesUniqueCode)
+		{
+			return $object->canMove($sourceContext, $targetFolder);
+		}
+
+		return $sourceContext->canMarkDeleted($object->getId())
+			&& $targetContext->canAdd($targetFolder->getRealObjectId())
+		;
+	}
+
+	private function loadMutationObjects(
+		array $selections,
+		string $objectType,
+		string $fieldName,
+		bool $skipDuplicates = false,
+	): array
+	{
+		$ids = [];
+		$codes = [];
+		foreach ($selections as $index => $selection)
+		{
+			$selector = $selection instanceof ObjectSelector ? $selection : new ObjectSelector(id: (int)$selection);
+			if ($selector->usesUniqueCode())
+			{
+				$codes[] = $selector->uniqueCode;
+			}
+			elseif ($selector->id <= 0)
+			{
+				throw new McpException("{$fieldName} must contain unique positive IDs.");
+			}
+			else
+			{
+				$ids[] = $selector->id;
+			}
+			$selections[$index] = $selector;
+		}
+		if ($ids && $codes)
+		{
+			throw new McpException('Use either object IDs or unique codes throughout the request.');
+		}
+
+		$class = $objectType === 'file' ? File::class : Folder::class;
+		$objectsByCode = ObjectSelector::loadByUniqueCodes($class, $codes, ['STORAGE']);
+		$objectsById = [];
+		if ($ids)
+		{
+			$type = $objectType === 'file' ? ObjectTable::TYPE_FILE : ObjectTable::TYPE_FOLDER;
+			foreach ($class::getModelList([
+				'filter' => ['@ID' => array_values(array_unique($ids)), '=TYPE' => $type],
+				'with' => ['STORAGE'],
+			]) as $object)
+			{
+				$objectsById[(int)$object->getId()] = $object;
+			}
+		}
+
+		$result = [];
+		$seen = [];
+		foreach ($selections as $index => $selector)
+		{
+			$object = $selector->usesUniqueCode()
+				? ($objectsByCode[$selector->uniqueCode] ?? null)
+				: ($objectsById[$selector->id] ?? null)
+			;
+			$key = $selector->id ?? 'code:' . $selector->uniqueCode;
+			if (isset($seen[$key]))
+			{
+				if ($skipDuplicates)
+				{
+					continue;
+				}
+				$message = $fieldName === 'items'
+					? "items[{$index}].id must be a unique positive object ID."
+					: "{$fieldName} must contain unique positive IDs."
+				;
+				throw new McpException($message);
+			}
+			$seen[$key] = true;
+			$result[$index] = ['object' => $object, 'selector' => $selector];
+		}
+
+		return $result;
+	}
+
+	private function getMutationSelectorReference(ObjectSelector $selector, string $objectType): array
+	{
+		return $selector->usesUniqueCode()
+			? ['uniqueCode' => $selector->uniqueCode]
+			: ["{$objectType}Id" => $selector->id]
+		;
+	}
+
+	/** @return array<int|string, SecurityContext> */
+	private function preloadMutationLinkContexts(array $selectedObjects, int $userId): array
+	{
+		$groups = [];
+		$contexts = [];
+		foreach ($selectedObjects as $index => ['object' => $object, 'selector' => $selector])
+		{
+			if (
+				!$object
+				|| !$selector->usesUniqueCode()
+				|| !$this->getSupportedStoragePolicy()->supports($object->getStorage())
+			)
+			{
+				continue;
+			}
+
+			$storageId = (int)$object->getStorageId();
+			$groups[$storageId]['context'] ??= $selector->getSecurityContext($object, $userId);
+			$groups[$storageId]['objects'][] = $object;
+			$contexts[$index] = $groups[$storageId]['context'];
+		}
+
+		foreach ($groups as $group)
+		{
+			$group['context']->preloadUnifiedLinkAccessLevelsForObjects($group['objects']);
+		}
+
+		return $contexts;
 	}
 
 	private function isOwnSubtree(Folder $sourceFolder, Folder $targetFolder): bool
@@ -3093,12 +3417,24 @@ class DiskMcpService
 			throw new McpException('fileIds must contain no more than ' . self::MAX_DELETE_FILE_IDS . ' file IDs.');
 		}
 
-		$fileIds = array_values(array_unique(array_filter($fileIds, static fn(int $id): bool => $id > 0)));
+		$fileIds = array_map(
+			static fn(mixed $selection): int|ObjectSelector => $selection instanceof ObjectSelector
+				? $selection
+				: (int)$selection,
+			$fileIds,
+		);
+		$fileIds = array_values(array_filter(
+			$fileIds,
+			static fn(int|ObjectSelector $selection): bool => $selection instanceof ObjectSelector || $selection > 0,
+		));
 		if (empty($fileIds))
 		{
 			throw new McpException('fileIds must contain at least one positive file ID.');
 		}
-		sort($fileIds, SORT_NUMERIC);
+		if (!array_filter($fileIds, static fn(mixed $selection): bool => $selection instanceof ObjectSelector))
+		{
+			sort($fileIds, SORT_NUMERIC);
+		}
 		$deletionType = $deletionType === 'permanent' ? 'permanent' : 'to_trash';
 		$resolved = $this->resolveDeleteTargets($userId, $fileIds, $deletionType);
 
@@ -3111,7 +3447,7 @@ class DiskMcpService
 				'itemOutcomes' => $resolved['itemOutcomes'],
 				'confirmationRequired' => true,
 				'defaultDeletionType' => 'to_trash',
-				'warning' => $this->buildDeleteWarning($fileIds, $deletionType),
+				'warning' => $this->buildDeleteWarning($resolved['selectionCount'], $deletionType),
 				'resultMeta' => $this->buildResultMeta(false, [], 'requires_confirmation'),
 			];
 		}
@@ -3173,7 +3509,7 @@ class DiskMcpService
 			'deletedCount' => count($deleted),
 			'notDeletedCount' => count($notDeleted),
 			'deletionType' => $deletionType === 'permanent' ? 'permanent' : 'to_trash',
-			'warning' => $this->buildDeleteWarning($fileIds, $deletionType),
+			'warning' => $this->buildDeleteWarning($resolved['selectionCount'], $deletionType),
 			'itemOutcomes' => $itemOutcomes,
 			'resultMeta' => $this->buildResultMeta(false, [], $status),
 		];
@@ -3292,7 +3628,23 @@ class DiskMcpService
 		bool $includePublicLink,
 	): array
 	{
-		$select = ['ID', 'NAME', 'TYPE', 'STORAGE_ID', 'PARENT_ID', 'SIZE', 'CREATE_TIME', 'UPDATE_TIME', 'CREATED_BY'];
+		return $this->loadObjectsPage($userId, $filter, $order, $limit, $offset, $includePublicLink, false);
+	}
+
+	private function loadObjectsPage(
+		int $userId,
+		array $filter,
+		array $order,
+		int $limit,
+		int $offset,
+		bool $includePublicLink,
+		bool $canReadSubtree,
+	): array
+	{
+		$select = [
+			'ID', 'NAME', 'TYPE', 'STORAGE_ID', 'PARENT_ID', 'SIZE',
+			'CREATE_TIME', 'UPDATE_TIME', 'CREATED_BY', 'UNIQUE_CODE',
+		];
 
 		$parameters = [
 			'select' => $select,
@@ -3314,13 +3666,7 @@ class DiskMcpService
 			$parameters['group'] = $select;
 		}
 
-		$parameters = Driver::getInstance()->getRightsManager()->addRightsCheck(
-			new DiskSecurityContext($userId),
-			$parameters,
-			['ID', 'CREATED_BY'],
-		);
-
-		$rows = ObjectTable::getList($parameters)->fetchAll();
+		$rows = $this->loadSearchRows($parameters, $userId, $canReadSubtree);
 
 		$hasMore = count($rows) > $limit;
 		$relevantDateField = array_key_first($order);
@@ -3334,22 +3680,31 @@ class DiskMcpService
 		];
 	}
 
-	private function searchFilesByName(int $userId, string $query, array $filter, int $limit, int $offset): array
+	private function searchFilesByName(
+		int $userId,
+		string $query,
+		array $filter,
+		int $limit,
+		int $offset,
+		bool $canReadSubtree,
+	): array
 	{
-		$finderLimit = $limit + $offset + 1;
+		$pageOffset = $canReadSubtree ? 0 : $offset;
 		$fileFinder = new StorageFileFinder(
 			userId: $userId,
 			options: new StorageFileFinderOptions(
-				limit: $finderLimit,
+				limit: $limit + $pageOffset + 1,
+				offset: $canReadSubtree ? $offset : 0,
 				proxyTypes: $this->getSupportedStoragePolicy()->getSupportedEntityTypes(),
 				additionalFilter: $filter,
+				canReadSubtree: $canReadSubtree,
 			),
 		);
 		$objectIds = $fileFinder->findIdsByText($query);
-		$pageIds = array_slice($objectIds, $offset, $limit);
+		$pageIds = array_slice($objectIds, $pageOffset, $limit);
 		if (empty($pageIds))
 		{
-			$hasMore = count($objectIds) > ($offset + $limit);
+			$hasMore = count($objectIds) > ($pageOffset + $limit);
 
 			return [
 				'items' => [],
@@ -3362,7 +3717,10 @@ class DiskMcpService
 
 		$rowsById = [];
 		$rows = ObjectTable::getList([
-			'select' => ['ID', 'NAME', 'TYPE', 'STORAGE_ID', 'PARENT_ID', 'SIZE', 'CREATE_TIME', 'UPDATE_TIME', 'CREATED_BY'],
+			'select' => [
+				'ID', 'NAME', 'TYPE', 'STORAGE_ID', 'PARENT_ID', 'SIZE',
+				'CREATE_TIME', 'UPDATE_TIME', 'CREATED_BY', 'UNIQUE_CODE',
+			],
 			'filter' => ['@ID' => $pageIds],
 		])->fetchAll();
 		foreach ($rows as $row)
@@ -3378,7 +3736,7 @@ class DiskMcpService
 				$items[] = $rowsById[(int)$objectId];
 			}
 		}
-		$hasMore = count($objectIds) > ($offset + $limit);
+		$hasMore = count($objectIds) > ($pageOffset + $limit);
 
 		return [
 			'items' => $this->formatObjectRows($items),
@@ -3389,22 +3747,25 @@ class DiskMcpService
 		];
 	}
 
-	private function searchDuplicates(int $userId, array $filter, int $limit, int $offset): array
+	private function searchDuplicates(
+		int $userId,
+		array $filter,
+		int $limit,
+		int $offset,
+		bool $canReadSubtree,
+	): array
 	{
 		$parameters = [
-			'select' => ['ID', 'NAME', 'TYPE', 'STORAGE_ID', 'PARENT_ID', 'SIZE', 'CREATE_TIME', 'UPDATE_TIME', 'CREATED_BY'],
+			'select' => [
+				'ID', 'NAME', 'TYPE', 'STORAGE_ID', 'PARENT_ID', 'SIZE',
+				'CREATE_TIME', 'UPDATE_TIME', 'CREATED_BY', 'UNIQUE_CODE',
+			],
 			'filter' => $filter,
 			'order' => ['SIZE' => 'DESC', 'NAME' => 'ASC', 'ID' => 'DESC'],
 			'limit' => self::DUPLICATE_SCAN_LIMIT + 1,
 		];
 
-		$parameters = Driver::getInstance()->getRightsManager()->addRightsCheck(
-			new DiskSecurityContext($userId),
-			$parameters,
-			['ID', 'CREATED_BY'],
-		);
-
-		$rows = ObjectTable::getList($parameters)->fetchAll();
+		$rows = $this->loadSearchRows($parameters, $userId, $canReadSubtree);
 		$isScanLimitReached = count($rows) > self::DUPLICATE_SCAN_LIMIT;
 		if ($isScanLimitReached)
 		{
@@ -3445,7 +3806,27 @@ class DiskMcpService
 		];
 	}
 
-	private function buildObjectScopeFilter(int $userId, array $options): array
+	private function loadSearchRows(
+		array $parameters,
+		int $userId,
+		bool $canReadSubtree,
+	): array
+	{
+		if ($canReadSubtree)
+		{
+			return ObjectTable::getList($parameters)->fetchAll();
+		}
+
+		$parameters = Driver::getInstance()->getRightsManager()->addRightsCheck(
+			new DiskSecurityContext($userId),
+			$parameters,
+			['ID', 'CREATED_BY'],
+		);
+
+		return ObjectTable::getList($parameters)->fetchAll();
+	}
+
+	private function buildObjectScopeFilter(int $userId, array $options, ?ObjectSelector $folderSelector): array
 	{
 		$filter = [
 			'=DELETED_TYPE' => ObjectTable::DELETED_TYPE_NONE,
@@ -3464,20 +3845,36 @@ class DiskMcpService
 			$filter['=STORAGE_ID'] = (int)$options['storageId'];
 		}
 
-		if (!empty($options['folderId']))
+		$canReadSubtree = false;
+		if ($folderSelector !== null || !empty($options['folderId']))
 		{
-			$folder = $this->resolveFolder($userId, (int)$options['folderId'], null, null);
-			$securityContext = $folder->getStorage()->getSecurityContext($userId);
-			if (!$folder->canRead($securityContext))
-			{
-				throw new McpException("Access denied for folder {$folder->getId()}.");
-			}
-
+			$folderId = !empty($options['folderId']) ? (int)$options['folderId'] : null;
+			$folder = $this->resolveFolder($userId, $folderId, null, null, folderSelector: $folderSelector);
 			$this->ensureSupportedSearchStorage((int)$folder->getStorageId());
 			$filter['=PATH_CHILD.PARENT_ID'] = $folder->getRealObjectId();
+			$canReadSubtree = $this->canReadFolderSubtree($folder, $userId, $folderSelector);
 		}
 
-		return $filter;
+		return [$filter, $canReadSubtree];
+	}
+
+	private function canReadFolderSubtree(Folder $folder, int $userId, ?ObjectSelector $selector): bool
+	{
+		if (!$selector?->usesUniqueCode())
+		{
+			return false;
+		}
+
+		$folder = $folder->getRealObject();
+		if (!$folder instanceof Folder)
+		{
+			return false;
+		}
+
+		$accessService = ServiceLocator::getInstance()->get(UnifiedLinkAccessService::class);
+		$access = $accessService->checkAll($folder, userId: $userId);
+
+		return $access->getMaxAccessLevel()->canRead() && !$access->isOnlyPermissionSystemAccess();
 	}
 
 	private function prepareSearchStorageScope(int $userId, array &$options): array
@@ -3560,11 +3957,12 @@ class DiskMcpService
 		?string $folderName,
 		?int $storageId,
 		?string $storageName,
+		?ObjectSelector $folderSelector = null,
 	): Folder|array
 	{
-		if ($folderId !== null || $folderName !== null)
+		if ($folderId !== null || $folderName !== null || $folderSelector !== null)
 		{
-			return $this->resolveFolder($userId, $folderId, $folderName, $storageId, $storageName);
+			return $this->resolveFolder($userId, $folderId, $folderName, $storageId, $storageName, $folderSelector);
 		}
 
 		return $this->resolveStorageRoot($userId, $storageId, $storageName);
@@ -3722,21 +4120,25 @@ class DiskMcpService
 		?string $folderName,
 		?int $storageId,
 		?string $storageName = null,
+		?ObjectSelector $folderSelector = null,
 	): Folder|array
 	{
-		if ($folderId !== null)
+		if ($folderId !== null || $folderSelector !== null)
 		{
-			$folder = Folder::loadById($folderId);
+			$folder = $folderSelector === null ? Folder::loadById($folderId) : $folderSelector->load(Folder::class);
 			if (!$folder)
 			{
-				throw new McpException("Folder {$folderId} not found.");
+				throw new McpException($folderId === null ? 'Folder not found.' : "Folder {$folderId} not found.");
 			}
 
 			$this->ensureSupportedStorage($folder->getStorage(), 'Disk MCP');
-			$securityContext = $folder->getStorage()->getSecurityContext($userId);
+			$securityContext = $folder->getStorage()->getSecurityContext(
+				$userId,
+				$folderSelector?->usesUniqueCode() ?? false,
+			);
 			if (!$folder->canRead($securityContext))
 			{
-				throw new McpException("Access denied for folder {$folderId}.");
+				throw new McpException($folderId === null ? 'Access denied for folder.' : "Access denied for folder {$folderId}.");
 			}
 			if ($folderName !== null && $folder->getName() !== $folderName)
 			{
@@ -3771,7 +4173,7 @@ class DiskMcpService
 
 		if ($folderName === null)
 		{
-			throw new McpException('folderId or folderName is required.');
+			throw new ValidationException('Specify folderId, folderUniqueCode or folderName.');
 		}
 		if ($storageId === null && $storageName === null)
 		{
@@ -3821,21 +4223,24 @@ class DiskMcpService
 		?string $fileName,
 		?int $storageId,
 		?int $folderId,
+		?ObjectSelector $fileSelector = null,
+		?ObjectSelector $folderSelector = null,
+		bool $checkReadAfterNameLookup = false,
 	): File|array
 	{
-		if ($fileId !== null)
+		if ($fileId !== null || $fileSelector !== null)
 		{
-			$file = File::loadById($fileId);
+			$file = $fileSelector === null ? File::loadById($fileId) : $fileSelector->load(File::class);
 			if (!$file)
 			{
-				throw new McpException("File {$fileId} not found.");
+				throw new McpException($fileId === null ? 'File not found.' : "File {$fileId} not found.");
 			}
 
 			$this->ensureSupportedStorage($file->getStorage(), 'get_file_history');
-			$securityContext = $file->getStorage()->getSecurityContext($userId);
+			$securityContext = $file->getStorage()->getSecurityContext($userId, $fileSelector?->usesUniqueCode() ?? false);
 			if (!$file->canRead($securityContext))
 			{
-				throw new McpException("Access denied for file {$fileId}.");
+				throw new McpException($fileId === null ? 'Access denied for file.' : "Access denied for file {$fileId}.");
 			}
 			if ($fileName !== null && $file->getName() !== $fileName)
 			{
@@ -3861,29 +4266,26 @@ class DiskMcpService
 
 		if ($fileName === null)
 		{
-			throw new McpException('fileId or fileName is required.');
+			throw new ValidationException('Specify fileId, fileUniqueCode or fileName.');
 		}
 
 		$filter = [
 			'=TYPE' => ObjectTable::TYPE_FILE,
 		];
+		$canReadSubtree = false;
 		if ($storageId !== null)
 		{
 			$this->ensureSupportedSearchStorage($storageId);
 			$filter['=STORAGE_ID'] = $storageId;
 		}
-		if ($folderId !== null)
+		if ($folderId !== null || $folderSelector !== null)
 		{
-			$folder = $this->resolveFolder($userId, $folderId, null, null);
+			$folder = $this->resolveFolder($userId, $folderId, null, null, folderSelector: $folderSelector);
 			if (is_array($folder))
 			{
 				return $folder;
 			}
-			$securityContext = $folder->getStorage()->getSecurityContext($userId);
-			if (!$folder->canRead($securityContext))
-			{
-				throw new McpException("Access denied for folder {$folder->getId()}.");
-			}
+			$canReadSubtree = $this->canReadFolderSubtree($folder, $userId, $folderSelector);
 
 			$this->ensureSupportedSearchStorage((int)$folder->getStorageId());
 			$filter['=PARENT_ID'] = $folder->getRealObjectId();
@@ -3895,6 +4297,7 @@ class DiskMcpService
 				limit: 6,
 				proxyTypes: $this->getSupportedStoragePolicy()->getSupportedEntityTypes(),
 				additionalFilter: $filter,
+				canReadSubtree: $canReadSubtree,
 			),
 		);
 		$objectIds = $fileFinder->findIdsByText($fileName);
@@ -3927,7 +4330,21 @@ class DiskMcpService
 			return $this->buildEntityResolutionResponse('file', 'ambiguous', $this->formatObjectRows($items));
 		}
 
-		return File::loadById((int)$objectIds[0]);
+		$file = File::loadById((int)$objectIds[0]);
+		if ($file === null)
+		{
+			return $this->buildEntityResolutionResponse('file', 'not_found');
+		}
+		if ($checkReadAfterNameLookup)
+		{
+			$securityContext = $file->getStorage()->getSecurityContext($userId, $canReadSubtree);
+			if (!$file->canRead($securityContext))
+			{
+				throw new McpException("Access denied for file {$file->getId()}.");
+			}
+		}
+
+		return $file;
 	}
 
 	private function buildEntityResolutionResponse(
@@ -4178,28 +4595,14 @@ class DiskMcpService
 
 	private function resolveDeleteTargets(int $userId, array $fileIds, string $deletionType): array
 	{
-		$filesById = [];
-		foreach (File::getModelList([
-			'select' => ['*'],
-			'filter' => ['@ID' => $fileIds, '=TYPE' => ObjectTable::TYPE_FILE],
-			'with' => ['STORAGE'],
-		]) as $file)
-		{
-			$filesById[(int)$file->getId()] = $file;
-		}
-		$formattedById = [];
-		foreach ($this->formatObjects(array_values($filesById)) as $item)
-		{
-			$formattedById[$item['id']] = $item;
-		}
-
-		$targets = [];
+		$selectedFiles = $this->loadMutationObjects($fileIds, 'file', 'fileIds', skipDuplicates: true);
+		$linkContexts = $this->preloadMutationLinkContexts($selectedFiles, $userId);
 		$readyFiles = [];
 		$notDeleted = [];
 		$itemOutcomes = [];
-		foreach ($fileIds as $fileId)
+		foreach ($selectedFiles as $index => ['object' => $file, 'selector' => $selector])
 		{
-			$file = $filesById[$fileId] ?? null;
+			$reference = $this->getMutationSelectorReference($selector, 'file');
 			$reason = null;
 			$status = 'ready';
 			if (!$file)
@@ -4217,31 +4620,52 @@ class DiskMcpService
 				$reason = 'File is already in the trash.';
 				$status = 'skipped';
 			}
-			elseif (!($deletionType === 'permanent'
-				? $file->canDelete($file->getStorage()->getSecurityContext($userId))
-				: $file->canMarkDeleted($file->getStorage()->getSecurityContext($userId))))
+			else
 			{
-				$reason = 'Access denied.';
-				$status = 'access_denied';
+				$securityContext = $linkContexts[$index] ?? $selector->getSecurityContext($file, $userId);
+				$canDelete = $deletionType === 'permanent'
+					? $file->canDelete($securityContext)
+					: $file->canMarkDeleted($securityContext)
+				;
+				if (!$canDelete)
+				{
+					$reason = 'Access denied.';
+					$status = 'access_denied';
+				}
 			}
 
 			if ($reason !== null)
 			{
-				$notDeleted[] = ['fileId' => $fileId, 'reason' => $reason];
-				$itemOutcomes[] = ['fileId' => $fileId, 'status' => $status, 'reason' => $reason];
+				$notDeleted[] = [...$reference, 'reason' => $reason];
+				$itemOutcomes[] = [...$reference, 'status' => $status, 'reason' => $reason];
 
 				continue;
 			}
 
-			$target = $formattedById[$fileId];
-			$target['effect'] = $deletionType === 'permanent' ? 'deleted_permanently' : 'moved_to_trash';
-			$target['reversible'] = $deletionType !== 'permanent';
-			$targets[] = $target;
+			$fileId = (int)$file->getId();
 			$readyFiles[$fileId] = $file;
-			$itemOutcomes[] = ['fileId' => $fileId, 'status' => 'ready', 'target' => $target];
+			$itemOutcomes[] = [...$reference, 'fileId' => $fileId, 'status' => 'ready'];
 		}
 
+		$targets = $this->formatObjects(array_values($readyFiles));
+		foreach ($targets as &$target)
+		{
+			$target['effect'] = $deletionType === 'permanent' ? 'deleted_permanently' : 'moved_to_trash';
+			$target['reversible'] = $deletionType !== 'permanent';
+		}
+		unset($target);
+		$targetsById = array_column($targets, null, 'id');
+		foreach ($itemOutcomes as &$outcome)
+		{
+			if ($outcome['status'] === 'ready')
+			{
+				$outcome['target'] = $targetsById[$outcome['fileId']];
+			}
+		}
+		unset($outcome);
+
 		return [
+			'selectionCount' => count($selectedFiles),
 			'targets' => $targets,
 			'files' => $readyFiles,
 			'notDeleted' => $notDeleted,
@@ -4316,6 +4740,7 @@ class DiskMcpService
 		{
 			$item = $this->formatObjectRow($row);
 			$model = $models[$item['id']] ?? null;
+			$item += $this->formatUniqueCode($model);
 			$crumbs = $model ? \Bitrix\Disk\CrumbStorage::getInstance()->getByObject($model) : [];
 			$item['location'] = $crumbs ? implode(' / ', $crumbs) : ($parentNames[$item['parentId']] ?? null);
 			$item['owner'] = ['id' => $item['createdBy'], 'name' => $userNames[$item['createdBy']] ?? null];
@@ -4325,6 +4750,13 @@ class DiskMcpService
 		}
 
 		return $result;
+	}
+
+	private function formatUniqueCode(?BaseObject $object): array
+	{
+		$uniqueCode = $object?->getStoredUniqueCode();
+
+		return $uniqueCode === null ? [] : ['uniqueCode' => $uniqueCode];
 	}
 
 	private function buildInternalLink(?BaseObject $object): ?string
@@ -4806,9 +5238,9 @@ class DiskMcpService
 		};
 	}
 
-	private function buildDeleteWarning(array $fileIds, string $deletionType): ?string
+	private function buildDeleteWarning(int $selectionCount, string $deletionType): ?string
 	{
-		if (count($fileIds) >= 50)
+		if ($selectionCount >= 50)
 		{
 			return 'Large deletion scope: 50 or more files are selected.';
 		}

@@ -19,6 +19,7 @@ class Context
 	private ?Language $contextLanguage = null;
 	private array $eventGetMessagesNextStep = [];
 	private string $featureCode = '';
+	private bool $landingAgentRequest = false;
 
 	/**
 	 * @param string $moduleId Module that makes the request.
@@ -97,6 +98,17 @@ class Context
 	public function getFeatureCode(): string
 	{
 		return $this->featureCode;
+	}
+
+	/** @internal Set by the server-side Landing generation. */
+	public function markLandingAgentRequest(): void
+	{
+		$this->landingAgentRequest = true;
+	}
+
+	public function isLandingAgentRequest(): bool
+	{
+		return $this->landingAgentRequest;
 	}
 
 	/**
@@ -198,6 +210,11 @@ class Context
 			$data['featureCode'] = $this->featureCode;
 		}
 
+		if ($this->landingAgentRequest)
+		{
+			$data['landingAgentRequest'] = true;
+		}
+
 		return json_encode($data);
 	}
 
@@ -268,6 +285,10 @@ class Context
 		if (is_string($featureCode))
 		{
 			$context->setFeatureCode($featureCode);
+		}
+		if (($data['landingAgentRequest'] ?? null) === true)
+		{
+			$context->markLandingAgentRequest();
 		}
 
 		return $context;

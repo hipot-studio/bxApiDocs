@@ -364,7 +364,11 @@ class Logger
 
 			foreach ($users as $id)
 			{
-				$result[$id] = $id;
+				$id = (int)$id;
+				if ($id > 0)
+				{
+					$result[$id] = $id;
+				}
 			}
 
 			return $result;

@@ -23,8 +23,6 @@ use Bitrix\Main\Loader;
 
 class FileChatAvailability
 {
-	private const MAX_FILE_SIZE = 50 * 1024 * 1024;
-
 	/** The formats the assistant has a reader for; matched in lower case. */
 	private const SUPPORTED_EXTENSIONS = [
 		'txt', 'md', 'csv',
@@ -53,7 +51,7 @@ class FileChatAvailability
 		$this->triggerCache = $triggerCache ?? new FileChatTriggerCache();
 	}
 
-	public function getAvailableMenuFile(File $file, int $userId): ?File
+	public function getAvailableMenuFile(File $file, int $userId, bool $openedByUnifiedLink = false): ?File
 	{
 		try
 		{
@@ -63,7 +61,7 @@ class FileChatAvailability
 			$this->requireExistingFile($file);
 			$this->requireSupportedFile($file);
 			$this->requireMenuTrigger($userId);
-			$this->requireDownloadableFile($file, $userId);
+			$this->requireDownloadableFile($file, $userId, $openedByUnifiedLink);
 
 			return $file;
 		}
@@ -79,7 +77,7 @@ class FileChatAvailability
 		}
 	}
 
-	public function requireAvailableFile(int $fileId, int $userId): File
+	public function requireAvailableFile(int $fileId, int $userId, ?string $uniqueCode = null): File
 	{
 		$this->requireAvailableTrigger($userId);
 		if ($fileId <= 0)
@@ -87,17 +85,23 @@ class FileChatAvailability
 			throw new InvalidRequestException('invalid_entity', 'A positive file ID is required');
 		}
 
-		$file = $this->loadFile($fileId);
+		$openedByUnifiedLink = $uniqueCode !== null && $uniqueCode !== '';
+		$file = $openedByUnifiedLink ? $this->loadFileByUniqueCode($uniqueCode) : $this->loadFile($fileId);
 		if (!$file instanceof File || (int)$file->getId() !== $fileId)
 		{
+			if ($openedByUnifiedLink)
+			{
+				throw new AccessDeniedException('The link does not address the requested file');
+			}
+
 			throw new InvalidRequestException('file_not_found', 'The file does not exist');
 		}
 
 		$this->requireExistingFile($file);
 		// The id comes from the client and may name any file, so the right answers first: checked
-		// after the format, it would let the refusal code tell a stranger the extension and size of
+		// after the format, it would let the refusal code tell a stranger the extension of
 		// a file they cannot see.
-		$this->requireDownloadableFile($file, $userId);
+		$this->requireDownloadableFile($file, $userId, $openedByUnifiedLink);
 		$this->requireSupportedFile($file);
 
 		return $file;
@@ -170,25 +174,18 @@ class FileChatAvailability
 		}
 	}
 
-	/** An unknown size is a refusal. */
 	private function requireSupportedFile(File $file): void
 	{
-		$size = $file->getSize();
-		if (
-			!in_array(strtolower((string)$file->getExtension()), self::SUPPORTED_EXTENSIONS, true)
-			|| !is_numeric($size)
-			|| $size < 0
-			|| $size > self::MAX_FILE_SIZE
-		)
+		if (!in_array(strtolower((string)$file->getExtension()), self::SUPPORTED_EXTENSIONS, true))
 		{
-			throw new InvalidRequestException('unsupported_file', 'The file format or size is not supported');
+			throw new InvalidRequestException('unsupported_file', 'The file format is not supported');
 		}
 	}
 
 	/** The assistant reads the file through the REST download, which answers only to this right. */
-	private function requireDownloadableFile(File $file, int $userId): void
+	private function requireDownloadableFile(File $file, int $userId, bool $openedByUnifiedLink): void
 	{
-		$securityContext = $file->getStorage()?->getSecurityContext($userId);
+		$securityContext = $file->getStorage()?->getSecurityContext($userId, $openedByUnifiedLink);
 		if ($securityContext === null)
 		{
 			throw new InvalidRequestException('file_not_found', 'The file does not exist');
@@ -270,6 +267,11 @@ class FileChatAvailability
 	protected function loadFile(int $fileId): ?BaseObject
 	{
 		return File::loadById($fileId);
+	}
+
+	protected function loadFileByUniqueCode(string $uniqueCode): ?File
+	{
+		return File::loadByUniqueCode($uniqueCode);
 	}
 
 	protected function logFailure(\Throwable $exception): void

@@ -64,6 +64,7 @@ class AuthGrantTable extends DataManager
 	 */
 	public static function getMap()
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 		return [
@@ -155,7 +156,7 @@ class AuthGrantTable extends DataManager
 			),
 			new Fields\ExpressionField(
 				'GRANTED_NAME',
-				$helper->getConcatFunction("'('", '%s'," ') '", '%s', "' '", '%s'),
+				$helper->getConcatFunction("'('", '%s', " ') '", '%s', "' '", '%s'),
 				['GRANTED.LOGIN', 'GRANTED.NAME', 'GRANTED.LAST_NAME']
 			),
 			new Fields\Relations\Reference(
@@ -165,7 +166,7 @@ class AuthGrantTable extends DataManager
 			),
 			new Fields\ExpressionField(
 				'GRANTEE_USER_NAME',
-				$helper->getConcatFunction("'('", '%s'," ') '", '%s', "' '", '%s'),
+				$helper->getConcatFunction("'('", '%s', " ') '", '%s', "' '", '%s'),
 				['GRANTEE_USER.LOGIN', 'GRANTEE_USER.NAME', 'GRANTEE_USER.LAST_NAME']
 			),
 			new Fields\Relations\Reference(
@@ -175,7 +176,7 @@ class AuthGrantTable extends DataManager
 			),
 			new Fields\ExpressionField(
 				'GRANTEE_GROUP_NAME',
-				$helper->getConcatFunction("'['", '%s'," '] '", '%s'),
+				$helper->getConcatFunction("'['", '%s', " '] '", '%s'),
 				['GRANTEE_GROUP.ID', 'GRANTEE_GROUP.NAME'],
 			),
 		];
@@ -212,7 +213,7 @@ class AuthGrantTable extends DataManager
 	 *
 	 * @param int $controllerMemberId Member identifier.
 	 * @param int $granteeUserId User identifier.
-	 * @param array[] $granteeGroups Optional array of user groups.
+	 * @param int[] $granteeGroups Optional array of user group identifiers.
 	 * @return \Bitrix\Main\DB\Result
 	 * @throws \Bitrix\Main\ArgumentException
 	 * @see \Bitrix\Controller\AuthGrantTable::getControllerMemberScopes
@@ -235,7 +236,7 @@ class AuthGrantTable extends DataManager
 			'!=GRANTED_BY' => $granteeUserId,
 		];
 
-		if (is_array($granteeGroups) && $granteeGroups)
+		if ($granteeGroups)
 		{
 			$filter[] = [
 				'LOGIC' => 'OR',
@@ -262,8 +263,8 @@ class AuthGrantTable extends DataManager
 	 *
 	 * @param int $controllerMemberId Member identifier.
 	 * @param int $granteeUserId User identifier.
-	 * @param array[] $granteeGroups Optional array of user groups.
-	 * @return \Bitrix\Main\DB\Result
+	 * @param int[] $granteeGroups Optional array of user group identifiers.
+	 * @return array[]
 	 * @throws \Bitrix\Main\ArgumentException
 	 * @see \Bitrix\Controller\AuthGrantTable::getActiveForControllerMember
 	 */
@@ -286,7 +287,7 @@ class AuthGrantTable extends DataManager
 	 *
 	 * @param int $currentUserId Identifier of the current user.
 	 * @return array
-	 * @throws Main\ArgumentException
+	 * @throws \Bitrix\Main\ArgumentException
 	 */
 	public static function getGranteeUserList($currentUserId)
 	{

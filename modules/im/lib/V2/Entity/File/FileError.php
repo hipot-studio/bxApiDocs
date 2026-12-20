@@ -43,6 +43,18 @@ class FileError extends Error
 	public const BATCH_NOT_ALLOWED = 'FILE_BATCH_NOT_ALLOWED';
 
 	/**
+	 * The refusals of im.v2.File.attachPreview. A correct Apex client normally does not reach them: it
+	 * sends one JPEG frame for its own unpublished video. A best-effort caller may still meet
+	 * PREVIEW_ALREADY_ATTACHED (another caller already attached a preview to the same file) or
+	 * NOT_VIDEO (the file carries an extension Disk does not read as video), and is expected to ignore
+	 * them. They are left without a phrase, as the codes of door 2 are.
+	 */
+	public const NOT_VIDEO = 'FILE_NOT_VIDEO';
+	public const PREVIEW_ALREADY_ATTACHED = 'FILE_PREVIEW_ALREADY_ATTACHED';
+	public const PREVIEW_INVALID = 'FILE_PREVIEW_INVALID';
+	public const PREVIEW_TOO_LARGE = 'FILE_PREVIEW_TOO_LARGE';
+
+	/**
 	 * Internal guard against a step of the file scenario of an update called out of turn. Unreachable while
 	 * UpdateService keeps the steps in order, and left without a phrase: a person can do nothing about it.
 	 */

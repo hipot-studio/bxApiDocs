@@ -298,6 +298,32 @@ final class VolumeTable extends DataManager
 	}
 
 	/**
+	 * Tells whether the owner has a trash can cleaning task of the storage waiting or running.
+	 * @param int $ownerId Owner of the task.
+	 * @param int $storageId Storage whose trash can is emptied.
+	 * @internal
+	 * @return bool
+	 */
+	public static function hasActiveTrashCanTask(int $ownerId, int $storageId): bool
+	{
+		$task = static::getList([
+			'select' => ['ID'],
+			'filter' => [
+				'=INDICATOR_TYPE' => Volume\Storage\TrashCan::className(),
+				'=OWNER_ID' => $ownerId,
+				'=STORAGE_ID' => $storageId,
+				'=AGENT_LOCK' => [
+					Volume\Task::TASK_STATUS_WAIT,
+					Volume\Task::TASK_STATUS_RUNNING,
+				],
+			],
+			'limit' => 1,
+		])->fetch();
+
+		return $task !== false;
+	}
+
+	/**
 	 * Delete storage event handler.
 	 * @param int $storageId Storage id.
 	 * @param int $deletedBy Dropped by id.

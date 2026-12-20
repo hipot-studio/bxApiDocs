@@ -3,8 +3,12 @@
 namespace Bitrix\Mail\Internals;
 
 use Bitrix\Mail\Internals\Entity\SharedSignature;
+use Bitrix\Main\Application;
 use Bitrix\Main\ORM\Data\DataManager;
 use Bitrix\Main\Entity;
+use Bitrix\Main\ORM\Fields\Field;
+use Bitrix\Main\ORM\Fields\Validators\LengthValidator;
+use Bitrix\Main\Text\Emoji;
 
 /**
  * Class SharedSignatureTable
@@ -24,6 +28,8 @@ use Bitrix\Main\Entity;
  */
 class SharedSignatureTable extends DataManager
 {
+	public const MYSQL_TEXT_MAX_BYTES = 65535;
+
 	/** Visible to the owner only — the former personal signature. */
 	const SCOPE_OWNER = 'owner';
 
@@ -67,7 +73,10 @@ class SharedSignatureTable extends DataManager
 				'required' => true,
 				'default_value' => self::SCOPE_SHARED,
 			]),
-			new Entity\TextField('SIGNATURE'),
+			(new Entity\TextField('SIGNATURE', [
+				'save_data_modification' => [Emoji::class, 'getSaveModificator'],
+				'fetch_data_modification' => [Emoji::class, 'getFetchModificator'],
+			]))->addValidator([self::class, 'validateSignatureStorageLength']),
 			// Row of the legacy personal-signature table this signature was copied from. Empty for
 			// signatures created straight in the unified model. A unique index over the column is
 			// what makes the migration idempotent, see SignatureMigrator.
@@ -80,6 +89,41 @@ class SharedSignatureTable extends DataManager
 			]),
 			new Entity\DatetimeField('DATE_MODIFY'),
 		];
+	}
+
+	public static function isSignatureStorageLengthValid(string $signature): bool
+	{
+		if (Application::getConnection()->getType() !== 'mysql')
+		{
+			return true;
+		}
+
+		return strlen(Emoji::encode($signature)) <= self::MYSQL_TEXT_MAX_BYTES;
+	}
+
+	/**
+	 * @return bool|string
+	 */
+	public static function validateSignatureStorageLength(
+		mixed $value,
+		mixed $primary = null,
+		array $row = [],
+		?Field $field = null,
+	): bool|string
+	{
+		if (self::isSignatureStorageLengthValid((string)$value))
+		{
+			return true;
+		}
+
+		$field ??= self::getEntity()->getField('SIGNATURE');
+
+		return (new LengthValidator(null, self::MYSQL_TEXT_MAX_BYTES))->validate(
+			str_repeat('x', self::MYSQL_TEXT_MAX_BYTES + 1),
+			$primary,
+			$row,
+			$field,
+		);
 	}
 
 	/**

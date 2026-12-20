@@ -5,12 +5,10 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Controller\DockedUploader;
 
 use Bitrix\Disk;
-use Bitrix\Disk\Config\Feature\DockedUploaderUnlimitedFileSizeFlag;
 use Bitrix\Disk\Internal\Repository\Interface\DockedUploadQueueRepositoryInterface;
 use Bitrix\Disk\Internal\Service\DockedUpload\FolderResolverService;
 use Bitrix\Disk\Internal\Service\DockedUpload\QuotaScenario;
 use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
-use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
@@ -70,9 +68,6 @@ final class Transport extends UploaderController implements CustomFingerprint
 	 */
 	private const FINGERPRINT = 'disk.dockedUploader.transport.v1';
 
-	/** Per-file ceiling of the docked transport (Q-6); single-sourced with the create pre-check. */
-	public const MAX_FILE_SIZE = Disk\Configuration::DOCKED_UPLOAD_MAX_FILE_SIZE;
-
 	private readonly QuotaScenario $quotaScenario;
 	private readonly LoggerInterface $logger;
 
@@ -109,9 +104,7 @@ final class Transport extends UploaderController implements CustomFingerprint
 	public function getConfiguration(): Configuration
 	{
 		$configuration = new Configuration();
-		$configuration->setMaxFileSize(
-			Feature::isEnabled(DockedUploaderUnlimitedFileSizeFlag::class) ? null : self::MAX_FILE_SIZE,
-		);
+		$configuration->setMaxFileSize(null);
 		// Docked uploads carry arbitrary Disk files, not pictures: a large image
 		// must degrade to a plain file instead of failing as an oversize image, and
 		// an unknown image type must not reject the upload.

@@ -214,8 +214,7 @@ final class DocumentSessionManager extends SessionManager
 		return $this->service === DocumentService::Vibeoffice && $this->isLiveEditCreation();
 	}
 
-	/** The caller must enter before taking the legacy session lock. */
-	public function admitSharedEdit(OpeningBudget $budget, ?string $pullRetryMark = null): Result
+	public function verifySharedEditAccess(): Result
 	{
 		$this->refreshLiveFile();
 		if (!$this->requiresSharedAdmission() || $this->sessionContext === null)
@@ -225,19 +224,30 @@ final class DocumentSessionManager extends SessionManager
 		if ($this->shortLinkOpening !== null)
 		{
 			$this->sessionContext = new DocumentSessionContext(
-				$this->sessionContext->getObjectId(), $this->sessionContext->getAttachedObjectId(),
+				$this->sessionContext->getObjectId(),
+				$this->sessionContext->getAttachedObjectId(),
 				(int)$this->shortLinkOpening->getExternalLink()->getId(),
 			);
 		}
-		$checker = new SharedEditingAccess();
-		$verified = $checker->verify(
-			$this->sessionContext, $this->shortLinkOpening, $this->shortLinkAllowedMode,
-			$this->legacyUnifiedLinkAccessService, $this->requiredOwnEditAuthorization,
+
+		return (new SharedEditingAccess())->verify(
+			$this->sessionContext,
+			$this->shortLinkOpening,
+			$this->shortLinkAllowedMode,
+			$this->legacyUnifiedLinkAccessService,
+			$this->requiredOwnEditAuthorization,
 		);
+	}
+
+	/** The caller must enter before taking the legacy session lock. */
+	public function admitSharedEdit(OpeningBudget $budget, ?string $pullRetryMark = null): Result
+	{
+		$verified = $this->verifySharedEditAccess();
 		if (!$verified->isSuccess())
 		{
 			return $verified;
 		}
+		$checker = new SharedEditingAccess();
 		$access = $verified->getData();
 		$retry = $pullRetryMark === null ? null : (new PullRetryMark())->restoreAdmission(
 			$pullRetryMark, $this->sessionContext->getObjectId(), (int)CurrentUser::get()->getId(),

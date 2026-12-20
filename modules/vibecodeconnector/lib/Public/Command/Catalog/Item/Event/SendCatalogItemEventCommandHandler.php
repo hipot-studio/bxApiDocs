@@ -5,12 +5,11 @@ declare(strict_types=1);
 namespace Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\Event;
 
 use Bitrix\Main\ArgumentException;
-use Bitrix\Main\Config\Feature;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Web\Json;
-use Bitrix\Vibecodeconnector\Internal\Config\Feature\AppApiNode;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
 use Bitrix\Vibecodeconnector\Internal\Integration\Bizproc\AppEventStarter;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\AccessCodes;
@@ -21,6 +20,7 @@ use Bitrix\Vibecodeconnector\Internal\Repository\Pairing\PairingRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Auth\CloudSharedVerifier;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Release\ReleaseService;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Event\CatalogItemEventKeyStore;
+use Bitrix\Vibecodeconnector\Public\Service\AvailabilityService;
 
 final class SendCatalogItemEventCommandHandler
 {
@@ -138,7 +138,7 @@ final class SendCatalogItemEventCommandHandler
 			return $this->answer($remembered === $fingerprint ? 'DUPLICATE' : 'EVENT_KEY_CONFLICT');
 		}
 
-		if (!Feature::isEnabled(AppApiNode::class))
+		if (!ServiceLocator::getInstance()->get(AvailabilityService::class)->isAppApiNodeEnabled())
 		{
 			return $this->answer('FEATURE_DISABLED');
 		}

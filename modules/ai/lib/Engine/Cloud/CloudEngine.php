@@ -159,6 +159,16 @@ abstract class CloudEngine extends Engine\Engine implements IEngine
 
 			return;
 		}
+		$error = $errorCollection[0];
+		$rawError = ['code' => $error->getCode()]
+			+ (is_array($error->getCustomData()) ? $error->getCustomData() : []);
+		$refusal = \Bitrix\AI\Service\RequestContext\AccessRefusal::fromErrorPayload($rawError);
+		$companyQuota = $refusal !== null && $refusal->isQuota() && !$refusal->isUserLimit()
+			&& $this->getCompanyQuotaMode()->isCompany();
+		if ($companyQuota)
+		{
+			$this->queueJob->fail($rawError);
+		}
 		if (!is_callable($this->onErrorCallback))
 		{
 			return;
@@ -166,14 +176,16 @@ abstract class CloudEngine extends Engine\Engine implements IEngine
 
 		/** @see \Bitrix\AiProxy\Service\Queue\QueueService::ERROR_CODE_EXCEEDED_LIMIT */
 		$errorLimit = $errorCollection->getErrorByCode('exceeded_limit');
-		if ($errorLimit !== null)
+		if (!$companyQuota && $errorLimit !== null)
 		{
 			$this->initErrorLimit($errorLimit);
 			return;
 		}
 
-		$error = $errorCollection[0];
-		$this->onResponseError($error->getMessage(), (string)$error->getCode());
+		$this->onResponseAccessRefusal(
+			$error->getMessage(), (string)$error->getCode(), $refusal, $companyQuota,
+			$companyQuota ? $this->queueJob->getError() : null,
+		);
 	}
 
 	protected function callErrorCallback(array $forceError): void

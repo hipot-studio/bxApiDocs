@@ -190,6 +190,8 @@ class DiskRestrictionsComponent extends CBitrixComponent
 			'NAV_OBJECT' => $navigation,
 			'TOTAL' => $page['total'],
 			'STUB' => $this->buildQuotaGridStub($page['failed'], $page['total'], $page['isFilterApplied']),
+			// The phrase lives in the lang file of the class, so the template is handed the text.
+			'SETTINGS_TITLE' => (string)Loc::getMessage('DISK_RESTRICTIONS_GRID_SETTINGS_TITLE'),
 		];
 	}
 

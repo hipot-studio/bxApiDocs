@@ -132,7 +132,8 @@ class UpdaterService
 				return $result->addError(new Error($error));
 			}
 
-			if (!\CUpdateClient::UpdateStepModules($temporaryUpdatesDir, $error))
+			$isB24Mode = defined('US_BITRIX24_MODE') && US_BITRIX24_MODE;
+			if (!\CUpdateClient::UpdateStepModules($temporaryUpdatesDir, $error, $isB24Mode))
 			{
 				$error .= '[CL04] Module update failed.';
 				return $result->addError(new Error($error));

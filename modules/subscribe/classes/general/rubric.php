@@ -62,7 +62,7 @@ class CRubric
 		{
 			$arOrder[] = 'R.ID DESC';
 		}
-		$sOrder = "\nORDER BY " . implode(', ',$arOrder);
+		$sOrder = "\nORDER BY " . implode(', ', $arOrder);
 
 		if (count($arFilter) == 0)
 		{
@@ -307,7 +307,7 @@ class CRubric
 			{
 				$aMsg[] = ['id' => 'LAST_EXECUTED', 'text' => GetMessage('class_rub_err_le_missing')];
 			}
-			elseif (is_set($arFields, 'LAST_EXECUTED') && $arFields['LAST_EXECUTED'] !== false && $DB->IsDate($arFields['LAST_EXECUTED'], false, false, 'FULL') !== true)
+			elseif (is_set($arFields, 'LAST_EXECUTED') && $DB->IsDate($arFields['LAST_EXECUTED'], false, false, 'FULL') !== true)
 			{
 				$aMsg[] = ['id' => 'LAST_EXECUTED', 'text' => GetMessage('class_rub_err_le_wrong')];
 			}

@@ -58,6 +58,7 @@ class UserLabelTable extends DataManager
 				'default_value' => 100,
 			]),
 			new Entity\DatetimeField('DATE_INSERT'),
+			new Entity\StringField('COLOR'),
 		];
 	}
 

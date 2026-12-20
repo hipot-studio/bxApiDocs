@@ -35,6 +35,8 @@ final class DatasetSqlFailureProbe extends AbstractSupersetContext
 			return null;
 		}
 
-		return RequestRejection::create($reason, HttpStatus::UNPROCESSABLE_ENTITY);
+		return RequestRejection::create(
+			$reason, HttpStatus::UNPROCESSABLE_ENTITY, $probe->getData()['sourceError'],
+		);
 	}
 }

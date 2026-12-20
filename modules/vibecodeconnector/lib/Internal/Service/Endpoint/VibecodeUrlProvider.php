@@ -13,6 +13,8 @@ use Bitrix\Vibecodeconnector\Internal\Integration\Socialservices\NetworkService;
 
 final class VibecodeUrlProvider
 {
+	private const COWORK_DESKTOP_LOGIN_PATH = '/cowork-desktop-login';
+
 	public function __construct(
 		private readonly ?NetworkService $networkService = null,
 		private readonly ?BaseEndpointProvider $baseEndpointProvider = null,
@@ -43,5 +45,20 @@ final class VibecodeUrlProvider
 		}
 
 		return rtrim($this->getEndpointUrl(), '/') . '/dashboard';
+	}
+
+	public function getCoworkDesktopLoginUrl(): string
+	{
+		try
+		{
+			$endpointUrl = trim($this->getEndpointUrl());
+			(new EndpointUrlGuard())->assertValid($endpointUrl);
+		}
+		catch (\Throwable)
+		{
+			$endpointUrl = (new DefaultEndpointResolver())->resolve();
+		}
+
+		return rtrim($endpointUrl, '/') . self::COWORK_DESKTOP_LOGIN_PATH;
 	}
 }

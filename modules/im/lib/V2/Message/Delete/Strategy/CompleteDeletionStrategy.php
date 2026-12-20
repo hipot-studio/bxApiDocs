@@ -187,25 +187,7 @@ class CompleteDeletionStrategy extends DeletionStrategy
 
 			if ($this->chat instanceof Chat\PrivateChat || $this->chat->getType() === Chat::IM_TYPE_PRIVATE)
 			{
-				$userIds = array_values($this->chat?->getRelations()->getUserIds());
-				$userId = $userIds[0];
-				$opponentId = $this->chat?->getCompanion($userId)->getId();
-				RecentTable::updateByFilter(
-					[
-						'=USER_ID' => $userId,
-						'=ITEM_TYPE' => Chat::IM_TYPE_PRIVATE,
-						'=ITEM_ID' => $opponentId
-					],
-					$update
-				);
-				RecentTable::updateByFilter(
-					[
-						'=USER_ID' => $opponentId,
-						'=ITEM_TYPE' => Chat::IM_TYPE_PRIVATE,
-						'=ITEM_ID' => $userId
-					],
-					$update
-				);
+				$this->updatePrivateRecent($update);
 			}
 			else
 			{
@@ -214,6 +196,47 @@ class CompleteDeletionStrategy extends DeletionStrategy
 					$update
 				);
 			}
+		}
+	}
+
+	private function updatePrivateRecent(array $update): void
+	{
+		$userIds = array_values($this->chat->getRelations()->getUserIds());
+		if (count($userIds) === 2)
+		{
+			[$firstUserId, $secondUserId] = $userIds;
+			RecentTable::updateByFilter(
+				[
+					'=USER_ID' => $firstUserId,
+					'=ITEM_TYPE' => Chat::IM_TYPE_PRIVATE,
+					'=ITEM_ID' => $secondUserId,
+				],
+				$update
+			);
+			RecentTable::updateByFilter(
+				[
+					'=USER_ID' => $secondUserId,
+					'=ITEM_TYPE' => Chat::IM_TYPE_PRIVATE,
+					'=ITEM_ID' => $firstUserId,
+				],
+				$update
+			);
+
+			return;
+		}
+
+		// A self-chat or a chat the companion has left: the remaining participant's item may be keyed
+		// by the one who left, so it is found by the chat id instead.
+		foreach ($userIds as $userId)
+		{
+			RecentTable::updateByFilter(
+				[
+					'=USER_ID' => $userId,
+					'=ITEM_TYPE' => Chat::IM_TYPE_PRIVATE,
+					'=ITEM_CID' => $this->chat->getChatId(),
+				],
+				$update
+			);
 		}
 	}
 

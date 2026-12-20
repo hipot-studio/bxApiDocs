@@ -5,6 +5,7 @@ namespace Bitrix\Disk\Public\Service\UnifiedLink\Render;
 
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\File;
+use Bitrix\Disk\Internal\Access\UnifiedLink\UnifiedLinkAccessLevel;
 use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
 use Bitrix\Disk\Internal\Service\UnifiedLink\Render\ClientContext;
 use Bitrix\Disk\Internal\Service\UnifiedLink\Render\RenderResult;
@@ -42,14 +43,8 @@ class MobileUnifiedLinkRenderer
 	}
 
 	/**
-	 * The entry of the html viewer, for a page that serves that one kind of target: a target outside the
-	 * viewer policy is refused before a handler is chosen. Editing is closed by the policy itself, not by
-	 * a level - it admits only TypeFile::KNOWN, and for those the factory hands out HtmlFileHandler,
-	 * whose edit() is its view().
-	 *
-	 * No access level is passed on: the renderer is given one INSTEAD of the level of the reader, not as
-	 * a cap over it, so naming a level here would answer a reader the file is closed to as if it were
-	 * open. This entry has no prefilter in front of it - the refusal by rights is the renderer's own.
+	 * The dedicated viewer preserves the reader's actual access and caps editing to viewing.
+	 * A render level overrides the checked right, so denied readers must keep their denial.
 	 *
 	 * @param File $file
 	 * @param CurrentUser $currentUser
@@ -70,7 +65,11 @@ class MobileUnifiedLinkRenderer
 			client: ClientContext::Mobile,
 		);
 
-		return $renderer->render();
+		$accessLevel = $renderer->getAccessLevel();
+
+		return $renderer->render(
+			$accessLevel === UnifiedLinkAccessLevel::Edit ? UnifiedLinkAccessLevel::Read : $accessLevel,
+		);
 	}
 
 	/**

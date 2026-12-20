@@ -119,7 +119,7 @@ final class QuotaGridRows
 
 		return
 			'<div class="' . self::CELL_CLASS . '__employee"' . $this->rowTestId('employee') . '>'
-			. $this->renderAvatar($item['userAvatar'])
+			. $this->renderAvatar($item['userAvatar'], (string)$item['userName'])
 			. '<div class="' . self::CELL_CLASS . '__identity">'
 			. '<a class="' . self::CELL_CLASS . '__profile" data-quota-profile-link'
 			. ' href="' . HtmlFilter::encode($this->buildProfileUrl((int)$item['userId'])) . '"'
@@ -132,12 +132,17 @@ final class QuotaGridRows
 		;
 	}
 
-	private function renderAvatar(?string $avatar): string
+	/**
+	 * Without a photo the client draws the initials of the name into the empty avatar, as the
+	 * selector of employees does, so the name travels with it.
+	 */
+	private function renderAvatar(?string $avatar, string $userName): string
 	{
 		if ($avatar === null || $avatar === '')
 		{
 			return
 				'<span class="' . self::CELL_CLASS . '__avatar --empty" aria-hidden="true"'
+				. ' data-quota-avatar-name="' . HtmlFilter::encode($userName) . '"'
 				. $this->rowTestId('avatar') . '></span>'
 			;
 		}

@@ -5,6 +5,7 @@ namespace Bitrix\Disk\Internal\Service\Quota;
 
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internal\Entity\UserQuota;
+use Bitrix\Disk\Internal\Enum\UsageStatus;
 use Bitrix\Disk\Internal\Repository\Interface\UserQuotaRecalculationRepositoryInterface;
 use Bitrix\Disk\Internal\Repository\Interface\UserQuotaRepositoryInterface;
 use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
@@ -49,6 +50,9 @@ class StorageUsageCounter
 	private array $deferredMarks = [];
 
 	private int $accumulatorDepth = 0;
+
+	/** @var array<int, int>|null Sizes a section without aggregation answers by, null outside one. */
+	private ?array $sizesWithoutAggregation = null;
 
 	public function __construct(
 		private readonly UserQuotaRepositoryInterface $repository,
@@ -129,6 +133,14 @@ class StorageUsageCounter
 			return null;
 		}
 
+		if ($this->sizesWithoutAggregation !== null)
+		{
+			$size = $this->sizesWithoutAggregation[$userId] ?? throw new UsageNotReadyException($userId);
+			$this->rows[$userId] = (clone $quota)->setUsedSize($size);
+
+			return $size;
+		}
+
 		$claim = $this->recalculationRepository->capture($quota);
 
 		$size = $this->aggregateVersionsSize($userId);
@@ -141,6 +153,66 @@ class StorageUsageCounter
 		// The size is kept whether or not the row took it: a claim refused belongs to somebody else,
 		// and a counter that forgot the size would answer the next question of the very same request
 		// by one more aggregation over the whole personal storage.
+		$this->rows[$userId] = (clone $quota)->setUsedSize($size);
+
+		return $size;
+	}
+
+	/**
+	 * Runs a section that must not walk a personal storage - one holding a lock the walk would keep
+	 * for its whole length. The quota rows are read anew on the way in, so the section judges by the
+	 * quota as it stands now; a size that was never counted is answered by $countedSizes, the sizes
+	 * counted right before the section, and without one there the question throws
+	 * UsageNotReadyException instead of claiming the row and aggregating under the lock.
+	 *
+	 * @param callable $section The section; its result is returned.
+	 * @param array<int, int> $countedSizes Used sizes by the id of the employee, counted before the section.
+	 * @return mixed
+	 * @throws UsageNotReadyException
+	 */
+	public function runWithoutAggregation(callable $section, array $countedSizes): mixed
+	{
+		$previous = $this->sizesWithoutAggregation;
+		// A nested section keeps what the outer one was handed.
+		$this->sizesWithoutAggregation = $countedSizes + ($previous ?? []);
+		$this->rows = [];
+
+		try
+		{
+			return $section();
+		}
+		finally
+		{
+			$this->sizesWithoutAggregation = $previous;
+		}
+	}
+
+	/**
+	 * The count a background caller makes over a row waiting in the recalculation queue: the row is
+	 * claimed and summed by the protocol of computeNow(), and only then. Returns the aggregated size,
+	 * or null when nothing was summed.
+	 *
+	 * Nobody waits for the answer here, so the storage is not summed for a row this call does not
+	 * hold: a row a run has claimed is that run's to finish, a row already counted needs no count, and
+	 * a claim refused belongs to somebody else. Such a row is not even asked for - a claim over a live
+	 * one would take it away from the run holding it, which would then have summed for nothing.
+	 */
+	public function computeIfQueued(int $userId): ?int
+	{
+		$quota = $this->getUsage($userId);
+		if ($quota === null || $quota->getUsedSizeStatus() !== UsageStatus::Stale)
+		{
+			return null;
+		}
+
+		$claim = $this->recalculationRepository->capture($quota);
+		if ($claim === null)
+		{
+			return null;
+		}
+
+		$size = $this->aggregateVersionsSize($userId);
+		$this->recalculationRepository->finishRecalculation($claim, $size);
 		$this->rows[$userId] = (clone $quota)->setUsedSize($size);
 
 		return $size;

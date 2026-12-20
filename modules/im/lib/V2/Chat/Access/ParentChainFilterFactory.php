@@ -215,11 +215,11 @@ class ParentChainFilterFactory
 
 	/**
 	 * The same for a caller that already holds the chat: a chat standing on its own is then answered
-	 * without a read of any kind.
+	 * without a read of any kind. A resolver can supply the fresh ancestors of a metadata portion.
 	 *
 	 * @return int[]
 	 */
-	public function requiredAncestorsOfChat(Chat $chat): array
+	public function requiredAncestorsOfChat(Chat $chat, ?callable $parentResolver = null): array
 	{
 		$ancestorIds = [];
 
@@ -231,7 +231,10 @@ class ParentChainFilterFactory
 		)
 		{
 			$ancestorIds[] = $current->getParentChatId();
-			$current = Chat::getInstance($current->getParentChatId());
+			$current = $parentResolver === null
+				? Chat::getInstance($current->getParentChatId())
+				: $parentResolver($current->getParentChatId())
+			;
 		}
 
 		return $ancestorIds;

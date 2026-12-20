@@ -440,7 +440,9 @@ final class DatasetService extends AbstractSupersetContext
 
 				return $notApplied
 					?? $this->createActAsRefusalResult($refreshResult)
-					?? RequestRejection::fromDatasetRefresh($refreshResult, $this->decode($refreshResult->getAnswer()))
+					?? RequestRejection::fromDatasetRefresh(
+						$refreshResult, $this->decodeWithSourceError($refreshResult->getAnswer()),
+					)
 					?? $this->refuseRefreshAfterRestoration($refreshResult, $payload['sql'], $actAsLogin)
 					?? $this->createRequestErrorResult($refreshResult, 'Refreshing dataset columns');
 			}

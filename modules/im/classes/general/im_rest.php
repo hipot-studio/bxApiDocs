@@ -2668,17 +2668,16 @@ class CIMRestService extends IRestService
 		$messageId = null;
 		$chatId = null;
 
-		if (isset($arParams['MESSAGE_ID']) && (int)$arParams['MESSAGE_ID'] > 0)
+		if (!empty($arParams['MESSAGE_ID']))
 		{
-			$messageId = (int)$arParams['MESSAGE_ID'];
+			$message = self::findCalendarMessage($arParams['MESSAGE_ID'], $arParams['CHAT_ID'] ?? null);
 
-			$message = new \Bitrix\Im\V2\Message($messageId);
-
-			if ($message->getMessageId() === null)
+			if ($message === null)
 			{
 				throw new \Bitrix\Rest\RestException('Message not found', \Bitrix\Im\V2\Message\MessageError::MESSAGE_NOT_FOUND, \CRestServer::STATUS_WRONG_REQUEST);
 			}
 
+			$messageId = $message->getMessageId();
 			$chat = $message->getChat();
 		}
 		elseif (isset($arParams['CHAT_ID']) && (int)$arParams['CHAT_ID'] > 0)
@@ -2790,17 +2789,16 @@ class CIMRestService extends IRestService
 		$message = null;
 		$messageId = null;
 
-		if (isset($arParams['MESSAGE_ID']) && (int)$arParams['MESSAGE_ID'] > 0)
+		if (!empty($arParams['MESSAGE_ID']))
 		{
-			$messageId = (int)$arParams['MESSAGE_ID'];
+			$message = self::findCalendarMessage($arParams['MESSAGE_ID'], $arParams['CHAT_ID'] ?? null);
 
-			$message = new \Bitrix\Im\V2\Message($messageId);
-
-			if ($message->getMessageId() === null)
+			if ($message === null)
 			{
 				throw new \Bitrix\Rest\RestException('Message not found', \Bitrix\Im\V2\Message\MessageError::MESSAGE_NOT_FOUND, \CRestServer::STATUS_WRONG_REQUEST);
 			}
 
+			$messageId = $message->getMessageId();
 			$chat = $message->getChat();
 		}
 		elseif (isset($arParams['CHAT_ID']) && (int)$arParams['CHAT_ID'] > 0)
@@ -2841,6 +2839,31 @@ class CIMRestService extends IRestService
 		}
 
 		return $result->getResult();
+	}
+
+	/**
+	 * The message a meeting is created from: only a whole number names a message, and when the chat is
+	 * passed too, the message must belong to it.
+	 */
+	private static function findCalendarMessage(mixed $messageId, mixed $chatId): ?\Bitrix\Im\V2\Message
+	{
+		if (!is_scalar($messageId) || !preg_match('/^\d+$/D', (string)$messageId))
+		{
+			return null;
+		}
+
+		$message = new \Bitrix\Im\V2\Message((int)$messageId);
+		if ($message->getMessageId() === null)
+		{
+			return null;
+		}
+
+		if (is_scalar($chatId) && (int)$chatId > 0 && $message->getChatId() !== (int)$chatId)
+		{
+			return null;
+		}
+
+		return $message;
 	}
 
 	public static function chatSignGet($arParams, $n, CRestServer $server)
@@ -4565,6 +4588,15 @@ class CIMRestService extends IRestService
 		if ($replyId > 0)
 		{
 			$uploadOptions['PARAMS']['REPLY_ID'] = $replyId;
+		}
+		if (isset($arParams['COPILOT']) && is_array($arParams['COPILOT']))
+		{
+			$copilotParams = (new \Bitrix\Im\V2\Message\Send\FieldsValidationService(
+				$targetChat,
+				['COPILOT' => $arParams['COPILOT']],
+				$server,
+			))->prepareCopilotParams();
+			$uploadOptions['PARAMS'] = array_merge($uploadOptions['PARAMS'] ?? [], $copilotParams);
 		}
 		if (
 			(isset($arParams['FILE_ID']) || isset($arParams['DISK_ID']))

@@ -6,7 +6,11 @@ namespace Bitrix\Disk;
 use Bitrix\Disk\Internal\Access\DownloadAccess;
 use Bitrix\Disk\Integration\TransformerManager;
 use Bitrix\Disk\Internal\Service\AttachedObject\OwnerParametersCodec;
+use Bitrix\Disk\Internal\Repository\Thumbnail\FilePreviewRepository;
+use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Internal\Service\Thumbnail\ThumbnailQueueService;
 use Bitrix\Disk\Internal\Service\UploadCleanup\MarkerService;
+use Bitrix\Disk\Public\Features\VideoThumbnailsFlag;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Internals\AttachedObjectTable;
 use Bitrix\Disk\Internals\Error\ErrorCollection;
@@ -14,6 +18,7 @@ use Bitrix\Disk\Internals\TrackedObjectTable;
 use Bitrix\Disk\Public\Event\OnAfterDeleteAttachedObjectEvent;
 use Bitrix\Disk\Uf\Connector;
 use Bitrix\Disk\Uf\StubConnector;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 use Bitrix\Main\SystemException;
@@ -131,7 +136,8 @@ final class AttachedObject extends Internals\Model
 		{
 			if($this->isEditable)
 			{
-				return true;
+				// The pin frees its author from the right of the entity to edit, not from the access to it.
+				return $this->canRead($userId);
 			}
 
 			// Any reader of the file creates such a pin with a value of a form: only his rights on the file count.
@@ -152,7 +158,8 @@ final class AttachedObject extends Internals\Model
 		//If user who attached object to entity had edit operation, then we will not ask Connector about rights (update)
 		if($this->createdBy && $this->createdBy == $userId)
 		{
-			return true;
+			// But he still has to be let into the entity: he may have been excluded from it since then.
+			return $this->canRead($userId);
 		}
 
 		if(!$this->allowEdit)
@@ -298,7 +305,7 @@ final class AttachedObject extends Internals\Model
 			$file = $model->getObject();
 			if($file && TypeFile::isVideo($file))
 			{
-				if(Loader::includeModule('transformer'))
+				if(Loader::includeModule('transformer') && self::needsVideoConversion($file))
 				{
 					TransformerManager::transformToView($file);
 				}
@@ -310,7 +317,64 @@ final class AttachedObject extends Internals\Model
 			}
 		}
 
+		if ($model instanceof self)
+		{
+			self::enqueueThumbnail($model);
+		}
+
 		return $model;
+	}
+
+	/**
+	 * The conversion the attachment orders ahead of the viewer is skipped under the emergency flag
+	 * of video thumbnails and when the current b_file already has a preview picture (such as the frame
+	 * taken by the browser on upload): the viewer orders its own conversion on an explicit opening.
+	 * A failing check keeps the conversion and never breaks the attachment.
+	 */
+	private static function needsVideoConversion(File $file): bool
+	{
+		try
+		{
+			if (!Feature::isEnabled(VideoThumbnailsFlag::class))
+			{
+				return false;
+			}
+
+			$fileId = (int)$file->getFileId();
+
+			return $fileId <= 0 || !(new FilePreviewRepository())->hasPreviewImage($fileId);
+		}
+		catch (\Throwable $exception)
+		{
+			LoggerFactory::create('thumbnail', feature: 'thumbnail')->error(
+				'Attached video conversion check failed: {message}',
+				['message' => $exception->getMessage(), 'objectId' => $file->getId()],
+			);
+
+			return true;
+		}
+	}
+
+	/**
+	 * Queues a background thumbnail of the attached document or svg. A failure is logged and never breaks
+	 * the attachment.
+	 */
+	private static function enqueueThumbnail(self $attachedObject): void
+	{
+		try
+		{
+			ServiceLocator::getInstance()
+				->get(ThumbnailQueueService::class)
+				->enqueueForAttachment($attachedObject)
+			;
+		}
+		catch (\Throwable $exception)
+		{
+			LoggerFactory::create('thumbnail', feature: 'thumbnail')->error(
+				'Thumbnail of an attachment could not be queued: {message}',
+				['message' => $exception->getMessage(), 'attachedObjectId' => $attachedObject->getId()],
+			);
+		}
 	}
 
 	/**

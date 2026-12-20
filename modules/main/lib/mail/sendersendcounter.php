@@ -105,10 +105,13 @@ class SenderSendCounter
 			"EMAIL" => $email,
 			"CNT" => $increment,
 		);
-		$update = array(
-			"CNT" => new SqlExpression("?# + ?i", "CNT", $increment),
-		);
 
-		Internal\SenderSendCounterTable::mergeData($insert, $update);
+		$entity = Internal\SenderSendCounterTable::getEntity();
+		$updatedCounter = $entity->getConnection()->getType() === 'pgsql'
+			? new SqlExpression('?#.?# + ?i', $entity->getDBTableName(), 'CNT', $increment)
+			: new SqlExpression('?# + ?i', 'CNT', $increment)
+		;
+
+		Internal\SenderSendCounterTable::mergeData($insert, ['CNT' => $updatedCounter]);
 	}
 }

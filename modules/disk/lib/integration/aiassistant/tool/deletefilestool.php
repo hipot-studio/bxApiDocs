@@ -19,7 +19,8 @@ final class DeleteFilesTool extends BaseDiskTool
 			. 'neither an upload request nor a conflict is a request to delete. First call with confirmed=false. '
 			. 'Set confirmed=true only after this same delete_files call returned confirmationRequired with the exact '
 			. 'preview and the user separately confirmed it. deletionType defaults to to_trash; permanent deletion '
-			. 'is irreversible.';
+			. 'is irreversible.'
+			. ' Pass fileIds or files containing a uniqueCode for each file.';
 	}
 
 	public function getInputSchema(): array
@@ -33,6 +34,12 @@ final class DeleteFilesTool extends BaseDiskTool
 					'minItems' => 1,
 					'maxItems' => 100,
 				],
+				'files' => [
+					'type' => 'array',
+					'items' => $this->objectSelectorListSchema('fileId'),
+					'minItems' => 1,
+					'maxItems' => 100,
+				],
 				'deletionType' => [
 					'type' => 'string',
 					'enum' => ['to_trash', 'permanent'],
@@ -43,7 +50,7 @@ final class DeleteFilesTool extends BaseDiskTool
 					'description' => 'Keep false to receive the exact preview and item outcomes; set true only after explicit user confirmation.',
 				],
 			],
-			'required' => ['fileIds', 'confirmed'],
+			'required' => ['confirmed'],
 			'additionalProperties' => false,
 		];
 	}
@@ -51,11 +58,11 @@ final class DeleteFilesTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
-		$fileIds = array_map('intval', (array)($args['fileIds'] ?? []));
+		$selectors = $this->objectSelectorListArg($args, 'fileIds', 'files', 'fileId');
 
 		return $this->getDiskService()->deleteFiles(
 			$userId,
-			$fileIds,
+			$selectors ?? array_map('intval', (array)($args['fileIds'] ?? [])),
 			(string)($args['deletionType'] ?? 'to_trash'),
 			$this->boolArg($args, 'confirmed'),
 		);

@@ -22,9 +22,6 @@ class StructureGate
 	/** @var array<string, int[]> */
 	private array $resolvedNodeIds = [];
 
-	/** @var array<int, int[]> */
-	private array $nodeWithAncestors = [];
-
 	public function isAvailable(): bool
 	{
 		return Loader::includeModule('humanresources');
@@ -69,6 +66,135 @@ class StructureGate
 			$userIds,
 			static fn (int $userId): bool => isset($members[$userId]),
 		));
+	}
+
+	/**
+	 * Items whose structure codes the user is a member of. Resolves the codes of all the items with the same
+	 * reads as a single filterMembers call does, so the number of HR queries does not grow with the items.
+	 *
+	 * @param array<int, AudienceCodeSet> $audiencesByItemId
+	 *
+	 * @return array<int, true>
+	 */
+	public function resolveMemberItemIds(int $userId, array $audiencesByItemId): array
+	{
+		$audiencesByItemId = array_filter(
+			$audiencesByItemId,
+			static fn (AudienceCodeSet $codes): bool => !$codes->namesNoStructure(),
+		);
+		if ($userId <= 0 || $audiencesByItemId === [] || !$this->isAvailable())
+		{
+			return [];
+		}
+
+		$departmentCodes = [];
+		$recursiveCodes = [];
+		foreach ($audiencesByItemId as $codes)
+		{
+			$departmentCodes += array_fill_keys($codes->departmentCodes, true);
+			$recursiveCodes += array_fill_keys($codes->recursiveDepartmentCodes, true);
+		}
+
+		$nodeService = Container::getNodeService();
+		$nodeIdsByCode = $nodeService->getNodeIdsGroupedByAccessCode(
+			array_keys($departmentCodes + $recursiveCodes),
+		);
+
+		$roots = [];
+		foreach (array_keys($recursiveCodes) as $code)
+		{
+			$roots += array_fill_keys(array_map('intval', $nodeIdsByCode[$code] ?? []), true);
+		}
+		$descendantsByRoot = $roots === [] ? [] : $this->groupDescendantsByRoot(
+			$nodeService->findChildrenByNodeIds(
+				nodeIds: array_keys($roots),
+				depthLevel: DepthLevel::FULL,
+			),
+			$roots,
+		);
+
+		$candidatesByItemId = [];
+		$allCandidates = [];
+		foreach ($audiencesByItemId as $itemId => $codes)
+		{
+			$candidates = [];
+			foreach ($codes->departmentCodes as $code)
+			{
+				$candidates += array_fill_keys(array_map('intval', $nodeIdsByCode[$code] ?? []), true);
+			}
+			foreach ($codes->recursiveDepartmentCodes as $code)
+			{
+				foreach ($nodeIdsByCode[$code] ?? [] as $rootId)
+				{
+					$candidates += $descendantsByRoot[(int)$rootId] ?? [];
+				}
+			}
+			$candidatesByItemId[$itemId] = $candidates;
+			$allCandidates += $candidates;
+		}
+		if ($allCandidates === [])
+		{
+			return [];
+		}
+
+		$nodeIds = $nodeService->findAllByIds(array_keys($allCandidates))->getIds();
+		if ($nodeIds === [])
+		{
+			return [];
+		}
+
+		$userNodes = array_fill_keys(
+			Container::getNodeMemberService()->findAllByEntityIds(
+				entityIds: [$userId],
+				nodeIds: $nodeIds,
+				withVirtualUsers: false,
+			)->getNodeIds(),
+			true,
+		);
+
+		$granted = [];
+		foreach ($candidatesByItemId as $itemId => $candidates)
+		{
+			if (array_intersect_key($candidates, $userNodes) !== [])
+			{
+				$granted[$itemId] = true;
+			}
+		}
+
+		return $granted;
+	}
+
+	/**
+	 * Splits one descendants read of several roots back by root, walking the parents within the read.
+	 *
+	 * @param iterable<\Bitrix\HumanResources\Item\Node> $descendants
+	 * @param array<int, true> $roots
+	 *
+	 * @return array<int, array<int, true>>
+	 */
+	private function groupDescendantsByRoot(iterable $descendants, array $roots): array
+	{
+		$parents = [];
+		foreach ($descendants as $node)
+		{
+			$parents[(int)$node->id] = (int)$node->parentId;
+		}
+
+		$byRoot = [];
+		foreach (array_keys($parents) as $nodeId)
+		{
+			$visited = [];
+			for ($current = $nodeId; $current > 0 && !isset($visited[$current]); $current = $parents[$current] ?? 0)
+			{
+				$visited[$current] = true;
+				if (isset($roots[$current]))
+				{
+					$byRoot[$current][$nodeId] = true;
+				}
+			}
+		}
+
+		return $byRoot;
 	}
 
 	public function filterDepartmentMembers(array $userIds, array $codes): array
@@ -148,7 +274,9 @@ class StructureGate
 			return [];
 		}
 
-		$grouped = $this->callLiveHr(fn () => $this->nodeService()->getNodeIdsGroupedByAccessCode($departmentCodes));
+		$grouped = $this->callLiveHr(
+			fn () => $this->nodeService()->getNodeIdsGroupedByAccessCode($departmentCodes),
+		);
 
 		$map = [];
 		foreach ($departmentCodes as $code)
@@ -166,7 +294,6 @@ class StructureGate
 	 */
 	public function confirmDepartmentCodes(int $userId, array $nodeIdsByCode): array
 	{
-		$this->nodeWithAncestors = [];
 		$nodeIdsByCode = array_filter($nodeIdsByCode, static fn (array $nodeIds): bool => $nodeIds !== []);
 		if ($userId <= 0 || $nodeIdsByCode === [] || !$this->isAvailable())
 		{
@@ -332,21 +459,7 @@ class StructureGate
 	 */
 	private function withAncestors(array $nodeIds): array
 	{
-		$scope = [];
-		foreach ($nodeIds as $nodeId)
-		{
-			$this->nodeWithAncestors[$nodeId] ??= array_merge(
-				[$nodeId],
-				$this->callLiveHr(fn () => $this->nodeService()->findParentsByNodeId(
-					$nodeId,
-					[NodeEntityType::DEPARTMENT],
-					DepthLevel::FULL,
-				))?->getIds() ?? [],
-			);
-			$scope += array_fill_keys($this->nodeWithAncestors[$nodeId], true);
-		}
-
-		return $scope;
+		return $this->callLiveHr(fn () => $this->ancestorsReader()->readWithAncestors($nodeIds));
 	}
 
 	private function callLiveHr(callable $operation): mixed
@@ -369,6 +482,11 @@ class StructureGate
 	protected function nodeMemberService(): \Bitrix\HumanResources\Public\Service\NodeMemberService
 	{
 		return Container::getNodeMemberService();
+	}
+
+	protected function ancestorsReader(): DepartmentAncestorsReader
+	{
+		return new DepartmentAncestorsReader();
 	}
 
 	private function nodeCacheKey(AudienceCodeSet $codes): string

@@ -4,16 +4,22 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Internal\Service\HtmlEditor;
 
+use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\File;
+use Bitrix\Disk\Internal\Service\UnifiedLink\BaseObjectResolver;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionOutcome;
+use Bitrix\Disk\Internal\Service\Quota\PersonalQuotaService;
+use Bitrix\Disk\Internal\Service\Quota\UsageNotReadyException;
 use Bitrix\Disk\Internals\ObjectTable;
+use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Main\Application;
 use Bitrix\Main\Data\Storage\PersistentStorageInterface;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\Event;
 use Bitrix\Main\Result;
+use Throwable;
 
 final class AiLockService
 {
@@ -27,14 +33,17 @@ final class AiLockService
 
 	private readonly PersistentStorageInterface $storage;
 	private readonly \Closure $clock;
+	private ?PersonalQuotaService $quotaService;
 
 	public function __construct(
 		?PersistentStorageInterface $storage = null,
 		?callable $clock = null,
+		?PersonalQuotaService $quotaService = null,
 	)
 	{
 		$this->storage = $storage ?? ServiceLocator::getInstance()->get(PersistentStorageInterface::class);
 		$this->clock = $clock !== null ? $clock(...) : static fn(): int => time();
+		$this->quotaService = $quotaService;
 	}
 
 	public static function isValidOperationId(string $operationId): bool
@@ -63,16 +72,39 @@ final class AiLockService
 			return $this->error(self::ERROR_INVALID_OPERATION);
 		}
 
+		// The used size of a personal disk that was never counted is counted here, before the row of
+		// the file is locked: the count walks the whole version history of the disk, and the section
+		// below judges the quota by a ready counter only.
+		if (!(new AuditTransaction(Application::getConnection()))->canStartRootTransaction())
+		{
+			return $this->error(self::ERROR_UNAVAILABLE);
+		}
+		$preparedUsage = $this->prepareQuotaUsage($fileId, $userId, $attachedObjectId, $uniqueCode);
+
 		return $this->mutate($fileId, function (int $realFileId, AuditTransaction $transaction) use (
 			$userId,
 			$chatId,
 			$operationId,
 			$attachedObjectId,
 			$uniqueCode,
+			$preparedUsage,
 		): Result {
+			$access = $this->resolveAccess($realFileId, $userId, $attachedObjectId, $uniqueCode);
+			if ($access instanceof Result)
+			{
+				return $access;
+			}
+			[$file, $securityContext, $attachedObject] = $access;
+			$availabilityService = new AvailabilityService();
+
 			$current = $this->read($realFileId);
 			if ($current !== null)
 			{
+				if (!$availabilityService->canEdit($file, $securityContext, $attachedObject))
+				{
+					return $this->error('access_denied');
+				}
+
 				return $current['operationId'] === $operationId
 					&& $current['chatId'] === $chatId
 					&& $current['userId'] === $userId
@@ -80,22 +112,17 @@ final class AiLockService
 					: $this->error(self::ERROR_LOCKED);
 			}
 
-			$file = File::loadById($realFileId);
-			if (!$file)
+			try
 			{
-				return $this->error('access_denied');
+				$availability = $this->getQuotaService()->runWithPreparedUsage(
+					static fn(): Result => $availabilityService->validate($file, $securityContext, $attachedObject),
+					$preparedUsage,
+				);
 			}
-			if ($uniqueCode !== null && !hash_equals((string)$file->getUniqueCode(), $uniqueCode))
+			catch (UsageNotReadyException)
 			{
-				return $this->error('access_denied');
+				return $this->error(self::ERROR_UNAVAILABLE);
 			}
-			$source = (new SourceResolver())->resolve($file, $userId, $attachedObjectId, $uniqueCode !== null);
-			if (!$source->isSuccess())
-			{
-				return $source;
-			}
-			$data = $source->getData();
-			$availability = (new AvailabilityService())->validate($file, $data['securityContext'], $data['attachedObject']);
 			if (!$availability->isSuccess())
 			{
 				return $availability;
@@ -114,6 +141,88 @@ final class AiLockService
 
 			return (new Result())->setData(['changed' => true, 'aiLock' => $this->toSnapshot($lock)]);
 		});
+	}
+
+	/**
+	 * Counts the used size of the personal disk the file is written into when the quota would have
+	 * to aggregate it, for a request that may lock the file at all: no AI lock yet, edit access.
+	 * The cheap question goes first, so a ready counter or an unapplied quota costs no access check.
+	 * A count that broke leaves nothing prepared, and the section refuses as retryable.
+	 *
+	 * @return array<int, int>
+	 */
+	private function prepareQuotaUsage(int $fileId, int $userId, ?int $attachedObjectId, ?string $uniqueCode): array
+	{
+		try
+		{
+			$file = $fileId > 0 ? File::loadById($fileId) : null;
+			if (!$file)
+			{
+				return [];
+			}
+			$quotaService = $this->getQuotaService();
+			$ownerId = $quotaService->findOwnerOfUncountedUsage($file->getRealObject()?->getStorage());
+			$realFileId = (int)$file->getRealObjectId();
+			if ($ownerId === null || $this->read($realFileId) !== null)
+			{
+				return [];
+			}
+			$access = $this->resolveAccess($realFileId, $userId, $attachedObjectId, $uniqueCode);
+			if ($access instanceof Result)
+			{
+				return [];
+			}
+			[$realFile, $securityContext, $attachedObject] = $access;
+			if (!(new AvailabilityService())->canEdit($realFile, $securityContext, $attachedObject))
+			{
+				return [];
+			}
+
+			return $quotaService->prepareUsage($ownerId);
+		}
+		catch (Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return [];
+		}
+	}
+
+	/**
+	 * @return array{0: File, 1: SecurityContext, 2: AttachedObject|null}|Result
+	 */
+	private function resolveAccess(
+		int $realFileId,
+		int $userId,
+		?int $attachedObjectId,
+		?string $uniqueCode,
+	): array|Result
+	{
+		$file = File::loadById($realFileId);
+		if (!$file || ($uniqueCode !== null && !AvailabilityService::matchesUniqueCode($file, $uniqueCode)))
+		{
+			return $this->error('access_denied');
+		}
+		$attachedObject = $attachedObjectId === null
+			? null
+			: BaseObjectResolver::resolveAttachedObject($file, AttachedObject::loadById($attachedObjectId, ['OBJECT']))
+		;
+		$securityContext = (new AvailabilityService())->getFreshSecurityContext($file, $userId, $uniqueCode !== null);
+		if ($securityContext === null || ($attachedObjectId !== null && $attachedObject === null))
+		{
+			return $this->error('access_denied');
+		}
+		if ($attachedObject?->isSpecificVersion())
+		{
+			return $this->error('historical_version_not_editable');
+		}
+
+		return [$file, $securityContext, $attachedObject];
+	}
+
+	private function getQuotaService(): PersonalQuotaService
+	{
+		return $this->quotaService ??= ServiceLocator::getInstance()->get(PersonalQuotaService::class);
 	}
 
 	public function removeMatching(int $fileId, int $chatId, string $operationId): Result

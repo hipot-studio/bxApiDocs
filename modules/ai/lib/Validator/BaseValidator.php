@@ -3,6 +3,8 @@
 namespace Bitrix\AI\Validator;
 
 use Bitrix\AI\Exception\ValidateException;
+use Bitrix\AI\Model\EmojiTextLimit;
+use Bitrix\AI\Model\EmojiTextStorage;
 use Bitrix\Main\Localization\Loc;
 
 class BaseValidator
@@ -68,6 +70,21 @@ class BaseValidator
 		{
 			throw new ValidateException(
 				$fieldName, Loc::getMessage('AI_VALIDATOR_STRING_SHOULD_BE_LARGER') . $len
+			);
+		}
+	}
+
+	/**
+	 * Checks the value as it will be stored: on a utf8mb3 connection every emoji takes 10 characters.
+	 *
+	 * @throws ValidateException
+	 */
+	public function fitsStorage(string $str, EmojiTextLimit $limit, string $fieldName): void
+	{
+		if (!EmojiTextStorage::fits($str, $limit))
+		{
+			throw new ValidateException(
+				$fieldName, Loc::getMessage('AI_VALIDATOR_STRING_TOO_LONG_FOR_STORAGE')
 			);
 		}
 	}

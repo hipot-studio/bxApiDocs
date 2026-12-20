@@ -5,7 +5,6 @@ namespace Bitrix\Disk\Controller;
 
 use Bitrix\Disk\Controller\Restrictions\SectionAccessTrait;
 use Bitrix\Disk\Internal\Service\Restrictions\ExtensionListNormalizer;
-use Bitrix\Disk\Internal\Service\Restrictions\FormatPolicyRuleService;
 use Bitrix\Disk\Internal\Service\Restrictions\FormatPolicyStorage;
 use Bitrix\Disk\Internal\Service\Restrictions\FormatPresetMap;
 use Bitrix\Disk\Public\Enum\RestrictionPolicy;
@@ -29,13 +28,12 @@ class Restrictions extends Controller
 {
 	use SectionAccessTrait;
 
-	public const ERROR_INVALID_PRESETS = FormatPolicyRuleService::ERROR_INVALID_PRESETS;
+	public const ERROR_INVALID_PRESETS = 'INVALID_PRESETS';
 
 	protected FormatPolicyStorage $policyStorage;
 	protected ExtensionListNormalizer $extensionListNormalizer;
 	protected FormatPresetMap $presetMap;
 	protected RestrictionsAvailabilityProvider $availabilityProvider;
-	protected FormatPolicyRuleService $ruleService;
 
 	public function __construct(?Request $request = null)
 	{
@@ -47,12 +45,11 @@ class Restrictions extends Controller
 		$this->extensionListNormalizer = $serviceLocator->get(ExtensionListNormalizer::class);
 		$this->presetMap = $serviceLocator->get(FormatPresetMap::class);
 		$this->availabilityProvider = $serviceLocator->get('disk.restrictionsAvailabilityProvider');
-		$this->ruleService = $serviceLocator->get(FormatPolicyRuleService::class);
 	}
 
 	/**
-	 * Returns the saved policy, the reference book of presets, the availability of restrictions on
-	 * this portal, whether the private rules may address departments and teams and how many of them it may have.
+	 * Returns the saved policy, the reference book of presets and the availability of restrictions on
+	 * this portal.
 	 *
 	 * @return array
 	 */
@@ -63,9 +60,6 @@ class Restrictions extends Controller
 			'policy' => $this->policyStorage->read(),
 			'presetMap' => $this->buildPresetMap(),
 			'availability' => $this->availabilityProvider->getState(RestrictionPolicy::Formats)->value,
-			'departmentsAvailable' => $this->ruleService->areDepartmentsAvailable(),
-			'teamsAvailable' => $this->ruleService->areTeamsAvailable(),
-			'rulesLimit' => $this->ruleService->getRulesLimit(),
 		];
 	}
 
@@ -91,7 +85,7 @@ class Restrictions extends Controller
 		}
 
 		$extensionsResult = $this->extensionListNormalizer->normalize($extensions);
-		$presetsResult = $this->ruleService->normalizePresets($presets);
+		$presetsResult = $this->normalizePresets($presets);
 
 		if (!$extensionsResult->isSuccess() || !$presetsResult->isSuccess())
 		{
@@ -105,7 +99,7 @@ class Restrictions extends Controller
 			'policy' => $this->policyStorage->save(
 				$extensionsResult->getData()['extensions'],
 				$presetsResult->getData()['presets'],
-				FormatPolicyRuleService::readFlag($blockNoExtension),
+				self::readFlag($blockNoExtension),
 			),
 		];
 	}
@@ -118,6 +112,73 @@ class Restrictions extends Controller
 	protected function getRestrictionsUnavailableMessage(): string
 	{
 		return (string)Loc::getMessage('DISK_RESTRICTIONS_ERROR_UNAVAILABLE');
+	}
+
+	/**
+	 * Keeps only the preset ids known to the module: an unknown preset is reported instead of being
+	 * dropped silently, so the interface never saves a set it will not get back.
+	 */
+	protected function normalizePresets(array $rawPresets): Result
+	{
+		$result = new Result();
+		$knownIds = array_column($this->presetMap->getAll(), 'id');
+		$presets = [];
+		$unknownPresets = [];
+
+		foreach ($rawPresets as $position => $rawPreset)
+		{
+			if (!is_scalar($rawPreset))
+			{
+				$rejected = ExtensionListNormalizer::describeRejectedItem($position, $rawPreset);
+				$unknownPresets[$rejected] = $rejected;
+
+				continue;
+			}
+
+			$preset = trim((string)$rawPreset);
+			if ($preset === '')
+			{
+				continue;
+			}
+
+			if (in_array($preset, $knownIds, true))
+			{
+				$presets[$preset] = $preset;
+			}
+			else
+			{
+				$unknownPresets[$preset] = $preset;
+			}
+		}
+
+		if (!empty($unknownPresets))
+		{
+			return $result->addError(new Error(
+				'The list contains unknown presets.',
+				self::ERROR_INVALID_PRESETS,
+				['presets' => array_values($unknownPresets)],
+			));
+		}
+
+		return $result->setData(['presets' => array_values($presets)]);
+	}
+
+	/**
+	 * Reads a flag the way the interface may send it: a boolean, a number or a string of a form.
+	 */
+	protected static function readFlag(mixed $value): bool
+	{
+		if (is_bool($value))
+		{
+			return $value;
+		}
+
+		if (is_int($value))
+		{
+			return $value === 1;
+		}
+
+		return is_string($value) && in_array(mb_strtolower(trim($value)), ['1', 'true', 'y', 'yes'], true);
 	}
 
 	protected function buildPresetMap(): array

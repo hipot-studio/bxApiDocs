@@ -5,13 +5,15 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die;
 }
 
-use Bitrix\Intranet\Internal\Provider\AnnualSummary\FeatureProvider;
-use Bitrix\Intranet\Internal\Service\AnnualSummary\Visibility;
 use Bitrix\Intranet\License\Notification;
+use Bitrix\Intranet\Public\Provider\AnnualSummary\CardsProvider;
+use Bitrix\Intranet\Public\Service\AnnualSummary\Visibility;
 use Bitrix\Main\Application;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\Contract\Controllerable;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\ModuleManager;
+use Bitrix\Main\Loader;
 
 class IntranetNotifyPanelComponent extends \CBitrixComponent implements Controllerable
 {
@@ -20,6 +22,20 @@ class IntranetNotifyPanelComponent extends \CBitrixComponent implements Controll
 		if (ModuleManager::isModuleInstalled('bitrix24'))
 		{
 			return;
+		}
+
+		$this->arResult['ANNUAL_SUMMARY'] = false;
+		try
+		{
+			$this->arResult['ANNUAL_SUMMARY'] = (new Visibility((int)CurrentUser::get()->getId()))->canForceShow();
+			if ($this->arResult['ANNUAL_SUMMARY'])
+			{
+				$this->arResult['ANNUAL_SUMMARY_CARDS'] = CardsProvider::getSignedCards((int)CurrentUser::get()->getId());
+			}
+		}
+		catch (\Throwable)
+		{
+			$this->arResult['ANNUAL_SUMMARY'] = false;
 		}
 
 		$this->includeComponentTemplate();
@@ -34,15 +50,38 @@ class IntranetNotifyPanelComponent extends \CBitrixComponent implements Controll
 		];
 
 		$request = Application::getInstance()->getContext()->getRequest();
+		$this->arResult['AI_LIMITS_PERSONAL_URL'] = '';
+		if (
+			(
+				$request->getQuery('AI_LIMITS_POPUP') === 'Y'
+				|| $request->getQuery('AI_LIMITS_WIDGET') === 'Y'
+			)
+			&& !ModuleManager::isModuleInstalled('bitrix24')
+			&& Loader::includeModule('vibecodeconnector')
+		)
+		{
+			$personalLimitsUrl = (new \Bitrix\Vibecodeconnector\Public\Provider\AiLimits\AiLimitsUrlProvider())->getPersonalUrl();
+			if (
+				$personalLimitsUrl !== ''
+				&& ServiceLocator::getInstance()
+					->get(\Bitrix\Vibecodeconnector\Public\Provider\AiLimits\AiLimitsWidgetProvider::class)
+					->isPersonalEligible()
+			)
+			{
+				$this->arResult['AI_LIMITS_PERSONAL_URL'] = $personalLimitsUrl;
+			}
+		}
+		$this->arResult['COWORK_ADMIN_LINK'] = $request->getQuery('COWORK_ADMIN') === 'Y'
+			&& !ModuleManager::isModuleInstalled('bitrix24')
+			&& Loader::includeModule('vibecodeconnector')
+			&& class_exists(\Bitrix\Vibecodeconnector\Public\Service\EmbedScreenAvailability::class)
+			&& (new \Bitrix\Vibecodeconnector\Public\Service\EmbedScreenAvailability())
+				->isCoworkAdminAvailable((int)CurrentUser::get()->getId())
+		;
 		$this->arResult['FEATURE'] = [
 			'PROMOTER' => $request->get('feature_promoter') ?? '',
 			'ID' => $request->get('feature_promoter_by_id') ?? '',
 		];
-
-		if ((new Visibility(CurrentUser::get()->getId()))->canForceShow())
-		{
-			$this->arResult['annualSummary'] = $this->getAnnualSummaryData();
-		}
 
 		return parent::onPrepareComponentParams($arParams);
 	}
@@ -83,16 +122,5 @@ class IntranetNotifyPanelComponent extends \CBitrixComponent implements Controll
 	public function setLicenseNotifyConfigAction(string $type): void
 	{
 		(new Notification\Popup())->saveShowConfiguration($type);
-	}
-
-	private function getAnnualSummaryData(): array
-	{
-		$annualSummary = new FeatureProvider();
-		$annualSummaryData = $annualSummary->getTop();
-
-		return [
-			'features' => $annualSummaryData['topFeatures'],
-			'options' => $annualSummaryData['options'],
-		];
 	}
 }

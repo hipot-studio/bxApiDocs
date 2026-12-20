@@ -44,6 +44,8 @@ class GroupStepper extends Stepper
 			return false;
 		}
 
+		$this->requireSocialnetworkModule();
+
 		try
 		{
 			$queue = $this->getQueue();
@@ -107,6 +109,10 @@ class GroupStepper extends Stepper
 				$this->saveQueueOption($queueOption);
 			}
 
+			$roleIdMap = $queueOption['roleIdMap'] ?? [];
+			$roleIdMap = is_array($roleIdMap) ? $roleIdMap : [];
+			$accessCodeMapper = new GroupAccessCodeMapper($groupId, $copiedGroupId, $roleIdMap);
+
 			$sourceFileIds = $this->getFileIds($rootFolder);
 			$count = count($sourceFileIds);
 			$fileIds = [];
@@ -156,7 +162,7 @@ class GroupStepper extends Stepper
 					{
 						$this->setFileRights(
 							$groupId, $copiedGroupId, $file, $copiedFile,
-							$queueOption['auditOperationId'], $executiveUserId,
+							$queueOption['auditOperationId'], $executiveUserId, $accessCodeMapper,
 						);
 						$mapIdsCopiedFiles[$fileId] = (int)$copiedFile->getId();
 					}
@@ -186,6 +192,11 @@ class GroupStepper extends Stepper
 			$this->deleteQueueOption();
 			return false;
 		}
+	}
+
+	protected function requireSocialnetworkModule(): void
+	{
+		Loader::requireModule('socialnetwork');
 	}
 
 	private function onAfterCopy(array $queueOption)
@@ -265,8 +276,10 @@ class GroupStepper extends Stepper
 		BaseObject $copiedFile,
 		?string $operationId = null,
 		?int $executiveUserId = null,
+		?GroupAccessCodeMapper $accessCodeMapper = null,
 	): void
 	{
+		$accessCodeMapper ??= new GroupAccessCodeMapper($groupId, $copiedGroupId);
 		$rightsManager = Driver::getInstance()->getRightsManager();
 
 		$sourceRights = $rightsManager->getSpecificRights($sourceFile);
@@ -278,11 +291,13 @@ class GroupStepper extends Stepper
 
 			$right['OBJECT_ID'] = $copiedFile->getId();
 
-			$right['ACCESS_CODE'] = $this->prepareAccessCodeByCopiedGroup(
-				$groupId,
-				$copiedGroupId,
-				$right['ACCESS_CODE']
-			);
+			$accessCode = $accessCodeMapper->map($right['ACCESS_CODE']);
+			if ($accessCode === null)
+			{
+				continue;
+			}
+
+			$right['ACCESS_CODE'] = $accessCode;
 
 			$newRights[] = $right;
 		}
@@ -329,24 +344,6 @@ class GroupStepper extends Stepper
 
 			return true;
 		});
-	}
-
-	private function prepareAccessCodeByCopiedGroup(
-		int $groupId,
-		int $copiedGroupId,
-		string $accessCode
-	): string
-	{
-		if (mb_substr($accessCode, 0, 2) === 'SG')
-		{
-			[$code,] = explode('_', $accessCode);
-			if ($groupId == mb_substr($code, 2))
-			{
-				$accessCode = str_replace($groupId, $copiedGroupId, $accessCode);
-			}
-		}
-
-		return $accessCode;
 	}
 
 	private function getOffset(?Folder $targetRootFolder): int

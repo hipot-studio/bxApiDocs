@@ -17,11 +17,13 @@ final readonly class CatalogShareState
 	/**
 	 * @param list<CatalogShareParticipant> $users
 	 * @param list<CatalogShareParticipant> $departments
+	 * @param array{mode: string}|null $external
 	 */
 	public function __construct(
 		public string $audience,
 		public array $users,
 		public array $departments,
+		public ?array $external = null,
 	) {
 	}
 
@@ -29,12 +31,13 @@ final readonly class CatalogShareState
 	 * @return array{
 	 *     audience: string,
 	 *     users: list<array{id: string, name: string}>,
-	 *     departments: list<array{id: string, name: string}>
+	 *     departments: list<array{id: string, name: string}>,
+	 *     external?: array{mode: string}
 	 * }
 	 */
 	public function toArray(): array
 	{
-		return [
+		$state = [
 			'audience' => $this->audience,
 			'users' => array_map(
 				static fn(CatalogShareParticipant $participant): array => $participant->toArray(),
@@ -45,5 +48,11 @@ final readonly class CatalogShareState
 				$this->departments,
 			),
 		];
+		if ($this->external !== null)
+		{
+			$state['external'] = $this->external;
+		}
+
+		return $state;
 	}
 }

@@ -879,6 +879,11 @@ class CIMEvent
 
 		$accessProvider = new \Bitrix\Im\Access\ChatAuthProvider;
 		$accessProvider->deleteByUser($ID);
+		$indexService = \Bitrix\Main\DI\ServiceLocator::getInstance()
+			->get(IM\V2\Integration\Search\IndexService::class)
+		;
+		$postAddresses = [];
+		$isAuthorMessageDeletionSuccessful = true;
 
 		if (count($arChat) > 0)
 		{
@@ -899,10 +904,38 @@ class CIMEvent
 		}
 		else
 		{
+			try
+			{
+				$postAddresses = $indexService->captureAuthorPostAddresses($ID);
+			}
+			catch (\Throwable)
+			{
+				(new IM\V2\Logger('message-search-index'))->log(
+					'Author post metadata capture failed; post search removal was not submitted',
+				);
+			}
+
 			self::deletePinsOnMessagesOfAuthor($ID);
 
 			$strSQL = "DELETE FROM b_im_message WHERE AUTHOR_ID = ".$ID;
-			$DB->Query($strSQL, true);
+			try
+			{
+				$isAuthorMessageDeletionSuccessful = $DB->Query($strSQL, true) !== false;
+			}
+			catch (\Throwable $exception)
+			{
+				(new IM\V2\Logger('message-search-index'))->log(
+					'Authored-message deletion threw; author and post search removal was not submitted',
+				);
+
+				throw $exception;
+			}
+			if (!$isAuthorMessageDeletionSuccessful)
+			{
+				(new IM\V2\Logger('message-search-index'))->log(
+					'Authored-message deletion failed; author and post search removal was not submitted',
+				);
+			}
 
 			$strSQL = "DELETE FROM b_im_relation WHERE USER_ID =".$ID;
 			$DB->Query($strSQL, true);
@@ -910,10 +943,10 @@ class CIMEvent
 			IM\V2\Link\Url\UrlCollection::deleteByAuthorsIds([$ID]);
 		}
 
-		\Bitrix\Main\DI\ServiceLocator::getInstance()
-			->get(IM\V2\Integration\Search\IndexService::class)
-			->onPortalUserDeleted($ID, $arChat)
-		;
+		if ($isAuthorMessageDeletionSuccessful)
+		{
+			$indexService->onPortalUserDeleted($ID, $arChat, $postAddresses);
+		}
 
 		\Bitrix\Im\Bot::unRegister(['BOT_ID' => $ID]);
 

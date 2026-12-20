@@ -109,6 +109,19 @@ class ImageReference
 		return $this->fileId;
 	}
 
+	/**
+	 * Returns base64 data without the data: prefix, null for url and Disk references.
+	 */
+	public function getBase64Data(): ?string
+	{
+		return $this->base64Data;
+	}
+
+	public function getMimeType(): string
+	{
+		return $this->mimeType;
+	}
+
 	public function toApiUrl(int $userId): string
 	{
 		if ($this->url !== null)

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Internal\Service\Catalog\Access;
 
+use Bitrix\Main\Application;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatMembershipService;
@@ -14,7 +15,7 @@ final class AccessChangeHandler
 		private readonly AppChatMembershipService $membershipService = new AppChatMembershipService(),
 	) {}
 
-	public function handle(CatalogItem $item): void
+	public function handle(CatalogItem $item, array $revokedCodes = []): void
 	{
 		if ($item->getType() !== CatalogItemType::Application)
 		{
@@ -37,6 +38,14 @@ final class AccessChangeHandler
 		catch (\Throwable $exception)
 		{
 			$this->logAppChatFailure($item, $exception, 'the owner was not subscribed');
+		}
+
+		if ($revokedCodes !== [])
+		{
+			Application::getInstance()->addBackgroundJob(
+				[$this->membershipService, 'removeRevokedMembers'],
+				[(int)$item->getId(), $revokedCodes],
+			);
 		}
 	}
 

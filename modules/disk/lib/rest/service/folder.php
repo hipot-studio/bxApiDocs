@@ -291,7 +291,7 @@ final class Folder extends BaseObject
 
 		$securityContext = $folder->getStorage()->getCurrentUserSecurityContext();
 		$rightsManager = Disk\Driver::getInstance()->getRightsManager();
-		if (!$folder->canShare($securityContext) || !$rightsManager->isValidTaskName($taskName))
+		if (!$folder->canShare($securityContext) || !$rightsManager->isValidSharingTaskName($taskName))
 		{
 			throw new AccessException;
 		}

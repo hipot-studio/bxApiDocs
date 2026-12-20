@@ -351,6 +351,9 @@ class MainUfListComponent extends ConfigComponent
 
 	protected function getFieldColumns(array $field): array
 	{
+		global $USER_FIELD_MANAGER;
+		$userType = $USER_FIELD_MANAGER->GetUserType($field['USER_TYPE_ID']);
+
 		$field = array_map(static function($value) {
 			if(is_array($value))
 			{
@@ -380,10 +383,10 @@ class MainUfListComponent extends ConfigComponent
 			$columns['EDIT_FORM_LABEL'] = '<a href="'.htmlspecialcharsbx($detailUrl->getLocator()).'">'.$field['EDIT_FORM_LABEL'].'</a>';
 		}
 
-		$userTypes = $this->getUserTypes();
-		if(isset($userTypes[$field['USER_TYPE_ID']]))
+		$description = $userType['DESCRIPTION'] ?? null;
+		if (is_string($description) && $description !== '')
 		{
-			$columns['USER_TYPE_ID'] = $userTypes[$field['USER_TYPE_ID']]['DESCRIPTION'];
+			$columns['USER_TYPE_ID'] = htmlspecialcharsbx($description);
 		}
 
 		foreach($this->getBooleanInputNames() as $inputName)

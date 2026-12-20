@@ -26,6 +26,11 @@ final readonly class BalanceValue
 		return $this->compare($other) > 0;
 	}
 
+	public function isEqualTo(self $other): bool
+	{
+		return $this->compare($other) === 0;
+	}
+
 	private function compare(self $other): int
 	{
 		[$negative, $integer, $fraction] = $this->normalizedParts();

@@ -7,14 +7,47 @@ namespace Bitrix\Disk\Internal\Service\HtmlEditor;
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\Configuration;
 use Bitrix\Disk\File;
+use Bitrix\Disk\Internal\Repository\UnifiedLinkAccessRepository;
 use Bitrix\Disk\Internal\Service\HtmlViewerPolicy;
 use Bitrix\Disk\Internal\Service\Restrictions\EditingRestrictionResolver;
+use Bitrix\Disk\Security\DiskSecurityContext;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 
 final class AvailabilityService
 {
+	public static function matchesUniqueCode(File $file, string $uniqueCode): bool
+	{
+		return $uniqueCode !== '' && hash_equals((string)$file->getUniqueCode(), $uniqueCode);
+	}
+
+	public function getFreshSecurityContext(
+		File $file,
+		int $userId,
+		bool $shouldCheckUnifiedLink,
+	): ?SecurityContext
+	{
+		$securityContext = $file->getStorage()?->getProxyType()->getSecurityContextByUser($userId);
+		if ($securityContext instanceof DiskSecurityContext)
+		{
+			if ($shouldCheckUnifiedLink)
+			{
+				UnifiedLinkAccessRepository::forgetCachedLevel((int)$file->getId());
+			}
+			$securityContext->checkUnifiedLink($shouldCheckUnifiedLink);
+		}
+
+		return $securityContext;
+	}
+
+	public function canEdit(File $file, SecurityContext $securityContext, ?AttachedObject $attachedObject): bool
+	{
+		return !$file->isDeleted()
+			&& ($file->canUpdate($securityContext) || $attachedObject?->canUpdate($securityContext->getUserId()))
+		;
+	}
+
 	public function validate(
 		File $file,
 		SecurityContext $securityContext,
@@ -25,14 +58,7 @@ final class AvailabilityService
 		{
 			return $this->error('feature_disabled');
 		}
-		if ($file->isDeleted())
-		{
-			return $this->error('access_denied');
-		}
-		if (
-			!$file->canUpdate($securityContext)
-			&& !($attachedObject && $attachedObject->canUpdate($securityContext->getUserId()))
-		)
+		if (!$this->canEdit($file, $securityContext, $attachedObject))
 		{
 			return $this->error('access_denied');
 		}

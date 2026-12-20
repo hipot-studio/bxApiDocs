@@ -24,16 +24,29 @@ final class SenderAvatarService
 
 	private \Closure $canManage;
 	private \Closure $currentUserId;
+	private \Closure $rememberWitness;
 
+	/**
+	 * @param \Closure|null $rememberWitness fn(string $email, int $mailboxId, int $messageId): void - stores the
+	 *                                       message the photo was uploaded from as its grounding message.
+	 */
 	public function __construct(
 		private readonly ExternalSenderResolver $resolver,
 		private readonly SenderAvatarResourceService $resources = new SenderAvatarResourceService(),
 		?\Closure $canManage = null,
 		?\Closure $currentUserId = null,
+		?\Closure $rememberWitness = null,
 	)
 	{
 		$this->canManage = $canManage ?? MailAccess::hasCurrentUserAccessToSenderAvatarManagement(...);
 		$this->currentUserId = $currentUserId ?? static fn(): int => (int)CurrentUser::get()?->getId();
+		$this->rememberWitness = $rememberWitness
+			?? static function (string $email, int $mailboxId, int $messageId): void {
+				(new SenderAvatarMessageIndex())->remember([
+					['email' => $email, 'mailboxId' => $mailboxId, 'messageId' => $messageId],
+				]);
+			}
+		;
 	}
 
 	public function save(int $messageId, SenderAvatarChange $change, string $accessToken = ''): Result
@@ -54,6 +67,7 @@ final class SenderAvatarService
 			return $this->failure(SenderAvatarResourceService::ERROR_ACCESS_DENIED);
 		}
 		$email = $resolved->getData()['email'];
+		$mailboxId = (int)($resolved->getData()['mailboxId'] ?? 0);
 		$resourceId = null;
 		$committed = false;
 		$transactionStarted = false;
@@ -128,6 +142,10 @@ final class SenderAvatarService
 			$connection->commitTransaction();
 			$transactionStarted = false;
 			$committed = true;
+			if ($change->operation === SenderAvatarChange::OPERATION_REPLACE)
+			{
+				$this->rememberUploadMessage($email, $mailboxId, $messageId);
+			}
 
 			return (new Result())->setData([
 				'email' => $email,
@@ -336,6 +354,23 @@ final class SenderAvatarService
 			{
 				throw $exception;
 			}
+		}
+	}
+
+	/**
+	 * The message the photo was chosen in is a live incoming message of the address that the user reads, so the
+	 * recipients of that mailbox see the photo without waiting for the index agent. The photo is saved already;
+	 * a failure here only delays that.
+	 */
+	private function rememberUploadMessage(string $email, int $mailboxId, int $messageId): void
+	{
+		try
+		{
+			($this->rememberWitness)($email, $mailboxId, $messageId);
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
 		}
 	}
 

@@ -84,6 +84,9 @@ final class ItemDto implements JsonSerializable
 	 *   ({@see \Bitrix\Disk\Internal\Service\DockedUpload\FileCommitService::commit()} loads
 	 *   TARGET_FOLDER_ID and reads its storage), so where the file actually lands never
 	 *   depends on this column.
+	 * @param int|null $diskObjectId the disk file the element has landed as, null until the commit (and always
+	 *   for a folder-item). The client addresses the created file by it, e.g. to send the first frame of an
+	 *   uploaded video as its thumbnail. A missing file is null, never a 0 sentinel.
 	 */
 	public function __construct(
 		public readonly string $itemId,
@@ -108,6 +111,7 @@ final class ItemDto implements JsonSerializable
 		public readonly bool $restoreTempUnchecked = false,
 		public readonly ?int $targetFileId = null,
 		public readonly ?int $storageId = null,
+		public readonly ?int $diskObjectId = null,
 	)
 	{
 	}
@@ -148,6 +152,7 @@ final class ItemDto implements JsonSerializable
 			restoreTempUnchecked: $item->isRestoreTempUnchecked(),
 			targetFileId: self::resolveTargetFileId($item),
 			storageId: self::resolveStorageId($item),
+			diskObjectId: self::resolveDiskObjectId($item),
 		);
 	}
 
@@ -320,6 +325,18 @@ final class ItemDto implements JsonSerializable
 	}
 
 	/**
+	 * Mirrors DISK_OBJECT_ID, normalising a non-positive value to null: the column is written only by the commit
+	 * ({@see \Bitrix\Disk\Internal\Service\DockedUpload\FileCommitService}), so an element not committed yet
+	 * carries none.
+	 */
+	private static function resolveDiskObjectId(DockedUploadItem $item): ?int
+	{
+		$diskObjectId = $item->getDiskObjectId();
+
+		return $diskObjectId === null || $diskObjectId <= 0 ? null : $diskObjectId;
+	}
+
+	/**
 	 * Exposes the heartbeat as an age against the server's own clock instead of the
 	 * absolute OWNER_HEARTBEAT_AT: the client owns the liveness thresholds (P4.T1)
 	 * but not a clock synchronised with the server, and comparing a server timestamp
@@ -368,6 +385,7 @@ final class ItemDto implements JsonSerializable
 			'restoreTempUnchecked' => $this->restoreTempUnchecked,
 			'targetFileId' => $this->targetFileId,
 			'storageId' => $this->storageId,
+			'diskObjectId' => $this->diskObjectId,
 		];
 	}
 }

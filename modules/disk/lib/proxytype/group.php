@@ -2,6 +2,7 @@
 
 namespace Bitrix\Disk\ProxyType;
 
+use Bitrix\Disk\Internal\Ui\FilesTerminology;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Integration\Collab\CollabService;
 use Bitrix\Disk\Storage;
@@ -93,7 +94,7 @@ class Group extends Disk
 		}
 		else
 		{
-			return Loc::getMessage('DISK_PROXY_TYPE_GROUP_TITLE');
+			return FilesTerminology::getMessage('DISK_PROXY_TYPE_GROUP_TITLE');
 		}
 	}
 

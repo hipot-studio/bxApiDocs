@@ -66,10 +66,13 @@ class CallProcessor
 				continue;
 			}
 
+			// Which of the two roles of a telephone call the entry is written for. Picks the status, and the
+			// status only - the side of the call is a question of its own, see resolveDirection().
+			$isInitiator = ($initiatorId === $userId);
+
 			$status = $this->mapVoximplantStatusToCallLog(
 				$statisticRecord,
-				$userId,
-				$initiatorId
+				$isInitiator
 			);
 
 			if (!$status)
@@ -95,8 +98,10 @@ class CallProcessor
 	 * Read off the call itself rather than off the role that picks the status: on a call that came in
 	 * nobody holds the caller role, so the event names the user the call was routed to as its initiator,
 	 * and the one who picked it up would be filed as outgoing. Outgoing is the portal placing a call, and
-	 * only for the user it was placed by; everybody else is incoming.
+	 * only for the user it was placed by; everybody else is incoming. The pass over the rows collected
+	 * earlier applies the same rule, so one situation gets one answer whenever the row was written.
 	 *
+	 * @see \Bitrix\Call\Update\CallUserLogDirectionBackfill
 	 * @param array $statisticRecord
 	 * @param int $userId Owner of the entry being written
 	 * @return string One of the DIRECTION_* of {@see CallUserLogTable}
@@ -117,11 +122,10 @@ class CallProcessor
 	 * Map Voximplant call status to Call Log status
 	 *
 	 * @param array $statisticRecord
-	 * @param int $userId User ID to determine the status for
-	 * @param int $initiatorId Initiator user ID
+	 * @param bool $isInitiator Whether the user the entry is written for started the call
 	 * @return string|null
 	 */
-	private function mapVoximplantStatusToCallLog(array $statisticRecord, int $userId, int $initiatorId): ?string
+	private function mapVoximplantStatusToCallLog(array $statisticRecord, bool $isInitiator): ?string
 	{
 		$incoming = (int)$statisticRecord['INCOMING'];
 		$callStatus = (int)$statisticRecord['CALL_STATUS'];
@@ -133,8 +137,6 @@ class CallProcessor
 		{
 			return null;
 		}
-
-		$isInitiator = ($initiatorId === $userId);
 
 		// Outgoing calls - initiator gets "initiated", receiver gets based on result
 		if ($incoming === CVoxImplantMain::CALL_OUTGOING || $incoming === CVoxImplantMain::CALL_CALLBACK)

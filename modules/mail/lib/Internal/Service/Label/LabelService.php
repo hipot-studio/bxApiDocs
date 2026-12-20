@@ -11,8 +11,11 @@ use Bitrix\Mail\Internals\MessageLabelTable;
 use Bitrix\Mail\Internals\UserLabelTable;
 use Bitrix\Mail\MailMessageTable;
 use Bitrix\Mail\MailMessageUidTable;
+use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\DuplicateEntryException;
+use Bitrix\Main\DB\TransactionException;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
@@ -26,6 +29,7 @@ class LabelService
 	public const ERROR_NAME_NOT_UNIQUE = 'LABEL_NAME_NOT_UNIQUE';
 	public const ERROR_LIMIT_EXCEEDED = 'LABEL_LIMIT_EXCEEDED';
 	public const ERROR_BATCH_TOO_LARGE = 'LABEL_BATCH_TOO_LARGE';
+	public const ERROR_COLOR_INVALID = 'LABEL_COLOR_INVALID';
 
 	private const DEFAULT_LIMIT = 20;
 	private const NAME_MAX_LENGTH = 128;
@@ -37,8 +41,16 @@ class LabelService
 	private const MAX_MESSAGES_PER_REQUEST = 500;
 	private const MAX_MAILBOXES_PER_REQUEST = 50;
 	private const BINDINGS_INSERT_CHUNK_SIZE = 1000;
+	private const BINDINGS_READ_CHUNK_SIZE = 1000;
 
 	private ?LabelCountersService $countersService = null;
+	private ?LabelRuleService $ruleService = null;
+	private bool $deferRuleCounters = false;
+
+	/** @var array<int, array<int, bool>> */
+	private array $pendingRuleCounters = [];
+	/** @var array<int, array<int, bool>> */
+	private array $pendingRuleMessages = [];
 
 	/**
 	 * Not gated on LabelsFeature: the flag guards writes and onboarding, not the own label listing.
@@ -55,7 +67,7 @@ class LabelService
 		}
 
 		$rows = UserLabelTable::getList([
-			'select' => ['ID', 'USER_ID', 'NAME', 'MAILBOX_ID', 'SORT'],
+			'select' => ['ID', 'USER_ID', 'NAME', 'MAILBOX_ID', 'SORT', 'COLOR'],
 			'filter' => $filter,
 			'order' => ['SORT' => 'ASC', 'ID' => 'ASC'],
 		])->fetchAll();
@@ -100,6 +112,64 @@ class LabelService
 			])->fetchAll(),
 		);
 		return $this->filterOwnLabelIds($userId, $boundLabelIds);
+	}
+
+	/**
+	 * Labels of a whole page of messages at once: the list draws them on every row, and asking per
+	 * row would put one query behind each message.
+	 *
+	 * @param int[] $messageIds
+	 * @return array<int, int[]> Label ids of the caller, by message id; a message without them is absent.
+	 */
+	public function getLabelIdsByMessages(int $userId, int $mailboxId, array $messageIds): array
+	{
+		return $this->getLabelIdsByMailboxMessages($userId, [$mailboxId => $messageIds])[$mailboxId] ?? [];
+	}
+
+	/**
+	 * Ownership is read once for a page spanning several mailboxes; it is never cached between pages.
+	 *
+	 * @param array<int, int[]> $messageIdsByMailbox
+	 * @return array<int, array<int, int[]>>
+	 */
+	public function getLabelIdsByMailboxMessages(int $userId, array $messageIdsByMailbox): array
+	{
+		if ($userId <= 0 || $messageIdsByMailbox === [])
+		{
+			return [];
+		}
+
+		$ownLabelIds = $this->findLabelIds(['=USER_ID' => $userId]);
+		if ($ownLabelIds === [])
+		{
+			return [];
+		}
+
+		$byMailbox = [];
+		foreach ($messageIdsByMailbox as $mailboxId => $messageIds)
+		{
+			$mailboxId = (int)$mailboxId;
+			$messageIds = array_values(array_filter(array_map('intval', $messageIds)));
+			if ($mailboxId <= 0 || $messageIds === [])
+			{
+				continue;
+			}
+
+			$rows = MessageLabelTable::getList([
+				'select' => ['LABEL_ID', 'MESSAGE_ID'],
+				'filter' => [
+					'=MAILBOX_ID' => $mailboxId,
+					'@MESSAGE_ID' => $messageIds,
+					'@LABEL_ID' => $ownLabelIds,
+				],
+			]);
+			while ($row = $rows->fetch())
+			{
+				$byMailbox[$mailboxId][(int)$row['MESSAGE_ID']][] = (int)$row['LABEL_ID'];
+			}
+		}
+
+		return $byMailbox;
 	}
 
 	/**
@@ -263,9 +333,151 @@ class LabelService
 	}
 
 	/**
-	 * $mailboxId 0 creates a global label, visible in every mailbox of the user.
+	 * @internal Rule engine only. Attaches labels to a message WITHOUT any ownership or mailbox-access
+	 * check - the caller (RuleApplier) has already established both. Label scope is still enforced, but
+	 * a label pinned to another mailbox is dropped silently instead of failing the call: the set comes
+	 * from rule matching rather than from an explicit user request, so the labels that do fit the
+	 * mailbox must still be applied. The checked entry points are assign()/assignToMessage().
+	 * Idempotent; counters are recomputed authoritatively for the affected labels, at the end of a
+	 * receiver batch when beginRuleCounterBatch() was called, immediately otherwise.
+	 *
+	 * Runs behind the same lock as the removal cascade, and for the same reason: this one is applied
+	 * from the queue while the user removes a label from his browser, so the two meet in the ordinary
+	 * course of things rather than by coincidence. Without the lock a removal committed between the
+	 * scope check and the write leaves a binding of a label nobody owns any more. Immediate recounts
+	 * hold this lock too; deferred ones re-acquire it and skip removed labels before writing counters.
+	 *
+	 * @param int[] $labelIds
 	 */
-	public function add(int $userId, string $name, int $mailboxId = 0): Result
+	public function assignByRules(int $mailboxId, int $messageId, array $labelIds): void
+	{
+		$labelIds = $this->normalizeLabelIds($labelIds);
+		if ($mailboxId <= 0 || $messageId <= 0 || $labelIds === [])
+		{
+			return;
+		}
+
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+
+		try
+		{
+			$this->lockLabelRows($labelIds);
+
+			// A label removed by now holds no row, so it has no scope and does not fit any mailbox.
+			$fittingLabelIds = $this->filterLabelsFittingMailbox($labelIds, $mailboxId);
+			if ($fittingLabelIds !== [])
+			{
+				$this->insertBindings($mailboxId, $fittingLabelIds, [$messageId]);
+				if ($this->deferRuleCounters)
+				{
+					foreach ($fittingLabelIds as $labelId)
+					{
+						$this->pendingRuleCounters[$mailboxId][$labelId] = true;
+					}
+				}
+				else
+				{
+					$this->recalculateCounters($mailboxId, $fittingLabelIds);
+				}
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			$this->rollback($connection);
+
+			throw $exception;
+		}
+
+		$connection->commitTransaction();
+	}
+
+	/**
+	 * @internal Receiver only: acknowledgements must wait for flushRuleCounterBatch().
+	 */
+	public function beginRuleCounterBatch(): void
+	{
+		$this->pendingRuleCounters = [];
+		$this->pendingRuleMessages = [];
+		$this->deferRuleCounters = true;
+	}
+
+	/**
+	 * @internal Receiver only. A retry must recover persisted bindings even if its rule no longer matches.
+	 */
+	public function includeMessageInRuleCounterBatch(int $mailboxId, int $messageId): void
+	{
+		if ($this->deferRuleCounters && $mailboxId > 0 && $messageId > 0)
+		{
+			$this->pendingRuleMessages[$mailboxId][$messageId] = true;
+		}
+	}
+
+	/**
+	 * @internal Re-lock labels before recounting: a removal after the binding write must not recreate
+	 * its counter. Failure is propagated so that the receiver leaves the jobs available for retry.
+	 */
+	public function flushRuleCounterBatch(): void
+	{
+		$pending = $this->pendingRuleCounters;
+		$messages = $this->pendingRuleMessages;
+		$this->pendingRuleCounters = [];
+		$this->pendingRuleMessages = [];
+		$this->deferRuleCounters = false;
+		$connection = Application::getConnection();
+
+		foreach ($messages as $mailboxId => $messageIds)
+		{
+			foreach (array_chunk(array_keys($messageIds), self::BINDINGS_READ_CHUNK_SIZE) as $messageChunk)
+			{
+				$bindings = MessageLabelTable::query()
+					->setSelect(['LABEL_ID'])
+					->where('MAILBOX_ID', $mailboxId)
+					->whereIn('MESSAGE_ID', $messageChunk)
+					->exec()
+				;
+				while ($binding = $bindings->fetch())
+				{
+					$pending[$mailboxId][(int)$binding['LABEL_ID']] = true;
+				}
+			}
+		}
+
+		foreach ($pending as $mailboxId => $labels)
+		{
+			$labelIds = array_keys($labels);
+			sort($labelIds, SORT_NUMERIC);
+			$connection->startTransaction();
+			try
+			{
+				$existingLabelIds = $this->lockLabelRows($labelIds);
+				GenerationScope::invalidateActivePointerCache($mailboxId);
+				$this->getCountersService()->recalculateForLabels($mailboxId, $existingLabelIds);
+			}
+			catch (\Throwable $exception)
+			{
+				$this->rollback($connection);
+
+				throw $exception;
+			}
+
+			$connection->commitTransaction();
+		}
+	}
+
+	/**
+	 * $mailboxId 0 creates a global label, visible in every mailbox of the user. An empty $color
+	 * stores no color, which reads back as the default one.
+	 *
+	 * $rules are the auto-label rules the label is created with, each one a set of conditions joined
+	 * by AND. They are written together with the label in one transaction, so a label that carries
+	 * rules never exists without them: the form offers both at once, and a half-saved outcome would
+	 * leave the user with a label that silently labels nothing. Errors about a rule name it in
+	 * `ruleIndex` of their custom data.
+	 *
+	 * @param array<int, mixed> $rules
+	 */
+	public function add(int $userId, string $name, int $mailboxId = 0, string $color = '', array $rules = []): Result
 	{
 		$result = new Result();
 
@@ -277,7 +489,15 @@ class LabelService
 			return $result;
 		}
 
-		if ($mailboxId > 0 && !MailboxAccess::hasUserAccessToMailbox($mailboxId, $userId, true))
+		$color = $this->normalizeColor($color);
+		if ($color === null)
+		{
+			$result->addError($this->error(self::ERROR_COLOR_INVALID, 'Label color is outside the palette'));
+
+			return $result;
+		}
+
+		if ($mailboxId < 0 || ($mailboxId > 0 && !MailboxAccess::hasUserAccessToMailbox($mailboxId, $userId, true)))
 		{
 			$result->addError($this->error(self::ERROR_ACCESS_DENIED, 'Access denied'));
 
@@ -298,39 +518,146 @@ class LabelService
 			return $result;
 		}
 
+		// The rules are checked before the label is written: a rejected rule must not cost a rollback,
+		// and the answer about it is the same whether the label would have been created or not.
+		$normalizedRules = $rules === [] ? [] : $this->getRuleService()->normalizeRulesOfNewLabel($rules, $result);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		$labelId = $this->writeLabelWithRules($userId, $mailboxId, $name, $color, $normalizedRules, $result);
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		$result->setData(['label' => $this->getDto($labelId)]);
+
+		return $result;
+	}
+
+	/**
+	 * The label and the rules it was created with go in one transaction: separately, a failed rule
+	 * would leave behind a label that looks configured and labels nothing.
+	 *
+	 * @param array<int, array<int, array{TYPE: string, VALUE: string}>> $normalizedRules
+	 * @return int Id of the label, 0 when $result failed.
+	 */
+	private function writeLabelWithRules(
+		int $userId,
+		int $mailboxId,
+		string $name,
+		string $color,
+		array $normalizedRules,
+		Result $result,
+	): int
+	{
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+
 		try
 		{
 			$addResult = UserLabelTable::add([
 				'USER_ID' => $userId,
 				'MAILBOX_ID' => $mailboxId,
 				'NAME' => $name,
+				'COLOR' => $color,
 				'DATE_INSERT' => new DateTime(),
 			]);
 		}
 		catch (DuplicateEntryException)
 		{
+			$this->rollback($connection);
 			$result->addError($this->error(self::ERROR_NAME_NOT_UNIQUE, 'Label name is not unique'));
 
-			return $result;
+			return 0;
+		}
+		catch (\Throwable $exception)
+		{
+			$this->rollback($connection);
+
+			throw $exception;
 		}
 
 		if (!$addResult->isSuccess())
 		{
+			$this->rollback($connection);
 			$result->addErrors($addResult->getErrors());
+
+			return 0;
+		}
+
+		$labelId = (int)$addResult->getId();
+
+		if ($normalizedRules !== [])
+		{
+			try
+			{
+				$rulesResult = $this->getRuleService()->writeRulesOfNewLabel($labelId, $normalizedRules);
+			}
+			catch (\Throwable $exception)
+			{
+				$this->rollback($connection);
+
+				throw $exception;
+			}
+
+			if (!$rulesResult->isSuccess())
+			{
+				$this->rollback($connection);
+				$result->addErrors($rulesResult->getErrors());
+
+				return 0;
+			}
+		}
+
+		$connection->commitTransaction();
+
+		return $labelId;
+	}
+
+	/**
+	 * A null $color keeps the color the label has now; an empty string clears it to the default one.
+	 */
+	public function rename(int $userId, int $labelId, string $name, ?string $color = null): Result
+	{
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+
+		try
+		{
+			$result = $this->writeRename($userId, $labelId, $name, $color);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->rollback($connection);
+
+			throw $exception;
+		}
+
+		if (!$result->isSuccess())
+		{
+			$this->rollback($connection);
 
 			return $result;
 		}
 
-		$result->setData(['label' => $this->getDto((int)$addResult->getId())]);
+		$connection->commitTransaction();
 
 		return $result;
 	}
 
-	public function rename(int $userId, int $labelId, string $name): Result
+	/**
+	 * The label row is locked before it is checked for existence: read without the lock, it can be
+	 * dropped by the removal cascade between that check and the update, and the rename then reports
+	 * success for a label that is gone.
+	 */
+	private function writeRename(int $userId, int $labelId, string $name, ?string $color): Result
 	{
 		$result = new Result();
 
-		$label = $this->findLabelRow($labelId);
+		$label = $this->lockLabelRow($labelId);
 		$accessError = $this->checkOwnedLabel($label, $userId);
 		if ($accessError !== null)
 		{
@@ -347,6 +674,20 @@ class LabelService
 			return $result;
 		}
 
+		$fields = ['NAME' => $name];
+		if ($color !== null)
+		{
+			$color = $this->normalizeColor($color);
+			if ($color === null)
+			{
+				$result->addError($this->error(self::ERROR_COLOR_INVALID, 'Label color is outside the palette'));
+
+				return $result;
+			}
+
+			$fields['COLOR'] = $color;
+		}
+
 		if ($this->nameExists($userId, (int)$label['MAILBOX_ID'], $name, $labelId))
 		{
 			$result->addError($this->error(self::ERROR_NAME_NOT_UNIQUE, 'Label name is not unique'));
@@ -356,7 +697,7 @@ class LabelService
 
 		try
 		{
-			$updateResult = UserLabelTable::update($labelId, ['NAME' => $name]);
+			$updateResult = UserLabelTable::update($labelId, $fields);
 		}
 		catch (DuplicateEntryException)
 		{
@@ -464,6 +805,13 @@ class LabelService
 	}
 
 	/**
+	 * Everything hanging off a label goes before the label itself, and the whole cascade is one
+	 * transaction: split into separate ones, a removal that has already dropped the rules of a label
+	 * still drops the label afterwards, so a save committed in between leaves rows nobody owns.
+	 *
+	 * The rules go last before the labels: their removal ends on the rule generation counter, and
+	 * that lock comes after every other one, as on the write path of a rule.
+	 *
 	 * @param int[] $labelIds
 	 */
 	private function deleteLabels(array $labelIds): void
@@ -474,9 +822,87 @@ class LabelService
 			return;
 		}
 
-		MessageLabelTable::deleteByFilter(['@LABEL_ID' => $labelIds]);
-		$this->getCountersService()->deleteForLabels($labelIds);
-		UserLabelTable::deleteByFilter(['@ID' => $labelIds]);
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+
+		try
+		{
+			$this->lockLabelRows($labelIds);
+
+			MessageLabelTable::deleteByFilter(['@LABEL_ID' => $labelIds]);
+			$this->getCountersService()->deleteForLabels($labelIds);
+			$this->getRuleService()->deleteByLabels($labelIds);
+			UserLabelTable::deleteByFilter(['@ID' => $labelIds]);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->rollback($connection);
+
+			throw $exception;
+		}
+
+		$connection->commitTransaction();
+	}
+
+	/**
+	 * The lock comes first because a save of a rule takes this very row as its own first step, so
+	 * removal and save queue up on one resource instead of interleaving. It is taken by primary key
+	 * because a locking read over a secondary index locks the gaps around the rows it finds, and two
+	 * writes for different labels sharing a gap would wait for each other. Ascending order of the
+	 * identifier keeps two mass removals with intersecting sets from meeting head-on.
+	 *
+	 * @param int[] $labelIds
+	 * @return int[] Labels still present in the locking read.
+	 */
+	private function lockLabelRows(array $labelIds): array
+	{
+		$connection = Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+
+		$rows = $connection->query(sprintf(
+			'SELECT %1$s FROM %2$s WHERE %1$s IN (%3$s) ORDER BY %1$s ASC FOR UPDATE',
+			$sqlHelper->quote('ID'),
+			$sqlHelper->quote(UserLabelTable::getTableName()),
+			implode(', ', $labelIds),
+		))->fetchAll();
+
+		return array_map(static fn (array $row): int => (int)$row['ID'], $rows);
+	}
+
+	/**
+	 * A locking read by primary key, the single-row counterpart of lockLabelRows(): unlike a plain
+	 * read it answers with the latest committed row and holds it until the transaction ends.
+	 */
+	private function lockLabelRow(int $labelId): ?array
+	{
+		$connection = Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+
+		$row = $connection->query(sprintf(
+			'SELECT %1$s, %2$s, %3$s FROM %4$s WHERE %1$s = %5$u FOR UPDATE',
+			$sqlHelper->quote('ID'),
+			$sqlHelper->quote('USER_ID'),
+			$sqlHelper->quote('MAILBOX_ID'),
+			$sqlHelper->quote(UserLabelTable::getTableName()),
+			$labelId,
+		))->fetch();
+
+		return $row === false ? null : $row;
+	}
+
+	/**
+	 * A nested rollback reports its own failure on top of the one being handled, and that one is the
+	 * cause worth keeping.
+	 */
+	private function rollback(Connection $connection): void
+	{
+		try
+		{
+			$connection->rollbackTransaction();
+		}
+		catch (TransactionException)
+		{
+		}
 	}
 
 	/**
@@ -791,6 +1217,26 @@ class LabelService
 	}
 
 	/**
+	 * @param int[] $labelIds
+	 * @return int[]
+	 */
+	private function filterLabelsFittingMailbox(array $labelIds, int $mailboxId): array
+	{
+		$labelScopes = $this->getLabelScopes($labelIds, $this->findLabelRows($labelIds));
+
+		$fitting = [];
+		foreach ($labelIds as $labelId)
+		{
+			if ($this->labelFitsMailbox($labelScopes[$labelId] ?? null, $mailboxId))
+			{
+				$fitting[] = $labelId;
+			}
+		}
+
+		return $fitting;
+	}
+
+	/**
 	 * @param string[] $ids Composite "{uidId}-{mailboxId}" identifiers.
 	 * @return array<int, array{compositeIds: string[], uidIds: string[]}>
 	 */
@@ -939,6 +1385,11 @@ class LabelService
 		return $this->countersService ??= new LabelCountersService();
 	}
 
+	private function getRuleService(): LabelRuleService
+	{
+		return $this->ruleService ??= new LabelRuleService();
+	}
+
 	private function checkOwnedLabel(?array $label, int $userId): ?Error
 	{
 		if ($label === null)
@@ -957,7 +1408,7 @@ class LabelService
 	private function findLabelRow(int $labelId): ?array
 	{
 		return UserLabelTable::getRow([
-			'select' => ['ID', 'USER_ID', 'MAILBOX_ID', 'NAME', 'SORT'],
+			'select' => ['ID', 'USER_ID', 'MAILBOX_ID', 'NAME', 'SORT', 'COLOR'],
 			'filter' => ['=ID' => $labelId],
 		]);
 	}
@@ -975,7 +1426,19 @@ class LabelService
 			'mailboxId' => (int)($row['MAILBOX_ID'] ?? 0),
 			'sort' => (int)($row['SORT'] ?? 0),
 			'unread' => 0,
+			'color' => LabelColor::resolve($row['COLOR'] ?? null)->value,
 		];
+	}
+
+	/**
+	 * @return ?string Code of the palette, an empty string for a label without a color, null when
+	 *   the value is outside the palette.
+	 */
+	private function normalizeColor(string $color): ?string
+	{
+		$color = trim($color);
+
+		return $color === '' ? '' : LabelColor::tryFrom($color)?->value;
 	}
 
 	private function normalizeName(string $name): string

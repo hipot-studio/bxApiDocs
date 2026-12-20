@@ -13,13 +13,13 @@ use Bitrix\Main\Result;
 
 final class OpenFailureScreen
 {
+	public const OPERATION_EXPIRED = 'open_operation_expired';
 	private const PHRASE_PREFIX = 'DISK_FILE_EDITOR_VIBEOFFICE_';
 	private const TEMPORARY_ADMISSION_CODES = [
 		SessionRegistry::ERROR_CODE_BUSY,
 		'vibeoffice_transition_busy',
 		'vibeoffice_lock_timeout',
 		'vibeoffice_open_deadline',
-		'open_operation_expired',
 		'saving_in_progress',
 	];
 
@@ -28,6 +28,8 @@ final class OpenFailureScreen
 		return is_string($code) && (OpenFailureCode::tryFrom($code) !== null || in_array($code, [
 			...self::TEMPORARY_ADMISSION_CODES,
 			HistoricalEditConfirmation::ERROR_CONFIRMATION_REQUIRED,
+			HistoricalEditConfirmation::ERROR_CLOSE_UNPROVEN,
+			self::OPERATION_EXPIRED,
 			'vibeoffice_historical_confirmation_unavailable',
 			'vibeoffice_access_denied',
 			'open_access_revoked',
@@ -44,9 +46,14 @@ final class OpenFailureScreen
 		Result $result,
 		array $navigation = [],
 		?string $traceId = null,
+		?OpeningOperation $operation = null,
 	): array
 	{
 		$diagnostic = self::diagnostic($result->getErrors()[0] ?? null, $traceId);
+		if ($operation?->isExhausted() && in_array($diagnostic['code'], self::TEMPORARY_ADMISSION_CODES, true))
+		{
+			$diagnostic['code'] = self::OPERATION_EXPIRED;
+		}
 		try
 		{
 			LoggerProvider::get('disk.vibeoffice.open')->warning('vibeoffice admission refused', [
@@ -58,14 +65,69 @@ final class OpenFailureScreen
 		{
 			// A logging failure cannot prevent the fallback screen from being rendered.
 		}
+		$failureKind = match ($diagnostic['code'])
+		{
+			HistoricalEditConfirmation::ERROR_CLOSE_UNPROVEN => 'historical_close_unproven',
+			self::OPERATION_EXPIRED => self::OPERATION_EXPIRED,
+			default => null,
+		};
+		if ($failureKind !== null)
+		{
+			$navigation = self::stripTemporaryNavigation($navigation);
+
+			return [
+				'TEMPLATE' => 'cloud-error',
+				'OPEN_FAILURE_KIND' => $failureKind,
+				'OPEN_ADMISSION_FAILURE' => $diagnostic,
+			] + $navigation;
+		}
 		$temporary = in_array($diagnostic['code'], self::TEMPORARY_ADMISSION_CODES, true)
 			&& isset($navigation['OPEN_RETRY_URL'])
 		;
+		if (!$temporary)
+		{
+			$navigation = self::stripTemporaryNavigation($navigation);
+		}
 
 		return [
 			'TEMPLATE' => $temporary ? 'saving' : 'cloud-error',
 			'OPEN_ADMISSION_FAILURE' => $diagnostic,
 		] + $navigation;
+	}
+
+	public static function confirmationParameters(
+		Result $result,
+		array $navigation,
+		bool $retryConfirmation,
+	): array
+	{
+		if (!$retryConfirmation)
+		{
+			$navigation = self::stripTemporaryNavigation($navigation);
+		}
+		$parameters = self::admissionParameters($result, $navigation);
+		if (($parameters['OPEN_FAILURE_KIND'] ?? null) !== 'historical_close_unproven')
+		{
+			$parameters['TEMPLATE'] = $retryConfirmation ? 'saving' : 'historical-confirmation-unavailable';
+		}
+
+		return $parameters;
+	}
+
+	private static function stripTemporaryNavigation(array $navigation): array
+	{
+		unset(
+			$navigation['OPEN_AUTOMATIC_RETRY_URL'],
+			$navigation['OPEN_OPERATION_REMAINING_MS'],
+			$navigation['CLOSED_OUTCOME_CONFIRMATION'],
+		);
+		$post = $navigation['OPEN_ADMISSION_RETRY_POST'] ?? null;
+		if (is_array($post) && array_key_exists(HistoricalEditConfirmation::TOKEN_FIELD, $post))
+		{
+			unset($navigation['OPEN_ADMISSION_RETRY_POST']);
+		}
+
+		return $navigation;
 	}
 
 	public static function shortLinkNavigation(ShortLinkOpening $opening): array
@@ -75,7 +137,6 @@ final class OpenFailureScreen
 
 		return [
 			'OPEN_RETRY_URL' => $url,
-			'OPEN_AUTOMATIC_RETRY_URL' => $url,
 			'OPEN_ADMISSION_RETRY_POST' => [
 				ShortLink::PARAM_CODE => $code,
 				ShortLink::PARAM_OPERATION => ShortLink::OPERATION_MODE_TRANSITION,
@@ -141,6 +202,12 @@ final class OpenFailureScreen
 				$screen['title'] = self::PHRASE_PREFIX . 'CLOSED_OUTCOME_TITLE';
 				$screen['description'] = self::PHRASE_PREFIX . 'CLOSED_OUTCOME_DESCR';
 				$screen['actions'] = ['confirm', 'saved-view', 'view', 'return'];
+			}
+			elseif ($failureKind === 'historical_close_unproven')
+			{
+				$screen['title'] = self::PHRASE_PREFIX . 'HISTORICAL_CONFIRMATION_UNAVAILABLE_TITLE';
+				$screen['description'] = self::PHRASE_PREFIX . 'HISTORICAL_CLOSE_UNPROVEN_DESCR';
+				$screen['actions'] = ['retry', 'saved-view', 'view', 'return'];
 			}
 			elseif ($failureKind === 'open_operation_expired')
 			{

@@ -230,10 +230,15 @@ class ChatService
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
 	 * @throws ArgumentException
+	 * @throws ObjectNotFoundException
 	 */
 	public function getMessageById(int $chatId, int $messageId): MessageDto
 	{
 		$message = $this->chatRepository->getMessageById($chatId, $messageId);
+		if (!$message)
+		{
+			throw new ObjectNotFoundException('Message was not found.');
+		}
 
 		return $this->convertMessageToDto($message);
 	}
@@ -303,10 +308,16 @@ class ChatService
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
 	 * @throws ArgumentException
+	 * @throws ObjectNotFoundException
 	 */
 	public function ButtonClicked(int $chatId, int $messageId, int $buttonId): void
 	{
 		$message = $this->chatRepository->getMessageById($chatId, $messageId);
+		if (!$message)
+		{
+			throw new ObjectNotFoundException('Message was not found.');
+		}
+
 		$params = $message->getParams();
 		foreach ($params['buttons'] as $key => $button)
 		{

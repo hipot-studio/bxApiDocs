@@ -65,6 +65,14 @@ final class OpeningBudget
 		return $this->deadline;
 	}
 
+	public function limitedTo(int $remainingMs): self
+	{
+		return $this->remainingMs() <= $remainingMs
+			? $this
+			: new self($this->totalMs, $this->clock, $remainingMs)
+		;
+	}
+
 	public function toArray(): array
 	{
 		return [

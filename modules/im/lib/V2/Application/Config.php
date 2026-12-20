@@ -260,7 +260,9 @@ class Config implements \JsonSerializable
 			'suggests' => SuggestProvider::getList(),
 			'greetings' => GreetingProvider::getList(),
 			'greetingWeekHolidays' => GreetingProvider::getWeekHolidays(),
-			'agentName' => CopilotNameResolver::getInstance()->getAgentName(),
+			'agentName' => CopilotNameResolver::getInstance()->getLegacyAgentName(),
+			'displayAgentName' => CopilotNameResolver::getInstance()->getAgentName(),
+			'modelName' => CopilotNameResolver::getInstance()->getModelName(),
 			'fileUploadPolicy' => CopilotChat::getFileUploadPolicyPublicData(),
 		];
 	}

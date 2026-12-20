@@ -44,6 +44,7 @@ class AssignUserQuotasCommand extends AbstractCommand
 
 	public const DATA_ASSIGNED = 'assigned';
 	public const DATA_FAILED = 'failed';
+	public const DATA_CHANGED_COUNT = 'changedCount';
 
 	protected const LOG_FEATURE = 'disk personal quota assignment';
 
@@ -105,6 +106,7 @@ class AssignUserQuotasCommand extends AbstractCommand
 
 			$outcome = [
 				'assigned' => [],
+				'changedCount' => 0,
 				'failed' => array_map(
 					static fn(int $userId): array => [
 						'userId' => $userId,
@@ -122,6 +124,7 @@ class AssignUserQuotasCommand extends AbstractCommand
 				fn(array $failure): array => $failure + ['message' => $this->describeFailure($failure['code'])],
 				$outcome['failed'],
 			),
+			self::DATA_CHANGED_COUNT => $outcome['changedCount'],
 		]);
 	}
 

@@ -62,8 +62,15 @@ final class PreviewManager
 			Renderer\Video::class,
 			Renderer\Audio::class,
 			Renderer\Image::class,
-			Renderer\Code::class,
 		];
+
+		// Temporary check: remove it once ui with the built-in Markdown viewer item is the minimum supported version.
+		if (Renderer\Markdown::isSupportedByViewer())
+		{
+			$default[] = Renderer\Markdown::class;
+		}
+
+		$default[] = Renderer\Code::class;
 
 		$event = new Event('main', 'onPreviewRendererBuildList');
 		$event->send();
@@ -269,7 +276,7 @@ final class PreviewManager
 			}
 
 			return $this->getSourceUri()->addParams([
-				self::GET_KEY_TO_SEND_PREVIEW_CONTENT => $this->signFileId($filePreviewData['ID']),
+				self::GET_KEY_TO_SEND_PREVIEW_CONTENT => self::signFileId($filePreviewData['ID']),
 			]);
 		};
 
@@ -302,7 +309,7 @@ final class PreviewManager
 			if ($filePreviewData)
 			{
 				$sourceUri = $this->getSourceUri()->addParams([
-					self::GET_KEY_TO_SEND_PREVIEW_CONTENT => $this->signFileId($filePreviewData['ID']),
+					self::GET_KEY_TO_SEND_PREVIEW_CONTENT => self::signFileId($filePreviewData['ID']),
 				]);
 
 				$render = $this->buildRenderByFile(
@@ -395,7 +402,16 @@ final class PreviewManager
 		return new Uri($sourceSrc);
 	}
 
-	protected function signFileId($fileId): string
+	/**
+	 * Signs a preview file id for the ibxPreview parameter.
+	 * The value is accepted by sendPreviewContent.
+	 */
+	public static function signPreviewFileId(int|string $previewFileId): string
+	{
+		return self::signFileId($previewFileId);
+	}
+
+	protected static function signFileId($fileId): string
 	{
 		$signer = new Security\Sign\Signer();
 

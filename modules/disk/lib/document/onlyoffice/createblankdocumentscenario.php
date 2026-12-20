@@ -48,22 +48,33 @@ final class CreateBlankDocumentScenario
 		bool $shouldCheckUnifiedLink = false,
 	): Result
 	{
+		// A collaber names a folder only inside a collab storage: their own storage is hidden from them.
+		// A link to a folder counts by the storage of the folder it leads to.
+		$collabDocumentCreationService = ServiceLocator::getInstance()->get(CollabDocumentCreationService::class);
+		$realFolder = $targetFolder->getRealObject();
+		if (
+			$collabDocumentCreationService->isCollaberUserById($this->userId)
+			&& !$collabDocumentCreationService->isFolderInCollabStorage(
+				$realFolder instanceof Folder ? $realFolder : $targetFolder,
+			)
+		)
+		{
+			return (new Result())->addError(new Error('Wrong target folder for collab user'));
+		}
+
+		return $this->createBlankInFolder($typeFile, $targetFolder, $analytics, $shouldCheckUnifiedLink);
+	}
+
+	private function createBlankInFolder(
+		string $typeFile,
+		Folder $targetFolder,
+		array $analytics,
+		bool $shouldCheckUnifiedLink,
+	): Result
+	{
 		$result = new Result();
 
 		$storage = $targetFolder->getStorage();
-		// TODO: remove if (false) when frontend sends $collabId for Bitrix\Disk\Controller\DocumentService->goToCreateAction
-		if (false)
-		{
-			$isCollaber = User::loadById($this->userId)?->isCollaber() ?? false;
-			$collabDocumentCreationService = ServiceLocator::getInstance()->get(CollabDocumentCreationService::class);
-			if ($isCollaber && !$collabDocumentCreationService->isFolderInCollabStorage($targetFolder))
-			{
-				$result->addError(new Error('Wrong target folder for collab user'));
-
-				return $result;
-			}
-		}
-
 		if (!$targetFolder->canAdd($storage->getSecurityContext($this->userId, $shouldCheckUnifiedLink)))
 		{
 			if ($typeFile === 'board')
@@ -151,6 +162,8 @@ final class CreateBlankDocumentScenario
 		array $analytics = [],
 	): Result
 	{
-		return $this->createBlank($typeFile, $this->getDefaultFolderForUser(), $analytics);
+		// Without a folder the document goes to the user's "Created files", collaber or not: a collaber's
+		// attachments to a comment are kept in their own storage as well.
+		return $this->createBlankInFolder($typeFile, $this->getDefaultFolderForUser(), $analytics, false);
 	}
 }

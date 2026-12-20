@@ -7,7 +7,11 @@ use Bitrix\Disk\Document\LocalDocumentController;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Access\DownloadAccess;
+use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Internal\Service\Thumbnail\ThumbnailKindResolver;
+use Bitrix\Disk\Internal\Service\Thumbnail\ThumbnailQueueService;
 use Bitrix\Disk\Internals\BaseComponent;
+use Bitrix\Disk\Public\Provider\Thumbnail\ThumbnailProvider;
 use Bitrix\Disk\QuickAccess\ScopeTokenService;
 use Bitrix\Disk\Document\DocumentHandler;
 use Bitrix\Disk\TypeFile;
@@ -37,6 +41,97 @@ class CDiskUfFileComponent extends BaseComponent implements \Bitrix\Main\Engine\
 	public function configureActions()
 	{
 		return [];
+	}
+
+	public function getThumbnailStatusAction(array $items): array
+	{
+		if (count($items) > 100)
+		{
+			throw new \Bitrix\Main\ArgumentException('Too many thumbnail items.');
+		}
+
+		$requested = [];
+		foreach ($items as $item)
+		{
+			if (!is_array($item))
+			{
+				continue;
+			}
+			$identity = [];
+			foreach (['attachedId', 'objectId', 'contentId'] as $key)
+			{
+				$value = $item[$key] ?? null;
+				if ((!is_int($value) && !is_string($value))
+					|| preg_match('/^[1-9][0-9]*$/D', (string)$value) !== 1
+					|| (string)(int)$value !== (string)$value)
+				{
+					continue 2;
+				}
+				$identity[$key] = (int)$value;
+			}
+			$requested[implode(':', $identity)] = $identity;
+		}
+		if ($requested === [])
+		{
+			return ['ready' => []];
+		}
+
+		$attachments = [];
+		foreach (AttachedObject::loadBatchById(array_column($requested, 'attachedId'), ['OBJECT', 'VERSION']) as $attachment)
+		{
+			$attachments[(int)$attachment->getId()] = $attachment;
+		}
+		$userId = (int)$this->getUser()->getId();
+		$access = [];
+		$candidates = [];
+		$kindResolver = new ThumbnailKindResolver();
+		foreach ($requested as $identity)
+		{
+			$attachment = $attachments[$identity['attachedId']] ?? null;
+			$file = $attachment?->getFile();
+			if (!$file instanceof File || $file->isDeleted()
+				|| (Configuration::isEnabledObjectLock() && $file->getLock())
+				|| (int)$file->getRealObjectId() !== $identity['objectId'])
+			{
+				continue;
+			}
+			$shown = $attachment->isSpecificVersion() ? $attachment->getVersion() : $file;
+			if ($shown === null || (int)$shown->getFileId() !== $identity['contentId']
+				|| $kindResolver->resolve((string)$shown->getName())?->value !== 'document')
+			{
+				continue;
+			}
+
+			$connector = $attachment->getConnector();
+			$accessKey = 'attachment:' . $identity['attachedId'];
+			if (get_class($connector) === \Bitrix\Disk\Uf\BlogPostCommentConnector::class
+				&& !$attachment->hasOwnerParameters())
+			{
+				$accessKey = serialize([
+					$attachment->getModuleId(), $attachment->getEntityType(), $attachment->getEntityId(), $userId,
+				]);
+			}
+			if (!array_key_exists($accessKey, $access))
+			{
+				$access[$accessKey] = $attachment->canRead($userId);
+			}
+			if ($access[$accessKey])
+			{
+				$candidates[] = $identity;
+			}
+		}
+
+		$previews = (new ThumbnailProvider())->getPreviewImageIds(array_column($candidates, 'contentId'));
+		$ready = [];
+		foreach ($candidates as $identity)
+		{
+			if (isset($previews[$identity['contentId']]))
+			{
+				$ready[] = $identity;
+			}
+		}
+
+		return ['ready' => $ready];
 	}
 
 	protected function getViewTypesList()
@@ -341,6 +436,7 @@ class CDiskUfFileComponent extends BaseComponent implements \Bitrix\Main\Engine\
 			$scopeTokenService,
 			(int)$userId,
 		);
+		$thumbnailUrls = $this->editMode ? [] : $this->loadThumbnailUrls($fileItems);
 
 		foreach($values as $id)
 		{
@@ -440,6 +536,18 @@ class CDiskUfFileComponent extends BaseComponent implements \Bitrix\Main\Engine\
 				);
 
 				$data['IMAGE'] = $fileModel->getFile();
+			}
+			elseif (isset($thumbnailUrls[$id]))
+			{
+				if ($thumbnailUrls[$id]['ready'])
+				{
+					$data['THUMBNAIL_URL'] = $thumbnailUrls[$id]['url'];
+					$data['THUMBNAIL_KIND'] = $thumbnailUrls[$id]['kind'];
+				}
+				elseif (isset($thumbnailUrls[$id]['live']))
+				{
+					$data['THUMBNAIL_LIVE'] = $thumbnailUrls[$id]['live'];
+				}
 			}
 
 			$sources = [];
@@ -791,6 +899,152 @@ class CDiskUfFileComponent extends BaseComponent implements \Bitrix\Main\Engine\
 		}
 
 		return $fileItems;
+	}
+
+	/**
+	 * Thumbnails of the attached videos, documents and svg by item id: the thumbnail of the b_file of the version
+	 * the attachment shows. The attachments still without a thumbnail are queued.
+	 *
+	 * @return array<array-key, array> thumbnail URL, readiness and optional live identity by item id
+	 */
+	protected function loadThumbnailUrls(array $fileItems): array
+	{
+		try
+		{
+			$kindResolver = new ThumbnailKindResolver();
+			$sources = [];
+			foreach ($fileItems as $id => $fileItem)
+			{
+				$attachedModel = $fileItem['attachedModel'] ?? null;
+				$fileModel = $fileItem['fileModel'] ?? null;
+				if (!$attachedModel instanceof AttachedObject || !$fileModel instanceof File)
+				{
+					continue;
+				}
+
+				$version = $attachedModel->isSpecificVersion() ? $attachedModel->getVersion() : null;
+				if ($attachedModel->isSpecificVersion() && $version === null)
+				{
+					continue;
+				}
+
+				$shown = $version ?? $fileModel;
+				$name = (string)$shown->getName();
+				$kind = $kindResolver->resolve($name);
+				if ($kind === null)
+				{
+					continue;
+				}
+
+				$sources[$id] = [
+					'fileId' => (int)$shown->getFileId(),
+					'objectId' => (int)$fileModel->getRealObjectId(),
+					'name' => $name,
+					'size' => (int)$shown->getSize(),
+					'isDeleted' => $fileModel->isDeleted(),
+					'kind' => $kind->value,
+				];
+			}
+
+			if (empty($sources))
+			{
+				return [];
+			}
+
+			$provider = new ThumbnailProvider();
+			$previewImageIds = $provider->getPreviewImageIds(array_column($sources, 'fileId'));
+			$pending = [];
+			$tags = [];
+			foreach ($sources as $id => $source)
+			{
+				if (isset($previewImageIds[$source['fileId']]) || $source['kind'] !== 'document')
+				{
+					continue;
+				}
+
+				$attachedModel = $fileItems[$id]['attachedModel'];
+				$fileModel = $fileItems[$id]['fileModel'];
+				if ($source['isDeleted'] || (Configuration::isEnabledObjectLock() && $fileModel->getLock()))
+				{
+					continue;
+				}
+
+				if (!$attachedModel->hasOwnerParameters())
+				{
+					$attachedModel->setOperableEntity([
+						'ENTITY_ID' => $this->arParams['PARAMS']['arUserField']['ENTITY_ID'] ?? '',
+						'ENTITY_VALUE_ID' => $this->arParams['PARAMS']['arUserField']['ENTITY_VALUE_ID'] ?? 0,
+					]);
+				}
+				if (!$attachedModel->canRead((int)$this->getUser()->getId()))
+				{
+					continue;
+				}
+
+				$tags[] = new \Bitrix\Disk\Realtime\Tags\FileThumbnailTag($source['objectId'], $source['fileId']);
+				$pending[] = $source['fileId'];
+				$sources[$id]['live'] = true;
+			}
+			if ($tags !== [])
+			{
+				\Bitrix\Disk\Realtime\Tags\FileThumbnailTag::subscribeMulti((int)$this->getUser()->getId(), $tags);
+				// Recheck after subscription to cover a callback between the first read and the watch.
+				$previewImageIds += $provider->getPreviewImageIds($pending);
+			}
+			$urlManager = $this->getDriver()->getUrlManager();
+			$urls = [];
+			$lazyCandidates = [];
+			foreach ($sources as $id => $source)
+			{
+				$url = $urlManager->getUrlUfController(
+					'showPreview',
+					['attachedId' => $id, 'contentId' => $source['fileId']],
+				);
+				if (isset($previewImageIds[$source['fileId']]))
+				{
+					$urls[$id] = [
+						// the content of the shown version in the url: the browser keeps a thumbnail for a day
+						'url' => $url,
+						'kind' => $source['kind'],
+						'ready' => true,
+					];
+				}
+				elseif (!$source['isDeleted'])
+				{
+					$lazyCandidates[] = $source;
+					if (!empty($source['live']))
+					{
+						$urls[$id] = [
+							'url' => $url,
+							'kind' => $source['kind'],
+							'ready' => false,
+							'live' => [
+								'attachedId' => (int)$fileItems[$id]['attachedModel']->getId(),
+								'objectId' => $source['objectId'],
+								'contentId' => $source['fileId'],
+								'url' => $url,
+							],
+						];
+					}
+				}
+			}
+
+			if (!empty($lazyCandidates))
+			{
+				ServiceLocator::getInstance()->get(ThumbnailQueueService::class)->enqueueLazy($lazyCandidates);
+			}
+
+			return $urls;
+		}
+		catch (\Throwable $exception)
+		{
+			LoggerFactory::create('thumbnail', feature: 'thumbnail')->error(
+				'Thumbnails of the attachments could not be read: {message}',
+				['message' => $exception->getMessage()],
+			);
+
+			return [];
+		}
 	}
 
 	/**

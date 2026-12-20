@@ -33,7 +33,9 @@ final class DownloadFileTool extends BaseDiskTool
 
 	public function getDescription(): string
 	{
-		return 'Returns metadata and a short-lived URL for downloading the current content of one exact Disk file.';
+		return 'Returns metadata and a short-lived URL for downloading the current content of one exact Disk file. '
+			. 'Pass exactly one argument: fileId (a numeric Disk file ID) or fileUniqueCode '
+			. '(the uniqueCode returned for the file).';
 	}
 
 	public function getInputSchema(): array
@@ -41,9 +43,15 @@ final class DownloadFileTool extends BaseDiskTool
 		return [
 			'type' => 'object',
 			'properties' => [
-				'fileId' => ['type' => 'integer', 'minimum' => 1],
+				'fileId' => [
+					'type' => 'integer',
+					'minimum' => 1,
+					'description' => 'Numeric ID of the file. Pass this or fileUniqueCode.',
+				],
+				'fileUniqueCode' => $this->uniqueCodeSchema() + [
+					'description' => 'The uniqueCode returned for the file. Pass this or fileId.',
+				],
 			],
-			'required' => ['fileId'],
 			'additionalProperties' => false,
 		];
 	}
@@ -51,9 +59,11 @@ final class DownloadFileTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$selector = $this->requiredObjectSelectorArg($args, 'fileId', 'fileUniqueCode');
+
 		$result = $this->fileDownloadService->issue(
 			$userId,
-			$this->intArg($args, 'fileId') ?? 0,
+			$selector->id ?? $selector,
 		);
 		if (!$result->isSuccess())
 		{
@@ -75,6 +85,7 @@ final class DownloadFileTool extends BaseDiskTool
 			'name' => (string)$data['name'],
 			'size' => (int)$data['size'],
 			'contentType' => (string)$data['contentType'],
+			...(isset($data['uniqueCode']) ? ['uniqueCode' => $data['uniqueCode']] : []),
 			'downloadUrl' => $this->buildDownloadUrl((string)$data['token']),
 			'expiresAt' => (int)$data['expiresAt'],
 			'resultMeta' => [

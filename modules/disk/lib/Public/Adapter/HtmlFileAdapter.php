@@ -6,9 +6,9 @@ namespace Bitrix\Disk\Public\Adapter;
 
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internal\Service\HtmlEditor\AiLockService;
+use Bitrix\Disk\Internal\Service\HtmlEditor\AvailabilityService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SaveService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SessionService;
-use Bitrix\Disk\Internal\Service\HtmlEditor\SourceResolver;
 use Bitrix\Disk\Internal\Service\HtmlEditor\StoredHtmlReader;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
@@ -72,7 +72,7 @@ final class HtmlFileAdapter implements EditorAdapterInterface, EditorCapabilitie
 		{
 			return $this->error('content_version_conflict');
 		}
-		$resolved = $this->resolve($context);
+		$resolved = $this->resolveContext($context);
 		if (!$resolved->isSuccess())
 		{
 			return $resolved;
@@ -81,11 +81,12 @@ final class HtmlFileAdapter implements EditorAdapterInterface, EditorCapabilitie
 
 		$result = (new SaveService())->saveHtml(
 			$data['file'],
-			$data['securityContext'],
-			$context['sessionHash'],
+			$data['userId'],
+			$data['sessionHash'],
 			$content,
 			$baseVersion,
-			$data['shouldCheckUnifiedLink'],
+			$data['attachedObjectId'],
+			$data['uniqueCode'],
 		);
 		if ($result->getError()?->getCode() === AiLockService::ERROR_LOCKED)
 		{
@@ -96,6 +97,39 @@ final class HtmlFileAdapter implements EditorAdapterInterface, EditorCapabilitie
 	}
 
 	private function resolve(array $context): Result
+	{
+		$resolved = $this->resolveContext($context);
+		if (!$resolved->isSuccess())
+		{
+			return $resolved;
+		}
+
+		$data = $resolved->getData();
+		if ($data['uniqueCode'] !== null && !AvailabilityService::matchesUniqueCode($data['file'], $data['uniqueCode']))
+		{
+			return $this->error('access_denied');
+		}
+		$securityContext = (new AvailabilityService())->getFreshSecurityContext(
+			$data['file'],
+			$data['userId'],
+			$data['uniqueCode'] !== null,
+		);
+		if ($securityContext === null)
+		{
+			return $this->error('access_denied');
+		}
+		$active = (new SessionService())->resolveActive(
+			$data['file'],
+			$securityContext,
+			$data['sessionHash'],
+			$data['attachedObjectId'],
+			$data['uniqueCode'] !== null,
+		);
+
+		return $active->isSuccess() ? $resolved : $this->localizeErrors($active);
+	}
+
+	private function resolveContext(array $context): Result
 	{
 		$fileId = $context['fileId'] ?? null;
 		$attachedObjectId = $context['attachedObjectId'] ?? null;
@@ -118,33 +152,13 @@ final class HtmlFileAdapter implements EditorAdapterInterface, EditorCapabilitie
 		{
 			return $this->error('access_denied');
 		}
-		if ($uniqueCode !== null && !hash_equals((string)$realFile->getUniqueCode(), $uniqueCode))
-		{
-			return $this->error('access_denied');
-		}
-		$shouldCheckUnifiedLink = $uniqueCode !== null;
-		$source = (new SourceResolver())->resolve($file, $userId, $attachedObjectId, $shouldCheckUnifiedLink);
-		if (!$source->isSuccess())
-		{
-			return $this->localizeErrors($source);
-		}
-		$data = $source->getData();
-		$active = (new SessionService())->resolveActive($data['file'], $data['securityContext'], $sessionHash);
-		if (!$active->isSuccess())
-		{
-			return $this->localizeErrors($active);
-		}
-		$sessionContext = $active->getData()['session']->getContext();
-		if (
-			$sessionContext === null
-			|| $sessionContext->getAttachedObjectId() !== $attachedObjectId
-			|| $sessionContext->isHtmlUnifiedLinkValidated() !== $shouldCheckUnifiedLink
-		)
-		{
-			return $this->error('access_denied');
-		}
-
-		return (new Result())->setData($data + ['shouldCheckUnifiedLink' => $shouldCheckUnifiedLink]);
+		return (new Result())->setData([
+			'file' => $realFile,
+			'userId' => $userId,
+			'sessionHash' => $sessionHash,
+			'attachedObjectId' => $attachedObjectId,
+			'uniqueCode' => $uniqueCode,
+		]);
 	}
 
 	private function error(string $code): Result

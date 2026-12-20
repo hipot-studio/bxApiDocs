@@ -8,6 +8,7 @@ use Bitrix\ImMobile\Public\Feature\ChatLocalStorageAvailableFlag;
 use Bitrix\ImMobile\Public\Feature\MarketAvailableFlag;
 use Bitrix\ImMobile\Public\Feature\MarkdownNativeRendererAvailableFlag;
 use Bitrix\ImMobile\Public\Feature\OpenlinesInMessengerV2AvailableFlag;
+use Bitrix\ImMobile\Public\Feature\OpenlinesNativeDialogFlag;
 use Bitrix\ImMobile\Public\Feature\RecentLightRefreshFlag;
 use Bitrix\ImMobile\Public\Feature\VibecodeAppChatSendPermissionAvailableFlag;
 use Bitrix\ImMobile\Public\Feature\VibecodeRecentActionAvailableFlag;
@@ -198,6 +199,16 @@ class Settings
 	public static function isOpenlinesInMessengerV2Available(): bool
 	{
 		return Feature::isEnabled(OpenlinesInMessengerV2AvailableFlag::class);
+	}
+
+	/**
+	 * Whether a chat of an open line opens in the native chat of the messenger and not in the web chat page.
+	 * The verdict is the feature flag {@see OpenlinesNativeDialogFlag}: its requirements hold the support
+	 * in imopenlines and the Lines tab of the messenger v2.
+	 */
+	public static function isOpenlinesNativeDialogAvailable(): bool
+	{
+		return Feature::isEnabled(OpenlinesNativeDialogFlag::class);
 	}
 
 	public static function isAutoTaskEnabled(): bool

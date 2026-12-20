@@ -277,6 +277,18 @@ final class QueueJob
 	private static function withoutPerChargeParameters(array $data): array
 	{
 		unset($data['PARAMETERS'][Engine\Engine::PARAM_CONSUMPTION_ID]);
+		$mode = $data['ENGINE_CUSTOM_SETTINGS']['COMPANY_QUOTA_MODE'] ?? null;
+		unset($data['ENGINE_CUSTOM_SETTINGS']['COMPANY_QUOTA_MODE']);
+		if (in_array($mode['mode'] ?? null, [
+			\Bitrix\AI\Public\Dto\ModeSnapshot::COMPANY,
+			\Bitrix\AI\Public\Dto\ModeSnapshot::PERSONAL,
+		], true))
+		{
+			$data['ENGINE_CUSTOM_SETTINGS']['COMPANY_QUOTA_MODE'] = [
+				'mode' => $mode['mode'],
+				'version' => $mode['version'],
+			];
+		}
 
 		return $data;
 	}
@@ -504,6 +516,14 @@ final class QueueJob
 			}
 
 			$engineCustomSettings = $row['ENGINE_CUSTOM_SETTINGS'] ?? [];
+			if ($engine->getIEngine() instanceof Engine\Engine)
+			{
+				$engine->getIEngine()->restoreCompanyQuotaMode(
+					\Bitrix\AI\Public\Dto\ModeSnapshot::fromQueueMetadata(
+						$engineCustomSettings['COMPANY_QUOTA_MODE'] ?? null,
+					),
+				);
+			}
 			if (isset($engineCustomSettings['JSON_RESPONSE_MODE']))
 			{
 				$engine->setResponseJsonMode((bool)$engineCustomSettings['JSON_RESPONSE_MODE']);
@@ -615,6 +635,9 @@ final class QueueJob
 			'HISTORY_WRITE' => $this->historyWriteState,
 			'HISTORY_GROUP_ID' => $this->engine->getHistoryGroupId(),
 			'ENGINE_CUSTOM_SETTINGS' => [
+				'COMPANY_QUOTA_MODE' => $this->engine instanceof Engine\Engine
+					? $this->engine->getCompanyQuotaMode()->toArray()
+					: null,
 				'JSON_RESPONSE_MODE' => $this->engine->getResponseJsonMode(),
 				'ANALYTIC_DATA' => $this->engine->getAnalyticData(),
 				'SHOULD_SKIP_AGREEMENT' => $this->engine->shouldSkipAgreement(),
@@ -714,6 +737,12 @@ final class QueueJob
 		}
 
 		return $this;
+	}
+
+	/** @internal The terminal error shared by direct response, backend event and PULL. */
+	public function getError(): ?Error
+	{
+		return $this->error;
 	}
 
 	/**
@@ -837,6 +866,46 @@ final class QueueJob
 		}
 
 		$this->repeatedRequestPending = false;
+	}
+
+	/**
+	 * Closes the job of a request the queue server refused: no callback will come for it.
+	 *
+	 * Left in place, the row would wait for its TTL, and the cleanup agent would then fail it —
+	 * a second error for a request whose caller has already been told about the refusal by the
+	 * engine. So the charge goes back here, as on any failure the provider did not complete,
+	 * and only company quota refusals send their typed fail event. A request that may have reached the receiver (no status at
+	 * all) must not come here: its callback can still arrive.
+	 *
+	 * A row taken over from an earlier attempt is left to that attempt, which is still in flight.
+	 */
+	public function failRejectedRequest(?array $companyError = null): void
+	{
+		if ($this->reusedRow)
+		{
+			$this->abortRepeatedRequest();
+
+			return;
+		}
+
+		if ($companyError !== null)
+		{
+			$companyError['api_request_completed'] = false;
+			$this->fail($companyError);
+
+			return;
+		}
+
+		if (!$this->tryClaim() || !$this->tryFinalize(true))
+		{
+			return;
+		}
+
+		$this->apiRequestCompleted = false;
+		if ($this->rollbackClaimedConsumption())
+		{
+			$this->delete();
+		}
 	}
 
 	/**
@@ -1149,6 +1218,14 @@ final class QueueJob
 			else
 			{
 				$this->error = new Error(Loc::getMessage('AI_ENGINE_ERROR_OTHER'),'AI_ENGINE_ERROR_OTHER');
+			}
+
+			if ($this->engine instanceof Engine\Engine)
+			{
+				$this->error = $this->engine->mapCompanyQuotaError(
+					$this->error,
+					\Bitrix\AI\Service\RequestContext\AccessRefusal::fromErrorPayload($rawError),
+				);
 			}
 
 			$analyticData = $this->engine->getAnalyticData();
@@ -1646,6 +1723,8 @@ final class QueueJob
 					'error' => $this->error ? [
 						'code' => $this->error->getCode(),
 						'message' => $this->error->getMessage(),
+						...(($this->error->getCustomData()['companyQuota']['scope'] ?? null) === 'company'
+							? ['customData' => $this->error->getCustomData()] : []),
 					] : null,
 					'data' => [
 						'result' => $result->getData($this->engine->getResponseFormat()),
@@ -1702,7 +1781,9 @@ final class QueueJob
 	{
 		if (empty($this->limitControlService))
 		{
-			$this->limitControlService = new LimitControlService();
+			$this->limitControlService = new LimitControlService(
+				modeSnapshot: $this->engine instanceof Engine\Engine ? $this->engine->getCompanyQuotaMode() : null,
+			);
 		}
 
 		return $this->limitControlService;

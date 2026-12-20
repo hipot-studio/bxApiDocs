@@ -51,7 +51,7 @@ class Dashboard
 
 		if ($query)
 		{
-			$query = Main\Web\Json::encode($query);
+			$query = rawurlencode(Main\Web\Json::encode($query));
 			$url = self::DASHBOARD_API_LINK . '?q=' . $query;
 		}
 

@@ -9,10 +9,12 @@ use Bitrix\Im\V2\Chat;
 use Bitrix\Im\V2\Permission\Action;
 use Bitrix\Im\V2\Service\FileService;
 use Bitrix\Main\Loader;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\CommitOptions;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\Contracts\CustomFingerprint;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
+use Bitrix\UI\FileUploader\UploadRequest;
 use Bitrix\UI\FileUploader\UploaderController;
 
 Loader::requireModule('ui');
@@ -125,7 +127,7 @@ final class ChatUploaderController extends UploaderController implements CustomF
 	 * The chat the door handed over, and never one built out of the options: a chatId and a userId taken
 	 * from a request would turn this into "the right of whoever the body names".
 	 */
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return $this->chat?->canDo(Action::Send) ?? false;
 	}

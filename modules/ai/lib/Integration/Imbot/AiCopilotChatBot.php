@@ -35,6 +35,7 @@ use Bitrix\Im;
 use Bitrix\ImBot;
 use Bitrix\ImBot\Bot\Base;
 use Bitrix\Pull;
+use Bitrix\Ui\Public\Services\Copilot\CopilotAgentNameFallback;
 
 /**
  * @internal
@@ -73,11 +74,10 @@ class AiCopilotChatBot extends Base
 		MESSAGE_COMPONENT_COLLECTIVE = 'ChatCopilotAddedUsersMessage',
 		MESSAGE_PARAMS_ERROR = 'COPILOT_ERROR',
 		MESSAGE_PARAMS_MORE = 'COPILOT_HAS_MORE',
-		// Mirrors aiassistant \Bitrix\AiAssistant\Core\Im\ImBot::PARAM_SCHEDULED_TASK_RUN_ID as a
-		// literal on purpose: the marker is read on every incoming copilot message, and aiassistant
-		// is installed and updated on its own schedule - a portal without it, or with a version that
-		// predates the marker, must not get a fatal error out of this check.
-		MESSAGE_PARAMS_SCHEDULED_TASK_RUN_ID = 'SCHEDULED_TASK_RUN_ID'
+		// These values mirror aiassistant markers as literals. aiassistant is updated independently,
+		// so an older version must keep processing the message when it does not recognize a marker.
+		MESSAGE_PARAMS_SCHEDULED_TASK_RUN_ID = 'SCHEDULED_TASK_RUN_ID',
+		MESSAGE_PARAMS_EXTERNAL_MENTION_ANALYTICS = 'externalMentionAnalyticsTurn'
 	;
 
 	public const ALL_COPILOT_MESSAGE_COMPONENTS = [
@@ -380,6 +380,71 @@ class AiCopilotChatBot extends Base
 		return self::processMessageAdd((int)$messageId, $messageFields, false);
 	}
 
+	/** Resolves recipients without dispatching, registering a bot, or changing message state. */
+	public static function getMessageRoute(Message $message): ?string
+	{
+		$botId = Im\V2\Integration\AI\AIHelper::getExistingCopilotBotId();
+		if ($botId <= 0 || $message->getAuthorId() === $botId)
+		{
+			return null;
+		}
+		$chat = $message->getChat();
+		$fields = [
+			'MESSAGE' => $message->getMessage(), 'FILES' => $message->getFiles()->getIds(),
+			'SYSTEM' => $message->isSystem() ? 'Y' : 'N', 'PARAMS' => $message->getParams()->toArray(),
+		];
+		if (!self::checkMessageRestriction($fields) || self::isScheduledTaskRequest($fields['PARAMS']))
+		{
+			return null;
+		}
+		$replyAuthorId = $message->getReplyMessage()?->getAuthorId();
+		$memberAddressed = self::isMessageAddressedToBot($chat, $message, $replyAuthorId);
+		$externalAddressed = self::isMessageAddressedToBot($chat, $message, $replyAuthorId, true);
+		if (!$memberAddressed && !$externalAddressed)
+		{
+			return null;
+		}
+		$fields += [
+			'MESSAGE_TYPE' => $chat->getType(), 'FROM_USER_ID' => $message->getAuthorId(),
+			'AUTHOR_ID' => $message->getAuthorId(), 'CHAT_ENTITY_TYPE' => $chat->getEntityType(),
+			'TO_USER_ID' => $chat->getDialogId(), 'BOT_IN_CHAT' => $chat->getBotInChat(),
+			'TO_CHAT_ID' => $chat->getId(), 'COMMAND_CONTEXT' => 'TEXTAREA',
+		];
+		$memberFields = $fields;
+		if ($chat->getType() !== Chat::IM_TYPE_PRIVATE)
+		{
+			$memberFields['MESSAGE'] = trim(preg_replace(
+				'#\[(?P<tag>USER)=\d+\].+?\[/(?P=tag)\],?#', '', $fields['MESSAGE'],
+			));
+		}
+		if ($memberAddressed && self::checkMessageRestriction($memberFields)
+			&& isset(Bot::getBotsForMessage($fields, $message)[$botId])
+			&& (!method_exists(Im\Command::class, 'getCommandsForMessage')
+				|| Im\Command::getCommandsForMessage($fields) === []))
+		{
+			return 'copilot';
+		}
+		if ($externalAddressed && self::canMentionChat($chat)
+			&& in_array($botId, (new Message\Send\MentionService())->getExternalBotIds($message), true))
+		{
+			return 'copilot_external';
+		}
+
+		return null;
+	}
+
+	private static function isMessageAddressedToBot(
+		Chat $chat, Message $message, mixed $replyAuthorId, bool $external = false,
+	): bool
+	{
+		if (!$external && $chat->getType() === Chat::IM_TYPE_COPILOT)
+		{
+			return !self::checkMessageMentions($chat, $message);
+		}
+
+		return self::checkBotMention($message) || $replyAuthorId === self::getBotId();
+	}
+
 	private static function processMessageAdd(
 		int $messageId,
 		array $messageFields,
@@ -395,10 +460,15 @@ class AiCopilotChatBot extends Base
 
 		if (!Chat\CopilotChat::isActive())
 		{
-			self::sendError((int)$messageFields['TO_CHAT_ID'], Loc::getMessage(
-				'IMBOT_COPILOT_ERROR_NOT_ACTIVE_MSGVER_1',
-				['#COPILOT_NAME#' => self::getBotName()]
-			));
+			self::sendError(
+				(int)$messageFields['TO_CHAT_ID'],
+				self::isAgentRenamed()
+					? Loc::getMessage('IMBOT_COPILOT_ERROR_NOT_ACTIVE_AGENT')
+					: Loc::getMessage(
+						'IMBOT_COPILOT_ERROR_NOT_ACTIVE_MSGVER_1',
+						['#COPILOT_NAME#' => self::getBotDisplayName()]
+					)
+			);
 
 			return false;
 		}
@@ -441,17 +511,9 @@ class AiCopilotChatBot extends Base
 			->setChat($chat)
 		;
 
-		if ($chat->getType() === Chat::IM_TYPE_COPILOT && self::checkMessageMentions($chat, $originalMessage))
-		{
-			return false;
-		}
-
 		$hasBotMention = self::checkBotMention($originalMessage);
-		if (
-			$chat->getType() !== Chat::IM_TYPE_COPILOT
-			&& !$hasBotMention
-			&& !self::checkBotReply($messageFields)
-		)
+		if (!self::isMessageAddressedToBot($chat, $originalMessage,
+			$messageFields['REPLY_MESSAGE']['AUTHOR_ID'] ?? null))
 		{
 			return false;
 		}
@@ -605,7 +667,8 @@ class AiCopilotChatBot extends Base
 		;
 
 		$hasBotMention = self::checkBotMention($originalMessage);
-		if (!$hasBotMention && !self::checkBotReply($messageFields))
+		if (!self::isMessageAddressedToBot($chat, $originalMessage,
+			$messageFields['REPLY_MESSAGE']['AUTHOR_ID'] ?? null, true))
 		{
 			return false;
 		}
@@ -621,9 +684,8 @@ class AiCopilotChatBot extends Base
 
 		self::sendTyping($chatId);
 
-		// Strip bot mention markup [USER=botId]Name[/USER] from the message text
 		$rawContent = $messageFields['MESSAGE_ORIGINAL'] ?? $messageFields['MESSAGE'];
-		$content = trim(preg_replace('/\[USER=' . self::getBotId() . '\][^\[]*\[\/USER\]\s*/u', '', $rawContent));
+		$content = self::stripBotMention($rawContent, self::getBotId());
 		$targetMessage->setMessage($content);
 
 		$params = [
@@ -643,19 +705,18 @@ class AiCopilotChatBot extends Base
 			authorId: $userId,
 			type: MessageType::Default,
 			content: AiAssistantImBot::buildMessageTextWithReply($targetMessage),
-			params: $params,
+			params: $params + [self::MESSAGE_PARAMS_EXTERNAL_MENTION_ANALYTICS => true],
 			dateCreate: $targetMessage->getDateCreate()?->format(\DateTimeInterface::ATOM),
 		);
-		ServiceLocator::getInstance()->get(MessageParamsRepository::class)?->setMessageParams(
-			$messageId,
-			$chatId,
-			$params
-		);
+		$aiBot = ServiceLocator::getInstance()->get(AiBot::class);
+		if (!self::saveAiAssistantParams($aiBot, $messageId, $chatId, $params, preserveExternalMentionContext: true))
+		{
+			self::sendError($chatId, self::translateErrorMessage(null));
 
-		ServiceLocator::getInstance()
-			->get(AiBot::class)
-			->handleIncomingMessage($messageDto)
-		;
+			return false;
+		}
+		self::saveExternalMentionAnalyticsContext($aiBot, $messageId, $targetMessage, $userId);
+		$aiBot->handleIncomingMessage($messageDto);
 
 		return true;
 	}
@@ -707,18 +768,90 @@ class AiCopilotChatBot extends Base
 			params: $params,
 			dateCreate: $targetMessage->getDateCreate()?->format(\DateTimeInterface::ATOM),
 		);
-		ServiceLocator::getInstance()->get(MessageParamsRepository::class)?->setMessageParams(
-			$messageId,
-			$chatId,
-			$persistentParams
-		);
+		$aiBot = ServiceLocator::getInstance()->get(AiBot::class);
+		if (!self::saveAiAssistantParams($aiBot, $messageId, $chatId, $persistentParams))
+		{
+			self::sendError($chatId, self::translateErrorMessage(null));
 
-		ServiceLocator::getInstance()
-			->get(AiBot::class)
-			->handleIncomingMessage($messageDto)
-		;
+			return false;
+		}
+		$aiBot->handleIncomingMessage($messageDto);
 
 		return true;
+	}
+
+	private static function saveAiAssistantParams(
+		AiBot $aiBot,
+		int $messageId,
+		int $chatId,
+		array $params,
+		bool $preserveExternalMentionContext = false,
+	): bool
+	{
+		try
+		{
+			if (is_callable([$aiBot, 'saveIncomingMessageParams']))
+			{
+				return $aiBot->saveIncomingMessageParams($messageId, $chatId, $params, $preserveExternalMentionContext);
+			}
+
+			return (new MessageParamsRepository())->setMessageParams($messageId, $chatId, $params);
+		}
+		catch (\Throwable)
+		{
+			self::warnExternalMentionAnalytics($aiBot, $messageId, $chatId, 'repository_exception');
+
+			return false;
+		}
+	}
+
+	private static function saveExternalMentionAnalyticsContext(
+		AiBot $aiBot,
+		int $messageId,
+		Message $message,
+		int $initiatorId,
+	): void
+	{
+		$chatId = (int)$message->getChatId();
+		try
+		{
+			$chat = $message->getChat();
+			if (
+				$chat instanceof Chat\OpenLineChat
+				|| !($chat instanceof Chat\GroupChat || $chat instanceof Chat\PrivateChat)
+			)
+			{
+				return;
+			}
+
+			if (
+				!is_callable([CopilotAnalytics::class, 'buildExternalMentionSnapshot'])
+				|| !is_callable([$aiBot, 'saveExternalMentionAnalyticsContext'])
+			)
+			{
+				self::warnExternalMentionAnalytics($aiBot, $messageId, $chatId, 'dependency_unavailable');
+
+				return;
+			}
+
+			$snapshot = CopilotAnalytics::buildExternalMentionSnapshot($messageId, $message, $initiatorId);
+			$aiBot->saveExternalMentionAnalyticsContext($messageId, $chatId, $snapshot);
+		}
+		catch (\Throwable)
+		{
+			self::warnExternalMentionAnalytics($aiBot, $messageId, $chatId, 'dependency_exception');
+		}
+	}
+
+	private static function warnExternalMentionAnalytics(AiBot $aiBot, int $messageId, int $chatId, string $reason): void
+	{
+		try
+		{
+			$aiBot->warnExternalMentionAnalytics($messageId, $chatId, $reason);
+		}
+		catch (\Throwable)
+		{
+		}
 	}
 
 	private static function buildLaunchSourceParams(Chat $chat, bool $hasBotMention): array
@@ -822,8 +955,11 @@ class AiCopilotChatBot extends Base
 
 	private static function isExternalMentionAvailable(array $fields): bool
 	{
-		$chat = Im\V2\Chat::getInstance((int)$fields['TO_CHAT_ID']);
+		return self::canMentionChat(Im\V2\Chat::getInstance((int)$fields['TO_CHAT_ID']));
+	}
 
+	private static function canMentionChat(Chat $chat): bool
+	{
 		return
 			!($chat instanceof Chat\ChannelChat)
 			&& !($chat instanceof Chat\OpenLineLiveChat)
@@ -838,15 +974,27 @@ class AiCopilotChatBot extends Base
 		{
 			return true;
 		}
+		$mentionedUserIds = $message->getMentionedUserIds();
+		if ($mentionedUserIds === [])
+		{
+			return false;
+		}
 
 		$chatUserIds = $chat->getRelations()->getUsers()->getIds();
 		unset($chatUserIds[self::getBotId()]);
 
-		$mentionedUserIds = $message->getMentionedUserIds();
-
 		$intersection = array_intersect($mentionedUserIds, $chatUserIds);
 
 		return !empty($intersection);
+	}
+
+	/**
+	 * Strips bot mention markup [USER=botId]Name[/USER] from the message text.
+	 * The server saves it with the REPLACE flag when the agent name depends on the reader.
+	 */
+	private static function stripBotMention(string $content, int $botId): string
+	{
+		return trim(preg_replace('/\[USER=' . $botId . '(?: REPLACE)?\][^\[]*\[\/USER\]\s*/iu', '', $content));
 	}
 
 	private static function checkBotMention(Message $message): bool
@@ -1274,6 +1422,7 @@ class AiCopilotChatBot extends Base
 				'IMBOT_COPILOT_ERROR_LIMIT_BAAS_MSGVER_1',
 				[
 					'#LINK#' => '/online/?FEATURE_PROMOTER=limit_boost_copilot',
+					// boosts belong to the brand, not to the agent
 					'#COPILOT_NAME#' => self::getBotName(),
 				]
 			),
@@ -1349,7 +1498,7 @@ class AiCopilotChatBot extends Base
 				$checkResult->addError(new Error(
 					Loc::getMessage(
 						'IMBOT_COPILOT_TARIFF_RESTRICTION_MSGVER_1',
-						['#COPILOT_NAME#' => self::getBotName()]
+						['#COPILOT_NAME#' => self::getBotDisplayName()]
 					) ?? 'AI service unavailable by tariff',
 					self::ERROR_TARIFF
 				));
@@ -1408,7 +1557,7 @@ class AiCopilotChatBot extends Base
 		return new Error(
 			Loc::getMessage(
 				'IMBOT_COPILOT_AGREEMENT_RESTRICTION_USER_MSGVER_1',
-				['#COPILOT_NAME#' => self::getBotName()]
+				['#COPILOT_NAME#' => self::getBotDisplayName()]
 			) ?? 'AI service agreement must be accepted',
 			self::ERROR_AGREEMENT
 		);
@@ -1715,7 +1864,7 @@ class AiCopilotChatBot extends Base
 			[
 				'IMBOT_COPILOT_INPUT_ACTION_THINKING' => Loc::getMessage(
 					'IMBOT_COPILOT_INPUT_ACTION_THINKING_MSGVER_1',
-					['#COPILOT_NAME#' => self::getBotName()]
+					['#COPILOT_NAME#' => self::getBotDisplayName()]
 				),
 			],
 			self::MODULE_ID
@@ -1802,6 +1951,42 @@ class AiCopilotChatBot extends Base
 		}
 
 		return CopilotNameResolver::getInstance()->getName();
+	}
+
+	protected static function isAgentRenamed(): bool
+	{
+		return
+			Loader::includeModule('im')
+			&& class_exists(CopilotNameResolver::class)
+			&& method_exists(CopilotNameResolver::class, 'isAgentRenamed')
+			&& CopilotNameResolver::getInstance()->isAgentRenamed()
+		;
+	}
+
+	/**
+	 * The name shown in texts of the bot, such as errors: the renamed agent is shown under its current name,
+	 * while the bot itself keeps the stored one.
+	 */
+	protected static function getBotDisplayName(): string
+	{
+		$resolver = null;
+		if (Loader::includeModule('im') && class_exists(CopilotNameResolver::class))
+		{
+			$resolver = CopilotNameResolver::getInstance();
+			if (method_exists($resolver, 'getDisplayName'))
+			{
+				return $resolver->getDisplayName();
+			}
+		}
+
+		if (Loader::includeModule('ui') && class_exists(CopilotAgentNameFallback::class))
+		{
+			return CopilotAgentNameFallback::getAgentShortName(
+				Main\Application::getInstance()->getLicense()->getRegion() ?? '',
+			);
+		}
+
+		return $resolver?->getName() ?? 'CoPilot';
 	}
 
 	//endregion

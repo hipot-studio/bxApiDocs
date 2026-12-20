@@ -34,8 +34,8 @@ class Pack extends BaseController
 			new ExactParameter(
 				PendingFileCollection::class,
 				'pendingFileCollection',
-				function ($className, $uuids) {
-					return (new PendingFileCollection($uuids));
+				function ($className, array $uuids = [], array $items = []) {
+					return (new PendingFileCollection($uuids, $items));
 				}
 			),
 		], parent::getAutoWiredParameters());
@@ -109,13 +109,22 @@ class Pack extends BaseController
 	 */
 	public function addAction(PendingFileCollection $pendingFileCollection, PackType $packType, ?string $name): ?array
 	{
-		$result = (new StickerService())->addPack($pendingFileCollection, $packType, $name);
-		$pack = $result->getResult();
-
-		if (!$result->isSuccess() || !$pack instanceof PackItem)
+		// a pack is made of files, and a call that named none of them asks for an empty pack: it would
+		// take a place of the user among the packs and leave nothing but manual work to get rid of it
+		if ($pendingFileCollection->isEmpty())
 		{
-			$this->addErrors($result->getErrors());
+			$this->addError(new StickerError(StickerError::EMPTY_STICKERS));
 
+			return null;
+		}
+
+		$result = (new StickerService())->addPack($pendingFileCollection, $packType, $name);
+		$this->addErrors($result->getErrors());
+
+		// files rejected one by one do not cancel the stickers accepted in the same upload
+		$pack = $result->getResult();
+		if (!$pack instanceof PackItem)
+		{
 			return null;
 		}
 

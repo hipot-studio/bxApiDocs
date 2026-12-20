@@ -10,6 +10,7 @@ use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Vibecodeconnector\Internal\Service\Balance\PurchasePermissionService;
 use Bitrix\Vibecodeconnector\Internal\Service\Balance\Storage\BalanceOptionStateStorage;
 use Bitrix\Vibecodeconnector\Internal\Service\Balance\TopUpRequestService;
+use Bitrix\Vibecodeconnector\Public\Command\VibeBalance\RefreshVibeBalanceCommand;
 use Bitrix\Vibecodeconnector\Public\Service\AvailabilityService;
 
 final class VibeBalance extends Controller
@@ -20,6 +21,19 @@ final class VibeBalance extends Controller
 			...parent::getDefaultPreFilters(),
 			new HttpMethod([HttpMethod::METHOD_POST]),
 		];
+	}
+
+	public function refreshAction(): ?array
+	{
+		$result = (new RefreshVibeBalanceCommand())->run();
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		return $result->getData();
 	}
 
 	public function requestTopUpAction(CurrentUser $currentUser): ?array

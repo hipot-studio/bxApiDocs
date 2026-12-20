@@ -1,6 +1,7 @@
 <?php
 namespace Bitrix\Disk\Uf\Integration;
 
+use Bitrix\Disk\Internal\Ui\FilesTerminology;
 use Bitrix\Disk;
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\Document\DocumentHandler;
@@ -48,6 +49,7 @@ use Bitrix\UI\FileUploader\UploaderError;
 use Bitrix\UI\FileUploader\UploadRequest;
 use Bitrix\UI\FileUploader\UploadResult;
 use Bitrix\Disk\QuickAccess\FileDataParameterService;
+use Bitrix\Disk\Security\DiskSecurityContext;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Main\Engine;
 use CFile;
@@ -62,6 +64,12 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 
 	/** @var array<int, Disk\ObjectLock|null> Lock map keyed by disk object ID; populated by preloadLocks(). */
 	private array $lockMap = [];
+
+	/**
+	 * @var array<int, bool> Read right of the current user keyed by folder ID;
+	 * filled by preloadFolderReadRights() and canCurrentUserReadFolder().
+	 */
+	private array $folderReadMap = [];
 
 	public function __construct(array $options)
 	{
@@ -162,10 +170,11 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 	private function findFormatRefusal(string $fileName): ?CanUploadResult
 	{
 		$options = [];
+		$userId = (int)CurrentUser::get()->getId();
 		$error = File::findFormatPolicyErrorForUpload(
 			[],
 			Text::correctFilename($fileName),
-			(int)CurrentUser::get()->getId(),
+			$userId,
 			$options,
 		);
 		if ($error === null)
@@ -173,6 +182,7 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 			return null;
 		}
 
+		Disk\Analytics\DiskAnalytics::sendBlockedUploadEvent((string)$error->getCode(), $userId);
 		$refusal = new CanUploadResult();
 		$refusal->addErrors($this->makeTransportErrors([$error]));
 
@@ -208,6 +218,10 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 			File::ERROR_PERSONAL_QUOTA_EXCEEDED,
 		);
 
+		Disk\Analytics\DiskAnalytics::sendBlockedUploadEvent(
+			(string)$error->getCode(),
+			(int)CurrentUser::get()->getId(),
+		);
 		$refusal = new CanUploadResult();
 		$refusal->addErrors($this->makeTransportErrors([$error]));
 
@@ -476,11 +490,13 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 			$this->preloadLocks($pendingModels);
 		}
 
-		// Phase 3: build FileInfo for each validated model using the preloaded lock map.
-		// Reset the lock map in finally so a thrown createFileInfo() cannot leave stale
+		// Phase 3: build FileInfo for each validated model using the preloaded lock and folder read maps.
+		// Reset the maps in finally so a thrown createFileInfo() cannot leave stale
 		// entries for the next load() call on this controller instance.
 		try
 		{
+			$this->preloadFolderReadRights($pendingModels, (int)$userId);
+
 			foreach ($pendingModels as $index => $fileModel)
 			{
 				$loadResult = $loadResultByIndex[$index];
@@ -499,6 +515,7 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 		finally
 		{
 			$this->lockMap = [];
+			$this->folderReadMap = [];
 		}
 
 		$results = new LoadResultCollection();
@@ -1053,6 +1070,7 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 		];
 
 		$attachedObjectId = 0;
+		$attachedObjectUserId = null;
 		$quickAccessGetParam = [];
 		if ($fileModel instanceof Disk\AttachedObject)
 		{
@@ -1107,6 +1125,7 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 
 			$user = CurrentUser::get();
 			$userId = $user ? $user->getId() : \Bitrix\Disk\Security\SecurityContext::GUEST_USER;
+			$attachedObjectUserId = (int)$userId;
 			$canDownload = $fileModel->canDownload($userId);
 
 			if ($canDownload)
@@ -1154,6 +1173,19 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 
 				$customData['storage'] = $storageName . ' / ' . ($folder->isRoot() ? '' : $folder->getName());
 				$customData['createdBy'] = $file->getCreatedBy();
+
+				// The right to an attachment comes from the connector of the entity, not from the folder ACL,
+				// so the folder link is given only when the user can read the folder itself.
+				if (
+					$attachedObjectUserId !== null
+					&& $this->canCurrentUserReadFolder($folder, $storage, $attachedObjectUserId)
+				)
+				{
+					$customData['storageFolderUrl'] = \Bitrix\Disk\UrlManager::getUrlFocusController(
+						'openFolderList',
+						['folderId' => (int)$folder->getId()]
+					);
+				}
 			}
 
 			$supportsUnifiedLink = $file->supportsUnifiedLink();
@@ -1219,6 +1251,89 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 		$fileInfo->setViewerAttrs($this->prepareViewerAttrs($fileModel, $viewerSourceUrl, $fileInfo, $canDownload));
 
 		return $fileInfo;
+	}
+
+	/**
+	 * Resolves the read right of the current user to the folders of the attachments in one batch per storage
+	 * and fills $this->folderReadMap, so canCurrentUserReadFolder() does not query the rights folder by folder.
+	 * The batch orders the rights by depth, so it gives the same answer as the check of a single folder.
+	 * A folder left out of the map keeps the lazy check of a single folder.
+	 *
+	 * @param array<int, Disk\File|Disk\AttachedObject> $fileModels
+	 */
+	private function preloadFolderReadRights(array $fileModels, int $userId): void
+	{
+		if ($userId <= 0)
+		{
+			return;
+		}
+
+		/** @var array<int, Disk\Storage> $storages */
+		$storages = [];
+		/** @var array<int, array<int, int>> $folderIdsByStorageId */
+		$folderIdsByStorageId = [];
+		foreach ($fileModels as $fileModel)
+		{
+			// Only an attachment gets the folder url, see createFileInfo().
+			if (!$fileModel instanceof Disk\AttachedObject)
+			{
+				continue;
+			}
+
+			$file = $fileModel->getFile();
+			$folderId = (int)$file?->getParentId();
+			$storage = $file?->getStorage();
+			if ($folderId <= 0 || !$storage || array_key_exists($folderId, $this->folderReadMap))
+			{
+				continue;
+			}
+
+			$storageId = (int)$storage->getId();
+			$storages[$storageId] ??= $storage;
+			$folderIdsByStorageId[$storageId][$folderId] = $folderId;
+		}
+
+		if (empty($folderIdsByStorageId))
+		{
+			return;
+		}
+
+		/** @var array<int, DiskSecurityContext> $securityContexts */
+		$securityContexts = [];
+		foreach (array_keys($folderIdsByStorageId) as $storageId)
+		{
+			$securityContext = $storages[$storageId]->getSecurityContext($userId);
+			if ($securityContext instanceof DiskSecurityContext)
+			{
+				$securityContexts[$storageId] = $securityContext;
+			}
+		}
+
+		if (empty($securityContexts))
+		{
+			return;
+		}
+
+		foreach ($securityContexts as $storageId => $securityContext)
+		{
+			$folderIds = array_values($folderIdsByStorageId[$storageId]);
+			$securityContext->preloadOperationsForObjectIdsOrderedByDepth($folderIds);
+			foreach ($folderIds as $folderId)
+			{
+				$this->folderReadMap[$folderId] = (bool)$securityContext->canRead($folderId);
+			}
+		}
+	}
+
+	private function canCurrentUserReadFolder(Disk\Folder $folder, Disk\Storage $storage, int $userId): bool
+	{
+		$folderId = (int)$folder->getId();
+		if (!array_key_exists($folderId, $this->folderReadMap))
+		{
+			$this->folderReadMap[$folderId] = $folder->canRead($storage->getSecurityContext($userId));
+		}
+
+		return $this->folderReadMap[$folderId];
 	}
 
 	private function setVideoPreview(
@@ -1319,7 +1434,7 @@ class DiskUploaderController extends UploaderController implements CustomLoad, C
 				->setAttachedObjectId($fileModel->getId())
 				->addAction([
 					'type' => 'copyToMe',
-					'text' => Loc::getMessage('DISK_UF_UPLOADER_CONTROLLER_ACTION_SAVE_TO_OWN_FILES'),
+					'text' => FilesTerminology::getMessage('DISK_UF_UPLOADER_CONTROLLER_ACTION_SAVE_TO_OWN_FILES'),
 					'action' => 'BX.Disk.Viewer.Actions.runActionCopyToMe',
 					'params' => [
 						'attachedObjectId' => $fileModel->getId(),

@@ -6,6 +6,7 @@ namespace Bitrix\Mail\Controller;
 
 use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Internal\Repository\DraftRepository;
+use Bitrix\Mail\Internal\Service\Draft\DraftRecipientPhotos;
 use Bitrix\Mail\Internal\Service\Draft\DraftService;
 use Bitrix\Mail\Internals\DraftTable;
 use Bitrix\Intranet;
@@ -68,11 +69,21 @@ final class Draft extends Base
 		);
 	}
 
+	/**
+	 * Only an opened draft gets the shared photos of its recipients: a saved one is echoed back as it was
+	 * sent, and the form compares the two to see what is left unsaved.
+	 */
 	public function getAction(int $draftId): ?array
 	{
-		return $this->executeEnabledAction(
+		$data = $this->executeEnabledAction(
 			fn(): Result => (new DraftService())->get($this->getUserId(), $draftId, DraftTable::CONTEXT_MAIL),
 		);
+		if (is_array($data['draft']['snapshot'] ?? null))
+		{
+			$data['draft']['snapshot'] = (new DraftRecipientPhotos())->apply($data['draft']['snapshot']);
+		}
+
+		return $data;
 	}
 
 	public function listAction(int $page = 1, int $pageSize = 20, string $search = ''): ?array

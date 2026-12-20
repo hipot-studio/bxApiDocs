@@ -4,6 +4,7 @@ namespace Bitrix\AI\SharePrompt\Request;
 
 use Bitrix\AI\BaseRequest;
 use Bitrix\AI\Exception\ValidateException;
+use Bitrix\AI\Model\EmojiTextLimit;
 use Bitrix\AI\SharePrompt\Dto\CreateDto;
 use Bitrix\AI\SharePrompt\Service\ShareService;
 use Bitrix\AI\Validator\AccessCodeValidator;
@@ -130,5 +131,6 @@ class CreateRequest extends BaseRequest
 	{
 		$this->baseValidator->minLen($title, 1, $fieldName);
 		$this->baseValidator->maxLen($title, 70, $fieldName);
+		$this->baseValidator->fitsStorage($title, EmojiTextLimit::Varchar255, $fieldName);
 	}
 }

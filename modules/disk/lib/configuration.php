@@ -11,6 +11,8 @@ use Bitrix\Disk\Config\Feature\BoardDiscussInChatFlag;
 use Bitrix\Disk\Config\Feature\BoardIndex;
 use Bitrix\Disk\Document\BitrixHandler;
 use Bitrix\Disk\Document\LocalDocumentController;
+use Bitrix\Disk\Document\Office365Handler;
+use Bitrix\Disk\Document\OneDriveHandler;
 use Bitrix\Disk\Document\OnlyOffice\OnlyOfficeHandler;
 use Bitrix\Disk\Document\Vibeoffice;
 use Bitrix\Disk\Document\Vibeoffice\VibeofficeHandler;
@@ -19,10 +21,12 @@ use Bitrix\Disk\Internal\Enum\CustomServerTypes;
 use Bitrix\Disk\Internal\Enum\AuditRetentionPeriod;
 use Bitrix\Disk\Internal\Enum\ServersTypesEnum;
 use Bitrix\Disk\Internal\Service\Document\OfficeEngineRecognizer;
+use Bitrix\Disk\Internal\Service\Environment;
 use Bitrix\Disk\Internal\Service\MarkdownRenderService;
 use Bitrix\Disk\Internal\Service\Sync\SyncFeatureOption;
 use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\UI\Viewer\Transformation\Document;
@@ -46,14 +50,6 @@ final class Configuration
 	public const OPTION_ONLYOFFICE_INTERRUPT_AGENT_ENABLED = 'disk_onlyoffice_interrupt_agent_enabled';
 
 	public const DEFAULT_ONLYOFFICE_INTERRUPT_THRESHOLD = 900;
-
-	/**
-	 * Default per-file ceiling (bytes) of a docked upload (Q-6), matching the
-	 * ui.fileuploader default. Single source shared by the create pre-check
-	 * ({@see \Bitrix\Disk\Public\Command\DockedUpload\CreateQueueCommand}) and the
-	 * transport ceiling ({@see \Bitrix\Disk\Controller\DockedUploader\Transport::MAX_FILE_SIZE}).
-	 */
-	public const DOCKED_UPLOAD_MAX_FILE_SIZE = 256 * 1024 * 1024;
 
 	private static ?bool $isEnabledDocuments = null;
 
@@ -272,7 +268,7 @@ final class Configuration
 	 */
 	public static function getMaxSizeForHtmlViewer(): int
 	{
-		$defaultMaxSize = 10485760; // 10 MB
+		$defaultMaxSize = 104857600; // 100 MiB
 		$maxSize = (int)Option::get(Driver::INTERNAL_MODULE_ID, 'disk_html_viewer_max_size', $defaultMaxSize);
 
 		return $maxSize > 0 ? $maxSize : $defaultMaxSize;
@@ -970,7 +966,16 @@ final class UserConfiguration
 			$primaryService = '';
 		}
 
-		$services[$userId] = $primaryService ?: $defaultService;
+		$serviceCode = $primaryService ?: $defaultService;
+		// OneDrive is not registered on the cloud, the saved choice keeps working through Office365.
+		if (
+			$serviceCode === OneDriveHandler::getCode()
+			&& ServiceLocator::getInstance()->get(Environment::class)->isCloudPortal()
+		)
+		{
+			$serviceCode = Office365Handler::getCode();
+		}
+		$services[$userId] = $serviceCode;
 
 		return $services[$userId];
 	}

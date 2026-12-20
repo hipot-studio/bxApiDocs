@@ -12,6 +12,7 @@ use Bitrix\Disk\Internal\Service\Storage\AvailableStorageService;
 use Bitrix\Disk\Internals\FolderTable;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\ProxyType;
+use Bitrix\Disk\Public\Features\FilesTerminologyFlag;
 use Bitrix\Disk\RecentlyUsedManager;
 use Bitrix\Disk\Search\StorageFileFinder;
 use Bitrix\Disk\Search\StorageFileFinderOptions;
@@ -20,6 +21,7 @@ use Bitrix\Disk\Security\FakeSecurityContext;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Disk\Storage;
 use Bitrix\Main\Application;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Data\Cache;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ORM\Fields\ExpressionField;
@@ -57,7 +59,9 @@ class Provider
 	private const MAX_PAGE_OFFSET = 1000;
 	private const MAX_RUNTIME_FILTER_SCAN = 3000;
 	private const WARM_UP_BATCH_SIZE = 300;
-	private const SOURCE_CATALOGUE_CACHE_VERSION = 'v2';
+	private const FILE_TYPE_FIELD = 'FILE_PICKER_FILE_TYPE_MATCH';
+	private const SOURCE_CATALOGUE_CACHE_VERSION = 'v3';
+	private const SOURCE_CATALOGUE_LOCK_TIMEOUT = 5;
 	private const SOURCE_CATALOGUE_CACHE_TTL = 14400;
 	private const SOURCE_CATALOGUE_MANAGED_CACHE_TTL = 31536000;
 	private const SUPPORTED_STORAGE_PROXY_TYPES = [
@@ -263,7 +267,11 @@ class Provider
 			return $result->addError(Error::create(Error::INVALID_CONTEXT));
 		}
 
-		$catalogue = $this->loadCachedSourceCatalogue() ?? $this->buildSourceCatalogue();
+		$catalogue = $this->getSourceCatalogue();
+		if ($catalogue === null)
+		{
+			return $result->addError(Error::create(Error::SERVICE_ERROR));
+		}
 		$offset = ($page - 1) * $pageSize;
 		$sources = \array_slice($catalogue['sources'], $offset, $pageSize);
 		$hasMore = $offset + \count($sources) < \count($catalogue['sources']);
@@ -279,6 +287,103 @@ class Provider
 		]);
 
 		return $result;
+	}
+
+	public function listSources(
+		string $query = '',
+		?string $group = null,
+		int $offset = 0,
+		int $limit = SourceCatalogueQuery::DEFAULT_LIMIT,
+	): Result
+	{
+		$result = new Result();
+		$normalizedQuery = SourceCatalogueQuery::normalizeQuery($query);
+		if ($normalizedQuery === null)
+		{
+			return $result->addError(Error::create(Error::INVALID_QUERY));
+		}
+
+		if (
+			($group !== null && !\in_array($group, SourceCatalogueQuery::GROUPS, true))
+			|| $offset < 0
+		)
+		{
+			return $result->addError(Error::create(Error::INVALID_CONTEXT));
+		}
+
+		if ($limit <= 0)
+		{
+			$limit = SourceCatalogueQuery::DEFAULT_LIMIT;
+		}
+		$limit = min($limit, SourceCatalogueQuery::MAX_LIMIT);
+
+		$catalogue = $this->getSourceCatalogue();
+		if ($catalogue === null)
+		{
+			return $result->addError(Error::create(Error::SERVICE_ERROR));
+		}
+		$catalogueQuery = new SourceCatalogueQuery();
+		$groups = $group === null
+			? $catalogueQuery->overview($catalogue['sources'], $normalizedQuery, $limit)
+			: $catalogueQuery->slice($catalogue['sources'], $normalizedQuery, $group, $offset, $limit);
+
+		$result->setData([
+			'sourceRevision' => $catalogue['revision'],
+			'query' => $normalizedQuery,
+			'groups' => $groups,
+		]);
+
+		return $result;
+	}
+
+	private function getSourceCatalogue(): ?array
+	{
+		$catalogue = $this->loadCachedSourceCatalogue();
+		if ($catalogue !== null)
+		{
+			return $catalogue;
+		}
+
+		if (!$this->lockSourceCatalogue())
+		{
+			return $this->loadCachedSourceCatalogue();
+		}
+
+		try
+		{
+			return $this->loadCachedSourceCatalogue() ?? $this->buildSourceCatalogue();
+		}
+		finally
+		{
+			$this->unlockSourceCatalogue();
+		}
+	}
+
+	protected function lockSourceCatalogue(): bool
+	{
+		return Application::getConnection()->lock(
+			$this->getSourceCatalogueLockName(),
+			self::SOURCE_CATALOGUE_LOCK_TIMEOUT,
+		);
+	}
+
+	protected function unlockSourceCatalogue(): void
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$pool->getConnection()->unlock($this->getSourceCatalogueLockName());
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	private function getSourceCatalogueLockName(): string
+	{
+		return 'disk_file_picker_sources_' . md5($this->getSourceCatalogueCacheId());
 	}
 
 	private function buildSourceCatalogue(): array
@@ -394,9 +499,10 @@ class Provider
 	{
 		$siteId = defined('SITE_ID') ? (string)SITE_ID : '';
 		$languageId = defined('LANGUAGE_ID') ? (string)LANGUAGE_ID : '';
+		$filesTerminologyEnabled = (int)Feature::isEnabled(FilesTerminologyFlag::class);
 
 		return self::SOURCE_CATALOGUE_CACHE_VERSION . '_file_picker_sources_'
-			. md5($siteId . ':' . $languageId)
+			. md5($siteId . ':' . $languageId . ':' . $filesTerminologyEnabled)
 			. '_' . $this->context->getUserId();
 	}
 
@@ -970,6 +1076,11 @@ class Provider
 		return $objectIds;
 	}
 
+	/**
+	 * The file types of the filter are told in the database exactly as the classifier tells them, see
+	 * loadChildrenBatch(): a page of the folder is one SELECT with LIMIT and OFFSET whatever the filter, and the rows
+	 * the classifier would drop are not read and ordered again batch after batch.
+	 */
 	private function loadChildrenPage(
 		Storage $storage,
 		Folder $folder,
@@ -979,39 +1090,22 @@ class Provider
 		int $limit,
 	): array
 	{
-		if (!$filter->needsRuntimeFileTypeFiltering())
-		{
-			return [
-				'objects' => $this->collectFilteredPage(
-					fn(int $batchOffset, int $batchLimit): array => $this->loadChildrenBatch(
-						$storage,
-						$folder,
-						$filter,
-						$sort,
-						$batchOffset,
-						$batchLimit,
-					),
+		return [
+			'objects' => $this->collectFilteredPage(
+				fn(int $batchOffset, int $batchLimit): array => $this->loadChildrenBatch(
+					$storage,
+					$folder,
 					$filter,
-					$offset,
-					$limit,
+					$sort,
+					$batchOffset,
+					$batchLimit,
 				),
-				'truncated' => false,
-			];
-		}
-
-		return $this->collectRuntimeFilteredPage(
-			fn(int $batchOffset, int $batchLimit): array => $this->loadChildrenBatch(
-				$storage,
-				$folder,
 				$filter,
-				$sort,
-				$batchOffset,
-				$batchLimit,
+				$offset,
+				$limit,
 			),
-			$filter,
-			$offset,
-			$limit,
-		);
+			'truncated' => false,
+		];
 	}
 
 	private function searchPage(string $query, Filter $filter, ?int $storageId, int $offset, int $limit): array
@@ -1090,9 +1184,15 @@ class Provider
 			'limit' => $limit,
 			'offset' => $offset,
 		];
-		if (!empty($sort['runtime']))
+		$runtime = $sort['runtime'] ?? [];
+		if ($filter->needsRuntimeFileTypeFiltering())
 		{
-			$queryParameters['runtime'] = $sort['runtime'];
+			$runtime[] = $this->buildFileTypeField($filter);
+			$queryParameters['filter'][] = ['==' . self::FILE_TYPE_FIELD => true];
+		}
+		if (!empty($runtime))
+		{
+			$queryParameters['runtime'] = $runtime;
 		}
 
 		$loadedObjects = $this->loadChildren($folder, $securityContext, $queryParameters);
@@ -1104,6 +1204,22 @@ class Provider
 		}
 
 		return $objects;
+	}
+
+	/**
+	 * A folder passes: the object type filter of the query decides on it. A file passes when the classifier gives it
+	 * one of the types of the filter, see FileTypeClassifier::getSqlExpression().
+	 */
+	private function buildFileTypeField(Filter $filter): ExpressionField
+	{
+		$condition = $this->fileTypeClassifier->getSqlExpression($filter->getEffectiveFileTypes(), '%1$s', '%2$s');
+
+		return new ExpressionField(
+			self::FILE_TYPE_FIELD,
+			'(%3$s = ' . ObjectTable::TYPE_FOLDER . ' OR ' . $condition . ')',
+			['NAME', 'TYPE_FILE', 'TYPE'],
+			['data_type' => 'boolean'],
+		);
 	}
 
 	protected function countChildren(Storage $storage, Folder $folder, Filter $filter): int

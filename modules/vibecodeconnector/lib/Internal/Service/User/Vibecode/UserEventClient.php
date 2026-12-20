@@ -7,9 +7,12 @@ namespace Bitrix\Vibecodeconnector\Internal\Service\User\Vibecode;
 use Bitrix\Main\Result;
 use Bitrix\Vibecodeconnector\Internal\Entity\User\UserEventChange;
 use Bitrix\Vibecodeconnector\Internal\Service\Vibecode\AbstractMicroserviceClient;
+use Bitrix\Vibecodeconnector\Internal\Service\Vibecode\VibecodeUserFields;
 
 final class UserEventClient extends AbstractMicroserviceClient
 {
+	use VibecodeUserFields;
+
 	private const ACTION = 'user.event';
 	private const OCCURRED_AT_FORMAT = 'Y-m-d\TH:i:s\Z';
 
@@ -28,7 +31,7 @@ final class UserEventClient extends AbstractMicroserviceClient
 			'bitrix_user_id' => $bitrixUserId,
 			'change' => $change->value,
 			'occurred_at' => gmdate(self::OCCURRED_AT_FORMAT, $occurredAt),
-		];
+		] + $this->buildVibecodeUserFields($bitrixUserId);
 		if ($change === UserEventChange::GroupsChanged)
 		{
 			$event['is_admin'] = $isAdmin;

@@ -43,7 +43,7 @@ class Database
 				$query['page_size'] = $pageSize;
 			}
 
-			$query = Main\Web\Json::encode($query);
+			$query = rawurlencode(Main\Web\Json::encode($query));
 			$url = self::DATABASE_API_LINK . '?q=' . $query;
 		}
 
@@ -86,7 +86,7 @@ class Database
 			$query['columns'] = $columns;
 		}
 
-		$query = Main\Web\Json::encode($query);
+		$query = rawurlencode(Main\Web\Json::encode($query));
 		$url = self::DATABASE_API_LINK . '?q=' . $query;
 
 		return $this->connector->get($url);
@@ -141,7 +141,7 @@ class Database
 		$url = self::DATABASE_API_LINK . $databaseId . '/tables/';
 		if (!empty($query))
 		{
-			$url .= '?q=' . Main\Web\Json::encode($query);
+			$url .= '?q=' . rawurlencode(Main\Web\Json::encode($query));
 		}
 
 		return $this->connector->get($url);

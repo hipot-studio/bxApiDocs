@@ -5,11 +5,17 @@ declare(strict_types=1);
 namespace Bitrix\Intranet\Internal\Service\AnnualSummary;
 
 use Bitrix\Intranet\Internal\Entity\AnnualSummary\SummaryCollection;
+use Bitrix\Intranet\Internal\Entity\AnnualSummary\CardCollection;
 use Bitrix\Intranet\Internal\Entity\AnnualSummary\SummaryInterface;
 
 final class AdminSummaryPresentation
 {
-	public function build(array $user, SummaryCollection $summaries, string $region): array
+	public function build(
+		array $user,
+		SummaryCollection $summaries,
+		string $region,
+		?CardCollection $cards = null,
+	): array
 	{
 		$region = strtoupper($region);
 		$thresholds = RegionThresholdsFactory::create($region);
@@ -83,7 +89,30 @@ final class AdminSummaryPresentation
 			'region' => $region,
 			'metrics' => $metrics,
 			'winnerCodes' => array_keys($winners->getByCodeMap()),
+			'cards' => $this->createCards((int)$user['ID'], $cards ?? new CardCollection()),
 		];
+	}
+
+	private function createCards(int $userId, CardCollection $cards): array
+	{
+		$result = [];
+		foreach ($cards as $card)
+		{
+			if ($card->getUserId() !== $userId)
+			{
+				continue;
+			}
+
+			$result[] = [
+				'type' => $card->getCardType(),
+				'title' => $card->getTitle(),
+				'statistic' => $card->getStatistic(),
+				'description' => $card->getDescription(),
+				'theme' => $card->getTheme(),
+			];
+		}
+
+		return $result;
 	}
 
 	private function createMetric(string $code, string $name, ?SummaryInterface $saved): array

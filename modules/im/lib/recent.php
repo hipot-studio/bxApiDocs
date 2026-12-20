@@ -7,7 +7,7 @@ use Bitrix\Im\Model\MessageUnreadTable;
 use Bitrix\Im\Model\RecentTable;
 use Bitrix\Im\V2\Chat\Background\Background;
 use Bitrix\Im\V2\Chat\Copilot\CopilotPopupItem;
-use Bitrix\Im\V2\Chat\Copilot\CopilotTitle;
+use Bitrix\Im\V2\Chat\Copilot\Title\TitleFlagSnapshot;
 use Bitrix\Im\V2\Chat\CopilotChat;
 use Bitrix\Im\V2\Chat\EntityLink;
 use Bitrix\Im\V2\Chat\Param\Params;
@@ -795,6 +795,7 @@ class Recent
 				'MESSAGE_STICKER' => $param['STICKER'] ?? null,
 				'BLOCK' => $param['BLOCK'] ?? false,
 				'MESSAGE_COMPONENT_ID' => $param['COMPONENT_ID'] ?? null,
+				'MESSAGE_COMPONENT_PARAMS' => $param['COMPONENT_PARAMS'] ?? null,
 			];
 
 			$blocks[$messageId] = self::formatMessage($row, $messageOptions, $shortInfo);
@@ -952,6 +953,7 @@ class Recent
 
 		$roleManager = new RoleManager();
 		$chats = [];
+		$selectedIds = [];
 
 		foreach ($copilotChats as $itemId => $chatId)
 		{
@@ -963,12 +965,21 @@ class Recent
 				$chats[$itemId] = [
 					'role' => $copilotChatRole,
 					'engine' => $chat instanceof CopilotChat ? $chat->getEngineCode() : null,
-					'titleIsCustom' => (
-						$chat instanceof CopilotChat
-						&& (new CopilotTitle($chatId))->isCustom()
-					),
+					'titleIsCustom' => false,
+					'titleIsDefault' => false,
 				];
+				if ($chat instanceof CopilotChat)
+				{
+					$selectedIds[$itemId] = $chatId;
+				}
 			}
+		}
+
+		$flags = TitleFlagSnapshot::load(array_values($selectedIds));
+		foreach ($selectedIds as $itemId => $chatId)
+		{
+			$chats[$itemId]['titleIsCustom'] = $flags[$chatId]['titleIsCustom'];
+			$chats[$itemId]['titleIsDefault'] = $flags[$chatId]['titleIsDefault'];
 		}
 
 		return $chats;
@@ -1464,6 +1475,10 @@ class Recent
 		if (isset($row['MESSAGE_COMPONENT_ID']))
 		{
 			$message['COMPONENT_ID'] = $row['MESSAGE_COMPONENT_ID'];
+		}
+		if (isset($row['MESSAGE_COMPONENT_PARAMS']))
+		{
+			$message['COMPONENT_PARAMS'] = $row['MESSAGE_COMPONENT_PARAMS'];
 		}
 
 		return $message;
@@ -2528,6 +2543,8 @@ class Recent
 	{
 		$result = [];
 		$fileIds = [];
+		$aiComponents = [];
+		$componentParams = [];
 
 		if (empty($messageIds))
 		{
@@ -2577,14 +2594,40 @@ class Recent
 			{
 				$result[$messageId]['BLOCK'] = true;
 			}
-			// Only the contact card is exported: the legacy recent block carries no COMPONENT_PARAMS,
-			// so any other component id would reach the client as a half-filled message.
 			elseif (
 				$paramName === Message\Params::COMPONENT_ID
 				&& $item['PARAM_VALUE'] === Message\Contact\ContactMessage::COMPONENT_ID
 			)
 			{
 				$result[$messageId]['COMPONENT_ID'] = $item['PARAM_VALUE'];
+			}
+			elseif (
+				$paramName === Message\Params::COMPONENT_ID
+				&& in_array($item['PARAM_VALUE'], ['AiAssistantMessage', 'CopilotMessage'], true)
+			)
+			{
+				$aiComponents[$messageId] = $item['PARAM_VALUE'];
+			}
+			elseif ($paramName === Message\Params::COMPONENT_PARAMS)
+			{
+				$componentParams[$messageId] = $item['PARAM_JSON'];
+			}
+		}
+
+		foreach ($aiComponents as $messageId => $componentId)
+		{
+			try
+			{
+				$params = Json::decode($componentParams[$messageId] ?? '');
+			}
+			catch (\Bitrix\Main\ArgumentException)
+			{
+				continue;
+			}
+			if (is_array($params))
+			{
+				$result[$messageId]['COMPONENT_ID'] = $componentId;
+				$result[$messageId]['COMPONENT_PARAMS'] = $params;
 			}
 		}
 
@@ -2646,6 +2689,7 @@ class Recent
 			$rows[$key]['MESSAGE_STICKER'] = $params[$messageId]['STICKER'] ?? null;
 			$rows[$key]['BLOCK'] = $params[$messageId]['BLOCK'] ?? false;
 			$rows[$key]['MESSAGE_COMPONENT_ID'] = $params[$messageId]['COMPONENT_ID'] ?? null;
+			$rows[$key]['MESSAGE_COMPONENT_PARAMS'] = $params[$messageId]['COMPONENT_PARAMS'] ?? null;
 		}
 
 		return $rows;

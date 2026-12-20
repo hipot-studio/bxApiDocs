@@ -1503,20 +1503,18 @@ abstract class Mailbox
 
 		$scope = $this->getGenerationScope();
 
-		$whereConditionForOldMessages = sprintf(
-			' (%s)',
-			ORM\Query\Query::buildFilterSql(
-				$entity,
-				$scope->apply(array(
-					'=MAILBOX_ID' => $this->mailbox['ID'],
-					'>MESSAGE_ID' => 0,
-					'<INTERNALDATE' => Main\Type\Date::createFromTimestamp(Mailbox\SyncPeriodBoundary::dayStartUtcMinusDays(Mail\Helper\LicenseManager::getSyncOldLimit())),
-					'!=IS_OLD' => 'Y',
-				))
-			)
-		);
+		$oldMessagesFilter = $scope->apply([
+			'=MAILBOX_ID' => $this->mailbox['ID'],
+			'>MESSAGE_ID' => 0,
+			'<INTERNALDATE' => Main\Type\Date::createFromTimestamp(
+				Mailbox\SyncPeriodBoundary::dayStartUtcMinusDays(Mail\Helper\LicenseManager::getSyncOldLimit()),
+			),
+			'!=IS_OLD' => 'Y',
+		]);
+		$whereConditionForOldMessages = ORM\Query\Query::buildFilterSql($entity, $oldMessagesFilter);
 
 		$sqlHelper = $connection->getSqlHelper();
+		$tableName = $sqlHelper->quote($entity->getDbTableName());
 
 		while (true)
 		{
@@ -1602,10 +1600,29 @@ abstract class Mailbox
 		{
 			do
 			{
+				$messages = $connection->query(sprintf(
+					'SELECT ID, MAILBOX_ID FROM %s WHERE (%s) ORDER BY ID ASC, MAILBOX_ID ASC LIMIT %u',
+					$tableName,
+					$whereConditionForOldMessages,
+					static::MESSAGE_SET_OLD_STATUS_LIMIT_AT_A_TIME,
+				));
+				$messageIds = [];
+				while ($message = $messages->fetch())
+				{
+					$messageIds[] = $message['ID'];
+				}
+				$selectedCount = count($messageIds);
+
+				if ($selectedCount === 0)
+				{
+					break;
+				}
+
 				$connection->query(sprintf(
-					"UPDATE %s SET IS_OLD = 'Y', IS_SEEN = 'Y' WHERE %s ORDER BY ID LIMIT " . static::MESSAGE_SET_OLD_STATUS_LIMIT_AT_A_TIME,
-					$connection->getSqlHelper()->quote($entity->getDbTableName()),
-					$whereConditionForOldMessages
+					"UPDATE %s SET IS_OLD = 'Y', IS_SEEN = 'Y' WHERE (%s) AND (%s)",
+					$tableName,
+					$whereConditionForOldMessages,
+					ORM\Query\Query::buildFilterSql($entity, ['@ID' => $messageIds]),
 				));
 
 				if ($this->isTimeQuotaExceeded() || time() - $this->checkpoint > 15)
@@ -1616,7 +1633,7 @@ abstract class Mailbox
 				}
 
 			}
-			while ($connection->getAffectedRowsCount() >= static::MESSAGE_SET_OLD_STATUS_LIMIT_AT_A_TIME);
+			while ($selectedCount >= static::MESSAGE_SET_OLD_STATUS_LIMIT_AT_A_TIME);
 		}
 
 		$unlockSql = sprintf(

@@ -9,6 +9,8 @@ use Bitrix\Disk\ProxyType\Type;
 use Bitrix\Disk\Security\DiskSecurityContext;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Main\Application;
+use Bitrix\Main\DB\Connection;
+use Bitrix\Main\DB\TransactionException;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Entity\BooleanField;
@@ -893,12 +895,65 @@ final class Storage extends Internals\Model implements \JsonSerializable
 			unset($data['ROOT_OBJECT']);
 		}
 
-		$storage = parent::add($data, $errorCollection);
-		if(!$storage)
+		// the storage row is useless without its root folder, so they are written together or not at all
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+		try
 		{
+			$storage = parent::add($data, $errorCollection);
+		}
+		catch (\Throwable $exception)
+		{
+			// the insert has written nothing, so the call ends as before the transaction appeared here:
+			// a lost race for the row is resolved by the caller, which rereads the storage of the winner
+			$connection->commitTransaction();
+
+			throw $exception;
+		}
+
+		if (!$storage)
+		{
+			$connection->commitTransaction();
+
 			return null;
 		}
 
+		try
+		{
+			$rootObject = self::addRootObject($storage, $rootObjectData, $errorCollection);
+		}
+		catch (\Throwable $exception)
+		{
+			self::rollbackAddition($connection, $storage);
+
+			throw $exception;
+		}
+
+		if (!$rootObject)
+		{
+			self::rollbackAddition($connection, $storage);
+
+			return null;
+		}
+
+		$connection->commitTransaction();
+
+		$storage->rootObject = $rootObject;
+
+		$event = new Event(Driver::INTERNAL_MODULE_ID, "onAfterAddStorage", array($storage));
+		$event->send();
+
+		$storage->clearStorageListCaches();
+
+		return $storage;
+	}
+
+	private static function addRootObject(
+		self $storage,
+		array $rootObjectData,
+		ErrorCollection $errorCollection,
+	): ?Folder
+	{
 		$folderData = array_merge(array_intersect_key($rootObjectData, array(
 			'CREATE_TIME' => true,
 			'UPDATE_TIME' => true,
@@ -921,14 +976,23 @@ final class Storage extends Internals\Model implements \JsonSerializable
 			return null;
 		}
 
-		$storage->rootObject = $folder;
+		return $folder;
+	}
 
-		$event = new Event(Driver::INTERNAL_MODULE_ID, "onAfterAddStorage", array($storage));
-		$event->send();
+	private static function rollbackAddition(Connection $connection, self $storage): void
+	{
+		// the model was cached when it was built, and the row it describes is about to disappear
+		ServiceLocator::getInstance()->get('disk.storageRuntimeCache')->remove($storage);
 
-		$storage->clearStorageListCaches();
-
-		return $storage;
+		try
+		{
+			$connection->rollbackTransaction();
+		}
+		catch (TransactionException)
+		{
+			// mysql reports a nested rollback after it has already rolled back to the savepoint, and the caller
+			// learns about the failure from the result of add() anyway
+		}
 	}
 
 	/**

@@ -4,6 +4,7 @@ namespace Bitrix\AI\SharePrompt\Components\Grid\Request;
 
 use Bitrix\AI\Container;
 use Bitrix\AI\Helper\DateHelper;
+use Bitrix\AI\Helper\ShareFilterValueHelper;
 use Bitrix\AI\Model\PromptTable;
 use Bitrix\AI\SharePrompt\Service\CategoryService;
 use Bitrix\AI\SharePrompt\Service\GridPrompt\Dto\GridFilterParamsDto;
@@ -16,7 +17,8 @@ class FilterRequest
 	private DateHelper $dateHelper;
 
 	public function __construct(
-		protected CategoryService $categoryService
+		protected CategoryService $categoryService,
+		protected ShareFilterValueHelper $shareFilterValueHelper,
 	)
 	{
 	}
@@ -93,10 +95,9 @@ class FilterRequest
 
 		if (array_key_exists('SHARE', $filters) && is_array($filters['SHARE']))
 		{
-			foreach ($filters['SHARE'] as $share)
-			{
-				$filterDto->share[] = (int)$share;
-			}
+			$share = $this->shareFilterValueHelper->parse($filters['SHARE']);
+			$filterDto->share = $share['users'];
+			$filterDto->shareAccessCodes = $share['accessCodes'];
 		}
 
 		if (array_key_exists('IS_ACTIVE', $filters) && is_string($filters['IS_ACTIVE']))

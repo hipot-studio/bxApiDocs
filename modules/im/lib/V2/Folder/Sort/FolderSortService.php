@@ -92,6 +92,9 @@ class FolderSortService
 	 * the answer must follow the order stored right now, and a second per-request cache would need
 	 * a second invalidation point in saveSortOrder().
 	 *
+	 * The web messenger relies on a hidden folder keeping its slot: it reorders the rail the same way
+	 * while the gesture lasts and does not wait for the order the save sends.
+	 *
 	 * @return int[]
 	 */
 	public function getSortableFolderIds(int $userId): array

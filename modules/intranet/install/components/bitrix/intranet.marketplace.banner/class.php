@@ -12,6 +12,7 @@ use Bitrix\Intranet\Internal\Marketplace\Banner\Managed\RemoteConfiguration;
 use Bitrix\Intranet\Internal\Marketplace\Banner\Managed\RemoteStatus;
 use Bitrix\Intranet\Internal\Marketplace\Banner\ProjectionCache;
 use Bitrix\Intranet\Internal\Marketplace\Banner\ProjectionResolver;
+use Bitrix\Main\Application;
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\Contract\Controllerable;
 
@@ -31,6 +32,11 @@ class IntranetMarketplaceBannerComponent extends CBitrixComponent implements Con
 
 	public function executeComponent(): void
 	{
+		if (!$this->isAvailableRegion())
+		{
+			return;
+		}
+
 		try
 		{
 			$resolution = $this->resolveInitial($this->getLanguage());
@@ -48,6 +54,11 @@ class IntranetMarketplaceBannerComponent extends CBitrixComponent implements Con
 
 	public function refreshAction(): array
 	{
+		if (!$this->isAvailableRegion())
+		{
+			return ['projection' => null];
+		}
+
 		$updateResult = $this->updateRemoteConfiguration();
 		if ($updateResult === null)
 		{
@@ -117,6 +128,11 @@ class IntranetMarketplaceBannerComponent extends CBitrixComponent implements Con
 	protected function getLanguage(): string
 	{
 		return (string)LANGUAGE_ID;
+	}
+
+	protected function isAvailableRegion(): bool
+	{
+		return Application::getInstance()->getLicense()->getRegion() === 'ru';
 	}
 
 	protected function includeTemplate(): void

@@ -29,6 +29,7 @@ class ArchiveService
 
 	public function __construct(
 		private readonly ActiveMessageLocator $activeMessageLocator = new ActiveMessageLocator(),
+		private readonly ArchiveLinkSignature $linkSignature = new ArchiveLinkSignature(),
 	)
 	{
 	}
@@ -49,14 +50,25 @@ class ArchiveService
 			return $result;
 		}
 
-		$url = UrlManager::getInstance()->create(self::DOWNLOAD_ACTION, ['messageId' => $messageId]);
+		$url = UrlManager::getInstance()->create(self::DOWNLOAD_ACTION, [
+			'messageId' => $messageId,
+			'signature' => $this->linkSignature->sign($userId, $messageId),
+		]);
 
 		return $result->setData(['available' => true, 'archiveUrl' => (string)$url]);
 	}
 
-	public function buildMessageArchive(int $messageId, int $userId): Result
+	/**
+	 * @param string $signature The signature the archive link was issued with, see getMessageArchiveUrl().
+	 */
+	public function buildMessageArchive(int $messageId, int $userId, string $signature): Result
 	{
 		$result = new Result();
+
+		if (!$this->linkSignature->isValid($signature, $userId, $messageId))
+		{
+			return $result->addError(new Error('Invalid archive link.', ArchiveLinkSignature::ERROR_INVALID));
+		}
 
 		$access = $this->guardAccess($messageId, $userId);
 		if (!$access->isSuccess())

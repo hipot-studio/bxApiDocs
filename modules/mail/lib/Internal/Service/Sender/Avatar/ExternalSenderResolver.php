@@ -12,7 +12,6 @@ use Bitrix\Mail\MailMessageTable;
 use Bitrix\Mail\MailMessageUidTable;
 use Bitrix\Mail\MailboxTable;
 use Bitrix\Main\Error;
-use Bitrix\Main\Mail\Address;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\Result;
@@ -70,13 +69,7 @@ final class ExternalSenderResolver
 		}
 
 		$details = ($this->loadMessageDetails)($messageId, $mailboxId);
-		$address = new Address((string)($details['FIELD_FROM'] ?? ''));
-		if (!$address->validate())
-		{
-			return $this->failure(self::ERROR_INVALID_SENDER);
-		}
-		$normalizer = new EmailNormalizer();
-		$email = $normalizer->normalize($address->getEmail());
+		$email = SenderAddress::normalize((string)($details['FIELD_FROM'] ?? ''));
 		if ($email === null)
 		{
 			return $this->failure(self::ERROR_INVALID_SENDER);
@@ -88,6 +81,7 @@ final class ExternalSenderResolver
 		}
 		if ($isOutcome === null)
 		{
+			$normalizer = new EmailNormalizer();
 			foreach (['MAILBOX_EMAIL', 'MAILBOX_NAME', 'MAILBOX_LOGIN'] as $field)
 			{
 				if ($normalizer->normalize((string)($details[$field] ?? '')) === $email)

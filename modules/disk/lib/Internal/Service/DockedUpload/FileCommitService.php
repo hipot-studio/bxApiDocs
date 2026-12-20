@@ -446,7 +446,7 @@ class FileCommitService
 					'UPLOAD_INTENT_TOKEN' => $token,
 					'DISABLE_AUTO_BIZPROC' => true,
 				],
-				[],
+				[DiskAnalytics::DEFER_BLOCKED_UPLOAD_EVENT_OPTION => true],
 				false
 			);
 		}
@@ -472,7 +472,7 @@ class FileCommitService
 
 			$this->deleteOrphanBFile($bFileId);
 
-			return $this->failItem($item, self::classifyWriteRefusal($folder));
+			return $this->failRefusedWrite($item, $folder, $userId);
 		}
 
 		$this->postCommitHook->beforeAtomicUpdate($item);
@@ -615,6 +615,7 @@ class FileCommitService
 				[
 					'UPLOAD_INTENT_TOKEN' => $token,
 					'disableAutoBizProc' => true,
+					DiskAnalytics::DEFER_BLOCKED_UPLOAD_EVENT_OPTION => true,
 				]
 			);
 		}
@@ -639,7 +640,7 @@ class FileCommitService
 			// A format refusal is taken before updateContent(), so its b_file is never on the head.
 			$this->deleteOrphanBFile($bFileId);
 
-			return $this->failItem($item, self::classifyWriteRefusal($file));
+			return $this->failRefusedWrite($item, $file, $userId);
 		}
 
 		$this->postCommitHook->beforeAtomicUpdate($item);
@@ -1015,6 +1016,15 @@ class FileCommitService
 
 		try
 		{
+			DiskAnalytics::sendDockedUploadFileEvent($file, $userId);
+		}
+		catch (\Throwable)
+		{
+			// Analytics must not interrupt the committed upload or its workflow.
+		}
+
+		try
+		{
 			$this->runPostCommitSideEffects(
 				$diskObjectId, $storage, $isNewFile, $userId, $bizProcParameters, $bizProcParametersAreSigned
 			);
@@ -1164,8 +1174,6 @@ class FileCommitService
 				(int)$storage->getId(), $fileObjectId, $isNewFile, $userId, $bizProcParameters, $bizProcParametersAreSigned
 			);
 		}
-
-		DiskAnalytics::sendUploadFileDirectlyToDiskByIdEvent($fileObjectId);
 	}
 
 	protected function isBizProcStartable(Storage $storage): bool
@@ -1780,15 +1788,25 @@ class FileCommitService
 	 * quota stop nor a name collision: a format forbidden by the format restriction rules gets
 	 * its own non-retriable code, any other refusal stays the generic retriable one.
 	 */
-	private static function classifyWriteRefusal(BaseObject $object): string
+	private function failRefusedWrite(DockedUploadItem $item, BaseObject $object, int $actorId): ?int
 	{
-		return $object->getErrorByCode(File::ERROR_FORMAT_RESTRICTED) !== null
-			? self::ERROR_FORMAT_RESTRICTED
-			: self::ERROR_INTERNAL
-		;
+		$formatRefusal = $object->getErrorByCode(File::ERROR_FORMAT_RESTRICTED);
+		$restriction = $formatRefusal ?? $object->getErrorByCode(File::ERROR_PERSONAL_QUOTA_EXCEEDED);
+
+		return $this->failItem(
+			$item,
+			$formatRefusal !== null ? self::ERROR_FORMAT_RESTRICTED : self::ERROR_INTERNAL,
+			restrictionCode: $restriction?->getCode(),
+			actorId: $actorId,
+		);
 	}
 
-	private function failItem(DockedUploadItem $item, string $errorCode): ?int
+	private function failItem(
+		DockedUploadItem $item,
+		string $errorCode,
+		?string $restrictionCode = null,
+		int $actorId = 0,
+	): ?int
 	{
 		// R4: guard the transition so a failure branch racing a concurrent cancel
 		// (or a durable commit) can never resurrect the row as failed.
@@ -1805,6 +1823,11 @@ class FileCommitService
 			'queueId' => (int)$item->getQueueId(),
 			'errorCode' => $errorCode,
 		]);
+
+		if ($restrictionCode !== null)
+		{
+			DiskAnalytics::sendBlockedUploadEvent($restrictionCode, $actorId);
+		}
 
 		return null;
 	}

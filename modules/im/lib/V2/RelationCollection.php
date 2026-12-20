@@ -45,6 +45,58 @@ class RelationCollection extends Collection implements RestConvertible, PopupDat
 	protected ?self $notifyOnly = null;
 	protected ?self $activeMembers = null;
 
+	public function saveWithNewRelations(): Result
+	{
+		if (static::class !== self::class)
+		{
+			return $this->save(true);
+		}
+
+		foreach ($this as $relation)
+		{
+			if (
+				$relation::class !== Relation::class
+				|| $relation->isDeleted()
+				|| ($relation->getPrimaryId() && !$relation->canSkipUnchangedPreparation())
+			)
+			{
+				return $this->save(true);
+			}
+		}
+
+		$result = new Result();
+		$this->dataEntityCollection = null;
+		$dataEntityCollection = $this->getDataEntityCollection();
+		foreach ($this as $relation)
+		{
+			if (!$relation->getPrimaryId())
+			{
+				$prepareResult = $relation->prepareFields();
+				if (!$prepareResult->isSuccess())
+				{
+					$result->addErrors($prepareResult->getErrors());
+					continue;
+				}
+				if ($prepareResult->getData()['SKIP_SAVE'] ?? false)
+				{
+					continue;
+				}
+			}
+			$dataEntityCollection->add($relation->getDataEntity());
+		}
+
+		if ($result->isSuccess())
+		{
+			$saveResult = $dataEntityCollection->save(true);
+			if (!$saveResult->isSuccess())
+			{
+				$result->addErrors($saveResult->getErrors());
+			}
+		}
+
+		return $result;
+	}
+
 	public static function getCollectionElementClass(): string
 	{
 		return Relation::class;

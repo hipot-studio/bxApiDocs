@@ -302,9 +302,9 @@ class UserProfile extends \CBitrixComponent implements \Bitrix\Main\Engine\Contr
 				$user[$field] = FormatDateFromDB($user[$field]);
 			}
 
-			if (in_array($field, ['DEPARTMENT_HEAD', 'TEAM']) && empty($value))
+			if (in_array($field, ['DEPARTMENT_HEAD', 'TEAM'], true) && is_array($value))
 			{
-				$user[$field] = '';
+				$user[$field] = implode(', ', $value);
 			}
 		}
 

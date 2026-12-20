@@ -262,6 +262,8 @@ class _CMailBoxDBRes extends CDBResult
 ///////////////////////////////////////////////////////////////////////////////////
 class CAllMailBox
 {
+	private const POP3_DELETED_UIDL_SESSION_ID = 'pop3-deleted';
+
 	var $pop3_conn = false;
 	var $mess_count = 0;
 	var $mess_size = 0;
@@ -272,6 +274,7 @@ class CAllMailBox
 	public $mailbox_id = 0;
 	public $new_mess_count = 0;
 	public $deleted_mess_count = 0;
+	protected bool $fresh_arrival = false;
 
 	public static function GetList($arOrder=[], $arFilter=[])
 	{
@@ -667,6 +670,21 @@ class CAllMailBox
 
 		$serverType  = is_set($arFields, 'SERVER_TYPE') ? $arFields['SERVER_TYPE'] : $mbox['SERVER_TYPE'];
 		$periodCheck = is_set($arFields, 'PERIOD_CHECK') ? $arFields['PERIOD_CHECK'] : $mbox['PERIOD_CHECK'];
+		$pop3IdentityChanged = false;
+		if (($mbox['SERVER_TYPE'] ?? null) === 'pop3' || $serverType === 'pop3')
+		{
+			foreach (['SERVER_TYPE', 'SERVER', 'PORT', 'LOGIN', 'USE_TLS'] as $identityField)
+			{
+				if (
+					array_key_exists($identityField, $arFields)
+					&& (string)($arFields[$identityField] ?? '') !== (string)($mbox[$identityField] ?? '')
+				)
+				{
+					$pop3IdentityChanged = true;
+					break;
+				}
+			}
+		}
 
 		$userChanged = false;
 
@@ -728,6 +746,10 @@ class CAllMailBox
 		if (!$updated)
 		{
 			return false;
+		}
+		if ($pop3IdentityChanged)
+		{
+			MailEntityOptionsTable::resetPop3UidlBaseline($ID);
 		}
 
 		\CAgent::removeAgent(sprintf('CMailbox::CheckMailAgent(%u);', $ID), 'mail');
@@ -1212,12 +1234,14 @@ class CAllMailBox
 		$skip_cert = $arMAILBOX_PARAMS['USE_TLS'] != 'Y';
 
 		$pop3_conn = &$this->pop3_conn;
-		$pop3_conn = stream_socket_client(
-			sprintf('%s:%s', $server, $arMAILBOX_PARAMS["PORT"]),
-			$errno, $errstr,
-			COption::getOptionInt('mail', 'connect_timeout', B_MAIL_TIMEOUT),
-			STREAM_CLIENT_CONNECT,
-			stream_context_create(array('ssl' => array('verify_peer' => !$skip_cert, 'verify_peer_name' => !$skip_cert)))
+		$errno = 0;
+		$errstr = '';
+		$pop3_conn = $this->openPop3Connection(
+			$server,
+			$arMAILBOX_PARAMS["PORT"],
+			$skip_cert,
+			$errno,
+			$errstr,
 		);
 
 		CMailLog::AddMessage(
@@ -1274,6 +1298,7 @@ class CAllMailBox
 		$stat = trim($this->GetResponseBody());
 		$arStat = explode(" ", $stat);
 		$this->mess_count = $arStat[1];
+		$deletedUidl = [];
 		if($this->mess_count>0)
 		{
 			$this->mess_size = $arStat[2];
@@ -1313,18 +1338,47 @@ class CAllMailBox
 			}
 
 			$arOldUIDL = array();
-			if (count($arUIDL) > 0)
+			$hasStoredUidl = false;
+			$hasSnapshotOverlap = false;
+			$strSql = 'SELECT ID, SESSION_ID FROM b_mail_message_uid WHERE MAILBOX_ID = ' . $mailbox_id;
+			$db_res = $DB->query($strSql);
+			while ($ar_res = $db_res->fetch())
 			{
-				$strSql = 'SELECT ID FROM b_mail_message_uid WHERE MAILBOX_ID = ' . $mailbox_id;
-				$db_res = $DB->query($strSql);
-				while ($ar_res = $db_res->fetch())
+				if ($ar_res['SESSION_ID'] !== self::POP3_DELETED_UIDL_SESSION_ID)
 				{
-					if (isset($arUIDL[$ar_res['ID']]))
-						unset($arUIDL[$ar_res['ID']]);
-					else if (!$skipOldUIDL)
-						$arOldUIDL[] = $ar_res['ID'];
+					$hasStoredUidl = true;
 				}
+				if (isset($arUIDL[$ar_res['ID']]))
+				{
+					$hasSnapshotOverlap = true;
+					unset($arUIDL[$ar_res['ID']]);
+				}
+				else if (!$skipOldUIDL)
+					$arOldUIDL[] = $ar_res['ID'];
 			}
+
+			$baselineState = MailEntityOptionsTable::getPop3UidlBaseline((int)$mailbox_id);
+			if ($hasStoredUidl && !$hasSnapshotOverlap)
+			{
+				$baselineState = MailEntityOptionsTable::POP3_UIDL_BASELINE_PENDING;
+			}
+			elseif (
+				!in_array(
+					$baselineState,
+					[
+						MailEntityOptionsTable::POP3_UIDL_BASELINE_PENDING,
+						MailEntityOptionsTable::POP3_UIDL_BASELINE_READY,
+					],
+					true,
+				)
+			)
+			{
+				$baselineState = $hasSnapshotOverlap && !$skipOldUIDL
+					? MailEntityOptionsTable::POP3_UIDL_BASELINE_READY
+					: MailEntityOptionsTable::POP3_UIDL_BASELINE_PENDING;
+			}
+			MailEntityOptionsTable::setPop3UidlBaseline((int)$mailbox_id, $baselineState);
+			$freshArrival = $baselineState === MailEntityOptionsTable::POP3_UIDL_BASELINE_READY;
 
 			while (count($arOldUIDL) > 0)
 			{
@@ -1344,15 +1398,38 @@ class CAllMailBox
 			$this->new_mess_count = 0;
 			$this->deleted_mess_count = 0;
 			$session_id = md5(uniqid(""));
+			$uidlToStore = count($arUIDL);
+			$storedUidl = 0;
+			$retrievalSucceeded = true;
 
 			foreach($arUIDL as $msguid=>$msgnum)
 			{
 				if($arMAILBOX_PARAMS["MAX_MSG_SIZE"]<=0 || $arLIST[$msgnum]<=$arMAILBOX_PARAMS["MAX_MSG_SIZE"])
-					$this->GetMessage($mailbox_id, $msgnum, $msguid, $session_id);
+				{
+					$this->fresh_arrival = $freshArrival;
+					try
+					{
+						$messageStored = $this->GetMessage($mailbox_id, $msgnum, $msguid, $session_id);
+					}
+					finally
+					{
+						$this->fresh_arrival = false;
+					}
+
+					if ($messageStored === false)
+						$retrievalSucceeded = false;
+					else
+						$storedUidl++;
+				}
+				else
+					$retrievalSucceeded = false;
 
 				if($arMAILBOX_PARAMS["DELETE_MESSAGES"]=="Y")
 				{
-					$this->DeleteMessage($msgnum);
+					if ($this->DeleteMessage($msgnum) !== false)
+					{
+						$deletedUidl[] = $msguid;
+					}
 					$this->deleted_mess_count++;
 				}
 
@@ -1360,14 +1437,62 @@ class CAllMailBox
 				if($arMAILBOX_PARAMS["MAX_MSG_COUNT"]>0 && $arMAILBOX_PARAMS["MAX_MSG_COUNT"]<=$this->new_mess_count)
 					break;
 			}
+
+			if (!$skipOldUIDL && $retrievalSucceeded && $storedUidl === $uidlToStore)
+			{
+				MailEntityOptionsTable::setPop3UidlBaseline(
+					(int)$mailbox_id,
+					MailEntityOptionsTable::POP3_UIDL_BASELINE_READY,
+				);
+			}
+		}
+		else
+		{
+			MailEntityOptionsTable::setPop3UidlBaseline(
+				(int)$mailbox_id,
+				MailEntityOptionsTable::POP3_UIDL_BASELINE_READY,
+			);
 		}
 
 		$this->SendCommand("QUIT");
 		if(!$this->GetResponse())
 			return CMailError::SetError("ERR_AFTER_QUIT", GetMessage("MAIL_CL_ERR_DISCONNECT"), $this->GetResponseString());
 
-		fclose($pop3_conn);
+		// Keep local links for queued consumers until the next full UIDL snapshot removes them.
+		$confirmDeletionSql = "UPDATE b_mail_message_uid SET SESSION_ID = '"
+			. self::POP3_DELETED_UIDL_SESSION_ID . "' WHERE MAILBOX_ID = " . $mailbox_id;
+		if ((int)$this->mess_count === 0)
+		{
+			$DB->query($confirmDeletionSql);
+		}
+		else
+		{
+			foreach (array_chunk($deletedUidl, 1000) as $portion)
+			{
+				$portion = array_map(static fn(string $uid): string => $DB->ForSql($uid), $portion);
+				$DB->query($confirmDeletionSql . " AND ID IN ('" . implode("','", $portion) . "')");
+			}
+		}
+
+		$this->closePop3Connection($pop3_conn);
 		return true;
+	}
+
+	protected function openPop3Connection($server, $port, $skipCert, &$errno, &$errstr)
+	{
+		return stream_socket_client(
+			sprintf('%s:%s', $server, $port),
+			$errno,
+			$errstr,
+			COption::getOptionInt('mail', 'connect_timeout', B_MAIL_TIMEOUT),
+			STREAM_CLIENT_CONNECT,
+			stream_context_create(array('ssl' => array('verify_peer' => !$skipCert, 'verify_peer_name' => !$skipCert)))
+		);
+	}
+
+	protected function closePop3Connection($connection)
+	{
+		fclose($connection);
 	}
 
 	function GetMessage($mailbox_id, $msgnum, $msguid, $session_id)
@@ -1383,7 +1508,16 @@ class CAllMailBox
 		$strSql = "INSERT INTO b_mail_message_uid(ID, MAILBOX_ID, SESSION_ID, DATE_INSERT, MESSAGE_ID) VALUES('".$DB->ForSql($msguid)."', ".intval($mailbox_id).", '".$DB->ForSql($session_id)."', ".$DB->GetNowFunction().", 0)";
 		$DB->Query($strSql);
 
-		$message_id = CMailMessage::AddMessage($mailbox_id, $message, $this->charset);
+		[$header, $html, $text, $attachments] = CMailMessage::parseMessage($message, $this->charset);
+		$message_id = CMailMessage::saveMessage(
+			$mailbox_id,
+			$message,
+			$header,
+			$html,
+			$text,
+			$attachments,
+			['fresh_arrival' => $this->fresh_arrival],
+		);
 		if($message_id>0)
 		{
 			$strSql = "UPDATE b_mail_message_uid SET MESSAGE_ID = " . intval($message_id) . " WHERE ID = '" . $DB->forSql($msguid) . "' AND MAILBOX_ID = " . intval($mailbox_id);

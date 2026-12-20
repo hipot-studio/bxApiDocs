@@ -79,11 +79,16 @@ class OneDriveHandler extends DocumentHandler implements FileCreatable, CloudImp
 			$this->errorCollection->add(array(new Error(Loc::getMessage('DISK_ONEDRIVE_HANDLER_ERROR_NOT_INSTALLED_SOCSERV'), self::ERROR_NOT_INSTALLED_SOCSERV)));
 			return false;
 		}
-		$authManager = new \CSocServAuthManager();
-		$socNetServices = $authManager->getActiveAuthServices(array());
-		$oauthService = $this->getOAuthService();
 
-		return !empty($socNetServices[$oauthService::ID]);
+		return (new \CSocServAuthManager())->isActiveAuthService($this->getStoredTokenServiceId());
+	}
+
+	/**
+	 * @inheritDoc
+	 */
+	protected function getStoredTokenServiceId(): ?string
+	{
+		return $this->getOAuthServiceClass()::ID;
 	}
 
 

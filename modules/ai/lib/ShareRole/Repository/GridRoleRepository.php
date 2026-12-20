@@ -4,6 +4,7 @@ namespace Bitrix\AI\ShareRole\Repository;
 
 use Bitrix\AI\BaseRepository;
 use Bitrix\AI\Facade\User;
+use Bitrix\AI\Model\EmojiTextStorage;
 use Bitrix\AI\Model\RoleFavoriteTable;
 use Bitrix\AI\Model\RoleTable;
 use Bitrix\AI\Model\RoleTranslateNameTable;
@@ -233,8 +234,22 @@ class GridRoleRepository extends BaseRepository
 
 		if (!empty($params->filter->name))
 		{
-			$searchStr = $this->getSqlHelper()->forSql($params->filter->name);
-			$query->whereLike('DEFAULT_NAME', "%{$searchStr}%");
+			$fragments = EmojiTextStorage::searchFragments($params->filter->name);
+			if (count($fragments) === 1)
+			{
+				$searchStr = $this->getSqlHelper()->forSql($fragments[0]);
+				$query->whereLike('DEFAULT_NAME', "%{$searchStr}%");
+			}
+			else
+			{
+				$nameConditions = Query::filter()->logic(ConditionTree::LOGIC_OR);
+				foreach ($fragments as $fragment)
+				{
+					$searchStr = $this->getSqlHelper()->forSql($fragment);
+					$nameConditions->whereLike('DEFAULT_NAME', "%{$searchStr}%");
+				}
+				$query->where($nameConditions);
+			}
 		}
 
 		if (!is_null($params->filter->isDeleted))
@@ -279,16 +294,43 @@ class GridRoleRepository extends BaseRepository
 		}
 	}
 
-	public function getAvailableRolesForGridWithUserInShare(array $userList, array $availableRoleList): array
+	/**
+	 * @param int[] $userList Users whose access is looked for, 0 means all employees.
+	 * @param int[] $availableRoleList
+	 * @param string[] $accessCodes Exact share codes such as DR5 or SG3.
+	 */
+	public function getAvailableRolesForGridWithUserInShare(
+		array $userList,
+		array $availableRoleList,
+		array $accessCodes = [],
+	): array
 	{
+		// ConditionTree drops an empty IN, so empty lists would turn into no restriction at all.
+		if (empty($userList) && empty($accessCodes))
+		{
+			return [];
+		}
+
+		$shareConditions = (new ConditionTree())->logic(ConditionTree::LOGIC_OR);
+
+		if (!empty($userList))
+		{
+			$shareConditions->where(
+				$this->userAccessRepository->getAccessConditionsForUsers($userList)
+			);
+		}
+
+		if (!empty($accessCodes))
+		{
+			$shareConditions->whereIn('ROLE_SHARES.ACCESS_CODE', $accessCodes);
+		}
+
 		$query = RoleTable::query()
 			->setSelect(['ID'])
 			->whereIn('ID', $availableRoleList)
 		;
 
-		$query->where(
-			$this->userAccessRepository->getAccessConditionsForUsers($userList)
-		);
+		$query->where($shareConditions);
 
 		return $query->fetchAll();
 	}

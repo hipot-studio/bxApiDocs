@@ -166,6 +166,7 @@ class SharePromptDataProvider extends DataProvider
 			return [
 				'params' => [
 					'multiple' => 'Y',
+					'addEntityIdToResult' => 'Y',
 					'dialogOptions' => [
 						'context' => 'filter',
 						'entities' => [

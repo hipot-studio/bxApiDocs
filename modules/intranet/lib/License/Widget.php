@@ -14,11 +14,14 @@ class Widget
 	 */
 	private const CONTENT_LIST = [
 		Content\License::class,
+		Content\ImplementationSection::class,
 		Content\VibeBalance::class,
 		Content\Integrator::class,
 		Content\MainButton::class,
 		Content\Baas::class,
 		Content\Market::class,
+		Content\AiLimits::class,
+		Content\Cowork::class,
 		Content\PurchaseHistory::class,
 		Content\Telephony::class,
 		Content\Updates::class,

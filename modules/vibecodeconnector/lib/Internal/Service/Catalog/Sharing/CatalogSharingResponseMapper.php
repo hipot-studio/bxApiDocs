@@ -111,9 +111,23 @@ final class CatalogSharingResponseMapper
 			return $this->invalidResponse();
 		}
 
+		$external = null;
+		if (array_key_exists('external', $data))
+		{
+			if (
+				!is_array($data['external'])
+				|| !in_array($data['external']['mode'] ?? null, ['LEGACY', 'CLOSED', 'NETWORK', 'PUBLIC'], true)
+			)
+			{
+				return $this->invalidResponse();
+			}
+
+			$external = ['mode' => $data['external']['mode']];
+		}
+
 		$result = new Result();
 		$result->setData([
-			'shareState' => new CatalogShareState($audience, $users, $departments),
+			'shareState' => new CatalogShareState($audience, $users, $departments, $external),
 		]);
 
 		return $result;

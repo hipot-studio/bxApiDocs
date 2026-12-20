@@ -12,6 +12,9 @@ use Bitrix\Main\DB\Connection;
  * reads that state again under it, so a hide and a save of the composition from two devices can
  * not both pass their checks against the state from before the other one.
  *
+ * All but the return of a hidden folder ({@see FolderVisibilityService::show()}): its write is
+ * idempotent - two returns of one folder at once store the same value - so it has nothing to re-read.
+ *
  * Re-entrant within a hit: hiding writes the composition through
  * {@see \Bitrix\Im\V2\Folder\Source\FolderSourceService}, which takes the same lock.
  */

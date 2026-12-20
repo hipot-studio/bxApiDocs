@@ -287,7 +287,7 @@ class Quota extends Controller
 	 * @param mixed $quotaGb Limit in whole gigabytes.
 	 * @param mixed $confirmReplace Whether a limit an employee already has may be replaced.
 	 * @param mixed $confirmBelowUsage Whether a limit below the counted usage may be assigned.
-	 * @return array|null {assigned: int[], failed: list<{userId, name, code, message}>}
+	 * @return array|null {assigned: int[], failed: list<{userId, name, code, message}>, changedCount: int}
 	 */
 	#[HttpMethodRule([HttpMethod::METHOD_POST])]
 	public function assignBatchAction(
@@ -338,6 +338,7 @@ class Quota extends Controller
 		return [
 			'assigned' => $data[AssignUserQuotasCommand::DATA_ASSIGNED],
 			'failed' => $data[AssignUserQuotasCommand::DATA_FAILED],
+			'changedCount' => $data[AssignUserQuotasCommand::DATA_CHANGED_COUNT],
 		];
 	}
 

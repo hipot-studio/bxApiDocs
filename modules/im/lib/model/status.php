@@ -159,4 +159,9 @@ class StatusTable extends Entity\DataManager
 			new Entity\Validator\Length(null, 255),
 		);
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

@@ -8,6 +8,7 @@ use Bitrix\Intranet\Public\Event\OnCollectSidePanelBindingsEvent;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Vibecodeconnector\Public\Service\AvailabilityService;
+use Bitrix\Vibecodeconnector\Internal\Service\AiLimits\AiLimitsAvailability;
 
 final class CollectSidePanelBindings
 {
@@ -17,7 +18,9 @@ final class CollectSidePanelBindings
 	{
 		$availabilityService = ServiceLocator::getInstance()->get(AvailabilityService::class);
 
-		if ($availabilityService->isAvailableForUser((int)CurrentUser::get()->getId()))
+		$userId = (int)CurrentUser::get()->getId();
+		if ($availabilityService->isAvailableForUser($userId)
+			|| ($userId > 0 && AiLimitsAvailability::isAnyEnabled($userId)))
 		{
 			$event->addExtension(self::SIDEPANEL_BINDER_EXTENSION);
 		}

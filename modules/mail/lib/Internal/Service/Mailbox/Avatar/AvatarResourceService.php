@@ -13,6 +13,7 @@ use Bitrix\Mail\Internal\Service\Mailbox\SettingsWriteCoordinator;
 use Bitrix\Mail\Internals\MailboxAvatarResourceTable;
 use Bitrix\Mail\MailboxTable;
 use Bitrix\Main\Application;
+use Bitrix\Main\Data\Cache;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\DB\TransactionException;
 use Bitrix\Main\Engine\CurrentUser;
@@ -40,11 +41,31 @@ final class AvatarResourceService implements AvatarResourceStorage
 	/** Cleanup attempts held back for the reconciliation walk, so a crowded state cannot stall it. */
 	private const RECONCILE_RESERVE = 20;
 
+	/** Width of SOURCE_URL: an address the row cannot hold whole would come back as another picture. */
+	private const MAX_SOURCE_URL_LENGTH = 1000;
+
+	/** Operations that hand the mailbox a resource prepared beforehand, whatever the bytes came from. */
+	private const ATTACHING_OPERATIONS = [AvatarChange::OPERATION_REPLACE, AvatarChange::OPERATION_PROVIDER];
+
+	/** Seconds one mailbox waits between two imports from the provider, whatever the first one ended with. */
+	public const PROVIDER_IMPORT_PAUSE = 30;
+
+	private const PROVIDER_IMPORT_LOCK_PREFIX = 'mail_mailbox_avatar_provider_import_';
+	private const PROVIDER_IMPORT_CACHE_DIR = '/mail/mailbox-avatar/provider-import';
+
 	private AvatarImageProcessor $processor;
+	private ProviderAvatarLocator $locator;
+	private ProviderAvatarDownloader $downloader;
 	private \Closure $saveFile;
 	private \Closure $addResource;
 	private \Closure $deleteFile;
 	private AvatarResourceLifecycle $lifecycle;
+	private \Closure $checkMailbox;
+	private \Closure $resolveUpload;
+	private \Closure $acquireImportLock;
+	private \Closure $releaseImportLock;
+	private \Closure $readLastImportAttempt;
+	private \Closure $rememberImportAttempt;
 
 	public function __construct(
 		?AvatarImageProcessor $processor = null,
@@ -52,6 +73,14 @@ final class AvatarResourceService implements AvatarResourceStorage
 		?\Closure $addResource = null,
 		?\Closure $deleteFile = null,
 		?AvatarResourceLifecycle $lifecycle = null,
+		?ProviderAvatarLocator $locator = null,
+		?ProviderAvatarDownloader $downloader = null,
+		?\Closure $checkMailbox = null,
+		?\Closure $resolveUpload = null,
+		?\Closure $acquireImportLock = null,
+		?\Closure $releaseImportLock = null,
+		?\Closure $readLastImportAttempt = null,
+		?\Closure $rememberImportAttempt = null,
 	)
 	{
 		$this->processor = $processor ?? new AvatarImageProcessor();
@@ -65,33 +94,35 @@ final class AvatarResourceService implements AvatarResourceStorage
 			\CFile::Delete($fileId);
 		};
 		$this->lifecycle = $lifecycle ?? new AvatarResourceLifecycle($this);
+		$this->locator = $locator ?? new ProviderAvatarLocator();
+		$this->downloader = $downloader ?? new ProviderAvatarDownloader();
+		$this->checkMailbox = $checkMailbox ?? fn(int $mailboxId): Result => $this->resolveMailboxAccess($mailboxId);
+		$this->resolveUpload = $resolveUpload ?? fn(int $mailboxId, int $userId, string $token): ?array
+			=> $this->resolveUploadedFile($mailboxId, $userId, $token);
+		$this->acquireImportLock = $acquireImportLock ?? static fn(int $mailboxId): bool
+			=> (bool)Application::getConnection()->lock(self::PROVIDER_IMPORT_LOCK_PREFIX . $mailboxId, 0);
+		$this->releaseImportLock = $releaseImportLock ?? static function (int $mailboxId): void {
+			Application::getConnection()->unlock(self::PROVIDER_IMPORT_LOCK_PREFIX . $mailboxId);
+		};
+		$this->readLastImportAttempt = $readLastImportAttempt ?? static fn(int $mailboxId): ?int
+			=> self::findLastImportAttempt($mailboxId);
+		$this->rememberImportAttempt = $rememberImportAttempt ?? static function (int $mailboxId): void {
+			self::storeImportAttempt($mailboxId);
+		};
 	}
 
 	public function prepare(int $mailboxId, string $uploadToken): Result
 	{
 		try
 		{
-			$userId = (int)CurrentUser::get()?->getId();
-			if ($mailboxId <= 0 || $userId <= 0 || !MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId))
+			$access = ($this->checkMailbox)($mailboxId);
+			if (!$access->isSuccess())
 			{
-				return $this->failure(self::ERROR_ACCESS_DENIED);
+				return $access;
 			}
+			$userId = (int)$access->getData()['userId'];
 
-			$mailbox = MailboxTable::query()
-				->setSelect(['ID', 'ACTIVE', 'SERVER_TYPE'])
-				->where('ID', $mailboxId)
-				->fetch()
-			;
-			if (!$mailbox)
-			{
-				return $this->failure(self::ERROR_ACCESS_DENIED);
-			}
-			if ($mailbox['ACTIVE'] !== 'Y' || $mailbox['SERVER_TYPE'] !== 'imap')
-			{
-				return $this->failure(self::ERROR_NOT_SUPPORTED);
-			}
-
-			$file = $this->resolveUploadedFile($mailboxId, $userId, $uploadToken);
+			$file = ($this->resolveUpload)($mailboxId, $userId, $uploadToken);
 			if ($file === null)
 			{
 				return $this->failure(self::ERROR_UPLOAD_INVALID);
@@ -103,13 +134,305 @@ final class AvatarResourceService implements AvatarResourceStorage
 				return $processingResult;
 			}
 
-			return $this->createPendingResource($mailboxId, $userId, $processingResult->getData()['file']);
+			return $this->createPendingResource(
+				$mailboxId,
+				$userId,
+				$processingResult->getData()['file'],
+				self::manualOrigin(),
+			);
 		}
 		catch (\Throwable $exception)
 		{
 			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
 
 			return $this->failure(self::ERROR_SAVE_FAILED);
+		}
+	}
+
+	/**
+	 * The picture of the connected account, taken from the provider instead of the upload: the same mailbox
+	 * and access checks answer first, and the bytes go through the same processing as an uploaded file.
+	 *
+	 * @return Result data: array{resourceId: int}
+	 */
+	public function prepareFromProvider(int $mailboxId, string $expectedAccount): Result
+	{
+		try
+		{
+			$access = ($this->checkMailbox)($mailboxId);
+			if (!$access->isSuccess())
+			{
+				return $access;
+			}
+			$userId = (int)$access->getData()['userId'];
+
+			return $this->withProviderImportSlot(
+				$mailboxId,
+				fn(): Result => $this->importFromProvider($mailboxId, $userId, $expectedAccount),
+			);
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return $this->failure(self::ERROR_SAVE_FAILED);
+		}
+	}
+
+	/**
+	 * Runs $operation as the only import of the mailbox: under the import lock and outside the pause after the
+	 * previous attempt, whoever made it. Another import under way, or one made within the pause, answers for
+	 * both, so the refusal says the mailbox is busy and $operation does not run. The answer of $operation, and
+	 * whatever it throws, reach the caller as they are.
+	 */
+	public function withProviderImportSlot(int $mailboxId, callable $operation): Result
+	{
+		if (!($this->acquireImportLock)($mailboxId))
+		{
+			return $this->busy();
+		}
+		try
+		{
+			$lastAttempt = ($this->readLastImportAttempt)($mailboxId);
+			if ($lastAttempt !== null && time() - $lastAttempt < self::PROVIDER_IMPORT_PAUSE)
+			{
+				return $this->busy();
+			}
+
+			return $operation();
+		}
+		finally
+		{
+			$this->unlockImport($mailboxId);
+		}
+	}
+
+	/**
+	 * The processed picture of the connected account, without a resource made of it and without a question
+	 * about rights: the caller has answered them and holds the import slot of the mailbox. A refusal of the
+	 * locator comes back as it is, the data of its error included.
+	 *
+	 * @param ProviderRequestDeadline|null $deadline the moment the token, the profile and the download end by
+	 * @return Result data: array{file: array, account: string, url: string, digest: string}
+	 */
+	public function fetchProviderPortrait(
+		int $mailboxId,
+		string $account,
+		?ProviderRequestDeadline $deadline = null,
+	): Result
+	{
+		// A refusal of the connection itself asks the provider nothing, so it is not an attempt to pause after.
+		$located = $this->locator->locate(
+			$mailboxId,
+			$account,
+			fn() => ($this->rememberImportAttempt)($mailboxId),
+			$deadline,
+		);
+		if (!$located->isSuccess())
+		{
+			return $located;
+		}
+		$portrait = $located->getData();
+
+		$downloaded = $this->downloader->download($portrait['service'], $portrait['url'], $deadline);
+		if (!$downloaded->isSuccess())
+		{
+			return $downloaded;
+		}
+		$sourceUrl = (string)$downloaded->getData()['url'];
+		if (strlen($sourceUrl) > self::MAX_SOURCE_URL_LENGTH)
+		{
+			return $this->failure(ProviderAvatarLocator::ERROR_URL_REJECTED);
+		}
+
+		$processingResult = $this->processor->process($downloaded->getData()['file']);
+		if (!$processingResult->isSuccess())
+		{
+			return $processingResult;
+		}
+		$file = $processingResult->getData()['file'];
+
+		return (new Result())->setData([
+			'file' => $file,
+			'account' => (string)$portrait['account'],
+			'url' => $sourceUrl,
+			'digest' => ProviderAvatarDigest::of((string)$file['content']),
+		]);
+	}
+
+	private function importFromProvider(int $mailboxId, int $userId, string $expectedAccount): Result
+	{
+		$fetched = $this->fetchProviderPortrait($mailboxId, $expectedAccount);
+		if (!$fetched->isSuccess())
+		{
+			return $fetched;
+		}
+		$portrait = $fetched->getData();
+
+		return $this->createPendingResource(
+			$mailboxId,
+			$userId,
+			$portrait['file'],
+			self::providerOrigin($portrait['account'], $portrait['url'], $portrait['digest']),
+		);
+	}
+
+	/**
+	 * A pending resource of the portrait, created by whoever runs the hit, nobody included: the candidate check
+	 * of applyWithinTransaction() and the discard of cleanup() then accept it within the same hit.
+	 *
+	 * @param array{file: array, account: string, url: string, digest: string} $portrait
+	 * @return Result data: array{resourceId: int}
+	 */
+	public function createProviderResource(int $mailboxId, array $portrait): Result
+	{
+		try
+		{
+			return $this->createPendingResource(
+				$mailboxId,
+				(int)CurrentUser::get()?->getId(),
+				$portrait['file'],
+				self::providerOrigin(
+					(string)$portrait['account'],
+					(string)$portrait['url'],
+					(string)$portrait['digest'],
+				),
+			);
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+
+			return $this->failure(self::ERROR_SAVE_FAILED);
+		}
+	}
+
+	/**
+	 * Moves the check time of a provider resource to now and, when given one the row can hold whole, its source
+	 * address; nothing else of the resource changes. A resource of another origin is left as it is.
+	 */
+	public function touchProviderCheck(int $resourceId, ?string $url = null): bool
+	{
+		if ($resourceId <= 0)
+		{
+			return false;
+		}
+
+		$connection = Application::getConnection();
+		$helper = $connection->getSqlHelper();
+		$assignments = 'SOURCE_CHECKED_AT = ' . $helper->convertToDbDateTime(new DateTime());
+		if ($url !== null && $url !== '' && strlen($url) <= self::MAX_SOURCE_URL_LENGTH)
+		{
+			$assignments .= ', SOURCE_URL = ' . $helper->convertToDbString($url);
+		}
+		$connection->queryExecute(
+			'UPDATE ' . $helper->quote(MailboxAvatarResourceTable::getTableName())
+			. ' SET ' . $assignments
+			. ' WHERE ID = ' . $resourceId
+			. ' AND SOURCE = ' . $helper->convertToDbString(MailboxAvatarResourceTable::SOURCE_PROVIDER)
+		);
+		if ($connection->getAffectedRowsCount() > 0)
+		{
+			return true;
+		}
+
+		// The database counts changed rows only, and a second touch within the same second changes nothing.
+		return (bool)MailboxAvatarResourceTable::query()
+			->setSelect(['ID'])
+			->where('ID', $resourceId)
+			->where('SOURCE', MailboxAvatarResourceTable::SOURCE_PROVIDER)
+			->fetch()
+		;
+	}
+
+	/**
+	 * Attached provider resources checked last before $checkedBefore, the longest unchecked first. Equality on
+	 * SOURCE and STATE, the range on SOURCE_CHECKED_AT and the order by it and ID follow
+	 * IX_B_MAIL_MAILBOX_AVATAR_RESOURCE_SOURCE, so the read costs $limit index entries without a filesort, and
+	 * a checked resource leaves the head of the queue by itself.
+	 *
+	 * @return list<array{resourceId: int, mailboxId: int}>
+	 */
+	public function findDueProviderResources(DateTime $checkedBefore, int $limit): array
+	{
+		$rows = MailboxAvatarResourceTable::query()
+			->setSelect(['ID', 'MAILBOX_ID'])
+			->where('SOURCE', MailboxAvatarResourceTable::SOURCE_PROVIDER)
+			->where('STATE', MailboxAvatarResourceTable::STATE_ATTACHED)
+			->where('SOURCE_CHECKED_AT', '<', $checkedBefore)
+			->setOrder(['SOURCE_CHECKED_AT' => 'ASC', 'ID' => 'ASC'])
+			->setLimit(max(1, min(100, $limit)))
+			->fetchAll()
+		;
+
+		return array_map(
+			static fn(array $row): array => [
+				'resourceId' => (int)$row['ID'],
+				'mailboxId' => (int)$row['MAILBOX_ID'],
+			],
+			$rows,
+		);
+	}
+
+	private function busy(): Result
+	{
+		return (new Result())->addError(new Error(
+			ProviderAvatarLocator::ERROR_UNAVAILABLE,
+			ProviderAvatarLocator::ERROR_UNAVAILABLE,
+			['busy' => true],
+		));
+	}
+
+	private function unlockImport(int $mailboxId): void
+	{
+		try
+		{
+			($this->releaseImportLock)($mailboxId);
+		}
+		catch (\Throwable $exception)
+		{
+			Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+		}
+	}
+
+	/**
+	 * The latest of the two traces an import leaves: the check time of a provider resource outlives the cache,
+	 * the cache mark remembers the attempts that stored nothing or whose resource was discarded since.
+	 */
+	private static function findLastImportAttempt(int $mailboxId): ?int
+	{
+		$attempts = [];
+		$cache = Cache::createInstance();
+		if ($cache->initCache(self::PROVIDER_IMPORT_PAUSE, (string)$mailboxId, self::PROVIDER_IMPORT_CACHE_DIR))
+		{
+			$attempts[] = (int)$cache->getVars();
+		}
+
+		$row = MailboxAvatarResourceTable::query()
+			->setSelect(['SOURCE_CHECKED_AT'])
+			->where('MAILBOX_ID', $mailboxId)
+			->where('SOURCE', MailboxAvatarResourceTable::SOURCE_PROVIDER)
+			->whereNotNull('SOURCE_CHECKED_AT')
+			->setOrder(['SOURCE_CHECKED_AT' => 'DESC'])
+			->setLimit(1)
+			->fetch()
+		;
+		if ($row && $row['SOURCE_CHECKED_AT'] instanceof DateTime)
+		{
+			$attempts[] = $row['SOURCE_CHECKED_AT']->getTimestamp();
+		}
+
+		return $attempts ? max($attempts) : null;
+	}
+
+	private static function storeImportAttempt(int $mailboxId): void
+	{
+		$cache = Cache::createInstance();
+		$cache->forceRewriting(true);
+		$cache->noOutput();
+		if ($cache->startDataCache(self::PROVIDER_IMPORT_PAUSE, (string)$mailboxId, self::PROVIDER_IMPORT_CACHE_DIR))
+		{
+			$cache->endDataCache(time());
 		}
 	}
 
@@ -136,7 +459,15 @@ final class AvatarResourceService implements AvatarResourceStorage
 				return $this->failure(self::ERROR_SAVE_FAILED);
 			}
 		}
-		if ($change->operation === AvatarChange::OPERATION_REPLACE)
+		$attaching = in_array($change->operation, self::ATTACHING_OPERATIONS, true);
+		if (
+			$change->operation === AvatarChange::OPERATION_DETACH
+			&& !$this->hasProviderOrigin($resources[$previousId] ?? null)
+		)
+		{
+			return $this->failure(AvatarChange::ERROR_INVALID_CHANGE);
+		}
+		if ($attaching)
 		{
 			$candidate = $resources[$resourceId] ?? null;
 			if ($candidate === null || $resourceId === $previousId
@@ -169,16 +500,61 @@ final class AvatarResourceService implements AvatarResourceStorage
 
 			return new Result();
 		};
-		$result = $change->operation === AvatarChange::OPERATION_REPLACE
-			? $this->lifecycle->attach((int)$resourceId, $previousId, $updatePointer)
-			: $this->lifecycle->detach($previousId, $updatePointer)
-		;
+		if ($change->operation === AvatarChange::OPERATION_DETACH)
+		{
+			$result = $this->detachOrigin($previousId, $updatePointer);
+			// The image stays where it is, so the mailbox keeps its resource and nothing is left to clean up.
+			$previousId = 0;
+		}
+		else
+		{
+			$result = $attaching
+				? $this->lifecycle->attach((int)$resourceId, $previousId, $updatePointer)
+				: $this->lifecycle->detach($previousId, $updatePointer)
+			;
+		}
 		if (!$result->isSuccess())
 		{
 			return $result;
 		}
 
 		return (new Result())->setData(['previousResourceId' => $previousId, 'revision' => $revision]);
+	}
+
+	private function hasProviderOrigin(?array $resource): bool
+	{
+		return ($resource['SOURCE'] ?? null) === MailboxAvatarResourceTable::SOURCE_PROVIDER;
+	}
+
+	/**
+	 * Detachment gives up the provider behind the image and keeps the image itself: the row of the current
+	 * resource loses its origin and nothing else about the resource changes. An origin is what is given up
+	 * here, so a mailbox without an image, and one whose image was never imported, have nothing to detach.
+	 */
+	private function detachOrigin(int $resourceId, callable $updatePointer): Result
+	{
+		return $this->lock(
+			[$resourceId],
+			function (array $resources) use ($resourceId, $updatePointer): Result {
+				$resource = $resources[$resourceId] ?? null;
+				if (!$this->hasProviderOrigin($resource))
+				{
+					return $this->failure(AvatarChange::ERROR_INVALID_CHANGE);
+				}
+				if (($resource['state'] ?? null) !== AvatarResourceStorage::STATE_ATTACHED)
+				{
+					return $this->failure(self::ERROR_SAVE_FAILED);
+				}
+
+				$updated = MailboxAvatarResourceTable::update($resourceId, self::manualOrigin());
+				if (!$updated->isSuccess())
+				{
+					return $this->failure(self::ERROR_SAVE_FAILED);
+				}
+
+				return $updatePointer($resourceId);
+			},
+		);
 	}
 
 	/**
@@ -608,6 +984,32 @@ final class AvatarResourceService implements AvatarResourceStorage
 		}
 	}
 
+	/** @return Result data: array{userId: int} */
+	private function resolveMailboxAccess(int $mailboxId): Result
+	{
+		$userId = (int)CurrentUser::get()?->getId();
+		if ($mailboxId <= 0 || $userId <= 0 || !MailboxAccess::hasCurrentUserAccessToEditMailbox($mailboxId))
+		{
+			return $this->failure(self::ERROR_ACCESS_DENIED);
+		}
+
+		$mailbox = MailboxTable::query()
+			->setSelect(['ID', 'ACTIVE', 'SERVER_TYPE'])
+			->where('ID', $mailboxId)
+			->fetch()
+		;
+		if (!$mailbox)
+		{
+			return $this->failure(self::ERROR_ACCESS_DENIED);
+		}
+		if ($mailbox['ACTIVE'] !== 'Y' || $mailbox['SERVER_TYPE'] !== 'imap')
+		{
+			return $this->failure(self::ERROR_NOT_SUPPORTED);
+		}
+
+		return (new Result())->setData(['userId' => $userId]);
+	}
+
 	private function resolveUploadedFile(int $mailboxId, int $userId, string $uploadToken): ?array
 	{
 		if ($uploadToken === '' || !Loader::includeModule('ui'))
@@ -648,7 +1050,31 @@ final class AvatarResourceService implements AvatarResourceStorage
 		return is_array($file) ? $file : null;
 	}
 
-	private function createPendingResource(int $mailboxId, int $userId, array $file): Result
+	/** @return array<string, mixed> */
+	private static function manualOrigin(): array
+	{
+		return [
+			'SOURCE' => MailboxAvatarResourceTable::SOURCE_MANUAL,
+			'SOURCE_ACCOUNT' => null,
+			'SOURCE_URL' => null,
+			'SOURCE_DIGEST' => null,
+			'SOURCE_CHECKED_AT' => null,
+		];
+	}
+
+	/** @return array<string, mixed> */
+	private static function providerOrigin(string $account, string $url, string $digest): array
+	{
+		return [
+			'SOURCE' => MailboxAvatarResourceTable::SOURCE_PROVIDER,
+			'SOURCE_ACCOUNT' => $account,
+			'SOURCE_URL' => $url,
+			'SOURCE_DIGEST' => $digest,
+			'SOURCE_CHECKED_AT' => new DateTime(),
+		];
+	}
+
+	private function createPendingResource(int $mailboxId, int $userId, array $file, array $origin): Result
 	{
 		$file['MODULE_ID'] = 'mail';
 		$fileId = 0;
@@ -661,13 +1087,13 @@ final class AvatarResourceService implements AvatarResourceStorage
 				return $this->failure(self::ERROR_SAVE_FAILED);
 			}
 
-			$addResult = ($this->addResource)([
+			$addResult = ($this->addResource)(array_merge([
 				'MAILBOX_ID' => $mailboxId,
 				'FILE_ID' => $fileId,
 				'CREATED_BY' => $userId,
 				'STATE' => MailboxAvatarResourceTable::STATE_PENDING,
 				'CREATED_AT' => new DateTime(),
-			]);
+			], $origin));
 			if (!$addResult instanceof AddResult || !$addResult->isSuccess() || (int)$addResult->getId() <= 0)
 			{
 				return $this->failure(self::ERROR_SAVE_FAILED);

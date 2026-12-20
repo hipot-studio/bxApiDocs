@@ -318,62 +318,18 @@ class CIntranetInviteDialogComponent extends \CBitrixComponent
 	 */
 	private function prepareDepartments(): array
 	{
-		$departmentRepository = new Intranet\Repository\HrDepartmentRepository();
 		$departmentIds = \Bitrix\Main\Context::getCurrent()->getRequest()->get('departments');
-		$result = [];
-
-		try {
-			$rootDepartment = Intranet\Integration\HumanResources\PermissionInvitation::createByCurrentUser()
-				->findFirstPossibleAvailableDepartment();
-		}
-		catch (Intranet\Internal\Exception\PortalSetupIncompleteException $e)
-		{
-			$rootDepartment = null;
-		}
-		$companyRootDepartment = $departmentRepository->getRootDepartment();
-
-		if (empty($departmentIds) || !is_array($departmentIds))
-		{
-			$departmentsCollection = new Intranet\Entity\Collection\DepartmentCollection();
-			$result['STATE'] = 'NOT_SELECTED';
-		}
-		else
-		{
-			$departmentsCollection = $departmentRepository->findAllByIds($departmentIds)->filter(function ($department) {
-				return Intranet\Integration\HumanResources\PermissionInvitation::createByCurrentUser()
-					->canInviteToDepartment($department)
-					;
-			});
-			if ($departmentsCollection->empty() && $rootDepartment)
-			{
-				$departmentsCollection = new Intranet\Entity\Collection\DepartmentCollection($rootDepartment);
-			}
-			$result['STATE'] = 'SELECTED';
-		}
-
-		foreach ($departmentsCollection as $department)
-		{
-			$result['DEPARTMENT_LIST'][] = $this->prepareDepartmentStructure($department);
-		}
-
-		$result['ROOT_DEPARTMENT'] = $rootDepartment
-			? $this->prepareDepartmentStructure($rootDepartment)
-			: null
-		;
-		$result['COMPANY_ROOT_DEPARTMENT'] = $companyRootDepartment
-			? $this->prepareDepartmentStructure($companyRootDepartment)
-			: null
+		$departments = (new Intranet\Public\Provider\Invitation\DepartmentProvider())
+			->getSelectorData(
+				departmentIds: is_array($departmentIds) ? $departmentIds : null,
+			)
 		;
 
-		return $result;
-	}
-
-	private function prepareDepartmentStructure(Intranet\Entity\Department $department): array
-	{
 		return [
-			'id' => $department->getId(),
-			'name' => $department->getName(),
-			'accessCode' => $department->getAccessCode(),
+			'DEPARTMENT_LIST' => $departments['departmentList'],
+			'ROOT_DEPARTMENT' => $departments['rootDepartment'],
+			'COMPANY_ROOT_DEPARTMENT' => $departments['companyRootDepartment'],
+			'STATE' => is_array($departmentIds) && $departmentIds !== [] ? 'SELECTED' : 'NOT_SELECTED',
 		];
 	}
 }

@@ -64,4 +64,9 @@ class MessageUuidTable extends Main\Entity\DataManager
 			),
 		];
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

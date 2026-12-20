@@ -4,11 +4,12 @@ namespace Bitrix\Intranet\Infrastructure\Controller;
 
 use Bitrix\Intranet\ActionFilter\UserType;
 use Bitrix\Intranet\CurrentUser;
-use Bitrix\Intranet\Internal\Integration\Main\AnnualSummarySign;
-use Bitrix\Intranet\Internal\Service\AnnualSummary\Visibility;
-use Bitrix\Intranet\Public\Provider\Portal\DomainProvider;
+use Bitrix\Intranet\Exception\AnnualSummaryNotReadyException;
+use Bitrix\Intranet\Public\Provider\AnnualSummary\CardsProvider;
+use Bitrix\Intranet\Public\Service\AnnualSummary\CardSharing;
+use Bitrix\Intranet\Public\Service\AnnualSummary\Visibility;
 use Bitrix\Main\Engine\Controller;
-use Bitrix\Main\Routing\Exceptions\ParameterNotFoundException;
+use Bitrix\Main\Error;
 
 class AnnualSummary extends Controller
 {
@@ -20,19 +21,16 @@ class AnnualSummary extends Controller
 		];
 	}
 
-	/**
-	 * @throws ParameterNotFoundException
-	 */
 	public function getLinkAction(string $signedUserId, string $signedType): array
 	{
-		$path = "/pub/annual_summary/{$signedUserId}/{$signedType}/";
-		$path .= '?user_lang=' . LANGUAGE_ID;
-		$shortUri = \CBXShortUri::GetShortUri($path);
-		$shortUri = trim($shortUri, '/');
-		$shortPath = "/pub/annuals/{$shortUri}/";
-		$uri = (new DomainProvider())->getUri()->setPath($shortPath);
-
-		return ['link' => $uri->getLocator()];
+		return [
+			'link' => (new CardSharing())->publish(
+				(int)CurrentUser::get()->getId(),
+				$signedUserId,
+				$signedType,
+				LANGUAGE_ID,
+			),
+		];
 	}
 
 	/**
@@ -40,7 +38,16 @@ class AnnualSummary extends Controller
 	 */
 	public function loadAction(): array
 	{
-		return (new FeatureProvider())->getTop();
+		try
+		{
+			return CardsProvider::getSignedCards((int)CurrentUser::get()->getId(), requireReady: true);
+		}
+		catch (AnnualSummaryNotReadyException $exception)
+		{
+			$this->addError(new Error($exception->getMessage(), 'ANNUAL_SUMMARY_NOT_READY'));
+
+			return [];
+		}
 	}
 
 	/**
@@ -49,11 +56,7 @@ class AnnualSummary extends Controller
 	 */
 	public function featureAction(string $signedUserId, string $signedType): array
 	{
-		$signer = new AnnualSummarySign();
-		$userId = $signer->unsign($signedUserId);
-		$type = $signer->unsign($signedType);
-
-		return (new FeatureProvider())->getShared($userId, $type);
+		return (new CardSharing())->getForUser((int)CurrentUser::get()->getId(), $signedUserId, $signedType)->toArray();
 	}
 
 	/**
@@ -89,7 +92,7 @@ class AnnualSummary extends Controller
 	 */
 	public function markShowAction(): bool
 	{
-		return \CUserOptions::SetOption('intranet', 'annual_summary_25_last_show', time());
+		return \CUserOptions::SetOption('intranet', 'annual_summary_last_show', time());
 	}
 
 	/**
@@ -98,16 +101,6 @@ class AnnualSummary extends Controller
 	 */
 	public function getFeatureByCodeAction(string $code): array
 	{
-		$urlData = \CBXShortUri::GetUri($code);
-		preg_match(
-			"/^\/pub\/annual_summary\/(?'signedUserId'[^\/]+)\/(?'signedType'[^\/]+)\/?/",
-				$urlData['URI'] ?? '',
-			$matches,
-		);
-
-		return [
-			'signedUserId' => $matches['signedUserId'] ?? '',
-			'signedType' => $matches['signedType'] ?? '',
-		];
+		return (new CardSharing())->resolveShortCode($code);
 	}
 }

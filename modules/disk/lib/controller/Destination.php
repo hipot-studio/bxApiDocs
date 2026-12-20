@@ -18,6 +18,7 @@ use Bitrix\Disk\Destination\OperationExecutor;
 use Bitrix\Disk\Destination\StorageTariffRestriction;
 use Bitrix\Disk\Destination\VerdictResolver;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\Internal\Ui\FilesTerminology;
 use Bitrix\Disk\Internals\Engine\Controller;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Disk\Storage;
@@ -30,6 +31,8 @@ use Bitrix\Main\ErrorCollection;
 use Bitrix\Main\HttpResponse;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\ObjectException;
+
+Loc::loadMessages(__FILE__);
 
 /**
  * Surface of the destination picker: which storages may receive the object, what a folder level looks
@@ -885,9 +888,10 @@ class Destination extends Controller
 		$localizedGroups = [];
 		foreach ($groups as $group)
 		{
+			$titleCode = self::GROUP_TITLES[$group['type']] ?? '';
 			$localizedGroups[] = [
 				'type' => $group['type'],
-				'title' => (string)Loc::getMessage(self::GROUP_TITLES[$group['type']] ?? ''),
+				'title' => $titleCode === '' ? '' : (string)FilesTerminology::getMessage($titleCode),
 				'storages' => $group['storages'],
 			];
 		}

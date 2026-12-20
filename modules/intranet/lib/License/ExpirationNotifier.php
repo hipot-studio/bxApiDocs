@@ -5,7 +5,6 @@ namespace Bitrix\Intranet\License;
 use Bitrix\Main\Application;
 use Bitrix\Main\License;
 use Bitrix\Main\ModuleManager;
-use Bitrix\Main\Type\Date;
 
 class ExpirationNotifier
 {
@@ -18,9 +17,11 @@ class ExpirationNotifier
 		$this->isCIS = in_array($this->license->getRegion(), ['ru', 'by', 'kz']);
 	}
 
-	public function shouldNotifyAboutAlmostExpiration(): bool
+	public function shouldNotifyAboutAlmostExpiration(?ExpirationDate $expiration = null): bool
 	{
-		return $this->license->getExpireDate()?->getDiff(new Date())->days < max($this->getNotifySchedule());
+		$expiration ??= $this->createExpiration();
+
+		return $expiration->isWithinDaysBefore(max($this->getNotifySchedule()));
 	}
 
 	public function getNotifySchedule(): array
@@ -41,6 +42,11 @@ class ExpirationNotifier
 		}
 
 		return [1, 15];
+	}
+
+	protected function createExpiration(): ExpirationDate
+	{
+		return new ExpirationDate($this->license->getExpireDate());
 	}
 
 	private function isEnterpriseLicense(): bool

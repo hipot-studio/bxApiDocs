@@ -35,7 +35,7 @@ final class ChatType
 						Action::ChangeManagers->value => Chat::ROLE_NONE,
 						Action::LeaveOwner->value => Chat::ROLE_NONE,
 						Action::Mute->value => Chat::ROLE_MEMBER,
-						Action::HideChat->value => Chat::ROLE_NONE,
+						Action::HideChat->value => Chat::ROLE_MEMBER,
 						Action::Leave->value => Chat::ROLE_MEMBER,
 					],
 					isAutoJoinEnabled: false,

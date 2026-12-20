@@ -60,8 +60,12 @@ class AnnualSummaryRepository
 
 	public function has(int $userId): bool
 	{
-		// TODO: add logic in the future
-		return false;
+		return AnnualSummaryTable::query()
+			->setSelect(['ID'])
+			->where('USER_ID', $userId)
+			->setLimit(1)
+			->fetch() !== false
+		;
 	}
 
 	/**

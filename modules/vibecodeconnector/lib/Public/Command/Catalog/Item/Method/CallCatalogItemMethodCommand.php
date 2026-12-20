@@ -24,6 +24,7 @@ final class CallCatalogItemMethodCommand extends AbstractCommand
 		public readonly string $method,
 		public readonly array $methodSchema,
 		public readonly array $input,
+		public readonly ?int $apiKeyOwnerId = null,
 	)
 	{
 	}

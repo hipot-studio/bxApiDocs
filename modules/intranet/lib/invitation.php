@@ -141,8 +141,26 @@ class Invitation
 		$currentUserId = (isset($params['CURRENT_USER_ID']) && intval($params['CURRENT_USER_ID']) > 0 ? intval($params['CURRENT_USER_ID']) : $USER->getId());
 
 		if (
-			$targetUserId == $currentUserId
+			$targetUserId <= 0
+			|| $targetUserId == $currentUserId
 			|| !Loader::includeModule('socialnetwork')
+		)
+		{
+			return false;
+		}
+
+		$targetUserData = UserTable::getRow([
+			'select' => ['ID', 'ACTIVE', 'CONFIRM_CODE', 'LAST_LOGIN'],
+			'filter' => ['=ID' => $targetUserId],
+		]);
+		if ($targetUserData === null)
+		{
+			return false;
+		}
+
+		if (
+			!(new User\ActionRule\DeleteActionRule())->canExecute(Entity\User::initByArray($targetUserData))
+			|| !Util::checkIntegratorActionRestriction(['userId' => $targetUserId])
 		)
 		{
 			return false;
@@ -159,9 +177,6 @@ class Invitation
 			&& self::canListDelete([
 				'CURRENT_USER_ID' => $currentUserId
 			])
-			&& Util::checkIntegratorActionRestriction([
-				'userId' => $targetUserId
-			])
 		)
 		{
 			return true;
@@ -173,7 +188,7 @@ class Invitation
 				'USER_ID' => $targetUserId
 			]
 		]);
-		if ($res->fetch())
+		if ($res->fetch() && !(new User($targetUserId))->isAdmin())
 		{
 			return true;
 		}
@@ -731,6 +746,11 @@ class Invitation
 	public static function forceConfirmUser(int $userId, bool $isAccept): Main\Result
 	{
 		$result = new Main\Result();
+		if (!CurrentUser::get()->isAdmin())
+		{
+			return $result->addError(new Main\Error('', 'ACCESS_DENIED'));
+		}
+
 		if (!Loader::includeModule('bitrix24'))
 		{
 			return $result->addError(new Main\Error('The bitrix24 module is not installed'));
@@ -767,6 +787,11 @@ class Invitation
 	public static function confirmUserRequest(int $userId, bool $isAccept): Main\Result
 	{
 		$result = new Main\Result();
+		if (!CurrentUser::get()->isAdmin())
+		{
+			return $result->addError(new Main\Error('', 'ACCESS_DENIED'));
+		}
+
 		if (!Loader::includeModule('im'))
 		{
 			return $result->addError(new Main\Error('The bitrix24 module is not installed'));

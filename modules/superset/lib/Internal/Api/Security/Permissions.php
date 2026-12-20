@@ -41,7 +41,7 @@ class Permissions
 				$query['page_size'] = $pageSize;
 			}
 
-			$query = Main\Web\Json::encode($query);
+			$query = rawurlencode(Main\Web\Json::encode($query));
 			$url = self::PERMISSIONS_API_LINK . '?q=' . $query;
 		}
 

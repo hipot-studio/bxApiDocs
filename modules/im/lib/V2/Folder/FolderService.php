@@ -88,6 +88,7 @@ class FolderService
 			->setType(PersonalFolder::TYPE)
 			->setCode(null)
 			->setTitle($fields->title)
+			// the web messenger relies on a new folder going last and puts it there before the save answers
 			->setSort($folders->getMaxSort() + 1)
 		;
 

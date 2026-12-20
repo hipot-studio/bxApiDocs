@@ -3,6 +3,8 @@
 namespace Bitrix\Mail\Integration\UI\EntitySelector;
 
 use Bitrix\Mail\Internals\MailContactTable;
+use Bitrix\Mail\Internals\Service\Mailbox\EmailNormalizer;
+use Bitrix\Mail\MessageView\AvatarManager;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\UI\EntitySelector\BaseProvider;
 use Bitrix\UI\EntitySelector\Dialog;
@@ -13,6 +15,11 @@ use Bitrix\UI\EntitySelector\Tab;
 class AddressBookProvider extends BaseProvider
 {
 	public const PROVIDER_ENTITY_ID = 'address_book';
+	/**
+	 * Entity option of a selector that shows the shared photos of senders: the lookup costs queries, so
+	 * only a form asking for it pays them.
+	 */
+	public const OPTION_SENDER_AVATARS = 'senderAvatars';
 	private const ITEMS_TAB_LIMIT = 14;
 	private const SEARCH_ITEMS_LIMIT = 100;
 
@@ -20,7 +27,12 @@ class AddressBookProvider extends BaseProvider
 
 	public function __construct(array $options = [])
 	{
-		$this->setPreinstalledItems($options['preinstalledItems'] ?? []);
+		$this->options[self::OPTION_SENDER_AVATARS] = ($options[self::OPTION_SENDER_AVATARS] ?? false) === true;
+		$this->setPreinstalledItems(
+			$options['preinstalledItems'] ?? [],
+			false,
+			$this->options[self::OPTION_SENDER_AVATARS],
+		);
 		parent::__construct();
 	}
 
@@ -43,7 +55,7 @@ class AddressBookProvider extends BaseProvider
 		return ($emailIsEquivalentToName ? '' : $email);
 	}
 
-	public function setPreinstalledItems($items, $updateData = false): void
+	public function setPreinstalledItems($items, $updateData = false, bool $withSenderAvatars = false): void
 	{
 		$this->preinstalledItems = [];
 		$contacts = $updateData ? self::loadContactsByEmail($items) : [];
@@ -93,6 +105,59 @@ class AddressBookProvider extends BaseProvider
 				]
 			);
 		}
+
+		if ($withSenderAvatars)
+		{
+			$this->applySenderAvatars($this->preinstalledItems);
+		}
+	}
+
+	/**
+	 * An address with a shared photo of its sender shows it instead of the icon of the address book, one
+	 * lookup for all the items.
+	 *
+	 * @param Item[] $items
+	 */
+	private function applySenderAvatars(array $items): void
+	{
+		$emails = [];
+		foreach ($items as $item)
+		{
+			$email = (string)($item->getCustomData()->get('email') ?? '');
+			if ($email !== '')
+			{
+				$emails[] = $email;
+			}
+		}
+		if (empty($emails))
+		{
+			return;
+		}
+
+		$urls = $this->fetchSenderAvatarUrls($emails);
+		if (empty($urls))
+		{
+			return;
+		}
+
+		$normalizer = new EmailNormalizer();
+		foreach ($items as $item)
+		{
+			$address = $normalizer->normalize((string)($item->getCustomData()->get('email') ?? ''));
+			if ($address !== null && isset($urls[$address]))
+			{
+				$item->setAvatar($urls[$address]);
+			}
+		}
+	}
+
+	/**
+	 * @param string[] $emails
+	 * @return array<string, string> Normalized address => url of the shared photo.
+	 */
+	protected function fetchSenderAvatarUrls(array $emails): array
+	{
+		return (new AvatarManager())->getSharedPhotoUrlsForAddresses($emails);
 	}
 
 	/**
@@ -204,17 +269,24 @@ class AddressBookProvider extends BaseProvider
 		);
 	}
 
-	private static function addItemsToDialog(array $items, Dialog $dialog)
+	private function addItemsToDialog(array $items, Dialog $dialog)
 	{
-		$addedItemsCount = 0;
-
+		$dialogItems = [];
 		foreach ($items as $item)
 		{
-			$dialog->addItem(self::buildItem($item['NAME'], $item['EMAIL'], $item['ID']));
-			$addedItemsCount++;
+			$dialogItems[] = self::buildItem($item['NAME'], $item['EMAIL'], $item['ID']);
+		}
+		if ($this->getOption(self::OPTION_SENDER_AVATARS) === true)
+		{
+			$this->applySenderAvatars($dialogItems);
 		}
 
-		return $addedItemsCount;
+		foreach ($dialogItems as $dialogItem)
+		{
+			$dialog->addItem($dialogItem);
+		}
+
+		return count($dialogItems);
 	}
 
 	public function doSearch(SearchQuery $searchQuery, Dialog $dialog): void
@@ -237,7 +309,7 @@ class AddressBookProvider extends BaseProvider
 			]
 		)->fetchAll();
 
-		self::addItemsToDialog($items, $dialog);
+		$this->addItemsToDialog($items, $dialog);
 	}
 
 	private static function getTabIcon(): string
@@ -302,7 +374,10 @@ class AddressBookProvider extends BaseProvider
 				]
 			)->fetchAll();
 
-			$addedItemsCount = self::addItemsToDialog(self::sortDBItemsByEmailOrder($recentItems, $recentAddressBookIds), $dialog);
+			$addedItemsCount = $this->addItemsToDialog(
+				self::sortDBItemsByEmailOrder($recentItems, $recentAddressBookIds),
+				$dialog,
+			);
 		}
 
 		if ($addedItemsCount < self::ITEMS_TAB_LIMIT)
@@ -318,7 +393,7 @@ class AddressBookProvider extends BaseProvider
 				]
 			)->fetchAll();
 
-			self::addItemsToDialog($itemsDB, $dialog);
+			$this->addItemsToDialog($itemsDB, $dialog);
 		}
 	}
 }

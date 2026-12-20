@@ -35,6 +35,18 @@ abstract class AbstractSupersetContext
 		}
 	}
 
+	protected function decodeWithSourceError(string $data, bool $partial = false): ?array
+	{
+		try
+		{
+			return SupersetSourceError::decode($data, $partial);
+		}
+		catch (Main\ArgumentException)
+		{
+			return null;
+		}
+	}
+
 	protected function createErrorResult(
 		string $message,
 		?RequestResult $requestResult = null,
@@ -69,7 +81,7 @@ abstract class AbstractSupersetContext
 			return $refusal;
 		}
 
-		return RequestRejection::fromResponse($requestResult, $this->decode($requestResult->getAnswer()))
+		return RequestRejection::fromResponse($requestResult, $this->decodeWithSourceError($requestResult->getAnswer()))
 			?? $this->resultFactory->createRequestErrorResult($requestResult, $fallbackMessage)
 		;
 	}

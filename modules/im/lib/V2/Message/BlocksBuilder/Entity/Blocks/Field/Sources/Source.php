@@ -47,4 +47,9 @@ class Source implements \JsonSerializable
 	{
 		return $this->id;
 	}
+
+	public function getUrl(): string
+	{
+		return $this->url;
+	}
 }

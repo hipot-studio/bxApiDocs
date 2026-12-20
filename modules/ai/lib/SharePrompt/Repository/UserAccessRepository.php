@@ -48,7 +48,6 @@ class UserAccessRepository extends BaseRepository
 					->setSelect(['ACCESS_CODE'])
 					->whereIn('USER_ID', $userList)
 			)
-			->where('PROMPT_SHARES.ACCESS_CODE', UserAccessRepository::CODE_ALL_USER)
 		;
 
 		$accessGroups = $this->getAccessCodesForUsers($userList);
@@ -76,6 +75,14 @@ class UserAccessRepository extends BaseRepository
 		$accessGroups = [];
 		foreach ($usersIdList as $userId)
 		{
+			if ($userId <= 0)
+			{
+				// The "all employees" filter item arrives as 0: FilterRequest casts its id 'all-users' to int.
+				$accessGroups[] = self::CODE_ALL_USER;
+
+				continue;
+			}
+
 			$accessGroups = array_merge(
 				$accessGroups,
 				$this->getCodesForUserGroup($userId)
@@ -86,7 +93,10 @@ class UserAccessRepository extends BaseRepository
 	}
 
 	/**
-	 * Return Main Access codes group for user
+	 * Return Main Access codes group for user.
+	 *
+	 * Contains project codes of the user's social network groups and the "all users" code (UA).
+	 * UA is granted to every user (userId > 0) except collabers, regardless of group membership.
 	 */
 	public function getCodesForUserGroup(int $userId): array
 	{
@@ -95,20 +105,14 @@ class UserAccessRepository extends BaseRepository
 			return $this->accessGroupsByUserId[$userId];
 		}
 
-		$this->accessGroupsByUserId[$userId] = [];
+		$groups = [];
 		$groupIds = $this->getGroupService()->getGroupIdsForUser($userId);
-		if (empty($groupIds))
+		if (!empty($groupIds))
 		{
-			return [];
+			$groups = $this->getShareService()->getProjectAccessCodes($groupIds);
 		}
 
-		$groups = $this->getShareService()->getProjectAccessCodes($groupIds);
-		if (empty($groups))
-		{
-			return [];
-		}
-
-		if (Loader::includeModule('extranet') && !$this->getCollaberService()->isCollaberById($userId))
+		if ($userId > 0 && !$this->isCollaber($userId))
 		{
 			$groups[] = self::CODE_ALL_USER;
 		}
@@ -116,6 +120,16 @@ class UserAccessRepository extends BaseRepository
 		$this->accessGroupsByUserId[$userId] = $groups;
 
 		return $groups;
+	}
+
+	protected function isCollaber(int $userId): bool
+	{
+		return $this->isExtranetAvailable() && $this->getCollaberService()->isCollaberById($userId);
+	}
+
+	protected function isExtranetAvailable(): bool
+	{
+		return Loader::includeModule('extranet');
 	}
 
 	protected function getGroupService(): GroupService

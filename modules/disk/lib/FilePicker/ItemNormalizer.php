@@ -10,6 +10,7 @@ use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Internal\Service\Storage\AvailableStorageService;
 use Bitrix\Disk\Internal\Service\Storage\StorageType;
+use Bitrix\Disk\Internal\Ui\FilesTerminology;
 use Bitrix\Disk\ProxyType;
 use Bitrix\Disk\Storage;
 use Bitrix\Main\Localization\Loc;
@@ -251,7 +252,15 @@ final class ItemNormalizer
 			return $title;
 		}
 
-		return $this->getRequiredMessage('DISK_FILE_PICKER_STORAGE_' . mb_strtoupper($storageType));
+		$messageCode = 'DISK_FILE_PICKER_STORAGE_' . mb_strtoupper($storageType);
+		if (StorageType::tryFrom($storageType) === null)
+		{
+			return $this->getRequiredMessage($messageCode);
+		}
+
+		$message = (string)FilesTerminology::getMessage($messageCode);
+
+		return trim($message) === '' ? $messageCode : $message;
 	}
 
 	private function getRequiredMessage(string $messageCode): string

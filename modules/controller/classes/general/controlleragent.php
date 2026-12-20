@@ -4,6 +4,7 @@ class CControllerAgent
 {
 	public static function CleanUp()
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -56,6 +57,7 @@ class CControllerAgent
 	 */
 	public static function _Lock($uniq)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 
 		return $connection->lock($uniq);
@@ -66,6 +68,7 @@ class CControllerAgent
 	 */
 	public static function _UnLock($uniq)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 
 		return $connection->unlock($uniq);

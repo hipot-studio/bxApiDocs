@@ -29,6 +29,8 @@ class BlacklistTable extends DataManager
 	const CategoryAuto = 0;
 	const CategoryManual = 1;
 
+	private static ?bool $hasEmails = null;
+
 	/**
 	 * Get table name.
 	 *
@@ -75,20 +77,26 @@ class BlacklistTable extends DataManager
 	 */
 	public static function hasBlacklistedEmails()
 	{
-		static $hasEmails = null;
-		if ($hasEmails === null)
+		$connection = static::getEntity()->getConnection();
+		$parameters = ['select' => ['ID'], 'limit' => 1, 'order' => ['ID' => 'ASC']];
+		if (method_exists($connection, 'isTransactionActive') && $connection->isTransactionActive())
 		{
-			$row = static::getRow([
-				'select' => ['ID'],
-				'limit' => 1,
-				'order' => ['ID' => 'ASC'],
-				'cache' => ['ttl' => 36000]
-			]);
-
-			$hasEmails = $row !== null;
+			// Neither cache may retain values from a transaction that can still roll back.
+			return static::getRow($parameters) !== null;
 		}
 
-		return $hasEmails;
+		if (self::$hasEmails === null)
+		{
+			self::$hasEmails = static::getRow($parameters + ['cache' => ['ttl' => 36000]]) !== null;
+		}
+
+		return self::$hasEmails;
+	}
+
+	public static function cleanCache(): void
+	{
+		self::$hasEmails = null;
+		parent::cleanCache();
 	}
 
 	/**
@@ -129,7 +137,7 @@ class BlacklistTable extends DataManager
 			$sql = $helper->getInsertIgnore($tableName, '(DATE_INSERT, CODE)', 'VALUES ' . $values);
 			$connection->query($sql);
 
-			static::getEntity()->cleanCache();
+			static::cleanCache();
 		}
 	}
 

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Call\Repository;
 
+use Bitrix\Call\Integration\Chat as ChatIntegration;
+use Bitrix\Call\Logger\Logger;
 use Bitrix\Call\Model\CallUserTable;
 use Bitrix\Call\Util;
 use Bitrix\Im\V2\Entity\User\UserCollection;
@@ -11,7 +13,7 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\ORM\Query\Query;
 
 /**
- * Who actually joined a call, as the journal row reads it.
+ * Who actually joined a call, as the journal row and the participants layer read it.
  *
  * Read only: no writes, no events, no pushes. The memory lives as long as the instance, which is as long
  * as the service holding it, and is never dropped - membership of a finished call does not change under
@@ -77,6 +79,18 @@ class CallParticipantsRepository
 	 */
 	private array $totalByCall = [];
 
+	/**
+	 * How many rows of the roster the call has, by call id: the raw count, an account gone from the directory
+	 * included.
+	 *
+	 * Kept apart from $totalByCall on purpose. That one stands next to the faces and leaves out an account the
+	 * preview could not name; this one says whether the call took place between two people at all, and an
+	 * account deleted afterwards did take part in it.
+	 *
+	 * @var array<int, int>
+	 */
+	private array $joinedByCall = [];
+
 	private ?string $portalOrigin = null;
 
 	/**
@@ -113,6 +127,7 @@ class CallParticipantsRepository
 		{
 			$this->previewByCall[$callId] = [];
 			$this->totalByCall[$callId] = 0;
+			$this->joinedByCall[$callId] = 0;
 		}
 
 		// The sizes come first and then decide how the preview is read: a call larger than
@@ -121,6 +136,13 @@ class CallParticipantsRepository
 		foreach ($this->loadTotals($unknown) as $callId => $total)
 		{
 			$totals[$callId] = $total;
+		}
+
+		// Kept at once rather than with the previews: the count reads nothing past this query and stands next
+		// to no face, so a failure of the directory below leaves it as right as it is now.
+		foreach ($totals as $callId => $total)
+		{
+			$this->joinedByCall[$callId] = $total;
 		}
 
 		$pickedByCall = $this->pickPreviewIds($totals);
@@ -201,6 +223,58 @@ class CallParticipantsRepository
 	}
 
 	/**
+	 * Reads how many people joined each of the calls, by one query and without the previews.
+	 *
+	 * For a reader that draws no faces: the duration of a row needs the count alone. Calls already counted,
+	 * by this method or by preload(), are skipped. A call counts as read from the moment it is asked about,
+	 * the way preload() has it: a failed read leaves nought and is not repeated row by row.
+	 *
+	 * @param array<int> $callIds
+	 */
+	public function preloadJoinedCounts(array $callIds): void
+	{
+		$unknown = [];
+		foreach ($this->normalizeCallIds($callIds) as $callId)
+		{
+			if (!isset($this->joinedByCall[$callId]))
+			{
+				$unknown[] = $callId;
+				$this->joinedByCall[$callId] = 0;
+			}
+		}
+		if ($unknown === [])
+		{
+			return;
+		}
+
+		foreach ($this->loadTotals($unknown) as $callId => $joined)
+		{
+			$this->joinedByCall[$callId] = $joined;
+		}
+	}
+
+	/**
+	 * How many people joined the call, an account gone from the directory included.
+	 *
+	 * Unlike getTotal(), this is not the counter of the faces: see $joinedByCall. A call no warm-up named is
+	 * counted on the spot by a query of its own, and that query reads the count alone.
+	 */
+	public function getJoinedCount(int $callId): int
+	{
+		if ($callId <= 0)
+		{
+			return 0;
+		}
+
+		if (!isset($this->joinedByCall[$callId]))
+		{
+			$this->preloadJoinedCounts([$callId]);
+		}
+
+		return $this->joinedByCall[$callId] ?? 0;
+	}
+
+	/**
 	 * The roster of one call as the participants layer reads it: the first ROSTER_LIMIT participants, in
 	 * the order they joined.
 	 *
@@ -216,7 +290,235 @@ class CallParticipantsRepository
 			return [];
 		}
 
-		$userIds = $this->readRosterIds($callId, self::ROSTER_LIMIT);
+		return $this->participantsOf($this->readRosterIds($callId, self::ROSTER_LIMIT));
+	}
+
+	/**
+	 * A roster of the people named, in the form and within the ceiling of getAll(): the first ROSTER_LIMIT of them
+	 * by id. For a call that keeps no participants of its own - a call of Sync is told by the members of its chat.
+	 *
+	 * @param array<int> $userIds
+	 * @return array<int, array{id: int, name: string, avatar: string, color: string}>
+	 */
+	public function getOfUsers(array $userIds): array
+	{
+		$userIds = array_values(array_unique(array_filter(
+			array_map('intval', $userIds),
+			static fn (int $userId): bool => $userId > 0,
+		)));
+		sort($userIds);
+
+		return $this->participantsOf(array_slice($userIds, 0, self::ROSTER_LIMIT));
+	}
+
+	/**
+	 * The roster of a chat, for a call that keeps no participants of its own - a call of Sync is told by the members
+	 * of its chat: the first ROSTER_LIMIT real members by id, in the form of getAll(). The members are those
+	 * ChatIntegration::getRealUserIdsInChat() reads with nobody forced in, the ones the preview of the chat counts
+	 * (getChatPreviews()).
+	 *
+	 * A chat whose members im does not narrow by access is read with the ceiling in the query; one it narrows is read
+	 * whole, as im gives its members out (ChatIntegration::hasMembersNarrowedByAccess()).
+	 *
+	 * @return array<int, array{id: int, name: string, avatar: string, color: string}>
+	 */
+	public function getChatRoster(int $chatId): array
+	{
+		if ($chatId <= 0 || !Loader::includeModule('im'))
+		{
+			return [];
+		}
+
+		$memberIds = ChatIntegration::hasMembersNarrowedByAccess($chatId)
+			? $this->narrowedMemberIdsOf($chatId)
+			: $this->memberIdsOf(ChatIntegration::queryRealMembersOfChats([$chatId])->setLimit(self::ROSTER_LIMIT))
+		;
+
+		return $this->getOfUsers($memberIds);
+	}
+
+	/**
+	 * The previews of several chats at once, for calls that keep no participants of their own - a call of Sync is
+	 * told by the members of its chat: at most PREVIEW_LIMIT real members by id, the order of getOfUsers(), and how
+	 * many real members the chat has. The members are those of getChatRoster().
+	 *
+	 * Read the way preload() reads the calls: the sizes by one query, then the people of every chat within
+	 * SEPARATE_READ_THRESHOLD by one more, a larger chat by a query of its own, and the people of all previews by
+	 * one warm-up. A chat whose members im narrows by access - a nested chat bound by its parent, an external chat -
+	 * is read whole, by a read of its own, as getChatRoster() reads it. A member gone from the directory falls out of
+	 * the preview and out of its total, as in preload(). Nothing is kept: the members of a chat change under the
+	 * reader, the participants of a finished call do not.
+	 *
+	 * On the way the access rule of im asks other modules too (FilterUsersByAccessEvent of an external chat), and
+	 * whatever is thrown in such a read costs that chat alone its preview: it is there with an empty one and a total
+	 * of nought, as an old row whose roster does not read, and the journal of the module gets the class of what was
+	 * thrown and where, not its message.
+	 *
+	 * @param array<int> $chatIds
+	 * @return array<int, array{participants: array<int, array{id: int, name: string, avatar: string, color: string}>,
+	 *     total: int}> By chat; a chat with no real member is there with an empty preview and a total of nought.
+	 */
+	public function getChatPreviews(array $chatIds): array
+	{
+		$chatIds = array_values(array_unique(array_filter(
+			array_map('intval', $chatIds),
+			static fn (int $chatId): bool => $chatId > 0,
+		)));
+		if ($chatIds === [] || !Loader::includeModule('im'))
+		{
+			return [];
+		}
+
+		$totals = array_fill_keys($chatIds, 0);
+		$picked = array_fill_keys($chatIds, []);
+
+		ChatIntegration::fillChats($chatIds);
+		$plainChatIds = [];
+		foreach ($chatIds as $chatId)
+		{
+			if (!ChatIntegration::hasMembersNarrowedByAccess($chatId))
+			{
+				$plainChatIds[] = $chatId;
+
+				continue;
+			}
+
+			try
+			{
+				$memberIds = $this->narrowedMemberIdsOf($chatId);
+			}
+			catch (\Throwable $exception)
+			{
+				Logger::getInstance()->error(
+					"Failed to read the members of chat {$chatId} for its preview: " . get_class($exception)
+					. ' at ' . $exception->getFile() . ':' . $exception->getLine()
+				);
+
+				continue;
+			}
+
+			$totals[$chatId] = count($memberIds);
+			$picked[$chatId] = array_slice($memberIds, 0, self::PREVIEW_LIMIT);
+		}
+
+		$sizes = $plainChatIds === [] ? [] : ChatIntegration::queryRealMembersOfChats($plainChatIds)
+			->setSelect(['CHAT_ID'])
+			->addSelect(Query::expr()->countDistinct('USER_ID'), 'CNT')
+			->setGroup(['CHAT_ID'])
+			->fetchAll()
+		;
+		foreach ($sizes as $row)
+		{
+			$totals[(int)$row['CHAT_ID']] = (int)$row['CNT'];
+		}
+
+		$batched = [];
+		$batchedRows = 0;
+		foreach ($plainChatIds as $chatId)
+		{
+			$total = $totals[$chatId];
+			if ($total <= 0)
+			{
+				continue;
+			}
+
+			if ($total > self::SEPARATE_READ_THRESHOLD)
+			{
+				$picked[$chatId] = $this->memberIdsOf(
+					ChatIntegration::queryRealMembersOfChats([$chatId])->setLimit(self::PREVIEW_LIMIT),
+				);
+
+				continue;
+			}
+
+			$batched[] = $chatId;
+			$batchedRows += $total;
+		}
+		if ($batched !== [])
+		{
+			$rows = ChatIntegration::queryRealMembersOfChats($batched)
+				->setSelect(['CHAT_ID', 'USER_ID'])
+				->setOrder(['CHAT_ID' => 'ASC', 'USER_ID' => 'ASC'])
+				->setLimit($batchedRows)
+				->fetchAll()
+			;
+			foreach ($rows as $row)
+			{
+				$chatId = (int)$row['CHAT_ID'];
+				$userId = (int)$row['USER_ID'];
+				// The count and the rows are two queries, and the sizes are counted DISTINCT: the cut has to hold.
+				if (count($picked[$chatId]) < self::PREVIEW_LIMIT && !in_array($userId, $picked[$chatId], true))
+				{
+					$picked[$chatId][] = $userId;
+				}
+			}
+		}
+
+		$previewUserIds = array_values(array_unique(array_merge([], ...array_values($picked))));
+		$this->warmUpUsers($previewUserIds);
+		$users = Util::getUsers($previewUserIds);
+
+		$previews = [];
+		foreach ($picked as $chatId => $userIds)
+		{
+			$participants = [];
+			foreach ($userIds as $userId)
+			{
+				if (!isset($users[$userId]))
+				{
+					$totals[$chatId]--;
+
+					continue;
+				}
+
+				$participants[] = $this->toParticipant($users[$userId]);
+			}
+			$previews[$chatId] = ['participants' => $participants, 'total' => max(0, $totals[$chatId])];
+		}
+
+		return $previews;
+	}
+
+	/**
+	 * The members of a chat whose members im narrows by access, as im gives them out, by id.
+	 *
+	 * @return list<int>
+	 */
+	private function narrowedMemberIdsOf(int $chatId): array
+	{
+		$memberIds = array_values(array_unique(array_map('intval', ChatIntegration::getRealUserIdsInChat($chatId, 0))));
+		sort($memberIds);
+
+		return $memberIds;
+	}
+
+	/**
+	 * @return array<int, int> The members the query reads, by id.
+	 */
+	private function memberIdsOf(Query $query): array
+	{
+		$rows = $query
+			->setSelect(['USER_ID'])
+			->setOrder(['USER_ID' => 'ASC'])
+			->fetchAll()
+		;
+
+		return array_values(array_unique(array_map(static fn (array $row): int => (int)$row['USER_ID'], $rows)));
+	}
+
+	/**
+	 * The people named, in their order, in the form of the roster; one gone from the directory falls out.
+	 *
+	 * @param array<int> $userIds
+	 * @return array<int, array{id: int, name: string, avatar: string, color: string}>
+	 */
+	private function participantsOf(array $userIds): array
+	{
+		if ($userIds === [])
+		{
+			return [];
+		}
+
 		$this->warmUpUsers($userIds);
 		$users = Util::getUsers($userIds);
 

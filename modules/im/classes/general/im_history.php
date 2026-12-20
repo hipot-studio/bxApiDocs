@@ -85,21 +85,21 @@ class CIMHistory
 				$where['>=ID'] = intval($startId);
 			}
 
-			$orm = \Bitrix\Im\Model\MessageTable::getList(
-				[
-					'select' => [
-						'ID',
-						'CHAT_ID',
-						'MESSAGE',
-						'AUTHOR_ID',
-						'NOTIFY_EVENT',
-						'DATE_CREATE'
-					],
-					'filter' => $where,
-					'order' => ['DATE_CREATE' => 'DESC', 'ID' => 'DESC'],
-					'limit' => 1000,
-				]
+			$query = \Bitrix\Im\Model\MessageTable::query()
+				->setSelect(['ID', 'CHAT_ID', 'MESSAGE', 'AUTHOR_ID', 'NOTIFY_EVENT', 'DATE_CREATE'])
+				->setFilter($where)
+				->setOrder(['DATE_CREATE' => 'DESC', 'ID' => 'DESC'])
+				->setLimit(1000)
+			;
+			$conditions = new \Bitrix\Im\V2\Message\MessageSearchConditions();
+			$event = new \Bitrix\Im\V2\Message\Event\BeforeChatMessageSearchEvent(
+				(int)$chatId,
+				$fromUserId,
+				$conditions,
 			);
+			$event->send();
+			$query->where($conditions->getFilter());
+			$orm = $query->exec();
 
 			while ($arRes = $orm->fetch())
 			{
@@ -478,6 +478,11 @@ class CIMHistory
 
 			if ($arRes['MAX_ID'] >= $arRes['R2_START_ID'] && $arRes['R2_START_ID'] > 0)
 			{
+				$historyAddresses = $indexService->captureHistoryAddresses(
+					(int)$arRes['CHAT_ID'],
+					(int)$arRes['R2_START_ID'],
+				);
+				$isHistoryRemoved = true;
 				$messages = IM\Model\MessageTable::getList(array(
 															   'select' => array('ID'),
 															   'filter' => array(
@@ -487,12 +492,27 @@ class CIMHistory
 														   ));
 				while ($messageInfo = $messages->fetch())
 				{
-					IM\Model\MessageTable::delete($messageInfo['ID']);
+					$deletionResult = IM\Model\MessageTable::delete($messageInfo['ID']);
+					if (!$deletionResult->isSuccess())
+					{
+						$isHistoryRemoved = false;
+					}
 				}
 
-				// these messages bypass the deletion service, so nothing else takes their entries off
-				// addressing them by the boundary walks a history of any size by portions and resumes it
-				$indexService->onHistoryRemoved((int)$arRes['CHAT_ID'], (int)$arRes['R2_START_ID']);
+				if ($isHistoryRemoved)
+				{
+					$indexService->onHistoryRemoved(
+						(int)$arRes['CHAT_ID'],
+						(int)$arRes['R2_START_ID'],
+						$historyAddresses,
+					);
+				}
+				else
+				{
+					(new IM\V2\Logger('message-search-index'))->log(
+						'Physical history deletion failed; search removal was not submitted',
+					);
+				}
 			}
 
 			$primaryKey = ['USER_ID' => $this->user_id, 'ITEM_TYPE' => IM_MESSAGE_PRIVATE, 'ITEM_ID' => $userId];
@@ -591,20 +611,21 @@ class CIMHistory
 			$where['>=ID'] = $startId;
 		}
 
-		$orm = \Bitrix\Im\Model\MessageTable::getList(
-			[
-				'select' => [
-					'ID',
-					'CHAT_ID',
-					'MESSAGE',
-					'AUTHOR_ID',
-					'DATE_CREATE'
-				],
-				'filter' => $where,
-				'order' => ['DATE_CREATE' => 'DESC', 'ID' => 'DESC'],
-				'limit' => 1000,
-			]
+		$query = \Bitrix\Im\Model\MessageTable::query()
+			->setSelect(['ID', 'CHAT_ID', 'MESSAGE', 'AUTHOR_ID', 'DATE_CREATE'])
+			->setFilter($where)
+			->setOrder(['DATE_CREATE' => 'DESC', 'ID' => 'DESC'])
+			->setLimit(1000)
+		;
+		$conditions = new \Bitrix\Im\V2\Message\MessageSearchConditions();
+		$event = new \Bitrix\Im\V2\Message\Event\BeforeChatMessageSearchEvent(
+			$chatId,
+			$this->user_id,
+			$conditions,
 		);
+		$event->send();
+		$query->where($conditions->getFilter());
+		$orm = $query->exec();
 
 		$arMessages = Array();
 		$arMessageId = Array();

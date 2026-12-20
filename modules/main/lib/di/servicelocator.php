@@ -149,18 +149,7 @@ final class ServiceLocator implements ContainerInterface
 			return $this->instantiated[$id];
 		}
 
-		if ($this->isInterfaceKey($id) || $this->isAbstractClassKey($id))
-		{
-			$object = $this->resolveInterfaceOrAbstractClass($id);
-		}
-		elseif ($this->isClassKey($id))
-		{
-			$object = $this->resolveClass($id);
-		}
-		else
-		{
-			$object = $this->createItemByServiceName($id);
-		}
+		$object = $this->make($id);
 
 		if (!isset($this->nonSingletonServices[$id]))
 		{
@@ -168,6 +157,37 @@ final class ServiceLocator implements ContainerInterface
 		}
 
 		return $object;
+	}
+
+	/**
+	 * Creates an object without reading or updating its cached service instance.
+	 * Dependencies are resolved through get() and keep their configured lifetime.
+	 *
+	 * @template T
+	 * @param string|class-string<T> $className
+	 * @return T|object
+	 * @throws ServiceNotFoundException|CircularDependencyException|ObjectNotFoundException
+	 */
+	public function make(string $className): object
+	{
+		$this->checkCircularDependency($className);
+		try
+		{
+			if ($this->isInterfaceKey($className) || $this->isAbstractClassKey($className))
+			{
+				return $this->resolveInterfaceOrAbstractClass($className);
+			}
+			if ($this->isClassKey($className))
+			{
+				return $this->resolveClass($className);
+			}
+
+			return $this->createItemByServiceName($className);
+		}
+		finally
+		{
+			$this->popCallStack();
+		}
 	}
 
 	/**
@@ -358,25 +378,16 @@ final class ServiceLocator implements ContainerInterface
 	 */
 	private function createObjectWithFullConstruct(string $className): object
 	{
-		try
+		$class = new ReflectionClass($className);
+		$params = $this->getConstructorParams($class);
+		if (empty($params))
 		{
-			$this->checkCircularDependency($className);
-
-			$class = new ReflectionClass($className);
-			$params = $this->getConstructorParams($class);
-			if (empty($params))
-			{
-				return new $className();
-			}
-
-			$paramsForClass = $this->resolveConstructorDependencies($params, $className);
-
-			return $this->createInstance($class, $paramsForClass, $className);
+			return new $className();
 		}
-		finally
-		{
-			$this->popCallStack();
-		}
+
+		$paramsForClass = $this->resolveConstructorDependencies($params, $className);
+
+		return $this->createInstance($class, $paramsForClass, $className);
 	}
 
 	private function addCallStack(string $className): void

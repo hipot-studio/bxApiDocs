@@ -15,6 +15,9 @@ class MailboxAvatarResourceTable extends DataManager
 	public const STATE_ORPHANED = AvatarResourceStorage::STATE_ORPHANED;
 	public const STATE_DELETING = AvatarResourceStorage::STATE_DELETING;
 
+	public const SOURCE_MANUAL = 'manual';
+	public const SOURCE_PROVIDER = 'provider';
+
 	public static function getTableName(): string
 	{
 		return 'b_mail_mailbox_avatar_resource';
@@ -49,6 +52,27 @@ class MailboxAvatarResourceTable extends DataManager
 			(new DatetimeField('LAST_ATTEMPT_AT'))
 				->configureRequired()
 				->configureDefaultValueNow()
+			,
+			(new StringField('SOURCE'))
+				->configureRequired()
+				->configureSize(16)
+				->configureDefaultValue(self::SOURCE_MANUAL)
+			,
+			// Origin of an imported picture: empty for everything uploaded by hand.
+			(new StringField('SOURCE_ACCOUNT'))
+				->configureSize(255)
+				->configureNullable()
+			,
+			(new StringField('SOURCE_URL'))
+				->configureSize(1000)
+				->configureNullable()
+			,
+			(new StringField('SOURCE_DIGEST'))
+				->configureSize(64)
+				->configureNullable()
+			,
+			(new DatetimeField('SOURCE_CHECKED_AT'))
+				->configureNullable()
 			,
 		];
 	}

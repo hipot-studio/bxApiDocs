@@ -46,6 +46,23 @@ readonly class UnifiedLinkAccessService
 	}
 
 	/**
+	 * The access that allows a structural change of the object - trash, move, rename, add. The level of the
+	 * unified link by default counts no higher than Read here; every other source counts as in check().
+	 */
+	public function checkStructural(
+		BaseObject $baseObject,
+		?AttachedObject $attachedObject = null,
+		int $userId = 0,
+	): UnifiedLinkAccessLevel
+	{
+		return $this->accessCheckHandlerFactory->create(
+			attachedObject: $attachedObject,
+			userId: $userId,
+			structural: true,
+		)->check($baseObject);
+	}
+
+	/**
 	 * The access given by the unified-link chain alone: the general rights, the attachment and the public
 	 * link take no part in it.
 	 */

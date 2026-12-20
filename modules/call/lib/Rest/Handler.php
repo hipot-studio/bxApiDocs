@@ -227,7 +227,8 @@ class Handler extends \IRestService
 		}
 
 		$params = array_change_key_case($params, \CASE_UPPER);
-		if (empty($params['NAME']))
+		$params['NAME'] = self::normalizeGuestName($params['NAME'] ?? null);
+		if ($params['NAME'] === '')
 		{
 			throw new RestException("User NAME can't be empty", "USER_NAME_EMPTY", \CRestServer::STATUS_WRONG_REQUEST);
 		}
@@ -239,7 +240,7 @@ class Handler extends \IRestService
 		Loader::includeModule('im');
 		$relations = self::resolveChatRelationsForNotification((int)($params['CHAT_ID'] ?? 0), $currentUserId);
 
-		$isNameChanged = $USER->GetParam("NAME") != $params['NAME'];
+		$isNameChanged = (string)$USER->GetParam("NAME") !== $params['NAME'];
 		if ($isNameChanged)
 		{
 			$userManager = new \CUser;
@@ -270,6 +271,59 @@ class Handler extends \IRestService
 				? \Bitrix\Call\JwtCall::updateUserJwt($USER->GetID())
 				: \Bitrix\Call\JwtCall::getUserJwt($USER->GetID()),
 		];
+	}
+
+	/**
+	 * Strips edge whitespace from a guest name the way the conference client does: PHP trim() keeps
+	 * the no-break space, so a name of U+00A0 alone would pass as non-empty and render blank.
+	 * A single pass over the edges keeps the cost linear for any input; a trailing-whitespace regex
+	 * goes quadratic on long inner runs when PCRE JIT is off. 0xC2 is never a UTF-8 continuation byte,
+	 * so the 0xC2 0xA0 pair cannot cut a neighbouring character.
+	 */
+	private static function normalizeGuestName($name): string
+	{
+		if (!is_string($name))
+		{
+			return '';
+		}
+
+		$asciiSpaces = " \t\n\r\x0B\f";
+		$start = 0;
+		$end = strlen($name);
+
+		while ($start < $end)
+		{
+			if (str_contains($asciiSpaces, $name[$start]))
+			{
+				$start++;
+			}
+			elseif ($name[$start] === "\xC2" && $start + 1 < $end && $name[$start + 1] === "\xA0")
+			{
+				$start += 2;
+			}
+			else
+			{
+				break;
+			}
+		}
+
+		while ($end > $start)
+		{
+			if (str_contains($asciiSpaces, $name[$end - 1]))
+			{
+				$end--;
+			}
+			elseif ($name[$end - 1] === "\xA0" && $end - 2 >= $start && $name[$end - 2] === "\xC2")
+			{
+				$end -= 2;
+			}
+			else
+			{
+				break;
+			}
+		}
+
+		return substr($name, $start, $end - $start);
 	}
 
 	/**
@@ -310,7 +364,12 @@ class Handler extends \IRestService
 		$params = array_change_key_case($params, CASE_UPPER);
 		$params['CHAT_ID'] = (int)$params['CHAT_ID'];
 		$params['USER_ID'] = (int)$params['USER_ID'];
+		$params['NAME'] = self::normalizeGuestName($params['NAME'] ?? null);
 
+		if ($params['NAME'] === '')
+		{
+			throw new RestException("User NAME can't be empty", "USER_NAME_EMPTY", \CRestServer::STATUS_WRONG_REQUEST);
+		}
 		if ($params['CHAT_ID'] <= 0)
 		{
 			throw new RestException("Chat ID can't be empty", "CHAT_ID_EMPTY", \CRestServer::STATUS_WRONG_REQUEST);

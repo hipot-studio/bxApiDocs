@@ -48,13 +48,13 @@ final class AppApiKeyProvider
 		$bound = $apiKeyId !== null ? $this->findCurrent($this->repository->getById($apiKeyId)) : null;
 		if ($bound && $bound->getUserId() === $userId && $bound->getCatalogItemId() === $catalogItemId)
 		{
-			return (new Result())->setData(['apiKeyId' => $bound->getId()]);
+			return (new Result())->setData(['apiKeyId' => $bound->getId(), 'ownerId' => $bound->getUserId()]);
 		}
 
 		$own = $this->findCurrent($this->repository->getByOwner($userId, $catalogItemId));
 		if ($own)
 		{
-			return (new Result())->setData(['apiKeyId' => $own->getId()]);
+			return (new Result())->setData(['apiKeyId' => $own->getId(), 'ownerId' => $own->getUserId()]);
 		}
 
 		return (new Result())->addError(new Error(

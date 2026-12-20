@@ -21,7 +21,7 @@ use Bitrix\Disk\Internal\Service\MarkdownEditor\SessionService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkSignature;
 use Bitrix\Disk\ObjectLock;
-use Bitrix\Disk\Realtime\Tags\ObjectTag;
+use Bitrix\Disk\Realtime\Tags\MarkdownObjectTag;
 use Bitrix\Disk\Version;
 use Bitrix\Main\Application;
 use Bitrix\Main\DI\ServiceLocator;
@@ -94,7 +94,8 @@ class MarkdownViewerPageService
 		$readiness = $isEditable ? $this->assess($file, $userId, $uniqueCode === '' ? null : $uniqueCode) : null;
 		$openingContextFactory = $this->getOpeningContextFactory();
 		$openingContext = $readiness === null
-			? $openingContextFactory->fromFile($file, $userId, $downloadUrl, $accessLevel)
+			// The page renames the file by its unified link whether the editor is released or not.
+			? $openingContextFactory->fromFile($file, $userId, $downloadUrl, $accessLevel, offersRename: true)
 			: $openingContextFactory->fromMarkdownFile($file, $userId, $downloadUrl, $accessLevel, $readiness)
 		;
 
@@ -110,6 +111,7 @@ class MarkdownViewerPageService
 				readiness: $readiness,
 				edit: $readiness?->hasRight ? $this->buildEditOptions($file, $uniqueCode) : null,
 				pullTag: $isEditable ? $this->subscribeViewer($file, $userId) : null,
+				uniqueCode: $uniqueCode === '' ? null : $uniqueCode,
 			),
 		];
 	}
@@ -240,8 +242,8 @@ class MarkdownViewerPageService
 	/**
 	 * What the page knows of the document beyond the header (DTO-02): the revision it was built on, whether
 	 * the viewer may enter editing now and why not, what the editing mode stands on, and the tag of the object
-	 * the viewer listens to. A refusal is named only to a viewer holding the right; a revision, a viewer without
-	 * the right and a portal with the editing off get no editing block at all.
+	 * the viewer listens to and what the watch of it is asked by. A refusal is named only to a viewer holding the
+	 * right; a revision, a viewer without the right and a portal with the editing off get no editing block at all.
 	 *
 	 * @return array{
 	 *     versionId: ?int,
@@ -250,6 +252,7 @@ class MarkdownViewerPageService
 	 *     editRefusal: array{code: string, message: string, customData: ?array}|null,
 	 *     edit: array|null,
 	 *     pullTag: ?string,
+	 *     watch: array{fileId: int, uniqueCode: ?string}|null,
 	 * }
 	 */
 	private function buildDocumentState(
@@ -258,6 +261,7 @@ class MarkdownViewerPageService
 		?Readiness $readiness = null,
 		?array $edit = null,
 		?string $pullTag = null,
+		?string $uniqueCode = null,
 		bool $isLockOwnerHidden = false,
 	): array
 	{
@@ -280,6 +284,10 @@ class MarkdownViewerPageService
 			],
 			'edit' => $edit,
 			'pullTag' => $pullTag,
+			// what a reader without the edit block presents to ask the server for the watch of the page
+			'watch' => $pullTag !== null && $file !== null
+				? ['fileId' => (int)$file->getRealObjectId(), 'uniqueCode' => $uniqueCode]
+				: null,
 		];
 	}
 
@@ -316,13 +324,13 @@ class MarkdownViewerPageService
 			return null;
 		}
 
-		$tag = new ObjectTag((int)$file->getRealObjectId());
+		$tag = new MarkdownObjectTag((int)$file->getRealObjectId());
 		$this->subscribe($tag, $userId);
 
 		return $tag->getName();
 	}
 
-	protected function subscribe(ObjectTag $tag, int $userId): void
+	protected function subscribe(MarkdownObjectTag $tag, int $userId): void
 	{
 		$tag->subscribe($userId);
 	}

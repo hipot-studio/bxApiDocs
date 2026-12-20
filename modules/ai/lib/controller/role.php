@@ -5,10 +5,14 @@ use Bitrix\AI\Parameter\DefaultParameter;
 use Bitrix\AI\Prompt;
 use Bitrix\AI\Facade\User;
 use Bitrix\AI\Role\RoleManager;
+use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Engine\AutoWire\ExactParameter;
 use Bitrix\Main\Error;
+use Bitrix\Main\Loader;
+use Bitrix\Ui\Public\Services\Copilot\CopilotAgentNameFallback;
+use Bitrix\Ui\Public\Services\Copilot\CopilotNameService;
 
 class Role extends Controller
 {
@@ -186,13 +190,51 @@ class Role extends Controller
 			return [];
 		}
 
+		$universalRole = $roleManager->getUniversalRole();
+		$renamedAgentName = $this->getRenamedAgentNameForPicker();
+		if ($universalRole !== null && $renamedAgentName !== null)
+		{
+			$universalRole['name'] = $renamedAgentName;
+		}
+
 		return [
-			'universalRole' => $roleManager->getUniversalRole(),
+			'universalRole' => $universalRole,
+			'isAgentRenamed' => $renamedAgentName !== null,
 			'items' => $roleManager->getIndustriesWithRoles(),
 			'recommended' => $roleManager->getRecommendedRoles(),
 			'recents' => $roleManager->getRecentRoles(),
 			'favorites' => $roleManager->getFavoriteRoles(),
 			'customs' => $roleManager->getCustomRoles(),
 		];
+	}
+
+	private function getRenamedAgentNameForPicker(): ?string
+	{
+		$contextId = $this->context->getContextId();
+		$isAgentChat = match ($this->context->getModuleId())
+		{
+			'im' => in_array($contextId, ['im-copilot-create-chat', 'im-copilot-mode-menu'], true),
+			'mobile' => $contextId === 'chat',
+			default => false,
+		};
+
+		if (!$isAgentChat || !Loader::includeModule('ui'))
+		{
+			return null;
+		}
+
+		if (method_exists(CopilotNameService::class, 'isAgentRenamed'))
+		{
+			$nameService = new CopilotNameService();
+
+			return $nameService->isAgentRenamed() ? $nameService->getAgentShortName() : null;
+		}
+
+		$region = Application::getInstance()->getLicense()->getRegion() ?? '';
+
+		return class_exists(CopilotAgentNameFallback::class) && CopilotAgentNameFallback::isAgentRenamed($region)
+			? CopilotAgentNameFallback::getRenamedAgentName()
+			: null
+		;
 	}
 }

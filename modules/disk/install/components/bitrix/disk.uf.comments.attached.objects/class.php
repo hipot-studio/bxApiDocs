@@ -365,6 +365,7 @@ class CDiskUfCommentsAttachesComponent extends BaseComponent
 				'=ENTITY_TYPE' => $connectorClass,
 				'=MODULE_ID' => $moduleId,
 				'=VERSION_ID' => null,
+				$this->getVisibleForumMessageFilter(),
 			),
 			'with' => array('OBJECT'),
 			'runtime' => array(
@@ -382,5 +383,25 @@ class CDiskUfCommentsAttachesComponent extends BaseComponent
 				)
 			),
 		));
+	}
+
+	/**
+	 * Same visibility as the comments feed for a reader without moderation rights:
+	 * approved messages and the own ones of an authorized user.
+	 */
+	private function getVisibleForumMessageFilter(): array
+	{
+		$user = $this->getUser();
+		$userId = $user instanceof \CUser ? (int)$user->getId() : 0;
+		if ($userId <= 0)
+		{
+			return ['=M.APPROVED' => 'Y'];
+		}
+
+		return [
+			'LOGIC' => 'OR',
+			'=M.APPROVED' => 'Y',
+			'=M.AUTHOR_ID' => $userId,
+		];
 	}
 }

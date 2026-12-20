@@ -189,6 +189,11 @@ class Automation extends Tool
 	{
 		$subgroups = $this->getSubgroups();
 
+		if (!empty($subgroups['bizproc']['enabled']))
+		{
+			return $this->getBizprocUrl();
+		}
+
 		if (!$subgroups['rpa']['enabled'])
 		{
 			foreach ($subgroups as $subgroup)

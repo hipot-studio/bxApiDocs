@@ -57,6 +57,7 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 	public const ERROR_MOVE_RIGHTS_TRANSFER_FAILED      = 'DISK_OBJ_22003';
 	public const ERROR_EXTERNAL_LINK_ON_STORAGE_ROOT    = 'DISK_OBJ_22004';
 	public const ERROR_MOVE_INSIDE_EXTERNAL_TRANSACTION = 'DISK_OBJ_22005';
+	public const ERROR_RESTORE_LINK_REAL_OBJECT_NOT_FOUND = 'DISK_OBJ_22006';
 
 	private const OBJECT_OPTIONS_PRELOAD_CHUNK = 500;
 
@@ -337,6 +338,11 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 		}
 
 		return $this->uniqueCode;
+	}
+
+	public function getStoredUniqueCode(): ?string
+	{
+		return $this->uniqueCode === '' ? null : $this->uniqueCode;
 	}
 
 	protected function update(array $data)
@@ -895,10 +901,21 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 
 		$oldName = $this->name;
 		$success = $this->runAuditCoveredMutation(function () use ($data, $newName, $oldName): bool {
+			if ($this instanceof File)
+			{
+				Driver::getInstance()->getIndexManager()->lockBoardBeforeRename($this);
+			}
 			$success = $this->update($data);
 			if (!$success)
 			{
 				return false;
+			}
+
+			if ($this instanceof File)
+			{
+				// getName() keeps the old name in the label
+				$this->label = null;
+				Driver::getInstance()->getIndexManager()->changeBoardHeadInRename($this);
 			}
 
 			$auditResult = (new AuditObjectEventProducer())->publishRenamed($this, $oldName, $newName);
@@ -911,7 +928,7 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 		}
 
 		$this->label = null;
-		Driver::getInstance()->getIndexManager()->changeName($this);
+		Driver::getInstance()->getIndexManager()->changeName($this, $oldName);
 		Driver::getInstance()->sendChangeStatusToSubscribers($this, 'quick');
 		$this->publishRenameToJournal();
 
@@ -1888,7 +1905,10 @@ abstract class BaseObject extends Internals\Model implements \JsonSerializable
 		$realObject = $this->getRealObject();
 		if (!$realObject)
 		{
-			$this->errorCollection[] = new Error('Could not find real object of link to restore it');
+			$this->errorCollection[] = new Error(
+				Loc::getMessage('DISK_OBJECT_MODEL_ERROR_RESTORE_LINK_REAL_OBJECT_NOT_FOUND'),
+				self::ERROR_RESTORE_LINK_REAL_OBJECT_NOT_FOUND,
+			);
 
 			return false;
 		}

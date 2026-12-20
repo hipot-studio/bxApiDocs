@@ -4,6 +4,7 @@ namespace Bitrix\AI\ShareRole\Request;
 
 use Bitrix\AI\BaseRequest;
 use Bitrix\AI\Exception\ValidateException;
+use Bitrix\AI\Model\EmojiTextLimit;
 use Bitrix\AI\ShareRole\Dto\CreateDto;
 use Bitrix\AI\ShareRole\RoleTextPolicy;
 use Bitrix\AI\ShareRole\Service\ShareService;
@@ -111,18 +112,21 @@ class CreateRequest extends BaseRequest
 	{
 		$this->baseValidator->minLen($title, 1, $fieldName);
 		$this->baseValidator->maxLen($title, 70, $fieldName);
+		$this->baseValidator->fitsStorage($title, EmojiTextLimit::Varchar255, $fieldName);
 	}
 
 	public function checkLenText($text, string $fieldName): void
 	{
 		$this->baseValidator->minLen($text, 1, $fieldName);
 		RoleTextPolicy::validate($text, $fieldName);
+		$this->baseValidator->fitsStorage($text, EmojiTextLimit::Text, $fieldName);
 	}
 
 	public function checkLenDescription($title, string $fieldName): void
 	{
 		$this->baseValidator->minLen($title, 1, $fieldName);
 		$this->baseValidator->maxLen($title, 150, $fieldName);
+		$this->baseValidator->fitsStorage($title, EmojiTextLimit::Varchar255, $fieldName);
 	}
 
 	/**

@@ -165,4 +165,9 @@ class MessageUnreadTable extends DataManager
 
 		return static::getEntity()->getConnection()->getAffectedRowsCount();
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

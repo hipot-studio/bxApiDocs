@@ -58,7 +58,7 @@ final class SetCatalogItemAccessCommandHandler
 			$this->hiddenAccessCleaner->cleanupLostAccess($command->catalogItemId);
 		}
 		$this->newAppsCountInvalidator->forgetAllFor($item);
-		$this->accessChangeHandler->handle($item);
+		$this->accessChangeHandler->handle($item, $result->revokedCodes);
 		$this->embeddingAccessSynchronizer->syncForItem($command->catalogItemId);
 	}
 }

@@ -15,6 +15,7 @@ use Bitrix\Superset\Internal\Entities\LegacyLoginMigrationOutcome;
 use Bitrix\Superset\Internal\Entities\OwnedEntityIds;
 use Bitrix\Superset\Internal\Dto;
 use Bitrix\Superset\Internal\Support\AbstractSupersetContext;
+use Bitrix\Superset\Internal\Support\SupersetSourceError;
 use Bitrix\Superset\Internal\Support\InstanceUnavailableStatus;
 use Bitrix\Superset\Internal\Services\ImportExport\ArchiveRepacker;
 use Bitrix\Superset\Internal\Services\ImportExport\EntitiesImporter;
@@ -1070,10 +1071,87 @@ final class DashboardService extends AbstractSupersetContext
 			return $this->createErrorResult('Invalid dashboard overview response');
 		}
 
+		$data = $decoded['result'] ?? [];
+		$hasChartIds = false;
+		foreach (is_array($data['available_filters'] ?? null) ? $data['available_filters'] : [] as $filter)
+		{
+			if (is_array($filter) && array_key_exists('chart_ids', $filter))
+			{
+				$hasChartIds = true;
+
+				break;
+			}
+		}
+		$raw = null;
+		if (is_array($data) && ($hasChartIds || SupersetSourceError::needsPartialObjectParams($data)))
+		{
+			$raw = SupersetSourceError::decodeObject($requestResult->getAnswer());
+			$data = SupersetSourceError::restorePartialReasons($data, $raw->result ?? null);
+		}
+		foreach ($this->findInvalidOverviewFilterChartIds($raw) as $index => $_)
+		{
+			unset($data['available_filters'][$index]['chart_ids']);
+		}
+		foreach (is_array($data['charts'] ?? null) ? $data['charts'] : [] as $key => $chart)
+		{
+			if (!is_array($chart))
+			{
+				continue;
+			}
+			$chart = SupersetSourceError::normalizePartialError($chart);
+			foreach (is_array($chart['query_result'] ?? null) ? $chart['query_result'] : [] as $index => $query)
+			{
+				if (is_array($query))
+				{
+					$chart['query_result'][$index] = SupersetSourceError::normalizePartialError($query);
+				}
+			}
+			$data['charts'][$key] = $chart;
+		}
 		$result = new Main\Result();
-		$result->setData($decoded['result'] ?? []);
+		$result->setData($data);
 
 		return $result;
+	}
+
+	private function findInvalidOverviewFilterChartIds(mixed $decoded): array
+	{
+		if (!($decoded instanceof \stdClass) || !(($decoded->result ?? null) instanceof \stdClass))
+		{
+			return [];
+		}
+		$filters = $decoded->result->available_filters ?? null;
+		if (!is_array($filters) && !($filters instanceof \stdClass))
+		{
+			return [];
+		}
+
+		$invalid = [];
+		foreach ($filters as $index => $filter)
+		{
+			if (!($filter instanceof \stdClass) || !property_exists($filter, 'chart_ids'))
+			{
+				continue;
+			}
+			if (!is_array($filter->chart_ids) || !array_is_list($filter->chart_ids))
+			{
+				$invalid[$index] = true;
+
+				continue;
+			}
+			foreach ($filter->chart_ids as $id)
+			{
+				if (!is_int($id) || $id <= 0)
+				{
+					$invalid[$index] = true;
+
+					break;
+				}
+			}
+		}
+		unset($decoded, $filters, $filter, $id);
+
+		return $invalid;
 	}
 
 	public function getFilterValues(
@@ -1115,14 +1193,14 @@ final class DashboardService extends AbstractSupersetContext
 			return $notApplied;
 		}
 
-		$decoded = $this->decode($requestResult->getAnswer());
+		$decoded = $this->decodeWithSourceError($requestResult->getAnswer(), true);
 		if (!is_array($decoded))
 		{
 			return $this->createErrorResult('Invalid dashboard filter values response');
 		}
 
 		$result = new Main\Result();
-		$result->setData($decoded['result'] ?? []);
+		$result->setData(SupersetSourceError::normalizePartialError($decoded['result'] ?? []));
 
 		return $result;
 	}

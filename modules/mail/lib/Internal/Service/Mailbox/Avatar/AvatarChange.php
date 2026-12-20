@@ -11,12 +11,23 @@ final class AvatarChange
 {
 	public const OPERATION_REPLACE = 'replace';
 	public const OPERATION_DELETE = 'delete';
+	public const OPERATION_PROVIDER = 'provider';
+	public const OPERATION_DETACH = 'detach';
 	public const ERROR_INVALID_CHANGE = 'MAIL_AVATAR_INVALID_CHANGE';
+
+	/** Keys every operation carries besides the two shared ones; an operation accepts nothing else. */
+	private const OPERATION_KEYS = [
+		self::OPERATION_REPLACE => 'uploadToken',
+		self::OPERATION_DELETE => null,
+		self::OPERATION_PROVIDER => 'expectedAccount',
+		self::OPERATION_DETACH => null,
+	];
 
 	private function __construct(
 		public readonly string $operation,
 		public readonly int $expectedRevision,
 		public readonly ?string $uploadToken,
+		public readonly ?string $expectedAccount,
 	)
 	{
 	}
@@ -30,7 +41,12 @@ final class AvatarChange
 		}
 
 		return $result->setData([
-			'change' => new self($data['operation'], $data['expectedRevision'], $data['uploadToken'] ?? null),
+			'change' => new self(
+				$data['operation'],
+				$data['expectedRevision'],
+				$data['uploadToken'] ?? null,
+				$data['expectedAccount'] ?? null,
+			),
 		]);
 	}
 
@@ -39,7 +55,8 @@ final class AvatarChange
 		$operation = $data['operation'] ?? null;
 		$revision = $data['expectedRevision'] ?? null;
 		if (
-			!in_array($operation, [self::OPERATION_REPLACE, self::OPERATION_DELETE], true)
+			!is_string($operation)
+			|| !array_key_exists($operation, self::OPERATION_KEYS)
 			|| !is_int($revision)
 			|| $revision < 0
 		)
@@ -48,10 +65,12 @@ final class AvatarChange
 		}
 
 		$keys = ['operation', 'expectedRevision'];
-		if ($operation === self::OPERATION_REPLACE)
+		$ownKey = self::OPERATION_KEYS[$operation];
+		if ($ownKey !== null)
 		{
-			$keys[] = 'uploadToken';
-			if (!is_string($data['uploadToken'] ?? null) || trim($data['uploadToken']) === '')
+			$keys[] = $ownKey;
+			$value = $data[$ownKey] ?? null;
+			if (!is_string($value) || trim($value) === '')
 			{
 				return false;
 			}

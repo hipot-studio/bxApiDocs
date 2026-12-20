@@ -162,8 +162,7 @@ class CallLogProvider extends BaseProvider
 
 		// Format call log using service
 		$service ??= new CallLogService(withParticipants: false);
-		$formattedCallLog = $service->formatCallLog($callLog, $userId);
-		$formattedCallLog['callData'] = $service->getCallData($formattedCallLog, $userId);
+		$formattedCallLog = $service->withCallFields($service->formatCallLog($callLog, $userId), $userId);
 
 		// Generate UI title and subtitle
 		$title = static::generateTitle($formattedCallLog);

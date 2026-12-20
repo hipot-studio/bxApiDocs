@@ -1,9 +1,10 @@
 <?php
 
-use Bitrix\Intranet\CurrentUser;
 use Bitrix\Intranet\License\Widget\Content\VibeBalance;
 use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
+use Bitrix\Main\ModuleManager;
+use Bitrix\Vibecodeconnector\Public\Service\AiLimits\AiLimitsAccessService;
 
 if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 {
@@ -30,12 +31,31 @@ class IntranetLicenseWidgetComponent extends \CBitrixComponent
 	{
 		$items = [];
 
-		if (Application::getInstance()->getLicense()->isTimeBound())
+		if (Application::getInstance()->getLicense()->isTimeBound() || Application::getInstance()->getLicense()->isDemo())
 		{
-			$items[] = ['type' => 'item', 'height' => 55];
+			$items[] = ['type' => 'item', 'height' => 55, 'lines' => 2, 'action' => 'button'];
 		}
 
-		$vibeBalance = (new VibeBalance())->getConfiguration();
+		$subscription = [];
+		$access = Loader::includeModule('vibecodeconnector') ? new AiLimitsAccessService() : null;
+		$limitsAvailable = $access?->isCompanyEnabled();
+		if (Loader::includeModule('rest') && \Bitrix\Rest\Marketplace\Client::isSubscriptionAccess())
+		{
+			$market = ['type' => 'item', 'height' => 34, 'lines' => 2, 'action' => 'button'];
+			if ($limitsAvailable)
+			{
+				$subscription[] = $market;
+			}
+			else
+			{
+				$items[] = $market;
+			}
+		}
+		if ($limitsAvailable)
+		{
+			$subscription[] = ['type' => 'item', 'height' => 28];
+		}
+		$vibeBalance = (new VibeBalance())->getConfiguration(true);
 		$this->arResult['vibeBalance'] = $vibeBalance;
 		if (
 			($vibeBalance['isAvailable'] ?? false) === true
@@ -45,16 +65,33 @@ class IntranetLicenseWidgetComponent extends \CBitrixComponent
 			)
 		)
 		{
-			$items[] = ['type' => 'item', 'height' => 31];
+			$subscription[] = ['type' => 'item', 'height' => 31, 'lines' => 2, 'action' => 'button'];
+		}
+		if ($access?->isPersonalEnabled())
+		{
+			$subscription[] = ['type' => 'item', 'height' => 28];
+		}
+		if ($subscription !== [])
+		{
+			$items[] = ['type' => 'group', 'items' => $subscription];
 		}
 
-		$items[] = ['type' => 'item', 'height' => 31];
+		if (ModuleManager::isModuleInstalled('baas'))
+		{
+			$items[] = ['type' => 'item', 'height' => 34, 'lines' => 2, 'action' => 'button'];
+		}
+		$items[] = ['type' => 'item', 'height' => 34, 'lines' => 2, 'action' => 'button'];
 		$items[] = ['type' => 'item', 'height' => 26];
-		$items[] = ['type' => 'split', 'height' => 19];
+		$tools = [['type' => 'item', 'height' => 19]];
+		if (Loader::includeModule('voximplant'))
+		{
+			$tools[] = ['type' => 'item', 'height' => 19];
+		}
+		$items[] = ['type' => 'columns', 'items' => $tools];
 
 		return [
 			'header' => false,
-			'footer' => ['count' => 1],
+			'footer' => Application::getInstance()->getLicense()->getPartnerId() > 0 ? false : ['count' => 1],
 			'items' => $items,
 		];
 	}

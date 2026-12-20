@@ -438,16 +438,32 @@ class MailboxConnecting extends Controller
 		return $parameters;
 	}
 
+	/**
+	 * The own flag of the import closes the whole choice of the source, so both the operation that takes
+	 * the picture from the account and the one that gives that account up are refused here, before the save.
+	 */
 	private function parseAvatarChange(array $parameters): Main\Result
 	{
-		if (!Feature::isMailboxAvatarAvailable())
+		if (!Feature::isMailboxAvatarAvailable() || !array_key_exists('avatar', $parameters))
 		{
 			return new Main\Result();
 		}
 
-		return array_key_exists('avatar', $parameters)
-			? AvatarService::localizeErrors(AvatarChange::fromArray($parameters['avatar']))
-			: new Main\Result();
+		$parsed = AvatarChange::fromArray($parameters['avatar']);
+		$operation = $parsed->isSuccess() ? $parsed->getData()['change']->operation : null;
+		$namesTheAccount = in_array(
+			$operation,
+			[AvatarChange::OPERATION_PROVIDER, AvatarChange::OPERATION_DETACH],
+			true,
+		);
+		if ($namesTheAccount && !Feature::isMailboxProviderAvatarAvailable())
+		{
+			$parsed = (new Main\Result())->addError(
+				new Error(AvatarChange::ERROR_INVALID_CHANGE, AvatarChange::ERROR_INVALID_CHANGE),
+			);
+		}
+
+		return AvatarService::localizeErrors($parsed);
 	}
 
 	public function updateMailboxAction(int $mailboxId, MailboxConnectDTO $dto): array

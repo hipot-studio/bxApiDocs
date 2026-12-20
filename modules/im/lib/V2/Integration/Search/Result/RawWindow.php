@@ -17,12 +17,14 @@ use Bitrix\Im\V2\Integration\Search\SearchRecord;
 final class RawWindow
 {
 	/**
-	 * @param array<int, SearchRecord> $records Keyed by the position of the record inside the window.
-	 * @param int $positions Positions of the engine the window covered, the skipped ones included.
+	 * @param SearchRecord[] $records In the order delivered by Fetch(), without raw hit positions.
+	 * @param int $positions Native NavRecordCount-derived count or non-native SelectedRowsCount(), including skips.
 	 */
 	public function __construct(
 		public readonly array $records,
 		public readonly int $positions,
+		public readonly ?int $capacity = null,
+		public readonly ?bool $exhausted = null,
 	)
 	{}
 }

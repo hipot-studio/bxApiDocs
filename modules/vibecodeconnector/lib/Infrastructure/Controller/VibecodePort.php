@@ -37,6 +37,7 @@ class VibecodePort extends Base
 	private const PORTAL_IDENTITY_LIMIT = 100;
 	private const AI_LIMITS_SCOPE_PORTAL = 'portal';
 	private const AI_LIMITS_SCOPE_USER = 'user';
+	private const CAPABILITY_COWORK_DESKTOP_ENTRY = 'cowork-desktop-entry';
 
 	private NetworkService $networkService;
 	private readonly ?UserListPullQueueGuard $userListPullQueueGuard;
@@ -595,6 +596,10 @@ class VibecodePort extends Base
 						'isAdmin' => $item['isAdmin'],
 						'isIntegrator' => $item['isIntegrator'],
 						'groupEventSequence' => $item['groupEventSequence'],
+						'networkUserId' => $item['networkUserId'],
+						'active' => $item['active'],
+						'name' => $item['name'],
+						'lastName' => $item['lastName'],
 					],
 					$attributes,
 				),
@@ -712,7 +717,7 @@ class VibecodePort extends Base
 	public function pingAction(): Response\AjaxJson
 	{
 		return Response\AjaxJson::createSuccess(
-			['OK'],
+			['OK', self::CAPABILITY_COWORK_DESKTOP_ENTRY],
 		);
 	}
 

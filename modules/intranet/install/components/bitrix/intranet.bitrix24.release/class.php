@@ -13,15 +13,41 @@ if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED !== true)
 
 class IntranetReleaseComponent extends \CBitrixComponent implements \Bitrix\Main\Engine\Contract\Controllerable
 {
-	protected string $id = 'cowork-code-2026';
-	protected string $eastReleaseDate = '13.08.2026';
-	protected int $campaignDurationDays = 7;
-	protected int $sliderWidth = 1300;
+	protected string $id = 'fall-2026';
+	protected string $eastReleaseDate = '26.11.2026';
+	protected string $westReleaseDate = '17.12.2026';
+	protected int $campaignDurationDays = 14;
+	protected int $sliderWidth = 1100;
 	protected bool $showEar = false;
 	protected bool $allowThemeChange = false;
 
+	protected array $eastZones = ['ru', 'by', 'kz', 'uz'];
+
 	protected array $releaseMap = [
-		'ru' => ['https://cowork-code.bitrix24.tech', '10:00'],
+		'ru' => ['https://release-2026-2.bitrix24.tech', '10:00'],
+		'by' => ['https://release-2026-2.bitrix24promo.by', '10:00'],
+		'kz' => ['https://release-2026.bitrix24.kz', '10:00'],
+		'uz' => ['https://release-2026-slider.bitrix24.uz', '10:00'],
+
+		'uk' => ['https://www.bitrix24.uk/promo/fall-2026-release-slider/', '13:00'],
+		'in' => ['https://www.bitrix24.in/promo/fall-2026-release-slider/', '11:00'],
+		'eu' => ['https://www.bitrix24.eu/promo/fall-2026-release-slider/', '13:00'],
+		'br' => ['https://www.bitrix24.com.br/promo/fall-2026-release-slider/', '17:00'],
+		'la' => ['https://www.bitrix24.es/promo/fall-2026-release-slider/', '14:00'],
+		'mx' => ['https://www.bitrix24.mx/promo/fall-2026-release-slider/', '18:00'],
+		'co' => ['https://www.bitrix24.co/promo/fall-2026-release-slider/', '18:00'],
+		'tr' => ['https://www.bitrix24.com.tr/promo/fall-2026-release-slider/', '12:00'],
+		'fr' => ['https://www.bitrix24.fr/promo/fall-2026-release-slider/', '12:00'],
+		'it' => ['https://www.bitrix24.it/promo/fall-2026-release-slider/', '16:00'],
+		'pl' => ['https://www.bitrix24.pl/promo/fall-2026-release-slider/', '16:00'],
+		'de' => ['https://www.bitrix24.de/promo/fall-2026-release-slider/', '15:00'],
+		'ae' => ['https://www.bitrix24.ae/promo/fall-2026-release-slider/', '11:00'],
+
+		'en' => ['https://www.bitrix24.com/promo/fall-2026-release-slider/', '13:00'],
+		'cn' => ['https://www.bitrix24.com/promo/fall-2026-release-slider/', '11:00'],
+		'vn' => ['https://www.bitrix24.com/promo/fall-2026-release-slider/', '11:00'],
+		'jp' => ['https://www.bitrix24.com/promo/fall-2026-release-slider/', '11:00'],
+		'id' => ['https://www.bitrix24.com/promo/fall-2026-release-slider/', '11:00'],
 	];
 
 	public function __construct($component = null)
@@ -161,22 +187,29 @@ class IntranetReleaseComponent extends \CBitrixComponent implements \Bitrix\Main
 	protected function getRelease($zone = null): ?array
 	{
 		$zone = $zone === null ? $this->getZone() : $zone;
-		if (!is_string($zone) || !array_key_exists($zone, $this->releaseMap))
+		if (in_array($zone, ['ua', 'ur'], true))
 		{
 			return null;
 		}
 
+		$zone = is_string($zone) && isset($this->releaseMap[$zone]) ? $zone : 'en';
+		$eastZone = in_array($zone, $this->eastZones, true);
+
+		$releaseDate = $eastZone ? $this->eastReleaseDate : $this->westReleaseDate;
 		$releaseTime = $this->releaseMap[$zone][1];
-		$eastReleaseTime = $this->getEastReleaseTime();
-		if ($eastReleaseTime !== null)
+		if ($eastZone)
 		{
-			$releaseTime = $eastReleaseTime;
+			$eastReleaseTime = $this->getEastReleaseTime();
+			if ($eastReleaseTime !== null)
+			{
+				$releaseTime = $eastReleaseTime;
+			}
 		}
 
 		return [
 			'zone' => $zone,
 			'url' => $this->releaseMap[$zone][0],
-			'releaseDate' => $this->eastReleaseDate . ' ' . $releaseTime,
+			'releaseDate' => $releaseDate . ' ' . $releaseTime,
 		];
 	}
 

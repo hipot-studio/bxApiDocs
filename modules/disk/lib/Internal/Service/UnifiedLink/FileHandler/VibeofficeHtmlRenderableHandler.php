@@ -43,7 +43,7 @@ class VibeofficeHtmlRenderableHandler implements
 	OpeningNoticeCodeAware,
 	EditTransitionAware
 {
-	private const ADMISSION_SCOPE = ['operation' => 'edit-admission'];
+	public const ADMISSION_SCOPE = ['operation' => 'edit-admission'];
 	private const ORIGINAL_RETRY_QUERY = 'disk_vo_original_retry';
 
 	private TrackedObjectManager $trackedObjectManager;
@@ -59,7 +59,6 @@ class VibeofficeHtmlRenderableHandler implements
 	private ?int $requestedType = null;
 	private ?OpeningBudget $openingBudget = null;
 	private ?OpeningOperation $openingOperation = null;
-	private ?OpeningOperation $admissionOperation = null;
 	private bool $originalRecoveryRetry = false;
 
 	public function __construct(
@@ -165,7 +164,7 @@ class VibeofficeHtmlRenderableHandler implements
 		}
 
 		$this->requestedType = $type;
-		$this->initializeOpeningBudget();
+		$hasContinuationToken = $this->initializeOpeningBudget();
 		$this->usesClassicSharedSource = false;
 		if ($type === DocumentSession::TYPE_VIEW && $this->documentSource->getVersion() === null)
 		{
@@ -173,7 +172,9 @@ class VibeofficeHtmlRenderableHandler implements
 			{
 				// Unified links create the session here, before the Vibeoffice controller and the
 				// editor component get a chance to synchronize a delayed document.saved webhook.
-				$this->savedContentSynchronizer->synchronize($this->file);
+				$this->savedContentSynchronizer->synchronize(
+					$this->file, operation: $this->openingOperation,
+				);
 			}
 			catch (\Throwable)
 			{
@@ -213,19 +214,23 @@ class VibeofficeHtmlRenderableHandler implements
 				));
 				$this->usesClassicSharedSource = true;
 			}
+			$milliseconds = ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000;
+			$admissionBudget = ($this->openingBudget ?? new OpeningBudget($milliseconds))
+				->limitedTo(min($milliseconds, $this->openingOperation->remainingMs()));
 			$admission = $this->documentSessionManager->admitSharedEdit(
-				new \Bitrix\Disk\Document\Vibeoffice\OpeningBudget(
-					\Bitrix\Main\DI\ServiceLocator::getInstance()
-						->get('disk.vibeofficeConfiguration')->getOpenBudgetSeconds() * 1000,
-					remainingMs: $this->originalRecoveryRetry
-						? min($this->openingOperation->remainingMs(), $this->openingBudget?->remainingMs() ?? PHP_INT_MAX)
-						: $this->admissionOperation?->remainingMs(),
-				),
-				PullRetryMark::fromRequest(Application::getInstance()->getContext()->getRequest()),
+				$admissionBudget,
+				$this->openingOperation->isExhausted() ? null
+					: PullRetryMark::fromRequest(Application::getInstance()->getContext()->getRequest()),
 			);
 			if (!$admission->isSuccess())
 			{
 				return $this->renderShell($this->admissionFailureParameters($admission));
+			}
+			if ($hasContinuationToken)
+			{
+				$this->openingBudget ??= new OpeningBudget(
+					$milliseconds, remainingMs: $this->openingOperation->remainingMs(),
+				);
 			}
 			$sessionCreationResult = new DocumentSessionResult();
 			$sessionCreationResult->setDocumentSession($admission->getData()['session']);
@@ -300,6 +305,13 @@ class VibeofficeHtmlRenderableHandler implements
 			});
 		}
 
+		$remaining = $this->openingOperation->remainingMs();
+		$this->openingBudget = $this->openingBudget?->limitedTo($remaining);
+		if ($remaining === 0)
+		{
+			$this->openingBudget ??= new OpeningBudget(0);
+		}
+
 		return $this->showEditor($documentSession, $this->documentSessionManager->getRestrictionOutcome());
 	}
 
@@ -348,7 +360,9 @@ class VibeofficeHtmlRenderableHandler implements
 		] + ($this->originalRecoveryRetry ? [self::ORIGINAL_RETRY_QUERY => 'Y'] : []))->getUri();
 		$navigation['OPEN_OPERATION_REMAINING_MS'] = $this->openingOperation->remainingMs();
 		$navigation['OPENING_OPERATION'] = $this->openingOperation;
-		$parameters = Vibeoffice\OpenFailureScreen::admissionParameters($admission, $navigation);
+		$parameters = Vibeoffice\OpenFailureScreen::admissionParameters(
+			$admission, $navigation, operation: $this->openingOperation,
+		);
 
 		return $token === null
 			? $parameters
@@ -358,48 +372,65 @@ class VibeofficeHtmlRenderableHandler implements
 		;
 	}
 
-	private function initializeOpeningBudget(): void
+	private function initializeOpeningBudget(): bool
 	{
-		$this->openingOperation = OpeningOperation::startedAtRequest();
 		$tokens = new OpeningBudgetToken();
 		$request = Application::getInstance()->getContext()->getRequest();
-		$token = $request->getQuery(OpeningBudgetToken::QUERY_PARAMETER);
+		$confirmed = $this->shortLinkOpening?->hasCompletedHistoricalConfirmation() ?? false;
+		$token = $confirmed ? null : $request->getQuery(OpeningBudgetToken::QUERY_PARAMETER);
 		$this->originalRecoveryRetry = false;
 		$scope = $this->getOpeningBudgetScope();
-		$this->admissionOperation = null;
-		if (is_string($token))
+		$admissionOperation = null;
+		if ($confirmed)
+		{
+			$this->openingOperation = new OpeningOperation(microtime(true));
+		}
+		elseif (is_string($token))
 		{
 			if ($request->getQuery(self::ORIGINAL_RETRY_QUERY) === 'Y')
 			{
 				$retryScope = $scope + ['originalRecoveryRetry' => true];
-				$this->admissionOperation = $tokens->restoreOperation($token, $retryScope + self::ADMISSION_SCOPE);
-				$retry = $this->admissionOperation ?? $tokens->restoreOperation($token, $retryScope);
+				$retryAdmission = $tokens->restoreOperation($token, $retryScope + self::ADMISSION_SCOPE);
+				$retry = $retryAdmission ?? $tokens->restoreOperation($token, $retryScope);
 				if ($retry !== null)
 				{
 					$this->originalRecoveryRetry = true;
 					$scope = $retryScope;
+					$admissionOperation = $retryAdmission;
 					$this->openingOperation = $retry;
 				}
 			}
 			if (!$this->originalRecoveryRetry)
 			{
-				$this->admissionOperation = $tokens->restoreOperation($token, $scope + self::ADMISSION_SCOPE);
-				$this->openingOperation = $this->admissionOperation
-					?? $tokens->restoreOperation($token, $scope)
-					?? $this->openingOperation;
+				$admissionOperation = $tokens->restoreOperation($token, $scope + self::ADMISSION_SCOPE);
+				$this->openingOperation = $admissionOperation ?? $tokens->operationForRequest($token, $scope);
 			}
+		}
+		else
+		{
+			$this->openingOperation = $tokens->operationForRequest($token, $scope);
 		}
 
 		$milliseconds = ServiceLocator::getInstance()->get('disk.vibeofficeConfiguration')->getOpeningBudgetMs();
 		if ($milliseconds <= 0)
 		{
-			return;
+			if ($this->openingOperation->isExhausted())
+			{
+				$this->openingBudget = new OpeningBudget(0);
+			}
+
+			return $token !== null;
 		}
 
-		$this->openingBudget = ($token === null || $this->shortLinkOpening !== null || $this->admissionOperation !== null
-			? null : $tokens->restore(is_string($token) ? $token : '', $scope))
-			?? new OpeningBudget($milliseconds, remainingMs: $this->admissionOperation?->remainingMs())
+		$restored = ($token === null || $this->shortLinkOpening !== null || $admissionOperation !== null)
+			? null
+			: $tokens->restore(is_string($token) ? $token : '', $scope)
 		;
+		$this->openingBudget = ($restored ?? new OpeningBudget($milliseconds))
+			->limitedTo($this->openingOperation->remainingMs())
+		;
+
+		return $token !== null;
 	}
 
 	private function getOpeningBudgetScope(): array

@@ -26,18 +26,6 @@ class StickerCollection extends Registry implements PopupDataItem
 		return $result;
 	}
 
-	public function getFileIds(): array
-	{
-		$fileIds = [];
-
-		foreach ($this as $sticker)
-		{
-			$fileIds[] = $sticker->fileId;
-		}
-
-		return $fileIds;
-	}
-
 	public function getIds(): array
 	{
 		$ids = [];

@@ -83,7 +83,7 @@ class PromptTable extends Entity\DataManager
 			(new Entity\StringField('CODE'))
 				->configureRequired(),
 
-			new Entity\StringField('DEFAULT_TITLE'),
+			EmojiTextStorage::configure(new Entity\StringField('DEFAULT_TITLE'), EmojiTextLimit::Varchar255),
 
 			(new Entity\EnumField('TYPE'))
 				->configureRequired(false)
@@ -94,7 +94,7 @@ class PromptTable extends Entity\DataManager
 			(new Entity\StringField('HASH'))
 				->configureRequired(),
 
-			new Entity\StringField('PROMPT'),
+			EmojiTextStorage::configure(new Entity\StringField('PROMPT'), EmojiTextLimit::Text),
 
 			new Entity\TextField('JSON_OUTPUT_SCHEMA'),
 

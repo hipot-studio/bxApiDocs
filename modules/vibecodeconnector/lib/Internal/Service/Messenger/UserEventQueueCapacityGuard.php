@@ -8,7 +8,7 @@ use Bitrix\Main\Application;
 use Bitrix\Main\Data\Storage\PersistentStorageInterface;
 use Bitrix\Main\Data\Storage\StorageInterface;
 use Bitrix\Main\DI\ServiceLocator;
-use Bitrix\Vibecodeconnector\Internal\Service\Messenger\Message\UserEventMessage;
+use Bitrix\Main\Messenger\Entity\AbstractMessage;
 use Bitrix\Vibecodeconnector\Internal\Service\Messenger\Storage\VibecodeMessengerMessageTable;
 
 class UserEventQueueCapacityGuard
@@ -17,20 +17,25 @@ class UserEventQueueCapacityGuard
 	private const RECONCILE_INTERVAL_SECONDS = 60;
 	private const STORAGE_TTL_SECONDS = 86400;
 	private const LOCK_WAIT_TIMEOUT_SECONDS = 1;
-	private const STATE_KEY = 'vibecodeconnector.user-event-capacity';
-	private const LOCK_KEY = 'vibecodeconnector:user-event-capacity';
 
 	private readonly StorageInterface $storage;
+	private readonly string $stateKey;
+	private readonly string $lockKey;
 
 	public function __construct(
 		?StorageInterface $storage = null,
+		private readonly QueueId $queueId = QueueId::UserEvent,
+		private readonly int $capacity = self::CAPACITY_LIMIT,
+		string $namespace = 'user-event',
 	) {
 		$this->storage = $storage ?? ServiceLocator::getInstance()->get(PersistentStorageInterface::class);
+		$this->stateKey = 'vibecodeconnector.' . $namespace . '-capacity';
+		$this->lockKey = 'vibecodeconnector:' . $namespace . '-capacity';
 	}
 
-	public function trySend(UserEventMessage $message): bool
+	public function trySend(AbstractMessage $message): bool
 	{
-		if (!$this->acquireLock(self::LOCK_KEY, self::LOCK_WAIT_TIMEOUT_SECONDS))
+		if (!$this->acquireLock($this->lockKey, self::LOCK_WAIT_TIMEOUT_SECONDS))
 		{
 			return false;
 		}
@@ -55,7 +60,7 @@ class UserEventQueueCapacityGuard
 				$state['reconciledAt'] = $now;
 			}
 
-			if ($state['upperBound'] >= self::CAPACITY_LIMIT)
+			if ($state['upperBound'] >= $this->capacity)
 			{
 				return false;
 			}
@@ -72,7 +77,7 @@ class UserEventQueueCapacityGuard
 		}
 		finally
 		{
-			$this->releaseLock(self::LOCK_KEY);
+			$this->releaseLock($this->lockKey);
 		}
 	}
 
@@ -94,21 +99,21 @@ class UserEventQueueCapacityGuard
 	protected function countQueueRows(): int
 	{
 		return (int)VibecodeMessengerMessageTable::query()
-			->where('QUEUE_ID', QueueId::UserEvent->value)
+			->where('QUEUE_ID', $this->queueId->value)
 			->queryCountTotal()
 		;
 	}
 
-	protected function sendMessage(UserEventMessage $message): void
+	protected function sendMessage(AbstractMessage $message): void
 	{
-		$message->send(QueueId::UserEvent->value);
+		$message->send($this->queueId->value);
 	}
 
 	private function readState(): ?array
 	{
 		try
 		{
-			$state = $this->storage->get(self::STATE_KEY, []);
+			$state = $this->storage->get($this->stateKey, []);
 		}
 		catch (\Throwable)
 		{
@@ -122,7 +127,7 @@ class UserEventQueueCapacityGuard
 	{
 		try
 		{
-			return $this->storage->set(self::STATE_KEY, $state, self::STORAGE_TTL_SECONDS);
+			return $this->storage->set($this->stateKey, $state, self::STORAGE_TTL_SECONDS);
 		}
 		catch (\Throwable)
 		{

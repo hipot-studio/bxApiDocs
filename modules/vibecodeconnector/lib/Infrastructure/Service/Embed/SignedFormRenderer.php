@@ -41,7 +41,7 @@ final class SignedFormRenderer
 			'<div class="%s-layout" style="height:100%%;min-height:520px;">'
 			. '<form name="%s" action="%s" method="POST" target="%s" style="display:none;">%s</form>'
 			. '<iframe name="%s"%s frameborder="0"'
-			. ' sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-downloads"'
+			. ' sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-downloads allow-top-navigation-by-user-activation"'
 			. ' allow="%s"'
 			. ' style="display:block;width:100%%;height:100%%;min-height:520px;border:0;"></iframe>'
 			. '<script>'

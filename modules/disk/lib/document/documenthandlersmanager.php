@@ -538,7 +538,11 @@ class DocumentHandlersManager
 
 		$this->documentHandlerList[BitrixHandler::getCode()] = BitrixHandler::class;
 		$this->documentHandlerList[GoogleHandler::getCode()] = GoogleHandler::class;
-		$this->documentHandlerList[OneDriveHandler::getCode()] = OneDriveHandler::class;
+		// LiveID authorizes through a controller of the .ru zone, the cloud reaches Microsoft through Office365.
+		if (!ServiceLocator::getInstance()->get(Environment::class)->isCloudPortal())
+		{
+			$this->documentHandlerList[OneDriveHandler::getCode()] = OneDriveHandler::class;
+		}
 		$this->documentHandlerList[Office365Handler::getCode()] = Office365Handler::class;
 		$this->documentHandlerList[DropboxHandler::getCode()] = DropboxHandler::class;
 		$this->documentHandlerList[GoogleViewerHandler::getCode()] = GoogleViewerHandler::class;

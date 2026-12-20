@@ -301,6 +301,7 @@ class CAutoCheck
 		$arError = false;
 		$moduleId = $modulesList[$session["MNUM"]];
 		$moduleFolder = $docRoot . "/bitrix/modules/" . $moduleId . "/";
+		$moduleInstalled = ModuleManager::isModuleInstalled($moduleId);
 		$fileCount = 0;
 		$modifiedFileCount = 0;
 		$unknownFileCount = 0;
@@ -361,16 +362,19 @@ class CAutoCheck
 							unset($result[$relFile]);
 						}
 
-						foreach ($installFilesMapping as $key => $value)
+						if ($moduleInstalled)
 						{
-							if (str_starts_with($relFile, $key))
+							foreach ($installFilesMapping as $key => $value)
 							{
-								$filePath = str_replace($key, $docRoot . $value, $relFile);
-								if (file_exists($filePath) && md5_file($filePath) !== $checksum)
+								if (str_starts_with($relFile, $key))
 								{
-									$modifiedFileCount++;
-									$message .= str_replace(["//", "\\\\"], ["/", "\\"], $filePath) . "\n";
-									unset($result[$relFile]);
+									$filePath = str_replace($key, $docRoot . $value, $relFile);
+									if (file_exists($filePath) && md5_file($filePath) !== $checksum)
+									{
+										$modifiedFileCount++;
+										$message .= str_replace(["//", "\\\\"], ["/", "\\"], $filePath) . "\n";
+										unset($result[$relFile]);
+									}
 								}
 							}
 						}
@@ -382,22 +386,25 @@ class CAutoCheck
 					}
 				}
 
-				foreach ($result as $relFile => $checksum)
+				if ($moduleInstalled)
 				{
-					if ($checksum == 'n/a')
+					foreach ($result as $relFile => $checksum)
 					{
-						continue;
-					}
-
-					foreach ($installFilesMapping as $key => $value)
-					{
-						if (str_starts_with($relFile, $key))
+						if ($checksum == 'n/a')
 						{
-							$filePath = str_replace($key, $docRoot . $value, $relFile);
-							if (file_exists($filePath) && md5_file($filePath) !== $checksum)
+							continue;
+						}
+
+						foreach ($installFilesMapping as $key => $value)
+						{
+							if (str_starts_with($relFile, $key))
 							{
-								$modifiedFileCount++;
-								$message .= str_replace(["//", "\\\\"], ["/", "\\"], $filePath) . "\n";
+								$filePath = str_replace($key, $docRoot . $value, $relFile);
+								if (file_exists($filePath) && md5_file($filePath) !== $checksum)
+								{
+									$modifiedFileCount++;
+									$message .= str_replace(["//", "\\\\"], ["/", "\\"], $filePath) . "\n";
+								}
 							}
 						}
 					}

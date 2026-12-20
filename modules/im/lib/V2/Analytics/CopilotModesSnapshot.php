@@ -47,20 +47,26 @@ class CopilotModesSnapshot
 		// mcp: available only if MCP selector feature is on
 		if (Features::isAiAssistantMcpSelectorAvailable())
 		{
-			$mcpAuthId = (int)$params->get(Params::COPILOT_MCP_AUTH_ID)->getValue();
-			$mcpOn = $mcpAuthId > 0;
+			$mcpAuthIds = self::resolveMcpAuthIds($params);
+			$mcpOn = $mcpAuthIds !== [];
 			$p4['mcp'] = $mcpOn ? 'on' : 'off';
 
-			// mcpServer: only when mcp=on and server name is resolvable and non-empty
 			if ($mcpOn)
 			{
-				$serverName = self::resolveMcpServerName($mcpAuthId, $authorId);
-				if ($serverName !== null && $serverName !== '')
+				$p4['mcpCount'] = count($mcpAuthIds);
+
+				// mcpServer names one server, so a set of several leaves the dimension away;
+				// for a single connection the name is kept, as it was for the scalar param.
+				if (count($mcpAuthIds) === 1)
 				{
-					// A p-field value with two or more underscores invalidates the whole event
-					// (\Bitrix\Main\Analytics\AnalyticsEvent::validatePField), silently dropping every
-					// message-level label of the message — not just this dimension.
-					$p4['mcpServer'] = Event::convertUnderscore($serverName);
+					$serverName = self::resolveMcpServerName($mcpAuthIds[0], $authorId);
+					if ($serverName !== null && $serverName !== '')
+					{
+						// A p-field value with two or more underscores invalidates the whole event
+						// (\Bitrix\Main\Analytics\AnalyticsEvent::validatePField), silently dropping every
+						// message-level label of the message — not just this dimension.
+						$p4['mcpServer'] = Event::convertUnderscore($serverName);
+					}
 				}
 			}
 		}
@@ -98,6 +104,28 @@ class CopilotModesSnapshot
 		$p4['chatType'] = self::resolveChatType($message);
 
 		return Json::encode($p4);
+	}
+
+	/**
+	 * The set is the unit of the selection; the scalar param is read only when the message carries
+	 * no set at all — a client that knows just the single connection.
+	 *
+	 * @return list<int>
+	 */
+	private static function resolveMcpAuthIds(Message\Params $params): array
+	{
+		$authIds = $params->get(Params::COPILOT_MCP_AUTH_IDS)->getValue();
+		if (is_array($authIds) && $authIds !== [])
+		{
+			return array_values(array_filter(
+				array_map(static fn ($authId): int => (int)$authId, $authIds),
+				static fn (int $authId): bool => $authId > 0,
+			));
+		}
+
+		$authId = (int)$params->get(Params::COPILOT_MCP_AUTH_ID)->getValue();
+
+		return $authId > 0 ? [$authId] : [];
 	}
 
 	/**

@@ -3,6 +3,7 @@
 namespace Bitrix\Intranet\License\Widget\Content;
 
 use Bitrix\Intranet\Integration\Market\Label;
+use Bitrix\Intranet\License\ExpirationDate;
 use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
@@ -13,6 +14,8 @@ use Bitrix\Rest\Marketplace;
 
 class Market extends BaseContent
 {
+	private const ALMOST_EXPIRED_DAYS = 14;
+
 	private bool $isDemo;
 	private bool $isSubscriptionAccess;
 	private bool $isSubscriptionAvailable;
@@ -24,16 +27,32 @@ class Market extends BaseContent
 
 	public function __construct()
 	{
-		$this->isSubscriptionAccess = Loader::includeModule('rest')
-			&& Marketplace\Client::isSubscriptionAccess();
+		$this->isSubscriptionAccess = $this->hasSubscriptionAccess();
 		$this->isDemo = Marketplace\Client::isSubscriptionDemo();
-		$this->isSubscriptionAvailable = Marketplace\Client::isSubscriptionAvailable();
+		$this->isSubscriptionAvailable = $this->isSubscriptionAvailable();
 		$this->isDemoAvailable = Marketplace\Client::isSubscriptionDemoAvailable();
-		$this->subscriptionFinalDate = Marketplace\Client::getSubscriptionFinalDate();
-		$daysLeft = $this->subscriptionFinalDate?->getDiff(new Date())->days;
-		$this->isAlmostExpired = $this->isSubscriptionAvailable && $daysLeft !== null && $daysLeft < 14;
+		$expiration = $this->createSubscriptionExpiration();
+		$this->subscriptionFinalDate = $expiration->getDate();
+		$daysLeft = $expiration->getDaysLeft();
+		$this->isAlmostExpired = $this->isSubscriptionAvailable
+			&& $expiration->isWithinDaysBefore(self::ALMOST_EXPIRED_DAYS);
 		$this->isExpired = $this->isSubscriptionAvailable && $daysLeft !== null && $daysLeft <= 0;
 		$this->isPaid = $this->isSubscriptionAvailable && !$this->isDemo;
+	}
+
+	protected function hasSubscriptionAccess(): bool
+	{
+		return Loader::includeModule('rest') && Marketplace\Client::isSubscriptionAccess();
+	}
+
+	protected function isSubscriptionAvailable(): bool
+	{
+		return Marketplace\Client::isSubscriptionAvailable();
+	}
+
+	protected function createSubscriptionExpiration(): ExpirationDate
+	{
+		return new ExpirationDate(Marketplace\Client::getSubscriptionFinalDate(), new Date());
 	}
 
 	public function getName(): string

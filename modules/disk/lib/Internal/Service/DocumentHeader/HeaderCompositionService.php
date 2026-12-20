@@ -47,10 +47,6 @@ class HeaderCompositionService
 	public const ERROR_OBJECT_NOT_FOUND = 'OBJECT_NOT_FOUND';
 	public const ERROR_ACCESS_DENIED = 'ACCESS_DENIED';
 
-	/**
-	 * The boost service is asked for and not handed over: its constructor resolves the services of BaaS and
-	 * the tariff group, while a board and the presence action never ask about the Boost element at all.
-	 */
 	public function __construct(
 		private readonly UrlManager $urlManager,
 		private ?BaasSessionBoostService $sessionBoostService = null,
@@ -108,7 +104,6 @@ class HeaderCompositionService
 		$elements = $this->listElements(
 			openingContext: $openingContext,
 			isBoard: $isBoard,
-			isIntranetUser: $isIntranetUser,
 			isPortalEmployee: $isPortalEmployee,
 			isExtensionEditable: fn(): bool => $this->isExtensionEditableByTheEngineOfTheOpening($openingContext),
 			hasSharingControl: $sharingControlType !== null,
@@ -263,7 +258,6 @@ class HeaderCompositionService
 	private function listElements(
 		OpeningContext $openingContext,
 		bool $isBoard,
-		bool $isIntranetUser,
 		bool $isPortalEmployee,
 		\Closure $isExtensionEditable,
 		bool $hasSharingControl,
@@ -273,7 +267,6 @@ class HeaderCompositionService
 		$isUnifiedAccess = $openingContext->accessType() === OpeningContext::ACCESS_TYPE_UNIFIED;
 		$isExternalAccess = $openingContext->accessType() === OpeningContext::ACCESS_TYPE_EXTERNAL;
 		$isVersion = $openingContext->versionId() !== null;
-		$hasEditingEngine = $openingContext->editorService() !== null;
 		$servesContentItself = $openingContext->servesContentItself();
 
 		$elements = [];
@@ -301,14 +294,7 @@ class HeaderCompositionService
 				// label of its mode.
 				DocumentHeaderElement::SaveStatus => !$servesContentItself || $openingContext->editsInPlace(),
 
-				// The boost sold is the one of an editing session (BaaS `disk_oo_edit`). The type of the
-				// user is asked first: the availability of the purchase resolves BaaS and the tariff
-				// group.
-				DocumentHeaderElement::Boost => !$isBoard
-					&& !$this->isEditingServedByVibeoffice()
-					&& $hasEditingEngine
-					&& $isIntranetUser
-					&& $this->getSessionBoostService()->isAvailable(),
+				DocumentHeaderElement::Boost => false,
 
 				// A frozen state carries no editing, and an extension the engine cannot edit is refused
 				// by the shell itself (@see isExtensionEditableByTheEngineOfTheOpening()). The portal
@@ -421,7 +407,7 @@ class HeaderCompositionService
 				? $this->listEditors()
 				: [],
 			presenceEnabled: $hasElement(DocumentHeaderElement::Presence),
-			boostContainerRequired: $hasElement(DocumentHeaderElement::Boost),
+			boostContainerRequired: false,
 			editRefusal: $this->describeEditRefusal($openingContext),
 			fileChat: $fileChatFileId === null ? null : ['fileId' => $fileChatFileId],
 		);
@@ -453,6 +439,11 @@ class HeaderCompositionService
 
 		try
 		{
+			if (!$openingContext->canEdit())
+			{
+				return null;
+			}
+
 			if (
 				!$openingContext->isViewMode()
 				&& !Config\Feature::isEnabled(BitrixGptHtmlEditorFlag::class, new Context($userId))
@@ -468,7 +459,7 @@ class HeaderCompositionService
 
 			$availableFile = ServiceLocator::getInstance()
 				->get(FileChatAvailability::class)
-				->getAvailableMenuFile($file, $userId)
+				->getAvailableMenuFile($file, $userId, openedByUnifiedLink: true)
 			;
 		}
 		catch (\Throwable $e)
@@ -509,14 +500,6 @@ class HeaderCompositionService
 			'code' => (string)$refusal->getCode(),
 			'message' => (string)$refusal->getMessage(),
 		];
-	}
-
-	/**
-	 * One instance per request, shared with every other consumer of the locator.
-	 */
-	private function getSessionBoostService(): BaasSessionBoostService
-	{
-		return $this->sessionBoostService ??= ServiceLocator::getInstance()->get(BaasSessionBoostService::class);
 	}
 
 	/**
@@ -630,10 +613,6 @@ class HeaderCompositionService
 		return $userId > 0 && Loader::includeModule('intranet') && Util::isIntranetUser($userId);
 	}
 
-	/**
-	 * The intranet answer is handed over rather than asked again: the same description already asks it for
-	 * the Boost row of the matrix, and {@see Util::isIntranetUser()} promises no cache of its own.
-	 */
 	protected function isPortalEmployee(int $userId, bool $isIntranetUser): bool
 	{
 		return $isIntranetUser || $this->isCollaber($userId);

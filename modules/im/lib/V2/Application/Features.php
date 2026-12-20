@@ -3,12 +3,14 @@
 namespace Bitrix\Im\V2\Application;
 
 use Bitrix\AiAssistant\Config\Restriction as AiAssistantRestriction;
+use Bitrix\AiAssistant\Core\Im\ImBot as AiAssistantImBot;
 use Bitrix\Im\Common;
 use Bitrix\Im\Integration\Socialservices\Zoom;
 use Bitrix\Im\Integration\Vibecodeconnector\Catalog;
 use Bitrix\Im\Integration\Disk\Documents;
 use Bitrix\Im\Public\Features\MentionAddToChatPopup;
 use Bitrix\Im\Public\Features\AddingUserByMention;
+use Bitrix\Im\Public\Features\AiAssistantMcpMultiSelect;
 use Bitrix\Im\Public\Features\AiAssistantMcpSelectionRestore;
 use Bitrix\Im\Public\Features\AiAssistantRegenerate;
 use Bitrix\Im\Public\Features\AirDesign;
@@ -24,6 +26,7 @@ use Bitrix\Im\Public\Features\ChatShellNavigationWeb;
 use Bitrix\Im\Public\Features\ChatThreads;
 use Bitrix\Im\Public\Features\CollabPreviewSource;
 use Bitrix\Im\Public\Features\ContactCard;
+use Bitrix\Im\Public\Features\CopilotDictation;
 use Bitrix\Im\Public\Features\CounterV3;
 use Bitrix\Im\Public\Features\DesktopRedirect;
 use Bitrix\Im\Public\Features\DiskImHeadIndexing;
@@ -45,7 +48,9 @@ use Bitrix\Im\Public\Features\MentionInstantSearch;
 use Bitrix\Im\Public\Features\MountedTasksCard;
 use Bitrix\Im\Public\Features\PersonalPin;
 use Bitrix\Im\Public\Features\ReplyWithMedia;
+use Bitrix\Im\Public\Features\AnimatedStickers;
 use Bitrix\Im\Public\Features\QuickActions;
+use Bitrix\Im\Public\Features\QuickActionsBar;
 use Bitrix\Im\Public\Features\ReadAllButton;
 use Bitrix\Im\Public\Features\ScheduledMessages;
 use Bitrix\Im\Public\Features\TaskResultButton;
@@ -71,6 +76,7 @@ use Bitrix\Im\V2\Integration\Intranet\Invitation;
 use Bitrix\Im\V2\Integration\Sign\DocumentSign;
 use Bitrix\Im\V2\Integration\Socialnetwork\Collab\Collab;
 use Bitrix\Im\V2\Link\Pin\PinLimits;
+use Bitrix\Im\V2\Message\Sticker\Validation\StickerFileValidator;
 use Bitrix\Im\V2\Service\Locator;
 use Bitrix\ImBot\Bot\Giphy;
 use Bitrix\Main\Config\Feature;
@@ -119,6 +125,7 @@ class Features
 		public readonly bool $isTasksRecentListAvailable,
 		public readonly bool $aiAssistantMcpSelectorAvailable,
 		public readonly bool $isAiAssistantMcpSelectionRestoreAvailable,
+		public readonly bool $aiAssistantMcpMultiSelectAvailable,
 		public readonly bool $videoNoteTranscriptionAvailable,
 		public readonly bool $isTextFormatToolbarAvailable,
 		public readonly bool $isCounterV3Available,
@@ -173,13 +180,17 @@ class Features
 		public readonly bool $isContactCardAvailable,
 		public readonly bool $messageSearchAvailable,
 		public readonly bool $isChatThreadsAvailable,
+		public readonly bool $animatedStickersAvailable,
+		public readonly bool $stickerPreviewWebpSupported,
 		public readonly bool $isFolderMuteAvailable,
 		public readonly bool $isCheckInAvailable,
 		public readonly bool $isFolderScopedPinsAvailable,
 		public readonly bool $isPersonalPinAvailable,
 		public readonly bool $isVideoNoteDownloadAvailable,
 		public readonly bool $bitrixGptVoiceWidgetActive,
+		public readonly bool $isCopilotDictationAvailable,
 		public readonly bool $isQuickActionsAvailable,
+		public readonly bool $isQuickActionsBarAvailable,
 		public readonly bool $isReadAllButtonAvailable,
 		/**
 		 * The only member of the set that is not a flag. The mobile application reads the whole set
@@ -238,6 +249,7 @@ class Features
 			isTasksRecentListAvailable: self::isTasksRecentListAvailable(),
 			aiAssistantMcpSelectorAvailable: self::isAiAssistantMcpSelectorAvailable(),
 			isAiAssistantMcpSelectionRestoreAvailable: self::isAiAssistantMcpSelectionRestoreAvailable(),
+			aiAssistantMcpMultiSelectAvailable: self::isAiAssistantMcpMultiSelectAvailable(),
 			videoNoteTranscriptionAvailable: self::isVideoNoteTranscriptionAvailable(),
 			isTextFormatToolbarAvailable: self::isTextFormatToolbarAvailable(),
 			isCounterV3Available: self::isCounterV3Available(),
@@ -292,13 +304,17 @@ class Features
 			isContactCardAvailable: self::isContactCardAvailable(),
 			messageSearchAvailable: self::isMessageSearchAvailableForUser(),
 			isChatThreadsAvailable: self::isChatThreadsAvailable(),
+			animatedStickersAvailable: self::isAnimatedStickersAvailable(),
+			stickerPreviewWebpSupported: self::isStickerPreviewWebpSupported(),
 			isFolderMuteAvailable: self::isFolderMuteAvailable(),
 			isCheckInAvailable: self::isCheckInAvailable(),
 			isFolderScopedPinsAvailable: self::isFolderScopedPinsAvailable(),
 			isPersonalPinAvailable: self::isPersonalPinAvailable(),
 			isVideoNoteDownloadAvailable: self::isVideoNoteDownloadAvailable(),
 			bitrixGptVoiceWidgetActive: self::isBitrixGptVoiceWidgetActive(),
+			isCopilotDictationAvailable: self::isCopilotDictationAvailable(),
 			isQuickActionsAvailable: self::isQuickActionsAvailable(),
+			isQuickActionsBarAvailable: self::isQuickActionsBarAvailable(),
 			isReadAllButtonAvailable: self::isReadAllButtonAvailable(),
 			pinLimits: PinLimits::getClientLimits(),
 			isAiAssistantRegenerateSignalsReady: self::isAiAssistantRegenerateSignalsReady(),
@@ -386,6 +402,11 @@ class Features
 		return Feature::isEnabled(QuickActions::class);
 	}
 
+	private static function isQuickActionsBarAvailable(): bool
+	{
+		return Feature::isEnabled(QuickActionsBar::class);
+	}
+
 	private static function isReadAllButtonAvailable(): bool
 	{
 		return Feature::isEnabled(ReadAllButton::class);
@@ -466,6 +487,30 @@ class Features
 		return Feature::isEnabled(AiAssistantMcpSelectionRestore::class);
 	}
 
+	/**
+	 * Multi-select has no meaning without the selector itself, and it must not switch on before
+	 * aiassistant is able to read the plural message param: the flag alone is not enough.
+	 */
+	public static function isAiAssistantMcpMultiSelectAvailable(): bool
+	{
+		if (!self::isAiAssistantMcpSelectorAvailable() || !static::isAiAssistantMcpMultiSelectReaderPresent())
+		{
+			return false;
+		}
+
+		return Feature::isEnabled(AiAssistantMcpMultiSelect::class);
+	}
+
+	/**
+	 * The plural-param reader ships with the aiassistant module on its own schedule, so the rollout
+	 * order is held by the check itself rather than by an agreement between the teams.
+	 */
+	public static function isAiAssistantMcpMultiSelectReaderPresent(): bool
+	{
+		return Loader::includeModule('aiassistant')
+			&& is_callable([AiAssistantImBot::class, 'extractMcpAuthParams']);
+	}
+
 	public static function isTextFormatToolbarAvailable(): bool
 	{
 		return Feature::isEnabled(TextFormatToolbar::class);
@@ -536,18 +581,12 @@ class Features
 	}
 
 	/**
-	 * The single switch of Research mode is `im.bitrixgpt_research_available` (portal or user, behind
-	 * the BitrixGPT V2 gate). Only APIs that already exist in released modules are called, so this
-	 * module can ship before or after ai and aiassistant.
+	 * Research mode of the one-on-one BitrixGPT chat: the BitrixGptResearch flag of aiassistant, whose
+	 * requirements cover BitrixGPT V2 and the web search admin and tariff gates.
 	 */
 	public static function isBitrixGptResearchAvailable(): bool
 	{
-		return ServiceLocator::getInstance()
-				->get(AiAssistantService::class)
-				->isBitrixGptV2Available('bitrixgpt_research_available')
-			&& self::isCopilotWebSearchEnabledByAdmin()
-			&& self::isCopilotWebSearchAllowedByTariff()
-		;
+		return ServiceLocator::getInstance()->get(AiAssistantService::class)->isBitrixGptResearchAvailable();
 	}
 
 	public static function isBitrixGptStopGenerationAvailable(): bool
@@ -827,6 +866,16 @@ class Features
 		return Option::get('im', 'copilot_draft_chat_available', 'N') === 'Y';
 	}
 
+	public static function isCopilotDictationAvailable(): bool
+	{
+		if (!Feature::isEnabled(CopilotDictation::class))
+		{
+			return false;
+		}
+
+		return (new Restriction())->isTranscriptionActive();
+	}
+
 	public static function isAttachChatToProjectAvailable(): bool
 	{
 		if (!Collab::isNewProjectsAvailable())
@@ -967,6 +1016,22 @@ class Features
 	public static function isChatThreadsAvailable(): bool
 	{
 		return Feature::isEnabled(ChatThreads::class);
+	}
+
+	public static function isAnimatedStickersAvailable(): bool
+	{
+		return Feature::isEnabled(AnimatedStickers::class);
+	}
+
+	/**
+	 * Unlike the flags around it this one is not a decision but a property of the portal: whether its GD
+	 * carries a decoder of webp. A sticker is proved whole by decoding it, so a frame in a format the
+	 * portal cannot decode is refused however sound it is - and the client, which encodes that frame,
+	 * has no other way of knowing. Told beforehand, it sends png instead.
+	 */
+	public static function isStickerPreviewWebpSupported(): bool
+	{
+		return StickerFileValidator::isDecodableFormat(IMAGETYPE_WEBP);
 	}
 
 	/**

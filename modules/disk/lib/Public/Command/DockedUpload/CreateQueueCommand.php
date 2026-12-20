@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Public\Command\DockedUpload;
 
-use Bitrix\Disk\Config\Feature\DockedUploaderUnlimitedFileSizeFlag;
 use Bitrix\Disk\Internal\Dto\DockedUpload\QueueDto;
 use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadItem;
 use Bitrix\Disk\Internal\Entity\DockedUpload\DockedUploadItemCollection;
@@ -23,10 +22,8 @@ use Bitrix\Disk\Internal\Service\DockedUpload\UnexpectedErrorReporter;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Main\Application;
 use Bitrix\Main\Command\AbstractCommand;
-use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
-use Bitrix\Main\Loader;
 use Bitrix\Main\Result;
 use Bitrix\Main\Type\DateTime;
 use Throwable;
@@ -37,7 +34,6 @@ use Throwable;
  * Each file element runs its pre-checks before any bytes are transferred, and each
  * one that fails is stored straight as failed - the queued -> error transition of
  * PRD section 3 - with the code the display layer renders it by:
- * - the AC-073/ERR-018 per-file size cap (docked_file_size);
  * - an empty file, which the commit would refuse anyway (docked_file_empty);
  * - the AC-055/056 access gates over the resolved target (restriction /
  *   common_storage_blocked / permission_fail).
@@ -112,7 +108,6 @@ class CreateQueueCommand extends AbstractCommand
 			return $result->addError($limitError);
 		}
 
-		$maxFileSize = $this->effectiveMaxFileSize();
 		// Resolved once for the whole batch, before the transaction: it is a pure read and
 		// the queue is formally heterogeneous (targets are per-element), so the storage is
 		// stamped per element rather than assumed for the queue.
@@ -144,7 +139,7 @@ class CreateQueueCommand extends AbstractCommand
 			$built = [];
 			foreach ($this->items as $raw)
 			{
-				$built[] = $this->buildItem($queueId, $raw, $maxFileSize, $storageIdByObjectId, $blockByObjectId);
+				$built[] = $this->buildItem($queueId, $raw, $storageIdByObjectId, $blockByObjectId);
 			}
 
 			// Two-phase insert to materialize the folder tree:
@@ -458,7 +453,6 @@ class CreateQueueCommand extends AbstractCommand
 	private function buildItem(
 		int $queueId,
 		array $raw,
-		int $maxFileSize,
 		array $storageIdByObjectId,
 		array $blockByObjectId,
 	): array
@@ -495,13 +489,8 @@ class CreateQueueCommand extends AbstractCommand
 			$item->setConflictPolicy($this->conflictPolicy ?? ConflictPolicy::default());
 		}
 
-		// The pre-checks, in the order the element meets them: the size cap is the local
-		// one (AC-073 / ERR-018), the access verdict the one taken over its target
-		// (AC-055/056, ERR-014/015/016). Either way the element goes queued -> error
-		// before a byte is spent, and the first reason found is the one it carries.
 		$accessBlock = self::rejectBlockedTarget($type, $raw, $storageIdByObjectId, $blockByObjectId);
 		$rejection = self::rejectEmpty($type, $size)
-			?? self::rejectOversized($type, $size, $maxFileSize)
 			?? $accessBlock
 			?? $pathRejection
 		;
@@ -531,13 +520,6 @@ class CreateQueueCommand extends AbstractCommand
 	private static function rejectEmpty(ItemType $type, ?int $size): ?string
 	{
 		return $type === ItemType::File && $size === 0 ? DisplayStatusResolver::ERROR_FILE_EMPTY : null;
-	}
-
-	private static function rejectOversized(ItemType $type, ?int $size, int $maxFileSize): ?string
-	{
-		$isOversized = $type === ItemType::File && $maxFileSize > 0 && $size !== null && $size > $maxFileSize;
-
-		return $isOversized ? DisplayStatusResolver::ERROR_FILE_SIZE : null;
 	}
 
 	/**
@@ -831,44 +813,6 @@ class CreateQueueCommand extends AbstractCommand
 		}
 
 		$itemRepository->saveMany($batch);
-	}
-
-	/**
-	 * Returns zero when the per-file cap is disabled, otherwise the lower of
-	 * the docked ceiling and the php.ini transfer limit.
-	 *
-	 * The ui side contributes the php.ini reading only. A bare
-	 * {@see \Bitrix\UI\FileUploader\Configuration} is the DEFAULT of that module and
-	 * knows nothing of this transport - the docked ceiling is the one
-	 * {@see \Bitrix\Disk\Controller\DockedUploader\Transport::getConfiguration()} puts on
-	 * the wire - so reading it here would silently cap the pre-check by a value the
-	 * transport never enforces the moment the two defaults stop coinciding.
-	 */
-	private function effectiveMaxFileSize(): int
-	{
-		if (Feature::isEnabled(DockedUploaderUnlimitedFileSizeFlag::class))
-		{
-			return 0;
-		}
-
-		$configuredMax = $this->configuredMaxFileSize();
-		$phpMax = Loader::includeModule('ui')
-			? \Bitrix\UI\FileUploader\Configuration::getPhpMaxUploadSize()
-			: 0
-		;
-
-		return $phpMax > 0 ? min($configuredMax, $phpMax) : $configuredMax;
-	}
-
-	/**
-	 * The docked per-file ceiling (Q-6), single-sourced with the transport
-	 * ({@see \Bitrix\Disk\Controller\DockedUploader\Transport::MAX_FILE_SIZE}).
-	 * Isolated as a seam so the pre-check can be exercised against a cap this stand
-	 * can actually reach.
-	 */
-	protected function configuredMaxFileSize(): int
-	{
-		return \Bitrix\Disk\Configuration::DOCKED_UPLOAD_MAX_FILE_SIZE;
 	}
 
 	/**

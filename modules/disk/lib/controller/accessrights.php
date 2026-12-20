@@ -23,6 +23,7 @@ use Bitrix\Disk\Internal\Service\Audit\AuditRightsChangeAuditService;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionOutcome;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionResult;
+use Bitrix\Disk\Internal\Service\Rights\RightsRevokeSessionTerminator;
 use Bitrix\Disk\Internal\Service\Access\AccessContactCandidateProvider;
 use Bitrix\Disk\Internal\Service\Access\AccessContactEligibilityChecker;
 use Bitrix\Disk\Internal\Service\Access\AccessContactResolver;
@@ -1258,16 +1259,13 @@ final class AccessRights extends Engine\Controller
 				}
 			}
 
-			$backgroundPayload = $this->prepareRightsChangeBackgroundJobs(
-				$object,
-				$securityContext,
-				$shouldSendBoardAccessAnalytics,
-			);
 			$this->scheduleRightsAuditEvents($object, $oldMembersAccess, $before, $transaction, $auditService);
 
-			$transaction->addAfterCommit(function () use ($backgroundPayload): void {
-				$this->scheduleRightsChangeBackgroundJobs($backgroundPayload);
-			});
+			$transaction->addAfterCommit(
+				function () use ($object, $currentUserId, $shouldSendBoardAccessAnalytics): void {
+					$this->scheduleRightsChangeBackgroundJobs($object, $currentUserId, $shouldSendBoardAccessAnalytics);
+				},
+			);
 
 			return AuditTransactionOutcome::success([
 				'unifiedLinkAccessChanged' => $unifiedLinkAccessChanged,
@@ -1284,11 +1282,10 @@ final class AccessRights extends Engine\Controller
 			}
 		}
 
-		$backgroundPayload = $this->prepareRightsChangeBackgroundJobs($object, $securityContext);
 		$this->scheduleRightsAuditEvents($object, $oldMembersAccess, $before, $transaction, $auditService);
 
-		$transaction->addAfterCommit(function () use ($backgroundPayload): void {
-			$this->scheduleRightsChangeBackgroundJobs($backgroundPayload);
+		$transaction->addAfterCommit(function () use ($object, $currentUserId): void {
+			$this->scheduleRightsChangeBackgroundJobs($object, $currentUserId);
 		});
 
 		return AuditTransactionOutcome::success([]);
@@ -1376,57 +1373,17 @@ final class AccessRights extends Engine\Controller
 	}
 
 	/**
-	 * @param BaseObject $object
-	 * @return void
+	 * The sessions left without a right are ended after the response, the subtree of a folder a portion at a time,
+	 * with an agent for what a pass leaves open (RightsRevokeSessionTerminator); nothing of the subtree is read
+	 * before the commit. The rights and the sessions are those of the original of a link.
 	 */
-	private function terminateSessionsWithInsufficientRights(BaseObject $object): void
-	{
-		$sessionTerminationServices = (new Disk\Document\SessionTerminationServiceFactory($object))->createAll();
-		foreach ($sessionTerminationServices as $sessionTerminationService)
-		{
-			$sessionTerminationService->terminateSessionsWithInsufficientRights();
-		}
-	}
-
-	/**
-	 * @return array{object: File|Folder, boards: BaseObject[], sendBoardAccessAnalytics: bool}
-	 */
-	private function prepareRightsChangeBackgroundJobs(
+	private function scheduleRightsChangeBackgroundJobs(
 		File|Folder $object,
-		Disk\Security\SecurityContext $securityContext,
+		int $operatorId,
 		bool $shouldSendBoardAccessAnalytics = false,
-	): array
+	): void
 	{
-		$boards = [];
-		if ($object instanceof Folder)
-		{
-			$objectsInFolder = $object->getDescendants($securityContext, [
-				'filter' => [
-					'=TYPE' => Disk\Internals\ObjectTable::TYPE_FILE,
-					'@TYPE_FILE' => [TypeFile::FLIPCHART, TypeFile::DOCUMENT, TypeFile::PDF],
-				],
-			]);
-			foreach ($objectsInFolder as $descObject)
-			{
-				$realObject = $descObject->getRealObject();
-				if ($realObject instanceof BaseObject)
-				{
-					$boards[] = $realObject;
-				}
-			}
-		}
-
-		return [
-			'object' => $object,
-			'boards' => $boards,
-			'sendBoardAccessAnalytics' => $shouldSendBoardAccessAnalytics,
-		];
-	}
-
-	/** @param array{object: File|Folder, boards: BaseObject[], sendBoardAccessAnalytics: bool} $payload */
-	private function scheduleRightsChangeBackgroundJobs(array $payload): void
-	{
-		if ($payload['sendBoardAccessAnalytics'])
+		if ($shouldSendBoardAccessAnalytics)
 		{
 			Application::getInstance()->addBackgroundJob(static function (): void {
 				$event = new AnalyticsEvent('give_access', 'boards', 'boards');
@@ -1434,23 +1391,12 @@ final class AccessRights extends Engine\Controller
 			});
 		}
 
-		$object = $payload['object'];
-		Application::getInstance()->addBackgroundJob(
-			function () use ($object): void {
-				$this->terminateSessionsWithInsufficientRights($object);
-			},
-		);
-
-		$boards = $payload['boards'];
-		if ($boards !== [])
+		$realObject = $object->getRealObject();
+		if ($realObject instanceof BaseObject)
 		{
-			Application::getInstance()->addBackgroundJob(
-				function () use ($boards): void {
-					foreach ($boards as $board)
-					{
-						$this->terminateSessionsWithInsufficientRights($board);
-					}
-				},
+			ServiceLocator::getInstance()->get(RightsRevokeSessionTerminator::class)->scheduleFor(
+				$realObject,
+				$operatorId,
 			);
 		}
 	}

@@ -2,6 +2,9 @@
 
 namespace Bitrix\Disk\Internals\Rights;
 
+use Bitrix\Main\Application;
+use Throwable;
+
 final class Healer
 {
 	/**
@@ -41,12 +44,51 @@ final class Healer
 			
 			/** @var SetupSession $setupSession */
 			$setupSession = SetupSession::buildFromArray($row);
-			$setupSession->forkAndRestart();
+			try
+			{
+				$setupSession->forkAndRestart();
+			}
+			catch (Throwable $exception)
+			{
+				Application::getInstance()->getExceptionHandler()->writeToLog($exception);
+				self::markAsBadAfterFailedRestart((int)$setupSession->getId());
+			}
 
 			break;
 		}
 		
 		return static::className() . "::restartSetupSession();";
+	}
+
+	/**
+	 * Marks as bad the session whose restart failed, so the agent does not pick it again,
+	 * and the sessions this restart has started before failing.
+	 * The daily agent markBadSetupSession() deletes their tmp simple rights.
+	 *
+	 * @param int $sessionId Id of the session whose restart failed.
+	 * @return void
+	 */
+	private static function markAsBadAfterFailedRestart(int $sessionId): void
+	{
+		$sessionIds = [$sessionId];
+		$children = Table\RightSetupSessionTable::getList([
+			'select' => ['ID'],
+			'filter' => [
+				'=PARENT_ID' => $sessionId,
+				'=STATUS' => SetupSession::STATUS_STARTED,
+			],
+		]);
+		foreach ($children as $child)
+		{
+			$sessionIds[] = (int)$child['ID'];
+		}
+
+		foreach ($sessionIds as $id)
+		{
+			Table\RightSetupSessionTable::update($id, [
+				'STATUS' => SetupSession::STATUS_BAD,
+			]);
+		}
 	}
 
 	/**

@@ -122,6 +122,7 @@ class ChatRepository
 			(new MessageUnread())->setChatId($chatId)
 				->setAuthorId($authorId)
 				->setMessageId($newMessage->getId())
+				->save()
 			;
 		}
 
@@ -156,7 +157,7 @@ class ChatRepository
 	 * @throws ObjectPropertyException
 	 * @throws SystemException
 	 */
-	public function getMessageById(int $chatId, int $messageId): Model\Message
+	public function getMessageById(int $chatId, int $messageId): ?Model\Message
 	{
 		return MessageTable::query()
 			->setSelect(['*', 'UNREAD'])

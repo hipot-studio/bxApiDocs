@@ -3,6 +3,7 @@
 namespace Bitrix\Intranet\License\Widget\Content;
 
 use Bitrix\Intranet\CurrentUser;
+use Bitrix\Intranet\License\ExpirationDate;
 use Bitrix\Intranet\License\ExpirationNotifier;
 use Bitrix\Main\Application;
 use Bitrix\Main\Context;
@@ -12,6 +13,10 @@ use Bitrix\Main\Type\Date;
 
 class License extends BaseContent
 {
+	private const RENEW_BUTTON_DAYS_BEFORE_EXPIRATION = 60;
+	private const REMAINDER_IN_DAYS_BEFORE_EXPIRATION = 30;
+	private const DAYS_BEFORE_BLOCK = 15;
+
 	private Main\License $license;
 	private ExpirationNotifier $expirationNotifier;
 	private bool $isCIS;
@@ -32,53 +37,70 @@ class License extends BaseContent
 
 	public function getConfiguration(): array
 	{
-		if (!$this->license->isTimeBound() && !$this->license->isDemo())
+		if (!$this->isTimeBound() && !$this->license->isDemo())
 		{
 			return [
 				'isAvailable' => false,
 			];
 		}
 
+		$expiration = $this->createExpiration();
+
 		return [
 			'isAvailable' => true,
-			'button' => $this->getButtonConfiguration(),
+			'button' => $this->getButtonConfiguration($expiration),
 			'more' => $this->getMoreInformationConfiguration(),
 			'messages' => [
 				'expired' => $this->getExpiredMessage(),
 				'block' => $this->getBlockMessage(),
-				'remainder' => $this->getRemainderMessage(),
+				'remainder' => $this->getRemainderMessage($expiration),
 			],
-			'isExpired' => $this->isExpired(),
+			'isExpired' => $this->isExpiredBy($expiration),
 			'isDemo' => $this->license->isDemo(),
-			'isAlmostExpired' => $this->isAlmostExpired(),
-			'isAlmostBlocked' => $this->isAlmostBlocked(),
-			'name' => $this->getLicenseName(),
+			'isAlmostExpired' => $this->isAlmostExpired($expiration),
+			'isAlmostBlocked' => $this->isAlmostBlocked($expiration),
+			'name' => $this->getLicenseName($expiration),
 		];
 	}
 
 	public function isExpired(): bool
 	{
-		return $this->license->isTimeBound() && $this->license->getExpireDate() < new Date();
+		return $this->isExpiredBy($this->createExpiration());
 	}
 
-	private function isAlmostExpired(): bool
+	protected function createExpiration(): ExpirationDate
 	{
-		return $this->license->isTimeBound() && $this->expirationNotifier->shouldNotifyAboutAlmostExpiration();
+		return new ExpirationDate($this->license->getExpireDate(), new Date());
 	}
 
-	private function isAlmostBlocked(): bool
+	protected function isTimeBound(): bool
 	{
-		$currentDate = (new Date());
-		$licenseBlockedDate = $this->license->getExpireDate()?->add('+15 days');
-		$days = $licenseBlockedDate?->getDiff($currentDate)->days;
-
-		return $this->isExpired() && ($days >= 0 && $days <= 15);
+		return $this->license->isTimeBound();
 	}
 
-	private function getButtonConfiguration(): array
+	private function isExpiredBy(ExpirationDate $expiration): bool
 	{
-		$expireDate = $this->license->getExpireDate();
-		$isAvailable = $this->license->isDemo() || ($expireDate && ((new Date())->getDiff($expireDate)->days < 60));
+		// A time-bound license without an expiration date is treated as expired.
+		return $this->isTimeBound() && ($expiration->getDate() === null || $expiration->isPassed());
+	}
+
+	private function isAlmostExpired(ExpirationDate $expiration): bool
+	{
+		return $this->isTimeBound() && $this->expirationNotifier->shouldNotifyAboutAlmostExpiration($expiration);
+	}
+
+	private function isAlmostBlocked(ExpirationDate $expiration): bool
+	{
+		return $this->isExpiredBy($expiration) && !$expiration->addDays(self::DAYS_BEFORE_BLOCK)->isPassed();
+	}
+
+	private function getButtonConfiguration(ExpirationDate $expiration): array
+	{
+		$daysLeft = $expiration->getDaysLeft();
+		$isAvailable =
+			$this->license->isDemo()
+			|| ($daysLeft !== null && $daysLeft < self::RENEW_BUTTON_DAYS_BEFORE_EXPIRATION)
+		;
 
 		if ($this->license->isDemo())
 		{
@@ -127,10 +149,9 @@ class License extends BaseContent
 		]);
 	}
 
-	private function getRemainderMessage(): ?string
+	private function getRemainderMessage(ExpirationDate $expiration): ?string
 	{
-		$currentDate = (new Date())->getTimestamp();
-		$expireDate = $this->license->getExpireDate();
+		$expireDate = $expiration->getDate();
 
 		if (!$expireDate)
 		{
@@ -139,12 +160,14 @@ class License extends BaseContent
 
 		$expiredLicenseDate = $expireDate->getTimestamp();
 
-		if ((new Date())->getDiff($expireDate)->days < 30)
+		if ($expiration->isWithinDaysBefore(self::REMAINDER_IN_DAYS_BEFORE_EXPIRATION))
 		{
+			// Shifting back by the days left gives the same "today" the expiration is counted from.
+			$currentDate = $expiration->addDays(-$expiration->getDaysLeft())->getDate()->getTimestamp();
 			$remainder = FormatDate(
 				"ddiff",
 				$currentDate,
-				max($expiredLicenseDate, $currentDate));
+				$expiredLicenseDate);
 
 			return Loc::getMessage('INTRANET_LICENSE_WIDGET_CONTENT_LICENSE_REMAINDER_DAYS', [
 				'#NUM_DAYS#' => $remainder,
@@ -161,14 +184,14 @@ class License extends BaseContent
 		]);
 	}
 
-	private function getLicenseName(): ?string
+	private function getLicenseName(ExpirationDate $expiration): ?string
 	{
 		if ($this->license->isDemo())
 		{
 			return Loc::getMessage('INTRANET_LICENSE_WIDGET_CONTENT_LICENSE_NAME_DEMO');
 		}
 
-		if ($this->isExpired())
+		if ($this->isExpiredBy($expiration))
 		{
 			return Loc::getMessage('INTRANET_LICENSE_WIDGET_CONTENT_LICENSE_NAME_DISABLED');
 		}

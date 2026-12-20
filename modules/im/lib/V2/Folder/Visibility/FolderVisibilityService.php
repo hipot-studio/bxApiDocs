@@ -17,13 +17,17 @@ use Bitrix\Im\V2\Folder\System\AllFolder;
 
 /**
  * The write half of folder visibility (API-01): a folder leaves the navigation by the decision of
- * its owner, and the invariant {@see FolderVisibilityResolver} states is kept while it does -
- * hiding a section never takes its chats away, so a section whose source is switched off in "All"
- * gets that source back before the folder is hidden.
+ * its owner and comes back by the same decision, and the invariant {@see FolderVisibilityResolver}
+ * states is kept while it does - hiding a section never takes its chats away, so a section whose
+ * source is switched off in "All" gets that source back before the folder is hidden.
  *
- * One-way on purpose. The return of a folder goes through the save of the "Folder list" screen and
- * nowhere else: a hidden folder is unreachable from the navigation, so the interface has no place
- * to show an immediate "Show" from (PRD AC-008).
+ * The two directions are not symmetric in what they touch. The hide answers for the invariant and
+ * may write the composition of "All"; {@see self::show()} writes nothing but the decision, because
+ * the lock a hidden folder puts on the source of its section is stored nowhere - it is derived from
+ * that decision on every read and every write of the composition. Neither direction carries a
+ * position: a hidden folder keeps its slot in the stored order, so it comes back where it stood
+ * without anybody naming the place, and the order of the visible folders stays the business of the
+ * "Folder list" screen ({@see \Bitrix\Im\V2\Folder\Sort\FolderSortService}), the other way back.
  *
  * No transaction, as everywhere in the folder domain. The order of the steps carries the same
  * property instead: every check runs before the first write, and the source comes back before the
@@ -75,6 +79,14 @@ class FolderVisibilityService
 		if ($userId <= 0)
 		{
 			return (new HideResult())->addError(new Error(FolderError::FOLDER_ACCESS_DENIED));
+		}
+
+		// Checked here and not only by the prefilter of the controller, as in {@see self::show()}: a
+		// folder read by id would otherwise be hidden for its owner, and his "All" written along.
+		$accessResult = $folder->checkAccess();
+		if (!$accessResult->isSuccess())
+		{
+			return (new HideResult())->addErrors($accessResult->getErrors());
 		}
 
 		if (!$this->visibilityLock->acquire($userId))
@@ -162,6 +174,106 @@ class FolderVisibilityService
 		$this->folderCache->clearByUser($userId);
 
 		return $result->setReturnedSourceCodes($returnedSourceCodes);
+	}
+
+	/**
+	 * A thin wrapper around the write path, and for the reason {@see self::hide()} names: the single
+	 * point of reporting belongs here rather than next to each point of return.
+	 */
+	public function show(Folder $folder): ShowResult
+	{
+		$result = $this->showInternal($folder);
+
+		// The owner is taken from the folder and not from the current user, as in the hide.
+		(new FolderAnalytics((int)($folder->getUserId() ?? 0)))->addShowFolder($result->getError()?->getCode());
+
+		return $result;
+	}
+
+	private function showInternal(Folder $folder): ShowResult
+	{
+		// Narrowed once for the whole method, as in the hide: the decision it drops is stated over
+		// {@see BaseFolder} and the interface does not carry it.
+		if (!$folder instanceof BaseFolder)
+		{
+			return (new ShowResult())->addError(new Error(FolderError::FOLDER_OPERATION_NOT_SUPPORTED));
+		}
+
+		$userId = (int)($folder->getUserId() ?? 0);
+		if ($userId <= 0)
+		{
+			return (new ShowResult())->addError(new Error(FolderError::FOLDER_ACCESS_DENIED));
+		}
+
+		// Checked here and not only by the prefilter of the controller: the operation is public, and a
+		// caller handing it a folder read by id would otherwise return the folder of somebody else.
+		$accessResult = $folder->checkAccess();
+		if (!$accessResult->isSuccess())
+		{
+			return (new ShowResult())->addErrors($accessResult->getErrors());
+		}
+
+		if (!$this->visibilityLock->acquire($userId))
+		{
+			return (new ShowResult())->addError(new Error(FolderError::FOLDER_OPERATION_NOT_SUPPORTED));
+		}
+
+		try
+		{
+			$result = $this->writeShown($folder, $userId);
+		}
+		finally
+		{
+			$this->visibilityLock->release($userId);
+		}
+
+		if (!$result->isSuccess())
+		{
+			return $result;
+		}
+
+		// Read strictly after the cache was dropped - an earlier read would answer with the snapshot
+		// from before the write. The push and the answer are built from this one collection and share
+		// one resolution of the dialog ids.
+		$folders = $this->folderProvider->getByUser($userId)->onlyAvailable($userId);
+		$dialogIdMap = $folders->buildDialogIdMap();
+
+		$shownFolder = $folders[(int)$folder->getId()] ?? $folder;
+		(new FolderUpdate($shownFolder, $userId, ['dialogIdMap' => $dialogIdMap]))->send();
+
+		return $result
+			->setFolders($folders)
+			->setDialogIdMap($dialogIdMap)
+		;
+	}
+
+	private function writeShown(BaseFolder $folder, int $userId): ShowResult
+	{
+		$result = new ShowResult();
+
+		// What the show takes back is a decision of the owner, so there has to be one: the anchors
+		// the system holds are not in the navigation to be returned to it, and a folder already
+		// visible has nothing to take back. The same question and the same refusal as the save of
+		// the "Folder list" screen ({@see \Bitrix\Im\V2\Folder\Sort\FolderSortService}).
+		if (!$this->visibilityResolver->publishHiddenByUser($folder, $userId))
+		{
+			return $result->addError(new Error(FolderError::FOLDER_SORT_INVALID));
+		}
+
+		// The write of the return is idempotent, which is why it does not read the state again under
+		// the lock as the hide does: two returns of one folder at once store the same value.
+
+		// Straight through the entity for the reason the hide names: a system folder never reaches
+		// {@see \Bitrix\Im\V2\Folder\FolderService::update()}.
+		$saveResult = $folder->setHiddenByUser(false)->save();
+		if (!$saveResult->isSuccess())
+		{
+			return $result->addErrors($saveResult->getErrors());
+		}
+
+		$this->folderCache->clearByUser($userId);
+
+		return $result;
 	}
 
 	/**

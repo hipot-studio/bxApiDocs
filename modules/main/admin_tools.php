@@ -4,7 +4,7 @@
  * Bitrix Framework
  * @package bitrix
  * @subpackage main
- * @copyright 2001-2023 Bitrix
+ * @copyright 2001-2026 Bitrix
  */
 
 IncludeModuleLangFile(__FILE__);
@@ -19,7 +19,7 @@ function GetTemplateContent($filename, $lang=LANG, $arTemplates=array())
 	foreach($arTemplates as $val)
 		$arDirs[] = "templates/".$val."/page_templates";
 	$arDirs[] = "templates/.default/page_templates";
-	$arDirs[] = "php_interface/".$lang."templates";
+	$arDirs[] = "php_interface/".$lang."/templates";
 	$arDirs[] = "php_interface/templates";
 
 	foreach($arDirs as $dir)

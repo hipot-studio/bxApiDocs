@@ -14,8 +14,9 @@ use Bitrix\Mail\Internals\Entity\SharedSignature;
 use Bitrix\Mail\Internals\SharedSignatureAssignmentTable;
 use Bitrix\Mail\Internals\SharedSignatureTable;
 use Bitrix\Mail\MailboxTable;
+use Bitrix\Mail\Public\Features\SharedSignatureFeature;
 use Bitrix\Main\Application;
-use Bitrix\Main\Config\Option;
+use Bitrix\Main\Config\Feature;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Error;
 use Bitrix\Main\Localization\Loc;
@@ -30,6 +31,7 @@ class SharedSignatureService
 	public const ERROR_ASSIGNMENTS_REQUIRED_FOR_SCOPE_CHANGE = 'SIGNATURE_ASSIGNMENTS_REQUIRED_FOR_SCOPE_CHANGE';
 	public const ERROR_SHARED_SENDER_ASSIGNMENT_NOT_ALLOWED = 'SIGNATURE_SHARED_SENDER_ASSIGNMENT_NOT_ALLOWED';
 	public const ERROR_EMPTY_BODY = 'SIGNATURE_EMPTY_BODY';
+	public const ERROR_TOO_LONG = 'SIGNATURE_TOO_LONG';
 
 	private const INTERFACE_OPTION_NAME = 'shared_signature_enabled';
 	private readonly SenderIdentityResolver $senderIdentityResolver;
@@ -317,6 +319,13 @@ class SharedSignatureService
 			return $result;
 		}
 		$fields['signature'] = (string)($canonicalizeResult->getData()['template'] ?? '');
+		$storageValidation = SharedSignatureTable::validateSignatureStorageLength($fields['signature']);
+		if ($storageValidation !== true)
+		{
+			$result->addError(new Error($storageValidation, self::ERROR_TOO_LONG));
+
+			return $result;
+		}
 		$prepareResult = $this->imageBindingService->prepare($fields['signature'], $currentUserId);
 		if (!$prepareResult->isSuccess())
 		{
@@ -508,6 +517,13 @@ class SharedSignatureService
 				return $result;
 			}
 			$fields['signature'] = (string)($canonicalizeResult->getData()['template'] ?? '');
+			$storageValidation = SharedSignatureTable::validateSignatureStorageLength($fields['signature']);
+			if ($storageValidation !== true)
+			{
+				$result->addError(new Error($storageValidation, self::ERROR_TOO_LONG));
+
+				return $result;
+			}
 			$prepareResult = $this->imageBindingService->prepare($fields['signature'], $currentUserId, $id);
 			if (!$prepareResult->isSuccess())
 			{
@@ -756,6 +772,7 @@ class SharedSignatureService
 		return in_array($error->getCode(), [
 			self::ERROR_ASSIGNMENTS_REQUIRED_FOR_SCOPE_CHANGE,
 			self::ERROR_SHARED_SENDER_ASSIGNMENT_NOT_ALLOWED,
+			self::ERROR_TOO_LONG,
 		], true);
 	}
 
@@ -1209,7 +1226,7 @@ class SharedSignatureService
 	 */
 	public static function isSharedInterfaceEnabled(): bool
 	{
-		return Option::get('mail', self::INTERFACE_OPTION_NAME, 'N') === 'Y';
+		return Feature::isEnabled(SharedSignatureFeature::class);
 	}
 
 	/**

@@ -913,7 +913,7 @@ class Signaling
 						// notification on iOS and don't stop the native call screen on either platform.
 						continue;
 					}
-					$push = $this->getCallInvitePush($senderId, $toUserId, $isLegacyMobile, $video);
+					$push = $this->getCallInvitePush($senderId, $toUserId, $isLegacyMobile, $video, $senderId);
 					$this->sendToMobile($toUserId, $push);
 				}
 			}
@@ -990,7 +990,10 @@ class Signaling
 		$activeCallPlatform = null;
 
 		$parentCallUser = $parentCall?->getUser($toUserId);
-		if ($parentCallUser?->getState() === CallUser::STATE_READY)
+		if (
+			$parentCallUser?->getState() === CallUser::STATE_READY
+			&& $parentCall->getState() !== Call::STATE_FINISHED
+		)
 		{
 			$isAlreadyInCall = true;
 			$activeCallPlatform = $parentCallUser->isUaMobile() ? 'mobile' : 'web';
@@ -1088,7 +1091,13 @@ class Signaling
 		// active call. Web-pull stays — busy device declines via controller.
 		if (!isset($skipPush[$toUserId]) && $sendPush && !$isBroadcast && !$isAlreadyInCall)
 		{
-			$push = $this->getCallInvitePush($senderId, $toUserId, $isLegacyMobile, $video);
+			$push = $this->getCallInvitePush(
+				$senderId,
+				$toUserId,
+				$isLegacyMobile,
+				$video,
+				$config['inviteSenderId'],
+			);
 		}
 
 		// A manual conference invite must ring even when the client sees the event as
@@ -1112,7 +1121,16 @@ class Signaling
 		}
 	}
 
-	protected function getCallInvitePush(int $senderId, int $toUserId, $isLegacyMobile, $video): array
+	/**
+	 * @param int|null $inviteSenderId Who rang, mirrors `inviteSenderId` of the pull invite; defaults to $senderId.
+	 */
+	protected function getCallInvitePush(
+		int $senderId,
+		int $toUserId,
+		$isLegacyMobile,
+		$video,
+		?int $inviteSenderId = null,
+	): array
 	{
 		$associatedEntity = $this->call->getAssociatedEntity();
 		$name = $associatedEntity ? $associatedEntity->getName($toUserId) : Loc::getMessage('IM_CALL_INVITE_NA');
@@ -1160,6 +1178,7 @@ class Signaling
 					'video' => $video,
 					'isLegacyMobile' => $isLegacyMobile,
 					'senderId' => $senderId,
+					'inviteSenderId' => $inviteSenderId ?? $senderId,
 					'senderEmail' => $email,
 					'senderPhone' => $phone,
 					'logToken' => $this->call->getLogToken($toUserId),

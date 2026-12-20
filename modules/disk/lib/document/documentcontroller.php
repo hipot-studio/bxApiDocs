@@ -19,6 +19,7 @@ use Bitrix\Disk\Internals\EditSessionTable;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Internals\FileHelper;
 use Bitrix\Disk\Public\Service\Restrictions\WriteErrorTransportMap;
+use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Disk\ShowSession;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Disk\Ui;
@@ -238,6 +239,19 @@ class DocumentController extends Internals\Controller
 		}
 	}
 
+	/**
+	 * Renaming is a structural change: the level of the unified link by default lets the content be edited,
+	 * not the file be renamed.
+	 */
+	protected function canRenameFile(): bool
+	{
+		$securityContext = $this->file->getStorage()->getCurrentUserSecurityContext(
+			$this->shouldCheckUnifiedLinkForFile(),
+		);
+
+		return $this->file->canRename($securityContext);
+	}
+
 	private function shouldCheckUnifiedLinkForFile(): bool
 	{
 		$uls = $this->unifiedLinkUrl->getUlsFromRequest($this->request);
@@ -440,6 +454,7 @@ class DocumentController extends Internals\Controller
 		}
 
 		$fileData = new BlankFileData($this->request->getQuery('type'));
+		$defaultNameWithoutExtension = getFileNameWithoutExtension($fileData->getName());
 		$fileData = $this->documentHandler->createBlankFile($fileData);
 		if(!$fileData)
 		{
@@ -460,6 +475,7 @@ class DocumentController extends Internals\Controller
 			'editSessionId' => $session->getId(),
 			'id' => $fileData->getId(),
 			'link' => $fileData->getLinkInService(),
+			'nameWithoutExtension' => $defaultNameWithoutExtension,
 		];
 
 		$targetFolderId = (int)$this->request->getQuery('targetFolderId');
@@ -562,24 +578,25 @@ class DocumentController extends Internals\Controller
 				)
 		;
 
-		if(!$folder->canAdd($folder->getStorage()->getCurrentUserSecurityContext($shouldCheckUnifiedLink)))
+		$requestedName = $this->request->getPost('newName');
+		$newFile = $this->createBlankFileInFolder(
+			$folder,
+			$folder->getStorage()->getCurrentUserSecurityContext($shouldCheckUnifiedLink),
+			[
+				'NAME' => self::resolveNameOfBlankToSave(
+					$fileData->getName(),
+					is_string($requestedName) ? $requestedName : null,
+					(string)$this->request->getQuery('type'),
+				),
+				'FILE_ID' => $fileId,
+				'SIZE' => $fileArray['size'],
+				'CREATED_BY' => $this->getUser()->getId(),
+			],
+		);
+
+		if (!$newFile)
 		{
 			\CFile::delete($fileId);
-			$this->errorCollection->add(array(new Error(Loc::getMessage('DISK_DOC_CONTROLLER_ERROR_BAD_RIGHTS'), self::ERROR_BAD_RIGHTS)));
-			$this->sendJsonErrorResponse();
-		}
-
-		$newFile = $folder->addFile(array(
-			'NAME' => Ui\Text::correctFilename($fileData->getName()),
-			'FILE_ID' => $fileId,
-			'SIZE' => $fileArray['size'],
-			'CREATED_BY' => $this->getUser()->getId()
-		), array(), true);
-
-		if(!$newFile)
-		{
-			\CFile::delete($fileId);
-			$this->addErrorsOfRefusedCreation($folder->getErrors());
 			$this->sendJsonErrorResponse();
 		}
 
@@ -621,6 +638,86 @@ class DocumentController extends Internals\Controller
 			'nameWithoutExtension' => getFileNameWithoutExtension($newFile->getName()),
 			'uls' => $this->unifiedLinkAccessService->getUlsForObjectId($newFile->getId()),
 		));
+	}
+
+	/**
+	 * Resolves the name a saved blank document is created under. The name typed by the user is only
+	 * a base name: the extension is always the one of the downloaded file (or of the blank type when
+	 * the downloaded file has none), so the user cannot change the kind of the file.
+	 *
+	 * @param string $cloudName Name of the file downloaded from the external editor.
+	 * @param string|null $requestedName Name typed by the user.
+	 * @param string $blankType Type of the blank document.
+	 * @return string
+	 */
+	private static function resolveNameOfBlankToSave(
+		string $cloudName,
+		?string $requestedName,
+		string $blankType,
+	): string
+	{
+		$cloudNameCorrected = Ui\Text::correctFilename($cloudName);
+
+		$requestedName = trim((string)$requestedName);
+		if ($requestedName === '')
+		{
+			return $cloudNameCorrected;
+		}
+
+		$extension = (string)getFileExtension($cloudName);
+		if ($extension === '')
+		{
+			$extension = trim(mb_strtolower($blankType), '.');
+		}
+		if ($extension === '')
+		{
+			return $cloudNameCorrected;
+		}
+
+		$suffix = '.' . $extension;
+		if (!str_ends_with(mb_strtolower($requestedName), mb_strtolower($suffix)))
+		{
+			$requestedName .= $suffix;
+		}
+
+		$name = Ui\Text::correctFilename($requestedName);
+		if ($name === '' || mb_strtolower($name) === mb_strtolower($suffix))
+		{
+			return $cloudNameCorrected;
+		}
+
+		return $name;
+	}
+
+	/**
+	 * Creates the saved blank document in the folder under the right to add to it. A name already
+	 * taken in the folder is made unique.
+	 *
+	 * @param Folder $folder Target folder.
+	 * @param SecurityContext $securityContext Security context of the current user.
+	 * @param array $fileFields Fields of the new file.
+	 * @return File|null
+	 */
+	private function createBlankFileInFolder(Folder $folder, SecurityContext $securityContext, array $fileFields): ?File
+	{
+		if (!$folder->canAdd($securityContext))
+		{
+			$this->errorCollection->add([
+				new Error(Loc::getMessage('DISK_DOC_CONTROLLER_ERROR_BAD_RIGHTS'), self::ERROR_BAD_RIGHTS),
+			]);
+
+			return null;
+		}
+
+		$newFile = $folder->addFile($fileFields, [], true);
+		if (!$newFile)
+		{
+			$this->addErrorsOfRefusedCreation($folder->getErrors());
+
+			return null;
+		}
+
+		return $newFile;
 	}
 
 	/**
@@ -666,7 +763,13 @@ class DocumentController extends Internals\Controller
 		{
 			$this->sendJsonErrorResponse();
 		}
-		$this->checkUpdatePermissions();
+		if (!$this->canRenameFile())
+		{
+			$this->errorCollection->add([
+				new Error(Loc::getMessage('DISK_DOC_CONTROLLER_ERROR_BAD_RIGHTS'), self::ERROR_BAD_RIGHTS),
+			]);
+			$this->sendJsonErrorResponse();
+		}
 
 		$newName = $this->request->getPost('newName');
 		if(!$this->file->rename($newName, true))
@@ -999,7 +1102,10 @@ class DocumentController extends Internals\Controller
 
 		$oldName = $this->file->getName();
 		//rename in cloud service
-		$renameInCloud = $fileData->getName() && $fileData->getName() != $this->file->getName();
+		$renameInCloud = $fileData->getName()
+			&& $fileData->getName() != $this->file->getName()
+			&& $this->canRenameFile()
+		;
 		if ($newNameFileAfterConvert && $renameInCloud)
 		{
 			$newNameFileAfterConvert = getFileNameWithoutExtension($fileData->getName())
@@ -1039,6 +1145,7 @@ class DocumentController extends Internals\Controller
 		if($formatPolicyError)
 		{
 			$this->errorCollection->add(array($formatPolicyError));
+			DiskAnalytics::sendBlockedUploadEvent((string)$formatPolicyError->getCode(), (int)$this->getUser()->getId());
 			$this->sendJsonErrorResponse();
 		}
 

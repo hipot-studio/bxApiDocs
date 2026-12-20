@@ -13,7 +13,7 @@ final class UploadFilesTool extends BaseDiskTool
 
 	public function getDescription(): string
 	{
-		return 'Uploads up to 20 canonical base64 files to exactly one folderId or storageId. '
+		return 'Uploads up to 20 canonical base64 files to one destination selected by folderId, folderUniqueCode or storageId. '
 			. 'For one ordinary upload to the current user personal Disk, use confirmed=false. '
 			. 'Batch, shared or foreign destinations require the returned preview to be confirmed. '
 			. 'An explicit upload request does not imply confirmed=true: use it only after a previous upload_files '
@@ -45,6 +45,7 @@ final class UploadFilesTool extends BaseDiskTool
 					'maxItems' => 20,
 				],
 				'folderId' => ['type' => 'integer', 'minimum' => 1],
+				'folderUniqueCode' => $this->uniqueCodeSchema(),
 				'storageId' => ['type' => 'integer', 'minimum' => 1],
 				'confirmed' => [
 					'type' => 'boolean',
@@ -60,13 +61,15 @@ final class UploadFilesTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$folderSelector = $this->objectSelectorArg($args, 'folderId', 'folderUniqueCode');
 
 		return $this->getDiskService()->uploadFiles(
 			$userId,
 			(array)($args['files'] ?? []),
-			$this->intArg($args, 'folderId'),
+			$folderSelector?->id,
 			$this->intArg($args, 'storageId'),
 			$this->boolArg($args, 'confirmed'),
+			$folderSelector?->usesUniqueCode() ? $folderSelector : null,
 		);
 	}
 }

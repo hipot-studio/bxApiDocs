@@ -25,6 +25,8 @@ use Bitrix\Main\Web\Json;
 final class HistoricalEditConfirmation
 {
 	public const ERROR_CONFIRMATION_REQUIRED = 'vibeoffice_historical_confirmation_required';
+	public const ERROR_CLOSE_UNPROVEN = 'vibeoffice_historical_close_unproven';
+	public const ERROR_UNAVAILABLE = 'vibeoffice_historical_confirmation_unavailable';
 	public const TOKEN_FIELD = 'closedOutcomeToken';
 	private const TOKEN_SALT = 'disk_vibeoffice_historical_confirmation_v2';
 	private const TOKEN_MAX_LENGTH = 65536;
@@ -69,6 +71,7 @@ final class HistoricalEditConfirmation
 		}
 
 		$placements = [];
+		$blocked = false;
 		foreach ($candidates as $key => $readSavedState)
 		{
 			if ($budget->remainingMs() <= 0 || !array_key_exists($key, $census['states'])
@@ -77,20 +80,73 @@ final class HistoricalEditConfirmation
 			{
 				return null;
 			}
-			$placement = $readSavedState && $client instanceof LegacyRecoveryClientInterface && $budget->remainingMs() > 0
-				? self::placementFingerprint($client->getSavedStateWithClosedOutcome($key, $budget->deadlineForOpen()))
-				: null;
-			if ($placement === null && $readSavedState && $client instanceof SaveRecoveryClientInterface)
+			$response = $client->getRetirementReadiness($key, $budget->deadlineForOpen());
+			if (!$response->isSuccess())
 			{
-				$recovery = $client->getSaveRecovery($key, $budget->deadlineForOpen());
-				if (!$recovery->isSuccess() || ($recovery->getData()['state'] ?? null) === 'pending')
+				if (self::isTemporaryFailure($response))
 				{
+					self::logConfirmation('historical_recovery_blocked', 'readiness_failed', $key, response: $response);
+
 					return null;
 				}
+				$error = $response->getErrors()[0] ?? null;
+				$details = $error?->getCustomData();
+				$legacyRouteMissing = $client->isTrustedTransport()
+					&& ($details['responseVerified'] ?? null) === true
+					&& ($details['httpStatus'] ?? null) === 404 && ($details['platformCode'] ?? null) === null;
+				if (!$legacyRouteMissing)
+				{
+					$stage = $error?->getCode() === 'vibeoffice_retirement_readiness_invalid'
+						? 'readiness_invalid' : 'readiness_failed';
+
+					return self::unavailable($stage, $key, $response);
+				}
+
+				$placement = null;
+				if ($readSavedState && $client instanceof LegacyRecoveryClientInterface && $budget->remainingMs() > 0)
+				{
+					$placement = self::placementFingerprint(
+						$client->getSavedStateWithClosedOutcome($key, $budget->deadlineForOpen()),
+					);
+				}
+				if ($placement === null && $readSavedState && $client instanceof SaveRecoveryClientInterface
+					&& $budget->remainingMs() > 0)
+				{
+					$recovery = $client->getSaveRecovery($key, $budget->deadlineForOpen());
+					if (!$recovery->isSuccess())
+					{
+						self::logConfirmation(
+							'historical_recovery_blocked', 'save_recovery_failed', $key, response: $recovery,
+						);
+
+						return null;
+					}
+					$blocked = $blocked || ($recovery->getData()['state'] ?? null) === 'pending';
+				}
+				$placements[hash('sha256', $key)] = $placement;
+				continue;
 			}
-			$placements[hash('sha256', $key)] = $placement;
+
+			$data = $response->getData();
+			switch ($data['state'] ?? null)
+			{
+				case 'close_unproven':
+					return self::unavailable('close_unproven', $key, code: self::ERROR_CLOSE_UNPROVEN)
+						->setData(['unprovenKey' => $key]);
+
+				case 'busy':
+					$blocked = true;
+					break;
+
+				case 'ready':
+					$placements[hash('sha256', $key)] = self::fingerprint($data['closed_outcome_unknown']);
+					break;
+
+				default:
+					return self::unavailable('readiness_invalid', $key);
+			}
 		}
-		if ($budget->remainingMs() <= 0)
+		if ($blocked || $budget->remainingMs() <= 0)
 		{
 			return null;
 		}
@@ -123,16 +179,38 @@ final class HistoricalEditConfirmation
 		{
 			return self::unavailable('confirmation_scope');
 		}
-		$key = null;
-		if ($budget->remainingMs() <= 0 || DocumentStateRepository::hasOpenTransaction()
-			|| DocumentStateRepository::holdsAnyLock())
+		if (DocumentStateRepository::hasOpenTransaction() || DocumentStateRepository::holdsAnyLock())
 		{
-			return self::unavailable('budget_expired', $key, busy: true);
+			return self::unavailable('precondition');
 		}
+		$key = null;
 		$pool = Application::getInstance()->getConnectionPool();
 		$pool->useMasterOnly(true);
+		$refuse = static function (
+			string $stage,
+			?string $key = null,
+			?Result $response = null,
+			bool $busy = false,
+			?\Throwable $exception = null,
+		) use ($token, $shortLink): Result {
+			$context = self::verifiedContext($token, $shortLink);
+			$code = match (true)
+			{
+				$context === null => self::ERROR_UNAVAILABLE,
+				$stage === 'close_unproven' => self::ERROR_CLOSE_UNPROVEN,
+				$busy => SessionRegistry::ERROR_CODE_BUSY,
+				default => self::ERROR_UNAVAILABLE,
+			};
+			$result = self::unavailable($stage, $key, $response, $code, $exception);
+
+			return $context === null ? $result : $result->setData(['verifiedContext' => $context]);
+		};
 		try
 		{
+			if ($budget->remainingMs() <= 0)
+			{
+				return $refuse('budget_expired');
+			}
 			$validate = function (File $file, array $census) use ($scope): bool {
 				return !$file->isDeleted() && $scope['expiresAt'] > time()
 					&& self::fileFingerprint($file) === $scope['file']
@@ -150,7 +228,7 @@ final class HistoricalEditConfirmation
 				{
 					if ($state === null && $this->repository->getByKey($censusKey) !== null)
 					{
-						return self::unavailable('confirmation_scope', $censusKey);
+						return $refuse('confirmation_scope', $censusKey);
 					}
 					$keys[$censusKey] = $scope['placements'][$hash];
 				}
@@ -159,12 +237,12 @@ final class HistoricalEditConfirmation
 			$file = File::loadById($scope['objectId']);
 			if (count($keys) !== count($scope['placements']) || $file === null || !$validate($file, $census))
 			{
-				return self::unavailable('confirmation_scope', $key);
+				return $refuse('confirmation_scope', $key);
 			}
 			$client = ProtocolClientFactory::create();
 			if (!($client instanceof RetainedRetirementClientInterface) || !$client->isTrustedTransport())
 			{
-				return self::unavailable('untrusted_transport', $key);
+				return $refuse('untrusted_transport', $key);
 			}
 			foreach ($keys as $key => $placement)
 			{
@@ -174,49 +252,82 @@ final class HistoricalEditConfirmation
 				}
 				if ($budget->remainingMs() <= 0)
 				{
-					return self::unavailable('budget_expired', $key, busy: true);
+					return $refuse('budget_expired', $key, busy: true);
 				}
-				$response = $client instanceof LegacyRecoveryClientInterface
-					? $client->getSavedStateWithClosedOutcome($key, $budget->deadlineForOpen())
-					: null;
-				if (self::placementFingerprint($response) === $placement || self::wasRetired($client, $key, $budget))
+				if (!$client instanceof LegacyRecoveryClientInterface)
+				{
+					return $refuse('placement_mismatch', $key);
+				}
+				$saved = $client->getSavedStateWithClosedOutcome($key, $budget->deadlineForOpen());
+				if (self::placementFingerprint($saved) === $placement)
 				{
 					continue;
 				}
-				$code = ($response?->getErrors()[0] ?? null)?->getCode();
-				if (in_array($code, ['vibeoffice_transport_unknown', 'vibeoffice_open_deadline', 408, 502, 503, 504], true))
+				if (self::isTemporaryFailure($saved))
 				{
-					return self::unavailable('saved_state_failed', $key, $response, busy: true);
+					return $refuse('saved_state_failed', $key, $saved, busy: true);
+				}
+				$empty = self::isEmptySavedState($saved);
+				if ((!$empty && !self::isVerifiedNotFound($saved)) || !$client instanceof SaveRecoveryClientInterface)
+				{
+					return $refuse('placement_mismatch', $key, $saved);
+				}
+				if ($budget->remainingMs() <= 0)
+				{
+					return $refuse('budget_expired', $key, busy: true);
+				}
+				$recovery = $client->getSaveRecovery($key, $budget->deadlineForOpen());
+				if (!$recovery->isSuccess())
+				{
+					return $refuse('save_recovery_failed', $key, $recovery, self::isTemporaryFailure($recovery));
+				}
+				$data = $recovery->getData();
+				$state = $data['state'] ?? null;
+				$reason = $data['reason'] ?? null;
+				if ($state === 'conflict' && $reason === 'document_key_retired')
+				{
+					continue;
 				}
 
-				return self::unavailable('placement_mismatch', $key);
+				// An empty successful read can also come from a busy snapshot lock.
+				return $refuse('placement_mismatch', $key, busy: $state === 'pending'
+					|| ($empty && $state === 'clear' && $reason === 'no_open_obligation'));
 			}
+
 			$retirements = [];
 			foreach (array_keys($keys) as $key)
 			{
 				if ($budget->remainingMs() <= self::RETIREMENT_WRITE_RESERVE_MS)
 				{
-					return self::unavailable('budget_expired', $key, busy: true);
+					return $refuse('budget_expired', $key, busy: true);
 				}
 				$deadline = $budget->deadlineForOpen() - self::RETIREMENT_WRITE_RESERVE_MS / 1000;
-				$retired = $client->retireRetained($key, $deadline);
-				$receipt = $retired->isSuccess() ? $retired->getData() : [];
+				$response = $client->retireRetained($key, $deadline);
+				$receipt = $response->isSuccess() ? $response->getData() : [];
 				$ids = $receipt['delivery_ids'] ?? null;
-				if (self::isVerifiedNotFound($retired) && $client instanceof LegacyRecoveryClientInterface)
+				if (self::isVerifiedNotFound($response) && $client instanceof LegacyRecoveryClientInterface)
 				{
-					$absent = $client->retireAbsent($key, $deadline);
-					$receipt = $absent->isSuccess() ? $absent->getData() : [];
+					if ($budget->remainingMs() <= self::RETIREMENT_WRITE_RESERVE_MS)
+					{
+						return $refuse('budget_expired', $key, busy: true);
+					}
+					$response = $client->retireAbsent($key, $deadline);
+					$receipt = $response->isSuccess() ? $response->getData() : [];
 					$platform = $receipt['platformInstanceId'] ?? null;
 					$expected = $this->repository->retirementAuthority()['platformId'] ?? null;
-					if (($receipt['settled_absent'] ?? null) === true
-						&& SignatureStatus::isPlatformInstanceId($platform) && ($expected === null || $platform === $expected))
-					{
-						$ids = [];
-					}
+					$ids = ($receipt['settled_absent'] ?? null) === true
+						&& SignatureStatus::isPlatformInstanceId($platform) && ($expected === null || $platform === $expected)
+						? [] : null;
+				}
+				if (!$response->isSuccess())
+				{
+					[$stage, $busy] = self::retirementFailure($response);
+
+					return $refuse($stage, $key, $response, $busy);
 				}
 				if (($receipt['host_doc_key'] ?? null) !== $key || !TerminalProof::validRetainedDeliveryIds($ids))
 				{
-					return self::unavailable('retirement_proof_failed', $key, $retired, true);
+					return $refuse('retirement_proof_failed', $key);
 				}
 				$retirements[$key] = $ids;
 			}
@@ -227,7 +338,7 @@ final class HistoricalEditConfirmation
 			{
 				$code = ($stored->getErrors()[0] ?? null)?->getCode();
 
-				return self::unavailable('proof_refused', $key, $stored, in_array($code, [
+				return $refuse('proof_refused', $key, $stored, in_array($code, [
 					SessionRegistry::ERROR_CODE_BUSY, 'vibeoffice_lock_timeout',
 				], true));
 			}
@@ -239,24 +350,60 @@ final class HistoricalEditConfirmation
 				}
 			}
 
-			return (new Result())->setData([
-				'objectId' => $scope['objectId'],
-				'attachedId' => $scope['access']['context']['attachedObjectId'],
-				'externalLinkId' => $scope['access']['sourceType'] === 'external' ? $scope['access']['sourceId'] : null,
-			]);
+			return (new Result())->setData(self::contextFromScope($scope));
 		}
 		catch (OpeningBudgetExpired)
 		{
-			return self::unavailable('budget_expired', $key, busy: true);
+			return $refuse('budget_expired', $key, busy: true);
 		}
 		catch (\Throwable $exception)
 		{
-			return self::unavailable('exception', $key, exception: $exception);
+			return $refuse('exception', $key, exception: $exception);
 		}
 		finally
 		{
 			$pool->useMasterOnly(false);
 		}
+	}
+
+	private static function verifiedContext(string $token, ?ShortLinkOpening $shortLink): ?array
+	{
+		try
+		{
+			$scope = self::readToken($token);
+			if ($scope === null || !self::matchesShortLink($scope, $shortLink))
+			{
+				return null;
+			}
+			$file = File::loadById($scope['objectId']);
+			if ($file === null || $file->isDeleted()
+				|| !(new SharedEditingAccess())->revalidate($file, $scope['access'])->isSuccess()
+				|| $scope['expiresAt'] <= time())
+			{
+				return null;
+			}
+
+			$context = self::contextFromScope($scope);
+			if ($shortLink !== null)
+			{
+				$context['externalLinkId'] = (int)$shortLink->getExternalLink()->getId();
+			}
+
+			return $context;
+		}
+		catch (\Throwable)
+		{
+			return null;
+		}
+	}
+
+	private static function contextFromScope(array $scope): array
+	{
+		return [
+			'objectId' => $scope['objectId'],
+			'attachedId' => $scope['access']['context']['attachedObjectId'],
+			'externalLinkId' => $scope['access']['sourceType'] === 'external' ? $scope['access']['sourceId'] : null,
+		];
 	}
 
 	public static function tokenFromResult(Result $result): ?string
@@ -314,7 +461,30 @@ final class HistoricalEditConfirmation
 			return null;
 		}
 
-		return hash('sha256', Json::encode([$recovery['editor_key'], $recovery['rev']]));
+		return self::fingerprint($recovery);
+	}
+
+	private static function fingerprint(?array $placement): ?string
+	{
+		return $placement === null ? null : hash('sha256', Json::encode([$placement['editor_key'], $placement['rev']]));
+	}
+
+	private static function isEmptySavedState(Result $response): bool
+	{
+		$data = $response->getData();
+
+		return $response->isSuccess() && ($data['ready'] ?? null) === false
+			&& ($data['reopen_from_host'] ?? false) === false
+			&& array_key_exists('editor_key', $data) && $data['editor_key'] === null
+			&& array_key_exists('rev', $data) && $data['rev'] === null
+			&& !array_key_exists('recovery', $data);
+	}
+
+	private static function isTemporaryFailure(Result $response): bool
+	{
+		$code = ($response->getErrors()[0] ?? null)?->getCode();
+
+		return in_array($code, ['vibeoffice_transport_unknown', 'vibeoffice_open_deadline', 408, 502, 503, 504], true);
 	}
 
 	private static function isVerifiedNotFound(Result $result): bool
@@ -326,21 +496,37 @@ final class HistoricalEditConfirmation
 			&& ($data['httpStatus'] ?? null) === 404 && ($data['platformCode'] ?? null) === 'not_found';
 	}
 
-	private static function wasRetired(
-		RetainedRetirementClientInterface $client,
-		string $key,
-		OpeningBudget $budget,
-	): bool
+	/** @return array{string, bool} */
+	private static function retirementFailure(Result $response): array
 	{
-		if (!($client instanceof SaveRecoveryClientInterface) || $budget->remainingMs() <= 0)
+		$data = ($response->getErrors()[0] ?? null)?->getCustomData();
+		if (($data['responseVerified'] ?? null) === true && ($data['httpStatus'] ?? null) === 409)
 		{
-			return false;
+			if (($data['platformCode'] ?? null) === 'room_not_absent')
+			{
+				return ['room_not_absent', false];
+			}
+			if (($data['platformCode'] ?? null) === 'retirement_not_ready'
+				&& ($data['retirementEnvelopeValid'] ?? null) === true)
+			{
+				if (($data['retirementReasonState'] ?? null) === 'missing')
+				{
+					return ['retirement_proof_failed', true];
+				}
+				if (($data['retirementReasonState'] ?? null) === 'known')
+				{
+					return match ($data['platformReason'])
+					{
+						'close_unproven' => ['close_unproven', false],
+						'state_changed' => ['state_changed', false],
+						'busy' => ['retirement_proof_failed', true],
+						default => ['retirement_proof_failed', false],
+					};
+				}
+			}
 		}
-		$response = $client->getSaveRecovery($key, $budget->deadlineForOpen());
-		$data = $response->isSuccess() ? $response->getData() : [];
 
-		// A retry still needs the signed POST receipt before changing any local generation.
-		return ($data['state'] ?? null) === 'conflict' && ($data['reason'] ?? null) === 'document_key_retired';
+		return ['retirement_proof_failed', self::isTemporaryFailure($response)];
 	}
 
 	private static function readToken(string $token): ?array
@@ -401,7 +587,7 @@ final class HistoricalEditConfirmation
 		string $stage,
 		?string $key = null,
 		?Result $response = null,
-		bool $busy = false,
+		string $code = self::ERROR_UNAVAILABLE,
 		?\Throwable $exception = null,
 	): Result
 	{
@@ -409,7 +595,7 @@ final class HistoricalEditConfirmation
 
 		return (new Result())->addError(new Error(
 			'Editing recovery is unavailable.',
-			$busy ? SessionRegistry::ERROR_CODE_BUSY : 'vibeoffice_historical_confirmation_unavailable',
+			$code,
 		));
 	}
 

@@ -30,6 +30,7 @@ use Bitrix\AI\SharePrompt\Service\OwnerOptionService;
 use Bitrix\AI\SharePrompt\Service\OwnerService;
 use Bitrix\AI\SharePrompt\Service\PromptService;
 use Bitrix\AI\SharePrompt\Service\ShareService;
+use Bitrix\Main\Application;
 use Bitrix\Main\Engine\Controller;
 use Bitrix\Main\Loader;
 use Bitrix\Main\ArgumentException;
@@ -128,31 +129,39 @@ class Prompt extends Controller
 	): array
 	{
 		$requestDTO = $request->getData($this->request, $this->getCurrentUser());
-		$promptCreateResult = $promptService->createPrompt($requestDTO);
 		$event = new SaveAnalyticEvent(
 			$requestDTO->analyticCategoryData,
 			$requestDTO->shareType
 		);
 
-		if (!$promptCreateResult->isSuccess())
+		$connection = Application::getConnection();
+		$connection->startTransaction();
+		try
 		{
+			$result = $promptService->createPrompt($requestDTO);
+			if ($result->isSuccess())
+			{
+				$requestDTO->promptId = $result->getId();
+				$result = $shareService->create($requestDTO);
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+
+		if (!$result->isSuccess())
+		{
+			$connection->rollbackTransaction();
 			$event->send(Status::ERROR, $requestDTO->userCreatorId);
-			$this->addErrors($promptCreateResult->getErrors());
+			$this->addErrors($result->getErrors());
 
 			return [];
 		}
 
-		$requestDTO->promptId = $promptCreateResult->getId();
-
-		$shareCreateResult = $shareService->create($requestDTO);
-		if (!$shareCreateResult->isSuccess())
-		{
-			$event->send(Status::ERROR, $requestDTO->userCreatorId);
-			$this->addErrors($shareCreateResult->getErrors());
-
-			return [];
-		}
-
+		$connection->commitTransaction();
 		$event->send(Status::SUCCESS, $requestDTO->userCreatorId);
 
 		return [
@@ -179,28 +188,41 @@ class Prompt extends Controller
 	): void
 	{
 		$requestDTO = $request->getData($this->request, $this->getCurrentUser());
-		$updateResult = $promptService->savePrompt($requestDTO);
 		$event = new EditAnalyticEvent(Category::LIST, $requestDTO->shareType);
+		$connection = Application::getConnection();
+		$connection->startTransaction();
 
-		if (!$updateResult->isSuccess())
+		try
 		{
+			$result = $promptService->savePrompt($requestDTO);
+			if ($result->isSuccess())
+			{
+				$shareService->deleteSharingForChange($requestDTO->promptId);
+				$result = $shareService->create($requestDTO);
+			}
+
+			if ($result->isSuccess())
+			{
+				$ownerService->unsetDeletedFlagsForUsers($requestDTO->usersIdsInAccessCodes, $requestDTO->promptId);
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			$connection->rollbackTransaction();
+
+			throw $exception;
+		}
+
+		if (!$result->isSuccess())
+		{
+			$connection->rollbackTransaction();
 			$event->send(Status::ERROR, $requestDTO->userCreatorId);
+			$this->addErrors($result->getErrors());
 
 			return;
 		}
 
-		$shareService->deleteSharingForChange($requestDTO->promptId);
-		$createResult = $shareService->create($requestDTO);
-
-		if (!$createResult->isSuccess())
-		{
-			$event->send(Status::ERROR, $requestDTO->userCreatorId);
-
-			return;
-		}
-
-		$ownerService->unsetDeletedFlagsForUsers($requestDTO->usersIdsInAccessCodes, $requestDTO->promptId);
-
+		$connection->commitTransaction();
 		$event->send(Status::SUCCESS, $requestDTO->userCreatorId);
 	}
 

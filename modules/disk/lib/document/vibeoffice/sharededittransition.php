@@ -206,15 +206,58 @@ final class SharedEditTransition
 					? null
 					: $confirmation->offer($freshFile, $historical, $census, $client, $budget, $access);
 
-				// A final callback may settle some or all of these keys during the platform probes.
-				$unsettled = $historical;
-				$fresh = $this->repository->getOldEditCensus($realObjectId, $budget);
-				$verified = $this->verifyStates($fresh, $budget, $unsettled);
-				if ($verified->isSuccess() && $unsettled === [])
+				$unprovenKey = $offer?->getData()['unprovenKey'] ?? null;
+				if ($unprovenKey !== null)
 				{
-					return $verified;
+					$offer->setData([]);
 				}
-				if ($verified->isSuccess() && $offer !== null && $unsettled === $historical)
+				$isUnavailable = $offer?->getErrorCollection()->getErrorByCode(
+					HistoricalEditConfirmation::ERROR_UNAVAILABLE,
+				) !== null;
+				$preserveOffer = $unprovenKey !== null || $isUnavailable;
+				try
+				{
+					if ($preserveOffer && $budget->remainingMs() <= 0)
+					{
+						return $offer;
+					}
+					// A final callback may settle some or all of these keys during the platform probes.
+					$unsettled = $historical;
+					$fresh = $this->repository->getOldEditCensus($realObjectId, $budget);
+					$verified = $this->verifyStates($fresh, $budget, $unsettled);
+					if ($preserveOffer && $budget->remainingMs() <= 0)
+					{
+						return $offer;
+					}
+					if ($verified->isSuccess() && $unsettled === [])
+					{
+						return $verified;
+					}
+					if ($unprovenKey !== null)
+					{
+						$state = $fresh['states'][$unprovenKey] ?? null;
+						$stillUnsettled = array_key_exists($unprovenKey, $fresh['states']) && ($state === null
+							|| (SharedSessionScope::version($state) === 0 && !$this->isSettled(
+								$state, $fresh['localDebt'][$unprovenKey] ?? false,
+								$fresh['localOpenTrace'][$unprovenKey] ?? false, $budget,
+							)));
+						if ($stillUnsettled || $budget->remainingMs() <= 0)
+						{
+							return $offer;
+						}
+					}
+				}
+				catch (OpeningBudgetExpired $exception)
+				{
+					if ($preserveOffer)
+					{
+						return $offer;
+					}
+					throw $exception;
+				}
+
+				if ($offer !== null && ($isUnavailable
+					|| ($unprovenKey === null && $verified->isSuccess() && $unsettled === $historical)))
 				{
 					return $offer;
 				}

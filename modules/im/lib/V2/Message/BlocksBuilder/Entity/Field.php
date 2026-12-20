@@ -27,4 +27,5 @@ enum Field: string
 	case IsService = 'isService';
 	case Footer = 'footer';
 	case FooterSpacing = 'footerSpacing';
+	case Action = 'action';
 }

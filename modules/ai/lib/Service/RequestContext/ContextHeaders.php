@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace Bitrix\AI\Service\RequestContext;
 
+use Bitrix\AI\Public\Service\PortalMemberId;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\DB\Connection;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Diag;
 use Bitrix\Main\Engine\UrlManager;
-use Bitrix\Main\Loader;
 use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\JWT;
 
@@ -46,11 +47,22 @@ final class ContextHeaders
 	public const FEATURE_MAX_LENGTH = 64;
 
 	/**
-	 * Outcome of the initialization attempt of this process: null until it was made, then the secret
-	 * or '' when it gave nothing. An attempt costs a wait on the lock and two queries, and every
-	 * outbound request of the hit would otherwise pay them again to reach the same answer.
+	 * Pause after a failed initialization before the next attempt under the lock. Long enough to spare
+	 * the outbound requests of a hit the wait on the lock, short enough for a long-lived process.
+	 */
+	private const SECRET_INIT_RETRY_SECONDS = 60;
+
+	/**
+	 * Secret found past the option by this process: null until one was found. Only a found secret is
+	 * remembered — a failure must not leave a long-lived process without context until its end.
 	 */
 	private static ?string $initOutcome = null;
+
+	/**
+	 * Time of the last failed initialization of this process, null when there was none. Within the
+	 * pause a request only rereads the table: a concurrent winner may have written the secret.
+	 */
+	private static ?int $initFailedAt = null;
 
 	/**
 	 * Attaches the context headers to a client and reports the service class of the call.
@@ -67,11 +79,12 @@ final class ContextHeaders
 		CallType $callType,
 		string $feature,
 		?int $userId = null,
+		?BizprocContext $bizprocContext = null,
 	): ServiceClass
 	{
 		try
 		{
-			return self::attachTo($httpClient, $callType, $feature, $userId);
+			return self::attachTo($httpClient, $callType, $feature, $userId, $bizprocContext);
 		}
 		catch (\Throwable $exception)
 		{
@@ -90,6 +103,7 @@ final class ContextHeaders
 		CallType $callType,
 		string $feature,
 		?int $userId,
+		?BizprocContext $bizprocContext,
 	): ServiceClass
 	{
 		// Order here is part of the contract, not layout: the label follows from the arguments
@@ -114,7 +128,7 @@ final class ContextHeaders
 			return $serviceClass;
 		}
 
-		$token = self::issueToken($secret, $serviceClass, $userId);
+		$token = self::issueToken($secret, $serviceClass, $userId, $bizprocContext);
 		if ($token === null)
 		{
 			return $serviceClass;
@@ -137,7 +151,12 @@ final class ContextHeaders
 		return $serviceClass;
 	}
 
-	private static function issueToken(string $secret, ServiceClass $serviceClass, ?int $userId): ?string
+	private static function issueToken(
+		string $secret,
+		ServiceClass $serviceClass,
+		?int $userId,
+		?BizprocContext $bizprocContext,
+	): ?string
 	{
 		$issuedAt = time();
 		$claims = [
@@ -149,10 +168,36 @@ final class ContextHeaders
 			'portalDomain' => self::getPortalDomain(),
 			'priority' => $serviceClass->claim,
 		];
+		if ($bizprocContext !== null)
+		{
+			$claims['bp'] = (object)$bizprocContext->toArray();
+		}
 
 		try
 		{
-			return JWT::encode($claims, $secret, 'HS256');
+			$token = JWT::encode($claims, $secret, 'HS256');
+			if ($bizprocContext !== null)
+			{
+				foreach (['nodeId', 'templateId'] as $field)
+				{
+					if (strlen($token) <= self::MAX_TOKEN_BYTES)
+					{
+						return $token;
+					}
+
+					unset($claims['bp']->{$field});
+					$token = JWT::encode($claims, $secret, 'HS256');
+				}
+
+				if (strlen($token) > self::MAX_TOKEN_BYTES)
+				{
+					unset($claims['bp']);
+					self::log('warning', 'BP context dropped: token too long');
+					$token = JWT::encode($claims, $secret, 'HS256');
+				}
+			}
+
+			return $token;
 		}
 		catch (\Throwable $exception)
 		{
@@ -184,19 +229,64 @@ final class ContextHeaders
 			return self::$initOutcome;
 		}
 
+		if (self::$initFailedAt !== null)
+		{
+			$secret = self::rereadSecretAfterFailure();
+			if ($secret !== '')
+			{
+				return self::rememberSecret($secret);
+			}
+
+			if (time() - self::$initFailedAt < self::SECRET_INIT_RETRY_SECONDS)
+			{
+				return '';
+			}
+		}
+
 		try
 		{
-			self::$initOutcome = self::initSecret();
+			$secret = self::initSecret();
 		}
 		catch (\Throwable $exception)
 		{
-			self::$initOutcome = '';
+			$secret = '';
 
 			// The secret must not reach the log, so only the class of failure is reported.
 			self::log('error', 'secret init failed', ['type' => $exception::class]);
 		}
 
-		return self::$initOutcome;
+		if ($secret === '')
+		{
+			self::$initFailedAt = time();
+
+			return '';
+		}
+
+		return self::rememberSecret($secret);
+	}
+
+	private static function rememberSecret(string $secret): string
+	{
+		self::$initOutcome = $secret;
+		self::$initFailedAt = null;
+
+		return $secret;
+	}
+
+	/**
+	 * A single cheap query without the lock. Its failure is not logged: the attempt under the lock that
+	 * follows the pause reports a broken database anyway, and here it would repeat on every request.
+	 */
+	private static function rereadSecretAfterFailure(): string
+	{
+		try
+		{
+			return self::readSecretUncached(Application::getInstance()->getConnection());
+		}
+		catch (\Throwable)
+		{
+			return '';
+		}
 	}
 
 	/**
@@ -282,19 +372,23 @@ final class ContextHeaders
 	}
 
 	/**
-	 * Portal identity in the outside world. Absent in a boxed install — the portal domain
-	 * stays the only carrier of identity there.
+	 * Portal identity in the outside world. Empty in a boxed install while the BoxPortalMemberId
+	 * flag is off — the portal domain stays the only carrier of identity there.
 	 */
 	private static function getMemberId(): string
 	{
-		if (!Loader::includeModule('bitrix24') || !class_exists(\CBitrix24::class))
+		try
 		{
+			return ServiceLocator::getInstance()->get(PortalMemberId::class)->get();
+		}
+		catch (\Throwable $exception)
+		{
+			// The identity is one claim of the token, not a condition of it: the token goes out with
+			// an empty issuer, as it does on a portal that has no member id at all.
+			self::log('error', 'member id skipped: unexpected failure', ['type' => $exception::class]);
+
 			return '';
 		}
-
-		$memberId = \CBitrix24::getMemberId();
-
-		return is_string($memberId) ? $memberId : '';
 	}
 
 	/**

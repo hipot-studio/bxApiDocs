@@ -5,6 +5,8 @@ namespace Bitrix\Disk\Integration;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Internals\FileHelper;
+use Bitrix\Disk\TypeFile;
+use Bitrix\Disk\View;
 use Bitrix\Disk\Uf\BlogPostCommentConnector;
 use Bitrix\Disk\Uf\BlogPostConnector;
 use Bitrix\Main\Application;
@@ -146,34 +148,128 @@ class TransformerManager implements InterfaceCallback
 	 */
 	public static function transformToView(File $file)
 	{
-		$fileExtension = mb_strtolower($file->getExtension());
-		$view = $file->getView();
-
-		if(!Loader::includeModule('transformer'))
+		$transformation = static::buildViewTransformation($file);
+		if ($transformation === null)
 		{
 			return false;
 		}
 
-		$transformFormats = array($view->getPreviewExtension());
-		$transformParams = array('id' => $file->getId(), 'fileId' => $file->getFileId(), 'queue' => \Bitrix\Main\UI\Viewer\Transformation\TransformerManager::QUEUE_NAME);
-		$viewExtension = $view->getViewExtension();
-		if($view::isAlwaysTransformToViewFormat())
+		$result = $transformation['transformer']->transform(
+			(int)$file->getFileId(),
+			$transformation['formats'],
+			self::MODULE_ID,
+			[self::className(), CallbackHandler::class],
+			$transformation['params'],
+		);
+
+		return $result->isSuccess();
+	}
+
+	/**
+	 * Transformer, formats and params of the conversion the viewer orders for the file. A command with the same
+	 * file, formats and params is deduplicated by the transformer, so every caller has to build them here.
+	 *
+	 * @param File $file
+	 * @param int|null $bFileId b_file of a version other than the current one.
+	 * @param string|null $name Name of that version: it decides the kind of the conversion.
+	 * @return array{transformer: FileTransformer, formats: string[], params: array}|null
+	 */
+	public static function buildViewTransformation(File $file, ?int $bFileId = null, ?string $name = null): ?array
+	{
+		if (!Loader::includeModule('transformer'))
+		{
+			return null;
+		}
+
+		if ($name === null)
+		{
+			$fileExtension = mb_strtolower($file->getExtension());
+			$view = $file->getView();
+		}
+		else
+		{
+			$fileExtension = mb_strtolower(getFileExtension($name));
+			$view = static::getViewByName($name);
+		}
+
+		$transformFormats = [$view::getPreviewExtension()];
+		$transformParams = [
+			'id' => $file->getId(),
+			'fileId' => $bFileId ?? $file->getFileId(),
+			'queue' => \Bitrix\Main\UI\Viewer\Transformation\TransformerManager::QUEUE_NAME,
+		];
+		$viewExtension = $view::getViewExtension();
+		if ($view::isAlwaysTransformToViewFormat())
 		{
 			$transformFormats[] = $viewExtension;
 		}
-		elseif($fileExtension != $viewExtension && !in_array($fileExtension, $view::getAlternativeExtensions()))
+		elseif ($fileExtension != $viewExtension && !in_array($fileExtension, $view::getAlternativeExtensions()))
 		{
 			$transformFormats[] = $viewExtension;
 		}
 
 		$transformer = static::getTransformerByFormat($viewExtension);
-		if($transformer)
+		if (!$transformer)
 		{
-			$result = $transformer->transform((int)$file->getFileId(), $transformFormats, self::MODULE_ID, [self::className(), CallbackHandler::class], $transformParams);
-			return($result->isSuccess());
+			return null;
 		}
 
-		return false;
+		return [
+			'transformer' => $transformer,
+			'formats' => $transformFormats,
+			'params' => $transformParams,
+		];
+	}
+
+	/**
+	 * Transformer, formats and params of a picture alone, for a document the viewer does not convert
+	 * (xml, epub, office templates and others): the transformer makes the jpg from the source itself.
+	 *
+	 * @param File $file
+	 * @param int|null $bFileId b_file of a version other than the current one.
+	 * @return array{transformer: FileTransformer, formats: string[], params: array}|null
+	 */
+	public static function buildPictureTransformation(File $file, ?int $bFileId = null): ?array
+	{
+		if (!Loader::includeModule('transformer'))
+		{
+			return null;
+		}
+
+		$transformer = static::getTransformerByFormat(View\Document::getViewExtension());
+		if (!$transformer)
+		{
+			return null;
+		}
+
+		return [
+			'transformer' => $transformer,
+			'formats' => [View\Document::getPreviewExtension()],
+			'params' => [
+				'id' => $file->getId(),
+				'fileId' => $bFileId ?? $file->getFileId(),
+				'queue' => \Bitrix\Main\UI\Viewer\Transformation\TransformerManager::QUEUE_NAME,
+			],
+		];
+	}
+
+	/**
+	 * @param string $name
+	 * @return class-string<View\Base>
+	 */
+	protected static function getViewByName(string $name): string
+	{
+		if (TypeFile::isDocument($name))
+		{
+			return View\Document::class;
+		}
+
+		if (TypeFile::isVideo($name))
+		{
+			return View\Video::class;
+		}
+
+		return View\Base::class;
 	}
 
 	/**

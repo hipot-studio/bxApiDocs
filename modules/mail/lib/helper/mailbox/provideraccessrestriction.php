@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Mail\Helper\Mailbox;
 
-use Bitrix\Main\Config\Option;
+use Bitrix\Mail\Public\Features\ProviderRestrictionNoticeFeature;
+use Bitrix\Main\Config\Feature;
 
 final class ProviderAccessRestriction
 {
@@ -23,7 +24,7 @@ final class ProviderAccessRestriction
 
 	public static function isFeatureEnabled(): bool
 	{
-		return Option::get('mail', self::FEATURE_OPTION_NAME, 'Y') === 'Y';
+		return Feature::isEnabled(ProviderRestrictionNoticeFeature::class);
 	}
 
 	/**

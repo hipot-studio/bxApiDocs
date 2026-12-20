@@ -77,6 +77,11 @@ class RoleSync extends BaseSync
 		}
 
 		[$fields, $translateNames, $translateDescriptions] = $this->getDataFromFields($fields);
+		$storageResult = $this->checkStorage($fields, $translateNames, $translateDescriptions);
+		if (!$storageResult->isSuccess())
+		{
+			return $storageResult;
+		}
 
 		$fields['EDITOR_ID'] = $editorId;
 		$fields['DATE_MODIFY'] = (new DateTime())->toUserTime();
@@ -126,6 +131,41 @@ class RoleSync extends BaseSync
 		}
 
 		return $this->update($roleInDB['ID'], $fields);
+	}
+
+	/**
+	 * Validates the texts before the first write: translations are replaced before the role row,
+	 * so a translation that does not fit must not delete the stored ones.
+	 */
+	protected function checkStorage(
+		array $fields,
+		array $translateNames,
+		array $translateDescriptions
+	): UpdateResult
+	{
+		$result = new UpdateResult();
+		$entity = RoleTable::getEntity();
+		foreach (['INSTRUCTION', 'DEFAULT_NAME', 'DEFAULT_DESCRIPTION'] as $fieldName)
+		{
+			if (array_key_exists($fieldName, $fields))
+			{
+				$entity->getField($fieldName)->validateValue($fields[$fieldName], null, $fields, $result);
+			}
+		}
+
+		$translations = [
+			[RoleTranslateNameTable::getEntity()->getField('TEXT'), $translateNames],
+			[RoleTranslateDescriptionTable::getEntity()->getField('TEXT'), $translateDescriptions],
+		];
+		foreach ($translations as [$field, $texts])
+		{
+			foreach ($texts as $lang => $text)
+			{
+				$field->validateValue($text, null, ['LANG' => $lang, 'TEXT' => $text], $result);
+			}
+		}
+
+		return $result;
 	}
 
 	protected function getDataFromFields(array $fields): array

@@ -51,7 +51,7 @@ final class MailboxAvatarUploaderController extends UploaderController
 		return $this->uploadContract->getConfiguration();
 	}
 
-	public function canUpload(?UploadRequest $uploadRequest = null): bool|CanUploadResult
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		$code = $this->getAccessError() ?? $this->uploadContract->validate($uploadRequest);
 		if ($code === null)

@@ -34,7 +34,7 @@ class Users
 				$query['page_size'] = $pageSize;
 			}
 
-			$query = Main\Web\Json::encode($query);
+			$query = rawurlencode(Main\Web\Json::encode($query));
 			$url .= '?q=' . $query;
 		}
 
@@ -70,7 +70,7 @@ class Users
 				],
 			],
 		];
-		$query = Main\Web\Json::encode($query);
+		$query = rawurlencode(Main\Web\Json::encode($query));
 		$url = self::USERS_API_LINK . '?q=' . $query;
 
 		return $this->connector->get($url);

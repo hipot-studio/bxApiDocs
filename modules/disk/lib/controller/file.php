@@ -12,9 +12,11 @@ use Bitrix\Disk\Internal\Service\HtmlViewerService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SessionService;
 use Bitrix\Disk\Internal\Service\HtmlEditor\SessionState;
 use Bitrix\Disk\Internal\Service\HtmlEditor\AiLockService;
-use Bitrix\Disk\Internal\Service\HtmlEditor\SourceResolver;
+use Bitrix\Disk\Internal\Service\HtmlEditor\AvailabilityService;
+use Bitrix\Disk\Internal\Service\UnifiedLink\BaseObjectResolver;
 use Bitrix\Disk\Internal\Service\HtmlEditor\StoredHtmlReader;
 use Bitrix\Disk\Internal\Service\MarkdownRenderService;
+use Bitrix\Disk\Internal\Service\Thumbnail\VideoFrameAcceptor;
 use Bitrix\Disk\Internal\Service\TiffPreviewService;
 use Bitrix\Disk\Internals\Engine;
 use Bitrix\Disk\Internals\Error\Error;
@@ -74,6 +76,16 @@ class File extends BaseObject
 		$configureActions['showTiffPreview']['+prefilters'][] = new Main\Engine\ActionFilter\HttpMethod([
 			Main\Engine\ActionFilter\HttpMethod::METHOD_GET,
 		]);
+		$configureActions['attachVideoFrame'] = [
+			'-prefilters' => [
+				Main\Engine\ActionFilter\HttpMethod::class,
+			],
+			'+prefilters' => [
+				new Main\Engine\ActionFilter\HttpMethod([
+					Main\Engine\ActionFilter\HttpMethod::METHOD_POST,
+				]),
+			],
+		];
 		foreach ([
 			'acquireHtmlEditingSession',
 			'finishHtmlEditingSession',
@@ -96,30 +108,17 @@ class File extends BaseObject
 		?string $uniqueCode = null,
 	): ?array
 	{
-		$realFile = $file->getRealObject();
-		$shouldCheckUnifiedLink = $realFile instanceof Disk\File
-			&& $this->hasMatchingUniqueCode($realFile, $uniqueCode)
-		;
-		$sourceResult = (new SourceResolver())->resolve(
-			$file,
-			(int)$this->getCurrentUser()->getId(),
-			$attachedObjectId,
-			$shouldCheckUnifiedLink,
-		);
-		if (!$sourceResult->isSuccess())
+		$opening = $this->getHtmlEditingOpening($file, $attachedObjectId, $uniqueCode);
+		if ($opening === null)
 		{
-			$this->addErrors($sourceResult->getErrors());
-
 			return null;
 		}
+		[$realFile, $securityContext, $attachedObject, $shouldCheckUnifiedLink] = $opening;
 
-		$source = $sourceResult->getData();
-		/** @var Disk\File $realFile */
-		$realFile = $source['file'];
 		$result = (new SessionService())->acquire(
 			$realFile,
-			$source['securityContext'],
-			$source['attachedObject'],
+			$securityContext,
+			$attachedObject,
 			$shouldCheckUnifiedLink,
 		);
 		if (!$result->isSuccess())
@@ -143,23 +142,12 @@ class File extends BaseObject
 		bool $includeHistorySnapshot = false,
 	): ?array
 	{
-		$realFile = $file->getRealObject();
-		$shouldCheckUnifiedLink = $realFile instanceof Disk\File
-			&& $this->hasMatchingUniqueCode($realFile, $uniqueCode);
-		$source = (new SourceResolver())->resolve(
-			$file,
-			(int)$this->getCurrentUser()->getId(),
-			$attachedObjectId,
-			$shouldCheckUnifiedLink,
-		);
-		if (!$source->isSuccess())
+		$opening = $this->getHtmlEditingOpening($file, $attachedObjectId, $uniqueCode);
+		if ($opening === null)
 		{
-			$this->addErrors($source->getErrors());
-
 			return null;
 		}
-		$resolved = $source->getData();
-		$realFile = $resolved['file'];
+		[$realFile, $securityContext, , $shouldCheckUnifiedLink] = $opening;
 		if (!Configuration::isEnabledHtmlEditor())
 		{
 			$this->addError(new Main\Error('feature_disabled', 'feature_disabled'));
@@ -176,7 +164,11 @@ class File extends BaseObject
 		if ($sessionHash !== null)
 		{
 			$state = (new SessionService())->getOwnedState(
-				$realFile, $resolved['securityContext'], $sessionHash, $attachedObjectId, $shouldCheckUnifiedLink,
+				$realFile,
+				$securityContext,
+				$sessionHash,
+				$attachedObjectId,
+				$shouldCheckUnifiedLink,
 			);
 			if (!$state->isSuccess())
 			{
@@ -403,6 +395,28 @@ class File extends BaseObject
 		return [];
 	}
 
+	/**
+	 * The first frame of a video the browser of its uploader has taken. A refused frame is not an error:
+	 * the file keeps its icon until the background thumbnail comes.
+	 */
+	/**
+	 * @param int $size size of the uploaded video the frame is taken from: the frame of a replaced content is refused
+	 */
+	public function attachVideoFrameAction(Disk\File $file, int $size = 0): array
+	{
+		$frame = $this->request->getFile('frame');
+		$result = ServiceLocator::getInstance()->get(VideoFrameAcceptor::class)->accept(
+			$file,
+			(int)$this->getCurrentUser()?->getId(),
+			is_array($frame) ? $frame : [],
+			$size,
+		);
+
+		return [
+			'accepted' => $result->isSuccess(),
+		];
+	}
+
 	public function showImageAction(Disk\File $file, $width = 0, $height = 0, $exact = null)
 	{
 		$fileName = $file->getName();
@@ -483,12 +497,49 @@ class File extends BaseObject
 		);
 	}
 
-	private function hasMatchingUniqueCode(Disk\File $file, ?string $uniqueCode): bool
+	/** @return array{Disk\File, Disk\Security\SecurityContext, ?Disk\AttachedObject, bool}|null */
+	private function getHtmlEditingOpening(Disk\File $file, ?int $attachedObjectId, ?string $uniqueCode): ?array
 	{
-		return $uniqueCode !== null
-			&& $uniqueCode !== ''
-			&& hash_equals((string)$file->getUniqueCode(), $uniqueCode)
+		$realFile = $file->getRealObject();
+		if (!$realFile instanceof Disk\File)
+		{
+			$this->addError(new Main\Error('access_denied', 'access_denied'));
+
+			return null;
+		}
+
+		$attachedObject = $attachedObjectId === null
+			? null
+			: BaseObjectResolver::resolveAttachedObject($realFile, Disk\AttachedObject::loadById($attachedObjectId, ['OBJECT']))
 		;
+		if ($attachedObjectId !== null && $attachedObject === null)
+		{
+			$this->addError(new Main\Error('access_denied', 'access_denied'));
+
+			return null;
+		}
+		if ($attachedObject?->isSpecificVersion())
+		{
+			$code = 'historical_version_not_editable';
+			$this->addError(new Main\Error($code, $code));
+
+			return null;
+		}
+
+		$linkedFile = $uniqueCode !== null && $uniqueCode !== '' ? Disk\File::loadByUniqueCode($uniqueCode) : null;
+		$shouldCheckUnifiedLink = $linkedFile !== null && (int)$linkedFile->getId() === (int)$realFile->getId();
+		$securityContext = $realFile->getStorage()?->getSecurityContext(
+			(int)$this->getCurrentUser()->getId(),
+			$shouldCheckUnifiedLink,
+		);
+		if ($securityContext === null || !(new AvailabilityService())->canEdit($realFile, $securityContext, $attachedObject))
+		{
+			$this->addError(new Main\Error('access_denied', 'access_denied'));
+
+			return null;
+		}
+
+		return [$realFile, $securityContext, $attachedObject, $shouldCheckUnifiedLink];
 	}
 
 	public function showMarkdownAction(Disk\File $file): ?array
@@ -627,15 +678,21 @@ class File extends BaseObject
 		}
 
 		$rightsManager = Driver::getInstance()->getRightsManager();
-		if (!$rightsManager->isValidTaskName($taskName))
+		if (!$rightsManager->isValidSharingTaskName($taskName))
 		{
 			$this->addError(new Error('Invalid task name'));
 
 			return null;
 		}
 
-		$maxTaskName = $rightsManager->getPseudoMaxTaskByObjectForUser($file, $currentUserId);
-		if ($rightsManager->pseudoCompareTaskName($taskName, $maxTaskName) > 0)
+		// the same ceiling the access window offers: whoever may change rights may grant any level
+		if (
+			!$file->canChangeRights($securityContext)
+			&& $rightsManager->pseudoCompareTaskName(
+				$taskName,
+				$rightsManager->getPseudoMaxTaskByObjectForUser($file, $currentUserId),
+			) > 0
+		)
 		{
 			$this->addError(new Error(Loc::getMessage('DISK_ERROR_MESSAGE_DENIED')));
 

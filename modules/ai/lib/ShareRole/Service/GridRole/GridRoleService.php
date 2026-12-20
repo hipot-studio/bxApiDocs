@@ -75,14 +75,17 @@ class GridRoleService
 			$this->gridRoleRepository->getAvailableRolesForGrid($userId, $params)
 		);
 
-		if (empty($params->filter->roleIds) || empty($params->filter->share))
+		if (
+			empty($params->filter->roleIds)
+			|| (empty($params->filter->share) && empty($params->filter->shareAccessCodes))
+		)
 		{
 			return;
 		}
 
 		$params->filter->roleIds = $this->getIdsFromList(
 			$this->gridRoleRepository->getAvailableRolesForGridWithUserInShare(
-				$params->filter->share, $params->filter->roleIds
+				$params->filter->share, $params->filter->roleIds, $params->filter->shareAccessCodes
 			)
 		);
 	}

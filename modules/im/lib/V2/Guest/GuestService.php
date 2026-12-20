@@ -26,6 +26,7 @@ use Bitrix\Im\V2\Analytics\ChatAnalytics;
 use Bitrix\Im\V2\Result;
 use Bitrix\Im\V2\Service\Locator;
 use Bitrix\Im\V2\Permission;
+use Bitrix\Im\V2\Permission\Action;
 use Bitrix\Im\V2\SharingLink\GuestChatLink;
 use Bitrix\Im\V2\SharingLink\SharingLinkError;
 use Bitrix\Im\V2\SharingLink\SharingLinkFactory;
@@ -45,27 +46,6 @@ class GuestService
 	 * URI prefix served by the im.router component for guest invite links (/guest/{code}).
 	 */
 	public const ROUTE_PATH = '/guest/';
-
-	/**
-	 * Chat literal types allowed for guest join.
-	 *
-	 * Plain group and open chats are allowed by default; chats with a non-empty ENTITY_TYPE
-	 * are filtered by {@see self::isChatAllowed()} unless that ENTITY_TYPE is whitelisted in
-	 * {@see self::ALLOWED_ENTITY_TYPES} (e.g. calendar meeting chats).
-	 */
-	protected const ALLOWED_CHAT_TYPES = [
-		Chat::IM_TYPE_CHAT,
-		Chat::IM_TYPE_OPEN,
-	];
-
-	/**
-	 * Non-empty ENTITY_TYPE values that bypass the plain-chat restriction.
-	 * Plain chats (empty ENTITY_TYPE) are always allowed; bound chats are joinable
-	 * by guests only if their ENTITY_TYPE appears here.
-	 */
-	protected const ALLOWED_ENTITY_TYPES = [
-		Chat\ExtendedType::Calendar->value,
-	];
 
 	/**
 	 * EXTERNAL_AUTH_ID values of the other guest contours, kept here rather than read from their modules
@@ -771,14 +751,9 @@ class GuestService
 
 	private function isChatAllowed(Chat $chat): bool
 	{
-		if (!in_array($chat->getType(), self::ALLOWED_CHAT_TYPES, true))
-		{
-			return false;
-		}
-
-		$entityType = $chat->getEntityType();
-
-		return empty($entityType) || in_array($entityType, self::ALLOWED_ENTITY_TYPES, true);
+		return Permission::getRoleForActionByType($chat->getExtendedType(false), Action::ManageGuestLink)
+			!== Chat::ROLE_NONE
+		;
 	}
 
 	/**

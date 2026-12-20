@@ -126,6 +126,13 @@ final class WriteService
 		}
 		$realObjectId = (int)$who->file->getRealObjectId();
 
+		// A write the lock would refuse anyway is refused before its bytes go to the upload folder.
+		$precheck = $this->sessions->checkBeforeWrite($who, $hash, $baseVersion);
+		if (!$precheck->isSuccess())
+		{
+			return $this->refuse($this->firstCode($precheck), $who);
+		}
+
 		$prepared = $this->stager->prepare($bytes, $who->file);
 		if (!$prepared->isSuccess())
 		{

@@ -17,6 +17,7 @@ class StickerItem implements RestConvertible
 		public readonly int $packId,
 		public readonly PackType $packType,
 		public readonly ?int $fileId = null,
+		public readonly ?string $previewUri = null,
 	){}
 
 	public function toRestFormat(array $option = []): ?array
@@ -24,6 +25,7 @@ class StickerItem implements RestConvertible
 		return [
 			'id' => $this->id,
 			'uri' => $this->uri,
+			'previewUri' => $this->previewUri,
 			'type' => $this->type->value,
 			'width' => $this->width,
 			'height' => $this->height,

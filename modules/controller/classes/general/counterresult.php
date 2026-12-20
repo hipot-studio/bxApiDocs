@@ -27,7 +27,6 @@ class CControllerCounterResult extends CDBResult
 					break;
 			}
 			unset($res['VALUE_INT']);
-			unset($res['VALUE_INT']);
 			unset($res['VALUE_FLOAT']);
 			unset($res['VALUE_DATE']);
 			unset($res['VALUE_STRING']);

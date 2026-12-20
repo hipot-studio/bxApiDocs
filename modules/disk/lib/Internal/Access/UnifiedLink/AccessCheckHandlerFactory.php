@@ -36,6 +36,7 @@ final class AccessCheckHandlerFactory
 		?ExternalLink $externalLink = null,
 		?Version $version = null,
 		?array $operationsByObjectId = null,
+		bool $structural = false,
 	): AccessCheckHandler
 	{
 		if ($userId === 0)
@@ -47,7 +48,12 @@ final class AccessCheckHandlerFactory
 		if ($userId > 0)
 		{
 			$user = User::loadById($userId);
-			$shouldCheckPassword = $user->isExtranetUser() && !$user->isCollaber();
+			if (!$user instanceof User)
+			{
+				return new DeniedAccessCheckHandler();
+			}
+
+			$shouldCheckPassword = ExternalLinkPasswordRule::isRequiredFor($user);
 		}
 
 		if ($externalLink instanceof ExternalLink)
@@ -72,16 +78,20 @@ final class AccessCheckHandlerFactory
 					attachedObject: $attachedObject,
 					operationsByObjectId: $operationsByObjectId,
 					version: $version,
+					structural: $structural,
 				);
 			}
 
-			$cacheKey = $this->getCacheKey($shouldCheckPassword, $attachedObject, $userId, $version);
+			$cacheKey = $this->getCacheKey($shouldCheckPassword, $attachedObject, $userId, $version)
+				. ($structural ? '_structural' : '')
+			;
 
 			return $this->cacheForAuthorizedUser[$cacheKey] ??= $this->createForAuthorizedUser(
 				userId: $userId,
 				shouldCheckPassword: $shouldCheckPassword,
 				attachedObject: $attachedObject,
 				version: $version,
+				structural: $structural,
 			);
 		}
 
@@ -96,10 +106,11 @@ final class AccessCheckHandlerFactory
 		?AttachedObject $attachedObject = null,
 		?array $operationsByObjectId = null,
 		?Version $version = null,
+		bool $structural = false,
 	): AccessCheckHandler
 	{
 		$externalLink = $this->getForExternalLink($shouldCheckPassword, $attachedObject, $version);
-		$unifiedLink = $this->getForUnifiedLink($userId);
+		$unifiedLink = $this->getForUnifiedLink($userId, structural: $structural);
 		$attachedObjectsAccessCheckHandler = new AttachedObjectsAccessCheckHandler($userId, $attachedObject);
 		$permissionSystemAccessCheckHandler = new PermissionSystemAccessCheckHandler($userId, $operationsByObjectId);
 
@@ -159,11 +170,17 @@ final class AccessCheckHandlerFactory
 
 	/**
 	 * The unified-link chain alone: the parent folders and the record of the object itself.
+	 * A structural chain counts the level by default of the object no higher than Read.
 	 */
-	public function getForUnifiedLink(int $userId, bool $fresh = false, array $snapshot = []): AccessCheckHandler
+	public function getForUnifiedLink(
+		int $userId,
+		bool $fresh = false,
+		array $snapshot = [],
+		bool $structural = false,
+	): AccessCheckHandler
 	{
 		$unifiedLinkParentFoldersAccessCheckHandler = new UnifiedLinkParentFoldersAccessCheckHandler($userId, $fresh, $snapshot);
-		$unifiedLinkAccessCheckHandler = new UnifiedLinkAccessCheckHandler($userId, $fresh, $snapshot);
+		$unifiedLinkAccessCheckHandler = new UnifiedLinkAccessCheckHandler($userId, $fresh, $snapshot, $structural);
 
 		return $unifiedLinkParentFoldersAccessCheckHandler->append($unifiedLinkAccessCheckHandler);
 	}

@@ -5,6 +5,8 @@ namespace Bitrix\AI\SharePrompt\Components\Grid\Row\Field\Assembler;
 use Bitrix\AI\SharePrompt\Service\GridPrompt\Dto\ShareDto;
 use Bitrix\Main\Grid\Row\FieldAssembler;
 use Bitrix\Main\Text\Encoding;
+use Bitrix\Main\Text\HtmlFilter;
+use CUtil;
 
 class SharePromptShareFieldAssembler extends FieldAssembler
 {
@@ -26,7 +28,10 @@ class SharePromptShareFieldAssembler extends FieldAssembler
 		if ($totalCount > count($shares))
 		{
 			$otherSharesCount = $totalCount - 5;
-			$onClick = "BX.AI.SharePrompt.Library.Controller.handleClickOnSharesCell('{$sharePromptCode}', event)";
+			$escapedPromptCode = CUtil::JSEscape($sharePromptCode);
+			$onClick = HtmlFilter::encode(
+				"BX.AI.SharePrompt.Library.Controller.handleClickOnSharesCell('{$escapedPromptCode}', event)"
+			);
 			$result .= '
 				<div class="ai__prompt-library-grid_shares-etc-items-count" title="Показать все" onclick="'
 					. $onClick

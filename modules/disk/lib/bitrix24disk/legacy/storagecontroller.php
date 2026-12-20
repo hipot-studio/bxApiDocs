@@ -170,6 +170,18 @@ class StorageController extends Controller
 
 	protected function runProcessingIfUserNotAuthorized()
 	{
+		if ($this->getAction() === 'download')
+		{
+			// A successful download answers with the bytes of the file, so a refusal with 200 is taken
+			// for its content: the client glues it to the resumed rest of the file and uploads it back.
+			$this->sendJsonResponse([
+				'status' => self::STATUS_DENIED,
+				'message' => 'Need to authorize',
+			], ['http_status' => 403]);
+
+			return;
+		}
+
 		$this->sendJsonAccessDeniedResponse('Need to authorize');
 	}
 

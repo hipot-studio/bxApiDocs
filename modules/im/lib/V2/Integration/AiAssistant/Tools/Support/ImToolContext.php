@@ -167,7 +167,7 @@ final class ImToolContext
 		int $userId,
 		?int $exclusiveBeforeId,
 		int $limit,
-		array $additionalFilter = []
+		array $additionalFilter = [],
 	): array
 	{
 		$filter = [
@@ -190,7 +190,7 @@ final class ImToolContext
 			$filter,
 			['ID' => 'DESC'],
 			$limit + 1,
-			null,
+			(new Context())->setUserId($userId),
 			['ID', 'CHAT_ID', 'AUTHOR_ID', 'DATE_CREATE', 'MESSAGE'],
 		);
 

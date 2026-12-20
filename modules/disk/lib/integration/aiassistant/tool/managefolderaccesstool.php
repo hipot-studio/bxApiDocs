@@ -13,7 +13,10 @@ final class ManageFolderAccessTool extends BaseDiskTool
 
 	public function getDescription(): string
 	{
-		return 'Grants or revokes explicit access on a Bitrix24 Disk folder for one or more finite access codes. Use folderId when known. If folderName is used, pass storageId. accessLevel is required for grant and must be provided by the user; the tool must not guess it. Both actions require explicit user confirmation after reviewing the exact preview.';
+		return 'Grants or revokes explicit access on a Bitrix24 Disk folder for one or more finite access codes. '
+			. 'Use folderId or folderUniqueCode when known. If folderName is used, pass storageId. '
+			. 'accessLevel is required for grant and must be provided by the user; the tool must not guess it. '
+			. 'Both actions require explicit user confirmation after reviewing the exact preview.';
 	}
 
 	public function getInputSchema(): array
@@ -23,6 +26,7 @@ final class ManageFolderAccessTool extends BaseDiskTool
 			'properties' => [
 				'action' => ['type' => 'string', 'enum' => ['grant', 'revoke']],
 				'folderId' => ['type' => 'integer', 'minimum' => 1],
+				'folderUniqueCode' => $this->uniqueCodeSchema(),
 				'folderName' => [
 					'type' => 'string',
 					'minLength' => 1,
@@ -63,17 +67,19 @@ final class ManageFolderAccessTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$folderSelector = $this->objectSelectorArg($args, 'folderId', 'folderUniqueCode');
 
 		return $this->getDiskService()->manageFolderAccess(
 			$userId,
 			(string)$args['action'],
 			$this->stringArg($args, 'accessCode') ?? '',
 			$this->stringArg($args, 'accessLevel'),
-			$this->intArg($args, 'folderId'),
+			$folderSelector?->id,
 			$this->stringArg($args, 'folderName'),
 			$this->intArg($args, 'storageId'),
 			$this->boolArg($args, 'confirmed'),
 			(array)($args['accessCodes'] ?? []),
+			$folderSelector?->usesUniqueCode() ? $folderSelector : null,
 		);
 	}
 }

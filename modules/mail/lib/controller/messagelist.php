@@ -8,6 +8,7 @@ use Bitrix\Intranet;
 use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Helper\Label\LabelsFeature;
 use Bitrix\Mail\Helper\LicenseManager;
+use Bitrix\Mail\Helper\MailAccess;
 use Bitrix\Mail\Helper\MailboxAccess;
 use Bitrix\Mail\Helper\MessageFolder;
 use Bitrix\Mail\Internal\Service\MessageList\MessageListService;
@@ -111,6 +112,7 @@ final class MessageList extends Controller
 			listImprovementsEnabled: Feature::isMailListImprovementsAvailable(),
 			labelsEnabled: LabelsFeature::isEnabled(),
 			crmActivityPermission: MailboxAccess::hasCurrentUserAccessToViewMailboxIntegrationCrm(),
+			messageDeleteAllowed: MailAccess::hasUserAccessToMessageDeletion($this->getUserId()),
 		)));
 	}
 

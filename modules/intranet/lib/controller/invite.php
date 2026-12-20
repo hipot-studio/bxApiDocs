@@ -177,6 +177,11 @@ class Invite extends Main\Engine\Controller
 	{
 		return [
 			...parent::configureActions(),
+			'confirmUserRequest' => [
+				'+prefilters' => [
+					new Intranet\ActionFilter\AdminUser(),
+				],
+			],
 			'register' => [
 				'+prefilters' => [
 					new PortalCreatorEmailConfirmationControl(),

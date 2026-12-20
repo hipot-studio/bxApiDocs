@@ -47,7 +47,7 @@ final class EngineSettings
 		$result = $sender->send($cloudRegistrationData);
 		if (!$result->isSuccess())
 		{
-			return self::class;
+			return __METHOD__ . '();';
 		}
 
 		return '';

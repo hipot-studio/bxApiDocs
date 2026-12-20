@@ -14,10 +14,13 @@ use Bitrix\Main\Event;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemAccessType;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemType;
 use Bitrix\Vibecodeconnector\Internal\Entity\User\UserEventChange;
+use Bitrix\Vibecodeconnector\Internal\Service\AiLimits\AdminNotificationState;
+use Bitrix\Vibecodeconnector\Internal\Integration\HumanResources\DepartmentNodeMapCache;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemFilter;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogUserRepository;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\ExternalTokenRepository;
+use Bitrix\Vibecodeconnector\Internal\Repository\VibeApiKey\VibeApiKeyRepository;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\AppChat\AppChatMembershipService;
 use Bitrix\Vibecodeconnector\Internal\Service\User\UserAttributesResolver;
 use Bitrix\Vibecodeconnector\Internal\Service\User\UserEventPublisher;
@@ -184,6 +187,24 @@ class UserEventHandler
 
 		try
 		{
+			(new VibeApiKeyRepository())->deleteAllForUser($userId);
+		}
+		catch (\Throwable $exception)
+		{
+			static::logException($exception);
+		}
+
+		try
+		{
+			(new AdminNotificationState())->clear($userId);
+		}
+		catch (\Throwable $exception)
+		{
+			static::logException($exception);
+		}
+
+		try
+		{
 			self::scheduleAudienceReevaluation($userId, coalesce: false);
 			static::getPublisher()->publish($userId, UserEventChange::Deleted);
 		}
@@ -210,6 +231,15 @@ class UserEventHandler
 
 	private static function onOrganizationMemberChanged(Event $event): void
 	{
+		try
+		{
+			(new DepartmentNodeMapCache())->forget();
+		}
+		catch (\Throwable $exception)
+		{
+			static::logException($exception);
+		}
+
 		try
 		{
 			$member = $event->getParameter('member');

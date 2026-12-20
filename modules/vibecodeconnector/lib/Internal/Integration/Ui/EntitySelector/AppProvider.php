@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Internal\Integration\Ui\EntitySelector;
 
-use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
@@ -12,7 +11,6 @@ use Bitrix\UI\EntitySelector\BaseProvider;
 use Bitrix\UI\EntitySelector\Dialog;
 use Bitrix\UI\EntitySelector\Item;
 use Bitrix\UI\EntitySelector\SearchQuery;
-use Bitrix\Vibecodeconnector\Internal\Config\Feature\AppApiNode;
 use Bitrix\Vibecodeconnector\Public\Dto\Catalog\AppFilter;
 use Bitrix\Vibecodeconnector\Public\Provider\CatalogProvider;
 use Bitrix\Vibecodeconnector\Public\Service\AvailabilityService;
@@ -32,11 +30,14 @@ final class AppProvider extends BaseProvider
 
 	public function isAvailable(): bool
 	{
-		return $this->getUserId() > 0
-			&& Loader::includeModule('vibecodeconnector')
-			&& Feature::isEnabled(AppApiNode::class)
-			&& ServiceLocator::getInstance()->get(AvailabilityService::class)->isReady()
-		;
+		if ($this->getUserId() <= 0 || !Loader::includeModule('vibecodeconnector'))
+		{
+			return false;
+		}
+
+		$availability = ServiceLocator::getInstance()->get(AvailabilityService::class);
+
+		return $availability->isAppApiNodeEnabled() && $availability->isReady();
 	}
 
 	public function fillDialog(Dialog $dialog): void

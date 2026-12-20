@@ -37,6 +37,11 @@ class Footer extends AbstractField
 		BlockType::AiAssistantSearch,
 	];
 
+	private const ALLOWED_ELEMENT_TYPES = [
+		Type::LinkButton,
+		Type::EventButton,
+	];
+
 	public function validate(mixed $field, ?BlockType $blockType = null): Result
 	{
 		$result = new Result();
@@ -147,8 +152,8 @@ class Footer extends AbstractField
 	{
 		$result = new Result();
 
-		$type = Type::tryFrom((string)($element['type'] ?? ''));
-		if ($type === null || $type === Type::RequestButton)
+		$type = $this->resolveElementType($element, self::ALLOWED_ELEMENT_TYPES);
+		if ($type === null)
 		{
 			return $result->addError(new BuilderError(BuilderError::FOOTER_WRONG_ELEMENT_TYPE));
 		}
@@ -200,29 +205,13 @@ class Footer extends AbstractField
 
 		$validated += $appearanceResult->getResult();
 
-		if ($type === Type::LinkButton)
+		$targetResult = $this->validateElementTarget($element, $type);
+		if (!$targetResult->isSuccess())
 		{
-			$url = $element['url'] ?? null;
-			if (!is_string($url) || $url === '' || !$this->isAllowedUrl($url))
-			{
-				return $result->addError(new BuilderError(BuilderError::FOOTER_INVALID_URL));
-			}
-
-			$validated['url'] = $url;
-
-			return $result->setResult($validated);
+			return $targetResult;
 		}
 
-		$actionId = $element['actionId'] ?? null;
-		if (!is_string($actionId) || $actionId === '')
-		{
-			return $result->addError(new BuilderError(BuilderError::FOOTER_EMPTY_ACTION_ID));
-		}
-
-		$validated['actionId'] = $actionId;
-		$validated['actionParams'] = is_array($element['actionParams'] ?? null) ? $element['actionParams'] : null;
-
-		return $result->setResult($validated);
+		return $result->setResult($validated + $targetResult->getResult());
 	}
 
 	/**

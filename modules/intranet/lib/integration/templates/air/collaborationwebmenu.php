@@ -4,16 +4,20 @@ declare(strict_types=1);
 
 namespace Bitrix\Intranet\Integration\Templates\Air;
 
+use Bitrix\Call\Integration\Intranet\SyncMenuCounter;
+use Bitrix\Call\Integration\Intranet\SyncPageRouter;
 use Bitrix\Intranet\Internal\Integration;
 use Bitrix\Intranet\Site\Sections\CollaborationSection;
 use Bitrix\Intranet\UI\LeftMenu\MenuItem\ItemUserFavorites;
 use Bitrix\Main\Context;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
+use Bitrix\Main\Localization\Loc;
 
 class CollaborationWebMenu
 {
 	private const SYNC_MAIN_ITEM_ID = 'menu_sync_main';
+	private const SYNC_CALLS_ITEM_ID = 'menu_sync_calls';
 	private const SYNC_TELEPHONY_ITEM_ID = 'menu_sync_telephony';
 	private const TELEPHONY_ITEM_ID = 'menu_telephony';
 
@@ -139,9 +143,17 @@ class CollaborationWebMenu
 				}
 			}
 
-			if ($id === 'sync' && isset($chatItems['call']))
+			if ($id === 'sync')
 			{
-				$item['ITEMS'] = self::getSyncItems($item, $chatItems['call']);
+				unset($item['COUNTER_ID']);
+				$callsAvailable = Loader::includeModule('call')
+					&& class_exists(SyncPageRouter::class)
+					&& SyncPageRouter::isCallsPageAvailable()
+				;
+				if ($callsAvailable || isset($chatItems['call']))
+				{
+					$item['ITEMS'] = self::getSyncItems($item, $chatItems['call'] ?? null, $callsAvailable);
+				}
 			}
 
 			$items[] = $item;
@@ -161,6 +173,34 @@ class CollaborationWebMenu
 		foreach ($items as &$item)
 		{
 			$item['IS_ACTIVE'] = $fileMenuItemsById[$item['ID']]['IS_ACTIVE'] ?? false;
+			if ($item['ID'] === 'menu_sync' && !empty($item['ITEMS']))
+			{
+				$requestedPage = Context::getCurrent()->getRequest()->getRequestedPage();
+				if (str_starts_with($requestedPage, $item['URL']))
+				{
+					$hasCallsItem = in_array(self::SYNC_CALLS_ITEM_ID, array_column($item['ITEMS'], 'ID'), true);
+					$isCallsPage = $hasCallsItem
+						&& Loader::includeModule('call')
+						&& class_exists(SyncPageRouter::class)
+						&& SyncPageRouter::resolvePage($requestedPage, SITE_DIR) === SyncPageRouter::PAGE_CALLS
+					;
+					$item['IS_ACTIVE'] = true;
+					foreach ($item['ITEMS'] as &$subItem)
+					{
+						if ($subItem['ID'] === self::SYNC_MAIN_ITEM_ID)
+						{
+							$subItem['IS_ACTIVE'] = !$isCallsPage;
+						}
+						elseif ($subItem['ID'] === self::SYNC_CALLS_ITEM_ID)
+						{
+							$subItem['IS_ACTIVE'] = $isCallsPage;
+						}
+					}
+					unset($subItem);
+
+					continue;
+				}
+			}
 			if (!$item['IS_ACTIVE'] || empty($item['ITEMS']))
 			{
 				continue;
@@ -297,24 +337,49 @@ class CollaborationWebMenu
 			'SUB_LINK' => TopMenu::convertSubLink($data),
 			'ITEMS' => $data['sub_menu'] ?? [],
 			'ON_CLICK' => $section['onclick'] ?? $data['onclick'] ?? '',
+			'KEEP_URL_WITH_MENU' => ($data['keep_url_with_menu'] ?? false) === true,
 		];
 	}
 
-	private static function getSyncItems(array $syncItem, array $callItem): array
+	private static function getSyncItems(array $syncItem, ?array $callItem, bool $callsAvailable): array
 	{
-		return [
+		$items = [
 			[
 				'ID' => self::SYNC_MAIN_ITEM_ID,
 				'TEXT' => $syncItem['TEXT'],
 				'URL' => $syncItem['URL'],
 			],
-			[
+		];
+
+		if ($callsAvailable)
+		{
+			$callsItem = [
+				'ID' => self::SYNC_CALLS_ITEM_ID,
+				'TEXT' => Loc::getMessage('INTRANET_COLLABORATION_WEB_MENU_CALLS'),
+				'URL' => SITE_DIR . ltrim(SyncPageRouter::CALLS_PATH, '/'),
+			];
+			if (
+				class_exists(SyncMenuCounter::class)
+				&& method_exists(SyncMenuCounter::class, 'isAvailable')
+				&& SyncMenuCounter::isAvailable()
+			)
+			{
+				$callsItem['COUNTER_ID'] = SyncMenuCounter::getCounterId();
+			}
+			$items[] = $callsItem;
+		}
+
+		if ($callItem !== null)
+		{
+			$items[] = [
 				'ID' => self::SYNC_TELEPHONY_ITEM_ID,
 				'TEXT' => $callItem['TEXT'] ?? '',
 				'URL' => '',
 				'ON_CLICK' => $callItem['ON_CLICK'] ?? '',
-			],
-		];
+			];
+		}
+
+		return $items;
 	}
 
 	private static function getTelephonyItem(array $callItem): array

@@ -13,7 +13,8 @@ use Psr\Log\LoggerInterface;
 
 /**
  * Base of the im annual summary providers: period, processed-users cursor and collection assembly.
- * A heir only declares its metric code, its batch size and the counting rule.
+ * A heir only declares its metric code, its batch size and the counting rule;
+ * a heir with several codes returns them from calculateMetrics().
  *
  * Runs inside the intranet stepper (Bitrix\Intranet\Infrastructure\Agent\CalcAnnualSummary),
  * never in a user request: there is no access check in this layer.
@@ -50,9 +51,9 @@ abstract class AbstractSummaryProvider implements SummaryProviderInterface
 		{
 			try
 			{
-				$total = $this->calculate($userId);
+				$metrics = $this->calculateMetrics($userId);
 
-				if ($total === null)
+				if ($metrics === null)
 				{
 					// The batch arrives ordered by id and filtered by the cursor, so nobody between
 					// the previous cursor and the unfinished user is left uncounted: a cursor put
@@ -62,7 +63,17 @@ abstract class AbstractSummaryProvider implements SummaryProviderInterface
 					return $collection;
 				}
 
-				$collection->add(new Summary($userId, $this->getId(), $total));
+				// The rows of the user reach the answer together or not at all.
+				$summaries = [];
+				foreach ($metrics as $code => $value)
+				{
+					$summaries[] = new Summary($userId, (string)$code, $value);
+				}
+
+				foreach ($summaries as $summary)
+				{
+					$collection->add($summary);
+				}
 			}
 			catch (\Throwable $e)
 			{
@@ -87,6 +98,19 @@ abstract class AbstractSummaryProvider implements SummaryProviderInterface
 	abstract public function getId(): string;
 
 	abstract public function getUserIdLimit(): int;
+
+	/**
+	 * The rows of the user, row code => value, or null when the step ran out of its budget.
+	 * By default one row under the code of the provider.
+	 *
+	 * @return array<string, int>|null
+	 */
+	protected function calculateMetrics(int $userId): ?array
+	{
+		$total = $this->calculate($userId);
+
+		return $total === null ? null : [$this->getId() => $total];
+	}
 
 	/**
 	 * The metric of the user, or null when the step ran out of its budget: such a user keeps no row

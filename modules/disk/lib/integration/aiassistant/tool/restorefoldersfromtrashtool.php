@@ -13,7 +13,9 @@ final class RestoreFoldersFromTrashTool extends BaseDiskTool
 
 	public function getDescription(): string
 	{
-		return 'Restores exact Disk folders from trash when the original location has no name conflict. It never renames or overwrites an existing object.';
+		return 'Restores exact Disk folders from trash when the original location has no name conflict.'
+			. ' It never renames or overwrites an existing object.'
+			. ' Pass folderIds or folders containing a uniqueCode for each folder.';
 	}
 
 	public function getInputSchema(): array
@@ -28,9 +30,14 @@ final class RestoreFoldersFromTrashTool extends BaseDiskTool
 					'maxItems' => 50,
 					'uniqueItems' => true,
 				],
+				'folders' => [
+					'type' => 'array',
+					'items' => $this->objectSelectorListSchema('folderId'),
+					'minItems' => 1,
+					'maxItems' => 50,
+				],
 				'confirmed' => ['type' => 'boolean', 'default' => false],
 			],
-			'required' => ['folderIds'],
 			'additionalProperties' => false,
 		];
 	}
@@ -38,11 +45,12 @@ final class RestoreFoldersFromTrashTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$selectors = $this->objectSelectorListArg($args, 'folderIds', 'folders', 'folderId');
 
 		return $this->getDiskService()->restoreObjectsFromTrash(
 			$userId,
 			'folder',
-			array_map('intval', (array)($args['folderIds'] ?? [])),
+			$selectors ?? array_map('intval', (array)($args['folderIds'] ?? [])),
 			$this->boolArg($args, 'confirmed'),
 		);
 	}

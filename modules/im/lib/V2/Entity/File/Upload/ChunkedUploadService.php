@@ -188,7 +188,7 @@ final class ChunkedUploadService
 			));
 		}
 
-		$refusal = $this->fileService->findUploadRefusal($chat, $fileName, $fileSize);
+		$refusal = $this->fileService->findUploadRefusal($chat, $fileName, $fileSize, $userId);
 		if ($refusal !== null)
 		{
 			return $result->addError($refusal);
@@ -423,6 +423,7 @@ final class ChunkedUploadService
 			$contentRefusal = $this->fileService->findUploadContentRefusal(
 				(string)$session->getFileName(),
 				$chunk->getFile()->getPhysicalPath(),
+				(int)$session->getCreatedBy(),
 			);
 			if ($contentRefusal !== null)
 			{

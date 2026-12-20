@@ -51,6 +51,16 @@ class FollowUpReader
 		MENTION_FORMAT_NONE = MentionService::FORMAT_NONE,
 		MENTION_FORMATS = [self::MENTION_FORMAT_BB, self::MENTION_FORMAT_HTML, self::MENTION_FORMAT_NONE];
 
+	/**
+	 * The opt-in `select` field with the origin of a follow-up, and its values: this reader builds calls only,
+	 * the follow-ups of Sync meetings come from the source of the Sync module.
+	 */
+	public const
+		FIELD_SOURCE = 'source',
+		SOURCE_CALL = 'call',
+		SOURCE_SYNC = 'sync'
+	;
+
 	private const
 		FIELD_CALL_ID = 'callId',
 		FIELD_CALL_TYPE = 'callType',
@@ -90,6 +100,7 @@ class FollowUpReader
 	 *   - participants  → b_call_user + b_user
 	 *   - tracks        → b_call_track (per-call call)
 	 *   - outcomes / language / version / createdAt → b_call_outcome + properties
+	 *   - source        → a constant, no query; opt-in keeps the default payload unchanged
 	 */
 	private const OPT_IN_META_FIELDS = [
 		self::FIELD_UUID,
@@ -100,6 +111,7 @@ class FollowUpReader
 		self::FIELD_LANGUAGE,
 		self::FIELD_VERSION,
 		self::FIELD_CREATED_AT,
+		self::FIELD_SOURCE,
 	];
 
 	/** All allowed meta-field names — used by validateSelect() to whitelist `select` entries. */
@@ -234,7 +246,10 @@ class FollowUpReader
 		return $result->setData(['followUp' => $dto]);
 	}
 
-	private function normalizeMentionFormat(?string $raw): string
+	/**
+	 * The format of mentions to render: one of {@see MENTION_FORMATS}, an unknown value is `bb`.
+	 */
+	public function normalizeMentionFormat(?string $raw): string
 	{
 		$raw = is_string($raw) ? strtolower(trim($raw)) : '';
 		return in_array($raw, self::MENTION_FORMATS, true) ? $raw : self::MENTION_FORMAT_BB;
@@ -784,7 +799,7 @@ class FollowUpReader
 	 *
 	 * @param array{paths: array<string,bool>, hasAi: bool, heavy: bool, metaOnly: bool} $normalizedSelect
 	 */
-	private function clampLimit(array $normalizedSelect, ?int $requested): int
+	public function clampLimit(array $normalizedSelect, ?int $requested): int
 	{
 		if ($requested !== null && $requested > 0)
 		{
@@ -1153,6 +1168,10 @@ class FollowUpReader
 		{
 			$dto->callId = (int)$row['ID'];
 		}
+		if (isset($paths[self::FIELD_SOURCE]))
+		{
+			$dto->source = self::SOURCE_CALL;
+		}
 		if (isset($paths[self::FIELD_CALL_TYPE]))
 		{
 			$dto->callType = (int)$row['TYPE'];
@@ -1272,10 +1291,11 @@ class FollowUpReader
 	/**
 	 * Used by `get`: every DTO in the tree keeps all nulls in toArray() so the
 	 * client sees the complete shape of FollowUpDto regardless of stored data.
+	 * The opt-in `source` came after that shape and stays out of it.
 	 */
-	private function markDtoFullyExplicit(FollowUpDto $dto): void
+	public function markDtoFullyExplicit(FollowUpDto $dto): void
 	{
-		$this->keepNullsOn($dto);
+		$dto->setExplicitFields($this->fullShapeFields());
 		foreach (['transcription', 'overview', 'summary', 'insights', 'evaluation'] as $block)
 		{
 			$this->keepNullsOn($dto->{$block} ?? null);
@@ -1288,6 +1308,25 @@ class FollowUpReader
 		{
 			$this->keepNullsOn($track);
 		}
+	}
+
+	/**
+	 * Every public field of FollowUpDto except {@see FIELD_SOURCE}.
+	 *
+	 * @return string[]
+	 */
+	private function fullShapeFields(): array
+	{
+		$fields = [];
+		foreach ((new \ReflectionClass(FollowUpDto::class))->getProperties(\ReflectionProperty::IS_PUBLIC) as $property)
+		{
+			if (!$property->isStatic() && $property->getName() !== self::FIELD_SOURCE)
+			{
+				$fields[] = $property->getName();
+			}
+		}
+
+		return $fields;
 	}
 
 	/**
@@ -1305,7 +1344,7 @@ class FollowUpReader
 	 *
 	 * @param array<string, bool> $paths
 	 */
-	private function applyExplicitOutputFields(FollowUpDto $dto, array $paths): void
+	public function applyExplicitOutputFields(FollowUpDto $dto, array $paths): void
 	{
 		$dto->setExplicitFields($this->topLevelPathKeys($paths));
 
@@ -1373,7 +1412,7 @@ class FollowUpReader
 	 * @param array<string, bool> $paths
 	 * @return string[]
 	 */
-	private function topLevelPathKeys(array $paths): array
+	public function topLevelPathKeys(array $paths): array
 	{
 		$out = [];
 		foreach (array_keys($paths) as $p)
@@ -1392,7 +1431,7 @@ class FollowUpReader
 	 * @param array<string, bool> $paths
 	 * @return string[]
 	 */
-	private function subPathKeys(array $paths, string $prefix): array
+	public function subPathKeys(array $paths, string $prefix): array
 	{
 		$needle = $prefix . '.';
 		$out = [];

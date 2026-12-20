@@ -116,6 +116,7 @@ final class CatalogSharingService
 		mixed $audience,
 		mixed $users,
 		mixed $departments,
+		mixed $external = null,
 	): Result {
 		$itemResult = $this->resolveItem($catalogItemId, $userId, $isAdmin);
 		if (!$itemResult->isSuccess())
@@ -134,6 +135,11 @@ final class CatalogSharingService
 			|| $normalizedUsers === null
 			|| $departmentAccessCodes === null
 			|| !$this->isValidAudienceState($audience, $normalizedUsers, $departmentAccessCodes)
+			|| ($external !== null && (
+				!is_array($external)
+				|| array_keys($external) !== ['mode']
+				|| !in_array($external['mode'], ['CLOSED', 'NETWORK', 'PUBLIC'], true)
+			))
 		)
 		{
 			return $this->invalidPayload();
@@ -160,6 +166,7 @@ final class CatalogSharingService
 				$audience,
 				$normalizedUsers,
 				$departmentAccessCodes,
+				$external,
 			);
 		}
 		catch (\Throwable)

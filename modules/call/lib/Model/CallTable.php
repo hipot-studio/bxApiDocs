@@ -116,9 +116,15 @@ class CallTable extends DataManager
 	 * @param int $id Id of the call.
 	 * @param string $newState New call state
 	 * @param string|null $fromState Change the state only if the call is currently in this state.
+	 * @param DateTime|null $endDate End of the call written with the finished state; the current time when omitted.
 	 * @return bool
 	 */
-	public static function updateState(int $id, string $newState, ?string $fromState = null) : bool
+	public static function updateState(
+		int $id,
+		string $newState,
+		?string $fromState = null,
+		?DateTime $endDate = null,
+	) : bool
 	{
 		$connection = Application::getConnection();
 		$sqlHelper = $connection->getSqlHelper();
@@ -129,7 +135,8 @@ class CallTable extends DataManager
 		$update = "STATE = '$newState'";
 		if($newState === Call::STATE_FINISHED)
 		{
-			$update .= ", END_DATE = CURRENT_TIMESTAMP";
+			// The clock of PHP, as the ORM writes START_DATE: the database may keep another time zone.
+			$update .= ", END_DATE = " . $sqlHelper->convertToDbDateTime($endDate ?? new DateTime());
 		}
 
 		$query = "

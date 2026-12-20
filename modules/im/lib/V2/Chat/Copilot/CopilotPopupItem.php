@@ -3,6 +3,7 @@
 namespace Bitrix\Im\V2\Chat\Copilot;
 
 use Bitrix\Im\V2\Chat;
+use Bitrix\Im\V2\Chat\Copilot\Title\TitleFlagSnapshot;
 use Bitrix\Im\V2\Integration\AI\EngineManager;
 use Bitrix\Im\V2\Integration\AI\ProjectCopilotPrompts;
 use Bitrix\Im\V2\Integration\AI\RoleManager;
@@ -137,8 +138,10 @@ class CopilotPopupItem implements PopupDataItem
 	protected function getChatsForRest(): array
 	{
 		$result = [];
+		$chats = $this->getChats();
+		$flags = TitleFlagSnapshot::load(array_map(static fn (Chat $chat): int => $chat->getId(), $chats));
 
-		foreach ($this->getChats() as $chat)
+		foreach ($chats as $chat)
 		{
 			$engineCode = $chat->getEngineCode();
 
@@ -146,7 +149,8 @@ class CopilotPopupItem implements PopupDataItem
 				'dialogId' => $chat->getDialogId(),
 				'role' => $chat->getCopilotRole(),
 				'engine' => $engineCode,
-				'titleIsCustom' => (new CopilotTitle($chat->getId()))->isCustom(),
+				'titleIsCustom' => $flags[$chat->getId()]['titleIsCustom'],
+				'titleIsDefault' => $flags[$chat->getId()]['titleIsDefault'],
 			];
 		}
 
@@ -277,6 +281,7 @@ class CopilotPopupItem implements PopupDataItem
 				'role' => $item['role'],
 				'engine' => $item['engine'] ?? null,
 				'titleIsCustom' => $item['titleIsCustom'] ?? false,
+				'titleIsDefault' => (bool)($item['titleIsDefault'] ?? false),
 			];
 		}
 

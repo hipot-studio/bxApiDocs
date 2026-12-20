@@ -12,6 +12,7 @@ use Bitrix\Disk\Internals\Index\ObjectExtendedIndexTable;
 use Bitrix\Disk\Internals\Index\ObjectHeadIndexTable;
 use Bitrix\Disk\Internals\ObjectSaveIndexTable;
 use Bitrix\Disk\Internals\ObjectTable;
+use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Sync\Journal\ChangeType;
 use Bitrix\Disk\Internal\Service\Sync\Journal\JournalWriter;
 use Bitrix\Disk\ProxyType\Group;
@@ -22,6 +23,7 @@ use Bitrix\Disk\ProxyType;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\ConfigurationException;
+use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\MysqlCommonConnection;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\DB\SqlQueryException;
@@ -30,10 +32,13 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\Messenger\Internals\Exception\Broker\SendFailedException;
 use Bitrix\Main\ModuleManager;
 use Bitrix\Main\Result;
+use Bitrix\Main\Type\DateTime;
 use CSearch;
 
 final class IndexManager
 {
+	private const BOARD_RENAME_SAVEPOINT = 'DISK_BOARD_RENAME_INDEX';
+
 	/** @var  ErrorCollection */
 	protected $errorCollection;
 	/** @var ContentManager */
@@ -41,6 +46,10 @@ final class IndexManager
 	protected $useSearchModule = true;
 	protected $allowUseExtendedFullText = true;
 	private JournalWriter $journalWriter;
+	/** @var array<int, string> Heads of the committed names of boards locked for their rename, by object id. */
+	private array $boardHeadsBeforeRename = [];
+	/** @var array<int, true> Boards whose extended index got the new head in the transaction of their rename. */
+	private array $boardHeadsChangedInRename = [];
 
 	/**
 	 * Constructor IndexManager.
@@ -136,8 +145,7 @@ final class IndexManager
 			$maxIndexSize = Configuration::getMaxIndexSize();
 			if ($maxIndexSize > 0)
 			{
-				//yes, we know that substr may kill some last characters
-				$content = substr($content, 0, $maxIndexSize);
+				$content = mb_strcut($content, 0, (int)$maxIndexSize, 'UTF-8');
 			}
 
 			$textBuilder->addText($content);
@@ -272,6 +280,14 @@ final class IndexManager
 			return;
 		}
 
+		$this->saveFileToModuleSearch(
+			$file,
+			strip_tags($file->getCreateUser()->getFormattedName()) . "\r\n" . $this->getFileContent($file),
+		);
+	}
+
+	private function saveFileToModuleSearch(File $file, string $body): void
+	{
 		$storage = $file->getStorage();
 		$searchData = array(
 			'LAST_MODIFIED' => $file->getUpdateTime()?: $file->getCreateTime(),
@@ -282,7 +298,7 @@ final class IndexManager
 			'URL' => $this->getDetailUrl($file),
 			'PERMISSIONS' => $this->getSimpleRights($file),
 			//CSearch::killTags
-			'BODY' => strip_tags($file->getCreateUser()->getFormattedName()) . "\r\n" . $this->getFileContent($file),
+			'BODY' => $body,
 		);
 		if ($storage->getProxyType() instanceof Group)
 		{
@@ -295,8 +311,7 @@ final class IndexManager
 		$maxIndexSize = Configuration::getMaxIndexSize();
 		if ($maxIndexSize > 0)
 		{
-			//yes, we know that substr may kills some last characters
-			$searchData['BODY'] = substr($searchData['BODY'], 0, $maxIndexSize);
+			$searchData['BODY'] = mb_strcut($searchData['BODY'], 0, (int)$maxIndexSize, 'UTF-8');
 		}
 
 
@@ -660,10 +675,11 @@ final class IndexManager
 	/**
 	 * Changes index after rename.
 	 * @param BaseObject $object Target file or folder.
+	 * @param string|null $oldName Name of the object before the rename.
 	 * @throws \Bitrix\Main\LoaderException
 	 * @return void
 	 */
-	public function changeName(BaseObject $object)
+	public function changeName(BaseObject $object, ?string $oldName = null)
 	{
 		if ($object instanceof Folder)
 		{
@@ -671,39 +687,415 @@ final class IndexManager
 		}
 		elseif ($object instanceof File)
 		{
-			$boardIndex = null;
-			$previousHead = null;
-			if (
-				(int)$object->getTypeFile() === TypeFile::BOARD
-				&& $this->allowIndex($object)
-				&& $this->allowUseExtendedFullText
-			)
-			{
-				$boardIndex = ObjectExtendedIndexTable::query()
-					->setSelect(['SEARCH_INDEX'])
-					->where('OBJECT_ID', $object->getId())
-					->fetch()
-				;
-				$previousHead = ObjectHeadIndexTable::query()
-					->setSelect(['SEARCH_INDEX'])
-					->where('OBJECT_ID', $object->getId())
-					->fetch()['SEARCH_INDEX'] ?? null
-				;
-			}
+			$this->changeFileName($object, $oldName);
+		}
+	}
 
-			$this->indexFile($object);
-			if ($boardIndex)
+	/**
+	 * Replaces the name in the stored indexes of the file. The content is read again when the stored indexes
+	 * cannot be proved to hold the text of the current version, built with the old name and kept whole.
+	 */
+	private function changeFileName(File $file, ?string $oldName): void
+	{
+		if (!$this->allowIndex($file))
+		{
+			return;
+		}
+
+		$previousHead = $this->getStoredSearchIndex(ObjectHeadIndexTable::class, $file);
+		$this->saveFullTextByHead($file);
+
+		$connection = Application::getConnection();
+		if (!HeadIndex::isReady() && $connection->getTableField(ObjectTable::getTableName(), 'SEARCH_INDEX'))
+		{
+			$this->saveOldFullText($file);
+		}
+
+		$currentContent = null;
+		if ($this->allowUseExtendedFullText)
+		{
+			if ((int)$file->getTypeFile() === TypeFile::BOARD)
 			{
-				$content = (string)$boardIndex['SEARCH_INDEX'];
-				if ($previousHead !== null && str_starts_with($content, $previousHead))
+				if (!isset($this->boardHeadsChangedInRename[(int)$file->getId()]))
 				{
-					$content = ltrim(substr($content, strlen($previousHead)));
+					$this->changeNameInBoardIndex($file, $previousHead);
 				}
-				ObjectExtendedIndexTable::update($object->getId(), [
-					'SEARCH_INDEX' => trim($this->getTextBuilder($object)->getSearchValue() . ' ' . $content),
-				]);
+				unset($this->boardHeadsChangedInRename[(int)$file->getId()]);
+			}
+			else
+			{
+				$currentContent = $this->changeNameInExtendedIndex($file, $previousHead, $oldName);
 			}
 		}
+
+		$this->changeNameInModuleSearch($file, $currentContent);
+	}
+
+	/**
+	 * @return string|null The content of the file as the extended index held it before the rename, when it is the
+	 * text of the current version and the name in the index is replaced; null when the file is queued for the index.
+	 */
+	private function changeNameInExtendedIndex(File $file, ?string $previousHead, ?string $oldName): ?string
+	{
+		$row = $this->getStoredExtendedIndex($file);
+		$content = $row === null ? null : $this->getReusableExtendedContent($file, $row, $previousHead, $oldName);
+		if ($content === null)
+		{
+			// The stored index cannot be reused: queue the file for the extended index again.
+			$this->saveExtendedFullTextByContent($file);
+
+			return null;
+		}
+
+		$previousName = self::getNameSearchValue((string)$oldName);
+		$searchIndex = trim(
+			$this->getTextBuilder($file)->getSearchValue()
+			. ' ' . self::getNameSearchValue($file->getName())
+			. substr($content, strlen($previousName))
+		);
+		$replaced = ObjectExtendedIndexTable::replaceIfUnchanged(
+			(int)$file->getId(),
+			$row,
+			['SEARCH_INDEX' => $searchIndex, 'UPDATE_TIME' => new DateTime()],
+		);
+		if ($replaced === false)
+		{
+			// The index was changed in between, for example by a new version or by the stepper.
+			$this->saveExtendedFullTextByContent($file);
+		}
+
+		return $replaced ? $content : null;
+	}
+
+	/**
+	 * The content of a file is reused only when it is extracted for the current version (a new version turns the
+	 * index to the short status), is not cut by the size limit, starts with the old name line and was extracted
+	 * by the rules of the same extension.
+	 *
+	 * @param array{SEARCH_INDEX: string, STATUS: int|string} $row
+	 */
+	private function getReusableExtendedContent(
+		File $file,
+		array $row,
+		?string $previousHead,
+		?string $oldName,
+	): ?string
+	{
+		$index = (string)$row['SEARCH_INDEX'];
+		if (
+			(int)$row['STATUS'] !== ObjectExtendedIndexTable::STATUS_EXTENDED
+			|| self::mayBeCut($index, (int)ObjectExtendedIndexTable::getMaxIndexSize())
+			|| $previousHead === null
+			|| !self::startsWithLine($index, $previousHead, ' ')
+			|| $oldName === null
+			|| mb_strtolower(getFileExtension($oldName)) !== mb_strtolower(getFileExtension($file->getName()))
+		)
+		{
+			return null;
+		}
+
+		$content = ltrim(substr($index, strlen($previousHead)));
+		// The content of a file starts with its name line, @see ContentManager::getFileContent().
+		$previousName = self::getNameSearchValue($oldName);
+		if ($previousName === '' || !self::startsWithLine($content, $previousName, "\r\n"))
+		{
+			return null;
+		}
+
+		return $content;
+	}
+
+	/**
+	 * Locks the row of a board in the transaction of its rename, before the new name is written, and keeps the head
+	 * of the name stored in it: a concurrent rename may have changed the name the caller has loaded.
+	 *
+	 * The publication of a board index takes the row of the object FOR UPDATE too, so till the commit of the rename
+	 * the extended index stays built with that name: a publication has either finished before or starts after the
+	 * commit and takes the new name. The text of the index alone cannot tell two heads apart when one of them is the
+	 * start of the other.
+	 *
+	 * @internal Called by BaseObject::rename(), @see changeBoardHeadInRename().
+	 */
+	public function lockBoardBeforeRename(File $file): void
+	{
+		$objectId = (int)$file->getId();
+		unset($this->boardHeadsBeforeRename[$objectId], $this->boardHeadsChangedInRename[$objectId]);
+		if (!$this->isBoardIndexedOnRename($file))
+		{
+			return;
+		}
+
+		$this->runInSavepoint(function (Connection $connection) use ($objectId): void {
+			$object = $connection->query((new SqlExpression(
+				'SELECT ID, NAME, CREATED_BY, TYPE, TYPE_FILE FROM ?# WHERE ID = ?i FOR UPDATE',
+				ObjectTable::getTableName(),
+				$objectId,
+			))->compile())->fetch();
+			if ($object)
+			{
+				$this->boardHeadsBeforeRename[$objectId] = $this->getTextBuilder(File::buildFromArray($object))
+					->getSearchValue()
+				;
+			}
+		});
+	}
+
+	/**
+	 * Replaces the head of the extended index of a board in the transaction of its rename, once the new name is
+	 * written. A failed write is rolled back to its savepoint and does not cancel the rename, the index is then
+	 * changed after the commit.
+	 *
+	 * @internal Called by BaseObject::rename(), @see lockBoardBeforeRename().
+	 */
+	public function changeBoardHeadInRename(File $file): void
+	{
+		$objectId = (int)$file->getId();
+		$previousHead = $this->boardHeadsBeforeRename[$objectId] ?? null;
+		unset($this->boardHeadsBeforeRename[$objectId]);
+		if ($previousHead === null || !$this->isBoardIndexedOnRename($file))
+		{
+			return;
+		}
+
+		$changed = $this->runInSavepoint(function (Connection $connection) use ($file, $objectId, $previousHead): void {
+			$row = $connection->query((new SqlExpression(
+				'SELECT SEARCH_INDEX FROM ?# WHERE OBJECT_ID = ?i FOR UPDATE',
+				ObjectExtendedIndexTable::getTableName(),
+				$objectId,
+			))->compile())->fetch();
+			$searchIndex = $row
+				? $this->getBoardIndexWithNewHead($file, (string)$row['SEARCH_INDEX'], $previousHead)
+				: null
+			;
+			if ($searchIndex !== null)
+			{
+				ObjectExtendedIndexTable::replaceLockedSearchIndex($objectId, $searchIndex);
+			}
+		});
+		if ($changed)
+		{
+			$this->boardHeadsChangedInRename[$objectId] = true;
+		}
+	}
+
+	private function isBoardIndexedOnRename(File $file): bool
+	{
+		return (int)$file->getTypeFile() === TypeFile::BOARD
+			&& $this->allowUseExtendedFullText
+			&& $this->allowIndex($file)
+		;
+	}
+
+	/**
+	 * Every failed statement is rolled back to the savepoint: on PostgreSQL it leaves the transaction aborted till
+	 * then, and the outer transaction could not save the rename. The savepoint is set explicitly, since a nested
+	 * rollback of the connection throws on MySQL after it rolls back.
+	 *
+	 * @param callable(Connection): void $write
+	 */
+	private function runInSavepoint(callable $write): bool
+	{
+		$connection = Application::getConnection();
+		if (!AuditTransaction::isActive($connection))
+		{
+			// Out of the transaction of a rename the index is changed after it, @see changeNameInBoardIndex().
+			return false;
+		}
+
+		$connection->queryExecute('SAVEPOINT ' . self::BOARD_RENAME_SAVEPOINT);
+		try
+		{
+			$write($connection);
+		}
+		catch (SqlQueryException)
+		{
+			$connection->queryExecute('ROLLBACK TO SAVEPOINT ' . self::BOARD_RENAME_SAVEPOINT);
+
+			return false;
+		}
+		$connection->queryExecute('RELEASE SAVEPOINT ' . self::BOARD_RENAME_SAVEPOINT);
+
+		return true;
+	}
+
+	/**
+	 * The extended index of a board holds the head and the text of its elements, which is published by the board
+	 * indexing: only the head is replaced. Out of the transaction of a rename, @see changeBoardHeadInRename().
+	 */
+	private function changeNameInBoardIndex(File $file, ?string $previousHead): void
+	{
+		$row = $this->getStoredExtendedIndex($file);
+		if ($row === null)
+		{
+			return;
+		}
+
+		$index = (string)$row['SEARCH_INDEX'];
+		$head = $this->getTextBuilder($file)->getSearchValue();
+		if (
+			$previousHead !== null
+			&& $head !== $previousHead
+			&& self::startsWithLine($index, $previousHead, ' ')
+			&& self::startsWithLine($index, $head, ' ')
+			&& Configuration::isBoardIndexEnabled()
+		)
+		{
+			// After the rename a publication may have put the new name already, and one head is a prefix of the other:
+			// the text cannot tell which one it was built with, so the board keeps it till it is indexed again.
+			$this->scheduleBoardIndex($file, (int)$file->getGlobalContentVersion());
+
+			return;
+		}
+
+		$searchIndex = $this->getBoardIndexWithNewHead($file, $index, $previousHead);
+		if ($searchIndex !== null)
+		{
+			// The recovery of board indexes counts the waiting time from UPDATE_TIME, so boards keep it.
+			ObjectExtendedIndexTable::replaceIfUnchanged((int)$file->getId(), $row, ['SEARCH_INDEX' => $searchIndex]);
+		}
+	}
+
+	/**
+	 * @return string|null The index with the new head, null when it holds the new head already.
+	 */
+	private function getBoardIndexWithNewHead(File $file, string $index, ?string $previousHead): ?string
+	{
+		$head = $this->getTextBuilder($file)->getSearchValue();
+		if ($previousHead !== null && self::startsWithLine($index, $previousHead, ' '))
+		{
+			$index = ltrim(substr($index, strlen($previousHead)));
+		}
+		elseif (self::startsWithLine($index, $head, ' '))
+		{
+			return null;
+		}
+
+		return trim($head . ' ' . $index);
+	}
+
+	/**
+	 * @return array{SEARCH_INDEX: string, STATUS: int|string}|null
+	 */
+	private function getStoredExtendedIndex(File $file): ?array
+	{
+		try
+		{
+			$row = ObjectExtendedIndexTable::query()
+				->setSelect(['SEARCH_INDEX', 'STATUS'])
+				->where('OBJECT_ID', $file->getId())
+				->fetch()
+			;
+		}
+		catch (SqlQueryException)
+		{
+			return null;
+		}
+
+		return $row ?: null;
+	}
+
+	/**
+	 * @param class-string<ObjectHeadIndexTable> $table
+	 */
+	private function getStoredSearchIndex(string $table, File $file): ?string
+	{
+		try
+		{
+			$row = $table::query()
+				->setSelect(['SEARCH_INDEX'])
+				->where('OBJECT_ID', $file->getId())
+				->fetch()
+			;
+		}
+		catch (SqlQueryException)
+		{
+			return null;
+		}
+
+		return $row ? (string)$row['SEARCH_INDEX'] : null;
+	}
+
+	private static function getNameSearchValue(string $name): string
+	{
+		return FullTextBuilder::create()->addText(strip_tags($name))->getSearchValue();
+	}
+
+	/**
+	 * A value cut by mb_strcut() at the limit is shorter than the limit by less than one UTF-8 character.
+	 */
+	private static function mayBeCut(string $value, int $limit): bool
+	{
+		return $limit > 0 && strlen($value) > $limit - 4;
+	}
+
+	/**
+	 * Stored indexes are trimmed, so a value may end right after the line.
+	 */
+	private static function startsWithLine(string $value, string $line, string $separator): bool
+	{
+		return $value === $line || str_starts_with($value, $line . $separator);
+	}
+
+	/**
+	 * @param string|null $currentContent The content of the current version from the extended index, @see
+	 * changeNameInExtendedIndex(). The body of the module search is not updated by a new version, so it is reused
+	 * only when it holds the same text.
+	 */
+	private function changeNameInModuleSearch(File $file, ?string $currentContent): void
+	{
+		if (!$this->useSearchModule || !Loader::includeModule('search'))
+		{
+			return;
+		}
+
+		$stored = $currentContent === null ? null : $this->getStoredTitleAndBody($file);
+		if ($stored === null)
+		{
+			$this->indexFileByModuleSearch($file);
+
+			return;
+		}
+
+		$creatorName = strip_tags($file->getCreateUser()->getFormattedName());
+		$creatorLine = $creatorName . "\r\n";
+		$previousPrefix = $creatorLine . strip_tags($stored['TITLE']);
+		if (
+			self::mayBeCut($stored['BODY'], (int)Configuration::getMaxIndexSize())
+			|| !self::startsWithLine($stored['BODY'], $previousPrefix, "\r\n")
+			|| trim(str_rot13(substr($stored['BODY'], strlen($creatorLine)))) !== $currentContent
+		)
+		{
+			$this->indexFileByModuleSearch($file);
+
+			return;
+		}
+
+		$body = $creatorLine . strip_tags($file->getName()) . substr($stored['BODY'], strlen($previousPrefix));
+		$this->saveFileToModuleSearch($file, $body);
+	}
+
+	/**
+	 * @return array{TITLE: string, BODY: string}|null
+	 */
+	private function getStoredTitleAndBody(File $file): ?array
+	{
+		// Search tables may live on a separate cluster node, so use the same connection as CSearch.
+		$connection = \CDatabase::GetModuleConnection('search');
+		$row = $connection->Query(
+			"SELECT TITLE, BODY FROM b_search_content WHERE MODULE_ID = '"
+			. $connection->ForSql(Driver::INTERNAL_MODULE_ID) . "' AND ITEM_ID = '"
+			. $connection->ForSql(self::getItemId($file)) . "'"
+		)->Fetch();
+
+		if (!$row)
+		{
+			return null;
+		}
+
+		return [
+			'TITLE' => (string)$row['TITLE'],
+			'BODY' => (string)$row['BODY'],
+		];
 	}
 
 	/**

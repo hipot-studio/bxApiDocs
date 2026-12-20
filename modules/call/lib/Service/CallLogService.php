@@ -4,6 +4,7 @@ namespace Bitrix\Call\Service;
 
 use Bitrix\Call\Background\JobDispatcher;
 use Bitrix\Call\Integration\AI\SenseType;
+use Bitrix\Call\Integration\SyncConnector\ProviderSyncCallSource;
 use Bitrix\Call\Logger\Logger;
 use Bitrix\Call\Repository\CallParticipantsRepository;
 use Bitrix\Call\Service\CallLog\CallChatMembership;
@@ -12,6 +13,9 @@ use Bitrix\Call\Service\CallLog\JournalQueryFilter;
 use Bitrix\Call\Service\CallLog\JournalSearchCondition;
 use Bitrix\Call\Service\CallLog\ParticipantSearch;
 use Bitrix\Call\Service\CallLog\SearchExpression;
+use Bitrix\Call\Service\CallLog\SyncCallRecord;
+use Bitrix\Call\Service\CallLog\SyncCallSource;
+use Bitrix\Call\Service\Exception\SyncCallMarkFailedException;
 use Bitrix\Call\Service\Exception\InvalidFilterValueException;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Call\Model\CallOutcomeTable;
@@ -20,13 +24,16 @@ use Bitrix\Call\Model\CallUserLogTable;
 use Bitrix\Call\Model\CallUserLogCountersTable;
 use Bitrix\Call\Model\CallUserLogIndexTable;
 use Bitrix\Call\Counter;
+use Bitrix\Call\Counter\CounterPublication;
 use Bitrix\Call\Call;
+use Bitrix\Call\CallFactory;
 use Bitrix\Main\ORM\Fields\Relations\Reference;
 use Bitrix\Main\ORM\Query\Filter\Helper;
 use Bitrix\Main\ORM\Query\Join;
 use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\DB\DuplicateEntryException;
 use Bitrix\Main\Application;
+use Bitrix\Main\PhoneNumber\Parser;
 
 class CallLogService
 {
@@ -151,6 +158,25 @@ class CallLogService
 	private array $unseenFlags = [];
 
 	/**
+	 * The calls of the journal rows, by call id, as the warm-up of a page built them - see
+	 * {@see self::preloadCalls()} - and null for a call the table no longer holds.
+	 *
+	 * Filled by the warm-up alone: a row outside a page loads its call the way it always has. A call leaves once
+	 * its row has taken it, see {@see self::callOfRow()}; a missing one stays.
+	 *
+	 * @var array<int, Call|null>
+	 */
+	private array $calls = [];
+
+	/**
+	 * Ids of the calls a warm-up of a page has asked for, the ones of a failed warm-up included. Such a call is
+	 * a call of a page, and a row of a page loads it without starting it - see {@see self::callOfRow()}.
+	 *
+	 * @var array<int, true>
+	 */
+	private array $pageCallIds = [];
+
+	/**
 	 * Roster of the calls of the page, for the lifetime of this service.
 	 *
 	 * Injectable so that a test can count the reads a page costs: the number of them is the whole point of
@@ -175,6 +201,11 @@ class CallLogService
 	private ParticipantSearch $participantSearch;
 
 	/**
+	 * The history of the calls of Sync, which the journal hands out under negative ids; made on the first use.
+	 */
+	private ?SyncCallSource $syncCalls;
+
+	/**
 	 * The condition the search puts into the query of the page, by owner and then by expression, for the lifetime
 	 * of this service; null when the search answers nothing.
 	 *
@@ -191,7 +222,8 @@ class CallLogService
 		?CallParticipantsRepository $participants = null,
 		bool $withParticipants = true,
 		?JournalIndexSearch $journalIndexSearch = null,
-		?ParticipantSearch $participantSearch = null
+		?ParticipantSearch $participantSearch = null,
+		?SyncCallSource $syncCalls = null,
 	)
 	{
 		$this->participants = $participants ?? new CallParticipantsRepository();
@@ -199,6 +231,21 @@ class CallLogService
 		$this->searchExpression = new SearchExpression();
 		$this->journalIndexSearch = $journalIndexSearch ?? new JournalIndexSearch();
 		$this->participantSearch = $participantSearch ?? new ParticipantSearch();
+		$this->syncCalls = $syncCalls;
+	}
+
+	private function syncCalls(): SyncCallSource
+	{
+		return $this->syncCalls ??= new ProviderSyncCallSource();
+	}
+
+	/**
+	 * The source of the search by the people of a call, with what it has read of the directory: the search of the
+	 * calls of Sync asks it the same names (@see CallLog\JournalMerge).
+	 */
+	public function getParticipantSearch(): ParticipantSearch
+	{
+		return $this->participantSearch;
 	}
 
 	/**
@@ -236,7 +283,7 @@ class CallLogService
 	 * @param int $lastId
 	 * @param int $limit
 	 * @param string|null $lastStatusTime Time of the row $lastId stands at, as the answer handed it over.
-	 * @return array Formatted rows, each with its own 'callData'.
+	 * @return array Formatted rows, each with its own 'callUuid' and 'callData' - see withCallFields().
 	 * @throws InvalidFilterValueException If a filter key carries a value of an unusable type or a status the
 	 *     journal does not know
 	 */
@@ -258,8 +305,9 @@ class CallLogService
 		// read nor missed when the row is already gone; a client that sends the id alone still pays for that
 		// read. Every read after the first gets the pair from the rows it has already seen. Without an id
 		// there is no cursor at all, so the time is not even looked at: it changes nothing and a defect in a
-		// value nothing is done with is not one worth a line of the journal.
-		$cursorTime = $lastId > 0 ? self::parseCursorTime($lastStatusTime) : null;
+		// value nothing is done with is not one worth a line of the journal. A negative id stands at a call of
+		// Sync, and only its time cuts the old rows - see buildQueryFilter().
+		$cursorTime = $lastId !== 0 ? self::parseCursorTime($lastStatusTime) : null;
 		for ($read = 0; $read < self::MAX_PAGE_READS; $read++)
 		{
 			$rows = $this->getList($userId, $filter, $cursor, $limit, $cursorTime);
@@ -282,7 +330,7 @@ class CallLogService
 
 			foreach ($rows as $row)
 			{
-				$row['callData'] = $this->getCallData($row, $userId);
+				$row = $this->withCallFields($row, $userId);
 				if ($dropInaccessible && $row['callData'] === [])
 				{
 					continue;
@@ -440,7 +488,7 @@ class CallLogService
 	 * @param bool $refresh Re-read the membership instead of reusing what this service already read.
 	 * @return array<int>|null
 	 */
-	private function getGuestChatIds(int $userId, bool $refresh = false): ?array
+	public function getGuestChatIds(int $userId, bool $refresh = false): ?array
 	{
 		if (!$this->isGuestUser($userId))
 		{
@@ -688,6 +736,13 @@ class CallLogService
 		{
 			$queryFilter = array_merge($queryFilter, $this->cursorCondition($userId, $lastId, $cursorTime));
 		}
+		elseif ($lastId < 0 && $cursorTime !== null)
+		{
+			// The cursor stands at a call of Sync (@see CallLog\JournalMerge): within one second the old rows go
+			// first, so the ones of that very second are all behind the client already, and the id has nothing to
+			// separate.
+			$queryFilter['<STATUS_TIME'] = $cursorTime;
+		}
 
 		return new JournalQueryFilter($queryFilter, $searchCondition);
 	}
@@ -723,7 +778,7 @@ class CallLogService
 	 * @param array $filter Filter parameters (STATUS, TYPE, EXCLUDE_STATUS, SEARCH)
 	 * @return string The trimmed search string
 	 */
-	private function normalizeSearch(array $filter): string
+	public function normalizeSearch(array $filter): string
 	{
 		$search = $filter['SEARCH'] ?? null;
 		if (!is_scalar($search))
@@ -784,9 +839,11 @@ class CallLogService
 	 * the way the page reads it ({@see self::resolveType()}). Selection and answer are one rule on purpose: a
 	 * row picked by one and shown by the other would appear under a tab that contradicts it.
 	 *
-	 * The union is built only while the owner still has rows without a side: no index serves it. Without such rows
-	 * the tab is the equality on DIRECTION alone, which IX_CALL_USERLOG_DIRECTION_USER_TIME serves in the order of
-	 * the journal - see {@see self::buildQueryFilter()}.
+	 * The union is built only while the owner still has rows without a side: no index serves it in the order of the
+	 * journal. The plan reads it as a multi-range over IX_CALL_USERLOG_DIRECTION_USER_TIME and
+	 * IX_CALL_USERLOG_STATUS_USER_TIME and sorts what it found (filesort), rather than walking IX_USER_STATUS_TIME in
+	 * that order. Without such rows the tab is the equality on DIRECTION alone, which
+	 * IX_CALL_USERLOG_DIRECTION_USER_TIME serves in the order of the journal - see {@see self::buildQueryFilter()}.
 	 *
 	 * A sub-filter of the array rather than a ConditionTree: the conditions of the filter are handed on whole to
 	 * setFilter() ({@see JournalQueryFilter::applyTo()}), the call selection dialog included, and an array filter
@@ -995,7 +1052,7 @@ class CallLogService
 	 *
 	 * Only the read lives here; what a row read means is decided by self::cursorTimeOfRow().
 	 */
-	private function getCursorStatusTime(int $userId, int $lastId): ?DateTime
+	public function getCursorStatusTime(int $userId, int $lastId): ?DateTime
 	{
 		$guestChatIds = $this->getGuestChatIds($userId);
 		if ($guestChatIds === [])
@@ -1202,6 +1259,9 @@ class CallLogService
 	 * list no longer returns it. Counted without the same cut, the badge would tell a guest about calls
 	 * they cannot open, and mark-as-seen would then hand them the ids of those very rows.
 	 *
+	 * The missed calls of Sync not seen are added to the old rows. A guest with chats gets them all without the cut
+	 * by the chats: a call of Sync is missed only in a private chat, which nobody leaves. A failure of Sync adds 0.
+	 *
 	 * @param int $userId
 	 * @return int
 	 */
@@ -1213,7 +1273,9 @@ class CallLogService
 			return 0;
 		}
 
-		return (int)$this->createCounterQuery($userId, $guestChatIds)->queryCountTotal();
+		return (int)$this->createCounterQuery($userId, $guestChatIds)->queryCountTotal()
+			+ $this->syncCalls()->countUnseenMissed($userId)
+		;
 	}
 
 	/**
@@ -1231,11 +1293,18 @@ class CallLogService
 	 *
 	 * @param int $userId Current user.
 	 * @param int $sourceCallId Id of the call SESSION - the value b_call_userlog carries in SOURCE_CALL_ID,
-	 *                          not the id of the journal row itself.
+	 *                          not the id of the journal row itself; a negative one - a call of Sync, the row
+	 *                          of the user under that id with the minus (@see self::getSyncParticipantsForUser()).
 	 * @return array<int, array{id: int, name: string, avatar: string, color: string}>|null
 	 */
 	public function getParticipantsForUser(int $userId, int $sourceCallId): ?array
 	{
+		// The minus of PHP_INT_MIN is no int, and no row of Sync carries it.
+		if ($userId > 0 && $sourceCallId < 0)
+		{
+			return $sourceCallId > PHP_INT_MIN ? $this->getSyncParticipantsForUser($userId, -$sourceCallId) : null;
+		}
+
 		if ($userId <= 0 || $sourceCallId <= 0)
 		{
 			return null;
@@ -1283,6 +1352,73 @@ class CallLogService
 	}
 
 	/**
+	 * The roster of a call of Sync: the members of its chat, for Sync keeps no participants of a call - the members
+	 * the preview of its row counts (CallParticipantsRepository::getChatRoster()).
+	 *
+	 * The same gates as the roster of an old call: no row of the user - none, somebody else's, deleted, or of a chat
+	 * a guest is no longer in - is null; a user no longer in the chat gets an empty roster. A call whose chat im does
+	 * not have is null too: the source does not give it (CallLog\SyncCallSource::getOfUser()), and isChatFound()
+	 * checks it once more for a chat lost since.
+	 *
+	 * @param int $userId
+	 * @param int $id Row of the user in the history of Sync.
+	 * @return array<int, array{id: int, name: string, avatar: string, color: string}>|null
+	 */
+	private function getSyncParticipantsForUser(int $userId, int $id): ?array
+	{
+		$guestChatIds = $this->getGuestChatIds($userId);
+		if ($guestChatIds === [])
+		{
+			return null;
+		}
+
+		$entry = $this->syncCalls()->getOfUser($userId, $id);
+		if (
+			$entry === null
+			|| ($guestChatIds !== null && !in_array($entry->chatId, $guestChatIds, true))
+			|| !SyncCallRecord::isChatFound($entry->chatId)
+		)
+		{
+			return null;
+		}
+
+		if (!$this->isChatMember($entry->chatId, $userId))
+		{
+			return [];
+		}
+
+		return $this->participants->getChatRoster($entry->chatId);
+	}
+
+	/**
+	 * The journal row with the fields its call gives it: the uuid of the call in the root and the data of its chat
+	 * in 'callData', both out of one load of the call.
+	 *
+	 * The uuid is an attribute of the call rather than of its chat, so it is taken before every exit that leaves
+	 * the data of the chat empty - a call without a chat, a guest who is no longer in it - and the row keeps
+	 * telling which call it stands for. The key is always there: null for an entry without a call or with a call
+	 * that has no uuid - a telephony entry, a call the table no longer holds, a classic call stored without one,
+	 * a portal without im.
+	 *
+	 * The single home of these fields on the way out: the page, the push of an event and the call selection
+	 * dialog all build them here, or a field added to one of them would vanish from the row with the next event.
+	 *
+	 * @param array $row Journal row, formatted or raw.
+	 * @param int $userId Owner of the row.
+	 * @return array The row with 'callUuid' (string|null) and 'callData' (array).
+	 */
+	public function withCallFields(array $row, int $userId): array
+	{
+		$call = $this->callOfRow($row);
+
+		$uuid = (string)$call?->getUuid();
+		$row['callUuid'] = $uuid !== '' ? $uuid : null;
+		$row['callData'] = $this->callDataOf($row, $call, $userId);
+
+		return $row;
+	}
+
+	/**
 	 * Get call data based on source type
 	 *
 	 * @param array $call Call log entry (from b_call_userlog)
@@ -1291,16 +1427,72 @@ class CallLogService
 	 */
 	public function getCallData(array $call, int $userId): array
 	{
-		$sourceType = $call['sourceType'] ?? $call['SOURCE_TYPE'] ?? '';
+		return $this->callDataOf($call, $this->callOfRow($call), $userId);
+	}
+
+	/**
+	 * The data of a journal row by its source: the chat of its call, or the telephony record behind it.
+	 *
+	 * @param array $row Journal row, formatted or raw.
+	 * @param Call|null $call The call of the row, as callOfRow() gave it.
+	 * @param int $userId Owner of the row.
+	 * @return array
+	 */
+	private function callDataOf(array $row, ?Call $call, int $userId): array
+	{
+		$sourceType = $row['sourceType'] ?? $row['SOURCE_TYPE'] ?? '';
 		if ($sourceType === CallUserLogTable::SOURCE_TYPE_VOXIMPLANT)
 		{
-			return $this->getVoximplantCallData($call, $userId);
+			return $this->getVoximplantCallData($row, $userId);
 		}
-		elseif ($sourceType === CallUserLogTable::SOURCE_TYPE_CALL)
+		elseif ($sourceType === CallUserLogTable::SOURCE_TYPE_CALL && $call !== null)
 		{
 			return $this->getImCallData($call, $userId);
 		}
 		return [];
+	}
+
+	/**
+	 * The call an entry of the chat source stands for; null for an entry of another source, for a call the table no
+	 * longer holds and on a portal without im, where no row is built from a call.
+	 *
+	 * Loaded once per row: the uuid and the data of the chat are both read off the object it gives.
+	 *
+	 * @param array $row Journal row, formatted or raw.
+	 * @return Call|null
+	 */
+	private function callOfRow(array $row): ?Call
+	{
+		$sourceType = $row['sourceType'] ?? $row['SOURCE_TYPE'] ?? '';
+		if ($sourceType !== CallUserLogTable::SOURCE_TYPE_CALL || !\Bitrix\Main\Loader::includeModule('im'))
+		{
+			return null;
+		}
+
+		$sourceCallId = (int)($row['sourceCallId'] ?? $row['SOURCE_CALL_ID'] ?? 0);
+
+		// A call of a page comes from its warm-up, or, when the warm-up failed, is loaded on its own without
+		// being started. A row outside a page - the push of one event - loads its call through
+		// Call::loadWithId() as it always has, and that starts a classic call again.
+		if (array_key_exists($sourceCallId, $this->calls))
+		{
+			$call = $this->calls[$sourceCallId];
+			// A call is the call of one row of the user, and it holds the members of its chat: kept for the life of
+			// the service, a page of a big chat would hold all of them once per row. A missing one stays known.
+			if ($call !== null)
+			{
+				unset($this->calls[$sourceCallId]);
+			}
+
+			return $call;
+		}
+
+		if (isset($this->pageCallIds[$sourceCallId]))
+		{
+			return Call::loadWithoutInit($sourceCallId);
+		}
+
+		return Call::loadWithId($sourceCallId);
 	}
 
 	/**
@@ -1375,11 +1567,30 @@ class CallLogService
 			// Fallback to phone number as display name
 			if (empty($result['displayName']))
 			{
-				$result['displayName'] = $result['phoneNumber'] ?: 'Unknown';
+				$result['displayName'] = $this->formatPhoneNumberForTitle($result['phoneNumber']) ?: 'Unknown';
 			}
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Formats the number of an external call for the title of its row; a number the core cannot parse is kept as is.
+	 *
+	 * @param string $phoneNumber Number as the telephony stored it
+	 * @return string
+	 */
+	private function formatPhoneNumberForTitle(string $phoneNumber): string
+	{
+		if ($phoneNumber === '')
+		{
+			return '';
+		}
+
+		// format() of an unparsed number would put dashes into a short one, the title shows it as is
+		$parsedNumber = Parser::getInstance()->parse($phoneNumber);
+
+		return $parsedNumber->isValid() ? $parsedNumber->format() : $phoneNumber;
 	}
 
 	/**
@@ -1473,26 +1684,12 @@ class CallLogService
 	/**
 	 * Get IM call data
 	 *
-	 * @param array $call Call log entry from b_call_userlog
+	 * @param Call $callObject The call of the journal row, see callOfRow()
 	 * @param int $currentUserId Current user ID
 	 * @return array
 	 */
-	private function getImCallData(array $call, int $currentUserId): array
+	private function getImCallData(Call $callObject, int $currentUserId): array
 	{
-		if (!\Bitrix\Main\Loader::includeModule('im'))
-		{
-			return [];
-		}
-
-		$sourceCallId = (int)($call['sourceCallId'] ?? $call['SOURCE_CALL_ID'] ?? 0);
-
-		// Load call object using standard method
-		$callObject = Call::loadWithId($sourceCallId);
-		if (!$callObject instanceof Call)
-		{
-			return [];
-		}
-
 		// Get associated entity (Chat entity)
 		$chatEntity = $callObject->getAssociatedEntity();
 		if (!$chatEntity)
@@ -1768,7 +1965,7 @@ class CallLogService
 				return;
 			}
 
-			$rows = CallChatMembership::query($callIds, $userIds)->fetchAll();
+			$rows = $this->readChatMembershipRows($callIds, $userIds);
 		}
 		catch (\Throwable $exception)
 		{
@@ -1784,21 +1981,41 @@ class CallLogService
 	}
 
 	/**
-	 * Warms everything the rows of one read of the journal will be enriched with: the roster of the calls
-	 * and the mark of their Copilot outcomes. Both are read per row and both would otherwise cost a query
-	 * per row of the page.
+	 * The pairs of a call and a member of its chat among the given calls and users: the read of
+	 * preloadChatMembership().
+	 *
+	 * Protected so that a test can fail the read itself and see what the warm-up leaves behind; no query
+	 * inside the transaction of a case can be made to fail.
+	 *
+	 * @internal Widened for the tests of the journal and for nothing else. This is no point of extension.
+	 *
+	 * @param array<int> $callIds
+	 * @param array<int> $userIds
+	 * @return array<int, array{ID: int|string, MEMBER_ID: int|string}>
+	 */
+	protected function readChatMembershipRows(array $callIds, array $userIds): array
+	{
+		return CallChatMembership::query($callIds, $userIds)->fetchAll();
+	}
+
+	/**
+	 * Warms everything the rows of one read of the journal will be enriched with: the calls themselves with
+	 * their chats, the roster of the calls with the count of the people who joined them, and the mark of their
+	 * Copilot outcomes. Each is read per row and each would otherwise cost a query per row of the page.
 	 *
 	 * Called on the read rather than on the finished page: the data of a row is built inside the loop that
 	 * walks the rows, so a memory filled after the page is assembled is a memory filled too late.
 	 *
-	 * Only the entries of the chat source carry a call to read either of them for - a telephony entry has
-	 * none. A refusal is written down and the page goes on. Either warm-up remembers the ids of its batch
-	 * before it queries, so the rows of a refused batch keep the cleared value - no outcomes (false), an empty
-	 * roster with a total of nought - without a query of their own until the next read: re-reading them on the
-	 * spot would repeat the failed query for every row.
+	 * Only the entries of the chat source carry a call to read any of them for - a telephony entry has
+	 * none. A refusal is written down and the page goes on. The roster, the count and the mark remember the
+	 * ids of their batch before they query, so the rows of a refused batch keep the cleared value - no outcomes
+	 * (false), an empty roster with a total of nought - without a query of their own until the next read:
+	 * re-reading them on the spot would repeat the failed query for every row. A refused warm-up of the calls
+	 * remembers no call instead, and its rows load their calls one by one without starting them, see
+	 * preloadCalls().
 	 *
-	 * A consumer that carries no roster warms none either, see $withParticipants: the call picker of the
-	 * entity selector draws no faces.
+	 * A consumer that carries no roster warms the count of the people alone, see $withParticipants: the call
+	 * picker of the entity selector draws no faces, while the duration of its rows is drawn from that count.
 	 *
 	 * The unseen mark of the missed rows is warmed only when the owner of the rows is named, and for every
 	 * source, telephony included. The formatted rows of the page have it warmed by getList() already, so
@@ -1828,6 +2045,19 @@ class CallLogService
 			return;
 		}
 
+		// Every warm-up below is caught apart from the others: none of them is a condition of correctness, and
+		// a failure of one must not cost the page the rest.
+		try
+		{
+			$this->preloadCalls($callIds);
+		}
+		catch (\Throwable $exception)
+		{
+			Logger::getInstance()->error("Failed to preload the calls of the call log: {$exception->getMessage()}");
+		}
+
+		// The roster carries the count of the people who joined as well; a consumer without it reads the count
+		// alone, which the duration of a row is drawn from.
 		if ($this->withParticipants)
 		{
 			try
@@ -1839,9 +2069,18 @@ class CallLogService
 				Logger::getInstance()->error("Failed to preload call participants: {$exception->getMessage()}");
 			}
 		}
+		else
+		{
+			try
+			{
+				$this->participants->preloadJoinedCounts($callIds);
+			}
+			catch (\Throwable $exception)
+			{
+				Logger::getInstance()->error("Failed to preload call joined counts: {$exception->getMessage()}");
+			}
+		}
 
-		// Caught apart from the roster: neither warm-up is a condition of correctness, and a failure of one
-		// of them must not cost the page the other.
 		try
 		{
 			$this->preloadFollowUpFlags($callIds);
@@ -1850,6 +2089,91 @@ class CallLogService
 		{
 			Logger::getInstance()->error("Failed to preload call follow-up flags: {$exception->getMessage()}");
 		}
+	}
+
+	/**
+	 * Builds the calls of several journal rows by one query, with their chats brought into the cache of im by
+	 * one more.
+	 *
+	 * A call is built the way Call::loadWithoutInit() builds one - CallFactory::getCallInstance(), the class
+	 * of its provider and no initCall(). Call::loadWithId(), which a single row goes through, starts a classic
+	 * call again and sends call:onCallStarted, and reading a page is not starting the calls on it. The chats
+	 * come before the calls: the chat entity of a call reads its chat while the call is being built.
+	 *
+	 * A failed warm-up remembers no call, unlike the others: its rows load their calls one by one through
+	 * Call::loadWithoutInit(), so the page costs a query per row instead of losing its rows, and still starts
+	 * none of its calls. What it does remember before the query is that the calls were asked for by a page,
+	 * which is what sends their rows that way rather than through Call::loadWithId(). A call the table no
+	 * longer holds is remembered as missing and is not read again.
+	 *
+	 * @param array<int> $callIds
+	 * @return void
+	 */
+	private function preloadCalls(array $callIds): void
+	{
+		$unknown = [];
+		foreach ($callIds as $callId)
+		{
+			$callId = (int)$callId;
+			if ($callId > 0 && !array_key_exists($callId, $this->calls))
+			{
+				$unknown[$callId] = null;
+			}
+		}
+		// Only the chat rows read a call, and they answer with nothing without im.
+		if ($unknown === [] || !\Bitrix\Main\Loader::includeModule('im'))
+		{
+			return;
+		}
+
+		$this->pageCallIds += array_fill_keys(array_keys($unknown), true);
+
+		$rows = $this->readCallRows(array_keys($unknown));
+
+		$chatIds = [];
+		foreach ($rows as $row)
+		{
+			$chatId = (int)$row['CHAT_ID'];
+			if ($chatId > 0)
+			{
+				$chatIds[$chatId] = $chatId;
+			}
+		}
+		if ($chatIds !== [])
+		{
+			\Bitrix\Im\V2\Chat::fillInstances(array_values($chatIds));
+		}
+
+		$calls = $unknown;
+		foreach ($rows as $row)
+		{
+			$calls[(int)$row['ID']] = CallFactory::getCallInstance((string)$row['PROVIDER'], $row);
+		}
+
+		foreach ($calls as $callId => $call)
+		{
+			$this->calls[$callId] = $call;
+		}
+	}
+
+	/**
+	 * The rows of b_call behind the given call ids: the read of preloadCalls().
+	 *
+	 * Protected so that a test can fail the read itself and see what the rows of the page fall back on; no
+	 * query inside the transaction of a case can be made to fail.
+	 *
+	 * @internal Widened for the tests of the journal and for nothing else. This is no point of extension.
+	 *
+	 * @param array<int> $callIds
+	 * @return array<int, array<string, mixed>>
+	 */
+	protected function readCallRows(array $callIds): array
+	{
+		return CallTable::query()
+			->setSelect(['*'])
+			->whereIn('ID', $callIds)
+			->fetchAll()
+		;
 	}
 
 	/**
@@ -1970,6 +2294,9 @@ class CallLogService
 	 * Calculate call duration based on participants who actually joined
 	 * Returns duration in seconds if 2+ users joined (FIRST_JOINED is set), otherwise 0
 	 *
+	 * The number of them comes from the warm-up of the page, or is counted on the spot for a row outside one:
+	 * the roster of the call is not hydrated for the sake of a number.
+	 *
 	 * @param Call $call Call object
 	 * @return int Duration in seconds
 	 */
@@ -1983,21 +2310,8 @@ class CallLogService
 			return 0;
 		}
 
-		// Get all call participants
-		$callUsers = $call->getCallUsers();
-
-		// Count how many users actually joined the call
-		$joinedCount = 0;
-		foreach ($callUsers as $callUser)
-		{
-			if ($callUser->getFirstJoined() !== null)
-			{
-				$joinedCount++;
-			}
-		}
-
 		// If 2 or more users joined - calculate duration
-		if ($joinedCount >= 2)
+		if ($this->participants->getJoinedCount((int)$call->getId()) >= 2)
 		{
 			$duration = $endDate->getTimestamp() - $startDate->getTimestamp();
 			return max(0, $duration);
@@ -2009,49 +2323,26 @@ class CallLogService
 	/**
 	 * Publish the missed counter of a user: the single point every change of it goes out through
 	 *
-	 * The cache is dropped first because the method may leave with an exception anywhere below, and a reader
-	 * has to find an empty cache rather than a number this operation has already made wrong.
-	 *
-	 * The number is recounted with the chats of a guest read afresh, compared with the badge and stored under
-	 * the lock of the badge, the cache included (@see Counter::refresh()). An unchanged number with no seen ids
-	 * is not pushed - the client already shows it. Seen ids go out even at the same number - an open list clears
-	 * the marks of its rows by them.
-	 *
-	 * While another process holds the lock, this service counts and compares by itself and writes neither the
-	 * badge nor the cache. The holder may have counted before the change this publication answers and store that
-	 * earlier number after it, so the last word is left to $onLockBusy: by default to one repeat of the
-	 * publication, handed to the dispatcher after the push (@see self::republishCounter()), which leaves it to an
-	 * agent in turn if it finds the lock busy again (@see self::republishCounterAgent()).
+	 * The publication itself is {@see self::publishCounterOnce()}. While another process holds the lock of the
+	 * badge, the holder may have counted before the change this publication answers and store that earlier number
+	 * after it, so the last word is left to one repeat of the publication, handed to the dispatcher after the push
+	 * (@see self::republishCounter()), which leaves it to an agent in turn if it finds the lock busy again
+	 * (@see self::republishCounterAgent()).
 	 *
 	 * @param int $userId
 	 * @param array $seenCallIds Journal entries whose unseen mark this operation has just removed
-	 * @param (\Closure(int): void)|null $onLockBusy Takes the last word, with the id of the user, from a publication
-	 *     that found the lock of the badge busy
 	 * @return int The number that went out, or the counted one when nothing was published
 	 */
-	public function publishCounter(int $userId, array $seenCallIds = [], ?\Closure $onLockBusy = null): int
+	public function publishCounter(int $userId, array $seenCallIds = []): int
 	{
-		Counter::clearCache($userId);
-
-		$counter = Counter::refresh($userId);
-		$isLockBusy = $counter === null;
-		$counter ??= $this->countAgainstTheBadge($userId);
-
-		if ($counter['isChanged'] || $seenCallIds !== [])
-		{
-			// Ids go out as strings: that is what the ORM has always given this push, and the app compares them
-			// to its own string ids without normalising either side. Handing it integers would silently stop
-			// the rows from losing their unseen mark on the other sessions of the same user.
-			CallLogPushService::sendCounterUpdate($userId, $counter['count'], array_map('strval', $seenCallIds));
-		}
-
+		$publication = $this->publishCounterOnce($userId, $seenCallIds);
 		// Whether or not the number moved: the badge may agree only because the holder has not written yet.
-		if ($isLockBusy)
+		if ($publication->isLockBusy)
 		{
-			($onLockBusy ?? self::enqueueCounterRepeat(...))($userId);
+			self::enqueueCounterRepeat($userId);
 		}
 
-		return $counter['count'];
+		return $publication->count;
 	}
 
 	/**
@@ -2069,7 +2360,10 @@ class CallLogService
 	 */
 	public static function republishCounter(int $userId): void
 	{
-		(new self())->publishCounter($userId, onLockBusy: self::armCounterAgent(...));
+		if ((new self())->publishCounterOnce($userId)->isLockBusy)
+		{
+			self::armCounterAgent($userId);
+		}
 	}
 
 	/**
@@ -2077,7 +2371,9 @@ class CallLogService
 	 *
 	 * Stays for as long as the lock is busy, with no limit of runs: until a run counts under the lock, the badge
 	 * may keep the earlier number of a holder that counted before the change. The holder cannot keep the lock
-	 * past its database session, which ends with its process at the latest.
+	 * past its database session, which ends with its process at the latest. A run past the busy lock counts and
+	 * pushes nothing: the publication and its repeat have pushed the number already, and a run under the lock
+	 * pushes it again whenever it rewrites the badge.
 	 *
 	 * @param int $userId
 	 * @param int $armedAt Second of arming, which keeps the name apart from agents armed earlier
@@ -2086,15 +2382,57 @@ class CallLogService
 	 */
 	public static function republishCounterAgent(int $userId, int $armedAt): string
 	{
-		$isLockBusy = false;
-		(new self())->publishCounter(
-			$userId,
-			onLockBusy: static function () use (&$isLockBusy): void {
-				$isLockBusy = true;
-			},
-		);
+		$refresh = Counter::refresh($userId);
+		if ($refresh->isLockBusy)
+		{
+			return self::getCounterAgentName($userId, $armedAt);
+		}
 
-		return $isLockBusy ? self::getCounterAgentName($userId, $armedAt) : '';
+		if ($refresh->isChanged)
+		{
+			CallLogPushService::sendCounterUpdate($userId, $refresh->count);
+		}
+
+		return '';
+	}
+
+	/**
+	 * One publication of the missed counter of a user, with no repeat of its own
+	 *
+	 * The cache is dropped first because the method may leave with an exception anywhere below, and a reader
+	 * has to find an empty cache rather than a number this operation has already made wrong.
+	 *
+	 * The number is recounted with the chats of a guest read afresh, compared with the badge and stored under
+	 * the lock of the badge, the cache included (@see Counter::refresh()). An unchanged number with no seen ids
+	 * is not pushed - the client already shows it. Seen ids go out even at the same number - an open list clears
+	 * the marks of its rows by them.
+	 *
+	 * While another process holds the lock, this service counts and compares by itself and writes neither the
+	 * badge nor the cache; who has the last word on them is up to the caller.
+	 *
+	 * @param int $userId
+	 * @param array $seenCallIds Journal entries whose unseen mark this operation has just removed
+	 * @return CounterPublication
+	 */
+	private function publishCounterOnce(int $userId, array $seenCallIds = []): CounterPublication
+	{
+		Counter::clearCache($userId);
+
+		$refresh = Counter::refresh($userId);
+		$counter = $refresh->isLockBusy
+			? $this->countAgainstTheBadge($userId)
+			: ['count' => $refresh->count, 'isChanged' => $refresh->isChanged]
+		;
+
+		if ($counter['isChanged'] || $seenCallIds !== [])
+		{
+			// Ids go out as strings: that is what the ORM has always given this push, and the app compares them
+			// to its own string ids without normalising either side. Handing it integers would silently stop
+			// the rows from losing their unseen mark on the other sessions of the same user.
+			CallLogPushService::sendCounterUpdate($userId, $counter['count'], array_map('strval', $seenCallIds));
+		}
+
+		return new CounterPublication($counter['count'], $refresh->isLockBusy);
 	}
 
 	private static function enqueueCounterRepeat(int $userId): void
@@ -2105,13 +2443,19 @@ class CallLogService
 	/**
 	 * Leave the last word on the badge of a user to an agent of the module
 	 *
-	 * AddAgent looks an agent up by its name, running ones included, and joins the arm to the one it finds. The
-	 * second of arming in the name and the first run one interval later leave it only agents that have not
-	 * counted yet: a running one may have counted before the change, and its empty answer would delete the row
-	 * with this arm in it.
+	 * An agent of the user that is still waiting is enough: it has not counted yet, so its run counts after the
+	 * change this arm answers. A running one may have counted before it, so the arm adds an agent of its own, with
+	 * the second of arming in the name and the first run one interval later: AddAgent joins an arm to an agent of
+	 * the same name, running ones included, and the empty answer of a running one would delete the row with this
+	 * arm in it.
 	 */
 	private static function armCounterAgent(int $userId): void
 	{
+		if (self::hasWaitingCounterAgent($userId))
+		{
+			return;
+		}
+
 		$armedAt = time();
 
 		\CAgent::AddAgent(
@@ -2124,6 +2468,27 @@ class CallLogService
 			\ConvertTimeStamp($armedAt + \CTimeZone::GetOffset() + self::REPUBLISH_AGENT_INTERVAL, 'FULL'),
 			existError: false,
 		);
+	}
+
+	private static function hasWaitingCounterAgent(int $userId): bool
+	{
+		$agents = \CAgent::GetList(
+			[],
+			[
+				'MODULE_ID' => 'call',
+				'ACTIVE' => 'Y',
+				'NAME' => self::class . "::republishCounterAgent({$userId}, %",
+			],
+		);
+		while ($agent = $agents->Fetch())
+		{
+			if ($agent['RUNNING'] === 'N')
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private static function getCounterAgentName(int $userId, int $armedAt): string
@@ -2171,11 +2536,11 @@ class CallLogService
 	 * @param int $lastId Last ID for pagination
 	 * @return int
 	 */
-	public function getMissedCounterForPage(int $userId, array $filter = [], int $lastId = 0): int
+	public function publishCounterForPage(int $userId, array $filter = [], int $lastId = 0): int
 	{
-		// Both are read the way buildQueryFilter() reads them: only a positive cursor makes a page of a scroll,
-		// and a search is whatever hasSearch() calls one there.
-		if ($lastId <= 0 && !$this->hasSearch($filter))
+		// Only the cursor zero is the first page: a negative one stands at a call of Sync further down the list
+		// (@see CallLog\JournalMerge). A search is whatever hasSearch() calls one in buildQueryFilter().
+		if ($lastId === 0 && !$this->hasSearch($filter))
 		{
 			return $this->publishCounter($userId);
 		}
@@ -2197,34 +2562,39 @@ class CallLogService
 	/**
 	 * Mark calls as seen
 	 *
+	 * A negative id is a call of Sync, marked seen in the history of Sync of the user; a row of somebody else is not
+	 * marked there. Every such id goes out with the publication once Sync took the marks, those of somebody else
+	 * and those seen before too: the push reaches the user who named them, whose list has no row of somebody else.
+	 * A failure of Sync goes without its ids, yet still ends in a publication: a part of the marks may be written.
+	 * Then the old rows are marked and published, and the method throws: see SyncCallMarkFailedException.
+	 *
 	 * @param int $userId
 	 * @param array $callIds
 	 * @return int New counter value
+	 * @throws SyncCallMarkFailedException
 	 */
 	public function markAsSeen(int $userId, array $callIds): int
 	{
+		$callIds = array_map('intval', $callIds);
 		// The only write the journal opens to its reader, and the ids come straight from the client, so the
 		// read cut is applied here too: a guest must not clear - nor be told about, the publication carries
 		// the ids back - the missed calls of a chat they no longer belong to.
-		$callIds = $this->filterAccessibleLogIds($userId, $callIds);
+		$oldIds = $this->filterAccessibleLogIds($userId, $callIds);
 
-		if (empty($callIds))
+		// The minus of PHP_INT_MIN is no int, and no row of Sync carries it.
+		$syncIds = array_values(array_unique(array_map(
+			static fn(int $id): int => -$id,
+			array_filter($callIds, static fn(int $id): bool => $id < 0 && $id !== PHP_INT_MIN),
+		)));
+		$isSyncMarked = $syncIds !== [] && $this->syncCalls()->markSeen($userId, $syncIds);
+
+		$counter = $this->seenOrCount($userId, $oldIds, $isSyncMarked ? $syncIds : [], $syncIds !== []);
+		if ($syncIds !== [] && !$isSyncMarked)
 		{
-			return $this->getMissedCounter($userId);
+			throw new SyncCallMarkFailedException();
 		}
 
-		// Delete all counters for specified call IDs
-		CallUserLogCountersTable::deleteByFilter([
-			'USER_ID' => $userId,
-			'USERLOG_ID' => $callIds
-		]);
-
-		foreach ($callIds as $callId)
-		{
-			$this->unseenFlags[$callId] = false;
-		}
-
-		return $this->publishCounter($userId, $callIds);
+		return $counter;
 	}
 
 	/**
@@ -2236,19 +2606,89 @@ class CallLogService
 	public function markAllAsSeen(int $userId): int
 	{
 		// "All" is all the user may see - the ids come narrowed, and markAsSeen() narrows what a client
-		// names on its own.
-		return $this->markAsSeen($userId, $this->getAccessibleCounterLogIds($userId));
+		// names on its own. A guest without chats sees nothing of Sync either.
+		$oldIds = $this->getAccessibleCounterLogIds($userId);
+		$syncIds = $this->getGuestChatIds($userId) === [] ? [] : $this->syncCalls()->markAllSeen($userId);
+
+		// A failure of Sync may follow a part of its marks written - a later chunk failed: the counter is
+		// published all the same, without ids of Sync, as markAsSeen() does.
+		return $this->seenOrCount($userId, $oldIds, $syncIds ?? [], $syncIds === null);
+	}
+
+	/**
+	 * Drops the counter rows of the old rows $oldIds and publishes the counter with them and the calls of Sync
+	 * $syncIds; with nothing marked and Sync not asked to mark, the counter as it is counted, unpublished.
+	 *
+	 * @param int $userId
+	 * @param array<int> $oldIds Old rows of the journal the user may see
+	 * @param array<int> $syncIds Rows of Sync just marked seen, without the sign minus
+	 * @param bool $isSyncAsked Sync was asked to mark rows, whatever it answered
+	 * @return int New counter value
+	 */
+	private function seenOrCount(int $userId, array $oldIds, array $syncIds, bool $isSyncAsked = false): int
+	{
+		if ($oldIds === [] && $syncIds === [] && !$isSyncAsked)
+		{
+			return $this->getMissedCounter($userId);
+		}
+
+		if ($oldIds !== [])
+		{
+			CallUserLogCountersTable::deleteByFilter([
+				'USER_ID' => $userId,
+				'USERLOG_ID' => $oldIds
+			]);
+
+			foreach ($oldIds as $callId)
+			{
+				$this->unseenFlags[$callId] = false;
+			}
+		}
+
+		// The calls of Sync go out under the ids the journal gave them.
+		$seenIds = array_merge($oldIds, array_map(static fn(int $id): int => -$id, $syncIds));
+
+		return $this->publishCounter($userId, $seenIds);
 	}
 
 	/**
 	 * Delete single call log entry for user
 	 *
+	 * The id comes straight from the client: a row of somebody else and an id no row carries are answered alike
+	 * and leave everything as it was - no write, no publication, no push - so that nothing tells the caller
+	 * whether the id belongs to another user.
+	 *
+	 * A negative id is a call of Sync, deleted from its history (@see self::deleteSyncEntry()).
+	 *
 	 * @param int $userId
 	 * @param int $callId Call log ID to delete
-	 * @return bool True if deleted, false if not found or not owned by user
+	 * @return bool True only when this call has removed a row of the user
 	 */
 	public function deleteEntry(int $userId, int $callId): bool
 	{
+		if ($callId < 0)
+		{
+			return $this->deleteSyncEntry($userId, $callId);
+		}
+
+		$pool = Application::getInstance()->getConnectionPool();
+		try
+		{
+			// The hit has written nothing to the journal yet, so on a cluster the look-up would go to a replica,
+			// and a lagging one would not know a row added a moment ago.
+			$pool->useMasterOnly(true);
+
+			$isOwnRow = CallUserLogTable::getCount(['=ID' => $callId, '=USER_ID' => $userId]) > 0;
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+		if (!$isOwnRow)
+		{
+			return false;
+		}
+
 		CallUserLogCountersTable::deleteByFilter([
 			'USER_ID' => $userId,
 			'USERLOG_ID' => $callId
@@ -2261,29 +2701,120 @@ class CallLogService
 
 		try
 		{
-			CallUserLogTable::deleteByFilter([
-				'ID' => $callId,
-				'USER_ID' => $userId
-			]);
-
-			$recordExists = CallUserLogTable::getCount([ 'ID' => $callId ]) > 0;
-			if ($recordExists)
+			$connection = Application::getConnection();
+			$connection->queryExecute(
+				'DELETE FROM ' . CallUserLogTable::getTableName() . " WHERE ID = {$callId} AND USER_ID = {$userId}",
+			);
+			// Another request of the user, from a second tab, may have removed the row since it was found.
+			if ((int)$connection->getAffectedRowsCount() === 0)
 			{
 				return false;
 			}
-
-			\Bitrix\Call\Model\CallUserLogIndexTable::deleteByFilter([
-				'USERLOG_ID' => $callId
-			]);
-
-			$this->publishCounter($userId);
-
-			return true;
 		}
 		catch (\Exception $e)
 		{
 			return false;
 		}
+
+		// The row is gone by now, so no failure below takes back the answer or stops the steps after it. An index row
+		// left behind is joined to no row of the journal, so no search reaches it, and CallUserLogCleaner sweeps it.
+		try
+		{
+			CallUserLogIndexTable::deleteByFilter([
+				'USERLOG_ID' => $callId,
+			]);
+		}
+		catch (\Throwable $exception)
+		{
+			Logger::getInstance()->error(
+				"Failed to delete call log index of entry {$callId} for user {$userId}: " . $exception->getMessage(),
+			);
+		}
+
+		try
+		{
+			$this->publishCounter($userId);
+		}
+		catch (\Throwable $exception)
+		{
+			Logger::getInstance()->error(
+				"Failed to send call log counter update for user {$userId} after entry {$callId} delete: "
+				. $exception->getMessage(),
+			);
+		}
+
+		try
+		{
+			$this->pushDeletedRows($userId, [$callId]);
+		}
+		catch (\Throwable $exception)
+		{
+			Logger::getInstance()->error(
+				"Failed to send call log delete for user {$userId} after entry {$callId} delete: "
+				. $exception->getMessage(),
+			);
+		}
+
+		return true;
+	}
+
+	/**
+	 * Deletes the call of Sync the journal hands out under $callId from the history of the user alone.
+	 *
+	 * Answers as deleteEntry() does: a row the user does not see - none, somebody else's, deleted before, of a chat
+	 * im does not have, which the source does not give (CallLog\SyncCallSource::getOfUser()) and isChatFound() checks
+	 * once more - is false and leaves everything as it was. A deleted missed call not seen leaves the counter, so the
+	 * counter is published; the push takes the row off the open lists under the id the list gave it.
+	 *
+	 * @param int $userId
+	 * @param int $callId Id of the row in the journal, negative.
+	 * @return bool
+	 */
+	private function deleteSyncEntry(int $userId, int $callId): bool
+	{
+		// The minus of PHP_INT_MIN is no int, and no row of Sync carries it.
+		if ($userId <= 0 || $callId === PHP_INT_MIN)
+		{
+			return false;
+		}
+
+		$id = -$callId;
+		$entry = $this->syncCalls()->getOfUser($userId, $id);
+		if ($entry === null || !SyncCallRecord::isChatFound($entry->chatId))
+		{
+			return false;
+		}
+
+		if (!$this->syncCalls()->delete($userId, $id))
+		{
+			return false;
+		}
+
+		try
+		{
+			$this->publishCounter($userId);
+		}
+		catch (\Throwable $exception)
+		{
+			Logger::getInstance()->error(
+				"Failed to send call log counter update for user {$userId} after entry {$callId} delete: "
+				. $exception->getMessage(),
+			);
+		}
+
+		try
+		{
+			$this->pushDeletedRows($userId, [$callId]);
+		}
+		catch (\Throwable $exception)
+		{
+			Logger::getInstance()->error(
+				"Failed to send call log delete for user {$userId} after entry {$callId} delete: "
+				. $exception->getMessage(),
+			);
+		}
+
+		return true;
 	}
 
 	/**
@@ -2306,11 +2837,26 @@ class CallLogService
 
 		$userlogFilter = "WHERE SOURCE_TYPE = '{$callType}' AND SOURCE_CALL_ID IN (SELECT ID FROM {$sessionTable} WHERE CHAT_ID = {$chatId})";
 
-		$affectedUsers = array_column(
-			$connection->query("SELECT DISTINCT USER_ID FROM {$userlogTable} {$userlogFilter}")->fetchAll(),
-			'USER_ID'
-		);
-		if (empty($affectedUsers))
+		$deletedIdsByUser = [];
+		$pool = Application::getInstance()->getConnectionPool();
+		try
+		{
+			// The hit has written nothing to the journal yet, so on a cluster the read would go to a replica, and
+			// a lagging one would leave fresh rows out of the push and the publication, or miss them all and skip
+			// the deletion below.
+			$pool->useMasterOnly(true);
+
+			$rows = $connection->query("SELECT ID, USER_ID FROM {$userlogTable} {$userlogFilter}");
+			while ($row = $rows->fetch())
+			{
+				$deletedIdsByUser[(int)$row['USER_ID']][] = (int)$row['ID'];
+			}
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+		if ($deletedIdsByUser === [])
 		{
 			return;
 		}
@@ -2333,20 +2879,45 @@ class CallLogService
 			return;
 		}
 
-		foreach ($affectedUsers as $userId)
+		foreach ($deletedIdsByUser as $userId => $deletedIds)
 		{
-			$userIdInt = (int)$userId;
 			try
 			{
-				$this->publishCounter($userIdInt);
+				$this->publishCounter($userId);
 			}
 			catch (\Throwable $exception)
 			{
 				Logger::getInstance()->error(
-					"Failed to send call log counter update for user {$userIdInt} after chat {$chatId} delete: {$exception->getMessage()}"
+					"Failed to send call log counter update for user {$userId} after chat {$chatId} delete: "
+					. $exception->getMessage(),
+				);
+			}
+
+			try
+			{
+				$this->pushDeletedRows($userId, $deletedIds);
+			}
+			catch (\Throwable $exception)
+			{
+				Logger::getInstance()->error(
+					"Failed to send call log delete for user {$userId} after chat {$chatId} delete: "
+					. $exception->getMessage(),
 				);
 			}
 		}
+	}
+
+	/**
+	 * Take deleted rows of a user off their open lists
+	 *
+	 * @internal Extended by tests only, to fail the push of one user.
+	 * @param int $userId
+	 * @param int[] $callIds
+	 * @return void
+	 */
+	protected function pushDeletedRows(int $userId, array $callIds): void
+	{
+		CallLogPushService::sendCallLogDelete($userId, $callIds);
 	}
 
 	protected function getLockName(string $sourceType, int $sourceCallId, int $userId): string
@@ -2475,7 +3046,7 @@ class CallLogService
 				$this->markNoFollowUp($sourceCallId);
 			}
 
-			$callLogData['callData'] = $this->getCallData($callLogData, $userId);
+			$callLogData = $this->withCallFields($callLogData, $userId);
 
 			// Same policy as the read path: a record the guest may not open is not handed to them. Empty
 			// callData means exactly that (see getImCallData), and pushing it anyway would put a nameless row

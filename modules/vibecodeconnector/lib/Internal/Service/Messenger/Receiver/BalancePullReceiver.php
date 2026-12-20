@@ -6,6 +6,7 @@ namespace Bitrix\Vibecodeconnector\Internal\Service\Messenger\Receiver;
 
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Feature;
+use Bitrix\Main\DB\Connection;
 use Bitrix\Main\Messenger\Entity\MessageInterface;
 use Bitrix\Main\Messenger\Internals\Exception\Receiver\RecoverableMessageException;
 use Bitrix\Main\Messenger\Internals\Exception\Receiver\UnprocessableMessageException;
@@ -13,7 +14,8 @@ use Bitrix\Main\Messenger\Internals\Exception\Receiver\UnrecoverableMessageExcep
 use Bitrix\Main\Messenger\Receiver\AbstractReceiver;
 use Bitrix\Vibecodeconnector\Internal\Config\Feature\VibeBalance;
 use Bitrix\Vibecodeconnector\Internal\Entity\User\UserEventTarget;
-use Bitrix\Vibecodeconnector\Internal\Service\Balance\BalanceValidator;
+use Bitrix\Vibecodeconnector\Internal\Exception\BalanceStateBusyException;
+use Bitrix\Vibecodeconnector\Internal\Service\Balance\BalanceRefreshService;
 use Bitrix\Vibecodeconnector\Internal\Service\Balance\Storage\BalanceOptionStateStorage;
 use Bitrix\Vibecodeconnector\Internal\Service\Balance\TopUpRequestService;
 use Bitrix\Vibecodeconnector\Internal\Service\Balance\Vibecode\BalanceClient;
@@ -23,7 +25,7 @@ use Bitrix\Vibecodeconnector\Internal\Service\User\UserListRetryPolicy;
 
 class BalancePullReceiver extends AbstractReceiver
 {
-	private const LOCK_NAME = 'vibecodeconnector.balance_pull.portal';
+	private const LOCK_NAME = 'vibecodeconnector.balance_pull.worker';
 	private const LOCK_RETRY_DELAY = 5;
 	private const TERMINAL_ERROR_CODES = [
 		'FEATURE_DISABLED',
@@ -64,7 +66,8 @@ class BalancePullReceiver extends AbstractReceiver
 		try
 		{
 			$state = $this->storage->get();
-			if ($state->version !== null && $state->requestedVersion <= $state->version)
+			$requestedVersion = max($message->requestedVersion, $state->requestedVersion);
+			if ($state->version !== null && $requestedVersion <= $state->version)
 			{
 				return;
 			}
@@ -83,17 +86,31 @@ class BalancePullReceiver extends AbstractReceiver
 				$this->handleFailedResult($message, $client, $result->getErrors());
 			}
 
-			$data = $result->getData();
-			$version = $data['version'] ?? null;
-			$balance = $data['balance'] ?? null;
-			if (!is_int($version) || $version < 0 || !is_string($balance) || !(new BalanceValidator())->isValid($balance))
+			try
 			{
-				throw new UnrecoverableMessageException('Invalid balance.get payload');
+				$applied = (new BalanceRefreshService($this->storage, $this->topUpRequestService))
+					->apply($result->getData(), $requestedVersion)
+				;
+			}
+			catch (BalanceStateBusyException $exception)
+			{
+				throw new RecoverableMessageException(
+					message: $exception->getMessage(),
+					retryDelay: self::LOCK_RETRY_DELAY,
+				);
+			}
+			catch (\UnexpectedValueException $exception)
+			{
+				throw new UnrecoverableMessageException($exception->getMessage());
 			}
 
-			$previousBalance = $state->balance;
-			$this->topUpRequestService->closeActiveOnBalanceGrowth($previousBalance, $balance);
-			$this->storage->saveBalance($balance, $version, time());
+			if ($applied->version < max($requestedVersion, $applied->requestedVersion))
+			{
+				throw new RecoverableMessageException(
+					message: 'Balance response has not reached the requested version',
+					retryDelay: $this->retryPolicy->forAttempt($message->attemptCount),
+				);
+			}
 		}
 		finally
 		{
@@ -113,12 +130,21 @@ class BalancePullReceiver extends AbstractReceiver
 
 	protected function acquireLock(string $lockName): bool
 	{
-		return Application::getConnection()->lock($lockName, 0);
+		return $this->getWorkerConnection()->lock($lockName, 0);
 	}
 
 	protected function releaseLock(string $lockName): void
 	{
-		Application::getConnection()->unlock($lockName);
+		$this->getWorkerConnection()->unlock($lockName);
+	}
+
+	private function getWorkerConnection(): Connection
+	{
+		// MySQL 5.6 releases the worker lock if the state lock is taken on the same connection.
+		$pool = Application::getInstance()->getConnectionPool();
+
+		return $pool->getConnection(self::LOCK_NAME)
+			?? $pool->cloneConnection($pool::DEFAULT_CONNECTION_NAME, self::LOCK_NAME, ['options' => 0]);
 	}
 
 	private function handleFailedResult(

@@ -74,10 +74,16 @@ class DropboxHandler extends DocumentHandler implements CloudImportInterface
 			$this->errorCollection->add(array(new Error(Loc::getMessage('DISK_DROPBOX_HANDLER_ERROR_NOT_INSTALLED_SOCSERV'), self::ERROR_NOT_INSTALLED_SOCSERV)));
 			return false;
 		}
-		$authManager = new \CSocServAuthManager();
-		$socNetServices = $authManager->getActiveAuthServices(array());
 
-		return !empty($socNetServices[\CSocServDropboxAuth::ID]);
+		return (new \CSocServAuthManager())->isActiveAuthService($this->getStoredTokenServiceId());
+	}
+
+	/**
+	 * @inheritDoc
+	 */
+	protected function getStoredTokenServiceId(): ?string
+	{
+		return \CSocServDropboxAuth::ID;
 	}
 
 	/**

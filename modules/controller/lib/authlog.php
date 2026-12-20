@@ -284,6 +284,7 @@ class AuthLogTable extends DataManager
 	public static function cleanupAgent($days)
 	{
 		$days = intval($days);
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$sqlHelper = $connection->getSqlHelper();
 		$connection->query('

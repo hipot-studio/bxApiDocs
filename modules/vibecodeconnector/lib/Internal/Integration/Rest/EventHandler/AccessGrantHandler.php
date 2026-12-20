@@ -30,7 +30,7 @@ class AccessGrantHandler
 				return null;
 			}
 
-			return new EventResult(EventResult::SUCCESS);
+			return new EventResult(EventResult::SUCCESS, null, 'vibecodeconnector');
 		}
 		catch (\Throwable $exception)
 		{

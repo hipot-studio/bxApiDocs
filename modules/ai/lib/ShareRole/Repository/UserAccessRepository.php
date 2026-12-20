@@ -27,13 +27,19 @@ class UserAccessRepository extends BaseRepository
 					->setSelect(['ACCESS_CODE'])
 					->where('USER_ID', $userId)
 			)
-			->where($prefix . 'ACCESS_CODE', UserAccessRepository::CODE_ALL_USER)
 		;
 
 		$accessGroups = $this->getCodesForUserGroup($userId);
 		if (!empty($accessGroups))
 		{
 			$accessConditions->whereIn($prefix . 'ACCESS_CODE', $accessGroups);
+		}
+
+		if ($userId <= 0)
+		{
+			// System context keeps the former unconditional UA,
+			// e.g. the anonymous queue callback in Payload::setRole().
+			$accessConditions->where($prefix . 'ACCESS_CODE', self::CODE_ALL_USER);
 		}
 
 		return $accessConditions;
@@ -49,7 +55,6 @@ class UserAccessRepository extends BaseRepository
 					->setSelect(['ACCESS_CODE'])
 					->whereIn('USER_ID', $userList)
 			)
-			->where('ROLE_SHARES.ACCESS_CODE', UserAccessRepository::CODE_ALL_USER)
 		;
 
 		$accessGroups = $this->getAccessCodesForUsers($userList);
@@ -77,6 +82,14 @@ class UserAccessRepository extends BaseRepository
 		$userGroupsCodes = [];
 		foreach ($usersIdList as $userId)
 		{
+			if ($userId <= 0)
+			{
+				// The "all employees" filter item arrives as 0: FilterRequest casts its id 'all-users' to int.
+				$userGroupsCodes[] = [self::CODE_ALL_USER];
+
+				continue;
+			}
+
 			$userGroupsCodes[] = $this->getCodesForUserGroup($userId);
 		}
 		$accessGroups = array_merge(...$userGroupsCodes);
@@ -85,7 +98,10 @@ class UserAccessRepository extends BaseRepository
 	}
 
 	/**
-	 * Return Main Access codes group for user
+	 * Return Main Access codes group for user.
+	 *
+	 * Contains project codes of the user's social network groups and the "all users" code (UA).
+	 * UA is granted to every user (userId > 0) except collabers, regardless of group membership.
 	 */
 	public function getCodesForUserGroup(int $userId): array
 	{
@@ -94,20 +110,14 @@ class UserAccessRepository extends BaseRepository
 			return $this->accessGroupsByUserId[$userId];
 		}
 
-		$this->accessGroupsByUserId[$userId] = [];
+		$groups = [];
 		$groupIds = $this->getGroupService()->getGroupIdsForUser($userId);
-		if (empty($groupIds))
+		if (!empty($groupIds))
 		{
-			return [];
+			$groups = $this->getShareService()->getProjectAccessCodes($groupIds);
 		}
 
-		$groups = $this->getShareService()->getProjectAccessCodes($groupIds);
-		if (empty($groups))
-		{
-			return [];
-		}
-
-		if (Loader::includeModule('extranet') && !$this->getCollaberService()->isCollaberById($userId))
+		if ($userId > 0 && !$this->isCollaber($userId))
 		{
 			$groups[] = self::CODE_ALL_USER;
 		}
@@ -115,6 +125,16 @@ class UserAccessRepository extends BaseRepository
 		$this->accessGroupsByUserId[$userId] = $groups;
 
 		return $groups;
+	}
+
+	protected function isCollaber(int $userId): bool
+	{
+		return $this->isExtranetAvailable() && $this->getCollaberService()->isCollaberById($userId);
+	}
+
+	protected function isExtranetAvailable(): bool
+	{
+		return Loader::includeModule('extranet');
 	}
 
 	protected function getGroupService(): GroupService

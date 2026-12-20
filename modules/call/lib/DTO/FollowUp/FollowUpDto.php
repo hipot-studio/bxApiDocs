@@ -21,8 +21,14 @@ class FollowUpDto extends Dto
 {
 	use NullCompactArrayTrait;
 
-	#[Description('Bitrix24 call identifier (b_call.ID). Always present.')]
+	#[Description(
+		'Identifier of the follow-up: b_call.ID of a Bitrix24 call, or 10000000000 + id of a Sync meeting page'
+		. ' (see source). Always present.',
+	)]
 	public ?int $callId = null;
+
+	#[Description('Origin of the follow-up: `call` — a Bitrix24 call, `sync` — a Sync meeting. Opt-in.')]
+	public ?string $source = null;
 
 	#[Description('Call type: 1 = instant ad-hoc, 2 = permanent conference room, 3 = large room.')]
 	public ?int $callType = null;

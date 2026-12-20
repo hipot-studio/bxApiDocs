@@ -20,9 +20,12 @@ use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Icon\IconUpdateIntent;
 use Bitrix\Vibecodeconnector\Internal\Service\Endpoint\BaseEndpointProvider;
 use Bitrix\Vibecodeconnector\Internal\Service\Endpoint\EndpointResolver;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Sharing\CatalogSharingResponseMapper;
+use Bitrix\Vibecodeconnector\Internal\Service\Vibecode\VibecodeUserFields;
 
 class CatalogItemSender extends BaseSender implements CatalogItemUpdateSender
 {
+	use VibecodeUserFields;
+
 	private const ACTION_ISSUE_EMBEDDING_URL = 'issueItemEmbeddingUrl';
 	private const ACTION_UPDATE_CATALOG_ITEM = 'updateCatalogItem';
 	private const ACTION_GET_SHARE = 'catalog.share.get';
@@ -161,6 +164,7 @@ class CatalogItemSender extends BaseSender implements CatalogItemUpdateSender
 		string $audience,
 		array $users,
 		array $departments,
+		?array $external = null,
 	): Result {
 		$this->selectEndpoint($item);
 
@@ -171,7 +175,11 @@ class CatalogItemSender extends BaseSender implements CatalogItemUpdateSender
 			'users' => $users,
 			'departments' => $departments,
 			'department_format' => CatalogShareState::DEPARTMENT_FORMAT_ACCESS_CODE,
-		];
+		] + $this->buildVibecodeUserFields($actingUserId, $this->networkService);
+		if ($external !== null)
+		{
+			$params['external'] = $external;
+		}
 
 		return $this->sharingResponseMapper->mapShare($this->request(
 			self::ACTION_SET_SHARE,
@@ -192,7 +200,7 @@ class CatalogItemSender extends BaseSender implements CatalogItemUpdateSender
 			'b24_catalog_item_id' => (int)$item->getId(),
 			'acting_user_id' => (string)$actingUserId,
 			'enabled' => $enabled,
-		];
+		] + $this->buildVibecodeUserFields($actingUserId, $this->networkService);
 		if ($enabled)
 		{
 			$params['expires_at'] = $expiresAt;
@@ -308,7 +316,7 @@ class CatalogItemSender extends BaseSender implements CatalogItemUpdateSender
 			$params['network_user_id'] = $networkUserId;
 		}
 
-		return $params;
+		return $params + $this->buildVibecodeUserFields($userId, $this->networkService);
 	}
 
 	private function resolveDomain(): string

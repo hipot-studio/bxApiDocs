@@ -9,6 +9,7 @@ use Bitrix\HumanResources\Enum\NodeActiveFilter;
 use Bitrix\HumanResources\Item\Collection\NodeCollection;
 use Bitrix\HumanResources\Item\NodeMember;
 use Bitrix\HumanResources\Public\Service\Container as PublicContainer;
+use Bitrix\HumanResources\Public\Service;
 use Bitrix\HumanResources\Service\Access\Structure\StructureAccessService;
 use Bitrix\HumanResources\Service\Container;
 use Bitrix\Intranet\Dto\EntitySelector\EntitySelectorCodeDto;
@@ -27,8 +28,8 @@ use Bitrix\HumanResources\Builder\Structure\Sort\NodeSort;
 use Bitrix\HumanResources\Builder\Structure\NodeDataBuilder;
 use Bitrix\HumanResources\Type\NodeEntityType;
 use Bitrix\HumanResources\Type\StructureAction;
-use Bitrix\HumanResources\Util\StructureHelper;
 use Bitrix\HumanResources\Enum\SortDirection;
+use Bitrix\HumanResources\Util\StructureHelper;
 
 class DepartmentRepository
 {
@@ -39,6 +40,23 @@ class DepartmentRepository
 	{
 		$this->isAvailable = Loader::includeModule('humanresources');
 		$this->departmentMapper = new DepartmentMapper();
+	}
+
+	public function getDefaultStructureNodeCount(int $limit): int
+	{
+		if (!$this->isAvailable)
+		{
+			return 0;
+		}
+
+		$structure = StructureHelper::getDefaultStructure();
+
+		if ($structure === null)
+		{
+			return 0;
+		}
+
+		return count(Service\Container::getNodeService()->findAll($structure->id, limit: $limit)->getIds());
 	}
 
 	public function isAvailable(): bool

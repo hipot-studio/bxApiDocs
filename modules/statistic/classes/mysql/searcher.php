@@ -1,298 +1,358 @@
 <?php
-require_once($_SERVER["DOCUMENT_ROOT"]."/bitrix/modules/statistic/classes/general/searcher.php");
+
+use Bitrix\Main\ORM\Fields\ExpressionField;
+use Bitrix\Statistic\SearcherDayTable;
+use Bitrix\Statistic\SearcherTable;
+
+require_once $_SERVER['DOCUMENT_ROOT'] . '/bitrix/modules/statistic/classes/general/searcher.php';
 
 class CSearcher extends CAllSearcher
 {
 	public static function GetGraphArray_SQL($strSqlSearch)
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$strSql = "
+		$strSql = '
 			SELECT
-				".$DB->DateToCharFunction("D.DATE_STAT","SHORT")." DATE_STAT,
-				DAYOFMONTH(D.DATE_STAT) DAY,
-				MONTH(D.DATE_STAT) MONTH,
-				YEAR(D.DATE_STAT) YEAR,
+				' . $DB->DateToCharFunction('D.DATE_STAT', 'SHORT') . ' DATE_STAT,
+				EXTRACT(DAY FROM D.DATE_STAT) AS DAY,
+				EXTRACT(MONTH FROM D.DATE_STAT) AS MONTH,
+				EXTRACT(YEAR FROM D.DATE_STAT) AS YEAR,
 				D.SEARCHER_ID,
 				D.TOTAL_HITS,
 				C.NAME
 			FROM
 				b_stat_searcher_day D
-			INNER JOIN b_stat_searcher C ON (C.ID = D.SEARCHER_ID)
+				INNER JOIN b_stat_searcher C ON (C.ID = D.SEARCHER_ID)
 			WHERE
-				$strSqlSearch
+				' . $strSqlSearch . '
 			ORDER BY
 				D.DATE_STAT, D.SEARCHER_ID
-			";
+			';
 		return $strSql;
 	}
 
 	public static function GetList($by = 's_today_hits', $order = 'desc', $arFilter = [], &$is_filtered = false, $LIMIT = false)
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$arSqlSearch = Array("S.ID <> 1");
-		$arSqlSearch_h = Array();
-		$strSqlSearch_h = "";
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$arSqlSearch = ['S.ID <> 1'];
+		$arSqlSearch_h = [];
+		$strSqlSearch_h = '';
 		$filter_period = false;
-		$strSqlPeriod = "";
-		$strT = "";
+		$strSqlPeriod = '';
+		$strT = '';
 		if (is_array($arFilter))
 		{
 			ResetFilterLogic();
-			$date1 = $arFilter["DATE1_PERIOD"] ?? '';
-			$date2 = $arFilter["DATE2_PERIOD"] ?? '';
-			$date_from = MkDateTime(ConvertDateTime($date1,"D.M.Y"),"d.m.Y");
-			$date_to = MkDateTime(ConvertDateTime($date2,"D.M.Y")." 23:59","d.m.Y H:i");
+			$date1 = $arFilter['DATE1_PERIOD'] ?? '';
+			$date2 = $arFilter['DATE2_PERIOD'] ?? '';
+			$date_from = MkDateTime(ConvertDateTime($date1, 'D.M.Y'), 'd.m.Y');
+			$date_to = MkDateTime(ConvertDateTime($date2, 'D.M.Y') . ' 23:59', 'd.m.Y H:i');
+			$dateFromSql = $sqlHelper->convertToDbDateTime(\Bitrix\Main\Type\DateTime::createFromTimestamp((int)$date_from));
+			$dateToSql = $sqlHelper->convertToDbDateTime(\Bitrix\Main\Type\DateTime::createFromTimestamp((int)$date_to));
 			if (CheckDateTime($date1) && $date1 <> '')
 			{
 				$filter_period = true;
 				if ($date2 <> '')
 				{
-					$strSqlPeriod = "sum(if(D.DATE_STAT<FROM_UNIXTIME('$date_from'),0, if(D.DATE_STAT>FROM_UNIXTIME('$date_to'),0,";
-					$strT=")))";
+					$strSqlPeriod = 'sum(CASE WHEN D.DATE_STAT < ' . $dateFromSql . ' THEN 0 WHEN D.DATE_STAT > ' . $dateToSql . ' THEN 0 ELSE ';
+					$strT = ' END)';
 				}
 				else
 				{
-					$strSqlPeriod = "sum(if(D.DATE_STAT<FROM_UNIXTIME('$date_from'),0,";
-					$strT="))";
+					$strSqlPeriod = 'sum(CASE WHEN D.DATE_STAT < ' . $dateFromSql . ' THEN 0 ELSE ';
+					$strT = ' END)';
 				}
 			}
 			elseif (CheckDateTime($date2) && $date2 <> '')
 			{
 				ResetFilterLogic();
 				$filter_period = true;
-				$strSqlPeriod = "sum(if(D.DATE_STAT>FROM_UNIXTIME('$date_to'),0,";
-				$strT="))";
+				$strSqlPeriod = 'sum(CASE WHEN D.DATE_STAT > ' . $dateToSql . ' THEN 0 ELSE ';
+				$strT = ' END)';
 			}
 
 			foreach ($arFilter as $key => $val)
 			{
-				if(is_array($val))
+				if (is_array($val))
 				{
-					if(count($val) <= 0)
+					if (count($val) <= 0)
+					{
 						continue;
+					}
 				}
 				else
 				{
-					if( ((string)$val == '') || ($val === "NOT_REF") )
+					if ( ((string)$val == '') || ($val === 'NOT_REF') )
+					{
 						continue;
+					}
 				}
-				$match_value_set = array_key_exists($key."_EXACT_MATCH", $arFilter);
+
+				$match_value_set = array_key_exists($key . '_EXACT_MATCH', $arFilter);
 				$key = strtoupper($key);
-				switch($key)
+				switch ($key)
 				{
-					case "ID":
-						$match = ($arFilter[$key."_EXACT_MATCH"]=="N" && $match_value_set) ? "Y" : "N";
-						$arSqlSearch[] = GetFilterQuery("S.ID",$val,$match);
+					case 'ID':
+						$match = ($arFilter[$key . '_EXACT_MATCH'] == 'N' && $match_value_set) ? 'Y' : 'N';
+						$arSqlSearch[] = GetFilterQuery('S.ID', $val, $match);
 						break;
-					case "ACTIVE":
-					case "SAVE_STATISTIC":
-					case "DIAGRAM_DEFAULT":
-						$arSqlSearch[] = ($val=="Y") ? "S.".$key."='Y'" : "S.".$key."='N'";
+					case 'ACTIVE':
+					case 'SAVE_STATISTIC':
+					case 'DIAGRAM_DEFAULT':
+						$arSqlSearch[] = ($val == 'Y') ? 'S.' . $key . "='Y'" : 'S.' . $key . "='N'";
 						break;
-					case "HITS1":
-						$arSqlSearch_h[] = "(sum(ifnull(D.TOTAL_HITS,0))+ifnull(S.TOTAL_HITS,0))>='".intval($val)."'";
+					case 'HITS1':
+						$arSqlSearch_h[] = "(sum(coalesce(D.TOTAL_HITS,0))+coalesce(S.TOTAL_HITS,0))>='" . intval($val) . "'";
 						break;
-					case "HITS2":
-						$arSqlSearch_h[] = "(sum(ifnull(D.TOTAL_HITS,0))+ifnull(S.TOTAL_HITS,0))<='".intval($val)."'";
+					case 'HITS2':
+						$arSqlSearch_h[] = "(sum(coalesce(D.TOTAL_HITS,0))+coalesce(S.TOTAL_HITS,0))<='" . intval($val) . "'";
 						break;
-					case "DATE1":
+					case 'DATE1':
 						if (CheckDateTime($val))
-							$arSqlSearch_h[] = "max(D.DATE_LAST)>=".$DB->CharToDateFunction($val, "SHORT");
+						{
+							$arSqlSearch_h[] = 'max(D.DATE_LAST)>=' . $DB->CharToDateFunction($val, 'SHORT');
+						}
 						break;
-					case "DATE2":
+					case 'DATE2':
 						if (CheckDateTime($val))
-							$arSqlSearch_h[] = "max(D.DATE_LAST)<".$DB->CharToDateFunction($val, "SHORT")." + INTERVAL 1 DAY";
+						{
+							$arSqlSearch_h[] = 'max(D.DATE_LAST)<' . $sqlHelper->addDaysToDateTime(1, $DB->CharToDateFunction($val, 'SHORT'));
+						}
 						break;
-					case "NAME":
-					case "USER_AGENT":
-						$match = ($arFilter[$key."_EXACT_MATCH"]=="Y" && $match_value_set) ? "N" : "Y";
-						$arSqlSearch[] = GetFilterQuery("S.".$key, $val, $match);
+					case 'NAME':
+					case 'USER_AGENT':
+						$match = ($arFilter[$key . '_EXACT_MATCH'] == 'Y' && $match_value_set) ? 'N' : 'Y';
+						$arSqlSearch[] = GetFilterQuery('S.' . $key, $val, $match);
 						break;
 				}
 			}
 		}
 
-		if ($by == "s_id")
-			$strSqlOrder = "ORDER BY S.ID";
-		elseif ($by == "s_date_last")
-			$strSqlOrder = "ORDER BY S_DATE_LAST";
-		elseif ($by == "s_today_hits")
-			$strSqlOrder = "ORDER BY TODAY_HITS";
-		elseif ($by == "s_yesterday_hits")
-			$strSqlOrder = "ORDER BY YESTERDAY_HITS";
-		elseif ($by == "s_b_yesterday_hits")
-			$strSqlOrder = "ORDER BY B_YESTERDAY_HITS";
-		elseif ($by == "s_total_hits")
-			$strSqlOrder = "ORDER BY TOTAL_HITS";
-		elseif ($by == "s_period_hits")
-			$strSqlOrder = "ORDER BY PERIOD_HITS";
-		elseif ($by == "s_name")
-			$strSqlOrder = "ORDER BY S.NAME";
-		elseif ($by == "s_user_agent")
-			$strSqlOrder = "ORDER BY S.USER_AGENT";
-		elseif ($by == "s_chart")
-			$strSqlOrder = "ORDER BY S.DIAGRAM_DEFAULT desc, TOTAL_HITS ";
-		elseif ($by == "s_stat")
-			$strSqlOrder = "ORDER BY TODAY_HITS desc, YESTERDAY_HITS desc, B_YESTERDAY_HITS desc, TOTAL_HITS desc, PERIOD_HITS";
+		if ($by == 's_id')
+		{
+			$strSqlOrder = 'ORDER BY S.ID';
+		}
+		elseif ($by == 's_date_last')
+		{
+			$strSqlOrder = 'ORDER BY S_DATE_LAST';
+		}
+		elseif ($by == 's_today_hits')
+		{
+			$strSqlOrder = 'ORDER BY TODAY_HITS';
+		}
+		elseif ($by == 's_yesterday_hits')
+		{
+			$strSqlOrder = 'ORDER BY YESTERDAY_HITS';
+		}
+		elseif ($by == 's_b_yesterday_hits')
+		{
+			$strSqlOrder = 'ORDER BY B_YESTERDAY_HITS';
+		}
+		elseif ($by == 's_total_hits')
+		{
+			$strSqlOrder = 'ORDER BY TOTAL_HITS';
+		}
+		elseif ($by == 's_period_hits')
+		{
+			$strSqlOrder = 'ORDER BY PERIOD_HITS';
+		}
+		elseif ($by == 's_name')
+		{
+			$strSqlOrder = 'ORDER BY S.NAME';
+		}
+		elseif ($by == 's_user_agent')
+		{
+			$strSqlOrder = 'ORDER BY S.USER_AGENT';
+		}
+		elseif ($by == 's_chart')
+		{
+			$strSqlOrder = 'ORDER BY S.DIAGRAM_DEFAULT desc, TOTAL_HITS ';
+		}
+		elseif ($by == 's_stat')
+		{
+			$strSqlOrder = 'ORDER BY TODAY_HITS desc, YESTERDAY_HITS desc, B_YESTERDAY_HITS desc, TOTAL_HITS desc, PERIOD_HITS';
+		}
 		else
 		{
-			$strSqlOrder = "ORDER BY TODAY_HITS desc, YESTERDAY_HITS desc, B_YESTERDAY_HITS desc, TOTAL_HITS desc, PERIOD_HITS";
+			$strSqlOrder = 'ORDER BY TODAY_HITS desc, YESTERDAY_HITS desc, B_YESTERDAY_HITS desc, TOTAL_HITS desc, PERIOD_HITS';
 		}
 
-		if ($order != "asc")
+		if ($order != 'asc')
 		{
-			$strSqlOrder .= " desc ";
+			$strSqlOrder .= ' desc ';
 		}
 
-		$limit_sql = "LIMIT ".intval(COption::GetOptionString('statistic','RECORDS_LIMIT'));
-		if (intval($LIMIT)>0)
-			$limit_sql = "LIMIT ".intval($LIMIT);
+		$limit_sql = 'LIMIT ' . intval(COption::GetOptionString('statistic', 'RECORDS_LIMIT'));
+		if (intval($LIMIT) > 0)
+		{
+			$limit_sql = 'LIMIT ' . intval($LIMIT);
+		}
 
 		$strSqlSearch = GetFilterSqlSearch($arSqlSearch);
-		foreach($arSqlSearch_h as $sqlWhere)
-			$strSqlSearch_h .= " and (".$sqlWhere.") ";
+		foreach ($arSqlSearch_h as $sqlWhere)
+		{
+			$strSqlSearch_h .= ' and (' . $sqlWhere . ') ';
+		}
 
-		$strSql =	"
+		$sqlToday = \Bitrix\Statistic\Helper\DateHelper::sameDay($sqlHelper->getCurrentDateFunction(), 'D.DATE_STAT');
+		$sqlYesterday = \Bitrix\Statistic\Helper\DateHelper::dayDiff($sqlHelper->getCurrentDateFunction(), 'D.DATE_STAT') . ' = 1';
+		$sqlBeforeYesterday = \Bitrix\Statistic\Helper\DateHelper::dayDiff($sqlHelper->getCurrentDateFunction(), 'D.DATE_STAT') . ' = 2';
+
+		$strSql =	'
 		SELECT
 			S.ID,
-			S.TOTAL_HITS,
 			S.USER_AGENT,
 			S.DIAGRAM_DEFAULT,
-			".$DB->DateToCharFunction("max(D.DATE_LAST)")."						DATE_LAST,
-			max(ifnull(D.DATE_LAST,'1980-01-01'))								S_DATE_LAST,
-			sum(ifnull(D.TOTAL_HITS,0))+ifnull(S.TOTAL_HITS,0)					TOTAL_HITS,
-			sum(if(to_days(curdate())=to_days(D.DATE_STAT),ifnull(D.TOTAL_HITS,0),0))	TODAY_HITS,
-			sum(if(to_days(curdate())-to_days(D.DATE_STAT)=1,ifnull(D.TOTAL_HITS,0),0))	YESTERDAY_HITS,
-			sum(if(to_days(curdate())-to_days(D.DATE_STAT)=2,ifnull(D.TOTAL_HITS,0),0))	B_YESTERDAY_HITS,
-			".($filter_period ? $strSqlPeriod.'ifnull(D.TOTAL_HITS,0)'.$strT.' PERIOD_HITS, '	: '0 PERIOD_HITS,')."
+			' . $DB->DateToCharFunction('max(D.DATE_LAST)') . " DATE_LAST,
+			max(coalesce(D.DATE_LAST,'1980-01-01')) S_DATE_LAST,
+			sum(coalesce(D.TOTAL_HITS,0))+coalesce(S.TOTAL_HITS,0) TOTAL_HITS,
+			sum(CASE WHEN " . $sqlToday . ' THEN coalesce(D.TOTAL_HITS,0) ELSE 0 END) TODAY_HITS,
+			sum(CASE WHEN ' . $sqlYesterday . ' THEN coalesce(D.TOTAL_HITS,0) ELSE 0 END) YESTERDAY_HITS,
+			sum(CASE WHEN ' . $sqlBeforeYesterday . ' THEN coalesce(D.TOTAL_HITS,0) ELSE 0 END) B_YESTERDAY_HITS,
+			' . ($filter_period ? $strSqlPeriod . 'coalesce(D.TOTAL_HITS,0)' . $strT . ' PERIOD_HITS, '	: '0 PERIOD_HITS,') . '
 			S.NAME
 		FROM
 			b_stat_searcher S
-		LEFT JOIN b_stat_searcher_day D ON (D.SEARCHER_ID = S.ID)
+			LEFT JOIN b_stat_searcher_day D ON (D.SEARCHER_ID = S.ID)
 		WHERE
-		$strSqlSearch
+		' . $strSqlSearch . "
 		and S.ID<>1
-		GROUP BY S.ID
+		GROUP BY S.ID, S.TOTAL_HITS
 		HAVING
 			'1'='1'
-			$strSqlSearch_h
-		$strSqlOrder
-		$limit_sql
-		";
+			" . $strSqlSearch_h . '
+			' . $strSqlOrder . '
+			' . $limit_sql . '
+		';
 
 		$res = $DB->Query($strSql);
 		$is_filtered = (IsFiltered($strSqlSearch) || $filter_period || $strSqlSearch_h <> '');
 		return $res;
 	}
 
-	public static function GetDropDownList($strSqlOrder="ORDER BY NAME, ID")
+	public static function GetDropDownList($order = [])
 	{
-		$DB = CDatabase::GetModuleConnection('statistic');
-		$strSql = "
-			SELECT
-				ID as REFERENCE_ID,
-				concat(ifnull(NAME,''),' [',ID,']') as REFERENCE
-			FROM
-				b_stat_searcher
-			WHERE
-				ID <> 1
-			$strSqlOrder
-			";
-		$res = $DB->Query($strSql);
-		return $res;
+		if (!is_array($order) || !$order)
+		{
+			$order = ['NAME' => 'ASC', 'ID' => 'ASC'];
+		}
+
+		$sqlHelper = CDatabase::GetModuleConnection('statistic')->getConnection()->getSqlHelper();
+		$referenceExpression = $sqlHelper->getConcatFunction("COALESCE(%s, '')", "' ['", '%s', "']'");
+
+		return new \CDBResult(
+			SearcherTable::query()
+				->setSelect(['REFERENCE_ID' => 'ID', 'REFERENCE'])
+				->registerRuntimeField(new ExpressionField('REFERENCE', $referenceExpression, ['NAME', 'ID']))
+				->where('ID', '!=', 1)
+				->setOrder($order)
+				->exec()
+		);
 	}
 
 	public static function GetDynamicList($SEARCHER_ID, $by = 's_date', $order = 'desc', &$arMaxMin = [], $arFilter = [])
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
 		$SEARCHER_ID = intval($SEARCHER_ID);
-		$arSqlSearch = Array();
-		$strSqlSearch = "";
+		$dateConditions = [];
 		if (is_array($arFilter))
 		{
 			foreach ($arFilter as $key => $val)
 			{
-				if(is_array($val))
+				if (is_array($val))
 				{
-					if(count($val) <= 0)
+					if (count($val) <= 0)
+					{
 						continue;
+					}
 				}
 				else
 				{
-					if( ((string)$val == '') || ($val === "NOT_REF") )
+					if ( ((string)$val == '') || ($val === 'NOT_REF') )
+					{
 						continue;
+					}
 				}
 
 				$key = strtoupper($key);
-				switch($key)
+				switch ($key)
 				{
-					case "DATE1":
+					case 'DATE1':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "D.DATE_STAT>=".$DB->CharToDateFunction($val, "SHORT");
+						{
+							$dateConditions[] = 'DATE_STAT >= ' . $DB->CharToDateFunction($val, 'SHORT');
+						}
 						break;
-					case "DATE2":
+					case 'DATE2':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "D.DATE_STAT<".$DB->CharToDateFunction($val, "SHORT")." + INTERVAL 1 DAY";
+						{
+							$dateConditions[] = 'DATE_STAT < ' . $sqlHelper->addDaysToDateTime(1, $DB->CharToDateFunction($val, 'SHORT'));
+						}
 						break;
 				}
 			}
 		}
 
-		foreach($arSqlSearch as $sqlWhere)
-			$strSqlSearch .= " and (".$sqlWhere.") ";
+		$orderDir = ($order == 'asc') ? 'ASC' : 'DESC';
 
-		if ($by == "s_date") $strSqlOrder = "ORDER BY D.DATE_STAT";
-		else
+		// DB-side short-date formatting reproduces the legacy DateToCharFunction output.
+		// The runtime field is named apart from DATE_STAT to avoid a self-referencing chain.
+		$dateExpression = str_replace('#FIELD#', '%s', str_replace('%', '%%', $DB->DateToCharFunction('#FIELD#', 'SHORT')));
+
+		$rowsQuery = SearcherDayTable::query()
+			->registerRuntimeField(new ExpressionField('DATE_STAT_FMT', $dateExpression, ['DATE_STAT']))
+			->registerRuntimeField(new ExpressionField('DAY_NUM', 'EXTRACT(DAY FROM %s)', ['DATE_STAT']))
+			->registerRuntimeField(new ExpressionField('MONTH_NUM', 'EXTRACT(MONTH FROM %s)', ['DATE_STAT']))
+			->registerRuntimeField(new ExpressionField('YEAR_NUM', 'EXTRACT(YEAR FROM %s)', ['DATE_STAT']))
+			->setSelect(['DATE_STAT_FMT', 'DAY_NUM', 'MONTH_NUM', 'YEAR_NUM', 'TOTAL_HITS'])
+			->where('SEARCHER_ID', $SEARCHER_ID)
+			->setOrder(['DATE_STAT' => $orderDir])
+		;
+		foreach ($dateConditions as $condition)
 		{
-			$strSqlOrder = "ORDER BY D.DATE_STAT";
+			$rowsQuery->whereExpr(str_replace('%', '%%', $condition), []);
 		}
 
-		if ($order!="asc")
+		$rows = [];
+		foreach ($rowsQuery->fetchAll() as $row)
 		{
-			$strSqlOrder .= " desc ";
+			$rows[] = [
+				'DATE_STAT' => $row['DATE_STAT_FMT'],
+				'DAY' => $row['DAY_NUM'],
+				'MONTH' => $row['MONTH_NUM'],
+				'YEAR' => $row['YEAR_NUM'],
+				'TOTAL_HITS' => $row['TOTAL_HITS'],
+			];
 		}
 
-		$strSql =	"
-			SELECT
-				".$DB->DateToCharFunction("D.DATE_STAT","SHORT")."		DATE_STAT,
-				DAYOFMONTH(D.DATE_STAT)									DAY,
-				MONTH(D.DATE_STAT)										MONTH,
-				YEAR(D.DATE_STAT)										YEAR,
-				D.TOTAL_HITS
-			FROM
-				b_stat_searcher_day D
-			WHERE
-				D.SEARCHER_ID = $SEARCHER_ID
-			$strSqlSearch
-			$strSqlOrder
-			";
+		$aggregateQuery = SearcherDayTable::query()
+			->registerRuntimeField(new ExpressionField('MAX_DAY', 'EXTRACT(DAY FROM MAX(%s))', ['DATE_STAT']))
+			->registerRuntimeField(new ExpressionField('MAX_MONTH', 'EXTRACT(MONTH FROM MAX(%s))', ['DATE_STAT']))
+			->registerRuntimeField(new ExpressionField('MAX_YEAR', 'EXTRACT(YEAR FROM MAX(%s))', ['DATE_STAT']))
+			->registerRuntimeField(new ExpressionField('MIN_DAY', 'EXTRACT(DAY FROM MIN(%s))', ['DATE_STAT']))
+			->registerRuntimeField(new ExpressionField('MIN_MONTH', 'EXTRACT(MONTH FROM MIN(%s))', ['DATE_STAT']))
+			->registerRuntimeField(new ExpressionField('MIN_YEAR', 'EXTRACT(YEAR FROM MIN(%s))', ['DATE_STAT']))
+			->setSelect(['MAX_DAY', 'MAX_MONTH', 'MAX_YEAR', 'MIN_DAY', 'MIN_MONTH', 'MIN_YEAR'])
+			->where('SEARCHER_ID', $SEARCHER_ID)
+		;
+		foreach ($dateConditions as $condition)
+		{
+			$aggregateQuery->whereExpr(str_replace('%', '%%', $condition), []);
+		}
+		$aggregate = $aggregateQuery->exec()->fetch();
 
-		$res = $DB->Query($strSql);
+		$arMaxMin['MAX_DAY'] = $aggregate['MAX_DAY'] ?? null;
+		$arMaxMin['MAX_MONTH'] = $aggregate['MAX_MONTH'] ?? null;
+		$arMaxMin['MAX_YEAR'] = $aggregate['MAX_YEAR'] ?? null;
+		$arMaxMin['MIN_DAY'] = $aggregate['MIN_DAY'] ?? null;
+		$arMaxMin['MIN_MONTH'] = $aggregate['MIN_MONTH'] ?? null;
+		$arMaxMin['MIN_YEAR'] = $aggregate['MIN_YEAR'] ?? null;
 
-		$strSql = "
-			SELECT
-				max(D.DATE_STAT)				DATE_LAST,
-				min(D.DATE_STAT)				DATE_FIRST,
-				DAYOFMONTH(max(D.DATE_STAT))	MAX_DAY,
-				MONTH(max(D.DATE_STAT))			MAX_MONTH,
-				YEAR(max(D.DATE_STAT))			MAX_YEAR,
-				DAYOFMONTH(min(D.DATE_STAT))	MIN_DAY,
-				MONTH(min(D.DATE_STAT))			MIN_MONTH,
-				YEAR(min(D.DATE_STAT))			MIN_YEAR
-			FROM
-				b_stat_searcher_day D
-			WHERE
-				D.SEARCHER_ID = $SEARCHER_ID
-			$strSqlSearch
-			";
-		$a = $DB->Query($strSql);
-		$ar = $a->Fetch();
-		$arMaxMin["MAX_DAY"]	= $ar["MAX_DAY"];
-		$arMaxMin["MAX_MONTH"]	= $ar["MAX_MONTH"];
-		$arMaxMin["MAX_YEAR"]	= $ar["MAX_YEAR"];
-		$arMaxMin["MIN_DAY"]	= $ar["MIN_DAY"];
-		$arMaxMin["MIN_MONTH"]	= $ar["MIN_MONTH"];
-		$arMaxMin["MIN_YEAR"]	= $ar["MIN_YEAR"];
-		return $res;
+		$result = new \CDBResult();
+		$result->InitFromArray($rows);
+
+		return $result;
 	}
 }

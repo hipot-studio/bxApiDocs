@@ -80,7 +80,7 @@ final class OpenAppLayoutRenderer
 		return $this->wrapPage($this->renderError($code, $title, $message), $title);
 	}
 
-	public function renderTopLevelPage(OpenAppPayload $payload): string
+	public function renderTopLevelPage(OpenAppPayload $payload, ?string $referrerPolicy = null): string
 	{
 		$formName = 'vibecodeconnector_transition_form_' . Random::getString(8, true);
 
@@ -92,7 +92,9 @@ final class OpenAppLayoutRenderer
 			. '</form>'
 			. '<script>'
 			. '(function(){'
-			. 'var submit=function(){var form=document.forms[%s];if(form){form.submit();}};'
+			. 'var submit=function(){'
+			. 'if(window.BXDesktopSystem){window.BXDesktopSystem.OpenInBrowser(location.href);return;}'
+			. 'var form=document.forms[%s];if(form){form.submit();}};'
 			. 'if(document.readyState===\'loading\'){'
 			. 'document.addEventListener(\'DOMContentLoaded\',submit);}else{submit();}'
 			. '})();'
@@ -104,7 +106,7 @@ final class OpenAppLayoutRenderer
 			$this->renderHiddenInputs($payload),
 			htmlspecialcharsbx((string)Loc::getMessage('VIBECODECONNECTOR_OPEN_APP_TRANSITION_SUBMIT')),
 			Json::encode($formName),
-		), $this->resolveAppTitle($payload));
+		), $this->resolveAppTitle($payload), referrerPolicy: $referrerPolicy);
 	}
 
 	private function renderHiddenInputs(OpenAppPayload $payload): string
@@ -131,8 +133,12 @@ final class OpenAppLayoutRenderer
 			: $appTitle;
 	}
 
-	// the screen is inlined, not linked: it has to be painted from the first byte of the page
-	private function wrapPage(string $body, string $documentTitle, ?LoadingScreenAssets $loadingScreen = null): string
+	private function wrapPage(
+		string $body,
+		string $documentTitle,
+		?LoadingScreenAssets $loadingScreen = null,
+		?string $referrerPolicy = null,
+	): string
 	{
 		$htmlClass = '';
 		$loadingScreenStyle = '';
@@ -150,6 +156,7 @@ final class OpenAppLayoutRenderer
 			. $this->renderHtmlTag($htmlClass)
 			. '<head>'
 			. '<meta charset="UTF-8">'
+			. $this->renderReferrerPolicy($referrerPolicy)
 			. '<meta name="viewport" content="width=device-width, initial-scale=1">'
 			. $this->renderDocumentTitle($documentTitle)
 			. '<style>html,body{height:100%;margin:0}</style>'
@@ -185,6 +192,13 @@ final class OpenAppLayoutRenderer
 		}
 
 		return '<html' . $attributes . '>';
+	}
+
+	private function renderReferrerPolicy(?string $referrerPolicy): string
+	{
+		return $referrerPolicy === null
+			? ''
+			: sprintf('<meta name="referrer" content="%s">', htmlspecialcharsbx($referrerPolicy));
 	}
 
 	private function renderDocumentTitle(string $documentTitle): string

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Document\Flipchart;
 
+use Bitrix\Disk\Analytics\DiskAnalytics;
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\Document\Flipchart\DualMode\BoardApiServiceFactory;
 use Bitrix\Disk\Document\Flipchart\DualMode\ConfigurationException;
@@ -218,6 +219,7 @@ class BoardService
 		if ($formatRefusal)
 		{
 			$result->addError($formatRefusal);
+			DiskAnalytics::sendBlockedUploadEvent((string)$formatRefusal->getCode(), (int)$user->getId());
 
 			return $result;
 		}

@@ -50,7 +50,7 @@ use Bitrix\UI\EntitySelector\Item;
 use Bitrix\UI\EntitySelector\RecentItem;
 use Bitrix\UI\EntitySelector\SearchQuery;
 
-class RecentProvider extends BaseProvider
+class RecentProvider extends BaseProvider implements SearchCompleteness
 {
 	use ContextCustomer;
 
@@ -78,6 +78,10 @@ class RecentProvider extends BaseProvider
 	private array $userIds;
 	private array $chatIds;
 	private bool $sortEnable = true;
+	// Armed only inside doSearch. fillDialog reaches the slice and the people fetch
+	// without a prepared query, and a mark there would report load as incomplete.
+	private bool $searchCompletenessArmed = false;
+	private bool $searchComplete = true;
 
 	public function __construct(array $options = [])
 	{
@@ -158,19 +162,44 @@ class RecentProvider extends BaseProvider
 		return true;
 	}
 
+	public function isComplete(): bool
+	{
+		return $this->searchComplete;
+	}
+
+	public function resetSearchCompleteness(): void
+	{
+		$this->searchComplete = true;
+	}
+
+	public function isPreparedQuerySearchable(string $query): bool
+	{
+		return Content::canUseFulltextSearch($this->prepareSearchString($query));
+	}
+
 	public function doSearch(SearchQuery $searchQuery, Dialog $dialog): void
 	{
-		$this->originalSearchString = $searchQuery->getQuery();
-		$this->preparedSearchString = $this->prepareSearchString($searchQuery->getQuery());
-		$searchQuery->setCacheable(false);
-		if (!Content::canUseFulltextSearch($this->preparedSearchString))
-		{
-			return;
-		}
+		$this->resetSearchCompleteness();
+		$this->searchCompletenessArmed = true;
 
-		$items = $this->getSortedLimitedBlankItems();
-		$this->fillItems($items);
-		$dialog->addItems($items);
+		try
+		{
+			$this->originalSearchString = $searchQuery->getQuery();
+			$this->preparedSearchString = $this->prepareSearchString($searchQuery->getQuery());
+			$searchQuery->setCacheable(false);
+			if (!Content::canUseFulltextSearch($this->preparedSearchString))
+			{
+				return;
+			}
+
+			$items = $this->getSortedLimitedBlankItems();
+			$this->fillItems($items);
+			$dialog->addItems($items);
+		}
+		finally
+		{
+			$this->searchCompletenessArmed = false;
+		}
 	}
 
 	public function fillDialog(Dialog $dialog): void
@@ -341,10 +370,25 @@ class RecentProvider extends BaseProvider
 		Chat::fillSelfRelations($chats);
 
 		$chatMembers = [];
-		if ($this->searchOptions->isChatContext())
+		$contextChatId = $this->searchOptions->getContextChatId();
+		$contextMembershipDenied = false;
+		if ($contextChatId !== null && $contextChatId > 0)
 		{
-			$targetChat = Chat::getInstance($this->searchOptions->getContextChatId());
-			$chatMembers = $targetChat->getRelationsByUserIds($userIds)->filterActiveMembers()->getUserIds();
+			$targetChat = Chat::getInstance($contextChatId);
+			try
+			{
+				$access = $targetChat->checkAccess($this->getContext()->getUserId());
+				$contextMembershipDenied = $access->isSuccess() === false;
+			}
+			catch (\Throwable)
+			{
+				$contextMembershipDenied = true;
+			}
+
+			if ($contextMembershipDenied === false)
+			{
+				$chatMembers = $targetChat->getRelationsByUserIds($userIds)->filterActiveMembers()->getUserIds();
+			}
 		}
 
 		foreach ($items as $item)
@@ -360,7 +404,18 @@ class RecentProvider extends BaseProvider
 				$customData['chat']['backgroundId'] = (new Background($chatId))->get();
 				$customData['copilot'] = null;
 
-				$customData['isContextChatMember'] = $this->searchOptions->isChatContext() ? in_array($user->getId(), $chatMembers, true) : null;
+				if ($contextChatId === null || $contextMembershipDenied)
+				{
+					$customData['isContextChatMember'] = null;
+				}
+				elseif ($contextChatId <= 0)
+				{
+					$customData['isContextChatMember'] = false;
+				}
+				else
+				{
+					$customData['isContextChatMember'] = in_array($user->getId(), $chatMembers, true);
+				}
 
 				$item
 					->setTitle($user->getName())
@@ -452,6 +507,11 @@ class RecentProvider extends BaseProvider
 			return $b->getSort() <=> $a->getSort();
 		});
 
+		if ($this->searchCompletenessArmed && count($items) > self::LIMIT)
+		{
+			$this->searchComplete = false;
+		}
+
 		return array_slice($items, 0, self::LIMIT);
 	}
 
@@ -533,6 +593,7 @@ class RecentProvider extends BaseProvider
 			->whereMatch('INDEX.SEARCH_TITLE', $this->preparedSearchString)
 			->fetchAll()
 		;
+		$this->markIncompleteSample(count($result));
 
 		return $this->getChatItemsByRawResult($result, ['byUser' => false]);
 	}
@@ -556,6 +617,7 @@ class RecentProvider extends BaseProvider
 			)
 			->fetchAll()
 		;
+		$this->markIncompleteSample(count($result));
 
 		return $this->getChatItemsByRawResult($result, ['byUser' => true]);
 	}
@@ -878,6 +940,7 @@ class RecentProvider extends BaseProvider
 			)
 		;
 
+		$searchSample = false;
 		if (isset($this->preparedSearchString))
 		{
 			$query
@@ -885,6 +948,7 @@ class RecentProvider extends BaseProvider
 				->setOrder(['RECENT.DATE_MESSAGE' => 'DESC', 'IS_INTRANET_USER' => 'DESC', 'DATE_CREATE' => 'DESC'])
 				->setLimit(self::LIMIT)
 			;
+			$searchSample = true;
 		}
 		elseif (isset($this->userIds) && !empty($this->userIds))
 		{
@@ -920,6 +984,10 @@ class RecentProvider extends BaseProvider
 		}
 
 		$raw = $query->fetchAll();
+		if ($searchSample)
+		{
+			$this->markIncompleteSample(count($raw));
+		}
 
 		foreach ($raw as $row)
 		{
@@ -1098,6 +1166,14 @@ class RecentProvider extends BaseProvider
 	private function isChatId(string $id): bool
 	{
 		return substr($id, 0, 4) === 'chat';
+	}
+
+	private function markIncompleteSample(int $rowCount): void
+	{
+		if ($this->searchCompletenessArmed && $rowCount === self::LIMIT)
+		{
+			$this->searchComplete = false;
+		}
 	}
 
 	private function prepareSearchString(string $searchString): string

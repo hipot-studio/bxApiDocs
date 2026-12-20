@@ -3,6 +3,7 @@
 namespace Bitrix\Disk;
 
 use Bitrix\Disk;
+use Bitrix\Disk\Analytics\DiskAnalytics;
 use Bitrix\Disk\Document\Online\UserInfoToken;
 use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internal\Service\HtmlEditor\StoredHtmlReader;
@@ -24,8 +25,11 @@ use Bitrix\Disk\Internal\Service\CreatorNotify\ConfirmedCommitScheduler;
 use Bitrix\Disk\Internal\Service\CreatorNotify\ContentChangeNotifier;
 use Bitrix\Disk\Internal\Service\CreatorNotify\SharedDeletionNotifier;
 use Bitrix\Disk\Internal\Service\CreatorNotify\SharedDeletionOperation;
+use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Internal\Service\MarkdownEditor\EditPolicy;
 use Bitrix\Disk\Internal\Service\Sync\Journal\ChangeType;
 use Bitrix\Disk\Internal\Service\Sync\Journal\TrackedSetCleanupPublisher;
+use Bitrix\Disk\Internal\Service\Thumbnail\ThumbnailQueueService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkUrl;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkSupportService;
@@ -44,6 +48,7 @@ use Bitrix\Disk\Internals\SimpleRightTable;
 use Bitrix\Disk\Internals\TrackedObjectTable;
 use Bitrix\Disk\Internals\UniqueCode;
 use Bitrix\Disk\Internals\VersionTable;
+use Bitrix\Disk\Realtime\Events\MarkdownObjectEvent;
 use Bitrix\Disk\Realtime\Events\UserRecentsEvent;
 use Bitrix\Disk\Security\ParameterSigner;
 use Bitrix\Disk\Security\SecurityContext;
@@ -66,6 +71,7 @@ Loc::loadMessages(__FILE__);
 class File extends BaseObject
 {
 	private const EXPECTED_BASE_VERSION_OPTION = 'expectedBaseVersion';
+	private const ATTACHED_OBJECTS_DELETE_PORTION = 100;
 
 	public const FILE_OWNERSHIP_DATA_KEY = 'FILE_OWNERSHIP';
 	public const FILE_OWNERSHIP_BORROWED = 'borrowed';
@@ -219,6 +225,7 @@ class File extends BaseObject
 		if ($formatPolicyError)
 		{
 			$errorCollection->add([$formatPolicyError]);
+			DiskAnalytics::sendBlockedUploadEvent((string)$formatPolicyError->getCode(), $actorId ?? 0, $options);
 
 			return null;
 		}
@@ -266,6 +273,7 @@ class File extends BaseObject
 			if ($formatPolicyError)
 			{
 				$errorCollection->add([$formatPolicyError]);
+				DiskAnalytics::sendBlockedUploadEvent((string)$formatPolicyError->getCode(), $actorId ?? 0, $options);
 
 				return null;
 			}
@@ -445,6 +453,26 @@ class File extends BaseObject
 		$filter['TYPE'] = ObjectTable::TYPE_FILE;
 
 		return parent::load($filter, $with);
+	}
+
+	/**
+	 * Returns files by ids; an id of a folder is skipped like an unknown one.
+	 * @param array $ids List of ids.
+	 * @param array $with List of eager loading.
+	 * @return static[]
+	 */
+	public static function loadBatchById(array $ids, array $with = []): array
+	{
+		if (empty($ids))
+		{
+			return [];
+		}
+
+		return static::getModelList([
+			'select' => ['*'],
+			'filter' => ['@ID' => $ids, '=TYPE' => ObjectTable::TYPE_FILE],
+			'with' => $with,
+		]);
 	}
 
 	protected static function getClassNameModel(array $row)
@@ -1132,7 +1160,7 @@ class File extends BaseObject
 	{
 		$this->markFormatPolicyChecked();
 
-		return (bool)$this->updateContent(
+		$success = (bool)$this->updateContent(
 			[
 				'ID' => $version->getFileId(),
 				'FILE_SIZE' => $version->getSize(),
@@ -1140,6 +1168,29 @@ class File extends BaseObject
 			$updatedBy,
 			[WriteOperationContext::OPTION_KEY => WriteOperationContext::StoredContentMove],
 		);
+
+		if (!$success)
+		{
+			return false;
+		}
+
+		$afterCommit = function (): void {
+			$this->enqueueThumbnail(isVersionSwitch: true);
+		};
+		if (AuditTransaction::isActive())
+		{
+			AuditTransaction::run(static function (AuditTransaction $transaction) use ($afterCommit): bool {
+				$transaction->addAfterCommit($afterCommit);
+
+				return true;
+			});
+		}
+		else
+		{
+			$afterCommit();
+		}
+
+		return true;
 	}
 
 	/**
@@ -1317,6 +1368,12 @@ class File extends BaseObject
 				]
 			);
 			$objectEvent->sendToObjectChannel();
+			if (EditPolicy::isEditableSource($this))
+			{
+				MarkdownObjectEvent::contentUpdated((int)$this->getRealObjectId(), $objectPayload['updatedBy'])
+					->sendToTag()
+				;
+			}
 
 			//todo little hack...We don't synchronize file in folder with uploaded files. And we have not to send notify by pull
 			if($this->parent === null || $this->parent && $this->parent->getCode() !== Folder::CODE_FOR_UPLOADED_FILES)
@@ -1388,7 +1445,9 @@ class File extends BaseObject
 	private function prepareContentUpdate(array $file, $updatedBy, array $options): ?array
 	{
 		$oldSize = (int)$this->getSize();
-		if (!$this->checkFormatPolicy($options, self::resolveVersionPolicyActorId($updatedBy, $options), $file))
+		$policyActorId = self::resolveVersionPolicyActorId($updatedBy, $options);
+		$writeActorId = self::resolveFormatPolicyActorId($updatedBy) ?? $policyActorId;
+		if (!$this->checkFormatPolicy($options, $policyActorId, $writeActorId, $file))
 		{
 			return null;
 		}
@@ -1567,7 +1626,9 @@ class File extends BaseObject
 			}
 		}
 
-		if (!$this->checkFormatPolicy($options, self::resolveVersionPolicyActorId($createdBy, $options), $file))
+		$policyActorId = self::resolveVersionPolicyActorId($createdBy, $options);
+		$writeActorId = self::resolveFormatPolicyActorId($createdBy) ?? $policyActorId;
+		if (!$this->checkFormatPolicy($options, $policyActorId, $writeActorId, $file))
 		{
 			return null;
 		}
@@ -1581,7 +1642,7 @@ class File extends BaseObject
 		// the early points of the transports let through, the quota is answered for here. The order
 		// is the one of the upload path: a format nothing can save is named before a quota the user
 		// can free up.
-		if (!$this->checkPersonalQuota($file, $options, (int)$versionToJoin?->getSize()))
+		if (!$this->checkPersonalQuota($file, $options, $writeActorId, (int)$versionToJoin?->getSize()))
 		{
 			return null;
 		}
@@ -1600,6 +1661,7 @@ class File extends BaseObject
 				$afterCommit = function () use ($createdBy, $disableAutoBizProc): void {
 					$this->cleanVersionsOverLimitByTime($createdBy);
 					$this->tryToRunBizProcAfterEdit($disableAutoBizProc);
+					$this->enqueueThumbnail();
 				};
 				if ($auditTransaction !== null)
 				{
@@ -1653,6 +1715,7 @@ class File extends BaseObject
 			}
 
 			Application::getInstance()->getTaggedCache()->clearByTag("disk_file_{$this->id}");
+			$this->enqueueThumbnail();
 		};
 
 		if ($auditTransaction !== null)
@@ -1668,17 +1731,44 @@ class File extends BaseObject
 	}
 
 	/**
+	 * Queues a background thumbnail of the new content. A failure is logged and never breaks the write.
+	 */
+	private function enqueueThumbnail(bool $isVersionSwitch = false): void
+	{
+		try
+		{
+			$service = ServiceLocator::getInstance()->get(ThumbnailQueueService::class);
+			if ($isVersionSwitch)
+			{
+				$service->enqueueForCurrentVideo($this);
+			}
+			else
+			{
+				$service->enqueueForVersion($this, $this->isFirstVersion());
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			LoggerFactory::create('thumbnail', feature: 'thumbnail')->error(
+				'Thumbnail of a new version could not be queued: {message}',
+				['message' => $exception->getMessage(), 'objectId' => $this->id],
+			);
+		}
+	}
+
+	/**
 	 * Applies the format policy to the name of this file and to the content being written.
 	 *
 	 * The mark left by the outer node of the same write operation is consumed here: an operation
 	 * asks the policy once, at the outermost node it passes through.
 	 *
 	 * @param array $options Options of the write operation.
-	 * @param int|null $actorId User performing the write, whose policy judges it.
+	 * @param int|null $policyActorId User whose policy judges the write.
+	 * @param int|null $writeActorId User on whose behalf the file is written.
 	 * @param array $file Structure like $_FILES of the content being written.
 	 * @return bool
 	 */
-	private function checkFormatPolicy(array $options, ?int $actorId, array $file = []): bool
+	private function checkFormatPolicy(array $options, ?int $policyActorId, ?int $writeActorId, array $file): bool
 	{
 		if ($this->formatPolicyChecked)
 		{
@@ -1687,21 +1777,22 @@ class File extends BaseObject
 			return true;
 		}
 
-		$error = self::findFormatPolicyError($this->getName(), $options, $actorId);
+		$error = self::findFormatPolicyError($this->getName(), $options, $policyActorId);
 		if ($error === null)
 		{
 			// The content is the only thing this node reaches the storage for, so it is looked at
 			// after the name and still before anything of the file is written down.
-			$contentHead = self::readStoredContentHead((int)($file['ID'] ?? 0), $options, $actorId);
+			$contentHead = self::readStoredContentHead((int)($file['ID'] ?? 0), $options, $policyActorId);
 			if ($contentHead !== null)
 			{
-				$error = self::findFormatPolicyError($this->getName(), $options, $actorId, $contentHead);
+				$error = self::findFormatPolicyError($this->getName(), $options, $policyActorId, $contentHead);
 			}
 		}
 
 		if ($error)
 		{
 			$this->errorCollection[] = $error;
+			DiskAnalytics::sendBlockedUploadEvent((string)$error->getCode(), $writeActorId ?? 0, $options);
 
 			return false;
 		}
@@ -1971,10 +2062,11 @@ class File extends BaseObject
 	 *
 	 * @param array $file Structure like $_FILES of the content being written.
 	 * @param array $options Options of the write operation.
+	 * @param int|null $actorId User on whose behalf the file is written.
 	 * @param int $replacedSize Size of the version this write rewrites, bytes.
 	 * @return bool
 	 */
-	private function checkPersonalQuota(array $file, array $options, int $replacedSize = 0): bool
+	private function checkPersonalQuota(array $file, array $options, ?int $actorId, int $replacedSize): bool
 	{
 		$sizeToGain = (int)($file['FILE_SIZE'] ?? 0) - $replacedSize;
 		if ($sizeToGain <= 0)
@@ -1986,6 +2078,7 @@ class File extends BaseObject
 		if ($error)
 		{
 			$this->errorCollection[] = $error;
+			DiskAnalytics::sendBlockedUploadEvent((string)$error->getCode(), $actorId ?? 0, $options);
 
 			return false;
 		}
@@ -2606,15 +2699,18 @@ class File extends BaseObject
 			return null;
 		}
 
+		$policyActorId = self::resolveVersionPolicyActorId($createdBy, $options);
+		$writeActorId = self::resolveFormatPolicyActorId($createdBy) ?? $policyActorId ?? 0;
 		$formatPolicyError = self::findFormatPolicyErrorForUpload(
 			$fileArray,
 			$this->getName(),
-			self::resolveVersionPolicyActorId($createdBy, $options) ?? 0,
+			$policyActorId ?? 0,
 			$options,
 		);
 		if ($formatPolicyError)
 		{
 			$this->errorCollection->add([$formatPolicyError]);
+			DiskAnalytics::sendBlockedUploadEvent((string)$formatPolicyError->getCode(), $writeActorId, $options);
 
 			return null;
 		}
@@ -2623,6 +2719,7 @@ class File extends BaseObject
 		if ($personalQuotaError)
 		{
 			$this->errorCollection->add([$personalQuotaError]);
+			DiskAnalytics::sendBlockedUploadEvent((string)$personalQuotaError->getCode(), $writeActorId, $options);
 
 			return null;
 		}
@@ -3036,6 +3133,8 @@ class File extends BaseObject
 	)
 	{
 		$alreadyDeleted = $this->isDeleted();
+		//the cascade may rename a child to keep names unique, while the notification names it as before deletion
+		$nameBeforeDeletion = (string)$this->getOriginalName();
 		$success = parent::markDeletedInternal($deletedBy, $deletedType, $auditTransaction);
 		if ($success && !$alreadyDeleted)
 		{
@@ -3053,10 +3152,11 @@ class File extends BaseObject
 
 			$operation = Driver::getInstance()->getDeletionNotifyManager()->getSharedDeletion();
 			$fileId = (int)$this->getId();
-			if ($operation?->isCandidate($fileId))
+			$creatorId = (int)$this->getCreatedBy();
+			if ($operation?->isCandidate($fileId, $creatorId))
 			{
 				ConfirmedCommitScheduler::schedule(
-					static fn() => $operation->markConfirmed($fileId),
+					static fn() => $operation->markConfirmed($fileId, $creatorId, $nameBeforeDeletion),
 					$auditTransaction,
 				);
 			}
@@ -3206,11 +3306,7 @@ class File extends BaseObject
 				return false;
 			}
 
-			foreach($this->getAttachedObjects() as $attached)
-			{
-				$attached->delete();
-			}
-			unset($attached);
+			$this->deleteAttachedObjectsByPortions();
 
 			SimpleRightTable::deleteBatch(array('OBJECT_ID' => $this->id));
 
@@ -3439,6 +3535,32 @@ class File extends BaseObject
 		$parameters['filter']['=VERSION_ID'] = null;
 
 		return AttachedObject::getModelList($parameters);
+	}
+
+	/**
+	 * Deletes attached objects of the file portion by portion: a file may be attached to so many entities
+	 * that their models, each holding its own copy of the file model, do not fit in memory at once.
+	 * The cursor by ID keeps an attached object that failed to delete from being selected again.
+	 * @return void
+	 */
+	private function deleteAttachedObjectsByPortions(): void
+	{
+		$lastAttachedObjectId = 0;
+		do
+		{
+			$attachedObjects = $this->getAttachedObjects([
+				'filter' => ['>ID' => $lastAttachedObjectId],
+				'order' => ['ID' => 'ASC'],
+				'limit' => self::ATTACHED_OBJECTS_DELETE_PORTION,
+			]);
+
+			foreach ($attachedObjects as $attachedObject)
+			{
+				$lastAttachedObjectId = (int)$attachedObject->getId();
+				$attachedObject->delete();
+			}
+		}
+		while (count($attachedObjects) === self::ATTACHED_OBJECTS_DELETE_PORTION);
 	}
 
 	/**

@@ -14,7 +14,8 @@ final class RenameFilesTool extends BaseDiskTool
 	public function getDescription(): string
 	{
 		return 'Renames up to 50 exact Disk files without recreating them or generating unique suffixes. '
-			. 'Batch, shared or foreign objects require confirmation of the server preview.';
+			. 'Batch, shared or foreign objects require confirmation of the server preview.'
+			. ' Each files item needs a fileId or uniqueCode and a newName. Use one selector type throughout.';
 	}
 
 	public function getInputSchema(): array
@@ -26,8 +27,8 @@ final class RenameFilesTool extends BaseDiskTool
 	{
 		$args = (array)$args;
 		$items = array_map(
-			static fn(array $item): array => [
-				'id' => (int)($item['fileId'] ?? 0),
+			fn(array $item): array => [
+				'selector' => $this->requiredObjectSelectorArg($item, 'fileId', 'uniqueCode'),
 				'newName' => (string)($item['newName'] ?? ''),
 			],
 			(array)($args['files'] ?? []),
@@ -52,9 +53,10 @@ final class RenameFilesTool extends BaseDiskTool
 						'type' => 'object',
 						'properties' => [
 							$idField => ['type' => 'integer', 'minimum' => 1],
+							'uniqueCode' => $this->uniqueCodeSchema(),
 							'newName' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
 						],
-						'required' => [$idField, 'newName'],
+						'required' => ['newName'],
 						'additionalProperties' => false,
 					],
 					'minItems' => 1,

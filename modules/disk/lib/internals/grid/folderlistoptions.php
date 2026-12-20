@@ -5,6 +5,7 @@ namespace Bitrix\Disk\Internals\Grid;
 use \Bitrix\Disk;
 use Bitrix\Disk\Driver;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\UI\Filter\Options;
 use Bitrix\Main\UI\PageNavigation;
 
 /**
@@ -46,6 +47,14 @@ class FolderListOptions
 	public function getGridId()
 	{
 		return 'folder_list_' . $this->storage->getId();
+	}
+
+	/**
+	 * Resets the filter and the search applied to the list of the storage, as opening a folder in the list does.
+	 */
+	public function resetFilter(): void
+	{
+		(new Options($this->getGridId()))->reset();
 	}
 
 	public static function extractStorageId($gridId)

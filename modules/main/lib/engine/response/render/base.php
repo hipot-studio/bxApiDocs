@@ -42,10 +42,13 @@ abstract class Base extends HttpResponse
 
 		if ($withSiteTemplate)
 		{
-			$this->includeFooter();
+			$content = $this->renderFooter();
+		}
+		else
+		{
+			$content = $APPLICATION->EndBufferContentMan();
 		}
 
-		$content = $APPLICATION->EndBufferContentMan();
 
 		$this->setContent($content);
 	}
@@ -55,8 +58,12 @@ abstract class Base extends HttpResponse
 		require Application::getDocumentRoot() . '/bitrix/modules/main/include/prolog_after.php';
 	}
 
-	final protected function includeFooter(): void
+	final protected function renderFooter(): string
 	{
+		$RETURN_EPILOG_BUFFER = true;
+
 		require Application::getDocumentRoot() . '/bitrix/modules/main/include/epilog_before.php';
+
+		return require Application::getDocumentRoot() . '/bitrix/modules/main/include/epilog_after.php';
 	}
 }

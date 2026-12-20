@@ -14,7 +14,8 @@ final class CreatePublicLinkTool extends BaseDiskTool
 	public function getDescription(): string
 	{
 		return 'Previews and, only after explicit confirmation, creates a manual public link for one exact Disk file. '
-			. 'An existing manual link is returned without creating a duplicate.';
+			. 'An existing manual link is returned without creating a duplicate.'
+			. ' Select the file by fileId or fileUniqueCode.';
 	}
 
 	public function getInputSchema(): array
@@ -23,13 +24,13 @@ final class CreatePublicLinkTool extends BaseDiskTool
 			'type' => 'object',
 			'properties' => [
 				'fileId' => ['type' => 'integer', 'minimum' => 1],
+				'fileUniqueCode' => $this->uniqueCodeSchema(),
 				'confirmed' => [
 					'type' => 'boolean',
 					'default' => false,
 					'description' => 'Set true only after explicit confirmation of the exact server preview.',
 				],
 			],
-			'required' => ['fileId'],
 			'additionalProperties' => false,
 		];
 	}
@@ -37,11 +38,13 @@ final class CreatePublicLinkTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$fileSelector = $this->requiredObjectSelectorArg($args, 'fileId', 'fileUniqueCode');
 
 		return $this->getDiskService()->createPublicLink(
 			$userId,
-			$this->intArg($args, 'fileId') ?? 0,
+			$fileSelector?->id ?? 0,
 			$this->boolArg($args, 'confirmed'),
+			$fileSelector->usesUniqueCode() ? $fileSelector : null,
 		);
 	}
 }

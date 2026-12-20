@@ -6,19 +6,22 @@ namespace Bitrix\Im\V2\Sync;
 
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
+use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\SqlQueryException;
 use Bitrix\Main\Event;
-use Bitrix\Main\Type\DateTime;
 
 /**
  * Server-side retention boundary for b_im_log.
  *
  * log_incomplete_before is the timestamp up to which (inclusive) log rows are
- * not guaranteed to survive. It is read straight from the primary, bypassing
- * Option::get's process/managed cache, which can lag behind a concurrent
- * writer. It only ever moves forward: raiseTo() takes max(old, candidate),
- * and every writer holds LOCK_NAME while doing so, or a "read - compare -
- * write" race could move it backwards.
+ * not guaranteed to survive. It is read with a narrow query straight from the
+ * primary: Option::get keeps the module's values in a per-process static
+ * cache, and both SyncService::getChangesFromDate()'s final read and the
+ * read-compare-write in raiseTo() need to see a value a concurrent writer
+ * just published. The clock half of the state is PHP's (time()), the same
+ * clock b_im_log.DATE_CREATE is stamped with. It only ever moves forward:
+ * raiseTo() takes max(old, candidate), and every writer holds LOCK_NAME while
+ * doing so, or a "read - compare - write" race could move it backwards.
  */
 class LogBoundary
 {
@@ -27,15 +30,16 @@ class LogBoundary
 	public const PAUSED_OPTION_NAME = 'sync_logger_paused';
 
 	private const MODULE_ID = 'im';
+	private const ENABLE_OPTION_NAME = 'sync_logger_enable';
 
 	// The lock must outlive one LogCleanupAgent pass: its time budget
 	// (LogCleanupAgent::DEFAULT_TIME_BUDGET, 20 s) plus one portion delete.
 	private const LOCK_TIMEOUT = 60;
 
 	/**
-	 * Reads the boundary and the current DB time in one round trip on the primary.
+	 * Reads the boundary from the primary.
 	 *
-	 * @return array{boundary: ?int, dbNow: int}
+	 * @return array{boundary: ?int, dbNow: int, resumePending: bool, loggerEnabled: bool}
 	 * @throws LogBoundaryException
 	 */
 	public static function readFromPrimary(): array
@@ -48,21 +52,36 @@ class LogBoundary
 			$connection = Application::getConnection();
 			$helper = $connection->getSqlHelper();
 
-			$sql = '
-				SELECT
-					' . $helper->getDateToCharFunction($helper->getCurrentDateTimeFunction()) . ' AS DB_NOW,
-					o.NAME AS BOUNDARY_NAME,
-					o.VALUE AS BOUNDARY_VALUE
-				FROM (SELECT 1 AS ONE_ROW) d
-				LEFT JOIN b_option o
-					ON o.MODULE_ID = \'' . self::MODULE_ID . '\'
-					AND o.NAME = \'' . self::OPTION_NAME . '\'
-					AND o.SITE_ID IS NULL
-			';
-
 			try
 			{
-				$row = $connection->query($sql)->fetch();
+				$rows = $connection->query(
+					'SELECT NAME, VALUE FROM b_option'
+					. ' WHERE MODULE_ID = \'' . $helper->forSql(self::MODULE_ID) . '\''
+					. ' AND NAME IN ('
+					. '\'' . $helper->forSql(self::OPTION_NAME) . '\', '
+					. '\'' . $helper->forSql(self::PAUSED_OPTION_NAME) . '\', '
+					. '\'' . $helper->forSql(self::ENABLE_OPTION_NAME) . '\')'
+					. ' AND SITE_ID IS NULL',
+				);
+
+				$boundaryValue = false;
+				$resumePending = false;
+				$loggerEnabled = true;
+				while ($row = $rows->fetch())
+				{
+					if ($row['NAME'] === self::OPTION_NAME)
+					{
+						$boundaryValue = $row['VALUE'];
+					}
+					elseif ($row['NAME'] === self::PAUSED_OPTION_NAME)
+					{
+						$resumePending = $row['VALUE'] === 'Y';
+					}
+					elseif ($row['NAME'] === self::ENABLE_OPTION_NAME)
+					{
+						$loggerEnabled = $row['VALUE'] === 'Y';
+					}
+				}
 			}
 			catch (SqlQueryException $exception)
 			{
@@ -76,12 +95,10 @@ class LogBoundary
 			$pool->useMasterOnly(false);
 		}
 
-		if (!is_array($row))
-		{
-			throw new LogBoundaryException('Cannot read the log boundary: query returned no row');
-		}
-
-		return static::parseRow($row);
+		return static::parseRow($boundaryValue) + [
+			'resumePending' => $resumePending,
+			'loggerEnabled' => $loggerEnabled,
+		];
 	}
 
 	/**
@@ -137,12 +154,69 @@ class LogBoundary
 		}
 	}
 
+	public static function isResumePending(): bool
+	{
+		$state = self::readFromPrimary();
+
+		return $state['loggerEnabled'] && $state['resumePending'];
+	}
+
+	private static function isLoggerEnabledOnConnection(Connection $connection): bool
+	{
+		$helper = $connection->getSqlHelper();
+
+		try
+		{
+			$row = $connection->query(
+				'SELECT VALUE FROM b_option'
+				. ' WHERE MODULE_ID = \'' . $helper->forSql(self::MODULE_ID) . '\''
+				. ' AND NAME = \'' . $helper->forSql(self::ENABLE_OPTION_NAME) . '\''
+				. ' AND SITE_ID IS NULL',
+			)->fetch();
+		}
+		catch (SqlQueryException $exception)
+		{
+			throw new LogBoundaryException('Cannot read the sync logger enable option', 0, '', 0, $exception);
+		}
+
+		return $row === false || $row['VALUE'] === 'Y';
+	}
+
+	private static function isPausedOnConnection(Connection $connection): bool
+	{
+		$helper = $connection->getSqlHelper();
+
+		try
+		{
+			$row = $connection->query(
+				'SELECT VALUE FROM b_option'
+				. ' WHERE MODULE_ID = \'' . $helper->forSql(self::MODULE_ID) . '\''
+				. ' AND NAME = \'' . $helper->forSql(self::PAUSED_OPTION_NAME) . '\''
+				. ' AND SITE_ID IS NULL',
+			)->fetch();
+		}
+		catch (SqlQueryException $exception)
+		{
+			throw new LogBoundaryException('Cannot read the sync logger pause marker', 0, '', 0, $exception);
+		}
+
+		return $row !== false && $row['VALUE'] === 'Y';
+	}
+
+	public static function recoverPendingResume(): void
+	{
+		if (self::isResumePending())
+		{
+			self::applySyncLoggerOptionState();
+		}
+	}
+
 	/**
 	 * OnAfterSetOption_sync_logger_enable handler.
 	 *
 	 * main:OnAfterSetOption_<name> fires for that option name regardless of
 	 * which module or site wrote it, so the event's "value" parameter cannot
-	 * be trusted: rereading SyncService::isEnable() makes the handler a no-op
+	 * be trusted: rereading the option from primary makes the handler a no-op
 	 * for anyone else's option of the same name.
 	 *
 	 * The journal only pauses/resumes through this option, never through a
@@ -154,12 +228,17 @@ class LogBoundary
 	 * leave the marker cleared without the boundary actually raised.
 	 *
 	 * A raise failure is not swallowed: the paused marker stays set, so
-	 * the next enable attempt retries the raise instead of silently leaving a
-	 * gap uncovered.
+	 * the next enable attempt or agent run retries the raise instead of leaving
+	 * a gap uncovered.
 	 *
 	 * @throws LogBoundaryException
 	 */
 	public static function onSyncLoggerOptionChanged(Event $event): void
+	{
+		self::applySyncLoggerOptionState();
+	}
+
+	private static function applySyncLoggerOptionState(): void
 	{
 		$pool = Application::getInstance()->getConnectionPool();
 		$pool->useMasterOnly(true);
@@ -175,14 +254,14 @@ class LogBoundary
 
 			try
 			{
-				if (!SyncService::isEnable())
+				if (!self::isLoggerEnabledOnConnection($connection))
 				{
 					Option::set(self::MODULE_ID, self::PAUSED_OPTION_NAME, 'Y');
 
 					return;
 				}
 
-				if (Option::get(self::MODULE_ID, self::PAUSED_OPTION_NAME, 'N') === 'Y')
+				if (self::isPausedOnConnection($connection))
 				{
 					self::raiseTo(time());
 					Option::delete(self::MODULE_ID, ['name' => self::PAUSED_OPTION_NAME]);
@@ -200,58 +279,25 @@ class LogBoundary
 	}
 
 	/**
+	 * @param string|false|null $value b_option.VALUE, or false when no row matched.
 	 * @return array{boundary: ?int, dbNow: int}
 	 * @throws LogBoundaryException
 	 */
-	protected static function parseRow(array $row): array
+	protected static function parseRow(string|false|null $value): array
 	{
-		$dbNowRaw = $row['DB_NOW'] ?? null;
-
-		// On MySQL, Result::fetch() already converts a DATETIME/TIMESTAMP-typed
-		// column (which NOW() is) into a DateTime object based on the driver's
-		// column type metadata, regardless of the alias name - the raw-string
-		// branch below is for engines/drivers that hand back the column as text.
-		if ($dbNowRaw instanceof DateTime)
-		{
-			$dbNowDateTime = $dbNowRaw;
-		}
-		elseif (is_string($dbNowRaw) && $dbNowRaw !== '')
-		{
-			try
-			{
-				$helper = Application::getConnection()->getSqlHelper();
-				$dbNowDateTime = $helper->convertFromDbDateTime($dbNowRaw);
-			}
-			catch (\Throwable $exception)
-			{
-				throw new LogBoundaryException('Cannot parse the current DB time: ' . $dbNowRaw, 0, '', 0, $exception);
-			}
-
-			if (!($dbNowDateTime instanceof DateTime))
-			{
-				throw new LogBoundaryException('Cannot parse the current DB time: ' . $dbNowRaw);
-			}
-		}
-		else
-		{
-			throw new LogBoundaryException('Cannot read the current DB time for the log boundary');
-		}
-
-		$dbNow = $dbNowDateTime->getTimestamp();
-
-		if (($row['BOUNDARY_NAME'] ?? null) === null)
+		if ($value === false)
 		{
 			// No row in b_option: the boundary was never published, no gap for anyone.
-			return ['boundary' => null, 'dbNow' => $dbNow];
+			return ['boundary' => null, 'dbNow' => time()];
 		}
 
-		$boundary = filter_var($row['BOUNDARY_VALUE'] ?? null, FILTER_VALIDATE_INT);
+		$boundary = filter_var($value, FILTER_VALIDATE_INT);
 		if ($boundary === false || $boundary <= 0)
 		{
 			// A stored but unreadable value is an unknown state, never "no gap".
 			throw new LogBoundaryException('The log boundary value is unreadable');
 		}
 
-		return ['boundary' => $boundary, 'dbNow' => $dbNow];
+		return ['boundary' => $boundary, 'dbNow' => time()];
 	}
 }

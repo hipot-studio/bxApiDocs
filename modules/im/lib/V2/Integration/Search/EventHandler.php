@@ -34,7 +34,7 @@ final class EventHandler
 
 	private const REINDEX_LOG_TAG = 'message-search-reindex';
 
-	/** The rebuild borrows the portion of the archive walk: the same records read by the same query. */
+	/** Keeps the existing portion setting for the explicit IM reindex walk. */
 	private const REINDEX_PORTION_OPTION = 'message_search_backfill_portion';
 	private const DEFAULT_REINDEX_PORTION = 500;
 
@@ -94,8 +94,8 @@ final class EventHandler
 	 * Composition, rights and hygiene are those of the online pipeline. Writing is the business of the
 	 * core: the record goes into its callback, which stops the walk when the time of the step is spent.
 	 *
-	 * With the pipeline switched off the module hands nothing back and says so in the log: the entries
-	 * of im are already deleted, so a full run of the archive stepper afterwards is a requirement.
+	 * With indexing switched off the module hands nothing back. Restoring the erased IM entries
+	 * requires an operator to run the standard OnReindex again after enabling indexing.
 	 *
 	 * @param array $NS State of the continuation.
 	 * @param object $callbackObject Callback object of the core.
@@ -107,8 +107,8 @@ final class EventHandler
 		if (!Features::isMessageSearchIndexingEnabled())
 		{
 			(new Logger(self::REINDEX_LOG_TAG))->log(
-				'a rebuild of the general index while the pipeline is off: the entries of im are deleted,'
-				. ' a full run of the archive stepper is required once the flag is switched back on'
+				'a rebuild of the general index while indexing is off: the entries of im are deleted;'
+				. ' an operator must run the standard OnReindex again after enabling indexing'
 			);
 
 			return false;

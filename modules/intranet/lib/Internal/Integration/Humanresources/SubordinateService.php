@@ -65,6 +65,25 @@ class SubordinateService
 		return array_values($result);
 	}
 
+	public static function clearDepartmentCache(?int $userId = null): void
+	{
+		$cache = Application::getInstance()->getManagedCache();
+
+		if ($userId === null)
+		{
+			$cache->cleanDir('intranet_subordinate_repository');
+
+			return;
+		}
+
+		$roleId = Container::getRoleHelperService()->getHeadRoleId();
+
+		if ($roleId !== null)
+		{
+			$cache->clean('hr_subordinates_' . $userId . '_' . $roleId, 'intranet_subordinate_repository');
+		}
+	}
+
 	public function getPage(int $userId, int $departmentId, int $lastUserId = 0, int $limit = 20): ?array
 	{
 		$selectedDepartment = $this->getSelectedDepartment($userId, $departmentId);

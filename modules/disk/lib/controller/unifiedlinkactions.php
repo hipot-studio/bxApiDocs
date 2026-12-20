@@ -106,6 +106,13 @@ class UnifiedLinkActions extends BaseObject
 			argumentName: 'baseObject',
 		);
 
+		// Trash, move, rename and add are not given by the level of the unified link by default.
+		$structuralEditAccessChecker = new UnifiedLinkAccessChecker(
+			targetAccessLevel: UnifiedLinkAccessLevel::Edit,
+			argumentName: 'baseObject',
+			structural: true,
+		);
+
 		$readCollectionAccessChecker = new UnifiedLinkAccessChecker(
 			targetAccessLevel: UnifiedLinkAccessLevel::Read,
 			argumentName: 'baseObject',
@@ -179,6 +186,14 @@ class UnifiedLinkActions extends BaseObject
 			{
 				$minLevel = $this->rightsManager->getMinUnifiedLinkAccessLevelByOperation($right);
 				$this->checkers[$action] = $allCheckers[$type][$minLevel->value];
+			}
+		}
+
+		foreach (['addSubFolder', 'createFileByContent', 'markDeleted', 'move', 'rename'] as $action)
+		{
+			if ($this->checkers[$action] === $editAccessChecker)
+			{
+				$this->checkers[$action] = $structuralEditAccessChecker;
 			}
 		}
 
@@ -357,6 +372,12 @@ class UnifiedLinkActions extends BaseObject
 			return true;
 		}
 
+		$uniqueCode = $this->request->get('uniqueCode');
+		if (!is_string($uniqueCode) || $uniqueCode === '')
+		{
+			return false;
+		}
+
 		$opening = is_string($code) ? ShortLinkOpening::resolve($code) : null;
 		if ($opening === null)
 		{
@@ -380,8 +401,7 @@ class UnifiedLinkActions extends BaseObject
 			return false;
 		}
 
-		$uniqueCode = $this->request->get('uniqueCode');
-		$baseObject = is_string($uniqueCode) ? Disk\BaseObject::loadByUniqueCode($uniqueCode) : null;
+		$baseObject = Disk\BaseObject::loadByUniqueCode($uniqueCode);
 
 		return $baseObject instanceof Disk\BaseObject
 			&& (int)$baseObject->getRealObjectId() === (int)$opening->getFile()->getRealObjectId()
@@ -397,7 +417,7 @@ class UnifiedLinkActions extends BaseObject
 				Disk\BaseObject::class,
 				'baseObject',
 				function ($className, string $uniqueCode): ?Disk\BaseObject {
-					return Disk\BaseObject::loadByUniqueCode($uniqueCode);
+					return $uniqueCode === '' ? null : Disk\BaseObject::loadByUniqueCode($uniqueCode);
 				},
 			),
 			new ExactParameter(

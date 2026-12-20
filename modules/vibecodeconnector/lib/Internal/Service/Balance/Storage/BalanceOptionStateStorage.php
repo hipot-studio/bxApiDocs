@@ -11,6 +11,7 @@ use Bitrix\Vibecodeconnector\Internal\Service\Balance\BalanceValidator;
 
 final class BalanceOptionStateStorage
 {
+	public const LOCK_NAME = 'vibecodeconnector.balance_pull.portal';
 	private const OPTION_NAME = 'vibe_balance_state';
 	private const SCHEMA_VERSION = 1;
 
@@ -50,6 +51,7 @@ final class BalanceOptionStateStorage
 	}
 
 	/** Returns the latest requested state to enqueue, or null when no enqueue is needed. */
+	/** @internal The caller must hold the portal balance pull lock. */
 	public function markRequested(int $version): ?BalanceSyncState
 	{
 		$state = $this->get();
@@ -67,6 +69,7 @@ final class BalanceOptionStateStorage
 		;
 	}
 
+	/** @internal The caller must hold the portal balance pull lock. */
 	public function markEnqueued(int $version): BalanceSyncState
 	{
 		$state = $this->get()->withEnqueuedVersion($version);
@@ -75,6 +78,7 @@ final class BalanceOptionStateStorage
 		return $state;
 	}
 
+	/** @internal The caller must hold the portal balance pull lock. */
 	public function saveBalance(string $balance, int $version, int $fetchedAt): BalanceSyncState
 	{
 		$state = $this->get()->withBalance($balance, $version, $fetchedAt);

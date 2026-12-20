@@ -131,4 +131,9 @@ class LinkFileTable extends DataManager
 			new LengthValidator(null, 50),
 		];
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

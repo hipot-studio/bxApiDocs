@@ -126,6 +126,28 @@ class UrlItem implements RestEntity
 		return self::getUrlsFromText($text)[0] ?? null;
 	}
 
+	/**
+	 * Each URL is wrapped the way the text parser wraps a bare URL of a text,
+	 * so the same address gives the same string whether it came from a text or on its own.
+	 *
+	 * @param string[] $urls
+	 * @return string[]
+	 */
+	public static function normalizeUrls(array $urls): array
+	{
+		$result = [];
+		foreach ($urls as $url)
+		{
+			$normalizedUrl = static::getUrlsFromText('[URL]' . $url . '[/URL]')[0] ?? null;
+			if ($normalizedUrl !== null)
+			{
+				$result[] = $normalizedUrl;
+			}
+		}
+
+		return $result;
+	}
+
 	public static function getByMessage(Message $message): ?self
 	{
 		$firstUrl = self::getFirstUrlFromText($message->getMessage());

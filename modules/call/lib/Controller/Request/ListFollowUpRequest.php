@@ -28,7 +28,12 @@ class ListFollowUpRequest extends Request
 	 *
 	 * @var string[]|null
 	 */
-	#[Description('List of fields/dotted-paths to include in each item. Unknown entries → HTTP 400 (invalid_select_field). When omitted, only cheap meta-fields are returned. Examples: ["participants"], ["overview.topic","overview.actionItems"], ["insights.speakerAnalysis"], ["evaluation"].')]
+	#[Description(
+		'List of fields/dotted-paths to include in each item. Unknown entries → HTTP 400 (invalid_select_field). When'
+		. ' omitted, only cheap meta-fields are returned. The meta field "source" is opt-in and tells a call ("call")'
+		. ' from a Sync meeting ("sync"). Examples: ["participants"], ["source","startDate"],'
+		. ' ["overview.topic","overview.actionItems"], ["insights.speakerAnalysis"], ["evaluation"].',
+	)]
 	public ?array $select = null;
 
 	/**
@@ -42,7 +47,11 @@ class ListFollowUpRequest extends Request
 	 *     chatId?: int
 	 * }|null
 	 */
-	#[Description('Filter. Shape: { startDate: { from: ISO-8601 string, to: ISO-8601 string } (required), participantId?: int (admin-only; ignored for non-admins), chatId?: int (restrict to calls of this chat) }. Missing or reversed date range → HTTP 400 (invalid_date_range).')]
+	#[Description(
+		'Filter. Shape: { startDate: { from: ISO-8601 string, to: ISO-8601 string } (required), participantId?: int'
+		. ' (admin-only: the calls and Sync meetings of that user; ignored for non-admins), chatId?: int (restrict to'
+		. ' calls and Sync meetings of this chat) }. Missing or reversed date range → HTTP 400 (invalid_date_range).',
+	)]
 	public ?array $filter = null;
 
 	/**
@@ -66,7 +75,12 @@ class ListFollowUpRequest extends Request
 	 *     afterCursor?: array{startDate: string, id: int}
 	 * }|null
 	 */
-	#[Description('Pagination. Shape: { limit?: int (default 50; capped at 200 for light selects, 20 when select includes heavy AI blocks), afterCursor?: { startDate: ISO-8601 string, id: int } — pass back the previous response\'s `afterCursor` to fetch the next page }.')]
+	#[Description(
+		'Pagination. Shape: { limit?: int (default 50; capped at 200 for light selects, 20 when select includes heavy'
+		. ' AI blocks), afterCursor?: { startDate: ISO-8601 string, id: int } — pass back the previous response\'s'
+		. ' `afterCursor` to fetch the next page }. Calls and Sync meetings come in one list, and a page may be'
+		. ' shorter than limit, even empty, while hasMore is true: go on until hasMore is false.',
+	)]
 	public ?array $pagination = null;
 
 	/**

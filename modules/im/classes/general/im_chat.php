@@ -47,6 +47,41 @@ class CIMChat
 		}
 	}
 
+	private function prepareCopilotManualTitle(int $chatId): bool
+	{
+		$pool = \Bitrix\Main\Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$custom = new IM\V2\Chat\Param\Param();
+			$custom->setType(IM\V2\Chat\Param\Param::TYPE_BOOL);
+			$row = IM\Model\ChatParamTable::query()->setSelect(['*'])
+				->where('CHAT_ID', $chatId)
+				->where('PARAM_NAME', IM\V2\Chat\Param\Params::COPILOT_TITLE_IS_CUSTOM)->fetch()
+			;
+			if ($row)
+			{
+				$custom->load($row);
+			}
+			$custom->setChatId($chatId)->setName(IM\V2\Chat\Param\Params::COPILOT_TITLE_IS_CUSTOM)->setValue(true);
+			if (!$custom->save()->isSuccess())
+			{
+				return false;
+			}
+
+			(new CopilotTitle($chatId))->dropDefault();
+			$params = Chat::getInstance($chatId)->getChatParams();
+			unset($params[IM\V2\Chat\Param\Params::COPILOT_TITLE_IS_DEFAULT]);
+			$params[IM\V2\Chat\Param\Params::COPILOT_TITLE_IS_CUSTOM] = $custom;
+
+			return true;
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
 	public function GetMessage($ID)
 	{
 		global $DB;
@@ -2446,8 +2481,21 @@ class CIMChat
 
 			$arRes['CHAT_TITLE'] = \Bitrix\Im\Text::decodeEmoji($arRes['CHAT_TITLE']);
 
-			if ($arRes['CHAT_TITLE'] == $title)
+			$isCopilotManual = trim($arRes['CHAT_TYPE']) === Chat::IM_TYPE_COPILOT;
+			if ($isCopilotManual && !$this->prepareCopilotManualTitle($chatId))
+			{
 				return false;
+			}
+
+			if ($arRes['CHAT_TITLE'] == $title)
+			{
+				if ($isCopilotManual)
+				{
+					(new CopilotTitle($chatId))->dropDefault();
+				}
+
+				return false;
+			}
 
 			if ($arRes['CHAT_ENTITY_TYPE'] === 'ANNOUNCEMENT' && $arRes['IS_MANAGER'] !== 'Y')
 			{
@@ -2456,7 +2504,21 @@ class CIMChat
 
 			$arRes['CHAT_TYPE'] = trim($arRes['CHAT_TYPE']);
 
-			IM\Model\ChatTable::update($chatId, array('TITLE' => $title));
+			try
+			{
+				$updateResult = IM\Model\ChatTable::update($chatId, ['TITLE' => $title]);
+				if ($isCopilotManual && !$updateResult->isSuccess())
+				{
+					return false;
+				}
+			}
+			finally
+			{
+				if ($isCopilotManual)
+				{
+					(new CopilotTitle($chatId))->dropDefault();
+				}
+			}
 
 			if ($sendMessage)
 			{

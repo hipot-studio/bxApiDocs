@@ -68,14 +68,17 @@ class GridPromptService
 			$this->gridPromptRepository->getAvailablePromptsForGrid($userId, $params)
 		);
 
-		if (empty($params->filter->promptIds) || empty($params->filter->share))
+		if (
+			empty($params->filter->promptIds)
+			|| (empty($params->filter->share) && empty($params->filter->shareAccessCodes))
+		)
 		{
 			return;
 		}
 
 		$params->filter->promptIds = $this->getIdsFromList(
 			$this->gridPromptRepository->getAvailablePromptsForGridWithUserInShare(
-				$params->filter->share, $params->filter->promptIds
+				$params->filter->share, $params->filter->promptIds, $params->filter->shareAccessCodes
 			)
 		);
 	}

@@ -6,6 +6,7 @@ use Bitrix\Disk;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Infrastructure\Controller\HtmlViewerRefusalResponse;
 use Bitrix\Disk\Internal\Service\HtmlViewerService;
+use Bitrix\Disk\Internal\Service\UnifiedLink\AttachedFileEditRestriction;
 use Bitrix\Disk\Internal\Service\MarkdownRenderService;
 use Bitrix\Disk\Internal\Service\TiffPreviewService;
 use Bitrix\Disk\Internals\Engine;
@@ -112,8 +113,13 @@ final class AttachedObject extends Engine\Controller
 				continue;
 			}
 
+			$wasAllowEdit = (bool)$attachedObject->getAllowEdit();
 			$attachedObject->changeAllowEdit((bool)$allowEditValues[$attachedObject->getId()]);
 			$changed[$attachedObject->getId()] = $attachedObject->getAllowEdit();
+			if ($wasAllowEdit && !$attachedObject->getAllowEdit())
+			{
+				(new AttachedFileEditRestriction())->applyTo($attachedObject);
+			}
 		}
 
 		return [

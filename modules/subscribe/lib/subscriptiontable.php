@@ -7,7 +7,7 @@ use Bitrix\Main\ORM\Fields;
 
 /**
  * Class SubscriptionTable
- * 
+ *
  * Fields:
  * <ul>
  * <li> ID int mandatory
@@ -127,7 +127,7 @@ class SubscriptionTable extends DataManager
 			),
 			(new Fields\Relations\ManyToMany('RUBRICS', \Bitrix\Subscribe\RubricTable::class))
 				->configureMediatorTableName('b_subscription_rubric')
-				->configureLocalPrimary('ID', 'SUBSCRIPTION_ID', 'LIST_RUBRIC_ID')
+				->configureLocalPrimary('ID', 'SUBSCRIPTION_ID')
 				->configureRemotePrimary('ID', 'LIST_RUBRIC_ID')
 			,
 		];

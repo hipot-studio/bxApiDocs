@@ -66,7 +66,7 @@ class CWorkflowStatus
 			$arSelect[] = 'C_SORT';
 		}
 
-		if ($order != 'desc')
+		if ($order !== 'desc')
 		{
 			$order = 'asc';
 		}
@@ -84,7 +84,7 @@ class CWorkflowStatus
 			'TIMESTAMP_X' => 'S.TIMESTAMP_X TIMESTAMP_X_TEMP, ' . $DB->DateToCharFunction('S.TIMESTAMP_X'),
 			'DOCUMENTS' => 'count(DISTINCT D.ID)',
 			'REFERENCE_ID' => 'S.ID',
-			'REFERENCE' => $DB->Concat("'['", 'S.ID' , "'] '", 'S.TITLE'),
+			'REFERENCE' => $DB->Concat("'['", 'S.ID', "'] '", 'S.TITLE'),
 		];
 		$arSqlSelect = [];
 		foreach ($arSelect as $field)
@@ -106,7 +106,7 @@ class CWorkflowStatus
 			'IS_FINAL' => 'S.IS_FINAL',
 			'TIMESTAMP_X' => 'S.TIMESTAMP_X',
 			'REFERENCE_ID' => 'S.ID',
-			'REFERENCE' => $DB->Concat("'['", 'S.ID' , "'] '", 'S.TITLE'),
+			'REFERENCE' => $DB->Concat("'['", 'S.ID', "'] '", 'S.TITLE'),
 		];
 		$arSqlGroup = [];
 		foreach ($arSelect as $field)
@@ -149,6 +149,7 @@ class CWorkflowStatus
 				switch ($key)
 				{
 					case 'ID':
+					case '!ID':
 						$arSqlSearch[] = $obQueryWhere->GetQuery([$key => $val]);
 
 						break;
@@ -250,7 +251,7 @@ class CWorkflowStatus
 
 		if (count($arSqlSearch_g) > 0)
 		{
-			if ($strSqlSearch <> '')
+			if ($strSqlSearch)
 			{
 				$strSqlSearch .= ' AND ';
 			}
@@ -262,11 +263,11 @@ class CWorkflowStatus
 				' . implode(', ', $arSqlSelect) . '
 			FROM
 				b_workflow_status S
-			' . ($strSqlSearch_h <> '' || array_key_exists('DOCUMENTS', $arSqlSelect) ? 'LEFT JOIN b_workflow_document D ON (D.STATUS_ID = S.ID)' : '') . '
+			' . ($strSqlSearch_h || array_key_exists('DOCUMENTS', $arSqlSelect) ? 'LEFT JOIN b_workflow_document D ON (D.STATUS_ID = S.ID)' : '') . '
 			' . (count($arSqlSearch_g) > 0 ? 'LEFT JOIN b_workflow_status2group G ON (G.STATUS_ID = S.ID)' : '') . '
-			' . ($strSqlSearch <> '' ? 'WHERE ' . $strSqlSearch : '') . '
+			' . ($strSqlSearch ? 'WHERE ' . $strSqlSearch : '') . '
 			' . ($bGroup ? 'GROUP BY ' . implode(', ', $arSqlGroup) : '') . '
-			' . ($strSqlSearch_h <> '' ? 'HAVING ' . $strSqlSearch_h : '') . '
+			' . ($strSqlSearch_h ? 'HAVING ' . $strSqlSearch_h : '') . '
 			' . $strSqlOrder . '
 			';
 
@@ -284,7 +285,7 @@ class CWorkflowStatus
 	{
 		global $USER;
 
-		if (strtolower($strOrder) != 'asc')
+		if (strtolower($strOrder) !== 'asc')
 		{
 			$strOrder = 'desc';
 		}
@@ -294,7 +295,7 @@ class CWorkflowStatus
 		}
 
 		$arFilter['!=ACTIVE'] = 'N';
-		if (!(CWorkflow::IsAdmin() || $SHOW_ALL == 'Y'))
+		if (!(CWorkflow::IsAdmin() || $SHOW_ALL === 'Y'))
 		{
 			$arGroups = $USER->GetUserGroupArray();
 			if (!is_array($arGroups))
@@ -331,13 +332,13 @@ class CWorkflowStatus
 				!$ID
 				&& (
 					!array_key_exists('TITLE', $arFields)
-					|| trim($arFields['TITLE']) == ''
+					|| !trim($arFields['TITLE'])
 				)
 			)
 			|| (
 				$ID
 				&& array_key_exists('TITLE', $arFields)
-				&& trim($arFields['TITLE']) == ''
+				&& !trim($arFields['TITLE'])
 			)
 		)
 		{
@@ -363,6 +364,11 @@ class CWorkflowStatus
 		if (!$this->CheckFields(0, $arFields))
 		{
 			return false;
+		}
+
+		if (!isset($arFields['TIMESTAMP_X']) && !isset($arFields['~TIMESTAMP_X']))
+		{
+			$arFields['~TIMESTAMP_X'] = $DB->GetNowFunction();
 		}
 
 		$ID = $DB->Add('b_workflow_status', $arFields);

@@ -87,6 +87,11 @@ trait StatementTrait
 			{
 				$key = strtolower(str_replace('_', '', $key));
 			}
+			if (is_bool($value))
+			{
+				// templates compare flags with the literals true and false
+				$value = $value ? 'true' : 'false';
+			}
 			$conditionsData[$key] = trim(mb_strtolower((string)$value));
 		}
 

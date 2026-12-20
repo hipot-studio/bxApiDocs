@@ -96,6 +96,17 @@ class FieldsValidationService
 		return $result->setResult($this->fields);
 	}
 
+	/**
+	 * Copilot params of a message that does not go through prepareFields(): a message with files
+	 * (im.disk.file.commit) carries them the same way a text message does.
+	 */
+	public function prepareCopilotParams(): array
+	{
+		$this->checkCopilot();
+
+		return $this->fields['PARAMS'] ?? [];
+	}
+
 	private function checkContactCombination(): Result
 	{
 		$result = new Result();
@@ -179,22 +190,67 @@ class FieldsValidationService
 						$this->fields['PARAMS'][Params::COPILOT_ANALYTICS] = $labels->toArray();
 					}
 				}
-
-				if (
-					$key === 'mcpAuthId'
-					&& is_numeric($item)
-					&& (int)$item > 0
-					&& Features::get()->aiAssistantMcpSelectorAvailable
-				)
-				{
-					$this->fields['PARAMS'][Params::COPILOT_MCP_AUTH_ID] = (int)$item;
-				}
 			}
 
+			$this->fillMcpAuths($this->fields['COPILOT']);
 			$this->fillAiRequestTemplate($this->fields['COPILOT']);
 		}
 
 		return $result;
+	}
+
+	/**
+	 * The MCP connections chosen for the request.
+	 *
+	 * The set is read before the scalar and wins over it: both keys may arrive together while the
+	 * clients are being updated, and only the set describes the whole choice. A set of exactly one
+	 * connection is repeated into the scalar for an assistant that cannot read the set yet.
+	 *
+	 * An empty set is not recorded at all: for the reader the mere presence of the set turns off
+	 * the scalar branch, so an empty set would mute the choice of an older client. A set that does
+	 * not pass the check is dropped the same way and does not break sending: the field is open both
+	 * over REST and from the bot controller, so its values are not trusted.
+	 *
+	 * Without multi-select only the scalar of the first connection is recorded, as before the set
+	 * appeared: the set reaches the bot as a list of strings, and an assistant that reads the set
+	 * strictly refuses it, while the scalar is read by every assistant version.
+	 */
+	private function fillMcpAuths(array $copilot): void
+	{
+		if (!Features::get()->aiAssistantMcpSelectorAvailable)
+		{
+			return;
+		}
+
+		if (array_key_exists('mcpAuthIds', $copilot))
+		{
+			$authIds = CopilotMcpAuthIds::normalize($copilot['mcpAuthIds']);
+			if (empty($authIds))
+			{
+				return;
+			}
+
+			if (!Features::get()->aiAssistantMcpMultiSelectAvailable)
+			{
+				$this->fields['PARAMS'][Params::COPILOT_MCP_AUTH_ID] = $authIds[0];
+
+				return;
+			}
+
+			$this->fields['PARAMS'][Params::COPILOT_MCP_AUTH_IDS] = $authIds;
+			if (count($authIds) === 1)
+			{
+				$this->fields['PARAMS'][Params::COPILOT_MCP_AUTH_ID] = $authIds[0];
+			}
+
+			return;
+		}
+
+		$authId = $copilot['mcpAuthId'] ?? null;
+		if (is_numeric($authId) && (int)$authId > 0)
+		{
+			$this->fields['PARAMS'][Params::COPILOT_MCP_AUTH_ID] = (int)$authId;
+		}
 	}
 
 	/**

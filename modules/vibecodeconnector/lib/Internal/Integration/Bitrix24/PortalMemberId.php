@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Internal\Integration\Bitrix24;
 
+use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
 
 class PortalMemberId
@@ -12,7 +13,7 @@ class PortalMemberId
 	{
 		if (!$this->isBitrix24Available())
 		{
-			return null;
+			return Application::getInstance()->getLicense()->getPublicHashKey();
 		}
 
 		$memberId = $this->readMemberId();

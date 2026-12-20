@@ -16,6 +16,7 @@ use Bitrix\AI\Facade\Portal;
 use Bitrix\AI\Facade\User;
 use Bitrix\AI\Limiter\Enums\ErrorLimit;
 use Bitrix\AI\Limiter\Exception\SharedMonthlyPoolLimitExceededException;
+use Bitrix\AI\Public\Exception\CompanyQuotaUnavailableException;
 use Bitrix\AI\Limiter\LimitControlService;
 use Bitrix\AI\Limiter\ReserveRequest;
 use Bitrix\AI\Limiter\Usage;
@@ -64,6 +65,11 @@ class Engine
 		'SERVICE_IS_NOT_AVAILABLE_BY_TARIFF' => 'SERVICE_IS_NOT_AVAILABLE_BY_TARIFF',
 		'CURRENT_PROVIDER_IS_EXPIRED' => 'CURRENT_PROVIDER_IS_EXPIRED',
 		'LIMIT_IS_EXCEEDED' => 'LIMIT_IS_EXCEEDED',
+		'IMAGES_SIZE_LIMIT_EXCEEDED' => 'IMAGES_SIZE_LIMIT_EXCEEDED',
+	];
+
+	private const ERROR_PHRASES = [
+		'IMAGES_SIZE_LIMIT_EXCEEDED' => 'AI_ENGINE_ERROR_OTHER',
 	];
 
 	/** @var callable $errorCallback */
@@ -440,6 +446,18 @@ class Engine
 		return $this->engine;
 	}
 
+	public function getCompanyQuotaMode(): \Bitrix\AI\Public\Dto\ModeSnapshot
+	{
+		if ($this->engine instanceof Engine\Engine)
+		{
+			return $this->engine->getCompanyQuotaMode();
+		}
+
+		return \Bitrix\AI\Public\Service\CompanyQuotaModeService::getInstance()
+			->resolve($this->engine->getContext())
+		;
+	}
+
 	/**
 	 * Returns Engine's code.
 	 *
@@ -792,6 +810,13 @@ class Engine
 	 */
 	public function isInLimit(?string &$limitCode = null): bool
 	{
+		if ($this->getCompanyQuotaMode()->usesExternalQuota())
+		{
+			$limitCode = null;
+
+			return true;
+		}
+
 		if ($this->engine->checkLimits())
 		{
 			return (new Limiter\Usage($this->engine->getContext()))->isInLimit($limitCode);
@@ -869,6 +894,28 @@ class Engine
 			return;
 		}
 
+		// before the limit is charged: pictures that do not fit must cost nothing and register no queue job
+		if ($this->engine instanceof Engine\Engine && !$this->engine->prepareImages())
+		{
+			$this->throwError(self::ERRORS['IMAGES_SIZE_LIMIT_EXCEEDED']);
+
+			return;
+		}
+
+		try
+		{
+			$this->getCompanyQuotaMode();
+		}
+		catch (CompanyQuotaUnavailableException)
+		{
+			$this->internalErrorCallback(new Error(
+				Loc::getMessage('AI_ENGINE_ERROR_COMPANY_QUOTA_UNAVAILABLE'),
+				CompanyQuotaUnavailableException::ERROR_CODE,
+				['companyQuotaUnavailable' => true],
+			));
+
+			return;
+		}
 
 		if ($this->engine->checkLimits())
 		{
@@ -1080,10 +1127,12 @@ class Engine
 			$customData['showSliderWithMsg'] = false;
 		}
 
+		$errorPhrase = self::ERROR_PHRASES[$errorCode] ?? "AI_ENGINE_ERROR_$errorCode";
+
 		call_user_func(
 			[$this, 'internalErrorCallback'],
 			new Error(
-				$rewriteErrorMessage ?? Loc::getMessage("AI_ENGINE_ERROR_$errorCode"),
+				$rewriteErrorMessage ?? Loc::getMessage($errorPhrase),
 				$errorCode . $suffixErrorCode,
 				$customData
 			),
@@ -1104,7 +1153,7 @@ class Engine
 	{
 		if (empty($this->limitControlService))
 		{
-			$this->limitControlService = new LimitControlService();
+			$this->limitControlService = new LimitControlService(modeSnapshot: $this->getCompanyQuotaMode());
 		}
 
 		return $this->limitControlService;

@@ -14,6 +14,7 @@ use Bitrix\Disk\Internal\Service\MarkdownEditor\PreviewPolicy;
 use Bitrix\Disk\Internal\Service\MarkdownEditor\PreviewService;
 use Bitrix\Disk\Internal\Service\MarkdownEditor\ReadinessService;
 use Bitrix\Disk\Internal\Service\MarkdownEditor\SessionService;
+use Bitrix\Disk\Internal\Service\MarkdownEditor\WatchService;
 use Bitrix\Disk\Internal\Service\MarkdownEditor\WriteService;
 use Bitrix\Disk\Internal\Service\MarkdownViewerPageService;
 use Bitrix\Disk\Internal\Service\UnifiedLink\UnifiedLinkAccessService;
@@ -57,7 +58,19 @@ class MarkdownEditor extends Engine\Controller
 			'checkReadiness' => $configuration + ['-prefilters' => [ActionFilter\Authentication::class]],
 			// A guest of a public link with the right to edit previews without an account; the link authorizes it.
 			'preview' => $configuration + ['-prefilters' => [ActionFilter\Authentication::class]],
+			'watch' => $configuration,
 		];
+	}
+
+	/**
+	 * Renews the watch of the light signals of the file page for the current user while they may read the file,
+	 * and takes it away once they may not; decided by {@see WatchService}.
+	 *
+	 * @return array{watching: bool}
+	 */
+	public function watchAction(int $fileId, ?string $uniqueCode = null): array
+	{
+		return ['watching' => (new WatchService())->watchById($fileId, $this->getCurrentUserId(), $uniqueCode)];
 	}
 
 	/**

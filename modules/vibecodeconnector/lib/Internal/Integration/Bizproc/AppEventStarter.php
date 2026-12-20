@@ -20,6 +20,7 @@ class AppEventStarter
 
 	private const TRIGGER_CODE = 'VibecodeconnectorAppEventTrigger';
 	private const RULES_MISMATCH = 'VIBECODECONNECTOR_APP_EVENT_RULES_MISMATCH';
+	private const AUTHOR_REFUSAL = 'authorRefusal';
 
 	public function refusal(): ?string
 	{
@@ -75,6 +76,24 @@ class AppEventStarter
 			$started->getErrors(),
 			static fn(Error $error): bool => $error->getCode() !== self::RULES_MISMATCH,
 		);
+		foreach ($started->getErrors() as $error)
+		{
+			$refusal = $error->getCustomData();
+			if (
+				$error->getCode() === self::RULES_MISMATCH
+				&& is_array($refusal)
+				&& isset($refusal[self::AUTHOR_REFUSAL])
+			)
+			{
+				// the controller logs custom data of an error as the previous exception, so the report carries none
+				$result->addError(new Error(sprintf(
+					'App event of catalog item %d: template %d is refused: %s',
+					$catalogItemId,
+					$refusal['templateId'],
+					$refusal[self::AUTHOR_REFUSAL],
+				)));
+			}
+		}
 		if (!$started->getWorkflowIds())
 		{
 			return $result->setData(['accepted' => !$failures]);

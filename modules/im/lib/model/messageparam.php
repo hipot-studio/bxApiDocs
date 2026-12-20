@@ -113,4 +113,9 @@ class MessageParamTable extends Entity\DataManager
 			new Entity\Validator\Length(null, 100),
 		);
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

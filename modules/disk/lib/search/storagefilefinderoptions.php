@@ -24,6 +24,7 @@ final class StorageFileFinderOptions
 		private readonly ?string $folderExcludedProxyType = null,
 		private readonly array $additionalFilter = [],
 		private readonly ?array $typeFileValues = null,
+		private readonly bool $canReadSubtree = false,
 	)
 	{
 		$this->limit = max(1, $limit);
@@ -76,5 +77,10 @@ final class StorageFileFinderOptions
 	public function getTypeFileValues(): ?array
 	{
 		return $this->typeFileValues;
+	}
+
+	public function canReadSubtree(): bool
+	{
+		return $this->canReadSubtree;
 	}
 }

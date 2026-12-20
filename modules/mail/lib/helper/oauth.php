@@ -7,6 +7,7 @@ use Bitrix\Mail;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
 use Bitrix\Mail\Helper\OAuth\UserData;
+use Bitrix\Mail\Internal\Service\Mailbox\Avatar\ProviderRequestDeadline;
 use Bitrix\Socialservices\OAuth\StateService;
 
 
@@ -232,24 +233,49 @@ abstract class OAuth
 	 *
 	 * @param string $meta Packed metadata.
 	 * @param boolean $secure Strip raw data (includes tokens).
+	 * @param int|null $profileTimeout Seconds the profile request may wait for the connection and for each read
+	 * of the answer, not for the whole answer; without a deadline the renewal of a token keeps the waits of the
+	 * service, and so does null.
+	 * @param ProviderRequestDeadline|null $deadline The moment the renewal of the token and the profile have to
+	 * end by, for the services that support it; a token of socialservices is then taken only while it is alive,
+	 * since its renewal keeps the waits of that module. Null keeps every request as it was.
 	 * @return array|null
 	 */
-	public static function getUserDataByMeta($meta, $secure = true)
+	public static function getUserDataByMeta(
+		$meta,
+		$secure = true,
+		?int $profileTimeout = null,
+		?ProviderRequestDeadline $deadline = null,
+	)
 	{
 		if ($meta = static::parseMeta($meta))
 		{
 			if ($oauthHelper = self::getInstance($meta['service']))
 			{
+				if ($deadline !== null)
+				{
+					$oauthHelper->limitRequestsBy($deadline);
+				}
+
 				if ('oauthb' == $meta['type'])
 				{
 					$oauthHelper->getStoredToken($meta['key']);
 				}
 				else if ('oauth' == $meta['type'])
 				{
-					if ($token = self::getSocservToken($meta['service'], $meta['key']))
+					$token = $deadline !== null
+						? self::getAliveSocservToken($meta['service'], $meta['key'])
+						: self::getSocservToken($meta['service'], $meta['key'])
+					;
+					if ($token)
 					{
 						$oauthHelper->getOAuthEntity()->setToken($token);
 					}
+				}
+
+				if ($profileTimeout !== null)
+				{
+					$oauthHelper->limitProfileRequest($profileTimeout);
 				}
 
 				return $oauthHelper->getUserData($secure);
@@ -257,6 +283,63 @@ abstract class OAuth
 		}
 
 		return null;
+	}
+
+	/**
+	 * Bounds the waits of the next profile requests; a service without the support keeps its own waits.
+	 */
+	protected function limitProfileRequest(int $seconds): void
+	{
+	}
+
+	/**
+	 * Ends the next requests for tokens and for the profile by the deadline; a service without the support keeps
+	 * its own waits.
+	 */
+	protected function limitRequestsBy(ProviderRequestDeadline $deadline): void
+	{
+	}
+
+	/**
+	 * The token socialservices keeps for the user while it is alive, never renewed here: the renewal of
+	 * socialservices waits by the limits of that module, which a deadline cannot shorten.
+	 *
+	 * @param string $service Service name.
+	 * @param string $key User ID.
+	 * @return string|null
+	 */
+	private static function getAliveSocservToken($service, $key): ?string
+	{
+		if ((int)$key <= 0 || !Main\Loader::includeModule('socialservices'))
+		{
+			return null;
+		}
+		$externalAuthId = match ($service)
+		{
+			'google' => \CSocServGoogleOAuth::ID,
+			'liveid' => \CSocServLiveIDOAuth::ID,
+			default => null,
+		};
+		if ($externalAuthId === null)
+		{
+			return null;
+		}
+
+		$row = \Bitrix\Socialservices\UserTable::getList([
+			'select' => ['OATOKEN', 'OATOKEN_EXPIRES'],
+			'filter' => [
+				'=USER_ID' => (int)$key,
+				'=EXTERNAL_AUTH_ID' => $externalAuthId,
+			],
+			'limit' => 1,
+		])->fetch();
+		if (!is_array($row) || empty($row['OATOKEN']))
+		{
+			return null;
+		}
+		$expires = (int)$row['OATOKEN_EXPIRES'];
+
+		return $expires > 0 && $expires < time() ? null : (string)$row['OATOKEN'];
 	}
 
 	/**
@@ -662,35 +745,45 @@ abstract class OAuth
 					Mail\Internals\OAuthTable::update($item['ID'], $fields);
 				}
 
-				$userDataObject = new UserData(
-					(string) $userData['email'],
-					(string) $userData['first_name'],
-					(string) $userData['last_name'],
-					(string) $userData['full_name'],
-					(string) $userData['image']
-				);
-
-				if (isset($userData['__data']['emailIsIntended']))
-				{
-					$userDataObject->setEmailIsIntended((bool)$userData['__data']['emailIsIntended']);
-				}
-				else
-				{
-					$userDataObject->setEmailIsIntended(false);
-				}
-
-				if (isset($userData['__data']['userPrincipalName']))
-				{
-					$userDataObject->setUserPrincipalName((string)$userData['__data']['userPrincipalName']);
-				}
-
-				$this->setPublicUserData($userDataObject);
+				$this->setPublicUserData($this->buildPublicUserData($userData));
 
 				return true;
 			}
 		}
 
         return false;
+	}
+
+	protected function buildPublicUserData(array $userData): UserData
+	{
+		$userDataObject = new UserData(
+			(string) $userData['email'],
+			(string) $userData['first_name'],
+			(string) $userData['last_name'],
+			(string) $userData['full_name'],
+			(string) ($userData['image'] ?? '')
+		);
+
+		if (isset($userData['__data']['emailIsIntended']))
+		{
+			$userDataObject->setEmailIsIntended((bool)$userData['__data']['emailIsIntended']);
+		}
+		else
+		{
+			$userDataObject->setEmailIsIntended(false);
+		}
+
+		if (isset($userData['__data']['userPrincipalName']))
+		{
+			$userDataObject->setUserPrincipalName((string)$userData['__data']['userPrincipalName']);
+		}
+
+		if (($userData[Mail\Helper\OAuth\Yandex::IMAGE_IS_STUB] ?? false) === true)
+		{
+			$userDataObject->setImageIsStub(true);
+		}
+
+		return $userDataObject;
 	}
 
 	protected function setPublicUserData(UserData $userData): void

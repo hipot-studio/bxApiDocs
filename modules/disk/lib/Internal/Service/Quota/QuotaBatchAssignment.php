@@ -9,6 +9,7 @@ use Bitrix\Disk\Internal\Enum\UsageStatus;
 use Bitrix\Disk\Internal\Repository\Interface\UserQuotaAssignmentRepositoryInterface;
 use Bitrix\Disk\Internal\Repository\Interface\UserQuotaRepositoryInterface;
 use Bitrix\Disk\Internal\Service\Logger\LoggerFactory;
+use Bitrix\Disk\Volume\Timer;
 use Bitrix\Main\Application;
 use Bitrix\Main\UserTable;
 use Throwable;
@@ -23,6 +24,8 @@ use Throwable;
  *
  * The usage of a fresh row is counted after the response, one employee after another: a count walks
  * the whole personal storage, and a hundred of them would hold the answer for no reason of its own.
+ * Nor are a hundred of them owed to one process after the answer: the callback starts a bounded number
+ * of counts within a bounded time, and the recalculation queue the fresh rows wait in takes the rest.
  */
 class QuotaBatchAssignment
 {
@@ -30,6 +33,12 @@ class QuotaBatchAssignment
 	public const FAILURE_REPLACE_NOT_CONFIRMED = 'REPLACE_NOT_CONFIRMED';
 	public const FAILURE_BELOW_USAGE_NOT_CONFIRMED = 'BELOW_USAGE_NOT_CONFIRMED';
 	public const FAILURE_INTERNAL_FAILURE = 'INTERNAL_FAILURE';
+
+	/** Aggregations the callback after the response is allowed to start; the rest is left to the queue. */
+	public const INITIAL_COUNT_LIMIT = 20;
+
+	/** Seconds the callback after the response keeps starting aggregations for. */
+	public const INITIAL_COUNT_TIME_LIMIT = 10;
 
 	private const BYTES_IN_GIGABYTE = 1024 ** 3;
 
@@ -48,7 +57,7 @@ class QuotaBatchAssignment
 	 * @param int $quotaGb Limit in whole gigabytes.
 	 * @param bool $confirmReplace Whether a limit an employee already has may be replaced.
 	 * @param bool $confirmBelowUsage Whether a limit below the counted usage may be assigned.
-	 * @return array{assigned: int[], failed: list<array{userId: int, name: string, code: string}>}
+	 * @return array{assigned: int[], failed: list<array{userId: int, name: string, code: string}>, changedCount: int}
 	 */
 	public function assign(array $userIds, int $quotaGb, bool $confirmReplace, bool $confirmBelowUsage): array
 	{
@@ -102,6 +111,7 @@ class QuotaBatchAssignment
 		return [
 			'assigned' => array_values(array_intersect($userIds, array_merge($unchanged, $assigned))),
 			'failed' => $this->describeFailures($userIds, $failures),
+			'changedCount' => count($assigned),
 		];
 	}
 
@@ -178,25 +188,66 @@ class QuotaBatchAssignment
 		}
 
 		Application::getInstance()->addBackgroundJob(function () use ($userIds): void {
-			foreach ($userIds as $userId)
-			{
-				$this->usageCounter->forget($userId);
+			$this->countWithinBudget($userIds);
+		});
+	}
 
-				try
+	/**
+	 * Counts the fresh rows one after another until the budget of the callback is spent. Whatever is
+	 * left keeps waiting in the recalculation queue it was born into, so nothing has to be handed over:
+	 * the agent takes it on its next run, and a write check of such an employee counts it on the spot.
+	 *
+	 * The budget is the aggregations started, not the rows looked at: a row somebody else holds or has
+	 * counted costs one statement and no sum. A count that broke spends its share all the same - the
+	 * database it broke on is the one the rest would be summed against - and leaves its row held with
+	 * no size, which the queue reclaims like the row of any run that died.
+	 *
+	 * @param int[] $userIds
+	 */
+	private function countWithinBudget(array $userIds): void
+	{
+		$timer = $this->createTimer();
+		$timer->startTimer();
+
+		$aggregations = 0;
+		foreach ($userIds as $userId)
+		{
+			if ($aggregations >= self::INITIAL_COUNT_LIMIT)
+			{
+				break;
+			}
+
+			$this->usageCounter->forget($userId);
+
+			try
+			{
+				if ($this->usageCounter->computeIfQueued($userId) === null)
 				{
-					$this->usageCounter->computeNow($userId);
-				}
-				catch (Throwable $exception)
-				{
-					// the row waits in the recalculation queue, which finishes the count
-					$this->logFailure(
-						'Used size of user {userId} was not counted after the personal quota was stored: {exception}',
-						['userId' => $userId],
-						$exception,
-					);
+					continue;
 				}
 			}
-		});
+			catch (Throwable $exception)
+			{
+				$this->logFailure(
+					'Used size of user {userId} was not counted after the personal quota was stored: {exception}',
+					['userId' => $userId],
+					$exception,
+				);
+			}
+
+			$aggregations++;
+
+			$timer->checkTimeEnd();
+			if ($timer->hasTimeLimitReached())
+			{
+				break;
+			}
+		}
+	}
+
+	protected function createTimer(): Timer
+	{
+		return new Timer(self::INITIAL_COUNT_TIME_LIMIT);
 	}
 
 	/**

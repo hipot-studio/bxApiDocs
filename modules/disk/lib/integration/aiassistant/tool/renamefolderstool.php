@@ -14,7 +14,8 @@ final class RenameFoldersTool extends BaseDiskTool
 	public function getDescription(): string
 	{
 		return 'Renames up to 50 exact Disk folders without recreating them or generating unique suffixes. '
-			. 'Batch, shared or foreign objects require confirmation of the server preview.';
+			. 'Batch, shared or foreign objects require confirmation of the server preview.'
+			. ' Each folders item needs a folderId or uniqueCode and a newName. Use one selector type throughout.';
 	}
 
 	public function getInputSchema(): array
@@ -28,9 +29,10 @@ final class RenameFoldersTool extends BaseDiskTool
 						'type' => 'object',
 						'properties' => [
 							'folderId' => ['type' => 'integer', 'minimum' => 1],
+							'uniqueCode' => $this->uniqueCodeSchema(),
 							'newName' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
 						],
-						'required' => ['folderId', 'newName'],
+						'required' => ['newName'],
 						'additionalProperties' => false,
 					],
 					'minItems' => 1,
@@ -47,8 +49,8 @@ final class RenameFoldersTool extends BaseDiskTool
 	{
 		$args = (array)$args;
 		$items = array_map(
-			static fn(array $item): array => [
-				'id' => (int)($item['folderId'] ?? 0),
+			fn(array $item): array => [
+				'selector' => $this->requiredObjectSelectorArg($item, 'folderId', 'uniqueCode'),
 				'newName' => (string)($item['newName'] ?? ''),
 			],
 			(array)($args['folders'] ?? []),

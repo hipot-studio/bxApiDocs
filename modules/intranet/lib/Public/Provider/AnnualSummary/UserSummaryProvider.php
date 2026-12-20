@@ -6,6 +6,7 @@ namespace Bitrix\Intranet\Public\Provider\AnnualSummary;
 
 use Bitrix\Intranet\Internal\Repository\AnnualSummaryRepository;
 use Bitrix\Intranet\Internal\Service\AnnualSummary\AdminSummaryPresentation;
+use Bitrix\Intranet\Internal\Service\AnnualSummary\PreparedCardTextsSource;
 use Bitrix\Intranet\Public\Service\AnnualSummary\AdminAccess;
 use Bitrix\Intranet\Repository\UserRepository;
 use Bitrix\Main\Application;
@@ -31,7 +32,13 @@ final class UserSummaryProvider
 		}
 
 		$region = strtoupper((string)Application::getInstance()->getLicense()->getRegion());
+		$summaries = $repository->findByUserId($userId);
 
-		return (new AdminSummaryPresentation())->build($user->toArray(), $repository->findByUserId($userId), $region);
+		return (new AdminSummaryPresentation())->build(
+			$user->toArray(),
+			$summaries,
+			$region,
+			(new PreparedCardTextsSource())->getByUserId($userId, $summaries),
+		);
 	}
 }

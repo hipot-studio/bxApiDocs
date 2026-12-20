@@ -2,6 +2,7 @@
 
 namespace Bitrix\Disk\Uf;
 
+use Bitrix\Disk\Internal\Ui\FilesTerminology;
 use Bitrix\Disk\AttachedObject;
 use Bitrix\Disk\BaseObject;
 use Bitrix\Disk\Configuration;
@@ -13,8 +14,11 @@ use Bitrix\Disk\Document\GoogleHandler;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\File;
 use Bitrix\Disk\Folder;
+use Bitrix\Disk\Internal\Access\ConvertedPreviewRequest;
 use Bitrix\Disk\Internal\Access\DownloadAccess;
+use Bitrix\Disk\Internal\Access\ShowOriginalPolicy;
 use Bitrix\Disk\Internal\Service\Storage\AvailableStorageService;
+use Bitrix\Disk\Internal\Service\Thumbnail\ThumbnailKindResolver;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Internals;
 use Bitrix\Disk\Internals\Error\ErrorCollection;
@@ -35,6 +39,7 @@ use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Entity\ReferenceField;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
+use Bitrix\Main\UI\Viewer\PreviewManager;
 use Bitrix\Main\ModuleManager;
 
 Loc::loadMessages(__FILE__);
@@ -705,13 +710,13 @@ class Controller extends Internals\Controller
 				),
 				'common' => array(
 					'id' => 'common',
-					'name' => Loc::getMessage('DISK_UF_CONTROLLER_SHARED_DOCUMENTS'),
+					'name' => FilesTerminology::getMessage('DISK_UF_CONTROLLER_SHARED_DOCUMENTS'),
 					'order' => 3,
 					'searchable' => false,
 				),
 				'group' => array(
 					'id' => 'group',
-					'name' => Loc::getMessage('DISK_UF_CONTROLLER_MY_GROUPS'),
+					'name' => FilesTerminology::getMessage('DISK_UF_CONTROLLER_MY_GROUPS'),
 					'order' => 4,
 					'searchable' => false,
 				),
@@ -1434,6 +1439,15 @@ class Controller extends Internals\Controller
 		$isImage = $isImage && !TypeFile::shouldTreatImageAsFile($fileData);
 		$cacheTime = $isImage ? 86400 : Configuration::DEFAULT_CACHE_TIME;
 
+		if ($showFile && !$this->canShowOriginal($attachedModel, $fileData, (string)$fileName))
+		{
+			if (\is_array($fileData))
+			{
+				(new ConvertedPreviewRequest())->answer($fileData, ['cache_time' => $cacheTime]);
+			}
+			$this->sendJsonAccessDeniedResponse();
+		}
+
 		if ($isImage)
 		{
 			$fileData = $this->resizeImage($fileData, $attachedModel->getId());
@@ -1451,6 +1465,42 @@ class Controller extends Internals\Controller
 		}
 
 		\CFile::viewByUser($fileData, array('force_download' => !$showFile, 'cache_time' => $cacheTime, 'attachment_name' => $fileName));
+	}
+
+	/**
+	 * Whom the download is banned is shown the original only of a type the viewer draws by itself.
+	 */
+	private function canShowOriginal(AttachedObject $attachedModel, mixed $fileData, string $fileName): bool
+	{
+		if ($attachedModel->canDownload($this->getUser()->getId()))
+		{
+			return true;
+		}
+
+		return \is_array($fileData) && (new ShowOriginalPolicy())->isShownByViewer($fileData, $fileName);
+	}
+
+	/**
+	 * A file without a conversion is its own view: the view is the original then.
+	 */
+	private function checkViewOfOriginal(
+		AttachedObject $attachedModel,
+		\Bitrix\Disk\View\Base $view,
+		int $originalFileId,
+		string $originalName,
+	): void
+	{
+		if ((int)$view->getId() !== $originalFileId)
+		{
+			return;
+		}
+
+		$fileData = $view->getData();
+		if (\is_array($fileData) && !$this->canShowOriginal($attachedModel, $fileData, $originalName))
+		{
+			(new ConvertedPreviewRequest())->answer($fileData);
+			$this->sendJsonAccessDeniedResponse();
+		}
 	}
 
 	private function sendDownloadUnavailableResponse(): void
@@ -1476,6 +1526,7 @@ class Controller extends Internals\Controller
 		{
 			$this->end();
 		}
+		$this->checkViewOfOriginal($attachedModel, $file->getView(), (int)$file->getFileId(), $file->getName());
 		$fileName = $file->getView()->getName();
 		$fileData = $file->getView()->getData();
 
@@ -1491,6 +1542,13 @@ class Controller extends Internals\Controller
 	{
 		$attachedModel = $this->getAttachedModel();
 
+		if ((new ThumbnailKindResolver())->resolve((string)$attachedModel->getName()) !== null)
+		{
+			$this->showThumbnail($attachedModel);
+
+			return;
+		}
+
 		$file = $attachedModel->getFile();
 		if(!$file->getPreviewId())
 		{
@@ -1499,9 +1557,42 @@ class Controller extends Internals\Controller
 		$fileName = $file->getView()->getPreviewName();
 		$fileData = $file->getView()->getPreviewData();
 
-		$cacheTime = 86400;
+		$this->sendPreviewFile($fileData, $fileName);
+	}
 
-		\CFile::viewByUser($fileData, array('force_download' => false, 'cache_time' => $cacheTime, 'attachment_name' => $fileName));
+	/**
+	 * Thumbnail of a video, a document or an svg: the picture of the b_file of the version the attachment shows.
+	 */
+	private function showThumbnail(AttachedObject $attachedModel): void
+	{
+		$contentId = $this->request->getQuery('contentId');
+		if (
+			($contentId !== null && (int)$contentId !== (int)$attachedModel->getFileId())
+			|| (Configuration::isEnabledObjectLock() && $attachedModel->getFile()?->getLock())
+		)
+		{
+			$this->end();
+
+			return;
+		}
+
+		$previewEntry = (new PreviewManager())->getFilePreviewEntryByFileId((int)$attachedModel->getFileId());
+		$previewImageId = (int)($previewEntry['PREVIEW_IMAGE_ID'] ?? 0);
+		$fileData = $previewImageId > 0 ? \CFile::GetFileArray($previewImageId) : null;
+		if (!is_array($fileData))
+		{
+			$this->end();
+
+			return;
+		}
+
+		$extension = getFileExtension((string)($fileData['ORIGINAL_NAME'] ?? '')) ?: 'jpg';
+		$this->sendPreviewFile($fileData, $attachedModel->getName() . '.' . $extension);
+	}
+
+	protected function sendPreviewFile(array $fileData, string $name): void
+	{
+		\CFile::viewByUser($fileData, ['force_download' => false, 'cache_time' => 86400, 'attachment_name' => $name]);
 	}
 
 	/**
@@ -1516,6 +1607,8 @@ class Controller extends Internals\Controller
 		{
 			$this->end();
 		}
+
+		$this->checkViewOfOriginal($attachedModel, $version->getView(), (int)$version->getFileId(), $version->getName());
 
 		$fileName = $version->getView()->getName();
 		$fileData = $version->getView()->getData();

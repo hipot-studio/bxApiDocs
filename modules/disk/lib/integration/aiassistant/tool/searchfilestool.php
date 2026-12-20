@@ -13,7 +13,10 @@ final class SearchFilesTool extends BaseDiskTool
 
 	public function getDescription(): string
 	{
-		return 'Searches Bitrix24 Disk files visible to the current user. Supports name, date, owner, department, type, duplicate, size, unused and public-link scenarios. Pass periodDays or fromDate/toDate, but not both. For unused files, modification time is used because Disk API does not expose last opened time.';
+		return 'Searches Bitrix24 Disk files visible to the current user. Supports name, date, owner, department, '
+			. 'type, duplicate, size, unused and public-link scenarios. Pass folderId or folderUniqueCode to search '
+			. 'within a folder subtree. Pass periodDays or fromDate/toDate, but not both. For unused files, '
+			. 'modification time is used because Disk API does not expose last opened time.';
 	}
 
 	public function getInputSchema(): array
@@ -34,7 +37,8 @@ final class SearchFilesTool extends BaseDiskTool
 				'storageId' => [
 					'type' => 'integer',
 					'minimum' => 1,
-					'description' => 'Optional user, group or common Disk storage scope. Required for duplicates, top_by_size and with_public_links unless folderId is provided.',
+					'description' => 'Optional user, group or common Disk storage scope. Required for duplicates, '
+						. 'top_by_size and with_public_links unless a folder scope is provided.',
 				],
 				'storageIds' => [
 					'type' => 'array',
@@ -49,6 +53,7 @@ final class SearchFilesTool extends BaseDiskTool
 					'minimum' => 1,
 					'description' => 'Optional folder subtree scope inside a user, group or common Disk storage. Required for duplicates, top_by_size and with_public_links unless storageId is provided.',
 				],
+				'folderUniqueCode' => $this->uniqueCodeSchema(),
 				'periodDays' => [
 					'type' => 'integer',
 					'minimum' => 1,
@@ -90,6 +95,7 @@ final class SearchFilesTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$folderSelector = $this->objectSelectorArg($args, 'folderId', 'folderUniqueCode');
 
 		return $this->getDiskService()->searchFiles(
 			$userId,
@@ -98,7 +104,7 @@ final class SearchFilesTool extends BaseDiskTool
 				'query' => $this->stringArg($args, 'query'),
 				'storageId' => $this->intArg($args, 'storageId'),
 				'storageIds' => array_values((array)($args['storageIds'] ?? [])),
-				'folderId' => $this->intArg($args, 'folderId'),
+				'folderId' => $folderSelector?->id,
 				'periodDays' => $this->intArg($args, 'periodDays'),
 				'dateFrom' => $this->stringArg($args, 'fromDate'),
 				'dateTo' => $this->stringArg($args, 'toDate'),
@@ -111,6 +117,7 @@ final class SearchFilesTool extends BaseDiskTool
 				'limit' => $this->limitArg($args),
 				'offset' => $this->offsetArg($args),
 			],
+			$folderSelector?->usesUniqueCode() ? $folderSelector : null,
 		);
 	}
 }

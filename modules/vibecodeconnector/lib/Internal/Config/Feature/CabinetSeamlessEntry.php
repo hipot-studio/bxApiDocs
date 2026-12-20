@@ -10,6 +10,6 @@ final class CabinetSeamlessEntry extends AbstractFlag
 {
 	public function enabledByDefault(): bool
 	{
-		return false;
+		return true;
 	}
 }

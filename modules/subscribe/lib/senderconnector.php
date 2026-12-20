@@ -48,7 +48,7 @@ if (Loader::includeModule('sender'))
 		/**
 		 * Returns subscribers depended on side filter fields.
 		 *
-		 * @return \CDBResult
+		 * @return \Bitrix\Main\ORM\Query\Result
 		 */
 		public function getData()
 		{
@@ -204,4 +204,3 @@ if (Loader::includeModule('sender'))
 		}
 	}
 }
-

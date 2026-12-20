@@ -8,6 +8,7 @@ use Bitrix\Mail\Internal\Service\Avatar\AvatarImageProcessor;
 use Bitrix\Mail\Internal\Service\Mailbox\Avatar\AvatarResourceService;
 use Bitrix\Mail\Internal\Service\Mailbox\Avatar\AvatarService;
 use Bitrix\Main\Context;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\ActionFilter\CloseSession;
 use Bitrix\Main\Engine\ActionFilter\Csrf;
 use Bitrix\Main\Engine\ActionFilter\HttpMethod;
@@ -31,6 +32,13 @@ final class MailboxAvatar extends Base
 			'get' => [
 				'+prefilters' => [new HttpMethod([HttpMethod::METHOD_POST])],
 			],
+			// The check waits for the provider: the session is released once the token and the user are checked.
+			'refresh' => [
+				'+prefilters' => [
+					new HttpMethod([HttpMethod::METHOD_POST]),
+					new CloseSession(),
+				],
+			],
 			'view' => [
 				'-prefilters' => [Csrf::class],
 				'+prefilters' => [
@@ -44,6 +52,20 @@ final class MailboxAvatar extends Base
 	public function getAction(int $mailboxId): ?array
 	{
 		$result = (new AvatarService())->get($mailboxId);
+		if (!$result->isSuccess())
+		{
+			$this->addLocalizedErrors($result);
+
+			return null;
+		}
+
+		return $result->getData();
+	}
+
+	/** Checks the imported picture against the account at once, without saving the form. */
+	public function refreshAction(int $mailboxId, int $expectedRevision): ?array
+	{
+		$result = $this->avatarService()->refresh($mailboxId, $expectedRevision);
 		if (!$result->isSuccess())
 		{
 			$this->addLocalizedErrors($result);
@@ -86,6 +108,14 @@ final class MailboxAvatar extends Base
 		$this->addLocalizedErrors($result);
 
 		return null;
+	}
+
+	/** A service registered in the locator replaces the default one, so the provider behind it can be substituted. */
+	private function avatarService(): AvatarService
+	{
+		$locator = ServiceLocator::getInstance();
+
+		return $locator->has(AvatarService::class) ? $locator->get(AvatarService::class) : new AvatarService();
 	}
 
 	private static function addProtectiveHeaders(HttpResponse $response): void

@@ -291,6 +291,7 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 						'type' => 'edit',
 						'buttonIconClass' => ' ',
 						'action' => "BX.Disk.Viewer.Actions.openUnifiedLink",
+						'extension' => 'disk.viewer.actions',
 						'params' => [
 							'unifiedLinkToOpen' => $editUnifiedLink,
 						],
@@ -313,6 +314,7 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 				$attr->addAction([
 					'type' => 'edit',
 					'action' => 'BX.Disk.Viewer.Actions.runActionDefaultEdit',
+					'extension' => 'disk.viewer.actions',
 					'params' => [
 						'objectId' => $this->file->getId(),
 						'name' => $documentName,
@@ -779,8 +781,16 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 		if(!empty($allBizProcArray))
 		{
 			$userGroup = $this->getUser()->getUserGroupArray();
-			$userGroup[]= 'author';
-			if ($this->request->isPost() && intval($this->request->getPost('bizproc_index')) > 0)
+			if ((int)$this->file->getCreatedBy() === (int)$this->getUser()->getId())
+			{
+				$userGroup[]= 'author';
+			}
+			// Both component actions that render the tab skip the token check, so the form checks it itself.
+			if (
+				$this->request->isPost()
+				&& intval($this->request->getPost('bizproc_index')) > 0
+				&& check_bitrix_sessid()
+			)
 			{
 				$bizProcWorkflowId = array();
 				$bizprocIndex = intval($this->request->getPost('bizproc_index'));
@@ -802,6 +812,10 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 					}
 					if ($bpEvent <> '')
 					{
+						if (!$this->canSendBizProcEvent($bpId, $bpEvent, $userGroup, $allBizProcArray))
+						{
+							continue;
+						}
 						$errors = array();
 						CBPDocument::sendExternalEvent(
 							$bpId,
@@ -812,6 +826,10 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 					}
 					else
 					{
+						if (!$this->canStopBizProc($bpId, $allBizProcArray))
+						{
+							continue;
+						}
 						$errors = array();
 						foreach($allBizProcArray as $idBizProc => $bizProcArray)
 						{
@@ -1002,9 +1020,8 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 				{
 					foreach($tasks as $task)
 					{
-						$urlTaskBizproc = \CComponentEngine::makePathFromTemplate($this->arParams['PATH_TO_DISK_TASK'],array("ID" => $task['ID']));
-						$urlTaskBizproc .= "?back_url=".urlencode($this->application->getCurPage())."&file=".$this->file->getName();
-						$this->arResult['BIZPROC_LIST'][$count]['TASK']['URL'] = $urlTaskBizproc;
+						$taskUrl = SITE_DIR . 'company/personal/bizproc/' . (int)$task['ID'] . '/';
+						$this->arResult['BIZPROC_LIST'][$count]['TASK']['URL'] = $taskUrl;
 						$this->arResult['BIZPROC_LIST'][$count]['TASK']['TASK_ID'] = $task['ID'];
 						$this->arResult['BIZPROC_LIST'][$count]['TASK']['TASK_NAME'] = $task['NAME'];
 					}
@@ -1021,6 +1038,45 @@ class CDiskFileViewComponent extends DiskComponent implements Controllerable, Si
 				$count++;
 			}
 		}
+	}
+
+	/**
+	 * Same rule as the stopBizProc action: start rights on the file and on the document of the workflow.
+	 */
+	private function canStopBizProc($workflowId, array $documentStates): bool
+	{
+		if (!is_string($workflowId) || !isset($documentStates[$workflowId]['DOCUMENT_ID']))
+		{
+			return false;
+		}
+
+		return
+			$this->file->canStartBizProc($this->storage->getCurrentUserSecurityContext())
+			&& CBPDocument::canUserOperateDocument(
+				CBPCanUserOperateOperation::StartWorkflow,
+				$this->getUser()->getId(),
+				$documentStates[$workflowId]['DOCUMENT_ID']
+			)
+		;
+	}
+
+	/**
+	 * Only an event the tab offers to the user for this workflow may be sent.
+	 */
+	private function canSendBizProcEvent($workflowId, string $eventName, array $userGroups, array $documentStates): bool
+	{
+		if (!is_string($workflowId) || !isset($documentStates[$workflowId]))
+		{
+			return false;
+		}
+
+		$events = CBPDocument::getAllowableEvents(
+			$this->getUser()->getId(),
+			$userGroups,
+			$documentStates[$workflowId]
+		);
+
+		return in_array($eventName, array_column($events, 'NAME'), true);
 	}
 
 	protected function getAutoloadTemplateBizProc($documentData): void

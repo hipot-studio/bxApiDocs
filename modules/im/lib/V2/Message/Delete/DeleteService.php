@@ -5,6 +5,7 @@ namespace Bitrix\Im\V2\Message\Delete;
 use Bitrix\Disk\SystemUser;
 use Bitrix\Im\Common;
 use Bitrix\Im\Model\MessageIndexTable;
+use Bitrix\Im\Model\RecentTable;
 use Bitrix\Im\Recent;
 use Bitrix\Im\V2\Analytics\MessageAnalytics;
 use Bitrix\Im\V2\Analytics\MessageContent;
@@ -12,6 +13,7 @@ use Bitrix\Im\V2\Anchor\DI\AnchorContainer;
 use Bitrix\Im\V2\Chat;
 use Bitrix\Im\V2\Common\ContextCustomer;
 use Bitrix\Im\V2\Integration\Search\HygieneRegistry;
+use Bitrix\Im\V2\Integration\Search\IndexService;
 use Bitrix\Im\V2\Link\Task\TaskService;
 use Bitrix\Im\V2\Link\Url\UrlService;
 use Bitrix\Im\V2\Message;
@@ -165,6 +167,12 @@ class DeleteService
 		$this->assignToGroups();
 		$this->fillMessagesForEvent();
 
+		$indexService = ServiceLocator::getInstance()->get(IndexService::class);
+		$postAddresses = $indexService->capturePostAddresses(
+			$this->chat->getChatId(),
+			$this->getMessagesBeingCompletelyDeleted()->getPrimaryIds(),
+		);
+
 		$completeDeletionResult = null;
 
 		foreach (DeletionMode::cases() as $deletionMode)
@@ -189,6 +197,7 @@ class DeleteService
 		// the posts that did go for good - and their discussions must not survive them
 		if ($completeDeletionResult !== null && $completeDeletionResult->isSuccess())
 		{
+			$indexService->onPostsDeleted($postAddresses);
 			$this->deleteChildCommentChats();
 		}
 
@@ -489,10 +498,7 @@ class DeleteService
 
 		if ($this->chat instanceof Chat\PrivateChat)
 		{
-			$userId = $this->chat->getAuthorId();
-			$companionUserId = $this->chat->getCompanion($userId)->getId();
-			$this->sendPullMessagePrivate($userId, $companionUserId, $pullMessage);
-			$this->sendPullMessagePrivate($companionUserId, $userId, $pullMessage);
+			$this->sendPullMessagesPrivate($pullMessage);
 		}
 		else
 		{
@@ -523,7 +529,79 @@ class DeleteService
 		return new Result;
 	}
 
-	private function sendPullMessagePrivate(int $fromUser, int $toUser, array $pullMessage): void
+	private function sendPullMessagesPrivate(array $pullMessage): void
+	{
+		$userIds = array_values($this->chat->getRelations()->getUserIds());
+		if (count($userIds) === 2)
+		{
+			[$firstUserId, $secondUserId] = $userIds;
+			$this->sendPullMessagePrivate($firstUserId, $secondUserId, $pullMessage);
+			$this->sendPullMessagePrivate($secondUserId, $firstUserId, $pullMessage);
+
+			return;
+		}
+
+		foreach ($userIds as $userId)
+		{
+			$dialogUserId = $this->getPrivateDialogUserId($userId);
+			if ($dialogUserId === null)
+			{
+				// Keyed by the own id, the dialog fields would land on the participant's notes.
+				$this->sendPullMessagePrivate($userId, $userId, $pullMessage, false);
+
+				continue;
+			}
+
+			$this->sendPullMessagePrivate($dialogUserId, $userId, $pullMessage);
+		}
+	}
+
+	/**
+	 * A self-chat is keyed by the own id. When the companion has left, the remaining participant keeps
+	 * the recent item keyed by the one who left; a hidden chat has no item, so the companion is looked up.
+	 */
+	private function getPrivateDialogUserId(int $userId): ?int
+	{
+		if ($this->chat instanceof Chat\FavoriteChat)
+		{
+			return $userId;
+		}
+
+		$recentItem = RecentTable::query()
+			->setSelect(['ITEM_ID'])
+			->where('USER_ID', $userId)
+			->where('ITEM_CID', $this->chat->getChatId())
+			->setLimit(1)
+			->fetch()
+		;
+		if ($recentItem)
+		{
+			return (int)$recentItem['ITEM_ID'];
+		}
+
+		return $this->findLeftCompanionId($userId);
+	}
+
+	private function findLeftCompanionId(int $userId): ?int
+	{
+		$candidateIds = [(int)$this->chat->getAuthorId()];
+		foreach ($this->messages as $message)
+		{
+			$candidateIds[] = (int)$message->getAuthorId();
+		}
+
+		foreach ($candidateIds as $candidateId)
+		{
+			if ($candidateId > 0 && $candidateId !== $userId)
+			{
+				return $candidateId;
+			}
+		}
+
+		return null;
+	}
+
+	private function sendPullMessagePrivate(int $fromUser, int $toUser, array $pullMessage, bool $isDialogKnown = true): void
 	{
 		$isMuted = false;
 		$relation = $this->chat->getRelations()->getByUserId($toUser, $this->chat->getChatId());
@@ -535,9 +613,16 @@ class DeleteService
 		$pullMessage['params']['fromUserId'] = $fromUser;
 		$pullMessage['params']['toUserId'] = $toUser;
 		$pullMessage['params']['counter'] = $this->getCounter($toUser);
-		$pullMessage['params']['unread'] = Recent::isUnread($toUser, $this->chat->getType(), $fromUser);
+		$pullMessage['params']['unread'] =
+			$isDialogKnown
+			&& Recent::isUnread($toUser, $this->chat->getType(), (string)$fromUser)
+		;
 		$pullMessage['params']['muted'] = $isMuted;
-		if ($this->needUpdateRecent)
+		if (!$isDialogKnown)
+		{
+			unset($pullMessage['params']['newLastMessage']);
+		}
+		elseif ($this->needUpdateRecent)
 		{
 			$pullMessage['params']['lastMessageViews'] = $this->getLastViewers($toUser);
 		}

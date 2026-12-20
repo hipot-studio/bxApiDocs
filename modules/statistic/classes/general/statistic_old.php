@@ -5,12 +5,12 @@ class CStatCountry extends CCountry {}
 class CAllStatistic extends CStatistics {}
 class CStatistic extends CStatistics
 {
-	function Stoplist($test = 'N')
+	public function Stoplist($test = 'N')
 	{
 		return CStopList::Check($test);
 	}
 
-	function KeepStatistic($HANDLE_CALL=false)
+	public function KeepStatistic($HANDLE_CALL=false)
 	{
 		CStatistics::Keep($HANDLE_CALL);
 	}

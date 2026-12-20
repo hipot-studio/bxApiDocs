@@ -13,7 +13,11 @@ final class GetFileHistoryTool extends BaseDiskTool
 
 	public function getDescription(): string
 	{
-		return 'Returns Bitrix24 Disk file version history. Prefer fileId from search_files; when fileId and fileName are both passed, they must identify the same file. fileName uses Disk full-text search; pass storageId or folderId to narrow it. timeline and full return version metadata; editors returns unique editors with the latest available edit date and page-scoped editorStats. Inline editor comments are unavailable; asksAboutComments returns this explicit limitation.';
+		return 'Returns Bitrix24 Disk file version history. Prefer fileId or fileUniqueCode from search_files. '
+			. 'If fileName is also passed, it must match the selected file. fileName uses Disk full-text search. '
+			. 'Pass storageId, folderId or folderUniqueCode to narrow the search. timeline and full return '
+			. 'version metadata; editors returns unique editors with the latest available edit date and '
+			. 'page-scoped editorStats. Inline editor comments are unavailable; asksAboutComments reports this.';
 	}
 
 	public function getInputSchema(): array
@@ -22,6 +26,7 @@ final class GetFileHistoryTool extends BaseDiskTool
 			'type' => 'object',
 			'properties' => [
 				'fileId' => ['type' => 'integer', 'minimum' => 1, 'description' => 'File ID. When fileName or storageId is also passed, all values must match.'],
+				'fileUniqueCode' => $this->uniqueCodeSchema(),
 				'fileName' => [
 					'type' => 'string',
 					'minLength' => 1,
@@ -29,6 +34,7 @@ final class GetFileHistoryTool extends BaseDiskTool
 				],
 				'storageId' => ['type' => 'integer', 'minimum' => 1],
 				'folderId' => ['type' => 'integer', 'minimum' => 1],
+				'folderUniqueCode' => $this->uniqueCodeSchema(),
 				'mode' => ['type' => 'string', 'enum' => ['editors', 'timeline', 'full'], 'default' => 'timeline'],
 				'periodDays' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 3650],
 				'asksAboutComments' => ['type' => 'boolean', 'default' => false],
@@ -42,18 +48,22 @@ final class GetFileHistoryTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$fileSelector = $this->objectSelectorArg($args, 'fileId', 'fileUniqueCode');
+		$folderSelector = $this->objectSelectorArg($args, 'folderId', 'folderUniqueCode');
 
 		return $this->getDiskService()->getFileHistory(
 			$userId,
-			$this->intArg($args, 'fileId'),
+			$fileSelector?->id,
 			$this->stringArg($args, 'fileName'),
 			$this->intArg($args, 'storageId'),
-			$this->intArg($args, 'folderId'),
+			$folderSelector?->id,
 			(string)($args['mode'] ?? 'timeline'),
 			$this->intArg($args, 'periodDays'),
 			$this->boolArg($args, 'asksAboutComments'),
 			$this->limitArg($args),
 			$this->offsetArg($args),
+			$fileSelector?->usesUniqueCode() ? $fileSelector : null,
+			$folderSelector?->usesUniqueCode() ? $folderSelector : null,
 		);
 	}
 }

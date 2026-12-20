@@ -13,6 +13,8 @@ use Bitrix\Main\Engine\ActionFilter\HttpMethod;
 
 /**
  * Every action requires a user unless it is declared a server-to-server one with configureJwtAction().
+ * A client action also carries Csrf by default: in the AJAX scope the request must bring the session id,
+ * the REST scope is left to its own authorization.
  *
  * @internal
  */
@@ -22,7 +24,7 @@ abstract class JwtController extends Controller
 	{
 		return [
 			new HttpMethod([HttpMethod::METHOD_POST]),
-			new Csrf(false),
+			new Csrf(),
 			new CloseSession(),
 			new Authentication(),
 		];
@@ -31,6 +33,8 @@ abstract class JwtController extends Controller
 	/**
 	 * Configures an action the call server calls without a user session: the request is let in by a token
 	 * signed with the portal key instead of a user. The token is checked ahead of the given prefilters.
+	 * The call server has no session and so no session id to send: the action drops Csrf together with
+	 * Authentication.
 	 *
 	 * @param array $prefilters Prefilters the action carries on top of the defaults.
 	 */
@@ -39,6 +43,7 @@ abstract class JwtController extends Controller
 		return [
 			'-prefilters' => [
 				Authentication::class,
+				Csrf::class,
 			],
 			'+prefilters' => [
 				new JwtAuthentication(),

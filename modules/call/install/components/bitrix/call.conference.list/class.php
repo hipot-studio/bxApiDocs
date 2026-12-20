@@ -167,7 +167,7 @@ class ImComponentConferenceList extends CBitrixComponent
 	{
 		$filterOptions = new FilterOptions($this->arResult['FILTER_ID']);
 		$requestFilter = $filterOptions->getFilter($this->arResult['FILTERS']);
-		$searchString = $filterOptions->getSearchString();
+		$searchString = trim($filterOptions->getSearchString());
 
 		$filter = [];
 
@@ -183,6 +183,11 @@ class ImComponentConferenceList extends CBitrixComponent
 		if (isset($requestFilter['CHAT_NAME']) && $requestFilter['CHAT_NAME'])
 		{
 			$filter['CHAT_NAME'] = '%' . $requestFilter['CHAT_NAME'] . '%';
+		}
+
+		if ($searchString !== '')
+		{
+			$filter['%CHAT_NAME'] = $searchString;
 		}
 
 		if (isset($requestFilter['HOST']) && $requestFilter['HOST'])

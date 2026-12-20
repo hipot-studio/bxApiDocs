@@ -60,21 +60,53 @@ final class CloudSources
 	}
 
 	/**
-	 * @return Result data: ['sources' => list<array{serviceId: string, title: string}>]
+	 * The catalogue reads the settings of the portal and the local token table only: it neither reaches a cloud
+	 * service nor creates a sign-in link.
+	 *
+	 * @param string $query a part of the title to keep the services of `sources` and `connectable` by;
+	 * an empty one keeps them all
+	 * @return Result data, each list is list<array{serviceId: string, title: string}>: `sources` - set up on the
+	 * portal and connected by the user, `connectable` - set up on the portal, `allServices` - every service of the
+	 * import; or an error of the code {@see Error::INVALID_QUERY}
 	 */
-	public function getSources(): Result
+	public function getSources(string $query = ''): Result
 	{
 		$result = new Result();
-		$sources = [];
-		foreach ($this->getHandlers() as $serviceId => $handler)
+		$query = SourceCatalogueQuery::normalizeQuery($query);
+		if ($query === null)
 		{
-			$sources[] = [
-				'serviceId' => $serviceId,
-				'title' => (string)$handler::getStorageName(),
-			];
+			return $result->addError(Error::create(Error::INVALID_QUERY));
 		}
 
-		return $result->setData(['sources' => $sources]);
+		$sources = [];
+		$connectable = [];
+		$allServices = [];
+		foreach ($this->getHandlers() as $serviceId => $handler)
+		{
+			$title = (string)$handler::getStorageName();
+			$service = [
+				'serviceId' => $serviceId,
+				'title' => $title,
+			];
+			$allServices[] = $service;
+
+			if (!$handler->checkAccessibleTokenService() || !SourceCatalogueQuery::matches($title, $query))
+			{
+				continue;
+			}
+
+			$connectable[] = $service;
+			if ($handler->hasStoredAccessToken())
+			{
+				$sources[] = $service;
+			}
+		}
+
+		return $result->setData([
+			'sources' => $sources,
+			'connectable' => $connectable,
+			'allServices' => $allServices,
+		]);
 	}
 
 	/**

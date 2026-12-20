@@ -8,9 +8,11 @@ use Bitrix\Intranet\Exception\InvitationFailedException;
 use Bitrix\Intranet\Infrastructure\Controller\ActionFilter\ActiveUserInvitation;
 use Bitrix\Intranet\Infrastructure\Controller\ActionFilter\InvitationDeliveryLimit;
 use Bitrix\Intranet\Infrastructure\Controller\ActionFilter\InviteLimitControl;
+use Bitrix\Intranet\Infrastructure\Controller\ActionFilter\PortalCreatorEmailConfirmationControl;
 use Bitrix\Intranet\Infrastructure\Controller\ActionFilter\UserInvitedExtranet;
 use Bitrix\Intranet\Infrastructure\Controller\AutoWire\DepartmentParameterTrait;
 use Bitrix\Intranet\Public\Facade\Invitation\IntranetInvitationFacade;
+use Bitrix\Intranet\Public\Provider\Invitation\DepartmentProvider;
 use Bitrix\Intranet\Public\Service\InvitationService;
 use Bitrix\Intranet\Public\Service\RegistrationService;
 use Bitrix\Intranet\Public\Type\BaseInvitation;
@@ -32,7 +34,7 @@ class Invitation extends Controller
 	protected function getDefaultPreFilters()
 	{
 		$preFilters = parent::getDefaultPreFilters();
-		$preFilters[] = new UserType(['employee', 'extranet']);
+		$preFilters[] = new UserType([UserType::TYPE_EMPLOYEE, UserType::TYPE_EXTRANET]);
 		$preFilters[] = new ActionFilter\InviteIntranetAccessControl();
 
 		return $preFilters;
@@ -51,8 +53,18 @@ class Invitation extends Controller
 			],
 			'inviteUsersWithDeliveryResult' => [
 				'+prefilters' => [
+					new PortalCreatorEmailConfirmationControl(),
+					new InviteLimitControl(),
 					new InvitationDeliveryLimit(),
 					new UserInvitedExtranet(new UserRepository()),
+					new HttpMethod([
+						HttpMethod::METHOD_POST,
+					]),
+				],
+			],
+			'getInvitationPopupDepartments' => [
+				'+prefilters' => [
+					new UserType([UserType::TYPE_EMPLOYEE]),
 					new HttpMethod([
 						HttpMethod::METHOD_POST,
 					]),
@@ -112,7 +124,7 @@ class Invitation extends Controller
 				function($className, array $invitations) {
 					return $this->createInvitationDeliveryCollection(
 						$invitations,
-						ModuleManager::isModuleInstalled('bitrix24'),
+						\Bitrix\Intranet\Invitation::canCurrentUserInviteByPhone(),
 					);
 				},
 			),
@@ -184,6 +196,13 @@ class Invitation extends Controller
 		}
 
 		return $invitedUsers;
+	}
+
+	public function getInvitationPopupDepartmentsAction(
+		?array $departmentIds = null,
+	): array
+	{
+		return (new DepartmentProvider())->getSelectorData($departmentIds);
 	}
 
 	public function inviteUsersWithDeliveryResultAction(

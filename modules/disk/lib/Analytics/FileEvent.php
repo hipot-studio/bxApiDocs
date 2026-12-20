@@ -9,6 +9,7 @@ use Bitrix\Disk\Analytics\Context\ElementStrategyInterface;
 use Bitrix\Disk\Analytics\Enum\Event;
 use Bitrix\Disk\File;
 use Bitrix\Disk\TypeFile;
+use Bitrix\Disk\User;
 use Bitrix\Main\Analytics\AnalyticsEvent;
 
 class FileEvent
@@ -23,15 +24,20 @@ class FileEvent
 		$this->diskObject = new DiskObject($this->file);
 	}
 
-	public function buildAnalyticsEvent(Event $event): AnalyticsEvent
+	public function buildAnalyticsEvent(Event $event, ?int $userId = null): AnalyticsEvent
 	{
 		$analyticsEvent = new AnalyticsEvent($event->value, DiskAnalytics::TOOL, DiskAnalytics::CATEGORY);
 		$analyticsEvent
 			->setType($this->getFileType())
 			->setP1('size_' . $this->getSize())
-			->setP2('user_' . $this->getUserType())
 			->setP5('ext_' . $this->getExtension())
 		;
+
+		$userType = $this->getUserType($userId);
+		if ($userType !== null)
+		{
+			$analyticsEvent->setP2($userType);
+		}
 
 		if ($this->contextStrategy instanceof SectionStrategyInterface)
 		{
@@ -62,15 +68,20 @@ class FileEvent
 		return mb_strtolower($this->file->getExtension());
 	}
 
-	private function getUserType(): string
+	private function getUserType(?int $userId): ?string
 	{
-		$userWhoCreated = $this->file->getCreateUser();
+		$user = $userId === null ? $this->file->getCreateUser() : User::loadById($userId);
+		if ($user?->getId() === null)
+		{
+			return null;
+		}
 
-		return match (true) {
-			$userWhoCreated->isCollaber() => 'user-collaber',
-			$userWhoCreated->isExtranetUser() => 'user-extranet',
-			$userWhoCreated->isIntranetUser() => 'user-intranet',
-			default => 'user-unknown',
+		return match (true)
+		{
+			$user->isCollaber() => 'user_collaber',
+			$user->isExtranetUser() => 'user_extranet',
+			$user->isIntranetUser() => 'user_intranet',
+			default => null,
 		};
 	}
 

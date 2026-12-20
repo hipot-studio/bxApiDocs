@@ -15,7 +15,14 @@ class ChatTreeFilterFactory
 		private readonly ChatTreeLevelParents $levelParents,
 	) {}
 
-	public function forUnread(int $userId, int $maxDepth = ChatAncestorNavigator::DEFAULT_DEPTH): SubtreeUnreadFilter
+	/**
+	 * @param int[] $scopeChatIds the chats the query is already cut to, if any
+	 */
+	public function forUnread(
+		int $userId,
+		int $maxDepth = ChatAncestorNavigator::DEFAULT_DEPTH,
+		array $scopeChatIds = [],
+	): SubtreeUnreadFilter
 	{
 		return new SubtreeUnreadFilter(
 			$this->navigator,
@@ -23,6 +30,7 @@ class ChatTreeFilterFactory
 			$this->typeRegistry,
 			$userId,
 			$maxDepth,
+			$scopeChatIds,
 		);
 	}
 

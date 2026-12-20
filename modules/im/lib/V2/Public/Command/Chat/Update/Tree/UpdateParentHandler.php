@@ -21,6 +21,8 @@ final class UpdateParentHandler
 		$targetChatIds = $command->getTargetChatIds();
 		$parentChatId = $command->getParentChatId();
 
+		$this->indexService->onChatReparented($targetChatIds);
+
 		ChatTable::updateByFilter(
 			['@ID' => $targetChatIds],
 			['PARENT_ID' => $parentChatId],
@@ -34,10 +36,6 @@ final class UpdateParentHandler
 		{
 			Chat::cleanCache($chatId);
 		}
-
-		// the parent answers for the reach of the shared access code of the search index while the type of
-		// a chat needs membership in it, so a chat hung elsewhere keeps a code the messenger no longer gives
-		$this->indexService->onChatReparented($targetChatIds);
 
 		return new Result();
 	}

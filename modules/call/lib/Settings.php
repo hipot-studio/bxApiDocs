@@ -748,6 +748,28 @@ class Settings
 	}
 
 	/**
+	 * Returns how long the organiser of a chat call keeps dialling after the invite period has run out,
+	 * while an invited chat guest may still be passing the guest lobby, in milliseconds.
+	 * Configurable via `call.guest_lobby_wait_period` option. Default: 60000 ms.
+	 *
+	 * This is not another value of the invite period: the duration of a call is never compared with it,
+	 * so {@see self::getCallInvitePeriod()} keeps both its value and its meaning, and the system message
+	 * of a finished call is chosen by the same rule as before.
+	 *
+	 * @return int Guest lobby wait limit in milliseconds.
+	 */
+	public static function getGuestLobbyWaitPeriod(): int
+	{
+		static $cached = null;
+		if ($cached === null)
+		{
+			$cached = (int)Option::get('call', 'guest_lobby_wait_period', 60000);
+		}
+
+		return $cached;
+	}
+
+	/**
 	 * Updates portal-level flags describing the availability of the V2 (JWT) scheme.
 	 *
 	 * @deprecated
@@ -1859,13 +1881,19 @@ class Settings
 		return FeatureFlag::isEnabled(Features\SyncPresetFlag::class);
 	}
 
+	public static function isSyncCallsListEnabled(): bool
+	{
+		return FeatureFlag::isEnabled(Features\SyncCallsListFlag::class);
+	}
+
 	/**
-	 * Starting a call through the web SDK of syncconnector is available to the current user.
+	 * Starting a call through the web SDK of syncconnector is available to the current user: the one switch of Sync
+	 * on the web and in the mobile app.
 	 *
 	 * Portal-wide or per-user, off by default: enable with
 	 * FeatureFlag::enable(Features\SyncCallFlag::class) or
 	 * \CUserOptions::SetOption('call', 'sync_call_enabled', true, false, $userId).
-	 * Refused outright without syncconnector: the menu item starts a call through its web SDK.
+	 * Refused outright without syncconnector: the main call button starts a call through its web SDK.
 	 *
 	 * @return bool
 	 */
@@ -1892,25 +1920,23 @@ class Settings
 	}
 
 	/**
-	 * The main call button of the header of a group chat starts a call of Sync through the web SDK of syncconnector,
-	 * and its menu offers no call of this module. A private chat keeps the calls of this module.
+	 * The main call button of the header of a chat starts a call of Sync through the web SDK of syncconnector, and its
+	 * menu offers no call; which chats it covers is decided by im.public.
 	 *
-	 * Off by default: enable with Feature::enable(SyncPrimaryCallFlag::class), or for chosen users with an allow rule.
-	 * Refused outright without syncconnector: the button starts the call through its web SDK.
-	 * Independent of sync_call_enabled, whose menu item is left out while this one is on.
+	 * Follows isSyncCallEnabled(), the one switch of Sync on the web and in the mobile app (SyncCallFlag).
 	 *
 	 * @return bool
 	 */
 	public static function isSyncPrimaryCallEnabled(): bool
 	{
-		return Loader::includeModule('syncconnector') && FeatureFlag::isEnabled(Features\SyncPrimaryCallFlag::class);
+		return self::isSyncCallEnabled();
 	}
 
 	/**
 	 * The list of active calls of Sync under the native ones in the messenger is available to the current user.
 	 *
-	 * The list has no switch of its own: it follows the ways to start a call of Sync, the menu item
-	 * (isSyncCallEnabled()) or the main button (isSyncPrimaryCallEnabled()), since without them it has no use.
+	 * The list has no switch of its own: it follows the way to start a call of Sync (isSyncCallEnabled()), since
+	 * without it the list has no use.
 	 * The former option sync_active_calls_enabled is not read, neither for the portal, a site nor a user.
 	 * Refused outright without syncconnector: the web SDK of syncconnector draws the list.
 	 *
@@ -1934,7 +1960,7 @@ class Settings
 			return false;
 		}
 
-		return self::isSyncCallEnabled() || self::isSyncPrimaryCallEnabled();
+		return self::isSyncCallEnabled();
 	}
 
 	/**

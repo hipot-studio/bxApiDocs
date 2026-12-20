@@ -395,6 +395,7 @@ class CControllerTask
 		global $APPLICATION;
 		/** @var CDatabase $DB */
 		global $DB;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 
 		$ID = intval($ID);
@@ -426,7 +427,6 @@ class CControllerTask
 			];
 			$RESULT = '';
 			$STATUS = 'Y';
-			unset($INIT_EXECUTE_PARAMS);
 			$APPLICATION->ResetException();
 			switch ($ar_task['TASK_ID'])
 			{
@@ -623,10 +623,7 @@ class CControllerTask
 				break;
 			}
 
-			if (!isset($arControllerLog['DESCRIPTION']))
-			{
-				$arControllerLog['DESCRIPTION'] = $RESULT;
-			}
+			$arControllerLog['DESCRIPTION'] = $RESULT;
 
 			CControllerLog::Add($arControllerLog);
 
@@ -675,6 +672,7 @@ class CControllerTask
 
 	public static function ProcessAllTask($limit = 10000)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 

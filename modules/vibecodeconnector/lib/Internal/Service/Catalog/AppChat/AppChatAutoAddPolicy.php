@@ -10,6 +10,7 @@ use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Vibecodeconnector\Internal\Config\Feature\AppChatPortalAutoAdd;
 use Bitrix\Vibecodeconnector\Internal\Dto\Catalog\Sharing\CatalogShareState;
 use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItem;
+use Bitrix\Vibecodeconnector\Internal\Entity\Catalog\CatalogItemAccessType;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Vibecode\CatalogItemSender;
 
 final class AppChatAutoAddPolicy
@@ -45,9 +46,9 @@ final class AppChatAutoAddPolicy
 
 			return match ($state->audience)
 			{
-				CatalogShareState::AUDIENCE_PORTAL,
+				CatalogShareState::AUDIENCE_PORTAL => false,
 				CatalogShareState::AUDIENCE_AUTHENTICATED,
-				CatalogShareState::AUDIENCE_PUBLIC => false,
+				CatalogShareState::AUDIENCE_PUBLIC => $item->getAccessType() !== CatalogItemAccessType::Public,
 				CatalogShareState::AUDIENCE_OWNER_ONLY,
 				CatalogShareState::AUDIENCE_SPECIFIC_MEMBERS => true,
 				default => null,

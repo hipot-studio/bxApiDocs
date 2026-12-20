@@ -14,8 +14,9 @@ class Attachment extends Controller
 	{
 		$actions = parent::configureActions();
 
-		// Plain GET navigation from the download link: no CSRF token to carry, an expired
-		// session lands on the login form, and streaming must not block other requests.
+		// Plain GET navigation from the download link: no CSRF token to carry (the link is signed
+		// for its user and letter instead), an expired session lands on the login form, and streaming
+		// must not block other requests.
 		$actions['downloadArchive'] = [
 			'-prefilters' => [
 				Main\Engine\ActionFilter\Csrf::class,
@@ -30,7 +31,7 @@ class Attachment extends Controller
 		return $actions;
 	}
 
-	public function downloadArchiveAction(int $messageId): ?Zip\Archive
+	public function downloadArchiveAction(int $messageId, string $signature = ''): ?Zip\Archive
 	{
 		if (!Feature::isMailListImprovementsAvailable())
 		{
@@ -39,7 +40,11 @@ class Attachment extends Controller
 			return null;
 		}
 
-		$result = (new ArchiveService())->buildMessageArchive($messageId, (int)$this->getCurrentUser()->getId());
+		$result = (new ArchiveService())->buildMessageArchive(
+			$messageId,
+			(int)$this->getCurrentUser()->getId(),
+			$signature,
+		);
 
 		if (!$result->isSuccess())
 		{

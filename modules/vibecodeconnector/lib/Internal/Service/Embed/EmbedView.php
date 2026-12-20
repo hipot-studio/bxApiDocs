@@ -10,4 +10,5 @@ enum EmbedView: string
 	case ApplicationCreate = 'applications-create';
 	case AgentCreate = 'agents-create';
 	case CoworkAdmin = 'cowork-admin';
+	case CoworkPersonal = 'cowork-personal';
 }

@@ -13,6 +13,7 @@ class UserData
 	protected bool $emailIsIntended;
 
 	protected string $userPrincipalName = '';
+	protected bool $imageIsStub = false;
 
 	public function __construct(string $email = '', string $firstName = '', string $lastName = '', string $fullName = '', string $imageUrl = '', $emailIsIntended = false)
 	{
@@ -26,7 +27,7 @@ class UserData
 
 	public function getJson()
 	{
-		return Json::encode([
+		$data = [
 			'email' => $this->getEmail(),
 			'first_name' => $this->getFirstName(),
 			'last_name' => $this->getLastName(),
@@ -34,7 +35,14 @@ class UserData
 			'image' => $this->getImageUrl(),
 			'emailIsIntended' => $this->getEmailIsIntended(),
 			'userPrincipalName' => $this->getUserPrincipalName(),
-		]);
+		];
+
+		if ($this->isImageStub())
+		{
+			$data[Yandex::IMAGE_IS_STUB] = true;
+		}
+
+		return Json::encode($data);
 	}
 
 	public function setEmailIsIntended(bool $emailIsIntended): void
@@ -80,6 +88,18 @@ class UserData
 	public function setUserPrincipalName(string $value): self
 	{
 		$this->userPrincipalName = $value;
+
+		return $this;
+	}
+
+	public function isImageStub(): bool
+	{
+		return $this->imageIsStub;
+	}
+
+	public function setImageIsStub(bool $value): self
+	{
+		$this->imageIsStub = $value;
 
 		return $this;
 	}

@@ -8,6 +8,7 @@ use Bitrix\Superset\Internal\HttpStatus;
 use Bitrix\Superset\Internal\RequestResult;
 use Bitrix\Superset\Internal\SqlLab\SqlLabErrorCode;
 use Bitrix\Superset\Internal\Support\AbstractSupersetContext;
+use Bitrix\Superset\Internal\Support\SupersetSourceError;
 use Bitrix\Superset\Internal\Support\SqlReadOnlyClassifier;
 
 final class SqlLabService extends AbstractSupersetContext
@@ -433,6 +434,10 @@ final class SqlLabService extends AbstractSupersetContext
 		{
 			$data['requestResult'] = $requestResult;
 		}
+		$data['sourceError'] = $code === SqlLabErrorCode::ACCESS_DENIED
+			? SupersetSourceError::normalize(null)
+			: SupersetSourceError::fromRequest($requestResult)
+		;
 		$result->setData($data);
 
 		return $result;

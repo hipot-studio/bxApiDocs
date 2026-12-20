@@ -78,6 +78,7 @@ final class DocumentSaveService
 			if ($url === '')
 			{
 				return $this->fail(
+					$documentSession,
 					SaveFailureCategory::DownloadFailed,
 					'The save callback carries no url.',
 					$context,
@@ -89,6 +90,7 @@ final class DocumentSaveService
 			if (!$object)
 			{
 				return $this->fail(
+					$documentSession,
 					SaveFailureCategory::WriteFailed,
 					'Could not find the file of the document session.',
 					$context,
@@ -108,6 +110,7 @@ final class DocumentSaveService
 			if (!$downloadResult->isSuccess())
 			{
 				return $this->fail(
+					$documentSession,
 					SaveFailureCategory::DownloadFailed,
 					$this->describeErrors($downloadResult->getErrors()) ?: 'Could not download the edited document.',
 					$context,
@@ -131,6 +134,7 @@ final class DocumentSaveService
 			if (!$verifyResult->isSuccess())
 			{
 				return $this->fail(
+					$documentSession,
 					SaveFailureCategory::IncompleteFile,
 					$this->describeErrors($verifyResult->getErrors()) ?: 'The downloaded document is incomplete.',
 					$context,
@@ -153,6 +157,7 @@ final class DocumentSaveService
 			}
 
 			$writeStartedAt = microtime(true);
+			error_clear_last();
 			$version = $object->uploadVersion(
 				$this->makeFileArray($tmpFile, $callbackData, $object),
 				$this->resolveAuthorId($callbackData, $documentSession),
@@ -162,14 +167,26 @@ final class DocumentSaveService
 
 			if (!$version)
 			{
-				$context['uploadVersionErrors'] = $this->describeErrors($object->getErrors()) ?: null;
+				$uploadVersionErrors = $this->describeErrors($object->getErrors());
+				$context['uploadVersionErrors'] = $uploadVersionErrors === ''
+					? null
+					: $this->redact($uploadVersionErrors, $documentSession)
+				;
+				$phpError = $this->readLastWarning();
+				$context['phpError'] = $phpError === null ? null : $this->redact($phpError, $documentSession);
+				$reason = implode('; ', array_filter([
+					$context['uploadVersionErrors'],
+					$context['phpError'] === null ? null : 'PHP: ' . $context['phpError'],
+				]));
 
 				return $this->fail(
+					$documentSession,
 					SaveFailureCategory::WriteFailed,
 					'Could not write the version of the document.',
 					$context,
 					$processingStartedAt,
 					$skippedContainerCheck,
+					$reason,
 				);
 			}
 
@@ -178,6 +195,7 @@ final class DocumentSaveService
 		catch (\Throwable $exception)
 		{
 			return $this->fail(
+				$documentSession,
 				SaveFailureCategory::WriteFailed,
 				$exception::class . ': ' . $exception->getMessage(),
 				$context,
@@ -206,6 +224,7 @@ final class DocumentSaveService
 			'expectedSize' => null,
 			'actualSize' => null,
 			'uploadVersionErrors' => null,
+			'phpError' => null,
 			'downloadMs' => null,
 			'writeMs' => null,
 			'totalMs' => null,
@@ -227,17 +246,28 @@ final class DocumentSaveService
 		]);
 	}
 
+	/**
+	 * The answer to the caller keeps the message as it is; the record gets the reason on top of it, since
+	 * a log without a channel of its own keeps nothing but the text of the record. That text may carry
+	 * what the editing must not leak - an address with tokens, the key of the session, the paths of the
+	 * server - so it is cleaned of them for every category.
+	 */
 	private function fail(
+		DocumentSession $documentSession,
 		SaveFailureCategory $category,
 		string $message,
 		array $context,
 		float $processingStartedAt,
 		bool $skippedContainerCheck = false,
+		?string $reason = null,
 	): Result
 	{
 		$context['category'] = $category->value;
 		$context['totalMs'] = $this->elapsedMs($processingStartedAt);
-		$context['message'] = $message;
+		$context['message'] = $this->redact(
+			($reason === null || $reason === '') ? $message : "{$message} Reason: {$reason}",
+			$documentSession,
+		);
 		$this->logger->warning('OnlyOffice save failed: {category}. {message}', $context);
 
 		return (new Result())
@@ -248,6 +278,42 @@ final class DocumentSaveService
 				self::DATA_SKIPPED_CONTAINER_CHECK => $skippedContainerCheck,
 			])
 		;
+	}
+
+	/**
+	 * The file of the core gives up on a failed copy into the upload directory with nothing but `false`;
+	 * why it failed is only in the warning PHP raised. Only a warning is taken: a deprecation or a notice
+	 * raised on the way says nothing about the write.
+	 */
+	private function readLastWarning(): ?string
+	{
+		$error = error_get_last();
+		if ($error === null || !in_array($error['type'], [E_WARNING, E_USER_WARNING], true))
+		{
+			return null;
+		}
+
+		return (string)$error['message'];
+	}
+
+	private function redact(string $text, DocumentSession $documentSession): string
+	{
+		// Separators inside an address belong to its query; only a trailing one ends the sentence around it.
+		$text = (string)preg_replace('~[a-z][a-z0-9+.\-]*://[^\s"\'<>]*[^\s"\'<>.,;)]~i', '[url]', $text);
+
+		$key = $documentSession->getExternalHash();
+		if ($key !== '')
+		{
+			$text = str_replace($key, '[key]', $text);
+		}
+
+		$documentRoot = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? ''), '/');
+		if ($documentRoot !== '')
+		{
+			$text = str_replace($documentRoot, '[root]', $text);
+		}
+
+		return $text;
 	}
 
 	/**

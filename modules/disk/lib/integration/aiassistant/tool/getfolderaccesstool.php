@@ -13,7 +13,10 @@ final class GetFolderAccessTool extends BaseDiskTool
 
 	public function getDescription(): string
 	{
-		return 'Returns effective read, edit or full access to a Bitrix24 Disk folder. Access is available only to users who can change folder rights; internal task and inheritance details are not exposed. Use folderId when known. If folderName is used, pass storageId.';
+		return 'Returns effective read, edit or full access to a Bitrix24 Disk folder. '
+			. 'Access is available only to users who can change folder rights; internal task and inheritance '
+			. 'details are not exposed. Use folderId or folderUniqueCode when known. '
+			. 'Pass storageId when selecting the folder by folderName.';
 	}
 
 	public function getInputSchema(): array
@@ -22,6 +25,7 @@ final class GetFolderAccessTool extends BaseDiskTool
 			'type' => 'object',
 			'properties' => [
 				'folderId' => ['type' => 'integer', 'minimum' => 1],
+				'folderUniqueCode' => $this->uniqueCodeSchema(),
 				'folderName' => [
 					'type' => 'string',
 					'minLength' => 1,
@@ -36,12 +40,14 @@ final class GetFolderAccessTool extends BaseDiskTool
 	protected function executeStructured(int $userId, ...$args): array
 	{
 		$args = (array)$args;
+		$folderSelector = $this->objectSelectorArg($args, 'folderId', 'folderUniqueCode');
 
 		return $this->getDiskService()->getFolderAccess(
 			$userId,
-			$this->intArg($args, 'folderId'),
+			$folderSelector?->id,
 			$this->stringArg($args, 'folderName'),
 			$this->intArg($args, 'storageId'),
+			$folderSelector?->usesUniqueCode() ? $folderSelector : null,
 		);
 	}
 }

@@ -32,6 +32,13 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 	 * Slow sanitizing html size
 	 */
 	private const SANITIZE_HTML_SIZE_THRESHOLD = 50000;
+	private const AVATAR_NEIGHBOURS_LIMIT = 5;
+	private const AVATAR_NEIGHBOUR_FIELDS = ['ID', 'MAILBOX_ID', 'FIELD_FROM', 'FIELD_TO', 'FIELD_CC', 'FIELD_BCC'];
+
+	private const LOG_ITEM_SNIPPET_LENGTH = 300;
+
+	/** @var array<int, Main\ORM\Objectify\EntityObject|null> mailboxes by id, looked up once per render */
+	private array $mailboxById = [];
 
 	/** @var Main\ErrorCollection */
 	private $errorCollection;
@@ -143,7 +150,7 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 			$this->arResult['LOG']['B'],
 			$this->arResult['LOG']['A'],
 			[$this->arResult['MESSAGE']]
-		));
+		), true);
 		$displaySubject = $message['SUBJECT'];
 		if (trim((string)$displaySubject) === '')
 		{
@@ -154,11 +161,21 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 		$this->arResult['MESSAGE_UID_KEY'] = $message['UID'] . '-' . $message['MAILBOX_ID'];
 		if (LabelsFeature::isEnabled())
 		{
+			$userId = (int)Main\Engine\CurrentUser::get()->getId();
+			$labelService = new LabelService();
+
 			$this->arResult['LABELS_ENABLED'] = true;
-			$this->arResult['MESSAGE_LABEL_IDS'] = (new LabelService())->getMessageLabelIds(
-				(int)Main\Engine\CurrentUser::get()->getId(),
+			$this->arResult['MESSAGE_LABEL_IDS'] = $labelService->getMessageLabelIds(
+				$userId,
 				(int)$message['MAILBOX_ID'],
 				(int)$message['ID'],
+			);
+			// The labels of the message are shown next to its subject, and a chip needs the name and
+			// the color that only the label itself carries.
+			$this->arResult['MESSAGE_LABELS'] = $this->collectMessageLabels(
+				$labelService,
+				$userId,
+				$this->arResult['MESSAGE_LABEL_IDS'],
 			);
 		}
 		$this->arResult['COPILOT_PARAMS'] = $this->prepareCopilotParams();
@@ -267,11 +284,16 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 	 *
 	 * @return array
 	 */
-	private function getAvatarParams($messages)
+	/**
+	 * @param bool $withRecipients Recipients get the shared photo of their address through a grounding message
+	 *                             of a mailbox of the user; the collapsed rows of a chain do without it.
+	 */
+	private function getAvatarParams($messages, bool $withRecipients = false)
 	{
 		$params = (new Mail\MessageView\AvatarManager(
 			Main\Engine\CurrentUser::get()->getId(),
 			$this->getMessageAccessToken(),
+			resolveRecipientAvatars: $withRecipients,
 		))
 			->getAvatarParamsFromMessagesHeaders($messages);
 		foreach ($params as $email => $data)
@@ -279,6 +301,57 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 			$params[$email]['avatarSize'] = 23;
 		}
 		return $params;
+	}
+
+	/**
+	 * A recipient shows the shared photo only through an incoming letter of the same person the user can
+	 * read, so the letter opened inside a chain looks for one among its nearest neighbours.
+	 */
+	private function getAvatarNeighbours(array $message): array
+	{
+		if (!Mail\Helper\Config\Feature::isSenderAvatarAvailable())
+		{
+			return [];
+		}
+
+		$neighbours = $this->getChainItems(
+			$message,
+			'A',
+			self::AVATAR_NEIGHBOURS_LIMIT,
+			select: self::AVATAR_NEIGHBOUR_FIELDS,
+		);
+		if (($message['__access_level'] ?? null) == 'full')
+		{
+			$neighbours = array_merge(
+				$neighbours,
+				$this->getChainItems(
+					$message,
+					'B',
+					self::AVATAR_NEIGHBOURS_LIMIT,
+					select: self::AVATAR_NEIGHBOUR_FIELDS,
+				),
+			);
+		}
+
+		return array_map(fn(array $item): array => $this->toAvatarNeighbour($item, $message), $neighbours);
+	}
+
+	/**
+	 * A neighbour is not shown, so it takes only what AvatarManager reads: no preparation of a displayed letter
+	 * with its pull watch and mailbox lookups. It shares the mailbox and the access of the opened letter.
+	 */
+	private function toAvatarNeighbour(array $item, array $message): array
+	{
+		return [
+			'ID' => (int)($item['ID'] ?? 0),
+			'MAILBOX_ID' => (int)($item['MAILBOX_ID'] ?? 0),
+			'FIELD_FROM' => (string)($item['FIELD_FROM'] ?? ''),
+			'FIELD_TO' => (string)($item['FIELD_TO'] ?? ''),
+			'FIELD_CC' => (string)($item['FIELD_CC'] ?? ''),
+			'FIELD_BCC' => (string)($item['FIELD_BCC'] ?? ''),
+			'__access_level' => $message['__access_level'] ?? false,
+			'__email' => $message['__email'] ?? null,
+		];
 	}
 
 	private function getMessageAccessToken(): string
@@ -326,7 +399,10 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 		$this->arResult['EMAILS'] = array();//Mail\Helper\Recipient::loadMailContacts();
 
 		$this->arParams['LOADED_FROM_LOG'] = true;
-		$this->arResult['avatarParams'] = $this->getAvatarParams([$this->arResult['MESSAGE']]);
+		$this->arResult['avatarParams'] = $this->getAvatarParams(array_merge(
+			[$this->arResult['MESSAGE']],
+			$this->getAvatarNeighbours($message),
+		), true);
 		$this->markMessageAsSeen($this->arResult['MESSAGE']);
 		ob_start();
 
@@ -423,8 +499,8 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 		)
 		{
 			$message['isSyncError'] = true;
-			$mailBoxQuery = Mail\MailboxTable::getById($message['MAILBOX_ID']);
-			if ($mailBox = $mailBoxQuery->fetchObject())
+			$mailBox = $this->getMailbox((int)$message['MAILBOX_ID']);
+			if ($mailBox)
 			{
 				if ($link = $mailBox->getLink())
 				{
@@ -845,6 +921,9 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 
 		$item = $this->prepareMessage($item);
 		$item['SENDER_EMAIL'] = $this->getEmailFromFieldFrom($item['FIELD_FROM']);
+		$item['__snippet'] = $this->getLogItemSnippet((string)($item['BODY_PREVIEW'] ?? ''));
+		$item['__same_subject'] = $this->normalizeThreadSubject((string)$item['SUBJECT'])
+			=== $this->normalizeThreadSubject((string)$message['SUBJECT']);
 		return $item;
 	}
 
@@ -853,6 +932,7 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 	 *
 	 * @param array $message Main message
 	 * @param string $log Chain side, 'A' or 'B'
+	 * @param string[]|null $select Fields to read; null - the fields of a displayed row
 	 *
 	 * @return array Rows of the chain, oldest first for 'A' and newest first for 'B'
 	 *
@@ -860,7 +940,13 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 	 * @throws Main\ObjectPropertyException
 	 * @throws Main\SystemException
 	 */
-	private function getChainItems(array $message, string $log, int $limit, int $offset = 0): array
+	private function getChainItems(
+		array $message,
+		string $log,
+		int $limit,
+		int $offset = 0,
+		?array $select = null,
+	): array
 	{
 		$isAnswer = ($log === 'A');
 
@@ -883,7 +969,7 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 					['join_type' => 'INNER'],
 				),
 			],
-			'select' => $this->getLogItemSelectFields(),
+			'select' => $select ?? $this->getLogItemSelectFields(),
 			'filter' => array_merge(
 				[
 					'=MAILBOX_ID' => $message['MAILBOX_ID'],
@@ -927,7 +1013,40 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 			'ATTACHMENTS',
 			'OPTIONS',
 			'READ_CONFIRMED',
+			// enough of the text for a one-line snippet even behind a long greeting, without the whole body
+			'BODY_PREVIEW' => new Main\ORM\Fields\ExpressionField('BODY_PREVIEW', 'SUBSTRING(%s, 1, 2000)', 'BODY'),
 		];
+	}
+
+	/**
+	 * The letters of a thread share one mailbox, and this runs for every letter of a page:
+	 * without the cache a page of a hundred letters asked for the same row a hundred times.
+	 */
+	private function getMailbox(int $mailboxId): ?Main\ORM\Objectify\EntityObject
+	{
+		if (!array_key_exists($mailboxId, $this->mailboxById))
+		{
+			$this->mailboxById[$mailboxId] = Mail\MailboxTable::getById($mailboxId)->fetchObject();
+		}
+
+		return $this->mailboxById[$mailboxId];
+	}
+
+	private function getLogItemSnippet(string $body): string
+	{
+		$text = Mail\Internal\Service\Message\QuoteTrimmer::stripQuotedPlain($body);
+		// the body is stored with emoji encoded, as the fields with a fetch modifier would decode them
+		$text = Main\Text\Emoji::decode($text);
+		$text = trim((string)preg_replace('/\s+/u', ' ', $text));
+
+		return mb_substr($text, 0, self::LOG_ITEM_SNIPPET_LENGTH);
+	}
+
+	private function normalizeThreadSubject(string $subject): string
+	{
+		$subject = (string)preg_replace('/^\s*(?:(?:re|fwd?|aw|wg|ответ|отв|пересл)\s*(?:\[\d+]|\(\d+\))?\s*:\s*)+/iu', '', $subject);
+
+		return mb_strtolower(trim($subject));
 	}
 
 	/**
@@ -1063,6 +1182,34 @@ class CMailClientMessageViewComponent extends CBitrixComponent implements Contro
 	private function getHtmlFromTextBody(string $textBody): string
 	{
 		return preg_replace('/(\s*(\r\n|\n|\r))+/', '<br>', htmlspecialcharsbx($textBody));
+	}
+
+	/**
+	 * Labels of the message with everything a chip needs. The ids alone name nothing, and the list of
+	 * the user is the only place the name and the color of a label live.
+	 *
+	 * @param int[] $labelIds
+	 * @return array<int, array>
+	 */
+	private function collectMessageLabels(LabelService $labelService, int $userId, array $labelIds): array
+	{
+		if ($labelIds === [])
+		{
+			return [];
+		}
+
+		$listResult = $labelService->getList($userId);
+		if (!$listResult->isSuccess())
+		{
+			return [];
+		}
+
+		$wanted = array_flip(array_map('intval', $labelIds));
+
+		return array_values(array_filter(
+			$listResult->getData()['labels'] ?? [],
+			static fn (array $label): bool => isset($wanted[(int)($label['id'] ?? 0)]),
+		));
 	}
 
 	private function prepareCopilotParams(): array

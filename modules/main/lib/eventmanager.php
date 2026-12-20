@@ -9,17 +9,53 @@
 
 namespace Bitrix\Main;
 
+use Bitrix\Main\DI\ServiceLocator;
+
 class EventManager
 {
-	protected const CACHE_ID = 'b_module_to_module_v2';
+	protected const CACHE_ID = 'b_module_to_module_v4';
 	protected const CACHE_DIR = 'b_module_to_module';
+
+	/**
+	 * Events of almost every hit: their handlers are kept in the common cache entry,
+	 * the handlers of other events are loaded per module on the first event of the module.
+	 * Frequent kernel events usually have no handlers, but are listed too: otherwise each of them
+	 * would load the entry of all other MAIN handlers.
+	 */
+	protected const HOT_EVENTS = [
+		'MAIN' => [
+			'ONPAGESTART' => true,
+			'ONBEFOREPROLOG' => true,
+			'ONPROLOG' => true,
+			'ONEPILOG' => true,
+			'ONAFTEREPILOG' => true,
+			'ONBEFOREENDBUFFERCONTENT' => true,
+			'ONENDBUFFERCONTENT' => true,
+			'ONGETCURRENTSITETEMPLATE' => true,
+			'ONBEFOREUSERLOGINBYHTTPAUTH' => true,
+			'ONUSERTYPEBUILDLIST' => true,
+			'ONUSERTYPEENTITYORMMAP' => true,
+			'ONGETUSERFIELDTYPEFACTORY' => true,
+			'ONGETSTATICCACHEPROVIDER' => true,
+			'ONAUTHPROVIDERSBUILDLIST' => true,
+			'ONPANELCREATE' => true,
+			'ONADMININFORMERINSERTITEMS' => true,
+			'ONFILEREWRITE' => true,
+			'ONGETFILESRC' => true,
+			'ONBEFORERESIZEIMAGE' => true,
+			'ONAFTERRESIZEIMAGE' => true,
+		],
+	];
 
 	/**
 	 * @var EventManager
 	 */
 	protected static $instance;
 	protected $handlers = [];
-	protected $isHandlersLoaded = false;
+	/** @var array<string, true> */
+	protected array $loadedHandlerSegments = [];
+	/** @var array<string, array> */
+	protected static array $eventHandlersByModule = [];
 
 	protected function __construct()
 	{
@@ -135,6 +171,7 @@ class EventManager
 
 	public function unRegisterEventHandler($fromModuleId, $eventType, $toModuleId, $toClass = '', $toMethod = '', $toPath = '', $toMethodArg = [])
 	{
+		$fromModuleId = strtolower($fromModuleId);
 		$toMethodArg = (!is_array($toMethodArg) || empty($toMethodArg) ? '' : serialize($toMethodArg));
 
 		$connection = Application::getConnection();
@@ -154,7 +191,7 @@ class EventManager
 
 		if ($connection->getAffectedRowsCount() > 0)
 		{
-			$this->clearLoadedHandlers();
+			$this->clearLoadedHandlersByModule($fromModuleId);
 		}
 	}
 
@@ -170,6 +207,8 @@ class EventManager
 
 	protected function registerEventHandlerInternal($fromModuleId, $eventType, $toModuleId, $toClass, $toMethod, $sort, $toPath, $toMethodArg, $version)
 	{
+		$fromModuleId = strtolower($fromModuleId);
+		$moduleId = $fromModuleId;
 		$toMethodArg = (!is_array($toMethodArg) || empty($toMethodArg) ? '' : serialize($toMethodArg));
 		$sort = intval($sort);
 		$version = intval($version);
@@ -195,7 +234,7 @@ class EventManager
 
 		if ($connection->getAffectedRowsCount() > 0)
 		{
-			$this->clearLoadedHandlers();
+			$this->clearLoadedHandlersByModule($moduleId);
 		}
 	}
 
@@ -228,88 +267,156 @@ class EventManager
 		return $name;
 	}
 
-	protected function loadEventHandlers()
+	private function getHandlerCacheId(string $moduleId, bool $hot): string
+	{
+		return self::CACHE_ID . ($hot ? '_HOT_' : '_COLD_') . $moduleId;
+	}
+
+	protected function loadHandlerSegment(string $moduleId, bool $hot): void
 	{
 		$cache = Application::getInstance()->getManagedCache();
+		$cacheId = $this->getHandlerCacheId($moduleId, $hot);
 
-		if ($cache->read(3600, self::CACHE_ID, self::CACHE_DIR))
+		if ($cache->read(3600, $cacheId, self::CACHE_DIR))
 		{
-			$dbHandlers = $cache->get(self::CACHE_ID);
-
-			if (!is_array($dbHandlers))
-			{
-				$dbHandlers = [];
-			}
+			$cached = $cache->get($cacheId);
+			$dbHandlers = is_array($cached) ? $cached : [];
 		}
 		else
 		{
-			$connection = Application::getConnection();
-
-			$result = $connection->query("
-				SELECT FROM_MODULE_ID, MESSAGE_ID, SORT, TO_MODULE_ID, TO_PATH,
-					TO_CLASS, TO_METHOD, TO_METHOD_ARG, VERSION
-				FROM b_module_to_module m2m
-					INNER JOIN b_module m ON (m2m.TO_MODULE_ID = m.ID)
-				ORDER BY SORT
-			");
-
+			$storedModuleId = strtolower($moduleId);
+			$shouldCacheSegment = !isset(self::$eventHandlersByModule[$storedModuleId]);
 			$dbHandlers = [];
-			while ($handler = $result->fetch())
+			foreach ($this->queryEventHandlers($moduleId) as $handler)
 			{
-				$fromModuleId = strtoupper($handler['FROM_MODULE_ID']);
 				$messageId = strtoupper($handler['MESSAGE_ID']);
-				$toMethodArg = $handler['TO_METHOD_ARG'] != '' ? unserialize($handler['TO_METHOD_ARG'], ['allowed_classes' => false]) : [];
-
-				$dbHandlers[$fromModuleId][$messageId][] = [
-					'SORT' => (int)$handler['SORT'],
-					'TO_MODULE_ID' => $handler['TO_MODULE_ID'],
-					'TO_PATH' => $handler['TO_PATH'],
-					'TO_CLASS' => $handler['TO_CLASS'],
-					'TO_METHOD' => $handler['TO_METHOD'],
-					'TO_METHOD_ARG' => $toMethodArg,
-					'VERSION' => $handler['VERSION'],
-				];
-			}
-
-			$cache->set(self::CACHE_ID, $dbHandlers);
-		}
-
-		$handlers = $this->handlers;
-
-		$this->handlers = array_merge_recursive($this->handlers, $dbHandlers);
-
-		if (!empty($handlers))
-		{
-			// need to re-sort because of AddEventHandler() calls (before loadEventHandlers)
-			foreach (array_keys($handlers) as $moduleId)
-			{
-				foreach (array_keys($handlers[$moduleId]) as $event)
+				if (isset(self::HOT_EVENTS[$moduleId][$messageId]) !== $hot)
 				{
-					uasort(
-						$this->handlers[$moduleId][$event],
-						function ($a, $b) {
-							if ($a['SORT'] == $b['SORT'])
-							{
-								return 0;
-							}
-							return ($a['SORT'] < $b['SORT'] ? -1 : 1);
-						}
-					);
+					continue;
 				}
+
+				$dbHandlers[$messageId][] = $this->makeDatabaseHandler($handler);
+			}
+
+			if ($shouldCacheSegment)
+			{
+				$cache->set($cacheId, $dbHandlers);
 			}
 		}
 
-		$this->isHandlersLoaded = true;
+		$this->mergeDatabaseHandlers($moduleId, $dbHandlers);
+		$this->loadedHandlerSegments[$cacheId] = true;
+	}
+
+	protected function queryEventHandlers(string $moduleId): array
+	{
+		if (!isset(self::HOT_EVENTS[$moduleId]))
+		{
+			return $this->loadEventHandlersFromDatabase($moduleId);
+		}
+
+		$storedModuleId = strtolower($moduleId);
+		if (!isset(self::$eventHandlersByModule[$storedModuleId]))
+		{
+			self::$eventHandlersByModule[$storedModuleId] = $this->loadEventHandlersFromDatabase($moduleId);
+		}
+
+		return self::$eventHandlersByModule[$storedModuleId];
+	}
+
+	protected function loadEventHandlersFromDatabase(string $moduleId): array
+	{
+		$storedModuleId = strtolower($moduleId);
+		$connection = Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+		$where = "m2m.FROM_MODULE_ID = '" . $sqlHelper->forSql($storedModuleId) . "'";
+		return $connection->query("
+			SELECT FROM_MODULE_ID, MESSAGE_ID, SORT, TO_MODULE_ID, TO_PATH,
+				TO_CLASS, TO_METHOD, TO_METHOD_ARG, VERSION
+			FROM b_module_to_module m2m
+				INNER JOIN b_module m ON (m2m.TO_MODULE_ID = m.ID)
+			WHERE {$where}
+			ORDER BY SORT
+		")->fetchAll();
+	}
+
+	protected function makeDatabaseHandler(array $handler): array
+	{
+		$toMethodArg = $handler['TO_METHOD_ARG'] != ''
+			? unserialize($handler['TO_METHOD_ARG'], ['allowed_classes' => false])
+			: []
+		;
+
+		return [
+			'SORT' => (int)$handler['SORT'],
+			'TO_MODULE_ID' => $handler['TO_MODULE_ID'],
+			'TO_PATH' => $handler['TO_PATH'],
+			'TO_CLASS' => $handler['TO_CLASS'],
+			'TO_METHOD' => $handler['TO_METHOD'],
+			'TO_METHOD_ARG' => $toMethodArg,
+			'VERSION' => $handler['VERSION'],
+		];
+	}
+
+	private function mergeDatabaseHandlers(string $moduleId, array $dbHandlers): void
+	{
+		foreach ($dbHandlers as $eventType => $handlers)
+		{
+			$current = $this->handlers[$moduleId][$eventType] ?? [];
+			if (empty($current))
+			{
+				$this->handlers[$moduleId][$eventType] = $handlers;
+				continue;
+			}
+
+			$key = max(array_keys($current)) + 1;
+			foreach ($handlers as $handler)
+			{
+				$current[$key++] = $handler;
+			}
+
+			uasort($current, static fn($a, $b) => $a['SORT'] <=> $b['SORT']);
+			$this->handlers[$moduleId][$eventType] = $current;
+		}
 	}
 
 	public function clearLoadedHandlers()
 	{
-		$managedCache = Application::getInstance()->getManagedCache();
-		$managedCache->clean(self::CACHE_ID, self::CACHE_DIR);
+		$this->clearHandlerCache();
+		$this->loadedHandlerSegments = [];
+		$this->clearDatabaseHandlers(array_keys($this->handlers));
 
-		foreach ($this->handlers as $module => $types)
+	}
+
+	public function clearHandlerCache(): void
+	{
+		Application::getInstance()->getManagedCache()->cleanDir(self::CACHE_DIR);
+		self::$eventHandlersByModule = [];
+	}
+
+	protected function clearLoadedHandlersByModule(string $fromModuleId): void
+	{
+		$fromModuleId = strtoupper($fromModuleId);
+		unset(self::$eventHandlersByModule[strtolower($fromModuleId)]);
+		$managedCache = Application::getInstance()->getManagedCache();
+		$cacheId = $this->getHandlerCacheId($fromModuleId, false);
+		$managedCache->clean($cacheId, self::CACHE_DIR);
+		if (isset(self::HOT_EVENTS[$fromModuleId]))
 		{
-			foreach ($types as $type => $events)
+			$hotCacheId = $this->getHandlerCacheId($fromModuleId, true);
+			$managedCache->clean($hotCacheId, self::CACHE_DIR);
+			unset($this->loadedHandlerSegments[$hotCacheId]);
+		}
+
+		unset($this->loadedHandlerSegments[$cacheId]);
+		$this->clearDatabaseHandlers([$fromModuleId]);
+	}
+
+	private function clearDatabaseHandlers(array $modules): void
+	{
+		foreach ($modules as $module)
+		{
+			foreach ($this->handlers[$module] ?? [] as $type => $events)
 			{
 				foreach ($events as $i => $event)
 				{
@@ -321,7 +428,6 @@ class EventManager
 				}
 			}
 		}
-		$this->isHandlersLoaded = false;
 	}
 
 	/**
@@ -344,13 +450,16 @@ class EventManager
 
 	public function findEventHandlers($eventModuleId, $eventType, ?array $filter = null)
 	{
-		if (!$this->isHandlersLoaded)
-		{
-			$this->loadEventHandlers();
-		}
-
 		$eventModuleId = strtoupper($eventModuleId);
 		$eventType = strtoupper($eventType);
+
+		$hot = isset(self::HOT_EVENTS[$eventModuleId][$eventType]);
+		$cacheId = $this->getHandlerCacheId($eventModuleId, $hot);
+
+		if (!isset($this->loadedHandlerSegments[$cacheId]))
+		{
+			$this->loadHandlerSegment($eventModuleId, $hot);
+		}
 
 		if (!isset($this->handlers[$eventModuleId]) || !isset($this->handlers[$eventModuleId][$eventType]))
 		{
@@ -446,7 +555,13 @@ class EventManager
 				}
 				elseif (!empty($handler['TO_CLASS']) && !empty($handler['TO_METHOD']) && class_exists($handler['TO_CLASS']))
 				{
-					$callback = [$handler['TO_CLASS'], $handler['TO_METHOD']];
+					$class = $handler['TO_CLASS'];
+					$callback = [
+						is_subclass_of($class, EventHandlerInterface::class)
+							? ServiceLocator::getInstance()->make($class)
+							: $class,
+						$handler['TO_METHOD'],
+					];
 				}
 
 				if ($callback != null)

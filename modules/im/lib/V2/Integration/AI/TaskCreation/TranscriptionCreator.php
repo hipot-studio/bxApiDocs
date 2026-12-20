@@ -132,7 +132,8 @@ class TranscriptionCreator extends AbstractCreator
 			return new Result();
 		}
 
-		$context = new Context(self::MODULE_ID, self::CONTEXT_ID);
+		// 0 and not null: null would make the query belong to the user of the current hit
+		$context = new Context(self::MODULE_ID, self::CONTEXT_ID, max($userId, 0));
 		$context->setParameters([
 			'fileId' => $this->fileId,
 			'diskFileId' => $this->diskFileId,

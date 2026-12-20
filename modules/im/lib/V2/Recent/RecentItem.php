@@ -58,6 +58,15 @@ class RecentItem implements RestConvertible
 
 	public static function initByArray(array $entity): self
 	{
+		// ORM reference fields use flat aliases; callers may still supply literal relation keys.
+		if (
+			!array_key_exists('RELATION.LAST_ID', $entity)
+			&& array_key_exists('IM_MODEL_RECENT_RELATION_LAST_ID', $entity)
+		)
+		{
+			$entity['RELATION.LAST_ID'] = $entity['IM_MODEL_RECENT_RELATION_LAST_ID'];
+		}
+
 		$recentItem = new static();
 
 		// Derive dialogId/type/id from the row's own data when we have it (ITEM_TYPE + ITEM_ID present); otherwise fall

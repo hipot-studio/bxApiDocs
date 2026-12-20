@@ -379,4 +379,9 @@ class MessageTable extends Main\Entity\DataManager
 	{
 		$query->where('AUTHOR_ID', '!=', 0)->where('NOTIFY_EVENT', '!=', 'private_system');
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

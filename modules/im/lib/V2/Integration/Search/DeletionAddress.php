@@ -5,12 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Im\V2\Integration\Search;
 
 /**
- * What a deletion of the index walks: a chat, the part of a chat standing below a history boundary,
- * one post of a channel together with the comments addressed by it, or everything a user of the
- * portal ever authored.
- *
- * It carries no cursor by construction - the walk consumes what it reads - so the address alone says
- * what is left of the deletion, and a unit of work that ran out of its budget hands it over as it is.
+ * Immutable IM address captured before domain metadata disappears.
  */
 final class DeletionAddress
 {
@@ -53,46 +48,29 @@ final class DeletionAddress
 		return $chatId > 0 && $boundaryKey !== '' ? new self(self::HISTORY, $chatId, '', $boundaryKey) : null;
 	}
 
-	/**
-	 * @param array<string, mixed> $address
-	 */
-	public static function fromArray(array $address): ?self
+	/** Returns a public search filter scoped by the adapter to module im. */
+	public function toFilter(): array
 	{
-		$id = (int)($address['id'] ?? 0);
-
-		return match ((string)($address['type'] ?? ''))
+		return match ($this->type)
 		{
-			self::CHAT => self::ofChat($id),
-			self::POST => self::ofPost($id, (string)($address['postKey'] ?? '')),
-			self::AUTHOR => self::ofAuthor($id),
-			self::HISTORY => self::ofHistoryBelow($id, (string)($address['boundaryKey'] ?? '')),
-			default => null,
+			self::CHAT => ['=PARAM1' => (string)$this->id],
+			self::POST => [
+				'=PARAM1' => (string)$this->id,
+				'=PARAM2' => $this->postKey,
+			],
+			self::HISTORY => [
+				'=PARAM1' => (string)$this->id,
+				'<PARAM2' => $this->boundaryKey,
+			],
+			self::AUTHOR => [
+				'=USER_ID' => $this->id,
+				'=ENTITY_ID' => $this->id,
+				'=ENTITY_TYPE_ID' => 'im_user',
+			],
 		};
 	}
 
-	/**
-	 * @return array<string, int|string>
-	 */
-	public function toArray(): array
-	{
-		$address = ['type' => $this->type, 'id' => $this->id];
-		if ($this->postKey !== '')
-		{
-			$address['postKey'] = $this->postKey;
-		}
-
-		if ($this->boundaryKey !== '')
-		{
-			$address['boundaryKey'] = $this->boundaryKey;
-		}
-
-		return $address;
-	}
-
-	/**
-	 * Identity of the address in the queue of the walk: the same deletion queued twice is one element,
-	 * and a walk that empties the address takes off everything under it either way.
-	 */
+	/** Identity used to deduplicate anchors within one request-end deletion. */
 	public function getKey(): string
 	{
 		$key = self::KEY_PREFIX . ':' . $this->type . ':' . $this->id;

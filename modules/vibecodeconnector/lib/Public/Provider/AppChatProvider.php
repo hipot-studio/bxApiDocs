@@ -37,16 +37,24 @@ final class AppChatProvider
 			));
 		}
 
-		$decision = $this->audienceResolver->resolveAudience($item, $userIds);
-		$allowed = array_fill_keys($decision->withAccess, true);
+		return $this->filterForItem($item, $userIds);
+	}
 
-		return [
-			'userIds' => array_values(array_filter(
-				$userIds,
-				static fn (int $userId): bool => isset($allowed[$userId]),
-			)),
-			'undecidedUserIds' => $decision->undecided,
-		];
+	/**
+	 * Reads the catalog item once for both the activity check and the filter.
+	 *
+	 * @param callable(): array $loadUserIds
+	 * @return list<int>|null null when the chat has no active item; the loader is not called then
+	 */
+	public function filterRecentUserIds(int $catalogItemId, int $chatId, callable $loadUserIds): ?array
+	{
+		$item = $this->getActiveItemForChat($catalogItemId, $chatId);
+		if ($item === null)
+		{
+			return null;
+		}
+
+		return $this->filterForItem($item, $this->normalizeIds($loadUserIds()))['userIds'];
 	}
 
 	public function getOwnerId(int $catalogItemId, int $chatId): ?int
@@ -89,6 +97,20 @@ final class AppChatProvider
 	public function isCreationAllowed(string $entityType): bool
 	{
 		return $entityType !== AppChatType::ENTITY_TYPE || AppChatOrigin::isServerInitiated();
+	}
+
+	private function filterForItem(CatalogItem $item, array $userIds): array
+	{
+		$decision = $this->audienceResolver->resolveAudience($item, $userIds);
+		$allowed = array_fill_keys($decision->withAccess, true);
+
+		return [
+			'userIds' => array_values(array_filter(
+				$userIds,
+				static fn (int $userId): bool => isset($allowed[$userId]),
+			)),
+			'undecidedUserIds' => $decision->undecided,
+		];
 	}
 
 	private function getActiveItemForChat(int $catalogItemId, int $chatId): ?CatalogItem

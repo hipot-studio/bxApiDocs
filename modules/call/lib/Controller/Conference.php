@@ -109,7 +109,11 @@ class Conference extends JsonController
 			return $updatingResult->addError(new Error(Loc::getMessage('IM_CONFERENCE_EDIT_ERROR_CANT_EDIT')));
 		}
 
-		if ($conference->getOwnerId() !== (int)$this->getCurrentUser()->getId())
+		$userId = (int)$this->getCurrentUser()->getId();
+		if (
+			$conference->getOwnerId() !== $userId
+			&& !\Bitrix\Call\Conference::isPortalAdmin($userId)
+		)
 		{
 			return $updatingResult->addError(new Error(Loc::getMessage('IM_CONFERENCE_EDIT_ERROR_CANT_EDIT')));
 		}

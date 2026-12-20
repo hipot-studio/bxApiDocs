@@ -1,6 +1,7 @@
 <?php
 
 use Bitrix\Disk;
+use Bitrix\Disk\Config\Feature\OnlyOfficeSessionEndLockFlag;
 use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\Models\DocumentSessionTable;
 use Bitrix\Disk\Driver;
@@ -16,6 +17,8 @@ use Bitrix\Disk\Document\OnlyOffice;
 use Bitrix\Main\Analytics\AnalyticsEvent;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\Config\Feature;
+use Bitrix\Main\Context;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Engine\Contract\Controllerable;
 use Bitrix\Main\Engine\CurrentUser;
@@ -42,8 +45,6 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 	protected const SESSION_SHOW_IMMEDIATELY_KEY = 'disk.promoShowImmediately';
 	protected const AUTO_FORCE_RELOAD_AFTER = 300_000; // 5 minutes in ms
 
-	private const OPTION_CATEGORY_TO_CONTROL_BUTTON_WIDGET_DISPLAY = 'session-boost-in-editor';
-
 	protected User $currentUser;
 	protected OnlyOffice\Configuration $onlyOfficeConfiguration;
 	protected OnlyOffice\RestrictionManager $restrictionManager;
@@ -65,8 +66,6 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 		{
 			return false;
 		}
-
-		$this->sessionBoostService = new Disk\Integration\Baas\BaasSessionBoostService();
 
 		$serviceLocator = ServiceLocator::getInstance();
 		$this->customServerAvailabilityProvider = $serviceLocator->get(
@@ -121,6 +120,15 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 
 		/** @var Disk\Document\Models\DocumentSession $documentSession */
 		$documentSession = $this->arParams['DOCUMENT_SESSION'];
+
+		// A row terminated by revocation, or waiting for a repeated drop, is not opened again:
+		// before revocation it was deleted.
+		if ($documentSession->isTerminal())
+		{
+			$this->includeComponentTemplate('not-found');
+
+			return;
+		}
 
 		if ($this->isCustomServerUnavailable())
 		{
@@ -237,6 +245,18 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 		$this->arResult['LINK_TO_EDIT'] = $this->shortLinkOpening?->getCanonicalUrl()
 			?? $this->getLinkToEdit($documentSession)
 		;
+		$this->arResult['SESSION_END_LOCK_ENABLED'] = Feature::isEnabled(OnlyOfficeSessionEndLockFlag::class);
+		$externalLinkToReopen = $this->shortLinkOpening === null && $this->arResult['SESSION_END_LOCK_ENABLED']
+			? $this->getExternalLinkToReopen($documentSession)
+			: null
+		;
+		$this->arResult['LINK_TO_REOPEN'] = $this->shortLinkOpening?->getCanonicalUrl()
+			?? $externalLinkToReopen
+			?? $this->getLinkToReopen($documentSession)
+		;
+		// The page of a public link has no link to edit, so it is told the link itself lets the visitor edit.
+		$this->arResult['REOPEN_BY_EXTERNAL_LINK'] = $externalLinkToReopen !== null;
+		$this->arResult['CONTENT_STATUS_AT_OPEN'] = $documentInfo->getContentStatus();
 		// The entry moves only an employee by his own right; a guest of the link goes on in the mode of the link.
 		$this->arResult['SHORT_LINK'] = $this->shortLinkOpening === null ? null : [
 			'URL' => $this->shortLinkOpening->getCanonicalUrl(),
@@ -304,7 +324,7 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 			}
 		}
 
-		$this->arResult['SESSION_BOOST_OPTIONS'] = $this->getSessionBoostOptions($documentSession);
+		$this->arResult['SESSION_BOOST_OPTIONS'] = null;
 		$restrictionLocked = false;
 
 		try
@@ -362,7 +382,6 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 				self::ERROR_CODE_DOCUMENT_SERVICE_REFUSED,
 			);
 			$this->errorCollection[] = $error;
-			$this->arResult['SESSION_BOOST_OPTIONS'] = null;
 			$this->processCloudError((new Result())->addError($error), $documentSession);
 
 			return;
@@ -405,6 +424,7 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 		);
 		$this->arResult['PRESENCE_CONFIG'] = $this->buildPresenceConfig($documentSession, $openingContext);
 		$this->arResult['HEADER_COMPOSITION'] = $this->buildHeaderComposition($openingContext);
+		$this->arResult['CHAT_FILE_EDITING'] = $this->isChatFileEditing($documentSession, $configBuilder->isEditMode());
 
 		if (OnlyOffice\OnlyOfficeHandler::shouldRestrictedBySize($documentSession->getObject()->getSize()))
 		{
@@ -587,6 +607,74 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 		);
 	}
 
+	/**
+	 * The usual entry to the document: it looks for a session again, so the address names no session,
+	 * unlike the link to edit which continues the current one.
+	 */
+	protected function getLinkToReopen(Disk\Document\Models\DocumentSession $documentSession): string
+	{
+		if ($this->unifiedLinkMode || isset($this->arParams['LINK_TO_EDIT']))
+		{
+			return (string)$this->getLinkToEdit($documentSession);
+		}
+
+		$attachedObjectId = (int)$documentSession->getContext()?->getAttachedObjectId();
+		$objectParameter = $attachedObjectId > 0
+			? ['attachedObjectId' => $attachedObjectId]
+			: ['objectId' => $documentSession->getObjectId()]
+		;
+
+		$uri = (new Disk\Controller\DocumentService())->getActionUri(
+			'goToEdit',
+			['serviceCode' => OnlyOffice\OnlyOfficeHandler::getCode()] + $objectParameter,
+		);
+
+		$unifiedLinkUrl = ServiceLocator::getInstance()->get(UnifiedLinkUrl::class);
+		$uls = $unifiedLinkUrl->getUlsFromRequest(Context::getCurrent()->getRequest());
+		if ($uls !== null)
+		{
+			$unifiedLinkUrl->addUlsToUri($uri, $uls);
+		}
+
+		return (string)$uri;
+	}
+
+	/**
+	 * A visitor of a public link edits by the link, not by a right of his own, and the page is given no link
+	 * to edit, so his way back into editing is the entry of editing of that link, while it still lets him edit.
+	 * The entry checks the link again, its password included, so the address gives no more than the link does.
+	 */
+	protected function getExternalLinkToReopen(Disk\Document\Models\DocumentSession $documentSession): ?string
+	{
+		if (!($this->arParams['EXTERNAL_LINK_MODE'] ?? false))
+		{
+			return null;
+		}
+
+		$externalLink = $this->getExternalLinkOfSession($documentSession);
+		if (
+			!$externalLink
+			|| !$externalLink->allowEdit()
+			|| $externalLink->isExpired()
+			|| (int)$externalLink->getObjectId() !== (int)$documentSession->getObjectId()
+		)
+		{
+			return null;
+		}
+
+		return (string)$this->getUrlManager()->getUrlExternalLink([
+			'hash' => $externalLink->getHash(),
+			'action' => 'goToEdit',
+		]);
+	}
+
+	protected function getExternalLinkOfSession(
+		Disk\Document\Models\DocumentSession $documentSession,
+	): ?Disk\ExternalLink
+	{
+		return $documentSession->getContext()?->getExternalLink();
+	}
+
 	protected function getLinkToDownload(Disk\Document\Models\DocumentSession $documentSession)
 	{
 		if (isset($this->arParams['LINK_TO_DOWNLOAD']))
@@ -615,6 +703,27 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 		}
 
 		return $downloadUrl;
+	}
+
+	/**
+	 * A file sent to a chat lives in the folder of the chat, which every member of the chat edits, so a change
+	 * is seen by all of them and not only by the one who sent the file.
+	 */
+	protected function isChatFileEditing(Disk\Document\Models\DocumentSession $documentSession, bool $isEditMode): bool
+	{
+		if (!$isEditMode || ($this->arResult['EXTERNAL_LINK_MODE'] ?? false) === true)
+		{
+			return false;
+		}
+
+		if (!Loader::includeModule('im'))
+		{
+			return false;
+		}
+
+		$proxyType = $documentSession->getObject()?->getRealObject()?->getStorage()?->getProxyType();
+
+		return $proxyType instanceof \Bitrix\Im\Disk\ProxyType\Im;
 	}
 
 	protected function canDownloadDocument(Disk\Document\Models\DocumentSession $documentSession): bool
@@ -913,24 +1022,5 @@ class CDiskFileEditorOnlyOfficeComponent extends BaseComponent implements Contro
 		}
 
 		return Loader::includeModule('sign');
-	}
-
-	private function getSessionBoostOptions(Disk\Document\Models\DocumentSession $documentSession): ?array
-	{
-		if ($documentSession->isEdit() && $this->sessionBoostService->isAvailable())
-		{
-			$extension = (string)$documentSession->getObject()?->getExtension();
-			$completedDateTimestamp = (int)CUserOptions::GetOption(self::OPTION_CATEGORY_TO_CONTROL_BUTTON_WIDGET_DISPLAY, $extension, 0, $this->currentUser->getId());
-
-			return [
-				'shouldShowButtonWidgetInstantly' => $completedDateTimestamp === 0,
-				'optionParamsToControlButtonWidgetDisplay' => [
-					'category' => self::OPTION_CATEGORY_TO_CONTROL_BUTTON_WIDGET_DISPLAY,
-					'name' => $extension,
-				],
-			];
-		}
-
-		return null;
 	}
 }

@@ -5,6 +5,8 @@ namespace Bitrix\AI\ShareRole\Components\Grid\Row\Field\Assembler;
 use Bitrix\AI\ShareRole\Service\GridRole\Dto\ShareDto;
 use Bitrix\Main\Grid\Row\FieldAssembler;
 use Bitrix\Main\Text\Encoding;
+use Bitrix\Main\Text\HtmlFilter;
+use CUtil;
 
 class ShareRoleShareFieldAssembler extends FieldAssembler
 {
@@ -26,7 +28,10 @@ class ShareRoleShareFieldAssembler extends FieldAssembler
 		if ($totalCount > count($shares))
 		{
 			$otherSharesCount = $totalCount - 5;
-			$onClick = "BX.AI.ShareRole.Library.Controller.handleClickOnSharesCell('{$shareRoleCode}', event)";
+			$escapedRoleCode = CUtil::JSEscape($shareRoleCode);
+			$onClick = HtmlFilter::encode(
+				"BX.AI.ShareRole.Library.Controller.handleClickOnSharesCell('{$escapedRoleCode}', event)"
+			);
 			$result .= '
 				<div class="ai__role-library-grid_shares-etc-items-count" title="Показать все" onclick="'
 				. $onClick

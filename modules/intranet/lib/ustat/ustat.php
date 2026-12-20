@@ -1630,6 +1630,7 @@ class UStat
 			$query->addOrder('MYSELF', 'DESC');
 		}
 
+		$query->addOrder('USER_ID', 'ASC');
 
 		$query->setOffset($from);
 		$query->setLimit($limit);

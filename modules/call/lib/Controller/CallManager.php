@@ -2,6 +2,7 @@
 
 namespace Bitrix\Call\Controller;
 
+use Bitrix\Call\Background\JobDispatcher;
 use Bitrix\Call\CallUser;
 use Bitrix\Call\Integration\EntityType;
 use Bitrix\Im\Common;
@@ -740,7 +741,9 @@ class CallManager extends Engine\Controller
 			];
 		}
 
-		Application::getInstance()->addBackgroundJob(
+		// The batch ends up as the "missed" trail and pushes, so it goes through the dispatcher like
+		// the same batch in Call: a process without an epilogue would drop it for good.
+		JobDispatcher::getInstance()->enqueue(
 			[\Bitrix\Call\EventHandler::class, 'dispatchUserStateChangeEventsBatch'],
 			[$changes],
 			Application::JOB_PRIORITY_NORMAL,

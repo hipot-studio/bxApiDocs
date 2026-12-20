@@ -46,6 +46,8 @@ final class BoardIndexAccessResolver
 			$rows,
 		);
 
-		return $this->accessSourceConfirmer->confirm($trackedRows, $userId) !== [];
+		// A row is found by its real object, while its OBJECT_ID may name another file: the sources are
+		// bound to the board itself.
+		return $this->accessSourceConfirmer->confirm($trackedRows, $userId, $realObjectId) !== [];
 	}
 }

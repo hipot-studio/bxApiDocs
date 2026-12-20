@@ -14,6 +14,7 @@ use Bitrix\AI\Limiter\Exception\SharedMonthlyPoolLimitExceededException;
 use Bitrix\AI\Limiter\Policy\LimitPolicyMode;
 use Bitrix\AI\Limiter\Repository\BaasPackageRepository;
 use Bitrix\AI\Limiter\Repository\CounterRepository;
+use Bitrix\AI\Public\Dto\ModeSnapshot;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Type\Date;
 use RuntimeException;
@@ -34,7 +35,14 @@ class LimitControlService
 	protected BaasPackageRepository $baasPackageRepository;
 	private ?SharedMonthlyPoolService $sharedMonthlyPoolService;
 
-	public function __construct(?SharedMonthlyPoolService $sharedMonthlyPoolService = null)
+	/**
+	 * The caller pins the scoped operation snapshot, including when restoring a queued operation.
+	 * A missing snapshot preserves legacy accounting. COMPANY is accounted for by the remote quota.
+	 */
+	public function __construct(
+		?SharedMonthlyPoolService $sharedMonthlyPoolService = null,
+		private readonly ?ModeSnapshot $modeSnapshot = null,
+	)
 	{
 		$this->sharedMonthlyPoolService = $sharedMonthlyPoolService;
 	}
@@ -52,6 +60,11 @@ class LimitControlService
 	 */
 	public function commitRequest(ReserveRequest $reservedRequest): string
 	{
+		if ($this->modeSnapshot?->usesExternalQuota())
+		{
+			return '';
+		}
+
 		if ($reservedRequest->getCost() === self::FREE_COST)
 		{
 			return '';
@@ -120,6 +133,11 @@ class LimitControlService
 	public function reserveRequest(Usage $limiter, int $cost = self::DEFAULT_COST): ReserveRequest
 	{
 		$reserveRequest = new ReserveRequest(TypeLimit::PROMO, $limiter, $cost);
+		if ($this->modeSnapshot?->usesExternalQuota())
+		{
+			return $reserveRequest;
+		}
+
 		if ($cost === self::FREE_COST)
 		{
 			return $reserveRequest;
@@ -182,6 +200,11 @@ class LimitControlService
 	 */
 	public function rollbackConsumption(Usage $limiter, int $cost, string $consumptionId): void
 	{
+		if ($this->modeSnapshot?->usesExternalQuota())
+		{
+			return;
+		}
+
 		if ($cost === self::FREE_COST)
 		{
 			return;

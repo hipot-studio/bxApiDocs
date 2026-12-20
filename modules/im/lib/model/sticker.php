@@ -47,6 +47,9 @@ class StickerTable extends DataManager
 				'data_type' => 'string',
 				'required' => true,
 			],
+			'PREVIEW_FILE_ID' => [
+				'data_type' => 'integer',
+			],
 		];
 	}
 }

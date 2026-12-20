@@ -5,106 +5,117 @@ class CPage
 	public static function GetDynamicList($URL, $by = 's_date', $order = 'desc', $arFilter = [])
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$arSqlSearch = Array();
-		$from_adv = "";
-		$where_adv = "";
-		$counter = "SUM(D.COUNTER)";
-		$enter_counter = "SUM(D.ENTER_COUNTER)";
-		$exit_counter = "SUM(if(D.EXIT_COUNTER>0,D.EXIT_COUNTER,0))";
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		$arSqlSearch = [];
+		$from_adv = '';
+		$where_adv = '';
+		$counter = 'SUM(D.COUNTER)';
+		$enter_counter = 'SUM(D.ENTER_COUNTER)';
+		$exit_counter = 'SUM(CASE WHEN D.EXIT_COUNTER>0 THEN D.EXIT_COUNTER ELSE 0 END)';
 		if (is_array($arFilter))
 		{
-			if ($arFilter["ADV"] <> '')
+			if ($arFilter['ADV'] <> '')
 			{
-				$from_adv = " , b_stat_page_adv A ";
-				$where_adv = "and A.PAGE_ID = D.ID";
+				$from_adv = ' , b_stat_page_adv A ';
+				$where_adv = 'and A.PAGE_ID = D.ID';
 
-				if ($arFilter["ADV_DATA_TYPE"]=="B")
+				if ($arFilter['ADV_DATA_TYPE'] == 'B')
 				{
-					$counter = "SUM(A.COUNTER_BACK)";
-					$enter_counter = "SUM(A.ENTER_COUNTER_BACK)";
-					$exit_counter = "SUM(if(A.EXIT_COUNTER_BACK>0,A.EXIT_COUNTER_BACK,0))";
+					$counter = 'SUM(A.COUNTER_BACK)';
+					$enter_counter = 'SUM(A.ENTER_COUNTER_BACK)';
+					$exit_counter = 'SUM(CASE WHEN A.EXIT_COUNTER_BACK>0 THEN A.EXIT_COUNTER_BACK ELSE 0 END)';
 				}
-				elseif ($arFilter["ADV_DATA_TYPE"]=="P")
+				elseif ($arFilter['ADV_DATA_TYPE'] == 'P')
 				{
-					$counter = "SUM(A.COUNTER)";
-					$enter_counter = "SUM(A.ENTER_COUNTER)";
-					$exit_counter = "SUM(if(A.EXIT_COUNTER>0,A.EXIT_COUNTER,0))";
+					$counter = 'SUM(A.COUNTER)';
+					$enter_counter = 'SUM(A.ENTER_COUNTER)';
+					$exit_counter = 'SUM(CASE WHEN A.EXIT_COUNTER>0 THEN A.EXIT_COUNTER ELSE 0 END)';
 				}
 				else
 				{
-					$counter = "SUM(A.COUNTER + A.COUNTER_BACK)";
-					$enter_counter = "SUM(A.ENTER_COUNTER + A.ENTER_COUNTER_BACK)";
-					$exit_counter = "SUM(if(A.EXIT_COUNTER>0,A.EXIT_COUNTER,0) + if(A.EXIT_COUNTER_BACK>0,A.EXIT_COUNTER_BACK,0))";
+					$counter = 'SUM(A.COUNTER + A.COUNTER_BACK)';
+					$enter_counter = 'SUM(A.ENTER_COUNTER + A.ENTER_COUNTER_BACK)';
+					$exit_counter = 'SUM(CASE WHEN A.EXIT_COUNTER>0 THEN A.EXIT_COUNTER ELSE 0 END + CASE WHEN A.EXIT_COUNTER_BACK>0 THEN A.EXIT_COUNTER_BACK ELSE 0 END)';
 				}
 			}
 
 			foreach ($arFilter as $key => $val)
 			{
-				if(is_array($val))
+				if (is_array($val))
 				{
-					if(count($val) <= 0)
+					if (count($val) <= 0)
+					{
 						continue;
+					}
 				}
 				else
 				{
-					if( ((string)$val == '') || ($val === "NOT_REF") )
+					if ( ((string)$val == '') || ($val === 'NOT_REF') )
+					{
 						continue;
+					}
 				}
-				$match_value_set = array_key_exists($key."_EXACT_MATCH", $arFilter);
+				$match_value_set = array_key_exists($key . '_EXACT_MATCH', $arFilter);
 				$key = strtoupper($key);
-				switch($key)
+				switch ($key)
 				{
-					case "DATE1":
+					case 'DATE1':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "D.DATE_STAT>=".$DB->CharToDateFunction($val, "SHORT");
+						{
+							$arSqlSearch[] = 'D.DATE_STAT>=' . $DB->CharToDateFunction($val, 'SHORT');
+						}
 						break;
-					case "DATE2":
+					case 'DATE2':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "D.DATE_STAT<".$DB->CharToDateFunction($val, "SHORT")." + INTERVAL 1 DAY";
+						{
+							$arSqlSearch[] = 'D.DATE_STAT<' . $sqlHelper->addDaysToDateTime(1, $DB->CharToDateFunction($val, 'SHORT'));
+						}
 						break;
-					case "ADV":
-						$match = ($arFilter[$key."_EXACT_MATCH"]=="N" && $match_value_set) ? "Y" : "N";
-						$arSqlSearch[] = GetFilterQuery("A.ADV_ID",$val,$match);
+					case 'ADV':
+						$match = ($arFilter[$key . '_EXACT_MATCH'] == 'N' && $match_value_set) ? 'Y' : 'N';
+						$arSqlSearch[] = GetFilterQuery('A.ADV_ID', $val, $match);
 						break;
-					case "IS_DIR":
-						$arSqlSearch[] = ($val=="Y") ? "D.DIR = 'Y'" : "D.DIR = 'N'";
+					case 'IS_DIR':
+						$arSqlSearch[] = ($val == 'Y') ? "D.DIR = 'Y'" : "D.DIR = 'N'";
 						break;
 				}
 			}
 		}
 
-		if ($by == "s_date")
-			$strSqlOrder = "ORDER BY D.DATE_STAT";
+		if ($by == 's_date')
+		{
+			$strSqlOrder = 'ORDER BY D.DATE_STAT';
+		}
 		else
 		{
-			$strSqlOrder = "ORDER BY D.DATE_STAT";
+			$strSqlOrder = 'ORDER BY D.DATE_STAT';
 		}
 
-		if ($order != "asc")
+		if ($order != 'asc')
 		{
-			$strSqlOrder .= " desc ";
+			$strSqlOrder .= ' desc ';
 		}
 
 		$strSqlSearch = GetFilterSqlSearch($arSqlSearch);
-		$strSql = "
+		$strSql = '
 			SELECT
-				".$DB->DateToCharFunction("D.DATE_STAT","SHORT")." DATE_STAT,
-				DAYOFMONTH(D.DATE_STAT) DAY,
-				MONTH(D.DATE_STAT) MONTH,
-				YEAR(D.DATE_STAT) YEAR,
-				$counter COUNTER,
-				$enter_counter ENTER_COUNTER,
-				$exit_counter EXIT_COUNTER
+				' . $DB->DateToCharFunction('D.DATE_STAT', 'SHORT') . ' DATE_STAT,
+				EXTRACT(DAY FROM D.DATE_STAT) AS DAY,
+				EXTRACT(MONTH FROM D.DATE_STAT) AS MONTH,
+				EXTRACT(YEAR FROM D.DATE_STAT) AS YEAR,
+				' . $counter . ' COUNTER,
+				' . $enter_counter . ' ENTER_COUNTER,
+				' . $exit_counter . ' EXIT_COUNTER
 			FROM
 				b_stat_page D
-				$from_adv
+				' . $from_adv . '
 			WHERE
-			$strSqlSearch
-			and D.URL_HASH = '".crc32ex($URL)."'
-			$where_adv
+			' . $strSqlSearch . "
+			and D.URL_HASH = '" . crc32ex($URL) . "'
+			" . $where_adv . '
 			GROUP BY D.DATE_STAT
-			$strSqlOrder
-		";
+			' . $strSqlOrder . '
+		';
 		$res = $DB->Query($strSql);
 		return $res;
 	}
@@ -112,132 +123,152 @@ class CPage
 	public static function GetList($COUNTER_TYPE, $by = 's_counter', $order = 'desc', $arFilter = [])
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
-		if ($COUNTER_TYPE!="ENTER_COUNTER" && $COUNTER_TYPE!="EXIT_COUNTER")
-			$COUNTER_TYPE = "COUNTER";
-		$counter = "V.".$COUNTER_TYPE;
-		$where_counter = "and V.".$COUNTER_TYPE.">0";
-		$arSqlSearch = Array();
-		$arSqlSearch_h = Array();
-		$strSqlSearch_h = "";
-		$from_adv = "";
-		$where_adv = "";
+		$sqlHelper = $DB->getConnection()->getSqlHelper();
+		if ($COUNTER_TYPE != 'ENTER_COUNTER' && $COUNTER_TYPE != 'EXIT_COUNTER')
+		{
+			$COUNTER_TYPE = 'COUNTER';
+		}
+		$counter = 'V.' . $COUNTER_TYPE;
+		$where_counter = 'and V.' . $COUNTER_TYPE . '>0';
+		$arSqlSearch = [];
+		$arSqlSearch_h = [];
+		$strSqlSearch_h = '';
+		$from_adv = '';
+		$where_adv = '';
 		if (is_array($arFilter))
 		{
-			if ($arFilter["ADV"] <> '')
+			if ($arFilter['ADV'] <> '')
 			{
-				$from_adv = " , b_stat_page_adv A ";
-				$where_adv = "and A.PAGE_ID = V.ID";
+				$from_adv = ' , b_stat_page_adv A ';
+				$where_adv = 'and A.PAGE_ID = V.ID';
 
-				if ($arFilter["ADV_DATA_TYPE"]=="B")
+				if ($arFilter['ADV_DATA_TYPE'] == 'B')
 				{
-					$counter = "A.".$COUNTER_TYPE."_BACK";
-					$where_counter = "and A.".$COUNTER_TYPE."_BACK>0";
+					$counter = 'A.' . $COUNTER_TYPE . '_BACK';
+					$where_counter = 'and A.' . $COUNTER_TYPE . '_BACK>0';
 				}
-				elseif ($arFilter["ADV_DATA_TYPE"]=="S")
+				elseif ($arFilter['ADV_DATA_TYPE'] == 'S')
 				{
-					$counter = "if(A.".$COUNTER_TYPE.">0, A.".$COUNTER_TYPE.", 0) + if(A.".$COUNTER_TYPE."_BACK>0, A.".$COUNTER_TYPE."_BACK, 0)";
-					$where_counter = "and (A.".$COUNTER_TYPE."_BACK>0 or A.".$COUNTER_TYPE.">0)";
+					$counter = 'CASE WHEN A.' . $COUNTER_TYPE . '>0 THEN A.' . $COUNTER_TYPE . ' ELSE 0 END + CASE WHEN A.' . $COUNTER_TYPE . '_BACK>0 THEN A.' . $COUNTER_TYPE . '_BACK ELSE 0 END';
+					$where_counter = 'and (A.' . $COUNTER_TYPE . '_BACK>0 or A.' . $COUNTER_TYPE . '>0)';
 				}
-				elseif ($arFilter["ADV_DATA_TYPE"]=="P")
+				elseif ($arFilter['ADV_DATA_TYPE'] == 'P')
 				{
-					$counter = "A.".$COUNTER_TYPE;
-					$where_counter = "and A.".$COUNTER_TYPE.">0";
+					$counter = 'A.' . $COUNTER_TYPE;
+					$where_counter = 'and A.' . $COUNTER_TYPE . '>0';
 				}
 			}
 
 			foreach ($arFilter as $key => $val)
 			{
-				if(is_array($val))
+				if (is_array($val))
 				{
-					if(count($val) <= 0)
+					if (count($val) <= 0)
+					{
 						continue;
+					}
 				}
 				else
 				{
-					if( ((string)$val == '') || ($val === "NOT_REF") )
+					if ( ((string)$val == '') || ($val === 'NOT_REF') )
+					{
 						continue;
+					}
 				}
-				$match_value_set = array_key_exists($key."_EXACT_MATCH", $arFilter);
+				$match_value_set = array_key_exists($key . '_EXACT_MATCH', $arFilter);
 				$key = strtoupper($key);
-				switch($key)
+				switch ($key)
 				{
-					case "DATE1":
+					case 'DATE1':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "V.DATE_STAT>=".$DB->CharToDateFunction($val, "SHORT");
+						{
+							$arSqlSearch[] = 'V.DATE_STAT>=' . $DB->CharToDateFunction($val, 'SHORT');
+						}
 						break;
-					case "DATE2":
+					case 'DATE2':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "V.DATE_STAT<".$DB->CharToDateFunction($val, "SHORT")." + INTERVAL 1 DAY";
+						{
+							$arSqlSearch[] = 'V.DATE_STAT<' . $sqlHelper->addDaysToDateTime(1, $DB->CharToDateFunction($val, 'SHORT'));
+						}
 						break;
-					case "SHOW":
-					case "DIR":
-						$arSqlSearch[] = ($val=="D") ? "V.DIR='Y'" : "V.DIR='N'";
+					case 'SHOW':
+					case 'DIR':
+						$arSqlSearch[] = ($val == 'D') ? "V.DIR='Y'" : "V.DIR='N'";
 						break;
-					case "SECTION":
-					case "URL":
-						$match = ($arFilter[$key."_EXACT_MATCH"]=="Y" && $match_value_set) ? "N" : "Y";
-						$arSqlSearch[] = GetFilterQuery("V.URL",$val,$match,array("/","\\","_",".",":"));
+					case 'SECTION':
+					case 'URL':
+						$match = ($arFilter[$key . '_EXACT_MATCH'] == 'Y' && $match_value_set) ? 'N' : 'Y';
+						$arSqlSearch[] = GetFilterQuery('V.URL', $val, $match, ['/','\\','_','.',':']);
 						break;
-					case "SECTION_ID":
-					case "URL_ID":
-						$arSqlSearch[] = "(V.URL like '".$DB->ForSql($val)."' and V.URL<>'".$DB->ForSql($val)."')";
+					case 'SECTION_ID':
+					case 'URL_ID':
+						$arSqlSearch[] = "(V.URL like '" . $DB->ForSql($val) . "' and V.URL<>'" . $DB->ForSql($val) . "')";
 						break;
-					case "PAGE_404":
-					case "URL_404":
-						$arSqlSearch_h[] = ($val=="Y") ? "max(V.URL_404)='Y'" : "max(V.URL_404)='N'";
+					case 'PAGE_404':
+					case 'URL_404':
+						$arSqlSearch_h[] = ($val == 'Y') ? "max(V.URL_404)='Y'" : "max(V.URL_404)='N'";
 						break;
-					case "ADV":
-						$match = ($arFilter[$key."_EXACT_MATCH"]=="N" && $match_value_set) ? "Y" : "N";
-						$arSqlSearch[] = GetFilterQuery("A.ADV_ID",$val,$match);
+					case 'ADV':
+						$match = ($arFilter[$key . '_EXACT_MATCH'] == 'N' && $match_value_set) ? 'Y' : 'N';
+						$arSqlSearch[] = GetFilterQuery('A.ADV_ID', $val, $match);
 						break;
-					case "SITE_ID":
-						if (is_array($val)) $val = implode(" | ", $val);
-						$match = ($arFilter[$key."_EXACT_MATCH"]=="N" && $match_value_set) ? "Y" : "N";
-						$arSqlSearch[] = GetFilterQuery("V.SITE_ID", $val, $match);
+					case 'SITE_ID':
+						if (is_array($val))
+						{
+							$val = implode(' | ', $val);
+						}
+						$match = ($arFilter[$key . '_EXACT_MATCH'] == 'N' && $match_value_set) ? 'Y' : 'N';
+						$arSqlSearch[] = GetFilterQuery('V.SITE_ID', $val, $match);
 						break;
 				}
 			}
 		}
 
 		$strSqlSearch = GetFilterSqlSearch($arSqlSearch);
-		foreach($arSqlSearch_h as $sqlWhere)
-			$strSqlSearch_h .= " and (".$sqlWhere.") ";
+		foreach ($arSqlSearch_h as $sqlWhere)
+		{
+			$strSqlSearch_h .= ' and (' . $sqlWhere . ') ';
+		}
 
-		if ($by == "s_url")
-			$strSqlOrder = "ORDER BY V.URL";
-		elseif ($by == "s_counter")
-			$strSqlOrder = "ORDER BY COUNTER";
+		if ($by == 's_url')
+		{
+			$strSqlOrder = 'ORDER BY V.URL';
+		}
+		elseif ($by == 's_counter')
+		{
+			$strSqlOrder = 'ORDER BY COUNTER';
+		}
 		else
 		{
-			$strSqlOrder = "ORDER BY COUNTER desc, V.URL";
+			$strSqlOrder = 'ORDER BY COUNTER desc, V.URL';
 		}
 
-		if ($order!="asc")
+		if ($order != 'asc')
 		{
-			$strSqlOrder .= " desc ";
+			$strSqlOrder .= ' desc ';
 		}
 
-		$strSql = "
+		$strSql = '
 			SELECT
 				V.URL,
 				V.DIR,
-				V.SITE_ID,
+				max(V.SITE_ID) as SITE_ID,
 				max(V.URL_404) as URL_404,
-				sum($counter) as COUNTER
+				sum(' . $counter . ') as COUNTER
 			FROM
 				b_stat_page V
-				$from_adv
+				' . $from_adv . '
 			WHERE
-			$strSqlSearch
-			$where_adv
-			$where_counter
+			' . $strSqlSearch . '
+			' . $where_adv . '
+			' . $where_counter . "
 			GROUP BY V.URL, V.DIR
 			HAVING
 				'1'='1'
-				$strSqlSearch_h
-			$strSqlOrder
-			LIMIT ".intval(COption::GetOptionString('statistic','RECORDS_LIMIT'))."
-			";
+				" . $strSqlSearch_h . '
+			' . $strSqlOrder . '
+			LIMIT ' . intval(COption::GetOptionString('statistic', 'RECORDS_LIMIT')) . '
+			';
 
 		$res = $DB->Query($strSql);
 

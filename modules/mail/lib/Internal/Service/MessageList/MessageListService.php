@@ -9,6 +9,8 @@ use Bitrix\Mail\Helper\MailboxDirectoryHelper;
 use Bitrix\Mail\Helper\Message\Loader\MessageFilter;
 use Bitrix\Mail\Helper\Message\Loader\MessageLoader;
 use Bitrix\Mail\Internal\Service\Draft\DraftService;
+use Bitrix\Mail\Internal\Service\FolderRoleMap;
+use Bitrix\Mail\Internal\Service\FolderRoleMapReader;
 use Bitrix\Mail\Internals\MailEntityOptionsTable;
 use Bitrix\Mail\MessageView\AvatarManager;
 use Bitrix\Mail\Service\ScheduledMessage\ScheduledMessageService;
@@ -50,6 +52,7 @@ class MessageListService
 		private readonly UndoSendProjectionPolicy $undoSendPolicy = new UndoSendProjectionPolicy(),
 		private readonly int $maxPage = self::MAX_PAGE,
 		private readonly int $maxPageSize = self::MAX_PAGE_SIZE,
+		private readonly FolderRoleMapReader $folderRolesReader = new FolderRoleMapReader(),
 	)
 	{
 	}
@@ -81,19 +84,20 @@ class MessageListService
 		$dirsHelper = $mailboxHelper->getDirsHelper();
 		$filterState = $this->filterStateReader->read($context, $dirsHelper);
 
-		$items = MessageLoader::getMessageList(
-			new MessageFilter(
-				$context->getMailboxIdsForFilter(),
-				$filterState->filter,
-				true,
-				$context->listImprovementsEnabled ? $context->userId : null,
-				withAttachmentsStack: $context->listImprovementsEnabled,
-			),
-			$navigation,
+		$filter = new MessageFilter(
+			$context->getMailboxIdsForFilter(),
+			$filterState->filter,
+			true,
+			$context->listImprovementsEnabled ? $context->userId : null,
+			withAttachmentsStack: $context->listImprovementsEnabled,
 		);
+		$sectionFolderRoles = $this->readSectionFolderRoles($context);
+		$this->applyFavoritesFolderScopes($filter, $context, $sectionFolderRoles);
+
+		$items = MessageLoader::getMessageList($filter, $navigation);
 
 		return $result->setData(
-			$this->buildMessagePage($items, $navigation, $context, $filterState, $dirsHelper),
+			$this->buildMessagePage($items, $navigation, $context, $filterState, $dirsHelper, $sectionFolderRoles),
 		);
 	}
 
@@ -146,6 +150,7 @@ class MessageListService
 		ScreenContext $context,
 		FilterState $filterState,
 		MailboxDirectoryHelper $dirsHelper,
+		?FolderRoleMap $sectionFolderRoles,
 	): array
 	{
 		$pageItems = $this->getVisiblePageItems($items, $navigation);
@@ -154,6 +159,7 @@ class MessageListService
 			currentDir: $filterState->currentDir,
 			avatarConfigs: $this->loadAvatarConfigs($pageItems, $context->userId),
 			dateLastOpening: $this->readDateLastOpening($context->mailboxId),
+			labelsByMailbox: (new LabelsPresenter())->load($pageItems, $context),
 		);
 
 		$rows = [];
@@ -162,6 +168,7 @@ class MessageListService
 		$limit = $navigation->getLimit();
 		// one record for the whole page: it depends on the folder of the list, not on the letter
 		$sliderOptions = $builder->buildSliderOptions();
+		$folderRoles = $this->readFolderRoles($context, $pageItems, $sectionFolderRoles);
 
 		foreach ($items as $item)
 		{
@@ -178,7 +185,7 @@ class MessageListService
 
 			$rows[] = $builder->build(
 				$item,
-				DirectoryFlags::fromDirectory($dirsHelper->getDirByHash($item['DIR_MD5'] ?? '')),
+				$this->resolveDirectoryFlags($item, $folderRoles, $dirsHelper),
 				$sliderOptions,
 			);
 		}
@@ -196,6 +203,80 @@ class MessageListService
 			// found none; the screen cannot say which on behalf of the pages that follow it
 			'filterApplied' => $filterState->applied,
 		];
+	}
+
+	/**
+	 * The map the favorites section is scoped by: the all mail screen needs the all mail set of each
+	 * mailbox, the screen of one mailbox only its spam and trash. Passed along within the request rather
+	 * than kept by the service, which may answer for several pages.
+	 */
+	private function readSectionFolderRoles(ScreenContext $context): ?FolderRoleMap
+	{
+		if (!$context->isFavoritesSection())
+		{
+			return null;
+		}
+
+		$mailboxIds = $context->getMailboxIdsForFilter();
+
+		return $context->isAllMailMode
+			? $this->folderRolesReader->read($mailboxIds)
+			: $this->folderRolesReader->readSpamAndTrash($mailboxIds)
+		;
+	}
+
+	/**
+	 * The folders of the section are named per mailbox, since a path that holds a role in one mailbox may
+	 * be an ordinary folder of another: the all mail screen keeps the all mail set of each mailbox, the
+	 * screen of one mailbox leaves out its spam and trash.
+	 */
+	private function applyFavoritesFolderScopes(
+		MessageFilter $filter,
+		ScreenContext $context,
+		?FolderRoleMap $sectionFolderRoles,
+	): void
+	{
+		if ($sectionFolderRoles === null)
+		{
+			return;
+		}
+
+		$filter->addDirectoryScopes(...$sectionFolderRoles->favoritesScopes($context->isAllMailMode));
+	}
+
+	/**
+	 * The all mail list mixes mailboxes, and one path may be the spam of one mailbox and an ordinary
+	 * folder of another, so its rows ask the folders of their own mailboxes - read once for the page, or
+	 * taken from the map of the section, which carries the spam and the trash as well.
+	 * A list of one mailbox asks the folders of that mailbox, which its helper already holds.
+	 */
+	private function readFolderRoles(
+		ScreenContext $context,
+		array $pageItems,
+		?FolderRoleMap $sectionFolderRoles,
+	): ?FolderRoleMap
+	{
+		if (!$context->isAllMailMode || $pageItems === [])
+		{
+			return null;
+		}
+
+		return $sectionFolderRoles ?? $this->folderRolesReader->readSpamAndTrash($context->getMailboxIdsForFilter());
+	}
+
+	private function resolveDirectoryFlags(
+		array $item,
+		?FolderRoleMap $folderRoles,
+		MailboxDirectoryHelper $dirsHelper,
+	): DirectoryFlags
+	{
+		$dirMd5 = (string)($item['DIR_MD5'] ?? '');
+		if ($folderRoles !== null)
+		{
+			return DirectoryFlags::fromFolderRoles($folderRoles, (int)($item['MAILBOX_ID'] ?? 0), $dirMd5);
+		}
+
+		return DirectoryFlags::fromDirectory($dirsHelper->getDirByHash($dirMd5));
 	}
 
 	/**
@@ -284,9 +365,13 @@ class MessageListService
 		return array_slice($items, 0, $navigation->getLimit());
 	}
 
+	/**
+	 * Every page builds its own manager in the recipient mode: an outgoing row shows the shared photo of its
+	 * first recipient through a grounding message of a mailbox of the user.
+	 */
 	protected function createAvatarManager(int $userId): AvatarManager
 	{
-		return new AvatarManager($userId);
+		return new AvatarManager($userId, resolveRecipientAvatars: true);
 	}
 
 	/** The screen rewrites this stamp on every render, so rows compare against the previous opening. */

@@ -7,7 +7,9 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 
 use Bitrix\Call\Integration\AI\CallAISettings;
 use Bitrix\Call\Integration\Intranet\SyncPageRouter;
+use Bitrix\Call\Service\CallLogService;
 use Bitrix\Main\Context;
+use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\Web\Uri;
@@ -49,6 +51,8 @@ class CallSyncComponent extends CBitrixComponent
 		if ($page === SyncPageRouter::PAGE_CALLS)
 		{
 			$this->arResult['COPILOT_NAME'] = CallAISettings::getCopilotName();
+			$this->arResult['PHONE_SETTINGS'] = $this->getPhoneSettings();
+			$this->arResult['IS_GUEST'] = $this->isGuestUser();
 		}
 
 		$this->setBrowserTabTitle($title);
@@ -65,6 +69,26 @@ class CallSyncComponent extends CBitrixComponent
 		};
 
 		return (string)Loc::getMessage($titleKey);
+	}
+
+	/**
+	 * The page starts calls by phone with the settings the messenger gives its own pages; without the messenger
+	 * there is no telephony to offer.
+	 */
+	private function getPhoneSettings(): ?array
+	{
+		return Loader::includeModule('im') ? \CIMMessenger::getPhoneSettings() : null;
+	}
+
+	private function isGuestUser(): bool
+	{
+		$userId = (int)CurrentUser::get()->getId();
+		if ($userId <= 0)
+		{
+			return false;
+		}
+
+		return (new CallLogService())->isGuestUser($userId);
 	}
 
 	/**

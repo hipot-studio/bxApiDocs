@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Public\Command\Catalog\Item\Method;
 
-use Bitrix\Main\Config\Feature;
 use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
-use Bitrix\Vibecodeconnector\Internal\Config\Feature\AppApiNode;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\AccessCodes;
 use Bitrix\Vibecodeconnector\Internal\Integration\Main\PortalUserProvider;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\CatalogItemFilter;
@@ -19,6 +17,7 @@ use Bitrix\Vibecodeconnector\Internal\Service\Auth\CloudSharedVerifier;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\OpenApi\OpenApiMethodExtractor;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\OpenApi\OpenApiValueConverter;
 use Bitrix\Vibecodeconnector\Internal\Service\Catalog\Vibecode\CatalogItemApiClient;
+use Bitrix\Vibecodeconnector\Public\Service\AvailabilityService;
 
 final class CallCatalogItemMethodCommandHandler
 {
@@ -39,10 +38,10 @@ final class CallCatalogItemMethodCommandHandler
 	{
 		$result = new Result();
 
-		if (!Feature::isEnabled(AppApiNode::class))
+		if (!ServiceLocator::getInstance()->get(AvailabilityService::class)->isAppApiNodeEnabled())
 		{
 			return $result->addError(new Error(
-				'The node of the app API is disabled',
+				'The node of the app API is not supported by bizproc',
 				CallCatalogItemMethodCommand::ERROR_UNAVAILABLE,
 			));
 		}
@@ -93,6 +92,14 @@ final class CallCatalogItemMethodCommandHandler
 		}
 
 		$ownerId = $token->getUserId();
+		if ($command->apiKeyOwnerId !== $ownerId)
+		{
+			return $result->addError(new Error(
+				'The token is revoked',
+				CallCatalogItemMethodCommand::ERROR_TOKEN_REVOKED,
+			));
+		}
+
 		$isAccessible = $this->users->isActive($ownerId)
 			&& $itemRepository->exists(
 				(new CatalogItemFilter())

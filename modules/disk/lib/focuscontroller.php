@@ -56,7 +56,7 @@ final class FocusController extends Internals\Controller
 			'openFolderList' => array(
 				'method' => array('GET', 'POST'),
 				'redirect_on_auth' => true,
-				'close_session' => true,
+				'close_session' => false,
 				'check_csrf_token' => false,
 			),
 			'openTrashcanFileDetail' => array(
@@ -341,6 +341,9 @@ final class FocusController extends Internals\Controller
 			$this->errorCollection->addOne(new Error('Could not find folder', self::ERROR_COULD_NOT_READ_FILE));
 			$this->showNotFound();
 		}
+
+		// the link leads to the content of the folder, not to the results of the filter left applied in the list
+		(new FolderListOptions($folder->getStorage()))->resetFilter();
 
 		$urlManager = Driver::getInstance()->getUrlManager();
 		LocalRedirect(

@@ -21,7 +21,7 @@ final class AdminRightsGroupMemberships
 				true,
 			),
 		));
-		$result[] = ['GROUP_ID' => $employeesGroupId];
+		$result[] = ['GROUP_ID' => $employeesGroupId, 'DATE_ACTIVE_FROM' => null, 'DATE_ACTIVE_TO' => null];
 
 		return $result;
 	}

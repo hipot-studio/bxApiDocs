@@ -77,7 +77,15 @@ class Message
 		return $string;
 	}
 
-	final public static function getSelectedRecipientsForDialog($recipients = [], $updateData = false): ItemCollection
+	/**
+	 * @param bool $withSenderAvatars Show the shared photos of senders; costs lookups, so only a compose form
+	 * asks for it.
+	 */
+	final public static function getSelectedRecipientsForDialog(
+		$recipients = [],
+		$updateData = false,
+		bool $withSenderAvatars = false,
+	): ItemCollection
 	{
 		$options = [
 			'entities' => [
@@ -89,7 +97,7 @@ class Message
 
 		$dialog = new Dialog($options);
 		$provider = $dialog->getEntity(AddressBookProvider::PROVIDER_ENTITY_ID)->getProvider();
-		$provider->setPreinstalledItems($recipients, $updateData);
+		$provider->setPreinstalledItems($recipients, $updateData, $withSenderAvatars);
 		$items = $provider->getItems([]);
 		$itemCollection = new ItemCollection();
 

@@ -35,10 +35,18 @@ class SyncService
 			return $this->formatData([], $lastDate, $lastId, false);
 		}
 
-		$state = $this->readBoundary();
-		if ($this->isGap($lastDate, $state))
+		// The cached boundary only prompts an early check; a built page still needs a fresh final read.
+		$cachedBoundary = filter_var(
+			Option::getRealValue(self::MODULE_ID, LogBoundary::OPTION_NAME, ''),
+			FILTER_VALIDATE_INT
+		);
+		if ($cachedBoundary !== false && $cachedBoundary > 0 && $lastDate->getTimestamp() <= $cachedBoundary)
 		{
-			return $this->getResetResponse($lastDate, $lastId, $state);
+			$state = $this->readBoundary();
+			if ($this->isGap($lastDate, $state))
+			{
+				return $this->getResetResponse($lastDate, $lastId, $state);
+			}
 		}
 
 		$currentUserId = $this->getContext()->getUserId();
@@ -62,15 +70,22 @@ class SyncService
 	}
 
 	/**
-	 * Seam for the race test: a subclass overrides this to raise the boundary
-	 * between the two reads inside one getChangesFromDate() call.
+	 * Seam for checking the fresh boundary before a response is returned.
 	 *
 	 * @return array{boundary: ?int, dbNow: int}
 	 * @throws LogBoundaryException
 	 */
 	protected function readBoundary(): array
 	{
-		return LogBoundary::readFromPrimary();
+		$state = LogBoundary::readFromPrimary();
+		if ($state['resumePending'])
+		{
+			throw new LogBoundaryException('The sync logger resume boundary is pending');
+		}
+
+		unset($state['resumePending']);
+
+		return $state;
 	}
 
 	/**
@@ -99,15 +114,11 @@ class SyncService
 			throw new LogBoundaryException('The DB time is not newer than the log boundary');
 		}
 
-		return [
-			'navigationData' => [
-				'lastServerDate' => $lastDate,
-				'hasMore' => false,
-				'lastId' => $lastId ?? 0,
-				'resetRequired' => true,
-				'resetServerDate' => DateTime::createFromTimestamp($boundaryState['dbNow']),
-			],
-		];
+		$response = $this->formatData([], $lastDate, $lastId, false);
+		$response['navigationData']['resetRequired'] = true;
+		$response['navigationData']['resetServerDate'] = DateTime::createFromTimestamp($boundaryState['dbNow']);
+
+		return $response;
 	}
 
 	/**

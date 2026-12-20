@@ -16,6 +16,7 @@ class Analytics
 	private const ANALYTIC_PARAM_EMPLOYEE_COUNT = 'employeeCount_';
 	private const ANALYTIC_CATEGORY_REGISTRATION = 'registration';
 	private const ANALYTIC_EVENT_INVITATION = 'invitation';
+	private const ANALYTIC_EVENT_INVITE_SUBMIT = 'invite_submit';
 	private const ANALYTIC_EVENT_REGISTRATION = 'registration';
 	private const ANALYTIC_INVITATION_TYPE_EMAIL = 'email';
 	private const ANALYTIC_INVITATION_TYPE_PHONE = 'phone';
@@ -127,12 +128,34 @@ class Analytics
 		?\Bitrix\Intranet\Entity\User $invitedUser = null,
 	): void
 	{
+		$analyticData = $this->getData();
+		if (($analyticData['event'] ?? null) === self::ANALYTIC_EVENT_INVITE_SUBMIT)
+		{
+			$invitationType = $invitedUser?->getInvitedVia();
+			if (!$isSuccess || $invitationType === null)
+			{
+				return;
+			}
+
+			$event = new AnalyticsEvent(
+				event: self::ANALYTIC_EVENT_INVITE_SUBMIT,
+				tool: self::ANALYTIC_TOOL,
+				category: self::ANALYTIC_CATEGORY_INVITATION,
+			);
+			$event
+				->setSection($analyticData['source'] ?? '')
+				->setSubSection($invitationType->value)
+				->send()
+			;
+
+			return;
+		}
+
 		$event = new AnalyticsEvent(
 			event: self::ANALYTIC_EVENT_INVITATION,
 			tool: self::ANALYTIC_TOOL,
 			category: self::ANALYTIC_CATEGORY_INVITATION,
 		);
-		$analyticData = $this->getData();
 		$event
 			->setType($analyticData['type'] ?? '')
 			->setStatus($isSuccess ? 'success' : 'fail')

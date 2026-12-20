@@ -112,6 +112,63 @@ class PersonalQuotaService
 	}
 
 	/**
+	 * The owner of the personal storage being written when the verdict would have to aggregate the
+	 * used size of it, or null where the verdict counts nothing - a storage of nobody, an unapplied
+	 * restriction, an employee without a quota, a size already counted. The quota row is read anew:
+	 * a size this request counted over a row somebody else held is not in the row and is not taken
+	 * for one.
+	 *
+	 * @param Storage|null $storage Storage being written.
+	 * @return int|null
+	 */
+	public function findOwnerOfUncountedUsage(?Storage $storage): ?int
+	{
+		$ownerId = $this->findPersonalStorageOwnerId($storage);
+		if ($ownerId === null)
+		{
+			return null;
+		}
+
+		if ($this->availabilityProvider->getState(RestrictionPolicy::Quota) !== RestrictionsAvailabilityState::Applied)
+		{
+			return null;
+		}
+
+		$this->usageCounter->forget($ownerId);
+		$quota = $this->usageCounter->getUsage($ownerId);
+
+		return $quota?->getQuotaSize() !== null && $quota->getUsedSize() === null ? $ownerId : null;
+	}
+
+	/**
+	 * Counts the used size of the employee right now, so that a section judging their writes under
+	 * a lock does not, see runWithPreparedUsage().
+	 *
+	 * @param int $ownerId Owner found by findOwnerOfUncountedUsage().
+	 * @return array<int, int> The counted size by the id of the owner, empty for an owner without a quota.
+	 */
+	public function prepareUsage(int $ownerId): array
+	{
+		$usedSize = $this->usageCounter->computeNow($ownerId);
+
+		return $usedSize === null ? [] : [$ownerId => $usedSize];
+	}
+
+	/**
+	 * Judges writes inside a section that must not aggregate a used size: the quota is read anew,
+	 * and a size never counted is taken from $preparedSizes, see prepareUsage().
+	 *
+	 * @param callable $section The section; its result is returned.
+	 * @param array<int, int> $preparedSizes What prepareUsage() returned before the section.
+	 * @return mixed
+	 * @throws UsageNotReadyException When a size is asked that was not prepared.
+	 */
+	public function runWithPreparedUsage(callable $section, array $preparedSizes): mixed
+	{
+		return $this->usageCounter->runWithoutAggregation($section, $preparedSizes);
+	}
+
+	/**
 	 * Owner of the personal storage, or null for everything the quota says nothing about: a group
 	 * storage, the common one, the storage of an application.
 	 */

@@ -304,6 +304,13 @@ class CMailClientComponent extends CBitrixComponent
 			. (Feature::isReadRedesignAvailable() ? 'true' : 'false')
 			. '});</script>';
 
+		// The rule of the reading form rides the intranet bindings on every page of the portal; this load keeps it
+		// on a portal without intranet. Loaded after the intranet rules it would stand behind them, harmlessly.
+		if (Feature::isReadRedesignAvailable())
+		{
+			Main\UI\Extension::load('mail.sidepanel-bindings');
+		}
+
 		$this->includeComponentTemplate($templatePage);
 	}
 

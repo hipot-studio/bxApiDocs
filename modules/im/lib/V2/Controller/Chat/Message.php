@@ -3,7 +3,10 @@
 namespace Bitrix\Im\V2\Controller\Chat;
 
 use Bitrix\Im\V2\Analytics\MessageAnalytics;
+use Bitrix\Im\Model\ChatTable;
 use Bitrix\Im\V2\Chat;
+use Bitrix\Im\V2\Chat\Copilot\CopilotTitle;
+use Bitrix\Im\V2\Chat\Copilot\Title\PreliminaryTitleResultRegistry;
 use Bitrix\Im\V2\Controller\BaseController;
 use Bitrix\Im\V2\Controller\Filter\CheckActionAccess;
 use Bitrix\Im\V2\Controller\Filter\CheckThreadPostAccess;
@@ -27,6 +30,7 @@ use Bitrix\Im\V2\Permission\Action;
 use Bitrix\Im\V2\Reading\Reader;
 use Bitrix\Im\V2\Reading\Unreader;
 use Bitrix\Im\V2\Result;
+use Bitrix\Main\Application;
 use Bitrix\Main\Engine\AutoWire\ExactParameter;
 use Bitrix\Main\Engine\CurrentUser;
 
@@ -526,6 +530,34 @@ class Message extends BaseController
 		if (!empty($legacyFailureMap))
 		{
 			$response['legacyFailureMap'] = $legacyFailureMap;
+		}
+
+		$copilotTitle = PreliminaryTitleResultRegistry::take($chat->getChatId());
+		if ($copilotTitle !== null)
+		{
+			$pool = Application::getInstance()->getConnectionPool();
+			$pool->useMasterOnly(true);
+			try
+			{
+				$current = ChatTable::query()->setSelect(['TITLE'])->where('ID', $chat->getChatId())->fetch();
+				$title = new CopilotTitle($chat->getChatId());
+				if ($current && $current['TITLE'] === $copilotTitle && $title->isDefaultMarked() && $title->isCustom())
+				{
+					$response['copilotTitle'] = [
+						'chatId' => $chat->getChatId(),
+						'dialogId' => $chat->getDialogId(),
+						'name' => $copilotTitle,
+					];
+				}
+			}
+			catch (\Throwable)
+			{
+				// Optional title metadata must not turn a saved message into a failed send response.
+			}
+			finally
+			{
+				$pool->useMasterOnly(false);
+			}
 		}
 
 		if ($chat instanceof Chat\CommentChat)

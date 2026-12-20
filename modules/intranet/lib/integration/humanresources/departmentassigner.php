@@ -121,6 +121,7 @@ final class DepartmentAssigner
 	{
 		$roleId = HumanResources\Service\Container::getRoleHelperService()->getEmployeeRoleId();
 		$memberCollection = new HumanResources\Item\Collection\NodeMemberCollection();
+		$usersWithExistingMember = [];
 
 		foreach ($this->departmentCollection as $department)
 		{
@@ -128,6 +129,8 @@ final class DepartmentAssigner
 			{
 				if (isset($existingMemberMap[$user->getId()][$department->getId()]))
 				{
+					$usersWithExistingMember[$user->getId()] = $user;
+
 					continue;
 				}
 
@@ -147,6 +150,8 @@ final class DepartmentAssigner
 		{
 			HumanResources\Service\Container::getNodeMemberRepository()->createByCollection($memberCollection);
 		}
+
+		$this->activateMembersOfActiveUsers($usersWithExistingMember);
 	}
 
 	private function assignUserWithExistingMemberMap(
@@ -156,11 +161,14 @@ final class DepartmentAssigner
 	{
 		$roleId = HumanResources\Service\Container::getRoleHelperService()->getEmployeeRoleId();
 		$memberCollection = new HumanResources\Item\Collection\NodeMemberCollection();
+		$usersWithExistingMember = [];
 
 		foreach ($this->departmentCollection as $department)
 		{
 			if (isset($existingMemberMap[$user->getId()][$department->getId()]))
 			{
+				$usersWithExistingMember[$user->getId()] = $user;
+
 				continue;
 			}
 
@@ -179,6 +187,86 @@ final class DepartmentAssigner
 		{
 			HumanResources\Service\Container::getNodeMemberRepository()->createByCollection($memberCollection);
 		}
+
+		$this->activateMembersOfActiveUsers($usersWithExistingMember);
+	}
+
+	/**
+	 * Membership activity follows the user activity, but a membership kept since the dismissal stays
+	 * inactive when the restored user is assigned back to the same department.
+	 *
+	 * The activity of the loaded members is not checked here: the members read as arrays report
+	 * an inactive membership as active. The repository compares the stored activity itself and writes
+	 * only the memberships that change, so a user already active everywhere costs one shared read.
+	 *
+	 * @param array<int, User> $users
+	 */
+	private function activateMembersOfActiveUsers(array $users): void
+	{
+		if (empty($users))
+		{
+			return;
+		}
+
+		$nodeMemberRepository = HumanResources\Service\Container::getNodeMemberRepository();
+
+		// Can be removed later: an older humanresources has no batch method
+		if (!method_exists($nodeMemberRepository, 'setActiveByEntityTypeAndEntityIdsWithJournal'))
+		{
+			return;
+		}
+
+		$activeUserIds = $this->filterActiveUserIds($users);
+		if (empty($activeUserIds))
+		{
+			return;
+		}
+
+		$nodeMemberRepository->setActiveByEntityTypeAndEntityIdsWithJournal(
+			MemberEntityType::USER,
+			$activeUserIds,
+			true,
+		);
+	}
+
+	/**
+	 * @param array<int, User> $users
+	 * @return list<int>
+	 */
+	private function filterActiveUserIds(array $users): array
+	{
+		$activeUserIds = [];
+		$unknownUserIds = [];
+
+		foreach ($users as $userId => $user)
+		{
+			$isActive = $user->getActive();
+			if ($isActive === null)
+			{
+				$unknownUserIds[] = $userId;
+			}
+			elseif ($isActive)
+			{
+				$activeUserIds[] = $userId;
+			}
+		}
+
+		if (!empty($unknownUserIds))
+		{
+			$rows = Main\UserTable::query()
+				->setSelect(['ID'])
+				->whereIn('ID', $unknownUserIds)
+				->where('ACTIVE', true)
+				->fetchAll()
+			;
+
+			foreach ($rows as $row)
+			{
+				$activeUserIds[] = (int)$row['ID'];
+			}
+		}
+
+		return $activeUserIds;
 	}
 
 	private function getExistingMemberMap(array $userIds): array

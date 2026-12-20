@@ -2227,33 +2227,38 @@ class Imap extends Mail\Helper\Mailbox
 		$entity = \Bitrix\Mail\MailMessageUidTable::getEntity();
 		$connection = $entity->getConnection();
 
-		$where = sprintf(
-			'(%s)',
-			Main\Entity\Query::buildFilterSql(
-					$entity,
-					$this->getGenerationScope()->apply([
-						'<=INTERNALDATE' => $internalDate,
-						'=DIR_MD5'	=>	$dir->getDirMd5(),
-						'=MAILBOX_ID'	=>	$mailboxId,
-						'!=IS_OLD' => 'Y',
-					])
-				)
-			);
-
-		$connection->query(sprintf(
-			'UPDATE %s SET IS_OLD = "Y", IS_SEEN = "Y" WHERE %s LIMIT 1000',
-			$connection->getSqlHelper()->quote($entity->getDbTableName()),
-			$where
+		$filter = $this->getGenerationScope()->apply([
+			'<=INTERNALDATE' => $internalDate,
+			'=DIR_MD5' => $dir->getDirMd5(),
+			'=MAILBOX_ID' => $mailboxId,
+			'!=IS_OLD' => 'Y',
+		]);
+		$where = Main\Entity\Query::buildFilterSql($entity, $filter);
+		$tableName = $connection->getSqlHelper()->quote($entity->getDbTableName());
+		$messages = $connection->query(sprintf(
+			'SELECT ID, MAILBOX_ID FROM %s WHERE (%s) ORDER BY ID ASC, MAILBOX_ID ASC LIMIT 1000',
+			$tableName,
+			$where,
 		));
+		$messageIds = [];
+		while ($message = $messages->fetch())
+		{
+			$messageIds[] = $message['ID'];
+		}
 
-		if($connection->getAffectedRowsCount() === 0)
+		if (!$messageIds)
 		{
 			return true;
 		}
-		else
-		{
-			return false;
-		}
+
+		$connection->query(sprintf(
+			"UPDATE %s SET IS_OLD = 'Y', IS_SEEN = 'Y' WHERE (%s) AND (%s)",
+			$tableName,
+			$where,
+			Main\Entity\Query::buildFilterSql($entity, ['@ID' => $messageIds]),
+		));
+
+		return false;
 	}
 
 	/**

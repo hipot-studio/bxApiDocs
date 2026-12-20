@@ -73,11 +73,12 @@ class Member extends BaseController
 
 		$usersInChat = $chat->getRelationsByUserIds($userIds)->filterActiveMembers()->getUserIds();
 		$usersNotInChat = array_diff($userIds, $usersInChat);
+		$profileUserIds = $chat->getContext()->getUser()->isGuest() ? $usersInChat : $userIds;
 
 		return [
 			'usersInChat' => array_values($usersInChat),
 			'usersNotInChat' => array_values($usersNotInChat),
-			'users' => (new UserShortPopupItem($userIds))->toRestFormat(),
+			'users' => (new UserShortPopupItem($profileUserIds))->toRestFormat(),
 		];
 	}
 }

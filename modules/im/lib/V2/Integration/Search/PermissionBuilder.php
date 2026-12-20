@@ -30,7 +30,7 @@ class PermissionBuilder
 	private const USER_CODE_PREFIX = 'U';
 
 	/** Identifiers one read of the membership table carries, so that a large portion stays a few queries. */
-	private const READ_CHUNK = 500;
+	private const READ_CHUNK = 300;
 
 	/**
 	 * Pairs of an ancestor and a member one read of the chain carries. What the chain costs is counted
@@ -43,11 +43,18 @@ class PermissionBuilder
 	/** @var array<int, array<int, int>> membership of a chat as userId => startId */
 	private array $membershipByChatId = [];
 
+	/** @var array<int, array<int, int|null>> explicitly asked history boundaries; null means absent or denied */
+	private array $historyBoundariesByChatId = [];
+
 	/** @var array<int, array<int, int>> non-carriers the chain of a chat lets through as userId => startId */
 	private array $allowedNonCarriersByChatId = [];
 
 	/** @var array<int, int[]> ancestors a member of a chat has to belong to as well */
 	private array $ancestorsByChatId = [];
+	private bool $isRecordingSelectedReads = false;
+
+	/** @var array<string, array<int, array<int, int|bool|null>>> */
+	private array $selectedReadInputs = [];
 
 	public function __construct(
 		private readonly CodeCarrierResolver $codeCarrierResolver,
@@ -124,8 +131,10 @@ class PermissionBuilder
 	 * number, and every piece is applied and released before the next one is read.
 	 *
 	 * @param int[] $chatIds
+	 * @param array<int, Chat> $freshChats Complete fresh portion and its ancestors; an absent parent denies membership.
+	 * @param int[]|null $userIds Selected boundaries are remembered separately, never as whole membership.
 	 */
-	public function rememberMembershipOf(array $chatIds): void
+	public function rememberMembershipOf(array $chatIds, array $freshChats = [], ?array $userIds = null): void
 	{
 		$chatIds = array_values(array_diff(
 			array_unique(array_filter(array_map('intval', $chatIds), static fn (int $chatId): bool => $chatId > 0)),
@@ -136,11 +145,18 @@ class PermissionBuilder
 			return;
 		}
 
+		$userIds = $userIds === null ? null : array_values(array_unique(array_filter(
+			array_map('intval', $userIds), static fn (int $userId): bool => $userId > 0,
+		)));
 		$chatIdsByAncestor = [];
 		foreach ($chatIds as $chatId)
 		{
-			$chain = $this->ancestorsByChatId[$chatId]
-				??= $this->parentChainFilterFactory->requiredAncestorsOf($chatId)
+			$chain = $this->ancestorsByChatId[$chatId] ??= $freshChats === []
+				? $this->parentChainFilterFactory->requiredAncestorsOf($chatId)
+				: $this->parentChainFilterFactory->requiredAncestorsOfChat(
+					$freshChats[$chatId],
+					static fn (int $parentId): Chat => $freshChats[$parentId] ?? new Chat\NullChat(),
+				)
 			;
 
 			foreach ($chain as $ancestorId)
@@ -150,14 +166,33 @@ class PermissionBuilder
 		}
 
 		$membership = array_fill_keys($chatIds, []);
-		foreach ($this->readBoundariesOf($chatIds) as $chatId => $boundaries)
+		$this->isRecordingSelectedReads = $userIds !== null;
+		try
 		{
-			$membership[$chatId] = $boundaries;
+			foreach ($this->readBoundariesOf($chatIds, $userIds) as $chatId => $boundaries)
+			{
+				$membership[$chatId] = $boundaries;
+			}
+			$this->keepMembersTheChainsAllow($membership, $chatIdsByAncestor);
+		}
+		finally
+		{
+			$this->isRecordingSelectedReads = false;
 		}
 
-		$this->keepMembersTheChainsAllow($membership, $chatIdsByAncestor);
-
-		$this->membershipByChatId += $membership;
+		if ($userIds === null)
+		{
+			$this->membershipByChatId += $membership;
+		}
+		else
+		{
+			foreach ($membership as $chatId => $boundaries)
+			{
+				$this->historyBoundariesByChatId[$chatId] = $boundaries + array_fill_keys($userIds, null)
+					+ ($this->historyBoundariesByChatId[$chatId] ?? [])
+				;
+			}
+		}
 	}
 
 	/**
@@ -244,21 +279,42 @@ class PermissionBuilder
 	 * @param int[] $chatIds
 	 * @return array<int, array<int, int>> chatId => userId => startId
 	 */
-	private function readBoundariesOf(array $chatIds): array
+	private function readBoundariesOf(array $chatIds, ?array $userIds = null): array
 	{
 		$boundaries = [];
-
+		$userChunks = $userIds === null ? [null] : array_chunk($userIds, self::READ_CHUNK);
 		foreach (array_chunk($chatIds, self::READ_CHUNK) as $chunk)
 		{
-			$rows = RelationTable::query()
-				->setSelect(['CHAT_ID', 'USER_ID', 'START_ID'])
-				->whereIn('CHAT_ID', $chunk)
-				->fetchAll()
-			;
-
-			foreach ($rows as $row)
+			foreach ($userChunks as $userChunk)
 			{
-				$boundaries[(int)$row['CHAT_ID']][(int)$row['USER_ID']] = (int)$row['START_ID'];
+				$query = RelationTable::query()
+					->setSelect(['CHAT_ID', 'USER_ID', 'START_ID'])
+					->whereIn('CHAT_ID', $chunk)
+				;
+				if ($userChunk !== null)
+				{
+					$query->whereIn('USER_ID', $userChunk);
+					if ($this->isRecordingSelectedReads)
+					{
+						foreach ($chunk as $chatId)
+						{
+							$this->selectedReadInputs['boundaries'][$chatId] = array_fill_keys($userChunk, null)
+								+ ($this->selectedReadInputs['boundaries'][$chatId] ?? [])
+								;
+						}
+					}
+				}
+				$rows = $query->exec();
+				while ($row = $rows->fetch())
+				{
+					$boundaries[(int)$row['CHAT_ID']][(int)$row['USER_ID']] = (int)$row['START_ID'];
+					if ($this->isRecordingSelectedReads)
+					{
+						$this->selectedReadInputs['boundaries'][(int)$row['CHAT_ID']][(int)$row['USER_ID']] =
+							(int)$row['START_ID']
+						;
+					}
+				}
 			}
 		}
 
@@ -288,8 +344,17 @@ class PermissionBuilder
 				continue;
 			}
 
-			$asked->where(Query::filter()->where('CHAT_ID', $chatId)->whereIn('USER_ID', $userIds));
+			foreach (array_chunk($userIds, self::READ_CHUNK) as $chunk)
+			{
+				$asked->where(Query::filter()->where('CHAT_ID', $chatId)->whereIn('USER_ID', $chunk));
+			}
 			$pairs += count($userIds);
+			if ($this->isRecordingSelectedReads)
+			{
+				$this->selectedReadInputs['ancestors'][$chatId] = array_fill_keys($userIds, false)
+					+ ($this->selectedReadInputs['ancestors'][$chatId] ?? [])
+				;
+			}
 		}
 
 		if ($pairs === 0)
@@ -307,6 +372,10 @@ class PermissionBuilder
 		while ($row = $rows->fetch())
 		{
 			$members[(int)$row['CHAT_ID']][(int)$row['USER_ID']] = true;
+			if ($this->isRecordingSelectedReads)
+			{
+				$this->selectedReadInputs['ancestors'][(int)$row['CHAT_ID']][(int)$row['USER_ID']] = true;
+			}
 		}
 
 		return $members;
@@ -323,8 +392,11 @@ class PermissionBuilder
 	{
 		unset(
 			$this->membershipByChatId[$chatId],
+			$this->historyBoundariesByChatId[$chatId],
 			$this->allowedNonCarriersByChatId[$chatId],
 			$this->ancestorsByChatId[$chatId],
+			$this->selectedReadInputs['boundaries'][$chatId],
+			$this->selectedReadInputs['ancestors'][$chatId],
 		);
 		$this->codeCarrierResolver->forgetChat($chatId);
 		$this->openCodeReachResolver->forgetChat($chatId);
@@ -338,10 +410,32 @@ class PermissionBuilder
 	public function forgetAllChats(): void
 	{
 		$this->membershipByChatId = [];
+		$this->historyBoundariesByChatId = [];
 		$this->allowedNonCarriersByChatId = [];
 		$this->ancestorsByChatId = [];
+		$this->selectedReadInputs = [];
+		$this->isRecordingSelectedReads = false;
 		$this->codeCarrierResolver->forgetAllChats();
 		$this->openCodeReachResolver->forgetAllChats();
+	}
+
+	/** @return array<string, array<int, array<int, int|bool|null>>> Raw inputs of selected membership reads. */
+	public function getSelectedReadInputs(): array
+	{
+		$inputs = $this->selectedReadInputs;
+		ksort($inputs, SORT_STRING);
+		foreach ($inputs as &$chats)
+		{
+			ksort($chats, SORT_NUMERIC);
+			foreach ($chats as &$users)
+			{
+				ksort($users, SORT_NUMERIC);
+			}
+			unset($users);
+		}
+		unset($chats);
+
+		return $inputs;
 	}
 
 	/**
@@ -361,7 +455,67 @@ class PermissionBuilder
 			return [];
 		}
 
+		$chatId = $chat->getId() ?? 0;
+		if (array_key_exists($chatId, $this->membershipByChatId))
+		{
+			return array_intersect_key($this->membershipByChatId[$chatId], array_fill_keys($userIds, true));
+		}
+
+		$asked = array_fill_keys($userIds, true);
+		$remembered = $this->historyBoundariesByChatId[$chatId] ?? [];
+		if (array_diff_key($asked, $remembered) === [])
+		{
+			return array_filter(
+				array_intersect_key($remembered, $asked), static fn (?int $startId): bool => $startId !== null,
+			);
+		}
+
 		return $this->getRawRelations($chat, array_values(array_unique($userIds)));
+	}
+
+	/**
+	 * Returns personal codes that may need revocation, without current grant restrictions.
+	 *
+	 * @param Chat $chat
+	 * @param int[] $eventUserIds Users captured before their relations or access context changed.
+	 * @return string[]
+	 */
+	public function getRawCandidateCodes(Chat $chat, array $eventUserIds = []): array
+	{
+		$userIds = [];
+		foreach ($eventUserIds as $userId)
+		{
+			$userId = (int)$userId;
+			if ($userId > 0)
+			{
+				$userIds[$userId] = true;
+			}
+		}
+
+		$chatIds = [(int)$chat->getId()];
+		if ($chat instanceof Chat\CommentChat)
+		{
+			$chatIds[] = (int)$chat->getParentChatId();
+		}
+		$chatIds = array_values(array_unique(array_filter($chatIds, static fn (int $chatId): bool => $chatId > 0)));
+		if ($chatIds !== [])
+		{
+			$rows = RelationTable::query()
+				->setSelect(['USER_ID'])
+				->whereIn('CHAT_ID', $chatIds)
+				->exec()
+			;
+			while ($row = $rows->fetch())
+			{
+				$userId = (int)$row['USER_ID'];
+				if ($userId > 0)
+				{
+					$userIds[$userId] = true;
+				}
+			}
+		}
+
+		return array_map(self::buildUserCode(...), array_keys($userIds));
 	}
 
 	/**

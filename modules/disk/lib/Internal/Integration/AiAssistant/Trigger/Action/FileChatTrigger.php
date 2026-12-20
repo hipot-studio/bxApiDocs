@@ -6,6 +6,7 @@ namespace Bitrix\Disk\Internal\Integration\AiAssistant\Trigger\Action;
 
 use Bitrix\AiAssistant\Core\Dto\HintButton;
 use Bitrix\AiAssistant\Trigger\Action\BaseAction;
+use Bitrix\AiAssistant\Trigger\Dto\ChatContextDto;
 use Bitrix\AiAssistant\Trigger\Service\Dto\TriggerInitDto;
 use Bitrix\AiAssistant\Trigger\Service\Exception\InvalidRequestException;
 use Bitrix\Disk\File;
@@ -58,6 +59,12 @@ class FileChatTrigger extends BaseAction
 	public function isEntityBound(): bool
 	{
 		return true;
+	}
+
+	public function setContext(mixed $context): void
+	{
+		parent::setContext($context);
+		$this->resolvedFiles = [];
 	}
 
 	public function getSuggestedTitle(?string $entityId = null): ?string
@@ -154,7 +161,19 @@ class FileChatTrigger extends BaseAction
 		$userId ??= $this->getUserId();
 
 		return $this->resolvedFiles[$userId][$entityId]
-			??= $this->getAvailability()->requireAvailableFile((int)$entityId, $userId);
+			??= $this->getAvailability()->requireAvailableFile((int)$entityId, $userId, $this->getUniqueCode());
+	}
+
+	private function getUniqueCode(): ?string
+	{
+		if (!isset($this->context) || !$this->context instanceof ChatContextDto)
+		{
+			return null;
+		}
+
+		$uniqueCode = $this->context->contextData['uniqueCode'] ?? null;
+
+		return is_string($uniqueCode) && $uniqueCode !== '' ? $uniqueCode : null;
 	}
 
 	/**

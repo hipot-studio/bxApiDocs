@@ -754,7 +754,10 @@ class CDiskExternalLinkComponent extends DiskComponent
 				;
 				if (!$createdSession)
 				{
-					if (!empty($this->arResult['VIBEOFFICE_RETRY_EXPIRED']))
+					if (
+						isset($this->arResult['VIBEOFFICE_CLOSE_UNPROVEN'])
+						|| !empty($this->arResult['VIBEOFFICE_RETRY_EXPIRED'])
+					)
 					{
 						$this->showFileViewer(self::VIBEOFFICE_FILE_VIEWER);
 
@@ -1216,6 +1219,17 @@ class CDiskExternalLinkComponent extends DiskComponent
 			);
 			$this->arResult['VIBEOFFICE_RETRY_EXPIRED'] = $admission->getErrorCollection()
 				->getErrorByCode(Vibeoffice\PullRetryMark::ERROR_EXPIRED) !== null;
+			if ($this->shortLinkOpening !== null && $admission->getErrorCollection()->getErrorByCode(
+				Vibeoffice\HistoricalEditConfirmation::ERROR_CLOSE_UNPROVEN,
+			) !== null)
+			{
+				$navigation = Vibeoffice\OpenFailureScreen::shortLinkNavigation($this->shortLinkOpening);
+				unset($navigation['OPEN_ADMISSION_RETRY_POST']);
+				$this->arResult['VIBEOFFICE_CLOSE_UNPROVEN'] =
+					Vibeoffice\OpenFailureScreen::admissionParameters($admission, $navigation);
+				$this->arResult['PROTECTED_BY_PASSWORD'] = $this->externalLink->hasPassword();
+				$this->arResult['VALID_PASSWORD'] = $this->validatePassword();
+			}
 			$documentSession = $admission->isSuccess() ? $admission->getData()['session'] : null;
 		}
 		else

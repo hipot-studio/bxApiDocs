@@ -44,6 +44,10 @@ interface AccessSourceConfirmerInterface
 	 *     freshnessAt: DateTime,
 	 *     attachedObjectId: int|null
 	 * }> $rows one page worth of rows of the interaction set, in the order of the stream
+	 * @param int|null $realObjectId the one real object the caller asks about, or null for the rows as
+	 *        they are. A source then counts only when it stands on that object or on a file whose real
+	 *        object it is, and rows of other real objects are not confirmed; a non-positive one confirms
+	 *        nothing.
 	 * @return array<int, array{
 	 *     objectId: int,
 	 *     realObjectId: int,
@@ -51,5 +55,5 @@ interface AccessSourceConfirmerInterface
 	 *     attachedObjectId: int|null
 	 * }> the rows whose source of access is confirmed, in the order they came in
 	 */
-	public function confirm(array $rows, int $userId): array;
+	public function confirm(array $rows, int $userId, ?int $realObjectId = null): array;
 }

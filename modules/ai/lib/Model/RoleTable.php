@@ -91,8 +91,11 @@ class RoleTable extends Entity\DataManager
 			(new Entity\IntegerField('EDITOR_ID'))
 				->configureDefaultValue(0),
 
-			(new Entity\StringField('INSTRUCTION'))
-				->configureRequired(),
+			EmojiTextStorage::configure(
+				(new Entity\StringField('INSTRUCTION'))
+					->configureRequired(),
+				EmojiTextLimit::Text,
+			),
 
 			(new ArrayField('AVATAR'))
 				->configureSerializationJson()
@@ -131,9 +134,9 @@ class RoleTable extends Entity\DataManager
 
 			new Entity\DatetimeField('DATE_MODIFY'),
 
-			new Entity\StringField('DEFAULT_NAME'),
+			EmojiTextStorage::configure(new Entity\StringField('DEFAULT_NAME'), EmojiTextLimit::Varchar255),
 
-			new Entity\StringField('DEFAULT_DESCRIPTION'),
+			EmojiTextStorage::configure(new Entity\StringField('DEFAULT_DESCRIPTION'), EmojiTextLimit::Varchar255),
 
 		];
 	}

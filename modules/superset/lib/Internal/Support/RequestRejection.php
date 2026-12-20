@@ -45,7 +45,11 @@ final class RequestRejection
 
 			return $reason === null
 				? null
-				: self::create($reason, $status)->setData(['httpStatus' => $status, 'requestResult' => $requestResult])
+				: self::create($reason, $status)->setData([
+					'httpStatus' => $status,
+					'requestResult' => $requestResult,
+					'sourceError' => SupersetSourceError::fromBody($body),
+				])
 			;
 		}
 		if (!is_array($errors) || $errors === [] || in_array($status, [401, 403, 404], true))
@@ -65,7 +69,11 @@ final class RequestRejection
 			;
 
 			return self::create($queryError, $declaredStatus)
-				->setData(['httpStatus' => $declaredStatus, 'requestResult' => $requestResult])
+				->setData([
+					'httpStatus' => $declaredStatus,
+					'requestResult' => $requestResult,
+					'sourceError' => SupersetSourceError::fromBody($body),
+				])
 			;
 		}
 
@@ -86,7 +94,11 @@ final class RequestRejection
 		$message = $firstError['message'] ?? null;
 
 		return self::create(is_string($message) ? $message : null, $requestResult->getHttpStatus())
-			->setData(['httpStatus' => $requestResult->getHttpStatus(), 'requestResult' => $requestResult])
+			->setData([
+				'httpStatus' => $requestResult->getHttpStatus(),
+				'requestResult' => $requestResult,
+				'sourceError' => SupersetSourceError::fromBody($body),
+			])
 		;
 	}
 
@@ -101,7 +113,11 @@ final class RequestRejection
 		if ($known !== null)
 		{
 			// The proxy prefers requestResult over httpStatus; do not send the original 500 with a query refusal.
-			return self::create($known->getError()?->getMessage(), $known->getData()['httpStatus']);
+			return self::create(
+				$known->getError()?->getMessage(),
+				$known->getData()['httpStatus'],
+				$known->getData()['sourceError'],
+			);
 		}
 		if ($requestResult->getHttpStatus() !== HttpStatus::INTERNAL_SERVER_ERROR)
 		{
@@ -123,7 +139,9 @@ final class RequestRejection
 				$matches,
 			) === 1)
 			{
-				return self::create($matches[1], HttpStatus::UNPROCESSABLE_ENTITY);
+				return self::create(
+					$matches[1], HttpStatus::UNPROCESSABLE_ENTITY, SupersetSourceError::fromBody($body),
+				);
 			}
 		}
 
@@ -200,7 +218,7 @@ final class RequestRejection
 		return false;
 	}
 
-	public static function create(?string $message, int $httpStatus): Result
+	public static function create(?string $message, int $httpStatus, ?array $sourceError = null): Result
 	{
 		$message = trim($message ?? '');
 		if ($message === '' || mb_strlen($message) > 500 || strpbrk($message, "<\r\n") !== false)
@@ -208,6 +226,9 @@ final class RequestRejection
 			$message = self::FALLBACK_MESSAGE;
 		}
 
-		return (new Result())->addError(new Error($message, self::CODE))->setData(['httpStatus' => $httpStatus]);
+		return (new Result())->addError(new Error($message, self::CODE))->setData([
+			'httpStatus' => $httpStatus,
+			'sourceError' => $sourceError ?? SupersetSourceError::normalize(null),
+		]);
 	}
 }

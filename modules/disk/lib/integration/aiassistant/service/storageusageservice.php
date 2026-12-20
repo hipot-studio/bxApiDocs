@@ -6,6 +6,8 @@ namespace Bitrix\Disk\Integration\AiAssistant\Service;
 
 use Bitrix\AiAssistant\Exceptions\McpException;
 use Bitrix\Disk\Driver;
+use Bitrix\Disk\Folder;
+use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\Internals\VolumeTable;
 use Bitrix\Disk\Storage;
 use Bitrix\Disk\User;
@@ -111,6 +113,17 @@ final class StorageUsageService
 				fn(array $row): array => $this->projectRow($row, $usageType),
 				$rows,
 			);
+			if ($usageType === 'by_folders' && $storage !== null)
+			{
+				$uniqueCodes = $this->loadReadableFolderCodes($userId, $storage, array_column($items, 'folderId'));
+				foreach ($items as $index => $item)
+				{
+					if (isset($uniqueCodes[$item['folderId']]))
+					{
+						$items[$index]['uniqueCode'] = $uniqueCodes[$item['folderId']];
+					}
+				}
+			}
 		}
 
 		return [
@@ -304,6 +317,36 @@ final class StorageUsageService
 			'userId' => !isset($row['USER_ID']) ? null : (int)$row['USER_ID'],
 			'entityType' => $row['ENTITY_TYPE'] ?: null,
 		];
+	}
+
+	private function loadReadableFolderCodes(int $userId, Storage $storage, array $folderIds): array
+	{
+		$folderIds = array_values(array_unique(array_filter($folderIds)));
+		if (!$folderIds)
+		{
+			return [];
+		}
+
+		$folders = Folder::getModelList([
+			'filter' => [
+				'@ID' => $folderIds,
+				'=STORAGE_ID' => $storage->getId(),
+				'=TYPE' => ObjectTable::TYPE_FOLDER,
+			],
+		]);
+		$securityContext = $storage->getSecurityContext($userId);
+		$securityContext->preloadOperationsForObjects($folders);
+		$codes = [];
+		foreach ($folders as $folder)
+		{
+			$uniqueCode = $folder->getStoredUniqueCode();
+			if ($uniqueCode !== null && $folder->canRead($securityContext))
+			{
+				$codes[(int)$folder->getId()] = $uniqueCode;
+			}
+		}
+
+		return $codes;
 	}
 
 	private function buildResultMeta(

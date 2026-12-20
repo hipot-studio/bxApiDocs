@@ -51,7 +51,7 @@ foreach ($modules as $moduleId => $_)
 			{
 				if (is_a($commandClass, Command::class, true))
 				{
-					$moduleCommands[] = ServiceLocator::getInstance()->get($commandClass);
+					$moduleCommands[] = ServiceLocator::getInstance()->make($commandClass);
 				}
 			}
 

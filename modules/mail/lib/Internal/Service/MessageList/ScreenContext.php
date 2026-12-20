@@ -42,6 +42,7 @@ final class ScreenContext
 		public readonly array $filterPresets = [],
 		public readonly array $directoryMenuItems = [],
 		public readonly ?array $savedFilter = null,
+		public readonly bool $messageDeleteAllowed = false,
 	)
 	{
 	}

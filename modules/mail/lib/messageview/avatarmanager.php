@@ -6,6 +6,8 @@ use Bitrix\Mail\Helper\MailAccess;
 use Bitrix\Mail\Helper\Message;
 use Bitrix\Mail\Helper\Message\Loader\QueryBuilder;
 use Bitrix\Mail\Integration\HumanResources\ActiveEmployeeIdFilter;
+use Bitrix\Mail\Internal\Service\Sender\Avatar\RecipientSenderAvatarResolver;
+use Bitrix\Mail\Internal\Service\Sender\Avatar\SenderAddress;
 use Bitrix\Mail\Internal\Service\Sender\Avatar\SenderAvatarViewModelBuilder;
 use Bitrix\Mail\Internal\Service\User\UserAddressLookup;
 use Bitrix\Mail\Internals\MailContactTable;
@@ -22,11 +24,19 @@ class AvatarManager
 	private $currentUserId;
 	private string $messageAccessToken;
 	private \Closure $filterActiveEmployeeIds;
+	private bool $resolveRecipientAvatars;
+	private ?RecipientSenderAvatarResolver $recipientResolver;
 
+	/**
+	 * @param bool $resolveRecipientAvatars Recipients of the batch get the shared photo of their address through
+	 *                                      an accessible incoming message from it. Off - the former behavior.
+	 */
 	public function __construct(
 		$currentUserId = null,
 		string $messageAccessToken = '',
 		?\Closure $filterActiveEmployeeIds = null,
+		bool $resolveRecipientAvatars = false,
+		?RecipientSenderAvatarResolver $recipientResolver = null,
 	)
 	{
 		$this->currentUserId = $currentUserId;
@@ -34,6 +44,8 @@ class AvatarManager
 		$this->filterActiveEmployeeIds = $filterActiveEmployeeIds
 			?? static fn(array $userIds): ?array => (new ActiveEmployeeIdFilter())->filter($userIds)
 		;
+		$this->resolveRecipientAvatars = $resolveRecipientAvatars;
+		$this->recipientResolver = $recipientResolver;
 	}
 
 	public static function getAvatarKeyByString($string): ?string
@@ -72,6 +84,28 @@ class AvatarManager
 		$senderAvatarCandidates = $this->collectSenderAvatarCandidates($messages);
 		$incomingMessageIds = array_fill_keys($this->fetchIncomingMessageIds($senderAvatarCandidates), true);
 		$senderAvatarCandidates = array_intersect_key($senderAvatarCandidates, $incomingMessageIds);
+		$senderEmails = array_values(array_unique(array_column($senderAvatarCandidates, 'normalized')));
+
+		$recipientMode = $this->resolveRecipientAvatars && Feature::isSenderAvatarAvailable();
+		$recipientCandidates = $recipientMode ? $this->collectRecipientCandidates($messages) : [];
+		$settings = null;
+		$employeeEmails = $senderEmails;
+		if ($recipientMode && ($senderEmails !== [] || $recipientCandidates !== []))
+		{
+			// One read of the settings and one employee check serve the senders and the recipients together.
+			$settings = $this->fetchSenderAvatarSettings(array_values(array_unique(array_merge(
+				$senderEmails,
+				array_values($recipientCandidates),
+			))));
+			$recipientCandidates = array_filter(
+				$recipientCandidates,
+				static fn(string $normalized): bool => (int)($settings[$normalized]['RESOURCE_ID'] ?? 0) > 0,
+			);
+			$employeeEmails = array_values(array_unique(array_merge(
+				$senderEmails,
+				array_values($recipientCandidates),
+			)));
+		}
 
 		$mailContacts = $this->fetchMailContacts(array_map(
 			function ($item)
@@ -80,13 +114,11 @@ class AvatarManager
 			},
 			$mailsNames
 		));
-		$employeeAvatars = $this->fetchEmployeeAvatars(array_values(array_unique(array_column(
-			$senderAvatarCandidates,
-			'normalized',
-		))));
+		$employeeAvatars = $this->fetchEmployeeAvatars($employeeEmails);
 		if ($employeeAvatars === null)
 		{
 			$senderAvatarCandidates = [];
+			$recipientCandidates = [];
 			$employeeAvatars = [];
 		}
 		foreach ($senderAvatarCandidates as $candidate)
@@ -101,6 +133,21 @@ class AvatarManager
 				'EMAIL' => $key,
 				'IS_EMPLOYEE' => true,
 			]);
+		}
+		$employeeRecipientKeys = [];
+		foreach ($recipientCandidates as $key => $normalized)
+		{
+			$employee = $employeeAvatars[$normalized] ?? null;
+			if ($employee === null)
+			{
+				continue;
+			}
+			$mailContacts[$key] = array_merge($mailContacts[$key] ?? [], $employee, [
+				'EMAIL' => $key,
+				'IS_EMPLOYEE' => true,
+			]);
+			$employeeRecipientKeys[$key] = true;
+			unset($recipientCandidates[$key]);
 		}
 
 		$mailContacts = $this->fillFileIdColumn($mailContacts);
@@ -127,6 +174,10 @@ class AvatarManager
 					'NAME' => $data['name'],
 				];
 			}
+			if (isset($employeeRecipientKeys[$email]))
+			{
+				$mailsNames[$email]['SOURCE'] = 'employee';
+			}
 			if (isset($senderAvatarEmails[$email]))
 			{
 				$mailsNames[$email]['SOURCE'] = !empty($mailsNames[$email]['mailContact']['IS_EMPLOYEE'])
@@ -136,9 +187,272 @@ class AvatarManager
 			}
 		}
 
-		$this->appendSenderAvatars($mailsNames, $senderAvatarCandidates);
+		$batchUrls = $this->appendSenderAvatars($mailsNames, $senderAvatarCandidates, $settings);
+		if ($recipientMode)
+		{
+			$this->appendRecipientAvatars(
+				$mailsNames,
+				$messages,
+				$senderAvatarCandidates,
+				$recipientCandidates,
+				$batchUrls,
+				$settings ?? [],
+			);
+		}
 
 		return $mailsNames;
+	}
+
+	/**
+	 * Shared photos of addresses that come without letters, the way the address book of the compose form shows
+	 * them: an address gets the url through an accessible incoming letter from it, as a recipient of a letter
+	 * does. An employee keeps the profile, and an address without such a letter keeps its own avatar.
+	 *
+	 * @param string[] $emails
+	 * @return array<string, string> Normalized address => url of the shared photo.
+	 */
+	public function getSharedPhotoUrlsForAddresses(array $emails): array
+	{
+		if (!Feature::isSenderAvatarAvailable())
+		{
+			return [];
+		}
+
+		$normalizer = new EmailNormalizer();
+		$addresses = [];
+		foreach ($emails as $email)
+		{
+			$address = $normalizer->normalize((string)$email);
+			if ($address !== null)
+			{
+				$addresses[$address] = $address;
+			}
+		}
+		if ($addresses === [])
+		{
+			return [];
+		}
+
+		$settings = $this->fetchSenderAvatarSettings(array_values($addresses));
+		$withPhoto = array_values(array_filter(
+			$addresses,
+			static fn(string $address): bool => (int)($settings[$address]['RESOURCE_ID'] ?? 0) > 0,
+		));
+		if ($withPhoto === [])
+		{
+			return [];
+		}
+
+		// An employee check that cannot answer closes the shared photo, as it does in the letters.
+		$employees = $this->fetchEmployeeAvatars($withPhoto);
+		if ($employees === null)
+		{
+			return [];
+		}
+		$candidates = array_values(array_diff($withPhoto, array_keys($employees)));
+		if ($candidates === [])
+		{
+			return [];
+		}
+
+		try
+		{
+			$witnesses = $this->resolveRecipientWitnesses($candidates, [], []);
+		}
+		catch (\Throwable $exception)
+		{
+			$this->logRecipientResolutionFailure($exception);
+
+			return [];
+		}
+
+		$urls = [];
+		foreach ($candidates as $address)
+		{
+			$messageId = (int)($witnesses[$address] ?? 0);
+			if ($messageId > 0)
+			{
+				$revision = (int)($settings[$address]['REVISION'] ?? 0);
+				$urls[$address] = $this->createRecipientAvatarUrl($messageId, $revision);
+			}
+		}
+
+		return $urls;
+	}
+
+	/**
+	 * Recipients of the letters the user can open, by raw key of the address, without the own address of the
+	 * mailbox of the letter.
+	 *
+	 * @return array<string, string> Raw address => normalized address.
+	 */
+	private function collectRecipientCandidates(array $messages): array
+	{
+		$candidates = [];
+		$normalizer = new EmailNormalizer();
+		foreach ($messages as $message)
+		{
+			if ((int)($message['ID'] ?? 0) <= 0 || empty($message['__access_level']))
+			{
+				continue;
+			}
+
+			$ownEmail = $normalizer->normalize((string)($message['__email'] ?? ''));
+			foreach (['FIELD_TO', 'FIELD_CC', 'FIELD_BCC'] as $field)
+			{
+				foreach ($this->extractMailsNamesFrom((string)($message[$field] ?? '')) as $address)
+				{
+					$normalized = $normalizer->normalize($address['email']);
+					if ($normalized !== null && $normalized !== $ownEmail)
+					{
+						$candidates[$address['email']] = $normalized;
+					}
+				}
+			}
+		}
+
+		return $candidates;
+	}
+
+	/**
+	 * An address that has a url through an incoming letter of the batch keeps it; the other recipients get one
+	 * through a grounding message of a mailbox of the user. The url carries no access token: the access comes
+	 * from the mailbox, while the token belongs to the letter it was issued for.
+	 *
+	 * @param array<string, string> $recipientCandidates Raw address => normalized, with a photo, not employees.
+	 * @param array<string, string> $batchUrls Normalized address => url through an incoming letter of the batch.
+	 */
+	private function appendRecipientAvatars(
+		array &$avatarParams,
+		array $messages,
+		array $senderCandidates,
+		array $recipientCandidates,
+		array $batchUrls,
+		array $settings,
+	): void
+	{
+		$keysByEmail = [];
+		foreach ($recipientCandidates as $key => $normalized)
+		{
+			if (isset($avatarParams[$key]) && empty($avatarParams[$key]['mailContact']['IS_EMPLOYEE']))
+			{
+				$keysByEmail[$normalized][$key] = $key;
+			}
+		}
+
+		$knownWitnesses = [];
+		foreach ($senderCandidates as $messageId => $candidate)
+		{
+			$normalized = $candidate['normalized'];
+			$mailboxId = (int)$candidate['mailboxId'];
+			if (!isset($batchUrls[$normalized]) || $mailboxId <= 0)
+			{
+				continue;
+			}
+			$keysByEmail[$normalized][$candidate['key']] = $candidate['key'];
+			$knownWitnesses[$normalized][$mailboxId] = min(
+				$knownWitnesses[$normalized][$mailboxId] ?? PHP_INT_MAX,
+				(int)$messageId,
+			);
+		}
+
+		$unresolved = [];
+		foreach ($keysByEmail as $normalized => $keys)
+		{
+			if (isset($batchUrls[$normalized]))
+			{
+				$this->setAddressAvatar($avatarParams, $keys, $normalized, $batchUrls[$normalized], $settings);
+			}
+			else
+			{
+				$unresolved[] = $normalized;
+			}
+		}
+
+		if ($unresolved === [] && $knownWitnesses === [])
+		{
+			return;
+		}
+
+		$preferredMailboxIds = [];
+		foreach ($messages as $message)
+		{
+			$mailboxId = (int)($message['MAILBOX_ID'] ?? 0);
+			if ($mailboxId > 0)
+			{
+				$preferredMailboxIds[$mailboxId] = $mailboxId;
+			}
+		}
+
+		// The addresses of the batch letters go along so that their letters land in the index as grounding ones.
+		try
+		{
+			$witnesses = $this->resolveRecipientWitnesses(
+				array_values(array_unique(array_merge($unresolved, array_keys($knownWitnesses)))),
+				array_values($preferredMailboxIds),
+				$knownWitnesses,
+			);
+		}
+		catch (\Throwable $exception)
+		{
+			// The index is a best-effort side effect of a read: its failure must not fail the list or the view.
+			$this->logRecipientResolutionFailure($exception);
+
+			return;
+		}
+		foreach ($unresolved as $normalized)
+		{
+			$messageId = (int)($witnesses[$normalized] ?? 0);
+			if ($messageId <= 0)
+			{
+				continue;
+			}
+			$url = $this->createRecipientAvatarUrl($messageId, (int)($settings[$normalized]['REVISION'] ?? 0));
+			$this->setAddressAvatar($avatarParams, $keysByEmail[$normalized], $normalized, $url, $settings);
+		}
+	}
+
+	private function setAddressAvatar(
+		array &$avatarParams,
+		array $keys,
+		string $normalized,
+		string $url,
+		array $settings,
+	): void
+	{
+		$revision = (int)($settings[$normalized]['REVISION'] ?? 0);
+		foreach ($keys as $key)
+		{
+			if (!isset($avatarParams[$key]))
+			{
+				continue;
+			}
+			$avatarParams[$key]['senderAvatarByAddress'] = [
+				'SOURCE' => 'sender',
+				'IMAGE_URL' => $url,
+				'CACHE_IDENTITY' => hash('sha256', $normalized . "\0" . $revision),
+			];
+			$avatarParams[$key]['senderAvatarImageUrl'] = $url;
+		}
+	}
+
+	/**
+	 * @param string[] $emails
+	 * @param int[] $preferredMailboxIds
+	 * @param array<string, array<int, int>> $knownWitnesses
+	 * @return array<string, int> Address => grounding message id.
+	 */
+	protected function resolveRecipientWitnesses(array $emails, array $preferredMailboxIds, array $knownWitnesses): array
+	{
+		$userId = (int)($this->currentUserId ?? Main\Engine\CurrentUser::get()->getId());
+		$this->recipientResolver ??= new RecipientSenderAvatarResolver();
+
+		return $this->recipientResolver->resolve($userId, $emails, $preferredMailboxIds, $knownWitnesses);
+	}
+
+	protected function logRecipientResolutionFailure(\Throwable $exception): void
+	{
+		Main\Application::getInstance()->getExceptionHandler()->writeToLog($exception);
 	}
 
 	private function collectSenderAvatarCandidates(array $messages): array
@@ -164,7 +478,8 @@ class AvatarManager
 			}
 
 			$email = self::getAvatarKeyByString((string)($message['FIELD_FROM'] ?? ''));
-			$normalized = $email !== null ? $normalizer->normalize($email) : null;
+			// The image output reads the sender the same way; a letter from two addresses grounds no photo.
+			$normalized = $email !== null ? SenderAddress::normalize((string)$message['FIELD_FROM']) : null;
 			if (
 				$normalized === null
 				|| $normalized === $normalizer->normalize((string)($message['__email'] ?? ''))
@@ -244,7 +559,10 @@ class AvatarManager
 		return array_keys(array_filter($directions, static fn(bool $isOutcome): bool => !$isOutcome));
 	}
 
-	private function appendSenderAvatars(array &$avatarParams, array $candidates): void
+	/**
+	 * @return array<string, string> Normalized address => url of its photo through an incoming letter of the batch.
+	 */
+	private function appendSenderAvatars(array &$avatarParams, array $candidates, ?array $settings = null): array
 	{
 		foreach ($candidates as $messageId => $candidate)
 		{
@@ -256,11 +574,11 @@ class AvatarManager
 		}
 		if (empty($candidates))
 		{
-			return;
+			return [];
 		}
 
 		$emails = array_values(array_unique(array_column($candidates, 'normalized')));
-		$settings = $this->fetchSenderAvatarSettings($emails);
+		$settings ??= $this->fetchSenderAvatarSettings($emails);
 		$canManage = $this->canManageSenderAvatars();
 		$urls = $this->createSenderAvatarUrls($candidates, $settings);
 		foreach ($candidates as $messageId => $candidate)
@@ -288,9 +606,14 @@ class AvatarManager
 			if ($hasAvatar && !empty($management['url']))
 			{
 				$messageAvatar['CACHE_IDENTITY'] = hash('sha256', $candidate['normalized'] . "\0" . $revision);
+				// The address keeps the url of its incoming letter, so the same person as a recipient of
+				// another letter of the batch shows the photo through the letter that grants access to it.
+				$avatarParams[$key]['senderAvatarImageUrl'] = $management['url'];
 			}
 			$avatarParams[$key]['senderAvatarByMessageId'][$messageId] = $messageAvatar;
 		}
+
+		return $urls;
 	}
 
 	/**
@@ -551,6 +874,21 @@ class AvatarManager
 	protected function canManageSenderAvatars(): bool
 	{
 		return MailAccess::hasCurrentUserAccessToSenderAvatarManagement();
+	}
+
+	/**
+	 * The url of the photo of a recipient: the grounding message lies in a mailbox the user reads, so no access
+	 * token of the current letter is attached.
+	 */
+	protected function createRecipientAvatarUrl(int $messageId, int $revision): string
+	{
+		return Main\Engine\UrlManager::getInstance()
+			->create('mail.api.senderavatar.view', [
+				'messageId' => $messageId,
+				'revision' => $revision,
+			])
+			->getUri()
+		;
 	}
 
 	protected function createSenderAvatarUrl(int $messageId, int $revision): string

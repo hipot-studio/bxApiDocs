@@ -44,10 +44,6 @@ final class EmbedOpenPayloadBuilder
 		{
 			$fields['BX_USER_EMAIL'] = $email;
 		}
-		if ($initialPrompt !== null && trim($initialPrompt) !== '')
-		{
-			$fields['INITIAL_PROMPT'] = $initialPrompt;
-		}
 		$fields['TS'] = (string)time();
 		$fields['NONCE'] = Random::getString(32, true);
 		$fields['BX_HASH'] = $this->portalFieldsProvider->sign($fields);
@@ -67,7 +63,7 @@ final class EmbedOpenPayloadBuilder
 			EmbedView::CreateHub => 'VIBECODECONNECTOR_EMBED_FRAME_TITLE_CREATE',
 			EmbedView::ApplicationCreate => 'VIBECODECONNECTOR_EMBED_FRAME_TITLE_APPLICATION',
 			EmbedView::AgentCreate => 'VIBECODECONNECTOR_EMBED_FRAME_TITLE_AGENT',
-			EmbedView::CoworkAdmin => 'VIBECODECONNECTOR_EMBED_FRAME_TITLE_COWORK_ADMIN',
+			EmbedView::CoworkPersonal, EmbedView::CoworkAdmin => 'VIBECODECONNECTOR_EMBED_FRAME_TITLE_COWORK_ADMIN',
 		};
 
 		return (string)Loc::getMessage($code);

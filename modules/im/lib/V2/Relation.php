@@ -144,6 +144,61 @@ class Relation implements ArrayAccess, RegistryEntry, ActiveRecord, RestEntity
 		return $this->prepareFieldsDefault();
 	}
 
+	// TODO: Generalize this fast path in ActiveRecordImplementation::prepareFields():
+	// for State::ACTUAL objects, skip set()/isChanged() when the value after saveFilter
+	// strictly equals the actual value. Remove Relation::canSkipUnchangedPreparation()
+	// and RelationCollection::saveWithNewRelations(), and restore save(true) in
+	// Chat::addUsersToRelation(). Preserve custom set<Field>() and beforeSave semantics
+	// and nullable fields across all V2 trait users (Message, Chat, Relation, ...).
+	// Reuse !18407 regression tests; verify PHP 8.2 / MySQL 5.6 / PostgreSQL 11 support.
+	public function canSkipUnchangedPreparation(): bool
+	{
+		if (
+			static::class !== self::class
+			|| $this->isFake
+			|| $this->isChanged
+			|| $this->markedDrop
+			|| $this->dataObject === null
+			|| $this->dataObject->sysGetState() !== \Bitrix\Main\ORM\Objectify\State::ACTUAL
+		)
+		{
+			return false;
+		}
+
+		$actualFields = $this->dataObject->collectValues();
+		foreach (static::mirrorDataEntityFields() as $offset => $field)
+		{
+			if (isset($field['primary']) || isset($field['alias']) || ($field['skipSave'] ?? false) === true)
+			{
+				continue;
+			}
+			if (isset($field['beforeSave']) || !isset($field['field']))
+			{
+				return false;
+			}
+			if (!isset($this->{$field['field']}) && ($field['nullable'] ?? false) !== true)
+			{
+				continue;
+			}
+
+			$value = $this->{$field['field']};
+			if (isset($field['saveFilter']))
+			{
+				if ($offset !== 'REASON' || $field['saveFilter'] !== 'prepareReasonForSave')
+				{
+					return false;
+				}
+				$value = $this->prepareReasonForSave($value);
+			}
+			if (!array_key_exists($offset, $actualFields) || $value !== $actualFields[$offset])
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	public function toRestFormat(array $option = []): ?array
 	{
 		return [

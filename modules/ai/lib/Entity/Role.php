@@ -18,7 +18,7 @@ class Role extends EO_Role
 	use TranslateTrait;
 	private const UNIVERSAL_ROLE_CODE = 'copilot_assistant';
 	private const UNIVERSAL_ROLE_CIS_NAME = "BitrixGPT";
-	private const BITRIXGPT_V2_AVATAR_PATH = '/bitrix/js/aiassistant/marta/image/bitrixgpt-icon-rounded.png';
+	private const BITRIXGPT_V2_AVATAR_PATH = '/bitrix/js/aiassistant/marta/image/bitrixgpt-icon-rounded.webp';
 
 	/**
 	 * Return role name

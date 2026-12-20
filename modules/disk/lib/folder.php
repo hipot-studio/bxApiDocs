@@ -2,6 +2,7 @@
 
 namespace Bitrix\Disk;
 
+use Bitrix\Disk\Analytics\DiskAnalytics;
 use Bitrix\Disk\Internals\Error\Error;
 use Bitrix\Disk\Internals\Error\ErrorCollection;
 use Bitrix\Disk\Internals\FileHelper;
@@ -38,6 +39,7 @@ use Bitrix\Disk\Internal\Service\Sync\Journal\ChangeType;
 use Bitrix\Disk\Internal\Service\Sync\Journal\DescendantTombstonePublisher;
 use Bitrix\Disk\Internal\Service\Sync\Journal\TombstoneReason;
 use Bitrix\Disk\ProxyType\Group;
+use Bitrix\Disk\Security\DiskSecurityContext;
 use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Main\Application;
 use Bitrix\Main\ArgumentException;
@@ -65,6 +67,7 @@ class Folder extends BaseObject
 
 	const ERROR_COULD_NOT_DELETE_WITH_CODE = 'DISK_FOLDER_22001';
 	const ERROR_COULD_NOT_SAVE_FILE        = 'DISK_FOLDER_22002';
+	const ERROR_MOVE_CLOSED_DESCENDANTS    = 'DISK_FOLDER_22003';
 
 	const CODE_FOR_CREATED_FILES  = SpecificFolder::CODE_FOR_CREATED_FILES;
 	const CODE_FOR_SAVED_FILES    = SpecificFolder::CODE_FOR_SAVED_FILES;
@@ -74,6 +77,8 @@ class Folder extends BaseObject
 	private const NARROWING_OPERATIONS = ['E', 'I', 'SE', 'IN'];
 	// files whose content is judged by one query of their rows and one of their rows of b_file
 	private const CONTENT_CHECK_CHUNK_SIZE = 500;
+	// objects of the copied tree whose rights and download option are read by one batch
+	private const COPY_ACCESS_PRELOAD_BATCH_SIZE = 500;
 
 	/** @var bool */
 	protected $hasSubFolders;
@@ -226,6 +231,26 @@ class Folder extends BaseObject
 		return parent::load($filter, $with);
 	}
 
+	/**
+	 * Returns folders by ids; an id of a file is skipped like an unknown one.
+	 * @param array $ids List of ids.
+	 * @param array $with List of eager loading.
+	 * @return static[]
+	 */
+	public static function loadBatchById(array $ids, array $with = []): array
+	{
+		if (empty($ids))
+		{
+			return [];
+		}
+
+		return static::getModelList([
+			'select' => ['*'],
+			'filter' => ['@ID' => $ids, '=TYPE' => ObjectTable::TYPE_FOLDER],
+			'with' => $with,
+		]);
+	}
+
 	protected static function getClassNameModel(array $row)
 	{
 		$classNameModel = parent::getClassNameModel($row);
@@ -299,6 +324,11 @@ class Folder extends BaseObject
 		if ($formatPolicyError)
 		{
 			$this->errorCollection->add([$formatPolicyError]);
+			DiskAnalytics::sendBlockedUploadEvent(
+				(string)$formatPolicyError->getCode(),
+				(int)$data['CREATED_BY'],
+				$options,
+			);
 
 			return null;
 		}
@@ -307,6 +337,11 @@ class Folder extends BaseObject
 		if ($personalQuotaError)
 		{
 			$this->errorCollection->add([$personalQuotaError]);
+			DiskAnalytics::sendBlockedUploadEvent(
+				(string)$personalQuotaError->getCode(),
+				(int)$data['CREATED_BY'],
+				$options,
+			);
 
 			return null;
 		}
@@ -570,10 +605,9 @@ class Folder extends BaseObject
 	): BaseObject|null
 	{
 		$connection = Application::getConnection();
-		// a duplicate swallowed here (by the retry, or by the domain error of addSubFolder()) leaves an outer
-		// pgsql transaction aborted, so such an attempt runs in a transaction of its own
-		$swallowsDuplicateEntry = $generateUniqueName || $type === ObjectTable::TYPE_FOLDER;
-		$shouldUseTransaction = $swallowsDuplicateEntry && $connection->getType() === 'pgsql';
+		// a duplicate swallowed here (by the retry, or by the domain error of a file or of addSubFolder()) leaves
+		// an outer pgsql transaction aborted, so every attempt runs in a transaction of its own
+		$shouldUseTransaction = $connection->getType() === 'pgsql';
 		if ($shouldUseTransaction)
 		{
 			$connection->startTransaction();
@@ -626,6 +660,15 @@ class Folder extends BaseObject
 					$countStepsToGenerateName,
 					$auditTransaction,
 				);
+			}
+
+			// The name was weighed under the lock, yet on MySQL by the snapshot of a transaction that had read
+			// before it: a name saved meanwhile by another connection is met by the unique index alone.
+			if ($type === ObjectTable::TYPE_FILE)
+			{
+				$errorCollection[] = $this->createNonUniqueNameError();
+
+				return null;
 			}
 
 			throw $exception;
@@ -1297,10 +1340,50 @@ class Folder extends BaseObject
 		$signatureCheckOptions = $this->signatureCheckOptionsOfMove;
 		$this->signatureCheckOptionsOfMove = [];
 
+		if ($this->hasDescendantClosedFromMover((int)$movedBy))
+		{
+			$this->errorCollection[] = new Error(
+				Loc::getMessage('DISK_FOLDER_MODEL_ERROR_MOVE_CLOSED_DESCENDANTS'),
+				self::ERROR_MOVE_CLOSED_DESCENDANTS,
+			);
+
+			return null;
+		}
+
 		return $this->copyToInsideAuditTransaction($targetFolder, $movedBy, false, $auditTransaction, false, [
 			WriteOperationContext::OPTION_KEY => WriteOperationContext::StoredContentMove,
 			...$signatureCheckOptions,
 		]);
+	}
+
+	/**
+	 * The copy made by a cross-storage move gets the rights of the target, not the own rights of the
+	 * objects under the folder, and the source goes to the trash after it. So an object the one moving
+	 * may not read or download refuses the whole move: it is neither carried along nor left behind.
+	 */
+	private function hasDescendantClosedFromMover(int $movedBy): bool
+	{
+		// the system user has no rights of its own to read by
+		if ($this->isLink() || SystemUser::isSystemUserId($movedBy))
+		{
+			return false;
+		}
+
+		$securityContext = $this->getStorage()?->getSecurityContext($movedBy);
+		if (!$securityContext)
+		{
+			return true;
+		}
+
+		foreach ($this->iterateDescendantsToCopyCheckedBy($securityContext) as $item)
+		{
+			if (!$item->canRead($securityContext) || !$item->canDownload($securityContext))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -1586,7 +1669,8 @@ class Folder extends BaseObject
 		);
 		$closedObjectIds = [];
 
-		foreach ($this->iterateDescendantsToCopy() as $item)
+		// a file left behind is still asked whether it is readable, to be counted
+		foreach ($this->iterateDescendantsToCopyCheckedBy($readContext, $closedObjectIds, true) as $item)
 		{
 			if ($this->isLeftBehindOnCopy($item, $closedObjectIds, $readContext))
 			{
@@ -1698,7 +1782,7 @@ class Folder extends BaseObject
 	{
 		$size = 0;
 		$closedObjectIds = [];
-		foreach ($this->iterateDescendantsToCopy() as $item)
+		foreach ($this->iterateDescendantsToCopyCheckedBy($readContext, $closedObjectIds) as $item)
 		{
 			if ($this->isLeftBehindOnCopy($item, $closedObjectIds, $readContext))
 			{
@@ -1742,6 +1826,96 @@ class Folder extends BaseObject
 				yield $item;
 			}
 		}
+	}
+
+	/**
+	 * Same as iterateDescendantsToCopy(), but what the context asks of every object to check it is read
+	 * ahead in bounded batches instead of object by object. Only a batch is held in memory, not the tree.
+	 *
+	 * An object under a folder the caller already left behind is not checked by it, so nothing is read ahead
+	 * for it; when the caller still asks whether such files are readable, only their rights are read ahead.
+	 *
+	 * @param array<int, bool>|null $closedObjectIds Objects the caller has left behind so far, filled by it.
+	 * @return iterable<BaseObject>
+	 */
+	private function iterateDescendantsToCopyCheckedBy(
+		?SecurityContext $securityContext,
+		?array &$closedObjectIds = null,
+		bool $readsFilesLeftBehind = false,
+	): iterable
+	{
+		if (!$securityContext instanceof DiskSecurityContext)
+		{
+			yield from $this->iterateDescendantsToCopy();
+
+			return;
+		}
+
+		$batch = [];
+		// objects of the batch under a folder left behind, known before the batch is checked
+		$underClosed = [];
+		try
+		{
+			foreach ($this->iterateDescendantsToCopy() as $item)
+			{
+				$batch[] = $item;
+				$parentId = (int)$item->getParentId();
+				if (isset($closedObjectIds[$parentId]) || isset($underClosed[$parentId]))
+				{
+					$underClosed[(int)$item->getId()] = true;
+				}
+
+				if (count($batch) >= self::COPY_ACCESS_PRELOAD_BATCH_SIZE)
+				{
+					$this->preloadAccessToCopy($securityContext, $batch, $underClosed, $readsFilesLeftBehind);
+					yield from $batch;
+					$securityContext->releaseObjectsPreloadedToCheck();
+					$batch = [];
+					// the caller has marked these by now
+					$underClosed = [];
+				}
+			}
+
+			if ($batch)
+			{
+				$this->preloadAccessToCopy($securityContext, $batch, $underClosed, $readsFilesLeftBehind);
+				yield from $batch;
+			}
+		}
+		finally
+		{
+			// a walk stopped early leaves no models of its portion behind either
+			$securityContext->releaseObjectsPreloadedToCheck();
+		}
+	}
+
+	/**
+	 * @param BaseObject[] $batch
+	 * @param array<int, true> $underClosed
+	 */
+	private function preloadAccessToCopy(
+		DiskSecurityContext $securityContext,
+		array $batch,
+		array $underClosed,
+		bool $readsFilesLeftBehind,
+	): void
+	{
+		$toCheck = [];
+		$filesLeftBehind = [];
+		foreach ($batch as $item)
+		{
+			if (!isset($underClosed[(int)$item->getId()]))
+			{
+				$toCheck[] = $item;
+			}
+			elseif ($readsFilesLeftBehind && $item instanceof File)
+			{
+				$filesLeftBehind[] = $item;
+			}
+		}
+
+		$securityContext->preloadAccessForObjectsToCheck($toCheck);
+		$securityContext->preloadOperationsForObjectsToCheck($filesLeftBehind);
 	}
 
 	/**

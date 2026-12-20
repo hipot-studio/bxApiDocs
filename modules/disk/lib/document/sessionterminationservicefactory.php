@@ -48,8 +48,20 @@ class SessionTerminationServiceFactory
 	 */
 	public function createAll(): array
 	{
+		return $this->createForServices($this->getActiveObjectServices());
+	}
+
+	/**
+	 * Builds a termination service for each of the given document engines, the ones found by
+	 * self::findActiveServicesByObjectIds() for the object.
+	 *
+	 * @param DocumentService[] $activeServices
+	 * @return SessionTerminationService[]
+	 */
+	public function createForServices(array $activeServices): array
+	{
 		$services = [];
-		foreach ($this->getActiveObjectServices() as $service)
+		foreach ($activeServices as $service)
 		{
 			$terminationService = $this->createForService($service);
 			if ($terminationService instanceof NullSessionTerminationService)
@@ -117,6 +129,45 @@ class SessionTerminationServiceFactory
 		}
 
 		return array_values($services);
+	}
+
+	/**
+	 * The engines of the active sessions of many objects by one query, the way createAll() finds them for one:
+	 * an object without such a session is not in the result.
+	 *
+	 * @param int[] $objectIds
+	 * @return array<int, DocumentService[]> distinct services by the id of the object
+	 */
+	public static function findActiveServicesByObjectIds(array $objectIds): array
+	{
+		$objectIds = array_values(array_unique(array_map('intval', $objectIds)));
+		if ($objectIds === [])
+		{
+			return [];
+		}
+
+		$rows = DocumentSessionTable::getList([
+			'select' => ['OBJECT_ID', 'SERVICE'],
+			'filter' => [
+				'@OBJECT_ID' => $objectIds,
+				'@STATUS' => [DocumentSession::STATUS_ACTIVE, DocumentSession::STATUS_DROP_PENDING],
+			],
+			'group' => ['OBJECT_ID', 'SERVICE'],
+		]);
+
+		$services = [];
+		foreach ($rows as $row)
+		{
+			$service = DocumentService::tryFrom((string)($row['SERVICE'] ?? ''));
+			if ($service === null)
+			{
+				continue;
+			}
+
+			$services[(int)$row['OBJECT_ID']][$service->value] = $service;
+		}
+
+		return array_map('array_values', $services);
 	}
 
 	private function getOnlyOfficeService(): SessionTerminationService

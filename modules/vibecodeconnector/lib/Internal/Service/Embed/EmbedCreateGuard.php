@@ -7,6 +7,7 @@ namespace Bitrix\Vibecodeconnector\Internal\Service\Embed;
 use Bitrix\Main\Engine\CurrentUser;
 use Bitrix\Main\Loader;
 use Bitrix\Vibecodeconnector\Internal\Integration\Bitrix24\VibecodeAvailabilityPolicy;
+use Bitrix\Vibecodeconnector\Internal\Integration\Main\MainPortalFieldsProvider;
 use Bitrix\Vibecodeconnector\Internal\Service\User\UserAttributesResolver;
 use Bitrix\Vibecodeconnector\Public\Service\AvailabilityService;
 
@@ -15,10 +16,14 @@ final class EmbedCreateGuard
 	public const ERROR_ACCESS_DENIED = 'ACCESS_DENIED';
 	public const ERROR_FEATURE_NOT_AVAILABLE = 'FEATURE_NOT_AVAILABLE';
 
+	// License regions where VibeCode has top-up prices
+	private const COWORK_ADMIN_REGIONS = ['ru', 'kz', 'uz'];
+
 	public function __construct(
 		private readonly AvailabilityService $availabilityService = new AvailabilityService(),
 		private readonly VibecodeAvailabilityPolicy $vibecodeAvailabilityPolicy = new VibecodeAvailabilityPolicy(),
 		private readonly UserAttributesResolver $userAttributes = new UserAttributesResolver(),
+		private readonly MainPortalFieldsProvider $portalFields = new MainPortalFieldsProvider(),
 	) {
 	}
 
@@ -31,7 +36,17 @@ final class EmbedCreateGuard
 
 		if ($view === EmbedView::CoworkAdmin)
 		{
+			if (!in_array($this->portalFields->getLicenseRegion(), self::COWORK_ADMIN_REGIONS, true))
+			{
+				return self::ERROR_FEATURE_NOT_AVAILABLE;
+			}
+
 			return $this->isAdmin($userId) ? null : self::ERROR_ACCESS_DENIED;
+		}
+
+		if ($view === EmbedView::CoworkPersonal)
+		{
+			return null;
 		}
 
 		if ($this->vibecodeAvailabilityPolicy->getAvailability() === false)

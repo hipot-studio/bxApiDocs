@@ -236,11 +236,7 @@ class LocalDocumentController extends Internals\Controller
 
 	protected function processActionDownload()
 	{
-		// The action "show" shares this method but stays on the right to read: it only shows the file.
-		if ($this->realActionName !== 'show')
-		{
-			$this->checkDownloadPermissions();
-		}
+		$this->checkDownloadPermissions();
 
 		if ($this->isSpecificVersion())
 		{

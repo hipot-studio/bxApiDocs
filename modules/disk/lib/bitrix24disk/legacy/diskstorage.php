@@ -2,6 +2,7 @@
 
 namespace Bitrix\Disk\Bitrix24Disk\Legacy;
 
+use Bitrix\Disk\Analytics\DiskAnalytics;
 use Bitrix\Disk\Bitrix24Disk\PageState;
 use Bitrix\Disk\Bitrix24Disk\TmpFile;
 use Bitrix\Disk\Configuration;
@@ -773,6 +774,7 @@ class DiskStorage extends AbstractStorage
 			if($formatPolicyError)
 			{
 				$this->errorCollection->add(array($formatPolicyError));
+				DiskAnalytics::sendBlockedUploadEvent((string)$formatPolicyError->getCode(), (int)$this->userId);
 
 				return array();
 			}
@@ -788,6 +790,7 @@ class DiskStorage extends AbstractStorage
 				if($personalQuotaError)
 				{
 					$this->errorCollection->add(array($personalQuotaError));
+					DiskAnalytics::sendBlockedUploadEvent((string)$personalQuotaError->getCode(), (int)$this->userId);
 
 					return array();
 				}
@@ -1000,6 +1003,22 @@ class DiskStorage extends AbstractStorage
 	 * @return array|bool
 	 * @throws AccessDeniedException
 	 */
+	/**
+	 * The temporary file of a cloud upload is named by the request, the version takes the name of the file on the disk.
+	 */
+	private function buildCloudVersionUpload(File $file, TmpFile $tmpFile): array
+	{
+		return array(
+			'name' => $file->getName(),
+			'tmp_name' => $tmpFile->getAbsolutePath(),
+			'type' => $tmpFile->getContentType(),
+			'width' => $tmpFile->getWidth(),
+			'height' => $tmpFile->getHeight(),
+			'size' => $tmpFile->getSize(),
+			'MODULE_ID' => Driver::INTERNAL_MODULE_ID,
+		);
+	}
+
 	public function updateFile($name, $targetElementId, TmpFile $tmpFile, array $data = array())
 	{
 		$this->addShutdownTask(function() use($tmpFile){
@@ -1022,15 +1041,7 @@ class DiskStorage extends AbstractStorage
 		if($tmpFile->isCloud() && $tmpFile->getContentType())
 		{
 
-			$uploadedFile = array(
-				'name' => $tmpFile->getFilename(),
-				'tmp_name' => $tmpFile->getAbsolutePath(),
-				'type' => $tmpFile->getContentType(),
-				'width' => $tmpFile->getWidth(),
-				'height' => $tmpFile->getHeight(),
-				'size' => $tmpFile->getSize(),
-				'MODULE_ID' => Driver::INTERNAL_MODULE_ID,
-			);
+			$uploadedFile = $this->buildCloudVersionUpload($file, $tmpFile);
 
 			// The bytes are still in the temporary file of the upload, so the format is judged here
 			// and the mark left in $options keeps the write node away from the stored content.
@@ -1044,6 +1055,7 @@ class DiskStorage extends AbstractStorage
 			if($formatPolicyError)
 			{
 				$this->errorCollection->add(array($formatPolicyError));
+				DiskAnalytics::sendBlockedUploadEvent((string)$formatPolicyError->getCode(), (int)$this->userId);
 
 				return false;
 			}
@@ -1056,6 +1068,7 @@ class DiskStorage extends AbstractStorage
 				if($personalQuotaError)
 				{
 					$this->errorCollection->add(array($personalQuotaError));
+					DiskAnalytics::sendBlockedUploadEvent((string)$personalQuotaError->getCode(), (int)$this->userId);
 
 					return false;
 				}

@@ -6,6 +6,7 @@ namespace Bitrix\Vibecodeconnector\Internal\Service\AiLimits;
 
 use Bitrix\Main\Application;
 use Bitrix\Main\Data\Cache;
+use Bitrix\Main\Type\DateTime;
 
 /**
  * Shared cache of the AI limits answers of the Vibecode platform.
@@ -19,27 +20,25 @@ use Bitrix\Main\Data\Cache;
  */
 class AiLimitsCache
 {
+	public const UNAVAILABLE = ['availability' => 'unavailable', 'actualAt' => null, 'version' => null, 'payload' => null];
 	public const TTL = 300;
 	public const DIR = '/vibecodeconnector/ai_limits/';
 	public const MAX_PAUSE_SECONDS = 3600;
 
-	private const ENTRY_PREFIX = 'entry_';
+	private const SNAPSHOT_PREFIX = 'snapshot_';
 	private const FLOOR_PREFIX = 'floor_';
 	private const PAUSE_PREFIX = 'pause_';
 	private const LOCK_PREFIX = 'vibecodeconnector.ai_limits.';
 	private const DROP_LOCK_TIMEOUT = 2;
-	// A floor outlives any entry written while it was raised: a late write lands at most one request
-	// after the push, so its entry expires before the floor that hides it.
-	private const FLOOR_TTL = 2 * self::TTL;
-
-	private readonly \Closure $clock;
+	// Invalidation markers must outlive every historical percentage they can revoke.
+	private const MARKER_TTL = AiLimitsLastSuccessStore::TTL;
+	private const REQUEST_TTL = 2 * self::TTL;
 
 	public function __construct(
 		private readonly string $dir = self::DIR,
-		?\Closure $clock = null,
+		private readonly ?DateTime $now = null,
 	)
 	{
-		$this->clock = $clock ?? static fn (): \DateTimeImmutable => new \DateTimeImmutable();
 	}
 
 	public static function portalKey(): string
@@ -52,28 +51,84 @@ class AiLimitsCache
 		return 'user_' . $userId;
 	}
 
-	public function readPortal(\DateTimeImmutable $now): ?array
+	public function portalRequestToken(): array
 	{
-		return $this->readFresh(self::portalKey(), $now);
+		return $this->requestToken(self::portalKey());
 	}
 
-	public function readUser(int $userId, \DateTimeImmutable $now): ?array
+	public function isPortalRequestCurrent(array $requestToken): bool
 	{
-		return $this->readFresh(self::userKey($userId), $now);
+		return $this->requestIsCurrent(self::portalKey(), $requestToken);
 	}
 
-	public function writePortal(array $data): bool
+	public function userRequestToken(int $userId): array
 	{
-		return $this->writeVersioned(self::portalKey(), $data, $data['version'] ?? null);
+		return $this->requestToken(self::userKey($userId));
 	}
 
-	public function writeUser(int $userId, array $user, int $version): bool
+	private function requestToken(string $key): array
 	{
-		return $this->writeVersioned(self::userKey($userId), $user, $version);
+		return [
+			'generation' => $this->generation($key),
+			'startedAt' => $this->timestamp(),
+		];
+	}
+
+	public function invalidatePortal(): void
+	{
+		(new AiLimitsUsageCache($this, $this->dir . 'usage/'))->invalidate();
+		$this->invalidate(self::portalKey());
+	}
+
+	public function invalidateUser(int $userId): void
+	{
+		if ($userId <= 0)
+		{
+			return;
+		}
+		$this->invalidate(self::userKey($userId));
+	}
+
+	private function invalidate(string $key): void
+	{
+		$locked = $this->lockKey($key, self::DROP_LOCK_TIMEOUT);
+		try
+		{
+			// Fence late current stores even if the lock timed out; historical success may still complete.
+			$this->store('generation_' . $key, [
+				'value' => bin2hex(random_bytes(16)), 'resetAt' => $this->timestamp(),
+				'version' => $this->getLastSuccess($key)['version'] ?? null,
+				'expiresAt' => $this->timestamp() + self::MARKER_TTL,
+			], self::MARKER_TTL);
+			Cache::createInstance()->clean(self::SNAPSHOT_PREFIX . $key, $this->dir);
+		}
+		finally
+		{
+			if ($locked)
+			{
+				$this->unlockKey($key);
+			}
+		}
+	}
+
+	private function generation(string $key): string
+	{
+		return $this->load('generation_' . $key, self::MARKER_TTL, $this->timestamp())['value'] ?? '';
+	}
+
+	private function requestIsCurrent(string $key, ?array $requestToken): bool
+	{
+		// Expired captures fail closed even after an initially empty generation marker expires.
+		return $requestToken === null || (
+			is_int($requestToken['startedAt'] ?? null)
+			&& $this->timestamp() - $requestToken['startedAt'] < self::REQUEST_TTL
+			&& ($requestToken['generation'] ?? null) === $this->generation($key)
+		);
 	}
 
 	public function dropPortal(int $pushVersion): void
 	{
+		(new AiLimitsUsageCache($this, $this->dir . 'usage/'))->invalidate();
 		$this->drop(self::portalKey(), $pushVersion);
 	}
 
@@ -101,77 +156,388 @@ class AiLimitsCache
 
 	public function isPaused(string $key): bool
 	{
-		return $this->load(self::PAUSE_PREFIX . $key, self::MAX_PAUSE_SECONDS, $this->timestamp()) !== null;
+		return $this->remainingPauseSeconds($key) !== null;
 	}
 
-	private function readFresh(string $key, \DateTimeImmutable $now): ?array
+	public function remainingPauseSeconds(string $key): ?int
 	{
-		$timestamp = $now->getTimestamp();
-		$entry = $this->load(self::ENTRY_PREFIX . $key, self::TTL, $timestamp);
-		if ($entry === null || !is_array($entry['payload'] ?? null))
-		{
-			return null;
-		}
+		$now = $this->timestamp();
+		$entry = $this->load(self::PAUSE_PREFIX . $key, self::MAX_PAUSE_SECONDS, $now);
 
-		// The floor check of a write is not atomic with a push: a write that passed it may land after
-		// the push, so an entry below the floor is treated as absent.
-		if ((int)($entry['version'] ?? 0) < $this->floor($key, $timestamp))
-		{
-			return null;
-		}
-
-		$nextResetAt = $this->parseMoment($entry['payload']['nextResetAt'] ?? null);
-		if ($nextResetAt !== null && $nextResetAt <= $now)
-		{
-			return null;
-		}
-
-		return $entry['payload'];
+		return $entry === null ? null : $entry['expiresAt'] - $now;
 	}
 
-	private function writeVersioned(string $key, array $payload, mixed $version): bool
+	public function shouldRefresh(string $key, array $snapshot, bool $force = false): bool
 	{
-		if (!is_int($version))
+		if ($force)
+		{
+			return !$this->isPaused($key);
+		}
+
+		if ($snapshot['availability'] === 'fresh' || $this->isPaused($key))
 		{
 			return false;
 		}
 
-		// Another writer holds the key: skip caching instead of waiting, the caller still gets its answer.
-		if (!$this->lockKey($key))
+		// Cache a platform-reported outage for the normal poll interval.
+		$current = $this->load(self::SNAPSHOT_PREFIX . $key, self::TTL, $this->timestamp());
+
+		return !($current['windowsUnavailable'] ?? false)
+			|| $current['generation'] !== $this->generation($key)
+			|| !$this->isVersionCurrent($key, $current['version']);
+	}
+
+	public function isVersionCurrent(string $scopeKey, int $version): bool
+	{
+		$now = $this->timestamp();
+		$current = $this->load(self::SNAPSHOT_PREFIX . $scopeKey, self::TTL, $now);
+		$history = $this->getLastSuccess($scopeKey);
+
+		return $this->validScope($scopeKey)
+			&& $version >= $this->floor($scopeKey, $now)
+			&& ($version >= (int)($current['version'] ?? 0) || ($current['generation'] ?? '') !== $this->generation($scopeKey))
+			&& $version >= (int)($history['version'] ?? 0);
+	}
+
+	public function getLastSuccess(string $scopeKey): ?array
+	{
+		return $this->validScope($scopeKey) ? $this->history()->read($scopeKey) : null;
+	}
+
+	public function getSnapshot(string $scopeKey): array
+	{
+		return $this->snapshot($scopeKey);
+	}
+
+	/** Pass an initialized flag to detect responses discarded by the cache's version or generation checks. */
+	public function acceptResponse(
+		string $scopeKey, array $payload, mixed $actualAt, mixed $version, ?array $requestToken = null,
+		?bool &$superseded = null,
+	): array
+	{
+		$answer = $this->snapshot($scopeKey, $payload, $actualAt, $version, $requestToken, $superseded);
+		if ($answer['availability'] !== 'fresh' && is_int($version))
 		{
-			return false;
+			// A concurrent refresh may already have stored a newer usable answer.
+			$cached = $this->getSnapshot($scopeKey);
+			if ($cached['availability'] !== 'unavailable' && $cached['version'] > $version)
+			{
+				return $cached;
+			}
 		}
 
+		return $answer;
+	}
+
+	private function snapshot(
+		string $scopeKey,
+		?array $payload = null,
+		mixed $actualAt = null,
+		mixed $version = null,
+		?array $requestToken = null,
+		?bool &$superseded = null,
+	): array
+	{
+		$unavailable = self::UNAVAILABLE;
+		if (!$this->validScope($scopeKey))
+		{
+			return $unavailable;
+		}
+
+		$locked = $payload !== null && $this->lockKey($scopeKey);
 		try
 		{
-			$now = $this->timestamp();
-			$current = $this->load(self::ENTRY_PREFIX . $key, self::TTL, $now);
-			if ($current !== null && $version < (int)$current['version'])
-			{
-				return false;
-			}
-
-			if ($version < $this->floor($key, $now))
-			{
-				return false;
-			}
-
-			$this->store(
-				self::ENTRY_PREFIX . $key,
-				[
-					'version' => $version,
-					'payload' => $payload,
-					'expiresAt' => $now + self::TTL,
-				],
-				self::TTL,
+			$now = new DateTime();
+			$history = $this->getLastSuccess($scopeKey);
+			$tierRecord = null;
+			$candidate = $payload === null
+				? $this->load(self::SNAPSHOT_PREFIX . $scopeKey, self::TTL, $now->getTimestamp())
+				: [
+				'payload' => $payload, 'actualAt' => $actualAt, 'version' => $version,
+				'expiresAt' => $now->getTimestamp() + self::TTL,
+			];
+			$reset = $this->load('generation_' . $scopeKey, self::MARKER_TTL, $now->getTimestamp());
+			$generation = $reset['value'] ?? '';
+			$candidateGeneration = $payload === null
+				? ($candidate['generation'] ?? '')
+				: ($requestToken['generation'] ?? $generation);
+			$source = PlatformDate::parse($candidate['actualAt'] ?? null);
+			$windowsUnavailable = $candidate !== null && $this->windowsUnavailable($candidate['payload']);
+			$validResponse = $candidate !== null && is_int($candidate['version'] ?? null) && (
+				($windowsUnavailable && ($candidate['actualAt'] ?? null) === null)
+				|| ($source !== null && PlatformDate::compare($source, $now) <= 0)
 			);
+			$valid = $validResponse && $candidateGeneration === $generation && (
+				$source === null || $source->getTimestamp() >= ($reset['resetAt'] ?? 0)
+				|| (isset($reset['version']) && $candidate['version'] > $reset['version'])
+			);
+			if ($valid)
+			{
+				$unavailable['actualAt'] = $source?->format('Y-m-d\TH:i:s\Z');
+				$unavailable['version'] = $candidate['version'];
+			}
+			if ($valid && $this->requestIsCurrent($scopeKey, $requestToken)
+				&& $this->isVersionCurrent($scopeKey, $candidate['version']))
+			{
+				if ($scopeKey !== self::portalKey() && ($payload !== null || $windowsUnavailable))
+				{
+					$tierRecord = $this->tierRecordForResponse(
+						$scopeKey, $candidate, $candidateGeneration, $history, $windowsUnavailable,
+					);
+				}
+				if ($payload !== null)
+				{
+					$response = [
+						'actualAt' => $unavailable['actualAt'], 'version' => $version,
+						'generation' => $candidateGeneration, 'payload' => $payload,
+						'expiresAt' => $candidate['expiresAt'], 'windowsUnavailable' => $windowsUnavailable,
+					];
+					if (!$windowsUnavailable)
+					{
+						$history = $response;
+					}
+					if ($locked)
+					{
+						try
+						{
+							$this->persistSnapshot($scopeKey, $response, $source);
+							if ($tierRecord !== null)
+							{
+								$this->store('tier_' . $scopeKey, $tierRecord, AiLimitsLastSuccessStore::TTL);
+							}
+						}
+						catch (\Throwable)
+						{
+							// The response can still be used when persistence fails.
+						}
+					}
+				}
+				if ($this->requestIsCurrent($scopeKey, $requestToken)
+					&& !$windowsUnavailable && $candidate['expiresAt'] > $this->timestamp()
+					&& $this->withinBoundaries($candidate['payload'], new DateTime())
+					&& $this->isVersionCurrent($scopeKey, $candidate['version'])
+					&& $candidateGeneration === $this->generation($scopeKey))
+				{
+					$receivedAt = DateTime::createFromTimestamp($candidate['expiresAt'] - self::TTL);
 
-			return true;
+					return array_replace($unavailable, [
+						'availability' => 'fresh', 'payload' => $candidate['payload'],
+						'receivedAt' => $receivedAt->setTimeZone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z'),
+					]);
+				}
+			}
+			if ($superseded !== null && $validResponse && !$windowsUnavailable && $candidate['version'] >= 0)
+			{
+				$superseded = !$valid || !$this->requestIsCurrent($scopeKey, $requestToken)
+					|| !$this->isVersionCurrent($scopeKey, $candidate['version']);
+			}
+			if ($scopeKey !== self::portalKey())
+			{
+				$tierRecord ??= $this->getTierRecord($scopeKey, $history);
+				$tierAt = PlatformDate::parse($tierRecord['tier']['actualAt'] ?? null);
+				if ($tierAt !== null && $tierAt->getTimestamp() + AiLimitsLastSuccessStore::TTL > $now->getTimestamp()
+					&& PlatformDate::compare($tierAt, $now) <= 0
+					&& $this->isVersionCurrent($scopeKey, $tierRecord['version'])
+					&& $tierRecord['generation'] === $this->generation($scopeKey))
+				{
+					$unavailable['displayTier'] = $tierRecord['tier'];
+				}
+			}
+			if ($history !== null && $this->isVersionCurrent($scopeKey, $history['version'])
+				&& ($history['generation'] ?? null) === $this->generation($scopeKey))
+			{
+				$source = PlatformDate::parse($history['actualAt']);
+				if ($source !== null && PlatformDate::compare($source, $now) <= 0
+					&& $source->getTimestamp() + AiLimitsLastSuccessStore::TTL > $now->getTimestamp())
+				{
+					$windows = $this->historicalWindows($history['payload'], $now);
+					if ($windows !== [])
+					{
+						return [
+							'availability' => 'stale', 'actualAt' => $history['actualAt'],
+							'version' => $history['version'], 'payload' => ['windows' => $windows],
+						] + $unavailable;
+					}
+				}
+			}
+
+			return $unavailable;
 		}
 		finally
 		{
-			$this->unlockKey($key);
+			if ($locked)
+			{
+				$this->unlockKey($scopeKey);
+			}
 		}
+	}
+
+	private function getTierRecord(string $key, ?array $history): ?array
+	{
+		$record = $this->load('tier_' . $key, AiLimitsLastSuccessStore::TTL, $this->timestamp());
+		if ($record !== null || $history === null)
+		{
+			return $record;
+		}
+
+		// User snapshots written before display tiers were cached are still usable.
+		return $this->datedTierRecord($history, $history['generation'] ?? '');
+	}
+
+	private function datedTierRecord(array $entry, string $generation): array
+	{
+		$user = $entry['payload'];
+		$code = $user['personalContext']['effectiveTier'] ?? null;
+		$source = PlatformDate::parse($entry['actualAt'] ?? null);
+		$tier = ($user['state'] ?? null) !== 'BLOCKED' && is_string($code) && trim($code) !== '' && $source !== null
+			? ['code' => $code, 'actualAt' => $source->format('Y-m-d\TH:i:s\Z')]
+			: null;
+
+		return [
+			'generation' => $generation,
+			'version' => $entry['version'],
+			'tier' => $tier,
+			'expiresAt' => $this->timestamp() + AiLimitsLastSuccessStore::TTL,
+		];
+	}
+
+	private function tierRecordForResponse(
+		string $key,
+		array $entry,
+		string $generation,
+		?array $history,
+		bool $windowsUnavailable,
+	): array
+	{
+		$current = $this->datedTierRecord($entry, $generation);
+		$previous = $this->getTierRecord($key, $history);
+		if ($previous === null || $previous['generation'] !== $generation)
+		{
+			return $current;
+		}
+		if ($previous['version'] > $current['version'])
+		{
+			return $previous;
+		}
+
+		$user = $entry['payload'];
+		$context = array_key_exists('personalContext', $user) ? $user['personalContext'] : [];
+		if ($windowsUnavailable && isset($previous['tier']) && ($user['state'] ?? null) !== 'BLOCKED'
+			&& is_array($context) && ($user['linked'] ?? null) !== false && ($context['coworkLinked'] ?? null) !== false
+			&& (!array_key_exists('effectiveTier', $context)
+				|| ($entry['actualAt'] === null && $context['effectiveTier'] === $previous['tier']['code']))
+			&& $this->isVersionCurrent($key, $previous['version']))
+		{
+			$current['tier'] = $previous['tier'];
+		}
+
+		return $current;
+	}
+
+	protected function persistSnapshot(string $scopeKey, array $response, ?DateTime $source): void
+	{
+		if (!$response['windowsUnavailable'] && $source !== null)
+		{
+			$history = $response;
+			unset($history['expiresAt'], $history['windowsUnavailable']);
+			$this->history()->write($scopeKey, $history, $source);
+		}
+		$this->store(self::SNAPSHOT_PREFIX . $scopeKey, $response, self::TTL);
+	}
+
+	private function windowsUnavailable(array $payload): bool
+	{
+		$windows = $payload['windows'] ?? [];
+		if (!is_array($windows))
+		{
+			return true;
+		}
+		foreach ($windows as $window)
+		{
+			if (($window['status'] ?? null) !== 'unavailable')
+			{
+				return false;
+			}
+		}
+
+		return $windows !== [];
+	}
+
+	private function history(): AiLimitsLastSuccessStore
+	{
+		return new AiLimitsLastSuccessStore($this->dir);
+	}
+
+	private function validScope(string $scopeKey): bool
+	{
+		return $scopeKey === 'portal' || preg_match('/^user_[1-9][0-9]*$/D', $scopeKey) === 1;
+	}
+
+	private function withinBoundaries(array $payload, DateTime $now): bool
+	{
+		if ($this->hasElapsedReset($payload, $now))
+		{
+			return false;
+		}
+		if (isset($payload['reset']['validUntil']))
+		{
+			$validUntil = PlatformDate::parse($payload['reset']['validUntil']);
+			if ($validUntil === null || PlatformDate::compare($now, $validUntil) >= 0)
+			{
+				return false;
+			}
+		}
+		foreach ($payload['windows'] ?? [] as $window)
+		{
+			if (!is_array($window) || $this->hasElapsedReset($window, $now))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private function historicalWindows(array $payload, DateTime $now): array
+	{
+		if ($this->hasElapsedReset($payload, $now))
+		{
+			return [];
+		}
+		$windows = [];
+		foreach ($payload['windows'] ?? [] as $window)
+		{
+			if (!is_array($window) || !is_string($window['id'] ?? null) || ($window['status'] ?? null) === 'unavailable'
+				|| $this->hasElapsedReset($window, $now))
+			{
+				continue;
+			}
+			$percent = $window['usedPercent'] ?? null;
+			$windows[] = [
+				'id' => $window['id'],
+				'usedPercent' => (is_int($percent) || is_float($percent)) && is_finite((float)$percent)
+					&& $percent >= 0 ? $percent : null,
+			];
+		}
+
+		return $windows;
+	}
+
+	private function hasElapsedReset(array $data, DateTime $now): bool
+	{
+		foreach (['nextResetAt', 'resetAt', 'blockedUntil'] as $field)
+		{
+			if (isset($data[$field]))
+			{
+				$moment = PlatformDate::parse($data[$field]);
+				if ($moment === null || PlatformDate::compare($now, $moment) >= 0)
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	protected function lockKey(string $key, int $timeout = 0): bool
@@ -193,14 +559,14 @@ class AiLimitsCache
 		{
 			$now = $this->timestamp();
 
-			Cache::createInstance()->clean(self::ENTRY_PREFIX . $key, $this->dir);
+			Cache::createInstance()->clean(self::SNAPSHOT_PREFIX . $key, $this->dir);
 			$this->store(
 				self::FLOOR_PREFIX . $key,
 				[
 					'version' => max($this->floor($key, $now), $pushVersion),
-					'expiresAt' => $now + self::FLOOR_TTL,
+					'expiresAt' => $now + self::MARKER_TTL,
 				],
-				self::FLOOR_TTL,
+				self::MARKER_TTL,
 			);
 		}
 		finally
@@ -214,7 +580,7 @@ class AiLimitsCache
 
 	private function floor(string $key, int $now): int
 	{
-		$floor = $this->load(self::FLOOR_PREFIX . $key, self::FLOOR_TTL, $now);
+		$floor = $this->load(self::FLOOR_PREFIX . $key, self::MARKER_TTL, $now);
 
 		return $floor !== null ? (int)$floor['version'] : 0;
 	}
@@ -246,25 +612,8 @@ class AiLimitsCache
 		}
 	}
 
-	private function parseMoment(mixed $value): ?\DateTimeImmutable
-	{
-		if (!is_string($value) || $value === '')
-		{
-			return null;
-		}
-
-		try
-		{
-			return new \DateTimeImmutable($value);
-		}
-		catch (\Exception)
-		{
-			return null;
-		}
-	}
-
 	private function timestamp(): int
 	{
-		return ($this->clock)()->getTimestamp();
+		return ($this->now ?? new DateTime())->getTimestamp();
 	}
 }

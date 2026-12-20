@@ -38,6 +38,7 @@ final class DocumentSession extends Model
 	public const STATUS_ACTIVE = DocumentSessionTable::STATUS_ACTIVE;
 	public const STATUS_NON_ACTIVE = DocumentSessionTable::STATUS_NON_ACTIVE;
 	public const STATUS_BROKEN = DocumentSessionTable::STATUS_BROKEN;
+	public const STATUS_TERMINATED = DocumentSessionTable::STATUS_TERMINATED;
 	public const STATUS_DROP_PENDING = DocumentSessionTable::STATUS_DROP_PENDING;
 
 	public const REF_USER = 'user';
@@ -255,7 +256,7 @@ final class DocumentSession extends Model
 			return (int)$file->getGlobalContentVersion() > $contentVersionSnapshot;
 		}
 
-		$syncUpdateTime = $this->getObject()->getSyncUpdateTime();
+		$syncUpdateTime = $this->getObject()?->getSyncUpdateTime();
 		if (!$syncUpdateTime)
 		{
 			return false;
@@ -409,6 +410,11 @@ final class DocumentSession extends Model
 		return $this->getStatus() === self::STATUS_NON_ACTIVE;
 	}
 
+	public function isTerminated(): bool
+	{
+		return $this->getStatus() === self::STATUS_TERMINATED;
+	}
+
 	/**
 	 * The session is over for everyone but a repeated drop, see {@see DocumentSessionTable::STATUS_DROP_PENDING}.
 	 */
@@ -417,45 +423,92 @@ final class DocumentSession extends Model
 		return $this->getStatus() === self::STATUS_DROP_PENDING;
 	}
 
+	/**
+	 * The session is ended: terminated or waiting for a repeated drop.
+	 */
+	public function isTerminal(): bool
+	{
+		return in_array($this->getStatus(), DocumentSessionTable::TERMINAL_STATUSES, true);
+	}
+
 	public function setAsBroken(): bool
 	{
-		return $this->updateStatusUnlessDropPending(self::STATUS_BROKEN);
+		return $this->changeStatus(self::STATUS_BROKEN);
 	}
 
 	public function setAsActive(): bool
 	{
-		return $this->updateStatusUnlessDropPending(self::STATUS_ACTIVE);
+		return $this->changeStatus(self::STATUS_ACTIVE);
 	}
 
 	public function setAsNonActive(): bool
 	{
-		return $this->updateStatusUnlessDropPending(self::STATUS_NON_ACTIVE);
+		return $this->changeStatus(self::STATUS_NON_ACTIVE);
 	}
 
-	private function updateStatusUnlessDropPending(int $status): bool
+	/**
+	 * Ends the session for everything but the final callback of the editor server. Only a session which has not
+	 * been ended yet is terminated.
+	 *
+	 * @return bool true when this call changed the row
+	 */
+	public function setAsTerminated(): bool
 	{
-		if ($this->isDropPending())
+		if (!DocumentSessionTable::terminateUnlessEnded((int)$this->getId()))
 		{
 			return false;
 		}
-
-		if (!DocumentSessionTable::updateStatusUnlessDropPending((int)$this->getId(), $status))
-		{
-			return false;
-		}
-		$this->status = $status;
+		$this->setAttributes(['STATUS' => self::STATUS_TERMINATED]);
 
 		return true;
 	}
 
 	/**
-	 * Ends the session for everything but a repeated drop of it, once the document server did not take one.
+	 * Ends the terminated session for everything but a repeated drop of it, once the document server did not take
+	 * one. Only a terminated session turns into it.
+	 *
+	 * @return bool true when this call changed the row
 	 */
 	public function setAsDropPending(): bool
 	{
-		return $this->update([
-			'STATUS' => self::STATUS_DROP_PENDING,
-		]);
+		if (!DocumentSessionTable::markDropPendingIfTerminated((int)$this->getId()))
+		{
+			return false;
+		}
+		$this->setAttributes(['STATUS' => self::STATUS_DROP_PENDING]);
+
+		return true;
+	}
+
+	public function setAsDropPendingUnlessEnded(): bool
+	{
+		if (!DocumentSessionTable::markDropPendingUnlessEnded((int)$this->getId()))
+		{
+			return false;
+		}
+		$this->setAttributes(['STATUS' => self::STATUS_DROP_PENDING]);
+
+		return true;
+	}
+
+	private function changeStatus(int $status): bool
+	{
+		if ($this->isTerminal())
+		{
+			return false;
+		}
+
+		$this->errorCollection->clear();
+
+		$actualStatus = DocumentSessionTable::changeStatusUnlessTerminal((int)$this->getId(), $status);
+		if ($actualStatus === null)
+		{
+			return false;
+		}
+
+		$this->setAttributes(['STATUS' => $actualStatus]);
+
+		return $actualStatus === $status;
 	}
 
 	public function forkForUser(int $userId, ?DocumentSessionContext $context = null): ?self
@@ -508,6 +561,13 @@ final class DocumentSession extends Model
 
 	public function createEditSession(): ?self
 	{
+		if ($this->isTerminated())
+		{
+			$this->errorCollection->addOne(new Error("Session {$this->getId()} is terminated."));
+
+			return null;
+		}
+
 		$currentEditSessionFilter = [
 			'OBJECT_ID' => $this->getObjectId(),
 			'VERSION_ID' => $this->getVersionId(),
@@ -534,7 +594,7 @@ final class DocumentSession extends Model
 			return $currentEditSession->forkForUser($this->getUserId(), $this->getContext());
 		}
 
-		if ($this->isSingleUsageOfExternalHash())
+		if ($this->isSingleUsageOfExternalHash() && !$this->isOutdatedByFileContent())
 		{
 			return $this->transformToEdit()? $this : null;
 		}

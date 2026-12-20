@@ -20,8 +20,14 @@ class AISettingsPageProvider implements Intranet\Settings\SettingsExternalPagePr
 
 	public function getTitle(): string
 	{
+		$nameService = new CopilotNameService();
+		if (method_exists($nameService, 'isAgentRenamed') && $nameService->isAgentRenamed())
+		{
+			return Loc::getMessage('AI_SETTINGS_PAGE_TITLE_AI');
+		}
+
 		return Loc::getMessage('AI_SETTINGS_PAGE_TITLE_MSGVER_1', [
-			'#COPILOT_NAME#' => $this->getCopilotName(),
+			'#COPILOT_NAME#' => $nameService->getCopilotName(),
 		]);
 	}
 
@@ -40,10 +46,5 @@ class AISettingsPageProvider implements Intranet\Settings\SettingsExternalPagePr
 	public function getSort(): int
 	{
 		return self::SORT;
-	}
-
-	private function getCopilotName(): string
-	{
-		return (new CopilotNameService())->getCopilotName();
 	}
 }

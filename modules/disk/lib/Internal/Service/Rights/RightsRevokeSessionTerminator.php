@@ -5,15 +5,18 @@ declare(strict_types=1);
 namespace Bitrix\Disk\Internal\Service\Rights;
 
 use Bitrix\Disk\BaseObject;
+use Bitrix\Disk\Document\Models\DocumentService;
 use Bitrix\Disk\Document\OnlyOffice\Service\OnlyOfficeSessionTerminationService;
 use Bitrix\Disk\Document\SessionTerminationService;
 use Bitrix\Disk\Document\SessionTerminationServiceFactory;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Folder;
 use Bitrix\Disk\Infrastructure\Agent\RightsRevokeSessionTerminationAgent;
+use Bitrix\Disk\Internals\ObjectPathTable;
 use Bitrix\Disk\Internals\ObjectTable;
 use Bitrix\Disk\TypeFile;
 use Bitrix\Main\Application;
+use Bitrix\Main\Type\DateTime;
 
 /**
  * Ends the sessions of editing that a revoke of rights has left without a right behind them, the way the
@@ -30,6 +33,16 @@ use Bitrix\Main\Application;
  * the middle when it runs out. Whatever a pass leaves open is handed to an agent: the rest of the subtree, from the
  * document left in the middle on, is gone over shortly after, and a round over the subtree which ended with a drop
  * failed is repeated later, until a round passes with no drop failed.
+ *
+ * The documents of the subtree are read in portions from the cursor on - a depth after another, by id at a depth -
+ * and the time of a pass counts the reading as well: a pass of a large subtree reads no more than it gets to go
+ * over, and a round reads every row of the subtree once. A document moved during the round to a depth gone over
+ * already is found at the end of the round by the time of its move.
+ *
+ * The sessions of the documents of a portion are looked for by one query, made again for the rest of the portion
+ * when a slow drop has aged it: a document with no session costs no query and no service of an engine, so the work
+ * of a pass grows with the documents being edited and the time of the drops, not with the size of the subtree
+ * (Bitrix24 task 783431).
  */
 class RightsRevokeSessionTerminator
 {
@@ -51,6 +64,40 @@ class RightsRevokeSessionTerminator
 	 * same way; the agent runs on the hits of the portal.
 	 */
 	public const AGENT_PASS_TIME_BUDGET = 10;
+
+	/**
+	 * Rows of the subtree read at once. A pass reads the next portion only while it has time left.
+	 */
+	public const PORTION_SIZE = 100;
+
+	/**
+	 * Seconds after which the sessions read for the rest of a portion are read again before its next object. Only
+	 * a drop the document server is slow to answer makes the pass wait that long; a pass reads the sessions of a
+	 * portion no more often than once in this time, whatever the sessions of its documents.
+	 */
+	public const PORTION_SESSIONS_MAX_AGE = 1;
+
+	/**
+	 * The ids of the objects of the portion being gone over, keyed by themselves.
+	 *
+	 * @var array<int, int>
+	 */
+	private array $portionObjectIds = [];
+
+	/**
+	 * The engines of the active sessions of the objects of the portion not gone over yet, read when the first of
+	 * them is asked of; null until then. A session opened on the portion after that read is opened by someone with
+	 * the right: the pass runs after the rights have been rebuilt, see self::JOB_PRIORITY. A session may turn active
+	 * again without a check of the right, though - a person who left the editor comes back to it - so a read older
+	 * than self::PORTION_SESSIONS_MAX_AGE is made again: the rest of the portion is asked of at about the time it is
+	 * gone over, as when every document was asked of by itself.
+	 *
+	 * @var array<int, DocumentService[]>|null
+	 */
+	private ?array $portionServices = null;
+
+	/** The time self::$portionServices was read at. */
+	private float $portionReadAt = 0.0;
 
 	/**
 	 * Ends the sessions left without a right after the response has been sent.
@@ -84,7 +131,7 @@ class RightsRevokeSessionTerminator
 	}
 
 	/**
-	 * Goes over the object and the documents inside it in the order of their ids, from the cursor on.
+	 * Goes over the object and the documents inside it from the cursor on: a depth after another, by id at a depth.
 	 *
 	 * @return RightsRevokeTerminationCursor|null null when a whole round over the subtree has passed with no drop
 	 *     failed; otherwise where to go on: after the last object gone over when the time ran out, or a new round
@@ -97,11 +144,16 @@ class RightsRevokeSessionTerminator
 	): ?RightsRevokeTerminationCursor
 	{
 		$isContinuation = $from !== null && $from->isContinuation();
-		$resumeAfterId = $isContinuation ? $from->resumeAfterId : 0;
 		$hasFailures = $isContinuation && $from->hasFailures;
+		// a cursor put before the depth was kept tells no place in the order of depths: its round starts afresh
+		$isResumed = $isContinuation && $from->resumeDepth !== null && $from->roundStartedAt !== null;
+		$resumeDepth = $isResumed ? $from->resumeDepth : 0;
+		$resumeAfterId = $isResumed ? $from->resumeAfterId : 0;
+		$roundStartedAt = $isResumed ? $from->roundStartedAt : $this->getRoundStartTime();
 
-		$objects = $this->collectObjects($object);
 		$deadline = $this->getTime() + $timeBudget;
+		// what an earlier pass of the same service has read of its sessions is not taken for this one
+		$this->startPortion([]);
 
 		// the first drop of a pass is made whatever the time, so that every pass moves on
 		$hasDropped = false;
@@ -115,18 +167,37 @@ class RightsRevokeSessionTerminator
 			return true;
 		};
 
-		$lastId = null;
-		foreach ($objects as $id => $item)
+		$last = null;
+		// the reads of the subtree count in the time of the pass; a portion read before its first object is gone
+		// over is read whatever the time, so that every pass moves on
+		$mayRead = function () use (&$last, $deadline): bool {
+			return $last === null || $this->getTime() < $deadline;
+		};
+
+		// an original reached again through a link of a later portion is not gone over twice in the pass
+		$seen = [];
+		$objects = $this->walkObjects(
+			$object,
+			$resumeDepth,
+			$resumeAfterId,
+			!$isResumed,
+			$roundStartedAt,
+			$mayRead,
+		);
+		foreach ($objects as $position => $item)
 		{
-			if ($isContinuation && $id <= $resumeAfterId)
+			[$depth, $id] = $position;
+			$realObjectId = (int)$item->getId();
+			if (isset($seen[$realObjectId]))
 			{
+				$last = [$depth, $id];
+
 				continue;
 			}
-
 			// the first object is gone over whatever the time, so that every pass moves on
-			if ($lastId !== null && $this->getTime() >= $deadline)
+			if ($last !== null && $this->getTime() >= $deadline)
 			{
-				return new RightsRevokeTerminationCursor($lastId, $hasFailures, true);
+				return new RightsRevokeTerminationCursor($last[1], $hasFailures, true, $last[0], $roundStartedAt);
 			}
 
 			$isInterrupted = false;
@@ -137,9 +208,16 @@ class RightsRevokeSessionTerminator
 			if ($isInterrupted)
 			{
 				// the next pass starts with this very object: the sessions it has not ended yet are found again
-				return new RightsRevokeTerminationCursor($id - 1, $hasFailures, true);
+				return new RightsRevokeTerminationCursor($id - 1, $hasFailures, true, $depth, $roundStartedAt);
 			}
-			$lastId = $id;
+			$seen[$realObjectId] = true;
+			$last = [$depth, $id];
+		}
+
+		if (!$objects->getReturn())
+		{
+			// the time ran out before the next portion
+			return new RightsRevokeTerminationCursor($last[1], $hasFailures, true, $last[0], $roundStartedAt);
 		}
 
 		return $hasFailures ? new RightsRevokeTerminationCursor() : null;
@@ -156,16 +234,184 @@ class RightsRevokeSessionTerminator
 	}
 
 	/**
+	 * The services of the engines whose sessions the object has: none, and no query, for an object of the portion
+	 * without a session.
+	 *
 	 * @return SessionTerminationService[]
 	 */
 	protected function createTerminationServices(BaseObject $object): array
 	{
-		return (new SessionTerminationServiceFactory($object))->createAll();
+		$objectId = (int)$object->getId();
+		$services = $this->getActiveServices($objectId);
+		$this->leavePortion($objectId);
+
+		return $services === [] ? [] : $this->createTerminationServicesFor($object, $services);
+	}
+
+	/**
+	 * @param DocumentService[] $services the engines of the active sessions of the object
+	 * @return SessionTerminationService[]
+	 */
+	protected function createTerminationServicesFor(BaseObject $object, array $services): array
+	{
+		return (new SessionTerminationServiceFactory($object))->createForServices($services);
+	}
+
+	/**
+	 * @param int[] $objectIds
+	 * @return array<int, DocumentService[]> the engines of the active sessions by the id of the object
+	 */
+	protected function findActiveServices(array $objectIds): array
+	{
+		return SessionTerminationServiceFactory::findActiveServicesByObjectIds($objectIds);
 	}
 
 	protected function getTime(): float
 	{
 		return microtime(true);
+	}
+
+	/**
+	 * @param int[] $ids
+	 * @return BaseObject[]
+	 */
+	protected function loadRealObjects(array $ids): array
+	{
+		return BaseObject::loadBatchById($ids);
+	}
+
+	/**
+	 * The subtree is walked without the rights of the operator: a file he may not read is still edited by
+	 * those who reach it through the folder, and nothing found here goes back to him.
+	 *
+	 * The query runs along the index of the paths (PARENT_ID, DEPTH_LEVEL, OBJECT_ID): one depth, after the
+	 * cursor, up to the limit, so that a portion reads the rows after the cursor only and no sort is made.
+	 *
+	 * @return BaseObject[] files and links to them at the depth, by id in ascending order
+	 */
+	protected function findDocumentsInside(Folder $folder, int $depth, int $afterId, int $limit): array
+	{
+		return $folder->getDescendants(
+			Driver::getInstance()->getFakeSecurityContext(),
+			[
+				'filter' => [
+					'=TYPE' => ObjectTable::TYPE_FILE,
+					'@TYPE_FILE' => [TypeFile::FLIPCHART, TypeFile::DOCUMENT, TypeFile::PDF],
+					'=PATH_CHILD.DEPTH_LEVEL' => $depth,
+					'>PATH_CHILD.OBJECT_ID' => $afterId,
+					// the same bound on the object: PostgreSQL does not carry it over the join, and a merge join
+					// would read the primary key from its start
+					'>ID' => $afterId,
+				],
+				'order' => ['PATH_CHILD.OBJECT_ID' => 'ASC'],
+				'limit' => $limit,
+			],
+			null,
+		);
+	}
+
+	/**
+	 * @return int|null the depth nearest below the given one at which the folder holds anything
+	 */
+	protected function findNextDepth(Folder $folder, int $depth): ?int
+	{
+		$row = ObjectPathTable::query()
+			->setSelect(['DEPTH_LEVEL'])
+			->where('PARENT_ID', (int)$folder->getId())
+			->where('DEPTH_LEVEL', '>', $depth)
+			->setOrder(['DEPTH_LEVEL' => 'ASC'])
+			->setLimit(1)
+			->fetch()
+		;
+
+		return $row ? (int)$row['DEPTH_LEVEL'] : null;
+	}
+
+	/**
+	 * The documents of the subtree moved since the round started: a move marks the moved object and everything
+	 * inside it with the time of the move (ObjectTable::updateSyncTime()). The query runs along an index of that
+	 * time, so it reads the objects changed since the round started only, and the membership in the subtree is
+	 * a probe per row.
+	 * A second is taken off the start: the time of the move is kept in whole seconds.
+	 *
+	 * @return BaseObject[] files and links to them, by id in ascending order
+	 */
+	protected function findMovedDocumentsInside(Folder $folder, int $since, int $afterId, int $limit): array
+	{
+		return $folder->getDescendants(
+			Driver::getInstance()->getFakeSecurityContext(),
+			[
+				'filter' => [
+					'=TYPE' => ObjectTable::TYPE_FILE,
+					'@TYPE_FILE' => [TypeFile::FLIPCHART, TypeFile::DOCUMENT, TypeFile::PDF],
+					'>=SYNC_UPDATE_TIME' => DateTime::createFromTimestamp($since - 1),
+					'>ID' => $afterId,
+				],
+				'order' => ['ID' => 'ASC'],
+				'limit' => $limit,
+				'subtree_check' => ObjectTable::SUBTREE_CHECK_EXISTS,
+			],
+			null,
+		);
+	}
+
+	protected function getPortionSize(): int
+	{
+		return self::PORTION_SIZE;
+	}
+
+	protected function getRoundStartTime(): int
+	{
+		return time();
+	}
+
+	/**
+	 * The sessions of a portion are read when the first of its objects is asked of, and again for the rest of it
+	 * once the read has aged, see self::$portionServices; an object out of the portion is read by itself.
+	 *
+	 * @return DocumentService[]
+	 */
+	private function getActiveServices(int $objectId): array
+	{
+		if (!isset($this->portionObjectIds[$objectId]))
+		{
+			return $this->findActiveServices([$objectId])[$objectId] ?? [];
+		}
+
+		$isAged = $this->getTime() - $this->portionReadAt >= self::PORTION_SESSIONS_MAX_AGE;
+		if ($this->portionServices !== null && $isAged)
+		{
+			$this->portionServices = null;
+		}
+		if ($this->portionServices === null)
+		{
+			$this->portionServices = $this->findActiveServices(array_values($this->portionObjectIds));
+			$this->portionReadAt = $this->getTime();
+		}
+
+		return $this->portionServices[$objectId] ?? [];
+	}
+
+	/**
+	 * @param BaseObject[] $objects
+	 */
+	private function startPortion(array $objects): void
+	{
+		$this->portionObjectIds = [];
+		foreach ($objects as $object)
+		{
+			$objectId = (int)$object->getId();
+			$this->portionObjectIds[$objectId] = $objectId;
+		}
+		$this->portionServices = null;
+	}
+
+	/**
+	 * The object is gone over: a read of the sessions made again for the portion leaves it out.
+	 */
+	private function leavePortion(int $objectId): void
+	{
+		unset($this->portionObjectIds[$objectId]);
 	}
 
 	/**
@@ -203,47 +449,128 @@ class RightsRevokeSessionTerminator
 	}
 
 	/**
-	 * @return array<int, BaseObject> the object and the documents inside it, by id in ascending order
+	 * The object and the documents inside it from the cursor on, a depth after another and by id at a depth;
+	 * the object itself is the depth 0, and the documents moved since the round started come last. The documents
+	 * are read a portion at a time, and a portion is read only when the pass lets it: the generator returns false
+	 * when it stops for that, true when it has gone through.
+	 *
+	 * @param bool $isNewRound the object itself is gone over whatever the cursor
+	 * @param \Closure $mayRead `fn(): bool`, asked before every portion
+	 * @return \Generator<array{0: int, 1: int}, BaseObject, mixed, bool> keyed by the depth and the id of the row
 	 */
-	private function collectObjects(BaseObject $object): array
+	private function walkObjects(
+		BaseObject $object,
+		int $depth,
+		int $afterId,
+		bool $isNewRound,
+		int $roundStartedAt,
+		\Closure $mayRead,
+	): \Generator
 	{
-		$objects = [(int)$object->getId() => $object];
-		if ($object instanceof Folder)
+		if ($depth === 0)
 		{
-			foreach ($this->findBoardsInside($object) as $board)
+			$objectId = (int)$object->getId();
+			if ($isNewRound || $objectId > $afterId)
 			{
-				$objects[(int)$board->getId()] = $board;
+				$this->startPortion([$object]);
+				yield [0, $objectId] => $object;
+			}
+			$afterId = 0;
+		}
+		if (!$object instanceof Folder)
+		{
+			return true;
+		}
+
+		$portionSize = $this->getPortionSize();
+		$isDepthDone = $depth === 0;
+		while (true)
+		{
+			if ($isDepthDone)
+			{
+				if ($depth === RightsRevokeTerminationCursor::MOVED)
+				{
+					return true;
+				}
+				// a probe of one entry of the index; a pass makes one more of them than the portions it reads at most
+				$depth = $this->findNextDepth($object, $depth) ?? RightsRevokeTerminationCursor::MOVED;
+				$afterId = 0;
+			}
+
+			if (!$mayRead())
+			{
+				return false;
+			}
+			$descendants = $depth === RightsRevokeTerminationCursor::MOVED
+				? $this->findMovedDocumentsInside($object, $roundStartedAt, $afterId, $portionSize)
+				: $this->findDocumentsInside($object, $depth, $afterId, $portionSize)
+			;
+			$realObjects = $this->resolveRealObjects($descendants);
+			$this->startPortion($realObjects);
+			foreach ($realObjects as $id => $realObject)
+			{
+				yield [$depth, $id] => $realObject;
+			}
+
+			$isDepthDone = count($descendants) < $portionSize;
+			$lastDescendant = end($descendants);
+			if ($lastDescendant instanceof BaseObject)
+			{
+				$afterId = (int)$lastDescendant->getId();
 			}
 		}
-		ksort($objects);
-
-		return $objects;
 	}
 
 	/**
-	 * The subtree is walked without the rights of the operator: a file he may not read is still edited by
-	 * those who reach it through the folder, and nothing found here goes back to him.
+	 * The originals of the links of a portion are read at once, and an original found twice in the portion is gone
+	 * over once; a link whose original is gone is left out.
 	 *
-	 * @return BaseObject[]
+	 * @param BaseObject[] $descendants
+	 * @return array<int, BaseObject> the originals by the id of the first row of the portion leading to each
 	 */
-	private function findBoardsInside(Folder $folder): array
+	private function resolveRealObjects(array $descendants): array
 	{
-		$boards = [];
-		$descendants = $folder->getDescendants(Driver::getInstance()->getFakeSecurityContext(), [
-			'filter' => [
-				'=TYPE' => ObjectTable::TYPE_FILE,
-				'@TYPE_FILE' => [TypeFile::FLIPCHART, TypeFile::DOCUMENT, TypeFile::PDF],
-			],
-		]);
+		$realObjectIds = [];
 		foreach ($descendants as $descendant)
 		{
-			$realObject = $descendant->getRealObject();
-			if ($realObject instanceof BaseObject)
+			if ($descendant->isLink())
 			{
-				$boards[] = $realObject;
+				$realObjectIds[(int)$descendant->getRealObjectId()] = (int)$descendant->getRealObjectId();
 			}
 		}
 
-		return $boards;
+		$realObjects = [];
+		if ($realObjectIds)
+		{
+			foreach ($this->loadRealObjects(array_values($realObjectIds)) as $realObject)
+			{
+				$realObjects[(int)$realObject->getId()] = $realObject;
+			}
+		}
+
+		$objects = [];
+		$seen = [];
+		foreach ($descendants as $descendant)
+		{
+			$realObject = $descendant;
+			if ($descendant->isLink())
+			{
+				$realObject = $realObjects[(int)$descendant->getRealObjectId()] ?? null;
+				if (!$realObject instanceof BaseObject)
+				{
+					continue;
+				}
+				$descendant->primeRealObject($realObject);
+			}
+
+			$realObjectId = (int)$realObject->getId();
+			if (!isset($seen[$realObjectId]))
+			{
+				$seen[$realObjectId] = true;
+				$objects[(int)$descendant->getId()] = $realObject;
+			}
+		}
+
+		return $objects;
 	}
 }

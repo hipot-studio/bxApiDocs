@@ -56,6 +56,7 @@ class RightsManager implements IErrorable
 	public const TASK_EDIT    = 'disk_access_edit';
 	public const TASK_ADD     = 'disk_access_add';
 	public const TASK_SHARING = 'disk_access_sharing';
+	public const TASK_READ_SHARING = 'disk_access_read_sharing';
 	public const TASK_FULL    = 'disk_access_full';
 
 	public const DOMAIN_SHARING = 'share';
@@ -564,7 +565,7 @@ class RightsManager implements IErrorable
 		;
 		Collection::sortByColumn($rights, ['DEPTH_LEVEL' => SORT_DESC]);
 
-		return $this->uniqualizeRightsOnObject($rights);
+		return $this->uniqualizeRightsOnChain($rights);
 	}
 
 	public function getAllListNormalizeRightsForUserId(BaseObject $object, $userId)
@@ -581,7 +582,7 @@ class RightsManager implements IErrorable
 		;
 		Collection::sortByColumn($rights, ['DEPTH_LEVEL' => SORT_DESC]);
 
-		return $this->uniqualizeRightsOnObject($rights);
+		return $this->uniqualizeRightsOnChain($rights);
 	}
 
 	public function delete(BaseObject $object)
@@ -1064,16 +1065,57 @@ class RightsManager implements IErrorable
 		}
 		unset($id);
 
+		return $this->pickUniqueRights($rights);
+	}
+
+	/**
+	 * Like uniqualizeRightsOnObject(), but for the chain of an object and its parents, read the way
+	 * reformatRightsToOperations() reads it: a negative right revokes the same access code and task granted
+	 * on its own level or farther from the object, while the one granted closer to the object outlives it.
+	 * @param array $rights Rights with DEPTH_LEVEL, sorted from the farthest parent to the object.
+	 * @return array
+	 */
+	private function uniqualizeRightsOnChain(array $rights): array
+	{
+		$idToDelete = [];
+		$rights = array_values($rights);
+		foreach ($rights as $i => $right)
+		{
+			foreach (array_slice($rights, $i + 1, null, true) as $j => $upRight)
+			{
+				if (!$this->isOpposite($right, $upRight))
+				{
+					continue;
+				}
+
+				[$negativeId, $positiveId] = empty($right['NEGATIVE']) ? [$j, $i] : [$i, $j];
+				$idToDelete[$negativeId] = $negativeId;
+				if ((int)$rights[$positiveId]['DEPTH_LEVEL'] >= (int)$rights[$negativeId]['DEPTH_LEVEL'])
+				{
+					$idToDelete[$positiveId] = $positiveId;
+				}
+			}
+		}
+
+		foreach ($idToDelete as $id)
+		{
+			unset($rights[$id]);
+		}
+
+		return $this->pickUniqueRights($rights);
+	}
+
+	private function pickUniqueRights(array $rights): array
+	{
 		$byKey = [];
-		foreach($rights as $right)
+		foreach ($rights as $right)
 		{
 			$uniqueKey = $right['ACCESS_CODE'] . '-' . $right['TASK_ID'] . '-' . $right['NEGATIVE'];
-			if(!isset($byKey[$uniqueKey]))
+			if (!isset($byKey[$uniqueKey]))
 			{
 				$byKey[$uniqueKey] = $right;
 			}
 		}
-		unset($right);
 
 		return array_values($byKey);
 	}
@@ -1354,6 +1396,122 @@ class RightsManager implements IErrorable
 		}
 
 		return $this->getUserOperationsByObjectConditions($objectConditions, $userId);
+	}
+
+	/**
+	 * Batch form of getUserOperationsByObject(): the rights of every object are read by the object itself, ordered
+	 * by depth and folded the same way as for a single object, so a negative right cancels only the inherited
+	 * right above it. getUserOperationsForObjects() does not order the rights.
+	 *
+	 * @param array<int, int> $objectIds
+	 * @return array<int, array<string, string>> operations keyed by object ID, empty for an object without rights
+	 */
+	public function getUserOperationsForObjectsOrderedByDepth(array $objectIds, int $userId): array
+	{
+		$objectIds = array_values(array_unique(array_filter(array_map('intval', $objectIds))));
+		if (empty($objectIds))
+		{
+			return [];
+		}
+
+		$rightsByObjectId = array_fill_keys($objectIds, []);
+		$select = [
+			'ACCESS_CODE',
+			'TASK_ID',
+			'NEGATIVE',
+			'NAME' => 'TASK_OPERATION.OPERATION.NAME',
+			'DEPTH_LEVEL' => 'PATH_PARENT.DEPTH_LEVEL',
+			'RIGHTS_OBJECT_ID' => 'PATH_PARENT.OBJECT_ID',
+		];
+
+		$authorizedRightsByObjectId = [];
+		$creatorRightsByObjectId = [];
+		foreach (array_chunk($objectIds, self::OBJECT_IDS_CHUNK_SIZE) as $objectIdChunk)
+		{
+			$userRows = RightTable::query()
+				->setSelect($select)
+				->whereIn('PATH_PARENT.OBJECT_ID', $objectIdChunk)
+				->where('USER_ACCESS.USER_ID', $userId)
+				->exec()
+			;
+			while ($row = $userRows->fetch())
+			{
+				$objectId = (int)$row['RIGHTS_OBJECT_ID'];
+				unset($row['RIGHTS_OBJECT_ID']);
+				$rightsByObjectId[$objectId][] = $row;
+			}
+
+			$additionalRows = RightTable::query()
+				->setSelect($select)
+				->whereIn('PATH_PARENT.OBJECT_ID', $objectIdChunk)
+				->whereIn('ACCESS_CODE', ['AU', 'CR'])
+				->exec()
+			;
+			while ($row = $additionalRows->fetch())
+			{
+				$objectId = (int)$row['RIGHTS_OBJECT_ID'];
+				unset($row['RIGHTS_OBJECT_ID']);
+				if ($row['ACCESS_CODE'] === 'AU')
+				{
+					$authorizedRightsByObjectId[$objectId][] = $row;
+				}
+				elseif ($row['ACCESS_CODE'] === 'CR')
+				{
+					$creatorRightsByObjectId[$objectId][] = $row;
+				}
+			}
+		}
+
+		$createdByUserObjectIds = $this->getObjectIdsCreatedByUser(array_keys($creatorRightsByObjectId), $userId);
+
+		// Same order of the rows as in getUserRightsByObject(): the sort below breaks ties by comparing whole rows.
+		foreach ($rightsByObjectId as $objectId => $rights)
+		{
+			$rights = array_merge($rights, $authorizedRightsByObjectId[$objectId] ?? []);
+			if (isset($createdByUserObjectIds[$objectId]))
+			{
+				$rights = array_merge($rights, $creatorRightsByObjectId[$objectId]);
+			}
+
+			Collection::sortByColumn($rights, ['DEPTH_LEVEL' => SORT_DESC]);
+			$rightsByObjectId[$objectId] = $rights;
+		}
+
+		$rightsByObjectId = $this->dispatchPreloadUserRightsEvent($userId, $rightsByObjectId);
+
+		$operations = [];
+		foreach ($objectIds as $objectId)
+		{
+			$operations[$objectId] = $this->reformatRightsToOperations($rightsByObjectId[$objectId] ?? []);
+		}
+
+		return $operations;
+	}
+
+	/**
+	 * @param array<int, int> $objectIds
+	 * @return array<int, int> IDs of the objects created by the user, as keys and values
+	 */
+	private function getObjectIdsCreatedByUser(array $objectIds, int $userId): array
+	{
+		$result = [];
+		foreach (array_chunk($objectIds, self::OBJECT_IDS_CHUNK_SIZE) as $objectIdChunk)
+		{
+			$rows = ObjectTable::query()
+				->setSelect(['ID', 'CREATED_BY'])
+				->whereIn('ID', $objectIdChunk)
+				->exec()
+			;
+			while ($row = $rows->fetch())
+			{
+				if ((int)$row['CREATED_BY'] === $userId)
+				{
+					$result[(int)$row['ID']] = (int)$row['ID'];
+				}
+			}
+		}
+
+		return $result;
 	}
 
 	/**
@@ -1689,9 +1847,33 @@ class RightsManager implements IErrorable
 		return $this->accessTasks;
 	}
 
+	/**
+	 * Tasks offered in the rights windows: the task "Share" is kept for the rights granted already,
+	 * but is not offered for new ones.
+	 * @return array Tasks indexed by id.
+	 */
+	public function getAssignableTasks(): array
+	{
+		return array_filter(
+			$this->getTasks(),
+			static fn(array $task): bool => ($task['NAME'] ?? null) !== self::TASK_SHARING,
+		);
+	}
+
 	public function isValidTaskName($taskName)
 	{
 		return in_array($taskName, array_column($this->getTasks(), 'NAME'), true);
+	}
+
+	/**
+	 * Tasks a sharing may grant. The task "Read and share" is granted in the rights windows only:
+	 * a recipient given it by a sharing could share the object on and on, while a sharing is never forwardable.
+	 * @param mixed $taskName Task name.
+	 * @return bool
+	 */
+	public function isValidSharingTaskName($taskName): bool
+	{
+		return $taskName !== self::TASK_READ_SHARING && $this->isValidTaskName($taskName);
 	}
 
 	public function getTaskById($taskId)
@@ -1762,6 +1944,11 @@ class RightsManager implements IErrorable
 				$taskName1Pos = 2;
 
 				break;
+			case self::TASK_READ_SHARING:
+				//the sharing model knows reading and sharing as reading
+				$taskName1Pos = 2;
+
+				break;
 			case 'disk_access_add':
 				self::TASK_ADD;
 				$taskName1Pos = 3;
@@ -1785,6 +1972,11 @@ class RightsManager implements IErrorable
 		{
 			case 'disk_access_read':
 				self::TASK_READ;
+				$taskName2Pos = 2;
+
+				break;
+			case self::TASK_READ_SHARING:
+				//the sharing model knows reading and sharing as reading
 				$taskName2Pos = 2;
 
 				break;
@@ -1837,6 +2029,12 @@ class RightsManager implements IErrorable
 			}
 		}
 		unset($rightOnObject);
+
+		if ($maxTaskName === self::TASK_READ_SHARING)
+		{
+			//the sharing popups know the level of reading only
+			return self::TASK_READ;
+		}
 
 		return $maxTaskName;
 	}

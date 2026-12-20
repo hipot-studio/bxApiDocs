@@ -34,14 +34,14 @@ final class SharedDeletionNotifier
 			}
 
 			$showRoot = $op->isRootFolder() && $recipient['rootReadable'];
-			$objectId = $showRoot ? $op->getRootId() : array_key_first($recipient['files']);
-			$name = $showRoot ? $op->getRootName() : $recipient['files'][$objectId];
+			$objectId = $showRoot ? $op->getRootId() : $recipient['fileId'];
+			$name = $showRoot ? $op->getRootName() : $recipient['fileName'];
 			$url = Driver::getInstance()->getUrlManager()::getUrlFocusController(
 				'showObjectInTrashCanGrid',
 				['objectId' => $objectId],
 			);
 			$actorFemale = User::loadById($op->getActorId())?->getPersonalGender() === 'F';
-			$restCount = count($recipient['files']) - 1;
+			$restCount = $recipient['count'] - 1;
 			if ($showRoot)
 			{
 				$fields = $this->messages->folderDeleted($name, $url, $actorFemale);

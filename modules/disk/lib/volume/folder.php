@@ -106,8 +106,7 @@ class Folder extends Volume\Base implements Volume\IVolumeIndicatorLink, Volume\
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -197,8 +196,7 @@ class Folder extends Volume\Base implements Volume\IVolumeIndicatorLink, Volume\
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -252,8 +250,7 @@ class Folder extends Volume\Base implements Volume\IVolumeIndicatorLink, Volume\
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -304,8 +301,7 @@ class Folder extends Volume\Base implements Volume\IVolumeIndicatorLink, Volume\
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -357,8 +353,7 @@ class Folder extends Volume\Base implements Volume\IVolumeIndicatorLink, Volume\
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -411,8 +406,7 @@ class Folder extends Volume\Base implements Volume\IVolumeIndicatorLink, Volume\
 		use ($prefSql)
 		: void
 		{
-			$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
-			if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+			if ($this->isDeletedObjectFilter())
 			{
 				$subWhereSql .= ' AND files.DELETED_TYPE != '.ObjectTable::DELETED_TYPE_NONE;
 			}
@@ -612,6 +606,35 @@ class Folder extends Volume\Base implements Volume\IVolumeIndicatorLink, Volume\
 		return $this;
 	}
 
+
+	/**
+	 * Tells whether the measurement covers objects in the trash can.
+	 * FolderDeleted asks for it by the negative key !=DELETED_TYPE, which getFilterValue with '=@' does not see.
+	 * @return bool
+	 */
+	protected function isDeletedObjectFilter(): bool
+	{
+		$deletedType = $this->getFilterValue('DELETED_TYPE', '=@');
+		if (!empty($deletedType) && $deletedType !== ObjectTable::DELETED_TYPE_NONE)
+		{
+			return true;
+		}
+
+		$filter = $this->getFilter();
+		foreach (['!=DELETED_TYPE', '!DELETED_TYPE'] as $key)
+		{
+			if (
+				array_key_exists($key, $filter)
+				&& is_scalar($filter[$key])
+				&& (int)$filter[$key] === ObjectTable::DELETED_TYPE_NONE
+			)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
 
 	/**
 	 * @param Volume\Fragment $fragment Folder entity object.

@@ -84,7 +84,7 @@ class CControllerLog
 	{
 		/** @var CDatabase $DB */
 		global $DB;
-		/** @var CUser $USER */
+		/** @var CUser|null $USER */
 		global $USER;
 
 		if (!CControllerLog::CheckFields($arFields))
@@ -118,18 +118,11 @@ class CControllerLog
 		unset($arFields['TIMESTAMP_X']);
 		$arFields['~TIMESTAMP_X'] = CDatabase::CurrentTimeFunction();
 
-		$arUpdateBinds = [];
-		$strUpdate = $DB->PrepareUpdateBind('b_controller_log', $arFields, '', false, $arUpdateBinds);
+		$strUpdate = $DB->PrepareUpdate('b_controller_log', $arFields);
 
 		$strSql = 'UPDATE b_controller_log SET ' . $strUpdate . ' WHERE ID=' . intval($ID);
 
-		$arBinds = [];
-		foreach ($arUpdateBinds as $field_id)
-		{
-			$arBinds[$field_id] = $arFields[$field_id];
-		}
-
-		$DB->QueryBind($strSql, $arBinds);
+		$DB->Query($strSql);
 
 		return true;
 	}

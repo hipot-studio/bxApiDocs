@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Im\V2\Message\BlocksBuilder\Entity;
 
 use Bitrix\Im\V2\Message\BlocksBuilder\Entity\Blocks\AbstractBlock;
+use Bitrix\Im\V2\Message\BlocksBuilder\Entity\Blocks\Text;
 use Bitrix\Im\V2\Registry;
 
 /**
@@ -74,6 +75,32 @@ class BlockCollection extends Registry implements \JsonSerializable
 	}
 
 	/**
+	 * Unlike the payload text, a source label is dropped too: a label like www.example.com
+	 * would otherwise be taken for a link of the message.
+	 */
+	public function getTextWithoutSources(): string
+	{
+		return trim(preg_replace('/\[SOURCE=(\d+)](.*?)\[\/SOURCE]/is', '', $this->joinNonServiceTexts()) ?? '');
+	}
+
+	/**
+	 * @return string[]
+	 */
+	public function getSourceUrls(): array
+	{
+		$urls = [];
+		foreach ($this as $block)
+		{
+			if ($block instanceof Text && !$block->isService())
+			{
+				$urls[] = $block->getSourceUrls();
+			}
+		}
+
+		return array_merge(...$urls);
+	}
+
+	/**
 	 * @param array<int, string> $namesById
 	 */
 	public function fillFileNames(array $namesById): void
@@ -125,6 +152,26 @@ class BlockCollection extends Registry implements \JsonSerializable
 		}
 
 		return $blockPayload;
+	}
+
+	private function joinNonServiceTexts(): string
+	{
+		$result = '';
+		foreach ($this as $block)
+		{
+			if ($block->isService())
+			{
+				continue;
+			}
+
+			$text = $block->getPayloadText();
+			if (!empty($text))
+			{
+				$result .= $text . PHP_EOL;
+			}
+		}
+
+		return trim($result);
 	}
 
 	protected function filterPayloadText(string $text): string

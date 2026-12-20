@@ -124,18 +124,11 @@ class CControllerGroup
 		unset($arFields['TIMESTAMP_X']);
 		$arFields['~TIMESTAMP_X'] = CDatabase::CurrentTimeFunction();
 
-		$arUpdateBinds = [];
-		$strUpdate = $DB->PrepareUpdateBind('b_controller_group', $arFields, '', false, $arUpdateBinds);
+		$strUpdate = $DB->PrepareUpdate('b_controller_group', $arFields);
 
 		$strSql = 'UPDATE b_controller_group SET ' . $strUpdate . ' WHERE ID=' . intval($ID);
 
-		$arBinds = [];
-		foreach ($arUpdateBinds as $field_id)
-		{
-			$arBinds[$field_id] = $arFields[$field_id];
-		}
-
-		$res = $DB->QueryBind($strSql, $arBinds);
+		$res = $DB->Query($strSql);
 		if ($res)
 		{
 			$USER_FIELD_MANAGER->Update('CONTROLLER_GROUP', $ID, $arFields);
@@ -319,7 +312,8 @@ class CControllerGroup
 		';
 
 		$dbr = $DB->Query($strSql);
-		$dbr->is_filtered = ($strWhere !== '');
+		$dbr->is_filtered = ($strWhere !== '1 = 1');
+
 		return $dbr;
 	}
 
@@ -361,10 +355,9 @@ class CControllerGroup
 			'INIT_EXECUTE' => ($php_script ?: false),
 			'INIT_EXECUTE_PARAMS' => ($arParameters ? serialize($arParameters) : false),
 		];
-		$arUpdateBinds = [];
 		$strUpdate = '
 			UPDATE b_controller_task
-			SET ' . $DB->PrepareUpdateBind('b_controller_task', $arUpdateFields, '', false, $arUpdateBinds) . '
+			SET ' . $DB->PrepareUpdate('b_controller_task', $arUpdateFields) . '
 			WHERE
 				CONTROLLER_MEMBER_ID = #\'MID\'#
 				AND TASK_ID = \'' . $task_id . '\'
@@ -383,12 +376,7 @@ class CControllerGroup
 		$rsMembers = $DB->Query($strSql);
 		while ($arMember = $rsMembers->Fetch())
 		{
-			$arBinds = [];
-			foreach ($arUpdateBinds as $field_id)
-			{
-				$arBinds[$field_id] = $arUpdateFields[$field_id];
-			}
-			$rsUpdate = $DB->QueryBind(str_replace("#'MID'#", $arMember['ID'], $strUpdate), $arBinds);
+			$rsUpdate = $DB->Query(str_replace("#'MID'#", $arMember['ID'], $strUpdate));
 
 			if ($rsUpdate->AffectedRowsCount() <= 0)
 			{
@@ -583,7 +571,7 @@ class CControllerGroupSettings
 	}
 
 	/**
-	 * @return array[]IControllerGroupOption
+	 * @return IControllerGroupOption[]
 	 */
 	public static function Get3rdPartyOptions()
 	{
@@ -678,7 +666,18 @@ class CControllerGroupSettings
 
 						$task_id = $arPermissions[$module_id];
 
-						if (mb_strlen($task_id) > 1 && (!is_array($arUniqTasks[$module_id]) || !in_array($task_id, $arUniqTasks[$module_id])))
+						if (
+							mb_strlen($task_id) > 1
+							&& !isset($arUniqTasks[$module_id])
+						)
+						{
+							$arUniqTasks[$module_id] = [];
+						}
+
+						if (
+							mb_strlen($task_id) > 1
+							&& !in_array($task_id, $arUniqTasks[$module_id])
+						)
 						{
 							$arUniqTasks[$module_id][] = $task_id;
 							$dbr_task = CTask::GetList([], ['NAME' => $task_id, 'MODULE_ID' => $module_id, 'BINDING' => 'module']);

@@ -4,6 +4,13 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true)
 	die();
 }
 
+/**
+ * @property-read string $SitesFilterType
+ * @property-read mixed $SitesFilterGroups
+ * @property-read string $SitesFilterSitesGroup
+ * @property-read mixed $SitesFilterSites
+ * @property-read string $SyncTime
+ */
 class CBPControllerRemoteIBlockActivity
 	extends CBPActivity
 {

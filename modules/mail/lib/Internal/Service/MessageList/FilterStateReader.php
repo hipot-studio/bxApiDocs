@@ -45,7 +45,8 @@ class FilterStateReader
 			unset($filterData['LABEL_ID']);
 		}
 
-		if ($context->isAllMailMode)
+		// the section spans every folder of the mailboxes, so the folder set of the mode gives way to it
+		if ($context->isAllMailMode && !$context->isFavoritesSection())
 		{
 			$filterData = $this->applyAllMailMode($filterData, $context);
 		}
@@ -126,7 +127,10 @@ class FilterStateReader
 		;
 	}
 
-	/** The section is addressed by the screen marker only; a saved IS_FAVORITE would revive it. */
+	/**
+	 * The section is addressed by the screen marker only; a saved IS_FAVORITE would revive it. The folders
+	 * of the section are no field of the state: the list asks the filter for them by the folder map.
+	 */
 	private function applyFavoritesSection(array $filterData, ScreenContext $context): array
 	{
 		unset($filterData['IS_FAVORITE']);
@@ -140,9 +144,6 @@ class FilterStateReader
 		unset($filterData['DIR'], $filterData['LABEL_ID']);
 
 		$filterData['IS_FAVORITE'] = 'Y';
-		$filterData['EXCLUDE_MD5_DIRS'] = MailboxDirectoryHelper::getSpamAndTrashDirsMd5ForMailboxes(
-			$context->getMailboxIdsForFilter(),
-		);
 		// no preset carries the section, so MessageFilter has to be told the filter is applied
 		$filterData['FILTER_APPLIED'] = 'Y';
 

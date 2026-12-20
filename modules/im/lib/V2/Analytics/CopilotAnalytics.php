@@ -10,6 +10,14 @@ use Bitrix\Im\V2\Analytics\Event\CopilotMentionEvent;
 use Bitrix\Im\V2\Analytics\Event\Event;
 use Bitrix\Im\V2\Analytics\Event\FileMessageEvent;
 use Bitrix\Im\Model\MessageTable;
+use Bitrix\Im\Model\ChatTable;
+use Bitrix\Im\V2\Chat\CopilotChat;
+use Bitrix\Im\Model\ChatParamTable;
+use Bitrix\Im\V2\Chat\Param\Params as ChatParams;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
+use Bitrix\Main\ORM\Query\Join;
+use Bitrix\Main\Application;
+use Bitrix\Main\Analytics\AnalyticsEvent;
 use Bitrix\Im\V2\Application\Features;
 use Bitrix\Im\V2\Integration\AiAssistant\AiAssistantService;
 use Bitrix\Im\V2\Message;
@@ -44,6 +52,45 @@ class CopilotAnalytics extends AbstractAnalytics
 		'ERROR_TURNEDOFF' => 'error_turnedoff',
 		'ERROR_LIMIT_BAAS' => 'error_limit_baas',
 	];
+
+	public function addPreliminaryTitleSet(string $sourceType): void
+	{
+		if (!in_array($sourceType, ['text', 'file', 'image', 'files', 'voice'], true)
+			|| !$this->chat instanceof CopilotChat)
+		{
+			return;
+		}
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$rows = ChatParamTable::query()
+				->registerRuntimeField(new Reference('CHAT', ChatTable::class, Join::on('this.CHAT_ID', 'ref.ID')))
+				->setSelect(['ID', 'CHAT_ID', 'PARAM_NAME', 'PARAM_VALUE', 'PARAM_JSON', 'CHAT_TITLE' => 'CHAT.TITLE'])
+				->where('CHAT_ID', $this->chat->getChatId())->where('CHAT.TYPE', CopilotChat::IM_TYPE_COPILOT)
+				->whereIn('PARAM_NAME', [ChatParams::COPILOT_TITLE_IS_DEFAULT, ChatParams::COPILOT_TITLE_IS_CUSTOM])
+				->fetchAll()
+			;
+			$params = ChatParams::loadWithoutChat($rows);
+			if (!$rows || (string)$rows[0]['CHAT_TITLE'] !== $this->chat->getTitle()
+				|| !(bool)$params->get(ChatParams::COPILOT_TITLE_IS_DEFAULT)?->getValue()
+				|| !(bool)$params->get(ChatParams::COPILOT_TITLE_IS_CUSTOM)?->getValue())
+			{
+				return;
+			}
+			$event = $this->buildPreliminaryTitleSetEvent($sourceType);
+			$this->async(static fn() => $event->send());
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+	}
+
+	protected function buildPreliminaryTitleSetEvent(string $sourceType): AnalyticsEvent
+	{
+		return (new AnalyticsEvent('set_preliminary_title', 'ai', 'chat_operations'))->setType($sourceType);
+	}
 
 	public function addGenerate(Result $result, bool $byMention, Message $targetMessage): void
 	{

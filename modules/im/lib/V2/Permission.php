@@ -91,6 +91,7 @@ class Permission
 			Action::ChangeManagers->value => Chat::ROLE_NONE,
 			Action::DeleteHistoryForSelf->value => Chat::ROLE_MEMBER,
 			Action::DeleteHistoryForAll->value => Chat::ROLE_MEMBER,
+			Action::CreateCheckIn->value => Chat::ROLE_MEMBER,
 		];
 
 		self::$permissionsByChatTypes[ExtendedType::General->value] = [
@@ -139,6 +140,7 @@ class Permission
 			Action::DeleteHistoryForSelf->value => Chat::ROLE_MEMBER,
 			Action::DeleteHistoryForAll->value => Chat::ROLE_MANAGER,
 			Action::LinkStructureNode->value => Chat::ROLE_OWNER,
+			Action::CreateCheckIn->value => Chat::ROLE_MEMBER,
 		];
 
 		self::$permissionsByChatTypes[ExtendedType::OpenChannel->value] = [
@@ -150,6 +152,7 @@ class Permission
 			Action::DeleteHistoryForSelf->value => Chat::ROLE_MEMBER,
 			Action::DeleteHistoryForAll->value => Chat::ROLE_MANAGER,
 			Action::LinkStructureNode->value => Chat::ROLE_OWNER,
+			Action::CreateCheckIn->value => Chat::ROLE_MEMBER,
 		];
 
 		self::$permissionsByChatTypes[ExtendedType::Comment->value] = [
@@ -256,6 +259,7 @@ class Permission
 			Action::DeleteHistoryForSelf->value => Chat::ROLE_MEMBER,
 			Action::DeleteHistoryForAll->value => Chat::ROLE_MANAGER,
 			Action::LinkStructureNode->value => Chat::ROLE_OWNER,
+			Action::CreateCheckIn->value => Chat::ROLE_MEMBER,
 		];
 
 		self::$permissionsByChatTypes[ExtendedType::OpenChat->value] = [
@@ -273,6 +277,7 @@ class Permission
 			Action::DeleteHistoryForSelf->value => Chat::ROLE_MEMBER,
 			Action::DeleteHistoryForAll->value => Chat::ROLE_MANAGER,
 			Action::LinkStructureNode->value => Chat::ROLE_OWNER,
+			Action::CreateCheckIn->value => Chat::ROLE_MEMBER,
 		];
 
 		self::$permissionsByChatTypes[ExtendedType::Videoconference->value] = [
@@ -304,6 +309,17 @@ class Permission
 	 * Action::CreateThread and Action::PostInThread are left out of the whole table on purpose: for
 	 * threads it is no second line of defence, the check by type is always true for them, and the
 	 * whole ban is held by the thread predicates alone.
+	 *
+	 * Action::CreateCheckIn is denied here and allowed to a member in five types only: a private
+	 * conversation, a group chat, an open chat, a channel and an open channel. A mark of being on
+	 * the spot ends up as a message to the people of the chat, so its threshold is the one for
+	 * sending there. Both places that hold the whole company are kept out on purpose - in the
+	 * general chat and the general channel the mark of one person would reach everyone. The general
+	 * channel is named next to the general chat because an ordinary channel lets only its managers
+	 * write, while the general one is open to every member by default
+	 * (GeneralChannel::getDefaultManageMessages()). A chat with a bot carries the type of a private
+	 * conversation, so this table cannot keep the mark out of it: the user behind the chat tells
+	 * the two apart, and the client asks that question of its own.
 	 */
 	private function getDefaultByChatTypes(): array
 	{
@@ -343,6 +359,7 @@ class Permission
 			Action::OpenSidebarMenu->value => Chat::ROLE_MEMBER,
 			Action::DeleteHistoryForSelf->value => Chat::ROLE_NONE,
 			Action::DeleteHistoryForAll->value => Chat::ROLE_NONE,
+			Action::CreateCheckIn->value => Chat::ROLE_NONE,
 		];
 	}
 

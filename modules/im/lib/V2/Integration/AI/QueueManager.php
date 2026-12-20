@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Bitrix\Im\V2\Integration\AI;
 
+use Bitrix\Im\V2\Integration\AI\Dictation\DictationManager;
+use Bitrix\Im\V2\Integration\AI\Queue\DictationJob;
 use Bitrix\Im\V2\Integration\AI\Queue\DuplicateCheckJob;
 use Bitrix\Im\V2\Integration\AI\Queue\MultipleMessageTaskCreationJob;
 use Bitrix\Im\V2\Integration\AI\Queue\SingleMessageTaskCreationJob;
@@ -42,6 +44,7 @@ class QueueManager
 			self::isTaskCreationTranscriptionJob($contextId, $parameters) => (new TranscriptionTaskCreationJob($event))->processQueueJob(),
 			self::isTaskCreationMessageJob($contextId, $parameters) => (new SingleMessageTaskCreationJob($event))->processQueueJob(),
 			self::isTaskCreationMultiMessageJob($contextId, $parameters) => (new MultipleMessageTaskCreationJob($event))->processQueueJob(),
+			self::isDictationJob($contextId, $parameters) => (new DictationJob($event))->processQueueJob(),
 			self::isDuplicateCheckJob($contextId, $parameters) => (new DuplicateCheckJob($event))->processQueueJob(),
 			default => null,
 		};
@@ -71,6 +74,7 @@ class QueueManager
 			self::isTaskCreationTranscriptionJob($contextId, $parameters) => (new TranscriptionTaskCreationJob($event))->processFailedJob(),
 			self::isTaskCreationMessageJob($contextId, $parameters) => (new SingleMessageTaskCreationJob($event))->processFailedJob(),
 			self::isTaskCreationMultiMessageJob($contextId, $parameters) => (new MultipleMessageTaskCreationJob($event))->processFailedJob(),
+			self::isDictationJob($contextId, $parameters) => (new DictationJob($event))->processFailedJob(),
 			self::isDuplicateCheckJob($contextId, $parameters) => (new DuplicateCheckJob($event))->processFailedJob(),
 			default => null,
 		};
@@ -134,6 +138,24 @@ class QueueManager
 			|| $contextId !== MultipleMessagesCreator::CONTEXT_ID
 			|| empty($parameters)
 			|| empty($parameters['messageIds'])
+		)
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	private static function isDictationJob(string $contextId, mixed $parameters): bool
+	{
+		if (
+			empty($contextId)
+			|| $contextId !== DictationManager::CONTEXT_ID
+			|| empty($parameters)
+			|| empty($parameters['dictationId'])
+			|| empty($parameters['userId'])
+			|| empty($parameters['chatId'])
+			|| empty($parameters['diskFileId'])
 		)
 		{
 			return false;

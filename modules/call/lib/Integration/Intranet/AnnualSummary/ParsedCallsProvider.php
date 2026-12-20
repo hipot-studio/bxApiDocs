@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bitrix\Call\Integration\Intranet\AnnualSummary;
 
 use Bitrix\Call\Integration\AI\SenseType;
+use Bitrix\Call\Model\CallOutcomePropertyTable;
 use Bitrix\Call\Model\CallOutcomeTable;
 use Bitrix\Call\Model\CallTable;
 use Bitrix\Call\Model\CallUserTable;
@@ -32,7 +33,7 @@ if (!Loader::includeModule('intranet'))
  *
  * A call counts for a person when that person takes part in it (b_call_user) and the call has an
  * overview outcome - the Follow-Up result BitrixGPT produces for a call. The call date is
- * b_call.START_DATE inside the half open period the collector passes.
+ * b_call_session.START_DATE inside the half open period the collector passes.
  *
  * Three states stay distinguishable without a text payload in the storage:
  * - the person took part in no call of the period: the value row is not written at all, so a
@@ -55,12 +56,12 @@ class ParsedCallsProvider implements SummaryProviderInterface
 	public const ERROR_ID = self::PROVIDER_ID . '_error';
 
 	/**
-	 * The batch is five times the size of the other providers on purpose: the read of the calls of
-	 * the period is the same for a batch of a hundred people and for a batch of five hundred
-	 * (measured: 0,244 s and 0,255 s per batch on a volume of 300 000 calls, 900 000 participations
-	 * and 90 000 outcomes), so the number of batches is what the yearly run pays for, and a larger
-	 * batch divides that number. The price is the accepted fallout of a failed batch: the people of
-	 * the batch stay without values and get the error flag.
+	 * The batch size is chosen on purpose: the read of the calls of the period is the same for a
+	 * batch of a hundred people and for a batch of five hundred (measured: 0,244 s and 0,255 s per
+	 * batch on a volume of 300 000 calls, 900 000 participations and 90 000 outcomes), so the number
+	 * of batches is what the yearly run pays for, and a larger batch divides that number. The price
+	 * is the accepted fallout of a failed batch: the people of the batch stay without values and get
+	 * the error flag.
 	 */
 	public const USER_LIMIT = 500;
 
@@ -114,7 +115,7 @@ class ParsedCallsProvider implements SummaryProviderInterface
 		}
 		catch (Throwable $throwable)
 		{
-			$this->logger->error('Failed to provide annual summary values.', [
+			$this->logger->error('Failed to provide annual summary of {providerId} for {from} - {to}: {exception}', [
 				'providerId' => self::PROVIDER_ID,
 				'from' => $this->from->format('Y-m-d'),
 				'to' => $this->to->format('Y-m-d'),
@@ -173,12 +174,12 @@ class ParsedCallsProvider implements SummaryProviderInterface
 	 * read once and the parsed ones are told from the rest by the left join, so a batch pays for a
 	 * single scan.
 	 *
-	 * ponytail: the driver is still the call date, because b_call_user has the primary key
-	 * (CALL_ID, USER_ID) and no index starting with USER_ID, and an index added to a shared table
-	 * of every portal is not worth a once-a-year pass. Ceiling: the period is read once per batch
-	 * instead of once per person, so the yearly run is O(batches), and the index (USER_ID, CALL_ID)
-	 * - or reading the participation journal IX_USER_STATUS_TIME (USER_ID, STATUS_TIME, ID) - is
-	 * the upgrade path if the panel gains a second consumer.
+	 * The join to b_call_user is inner, so the optimizer picks the leading table: a scan of
+	 * b_call_session filtered by the period (no index leads with START_DATE) or the index
+	 * IX_CALL_USER_USER_CALL (USER_ID, CALL_ID) of b_call_user, which exists since the update
+	 * 26.1100.0. The period is read once per batch instead of once per person, so the yearly run is
+	 * O(batches). The second consumer of the index is the call.calls_count provider
+	 * (CallsCountProvider::countByUsers()).
 	 *
 	 * @param int[] $userIds
 	 * @return array<int, int>
@@ -207,10 +208,16 @@ class ParsedCallsProvider implements SummaryProviderInterface
 				// the people who took part in a call of the period, and this count is the parsed
 				// calls among them, so the pairs "in the result with 0" and "not in the result at
 				// all" are the honest zero and the no-data state.
+				// Only an overview with content counts: the JSON answer lands in properties (empty values
+				// are never written, the version marker always is) and a plain text answer in CONTENT.
 				new ExpressionField(
 					'PARSED_CALLS',
-					'COUNT(DISTINCT CASE WHEN %s IS NOT NULL THEN %s END)',
-					['OVERVIEW.CALL_ID', 'ID'],
+					// TRIM: MySQL ignores trailing spaces in this comparison and PostgreSQL does not.
+					"COUNT(DISTINCT CASE WHEN TRIM(%s) <> '' OR EXISTS("
+						. 'SELECT 1 FROM ' . CallOutcomePropertyTable::getTableName() . ' P'
+						. " WHERE P.OUTCOME_ID = %s AND P.CODE <> 'version'"
+					. ') THEN %s END)',
+					['OVERVIEW.CONTENT', 'OVERVIEW.ID', 'ID'],
 				),
 			])
 			->whereIn('PARTICIPATION.USER_ID', $userIds)

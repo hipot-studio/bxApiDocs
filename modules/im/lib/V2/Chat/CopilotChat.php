@@ -9,6 +9,15 @@ use Bitrix\Im\V2\Analytics\VoiceWidgetLabels;
 use Bitrix\Im\V2\Application\Features;
 use Bitrix\Im\V2\Chat;
 use Bitrix\Im\V2\Chat\Copilot\FileUploadPolicy;
+use Bitrix\Im\V2\Chat\Copilot\CopilotTitle;
+use Bitrix\Im\Model\ChatParamTable;
+use Bitrix\Im\Model\ChatTable;
+use Bitrix\Im\V2\Chat\Copilot\Title\PreliminaryTitleResolver;
+use Bitrix\Im\V2\Chat\Copilot\Title\PreliminaryTitleResultRegistry;
+use Bitrix\Im\V2\Chat\Param\Param;
+use Bitrix\Main\Application;
+use Bitrix\Im\V2\Chat\Copilot\Title\DefaultTitleWriter;
+use Bitrix\Im\V2\Chat\Copilot\Title\TitleWriteMode;
 use Bitrix\Im\V2\Chat\Param\Params as ChatParams;
 use Bitrix\Im\V2\Error;
 use Bitrix\Im\V2\Integration\AI\EngineManager;
@@ -33,6 +42,8 @@ class CopilotChat extends GroupChat
 {
 	private const COUNTER_CHAT_CODE = 'copilot_chat_counter';
 	private const COPILOT_ROLE_UPDATED = 'COPILOT_ROLE_UPDATED';
+	private bool $hasGeneratedTitle = false;
+	private bool $generatedTitlePending = false;
 
 	public function __construct($source = null, ?Context $context = null)
 	{
@@ -94,6 +105,58 @@ class CopilotChat extends GroupChat
 	public function setManageUsersDelete(string $manageUsersDelete): Chat
 	{
 		return $this;
+	}
+
+	public function save(): Result
+	{
+		$isManualTitle = !$this->hasGeneratedTitle && $this->getChatId() !== null
+			&& (bool)$this->getTitle()
+			&& ($this->getTitle() !== $this->getDataEntity()->get('TITLE')
+				|| $this->getDataEntity()->isChanged('TITLE'));
+		if (!$isManualTitle)
+		{
+			return parent::save();
+		}
+
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$title = new CopilotTitle($this->getChatId());
+			$custom = new Param();
+			$custom->setType(Param::TYPE_BOOL);
+			$row = ChatParamTable::query()->setSelect(['*'])
+				->where('CHAT_ID', $this->getChatId())
+				->where('PARAM_NAME', ChatParams::COPILOT_TITLE_IS_CUSTOM)->fetch()
+			;
+			if ($row)
+			{
+				$custom->load($row);
+			}
+			$custom->setChatId($this->getChatId())->setName(ChatParams::COPILOT_TITLE_IS_CUSTOM)->setValue(true);
+			$result = $custom->save();
+			if (!$result->isSuccess())
+			{
+				return $result;
+			}
+
+			$title->dropDefault();
+			$params = $this->getChatParams();
+			unset($params[ChatParams::COPILOT_TITLE_IS_DEFAULT]);
+			$params[ChatParams::COPILOT_TITLE_IS_CUSTOM] = $custom;
+			try
+			{
+				return parent::save();
+			}
+			finally
+			{
+				$title->dropDefault();
+			}
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
 	}
 
 	public function add(array $params, ?Context $context = null): AddResult
@@ -182,6 +245,7 @@ class CopilotChat extends GroupChat
 		if (count($oldUsers) === 2)
 		{
 			$this->sendAddedUsersBanner();
+
 			return;
 		}
 
@@ -317,6 +381,7 @@ class CopilotChat extends GroupChat
 		{
 			return;
 		}
+		$this->rememberLegacyDraftOriginBeforeActivation();
 
 		// Funnel-bottom analytics: concurrent requests may pass the isDraftChat() guard
 		// together, so the label is bound to the conditional delete — only the request
@@ -360,6 +425,8 @@ class CopilotChat extends GroupChat
 
 		if ($result->isSuccess() && $result->getMessageId())
 		{
+			$this->applyPreliminaryTitle($result->getMessageId());
+
 			// c_section is derived from the message itself: a real user message (incl. a suggest
 			// click — byte-identical to text on the backend) → from_text_request; any system message
 			// (addUsers / welcome banners sent via \CIMMessage::Add with SYSTEM=Y) → other.
@@ -376,6 +443,110 @@ class CopilotChat extends GroupChat
 		}
 
 		return $result;
+	}
+
+	private function rememberLegacyDraftOriginBeforeActivation(): void
+	{
+		try
+		{
+			if (!$this->isDraftChat())
+			{
+				return;
+			}
+
+			$title = $this->getTitle() ?? '';
+			if ($title !== '')
+			{
+				(new DefaultTitleWriter())->rememberLegacyDraftOrigin($this, $title);
+			}
+		}
+		catch (\Throwable)
+		{
+			// A title failure must not interrupt draft activation.
+		}
+	}
+
+	private function applyPreliminaryTitle(int $savedMessageId): void
+	{
+		$pool = Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+		try
+		{
+			$rows = ChatParamTable::query()->setSelect(['ID', 'CHAT_ID', 'PARAM_NAME', 'PARAM_VALUE', 'PARAM_JSON'])
+				->where('CHAT_ID', $this->getChatId())
+				->whereIn('PARAM_NAME', [
+					ChatParams::COPILOT_TITLE_IS_DEFAULT,
+					ChatParams::COPILOT_TITLE_IS_CUSTOM,
+					ChatParams::IS_COPILOT_DRAFT,
+					ChatParams::COPILOT_TITLE_LEGACY_DRAFT_ORIGIN,
+				])
+				->fetchAll()
+			;
+			$params = ChatParams::loadWithoutChat($rows);
+			if (
+				(bool)$params->get(ChatParams::COPILOT_TITLE_IS_CUSTOM)?->getValue()
+				|| ($params->get(ChatParams::COPILOT_TITLE_IS_DEFAULT) !== null
+					&& !(bool)$params->get(ChatParams::COPILOT_TITLE_IS_DEFAULT)?->getValue())
+			)
+			{
+				return;
+			}
+
+			$row = ChatTable::query()->setSelect(['TITLE'])
+				->where('ID', $this->getChatId())->where('TYPE', self::IM_TYPE_COPILOT)->fetch()
+			;
+			if (!$row)
+			{
+				return;
+			}
+			if ($params->get(ChatParams::COPILOT_TITLE_IS_DEFAULT) === null)
+			{
+				$template = self::getTitleTemplate();
+				if (!(bool)$params->get(ChatParams::IS_COPILOT_DRAFT)?->getValue()
+					&& !(bool)$params->get(ChatParams::COPILOT_TITLE_LEGACY_DRAFT_ORIGIN)?->getValue())
+				{
+					return;
+				}
+				if ($template === null || $template === '')
+				{
+					return;
+				}
+				$pattern = str_replace(preg_quote('#NUMBER#', '/'), '[0-9]+', preg_quote($template, '/'));
+				if (preg_match('/\A' . $pattern . '\z/u', (string)$row['TITLE']) !== 1)
+				{
+					return;
+				}
+			}
+			if ($savedMessageId <= 0)
+			{
+				return;
+			}
+			$message = new Im\V2\Message($savedMessageId);
+			$resolver = new PreliminaryTitleResolver();
+			if ($message->getChatId() !== $this->getChatId() || $resolver->resolve($message) === null)
+			{
+				return;
+			}
+			$title = $resolver->resolveFirst($this);
+			if ($title !== null && (new DefaultTitleWriter())->write(
+				$this, $title->title, (string)$row['TITLE'], TitleWriteMode::Preliminary,
+			))
+			{
+				if ((new CopilotTitle($this->getChatId()))->isDefaultMarked() && $this->getTitle() === $title->title)
+				{
+					PreliminaryTitleResultRegistry::remember($this->getChatId(), $title->title);
+					(new CopilotAnalytics($this))->addPreliminaryTitleSet($title->sourceType);
+				}
+			}
+		}
+		catch (\Throwable)
+		{
+			// A title failure must not undo the saved message.
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
 	}
 
 	protected function addIndex(): self
@@ -414,8 +585,32 @@ class CopilotChat extends GroupChat
 		return Loc::getMessage('IM_CHAT_COPILOT_CHAT_TITLE');
 	}
 
+	public function setTitle(?string $title): Chat
+	{
+		$this->hasGeneratedTitle = $this->generatedTitlePending;
+		$this->generatedTitlePending = false;
+
+		return parent::setTitle($title);
+	}
+
+	public function checkTitle(): Result
+	{
+		if ($this->getChatId() === null && $this->getTitle() && !$this->hasGeneratedTitle)
+		{
+			$this->getChatParams()->addParamByName(ChatParams::COPILOT_TITLE_IS_DEFAULT, false, false);
+		}
+
+		return parent::checkTitle();
+	}
+
 	protected function generateTitle(): string
 	{
+		$this->generatedTitlePending = true;
+		if ($this->getChatId() === null)
+		{
+			$this->getChatParams()->addParamByName(ChatParams::COPILOT_TITLE_IS_DEFAULT, true, false);
+		}
+
 		// The chat can be created in a system context, which owns no counter: the number is the author's.
 		$counterOwnerId = $this->getContext()->getUserId() ?: (int)$this->getAuthorId();
 		$copilotChatCounter = \CUserOptions::GetOption('im', self::COUNTER_CHAT_CODE, 1, $counterOwnerId);

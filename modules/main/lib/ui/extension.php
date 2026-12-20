@@ -298,13 +298,25 @@ class Extension
 	 */
 	public static function getAssets($extName)
 	{
+		$alreadyResolved = [];
+
+		return self::getAssetsRecursive($extName, $alreadyResolved);
+	}
+
+	/**
+	 * @param $extName
+	 * @param array $alreadyResolved
+	 * @return array
+	 */
+	private static function getAssetsRecursive($extName, array &$alreadyResolved): array
+	{
 		$assets = ['js' => [], 'css' => []];
 
 		if (is_array($extName))
 		{
 			foreach ($extName as $name)
 			{
-				$currentAssets = static::getAssets($name);
+				$currentAssets = self::getAssetsRecursive($name, $alreadyResolved);
 				$assets['js'] = array_merge($assets['js'], $currentAssets['js']);
 				$assets['css'] = array_merge($assets['css'], $currentAssets['css']);
 			}
@@ -314,6 +326,14 @@ class Extension
 
 		if (is_string($extName))
 		{
+			// A repeated visit adds nothing new and on a cycle in rel/post_rel it would never end
+			if (isset($alreadyResolved[$extName]))
+			{
+				return $assets;
+			}
+
+			$alreadyResolved[$extName] = true;
+
 			$config = static::getConfig($extName);
 
 			if (empty($config))
@@ -323,7 +343,7 @@ class Extension
 
 			if (isset($config['rel']))
 			{
-				$relAssets = static::getAssets($config['rel']);
+				$relAssets = self::getAssetsRecursive($config['rel'], $alreadyResolved);
 				$assets['js'] = array_merge($assets['js'], $relAssets['js']);
 				$assets['css'] = array_merge($assets['css'], $relAssets['css']);
 			}
@@ -356,7 +376,7 @@ class Extension
 
 			if (isset($config['post_rel']))
 			{
-				$relAssets = static::getAssets($config['post_rel']);
+				$relAssets = self::getAssetsRecursive($config['post_rel'], $alreadyResolved);
 				$assets['js'] = array_merge($assets['js'], $relAssets['js']);
 				$assets['css'] = array_merge($assets['css'], $relAssets['css']);
 			}

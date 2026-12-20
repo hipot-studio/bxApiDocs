@@ -16,6 +16,7 @@ class CAccess
 {
 	const CHECK_CACHE_DIR = "access_check";
 	const CACHE_DIR = "access_codes";
+	protected const DELETE_BATCH_SIZE = 300;
 
 	protected static $arAuthProviders = [];
 	protected static $arChecked = [];
@@ -279,11 +280,45 @@ class CAccess
 		$connection = Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
-		$connection->query("
-			delete from b_user_access 
-			where user_id = {$userId} 
-				and provider_id = '{$helper->forSql($providerId)}'
-		");
+		$pool = Main\Application::getInstance()->getConnectionPool();
+		$pool->useMasterOnly(true);
+
+		try
+		{
+			$result = $connection->query("
+				select ID from b_user_access
+				where user_id = {$userId}
+					and provider_id = '{$helper->forSql($providerId)}'
+			");
+			$batches = [];
+			$batch = [];
+			$batchSize = 0;
+			while ($row = $result->fetch())
+			{
+				$batch[] = (int)$row['ID'];
+				$batchSize++;
+				if ($batchSize === static::DELETE_BATCH_SIZE)
+				{
+					$batches[] = $batch;
+					$batch = [];
+					$batchSize = 0;
+				}
+			}
+
+			if ($batch !== [])
+			{
+				$batches[] = $batch;
+			}
+		}
+		finally
+		{
+			$pool->useMasterOnly(false);
+		}
+
+		foreach ($batches as $batch)
+		{
+			$connection->query('delete from b_user_access where ID in (' . implode(',', $batch) . ')');
+		}
 	}
 
 	protected static function UpdateStat($provider, $userId, DateTime $now)

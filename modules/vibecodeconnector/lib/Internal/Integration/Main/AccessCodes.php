@@ -7,6 +7,7 @@ namespace Bitrix\Vibecodeconnector\Internal\Integration\Main;
 use Bitrix\Main\UserTable;
 use Bitrix\Vibecodeconnector\Internal\Exception\LiveDepartmentAccessUnavailableException;
 use Bitrix\Vibecodeconnector\Internal\Integration\HumanResources\DepartmentCodesCache;
+use Bitrix\Vibecodeconnector\Internal\Integration\HumanResources\DepartmentNodeMapCache;
 use Bitrix\Vibecodeconnector\Internal\Integration\HumanResources\StructureGate;
 use Bitrix\Vibecodeconnector\Internal\Repository\Catalog\AccessRepository;
 use CAccess;
@@ -23,6 +24,8 @@ class AccessCodes
 
 	private ?StructureGate $structureGate = null;
 	private ?DepartmentCodesCache $departmentCodesCache = null;
+	private ?DepartmentNodeMapCache $nodeMapCache = null;
+	private ?UnsupportedCodesReportMark $reportMark = null;
 	/** @var array<string, true> */
 	private array $reportedUnsupported = [];
 
@@ -165,6 +168,73 @@ class AccessCodes
 	}
 
 	/**
+	 * Items whose codes the user holds, the same as resolveCodeHolders gives item by item, with the structure
+	 * membership of all the items read at once. Null when any of the audiences cannot be resolved now.
+	 *
+	 * @param array<int, string[]> $codesByItemId
+	 *
+	 * @return array<int, true>|null
+	 */
+	public function resolveGrantedItemIds(int $userId, array $codesByItemId): ?array
+	{
+		foreach ($codesByItemId as $codes)
+		{
+			if (!$this->canResolveAudience($codes))
+			{
+				return null;
+			}
+		}
+		if ($userId <= 0)
+		{
+			return [];
+		}
+
+		$holds = [];
+		$structural = [];
+		$everyEmployeeItemIds = [];
+		foreach ($codesByItemId as $itemId => $codes)
+		{
+			if ($codes === [])
+			{
+				continue;
+			}
+
+			$audience = AudienceCodeSet::fromCodes($codes);
+			$this->reportUnsupported($audience, 'resolveGrantedItemIds');
+
+			if ($audience->everyEmployee)
+			{
+				$everyEmployeeItemIds[] = $itemId;
+			}
+			elseif (in_array($userId, $audience->userIds, true))
+			{
+				$holds[$itemId] = true;
+			}
+			else
+			{
+				$structural[$itemId] = $audience;
+			}
+		}
+
+		if ($everyEmployeeItemIds !== [] && $this->filterExistingUsers([$userId]) !== [])
+		{
+			$holds += array_fill_keys($everyEmployeeItemIds, true);
+		}
+		$holds += $this->structureGate()->resolveMemberItemIds($userId, $structural);
+
+		$granted = [];
+		foreach (array_keys($codesByItemId) as $itemId)
+		{
+			if (isset($holds[$itemId]))
+			{
+				$granted[$itemId] = true;
+			}
+		}
+
+		return $granted;
+	}
+
+	/**
 	 * @return int[]
 	 */
 	public function getUserIdsByCodes(array $codes, int $limit, int $afterUserId = 0): array
@@ -236,11 +306,14 @@ class AccessCodes
 	protected function departmentCodeNodes(): array
 	{
 		$this->departmentCodesCache ??= new DepartmentCodesCache();
+		$this->nodeMapCache ??= new DepartmentNodeMapCache();
+		$candidates = $this->departmentCodesCache->remember(
+			fn (): array => (new AccessRepository())->getDistinctDepartmentCodes(),
+		);
 
-		return $this->structureGate()->mapDepartmentCodesToNodes(
-			$this->departmentCodesCache->remember(
-				fn (): array => (new AccessRepository())->getDistinctDepartmentCodes(),
-			),
+		return $this->nodeMapCache->remember(
+			$candidates,
+			fn (): array => $this->structureGate()->mapDepartmentCodesToNodes($candidates),
 		);
 	}
 
@@ -275,14 +348,20 @@ class AccessCodes
 			return;
 		}
 
-		$unsupported = $audience->unsupported;
+		$unsupported = array_values(array_unique($audience->unsupported));
 		sort($unsupported);
-		$signature = $context . ':' . implode(',', $unsupported);
+		$signature = implode(',', $unsupported);
 		if (isset($this->reportedUnsupported[$signature]))
 		{
 			return;
 		}
 		$this->reportedUnsupported[$signature] = true;
+
+		$this->reportMark ??= new UnsupportedCodesReportMark();
+		if (!$this->reportMark->markIfNew($unsupported))
+		{
+			return;
+		}
 
 		\CEventLog::Log(
 			\CEventLog::SEVERITY_WARNING,

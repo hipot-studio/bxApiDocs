@@ -69,4 +69,9 @@ class AnchorTable extends DataManager
 				->configureJoinType(Join::TYPE_INNER),
 		];
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

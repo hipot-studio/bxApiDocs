@@ -12,7 +12,6 @@ use Bitrix\Disk\Internal\Enum\WriteOperationContext;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionOutcome;
 use Bitrix\Disk\Internals\ObjectTable;
-use Bitrix\Disk\Security\SecurityContext;
 use Bitrix\Main\Application;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
@@ -27,11 +26,12 @@ final class SaveService
 
 	public function saveHtml(
 		File $file,
-		SecurityContext $securityContext,
+		int $userId,
 		string $sessionHash,
 		string $html,
 		string $baseVersion,
-		bool $shouldCheckUnifiedLink = false,
+		?int $attachedObjectId = null,
+		?string $uniqueCode = null,
 	): Result
 	{
 		if (preg_match('/^[0-9a-f]{12}$/D', $baseVersion) !== 1)
@@ -43,25 +43,6 @@ final class SaveService
 			return $this->error('content_too_large');
 		}
 
-		return $this->savePrepared(
-			$file,
-			$securityContext,
-			$sessionHash,
-			$html,
-			$baseVersion,
-			$shouldCheckUnifiedLink,
-		);
-	}
-
-	private function savePrepared(
-		File $file,
-		SecurityContext $securityContext,
-		string $sessionHash,
-		string $html,
-		string $baseVersion,
-		bool $shouldCheckUnifiedLink,
-	): Result
-	{
 		$auditTransaction = new AuditTransaction(Application::getConnection());
 		if (!$auditTransaction->canStartRootTransaction())
 		{
@@ -69,7 +50,18 @@ final class SaveService
 		}
 
 		$sessionService = $this->sessionService ?? new SessionService();
-		$active = $sessionService->resolveActive($file, $securityContext, $sessionHash);
+		if ($uniqueCode !== null && !AvailabilityService::matchesUniqueCode($file, $uniqueCode))
+		{
+			return $this->error('access_denied');
+		}
+		$shouldCheckUnifiedLink = $uniqueCode !== null;
+		$active = $sessionService->resolveBoundActiveSession(
+			$file,
+			$userId,
+			$sessionHash,
+			$attachedObjectId,
+			$shouldCheckUnifiedLink,
+		);
 		if (!$active->isSuccess())
 		{
 			return $active;
@@ -84,67 +76,59 @@ final class SaveService
 
 		$preparedFileId = (int)$preparedFile->getFileId();
 		$preparedContentVersion = (int)$preparedFile->getGlobalContentVersion();
-		$temporaryFile = null;
 		$stagedFileId = 0;
 		$cleanupDelegated = false;
-		$finishSessionAfterRollback = false;
 		try
 		{
 			$currentContent = $this->readContent($preparedFileId);
-			if ($currentContent === null)
+			$contentCheck = $currentContent === null
+				? $this->error('content_version_conflict')
+				: (new InlineImageLimit())->validate($currentContent, $html)
+			;
+			$stagedFileArray = null;
+			if ($contentCheck->isSuccess())
 			{
-				return $this->error('content_version_conflict');
-			}
-			$imageLimit = (new InlineImageLimit())->validate($currentContent, $html);
-			if (!$imageLimit->isSuccess())
-			{
-				return $imageLimit;
-			}
-
-			$temporaryFile = tempnam(sys_get_temp_dir(), 'disk-html-save-');
-			if (
-				!is_string($temporaryFile)
-				|| file_put_contents($temporaryFile, $html) === false
-			)
-			{
-				return $this->error('access_denied');
-			}
-			$fileArray = \CFile::makeFileArray($temporaryFile);
-			$fileArray['name'] = $preparedFile->getName();
-			$fileArray['type'] = 'text/html';
-			$fileArray['size'] = filesize($temporaryFile);
-			$fileArray['MODULE_ID'] = Driver::INTERNAL_MODULE_ID;
-			$stagedFileId = (int)\CFile::saveFile($fileArray, Driver::INTERNAL_MODULE_ID, true, true);
-			if ($stagedFileId <= 0)
-			{
-				return $this->error('access_denied');
-			}
-			$stagedFileArray = \CFile::getFileArray($stagedFileId);
-			if (!$stagedFileArray)
-			{
-				return $this->error('access_denied');
+				$stagedFileId = $this->stageHtml($preparedFile, $html);
+				$stagedFileArray = $stagedFileId > 0 ? \CFile::getFileArray($stagedFileId) : null;
+				if (!$stagedFileArray)
+				{
+					return $this->error('access_denied');
+				}
 			}
 
 			$transactionResult = $auditTransaction->executeRoot(
 				function (AuditTransaction $transaction) use (
 					$realObjectId,
-					$securityContext,
+					$userId,
 					$sessionHash,
 					$sessionService,
 					$stagedFileId,
 					$stagedFileArray,
+					$contentCheck,
 					$html,
 					$preparedFileId,
 					$preparedContentVersion,
+					$attachedObjectId,
+					$uniqueCode,
 					$shouldCheckUnifiedLink,
 					&$cleanupDelegated,
-					&$finishSessionAfterRollback,
 				): AuditTransactionOutcome {
-					$transaction->addCompensation(static function () use ($stagedFileId): void {
-						\CFile::delete($stagedFileId);
-					});
-					$cleanupDelegated = true;
+					if ($stagedFileId > 0)
+					{
+						$transaction->addCompensation(static function () use ($stagedFileId): void {
+							\CFile::delete($stagedFileId);
+						});
+						$cleanupDelegated = true;
+					}
 					$this->lockObject($realObjectId);
+					$lockedFile = File::loadById($realObjectId);
+					if (
+						!$lockedFile
+						|| ($uniqueCode !== null && !AvailabilityService::matchesUniqueCode($lockedFile, $uniqueCode))
+					)
+					{
+						return AuditTransactionOutcome::failure($this->error('access_denied'));
+					}
 					try
 					{
 						$aiLock = (new AiLockService())->getSnapshot($realObjectId);
@@ -159,25 +143,25 @@ final class SaveService
 					{
 						return AuditTransactionOutcome::failure($this->error(AiLockService::ERROR_LOCKED));
 					}
-					$lockedFile = File::loadById($realObjectId);
-					if (!$lockedFile)
-					{
-						return AuditTransactionOutcome::failure($this->error('access_denied'));
-					}
-
-					$lockedSecurityContext = $lockedFile->getStorage()?->getSecurityContext(
-						$securityContext->getUserId(),
+					$lockedSecurityContext = (new AvailabilityService())->getFreshSecurityContext(
+						$lockedFile,
+						$userId,
 						$shouldCheckUnifiedLink,
 					);
 					if (!$lockedSecurityContext)
 					{
 						return AuditTransactionOutcome::failure($this->error('access_denied'));
 					}
-					$active = $sessionService->resolveActive($lockedFile, $lockedSecurityContext, $sessionHash);
+					$active = $sessionService->resolveActive(
+						$lockedFile,
+						$lockedSecurityContext,
+						$sessionHash,
+						$attachedObjectId,
+						$shouldCheckUnifiedLink,
+						$transaction,
+					);
 					if (!$active->isSuccess())
 					{
-						$finishSessionAfterRollback = true;
-
 						return AuditTransactionOutcome::failure($active);
 					}
 					/** @var DocumentSession $session */
@@ -190,10 +174,15 @@ final class SaveService
 					{
 						return AuditTransactionOutcome::failure($this->error('content_version_conflict'));
 					}
+					if (!$contentCheck->isSuccess())
+					{
+						// Content validation can reveal details about the current version.
+						return AuditTransactionOutcome::failure($contentCheck);
+					}
 
 					$version = $lockedFile->addVersion(
 						$stagedFileArray,
-						$securityContext->getUserId(),
+						$userId,
 						false,
 						[
 							'commentAttachedObjects' => false,
@@ -208,16 +197,9 @@ final class SaveService
 						return AuditTransactionOutcome::failure($this->mapWriteError($lockedFile));
 					}
 
-					$updatedFile = File::loadById($realObjectId);
-					if (!$updatedFile)
-					{
-						return AuditTransactionOutcome::failure($this->error('access_denied'));
-					}
 					$touch = $sessionService->touchAfterSave(
-						$updatedFile,
-						$lockedSecurityContext,
-						$sessionHash,
-						(int)$updatedFile->getGlobalContentVersion(),
+						(int)$session->getId(),
+						(int)$lockedFile->getGlobalContentVersion(),
 					);
 					if (!$touch->isSuccess())
 					{
@@ -234,10 +216,6 @@ final class SaveService
 			);
 
 			$result = $transactionResult->getOutcome()->getValue();
-			if ($transactionResult->isRollbackConfirmed() && $finishSessionAfterRollback)
-			{
-				$sessionService->finishOwned($preparedFile, $securityContext, $sessionHash);
-			}
 			if ($result instanceof Result && ($transactionResult->isSuccess() || $transactionResult->isRollbackConfirmed()))
 			{
 				foreach ($transactionResult->getExceptions() as $exception)
@@ -262,7 +240,34 @@ final class SaveService
 			{
 				\CFile::delete($stagedFileId);
 			}
-			if (is_string($temporaryFile) && is_file($temporaryFile))
+		}
+	}
+
+	private function stageHtml(File $file, string $html): int
+	{
+		$temporaryFile = tempnam(sys_get_temp_dir(), 'disk-html-save-');
+		if ($temporaryFile === false)
+		{
+			return 0;
+		}
+
+		try
+		{
+			if (file_put_contents($temporaryFile, $html) === false)
+			{
+				return 0;
+			}
+			$fileArray = \CFile::makeFileArray($temporaryFile);
+			$fileArray['name'] = $file->getName();
+			$fileArray['type'] = 'text/html';
+			$fileArray['size'] = filesize($temporaryFile);
+			$fileArray['MODULE_ID'] = Driver::INTERNAL_MODULE_ID;
+
+			return (int)\CFile::saveFile($fileArray, Driver::INTERNAL_MODULE_ID, true, true);
+		}
+		finally
+		{
+			if (is_file($temporaryFile))
 			{
 				unlink($temporaryFile);
 			}

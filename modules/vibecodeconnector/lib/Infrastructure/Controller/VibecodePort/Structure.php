@@ -25,6 +25,7 @@ class Structure extends Base
 		string $type = self::TYPE_DEPARTMENT,
 		int $limit = self::LIST_DEFAULT_LIMIT,
 		int $offset = 0,
+		string $cursor = '',
 	): Response\AjaxJson
 	{
 		if ($type !== self::TYPE_DEPARTMENT)
@@ -41,6 +42,18 @@ class Structure extends Base
 			return Response\AjaxJson::createError($this->errorCollection);
 		}
 
+		$listCursor = null;
+		if ($cursor !== '')
+		{
+			$listCursor = $offset > 0 ? null : $this->getOrgStructureGateway()->parseListCursor($cursor);
+			if ($listCursor === null)
+			{
+				$this->addError(new Error('Invalid list cursor', 'STRUCTURE_INVALID_REQUEST'));
+
+				return Response\AjaxJson::createError($this->errorCollection);
+			}
+		}
+
 		if (!$this->portalUserExists($bitrixUserId))
 		{
 			$this->addError(new Error('Portal user not found', 'STRUCTURE_USER_NOT_FOUND'));
@@ -50,8 +63,11 @@ class Structure extends Base
 
 		try
 		{
+			$page = $this->getOrgStructureGateway()->listDepartmentsPage($bitrixUserId, $limit, $offset, $listCursor);
+
 			return Response\AjaxJson::createSuccess([
-				'nodes' => $this->getOrgStructureGateway()->listDepartments($bitrixUserId, $limit, $offset),
+				'nodes' => $page['nodes'],
+				'nextCursor' => $page['nextCursor'],
 			]);
 		}
 		catch (OrgStructureUnavailableException $exception)

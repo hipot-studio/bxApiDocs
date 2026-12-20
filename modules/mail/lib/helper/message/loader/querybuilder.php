@@ -91,7 +91,8 @@ class QueryBuilder
 	 *                      via a NOT EXISTS subquery on b_mail_message_access.
 	 *                      Special pseudo-key
 	 *                      {@see self::FILTER_KEY_IS_FAVORITE} (user id) keeps only messages the
-	 *                      user marked as favorite via an EXISTS subquery on b_mail_message_mark.
+	 *                      user marked as favorite via a join with a derived table of their marks
+	 *                      on b_mail_message_mark.
 	 *                      Special pseudo-key
 	 *                      {@see self::FILTER_KEY_CLASSIFICATION} (array of classification mark
 	 *                      codes) keeps only messages that have any listed shared mark.
@@ -573,6 +574,32 @@ class QueryBuilder
 	}
 
 	/**
+	 * The favorite marks of the user, joined to the letters as a derived table by the pair of mailbox and
+	 * letter. DISTINCT does not change the rows (the pair is unique for one user and one code): it keeps the
+	 * table from being merged into the outer query, so the marks are read once instead of being looked up
+	 * for every placement. The mailbox is repeated for the reason given at {@see classifiedMessageIdsQuery()}.
+	 *
+	 * @param int[] $mailboxIds
+	 */
+	private static function favoriteMarksQuery(int $userId, array $mailboxIds): Query
+	{
+		$query = MailMessageMarkTable::query()
+			->setDistinct()
+			->addSelect('MAILBOX_ID')
+			->addSelect('MESSAGE_ID')
+			->where('USER_ID', $userId)
+			->where('CODE', MailMessageMarkTable::CODE_FAVORITES)
+		;
+
+		if ($mailboxIds !== [])
+		{
+			$query->whereIn('MAILBOX_ID', $mailboxIds);
+		}
+
+		return $query;
+	}
+
+	/**
 	 * @throws ArgumentException
 	 * @throws SystemException
 	 */
@@ -734,23 +761,19 @@ class QueryBuilder
 
 		if ($favoriteUserId > 0)
 		{
-			$favoriteSubquery = (new Query(MailMessageMarkTable::getEntity()))
-				->addFilter('=MAILBOX_ID', new SqlExpression('%s'))
-				->addFilter('=MESSAGE_ID', new SqlExpression('%s'))
-				->addFilter('=USER_ID', $favoriteUserId)
-				->addFilter('=CODE', MailMessageMarkTable::CODE_FAVORITES)
-			;
-
 			$query->registerRuntimeField(
-				'IS_FAVORITE_EXISTS',
-				new ExpressionField(
-					'IS_FAVORITE_EXISTS',
-					"EXISTS(" . $favoriteSubquery->getQuery() . ")",
-					['MAILBOX_ID', 'ID'],
+				new Reference(
+					'FAVORITE_MARK',
+					ORM\Entity::getInstanceByQuery(
+						self::favoriteMarksQuery($favoriteUserId, self::mailboxIdsFromFilter($filter)),
+					),
+					[
+						'=this.MAILBOX_ID' => 'ref.MAILBOX_ID',
+						'=this.ID' => 'ref.MESSAGE_ID',
+					],
+					['join_type' => 'INNER'],
 				),
 			);
-
-			$finalFilter['==IS_FAVORITE_EXISTS'] = true;
 		}
 
 		if ($classificationCodes !== [])

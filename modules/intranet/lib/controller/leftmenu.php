@@ -5,6 +5,9 @@ namespace Bitrix\Intranet\Controller;
 use Bitrix\Intranet\Internal\Integration\Socialnetwork\WorkgroupLink;
 use Bitrix\Intranet\Internal\Service\LeftMenu\GroupFavoritesService;
 use Bitrix\Intranet\Internal\Service\LeftMenu\StandardItemIdentity;
+use Bitrix\Intranet\ActionFilter\IntranetUser;
+use Bitrix\Intranet\Public\Command\ImplementationSection\CompleteMenuConfigurationCommand;
+use Bitrix\Main\Command\Exception\CommandException;
 use Bitrix\Intranet\Settings\Tools\Crm;
 use Bitrix\Intranet\Settings\Tools\Sites;
 use Bitrix\Intranet\Settings\Tools\Tasks;
@@ -34,6 +37,7 @@ use Bitrix\Socialnetwork\UserToGroupTable;
 use Bitrix\Socialnetwork\WorkgroupFavoritesTable;
 use Bitrix\Socialnetwork\WorkgroupSiteTable;
 use Bitrix\Socialnetwork\WorkgroupTable;
+use Bitrix\Intranet\Internal\Exception\ImplementationSection\UserIsNotResponsibleException;
 
 class LeftMenu extends \Bitrix\Main\Engine\Controller
 {
@@ -52,6 +56,9 @@ class LeftMenu extends \Bitrix\Main\Engine\Controller
 		return [
 			'setPreset' => [
 				'-prefilters' => [ActionFilter\CloseSession::class],
+			],
+			'completeMenuConfiguration' => [
+				'+prefilters' => [new IntranetUser()],
 			],
 		];
 	}
@@ -704,6 +711,24 @@ class LeftMenu extends \Bitrix\Main\Engine\Controller
 		)
 		{
 			\CUserOptions::SetOption('intranet', 'left_menu_first_page_' . SITE_ID, $_POST['firstItemLink']);
+		}
+	}
+
+	public function completeMenuConfigurationAction(): void
+	{
+		$userId = (int)$this->getCurrentUser()->getId();
+		try
+		{
+			(new CompleteMenuConfigurationCommand($userId))->run();
+		}
+		catch (CommandException $exception)
+		{
+			$cause = $exception->getPrevious();
+
+			if (!$cause instanceof UserIsNotResponsibleException)
+			{
+				throw $exception;
+			}
 		}
 	}
 

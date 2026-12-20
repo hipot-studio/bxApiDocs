@@ -7,8 +7,10 @@ namespace Bitrix\Mail\FileUploader;
 use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Internal\Service\Signature\Image\SignatureImageValidator;
 use Bitrix\Main\Engine\CurrentUser;
+use Bitrix\UI\FileUploader\CanUploadResult;
 use Bitrix\UI\FileUploader\Configuration;
 use Bitrix\UI\FileUploader\FileOwnershipCollection;
+use Bitrix\UI\FileUploader\UploadRequest;
 use Bitrix\UI\FileUploader\UploaderController;
 
 final class SignatureImageUploaderController extends UploaderController
@@ -36,7 +38,7 @@ final class SignatureImageUploaderController extends UploaderController
 		]);
 	}
 
-	public function canUpload(): bool
+	public function canUpload(?UploadRequest $uploadRequest = null): CanUploadResult|bool
 	{
 		return $this->isAvailable();
 	}

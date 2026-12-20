@@ -314,6 +314,13 @@ class SecuritySettings extends AbstractSettings
 				(new MessengerConfirmationAvailabilityPolicy())->isEnabled() ? 'Y' : 'N',
 			);
 
+			$data['fieldAdminOtpBotNotifications'] = new Switcher(
+				'settings-security-field-admin-otp-bot-notifications',
+				'ADMIN_OTP_BOT_NOTIFICATIONS',
+				Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_ADMIN_OTP_BOT_NOTIFICATIONS'),
+				Option::get('intranet', 'admin_otp_bot_notifications', 'Y'),
+			);
+
 			if ($this->isOtpEmailFromSettingAvailable())
 			{
 				$data['fieldSecurityOtpEmailFrom'] = new Text(
@@ -449,14 +456,14 @@ class SecuritySettings extends AbstractSettings
 				$data['selectorLocalAppCreate'] = new Selector(
 					id: 'settings-security-field-local-app-create',
 					name: 'rest_local_app_create_rights[]',
-					label: Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_REST_LOCAL_APP_CREATE'),
+					label: Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_REST_LOCAL_APP_CREATE_MSGVER_1'),
 					items: $this->integrationAccessPolicy->getLocalAppCreatorGroupList(),
 				);
 
 				$data['selectorPersonalAppCreate'] = new Selector(
 					id: 'settings-security-field-personal-app-create',
 					name: 'rest_personal_app_create_rights[]',
-					label: Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_REST_PERSONAL_APP_CREATE'),
+					label: Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_REST_PERSONAL_APP_CREATE_MSGVER_1'),
 					items: $this->integrationAccessPolicy->getPersonalAppCreatorGroupList(),
 				);
 			}
@@ -631,6 +638,15 @@ class SecuritySettings extends AbstractSettings
 				'intranet',
 				'allow_skip_device_connect',
 				$this->data['ALLOW_SKIP_DEVICE_CONNECT'] === 'Y' ? 'Y' : 'N',
+			);
+		}
+
+		if (isset($this->data['ADMIN_OTP_BOT_NOTIFICATIONS']))
+		{
+			Option::set(
+				'intranet',
+				'admin_otp_bot_notifications',
+				$this->data['ADMIN_OTP_BOT_NOTIFICATIONS'] === 'Y' ? 'Y' : 'N',
 			);
 		}
 
@@ -875,8 +891,8 @@ class SecuritySettings extends AbstractSettings
 			$searchIndex['rest_incoming_webhook_create_own_rights'] = Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_REST_CREATE_ACCESS_INHOOK');
 			if ($this->integrationAccessPolicy->isLocalAppAccessPolicyEnabled())
 			{
-				$searchIndex['rest_local_app_create_rights'] = Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_REST_LOCAL_APP_CREATE');
-				$searchIndex['rest_personal_app_create_rights'] = Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_REST_PERSONAL_APP_CREATE');
+				$searchIndex['rest_local_app_create_rights'] = Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_REST_LOCAL_APP_CREATE_MSGVER_1');
+				$searchIndex['rest_personal_app_create_rights'] = Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_REST_PERSONAL_APP_CREATE_MSGVER_1');
 			}
 		}
 

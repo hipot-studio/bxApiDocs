@@ -34,12 +34,12 @@ final class SupersetResultFactory
 			$errorCode
 		));
 
+		$data = ['sourceError' => SupersetSourceError::fromRequest($requestResult)];
 		if ($requestResult !== null)
 		{
-			$result->setData([
-				'requestResult' => $requestResult,
-			]);
+			$data['requestResult'] = $requestResult;
 		}
+		$result->setData($data);
 
 		return $result;
 	}

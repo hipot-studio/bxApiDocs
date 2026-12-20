@@ -81,15 +81,21 @@ final class Sharing extends Engine\Controller
 
 		$rightsManager = Disk\Driver::getInstance()->getRightsManager();
 		$securityContext = $baseObject->getStorage()->getSecurityContext($currentUserId);
-		if (!$baseObject->canShare($securityContext) || !$rightsManager->isValidTaskName($newTaskName))
+		if (!$baseObject->canShare($securityContext) || !$rightsManager->isValidSharingTaskName($newTaskName))
 		{
 			$this->errorCollection[] = new Error(Loc::getMessage('DISK_ERROR_MESSAGE_DENIED'));
 
 			return;
 		}
 
-		$maxTaskName = $rightsManager->getPseudoMaxTaskByObjectForUser($baseObject, $currentUserId);
-		if ($rightsManager->pseudoCompareTaskName($newTaskName, $maxTaskName) > 0)
+		// the same ceiling the access window offers: whoever may change rights may grant any level
+		if (
+			!$baseObject->canChangeRights($securityContext)
+			&& $rightsManager->pseudoCompareTaskName(
+				$newTaskName,
+				$rightsManager->getPseudoMaxTaskByObjectForUser($baseObject, $currentUserId),
+			) > 0
+		)
 		{
 			$this->errorCollection[] = new Error(Loc::getMessage('DISK_ERROR_MESSAGE_DENIED'));
 

@@ -5,18 +5,21 @@ declare(strict_types=1);
 namespace Bitrix\Im\V2\Integration\Search;
 
 use Bitrix\Im\Model\ChatTable;
+use Bitrix\Im\Model\MessageTable;
+use Bitrix\Im\Model\RelationTable;
 use Bitrix\Im\V2\Application\Features;
 use Bitrix\Im\V2\Async\Promise\BackgroundJobPromise;
 use Bitrix\Im\V2\Chat;
+use Bitrix\Im\V2\Chat\Tree\ChatAncestorNavigator;
+use Bitrix\Im\V2\Entity\User\User;
+use Bitrix\Im\V2\Entity\User\UserFactory;
 use Bitrix\Im\V2\Integration\Search\Access\CodeCarrierResolver;
 use Bitrix\Im\V2\Integration\Search\Access\OpenCodeReachResolver;
-use Bitrix\Im\V2\Integration\Search\Update\AgentRegistrar;
-use Bitrix\Im\V2\Integration\Search\Update\ChatConversionPermissionStepper;
-use Bitrix\Im\V2\Integration\Search\Update\OpenCodeSynchronizer;
 use Bitrix\Im\V2\Logger;
 use Bitrix\Im\V2\Message;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\DI\ServiceLocator;
+use Bitrix\Main\ORM\Fields\Relations\Reference;
 
 /**
  * Domain facade over the search index: the only write path of the module.
@@ -27,12 +30,7 @@ class IndexService
 {
 	private const DELETION_PORTION_OPTION = 'message_search_deletion_portion';
 	private const DEFAULT_DELETION_PORTION = 500;
-	private const DELETION_BUDGET_OPTION = 'message_search_deletion_portion_budget';
-	private const DEFAULT_DELETION_BUDGET = 10;
-	private const HISTORY_REBAKE_THRESHOLD_OPTION = 'message_search_history_rebake_threshold';
-	private const DEFAULT_HISTORY_REBAKE_THRESHOLD = 5000;
-	private const GRANT_BUDGET_OPTION = 'message_search_grant_budget';
-	private const DEFAULT_GRANT_BUDGET = 50;
+	private const METADATA_CHUNK = 300;
 	private const LOG_TAG = 'message-search-index';
 
 	private array $deleteBuffer = [];
@@ -68,7 +66,7 @@ class IndexService
 			return;
 		}
 
-		$this->defer(fn () => $this->indexStoredMessage($messageId, $chat, false));
+		$this->defer(fn () => $this->indexStoredMessage($messageId, $chat));
 	}
 
 	/**
@@ -116,15 +114,7 @@ class IndexService
 		$this->pushToDeleteBuffer([$messageId]);
 	}
 
-	/**
-	 * The chat is not the whole address of the command, exactly as it is not for the taking off. A chat
-	 * needing membership in its parent is answered by that parent, and the relations of such a child
-	 * outlive the leaving of the parent: the walk of the departure took the names off the entries of
-	 * the subtree, and nothing below is due to hand them back to a member the project holds again. The
-	 * messenger shows him those chats the moment he returns, so the subtree goes to the queue.
-	 *
-	 * @param int[] $userIds Members that received a relation of their own.
-	 */
+	/** @param int[] $userIds */
 	public function onUsersAdded(Chat $chat, array $userIds): void
 	{
 		if (!Features::isMessageSearchIndexingEnabled() || $this->isAddressedByParentChat($chat))
@@ -132,37 +122,9 @@ class IndexService
 			return;
 		}
 
-		$chatId = $chat->getId() ?? 0;
-		if ($chatId <= 0 || $userIds === [])
-		{
-			return;
-		}
-
-		$this->permissionBuilder->forgetChat($chatId);
-		$this->defer(function () use ($chat, $chatId, $userIds): void {
-			// before the command of the chat itself, exactly as the taking off queues it: a refused
-			// grant leaves this job by the road of the retry, and the subtree would then wait for an
-			// event that is never due
-			if (ChatConversionPermissionStepper::enqueueMemberDescendants($chatId, $userIds) !== [])
-			{
-				AgentRegistrar::registerQueueRemainder();
-			}
-
-			$this->grantChatAccess($chat, $userIds);
-		});
+		$this->deferPermissions([(int)$chat->getId()], $userIds, revoke: false);
 	}
 
-	/**
-	 * One command covers every branch that takes a member off a chat, the legacy ones included: the
-	 * whole chat at once, without a boundary and whatever the openness of the chat. An open context
-	 * bakes no name of a carrier but keeps the names of the time it was private, and a name left behind
-	 * is a stranger holding the archive once the chat turns private again.
-	 *
-	 * The chat is not the whole address of the command either. A chat needing membership in its parent
-	 * is answered by that parent - Chat::checkAccess() hands the answer over the whole chain - while the
-	 * relations of such a child are left where they stood, so the entries of the subtree go on naming a
-	 * member the project no longer holds. A request may not walk a tree: the subtree goes to the queue.
-	 */
 	public function onUserDeleted(Chat $chat, int $userId): void
 	{
 		if (!Features::isMessageSearchIndexingEnabled() || $this->isAddressedByParentChat($chat))
@@ -170,54 +132,9 @@ class IndexService
 			return;
 		}
 
-		$chatId = $chat->getId() ?? 0;
-		if ($chatId <= 0 || $userId <= 0)
-		{
-			return;
-		}
-
-		$this->permissionBuilder->forgetChat($chatId);
-		$this->defer(function () use ($chat, $chatId, $userId): void {
-			// before the command of the chat itself and not after it: a refused taking off leaves this job
-			// by the road of the retry, and the subtree would then wait for an event that is never due
-			if (ChatConversionPermissionStepper::enqueueMemberDescendants($chatId, [$userId]) !== [])
-			{
-				AgentRegistrar::registerQueueRemainder();
-			}
-
-			$code = PermissionBuilder::buildUserCode($userId);
-			if (!$this->adapter->deletePermission($code, ['=PARAM1' => $chatId]))
-			{
-				$this->retryRevocation($code, $chatId);
-
-				return;
-			}
-
-			// the chat may have taken the member back while the job waited: the code goes back with the
-			// boundary his relation carries now, exactly as the queue of the walk hands it back. Without
-			// this a leaving and a joining of one member land in whatever order their jobs end, and the
-			// member let back in stays out of his own archive with nothing left to put him back into it
-			$boundary = $this->readCurrentBoundary($chat, $userId);
-			if (
-				$boundary !== null
-				&& !$this->adapter->addPermission($code, ['=PARAM1' => $chatId, '>=PARAM2' => $boundary])
-			)
-			{
-				$this->retryGrant($code, $chatId, $boundary);
-			}
-		});
+		$this->deferPermissions([(int)$chat->getId()], [$userId], revoke: true);
 	}
 
-	/**
-	 * The range of a granted code cannot be narrowed, so the code goes off the chat and comes back with
-	 * the new boundary. Above the threshold the handing back goes to the queue of the conversion
-	 * stepper: every command walks all the entries of the chat, and cleaning the history is available
-	 * to every member and repeatable.
-	 *
-	 * The taking off may not wait - the search page of the portal answers by the baked codes alone, so
-	 * until then the member goes on finding what he has just cleaned away. An undershow in the other
-	 * direction is allowed. An open context is unaffected: its entries carry the shared code alone.
-	 */
 	public function onHistoryCleaned(int $chatId, int $userId, int $startId): void
 	{
 		if (!Features::isMessageSearchIndexingEnabled())
@@ -225,133 +142,36 @@ class IndexService
 			return;
 		}
 
-		if ($chatId <= 0 || $userId <= 0)
+		$this->deferPermissions([$chatId], [$userId], revoke: true);
+	}
+
+	/** @param DeletionAddress[]|null $addresses Anchors captured before physical history deletion. */
+	public function onHistoryRemoved(int $chatId, int $boundaryMessageId, ?array $addresses = null): void
+	{
+		if (!Features::isMessageSearchIndexingEnabled() || $chatId <= 0 || $boundaryMessageId <= 0)
 		{
 			return;
 		}
 
-		// the boundary of the member is part of the membership the builder remembers
-		$this->permissionBuilder->forgetChat($chatId);
-		$this->defer(function () use ($chatId, $userId, $startId): void {
-			$code = PermissionBuilder::buildUserCode($userId);
-			$requestedBoundary = ContentBuilder::buildMessageKey($startId);
-			$isPaced = $this->isRebakePaced($chatId, $userId);
-
-			if (!$this->adapter->deletePermission($code, ['=PARAM1' => $chatId]))
-			{
-				// the handing back goes with the taking off and not before it: a boundary handed out over
-				// a code still standing is that code widened, and the retry would then strip both. The
-				// queue reads the boundary of the member anew as well and takes this one for a named code
-				// no further than the shape of the element
-				$this->retryRevocation($code, $chatId, $isPaced ? null : $requestedBoundary);
-
-				return;
-			}
-
-			if ($isPaced)
-			{
-				ChatConversionPermissionStepper::enqueueMember($chatId, $userId);
-				// the member stands in the queue already: this only gives the walk an agent to run in
-				AgentRegistrar::registerChatConversionRebake();
-
-				return;
-			}
-
-			// the boundary is read after the taking off and not taken from the call: two cleanings of one
-			// history reach their jobs in whatever order the requests end, and the older of them would
-			// hand the code back over the range the newer one has just cut away
-			$boundary = $this->readCurrentBoundary(Chat::getInstance($chatId), $userId);
-			if ($boundary === null)
-			{
-				return;
-			}
-
-			// the code is already off: a refused handing back leaves the member without his remaining
-			// history, so it goes to the queue exactly as the taking off would
-			if (!$this->adapter->addPermission($code, ['=PARAM1' => $chatId, '>=PARAM2' => $boundary]))
-			{
-				$this->retryGrant($code, $chatId, $boundary);
-			}
-		});
+		$this->deferDeletion($addresses ?? $this->captureHistoryAddresses($chatId, $boundaryMessageId));
 	}
 
 	/**
-	 * History boundary a member is due right now, as the key an entry is addressed by. Read at the
-	 * moment the command is carried out and never carried into the job: the deferring is what puts the
-	 * command out of the write path, and the membership may move while it waits.
+	 * Captures the exclusive history boundary and prototype threads before physical deletion.
 	 *
-	 * @return string|null Null for a member the chat no longer holds: nothing of it is due to him.
+	 * @return DeletionAddress[]
 	 */
-	private function readCurrentBoundary(Chat $chat, int $userId): ?string
+	public function captureHistoryAddresses(int $chatId, int $boundaryMessageId): array
 	{
-		$boundaries = $this->permissionBuilder->getHistoryBoundaries($chat, [$userId]);
-
-		return isset($boundaries[$userId]) ? ContentBuilder::buildMessageKey($boundaries[$userId]) : null;
-	}
-
-	/**
-	 * Hands a refused taking off of a code over to the queue of the walk. Waiting for the success here
-	 * is not an option: the taking off is deferred out of the write path of a message on purpose, and a
-	 * command of the rights queues a walk over every entry of the chat behind it.
-	 *
-	 * @param string|null $boundary Message key the code comes back from, null for a plain revocation.
-	 */
-	private function retryRevocation(string $code, int $chatId, ?string $boundary = null): void
-	{
-		ChatConversionPermissionStepper::enqueueRevocation($code, $chatId, $boundary);
-		AgentRegistrar::registerChatConversionRebake();
-	}
-
-	/**
-	 * The same for a handing out the index refused. A code that never reached the entries of a chat is
-	 * an archive its members cannot find, and the write path learns of the refusal at the call alone.
-	 *
-	 * @param string|null $boundary Message key the code is handed out from, null for the whole chat.
-	 */
-	private function retryGrant(string $code, int $chatId, ?string $boundary = null): void
-	{
-		ChatConversionPermissionStepper::enqueueGrant($code, $chatId, $boundary);
-		AgentRegistrar::registerChatConversionRebake();
-	}
-
-	/**
-	 * Whether handing the code back is worth the pace of the walk. A member the entries of the chat
-	 * never name is left out first: the walk would hand him a code an open context may not carry. The
-	 * size asked for is the message counter of the chat row, an upper bound of what the command would
-	 * walk, so the answer errs towards the queue and never the other way.
-	 */
-	private function isRebakePaced(int $chatId, int $userId): bool
-	{
-		$chat = Chat::getInstance($chatId);
-		if (!$this->usesNamedCode($chat, $userId))
+		if (!Features::isMessageSearchIndexingEnabled() || $chatId <= 0 || $boundaryMessageId <= 0)
 		{
-			return false;
+			return [];
 		}
 
-		$threshold = (int)Option::get(
-			'im',
-			self::HISTORY_REBAKE_THRESHOLD_OPTION,
-			self::DEFAULT_HISTORY_REBAKE_THRESHOLD,
-		);
-
-		return $chat->getMessageCount() > $threshold;
-	}
-
-	/**
-	 * Messages taken out of the database along with the history a member cleared: everything of the chat
-	 * standing below the boundary. Addressed by the boundary and not by a list of identifiers - the
-	 * caller walks a whole personal history, and a list of it neither fits a hit nor survives one.
-	 */
-	public function onHistoryRemoved(int $chatId, int $boundaryMessageId): void
-	{
-		if (!Features::isMessageSearchIndexingEnabled())
-		{
-			return;
-		}
-
-		$this->deferDeletion([
+		return [
 			DeletionAddress::ofHistoryBelow($chatId, ContentBuilder::buildMessageKey($boundaryMessageId)),
-		]);
+			...$this->captureCommentChatAddresses([$chatId], boundaryMessageId: $boundaryMessageId),
+		];
 	}
 
 	/**
@@ -374,18 +194,6 @@ class IndexService
 		$this->pushToDeleteBuffer($messageIds);
 	}
 
-	/**
-	 * Openness is what the codes of an entry are built on, so a change of it is the only conversion the
-	 * index answers; a conversion that leaves openness alone is not reported here at all.
-	 *
-	 * The named codes of a chat turned private are not rebaked here: every member has a history
-	 * boundary of his own, that is one command per member with a full walk over the entries of the chat
-	 * behind each, and a burst of those is what the queue of the conversion stepper exists for.
-	 *
-	 * @param bool $becameOpen Direction of the conversion that reported itself. What the job applies is
-	 *                         the openness of the table and not this one: conversions of one chat land
-	 *                         in whatever order the requests that made them end.
-	 */
 	public function onChatConverted(Chat $chat, bool $becameOpen): void
 	{
 		if (!Features::isMessageSearchIndexingEnabled())
@@ -393,109 +201,10 @@ class IndexService
 			return;
 		}
 
-		$chatId = $chat->getId() ?? 0;
-		if ($chatId <= 0)
-		{
-			return;
-		}
-
-		// the whole memory of the builder and not the chat alone: the openness of a chat answers for its
-		// children as well, and a conversion is rare enough to pay a reread of the memberships for it
-		$this->permissionBuilder->forgetAllChats();
-
-		$this->defer(function () use ($chatId, $becameOpen): void {
-			// the openness is read from the table and not taken from the call: a private-open-private
-			// burst reaches its jobs in any order, and the one carrying the older direction would give
-			// the shared code back to a chat that stands private, with no event left to take it off
-			$isOpen = $this->readOpenness($chatId);
-			if ($isOpen === null)
-			{
-				// the chat is gone: its entries go off by the deletion, and no code of theirs is due
-				return;
-			}
-
-			if ($isOpen !== $becameOpen)
-			{
-				(new Logger(self::LOG_TAG))->log(
-					"chat {$chatId} reported a conversion into " . ($becameOpen ? 'an open' : 'a private')
-					. ' context and stands ' . ($isOpen ? 'open' : 'private')
-					. ': the openness of the table is the one applied'
-				);
-			}
-
-			// the openness of the chat is not the whole answer: a chat standing under a parent it needs
-			// membership in is reachable exactly as that parent is, and the shared code names the whole
-			// portal. Such a chat carries the names of its members instead, by the rebake below
-			// the chat answers for its children as well: an open chat standing under a parent it needs
-			// membership in is reachable exactly as that parent is, so a conversion moves the reach of
-			// the whole subtree and not of the converted chat alone. The children are walked by the
-			// queue and never here - a request may not walk a tree
-			ChatConversionPermissionStepper::enqueueDescendants($chatId);
-
-			if ($isOpen && $this->openCodeReachResolver->isReachedById($chatId))
-			{
-				AgentRegistrar::cancelChatConversionRebake($chatId);
-				if (!$this->adapter->addPermission(PermissionBuilder::OPEN_ACCESS_CODE, ['=PARAM1' => $chatId]))
-				{
-					// the pending rebake is already cancelled, so nothing else would come back for this
-					// chat: without the shared code its archive is out of reach of the new members
-					$this->retryGrant(PermissionBuilder::OPEN_ACCESS_CODE, $chatId);
-				}
-
-				AgentRegistrar::registerQueueRemainder();
-
-				return;
-			}
-
-			if (!$this->adapter->deletePermission(PermissionBuilder::OPEN_ACCESS_CODE, ['=PARAM1' => $chatId]))
-			{
-				$this->retryRevocation(PermissionBuilder::OPEN_ACCESS_CODE, $chatId);
-			}
-
-			AgentRegistrar::registerChatConversionRebake($chatId);
-		});
+		$this->deferPermissions([(int)$chat->getId()]);
 	}
 
-	/**
-	 * Openness of a chat straight from the table. The instance of a chat carries the state its own
-	 * request has set, so it answers for the conversion that built it and not for the one that stands.
-	 *
-	 * @return bool|null Null for a chat the table no longer holds.
-	 */
-	private function readOpenness(int $chatId): ?bool
-	{
-		$row = ChatTable::query()
-			->setSelect(['TYPE', 'ENTITY_TYPE'])
-			->where('ID', $chatId)
-			->fetch()
-		;
-
-		if (!is_array($row))
-		{
-			return null;
-		}
-
-		return ServiceLocator::getInstance()->get(Chat\Type\TypeRegistry::class)
-			->getByLiteralAndEntity((string)$row['TYPE'], $row['ENTITY_TYPE'] === null ? null : (string)$row['ENTITY_TYPE'])
-			->isOpen
-		;
-	}
-
-	/**
-	 * A chat moved across the tree. While the type of a chat needs membership in its parent, the reach
-	 * of the shared code is answered by that parent, so hanging a chat elsewhere moves the answer as
-	 * surely as a conversion does - and nothing in the write path of the tree reports it.
-	 *
-	 * The dangerous direction is the attaching: an open chat that carried the shared code is hung under
-	 * a closed project, every entry written after that is built by the names of the members, and the
-	 * entries already written keep the code. The general search surface of the portal runs no re-check
-	 * of its own and would answer with their texts to every employee.
-	 *
-	 * A moved chat answers for its own subtree as well, so the walk over the descendants is queued for
-	 * each of them, exactly as a conversion queues it.
-	 *
-	 * @param int[] $chatIds Chats whose parent has changed.
-	 */
+	/** @param int[] $chatIds */
 	public function onChatReparented(array $chatIds): void
 	{
 		if (!Features::isMessageSearchIndexingEnabled())
@@ -503,39 +212,969 @@ class IndexService
 			return;
 		}
 
-		$chatIds = array_values(array_unique(array_filter(
-			array_map('intval', $chatIds),
-			static fn (int $chatId): bool => $chatId > 0,
-		)));
-		if ($chatIds === [])
+		$this->deferPermissions($chatIds);
+	}
+
+	/** Captures revocation anchors; grants are resolved again when the request-end job runs. */
+	private function deferPermissions(array $chatIds, ?array $userIds = null, bool $revoke = true): void
+	{
+		$chatIds = self::positiveIds($chatIds);
+		$userIds = $userIds === null ? null : self::positiveIds($userIds);
+		if ($chatIds === [] || $userIds === [])
 		{
 			return;
 		}
 
-		// the whole memory of the builder and not the chats alone: the reach of a moved chat answers for
-		// its children as well
+		$anchors = $userIds !== null && $revoke === false
+			? []
+			: $this->readPermissionSurfaces($chatIds, $userIds);
 		$this->permissionBuilder->forgetAllChats();
-
-		$this->defer(function () use ($chatIds): void {
-			foreach ($chatIds as $chatId)
-			{
-				$this->openCodeSynchronizer->sync($chatId);
-				ChatConversionPermissionStepper::enqueueDescendants($chatId);
-			}
-
-			AgentRegistrar::registerQueueRemainder();
-		});
+		$this->defer(fn () => $this->applyPermissions($chatIds, $anchors, $userIds, $revoke));
 	}
 
 	/**
-	 * Deferred and portioned on both branches: the core takes an entry off one at a time, so a channel
-	 * of a hundred thousand messages is hundreds of thousands of statements. The deferring costs no
-	 * overshow - an entry whose chat is gone is dropped by the facade on enrichment. The job is bounded
-	 * as well, and what it does not reach goes to the queue of the walk.
+	 * Reads only chat metadata. Every dependent child is captured, including prototype thread addresses.
 	 *
-	 * A comment chat is how the deletion of a channel post reaches the index: its comments are
-	 * addressed by the channel and the key of the post, so a walk over their own chat finds none.
+	 * @return array<int, array{metadata: array, codes: array<string, true>, parentCodes: array<string, true>}>
 	 */
+	private function readPermissionSurfaces(array $chatIds, ?array $userIds): array
+	{
+		$metadata = $this->readPermissionMetadata($chatIds);
+		$parents = array_keys($metadata);
+		while ($parents !== [])
+		{
+			$next = [];
+			foreach (array_chunk($parents, self::METADATA_CHUNK) as $chunk)
+			{
+				$cursor = 0;
+				do
+				{
+					$rows = ChatTable::query()
+						->setSelect(['ID', 'TYPE', 'ENTITY_TYPE', 'PARENT_ID', 'PARENT_MID'])
+						->whereIn('PARENT_ID', $chunk)
+						->where('ID', '>', $cursor)
+						->setOrder(['ID' => 'ASC'])
+						->setLimit(self::METADATA_CHUNK)
+						->fetchAll()
+					;
+					foreach ($rows as $row)
+					{
+						$cursor = (int)$row['ID'];
+						if (isset($metadata[$cursor]))
+						{
+							continue;
+						}
+						$chat = Chat\ChatFactory::getInstance()->initChat($row);
+						if (!$chat->requiresParentMembership() && !$chat instanceof Chat\CommentChat)
+						{
+							continue;
+						}
+						$metadata[$cursor] = $row;
+						$next[] = $cursor;
+					}
+				}
+				while (count($rows) === self::METADATA_CHUNK);
+			}
+			$parents = $next;
+		}
+
+		$relationChatIds = array_keys($metadata);
+		foreach ($metadata as $row)
+		{
+			if ($row['TYPE'] === Chat::IM_TYPE_COMMENT)
+			{
+				$relationChatIds[] = (int)$row['PARENT_ID'];
+			}
+		}
+		$codesByChatId = $userIds === null ? $this->readRawPermissionCodes($relationChatIds) : [];
+		$eventCodes = $userIds === null ? [] : array_fill_keys(
+			array_map(PermissionBuilder::buildUserCode(...), $userIds), true,
+		);
+		$surfaces = [];
+		foreach ($metadata as $chatId => $row)
+		{
+			$surfaces[$chatId] = [
+				'metadata' => $row,
+				'codes' => $userIds === null ? ($codesByChatId[$chatId] ?? []) : $eventCodes,
+				'parentCodes' => $userIds === null && $row['TYPE'] === Chat::IM_TYPE_COMMENT
+					? ($codesByChatId[(int)$row['PARENT_ID']] ?? []) : [],
+			];
+		}
+
+		return $surfaces;
+	}
+
+	/** @return array<int, array<string, true>> Unfiltered membership, shared by dependent surfaces. */
+	private function readRawPermissionCodes(array $chatIds): array
+	{
+		$codes = [];
+		foreach (array_chunk(self::positiveIds($chatIds), self::METADATA_CHUNK) as $chunk)
+		{
+			$rows = RelationTable::query()->setSelect(['CHAT_ID', 'USER_ID'])->whereIn('CHAT_ID', $chunk)->exec();
+			while ($row = $rows->fetch())
+			{
+				$userId = (int)$row['USER_ID'];
+				if ($userId > 0)
+				{
+					$codes[(int)$row['CHAT_ID']][PermissionBuilder::buildUserCode($userId)] = true;
+				}
+			}
+		}
+
+		return $codes;
+	}
+
+	/** @return array<int, array> */
+	private function readPermissionMetadata(array $chatIds): array
+	{
+		$metadata = [];
+		foreach (array_chunk(self::positiveIds($chatIds), self::METADATA_CHUNK) as $chunk)
+		{
+			$rows = ChatTable::query()
+				->setSelect(['ID', 'TYPE', 'ENTITY_TYPE', 'PARENT_ID', 'PARENT_MID'])
+				->whereIn('ID', $chunk)
+				->exec()
+			;
+			while ($row = $rows->fetch())
+			{
+				$metadata[(int)$row['ID']] = $row;
+			}
+		}
+
+		return $metadata;
+	}
+
+	/** @return array<int, Chat> Fresh chat objects independent of the write-path caches. */
+	private function readPermissionChats(array $chatIds): array
+	{
+		$chats = [];
+		foreach ($this->readPermissionMetadata($chatIds) as $chatId => $row)
+		{
+			$chats[$chatId] = Chat\ChatFactory::getInstance()->initChat($row);
+		}
+
+		return $chats;
+	}
+
+	/** Reads the ancestors of one portion; missing parents stay absent rather than using cached objects. */
+	private function readPermissionAncestors(array $chats, ?array $preparedChats = null): array
+	{
+		$level = $chats;
+		for ($depth = 0; $level !== [] && $depth < ChatAncestorNavigator::DEFAULT_DEPTH; $depth++)
+		{
+			$parentIds = [];
+			foreach ($level as $chat)
+			{
+				if ($chat->hasParent() && $chat->requiresParentMembership())
+				{
+					$parentIds[] = $chat->getParentChatId();
+				}
+			}
+			$parentIds = self::positiveIds($parentIds);
+			$missingIds = array_diff($parentIds, array_keys($chats));
+			$chats += $preparedChats === null
+				? $this->readPermissionChats($missingIds)
+				: array_intersect_key($preparedChats, array_fill_keys($missingIds, true))
+			;
+			foreach ($missingIds as $chatId)
+			{
+				$chats[$chatId] ??= new Chat\NullChat();
+			}
+			$level = array_intersect_key($chats, array_fill_keys($parentIds, true));
+		}
+
+		return $chats;
+	}
+
+	private function applyPermissions(array $chatIds, array $anchors, ?array $userIds, bool $revoke): void
+	{
+		$this->permissionBuilder->forgetAllChats();
+		$current = $this->readPermissionSurfaces($chatIds, $userIds);
+		$anchors += $current;
+		$permissions = [
+			'chats' => [],
+			'access' => [],
+		];
+		foreach (array_chunk($anchors, self::METADATA_CHUNK, true) as $portion)
+		{
+			$this->permissionBuilder->forgetAllChats();
+			$chats = [];
+			$parentIds = [];
+			foreach ($portion as $chatId => $anchor)
+			{
+				if (!isset($current[$chatId]))
+				{
+					continue;
+				}
+				$chat = Chat\ChatFactory::getInstance()->initChat($current[$chatId]['metadata']);
+				$chats[$chatId] = $chat;
+				if ($chat instanceof Chat\CommentChat)
+				{
+					$parentIds[] = $chat->getParentChatId();
+				}
+			}
+			$chats += $this->readPermissionChats(array_diff($parentIds, array_keys($chats)));
+			$accessChats = [];
+			foreach ($portion as $chatId => $anchor)
+			{
+				$chat = $chats[$chatId] ?? null;
+				$accessChat = $chat instanceof Chat\CommentChat ? ($chats[$chat->getParentChatId()] ?? null) : $chat;
+				if ($accessChat !== null)
+				{
+					$accessChats[(int)$accessChat->getId()] = $accessChat;
+				}
+			}
+			$chats = $this->readPermissionAncestors($chats);
+			$this->openCodeReachResolver->rememberChainOf($accessChats);
+			$openChats = array_filter($accessChats, $this->openCodeReachResolver->isReached(...));
+			if ($userIds === null && $openChats !== [])
+			{
+				$this->permissionBuilder->rememberMembershipOf(array_keys($openChats), $chats);
+			}
+			foreach ($portion as $chatId => $anchor)
+			{
+				$chat = isset($current[$chatId]) ? ($chats[$chatId] ?? null) : null;
+				$accessChat = $chat instanceof Chat\CommentChat ? ($chats[$chat->getParentChatId()] ?? null) : $chat;
+				if ($accessChat === null)
+				{
+					continue;
+				}
+				$accessId = (int)$accessChat->getId();
+				$permissions['chats'][$chatId] = [
+					'accessId' => $accessId,
+					'parentMessageId' => $chat instanceof Chat\CommentChat ? $chat->getParentMessageId() : null,
+				];
+				$permissions['access'][$accessId] ??= [
+					'isOpen' => $this->openCodeReachResolver->isReached($accessChat),
+					'boundaries' => [],
+				];
+				if ($userIds === null && isset($openChats[$accessId]))
+				{
+					$codes = $this->getPermissionCandidates($anchor, $current[$chatId] ?? []);
+					$members = array_map(PermissionBuilder::parseUserCode(...), array_keys($codes));
+					$permissions['access'][$accessId]['boundaries'] +=
+						$this->permissionBuilder->getHistoryBoundaries($accessChat, $members)
+					;
+				}
+			}
+
+			$this->permissionBuilder->forgetAllChats();
+			unset($chats, $accessChats);
+		}
+
+		$refused = [
+			'chats' => [],
+			'codeSets' => [],
+		];
+		$revokeRecords = [];
+		foreach ($anchors as $chatId => $anchor)
+		{
+			$revokeRecords[$chatId]['chat'] = $this->captureRevokeRecord($anchor['metadata'], false);
+			if ($anchor['metadata']['TYPE'] === Chat::IM_TYPE_COMMENT)
+			{
+				$revokeRecords[$chatId]['product'] = $this->captureRevokeRecord($anchor['metadata'], true);
+			}
+		}
+		$coveredRecords = [];
+		foreach ($revokeRecords as $chatId => $records)
+		{
+			if (isset($records['product']))
+			{
+				$coveredRecords[$records['product']['old']['addressChatId']][$chatId] = $records['product'];
+			}
+		}
+		$revocation = [
+			'anchors' => $anchors,
+			'current' => $current,
+			'permissions' => $permissions,
+			'userIds' => $userIds,
+			'revoke' => $revoke,
+			'covered' => $coveredRecords,
+		];
+		$method = 'deletePermission';
+		foreach (array_chunk($anchors, self::METADATA_CHUNK, true) as $portion)
+		{
+			$groups = [];
+			foreach ($portion as $chatId => $anchor)
+			{
+				$codes = $this->getPermissionCandidates($anchor, $current[$chatId] ?? []);
+				if ($userIds === null)
+				{
+					$codes[PermissionBuilder::OPEN_ACCESS_CODE] = true;
+				}
+				foreach (array_keys($codes) as $code)
+				{
+					$startId = $this->getPermissionCommandBoundary(
+						$method, $code, $chatId, $permissions, $userIds, $revoke,
+					);
+					if ($startId === false)
+					{
+						continue;
+					}
+					$includePost = !$this->isPermissionPostCovered(
+						$method, $code, $anchor['metadata'], $anchors, $current, $permissions, $userIds, $revoke,
+					);
+					$this->collectPermissionCommand(
+						$groups, $code, $anchor['metadata'], $startId, $includePost, $revokeRecords[$chatId],
+					);
+				}
+			}
+			$this->executePermissionCommands($method, $groups, $revocation, $refused);
+			unset($groups, $codes);
+		}
+		$this->applySelectedGrants($anchors, $current, $userIds, $refused);
+	}
+
+	private function applySelectedGrants(array $anchors, array $current, ?array $userIds, array &$refused): void
+	{
+		$covering = [];
+		$parentIds = [];
+		foreach ($current as $surface)
+		{
+			if ($surface['metadata']['TYPE'] === Chat::IM_TYPE_COMMENT)
+			{
+				$parentIds[(int)$surface['metadata']['PARENT_ID']] = true;
+			}
+		}
+		foreach (array_chunk($anchors, self::METADATA_CHUNK, true) as $portion)
+		{
+			$codes = [];
+			foreach ($portion as $chatId => $anchor)
+			{
+				$codes += $this->getPermissionCandidates($anchor, $current[$chatId] ?? []);
+			}
+			unset($codes[PermissionBuilder::OPEN_ACCESS_CODE]);
+			$batches = array_chunk(array_keys($codes), self::METADATA_CHUNK);
+			if ($userIds === null)
+			{
+				$batches[] = [PermissionBuilder::OPEN_ACCESS_CODE];
+			}
+			foreach ($batches as $batch)
+			{
+				$sources = [];
+				$selectedUserIds = [];
+				foreach ($batch as $code)
+				{
+					foreach ($this->getSelectedSources($portion, $current, $code, $refused) as $source)
+					{
+						$sources[$source['chatId']] = $source;
+					}
+					$userId = PermissionBuilder::parseUserCode($code);
+					if ($userId !== null)
+					{
+						$selectedUserIds[] = $userId;
+					}
+				}
+				if ($sources === [])
+				{
+					continue;
+				}
+				$this->permissionBuilder->forgetAllChats();
+				try
+				{
+					$prepared = $this->prepareSelectedBatch(array_values($sources), $selectedUserIds);
+					foreach ($batch as $code)
+					{
+						$eligible = $this->getSelectedSources($portion, $current, $code, $refused);
+						if ($eligible === [])
+						{
+							continue;
+						}
+						$resolution = $this->resolvePreparedSelectedCode($eligible, $code, $prepared);
+						if ($resolution['error'] !== null)
+						{
+							(new Logger(self::LOG_TAG))->log('Could not resolve current search permissions');
+
+							continue;
+						}
+						$this->applyResolvedGrants($resolution['grants'], $code, $parentIds, $covering, $refused);
+						unset($resolution);
+					}
+				}
+				finally
+				{
+					$this->permissionBuilder->forgetAllChats();
+					unset($prepared);
+				}
+			}
+		}
+	}
+
+	/** @return list<array{chatId: int}> */
+	private function getSelectedSources(array $portion, array $current, string $code, array $refused): array
+	{
+		$sources = [];
+		foreach ($portion as $chatId => $anchor)
+		{
+			$candidates = $this->getPermissionCandidates($anchor, $current[$chatId] ?? []);
+			$refusedKey = $refused['chats'][$chatId] ?? null;
+			if (
+				($code === PermissionBuilder::OPEN_ACCESS_CODE || isset($candidates[$code]))
+				&& !isset($refused['codeSets'][$refusedKey]['codes'][$code])
+			)
+			{
+				$sources[] = ['chatId' => $chatId];
+			}
+		}
+
+		return $sources;
+	}
+
+	private function applyResolvedGrants(
+		array $grants,
+		string $code,
+		array $parentIds,
+		array &$covering,
+		array &$refused,
+	): void
+	{
+		foreach ($grants as $grant)
+		{
+			$filter = $grant['filter'];
+			if (!isset($filter['=PARAM2']) && isset($parentIds[$filter['=PARAM1']]))
+			{
+				$covering[$code][$filter['=PARAM1']] = $filter['>=PARAM2'] ?? '';
+			}
+		}
+		$groups = [];
+		foreach ($grants as $grant)
+		{
+			$filter = $grant['filter'];
+			$chatId = $filter['=PARAM1'];
+			if (
+				isset($filter['=PARAM2'], $covering[$code][$chatId])
+				&& $covering[$code][$chatId] <= $filter['=PARAM2']
+			)
+			{
+				continue;
+			}
+			unset($filter['=PARAM1']);
+			$key = serialize($filter);
+			$groups[$key] ??= ['code' => $code, 'filter' => $filter, 'chatIds' => []];
+			$groups[$key]['chatIds'][$chatId] = true;
+		}
+		$this->executePermissionCommands('addPermission', $groups, [], $refused);
+	}
+
+	/** Fresh inputs live only until the last Add of this selected batch. */
+	private function prepareSelectedBatch(array $sources, array $selectedUserIds): array
+	{
+		$prepared = ['gate' => false, 'error' => null, 'carriers' => [], 'userErrors' => [], 'relations' => []];
+		try
+		{
+			$sourceIds = self::positiveIds(array_column($sources, 'chatId'));
+			sort($sourceIds, SORT_NUMERIC);
+			if (count($sourceIds) > self::METADATA_CHUNK || count($selectedUserIds) > self::METADATA_CHUNK)
+			{
+				$prepared['error'] = 'Invalid selected permission batch';
+
+				return $prepared;
+			}
+			$prepared['gate'] = Features::isMessageSearchIndexingEnabled();
+			if (!$prepared['gate'])
+			{
+				return $prepared;
+			}
+			$chats = $this->readPermissionChats($sourceIds);
+			$parentIds = [];
+			foreach ($chats as $chat)
+			{
+				if ($chat instanceof Chat\CommentChat)
+				{
+					$parentIds[] = $chat->getParentChatId();
+				}
+			}
+			$chats += $this->readPermissionChats(array_diff($parentIds, array_keys($chats)));
+			$chats = $this->readPermissionAncestors($chats);
+			ksort($chats, SORT_NUMERIC);
+			$prepared['chats'] = $chats;
+			$accessChats = [];
+			foreach ($sourceIds as $chatId)
+			{
+				$chat = $chats[$chatId] ?? null;
+				$accessChat = $chat instanceof Chat\CommentChat ? ($chats[$chat->getParentChatId()] ?? null) : $chat;
+				if ($accessChat !== null && $accessChat->getId() > 0)
+				{
+					$accessChats[(int)$accessChat->getId()] = $accessChat;
+				}
+			}
+			$prepared['accessChats'] = $accessChats;
+			$clearedUserIds = [];
+			foreach ($selectedUserIds as $userId)
+			{
+				try
+				{
+					User::clearCache($userId);
+					$clearedUserIds[] = $userId;
+				}
+				catch (\Throwable $exception)
+				{
+					$prepared['userErrors'][$userId] = get_class($exception);
+				}
+			}
+			if ($clearedUserIds !== [])
+			{
+				try
+				{
+					UserFactory::getInstance()->preloadUsers($clearedUserIds);
+				}
+				catch (\Throwable)
+				{
+					// Fall back to individual user resolution below.
+				}
+			}
+			foreach ($clearedUserIds as $userId)
+			{
+				try
+				{
+					$prepared['carriers'][$userId] = $this->codeCarrierResolver->isCarrier($userId);
+				}
+				catch (\Throwable $exception)
+				{
+					$prepared['userErrors'][$userId] = get_class($exception);
+				}
+			}
+			if ($selectedUserIds !== [])
+			{
+				$this->permissionBuilder->rememberMembershipOf(array_keys($accessChats), $chats, $selectedUserIds);
+				$prepared['relations'] = $this->permissionBuilder->getSelectedReadInputs();
+			}
+			foreach (array_chunk($accessChats, self::METADATA_CHUNK, true) as $portion)
+			{
+				$this->openCodeReachResolver->rememberChainOf($portion);
+			}
+		}
+		catch (\Throwable $exception)
+		{
+			$prepared['error'] = get_class($exception);
+		}
+
+		return $prepared;
+	}
+
+	/** @return array{grants: list<array{sourceId: int, filter: array}>, signature: string, error: ?string} */
+	private function resolvePreparedSelectedCode(array $sources, string $code, array $prepared): array
+	{
+		try
+		{
+			$sourceIds = self::positiveIds(array_column($sources, 'chatId'));
+			sort($sourceIds, SORT_NUMERIC);
+			$userId = PermissionBuilder::parseUserCode($code);
+			if (
+				count($sourceIds) > self::METADATA_CHUNK
+				|| ($code !== PermissionBuilder::OPEN_ACCESS_CODE
+					&& ($userId === null || PermissionBuilder::buildUserCode($userId) !== $code))
+			)
+			{
+				return ['grants' => [], 'signature' => '', 'error' => 'Invalid selected permission sources or code'];
+			}
+			$error = $prepared['error'] ?? ($prepared['userErrors'][$userId] ?? null);
+			if ($error !== null)
+			{
+				return ['grants' => [], 'signature' => '', 'error' => $error];
+			}
+			$state = ['gate' => $prepared['gate'], 'sources' => $sourceIds, 'code' => $code];
+			if (!$state['gate'])
+			{
+				return ['grants' => [], 'signature' => hash('sha256', serialize($state)), 'error' => null];
+			}
+			$chats = $this->selectPreparedChats($sourceIds, $prepared['chats']);
+			$accessChats = $prepared['accessChats'];
+			if ($userId !== null)
+			{
+				$state['carrier'] = $prepared['carriers'][$userId];
+				$state['relations'] = [];
+				foreach ($prepared['relations'] as $kind => $inputs)
+				{
+					foreach ($inputs as $chatId => $users)
+					{
+						if (isset($chats[$chatId]) && array_key_exists($userId, $users))
+						{
+							$state['relations'][$kind][$chatId] = [$userId => $users[$userId]];
+						}
+					}
+				}
+			}
+			foreach ($chats as $chatId => $chat)
+			{
+				$state['chats'][$chatId] = [
+					'exists' => $chat->getId() > 0,
+					'type' => $chat->getType(),
+					'entityType' => $chat->getEntityType(),
+					'parentId' => $chat->getParentChatId(),
+					'parentMid' => $chat->getParentMessageId(),
+					'requiresParentMembership' => $chat->requiresParentMembership(),
+				];
+			}
+			$permissions = ['chats' => [], 'access' => []];
+			foreach ($sourceIds as $chatId)
+			{
+				$chat = $chats[$chatId] ?? null;
+				$accessId = $chat instanceof Chat\CommentChat ? $chat->getParentChatId() : $chatId;
+				$accessChat = $accessChats[$accessId] ?? null;
+				if ($chat === null || $accessChat === null)
+				{
+					continue;
+				}
+				$permissions['chats'][$chatId] = [
+					'accessId' => $accessId,
+					'parentMessageId' => $chat instanceof Chat\CommentChat ? $chat->getParentMessageId() : null,
+				];
+				$permissions['access'][$accessId] ??= [
+					'isOpen' => $this->openCodeReachResolver->isReached($accessChat),
+					'boundaries' => $userId === null ? []
+						: $this->permissionBuilder->getHistoryBoundaries($accessChat, [$userId]),
+				];
+			}
+			$state['access'] = $permissions['access'];
+			$grants = [];
+			foreach ($sourceIds as $chatId)
+			{
+				if (!isset($permissions['chats'][$chatId]))
+				{
+					continue;
+				}
+				$startId = $this->getPermissionCommandBoundary(
+					'addPermission', $code, $chatId, $permissions, $userId === null ? null : [$userId], false,
+				);
+				if ($startId === false)
+				{
+					continue;
+				}
+				$chat = $chats[$chatId];
+				$groups = [];
+				$this->collectPermissionCommand($groups, $code, [
+					'ID' => $chatId,
+					'TYPE' => $chat->getType(),
+					'PARENT_ID' => $chat->getParentChatId(),
+					'PARENT_MID' => $chat->getParentMessageId(),
+				], $startId);
+				foreach ($groups as $group)
+				{
+					foreach (array_keys($group['chatIds']) as $addressId)
+					{
+						$grants[] = ['sourceId' => $chatId, 'filter' => $group['filter'] + ['=PARAM1' => $addressId]];
+					}
+				}
+			}
+
+			return ['grants' => $grants, 'signature' => hash('sha256', serialize($state)), 'error' => null];
+		}
+		catch (\Throwable $exception)
+		{
+			return ['grants' => [], 'signature' => '', 'error' => get_class($exception)];
+		}
+	}
+
+	/** Select the same dependency graph as a fresh single-code read, without another query. */
+	private function selectPreparedChats(array $sourceIds, array $preparedChats): array
+	{
+		$chats = [];
+		foreach ($sourceIds as $chatId)
+		{
+			$chat = $preparedChats[$chatId] ?? null;
+			if ($chat !== null && $chat->getId() > 0)
+			{
+				$chats[$chatId] = $chat;
+			}
+		}
+		foreach ($chats as $chat)
+		{
+			if ($chat instanceof Chat\CommentChat)
+			{
+				$parentId = $chat->getParentChatId();
+				$parent = $preparedChats[$parentId] ?? null;
+				if ($parent !== null && $parent->getId() > 0)
+				{
+					$chats[$parentId] = $parent;
+				}
+			}
+		}
+		$chats = $this->readPermissionAncestors($chats, $preparedChats);
+		ksort($chats, SORT_NUMERIC);
+
+		return $chats;
+	}
+
+	private function getPermissionCandidates(array $anchor, array $current): array
+	{
+		return $anchor['codes'] + $anchor['parentCodes'] + ($current['codes'] ?? [])
+			+ ($current['parentCodes'] ?? [])
+		;
+	}
+
+	/** False means no command; null means the whole address; an integer is the grant boundary. */
+	private function getPermissionCommandBoundary(
+		string $method,
+		string $code,
+		int $chatId,
+		array $permissions,
+		?array $userIds,
+		bool $revoke,
+	): int|false|null
+	{
+		$chat = $permissions['chats'][$chatId] ?? [];
+		$access = $permissions['access'][$chat['accessId'] ?? 0] ?? [];
+		$isOpen = $access['isOpen'] ?? false;
+		if ($code === PermissionBuilder::OPEN_ACCESS_CODE)
+		{
+			return $userIds === null && $method === ($isOpen ? 'addPermission' : 'deletePermission') ? null : false;
+		}
+		$userId = PermissionBuilder::parseUserCode($code);
+		$startId = $access['boundaries'][$userId] ?? null;
+		$isAllowed = $startId !== null
+			&& (($chat['parentMessageId'] ?? null) === null || $chat['parentMessageId'] >= $startId)
+		;
+		if ($method === 'deletePermission')
+		{
+			return $revoke && ($userIds !== null || !$isOpen || !$isAllowed) ? null : false;
+		}
+
+		return $isAllowed && (!$isOpen || !$this->codeCarrierResolver->isCarrier($userId)) ? $startId : false;
+	}
+
+	/** Check a covering parent command before allocating its product-thread address. */
+	private function isPermissionPostCovered(
+		string $method,
+		string $code,
+		array $metadata,
+		array $anchors,
+		array $current,
+		array $permissions,
+		?array $userIds,
+		bool $revoke,
+	): bool
+	{
+		if ($metadata['TYPE'] !== Chat::IM_TYPE_COMMENT)
+		{
+			return false;
+		}
+		$parentId = (int)$metadata['PARENT_ID'];
+		$anchor = $anchors[$parentId] ?? null;
+		if ($anchor === null)
+		{
+			return false;
+		}
+		$parent = $method === 'addPermission' && $code !== PermissionBuilder::OPEN_ACCESS_CODE
+			? ($current[$parentId] ?? null) : $anchor
+		;
+		if ($parent === null || $parent['metadata']['TYPE'] === Chat::IM_TYPE_COMMENT)
+		{
+			return false;
+		}
+		if (
+			$code !== PermissionBuilder::OPEN_ACCESS_CODE
+			&& !isset($anchor['codes'][$code]) && !isset($anchor['parentCodes'][$code])
+			&& !isset($current[$parentId]['codes'][$code]) && !isset($current[$parentId]['parentCodes'][$code])
+		)
+		{
+			return false;
+		}
+		$boundary = $this->getPermissionCommandBoundary($method, $code, $parentId, $permissions, $userIds, $revoke);
+
+		return $boundary !== false && ($boundary === null || $boundary <= (int)$metadata['PARENT_MID']);
+	}
+
+	private function executePermissionCommands(
+		string $method,
+		array $groups,
+		array $revocation,
+		array &$refused,
+	): void
+	{
+		foreach ($groups as $group)
+		{
+			foreach (array_chunk(array_keys($group['chatIds']), self::METADATA_CHUNK) as $chunk)
+			{
+				if ($method === 'addPermission')
+				{
+					$chunk = array_values(array_filter(
+						$chunk,
+						static function (int $chatId) use ($refused, $group): bool {
+							$key = $refused['chats'][$chatId] ?? null;
+
+							return !isset($refused['codeSets'][$key]['codes'][$group['code']]);
+						},
+					));
+				}
+				if ($chunk === [])
+				{
+					continue;
+				}
+				$filter = $group['filter'] + (
+					count($chunk) === 1 ? ['=PARAM1' => $chunk[0]] : ['@PARAM1' => $chunk]
+				);
+				$isAccepted = $this->executePermissionCommand($method, $group['code'], $filter)['accepted'];
+				if (!$isAccepted)
+				{
+					if ($method === 'deletePermission')
+					{
+						$transitions = [];
+						foreach ($chunk as $chatId)
+						{
+							$this->rememberRefusedCode($chatId, $group['code'], $refused, $transitions);
+						}
+						foreach ($this->iterateRefusedRecords($group, $chunk, $revocation) as $record)
+						{
+							$this->rememberRefusedCode(
+								$record['source']['chatId'], $group['code'], $refused, $transitions,
+							);
+						}
+						unset($transitions);
+					}
+					(new Logger(self::LOG_TAG))->log('The index refused ' . $method);
+				}
+			}
+		}
+	}
+
+	/** Covered product provenance is expanded for only the selected refused command. */
+	private function iterateRefusedRecords(array $group, array $chunk, array $revocation): \Generator
+	{
+		foreach ($chunk as $addressId)
+		{
+			yield from $group['records'][$addressId] ?? [];
+			if ($group['filter'] !== [])
+			{
+				continue;
+			}
+			foreach ($revocation['covered'][$addressId] ?? [] as $chatId => $record)
+			{
+				$anchor = $revocation['anchors'][$chatId];
+				$code = $group['code'];
+				$current = $revocation['current'][$chatId] ?? [];
+				if ($code !== PermissionBuilder::OPEN_ACCESS_CODE
+					&& !isset($anchor['codes'][$code]) && !isset($anchor['parentCodes'][$code])
+					&& !isset($current['codes'][$code]) && !isset($current['parentCodes'][$code]))
+				{
+					continue;
+				}
+				if ($this->getPermissionCommandBoundary(
+					'deletePermission', $code, $chatId, $revocation['permissions'],
+					$revocation['userIds'], $revocation['revoke'],
+				) === false || !$this->isPermissionPostCovered(
+					'deletePermission', $code, $anchor['metadata'], $revocation['anchors'],
+					$revocation['current'], $revocation['permissions'], $revocation['userIds'], $revocation['revoke'],
+				))
+				{
+					continue;
+				}
+
+				yield $record;
+			}
+		}
+	}
+
+	/** Shares each refusal code set immediately, without a source-by-code intermediate table. */
+	private function rememberRefusedCode(int $chatId, string $code, array &$refused, array &$transitions): void
+	{
+		$oldKey = $refused['chats'][$chatId] ?? null;
+		if (isset($refused['codeSets'][$oldKey]['codes'][$code]))
+		{
+			return;
+		}
+		$key = $transitions[$oldKey ?? ''] ?? null;
+		if ($key === null)
+		{
+			$codes = $refused['codeSets'][$oldKey]['codes'] ?? [];
+			$codes[$code] = true;
+			ksort($codes, SORT_STRING);
+			$key = implode(':', array_keys($codes));
+			$refused['codeSets'][$key] ??= ['codes' => $codes, 'references' => 0, 'key' => $key];
+			$transitions[$oldKey ?? ''] = $key;
+		}
+		if ($oldKey !== null && --$refused['codeSets'][$oldKey]['references'] === 0)
+		{
+			unset($refused['codeSets'][$oldKey]);
+		}
+		$refused['codeSets'][$key]['references']++;
+		$refused['chats'][$chatId] = $refused['codeSets'][$key]['key'];
+	}
+
+	/** Groups equal code/range commands over bounded lists of domain addresses. */
+	private function collectPermissionCommand(
+		array &$groups,
+		string $code,
+		array $metadata,
+		?int $startId = null,
+		bool $includePost = true,
+		array $revokeRecords = [],
+	): void
+	{
+		$filter = [];
+		if ($startId !== null && $metadata['TYPE'] !== Chat::IM_TYPE_COMMENT)
+		{
+			$filter['>=PARAM2'] = ContentBuilder::buildMessageKey($startId);
+		}
+		$key = $code . ':' . serialize($filter);
+		$groups[$key] ??= ['code' => $code, 'filter' => $filter, 'chatIds' => []];
+		$groups[$key]['chatIds'][(int)$metadata['ID']] = true;
+		if ($revokeRecords !== [])
+		{
+			$groups[$key]['records'][(int)$metadata['ID']][] = $revokeRecords['chat'];
+		}
+		if (
+			$includePost && $metadata['TYPE'] === Chat::IM_TYPE_COMMENT
+			&& (int)$metadata['PARENT_ID'] > 0 && (int)$metadata['PARENT_MID'] > 0
+		)
+		{
+			$filter = [
+				'=PARAM2' => ContentBuilder::buildMessageKey((int)$metadata['PARENT_MID']),
+				'!=ITEM_ID' => (int)$metadata['PARENT_MID'],
+			];
+			$key = $code . ':' . serialize($filter);
+			$groups[$key] ??= ['code' => $code, 'filter' => $filter, 'chatIds' => []];
+			$groups[$key]['chatIds'][(int)$metadata['PARENT_ID']] = true;
+			if ($revokeRecords !== [])
+			{
+				$groups[$key]['records'][(int)$metadata['PARENT_ID']][] = $revokeRecords['product'];
+			}
+		}
+	}
+
+	/** Captures the source before any grouping or loss of its old address. */
+	private function captureRevokeRecord(array $metadata, bool $product): array
+	{
+		$isComment = $metadata['TYPE'] === Chat::IM_TYPE_COMMENT;
+
+		return [
+			'source' => [
+				'chatId' => (int)$metadata['ID'],
+				'type' => $metadata['TYPE'],
+				'entityType' => $metadata['ENTITY_TYPE'] ?? null,
+				'parentId' => (int)($metadata['PARENT_ID'] ?? 0),
+				'parentMid' => (int)($metadata['PARENT_MID'] ?? 0),
+			],
+			'old' => [
+				'kind' => $product ? 'product_comments' : ($isComment ? 'legacy_thread' : 'chat'),
+				'addressChatId' => (int)$metadata[$product ? 'PARENT_ID' : 'ID'],
+				'postId' => $product ? (int)$metadata['PARENT_MID'] : 0,
+			],
+		];
+	}
+
+	/** @return array{accepted: bool, error: ?string} */
+	private function executePermissionCommand(string $method, string $code, array $filter): array
+	{
+		try
+		{
+			return ['accepted' => $this->adapter->$method($code, $filter), 'error' => null];
+		}
+		catch (\Throwable $exception)
+		{
+			return ['accepted' => false, 'error' => get_class($exception)];
+		}
+	}
+
+	/** @return int[] */
+	private static function positiveIds(array $ids): array
+	{
+		return array_values(array_unique(array_filter(
+			array_map('intval', $ids), static fn (int $id): bool => $id > 0,
+		)));
+	}
+
+	/** Captures both comment schemas while the chat still carries its original parent pair. */
 	public function onChatDeleted(Chat $chat): void
 	{
 		if (!Features::isMessageSearchIndexingEnabled())
@@ -543,14 +1182,22 @@ class IndexService
 			return;
 		}
 
+		$chatId = $chat->getId() ?? 0;
 		if ($chat instanceof Chat\CommentChat)
 		{
-			$this->deleteCommentsOfPost($chat);
+			$postId = $chat->getParentMessageId();
+			$this->deferDeletion([
+				$postId > 0 ? DeletionAddress::ofPost(
+					$chat->getParentChatId() ?? 0,
+					ContentBuilder::buildMessageKey($postId),
+				) : null,
+				DeletionAddress::ofChat($chatId),
+			]);
 
 			return;
 		}
 
-		$this->deferDeletion([DeletionAddress::ofChat($chat->getId() ?? 0)]);
+		$this->deferDeletion($this->captureChatDeletionAddresses([$chatId]));
 	}
 
 	/**
@@ -568,7 +1215,7 @@ class IndexService
 			return;
 		}
 
-		$this->deferDeletion([DeletionAddress::ofChat($chatId)]);
+		$this->deferDeletion($this->captureChatDeletionAddresses([$chatId]));
 	}
 
 	/**
@@ -576,25 +1223,75 @@ class IndexService
 	 * with him. Those chats matter on their own - they are erased whole, messages of the other party
 	 * included, and nothing walks their entries by author.
 	 *
-	 * One job covers both walks: a job per portion would let the walk of a user be lost by halves. What
-	 * the budget does not reach stands in the queue of the walk.
-	 *
 	 * @param int[] $chatIds Chats deleted along with the user.
+	 * @param DeletionAddress[] $postAddresses Anchors captured before successful authored-message deletion.
 	 */
-	public function onPortalUserDeleted(int $userId, array $chatIds = []): void
+	public function onPortalUserDeleted(int $userId, array $chatIds = [], array $postAddresses = []): void
 	{
 		if (!Features::isMessageSearchIndexingEnabled() || $userId <= 0)
 		{
 			return;
 		}
 
-		$addresses = [DeletionAddress::ofAuthor($userId)];
-		foreach (array_unique(array_map('intval', $chatIds)) as $chatId)
+		$this->deferDeletion([
+			DeletionAddress::ofAuthor($userId),
+			...$this->captureChatDeletionAddresses($chatIds),
+			...$postAddresses,
+		]);
+	}
+
+	/**
+	 * Captures related post and thread metadata before the legacy authored-message SQL removes the posts.
+	 *
+	 * @return DeletionAddress[]
+	 */
+	public function captureAuthorPostAddresses(int $userId): array
+	{
+		if (!Features::isMessageSearchIndexingEnabled() || $userId <= 0)
 		{
-			$addresses[] = DeletionAddress::ofChat($chatId);
+			return [];
 		}
 
-		$this->deferDeletion($addresses);
+		$addresses = [];
+		$lastId = 0;
+		do
+		{
+			$rows = ChatTable::query()
+				->setSelect(['ID', 'PARENT_ID', 'PARENT_MID'])
+				->registerRuntimeField('AUTHOR_POST', new Reference(
+					'AUTHOR_POST',
+					MessageTable::class,
+					[
+						'=this.PARENT_MID' => 'ref.ID',
+						'=this.PARENT_ID' => 'ref.CHAT_ID',
+					],
+					['join_type' => 'INNER'],
+				))
+				->where('TYPE', Chat::IM_TYPE_COMMENT)
+				->where('AUTHOR_POST.AUTHOR_ID', $userId)
+				->where('ID', '>', $lastId)
+				->setOrder(['ID' => 'ASC'])
+				->setLimit(self::METADATA_CHUNK)
+				->fetchAll()
+			;
+			foreach ($rows as $row)
+			{
+				$lastId = (int)$row['ID'];
+				$post = DeletionAddress::ofPost(
+					(int)$row['PARENT_ID'],
+					ContentBuilder::buildMessageKey((int)$row['PARENT_MID']),
+				);
+				if ($post !== null)
+				{
+					$addresses[$post->getKey()] = $post;
+				}
+				$thread = DeletionAddress::ofChat($lastId);
+				$addresses[$thread->getKey()] = $thread;
+			}
+		}
+		while (count($rows) === self::METADATA_CHUNK);
+
+		return array_values($addresses);
 	}
 
 	/**
@@ -644,7 +1341,7 @@ class IndexService
 		// goes on being found by the text the rule has just forbidden
 		if (!$this->hygieneRegistry->isIndexable($message, $chat))
 		{
-			return !$overwrite || $this->takeEntryOff($messageId);
+			return $this->takeEntryOff($messageId);
 		}
 
 		$entry = $this->contentBuilder->build($message, $chat);
@@ -658,89 +1355,16 @@ class IndexService
 		// the names the chat no longer holds would stay on it
 		if ($entry['PERMISSIONS'] === [])
 		{
-			return !$overwrite || $this->takeEntryOff($messageId);
+			return $this->takeEntryOff($messageId);
 		}
 
 		return $this->adapter->index($messageId, $entry, $overwrite);
 	}
 
-	/**
-	 * Takes off the entry of a message the rule no longer lets into the index. A refusal is not left at
-	 * the call: the online pipeline meets it inside a background job with nothing behind it to carry the
-	 * command further, so the identifier goes to the queue of the walk exactly as a refused deletion of
-	 * the write path does. A walk that called this reads the answer as well and holds its cursor.
-	 */
+	/** Removes the domain item without scheduling IM recovery after a refused command. */
 	private function takeEntryOff(int $messageId): bool
 	{
-		if ($this->adapter->deleteByMessageIds([$messageId]))
-		{
-			return true;
-		}
-
-		ChatConversionPermissionStepper::enqueueMessageDeletion([$messageId], self::getDeletionPortion());
-		AgentRegistrar::registerQueueRemainder();
-
-		return false;
-	}
-
-	/**
-	 * Every code handed out is an INSERT ... SELECT over all the entries of the chat and a
-	 * synchronization of the rights of the engine behind it, so a structure sync bringing thousands of
-	 * members at once would hold a single worker for the whole of it. The job spends a budget and hands
-	 * the rest over to the queue of the walk by name, which grants a portion at a time at its own pace.
-	 *
-	 * The budget is counted over the members that carry a name of their own: a member of an open context
-	 * reaches the entries by the shared code, and a command for him would change nothing.
-	 *
-	 * @param int[] $userIds
-	 */
-	private function grantChatAccess(Chat $chat, array $userIds): void
-	{
-		$chatId = $chat->getId() ?? 0;
-		if ($chatId <= 0)
-		{
-			return;
-		}
-
-		$named = array_values(array_filter(
-			array_map('intval', $userIds),
-			fn (int $userId): bool => $userId > 0 && $this->usesNamedCode($chat, $userId),
-		));
-		$budget = self::getGrantBudget();
-		$deferred = array_slice($named, $budget);
-		$boundaries = $this->permissionBuilder->getHistoryBoundaries($chat, array_slice($named, 0, $budget));
-
-		foreach ($boundaries as $userId => $startId)
-		{
-			$code = PermissionBuilder::buildUserCode($userId);
-			$boundary = ContentBuilder::buildMessageKey($startId);
-
-			if (!$this->adapter->addPermission($code, ['=PARAM1' => $chatId, '>=PARAM2' => $boundary]))
-			{
-				$this->retryGrant($code, $chatId, $boundary);
-			}
-		}
-
-		if ($deferred !== [])
-		{
-			ChatConversionPermissionStepper::enqueueMembers($chatId, $deferred);
-			AgentRegistrar::registerChatConversionRebake();
-		}
-	}
-
-	/**
-	 * A member of an open context reaches its entries by the shared code, and no name of his is ever
-	 * baked into them: a command for such a member finds nothing to change, yet still queues a walk
-	 * over every entry of the largest chats of the portal.
-	 *
-	 * Which contexts those are is the reach of the shared code and not the open type alone - the very
-	 * question the builder of the codes asks. A chat under a parent it needs membership in carries the
-	 * names of all its members, the employees included, so a name left out here is an archive the member
-	 * never finds: nothing comes back for a command that was never issued.
-	 */
-	private function usesNamedCode(Chat $chat, int $userId): bool
-	{
-		return !$this->openCodeReachResolver->isReached($chat) || !$this->codeCarrierResolver->isCarrier($userId);
+		return $this->adapter->deleteByMessageIds([$messageId]);
 	}
 
 	/**
@@ -754,190 +1378,148 @@ class IndexService
 		return $chat instanceof Chat\CommentChat;
 	}
 
-	private function deleteCommentsOfPost(Chat\CommentChat $chat): void
+	/**
+	 * Captures post and thread anchors before deletion strategies can remove their metadata.
+	 *
+	 * @param int[] $postIds
+	 * @return DeletionAddress[]
+	 */
+	public function capturePostAddresses(int $chatId, array $postIds): array
 	{
-		$channelChatId = $chat->getParentChatId() ?? 0;
-		$postId = $chat->getParentMessageId();
-		if ($channelChatId <= 0 || $postId <= 0)
+		$postIds = self::positiveIds($postIds);
+		if (!Features::isMessageSearchIndexingEnabled() || $chatId <= 0 || $postIds === [])
 		{
-			return;
+			return [];
 		}
 
-		$this->deferDeletion([DeletionAddress::ofPost($channelChatId, ContentBuilder::buildMessageKey($postId))]);
+		$addresses = [];
+		foreach ($postIds as $postId)
+		{
+			$addresses[] = DeletionAddress::ofPost($chatId, ContentBuilder::buildMessageKey($postId));
+		}
+
+		return [...$addresses, ...$this->captureCommentChatAddresses([$chatId], $postIds)];
 	}
 
-	/**
-	 * @param array<DeletionAddress|null> $addresses
-	 */
+	/** @param DeletionAddress[] $addresses Anchors of successfully deleted posts. */
+	public function onPostsDeleted(array $addresses): void
+	{
+		$this->deferDeletion($addresses);
+	}
+
+	/** @return DeletionAddress[] */
+	private function captureChatDeletionAddresses(array $chatIds): array
+	{
+		$chatIds = self::positiveIds($chatIds);
+		$addresses = [];
+		foreach ($chatIds as $chatId)
+		{
+			$addresses[] = DeletionAddress::ofChat($chatId);
+		}
+
+		return [...$addresses, ...$this->captureCommentChatAddresses($chatIds)];
+	}
+
+	/** @return DeletionAddress[] */
+	private function captureCommentChatAddresses(
+		array $chatIds,
+		?array $postIds = null,
+		?int $boundaryMessageId = null,
+	): array
+	{
+		$addresses = [];
+		$postChunks = $postIds === null ? [null] : array_chunk($postIds, self::METADATA_CHUNK);
+		foreach (array_chunk($chatIds, self::METADATA_CHUNK) as $chatChunk)
+		{
+			foreach ($postChunks as $postChunk)
+			{
+				$addresses = [
+					...$addresses,
+					...$this->captureCommentChatChunk($chatChunk, $postChunk, $boundaryMessageId),
+				];
+			}
+		}
+
+		return $addresses;
+	}
+
+	/** @return DeletionAddress[] */
+	private function captureCommentChatChunk(
+		array $chatIds,
+		?array $postIds,
+		?int $boundaryMessageId,
+	): array
+	{
+		$addresses = [];
+		$lastId = 0;
+		do
+		{
+			$query = ChatTable::query()
+				->setSelect(['ID'])
+				->where('TYPE', Chat::IM_TYPE_COMMENT)
+				->whereIn('PARENT_ID', $chatIds)
+				->where('ID', '>', $lastId)
+				->setOrder(['ID' => 'ASC'])
+				->setLimit(self::METADATA_CHUNK)
+			;
+			if ($postIds !== null)
+			{
+				$query->whereIn('PARENT_MID', $postIds);
+			}
+			if ($boundaryMessageId !== null)
+			{
+				$query->where('PARENT_MID', '<', $boundaryMessageId);
+			}
+			$rows = $query->fetchAll();
+			foreach ($rows as $row)
+			{
+				$lastId = (int)$row['ID'];
+				$addresses[] = DeletionAddress::ofChat($lastId);
+			}
+		}
+		while (count($rows) === self::METADATA_CHUNK);
+
+		return $addresses;
+	}
+
+	/** @param array<DeletionAddress|null> $addresses */
 	private function deferDeletion(array $addresses): void
 	{
-		$addresses = array_values(array_filter($addresses));
-		if ($addresses === [])
-		{
-			return;
-		}
-
-		$this->defer(fn () => $this->takeAddressesOff($addresses));
-	}
-
-	/**
-	 * Takes off the addresses of one deletion, a portion at a time and no further than the budget of a
-	 * single unit of work. A background job runs under the time limit of the request and keeps no
-	 * cursor, so without a budget the walk is dropped halfway with no way back to it. Above the budget
-	 * the rest of the deletion goes to the queue of the walk.
-	 *
-	 * @param DeletionAddress[] $addresses
-	 */
-	private function takeAddressesOff(array $addresses): void
-	{
-		$budget = self::getDeletionBudget();
-		$left = [];
-		$isRefused = false;
-
+		$unique = [];
 		foreach ($addresses as $address)
 		{
-			if ($isRefused || $budget <= 0)
+			if ($address !== null)
 			{
-				$left[] = $address;
-
-				continue;
+				$unique[$address->getKey()] = $address;
 			}
-
-			$spent = $this->walkAddress($address, $budget);
-			if ($spent === null)
-			{
-				// the index refused this address and would refuse the rest of them alike: every one of
-				// them keeps whatever it still holds and goes to the queue as it is
-				$isRefused = true;
-				$left[] = $address;
-
-				continue;
-			}
-
-			if ($spent === $budget)
-			{
-				$left[] = $address;
-				$budget = 0;
-
-				continue;
-			}
-
-			// an address that answered a short portion still cost a read of the index: without a unit
-			// spent on it a user deleted along with a thousand small chats would walk them all in one job
-			$budget -= max(1, $spent);
 		}
-
-		if ($left === [])
+		if ($unique === [])
 		{
 			return;
 		}
 
-		ChatConversionPermissionStepper::enqueueDeletions($left);
-		AgentRegistrar::registerQueueRemainder();
+		$this->defer(fn () => $this->takeAddressesOff(array_values($unique)));
 	}
 
-	/**
-	 * One unit of work of a deletion carried by the walk of the queue: the same budget, the same
-	 * portion, the step of an agent instead of the job of a hit.
-	 *
-	 * @return bool Whether the address needs no unit of work of its own any more. A refusal of the index
-	 *              is not an answer of that kind: the address keeps its place in the queue.
-	 */
-	public function takeAddressOff(DeletionAddress $address): bool
+	/** @param DeletionAddress[] $addresses */
+	private function takeAddressesOff(array $addresses): void
 	{
-		$budget = self::getDeletionBudget();
-		$spent = $this->walkAddress($address, $budget);
-
-		return $spent !== null && $spent < $budget;
-	}
-
-	/**
-	 * The same within an allowance the caller keeps for itself, so that one unit of work may carry
-	 * several addresses: every change of the queue rewrites the whole of it, and a mass deletion stands
-	 * in it as thousands of addresses, most of which hold a handful of entries each.
-	 *
-	 * @return int|null Portions of the allowance spent while the address kept answering full ones. A
-	 *                  number below the allowance means the address holds nothing more. Null means the
-	 *                  index refused to answer.
-	 */
-	public function takeAddressOffWithin(DeletionAddress $address, int $allowance): ?int
-	{
-		return $this->walkAddress($address, max(1, $allowance));
-	}
-
-	/**
-	 * Takes off what the address holds, a portion at a time and inside the unit of work it is called
-	 * from: a walk that queued its portions would let the caller run past entries whose deletion is
-	 * still waiting.
-	 *
-	 * The walk consumes what it reads, so the next portion is what is left of the address and no cursor
-	 * is needed. An entry of the previous portion coming back means the deletion is not moving, and a
-	 * unit of work may not spin on it.
-	 *
-	 * @return int|null Portions of the allowance spent while the address kept answering full ones. A
-	 *                  number below the allowance means the walk stopped on its own and the address
-	 *                  holds nothing more. Null means the index refused to answer, which is not the
-	 *                  same and may not be taken for an emptied address: the walk is handed back
-	 *                  unfinished and the address is walked again.
-	 */
-	private function walkAddress(DeletionAddress $address, int $allowance): ?int
-	{
-		$portion = self::getDeletionPortion();
-		$previous = [];
-
-		for ($spent = 0; $spent < $allowance; $spent++)
+		$chatIds = [];
+		foreach ($addresses as $address)
 		{
-			$messageIds = $this->readAddressPortion($address, $portion);
-			if ($messageIds === null)
+			if ($address->type === DeletionAddress::CHAT)
 			{
-				return null;
+				$chatIds[] = (string)$address->id;
 			}
-
-			// an entry of the previous portion coming back means the deletion is not moving; the address
-			// is left alone on purpose, a unit of work may not spin on it and neither may the queue
-			if ($messageIds === [] || array_intersect($messageIds, $previous) !== [])
+			else
 			{
-				return $spent;
+				$this->adapter->deleteByFilter($address->toFilter());
 			}
-
-			if (!$this->adapter->deleteByMessageIds($messageIds))
-			{
-				return null;
-			}
-
-			if (count($messageIds) < $portion)
-			{
-				return $spent;
-			}
-
-			$previous = $messageIds;
 		}
-
-		return $allowance;
-	}
-
-	/**
-	 * @return int[]|null Null means the index cannot be read, which ends the walk without pretending
-	 *                    the address is empty.
-	 */
-	private function readAddressPortion(DeletionAddress $address, int $portion): ?array
-	{
-		return match ($address->type)
+		foreach (array_chunk($chatIds, self::METADATA_CHUNK) as $chunk)
 		{
-			DeletionAddress::CHAT => $this->adapter->listMessageIdsOfChat($address->id, $portion),
-			DeletionAddress::POST => $this->adapter->listMessageIdsOfPost($address->id, $address->postKey, $portion),
-			DeletionAddress::AUTHOR => $this->adapter->listMessageIdsOfAuthor($address->id, $portion),
-			DeletionAddress::HISTORY => $this->adapter->listMessageIdsBelow($address->id, $address->boundaryKey, $portion),
-		};
-	}
-
-	/**
-	 * Codes one job of a mass grant is allowed to hand out. The rest of them goes to the queue of the
-	 * walk, which spends a portion of its own on every step.
-	 */
-	private static function getGrantBudget(): int
-	{
-		return max(1, (int)Option::get('im', self::GRANT_BUDGET_OPTION, self::DEFAULT_GRANT_BUDGET));
+			$this->adapter->deleteByFilter(['=PARAM1' => $chunk]);
+		}
 	}
 
 	private static function getDeletionPortion(): int
@@ -945,38 +1527,36 @@ class IndexService
 		return max(1, (int)Option::get('im', self::DELETION_PORTION_OPTION, self::DEFAULT_DELETION_PORTION));
 	}
 
-	/**
-	 * Portions of one deletion a single unit of work is allowed to spend. Read by the walk of the queue
-	 * as well: a step of it carries the addresses it can within the very same allowance.
-	 */
-	public static function getDeletionBudget(): int
-	{
-		return max(1, (int)Option::get('im', self::DELETION_BUDGET_OPTION, self::DEFAULT_DELETION_BUDGET));
-	}
-
-	/**
-	 * The stored message, read at the moment its entry is written and not before.
-	 *
-	 * A refusal is not left at the call: the online road meets it inside a background job with nothing
-	 * behind it to write the entry later, and the walk of the archive is below this message for good
-	 * once its cursor has passed. The identifier goes to the queue of the walk, exactly as a refused
-	 * deletion of the write path does.
-	 */
+	/** Reads current message content and membership when the request-end job runs. */
 	protected function indexStoredMessage(int $messageId, Chat $chat, bool $overwrite = true): void
 	{
-		if ($this->index(new Message($messageId), $chat, $overwrite))
+		$message = new Message($messageId);
+		if ($message->getMessageId() === null)
 		{
+			if (!$this->takeEntryOff($messageId))
+			{
+				(new Logger(self::LOG_TAG))->log('The index refused deletion of missing message ' . $messageId);
+			}
+
 			return;
 		}
 
-		ChatConversionPermissionStepper::enqueueReindex($messageId);
-		AgentRegistrar::registerQueueRemainder();
+		$addressedChatId = $chat instanceof Chat\CommentChat ? $chat->getParentChatId() : $chat->getId();
+		$this->permissionBuilder->forgetChat($addressedChatId ?? 0);
+		if (!$this->index($message, $chat, $overwrite))
+		{
+			(new Logger(self::LOG_TAG))->log('The current message entry was refused for message ' . $messageId);
+		}
 	}
 
 	private function pushToDeleteBuffer(array $messageIds): void
 	{
-		// asked of the flush and not of the buffer: what a refused flush left in it needs a flush of its
-		// own, and the one that was scheduled has already run
+		$messageIds = array_filter(array_map('intval', $messageIds), static fn (int $messageId): bool => $messageId > 0);
+		if ($messageIds === [])
+		{
+			return;
+		}
+
 		if (!$this->isFlushScheduled)
 		{
 			$this->isFlushScheduled = true;
@@ -989,15 +1569,7 @@ class IndexService
 		}
 	}
 
-	/**
-	 * Empties the buffer a portion at a time: a burst of deletions of one hit reaches the core as a
-	 * single filter, and without a portion that filter is a list of every message the hit removed.
-	 *
-	 * What the index refused goes to the queue of the walk and not back into the buffer: the buffer lives
-	 * in the process, and a refusal on the last deletion of a hit has nothing behind it to carry the rest
-	 * along - an entry whose identifier is gone is reachable by no address of the queue and would stay in
-	 * the index until the hygiene walk is run by hand.
-	 */
+	/** Sends every buffered domain ID once in bounded commands, including after a refused chunk. */
 	private function flushDeleteBuffer(): void
 	{
 		$this->isFlushScheduled = false;
@@ -1009,25 +1581,11 @@ class IndexService
 			if (!$this->adapter->deleteByMessageIds($messageIds))
 			{
 				(new Logger(self::LOG_TAG))->log(
-					'the index refused a deletion of ' . count($this->deleteBuffer)
-					. ' entries, they go to the queue of the walk'
+					'The index refused a deletion of ' . count($messageIds) . ' message entries'
 				);
-				$this->handOverDeletion($this->deleteBuffer, $portion);
-				$this->deleteBuffer = [];
-
-				return;
 			}
 
 			$this->deleteBuffer = array_slice($this->deleteBuffer, count($messageIds));
 		}
-	}
-
-	/**
-	 * @param int[] $messageIds
-	 */
-	private function handOverDeletion(array $messageIds, int $portion): void
-	{
-		ChatConversionPermissionStepper::enqueueMessageDeletion($messageIds, $portion);
-		AgentRegistrar::registerQueueRemainder();
 	}
 }

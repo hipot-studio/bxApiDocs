@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bitrix\Vibecodeconnector\Internal\Integration\HumanResources;
 
-use Bitrix\HumanResources\Enum\DepthLevel;
 use Bitrix\HumanResources\Item\Collection\NodeCollection;
 use Bitrix\HumanResources\Item\Node;
 use Bitrix\HumanResources\Public\Service\Container as HrContainer;
@@ -29,8 +28,20 @@ class OrgStructureGateway
 	 */
 	public function listDepartments(int $viewerUserId, int $limit, int $offset): array
 	{
+		return $this->listDepartmentsPage($viewerUserId, $limit, $offset, null)['nodes'];
+	}
+
+	/**
+	 * @return array{
+	 *     nodes: list<array{accessCode: string, name: string, parentAccessCode: string|null}>,
+	 *     nextCursor: string|null,
+	 * }
+	 * @throws OrgStructureUnavailableException
+	 */
+	public function listDepartmentsPage(int $viewerUserId, int $limit, int $offset, ?StructureListCursor $cursor): array
+	{
 		$structureId = $this->getDefaultStructureId();
-		$nodes = $this->findNamedDepartments($structureId, $viewerUserId, $limit, $offset);
+		[$nodes, $nextCursor] = $this->findNamedDepartments($structureId, $viewerUserId, $limit, $offset, $cursor);
 		$parentCodes = $this->resolveParentAccessCodes($nodes, $structureId, $viewerUserId);
 
 		$result = [];
@@ -43,18 +54,34 @@ class OrgStructureGateway
 			];
 		}
 
-		return $result;
+		return ['nodes' => $result, 'nextCursor' => $nextCursor?->encode()];
+	}
+
+	public function parseListCursor(string $raw): ?StructureListCursor
+	{
+		return StructureListCursor::decode($raw, self::SCAN_CHUNK_SIZE);
 	}
 
 	/**
+	 * The cursor portion is read again and its viewed rows only mark their nodes as seen: a node of several rows
+	 * at the end of the portion may continue in the next one.
+	 *
+	 * @return array{0: NodeCollection, 1: StructureListCursor|null}
 	 * @throws OrgStructureUnavailableException
 	 */
-	private function findNamedDepartments(int $structureId, int $viewerUserId, int $limit, int $offset): NodeCollection
+	private function findNamedDepartments(
+		int $structureId,
+		int $viewerUserId,
+		int $limit,
+		int $offset,
+		?StructureListCursor $cursor,
+	): array
 	{
 		$found = new NodeCollection();
 		$seenIds = [];
 		$skipped = 0;
-		$scanOffset = 0;
+		$scanOffset = $cursor?->scanOffset ?? 0;
+		$viewedRows = $cursor?->position ?? 0;
 
 		do
 		{
@@ -67,8 +94,17 @@ class OrgStructureGateway
 				viewerUserId: $viewerUserId,
 			);
 
+			$row = 0;
 			foreach ($chunk as $node)
 			{
+				$row++;
+				if ($row <= $viewedRows)
+				{
+					$seenIds[(int)$node->id] = true;
+
+					continue;
+				}
+
 				if (self::oldAccessCode($node) === null || isset($seenIds[(int)$node->id]))
 				{
 					continue;
@@ -86,15 +122,16 @@ class OrgStructureGateway
 				$found->add($node);
 				if ($found->count() >= $limit)
 				{
-					return $found;
+					return [$found, new StructureListCursor($scanOffset, $row)];
 				}
 			}
 
+			$viewedRows = 0;
 			$scanOffset += self::SCAN_CHUNK_SIZE;
 		}
 		while (!$chunk->empty());
 
-		return $found;
+		return [$found, null];
 	}
 
 	/**
@@ -138,24 +175,9 @@ class OrgStructureGateway
 		$coveringNodeIds = [];
 		if ($departmentIds !== [] && $hasRecursiveCode)
 		{
-			$recursiveNodeIds = [];
-			foreach ($plainCodeByAskedCode as $accessCode => $plainCode)
-			{
-				if ($plainCode !== null && str_starts_with((string)$accessCode, self::RECURSIVE_PREFIX))
-				{
-					foreach ($nodeIdsByCode[$plainCode] ?? [] as $nodeId)
-					{
-						$recursiveNodeIds[(int)$nodeId] = true;
-					}
-				}
-			}
-
+			// A DR root covers the user when it is one of the user's departments or their ancestors.
 			$memberNodeIds = $this->getMemberNodeIds($userId, null, $structureId);
-			$coveringNodeIds = $this->findCoveringNodeIds(
-				array_values(array_intersect(array_keys($recursiveNodeIds), $departmentIds)),
-				$memberNodeIds,
-				$structureId,
-			);
+			$coveringNodeIds = $this->getAncestorsReader()->readWithAncestors(array_keys($memberNodeIds), $structureId);
 		}
 		elseif ($departmentIds !== [])
 		{
@@ -191,40 +213,6 @@ class OrgStructureGateway
 		}
 
 		return ['matched' => $matched, 'unresolved' => $unresolved];
-	}
-
-	/**
-	 * @param list<int> $recursiveNodeIds
-	 * @param array<int, true> $memberNodeIds
-	 *
-	 * @return array<int, true> departments containing the user within the requested subtrees
-	 * @throws OrgStructureUnavailableException
-	 */
-	private function findCoveringNodeIds(array $recursiveNodeIds, array $memberNodeIds, int $structureId): array
-	{
-		$nodes = $this->getNodeService()->findChildrenByNodeIds(
-			nodeIds: $recursiveNodeIds,
-			structureId: $structureId,
-			nodeTypes: [NodeEntityType::DEPARTMENT],
-			depthLevel: DepthLevel::FULL,
-		);
-		$parentIds = [];
-		foreach ($nodes as $node)
-		{
-			$parentIds[(int)$node->id] = (int)$node->parentId;
-		}
-
-		$result = [];
-		foreach (array_keys($memberNodeIds) as $nodeId)
-		{
-			while (isset($parentIds[$nodeId]) && !isset($result[$nodeId]))
-			{
-				$result[$nodeId] = true;
-				$nodeId = $parentIds[$nodeId];
-			}
-		}
-
-		return $result;
 	}
 
 	/**
@@ -358,6 +346,16 @@ class OrgStructureGateway
 		$this->requireModule();
 
 		return HrContainer::getNodeMemberService() ?? throw OrgStructureUnavailableException::moduleUnavailable();
+	}
+
+	/**
+	 * @throws OrgStructureUnavailableException
+	 */
+	protected function getAncestorsReader(): DepartmentAncestorsReader
+	{
+		$this->requireModule();
+
+		return new DepartmentAncestorsReader();
 	}
 
 	/**

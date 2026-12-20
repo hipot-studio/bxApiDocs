@@ -38,6 +38,7 @@ class LogCleanupAgent
 	public static function cleanAgent(): string
 	{
 		$selfCall = self::getAgentName();
+		LogBoundary::recoverPendingResume();
 
 		if (!self::isEnabled())
 		{
@@ -129,6 +130,36 @@ class LogCleanupAgent
 		return $total;
 	}
 
+	protected static function selectExpiredIds(DateTime $cutoff, int $portion): array
+	{
+		$connection = Application::getConnection();
+		$sqlHelper = $connection->getSqlHelper();
+
+		// pgsql: ORM orders ASC NULLS FIRST, which IX_B_IM_LOG_5 cannot serve
+		$sql =
+			'SELECT '
+			. $sqlHelper->quote('ID')
+			. ' FROM '
+			. $sqlHelper->quote(LogTable::getTableName())
+			. ' WHERE '
+			. $sqlHelper->quote('DATE_CREATE')
+			. ' <= '
+			. $sqlHelper->convertToDbDateTime($cutoff)
+			. ' ORDER BY '
+			. $sqlHelper->quote('DATE_CREATE')
+			. ', '
+			. $sqlHelper->quote('ID')
+		;
+
+		return array_map(
+			'intval',
+			array_column(
+				$connection->query($sqlHelper->getTopSql($sql, $portion))->fetchAll(),
+				'ID',
+			),
+		);
+	}
+
 	/**
 	 * Deletes one portion of expired rows. The cursor is implicit (deleted
 	 * rows leave the index), and $beforeDelete runs once, right before the
@@ -140,15 +171,7 @@ class LogCleanupAgent
 	 */
 	protected static function deletePortion(DateTime $cutoff, int $portion, callable $beforeDelete): int
 	{
-		$ids = array_column(
-			LogTable::query()
-				->setSelect(['ID'])
-				->where('DATE_CREATE', '<=', $cutoff)
-				->setOrder(['DATE_CREATE' => 'ASC', 'ID' => 'ASC'])
-				->setLimit($portion)
-				->fetchAll(),
-			'ID'
-		);
+		$ids = static::selectExpiredIds($cutoff, $portion);
 
 		if (!$ids)
 		{

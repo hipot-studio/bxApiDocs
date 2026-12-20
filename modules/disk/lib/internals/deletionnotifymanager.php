@@ -130,6 +130,7 @@ final class DeletionNotifyManager
 
 				Driver::getInstance()->sendNotify($createdBy, [
 					'FROM_USER_ID' => $deletedBy,
+					'NOTIFY_TYPE' => 'IM_NOTIFY_FROM',
 					'NOTIFY_EVENT' => 'deletion',
 					'NOTIFY_TAG' => Driver::INTERNAL_MODULE_ID . "|DEL|{$objectId}",
 					'NOTIFY_MESSAGE' => $text,

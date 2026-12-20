@@ -4,6 +4,7 @@ namespace Bitrix\Intranet\License\Notification;
 
 use Bitrix\Intranet\CurrentUser;
 use Bitrix\Intranet;
+use Bitrix\Intranet\License\ExpirationDate;
 use Bitrix\Main\Application;
 use Bitrix\Main\License;
 use Bitrix\Main\Type\Date;
@@ -62,6 +63,7 @@ class Popup implements NotificationProvider
 			'popupType' => $this->getCurrentType(),
 			'expireDate' => $this->expireDate?->getTimestamp(),
 			'blockDate' => Date::createFromTimestamp($this->expireDate?->getTimestamp())->add('+15 days')->getTimestamp(),
+			'isBlocked' => $this->createExpiration()->addDays(15)->isPassed(),
 			'isPortalWithPartner' => $this->license->getPartnerId() > 0,
 			'urlBuyWithPartner' => self::URL_PARTNER_BUY,
 			'urlDefaultBuy' => $this->license->getBuyLink(),
@@ -141,6 +143,11 @@ class Popup implements NotificationProvider
 	public function getStartingDayNotification(): int
 	{
 		return max($this->getSchedule());
+	}
+
+	protected function createExpiration(): ExpirationDate
+	{
+		return new ExpirationDate($this->expireDate);
 	}
 
 	private function setSavedShowConfiguration(array $value): void

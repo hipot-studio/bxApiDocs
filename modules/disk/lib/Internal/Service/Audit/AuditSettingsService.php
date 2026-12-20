@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Bitrix\Disk\Internal\Service\Audit;
 
+use Bitrix\Disk\Analytics\DiskAnalytics;
 use Bitrix\Disk\Configuration;
 use Bitrix\Disk\Driver;
 use Bitrix\Disk\Internal\Dto\Audit\AuditSettingsState;
 use Bitrix\Disk\Internal\Enum\AuditRetentionPeriod;
+use Bitrix\Main\Analytics\AnalyticsEvent;
 use Bitrix\Main\Application;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Engine\CurrentUser;
@@ -214,6 +216,20 @@ final class AuditSettingsService
 				throw $exception;
 			}
 
+			$userId = (int)$currentUser?->getId();
+			$analyticsTypes = [];
+			if ($userId > 0)
+			{
+				if ($oldEnabled !== $enabled)
+				{
+					$analyticsTypes[] = $enabled ? 'enable' : 'disable';
+				}
+				if ($oldRetentionPeriod !== $newRetentionPeriod)
+				{
+					$analyticsTypes[] = 'change_retention';
+				}
+			}
+
 			$eventCodes = [];
 			AuditCaptureService::runFailOpen(function () use (
 				$oldEnabled,
@@ -250,12 +266,32 @@ final class AuditSettingsService
 				return new Result();
 			});
 
-			return $this->setUpdateResult($result, $availabilityService, $enabled, $retentionPeriod, $eventCodes);
+			$result = $this->setUpdateResult($result, $availabilityService, $enabled, $retentionPeriod, $eventCodes);
 		}
 		finally
 		{
 			$this->updateLock->release();
 		}
+
+		foreach ($analyticsTypes as $type)
+		{
+			$this->sendSettingsAnalytics($type, $userId);
+		}
+
+		return $result;
+	}
+
+	private function sendSettingsAnalytics(string $type, int $userId): void
+	{
+		AuditCaptureService::runFailOpen(static function () use ($type, $userId): Result {
+			(new AnalyticsEvent('save_audit_settings', DiskAnalytics::TOOL, 'audit_log'))
+				->setUserId($userId)
+				->setType($type)
+				->send()
+			;
+
+			return new Result();
+		});
 	}
 
 	private function setUpdateResult(

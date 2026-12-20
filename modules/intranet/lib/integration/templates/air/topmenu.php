@@ -29,6 +29,8 @@ class TopMenu
 				'IS_DISABLED' => $item['PARAMS']['is_disabled'] ?? false,
 				'IS_DELIMITER' => $item['PARAMS']['is_delimiter'] ?? false,
 				'PERMISSION' => $item['PERMISSION'] ?? 'X',
+				'KEEP_URL_WITH_MENU' => isset($item['PARAMS']['keep_url_with_menu'])
+					&& $item['PARAMS']['keep_url_with_menu'] === true,
 				// 'CLASS_SUBMENU_ITEM',
 			];
 

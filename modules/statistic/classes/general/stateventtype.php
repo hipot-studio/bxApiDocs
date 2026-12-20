@@ -3,26 +3,26 @@ IncludeModuleLangFile(__FILE__);
 
 class CAllStatEventType
 {
-	public static function Delete($ID, $DELETE_EVENT="Y")
+	public static function Delete($ID, $DELETE_EVENT='Y')
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
 		$ID = intval($ID);
 
-		$strSql = "SELECT ID FROM b_stat_event_list WHERE EVENT_ID='$ID'";
+		$strSql = 'SELECT ID FROM b_stat_event_list WHERE EVENT_ID = ' . $ID;
 		$a = $DB->Query($strSql);
 		while ($ar = $a->Fetch())
 		{
-			CStatEvent::Delete($ar["ID"]);
+			CStatEvent::Delete($ar['ID']);
 		}
 
-		$DB->Query("DELETE FROM b_stat_event_day WHERE EVENT_ID='$ID'");
-		if ($DELETE_EVENT=="Y")
+		$DB->Query('DELETE FROM b_stat_event_day WHERE EVENT_ID = ' . $ID);
+		if ($DELETE_EVENT == 'Y')
 		{
-			$DB->Query("DELETE FROM b_stat_event WHERE ID='$ID'");
+			$DB->Query('DELETE FROM b_stat_event WHERE ID = ' . $ID);
 		}
 		else
 		{
-			$DB->Query("UPDATE b_stat_event SET DATE_ENTER=null WHERE ID='$ID'");
+			$DB->Query('UPDATE b_stat_event SET DATE_ENTER=null WHERE ID = ' . $ID);
 		}
 		return true;
 	}
@@ -31,73 +31,81 @@ class CAllStatEventType
 	public static function GetGraphArray($arFilter, &$arrLegend)
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$arSqlSearch = Array();
+		$arSqlSearch = [];
 
 		if (is_array($arFilter))
 		{
 			foreach ($arFilter as $key => $val)
 			{
-				if(is_array($val))
+				if (is_array($val))
 				{
-					if(count($val) <= 0)
+					if (count($val) <= 0)
+					{
 						continue;
+					}
 				}
 				else
 				{
-					if( ((string)$val == '') || ($val === "NOT_REF") )
+					if ( ((string)$val == '') || ($val === 'NOT_REF') )
+					{
 						continue;
+					}
 				}
-				$match_value_set = array_key_exists($key."_EXACT_MATCH", $arFilter);
+				$match_value_set = array_key_exists($key . '_EXACT_MATCH', $arFilter);
 				$key = strtoupper($key);
-				switch($key)
+				switch ($key)
 				{
-					case "EVENT_ID":
-						$match = ($arFilter[$key."_EXACT_MATCH"]=="N" && $match_value_set) ? "Y" : "N";
-						$arSqlSearch[] = GetFilterQuery("D.EVENT_ID",$val,$match);
+					case 'EVENT_ID':
+						$match = ($arFilter[$key . '_EXACT_MATCH'] == 'N' && $match_value_set) ? 'Y' : 'N';
+						$arSqlSearch[] = GetFilterQuery('D.EVENT_ID', $val, $match);
 						break;
-					case "DATE1":
+					case 'DATE1':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "D.DATE_STAT>=".$DB->CharToDateFunction($val, "SHORT");
+						{
+							$arSqlSearch[] = 'D.DATE_STAT>=' . $DB->CharToDateFunction($val, 'SHORT');
+						}
 						break;
-					case "DATE2":
+					case 'DATE2':
 						if (CheckDateTime($val))
-							$arSqlSearch[] = "D.DATE_STAT<=".$DB->CharToDateFunction($val." 23:59:59", "FULL");
+						{
+							$arSqlSearch[] = 'D.DATE_STAT<=' . $DB->CharToDateFunction($val . ' 23:59:59', 'FULL');
+						}
 						break;
 				}
 			}
 		}
-		$arrDays = array();
-		$arrLegend = array();
+		$arrDays = [];
+		$arrLegend = [];
 		$strSqlSearch = GetFilterSqlSearch($arSqlSearch);
-		$summa = $arFilter["SUMMA"]=="Y" ? "Y" : "N";
+		$summa = $arFilter['SUMMA'] == 'Y' ? 'Y' : 'N';
 		$strSql = CStatEventType::GetGraphArray_SQL($strSqlSearch);
 		$rsD = $DB->Query($strSql);
 		while ($arD = $rsD->Fetch())
 		{
-			$arrDays[$arD["DATE_STAT"]]["D"] = $arD["DAY"];
-			$arrDays[$arD["DATE_STAT"]]["M"] = $arD["MONTH"];
-			$arrDays[$arD["DATE_STAT"]]["Y"] = $arD["YEAR"];
-			if ($summa=="N")
+			$arrDays[$arD['DATE_STAT']]['D'] = $arD['DAY'];
+			$arrDays[$arD['DATE_STAT']]['M'] = $arD['MONTH'];
+			$arrDays[$arD['DATE_STAT']]['Y'] = $arD['YEAR'];
+			if ($summa == 'N')
 			{
-				$arrDays[$arD["DATE_STAT"]][$arD["EVENT_ID"]]["COUNTER"] = $arD["COUNTER"];
-				$arrDays[$arD["DATE_STAT"]][$arD["EVENT_ID"]]["MONEY"] = $arD["MONEY"];
-				$arrLegend[$arD["EVENT_ID"]]["COUNTER_TYPE"] = "DETAIL";
-				$arrLegend[$arD["EVENT_ID"]]["NAME"] = ($arD["NAME"] <> '') ? $arD["NAME"] : $arD["EVENT1"]." / ".$arD["EVENT2"];
+				$arrDays[$arD['DATE_STAT']][$arD['EVENT_ID']]['COUNTER'] = $arD['COUNTER'];
+				$arrDays[$arD['DATE_STAT']][$arD['EVENT_ID']]['MONEY'] = $arD['MONEY'];
+				$arrLegend[$arD['EVENT_ID']]['COUNTER_TYPE'] = 'DETAIL';
+				$arrLegend[$arD['EVENT_ID']]['NAME'] = ($arD['NAME'] <> '') ? $arD['NAME'] : $arD['EVENT1'] . ' / ' . $arD['EVENT2'];
 			}
-			elseif ($summa=="Y")
+			elseif ($summa == 'Y')
 			{
-				$arrDays[$arD["DATE_STAT"]]["COUNTER"] += $arD["COUNTER"];
-				$arrDays[$arD["DATE_STAT"]]["MONEY"] += $arD["MONEY"];
-				$arrLegend[0]["COUNTER_TYPE"] = "TOTAL";
+				$arrDays[$arD['DATE_STAT']]['COUNTER'] += $arD['COUNTER'];
+				$arrDays[$arD['DATE_STAT']]['MONEY'] += $arD['MONEY'];
+				$arrLegend[0]['COUNTER_TYPE'] = 'TOTAL';
 			}
 		}
 
-		$color = "";
+		$color = '';
 		$total = sizeof($arrLegend);
 		foreach ($arrLegend as $key => $arr)
 		{
 			$color = GetNextRGB($color, $total);
-			$arrLegend[$key]["COLOR"] = $color;
+			$arrLegend[$key]['COLOR'] = $color;
 		}
 
 		return $arrDays;
@@ -105,23 +113,22 @@ class CAllStatEventType
 
 	public static function ConditionSet($event1, $event2, &$arEventType)
 	{
-		$err_mess = "File: ".__FILE__."<br>Line: ";
 		$DB = CDatabase::GetModuleConnection('statistic');
 		$w = CStatEventType::GetByEvents($event1, $event2);
 		$arEventType = $w->Fetch();
-		$EVENT_ID = intval($arEventType["EVENT_ID"]);
+		$EVENT_ID = intval($arEventType['EVENT_ID'] ?? 0);
 
-		if ($EVENT_ID<=0)
+		if ($EVENT_ID <= 0)
 		{
 			if ($event1 <> '' || $event2 <> '')
 			{
 				// save to database
-				$arFields = Array(
-					"EVENT1"		=> ($event1 <> '') ? "'".$DB->ForSql($event1,200)."'" : "null",
-					"EVENT2"		=> ($event2 <> '') ? "'".$DB->ForSql($event2,200)."'" : "null",
-					"DATE_ENTER"	=> "null"
-					);
-				$EVENT_ID = $DB->Insert("b_stat_event", $arFields, $err_mess.__LINE__);
+				$arFields = [
+					'EVENT1' => ($event1 <> '') ? "'" . $DB->ForSql($event1, 200) . "'" : 'null',
+					'EVENT2' => ($event2 <> '') ? "'" . $DB->ForSql($event2, 200) . "'" : 'null',
+					'DATE_ENTER' => 'null'
+				];
+				$EVENT_ID = $DB->Insert('b_stat_event', $arFields);
 			}
 		}
 		return intval($EVENT_ID);
@@ -130,57 +137,68 @@ class CAllStatEventType
 	public static function GetByEvents($event1, $event2)
 	{
 		$DB = CDatabase::GetModuleConnection('statistic');
-		$event1 = $DB->ForSql(trim($event1),200);
-		$event2 = $DB->ForSql(trim($event2),200);
-		$where1 = ($event1 == '') ? "(EVENT1='' or EVENT1 is null)" : "(EVENT1 = '$event1')";
-		$where2 = ($event2 == '') ? "(EVENT2='' or EVENT2 is null)" : "(EVENT2 = '$event2')";
-		$strSql = "
+		$event1 = $DB->ForSql(trim($event1), 200);
+		$event2 = $DB->ForSql(trim($event2), 200);
+		$where1 = ($event1 == '') ? "(EVENT1='' or EVENT1 is null)" : "(EVENT1 = '" . $event1 . "')";
+		$where2 = ($event2 == '') ? "(EVENT2='' or EVENT2 is null)" : "(EVENT2 = '" . $event2 . "')";
+		$strSql = '
 			SELECT
 				ID as EVENT_ID,
 				ID as TYPE_ID,
 				DYNAMIC_KEEP_DAYS,
 				KEEP_DAYS,
 				DATE_ENTER,
-				".$DB->DateToCharFunction("DATE_ENTER")."	DATE_ENTER_STR
+				' . $DB->DateToCharFunction('DATE_ENTER') . '	DATE_ENTER_STR
 			FROM
 				b_stat_event
-			WHERE $where1 and $where2
-			";
+			WHERE ' . $where1 . ' and ' . $where2 . '
+		';
 		$w = $DB->Query($strSql);
 		return $w;
 	}
 
-	public static function DynamicDays($EVENT_ID, $date1="", $date2="")
+	public static function DynamicDays($EVENT_ID, $date1='', $date2='')
 	{
-		$arMaxMin = array();
-		$arFilter = array("DATE1"=>$date1, "DATE2"=>$date2);
+		$arMaxMin = [];
+		$arFilter = ['DATE1' => $date1, 'DATE2' => $date2];
 		$z = CStatEventType::GetDynamicList($EVENT_ID, '', '', $arMaxMin, $arFilter);
 		$d = 0;
-		while($zr = $z->Fetch())
-			if(intval($zr["COUNTER"]) > 0)
+		while ($zr = $z->Fetch())
+		{
+			if (intval($zr['COUNTER']) > 0)
+			{
 				$d++;
+			}
+		}
 		return $d;
 	}
-	//check fields before writing
-	function CheckFields($arFields, $ID)
-	{
-		$aMsg = array();
 
-		if(is_set($arFields, "EVENT1") && $arFields["EVENT1"] == '')
-			$aMsg[] = array("id"=>"EVENT1", "text"=>GetMessage("STAT_FORGOT_EVENT1"));
-		if(is_set($arFields, "EVENT2") && $arFields["EVENT2"] == '')
-			$aMsg[] = array("id"=>"EVENT2", "text"=>GetMessage("STAT_FORGOT_EVENT2"));
-		if(intval($ID)==0)
+	//check fields before writing
+	public function CheckFields($arFields, $ID)
+	{
+		$aMsg = [];
+
+		if (is_set($arFields, 'EVENT1') && $arFields['EVENT1'] == '')
 		{
-			$rs = $this->GetByEvents($arFields["EVENT1"], $arFields["EVENT2"]);
-			if($rs->Fetch())
-				$aMsg[] = array("id"=>"EVENT1", "text"=>GetMessage("STAT_WRONG_EVENT"));
+			$aMsg[] = ['id' => 'EVENT1', 'text' => GetMessage('STAT_FORGOT_EVENT1')];
+		}
+		if (is_set($arFields, 'EVENT2') && $arFields['EVENT2'] == '')
+		{
+			$aMsg[] = ['id' => 'EVENT2', 'text' => GetMessage('STAT_FORGOT_EVENT2')];
+		}
+		if (intval($ID) == 0)
+		{
+			$rs = $this->GetByEvents($arFields['EVENT1'], $arFields['EVENT2']);
+			if ($rs->Fetch())
+			{
+				$aMsg[] = ['id' => 'EVENT1', 'text' => GetMessage('STAT_WRONG_EVENT')];
+			}
 		}
 
-		if(!empty($aMsg))
+		if (!empty($aMsg))
 		{
 			$e = new CAdminException($aMsg);
-			$GLOBALS["APPLICATION"]->ThrowException($e);
+			$GLOBALS['APPLICATION']->ThrowException($e);
 			return false;
 		}
 

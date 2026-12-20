@@ -3,6 +3,9 @@
 namespace Bitrix\Disk\Internals\Index;
 
 use Bitrix\Disk\Configuration;
+use Bitrix\Main\Application;
+use Bitrix\Main\DB\PgsqlConnection;
+use Bitrix\Main\DB\SqlQueryException;
 use Bitrix\Main\ORM\Data\AddStrategy\Trait\AddInsertIgnoreTrait;
 use Bitrix\Main\ORM\Fields;
 use Bitrix\Main\SystemException;
@@ -70,6 +73,84 @@ class ObjectExtendedIndexTable extends BaseIndexTable
 			'UPDATE_TIME' => new DateTime(),
 			'STATUS' => $status,
 		]);
+	}
+
+	/**
+	 * Writes the fields only while the row still holds the search index and the status that were read, so a value
+	 * written by another process in between is not overwritten. A failed write is reported as in mergeOrSkip().
+	 *
+	 * @param array{SEARCH_INDEX: string, STATUS: int|string} $read The row as it was read.
+	 * @return bool|null True when the row is replaced, false when it was changed in between, null when the write
+	 * failed.
+	 */
+	public static function replaceIfUnchanged(int $objectId, array $read, array $fields): ?bool
+	{
+		if (array_key_exists('SEARCH_INDEX', $fields))
+		{
+			$fields['SEARCH_INDEX'] = static::limitValue($fields['SEARCH_INDEX']);
+		}
+		$expectedIndex = (string)$read['SEARCH_INDEX'];
+		$expectedStatus = (int)$read['STATUS'];
+
+		try
+		{
+			$connection = Application::getConnection();
+			if ($connection instanceof PgsqlConnection)
+			{
+				return static::updateByFilterAndGetAffectedRows($fields, [
+					'=OBJECT_ID' => $objectId,
+					'=STATUS' => $expectedStatus,
+					'=SEARCH_INDEX' => $expectedIndex,
+				]) > 0;
+			}
+
+			// The hash compares the value byte by byte, whatever the collation of the column is.
+			$sqlHelper = $connection->getSqlHelper();
+			[$update, $binds] = $sqlHelper->prepareUpdate(static::getTableName(), $fields);
+			$expectedHash = $sqlHelper->forSql(sha1($expectedIndex));
+			$connection->queryExecute(
+				'UPDATE ' . static::getTableName() . ' SET ' . $update
+				. " WHERE OBJECT_ID = {$objectId} AND STATUS = {$expectedStatus}"
+				. " AND {$sqlHelper->getSha1Function('SEARCH_INDEX')} = '{$expectedHash}'",
+				$binds,
+			);
+
+			return $connection->getAffectedRowsCount() > 0;
+		}
+		catch (SqlQueryException $exception)
+		{
+			static::logSkippedWrite($objectId, $exception);
+
+			return null;
+		}
+	}
+
+	/**
+	 * Replaces the search index of a row the caller holds locked in its transaction, keeping its status and
+	 * UPDATE_TIME. A failed write is reported as in mergeOrSkip() and thrown, so the caller rolls back its savepoint.
+	 *
+	 * @throws SqlQueryException
+	 */
+	public static function replaceLockedSearchIndex(int $objectId, string $searchIndex): void
+	{
+		$connection = Application::getConnection();
+		[$update, $binds] = $connection->getSqlHelper()->prepareUpdate(
+			static::getTableName(),
+			['SEARCH_INDEX' => static::limitValue($searchIndex)],
+		);
+		try
+		{
+			$connection->queryExecute(
+				'UPDATE ' . static::getTableName() . ' SET ' . $update . " WHERE OBJECT_ID = {$objectId}",
+				$binds,
+			);
+		}
+		catch (SqlQueryException $exception)
+		{
+			static::logSkippedWrite($objectId, $exception);
+
+			throw $exception;
+		}
 	}
 
 	public static function markBoardWaiting(int $objectId, string $searchIndex): void

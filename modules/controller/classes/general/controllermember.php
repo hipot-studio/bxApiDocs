@@ -190,6 +190,7 @@ class CControllerMember
 		/** @var CMain $APPLICATION */
 		global $APPLICATION;
 		global $DB;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$member_id = intval($member_id);
 
@@ -498,6 +499,7 @@ class CControllerMember
 	public static function GetLog($arFilter)
 	{
 		global $DB;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -615,18 +617,11 @@ class CControllerMember
 			$arFields['~TIMESTAMP_X'] = CDatabase::CurrentTimeFunction();
 		}
 
-		$arUpdateBinds = [];
-		$strUpdate = $DB->PrepareUpdateBind('b_controller_member', $arFields, '', false, $arUpdateBinds);
+		$strUpdate = $DB->PrepareUpdate('b_controller_member', $arFields);
 
 		$strSql = 'UPDATE b_controller_member SET ' . $strUpdate . ' WHERE ID=' . intval($ID);
 
-		$arBinds = [];
-		foreach ($arUpdateBinds as $field_id)
-		{
-			$arBinds[$field_id] = $arFields[$field_id];
-		}
-
-		$DB->QueryBind($strSql, $arBinds);
+		$DB->Query($strSql);
 
 		$dbr_m = CControllerMember::GetByID($ID);
 		$ar_n = $dbr_m->Fetch();
@@ -673,6 +668,7 @@ class CControllerMember
 	public static function GetList($arOrder = [], $arFilter = [], $arSelect = [], $arOptions = [], $arNavParams = false)
 	{
 		global $DB, $USER_FIELD_MANAGER;
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -1429,7 +1425,7 @@ class CControllerMember
 		global $APPLICATION;
 		/** @var CDatabase $DB */
 		global $DB;
-		/** @var CUser $USER */
+		/** @var CUser|null $USER */
 		global $USER;
 
 		$arMsg = [];
@@ -1757,6 +1753,7 @@ class CControllerMember
 
 	public static function _CheckCommandId($member_guid, $command_id)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 
@@ -1784,6 +1781,7 @@ class CControllerMember
 
 	public static function UnregisterExpiredAgent($id = false)
 	{
+		/** @var \Bitrix\Main\DB\Connection $connection */
 		$connection = \Bitrix\Main\Application::getConnection();
 		$helper = $connection->getSqlHelper();
 

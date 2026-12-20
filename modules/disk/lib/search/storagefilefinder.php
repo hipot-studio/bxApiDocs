@@ -201,20 +201,24 @@ class StorageFileFinder
 			$filter[] = $this->options->getAdditionalFilter();
 		}
 
-		$parameters = Driver::getInstance()->getRightsManager()->addRightsCheck(
-			new Disk\Security\DiskSecurityContext($this->userId),
-			[
-				'select' => ['ID'],
-				'filter' => $filter,
-				'limit' => $this->options->getLimit(),
-				'offset' => $this->options->getOffset(),
-				'order' => [
-					'UPDATE_TIME' => 'DESC',
-					'ID' => 'DESC',
-				],
+		$parameters = [
+			'select' => ['ID'],
+			'filter' => $filter,
+			'limit' => $this->options->getLimit(),
+			'offset' => $this->options->getOffset(),
+			'order' => [
+				'UPDATE_TIME' => 'DESC',
+				'ID' => 'DESC',
 			],
-			['ID', 'CREATED_BY'],
-		);
+		];
+		if (!$this->options->canReadSubtree())
+		{
+			$parameters = Driver::getInstance()->getRightsManager()->addRightsCheck(
+				new Disk\Security\DiskSecurityContext($this->userId),
+				$parameters,
+				['ID', 'CREATED_BY'],
+			);
+		}
 
 		$objectIds = [];
 		foreach (ObjectTable::getList($parameters) as $row)
@@ -249,17 +253,21 @@ class StorageFileFinder
 
 	private function loadModelsInIdOrder(array $objectIds): array
 	{
-		$parameters = Driver::getInstance()->getRightsManager()->addRightsCheck(
-			new Disk\Security\DiskSecurityContext($this->userId),
-			[
-				'filter' => [
-					'@ID' => $objectIds,
-					'=DELETED_TYPE' => ObjectTable::DELETED_TYPE_NONE,
-				],
-				'with' => ['STORAGE'],
+		$parameters = [
+			'filter' => [
+				'@ID' => $objectIds,
+				'=DELETED_TYPE' => ObjectTable::DELETED_TYPE_NONE,
 			],
-			['ID', 'CREATED_BY'],
-		);
+			'with' => ['STORAGE'],
+		];
+		if (!$this->options->canReadSubtree())
+		{
+			$parameters = Driver::getInstance()->getRightsManager()->addRightsCheck(
+				new Disk\Security\DiskSecurityContext($this->userId),
+				$parameters,
+				['ID', 'CREATED_BY'],
+			);
+		}
 
 		$modelsById = [];
 		foreach ($this->loadModels($parameters) as $object)

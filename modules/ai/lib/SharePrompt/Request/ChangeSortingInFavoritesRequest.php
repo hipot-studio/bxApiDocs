@@ -29,9 +29,16 @@ class ChangeSortingInFavoritesRequest extends BaseRequest
 		$dto = new ChangeSortingInFavoritesDto();
 		$dto->userId = (int)$this->currentUser?->getId();
 		$dto->promptCodes = $this->getArray('promptCodes');
-		$dto->promptIds = $this->promptService->getPromptIdsByCodes($dto->promptCodes);
+		$promptIdsByCode = $this->promptService->getPromptIdsByCodes($dto->promptCodes);
 
-		$this->checkCodes($dto->promptIds, $dto->promptCodes, 'promptCodes');
+		$this->checkCodes($promptIdsByCode, $dto->promptCodes, 'promptCodes');
+
+		$dto->promptIds = [];
+		foreach ($dto->promptCodes as $code)
+		{
+			$code = (string)$code;
+			$dto->promptIds[$code] = $promptIdsByCode[$code];
+		}
 
 		return $dto;
 	}

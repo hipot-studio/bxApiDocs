@@ -52,6 +52,10 @@ final class OpeningBudgetToken
 		if ($operation !== null)
 		{
 			$payload['operationStartedAt'] = $operation->startedAt();
+			if ($operation->isExhausted())
+			{
+				$payload['operationExhausted'] = true;
+			}
 		}
 
 		return (new Signer())->sign(base64_encode(Json::encode($payload)), self::SIGNATURE_SALT);
@@ -77,6 +81,24 @@ final class OpeningBudgetToken
 		$payload = $this->readPayload($token, $scope);
 
 		return $payload === null ? null : OpeningOperation::fromTrustedOpening($payload, $this->wallClock);
+	}
+
+	public function operationForRequest(mixed $token, array $scope): OpeningOperation
+	{
+		if ($token === null)
+		{
+			return OpeningOperation::startedAtRequest($this->wallClock);
+		}
+		if (is_string($token))
+		{
+			$operation = $this->restoreOperation($token, $scope);
+			if ($operation !== null)
+			{
+				return $operation;
+			}
+		}
+
+		return OpeningOperation::exhausted($this->wallClock);
 	}
 
 	private function readPayload(string $token, array $scope): ?array

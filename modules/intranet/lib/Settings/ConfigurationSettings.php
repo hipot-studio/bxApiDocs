@@ -2,14 +2,12 @@
 
 namespace Bitrix\Intranet\Settings;
 
-use Bitrix\Bitrix24\Config\Feature\ClosingDocumentsFlag;
 use Bitrix\Bitrix24\Integration\Network\ProfileService;
-use Bitrix\Bitrix24\License;
-use Bitrix\Bitrix24\ClosingDocuments\Access as ClosingDocumentsAccess;
 use Bitrix\Bitrix24\Portal\Remove\Verification\VerificationFactory;
 use Bitrix\Intranet\CurrentUser;
 use Bitrix\Intranet\Integration\Market\Label;
 use Bitrix\Intranet\Internal\Integration\BIConnector\BIConnectorSettingsService;
+use Bitrix\Intranet\Internal\Integration\Bitrix24\ClosingDocuments;
 use Bitrix\Intranet\Internal\Integration\Mail;
 use Bitrix\Intranet\Internal\Integration\Mail\MailConnectionRequestService;
 use Bitrix\Intranet\Service\ServiceContainer;
@@ -272,11 +270,43 @@ class ConfigurationSettings extends AbstractSettings
 			return;
 		}
 
-		ClosingDocumentsAccess::saveAudience(
+		$users = [];
+		$departments = [];
+		$accessCodes = is_array($this->data['closingDocumentsAudience'] ?? null)
+			? $this->data['closingDocumentsAudience']
+			: [];
+
+		foreach ($accessCodes as $accessCode)
+		{
+			if (!is_string($accessCode))
+			{
+				continue;
+			}
+
+			if (preg_match('/^U(\d+)$/', $accessCode, $matches))
+			{
+				$id = (int)$matches[1];
+
+				if ($id > 0)
+				{
+					$users[$id] = $id;
+				}
+			}
+			elseif (preg_match('/^D(?:R)?(\d+)$/', $accessCode, $matches))
+			{
+				$id = (int)$matches[1];
+
+				if ($id > 0)
+				{
+					$departments[$id] = $id;
+				}
+			}
+		}
+
+		(new ClosingDocuments())->saveAudience(
 			$this->data['closingDocumentsAllEmployees'] === 'Y',
-			is_array($this->data['closingDocumentsAudience'] ?? null)
-				? $this->data['closingDocumentsAudience']
-				: [],
+			array_values($users),
+			array_values($departments),
 		);
 	}
 
@@ -445,12 +475,10 @@ class ConfigurationSettings extends AbstractSettings
 				isEnable: $this->getAllCanBuyTariff()['isEnable'],
 			);
 
-			if (
-				Main\Config\Feature::isEnabled(ClosingDocumentsFlag::class)
-				&& License::getCurrent()->isCIS()
-			)
+			$closingDocumentsSettings = (new ClosingDocuments())->getSettings();
+
+			if ($closingDocumentsSettings !== null)
 			{
-				$closingDocumentsAudience = ClosingDocumentsAccess::getAudience();
 				$data['sectionClosingDocuments'] = new Section(
 					'settings-configuration-section-closing-documents',
 					Loc::getMessage('INTRANET_SETTINGS_SECTION_TITLE_CLOSING_DOCUMENTS'),
@@ -461,7 +489,7 @@ class ConfigurationSettings extends AbstractSettings
 					'settings-configuration-field-closingDocumentsAllEmployees',
 					'closingDocumentsAllEmployees',
 					Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_CLOSING_DOCUMENTS_ALL_EMPLOYEES'),
-					$closingDocumentsAudience['allEmployees'] ? 'Y' : 'N',
+					$closingDocumentsSettings->allEmployees ? 'Y' : 'N',
 					[
 						'on' => Loc::getMessage('INTRANET_SETTINGS_CLOSING_DOCUMENTS_DESCRIPTION_ALL'),
 						'off' => Loc::getMessage('INTRANET_SETTINGS_CLOSING_DOCUMENTS_DESCRIPTION_AUDIENCE'),
@@ -471,7 +499,7 @@ class ConfigurationSettings extends AbstractSettings
 					'settings-configuration-field-closingDocumentsAudience',
 					'closingDocumentsAudience[]',
 					Loc::getMessage('INTRANET_SETTINGS_FIELD_LABEL_CLOSING_DOCUMENTS_AUDIENCE'),
-					ClosingDocumentsAccess::getAccessCodes($closingDocumentsAudience),
+					$closingDocumentsSettings->accessCodes,
 				);
 			}
 		}

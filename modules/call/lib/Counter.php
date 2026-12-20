@@ -2,6 +2,7 @@
 
 namespace Bitrix\Call;
 
+use Bitrix\Call\Counter\CounterRefresh;
 use Bitrix\Call\Service\CallLogService;
 use Bitrix\Main\Application;
 use Bitrix\Main\EventResult;
@@ -24,7 +25,17 @@ class Counter
 	// TYPE_CALLLOG ('list') identifier. Two ids for the same missed-calls entity — do not unify them.
 	const USER_COUNTER_CODE = 'call_list';
 
-	private const LOCK_WAIT_SEC = 1; // GET_LOCK wait timeout, in seconds
+	/**
+	 * Seconds a recount waits for the per-user lock of the badge; not a constant so that tests can skip the wait.
+	 */
+	private static int $lockWaitSec = 1;
+
+	/**
+	 * Code of the unseen missed calls counter in the portal-wide counter storage.
+	 *
+	 * Named apart from the mobile type above: that one belongs to another mechanism with another client.
+	 */
+	public const PORTAL_COUNTER_CODE = 'call_unseen';
 
 	/**
 	 * Get count of missed calls for a specific user
@@ -108,9 +119,53 @@ class Counter
 	}
 
 	/**
+	 * Store the number of unseen missed calls in the portal-wide counter
+	 *
+	 * The value is absolute rather than an increment: the journal recount is the source of truth.
+	 * The platform suppresses only the row update and the pull event of an unchanged value: the managed
+	 * cache of all portal counters of the user is dropped on every call, so deciding whether the write is
+	 * worth it is up to the caller.
+	 *
+	 * @param int $userId
+	 * @param int $value
+	 * @return void
+	 */
+	public static function writePortalValue(int $userId, int $value): void
+	{
+		if ($userId <= 0)
+		{
+			return;
+		}
+
+		// ALL_SITES is the only marker the publication may write under: it runs from call events and
+		// agents, where SITE_ID is undefined, and a value stored per site would be invisible elsewhere.
+		\CUserCounter::Set($userId, self::PORTAL_COUNTER_CODE, $value, \CUserCounter::ALL_SITES);
+	}
+
+	/**
+	 * Read the number of unseen missed calls back from the portal-wide counter
+	 *
+	 * The pair with writePortalValue() has to stay symmetric - same code, same site marker - or the
+	 * two halves would address different rows. Zero is returned while the user has no row yet.
+	 *
+	 * @param int $userId
+	 * @return int
+	 */
+	public static function readPortalValue(int $userId): int
+	{
+		if ($userId <= 0)
+		{
+			return 0;
+		}
+
+		return (int)\CUserCounter::GetValue($userId, self::PORTAL_COUNTER_CODE, \CUserCounter::ALL_SITES);
+	}
+
+	/**
 	 * Recompute the missed-calls value the way the journal counts it - a guest only within the chats
-	 * they are still in - and persist it to b_user_counter (app menu badge). CUserCounter::Set also
-	 * broadcasts the standard user_counter pull. The recount and the write share a per-user lock,
+	 * they are still in - and persist it to b_user_counter: the app menu badge always, the portal counter
+	 * of the menu item only when its row holds another number, as refresh() does. CUserCounter::Set also
+	 * broadcasts the standard user_counter pull. The recount and the writes share a per-user lock,
 	 * so concurrent updates cannot overwrite a fresher absolute value with a stale one.
 	 *
 	 * @param int $userId
@@ -125,6 +180,7 @@ class Counter
 
 		return self::recountUnderLock($userId, static function (int $count) use ($userId): int {
 			\CUserCounter::Set($userId, self::USER_COUNTER_CODE, $count, '**');
+			self::writePortalValueIfChanged($userId, $count);
 			self::clearCache($userId);
 
 			return $count;
@@ -132,31 +188,36 @@ class Counter
 	}
 
 	/**
-	 * Recount the value the way resync() does and store it before the per-user lock is released: the badge only
-	 * when its row holds another number - writing it drops the managed cache of every counter of the user - and
-	 * the counter cache with the recount either way.
+	 * Recount the value the way resync() does and store it before the per-user lock is released: the badge and the
+	 * portal counter of the menu item each only when its row holds another number - writing either drops the
+	 * managed cache of every counter of the user - and the counter cache with the recount either way.
 	 *
 	 * @param int $userId
-	 * @return array{count: int, isChanged: bool}|null The recount and whether the badge was rewritten, or null if
-	 *     the per-user lock could not be taken; nothing is stored then.
+	 * @return CounterRefresh The recount and whether the badge was rewritten; while the per-user lock is held by
+	 *     another process nothing is counted or stored, and only isLockBusy may be read.
 	 */
-	public static function refresh(int $userId): ?array
+	public static function refresh(int $userId): CounterRefresh
 	{
 		if ($userId <= 0)
 		{
-			return ['count' => 0, 'isChanged' => false];
+			return CounterRefresh::counted(0, false);
 		}
 
-		return self::recountUnderLock($userId, static function (int $count) use ($userId): array {
+		$refresh = self::recountUnderLock($userId, static function (int $count) use ($userId): CounterRefresh {
 			$isChanged = $count !== self::readBadge($userId);
 			if ($isChanged)
 			{
 				\CUserCounter::Set($userId, self::USER_COUNTER_CODE, $count, '**');
 			}
+			// The menu item of the section reads a code of its own; written under the same lock, so that the
+			// two codes cannot part, and only when it holds another number, for the same managed cache.
+			self::writePortalValueIfChanged($userId, $count);
 			self::warmCache($userId, $count);
 
-			return ['count' => $count, 'isChanged' => $isChanged];
+			return CounterRefresh::counted($count, $isChanged);
 		});
+
+		return $refresh ?? CounterRefresh::lockBusy();
 	}
 
 	/**
@@ -185,6 +246,38 @@ class Counter
 	}
 
 	/**
+	 * The number the menu item of the section holds, read off its row for the reason readBadge() gives.
+	 *
+	 * @param int $userId
+	 * @return int
+	 */
+	private static function readPortalRow(int $userId): int
+	{
+		$row = UserCounterTable::getByPrimary(
+			['USER_ID' => $userId, 'SITE_ID' => \CUserCounter::ALL_SITES, 'CODE' => self::PORTAL_COUNTER_CODE],
+			['select' => ['CNT']],
+		)->fetch();
+
+		return is_array($row) ? (int)$row['CNT'] : 0;
+	}
+
+	/**
+	 * Store the recount in the portal counter of the menu item unless its row already holds it: every write drops
+	 * the managed cache of all portal counters of the user (@see self::writePortalValue()).
+	 *
+	 * @param int $userId
+	 * @param int $count
+	 * @return void
+	 */
+	private static function writePortalValueIfChanged(int $userId, int $count): void
+	{
+		if ($count !== self::readPortalRow($userId))
+		{
+			self::writePortalValue($userId, $count);
+		}
+	}
+
+	/**
 	 * Hand $store the value recounted under the per-user lock of the badge, with both pinned to master.
 	 *
 	 * @param int $userId
@@ -195,7 +288,7 @@ class Counter
 	{
 		$connection = Application::getConnection();
 		$lockName = 'call_counter_' . $userId;
-		if (!$connection->lock($lockName, self::LOCK_WAIT_SEC))
+		if (!$connection->lock($lockName, self::$lockWaitSec))
 		{
 			// Another recompute for this user is in flight, and it may have counted before the change that brought
 			// the caller here. Nothing is stored; who stores the number later is up to the caller.

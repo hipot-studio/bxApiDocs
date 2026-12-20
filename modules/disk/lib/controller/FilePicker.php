@@ -9,6 +9,7 @@ use Bitrix\Disk\FilePicker\Context;
 use Bitrix\Disk\FilePicker\Filter;
 use Bitrix\Disk\FilePicker\Provider;
 use Bitrix\Disk\FilePicker\SignedConfig;
+use Bitrix\Disk\FilePicker\SourceCatalogueQuery;
 use Bitrix\Disk\FilePicker\Validation\StrictInteger;
 use Bitrix\Disk\Internals\Engine\Controller;
 use Bitrix\Main\Application;
@@ -321,16 +322,55 @@ class FilePicker extends Controller
 		);
 	}
 
-	/**
-	 * The session stays open: a sign-in link of a cloud service keeps its OAuth state in the session.
-	 */
 	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
-	public function getCloudSourcesAction(CurrentUser $currentUser): ?array
+	#[Rule\CloseSession]
+	public function listSourcesAction(
+		CurrentUser $currentUser,
+		string $query = '',
+		?string $group = null,
+		int $offset = 0,
+		int $limit = SourceCatalogueQuery::DEFAULT_LIMIT,
+		?array $signedConfig = null,
+	): ?array
+	{
+		$startedAt = microtime(true);
+		$isSigned = $signedConfig !== null;
+		$signedConfigResult = $this->createSignedConfig($signedConfig, $currentUser);
+		if (!$signedConfigResult->isSuccess())
+		{
+			return $this->processResult(
+				$signedConfigResult,
+				'listSources',
+				$limit,
+				false,
+				$isSigned,
+				$startedAt,
+			);
+		}
+
+		return $this->processResult(
+			$this->createProvider($currentUser, $signedConfigResult->getData()['signedConfig'])->listSources(
+				$query,
+				$group,
+				$offset,
+				$limit,
+			),
+			'listSources',
+			$limit,
+			false,
+			$isSigned,
+			$startedAt,
+		);
+	}
+
+	#[Rule\HttpMethod([HttpMethod::METHOD_POST])]
+	#[Rule\CloseSession]
+	public function getCloudSourcesAction(CurrentUser $currentUser, string $query = ''): ?array
 	{
 		$startedAt = microtime(true);
 
 		return $this->processResult(
-			$this->createCloudSources($currentUser)->getSources(),
+			$this->createCloudSources($currentUser)->getSources($query),
 			'getCloudSources',
 			null,
 			false,

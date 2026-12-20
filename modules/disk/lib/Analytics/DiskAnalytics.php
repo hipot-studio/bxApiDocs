@@ -24,6 +24,8 @@ class DiskAnalytics
 {
 	public const TOOL = 'files';
 	public const CATEGORY = 'file_operations';
+	/** @internal The caller records a final refusal after the write returns. */
+	public const DEFER_BLOCKED_UPLOAD_EVENT_OPTION = 'deferBlockedUploadEvent';
 
 	public static function sendUploadFileDirectlyToDiskByIdEvent(int $fileId): void
 	{
@@ -33,6 +35,16 @@ class DiskAnalytics
 		self::sendFileEvent($file, $context, Event::FileUploaded);
 	}
 
+	public static function sendDockedUploadFileEvent(File $file, int $userId): void
+	{
+		$context = new ContextForUnattachedObject($file);
+		(new FileEvent($file, $context))->buildAnalyticsEvent(Event::FileUploaded, $userId)
+			->setUserId($userId)
+			->setElement('docked_uploader')
+			->send()
+		;
+	}
+
 	public static function sendUploadFileToAttachEvent(File $file, AttachedObject $attachedObject): void
 	{
 		$context = new ContextForUploadFileToAttach($attachedObject);
@@ -40,11 +52,19 @@ class DiskAnalytics
 		self::sendFileEvent($file, $context, Event::FileUploaded);
 	}
 
-	public static function sendUploadFileToImEvent(File $file, ImSection $imSection): void
+	/**
+	 * Sends the label of a file uploaded to a chat.
+	 *
+	 * @param File $file
+	 * @param ImSection $imSection
+	 * @param int|null $userId User of the label if greater than 0, otherwise the current user.
+	 * @return void
+	 */
+	public static function sendUploadFileToImEvent(File $file, ImSection $imSection, ?int $userId = null): void
 	{
 		$context = new ContextForUploadFileToIm($imSection);
 
-		self::sendFileEvent($file, $context, Event::FileUploaded);
+		self::sendFileEvent($file, $context, Event::FileUploaded, $userId);
 	}
 
 	public static function sendCreationFileThroughExternalServicesEvent(File $file, DocumentHandler $documentHandler): void
@@ -82,12 +102,52 @@ class DiskAnalytics
 		;
 	}
 
-	private static function sendFileEvent(File $file, SectionStrategyInterface|ElementStrategyInterface $context, Event $eventType): void
+	public static function sendBlockedUploadEvent(string $code, int $userId, array $writeOptions = []): void
 	{
-		$fileEvent = new FileEvent($file, $context);
-		$fileEvent
-			->buildAnalyticsEvent($eventType)
-			->send()
-		;
+		if ($userId <= 0 || !empty($writeOptions[self::DEFER_BLOCKED_UPLOAD_EVENT_OPTION]))
+		{
+			return;
+		}
+
+		$type = match ($code)
+		{
+			File::ERROR_PERSONAL_QUOTA_EXCEEDED => 'personal_quota',
+			File::ERROR_FORMAT_RESTRICTED => 'upload_format',
+			default => null,
+		};
+		if ($type === null)
+		{
+			return;
+		}
+
+		try
+		{
+			(new AnalyticsEvent('block_upload', self::TOOL, 'restrictions'))
+				->setType($type)
+				->setStatus(AnalyticsEvent::STATUS_ERROR)
+				->setUserId($userId)
+				->send()
+			;
+		}
+		catch (\Throwable)
+		{
+			// A collector error must not replace the original write refusal.
+		}
+	}
+
+	private static function sendFileEvent(
+		File $file,
+		SectionStrategyInterface|ElementStrategyInterface $context,
+		Event $eventType,
+		?int $userId = null,
+	): void
+	{
+		$analyticsEvent = (new FileEvent($file, $context))->buildAnalyticsEvent($eventType);
+		if ($userId !== null && $userId > 0)
+		{
+			$analyticsEvent->setUserId($userId);
+		}
+
+		$analyticsEvent->send();
 	}
 }

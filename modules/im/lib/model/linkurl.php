@@ -176,4 +176,9 @@ class LinkUrlTable extends DataManager
 			$query->whereMatch('INDEX.SEARCH_CONTENT', $preparedSearchString);
 		}
 	}
+
+	public static function isCacheable(): bool
+	{
+		return false;
+	}
 }

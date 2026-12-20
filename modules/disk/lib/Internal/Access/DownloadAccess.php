@@ -107,6 +107,53 @@ class DownloadAccess
 	}
 
 	/**
+	 * Preloads only the download option of the objects already read, for checkObjectOptionByObjectId():
+	 * the real object of a link is taken from its model, those of the others are read in one query, and the
+	 * external links are not read.
+	 *
+	 * @param array<int, BaseObject> $objects
+	 */
+	public function preloadObjectOptionsForObjects(array $objects): void
+	{
+		$objectIdsToRead = [];
+		foreach ($objects as $object)
+		{
+			$objectId = $object instanceof BaseObject ? (int)$object->getId() : 0;
+			if ($objectId <= 0 || array_key_exists($objectId, $this->realObjectIdsByObjectIdCache))
+			{
+				continue;
+			}
+
+			// only a link tells its REAL_OBJECT_ID for sure: an original answers with its own id even when
+			// the column is empty, and the option is read by the column, as for a single object
+			if ($object->isLink())
+			{
+				$this->realObjectIdsByObjectIdCache[$objectId] = (int)$object->getRealObjectId();
+			}
+			else
+			{
+				$objectIdsToRead[] = $objectId;
+			}
+		}
+		$this->getRealObjectIdsByObjectIds($objectIdsToRead);
+
+		$realObjectIds = [];
+		foreach ($objects as $object)
+		{
+			$realObjectId = $object instanceof BaseObject
+				? (int)($this->realObjectIdsByObjectIdCache[(int)$object->getId()] ?? 0)
+				: 0
+			;
+			if ($realObjectId > 0)
+			{
+				$realObjectIds[$realObjectId] = $realObjectId;
+			}
+		}
+
+		$this->preloadObjectsOptions(array_values($realObjectIds));
+	}
+
+	/**
 	 * @param array<int, File> $files
 	 * @return array<int, SecurityContext> Security contexts indexed by file object identity.
 	 */

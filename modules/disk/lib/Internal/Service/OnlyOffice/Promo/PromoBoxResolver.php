@@ -65,13 +65,7 @@ readonly class PromoBoxResolver extends PromoResolver
 	 */
 	protected function getPromoForExtendable(): PromoDto
 	{
-		$code =
-			$this->sessionBoostService->isAvailable()
-				? static::LIMIT_SLIDER_EXTENDABLE_TARIFFS_WITH_BOOST
-				: static::LIMIT_SLIDER_EXTENDABLE_TARIFFS
-		;
-
-		return new PromoDto(PromoType::SliderWithPopup, $code);
+		return new PromoDto(PromoType::SliderWithPopup, static::LIMIT_SLIDER_EXTENDABLE_TARIFFS);
 	}
 
 	/**
@@ -79,11 +73,6 @@ readonly class PromoBoxResolver extends PromoResolver
 	 */
 	protected function getPromoForLargeEnterprise(): PromoDto
 	{
-		if ($this->sessionBoostService->isAvailable())
-		{
-			return new PromoDto(PromoType::SliderWithPopup, static::LIMIT_SLIDER_OWN_SERVER_BOOST);
-		}
-
 		if ($this->customServerAvailabilityProvider->isAvailableForBuy())
 		{
 			return new PromoDto(PromoType::SliderWithPopup, static::LIMIT_SLIDER_OWN_SERVER);

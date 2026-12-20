@@ -79,6 +79,7 @@ class Params extends Registry
 		COPILOT_FORCE_SEARCH = 'COPILOT_FORCE_SEARCH',
 		COPILOT_PAGE_CONTEXT = 'COPILOT_PAGE_CONTEXT',
 		COPILOT_MCP_AUTH_ID = 'COPILOT_MCP_AUTH_ID',
+		COPILOT_MCP_AUTH_IDS = 'COPILOT_MCP_AUTH_IDS',
 		COPILOT_ANALYTICS = 'COPILOT_ANALYTICS',
 		AI_REQUEST_TEMPLATE_ID = 'AI_REQUEST_TEMPLATE_ID',
 		AI_REQUEST_TEMPLATE_TYPE = 'AI_REQUEST_TEMPLATE_TYPE',
@@ -341,6 +342,12 @@ class Params extends Registry
 		],
 		self::COPILOT_MCP_AUTH_ID => [
 			'type' => Param::TYPE_INT,
+			'isHidden' => true,
+		],
+		// The chosen set of MCP connections; the scalar above repeats its only element for an
+		// assistant that cannot read the set yet.
+		self::COPILOT_MCP_AUTH_IDS => [
+			'type' => Param::TYPE_INT_ARRAY,
 			'isHidden' => true,
 		],
 		self::AI_ASSISTANT_MCP_AUTH_ID => [

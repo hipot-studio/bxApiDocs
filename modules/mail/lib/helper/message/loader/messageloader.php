@@ -5,10 +5,12 @@ namespace Bitrix\Mail\Helper\Message\Loader;
 use Bitrix\Mail\Helper\Attachment\Storage;
 use Bitrix\Mail\Helper\Config\Feature;
 use Bitrix\Mail\Helper\Message;
+use Bitrix\Mail\Internal\Service\Attachment\AttachmentFileReader;
 use Bitrix\Mail\Internal\Service\FavoritesService;
 use Bitrix\Mail\Internals\MailMessageAttachmentTable;
 use Bitrix\Mail\Internals\MessageAccessTable;
 use Bitrix\Main\ArgumentException;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\IO\Path;
 use Bitrix\Main\Loader;
 use Bitrix\Main\LoaderException;
@@ -246,8 +248,11 @@ class MessageLoader
 	}
 
 	/**
-	 * Null stack means the attachments of the message are not stored yet, so the summary is still on its
-	 * way; a stack of zero files means it did arrive and none of the stored files is alive any more.
+	 * Null stack means no attachment row of the message is stored. For a message that reports files it means
+	 * they have not been fetched yet (lazy attachments): both grids draw a plain paperclip instead of the
+	 * summary and do not ask for it later - a later read of the list builds the stack once the rows are stored.
+	 * A stack of zero files means the rows are stored and none of their files is alive any more.
+	 * Files of every row are only checked to exist, at once; the icons alone read the rows of their files.
 	 */
 	private static function prepareAttachments(array $items): array
 	{
@@ -268,18 +273,20 @@ class MessageLoader
 			return $items;
 		}
 
-		$fileRows = self::fetchFileRows(self::collectRowFileIds($rows));
-		$liveRows = self::filterRowsByExistingFiles($rows, array_fill_keys(array_keys($fileRows), true));
+		$liveRows = self::filterRowsByExistingFiles(
+			$rows,
+			self::getAttachmentFileReader()->findExistingFileIds(self::collectRowFileIds($rows)),
+		);
 
 		$storedCounts = self::countRowsByMessageId($rows);
 		$counts = self::countRowsByMessageId($liveRows);
 		$iconRowsByMessageId = self::groupIconRowsByMessageId($liveRows);
-		$diskObjects = $iconRowsByMessageId === []
+		$iconFileIds = $iconRowsByMessageId === []
 			? []
-			: Storage::getObjectsByFileIds(
-				self::collectRowFileIds(array_merge(...array_values($iconRowsByMessageId))),
-			)
+			: self::collectRowFileIds(array_merge(...array_values($iconRowsByMessageId)))
 		;
+		$fileRows = $iconFileIds === [] ? [] : self::fetchFileRows($iconFileIds);
+		$diskObjects = $iconFileIds === [] ? [] : Storage::getObjectsByFileIds($iconFileIds);
 
 		foreach ($items as $index => $item)
 		{
@@ -362,21 +369,16 @@ class MessageLoader
 	 * Reads every file once, so url and viewer attributes come from the same row.
 	 *
 	 * @param int[] $fileIds
-	 * @return array<int, array> b_file rows by id
+	 * @return array<int, array> b_file rows by the id they were asked by, a replaced file under its original id
 	 */
 	private static function fetchFileRows(array $fileIds): array
 	{
-		$files = [];
-		foreach ($fileIds as $fileId)
-		{
-			$file = \CFile::getFileArray($fileId);
-			if (is_array($file))
-			{
-				$files[(int)$file['ID']] = $file;
-			}
-		}
+		return self::getAttachmentFileReader()->getFileRows($fileIds);
+	}
 
-		return $files;
+	private static function getAttachmentFileReader(): AttachmentFileReader
+	{
+		return ServiceLocator::getInstance()->get(AttachmentFileReader::class);
 	}
 
 	/**
@@ -431,7 +433,7 @@ class MessageLoader
 
 	/**
 	 * Builds the same element shape the attachments popup returns, reusing rows read earlier:
-	 * b_file rows come from the dead-attachment filtering step, so no file is read twice.
+	 * b_file rows of the icon files are read once, before the icons are built.
 	 *
 	 * @internal
 	 * @param array $iconRows Attachment rows of a single message

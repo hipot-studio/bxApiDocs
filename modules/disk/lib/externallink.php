@@ -12,6 +12,7 @@ use Bitrix\Disk\Internal\Service\Audit\AuditTransaction;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionOutcome;
 use Bitrix\Disk\Internal\Service\Audit\AuditTransactionResult;
 use Bitrix\Disk\Internal\Service\Document\OfficeEngineRecognizer;
+use Bitrix\Disk\Internal\Service\ExternalLink\ExternalLinkPasswordSessionTerminator;
 use Bitrix\Disk\Internal\Service\Sync\Access\LinkAccessPublisher;
 use Bitrix\Disk\Internal\Service\Sync\Access\PublicAccessPublisher;
 use Bitrix\Disk\Internal\Service\UploadCleanup\MarkerService;
@@ -23,6 +24,7 @@ use Bitrix\Main\DB\Connection;
 use Bitrix\Main\DB\DuplicateEntryException;
 use Bitrix\Main\DB\SqlExpression;
 use Bitrix\Main\DB\TransactionException;
+use Bitrix\Main\DI\ServiceLocator;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\DateTime;
 use Bitrix\Main\Web\Uri;
@@ -783,6 +785,7 @@ final class ExternalLink extends Internals\Model
 
 	/**
 	 * Changes password.
+	 * Setting or replacing a password revokes editor sessions admitted by this link without it.
 	 * @param string $newPassword Password (plain).
 	 * @return bool
 	 */
@@ -793,12 +796,20 @@ final class ExternalLink extends Internals\Model
 			return false;
 		}
 
-		return $this->runAuditCoveredMutation(function () use ($newPassword): bool {
+		return $this->runAuditCoveredMutation(function (AuditTransaction $owner) use ($newPassword): bool {
 			$hadPassword = $this->hasPassword();
 			$data = array();
 			list($data['PASSWORD'], $data['SALT']) = ExternalLink::generatePasswordAndSalt($newPassword);
 
 			$updated = $this->update($data);
+			if ($updated)
+			{
+				// the sessions of the link were let in without this password
+				ServiceLocator::getInstance()
+					->get(ExternalLinkPasswordSessionTerminator::class)
+					->schedule($this, $owner)
+				;
+			}
 			if ($updated && !$hadPassword)
 			{
 				$auditResult = (new AuditPublicLinkEventProducer())->publishPasswordEnabled(
@@ -814,7 +825,7 @@ final class ExternalLink extends Internals\Model
 			}
 
 			return $updated;
-		});
+		}, static fn(): bool => true);
 	}
 
 	public function changeAccessRight(int $right): bool
@@ -996,7 +1007,7 @@ final class ExternalLink extends Internals\Model
 		return AuditTransaction::run(function (AuditTransaction $owner) use ($callback, $revokeWhen): bool {
 			if ($revokeWhen === null)
 			{
-				return $callback();
+				return $callback($owner);
 			}
 			$realObjectId = (int)($this->getObject()?->getRealObjectId() ?? $this->getObjectId());
 			DocumentStateRepository::fetchForUpdate(Internals\ObjectTable::query()
@@ -1022,7 +1033,7 @@ final class ExternalLink extends Internals\Model
 				}
 				$ids = $marked->getData()['registryIds'];
 			}
-			if (!$callback())
+			if (!$callback($owner))
 			{
 				return false;
 			}

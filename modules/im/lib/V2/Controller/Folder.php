@@ -273,6 +273,11 @@ class Folder extends BaseController
 	 * it as a snapshot of their collection, so a folder missing from it leaves the screen (DTO-03).
 	 * The new composition of the general list arrives inside the ordinary object of "All".
 	 *
+	 * Beside that snapshot the answer names the sources this hide switched on in "All", and goes out
+	 * flat for the reason {@see getSourcesAction} names: the undo of the hide switches off exactly
+	 * these, while a client comparing two compositions of its own would take away a source enabled
+	 * meanwhile from another device. An empty set means the hide switched none on.
+	 *
 	 * @restMethod im.v2.Folder.hide
 	 */
 	public function hideAction(
@@ -281,6 +286,41 @@ class Folder extends BaseController
 	): ?array
 	{
 		$result = $folderVisibilityService->hide($folder);
+		if (!$result->isSuccess())
+		{
+			$this->addErrors($result->getErrors());
+
+			return null;
+		}
+
+		$answer = $this->toFolderListRestFormat($result->getFolders(), $result->getDialogIdMap());
+		if ($answer === null)
+		{
+			return null;
+		}
+
+		$answer['returnedSourceCodes'] = $result->getReturnedSourceCodes() ?? [];
+
+		return $answer;
+	}
+
+	/**
+	 * The pair of {@see hideAction} and the same answer: the whole folder list as a snapshot
+	 * (DTO-03), with the folder back in the navigation and in the slot it kept while it was hidden.
+	 *
+	 * Takes the folder and nothing else. No order, unlike {@see saveListAction}, which is why the
+	 * refusal of a screen built before somebody else's change cannot happen here; and no source,
+	 * because the one the hide switched on stays switched on - the user decides about it on the
+	 * composition screen.
+	 *
+	 * @restMethod im.v2.Folder.show
+	 */
+	public function showAction(
+		\Bitrix\Im\V2\Folder\Folder $folder,
+		FolderVisibilityService $folderVisibilityService,
+	): ?array
+	{
+		$result = $folderVisibilityService->show($folder);
 		if (!$result->isSuccess())
 		{
 			$this->addErrors($result->getErrors());

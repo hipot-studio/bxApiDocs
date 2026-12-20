@@ -13,7 +13,6 @@ use Bitrix\Intranet\Internal\Repository\Mapper\UserMapper;
 use Bitrix\Intranet\Internals\ApplicationExceptionCode;
 use Bitrix\Intranet\Internals\Trait\UserUpdateError;
 use Bitrix\Intranet\UserTable;
-use Bitrix\Intranet\Contract\Repository\UserRepository as UserRepositoryContract;
 use Bitrix\Main\ArgumentException;
 use Bitrix\Main\EO_User;
 use Bitrix\Main\Error;
@@ -26,7 +25,7 @@ use Bitrix\Main\ORM\Query\Query;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\Type\DateTime;
 
-class UserRepository implements UserRepositoryContract
+class UserRepository implements \Bitrix\Intranet\Contract\Repository\UserRepository
 {
 	use UserUpdateError;
 
@@ -243,7 +242,7 @@ class UserRepository implements UserRepositoryContract
 		{
 			return new UserCollection();
 		}
-		$userList = UserTable::query()
+		$userList = $this->createUserQuery()
 			->whereIn('ID', $ids)
 			->setSelect([
 				'ID',
@@ -260,6 +259,7 @@ class UserRepository implements UserRepositoryContract
 				'PERSONAL_MOBILE',
 				'PERSONAL_PHOTO',
 				'PERSONAL_GENDER',
+				'WORK_POSITION',
 			])
 			->fetchAll()
 		;
@@ -788,6 +788,20 @@ class UserRepository implements UserRepositoryContract
 			>= $requiredUserCount;
 	}
 
+	public function hasInvitedUsers(): bool
+	{
+		$requiredUserCount = 2;
+		$users = UserTable::query()
+			->setSelect(['ID'])
+			->where('ACTIVE', 'Y')
+			->where('USER_TYPE', 'employee')
+			->setLimit($requiredUserCount)
+			->fetchAll()
+		;
+
+		return count($users) >= $requiredUserCount;
+	}
+
 	protected function buildActiveUsersWithoutExternalAuthIdQuery(int $limit): Query
 	{
 		return $this->buildActiveUsersQuery($limit)
@@ -816,6 +830,23 @@ class UserRepository implements UserRepositoryContract
 	protected function createUserQuery(): Query
 	{
 		return UserTable::query();
+	}
+
+	/** @return list<int> */
+	public function findNextActiveRealUserIds(int $lastId, int $limit = 3): array
+	{
+		$users = $this->createUserQuery()
+			->setSelect(['ID'])
+			->where('ID', '>', $lastId)
+			->where('ACTIVE', true)
+			->where('REAL_USER', 'expr', true)
+			->where('DATE_REGISTER', '<', new DateTime('2026-10-01', 'Y-m-d'))
+			->setOrder(['ID' => 'ASC'])
+			->setLimit($limit)
+			->fetchAll()
+		;
+
+		return array_map(static fn (array $user): int => (int)$user['ID'], $users);
 	}
 
 	/**
